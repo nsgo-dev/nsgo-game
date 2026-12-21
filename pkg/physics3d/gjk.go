@@ -150,6 +150,29 @@ func triCvx(t Triangle) cvx {
 	return cvx{kind: cvxTriangle, p: [3]dv{toDV(t.A), toDV(t.B), toDV(t.C)}}
 }
 
+// translated returns a copy of c shifted by off in float64 without re-running
+// shape analysis or float32 rounding.
+func (c cvx) translated(off dv) cvx {
+	switch c.kind {
+	case cvxPoint:
+		c.p[0] = c.p[0].add(off)
+	case cvxSegment:
+		c.p[0] = c.p[0].add(off)
+		c.p[1] = c.p[1].add(off)
+	case cvxTriangle:
+		c.p[0] = c.p[0].add(off)
+		c.p[1] = c.p[1].add(off)
+		c.p[2] = c.p[2].add(off)
+	case cvxBox, cvxHull, cvxCylinder:
+		c.center = c.center.add(off)
+	case cvxTaperedCapsule, cvxTaperedCylinder:
+		c.p[0] = c.p[0].add(off)
+		c.p[1] = c.p[1].add(off)
+		c.center = c.center.add(off)
+	}
+	return c
+}
+
 // valid reports whether c has a core GJK can use.
 func (c *cvx) valid() bool {
 	switch c.kind {

@@ -35,35 +35,71 @@ type RaycastHit struct {
 	Normal Vec3
 }
 
+// RaycastOptions configures filtering and ray intersection rules for
+// World.RaycastWith and World.RaycastFirstWith.
+type RaycastOptions struct {
+	// LayerMask filters bodies and static colliders by their Layer bitmask.
+	// Zero defaults to LayerAll.
+	LayerMask LayerMask
+	// HitFromInside, when true, reports a T == 0 hit (Normal = -Dir) when a ray
+	// starts inside a solid body shape or solid voxel block. When false (the
+	// zero-value default), rays starting inside a shape ignore that shape
+	// (and voxel rays pass out of the starting solid blocks until entering solid
+	// voxels from air).
+	HitFromInside bool
+	// BackfaceCulling, when true, skips back-facing triangles on TriMeshCollider
+	// and HeightfieldCollider instead of flipping their normal.
+	BackfaceCulling bool
+	// IgnoreTriggers excludes bodies with IsTrigger == true and compound children
+	// with Trigger == true when set.
+	IgnoreTriggers bool
+	// IgnoreBody optionally excludes one body from the raycast.
+	IgnoreBody *Body
+	// IgnoreBodyID optionally excludes the body with this ID from the raycast.
+	IgnoreBodyID int
+	// ExcludeBodies optionally excludes additional bodies from the raycast.
+	ExcludeBodies []*Body
+}
+
 // RaycastShape tests ray against s.
 func RaycastShape(ray Ray, s Shape) (RaycastHit, bool) {
+	return raycastShapeOpt(ray, s, true, false)
+}
+
+func raycastShapeOpt(ray Ray, s Shape, hitFromInside, ignoreTriggers bool) (RaycastHit, bool) {
+	if !isFiniteVec(ray.Origin) || !isFiniteVec(ray.Dir) || !isFinite32(ray.MaxDist) || ray.MaxDist <= 0 {
+		return RaycastHit{}, false
+	}
 	switch s.Kind {
 	case ShapeBox:
 		if r, ok := s.orientedBox(); ok {
+			if !isFiniteVec(s.Box.Center) || !isFiniteVec(s.Box.HalfExtents) || !isFiniteQuat(r) {
+				return RaycastHit{}, false
+			}
 			f := newBoxFrame(s.Box.Center, r)
 			local := Ray{Origin: f.toLocal(ray.Origin), Dir: f.inv.RotateVec(ray.Dir), MaxDist: ray.MaxDist}
-			hit, ok := RaycastBox(local, Box{HalfExtents: s.Box.HalfExtents})
+			hit, ok := raycastBoxOpt(local, Box{HalfExtents: s.Box.HalfExtents}, hitFromInside)
 			if ok {
 				hit.Point = f.toWorld(hit.Point)
 				hit.Normal = f.dirToWorld(hit.Normal)
 			}
 			return hit, ok
 		}
-		return RaycastBox(ray, s.Box)
+		return raycastBoxOpt(ray, s.Box, hitFromInside)
 	case ShapeSphere:
-		return RaycastSphere(ray, s.Sphere)
+		return raycastSphereOpt(ray, s.Sphere, hitFromInside)
 	case ShapeCapsule:
-		return RaycastCapsule(ray, s.Capsule)
+		return raycastCapsuleOpt(ray, s.Capsule, hitFromInside)
 	case ShapeConvexHull:
-		return RaycastConvexHull(ray, s.Hull, s.Rot)
+		return raycastConvexHullOpt(ray, s.Hull, s.Rot, hitFromInside)
 	case ShapeCylinder:
-		return RaycastCylinder(ray, s.Cylinder)
+		return raycastCylinderOpt(ray, s.Cylinder, hitFromInside)
 	case ShapeTaperedCapsule:
-		return RaycastTaperedCapsule(ray, s.TaperedCapsule)
+		return raycastTaperedCapsuleOpt(ray, s.TaperedCapsule, hitFromInside)
 	case ShapeTaperedCylinder:
-		return RaycastTaperedCylinder(ray, s.TaperedCylinder)
+		return raycastTaperedCylinderOpt(ray, s.TaperedCylinder, hitFromInside)
 	case ShapeCompound:
-		return raycastCompound(ray, s.Children)
+		return raycastCompoundOpt(ray, s.Children, hitFromInside, ignoreTriggers)
 	default:
 		return RaycastHit{}, false
 	}
@@ -71,7 +107,14 @@ func RaycastShape(ray Ray, s Shape) (RaycastHit, bool) {
 
 // RaycastBox tests ray against an axis-aligned box b.
 func RaycastBox(ray Ray, b Box) (RaycastHit, bool) {
-	if ray.MaxDist <= 0 {
+	return raycastBoxOpt(ray, b, true)
+}
+
+func raycastBoxOpt(ray Ray, b Box, hitFromInside bool) (RaycastHit, bool) {
+	if ray.MaxDist <= 0 || !isFinite32(ray.MaxDist) || !isFiniteVec(ray.Origin) || !isFiniteVec(ray.Dir) {
+		return RaycastHit{}, false
+	}
+	if !isFiniteVec(b.Center) || !isFiniteVec(b.HalfExtents) || b.HalfExtents.X < 0 || b.HalfExtents.Y < 0 || b.HalfExtents.Z < 0 {
 		return RaycastHit{}, false
 	}
 	dir := ray.Dir.Norm()
@@ -115,6 +158,9 @@ func RaycastBox(ray Ray, b Box) (RaycastHit, bool) {
 	}
 
 	if !hitAxis {
+		if !hitFromInside {
+			return RaycastHit{}, false
+		}
 		// Origin started inside or on the entry boundary of the box.
 		hitNormal = dir.Neg()
 	}
@@ -130,7 +176,14 @@ func RaycastBox(ray Ray, b Box) (RaycastHit, bool) {
 
 // RaycastSphere tests ray against a sphere s.
 func RaycastSphere(ray Ray, s Sphere) (RaycastHit, bool) {
-	if ray.MaxDist <= 0 || s.Radius <= 0 {
+	return raycastSphereOpt(ray, s, true)
+}
+
+func raycastSphereOpt(ray Ray, s Sphere, hitFromInside bool) (RaycastHit, bool) {
+	if ray.MaxDist <= 0 || !isFinite32(ray.MaxDist) || !isFiniteVec(ray.Origin) || !isFiniteVec(ray.Dir) {
+		return RaycastHit{}, false
+	}
+	if !isFiniteVec(s.Center) || !isFinite32(s.Radius) || s.Radius <= 0 {
 		return RaycastHit{}, false
 	}
 	dir := ray.Dir.Norm()
@@ -142,6 +195,9 @@ func RaycastSphere(ray Ray, s Sphere) (RaycastHit, bool) {
 	b := m.Dot(dir)
 	c := m.Dot(m) - float32(s.Radius*s.Radius)
 	if c <= 0 {
+		if !hitFromInside {
+			return RaycastHit{}, false
+		}
 		// Origin is inside or on the sphere surface: report it like RaycastBox does, facing the ray (#546).
 		return RaycastHit{
 			ChildIndex: -1,
@@ -181,7 +237,14 @@ func RaycastSphere(ray Ray, s Sphere) (RaycastHit, bool) {
 
 // RaycastCapsule tests ray against a capsule c.
 func RaycastCapsule(ray Ray, c Capsule) (RaycastHit, bool) {
-	if ray.MaxDist <= 0 || c.Radius <= 0 {
+	return raycastCapsuleOpt(ray, c, true)
+}
+
+func raycastCapsuleOpt(ray Ray, c Capsule, hitFromInside bool) (RaycastHit, bool) {
+	if ray.MaxDist <= 0 || !isFinite32(ray.MaxDist) || !isFiniteVec(ray.Origin) || !isFiniteVec(ray.Dir) {
+		return RaycastHit{}, false
+	}
+	if !isFiniteVec(c.A) || !isFiniteVec(c.B) || !isFinite32(c.Radius) || c.Radius <= 0 {
 		return RaycastHit{}, false
 	}
 	dir := ray.Dir.Norm()
@@ -192,13 +255,16 @@ func RaycastCapsule(ray Ray, c Capsule) (RaycastHit, bool) {
 	ab := c.B.Sub(c.A)
 	abLenSq := ab.LenSq()
 	if abLenSq <= 1e-12 {
-		return RaycastSphere(ray, Sphere{Center: c.A, Radius: c.Radius})
+		return raycastSphereOpt(ray, Sphere{Center: c.A, Radius: c.Radius}, hitFromInside)
 	}
 
 	// Check if ray origin starts inside the capsule.
 	closest := closestPointOnSegment(c.A, c.B, ray.Origin)
 	toOrigin := ray.Origin.Sub(closest)
 	if toOrigin.LenSq() <= c.Radius*c.Radius {
+		if !hitFromInside {
+			return RaycastHit{}, false
+		}
 		// Inside: report like RaycastBox and RaycastSphere, facing the ray (#546).
 		return RaycastHit{
 			ChildIndex: -1,
@@ -249,12 +315,12 @@ func RaycastCapsule(ray Ray, c Capsule) (RaycastHit, bool) {
 
 	// 2. End-cap spheres at A and B. Since the ray starts outside the capsule,
 	// the earliest entry into cylinder U sphere(A) U sphere(B) is exact.
-	if hA, ok := RaycastSphere(ray, Sphere{Center: c.A, Radius: c.Radius}); ok && (!hit || hA.Distance < bestDist) {
+	if hA, ok := raycastSphereOpt(ray, Sphere{Center: c.A, Radius: c.Radius}, hitFromInside); ok && (!hit || hA.Distance < bestDist) {
 		best = hA
 		bestDist = hA.Distance
 		hit = true
 	}
-	if hB, ok := RaycastSphere(ray, Sphere{Center: c.B, Radius: c.Radius}); ok && (!hit || hB.Distance < bestDist) {
+	if hB, ok := raycastSphereOpt(ray, Sphere{Center: c.B, Radius: c.Radius}, hitFromInside); ok && (!hit || hB.Distance < bestDist) {
 		best = hB
 		hit = true
 	}

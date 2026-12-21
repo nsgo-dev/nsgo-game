@@ -507,6 +507,10 @@ func taperedCylinderContainsPoint(c TaperedCylinder, p Vec3) bool {
 // RaycastTaperedCapsule tests ray against tapered capsule c. A ray that starts
 // inside c hits at T 0 with Normal facing back along the ray.
 func RaycastTaperedCapsule(ray Ray, c TaperedCapsule) (RaycastHit, bool) {
+	return raycastTaperedCapsuleOpt(ray, c, true)
+}
+
+func raycastTaperedCapsuleOpt(ray Ray, c TaperedCapsule, hitFromInside bool) (RaycastHit, bool) {
 	if ray.MaxDist <= 0 || !isFinite32(ray.MaxDist) || !isFiniteVec(ray.Origin) || !isFiniteVec(ray.Dir) {
 		return RaycastHit{}, false
 	}
@@ -519,9 +523,12 @@ func RaycastTaperedCapsule(ray Ray, c TaperedCapsule) (RaycastHit, bool) {
 		return RaycastHit{}, false
 	}
 	if g.sphere {
-		return RaycastSphere(ray, Sphere{Center: g.sphC.vec3(), Radius: float32(g.sphR)})
+		return raycastSphereOpt(ray, Sphere{Center: g.sphC.vec3(), Radius: float32(g.sphR)}, hitFromInside)
 	}
 	if taperedCapsuleContainsPoint(c, ray.Origin) {
+		if !hitFromInside {
+			return RaycastHit{}, false
+		}
 		return RaycastHit{
 			ChildIndex: -1,
 			T:          0,
@@ -679,6 +686,10 @@ func RaycastTaperedCapsule(ray Ray, c TaperedCapsule) (RaycastHit, bool) {
 // cones where RadiusA or RadiusB is 0), its slanted side, and its flat caps. A
 // ray that starts inside c hits at T 0 with Normal facing back along the ray.
 func RaycastTaperedCylinder(ray Ray, c TaperedCylinder) (RaycastHit, bool) {
+	return raycastTaperedCylinderOpt(ray, c, true)
+}
+
+func raycastTaperedCylinderOpt(ray Ray, c TaperedCylinder, hitFromInside bool) (RaycastHit, bool) {
 	if ray.MaxDist <= 0 || !isFinite32(ray.MaxDist) || !isFiniteVec(ray.Origin) || !isFiniteVec(ray.Dir) {
 		return RaycastHit{}, false
 	}
@@ -691,6 +702,9 @@ func RaycastTaperedCylinder(ray Ray, c TaperedCylinder) (RaycastHit, bool) {
 		return RaycastHit{}, false
 	}
 	if taperedCylinderContainsPoint(c, ray.Origin) {
+		if !hitFromInside {
+			return RaycastHit{}, false
+		}
 		return RaycastHit{
 			ChildIndex: -1,
 			T:          0,

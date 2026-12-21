@@ -52,12 +52,20 @@ func RaycastTriangle(ray Ray, tri Triangle) (RaycastHit, bool) {
 }
 
 func raycastTriangleNorm(origin, dir Vec3, maxDist float32, tri Triangle) (RaycastHit, bool) {
+	return raycastTriangleNormOpt(origin, dir, maxDist, tri, false)
+}
+
+func raycastTriangleNormOpt(origin, dir Vec3, maxDist float32, tri Triangle, backfaceCulling bool) (RaycastHit, bool) {
 	const eps = 1e-7
 	e1 := tri.B.Sub(tri.A)
 	e2 := tri.C.Sub(tri.A)
 	pvec := dir.Cross(e2)
 	det := e1.Dot(pvec)
-	if abs32(det) < eps {
+	if backfaceCulling {
+		if det < eps {
+			return RaycastHit{}, false
+		}
+	} else if abs32(det) < eps {
 		return RaycastHit{}, false
 	}
 	invDet := 1 / det
@@ -80,6 +88,9 @@ func raycastTriangleNorm(origin, dir Vec3, maxDist float32, tri Triangle) (Rayca
 		return RaycastHit{}, false
 	}
 	if n.Dot(dir) > 0 {
+		if backfaceCulling {
+			return RaycastHit{}, false
+		}
 		n = n.Neg()
 	}
 	return RaycastHit{
@@ -591,7 +602,11 @@ func (tm *TriMeshCollider) buildBVH(start, count int, triBounds []Box, triCentro
 
 // Raycast traverses the BVH to find the closest intersection between ray and tm.
 func (tm *TriMeshCollider) Raycast(ray Ray) (RaycastHit, bool) {
-	if len(tm.nodes) == 0 || ray.MaxDist <= 0 {
+	return tm.raycastOpt(ray, false)
+}
+
+func (tm *TriMeshCollider) raycastOpt(ray Ray, backfaceCulling bool) (RaycastHit, bool) {
+	if tm == nil || len(tm.nodes) == 0 || ray.MaxDist <= 0 || !isFinite32(ray.MaxDist) || !isFiniteVec(ray.Origin) || !isFiniteVec(ray.Dir) {
 		return RaycastHit{}, false
 	}
 	dir := ray.Dir.Norm()
@@ -616,7 +631,7 @@ func (tm *TriMeshCollider) Raycast(ray Ray) (RaycastHit, bool) {
 		if node.triCount > 0 {
 			for i := 0; i < node.triCount; i++ {
 				tri := tm.Triangles[tm.triOrder[node.firstTri+i]]
-				if h, ok := raycastTriangleNorm(ray.Origin, dir, bestDist, tri); ok {
+				if h, ok := raycastTriangleNormOpt(ray.Origin, dir, bestDist, tri, backfaceCulling); ok {
 					if !found || h.Distance < bestDist {
 						bestDist = h.Distance
 						h.T = clamp32(h.Distance/ray.MaxDist, 0, 1)
@@ -856,7 +871,11 @@ func (hf *HeightfieldCollider) NormalAt(x, z float32) Vec3 {
 // Raycast intersects ray with the heightfield using clipped 2D DDA grid
 // traversal over only the cells crossed by the ray.
 func (hf *HeightfieldCollider) Raycast(ray Ray) (RaycastHit, bool) {
-	if !hf.valid() || ray.MaxDist <= 0 {
+	return hf.raycastOpt(ray, false)
+}
+
+func (hf *HeightfieldCollider) raycastOpt(ray Ray, backfaceCulling bool) (RaycastHit, bool) {
+	if !hf.valid() || ray.MaxDist <= 0 || !isFinite32(ray.MaxDist) || !isFiniteVec(ray.Origin) || !isFiniteVec(ray.Dir) {
 		return RaycastHit{}, false
 	}
 	dir := ray.Dir.Norm()
@@ -890,7 +909,7 @@ func (hf *HeightfieldCollider) Raycast(ray Ray) (RaycastHit, bool) {
 
 	testCell := func(x, z int) {
 		t0, t1 := hf.cellTriangles(x, z)
-		if h, ok := raycastTriangleNorm(ray.Origin, dir, bestDist, t0); ok {
+		if h, ok := raycastTriangleNormOpt(ray.Origin, dir, bestDist, t0, backfaceCulling); ok {
 			if !found || h.Distance < bestDist {
 				bestDist = h.Distance
 				h.T = clamp32(h.Distance/ray.MaxDist, 0, 1)
@@ -898,7 +917,7 @@ func (hf *HeightfieldCollider) Raycast(ray Ray) (RaycastHit, bool) {
 				found = true
 			}
 		}
-		if h, ok := raycastTriangleNorm(ray.Origin, dir, bestDist, t1); ok {
+		if h, ok := raycastTriangleNormOpt(ray.Origin, dir, bestDist, t1, backfaceCulling); ok {
 			if !found || h.Distance < bestDist {
 				bestDist = h.Distance
 				h.T = clamp32(h.Distance/ray.MaxDist, 0, 1)

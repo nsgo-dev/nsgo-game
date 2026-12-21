@@ -167,9 +167,34 @@ func compareRaycastHits(a, b RaycastHit) int {
 // For compound bodies, every child matching mask is tested and reported with
 // its zero-based ChildIndex.
 func (w *World) RaycastLayer(from, to Vec3, mask LayerMask) []RaycastHit {
+	if w == nil || mask == 0 {
+		return nil
+	}
+	return w.raycastAllOpt(from, to, mask, RaycastOptions{HitFromInside: true})
+}
+
+// RaycastWith casts a segment from from to to against all bodies, triangle
+// meshes, heightfields, and voxel colliders matching opts, returning all hits
+// sorted by ascending T in [0, 1] with deterministic tie-breaking.
+// A zero opts.LayerMask defaults to LayerAll; HitFromInside defaults to false
+// and BackfaceCulling defaults to false.
+func (w *World) RaycastWith(from, to Vec3, opts RaycastOptions) []RaycastHit {
+	if w == nil {
+		return nil
+	}
+	return w.raycastAllOpt(from, to, effectiveLayer(opts.LayerMask), opts)
+}
+
+func (w *World) raycastAllOpt(from, to Vec3, mask LayerMask, opts RaycastOptions) []RaycastHit {
+	if !isFiniteVec(from) || !isFiniteVec(to) || mask == 0 {
+		return nil
+	}
 	delta := to.Sub(from)
+	if !isFiniteVec(delta) {
+		return nil
+	}
 	maxDist := delta.Len()
-	if maxDist <= 0 || mask == 0 {
+	if !isFinite32(maxDist) || maxDist <= 0 {
 		return nil
 	}
 	ray := Ray{Origin: from, Dir: delta, MaxDist: maxDist}
@@ -185,13 +210,22 @@ func (w *World) RaycastLayer(from, to Vec3, mask LayerMask) []RaycastHit {
 		switch p.kind {
 		case bpKindBody:
 			b := p.body
+			if bodyExcluded(b, opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies) {
+				return curMax, true
+			}
+			if opts.IgnoreTriggers && b.IsTrigger {
+				return curMax, true
+			}
 			if b.Shape.Kind == ShapeCompound {
 				ws := p.worldShape
 				for ci, c := range ws.Children {
+					if opts.IgnoreTriggers && c.Trigger {
+						continue
+					}
 					if (c.EffectiveLayer(b.Layer) & mask) == 0 {
 						continue
 					}
-					if h, hit := RaycastShape(ray, c.LocalShape()); hit {
+					if h, hit := raycastShapeOpt(ray, c.LocalShape(), opts.HitFromInside, opts.IgnoreTriggers); hit {
 						h.Body = b
 						h.ChildIndex = ci
 						hits = append(hits, h)
@@ -202,27 +236,27 @@ func (w *World) RaycastLayer(from, to Vec3, mask LayerMask) []RaycastHit {
 			if (effectiveLayer(b.Layer) & mask) == 0 {
 				return curMax, true
 			}
-			if h, hit := RaycastShape(ray, p.worldShape); hit {
+			if h, hit := raycastShapeOpt(ray, p.worldShape, opts.HitFromInside, opts.IgnoreTriggers); hit {
 				h.Body = b
 				h.ChildIndex = -1
 				hits = append(hits, h)
 			}
 		case bpKindTriMesh:
 			tm := p.triMesh
-			if (effectiveLayer(tm.Layer) & mask) == 0 {
+			if tm == nil || (effectiveLayer(tm.Layer)&mask) == 0 {
 				return curMax, true
 			}
-			if h, hit := tm.Raycast(ray); hit {
+			if h, hit := tm.raycastOpt(ray, opts.BackfaceCulling); hit {
 				h.TriMesh = tm
 				h.ChildIndex = -1
 				hits = append(hits, h)
 			}
 		case bpKindHeightfield:
 			hf := p.heightfield
-			if (effectiveLayer(hf.Layer) & mask) == 0 {
+			if hf == nil || (effectiveLayer(hf.Layer)&mask) == 0 {
 				return curMax, true
 			}
-			if h, hit := hf.Raycast(ray); hit {
+			if h, hit := hf.raycastOpt(ray, opts.BackfaceCulling); hit {
 				h.Heightfield = hf
 				h.ChildIndex = -1
 				hits = append(hits, h)
@@ -231,10 +265,10 @@ func (w *World) RaycastLayer(from, to Vec3, mask LayerMask) []RaycastHit {
 		return curMax, true
 	})
 	for _, vc := range w.voxels {
-		if (effectiveLayer(vc.Layer) & mask) == 0 {
+		if vc == nil || (effectiveLayer(vc.Layer)&mask) == 0 {
 			continue
 		}
-		if h, hit := vc.Raycast(ray); hit {
+		if h, hit := vc.raycastOpt(ray, opts.HitFromInside); hit {
 			h.Voxel = vc
 			h.ChildIndex = -1
 			hits = append(hits, h)
@@ -253,14 +287,38 @@ func (w *World) RaycastFirstLayer(from, to Vec3, mask LayerMask) (RaycastHit, bo
 	return w.RaycastFirstLayerFilter(from, to, mask, nil)
 }
 
+// RaycastFirstWith casts a segment from from to to against all bodies, triangle
+// meshes, heightfields, and voxel colliders matching opts, returning the closest
+// hit with deterministic tie-breaking. A zero opts.LayerMask defaults to LayerAll;
+// HitFromInside defaults to false and BackfaceCulling defaults to false.
+func (w *World) RaycastFirstWith(from, to Vec3, opts RaycastOptions) (RaycastHit, bool) {
+	if w == nil {
+		return RaycastHit{}, false
+	}
+	return w.raycastFirstOpt(from, to, effectiveLayer(opts.LayerMask), opts, nil)
+}
+
 // RaycastFirstLayerFilter casts a segment from from to to against all bodies,
 // triangle meshes, heightfields, and voxel colliders whose Layer matches mask,
 // returning the closest hit for which accept returns true (or every hit when
 // accept is nil). For compound bodies, ChildIndex reports the struck child.
 func (w *World) RaycastFirstLayerFilter(from, to Vec3, mask LayerMask, accept func(RaycastHit) bool) (RaycastHit, bool) {
+	if w == nil || mask == 0 {
+		return RaycastHit{}, false
+	}
+	return w.raycastFirstOpt(from, to, mask, RaycastOptions{HitFromInside: true}, accept)
+}
+
+func (w *World) raycastFirstOpt(from, to Vec3, mask LayerMask, opts RaycastOptions, accept func(RaycastHit) bool) (RaycastHit, bool) {
+	if !isFiniteVec(from) || !isFiniteVec(to) || mask == 0 {
+		return RaycastHit{}, false
+	}
 	delta := to.Sub(from)
+	if !isFiniteVec(delta) {
+		return RaycastHit{}, false
+	}
 	maxDist := delta.Len()
-	if maxDist <= 0 || mask == 0 {
+	if !isFinite32(maxDist) || maxDist <= 0 {
 		return RaycastHit{}, false
 	}
 	ray := Ray{Origin: from, Dir: delta, MaxDist: maxDist}
@@ -278,13 +336,22 @@ func (w *World) RaycastFirstLayerFilter(from, to Vec3, mask LayerMask, accept fu
 		switch p.kind {
 		case bpKindBody:
 			b := p.body
+			if bodyExcluded(b, opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies) {
+				return curMax, true
+			}
+			if opts.IgnoreTriggers && b.IsTrigger {
+				return curMax, true
+			}
 			if b.Shape.Kind == ShapeCompound {
 				ws := p.worldShape
 				for ci, c := range ws.Children {
+					if opts.IgnoreTriggers && c.Trigger {
+						continue
+					}
 					if (c.EffectiveLayer(b.Layer) & mask) == 0 {
 						continue
 					}
-					if h, hit := RaycastShape(ray, c.LocalShape()); hit {
+					if h, hit := raycastShapeOpt(ray, c.LocalShape(), opts.HitFromInside, opts.IgnoreTriggers); hit {
 						h.Body = b
 						h.ChildIndex = ci
 						if accept != nil && !accept(h) {
@@ -305,7 +372,7 @@ func (w *World) RaycastFirstLayerFilter(from, to Vec3, mask LayerMask, accept fu
 			if (effectiveLayer(b.Layer) & mask) == 0 {
 				return curMax, true
 			}
-			if h, hit := RaycastShape(ray, p.worldShape); hit {
+			if h, hit := raycastShapeOpt(ray, p.worldShape, opts.HitFromInside, opts.IgnoreTriggers); hit {
 				h.Body = b
 				h.ChildIndex = -1
 				if accept != nil && !accept(h) {
@@ -322,10 +389,10 @@ func (w *World) RaycastFirstLayerFilter(from, to Vec3, mask LayerMask, accept fu
 			}
 		case bpKindTriMesh:
 			tm := p.triMesh
-			if (effectiveLayer(tm.Layer) & mask) == 0 {
+			if tm == nil || (effectiveLayer(tm.Layer)&mask) == 0 {
 				return curMax, true
 			}
-			if h, hit := tm.Raycast(ray); hit {
+			if h, hit := tm.raycastOpt(ray, opts.BackfaceCulling); hit {
 				h.TriMesh = tm
 				h.ChildIndex = -1
 				if accept != nil && !accept(h) {
@@ -342,10 +409,10 @@ func (w *World) RaycastFirstLayerFilter(from, to Vec3, mask LayerMask, accept fu
 			}
 		case bpKindHeightfield:
 			hf := p.heightfield
-			if (effectiveLayer(hf.Layer) & mask) == 0 {
+			if hf == nil || (effectiveLayer(hf.Layer)&mask) == 0 {
 				return curMax, true
 			}
-			if h, hit := hf.Raycast(ray); hit {
+			if h, hit := hf.raycastOpt(ray, opts.BackfaceCulling); hit {
 				h.Heightfield = hf
 				h.ChildIndex = -1
 				if accept != nil && !accept(h) {
@@ -364,10 +431,10 @@ func (w *World) RaycastFirstLayerFilter(from, to Vec3, mask LayerMask, accept fu
 		return curMax, true
 	})
 	for _, vc := range w.voxels {
-		if (effectiveLayer(vc.Layer) & mask) == 0 {
+		if vc == nil || (effectiveLayer(vc.Layer)&mask) == 0 {
 			continue
 		}
-		if h, hit := vc.Raycast(ray); hit {
+		if h, hit := vc.raycastOpt(ray, opts.HitFromInside); hit {
 			h.Voxel = vc
 			h.ChildIndex = -1
 			if accept != nil && !accept(h) {
