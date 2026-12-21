@@ -327,10 +327,8 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 			if !bodiesMayCollide(b, st) {
 				continue
 			}
-			if ignoredPairs != nil {
-				if _, skip := ignoredPairs[[2]*RigidBody{b, st}]; skip {
-					continue
-				}
+			if w.isPairIgnored(b, st, ignoredPairs) || !w.shouldCollidePair(b, st) || w.isOneWayPassThrough(b, st) {
+				continue
 			}
 			sMinX, sMinY, sMaxX, sMaxY := st.worldAABB()
 			if sMaxX < minX || maxX < sMinX || sMaxY < minY || maxY < sMinY {
@@ -449,10 +447,8 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 				if o == b || !bodiesMayCollide(b, o) {
 					continue
 				}
-				if ignoredPairs != nil {
-					if _, skip := ignoredPairs[[2]*RigidBody{b, o}]; skip {
-						continue
-					}
+				if w.isPairIgnored(b, o, ignoredPairs) || !w.shouldCollidePair(b, o) || w.isOneWayPassThrough(b, o) {
+					continue
 				}
 				os := starts[oi]
 				ox0, oy0, oa0 := float64(os.x), float64(os.y), float64(os.angle)
@@ -720,12 +716,15 @@ func sweepChildAgainst(b *RigidBody, childA int, hasRestA bool, restA float64, t
 		if !ok {
 			// Cores overlapping at start: the regular contacts own this pair.
 			// If a numerical overshoot happened after a separated step, stop at the last separated pose.
-			if havePrev && tPrev < best.t {
+			if havePrev && tPrev < best.t && ccdOneWayAllows(st, lastN) {
 				*best = ccdHit{t: tPrev, n: lastN, point: lastPt, target: st, sub: sub, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
 			}
 			return
 		}
 		if iter == 0 && sep <= ccdTargetSeparation {
+			if !ccdOneWayAllows(st, n) {
+				return
+			}
 			// Touching at the start: a body that would go no more than half its thickness into the target is left to the regular contacts, and one driven deeper, like a shot fired point-blank at a wall, stops where it is.
 			if float64(dx*n.x)+float64(dy*n.y)-max(0, sep) <= 0.5*half {
 				return
@@ -737,6 +736,9 @@ func sweepChildAgainst(b *RigidBody, childA int, hasRestA bool, restA float64, t
 		}
 		approach := float64(dx*n.x) + float64(dy*n.y) + spin
 		if sep <= ccdTargetSeparation+ccdTolerance || iter == ccdMaxIterations-1 {
+			if !ccdOneWayAllows(st, n) {
+				return
+			}
 			// Left to run, the body would end this far inside the target; the regular contacts resolve a shallow overlap that keeps the body's center on its side. A Bullet stops at the surface regardless.
 			if !b.Bullet && float64((1-t)*approach)-sep <= 0.5*half {
 				return
@@ -779,13 +781,16 @@ func sweepChildAgainstMoving(b *RigidBody, childA int, hasRestA bool, restA floa
 		}
 		sep, n, pa, _, ok := hullSeparation(&h, &oh)
 		if !ok {
-			if havePrev && tPrev < best.t {
+			if havePrev && tPrev < best.t && ccdOneWayAllows(o, lastN) {
 				*best = ccdHit{t: tPrev, n: lastN, point: lastPt, target: o, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
 			}
 			return
 		}
 		relLin := float64(rdx*n.x) + float64(rdy*n.y)
 		if iter == 0 && sep <= ccdTargetSeparation {
+			if !ccdOneWayAllows(o, n) {
+				return
+			}
 			if relLin+spin-max(0, sep) <= 0.5*half {
 				return
 			}
@@ -796,6 +801,9 @@ func sweepChildAgainstMoving(b *RigidBody, childA int, hasRestA bool, restA floa
 		}
 		approach := relLin + spin
 		if sep <= ccdTargetSeparation+ccdTolerance || iter == ccdMaxIterations-1 {
+			if !ccdOneWayAllows(o, n) {
+				return
+			}
 			if t < best.t {
 				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: o, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
 			}
@@ -956,15 +964,20 @@ func (w *RigidWorld) resolveImpact(b *RigidBody, hit ccdHit, targetPose rigidPos
 	w.scratch.ccdManifolds = kept
 
 	speed, at := 0.0, pts[0].p
+	pivBX, pivBY := b.solverPivot()
 	for i := range pts {
 		ip := &pts[i]
-		ip.r = vec2{ip.p.x - float64(b.X), ip.p.y - float64(b.Y)}
+		ip.r = vec2{ip.p.x - pivBX, ip.p.y - pivBY}
 		rn := float64(ip.r.x*ip.n.y) - float64(ip.r.y*ip.n.x)
 		ip.k = float64(b.InvMass) + float64(float64(float64(b.InvInertia)*rn)*rn)
 		if ip.target.Static {
 			ip.approach = b.pointNormalVelocity(ip.r, ip.n)
 		} else {
-			ip.rb = vec2{ip.p.x - float64(targetPose.x), ip.p.y - float64(targetPose.y)}
+			pivTX, pivTY := float64(targetPose.x), float64(targetPose.y)
+			if !ip.target.fixed() {
+				pivTX, pivTY = poseCOM(targetPose, ip.target.CenterOfMass)
+			}
+			ip.rb = vec2{ip.p.x - pivTX, ip.p.y - pivTY}
 			rnb := float64(ip.rb.x*ip.n.y) - float64(ip.rb.y*ip.n.x)
 			ip.k = ip.k + float64(ip.target.InvMass) + float64(float64(float64(ip.target.InvInertia)*rnb)*rnb)
 			ip.approach = b.pointNormalVelocity(ip.r, ip.n) - ip.target.pointNormalVelocity(ip.rb, ip.n)

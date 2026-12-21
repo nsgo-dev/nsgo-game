@@ -367,10 +367,12 @@ func (t *jointTree2D) solveOrder(w *RigidWorld, deltas []rigidBodyDelta, mode jo
 
 		pP := bodyP.LocalToWorld(ancP)
 		pC := bodyC.LocalToWorld(ancC)
-		rPx := float64(pP.X) - float64(bodyP.X)
-		rPy := float64(pP.Y) - float64(bodyP.Y)
-		rCx := float64(pC.X) - float64(bodyC.X)
-		rCy := float64(pC.Y) - float64(bodyC.Y)
+		pivPX, pivPY := bodyP.solverPivot()
+		pivCX, pivCY := bodyC.solverPivot()
+		rPx := float64(pP.X) - pivPX
+		rPy := float64(pP.Y) - pivPY
+		rCx := float64(pC.X) - pivCX
+		rCy := float64(pC.Y) - pivCY
 		ws.rP[oi] = [2]float64{rPx, rPy}
 		ws.rC[oi] = [2]float64{rCx, rCy}
 

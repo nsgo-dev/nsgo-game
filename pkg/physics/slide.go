@@ -930,7 +930,7 @@ func (w *World) deepestSolidOverlap(
 
 	if w != nil && mask&QueryBodies != 0 {
 		for _, other := range w.Bodies {
-			if other == nil || other == body || other.OneWay || other.Shape.Empty() || bodyExcluded(other, exclude) {
+			if other == nil || other == body || other.OneWay || other.Shape.Empty() || bodyExcluded(other, exclude) || w.IsCollisionIgnored(body, other) {
 				continue
 			}
 			if other.Shape.Kind == ShapeCompound {
@@ -971,7 +971,7 @@ func (w *World) deepestSolidOverlap(
 
 	if mask&QueryBodies != 0 {
 		checkRigid := func(rb *RigidBody) {
-			if rb == nil || !rb.Static || rb.Sensor || rb.Shape.Empty() {
+			if rb == nil || !rb.Static || rb.Sensor || rb.OneWay || rb.Shape.Empty() {
 				return
 			}
 			if rb.Shape.Kind == ShapeCompound {
@@ -1146,14 +1146,17 @@ func (w *World) sweepAll(
 	// 1. World.Bodies in slice order.
 	if w != nil && cfg.mask&QueryBodies != 0 {
 		for _, other := range w.Bodies {
-			if other == nil || other == body || other.Shape.Empty() || bodyExcluded(other, exclude) {
+			if other == nil || other == body || other.Shape.Empty() || bodyExcluded(other, exclude) || w.IsCollisionIgnored(body, other) {
 				continue
 			}
 			if other.OneWay && body.OneWayDrop {
 				continue
 			}
+			ow := bodySlideOneWaySpec(other, cfg)
+			pad := max(0.0, ow.margin-slideOneWayEps)
+			oMinX, oMinY, oMaxX, oMaxY := sMinX-pad, sMinY-pad, sMaxX+pad, sMaxY+pad
 			if other.Shape.Kind == ShapeCompound {
-				if other.Shape.Compound == nil || !boundsOverlap(sMinX, sMinY, sMaxX, sMaxY, other.Shape.Bounds()) {
+				if other.Shape.Compound == nil || !boundsOverlap(oMinX, oMinY, oMaxX, oMaxY, other.Shape.Bounds()) {
 					continue
 				}
 				for i := range other.Shape.Compound.Children {
@@ -1167,10 +1170,10 @@ func (w *World) sweepAll(
 						continue
 					}
 					ls := c.LocalShape()
-					if !boundsOverlap(sMinX, sMinY, sMaxX, sMaxY, ls.Bounds()) {
+					if !boundsOverlap(oMinX, oMinY, oMaxX, oMaxY, ls.Bounds()) {
 						continue
 					}
-					cand := sweepHullVsShape(cur, ls, dx, dy, dLen, other.OneWay, cfg)
+					cand := sweepHullVsShape(cur, ls, dx, dy, dLen, ow)
 					if cand.hit {
 						cand.body = other
 						if isFinite32(other.VX) {
@@ -1187,10 +1190,10 @@ func (w *World) sweepAll(
 			if !layersInteract(moverLayer, moverMask, other.Layer, other.Mask) {
 				continue
 			}
-			if !boundsOverlap(sMinX, sMinY, sMaxX, sMaxY, other.Shape.Bounds()) {
+			if !boundsOverlap(oMinX, oMinY, oMaxX, oMaxY, other.Shape.Bounds()) {
 				continue
 			}
-			cand := sweepHullVsShape(cur, other.Shape, dx, dy, dLen, other.OneWay, cfg)
+			cand := sweepHullVsShape(cur, other.Shape, dx, dy, dLen, ow)
 			if cand.hit {
 				cand.body = other
 				if isFinite32(other.VX) {
@@ -1210,6 +1213,12 @@ func (w *World) sweepAll(
 			if rb == nil || !rb.Static || rb.Sensor || rb.Shape.Empty() {
 				return
 			}
+			if rb.OneWay && body.OneWayDrop {
+				return
+			}
+			ow := rigidSlideOneWaySpec(rb, cfg)
+			pad := max(0.0, ow.margin-slideOneWayEps)
+			rMinX, rMinY, rMaxX, rMaxY := sMinX-pad, sMinY-pad, sMaxX+pad, sMaxY+pad
 			if rb.Shape.Kind == ShapeCompound {
 				ul, um := bodyAggregateLayers(rb)
 				if !layersInteract(moverLayer, moverMask, ul, um) {
@@ -1230,10 +1239,10 @@ func (w *World) sweepAll(
 						continue
 					}
 					ws := c.WorldShape(float32(px), float32(py), float32(ang))
-					if !boundsOverlap(sMinX, sMinY, sMaxX, sMaxY, ws.Bounds()) {
+					if !boundsOverlap(rMinX, rMinY, rMaxX, rMaxY, ws.Bounds()) {
 						continue
 					}
-					cand := sweepHullVsShape(cur, ws, dx, dy, dLen, false, cfg)
+					cand := sweepHullVsShape(cur, ws, dx, dy, dLen, ow)
 					if cand.hit {
 						cand.rigid = rb
 						cand.surfVX, cand.surfVY = rigidSurfaceVelocityAt(rb, cand.posX, cand.posY)
@@ -1247,10 +1256,10 @@ func (w *World) sweepAll(
 			}
 			if rb.Shape.Kind == ShapeChain {
 				ch := staticRigidChain(rb)
-				if ch == nil || !boundsOverlap(sMinX, sMinY, sMaxX, sMaxY, ch.Bounds()) {
+				if ch == nil || !boundsOverlap(rMinX, rMinY, rMaxX, rMaxY, ch.Bounds()) {
 					return
 				}
-				cand := sweepHullVsChain(cur, ch, dx, dy, dLen, false, cfg)
+				cand := sweepHullVsChain(cur, ch, dx, dy, dLen, ow)
 				if cand.hit {
 					cand.rigid = rb
 					cand.surfVX, cand.surfVY = rigidSurfaceVelocityAt(rb, cand.posX, cand.posY)
@@ -1263,10 +1272,10 @@ func (w *World) sweepAll(
 				return
 			}
 			bMinX, bMinY, bMaxX, bMaxY := hb.bounds()
-			if bMaxX < sMinX || sMaxX < bMinX || bMaxY < sMinY || sMaxY < bMinY {
+			if bMaxX < rMinX || rMaxX < bMinX || bMaxY < rMinY || rMaxY < bMinY {
 				return
 			}
-			cand := sweepHullVsHull(cur, &hb, dx, dy, dLen, false, cfg)
+			cand := sweepHullVsHull(cur, &hb, dx, dy, dLen, ow)
 			if cand.hit {
 				cand.rigid = rb
 				cand.surfVX, cand.surfVY = rigidSurfaceVelocityAt(rb, cand.posX, cand.posY)
@@ -1327,7 +1336,11 @@ func (w *World) sweepAll(
 						H: tileH,
 					}
 					hb := boxHull(tb)
-					cand := sweepHullVsHull(cur, &hb, dx, dy, dLen, isOneWay, cfg)
+					var tileOW slideOneWaySpec
+					if isOneWay {
+						tileOW = slideOneWaySpec{enabled: true, nx: cfg.upX, ny: cfg.upY, cosMin: cfg.cosFloor, margin: slideOneWayEps}
+					}
+					cand := sweepHullVsHull(cur, &hb, dx, dy, dLen, tileOW)
 					if !cand.hit {
 						continue
 					}
@@ -1536,7 +1549,54 @@ func overlapHullChain(cur *hull, c *Chain) (nx, ny, depth float64, ok bool) {
 	return nx, ny, depth, ok
 }
 
-func sweepHullVsShape(cur *hull, s Shape, dx, dy, dLen float64, oneWay bool, cfg slideConfig) sweepHit {
+type slideOneWaySpec struct {
+	enabled bool
+	nx, ny  float64
+	cosMin  float64
+	margin  float64
+}
+
+func bodySlideOneWaySpec(b *Body, cfg slideConfig) slideOneWaySpec {
+	if !b.OneWay {
+		return slideOneWaySpec{}
+	}
+	nx, ny := cfg.upX, cfg.upY
+	if isFinite32(b.OneWayNormalX) && isFinite32(b.OneWayNormalY) {
+		ox, oy := float64(b.OneWayNormalX), float64(b.OneWayNormalY)
+		if l := detmath.Hypot(ox, oy); l > 0 {
+			nx, ny = ox/l, oy/l
+		}
+	}
+	margin := slideOneWayEps
+	if isFinite32(b.OneWayMargin) && b.OneWayMargin > 0 {
+		margin = float64(b.OneWayMargin)
+	}
+	return slideOneWaySpec{enabled: true, nx: nx, ny: ny, cosMin: cfg.cosFloor, margin: margin}
+}
+
+func rigidSlideOneWaySpec(rb *RigidBody, cfg slideConfig) slideOneWaySpec {
+	if !rb.OneWay {
+		return slideOneWaySpec{}
+	}
+	nx, ny := cfg.upX, cfg.upY
+	if isFinite32(rb.OneWayNormalX) && isFinite32(rb.OneWayNormalY) {
+		ox, oy := float64(rb.OneWayNormalX), float64(rb.OneWayNormalY)
+		if l := detmath.Hypot(ox, oy); l > 0 {
+			nx, ny = ox/l, oy/l
+		} else if rb.Angle != 0 && isFinite32(rb.Angle) {
+			nx, ny = rigidOneWayNormal(rb)
+		}
+	} else if rb.Angle != 0 && isFinite32(rb.Angle) {
+		nx, ny = rigidOneWayNormal(rb)
+	}
+	margin := slideOneWayEps
+	if isFinite32(rb.OneWayMargin) && rb.OneWayMargin > 0 {
+		margin = float64(rb.OneWayMargin)
+	}
+	return slideOneWaySpec{enabled: true, nx: nx, ny: ny, cosMin: cfg.cosFloor, margin: margin}
+}
+
+func sweepHullVsShape(cur *hull, s Shape, dx, dy, dLen float64, ow slideOneWaySpec) sweepHit {
 	if s.Kind == ShapeCompound {
 		if s.Compound == nil {
 			return sweepHit{}
@@ -1547,23 +1607,23 @@ func sweepHullVsShape(cur *hull, s Shape, dx, dy, dLen float64, oneWay bool, cfg
 			if ch.Sensor || ch.Shape.Empty() {
 				continue
 			}
-			if cand := sweepHullVsShape(cur, ch.LocalShape(), dx, dy, dLen, oneWay, cfg); cand.hit && (!best.hit || cand.t < best.t) {
+			if cand := sweepHullVsShape(cur, ch.LocalShape(), dx, dy, dLen, ow); cand.hit && (!best.hit || cand.t < best.t) {
 				best = cand
 			}
 		}
 		return best
 	}
 	if s.Kind == ShapeChain {
-		return sweepHullVsChain(cur, s.Chain, dx, dy, dLen, oneWay, cfg)
+		return sweepHullVsChain(cur, s.Chain, dx, dy, dLen, ow)
 	}
 	hb, ok := shapeHull(s)
 	if !ok {
 		return sweepHit{}
 	}
-	return sweepHullVsHull(cur, &hb, dx, dy, dLen, oneWay, cfg)
+	return sweepHullVsHull(cur, &hb, dx, dy, dLen, ow)
 }
 
-func sweepHullVsChain(cur *hull, c *Chain, dx, dy, dLen float64, oneWay bool, cfg slideConfig) sweepHit {
+func sweepHullVsChain(cur *hull, c *Chain, dx, dy, dLen float64, ow slideOneWaySpec) sweepHit {
 	if c.Empty() {
 		return sweepHit{}
 	}
@@ -1576,7 +1636,7 @@ func sweepHullVsChain(cur *hull, c *Chain, dx, dy, dLen float64, oneWay bool, cf
 		if seg.count != 2 || !seg.finite() {
 			continue
 		}
-		cand := sweepHullVsHull(cur, &seg, dx, dy, dLen, oneWay, cfg)
+		cand := sweepHullVsHull(cur, &seg, dx, dy, dLen, ow)
 		if !cand.hit {
 			continue
 		}
@@ -1586,7 +1646,7 @@ func sweepHullVsChain(cur *hull, c *Chain, dx, dy, dLen float64, oneWay bool, cf
 			continue
 		}
 		cand.nx, cand.ny = nx, ny
-		if oneWay && float64(nx*cfg.upX)+float64(ny*cfg.upY) < cfg.cosFloor {
+		if ow.enabled && float64(nx*ow.nx)+float64(ny*ow.ny) < ow.cosMin {
 			continue
 		}
 		if !best.hit || cand.t < best.t {
@@ -1652,7 +1712,7 @@ func filterChainSweepNormal(c *Chain, i int, p0, p1, nSeg vec2, nx, ny, dx, dy, 
 	return nF.x, nF.y, true
 }
 
-func sweepHullVsHull(ha, hb *hull, dx, dy, dLen float64, oneWay bool, cfg slideConfig) sweepHit {
+func sweepHullVsHull(ha, hb *hull, dx, dy, dLen float64, ow slideOneWaySpec) sweepHit {
 	mink := minkowskiDiff(ha, hb)
 	t, nx, ny, hit, startedInside := sweepMinkowski(&mink, dx, dy, dLen)
 	if startedInside {
@@ -1663,12 +1723,12 @@ func sweepHullVsHull(ha, hb *hull, dx, dy, dLen float64, oneWay bool, cfg slideC
 		depth := m.maxDepth()
 		// collideHulls normal points from A toward B; invert to point from B toward A.
 		nx, ny = -m.nx, -m.ny
-		if oneWay {
-			// A one-way collider only blocks if the mover was at or barely within its top edge and moves against it.
-			if depth > slideOneWayEps {
+		if ow.enabled {
+			// A one-way collider only blocks if the mover was at or barely within its front edge and moves against it.
+			if depth > ow.margin {
 				return sweepHit{}
 			}
-			if float64(nx*cfg.upX)+float64(ny*cfg.upY) < cfg.cosFloor {
+			if float64(nx*ow.nx)+float64(ny*ow.ny) < ow.cosMin {
 				return sweepHit{}
 			}
 			if float64(nx*dx)+float64(ny*dy) >= -slideParEps*dLen {
@@ -1702,7 +1762,7 @@ func sweepHullVsHull(ha, hb *hull, dx, dy, dLen float64, oneWay bool, cfg slideC
 	if !hit {
 		return sweepHit{}
 	}
-	if oneWay && float64(nx*cfg.upX)+float64(ny*cfg.upY) < cfg.cosFloor {
+	if ow.enabled && float64(nx*ow.nx)+float64(ny*ow.ny) < ow.cosMin {
 		return sweepHit{}
 	}
 	haT := translateHull(ha, float64(dx*t), float64(dy*t))

@@ -376,7 +376,7 @@ func sweepGeneralShapeVsShape(moving Shape, dx, dy float64, target Shape) (Shape
 	if !ok || !ha.hasArea() {
 		return ShapeCastHit{}, false
 	}
-	sh := sweepHullVsShape(&ha, target, dx, dy, dLen, false, slideConfig{})
+	sh := sweepHullVsShape(&ha, target, dx, dy, dLen, slideOneWaySpec{})
 	if !sh.hit {
 		return ShapeCastHit{}, false
 	}

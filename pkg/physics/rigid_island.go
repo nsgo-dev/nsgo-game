@@ -14,9 +14,10 @@ const (
 	DefaultTimeToSleep = 0.5
 )
 
-// rigidPose is a body's position and angle.
+// rigidPose is a body's position, angle, and solver pivot (world center of mass for dynamic bodies).
 type rigidPose struct {
 	x, y, angle float32
+	comX, comY  float64
 }
 
 // rigidBodyDelta tracks a body's displacement, rotation and per-substep push-out pseudo-velocity across substeps.
@@ -50,36 +51,38 @@ type rigidCachedManifold struct {
 
 // rigidScratch holds buffers Step reuses so a world in steady state allocates nothing per step. None of it is simulation state.
 type rigidScratch struct {
-	pairs         []uint64
-	manifolds     []rigidManifold
-	pairManifolds []rigidManifold
-	starts        []rigidPose
-	deltas        []rigidBodyDelta
-	pinchBest     []int
-	pinchSecond   []int
-	pinchPairs    [][3]int // {m0, m1, sharedBodyIndex}
-	jointTree     jointTree2D
-	parallel      rigidParallelScratch
-	jointIgnored  map[[2]*RigidBody]struct{}
-	statics       []int
-	movers        []int
-	ccdContacts   []ccdContact
-	ccdCandidates []ccdCandidate
-	ccdSupports   []ccdSupport
-	ccdPoints     []ccdImpactPoint
-	ccdManifolds  []hullManifold
-	joints        []Joint
-	contacts      []rigidCachedManifold
-	contactIndex  map[rigidPairKey]int
-	parent        []int
-	islandRest    []float64
-	tileManifolds []hullManifold
-	touchIndex    map[rigidTouchKey]int
-	touchMatched  []bool
-	touching      []rigidTouch
-	sensing       []rigidSense
-	senseIndex    map[rigidSense]int
-	senseMatched  []bool
+	pairs            []uint64
+	manifolds        []rigidManifold
+	pairManifolds    []rigidManifold
+	starts           []rigidPose
+	deltas           []rigidBodyDelta
+	pinchBest        []int
+	pinchSecond      []int
+	pinchPairs       [][3]int // {m0, m1, sharedBodyIndex}
+	jointTree        jointTree2D
+	parallel         rigidParallelScratch
+	jointIgnored     map[[2]*RigidBody]struct{}
+	statics          []int
+	movers           []int
+	ccdContacts      []ccdContact
+	ccdCandidates    []ccdCandidate
+	ccdSupports      []ccdSupport
+	ccdPoints        []ccdImpactPoint
+	ccdManifolds     []hullManifold
+	joints           []Joint
+	contacts         []rigidCachedManifold
+	contactIndex     map[rigidPairKey]int
+	parent           []int
+	islandRest       []float64
+	tileManifolds    []hullManifold
+	touchIndex       map[rigidTouchKey]int
+	touchMatched     []bool
+	touching         []rigidTouch
+	sensing          []rigidSense
+	senseIndex       map[rigidSense]int
+	senseMatched     []bool
+	preSolveDisabled map[rigidTouchKey]struct{}
+	nextOneWayPass   map[[2]*RigidBody]struct{}
 }
 
 // awakeDynamic reports whether b is in the current step and is a dynamic body that is awake.
@@ -205,7 +208,7 @@ func (w *RigidWorld) wakeDisturbed(areas []activeAreaEntry) {
 		if b == nil || !b.sleeping {
 			continue
 		}
-		if w.DisableSleep || b.movedSinceStep() || b.VX != 0 || b.VY != 0 || b.AngularVel != 0 || b.forceX != 0 || b.forceY != 0 || b.torque != 0 || w.restEnvironment(b, areas) != b.sleepEnv {
+		if w.DisableSleep || !b.allowsSleep() || b.movedSinceStep() || b.VX != 0 || b.VY != 0 || b.AngularVel != 0 || b.forceX != 0 || b.forceY != 0 || b.torque != 0 || w.restEnvironment(b, areas) != b.sleepEnv {
 			b.Wake()
 			continue
 		}
@@ -309,7 +312,7 @@ func (w *RigidWorld) wakeIslands() {
 }
 
 // wakeTouched wakes every sleeping body that an awake dynamic body, a moving kinematic one or a kinematic one moved since the last step (by a teleport, or by the target that last step landed it on) touches among the candidate pairs, and the islands of those bodies, refreshing candidate pairs when newly woken bodies migrate into the active broadphase tree, repeating until no more wake. Sensors wake nothing.
-func (w *RigidWorld) wakeTouched(pairs []uint64) []uint64 {
+func (w *RigidWorld) wakeTouched(pairs []uint64, ignoredPairs map[[2]*RigidBody]struct{}) []uint64 {
 	if !w.bp.anySleeping {
 		return pairs
 	}
@@ -330,7 +333,27 @@ func (w *RigidWorld) wakeTouched(pairs []uint64) []uint64 {
 			default:
 				continue
 			}
+			if w.isPairIgnored(a, b, ignoredPairs) || !w.shouldCollidePair(a, b) || w.isOneWayPassThrough(a, b) {
+				continue
+			}
 			buf = collideRigidPair(a, b, buf[:0])
+			if plat, _, platIsA := oneWayBodyOf(a, b); plat != nil && len(buf) > 0 {
+				ux, uy := rigidOneWayNormal(plat)
+				front := false
+				for k := range buf {
+					nFromPX, nFromPY := -buf[k].nx, -buf[k].ny
+					if platIsA {
+						nFromPX, nFromPY = buf[k].nx, buf[k].ny
+					}
+					if float64(nFromPX*ux)+float64(nFromPY*uy) >= oneWayRigidNormalMinDot {
+						front = true
+						break
+					}
+				}
+				if !front {
+					buf = buf[:0]
+				}
+			}
 			if len(buf) > 0 {
 				sleeper.Wake()
 				woke = true
@@ -578,12 +601,27 @@ func (w *RigidWorld) wakePostStep(starts []rigidPose, ignoredPairs map[[2]*Rigid
 		if ia > ib {
 			a, b = b, a
 		}
-		if ignoredPairs != nil {
-			if _, skip := ignoredPairs[[2]*RigidBody{a, b}]; skip {
+		if w.isPairIgnored(a, b, ignoredPairs) || !w.shouldCollidePair(a, b) || w.isOneWayPassThrough(a, b) {
+			return
+		}
+		buf = collideRigidPair(a, b, buf[:0])
+		if plat, _, platIsA := oneWayBodyOf(a, b); plat != nil && len(buf) > 0 {
+			ux, uy := rigidOneWayNormal(plat)
+			front := false
+			for k := range buf {
+				nFromPX, nFromPY := -buf[k].nx, -buf[k].ny
+				if platIsA {
+					nFromPX, nFromPY = buf[k].nx, buf[k].ny
+				}
+				if float64(nFromPX*ux)+float64(nFromPY*uy) >= oneWayRigidNormalMinDot {
+					front = true
+					break
+				}
+			}
+			if !front {
 				return
 			}
 		}
-		buf = collideRigidPair(a, b, buf[:0])
 		if len(buf) > 0 {
 			sleeper.Wake()
 			woke = true
@@ -678,6 +716,10 @@ func (w *RigidWorld) updateSleep(manifolds []rigidManifold, joints []Joint, area
 	const pushSleepTolSq = 0.04 // 0.2 px/s: do not freeze an island while soft push-out is still separating overlap
 	for i, b := range w.Bodies {
 		if !b.awakeDynamic() {
+			continue
+		}
+		if !b.allowsSleep() {
+			b.sleepTime = 0
 			continue
 		}
 		vx, vy, av := float64(b.VX), float64(b.VY), float64(b.AngularVel)

@@ -66,11 +66,45 @@ type RigidBody struct {
 	Sensor bool
 	Layer  LayerMask
 	Mask   LayerMask
+	// LockRotation keeps a dynamic body from rotating: prepareMass zeroes
+	// InvInertia, AngularVel, and pending torque so impacts, impulses, joints,
+	// and CCD impart no angular velocity while preserving Angle unless set
+	// explicitly. Clearing LockRotation recomputes rotational inertia on the
+	// next prepareMass/Step.
+	LockRotation bool
+	// AllowSleep reports whether a dynamic body may fall asleep when resting.
+	// NewRigidBox, NewRigidCircle, and NewRigidBody initialize it to true; on a
+	// zero-initialized RigidBody literal it defaults to true unless
+	// SetAllowSleep(false) is called or AllowSleep is modified after AddBody.
+	// Setting AllowSleep to false keeps this body and its entire contact/joint
+	// island awake while other islands sleep.
+	AllowSleep bool
+	// CenterOfMass is the body's center of mass in local coordinates relative to
+	// (X, Y) at Angle 0. Use SetCenterOfMass to override it without ensureLocal
+	// recentering (X, Y) to Shape.Centroid and to shift Inertia via the
+	// parallel-axis theorem.
+	CenterOfMass core.Point
+	// OneWay marks a static or kinematic RigidBody as a one-way collider that
+	// supports dynamic bodies approaching from the front of its blocking normal
+	// (OneWayNormalX, OneWayNormalY) while letting bodies approaching from
+	// behind pass through cleanly. Also enforced in World.MoveAndSlideWith.
+	OneWay bool
+	// OneWayNormalX and OneWayNormalY define the world-space blocking normal of
+	// a OneWay body (pointing out of the supporting face). When both are 0 or
+	// non-finite, defaults to local up (0, -1) rotated by Angle.
+	OneWayNormalX, OneWayNormalY float32
+	// OneWayMargin is the penetration margin (in pixels) within which a body
+	// arriving on the front face of a OneWay collider is caught rather than
+	// passing through. Values <= 0 or non-finite use the default margin.
+	OneWayMargin float32
 	// Bullet sweeps the body against static, kinematic and dynamic bodies and tiles on every step and stops it at the first surface it reaches, so it never passes into or through thin geometry, except that a surface it already touches at the start of a step and is driven into by no more than half its half thickness is left to the regular contacts. Without it the body is swept only on steps where a point of it moves farther than half its thickness, against static bodies and tiles only, and a shallow overlap is left to the regular contacts.
 	Bullet   bool
 	UserData any
 
-	gravityScaleSet bool
+	gravityScaleSet    bool
+	allowSleepSet      bool
+	customCenterOfMass bool
+	derivedCOM         core.Point
 	// sleeping reports that the body rests in a sleeping island: RigidWorld skips integrating and solving it until it is woken.
 	sleeping bool
 	// sleepEnv is the gravity, damping and fluid the body fell asleep in; a change wakes it.
@@ -118,7 +152,7 @@ func NewRigidBody(s Shape, mass float32) *RigidBody {
 		return NewRigidCircle(s.Circle.X, s.Circle.Y, s.Circle.R, mass)
 	}
 	cx, cy := s.Centroid()
-	b := &RigidBody{Shape: s, X: cx, Y: cy, Friction: 0.4, GravityScale: 1, gravityScaleSet: true}
+	b := &RigidBody{Shape: s, X: cx, Y: cy, Friction: 0.4, GravityScale: 1, gravityScaleSet: true, AllowSleep: true, allowSleepSet: true}
 	b.ensureLocal()
 	if mass <= 0 || s.Kind == ShapeSegment || s.Kind == ShapeChain || s.Empty() {
 		b.Static = true
@@ -154,8 +188,10 @@ func (b *RigidBody) ensureLocal() {
 		return
 	}
 	if (b.Shape.Kind == ShapePolygon || b.Shape.Kind == ShapeCapsule || (b.Shape.Kind == ShapeCompound && compoundHasSolidMass(b.Shape))) && !b.Shape.Empty() {
-		// The solver rotates the body about (X, Y) with an inertia taken about the shape's centroid, so the two must coincide.
-		b.X, b.Y = b.Shape.Centroid()
+		if !b.customCenterOfMass && b.CenterOfMass == (core.Point{}) {
+			// The solver rotates the body about (X, Y) with an inertia taken about the shape's centroid, so the two must coincide.
+			b.X, b.Y = b.Shape.Centroid()
+		}
 		if b.Inertia == b.derivedInertia {
 			b.Inertia, b.InvInertia = 0, 0
 		}
@@ -213,6 +249,8 @@ func NewRigidBox(x, y, w, h, mass float32) *RigidBody {
 		Friction:        0.4,
 		GravityScale:    1,
 		gravityScaleSet: true,
+		AllowSleep:      true,
+		allowSleepSet:   true,
 	}
 	if mass <= 0 {
 		b.Static = true
@@ -244,6 +282,8 @@ func NewRigidCircle(x, y, r, mass float32) *RigidBody {
 		Friction:        0.4,
 		GravityScale:    1,
 		gravityScaleSet: true,
+		AllowSleep:      true,
+		allowSleepSet:   true,
 	}
 	if mass <= 0 {
 		b.Static = true
@@ -310,9 +350,9 @@ func (b *RigidBody) ApplyForce(fx, fy float32) {
 	b.forceY += float64(fy)
 }
 
-// ApplyTorque accumulates a torque applied to b on the next Step. A static or kinematic body ignores it.
+// ApplyTorque accumulates a torque applied to b on the next Step. A static, kinematic, or rotation-locked body ignores it.
 func (b *RigidBody) ApplyTorque(torque float32) {
-	if b == nil || b.fixed() {
+	if b == nil || b.fixed() || b.LockRotation {
 		return
 	}
 	b.Wake()
@@ -330,15 +370,16 @@ func (b *RigidBody) ApplyImpulse(ix, iy float32) {
 	b.VY += float32(float64(iy) * float64(b.InvMass))
 }
 
-// ApplyImpulseAtPoint immediately applies world-space impulse (ix, iy) at worldPoint, updating both linear and angular velocity. A static or kinematic body ignores it.
+// ApplyImpulseAtPoint immediately applies world-space impulse (ix, iy) at worldPoint, updating both linear and angular velocity about WorldCenterOfMass. A static or kinematic body ignores it.
 func (b *RigidBody) ApplyImpulseAtPoint(ix, iy float32, worldPoint core.Point) {
 	if b == nil || b.fixed() {
 		return
 	}
 	b.prepareMass()
 	b.Wake()
-	rx := float64(worldPoint.X) - float64(b.X)
-	ry := float64(worldPoint.Y) - float64(b.Y)
+	pivX, pivY := b.solverPivot()
+	rx := float64(worldPoint.X) - pivX
+	ry := float64(worldPoint.Y) - pivY
 	b.applyImpulseRaw(float64(ix), float64(iy), rx, ry)
 }
 
@@ -400,35 +441,38 @@ func (b *RigidBody) prepareMass() {
 		if props := compoundResolvedMassProps(b.Shape.Compound.Children); props.Mass > 0 {
 			b.Mass = props.Mass
 			b.InvMass = 1 / b.Mass
-			if b.Inertia == 0 && props.Inertia > 0 {
-				b.Inertia = props.Inertia
-				b.InvInertia = 1 / b.Inertia
-				b.derivedInertia = b.Inertia
+			if !b.LockRotation && b.Inertia == 0 && props.Inertia > 0 {
+				if inertia := b.computeDerivedInertia(); inertia > 0 {
+					b.Inertia = float32(inertia)
+					b.InvInertia = float32(1.0 / inertia)
+					b.derivedInertia = b.Inertia
+					b.derivedCOM = b.CenterOfMass
+				}
 			}
 		}
 	}
 	if b.InvMass == 0 && b.Mass > 0 {
 		b.InvMass = 1 / b.Mass
 	}
+	if b.LockRotation {
+		b.InvInertia = 0
+		b.AngularVel = 0
+		b.torque = 0
+		return
+	}
+	if b.Inertia == b.derivedInertia && b.CenterOfMass != b.derivedCOM {
+		b.Inertia = 0
+		b.InvInertia = 0
+	}
 	if b.InvInertia == 0 {
 		if b.Inertia > 0 {
 			b.InvInertia = 1 / b.Inertia
 		} else if b.Mass > 0 {
-			var inertia float64
-			switch b.Shape.Kind {
-			case ShapeBox:
-				w, h := float64(b.Shape.Box.W), float64(b.Shape.Box.H)
-				inertia = float64(b.Mass) * (float64(w*w) + float64(h*h)) / 12.0
-			case ShapeCircle:
-				r := float64(b.Shape.Circle.R)
-				inertia = 0.5 * float64(b.Mass) * r * r
-			default:
-				inertia = float64(b.Shape.MomentOfInertia(b.Mass))
-			}
-			if inertia > 0 {
+			if inertia := b.computeDerivedInertia(); inertia > 0 {
 				b.Inertia = float32(inertia)
 				b.InvInertia = float32(1.0 / inertia)
 				b.derivedInertia = b.Inertia
+				b.derivedCOM = b.CenterOfMass
 			}
 		}
 	}
@@ -545,6 +589,16 @@ type RigidWorld struct {
 	OnContact func(ContactEvent)
 	// OnSensor is invoked at the end of Step for each of SensorEvents, in order.
 	OnSensor func(SensorEvent)
+	// ShouldCollide is an optional custom collision filter invoked in
+	// deterministic pair order (RigidWorld.Bodies order, index(a) < index(b))
+	// across contacts, continuous collision, and sensor overlaps. Returning
+	// false suppresses collision and sensor events between a and b.
+	ShouldCollide func(a, b *RigidBody) bool
+	// PreSolve is an optional callback invoked in deterministic manifold order
+	// after contact detection and before solving, allowing contacts to be
+	// disabled or their Friction, Restitution, and TangentSpeed to be overridden
+	// for the current Step.
+	PreSolve func(*PreSolveContact)
 
 	// Tiles is an optional tile grid whose TileSolid cells collide with the dynamic bodies from every side and whose TileOneWay cells hold them up from above only. A tile's sides that a neighbouring solid tile covers never push a body, so bodies slide and roll across the seams of a tiled floor or wall. Tiles collide by TileLayer and TileMask like a body (or its TileGridLayers / TileGridCellLayers), and with TileFriction and TileRestitution (overridden per cell when it implements TileGridSurface).
 	Tiles TileGrid
@@ -582,6 +636,11 @@ type RigidWorld struct {
 	// sensing lists the sensors and the bodies overlapping them after the last Step, in pair order; sensorEvents are the changes that Step found.
 	sensing      []rigidSense
 	sensorEvents []SensorEvent
+
+	// userIgnored holds explicit pair collision exceptions registered via IgnoreCollision (stored symmetrically as {a, b} and {b, a}).
+	userIgnored map[[2]*RigidBody]struct{}
+	// oneWayPassThrough tracks overlapping (body, oneWayBody) pairs that entered from behind so they continue passing through without snapping until separation clears.
+	oneWayPassThrough map[[2]*RigidBody]struct{}
 
 	nextBodyID    uint64
 	nextTriggerID uint64
@@ -647,18 +706,23 @@ func (w *RigidWorld) AddBody(bodies ...*RigidBody) {
 				b.GravityScale = 1
 			}
 			b.gravityScaleSet = true
+			if !b.AllowSleep && !b.allowSleepSet {
+				b.AllowSleep = true
+			}
+			b.allowSleepSet = true
 			w.ensureBodyID(b)
 			w.Bodies = append(w.Bodies, b)
 		}
 	}
 }
 
-// RemoveBody deletes the first occurrence of b from w.Bodies, preserving the order of remaining bodies, and wakes any sleeping bodies that touched or were jointed to b.
+// RemoveBody deletes the first occurrence of b from w.Bodies, preserving the order of remaining bodies, cleans up any pair collision exceptions referencing b, and wakes any sleeping bodies that touched or were jointed to b.
 func (w *RigidWorld) RemoveBody(b *RigidBody) bool {
 	for i, existing := range w.Bodies {
 		if existing == b {
 			w.Bodies = append(w.Bodies[:i], w.Bodies[i+1:]...)
 			if b != nil {
+				w.cleanupBodyPairs(b)
 				w.wakePartners(b)
 			}
 			return true
@@ -799,6 +863,9 @@ func (w *RigidWorld) trySkipSleepingStep() bool {
 		len(w.contactEvents) != 0 ||
 		len(w.sensorEvents) != 0 ||
 		len(w.jointBreakEvents) != 0 ||
+		len(w.oneWayPassThrough) != 0 ||
+		w.ShouldCollide != nil ||
+		w.PreSolve != nil ||
 		w.GravityX != w.sleepStableGX ||
 		w.GravityY != w.sleepStableGY {
 		w.allSleepingStable = false
@@ -831,7 +898,9 @@ func (w *RigidWorld) trySkipSleepingStep() bool {
 			if !b.gravityScaleSet && scale == 0 {
 				scale = 1
 			}
-			if !b.sleeping || b.Kinematic || disableSleep ||
+			if !b.sleeping || b.Kinematic || disableSleep || !b.allowsSleep() ||
+				(b.LockRotation && b.InvInertia != 0) ||
+				(!b.LockRotation && b.InvInertia == 0 && b.Mass > 0) ||
 				b.VX != 0 || b.VY != 0 || b.AngularVel != 0 ||
 				b.forceX != 0 || b.forceY != 0 || b.torque != 0 ||
 				b.sleepEnv != (AreaEffect{GravityX: gx * scale, GravityY: gy * scale}) {
@@ -902,7 +971,8 @@ func (w *RigidWorld) Step(dt time.Duration) {
 		if b == nil {
 			starts = append(starts, rigidPose{})
 		} else {
-			starts = append(starts, rigidPose{x: b.X, y: b.Y, angle: b.Angle})
+			comX, comY := b.solverPivot()
+			starts = append(starts, rigidPose{x: b.X, y: b.Y, angle: b.Angle, comX: comX, comY: comY})
 		}
 	}
 	w.scratch.starts = starts
@@ -914,8 +984,9 @@ func (w *RigidWorld) Step(dt time.Duration) {
 	gx, gy := float64(w.GravityX), float64(w.GravityY)
 	restitutionThresh := max(1.0, 2.0*detmath.Hypot(gx, gy)*h)
 	pairs := w.broadphase()
-	pairs = w.wakeTouched(pairs)
-	manifolds := w.detectContacts(pairs, h, subH, ignoredPairs)
+	pairs = w.wakeTouched(pairs, ignoredPairs)
+	manifolds := w.detectContacts(pairs, gx, gy, h, subH, ignoredPairs)
+	manifolds = w.applyPreSolve(manifolds)
 	w.updateContactEvents(manifolds, ignoredPairs)
 
 	// Size deltas once and reset only movable (awake dynamic + kinematic) entries.
@@ -1055,9 +1126,7 @@ func (w *RigidWorld) Step(dt time.Duration) {
 					b.targetPending = false
 				} else {
 					d := &deltas[i]
-					b.X = float32(float64(b.X) + float64((float64(b.VX)+d.pvx)*subH))
-					b.Y = float32(float64(b.Y) + float64((float64(b.VY)+d.pvy)*subH))
-					b.Angle = float32(float64(b.Angle) + float64((float64(b.AngularVel)+d.pav)*subH))
+					b.integrateStepPose(float64(b.VX)+d.pvx, float64(b.VY)+d.pvy, float64(b.AngularVel)+d.pav, subH)
 				}
 				updateBodyDelta(&deltas[i], b, starts[i])
 			}
@@ -1194,6 +1263,9 @@ func (w *RigidWorld) Step(dt time.Duration) {
 		len(w.contactEvents) == 0 &&
 		len(w.sensorEvents) == 0 &&
 		len(w.jointBreakEvents) == 0 &&
+		len(w.oneWayPassThrough) == 0 &&
+		w.ShouldCollide == nil &&
+		w.PreSolve == nil &&
 		len(w.bp.entries) == len(w.Bodies)
 	if w.allSleepingStable {
 		w.sleepStableCount = len(w.Bodies)
@@ -1203,10 +1275,11 @@ func (w *RigidWorld) Step(dt time.Duration) {
 }
 
 func updateBodyDelta(d *rigidBodyDelta, b *RigidBody, start rigidPose) {
-	d.dx = float64(b.X) - float64(start.x)
-	d.dy = float64(b.Y) - float64(start.y)
+	comX, comY := b.solverPivot()
+	d.dx = comX - start.comX
+	d.dy = comY - start.comY
 	da := float64(b.Angle) - float64(start.angle)
-	if da == 0 || b.Shape.Kind == ShapeCircle {
+	if da == 0 || (b.Shape.Kind == ShapeCircle && b.CenterOfMass == (core.Point{})) {
 		d.sinDA = 0
 		d.cosDA = 1
 	} else {
@@ -1302,24 +1375,68 @@ func (w *RigidWorld) evaluateBreakableJoints() bool {
 	return brokeAny
 }
 
-// detectContacts returns the contact manifolds of the candidate pairs in which at least one body is awake and dynamic, neither is a sensor and no joint in ignoredPairs keeps them apart, in pair order, followed by those of each awake dynamic body with Tiles in body order, all prepared for solving.
-func (w *RigidWorld) detectContacts(pairs []uint64, h, subH float64, ignoredPairs map[[2]*RigidBody]struct{}) []rigidManifold {
+// detectContacts returns the contact manifolds of the candidate pairs in which at least one body is awake and dynamic, neither is a sensor and no joint, pair exception, ShouldCollide hook, or one-way pass-through keeps them apart, in pair order, followed by those of each awake dynamic body with Tiles in body order, all prepared for solving.
+func (w *RigidWorld) detectContacts(pairs []uint64, gx, gy, h, subH float64, ignoredPairs map[[2]*RigidBody]struct{}) []rigidManifold {
 	manifolds := w.scratch.manifolds[:0]
+	var nextPass map[[2]*RigidBody]struct{}
+	hasHeldIndex := false
+	heldPair := func(a, b *RigidBody) bool {
+		if !hasHeldIndex {
+			hasHeldIndex = true
+			if w.scratch.touchIndex == nil {
+				w.scratch.touchIndex = make(map[rigidTouchKey]int, len(w.touching))
+			}
+			clear(w.scratch.touchIndex)
+			for i, t := range w.touching {
+				w.scratch.touchIndex[rigidTouchKey{a: t.a, b: t.b}] = i
+			}
+		}
+		if _, ok := w.scratch.touchIndex[rigidTouchKey{a: a, b: b}]; ok {
+			return true
+		}
+		if _, ok := w.scratch.touchIndex[rigidTouchKey{a: b, b: a}]; ok {
+			return true
+		}
+		return false
+	}
 	for _, key := range pairs {
 		a, b := w.Bodies[int(key>>32)], w.Bodies[int(uint32(key))]
 		if (!a.awakeDynamic() && !b.awakeDynamic()) || a.Sensor || b.Sensor {
 			continue
 		}
-		if ignoredPairs != nil {
-			if _, skip := ignoredPairs[[2]*RigidBody{a, b}]; skip {
-				continue
-			}
+		if w.isPairIgnored(a, b, ignoredPairs) || !w.shouldCollidePair(a, b) {
+			continue
 		}
 		first := len(manifolds)
 		manifolds = collideRigidPair(a, b, manifolds)
+		if plat, dyn, platIsA := oneWayBodyOf(a, b); plat != nil && len(manifolds) > first {
+			var passThrough bool
+			manifolds, passThrough = w.filterOneWayPair(manifolds, first, a, b, plat, dyn, platIsA, gx, gy, h, heldPair(a, b))
+			if passThrough {
+				if nextPass == nil {
+					nextPass = w.scratch.nextOneWayPass
+					if nextPass == nil {
+						nextPass = make(map[[2]*RigidBody]struct{}, 8)
+						w.scratch.nextOneWayPass = nextPass
+					} else {
+						clear(nextPass)
+					}
+				}
+				nextPass[[2]*RigidBody{a, b}] = struct{}{}
+				nextPass[[2]*RigidBody{b, a}] = struct{}{}
+			}
+		}
 		for k := first; k < len(manifolds); k++ {
 			prepareManifold(&manifolds[k], h, subH)
 		}
+	}
+	if len(nextPass) > 0 {
+		// Swap scratch map into w.oneWayPassThrough (keep previous map as scratch).
+		old := w.oneWayPassThrough
+		w.oneWayPassThrough = nextPass
+		w.scratch.nextOneWayPass = old
+	} else if len(w.oneWayPassThrough) > 0 {
+		clear(w.oneWayPassThrough)
 	}
 	manifolds = w.detectTileContacts(manifolds, h, subH)
 	w.scratch.manifolds = manifolds
@@ -1382,12 +1499,15 @@ func prepareManifold(m *rigidManifold, h, subH float64) {
 		m.hasSurfaceVel = true
 	}
 
+	pivAX, pivAY := a.solverPivot()
+	pivBX, pivBY := b.solverPivot()
+
 	for i := range m.count {
 		cp := &m.points[i]
-		cp.rAx = cp.px - float64(a.X)
-		cp.rAy = cp.py - float64(a.Y)
-		cp.rBx = cp.px - float64(b.X)
-		cp.rBy = cp.py - float64(b.Y)
+		cp.rAx = cp.px - pivAX
+		cp.rAy = cp.py - pivAY
+		cp.rBx = cp.px - pivBX
+		cp.rBy = cp.py - pivBY
 		if bodySurfA {
 			svx, svy := rigidSurfaceVelocityAt(a, cp.px, cp.py)
 			cp.surfVX -= svx

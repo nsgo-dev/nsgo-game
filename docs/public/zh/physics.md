@@ -124,7 +124,7 @@ _ = topDown.OnWall
 
 - **接触面分类**：`SlideResult` 返回 `OnFloor`、`OnWall`、`OnCeiling`、`OnLeftWall`、`OnRightWall`、`FloorNormal`、`WallNormal`、`CeilingNormal`、`Travel` 以及按碰撞顺序排列的 `Collisions`。可通过 `MoveOptions.UpX`/`UpY` 与 `FloorMaxAngle` 配置自定义重力方向或可行走坡度上限，或设为 `Mode: MotionFloating` 用于俯视角移动（所有接触均视作墙壁）。
 - **零分配缓冲复用**：`World.MoveAndSlide` 与 `World.MoveAndSlideWith` 复用 `World` 内部暂存切片（会在该 `World` 的下一次调用时覆盖），`CharacterBody.Move` 与 `CharacterBody.MoveWorld` 复用 `CharacterBody` 内部暂存切片。若需跨多次调用保留接触列表，请传入自有结果结构体调用 `World.MoveAndSlideInto`、`World.MoveAndSlideWithInto`、`CharacterBody.MoveInto` 或 `CharacterBody.MoveWorldInto`。
-- **单向物体**：任意 `Body` 均可设置 `Body.OneWay = true`（不限于瓦片或 `MovingPlatform`），允许角色从下方或侧面穿过、站在其朝上一侧表面，并在 `Body.OneWayDrop = true` 时向下穿过。`Body.OneWay` 会完整保存在 `WorldSnapshot` 与 `World.Checksum` 中。
+- **单向物体与碰撞豁免**：任意 `Body`（以及 `World.RigidWorld` 中的静态 `RigidBody`）均可设置 `OneWay = true`，并可选配置 `OneWayNormalX`/`OneWayNormalY`（`Body` 默认沿用 `MoveOptions.Up`，`RigidBody` 默认沿用按 `Angle` 旋转后的局部上方 `(0, -1)`）与 `OneWayMargin`，允许角色从背面穿过、落在阻挡面一侧，并在 `Body.OneWayDrop = true` 时向下穿过。可通过 `World.IgnoreCollision(a, b)`、`World.AllowCollision(a, b)` 与 `World.IsCollisionIgnored(a, b)` 为指定 `Body` 对关闭或恢复碰撞。单向配置与豁免对均完整保存在 `WorldSnapshot` 与 `World.Checksum` 中。
 - **`CharacterBody` 集成**：设置 `CharacterBody.World = world` 或调用 `CharacterBody.MoveWorld(world, slopes, platforms, dt)` 后，平台角色会在保留斜坡与移动平台的同时，与门、方块、单向物体及静态刚体正常碰撞。
 
 ## World 空间查询与射线检测
@@ -249,11 +249,22 @@ water := &physics.Trigger{
 }
 rigidWorld.AddTrigger(water)
 ```
+## 刚体控制、碰撞豁免与求解钩子
+
+`RigidBody` 与 `RigidWorld` 提供逐刚体求解控制、碰撞对豁免及确定性求解前回调：
+
+- **锁定旋转**：将动态刚体的 `RigidBody.LockRotation` 设为 `true` 后，`Step` 会始终保持 `InvInertia == 0`，使偏心碰撞、冲量、力矩、关节与连续碰撞检测均不产生旋转，同时保留显式设置的 `Angle`；清除 `LockRotation` 后会重新计算转动惯量。
+- **逐刚体休眠控制**：动态刚体默认允许休眠（包括零值初始化的结构体字面量）。调用 `b.SetAllowSleep(false)` 会立即唤醒刚体并保持其所在接触/关节岛持续苏醒，同时不影响其他岛休眠；调用 `b.EffectiveAllowSleep()` 可查询生效状态。
+- **自定义质心**：调用 `b.SetCenterOfMass(local)`（或直接设置 `CenterOfMass`）可相对于 `(X, Y)` 指定动态刚体的局部质心，避免 `ensureLocal` 用 `Shape.Centroid()` 覆盖位姿，并按平行轴定理自动平移推导出的转动惯量、绕 `b.WorldCenterOfMass()` 旋转。调用 `b.ClearCenterOfMass()` 可恢复默认质心。
+- **单向刚体平台**：在静态或运动学 `RigidBody` 上设置 `OneWay = true`（可选指定世界空间法线 `OneWayNormalX`/`OneWayNormalY`，零值默认采用按 `Angle` 旋转的 `(0, -1)`，并可配置 `OneWayMargin`），动态刚体与连续碰撞检测会从阻挡面落稳（并计入移动平台的相对速度），而从背面进入时会平滑穿过，不会在重叠中途弹出。
+- **碰撞对豁免**：调用 `RigidWorld.IgnoreCollision(a, b)` / `AllowCollision(a, b)` / `IsCollisionIgnored(a, b)` 可针对指定刚体对关闭或恢复接触、连续碰撞检测与传感器重叠。豁免状态变更会自动唤醒受影响的休眠岛、在 `RemoveBody` 时自动清理，并随快照持久化。
+- **确定性回调钩子**：设置 `RigidWorld.ShouldCollide func(a, b *RigidBody) bool`（在接触、连续碰撞检测与传感器路径中严格按 `RigidWorld.Bodies` 索引升序调用）可动态过滤碰撞对；设置 `RigidWorld.PreSolve func(*PreSolveContact)` 可在求解前检查接触流形、调用 `c.Disable()` 禁用当前步接触，或覆盖经安全裁剪的逐帧 `Friction`、`Restitution` 与 `TangentSpeed`（传送带效果）。
+
 ## 快照、回滚与跨架构确定性
 
 `World` 与 `RigidWorld` 支持完整的世界状态快照以及跨 CPU 架构（amd64 与 arm64）的比特级确定性：
 
-- **`Save() / Restore(snap) / Checksum()`**：`World.Save()` 返回带版本号的 `WorldSnapshot`（`SnapshotVersion`），完整记录重力、瓦片网格、刚体、触发器以及逐触发器的 enter/stay/exit 追踪状态。`RigidWorld.Save()` 返回 `RigidWorldSnapshot`，记录重力、求解器配置、刚体（含待结算的力/力矩累加器、重力缩放标记、休眠状态与计时，以及求解器为 `Polygon`、`Capsule`、`Segment`、`Chain` 与 `Compound` 形状旋转所用的局部空间几何）、运动学与传感器标记及运动学目标、热启动接触缓存（含复合体子夹具索引）、`*Grid` 类型的 `Tiles` 及其瓦片设置、`ContactEvents` 与 `SensorEvents` 所依据的接触与传感器重叠状态、休眠设置、触发器/区域、关节断裂事件，以及所有内置关节（含绳索/区间模式的 `DistanceJoint`、`SpringJoint`、`RevoluteJoint`、`PrismaticJoint`、`WeldJoint`、`WheelJoint`、`MouseJoint`、`MotorJoint`、`FrictionJoint`、`GearJoint` 与 `PulleyJoint`，及其限位、马达、位置伺服驱动、弹簧、反作用冲量和断裂阈值；详见 [2D 刚体与关节](physics2d-rigid.md)）。
+- **`Save() / Restore(snap) / Checksum()`**：`World.Save()` 返回带版本号的 `WorldSnapshot`（`SnapshotVersion`），完整记录重力、瓦片网格、物体（含定向 `OneWay` 字段）、豁免碰撞对、触发器以及逐触发器的 enter/stay/exit 追踪状态。`RigidWorld.Save()` 返回 `RigidWorldSnapshot`，记录重力、求解器配置、刚体（含待结算的力/力矩累加器、重力缩放标记、`LockRotation`、逐刚体 `AllowSleep`、自定义 `CenterOfMass`、`OneWay` 字段、休眠状态与计时，以及求解器为 `Polygon`、`Capsule`、`Segment`、`Chain` 与 `Compound` 形状旋转所用的局部空间几何）、运动学与传感器标记及运动学目标、豁免碰撞对与进行中的单向穿透对、热启动接触缓存（含复合体子夹具索引）、`*Grid` 类型的 `Tiles` 及其瓦片设置、`ContactEvents` 与 `SensorEvents` 所依据的接触与传感器重叠状态、休眠设置、触发器/区域、关节断裂事件，以及所有内置关节（含绳索/区间模式的 `DistanceJoint`、`SpringJoint`、`RevoluteJoint`、`PrismaticJoint`、`WeldJoint`、`WheelJoint`、`MouseJoint`、`MotorJoint`、`FrictionJoint`、`GearJoint` 与 `PulleyJoint`，及其限位、马达、位置伺服驱动、弹簧、反作用冲量和断裂阈值；详见 [2D 刚体与关节](physics2d-rigid.md)）。
 - **纯文本 JSON 序列化**：`WorldSnapshot` 和 `RigidWorldSnapshot` 可直接使用 `encoding/json` 序列化与反序列化，不使用 `encoding/gob` 或自定义二进制格式。
 - **原地保留指针与回调**：`Restore` 仅按身份匹配当前存活的 `*Body`、`*RigidBody`、`*Trigger` 与 `Joint` 指针——优先使用物体或触发器的非零 `ID`，当 `ID` 为 `0` 时（以及对于关节）使用世界在添加或保存时分配的单调递增内部 ID——绝不按切片索引匹配。在 `Save` 与 `Restore` 之间增删物体、触发器或关节均安全：存活指针会保持各自的状态、`UserData` 与触发器回调（`OnEnter`/`OnStay`/`OnExit`）而不会串用到其他实体，快照中不存在的指针会从世界中移除（分离），而快照中找不到存活指针的条目会分配新实例（`UserData == nil`）。若回滚重新创建了此前被移除的物体或触发器，请为其设置稳定的非零 `ID`（或 `Tag`），并在 `Restore` 后遍历 `World.Bodies` / `RigidWorld.Bodies`（或 `Triggers`）为 `UserData == nil` 的实例重新绑定游戏实体。
 - **跨架构确定性**：所有步进求解器、积分、关节、窄相碰撞与区域计算路径，以及 `SoftWorld` 的 XPBD 步进、`CharacterBody` 移动、`MoveAndSlide` 与瓦片查询，都避免了 arm64 融合乘加（`FMADD`/`FMSUB`）收缩及含 FMA 的标准库超越函数，因此在第 100 步保存、推进到第 200 步、恢复并再次推进到第 200 步时，在 amd64 与 arm64 上都会得到比特完全一致的位置、速度、接触、事件与 `Checksum()` 值。
