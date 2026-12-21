@@ -192,13 +192,17 @@ func (s *State) MarshalSnapshot() ([]byte, error) {
 }
 
 // UnmarshalSnapshot replaces s with the complete State encoded by
-// MarshalSnapshot, refusing malformed JSON, unknown fields, empty field names,
-// or unknown View values.
+// MarshalSnapshot, refusing malformed JSON, null, non-object values, unknown
+// fields, empty field names, or unknown View values.
 func (s *State) UnmarshalSnapshot(data []byte) error {
 	if s == nil {
 		return ErrMalformedPacket
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ErrMalformedPacket
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	var snap stateSnapshot
 	if err := dec.Decode(&snap); err != nil {

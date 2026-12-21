@@ -342,3 +342,69 @@ func TestListenHostSetChannelConfigLoopbackAndCloseInEventLoop(t *testing.T) {
 		t.Fatalf("second Close via Local(): %v", err)
 	}
 }
+
+func TestListenHostDetachConcurrentSendAndCloseDetachNil(t *testing.T) {
+	// Close followed by Detach must return nil (never leak an already-closed transport).
+	hub1 := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv1 := hub1.AddPeer(1)
+	host1 := netplay.NewListenHost(srv1)
+	if err := host1.Close(); err != nil {
+		t.Fatalf("host1.Close: %v", err)
+	}
+	if detached := host1.Detach(); detached != nil {
+		t.Fatalf("Detach after Close = %T, want nil", detached)
+	}
+
+	// Concurrent Detach + Server().Send / SendMany / Local().Send must be -race clean.
+	hub2 := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv2 := hub2.AddPeer(1)
+	_ = hub2.AddPeer(2)
+	host2 := netplay.NewListenHost(srv2)
+
+	var wg sync.WaitGroup
+	var detachedCh = make(chan netplay.Transport, 4)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 40 {
+				_ = host2.Server().Send(2, netplay.ChannelReliableOrdered, []byte("hi"))
+				_, _ = netplay.SendMany(host2.Server(), []netplay.PeerID{host2.LocalID(), 2}, netplay.ChannelUnreliable, []byte("many"))
+				_ = host2.Local().Send(host2.ServerID(), netplay.ChannelUnreliable, []byte("local"))
+				_ = host2.Server().Peers()
+			}
+		}()
+	}
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			detachedCh <- host2.Detach()
+		}()
+	}
+	wg.Wait()
+	close(detachedCh)
+
+	nonNil := 0
+	var got netplay.Transport
+	for tr := range detachedCh {
+		if tr != nil {
+			nonNil++
+			got = tr
+		}
+	}
+	if nonNil != 1 || got != srv2 {
+		t.Fatalf("Detach returned %d non-nil transports (got=%v), want exactly 1 matching srv2", nonNil, got)
+	}
+	// Detached underlying transport must still be usable and not closed.
+	if err := srv2.Send(2, netplay.ChannelReliableOrdered, []byte("still-open")); err != nil {
+		t.Fatalf("srv2.Send after Detach: %v", err)
+	}
+	// Close after Detach must be a no-op and leave srv2 open.
+	if err := host2.Close(); err != nil {
+		t.Fatalf("host2.Close after Detach: %v", err)
+	}
+	if err := srv2.Send(2, netplay.ChannelReliableOrdered, []byte("still-open-2")); err != nil {
+		t.Fatalf("srv2.Send after host2.Close post-Detach: %v", err)
+	}
+}
