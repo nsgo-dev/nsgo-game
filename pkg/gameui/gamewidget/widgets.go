@@ -241,7 +241,13 @@ type Label struct {
 	// Overrun selects how text exceeding the label's inner width or MaxLines is clipped or ellipsized.
 	Overrun text.Overrun
 	// MaxLines caps the number of visible lines when > 0 (0 means unlimited when wrapping).
-	MaxLines       int
+	MaxLines int
+	// MaxHeight optionally caps the text fit box height in points when > 0; when 0 and FitToBox is true, the label's inner height is used.
+	MaxHeight float32
+	// FitToBox deterministically scales overflowing text down within [MinScale, 1] of Font.Size to fit the label's inner box, falling back to Overrun at MinScale.
+	FitToBox bool
+	// MinScale sets the lower scale factor bound for FitToBox relative to Font.Size (in (0, 1]; <= 0 defaults to 0.1).
+	MinScale       float32
 	Width          float32
 	Height         float32
 	MinWidth       float32
@@ -297,6 +303,12 @@ type Button struct {
 	Overrun text.Overrun
 	// MaxLines caps the number of visible lines when > 0 (0 means unlimited when wrapping).
 	MaxLines int
+	// MaxHeight optionally caps the text fit box height in points when > 0; when 0 and FitToBox is true, the button's inner height is used.
+	MaxHeight float32
+	// FitToBox deterministically scales overflowing text down within [MinScale, 1] of Font.Size to fit the button's inner box, falling back to Overrun at MinScale.
+	FitToBox bool
+	// MinScale sets the lower scale factor bound for FitToBox relative to Font.Size (in (0, 1]; <= 0 defaults to 0.1).
+	MinScale float32
 	// Variation names a Theme.Styles entry that styles this button in place of the theme's button style.
 	Variation      string
 	TextColor      core.Color

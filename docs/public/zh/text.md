@@ -50,8 +50,12 @@ font.Draw(d, "PRESS START TO CONTINUE", 160, 120, text.Options{
 
 | 字段 | 行为 |
 | --- | --- |
-| `MaxWidth` | 大于 `0` 时按 `MaxWidth` 点自动换行，并将 `AlignCenter`/`AlignRight`/`AlignStart`/`AlignEnd` 对齐在 `[x, x+MaxWidth]` 内；`<= 0` 时不换行，直接相对 `x` 对齐（以 `x` 为中心或右边缘）。 |
-| `Align` | `AlignLeft`（默认）、`AlignCenter`、`AlignRight`、`AlignStart`（LTR 段落左对齐、RTL 段落右对齐）或 `AlignEnd`（LTR 段落右对齐、RTL 段落左对齐）。 |
+| `MaxWidth` | 大于 `0` 时按 `MaxWidth` 点自动换行，并将 `AlignCenter`/`AlignRight`/`AlignStart`/`AlignEnd`/`AlignJustify` 对齐在 `[x, x+MaxWidth]` 内；`<= 0` 时不换行，直接相对 `x` 对齐（以 `x` 为中心或右边缘）。 |
+| `MaxHeight`、`FitToBox`、`MinScale` | 开启 `FitToBox` 且设置了 `MaxWidth > 0` 或 `MaxHeight > 0` 时，在 `[MinScale, Scale]` 范围内确定性二分缩小溢出文本以适配盒框，在 `MinScale` 处仍溢出时回退到 `Overrun`（`MinScale <= 0` 默认为 `Scale` 的 10%）。 |
+| `Align` | `AlignLeft`（默认）、`AlignCenter`、`AlignRight`、`AlignStart`（LTR 左对齐、RTL 右对齐）、`AlignEnd`（LTR 右对齐、RTL 左对齐）或 `AlignJustify`（非末行自动换行通过空格或无空格中日韩字间空隙两端对齐，段落末行与单行保持 `AlignStart`）。 |
+| `TabWidth`、`TabStops` | 将 `'\t'` 对齐到下一个显式 `TabStops` 位置或固定间隔 `TabWidth` 的倍数（默认四倍空格宽），在测量、换行、布局和绘制间保持一致。 |
+| `Gradient` | 可选 `*TextGradient`（`VerticalGradient`、`HorizontalGradient`、`LinearGradient`），在整个文本块或按行（`PerLine`）绘制多色标线性渐变填充。 |
+| `WritingMode` | `WritingHorizontal`（默认）或 `WritingVerticalRL`（传统中日韩竖排：列内自上而下、列间自右向左，按 `MaxHeight` 折列并使用竖排标点形式或顺时针旋转 90°）。 |
 | `Scale` | 缩放字形位置与尺寸（`0` 表示 `1`，负值不绘制）。 |
 | `Alpha` | 不透明度 `[0, 1]`（`0` 表示 `1`，负值不绘制）。 |
 | `LineSpacing` | 行间额外垂直间距，单位为点。 |
@@ -216,3 +220,13 @@ _ = boxSize
 - **软连字符、不换行空格与东南亚脚本**：不换行空格（`U+00A0`）与词连接符（`U+2060`）保持词组不断开；软连字符（`U+00AD`）未断行时隐藏，仅在恰好断于其后时渲染为 `-`；无空格的泰语、老挝语、高棉语和缅甸语连续片段按正字法音节边界断行，不会把组合音标、声调或前置元音与基辅音拆开。
 - **`Overrun` 与 `MaxLines`**：通过 `MaxLines`（`> 0`）限制最大可见行数，并用 `OverrunClip`、`OverrunEllipsis` 或 `OverrunWordEllipsis` 控制超限截断（默认 `OverrunNone` 不截断）。位图与 SDF 字体包含 `U+2026` 时使用 `…`，否则自动回退为 `...`；平台文本使用 `…`。从右向左（RTL）文本（`DirectionRTL` 或自动检测为 RTL）会在截断后再按双向规则重排，使省略号落在视觉左端。
 - **独立辅助函数**：可调用 `LayoutLines` 搭配任意宽度测量函数复用同一套 UAX #14 换行与溢出引擎，用 `LineBreakOpportunities` 直接查询断行字节偏移，或继续使用按字符数计数的 `BreakLines` 与 `Ellipsize`。
+
+## 两端对齐、自适应缩放、制表位、渐变填充与竖排中日韩布局
+
+位图字体（`Options`）、SDF 字体（`SDFOptions`）、平台文本（`PlatformStyle`）与富文本（`RichOptions` 及 `[justify]...[/justify]`）共享五项排版增强（`gameui.Label`、`gameui.Button` 与 `gameui.RichLabel` 同步支持 `MaxHeight`、`FitToBox` 与 `MinScale`）：
+
+- **两端对齐（`AlignJustify`）**：在非末行软换行上将剩余宽度均匀分配到词间空格（无空格中日韩文本分配到字间空隙），同时让段落末行、显式换行与单行文本按双向基方向保持 `AlignStart` 对齐。
+- **2D 适配盒框自动缩放（`FitToBox`、`MaxHeight`、`MinScale`）**：在 `[MinScale, Scale]`（或 `Size`/`Font.Size` 的 `[MinScale, 1]` 倍率）内确定性二分搜索最大可用缩放比以适配 `(MaxWidth, MaxHeight)`，在 `MinScale` 处仍溢出时回退至 `Overrun` 截断。
+- **制表位（`TabWidth`、`TabStops`）**：将 `'\t'` 展开至显式列停靠点或固定间隔倍数，在测量、自动换行、富文本命中测试与渲染之间完全一致。
+- **渐变填充（`TextGradient`）**：在预乘 alpha 安全空间中采样钳制于 `[0, 1]` 的多色标线性渐变，覆盖 BMFont、SDF（正确叠加在描边之上）、平台文本（`core.CanvasLinear`）及富文本（保留显式 `[color=...]` 覆盖）。
+- **竖排中日韩布局（`WritingVerticalRL`）**：按自上而下、自右向左排布竖列，依据 `MaxHeight` 配合 UAX #14 禁则自动折列；位图/SDF 字体优先使用竖排表现形式字形，缺失或平台文本路径自动将横排括号与破折号顺时针旋转 90°。

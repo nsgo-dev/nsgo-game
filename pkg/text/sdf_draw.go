@@ -13,23 +13,37 @@ import (
 type SDFOptions struct {
 	// Effects configures outline (in points, used when Outline and OutlineColor below are both 0), drop shadow, underline, and strikethrough.
 	Effects TextEffects
+	// Gradient applies a multi-stop linear gradient fill to rendered text when active.
+	Gradient *TextGradient
 	// Size is the em size the text is drawn at, in points; 0 means the font's Size. DrawWorld ignores it and takes the size from WorldText.
 	Size float32
-	// MaxWidth wraps lines to fit within MaxWidth when > 0 and defines the alignment box [x, x+MaxWidth] for centered, right, start, and end alignment, as Options.MaxWidth does. It is in points for Draw and in world units for DrawWorld.
+	// MaxWidth wraps lines to fit within MaxWidth when > 0 and defines the alignment box [x, x+MaxWidth] for centered, right, start, end, and justified alignment, as Options.MaxWidth does. It is in points for Draw and in world units for DrawWorld.
 	MaxWidth float32
-	// Wrap selects how lines break when MaxWidth > 0 (WrapDefault uses WrapWordSmart).
+	// MaxHeight constrains the text box height in points when > 0. Used by FitToBox auto-shrink, height-based overrun capping, and column wrapping in WritingVerticalRL.
+	MaxHeight float32
+	// FitToBox deterministically scales overflowing text down within [MinScale, 1] of Size to fit (MaxWidth, MaxHeight), falling back to Overrun at MinScale.
+	FitToBox bool
+	// MinScale sets the lower scale factor bound for FitToBox relative to Size (in (0, 1]); when <= 0 it defaults to 0.1, and values above 1 clamp to 1.
+	MinScale float32
+	// Wrap selects how lines break when MaxWidth > 0 (or MaxHeight > 0 in WritingVerticalRL). WrapDefault uses WrapWordSmart.
 	Wrap Wrap
 	// LineBreak controls CJK prohibited-character (kinsoku) strictness (LineBreakStrict or LineBreakNormal).
 	LineBreak LineBreakStyle
-	// Overrun controls how text exceeding MaxWidth or MaxLines is clipped or ellipsized.
+	// Overrun controls how text exceeding MaxWidth, MaxHeight, or MaxLines is clipped or ellipsized.
 	Overrun Overrun
-	// MaxLines caps the number of laid-out lines when > 0.
+	// MaxLines caps the number of laid-out lines (or columns in WritingVerticalRL) when > 0.
 	MaxLines int
-	// Direction controls bidirectional visual ordering and logical alignment (AlignStart, AlignEnd) for laid-out paragraphs (DirectionAuto detects each paragraph's base direction from its first strong character).
+	// Direction controls bidirectional visual ordering and logical alignment (AlignStart, AlignEnd, AlignJustify) for laid-out paragraphs (DirectionAuto detects each paragraph's base direction from its first strong character).
 	Direction RichDirection
-	// Align is the horizontal alignment of each line.
+	// Align is the alignment of each line (or column in WritingVerticalRL).
 	Align Align
-	// LineSpacing is extra vertical space between lines, in ems.
+	// WritingMode selects horizontal line layout (WritingHorizontal) or vertical CJK top-to-bottom, right-to-left column layout (WritingVerticalRL).
+	WritingMode WritingMode
+	// TabWidth sets a repeating tab stop interval in points when > 0. When 0 and TabStops is empty, '\t' advances to the next multiple of four space advances.
+	TabWidth float32
+	// TabStops sets explicit tab stop positions in points from the start of a line (or top of a column in WritingVerticalRL).
+	TabStops []float32
+	// LineSpacing is extra vertical space between lines (or horizontal space between columns in WritingVerticalRL), in ems.
 	LineSpacing float32
 	// Color is the text's fill color; 0 means opaque white.
 	Color core.Color
@@ -84,16 +98,27 @@ func (f *SDFFont) emScale(size float32) float32 {
 	return size / f.Size
 }
 
-// layoutOptions returns the Options that lay out text at scale points per atlas pixel: MaxWidth stays in the caller's units, and LineSpacing turns from ems into them.
+// layoutOptions returns the Options that lay out text at scale points per atlas pixel: MaxWidth/MaxHeight stay in the caller's units, and LineSpacing turns from ems into them.
 func (f *SDFFont) layoutOptions(o SDFOptions, scale float32) Options {
+	var minScale float32
+	if finite32(o.MinScale) && o.MinScale > 0 {
+		minScale = scale * o.MinScale
+	}
 	return Options{
+		Gradient:    o.Gradient,
 		MaxWidth:    o.MaxWidth,
+		MaxHeight:   o.MaxHeight,
+		FitToBox:    o.FitToBox,
+		MinScale:    minScale,
 		Wrap:        o.Wrap,
 		LineBreak:   o.LineBreak,
 		Overrun:     o.Overrun,
 		MaxLines:    o.MaxLines,
 		Direction:   o.Direction,
 		Align:       o.Align,
+		WritingMode: o.WritingMode,
+		TabWidth:    o.TabWidth,
+		TabStops:    o.TabStops,
 		Scale:       scale,
 		LineSpacing: o.LineSpacing * f.Size * scale,
 	}
@@ -110,7 +135,7 @@ func (f *SDFFont) MissingRunes(s string) []rune {
 
 // Measure returns the bounding width and height, in points, of s laid out with opts.
 func (f *SDFFont) Measure(s string, opts SDFOptions) core.Size {
-	if f == nil || opts.Size < 0 {
+	if f == nil || !finite32(opts.Size) || opts.Size < 0 {
 		return core.Size{}
 	}
 	return f.layoutFont().Measure(s, f.layoutOptions(opts, f.emScale(opts.Size)))
@@ -118,47 +143,51 @@ func (f *SDFFont) Measure(s string, opts SDFOptions) core.Size {
 
 // Layout computes the placements, in points, of all visible glyphs in s starting at (x, y), the top left of its first line.
 func (f *SDFFont) Layout(s string, x, y float32, opts SDFOptions) []GlyphPlacement {
-	if f == nil || opts.Size < 0 {
+	if f == nil || !finite32(opts.Size) || opts.Size < 0 {
 		return nil
 	}
 	return f.layoutFont().Layout(s, x, y, f.layoutOptions(opts, f.emScale(opts.Size)))
+}
+
+func sdfPlacementAffine(p GlyphPlacement, scale, dx, dy float32) math2d.Affine {
+	if !p.Rotated {
+		return math2d.Affine{A: scale, D: scale, Tx: p.X + dx, Ty: p.Y + dy}
+	}
+	cx := p.X + dx + p.W*0.5
+	cy := p.Y + dy + p.H*0.5
+	return math2d.Affine{
+		A:  0,
+		B:  scale,
+		C:  -scale,
+		D:  0,
+		Tx: cx + p.H*0.5,
+		Ty: cy - p.W*0.5,
+	}
 }
 
 // Draw draws s at (x, y), the top left of its first line, into d, each glyph resolved from the distance field at the size it is drawn at, so it stays sharp at any Size and PixelScale.
 //
 // The current transform of d is not known to Draw: under a scaling transform, set PixelScale to the device pixels a point then covers.
 func (f *SDFFont) Draw(d *core.Drawing, s string, x, y float32, opts SDFOptions) {
-	if f == nil || d == nil || s == "" || opts.Size < 0 || opts.Alpha < 0 {
+	if f == nil || d == nil || s == "" || !finite32(opts.Size) || !finite32(opts.Alpha) || opts.Size < 0 || opts.Alpha < 0 {
 		return
 	}
-	scale := f.emScale(opts.Size)
-	emSize := opts.Size
+	baseScale := f.emScale(opts.Size)
+	lf := f.layoutFont()
+	lo := f.layoutOptions(opts, baseScale)
+	effScale, effSpacing, effTC, maxW, maxH := lf.resolveFontLayoutOptions(s, lo)
+	emSize := effScale * f.Size
 	if emSize <= 0 {
 		emSize = f.Size
 	}
-	lf := f.layoutFont()
-	lo := f.layoutOptions(opts, scale)
-	placements := lf.Layout(s, x, y, lo)
+	c := &bitmapDrawCache{}
+	lf.layoutIntoCacheResolved(c, s, x, y, lo, effScale, effSpacing, effTC, maxW, maxH)
+	placements := c.placements
 	fx := opts.Effects
 	hasLines := fx.Underline || fx.Strike
 	var spans []bitmapLineSpan
 	if hasLines {
-		res := LayoutLines(s, lf.lineLayoutOptions(lo), func(line string) float32 {
-			return lf.measureLogicalLine(line, scale)
-		})
-		lineStep := f.LineHeight*scale + lo.LineSpacing
-		for i, rawLine := range res.Lines {
-			baseDir := resolveBaseDirection(lo.Direction, res.lineDir(i))
-			line := lf.visualLineDir(rawLine, baseDir)
-			w := lf.measureLine(line, scale)
-			if w > 0 {
-				spans = append(spans, bitmapLineSpan{
-					startX: alignedX(x, w, lo.MaxWidth, resolveAlign(lo.Align, baseDir)),
-					width:  w,
-					topY:   y + float32(i)*lineStep,
-				})
-			}
-		}
+		spans = c.lineSpans
 	}
 	if len(placements) == 0 && len(spans) == 0 {
 		return
@@ -176,36 +205,87 @@ func (f *SDFFont) Draw(d *core.Drawing, s string, x, y float32, opts SDFOptions)
 			shadowStyle.outlineColor = fx.ShadowColor
 		}
 		for _, p := range placements {
-			f.drawGlyph(d, p.Glyph, math2d.Affine{A: scale, D: scale, Tx: p.X + sdx, Ty: p.Y + sdy}, ps, shadowStyle)
+			f.drawGlyph(d, p.Glyph, sdfPlacementAffine(p, effScale, sdx, sdy), ps, shadowStyle)
 		}
 		if len(spans) > 0 {
-			f.drawSDFDecorations(d, spans, scale, sdx, sdy, outlinePts, fx.ShadowColor, fx.Underline, fx.Strike)
+			f.drawSDFDecorations(d, spans, effScale, sdx, sdy, outlinePts, fx.ShadowColor, nil, fx.Underline, fx.Strike)
 		}
 	}
 
 	if st.outline > 0 && len(spans) > 0 {
-		f.drawSDFDecorations(d, spans, scale, 0, 0, outlinePts, st.outlineColor, fx.Underline, fx.Strike)
+		f.drawSDFDecorations(d, spans, effScale, 0, 0, outlinePts, st.outlineColor, nil, fx.Underline, fx.Strike)
 	}
 
-	for _, p := range placements {
-		f.drawGlyph(d, p.Glyph, math2d.Affine{A: scale, D: scale, Tx: p.X, Ty: p.Y}, ps, st)
+	if opts.Gradient.Active() {
+		ng := normalizeGradient(opts.Gradient)
+		globalBox, lineBoxes := placementsGradientBoxes(placements, opts.Gradient.PerLine)
+		for _, p := range placements {
+			box := globalBox
+			if opts.Gradient.PerLine {
+				if lb, ok := lineBoxes[p.Line]; ok && lb.valid() {
+					box = lb
+				}
+			}
+			f.drawGlyphGradient(d, p.Glyph, sdfPlacementAffine(p, effScale, 0, 0), ps, st, ng, box)
+		}
+	} else {
+		for _, p := range placements {
+			f.drawGlyph(d, p.Glyph, sdfPlacementAffine(p, effScale, 0, 0), ps, st)
+		}
 	}
 
 	if len(spans) > 0 {
-		f.drawSDFDecorations(d, spans, scale, 0, 0, 0, st.color, fx.Underline, fx.Strike)
+		f.drawSDFDecorations(d, spans, effScale, 0, 0, 0, st.color, opts.Gradient, fx.Underline, fx.Strike)
 	}
 
 	f.endAlpha(d, opts.Alpha)
 }
 
-func (f *SDFFont) drawSDFDecorations(d *core.Drawing, spans []bitmapLineSpan, scale, dx, dy, pad float32, col core.Color, underline, strike bool) {
-	if len(spans) == 0 || (!underline && !strike) || col&0xff == 0 {
+func (f *SDFFont) drawSDFDecorations(d *core.Drawing, spans []bitmapLineSpan, scale, dx, dy, pad float32, col core.Color, grad *TextGradient, underline, strike bool) {
+	useGrad := grad.Active()
+	if len(spans) == 0 || (!underline && !strike) || (!useGrad && col&0xff == 0) {
 		return
 	}
 	d.Save()
-	d.SetFillColor(col)
+	var ng normalizedGradient
+	if useGrad {
+		ng = normalizeGradient(grad)
+		if !grad.PerLine {
+			minX, minY := float32(math.Inf(1)), float32(math.Inf(1))
+			maxX, maxY := float32(math.Inf(-1)), float32(math.Inf(-1))
+			for _, sp := range spans {
+				h := f.LineHeight * scale
+				if sp.vertical {
+					h = sp.height
+				}
+				minX = min(minX, sp.startX)
+				minY = min(minY, sp.topY)
+				maxX = max(maxX, sp.startX+sp.width)
+				maxY = max(maxY, sp.topY+h)
+			}
+			d.SetFillGradient((gradientBox{x: minX, y: minY, w: maxX - minX, h: maxY - minY}).toCanvasLinear(ng))
+		}
+	} else {
+		d.SetFillColor(col)
+	}
 	for _, sp := range spans {
+		if useGrad && grad.PerLine {
+			h := f.LineHeight * scale
+			if sp.vertical {
+				h = sp.height
+			}
+			d.SetFillGradient((gradientBox{x: sp.startX, y: sp.topY, w: sp.width, h: h}).toCanvasLinear(ng))
+		}
 		m := bitmapDecorationMetrics(sp.topY, f.LineHeight, f.Base, scale)
+		if sp.vertical {
+			if underline {
+				d.FillRect(sp.startX+sp.width+dx-pad, sp.topY+dy-pad, m.thickness+2*pad, sp.height+2*pad)
+			}
+			if strike {
+				d.FillRect(sp.startX+sp.width*0.5-m.thickness*0.5+dx-pad, sp.topY+dy-pad, m.thickness+2*pad, sp.height+2*pad)
+			}
+			continue
+		}
 		if underline {
 			d.FillRect(sp.startX+dx-pad, m.underlineY+dy-pad, sp.width+2*pad, m.thickness+2*pad)
 		}
@@ -240,6 +320,43 @@ func (f *SDFFont) drawGlyph(d *core.Drawing, g Glyph, m math2d.Affine, pixelScal
 	iw := float32(e.img.Pixels.Rect.Dx())
 	ih := float32(e.img.Pixels.Rect.Dy())
 	// The image's pixel (i, j) is the glyph's atlas point (i/q, j/q).
+	inv := 1 / e.scale
+	if m.B == 0 && m.C == 0 && m.A > 0 && m.D > 0 {
+		d.DrawImageFrom(e.img, 0, 0, iw, ih, m.Tx, m.Ty, iw*inv*m.A, ih*inv*m.D)
+		return
+	}
+	d.Save()
+	d.Transform(m.A*inv, m.B*inv, m.C*inv, m.D*inv, m.Tx, m.Ty)
+	d.DrawImageFrom(e.img, 0, 0, iw, ih, 0, 0, iw, ih)
+	d.Restore()
+}
+
+func (f *SDFFont) drawGlyphGradient(d *core.Drawing, g Glyph, m math2d.Affine, pixelScale float32, st sdfStyle, ng normalizedGradient, box gradientBox) {
+	det := m.A*m.D - m.B*m.C
+	scale := float32(math.Sqrt(math.Abs(float64(det)))) * pixelScale
+	if !(scale > 0) || math.IsInf(float64(scale), 0) {
+		return
+	}
+	halfLen := (math.Abs(ng.dx)*float64(box.w) + math.Abs(ng.dy)*float64(box.h)) * 0.5
+	var t0, dtX, dtY float64
+	if halfLen > 1e-6 {
+		bcx := float64(box.x) + float64(box.w)*0.5
+		bcy := float64(box.y) + float64(box.h)*0.5
+		inv2L := 1.0 / (2.0 * halfLen)
+		invScale := 1.0 / float64(scale)
+		// World point for pixel (i, j) at center (i+0.5, j+0.5):
+		// ax = (i+0.5)*invScale, ay = (j+0.5)*invScale
+		// wx = m.A*ax + m.C*ay + m.Tx, wy = m.B*ax + m.D*ay + m.Ty
+		t0 = 0.5 + ((float64(m.Tx)-bcx)*ng.dx+(float64(m.Ty)-bcy)*ng.dy)*inv2L
+		dtX = (float64(m.A)*ng.dx + float64(m.B)*ng.dy) * invScale * inv2L
+		dtY = (float64(m.C)*ng.dx + float64(m.D)*ng.dy) * invScale * inv2L
+	}
+	e, ok := f.glyphImageGradient(g, scale, st, t0, dtX, dtY, ng)
+	if !ok {
+		return
+	}
+	iw := float32(e.img.Pixels.Rect.Dx())
+	ih := float32(e.img.Pixels.Rect.Dy())
 	inv := 1 / e.scale
 	if m.B == 0 && m.C == 0 && m.A > 0 && m.D > 0 {
 		d.DrawImageFrom(e.img, 0, 0, iw, ih, m.Tx, m.Ty, iw*inv*m.A, ih*inv*m.D)

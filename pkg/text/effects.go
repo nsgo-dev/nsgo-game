@@ -202,25 +202,31 @@ type decodedPageKey struct {
 }
 
 type bitmapLineSpan struct {
-	startX float32
-	width  float32
-	topY   float32
+	startX   float32
+	width    float32
+	topY     float32
+	vertical bool
+	height   float32
+	lineIdx  int
 }
 
 type bitmapDrawCache struct {
-	lines      []string
-	lineDirs   []l10n.Direction
-	lineSpans  []bitmapLineSpan
-	placements []GlyphPlacement
-	sprites    []sprite.Sprite
-	ptrs       []*sprite.Sprite
-	batch      sprite.Batch
-	pageOrder  []int
-	batches    map[int]*sprite.Batch
+	lines          []string
+	lineDirs       []l10n.Direction
+	lineSoftBreaks []bool
+	lineSpans      []bitmapLineSpan
+	placements     []GlyphPlacement
+	sprites        []sprite.Sprite
+	ptrs           []*sprite.Sprite
+	batch          sprite.Batch
+	pageOrder      []int
+	batches        map[int]*sprite.Batch
 
 	decodedPages map[decodedPageKey]*image.RGBA
 	glyphs       map[bitmapGlyphEffectKey]*bitmapGlyphEffectEntry
 	glyphBytes   int
+	gradGlyphs   map[bitmapGradientGlyphKey]*bitmapGlyphEffectEntry
+	gradBytes    int
 }
 
 func (f *Font) ensureDrawCache() *bitmapDrawCache {

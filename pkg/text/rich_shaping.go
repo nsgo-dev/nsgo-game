@@ -27,6 +27,8 @@ type platformRun struct {
 	rtl bool
 	// marked wraps the drawn text in direction marks, on lines that mix directions.
 	marked   bool
+	// rotated draws a single vertical-mode punctuation/bracket glyph rotated 90 degrees clockwise around (x, baselineY).
+	rotated  bool
 	clusters []platformCluster
 }
 
@@ -45,10 +47,11 @@ type platformCluster struct {
 	placement int
 }
 
-// platformItem is one visual piece of a platform line: a run of glyph clusters or a single inline icon.
+// platformItem is one visual piece of a platform line: a run of glyph clusters, a tab stop spacer, or a single inline icon.
 type platformItem struct {
 	run   *platformRun
 	icon  *indexedRichToken
+	tab   *indexedRichToken
 	level uint8
 	width float32
 }
@@ -85,6 +88,12 @@ func shapePlatformLine(d *core.Drawing, line []indexedRichToken, base l10n.Direc
 			}
 			icon := cl[0]
 			items = append(items, platformItem{icon: &icon, level: lvl, width: adv})
+			continue
+		}
+		if tok.Kind == TokenGlyph && tok.Rune == '\t' && len(cl) == 1 {
+			cur = nil
+			tabTok := cl[0]
+			items = append(items, platformItem{tab: &tabTok, level: lvl})
 			continue
 		}
 		pf := resolveRichPlatformFont(baseFont, tok.Style, baseScale)
@@ -130,6 +139,174 @@ func shapePlatformLine(d *core.Drawing, line []indexedRichToken, base l10n.Direc
 		visual[p] = items[i]
 	}
 	return visual
+}
+
+// justifyPlatformItems splits platform runs along justification gaps (interior
+// spaces, or inter-cluster CJK gaps when spaceless) and distributes extra
+// width across them so the line flushes to targetW.
+func justifyPlatformItems(d *core.Drawing, items []platformItem, lineW, targetW float32) ([]platformItem, []float32, bool) {
+	extra := targetW - lineW
+	if !finite32(extra) || extra <= 1e-4 || len(items) == 0 {
+		return items, nil, false
+	}
+
+	// Find the index after the last tab item, if any.
+	startItem := 0
+	for i, it := range items {
+		if it.tab != nil {
+			startItem = i + 1
+		}
+	}
+	if startItem >= len(items) {
+		return items, nil, false
+	}
+
+	// Flatten items from startItem onward into atomic pieces for gap inspection.
+	type flatPiece struct {
+		isSpace bool
+		isIcon  bool
+		firstR  rune
+		itemIdx int
+		clIdx   int // cluster index within items[itemIdx].run, or -1 for icon
+	}
+	var flat []flatPiece
+	for i := startItem; i < len(items); i++ {
+		it := items[i]
+		if it.icon != nil {
+			flat = append(flat, flatPiece{isIcon: true, itemIdx: i, clIdx: -1})
+			continue
+		}
+		if it.run != nil {
+			for k := range it.run.clusters {
+				c := k
+				if it.run.rtl {
+					c = len(it.run.clusters) - 1 - k
+				}
+				txt := it.run.clusters[c].text
+				r, _ := utf8.DecodeRuneInString(txt)
+				flat = append(flat, flatPiece{
+					isSpace: txt == " ",
+					firstR:  r,
+					itemIdx: i,
+					clIdx:   c,
+				})
+			}
+		}
+	}
+	firstNonSpace, lastNonSpace := -1, -1
+	for i, fp := range flat {
+		if !fp.isSpace {
+			if firstNonSpace < 0 {
+				firstNonSpace = i
+			}
+			lastNonSpace = i
+		}
+	}
+	if firstNonSpace < 0 || lastNonSpace <= firstNonSpace {
+		return items, nil, false
+	}
+
+	spaceCount := 0
+	for i := firstNonSpace + 1; i < lastNonSpace; i++ {
+		if flat[i].isSpace {
+			spaceCount++
+		}
+	}
+	useSpace := spaceCount > 0
+	gapCount := spaceCount
+	if !useSpace {
+		for i := firstNonSpace; i < lastNonSpace; i++ {
+			if !flat[i].isIcon && !flat[i+1].isIcon && (isCJKJustifyRune(flat[i].firstR) || isCJKJustifyRune(flat[i+1].firstR)) {
+				gapCount++
+			}
+		}
+	}
+	if gapCount == 0 {
+		return items, nil, false
+	}
+	perGap := extra / float32(gapCount)
+
+	// Mark which flat indices receive extra width after them.
+	gapAfterFlat := make([]bool, len(flat))
+	if useSpace {
+		for i := firstNonSpace + 1; i < lastNonSpace; i++ {
+			if flat[i].isSpace {
+				gapAfterFlat[i] = true
+			}
+		}
+	} else {
+		for i := firstNonSpace; i < lastNonSpace; i++ {
+			if !flat[i].isIcon && !flat[i+1].isIcon && (isCJKJustifyRune(flat[i].firstR) || isCJKJustifyRune(flat[i+1].firstR)) {
+				gapAfterFlat[i] = true
+			}
+		}
+	}
+
+	// Build split visual items and parallel extraAfter slice.
+	var out []platformItem
+	var extraAfter []float32
+	for i := 0; i < startItem; i++ {
+		out = append(out, items[i])
+		extraAfter = append(extraAfter, 0)
+	}
+
+	flatPos := 0
+	for i := startItem; i < len(items); i++ {
+		it := items[i]
+		if it.icon != nil {
+			ex := float32(0)
+			if gapAfterFlat[flatPos] {
+				ex = perGap
+			}
+			flatPos++
+			out = append(out, it)
+			extraAfter = append(extraAfter, ex)
+			continue
+		}
+		if it.run == nil {
+			continue
+		}
+		run := it.run
+		n := len(run.clusters)
+		segStart := 0
+		for k := 0; k < n; k++ {
+			gapHere := gapAfterFlat[flatPos]
+			flatPos++
+			if !gapHere && k < n-1 {
+				continue
+			}
+			// Emit sub-run covering visual cluster range [segStart, k].
+			subClusters := make([]platformCluster, 0, k-segStart+1)
+			if run.rtl {
+				// Visual index j corresponds to logical index n-1-j.
+				// In logical order, visual [segStart..k] is logical [n-1-k .. n-1-segStart].
+				lo := n - 1 - k
+				hi := n - 1 - segStart
+				for c := lo; c <= hi; c++ {
+					subClusters = append(subClusters, run.clusters[c])
+				}
+			} else {
+				for c := segStart; c <= k; c++ {
+					subClusters = append(subClusters, run.clusters[c])
+				}
+			}
+			subRun := &platformRun{
+				font:     run.font,
+				rtl:      run.rtl,
+				marked:   run.marked,
+				clusters: subClusters,
+			}
+			measurePlatformRun(d, subRun)
+			out = append(out, platformItem{run: subRun, level: it.level, width: subRun.width})
+			if gapHere {
+				extraAfter = append(extraAfter, perGap)
+			} else {
+				extraAfter = append(extraAfter, 0)
+			}
+			segStart = k + 1
+		}
+	}
+	return out, extraAfter, true
 }
 
 // measurePlatformRun sets each cluster's prefix advances and the run's width by measuring the run's logical prefixes, so the platform's shaping and kerning across clusters count.

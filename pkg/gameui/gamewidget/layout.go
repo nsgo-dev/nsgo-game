@@ -309,7 +309,11 @@ func (l *Label) measureForWidth(maxW float32, theme *Theme) core.Size {
 		availOuterW = maxW
 	}
 	innerW := max(0, availOuterW-padX)
-	m := measureTextBox(l.Text, font, innerW, l.Wrap, l.Overrun, l.MaxLines, theme)
+	innerH := l.MaxHeight
+	if innerH <= 0 && l.FitToBox && l.Height > 0 {
+		innerH = max(0, l.Height-padY)
+	}
+	m := measureTextBoxFit(l.Text, font, innerW, innerH, l.Wrap, l.Overrun, l.MaxLines, l.FitToBox, l.MinScale, theme)
 	return applySizeConstraints(m.width+padX, m.height+padY, l.spec())
 }
 
@@ -334,7 +338,11 @@ func (b *Button) measureForWidth(maxW float32, theme *Theme) core.Size {
 		availOuterW = maxW
 	}
 	innerW := max(0, availOuterW-padX)
-	m := measureTextBox(b.Text, font, innerW, b.Wrap, b.Overrun, b.MaxLines, theme)
+	innerH := b.MaxHeight
+	if innerH <= 0 && b.FitToBox && b.Height > 0 {
+		innerH = max(0, b.Height-padY)
+	}
+	m := measureTextBoxFit(b.Text, font, innerW, innerH, b.Wrap, b.Overrun, b.MaxLines, b.FitToBox, b.MinScale, theme)
 	if hasCustomPad {
 		prefW := m.width + padX
 		prefH := max(m.height+padY, 24)
