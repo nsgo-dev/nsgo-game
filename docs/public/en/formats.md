@@ -5854,6 +5854,44 @@ entries:
     accessed: 1732742400000000002
 ```
 
+<!-- format: editor/thumbcache -->
+### Thumbnail cache manifest
+
+| Files | Version | Read and written by | Fields |
+| --- | --- | --- | --- |
+| `manifest.json` inside `thumbcache.Config.CacheDir`, which the editor sets to `.nsgo/cache/thumbs/` in the project, beside the cached `<hash>.png` thumbnails | `version: 1` | `thumbcache.Service` | [Editor](editor.md#asset-drawer-1052) |
+
+```json
+{
+  "version": 1,
+  "rendererVersion": "thumbcache.v1",
+  "entries": [
+    {
+      "path": "art/coin.png",
+      "kind": "image",
+      "hash": "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752",
+      "file": "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752.png",
+      "sizeBytes": 2048,
+      "sourceWidth": 16,
+      "sourceHeight": 16,
+      "lastUsedUnixNano": 1732742400000000001
+    },
+    {
+      "path": "mesh:box",
+      "kind": "mesh",
+      "hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "file": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.png",
+      "sizeBytes": 4096,
+      "sourceWidth": 128,
+      "sourceHeight": 128,
+      "lastUsedUnixNano": 1732742400000000002
+    }
+  ]
+}
+```
+
+Each entry, sorted by `path` (a project file, or `mesh:<name>` for a built-in primitive), records the thumbnail's `kind`; the SHA-256 `hash` of `rendererVersion`, the thumbnail size, the kind, the path and the bytes of the file and its dependencies; the cached PNG `file` named after that hash and its `sizeBytes`, which count against the LRU byte budget; `sourceWidth` and `sourceHeight`, the decoded image's size or the rendered thumbnail's, omitted when 0; and `lastUsedUnixNano`. The manifest is a disposable cache: one that does not parse or has another `version` or `rendererVersion` is deleted together with the cached PNGs, and an entry without a `path`, `hash` or plain `file` name is skipped.
+
 <!-- format: tooling/sizecheck -->
 ### WebAssembly size budget
 
