@@ -1137,6 +1137,19 @@ func generate(root string) ([]schemaFile, error) {
 			// Args is a map[string]any, which Reflect allows any value in, but sceneformat.Validate takes only scalars, so an editor flags the rest as the loader does.
 			args.AdditionalProperties = &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeBoolean, jsonschema.TypeNumber, jsonschema.TypeString}}
 		}
+		if f.url == vehicle3d.TrackSchemaURL {
+			gate := s.Definitions["CheckpointGate"]
+			if gate == nil {
+				return nil, fmt.Errorf("%s: missing CheckpointGate definition", f.url)
+			}
+			he := gate.Property("halfExtents")
+			if he == nil || he.Items == nil {
+				return nil, fmt.Errorf("%s: CheckpointGate missing halfExtents.items", f.url)
+			}
+			zero := 0.0
+			he.Items.Minimum = nil
+			he.Items.ExclusiveMinimum = &zero
+		}
 		if f.url == sceneformat.SchemaURL || f.url == sceneformat.SchemaURLV2 {
 			// TilemapDoc.OffsetX and TilemapDoc.OffsetY were added in scene version 3; strip them only from TilemapDoc so CameraFollowDoc.OffsetX/OffsetY remain in v1 and v2.
 			if tm := s.Definitions["TilemapDoc"]; tm != nil {

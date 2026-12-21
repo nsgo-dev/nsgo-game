@@ -61,4 +61,22 @@ func TestParseLoadErrors(t *testing.T) {
 		_, err := vehicle3d.ParseTrack(data)
 		loaderrtest.ExpectField(t, err, "", data, "racingLine[0].targetSpeed")
 	})
+
+	t.Run("track fractional version", func(t *testing.T) {
+		data := []byte("version: 1.5\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n")
+		_, err := vehicle3d.ParseTrack(data)
+		loaderrtest.ExpectField(t, err, "", data, "version")
+	})
+
+	t.Run("track fractional laps", func(t *testing.T) {
+		data := []byte("version: 1\nlaps: 2.7\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n")
+		_, err := vehicle3d.ParseTrack(data)
+		loaderrtest.ExpectField(t, err, "", data, "laps")
+	})
+
+	t.Run("track short center", func(t *testing.T) {
+		data := []byte("version: 1\ncheckpoints:\n  - center: [0, 1]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n")
+		_, err := vehicle3d.ParseTrack(data)
+		loaderrtest.ExpectField(t, err, "", data, "checkpoints[0].center")
+	})
 }

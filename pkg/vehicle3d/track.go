@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -27,6 +28,9 @@ const maxTrackCheckpoints = 256
 
 // maxTrackWaypoints bounds Track.RacingLine so a malformed file cannot ask for unbounded AI waypoints.
 const maxTrackWaypoints = 16384
+
+// maxTrackMergeDepth bounds recursive YAML alias and merge-key (<<) traversal.
+const maxTrackMergeDepth = 32
 
 // Track is a versioned racing circuit document: an ordered list of box checkpoint gates
 // (checkpoint 0 is the start/finish line), an optional default lap count, and an optional
@@ -68,6 +72,9 @@ type Waypoint struct {
 // Quat returns the gate's orientation as a unit physics3d.Quat, defaulting to physics3d.QuatIdentity() when Rotation is zero, degenerate, or non-finite.
 func (g CheckpointGate) Quat() physics3d.Quat {
 	q := sanitizeCheckpointRot(physics3d.Quat{X: g.Rotation[0], Y: g.Rotation[1], Z: g.Rotation[2], W: g.Rotation[3]})
+	if q.IsIdentity() {
+		return physics3d.QuatIdentity()
+	}
 	return q.Norm()
 }
 
@@ -131,7 +138,7 @@ func (t *Track) Validate() error {
 	return nil
 }
 
-// ParseTrack decodes a YAML Track and validates it. Unknown fields, trailing YAML documents, explicit laps: 0, and explicit zero rotations are rejected with a *loaderr.Error carrying line, column, field path, and fix hint.
+// ParseTrack decodes a YAML Track and validates it. Unknown fields, trailing YAML documents, fractional integer fields, omitted or null required vector fields, explicit laps: 0/null, and explicit zero/null rotations are rejected with a *loaderr.Error carrying line, column, field path, and fix hint.
 func ParseTrack(data []byte) (*Track, error) {
 	tr, err := parseTrack(data)
 	if err != nil {
@@ -140,7 +147,16 @@ func ParseTrack(data []byte) (*Track, error) {
 	return tr, nil
 }
 
+type trackYAMLRefs struct {
+	lapsNode *yaml.Node
+	rotNodes map[int]*yaml.Node
+}
+
 func parseTrack(data []byte) (*Track, error) {
+	refs, err := validateTrackYAML(data)
+	if err != nil {
+		return nil, err
+	}
 	var tr Track
 	if err := decodeStrict(data, &tr, fixVehicleTrack); err != nil {
 		return nil, err
@@ -148,10 +164,27 @@ func parseTrack(data []byte) (*Track, error) {
 	if err := tr.Validate(); err != nil {
 		return nil, err
 	}
-	if err := checkExplicitTrackZeros(data, &tr); err != nil {
-		return nil, err
+	if refs.lapsNode != nil && tr.Laps == 0 {
+		return nil, &loaderr.Error{
+			Line:    refs.lapsNode.Line,
+			Column:  refs.lapsNode.Column,
+			Field:   "laps",
+			Problem: fmt.Sprintf("vehicle3d: track laps must be >= 1, got %d", tr.Laps),
+			Fix:     "set laps to an integer >= 1, or omit it",
+		}
 	}
-	// `racingLine: []` and `racingLine:` (null) both mean no racing line; keep one in-memory form so a parse, encode and parse round trip is lossless.
+	for i := range tr.Checkpoints {
+		if rv, ok := refs.rotNodes[i]; ok && tr.Checkpoints[i].Rotation == ([4]float32{}) {
+			return nil, &loaderr.Error{
+				Line:    rv.Line,
+				Column:  rv.Column,
+				Field:   loaderr.Path("checkpoints", i, "rotation"),
+				Problem: fmt.Sprintf("vehicle3d: checkpoint %d has a zero rotation", i),
+				Fix:     "set rotation to a non-zero finite quaternion [x, y, z, w] such as [0, 0, 0, 1], or omit it",
+			}
+		}
+	}
+	// `racingLine: []` and omitted `racingLine` both mean no racing line; keep one in-memory form so a parse, encode and parse round trip is lossless.
 	if len(tr.RacingLine) == 0 {
 		tr.RacingLine = nil
 	}
@@ -159,65 +192,295 @@ func parseTrack(data []byte) (*Track, error) {
 	return &tr, nil
 }
 
-// checkExplicitTrackZeros rejects explicit `laps: 0` or `rotation: [0, 0, 0, 0]` in YAML while allowing those fields to be omitted (which decode to Go zero values).
-func checkExplicitTrackZeros(data []byte, tr *Track) error {
-	needLaps := tr.Laps == 0
-	needRot := false
-	for i := range tr.Checkpoints {
-		if tr.Checkpoints[i].Rotation == ([4]float32{}) {
-			needRot = true
-			break
-		}
+// validateTrackYAML inspects the YAML AST before yaml.v3 struct decoding so required fields (center, halfExtents, position), integer tags (version, laps), exact array lengths, and explicit null/zero optional fields produce precise *loaderr.Error diagnostics even through YAML anchors and merge keys (<<).
+func validateTrackYAML(data []byte) (trackYAMLRefs, error) {
+	var refs trackYAMLRefs
+	if len(bytes.TrimSpace(data)) == 0 {
+		return refs, loaderr.Errorf("", fixVehicleTrack, "vehicle3d: empty document")
 	}
-	if !needLaps && !needRot {
-		return nil
-	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil || doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
-		return nil
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return refs, loaderr.Errorf("", fixVehicleTrack, "vehicle3d: empty document")
+		}
+		return refs, fmt.Errorf("vehicle3d: decode: %w", err)
 	}
-	root := resolveYAMLAlias(doc.Content[0])
-	if root == nil || root.Kind != yaml.MappingNode {
-		return nil
+	var extra yaml.Node
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return refs, loaderr.Errorf("", "keep one YAML document in the file; remove the trailing --- document", "vehicle3d: unexpected trailing YAML document")
+		}
+		return refs, fmt.Errorf("vehicle3d: decode: %w", err)
 	}
-	if needLaps {
-		if lv := yamlMappingValue(root, "laps"); lv != nil && lv.Tag != "!!null" {
-			return loaderr.Errorf("laps", "set laps to an integer >= 1, or omit it", "vehicle3d: track laps must be >= 1, got %d", tr.Laps)
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+		return refs, loaderr.Errorf("", fixVehicleTrack, "vehicle3d: empty document")
+	}
+	root := resolveYAMLAlias(doc.Content[0], 0)
+	if root == nil || root.Kind != yaml.MappingNode || isYAMLNull(root) {
+		return refs, &loaderr.Error{
+			Line:    nodeLine(root, doc.Content[0]),
+			Column:  nodeCol(root, doc.Content[0]),
+			Problem: "vehicle3d: track document must be a YAML mapping",
+			Fix:     fixVehicleTrack,
 		}
 	}
-	if needRot {
-		if cps := yamlMappingValue(root, "checkpoints"); cps != nil && cps.Kind == yaml.SequenceNode {
-			for idx, item := range cps.Content {
-				if idx >= len(tr.Checkpoints) || tr.Checkpoints[idx].Rotation != ([4]float32{}) {
-					continue
+
+	if v, ok := yamlMappingValue(root, "version"); ok {
+		if v == nil || v.Kind != yaml.ScalarNode || v.ShortTag() != "!!int" {
+			return refs, &loaderr.Error{
+				Line:    nodeLine(v, root),
+				Column:  nodeCol(v, root),
+				Field:   "version",
+				Problem: fmt.Sprintf("vehicle3d: track version must be an integer (%d), got %q", TrackVersion, nodeValue(v)),
+				Fix:     fmt.Sprintf("set version to %d", TrackVersion),
+			}
+		}
+	}
+	if lv, ok := yamlMappingValue(root, "laps"); ok {
+		if lv == nil || isYAMLNull(lv) {
+			return refs, &loaderr.Error{
+				Line:    nodeLine(lv, root),
+				Column:  nodeCol(lv, root),
+				Field:   "laps",
+				Problem: "vehicle3d: track laps must be an integer >= 1, not null",
+				Fix:     "set laps to an integer >= 1, or omit it",
+			}
+		}
+		if lv.Kind != yaml.ScalarNode || lv.ShortTag() != "!!int" {
+			return refs, &loaderr.Error{
+				Line:    lv.Line,
+				Column:  lv.Column,
+				Field:   "laps",
+				Problem: fmt.Sprintf("vehicle3d: track laps must be an integer >= 1, got %q", lv.Value),
+				Fix:     "set laps to an integer >= 1, or omit it",
+			}
+		}
+		refs.lapsNode = lv
+	}
+
+	if cps, ok := yamlMappingValue(root, "checkpoints"); ok {
+		if cps == nil || isYAMLNull(cps) || cps.Kind != yaml.SequenceNode {
+			return refs, &loaderr.Error{
+				Line:    nodeLine(cps, root),
+				Column:  nodeCol(cps, root),
+				Field:   "checkpoints",
+				Problem: "vehicle3d: checkpoints must be a YAML sequence of checkpoint gate mappings",
+				Fix:     "add at least 2 checkpoint gates under checkpoints",
+			}
+		}
+		for idx, item := range cps.Content {
+			gPath := loaderr.Path("checkpoints", idx)
+			m := resolveYAMLAlias(item, 0)
+			if m == nil || m.Kind != yaml.MappingNode || isYAMLNull(m) {
+				return refs, &loaderr.Error{
+					Line:    nodeLine(m, item),
+					Column:  nodeCol(m, item),
+					Field:   gPath,
+					Problem: fmt.Sprintf("vehicle3d: checkpoint %d must be a YAML mapping", idx),
+					Fix:     "write each checkpoint as a mapping with center and halfExtents",
 				}
-				m := resolveYAMLAlias(item)
-				if m == nil || m.Kind != yaml.MappingNode {
-					continue
+			}
+			cv, cOk := yamlMappingValue(m, "center")
+			if !cOk || cv == nil || isYAMLNull(cv) {
+				return refs, &loaderr.Error{
+					Line:    nodeLine(cv, m),
+					Column:  nodeCol(cv, m),
+					Field:   loaderr.Join(gPath, "center"),
+					Problem: fmt.Sprintf("vehicle3d: checkpoint %d is missing required center", idx),
+					Fix:     "set center to a 3-element array [x, y, z]",
 				}
-				if rv := yamlMappingValue(m, "rotation"); rv != nil && rv.Tag != "!!null" {
-					return loaderr.Errorf(loaderr.Path("checkpoints", idx, "rotation"), "set rotation to a non-zero finite quaternion [x, y, z, w] such as [0, 0, 0, 1], or omit it", "vehicle3d: checkpoint %d has a zero rotation", idx)
+			}
+			if cv.Kind != yaml.SequenceNode || len(cv.Content) != 3 {
+				return refs, &loaderr.Error{
+					Line:    cv.Line,
+					Column:  cv.Column,
+					Field:   loaderr.Join(gPath, "center"),
+					Problem: fmt.Sprintf("vehicle3d: checkpoint %d: center must be a 3-element array [x, y, z]", idx),
+					Fix:     "set center to 3 finite numbers [x, y, z]",
+				}
+			}
+
+			hv, hOk := yamlMappingValue(m, "halfExtents")
+			if !hOk || hv == nil || isYAMLNull(hv) {
+				return refs, &loaderr.Error{
+					Line:    nodeLine(hv, m),
+					Column:  nodeCol(hv, m),
+					Field:   loaderr.Join(gPath, "halfExtents"),
+					Problem: fmt.Sprintf("vehicle3d: checkpoint %d is missing required halfExtents", idx),
+					Fix:     "set halfExtents to a 3-element array [hx, hy, hz] with positive values",
+				}
+			}
+			if hv.Kind != yaml.SequenceNode || len(hv.Content) != 3 {
+				return refs, &loaderr.Error{
+					Line:    hv.Line,
+					Column:  hv.Column,
+					Field:   loaderr.Join(gPath, "halfExtents"),
+					Problem: fmt.Sprintf("vehicle3d: checkpoint %d: halfExtents must be a 3-element array [hx, hy, hz]", idx),
+					Fix:     "set halfExtents to 3 positive finite numbers [hx, hy, hz]",
+				}
+			}
+
+			if rv, rOk := yamlMappingValue(m, "rotation"); rOk {
+				if rv == nil || isYAMLNull(rv) {
+					return refs, &loaderr.Error{
+						Line:    nodeLine(rv, m),
+						Column:  nodeCol(rv, m),
+						Field:   loaderr.Join(gPath, "rotation"),
+						Problem: fmt.Sprintf("vehicle3d: checkpoint %d: rotation must be a 4-element quaternion [x, y, z, w], not null", idx),
+						Fix:     "set rotation to a non-zero finite quaternion [x, y, z, w] such as [0, 0, 0, 1], or omit it",
+					}
+				}
+				if rv.Kind != yaml.SequenceNode || len(rv.Content) != 4 {
+					return refs, &loaderr.Error{
+						Line:    rv.Line,
+						Column:  rv.Column,
+						Field:   loaderr.Join(gPath, "rotation"),
+						Problem: fmt.Sprintf("vehicle3d: checkpoint %d: rotation must be a 4-element quaternion [x, y, z, w]", idx),
+						Fix:     "set rotation to 4 finite numbers [x, y, z, w] such as [0, 0, 0, 1], or omit it",
+					}
+				}
+				if refs.rotNodes == nil {
+					refs.rotNodes = make(map[int]*yaml.Node)
+				}
+				refs.rotNodes[idx] = rv
+			}
+		}
+	}
+
+	if rl, ok := yamlMappingValue(root, "racingLine"); ok {
+		if rl == nil || isYAMLNull(rl) || rl.Kind != yaml.SequenceNode {
+			return refs, &loaderr.Error{
+				Line:    nodeLine(rl, root),
+				Column:  nodeCol(rl, root),
+				Field:   "racingLine",
+				Problem: "vehicle3d: racingLine must be a YAML sequence of waypoint mappings",
+				Fix:     "set racingLine to a list of waypoints with position, or omit it",
+			}
+		}
+		for idx, item := range rl.Content {
+			wPath := loaderr.Path("racingLine", idx)
+			m := resolveYAMLAlias(item, 0)
+			if m == nil || m.Kind != yaml.MappingNode || isYAMLNull(m) {
+				return refs, &loaderr.Error{
+					Line:    nodeLine(m, item),
+					Column:  nodeCol(m, item),
+					Field:   wPath,
+					Problem: fmt.Sprintf("vehicle3d: racingLine[%d] must be a YAML mapping", idx),
+					Fix:     "write each racingLine waypoint as a mapping with position",
+				}
+			}
+			pv, pOk := yamlMappingValue(m, "position")
+			if !pOk || pv == nil || isYAMLNull(pv) {
+				return refs, &loaderr.Error{
+					Line:    nodeLine(pv, m),
+					Column:  nodeCol(pv, m),
+					Field:   loaderr.Join(wPath, "position"),
+					Problem: fmt.Sprintf("vehicle3d: racingLine[%d] is missing required position", idx),
+					Fix:     "set position to a 3-element array [x, y, z]",
+				}
+			}
+			if pv.Kind != yaml.SequenceNode || len(pv.Content) != 3 {
+				return refs, &loaderr.Error{
+					Line:    pv.Line,
+					Column:  pv.Column,
+					Field:   loaderr.Join(wPath, "position"),
+					Problem: fmt.Sprintf("vehicle3d: racingLine[%d]: position must be a 3-element array [x, y, z]", idx),
+					Fix:     "set position to 3 finite numbers [x, y, z]",
 				}
 			}
 		}
 	}
-	return nil
+
+	return refs, nil
 }
 
-func resolveYAMLAlias(n *yaml.Node) *yaml.Node {
+func isYAMLNull(n *yaml.Node) bool {
+	return n == nil || n.ShortTag() == "!!null"
+}
+
+func nodeLine(primary, fallback *yaml.Node) int {
+	if primary != nil && primary.Line > 0 {
+		return primary.Line
+	}
+	if fallback != nil && fallback.Line > 0 {
+		return fallback.Line
+	}
+	return 1
+}
+
+func nodeCol(primary, fallback *yaml.Node) int {
+	if primary != nil && primary.Column > 0 {
+		return primary.Column
+	}
+	if fallback != nil && fallback.Column > 0 {
+		return fallback.Column
+	}
+	return 1
+}
+
+func nodeValue(n *yaml.Node) string {
+	if n == nil {
+		return ""
+	}
+	return n.Value
+}
+
+func resolveYAMLAlias(n *yaml.Node, depth int) *yaml.Node {
 	for n != nil && n.Kind == yaml.AliasNode {
+		if depth >= maxTrackMergeDepth {
+			return nil
+		}
 		n = n.Alias
+		depth++
 	}
 	return n
 }
 
-func yamlMappingValue(m *yaml.Node, key string) *yaml.Node {
+// yamlMappingValue looks up key in m, resolving YAML merge keys (<<) with direct keys
+// taking precedence over merged keys and earlier merge sources taking precedence over later ones.
+func yamlMappingValue(m *yaml.Node, key string) (*yaml.Node, bool) {
+	return yamlMappingValueDepth(m, key, 0, make(map[*yaml.Node]bool))
+}
+
+func yamlMappingValueDepth(m *yaml.Node, key string, depth int, active map[*yaml.Node]bool) (*yaml.Node, bool) {
+	m = resolveYAMLAlias(m, depth)
+	if m == nil || m.Kind != yaml.MappingNode || depth >= maxTrackMergeDepth || active[m] {
+		return nil, false
+	}
+	active[m] = true
+	defer delete(active, m)
+
+	var merges []*yaml.Node
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key {
-			return resolveYAMLAlias(m.Content[i+1])
+		k, v := m.Content[i], m.Content[i+1]
+		if k.Kind == yaml.ScalarNode && k.ShortTag() == "!!merge" {
+			merges = append(merges, v)
+			continue
+		}
+		if k.Kind == yaml.ScalarNode && k.Value == key {
+			return resolveYAMLAlias(v, depth+1), true
 		}
 	}
-	return nil
+	for _, mv := range merges {
+		resolved := resolveYAMLAlias(mv, depth+1)
+		if resolved == nil {
+			continue
+		}
+		switch resolved.Kind {
+		case yaml.MappingNode:
+			if v, ok := yamlMappingValueDepth(resolved, key, depth+1, active); ok {
+				return v, true
+			}
+		case yaml.SequenceNode:
+			for _, item := range resolved.Content {
+				if v, ok := yamlMappingValueDepth(item, key, depth+1, active); ok {
+					return v, true
+				}
+			}
+		}
+	}
+	return nil, false
 }
 
 // trackEncode omits zero checkpoint rotations because yaml/v3 does not treat fixed-length arrays as empty for omitempty.

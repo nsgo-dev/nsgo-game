@@ -70,7 +70,7 @@
           "maxItems": 3,
           "items": {
             "type": "number",
-            "minimum": -3.4028234663852886e+38,
+            "exclusiveMinimum": 0,
             "maximum": 3.4028234663852886e+38
           }
         },
