@@ -1,5 +1,7 @@
 package replay
 
+import "slices"
+
 var _ ActionSource = (*Player)(nil)
 
 // Player plays back a Recording as an ActionSource.
@@ -158,4 +160,30 @@ func (p *Player) Reset() {
 	clear(p.currAxis)
 	p.step = 0
 	p.nextEvent = 0
+}
+
+type playerSnapshot struct {
+	step       int
+	nextEvent  int
+	prevAction []bool
+	currAction []bool
+	currAxis   []float64
+}
+
+func (p *Player) snapshot() playerSnapshot {
+	return playerSnapshot{
+		step:       p.step,
+		nextEvent:  p.nextEvent,
+		prevAction: slices.Clone(p.prevAction),
+		currAction: slices.Clone(p.currAction),
+		currAxis:   slices.Clone(p.currAxis),
+	}
+}
+
+func (p *Player) restore(s playerSnapshot) {
+	p.step = s.step
+	p.nextEvent = s.nextEvent
+	copy(p.prevAction, s.prevAction)
+	copy(p.currAction, s.currAction)
+	copy(p.currAxis, s.currAxis)
 }

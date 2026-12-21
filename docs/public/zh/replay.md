@@ -98,6 +98,61 @@ for !player.Done() {
 
 通过 `player.StepIndex()`、`player.TotalSteps()` 和 `player.Done()` 查看回放进度，调用 `player.Reset()` 回到第 0 步。回放结束（`Done() == true`）后，再次调用 `Step()` 会释放最后一步仍按住的动作（触发一次 `JustReleased`），随后保持全部输入空闲。
 
+## 关键帧跳转（`SeekablePlayer`）
+
+在回放查看器或调试工具中需要拖动进度条、前后跳转长录像而不必每次从第 0 步重新模拟时，使用 `NewSeekablePlayer` 包装模拟：
+
+```go
+sp, err := replay.NewSeekablePlayer(recording, 60, func(seed uint64, src replay.ActionSource) (replay.SeekableSim[SimState], error) {
+	sim := newGameSim(seed)
+	return replay.SeekableSim[SimState]{
+		Step:    func(dt time.Duration) { sim.Step(src, dt) },
+		Save:    func() (SimState, error) { return sim.Snapshot(), nil },
+		Restore: func(s SimState) error { sim.Restore(s); return nil },
+	}, nil
+})
+if err != nil {
+	return err
+}
+if err := sp.Seek(recording.TotalSteps); err != nil {
+	return err
+}
+if err := sp.Seek(120); err != nil {
+	return err
+}
+```
+
+`SeekablePlayer` 会每隔 `interval` 步（`<= 0` 时默认为 `DefaultKeyframeInterval`，即 60）同时缓存模拟快照和 `Player` 输入状态。目标范围的关键帧生成后，任意向前或向后的 `Seek(target)` 都会恢复不晚于 `target` 的最近关键帧并补跑不超过 `interval` 步，得到与线性步进完全一致的状态。
+
+## 周期性检查点与不同步二分定位
+
+录像支持可选的周期性 `checkpoints`（`{step, state_hash}`，按步数严格递增），与 `result.state_hash` 配合使用。调用 `Recorder.SetCheckpointInterval(interval, hashFn)` 可在 `Step()` 期间自动记录检查点，结束时可调用 `Recorder.RecordCheckpoint(hash)` 记录最终检查点。
+
+当回放出现不同步时，可在 `O(log N)` 次探测内定位首个分歧步：
+
+- `replay.Bisect(rec, makeSim)` 针对 `HashSim` 二分搜索 `rec.Checkpoints`（以及 `rec.Result["state_hash"]`）。
+- `replay.BisectRuns(rec, makeRef, makeCand)` 在两个模拟的 `[0, rec.TotalSteps]` 区间内二分定位精确的首个分歧步。
+- `replay.BisectRecordings(expected, actual)` 直接二分比对两份 `.replay.yaml` 录像的公共检查点。
+- [`statedump.Bisect`](statedump.md#二分定位不同步) 对两个模拟进行二分搜索，并返回两边的 `statedump.Dump` 以及精确的 `statedump.Diff` 字段差异。
+
+运行 `go tool game replay -bisect` 可直接比对两份 `.replay.yaml` 录像的检查点，或带上 `NSGO_REPLAY_BISECT=1` 运行回放测试（见[命令行](cli.md#replay)）。
+
+## 归档录像的输入名称重映射（`Remap`）
+
+跨版本重命名动作或轴时，用 `Recording.Remap(actions, axes)` 转换旧录像而不修改原对象：
+
+```go
+remapped, err := recording.Remap(
+	map[string]string{"old_jump": "jump"},
+	map[string]string{"old_move_x": "move_x"},
+)
+if err != nil {
+	return err
+}
+```
+
+重映射同时应用于整个表头（因此 `left` 与 `right` 互换或链式改名都能正常完成），忽略录像中未出现的键，并拒绝目标名冲突或空名称。
+
 ## 自动化回归测试（`Run` 与 `AssertEndState`）
 
 将录制好的通关或复现文件提交到 `testdata/`，在 `go test` 中用 `replay.Run` 和 `replay.AssertEndState` 校验确定性结果：

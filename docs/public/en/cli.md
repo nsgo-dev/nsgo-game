@@ -205,9 +205,13 @@ Loads the [store screenshot plan](shipping.md#store-screenshot-plan) `-plan` (`s
 ```sh
 go tool game replay ./...
 go tool game replay -run '^TestBossReplay$' ./levels
+go tool game replay -bisect expected.replay.yaml actual.replay.yaml
+go tool game replay -bisect runs/boss.replay.yaml ./levels
 ```
 
 Plays a game's [input recordings](replay.md) headless, for CI. A recording needs the game's own simulation to play, so the command plays them through the game's tests: it first loads every `*.replay.yaml` file under each directory and fails, without running any test, when one cannot be played (an unknown key, a name missing from the header, a step out of order) or when a directory holds none, so a mistyped path cannot pass. It then runs the tests whose names match `-run`, by default every test with `Replay` in its name, headless with `go tool nsgo test`, and fails when one fails, which is what `replay.AssertEndState` does when a run ends in another state than the one the test expects. It also fails when no test in a directory passed, as when `-run` matches no test, so a misnamed test or a mistyped pattern cannot pass without playing a recording. Name the tests that play recordings accordingly, such as `TestLevel1ClearReplay`.
+
+With `-bisect`, passing two `*.replay.yaml` files compares their shared checkpoints directly with `replay.BisectRecordings` and reports the first mismatched checkpoint step and hashes (exiting 1 on desync). Passing a single `*.replay.yaml` file or directories sets `NSGO_REPLAY_BISECT=1` (and `NSGO_REPLAY_BISECT_RECORDING` for a single file) when running the matching tests so tests can invoke `replay.Bisect` or `statedump.Bisect` to print the first diverged tick and `statedump.Diff`.
 
 Each directory is a tree, as `nsgo test` reads it: with or without a trailing `/...`, its subdirectories are searched and tested too, skipping directories whose names start with `.` or `_` and nested modules but not `testdata`. The default is `./...`. The command runs `go tool nsgo`, so the module needs NSGo's command as a tool, as an NSGo app has.
 

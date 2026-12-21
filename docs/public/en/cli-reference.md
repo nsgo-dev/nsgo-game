@@ -220,7 +220,7 @@ go tool game capture [flags] [project]
 
 ## game replay
 
-Check the input recordings under the directories and play them headless through their replay tests, failing on a mismatch.
+Check the input recordings under the directories and play them headless through their replay tests, or bisect desyncs with -bisect.
 
 ```sh
 go tool game replay [flags] [directory ...]
@@ -228,6 +228,7 @@ go tool game replay [flags] [directory ...]
 
 | Flag | Default | Description |
 | --- | --- | --- |
+| `-bisect` |  | bisect desyncs: compare checkpoint hashes between two .replay.yaml files, or run replay tests with NSGO\_REPLAY\_BISECT=1 (and NSGO\_REPLAY\_BISECT\_RECORDING when a single recording file is given) |
 | `-run regexp` | `Replay` | run the tests matching this regexp, as go test's -run: the tests that play the recordings |
 
 ## game playtest
