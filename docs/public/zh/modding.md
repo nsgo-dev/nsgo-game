@@ -163,6 +163,21 @@ mgr := modding.NewManager(cx, modding.ManagerOptions{
 - 可通过 `ManagerOptions.GrantHost` 在全局范围内收窄宿主能力（保持 `nil` 表示不收窄，传入空切片 `[]string{}` 表示拒绝全部宿主能力），并在运行时通过 `Manager.SetHostGrant(id, caps)` 针对单个模组动态收窄。对已加载模组调用 `SetHostGrant` 会从下一次宿主模块调用起立即生效；可通过 `Manager.HostCapabilities()` 读取宿主声明的能力文档、通过 `ModInfo.HostCapabilities` 读取模组当前实际获得的宿主能力。
 - 使用 `modding.WriteModAPIDTS(dir, opts)` 可向目录同时写出 `game.d.ts` 与每个宿主模块对应的 `<module>.d.ts`（来自 `tsx.Declarations()`）；仅需 `"game"` 声明时仍可继续使用 `WriteGameAPIDTS`。
 
+### 标准 3D 与 ECS 模块（`pkg/modding/modstd`）
+
+使用 ECS、3D 场景、3D 物理、3D 动画、自定义材质或 AI 黑板的游戏，可从 `github.com/nsgo-dev/nsgo-game/pkg/modding/modstd` 按需接入预置的能力门控宿主模块，而不必让 `pkg/modding` 本身依赖这些包：
+
+| TSX 模块 | 能力 | 接口 |
+| --- | --- | --- |
+| `game/ecs` | `ecs.read`、`ecs.write` | 基于已注册编解码器组件的 `query`、`codecs`、`alive`、`has`、`get`、`set`、`patch`、`remove`、`destroy`（使用 `"entity:<index>:<generation>"` 句柄） |
+| `game/scene3d` | `scene3d.read`、`scene3d.write`、`camera3d.control` | `spawn3d`（位置、欧拉角/四元数旋转、缩放、父节点/插槽、属性）、节点查找、局部/世界 TRS 读写、可见性/启用/图层切换、BVH `raycast`/`raycastFirst`/`querySphere`/`queryAABB`，以及相机 `cameraGet`/`cameraSetPosition`/`cameraLookAt`/`cameraScreenRay`/`cameraWorldToScreen` |
+| `game/physics3d` | `physics3d.query`、`physics3d.force` | `raycast`、`raycastFirst`、`findBody`、`getBody`、`applyImpulse`、`applyImpulseAtPoint`、`applyAngularImpulse`、`applyForce`、`applyForceAtPoint` |
+| `game/anim3d` | `anim3d.write` | `setFloat`、`getFloat`、`setBool`、`getBool`、`trigger`、`travel`、`currentState` |
+| `game/material` | `material.write` | `setFloat`、`setInt`、`setBool`、`setVec2`、`setVec3`、`setVec4`、`setColor`、`setParams`、`paramNames` |
+| `game/ai` | `ai.blackboard` | `has`、`kind`、`keys`、`get`、`delete`、`setBool`、`setInt`、`setFloat`、`setString`、`setVec2`、`setVec3`、`setEntity` |
+
+通过 `modstd.AttachOptions(&opts, modstd.Bindings{...})` 或 `modstd.AttachSurface(&surface, modstd.Bindings{...})` 按需挂载任意子集，也可使用 `modstd.ECS`、`modstd.Scene3D`、`modstd.Physics3D`、`modstd.Anim3D`、`modstd.Material`、`modstd.AI` 单独构造模块。`modding.WriteModAPIDTS` 与 `modding.WriteSDK` 会为每个启用的标准模块生成对应的 `<module>.d.ts`，同时完整保留 `game.d.ts` 中的 2D `game.spawn` 接口。
+
 ## 在 Go 中管理模组生命周期（`Manager`）
 
 在 NSGo 作用域上创建 `Manager`，通过 `GameBridge` 将模组请求接入你的游戏引擎，从目录或 `io/fs.FS` 发现模组，并在 `gameloop.Loop` 中步进：

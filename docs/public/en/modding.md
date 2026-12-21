@@ -163,6 +163,21 @@ mgr := modding.NewManager(cx, modding.ManagerOptions{
 - Narrow host permissions globally with `ManagerOptions.GrantHost` (leave `nil` for no narrowing, or pass `[]string{}` to deny all host capabilities) and per mod at runtime with `Manager.SetHostGrant(id, caps)`. Narrowing a loaded mod with `SetHostGrant` takes effect immediately on the next call to any host module function; inspect declared capabilities via `Manager.HostCapabilities()` and effective per-mod grants via `ModInfo.HostCapabilities`.
 - Write TypeScript declarations for `"game"` and every host module into a directory with `modding.WriteModAPIDTS(dir, opts)`, which writes `game.d.ts` plus one `<module>.d.ts` per host module from `tsx.Declarations()`. `WriteGameAPIDTS` remains available when only `"game"` is needed.
 
+### Standard 3D and ECS modules (`pkg/modding/modstd`)
+
+Games using ECS, 3D scenes, 3D physics, 3D animation, custom materials, or AI blackboards can opt into pre-built capability-gated host modules from `github.com/nsgo-dev/nsgo-game/pkg/modding/modstd` without adding those packages to `pkg/modding` itself:
+
+| TSX module | Capabilities | Surface |
+| --- | --- | --- |
+| `game/ecs` | `ecs.read`, `ecs.write` | `query`, `codecs`, `alive`, `has`, `get`, `set`, `patch`, `remove`, `destroy` over codec-registered components (`"entity:<index>:<generation>"` handles) |
+| `game/scene3d` | `scene3d.read`, `scene3d.write`, `camera3d.control` | `spawn3d` (position, Euler/quat rotation, scale, parent/socket, props), node lookup, local/world TRS, visibility/enabled/layer toggles, BVH `raycast`/`raycastFirst`/`querySphere`/`queryAABB`, camera `cameraGet`/`cameraSetPosition`/`cameraLookAt`/`cameraScreenRay`/`cameraWorldToScreen` |
+| `game/physics3d` | `physics3d.query`, `physics3d.force` | `raycast`, `raycastFirst`, `findBody`, `getBody`, `applyImpulse`, `applyImpulseAtPoint`, `applyAngularImpulse`, `applyForce`, `applyForceAtPoint` |
+| `game/anim3d` | `anim3d.write` | `setFloat`, `getFloat`, `setBool`, `getBool`, `trigger`, `travel`, `currentState` |
+| `game/material` | `material.write` | `setFloat`, `setInt`, `setBool`, `setVec2`, `setVec3`, `setVec4`, `setColor`, `setParams`, `paramNames` |
+| `game/ai` | `ai.blackboard` | `has`, `kind`, `keys`, `get`, `delete`, `setBool`, `setInt`, `setFloat`, `setString`, `setVec2`, `setVec3`, `setEntity` |
+
+Attach any subset via `modstd.AttachOptions(&opts, modstd.Bindings{...})` or `modstd.AttachSurface(&surface, modstd.Bindings{...})`, or construct individual modules with `modstd.ECS`, `modstd.Scene3D`, `modstd.Physics3D`, `modstd.Anim3D`, `modstd.Material`, and `modstd.AI`. `modding.WriteModAPIDTS` and `modding.WriteSDK` emit `<module>.d.ts` for each attached standard module while keeping the 2D `game.spawn` API in `game.d.ts` unchanged.
+
 ## Managing mod lifecycle in Go (`Manager`)
 
 Create a `Manager` on your NSGo scope with a `GameBridge` connecting mod actions to your game engine, discover mods from disk or `io/fs.FS`, and step them from `gameloop.Loop`:

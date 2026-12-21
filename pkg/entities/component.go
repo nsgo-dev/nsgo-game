@@ -14,6 +14,8 @@ func typeKeyOf[T any]() typeKey {
 
 type anyStore interface {
 	key() typeKey
+	denseEntities() []Entity
+	hasEntity(e Entity) bool
 	hasIndex(idx uint32) bool
 	isIterating() bool
 	removeForDestroy(idx uint32, deferHooks bool) (bool, int)
@@ -90,6 +92,10 @@ func ensureStore[T any](w *World) *Store[T] {
 }
 
 func (s *Store[T]) key() typeKey { return typeKeyOf[T]() }
+
+func (s *Store[T]) denseEntities() []Entity { return s.dense }
+
+func (s *Store[T]) hasEntity(e Entity) bool { return s.Has(e) }
 
 func (s *Store[T]) len() int { return len(s.dense) }
 
