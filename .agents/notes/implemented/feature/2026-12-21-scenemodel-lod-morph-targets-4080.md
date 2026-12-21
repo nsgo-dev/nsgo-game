@@ -13,6 +13,7 @@ Status: implemented
 - Level 0 is refused with a pointer to `SetMorphTargets`: level 0 is the part, and setting it through the level would bypass the drawable-wide name and weight reset `SetMorphTargets` performs.
 - `SetMorphTargets` assigns the new morph mesh to `LODs[0].morph` as well, matching what `GeometryChanged` does.
 - `Drawable.LODMorphTargets(pi, level)` reads a level's targets back through `morphTargetsOf`, shared with `MorphTargets`, naming them with the drawable's names when the counts match.
+- `Renderer.syncMorphMeshes` in `pkg/scenemodel/dynamic.go` walks a part's coarser level slots even when the part's own slot is not a morph mesh, so a level given targets on a part without targets of its own follows `SetMorphWeights` and cutscene morph tracks instead of staying at the pose from `Renderer` registration.
 - `Built.GeometryChanged` needs no change: it already rebases a coarser level's targets on an edited `Mesh` with the same vertex count and drops them when the count changes.
 
 ## Alternatives considered
@@ -27,4 +28,4 @@ Status: implemented
 
 ## Verification
 
-`pkg/scenemodel/lod_morph_targets_test.go`: `TestSetLODMorphTargetsDrawsCoarserLevelMorphed` renders near and far on the software GPU and checks both levels draw raised at weight 1, with the targets from the model or from `SetMorphTargets` on level 0, and that a level left without targets draws as built; `TestSetLODMorphTargetsValidates`, `TestExportGLBWritesSetLODMorphTargets` and `TestGeometryChangedKeepsSetLODMorphTargets` cover validation, export round trip and `GeometryChanged`.
+`pkg/scenemodel/lod_morph_targets_test.go`: `TestSetLODMorphTargetsDrawsCoarserLevelMorphed` renders near and far on the software GPU and checks both levels draw raised at weight 1, with the targets from the model or from `SetMorphTargets` on level 0, and that a level left without targets draws as built; `TestSetLODMorphTargetsOnPartWithoutTargets` checks a level of a part without its own targets follows weights set after the `Renderer` prepared the drawable; `TestSetLODMorphTargetsValidates`, `TestExportGLBWritesSetLODMorphTargets` and `TestGeometryChangedKeepsSetLODMorphTargets` cover validation, export round trip and `GeometryChanged`.
