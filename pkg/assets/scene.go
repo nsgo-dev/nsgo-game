@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 
@@ -946,6 +947,7 @@ func (s *groupSceneState) matchSceneReload(spec assetSpec, key string, changedEx
 	if !ok || plan == nil {
 		return false, nil
 	}
+	var matched []explicitAssetKey
 	if key != "" {
 		if matchURI(spec.uri, key) {
 			return true, nil
@@ -959,7 +961,11 @@ func (s *groupSceneState) matchSceneReload(spec assetSpec, key string, changedEx
 			if depMatchesKey(dep, key, spec.uri, s.atlasMeta) {
 				// If this dependency is supplied by an explicit user spec, let the explicit spec reload first
 				// and trigger a rebuild via changedExplicit rather than shadowing it as a scene-owned dep.
-				if _, explicit := s.g.explicitDepOwner(dep); explicit {
+				if owner, explicit := s.g.explicitDepOwner(dep); explicit {
+					// Another group's scene loaded this atlas or image: that scene's reload replaces it and marks it in changedExplicit, so rebuild after it. memSceneResolver resolves no sounds, so a sound needs no rebuild.
+					if dep.Kind != sceneformat.DependencySound && owner != s.g.name && !s.g.m.groups[owner].hasExplicitSpec(dep) {
+						matched = append(matched, explicitAssetKey{group: owner, name: dep.Path})
+					}
 					continue
 				}
 				return true, nil
@@ -967,22 +973,35 @@ func (s *groupSceneState) matchSceneReload(spec assetSpec, key string, changedEx
 		}
 	}
 	if len(changedExplicit) > 0 {
-		var matched []explicitAssetKey
 		for _, dep := range plan.deps {
 			owner, explicit := s.g.explicitDepOwner(dep)
 			if !explicit {
 				continue
 			}
 			k := explicitAssetKey{group: owner, name: dep.Path}
-			if changedExplicit[k] {
+			if changedExplicit[k] && !slices.Contains(matched, k) {
 				matched = append(matched, k)
 			}
 		}
-		if len(matched) > 0 {
-			return false, matched
-		}
 	}
-	return false, nil
+	return false, matched
+}
+
+// hasExplicitSpec reports whether g registered dep itself with AddAtlas, AddSound, or AddImage, rather than loading it for one of its scenes.
+func (g *Group) hasExplicitSpec(dep sceneformat.Dependency) bool {
+	idx, ok := g.index[dep.Path]
+	if !ok || g.specs[idx].generated {
+		return false
+	}
+	switch dep.Kind {
+	case sceneformat.DependencyAtlas:
+		return g.specs[idx].kind == kindAtlas
+	case sceneformat.DependencySound:
+		return g.specs[idx].kind == kindSound
+	case sceneformat.DependencyImage:
+		return g.specs[idx].kind == kindImage
+	}
+	return false
 }
 
 // explicitDepOwner returns the owning group name if dep is supplied by a non-generated
@@ -1726,6 +1745,13 @@ func (j *sceneReloadJob) apply(m *Manager, replacedExplicit map[explicitAssetKey
 	}
 	for depName, sz := range j.stagedDepBytes {
 		g.rawBytes[depName] = sz
+	}
+	// A scene in another group may draw these atlases and images too (bindExistingSceneDep); mark them so its trigger-only rebuild, applied after this one, runs.
+	for depPath := range j.stagedAtlases {
+		replacedExplicit[explicitAssetKey{group: g.name, name: depPath}] = true
+	}
+	for depPath := range j.stagedImages {
+		replacedExplicit[explicitAssetKey{group: g.name, name: depPath}] = true
 	}
 
 	// Register any newly discovered generated kindSceneDep specs so Stats and Release stay consistent.
