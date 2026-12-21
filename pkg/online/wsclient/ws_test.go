@@ -502,6 +502,32 @@ func TestSendTooLarge(t *testing.T) {
 	}
 }
 
+func TestBufferedAmountIsZeroOnceSendReturns(t *testing.T) {
+	// Native Send writes the frame before it returns (#4370), so a game that throttles on BufferedAmount never holds back input here.
+	s := newTestServer(t, nil, echo)
+	defer s.close()
+	c := dial(t, s.url(), wsclient.Options{})
+	defer func() { _ = c.Close(0, "") }()
+	s.request()
+
+	payload := bytes.Repeat([]byte{0xAB}, 1<<20)
+	if err := c.Send(payload); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if n := c.BufferedAmount(); n != 0 {
+		t.Fatalf("BufferedAmount after Send = %d, want 0", n)
+	}
+	if err := c.SendText("after"); err != nil {
+		t.Fatalf("SendText: %v", err)
+	}
+	if n := c.BufferedAmount(); n != 0 {
+		t.Fatalf("BufferedAmount after SendText = %d, want 0", n)
+	}
+	if msg := waitRecv(t, c); !bytes.Equal(msg.Data, payload) {
+		t.Fatalf("echo = %d bytes, want the %d sent", len(msg.Data), len(payload))
+	}
+}
+
 func TestInboxBoundDropsOldest(t *testing.T) {
 	sent := make(chan struct{})
 	s := newTestServer(t, nil, func(conn net.Conn, br *bufio.Reader) {

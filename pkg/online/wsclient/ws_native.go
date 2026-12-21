@@ -272,6 +272,9 @@ func (c *Client) Buffered() int {
 	return len(c.inbox)
 }
 
+// BufferedAmount returns 0: Send and SendText write the frame before they return, so nothing they accepted waits in the client. It matches the browser client, where the WebSocket queues sends, so code that throttles on it runs unchanged on every target.
+func (c *Client) BufferedAmount() int { return 0 }
+
 // Dropped returns how many received messages were dropped because the inbox was at its Options.MaxInbox bound.
 func (c *Client) Dropped() int {
 	c.mu.Lock()
