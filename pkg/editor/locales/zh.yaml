@@ -2808,10 +2808,13 @@ strings:
   inspector.clearBackground: 清除背景颜色
   inspector.collider.box: 盒体
   inspector.collider.capsule: 胶囊体
+  inspector.collider.cone: 圆锥体
   inspector.collider.convex: 凸包
   inspector.collider.cylinder: 圆柱体
   inspector.collider.heightfield: 高度场
   inspector.collider.sphere: 球体
+  inspector.collider.taperedCapsule: 锥形胶囊体
+  inspector.collider.taperedCylinder: 圆台
   inspector.collider.trimesh: 三角网格
   inspector.componentMenu: 组件 {name} 操作
   inspector.connect: 连接

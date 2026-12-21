@@ -20,6 +20,7 @@ This builds on [convex hull and cylinder shapes](2026-11-25-physics3d-convex-hul
 - Input triangles are voxelized with an exact 13-axis triangle-AABB SAT test (`triOverlapsBox`) whose voxel half-extents carry a `1e-9 * max(vs, 1)` tolerance so triangles lying exactly on grid planes are never dropped by 1-ULP rounding, followed by 6-connected exterior flood-fill from a 1-voxel padded border so closed solid walls retain interior volume while cavities (bowl interiors, archway openings) remain open.
 - Convex inputs (`relConcavity <= opts.Concavity`) and `MaxHulls == 1` return the exact mesh `ConvexHull` directly without voxel quantization.
 - Non-convex inputs iteratively split disconnected 6-connected voxel components and recursively partition the highest-concavity part along the best axis-aligned plane minimizing `(cLeft + cRight) / totalSolidVol + 0.05 * balance`, without stopping on zero immediate concavity drop (which is required so closed rings and hollow bowls take their first symmetry cut before subsequent cuts open the cavity).
+- When a part has more disconnected components than the remaining hull budget, the largest components become parts and every further component above the `MinVolumeRatio` sliver threshold joins the kept part whose integer voxel-bounds center is nearest. `MaxHulls` therefore widens a hull rather than dropping solid pieces, which would otherwise get no collision at all (a fence or shelf of props with more pieces than `MaxHulls`, or a comb whose teeth separate after a cut).
 - A post-split merge pass recombines co-convex neighbor parts (such as split archway lintels) when the merged concavity stays within `opts.Concavity` and added concavity stays within `0.5 * opts.Concavity`.
 - Final hulls are built by clipping the original mesh triangles against each part's assigned voxels (`clipTriangleToAABB`) plus strictly interior voxels on internal cut planes, keeping output hulls flush with original mesh surfaces without voxel staircasing bloat (falling back to clamped voxel corners only when clipped triangles in an open thin-shell part are coplanar).
 - `CompoundFromMesh` wraps the recentered hulls into a `ShapeCompound` with each child's `Offset` set to its hull centroid and local `Hull.Center` zeroed. `physics3dgltf.BodyShapeOptions` adds opt-in `DecomposeConcave` and `DecomposeOptions`.
@@ -36,6 +37,12 @@ This builds on [convex hull and cylinder shapes](2026-11-25-physics3d-convex-hul
 ### Scene format schema (`pkg/sceneformat/physics.go`, `pkg/sceneformat/physics_3d_shapes.go`)
 
 - `collider3d`, `collider3d.shapes`, and `trigger3d` add `"taperedCapsule"`, `"taperedCylinder"`, and `"cone"` to their shape enums, add `topRadius` (matching existing CSG `radius`/`topRadius` naming), and add `decompose`, `maxHulls`, `concavity`, and `resolution` for automatic convex decomposition in `buildConvexHull3D` and `buildConvexNodeHull3D`.
+- Both builders go through `cachedCompoundFromMesh`, which memoizes `CompoundFromMesh` by a SHA-256 of the scaled mesh and options (64 entries, oldest evicted first) and hands out cloned compounds. The editor rebuilds every collider shape for its physics overlay each frame through `ExtractPhysicsDebug3DAtWithResolver`, and decomposition takes about 0.3 s at resolution 24 and about 9 s at 64.
+
+### Consumers (`pkg/editor`, `pkg/online/netplay/lagcomp`)
+
+- The editor's `drawPhysicsShape3D` outlines tapered shapes and every compound child, `ColliderHandles3D` adds height handles plus `radius` and `topRadius` rings (height first, so it wins the pick when a zero top radius puts its ring on the apex), and `FitCollider3DToBounds` fits cones and keeps a frustum's radius ratio.
+- `lagcomp` interpolates both tapered kinds endpoint by endpoint like capsules and cylinders, and `isValidQuery3D` accepts them as query shapes and compound query children.
 
 ## Alternatives considered
 

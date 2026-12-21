@@ -23,7 +23,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 - **零 FFI 开销**：重叠查询、射线检测、刚体步进和角色移动直接在 Go 值上运行，没有 cgo 调用边界成本。
 - **按位一致的确定性**：配合 `gameloop.Loop` 的固定步长推进 `World`，宽相、窄相、冲量求解和位置修正都按固定的刚体与接触顺序执行，不依赖 map 遍历顺序或墙钟时间，相同的初始状态在多次运行中产生完全一致的轨迹。
 
-包的能力范围保持克制和清晰：盒体（轴对齐或带朝向的 Box）、球体（Sphere）、胶囊体（Capsule）、凸包（ConvexHull）、圆柱体（Cylinder）以及由多个子碰撞体组装而成的复合形状（CompoundShape），可以与物体和角色控制器碰撞的静态三角网格（`TriMeshCollider`，用 `World.AddTriMesh` 加入）、高度场（`HeightfieldCollider`，用 `World.AddHeightfield` 加入）与体素网格（`VoxelCollider`，用 `World.AddVoxelCollider` 加入），精确的重叠、射线与体素扫掠查询，带线性与角动力学的刚体、关节、布娃娃，以及胶囊角色控制器。单一基本形状的刚体使用标量（各向同性）惯量，而复合刚体会按平行轴定理从所有实体子形状计算合并的 `CenterOfMass` 与 3×3 对称 `InvInertiaTensor`（`SymMat3`）。盒体、球体与胶囊体之间每对碰撞体的接触只用一个代表点；涉及凸包或圆柱体的一对碰撞体最多得到四个分布在接触区域上的点。
+包的能力范围保持克制和清晰：盒体（轴对齐或带朝向的 Box）、球体（Sphere）、胶囊体（Capsule）、凸包（ConvexHull）、圆柱体（Cylinder）、锥形胶囊体（TaperedCapsule）、圆台与圆锥（TaperedCylinder）以及由多个子碰撞体组装而成的复合形状（CompoundShape），可以与物体和角色控制器碰撞的静态三角网格（`TriMeshCollider`，用 `World.AddTriMesh` 加入）、高度场（`HeightfieldCollider`，用 `World.AddHeightfield` 加入）与体素网格（`VoxelCollider`，用 `World.AddVoxelCollider` 加入），精确的重叠、射线与体素扫掠查询，带线性与角动力学的刚体、关节、布娃娃，以及胶囊角色控制器。单一基本形状的刚体使用标量（各向同性）惯量，而复合刚体会按平行轴定理从所有实体子形状计算合并的 `CenterOfMass` 与 3×3 对称 `InvInertiaTensor`（`SymMat3`）。盒体、球体与胶囊体之间每对碰撞体的接触只用一个代表点；涉及凸包或圆柱体的一对碰撞体最多得到四个分布在接触区域上的点。
 
 ## 坐标系约定
 
@@ -31,14 +31,16 @@ import "github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 
 ## 形状、重叠查询与射线检测
 
-五种基本形状和复合形状通过带标签的 `Shape` 封装（`BoxShape`、`SphereShape`、`CapsuleShape`、`ConvexHullShape`、`CylinderShape`、`CompoundShape`）：
+七种基本形状和复合形状通过带标签的 `Shape` 封装（`BoxShape`、`SphereShape`、`CapsuleShape`、`ConvexHullShape`、`CylinderShape`、`TaperedCapsuleShape`、`TaperedCylinderShape`、`CompoundShape`）：
 
 - `Box`：由 `Center` 和 `HalfExtents` 定义的盒体（也可用 `BoxFromMinMax(min, max)` 构造）。默认轴对齐；外层 `Shape` 设置 `Rot` 后，盒体绕自身 `Center` 旋转。`Shape.Transformed(pos, rot)` 与 `Body.WorldShape()` 会保留旋转刚体的盒体朝向，重叠检测、射线检测和调试绘制都按真实的角点计算；`Shape.Bounds()` 返回用于宽相的外接轴对齐包围盒。
 - `Sphere`：由 `Center` 和 `Radius` 定义的球体。
 - `Capsule`：由线段 `A` 到 `B` 沿半径 `Radius` 扫略而成的胶囊体（也可用 `VerticalCapsule(center, radius, height)` 构造竖直胶囊）。
 - `ConvexHull`：凸多面体，用于岩石、碎块、家具、楔形块和低多边形载具外壳等道具，由 `NewConvexHull(points, maxVertices)` 构建一次，之后被所有使用它的形状和刚体只读共享。顶点相对于 `Center`，外层 `Shape` 的 `Rot` 让它像盒体一样绕 `Center` 旋转。
 - `Cylinder`：两端为平面端盖的实心圆柱体，轴线从 `A` 到 `B`，半径为 `Radius`（也可用 `VerticalCylinder(center, radius, height)` 构造），用于木桶、车轮和柱子。`A` 与 `B` 重合或 `Radius` 不为正的圆柱体没有体积，碰撞、射线检测和区域都会忽略它。
-- `ShapeCompound`：挂在单个刚体上的多个 `CompoundChild` 子碰撞体（支持 `Box`、`Sphere`、`Capsule`、`ConvexHull`、`Cylinder` 以及嵌套 `ShapeCompound`），每个子形状有独立的局部 `Offset` 与 `Rot`、可选 `Mass` 或 `Density`，以及可选的子级 `Trigger`、`Layer` 与 `Mask`。
+- `TaperedCapsule`：`A` 处半径 `RadiusA` 的球与 `B` 处半径 `RadiusB` 的球的凸包（也可用 `VerticalTaperedCapsule(center, radiusA, radiusB, height)` 构造），用于肢体和锥形投射物。
+- `TaperedCylinder`：两端为平面端盖的圆台，`A` 端半径 `RadiusA`、`B` 端半径 `RadiusB`（也可用 `VerticalTaperedCylinder(center, radiusA, radiusB, height)` 构造）；一端半径为 0 时即为精确的圆锥（`VerticalCone(center, radius, height)`）。
+- `ShapeCompound`：挂在单个刚体上的多个 `CompoundChild` 子碰撞体（支持 `Box`、`Sphere`、`Capsule`、`ConvexHull`、`Cylinder`、`TaperedCapsule`、`TaperedCylinder` 以及嵌套 `ShapeCompound`），每个子形状有独立的局部 `Offset` 与 `Rot`、可选 `Mass` 或 `Density`，以及可选的子级 `Trigger`、`Layer` 与 `Mask`。
 
 ### 凸包
 
@@ -61,6 +63,10 @@ rock := world.AddBody(physics3d.NewDynamicBody(physics3d.ConvexHullShape(hull), 
 ```
 
 凸包可以给出 `Vertices`、`Faces`（从外侧看逆时针排列的顶点索引）、`FaceNormals`、`Edges`、`Volume`、`Centroid`，以及均匀密度下的 `InertiaTensor(mass)`。刚体的惯量取自凸包的精确惯性张量（取其主惯量的平均值，即上文的标量惯量），圆柱体的惯量取自实心圆柱公式。
+
+### 凸分解
+
+单个凸包会封住凹形道具的开口。`DecomposeMesh(positions, indices, opts)` 改为把三角网格拆成多个凸包（确定性的基于体素的近似凸分解），`CompoundFromMesh` 再把它们包装成一个刚体用的 `ShapeCompound`。`DecomposeOptions` 设置 `MaxHulls`（默认 16，最多 64）、`MaxVerticesPerHull`、`Resolution`（最长轴上的体素数，默认 24，范围 4 到 64）、`Concavity`（默认 0.01）与 `MinVolumeRatio`（实体体积占比低于它的碎块被丢弃，默认 0.001）。凸网格或 `MaxHulls` 为 1 时返回精确的单个凸包。网格中彼此分离的部分多于 `MaxHulls` 时，多出的部分并入最近的已保留部分的凸包，而不会失去碰撞。分解耗时从数毫秒到数秒不等，应在加载时构建一次；`sceneformat` 按网格内容与选项缓存结果。
 
 ### 复合形状
 
@@ -384,9 +390,9 @@ _ = hash
 
 ## 在场景文件中编写物理
 
-3D 物理刚体、碰撞体、触发器、关节与布娃娃可以直接在 `*.scene.yaml` 场景文件中使用 [`sceneformat`](editor.md#内置物理组件817) 内置的 `body3d`、`collider3d`、`trigger3d`、`joint3d`、`ragdoll3d` 和 `ragdollBone3d` 组件编写，并复用 [`game.yaml`](project.md) `physics:` 小节中定义的 3D 重力、求解器迭代次数和具名碰撞层。`trigger3d` 还可以定义区域体积，包含 `areaPriority`、重力覆盖字段（`gravityMode`、`gravityX/Y/Z`，或带有 `gravityPointX/Y/Z`、`gravityStrength`、`gravityFalloff` 与 `gravityUnitDistance` 的 `pointGravity`）、线性/角阻尼覆盖，以及流体密度、阻力和速度字段。点重力坐标以触发器局部空间给出，并在构建场景时转换到世界空间；`gravityUnitDistance` 会乘以触发器各轴缩放绝对值中的最大值。`body3d` 支持 `static`、`dynamic`、`kinematic` 与 `trigger` 类型、`layer`/`mask` 以及 `physicsMaterial` / `material` 路径；`collider3d` 支持 `box`、`sphere`、`capsule`、`cylinder`、基于对象模型或基础网格的 `convex` 与静态 `trimesh`，以及基于 `*.terrain.yaml` 的静态 `heightfield`，并支持局部偏移（`offsetX`/`offsetY`/`offsetZ`）与旋转（`rotX`/`rotY`/`rotZ`）。`joint3d` 通过对象 ID `bodyA`（留空表示关节对象自身）和 `bodyB`（必填，自动解析 `door_1/door` 等实例化前缀 ID）连接两个非触发器 3D 刚体（至少一个为动态刚体），支持 `hinge`、`ball`、`slider`、`fixed`、`distance`、`swingTwist`、`sixDof`、`gear`、`rackAndPinion`、`pulley` 与 `path` 共 11 种类型，并提供局部锚点 `anchorX`/`anchorY`/`anchorZ`、归一化轴向 `axisX`/`axisY`/`axisZ`（`hinge`、`swingTwist`、`gear` 与 `rackAndPinion` 小齿轮默认 `+Y`，`slider` 默认 `+X`）、`axisB` 与 `ratio`、`limits`/`min`/`max`、可选软/弹性限位（`limitRestitution`/`limitStiffness`/`limitDamping`）、`minDistance`/`maxDistance`/`stiffness`/`damping`、滑轮锚点与绳长（`anchorB`、`pulleyAnchorA`、`pulleyAnchorB`、`minLength`、`maxLength`）、路径控制点与朝向（`pathPoints`、`pathClosed`、`pathRotation`、`localForward`、`localUp`）、`motorTargetVel`/`motorTargetVelVec`/`motorMax`、`driveTarget`/`driveTargetRot`/`driveStiffness`/`driveDamping`/`driveMax`、摆动扭转限位（`swingMin1`、`swingMax1`、`swingMin2`、`swingMax2`、`minTwist`、`maxTwist`）、`sixDof` 的三元素 `linear`/`angular` 轴列表以及 `breakForce`、`breakTorque` 与 `collideConnected`。`sceneformat.BuildPhysics(built, gameProject.PhysicsSettings(), lib)` 会按文档顺序确定性地填充 `physics3d.World`（`Bodies3D`、`TriMeshes3D`、`Heightfields3D`、`Joints3D`）、解析具名 `layer`/`mask` 列表、应用 `*.physics.yaml` 文件，在运行时移除或重新添加关联对象时自动移除并重建关节，在关节断裂时将其移出 `Joints3D`，仅对仍存活的关节对象发出 `break` 信号（对象已移除时安全丢弃该信号），同时在运行时和编辑器运行模式中将刚体位姿同步回 `BuiltScene`。在编辑器 3D 视口中，可切换到 `Gizmo3DCollider`（快捷键 `shift+c`）通过尺寸手柄以单个撤销步骤调整碰撞体大小，或点击 **Fit to Model Bounds**（`Editor.FitCollider3DToBounds`）将碰撞体贴合到模型包围盒。
+3D 物理刚体、碰撞体、触发器、关节与布娃娃可以直接在 `*.scene.yaml` 场景文件中使用 [`sceneformat`](editor.md#内置物理组件817) 内置的 `body3d`、`collider3d`、`trigger3d`、`joint3d`、`ragdoll3d` 和 `ragdollBone3d` 组件编写，并复用 [`game.yaml`](project.md) `physics:` 小节中定义的 3D 重力、求解器迭代次数和具名碰撞层。`trigger3d` 还可以定义区域体积，包含 `areaPriority`、重力覆盖字段（`gravityMode`、`gravityX/Y/Z`，或带有 `gravityPointX/Y/Z`、`gravityStrength`、`gravityFalloff` 与 `gravityUnitDistance` 的 `pointGravity`）、线性/角阻尼覆盖，以及流体密度、阻力和速度字段。点重力坐标以触发器局部空间给出，并在构建场景时转换到世界空间；`gravityUnitDistance` 会乘以触发器各轴缩放绝对值中的最大值。`body3d` 支持 `static`、`dynamic`、`kinematic` 与 `trigger` 类型、`layer`/`mask` 以及 `physicsMaterial` / `material` 路径；`collider3d` 支持 `box`、`sphere`、`capsule`、`cylinder`、`taperedCapsule` 与 `taperedCylinder`（`radius` 为底端半径，`topRadius` 为顶端半径）、`cone`、基于对象模型或基础网格的 `convex` 与静态 `trimesh`，以及基于 `*.terrain.yaml` 的静态 `heightfield`，并支持局部偏移（`offsetX`/`offsetY`/`offsetZ`）与旋转（`rotX`/`rotY`/`rotZ`）。`joint3d` 通过对象 ID `bodyA`（留空表示关节对象自身）和 `bodyB`（必填，自动解析 `door_1/door` 等实例化前缀 ID）连接两个非触发器 3D 刚体（至少一个为动态刚体），支持 `hinge`、`ball`、`slider`、`fixed`、`distance`、`swingTwist`、`sixDof`、`gear`、`rackAndPinion`、`pulley` 与 `path` 共 11 种类型，并提供局部锚点 `anchorX`/`anchorY`/`anchorZ`、归一化轴向 `axisX`/`axisY`/`axisZ`（`hinge`、`swingTwist`、`gear` 与 `rackAndPinion` 小齿轮默认 `+Y`，`slider` 默认 `+X`）、`axisB` 与 `ratio`、`limits`/`min`/`max`、可选软/弹性限位（`limitRestitution`/`limitStiffness`/`limitDamping`）、`minDistance`/`maxDistance`/`stiffness`/`damping`、滑轮锚点与绳长（`anchorB`、`pulleyAnchorA`、`pulleyAnchorB`、`minLength`、`maxLength`）、路径控制点与朝向（`pathPoints`、`pathClosed`、`pathRotation`、`localForward`、`localUp`）、`motorTargetVel`/`motorTargetVelVec`/`motorMax`、`driveTarget`/`driveTargetRot`/`driveStiffness`/`driveDamping`/`driveMax`、摆动扭转限位（`swingMin1`、`swingMax1`、`swingMin2`、`swingMax2`、`minTwist`、`maxTwist`）、`sixDof` 的三元素 `linear`/`angular` 轴列表以及 `breakForce`、`breakTorque` 与 `collideConnected`。`sceneformat.BuildPhysics(built, gameProject.PhysicsSettings(), lib)` 会按文档顺序确定性地填充 `physics3d.World`（`Bodies3D`、`TriMeshes3D`、`Heightfields3D`、`Joints3D`）、解析具名 `layer`/`mask` 列表、应用 `*.physics.yaml` 文件，在运行时移除或重新添加关联对象时自动移除并重建关节，在关节断裂时将其移出 `Joints3D`，仅对仍存活的关节对象发出 `break` 信号（对象已移除时安全丢弃该信号），同时在运行时和编辑器运行模式中将刚体位姿同步回 `BuiltScene`。在编辑器 3D 视口中，可切换到 `Gizmo3DCollider`（快捷键 `shift+c`）通过尺寸手柄以单个撤销步骤调整碰撞体大小，或点击 **Fit to Model Bounds**（`Editor.FitCollider3DToBounds`）将碰撞体贴合到模型包围盒。
 
-带 `body3d` 而没有 `collider3d` 的对象，若其 glTF 模型含有碰撞节点（`modelNode` 选中的那些节点，并随对象缩放），就由这些节点得到形状，而不是默认的单位盒体：盒体、球体、胶囊体与凸包节点合成一个形状，多个时为复合形状，因此被分解成多个 `-convcolonly` 凸包的凹形道具会作为一个刚体下落与碰撞。三角网格节点在 `static` 刚体上保持为静态 `TriMeshCollider`，在其他类型上转为凸包。蒙皮关节下的碰撞节点不计入该形状，`scenemodel.BuildPhysics` 把它们做成跟随动画关节的命中盒（[逐骨骼命中盒](3d-models-blender.md#碰撞节点-colonly-与-extrascollider)），对象带 `collider3d` 时也是如此。设置 `body3d.modelColliders: false` 可保留盒体且不生成命中盒。模型通过 resolver 加载；resolver 不能加载模型时保留盒体。若要手写复合形状，在 `collider3d.shapes` 下列出盒体、球体、胶囊体、圆柱体与凸包形状，各自带尺寸、偏移、旋转与 `isTrigger`；此时 `collider3d` 自身的偏移与旋转放置整个列表，凸包条目的 `node` 只对对象模型中的该 glTF 节点求凸包：
+带 `body3d` 而没有 `collider3d` 的对象，若其 glTF 模型含有碰撞节点（`modelNode` 选中的那些节点，并随对象缩放），就由这些节点得到形状，而不是默认的单位盒体：盒体、球体、胶囊体与凸包节点合成一个形状，多个时为复合形状，因此被分解成多个 `-convcolonly` 凸包的凹形道具会作为一个刚体下落与碰撞。三角网格节点在 `static` 刚体上保持为静态 `TriMeshCollider`，在其他类型上转为凸包。蒙皮关节下的碰撞节点不计入该形状，`scenemodel.BuildPhysics` 把它们做成跟随动画关节的命中盒（[逐骨骼命中盒](3d-models-blender.md#碰撞节点-colonly-与-extrascollider)），对象带 `collider3d` 时也是如此。设置 `body3d.modelColliders: false` 可保留盒体且不生成命中盒。模型通过 resolver 加载；resolver 不能加载模型时保留盒体。`convex` 碰撞体、触发器或复合形状条目设置 `decompose: true` 后，会成为由 `DecomposeMesh` 得到的多个凸包组成的复合形状，可用 `maxHulls`、`concavity` 与 `resolution` 调节。若要手写复合形状，在 `collider3d.shapes` 下列出盒体、球体、胶囊体、圆柱体、锥形胶囊体、圆台、圆锥与凸包形状，各自带尺寸、偏移、旋转与 `isTrigger`；此时 `collider3d` 自身的偏移与旋转放置整个列表，凸包条目的 `node` 只对对象模型中的该 glTF 节点求凸包：
 
 ```yaml
 collider3d:

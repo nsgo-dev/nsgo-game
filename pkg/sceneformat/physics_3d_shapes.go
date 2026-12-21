@@ -2,6 +2,8 @@ package sceneformat
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
@@ -622,7 +625,7 @@ func buildConvexHull3D(o *ObjectDoc, compName string, resolved map[string]any, s
 	}
 	maxVerts, _ := resolved["maxVertices"].(int)
 	if decompose, _ := resolved["decompose"].(bool); decompose {
-		compound, err := physics3d.CompoundFromMesh(scaled, rawIndices, decomposeOptionsFromResolved(resolved, maxVerts))
+		compound, err := cachedCompoundFromMesh(scaled, rawIndices, decomposeOptionsFromResolved(resolved, maxVerts))
 		if err != nil {
 			return physics3d.Shape{}, fmt.Errorf("sceneformat: object %q component %q: convex collider: %w", o.ID, compName, err)
 		}
@@ -637,6 +640,76 @@ func buildConvexHull3D(o *ObjectDoc, compName string, resolved map[string]any, s
 	}
 	hull.Center = center
 	return physics3d.Shape{Kind: physics3d.ShapeConvexHull, Hull: hull, Rot: qLocal}, nil
+}
+
+// maxDecomposedCompounds bounds decomposedCompounds; the oldest entry is evicted first.
+const maxDecomposedCompounds = 64
+
+// decomposedCompounds memoizes physics3d.CompoundFromMesh by mesh content and options. Decomposition takes hundreds of milliseconds to seconds, and the editor rebuilds every collider shape for its physics overlay each frame, as does every scene rebuild.
+var decomposedCompounds struct {
+	mu     sync.Mutex
+	order  [][sha256.Size]byte
+	shapes map[[sha256.Size]byte]physics3d.Shape
+}
+
+// cachedCompoundFromMesh returns physics3d.CompoundFromMesh(verts, indices, opts), reusing an earlier result for identical input. Errors are not cached.
+func cachedCompoundFromMesh(verts []math3d.Vec3, indices []uint32, opts physics3d.DecomposeOptions) (physics3d.Shape, error) {
+	key := decomposeCacheKey(verts, indices, opts)
+	decomposedCompounds.mu.Lock()
+	cached, ok := decomposedCompounds.shapes[key]
+	decomposedCompounds.mu.Unlock()
+	if ok {
+		return physics3d.CompoundShape(cached.Children...), nil
+	}
+	compound, err := physics3d.CompoundFromMesh(verts, indices, opts)
+	if err != nil {
+		return physics3d.Shape{}, err
+	}
+	decomposedCompounds.mu.Lock()
+	if decomposedCompounds.shapes == nil {
+		decomposedCompounds.shapes = make(map[[sha256.Size]byte]physics3d.Shape)
+	}
+	if _, dup := decomposedCompounds.shapes[key]; !dup {
+		if len(decomposedCompounds.order) >= maxDecomposedCompounds {
+			delete(decomposedCompounds.shapes, decomposedCompounds.order[0])
+			decomposedCompounds.order = decomposedCompounds.order[1:]
+		}
+		decomposedCompounds.order = append(decomposedCompounds.order, key)
+		decomposedCompounds.shapes[key] = compound
+	}
+	decomposedCompounds.mu.Unlock()
+	return physics3d.CompoundShape(compound.Children...), nil
+}
+
+func decomposeCacheKey(verts []math3d.Vec3, indices []uint32, opts physics3d.DecomposeOptions) [sha256.Size]byte {
+	h := sha256.New()
+	buf := make([]byte, 0, 4096)
+	put := func(v uint32) {
+		if len(buf)+4 > cap(buf) {
+			h.Write(buf)
+			buf = buf[:0]
+		}
+		buf = binary.LittleEndian.AppendUint32(buf, v)
+	}
+	put(uint32(opts.MaxHulls))
+	put(uint32(opts.MaxVerticesPerHull))
+	put(uint32(opts.Resolution))
+	put(math.Float32bits(opts.Concavity))
+	put(math.Float32bits(opts.MinVolumeRatio))
+	put(uint32(len(verts)))
+	for _, v := range verts {
+		put(math.Float32bits(v.X))
+		put(math.Float32bits(v.Y))
+		put(math.Float32bits(v.Z))
+	}
+	put(uint32(len(indices)))
+	for _, i := range indices {
+		put(i)
+	}
+	h.Write(buf)
+	var key [sha256.Size]byte
+	h.Sum(key[:0])
+	return key
 }
 
 func decomposeOptionsFromResolved(resolved map[string]any, maxVerts int) physics3d.DecomposeOptions {
@@ -696,7 +769,7 @@ func buildConvexNodeHull3D(o *ObjectDoc, compName, node string, resolved map[str
 	}
 	maxVerts, _ := resolved["maxVertices"].(int)
 	if decompose, _ := resolved["decompose"].(bool); decompose {
-		compound, err := physics3d.CompoundFromMesh(rawVerts, rawIndices, decomposeOptionsFromResolved(resolved, maxVerts))
+		compound, err := cachedCompoundFromMesh(rawVerts, rawIndices, decomposeOptionsFromResolved(resolved, maxVerts))
 		if err != nil {
 			return fail(fmt.Errorf("node %q: %w", node, err))
 		}
