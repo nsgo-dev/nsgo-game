@@ -14291,7 +14291,7 @@
 		"AnimGraphState": "AnimGraphState is one state of a machine, playing a clip, a 1D blend space, or a 2D blend space, with optional loop override, speed, timeScale and timeSeek modifiers.",
 		"AnimGraphTimeScale": "AnimGraphTimeScale scales playback speed by a fixed non-negative Scale, a float parameter Param, or both multiplied together.",
 		"AnimGraphTimeSeek": "AnimGraphTimeSeek seeks playback to a fixed non-negative Time (in seconds) or a float parameter Param.",
-		"AnimGraphTransition": "AnimGraphTransition moves a machine from From (a state name or \"*\" for any state) to To when its condition holds, cross-fading over XFade seconds.",
+		"AnimGraphTransition": "AnimGraphTransition moves a machine from From (a state name or \"*\" for any state) to To when its condition holds, cross-fading over XFade seconds. ExitTime, when above 0, holds the transition back until the source state has played that fraction of its clip or blend cycle since it was entered (1 is its end, above 1 counts loops); with When also set, both must hold. A transition with neither When nor ExitTime is only followed by Travel.",
 		"AnimGraphTwoBoneIK": "AnimGraphTwoBoneIK configures a two-bone inverse kinematics chain (Root -> Mid -> Tip) with an optional PoleBone to steer the hinge bend plane.",
 		"Animation": "Animation is a clip of property tracks keyed over its length, played on a scene object or node.",
 		"Animation.Clips": "Clips are animation clips started on targets at times on the clip's timeline, in non-decreasing time order.",

@@ -3304,7 +3304,7 @@
           "additionalProperties": false
         },
         "AnimGraphTransition": {
-          "description": "AnimGraphTransition moves a machine from From (a state name or \"*\" for any state) to To when its condition holds, cross-fading over XFade seconds.",
+          "description": "AnimGraphTransition moves a machine from From (a state name or \"*\" for any state) to To when its condition holds, cross-fading over XFade seconds. ExitTime, when above 0, holds the transition back until the source state has played that fraction of its clip or blend cycle since it was entered (1 is its end, above 1 counts loops); with When also set, both must hold. A transition with neither When nor ExitTime is only followed by Travel.",
           "type": "object",
           "properties": {
             "from": {
@@ -3315,6 +3315,11 @@
             },
             "when": {
               "type": "string"
+            },
+            "exitTime": {
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
             },
             "xfade": {
               "type": "number",
@@ -4724,7 +4729,7 @@
       "additionalProperties": false
     },
     "AnimGraphTransition": {
-      "description": "AnimGraphTransition moves a machine from From (a state name or \"*\" for any state) to To when its condition holds, cross-fading over XFade seconds.",
+      "description": "AnimGraphTransition moves a machine from From (a state name or \"*\" for any state) to To when its condition holds, cross-fading over XFade seconds. ExitTime, when above 0, holds the transition back until the source state has played that fraction of its clip or blend cycle since it was entered (1 is its end, above 1 counts loops); with When also set, both must hold. A transition with neither When nor ExitTime is only followed by Travel.",
       "type": "object",
       "properties": {
         "from": {
@@ -4735,6 +4740,11 @@
         },
         "when": {
           "type": "string"
+        },
+        "exitTime": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
         },
         "xfade": {
           "type": "number",

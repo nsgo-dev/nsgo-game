@@ -124,12 +124,13 @@ type AnimGraphTimeSeek struct {
 	Param string   `yaml:"param,omitempty"`
 }
 
-// AnimGraphTransition moves a machine from From (a state name or "*" for any state) to To when its condition holds, cross-fading over XFade seconds.
+// AnimGraphTransition moves a machine from From (a state name or "*" for any state) to To when its condition holds, cross-fading over XFade seconds. ExitTime, when above 0, holds the transition back until the source state has played that fraction of its clip or blend cycle since it was entered (1 is its end, above 1 counts loops); with When also set, both must hold. A transition with neither When nor ExitTime is only followed by Travel.
 type AnimGraphTransition struct {
-	From  string  `yaml:"from"`
-	To    string  `yaml:"to"`
-	When  string  `yaml:"when,omitempty"`
-	XFade float32 `yaml:"xfade,omitempty"`
+	From     string  `yaml:"from"`
+	To       string  `yaml:"to"`
+	When     string  `yaml:"when,omitempty"`
+	ExitTime float32 `yaml:"exitTime,omitempty"`
+	XFade    float32 `yaml:"xfade,omitempty"`
 }
 
 // AnimGraphOneShot plays a clip once when its fire trigger parameter is set, fading in and out over the given seconds and returning automatically when done.
@@ -447,7 +448,7 @@ func (a *AnimGraph) Validate() error {
 	return nil
 }
 
-// validate checks that the machine's states have unique names and exactly one of a clip, blend1d or blend2d, that Entry and every transition name a state (or "*" for transition From), and that blends and modifiers read declared float parameters with valid values.
+// validate checks that the machine's states have unique names and exactly one of a clip, blend1d or blend2d, that Entry and every transition name a state (or "*" for transition From) and give finite non-negative exitTime and xfade values, and that blends and modifiers read declared float parameters with valid values.
 func (m *AnimGraphMachine) validate(path string, params map[string]string) error {
 	if len(m.States) == 0 {
 		return loaderr.Errorf(path+".states", "add at least one state", "resource: animgraph machine has no states")
@@ -506,6 +507,9 @@ func (m *AnimGraphMachine) validate(path string, params map[string]string) error
 		}
 		if !states[t.To] {
 			return loaderr.Errorf(tPath+".to", "set to to the name of a state in this machine", "resource: animgraph transition %d to %q is not a state", i, t.To)
+		}
+		if err := checkNonNegative(tPath+".exitTime", "animgraph transition exitTime", t.ExitTime); err != nil {
+			return err
 		}
 		if err := checkNonNegative(tPath+".xfade", "animgraph transition xfade", t.XFade); err != nil {
 			return err
