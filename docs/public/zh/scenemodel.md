@@ -80,13 +80,13 @@ layers:
 
 ### OBJ 与 STL 模型
 
-`Assets` 用 `gltf.LoadModelFS` 加载每个模型，它把 OBJ 或 STL 文件转换为内存中的 glTF 文档，因此 `modelNode`、`modelMesh`、材质、LOD、`game check`、导航网格烘焙和网格碰撞体都像对待 glTF 模型一样对待它：
+`Assets` 用 `gltf.LoadModelFS` 加载每个模型，它把 OBJ、STL 或 PLY 文件转换为内存中的 glTF 文档，因此 `modelNode`、`modelMesh`、材质、LOD、`game check`、导航网格烘焙和网格碰撞体都像对待 glTF 模型一样对待它：
 
 - OBJ：支持 `v`、`vt`、`vn` 和 `f`，包括负（相对）索引，多边形按扇形三角化。每个 `o` 或 `g` 成为一个节点，带有同名网格；对象用到的每种材质成为该网格的一个图元，不论其中 `usemtl` 或 `s` 切换多少次。没有 `vn` 的面在非零平滑组（`s <group>` 或 `s on`）内生成面积加权平滑法线，在 `s off`、`s 0` 或平滑组边界处使用平面法线。所有面必须使用相同的 `v`/`vt`/`vn` 布局。
 - MTL（`mtllib`，相对 `.obj` 解析）：`Kd` 成为 `baseColorFactor`（缺省为白色），`d` 或 `Tr` 成为它的 alpha，小于 1 时 `alphaMode: BLEND`；`Ke` 成为 `emissiveFactor`；`Pr` 和 `Pm` 成为 `roughnessFactor` 和 `metallicFactor`（缺少 `Pr` 时回退自 `Ns`/`Ks`，均缺省时为 1 和 0）。贴图是相对 `.mtl` 解析的 PNG、JPEG 或 WebP：`map_Kd` 成为 `baseColorTexture`（指定 `map_d` 时将其灰度不透明度合入 Alpha 并设 `alphaMode: BLEND`）；`map_Ke` 成为 `emissiveTexture`；`map_Bump`、`bump` 或 `norm` 成为 `normalTexture`（`-bm` 作为缩放）；同尺寸的灰度 `map_Pr` 和 `map_Pm` 打包进同一张 `metallicRoughnessTexture` 的绿色和蓝色通道。`-s` 和 `-o` 选项映射到 `KHR_texture_transform`。数值被限制在 0..1，其他语句被忽略。
 - STL（ASCII 或二进制）：一个以文件名命名的节点和网格，平面法线由每个面片的绕序得出，文件中的面片法线被忽略。
 - PLY（ASCII 或二进制小端/大端）：一个以文件名命名的节点和网格，支持扇形三角化的多边形网格和点云（0 个面时为 `ModePoints`），保留法线、归一化顶点色、UV 及自定义标量属性。
-- 不做单位或坐标轴转换：OBJ 按 Y 轴朝上读取，STL 按文件原样读取。Z 轴朝上、以毫米为单位的 CAD 零件需要在其对象上设置 `rotX: -1.5708` 和 `scaleX`/`scaleY`/`scaleZ: 0.001`。
+- 不做单位或坐标轴转换：OBJ 按 Y 轴朝上读取，STL 和 PLY 按文件原样读取。Z 轴朝上、以毫米为单位的 CAD 零件需要在其对象上设置 `rotX: -1.5708` 和 `scaleX`/`scaleY`/`scaleZ: 0.001`。
 
 格式错误的文件、越界索引、缺失的 `.mtl` 或纹理，以及被截断的二进制 STL 都会报错，错误中给出文件以及行号或字节偏移。发布时仍推荐使用 `.glb`。
 

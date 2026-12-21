@@ -525,3 +525,298 @@ func TestExportersEdgeCasesAndValidation(t *testing.T) {
 		t.Fatalf("ExportPLY(cycleDoc) err = %v, want cycle error", err)
 	}
 }
+
+func TestExportersRegressionEdgeCases(t *testing.T) {
+	// 1. ExportOBJ: vnOffset stays aligned when a <3-vertex triangle primitive precedes a normal-bearing primitive.
+	shortTriDoc := &Document{
+		Meshes: []Mesh{{
+			Name: "Mixed",
+			Primitives: []Primitive{
+				{
+					Mode:      ModeTriangles,
+					Material:  -1,
+					Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}}, // 2 verts -> 0 triangles
+				},
+				{
+					Mode:      ModeTriangles,
+					Material:  -1,
+					Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+					Normals:   []math3d.Vec3{{X: 0, Y: 0, Z: 1}, {X: 0, Y: 0, Z: 1}, {X: 0, Y: 0, Z: 1}},
+				},
+			},
+		}},
+	}
+	objBytes, _, err := ExportOBJ(shortTriDoc)
+	if err != nil {
+		t.Fatalf("ExportOBJ shortTriDoc: %v", err)
+	}
+	reloaded, err := LoadModelFS(fstest.MapFS{"m.obj": {Data: objBytes}}, "m.obj")
+	if err != nil {
+		t.Fatalf("reload shortTriDoc OBJ: %v\n%s", err, objBytes)
+	}
+	if n := reloaded.Meshes[0].Primitives[0].Normals[0]; !n.ApproxEqual(math3d.Vec3{Z: 1}, 1e-5) {
+		t.Fatalf("shortTriDoc normal = %+v, want (0,0,1)", n)
+	}
+
+	// 2. ExportOBJ: Material >= 0 followed by Material == -1 resets usemtl instead of leaking material 0.
+	// Also test a material actually named "_default" so the reset sentinel avoids colliding with it.
+	leakDoc := &Document{
+		Materials: []Material{{
+			Name:            "_default",
+			BaseColorFactor: math3d.Vec4{X: 1, Y: 0, Z: 0, W: 1},
+			RoughnessFactor: 0.5,
+		}},
+		Meshes: []Mesh{
+			{
+				Name: "First",
+				Primitives: []Primitive{{
+					Mode:      ModeTriangles,
+					Material:  0,
+					Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+				}},
+			},
+			{
+				Name: "Second",
+				Primitives: []Primitive{{
+					Mode:      ModeTriangles,
+					Material:  -1,
+					Positions: []math3d.Vec3{{X: 2, Y: 0, Z: 0}, {X: 3, Y: 0, Z: 0}, {X: 2, Y: 1, Z: 0}},
+				}},
+			},
+		},
+	}
+	leakOBJ, leakMTL, err := ExportOBJ(leakDoc)
+	if err != nil {
+		t.Fatalf("ExportOBJ leakDoc: %v", err)
+	}
+	leakReload, err := LoadModelFS(fstest.MapFS{
+		"m.obj":         {Data: leakOBJ},
+		"materials.mtl": {Data: leakMTL},
+	}, "m.obj")
+	if err != nil {
+		t.Fatalf("reload leakDoc: %v\nOBJ:\n%s\nMTL:\n%s", err, leakOBJ, leakMTL)
+	}
+	if len(leakReload.Meshes) != 2 {
+		t.Fatalf("leakReload meshes = %d, want 2", len(leakReload.Meshes))
+	}
+	if leakReload.Meshes[0].Primitives[0].Material != 0 {
+		t.Fatalf("First mesh material = %d, want 0", leakReload.Meshes[0].Primitives[0].Material)
+	}
+	if leakReload.Meshes[1].Primitives[0].Material != -1 {
+		t.Fatalf("Second mesh material = %d, want -1 (unmaterialed)", leakReload.Meshes[1].Primitives[0].Material)
+	}
+
+	// 3. ExportOBJ: EmissiveTexture with zero EmissiveFactor emits Ke 0 0 0 so reload keeps (0,0,0).
+	var pngBuf bytes.Buffer
+	if err := encodePNG(&pngBuf); err != nil {
+		t.Fatal(err)
+	}
+	zeroEmitDoc := &Document{
+		Materials: []Material{{
+			Name:            "DarkEmit",
+			BaseColorFactor: math3d.Vec4One(),
+			RoughnessFactor: 1,
+			EmissiveFactor:  math3d.Vec3Zero(),
+			EmissiveTexture: &TextureRef{TextureIndex: 0},
+		}},
+		Textures: []Texture{{Source: 0, Sampler: -1, BasisSource: -1, WebPSource: -1}},
+		Images:   []Image{{Name: "e", MimeType: "image/png", BufferView: -1}},
+		Meshes: []Mesh{{
+			Name: "Quad",
+			Primitives: []Primitive{{
+				Mode:       ModeTriangles,
+				Material:   0,
+				Positions:  []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+				TexCoords0: []math3d.Vec2{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 0, Y: 1}},
+			}},
+		}},
+	}
+	zeOBJ, zeMTL, err := ExportOBJ(zeroEmitDoc)
+	if err != nil {
+		t.Fatalf("ExportOBJ zeroEmitDoc: %v", err)
+	}
+	zeReload, err := LoadModelFS(fstest.MapFS{
+		"m.obj":         {Data: zeOBJ},
+		"materials.mtl": {Data: zeMTL},
+		"e.png":         {Data: pngBuf.Bytes()},
+	}, "m.obj")
+	if err != nil {
+		t.Fatalf("reload zeroEmitDoc: %v", err)
+	}
+	if ef := zeReload.Materials[0].EmissiveFactor; ef != math3d.Vec3Zero() {
+		t.Fatalf("reloaded EmissiveFactor = %+v, want (0,0,0)", ef)
+	}
+
+	// 4. ExportOBJ: "Box", "Box_1", "Box" deduplicate to three unique object names.
+	dupNameDoc := &Document{
+		Meshes: []Mesh{
+			{Name: "Box", Primitives: []Primitive{{Mode: ModeTriangles, Material: -1, Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}}}}},
+			{Name: "Box_1", Primitives: []Primitive{{Mode: ModeTriangles, Material: -1, Positions: []math3d.Vec3{{X: 2, Y: 0, Z: 0}, {X: 3, Y: 0, Z: 0}, {X: 2, Y: 1, Z: 0}}}}},
+			{Name: "Box", Primitives: []Primitive{{Mode: ModeTriangles, Material: -1, Positions: []math3d.Vec3{{X: 4, Y: 0, Z: 0}, {X: 5, Y: 0, Z: 0}, {X: 4, Y: 1, Z: 0}}}}},
+		},
+	}
+	dupOBJ, _, err := ExportOBJ(dupNameDoc)
+	if err != nil {
+		t.Fatalf("ExportOBJ dupNameDoc: %v", err)
+	}
+	dupReload, err := LoadModelFS(fstest.MapFS{"d.obj": {Data: dupOBJ}}, "d.obj")
+	if err != nil {
+		t.Fatalf("reload dupNameDoc: %v", err)
+	}
+	if len(dupReload.Meshes) != 3 {
+		t.Fatalf("dupNameDoc reloaded %d meshes, want 3 unique objects\nOBJ:\n%s", len(dupReload.Meshes), dupOBJ)
+	}
+
+	// 5. Hand-constructed &Document{Nodes: ..., Meshes: ...} with Scenes: nil (zero Scene: 0).
+	handDoc := &Document{
+		Nodes: []Node{{Name: "N0", Translation: math3d.Vec3{X: 5, Y: 0, Z: 0}, Mesh: 0}},
+		Meshes: []Mesh{{
+			Name: "M0",
+			Primitives: []Primitive{{
+				Mode:      ModeTriangles,
+				Material:  -1,
+				Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+			}},
+		}},
+	}
+	if _, _, err := ExportOBJ(handDoc); err != nil {
+		t.Fatalf("ExportOBJ handDoc (Scenes: nil): %v", err)
+	}
+	if _, err := ExportSTL(handDoc); err != nil {
+		t.Fatalf("ExportSTL handDoc (Scenes: nil): %v", err)
+	}
+	handPLY, err := ExportPLY(handDoc)
+	if err != nil {
+		t.Fatalf("ExportPLY handDoc (Scenes: nil): %v", err)
+	}
+	handReload, err := LoadPLYBytes(handPLY)
+	if err != nil {
+		t.Fatalf("reload handPLY: %v", err)
+	}
+	if handReload.Meshes[0].Primitives[0].Positions[0] != (math3d.Vec3{X: 5, Y: 0, Z: 0}) {
+		t.Fatalf("handDoc pos[0] = %+v, want (5,0,0)", handReload.Meshes[0].Primitives[0].Positions[0])
+	}
+
+	// 6. Newline / option injection guards in ExportOBJ and ExportPLY, plus non-finite material factor guard.
+	if _, _, err := ExportOBJ(handDoc, OBJExportOptions{MTLName: "bad\nmtllib x.mtl"}); err == nil {
+		t.Fatal("ExportOBJ accepted newline in MTLName")
+	}
+	if _, _, err := ExportOBJ(zeroEmitDoc, OBJExportOptions{TextureNames: map[int]string{0: "-s 2 2 evil.png"}}); err == nil {
+		t.Fatal("ExportOBJ accepted leading '-' in TextureNames")
+	}
+	if _, _, err := ExportOBJ(zeroEmitDoc, OBJExportOptions{TextureNames: map[int]string{0: "a.png\nnewmtl x"}}); err == nil {
+		t.Fatal("ExportOBJ accepted newline in TextureNames")
+	}
+	badURIDoc := *zeroEmitDoc
+	badURIDoc.Images = []Image{{URI: "evil\nnewmtl injected.png", BufferView: -1}}
+	if _, _, err := ExportOBJ(&badURIDoc); err == nil {
+		t.Fatal("ExportOBJ accepted newline in Image.URI")
+	}
+	badMatDoc := *zeroEmitDoc
+	badMatDoc.Materials = []Material{{Name: "Bad", BaseColorFactor: math3d.Vec4{X: float32(math.NaN()), Y: 1, Z: 1, W: 1}, RoughnessFactor: 1}}
+	if _, _, err := ExportOBJ(&badMatDoc); err == nil {
+		t.Fatal("ExportOBJ accepted NaN BaseColorFactor")
+	}
+	// PLY custom attribute containing whitespace/newline must be sanitized safely without header injection.
+	injectPLYDoc := &Document{
+		Meshes: []Mesh{{
+			Primitives: []Primitive{{
+				Mode:      ModePoints,
+				Material:  -1,
+				Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}},
+				Custom: map[string]CustomAttribute{
+					"_\n": {ComponentType: ComponentFloat, Components: 1, Data: []float32{3.5}},
+				},
+			}},
+		}},
+	}
+	safePLY, err := ExportPLY(injectPLYDoc, PLYExportOptions{Format: PLYASCII})
+	if err != nil {
+		t.Fatalf("ExportPLY sanitized custom attr: %v", err)
+	}
+	if _, err := LoadPLYBytes(safePLY); err != nil {
+		t.Fatalf("reloading PLY with sanitized custom attr failed: %v\n%s", err, safePLY)
+	}
+
+	// 7. Singular (zero-scale) node matrix exports finite positions and normals without NaN.
+	zeroScaleDoc := &Document{
+		Nodes: []Node{{
+			Name:     "Flat",
+			Rotation: math3d.QuatIdentity(),
+			Scale:    math3d.Vec3{X: 1, Y: 0, Z: 1},
+			Mesh:     0,
+		}},
+		Meshes: []Mesh{{
+			Primitives: []Primitive{{
+				Mode:      ModeTriangles,
+				Material:  -1,
+				Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+				Normals:   []math3d.Vec3{{X: 0, Y: 0, Z: 1}, {X: 0, Y: 0, Z: 1}, {X: 0, Y: 0, Z: 1}},
+			}},
+		}},
+	}
+	if _, err := ExportPLY(zeroScaleDoc); err != nil {
+		t.Fatalf("ExportPLY singular scale matrix: %v", err)
+	}
+
+	// 8. Indexed ModePoints in ExportPLY emits only indexed points in index order.
+	idxPointsDoc := &Document{
+		Meshes: []Mesh{{
+			Primitives: []Primitive{{
+				Mode:      ModePoints,
+				Material:  -1,
+				Positions: []math3d.Vec3{{X: 1, Y: 0, Z: 0}, {X: 2, Y: 0, Z: 0}, {X: 3, Y: 0, Z: 0}},
+				Indices:   []uint32{2, 0},
+			}},
+		}},
+	}
+	idxPointsPLY, err := ExportPLY(idxPointsDoc)
+	if err != nil {
+		t.Fatalf("ExportPLY indexed ModePoints: %v", err)
+	}
+	idxPointsReload, err := LoadPLYBytes(idxPointsPLY)
+	if err != nil {
+		t.Fatalf("reload indexed ModePoints PLY: %v", err)
+	}
+	gotPts := idxPointsReload.Meshes[0].Primitives[0].Positions
+	if len(gotPts) != 2 || gotPts[0].X != 3 || gotPts[1].X != 1 {
+		t.Fatalf("indexed ModePoints = %+v, want [(3,0,0), (1,0,0)]", gotPts)
+	}
+
+	// 9. ModeTriangleFan, ModeLines, and ModeLineStrip coverage.
+	topoDoc := &Document{
+		Meshes: []Mesh{{
+			Primitives: []Primitive{
+				{
+					Mode:      ModeTriangleFan,
+					Material:  -1,
+					Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 1, Y: 1, Z: 0}, {X: 0, Y: 1, Z: 0}},
+				},
+				{
+					Mode:      ModeLines,
+					Material:  -1,
+					Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}},
+				},
+				{
+					Mode:      ModeLineStrip,
+					Material:  -1,
+					Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 2, Y: 0, Z: 0}},
+				},
+			},
+		}},
+	}
+	fanSTL, err := ExportSTL(topoDoc)
+	if err != nil {
+		t.Fatalf("ExportSTL ModeTriangleFan + lines: %v", err)
+	}
+	if binary.LittleEndian.Uint32(fanSTL[80:84]) != 2 {
+		t.Fatalf("STL fan triangle count = %d, want 2", binary.LittleEndian.Uint32(fanSTL[80:84]))
+	}
+	topoPLY, err := ExportPLY(topoDoc, PLYExportOptions{Format: PLYASCII})
+	if err != nil {
+		t.Fatalf("ExportPLY topoDoc: %v", err)
+	}
+	if !strings.Contains(string(topoPLY), "element face 2") || !strings.Contains(string(topoPLY), "element edge 3") {
+		t.Fatalf("topoPLY missing expected face/edge counts:\n%s", topoPLY)
+	}
+}

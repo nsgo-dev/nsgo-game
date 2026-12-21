@@ -16,14 +16,15 @@ import (
 )
 
 const (
-	maxPLYFileBytes   = 128 << 20 // 128 MiB
-	maxPLYHeaderBytes = 1 << 20   // 1 MiB
-	maxPLYElements    = 256
-	maxPLYProperties  = 256
-	maxPLYVertices    = 4_000_000
-	maxPLYFaces       = 8_000_000
-	maxPLYTriangles   = 16_000_000
-	maxPLYListCount   = 65_536
+	maxPLYFileBytes    = 128 << 20 // 128 MiB
+	maxPLYDecodedBytes = DefaultMaxDecodedBytes / 2
+	maxPLYHeaderBytes  = 1 << 20 // 1 MiB
+	maxPLYElements     = 256
+	maxPLYProperties   = 256
+	maxPLYVertices     = 4_000_000
+	maxPLYFaces        = 8_000_000
+	maxPLYTriangles    = 16_000_000
+	maxPLYListCount    = 65_536
 )
 
 // LoadPLY decodes an ASCII or binary (little- or big-endian) PLY mesh or point
@@ -172,6 +173,7 @@ func parsePLYHeader(data []byte, path string) (*plyHeader, error) {
 	off := 0
 	lineNum := 0
 	var curElem *plyElement
+	var curProps map[string]bool
 	seenVertex := false
 	seenFace := false
 
@@ -265,6 +267,7 @@ func parsePLYHeader(data []byte, path string) (*plyHeader, error) {
 			}
 			h.elements = append(h.elements, plyElement{name: name, count: int(count64)})
 			curElem = &h.elements[len(h.elements)-1]
+			curProps = map[string]bool{}
 		case "property":
 			if curElem == nil {
 				return nil, fmt.Errorf("%s: line %d: property before any element", prefix, lineNum)
@@ -281,8 +284,13 @@ func parsePLYHeader(data []byte, path string) (*plyHeader, error) {
 				if vt == plyTypeUnknown {
 					return nil, fmt.Errorf("%s: line %d: unknown list item type %q", prefix, lineNum, fields[3])
 				}
+				propName := fields[4]
+				if curProps[propName] {
+					return nil, fmt.Errorf("%s: line %d: duplicate property %q in element %q", prefix, lineNum, propName, curElem.name)
+				}
+				curProps[propName] = true
 				curElem.properties = append(curElem.properties, plyProperty{
-					name:      fields[4],
+					name:      propName,
 					isList:    true,
 					countType: ct,
 					valueType: vt,
@@ -292,8 +300,13 @@ func parsePLYHeader(data []byte, path string) (*plyHeader, error) {
 				if vt == plyTypeUnknown {
 					return nil, fmt.Errorf("%s: line %d: unknown property type %q", prefix, lineNum, fields[1])
 				}
+				propName := fields[2]
+				if curProps[propName] {
+					return nil, fmt.Errorf("%s: line %d: duplicate property %q in element %q", prefix, lineNum, propName, curElem.name)
+				}
+				curProps[propName] = true
 				curElem.properties = append(curElem.properties, plyProperty{
-					name:      fields[2],
+					name:      propName,
 					valueType: vt,
 				})
 			} else {
@@ -419,7 +432,7 @@ func buildPLYVertexLayout(elem plyElement, prefix string) (*plyVertexLayout, err
 			attrName = "_" + attrName
 		}
 		if seenCustom[attrName] {
-			continue
+			return nil, fmt.Errorf("%s: duplicate custom vertex attribute %q (from property %q)", prefix, attrName, p.name)
 		}
 		seenCustom[attrName] = true
 		l.customIndices = append(l.customIndices, i)
@@ -535,7 +548,9 @@ func importPLY(data []byte, path string) (*Document, error) {
 		}
 	}
 
-	// Check decoded memory budget before allocating vertex buffers.
+	// Check cumulative decoded memory budget before allocating vertex buffers.
+	// Budget is half of DefaultMaxDecodedBytes because encoding into glTF JSON
+	// and decoding via gltf.Load charges both the buffer bytes and decoded arrays.
 	bytesPerVertex := uint64(12)
 	if vertexLayout.hasNormals {
 		bytesPerVertex += 12
@@ -547,8 +562,9 @@ func importPLY(data []byte, path string) (*Document, error) {
 		bytesPerVertex += 8
 	}
 	bytesPerVertex += uint64(len(vertexLayout.customIndices)) * 4
-	if uint64(vertexCount)*bytesPerVertex > DefaultMaxDecodedBytes {
-		return nil, fmt.Errorf("%s: decoded vertex data exceeds %d byte limit", prefix, DefaultMaxDecodedBytes)
+	decodedBytes := uint64(vertexCount) * bytesPerVertex
+	if decodedBytes > maxPLYDecodedBytes {
+		return nil, fmt.Errorf("%s: decoded geometry exceeds %d byte limit", prefix, maxPLYDecodedBytes)
 	}
 
 	out := &plyData{
@@ -572,7 +588,7 @@ func importPLY(data []byte, path string) (*Document, error) {
 	}
 
 	if hdr.encoding == plyEncodingASCII {
-		if err := decodePLYASCII(body, hdr, vertexLayout, faceIndexProp, vertexCount, out, prefix); err != nil {
+		if err := decodePLYASCII(body, hdr, vertexLayout, faceIndexProp, vertexCount, &decodedBytes, out, prefix); err != nil {
 			return nil, err
 		}
 	} else {
@@ -580,7 +596,7 @@ func importPLY(data []byte, path string) (*Document, error) {
 		if hdr.encoding == plyEncodingBinaryBE {
 			order = binary.BigEndian
 		}
-		if err := decodePLYBinary(body, order, hdr, vertexLayout, faceIndexProp, vertexCount, out, prefix); err != nil {
+		if err := decodePLYBinary(body, order, hdr, vertexLayout, faceIndexProp, vertexCount, &decodedBytes, out, prefix); err != nil {
 			return nil, err
 		}
 	}
@@ -595,7 +611,7 @@ func importPLY(data []byte, path string) (*Document, error) {
 	return encodePLYDocument(out, name, path)
 }
 
-func decodePLYASCII(body []byte, hdr *plyHeader, layout *plyVertexLayout, faceIndexProp, vertexCount int, out *plyData, prefix string) error {
+func decodePLYASCII(body []byte, hdr *plyHeader, layout *plyVertexLayout, faceIndexProp, vertexCount int, decodedBytes *uint64, out *plyData, prefix string) error {
 	scanner := newPLYLineScanner(body, hdr.headerLine)
 	for _, elem := range hdr.elements {
 		switch elem.name {
@@ -684,7 +700,7 @@ func decodePLYASCII(body []byte, hdr *plyHeader, layout *plyVertexLayout, faceIn
 								}
 								faceVerts = append(faceVerts, uint32(idx))
 							}
-							if err := appendPLYFanTriangles(&out.indices, faceVerts); err != nil {
+							if err := appendPLYFanTriangles(&out.indices, faceVerts, decodedBytes); err != nil {
 								return fmt.Errorf("%s: line %d: face %d: %w", prefix, lineNum, fi, err)
 							}
 						} else {
@@ -838,7 +854,7 @@ func parsePLYASCIIScalar(tok string, t plyScalarType) (float64, error) {
 	return v, nil
 }
 
-func decodePLYBinary(body []byte, order binary.ByteOrder, hdr *plyHeader, layout *plyVertexLayout, faceIndexProp, vertexCount int, out *plyData, prefix string) error {
+func decodePLYBinary(body []byte, order binary.ByteOrder, hdr *plyHeader, layout *plyVertexLayout, faceIndexProp, vertexCount int, decodedBytes *uint64, out *plyData, prefix string) error {
 	off := 0
 	readScalar := func(t plyScalarType) (float64, error) {
 		sz := t.byteSize()
@@ -965,7 +981,7 @@ func decodePLYBinary(body []byte, order binary.ByteOrder, hdr *plyHeader, layout
 								}
 								faceVerts = append(faceVerts, uint32(idx))
 							}
-							if err := appendPLYFanTriangles(&out.indices, faceVerts); err != nil {
+							if err := appendPLYFanTriangles(&out.indices, faceVerts, decodedBytes); err != nil {
 								return fmt.Errorf("%s: face %d: %w", prefix, fi, err)
 							}
 						} else {
@@ -1081,11 +1097,16 @@ func assignPLYVertex(out *plyData, layout *plyVertexLayout, vi int, vals []float
 	return nil
 }
 
-func appendPLYFanTriangles(indices *[]uint32, verts []uint32) error {
+func appendPLYFanTriangles(indices *[]uint32, verts []uint32, decodedBytes *uint64) error {
 	addedTris := len(verts) - 2
 	if len(*indices)/3+addedTris > maxPLYTriangles {
 		return fmt.Errorf("triangulated face count exceeds limit %d", maxPLYTriangles)
 	}
+	addedBytes := uint64(addedTris) * 12
+	if *decodedBytes+addedBytes > maxPLYDecodedBytes {
+		return fmt.Errorf("decoded geometry exceeds %d byte limit", maxPLYDecodedBytes)
+	}
+	*decodedBytes += addedBytes
 	v0 := verts[0]
 	for i := 1; i+1 < len(verts); i++ {
 		*indices = append(*indices, v0, verts[i], verts[i+1])

@@ -448,26 +448,61 @@ func (m *importedModel) image(fsys fs.FS, mtlPath string, mp mtlMap, seen map[st
 	return i, nil
 }
 
+func (mp mtlMap) effectiveScaleOffset() ([2]float32, [2]float32) {
+	if !mp.hasTransform {
+		return [2]float32{1, 1}, [2]float32{0, 0}
+	}
+	return mp.scale, mp.offset
+}
+
 // mergeMTLMapTransforms resolves the effective UV transform when two MTL maps
-// are combined into one glTF texture (map_Pr+map_Pm or map_Kd+map_d).
+// are combined into one glTF texture (map_Pr+map_Pm or map_Kd+map_d). When both
+// maps are present, their effective transforms (defaulting to scale [1,1],
+// offset [0,0] when omitted) must match so neither map's transform is silently
+// applied to the other.
 func mergeMTLMapTransforms(mtlPath string, a, b mtlMap) (mtlMap, error) {
 	switch {
 	case a.file != "" && b.file == "":
 		return a, nil
 	case a.file == "" && b.file != "":
 		return b, nil
-	case a.hasTransform && !b.hasTransform:
-		return a, nil
-	case !a.hasTransform && b.hasTransform:
-		return b, nil
-	case a.hasTransform && b.hasTransform:
-		if a.scale != b.scale || a.offset != b.offset {
+	case a.file != "" && b.file != "":
+		aScale, aOff := a.effectiveScaleOffset()
+		bScale, bOff := b.effectiveScaleOffset()
+		if aScale != bScale || aOff != bOff {
 			return mtlMap{}, fmt.Errorf("MTL %s line %d: %s and %s have different UV transforms (-s/-o); glTF packs both into one texture, so their transforms must match", mtlPath, b.line, a.stmt, b.stmt)
 		}
-		return a, nil
+		if a.hasTransform {
+			return a, nil
+		}
+		return b, nil
 	default:
 		return a, nil
 	}
+}
+
+// decodeBoundedMTLImage checks image dimensions and format via DecodeConfig
+// before decoding pixels so malformed or decompression-bomb textures fail fast.
+func decodeBoundedMTLImage(data []byte, expectFormat string) (image.Image, error) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if expectFormat != "" && format != expectFormat {
+		return nil, fmt.Errorf("expected %s image, got %s", expectFormat, format)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, fmt.Errorf("invalid image dimensions %dx%d", cfg.Width, cfg.Height)
+	}
+	w, h := uint64(cfg.Width), uint64(cfg.Height)
+	if w > DefaultMaxDecodedBytes/4 || h > DefaultMaxDecodedBytes/4 || w*h*4 > DefaultMaxDecodedBytes {
+		return nil, fmt.Errorf("image dimensions %dx%d exceed decoded memory limit", cfg.Width, cfg.Height)
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return img, nil
 }
 
 // baseColorAlphaImage packs map_Kd (or white when omitted) and greyscale map_d
@@ -490,7 +525,7 @@ func (m *importedModel) baseColorAlphaImage(fsys fs.FS, mtlPath string, kd, alph
 	if err != nil {
 		return 0, mtlMap{}, err
 	}
-	alphaImg, _, err := image.Decode(bytes.NewReader(alphaBytes))
+	alphaImg, err := decodeBoundedMTLImage(alphaBytes, "")
 	if err != nil {
 		return 0, mtlMap{}, fmt.Errorf("MTL %s line %d: %s %s: %w", mtlPath, alphaMap.line, alphaMap.stmt, mtlImagePath(mtlPath, alphaMap), err)
 	}
@@ -502,7 +537,7 @@ func (m *importedModel) baseColorAlphaImage(fsys fs.FS, mtlPath string, kd, alph
 		if err != nil {
 			return 0, mtlMap{}, err
 		}
-		kdImg, _, err = image.Decode(bytes.NewReader(kdBytes))
+		kdImg, err = decodeBoundedMTLImage(kdBytes, "")
 		if err != nil {
 			return 0, mtlMap{}, fmt.Errorf("MTL %s line %d: %s %s: %w", mtlPath, kd.line, kd.stmt, mtlImagePath(mtlPath, kd), err)
 		}
@@ -562,7 +597,7 @@ func (m *importedModel) metallicRoughnessImage(fsys fs.FS, mtlPath string, pr, p
 		if err != nil {
 			return 0, mtlMap{}, err
 		}
-		img, _, err := image.Decode(bytes.NewReader(data))
+		img, err := decodeBoundedMTLImage(data, "")
 		if err != nil {
 			return 0, mtlMap{}, fmt.Errorf("MTL %s line %d: %s %s: %w", mtlPath, mp.line, mp.stmt, mtlImagePath(mtlPath, mp), err)
 		}
@@ -617,7 +652,7 @@ func readMTLImage(fsys fs.FS, mtlPath string, mp mtlMap) ([]byte, string, error)
 		return nil, "", fmt.Errorf("MTL %s line %d: %s %s: %w", mtlPath, mp.line, mp.stmt, p, err)
 	}
 	if mime == "image/webp" {
-		if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
+		if _, err := decodeBoundedMTLImage(data, "webp"); err != nil {
 			return nil, "", fmt.Errorf("MTL %s line %d: %s %s: invalid WebP image: %w", mtlPath, mp.line, mp.stmt, p, err)
 		}
 	}
@@ -1133,12 +1168,12 @@ func (m *importedModel) encode(name string) (*Document, error) {
 }
 
 func faceNormal(a, b, c [3]float32) [3]float32 {
-	ux, uy, uz := b[0]-a[0], b[1]-a[1], b[2]-a[2]
-	vx, vy, vz := c[0]-a[0], c[1]-a[1], c[2]-a[2]
+	ux, uy, uz := float64(b[0]-a[0]), float64(b[1]-a[1]), float64(b[2]-a[2])
+	vx, vy, vz := float64(c[0]-a[0]), float64(c[1]-a[1]), float64(c[2]-a[2])
 	x, y, z := uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx
-	l := float32(math.Sqrt(float64(x*x + y*y + z*z)))
-	if l == 0 || math.IsNaN(float64(l)) || math.IsInf(float64(l), 0) {
+	l := math.Sqrt(x*x + y*y + z*z)
+	if l == 0 || math.IsNaN(l) || math.IsInf(l, 0) {
 		return [3]float32{0, 1, 0}
 	}
-	return [3]float32{x / l, y / l, z / l}
+	return [3]float32{float32(x / l), float32(y / l), float32(z / l)}
 }

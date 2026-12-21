@@ -726,3 +726,88 @@ func abs32(v float32) float32 {
 	}
 	return v
 }
+
+func TestLoadModelFSMTLAndOBJSmoothingEdgeCases(t *testing.T) {
+	makePNG := func(w, h int) []byte {
+		img := image.NewNRGBA(image.Rect(0, 0, w, h))
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+
+	// 1. map_Kd with -s 2 2 combined with untransformed map_d must fail with transform mismatch.
+	mismatchTransformFS := fstest.MapFS{
+		"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl a\nf 1 2 3\n")},
+		"m.mtl": {Data: []byte("newmtl a\nmap_Kd -s 2 2 c.png\nmap_d d.png\n")},
+		"c.png": {Data: makePNG(2, 2)},
+		"d.png": {Data: makePNG(2, 2)},
+	}
+	if _, err := LoadModelFS(mismatchTransformFS, "m.obj"); err == nil || !strings.Contains(err.Error(), "different UV transforms") {
+		t.Fatalf("map_Kd -s 2 2 + untransformed map_d err = %v, want transform mismatch", err)
+	}
+
+	// 2. map_Ke with explicit Ke 0 0 0 keeps EmissiveFactor (0, 0, 0).
+	zeroKeFS := fstest.MapFS{
+		"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl a\nf 1/1 2/2 3/3\n")},
+		"m.mtl": {Data: []byte("newmtl a\nKe 0 0 0\nmap_Ke e.png\n")},
+		"e.png": {Data: makePNG(2, 2)},
+	}
+	doc, err := LoadModelFS(zeroKeFS, "m.obj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ef := doc.Materials[0].EmissiveFactor; ef.X != 0 || ef.Y != 0 || ef.Z != 0 {
+		t.Fatalf("explicit Ke 0 0 0 with map_Ke gave EmissiveFactor = %+v, want (0,0,0)", ef)
+	}
+
+	// 3. map_d dimension mismatch with map_Kd returns a clear error.
+	mismatchSizeFS := fstest.MapFS{
+		"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl a\nf 1 2 3\n")},
+		"m.mtl": {Data: []byte("newmtl a\nmap_Kd c.png\nmap_d d.png\n")},
+		"c.png": {Data: makePNG(2, 2)},
+		"d.png": {Data: makePNG(4, 2)},
+	}
+	if _, err := LoadModelFS(mismatchSizeFS, "m.obj"); err == nil || !strings.Contains(err.Error(), "same size") {
+		t.Fatalf("map_d size mismatch err = %v, want same size error", err)
+	}
+
+	// 4. PNG disguised with .webp extension must be rejected instead of accepted as image/webp.
+	fakeWebPFS := fstest.MapFS{
+		"m.obj":     {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl a\nf 1 2 3\n")},
+		"m.mtl":     {Data: []byte("newmtl a\nmap_Kd fake.webp\n")},
+		"fake.webp": {Data: makePNG(2, 2)},
+	}
+	if _, err := LoadModelFS(fakeWebPFS, "m.obj"); err == nil || !strings.Contains(err.Error(), "expected webp") {
+		t.Fatalf("PNG renamed .webp err = %v, want expected webp error", err)
+	}
+
+	// 5. Smoothing group across a UV seam (same 3D position, different vt) and degenerate zero-area triangle.
+	uvSeamOBJ := strings.Join([]string{
+		"v 0 0 0",
+		"v 1 0 0",
+		"v 0 1 0",
+		"v 0 0 1",
+		"vt 0 0",
+		"vt 1 0",
+		"vt 0 1",
+		"vt 0.5 0.5",
+		"s 1",
+		"f 1/1 2/2 3/3",
+		"f 1/4 4/3 2/2", // vertex 1 uses a different vt (UV seam)
+		"f 1/1 1/1 2/2", // degenerate zero-area triangle must not produce NaN
+		"",
+	}, "\n")
+	seamDoc := loadOBJ(t, uvSeamOBJ)
+	sPrim := seamDoc.Meshes[0].Primitives[0]
+	// Both UV-seam copies of v1 (at tri 0 corner 0 and tri 1 corner 0) must share the smooth diagonal normal (0, 1/sqrt(2), 1/sqrt(2)).
+	n0 := sPrim.Normals[sPrim.Indices[0]]
+	n1 := sPrim.Normals[sPrim.Indices[3]]
+	if abs32(n0.Y-0.70710678) > 1e-4 || abs32(n0.Z-0.70710678) > 1e-4 {
+		t.Fatalf("UV seam vertex copy 0 normal = %+v, want (0, 0.7071, 0.7071)", n0)
+	}
+	if abs32(n1.Y-0.70710678) > 1e-4 || abs32(n1.Z-0.70710678) > 1e-4 {
+		t.Fatalf("UV seam vertex copy 1 normal = %+v, want (0, 0.7071, 0.7071)", n1)
+	}
+}
