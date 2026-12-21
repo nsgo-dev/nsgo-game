@@ -110,7 +110,7 @@
           "minLength": 1
         },
         "mode": {
-          "description": "Mode is \"cardinal\", which matches the four edge neighbours (Autotile4, 16 tiles), or \"blob\", which also matches a corner neighbour when both edges beside it match (Autotile8, 47 tiles).",
+          "description": "Mode is \"cardinal\", which matches the four edge neighbours (Autotile4, 16 tiles), \"blob\", which also matches a corner neighbour when both edges beside it match (Autotile8, 47 tiles), or \"corner\" (version 2), which matches the four corners of the cell as Tiled's corner Wang set and Godot's match-corners mode do (AutotileCorner, 16 tiles).",
           "type": "string",
           "enum": [
             "cardinal",
@@ -193,7 +193,7 @@
           "type": "string"
         },
         "neighbors": {
-          "description": "Neighbors lists the directions in which a cell of the same terrain lies next to a cell this tile fills: north, east, south and west, and for a blob terrain also northeast, southeast, southwest and northwest, each only with both edges beside it (northeast with north and east), since a corner matches only when they do. No two tiles of one terrain list the same set, and the tile that lists none is the terrain's default. It requires Terrain.",
+          "description": "Neighbors lists the directions in which a cell of the same terrain lies next to a cell this tile fills: north, east, south and west, and for a blob terrain also northeast, southeast, southwest and northwest, each only with both edges beside it (northeast with north and east), since a corner matches only when they do. A corner terrain lists only the corners northeast, southeast, southwest and northwest that lie inside the terrain. No two tiles of one terrain list the same set, and the tile that lists none is the terrain's default. It requires Terrain.",
           "type": "array",
           "items": {
             "type": "string"

@@ -200,17 +200,23 @@ func FromTilemap(m *tilemap.Tilemap, mask tilemap.TileFlags) (Source, error) {
 	return src, nil
 }
 
-// FromTilemapLayers builds a navigation Source from the per-tile navigation polygons declared on m's tilesets
-// (Tileset.NavigationLayers and Tileset.TileNavigation) for the named navigation layers.
-// When layers is empty, every navigation layer declared on m's tilesets is included in declaration order.
-//
-// Both bounded maps and sparse/infinite chunked maps (including negative coordinates) are supported.
-// For each cell (col, row) and navigation layer, the topmost tile layer placing a tile with a navigation polygon
-// on that layer contributes its polygon (flipped by the composed TileAlternative and cell flip bits, aligned to
-// Tilemap.TileOrigin for orthogonal, isometric, staggered and hexagonal maps, with oversized tiles bottom-aligned)
-// to Source.Regions with its Area and effective traversal Flags (the tile's Flags if non-zero, otherwise the
-// navigation layer's Flags).
+// FromTilemapLayers builds a navigation Source from the per-tile navigation polygons declared on m's tilesets (Tileset.NavigationLayers and Tileset.TileNavigation) for the named navigation layers, from every tile layer of m. When layers is empty, every navigation layer declared on m's tilesets is included in declaration order. It is FromTilemapLayersOptions with TilemapLayersOptions.NavigationLayers set to layers.
 func FromTilemapLayers(m *tilemap.Tilemap, layers ...string) (Source, error) {
+	return FromTilemapLayersOptions(m, TilemapLayersOptions{NavigationLayers: layers})
+}
+
+// TilemapLayersOptions selects which navigation polygons FromTilemapLayersOptions bakes from a tilemap.
+type TilemapLayersOptions struct {
+	// NavigationLayers names the tilesets' navigation layers to bake. When empty, every navigation layer declared on the map's tilesets is baked in declaration order.
+	NavigationLayers []string
+	// MapLayers names the map's tile layers (Tilemap.Layers) whose tiles contribute, every layer of each name; a name no tile layer has is an error. When empty, every tile layer contributes, so a walls layer sharing the floor's tileset adds its tiles' navigation polygons too.
+	MapLayers []string
+}
+
+// FromTilemapLayersOptions builds a navigation Source from the per-tile navigation polygons declared on m's tilesets (Tileset.NavigationLayers and Tileset.TileNavigation) for opts.NavigationLayers, reading only the tile layers opts.MapLayers names.
+//
+// Both bounded maps and sparse/infinite chunked maps (including negative coordinates) are supported. For each cell (col, row) and navigation layer, the topmost selected tile layer placing a tile with a navigation polygon on that layer contributes every polygon of the tile (TileNavigation.Polygons, flipped by the composed TileAlternative and cell flip bits, aligned to Tilemap.TileOrigin for orthogonal, isometric, staggered and hexagonal maps, with oversized tiles bottom-aligned) to Source.Regions with its Area and effective traversal Flags (the tile's Flags if non-zero, otherwise the navigation layer's Flags).
+func FromTilemapLayersOptions(m *tilemap.Tilemap, opts TilemapLayersOptions) (Source, error) {
 	if m == nil {
 		return Source{}, errors.New("navbake: nil tilemap")
 	}
@@ -222,19 +228,42 @@ func FromTilemapLayers(m *tilemap.Tilemap, layers ...string) (Source, error) {
 		return Source{}, fmt.Errorf("navbake: tilemap of %dx%d tiles of %vx%v has no area", m.Width, m.Height, m.TileWidth, m.TileHeight)
 	}
 	var selected []string
-	if len(layers) == 0 {
+	if len(opts.NavigationLayers) == 0 {
 		for _, nl := range m.NavigationLayers() {
 			selected = append(selected, nl.Name)
 		}
 	} else {
-		seen := make(map[string]bool, len(layers))
-		for _, name := range layers {
+		seen := make(map[string]bool, len(opts.NavigationLayers))
+		for _, name := range opts.NavigationLayers {
 			if name == "" {
 				return Source{}, errors.New("navbake: empty navigation layer name")
 			}
 			if !seen[name] {
 				seen[name] = true
 				selected = append(selected, name)
+			}
+		}
+	}
+	// mapLayers holds the indices in m.Layers to read, top to bottom.
+	var mapLayers []int
+	if len(opts.MapLayers) == 0 {
+		for li := len(m.Layers) - 1; li >= 0; li-- {
+			mapLayers = append(mapLayers, li)
+		}
+	} else {
+		want := make(map[string]bool, len(opts.MapLayers))
+		for _, name := range opts.MapLayers {
+			if name == "" {
+				return Source{}, errors.New("navbake: empty map layer name")
+			}
+			if m.Layer(name) == nil {
+				return Source{}, fmt.Errorf("navbake: tilemap has no tile layer %q", name)
+			}
+			want[name] = true
+		}
+		for li := len(m.Layers) - 1; li >= 0; li-- {
+			if want[m.Layers[li].Name] {
+				mapLayers = append(mapLayers, li)
 			}
 		}
 	}
@@ -247,32 +276,41 @@ func FromTilemapLayers(m *tilemap.Tilemap, layers ...string) (Source, error) {
 		nl, _ := m.NavigationLayer(layerName)
 		layerFlags := pathfind.NavFlags(nl.Flags)
 		visitCell := func(col, row int) {
-			for li := len(m.Layers) - 1; li >= 0; li-- {
+			for _, li := range mapLayers {
 				cell := m.TileCellAt(li, col, row)
 				if cell.GID&tilemap.TileIDMask == 0 {
 					continue
 				}
 				tn, ok := m.TileCellNavigation(cell, layerName)
-				if !ok || len(tn.Polygon) < 3 {
+				if !ok {
 					continue
 				}
 				o := m.TileOrigin(col, row)
 				_, th := m.TileBox(cell.GID)
 				oy := float64(m.TileHeight) - float64(th)
-				worldPoly := make([]core.Point, len(tn.Polygon))
-				for i, p := range tn.Polygon {
-					worldPoly[i] = pt(float64(o.X)+float64(p.X), float64(o.Y)+oy+float64(p.Y))
-				}
 				flags := pathfind.NavFlags(tn.Flags)
 				if flags == 0 {
 					flags = layerFlags
 				}
-				src.Regions = append(src.Regions, AreaPolygon{
-					Polygon: worldPoly,
-					Area:    pathfind.NavArea(tn.Area),
-					Flags:   flags,
-				})
-				break
+				found := false
+				for _, poly := range tn.Polygons() {
+					if len(poly) < 3 {
+						continue
+					}
+					worldPoly := make([]core.Point, len(poly))
+					for i, p := range poly {
+						worldPoly[i] = pt(float64(o.X)+float64(p.X), float64(o.Y)+oy+float64(p.Y))
+					}
+					src.Regions = append(src.Regions, AreaPolygon{
+						Polygon: worldPoly,
+						Area:    pathfind.NavArea(tn.Area),
+						Flags:   flags,
+					})
+					found = true
+				}
+				if found {
+					break
+				}
 			}
 		}
 		if sparse {

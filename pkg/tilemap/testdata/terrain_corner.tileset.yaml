@@ -1,0 +1,69 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/tileset.v2.json
+version: 2
+name: cliff_corner
+tileWidth: 16
+tileHeight: 16
+image: tiles/cliff.png
+columns: 4
+tileCount: 16
+navigationLayers:
+  - name: ground
+terrains:
+  - name: cliff
+    mode: corner
+    edge: extend
+tiles:
+  - id: 0
+    terrain: cliff
+  - id: 1
+    terrain: cliff
+    neighbors: [northeast]
+  - id: 2
+    terrain: cliff
+    neighbors: [southeast]
+  - id: 3
+    terrain: cliff
+    neighbors: [northeast, southeast]
+  - id: 4
+    terrain: cliff
+    neighbors: [southwest]
+  - id: 5
+    terrain: cliff
+    neighbors: [northeast, southwest]
+  - id: 6
+    navigation:
+      ground:
+        polygons: [[[0, 0], [6, 0], [6, 16]], [[10, 0], [16, 0], [16, 16]]]
+        area: 1
+    terrain: cliff
+    neighbors: [southeast, southwest]
+  - id: 7
+    terrain: cliff
+    neighbors: [northeast, southeast, southwest]
+  - id: 8
+    terrain: cliff
+    neighbors: [northwest]
+  - id: 9
+    terrain: cliff
+    neighbors: [northeast, northwest]
+  - id: 10
+    terrain: cliff
+    neighbors: [southeast, northwest]
+  - id: 11
+    terrain: cliff
+    neighbors: [northeast, southeast, northwest]
+  - id: 12
+    terrain: cliff
+    neighbors: [southwest, northwest]
+  - id: 13
+    terrain: cliff
+    neighbors: [northeast, southwest, northwest]
+  - id: 14
+    terrain: cliff
+    neighbors: [southeast, southwest, northwest]
+  - id: 15
+    navigation:
+      ground:
+        polygon: [[0, 0], [16, 0], [16, 16], [0, 16]]
+    terrain: cliff
+    neighbors: [northeast, southeast, southwest, northwest]

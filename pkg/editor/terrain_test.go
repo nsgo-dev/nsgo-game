@@ -732,3 +732,50 @@ func TestTilesetPlayModeReassignAndNilEditorGuards(t *testing.T) {
 		t.Fatalf("ReassignTilesetEditMask cleared conflict tile during Play: got %d, want 1", ed.TilesetMaskConflictTile())
 	}
 }
+
+func TestTilesetEditorCornerTerrain(t *testing.T) {
+	ed, _ := terrainTestEditor(t, fullCardinalTilesetDoc(), 3, 3)
+	raw, err := tilemap.EncodeTileset(fullCardinalTilesetDoc())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenTilesetYAML("tilesets/stone.tileset.yaml", raw); err != nil {
+		t.Fatalf("OpenTilesetYAML: %v", err)
+	}
+
+	// A corner terrain needs tileset version 2, which the edit raises the version 1 tileset to.
+	if err := ed.AddTilesetTerrain("cliff", "corner"); err != nil {
+		t.Fatalf("AddTilesetTerrain(corner): %v", err)
+	}
+	if doc := ed.TilesetDoc(); doc.Version != tilemap.TilesetCurrentVersion || doc.Terrains[1].Mode != "corner" {
+		t.Fatalf("after AddTilesetTerrain(corner): version %d, terrains %+v", doc.Version, doc.Terrains)
+	}
+	if err := ed.SetTilesetTileMask(0, "cliff", tilemap.MaskNorth, false); err == nil {
+		t.Fatal("SetTilesetTileMask accepted an edge in a corner terrain")
+	}
+	if err := ed.SetTilesetTileMask(0, "cliff", tilemap.MaskNorthEast|tilemap.MaskSouthWest, false); err != nil {
+		t.Fatalf("SetTilesetTileMask(NE|SW): %v", err)
+	}
+
+	// Switching to blob adds the edges beside each corner; switching back keeps only the corners.
+	if err := ed.SetTilesetTerrainMode("cliff", "blob"); err != nil {
+		t.Fatalf("SetTilesetTerrainMode(blob): %v", err)
+	}
+	if got, want := ed.TilesetDoc().Tiles[0].Neighbors, []string{"north", "east", "south", "west", "northeast", "southwest"}; !slices.Equal(got, want) {
+		t.Fatalf("blob neighbors = %v, want %v", got, want)
+	}
+	if err := ed.SetTilesetTerrainMode("cliff", "corner"); err != nil {
+		t.Fatalf("SetTilesetTerrainMode(corner): %v", err)
+	}
+	if got, want := ed.TilesetDoc().Tiles[0].Neighbors, []string{"northeast", "southwest"}; !slices.Equal(got, want) {
+		t.Fatalf("corner neighbors = %v, want %v", got, want)
+	}
+
+	// The 16 cardinal masks of stone all lose their edges in corner mode, so the switch is refused.
+	if err := ed.SetTilesetTerrainMode("stone", "corner"); err == nil || !strings.Contains(err.Error(), "collides") {
+		t.Fatalf("SetTilesetTerrainMode(stone, corner) error = %v, want a collision", err)
+	}
+	if err := ed.SetTilesetTerrainMode("stone", "wang"); err == nil {
+		t.Fatal("SetTilesetTerrainMode accepted an unknown mode")
+	}
+}

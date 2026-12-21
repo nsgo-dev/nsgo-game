@@ -209,6 +209,7 @@ var tilesetV2Fields = map[string]bool{
 	"Alternatives":     true,
 	"AnimationSpeed":   true,
 	"AnimationMode":    true,
+	"Edge":             true,
 }
 
 // tilesetV1Field maps a tileset document field as jsonschema.YAMLField does, skipping the physics/navigation layer fields version 2 added.
@@ -310,9 +311,21 @@ var formats = []format{
 		version: 4,
 	},
 	{
-		url:       tilemap.TilesetSchemaURL,
-		title:     "NSGo game tileset (version 1)",
-		typ:       reflect.TypeFor[tilemap.TilesetDoc](),
+		url:   tilemap.TilesetSchemaURL,
+		title: "NSGo game tileset (version 1)",
+		// The corner terrain mode is a version 2 rule, so the published version 1 schema leaves it out of the mode enum.
+		build: func(opts jsonschema.Options) (*jsonschema.Schema, error) {
+			s, err := jsonschema.Reflect(reflect.TypeFor[tilemap.TilesetDoc](), opts)
+			if err != nil {
+				return nil, err
+			}
+			terrain := s.Definitions["TerrainDoc"]
+			if terrain == nil || terrain.Property("mode") == nil {
+				return nil, errors.New("tileset schema has no terrain mode property")
+			}
+			terrain.Property("mode").Enum = []any{"cardinal", "blob"}
+			return s, nil
+		},
 		pkg:       "tilemap",
 		version:   tilemap.TilesetFormatVersion,
 		fieldName: tilesetV1Field,

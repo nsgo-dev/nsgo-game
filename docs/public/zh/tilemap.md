@@ -195,7 +195,7 @@ m.SetTerrainRect(0, 6, 2, 3, 3, ws, water, rng)
 
 - **角点、边线与混合集合**：`WangCorner` 匹配四个角点，`WangEdge` 匹配四条边，`WangMixed` 同时匹配全部八个槽位。共享边或角发生变化的邻格会自动更新，并支持多跳过渡（例如在没有草地直连水域的图块集中向草地绘制水域时，自动生成一圈泥土岸线过渡）。
 - **确定性按概率选型**：当多个瓦片并列最佳匹配时，`SetTerrain` 与 `SetTerrainRect` 会通过 `*random.Stream`（或任意 `TerrainRand`）按瓦片概率加权抽取（相同种子始终选出完全一致的变体）；传入 `rng == nil` 时确定性地选择本地 `TileID` 最小的瓦片。
-- **代码定义的位掩码拼接**：`AutotileSet`、`ApplyAutotile`、`SetAutotile`、`ApplyAutotileRect` 与 `ReconcileChunkAutotile`（及地形封装 `ApplyTerrainRect`、`ReconcileChunkTerrain`）用于 4 位（16 瓦片）与 8 位角点门控（47 瓦片）单地形自动拼接，并支持分块流式加载/卸载时的 O(chunkSize) 跨分块接缝对缝。
+- **代码定义的位掩码拼接**：`AutotileSet`、`ApplyAutotile`、`SetAutotile`、`ApplyAutotileRect` 与 `ReconcileChunkAutotile`（及地形封装 `ApplyTerrainRect`、`ReconcileChunkTerrain`）用于 4 位（16 瓦片）、8 位角点门控（47 瓦片）与 4 位四角（16 瓦片，`AutotileCorner`）单地形自动拼接，并支持分块流式加载/卸载时的 O(chunkSize) 跨分块接缝对缝。`AutotileSet.Edge = AutotileEdgeExtend` 把有界图层边界外的单元格视为该地形。
 
 ## YAML 图块集
 
@@ -248,11 +248,11 @@ tiles:
 | `alternatives`（`version: 2`） | 按 `alt`（>= 1）升序排列的备选瓦片变体，每项可配置 `flipH`、`flipV`、`flipD`、`tint`（`#rrggbb` 或 `#rrggbbaa`）、`z`、`ySortOriginY`、`textureOriginX`/`textureOriginY`、`weight`（非负，省略默认 `1`，`0` 从加权抽取中排除）、自定义 `data` 覆盖与碰撞 `shapes` 覆盖 |
 | `shapes` | 瓦片坐标中的碰撞形状：`rect` 和 `ellipse` 由 `x`、`y`、`width`、`height` 给出，`polygon`（至少 3 个点）和 `polyline`（至少 2 个点）由 `points` 给出，均可带 `name`、`type` 和 `properties`；它们与 Tiled 碰撞编辑器画出的形状一样载入 `Tileset.Shapes`，供 [tileshape](tileshape.md) 使用 |
 | `physics`（`version: 2`） | 按顶层 `physicsLayers` 中声明的名称索引的逐物理层碰撞映射：每项包含 `shapes`、可选 `oneWay`、用于传送带或旋转瓦片的恒定表面速度（`velocityX`、`velocityY`、`angularVelocity`），以及可覆盖物理层默认值的可选 `material` 路径 |
-| `navigation`（`version: 2`） | 按顶层 `navigationLayers` 中声明的名称索引的逐导航层可行走 `polygon`（瓦片坐标下至少 3 个点）及可选 `area`、`flags` 覆盖，供 [`navbake.FromTilemapLayers`](navbake.md#从-tilemap-烘焙) 消费 |
+| `navigation`（`version: 2`） | 按顶层 `navigationLayers` 中声明的名称索引的逐导航层可行走 `polygon`（瓦片坐标下至少 3 个点），或 `polygons`，即多个彼此分开的多边形（例如带栏杆的桥上的两条走道），及可选 `area`、`flags` 覆盖，供 [`navbake.FromTilemapLayers`](navbake.md#从-tilemap-烘焙) 消费 |
 | `animation` | 由 `tile` 和正的 `duration`（如 `150ms`）组成的帧，`Update` 循环播放 |
 | `animationSpeed`（`version: 2`） | 可选的非负动画播放速度倍率（省略默认 `1.0`，`0` 初始暂停） |
 | `animationMode`（`version: 2`） | 可选的动画相位模式：`default`（所有单元格同步播放）或 `random_start`（按 `(col, row)` 确定性错开起始相位） |
-| `terrain`, `neighbors` | 瓦片所属的 `terrains` 中的地形集，以及同一地形的单元格与它相邻的方向（`north`、`east`、`south`、`west`，`blob` 地形还可以有 `northeast`、`southeast`、`southwest`、`northwest`）；角方向只有在它两侧的边方向都列出时才能列出（`northeast` 需要 `north` 和 `east`），因为只有两侧的边都匹配时角才会匹配 |
+| `terrain`, `neighbors` | 瓦片所属的 `terrains` 中的地形集，以及同一地形的单元格与它相邻的方向（`north`、`east`、`south`、`west`，`blob` 地形还可以有 `northeast`、`southeast`、`southwest`、`northwest`）；角方向只有在它两侧的边方向都列出时才能列出（`northeast` 需要 `north` 和 `east`），因为只有两侧的边都匹配时角才会匹配。`corner` 地形只列出位于地形内部的角 |
 
 版本 2 图块集（`version: 2`，Schema 为 `https://nsgo.games/schemas/tileset.v2.json`）在顶层新增了 `physicsLayers`（`name`、`layer`、`mask`、默认 `material`）、`navigationLayers`（`name`、`flags`）、类型化自定义数据层 `customData`（`name`、`type`、可选 `enum` 与 `default`）以及场景瓦片 `scenes`（`id`、`scene`、可选 `displayFrame`、`align`、`offsetX`/`offsetY`、`overrides`），并在逐瓦片定义中新增 `data`、`ySortOriginY` 与 `alternatives`。既有版本 1 图块集保持完全兼容并拒绝版本 2 字段。仅声明 `scenes` 的版本 2 图块集可以省略 `image` 与 `atlas`。
 
@@ -261,7 +261,7 @@ tiles:
 - **场景瓦片**：`m.SceneTile(gid)` 与 `m.HasSceneTiles()` 用于查询已声明的场景瓦片（含可选对齐 `align`：`topLeft`/`center`/`bottomCenter`、`offsetX`/`offsetY` 及逐对象 `overrides`）；`m.OnTileChange(fn)` 在 `SetTile`、`SetTileAlt`、`SetTileCell`、`SetPattern`、`FillRect`、`PutChunk` 或 `RemoveChunk` 改动单元格时通知监听者。经由 `sceneformat.Build` 或 `BuildWithPersistence` 构建时，场景瓦片会以 `<layer>/<col>_<row>` 作为 ID 实例化为瓦片层的子对象，应用对齐、偏移、覆盖及 `TileAlternative` 的着色/Z/翻转/偏移，使其组件、2D 光照与连接生效；运行时 `Tilemap.SetTile`/`SetTileAlt` 会动态更新对应实例，配置 `BuiltScene.Persistence`（及 `BuiltScene.CaptureSceneTileState`）即可在 `RemoveChunk`/`PutChunk` 分块流式卸载与重载间保留 `save.ObjectState`。
 - **物理层与导航层**：调用 `m.AddTilesetDoc(doc, firstGID, assets)` 构建图块集时，可通过 `TilesetAssets.LayerMask` 将命名物理层/掩码解析为 `physics.LayerMask` 位掩码，通过 `TilesetAssets.PhysicsMaterial` 将材质路径解析为 `TileMaterial` 的摩擦与弹性值。运行时，`m.PhysicsLayers()`、`m.PhysicsLayer(name)`、`m.TilePhysics(gid, layer)`、`m.NavigationLayers()`、`m.NavigationLayer(name)` 与 `m.TileNavigation(gid, layer)` 会返回已按 GID 翻转位变换后的形状、多边形与表面速度。
 
-地形的 `mode` 为 `cardinal` 时匹配四条边上的邻居（16 个瓦片，`Autotile4`），为 `blob` 时在角两侧的边都匹配时也匹配该角（47 个瓦片，`Autotile8`）。可选字段 `default` 指定当邻居掩码未映射任何瓦片时使用的局部瓦片 ID；省略时，不列任何邻居（掩码 `0`）的那个瓦片为默认瓦片。同一地形的两个瓦片不能列出相同的邻居。
+地形的 `mode` 为 `cardinal` 时匹配四条边上的邻居（16 个瓦片，`Autotile4`），为 `blob` 时在角两侧的边都匹配时也匹配该角（47 个瓦片，`Autotile8`），为 `corner`（`version: 2`）时与 Tiled 的角 Wang 集和 Godot 的 match-corners 模式一样匹配单元格的四个角（16 个瓦片，`AutotileCorner`）；共享某个角的另外三个单元格也属于该地形时，这个角位于地形内部。`edge: extend`（`version: 2`）把地图边界外的单元格视为同一地形，使延伸到边界的地形在边界上仍使用内部瓦片；默认值 `empty` 则在边界上使用边缘瓦片。可选字段 `default` 指定当邻居掩码未映射任何瓦片时使用的局部瓦片 ID；省略时，不列任何邻居（掩码 `0`）的那个瓦片为默认瓦片。同一地形的两个瓦片不能列出相同的邻居。
 
 `ParseTileset` 拒绝未知字段以及违反上述任何规则的文件，返回指向出错行的 `*loaderr.Error`；`EncodeTileset` 写出规范形式，因此加载再保存图块集不会改变任何字节；`LoadTilesetFS` 从 `fs.FS` 读取图块集。`m.AddTilesetDoc(doc, firstGID, assets)` 把它构建成 `m` 中 GID 从 `firstGID` 开始的 `Tileset`，通过 `TilesetAssets.Image`（为 nil 时为 `core.ImageSource{URI: path}`）解析图片或通过 `TilesetAssets.Atlas` 解析图集，并把瓦片的标志设置到地图上：
 

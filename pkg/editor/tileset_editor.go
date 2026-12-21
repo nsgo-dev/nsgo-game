@@ -711,10 +711,45 @@ func terrainDocByName(doc *tilemap.TilesetDoc, name string) (int, *tilemap.Terra
 }
 
 func terrainModeForDoc(td *tilemap.TerrainDoc) tilemap.AutotileMode {
-	if td != nil && td.Mode == "blob" {
-		return tilemap.Autotile8
+	if td == nil {
+		return tilemap.Autotile4
 	}
-	return tilemap.Autotile4
+	return tilemap.TerrainDocMode(td.Mode)
+}
+
+// validTerrainModeName reports whether mode is a TerrainDoc mode the tileset editor can set.
+func validTerrainModeName(mode string) bool {
+	return mode == "cardinal" || mode == "blob" || mode == "corner"
+}
+
+// requireTerrainModeVersion raises doc to tileset version 2 when mode is "corner", which version 1 cannot hold; version 2 reads every version 1 field unchanged.
+func requireTerrainModeVersion(doc *tilemap.TilesetDoc, mode string) {
+	if mode == "corner" && doc.Version < tilemap.TilesetCurrentVersion {
+		doc.Version = tilemap.TilesetCurrentVersion
+	}
+}
+
+// convertTerrainMask returns mask as the closest valid mask of mode: cardinal keeps the edges, corner keeps the corners, and blob adds the two edges beside each corner.
+func convertTerrainMask(mode tilemap.AutotileMode, mask uint8) uint8 {
+	const cardinal = tilemap.MaskNorth | tilemap.MaskEast | tilemap.MaskSouth | tilemap.MaskWest
+	const corners = tilemap.MaskNorthEast | tilemap.MaskSouthEast | tilemap.MaskSouthWest | tilemap.MaskNorthWest
+	switch mode {
+	case tilemap.Autotile4:
+		return mask & cardinal
+	case tilemap.AutotileCorner:
+		return mask & corners
+	}
+	for _, c := range []struct{ corner, edges uint8 }{
+		{tilemap.MaskNorthEast, tilemap.MaskNorth | tilemap.MaskEast},
+		{tilemap.MaskSouthEast, tilemap.MaskSouth | tilemap.MaskEast},
+		{tilemap.MaskSouthWest, tilemap.MaskSouth | tilemap.MaskWest},
+		{tilemap.MaskNorthWest, tilemap.MaskNorth | tilemap.MaskWest},
+	} {
+		if mask&c.corner != 0 {
+			mask |= c.edges
+		}
+	}
+	return mask
 }
 
 func tileDocMask(doc *tilemap.TilesetDoc, tileID int, terrainName string) (uint8, bool) {
@@ -855,7 +890,7 @@ func (e *Editor) commitTilesetEdit(label string, edit func(doc *tilemap.TilesetD
 	return nil
 }
 
-// AddTilesetTerrain adds a new terrain set (mode "cardinal" for 4-bit or "blob" for 8-bit) to the open tileset as an undoable edit and selects it.
+// AddTilesetTerrain adds a new terrain set (mode "cardinal" for 4-bit edges, "blob" for 8-bit or "corner" for 4-bit corners) to the open tileset as an undoable edit and selects it. A corner terrain raises a version 1 tileset to version 2.
 func (e *Editor) AddTilesetTerrain(name, mode string) error {
 	name = strings.TrimSpace(name)
 	if mode == "" {
@@ -868,9 +903,10 @@ func (e *Editor) AddTilesetTerrain(name, mode string) error {
 		if _, existing := terrainDocByName(doc, name); existing != nil {
 			return fmt.Errorf("editor: terrain %q already exists", name)
 		}
-		if mode != "cardinal" && mode != "blob" {
-			return fmt.Errorf("editor: terrain mode %q must be \"cardinal\" or \"blob\"", mode)
+		if !validTerrainModeName(mode) {
+			return fmt.Errorf("editor: terrain mode %q must be \"cardinal\", \"blob\" or \"corner\"", mode)
 		}
+		requireTerrainModeVersion(doc, mode)
 		doc.Terrains = append(doc.Terrains, tilemap.TerrainDoc{Name: name, Mode: mode})
 		return nil
 	})
@@ -908,33 +944,34 @@ func (e *Editor) RemoveTilesetTerrain(name string) error {
 	})
 }
 
-// SetTilesetTerrainMode changes terrain name's mode between "cardinal" (4-bit) and "blob" (8-bit) as an undoable edit. Switching from "blob" to "cardinal" strips diagonal bits from tiles of that terrain, refusing if two tiles would then share the same 4-bit mask.
+// SetTilesetTerrainMode changes terrain name's mode between "cardinal" (4-bit edges), "blob" (8-bit) and "corner" (4-bit corners) as an undoable edit. The tiles of that terrain keep the bits the new mode allows: cardinal keeps the edges, corner keeps the corners and blob adds the edges beside each corner, refusing if two tiles would then share the same mask. Switching to corner raises a version 1 tileset to version 2.
 func (e *Editor) SetTilesetTerrainMode(name, mode string) error {
 	return e.commitTilesetEdit(fmt.Sprintf("Set terrain %q mode to %s", name, mode), func(doc *tilemap.TilesetDoc) error {
 		_, td := terrainDocByName(doc, name)
 		if td == nil {
 			return fmt.Errorf("editor: terrain %q not found", name)
 		}
-		if mode != "cardinal" && mode != "blob" {
-			return fmt.Errorf("editor: terrain mode %q must be \"cardinal\" or \"blob\"", mode)
+		if !validTerrainModeName(mode) {
+			return fmt.Errorf("editor: terrain mode %q must be \"cardinal\", \"blob\" or \"corner\"", mode)
 		}
 		if td.Mode == mode {
 			return nil
 		}
 		td.Mode = mode
-		if mode == "cardinal" {
-			const cardinal = tilemap.MaskNorth | tilemap.MaskEast | tilemap.MaskSouth | tilemap.MaskWest
-			seen := make(map[uint8]int)
-			for i := range doc.Tiles {
-				if doc.Tiles[i].Terrain != name {
-					continue
-				}
-				m, _ := tilemap.TerrainNeighborsMask(doc.Tiles[i].Neighbors)
-				m &= cardinal
-				if other, dup := seen[m]; dup {
-					return fmt.Errorf("editor: switching %q to cardinal collides tiles %d and %d on the same 4-bit mask", name, other, doc.Tiles[i].ID)
-				}
-				seen[m] = doc.Tiles[i].ID
+		requireTerrainModeVersion(doc, mode)
+		am := tilemap.TerrainDocMode(mode)
+		seen := make(map[uint8]int)
+		for i := range doc.Tiles {
+			if doc.Tiles[i].Terrain != name {
+				continue
+			}
+			old, _ := tilemap.TerrainNeighborsMask(doc.Tiles[i].Neighbors)
+			m := convertTerrainMask(am, old)
+			if other, dup := seen[m]; dup {
+				return fmt.Errorf("editor: switching %q to %s collides tiles %d and %d on the same mask", name, mode, other, doc.Tiles[i].ID)
+			}
+			seen[m] = doc.Tiles[i].ID
+			if m != old {
 				doc.Tiles[i].Neighbors = tilemap.TerrainMaskNeighbors(m)
 			}
 		}

@@ -193,10 +193,12 @@ type TilePhysicsDoc struct {
 	Material string `yaml:"material,omitempty"`
 }
 
-// TileNavigationDoc describes one tile's walkable navigation polygon, area ID and optional flags on one navigation layer in a version 2 TilesetDoc.
+// TileNavigationDoc describes one tile's walkable navigation polygons, area ID and optional flags on one navigation layer in a version 2 TilesetDoc. Exactly one of Polygon and Polygons is set.
 type TileNavigationDoc struct {
-	// Polygon is the walkable polygon in the tile's coordinates, as [x, y] pairs (at least 3 points).
-	Polygon [][]float32 `yaml:"polygon,flow" schema:"required"`
+	// Polygon is the walkable polygon in the tile's coordinates, as [x, y] pairs (at least 3 points): shorthand for Polygons with one polygon.
+	Polygon [][]float32 `yaml:"polygon,omitempty,flow"`
+	// Polygons are the tile's separate walkable polygons in its coordinates, each as [x, y] pairs (at least 3 points), such as the two walkways of a bridge tile with rails or the floor around a pillar.
+	Polygons [][][]float32 `yaml:"polygons,omitempty,flow"`
 	// Area is the navigation area ID (0 for default, matching pathfind.NavArea).
 	Area uint8 `yaml:"area,omitempty"`
 	// Flags holds optional per-tile navigation flags overriding the navigation layer's Flags when non-zero.
@@ -207,8 +209,10 @@ type TileNavigationDoc struct {
 type TerrainDoc struct {
 	// Name identifies the terrain within the tileset; tiles name it in TileDoc.Terrain.
 	Name string `yaml:"name" schema:"required,minLength=1"`
-	// Mode is "cardinal", which matches the four edge neighbours (Autotile4, 16 tiles), or "blob", which also matches a corner neighbour when both edges beside it match (Autotile8, 47 tiles).
-	Mode string `yaml:"mode" schema:"required,enum=cardinal|blob"`
+	// Mode is "cardinal", which matches the four edge neighbours (Autotile4, 16 tiles), "blob", which also matches a corner neighbour when both edges beside it match (Autotile8, 47 tiles), or "corner" (version 2), which matches the four corners of the cell as Tiled's corner Wang set and Godot's match-corners mode do (AutotileCorner, 16 tiles).
+	Mode string `yaml:"mode" schema:"required,enum=cardinal|blob|corner"`
+	// Edge is "empty" (the default), which treats cells beyond the map's edge as holding no terrain, or "extend" (version 2), which treats them as the same terrain, so terrain running to the edge keeps its interior tiles there (AutotileSet.Edge).
+	Edge string `yaml:"edge,omitempty" schema:"enum=empty|extend"`
 	// Default is the optional local tile ID used when a cell's neighbour mask has no tile mapped to it. When omitted, the tile of the terrain that lists no neighbours (mask 0) is the default.
 	Default *int `yaml:"default,omitempty" schema:"minimum=0"`
 }
@@ -249,7 +253,7 @@ type TileDoc struct {
 	AnimationMode string `yaml:"animationMode,omitempty" schema:"enum=default|random_start"`
 	// Terrain names the entry of TilesetDoc.Terrains the tile belongs to.
 	Terrain string `yaml:"terrain,omitempty"`
-	// Neighbors lists the directions in which a cell of the same terrain lies next to a cell this tile fills: north, east, south and west, and for a blob terrain also northeast, southeast, southwest and northwest, each only with both edges beside it (northeast with north and east), since a corner matches only when they do. No two tiles of one terrain list the same set, and the tile that lists none is the terrain's default. It requires Terrain.
+	// Neighbors lists the directions in which a cell of the same terrain lies next to a cell this tile fills: north, east, south and west, and for a blob terrain also northeast, southeast, southwest and northwest, each only with both edges beside it (northeast with north and east), since a corner matches only when they do. A corner terrain lists only the corners northeast, southeast, southwest and northwest that lie inside the terrain. No two tiles of one terrain list the same set, and the tile that lists none is the terrain's default. It requires Terrain.
 	Neighbors []string `yaml:"neighbors,omitempty,flow"`
 }
 
@@ -497,11 +501,16 @@ func (doc *TilesetDoc) Clone() *TilesetDoc {
 				nav := make(map[string]TileNavigationDoc, len(tile.Navigation))
 				for k, tn := range tile.Navigation {
 					if tn.Polygon != nil {
-						pts := make([][]float32, len(tn.Polygon))
-						for j, pt := range tn.Polygon {
-							pts[j] = slices.Clone(pt)
+						tn.Polygon = clonePointDocs(tn.Polygon)
+					}
+					if tn.Polygons != nil {
+						polys := make([][][]float32, len(tn.Polygons))
+						for j, poly := range tn.Polygons {
+							if poly != nil {
+								polys[j] = clonePointDocs(poly)
+							}
 						}
-						tn.Polygon = pts
+						tn.Polygons = polys
 					}
 					nav[k] = tn
 				}
@@ -523,6 +532,26 @@ func (doc *TilesetDoc) Clone() *TilesetDoc {
 	return &cp
 }
 
+// clonePointDocs returns a deep copy of a list of [x, y] points.
+func clonePointDocs(pts [][]float32) [][]float32 {
+	out := make([][]float32, len(pts))
+	for i, pt := range pts {
+		out[i] = slices.Clone(pt)
+	}
+	return out
+}
+
+// navDocPolygons returns every walkable polygon of n: Polygons, or Polygon alone when Polygons is empty.
+func navDocPolygons(n TileNavigationDoc) [][][]float32 {
+	if len(n.Polygons) > 0 {
+		return n.Polygons
+	}
+	if n.Polygon != nil {
+		return [][][]float32{n.Polygon}
+	}
+	return nil
+}
+
 // buildDocTerrains constructs runtime Terrain values from doc using firstGID (defaulting to 1 when 0).
 func buildDocTerrains(doc *TilesetDoc, firstGID uint32) []*Terrain {
 	if doc == nil || len(doc.Terrains) == 0 {
@@ -535,9 +564,9 @@ func buildDocTerrains(doc *TilesetDoc, firstGID uint32) []*Terrain {
 	hasExplicitDefault := make(map[string]bool, len(doc.Terrains))
 	out := make([]*Terrain, 0, len(doc.Terrains))
 	for _, td := range doc.Terrains {
-		t := &Terrain{Name: td.Name, Autotile: AutotileSet{Mode: Autotile4, Tiles: make(map[uint8]uint32)}}
-		if td.Mode == "blob" {
-			t.Autotile.Mode = Autotile8
+		t := &Terrain{Name: td.Name, Autotile: AutotileSet{Mode: TerrainDocMode(td.Mode), Tiles: make(map[uint8]uint32)}}
+		if td.Edge == "extend" {
+			t.Autotile.Edge = AutotileEdgeExtend
 		}
 		if td.Default != nil && *td.Default >= 0 && uint64(*td.Default) <= uint64(TileIDMask) {
 			t.Autotile.Default = firstGID + uint32(*td.Default)
@@ -565,6 +594,17 @@ func buildDocTerrains(doc *TilesetDoc, firstGID uint32) []*Terrain {
 		}
 	}
 	return out
+}
+
+// TerrainDocMode maps a TerrainDoc's Mode to its AutotileMode: Autotile8 for "blob", AutotileCorner for "corner" and Autotile4 for "cardinal" or anything else.
+func TerrainDocMode(mode string) AutotileMode {
+	switch mode {
+	case "blob":
+		return Autotile8
+	case "corner":
+		return AutotileCorner
+	}
+	return Autotile4
 }
 
 // Terrain builds and returns the named terrain set from doc with global tile IDs starting at firstGID (1 when 0), or nil if doc defines no terrain with that name.
@@ -970,8 +1010,20 @@ func ValidateTileset(doc *TilesetDoc) error {
 		if _, dup := terrains[t.Name]; dup {
 			return loaderr.Errorf(loaderr.Path("terrains", i, "name"), "give each terrain its own name", "tilemap: tileset: duplicate terrain %q", t.Name)
 		}
-		if t.Mode != "cardinal" && t.Mode != "blob" {
-			return &loaderr.Error{Field: loaderr.Path("terrains", i, "mode"), Problem: fmt.Sprintf("tilemap: tileset: terrain %q has mode %q", t.Name, t.Mode), Expected: `"cardinal" or "blob"`, Fix: "set mode to cardinal (16 tiles) or blob (47 tiles)"}
+		if t.Mode != "cardinal" && t.Mode != "blob" && t.Mode != "corner" {
+			return &loaderr.Error{Field: loaderr.Path("terrains", i, "mode"), Problem: fmt.Sprintf("tilemap: tileset: terrain %q has mode %q", t.Name, t.Mode), Expected: `"cardinal", "blob" or "corner"`, Fix: "set mode to cardinal (16 tiles), blob (47 tiles) or corner (16 tiles)"}
+		}
+		if t.Mode == "corner" && doc.Version == TilesetFormatVersion {
+			return loaderr.Errorf(loaderr.Path("terrains", i, "mode"), "set version: 2 to use corner terrains, or use cardinal or blob", "tilemap: tileset: terrain %q mode corner requires version 2", t.Name)
+		}
+		switch t.Edge {
+		case "", "empty":
+		case "extend":
+			if doc.Version == TilesetFormatVersion {
+				return loaderr.Errorf(loaderr.Path("terrains", i, "edge"), "set version: 2 to extend terrains past the map's edge, or remove edge", "tilemap: tileset: terrain %q edge extend requires version 2", t.Name)
+			}
+		default:
+			return &loaderr.Error{Field: loaderr.Path("terrains", i, "edge"), Problem: fmt.Sprintf("tilemap: tileset: terrain %q has edge %q", t.Name, t.Edge), Expected: `"empty" or "extend"`, Fix: "set edge to extend to count cells beyond the map's edge as the terrain, or remove it"}
 		}
 		if t.Default != nil && (*t.Default < 0 || *t.Default >= count) {
 			return loaderr.Errorf(loaderr.Path("terrains", i, "default"), "use a tile ID from 0 to the tile count less 1", "tilemap: tileset: terrain %q default tile %d is outside the tileset's %d tiles", t.Name, *t.Default, count)
@@ -1101,13 +1153,20 @@ func ValidateTileset(doc *TilesetDoc) error {
 				return loaderr.Errorf(np, "name an entry declared in navigationLayers", "tilemap: tileset: tile %d references unknown navigation layer %q", tile.ID, layerName)
 			}
 			nav := tile.Navigation[layerName]
-			if len(nav.Polygon) < 3 {
-				return loaderr.Errorf(loaderr.Join(np, "polygon"), "give the navigation polygon at least 3 [x, y] points", "tilemap: tileset: tile %d navigation layer %q polygon has %d points", tile.ID, layerName, len(nav.Polygon))
+			if nav.Polygon != nil && nav.Polygons != nil {
+				return loaderr.Errorf(loaderr.Join(np, "polygons"), "give either polygon or polygons, not both", "tilemap: tileset: tile %d navigation layer %q sets both polygon and polygons", tile.ID, layerName)
 			}
-			for j, pt := range nav.Polygon {
-				if len(pt) != 2 || !finite32(pt[0]) || !finite32(pt[1]) {
-					return loaderr.Errorf(loaderr.Join(np, "polygon", j), "write each point as [x, y] with finite numbers", "tilemap: tileset: tile %d navigation layer %q polygon point %d is not a finite [x, y] pair", tile.ID, layerName, j)
+			if nav.Polygons != nil {
+				if len(nav.Polygons) == 0 {
+					return loaderr.Errorf(loaderr.Join(np, "polygons"), "list at least one polygon, or use polygon", "tilemap: tileset: tile %d navigation layer %q polygons is empty", tile.ID, layerName)
 				}
+				for k, poly := range nav.Polygons {
+					if err := validateNavPolygon(loaderr.Join(np, "polygons", k), tile.ID, layerName, poly); err != nil {
+						return err
+					}
+				}
+			} else if err := validateNavPolygon(loaderr.Join(np, "polygon"), tile.ID, layerName, nav.Polygon); err != nil {
+				return err
 			}
 		}
 		for j, f := range tile.Animation {
@@ -1158,7 +1217,10 @@ func ValidateTileset(doc *TilesetDoc) error {
 				return &loaderr.Error{Field: np, Problem: fmt.Sprintf("tilemap: tileset: tile %d has unknown neighbor %q", tile.ID, n), Expected: "north, east, south, west, northeast, southeast, southwest or northwest", Fix: "name a direction"}
 			}
 			if mode == "cardinal" && bit > MaskWest {
-				return loaderr.Errorf(np, "use a blob terrain to match corners, or remove the corner", "tilemap: tileset: tile %d lists corner %q in cardinal terrain %q", tile.ID, n, tile.Terrain)
+				return loaderr.Errorf(np, "use a blob or corner terrain to match corners, or remove the corner", "tilemap: tileset: tile %d lists corner %q in cardinal terrain %q", tile.ID, n, tile.Terrain)
+			}
+			if mode == "corner" && bit <= MaskWest {
+				return loaderr.Errorf(np, "list only the corners northeast, southeast, southwest and northwest in a corner terrain, or use a cardinal or blob terrain to match edges", "tilemap: tileset: tile %d lists edge %q in corner terrain %q", tile.ID, n, tile.Terrain)
 			}
 			if mask&bit != 0 {
 				return loaderr.Errorf(np, "list each direction once", "tilemap: tileset: tile %d lists neighbor %q twice", tile.ID, n)
@@ -1166,10 +1228,12 @@ func ValidateTileset(doc *TilesetDoc) error {
 			mask |= bit
 		}
 		// ComputeMask8 sets a corner bit only when both edges beside it match, so a blob tile listing a corner without them could never be chosen.
-		for j, n := range tile.Neighbors {
-			bit, _ := terrainNeighborBit(n)
-			if edges := cornerEdgeMask(bit); edges != 0 && mask&edges != edges {
-				return loaderr.Errorf(loaderr.Join(tp, "neighbors", j), "list both edges beside the corner as well, or remove the corner", "tilemap: tileset: tile %d lists corner %q without both edges beside it, so autotiling never chooses it", tile.ID, n)
+		if mode == "blob" {
+			for j, n := range tile.Neighbors {
+				bit, _ := terrainNeighborBit(n)
+				if edges := cornerEdgeMask(bit); edges != 0 && mask&edges != edges {
+					return loaderr.Errorf(loaderr.Join(tp, "neighbors", j), "list both edges beside the corner as well, or remove the corner", "tilemap: tileset: tile %d lists corner %q without both edges beside it, so autotiling never chooses it", tile.ID, n)
+				}
 			}
 		}
 		byMask := masks[tile.Terrain]
@@ -1181,6 +1245,19 @@ func ValidateTileset(doc *TilesetDoc) error {
 			return loaderr.Errorf(loaderr.Join(tp, "neighbors"), "give each tile of a terrain its own set of neighbors", "tilemap: tileset: tiles %d and %d of terrain %q list the same neighbors", other, tile.ID, tile.Terrain)
 		}
 		byMask[mask] = tile.ID
+	}
+	return nil
+}
+
+// validateNavPolygon checks one navigation polygon of tile id on navigation layer layerName, at field path.
+func validateNavPolygon(path string, id int, layerName string, poly [][]float32) error {
+	if len(poly) < 3 {
+		return loaderr.Errorf(path, "give the navigation polygon at least 3 [x, y] points", "tilemap: tileset: tile %d navigation layer %q polygon has %d points", id, layerName, len(poly))
+	}
+	for j, pt := range poly {
+		if len(pt) != 2 || !finite32(pt[0]) || !finite32(pt[1]) {
+			return loaderr.Errorf(loaderr.Join(path, j), "write each point as [x, y] with finite numbers", "tilemap: tileset: tile %d navigation layer %q polygon point %d is not a finite [x, y] pair", id, layerName, j)
+		}
 	}
 	return nil
 }
@@ -1631,11 +1708,19 @@ func (m *Tilemap) AddTilesetDoc(doc *TilesetDoc, firstGID uint32, assets Tileset
 			byLayer := make(map[string]TileNavigation, len(tile.Navigation))
 			for _, layerName := range slices.Sorted(maps.Keys(tile.Navigation)) {
 				n := tile.Navigation[layerName]
-				pts := make([]core.Point, len(n.Polygon))
-				for i, pt := range n.Polygon {
-					pts[i] = core.Point{X: core.Points(pt[0]), Y: core.Points(pt[1])}
+				tn := TileNavigation{Area: n.Area, Flags: n.Flags}
+				for k, poly := range navDocPolygons(n) {
+					pts := make([]core.Point, len(poly))
+					for i, pt := range poly {
+						pts[i] = core.Point{X: core.Points(pt[0]), Y: core.Points(pt[1])}
+					}
+					if k == 0 {
+						tn.Polygon = pts
+					} else {
+						tn.Extra = append(tn.Extra, pts)
+					}
 				}
-				byLayer[layerName] = TileNavigation{Polygon: pts, Area: n.Area, Flags: n.Flags}
+				byLayer[layerName] = tn
 			}
 			ts.TileNavigation[local] = byLayer
 		}

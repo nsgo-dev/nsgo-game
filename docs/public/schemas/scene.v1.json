@@ -5277,6 +5277,11 @@
             "type": "string"
           }
         },
+        "physicsLayer": {
+          "description": "Tileset physics layer whose collision shapes cast shadows (shape: tilemap; version 2; empty uses the default collision shapes and solid flags).",
+          "type": "string",
+          "default": ""
+        },
         "lightMask": {
           "description": "32-bit light mask bitmask matched against Light.ShadowMask (default 1; 0 casts no shadows).",
           "type": "integer",

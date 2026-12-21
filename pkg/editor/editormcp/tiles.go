@@ -54,7 +54,7 @@ func tileTools() []Tool {
 		{
 			Name:        ToolTileAutotile,
 			Title:       "Autotile a region with a terrain set",
-			Description: "Re-edge a region (or place terrain and re-edge it) on a layered tilemap using a YAML tileset terrain set's 4-bit cardinal or 8-bit blob autotile rules in one undoable edit, tracked in the active tile edit review (default review: true).",
+			Description: "Re-edge a region (or place terrain and re-edge it) on a layered tilemap using a YAML tileset terrain set's 4-bit cardinal, 8-bit blob or 4-bit corner autotile rules in one undoable edit, tracked in the active tile edit review (default review: true).",
 			InputSchema: []byte(tileAutotileSchema),
 			Action:      ActionEdit,
 			Target:      sceneEditTarget,

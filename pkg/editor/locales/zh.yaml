@@ -5739,6 +5739,7 @@ strings:
   tilePaletteExtra.imageResolveErr: 无法解析图块集 {tileset} 的图像 {image}：{err}
   tilePaletteExtra.mode4Bit: 4 位
   tilePaletteExtra.mode8Bit: 8 位
+  tilePaletteExtra.modeCorner: 四角
   tilePaletteExtra.noAtlasReturned: 解析器未返回图集
   tilePaletteExtra.noInlineTilemap: 图层 {layer} 没有可绘制的内联瓦片地图
   tilePaletteExtra.noLayerSelected: 未选择图层
@@ -5888,6 +5889,8 @@ strings:
   tilesetEditor.mode8Bit: 8 位
   tilesetEditor.modeBlob: 八向（8 位）
   tilesetEditor.modeCardinal: 四向（4 位）
+  tilesetEditor.modeCorner: 四角（4 位）
+  tilesetEditor.modeCornerShort: 四角
   tilesetEditor.newTerrainLabel: 新建地形名称
   tilesetEditor.newTerrainPlaceholder: 地形名称…
   tilesetEditor.noTerrains: 暂无地形

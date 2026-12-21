@@ -35,7 +35,7 @@ var (
 	occluder2DShapes    = []string{"rect", "polygon", "polyline", "tilemap"}
 	occluder2DCullModes = []string{"disabled", "clockwise", "counterClockwise"}
 	light2DV2Fields     = []string{"energy", "maxDistance", "texture", "textureScale", "textureOffsetX", "textureOffsetY", "blend", "shadowColor", "shadowSoftness", "height", "itemMask", "shadowMask", "rangeLayerMin", "rangeLayerMax", "rangeZMin", "rangeZMax"}
-	occluder2DV2Fields  = []string{"lightMask", "cullMode", "closed"}
+	occluder2DV2Fields  = []string{"lightMask", "cullMode", "closed", "physicsLayer"}
 )
 
 // Lights2DComponentNames returns the names of all built-in 2D lighting component types in canonical order.
@@ -106,6 +106,7 @@ func Occluder2DComponent() ComponentType {
 			{Name: "cullMode", Kind: FieldString, Default: "disabled", Enum: occluder2DCullModes, Doc: `One-sided shadow face culling in Y-down 2D coordinates: "disabled" (double-sided), "clockwise", or "counterClockwise" (version 2).`},
 			{Name: "layer", Kind: FieldString, Default: "", Doc: "Scene layer whose tilemap provides collision occluders (shape: tilemap; empty uses this object's layer or all visible tilemap layers)."},
 			{Name: "tileLayers", Kind: FieldStringList, Doc: "Optional tile layer names inside the tilemap (shape: tilemap; empty uses all tile layers)."},
+			{Name: "physicsLayer", Kind: FieldString, Default: "", Doc: "Tileset physics layer whose collision shapes cast shadows (shape: tilemap; version 2; empty uses the default collision shapes and solid flags)."},
 			{Name: "lightMask", Kind: FieldInt, Default: int(lights2d.DefaultLightMask), Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "32-bit light mask bitmask matched against Light.ShadowMask (default 1; 0 casts no shadows)."},
 			{Name: "enabled", Kind: FieldBool, Default: true, Doc: "Turns shadow casting for this occluder on or off."},
 		},
@@ -663,8 +664,10 @@ type Occluder2DDebug struct {
 	CullMode   lights2d.CullMode
 	Layer      string
 	TileLayers []string
-	LightMask  uint32
-	Enabled    bool
+	// PhysicsLayer names the tileset physics layer whose collision shapes a tilemap occluder casts shadows from; empty uses the default collision shapes.
+	PhysicsLayer string
+	LightMask    uint32
+	Enabled      bool
 	// WorldVertices are the transformed polygon or polyline vertices in world space (for rect, polygon, and polyline shapes).
 	WorldVertices []core.Point
 	// mirrored records whether the world transform had negative determinant so
@@ -890,24 +893,26 @@ func ExtractOccluder2D(o *ObjectDoc, world *math2d.Affine) (Occluder2DDebug, boo
 	cullMode := parseOccluderCullMode(res["cullMode"].(string))
 	layer := res["layer"].(string)
 	tileLayers, _ := res["tileLayers"].([]string)
+	physicsLayer := res["physicsLayer"].(string)
 	lightMask := uint32(res["lightMask"].(int))
 	enabled := res["enabled"].(bool)
 
 	dbg := Occluder2DDebug{
-		Version:    ver,
-		Shape:      shape,
-		Width:      w,
-		Height:     h,
-		OffsetX:    ox,
-		OffsetY:    oy,
-		Points:     slices.Clone(pts),
-		Closed:     closed,
-		CullMode:   cullMode,
-		Layer:      layer,
-		TileLayers: slices.Clone(tileLayers),
-		LightMask:  lightMask,
-		Enabled:    enabled,
-		mirrored:   shape != "tilemap" && (m.A*m.D-m.B*m.C < 0),
+		Version:      ver,
+		Shape:        shape,
+		Width:        w,
+		Height:       h,
+		OffsetX:      ox,
+		OffsetY:      oy,
+		Points:       slices.Clone(pts),
+		Closed:       closed,
+		CullMode:     cullMode,
+		Layer:        layer,
+		TileLayers:   slices.Clone(tileLayers),
+		PhysicsLayer: physicsLayer,
+		LightMask:    lightMask,
+		Enabled:      enabled,
+		mirrored:     shape != "tilemap" && (m.A*m.D-m.B*m.C < 0),
 	}
 	switch shape {
 	case "rect":
@@ -957,7 +962,7 @@ func occludersFromDebug(occ Occluder2DDebug, scene *BuiltScene, layer *BuiltLaye
 		}
 		return []lights2d.Occluder{po}
 	case "tilemap":
-		return appendTilemapOccluders(nil, scene, layer, occ.Layer, occ.TileLayers, occ.LightMask, occ.CullMode)
+		return appendTilemapOccluders(nil, scene, layer, occ.Layer, occ.TileLayers, occ.PhysicsLayer, occ.LightMask, occ.CullMode)
 	default:
 		return nil
 	}
@@ -1202,8 +1207,8 @@ func (s *BuiltScene) removeObjectLights2D(objID string) {
 	}
 }
 
-func appendTilemapOccluders(dst []lights2d.Occluder, scene *BuiltScene, currentLayer *BuiltLayer, layerName string, tileLayers []string, lightMask uint32, cullMode lights2d.CullMode) []lights2d.Occluder {
-	opts := tileshape.Options{LayerNames: tileLayers}
+func appendTilemapOccluders(dst []lights2d.Occluder, scene *BuiltScene, currentLayer *BuiltLayer, layerName string, tileLayers []string, physicsLayer string, lightMask uint32, cullMode lights2d.CullMode) []lights2d.Occluder {
+	opts := tileshape.Options{LayerNames: tileLayers, PhysicsLayer: physicsLayer}
 	before := len(dst)
 	if layerName != "" {
 		if target := scene.Layer(layerName); target != nil && target.Map != nil {
