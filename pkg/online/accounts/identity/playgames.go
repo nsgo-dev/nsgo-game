@@ -126,14 +126,17 @@ func (p *PlayGames) VerifyPlayer(ctx context.Context, credential string) (PlayGa
 		if err := dec.Decode(&struct{}{}); err != io.EOF {
 			return PlayGamesPlayer{}, fmt.Errorf("%w: trailing data in Play Games credential JSON", ErrInvalidToken)
 		}
+		cred.AuthCode = strings.TrimSpace(cred.AuthCode)
+		cred.IDToken = strings.TrimSpace(cred.IDToken)
+		cred.AccessToken = strings.TrimSpace(cred.AccessToken)
 		modes := 0
-		if strings.TrimSpace(cred.AuthCode) != "" {
+		if cred.AuthCode != "" {
 			modes++
 		}
-		if strings.TrimSpace(cred.IDToken) != "" {
+		if cred.IDToken != "" {
 			modes++
 		}
-		if strings.TrimSpace(cred.AccessToken) != "" {
+		if cred.AccessToken != "" {
 			modes++
 		}
 		if modes != 1 {
@@ -245,10 +248,9 @@ func (p *PlayGames) verifyAccessToken(ctx context.Context, accessToken string) (
 		return PlayGamesPlayer{}, fmt.Errorf("%w: invalid Play Games tokeninfo response", ErrInvalidToken)
 	}
 	var info struct {
-		Aud       string `json:"aud"`
-		Azp       string `json:"azp"`
-		Sub       string `json:"sub"`
-		ExpiresIn string `json:"expires_in"`
+		Aud string `json:"aud"`
+		Azp string `json:"azp"`
+		Sub string `json:"sub"`
 	}
 	if err := json.Unmarshal(raw, &info); err != nil {
 		return PlayGamesPlayer{}, fmt.Errorf("%w: malformed Play Games tokeninfo response", ErrInvalidToken)
@@ -393,7 +395,7 @@ func (p *PlayGames) httpClient() *http.Client {
 	if p.Client != nil {
 		return p.Client
 	}
-	return &http.Client{Timeout: defaultIdentityHTTPTimeout}
+	return defaultIdentityHTTPClient
 }
 
 func (p *PlayGames) now() time.Time {

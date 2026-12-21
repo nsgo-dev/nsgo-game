@@ -93,8 +93,9 @@ func TestPlayGamesAuthCodeIDTokenAndAccessToken(t *testing.T) {
 			switch r.FormValue("access_token") {
 			case "acc-ok":
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"aud": "client-1.apps.googleusercontent.com",
-					"sub": "google-sub-42",
+					"aud":        "client-1.apps.googleusercontent.com",
+					"sub":        "google-sub-42",
+					"expires_in": 3599, // numeric expires_in must decode cleanly
 				})
 			case "acc-wrong-app":
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -191,5 +192,42 @@ func TestPlayGamesAuthCodeIDTokenAndAccessToken(t *testing.T) {
 		if _, err := pg.VerifyIdentity(context.Background(), cred); !errors.Is(err, identity.ErrInvalidToken) {
 			t.Errorf("%s: err=%v, want ErrInvalidToken", name, err)
 		}
+	}
+
+	// 7. Whitespace-only authCode paired with valid idToken trims before dispatching.
+	wsCred, _ := json.Marshal(identity.PlayGamesCredential{AuthCode: "   ", IDToken: " " + idTok + " "})
+	if sub, err := pg.VerifyIdentity(context.Background(), string(wsCred)); err != nil || sub != "google-sub-42" {
+		t.Fatalf("whitespace authCode + valid idToken = %q, %v", sub, err)
+	}
+
+	// 8. SkipPlayerLookup skips players/me and returns the ID token subject.
+	pgSkip := &identity.PlayGames{
+		ClientID:         pg.ClientID,
+		ClientSecret:     pg.ClientSecret,
+		TokenURL:         pg.TokenURL,
+		PlayersURL:       srv.URL + "/should-not-be-called",
+		JWKSURL:          pg.JWKSURL,
+		SkipPlayerLookup: true,
+		Client:           srv.Client(),
+		Now:              pg.Now,
+	}
+	skipPlayer, err := pgSkip.VerifyPlayer(context.Background(), "good-code")
+	if err != nil || skipPlayer.PlayerID != "" || skipPlayer.Subject != "google-sub-42" {
+		t.Fatalf("SkipPlayerLookup: player=%+v err=%v", skipPlayer, err)
+	}
+	if sub, err := pgSkip.VerifyIdentity(context.Background(), "good-code"); err != nil || sub != "google-sub-42" {
+		t.Fatalf("SkipPlayerLookup VerifyIdentity = %q, %v", sub, err)
+	}
+
+	// 9. Missing ClientSecret with auth code is rejected cleanly.
+	pgNoSecret := &identity.PlayGames{
+		ClientID: pg.ClientID,
+		TokenURL: pg.TokenURL,
+		JWKSURL:  pg.JWKSURL,
+		Client:   srv.Client(),
+		Now:      pg.Now,
+	}
+	if _, err := pgNoSecret.VerifyIdentity(context.Background(), "good-code"); !errors.Is(err, identity.ErrInvalidToken) {
+		t.Fatalf("missing ClientSecret: err=%v, want ErrInvalidToken", err)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -259,6 +260,29 @@ func TestGooglePlayVerifyProductStatesAndActions(t *testing.T) {
 		HTTPClient:  srv.Client(),
 	}
 
+	// Empty JSON object missing purchaseState must fail closed with ErrInvalidResponse.
+	respBody = `{}`
+	if _, err := v.VerifyProduct(context.Background(), "gems", "ptok"); !errors.Is(err, storeverify.ErrInvalidResponse) {
+		t.Fatalf("empty product json: err=%v, want ErrInvalidResponse", err)
+	}
+
+	// Mismatched productId in response must fail closed with ErrInvalidResponse.
+	respBody = `{"purchaseState":0,"productId":"other_sku","orderId":"GPA.MISMATCH"}`
+	if _, err := v.VerifyProduct(context.Background(), "gems", "ptok"); !errors.Is(err, storeverify.ErrInvalidResponse) {
+		t.Fatalf("productId mismatch: err=%v, want ErrInvalidResponse", err)
+	}
+
+	// Invalid PackageName path token rejected before HTTP.
+	badPkg := &storeverify.GooglePlayVerifier{
+		PackageName: "com.example/bad",
+		AccessToken: v.AccessToken,
+		BaseURL:     v.BaseURL,
+		HTTPClient:  v.HTTPClient,
+	}
+	if _, err := badPkg.VerifyProduct(context.Background(), "gems", "ptok"); !errors.Is(err, storeverify.ErrInvalidConfig) {
+		t.Fatalf("invalid PackageName: err=%v, want ErrInvalidConfig", err)
+	}
+
 	// Canceled -> ErrPurchaseRevoked.
 	respBody = `{"purchaseState":1,"orderId":"GPA.CANCELED"}`
 	p, err := v.VerifyProduct(context.Background(), "gems", "ptok")
@@ -372,8 +396,23 @@ func TestGooglePlayVerifySubscriptionStates(t *testing.T) {
 
 	// Developer-revoked canceled subscription -> ErrPurchaseRevoked.
 	respBody = `{"subscriptionState":"SUBSCRIPTION_STATE_CANCELED","latestOrderId":"GPA.REV","canceledStateContext":{"developerInitiatedCancellation":{}},"lineItems":[{"productId":"pass_monthly","expiryTime":"2026-07-01T12:00:00Z"}]}`
-	if _, err := v.VerifySubscription(context.Background(), "sub-tok-1"); !errors.Is(err, storeverify.ErrPurchaseRevoked) {
-		t.Fatalf("revoked sub: err=%v, want ErrPurchaseRevoked", err)
+	revSub, err := v.VerifySubscription(context.Background(), "sub-tok-1")
+	if !errors.Is(err, storeverify.ErrPurchaseRevoked) || !revSub.Revoked || revSub.IsActive() {
+		t.Fatalf("revoked sub: sub=%+v err=%v, want ErrPurchaseRevoked", revSub, err)
+	}
+
+	// Replacement-canceled subscription (upgraded/downgraded old token) -> ErrPurchaseRevoked.
+	respBody = `{"subscriptionState":"SUBSCRIPTION_STATE_CANCELED","latestOrderId":"GPA.REPL","canceledStateContext":{"replacementCancellation":{}},"lineItems":[{"productId":"pass_monthly","expiryTime":"2026-07-01T12:00:00Z"}]}`
+	replSub, err := v.VerifySubscription(context.Background(), "sub-tok-1")
+	if !errors.Is(err, storeverify.ErrPurchaseRevoked) || !replSub.Revoked || replSub.IsActive() {
+		t.Fatalf("replacement sub: sub=%+v err=%v, want ErrPurchaseRevoked", replSub, err)
+	}
+
+	// User-canceled subscription still before expiry remains active until ExpiresAt.
+	respBody = `{"subscriptionState":"SUBSCRIPTION_STATE_CANCELED","latestOrderId":"GPA.USERCANCEL","canceledStateContext":{"userInitiatedCancellation":{}},"lineItems":[{"productId":"pass_monthly","expiryTime":"2026-07-01T12:00:00Z"}]}`
+	ucSub, err := v.VerifySubscription(context.Background(), "sub-tok-1")
+	if err != nil || ucSub.Revoked || !ucSub.IsActive() || !ucSub.IsActiveAt(now) || ucSub.IsActiveAt(now.Add(40*24*time.Hour)) {
+		t.Fatalf("user-canceled sub: sub=%+v err=%v", ucSub, err)
 	}
 
 	// Pending subscription -> ErrPurchasePending.
@@ -456,6 +495,49 @@ func TestGooglePlayParseRTDNAndHandler(t *testing.T) {
 	vn, err := v.ParseRTDN(voidBody)
 	if err != nil || vn.VoidedPurchase == nil || vn.VoidedPurchase.OrderID != "GPA.VOID-1" {
 		t.Fatalf("ParseRTDN voided: vn=%+v err=%v", vn, err)
+	}
+
+	oneTimeBody := makePubSubBody(map[string]any{
+		"version":         "1.0",
+		"packageName":     "com.example.game",
+		"eventTimeMillis": "1700000000000",
+		"oneTimeProductNotification": map[string]any{
+			"version":          "1.0",
+			"notificationType": storeverify.GooglePlayOneTimeNotifyPurchased,
+			"purchaseToken":    "ot-tok-1",
+			"sku":              "gems_100",
+		},
+	})
+	otn, err := v.ParseRTDN(oneTimeBody)
+	if err != nil || otn.OneTimeProduct == nil || otn.OneTimeProduct.SKU != "gems_100" || otn.OneTimeProduct.NotificationType != storeverify.GooglePlayOneTimeNotifyPurchased {
+		t.Fatalf("ParseRTDN one-time: otn=%+v err=%v", otn, err)
+	}
+
+	testBody := makePubSubBody(map[string]any{
+		"version":          "1.0",
+		"packageName":      "com.example.game",
+		"eventTimeMillis":  "1700000000000",
+		"testNotification": map[string]any{"version": "1.0"},
+	})
+	tn, err := v.ParseRTDN(testBody)
+	if err != nil || tn.Test == nil || tn.Test.Version != "1.0" {
+		t.Fatalf("ParseRTDN test: tn=%+v err=%v", tn, err)
+	}
+
+	// Multiple notification subtypes in one envelope violates strict oneof -> ErrInvalidNotification.
+	multiBody := makePubSubBody(map[string]any{
+		"version":          "1.0",
+		"packageName":      "com.example.game",
+		"testNotification": map[string]any{"version": "1.0"},
+		"oneTimeProductNotification": map[string]any{
+			"version":          "1.0",
+			"notificationType": storeverify.GooglePlayOneTimeNotifyPurchased,
+			"purchaseToken":    "ot-tok-1",
+			"sku":              "gems_100",
+		},
+	})
+	if _, err := v.ParseRTDN(multiBody); !errors.Is(err, storeverify.ErrInvalidNotification) {
+		t.Fatalf("multi-oneof payload: err=%v, want ErrInvalidNotification", err)
 	}
 
 	// Wrong packageName -> ErrPackageMismatch.
@@ -563,5 +645,129 @@ func TestGooglePlayParseRTDNAndHandler(t *testing.T) {
 	unauth.RTDNHandler(func(context.Context, storeverify.GooglePlayNotification) error { return nil }).ServeHTTP(rec, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("unconfigured auth: code=%d, want 500", rec.Code)
+	}
+
+	// RTDNAudience with surrounding whitespace is trimmed.
+	trimmedAud := &storeverify.GooglePlayVerifier{
+		PackageName:             "com.example.game",
+		RTDNAudience:            "  https://api.example.com/webhooks/googleplay  ",
+		RTDNServiceAccountEmail: "pubsub@example.iam.gserviceaccount.com",
+		RTDNJWKSURL:             jwksSrv.URL,
+		HTTPClient:              jwksSrv.Client(),
+		Now:                     func() time.Time { return now },
+	}
+	if err := trimmedAud.VerifyRTDNToken(context.Background(), goodJWT); err != nil {
+		t.Fatalf("trimmed RTDNAudience: %v", err)
+	}
+
+	// Oversized body (> 1 MiB) -> 413 Request Entity Too Large.
+	bigBody := bytes.Repeat([]byte("a"), (1<<20)+64)
+	req = httptest.NewRequest(http.MethodPost, "/webhooks/googleplay", bytes.NewReader(bigBody))
+	req.Header.Set("Authorization", "Bearer "+goodJWT)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body: code=%d, want 413", rec.Code)
+	}
+
+	// Transient JWKS outage -> 503 Service Unavailable (so Pub/Sub retries).
+	downJWKS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "upstream down", http.StatusBadGateway)
+	}))
+	defer downJWKS.Close()
+	jwksOutageV := &storeverify.GooglePlayVerifier{
+		PackageName:             "com.example.game",
+		RTDNAudience:            "https://api.example.com/webhooks/googleplay",
+		RTDNServiceAccountEmail: "pubsub@example.iam.gserviceaccount.com",
+		RTDNJWKSURL:             downJWKS.URL,
+		HTTPClient:              downJWKS.Client(),
+		Now:                     func() time.Time { return now },
+	}
+	req = httptest.NewRequest(http.MethodPost, "/webhooks/googleplay", bytes.NewReader(subBody))
+	req.Header.Set("Authorization", "Bearer "+goodJWT)
+	rec = httptest.NewRecorder()
+	jwksOutageV.RTDNHandler(func(context.Context, storeverify.GooglePlayNotification) error { return nil }).ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("JWKS outage: code=%d, want 503", rec.Code)
+	}
+}
+
+func TestGooglePlayConcurrentTokenAndJWKSCache(t *testing.T) {
+	priv := testRSAKey(t)
+	now := time.Unix(1_700_000_000, 0).UTC()
+	var tokenFetches, jwksFetches atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/token":
+			tokenFetches.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "tok-concurrent",
+				"expires_in":   3600,
+			})
+		case r.URL.Path == "/jwks":
+			jwksFetches.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"keys": []any{rsaJWKMap("ck1", &priv.PublicKey)},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"purchaseState":    0,
+				"consumptionState": 0,
+				"orderId":          "GPA.RACE",
+			})
+		}
+	}))
+	defer srv.Close()
+
+	v := &storeverify.GooglePlayVerifier{
+		PackageName: "com.example.game",
+		ServiceAccount: &storeverify.GoogleServiceAccount{
+			ClientEmail: "svc@example.iam.gserviceaccount.com",
+			PrivateKey:  priv,
+			TokenURL:    srv.URL + "/token",
+		},
+		BaseURL:      srv.URL,
+		RTDNAudience: "https://api.example.com/webhooks/googleplay",
+		RTDNJWKSURL:  srv.URL + "/jwks",
+		HTTPClient:   srv.Client(),
+		Now:          func() time.Time { return now },
+	}
+	jwtTok := signRS256JWT(t, priv,
+		map[string]any{"alg": "RS256", "kid": "ck1"},
+		map[string]any{
+			"iss": "https://accounts.google.com",
+			"aud": v.RTDNAudience,
+			"exp": now.Add(time.Hour).Unix(),
+		},
+	)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	for range 16 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := v.VerifyProduct(context.Background(), "gems", "ptok"); err != nil {
+				errs <- err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if err := v.VerifyRTDNToken(context.Background(), jwtTok); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent error: %v", err)
+	}
+	if tokenFetches.Load() != 1 {
+		t.Fatalf("tokenFetches = %d, want 1", tokenFetches.Load())
+	}
+	if jwksFetches.Load() != 1 {
+		t.Fatalf("jwksFetches = %d, want 1", jwksFetches.Load())
 	}
 }

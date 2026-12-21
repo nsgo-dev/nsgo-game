@@ -11,10 +11,10 @@ import (
 )
 
 const (
-	// DefaultEOSIssuer is Epic Online Services' OAuth v2 JWT issuer URL.
-	DefaultEOSIssuer = "https://api.epicgames.dev/epic/oauth/v2"
-	// DefaultEOSJWKSURL is Epic Online Services' OAuth v2 JWKS endpoint.
-	DefaultEOSJWKSURL = "https://api.epicgames.dev/epic/oauth/v2/.well-known/jwks.json"
+	// DefaultEOSIssuer is Epic Online Services Connect's JWT issuer URL (EOS_Connect_CopyIdToken).
+	DefaultEOSIssuer = "https://api.epicgames.dev/auth/v1/oauth"
+	// DefaultEOSJWKSURL is Epic Online Services Connect's JWKS endpoint.
+	DefaultEOSJWKSURL = "https://api.epicgames.dev/auth/v1/oauth/jwks"
 )
 
 // EOSAccountClaim holds external account metadata carried in the EOS Connect "act" JWT claim.
@@ -44,15 +44,18 @@ type EOSClaims struct {
 // EOSConnect verifies Epic Online Services (EOS) Connect JWT ID tokens against Epic's JWKS.
 //
 // It enforces an asymmetric algorithm allowlist (RS256, RS384, RS512, ES256, EdDSA — rejecting
-// "none" and symmetric HS* algorithm confusion), verifies issuer, audience (DeploymentID and/or
-// ClientIDs), optional SandboxID, exp/nbf with Leeway, and returns the stable ProductUserID ("sub").
+// "none" and symmetric HS* algorithm confusion), verifies issuer, DeploymentID ("pfdid") and/or
+// ClientIDs ("aud"), optional SandboxID ("pfsid"), exp/nbf with Leeway, and returns the stable
+// ProductUserID ("sub"). Configuring both ClientIDs and DeploymentID validates both "aud" and "pfdid".
 //
 // An EOSConnect value is safe for concurrent use by multiple goroutines once configured.
 type EOSConnect struct {
 	// DeploymentID is the EOS Connect deployment ID. Required unless ClientIDs is non-empty.
-	// Matched against "aud" (and "pfdid" whenever the token carries "pfdid").
+	// When non-empty, the token's "pfdid" claim must be present and match exactly.
 	DeploymentID string
-	// ClientIDs lists additional or alternative accepted "aud" values (for example EOS client IDs).
+	// ClientIDs lists accepted EOS Client ID values for the JWT "aud" claim.
+	// Required unless DeploymentID is non-empty. When both ClientIDs and DeploymentID are
+	// configured, both "aud" and "pfdid" are validated.
 	ClientIDs []string
 	// SandboxID, when non-empty, requires the token's "pfsid" claim to match exactly,
 	// preventing Dev/Stage EOS tokens from signing into a Live deployment.
@@ -87,8 +90,9 @@ func (e *EOSConnect) VerifyClaims(ctx context.Context, credential string) (EOSCl
 	if e == nil {
 		return EOSClaims{}, fmt.Errorf("%w: EOS Connect verifier is nil", ErrInvalidToken)
 	}
-	wantAud := e.audiences()
-	if len(wantAud) == 0 {
+	dep := strings.TrimSpace(e.DeploymentID)
+	wantAud := e.clientIDs()
+	if dep == "" && len(wantAud) == 0 {
 		return EOSClaims{}, fmt.Errorf("%w: EOS Connect DeploymentID or ClientIDs not configured", ErrInvalidToken)
 	}
 
@@ -122,10 +126,10 @@ func (e *EOSConnect) VerifyClaims(ctx context.Context, credential string) (EOSCl
 	if !slices.Contains(e.issuers(), raw.Iss) {
 		return EOSClaims{}, fmt.Errorf("%w: invalid EOS ID token issuer", ErrInvalidToken)
 	}
-	if !audOK(raw.Aud, wantAud) {
+	if len(wantAud) > 0 && !audOK(raw.Aud, wantAud) {
 		return EOSClaims{}, fmt.Errorf("%w: invalid EOS ID token audience", ErrInvalidToken)
 	}
-	if dep := strings.TrimSpace(e.DeploymentID); dep != "" && raw.PFDID != "" && raw.PFDID != dep {
+	if dep != "" && raw.PFDID != dep {
 		return EOSClaims{}, fmt.Errorf("%w: EOS deployment ID mismatch", ErrInvalidToken)
 	}
 	if sb := strings.TrimSpace(e.SandboxID); sb != "" && raw.PFSID != sb {
@@ -184,11 +188,8 @@ func (e *EOSConnect) issuers() []string {
 	return []string{DefaultEOSIssuer}
 }
 
-func (e *EOSConnect) audiences() []string {
+func (e *EOSConnect) clientIDs() []string {
 	var out []string
-	if dep := strings.TrimSpace(e.DeploymentID); dep != "" {
-		out = append(out, dep)
-	}
 	for _, id := range e.ClientIDs {
 		if id = strings.TrimSpace(id); id != "" {
 			out = append(out, id)
@@ -208,7 +209,7 @@ func (e *EOSConnect) httpClient() *http.Client {
 	if e.Client != nil {
 		return e.Client
 	}
-	return &http.Client{Timeout: defaultIdentityHTTPTimeout}
+	return defaultIdentityHTTPClient
 }
 
 func (e *EOSConnect) now() time.Time {

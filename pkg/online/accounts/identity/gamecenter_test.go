@@ -9,12 +9,15 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -125,9 +128,17 @@ func TestGameCenterVerifyRSAAndECDSAWithCaching(t *testing.T) {
 	if err != nil || sub != "T:player-1" {
 		t.Fatalf("RSA VerifyIdentity = %q, %v", sub, err)
 	}
-	// Second verification hits certificate cache.
-	if sub, err := gc.VerifyIdentity(context.Background(), string(credJSON)); err != nil || sub != "T:player-1" {
-		t.Fatalf("cached RSA VerifyIdentity = %q, %v", sub, err)
+	// Second verification with uppercase host and explicit :443 hits the same normalized cache entry.
+	normCredJSON, _ := json.Marshal(identity.GameCenterCredential{
+		PlayerID:     "T:player-1",
+		PublicKeyURL: "https://STATIC.GC.APPLE.COM:443/public-key/gc-rsa.cer",
+		Signature:    base64.StdEncoding.EncodeToString(rsaSig),
+		Salt:         base64.StdEncoding.EncodeToString(salt),
+		Timestamp:    ts,
+		BundleID:     "com.example.game",
+	})
+	if sub, err := gc.VerifyIdentity(context.Background(), string(normCredJSON)); err != nil || sub != "T:player-1" {
+		t.Fatalf("cached normalized RSA VerifyIdentity = %q, %v", sub, err)
 	}
 	if fetches.Load() != 1 {
 		t.Fatalf("cert fetches = %d, want 1", fetches.Load())
@@ -215,6 +226,9 @@ func TestGameCenterSSRFGuardsAndFailureCases(t *testing.T) {
 		"https://169.254.169.254/latest/meta-data/",
 		"https://static.gc.apple.com:8443/cert.cer",
 		"https://user:pass@static.gc.apple.com/cert.cer",
+		"https://static.gc.apple.com/cert.cer?cachebust=1",
+		"https://static.gc.apple.com/cert.cer?",
+		"https://static.gc.apple.com/cert.cer#frag",
 		"file:///etc/passwd",
 	}
 	for _, u := range ssrfURLs {
@@ -256,5 +270,164 @@ func TestGameCenterSSRFGuardsAndFailureCases(t *testing.T) {
 		if _, err := gc.VerifyCredential(context.Background(), cred); !errors.Is(err, identity.ErrInvalidToken) {
 			t.Errorf("%s: err = %v, want ErrInvalidToken", name, err)
 		}
+	}
+}
+
+func TestGameCenterRootsPEMECDSAP384AndCacheEviction(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	// Build Root CA -> Intermediate CA -> P-384 Leaf cert chain, plus an untrusted root.
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(10),
+		Subject:               pkix.Name{CommonName: "Test Apple Root"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(48 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootCert, err := x509.ParseCertificate(rootDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	interKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	interTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(11),
+		Subject:               pkix.Name{CommonName: "Test Apple Intermediate"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(48 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	interDER, err := x509.CreateCertificate(rand.Reader, interTmpl, rootCert, &interKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	interCert, err := x509.ParseCertificate(interDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p384Key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafDER, _ := makeTestCertDER(t, &p384Key.PublicKey, interKey, now.Add(-time.Hour), now.Add(24*time.Hour), interCert)
+	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+	badPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: leafDER})
+
+	untrustedRootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untrustedDER, _ := makeTestCertDER(t, &p384Key.PublicKey, untrustedRootKey, now.Add(-time.Hour), now.Add(24*time.Hour), nil)
+
+	var fetches atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			fetches.Add(1)
+			switch r.URL.Path {
+			case "/pem-p384.cer":
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(leafPEM)), Request: r}, nil
+			case "/bad-pem.cer":
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(badPEM)), Request: r}, nil
+			case "/untrusted.cer":
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(untrustedDER)), Request: r}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(leafDER)), Request: r}, nil
+			}
+		}),
+	}
+
+	roots := x509.NewCertPool()
+	roots.AddCert(rootCert)
+	inters := x509.NewCertPool()
+	inters.AddCert(interCert)
+
+	curNow := now
+	gc := &identity.GameCenter{
+		BundleID:      "com.example.game",
+		Client:        client,
+		Now:           func() time.Time { return curNow },
+		Roots:         roots,
+		Intermediates: inters,
+	}
+
+	signP384 := func(keyURL string) identity.GameCenterCredential {
+		salt := []byte("p384-salt")
+		ts := uint64(curNow.UnixMilli())
+		payload := makeGameCenterPayload("T:p384-player", "com.example.game", ts, salt)
+		digest := sha512.Sum384(payload)
+		sig, err := ecdsa.SignASN1(rand.Reader, p384Key, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return identity.GameCenterCredential{
+			PlayerID:     "T:p384-player",
+			PublicKeyURL: keyURL,
+			Signature:    base64.StdEncoding.EncodeToString(sig),
+			Salt:         base64.StdEncoding.EncodeToString(salt),
+			Timestamp:    ts,
+		}
+	}
+
+	// Valid PEM + P-384 + Root/Intermediate chain passes.
+	if sub, err := gc.VerifyCredential(context.Background(), signP384("https://static.gc.apple.com/pem-p384.cer")); err != nil || sub != "T:p384-player" {
+		t.Fatalf("PEM P-384 chained cert = %q, %v", sub, err)
+	}
+	// Non-CERTIFICATE PEM block is rejected.
+	if _, err := gc.VerifyCredential(context.Background(), signP384("https://static.gc.apple.com/bad-pem.cer")); !errors.Is(err, identity.ErrInvalidToken) {
+		t.Fatalf("non-CERTIFICATE PEM: err = %v, want ErrInvalidToken", err)
+	}
+	// Untrusted root is rejected.
+	if _, err := gc.VerifyCredential(context.Background(), signP384("https://static.gc.apple.com/untrusted.cer")); !errors.Is(err, identity.ErrInvalidToken) {
+		t.Fatalf("untrusted root: err = %v, want ErrInvalidToken", err)
+	}
+
+	// 64-entry cache eviction: fill 64 distinct URLs (starting from 0, oldest is /evict-0.cer), then add /evict-64.cer.
+	fetches.Store(0)
+	evictGC := &identity.GameCenter{
+		BundleID:      "com.example.game",
+		Client:        client,
+		Now:           func() time.Time { return curNow },
+		Roots:         roots,
+		Intermediates: inters,
+	}
+	for i := range 65 {
+		curNow = curNow.Add(time.Millisecond)
+		u := fmt.Sprintf("https://static.gc.apple.com/evict-%d.cer", i)
+		if _, err := evictGC.VerifyCredential(context.Background(), signP384(u)); err != nil {
+			t.Fatalf("evict[%d]: %v", i, err)
+		}
+	}
+	if fetches.Load() != 65 {
+		t.Fatalf("initial fetches = %d, want 65", fetches.Load())
+	}
+	// Entry 64 is still cached (no new fetch).
+	if _, err := evictGC.VerifyCredential(context.Background(), signP384("https://static.gc.apple.com/evict-64.cer")); err != nil {
+		t.Fatalf("cached evict-64: %v", err)
+	}
+	if fetches.Load() != 65 {
+		t.Fatalf("after cached evict-64 fetches = %d, want 65", fetches.Load())
+	}
+	// Entry 0 was evicted when entry 64 was inserted, so fetching it triggers a new HTTP request.
+	if _, err := evictGC.VerifyCredential(context.Background(), signP384("https://static.gc.apple.com/evict-0.cer")); err != nil {
+		t.Fatalf("refetch evict-0: %v", err)
+	}
+	if fetches.Load() != 66 {
+		t.Fatalf("after evicted evict-0 fetches = %d, want 66", fetches.Load())
 	}
 }
