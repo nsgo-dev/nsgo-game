@@ -195,6 +195,9 @@ func generateAutoLinks(hf *heightfield, chf *compactHeightfield, contours []cont
 			es := links[i].Start.Vec3()
 			ee := links[i].End.Vec3()
 			if dist3DSq(s, es) < dedupDistSq && dist3DSq(e, ee) < dedupDistSq {
+				if bidir && !links[i].Bidirectional {
+					links[i].Bidirectional = true
+				}
 				return true
 			}
 			if (links[i].Bidirectional || bidir) && dist3DSq(s, ee) < dedupDistSq && dist3DSq(e, es) < dedupDistSq {
@@ -225,8 +228,8 @@ func generateAutoLinks(hf *heightfield, chf *compactHeightfield, contours []cont
 	}
 
 	maxJumpUp := cfg.MaxJumpHeight + ch*0.5
-	maxJumpDown := cfg.MaxDropHeight
-	if maxJumpDown <= 0 {
+	maxJumpDown := cfg.MaxDropHeight + ch*0.5
+	if cfg.MaxDropHeight <= 0 {
 		maxJumpDown = max(cfg.MaxJumpHeight, a.MaxClimb) + ch*0.5
 	}
 

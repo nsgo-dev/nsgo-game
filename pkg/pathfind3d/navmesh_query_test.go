@@ -587,3 +587,43 @@ func BenchmarkNavMesh3DFindPathInto(b *testing.B) {
 		}
 	}
 }
+
+func TestNavMesh3DRemoveOffMeshLinkClearsUserData(t *testing.T) {
+	nm := BuildNavMesh([][]math3d.Vec3{
+		{{X: 0, Y: 0, Z: 0}, {X: 0, Y: 0, Z: 10}, {X: 10, Y: 0, Z: 10}, {X: 10, Y: 0, Z: 0}},
+		{{X: 20, Y: 0, Z: 0}, {X: 20, Y: 0, Z: 10}, {X: 30, Y: 0, Z: 10}, {X: 30, Y: 0, Z: 0}},
+	}, math3d.DegToRad(45))
+
+	type payload struct{ tag string }
+	p1 := &payload{tag: "first"}
+	p2 := &payload{tag: "second"}
+	if !nm.AddOffMeshLink(NavOffMeshLink{
+		Start:    math3d.Vec3{X: 8, Y: 0, Z: 3},
+		End:      math3d.Vec3{X: 22, Y: 0, Z: 3},
+		ID:       1,
+		UserData: p1,
+	}) {
+		t.Fatal("AddOffMeshLink(1) failed")
+	}
+	if !nm.AddOffMeshLink(NavOffMeshLink{
+		Start:    math3d.Vec3{X: 8, Y: 0, Z: 7},
+		End:      math3d.Vec3{X: 22, Y: 0, Z: 7},
+		ID:       2,
+		UserData: p2,
+	}) {
+		t.Fatal("AddOffMeshLink(2) failed")
+	}
+
+	if !nm.RemoveOffMeshLink(1) {
+		t.Fatal("RemoveOffMeshLink(1) = false, want true")
+	}
+	if len(nm.offMeshLinks) != 2 || !nm.offMeshLinks[0].removed {
+		t.Fatalf("expected removed tombstone at index 0, got %+v", nm.offMeshLinks)
+	}
+	if nm.offMeshLinks[0].link.UserData != nil {
+		t.Fatalf("removed off-mesh entry retained UserData = %v, want nil", nm.offMeshLinks[0].link.UserData)
+	}
+	if nm.offMeshLinks[1].removed || nm.offMeshLinks[1].link.UserData != p2 {
+		t.Fatalf("remaining off-mesh entry corrupted: %+v", nm.offMeshLinks[1])
+	}
+}

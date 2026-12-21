@@ -2905,32 +2905,37 @@ func (tm *TiledNavMesh) findPathCore(q *TiledNavMeshQuery, pathDst []math3d.Vec3
 	buildSingleResult := func(loc polyLoc3D, endPt math3d.Vec3, partial bool) TiledNavPathResult {
 		slot := tm.slots[loc.slot]
 		ref := NavPolyRef{Tile: slot.coord, Poly: loc.poly, Salt: slot.salt}
-		tv := NavTileVersion{Coord: slot.coord, Version: tm.tileVersions[slot.coord]}
 		var outPath []math3d.Vec3
 		var outCorridor []NavPolyRef
 		var outTiles []NavTileVersion
 		if q != nil {
-			if start.ApproxEqual(endPt, 1e-5) {
-				outPath = append(pathDst[:0], start)
-			} else {
-				outPath = append(pathDst[:0], start, endPt)
-			}
 			if corridorDst != nil {
 				outCorridor = append(corridorDst[:0], ref)
 			} else {
 				q.corridor = append(q.corridor[:0], ref)
 				outCorridor = q.corridor
 			}
-			q.tilesBuf = append(q.tilesBuf[:0], tv)
-			outTiles = q.tilesBuf
-		} else {
-			if start.ApproxEqual(endPt, 1e-5) {
-				outPath = []math3d.Vec3{start}
-			} else {
-				outPath = []math3d.Vec3{start, endPt}
+			if needFinalPath {
+				if start.ApproxEqual(endPt, 1e-5) {
+					outPath = append(pathDst[:0], start)
+				} else {
+					outPath = append(pathDst[:0], start, endPt)
+				}
+				tv := NavTileVersion{Coord: slot.coord, Version: tm.tileVersions[slot.coord]}
+				q.tilesBuf = append(q.tilesBuf[:0], tv)
+				outTiles = q.tilesBuf
 			}
+		} else {
 			outCorridor = []NavPolyRef{ref}
-			outTiles = []NavTileVersion{tv}
+			if needFinalPath {
+				if start.ApproxEqual(endPt, 1e-5) {
+					outPath = []math3d.Vec3{start}
+				} else {
+					outPath = []math3d.Vec3{start, endPt}
+				}
+				tv := NavTileVersion{Coord: slot.coord, Version: tm.tileVersions[slot.coord]}
+				outTiles = []NavTileVersion{tv}
+			}
 		}
 		return TiledNavPathResult{
 			Path:     outPath,
@@ -3025,10 +3030,10 @@ func (tm *TiledNavMesh) findPathCore(q *TiledNavMeshQuery, pathDst []math3d.Vec3
 		if f >= nodes[idx].fScore-1e-9 {
 			return
 		}
-		if nodes[idx].closed {
-			if g >= nodes[idx].gScore-1e-9 {
-				return
-			}
+		if nodes[idx].closed && g >= nodes[idx].gScore-1e-9 {
+			return
+		}
+		if idx != 0 {
 			for p := parent; p != -1; p = nodes[p].parent {
 				if p == idx {
 					return
@@ -3190,7 +3195,7 @@ func (tm *TiledNavMesh) findPathCore(q *TiledNavMeshQuery, pathDst []math3d.Vec3
 
 		for _, nlid := range toSlot.polyLinks[tl.toPoly] {
 			ntl := toSlot.links[nlid]
-			if !ntl.offMesh && ntl.toSlot == vl.slotID && ntl.toPoly == tl.fromPoly {
+			if !tl.offMesh && !ntl.offMesh && ntl.toSlot == vl.slotID && ntl.toPoly == tl.fromPoly {
 				continue
 			}
 			ndst := tm.slots[ntl.toSlot]
@@ -3303,8 +3308,12 @@ func (tm *TiledNavMesh) findPathCore(q *TiledNavMeshQuery, pathDst []math3d.Vec3
 			res.Path = finalPath
 			res.Links = finalLinks
 			if q != nil {
-				q.pathLinks = finalLinks
-				q.extraTilesBuf = extraTiles
+				if finalLinks != nil {
+					q.pathLinks = finalLinks
+				}
+				if extraTiles != nil {
+					q.extraTilesBuf = extraTiles
+				}
 				res.Tiles = tm.collectTileVersionsInto(q.tilesBuf[:0], q.coordsBuf[:0], corridor, extraTiles, &q.coordsBuf)
 				q.tilesBuf = res.Tiles
 			} else {
