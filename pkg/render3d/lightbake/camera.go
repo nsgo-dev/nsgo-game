@@ -182,7 +182,7 @@ func RenderCamera(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRende
 	if cam == nil {
 		return nil, errors.New("lightbake: nil camera")
 	}
-	scene, err := cameraScene(built, cam.Pos)
+	scene, err := cameraScene(built, cam)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +202,7 @@ func RenderCameraImage(built *scenemodel.Built, cam *scene3d.Camera, opts Camera
 }
 
 // cameraScene collects every visible, enabled drawable and every visible, enabled light whatever its bake mode, without the lightmap filters BakeScene applies. It fails on a light kind the tracer cannot evaluate rather than render without it.
-func cameraScene(built *scenemodel.Built, camPos math3d.Vec3) (*Scene, error) {
+func cameraScene(built *scenemodel.Built, cam *scene3d.Camera) (*Scene, error) {
 	scene := &Scene{Sky: buildBakeSky(&built.Environment)}
 	// The rasterizer lights with the sky only through image-based lighting, scaled by Environment.IBLIntensity (0 for color, gradient and procedural skies unless iblIntensity is set), so the sky lights the render by the same factor while its background stays visible.
 	skyLighting := built.Environment.IBLIntensity
@@ -242,7 +242,7 @@ func cameraScene(built *scenemodel.Built, camPos math3d.Vec3) (*Scene, error) {
 			})
 		}
 	}
-	if err := cameraTerrains(scene, built, camPos, texCache, ktx2Cache); err != nil {
+	if err := cameraTerrains(scene, built, cam, texCache, ktx2Cache); err != nil {
 		return nil, err
 	}
 	for _, l := range built.Lights {

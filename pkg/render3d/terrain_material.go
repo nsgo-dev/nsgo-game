@@ -2120,6 +2120,40 @@ func evalTerrainHexGrid(uv math3d.Vec2, scale float32) cpuHexGrid {
 	return out
 }
 
+// TerrainStochasticTap is one of the three hash-rotated, offset texture taps that stochastic anti-tiling blends at a layer UV, as the terrain shader's stochastic samplers read them.
+type TerrainStochasticTap struct {
+	// UV is the rotated and offset coordinate the tap samples.
+	UV math3d.Vec2
+	// Cos and Sin are the cosine and sine of the tap's UV rotation.
+	Cos, Sin float32
+	// Weight is the tap's blend weight; the three weights sum to 1.
+	Weight float32
+}
+
+// UnrotateNormal turns the tangent-space XY (x, y), unpacked to [-1, 1] from a normal map sampled at the tap's UV, back into the layer's unrotated tangent frame, as the terrain shader does before blending the taps.
+func (t TerrainStochasticTap) UnrotateNormal(x, y float32) (float32, float32) {
+	return t.Cos*x - t.Sin*y, t.Sin*x + t.Cos*y
+}
+
+// TerrainStochasticTaps returns the three taps stochastic anti-tiling blends at the layer UV uv for hex-grid cell density scale, which must be > 0 (see [TerrainLayer].StochasticScale), matching terrain_hex_grid and terrain_stochastic_hash in [TerrainMaterialBindingsWGSL].
+func TerrainStochasticTaps(uv math3d.Vec2, scale float32) [3]TerrainStochasticTap {
+	hg := evalTerrainHexGrid(uv, scale)
+	verts := [3]math3d.Vec2{hg.v0, hg.v1, hg.v2}
+	var taps [3]TerrainStochasticTap
+	for k := range 3 {
+		h := evalTerrainStochasticHash(verts[k])
+		ang := float64(h[2]) * 6.2831853
+		cs, sn := float32(math.Cos(ang)), float32(math.Sin(ang))
+		taps[k] = TerrainStochasticTap{
+			UV:     math3d.Vec2{X: cs*uv.X - sn*uv.Y + h[0], Y: sn*uv.X + cs*uv.Y + h[1]},
+			Cos:    cs,
+			Sin:    sn,
+			Weight: hg.w[k],
+		}
+	}
+	return taps
+}
+
 func sampleImageRepeatBilinear(img image.Image, u, v float32, srgb bool) [4]float32 {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -2174,19 +2208,11 @@ func evalTerrainSampleImage(img image.Image, uv math3d.Vec2, stochScale float32,
 	if stochScale <= 0 {
 		return sampleImageRepeatBilinear(img, uv.X, uv.Y, srgb)
 	}
-	hg := evalTerrainHexGrid(uv, stochScale)
-	verts := [3]math3d.Vec2{hg.v0, hg.v1, hg.v2}
 	var out [4]float32
-	for k := range 3 {
-		h := evalTerrainStochasticHash(verts[k])
-		ang := float64(h[2]) * 6.2831853
-		cs, sn := float32(math.Cos(ang)), float32(math.Sin(ang))
-		uk := cs*uv.X - sn*uv.Y + h[0]
-		vk := sn*uv.X + cs*uv.Y + h[1]
-		tap := sampleImageRepeatBilinear(img, uk, vk, srgb)
-		wk := hg.w[k]
+	for _, tk := range TerrainStochasticTaps(uv, stochScale) {
+		tap := sampleImageRepeatBilinear(img, tk.UV.X, tk.UV.Y, srgb)
 		for c := range 4 {
-			out[c] += tap[c] * wk
+			out[c] += tap[c] * tk.Weight
 		}
 	}
 	return out
@@ -2197,25 +2223,14 @@ func evalTerrainSampleNormalImage(img image.Image, uv math3d.Vec2, stochScale fl
 		s := sampleImageRepeatBilinear(img, uv.X, uv.Y, false)
 		return [3]float32{s[0], s[1], s[2]}
 	}
-	hg := evalTerrainHexGrid(uv, stochScale)
-	verts := [3]math3d.Vec2{hg.v0, hg.v1, hg.v2}
 	var sum math3d.Vec3
-	for k := range 3 {
-		h := evalTerrainStochasticHash(verts[k])
-		ang := float64(h[2]) * 6.2831853
-		cs, sn := float32(math.Cos(ang)), float32(math.Sin(ang))
-		uk := cs*uv.X - sn*uv.Y + h[0]
-		vk := sn*uv.X + cs*uv.Y + h[1]
-		tap := sampleImageRepeatBilinear(img, uk, vk, false)
-		nx := tap[0]*2 - 1
-		ny := tap[1]*2 - 1
+	for _, tk := range TerrainStochasticTaps(uv, stochScale) {
+		tap := sampleImageRepeatBilinear(img, tk.UV.X, tk.UV.Y, false)
+		ux, uy := tk.UnrotateNormal(tap[0]*2-1, tap[1]*2-1)
 		nz := tap[2]*2 - 1
-		ux := cs*nx - sn*ny
-		uy := sn*nx + cs*ny
-		wk := hg.w[k]
-		sum.X += ux * wk
-		sum.Y += uy * wk
-		sum.Z += nz * wk
+		sum.X += ux * tk.Weight
+		sum.Y += uy * tk.Weight
+		sum.Z += nz * tk.Weight
 	}
 	if sum.LenSq() > 1e-12 {
 		sum = sum.Norm()
