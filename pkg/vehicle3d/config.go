@@ -22,6 +22,153 @@ const ConfigVersion = 1
 // maxWheels bounds Config.Wheels so a malformed file cannot ask for unbounded work per step.
 const maxWheels = 32
 
+// maxGears bounds TransmissionConfig.GearRatios so a malformed file cannot ask for unbounded gears.
+const maxGears = 16
+
+// DifferentialConfig couples two driven wheels with open, limited-slip (LSD), or locked torque distribution.
+type DifferentialConfig struct {
+	// LeftWheel is the index into Config.Wheels for the left output shaft.
+	LeftWheel int `yaml:"leftWheel"`
+	// RightWheel is the index into Config.Wheels for the right output shaft (distinct from LeftWheel).
+	RightWheel int `yaml:"rightWheel"`
+	// TorqueSplit is this differential's share of total drive torque (>= 0; 0 splits equally across all differentials).
+	TorqueSplit float32 `yaml:"torqueSplit,omitempty"`
+	// LimitedSlipRatio is the maximum torque bias ratio between the slower/higher-grip wheel and the faster/slipping wheel (>= 0).
+	// Values <= 1 act as an open differential; values > 1 act as a limited-slip differential (for example 2.0-4.0). Ignored when Locked is true.
+	LimitedSlipRatio float32 `yaml:"limitedSlipRatio,omitempty"`
+	// Locked rigidly locks the axle so a high-grip wheel can transmit up to the full axle drive torque even when the opposite wheel slips or lifts.
+	Locked bool `yaml:"locked,omitempty"`
+}
+
+// TorquePoint is one (RPM, torque) sample on an engine torque curve.
+type TorquePoint struct {
+	// RPM is the engine speed in revolutions per minute (>= 0).
+	RPM float32 `yaml:"rpm"`
+	// Torque is the engine torque in newton-meters at RPM (>= 0).
+	Torque float32 `yaml:"torque"`
+}
+
+// TransmissionMode selects automatic or manual gear shifting.
+type TransmissionMode string
+
+const (
+	// TransmissionAuto shifts automatically using RPM or speed thresholds with hysteresis.
+	TransmissionAuto TransmissionMode = "auto"
+	// TransmissionManual holds the gear selected via ShiftUp, ShiftDown, or SetGear.
+	TransmissionManual TransmissionMode = "manual"
+)
+
+// TransmissionConfig configures a multi-gear gearbox, final drive, clutch engagement, and engine RPM / torque curve.
+type TransmissionConfig struct {
+	// Mode selects "auto" (default when empty) or "manual" shifting.
+	Mode TransmissionMode `yaml:"mode,omitempty"`
+	// GearRatios lists forward gear ratios from 1st gear upward (1 to 16 entries, each > 0).
+	GearRatios []float32 `yaml:"gearRatios,flow"`
+	// ReverseRatio is the reverse gear ratio (>= 0; 0 defaults to GearRatios[0]).
+	ReverseRatio float32 `yaml:"reverseRatio,omitempty"`
+	// FinalDrive is the final-drive gear ratio (> 0).
+	FinalDrive float32 `yaml:"finalDrive"`
+	// MinRPM is the idle engine speed in RPM (> 0).
+	MinRPM float32 `yaml:"minRPM"`
+	// MaxRPM is the redline engine speed in RPM (> MinRPM).
+	MaxRPM float32 `yaml:"maxRPM"`
+	// ShiftUpRPM is the engine RPM threshold to upshift in auto mode (0 defaults to MinRPM + 0.85*(MaxRPM-MinRPM)).
+	ShiftUpRPM float32 `yaml:"shiftUpRPM,omitempty"`
+	// ShiftDownRPM is the engine RPM threshold to downshift in auto mode (0 defaults to MinRPM + 0.35*(MaxRPM-MinRPM)).
+	ShiftDownRPM float32 `yaml:"shiftDownRPM,omitempty"`
+	// ShiftUpSpeed optionally sets per-gear forward speeds in m/s for auto upshifts (length 0 or len(GearRatios)-1, strictly ascending).
+	ShiftUpSpeed []float32 `yaml:"shiftUpSpeed,flow,omitempty"`
+	// ShiftDownSpeed optionally sets per-gear forward speeds in m/s for auto downshifts (length 0 or len(GearRatios)-1, each < ShiftUpSpeed when both are set).
+	ShiftDownSpeed []float32 `yaml:"shiftDownSpeed,flow,omitempty"`
+	// ShiftTime is the clutch disengagement duration during a gear shift in seconds (>= 0).
+	ShiftTime float32 `yaml:"shiftTime,omitempty"`
+	// ShiftCooldown is the minimum time between automatic shifts in seconds (>= 0), preventing gear hunting.
+	ShiftCooldown float32 `yaml:"shiftCooldown,omitempty"`
+	// TorqueCurve maps ascending engine RPM to torque in N·m (at least 2 points when set); values between points are linearly interpolated.
+	TorqueCurve []TorquePoint `yaml:"torqueCurve,omitempty"`
+	// PeakTorque is the fallback peak engine torque in N·m when TorqueCurve is empty (>= 0; 0 derives it from Config.EngineForce).
+	PeakTorque float32 `yaml:"peakTorque,omitempty"`
+	// Efficiency scales engine torque reaching the wheels, in (0, 1] (0 defaults to 0.85).
+	Efficiency float32 `yaml:"efficiency,omitempty"`
+}
+
+// ABSConfig configures Anti-lock Braking System modulation.
+type ABSConfig struct {
+	// Enabled activates ABS.
+	Enabled bool `yaml:"enabled,omitempty"`
+	// SlipThreshold is the braking slip ratio magnitude above which ABS modulates brake force, in (0, 1] (0 defaults to 0.15).
+	SlipThreshold float32 `yaml:"slipThreshold,omitempty"`
+	// MinSpeed is the speed in m/s below which ABS disengages so the vehicle can stop completely (>= 0; 0 defaults to 1.5).
+	MinSpeed float32 `yaml:"minSpeed,omitempty"`
+	// ReleaseFactor caps longitudinal brake impulse as a fraction of each wheel's friction limit while ABS intervenes, in (0, 1] (0 defaults to 0.82).
+	ReleaseFactor float32 `yaml:"releaseFactor,omitempty"`
+}
+
+// TCSConfig configures Traction Control System torque limiting.
+type TCSConfig struct {
+	// Enabled activates TCS.
+	Enabled bool `yaml:"enabled,omitempty"`
+	// SlipThreshold is the drive slip ratio above which TCS cuts drive torque, in (0, 1] (0 defaults to 0.12).
+	SlipThreshold float32 `yaml:"slipThreshold,omitempty"`
+	// MaxCut is the maximum fraction of drive torque TCS may cut, in (0, 1] (0 defaults to 0.85).
+	MaxCut float32 `yaml:"maxCut,omitempty"`
+}
+
+// ESCConfig configures Electronic Stability Control yaw-rate stabilization.
+type ESCConfig struct {
+	// Enabled activates ESC.
+	Enabled bool `yaml:"enabled,omitempty"`
+	// YawRateGain scales corrective differential braking per rad/s of yaw-rate error (>= 0; 0 defaults to 1.0).
+	YawRateGain float32 `yaml:"yawRateGain,omitempty"`
+	// Deadzone is the yaw-rate error in rad/s below which ESC does not intervene (>= 0; 0 defaults to 0.15).
+	Deadzone float32 `yaml:"deadzone,omitempty"`
+	// MaxBrake is the maximum fraction of a wheel's friction limit ESC may apply as corrective braking, in (0, 1] (0 defaults to 0.8).
+	MaxBrake float32 `yaml:"maxBrake,omitempty"`
+	// MinSpeed is the forward speed in m/s below which ESC stays inactive (>= 0; 0 defaults to 3.0).
+	MinSpeed float32 `yaml:"minSpeed,omitempty"`
+}
+
+// AssistsConfig groups optional ABS, TCS, and ESC driver assists.
+type AssistsConfig struct {
+	ABS ABSConfig `yaml:"abs,omitempty"`
+	TCS TCSConfig `yaml:"tcs,omitempty"`
+	ESC ESCConfig `yaml:"esc,omitempty"`
+}
+
+// TrackConfig configures a differential-drive tracked (tank) controller with coupled left and right belts.
+type TrackConfig struct {
+	// LeftWheels lists the Config.Wheels indices belonging to the left track belt (non-empty).
+	LeftWheels []int `yaml:"leftWheels,flow"`
+	// RightWheels lists the Config.Wheels indices belonging to the right track belt (non-empty, disjoint from LeftWheels).
+	RightWheels []int `yaml:"rightWheels,flow"`
+	// TurnTorqueScale scales differential steering command mixing (>= 0; 0 defaults to 1.0).
+	TurnTorqueScale float32 `yaml:"turnTorqueScale,omitempty"`
+	// PivotSpeedThreshold is the speed in m/s below which steering engages full counter-rotating neutral-steer pivot turning (>= 0; 0 defaults to 1.5).
+	PivotSpeedThreshold float32 `yaml:"pivotSpeedThreshold,omitempty"`
+	// TrackInertia is the rotational inertia of each track belt in kg·m² (>= 0; 0 defaults to 20.0).
+	TrackInertia float32 `yaml:"trackInertia,omitempty"`
+	// LateralGripScale scales lateral friction of tracked road wheels relative to their longitudinal friction (>= 0; 0 defaults to 0.5).
+	LateralGripScale float32 `yaml:"lateralGripScale,omitempty"`
+}
+
+// MotorcycleConfig configures a two-wheel lean-stabilized motorcycle controller with speed-dependent counter-steering.
+type MotorcycleConfig struct {
+	// MaxLeanAngle is the maximum target lean angle in degrees, in (0, 65] (0 defaults to 45).
+	MaxLeanAngle float32 `yaml:"maxLeanAngle,omitempty"`
+	// LeanSpring is the roll stabilization proportional gain in N·m/rad (>= 0; 0 computes an inertia-scaled default).
+	LeanSpring float32 `yaml:"leanSpring,omitempty"`
+	// LeanDamping is the roll stabilization derivative gain in N·m·s/rad (>= 0; 0 computes an inertia-scaled default).
+	LeanDamping float32 `yaml:"leanDamping,omitempty"`
+	// LeanSmoothing is the target lean angle smoothing time constant in seconds (>= 0; 0 defaults to 0.12).
+	LeanSmoothing float32 `yaml:"leanSmoothing,omitempty"`
+	// CounterSteerSpeed is the forward speed in m/s above which counter-steering and high-speed steer attenuation engage (>= 0; 0 defaults to 5.0).
+	CounterSteerSpeed float32 `yaml:"counterSteerSpeed,omitempty"`
+	// CounterSteerGain scales the brief outward steer offset during lean initiation (>= 0; 0 defaults to 0.25).
+	CounterSteerGain float32 `yaml:"counterSteerGain,omitempty"`
+	// MinSteerFactor scales MaxSteerAngle at high speed, in (0, 1] (0 defaults to 0.25).
+	MinSteerFactor float32 `yaml:"minSteerFactor,omitempty"`
+}
+
 // Config is a car's tuning: chassis mass and box, engine, brakes, steering, drag and wheels. Lengths are meters, masses kilograms, forces newtons and angles degrees.
 //
 // Positions are in chassis space relative to the center of mass (the chassis body's Pos), with -Z forward, +X right and +Y up.
@@ -62,6 +209,16 @@ type Config struct {
 	AngularDamping float32 `yaml:"angularDamping"`
 	// Wheels lists the wheels in a fixed order (1 to 32, unique names).
 	Wheels []WheelConfig `yaml:"wheels"`
+	// Differentials optionally couples pairs of driven wheels with open, limited-slip, or locked torque distribution.
+	Differentials []DifferentialConfig `yaml:"differentials,omitempty"`
+	// Transmission optionally enables a multi-gear gearbox, final drive, and engine RPM / torque curve.
+	Transmission *TransmissionConfig `yaml:"transmission,omitempty"`
+	// Assists optionally configures ABS, TCS, and ESC electronic driver assists.
+	Assists *AssistsConfig `yaml:"assists,omitempty"`
+	// Track optionally enables the differential-drive tracked (tank) controller; mutually exclusive with Motorcycle.
+	Track *TrackConfig `yaml:"track,omitempty"`
+	// Motorcycle optionally enables the two-wheel lean-stabilized motorcycle controller; mutually exclusive with Track.
+	Motorcycle *MotorcycleConfig `yaml:"motorcycle,omitempty"`
 }
 
 // WheelConfig describes one wheel: where its suspension is mounted, its spring and damper, its tire and which inputs it receives.
@@ -215,7 +372,351 @@ func (cfg *Config) Validate() error {
 			return err
 		}
 	}
+	if cfg.Track != nil && cfg.Motorcycle != nil {
+		return loaderr.Errorf("motorcycle", "configure either track or motorcycle, not both", "vehicle3d: track and motorcycle cannot both be set")
+	}
+	if err := validateDifferentials(cfg.Differentials, len(cfg.Wheels)); err != nil {
+		return err
+	}
+	if cfg.Transmission != nil {
+		if err := cfg.Transmission.validate(); err != nil {
+			return err
+		}
+	}
+	if cfg.Assists != nil {
+		if err := cfg.Assists.validate(); err != nil {
+			return err
+		}
+	}
+	if cfg.Track != nil {
+		if err := cfg.Track.validate(len(cfg.Wheels)); err != nil {
+			return err
+		}
+	}
+	if cfg.Motorcycle != nil {
+		if err := cfg.Motorcycle.validate(); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func validateDifferentials(diffs []DifferentialConfig, nWheels int) error {
+	if len(diffs) == 0 {
+		return nil
+	}
+	used := make([]bool, nWheels)
+	for i := range diffs {
+		d := &diffs[i]
+		dPath := loaderr.Path("differentials", i)
+		if d.LeftWheel < 0 || d.LeftWheel >= nWheels {
+			return loaderr.Errorf(loaderr.Join(dPath, "leftWheel"), fmt.Sprintf("set leftWheel to a wheel index in [0, %d]", nWheels-1), "vehicle3d: differential %d: leftWheel %d out of range [0, %d]", i, d.LeftWheel, nWheels-1)
+		}
+		if d.RightWheel < 0 || d.RightWheel >= nWheels {
+			return loaderr.Errorf(loaderr.Join(dPath, "rightWheel"), fmt.Sprintf("set rightWheel to a wheel index in [0, %d]", nWheels-1), "vehicle3d: differential %d: rightWheel %d out of range [0, %d]", i, d.RightWheel, nWheels-1)
+		}
+		if d.LeftWheel == d.RightWheel {
+			return loaderr.Errorf(loaderr.Join(dPath, "rightWheel"), "use two distinct wheel indices for leftWheel and rightWheel", "vehicle3d: differential %d: leftWheel and rightWheel both reference wheel %d", i, d.LeftWheel)
+		}
+		if used[d.LeftWheel] {
+			return loaderr.Errorf(loaderr.Join(dPath, "leftWheel"), "assign each wheel to at most one differential", "vehicle3d: differential %d: duplicate wheel index %d", i, d.LeftWheel)
+		}
+		if used[d.RightWheel] {
+			return loaderr.Errorf(loaderr.Join(dPath, "rightWheel"), "assign each wheel to at most one differential", "vehicle3d: differential %d: duplicate wheel index %d", i, d.RightWheel)
+		}
+		used[d.LeftWheel] = true
+		used[d.RightWheel] = true
+		if err := nonNegative(loaderr.Join(dPath, "torqueSplit"), "torqueSplit", d.TorqueSplit); err != nil {
+			return err
+		}
+		if err := nonNegative(loaderr.Join(dPath, "limitedSlipRatio"), "limitedSlipRatio", d.LimitedSlipRatio); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (tr *TransmissionConfig) validate() error {
+	const base = "transmission"
+	switch tr.Mode {
+	case "", TransmissionAuto, TransmissionManual:
+	default:
+		return loaderr.Errorf(loaderr.Join(base, "mode"), `set mode to "auto" or "manual"`, "vehicle3d: transmission: unsupported mode %q", tr.Mode)
+	}
+	if len(tr.GearRatios) == 0 {
+		return loaderr.Errorf(loaderr.Join(base, "gearRatios"), "add at least one positive gear ratio under gearRatios", "vehicle3d: transmission: gearRatios must not be empty")
+	}
+	if len(tr.GearRatios) > maxGears {
+		return loaderr.Errorf(loaderr.Join(base, "gearRatios"), fmt.Sprintf("reduce gearRatios to at most %d entries", maxGears), "vehicle3d: transmission: gearRatios has %d entries (max %d)", len(tr.GearRatios), maxGears)
+	}
+	for i, r := range tr.GearRatios {
+		if err := positive(loaderr.Join(base, "gearRatios", i), fmt.Sprintf("gearRatios[%d]", i), r); err != nil {
+			return err
+		}
+	}
+	if err := nonNegative(loaderr.Join(base, "reverseRatio"), "reverseRatio", tr.ReverseRatio); err != nil {
+		return err
+	}
+	if err := positive(loaderr.Join(base, "finalDrive"), "finalDrive", tr.FinalDrive); err != nil {
+		return err
+	}
+	if err := positive(loaderr.Join(base, "minRPM"), "minRPM", tr.MinRPM); err != nil {
+		return err
+	}
+	if !finite(tr.MaxRPM) || tr.MaxRPM <= tr.MinRPM {
+		return loaderr.Errorf(loaderr.Join(base, "maxRPM"), "set maxRPM to a finite number > minRPM", "vehicle3d: transmission: maxRPM (%v) must be finite and > minRPM (%v)", tr.MaxRPM, tr.MinRPM)
+	}
+	if err := nonNegative(loaderr.Join(base, "shiftUpRPM"), "shiftUpRPM", tr.ShiftUpRPM); err != nil {
+		return err
+	}
+	if tr.ShiftUpRPM > 0 && (tr.ShiftUpRPM <= tr.MinRPM || tr.ShiftUpRPM > tr.MaxRPM) {
+		return loaderr.Errorf(loaderr.Join(base, "shiftUpRPM"), "set shiftUpRPM in (minRPM, maxRPM]", "vehicle3d: transmission: shiftUpRPM (%v) must be in (%v, %v]", tr.ShiftUpRPM, tr.MinRPM, tr.MaxRPM)
+	}
+	if err := nonNegative(loaderr.Join(base, "shiftDownRPM"), "shiftDownRPM", tr.ShiftDownRPM); err != nil {
+		return err
+	}
+	if tr.ShiftDownRPM > 0 && (tr.ShiftDownRPM < tr.MinRPM || tr.ShiftDownRPM >= tr.MaxRPM) {
+		return loaderr.Errorf(loaderr.Join(base, "shiftDownRPM"), "set shiftDownRPM in [minRPM, maxRPM)", "vehicle3d: transmission: shiftDownRPM (%v) must be in [%v, %v)", tr.ShiftDownRPM, tr.MinRPM, tr.MaxRPM)
+	}
+	upRPM, downRPM := tr.effectiveShiftRPMs()
+	if downRPM >= upRPM {
+		return loaderr.Errorf(loaderr.Join(base, "shiftDownRPM"), "set shiftDownRPM strictly below shiftUpRPM", "vehicle3d: transmission: shiftDownRPM (%v) must be < shiftUpRPM (%v)", downRPM, upRPM)
+	}
+	nShifts := len(tr.GearRatios) - 1
+	if len(tr.ShiftUpSpeed) != 0 && len(tr.ShiftUpSpeed) != nShifts {
+		return loaderr.Errorf(loaderr.Join(base, "shiftUpSpeed"), fmt.Sprintf("provide %d shiftUpSpeed entries (one per upshift)", nShifts), "vehicle3d: transmission: shiftUpSpeed length %d (want 0 or %d)", len(tr.ShiftUpSpeed), nShifts)
+	}
+	for i, s := range tr.ShiftUpSpeed {
+		if err := positive(loaderr.Join(base, "shiftUpSpeed", i), fmt.Sprintf("shiftUpSpeed[%d]", i), s); err != nil {
+			return err
+		}
+		if i > 0 && s <= tr.ShiftUpSpeed[i-1] {
+			return loaderr.Errorf(loaderr.Join(base, "shiftUpSpeed", i), "order shiftUpSpeed strictly ascending", "vehicle3d: transmission: shiftUpSpeed[%d] (%v) must be > shiftUpSpeed[%d] (%v)", i, s, i-1, tr.ShiftUpSpeed[i-1])
+		}
+	}
+	if len(tr.ShiftDownSpeed) != 0 && len(tr.ShiftDownSpeed) != nShifts {
+		return loaderr.Errorf(loaderr.Join(base, "shiftDownSpeed"), fmt.Sprintf("provide %d shiftDownSpeed entries (one per downshift)", nShifts), "vehicle3d: transmission: shiftDownSpeed length %d (want 0 or %d)", len(tr.ShiftDownSpeed), nShifts)
+	}
+	for i, s := range tr.ShiftDownSpeed {
+		if err := nonNegative(loaderr.Join(base, "shiftDownSpeed", i), fmt.Sprintf("shiftDownSpeed[%d]", i), s); err != nil {
+			return err
+		}
+		if i > 0 && s < tr.ShiftDownSpeed[i-1] {
+			return loaderr.Errorf(loaderr.Join(base, "shiftDownSpeed", i), "order shiftDownSpeed non-decreasing", "vehicle3d: transmission: shiftDownSpeed[%d] (%v) must be >= shiftDownSpeed[%d] (%v)", i, s, i-1, tr.ShiftDownSpeed[i-1])
+		}
+		if len(tr.ShiftUpSpeed) > 0 && s >= tr.ShiftUpSpeed[i] {
+			return loaderr.Errorf(loaderr.Join(base, "shiftDownSpeed", i), "set each shiftDownSpeed strictly below the matching shiftUpSpeed", "vehicle3d: transmission: shiftDownSpeed[%d] (%v) must be < shiftUpSpeed[%d] (%v)", i, s, i, tr.ShiftUpSpeed[i])
+		}
+	}
+	if err := nonNegative(loaderr.Join(base, "shiftTime"), "shiftTime", tr.ShiftTime); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "shiftCooldown"), "shiftCooldown", tr.ShiftCooldown); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "peakTorque"), "peakTorque", tr.PeakTorque); err != nil {
+		return err
+	}
+	if err := zeroOrInRange(loaderr.Join(base, "efficiency"), "efficiency", tr.Efficiency, 0, 1); err != nil {
+		return err
+	}
+	if len(tr.TorqueCurve) == 1 {
+		return loaderr.Errorf(loaderr.Join(base, "torqueCurve"), "provide at least 2 points in torqueCurve, or omit it", "vehicle3d: transmission: torqueCurve must have at least 2 points")
+	}
+	for i, pt := range tr.TorqueCurve {
+		pPath := loaderr.Join(base, "torqueCurve", i)
+		if err := nonNegative(loaderr.Join(pPath, "rpm"), "rpm", pt.RPM); err != nil {
+			return err
+		}
+		if err := nonNegative(loaderr.Join(pPath, "torque"), "torque", pt.Torque); err != nil {
+			return err
+		}
+		if i > 0 && pt.RPM <= tr.TorqueCurve[i-1].RPM {
+			return loaderr.Errorf(loaderr.Join(pPath, "rpm"), "order torqueCurve points by strictly ascending rpm", "vehicle3d: transmission: torqueCurve[%d].rpm (%v) must be > torqueCurve[%d].rpm (%v)", i, pt.RPM, i-1, tr.TorqueCurve[i-1].RPM)
+		}
+	}
+	return nil
+}
+
+func (tr *TransmissionConfig) effectiveShiftRPMs() (up, down float32) {
+	span := tr.MaxRPM - tr.MinRPM
+	up = tr.ShiftUpRPM
+	if up == 0 {
+		up = tr.MinRPM + float32(0.85*span)
+	}
+	down = tr.ShiftDownRPM
+	if down == 0 {
+		down = tr.MinRPM + float32(0.35*span)
+	}
+	return up, down
+}
+
+func (a *AssistsConfig) validate() error {
+	if err := zeroOrInRange("assists.abs.slipThreshold", "abs.slipThreshold", a.ABS.SlipThreshold, 0, 1); err != nil {
+		return err
+	}
+	if err := nonNegative("assists.abs.minSpeed", "abs.minSpeed", a.ABS.MinSpeed); err != nil {
+		return err
+	}
+	if err := zeroOrInRange("assists.abs.releaseFactor", "abs.releaseFactor", a.ABS.ReleaseFactor, 0, 1); err != nil {
+		return err
+	}
+	if err := zeroOrInRange("assists.tcs.slipThreshold", "tcs.slipThreshold", a.TCS.SlipThreshold, 0, 1); err != nil {
+		return err
+	}
+	if err := zeroOrInRange("assists.tcs.maxCut", "tcs.maxCut", a.TCS.MaxCut, 0, 1); err != nil {
+		return err
+	}
+	if err := nonNegative("assists.esc.yawRateGain", "esc.yawRateGain", a.ESC.YawRateGain); err != nil {
+		return err
+	}
+	if err := nonNegative("assists.esc.deadzone", "esc.deadzone", a.ESC.Deadzone); err != nil {
+		return err
+	}
+	if err := zeroOrInRange("assists.esc.maxBrake", "esc.maxBrake", a.ESC.MaxBrake, 0, 1); err != nil {
+		return err
+	}
+	if err := nonNegative("assists.esc.minSpeed", "esc.minSpeed", a.ESC.MinSpeed); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (tc *TrackConfig) validate(nWheels int) error {
+	const base = "track"
+	if len(tc.LeftWheels) == 0 {
+		return loaderr.Errorf(loaderr.Join(base, "leftWheels"), "add at least one wheel index to leftWheels", "vehicle3d: track: leftWheels must not be empty")
+	}
+	if len(tc.RightWheels) == 0 {
+		return loaderr.Errorf(loaderr.Join(base, "rightWheels"), "add at least one wheel index to rightWheels", "vehicle3d: track: rightWheels must not be empty")
+	}
+	used := make([]bool, nWheels)
+	for i, idx := range tc.LeftWheels {
+		if idx < 0 || idx >= nWheels {
+			return loaderr.Errorf(loaderr.Join(base, "leftWheels", i), fmt.Sprintf("set leftWheels[%d] to a wheel index in [0, %d]", i, nWheels-1), "vehicle3d: track: leftWheels[%d] = %d out of range [0, %d]", i, idx, nWheels-1)
+		}
+		if used[idx] {
+			return loaderr.Errorf(loaderr.Join(base, "leftWheels", i), "list each wheel index at most once across leftWheels and rightWheels", "vehicle3d: track: duplicate wheel index %d in leftWheels", idx)
+		}
+		used[idx] = true
+	}
+	for i, idx := range tc.RightWheels {
+		if idx < 0 || idx >= nWheels {
+			return loaderr.Errorf(loaderr.Join(base, "rightWheels", i), fmt.Sprintf("set rightWheels[%d] to a wheel index in [0, %d]", i, nWheels-1), "vehicle3d: track: rightWheels[%d] = %d out of range [0, %d]", i, idx, nWheels-1)
+		}
+		if used[idx] {
+			return loaderr.Errorf(loaderr.Join(base, "rightWheels", i), "list each wheel index at most once across leftWheels and rightWheels", "vehicle3d: track: duplicate wheel index %d in rightWheels", idx)
+		}
+		used[idx] = true
+	}
+	if err := nonNegative(loaderr.Join(base, "turnTorqueScale"), "turnTorqueScale", tc.TurnTorqueScale); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "pivotSpeedThreshold"), "pivotSpeedThreshold", tc.PivotSpeedThreshold); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "trackInertia"), "trackInertia", tc.TrackInertia); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "lateralGripScale"), "lateralGripScale", tc.LateralGripScale); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (mc *MotorcycleConfig) validate() error {
+	const base = "motorcycle"
+	if err := zeroOrInRange(loaderr.Join(base, "maxLeanAngle"), "maxLeanAngle", mc.MaxLeanAngle, 0, 65); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "leanSpring"), "leanSpring", mc.LeanSpring); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "leanDamping"), "leanDamping", mc.LeanDamping); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "leanSmoothing"), "leanSmoothing", mc.LeanSmoothing); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "counterSteerSpeed"), "counterSteerSpeed", mc.CounterSteerSpeed); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "counterSteerGain"), "counterSteerGain", mc.CounterSteerGain); err != nil {
+		return err
+	}
+	if err := zeroOrInRange(loaderr.Join(base, "minSteerFactor"), "minSteerFactor", mc.MinSteerFactor, 0, 1); err != nil {
+		return err
+	}
+	return nil
+}
+
+func zeroOrInRange(field, name string, v, lo, hi float32) error {
+	if !finite(v) || (v != 0 && (v <= lo || v > hi)) {
+		return loaderr.Errorf(field, fmt.Sprintf("set %s to 0 (default) or a finite number in (%v, %v]", name, lo, hi), "vehicle3d: %s must be 0 or in (%v, %v], got %v", name, lo, hi, v)
+	}
+	return nil
+}
+
+func cloneConfig(cfg Config) Config {
+	out := cfg
+	out.Wheels = append([]WheelConfig(nil), cfg.Wheels...)
+	if len(cfg.Differentials) > 0 {
+		out.Differentials = append([]DifferentialConfig(nil), cfg.Differentials...)
+	} else {
+		out.Differentials = nil
+	}
+	if cfg.Transmission != nil {
+		tr := *cfg.Transmission
+		tr.GearRatios = append([]float32(nil), tr.GearRatios...)
+		if len(tr.ShiftUpSpeed) > 0 {
+			tr.ShiftUpSpeed = append([]float32(nil), tr.ShiftUpSpeed...)
+		} else {
+			tr.ShiftUpSpeed = nil
+		}
+		if len(tr.ShiftDownSpeed) > 0 {
+			tr.ShiftDownSpeed = append([]float32(nil), tr.ShiftDownSpeed...)
+		} else {
+			tr.ShiftDownSpeed = nil
+		}
+		if len(tr.TorqueCurve) > 0 {
+			tr.TorqueCurve = append([]TorquePoint(nil), tr.TorqueCurve...)
+		} else {
+			tr.TorqueCurve = nil
+		}
+		out.Transmission = &tr
+	}
+	if cfg.Assists != nil {
+		a := *cfg.Assists
+		out.Assists = &a
+	}
+	if cfg.Track != nil {
+		tc := *cfg.Track
+		tc.LeftWheels = append([]int(nil), tc.LeftWheels...)
+		tc.RightWheels = append([]int(nil), tc.RightWheels...)
+		out.Track = &tc
+	}
+	if cfg.Motorcycle != nil {
+		mc := *cfg.Motorcycle
+		out.Motorcycle = &mc
+	}
+	return out
+}
+
+func normalizeConfig(cfg *Config) {
+	if len(cfg.Differentials) == 0 {
+		cfg.Differentials = nil
+	}
+	if cfg.Transmission != nil {
+		if len(cfg.Transmission.ShiftUpSpeed) == 0 {
+			cfg.Transmission.ShiftUpSpeed = nil
+		}
+		if len(cfg.Transmission.ShiftDownSpeed) == 0 {
+			cfg.Transmission.ShiftDownSpeed = nil
+		}
+		if len(cfg.Transmission.TorqueCurve) == 0 {
+			cfg.Transmission.TorqueCurve = nil
+		}
+	}
 }
 
 func (w *WheelConfig) validateAt(wPath string) error {
@@ -288,6 +789,7 @@ func parseConfig(data []byte) (Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
+	normalizeConfig(&cfg)
 	yamlzero.Normalize(&cfg)
 	return cfg, nil
 }

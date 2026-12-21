@@ -52,10 +52,11 @@ loop := &gameloop.Loop{Update: func(dt time.Duration) {
 读取车辆状态：
 
 - `Speed()` 是沿 `Forward()` 的带符号速度，倒车时为负；`Up()` 是车身的向上轴，可用于检测翻车。
-- `Grounded()` 统计着地的车轮数，每个 `Wheels[i]` 报告 `Contact`、`ContactPoint`、`ContactNormal`、`Ground`、`SuspensionLength`、`SuspensionForce`、`SteerAngle`、`SpinSpeed`、`SpinAngle` 和 `Sliding`。
+- `Grounded()` 统计着地的车轮数，每个 `Wheels[i]` 报告 `Contact`、`ContactPoint`、`ContactNormal`、`Ground`、`SuspensionLength`、`SuspensionForce`、`SteerAngle`、`SpinSpeed`、`SpinAngle`、`Sliding`、`SlipRatio` 和 `DriveImpulse`。
 - `WheelTransform(i)` 返回第 `i` 个车轮在世界空间中的中心和朝向（含转向与滚动），用于绘制车轮网格，网格的轮轴是其局部 X 轴。
-- `Reset(pos, rot)` 把车瞬移到新位置、停下并清空车轮状态，例如在检查点重生。
+- `Reset(pos, rot)` 把车瞬移到新位置、停下并清空车轮、传动系统、辅助系统与控制器状态，例如在检查点重生。
 - `Config()` 返回车辆调校的副本。调校在车辆的整个生命周期内固定不变，每个 `Wheels[i].Config` 也只是供读取的副本；要换一套调校驾驶，请新建一个 `Vehicle`。
+- 配置可选子系统后，`Gear()`、`EngineRPM()`、`Clutch()`、`Shifting()`、`SetGear(g)`、`ShiftUp()` 与 `ShiftDown()` 用于读写变速箱状态；`Assists()` 报告 ABS/TCS/ESC 介入状态；`TrackSpeeds()` 返回左右耦合履带的角速度；`LeanAngle()` 与 `TargetLeanAngle()` 报告摩托车倾角。
 
 `RayMask` 选择车轮射线检测的层；触发器刚体和车身自身总会被跳过，所以检查点不会把车托起来。静止的车会像其他刚体一样休眠，`SetInput` 给出油门、刹车、转向或手刹时再唤醒。持续踩住油门会让车保持唤醒，例如顶着墙时；持续踩刹车或拉手刹则允许它休眠。
 
@@ -112,6 +113,11 @@ wheels:
 | `stiffness`、`damping`、`maxForce` | 弹簧刚度（N/m）、阻尼（N·s/m）和可选的力上限（0 表示不设上限） |
 | `friction` | 轮胎摩擦系数：轮胎合力不超过 `friction` 乘以车轮载荷 |
 | `steer`、`drive`、`brake`、`handbrake` | 车轮接收哪些输入 |
+| `differentials` | 可选车桥/中央差速器（`leftWheel`、`rightWheel`、`torqueSplit`、`limitedSlipRatio`、`locked`）：`<= 1` 为开放式差速器，`> 1` 为对应扭矩分配比的限滑差速器（LSD），`locked` 为锁止差速器 |
+| `transmission` | 可选多挡变速箱（`mode`：`"auto"`/`"manual"`、`gearRatios`、`reverseRatio`、`finalDrive`、`minRPM`、`maxRPM`、`shiftUpRPM`、`shiftDownRPM`、`shiftUpSpeed`、`shiftDownSpeed`、`shiftTime`、`shiftCooldown`、`torqueCurve`、`peakTorque`、`efficiency`） |
+| `assists` | 可选电子驾驶辅助（`abs`、`tcs`、`esc`），基于车轮滑移和车身偏航角速度介入 |
+| `track` | 可选履带（坦克）控制器（`leftWheels`、`rightWheels`、`turnTorqueScale`、`pivotSpeedThreshold`、`trackInertia`、`lateralGripScale`），支持耦合履带速度与原地差速转向；与 `motorcycle` 互斥 |
+| `motorcycle` | 可选两轮摩托车控制器（`maxLeanAngle`、`leanSpring`、`leanDamping`、`leanSmoothing`、`counterSteerSpeed`、`counterSteerGain`、`minSteerFactor`），提供 PD 侧倾稳定与逆向转向；与 `track` 互斥 |
 
 `ReferenceConfig()` 返回参考车：一辆 1200 kg 的后驱两厢车，加速约 0.5 g，刹车约 1 g，极速 40 m/s。对应文件是 `vehicle3d/testdata/reference_car.yaml`。
 
@@ -187,6 +193,6 @@ frames:
 
 ## 限制
 
-- 车身只作为一个盒子参与碰撞，且 `physics3d` 把转动惯量视为各向同性，所以俯仰、侧倾和偏航对同样的力矩反应相同；可通过 `rollInfluence`、`chassisOffset` 和 `angularDamping` 调整操控。
-- 轮胎使用摩擦圆，而不是 Pacejka 之类基于滑移曲线的轮胎模型；引擎是随速度衰减的力，而不是带挡位的扭矩曲线。
+- 车身只作为一个盒子参与碰撞；可通过 `chassisHalfExtents`、`chassisOffset`、`rollInfluence` 和 `angularDamping` 调整操控。
+- 轮胎使用摩擦圆，而不是 Pacejka 之类基于滑移曲线的轮胎模型；不配置 `transmission` 时引擎为随速度衰减的力，配置 `transmission` 后启用多挡扭矩曲线。
 - 与 `physics3d` 的射线检测一样，车轮射线会逐个检测世界中的每个刚体；大型静态场景应放进三角网格或高度场。
