@@ -1,9 +1,9 @@
 // Package gltf is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package gltf implements a pure-Go glTF 2.0 (.gltf) and binary GLB (.glb) asset loader, plus OBJ/MTL, STL, and PLY importers and exporters, using pure Go and pkg/math3d.
+// Package gltf implements a pure-Go glTF 2.0 (.gltf) and binary GLB (.glb) asset loader, plus OBJ/MTL, STL, PLY, and FBX importers and OBJ/STL/PLY exporters, using pure Go and pkg/math3d.
 //
 // Supported features:
-//   - Auto-detection of JSON .gltf and binary .glb containers via Load and LoadFS, and unified glTF/OBJ/STL/PLY loading via LoadModelFS and LoadPLY/LoadPLYBytes/LoadPLYFS
+//   - Auto-detection of JSON .gltf and binary .glb containers via Load and LoadFS, and unified glTF/OBJ/STL/PLY/FBX loading via LoadModelFS, LoadPLY/LoadPLYBytes/LoadPLYFS, and LoadFBX/LoadFBXBytes/LoadFBXFS (binary v7100–v7700 and ASCII FBX with meshes, materials, skins, BlendShapes, and keyframe animations)
 //   - Pure-Go exporters for Wavefront OBJ+MTL (ExportOBJ), binary/ASCII STL (ExportSTL), and binary/ASCII PLY meshes and point clouds (ExportPLY) with baked node world transforms
 //   - Embedded base64 data URIs, GLB BIN chunks, and external fs.FS buffers/images
 //   - Full typed accessor decoding (SCALAR, VEC2, VEC3, VEC4, MAT4, indices, joints, weights) with all component types, normalized integer unpacking, interleaved byteStride buffers, zero-initialized accessors, and sparse accessors
