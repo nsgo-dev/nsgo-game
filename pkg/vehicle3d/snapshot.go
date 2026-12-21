@@ -112,6 +112,9 @@ func (v *Vehicle) Restore(snap Snapshot, world *physics3d.World) error {
 	if len(snap.Wheels) != len(v.Wheels) {
 		return fmt.Errorf("vehicle3d: snapshot has %d wheels (want %d)", len(snap.Wheels), len(v.Wheels))
 	}
+	if err := v.validateSnapshot(snap); err != nil {
+		return err
+	}
 
 	var bodyByID map[int]*physics3d.Body
 	if world != nil {
@@ -137,6 +140,12 @@ func (v *Vehicle) Restore(snap Snapshot, world *physics3d.World) error {
 	v.clutch = snap.Clutch
 	v.shiftTimer = snap.ShiftTimer
 	v.shiftCooldown = snap.ShiftCooldown
+	// Legacy v1 snapshots omit extended transmission fields (leaving RPM, Clutch, and ShiftTimer all zero);
+	// initialize RPM and clutch to idle-engaged defaults so stepping resumes cleanly.
+	if tr := v.cfg.Transmission; tr != nil && snap.EngineRPM == 0 && snap.Clutch == 0 && snap.ShiftTimer == 0 {
+		v.rpm = tr.MinRPM
+		v.clutch = 1
+	}
 	v.assistState = snap.Assists
 	v.leftTrackSpeed = snap.LeftTrackSpeed
 	v.rightTrackSpeed = snap.RightTrackSpeed
@@ -161,6 +170,56 @@ func (v *Vehicle) Restore(snap Snapshot, world *physics3d.World) error {
 		w.Sliding = ws.Sliding
 		w.SlipRatio = ws.SlipRatio
 		w.DriveImpulse = ws.DriveImpulse
+	}
+	return nil
+}
+
+func (v *Vehicle) validateSnapshot(snap Snapshot) error {
+	if tr := v.cfg.Transmission; tr != nil {
+		if snap.Gear < -1 || snap.Gear > len(tr.GearRatios) {
+			return fmt.Errorf("vehicle3d: snapshot gear %d out of range [-1, %d]", snap.Gear, len(tr.GearRatios))
+		}
+	} else if snap.Gear != 0 {
+		return fmt.Errorf("vehicle3d: snapshot gear %d requires a configured transmission", snap.Gear)
+	}
+	if !finite(snap.EngineRPM) || snap.EngineRPM < 0 {
+		return fmt.Errorf("vehicle3d: snapshot engineRPM must be finite and >= 0, got %v", snap.EngineRPM)
+	}
+	if !finite(snap.Clutch) || snap.Clutch < 0 || snap.Clutch > 1 {
+		return fmt.Errorf("vehicle3d: snapshot clutch must be finite and in [0, 1], got %v", snap.Clutch)
+	}
+	if !finite(snap.ShiftTimer) || snap.ShiftTimer < 0 {
+		return fmt.Errorf("vehicle3d: snapshot shiftTimer must be finite and >= 0, got %v", snap.ShiftTimer)
+	}
+	if !finite(snap.ShiftCooldown) || snap.ShiftCooldown < 0 {
+		return fmt.Errorf("vehicle3d: snapshot shiftCooldown must be finite and >= 0, got %v", snap.ShiftCooldown)
+	}
+	if !finite(snap.Assists.TCSCut) || snap.Assists.TCSCut < 0 || snap.Assists.TCSCut > 1 {
+		return fmt.Errorf("vehicle3d: snapshot assists.tcsCut must be finite and in [0, 1], got %v", snap.Assists.TCSCut)
+	}
+	if !finite(snap.Assists.ESCYawError) {
+		return fmt.Errorf("vehicle3d: snapshot assists.escYawError must be finite, got %v", snap.Assists.ESCYawError)
+	}
+	for _, f := range []struct {
+		name string
+		val  float32
+	}{
+		{"leftTrackSpeed", snap.LeftTrackSpeed},
+		{"rightTrackSpeed", snap.RightTrackSpeed},
+		{"leanAngle", snap.LeanAngle},
+		{"targetLean", snap.TargetLean},
+	} {
+		if !finite(f.val) {
+			return fmt.Errorf("vehicle3d: snapshot %s must be finite, got %v", f.name, f.val)
+		}
+	}
+	for i, ws := range snap.Wheels {
+		if !finite(ws.SlipRatio) {
+			return fmt.Errorf("vehicle3d: snapshot wheel %d slipRatio must be finite, got %v", i, ws.SlipRatio)
+		}
+		if !finite(ws.DriveImpulse) {
+			return fmt.Errorf("vehicle3d: snapshot wheel %d driveImpulse must be finite, got %v", i, ws.DriveImpulse)
+		}
 	}
 	return nil
 }

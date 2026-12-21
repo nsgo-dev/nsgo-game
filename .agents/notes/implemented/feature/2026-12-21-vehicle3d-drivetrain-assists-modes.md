@@ -17,9 +17,9 @@ Any extension must preserve 100% backwards compatibility for existing `Config` v
 
 ### Optional extended pipeline with exact legacy fast path (`pkg/vehicle3d/vehicle.go`, `pkg/vehicle3d/config.go`)
 
-- `Config` adds optional `omitempty` YAML fields: `Differentials []DifferentialConfig`, `Transmission *TransmissionConfig`, `Assists *AssistsConfig`, `Track *TrackConfig`, and `Motorcycle *MotorcycleConfig`. `Track` and `Motorcycle` are mutually exclusive; all new fields are strictly validated in `Config.Validate()` and deep-copied in `New` and `Config()`.
+- `Config` adds optional `omitempty` YAML fields: `Differentials []DifferentialConfig`, `Transmission *TransmissionConfig`, `Assists *AssistsConfig`, `Track *TrackConfig`, and `Motorcycle *MotorcycleConfig`. `Track` is mutually exclusive with `Motorcycle`, `Differentials`, and `Assists`; `Motorcycle` requires exactly 2 wheels; all new fields are strictly validated in `Config.Validate()` and deep-copied in `New` and `Config()`.
 - When none of the five optional fields are configured (`!v.hasExtendedFeatures()`), `Vehicle.Step` executes the unchanged legacy single-gear tire loop and `Vehicle.Checksum()` writes only the v1 header/body/wheel stream, preserving `TestVehicleGoldenTrajectory` bit-for-bit.
-- When any optional feature is configured, `Vehicle.Step` runs `stepExtendedTires` using preallocated per-wheel scratch slices on `Vehicle` (0 allocs/step) and `Vehicle.Checksum()` appends an `"ext.v1"` section covering every new dynamic field (`gear`, `rpm`, `clutch`, `shiftTimer`, `shiftCooldown`, `assistState`, `leftTrackSpeed`, `rightTrackSpeed`, `leanAngle`, `targetLean`, and per-wheel `SlipRatio`/`DriveImpulse`). `Snapshot`/`Save`/`Restore` always serialize and restore all extended state.
+- When any optional feature is configured, `Vehicle.Step` runs `stepExtendedTires` using preallocated per-wheel scratch slices on `Vehicle` (0 allocs/step) and `Vehicle.Checksum()` appends an `"ext.v1"` section covering every new dynamic field (`gear`, `rpm`, `clutch`, `shiftTimer`, `shiftCooldown`, `assistState`, `leftTrackSpeed`, `rightTrackSpeed`, `leanAngle`, `targetLean`, and per-wheel `SlipRatio`/`DriveImpulse`). `Snapshot`/`Save`/`Restore` serialize, validate (gear bounds, finite floats, `[0, 1]` clutch, non-negative timers, with clean legacy v1 upgrade), and restore all extended state.
 
 ### Differentials (`pkg/vehicle3d/drivetrain.go`)
 
@@ -35,9 +35,9 @@ Any extension must preserve 100% backwards compatibility for existing `Config` v
 
 ### ABS, TCS, and ESC driver assists (`pkg/vehicle3d/drivetrain.go`)
 
-- **ABS**: above `MinSpeed`, caps longitudinal braking impulse to `min(ReleaseFactor * maxJ, sqrt(maxJ² - latReserve²))` so wheels stay rolling (`SpinSpeed > 0`, bounded `SlipRatio`) and keep lateral steering grip. Without ABS in extended mode, over-braked wheels blend toward pure sliding kinetic friction opposite to their contact velocity vector, losing steering bite as real locked tires do.
-- **TCS**: cuts per-wheel drive impulse up to `MaxCut` when impending or measured drive slip exceeds `SlipThreshold`, reducing wheelspin and reporting `TCSActive`/`TCSCut`.
-- **ESC**: compares `AngVel · up` against a grip-capped bicycle-model target yaw rate `(speed / wheelbase) * detmath.Tan(steer)` when planar speed exceeds `MinSpeed`. Beyond `Deadzone`, ESC scales back drive torque and applies corrective outer-wheel braking (`Anchor[0]` matching the spin side, biased toward the front outer wheel) prioritized inside the friction circle so heavy lateral slip cannot drown out the stabilizing yaw moment.
+- **ABS**: above `MinSpeed`, gates modulation on impending or measured braking slip exceeding `ABSConfig.SlipThreshold` and caps longitudinal braking impulse to `min(ReleaseFactor * maxJ, sqrt(maxJ² - latReserve²))` so wheels stay rolling (`SpinSpeed > 0`, bounded `SlipRatio`) and keep lateral steering grip. Without ABS in extended mode, over-braked wheels blend toward pure sliding kinetic friction opposite to their contact velocity vector, losing steering bite as real locked tires do.
+- **TCS**: cuts per-wheel drive impulse up to `MaxCut` when impending or sign-matched measured drive slip exceeds `SlipThreshold`, reducing wheelspin and reporting `TCSActive`/`TCSCut`.
+- **ESC**: compares `AngVel · up` against a grip-capped signed bicycle-model target yaw rate `(speed / wheelbase) * detmath.Tan(steer)` when planar speed exceeds `MinSpeed`. Beyond `Deadzone`, ESC scales back drive torque and applies corrective outer-wheel braking (selecting the wheel side opposing `yawErr` according to the sign of each wheel's longitudinal velocity `wheelVf`, skipping near-zero `wheelVf`) prioritized inside the friction circle so heavy lateral slip cannot drown out the stabilizing yaw moment, including while reversing or past a 90° spin-out.
 
 ### Tracked and motorcycle controllers (`pkg/vehicle3d/drivetrain.go`, `pkg/vehicle3d/vehicle.go`)
 
