@@ -26,10 +26,10 @@ type TaperedCapsule struct {
 // smaller and both centers sit at center.
 func VerticalTaperedCapsule(center Vec3, radiusA, radiusB, height float32) TaperedCapsule {
 	if !isFiniteVec(center) || !isFinite32(radiusA) || !isFinite32(radiusB) || !isFinite32(height) {
-		return TaperedCapsule{A: center, B: center, RadiusA: radiusA, RadiusB: radiusB}
+		return TaperedCapsule{}
 	}
 	if radiusA < 0 || radiusB < 0 {
-		return TaperedCapsule{A: center, B: center, RadiusA: radiusA, RadiusB: radiusB}
+		return TaperedCapsule{}
 	}
 	maxR := max(radiusA, radiusB)
 	if height <= float32(2*maxR) {
@@ -603,8 +603,19 @@ func RaycastTaperedCapsule(ray Ray, c TaperedCapsule) (RaycastHit, bool) {
 		}
 		if disc >= 0 {
 			sq := math.Sqrt(disc)
-			testConeT((-qb - sq) / qa)
-			testConeT((-qb + sq) / qa)
+			var q float64
+			if qb >= 0 {
+				q = -(qb + sq)
+			} else {
+				q = -(qb - sq)
+			}
+			if math.Abs(q) > 1e-300 {
+				testConeT(q / qa)
+				testConeT(qc / q)
+			} else {
+				testConeT((-qb - sq) / qa)
+				testConeT((-qb + sq) / qa)
+			}
 		}
 	}
 
@@ -782,8 +793,19 @@ func RaycastTaperedCylinder(ray Ray, c TaperedCylinder) (RaycastHit, bool) {
 		}
 		if disc >= 0 {
 			sq := math.Sqrt(disc)
-			testSideT((-qb - sq) / qa)
-			testSideT((-qb + sq) / qa)
+			var q float64
+			if qb >= 0 {
+				q = -(qb + sq)
+			} else {
+				q = -(qb - sq)
+			}
+			if math.Abs(q) > 1e-300 {
+				testSideT(q / qa)
+				testSideT(qc / q)
+			} else {
+				testSideT((-qb - sq) / qa)
+				testSideT((-qb + sq) / qa)
+			}
 		}
 	}
 

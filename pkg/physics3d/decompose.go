@@ -240,7 +240,7 @@ func extractDecomposeTriangles(positions []math3d.Vec3, indices []uint32) ([]dec
 			return nil, nil, fmt.Errorf("physics3d: decompose indices length %d must be a positive multiple of 3", len(indices))
 		}
 		for i, ix := range indices {
-			if int(ix) >= len(positions) {
+			if uint64(ix) >= uint64(len(positions)) {
 				return nil, nil, fmt.Errorf("physics3d: index %d (%d) is out of range for %d positions", i, ix, len(positions))
 			}
 			p := positions[ix]
@@ -513,6 +513,8 @@ type decompPart struct {
 	hull        *hullGeom
 	solidVol    float64
 	concavity   float64
+	minV        [3]int
+	maxV        [3]int
 	cannotSplit bool
 }
 
@@ -620,6 +622,13 @@ func (ws *decompWorkspace) makePart(voxels []voxelCoord, maxVerts int) (decompPa
 	if !ok {
 		return decompPart{}, false
 	}
+	minV := [3]int{int(voxels[0].x), int(voxels[0].y), int(voxels[0].z)}
+	maxV := minV
+	for _, v := range voxels[1:] {
+		minV[0], maxV[0] = min(minV[0], int(v.x)), max(maxV[0], int(v.x))
+		minV[1], maxV[1] = min(minV[1], int(v.y)), max(maxV[1], int(v.y))
+		minV[2], maxV[2] = min(minV[2], int(v.z)), max(maxV[2], int(v.z))
+	}
 	solidVol := float64(float64(len(voxels)) * ws.vg.voxelVol)
 	conc := max(0.0, h.volume-solidVol)
 	return decompPart{
@@ -627,6 +636,8 @@ func (ws *decompWorkspace) makePart(voxels []voxelCoord, maxVerts int) (decompPa
 		hull:      h,
 		solidVol:  solidVol,
 		concavity: conc,
+		minV:      minV,
+		maxV:      maxV,
 	}, true
 }
 
@@ -860,6 +871,11 @@ func (ws *decompWorkspace) mergeCoConvexParts(parts []decompPart, concavity floa
 
 		for i := 0; i < len(parts); i++ {
 			for j := i + 1; j < len(parts); j++ {
+				if parts[i].maxV[0]+1 < parts[j].minV[0] || parts[j].maxV[0]+1 < parts[i].minV[0] ||
+					parts[i].maxV[1]+1 < parts[j].minV[1] || parts[j].maxV[1]+1 < parts[i].minV[1] ||
+					parts[i].maxV[2]+1 < parts[j].minV[2] || parts[j].maxV[2]+1 < parts[i].minV[2] {
+					continue
+				}
 				mergedVox := make([]voxelCoord, 0, len(parts[i].voxels)+len(parts[j].voxels))
 				mergedVox = append(mergedVox, parts[i].voxels...)
 				mergedVox = append(mergedVox, parts[j].voxels...)

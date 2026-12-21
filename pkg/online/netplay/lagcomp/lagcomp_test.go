@@ -825,6 +825,74 @@ func TestLagCompensatorZeroAllocations(t *testing.T) {
 	})
 }
 
+func TestLagCompensator3DTaperedShapesValidationAndInterpolation(t *testing.T) {
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+
+	validShapes := []physics3d.Shape{
+		physics3d.TaperedCapsuleShape(physics3d.VerticalTaperedCapsule(physics3d.Vec3{}, 0.6, 0.2, 2.0)),
+		physics3d.TaperedCapsuleShape(physics3d.TaperedCapsule{A: physics3d.Vec3{}, B: physics3d.Vec3{Y: 1}, RadiusA: 0.5, RadiusB: 0}),
+		physics3d.TaperedCylinderShape(physics3d.VerticalTaperedCylinder(physics3d.Vec3{}, 0.7, 0.3, 2.0)),
+		physics3d.TaperedCylinderShape(physics3d.VerticalCone(physics3d.Vec3{}, 0.7, 2.0)),
+	}
+	for i, s := range validShapes {
+		if !isValidQuery3D(s) {
+			t.Errorf("validShapes[%d] unexpectedly failed isValidQuery3D", i)
+		}
+	}
+
+	invalidShapes := []physics3d.Shape{
+		physics3d.TaperedCapsuleShape(physics3d.TaperedCapsule{A: physics3d.Vec3{}, B: physics3d.Vec3{Y: 1}, RadiusA: 0, RadiusB: 0}),
+		physics3d.TaperedCapsuleShape(physics3d.TaperedCapsule{A: physics3d.Vec3{}, B: physics3d.Vec3{Y: 1}, RadiusA: -0.1, RadiusB: 0.5}),
+		physics3d.TaperedCapsuleShape(physics3d.TaperedCapsule{A: physics3d.Vec3{X: nan}, B: physics3d.Vec3{Y: 1}, RadiusA: 0.5, RadiusB: 0.2}),
+		physics3d.TaperedCapsuleShape(physics3d.TaperedCapsule{A: physics3d.Vec3{}, B: physics3d.Vec3{Y: 1}, RadiusA: inf, RadiusB: 0.2}),
+		physics3d.TaperedCylinderShape(physics3d.TaperedCylinder{A: physics3d.Vec3{}, B: physics3d.Vec3{}, RadiusA: 0.5, RadiusB: 0.2}),
+		physics3d.TaperedCylinderShape(physics3d.TaperedCylinder{A: physics3d.Vec3{}, B: physics3d.Vec3{Y: 1}, RadiusA: 0, RadiusB: 0}),
+		physics3d.TaperedCylinderShape(physics3d.TaperedCylinder{A: physics3d.Vec3{}, B: physics3d.Vec3{Y: 1}, RadiusA: -0.2, RadiusB: 0.5}),
+		physics3d.TaperedCylinderShape(physics3d.TaperedCylinder{A: physics3d.Vec3{}, B: physics3d.Vec3{Y: nan}, RadiusA: 0.5, RadiusB: 0.2}),
+	}
+	for i, s := range invalidShapes {
+		if isValidQuery3D(s) {
+			t.Errorf("invalidShapes[%d] unexpectedly passed isValidQuery3D", i)
+		}
+	}
+
+	// Interpolation of TaperedCapsule and TaperedCylinder across ticks.
+	tc0 := physics3d.TaperedCapsuleShape(physics3d.TaperedCapsule{A: physics3d.Vec3{X: 2, Y: -1}, B: physics3d.Vec3{X: 2, Y: 1}, RadiusA: 0.4, RadiusB: 0.2})
+	tc1 := physics3d.TaperedCapsuleShape(physics3d.TaperedCapsule{A: physics3d.Vec3{X: 6, Y: -1}, B: physics3d.Vec3{X: 6, Y: 1}, RadiusA: 0.8, RadiusB: 0.4})
+	midCap := lerpShape3D(&tc0, &tc1, 0.5)
+	if midCap.Kind != physics3d.ShapeTaperedCapsule ||
+		math.Abs(float64(midCap.TaperedCapsule.A.X-4)) > 1e-5 ||
+		math.Abs(float64(midCap.TaperedCapsule.RadiusA-0.6)) > 1e-5 ||
+		math.Abs(float64(midCap.TaperedCapsule.RadiusB-0.3)) > 1e-5 {
+		t.Fatalf("lerpShape3D taperedCapsule = %+v", midCap.TaperedCapsule)
+	}
+
+	cyl0 := physics3d.TaperedCylinderShape(physics3d.TaperedCylinder{A: physics3d.Vec3{X: 2, Y: -1}, B: physics3d.Vec3{X: 2, Y: 1}, RadiusA: 0.6, RadiusB: 0.0})
+	cyl1 := physics3d.TaperedCylinderShape(physics3d.TaperedCylinder{A: physics3d.Vec3{X: 6, Y: -1}, B: physics3d.Vec3{X: 6, Y: 1}, RadiusA: 1.0, RadiusB: 0.4})
+	midCyl := lerpShape3D(&cyl0, &cyl1, 0.5)
+	if midCyl.Kind != physics3d.ShapeTaperedCylinder ||
+		math.Abs(float64(midCyl.TaperedCylinder.A.X-4)) > 1e-5 ||
+		math.Abs(float64(midCyl.TaperedCylinder.RadiusA-0.8)) > 1e-5 ||
+		math.Abs(float64(midCyl.TaperedCylinder.RadiusB-0.2)) > 1e-5 {
+		t.Fatalf("lerpShape3D taperedCylinder = %+v", midCyl.TaperedCylinder)
+	}
+
+	// End-to-end rewound Raycast3D and Overlap3D with tapered shapes.
+	l := NewLagCompensator(LagCompensationConfig{MaxTicks: 4})
+	l.Record(10, nil, []HitVolume3D{{Entity: 2, Shape: tc0}, {Entity: 3, Shape: cyl0.Translated(physics3d.Vec3{Z: 5})}})
+	l.Record(11, nil, []HitVolume3D{{Entity: 2, Shape: tc1}, {Entity: 3, Shape: cyl1.Translated(physics3d.Vec3{Z: 5})}})
+	ray := physics3d.Ray{Origin: physics3d.Vec3{X: 0, Y: -1, Z: 0}, Dir: physics3d.Vec3{X: 1}, MaxDist: 20}
+	_, hits := l.Raycast3D(9, 10, 0.5, 1, ray)
+	if len(hits) != 1 || hits[0].Entity != 2 || math.Abs(float64(hits[0].Hit.Distance-3.4)) > 1e-3 {
+		t.Fatalf("rewound taperedCapsule raycast = %+v, want entity 2 dist ~3.4", hits)
+	}
+	_, ov := l.Overlap3D(9, 10, 0.5, 1, midCyl.Translated(physics3d.Vec3{Z: 5}))
+	if len(ov) != 1 || ov[0].Entity != 3 {
+		t.Fatalf("rewound taperedCylinder overlap = %+v, want entity 3", ov)
+	}
+}
+
 func BenchmarkLagCompensatorRaycast2D_64Entities_32Ticks(b *testing.B) {
 	l, _, _ := makeBenchCompensator()
 	dst := make([]LagHit2D, 0, 64)

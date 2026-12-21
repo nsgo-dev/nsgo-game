@@ -333,6 +333,12 @@ func TestDecomposeMeshOptionsAndErrors(t *testing.T) {
 	if _, err := physics3d.DecomposeMesh(pos, []uint32{0, 1, 9999}, physics3d.DecomposeOptions{}); err == nil {
 		t.Fatal("out-of-range index succeeded")
 	}
+	if _, err := physics3d.DecomposeMesh(pos, []uint32{0, 1, 1 << 31}, physics3d.DecomposeOptions{}); err == nil {
+		t.Fatal("high-bit uint32 index succeeded")
+	}
+	if _, err := physics3d.DecomposeMesh(pos, []uint32{0, 1, ^uint32(0)}, physics3d.DecomposeOptions{}); err == nil {
+		t.Fatal("max uint32 index succeeded")
+	}
 	badPos := []math3d.Vec3{{X: float32(math.NaN())}, {X: 1}, {Y: 1}, {Z: 1}}
 	if _, err := physics3d.DecomposeMesh(badPos, []uint32{0, 1, 2}, physics3d.DecomposeOptions{}); !errors.Is(err, physics3d.ErrDegenerateHull) {
 		t.Fatalf("NaN position err = %v, want ErrDegenerateHull", err)
@@ -340,5 +346,55 @@ func TestDecomposeMeshOptionsAndErrors(t *testing.T) {
 	flatPos := []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 1}, {X: 0, Y: 0, Z: 1}}
 	if _, err := physics3d.DecomposeMesh(flatPos, []uint32{0, 1, 2, 0, 2, 3}, physics3d.DecomposeOptions{}); !errors.Is(err, physics3d.ErrDegenerateHull) {
 		t.Fatalf("coplanar mesh err = %v, want ErrDegenerateHull", err)
+	}
+}
+
+func TestDecomposeMeshExtremeOptionsIslandsAndTightCaps(t *testing.T) {
+	// Extreme/invalid DecomposeOptions clamp cleanly without panicking or OOM.
+	lPos, lIdx := makeLBracketMesh()
+	extremeOpts := physics3d.DecomposeOptions{
+		MaxHulls:           9999,
+		MaxVerticesPerHull: 9999,
+		Resolution:         9999,
+		Concavity:          float32(math.NaN()),
+		MinVolumeRatio:     -1,
+	}
+	hulls, err := physics3d.DecomposeMesh(lPos, lIdx, extremeOpts)
+	if err != nil {
+		t.Fatalf("DecomposeMesh extreme opts: %v", err)
+	}
+	if len(hulls) < 2 || len(hulls) > 64 {
+		t.Fatalf("extreme opts hull count = %d, want in [2, 64]", len(hulls))
+	}
+
+	// Disconnected multi-island mesh splits cleanly with open gap between islands.
+	iPos, iIdx := appendBoxMesh(nil, nil, math3d.Vec3{X: -3, Y: 0, Z: 0}, math3d.Vec3{X: -1, Y: 1, Z: 1})
+	iPos, iIdx = appendBoxMesh(iPos, iIdx, math3d.Vec3{X: 1, Y: 0, Z: 0}, math3d.Vec3{X: 3, Y: 1, Z: 1})
+	islandComp, err := physics3d.CompoundFromMesh(iPos, iIdx, physics3d.DecomposeOptions{MaxHulls: 8, Resolution: 24})
+	if err != nil {
+		t.Fatalf("CompoundFromMesh disconnected islands: %v", err)
+	}
+	if len(islandComp.Children) < 2 {
+		t.Fatalf("disconnected islands child count = %d, want >= 2", len(islandComp.Children))
+	}
+	gapProbe := physics3d.SphereShape(physics3d.Sphere{Center: physics3d.Vec3{X: 0, Y: 0.5, Z: 0.5}, Radius: 0.4})
+	if c := physics3d.TestShapes(islandComp, gapProbe); c.Hit {
+		t.Fatalf("disconnected islands sealed gap: %+v", c)
+	}
+
+	// Tight MaxHulls and MaxVerticesPerHull caps are respected strictly.
+	archPos, archIdx := makeArchwayMesh()
+	tightOpts := physics3d.DecomposeOptions{MaxHulls: 2, MaxVerticesPerHull: 8, Resolution: 20}
+	tightHulls, err := physics3d.DecomposeMesh(archPos, archIdx, tightOpts)
+	if err != nil {
+		t.Fatalf("DecomposeMesh tight caps: %v", err)
+	}
+	if len(tightHulls) == 0 || len(tightHulls) > tightOpts.MaxHulls {
+		t.Fatalf("tight caps hull count = %d, want in [1, %d]", len(tightHulls), tightOpts.MaxHulls)
+	}
+	for i, h := range tightHulls {
+		if h.NumVertices() > tightOpts.MaxVerticesPerHull {
+			t.Errorf("tight hull %d has %d vertices, want <= %d", i, h.NumVertices(), tightOpts.MaxVerticesPerHull)
+		}
 	}
 }

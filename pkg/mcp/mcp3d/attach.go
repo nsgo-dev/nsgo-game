@@ -809,6 +809,18 @@ func shapeSummary(s physics3d.Shape) BodyShape {
 		a := Vec3{X: s.Cylinder.A.X, Y: s.Cylinder.A.Y, Z: s.Cylinder.A.Z}
 		b := Vec3{X: s.Cylinder.B.X, Y: s.Cylinder.B.Y, Z: s.Cylinder.B.Z}
 		return BodyShape{Kind: "cylinder", Center: &c, A: &a, B: &b, Radius: s.Cylinder.Radius, Height: s.Cylinder.B.Sub(s.Cylinder.A).Len()}
+	case physics3d.ShapeTaperedCapsule:
+		ctr := s.TaperedCapsule.Centroid()
+		c := Vec3{X: ctr.X, Y: ctr.Y, Z: ctr.Z}
+		a := Vec3{X: s.TaperedCapsule.A.X, Y: s.TaperedCapsule.A.Y, Z: s.TaperedCapsule.A.Z}
+		b := Vec3{X: s.TaperedCapsule.B.X, Y: s.TaperedCapsule.B.Y, Z: s.TaperedCapsule.B.Z}
+		return BodyShape{Kind: "tapered_capsule", Center: &c, A: &a, B: &b, Radius: max(s.TaperedCapsule.RadiusA, s.TaperedCapsule.RadiusB), Height: s.TaperedCapsule.B.Sub(s.TaperedCapsule.A).Len()}
+	case physics3d.ShapeTaperedCylinder:
+		ctr := s.TaperedCylinder.Center()
+		c := Vec3{X: ctr.X, Y: ctr.Y, Z: ctr.Z}
+		a := Vec3{X: s.TaperedCylinder.A.X, Y: s.TaperedCylinder.A.Y, Z: s.TaperedCylinder.A.Z}
+		b := Vec3{X: s.TaperedCylinder.B.X, Y: s.TaperedCylinder.B.Y, Z: s.TaperedCylinder.B.Z}
+		return BodyShape{Kind: "tapered_cylinder", Center: &c, A: &a, B: &b, Radius: max(s.TaperedCylinder.RadiusA, s.TaperedCylinder.RadiusB), Height: s.TaperedCylinder.Height()}
 	case physics3d.ShapeConvexHull:
 		return BodyShape{Kind: "convex_hull", VertexCount: len(s.Hull.Vertices())}
 	case physics3d.ShapeCompound:

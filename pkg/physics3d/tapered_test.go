@@ -85,12 +85,17 @@ func TestTaperedCapsuleBoundsAndSwallowed(t *testing.T) {
 	// Invalid / degenerate cases are ignored cleanly.
 	nan := float32(math.NaN())
 	inf := float32(math.Inf(1))
+	ninf := float32(math.Inf(-1))
 	invalidCaps := []physics3d.TaperedCapsule{
 		{A: physics3d.Vec3{}, B: physics3d.Vec3{Y: 1}, RadiusA: 0, RadiusB: 0},
 		{A: physics3d.Vec3{}, B: physics3d.Vec3{Y: 1}, RadiusA: -0.5, RadiusB: 0.5},
 		{A: physics3d.Vec3{}, B: physics3d.Vec3{Y: 1}, RadiusA: nan, RadiusB: 0.5},
 		{A: physics3d.Vec3{}, B: physics3d.Vec3{Y: 1}, RadiusA: inf, RadiusB: 0.5},
 		{A: physics3d.Vec3{X: nan}, B: physics3d.Vec3{Y: 1}, RadiusA: 0.5, RadiusB: 0.5},
+		physics3d.VerticalTaperedCapsule(physics3d.Vec3{}, 0.5, 0.2, nan),
+		physics3d.VerticalTaperedCapsule(physics3d.Vec3{}, 0.5, 0.2, inf),
+		physics3d.VerticalTaperedCapsule(physics3d.Vec3{}, 0.5, 0.2, ninf),
+		physics3d.VerticalTaperedCapsule(physics3d.Vec3{}, -0.5, 0.2, 2.0),
 	}
 	probe := physics3d.SphereShape(physics3d.Sphere{Center: physics3d.Vec3{Y: 0.5}, Radius: 2})
 	for i, inv := range invalidCaps {
@@ -129,7 +134,7 @@ func TestTaperedCylinderAndConeMassProperties(t *testing.T) {
 	props := physics3d.ComputeCompoundMassProperties([]physics3d.CompoundChild{
 		{Shape: physics3d.TaperedCylinderShape(cone)},
 	}, mass)
-	wantIyy := float32(0.3 * float64(mass) * 1.0)                       // (3/10) m r^2 = 3.0
+	wantIyy := float32(0.3 * float64(mass) * 1.0)                             // (3/10) m r^2 = 3.0
 	wantIxx := float32(0.15*float64(mass)*1.0 + (3.0/80.0)*float64(mass)*9.0) // (3/20) m r^2 + (3/80) m h^2 = 1.5 + 3.375 = 4.875
 	if !approxF32(props.Inertia.YY, wantIyy, 1e-3) || !approxF32(props.Inertia.XX, wantIxx, 1e-3) || !approxF32(props.Inertia.ZZ, wantIxx, 1e-3) {
 		t.Fatalf("cone inertia = %+v, want XX=ZZ=%v, YY=%v", props.Inertia, wantIxx, wantIyy)
@@ -470,5 +475,227 @@ func TestTaperedShapesSnapshotRestoreAndEdges(t *testing.T) {
 	}
 	if e := physics3d.TaperedCylinderEdges(physics3d.VerticalCone(physics3d.Vec3{}, 0.5, 2.0), 12); len(e) == 0 {
 		t.Fatal("TaperedCylinderEdges returned empty slice for cone")
+	}
+}
+
+func TestTaperedShapesTiltedInertiaBoundsAndRaycasts(t *testing.T) {
+	// Tilted TaperedCapsule along (1, 1, 1) direction.
+	axis := physics3d.Vec3{X: 1, Y: 1, Z: 1}.Norm()
+	tc := physics3d.TaperedCapsule{
+		A:       axis.Scale(-1.2),
+		B:       axis.Scale(1.2),
+		RadiusA: 0.6,
+		RadiusB: 0.2,
+	}
+	tcShape := physics3d.TaperedCapsuleShape(tc)
+	bCap := tcShape.Bounds()
+	// Verify bounds tightly enclose both endpoint spheres.
+	wantMinCap := physics3d.Vec3{
+		X: min(tc.A.X-tc.RadiusA, tc.B.X-tc.RadiusB),
+		Y: min(tc.A.Y-tc.RadiusA, tc.B.Y-tc.RadiusB),
+		Z: min(tc.A.Z-tc.RadiusA, tc.B.Z-tc.RadiusB),
+	}
+	wantMaxCap := physics3d.Vec3{
+		X: max(tc.A.X+tc.RadiusA, tc.B.X+tc.RadiusB),
+		Y: max(tc.A.Y+tc.RadiusA, tc.B.Y+tc.RadiusB),
+		Z: max(tc.A.Z+tc.RadiusA, tc.B.Z+tc.RadiusB),
+	}
+	if !approxVec32(bCap.Min(), wantMinCap, 1e-4) || !approxVec32(bCap.Max(), wantMaxCap, 1e-4) {
+		t.Fatalf("tilted taperedCapsule bounds = [%v, %v], want [%v, %v]", bCap.Min(), bCap.Max(), wantMinCap, wantMaxCap)
+	}
+
+	propsCap := physics3d.ComputeCompoundMassProperties([]physics3d.CompoundChild{{Shape: tcShape}}, 5.0)
+	// Axis along (1,1,1)/sqrt(3) with I_perp > I_axis yields strictly negative equal off-diagonals XY == XZ == YZ < 0.
+	if propsCap.Inertia.XY >= -1e-3 || !approxF32(propsCap.Inertia.XY, propsCap.Inertia.XZ, 1e-4) || !approxF32(propsCap.Inertia.XY, propsCap.Inertia.YZ, 1e-4) {
+		t.Fatalf("tilted taperedCapsule off-diagonal inertia = (XY=%v, XZ=%v, YZ=%v), want equal negative", propsCap.Inertia.XY, propsCap.Inertia.XZ, propsCap.Inertia.YZ)
+	}
+	// Trace invariants: Tr(I) = I_axis + 2*I_perp must equal vertical counterpart's trace.
+	vertCap := physics3d.TaperedCapsule{A: physics3d.Vec3{Y: -1.2}, B: physics3d.Vec3{Y: 1.2}, RadiusA: 0.6, RadiusB: 0.2}
+	propsVertCap := physics3d.ComputeCompoundMassProperties([]physics3d.CompoundChild{{Shape: physics3d.TaperedCapsuleShape(vertCap)}}, 5.0)
+	trTilt := propsCap.Inertia.XX + propsCap.Inertia.YY + propsCap.Inertia.ZZ
+	trVert := propsVertCap.Inertia.XX + propsVertCap.Inertia.YY + propsVertCap.Inertia.ZZ
+	if !approxF32(trTilt, trVert, 1e-3) {
+		t.Fatalf("tilted taperedCapsule inertia trace = %v, want %v", trTilt, trVert)
+	}
+
+	// Tilted Cone along (1, 1, 1) direction.
+	cone := physics3d.TaperedCylinder{
+		A:       axis.Scale(-1.0),
+		B:       axis.Scale(1.0),
+		RadiusA: 0.8,
+		RadiusB: 0,
+	}
+	coneShape := physics3d.TaperedCylinderShape(cone)
+	bCone := coneShape.Bounds()
+	// Disk normal is axis = (1,1,1)/sqrt(3); extent along each axis is sqrt(1 - 1/3) * rA = sqrt(2/3)*0.8.
+	diskExt := float32(math.Sqrt(2.0/3.0)) * cone.RadiusA
+	wantMinCone := physics3d.Vec3{X: cone.A.X - diskExt, Y: cone.A.Y - diskExt, Z: cone.A.Z - diskExt}
+	wantMaxCone := physics3d.Vec3{X: cone.B.X, Y: cone.B.Y, Z: cone.B.Z}
+	if !approxVec32(bCone.Min(), wantMinCone, 1e-4) || !approxVec32(bCone.Max(), wantMaxCone, 1e-4) {
+		t.Fatalf("tilted cone bounds = [%v, %v], want [%v, %v]", bCone.Min(), bCone.Max(), wantMinCone, wantMaxCone)
+	}
+	propsCone := physics3d.ComputeCompoundMassProperties([]physics3d.CompoundChild{{Shape: coneShape}}, 4.0)
+	if propsCone.Inertia.XY >= -1e-3 || !approxF32(propsCone.Inertia.XY, propsCone.Inertia.XZ, 1e-4) || !approxF32(propsCone.Inertia.XY, propsCone.Inertia.YZ, 1e-4) {
+		t.Fatalf("tilted cone off-diagonal inertia = (XY=%v, XZ=%v, YZ=%v), want equal negative", propsCone.Inertia.XY, propsCone.Inertia.XZ, propsCone.Inertia.YZ)
+	}
+
+	// Ray straight down the tilted cone axis hits the exact apex B with normal = axis.
+	apexStart := cone.B.Add(axis.Scale(3.0))
+	h, ok := physics3d.RaycastShape(physics3d.Ray{Origin: apexStart, Dir: axis.Scale(-1), MaxDist: 10}, coneShape)
+	if !ok || !approxF32(h.Distance, 3.0, 1e-4) || !approxVec32(h.Point, cone.B, 1e-4) || !approxVec32(h.Normal, axis, 1e-4) {
+		t.Fatalf("tilted cone apex raycast = (%+v, %v), want dist=3 point=%v normal=%v", h, ok, cone.B, axis)
+	}
+	// Ray straight up the tilted tapered capsule axis hits bottom sphere A with normal = -axis.
+	capStart := tc.A.Sub(axis.Scale(3.0))
+	h, ok = physics3d.RaycastShape(physics3d.Ray{Origin: capStart, Dir: axis, MaxDist: 10}, tcShape)
+	if !ok || !approxF32(h.Distance, 3.0-tc.RadiusA, 1e-4) || !approxVec32(h.Normal, axis.Scale(-1), 1e-4) {
+		t.Fatalf("tilted taperedCapsule bottom raycast = (%+v, %v), want dist=%v normal=%v", h, ok, 3.0-tc.RadiusA, axis.Scale(-1))
+	}
+}
+
+func TestTaperedRaycastNearParallelGeneratorAndApex(t *testing.T) {
+	// Vertical cone: base at Y=-1 (r=1), apex at Y=+1 (r=0).
+	// Generator along +X goes from (1, -1, 0) to (0, 1, 0): dir = (-1, 2, 0)/sqrt(5).
+	cone := physics3d.VerticalCone(physics3d.Vec3{}, 1.0, 2.0)
+	coneShape := physics3d.TaperedCylinderShape(cone)
+
+	// Ray exactly parallel to the +X generator, shifted inward by 0.25 in X from below base:
+	// enters flat base at Y=-1, X=0.75 (inside r=1) and must hit cleanly without NaN or catastrophic cancellation.
+	genDir := physics3d.Vec3{X: -1, Y: 2, Z: 0}.Norm()
+	origin := physics3d.Vec3{X: 0.75, Y: -1, Z: 0}.Sub(genDir.Scale(3.0))
+	h, ok := physics3d.RaycastShape(physics3d.Ray{Origin: origin, Dir: genDir, MaxDist: 10}, coneShape)
+	if !ok || !approxF32(h.Distance, 3.0, 1e-4) || !approxVec32(h.Normal, physics3d.Vec3{Y: -1}, 1e-4) {
+		t.Fatalf("generator-parallel cone raycast = (%+v, %v), want dist=3 normal=(0,-1,0)", h, ok)
+	}
+
+	// Ray nearly parallel to the generator (perturbed by 1e-5 in X so qa is tiny and Citardauq matters):
+	// starts above and slightly inside the slant, hits the opposite slanted side cleanly.
+	nearGen := physics3d.Vec3{X: -1 + 1e-5, Y: 2, Z: 0}.Norm()
+	nearOrigin := physics3d.Vec3{X: 0.4, Y: 0.0, Z: 0}.Add(nearGen.Scale(2.0))
+	h, ok = physics3d.RaycastShape(physics3d.Ray{Origin: nearOrigin, Dir: nearGen.Scale(-1), MaxDist: 10}, coneShape)
+	if !ok || h.Distance <= 0 || !approxF32(h.Normal.Len(), 1.0, 1e-3) {
+		t.Fatalf("near-generator-parallel cone raycast = (%+v, %v), want finite hit with unit normal", h, ok)
+	}
+
+	// Inverted cone (RadiusA=0 at Y=-1, RadiusB=1 at Y=+1) direct apex hit from below.
+	invCone := physics3d.VerticalTaperedCylinder(physics3d.Vec3{}, 0, 1.0, 2.0)
+	h, ok = physics3d.RaycastShape(physics3d.Ray{Origin: physics3d.Vec3{Y: -4}, Dir: physics3d.Vec3{Y: 1}, MaxDist: 10}, physics3d.TaperedCylinderShape(invCone))
+	if !ok || !approxF32(h.Distance, 3.0, 1e-4) || !approxVec32(h.Point, physics3d.Vec3{Y: -1}, 1e-4) || !approxVec32(h.Normal, physics3d.Vec3{Y: -1}, 1e-4) {
+		t.Fatalf("inverted cone apex raycast = (%+v, %v), want dist=3 point=(0,-1,0) normal=(0,-1,0)", h, ok)
+	}
+
+	// Nearly generator-parallel ray against TaperedCapsule (exercises Citardauq path in RaycastTaperedCapsule).
+	tc := physics3d.TaperedCapsule{A: physics3d.Vec3{Y: -1}, B: physics3d.Vec3{Y: 1}, RadiusA: 0.8, RadiusB: 0.2}
+	// sinA = 0.3, cosA = sqrt(0.91); generator direction in XY is (-0.3, sqrt(0.91), 0).
+	tcGen := physics3d.Vec3{X: -0.3 + 1e-5, Y: float32(math.Sqrt(0.91)), Z: 0}.Norm()
+	tcOrig := physics3d.Vec3{X: 0.2, Y: 0.0, Z: 0}.Add(tcGen.Scale(3.0))
+	h, ok = physics3d.RaycastShape(physics3d.Ray{Origin: tcOrig, Dir: tcGen.Scale(-1), MaxDist: 10}, physics3d.TaperedCapsuleShape(tc))
+	if !ok || h.Distance <= 0 || !approxF32(h.Normal.Len(), 1.0, 1e-3) {
+		t.Fatalf("near-generator-parallel taperedCapsule raycast = (%+v, %v), want finite hit", h, ok)
+	}
+}
+
+func TestShapeCastEdgeCasesAndConvexCylinder(t *testing.T) {
+	box := physics3d.BoxShape(physics3d.Box{Center: physics3d.Vec3{X: 5}, HalfExtents: physics3d.Vec3{X: 0.5, Y: 2, Z: 2}})
+	tCap := physics3d.TaperedCapsuleShape(physics3d.VerticalTaperedCapsule(physics3d.Vec3{}, 0.6, 0.2, 2.2))
+	cone := physics3d.TaperedCylinderShape(physics3d.VerticalCone(physics3d.Vec3{}, 0.8, 2.0))
+	cyl := physics3d.CylinderShape(physics3d.VerticalCylinder(physics3d.Vec3{}, 0.5, 2.0))
+	hull, err := physics3d.NewConvexHull([]physics3d.Vec3{
+		{X: -0.5, Y: -0.5, Z: -0.5}, {X: 0.5, Y: -0.5, Z: -0.5}, {X: 0.5, Y: 0.5, Z: -0.5}, {X: -0.5, Y: 0.5, Z: -0.5},
+		{X: -0.5, Y: -0.5, Z: 0.5}, {X: 0.5, Y: -0.5, Z: 0.5}, {X: 0.5, Y: 0.5, Z: 0.5}, {X: -0.5, Y: 0.5, Z: 0.5},
+	}, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hullShape := physics3d.ConvexHullShape(hull)
+
+	// 1. Initial overlap returns T == 0.
+	overBox := physics3d.BoxShape(physics3d.Box{Center: physics3d.Vec3{X: 0.2}, HalfExtents: physics3d.Vec3{X: 0.5, Y: 1, Z: 1}})
+	for _, tc := range []struct {
+		name string
+		s    physics3d.Shape
+	}{
+		{"taperedCapsule", tCap},
+		{"cone", cone},
+		{"cylinder", cyl},
+		{"convexHull", hullShape},
+	} {
+		h, ok := physics3d.ShapeCastShape(tc.s, physics3d.Vec3{X: 5}, overBox)
+		if !ok || h.T != 0 {
+			t.Errorf("%s initial overlap ShapeCast = (%+v, %v), want ok=true T=0", tc.name, h, ok)
+		}
+		// Zero-length sweep while overlapping also hits at T == 0.
+		h0, ok0 := physics3d.ShapeCastShape(tc.s, physics3d.Vec3{}, overBox)
+		if !ok0 || h0.T != 0 {
+			t.Errorf("%s zero-length overlapping ShapeCast = (%+v, %v), want ok=true T=0", tc.name, h0, ok0)
+		}
+		// Zero-length sweep while separated misses.
+		if _, okSep := physics3d.ShapeCastShape(tc.s, physics3d.Vec3{}, box); okSep {
+			t.Errorf("%s zero-length separated ShapeCast unexpectedly hit", tc.name)
+		}
+	}
+
+	// 2. ShapeConvexHull and ShapeCylinder ShapeCast against box at X=4.5 (radius/half-extent 0.5 => X=4.0 => T=0.4).
+	hCyl, ok := physics3d.ShapeCastShape(cyl, physics3d.Vec3{X: 10}, box)
+	if !ok || !approxF32(hCyl.T, 0.4, 1e-3) || !approxVec32(hCyl.Normal, physics3d.Vec3{X: -1}, 1e-3) {
+		t.Fatalf("cylinder ShapeCast = (%+v, %v), want T=0.4 normal=(-1,0,0)", hCyl, ok)
+	}
+	hHull, ok := physics3d.ShapeCastShape(hullShape, physics3d.Vec3{X: 10}, box)
+	if !ok || !approxF32(hHull.T, 0.4, 1e-3) || !approxVec32(hHull.Normal, physics3d.Vec3{X: -1}, 1e-3) {
+		t.Fatalf("convexHull ShapeCast = (%+v, %v), want T=0.4 normal=(-1,0,0)", hHull, ok)
+	}
+
+	// 3. Oblique sweep of a sphere against a tapered capsule (margin-only overshoot bisection path).
+	sph := physics3d.SphereShape(physics3d.Sphere{Center: physics3d.Vec3{X: -3, Y: 0.4}, Radius: 0.4})
+	hObl, ok := physics3d.ShapeCastShape(sph, physics3d.Vec3{X: 6, Y: -0.3}, tCap)
+	if !ok || hObl.T <= 0 || hObl.T >= 1 {
+		t.Fatalf("oblique sphere vs taperedCapsule ShapeCast = (%+v, %v), want T in (0, 1)", hObl, ok)
+	}
+	// Just before hObl.T, shapes must not deeply interpenetrate.
+	cAt := physics3d.TestShapes(sph.Translated(physics3d.Vec3{X: 6, Y: -0.3}.Scale(hObl.T)), tCap)
+	if cAt.Hit && cAt.Depth > 2e-2 {
+		t.Fatalf("ShapeCast hit T=%v penetrated too deeply (depth=%v)", hObl.T, cAt.Depth)
+	}
+}
+
+func TestWorldChecksumSensitiveToTaperedFields(t *testing.T) {
+	checksumFor := func(s physics3d.Shape) uint64 {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewDynamicBody(s, physics3d.Vec3{Y: 2}, 2.0))
+		return w.Checksum()
+	}
+
+	baseCap := physics3d.TaperedCapsule{A: physics3d.Vec3{Y: -1}, B: physics3d.Vec3{Y: 1}, RadiusA: 0.6, RadiusB: 0.2}
+	cBaseCap := checksumFor(physics3d.TaperedCapsuleShape(baseCap))
+	capMutants := []struct {
+		name string
+		tc   physics3d.TaperedCapsule
+	}{
+		{"RadiusA", physics3d.TaperedCapsule{A: baseCap.A, B: baseCap.B, RadiusA: 0.65, RadiusB: baseCap.RadiusB}},
+		{"RadiusB", physics3d.TaperedCapsule{A: baseCap.A, B: baseCap.B, RadiusA: baseCap.RadiusA, RadiusB: 0.25}},
+		{"A", physics3d.TaperedCapsule{A: physics3d.Vec3{X: 0.1, Y: -1}, B: baseCap.B, RadiusA: baseCap.RadiusA, RadiusB: baseCap.RadiusB}},
+		{"B", physics3d.TaperedCapsule{A: baseCap.A, B: physics3d.Vec3{X: 0.1, Y: 1}, RadiusA: baseCap.RadiusA, RadiusB: baseCap.RadiusB}},
+	}
+	for _, m := range capMutants {
+		if got := checksumFor(physics3d.TaperedCapsuleShape(m.tc)); got == cBaseCap {
+			t.Errorf("Checksum did not change when mutating TaperedCapsule.%s", m.name)
+		}
+	}
+
+	baseCyl := physics3d.TaperedCylinder{A: physics3d.Vec3{Y: -1}, B: physics3d.Vec3{Y: 1}, RadiusA: 0.7, RadiusB: 0.3}
+	cBaseCyl := checksumFor(physics3d.TaperedCylinderShape(baseCyl))
+	cylMutants := []struct {
+		name string
+		tc   physics3d.TaperedCylinder
+	}{
+		{"RadiusA", physics3d.TaperedCylinder{A: baseCyl.A, B: baseCyl.B, RadiusA: 0.75, RadiusB: baseCyl.RadiusB}},
+		{"RadiusB", physics3d.TaperedCylinder{A: baseCyl.A, B: baseCyl.B, RadiusA: baseCyl.RadiusA, RadiusB: 0.0}},
+		{"A", physics3d.TaperedCylinder{A: physics3d.Vec3{Z: 0.1, Y: -1}, B: baseCyl.B, RadiusA: baseCyl.RadiusA, RadiusB: baseCyl.RadiusB}},
+		{"B", physics3d.TaperedCylinder{A: baseCyl.A, B: physics3d.Vec3{Z: 0.1, Y: 1}, RadiusA: baseCyl.RadiusA, RadiusB: baseCyl.RadiusB}},
+	}
+	for _, m := range cylMutants {
+		if got := checksumFor(physics3d.TaperedCylinderShape(m.tc)); got == cBaseCyl {
+			t.Errorf("Checksum did not change when mutating TaperedCylinder.%s", m.name)
+		}
 	}
 }

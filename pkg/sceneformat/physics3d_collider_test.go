@@ -785,4 +785,282 @@ layers:
 	if err := schema.ValidateYAML([]byte(unknownYAML)); err == nil {
 		t.Fatal("unknown field passed SceneSchema validation")
 	}
+
+	// Compound collider3d.shapes and trigger3d support tapered shapes and decompose: true.
+	compoundAndTriggerYAML := `version: 4
+name: CompoundAndTrigger
+layers:
+  - name: world
+    objects:
+      - id: compound_tapered
+        model: models/lbracket.obj
+        components:
+          body3d:
+            version: 1
+            kind: static
+          collider3d:
+            version: 1
+            shapes:
+              - shape: taperedCapsule
+                radius: 0.5
+                topRadius: 0.2
+                height: 2.0
+              - shape: taperedCylinder
+                radius: 0.6
+                topRadius: 0.25
+                height: 1.5
+                offsetX: 2.0
+              - shape: cone
+                radius: 0.4
+                height: 1.2
+                offsetX: -2.0
+              - shape: convex
+                decompose: true
+                maxHulls: 6
+                resolution: 20
+                concavity: 0.01
+                offsetY: 2.0
+      - id: trigger_cone
+        components:
+          trigger3d:
+            version: 1
+            shape: cone
+            radius: 0.9
+            height: 2.0
+      - id: trigger_tcap
+        x: 5
+        components:
+          trigger3d:
+            version: 1
+            shape: taperedCapsule
+            radius: 0.6
+            topRadius: 0.2
+            height: 2.0
+      - id: trigger_tcyl
+        x: 10
+        components:
+          trigger3d:
+            version: 1
+            shape: taperedCylinder
+            radius: 0.7
+            topRadius: 0.3
+            height: 1.8
+      - id: trigger_decomp
+        x: 15
+        model: models/lbracket.obj
+        components:
+          trigger3d:
+            version: 1
+            shape: convex
+            decompose: true
+            maxHulls: 6
+            resolution: 20
+`
+	if err := schema.ValidateYAML([]byte(compoundAndTriggerYAML)); err != nil {
+		t.Fatalf("compoundAndTriggerYAML schema validation failed: %v", err)
+	}
+	ctDoc, err := sceneformat.Parse([]byte(compoundAndTriggerYAML))
+	if err != nil {
+		t.Fatalf("Parse compoundAndTriggerYAML: %v", err)
+	}
+	ctBuilt, err := sceneformat.Build(ctDoc, resolver)
+	if err != nil {
+		t.Fatalf("Build compoundAndTriggerYAML: %v", err)
+	}
+	ctPS, err := sceneformat.BuildPhysics(ctBuilt, nil, resolver)
+	if err != nil {
+		t.Fatalf("BuildPhysics compoundAndTriggerYAML: %v", err)
+	}
+	if b := ctPS.Bodies3D["compound_tapered"]; b == nil || b.Shape.Kind != physics3d.ShapeCompound || len(b.Shape.Children) < 4 {
+		t.Fatalf("compound_tapered = %+v, want ShapeCompound with >= 4 children", b)
+	}
+	if b := ctPS.Bodies3D["trigger_cone"]; b == nil || !b.IsTrigger || b.Shape.Kind != physics3d.ShapeTaperedCylinder || b.Shape.TaperedCylinder.RadiusB != 0 {
+		t.Fatalf("trigger_cone = %+v, want trigger cone", b)
+	}
+	if b := ctPS.Bodies3D["trigger_tcap"]; b == nil || !b.IsTrigger || b.Shape.Kind != physics3d.ShapeTaperedCapsule {
+		t.Fatalf("trigger_tcap = %+v, want trigger taperedCapsule", b)
+	}
+	if b := ctPS.Bodies3D["trigger_tcyl"]; b == nil || !b.IsTrigger || b.Shape.Kind != physics3d.ShapeTaperedCylinder {
+		t.Fatalf("trigger_tcyl = %+v, want trigger taperedCylinder", b)
+	}
+	if b := ctPS.Bodies3D["trigger_decomp"]; b == nil || !b.IsTrigger || b.Shape.Kind != physics3d.ShapeCompound || len(b.Shape.Children) < 2 {
+		t.Fatalf("trigger_decomp = %+v, want trigger decomposed compound", b)
+	}
+
+	// Reject invalid field combinations across collider3d, collider3d.shapes, and trigger3d.
+	invalidCases := []struct {
+		name     string
+		compName string
+		comp     map[string]any
+		wantSub  string
+	}{
+		{
+			name:     "cone with topRadius",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "cone", "radius": 0.5, "topRadius": 0.2, "height": 1.0},
+			wantSub:  "taperedCylinder",
+		},
+		{
+			name:     "box with topRadius",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "box", "topRadius": 0.2},
+			wantSub:  "topRadius",
+		},
+		{
+			name:     "sphere with topRadius",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "sphere", "radius": 0.5, "topRadius": 0.2},
+			wantSub:  "topRadius",
+		},
+		{
+			name:     "capsule with topRadius",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "capsule", "radius": 0.5, "topRadius": 0.2, "height": 2.0},
+			wantSub:  "topRadius",
+		},
+		{
+			name:     "cylinder with topRadius",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "cylinder", "radius": 0.5, "topRadius": 0.2, "height": 2.0},
+			wantSub:  "topRadius",
+		},
+		{
+			name:     "convex with topRadius",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "convex", "topRadius": 0.2},
+			wantSub:  "topRadius",
+		},
+		{
+			name:     "trimesh with topRadius",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "trimesh", "topRadius": 0.2},
+			wantSub:  "topRadius",
+		},
+		{
+			name:     "heightfield with topRadius",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "heightfield", "topRadius": 0.2},
+			wantSub:  "topRadius",
+		},
+		{
+			name:     "box with decompose",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "box", "decompose": true},
+			wantSub:  "decompose",
+		},
+		{
+			name:     "trimesh with decompose",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "trimesh", "decompose": true},
+			wantSub:  "decompose",
+		},
+		{
+			name:     "box with maxHulls",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "box", "maxHulls": 4},
+			wantSub:  "maxHulls",
+		},
+		{
+			name:     "cylinder with concavity",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "cylinder", "radius": 0.5, "height": 1.0, "concavity": 0.05},
+			wantSub:  "concavity",
+		},
+		{
+			name:     "sphere with resolution",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "sphere", "radius": 0.5, "resolution": 16},
+			wantSub:  "resolution",
+		},
+		{
+			name:     "compound shape cone with topRadius",
+			compName: "collider3d",
+			comp: map[string]any{
+				"version": 1,
+				"shapes":  []any{map[string]any{"shape": "cone", "radius": 0.5, "topRadius": 0.1, "height": 1.0}},
+			},
+			wantSub: "taperedCylinder",
+		},
+		{
+			name:     "compound shape box with decompose",
+			compName: "collider3d",
+			comp: map[string]any{
+				"version": 1,
+				"shapes":  []any{map[string]any{"shape": "box", "decompose": true}},
+			},
+			wantSub: "decompose",
+		},
+		{
+			name:     "trigger3d cone with topRadius",
+			compName: "trigger3d",
+			comp:     map[string]any{"version": 1, "shape": "cone", "radius": 0.5, "topRadius": 0.2, "height": 1.0},
+			wantSub:  "taperedCylinder",
+		},
+		{
+			name:     "trigger3d box with decompose",
+			compName: "trigger3d",
+			comp:     map[string]any{"version": 1, "shape": "box", "decompose": true},
+			wantSub:  "decompose",
+		},
+		{
+			name:     "taperedCapsule both radii zero",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "taperedCapsule", "radius": 0.0, "topRadius": 0.0, "height": 2.0},
+			wantSub:  "radius",
+		},
+		{
+			name:     "taperedCylinder both radii zero",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "taperedCylinder", "radius": 0.0, "topRadius": 0.0, "height": 2.0},
+			wantSub:  "radius",
+		},
+		{
+			name:     "taperedCylinder zero height",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "taperedCylinder", "radius": 0.5, "topRadius": 0.2, "height": 0.0},
+			wantSub:  "height",
+		},
+		{
+			name:     "cone zero radius",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "cone", "radius": 0.0, "height": 2.0},
+			wantSub:  "radius",
+		},
+		{
+			name:     "cone zero height",
+			compName: "collider3d",
+			comp:     map[string]any{"version": 1, "shape": "cone", "radius": 0.5, "height": 0.0},
+			wantSub:  "height",
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			comps := map[string]any{tc.compName: tc.comp}
+			if tc.compName == "collider3d" {
+				comps["body3d"] = map[string]any{"version": 1, "kind": "static"}
+			}
+			badDoc := &sceneformat.SceneDoc{
+				Version: 4,
+				Layers: []sceneformat.LayerDoc{{
+					Name: "world",
+					Objects: []sceneformat.ObjectDoc{{
+						ID:         "bad",
+						Model:      "models/lbracket.obj",
+						Components: comps,
+					}},
+				}},
+			}
+			b, err := sceneformat.Build(badDoc, resolver)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			_, err = sceneformat.BuildPhysics(b, nil, resolver)
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantSub)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantSub)
+			}
+		})
+	}
 }

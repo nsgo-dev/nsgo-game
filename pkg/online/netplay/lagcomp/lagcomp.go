@@ -696,6 +696,20 @@ func lerpShape3D(a, b *physics3d.Shape, alpha float32) physics3d.Shape {
 			B:      lerpVec3(a.Cylinder.B, b.Cylinder.B, alpha),
 			Radius: lerp32(a.Cylinder.Radius, b.Cylinder.Radius, alpha),
 		})
+	case physics3d.ShapeTaperedCapsule:
+		return physics3d.TaperedCapsuleShape(physics3d.TaperedCapsule{
+			A:       lerpVec3(a.TaperedCapsule.A, b.TaperedCapsule.A, alpha),
+			B:       lerpVec3(a.TaperedCapsule.B, b.TaperedCapsule.B, alpha),
+			RadiusA: lerp32(a.TaperedCapsule.RadiusA, b.TaperedCapsule.RadiusA, alpha),
+			RadiusB: lerp32(a.TaperedCapsule.RadiusB, b.TaperedCapsule.RadiusB, alpha),
+		})
+	case physics3d.ShapeTaperedCylinder:
+		return physics3d.TaperedCylinderShape(physics3d.TaperedCylinder{
+			A:       lerpVec3(a.TaperedCylinder.A, b.TaperedCylinder.A, alpha),
+			B:       lerpVec3(a.TaperedCylinder.B, b.TaperedCylinder.B, alpha),
+			RadiusA: lerp32(a.TaperedCylinder.RadiusA, b.TaperedCylinder.RadiusA, alpha),
+			RadiusB: lerp32(a.TaperedCylinder.RadiusB, b.TaperedCylinder.RadiusB, alpha),
+		})
 	case physics3d.ShapeConvexHull:
 		h := a.Hull
 		h.Center = lerpVec3(a.Hull.Center, b.Hull.Center, alpha)
@@ -780,6 +794,17 @@ func isValidQuery3D(s physics3d.Shape) bool {
 		return isFiniteVec3(s.Capsule.A) && isFiniteVec3(s.Capsule.B) && isFinite32(s.Capsule.Radius) && s.Capsule.Radius > 0
 	case physics3d.ShapeCylinder:
 		return isFiniteVec3(s.Cylinder.A) && isFiniteVec3(s.Cylinder.B) && isFinite32(s.Cylinder.Radius) && s.Cylinder.Radius > 0
+	case physics3d.ShapeTaperedCapsule:
+		return isFiniteVec3(s.TaperedCapsule.A) && isFiniteVec3(s.TaperedCapsule.B) &&
+			isFinite32(s.TaperedCapsule.RadiusA) && isFinite32(s.TaperedCapsule.RadiusB) &&
+			s.TaperedCapsule.RadiusA >= 0 && s.TaperedCapsule.RadiusB >= 0 &&
+			max(s.TaperedCapsule.RadiusA, s.TaperedCapsule.RadiusB) > 0
+	case physics3d.ShapeTaperedCylinder:
+		return isFiniteVec3(s.TaperedCylinder.A) && isFiniteVec3(s.TaperedCylinder.B) &&
+			isFinite32(s.TaperedCylinder.RadiusA) && isFinite32(s.TaperedCylinder.RadiusB) &&
+			s.TaperedCylinder.RadiusA >= 0 && s.TaperedCylinder.RadiusB >= 0 &&
+			max(s.TaperedCylinder.RadiusA, s.TaperedCylinder.RadiusB) > 0 &&
+			s.TaperedCylinder.B.Sub(s.TaperedCylinder.A).LenSq() > 1e-12
 	case physics3d.ShapeConvexHull:
 		return isFiniteVec3(s.Hull.Center) && isFiniteQuat(s.Rot)
 	case physics3d.ShapeCompound:
