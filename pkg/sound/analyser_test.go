@@ -689,17 +689,57 @@ func TestAnalyserZeroAllocAndConcurrentRace(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			f := make([]float32, a.FrequencyBinCount())
-			d := make([]float32, a.FrequencyBinCount())
-			w := make([]float32, a.FFTSize())
+			binCount := a.FrequencyBinCount()
+			fftSize := a.FFTSize()
+			f := make([]float32, binCount)
+			d := make([]float32, binCount)
+			w := make([]float32, fftSize)
 			for range 200 {
-				_ = a.FrequencyData(f)
-				_ = a.FrequencyDataDB(d)
-				_ = a.TimeDomainData(w)
-				_ = a.AverageFrequency()
-				_ = a.BandEnergy(80, 4000)
-				_ = a.RMS()
-				_ = a.Peak()
+				fg := a.FrequencyData(f)
+				dg := a.FrequencyDataDB(d)
+				wgOut := a.TimeDomainData(w)
+				avg := a.AverageFrequency()
+				band := a.BandEnergy(80, 4000)
+				rms := a.RMS()
+				pk := a.Peak()
+				if len(fg) != binCount || len(dg) != binCount || len(wgOut) != fftSize {
+					t.Errorf("unexpected lengths: freq=%d db=%d td=%d", len(fg), len(dg), len(wgOut))
+					return
+				}
+				for _, v := range fg {
+					if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 || v > 1 {
+						t.Errorf("invalid concurrent FrequencyData value %v", v)
+						return
+					}
+				}
+				for _, v := range dg {
+					if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+						t.Errorf("invalid concurrent FrequencyDataDB value %v", v)
+						return
+					}
+				}
+				for _, v := range wgOut {
+					if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+						t.Errorf("invalid concurrent TimeDomainData value %v", v)
+						return
+					}
+				}
+				if math.IsNaN(float64(avg)) || math.IsInf(float64(avg), 0) || avg < 0 || avg > 1 {
+					t.Errorf("invalid concurrent AverageFrequency %v", avg)
+					return
+				}
+				if math.IsNaN(float64(band)) || math.IsInf(float64(band), 0) || band < 0 || band > 1 {
+					t.Errorf("invalid concurrent BandEnergy %v", band)
+					return
+				}
+				if math.IsNaN(float64(rms)) || math.IsInf(float64(rms), 0) || rms < 0 {
+					t.Errorf("invalid concurrent RMS %v", rms)
+					return
+				}
+				if math.IsNaN(float64(pk)) || math.IsInf(float64(pk), 0) || pk < 0 {
+					t.Errorf("invalid concurrent Peak %v", pk)
+					return
+				}
 			}
 		}()
 	}
@@ -762,8 +802,28 @@ func TestAnalyserEdgeCasesAndSanitization(t *testing.T) {
 			t.Fatalf("corrupt db[%d] = %v", i, v)
 		}
 	}
+	for i, v := range an.TimeDomainData(nil) {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || math.Abs(float64(v)) > 1e6 {
+			t.Fatalf("corrupt TimeDomainData[%d] = %v", i, v)
+		}
+	}
 	if math.IsNaN(float64(an.RMS())) || math.IsInf(float64(an.RMS()), 0) || math.IsNaN(float64(an.Peak())) || math.IsInf(float64(an.Peak()), 0) {
 		t.Fatalf("corrupt RMS/Peak: rms=%v peak=%v", an.RMS(), an.Peak())
+	}
+	// Subnormal PCM must also produce finite, non-NaN waveform and spectrum outputs.
+	subnorm := make([]float32, 512)
+	for i := range subnorm {
+		subnorm[i] = math.SmallestNonzeroFloat32
+	}
+	an.Reset()
+	an.Push(subnorm)
+	for i, v := range an.TimeDomainData(nil) {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			t.Fatalf("subnormal TimeDomainData[%d] = %v", i, v)
+		}
+	}
+	if math.IsNaN(float64(an.RMS())) || math.IsNaN(float64(an.Peak())) {
+		t.Fatalf("subnormal RMS/Peak produced NaN: rms=%v peak=%v", an.RMS(), an.Peak())
 	}
 	// Feed clean sine until smoothing recovers cleanly.
 	const bin = 16
@@ -805,15 +865,24 @@ func TestAnalyserEdgeCasesAndSanitization(t *testing.T) {
 		}
 	}
 
-	// Smoothing out of range clamping and DefaultAnalyserOptions mutation.
-	opts := sound.DefaultAnalyserOptions()
-	opts.FFTSize = 64
-	opts.Channels = 1
-	opts.Smoothing = 1.5
-	hiSmooth := sound.NewAnalyser(opts)
-	hiSmooth.Push(genAnalyserSine(48000, 1, 64, 3000, 0.5))
-	if v := hiSmooth.AverageFrequency(); math.IsNaN(float64(v)) || v < 0 || v > 1 {
-		t.Fatalf("high smoothing produced invalid avg=%v", v)
+	// Smoothing out of range clamping and monotonic clamp near 1.0 (0.9999 and 1.0 both clamp to 0.999).
+	tone64 := genAnalyserSine(48000, 1, 64, 3000, 0.5)
+	var prevHighAvg float32 = -1
+	for _, sm := range []float32{0.9999, 1.0, 1.5} {
+		opts := sound.DefaultAnalyserOptions()
+		opts.FFTSize = 64
+		opts.Channels = 1
+		opts.Smoothing = sm
+		hiSmooth := sound.NewAnalyser(opts)
+		hiSmooth.Push(tone64)
+		v := hiSmooth.AverageFrequency()
+		if math.IsNaN(float64(v)) || !(v > 0) || v > 1 {
+			t.Fatalf("Smoothing=%v produced invalid avg=%v, want in (0, 1]", sm, v)
+		}
+		if prevHighAvg >= 0 && v != prevHighAvg {
+			t.Fatalf("non-monotonic clamp near 1.0: Smoothing=%v avg=%v != previous %v", sm, v, prevHighAvg)
+		}
+		prevHighAvg = v
 	}
 
 	// MinDB/MaxDB NaN & Inf guards.
@@ -887,5 +956,256 @@ func TestAnalyserEdgeCasesAndSanitization(t *testing.T) {
 	}
 	if got := nilAn.TimeDomainData(nil); got != nil {
 		t.Fatalf("nil Analyser TimeDomainData(nil) = %v, want nil", got)
+	}
+}
+
+func TestAnalyserPushAfterInstanceAndProcessSamples(t *testing.T) {
+	const srDirect = 48000
+	const srMixer = 44100
+	const n = 512
+
+	// 1. Attach to SoftwareMixer (via Instance), then detach and resume direct Push / PushMono / Process.
+	an := sound.NewAnalyser(sound.AnalyserOptions{
+		FFTSize:      n,
+		SampleRate:   srDirect,
+		Channels:     2,
+		HasSmoothing: true,
+		Smoothing:    0,
+		MinDB:        -100,
+		MaxDB:        0,
+	})
+	mix := sound.NewSoftwareMixer(sound.SoftwareOptions{SampleRate: srMixer, Channels: 2})
+	mix.SetBusEffects("music", sound.EffectChain{an})
+	if an.SampleRate() != srMixer {
+		t.Fatalf("attached SampleRate = %d, want %d", an.SampleRate(), srMixer)
+	}
+	mixSrc := genAnalyserSine(srMixer, 2, n, float64(10)*float64(srMixer)/float64(n), 0.5)
+	mixDst := make([]float32, len(mixSrc))
+	mix.Mix(mixDst, mixSrc, "music")
+	if b, _ := peakBinOf(an.FrequencyDataDB(nil)); b != 10 {
+		t.Fatalf("attached peak bin = %d, want 10", b)
+	}
+
+	// Detach from mixer and push directly into an: writes must NOT be lost.
+	mix.SetBusEffects("music", nil)
+	directBin := 25
+	directTone := genAnalyserSine(srDirect, 2, n, float64(directBin)*float64(srDirect)/float64(n), 0.6)
+	an.Push(directTone)
+	if an.SampleRate() != srDirect {
+		t.Fatalf("after detach+Push SampleRate = %d, want %d", an.SampleRate(), srDirect)
+	}
+	if b, _ := peakBinOf(an.FrequencyDataDB(nil)); b != directBin {
+		t.Fatalf("after detach+Push peak bin = %d, want %d", b, directBin)
+	}
+	if math.Abs(float64(an.Peak())-0.6) > 1e-2 {
+		t.Fatalf("after detach+Push Peak = %.4f, want ~0.6", an.Peak())
+	}
+
+	// Subsequent hot-path Push must still allocate 0.
+	if allocs := testing.AllocsPerRun(30, func() { an.Push(directTone) }); allocs != 0 {
+		t.Fatalf("Push after switching back allocated %.1f times/op, want 0", allocs)
+	}
+
+	// 2. ProcessSamples followed by PushMono and Process must publish cleanly (no orphaned exchange).
+	pcm64 := make([]float64, n*2)
+	for i, s := range mixSrc {
+		pcm64[i] = float64(s)
+	}
+	an.ProcessSamples(pcm64, srMixer, 2)
+	if an.SampleRate() != srMixer {
+		t.Fatalf("after ProcessSamples SampleRate = %d, want %d", an.SampleRate(), srMixer)
+	}
+	if b, _ := peakBinOf(an.FrequencyDataDB(nil)); b != 10 {
+		t.Fatalf("after ProcessSamples peak bin = %d, want 10", b)
+	}
+
+	monoBin := 40
+	monoTone := genAnalyserSine(srDirect, 1, n, float64(monoBin)*float64(srDirect)/float64(n), 0.75)
+	an.PushMono(monoTone)
+	if an.SampleRate() != srDirect {
+		t.Fatalf("after ProcessSamples+PushMono SampleRate = %d, want %d", an.SampleRate(), srDirect)
+	}
+	if b, _ := peakBinOf(an.FrequencyDataDB(nil)); b != monoBin {
+		t.Fatalf("after ProcessSamples+PushMono peak bin = %d, want %d", b, monoBin)
+	}
+	if math.Abs(float64(an.Peak())-0.75) > 1e-2 {
+		t.Fatalf("after ProcessSamples+PushMono Peak = %.4f, want ~0.75", an.Peak())
+	}
+
+	an.ProcessSamples(pcm64, srMixer, 2)
+	an.Process(directTone)
+	if b, _ := peakBinOf(an.FrequencyDataDB(nil)); b != directBin {
+		t.Fatalf("after ProcessSamples+Process peak bin = %d, want %d", b, directBin)
+	}
+}
+
+func TestAnalyserPartialFramesChannelMismatchBandEdgesAndZeroValue(t *testing.T) {
+	// 1. Empty, sub-frame, and partial trailing frame Push handling.
+	a := sound.NewAnalyser(sound.AnalyserOptions{
+		FFTSize:      64,
+		SampleRate:   48000,
+		Channels:     2,
+		HasSmoothing: true,
+		Smoothing:    0,
+		MinDB:        -100,
+		MaxDB:        0,
+	})
+	a.Push(nil)
+	a.Push([]float32{})
+	a.Push([]float32{0.5}) // < 1 stereo frame: ignored cleanly
+	a.PushMono(nil)
+	if a.RMS() != 0 || a.Peak() != 0 {
+		t.Fatalf("empty/sub-frame pushes mutated state: rms=%v peak=%v", a.RMS(), a.Peak())
+	}
+
+	// Stereo slice with 64 complete frames + 1 dangling trailing sample (length 129).
+	stereoWithTrail := make([]float32, 64*2+1)
+	for f := range 64 {
+		stereoWithTrail[f*2] = 0.5
+		stereoWithTrail[f*2+1] = 0.5
+	}
+	stereoWithTrail[128] = 99.0 // partial trailing frame must be ignored, not drop the 64 complete frames
+	a.Push(stereoWithTrail)
+	if math.Abs(float64(a.RMS())-0.5) > 1e-4 || math.Abs(float64(a.Peak())-0.5) > 1e-4 {
+		t.Fatalf("partial trailing frame Push: rms=%v peak=%v, want 0.5 / 0.5", a.RMS(), a.Peak())
+	}
+
+	// 2. SoftwareMixer / SoftwareVoice channel-count mismatch (mono and 4-ch mixers with stereo-default Analyser).
+	for _, ch := range []int{1, 4} {
+		t.Run(fmt.Sprintf("MixerChannels_%d", ch), func(t *testing.T) {
+			const sr = 48000
+			const n = 512
+			const bin = 12
+			mix := sound.NewSoftwareMixer(sound.SoftwareOptions{SampleRate: sr, Channels: ch})
+			an := sound.NewAnalyser(sound.AnalyserOptions{
+				FFTSize:      n,
+				HasSmoothing: true,
+				Smoothing:    0,
+				MinDB:        -100,
+				MaxDB:        0,
+			})
+			mix.SetBusEffects("bus", sound.EffectChain{an})
+			if an.Channels() != ch {
+				t.Fatalf("attached Channels() = %d, want %d", an.Channels(), ch)
+			}
+			src := genAnalyserSine(sr, ch, n, float64(bin)*float64(sr)/float64(n), 0.5)
+			srcCopy := append([]float32(nil), src...)
+			dst := make([]float32, len(src))
+			mix.Mix(dst, src, "bus")
+			for i := range src {
+				if math.Float32bits(dst[i]) != math.Float32bits(srcCopy[i]) {
+					t.Fatalf("ch=%d sample %d modified", ch, i)
+				}
+			}
+			if gotBin, _ := peakBinOf(an.FrequencyDataDB(nil)); gotBin != bin {
+				t.Fatalf("ch=%d bus peak bin = %d, want %d", ch, gotBin, bin)
+			}
+			if allocs := testing.AllocsPerRun(20, func() {
+				clear(dst)
+				mix.Mix(dst, src, "bus")
+			}); allocs != 0 {
+				t.Fatalf("ch=%d SoftwareMixer.Mix allocated %.1f times/op, want 0", ch, allocs)
+			}
+
+			// SoftwareVoice tap with mismatched channel count.
+			vAn := sound.NewAnalyser(sound.AnalyserOptions{
+				FFTSize:      n,
+				HasSmoothing: true,
+				Smoothing:    0,
+				MinDB:        -100,
+				MaxDB:        0,
+			})
+			voice := mix.NewVoice()
+			voice.SetAnalyser(vAn)
+			if vAn.Channels() != ch {
+				t.Fatalf("voice attached Channels() = %d, want %d", vAn.Channels(), ch)
+			}
+			vBuf := append([]float32(nil), srcCopy...)
+			voice.Process(vBuf)
+			for i := range vBuf {
+				if math.Float32bits(vBuf[i]) != math.Float32bits(srcCopy[i]) {
+					t.Fatalf("ch=%d voice sample %d modified", ch, i)
+				}
+			}
+			if gotBin, _ := peakBinOf(vAn.FrequencyDataDB(nil)); gotBin != bin {
+				t.Fatalf("ch=%d voice peak bin = %d, want %d", ch, gotBin, bin)
+			}
+		})
+	}
+
+	// 3. BandEnergy boundary cases: minHz == maxHz, DC (0, 0), negative minHz, maxHz > Nyquist, near-Nyquist.
+	const sr = 48000
+	const n = 1024
+	bandAn := sound.NewAnalyser(sound.AnalyserOptions{
+		FFTSize:      n,
+		SampleRate:   sr,
+		Channels:     1,
+		Window:       sound.WindowRect,
+		HasSmoothing: true,
+		Smoothing:    0,
+		MinDB:        -100,
+		MaxDB:        0,
+	})
+	// DC signal for BandEnergy(0, 0) and negative-to-positive range.
+	dc := make([]float32, n)
+	for i := range dc {
+		dc[i] = 0.5
+	}
+	bandAn.Push(dc)
+	if e := bandAn.BandEnergy(0, 0); e < 0.9 || e > 1.0 {
+		t.Fatalf("DC BandEnergy(0, 0) = %v, want ~0.94", e)
+	}
+	if e := bandAn.BandEnergy(-100, 200); !(e > 0) || e > 1 {
+		t.Fatalf("DC BandEnergy(-100, 200) = %v, want in (0, 1]", e)
+	}
+
+	// 1 kHz tone for exact minHz == maxHz and range spanning past Nyquist.
+	bandAn.Reset()
+	tone1k := genAnalyserSine(sr, 1, n, float64(21)*float64(sr)/float64(n), 0.5)
+	freq1k := float64(21) * float64(sr) / float64(n)
+	bandAn.Push(tone1k)
+	if e := bandAn.BandEnergy(freq1k, freq1k); e < 0.9 {
+		t.Fatalf("exact bin BandEnergy(%.2f, %.2f) = %v, want >= 0.9", freq1k, freq1k, e)
+	}
+	if e := bandAn.BandEnergy(500, 40000); !(e > 0) || e > 1 {
+		t.Fatalf("spanning-Nyquist BandEnergy(500, 40000) = %v, want in (0, 1]", e)
+	}
+	// Near-Nyquist narrow band at highest bin (k = n/2 - 1 = 511 -> 23953.125 Hz).
+	bandAn.Reset()
+	topFreq := float64(n/2-1) * float64(sr) / float64(n)
+	bandAn.Push(genAnalyserSine(sr, 1, n, topFreq, 0.5))
+	if e := bandAn.BandEnergy(23990, 23999); e < 0.9 || math.IsNaN(float64(e)) {
+		t.Fatalf("near-Nyquist BandEnergy(23990, 23999) = %v, want >= 0.9 (nearest bin %d)", e, n/2-1)
+	}
+
+	// 4. Zero-value &Analyser{} must never panic on Instance, ProcessSamples, Process, Push, PushMono, or queries.
+	var zeroAn sound.Analyser
+	zeroAn.Process([]float32{0.5, 0.5})
+	zeroAn.Push([]float32{0.5, 0.5})
+	zeroAn.PushMono([]float32{0.5})
+	zeroAn.Reset()
+	if zeroAn.FFTSize() != 0 || zeroAn.RMS() != 0 || zeroAn.Peak() != 0 {
+		t.Fatalf("untouched zero-value Analyser unexpected state: fft=%d rms=%v peak=%v", zeroAn.FFTSize(), zeroAn.RMS(), zeroAn.Peak())
+	}
+
+	inst := zeroAn.Instance(48000, 2)
+	if zeroAn.FFTSize() != sound.DefaultAnalyserFFTSize || zeroAn.FrequencyBinCount() != sound.DefaultAnalyserFFTSize/2 {
+		t.Fatalf("zero-value Analyser after Instance: fft=%d bins=%d", zeroAn.FFTSize(), zeroAn.FrequencyBinCount())
+	}
+	inst.Process(genAnalyserSine(48000, 2, 2048, 1000, 0.5))
+	if !(zeroAn.RMS() > 0.3) || !(zeroAn.Peak() > 0.4) {
+		t.Fatalf("zero-value Analyser Instance did not publish levels: rms=%v peak=%v", zeroAn.RMS(), zeroAn.Peak())
+	}
+
+	var zeroOff sound.Analyser
+	pcm := make([]float64, 2048*2)
+	for i := range 2048 {
+		v := 0.5 * math.Sin(2*math.Pi*1000*float64(i)/48000.0)
+		pcm[i*2] = v
+		pcm[i*2+1] = v
+	}
+	zeroOff.ProcessSamples(pcm, 48000, 2)
+	if !(zeroOff.RMS() > 0.3) || len(zeroOff.FrequencyData(nil)) != sound.DefaultAnalyserFFTSize/2 {
+		t.Fatalf("zero-value Analyser ProcessSamples failed: rms=%v bins=%d", zeroOff.RMS(), len(zeroOff.FrequencyData(nil)))
 	}
 }
