@@ -14,7 +14,8 @@ import (
 )
 
 // FormatVersion is the snapshot schema version MarshalJSON writes and the newest UnmarshalJSON reads.
-const FormatVersion = 1
+// Version 1 snapshots (without elevation or directional source fields) remain loadable.
+const FormatVersion = 2
 
 var (
 	// ErrInvalidSnapshot reports a fog snapshot that is malformed, has unknown fields, or disagrees with its own grid size.
@@ -42,17 +43,21 @@ type snapshot struct {
 	StaggerIndex  string       `json:"staggerIndex,omitempty"`
 	HexSideLength float32      `json:"hexSideLength,omitempty"`
 	Opaque        []string     `json:"opaque,omitempty"`
+	Elevation     [][]int      `json:"elevation,omitempty"`
 	NextSource    SourceID     `json:"nextSource"`
 	Sources       []sourceJSON `json:"sources,omitempty"`
 	Teams         []teamJSON   `json:"teams,omitempty"`
 }
 
 type sourceJSON struct {
-	ID     SourceID `json:"id"`
-	Team   Team     `json:"team"`
-	Col    int      `json:"col"`
-	Row    int      `json:"row"`
-	Radius int      `json:"radius"`
+	ID        SourceID `json:"id"`
+	Team      Team     `json:"team"`
+	Col       int      `json:"col"`
+	Row       int      `json:"row"`
+	Radius    int      `json:"radius"`
+	Angle     float32  `json:"angle,omitempty"`
+	Spread    float32  `json:"spread,omitempty"`
+	Elevation int      `json:"elevation,omitempty"`
 }
 
 type teamJSON struct {
@@ -94,9 +99,39 @@ func (f Fog) MarshalJSON() ([]byte, error) {
 	if f.opaqueCount > 0 {
 		s.Opaque = f.rows(f.opaque)
 	}
+	if f.nonZeroElev > 0 && f.elevation != nil {
+		rows := make([][]int, f.height)
+		for row := range f.height {
+			base := row * f.width
+			r := make([]int, f.width)
+			copy(r, f.elevation[base:base+f.width])
+			rows[row] = r
+		}
+		s.Elevation = rows
+	}
 	for _, id := range f.Sources() {
 		src := f.sources[id]
-		s.Sources = append(s.Sources, sourceJSON{ID: id, Team: src.Team, Col: src.Col, Row: src.Row, Radius: src.Radius})
+		if !isFinite32(src.Angle) || !isFinite32(src.Spread) {
+			return nil, fmt.Errorf("fog: source %d has non-finite cone (%v, %v)", id, src.Angle, src.Spread)
+		}
+		ang := src.Angle
+		if ang == 0 {
+			ang = 0
+		}
+		spr := src.Spread
+		if spr <= 0 {
+			spr = 0
+		}
+		s.Sources = append(s.Sources, sourceJSON{
+			ID:        id,
+			Team:      src.Team,
+			Col:       src.Col,
+			Row:       src.Row,
+			Radius:    src.Radius,
+			Angle:     ang,
+			Spread:    spr,
+			Elevation: src.Elevation,
+		})
 	}
 	for _, team := range f.Teams() {
 		s.Teams = append(s.Teams, teamJSON{Team: team, Explored: f.rows(f.teams[team].explored)})
@@ -201,6 +236,28 @@ func (f *Fog) UnmarshalJSON(data []byte) error {
 		}
 		n.opaqueCount = count
 	}
+	if s.Elevation != nil {
+		if s.Version < 2 {
+			return fmt.Errorf("%w: elevation requires snapshot version 2", ErrInvalidSnapshot)
+		}
+		if len(s.Elevation) != s.Height {
+			return fmt.Errorf("%w: elevation has %d rows, want %d", ErrInvalidSnapshot, len(s.Elevation), s.Height)
+		}
+		for row, r := range s.Elevation {
+			if len(r) != s.Width {
+				return fmt.Errorf("%w: elevation row %d has %d cells, want %d", ErrInvalidSnapshot, row, len(r), s.Width)
+			}
+			for col, h := range r {
+				if h != 0 {
+					if n.elevation == nil {
+						n.elevation = make([]int, s.Width*s.Height)
+					}
+					n.elevation[n.index(col, row)] = h
+					n.nonZeroElev++
+				}
+			}
+		}
+	}
 	for i, t := range s.Teams {
 		if i > 0 && t.Team <= s.Teams[i-1].Team {
 			return fmt.Errorf("%w: team %d out of order", ErrInvalidSnapshot, t.Team)
@@ -219,8 +276,24 @@ func (f *Fog) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("%w: source %d out of order", ErrInvalidSnapshot, src.ID)
 		case n.teams[src.Team] == nil:
 			return fmt.Errorf("%w: source %d has team %d with no explored grid", ErrInvalidSnapshot, src.ID, src.Team)
+		case s.Version < 2 && (src.Angle != 0 || src.Spread != 0 || src.Elevation != 0):
+			return fmt.Errorf("%w: source %d directional/elevation fields require snapshot version 2", ErrInvalidSnapshot, src.ID)
+		case !isFinite32(src.Angle) || !isFinite32(src.Spread) || src.Spread < 0:
+			return fmt.Errorf("%w: source %d invalid cone (%v, %v)", ErrInvalidSnapshot, src.ID, src.Angle, src.Spread)
 		}
-		n.sources[src.ID] = Source{Team: src.Team, Col: src.Col, Row: src.Row, Radius: src.Radius}
+		ang := src.Angle
+		if ang == 0 {
+			ang = 0
+		}
+		n.sources[src.ID] = Source{
+			Team:      src.Team,
+			Col:       src.Col,
+			Row:       src.Row,
+			Radius:    src.Radius,
+			Angle:     ang,
+			Spread:    src.Spread,
+			Elevation: src.Elevation,
+		}
 		n.teams[src.Team].dirty = true
 	}
 	n.Update()

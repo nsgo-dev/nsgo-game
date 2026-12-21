@@ -51,8 +51,8 @@ func ceilDiv(a, b int) int {
 // tileSlope is the slope of a cell's left edge, (2*col-1)/(2*depth).
 func tileSlope(depth, col int) slope { return slope{2*col - 1, 2 * depth} }
 
-// shadowcast sets in vis every grid cell a source at (ox, oy) with radius r can see past opaque cells.
-func (f *Fog) shadowcast(ox, oy, r int, vis []uint64) {
+// shadowcast sets in vis every grid cell a source at (ox, oy) with radius r, effective elevation srcElev, and optional cone can see past opaque and elevated cells.
+func (f *Fog) shadowcast(ox, oy, r, srcElev int, cone *fovCone, vis []uint64) {
 	setBit(vis, f.index(ox, oy))
 	for dir := range 4 {
 		q := quadrant{dir: dir, ox: ox, oy: oy}
@@ -60,13 +60,13 @@ func (f *Fog) shadowcast(ox, oy, r int, vis []uint64) {
 		for len(f.stack) > 0 {
 			row := f.stack[len(f.stack)-1]
 			f.stack = f.stack[:len(f.stack)-1]
-			f.scan(q, row, r, vis)
+			f.scan(q, row, r, srcElev, cone, vis)
 		}
 	}
 }
 
 // scan walks one row of q, revealing cells and pushing the rows beyond it that light still reaches.
-func (f *Fog) scan(q quadrant, row scanRow, r int, vis []uint64) {
+func (f *Fog) scan(q quadrant, row scanRow, r, srcElev int, cone *fovCone, vis []uint64) {
 	if row.depth > r {
 		return
 	}
@@ -85,12 +85,12 @@ func (f *Fog) scan(q quadrant, row scanRow, r int, vis []uint64) {
 		x, y := q.cell(d, col)
 		inGrid := f.InBounds(x, y)
 		kind := floor
-		if !inGrid || bit(f.opaque, f.index(x, y)) {
+		if !inGrid || f.blocksSight(f.index(x, y), srcElev) {
 			kind = wall
 		}
 		// A wall is seen whenever the row reaches it; a floor cell only when its center lies inside the row's slopes, which keeps sight symmetric.
 		symmetric := col*start.den >= d*start.num && col*row.end.den <= d*row.end.num
-		if inGrid && (kind == wall || symmetric) && inRange(d, col, r) {
+		if inGrid && (kind == wall || symmetric) && inRange(d, col, r) && cone.contains(x, y) {
 			setBit(vis, f.index(x, y))
 		}
 		if prev == wall && kind == floor {

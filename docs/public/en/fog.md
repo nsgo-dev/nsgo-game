@@ -5,7 +5,7 @@ group: UI & Gameplay
 order: 78
 ---
 
-`game/fog` tracks fog of war for strategy games on orthogonal, isometric, staggered, and hexagonal tile grids: which cells each team can see now, which it has explored before, and which it has never seen. It draws the fog aligned to the tilemap's projection and saves it with the rest of a game.
+`game/fog` tracks fog of war for strategy, tactics, stealth, and action games on orthogonal, isometric, staggered, and hexagonal tile grids as well as continuous 2D worlds with arbitrary `lights2d.Occluder` walls. It supports directional field-of-view cones, terrain elevation blocking, hard-edged polygon drawing, soft-edge temporally interpolated fog masks, and versioned JSON snapshots.
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/fog"
@@ -31,6 +31,28 @@ f.Update()
 - On orthogonal and isometric grids, a cell `dx` columns and `dy` rows from a source is in range when `dx*dx+dy*dy <= Radius*Radius+Radius`, which rounds the disc (staggered grids evaluate the same rounded disc in their underlying diamond lattice). On hexagonal grids, a cell is in range when its `HexDistance` from the source is at most `Radius`. Radius 0 sees only the source's own cell, and a source outside the grid sees nothing.
 - Opaque cells block sight by symmetric shadowcasting with exact integer slopes (4 quadrants on orthogonal/isometric/staggered grids, 6 axial sextants on hexagonal grids): a floor cell A sees a floor cell B exactly when B sees A, and the result never depends on floating-point rounding, so every client in a lockstep match computes the same fog. An opaque cell is itself seen when sight reaches it, so walls show at the edge of vision.
 - Sources of the same team share vision; other teams' sources reveal nothing to it.
+
+## Directional cones and terrain elevation
+
+`Source` supports optional directional vision cones and elevation-aware sightlines across orthogonal, isometric, staggered, and hexagonal grids:
+
+```go
+f.SetElevationRect(4, 0, 1, 8, 2) // height-2 ridge blocks low ground behind it
+guard := f.AddSource(fog.Source{
+	Team:      player,
+	Col:       2,
+	Row:       4,
+	Radius:    7,
+	Angle:     0,           // facing +X (radians; pi/2 is +Y)
+	Spread:    math.Pi / 2, // 90-degree cone; <= 0 or >= 2*pi means 360 degrees
+	Elevation: 2,           // height offset added to Fog.Elevation(Col, Row)
+})
+_ = guard
+f.Update()
+```
+
+- When `0 < Spread < 2*pi`, only cells inside `[Angle - Spread/2, Angle + Spread/2]` (handling wrap-around across `±pi`) plus the source's own cell are revealed, while preserving symmetric obstacle shadowcasting inside the cone. On isometric, staggered, and hexagonal maps, cone directions match the map's projected world coordinates.
+- `SetElevation(col, row, h)` and `SetElevationRect(col, row, w, h, elev)` assign per-cell terrain elevation (default 0; `Elevation(col, row)` reads it). A source's effective sight height is `f.Elevation(s.Col, s.Row) + s.Elevation`: cells strictly higher than that block sight beyond them so high ground sees over lower terrain while low ground is blocked behind cliffs. Like opaque walls, the blocking cliff cell itself is still seen when sight reaches it.
 
 ## Updating as units move
 
@@ -67,6 +89,46 @@ d.Restore()
 
 `Draw` fills one path over the unseen cells and one over the explored cells and leaves visible cells uncovered: horizontal runs of rectangles on orthogonal grids, aligned tile diamonds on isometric and staggered grids, and aligned pointy-top or flat-top hexagons on hexagonal grids matching `tilemap.Tilemap`'s projection. Like `Tilemap.Draw`, it uses the camera only to skip cells outside `cam.VisibleBounds()`, and a nil camera draws the whole grid. A `Style` color with zero alpha leaves those cells uncovered, such as `fog.Style{Unseen: core.RGB(0x000000)}` for a game without remembered terrain.
 
+### Soft-edge feathered and time-interpolated masks
+
+`FogMask` maintains a per-team premultiplied RGBA `core.ImageSource` that smoothly fades between `Unseen`, `Explored`, and `Visible` over `Step(dt)` (exponential `FadeExponential` or linear `FadeLinear`) and optionally feathers edges with a separable Gaussian blur (`BlurRadius`):
+
+```go
+mask := fog.NewFogMask(f, fog.MaskOptions{
+	FadeMode:   fog.FadeExponential,
+	FadeSpeed:  8,
+	BlurRadius: 2,
+	Scale:      4,
+})
+mask.Step(dt.Seconds())
+f.DrawSoft(d, player, cam, mask)
+```
+
+- `Step(dt)` and `StepTeam(team, dt)` ignore non-positive, `NaN`, and infinite `dt` values and snap cleanly on large finite steps; `Snap()` and `SnapTeam(team)` converge immediately (such as after loading a save).
+- `ImageSource(team)` exposes the cached texture directly, `SetStyle` updates colors without resetting fade progress, and `VisibilityAt` / `ExploredAt` return smoothed `[0, 1]` factors per cell.
+
+## Continuous world-space fog (`WorldFog`)
+
+For non-grid 2D worlds with arbitrary polygon or segment walls, `WorldFog` computes visibility polygons with `lights2d.VisibilityPolygon` against `[]lights2d.Occluder` and maintains explored vs. currently visible regions in a world-aligned mask texture:
+
+```go
+wf := fog.NewWorldFog(
+	core.Bounds{Size: core.Size{Width: 640, Height: 360}},
+	fog.WorldFogOptions{Resolution: 1, BlurRadius: 2},
+)
+wf.SetOccluders([]lights2d.Occluder{
+	lights2d.RectOccluder(core.Bounds{Origin: core.Point{X: 200, Y: 100}, Size: core.Size{Width: 20, Height: 120}}),
+})
+wf.AddSource(fog.WorldSource{Team: player, X: 120, Y: 160, Radius: 180, Angle: 0, Spread: math.Pi / 2})
+wf.Update()
+wf.Step(dt.Seconds())
+wf.Draw(d, player, cam)
+```
+
+- `StateAt(team, x, y)`, `VisibleAt`, and `ExploredAt` query world coordinates immediately after `Update()`.
+- `ResetExplored(team)` and `ResetAllExplored()` clear remembered terrain except regions currently visible to active sources, matching `Fog.Forget`; `ExploreAll(team)` marks the full bounds explored.
+- Invalid or non-positive bounds produce an inactive `WorldFog` whose queries report `Unseen` and whose `Draw` emits nothing; huge bounds or resolutions are automatically capped to `MaxMaskDim` and `MaxMaskPixels`.
+
 ## Saving
 
 A `Fog` marshals to versioned JSON text, so it goes into a `save.Store` slot inside the game's own state:
@@ -84,10 +146,10 @@ store.Load("slot1", &s) // s.Fog sees and has explored exactly what f did
 ```
 
 ```json
-{"version":1,"width":3,"height":2,"tileWidth":8,"tileHeight":8,"opaque":[".#.","..."],"nextSource":2,"sources":[{"id":1,"team":2,"col":2,"row":1,"radius":1},{"id":2,"team":1,"col":0,"row":0,"radius":0}],"teams":[{"team":1,"explored":["#..","..."]},{"team":2,"explored":[".##",".##"]}]}
+{"version":2,"width":3,"height":2,"tileWidth":8,"tileHeight":8,"opaque":[".#.","..."],"nextSource":2,"sources":[{"id":1,"team":2,"col":2,"row":1,"radius":1},{"id":2,"team":1,"col":0,"row":0,"radius":0}],"teams":[{"team":1,"explored":["#..","..."]},{"team":2,"explored":[".##",".##"]}]}
 ```
 
-- The snapshot holds the grid and tile size, optional projection fields (`orientation`, `staggerAxis`, `staggerIndex`, `hexSideLength`, omitted on orthogonal grids), the opaque cells, the sources with their IDs, and each team's explored cells as rows of `.` and `#`, one string per grid row, so a person reading the save sees each team's explored map. Visible cells are not stored: loading recomputes them from the sources and opaque cells.
+- The snapshot (`FormatVersion = 2`; version 1 snapshots remain loadable) holds the grid and tile size, optional projection fields (`orientation`, `staggerAxis`, `staggerIndex`, `hexSideLength`, omitted on orthogonal grids), opaque cells, optional per-cell `elevation` rows (omitted when all cells are 0), sources with their IDs and optional `angle`, `spread`, and `elevation` fields, and each team's explored cells as rows of `.` and `#`, one string per grid row. Visible cells are not stored: loading recomputes them from the sources, elevation, and opaque cells.
 - The same fog always writes the same bytes: fields in a fixed order, sources by ID, teams in increasing order, and no timestamps. Loading and saving again changes nothing.
 - Loading keeps source IDs and the next ID to hand out, so a unit's saved `fog.SourceID` still moves its source.
-- Loading refuses unknown fields, a missing version, a newer version (`ErrFutureVersion`), rows that disagree with the grid size, sources or teams out of order or repeated, a source ID of 0 or above `nextSource`, a source whose team has no explored grid, grids larger than `MaxCells`, and grids with exactly one zero size; every other error wraps `ErrInvalidSnapshot`, and a refused snapshot leaves the fog unchanged.
+- Loading refuses unknown fields, a missing version, a newer version (`ErrFutureVersion`), v2 fields (`elevation`, source `angle`/`spread`/`elevation`) in a version 1 snapshot, rows that disagree with the grid size, negative source `spread`, sources or teams out of order or repeated, a source ID of 0 or above `nextSource`, a source whose team has no explored grid, grids larger than `MaxCells`, and grids with exactly one zero size; every other error wraps `ErrInvalidSnapshot`, and a refused snapshot leaves the fog unchanged.
