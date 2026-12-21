@@ -12,10 +12,10 @@ import (
 // GhostVersion is the Ghost schema version written by EncodeGhost and accepted by ParseGhost.
 const GhostVersion = 1
 
-// maxGhostFrames bounds a decoded Ghost: an hour of racing sampled every step at 60 Hz.
-const maxGhostFrames = 60 * 60 * 60
+// MaxGhostFrames is the maximum number of frames a Ghost may hold: an hour of racing sampled every step at 60 Hz (216000 frames).
+const MaxGhostFrames = 60 * 60 * 60
 
-// Ghost is a recorded lap: the chassis pose sampled every Interval steps, played back as a translucent rival. It is pose data, so playing it needs no physics and costs nothing per frame beyond drawing.
+// Ghost is a recorded lap: the chassis pose sampled every Interval steps, played back as a translucent rival. It is pose data, so playing it needs no physics and costs nothing per frame beyond drawing. A valid Ghost holds at most MaxGhostFrames frames.
 type Ghost struct {
 	// Version is the schema version; it must equal GhostVersion.
 	Version int `yaml:"version"`
@@ -27,7 +27,7 @@ type Ghost struct {
 	Interval int `yaml:"interval"`
 	// LapSteps is the recorded lap's duration in steps, or 0 when unknown. When set, the last frame is at step LapSteps, so a lap whose length is not a multiple of Interval still ends on the finish line.
 	LapSteps int `yaml:"lapSteps,omitempty"`
-	// Frames holds the sampled poses; frame i is at step i * Interval, except that the last frame is at step LapSteps when LapSteps is set.
+	// Frames holds the sampled poses (at most MaxGhostFrames); frame i is at step i * Interval, except that the last frame is at step LapSteps when LapSteps is set.
 	Frames []GhostFrame `yaml:"frames"`
 }
 
@@ -87,7 +87,7 @@ func frameQuat(f GhostFrame) physics3d.Quat {
 	return physics3d.Quat{X: f.R[0], Y: f.R[1], Z: f.R[2], W: f.R[3]}
 }
 
-// Validate checks that g uses GhostVersion, has a positive rate and interval, at most an hour of frames at 60 Hz spanning at most math.MaxInt32 steps, a LapSteps that falls within the last Interval before the last frame when it is set, and finite poses with non-zero quaternions.
+// Validate checks that g uses GhostVersion, has a positive rate and interval, at most MaxGhostFrames frames spanning at most math.MaxInt32 steps, a LapSteps that falls within the last Interval before the last frame when it is set, and finite poses with non-zero quaternions.
 func (g *Ghost) Validate() error {
 	if g == nil {
 		return loaderr.Errorf("", fixVehicleGhost, "vehicle3d: nil ghost")
@@ -104,8 +104,8 @@ func (g *Ghost) Validate() error {
 	if g.LapSteps < 0 {
 		return loaderr.Errorf("lapSteps", "set lapSteps to a non-negative integer", "vehicle3d: ghost lapSteps %d must be >= 0", g.LapSteps)
 	}
-	if len(g.Frames) > maxGhostFrames {
-		return loaderr.Errorf("frames", fmt.Sprintf("keep at most %d frames", maxGhostFrames), "vehicle3d: ghost has %d frames (max %d)", len(g.Frames), maxGhostFrames)
+	if len(g.Frames) > MaxGhostFrames {
+		return loaderr.Errorf("frames", fmt.Sprintf("keep at most %d frames", MaxGhostFrames), "vehicle3d: ghost has %d frames (max %d)", len(g.Frames), MaxGhostFrames)
 	}
 	// Divide rather than multiply so a huge interval cannot overflow the check itself.
 	if len(g.Frames) > 1 && g.Interval > math.MaxInt32/(len(g.Frames)-1) {

@@ -222,7 +222,7 @@ pos, rot := best.Pose(float64(step) + alpha)
 
 第 `i` 帧位于第 `i * Interval` 步，但设置了 `LapSteps` 时最后一帧位于第 `LapSteps` 步，所以即使一圈的步数不是 `Interval` 的倍数，`Finish` 也能让幽灵恰好结束在终点线上。`Pose` 在帧之间对位置做线性插值、对朝向做球面插值，超出录像范围的步数会钳制到第一帧或最后一帧。
 
-和本仓库的其他文件一样，幽灵是文本：`EncodeGhost` 写出带版本号的 YAML，每帧的位置和旋转各占一行流式写法，`ParseGhost` 读回后不变，并拒绝未知字段、超过 60 Hz 下一小时的帧数，以及不落在最后一帧之前最后一个 `interval` 内的 `lapSteps`。
+和本仓库的其他文件一样，幽灵是文本：`EncodeGhost` 写出带版本号的 YAML，每帧的位置和旋转各占一行流式写法，`ParseGhost` 读回后不变，并拒绝未知字段、超过 `MaxGhostFrames` 帧（216000，即 60 Hz 下一小时的帧数），以及不落在最后一帧之前最后一个 `interval` 内的 `lapSteps`。
 
 ```yaml
 version: 1

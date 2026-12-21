@@ -162,6 +162,41 @@ func TestParseGhostRejects(t *testing.T) {
 	}
 }
 
+func TestGhostMaxFrames(t *testing.T) {
+	if vehicle3d.MaxGhostFrames != 60*60*60 {
+		t.Fatalf("MaxGhostFrames = %d, want %d", vehicle3d.MaxGhostFrames, 60*60*60)
+	}
+	frames := make([]vehicle3d.GhostFrame, vehicle3d.MaxGhostFrames+1)
+	for i := range frames {
+		frames[i].R = [4]float32{0, 0, 0, 1}
+	}
+	atLimit := &vehicle3d.Ghost{
+		Version:  vehicle3d.GhostVersion,
+		Rate:     60,
+		Interval: 1,
+		Frames:   frames[:vehicle3d.MaxGhostFrames],
+	}
+	if err := atLimit.Validate(); err != nil {
+		t.Fatalf("Validate rejected Ghost with MaxGhostFrames (%d) frames: %v", vehicle3d.MaxGhostFrames, err)
+	}
+	overLimit := &vehicle3d.Ghost{
+		Version:  vehicle3d.GhostVersion,
+		Rate:     60,
+		Interval: 1,
+		Frames:   frames,
+	}
+	err := overLimit.Validate()
+	if err == nil {
+		t.Fatalf("Validate accepted Ghost with %d frames (max %d)", len(frames), vehicle3d.MaxGhostFrames)
+	}
+	if !strings.Contains(err.Error(), "216000") {
+		t.Fatalf("Validate error %q does not mention max frame limit", err.Error())
+	}
+	if _, err := vehicle3d.EncodeGhost(overLimit); err == nil {
+		t.Fatalf("EncodeGhost accepted Ghost with %d frames (max %d)", len(frames), vehicle3d.MaxGhostFrames)
+	}
+}
+
 func FuzzParseGhost(f *testing.F) {
 	f.Add([]byte("version: 1\nrate: 60\ninterval: 1\nframes:\n  - {p: [0, 0.65, 14], r: [0, 0, 0, 1]}\n"))
 	f.Add([]byte("version: 1\nrate: 30\ninterval: 4\nlapSteps: 9\nframes:\n  - {p: [0, 0, 0], r: [0, 0, 0, 1]}\n  - {p: [1, 0, 0], r: [0, 0, 0, 1]}\n  - {p: [2, 0, 0], r: [0, 0, 0, 1]}\n  - {p: [3, 0, 0], r: [0, 0, 0, 1]}\n"))

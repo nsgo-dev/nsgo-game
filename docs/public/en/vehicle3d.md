@@ -222,7 +222,7 @@ pos, rot := best.Pose(float64(step) + alpha)
 
 Frame `i` is at step `i * Interval`, except that the last frame is at step `LapSteps` when it is set, so `Finish` ends a ghost exactly on the finish line even when the lap's step count is not a multiple of `Interval`. `Pose` interpolates positions linearly and orientations spherically between frames, and clamps steps outside the recording to its first or last frame.
 
-Ghosts are text, like every file in this repository: `EncodeGhost` writes versioned YAML with each frame's position and rotation on a flow-style line of its own, and `ParseGhost` reads it back unchanged, refusing unknown fields, more than an hour of frames at 60 Hz, and a `lapSteps` that does not fall within the last `interval` before the last frame.
+Ghosts are text, like every file in this repository: `EncodeGhost` writes versioned YAML with each frame's position and rotation on a flow-style line of its own, and `ParseGhost` reads it back unchanged, refusing unknown fields, more than `MaxGhostFrames` frames (216000, an hour at 60 Hz), and a `lapSteps` that does not fall within the last `interval` before the last frame.
 
 ```yaml
 version: 1
