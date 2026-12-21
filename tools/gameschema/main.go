@@ -1284,6 +1284,8 @@ func generate(root string) ([]schemaFile, error) {
 						{"PathAgentComponent", sceneformat.PathAgentComponent()},
 						{"VCamComponent", sceneformat.VCamComponent()},
 						{"VCamTriggerComponent", sceneformat.VCamTriggerComponent()},
+						{"SoundComponent", sceneformat.SoundComponent()},
+						{"AudioListener2DComponent", sceneformat.AudioListener2DComponent()},
 						{"MapEventComponent", sceneformat.MapEventComponent()},
 						{"Joint3DComponent", sceneformat.Joint3DComponent()},
 						{"Cloth3DComponent", sceneformat.Cloth3DComponent()},

@@ -347,7 +347,9 @@ layers:
           radius: 120
 ```
 
-- **2D 运行时**：在传给 `sceneformat.Build` 的解析器上实现 `sceneformat.SoundResolver`（例如 `sceneformat.SoundMap`），或在构建后调用 `BuiltScene.BindSounds`。`BuiltScene.SoundEmitters` 保存实时 `*sceneformat.SoundEmitter2D` 句柄，`BuiltScene.SoundZones` 保存 `*sound.ZoneRouter`。每帧调用 `BuiltScene.UpdateSounds(listener, dt)`（或设置 `BuiltScene.SoundMixer` / `SoundListener2D` 后调用 `BuiltScene.Update(dt)`）。
+- **2D 运行时**：在传给 `sceneformat.Build` 的解析器上实现 `sceneformat.SoundResolver`（例如 `sceneformat.SoundMap`），或在构建后调用 `BuiltScene.BindSounds`。`BuiltScene.SoundEmitters` 保存实时 `*sceneformat.SoundEmitter2D` 句柄（自动传播 `.sound.yaml` 与 `SoundEmitterDoc` / `components.sound` 的定向声锥、对象旋转方向、`rolloff`、`rolloffFactor`、`panWidth` 与 `panningStrength`），`BuiltScene.SoundZones` 保存 `*sound.ZoneRouter`。每帧调用 `BuiltScene.UpdateSounds(listener, dt)`（或设置 `BuiltScene.SoundMixer` 后调用 `BuiltScene.Update(dt)`）。
+- **声明式 `audio_listener2d` 与听者速度追踪**：在玩家或目标对象上挂载内置 `audio_listener2d` 组件（`sceneformat.RegisterAudioListener2DComponent`，支持 `current`、`near`、`far`、`rolloff`、`rolloffFactor`、`panWidth`、`panningStrength`、`dopplerScale`、`speedOfSound`）以替代默认摄像机听者，运行时可通过 `BuiltScene.SetCurrentAudioListener2D` 切换。若无 `current: true` 的监听组件，`BuiltScene.Update` 自动回退到 `BuiltScene.Camera`，并为两种听者自动计算帧间 `Listener2D.Velocity`（在首帧或切换听者时抑制跳变尖峰），从而触发准确的 2D 多普勒音高变化。
+- **2D 遮挡与低通闷音**：将 `BuiltScene.SoundOcclusion2D` 设为自定义回调，或直接使用 `sceneformat.PhysicsSoundOcclusion2D(world, cfg)`（基于 `physics.World.RaycastLayer`）与 `sceneformat.Lights2DSoundOcclusion2D(built.Lights2D, cfg)`（基于内置 `occluder2d` 组件），即可对被遮挡的 2D 声源实时施加音量衰减与低通滤波（除非发射器设置了 `disableOcclusion: true`）。
 - **3D 运行时**：在 `sceneformat.BuildNodes3D` 之后调用 `sceneformat.BuildSoundEmitters3D(doc, nodes, resolver)` 构建 `*sceneformat.SoundScene3D`，并将每个 `*sceneformat.SoundEmitter3D` 以 `scene3d.AttachmentSoundEmitter` 键挂载到对应 `*scene3d.Node` 上（区域以 `scene3d.AttachmentSoundZone` 挂载）。调用 `SoundScene3D.Update(listener3D, dt)` 即可同步移动的 3D 节点、实时声像、多普勒速度、距离低通与 3D 声音区域。
 - **距离剔除**：超出 `far` 距离的发射器会立即停止播放并释放全部发声槽（零活跃发声），待听者重新回到范围内时自动重启循环播放。
 - **校验与重命名**：`go tool game check`（`assetcheck`）会校验每个发射器的 `sound` 路径存在并解析 `.sound.yaml` 资源，按精确文件与行号报错；移动音频文件时 `refs.PlanMove` 会自动重写场景中的发射器路径。

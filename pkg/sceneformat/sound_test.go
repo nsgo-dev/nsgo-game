@@ -1,13 +1,16 @@
 package sceneformat_test
 
 import (
+	"errors"
 	"math"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
@@ -989,5 +992,534 @@ layers:
 	exit, ok := byID["wing1/exit_door"]
 	if !ok || exit.ZoneA != "wing1/roomA" || exit.ZoneB != "outdoor_zone" {
 		t.Fatalf("exit_door portal zones unexpected (want wing1/roomA -> outdoor_zone): %+v (ok=%v)", exit, ok)
+	}
+}
+
+func TestSoundEmitter2DConesRolloffFactorAndPanningStrength(t *testing.T) {
+	app, mixer, fx := startTestSoundMixer(t)
+
+	// Emitter 1 uses resource.Sound.Spatial.Cone (rotates with ObjectDoc.Rotation);
+	// Emitter 2 uses SoundEmitterDoc overrides (cone, rolloff, rolloffFactor, panWidth, panningStrength: 0).
+	raw := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: speaker_res
+        x: 0
+        y: 0
+        rotation: 0
+        components:
+          sound:
+            sound: sounds/speaker.sound.yaml
+            autoplay: true
+            loop: true
+            near: 10
+            far: 200
+      - id: speaker_doc
+        x: 50
+        y: 0
+        sound:
+          sound: sounds/plain.sound.yaml
+          autoplay: true
+          loop: true
+          near: 10
+          far: 110
+          rolloff: inverse
+          rolloffFactor: 3
+          panWidth: 100
+          panningStrength: 0
+          cone:
+            inner: 1.0471976
+            outer: 2.0943951
+            outerGain: 0.25
+`
+	reg := sceneformat.SoundComponentRegistry()
+	doc, err := sceneformat.ParseWith([]byte(raw), sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith: %v", err)
+	}
+	// Deterministic YAML round-trip preserving explicit panningStrength: 0 and cone.
+	enc1, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode 1: %v", err)
+	}
+	doc2, err := sceneformat.ParseWith(enc1, sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith round-trip: %v", err)
+	}
+	enc2, err := sceneformat.Encode(doc2)
+	if err != nil {
+		t.Fatalf("Encode 2: %v", err)
+	}
+	if string(enc1) != string(enc2) {
+		t.Fatalf("round-trip non-deterministic:\n%s\n---\n%s", enc1, enc2)
+	}
+	if doc2.Layers[0].Objects[1].Sound.PanningStrength == nil || *doc2.Layers[0].Objects[1].Sound.PanningStrength != 0 {
+		t.Fatalf("explicit panningStrength: 0 lost in round-trip: %+v", doc2.Layers[0].Objects[1].Sound)
+	}
+
+	resCone := &resource.Sound{
+		Header:   resource.Header{Type: resource.KindSound, Version: 1},
+		Bus:      "ambient",
+		Variants: []resource.SoundVariant{{Source: "sounds/waterfall.wav"}},
+		Spatial: &resource.SoundSpatial{
+			Near: 10,
+			Far:  200,
+			Cone: &resource.SoundCone{
+				Inner:     float32(math.Pi / 3),
+				Outer:     float32(2 * math.Pi / 3),
+				OuterGain: 0.2,
+			},
+		},
+	}
+	resolver := soundAtlasResolver{
+		AtlasMap: sceneformat.AtlasMap{},
+		SoundMap: sceneformat.SoundMap{
+			"sounds/speaker.sound.yaml": {Effect: fx, Resource: resCone},
+			"sounds/plain.sound.yaml":   {Effect: fx},
+		},
+	}
+	built, err := sceneformat.Build(doc2, resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	built.SoundMixer = mixer
+
+	// Listener at (+40, 0): directly in front of speaker_res (rotation 0 => +X forward),
+	// and directly behind speaker_doc (at x=50 facing +X, listener at x=40 is -X behind it).
+	listener := sound.Listener2D{Position: math2d.V2(40, 0), Near: 10, Far: 200, PanWidth: 100}
+	built.UpdateSounds(listener, 16*time.Millisecond)
+	app.Settle()
+
+	emRes := built.Objects["speaker_res"].SoundEmitter
+	emDoc := built.Objects["speaker_doc"].SoundEmitter
+	if !emRes.Playing() || !emDoc.Playing() {
+		t.Fatalf("emitters not playing: res=%v doc=%v", emRes.Playing(), emDoc.Playing())
+	}
+	frontGain := emRes.Playback().Gain()
+	// Rotate speaker_res 180 degrees (pi radians): now facing -X (away from listener at +40, 0) -> OuterGain = 0.2x.
+	built.Objects["speaker_res"].Doc.Rotation = float32(math.Pi)
+	built.Objects["speaker_res"].Sync()
+	built.UpdateSounds(listener, 16*time.Millisecond)
+	app.Settle()
+	backGain := emRes.Playback().Gain()
+	if !near32(backGain, frontGain*0.2) {
+		t.Fatalf("rotated 2D resource cone gain = %v, want %v (0.2x of front gain %v)", backGain, frontGain*0.2, frontGain)
+	}
+
+	// speaker_doc has panningStrength: 0 (centered even though 10 units right of listener) and cone outerGain 0.25.
+	if emDoc.Playback().Pan() != 0 {
+		t.Fatalf("speaker_doc explicit panningStrength: 0 pan = %v, want 0", emDoc.Playback().Pan())
+	}
+	if !near32(emDoc.Playback().Gain(), 0.25) {
+		t.Fatalf("speaker_doc behind cone at distance 10 (within Near=10) gain = %v, want 0.25", emDoc.Playback().Gain())
+	}
+	// Move listener to (80, 0) (distance 30 in front of speaker_doc): verifies RolloffInverse with RolloffFactor=3.
+	listener.Position = math2d.V2(80, 0)
+	built.UpdateSounds(listener, 16*time.Millisecond)
+	app.Settle()
+	wantSteep := (sound.Listener2D{Near: 10, Far: 110, Rolloff: sound.RolloffInverse, RolloffFactor: 3}).Gain(math2d.V2(30, 0))
+	if !near32(emDoc.Playback().Gain(), wantSteep) {
+		t.Fatalf("speaker_doc RolloffFactor=3 gain = %v, want %v", emDoc.Playback().Gain(), wantSteep)
+	}
+
+	// Validation rejects invalid SoundEmitterDoc fields.
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"invalid rolloff", "version: 4\nlayers:\n  - name: w\n    objects:\n      - id: a\n        sound: {sound: sfx/a.wav, rolloff: cubic}\n", "rolloff"},
+		{"negative rolloffFactor", "version: 4\nlayers:\n  - name: w\n    objects:\n      - id: a\n        sound: {sound: sfx/a.wav, rolloffFactor: -1}\n", "rolloffFactor"},
+		{"panningStrength > 1", "version: 4\nlayers:\n  - name: w\n    objects:\n      - id: a\n        sound: {sound: sfx/a.wav, panningStrength: 1.5}\n", "panningStrength"},
+		{"cone inner > outer", "version: 4\nlayers:\n  - name: w\n    objects:\n      - id: a\n        sound: {sound: sfx/a.wav, cone: {inner: 2.0, outer: 1.0}}\n", "inner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := sceneformat.Parse([]byte(tc.yaml)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Parse err = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuiltSceneSoundOcclusion2DPhysicsAndLights2D(t *testing.T) {
+	app, mixer, fx := startTestSoundMixer(t)
+
+	raw := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: wall_occ
+        x: 50
+        y: 0
+        components:
+          occluder2d:
+            shape: rect
+            width: 10
+            height: 80
+      - id: beacon
+        x: 100
+        y: 0
+        components:
+          sound:
+            sound: sounds/beacon.sound.yaml
+            autoplay: true
+            loop: true
+            near: 10
+            far: 400
+            farCutoffHz: 4000
+      - id: ui_chime
+        x: 100
+        y: 0
+        components:
+          sound:
+            sound: sounds/beacon.sound.yaml
+            autoplay: true
+            loop: true
+            near: 10
+            far: 400
+            disableOcclusion: true
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	resolver := soundAtlasResolver{
+		AtlasMap: sceneformat.AtlasMap{},
+		SoundMap: sceneformat.SoundMap{
+			"sounds/beacon.sound.yaml": {Effect: fx},
+		},
+	}
+	built, err := sceneformat.Build(doc, resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	built.SoundMixer = mixer
+
+	// 1. PhysicsSoundOcclusion2D over physics.World with a wall box at x=[45, 55], y=[-40, 40].
+	world := &physics.World{}
+	wallBody := &physics.Body{
+		Tag:   "wall",
+		Shape: physics.BoxShape(physics.Box{X: 45, Y: -40, W: 10, H: 80}),
+	}
+	playerBody := &physics.Body{
+		Tag:   "player",
+		Shape: physics.BoxShape(physics.Box{X: -5, Y: -5, W: 10, H: 10}),
+	}
+	world.Add(wallBody, playerBody)
+
+	built.SoundOcclusion2D = sceneformat.PhysicsSoundOcclusion2D(world, sceneformat.SoundOcclusion2DConfig{
+		FactorPerWall: 0.6,
+		CutoffHz:      700,
+		IgnoreBody:    func(b *physics.Body) bool { return b == playerBody },
+	})
+
+	listener := sound.Listener2D{Position: math2d.V2(0, 0), Near: 10, Far: 400}
+	built.UpdateSounds(listener, 16*time.Millisecond)
+	app.Settle()
+
+	em := built.Objects["beacon"].SoundEmitter
+	emNoOcc := built.Objects["ui_chime"].SoundEmitter
+	if !em.Playing() || !emNoOcc.Playing() {
+		t.Fatalf("emitters should be playing: beacon=%v ui_chime=%v", em.Playing(), emNoOcc.Playing())
+	}
+	// beacon is blocked by 1 wall -> occlusion 0.6 (0.4x gain of unobstructed ui_chime), cutoff 700 Hz.
+	if !near32(em.Occlusion(), 0.6) || !near32(em.CutoffHz(), 700) {
+		t.Fatalf("physics occluded beacon: occ=%v cutoff=%v, want 0.6 and 700", em.Occlusion(), em.CutoffHz())
+	}
+	if !near32(em.Playback().Gain(), emNoOcc.Playback().Gain()*0.4) {
+		t.Fatalf("occluded gain = %v, want 0.4x unobstructed %v", em.Playback().Gain(), emNoOcc.Playback().Gain())
+	}
+	if emNoOcc.Occlusion() != 0 {
+		t.Fatalf("disableOcclusion emitter was occluded: occ=%v", emNoOcc.Occlusion())
+	}
+
+	// Walk listener around wall to (50, 100): clear line of sight to (100, 0) -> occlusion clears to 0.
+	listener.Position = math2d.V2(50, 100)
+	built.UpdateSounds(listener, 16*time.Millisecond)
+	app.Settle()
+	if em.Occlusion() != 0 {
+		t.Fatalf("clear path occlusion = %v, want 0", em.Occlusion())
+	}
+	if !(em.CutoffHz() > 4000) {
+		t.Fatalf("clear path cutoff = %v, want distance cutoff > 4000", em.CutoffHz())
+	}
+
+	// 2. Lights2DSoundOcclusion2D over built.Lights2D (populated from wall_occ occluder2d component).
+	if built.Lights2D == nil || len(built.Lights2D.Occluders) == 0 {
+		t.Fatal("expected built.Lights2D to contain wall_occ occluder2d")
+	}
+	built.SoundOcclusion2D = sceneformat.Lights2DSoundOcclusion2D(built.Lights2D, sceneformat.SoundOcclusion2DConfig{
+		FactorPerWall: 0.5,
+		CutoffHz:      600,
+	})
+	listener.Position = math2d.V2(0, 0)
+	built.UpdateSounds(listener, 16*time.Millisecond)
+	app.Settle()
+	if !near32(em.Occlusion(), 0.5) || !near32(em.CutoffHz(), 600) {
+		t.Fatalf("occluder2d blocked beacon: occ=%v cutoff=%v, want 0.5 and 600", em.Occlusion(), em.CutoffHz())
+	}
+
+	// Clearing SoundOcclusion2D restores unobstructed gain and cutoff cleanly.
+	built.SoundOcclusion2D = nil
+	built.UpdateSounds(listener, 16*time.Millisecond)
+	app.Settle()
+	if em.Occlusion() != 0 || !near32(em.Playback().Gain(), emNoOcc.Playback().Gain()) {
+		t.Fatalf("cleared SoundOcclusion2D: occ=%v gain=%v want 0 and %v", em.Occlusion(), em.Playback().Gain(), emNoOcc.Playback().Gain())
+	}
+}
+
+func TestAudioListener2DComponentValidationRoundTripSelectionAndVelocityDoppler(t *testing.T) {
+	reg := sceneformat.AudioListener2DComponentRegistry()
+	if err := sceneformat.RegisterSoundComponent(reg); err != nil {
+		t.Fatalf("RegisterSoundComponent: %v", err)
+	}
+	if !sceneformat.IsAudioListener2DComponent(sceneformat.AudioListener2DComponentName) || sceneformat.IsAudioListener2DComponent("other") {
+		t.Fatal("IsAudioListener2DComponent unexpected result")
+	}
+
+	raw := `version: 4
+camera:
+  x: 0
+  y: 0
+parameters:
+  - name: listener_far
+    type: float
+    default: 400
+    bind:
+      - object: player
+        component: audio_listener2d
+        field: far
+layers:
+  - name: world
+    objects:
+      - id: player
+        x: 500
+        y: 0
+        components:
+          audio_listener2d:
+            current: true
+            near: 20
+            far: 400
+            rolloff: inverse
+            rolloffFactor: 2
+            panWidth: 200
+            panningStrength: 0.5
+            dopplerScale: 1.5
+            speedOfSound: 343
+      - id: cutscene_ear
+        x: 1000
+        y: 0
+        components:
+          audio_listener2d:
+            current: false
+            near: 10
+            far: 500
+            panningStrength: 0
+      - id: siren
+        x: 600
+        y: 0
+        components:
+          sound:
+            sound: sounds/siren.sound.yaml
+            autoplay: true
+            loop: true
+            doppler: true
+            far: 1000
+`
+	// Parse with and without ComponentRegistry, plus lossless deterministic YAML round-trip.
+	doc, err := sceneformat.ParseWith([]byte(raw), sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith valid audio_listener2d: %v", err)
+	}
+	enc1, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode 1: %v", err)
+	}
+	doc2, err := sceneformat.Parse(enc1)
+	if err != nil {
+		t.Fatalf("Parse round-trip: %v", err)
+	}
+	enc2, err := sceneformat.Encode(doc2)
+	if err != nil {
+		t.Fatalf("Encode 2: %v", err)
+	}
+	if string(enc1) != string(enc2) {
+		t.Fatalf("audio_listener2d round-trip non-deterministic:\n%s\n---\n%s", enc1, enc2)
+	}
+
+	spec, ok, err := sceneformat.ExtractAudioListener2D(&doc2.Layers[0].Objects[0])
+	if err != nil || !ok {
+		t.Fatalf("ExtractAudioListener2D = %+v, %v, %v", spec, ok, err)
+	}
+	if !spec.Current || spec.Near != 20 || spec.Far != 400 || spec.Rolloff != sound.RolloffInverse ||
+		spec.RolloffFactor != 2 || spec.PanWidth != 200 || !near32(spec.PanningStrength, 0.5) ||
+		!near32(spec.DopplerScale, 1.5) || !near32(spec.SpeedOfSound, 343) {
+		t.Fatalf("unexpected AudioListener2DSpec: %+v", spec)
+	}
+	specZero, ok, err := sceneformat.ExtractAudioListener2D(&doc2.Layers[0].Objects[1])
+	if err != nil || !ok || specZero.Current || !specZero.HasPanningStrength || specZero.PanningStrength != 0 {
+		t.Fatalf("expected explicit panningStrength: 0 on cutscene_ear, got %+v, %v, %v", specZero, ok, err)
+	}
+
+	// Strict YAML validation with exact line/column errors for both Parse and ParseWith.
+	badCases := []struct {
+		name     string
+		yaml     string
+		wantSub  string
+		wantLine int
+	}{
+		{
+			name:     "unknown field",
+			yaml:     "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: p\n        components:\n          audio_listener2d:\n            current: true\n            bogus: 1\n",
+			wantSub:  "bogus",
+			wantLine: 9,
+		},
+		{
+			name:     "invalid rolloff enum",
+			yaml:     "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: p\n        components:\n          audio_listener2d:\n            rolloff: cubic\n",
+			wantSub:  "rolloff",
+			wantLine: 8,
+		},
+		{
+			name:     "near exceeds far",
+			yaml:     "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: p\n        components:\n          audio_listener2d:\n            near: 200\n            far: 100\n",
+			wantSub:  "near",
+			wantLine: 8,
+		},
+		{
+			name:     "panningStrength out of range",
+			yaml:     "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: p\n        components:\n          audio_listener2d:\n            panningStrength: 1.5\n",
+			wantSub:  "panningStrength",
+			wantLine: 8,
+		},
+		{
+			name:     "negative speedOfSound",
+			yaml:     "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: p\n        components:\n          audio_listener2d:\n            speedOfSound: -10\n",
+			wantSub:  "speedOfSound",
+			wantLine: 8,
+		},
+	}
+	for _, tc := range badCases {
+		t.Run("Parse/"+tc.name, func(t *testing.T) {
+			_, err := sceneformat.Parse([]byte(tc.yaml))
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("Parse err = %v, want substring %q", err, tc.wantSub)
+			}
+			var le *loaderr.Error
+			if !errors.As(err, &le) || le.Line != tc.wantLine {
+				t.Fatalf("Parse error line = %v (err=%v), want line %d", le, err, tc.wantLine)
+			}
+		})
+		t.Run("ParseWith/"+tc.name, func(t *testing.T) {
+			_, err := sceneformat.ParseWith([]byte(tc.yaml), sceneformat.ParseOptions{Components: reg})
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("ParseWith err = %v, want substring %q", err, tc.wantSub)
+			}
+			var ce *sceneformat.ComponentError
+			if !errors.As(err, &ce) || ce.Line != tc.wantLine {
+				t.Fatalf("ParseWith ComponentError line = %v (err=%v), want line %d", ce, err, tc.wantLine)
+			}
+		})
+	}
+
+	// Runtime test: current: true selection, first-frame zero velocity (no teleport spike at x=500),
+	// moving audio_listener2d Doppler pitch shift, listener switch with zero spike, and camera fallback velocity Doppler.
+	app, mixer, fx := startTestSoundMixer(t)
+	resolver := soundAtlasResolver{
+		AtlasMap: sceneformat.AtlasMap{},
+		SoundMap: sceneformat.SoundMap{
+			"sounds/siren.sound.yaml": {Effect: fx},
+		},
+	}
+	built, err := sceneformat.Build(doc2, resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	built.SoundMixer = mixer
+
+	if active := built.ActiveAudioListener2D(); active == nil || active.ID != "player" {
+		t.Fatalf("ActiveAudioListener2D = %v, want player", active)
+	}
+
+	// Frame 1 at initial position x=500 (distance 100 to siren at x=600):
+	// Velocity MUST be (0, 0) on first frame (no teleport spike from origin!) and Rate MUST be 1.0.
+	// Pan = (100/200) * 0.5 = +0.25.
+	built.Update(100 * time.Millisecond)
+	app.Settle()
+	siren := built.Objects["siren"].SoundEmitter
+	if !siren.Playing() {
+		t.Fatal("siren should be playing")
+	}
+	if gotL := mixer.Listener2D(); gotL.Velocity != (math2d.Vec2{}) {
+		t.Fatalf("first-frame listener velocity = %+v, want zero (no teleport spike)", gotL.Velocity)
+	}
+	if !near32(siren.Playback().Rate(), 1.0) {
+		t.Fatalf("first-frame Doppler rate = %v, want 1.0", siren.Playback().Rate())
+	}
+	if !near32(siren.Playback().Pan(), 0.25) {
+		t.Fatalf("player audio_listener2d pan = %v, want 0.25", siren.Playback().Pan())
+	}
+
+	// Frame 2: move player toward siren from x=500 to x=510 over 100ms -> velocity (+100, 0).
+	// Doppler rate with dopplerScale=1.5, speedOfSound=343: (343 + 1.5*100) / 343 ≈ 1.437!
+	built.Objects["player"].Doc.X = 510
+	built.Objects["player"].Sync()
+	built.Update(100 * time.Millisecond)
+	app.Settle()
+	if gotL := mixer.Listener2D(); !near32(gotL.Velocity.X, 100) || gotL.Velocity.Y != 0 {
+		t.Fatalf("moving audio_listener2d velocity = %+v, want (100, 0)", gotL.Velocity)
+	}
+	if !(siren.Playback().Rate() > 1.4 && siren.Playback().Rate() < 1.5) {
+		t.Fatalf("approaching audio_listener2d Doppler rate = %v, want ~1.437", siren.Playback().Rate())
+	}
+
+	// Guard dt <= 0: produces zero velocity, never NaN/Inf.
+	built.Objects["player"].Doc.X = 520
+	built.Objects["player"].Sync()
+	built.Update(0)
+	app.Settle()
+	if gotL := mixer.Listener2D(); gotL.Velocity != (math2d.Vec2{}) {
+		t.Fatalf("dt=0 listener velocity = %+v, want zero", gotL.Velocity)
+	}
+
+	// Switch to cutscene_ear at x=1000: velocity MUST be (0, 0) on switch frame (no teleport spike!),
+	// and explicit panningStrength: 0 centers siren even though it's 400 units left.
+	if !built.SetCurrentAudioListener2D("cutscene_ear") {
+		t.Fatal("SetCurrentAudioListener2D(cutscene_ear) returned false")
+	}
+	built.Update(100 * time.Millisecond)
+	app.Settle()
+	if gotL := mixer.Listener2D(); gotL.Velocity != (math2d.Vec2{}) {
+		t.Fatalf("listener-switch velocity = %+v, want zero (no teleport spike)", gotL.Velocity)
+	}
+	if !near32(siren.Playback().Rate(), 1.0) {
+		t.Fatalf("listener-switch Doppler rate = %v, want 1.0", siren.Playback().Rate())
+	}
+	if siren.Playback().Pan() != 0 {
+		t.Fatalf("cutscene_ear panningStrength: 0 pan = %v, want 0", siren.Playback().Pan())
+	}
+
+	// Clear current listener -> falls back to Camera!
+	// First frame on camera at (500, 0) has zero velocity; second frame moving camera away to (490, 0) over 100ms
+	// computes camera velocity (-100, 0) and shifts Doppler rate below 1.0!
+	built.Camera.X = 500
+	built.SetCurrentAudioListener2D("")
+	if built.ActiveAudioListener2D() != nil {
+		t.Fatal("expected nil ActiveAudioListener2D after clearing")
+	}
+	built.Update(100 * time.Millisecond)
+	app.Settle()
+	if gotL := mixer.Listener2D(); gotL.Velocity != (math2d.Vec2{}) {
+		t.Fatalf("camera fallback first-frame velocity = %+v, want zero", gotL.Velocity)
+	}
+	built.Camera.X = 490
+	built.Update(100 * time.Millisecond)
+	app.Settle()
+	if gotL := mixer.Listener2D(); !near32(gotL.Velocity.X, -100) {
+		t.Fatalf("moving camera velocity = %+v, want (-100, 0)", gotL.Velocity)
+	}
+	if !(siren.Playback().Rate() < 0.8 && siren.Playback().Rate() > 0.6) {
+		t.Fatalf("receding camera Doppler rate = %v, want ~0.708", siren.Playback().Rate())
 	}
 }

@@ -117,6 +117,7 @@ func builtinComponentsSchema() *jsonschema.Schema {
 	_ = RegisterSmartObjectComponent(reg)
 	_ = RegisterBehaviorComponents(reg)
 	_ = RegisterSoundComponent(reg)
+	_ = RegisterAudioListener2DComponent(reg)
 	_ = RegisterPath2DComponents(reg)
 	_ = RegisterInputBehaviorComponents(reg)
 	_ = RegisterVCamComponents(reg)

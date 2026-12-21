@@ -739,7 +739,9 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	if ov.Skin != nil {
 		o.Skin = ov.Skin.Clone()
 	}
-	setPointer(&o.Sound, ov.Sound)
+	if ov.Sound != nil {
+		o.Sound = ov.Sound.Clone()
+	}
 	setPointer(&o.SoundZone, ov.SoundZone)
 	if ov.SoundPortal != nil {
 		o.SoundPortal = ov.SoundPortal.Clone()
@@ -990,7 +992,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.SmokeDomain = o.SmokeDomain.Clone()
 	out.CSG = cloneScene3D(o.CSG)
 	out.Skin = o.Skin.Clone()
-	out.Sound = clonePtr(o.Sound)
+	out.Sound = o.Sound.Clone()
 	out.SoundZone = clonePtr(o.SoundZone)
 	out.SoundPortal = o.SoundPortal.Clone()
 	out.AcousticMaterial = o.AcousticMaterial.Clone()
@@ -1076,7 +1078,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.SmokeDomain = ov.SmokeDomain.Clone()
 		c.CSG = cloneScene3D(ov.CSG)
 		c.Skin = ov.Skin.Clone()
-		c.Sound = clonePtr(ov.Sound)
+		c.Sound = ov.Sound.Clone()
 		c.SoundZone = clonePtr(ov.SoundZone)
 		c.SoundPortal = ov.SoundPortal.Clone()
 		c.AcousticMaterial = ov.AcousticMaterial.Clone()
