@@ -90,9 +90,14 @@ func DefaultAnalyserOptions() AnalyserOptions {
 //
 // Analyser implements BusEffect, StatefulBusEffect, and EffectInstance as a bit-transparent
 // pass-through tap attachable to any SoftwareMixer bus or SoftwareVoice, and also provides direct
-// Push and PushMono entry points for standalone callers. Audio writes publish wait-free into a
-// pre-allocated triple buffer so concurrent readers on game or UI goroutines are race-free and
-// zero-allocation when supplied with reusable destination slices.
+// Push and PushMono entry points for standalone callers.
+//
+// Concurrency contract: each Analyser supports a single active audio producer at a time (one
+// attached SoftwareMixer bus/SoftwareVoice EffectInstance or one goroutine calling Process, Push,
+// or PushMono). Audio writes publish wait-free into a pre-allocated triple buffer so any number of
+// concurrent readers on game or UI goroutines may call FrequencyData, FrequencyDataDB,
+// TimeDomainData, AverageFrequency, BandEnergy, RMS, Peak, and Reset safely without data races
+// and with zero heap allocations when supplied with reusable destination slices.
 type Analyser struct {
 	opts       AnalyserOptions
 	resetEpoch atomic.Uint64
@@ -117,10 +122,20 @@ func NewAnalyser(opts AnalyserOptions) *Analyser {
 	return a
 }
 
+func (a *Analyser) effectiveOptions() AnalyserOptions {
+	if a.opts.FFTSize > 0 {
+		return a.opts
+	}
+	return normalizeAnalyserOptions(a.opts)
+}
+
 // FFTSize returns the analyser's normalized power-of-two FFT window length in frames.
 func (a *Analyser) FFTSize() int {
 	if a == nil {
 		return 0
+	}
+	if ex := a.exchange.Load(); ex != nil {
+		return ex.fftSize
 	}
 	return a.opts.FFTSize
 }
@@ -130,6 +145,9 @@ func (a *Analyser) FFTSize() int {
 func (a *Analyser) FrequencyBinCount() int {
 	if a == nil {
 		return 0
+	}
+	if ex := a.exchange.Load(); ex != nil {
+		return ex.binCount
 	}
 	return a.opts.FFTSize / 2
 }
@@ -163,38 +181,52 @@ func (a *Analyser) Instance(sampleRate, channels int) EffectInstance {
 	if a == nil || !validStreamConfig(sampleRate, channels) {
 		return noopEffectInstance{}
 	}
+	opts := a.effectiveOptions()
 	ep := a.resetEpoch.Load()
-	ex := newAnalyserExchange(a.opts, sampleRate, channels, &a.resetEpoch, ep)
-	inst := newAnalyserInstance(a.opts, sampleRate, channels, ex, &a.resetEpoch, ep)
+	ex := newAnalyserExchange(opts, sampleRate, channels, &a.resetEpoch, ep)
+	inst := newAnalyserInstance(opts, sampleRate, channels, ex, &a.resetEpoch, ep)
 	a.exchange.Store(ex)
 	return inst
 }
 
 // Process analyzes an interleaved float32 PCM block without modifying a single bit of block,
-// satisfying EffectInstance with zero heap allocations.
+// satisfying EffectInstance with zero heap allocations. Any incomplete trailing frame is ignored.
 func (a *Analyser) Process(block []float32) {
-	if a == nil || a.direct == nil {
+	if a == nil || a.direct == nil || len(block) < a.direct.channels {
 		return
 	}
+	switched := a.exchange.Load() != a.direct.ex
+	if switched {
+		a.direct.clearStateInPlace()
+		a.direct.seenEpoch = a.resetEpoch.Load()
+	}
 	a.direct.Process(block)
+	if switched {
+		a.exchange.Store(a.direct.ex)
+	}
 }
 
 // Push feeds interleaved float32 PCM samples directly into a without modifying interleaved,
-// using a's configured channel count with zero heap allocations.
+// using a's configured channel count with zero heap allocations. Any incomplete trailing frame is ignored.
 func (a *Analyser) Push(interleaved []float32) {
-	if a == nil || a.direct == nil {
-		return
-	}
-	a.direct.Process(interleaved)
+	a.Process(interleaved)
 }
 
 // PushMono feeds mono float32 PCM samples directly into a without modifying samples,
 // with zero heap allocations.
 func (a *Analyser) PushMono(samples []float32) {
-	if a == nil || a.direct == nil {
+	if a == nil || a.direct == nil || len(samples) == 0 {
 		return
 	}
+	switched := a.exchange.Load() != a.direct.ex
+	if switched {
+		a.direct.clearStateInPlace()
+		a.direct.seenEpoch = a.resetEpoch.Load()
+	}
 	a.direct.processMono(samples)
+	if switched {
+		a.exchange.Store(a.direct.ex)
+	}
 }
 
 // ProcessSamples analyzes an interleaved float64 PCM buffer non-destructively (without modifying
@@ -203,9 +235,10 @@ func (a *Analyser) ProcessSamples(samples []float64, sampleRate, channels int) {
 	if a == nil || !validStreamConfig(sampleRate, channels) || len(samples) < channels {
 		return
 	}
+	opts := a.effectiveOptions()
 	ep := a.resetEpoch.Load()
-	ex := newAnalyserExchange(a.opts, sampleRate, channels, &a.resetEpoch, ep)
-	inst := newAnalyserInstance(a.opts, sampleRate, channels, ex, &a.resetEpoch, ep)
+	ex := newAnalyserExchange(opts, sampleRate, channels, &a.resetEpoch, ep)
+	inst := newAnalyserInstance(opts, sampleRate, channels, ex, &a.resetEpoch, ep)
 	a.exchange.Store(ex)
 	const chunkFrames = 256
 	buf := make([]float32, chunkFrames*channels)
@@ -296,8 +329,9 @@ func (a *Analyser) AverageFrequency() float32 {
 }
 
 // BandEnergy returns the mean normalized [0, 1] energy across FFT bins whose center frequencies
-// fall within [minHz, maxHz]. Invalid, non-finite, inverted, or out-of-range frequency bounds
-// return 0 cleanly without allocating.
+// fall within [minHz, maxHz]. When [minHz, maxHz] is a valid narrow sub-bin interval inside
+// [0, SampleRate/2) containing no bin center, it falls back to the nearest bin center. Invalid,
+// non-finite, inverted, or out-of-range frequency bounds return 0 cleanly without allocating.
 func (a *Analyser) BandEnergy(minHz, maxHz float64) float32 {
 	if a == nil {
 		return 0
@@ -358,7 +392,7 @@ func normalizeAnalyserOptions(opts AnalyserOptions) AnalyserOptions {
 	if opts.HasSmoothing {
 		if !finite(sm) || sm < 0 {
 			opts.Smoothing = 0
-		} else if sm >= 1 {
+		} else if sm > maxAnalyserSmoothing {
 			opts.Smoothing = maxAnalyserSmoothing
 		}
 	} else {
@@ -366,7 +400,7 @@ func normalizeAnalyserOptions(opts AnalyserOptions) AnalyserOptions {
 			opts.Smoothing = DefaultAnalyserSmoothing
 		} else if sm < 0 {
 			opts.Smoothing = 0
-		} else if sm >= 1 {
+		} else if sm > maxAnalyserSmoothing {
 			opts.Smoothing = maxAnalyserSmoothing
 		}
 	}
@@ -756,7 +790,7 @@ func (a *analyserInstance) syncReset() {
 // Process analyzes block non-destructively with zero heap allocations.
 func (a *analyserInstance) Process(block []float32) {
 	ch := a.channels
-	if ch <= 0 || len(block) < ch || len(block)%ch != 0 {
+	if ch <= 0 || len(block) < ch {
 		return
 	}
 	a.syncReset()
