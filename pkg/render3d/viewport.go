@@ -18,7 +18,7 @@ var ErrInvalidRenderTexture = errors.New("render3d: invalid render texture")
 // ErrInvalidViewport is wrapped by errors returned by [ViewportRect.Validate] and [ViewportRenderer] when a viewport rectangle, surface size, or camera view is invalid.
 var ErrInvalidViewport = errors.New("render3d: invalid viewport")
 
-// RenderTextureDesc configures an offscreen render-to-texture target created by [NewRenderTexture] (for mirrors, minimaps, portals, security cameras, or post-processing).
+// RenderTextureDesc configures an offscreen render-to-texture target created by [NewRenderTexture] (for mirrors, minimaps, portals, security cameras, layered passes, or post-processing).
 type RenderTextureDesc struct {
 	// Label names the offscreen target's GPU attachments in capture tools.
 	Label string
@@ -31,11 +31,19 @@ type RenderTextureDesc struct {
 	DepthFormat gpu.TextureFormat
 	// SampleCount sets MSAA sample count: 0 or 1 for single-sampled, or 4 for 4x MSAA with an automatic single-sampled resolve texture exposed via [RenderTexture.Texture] and [RenderTexture.GPUTexture].
 	SampleCount int
+	// MipLevels sets the number of mipmap levels allocated for the sampleable color texture. Zero defaults to 1 (or the full chain [gpu.MaxMipLevels](Width, Height) when GenerateMipmaps is true). Values exceeding [gpu.MaxMipLevels](Width, Height) are rejected.
+	MipLevels uint32
+	// GenerateMipmaps allocates a full mipmap chain when MipLevels is 0 and selects trilinear mipmap filtering by default in [RenderTexture.SamplerOptions] and [RenderTexture.Sampler]. Call [RenderTexture.GenerateMipmaps] or [RenderTexture.GenerateMipmapsPass] after rendering mip 0 to populate levels 1..MipLevels-1.
+	GenerateMipmaps bool
+	// Layers sets the array layer count: 0 or 1 creates a [gpu.Dim2D] target, and values > 1 create a [gpu.Dim2DArray] target (incompatible with SampleCount > 1 and bounded by [gpu.Limits].MaxTextureArrayLayers).
+	Layers uint32
+	// Sampler optionally overrides the default [SamplerOptions] returned by [RenderTexture.SamplerOptions] and [RenderTexture.Sampler]. When nil, [SamplerLinearClamp] (with linear mipmap filtering) is used.
+	Sampler *SamplerOptions
 	// Retained opts into automatic attachment recreation by NSGo after a GPU device loss so the RenderTexture and any [BindTexture] bind group built from [RenderTexture.GPUTexture] (with a retained sampler) stay valid.
 	Retained bool
 }
 
-// Validate checks that d specifies positive dimensions, a valid color format, an optional depth/stencil format, and a supported MSAA sample count (0, 1, or 4). Every error wraps [ErrInvalidRenderTexture].
+// Validate checks that d specifies positive dimensions, a valid color format, an optional depth/stencil format, a supported MSAA sample count (0, 1, or 4), valid mipmap level count, valid array layer configuration, and optional sampler options. Every error wraps [ErrInvalidRenderTexture].
 func (d RenderTextureDesc) Validate() error {
 	if d.Width == 0 || d.Height == 0 {
 		return fmt.Errorf("%w: dimensions %dx%d must be positive", ErrInvalidRenderTexture, d.Width, d.Height)
@@ -48,6 +56,17 @@ func (d RenderTextureDesc) Validate() error {
 	}
 	if d.SampleCount < 0 || (d.SampleCount > 1 && d.SampleCount != 4) {
 		return fmt.Errorf("%w: sample count %d must be 0, 1, or 4", ErrInvalidRenderTexture, d.SampleCount)
+	}
+	if maxMips := gpu.MaxMipLevels(d.Width, d.Height); d.MipLevels > maxMips {
+		return fmt.Errorf("%w: mip levels %d exceed maximum %d for %dx%d", ErrInvalidRenderTexture, d.MipLevels, maxMips, d.Width, d.Height)
+	}
+	if d.Layers > 1 && d.effectiveSampleCount() > 1 {
+		return fmt.Errorf("%w: array render texture with %d layers does not support %dx MSAA", ErrInvalidRenderTexture, d.Layers, d.effectiveSampleCount())
+	}
+	if d.Sampler != nil {
+		if err := d.Sampler.Validate(); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidRenderTexture, err)
+		}
 	}
 	return nil
 }
@@ -66,25 +85,158 @@ func (d RenderTextureDesc) effectiveSampleCount() int {
 	return d.SampleCount
 }
 
+func (d RenderTextureDesc) effectiveLayers() uint32 {
+	if d.Layers <= 1 {
+		return 1
+	}
+	return d.Layers
+}
+
+func effectiveRenderTextureMipLevels(w, h, requested uint32, autoMips bool) uint32 {
+	maxMips := gpu.MaxMipLevels(w, h)
+	if requested == 0 {
+		if autoMips {
+			return maxMips
+		}
+		return 1
+	}
+	return min(requested, maxMips)
+}
+
+func (d RenderTextureDesc) effectiveMipLevels() uint32 {
+	return effectiveRenderTextureMipLevels(d.Width, d.Height, d.MipLevels, d.GenerateMipmaps)
+}
+
 // RenderTexture is a scope-owned offscreen GPU render target whose color output is directly sampleable as a material texture via [RenderTexture.GPUTexture] and [BindTexture].
 //
 // Its underlying [*gpu.RenderTarget] belongs to the [*core.Scope] passed to [NewRenderTexture] and is released when that scope is disposed or earlier via [RenderTexture.Close]. Use it from the engine goroutine, like the [gpu.Device] it came from.
 type RenderTexture struct {
 	cx *core.Scope
 	// owner is a child of cx that holds only the current target's cleanups. gpu registers a cleanup on the scope for every texture it creates and closing the texture early does not remove it, so Resize disposes the old target's child scope instead of letting cx collect one set of cleanups per resize (nsgo-dev/nsgo#2339). It is nil when cx is nil.
-	owner        *core.Scope
-	target       *gpu.RenderTarget
-	gpuTex       *GPUTexture
-	label        string
-	width        uint32
-	height       uint32
-	colorFormat  gpu.TextureFormat
-	depthFormat  gpu.TextureFormat
-	sampleCount  int
-	retained     bool
-	generation   uint64
-	colorTrackID uint64
-	depthTrackID uint64
+	owner          *core.Scope
+	target         *gpu.RenderTarget
+	gpuTex         *GPUTexture
+	label          string
+	width          uint32
+	height         uint32
+	colorFormat    gpu.TextureFormat
+	depthFormat    gpu.TextureFormat
+	sampleCount    int
+	mipLevels      uint32
+	requestedMips  uint32
+	autoMips       bool
+	layers         uint32
+	retained       bool
+	hasSamplerOpts bool
+	samplerOpts    SamplerOptions
+	sampler        *GPUSampler
+	mipGen         *mipDownsampler
+	generation     uint64
+	colorTrackID   uint64
+	depthTrackID   uint64
+}
+
+func createRenderTextureTarget(owner *core.Scope, dev *gpu.Device, label string, w, h, mipLevels, layers uint32, colorFmt, depthFmt gpu.TextureFormat, samples int, retained bool) (*gpu.RenderTarget, error) {
+	if mipLevels <= 1 && layers <= 1 {
+		return dev.CreateRenderTarget(owner, gpu.RenderTargetDesc{
+			Label:       label,
+			Width:       w,
+			Height:      h,
+			ColorFormat: colorFmt,
+			DepthFormat: depthFmt,
+			SampleCount: samples,
+			Retained:    retained,
+		})
+	}
+	var colorTex, resolveTex, depthTex *gpu.Texture
+	closeAll := func() {
+		for _, t := range []*gpu.Texture{colorTex, resolveTex, depthTex} {
+			if t != nil {
+				_ = t.Close()
+			}
+		}
+	}
+	dim := gpu.Dim2D
+	if layers > 1 {
+		dim = gpu.Dim2DArray
+	}
+	var err error
+	if samples > 1 {
+		colorTex, err = dev.CreateTexture(owner, gpu.TextureDesc{
+			Label:       label + ".color",
+			Dimension:   gpu.Dim2D,
+			Width:       w,
+			Height:      h,
+			Layers:      1,
+			MipLevels:   1,
+			SampleCount: samples,
+			Format:      colorFmt,
+			Usage:       gpu.TextureRenderAttachment,
+			Retained:    retained,
+		})
+		if err != nil {
+			return nil, err
+		}
+		resolveTex, err = dev.CreateTexture(owner, gpu.TextureDesc{
+			Label:     label + ".resolve",
+			Dimension: gpu.Dim2D,
+			Width:     w,
+			Height:    h,
+			Layers:    1,
+			MipLevels: mipLevels,
+			Format:    colorFmt,
+			Usage:     gpu.TextureRenderAttachment | gpu.TextureSampled | gpu.TextureCopySrc,
+			Retained:  retained,
+		})
+		if err != nil {
+			closeAll()
+			return nil, err
+		}
+	} else {
+		colorTex, err = dev.CreateTexture(owner, gpu.TextureDesc{
+			Label:     label + ".color",
+			Dimension: dim,
+			Width:     w,
+			Height:    h,
+			Layers:    layers,
+			MipLevels: mipLevels,
+			Format:    colorFmt,
+			Usage:     gpu.TextureRenderAttachment | gpu.TextureSampled | gpu.TextureCopySrc,
+			Retained:  retained,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	if depthFmt != gpu.FormatUndefined {
+		depthUsage := gpu.TextureRenderAttachment | gpu.TextureSampled | gpu.TextureCopySrc
+		if samples > 1 {
+			depthUsage = gpu.TextureRenderAttachment
+		}
+		depthTex, err = dev.CreateTexture(owner, gpu.TextureDesc{
+			Label:       label + ".depth",
+			Dimension:   gpu.Dim2D,
+			Width:       w,
+			Height:      h,
+			Layers:      1,
+			MipLevels:   1,
+			SampleCount: samples,
+			Format:      depthFmt,
+			Usage:       depthUsage,
+			Retained:    retained,
+		})
+		if err != nil {
+			closeAll()
+			return nil, err
+		}
+	}
+	return &gpu.RenderTarget{
+		Color:   colorTex,
+		Resolve: resolveTex,
+		Depth:   depthTex,
+		Width:   w,
+		Height:  h,
+	}, nil
 }
 
 // NewRenderTexture validates desc and allocates an offscreen [RenderTexture] on dev, scoped to cx (nil for headless tests closed explicitly). Invalid descriptors return an error wrapping [ErrInvalidRenderTexture] before creating any GPU resource; a nil or lost device returns [gpu.ErrDeviceLost].
@@ -95,43 +247,51 @@ func NewRenderTexture(cx *core.Scope, dev *gpu.Device, desc RenderTextureDesc) (
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
+	layers := desc.effectiveLayers()
+	if layers > 1 {
+		if maxLayers := dev.Limits().MaxTextureArrayLayers; maxLayers > 0 && layers > maxLayers {
+			return nil, fmt.Errorf("%w: array layers %d exceed device limit %d", ErrInvalidRenderTexture, layers, maxLayers)
+		}
+	}
 	label := desc.Label
 	if label == "" {
 		label = "render3d.render_texture"
 	}
 	colorFmt := desc.effectiveColorFormat()
 	samples := desc.effectiveSampleCount()
+	mipLevels := desc.effectiveMipLevels()
 	owner := childScope(cx)
-	target, err := dev.CreateRenderTarget(owner, gpu.RenderTargetDesc{
-		Label:       label,
-		Width:       desc.Width,
-		Height:      desc.Height,
-		ColorFormat: colorFmt,
-		DepthFormat: desc.DepthFormat,
-		SampleCount: samples,
-		Retained:    desc.Retained,
-	})
+	target, err := createRenderTextureTarget(owner, dev, label, desc.Width, desc.Height, mipLevels, layers, colorFmt, desc.DepthFormat, samples, desc.Retained)
 	if err != nil {
 		disposeScope(owner)
 		return nil, err
 	}
-	colorID, depthID := trackRenderTargetAttachments(owner, label, "render_target", desc.Width, desc.Height, colorFmt, desc.DepthFormat, samples)
-	return &RenderTexture{
-		cx:           cx,
-		owner:        owner,
-		target:       target,
-		gpuTex:       wrapRenderTargetSampleTexture(target, desc.Width, desc.Height, colorFmt),
-		label:        label,
-		width:        desc.Width,
-		height:       desc.Height,
-		colorFormat:  colorFmt,
-		depthFormat:  desc.DepthFormat,
-		sampleCount:  samples,
-		retained:     desc.Retained,
-		generation:   1,
-		colorTrackID: colorID,
-		depthTrackID: depthID,
-	}, nil
+	colorID, depthID := trackRenderTextureAttachments(owner, label, "render_target", desc.Width, desc.Height, mipLevels, layers, colorFmt, desc.DepthFormat, samples)
+	rt := &RenderTexture{
+		cx:            cx,
+		owner:         owner,
+		target:        target,
+		gpuTex:        wrapRenderTargetSampleTexture(target, desc.Width, desc.Height, mipLevels, layers, colorFmt),
+		label:         label,
+		width:         desc.Width,
+		height:        desc.Height,
+		colorFormat:   colorFmt,
+		depthFormat:   desc.DepthFormat,
+		sampleCount:   samples,
+		mipLevels:     mipLevels,
+		requestedMips: desc.MipLevels,
+		autoMips:      desc.GenerateMipmaps,
+		layers:        layers,
+		retained:      desc.Retained,
+		generation:    1,
+		colorTrackID:  colorID,
+		depthTrackID:  depthID,
+	}
+	if desc.Sampler != nil {
+		rt.hasSamplerOpts = true
+		rt.samplerOpts = *desc.Sampler
+	}
+	return rt, nil
 }
 
 func childScope(cx *core.Scope) *core.Scope {
@@ -147,7 +307,7 @@ func disposeScope(cx *core.Scope) {
 	}
 }
 
-func wrapRenderTargetSampleTexture(target *gpu.RenderTarget, w, h uint32, format gpu.TextureFormat) *GPUTexture {
+func wrapRenderTargetSampleTexture(target *gpu.RenderTarget, w, h, mipLevels, layers uint32, format gpu.TextureFormat) *GPUTexture {
 	if target == nil {
 		return nil
 	}
@@ -162,7 +322,8 @@ func wrapRenderTargetSampleTexture(target *gpu.RenderTarget, w, h uint32, format
 		tex:       sampleTex,
 		width:     w,
 		height:    h,
-		mipLevels: 1,
+		mipLevels: max(mipLevels, 1),
+		layers:    max(layers, 1),
 		format:    format,
 	}
 }
@@ -257,6 +418,74 @@ func (rt *RenderTexture) SampleCount() int {
 	return rt.sampleCount
 }
 
+// MipLevels returns the number of mipmap levels allocated for rt's sampleable color texture, or zero for a nil receiver.
+func (rt *RenderTexture) MipLevels() uint32 {
+	if rt == nil {
+		return 0
+	}
+	return rt.mipLevels
+}
+
+// Layers returns the number of array layers (1 for a 2D target, > 1 for a 2D array target), or zero for a nil receiver.
+func (rt *RenderTexture) Layers() uint32 {
+	if rt == nil {
+		return 0
+	}
+	return rt.layers
+}
+
+// MipSize returns the width and height in pixels of mip level mip, or (0, 0) when rt is nil or mip is out of range.
+func (rt *RenderTexture) MipSize(mip uint32) (uint32, uint32) {
+	if rt == nil || mip >= rt.mipLevels || rt.width == 0 || rt.height == 0 {
+		return 0, 0
+	}
+	return gpu.MipSize(rt.width, rt.height, mip)
+}
+
+// SamplerOptions returns the [SamplerOptions] configured for sampling rt (defaulting to [SamplerLinearClamp], which enables linear mipmap filtering when rt has mipmaps).
+func (rt *RenderTexture) SamplerOptions() SamplerOptions {
+	if rt == nil {
+		return SamplerLinearClamp()
+	}
+	if rt.hasSamplerOpts {
+		opts := rt.samplerOpts
+		if opts.Label == "" {
+			opts.Label = rt.label + ".sampler"
+		}
+		if rt.retained {
+			opts.Retained = true
+		}
+		return opts
+	}
+	opts := SamplerLinearClamp()
+	opts.Label = rt.label + ".sampler"
+	opts.Retained = rt.retained
+	return opts
+}
+
+// Sampler returns a lazily created [*GPUSampler] configured with [RenderTexture.SamplerOptions] (linear min/mag/mipmap filtering by default so minification samples mip > 0). The sampler is owned by rt and released by [RenderTexture.Close].
+func (rt *RenderTexture) Sampler(dev *gpu.Device) (*GPUSampler, error) {
+	if rt == nil || !rt.Valid() {
+		return nil, fmt.Errorf("%w: render texture is not valid", ErrInvalidRenderTexture)
+	}
+	if dev == nil || dev.IsLost() {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if rt.sampler != nil && rt.sampler.Valid() {
+		return rt.sampler, nil
+	}
+	if rt.sampler != nil {
+		_ = rt.sampler.Close()
+		rt.sampler = nil
+	}
+	samp, err := NewGPUSampler(rt.cx, dev, rt.SamplerOptions())
+	if err != nil {
+		return nil, err
+	}
+	rt.sampler = samp
+	return samp, nil
+}
+
 // Generation returns a monotonic counter starting at 1 that increments whenever [RenderTexture.Resize] replaces the underlying GPU textures, letting callers detect when cached [BindTexture] bind groups must be rebuilt.
 func (rt *RenderTexture) Generation() uint64 {
 	if rt == nil {
@@ -265,24 +494,13 @@ func (rt *RenderTexture) Generation() uint64 {
 	return rt.generation
 }
 
-// ByteSize returns the approximate GPU memory occupied by rt's attachments (color, MSAA resolve when present, and optional depth), for [RenderStats] and [Budget] accounting. It is zero for a nil receiver.
+// ByteSize returns the approximate GPU memory occupied by rt's attachments (color across all mip levels and layers, MSAA resolve when present, and optional depth), for [RenderStats] and [Budget] accounting. It is zero for a nil receiver.
 func (rt *RenderTexture) ByteSize() uint64 {
 	if rt == nil || rt.width == 0 || rt.height == 0 {
 		return 0
 	}
-	samples := uint64(max(rt.sampleCount, 1))
-	var total uint64
-	if rt.colorFormat != gpu.FormatUndefined {
-		colorBytes := rt.colorFormat.ByteSize(rt.width, rt.height)
-		total += colorBytes * samples
-		if samples > 1 {
-			total += colorBytes
-		}
-	}
-	if rt.depthFormat != gpu.FormatUndefined {
-		total += rt.depthFormat.ByteSize(rt.width, rt.height) * samples
-	}
-	return total
+	colorBytes, depthBytes := renderTextureAttachmentBytes(rt.width, rt.height, rt.mipLevels, rt.layers, rt.colorFormat, rt.depthFormat, rt.sampleCount)
+	return colorBytes + depthBytes
 }
 
 // Valid reports whether rt is open and its underlying GPU attachments belong to a live device.
@@ -290,7 +508,7 @@ func (rt *RenderTexture) Valid() bool {
 	return rt != nil && rt.target.Valid()
 }
 
-// Resize reallocates rt's offscreen attachments to width x height on dev, preserving format, sample count, label, retained flag, and owning scope.
+// Resize reallocates rt's offscreen attachments to width x height on dev, preserving format, sample count, layer count, mipmap policy, label, retained flag, and owning scope.
 //
 // When rt is already valid at width x height, Resize is a no-op and returns (false, nil). If allocation of the replacement target fails, the previous target remains intact. On success, the previous target is closed, Generation increments, and (true, nil) is returned so callers know to rebind any [BindTexture] bind groups referencing the prior texture.
 func (rt *RenderTexture) Resize(dev *gpu.Device, width, height uint32) (bool, error) {
@@ -309,30 +527,29 @@ func (rt *RenderTexture) Resize(dev *gpu.Device, width, height uint32) (bool, er
 	if rt.cx != nil && rt.cx.Disposed() {
 		return false, fmt.Errorf("%w: owning scope is disposed", ErrInvalidRenderTexture)
 	}
+	nextMips := effectiveRenderTextureMipLevels(width, height, rt.requestedMips, rt.autoMips)
 	nextOwner := childScope(rt.cx)
-	next, err := dev.CreateRenderTarget(nextOwner, gpu.RenderTargetDesc{
-		Label:       rt.label,
-		Width:       width,
-		Height:      height,
-		ColorFormat: rt.colorFormat,
-		DepthFormat: rt.depthFormat,
-		SampleCount: rt.sampleCount,
-		Retained:    rt.retained,
-	})
+	next, err := createRenderTextureTarget(nextOwner, dev, rt.label, width, height, nextMips, rt.layers, rt.colorFormat, rt.depthFormat, rt.sampleCount, rt.retained)
 	if err != nil {
 		disposeScope(nextOwner)
 		return false, err
 	}
 	old, oldOwner := rt.target, rt.owner
 	oldColorID, oldDepthID := rt.colorTrackID, rt.depthTrackID
+	oldMipGen := rt.mipGen
 	rt.target, rt.owner = next, nextOwner
+	rt.mipGen = nil
 	rt.width = width
 	rt.height = height
-	rt.gpuTex = wrapRenderTargetSampleTexture(next, width, height, rt.colorFormat)
+	rt.mipLevels = nextMips
+	rt.gpuTex = wrapRenderTargetSampleTexture(next, width, height, nextMips, rt.layers, rt.colorFormat)
 	rt.generation++
-	rt.colorTrackID, rt.depthTrackID = trackRenderTargetAttachments(nextOwner, rt.label, "render_target", width, height, rt.colorFormat, rt.depthFormat, rt.sampleCount)
+	rt.colorTrackID, rt.depthTrackID = trackRenderTextureAttachments(nextOwner, rt.label, "render_target", width, height, nextMips, rt.layers, rt.colorFormat, rt.depthFormat, rt.sampleCount)
 	untrackGPUResource(oldColorID)
 	untrackGPUResource(oldDepthID)
+	if oldMipGen != nil {
+		_ = oldMipGen.Close()
+	}
 	if old != nil {
 		_ = old.Close()
 	}
@@ -340,25 +557,53 @@ func (rt *RenderTexture) Resize(dev *gpu.Device, width, height uint32) (bool, er
 	return true, nil
 }
 
-// PassDesc builds a [gpu.RenderPassDesc] targeting rt's color (and optional resolve and depth/stencil) attachments, clearing color to clearColor and depth to clearDepth.
+// PassDesc builds a [gpu.RenderPassDesc] targeting rt's color (and optional resolve and depth/stencil) attachments at mip 0, layer 0, clearing color to clearColor and depth to clearDepth.
 func (rt *RenderTexture) PassDesc(label string, clearColor core.Color, clearDepth float32) gpu.RenderPassDesc {
 	if rt == nil || rt.target == nil {
 		return gpu.RenderPassDesc{Label: label}
 	}
+	desc, err := rt.PassDescFor(0, 0, label, clearColor, clearDepth)
+	if err != nil {
+		return gpu.RenderPassDesc{Label: label}
+	}
+	return desc
+}
+
+// PassDescFor builds a [gpu.RenderPassDesc] targeting a specific mip level and array layer of rt, clearing color to clearColor and (on mip 0 when a depth attachment exists) depth to clearDepth.
+//
+// Rendering to mip > 0 targets the single-sampled color/resolve texture and omits any full-resolution depth attachment so attachment dimensions always match. Returns an error wrapping [ErrInvalidRenderTexture] when rt is nil/invalid or mip/layer is out of bounds.
+func (rt *RenderTexture) PassDescFor(mip, layer uint32, label string, clearColor core.Color, clearDepth float32) (gpu.RenderPassDesc, error) {
+	if rt == nil || !rt.Valid() {
+		return gpu.RenderPassDesc{}, fmt.Errorf("%w: render texture is not valid", ErrInvalidRenderTexture)
+	}
+	if mip >= rt.mipLevels {
+		return gpu.RenderPassDesc{}, fmt.Errorf("%w: mip level %d out of range [0, %d)", ErrInvalidRenderTexture, mip, rt.mipLevels)
+	}
+	if layer >= rt.layers {
+		return gpu.RenderPassDesc{}, fmt.Errorf("%w: array layer %d out of range [0, %d)", ErrInvalidRenderTexture, layer, rt.layers)
+	}
 	if label == "" {
 		label = rt.label
+	}
+	colorTex := rt.target.Color
+	resolveTex := rt.target.Resolve
+	if mip > 0 {
+		colorTex = rt.Texture()
+		resolveTex = nil
 	}
 	desc := gpu.RenderPassDesc{
 		Label: label,
 		ColorAttachments: []gpu.ColorAttachment{{
-			Texture:       rt.target.Color,
-			ResolveTarget: rt.target.Resolve,
+			Texture:       colorTex,
+			ResolveTarget: resolveTex,
+			MipLevel:      mip,
+			ArrayLayer:    layer,
 			LoadOp:        gpu.LoadClear,
 			StoreOp:       gpu.StoreStore,
 			ClearColor:    clearColor,
 		}},
 	}
-	if rt.target.Depth != nil {
+	if mip == 0 && rt.target.Depth != nil {
 		ds := &gpu.DepthStencilAttachment{
 			Texture:      rt.target.Depth,
 			DepthLoadOp:  gpu.LoadClear,
@@ -371,15 +616,27 @@ func (rt *RenderTexture) PassDesc(label string, clearColor core.Color, clearDept
 		}
 		desc.DepthStencil = ds
 	}
-	return desc
+	return desc, nil
 }
 
-// BeginPass begins a [gpu.RenderPass] on enc targeting rt, clearing color to clearColor and depth (when present) to 1. It returns nil if enc is nil or rt is not valid.
+// BeginPass begins a [gpu.RenderPass] on enc targeting rt (mip 0, layer 0), clearing color to clearColor and depth (when present) to 1. It returns nil if enc is nil or rt is not valid.
 func (rt *RenderTexture) BeginPass(enc *gpu.Encoder, clearColor core.Color) *gpu.RenderPass {
 	if enc == nil || !rt.Valid() {
 		return nil
 	}
 	return enc.BeginRenderPass(rt.PassDesc(rt.label, clearColor, 1))
+}
+
+// BeginPassFor begins a [gpu.RenderPass] on enc targeting (mip, layer) of rt, clearing color to clearColor and (on mip 0 when present) depth to 1.
+func (rt *RenderTexture) BeginPassFor(enc *gpu.Encoder, mip, layer uint32, clearColor core.Color) (*gpu.RenderPass, error) {
+	if enc == nil {
+		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil encoder"}
+	}
+	desc, err := rt.PassDescFor(mip, layer, rt.label, clearColor, 1)
+	if err != nil {
+		return nil, err
+	}
+	return enc.BeginRenderPass(desc), nil
 }
 
 // BeginFramePass begins a [gpu.RenderPass] on frame targeting rt, clearing color to clearColor and depth (when present) to 1. It returns nil if frame is nil or rt is not valid.
@@ -390,19 +647,89 @@ func (rt *RenderTexture) BeginFramePass(frame *gpu.Frame, clearColor core.Color)
 	return frame.BeginRenderPass(rt.PassDesc(rt.label, clearColor, 1))
 }
 
-// Close releases rt's underlying GPU attachments immediately rather than waiting for its owning scope to dispose. It is safe to call on a nil receiver or more than once.
-func (rt *RenderTexture) Close() error {
-	if rt == nil || rt.target == nil {
+// GenerateMipmaps populates mip levels 1..MipLevels-1 from mip 0 across every array layer of rt.
+//
+// When dev supports [gpu.Features].MipmapGeneration, GenerateMipmaps delegates to [gpu.Device.GenerateMipmaps]. Otherwise (or if the backend reports [gpu.ErrUnsupported]), it runs a pass-ordered fullscreen 2x2 box-downsample shader chain via [RenderTexture.GenerateMipmapsPass] and submits it on dev. Call after submitting the pass that rendered mip 0; for mid-encoder pass-ordered mipmap generation within the same submission, call [RenderTexture.GenerateMipmapsPass].
+func (rt *RenderTexture) GenerateMipmaps(dev *gpu.Device) error {
+	if rt == nil || !rt.Valid() {
+		return fmt.Errorf("%w: render texture is not valid", ErrInvalidRenderTexture)
+	}
+	if dev == nil || dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if rt.mipLevels <= 1 {
 		return nil
+	}
+	tex := rt.Texture()
+	if dev.Features().MipmapGeneration {
+		err := dev.GenerateMipmaps(tex)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, gpu.ErrUnsupported) {
+			return err
+		}
+	}
+	enc := dev.BeginEncoder()
+	if err := rt.GenerateMipmapsPass(dev, enc); err != nil {
+		return err
+	}
+	dev.Submit(enc.Finish())
+	return nil
+}
+
+// GenerateMipmapsPass records pass-ordered fullscreen 2x2 box-downsample render passes on target (a [*gpu.Encoder] or [*gpu.Frame]) populating mip levels 1..MipLevels-1 from mip 0 across every array layer of rt.
+//
+// Because each downsample writes through per-mip scratch textures rather than binding rt as both sampled input and color attachment in the same pass, GenerateMipmapsPass works across every GPU backend (including WebGPU, Metal, Direct3D 11, OpenGL, WebGL 2, and the software device) and executes strictly in render-pass order within the same encoder.
+func (rt *RenderTexture) GenerateMipmapsPass(dev *gpu.Device, target RenderPassTarget) error {
+	if rt == nil || !rt.Valid() {
+		return fmt.Errorf("%w: render texture is not valid", ErrInvalidRenderTexture)
+	}
+	if dev == nil || dev.IsLost() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
+	}
+	if isNilPassTarget(target) {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: nil render pass target"}
+	}
+	if rt.mipLevels <= 1 {
+		return nil
+	}
+	if rt.mipGen == nil {
+		rt.mipGen = newMipDownsampler(rt.owner, rt.label+".mipgen", rt.retained)
+	}
+	return rt.mipGen.Record(dev, target, rt.Texture())
+}
+
+// Close releases rt's underlying GPU attachments, cached sampler, and mipmap helper resources immediately rather than waiting for its owning scope to dispose. It is safe to call on a nil receiver or more than once.
+func (rt *RenderTexture) Close() error {
+	if rt == nil {
+		return nil
+	}
+	var first error
+	record := func(err error) {
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	if rt.mipGen != nil {
+		record(rt.mipGen.Close())
+		rt.mipGen = nil
+	}
+	if rt.sampler != nil {
+		record(rt.sampler.Close())
+		rt.sampler = nil
+	}
+	if rt.target == nil {
+		return first
 	}
 	untrackGPUResource(rt.colorTrackID)
 	untrackGPUResource(rt.depthTrackID)
 	rt.colorTrackID = 0
 	rt.depthTrackID = 0
-	err := rt.target.Close()
+	record(rt.target.Close())
 	disposeScope(rt.owner)
 	rt.owner = nil
-	return err
+	return first
 }
 
 // ViewportRect describes a normalized sub-rectangle of a render target in [0, 1] top-left coordinates (matching NSGo's GPU viewport and scissor convention), together with its clip-depth range [MinDepth, MaxDepth].

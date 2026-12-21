@@ -283,6 +283,7 @@ type GPUTexture struct {
 	width     uint32
 	height    uint32
 	mipLevels uint32
+	layers    uint32
 	format    gpu.TextureFormat
 	trackID   uint64
 	cpuPixels []byte
@@ -423,6 +424,14 @@ func (t *GPUTexture) MipLevels() uint32 {
 	return t.mipLevels
 }
 
+// Layers returns the number of array layers (1 for standard 2D textures), or zero for a nil receiver.
+func (t *GPUTexture) Layers() uint32 {
+	if t == nil {
+		return 0
+	}
+	return max(t.layers, 1)
+}
+
 // Format returns the GPU texture format, or [gpu.FormatUndefined] for a nil receiver.
 func (t *GPUTexture) Format() gpu.TextureFormat {
 	if t == nil {
@@ -436,17 +445,17 @@ func (t *GPUTexture) SRGB() bool {
 	return t != nil && t.format.IsSRGB()
 }
 
-// ByteSize returns the total GPU memory across all uploaded mipmap levels, for [RenderStats] and [Budget] accounting. It is zero for a nil texture.
+// ByteSize returns the total GPU memory across all uploaded mipmap levels and array layers, for [RenderStats] and [Budget] accounting. It is zero for a nil texture.
 func (t *GPUTexture) ByteSize() uint64 {
 	if t == nil || t.width == 0 || t.height == 0 {
 		return 0
 	}
-	var total uint64
-	for lvl := range t.mipLevels {
+	var perLayer uint64
+	for lvl := range max(t.mipLevels, 1) {
 		mw, mh := gpu.MipSize(t.width, t.height, lvl)
-		total += t.format.ByteSize(mw, mh)
+		perLayer += t.format.ByteSize(mw, mh)
 	}
-	return total
+	return perLayer * uint64(max(t.layers, 1))
 }
 
 // Valid reports whether the texture is open and belongs to a live device.
