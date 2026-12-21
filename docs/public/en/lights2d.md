@@ -45,14 +45,14 @@ lighting.Draw(d, worldBounds)
 ```
 
 - **Overlay (`Mode: lights2d.Overlay`, the zero value and default)**: draws `Ambient` as a darkness tint with source-over followed by each light directly onto the canvas without an offscreen buffer, saving memory and fill rate on cheap devices. In `Overlay` mode, additive glows default to `core.CompositeLighter` when `Scene.LightComposite` is unset (`0`); assign `core.CompositeScreen` or call `lighting.SetLightComposite(core.CompositeSourceOver)` to customize it, and query the active op with `lighting.EffectiveLightComposite()`.
-- **Multiplied light buffer (`Mode: lights2d.Multiply`, opt-in)**: `Scene.Draw` renders `Ambient` (as an opaque baseline light color scaled by its alpha, so a zero `Ambient` leaves everything outside the lights black) plus all active lights into a content-hashed offscreen light buffer (`core.OffscreenCanvas`) and composites it over the lit layers using `core.CompositeMultiply`. Colors tint accurately (a red light over a blue wall stays dark instead of turning pink-white), and static frames reuse the cached offscreen buffer without re-rendering. Set `Scene.BufferScale` (for example `0.5`) to render the light buffer at lower resolution on mobile GPUs. A scene built from `*.scene.yaml` keeps the `Overlay` default, so its `ambientColor` keeps its darkness-tint meaning; set `built.Lights2D.Mode = lights2d.Multiply` in Go to opt in (`SyncLights2D` keeps the mode).
+- **Multiplied light buffer (`Mode: lights2d.Multiply`, opt-in)**: `Scene.Draw` renders `Ambient` (as an opaque baseline light color scaled by its alpha, so a zero `Ambient` leaves everything outside the lights black) plus all active lights into a content-hashed offscreen light buffer (`core.OffscreenCanvas`) and composites it over the lit layers using `core.CompositeMultiply`. Colors tint accurately (a red light over a blue wall stays dark instead of turning pink-white), and static frames reuse the cached offscreen buffer without re-rendering. Set `Scene.BufferScale` (for example `0.5`) to render the light buffer at lower resolution on mobile GPUs. A scene built from `*.scene.yaml` keeps the `Overlay` default unless `lighting2d:` configures `mode: multiply`, `bufferScale`, or `lightComposite` (`SyncLights2D` preserves Go overrides until `Doc.Lighting2D` changes).
 - **Point, spot, textured, and directional lights**:
   - `NewLight(x, y, radius, color)` creates an enabled omnidirectional light with `Intensity: 1` and quadratic `Falloff: 2`.
   - Setting `ConeSpread` in `(0, 2*math.Pi)` turns a light into a directional spotlight with smoothstep angular falloff around `ConeAngle` (approximated by 16 concentric nested radial-gradient wedges).
-  - Setting `Light.Texture` replaces the analytic radial gradient with a cookie image centered at `(X, Y)`, rotated by `ConeAngle`, tinted by `Color` and `Intensity`, and scaled by `TextureScale` (values `<= 0` default to `1`).
+  - Setting `Light.Texture` replaces the analytic radial gradient with a cookie image centered at `(X, Y)` plus `Light.TextureOffset` (in light-local coordinates rotated by `ConeAngle`), tinted by `Color` and `Intensity`, and scaled by `TextureScale` (values `<= 0` default to `1`). Shadows are still cast from `(X, Y)`, independent of `TextureOffset`.
   - `DirectionalLight{Angle, Color, Energy, MaxDistance}` illuminates the entire viewport along `Angle` (radians: `0 = +X`, `pi/2 = +Y`) and extrudes parallel shadows up to `MaxDistance` (or the view diagonal when `<= 0`). `Disabled: true` turns a directional light off so zero-initialized struct literals are active immediately.
 - **Blend modes (`Blend`)**: set `Light.Blend` or `DirectionalLight.Blend` to `BlendAdd` (default), `BlendSubtract` (darkens lit areas, clamped at `0`), or `BlendMix` (alpha-blends toward the light's color).
-- Query exact CPU illumination at any world coordinate with `light.AttenuationAt(x, y)`, `scene.EvaluateAt(x, y)`, or `scene.EvaluateAtMask(x, y, itemMask)`.
+- Query exact CPU illumination at any world coordinate with `light.AttenuationAt(x, y)`, `scene.EvaluateAt(x, y)`, `scene.EvaluateAtMask(x, y, itemMask)`, or `scene.EvaluateAtRange(x, y, itemMask, rf)`.
 
 | Before (`Mode: Overlay`) | After (`Mode: Multiply` light buffer) |
 | --- | --- |
@@ -64,25 +64,30 @@ Use 32-bit bitmasks to spare unlit layers or isolate lights and shadows per laye
 
 - **`scene.Layer.LightMask`** (defaults to `1` via `NewLayer`, `NewParallaxLayer`, or an unset struct literal): call `layer.SetLightMask(0)` to mark a layer explicitly **unlit** or `layer.SetLightMask(1 << 1)` to assign custom mask bits. `scene.Scene.DrawLit(d, drawLight)` draws the layers in their usual order: consecutive world layers with the same `EffectiveLightMask()` are lit together right after they draw, while unlit world layers (`EffectiveLightMask() == 0`) and `SpaceScreen` layers keep their place and are never lit. A run drawn above unlit content or an earlier run is lit in an offscreen surface (when the camera has a size), so the light pass does not darken what lies beneath.
 - **`Light.ItemMask` / `DirectionalLight.ItemMask`**: `0` illuminates every lit layer; non-zero illuminates only layers/objects whose mask shares at least one bit (`Scene.DrawMask(d, bounds, mask)`).
+- **Layer and Z range bounds (`RangeLayerMin`/`RangeLayerMax`, `RangeZMin`/`RangeZMax`)**: optional `*int` inclusive bounds on both `Light` and `DirectionalLight` (nil leaves that side open, so `0` and negative values are valid bounds; use `SetLayerRange` / `SetZRange` for convenience). Pass `lights2d.RangeFilter` to `Scene.DrawMaskRange` / `Scene.EvaluateAtRange` (or `scene.Scene.DrawLitRange` and `sceneformat.BuiltScene.Draw` / `DrawLayersLit` / `DrawLayersLitRange`) to bound lights to a depth range without consuming `ItemMask` bits.
 - **`Light.ShadowMask` / `DirectionalLight.ShadowMask`** and **`Occluder.LightMask`**: an occluder's zero `LightMask` defaults to `DefaultLightMask` (`1`). A light with `ShadowMask == 0` tests every occluder; a non-zero `ShadowMask` tests only occluders whose effective `LightMask` shares a bit.
 - In `*.scene.yaml`, set `lightMask` on layers and objects (scene `version: 4`; `0` leaves an object unlit and draws it right after its layer's light pass, such as emissive runes), and on `occluder2d` components (component `version: 2`). `BuiltScene.Draw` and the editor's lighting preview keep the layer order the same way `DrawLit` does.
 
 ## Visibility-polygon shadow casters, shadow color, and soft shadows
 
-Populate `Scene.Occluders` from walls, pillars, or tile colliders using `RectOccluder`, `PolygonOccluder`, or `SegmentOccluder`:
+Populate `Scene.Occluders` from walls, pillars, fences, or tile colliders using `RectOccluder`, `PolygonOccluder`, `PolylineOccluder`, or `SegmentOccluder`:
 
 ```go
 wall := lights2d.RectOccluder(core.Bounds{Origin: core.Point{X: 200, Y: 90}, Size: core.Size{Width: 48, Height: 64}})
 wall.LightMask = 1
+wall.CullMode = lights2d.CullCounterClockwise // illuminate the wall's front face while casting a shadow behind it
 
-lighting.Occluders = []lights2d.Occluder{
-	wall,
-	lights2d.SegmentOccluder(lights2d.Segment{
-		A: core.Point{X: 80, Y: 180},
-		B: core.Point{X: 160, Y: 180},
-	}),
-}
+fence := lights2d.PolylineOccluder(
+	core.Point{X: 80, Y: 180},
+	core.Point{X: 140, Y: 180},
+	core.Point{X: 160, Y: 210},
+)
+
+lighting.Occluders = []lights2d.Occluder{wall, fence}
 ```
+
+- **One-sided occluder face culling (`Occluder.CullMode`)**: `CullDisabled` (default) treats every edge as double-sided; `CullClockwise` and `CullCounterClockwise` cull edges wound clockwise or counter-clockwise relative to the light in Y-down 2D coordinates across `VisibilityPolygon`, `Visible`, `EvaluateAt`, directional shadow quads, 1D shadow maps, and `NormalSprite`. On a clockwise-wound rectangle such as `RectOccluder`, `CullCounterClockwise` illuminates the wall's light-facing surface and interior while the back edges cast the shadow behind it (on a counter-clockwise polygon, use `CullClockwise`).
+- **Open polyline occluders (`Occluder.Open` / `PolylineOccluder`)**: setting `Open: true` (or constructing with `PolylineOccluder`) omits the closing edge from the last vertex back to the first across all shadow, visibility, and SDF paths.
 
 For a tilemap, a [`tileshape.View`](tileshape.md) merges solid cells and per-tile collision shapes into occluders that cast the same shadows with far fewer segments: assign `lighting.Occluders = view.Occluders()`, and again after the map changes.
 
@@ -123,4 +128,4 @@ knight.Draw(d, lighting)
 
 ## Authoring lights and occluders in scenes
 
-You can declare `ambientColor`, layer and object `lightMask`, `light2d` version 2 components (point, spot, textured, directional, blend, shadow color/softness, height, item/shadow masks), and `occluder2d` rect/polygon/tilemap shadow casters (with `lightMask`) directly in `*.scene.yaml` files and preview them live with interactive viewport handles in [`game/editor`](editor.md#built-in-2d-lighting-and-occluder-components-887). Existing `version: 1` `light2d` components remain backward-compatible. `sceneformat.Build` turns them into `BuiltScene.Lights2D`, and `BuiltScene.Draw` lights each world layer according to its `LightMask` while drawing unlit layers and unlit objects after the light pass.
+You can declare `ambientColor`, `lighting2d` (`mode: overlay | multiply`, `bufferScale` in `(0, 2]`, `lightComposite: lighter | screen | sourceOver`), layer and object `lightMask`, `light2d` version 2 components (point, spot, textured with `textureOffsetX`/`textureOffsetY`, directional, blend, shadow color/softness, height, item/shadow masks, and optional `rangeLayerMin`/`rangeLayerMax`/`rangeZMin`/`rangeZMax`), and `occluder2d` rect/polygon/polyline/tilemap shadow casters (with `lightMask`, `cullMode`, and `closed`) directly in `*.scene.yaml` files and preview them live with interactive viewport handles in [`game/editor`](editor.md#built-in-2d-lighting-and-occluder-components-887). Existing `version: 1` `light2d` and `occluder2d` components remain backward-compatible. `sceneformat.Build` turns them into `BuiltScene.Lights2D`, and `BuiltScene.Draw` lights each world layer according to its `LightMask` and any light layer/Z ranges while drawing unlit layers and unlit objects after the light pass.

@@ -1,10 +1,12 @@
 package scene_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/scene"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -142,5 +144,123 @@ func TestSceneDrawLitScreenLayerBelowWorldStaysUnlit(t *testing.T) {
 	// The backdrop already sits in d, so the ground's light pass must run in an offscreen surface instead of darkening it.
 	if len(lightTargets) != 1 || lightTargets[0] == d {
 		t.Fatalf("light pass drew into the main drawing; want an isolated offscreen run")
+	}
+}
+
+func TestSceneDrawLitRangePartitionsLayerOrderAndNegativeZ(t *testing.T) {
+	var events []string
+	record := func(tag string, z int) *scene.Drawable {
+		dr := scene.NewDrawable(func(d *core.Drawing) {
+			events = append(events, tag)
+		})
+		dr.Z = z
+		return dr
+	}
+
+	bg := scene.NewLayer("bg", scene.SpaceWorld, -1)
+	bg.AddDrawable(record("bg:z0", 0))
+
+	floorA := scene.NewLayer("floorA", scene.SpaceWorld, 0)
+	floorA.AddDrawable(record("floorA:z-5", -5))
+	floorA.AddDrawable(record("floorA:z0", 0))
+	floorA.AddDrawable(record("floorA:z10", 10))
+
+	floorB := scene.NewLayer("floorB", scene.SpaceWorld, 0)
+	floorB.AddDrawable(record("floorB:z0", 0))
+
+	unlit := scene.NewLayer("unlit", scene.SpaceWorld, 1).SetLightMask(0)
+	unlit.AddDrawable(record("unlit", 0))
+
+	top := scene.NewLayer("top", scene.SpaceWorld, 2)
+	top.AddDrawable(record("top:z-2", -2))
+	top.AddDrawable(record("top:z3", 3))
+
+	hud := scene.NewLayer("hud", scene.SpaceScreen, 3)
+	hud.AddDrawable(record("hud", 0))
+
+	sc := scene.NewScene(&tilemap.Camera{X: 160, Y: 90, Width: 320, Height: 180, Zoom: 1})
+	sc.AddLayer(bg)
+	sc.AddLayer(floorA)
+	sc.AddLayer(floorB)
+	sc.AddLayer(unlit)
+	sc.AddLayer(top)
+	sc.AddLayer(hud)
+
+	// 1. splitZ == false: partitions by (Mask, Order) — merges floorA & floorB (both Order 0), splits -1 and 2.
+	d := core.NewDrawing(nil)
+	sc.DrawLitRange(d, false, func(dst *core.Drawing, r scene.LitRange) {
+		if r.HasZ {
+			t.Errorf("splitZ=false: unexpected HasZ=true (%+v)", r)
+		}
+		events = append(events, fmt.Sprintf("light:m%d:l%d", r.Mask, r.Layer))
+	})
+	wantLayerOnly := []string{
+		"bg:z0", "light:m1:l-1",
+		"floorA:z-5", "floorA:z0", "floorA:z10", "floorB:z0", "light:m1:l0",
+		"unlit",
+		"top:z-2", "top:z3", "light:m1:l2",
+		"hud",
+	}
+	if !slices.Equal(events, wantLayerOnly) {
+		t.Fatalf("DrawLitRange(splitZ=false) = %v, want %v", events, wantLayerOnly)
+	}
+
+	// 2. splitZ == true: splits each lit world layer by ascending Z (including negative Z and Z == 0).
+	events = nil
+	sc.DrawLitRange(d, true, func(dst *core.Drawing, r scene.LitRange) {
+		if !r.HasZ {
+			t.Errorf("splitZ=true: expected HasZ=true (%+v)", r)
+		}
+		events = append(events, fmt.Sprintf("light:m%d:l%d:z%d", r.Mask, r.Layer, r.Z))
+	})
+	wantSplitZ := []string{
+		"bg:z0", "light:m1:l-1:z0",
+		"floorA:z-5", "light:m1:l0:z-5",
+		"floorA:z0", "light:m1:l0:z0",
+		"floorA:z10", "light:m1:l0:z10",
+		"floorB:z0", "light:m1:l0:z0",
+		"unlit",
+		"top:z-2", "light:m1:l2:z-2",
+		"top:z3", "light:m1:l2:z3",
+		"hud",
+	}
+	if !slices.Equal(events, wantSplitZ) {
+		t.Fatalf("DrawLitRange(splitZ=true) = %v, want %v", events, wantSplitZ)
+	}
+
+	// 3. Batch with sprites across multiple Z values splits cleanly and restores Layer.Items.
+	spNeg := sprite.NewSprite(testAtlas.Frames["hero"])
+	spNeg.X, spNeg.Y, spNeg.Z = 10, 10, -3
+	spZero := sprite.NewSprite(testAtlas.Frames["hero"])
+	spZero.X, spZero.Y, spZero.Z = 30, 10, 0
+	spPos := sprite.NewSprite(testAtlas.Frames["hero"])
+	spPos.X, spPos.Y, spPos.Z = 50, 10, 7
+	batch := &sprite.Batch{
+		Atlas:   testAtlas,
+		Sprites: []*sprite.Sprite{&spPos, &spNeg, &spZero},
+	}
+
+	batchLayer := scene.NewLayer("sprites", scene.SpaceWorld, 0)
+	batchLayer.AddBatch(batch)
+	scBatch := scene.NewScene(&tilemap.Camera{X: 80, Y: 40, Width: 160, Height: 80, Zoom: 1})
+	scBatch.AddLayer(batchLayer)
+
+	var seenZ []int
+	scBatch.DrawLitRange(core.NewDrawing(nil), true, func(dst *core.Drawing, r scene.LitRange) {
+		seenZ = append(seenZ, r.Z)
+	})
+	if !slices.Equal(seenZ, []int{-3, 0, 7}) {
+		t.Fatalf("batch splitZ saw Zs %v, want [-3 0 7]", seenZ)
+	}
+	if len(batchLayer.Items) != 1 || batchLayer.Items[0].Batch != batch || len(batch.Sprites) != 3 {
+		t.Fatalf("DrawLitRange mutated batchLayer.Items or batch.Sprites")
+	}
+
+	// 4. Nil drawLight falls back to Draw.
+	events = nil
+	sc.DrawLitRange(d, true, nil)
+	wantNil := []string{"bg:z0", "floorA:z-5", "floorA:z0", "floorA:z10", "floorB:z0", "unlit", "top:z-2", "top:z3", "hud"}
+	if !slices.Equal(events, wantNil) {
+		t.Fatalf("DrawLitRange(nil) = %v, want %v", events, wantNil)
 	}
 }

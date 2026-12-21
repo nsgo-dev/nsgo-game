@@ -772,6 +772,12 @@ func hashShadowAtlasInputs(polarJobs []pendingPolarShadow, dirJobs []pendingDirS
 	mix32(uint32(len(allOccs)))
 	for _, occ := range allOccs {
 		mix32(occ.LightMask)
+		mix32(uint32(effectiveCullMode(occ.CullMode)))
+		if occ.Open {
+			mix32(1)
+		} else {
+			mix32(0)
+		}
 		mix32(uint32(len(occ.Vertices)))
 		for _, pt := range occ.Vertices {
 			mixF32(float32(pt.X))

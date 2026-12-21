@@ -299,7 +299,7 @@ img, err := sceneformat.RenderBuilt(built, 1280, 720)
 
 ## 场景文件中的 2D 光照
 
-YAML 场景还可以设置 `ambientColor`，并在对象上附加内置的 `light2d` 与 `occluder2d`（矩形、多边形或瓦片地图碰撞）组件。`sceneformat.Build` 会自动构建 `BuiltScene.Lights2D`（`*lights2d.Scene`），使 `BuiltScene.Draw` 在游戏与编辑器的光照预览中渲染出完全一致的 2D 光照与阴影（[`game/editor`](editor.md#内置-2d-光照与遮挡体组件887)）。
+YAML 场景还可以设置 `ambientColor`、`lighting2d` 配置块（`mode`、`bufferScale`、`lightComposite`），并在对象上附加内置的 `light2d`（支持可选 `textureOffsetX`/`textureOffsetY` 与图层/Z 范围边界）和 `occluder2d`（矩形、多边形、开放折线或瓦片地图碰撞，支持 `cullMode` 与 `closed`）组件。`sceneformat.Build` 会自动构建 `BuiltScene.Lights2D`（`*lights2d.Scene`），使 `BuiltScene.Draw` 在游戏与编辑器的光照预览中渲染出完全一致的 2D 光照与阴影（[`game/editor`](editor.md#内置-2d-光照与遮挡体组件887)）。对于用 Go 构建的 `scene.Scene`，`Scene.DrawLitRange` 会按图层顺序与可选升序 Z 切片分区绘制，使逐光源深度范围精准生效。
 
 ## 场景文件中的 2D 导航区域
 

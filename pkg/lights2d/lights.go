@@ -152,11 +152,16 @@ type Light struct {
 	Enabled bool
 
 	// Texture optionally shapes the light using an image cookie centered at
-	// (X, Y), rotated by ConeAngle, and scaled by TextureScale.
+	// (X, Y) plus TextureOffset (in light-local coordinates), rotated by
+	// ConeAngle, and scaled by TextureScale.
 	Texture core.ImageSource
-	// TextureScale uniformly scales Texture around the light center.
+	// TextureScale uniformly scales Texture around its center.
 	// Values <= 0 default to 1.
 	TextureScale float32
+	// TextureOffset shifts Texture in light-local coordinates (rotated by
+	// ConeAngle into world space) independently of the shadow-casting origin
+	// (X, Y). Non-finite components are treated as 0.
+	TextureOffset core.Point
 	// Blend selects how the light combines with the light buffer: BlendAdd
 	// (default), BlendSubtract, or BlendMix.
 	Blend BlendMode
@@ -185,6 +190,18 @@ type Light struct {
 	// ShadowMask is a 32-bit bitmask of occluders that cast shadows from this
 	// light. Zero tests against every occluder.
 	ShadowMask uint32
+	// RangeLayerMin, when non-nil, restricts this light to scene layers with
+	// Order >= *RangeLayerMin. Nil leaves the lower layer bound open (-∞).
+	RangeLayerMin *int
+	// RangeLayerMax, when non-nil, restricts this light to scene layers with
+	// Order <= *RangeLayerMax. Nil leaves the upper layer bound open (+∞).
+	RangeLayerMax *int
+	// RangeZMin, when non-nil, restricts this light to items/objects with
+	// Z >= *RangeZMin. Nil leaves the lower Z bound open (-∞).
+	RangeZMin *int
+	// RangeZMax, when non-nil, restricts this light to items/objects with
+	// Z <= *RangeZMax. Nil leaves the upper Z bound open (+∞).
+	RangeZMax *int
 }
 
 // NewLight returns an enabled omnidirectional light with Intensity 1 and
@@ -252,8 +269,150 @@ type DirectionalLight struct {
 	// ShadowMask is a 32-bit bitmask of occluders that cast shadows from this
 	// light. Zero tests against every occluder.
 	ShadowMask uint32
+	// RangeLayerMin, when non-nil, restricts this light to scene layers with
+	// Order >= *RangeLayerMin. Nil leaves the lower layer bound open (-∞).
+	RangeLayerMin *int
+	// RangeLayerMax, when non-nil, restricts this light to scene layers with
+	// Order <= *RangeLayerMax. Nil leaves the upper layer bound open (+∞).
+	RangeLayerMax *int
+	// RangeZMin, when non-nil, restricts this light to items/objects with
+	// Z >= *RangeZMin. Nil leaves the lower Z bound open (-∞).
+	RangeZMin *int
+	// RangeZMax, when non-nil, restricts this light to items/objects with
+	// Z <= *RangeZMax. Nil leaves the upper Z bound open (+∞).
+	RangeZMax *int
 	// Disabled turns the directional light off when true.
 	Disabled bool
+}
+
+// RangeFilter restricts a lighting pass or CPU query to lights whose optional
+// layer-order and Z bounds include Layer and Z.
+//
+// Zero-valued RangeFilter disables range filtering so standalone calls such as
+// Scene.Draw and Scene.DrawMask include every light regardless of range bounds.
+type RangeFilter struct {
+	// HasLayer enables matching Light/DirectionalLight RangeLayerMin and
+	// RangeLayerMax against Layer.
+	HasLayer bool
+	// Layer is the scene layer order being lit (0 is a valid layer order).
+	Layer int
+	// HasZ enables matching Light/DirectionalLight RangeZMin and RangeZMax
+	// against Z.
+	HasZ bool
+	// Z is the draw Z value being lit (0 and negative values are valid).
+	Z int
+}
+
+func matchesIntRange(v int, minV, maxV *int) bool {
+	if minV != nil && v < *minV {
+		return false
+	}
+	if maxV != nil && v > *maxV {
+		return false
+	}
+	return true
+}
+
+func matchesRangeBounds(rf RangeFilter, layerMin, layerMax, zMin, zMax *int) bool {
+	if rf.HasLayer && !matchesIntRange(rf.Layer, layerMin, layerMax) {
+		return false
+	}
+	if rf.HasZ && !matchesIntRange(rf.Z, zMin, zMax) {
+		return false
+	}
+	return true
+}
+
+// MatchesLayer reports whether l illuminates a layer at order.
+func (l *Light) MatchesLayer(order int) bool {
+	if l == nil {
+		return false
+	}
+	return matchesIntRange(order, l.RangeLayerMin, l.RangeLayerMax)
+}
+
+// MatchesZ reports whether l illuminates an item or object at draw order z.
+func (l *Light) MatchesZ(z int) bool {
+	if l == nil {
+		return false
+	}
+	return matchesIntRange(z, l.RangeZMin, l.RangeZMax)
+}
+
+// MatchesRange reports whether l satisfies rf's active layer and Z bounds.
+func (l *Light) MatchesRange(rf RangeFilter) bool {
+	if l == nil {
+		return false
+	}
+	return matchesRangeBounds(rf, l.RangeLayerMin, l.RangeLayerMax, l.RangeZMin, l.RangeZMax)
+}
+
+// SetLayerRange sets inclusive [minOrder, maxOrder] layer bounds on l and returns l.
+func (l *Light) SetLayerRange(minOrder, maxOrder int) *Light {
+	if l == nil {
+		return nil
+	}
+	lo, hi := minOrder, maxOrder
+	l.RangeLayerMin = &lo
+	l.RangeLayerMax = &hi
+	return l
+}
+
+// SetZRange sets inclusive [minZ, maxZ] Z bounds on l and returns l.
+func (l *Light) SetZRange(minZ, maxZ int) *Light {
+	if l == nil {
+		return nil
+	}
+	lo, hi := minZ, maxZ
+	l.RangeZMin = &lo
+	l.RangeZMax = &hi
+	return l
+}
+
+// MatchesLayer reports whether dl illuminates a layer at order.
+func (dl *DirectionalLight) MatchesLayer(order int) bool {
+	if dl == nil {
+		return false
+	}
+	return matchesIntRange(order, dl.RangeLayerMin, dl.RangeLayerMax)
+}
+
+// MatchesZ reports whether dl illuminates an item or object at draw order z.
+func (dl *DirectionalLight) MatchesZ(z int) bool {
+	if dl == nil {
+		return false
+	}
+	return matchesIntRange(z, dl.RangeZMin, dl.RangeZMax)
+}
+
+// MatchesRange reports whether dl satisfies rf's active layer and Z bounds.
+func (dl *DirectionalLight) MatchesRange(rf RangeFilter) bool {
+	if dl == nil {
+		return false
+	}
+	return matchesRangeBounds(rf, dl.RangeLayerMin, dl.RangeLayerMax, dl.RangeZMin, dl.RangeZMax)
+}
+
+// SetLayerRange sets inclusive [minOrder, maxOrder] layer bounds on dl and returns dl.
+func (dl *DirectionalLight) SetLayerRange(minOrder, maxOrder int) *DirectionalLight {
+	if dl == nil {
+		return nil
+	}
+	lo, hi := minOrder, maxOrder
+	dl.RangeLayerMin = &lo
+	dl.RangeLayerMax = &hi
+	return dl
+}
+
+// SetZRange sets inclusive [minZ, maxZ] Z bounds on dl and returns dl.
+func (dl *DirectionalLight) SetZRange(minZ, maxZ int) *DirectionalLight {
+	if dl == nil {
+		return nil
+	}
+	lo, hi := minZ, maxZ
+	dl.RangeZMin = &lo
+	dl.RangeZMax = &hi
+	return dl
 }
 
 // NewDirectionalLight returns an active DirectionalLight with CastShadows enabled.
@@ -284,6 +443,18 @@ func (l *Light) effectiveTextureScale() float32 {
 	return 1
 }
 
+func (l *Light) effectiveTextureOffset() (float32, float32) {
+	tx := float32(l.TextureOffset.X)
+	ty := float32(l.TextureOffset.Y)
+	if !isFinite32(tx) {
+		tx = 0
+	}
+	if !isFinite32(ty) {
+		ty = 0
+	}
+	return tx, ty
+}
+
 // textureDimensions returns the world width and height of l.Texture after
 // applying TextureScale.
 func (l *Light) textureDimensions() (w, h float32) {
@@ -311,7 +482,10 @@ func (l *Light) effectiveReach() float32 {
 	if !l.Texture.Empty() {
 		w, h := l.textureDimensions()
 		if isFinite32(w) && isFinite32(h) && w > 0 && h > 0 {
-			halfDiag := float32(math.Hypot(float64(w)*0.5, float64(h)*0.5))
+			tx, ty := l.effectiveTextureOffset()
+			maxX := math.Abs(float64(tx)) + float64(w)*0.5
+			maxY := math.Abs(float64(ty)) + float64(h)*0.5
+			halfDiag := float32(math.Hypot(maxX, maxY))
 			if isFinite32(halfDiag) && halfDiag > r {
 				r = halfDiag
 			}
@@ -387,6 +561,76 @@ type Scene struct {
 
 	lightCompositeSet bool
 	offscreenBaseID   uint64
+	activeRange       *RangeFilter
+}
+
+// HasLayerRangeBounds reports whether any light or directional light in s sets
+// RangeLayerMin or RangeLayerMax.
+func (s *Scene) HasLayerRangeBounds() bool {
+	if s == nil {
+		return false
+	}
+	for _, l := range s.Lights {
+		if l != nil && (l.RangeLayerMin != nil || l.RangeLayerMax != nil) {
+			return true
+		}
+	}
+	for _, dl := range s.DirectionalLights {
+		if dl != nil && (dl.RangeLayerMin != nil || dl.RangeLayerMax != nil) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasZRangeBounds reports whether any light or directional light in s sets
+// RangeZMin or RangeZMax.
+func (s *Scene) HasZRangeBounds() bool {
+	if s == nil {
+		return false
+	}
+	for _, l := range s.Lights {
+		if l != nil && (l.RangeZMin != nil || l.RangeZMax != nil) {
+			return true
+		}
+	}
+	for _, dl := range s.DirectionalLights {
+		if dl != nil && (dl.RangeZMin != nil || dl.RangeZMax != nil) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasRangeBounds reports whether any light or directional light in s sets
+// layer or Z range bounds.
+func (s *Scene) HasRangeBounds() bool {
+	return s.HasLayerRangeBounds() || s.HasZRangeBounds()
+}
+
+// WithRange scopes Draw and DrawMask calls made inside fn to rf, restoring the
+// previous scoped range when fn returns. Use DrawMaskRange directly when the
+// caller invokes the lighting pass itself.
+func (s *Scene) WithRange(rf RangeFilter, fn func()) {
+	if fn == nil {
+		return
+	}
+	if s == nil {
+		fn()
+		return
+	}
+	prev := s.activeRange
+	r := rf
+	s.activeRange = &r
+	defer func() { s.activeRange = prev }()
+	fn()
+}
+
+func (s *Scene) currentRange() RangeFilter {
+	if s != nil && s.activeRange != nil {
+		return *s.activeRange
+	}
+	return RangeFilter{}
 }
 
 // SetLightComposite sets how additive light glows composite onto the drawing in
@@ -442,7 +686,7 @@ func (s *Scene) ensureOffscreenBaseID() uint64 {
 //
 // Draw leaves d's graphics state as it found it.
 func (s *Scene) Draw(d *core.Drawing, bounds core.Bounds) {
-	s.drawForMask(d, bounds, ^uint32(0))
+	s.drawForMaskRange(d, bounds, ^uint32(0), s.currentRange())
 }
 
 // DrawMask renders lighting into d clipped to bounds using only lights and
@@ -454,10 +698,46 @@ func (s *Scene) DrawMask(d *core.Drawing, bounds core.Bounds, itemMask uint32) {
 	if itemMask == 0 {
 		return
 	}
-	s.drawForMask(d, bounds, itemMask)
+	s.drawForMaskRange(d, bounds, itemMask, s.currentRange())
 }
 
-func (s *Scene) drawForMask(d *core.Drawing, bounds core.Bounds, itemMask uint32) {
+// DrawMaskRange renders lighting into d clipped to bounds using only lights
+// and directional lights whose ItemMask matches itemMask and whose optional
+// layer/Z range bounds include rf. When itemMask is 0 (an unlit layer),
+// DrawMaskRange does nothing.
+//
+// DrawMaskRange leaves d's graphics state as it found it.
+func (s *Scene) DrawMaskRange(d *core.Drawing, bounds core.Bounds, itemMask uint32, rf RangeFilter) {
+	if itemMask == 0 {
+		return
+	}
+	s.drawForMaskRange(d, bounds, itemMask, rf)
+}
+
+func rangeIDKey(itemMask uint32, rf RangeFilter) uint64 {
+	key := uint64(itemMask)
+	if !rf.HasLayer && !rf.HasZ {
+		return key
+	}
+	const fnvPrime = 1099511628211
+	key ^= 0x9e3779b97f4a7c15
+	key *= fnvPrime
+	if rf.HasLayer {
+		key ^= 1
+		key *= fnvPrime
+		key ^= uint64(rf.Layer)
+		key *= fnvPrime
+	}
+	if rf.HasZ {
+		key ^= 2
+		key *= fnvPrime
+		key ^= uint64(rf.Z)
+		key *= fnvPrime
+	}
+	return key
+}
+
+func (s *Scene) drawForMaskRange(d *core.Drawing, bounds core.Bounds, itemMask uint32, rf RangeFilter) {
 	if s == nil || d == nil {
 		return
 	}
@@ -468,21 +748,21 @@ func (s *Scene) drawForMask(d *core.Drawing, bounds core.Bounds, itemMask uint32
 	}
 
 	if s.Mode == Overlay {
-		s.drawOverlay(d, bounds, itemMask)
+		s.drawOverlay(d, bounds, itemMask, rf)
 		return
 	}
-	s.drawMultiply(d, bounds, itemMask)
+	s.drawMultiply(d, bounds, itemMask, rf)
 }
 
-func (s *Scene) drawMultiply(d *core.Drawing, bounds core.Bounds, itemMask uint32) {
+func (s *Scene) drawMultiply(d *core.Drawing, bounds core.Bounds, itemMask uint32, rf RangeFilter) {
 	bx := float32(bounds.Origin.X)
 	by := float32(bounds.Origin.Y)
 	bw := float32(bounds.Size.Width)
 	bh := float32(bounds.Size.Height)
 
 	baseID := s.ensureOffscreenBaseID()
-	bufID := deriveOffscreenID(baseID, uint64(itemMask), 0)
-	version := s.bufferHash(bounds, itemMask)
+	bufID := deriveOffscreenID(baseID, rangeIDKey(itemMask, rf), 0)
+	version := s.bufferHash(bounds, itemMask, rf)
 
 	buf := core.NewDrawing(nil)
 	if bx != 0 || by != 0 {
@@ -502,7 +782,7 @@ func (s *Scene) drawMultiply(d *core.Drawing, bounds core.Bounds, itemMask uint3
 	buf.SetFillColor(ambColor)
 	buf.FillRect(bx, by, bw, bh)
 
-	s.drawLightsInto(buf, bounds, itemMask, true, bufID, version)
+	s.drawLightsInto(buf, bounds, itemMask, rf, true, bufID, version)
 
 	off := &core.OffscreenCanvas{
 		ID:      bufID,
@@ -526,15 +806,15 @@ func (s *Scene) drawMultiply(d *core.Drawing, bounds core.Bounds, itemMask uint3
 	d.Restore()
 }
 
-func (s *Scene) drawOverlay(d *core.Drawing, bounds core.Bounds, itemMask uint32) {
+func (s *Scene) drawOverlay(d *core.Drawing, bounds core.Bounds, itemMask uint32, rf RangeFilter) {
 	bx := float32(bounds.Origin.X)
 	by := float32(bounds.Origin.Y)
 	bw := float32(bounds.Size.Width)
 	bh := float32(bounds.Size.Height)
 
 	baseID := s.ensureOffscreenBaseID()
-	bufID := deriveOffscreenID(baseID, uint64(itemMask), 1)
-	version := s.bufferHash(bounds, itemMask)
+	bufID := deriveOffscreenID(baseID, rangeIDKey(itemMask, rf), 1)
+	version := s.bufferHash(bounds, itemMask, rf)
 
 	d.Save()
 	d.BeginPath()
@@ -547,12 +827,12 @@ func (s *Scene) drawOverlay(d *core.Drawing, bounds core.Bounds, itemMask uint32
 		d.FillRect(bx, by, bw, bh)
 	}
 
-	s.drawLightsInto(d, bounds, itemMask, false, bufID, version)
+	s.drawLightsInto(d, bounds, itemMask, rf, false, bufID, version)
 
 	d.Restore()
 }
 
-func (s *Scene) drawLightsInto(d *core.Drawing, bounds core.Bounds, itemMask uint32, inBuffer bool, parentID, version uint64) {
+func (s *Scene) drawLightsInto(d *core.Drawing, bounds core.Bounds, itemMask uint32, rf RangeFilter, inBuffer bool, parentID, version uint64) {
 	bx := float32(bounds.Origin.X)
 	by := float32(bounds.Origin.Y)
 	bw := float32(bounds.Size.Width)
@@ -572,7 +852,7 @@ func (s *Scene) drawLightsInto(d *core.Drawing, bounds core.Bounds, itemMask uin
 			!isFinite32(l.X) || !isFinite32(l.Y) {
 			continue
 		}
-		if !itemMatchesMask(itemMask, l.ItemMask) {
+		if !itemMatchesMask(itemMask, l.ItemMask) || !l.MatchesRange(rf) {
 			continue
 		}
 		reach := l.effectiveReach()
@@ -601,7 +881,7 @@ func (s *Scene) drawLightsInto(d *core.Drawing, bounds core.Bounds, itemMask uin
 		if dl == nil || dl.Disabled || !isFinite32(dl.Energy) || dl.Energy <= 0 || !isFinite32(dl.Angle) {
 			continue
 		}
-		if !itemMatchesMask(itemMask, dl.ItemMask) {
+		if !itemMatchesMask(itemMask, dl.ItemMask) || !dl.MatchesRange(rf) {
 			continue
 		}
 		_, _, _, la := dl.Color.Components()
@@ -821,14 +1101,15 @@ func drawTexturedLight(d *core.Drawing, l *Light, comp core.CompositeOp, scale f
 
 	d.Save()
 	d.Translate(l.X, l.Y)
-	if l.ConeAngle != 0 {
+	if isFinite32(l.ConeAngle) && l.ConeAngle != 0 {
 		d.Rotate(l.ConeAngle)
 	}
+	tx, ty := l.effectiveTextureOffset()
 	drawPass := func(a float64) {
 		if a <= 0 {
 			return
 		}
-		d.DrawImageIn(l.Texture, -w*0.5, -h*0.5, w, h)
+		d.DrawImageIn(l.Texture, tx-w*0.5, ty-h*0.5, w, h)
 		if len(d.Ops) > 0 {
 			op := &d.Ops[len(d.Ops)-1]
 			op.Tinted = true
@@ -1022,6 +1303,9 @@ func drawDirectionalLight(d *core.Drawing, dl *DirectionalLight, bounds core.Bou
 
 func drawShadowQuads(d *core.Drawing, segs []seg64, ex, ey float64) {
 	for _, s := range segs {
+		if !s.blocksDirection(ex, ey) {
+			continue
+		}
 		d.BeginPath()
 		d.MoveTo(float32(s.ax), float32(s.ay))
 		d.LineTo(float32(s.bx), float32(s.by))
@@ -1081,6 +1365,13 @@ func (s *Scene) EvaluateAt(x, y float32) (r, g, b float32) {
 // layer or object with light mask itemMask. An unlit itemMask of 0 returns
 // (1, 1, 1) (full unlit brightness).
 func (s *Scene) EvaluateAtMask(x, y float32, itemMask uint32) (r, g, b float32) {
+	return s.EvaluateAtRange(x, y, itemMask, RangeFilter{})
+}
+
+// EvaluateAtRange computes the lit RGB intensity at world point (x, y) for a
+// layer or object matching itemMask and rf's optional layer/Z bounds. An unlit
+// itemMask of 0 returns (1, 1, 1).
+func (s *Scene) EvaluateAtRange(x, y float32, itemMask uint32, rf RangeFilter) (r, g, b float32) {
 	if s == nil {
 		return 0, 0, 0
 	}
@@ -1088,11 +1379,11 @@ func (s *Scene) EvaluateAtMask(x, y float32, itemMask uint32) (r, g, b float32) 
 		return 1, 1, 1
 	}
 	ar, ag, ab, aa := s.Ambient.Components()
-	rf := ar * aa
-	gf := ag * aa
-	bf := ab * aa
+	rfR := ar * aa
+	rfG := ag * aa
+	rfB := ab * aa
 	if !isFinite32(x) || !isFinite32(y) {
-		return float32(rf), float32(gf), float32(bf)
+		return float32(rfR), float32(rfG), float32(rfB)
 	}
 
 	allOccs := s.shadowOccluders()
@@ -1101,7 +1392,7 @@ func (s *Scene) EvaluateAtMask(x, y float32, itemMask uint32) (r, g, b float32) 
 		if l == nil || !l.Enabled || l.Radius <= 0 || l.Intensity <= 0 {
 			continue
 		}
-		if !itemMatchesMask(itemMask, l.ItemMask) {
+		if !itemMatchesMask(itemMask, l.ItemMask) || !l.MatchesRange(rf) {
 			continue
 		}
 		atten := float64(l.AttenuationAt(x, y))
@@ -1138,18 +1429,18 @@ func (s *Scene) EvaluateAtMask(x, y float32, itemMask uint32) (r, g, b float32) 
 			scale := la * float64(l.Intensity) * atten * vis
 			switch l.Blend {
 			case BlendSubtract:
-				rf = max(0, rf-lr*scale)
-				gf = max(0, gf-lg*scale)
-				bf = max(0, bf-lb*scale)
+				rfR = max(0, rfR-lr*scale)
+				rfG = max(0, rfG-lg*scale)
+				rfB = max(0, rfB-lb*scale)
 			case BlendMix:
 				a := clamp01(scale)
-				rf = rf*(1-a) + lr*a
-				gf = gf*(1-a) + lg*a
-				bf = bf*(1-a) + lb*a
+				rfR = rfR*(1-a) + lr*a
+				rfG = rfG*(1-a) + lg*a
+				rfB = rfB*(1-a) + lb*a
 			default:
-				rf += lr * scale
-				gf += lg * scale
-				bf += lb * scale
+				rfR += lr * scale
+				rfG += lg * scale
+				rfB += lb * scale
 			}
 		}
 
@@ -1157,9 +1448,9 @@ func (s *Scene) EvaluateAtMask(x, y float32, itemMask uint32) (r, g, b float32) 
 			sr, sg, sb, sa := l.ShadowColor.Components()
 			if sa > 0 {
 				sf := clamp01((1 - vis) * atten * sa)
-				rf = rf*(1-sf) + sr*sf
-				gf = gf*(1-sf) + sg*sf
-				bf = bf*(1-sf) + sb*sf
+				rfR = rfR*(1-sf) + sr*sf
+				rfG = rfG*(1-sf) + sg*sf
+				rfB = rfB*(1-sf) + sb*sf
 			}
 		}
 	}
@@ -1168,7 +1459,7 @@ func (s *Scene) EvaluateAtMask(x, y float32, itemMask uint32) (r, g, b float32) 
 		if dl == nil || dl.Disabled || !isFinite32(dl.Energy) || dl.Energy <= 0 || !isFinite32(dl.Angle) {
 			continue
 		}
-		if !itemMatchesMask(itemMask, dl.ItemMask) {
+		if !itemMatchesMask(itemMask, dl.ItemMask) || !dl.MatchesRange(rf) {
 			continue
 		}
 		lr, lg, lb, la := dl.Color.Components()
@@ -1206,18 +1497,18 @@ func (s *Scene) EvaluateAtMask(x, y float32, itemMask uint32) (r, g, b float32) 
 			scale := la * float64(dl.Energy) * vis
 			switch dl.Blend {
 			case BlendSubtract:
-				rf = max(0, rf-lr*scale)
-				gf = max(0, gf-lg*scale)
-				bf = max(0, bf-lb*scale)
+				rfR = max(0, rfR-lr*scale)
+				rfG = max(0, rfG-lg*scale)
+				rfB = max(0, rfB-lb*scale)
 			case BlendMix:
 				a := clamp01(scale)
-				rf = rf*(1-a) + lr*a
-				gf = gf*(1-a) + lg*a
-				bf = bf*(1-a) + lb*a
+				rfR = rfR*(1-a) + lr*a
+				rfG = rfG*(1-a) + lg*a
+				rfB = rfB*(1-a) + lb*a
 			default:
-				rf += lr * scale
-				gf += lg * scale
-				bf += lb * scale
+				rfR += lr * scale
+				rfG += lg * scale
+				rfB += lb * scale
 			}
 		}
 
@@ -1225,14 +1516,14 @@ func (s *Scene) EvaluateAtMask(x, y float32, itemMask uint32) (r, g, b float32) 
 			sr, sg, sb, sa := dl.ShadowColor.Components()
 			if sa > 0 {
 				sf := clamp01((1 - vis) * sa)
-				rf = rf*(1-sf) + sr*sf
-				gf = gf*(1-sf) + sg*sf
-				bf = bf*(1-sf) + sb*sf
+				rfR = rfR*(1-sf) + sr*sf
+				rfG = rfG*(1-sf) + sg*sf
+				rfB = rfB*(1-sf) + sb*sf
 			}
 		}
 	}
 
-	return float32(rf), float32(gf), float32(bf)
+	return float32(rfR), float32(rfG), float32(rfB)
 }
 
 func deriveOffscreenID(base, sub, kind uint64) uint64 {
@@ -1247,7 +1538,7 @@ func deriveOffscreenID(base, sub, kind uint64) uint64 {
 // bufferHash computes a deterministic 64-bit content hash for the light buffer
 // so identical frames reuse the platform's cached offscreen surface without
 // re-rendering it.
-func (s *Scene) bufferHash(bounds core.Bounds, itemMask uint32) uint64 {
+func (s *Scene) bufferHash(bounds core.Bounds, itemMask uint32, rf RangeFilter) uint64 {
 	const (
 		fnvOffset = 14695981039346656037
 		fnvPrime  = 1099511628211
@@ -1271,6 +1562,14 @@ func (s *Scene) bufferHash(bounds core.Bounds, itemMask uint32) uint64 {
 			mix32(0)
 		}
 	}
+	mixOptInt := func(p *int) {
+		if p == nil {
+			mix32(0)
+			return
+		}
+		mix32(1)
+		mix64(uint64(*p))
+	}
 	mixStr := func(str string) {
 		mix32(uint32(len(str)))
 		for i := range len(str) {
@@ -1283,6 +1582,14 @@ func (s *Scene) bufferHash(bounds core.Bounds, itemMask uint32) uint64 {
 	mixF32(float32(bounds.Size.Width))
 	mixF32(float32(bounds.Size.Height))
 	mix32(itemMask)
+	mixBool(rf.HasLayer)
+	if rf.HasLayer {
+		mix64(uint64(rf.Layer))
+	}
+	mixBool(rf.HasZ)
+	if rf.HasZ {
+		mix64(uint64(rf.Z))
+	}
 	mix32(uint32(s.Ambient))
 	mix32(uint32(s.Mode))
 	mixF32(s.effectiveBufferScale())
@@ -1307,6 +1614,9 @@ func (s *Scene) bufferHash(bounds core.Bounds, itemMask uint32) uint64 {
 		mixBool(l.CastShadows)
 		mixBool(l.Enabled)
 		mixF32(l.TextureScale)
+		tx, ty := l.effectiveTextureOffset()
+		mixF32(tx)
+		mixF32(ty)
 		mix32(uint32(l.Blend))
 		mix32(uint32(l.ShadowColor))
 		mixF32(l.ShadowSoftness)
@@ -1314,6 +1624,10 @@ func (s *Scene) bufferHash(bounds core.Bounds, itemMask uint32) uint64 {
 		mixF32(l.ShadowFilterSmooth)
 		mix32(l.ItemMask)
 		mix32(l.ShadowMask)
+		mixOptInt(l.RangeLayerMin)
+		mixOptInt(l.RangeLayerMax)
+		mixOptInt(l.RangeZMin)
+		mixOptInt(l.RangeZMax)
 		mixBool(!l.Texture.Empty())
 		if !l.Texture.Empty() {
 			mixStr(l.Texture.URI)
@@ -1351,6 +1665,10 @@ func (s *Scene) bufferHash(bounds core.Bounds, itemMask uint32) uint64 {
 		mixF32(dl.ShadowFilterSmooth)
 		mix32(dl.ItemMask)
 		mix32(dl.ShadowMask)
+		mixOptInt(dl.RangeLayerMin)
+		mixOptInt(dl.RangeLayerMax)
+		mixOptInt(dl.RangeZMin)
+		mixOptInt(dl.RangeZMax)
 		mixBool(dl.Disabled)
 	}
 
@@ -1358,6 +1676,8 @@ func (s *Scene) bufferHash(bounds core.Bounds, itemMask uint32) uint64 {
 	mix32(uint32(len(occs)))
 	for _, occ := range occs {
 		mix32(occ.LightMask)
+		mix32(uint32(effectiveCullMode(occ.CullMode)))
+		mixBool(occ.Open)
 		mix32(uint32(len(occ.Vertices)))
 		for _, pt := range occ.Vertices {
 			mixF32(float32(pt.X))

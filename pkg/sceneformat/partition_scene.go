@@ -165,6 +165,7 @@ func PartitionScene(doc *SceneDoc, opts PartitionOptions) (*PartitionResult, err
 		VirtualHeight:   doc.VirtualHeight,
 		BackgroundColor: doc.BackgroundColor,
 		AmbientColor:    doc.AmbientColor,
+		Lighting2D:      doc.Lighting2D.Clone(),
 		Camera:          cloneCamera(doc.Camera),
 		Environment:     doc.Environment.Clone(),
 		Tilemaps:        cloneTilemaps(doc.Tilemaps),

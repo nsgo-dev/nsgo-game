@@ -299,7 +299,7 @@ Scenes authored in YAML with [`game/sceneformat`](editor.md#built-in-physics-com
 
 ## 2D lighting in scene files
 
-YAML scenes can also set `ambientColor` and attach built-in `light2d` and `occluder2d` components (rect, polygon, or tilemap collision). `sceneformat.Build` constructs `BuiltScene.Lights2D` (`*lights2d.Scene`) automatically so `BuiltScene.Draw` renders the same 2D lights and shadows in the game and in the editor's lighting preview ([`game/editor`](editor.md#built-in-2d-lighting-and-occluder-components-887)).
+YAML scenes can also set `ambientColor`, a `lighting2d` block (`mode`, `bufferScale`, `lightComposite`), and attach built-in `light2d` (with optional `textureOffsetX`/`textureOffsetY` and layer/Z range bounds) and `occluder2d` components (rect, polygon, open polyline, or tilemap collision, with `cullMode` and `closed`). `sceneformat.Build` constructs `BuiltScene.Lights2D` (`*lights2d.Scene`) automatically so `BuiltScene.Draw` renders the same 2D lights and shadows in the game and in the editor's lighting preview ([`game/editor`](editor.md#built-in-2d-lighting-and-occluder-components-887)). For Go-authored `scene.Scene` graphs, `Scene.DrawLitRange` partitions world layers by layer order and optional ascending item Z slices so per-light depth bounds isolate cleanly.
 
 ## 2D navigation regions in scene files
 
