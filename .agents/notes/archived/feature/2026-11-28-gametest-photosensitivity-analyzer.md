@@ -1,6 +1,7 @@
 # Agent Note: gametest photosensitivity analyzer
 
 Status: implemented
+Archived: 2026-12-21
 
 ## Problem
 

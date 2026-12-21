@@ -19,7 +19,7 @@ Status: implemented
 
 ## Related notes
 
-- Frame-sequence analysis and `game check flashes` are recorded in [gametest photosensitivity analyzer](2026-11-28-gametest-photosensitivity-analyzer.md).
+- Frame-sequence analysis and `game check flashes` are recorded in [shared photosensitivity analyzer in a11y/flash](../architecture/2026-12-21-a11y-flash-analyzer-4147.md).
 
 ## Alternatives considered
 

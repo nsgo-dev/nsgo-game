@@ -196,7 +196,7 @@ if !assist.ReduceMotion() {
 - [ ] **在第一声声音前提供字幕与无障碍选项**：确认玩家在片头过场或标题音乐播放之前就能开启字幕、音效字幕、单声道音频和减少动态/闪烁（所有模板已默认通过 `gameui.FirstLaunchSettings` 接入）。
 - [ ] **200% 文本缩放下可读**：将系统字号调至 200%（`Env.FontScale() == 2.0`）并将 `Assist.TextScale()` 设为 `2.0`，检查 `CaptionsView`、`AccessibleMenu` 与原生 HUD 文本是否截断或重叠（在 [#1772](https://github.com/nsgo-dev/nsgo-game/issues/1772) 落地前，同时手工核查 `gameui` 屏幕）。
 - [ ] **对比度与非颜色线索检查**：运行 `go tool game check`，确认所有 `*.screen.yaml` 满足 `4.5:1` 对比度、移动端 `44 pt` 触控热区且各语言无文本溢出；用 `a11y.ContrastRatio` 与 `a11y.Simulate` 检查自定义画布配色，并在灰度模式下试玩确认没有任何机制仅靠颜色区分。
-- [ ] **闪烁与动态舒适度检查**：开启 **减少动态效果** 与 **减弱闪烁**，触发所有受击闪白、爆炸、闪电、震屏、Boss 转阶段与过场动画，确认无意外闪烁、无屏幕震动，并运行 `gametest.Photosensitivity` 或 `go tool game check flashes <recording>` 验证不存在覆盖 20%+ 画面的 > 3 Hz 亮度/高饱和红光频闪或高对比条纹。
+- [ ] **闪烁与动态舒适度检查**：开启 **减少动态效果** 与 **减弱闪烁**，触发所有受击闪白、爆炸、闪电、震屏、Boss 转阶段与过场动画，确认无意外闪烁、无屏幕震动，并运行 `gametest.Photosensitivity` 或 `go tool game check flashes <recording>` 验证不存在覆盖超过四分之一画面（`-viewing desktop` 时为 10 度视野）的 > 3 Hz 亮度/高饱和红光频闪或规则条纹。
 - [ ] **单一输入方式走完全流程**：分别**仅用**键盘、**仅用**手柄、**仅用**触屏（确认 `44 pt` 热区位于 `SafeArea` 内）和**仅用**鼠标，走完标题页 → 设置 → 游玩 → 暂停 → 结算全流程，并验证手柄断开与重连恢复（`Players.SetDisconnectPolicy`）。
 - [ ] **iOS 与 Android 屏幕阅读器实测**：在真机上开启 **VoiceOver**（iOS）与 **TalkBack**（Android）遍历每个原生视图、`AccessibleMenu`、`CaptionsView` 与 `TouchControls` 画布节点，验证焦点顺序、朗读标签与数值，确认画布绘制的 `gameui` 界面不会阻断导航（见 [#1425](https://github.com/nsgo-dev/nsgo-game/issues/1425)）。
 

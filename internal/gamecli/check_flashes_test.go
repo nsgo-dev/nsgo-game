@@ -192,6 +192,12 @@ func TestCheckFlashesErrors(t *testing.T) {
 		{[]string{"check", "-in", dir, "flashes", emptyDir}, 2, "cannot combine -in with flashes"},
 		{[]string{"check", "flashes", emptyDir}, 1, "no .png frames found"},
 		{[]string{"check", "flashes", txtPath}, 1, "unsupported recording"},
+		{[]string{"check", "flashes", "-viewing", "phone", emptyDir}, 2, `unknown viewing "phone"`},
+		{[]string{"check", "flashes", "-red", "wcag21", emptyDir}, 2, `unknown red flash definition "wcag21"`},
+		{[]string{"check", "flashes", "-area", "1.5", emptyDir}, 2, "area must lie in (0, 1]"},
+		{[]string{"check", "flashes", "-area", "0", emptyDir}, 2, "-area and -grid must be positive"},
+		{[]string{"check", "flashes", "-grid", "-4", emptyDir}, 2, "grid must lie in 1 to"},
+		{[]string{"check", "flashes", "-area", "0.3", writeRecording(t, dir, "run.replay.yaml")}, 1, "-area apply to PNG frames and -scene renders"},
 	}
 	for _, tc := range cases {
 		a, _, stderr := newTestApp(t)
@@ -201,5 +207,68 @@ func TestCheckFlashesErrors(t *testing.T) {
 		if !strings.Contains(stderr.String(), tc.want) {
 			t.Errorf("%q stderr = %q, want %q", tc.args, stderr, tc.want)
 		}
+	}
+}
+
+func TestCheckFlashesAnalysisFlags(t *testing.T) {
+	black := color.RGBA{0, 0, 0, 255}
+	white := color.RGBA{255, 255, 255, 255}
+	gray := color.RGBA{96, 96, 96, 255}
+	red := color.RGBA{255, 0, 0, 255}
+	dimRed := color.RGBA{200, 0, 0, 255}
+
+	// A 5 Hz strobe over a 10x4 patch of a 20x20 frame covers 10% of the frame, but more than a quarter of a 10-degree field.
+	patchDir := filepath.Join(t.TempDir(), "patch")
+	for i := range 90 {
+		img := image.NewRGBA(image.Rect(0, 0, 20, 20))
+		for y := range 20 {
+			for x := range 20 {
+				c := gray
+				if x < 10 && y < 4 {
+					c = black
+					if (i/6)%2 == 1 {
+						c = white
+					}
+				}
+				img.SetRGBA(x, y, c)
+			}
+		}
+		writePNGImage(t, filepath.Join(patchDir, fmt.Sprintf("frame_%04d.png", i)), img)
+	}
+	a, _, stderr := newTestApp(t)
+	if code := run([]string{"check", "flashes", patchDir}, a); code != 0 {
+		t.Fatalf("10%% patch on tv viewing exit %d, want 0 (stderr: %s)", code, stderr)
+	}
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"check", "flashes", "-viewing", "desktop", patchDir}, a); code != 1 {
+		t.Fatalf("10%% patch on desktop viewing exit %d, want 1 (stderr: %s)", code, stderr)
+	}
+	if !strings.Contains(stderr.String(), "flash (frames ") || !strings.Contains(stderr.String(), "of a 10-degree field") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"check", "flashes", "-area", "0.05", patchDir}, a); code != 1 {
+		t.Fatalf("10%% patch under a 5%% limit exit %d, want 1 (stderr: %s)", code, stderr)
+	}
+
+	// Two reds of one chromaticity pass WCAG 2.2's red test and fail WCAG 2.0's.
+	redDir := filepath.Join(t.TempDir(), "reds")
+	writeStrobeFrames(t, redDir, 90, 6, red, dimRed)
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"check", "flashes", redDir}, a); code != 0 {
+		t.Fatalf("reds under wcag22 exit %d, want 0 (stderr: %s)", code, stderr)
+	}
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"check", "flashes", "-red", "wcag20", redDir}, a); code != 1 || !strings.Contains(stderr.String(), "red_flash (frames ") {
+		t.Fatalf("reds under wcag20 exit %d, want 1 (stderr: %s)", code, stderr)
+	}
+
+	// Frames of different sizes are not one recording.
+	mixedDir := filepath.Join(t.TempDir(), "mixed")
+	writeSolidPNG(t, filepath.Join(mixedDir, "frame_0000.png"), 20, 20, black)
+	writeSolidPNG(t, filepath.Join(mixedDir, "frame_0001.png"), 10, 20, black)
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"check", "flashes", mixedDir}, a); code != 1 || !strings.Contains(stderr.String(), "the first frame is 20x20") {
+		t.Fatalf("mixed sizes exit %d, want 1 (stderr: %s)", code, stderr)
 	}
 }

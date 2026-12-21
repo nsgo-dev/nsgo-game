@@ -80,6 +80,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/gameui` | Experimental | In-canvas box/grid/flow/aspect-ratio/scroll/tabs containers, virtualized `ScrollList`, measured multi-line `Label`/`Button` (`Wrap`, `Overrun`, `MaxLines`), virtual-resolution scaling, spatial focus nav, custom widgets and containers, YAML `*.screen.yaml` screens, world-anchored views |
 | `game/pkg/gameui/gamewidget` | Experimental | Every `gameui` type and function except the desktop integrations (`GuardQuit`, `QuitConfirmation`, `TitleBarDragRegion`), without importing NSGo `desktop` or `ui`; `gameui` re-exports it |
 | `game/pkg/a11y` | Experimental | Live captions, color-blind palettes, CVD simulation, assist options, accessible menus |
+| `game/pkg/a11y/flash` | Experimental | Photosensitivity analyzer outside test code: WCAG 2.2 general and red flashes, BT.1702 regular stripe patterns, TV or desktop (10-degree field) area limit, every failing window; behind `gametest.Photosensitivity` and `game check flashes` |
 | `game/pkg/l10n` | Experimental | JSON string tables with CLDR plurals, script `FontSet`, RTL ordering, localized asset catalogs |
 | `game/pkg/quality` | Experimental | Low/medium/high quality presets from device class and measured frame times; re-exports `qualitylevel` |
 | `game/pkg/quality/qualitylevel` | Experimental | NSGo-free `Level` tier enum (`Low`, `Medium`, `High`), `ParseLevel`, `SettingAuto` and `NormalizeSetting` for headless packages |
