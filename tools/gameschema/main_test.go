@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -136,6 +137,30 @@ func TestWriteAndCheck(t *testing.T) {
 	}
 	if err := run([]string{"-root", t.TempDir(), "-docs", docs}, &stdout, &stderr); err == nil {
 		t.Fatal("run succeeded without the package sources")
+	}
+}
+
+// TestDocsCoverEveryDocPackage checks that docs.json holds the doc comments of every package a format's schema is described from, including docPkgs, so a program built without the source tree can describe fields of aliased types such as modding.ModModule.
+func TestDocsCoverEveryDocPackage(t *testing.T) {
+	data, err := generateDocs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all map[string]map[string]string
+	if err := json.Unmarshal(data, &all); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range formats {
+		for _, pkg := range append([]string{f.pkg}, f.docPkgs...) {
+			if len(all[pkg]) == 0 {
+				t.Errorf("%s: docs.json lacks the doc comments of %s", f.url, pkg)
+			}
+		}
+	}
+	for _, key := range []string{"ModModule.Name", "HostCapability.Doc"} {
+		if all["modding/modsurface"][key] == "" {
+			t.Errorf("docs.json lacks modding/modsurface %s", key)
+		}
 	}
 }
 

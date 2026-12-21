@@ -1505,18 +1505,20 @@ func generate(root string) ([]schemaFile, error) {
 	return files, nil
 }
 
-// generateDocs returns docs.json for pkg/jsonschema/schemadocs: the doc comments of every package a format reads them from, keyed by its path under pkg/, so a program built without the source tree describes the schemas as the published ones do.
+// generateDocs returns docs.json for pkg/jsonschema/schemadocs: the doc comments of every package a format reads them from, its pkg and its docPkgs, keyed by its path under pkg/, so a program built without the source tree describes the schemas as the published ones do.
 func generateDocs(root string) ([]byte, error) {
 	all := map[string]map[string]string{}
 	for _, f := range formats {
-		if _, ok := all[f.pkg]; ok {
-			continue
+		for _, pkg := range append([]string{f.pkg}, f.docPkgs...) {
+			if _, ok := all[pkg]; ok {
+				continue
+			}
+			docs, err := sourcedocs.PackageDocs(filepath.Join(root, "pkg", filepath.FromSlash(pkg)))
+			if err != nil {
+				return nil, err
+			}
+			all[pkg] = docs
 		}
-		docs, err := sourcedocs.PackageDocs(filepath.Join(root, "pkg", filepath.FromSlash(f.pkg)))
-		if err != nil {
-			return nil, err
-		}
-		all[f.pkg] = docs
 	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
