@@ -498,3 +498,215 @@ func TestNURBSSurfaceBicubicPatchAndPoleNormal(t *testing.T) {
 		t.Fatalf("collapsed surface normal=%v, want zero", collapsed.Normal(0.5, 0.5))
 	}
 }
+
+func TestNURBSAdversarialRegressions(t *testing.T) {
+	// 1. Zero-value &NURBSCurve{} and &NURBSSurface{} must never panic.
+	zeroCurve := &math3d.NURBSCurve{}
+	if zeroCurve.Degree() != 0 || zeroCurve.Knots() != nil || zeroCurve.ControlPoints() != nil || zeroCurve.Weights() != nil ||
+		zeroCurve.Point(0.5) != math3d.Vec3Zero() || zeroCurve.Derivative(0.5) != math3d.Vec3Zero() ||
+		zeroCurve.Tangent(0.5) != math3d.Vec3Zero() || zeroCurve.Length() != 0 ||
+		zeroCurve.DistanceToT(1) != 0 || zeroCurve.PointAtDistance(1) != math3d.Vec3Zero() ||
+		zeroCurve.TangentAtDistance(1) != math3d.Vec3Zero() || zeroCurve.Closed() {
+		t.Fatal("zero-value NURBSCurve returned unexpected value")
+	}
+	if f := zeroCurve.FrameAt(0.5, math3d.Vec3Up()); f.Tangent != math3d.Vec3Forward() {
+		t.Fatalf("zero-value NURBSCurve FrameAt=%v", f)
+	}
+	_ = zeroCurve.FrameAtDistance(0.5)
+
+	zeroSurf := &math3d.NURBSSurface{}
+	if zeroSurf.DegreeU() != 0 || zeroSurf.DegreeV() != 0 || zeroSurf.KnotsU() != nil || zeroSurf.KnotsV() != nil ||
+		zeroSurf.ControlPoints() != nil || zeroSurf.Weights() != nil ||
+		zeroSurf.Point(0.5, 0.5) != math3d.Vec3Zero() ||
+		zeroSurf.DerivativeU(0.5, 0.5) != math3d.Vec3Zero() ||
+		zeroSurf.DerivativeV(0.5, 0.5) != math3d.Vec3Zero() ||
+		zeroSurf.TangentU(0.5, 0.5) != math3d.Vec3Zero() ||
+		zeroSurf.TangentV(0.5, 0.5) != math3d.Vec3Zero() ||
+		zeroSurf.Normal(0.5, 0.5) != math3d.Vec3Zero() {
+		t.Fatal("zero-value NURBSSurface returned unexpected value")
+	}
+
+	// 2. Unclamped uniform cubic B-spline knot vector [0, 1, 2, 3, 4, 5, 6, 7] (active domain [3, 4]).
+	uPts := []math3d.Vec3{{X: 0, Y: 0}, {X: 1, Y: 2}, {X: 2, Y: -1}, {X: 3, Y: 1}}
+	unclamped, err := math3d.NewNURBSCurve(3, []float32{0, 1, 2, 3, 4, 5, 6, 7}, uPts, nil)
+	if err != nil {
+		t.Fatalf("unclamped NURBSCurve: %v", err)
+	}
+	// Uniform cubic B-spline at t=0 has basis [1/6, 4/6, 1/6, 0], at t=1 has [0, 1/6, 4/6, 1/6].
+	wantStart := uPts[0].Scale(1.0 / 6.0).Add(uPts[1].Scale(4.0 / 6.0)).Add(uPts[2].Scale(1.0 / 6.0))
+	wantEnd := uPts[1].Scale(1.0 / 6.0).Add(uPts[2].Scale(4.0 / 6.0)).Add(uPts[3].Scale(1.0 / 6.0))
+	if got := unclamped.Point(0); !got.ApproxEqual(wantStart, 1e-5) {
+		t.Fatalf("unclamped Point(0)=%v, want %v", got, wantStart)
+	}
+	if got := unclamped.Point(1); !got.ApproxEqual(wantEnd, 1e-5) {
+		t.Fatalf("unclamped Point(1)=%v, want %v", got, wantEnd)
+	}
+	// Derivative at t=0 for uniform cubic B-spline is (P2 - P0) / 2.
+	wantD0 := uPts[2].Sub(uPts[0]).Scale(0.5)
+	if got := unclamped.Derivative(0); !got.ApproxEqual(wantD0, 1e-4) {
+		t.Fatalf("unclamped Derivative(0)=%v, want %v", got, wantD0)
+	}
+
+	// 3. C^0 corner (interior knot multiplicity m == degree) & discontinuous knot (m == degree + 1).
+	// Two quadratic straight legs meeting at a sharp 90° corner (3, 0, 0) -> (3, 4, 0): exact length 7.
+	cornerCurve, err := math3d.NewNURBSCurve(
+		2,
+		[]float32{0, 0, 0, 0.5, 0.5, 1, 1, 1},
+		[]math3d.Vec3{
+			{X: 0, Y: 0},
+			{X: 1.5, Y: 0},
+			{X: 3, Y: 0},
+			{X: 3, Y: 2},
+			{X: 3, Y: 4},
+		},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("C^0 corner NURBSCurve: %v", err)
+	}
+	if !math3d.ApproxEqual(cornerCurve.Length(), 7, 1e-4) {
+		t.Fatalf("C^0 corner Length=%v, want 7", cornerCurve.Length())
+	}
+	if f := cornerCurve.FrameAt(0.75, math3d.Vec3UnitZ()); !math3d.ApproxEqual(f.Tangent.Len(), 1, 1e-4) ||
+		!math3d.ApproxEqual(f.Up.Len(), 1, 1e-4) || !math3d.ApproxEqual(f.Right.Len(), 1, 1e-4) {
+		t.Fatalf("C^0 corner FrameAt(0.75) not orthonormal: %v", f)
+	}
+	// Interior multiplicity m == degree + 1 (degree=2, knot 0.5 repeated 3 times).
+	discCurve, err := math3d.NewNURBSCurve(
+		2,
+		[]float32{0, 0, 0, 0.5, 0.5, 0.5, 1, 1, 1},
+		[]math3d.Vec3{{X: 0}, {X: 1}, {X: 2}, {X: 10}, {X: 11}, {X: 12}},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("m=degree+1 NURBSCurve: %v", err)
+	}
+	if !discCurve.Point(0.25).IsFinite() || !discCurve.Point(0.5).IsFinite() || !discCurve.Point(0.75).IsFinite() {
+		t.Fatal("m=degree+1 NURBSCurve produced non-finite point")
+	}
+	if !discCurve.Tangent(0.5).ApproxEqual(math3d.Vec3UnitX(), 1e-5) {
+		t.Fatalf("m=degree+1 Tangent(0.5)=%v, want +X", discCurve.Tangent(0.5))
+	}
+
+	// 4. Knot-domain affine invariance (knots scaled by 1e7 and 1e13) for NURBSCurve and NURBSSurface.
+	wMid := float32(math.Sqrt2 * 0.5)
+	arcPts := []math3d.Vec3{{X: 2}, {X: 2, Y: 2}, {Y: 2}}
+	arcW := []float32{1, wMid, 1}
+	baseArc, err := math3d.NewNURBSCurve(2, []float32{0, 0, 0, 1, 1, 1}, arcPts, arcW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scale := range []float32{1e7, 1e13} {
+		scaledKnots := []float32{0, 0, 0, scale, scale, scale}
+		scArc, err := math3d.NewNURBSCurve(2, scaledKnots, arcPts, arcW)
+		if err != nil {
+			t.Fatalf("scaled curve (%g): %v", scale, err)
+		}
+		if !math3d.ApproxEqual(scArc.Length(), baseArc.Length(), 1e-4) {
+			t.Fatalf("scale=%g: Length=%v, want %v", scale, scArc.Length(), baseArc.Length())
+		}
+		for _, u := range []float32{0, 0.25, 0.5, 0.75, 1} {
+			if !scArc.Point(u).ApproxEqual(baseArc.Point(u), 1e-5) {
+				t.Fatalf("scale=%g t=%v: Point mismatch %v vs %v", scale, u, scArc.Point(u), baseArc.Point(u))
+			}
+			if !scArc.Tangent(u).ApproxEqual(baseArc.Tangent(u), 1e-5) {
+				t.Fatalf("scale=%g t=%v: Tangent mismatch %v vs %v", scale, u, scArc.Tangent(u), baseArc.Tangent(u))
+			}
+		}
+		if gotT, wantT := scArc.DistanceToT(scArc.Length()*0.5), baseArc.DistanceToT(baseArc.Length()*0.5); !math3d.ApproxEqual(gotT, wantT, 1e-4) {
+			t.Fatalf("scale=%g DistanceToT=%v, want %v", scale, gotT, wantT)
+		}
+	}
+
+	cylCP := [][]math3d.Vec3{
+		{{X: 2, Y: 0, Z: 0}, {X: 2, Y: 4, Z: 0}},
+		{{X: 2, Y: 0, Z: -2}, {X: 2, Y: 4, Z: -2}},
+		{{X: 0, Y: 0, Z: -2}, {X: 0, Y: 4, Z: -2}},
+	}
+	cylW := [][]float32{{1, 1}, {wMid, wMid}, {1, 1}}
+	baseSurf, err := math3d.NewNURBSSurface(2, 1, []float32{0, 0, 0, 1, 1, 1}, []float32{0, 0, 1, 1}, cylCP, cylW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scale := range []float32{1e7, 1e13} {
+		scSurf, err := math3d.NewNURBSSurface(
+			2, 1,
+			[]float32{0, 0, 0, scale, scale, scale},
+			[]float32{0, 0, scale, scale},
+			cylCP, cylW,
+		)
+		if err != nil {
+			t.Fatalf("scaled surf (%g): %v", scale, err)
+		}
+		for _, u := range []float32{0, 0.5, 1} {
+			for _, v := range []float32{0, 0.5, 1} {
+				if !scSurf.Point(u, v).ApproxEqual(baseSurf.Point(u, v), 1e-5) {
+					t.Fatalf("surf scale=%g (%v,%v) Point mismatch", scale, u, v)
+				}
+				if !scSurf.TangentU(u, v).ApproxEqual(baseSurf.TangentU(u, v), 1e-5) {
+					t.Fatalf("surf scale=%g (%v,%v) TangentU=%v, want %v", scale, u, v, scSurf.TangentU(u, v), baseSurf.TangentU(u, v))
+				}
+				if !scSurf.TangentV(u, v).ApproxEqual(baseSurf.TangentV(u, v), 1e-5) {
+					t.Fatalf("surf scale=%g (%v,%v) TangentV=%v, want %v", scale, u, v, scSurf.TangentV(u, v), baseSurf.TangentV(u, v))
+				}
+				if !scSurf.Normal(u, v).ApproxEqual(baseSurf.Normal(u, v), 1e-5) {
+					t.Fatalf("surf scale=%g (%v,%v) Normal=%v, want %v", scale, u, v, scSurf.Normal(u, v), baseSurf.Normal(u, v))
+				}
+			}
+		}
+	}
+
+	// 5. 1-micron (1e-6 spatial scale) NURBSSurface.Normal must remain unit-length and accurate.
+	const micro = float32(1e-6)
+	microCP := [][]math3d.Vec3{
+		{{X: 0, Y: 0, Z: 0}, {X: 0, Y: 0, Z: micro}},
+		{{X: micro, Y: 0, Z: 0}, {X: micro, Y: 0, Z: micro}},
+	}
+	microSurf, err := math3d.NewNURBSSurface(1, 1, []float32{0, 0, 1, 1}, []float32{0, 0, 1, 1}, microCP, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// dU = (+X), dV = (+Z), dU x dV = -Y.
+	if got := microSurf.Normal(0.5, 0.5); !got.ApproxEqual(math3d.Vec3{Y: -1}, 1e-5) {
+		t.Fatalf("1-micron NURBSSurface.Normal=%v, want (0,-1,0)", got)
+	}
+
+	// 6. Degenerate zero-length NURBSCurve (all control points identical).
+	pt := math3d.Vec3{X: 3, Y: -2, Z: 5}
+	degCurve, err := math3d.NewNURBSCurve(2, []float32{0, 0, 0, 1, 1, 1}, []math3d.Vec3{pt, pt, pt}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if degCurve.Length() != 0 || !degCurve.Point(0.5).ApproxEqual(pt, 1e-6) ||
+		degCurve.Tangent(0.5) != math3d.Vec3Zero() || degCurve.DistanceToT(1) != 0 {
+		t.Fatal("degenerate zero-length NURBSCurve query failed")
+	}
+	if f := degCurve.FrameAt(0.5, math3d.Vec3Up()); !f.Position.ApproxEqual(pt, 1e-6) || !math3d.ApproxEqual(f.Up.Len(), 1, 1e-5) {
+		t.Fatalf("degenerate NURBSCurve FrameAt=%v", f)
+	}
+
+	// 7. NURBSSurface 2D slice immutability.
+	mutCP := [][]math3d.Vec3{
+		{{X: 0, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+		{{X: 1, Y: 0, Z: 0}, {X: 1, Y: 1, Z: 0}},
+	}
+	mutW := [][]float32{{1, 2}, {2, 1}}
+	mutKU := []float32{0, 0, 1, 1}
+	mutKV := []float32{0, 0, 1, 1}
+	imSurf, err := math3d.NewNURBSSurface(1, 1, mutKU, mutKV, mutCP, mutW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeP := imSurf.Point(0.5, 0.5)
+	mutCP[0][0].Z = 999
+	mutW[0][1] = 999
+	mutKU[2] = 999
+	mutKV[2] = 999
+	cpOut := imSurf.ControlPoints()
+	cpOut[1][1].Z = -999
+	wOut := imSurf.Weights()
+	wOut[1][0] = -999
+	if !imSurf.Point(0.5, 0.5).ApproxEqual(beforeP, 1e-6) {
+		t.Fatal("NURBSSurface mutated after caller modified 2D slices")
+	}
+}

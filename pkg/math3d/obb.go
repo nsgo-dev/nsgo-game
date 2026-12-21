@@ -109,6 +109,13 @@ func (b OBB) obbAxes64() [3]vec3f64 {
 	}
 }
 
+func aabbCenterHalf64(aabb AABB) (center, half vec3f64) {
+	mn, mx := v3f64(aabb.Min), v3f64(aabb.Max)
+	center = vec3f64{0.5 * (mn.x + mx.x), 0.5 * (mn.y + mx.y), 0.5 * (mn.z + mx.z)}
+	half = vec3f64{0.5 * (mx.x - mn.x), 0.5 * (mx.y - mn.y), 0.5 * (mx.z - mn.z)}
+	return center, half
+}
+
 // OBBFromAABB constructs an OBB enclosing aabb transformed by m.
 //
 // For rigid transforms and TRS matrices (including non-uniform scale and
@@ -120,9 +127,10 @@ func OBBFromAABB(aabb AABB, m Mat4) OBB {
 	if aabb.Empty() || !aabb.IsFinite() || !mat4IsFinite(m) {
 		return emptyOBB()
 	}
+	center, half := aabbCenterHalf64(aabb)
 	local := OBB{
-		Center:   aabb.Center(),
-		HalfSize: aabb.HalfExtents(),
+		Center:   center.vec3(),
+		HalfSize: half.vec3(),
 		Rotation: QuatIdentity(),
 	}
 	return local.Transform(m)
@@ -228,12 +236,15 @@ func (b OBB) IntersectsAABB(aabb AABB) bool {
 	if b.Empty() || aabb.Empty() || !aabb.IsFinite() {
 		return false
 	}
-	other := OBB{
-		Center:   aabb.Center(),
-		HalfSize: aabb.HalfExtents(),
-		Rotation: QuatIdentity(),
-	}
-	return b.IntersectsOBB(other)
+	cB, hB := aabbCenterHalf64(aabb)
+	return obbIntersectsOBB64(
+		v3f64(b.Center),
+		[3]float64{float64(b.HalfSize.X), float64(b.HalfSize.Y), float64(b.HalfSize.Z)},
+		b.obbAxes64(),
+		cB,
+		[3]float64{hB.x, hB.y, hB.z},
+		[3]vec3f64{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
+	)
 }
 
 // IntersectsOBB reports whether b overlaps or touches other using the exact
@@ -244,14 +255,19 @@ func (b OBB) IntersectsOBB(other OBB) bool {
 	if b.Empty() || other.Empty() {
 		return false
 	}
+	return obbIntersectsOBB64(
+		v3f64(b.Center),
+		[3]float64{float64(b.HalfSize.X), float64(b.HalfSize.Y), float64(b.HalfSize.Z)},
+		b.obbAxes64(),
+		v3f64(other.Center),
+		[3]float64{float64(other.HalfSize.X), float64(other.HalfSize.Y), float64(other.HalfSize.Z)},
+		other.obbAxes64(),
+	)
+}
 
-	uA := b.obbAxes64()
-	uB := other.obbAxes64()
-	eA := [3]float64{float64(b.HalfSize.X), float64(b.HalfSize.Y), float64(b.HalfSize.Z)}
-	eB := [3]float64{float64(other.HalfSize.X), float64(other.HalfSize.Y), float64(other.HalfSize.Z)}
-
+func obbIntersectsOBB64(cA vec3f64, eA [3]float64, uA [3]vec3f64, cB vec3f64, eB [3]float64, uB [3]vec3f64) bool {
 	// Translation from A to B expressed in A's local frame.
-	tWorld := v3f64(other.Center).sub(v3f64(b.Center))
+	tWorld := cB.sub(cA)
 	t := [3]float64{tWorld.dot(uA[0]), tWorld.dot(uA[1]), tWorld.dot(uA[2])}
 
 	// Rotation matrix expressing B's axes in A's local frame: r[i][j] = uA[i] · uB[j].
@@ -302,7 +318,8 @@ func (b OBB) IntersectsOBB(other OBB) bool {
 			ra := eA[i1]*absR[i2][j] + eA[i2]*absR[i1][j]
 			rb := eB[j1]*absR[i][j2] + eB[j2]*absR[i][j1]
 			dist := math.Abs(t[i2]*r[i1][j] - t[i1]*r[i2][j])
-			if dist > ra+rb+1e-12*(ra+rb+lLen) {
+			tol := 1e-12 * (ra + rb + math.Abs(t[i2])*absR[i1][j] + math.Abs(t[i1])*absR[i2][j])
+			if dist > ra+rb+tol {
 				return false
 			}
 		}
@@ -373,10 +390,11 @@ func (b OBB) IntersectRay(r Ray) (tMin, tMax float32, hit bool) {
 	if !anyNonParallel {
 		return 0, 0, true
 	}
-	if !isFinite64(t0) || !isFinite64(t1) {
+	f0, f1 := float32(t0), float32(t1)
+	if !isFinite32(f0) || !isFinite32(f1) {
 		return 0, 0, false
 	}
-	return float32(t0), float32(t1), true
+	return f0, f1, true
 }
 
 // IntersectOBB tests ray r against oriented bounding box b.

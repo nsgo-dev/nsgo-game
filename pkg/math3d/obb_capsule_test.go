@@ -725,3 +725,152 @@ func TestCapsuleIntersectRay(t *testing.T) {
 		t.Fatal("zero-dir outside capsule must miss")
 	}
 }
+
+func TestOBBAdversarialRegressions(t *testing.T) {
+	// 1. Small-scale (1e-13) edge-edge SAT separation: tolerance must scale with length, not dimensionless lLen.
+	const s = float32(1e-13)
+	beamA := math3d.OBB{
+		Center:   math3d.Vec3Zero(),
+		HalfSize: math3d.Vec3{X: 5 * s, Y: 0.5 * s, Z: 0.5 * s},
+		Rotation: math3d.QuatFromAxisAngle(math3d.Vec3UnitX(), math3d.DegToRad(45)),
+	}
+	beamBSep := math3d.OBB{
+		Center:   math3d.Vec3{Y: float32(math.Sqrt2)*s + 0.05*s},
+		HalfSize: math3d.Vec3{X: 0.5 * s, Y: 0.5 * s, Z: 5 * s},
+		Rotation: math3d.QuatFromAxisAngle(math3d.Vec3UnitZ(), math3d.DegToRad(45)),
+	}
+	beamBHit := math3d.OBB{
+		Center:   math3d.Vec3{Y: float32(math.Sqrt2)*s - 0.05*s},
+		HalfSize: math3d.Vec3{X: 0.5 * s, Y: 0.5 * s, Z: 5 * s},
+		Rotation: math3d.QuatFromAxisAngle(math3d.Vec3UnitZ(), math3d.DegToRad(45)),
+	}
+	if beamA.IntersectsOBB(beamBSep) || beamBSep.IntersectsOBB(beamA) {
+		t.Fatal("1e-13 scale edge-edge SAT falsely reported intersection")
+	}
+	if !beamA.IntersectsOBB(beamBHit) || !beamBHit.IntersectsOBB(beamA) {
+		t.Fatal("1e-13 scale edge-edge SAT falsely reported separation")
+	}
+
+	// 2. Projective Mat4 in OBB.Transform must enclose all 8 transformed corners.
+	proj := math3d.Perspective(math3d.DegToRad(60), 1.5, 0.5, 50)
+	viewBox := math3d.OBB{
+		Center:   math3d.Vec3{X: 0.5, Y: -0.25, Z: -5},
+		HalfSize: math3d.Vec3{X: 1, Y: 0.75, Z: 1},
+		Rotation: math3d.QuatFromEuler(0.2, 0.4, -0.3),
+	}
+	projOBB := viewBox.Transform(proj)
+	if projOBB.Empty() {
+		t.Fatal("projective OBB.Transform returned empty")
+	}
+	for _, corner := range viewBox.Corners() {
+		tp := proj.TransformPoint(corner)
+		if got := projOBB.ClosestPoint(tp); !got.ApproxEqual(tp, 1e-4) {
+			t.Fatalf("projective corner %v not enclosed (closest=%v)", tp, got)
+		}
+	}
+
+	// 3. Huge and tiny unnormalized Rotation quaternions normalize cleanly in float64.
+	hugeQ := math3d.Quat{X: 0, Y: 1e20, Z: 0, W: 1e20} // 90 deg around +Y
+	hugeBox := math3d.OBB{Center: math3d.Vec3Zero(), HalfSize: math3d.Vec3{X: 2, Y: 1, Z: 0.5}, Rotation: hugeQ}
+	wantHugeAABB := math3d.AABB{Min: math3d.Vec3{X: -0.5, Y: -1, Z: -2}, Max: math3d.Vec3{X: 0.5, Y: 1, Z: 2}}
+	if got := hugeBox.AABB(); !got.Min.ApproxEqual(wantHugeAABB.Min, 1e-5) || !got.Max.ApproxEqual(wantHugeAABB.Max, 1e-5) {
+		t.Fatalf("huge Quat OBB AABB=%v, want %v", got, wantHugeAABB)
+	}
+	tinyQ := math3d.Quat{X: 0, Y: 1e-20, Z: 0, W: 0} // 180 deg around +Y
+	tinyBox := math3d.OBB{Center: math3d.Vec3Zero(), HalfSize: math3d.Vec3{X: 2, Y: 1, Z: 0.5}, Rotation: tinyQ}
+	wantTinyAABB := math3d.AABB{Min: math3d.Vec3{X: -2, Y: -1, Z: -0.5}, Max: math3d.Vec3{X: 2, Y: 1, Z: 0.5}}
+	if got := tinyBox.AABB(); !got.Min.ApproxEqual(wantTinyAABB.Min, 1e-5) || !got.Max.ApproxEqual(wantTinyAABB.Max, 1e-5) {
+		t.Fatalf("tiny Quat OBB AABB=%v, want %v", got, wantTinyAABB)
+	}
+
+	// 4. Large-AABB OBBFromAABB and OBB.IntersectsAABB avoid float32 Min+Max / Max-Min overflow.
+	hugeSpan := math3d.AABB{Min: math3d.Vec3{X: -2e38, Y: -1, Z: -1}, Max: math3d.Vec3{X: 2e38, Y: 1, Z: 1}}
+	farBox := math3d.AABB{Min: math3d.Vec3{X: 2e38, Y: -1, Z: -1}, Max: math3d.Vec3{X: 3e38, Y: 1, Z: 1}}
+	if o := math3d.OBBFromAABB(hugeSpan, math3d.Mat4Identity()); o.Empty() || !math3d.ApproxEqual(o.HalfSize.X, 2e38, 1e32) {
+		t.Fatalf("OBBFromAABB(hugeSpan) overflowed or empty: %+v", o)
+	}
+	if o := math3d.OBBFromAABB(farBox, math3d.Mat4Identity()); o.Empty() || !math3d.ApproxEqual(o.Center.X, 2.5e38, 1e32) {
+		t.Fatalf("OBBFromAABB(farBox) overflowed or empty: %+v", o)
+	}
+	unitOBB := math3d.OBB{Center: math3d.Vec3Zero(), HalfSize: math3d.Vec3One(), Rotation: math3d.QuatIdentity()}
+	if !unitOBB.IntersectsAABB(hugeSpan) {
+		t.Fatal("unit OBB must intersect hugeSpan AABB")
+	}
+	if unitOBB.IntersectsAABB(farBox) {
+		t.Fatal("unit OBB must not intersect farBox AABB")
+	}
+
+	// 5. Tiny Ray.Dir causing float32 overflow must return miss rather than +Inf.
+	tinyDirRay := math3d.Ray{Origin: math3d.Vec3{X: -10}, Dir: math3d.Vec3{X: 1e-38}}
+	if t0, t1, hit := unitOBB.IntersectRay(tinyDirRay); hit {
+		t.Fatalf("tiny Ray.Dir overflow expected miss, got (%v, %v, true)", t0, t1)
+	}
+}
+
+func TestCapsuleAdversarialRegressions(t *testing.T) {
+	// 1. Clustered slab crossings (t1 - t0 < 1e-15) in Capsule.IntersectsAABB.
+	unitBox := math3d.AABB{Min: math3d.Vec3Zero(), Max: math3d.Vec3One()}
+	longCap1 := math3d.Capsule{
+		Start:  math3d.Vec3{X: -1e15, Y: 0.5, Z: 0.5},
+		End:    math3d.Vec3{X: 1e15, Y: 0.5, Z: 0.5},
+		Radius: 0.1,
+	}
+	if !longCap1.IntersectsAABB(unitBox) {
+		t.Fatal("long capsule (t1-t0 = 5e-16) passing through unit box must intersect")
+	}
+	longCap2 := math3d.Capsule{
+		Start:  math3d.Vec3{X: -1e16, Y: 0.5, Z: 0.5},
+		End:    math3d.Vec3{X: 1e16, Y: 0.5, Z: 0.5},
+		Radius: 0,
+	}
+	if !longCap2.IntersectsAABB(unitBox) {
+		t.Fatal("zero-radius long capsule (t1-t0 = 5e-17) piercing unit box must intersect")
+	}
+
+	// 2. Nearly-parallel distant rays missing the capsule must not false-hit.
+	cap := math3d.Capsule{Start: math3d.Vec3Zero(), End: math3d.Vec3{Y: 2}, Radius: 1}
+	// Tilt 1e-9 (aCyl == 1e-18 * dLenSq): origin at y=-1e10 has x=0 (inside cylinder at t=0),
+	// but reaches x=10 at y=0 (misses by 9 units).
+	if t0, t1, hit := cap.IntersectRay(math3d.Ray{
+		Origin: math3d.Vec3{Y: -1e10},
+		Dir:    math3d.Vec3{X: 1e-9, Y: 1},
+	}); hit {
+		t.Fatalf("nearly-parallel distant ray (1e-9 tilt) false-hit: (%v, %v)", t0, t1)
+	}
+	// Tilt 1e-15 (aCyl <= 1e-28 * dLenSq parallel branch): origin at y=-1e17 has x=0 at t=0,
+	// but x=100 at the capsule midpoint y=1.
+	if t0, t1, hit := cap.IntersectRay(math3d.Ray{
+		Origin: math3d.Vec3{Y: -1e17},
+		Dir:    math3d.Vec3{X: 1e-15, Y: 1},
+	}); hit {
+		t.Fatalf("ultra-nearly-parallel distant ray (1e-15 tilt) false-hit: (%v, %v)", t0, t1)
+	}
+
+	// 3. Radius == 0 raycast (direct hit, axial parallel hit, skew miss).
+	segCap := math3d.Capsule{Start: math3d.Vec3Zero(), End: math3d.Vec3{Y: 4}, Radius: 0}
+	if t0, t1, hit := segCap.IntersectRay(math3d.Ray{Origin: math3d.Vec3{X: -3, Y: 2}, Dir: math3d.Vec3UnitX()}); !hit || !math3d.ApproxEqual(t0, 3, 1e-5) || !math3d.ApproxEqual(t1, 3, 1e-5) {
+		t.Fatalf("zero-radius direct ray hit=(%v,%v,%v), want (3,3,true)", t0, t1, hit)
+	}
+	if t0, t1, hit := segCap.IntersectRay(math3d.Ray{Origin: math3d.Vec3{Y: -2}, Dir: math3d.Vec3UnitY()}); !hit || !math3d.ApproxEqual(t0, 2, 1e-5) || !math3d.ApproxEqual(t1, 6, 1e-5) {
+		t.Fatalf("zero-radius axial ray hit=(%v,%v,%v), want (2,6,true)", t0, t1, hit)
+	}
+	if _, _, hit := segCap.IntersectRay(math3d.Ray{Origin: math3d.Vec3{X: -3, Y: 2, Z: 1e-3}, Dir: math3d.Vec3UnitX()}); hit {
+		t.Fatal("zero-radius skew ray must miss")
+	}
+
+	// 4. Tiny-segment (1e-13) IntersectsCapsule must not collapse segment to Start.
+	cTinyA := math3d.Capsule{Start: math3d.Vec3Zero(), End: math3d.Vec3{X: 1e-13}, Radius: 1e-14}
+	cTinyBHit := math3d.Capsule{Start: math3d.Vec3{X: 9e-14, Y: 1e-14}, End: math3d.Vec3{X: 2e-13, Y: 1e-14}, Radius: 1e-14}
+	cTinyBMiss := math3d.Capsule{Start: math3d.Vec3{X: 9e-14, Y: 5e-14}, End: math3d.Vec3{X: 2e-13, Y: 5e-14}, Radius: 1e-14}
+	if !cTinyA.IntersectsCapsule(cTinyBHit) || !cTinyBHit.IntersectsCapsule(cTinyA) {
+		t.Fatal("1e-13 segment capsules overlapping near End must intersect")
+	}
+	if cTinyA.IntersectsCapsule(cTinyBMiss) || cTinyBMiss.IntersectsCapsule(cTinyA) {
+		t.Fatal("1e-13 segment capsules separated must not intersect")
+	}
+
+	// 5. Tiny Ray.Dir float32 overflow must return miss rather than +Inf.
+	if t0, t1, hit := cap.IntersectRay(math3d.Ray{Origin: math3d.Vec3{X: -10, Y: 1}, Dir: math3d.Vec3{X: 1e-38}}); hit {
+		t.Fatalf("capsule tiny Ray.Dir overflow expected miss, got (%v, %v, true)", t0, t1)
+	}
+}
