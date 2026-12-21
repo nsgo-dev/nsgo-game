@@ -358,11 +358,19 @@ func (nm *NavMesh) bvhNearestPoly(p, ext math3d.Vec3, useExtent bool, filter Nav
 		if useExtent && (math.Abs(float64(cp.X-p.X)) > float64(ext.X)+float64(eps) ||
 			math.Abs(float64(cp.Y-p.Y)) > float64(ext.Y)+float64(eps) ||
 			math.Abs(float64(cp.Z-p.Z)) > float64(ext.Z)+float64(eps)) {
-			clipped := clipPolyAABB3DAny(poly.Vertices, cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ, clipA[:0], clipB[:0])
-			if len(clipped) == 0 {
-				return
+			if poly.Detail != nil && len(poly.Detail.Triangles) > 0 {
+				var ok bool
+				cp, ok = closestPointOnDetailPolyInAABB(poly, pd, cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ)
+				if !ok {
+					return
+				}
+			} else {
+				clipped := clipPolyAABB3DAny(poly.Vertices, cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ, clipA[:0], clipB[:0])
+				if len(clipped) == 0 {
+					return
+				}
+				cp = toVec3f(closestPointOnConvex3Dd(clipped, poly, pd))
 			}
-			cp = toVec3f(closestPointOnConvex3Dd(clipped, poly, pd))
 		}
 		d2 := distSq3D(p, cp)
 		if d2 < bestDistSq || (d2 == bestDistSq && (bestIdx < 0 || idx < bestIdx)) {
@@ -1030,7 +1038,11 @@ func polySurfaceArea3Dd(verts []vec3d) float64 {
 }
 
 func (nm *NavMesh) polyAreaAt(i int) float64 {
-	return polySurfaceArea3D(nm.Polys[i].Vertices)
+	p := &nm.Polys[i]
+	if p.Detail != nil && len(p.Detail.Triangles) > 0 {
+		return detailSurfaceArea3D(p)
+	}
+	return polySurfaceArea3D(p.Vertices)
 }
 
 // RandomPoint picks a 3D surface-area-weighted uniformly random point anywhere on walkable polygons
@@ -1083,6 +1095,10 @@ func (nm *NavMesh) RandomPointWithFilter(rng *random.Stream, filter NavFilter) (
 		}
 	}
 
+	if nm.Polys[chosen].Detail != nil && len(nm.Polys[chosen].Detail.Triangles) > 0 {
+		pt := sampleDetailPoly3Dd(&nm.Polys[chosen], rng)
+		return toVec3f(pt), chosen, true
+	}
 	var vBuf [16]vec3d
 	vs := vBuf[:0]
 	for _, v := range nm.Polys[chosen].Vertices {
@@ -1398,19 +1414,45 @@ func (nm *NavMesh) randomPointAround(center math3d.Vec3, radius float32, rng *ra
 		cur := queue[head]
 		poly := &nm.Polys[cur]
 
-		clipped := clipPolyAABB3D(poly.Vertices, minX, minY, minZ, maxX, maxY, maxZ, bufA[:0], bufB[:0])
-		if len(clipped) >= 3 {
-			a := polySurfaceArea3Dd(clipped)
-			if a > 1e-12 {
-				vs := len(clippedVerts)
-				clippedVerts = append(clippedVerts, clipped...)
-				clippedPolys = append(clippedPolys, clippedPoly3D{
-					polyIdx:   cur,
-					vertStart: vs,
-					vertCount: len(clipped),
-					area:      a,
-				})
-				totalArea += a
+		if poly.Detail != nil && len(poly.Detail.Triangles) > 0 {
+			var triVerts [3]math3d.Vec3
+			for _, tri := range poly.Detail.Triangles {
+				va, vb, vc, ok := detailTriVerts(poly, tri)
+				if !ok {
+					continue
+				}
+				triVerts[0], triVerts[1], triVerts[2] = va, vb, vc
+				clipped := clipPolyAABB3D(triVerts[:], minX, minY, minZ, maxX, maxY, maxZ, bufA[:0], bufB[:0])
+				if len(clipped) >= 3 {
+					a := polySurfaceArea3Dd(clipped)
+					if a > 1e-12 {
+						vs := len(clippedVerts)
+						clippedVerts = append(clippedVerts, clipped...)
+						clippedPolys = append(clippedPolys, clippedPoly3D{
+							polyIdx:   cur,
+							vertStart: vs,
+							vertCount: len(clipped),
+							area:      a,
+						})
+						totalArea += a
+					}
+				}
+			}
+		} else {
+			clipped := clipPolyAABB3D(poly.Vertices, minX, minY, minZ, maxX, maxY, maxZ, bufA[:0], bufB[:0])
+			if len(clipped) >= 3 {
+				a := polySurfaceArea3Dd(clipped)
+				if a > 1e-12 {
+					vs := len(clippedVerts)
+					clippedVerts = append(clippedVerts, clipped...)
+					clippedPolys = append(clippedPolys, clippedPoly3D{
+						polyIdx:   cur,
+						vertStart: vs,
+						vertCount: len(clipped),
+						area:      a,
+					})
+					totalArea += a
+				}
 			}
 		}
 
@@ -1427,11 +1469,16 @@ func (nm *NavMesh) randomPointAround(center math3d.Vec3, radius float32, rng *ra
 			if !np.Bounds.Intersects(box) {
 				continue
 			}
-			nVerts := nBuf[:0]
-			for _, v := range np.Vertices {
-				nVerts = append(nVerts, toVec3d(v))
+			var cp vec3d
+			if np.Detail != nil && len(np.Detail.Triangles) > 0 {
+				cp = toVec3d(closestPointOnDetailPoly(np, snapped))
+			} else {
+				nVerts := nBuf[:0]
+				for _, v := range np.Vertices {
+					nVerts = append(nVerts, toVec3d(v))
+				}
+				cp = closestPointOnConvex3Dd(nVerts, np, cVec)
 			}
-			cp := closestPointOnConvex3Dd(nVerts, np, cVec)
 			if distSq3Dd(cp, cVec) <= rSq+1e-9 {
 				enqueue(next)
 			}
@@ -1471,12 +1518,17 @@ func (nm *NavMesh) randomPointAround(center math3d.Vec3, radius float32, rng *ra
 		}
 	}
 
-	var lastVerts [24]vec3d
-	lv := lastVerts[:0]
-	for _, v := range nm.Polys[lastPoly].Vertices {
-		lv = append(lv, toVec3d(v))
+	var anchor vec3d
+	if lp := &nm.Polys[lastPoly]; lp.Detail != nil && len(lp.Detail.Triangles) > 0 {
+		anchor = toVec3d(closestPointOnDetailPoly(lp, snapped))
+	} else {
+		var lastVerts [24]vec3d
+		lv := lastVerts[:0]
+		for _, v := range lp.Vertices {
+			lv = append(lv, toVec3d(v))
+		}
+		anchor = closestPointOnConvex3Dd(lv, lp, cVec)
 	}
-	anchor := closestPointOnConvex3Dd(lv, &nm.Polys[lastPoly], cVec)
 	if distSq3Dd(anchor, cVec) <= rSq {
 		dx, dy, dz := lastPt.x-anchor.x, lastPt.y-anchor.y, lastPt.z-anchor.z
 		lo, hi := 0.0, 1.0
@@ -1639,6 +1691,7 @@ type navAStarResult3D struct {
 	directPoly    int
 	hasBest       bool
 	bestPortalID  int
+	bestStartPoly int
 	bestPt        math3d.Vec3
 	exhausted     bool
 	expansions    int
@@ -1764,6 +1817,7 @@ func (q *NavMeshQuery) runPortalAStar(start, goal math3d.Vec3, filter NavFilter,
 
 	hasBest := false
 	bestPortalID := -1
+	bestStartPoly := -1
 	var bestPt math3d.Vec3
 	var bestH, bestG float64
 	if opts.AllowPartial {
@@ -1774,6 +1828,7 @@ func (q *NavMeshQuery) runPortalAStar(start, goal math3d.Vec3, filter NavFilter,
 			if !hasBest || h < bestH || (h == bestH && g < bestG) {
 				hasBest = true
 				bestPortalID = -1
+				bestStartPoly = sp
 				bestPt = cp
 				bestH = h
 				bestG = g
@@ -1950,6 +2005,7 @@ func (q *NavMeshQuery) runPortalAStar(start, goal math3d.Vec3, filter NavFilter,
 		directPoly:    directPoly,
 		hasBest:       hasBest,
 		bestPortalID:  bestPortalID,
+		bestStartPoly: bestStartPoly,
 		bestPt:        bestPt,
 		exhausted:     exhausted,
 		expansions:    expansions,
@@ -1978,6 +2034,10 @@ func (q *NavMeshQuery) FindPathWithFilterAndOptionsInto(dst []math3d.Vec3, start
 		if q.parent[sr.goalNode] == -1 {
 			if sr.startSnapped.ApproxEqual(sr.goalSnapped, 1e-5) {
 				res.Path = append(dst[:0], sr.startSnapped)
+			} else if sr.directPoly >= 0 && q.mesh.Polys[sr.directPoly].Detail != nil {
+				out := append(dst[:0], sr.startSnapped)
+				out = appendDetailSegmentCrossings(out, &q.mesh.Polys[sr.directPoly], sr.startSnapped, sr.goalSnapped)
+				res.Path = append(out, sr.goalSnapped)
 			} else {
 				res.Path = append(dst[:0], sr.startSnapped, sr.goalSnapped)
 			}
@@ -1994,6 +2054,10 @@ func (q *NavMeshQuery) FindPathWithFilterAndOptionsInto(dst []math3d.Vec3, start
 		if sr.bestPortalID < 0 {
 			if sr.startSnapped.ApproxEqual(sr.bestPt, 1e-5) {
 				res.Path = append(dst[:0], sr.startSnapped)
+			} else if sr.bestStartPoly >= 0 && q.mesh.Polys[sr.bestStartPoly].Detail != nil {
+				out := append(dst[:0], sr.startSnapped)
+				out = appendDetailSegmentCrossings(out, &q.mesh.Polys[sr.bestStartPoly], sr.startSnapped, sr.bestPt)
+				res.Path = append(out, sr.bestPt)
 			} else {
 				res.Path = append(dst[:0], sr.startSnapped, sr.bestPt)
 			}
@@ -2105,6 +2169,9 @@ func (q *NavMeshQuery) smoothCorridorSegmentInto(out []math3d.Vec3, corridor []i
 		if len(out) == 0 || !out[len(out)-1].ApproxEqual(start, 1e-4) {
 			out = append(out, start)
 		}
+		if len(corridor) > 0 && q.mesh.Polys[corridor[0]].Detail != nil && !start.ApproxEqual(goal, 1e-4) {
+			out = appendDetailSegmentCrossings(out, &q.mesh.Polys[corridor[0]], start, goal)
+		}
 		if !out[len(out)-1].ApproxEqual(goal, 1e-4) {
 			out = append(out, goal)
 		}
@@ -2184,6 +2251,7 @@ func (q *NavMeshQuery) smoothCorridorSegmentInto(out []math3d.Vec3, corridor []i
 	for c := 1; c < len(q.corners); c++ {
 		prev := q.corners[c-1]
 		next := q.corners[c]
+		segFrom := prev.pos
 		for j := prev.portalIdx + 1; j < next.portalIdx; j++ {
 			pA := &nm.Polys[corridor[j-1]]
 			pB := &nm.Polys[corridor[j]]
@@ -2193,8 +2261,22 @@ func (q *NavMeshQuery) smoothCorridorSegmentInto(out []math3d.Vec3, corridor []i
 			link := portals[j-1]
 			s := intersectXZPortalParam(prev.pos, next.pos, link.Left, link.Right)
 			cross := link.Left.Lerp(link.Right, s)
+			if pA.Detail != nil || pB.Detail != nil {
+				cross.Y = pA.HeightAt(cross.X, cross.Z)
+			}
+			if pA.Detail != nil {
+				out = appendDetailSegmentCrossings(out, pA, segFrom, cross)
+			}
 			if !out[len(out)-1].ApproxEqual(cross, 1e-4) {
 				out = append(out, cross)
+			}
+			segFrom = cross
+		}
+		lastPolyIdx := next.portalIdx - 1
+		if lastPolyIdx >= 0 && lastPolyIdx < len(corridor) {
+			pLast := &nm.Polys[corridor[lastPolyIdx]]
+			if pLast.Detail != nil {
+				out = appendDetailSegmentCrossings(out, pLast, segFrom, next.pos)
 			}
 		}
 		if !out[len(out)-1].ApproxEqual(next.pos, 1e-4) {

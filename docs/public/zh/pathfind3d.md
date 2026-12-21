@@ -135,6 +135,27 @@ queue.Submit(search, 0, func(_ pathfind.PathRequestID, _ pathfind.SearchStatus) 
 
 按任意正数步长分帧推进 `NavMeshSearch` 都会得到与 `FindPathWithOptions` 完全一致的 3D 贴地路径，部分路径会终止于已探索多边形上离目标最近的 3D 点。
 
+## 逐多边形细节高度网格（`PolyDetail`）与路径后处理
+
+粗粒度凸多边形 `NavPoly` 可附加 Detour 风格的 `PolyDetail` 高度三角剖分（`NavPolygonInput.Detail`），使 A\* 在紧凑的凸多边形图上搜索，同时 `NavPoly.HeightAt`、`DetailHeightAt`、`NavMesh.GetPolyHeight`、`TiledNavMesh.GetPolyHeight`、`NearestPoint`、`Raycast`、`MoveAlongSurface`、`RandomPoint` 与路径高度投影均按细节三角形精确求值（并在 `TiledNavMesh` 瓦片裁剪与动态障碍物挖空中完整保留）：
+
+```go
+h, ok := nav.GetPolyHeight(polyIdx, pos.X, pos.Z)
+_, _ = h, ok
+
+res := nav.FindPathWithPostProcess(startPos, goalPos, pathfind3d.DefaultNavFilter(), pathfind.PathOptions{}, pathfind3d.PathPostProcessOptions{
+	Mode:            pathfind3d.PathPostProcessFunnel, // 或 PathPostProcessEdgeCentered
+	Clearance:       0.4,                              // 仅对边界门户端点向内收缩
+	CornerRadius:    0.8,                              // 贴合三维表面的圆角过渡
+	CornerSegments:  4,
+	SimplifyEpsilon: 0.05,                             // 表面安全的 3D RDP 简化
+})
+_ = res.Path
+```
+
+- **细节高度求值**：`DetailHeightAt(poly, x, z)`（以及 `NavMesh` / `TiledNavMesh` 上的 `GetPolyHeight`）执行 XZ 重心三角形查找并带有最近边界边兜底，确保多边形边界上的点永不失败；`navbake3d.Mesh.NavMesh`、`Mesh.TiledNavMesh` 与 `BakeTile` 直接产出带 `PolyDetail` 的粗粒度凸多边形，不再把每个细节三角形拆成单独的 A\* 节点。
+- **3D 路径后处理**：`FindPathWithPostProcess` 与 `FindPathWithPostProcessInto`（覆盖 `NavMesh`、`NavMeshQuery`、`TiledNavMesh`、`TiledNavMeshQuery`、`NavMeshSet` 以及 `NavMeshSearch.ResultWithPostProcess`）支持默认紧贴漏斗（`PathPostProcessFunnel`）、门户居中（`PathPostProcessEdgeCentered`）、感知边界墙的 `Clearance` 收缩（窄门洞自动平滑收敛到中点）、经表面射线校验的 `CornerRadius` 圆角（遇到不可行走空洞时自动收缩或回退原拐角）与表面安全的 3D `SimplifyEpsilon` RDP 简化，同时保持离网连接端点与精确细节表面高度不变；零值选项与默认漏斗输出完全一致。
+
 若要从关卡几何体烘焙这些多边形而不是手写，请使用 [navbake3d](navbake3d.md)：它为每种代理类型光栅化 glTF 模型、地形、`GridMap` 和物理碰撞体，`Mesh.NavMesh` 返回对应的 `NavMesh`。
 
 ## 3D 导航智能体（`NavAgent`、`NavAgentGroup`）

@@ -323,40 +323,115 @@ func (l OffMeshLink) navOffMeshLink() pathfind3d.NavOffMeshLink {
 	}
 }
 
-// NavMesh builds the pathfind3d.NavMesh agents path find on from m: each detail triangle becomes one of its walkable polygons, linked to its neighbours across shared edges, so paths follow ramps, stairs and terrain at the baked heights and keep stacked floors apart. Any OffMeshLinks stored in m.Links are registered via AddOffMeshLink. The bake already decided what is walkable, so no triangle is dropped for its slope. m must be valid, as Parse and Bake return it.
-func (m *Mesh) NavMesh() *pathfind3d.NavMesh {
-	var polys [][]math3d.Vec3
+// polygonInputs builds one coarse convex pathfind3d.NavPolygonInput per Polygon of m,
+// attaching a Detour-style pathfind3d.PolyDetail height mesh whenever the polygon has
+// extra detail vertices or non-coplanar corners so A* operates on coarse convex polygons
+// while HeightAt / MoveAlongSurface evaluate exact baked heights.
+func (m *Mesh) polygonInputs() []pathfind3d.NavPolygonInput {
+	if m == nil || len(m.Polygons) == 0 {
+		return nil
+	}
+	inputs := make([]pathfind3d.NavPolygonInput, 0, len(m.Polygons))
 	for pi := range m.Polygons {
 		p := &m.Polygons[pi]
-		for _, t := range p.Triangles {
-			v := m.TriangleVertices(p, t)
-			polys = append(polys, v[:])
+		if len(p.Vertices) < 3 {
+			continue
+		}
+		verts := make([]math3d.Vec3, len(p.Vertices))
+		for i, vi := range p.Vertices {
+			verts[i] = m.Vertices[vi].Vec3()
+		}
+		var detail *pathfind3d.PolyDetail
+		if polygonNeedsDetail(verts, p) {
+			var extra []math3d.Vec3
+			if len(p.Detail) > 0 {
+				extra = make([]math3d.Vec3, len(p.Detail))
+				for i, d := range p.Detail {
+					extra[i] = d.Vec3()
+				}
+			}
+			tris := make([][3]int, len(p.Triangles))
+			for i, t := range p.Triangles {
+				tris[i] = [3]int{t[0], t[1], t[2]}
+			}
+			detail = &pathfind3d.PolyDetail{
+				Vertices:  extra,
+				Triangles: tris,
+			}
+		}
+		inputs = append(inputs, pathfind3d.NavPolygonInput{
+			Vertices: verts,
+			Area:     pathfind3d.NavAreaDefault,
+			Flags:    pathfind3d.NavFlagWalk,
+			Detail:   detail,
+		})
+	}
+	return inputs
+}
+
+func polygonNeedsDetail(verts []math3d.Vec3, p *Polygon) bool {
+	if len(p.Triangles) == 0 {
+		return false
+	}
+	if len(p.Detail) > 0 {
+		return true
+	}
+	var n math3d.Vec3
+	count := len(verts)
+	for i := range count {
+		a := verts[i]
+		b := verts[(i+1)%count]
+		n.X += (a.Y - b.Y) * (a.Z + b.Z)
+		n.Y += (a.Z - b.Z) * (a.X + b.X)
+		n.Z += (a.X - b.X) * (a.Y + b.Y)
+	}
+	if n.LenSq() < 1e-10 {
+		return true
+	}
+	n = n.Norm()
+	if n.Y < 0 {
+		n = n.Neg()
+	}
+	if n.Y < 1e-5 {
+		return true
+	}
+	planeD := -n.Dot(verts[0])
+	for _, v := range verts[1:] {
+		planeY := -(float32(n.X*v.X) + float32(n.Z*v.Z) + planeD) / n.Y
+		if math.Abs(float64(v.Y-planeY)) > 1e-4 {
+			return true
 		}
 	}
-	nm := pathfind3d.BuildNavMesh(polys, math.Pi/2)
-	nm.VerticalTolerance = max(m.Agent.Height, m.Agent.MaxClimb)
-	for _, l := range m.Links {
-		nm.AddOffMeshLink(l.navOffMeshLink())
+	return false
+}
+
+// NavMesh builds the pathfind3d.NavMesh agents path find on from m: each coarse convex Polygon
+// becomes one walkable NavPoly linked across shared edges, carrying its baked height triangulation
+// as an attached pathfind3d.PolyDetail when non-planar so A* stays compact while HeightAt,
+// MoveAlongSurface, and FindPath follow ramps, stairs, and terrain at the exact baked heights and
+// keep stacked floors apart. Any OffMeshLinks stored in m.Links are registered via AddOffMeshLink.
+// The bake already decided what is walkable, so no polygon is dropped for its slope. m must be valid,
+// as Parse and Bake return it.
+func (m *Mesh) NavMesh() *pathfind3d.NavMesh {
+	nm := pathfind3d.BuildNavMeshWithAreas(m.polygonInputs(), math.Pi/2)
+	if m != nil {
+		nm.VerticalTolerance = max(m.Agent.Height, m.Agent.MaxClimb)
+		for _, l := range m.Links {
+			nm.AddOffMeshLink(l.navOffMeshLink())
+		}
 	}
 	return nm
 }
 
 // TiledNavMesh builds a pathfind3d.TiledNavMesh partitioned into fixed square XZ tiles of size tileSize
-// from m's detail triangles, registering any OffMeshLinks stored in m.Links via AddOffMeshLink, ready
-// for runtime tile replacement, dynamic obstacle carving, and chunk streaming.
+// from m's coarse convex polygons (preserving each polygon's baked PolyDetail height mesh across tile
+// clipping and dynamic obstacle carving), registering any OffMeshLinks stored in m.Links via
+// AddOffMeshLink, ready for runtime tile replacement, dynamic obstacle carving, and chunk streaming.
 func (m *Mesh) TiledNavMesh(tileSize float32) *pathfind3d.TiledNavMesh {
 	if m == nil {
-		return pathfind3d.BuildTiledNavMesh(nil, math.Pi/2, tileSize)
+		return pathfind3d.BuildTiledNavMeshWithAreas(nil, math.Pi/2, tileSize)
 	}
-	var polys [][]math3d.Vec3
-	for pi := range m.Polygons {
-		p := &m.Polygons[pi]
-		for _, t := range p.Triangles {
-			v := m.TriangleVertices(p, t)
-			polys = append(polys, v[:])
-		}
-	}
-	tm := pathfind3d.BuildTiledNavMesh(polys, math.Pi/2, tileSize)
+	tm := pathfind3d.BuildTiledNavMeshWithAreas(m.polygonInputs(), math.Pi/2, tileSize)
 	if vtol := max(m.Agent.Height, m.Agent.MaxClimb); vtol > 0 {
 		tm.VerticalTolerance = vtol
 	}

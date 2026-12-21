@@ -51,12 +51,14 @@ func DefaultNavFilter() NavFilter {
 }
 
 // NavPolygonInput describes a single convex 3D polygon together with its
-// initial area ID and runtime traversal flags for BuildNavMeshWithAreas.
+// initial area ID, runtime traversal flags, and optional Detour-style detail height mesh
+// for BuildNavMeshWithAreas, BuildTiledNavMeshWithAreas, and BakeNavTile.
 // A zero Flags value defaults to NavFlagWalk.
 type NavPolygonInput struct {
 	Vertices []math3d.Vec3 `yaml:"vertices"`
 	Area     NavArea       `yaml:"area,omitempty"`
 	Flags    NavFlags      `yaml:"flags,omitempty"`
+	Detail   *PolyDetail   `yaml:"detail,omitempty"`
 }
 
 const (
@@ -155,6 +157,8 @@ func offMeshFilterFlags(raw uint32) NavFlags {
 // NavPoly is a single walkable convex 3D polygon in a NavMesh.
 // Vertices are normalized to counter-clockwise winding when viewed from +Y so
 // Normal always points upward (Normal.Y > 0).
+// When Detail is non-nil, HeightAt and surface queries evaluate its per-triangle
+// detail height triangulation instead of a single flat plane.
 type NavPoly struct {
 	Vertices []math3d.Vec3
 	Normal   math3d.Vec3
@@ -164,14 +168,22 @@ type NavPoly struct {
 	Links    []NavLink
 	Area     NavArea
 	Flags    NavFlags
+	Detail   *PolyDetail
 }
 
-// HeightAt returns the Y coordinate of the polygon's supporting 3D plane at (x, z).
+// HeightAt returns the Y coordinate of the polygon's 3D surface at (x, z),
+// evaluating its attached PolyDetail height mesh when present or its supporting
+// 3D plane otherwise.
 func (p *NavPoly) HeightAt(x, z float32) float32 {
-	if p == nil || math.Abs(float64(p.Normal.Y)) < 1e-7 {
+	if p == nil {
 		return 0
 	}
-	return -(float32(p.Normal.X*x) + float32(p.Normal.Z*z) + p.PlaneD) / p.Normal.Y
+	if p.Detail != nil && len(p.Detail.Triangles) > 0 {
+		if y, _, ok := detailHeightAtRaw(p, x, z); ok {
+			return y
+		}
+	}
+	return p.planeHeightAt(x, z)
 }
 
 // ContainsXZ reports whether (x, z) lies inside or on the boundary of p's XZ projection.
@@ -222,8 +234,8 @@ type NavMesh struct {
 // Each polygon is assigned NavAreaDefault and NavFlagWalk. If maxSlopeRad < 0,
 // a default limit of 45 degrees (pi/4) is used.
 func BuildNavMesh(polys [][]math3d.Vec3, maxSlopeRad float32) *NavMesh {
-	return buildNavMesh(len(polys), maxSlopeRad, func(i int) ([]math3d.Vec3, NavArea, NavFlags) {
-		return polys[i], NavAreaDefault, NavFlagWalk
+	return buildNavMesh(len(polys), maxSlopeRad, func(i int) ([]math3d.Vec3, NavArea, NavFlags, *PolyDetail) {
+		return polys[i], NavAreaDefault, NavFlagWalk, nil
 	})
 }
 
@@ -234,12 +246,12 @@ func BuildNavMesh(polys [][]math3d.Vec3, maxSlopeRad float32) *NavMesh {
 // Polygons with zero Flags default to NavFlagWalk. If maxSlopeRad < 0, a
 // default limit of 45 degrees (pi/4) is used.
 func BuildNavMeshWithAreas(polys []NavPolygonInput, maxSlopeRad float32) *NavMesh {
-	return buildNavMesh(len(polys), maxSlopeRad, func(i int) ([]math3d.Vec3, NavArea, NavFlags) {
-		return polys[i].Vertices, polys[i].Area, polys[i].Flags
+	return buildNavMesh(len(polys), maxSlopeRad, func(i int) ([]math3d.Vec3, NavArea, NavFlags, *PolyDetail) {
+		return polys[i].Vertices, polys[i].Area, polys[i].Flags, polys[i].Detail
 	})
 }
 
-func buildNavMesh(count int, maxSlopeRad float32, get func(i int) ([]math3d.Vec3, NavArea, NavFlags)) *NavMesh {
+func buildNavMesh(count int, maxSlopeRad float32, get func(i int) ([]math3d.Vec3, NavArea, NavFlags, *PolyDetail)) *NavMesh {
 	if maxSlopeRad < 0 {
 		maxSlopeRad = math.Pi / 4
 	}
@@ -247,7 +259,7 @@ func buildNavMesh(count int, maxSlopeRad float32, get func(i int) ([]math3d.Vec3
 
 	totalVerts := 0
 	for i := range count {
-		raw, _, _ := get(i)
+		raw, _, _, _ := get(i)
 		if len(raw) >= 3 {
 			totalVerts += len(raw)
 		}
@@ -261,7 +273,7 @@ func buildNavMesh(count int, maxSlopeRad float32, get func(i int) ([]math3d.Vec3
 	vertBuf := make([]math3d.Vec3, 0, totalVerts)
 
 	for i := range count {
-		raw, area, flags := get(i)
+		raw, area, flags, rawDetail := get(i)
 		if len(raw) < 3 {
 			continue
 		}
@@ -277,9 +289,11 @@ func buildNavMesh(count int, maxSlopeRad float32, get func(i int) ([]math3d.Vec3
 		normal = normal.Norm()
 
 		// Normalize polygon winding to CCW when viewed from +Y.
+		reversed := false
 		if normal.Y < 0 {
 			reverseVec3(verts)
 			normal = normal.Neg()
+			reversed = true
 		}
 
 		// Filter unwalkable steep surfaces (walls, cliffs, overhangs).
@@ -288,18 +302,25 @@ func buildNavMesh(count int, maxSlopeRad float32, get func(i int) ([]math3d.Vec3
 			continue
 		}
 
+		detail := sanitizePolyDetail(verts, reversed, rawDetail)
+
 		bounds := math3d.AABBEmpty()
 		var sum math3d.Vec3
 		for _, v := range verts {
 			bounds = bounds.ExpandPoint(v)
 			sum = sum.Add(v)
 		}
+		if detail != nil {
+			for _, dv := range detail.Vertices {
+				bounds = bounds.ExpandPoint(dv)
+			}
+		}
 
 		if flags == 0 {
 			flags = NavFlagWalk
 		}
 
-		nm.Polys = append(nm.Polys, NavPoly{
+		poly := NavPoly{
 			Vertices: verts,
 			Normal:   normal,
 			PlaneD:   -normal.Dot(verts[0]),
@@ -307,7 +328,12 @@ func buildNavMesh(count int, maxSlopeRad float32, get func(i int) ([]math3d.Vec3
 			Bounds:   bounds,
 			Area:     area,
 			Flags:    flags,
-		})
+			Detail:   detail,
+		}
+		if detail != nil {
+			poly.Center.Y = poly.HeightAt(poly.Center.X, poly.Center.Z)
+		}
+		nm.Polys = append(nm.Polys, poly)
 	}
 
 	nm.buildBVH()
@@ -408,7 +434,7 @@ func (nm *NavMesh) linkPolygons() {
 			if !bi.Intersects(pj.Bounds) {
 				continue
 			}
-			left, right, ok := findSharedPortal(pi.Vertices, pj.Vertices)
+			left, right, ok := findSharedPortalPolys(pi, pj)
 			if !ok {
 				continue
 			}
@@ -542,10 +568,17 @@ func (nm *NavMesh) polyClosestPoint(polyIdx int, p math3d.Vec3) math3d.Vec3 {
 }
 
 func closestPointOnNavPoly(poly *NavPoly, p math3d.Vec3) math3d.Vec3 {
+	if poly != nil && poly.Detail != nil && len(poly.Detail.Triangles) > 0 {
+		return closestPointOnDetailPoly(poly, p)
+	}
+	return closestPointOnPlanePoly(poly, p)
+}
+
+func closestPointOnPlanePoly(poly *NavPoly, p math3d.Vec3) math3d.Vec3 {
 	signedDist := poly.Normal.Dot(p) + poly.PlaneD
 	proj := p.Sub(poly.Normal.Scale(signedDist))
 	if poly.ContainsXZ(proj.X, proj.Z) {
-		proj.Y = poly.HeightAt(proj.X, proj.Z)
+		proj.Y = poly.planeHeightAt(proj.X, proj.Z)
 		return proj
 	}
 	vs := poly.Vertices
@@ -1064,16 +1097,17 @@ type NavMeshSearch struct {
 	heapPos []int
 	open    []navAStarNode
 
-	status       pathfind.SearchStatus
-	exhausted    bool
-	expansions   int
-	samePoly     bool
-	directPoly   int
-	hasBest      bool
-	bestPortalID int
-	bestPt       math3d.Vec3
-	bestH        float64
-	bestG        float64
+	status        pathfind.SearchStatus
+	exhausted     bool
+	expansions    int
+	samePoly      bool
+	directPoly    int
+	hasBest       bool
+	bestPortalID  int
+	bestStartPoly int
+	bestPt        math3d.Vec3
+	bestH         float64
+	bestG         float64
 }
 
 // NewNavMeshSearch initializes an incremental 3D NavMesh search from start to goal under DefaultNavFilter and opts.
@@ -1084,14 +1118,15 @@ func NewNavMeshSearch(nm *NavMesh, start, goal math3d.Vec3, opts pathfind.PathOp
 // NewNavMeshSearchWithFilter initializes an incremental 3D NavMesh search from start to goal under filter and opts.
 func NewNavMeshSearchWithFilter(nm *NavMesh, start, goal math3d.Vec3, filter NavFilter, opts pathfind.PathOptions) *NavMeshSearch {
 	s := &NavMeshSearch{
-		nm:           nm,
-		start:        start,
-		goal:         goal,
-		filter:       filter,
-		opts:         opts,
-		status:       pathfind.SearchFailed,
-		directPoly:   -1,
-		bestPortalID: -1,
+		nm:            nm,
+		start:         start,
+		goal:          goal,
+		filter:        filter,
+		opts:          opts,
+		status:        pathfind.SearchFailed,
+		directPoly:    -1,
+		bestPortalID:  -1,
+		bestStartPoly: -1,
 	}
 	if nm == nil || len(nm.Polys) == 0 {
 		return s
@@ -1223,6 +1258,7 @@ func NewNavMeshSearchWithFilter(nm *NavMesh, start, goal math3d.Vec3, filter Nav
 			if !s.hasBest || h < s.bestH || (h == s.bestH && g < s.bestG) {
 				s.hasBest = true
 				s.bestPortalID = -1
+				s.bestStartPoly = sp
 				s.bestPt = cp
 				s.bestH = h
 				s.bestG = g
@@ -1493,6 +1529,10 @@ func (s *NavMeshSearch) Result() NavPathResult {
 		if s.samePoly || s.parent[s.goalNode] == -1 {
 			if s.start.ApproxEqual(s.goal, 1e-5) {
 				res.Path = []math3d.Vec3{s.start}
+			} else if s.directPoly >= 0 && s.nm.Polys[s.directPoly].Detail != nil {
+				out := append([]math3d.Vec3(nil), s.start)
+				out = appendDetailSegmentCrossings(out, &s.nm.Polys[s.directPoly], s.start, s.goal)
+				res.Path = append(out, s.goal)
 			} else {
 				res.Path = []math3d.Vec3{s.start, s.goal}
 			}
@@ -1508,6 +1548,10 @@ func (s *NavMeshSearch) Result() NavPathResult {
 		if s.bestPortalID < 0 {
 			if s.start.ApproxEqual(s.bestPt, 1e-5) {
 				res.Path = []math3d.Vec3{s.start}
+			} else if s.bestStartPoly >= 0 && s.nm.Polys[s.bestStartPoly].Detail != nil {
+				out := append([]math3d.Vec3(nil), s.start)
+				out = appendDetailSegmentCrossings(out, &s.nm.Polys[s.bestStartPoly], s.start, s.bestPt)
+				res.Path = append(out, s.bestPt)
 			} else {
 				res.Path = []math3d.Vec3{s.start, s.bestPt}
 			}
@@ -1714,6 +1758,11 @@ func (nm *NavMesh) smoothCorridorSegment(corridor []int, portals []NavLink, star
 		if start.ApproxEqual(goal, 1e-4) {
 			return []math3d.Vec3{start}
 		}
+		if len(corridor) > 0 && nm.Polys[corridor[0]].Detail != nil {
+			out := append([]math3d.Vec3(nil), start)
+			out = appendDetailSegmentCrossings(out, &nm.Polys[corridor[0]], start, goal)
+			return append(out, goal)
+		}
 		return []math3d.Vec3{start, goal}
 	}
 	m := len(portals) + 2
@@ -1789,6 +1838,7 @@ func (nm *NavMesh) smoothCorridorSegment(corridor []int, portals []NavLink, star
 	for c := 1; c < len(corners); c++ {
 		prev := corners[c-1]
 		next := corners[c]
+		segFrom := prev.pos
 		for j := prev.portalIdx + 1; j < next.portalIdx; j++ {
 			pA := &nm.Polys[corridor[j-1]]
 			pB := &nm.Polys[corridor[j]]
@@ -1798,8 +1848,22 @@ func (nm *NavMesh) smoothCorridorSegment(corridor []int, portals []NavLink, star
 			link := portals[j-1]
 			s := intersectXZPortalParam(prev.pos, next.pos, link.Left, link.Right)
 			cross := link.Left.Lerp(link.Right, s)
+			if pA.Detail != nil || pB.Detail != nil {
+				cross.Y = pA.HeightAt(cross.X, cross.Z)
+			}
+			if pA.Detail != nil {
+				out = appendDetailSegmentCrossings(out, pA, segFrom, cross)
+			}
 			if !out[len(out)-1].ApproxEqual(cross, 1e-4) {
 				out = append(out, cross)
+			}
+			segFrom = cross
+		}
+		lastPolyIdx := next.portalIdx - 1
+		if lastPolyIdx >= 0 && lastPolyIdx < len(corridor) {
+			pLast := &nm.Polys[corridor[lastPolyIdx]]
+			if pLast.Detail != nil {
+				out = appendDetailSegmentCrossings(out, pLast, segFrom, next.pos)
 			}
 		}
 		if !out[len(out)-1].ApproxEqual(next.pos, 1e-4) {
@@ -1917,6 +1981,9 @@ func appendCorner(corners []funnelCorner, c funnelCorner) []funnelCorner {
 }
 
 func samePlane(a, b *NavPoly) bool {
+	if a.Detail != nil || b.Detail != nil {
+		return false
+	}
 	return a.Normal.Dot(b.Normal) >= 1-1e-4 && math.Abs(float64(a.PlaneD-b.PlaneD)) <= 1e-3
 }
 

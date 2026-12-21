@@ -704,6 +704,48 @@ func samePlane3D(a, b plane3D) bool {
 	return a.normal.Dot(b.normal) >= 1-1e-4 && math.Abs(float64(a.planeD-b.planeD)) <= 1e-3
 }
 
+func liftBasePolyTo3D(bp basePoly3D) NavPoly {
+	if bp.detail == nil || len(bp.detail.Triangles) == 0 {
+		return liftPolyTo3D(bp.xz, bp.plane, bp.area, bp.flags)
+	}
+	var verts []math3d.Vec3
+	if len(bp.verts) == len(bp.xz) {
+		verts = make([]math3d.Vec3, len(bp.verts))
+		copy(verts, bp.verts)
+	} else {
+		verts = make([]math3d.Vec3, len(bp.xz))
+		for i, p := range bp.xz {
+			verts[i] = math3d.Vec3{X: float32(p.x), Y: bp.plane.heightAt(p.x, p.z), Z: float32(p.z)}
+		}
+	}
+	detail := bp.detail.Clone()
+	bounds := math3d.AABBEmpty()
+	var sum math3d.Vec3
+	for _, v := range verts {
+		bounds = bounds.ExpandPoint(v)
+		sum = sum.Add(v)
+	}
+	for _, dv := range detail.Vertices {
+		bounds = bounds.ExpandPoint(dv)
+	}
+	flags := bp.flags
+	if flags == 0 {
+		flags = NavFlagWalk
+	}
+	poly := NavPoly{
+		Vertices: verts,
+		Normal:   bp.plane.normal,
+		PlaneD:   bp.plane.planeD,
+		Center:   sum.Scale(1 / float32(len(verts))),
+		Bounds:   bounds,
+		Area:     bp.area,
+		Flags:    flags,
+		Detail:   detail,
+	}
+	poly.Center.Y = poly.HeightAt(poly.Center.X, poly.Center.Z)
+	return poly
+}
+
 func liftPolyTo3D(xz []vec2XZ, pl plane3D, area NavArea, flags NavFlags) NavPoly {
 	verts := make([]math3d.Vec3, len(xz))
 	bounds := math3d.AABBEmpty()

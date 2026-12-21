@@ -658,7 +658,12 @@ func (tm *TiledNavMesh) randomPoint(rng *random.Stream, filter NavFilter, q *Til
 			if !filter.Allows(p.Area, p.Flags) {
 				continue
 			}
-			a := polySurfaceArea3D(p.Vertices)
+			var a float64
+			if p.Detail != nil && len(p.Detail.Triangles) > 0 {
+				a = detailSurfaceArea3D(p)
+			} else {
+				a = polySurfaceArea3D(p.Vertices)
+			}
 			if a <= 0 {
 				continue
 			}
@@ -682,7 +687,12 @@ func (tm *TiledNavMesh) randomPoint(rng *random.Stream, filter NavFilter, q *Til
 			if !filter.Allows(p.Area, p.Flags) {
 				continue
 			}
-			a := polySurfaceArea3D(p.Vertices)
+			var a float64
+			if p.Detail != nil && len(p.Detail.Triangles) > 0 {
+				a = detailSurfaceArea3D(p)
+			} else {
+				a = polySurfaceArea3D(p.Vertices)
+			}
 			if a <= 0 {
 				continue
 			}
@@ -699,12 +709,17 @@ func (tm *TiledNavMesh) randomPoint(rng *random.Stream, filter NavFilter, q *Til
 		}
 	}
 
-	var vBuf [16]vec3d
-	vs := vBuf[:0]
-	for _, v := range chosenSlot.polys[chosenPoly].Vertices {
-		vs = append(vs, toVec3d(v))
+	var pt vec3d
+	if cp := &chosenSlot.polys[chosenPoly]; cp.Detail != nil && len(cp.Detail.Triangles) > 0 {
+		pt = sampleDetailPoly3Dd(cp, rng)
+	} else {
+		var vBuf [16]vec3d
+		vs := vBuf[:0]
+		for _, v := range cp.Vertices {
+			vs = append(vs, toVec3d(v))
+		}
+		pt = sampleConvexPoly3Dd(vs, rng)
 	}
-	pt := sampleConvexPoly3Dd(vs, rng)
 	ref := NavPolyRef{Tile: chosenSlot.coord, Poly: int32(chosenPoly), Salt: chosenSlot.salt}
 	return toVec3f(pt), ref, true
 }
@@ -797,19 +812,45 @@ func (tm *TiledNavMesh) randomPointAround(center math3d.Vec3, radius float32, rn
 		}
 		poly := &slot.polys[cur.poly]
 
-		clipped := clipPolyAABB3D(poly.Vertices, minX, minY, minZ, maxX, maxY, maxZ, bufA[:0], bufB[:0])
-		if len(clipped) >= 3 {
-			a := polySurfaceArea3Dd(clipped)
-			if a > 1e-12 {
-				vs := len(clippedVerts)
-				clippedVerts = append(clippedVerts, clipped...)
-				clippedPolys = append(clippedPolys, tiledClippedPoly3D{
-					loc:       cur,
-					vertStart: vs,
-					vertCount: len(clipped),
-					area:      a,
-				})
-				totalArea += a
+		if poly.Detail != nil && len(poly.Detail.Triangles) > 0 {
+			var triVerts [3]math3d.Vec3
+			for _, tri := range poly.Detail.Triangles {
+				va, vb, vc, ok := detailTriVerts(poly, tri)
+				if !ok {
+					continue
+				}
+				triVerts[0], triVerts[1], triVerts[2] = va, vb, vc
+				clipped := clipPolyAABB3D(triVerts[:], minX, minY, minZ, maxX, maxY, maxZ, bufA[:0], bufB[:0])
+				if len(clipped) >= 3 {
+					a := polySurfaceArea3Dd(clipped)
+					if a > 1e-12 {
+						vs := len(clippedVerts)
+						clippedVerts = append(clippedVerts, clipped...)
+						clippedPolys = append(clippedPolys, tiledClippedPoly3D{
+							loc:       cur,
+							vertStart: vs,
+							vertCount: len(clipped),
+							area:      a,
+						})
+						totalArea += a
+					}
+				}
+			}
+		} else {
+			clipped := clipPolyAABB3D(poly.Vertices, minX, minY, minZ, maxX, maxY, maxZ, bufA[:0], bufB[:0])
+			if len(clipped) >= 3 {
+				a := polySurfaceArea3Dd(clipped)
+				if a > 1e-12 {
+					vs := len(clippedVerts)
+					clippedVerts = append(clippedVerts, clipped...)
+					clippedPolys = append(clippedPolys, tiledClippedPoly3D{
+						loc:       cur,
+						vertStart: vs,
+						vertCount: len(clipped),
+						area:      a,
+					})
+					totalArea += a
+				}
 			}
 		}
 
@@ -832,11 +873,16 @@ func (tm *TiledNavMesh) randomPointAround(center math3d.Vec3, radius float32, rn
 			if !np.Bounds.Intersects(box) {
 				continue
 			}
-			nVerts := nBuf[:0]
-			for _, v := range np.Vertices {
-				nVerts = append(nVerts, toVec3d(v))
+			var cp vec3d
+			if np.Detail != nil && len(np.Detail.Triangles) > 0 {
+				cp = toVec3d(closestPointOnDetailPoly(np, snapped))
+			} else {
+				nVerts := nBuf[:0]
+				for _, v := range np.Vertices {
+					nVerts = append(nVerts, toVec3d(v))
+				}
+				cp = closestPointOnConvex3Dd(nVerts, np, cVec)
 			}
-			cp := closestPointOnConvex3Dd(nVerts, np, cVec)
 			if distSq3Dd(cp, cVec) <= rSq+1e-9 {
 				markAndEnqueue(polyLoc3D{slot: tl.toSlot, poly: tl.toPoly})
 			}
@@ -882,12 +928,17 @@ func (tm *TiledNavMesh) randomPointAround(center math3d.Vec3, radius float32, rn
 	}
 
 	lastPoly := &tm.slots[lastLoc.slot].polys[lastLoc.poly]
-	var lastVerts [24]vec3d
-	lv := lastVerts[:0]
-	for _, v := range lastPoly.Vertices {
-		lv = append(lv, toVec3d(v))
+	var anchor vec3d
+	if lastPoly.Detail != nil && len(lastPoly.Detail.Triangles) > 0 {
+		anchor = toVec3d(closestPointOnDetailPoly(lastPoly, snapped))
+	} else {
+		var lastVerts [24]vec3d
+		lv := lastVerts[:0]
+		for _, v := range lastPoly.Vertices {
+			lv = append(lv, toVec3d(v))
+		}
+		anchor = closestPointOnConvex3Dd(lv, lastPoly, cVec)
 	}
-	anchor := closestPointOnConvex3Dd(lv, lastPoly, cVec)
 	if distSq3Dd(anchor, cVec) <= rSq {
 		dx, dy, dz := lastPt.x-anchor.x, lastPt.y-anchor.y, lastPt.z-anchor.z
 		lo, hi := 0.0, 1.0
@@ -972,6 +1023,11 @@ func smoothCorridorTiled3DInto(out []math3d.Vec3, polys []*NavPoly, portals []ti
 		if start.ApproxEqual(goal, 1e-4) {
 			return append(out, start)
 		}
+		if len(polys) > 0 && polys[0].Detail != nil {
+			out = append(out, start)
+			out = appendDetailSegmentCrossings(out, polys[0], start, goal)
+			return append(out, goal)
+		}
 		return append(out, start, goal)
 	}
 	m := len(portals) + 2
@@ -1043,6 +1099,7 @@ func smoothCorridorTiled3DInto(out []math3d.Vec3, polys []*NavPoly, portals []ti
 	for c := 1; c < len(corners); c++ {
 		prev := corners[c-1]
 		next := corners[c]
+		segFrom := prev.pos
 		for j := prev.portalIdx + 1; j < next.portalIdx; j++ {
 			pA := polys[j-1]
 			pB := polys[j]
@@ -1052,9 +1109,20 @@ func smoothCorridorTiled3DInto(out []math3d.Vec3, polys []*NavPoly, portals []ti
 			link := portals[j-1]
 			s := intersectXZPortalParam(prev.pos, next.pos, link.left, link.right)
 			cross := link.left.Lerp(link.right, s)
+			if pA.Detail != nil || pB.Detail != nil {
+				cross.Y = pA.HeightAt(cross.X, cross.Z)
+			}
+			if pA.Detail != nil {
+				out = appendDetailSegmentCrossings(out, pA, segFrom, cross)
+			}
 			if !out[len(out)-1].ApproxEqual(cross, 1e-4) {
 				out = append(out, cross)
 			}
+			segFrom = cross
+		}
+		lastPolyIdx := next.portalIdx - 1
+		if lastPolyIdx >= 0 && lastPolyIdx < len(polys) && polys[lastPolyIdx].Detail != nil {
+			out = appendDetailSegmentCrossings(out, polys[lastPolyIdx], segFrom, next.pos)
 		}
 		if !out[len(out)-1].ApproxEqual(next.pos, 1e-4) {
 			out = append(out, next.pos)
