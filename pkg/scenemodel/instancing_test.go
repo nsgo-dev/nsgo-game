@@ -76,16 +76,20 @@ func instancedBoxGLB(t *testing.T, translations, scales []math3d.Vec3, colors []
 	return packTestGLB(t, doc, mb.bin.Bytes()), tris
 }
 
-// buildInstanced loads glb and builds a scene whose object "rocks" names it as its model.
-func buildInstanced(t *testing.T, glb []byte) *scenemodel.Built {
+// buildInstanced loads glb and builds a scene whose object "rocks" names it as its model, with a model occluder when occluder is set.
+func buildInstanced(t *testing.T, glb []byte, occluder bool) *scenemodel.Built {
 	t.Helper()
 	doc, err := gltf.Load(glb, nil)
 	if err != nil {
 		t.Fatalf("gltf.Load: %v", err)
 	}
+	obj := sceneformat.ObjectDoc{ID: "rocks", Model: "models/rocks.glb"}
+	if occluder {
+		obj.Occluder = &sceneformat.OccluderDoc{Mode: sceneformat.OccluderModel}
+	}
 	sceneDoc := &sceneformat.SceneDoc{
 		Version: sceneformat.CurrentVersion,
-		Layers:  []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{ID: "rocks", Model: "models/rocks.glb"}}}},
+		Layers:  []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{obj}}},
 	}
 	built, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), docMapResolver{"models/rocks.glb": doc})
 	if err != nil {
@@ -140,7 +144,7 @@ func TestInstancedModelDrawsEveryInstanceInOneDrawCall(t *testing.T) {
 		}
 	}
 	glb, tris := instancedBoxGLB(t, translations, nil, nil)
-	built := buildInstanced(t, glb)
+	built := buildInstanced(t, glb, false)
 	if len(built.Drawables) != 1 {
 		t.Fatalf("len(Drawables) = %d, want 1", len(built.Drawables))
 	}
@@ -150,6 +154,9 @@ func TestInstancedModelDrawsEveryInstanceInOneDrawCall(t *testing.T) {
 	}
 	if b := d.Node.LocalBounds; b.Min.X > -39.4 || b.Max.X < 39.4 || b.Min.Z > -24.4 || b.Max.Z < 24.4 {
 		t.Fatalf("LocalBounds = %+v, want every instance", b)
+	}
+	if wb, ok := built.WorldBounds(); !ok || wb.Min.X > -39.4 || wb.Max.X < 39.4 || wb.Min.Z > -24.4 || wb.Max.Z < 24.4 {
+		t.Fatalf("WorldBounds = %+v, %v, want every instance", wb, ok)
 	}
 	if items := built.AppendDrawItems(nil); len(items) != 0 {
 		t.Fatalf("AppendDrawItems = %d items, want none for an instanced drawable", len(items))
@@ -182,6 +189,25 @@ func TestInstancedModelDrawsEveryInstanceInOneDrawCall(t *testing.T) {
 	}
 }
 
+// TestInstancedModelMakesNoModelOccluder checks that a model occluder leaves out an instanced drawable, whose mesh would otherwise occlude once at its node, where no instance stands (#4078).
+func TestInstancedModelMakesNoModelOccluder(t *testing.T) {
+	glb, _ := instancedBoxGLB(t, []math3d.Vec3{{X: -5}, {X: 5}}, nil, nil)
+	if built := buildInstanced(t, glb, true); len(built.Occluders) != 0 {
+		t.Fatalf("Occluders = %d, want none for an instanced drawable", len(built.Occluders))
+	}
+}
+
+// TestInstancedModelBoundsAfterGeometryChanged checks that Built.GeometryChanged, which resets a rigid drawable's node bounds to its parts' bounds, keeps an instanced drawable's bounds around every instance (#4078).
+func TestInstancedModelBoundsAfterGeometryChanged(t *testing.T) {
+	glb, _ := instancedBoxGLB(t, []math3d.Vec3{{X: -5}, {X: 5}}, nil, nil)
+	built := buildInstanced(t, glb, false)
+	d := built.Drawables[0]
+	built.GeometryChanged(d)
+	if b := d.Node.LocalBounds; b.Min.X > -5.4 || b.Max.X < 5.4 {
+		t.Fatalf("LocalBounds after GeometryChanged = %+v, want both instances", b)
+	}
+}
+
 // TestInstancedModelTransformsAndColors checks that each instance draws at its own translation, scale and per-instance _COLOR, including one mirrored by a negative scale, which takes a second draw call with the mirrored pipeline (#4078).
 func TestInstancedModelTransformsAndColors(t *testing.T) {
 	glb, _ := instancedBoxGLB(t,
@@ -189,7 +215,7 @@ func TestInstancedModelTransformsAndColors(t *testing.T) {
 		[]math3d.Vec3{{X: 1, Y: 1, Z: 1}, {X: 1, Y: 1, Z: 1}, {X: -1, Y: 1, Z: 1}},
 		[]math3d.Vec4{{X: 1, W: 1}, {Z: 1, W: 1}, {Y: 1, W: 1}},
 	)
-	built := buildInstanced(t, glb)
+	built := buildInstanced(t, glb, false)
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 10}, math3d.DegToRad(45), 1, 0.1, 100)
 	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
 	img, stats, _ := renderInstanced(t, built, cam, 64, 64)
@@ -213,18 +239,28 @@ func TestInstancedModelTransformsAndColors(t *testing.T) {
 	}
 }
 
-// TestExportGLBKeepsMeshGPUInstancing checks that ExportGLB writes an instanced drawable's node with EXT_mesh_gpu_instancing, required, holding its TRANSLATION and _COLOR accessors (and no defaults the source left out), which gltf.Load reads back, flattened or not (#4078).
+// TestExportGLBKeepsMeshGPUInstancing checks that ExportGLB writes an instanced drawable's node with EXT_mesh_gpu_instancing, required, holding its TRANSLATION and _COLOR accessors (and no defaults the source left out), which gltf.Load reads back, flattened or not and through EncodeGLB (#4078).
 func TestExportGLBKeepsMeshGPUInstancing(t *testing.T) {
 	translations := []math3d.Vec3{{X: -3, Y: 1}, {X: 0, Z: 2}, {X: 4, Y: -1, Z: 0.5}}
 	colors := []math3d.Vec4{{X: 1, W: 1}, {Y: 0.5, W: 0.25}, {Z: 1, W: 1}}
 	glb, _ := instancedBoxGLB(t, translations, nil, colors)
-	built := buildInstanced(t, glb)
-	for _, flatten := range []bool{false, true} {
-		var out bytes.Buffer
-		if err := scenemodel.ExportGLB(built, &out, scenemodel.ExportOptions{Flatten: flatten}); err != nil {
-			t.Fatalf("ExportGLB(Flatten: %v): %v", flatten, err)
+	built := buildInstanced(t, glb, false)
+	// flatten 2 stands for the deprecated EncodeGLB, which exports through ExportGLB.
+	for _, flatten := range []int{0, 1, 2} {
+		var glbOut []byte
+		if flatten == 2 {
+			var err error
+			if glbOut, err = scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{}); err != nil {
+				t.Fatalf("EncodeGLB: %v", err)
+			}
+		} else {
+			var out bytes.Buffer
+			if err := scenemodel.ExportGLB(built, &out, scenemodel.ExportOptions{Flatten: flatten == 1}); err != nil {
+				t.Fatalf("ExportGLB(Flatten: %v): %v", flatten == 1, err)
+			}
+			glbOut = out.Bytes()
 		}
-		doc, err := gltf.Load(out.Bytes(), nil)
+		doc, err := gltf.Load(glbOut, nil)
 		if err != nil {
 			t.Fatalf("gltf.Load(Flatten: %v): %v", flatten, err)
 		}

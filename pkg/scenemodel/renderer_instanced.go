@@ -27,9 +27,10 @@ type gpuInstancedPart struct {
 
 // gpuInstanced is the GPU state of a drawable with Instances in one handle. inst holds the instances whose world matrices keep the mesh's winding and mirrored those that reverse it, which draw with the clockwise mirroredPipeline variant of each part's pipeline.
 type gpuInstanced struct {
-	src         *Drawable
-	objIdx      uint64
-	parts       []gpuInstancedPart
+	src    *Drawable
+	objIdx uint64
+	parts  []gpuInstancedPart
+	// localBounds holds the drawable's parts at every instance in its node's space, computed once at setup so culling does not walk the instances every frame.
 	localBounds math3d.AABB
 	inst        *render3d.InstanceBuffer
 	mirrored    *render3d.InstanceBuffer
@@ -124,6 +125,7 @@ func (r *Renderer) setupHandleInstanced(slot uint32, b *Built, d *Drawable, skyT
 			return fail(fmt.Errorf("scenemodel: object %q instanced draw bind group: %w", d.Object, err))
 		}
 	}
+	gi.localBounds = d.Instances.bounds(gi.localBounds)
 	inst, err := render3d.NewInstanceBuffer(nil, r.dev, render3d.InstanceBufferOptions{
 		Label:    fmt.Sprintf("%s.instanced.%d.%s", r.label, slot, d.Object),
 		Capacity: max(1, len(d.Instances.Transforms)),
@@ -194,7 +196,7 @@ func (r *Renderer) uploadInstances(gi *gpuInstanced, world math3d.Mat4) error {
 	r.instKeepColorScratch = r.instKeepColorScratch[:0]
 	r.instMirColorScratch = r.instMirColorScratch[:0]
 	for i := range in.Transforms {
-		m := world.Mul(in.matrix(i))
+		m := world.Mul(in.Matrix(i))
 		if m.Mat3().Det() < 0 {
 			r.instMirMatScratch = append(r.instMirMatScratch, m)
 			if colors != nil {
@@ -260,7 +262,7 @@ func (r *Renderer) prepareInstanced(cam *scene3d.Camera, layerMask uint32, probe
 				gi.wasVisible = false
 				continue
 			}
-			worldBounds := d.Instances.bounds(gi.localBounds).Transform(world)
+			worldBounds := gi.localBounds.Transform(world)
 			cullBounds := worldBounds
 			if m := d.ExtraCullMargin; m > 0 {
 				cullBounds.Min = cullBounds.Min.Sub(math3d.Vec3{X: m, Y: m, Z: m})

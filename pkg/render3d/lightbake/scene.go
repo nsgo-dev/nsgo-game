@@ -18,10 +18,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
-// BakeScene builds doc using resolver, bakes lightmaps for every static object (`lightmap.static: true`)
-// lit by every `bake: static` light plus sky and emissive surfaces, optionally bakes a LightProbeGrid
-// for dynamic objects, and returns the encoded sidecar YAML, atlas images, optional UV2 .bin buffer,
-// and optional probe grid YAML ready to write beside scenePath.
+// BakeScene builds doc using resolver, bakes lightmaps for every static object (`lightmap.static: true`) lit by every `bake: static` light plus sky and emissive surfaces, optionally bakes a LightProbeGrid for dynamic objects, and returns the encoded sidecar YAML, atlas images, optional UV2 .bin buffer, and optional probe grid YAML ready to write beside scenePath. Instanced parts (scenemodel.Drawable.Instances) take no part: they receive no lightmap and occlude nothing in the bake.
 //
 // Pass a resolved *sceneformat.SceneDoc (via sceneformat.Resolve) when doc inherits or instances other scenes.
 func BakeScene(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver, scenePath string, opts Options) (*BakeResult, error) {
@@ -77,6 +74,10 @@ func BakeScene(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver, sce
 			p := &d.Parts[pi]
 			partIdx := partCounters[d.Object]
 			partCounters[d.Object] = partIdx + 1
+			// Renderer draws instanced parts without lightmaps, and one lightmap cannot cover several instances, so they are left out of the bake; their part index still counts, keeping the indices of the object's other parts.
+			if d.Instances != nil {
+				continue
+			}
 			mat := partMaterial(p)
 			applyObjectColor(&mat, d)
 			if err := decodeKTX2Textures(&mat, p, ktx2Cache); err != nil {

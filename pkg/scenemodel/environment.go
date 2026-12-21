@@ -1113,7 +1113,7 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLig
 	return dir, hasDir, point, hasPt, spots, spotCount, settings
 }
 
-// WorldBounds returns the union of the world-space AABBs of every visible, enabled drawable and terrain in b, or false when b has none. A skinned drawable, whether its Skin comes from a glTF skin or from ObjectDoc.Skin, contributes the bounds of its vertices skinned by the joints' current pose (after its morph targets), computed as Renderer poses them, so the result is the box Renderer culls with and fits the directional shadow to (DirectionalShadowRegion) for the same pose. Posing skinned drawables on the CPU costs time in proportion to their vertex count.
+// WorldBounds returns the union of the world-space AABBs of every visible, enabled drawable and terrain in b, or false when b has none. A skinned drawable, whether its Skin comes from a glTF skin or from ObjectDoc.Skin, contributes the bounds of its vertices skinned by the joints' current pose (after its morph targets), computed as Renderer poses them, and an instanced drawable (Drawable.Instances) contributes its parts at every instance, so the result is the box Renderer culls with and fits the directional shadow to (DirectionalShadowRegion) for the same pose. Posing skinned drawables on the CPU costs time in proportion to their vertex count.
 func (b *Built) WorldBounds() (math3d.AABB, bool) {
 	if b == nil {
 		return math3d.AABB{}, false
@@ -1140,6 +1140,17 @@ func (b *Built) WorldBounds() (math3d.AABB, bool) {
 			continue
 		}
 		world := d.Node.WorldMatrix()
+		if d.Instances != nil {
+			local := math3d.AABBEmpty()
+			for pi := range d.Parts {
+				local = local.Union(d.Parts[pi].Mesh.Bounds())
+			}
+			if ib := d.Instances.bounds(local); !ib.Empty() {
+				bounds = bounds.Union(ib.Transform(world))
+				any = true
+			}
+			continue
+		}
 		for pi := range d.Parts {
 			bounds = bounds.Union(d.Parts[pi].Mesh.Bounds().Transform(world))
 			any = true

@@ -235,7 +235,7 @@ func appendUVs(dst []math3d.Vec2, m render3d.Mesh) []math3d.Vec2 {
 func instanceTriangles(tris []math3d.Vec3, in *Instances) []math3d.Vec3 {
 	out := make([]math3d.Vec3, 0, len(tris)*len(in.Transforms))
 	for i := range in.Transforms {
-		m := in.matrix(i)
+		m := in.Matrix(i)
 		for _, p := range tris {
 			out = append(out, m.TransformPoint(p))
 		}

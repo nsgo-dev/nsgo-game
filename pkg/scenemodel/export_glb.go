@@ -691,10 +691,6 @@ func (e *glbExporter) write(w io.Writer) error {
 		Accessors:   e.accessors,
 		BufferViews: e.bufferViews,
 	}
-	// EXT_mesh_gpu_instancing gives no fallback for a viewer that draws the mesh once, so the specification asks files using it to require it.
-	if e.extUsed[gltf.ExtMeshGPUInstancing] {
-		root.ExtensionsRequired = []string{gltf.ExtMeshGPUInstancing}
-	}
 	if len(e.lights) > 0 {
 		root.Extensions = withExtension(root.Extensions, extLightsPunctual, exportGLTFLights{Lights: e.lights})
 	}
@@ -4048,6 +4044,8 @@ func (e *glbExporter) attachInstances(d *Drawable, indices []int) error {
 		e.nodes[idx].Extensions = withExtension(e.nodes[idx].Extensions, gltf.ExtMeshGPUInstancing, ext)
 	}
 	e.extUsed[gltf.ExtMeshGPUInstancing] = true
+	// EXT_mesh_gpu_instancing gives no fallback for a viewer that draws the mesh once, so the specification asks files using it to require it.
+	e.extRequired[gltf.ExtMeshGPUInstancing] = true
 	return nil
 }
 
