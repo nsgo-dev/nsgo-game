@@ -81,6 +81,10 @@ func TestFastYAMLMatchesSlow(t *testing.T) {
 		{"subemitter_depth_4", "version: 1\nsubEmitters:\n  - config:\n      subEmitters:\n        - config:\n            subEmitters:\n              - config:\n                  subEmitters:\n                    - config:\n                        rate: 1\n"},
 		{"subemitter_depth_5", "version: 1\nsubEmitters:\n  - config:\n      subEmitters:\n        - config:\n            subEmitters:\n              - config:\n                  subEmitters:\n                    - config:\n                        subEmitters:\n                          - config:\n                              rate: 1\n"},
 		{"subemitter_depth_5_no_config", "version: 1\nsubEmitters:\n  - config:\n      subEmitters:\n        - config:\n            subEmitters:\n              - config:\n                  subEmitters:\n                    - config:\n                        subEmitters:\n                          - trigger: death\n"},
+		{"new_angle_mode_radial", "version: 1\nangleMode: radial\nshape:\n  kind: ring\n  radius: 10\n  arc: 1.5\n"},
+		{"new_rect_outline_transform", "version: 1\nshape:\n  kind: rect\n  width: 20\n  height: 10\n  emitFrom: outline\n  offset:\n    x: 4\n    y: -2\n  rotation: 0.5\n  scale:\n    x: 2\n    y: 1\n"},
+		{"new_points_shape", "version: 1\nshape:\n  kind: points\n  points:\n    - x: 1\n      y: 2\n"},
+		{"new_image_shape", "version: 1\nshape:\n  kind: image\n  path: sprites/a.png\n  alphaThreshold: 0.5\n  outline: true\n"},
 	}
 
 	for _, tc := range cases {

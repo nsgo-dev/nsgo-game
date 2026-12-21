@@ -2,6 +2,7 @@ package particles
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"runtime"
@@ -624,13 +625,57 @@ const (
 	shape3DMesh
 )
 
+// DirectionMode selects how [Emitter3D] chooses each particle's initial velocity direction before Spherize, Spread and RandomizeDirection.
+type DirectionMode uint8
+
+const (
+	// DirectionModeFixed emits along Emitter3D.Direction (or built-in shape direction for Cone, PointsWithNormals3D and MeshSurface), matching the default behavior ("fixed").
+	DirectionModeFixed DirectionMode = iota
+	// DirectionModeShapeNormal emits along the shape's outward normal or radial direction for Sphere, Hemisphere, Box, Ring3D, Cone, Points3D and MeshSurface ("shapeNormal").
+	DirectionModeShapeNormal
+)
+
+// String returns the canonical string name of m: "fixed" or "shapeNormal".
+func (m DirectionMode) String() string {
+	switch m {
+	case DirectionModeShapeNormal:
+		return "shapeNormal"
+	default:
+		return "fixed"
+	}
+}
+
+func parseDirectionMode(s string) (DirectionMode, error) {
+	switch s {
+	case "", "fixed":
+		return DirectionModeFixed, nil
+	case "shapeNormal":
+		return DirectionModeShapeNormal, nil
+	default:
+		return DirectionModeFixed, fmt.Errorf("particles: unknown 3D direction mode %q", s)
+	}
+}
+
 // Shape3D describes where an [Emitter3D] places each new particle relative to its Position.
 // Its zero value is [Point3D], which emits at Position.
 type Shape3D struct {
+	// EmitFrom selects which region of the shape spawns particles (e.g. EmitFromShell on Sphere/Hemisphere, EmitFromSurface/EmitFromEdges on Box, EmitFromBase/EmitFromVolume/EmitFromSurface on Cone).
+	EmitFrom EmitFrom
+	// Offset shifts spawn positions in emitter-local coordinates before Emitter3D.Rotation and Emitter3D.Position.
+	Offset math3d.Vec3
+	// Rotation rotates spawn positions and shape outward directions before Offset and the emitter's own transform; zero means identity.
+	Rotation math3d.Quat
+	// Scale scales spawn positions and shape outward directions before Rotation and Offset; zero means (1, 1, 1).
+	Scale math3d.Vec3
+
 	kind                 shape3DKind
 	radius               float32
 	angle                float32
+	coneLength           float32
 	width, height, depth float32
+	thickness            float32
+	hasThickness         bool
+	arc                  float32
 	points               *shape3DPointsData
 	mesh                 *shape3DMeshData
 }
@@ -656,6 +701,122 @@ func Cone(radius, angle float32) Shape3D {
 
 // Ring3D returns a 3D shape that emits particles uniformly on the circumference of a circle of radius in the plane perpendicular to Direction.
 func Ring3D(radius float32) Shape3D { return Shape3D{kind: shape3DRing, radius: radius} }
+
+// Shell returns a copy of s configured to emit on its outer shell (Sphere, Hemisphere).
+func (s Shape3D) Shell() Shape3D {
+	s.EmitFrom = EmitFromShell
+	s.hasThickness = false
+	s.thickness = 0
+	return s
+}
+
+// Volume returns a copy of s configured to emit throughout its interior volume (Sphere, Hemisphere, Box, Cone).
+func (s Shape3D) Volume() Shape3D {
+	s.EmitFrom = EmitFromVolume
+	return s
+}
+
+// EmitSurface returns a copy of s configured to emit on its outer surface (Box faces, Cone lateral surface).
+// Named EmitSurface because [Shape3D.Surface] returns the precomputed [*MeshSurface3D] of a mesh shape.
+func (s Shape3D) EmitSurface() Shape3D {
+	s.EmitFrom = EmitFromSurface
+	return s
+}
+
+// Edges returns a copy of s configured to emit uniformly along its edges (Box).
+func (s Shape3D) Edges() Shape3D {
+	s.EmitFrom = EmitFromEdges
+	return s
+}
+
+// Base returns a copy of s configured to emit on its base disk (Cone).
+func (s Shape3D) Base() Shape3D {
+	s.EmitFrom = EmitFromBase
+	return s
+}
+
+// Thickness returns a copy of s configured with a radial thickness fraction in [0, 1] (Sphere, Hemisphere):
+// 0 emits on the outer surface shell, 1 emits throughout the full volume, and intermediate values emit uniformly by volume between (1-fraction)*radius and radius.
+func (s Shape3D) Thickness(fraction float32) Shape3D {
+	s.thickness = fraction
+	s.hasThickness = true
+	if s.EmitFrom == EmitFromShell {
+		s.EmitFrom = EmitFromDefault
+	}
+	return s
+}
+
+// Length returns a copy of s with its frustum length set along Direction (Cone).
+func (s Shape3D) Length(length float32) Shape3D {
+	s.coneLength = length
+	return s
+}
+
+// Arc returns a copy of s limited to an angular sector of radians in (0, 2π] measured around Direction from local +X (Sphere, Hemisphere, Cone, Ring3D).
+// Passing 0 restores the full 2π sweep.
+func (s Shape3D) Arc(radians float32) Shape3D {
+	s.arc = radians
+	return s
+}
+
+// WithEmitFrom returns a copy of s with EmitFrom set to mode.
+func (s Shape3D) WithEmitFrom(mode EmitFrom) Shape3D {
+	s.EmitFrom = mode
+	return s
+}
+
+// WithOffset returns a copy of s with its local Offset set to offset.
+func (s Shape3D) WithOffset(offset math3d.Vec3) Shape3D {
+	s.Offset = offset
+	return s
+}
+
+// WithRotation returns a copy of s with its local Rotation set to rotation.
+func (s Shape3D) WithRotation(rotation math3d.Quat) Shape3D {
+	s.Rotation = rotation
+	return s
+}
+
+// WithScale returns a copy of s with its local Scale set to scale.
+func (s Shape3D) WithScale(scale math3d.Vec3) Shape3D {
+	s.Scale = scale
+	return s
+}
+
+// Radius returns the radius of a sphere, hemisphere, cone or ring shape, or 0 for other kinds.
+func (s Shape3D) Radius() float32 { return s.radius }
+
+// Angle returns the cone half-angle in radians, or 0 for other kinds.
+func (s Shape3D) Angle() float32 { return s.angle }
+
+// Width returns the X extent of a box shape, or 0 for other kinds.
+func (s Shape3D) Width() float32 { return s.width }
+
+// Height returns the Y extent of a box shape, or 0 for other kinds.
+func (s Shape3D) Height() float32 { return s.height }
+
+// Depth returns the Z extent of a box shape, or 0 for other kinds.
+func (s Shape3D) Depth() float32 { return s.depth }
+
+// ConeLength returns the length of a cone frustum along Direction, or 0 when unset.
+func (s Shape3D) ConeLength() float32 { return s.coneLength }
+
+// ArcAngle returns the angular sector limit in radians (0 when unset, meaning full 2π).
+func (s Shape3D) ArcAngle() float32 { return s.arc }
+
+// HasThickness reports whether an explicit Thickness fraction was configured on s.
+func (s Shape3D) HasThickness() bool { return s.hasThickness }
+
+// ThicknessValue returns the configured thickness fraction in [0, 1] (or 1 when unset).
+func (s Shape3D) ThicknessValue() float32 {
+	if !s.hasThickness {
+		if s.EmitFrom == EmitFromShell {
+			return 0
+		}
+		return 1
+	}
+	return s.thickness
+}
 
 // String returns the canonical string name of the 3D shape kind.
 func (s Shape3D) String() string {
@@ -761,6 +922,9 @@ type Emitter3DConfig struct {
 	FallbackMaxParticles int
 	Position             math3d.Vec3
 	Direction            math3d.Vec3
+	DirectionMode        DirectionMode
+	Spherize             float32
+	RandomizeDirection   float32
 	Up                   math3d.Vec3
 	Rotation             math3d.Quat
 	Space                SimulationSpace
@@ -884,6 +1048,12 @@ type Emitter3D struct {
 	Position math3d.Vec3
 	// Direction is the primary emission axis; zero defaults to +Y (0, 1, 0).
 	Direction math3d.Vec3
+	// DirectionMode selects whether initial velocity uses Direction (DirectionModeFixed, default) or the shape's outward normal/radial direction (DirectionModeShapeNormal).
+	DirectionMode DirectionMode
+	// Spherize blends each particle's emission direction toward the outward spherical direction from the shape center, in [0, 1]. Zero leaves the direction unchanged bit-for-bit.
+	Spherize float32
+	// RandomizeDirection blends each particle's emission direction with a uniform random 3D unit direction, in [0, 1]. Zero disables randomization.
+	RandomizeDirection float32
 	// Up is the reference up axis used to build the emitter's local frame; zero picks a deterministic perpendicular axis.
 	Up math3d.Vec3
 	// Rotation is an optional emitter orientation quaternion; zero is treated as identity. In SpaceLocal it rotates all live particles when packing; in SpaceWorld it rotates spawned offsets and velocities.
@@ -1036,6 +1206,9 @@ func (e *Emitter3D) Config() Emitter3DConfig {
 		FallbackMaxParticles: e.FallbackMaxParticles,
 		Position:             e.Position,
 		Direction:            e.Direction,
+		DirectionMode:        e.DirectionMode,
+		Spherize:             e.Spherize,
+		RandomizeDirection:   e.RandomizeDirection,
 		Up:                   e.Up,
 		Rotation:             e.Rotation,
 		Space:                e.Space,
@@ -1092,6 +1265,9 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 	e.FallbackMaxParticles = c.FallbackMaxParticles
 	e.Position = c.Position
 	e.Direction = c.Direction
+	e.DirectionMode = c.DirectionMode
+	e.Spherize = c.Spherize
+	e.RandomizeDirection = c.RandomizeDirection
 	e.Up = c.Up
 	e.Rotation = c.Rotation
 	e.Space = c.Space
@@ -2805,22 +2981,68 @@ func (e *Emitter3D) emitBatchWithBudget(n int, inheritWorldVel math3d.Vec3, anch
 		}
 	}
 
+	useShapeNormal := e.DirectionMode == DirectionModeShapeNormal
+	spherize := e.Spherize
+	if !(spherize > 0) || isBadFloat(spherize) {
+		spherize = 0
+	} else if spherize > 1 {
+		spherize = 1
+	}
+	randDirAmt := e.RandomizeDirection
+	if !(randDirAmt > 0) || isBadFloat(randDirAmt) {
+		randDirAmt = 0
+	} else if randDirAmt > 1 {
+		randDirAmt = 1
+	}
+
 	startIdx := e.count
 	for range n {
-		localOffset, shapeDir, hasShapeDir := e.Shape.sample(e.rng, side, dir, fwd)
+		localOffset, shapeDir, radialDir, hasShapeDir, hasRadialDir := e.Shape.sample(e.rng, side, dir, fwd, useShapeNormal)
 
 		var velDir math3d.Vec3
-		if hasShapeDir {
+		if spherize == 0 {
+			if hasShapeDir {
+				if spread > 0 {
+					sSide, sDir, sFwd := emitterBasis(shapeDir, dir)
+					velDir = sampleConeDirection(e.rng, sSide, sDir, sFwd, oneMinusCosSpread)
+				} else {
+					velDir = shapeDir
+				}
+			} else if spread > 0 {
+				velDir = sampleConeDirection(e.rng, side, dir, fwd, oneMinusCosSpread)
+			} else {
+				velDir = dir
+			}
+		} else {
+			baseDir := dir
+			if hasShapeDir {
+				baseDir = shapeDir
+			}
+			if hasRadialDir {
+				if spherize >= 1 {
+					baseDir = radialDir
+				} else if u, ok := unitVec3(baseDir.Scale(1 - spherize).Add(radialDir.Scale(spherize))); ok {
+					baseDir = u
+				} else {
+					baseDir = radialDir
+				}
+			}
 			if spread > 0 {
-				sSide, sDir, sFwd := emitterBasis(shapeDir, dir)
+				sSide, sDir, sFwd := emitterBasis(baseDir, dir)
 				velDir = sampleConeDirection(e.rng, sSide, sDir, sFwd, oneMinusCosSpread)
 			} else {
-				velDir = shapeDir
+				velDir = baseDir
 			}
-		} else if spread > 0 {
-			velDir = sampleConeDirection(e.rng, side, dir, fwd, oneMinusCosSpread)
-		} else {
-			velDir = dir
+		}
+		if randDirAmt > 0 {
+			randDir := sampleUnitSphereDirection(e.rng)
+			if randDirAmt >= 1 {
+				velDir = randDir
+			} else if u, ok := unitVec3(velDir.Scale(1 - randDirAmt).Add(randDir.Scale(randDirAmt))); ok {
+				velDir = u
+			} else {
+				velDir = randDir
+			}
 		}
 
 		speed := randFloat32(e.rng, e.SpeedMin, e.SpeedMax)
@@ -2951,52 +3173,318 @@ func (e *Emitter3D) nextLifetimeSec() float32 {
 	return float32(d.Seconds())
 }
 
-func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3) (offset, outDir math3d.Vec3, hasDir bool) {
+func (s Shape3D) hasTransform() bool {
+	return s.Scale != (math3d.Vec3{}) || s.Rotation != (math3d.Quat{}) || s.Offset != (math3d.Vec3{})
+}
+
+func (s Shape3D) applyTransform(offset, outDir, radialDir math3d.Vec3, hasDir, hasRadial bool) (math3d.Vec3, math3d.Vec3, math3d.Vec3, bool, bool) {
+	if !s.hasTransform() {
+		return offset, outDir, radialDir, hasDir, hasRadial
+	}
+	if s.Scale != (math3d.Vec3{}) && s.Scale.IsFinite() {
+		sx, sy, sz := s.Scale.X, s.Scale.Y, s.Scale.Z
+		offset = math3d.Vec3{X: offset.X * sx, Y: offset.Y * sy, Z: offset.Z * sz}
+		if hasDir {
+			outDir, hasDir = unitVec3(math3d.Vec3{X: outDir.X * sx, Y: outDir.Y * sy, Z: outDir.Z * sz})
+		}
+		if hasRadial {
+			radialDir, hasRadial = unitVec3(math3d.Vec3{X: radialDir.X * sx, Y: radialDir.Y * sy, Z: radialDir.Z * sz})
+		}
+	}
+	if rm, ok := quatRotationMatrix(s.Rotation); ok {
+		offset = rm.MulVec3(offset)
+		if hasDir {
+			outDir = rm.MulVec3(outDir)
+		}
+		if hasRadial {
+			radialDir = rm.MulVec3(radialDir)
+		}
+	}
+	if s.Offset.IsFinite() {
+		offset = offset.Add(s.Offset)
+	}
+	return offset, outDir, radialDir, hasDir, hasRadial
+}
+
+func (s Shape3D) samplePhi(rng *rand.Rand) float64 {
+	if s.arc > 0 && !isBadFloat(s.arc) {
+		a := float64(s.arc)
+		if a < 2*math.Pi {
+			return rng.Float64() * a
+		}
+	}
+	return rng.Float64() * 2 * math.Pi
+}
+
+func (s Shape3D) spherePhi(w float64) float64 {
+	if s.arc > 0 && !isBadFloat(s.arc) {
+		a := float64(s.arc)
+		if a < 2*math.Pi {
+			return a * w
+		}
+	}
+	return 2 * math.Pi * w
+}
+
+func (s Shape3D) sampleSphereRadius(rng *rand.Rand) float64 {
+	rMax := float64(s.radius)
+	if s.EmitFrom == EmitFromShell {
+		return rMax
+	}
+	if s.hasThickness && !isBadFloat(s.thickness) {
+		f := float64(clamp01(s.thickness))
+		if f <= 0 {
+			return rMax
+		}
+		u := rng.Float64()
+		if f >= 1 {
+			return rMax * math.Cbrt(u)
+		}
+		rMin := (1 - f) * rMax
+		rMin3 := rMin * rMin * rMin
+		rMax3 := rMax * rMax * rMax
+		return math.Cbrt(rMin3 + u*(rMax3-rMin3))
+	}
+	return rMax * math.Cbrt(rng.Float64())
+}
+
+func boxNearestFaceNormal(lx, ly, lz, hx, hy, hz float32) (nx, ny, nz float32, ok bool) {
+	best := float32(-1)
+	axis := -1
+	if hx > 0 {
+		r := float32(math.Abs(float64(lx))) / hx
+		if r > best {
+			best = r
+			axis = 0
+		}
+	}
+	if hy > 0 {
+		r := float32(math.Abs(float64(ly))) / hy
+		if r > best {
+			best = r
+			axis = 1
+		}
+	}
+	if hz > 0 {
+		r := float32(math.Abs(float64(lz))) / hz
+		if r > best {
+			best = r
+			axis = 2
+		}
+	}
+	switch axis {
+	case 0:
+		if lx < 0 {
+			return -1, 0, 0, true
+		}
+		return 1, 0, 0, true
+	case 1:
+		if ly < 0 {
+			return 0, -1, 0, true
+		}
+		return 0, 1, 0, true
+	case 2:
+		if lz < 0 {
+			return 0, 0, -1, true
+		}
+		return 0, 0, 1, true
+	default:
+		return 0, 0, 0, false
+	}
+}
+
+func sampleUnitSphereDirection(rng *rand.Rand) math3d.Vec3 {
+	cosTheta := 2*rng.Float64() - 1
+	sinTheta := math.Sqrt(max(0, 1-cosTheta*cosTheta))
+	sinPhi, cosPhi := math.Sincos(2 * math.Pi * rng.Float64())
+	return math3d.Vec3{
+		X: float32(sinTheta * cosPhi),
+		Y: float32(cosTheta),
+		Z: float32(sinTheta * sinPhi),
+	}
+}
+
+func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNormal bool) (offset, outDir, radialDir math3d.Vec3, hasDir, hasRadial bool) {
 	switch s.kind {
 	case shape3DSphere:
 		if !(s.radius > 0) {
-			return math3d.Vec3{}, math3d.Vec3{}, false
+			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false)
 		}
-		u := rng.Float64()
+		r := s.sampleSphereRadius(rng)
 		v := rng.Float64()
 		w := rng.Float64()
-		r := float64(s.radius) * math.Cbrt(u)
 		cosTheta := 2*v - 1
 		sinTheta := math.Sqrt(max(0, 1-cosTheta*cosTheta))
-		sinPhi, cosPhi := math.Sincos(2 * math.Pi * w)
+		sinPhi, cosPhi := math.Sincos(s.spherePhi(w))
 		lx := float32(r * sinTheta * cosPhi)
 		ly := float32(r * cosTheta)
 		lz := float32(r * sinTheta * sinPhi)
-		return combineBasis(side, dir, fwd, lx, ly, lz), math3d.Vec3{}, false
+		pos := combineBasis(side, dir, fwd, lx, ly, lz)
+		radial := combineBasis(side, dir, fwd, float32(sinTheta*cosPhi), float32(cosTheta), float32(sinTheta*sinPhi))
+		if useShapeNormal {
+			outDir = radial
+			hasDir = true
+		}
+		return s.applyTransform(pos, outDir, radial, hasDir, true)
 
 	case shape3DHemisphere:
 		if !(s.radius > 0) {
-			return math3d.Vec3{}, math3d.Vec3{}, false
+			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false)
 		}
-		u := rng.Float64()
+		r := s.sampleSphereRadius(rng)
 		v := rng.Float64()
 		w := rng.Float64()
-		r := float64(s.radius) * math.Cbrt(u)
 		cosTheta := v // [0, 1] -> upper hemisphere along dir
 		sinTheta := math.Sqrt(max(0, 1-cosTheta*cosTheta))
-		sinPhi, cosPhi := math.Sincos(2 * math.Pi * w)
+		sinPhi, cosPhi := math.Sincos(s.spherePhi(w))
 		lx := float32(r * sinTheta * cosPhi)
 		ly := float32(r * cosTheta)
 		lz := float32(r * sinTheta * sinPhi)
-		return combineBasis(side, dir, fwd, lx, ly, lz), math3d.Vec3{}, false
+		pos := combineBasis(side, dir, fwd, lx, ly, lz)
+		radial := combineBasis(side, dir, fwd, float32(sinTheta*cosPhi), float32(cosTheta), float32(sinTheta*sinPhi))
+		if useShapeNormal {
+			outDir = radial
+			hasDir = true
+		}
+		return s.applyTransform(pos, outDir, radial, hasDir, true)
 
 	case shape3DBox:
-		var lx, ly, lz float32
-		if s.width > 0 {
-			lx = (rng.Float32() - 0.5) * s.width
+		bw := max(float32(0), s.width)
+		bh := max(float32(0), s.height)
+		bd := max(float32(0), s.depth)
+		hx, hy, hz := bw*0.5, bh*0.5, bd*0.5
+		switch s.EmitFrom {
+		case EmitFromSurface:
+			aX := float64(bh) * float64(bd)
+			aY := float64(bw) * float64(bd)
+			aZ := float64(bw) * float64(bh)
+			total := aX + aY + aZ
+			var lx, ly, lz, nx, ny, nz float32
+			hasNormal := false
+			if total > 0 {
+				u := rng.Float64() * total
+				sgn := float32(1)
+				if rng.IntN(2) == 0 {
+					sgn = -1
+				}
+				switch {
+				case aX > 0 && u < aX:
+					lx = sgn * hx
+					ly = (rng.Float32() - 0.5) * bh
+					lz = (rng.Float32() - 0.5) * bd
+					nx, hasNormal = sgn, true
+				case aY > 0 && u < aX+aY:
+					lx = (rng.Float32() - 0.5) * bw
+					ly = sgn * hy
+					lz = (rng.Float32() - 0.5) * bd
+					ny, hasNormal = sgn, true
+				default:
+					lx = (rng.Float32() - 0.5) * bw
+					ly = (rng.Float32() - 0.5) * bh
+					lz = sgn * hz
+					nz, hasNormal = sgn, true
+				}
+			} else {
+				if bw > 0 {
+					lx = (rng.Float32() - 0.5) * bw
+				}
+				if bh > 0 {
+					ly = (rng.Float32() - 0.5) * bh
+				}
+				if bd > 0 {
+					lz = (rng.Float32() - 0.5) * bd
+				}
+				nx, ny, nz, hasNormal = boxNearestFaceNormal(lx, ly, lz, hx, hy, hz)
+			}
+			pos := combineBasis(side, dir, fwd, lx, ly, lz)
+			radial, okR := unitVec3(pos)
+			if useShapeNormal && hasNormal {
+				outDir = combineBasis(side, dir, fwd, nx, ny, nz)
+				hasDir = true
+			}
+			return s.applyTransform(pos, outDir, radial, hasDir, okR)
+
+		case EmitFromEdges:
+			total := float64(bw) + float64(bh) + float64(bd)
+			var lx, ly, lz, nx, ny, nz float32
+			if total > 0 {
+				u := rng.Float64() * total
+				bits := rng.IntN(4)
+				s1 := float32(1)
+				if bits&1 == 0 {
+					s1 = -1
+				}
+				s2 := float32(1)
+				if bits&2 == 0 {
+					s2 = -1
+				}
+				switch {
+				case bw > 0 && u < float64(bw):
+					lx = (rng.Float32() - 0.5) * bw
+					ly = s1 * hy
+					lz = s2 * hz
+					if bh > 0 {
+						ny = s1
+					}
+					if bd > 0 {
+						nz = s2
+					}
+				case bh > 0 && u < float64(bw)+float64(bh):
+					lx = s1 * hx
+					ly = (rng.Float32() - 0.5) * bh
+					lz = s2 * hz
+					if bw > 0 {
+						nx = s1
+					}
+					if bd > 0 {
+						nz = s2
+					}
+				default:
+					lx = s1 * hx
+					ly = s2 * hy
+					lz = (rng.Float32() - 0.5) * bd
+					if bw > 0 {
+						nx = s1
+					}
+					if bh > 0 {
+						ny = s2
+					}
+				}
+			}
+			pos := combineBasis(side, dir, fwd, lx, ly, lz)
+			radial, okR := unitVec3(pos)
+			if useShapeNormal {
+				if nVec, ok := unitVec3(combineBasis(side, dir, fwd, nx, ny, nz)); ok {
+					outDir = nVec
+					hasDir = true
+				} else if okR {
+					outDir = radial
+					hasDir = true
+				}
+			}
+			return s.applyTransform(pos, outDir, radial, hasDir, okR)
+
+		default:
+			var lx, ly, lz float32
+			if s.width > 0 {
+				lx = (rng.Float32() - 0.5) * s.width
+			}
+			if s.height > 0 {
+				ly = (rng.Float32() - 0.5) * s.height
+			}
+			if s.depth > 0 {
+				lz = (rng.Float32() - 0.5) * s.depth
+			}
+			pos := combineBasis(side, dir, fwd, lx, ly, lz)
+			radial, okR := unitVec3(pos)
+			if useShapeNormal {
+				if nx, ny, nz, ok := boxNearestFaceNormal(lx, ly, lz, hx, hy, hz); ok {
+					outDir = combineBasis(side, dir, fwd, nx, ny, nz)
+					hasDir = true
+				}
+			}
+			return s.applyTransform(pos, outDir, radial, hasDir, okR)
 		}
-		if s.height > 0 {
-			ly = (rng.Float32() - 0.5) * s.height
-		}
-		if s.depth > 0 {
-			lz = (rng.Float32() - 0.5) * s.depth
-		}
-		return combineBasis(side, dir, fwd, lx, ly, lz), math3d.Vec3{}, false
 
 	case shape3DCone:
 		halfAngle := float64(s.angle)
@@ -3005,58 +3493,144 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3) (offset, out
 		} else if halfAngle > math.Pi*0.5 {
 			halfAngle = math.Pi * 0.5
 		}
-		phi := rng.Float64() * 2 * math.Pi
+		phi := s.samplePhi(rng)
 		sinPhi, cosPhi := math.Sincos(phi)
+
+		if s.EmitFrom == EmitFromSurface {
+			r0 := max(float64(0), float64(s.radius))
+			L := max(float64(0), float64(s.coneLength))
+			var dist, h float64
+			if L > 0 {
+				tanA := math.Tan(min(halfAngle, math.Pi*0.5-1e-4))
+				if tanA <= 1e-6 {
+					h = L * rng.Float64()
+					dist = r0
+				} else {
+					r1 := r0 + L*tanA
+					dist = math.Sqrt(r0*r0 + rng.Float64()*(r1*r1-r0*r0))
+					h = clampFloat64((dist-r0)/tanA, 0, L)
+				}
+			} else {
+				dist = r0
+			}
+			pos := combineBasis(side, dir, fwd, float32(dist*cosPhi), float32(h), float32(dist*sinPhi))
+			sinT, cosT := math.Sincos(halfAngle)
+			coneDir := combineBasis(side, dir, fwd, float32(sinT*cosPhi), float32(cosT), float32(sinT*sinPhi))
+			radial, okR := unitVec3(pos)
+			if !okR {
+				radial, okR = coneDir, true
+			}
+			return s.applyTransform(pos, coneDir, radial, true, okR)
+		}
+
+		if s.EmitFrom == EmitFromVolume {
+			r0 := max(float64(0), float64(s.radius))
+			L := max(float64(0), float64(s.coneLength))
+			var rAtH, h float64
+			if L > 0 {
+				tanA := math.Tan(min(halfAngle, math.Pi*0.5-1e-4))
+				if tanA <= 1e-6 {
+					h = L * rng.Float64()
+					rAtH = r0
+				} else {
+					r1 := r0 + L*tanA
+					r03 := r0 * r0 * r0
+					r13 := r1 * r1 * r1
+					rAtH = math.Cbrt(r03 + rng.Float64()*(r13-r03))
+					h = clampFloat64((rAtH-r0)/tanA, 0, L)
+				}
+			} else {
+				rAtH = r0
+			}
+			radialFrac := math.Sqrt(rng.Float64())
+			dist := rAtH * radialFrac
+			pos := combineBasis(side, dir, fwd, float32(dist*cosPhi), float32(h), float32(dist*sinPhi))
+			tilt := halfAngle * radialFrac
+			sinT, cosT := math.Sincos(tilt)
+			coneDir := combineBasis(side, dir, fwd, float32(sinT*cosPhi), float32(cosT), float32(sinT*sinPhi))
+			radial, okR := unitVec3(pos)
+			if !okR {
+				radial, okR = coneDir, true
+			}
+			return s.applyTransform(pos, coneDir, radial, true, okR)
+		}
+
 		var radialFrac float64
 		if s.radius > 0 {
 			radialFrac = math.Sqrt(rng.Float64())
 			dist := float64(s.radius) * radialFrac
-			offset = combineBasis(side, dir, fwd, float32(dist*cosPhi), 0, float32(dist*sinPhi))
+			pos := combineBasis(side, dir, fwd, float32(dist*cosPhi), 0, float32(dist*sinPhi))
 			tilt := halfAngle * radialFrac
 			sinT, cosT := math.Sincos(tilt)
-			outDir = combineBasis(side, dir, fwd, float32(sinT*cosPhi), float32(cosT), float32(sinT*sinPhi))
-			return offset, outDir, true
+			coneDir := combineBasis(side, dir, fwd, float32(sinT*cosPhi), float32(cosT), float32(sinT*sinPhi))
+			radial, okR := unitVec3(pos)
+			if !okR {
+				radial, okR = coneDir, true
+			}
+			return s.applyTransform(pos, coneDir, radial, true, okR)
 		}
 		if halfAngle > 0 {
 			oneMinusCos := 1 - math.Cos(halfAngle)
 			cosT := 1 - rng.Float64()*oneMinusCos
 			sinT := math.Sqrt(max(0, 1-cosT*cosT))
-			outDir = combineBasis(side, dir, fwd, float32(sinT*cosPhi), float32(cosT), float32(sinT*sinPhi))
-			return math3d.Vec3{}, outDir, true
+			coneDir := combineBasis(side, dir, fwd, float32(sinT*cosPhi), float32(cosT), float32(sinT*sinPhi))
+			return s.applyTransform(math3d.Vec3{}, coneDir, coneDir, true, true)
 		}
-		return math3d.Vec3{}, dir, true
+		return s.applyTransform(math3d.Vec3{}, dir, dir, true, true)
 
 	case shape3DRing:
 		if !(s.radius > 0) {
-			return math3d.Vec3{}, math3d.Vec3{}, false
+			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false)
 		}
-		phi := rng.Float64() * 2 * math.Pi
+		phi := s.samplePhi(rng)
 		sinPhi, cosPhi := math.Sincos(phi)
 		r := float64(s.radius)
-		return combineBasis(side, dir, fwd, float32(r*cosPhi), 0, float32(r*sinPhi)), math3d.Vec3{}, false
+		pos := combineBasis(side, dir, fwd, float32(r*cosPhi), 0, float32(r*sinPhi))
+		radial := combineBasis(side, dir, fwd, float32(cosPhi), 0, float32(sinPhi))
+		if useShapeNormal {
+			outDir = radial
+			hasDir = true
+		}
+		return s.applyTransform(pos, outDir, radial, hasDir, true)
 
 	case shape3DPoints:
 		if s.points == nil || len(s.points.points) == 0 {
-			return math3d.Vec3{}, math3d.Vec3{}, false
+			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false)
 		}
 		idx := rng.IntN(len(s.points.points))
 		pt := s.points.points[idx]
+		radial, okR := unitVec3(pt)
 		if idx < len(s.points.normals) {
 			if n, ok := unitVec3(s.points.normals[idx]); ok {
-				return pt, n, true
+				return s.applyTransform(pt, n, radial, true, okR)
 			}
 		}
-		return pt, math3d.Vec3{}, false
+		if useShapeNormal && okR {
+			return s.applyTransform(pt, radial, radial, true, true)
+		}
+		return s.applyTransform(pt, math3d.Vec3{}, radial, false, okR)
 
 	case shape3DMesh:
 		if s.mesh == nil || s.mesh.surface == nil {
-			return math3d.Vec3{}, math3d.Vec3{}, false
+			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false)
 		}
-		return s.mesh.surface.sample(rng)
+		pt, n, ok := s.mesh.surface.sample(rng)
+		radial, okR := unitVec3(pt)
+		return s.applyTransform(pt, n, radial, ok, okR)
 
 	default:
-		return math3d.Vec3{}, math3d.Vec3{}, false
+		return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false)
 	}
+}
+
+func clampFloat64(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }
 
 func quatFromToUp(dir math3d.Vec3) math3d.Quat {

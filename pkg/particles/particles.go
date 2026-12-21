@@ -95,8 +95,10 @@ type Emitter struct {
 	LifetimeMin, LifetimeMax time.Duration
 	// SpeedMin and SpeedMax give each particle's initial speed in points per second.
 	SpeedMin, SpeedMax float32
-	// AngleMin and AngleMax give each particle's initial direction of travel in radians, clockwise from +X.
+	// AngleMin and AngleMax give each particle's initial direction of travel in radians, clockwise from +X (or an offset from the outward radial direction when AngleMode is AngleModeRadial).
 	AngleMin, AngleMax float32
+	// AngleMode selects whether initial velocity angles use [AngleMin, AngleMax] directly (AngleModeFixed, default) or add them to the outward radial direction at the spawn position (AngleModeRadial).
+	AngleMode AngleMode
 	// GravityX and GravityY are constant acceleration applied to live particles, in points per second squared.
 	GravityX, GravityY float32
 	// DampingMin and DampingMax give each particle's damping, picked once at spawn: how much its speed drops per second, in points per second squared, never below zero. A negative value does not damp.
@@ -933,9 +935,12 @@ func (e *Emitter) spawnAt(originX, originY, ivx, ivy float32) {
 	}
 	baseFrame = frame
 
-	dx, dy := e.Shape.sample(e.rng)
+	dx, dy, outX, outY, hasOutDir := e.Shape.sampleWithDir(e.rng)
 	speed := e.randFloat(e.SpeedMin, e.SpeedMax)
 	angle := e.randFloat(e.AngleMin, e.AngleMax)
+	if e.AngleMode == AngleModeRadial && hasOutDir {
+		angle += float32(math.Atan2(float64(outY), float64(outX)))
+	}
 
 	var px, py float32
 	var anchorX, anchorY float32

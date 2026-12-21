@@ -36,10 +36,12 @@ type EmitterFieldsDoc struct {
 	SpeedMin float32 `yaml:"speedMin,omitempty"`
 	// SpeedMax is the maximum initial particle speed in points per second.
 	SpeedMax float32 `yaml:"speedMax,omitempty"`
-	// AngleMin is the minimum initial direction of travel in radians, clockwise from +X.
+	// AngleMin is the minimum initial direction of travel in radians, clockwise from +X (or an offset from the outward radial direction when angleMode is "radial").
 	AngleMin float32 `yaml:"angleMin,omitempty"`
-	// AngleMax is the maximum initial direction of travel in radians, clockwise from +X.
+	// AngleMax is the maximum initial direction of travel in radians, clockwise from +X (or an offset from the outward radial direction when angleMode is "radial").
 	AngleMax float32 `yaml:"angleMax,omitempty"`
+	// AngleMode selects whether initial velocity angles use angleMin/angleMax directly ("fixed", default) or add them to the outward radial direction at the spawn position ("radial").
+	AngleMode string `yaml:"angleMode,omitempty" schema:"enum=fixed|radial"`
 	// GravityX is constant horizontal acceleration in points per second squared.
 	GravityX float32 `yaml:"gravityX,omitempty"`
 	// GravityY is constant vertical acceleration in points per second squared.
@@ -104,8 +106,8 @@ type EmitterFieldsDoc struct {
 
 // ShapeDoc describes a 2D emission shape in YAML.
 type ShapeDoc struct {
-	// Kind selects the shape: "point", "circle", "ring", "rect" or "line".
-	Kind string `yaml:"kind,omitempty" schema:"enum=point|circle|ring|rect|line"`
+	// Kind selects the shape: "point", "circle", "ring", "rect", "line", "points" or "image".
+	Kind string `yaml:"kind,omitempty" schema:"enum=point|circle|ring|rect|line|points|image"`
 	// Radius is the outer radius in points for "circle" and "ring" shapes.
 	Radius float32 `yaml:"radius,omitempty"`
 	// InnerRadius is the optional inner radius in points for annulus emission on "circle" and "ring" shapes.
@@ -116,6 +118,26 @@ type ShapeDoc struct {
 	Height float32 `yaml:"height,omitempty"`
 	// Length is the segment length in points for a "line" shape.
 	Length float32 `yaml:"length,omitempty" schema:"minimum=0"`
+	// EmitFrom selects the emission region for a "rect" shape: "volume" (default) or "outline".
+	EmitFrom string `yaml:"emitFrom,omitempty" schema:"enum=volume|outline"`
+	// Arc limits angular emission on "circle" and "ring" shapes to a sector in (0, 2π] radians measured from local +X.
+	Arc *float32 `yaml:"arc,omitempty" schema:"exclusiveMinimum=0"`
+	// Offset shifts spawn positions in emitter-local coordinates before emitter rotation and translation.
+	Offset *Vec2Doc `yaml:"offset,omitempty"`
+	// Rotation rotates spawn positions and shape outward directions in radians (clockwise on screen) before offset and the emitter's own transform.
+	Rotation float32 `yaml:"rotation,omitempty"`
+	// Scale scales spawn positions and shape outward directions before rotation and offset (omitted or zero means 1, 1).
+	Scale *Vec2Doc `yaml:"scale,omitempty"`
+	// Points lists explicit local spawn positions for a "points" shape.
+	Points []Vec2Doc `yaml:"points,omitempty"`
+	// Normals lists optional per-point outward directions matching points in length for a "points" shape.
+	Normals []Vec2Doc `yaml:"normals,omitempty"`
+	// Path is the project-relative image asset path (PNG, JPEG or WebP) for an "image" mask shape.
+	Path string `yaml:"path,omitempty"`
+	// AlphaThreshold is the minimum normalized pixel alpha in [0, 1] for an "image" mask shape (0 defaults to 0.5).
+	AlphaThreshold float32 `yaml:"alphaThreshold,omitempty" schema:"minimum=0,maximum=1"`
+	// Outline restricts an "image" mask shape to boundary pixels instead of all opaque pixels.
+	Outline bool `yaml:"outline,omitempty"`
 }
 
 // BurstDoc describes one scheduled particle burst in YAML.

@@ -117,7 +117,11 @@ func buildConfigBindSpec() *bindSpec {
 		"directionX", "directionY", "directionality",
 	)
 	turbulence := scalarSpec(EffectParamFloat, "strength", "scale", "speed")
-	root.fields["shape"] = scalarSpec(EffectParamFloat, "radius", "innerRadius", "width", "height", "length")
+	shape2D := scalarSpec(EffectParamFloat, "radius", "innerRadius", "width", "height", "length", "arc", "rotation", "alphaThreshold")
+	vec2 := scalarSpec(EffectParamFloat, "x", "y")
+	shape2D.fields["offset"] = vec2
+	shape2D.fields["scale"] = vec2
+	root.fields["shape"] = shape2D
 	root.fields["bursts"] = bindList(burst)
 	root.fields["flipbook"] = flipbook
 	root.fields["attractors"] = bindList(attractor)
@@ -136,20 +140,25 @@ func buildConfig3DBindSpec() *bindSpec {
 	floatCurve := buildFloatCurveBindSpec()
 	colorCurve := buildColorCurveBindSpec()
 	root := scalarSpec(EffectParamFloat,
-		"rate", "speedMin", "speedMax", "spread", "drag", "stretchFactor",
+		"rate", "speedMin", "speedMax", "spread", "spherize", "randomizeDirection", "drag", "stretchFactor",
 		"sizeMin", "sizeMax", "initialRotationMin", "initialRotationMax",
 		"rotationSpeedMin", "rotationSpeedMax",
 	)
 	addScalars(root, EffectParamInt, "maxParticles", "fallbackMaxParticles")
 	root.fields["color"] = bindScalar(EffectParamColor)
 	vec3 := scalarSpec(EffectParamFloat, "x", "y", "z")
+	quat := scalarSpec(EffectParamFloat, "x", "y", "z", "w")
 	root.fields["position"] = vec3
 	root.fields["direction"] = vec3
 	root.fields["up"] = vec3
 	root.fields["axis"] = vec3
 	root.fields["gravity"] = vec3
-	root.fields["rotation"] = scalarSpec(EffectParamFloat, "x", "y", "z", "w")
-	root.fields["shape"] = scalarSpec(EffectParamFloat, "radius", "angle", "width", "height", "depth")
+	root.fields["rotation"] = quat
+	shape3D := scalarSpec(EffectParamFloat, "radius", "angle", "length", "width", "height", "depth", "thickness", "arc")
+	shape3D.fields["offset"] = vec3
+	shape3D.fields["rotation"] = quat
+	shape3D.fields["scale"] = vec3
+	root.fields["shape"] = shape3D
 	root.fields["sizeCurve"] = floatCurve
 	root.fields["alphaCurve"] = floatCurve
 	root.fields["rotationCurve"] = floatCurve
@@ -501,12 +510,25 @@ func checkBindingField(root *bindSpec, field string, kind EffectParamType) error
 // clampBoundFloat clamps a scaled float value for fields with domain bounds (non-negative sizes/rates or [0, 1] fractions).
 func clampBoundFloat(field string, v float64) float64 {
 	if field == "collision.friction" || strings.HasSuffix(field, ".collision.friction") ||
-		strings.HasSuffix(field, ".directionality") {
+		strings.HasSuffix(field, ".directionality") ||
+		field == "spherize" || strings.HasSuffix(field, ".spherize") ||
+		field == "randomizeDirection" || strings.HasSuffix(field, ".randomizeDirection") ||
+		field == "shape.thickness" || strings.HasSuffix(field, ".shape.thickness") ||
+		field == "shape.alphaThreshold" || strings.HasSuffix(field, ".shape.alphaThreshold") {
 		if v < 0 {
 			return 0
 		}
 		if v > 1 {
 			return 1
+		}
+		return v
+	}
+	if field == "shape.arc" || strings.HasSuffix(field, ".shape.arc") {
+		if v <= 0 {
+			return 1e-4
+		}
+		if v > float64(maxArcRadians) {
+			return float64(maxArcRadians)
 		}
 		return v
 	}
@@ -751,6 +773,30 @@ func setShapeField(sh *Shape, name, field string, set func(reflect.Value) error)
 			return err
 		}
 		sh.length = float32(v.Float())
+	case "arc":
+		if sh.kind != shapeCircle && sh.kind != shapeRing {
+			return fmt.Errorf("particles: %q does not apply to shape kind %s", field, sh.Kind())
+		}
+		v.SetFloat(float64(sh.arc))
+		if err := set(v); err != nil {
+			return err
+		}
+		sh.arc = float32(v.Float())
+	case "rotation":
+		v.SetFloat(float64(sh.Rotation))
+		if err := set(v); err != nil {
+			return err
+		}
+		sh.Rotation = float32(v.Float())
+	case "alphaThreshold":
+		if sh.kind != shapeImage || sh.image == nil {
+			return fmt.Errorf("particles: %q does not apply to shape kind %s", field, sh.Kind())
+		}
+		v.SetFloat(float64(sh.image.alphaThreshold))
+		if err := set(v); err != nil {
+			return err
+		}
+		sh.image.alphaThreshold = float32(v.Float())
 	default:
 		return fmt.Errorf("particles: %q names no shape field %q", field, name)
 	}
@@ -764,12 +810,18 @@ func setShape3DField(sh *Shape3D, name, field string, set func(reflect.Value) er
 		v.SetFloat(float64(sh.radius))
 	case "angle":
 		v.SetFloat(float64(sh.angle))
+	case "length":
+		v.SetFloat(float64(sh.coneLength))
 	case "width":
 		v.SetFloat(float64(sh.width))
 	case "height":
 		v.SetFloat(float64(sh.height))
 	case "depth":
 		v.SetFloat(float64(sh.depth))
+	case "thickness":
+		v.SetFloat(float64(sh.thickness))
+	case "arc":
+		v.SetFloat(float64(sh.arc))
 	default:
 		return fmt.Errorf("particles: %q names no 3D shape field %q", field, name)
 	}
@@ -781,12 +833,19 @@ func setShape3DField(sh *Shape3D, name, field string, set func(reflect.Value) er
 		sh.radius = float32(v.Float())
 	case "angle":
 		sh.angle = float32(v.Float())
+	case "length":
+		sh.coneLength = float32(v.Float())
 	case "width":
 		sh.width = float32(v.Float())
 	case "height":
 		sh.height = float32(v.Float())
 	case "depth":
 		sh.depth = float32(v.Float())
+	case "thickness":
+		sh.thickness = float32(v.Float())
+		sh.hasThickness = true
+	case "arc":
+		sh.arc = float32(v.Float())
 	}
 	return nil
 }
@@ -802,7 +861,7 @@ func shapeAtBinding2D(cfg *Config, field string) (Shape, string, bool) {
 		return Shape{}, "", false
 	}
 	switch size.name {
-	case "radius", "innerRadius", "width", "height", "length":
+	case "radius", "innerRadius", "width", "height", "length", "arc", "alphaThreshold":
 	default:
 		return Shape{}, "", false
 	}
@@ -830,7 +889,7 @@ func shapeAtBinding3D(cfg *Emitter3DConfig, field string) (Shape3D, string, bool
 		return Shape3D{}, "", false
 	}
 	switch parts[1].name {
-	case "radius", "angle", "width", "height", "depth":
+	case "radius", "angle", "length", "width", "height", "depth", "thickness", "arc":
 	default:
 		return Shape3D{}, "", false
 	}
@@ -840,10 +899,12 @@ func shapeAtBinding3D(cfg *Emitter3DConfig, field string) (Shape3D, string, bool
 // shapeTakesSize2D reports whether a 2D shape kind takes size.
 func shapeTakesSize2D(kind, size string) bool {
 	switch size {
-	case "radius", "innerRadius":
+	case "radius", "innerRadius", "arc":
 		return kind == "circle" || kind == "ring"
 	case "length":
 		return kind == "line"
+	case "alphaThreshold":
+		return kind == "image"
 	default:
 		return kind == "rect"
 	}
@@ -852,10 +913,12 @@ func shapeTakesSize2D(kind, size string) bool {
 // shapeTakesSize3D reports whether a 3D shape kind takes size.
 func shapeTakesSize3D(kind, size string) bool {
 	switch size {
-	case "radius":
+	case "radius", "arc":
 		return kind == "sphere" || kind == "hemisphere" || kind == "cone" || kind == "ring"
-	case "angle":
+	case "angle", "length":
 		return kind == "cone"
+	case "thickness":
+		return kind == "sphere" || kind == "hemisphere"
 	default:
 		return kind == "box"
 	}
@@ -963,7 +1026,7 @@ func placeholderDocBinding2D(doc *configDoc, cfg *Config, b EffectBinding) error
 					}
 				}
 				fv.Set(reflect.ValueOf(fb))
-			case reflect.TypeOf((*turbulence2DDoc)(nil)), reflect.TypeOf((*collisionDoc)(nil)):
+			case reflect.TypeOf((*turbulence2DDoc)(nil)), reflect.TypeOf((*collisionDoc)(nil)), reflect.TypeOf((*vec2Doc)(nil)):
 				fv.Set(reflect.New(fv.Type().Elem()))
 			}
 		}
@@ -1023,6 +1086,15 @@ func placeholderDocBinding3D(doc *config3DDoc, cfg *Emitter3DConfig, b EffectBin
 func setDocPlaceholderLeaf(fv reflect.Value, b EffectBinding) error {
 	switch b.Kind {
 	case EffectParamFloat:
+		if fv.Kind() == reflect.Pointer && fv.Type().Elem().Kind() == reflect.Float32 {
+			if fv.IsNil() {
+				one := float32(1)
+				fv.Set(reflect.ValueOf(&one))
+			} else if fv.Elem().Float() == 0 {
+				fv.Elem().SetFloat(1)
+			}
+			return nil
+		}
 		if fv.Kind() != reflect.Float32 && fv.Kind() != reflect.Float64 {
 			return fmt.Errorf("particles: %q does not hold a float", b.Field)
 		}

@@ -66,15 +66,22 @@ func quatFromDoc(d *quatDoc) math3d.Quat {
 }
 
 type shape3DDoc struct {
-	Kind     string    `json:"kind,omitempty" yaml:"kind,omitempty"`
-	Radius   float32   `json:"radius,omitempty" yaml:"radius,omitempty"`
-	Angle    float32   `json:"angle,omitempty" yaml:"angle,omitempty"`
-	Width    float32   `json:"width,omitempty" yaml:"width,omitempty"`
-	Height   float32   `json:"height,omitempty" yaml:"height,omitempty"`
-	Depth    float32   `json:"depth,omitempty" yaml:"depth,omitempty"`
-	Points   []vec3Doc `json:"points,omitempty" yaml:"points,omitempty"`
-	Normals  []vec3Doc `json:"normals,omitempty" yaml:"normals,omitempty"`
-	MeshPath string    `json:"meshPath,omitempty" yaml:"meshPath,omitempty"`
+	Kind      string    `json:"kind,omitempty" yaml:"kind,omitempty"`
+	Radius    float32   `json:"radius,omitempty" yaml:"radius,omitempty"`
+	Angle     float32   `json:"angle,omitempty" yaml:"angle,omitempty"`
+	Length    float32   `json:"length,omitempty" yaml:"length,omitempty"`
+	Width     float32   `json:"width,omitempty" yaml:"width,omitempty"`
+	Height    float32   `json:"height,omitempty" yaml:"height,omitempty"`
+	Depth     float32   `json:"depth,omitempty" yaml:"depth,omitempty"`
+	EmitFrom  string    `json:"emitFrom,omitempty" yaml:"emitFrom,omitempty"`
+	Thickness *float32  `json:"thickness,omitempty" yaml:"thickness,omitempty"`
+	Arc       *float32  `json:"arc,omitempty" yaml:"arc,omitempty"`
+	Offset    *vec3Doc  `json:"offset,omitempty" yaml:"offset,omitempty"`
+	Rotation  *quatDoc  `json:"rotation,omitempty" yaml:"rotation,omitempty"`
+	Scale     *vec3Doc  `json:"scale,omitempty" yaml:"scale,omitempty"`
+	Points    []vec3Doc `json:"points,omitempty" yaml:"points,omitempty"`
+	Normals   []vec3Doc `json:"normals,omitempty" yaml:"normals,omitempty"`
+	MeshPath  string    `json:"meshPath,omitempty" yaml:"meshPath,omitempty"`
 }
 
 type flipbook3DDoc struct {
@@ -179,6 +186,9 @@ type config3DDoc struct {
 	Version              docInt            `json:"version,omitempty" yaml:"version,omitempty"`
 	Position             *vec3Doc          `json:"position,omitempty" yaml:"position,omitempty"`
 	Direction            *vec3Doc          `json:"direction,omitempty" yaml:"direction,omitempty"`
+	DirectionMode        string            `json:"directionMode,omitempty" yaml:"directionMode,omitempty"`
+	Spherize             float32           `json:"spherize,omitempty" yaml:"spherize,omitempty"`
+	RandomizeDirection   float32           `json:"randomizeDirection,omitempty" yaml:"randomizeDirection,omitempty"`
 	Up                   *vec3Doc          `json:"up,omitempty" yaml:"up,omitempty"`
 	Rotation             *quatDoc          `json:"rotation,omitempty" yaml:"rotation,omitempty"`
 	Space                string            `json:"space,omitempty" yaml:"space,omitempty"`
@@ -407,15 +417,36 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 	if err := validateConfig3DFloats(cfg); err != nil {
 		return nil, err
 	}
+	dirModeStr := ""
+	switch cfg.DirectionMode {
+	case DirectionModeFixed:
+	case DirectionModeShapeNormal:
+		dirModeStr = "shapeNormal"
+	default:
+		return nil, loaderr.Errorf(loaderr.Join(at, "directionMode"), "set directionMode to fixed or shapeNormal", "particles: unknown 3D direction mode %d", cfg.DirectionMode)
+	}
+	if cfg.Spherize < 0 || cfg.Spherize > 1 || isBadFloat(cfg.Spherize) {
+		return nil, loaderr.Errorf(loaderr.Join(at, "spherize"), "set spherize to a finite number in [0, 1]", "particles: spherize %g must be in [0, 1]", cfg.Spherize)
+	}
+	if cfg.RandomizeDirection < 0 || cfg.RandomizeDirection > 1 || isBadFloat(cfg.RandomizeDirection) {
+		return nil, loaderr.Errorf(loaderr.Join(at, "randomizeDirection"), "set randomizeDirection to a finite number in [0, 1]", "particles: randomizeDirection %g must be in [0, 1]", cfg.RandomizeDirection)
+	}
+	shapeDocVal, err := shape3DToDoc(cfg.Shape, loaderr.Join(at, "shape"))
+	if err != nil {
+		return nil, err
+	}
 	doc := &config3DDoc{
 		Simulation:           cfg.Simulation,
 		FallbackMaxParticles: docInt(cfg.FallbackMaxParticles),
 		Position:             vec3ToDoc(cfg.Position),
 		Direction:            vec3ToDoc(cfg.Direction),
+		DirectionMode:        dirModeStr,
+		Spherize:             cfg.Spherize,
+		RandomizeDirection:   cfg.RandomizeDirection,
 		Up:                   vec3ToDoc(cfg.Up),
 		Rotation:             quatToDoc(cfg.Rotation),
 		Space:                cfg.Space.String(),
-		Shape:                shape3DToDoc(cfg.Shape),
+		Shape:                shapeDocVal,
 		Billboard:            cfg.Billboard.String(),
 		Blend:                cfg.Blend.String(),
 		StretchFactor:        cfg.StretchFactor,
@@ -556,9 +587,19 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 	if err != nil {
 		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "space"), Problem: err.Error(), Expected: `"world" or "local"`, Fix: "set space to world or local, or remove it for world", Err: err}
 	}
-	shape, err := shape3DFromDoc(doc.Shape)
+	dirMode, err := parseDirectionMode(doc.DirectionMode)
 	if err != nil {
-		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "shape"), Problem: err.Error(), Fix: "use one of point, sphere, hemisphere, box, cone, ring, points or mesh with only the parameters that kind accepts", Err: err}
+		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "directionMode"), Problem: err.Error(), Expected: `"fixed" or "shapeNormal"`, Fix: "set directionMode to fixed or shapeNormal, or remove it for fixed", Err: err}
+	}
+	if doc.Spherize < 0 || doc.Spherize > 1 || isBadFloat(doc.Spherize) {
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "spherize"), "set spherize to a finite number in [0, 1]", "particles: spherize %g must be in [0, 1]", doc.Spherize)
+	}
+	if doc.RandomizeDirection < 0 || doc.RandomizeDirection > 1 || isBadFloat(doc.RandomizeDirection) {
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "randomizeDirection"), "set randomizeDirection to a finite number in [0, 1]", "particles: randomizeDirection %g must be in [0, 1]", doc.RandomizeDirection)
+	}
+	shape, err := shape3DFromDoc(doc.Shape, loaderr.Join(at, "shape"))
+	if err != nil {
+		return Emitter3DConfig{}, err
 	}
 	billboard, err := parseBillboardMode3D(doc.Billboard)
 	if err != nil {
@@ -710,6 +751,9 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 		FallbackMaxParticles: int(doc.FallbackMaxParticles),
 		Position:             vec3FromDoc(doc.Position),
 		Direction:            vec3FromDoc(doc.Direction),
+		DirectionMode:        dirMode,
+		Spherize:             doc.Spherize,
+		RandomizeDirection:   doc.RandomizeDirection,
 		Up:                   vec3FromDoc(doc.Up),
 		Rotation:             quatFromDoc(doc.Rotation),
 		Space:                space,
@@ -1119,6 +1163,7 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 	floats := []float32{
 		cfg.Position.X, cfg.Position.Y, cfg.Position.Z,
 		cfg.Direction.X, cfg.Direction.Y, cfg.Direction.Z,
+		cfg.Spherize, cfg.RandomizeDirection,
 		cfg.Up.X, cfg.Up.Y, cfg.Up.Z,
 		cfg.Rotation.X, cfg.Rotation.Y, cfg.Rotation.Z, cfg.Rotation.W,
 		cfg.StretchFactor,
@@ -1131,7 +1176,11 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 		cfg.AngularVelocityMin.X, cfg.AngularVelocityMin.Y, cfg.AngularVelocityMin.Z,
 		cfg.AngularVelocityMax.X, cfg.AngularVelocityMax.Y, cfg.AngularVelocityMax.Z,
 		cfg.CollisionRadius,
-		cfg.Shape.radius, cfg.Shape.angle, cfg.Shape.width, cfg.Shape.height, cfg.Shape.depth,
+		cfg.Shape.radius, cfg.Shape.angle, cfg.Shape.coneLength, cfg.Shape.width, cfg.Shape.height, cfg.Shape.depth,
+		cfg.Shape.thickness, cfg.Shape.arc,
+		cfg.Shape.Offset.X, cfg.Shape.Offset.Y, cfg.Shape.Offset.Z,
+		cfg.Shape.Rotation.X, cfg.Shape.Rotation.Y, cfg.Shape.Rotation.Z, cfg.Shape.Rotation.W,
+		cfg.Shape.Scale.X, cfg.Shape.Scale.Y, cfg.Shape.Scale.Z,
 	}
 	for _, v := range floats {
 		if isBadFloat(v) {
@@ -1168,20 +1217,125 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 	return nil
 }
 
-func shape3DToDoc(s Shape3D) *shape3DDoc {
+func shape3DAllowsEmitFrom(kind shape3DKind, mode EmitFrom) bool {
+	if mode == EmitFromDefault {
+		return true
+	}
+	switch kind {
+	case shape3DSphere, shape3DHemisphere:
+		return mode == EmitFromVolume || mode == EmitFromShell
+	case shape3DBox:
+		return mode == EmitFromVolume || mode == EmitFromSurface || mode == EmitFromEdges
+	case shape3DCone:
+		return mode == EmitFromBase || mode == EmitFromVolume || mode == EmitFromSurface
+	default:
+		return false
+	}
+}
+
+func shape3DAllowsArc(kind shape3DKind) bool {
+	return kind == shape3DSphere || kind == shape3DHemisphere || kind == shape3DCone || kind == shape3DRing
+}
+
+func shape3DAllowsThickness(kind shape3DKind) bool {
+	return kind == shape3DSphere || kind == shape3DHemisphere
+}
+
+func shape3DToDoc(s Shape3D, at string) (*shape3DDoc, error) {
+	if !s.Offset.IsFinite() {
+		return nil, loaderr.Errorf(loaderr.Join(at, "offset"), "use finite offset coordinates", "particles: 3D shape offset contains NaN or Inf")
+	}
+	if isBadFloat(s.Rotation.X) || isBadFloat(s.Rotation.Y) || isBadFloat(s.Rotation.Z) || isBadFloat(s.Rotation.W) {
+		return nil, loaderr.Errorf(loaderr.Join(at, "rotation"), "use a finite rotation quaternion", "particles: 3D shape rotation contains NaN or Inf")
+	}
+	if !s.Scale.IsFinite() {
+		return nil, loaderr.Errorf(loaderr.Join(at, "scale"), "use finite scale factors", "particles: 3D shape scale contains NaN or Inf")
+	}
+
+	d := &shape3DDoc{
+		Offset:   vec3ToDoc(s.Offset),
+		Rotation: quatToDoc(s.Rotation),
+		Scale:    vec3ToDoc(s.Scale),
+	}
+
+	if s.EmitFrom != EmitFromDefault {
+		if !shape3DAllowsEmitFrom(s.kind, s.EmitFrom) {
+			return nil, loaderr.Errorf(loaderr.Join(at, "emitFrom"), "use an emitFrom mode supported by this 3D shape kind", "particles: a %s shape does not support emitFrom %q", s.String(), s.EmitFrom.String())
+		}
+		d.EmitFrom = s.EmitFrom.String()
+	}
+
+	if s.hasThickness {
+		if !shape3DAllowsThickness(s.kind) {
+			return nil, loaderr.Errorf(loaderr.Join(at, "thickness"), "thickness applies only to sphere and hemisphere shapes", "particles: a %s shape takes no thickness", s.String())
+		}
+		if isBadFloat(s.thickness) || s.thickness < 0 || s.thickness > 1 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "thickness"), "set thickness to a finite number in [0, 1]", "particles: 3D shape thickness %g must be in [0, 1]", s.thickness)
+		}
+		if s.EmitFrom == EmitFromShell && s.thickness > 0 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "thickness"), "remove thickness or set emitFrom to volume when thickness > 0", "particles: shell emitFrom cannot combine with positive thickness %g", s.thickness)
+		}
+		v := s.thickness
+		d.Thickness = &v
+	}
+
+	if s.arc != 0 {
+		if !shape3DAllowsArc(s.kind) {
+			return nil, loaderr.Errorf(loaderr.Join(at, "arc"), "arc applies only to sphere, hemisphere, cone and ring shapes", "particles: a %s shape takes no arc", s.String())
+		}
+		if isBadFloat(s.arc) || s.arc <= 0 || s.arc > maxArcRadians {
+			return nil, loaderr.Errorf(loaderr.Join(at, "arc"), "set arc in (0, 2π] radians, or 0 for a full circle", "particles: 3D shape arc %g must be in (0, 2π]", s.arc)
+		}
+		v := s.arc
+		d.Arc = &v
+	}
+
+	if s.coneLength != 0 {
+		if s.kind != shape3DCone {
+			return nil, loaderr.Errorf(loaderr.Join(at, "length"), "length applies only to cone shapes", "particles: a %s shape takes no length", s.String())
+		}
+		if isBadFloat(s.coneLength) || s.coneLength < 0 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "length"), "set cone length to a finite number >= 0", "particles: cone length must not be negative")
+		}
+		d.Length = s.coneLength
+	}
+
 	switch s.kind {
 	case shape3DSphere:
-		return &shape3DDoc{Kind: "sphere", Radius: s.radius}
+		if s.radius < 0 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "radius"), "set radius to 0 or greater", "particles: sphere radius must not be negative")
+		}
+		d.Kind = "sphere"
+		d.Radius = s.radius
 	case shape3DHemisphere:
-		return &shape3DDoc{Kind: "hemisphere", Radius: s.radius}
+		if s.radius < 0 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "radius"), "set radius to 0 or greater", "particles: hemisphere radius must not be negative")
+		}
+		d.Kind = "hemisphere"
+		d.Radius = s.radius
 	case shape3DBox:
-		return &shape3DDoc{Kind: "box", Width: s.width, Height: s.height, Depth: s.depth}
+		if s.width < 0 || s.height < 0 || s.depth < 0 {
+			return nil, loaderr.Errorf(at, "set box width, height and depth to 0 or greater", "particles: box dimensions must not be negative")
+		}
+		d.Kind = "box"
+		d.Width = s.width
+		d.Height = s.height
+		d.Depth = s.depth
 	case shape3DCone:
-		return &shape3DDoc{Kind: "cone", Radius: s.radius, Angle: s.angle}
+		if s.radius < 0 || s.angle < 0 {
+			return nil, loaderr.Errorf(at, "set cone radius and angle to 0 or greater", "particles: cone radius and angle must not be negative")
+		}
+		d.Kind = "cone"
+		d.Radius = s.radius
+		d.Angle = s.angle
 	case shape3DRing:
-		return &shape3DDoc{Kind: "ring", Radius: s.radius}
+		if s.radius < 0 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "radius"), "set radius to 0 or greater", "particles: ring radius must not be negative")
+		}
+		d.Kind = "ring"
+		d.Radius = s.radius
 	case shape3DPoints:
-		d := &shape3DDoc{Kind: "points"}
+		d.Kind = "points"
 		if s.points != nil {
 			if len(s.points.points) > 0 {
 				d.Points = make([]vec3Doc, len(s.points.points))
@@ -1196,104 +1350,166 @@ func shape3DToDoc(s Shape3D) *shape3DDoc {
 				}
 			}
 		}
-		return d
 	case shape3DMesh:
-		d := &shape3DDoc{Kind: "mesh"}
+		d.Kind = "mesh"
 		if s.mesh != nil {
 			d.MeshPath = s.mesh.meshPath
 		}
-		return d
 	default:
-		return &shape3DDoc{Kind: "point"}
+		d.Kind = "point"
 	}
+	return d, nil
 }
 
-func shape3DFromDoc(d *shape3DDoc) (Shape3D, error) {
+func shape3DFromDoc(d *shape3DDoc, at string) (Shape3D, error) {
 	if d == nil {
 		return Point3D(), nil
 	}
+	offset := vec3FromDoc(d.Offset)
+	if !offset.IsFinite() {
+		return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "offset"), "use finite offset coordinates", "particles: 3D shape offset contains NaN or Inf")
+	}
+	rot := quatFromDoc(d.Rotation)
+	if isBadFloat(rot.X) || isBadFloat(rot.Y) || isBadFloat(rot.Z) || isBadFloat(rot.W) {
+		return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "rotation"), "use a finite rotation quaternion", "particles: 3D shape rotation contains NaN or Inf")
+	}
+	scale := vec3FromDoc(d.Scale)
+	if !scale.IsFinite() {
+		return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "scale"), "use finite scale factors", "particles: 3D shape scale contains NaN or Inf")
+	}
+	emitFrom, err := parseEmitFrom3D(d.EmitFrom)
+	if err != nil {
+		return Shape3D{}, &loaderr.Error{Field: loaderr.Join(at, "emitFrom"), Problem: err.Error(), Expected: `"volume", "shell", "surface", "edges" or "base"`, Fix: "set emitFrom to a valid mode for this shape kind", Err: err}
+	}
+
+	shapeErr := func(format string, args ...any) error {
+		return loaderr.Errorf(at, "use one of point, sphere, hemisphere, box, cone, ring, points or mesh with only the parameters that kind accepts", format, args...)
+	}
+
 	hasPointsOrMesh := len(d.Points) > 0 || len(d.Normals) > 0 || d.MeshPath != ""
+	var out Shape3D
 	switch d.Kind {
 	case "", "point":
-		if d.Radius != 0 || d.Angle != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || hasPointsOrMesh {
-			return Shape3D{}, errors.New("particles: a point shape takes no parameters")
+		if d.Radius != 0 || d.Angle != 0 || d.Length != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || hasPointsOrMesh {
+			return Shape3D{}, shapeErr("particles: a point shape takes no parameters")
 		}
-		return Point3D(), nil
+		out = Point3D()
 	case "sphere":
-		if d.Angle != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || hasPointsOrMesh {
-			return Shape3D{}, errors.New("particles: a sphere shape takes only radius")
+		if d.Angle != 0 || d.Length != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || hasPointsOrMesh {
+			return Shape3D{}, shapeErr("particles: a sphere shape takes only radius (and optional emitFrom, thickness, arc)")
 		}
 		if d.Radius < 0 {
-			return Shape3D{}, errors.New("particles: sphere radius must not be negative")
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "radius"), "set radius to 0 or greater", "particles: sphere radius must not be negative")
 		}
-		return Sphere(d.Radius), nil
+		out = Sphere(d.Radius)
 	case "hemisphere":
-		if d.Angle != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || hasPointsOrMesh {
-			return Shape3D{}, errors.New("particles: a hemisphere shape takes only radius")
+		if d.Angle != 0 || d.Length != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || hasPointsOrMesh {
+			return Shape3D{}, shapeErr("particles: a hemisphere shape takes only radius (and optional emitFrom, thickness, arc)")
 		}
 		if d.Radius < 0 {
-			return Shape3D{}, errors.New("particles: hemisphere radius must not be negative")
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "radius"), "set radius to 0 or greater", "particles: hemisphere radius must not be negative")
 		}
-		return Hemisphere(d.Radius), nil
+		out = Hemisphere(d.Radius)
 	case "ring":
-		if d.Angle != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || hasPointsOrMesh {
-			return Shape3D{}, errors.New("particles: a ring shape takes only radius")
+		if d.Angle != 0 || d.Length != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || hasPointsOrMesh {
+			return Shape3D{}, shapeErr("particles: a ring shape takes only radius (and optional arc)")
 		}
 		if d.Radius < 0 {
-			return Shape3D{}, errors.New("particles: ring radius must not be negative")
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "radius"), "set radius to 0 or greater", "particles: ring radius must not be negative")
 		}
-		return Ring3D(d.Radius), nil
+		out = Ring3D(d.Radius)
 	case "box":
-		if d.Radius != 0 || d.Angle != 0 || hasPointsOrMesh {
-			return Shape3D{}, errors.New("particles: a box shape takes width, height and depth only")
+		if d.Radius != 0 || d.Angle != 0 || d.Length != 0 || hasPointsOrMesh {
+			return Shape3D{}, shapeErr("particles: a box shape takes width, height and depth (and optional emitFrom)")
 		}
 		if d.Width < 0 || d.Height < 0 || d.Depth < 0 {
-			return Shape3D{}, errors.New("particles: box dimensions must not be negative")
+			return Shape3D{}, shapeErr("particles: box dimensions must not be negative")
 		}
-		return Box(d.Width, d.Height, d.Depth), nil
+		out = Box(d.Width, d.Height, d.Depth)
 	case "cone":
 		if d.Width != 0 || d.Height != 0 || d.Depth != 0 || hasPointsOrMesh {
-			return Shape3D{}, errors.New("particles: a cone shape takes radius and angle only")
+			return Shape3D{}, shapeErr("particles: a cone shape takes radius, angle and optional length, emitFrom and arc")
 		}
 		if d.Radius < 0 || d.Angle < 0 {
-			return Shape3D{}, errors.New("particles: cone radius and angle must not be negative")
+			return Shape3D{}, shapeErr("particles: cone radius and angle must not be negative")
 		}
-		return Cone(d.Radius, d.Angle), nil
+		if d.Length < 0 || isBadFloat(d.Length) {
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "length"), "set cone length to a finite number >= 0", "particles: cone length must not be negative")
+		}
+		out = Cone(d.Radius, d.Angle)
+		out.coneLength = normalizeZero32(d.Length)
 	case "points":
-		if d.Radius != 0 || d.Angle != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || d.MeshPath != "" {
-			return Shape3D{}, errors.New("particles: a points shape takes only points and optional normals")
+		if d.Radius != 0 || d.Angle != 0 || d.Length != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || d.MeshPath != "" {
+			return Shape3D{}, shapeErr("particles: a points shape takes only points and optional normals")
 		}
 		if len(d.Normals) > 0 && len(d.Normals) != len(d.Points) {
-			return Shape3D{}, fmt.Errorf("particles: points shape has %d normals for %d points", len(d.Normals), len(d.Points))
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "normals"), "provide one normal per point, or omit normals", "particles: points shape has %d normals for %d points", len(d.Normals), len(d.Points))
 		}
 		pts := make([]math3d.Vec3, len(d.Points))
 		for i, p := range d.Points {
-			v := math3d.Vec3{X: p.X, Y: p.Y, Z: p.Z}
+			v := math3d.Vec3{X: normalizeZero32(p.X), Y: normalizeZero32(p.Y), Z: normalizeZero32(p.Z)}
 			if !v.IsFinite() {
-				return Shape3D{}, errors.New("particles: points shape contains NaN or Inf")
+				return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "points", i), "use finite point coordinates", "particles: points shape contains NaN or Inf")
 			}
 			pts[i] = v
 		}
 		if len(d.Normals) > 0 {
 			norms := make([]math3d.Vec3, len(d.Normals))
 			for i, n := range d.Normals {
-				v := math3d.Vec3{X: n.X, Y: n.Y, Z: n.Z}
+				v := math3d.Vec3{X: normalizeZero32(n.X), Y: normalizeZero32(n.Y), Z: normalizeZero32(n.Z)}
 				if !v.IsFinite() {
-					return Shape3D{}, errors.New("particles: points shape normal contains NaN or Inf")
+					return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "normals", i), "use finite normal coordinates", "particles: points shape normal contains NaN or Inf")
 				}
 				norms[i] = v
 			}
-			return PointsWithNormals3D(pts, norms), nil
+			out = PointsWithNormals3D(pts, norms)
+		} else {
+			out = Points3D(pts)
 		}
-		return Points3D(pts), nil
 	case "mesh":
-		if d.Radius != 0 || d.Angle != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || len(d.Points) > 0 || len(d.Normals) > 0 {
-			return Shape3D{}, errors.New("particles: a mesh shape takes only meshPath")
+		if d.Radius != 0 || d.Angle != 0 || d.Length != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || len(d.Points) > 0 || len(d.Normals) > 0 {
+			return Shape3D{}, shapeErr("particles: a mesh shape takes only meshPath")
 		}
-		return MeshShape3D(d.MeshPath, nil), nil
+		out = MeshShape3D(d.MeshPath, nil)
 	default:
-		return Shape3D{}, fmt.Errorf("particles: unknown 3D shape kind %q", d.Kind)
+		return Shape3D{}, shapeErr("particles: unknown 3D shape kind %q", d.Kind)
 	}
+
+	if emitFrom != EmitFromDefault {
+		if !shape3DAllowsEmitFrom(out.kind, emitFrom) {
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "emitFrom"), "use an emitFrom mode supported by this 3D shape kind", "particles: a %s shape does not support emitFrom %q", out.String(), emitFrom.String())
+		}
+		out.EmitFrom = emitFrom
+	}
+	if d.Thickness != nil {
+		if !shape3DAllowsThickness(out.kind) {
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "thickness"), "thickness applies only to sphere and hemisphere shapes", "particles: a %s shape takes no thickness", out.String())
+		}
+		th := normalizeZero32(*d.Thickness)
+		if isBadFloat(th) || th < 0 || th > 1 {
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "thickness"), "set thickness to a finite number in [0, 1]", "particles: 3D shape thickness %g must be in [0, 1]", th)
+		}
+		if emitFrom == EmitFromShell && th > 0 {
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "thickness"), "remove thickness or set emitFrom to volume when thickness > 0", "particles: shell emitFrom cannot combine with positive thickness %g", th)
+		}
+		out.thickness = th
+		out.hasThickness = true
+	}
+	if d.Arc != nil {
+		if !shape3DAllowsArc(out.kind) {
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "arc"), "arc applies only to sphere, hemisphere, cone and ring shapes", "particles: a %s shape takes no arc", out.String())
+		}
+		arc := normalizeZero32(*d.Arc)
+		if isBadFloat(arc) || arc <= 0 || arc > maxArcRadians {
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "arc"), "set arc in (0, 2π] radians, or remove it for a full circle", "particles: 3D shape arc %g must be in (0, 2π]", arc)
+		}
+		out.arc = arc
+	}
+
+	out.Offset = math3d.Vec3{X: normalizeZero32(offset.X), Y: normalizeZero32(offset.Y), Z: normalizeZero32(offset.Z)}
+	out.Rotation = math3d.Quat{X: normalizeZero32(rot.X), Y: normalizeZero32(rot.Y), Z: normalizeZero32(rot.Z), W: normalizeZero32(rot.W)}
+	out.Scale = math3d.Vec3{X: normalizeZero32(scale.X), Y: normalizeZero32(scale.Y), Z: normalizeZero32(scale.Z)}
+	return out, nil
 }
 
 func parseBillboardMode3D(s string) (BillboardMode3D, error) {
