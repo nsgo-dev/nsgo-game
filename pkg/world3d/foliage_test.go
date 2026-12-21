@@ -258,3 +258,67 @@ func TestFoliageInstancePhaseDeterministicAndBounded(t *testing.T) {
 		t.Fatalf("explicit instances at distinct positions unexpectedly shared phase %v", explicitA[0].Phase)
 	}
 }
+
+func TestFoliageWindLargeDirectionAndCollectOutsideFrustum(t *testing.T) {
+	// Large finite wind direction [1e20, 0] must not overflow float32 squared length during validation.
+	doc, err := world3d.ParseFoliage([]byte("version: 1\nlayers:\n  - name: grass\n    mesh: models/grass.glb\n    density: 1\n    wind:\n      direction: [1e20, 0]\n      strength: 0.2\n"))
+	if err != nil {
+		t.Fatalf("ParseFoliage large finite wind direction failed: %v", err)
+	}
+	if got := *doc.Layers[0].Wind.Direction; got[0] != 1e20 || got[1] != 0 {
+		t.Fatalf("large wind direction = %v, want [1e20 0]", got)
+	}
+
+	// CollectVisible + CollectOutsideFrustum partition all in-range instances with zero duplicates.
+	hm := world3d.NewHeightmap(33, 33, 1, 1)
+	hm.Origin = math3d.Vec3{X: -16, Y: 0, Z: -16}
+	field := world3d.Scatter(hm, world3d.FoliageLayer{
+		Name:            "trees",
+		Density:         0.25,
+		BaseMaxDistance: 25,
+		BoundingRadius:  1.0,
+		Seed:            77,
+	}, math3d.AABB{})
+
+	camPos := math3d.Vec3{X: 0, Y: 2, Z: 0}
+	view := math3d.LookAt(camPos, math3d.Vec3{X: 0, Y: 2, Z: -10}, math3d.Vec3Up())
+	proj := math3d.Perspective(math3d.DegToRad(60), 1, 0.1, 100)
+	frustum := math3d.FrustumFromMat4(proj.Mul(view))
+	prof := world3d.QualityProfile{DensityScale: 0.75, MaxDistance: 20, FadeStartRatio: 0.5}
+
+	vis := field.CollectVisible(camPos, frustum, prof, nil)
+	visCount := len(vis)
+	combined := field.CollectOutsideFrustum(camPos, frustum, prof, vis)
+	offCount := len(combined) - visCount
+	if visCount == 0 || offCount == 0 {
+		t.Fatalf("expected both visible (%d) and off-frustum (%d) instances", visCount, offCount)
+	}
+
+	// Verify zero overlap between visible and off-frustum partitions.
+	seen := make(map[math3d.Mat4]struct{}, len(combined))
+	for i, inst := range combined {
+		if _, dup := seen[inst.Transform]; dup {
+			t.Fatalf("duplicate instance at combined[%d] (visCount=%d)", i, visCount)
+		}
+		seen[inst.Transform] = struct{}{}
+	}
+
+	// Compare union against an all-encompassing orthographic frustum: exact same instance count.
+	wideView := math3d.LookAt(math3d.Vec3{X: 0, Y: 50, Z: 0}, math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3{X: 0, Y: 0, Z: -1})
+	wideProj := math3d.Ortho(-100, 100, -100, 100, 0.1, 200)
+	wideFrustum := math3d.FrustumFromMat4(wideProj.Mul(wideView))
+	allInRange := field.CollectVisible(camPos, wideFrustum, prof, nil)
+	if len(combined) != len(allInRange) {
+		t.Fatalf("CollectVisible(%d) + CollectOutsideFrustum(%d) = %d, want exact in-range total %d", visCount, offCount, len(combined), len(allInRange))
+	}
+
+	// Steady-state zero heap allocations when reusing the buffer.
+	buf := make([]world3d.FoliageInstance, 0, len(combined)+16)
+	allocs := testing.AllocsPerRun(50, func() {
+		buf = field.CollectVisible(camPos, frustum, prof, buf[:0])
+		buf = field.CollectOutsideFrustum(camPos, frustum, prof, buf)
+	})
+	if allocs != 0 {
+		t.Fatalf("CollectVisible+CollectOutsideFrustum steady-state allocs = %v, want 0", allocs)
+	}
+}

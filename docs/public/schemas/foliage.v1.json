@@ -50,9 +50,10 @@
           "maximum": 1
         },
         "strength": {
-          "description": "Strength scales bend displacement in world units; omitted defaults to 1.",
+          "description": "Strength scales bend displacement in world units; omitted defaults to 1. Set stiffness to 1 to disable bending.",
           "type": "number",
-          "minimum": 0,
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
           "maximum": 3.4028234663852886e+38
         }
       },

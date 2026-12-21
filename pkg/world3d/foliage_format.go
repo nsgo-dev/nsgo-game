@@ -109,8 +109,8 @@ type FoliageBendDoc struct {
 	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
 	// Stiffness controls resistance to interactive bending in [0, 1]: 0 yields freely to interactors, 1 is completely rigid.
 	Stiffness float32 `yaml:"stiffness,omitempty" schema:"minimum=0,maximum=1"`
-	// Strength scales bend displacement in world units; omitted defaults to 1.
-	Strength float32 `yaml:"strength,omitempty" schema:"minimum=0"`
+	// Strength scales bend displacement in world units; omitted defaults to 1. Set stiffness to 1 to disable bending.
+	Strength float32 `yaml:"strength,omitempty" schema:"exclusiveMinimum=0"`
 }
 
 // CastsShadows reports whether instances in l cast shadows (true when CastShadows is nil or *CastShadows is true).
@@ -582,7 +582,8 @@ func validateFoliageLayers(layers []FoliageLayerDoc, fieldPrefix string) error {
 			w := l.Wind
 			if w.Direction != nil {
 				dx, dz := w.Direction[0], w.Direction[1]
-				if !terrainFinite(dx) || !terrainFinite(dz) || dx*dx+dz*dz <= 1e-12 {
+				mag := math.Hypot(float64(dx), float64(dz))
+				if !terrainFinite(dx) || !terrainFinite(dz) || math.IsNaN(mag) || math.IsInf(mag, 0) || mag <= 1e-6 {
 					return &loaderr.Error{
 						Field:    loaderr.Path(fieldPrefix, i, "wind", "direction"),
 						Problem:  fmt.Sprintf("world3d: foliage layer %q invalid wind direction %v", l.Name, *w.Direction),
@@ -670,8 +671,8 @@ func validateFoliageLayers(layers []FoliageLayerDoc, fieldPrefix string) error {
 				return &loaderr.Error{
 					Field:    loaderr.Path(fieldPrefix, i, "interactiveBend", "strength"),
 					Problem:  fmt.Sprintf("world3d: foliage layer %q invalid interactiveBend strength %v", l.Name, b.Strength),
-					Expected: "a finite non-negative number",
-					Fix:      "set interactiveBend.strength >= 0",
+					Expected: "a finite positive number",
+					Fix:      "set interactiveBend.strength > 0 or omit it to use 1 (use stiffness: 1 to disable bending)",
 				}
 			}
 		}

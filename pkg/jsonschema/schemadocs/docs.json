@@ -15681,7 +15681,7 @@
 		"FoliageBendDoc": "FoliageBendDoc configures interactive radial actor bending and trampling for a [FoliageLayerDoc].",
 		"FoliageBendDoc.Radius": "Radius is the foliage canopy interaction radius in world units added to each runtime interactor's radius.",
 		"FoliageBendDoc.Stiffness": "Stiffness controls resistance to interactive bending in [0, 1]: 0 yields freely to interactors, 1 is completely rigid.",
-		"FoliageBendDoc.Strength": "Strength scales bend displacement in world units; omitted defaults to 1.",
+		"FoliageBendDoc.Strength": "Strength scales bend displacement in world units; omitted defaults to 1. Set stiffness to 1 to disable bending.",
 		"FoliageBuildOptions": "FoliageBuildOptions supplies runtime mesh/material ID resolution and density map loading when converting a [FoliageDoc] into runtime [FoliageLayer] values.",
 		"FoliageBuildOptions.FS": "FS is an optional filesystem used to decode DensityMap images when LoadDensityMap is nil.",
 		"FoliageBuildOptions.LoadDensityMap": "LoadDensityMap loads a layer's DensityMap asset path (when non-empty) into a [*DensityMap]. When nil and FS is non-nil, the image is decoded from FS with [LoadDensityMapGray].",

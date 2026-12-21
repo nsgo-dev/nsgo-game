@@ -189,7 +189,7 @@ struct FoliageDepthVertexIn {
 
 @vertex
 fn vs_depth(in: FoliageDepthVertexIn) -> @builtin(position) vec4<f32> {
-	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom.y);
+	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom);
 	return camera.view_proj * world;
 }
 `
@@ -218,7 +218,7 @@ struct FoliageDepthMaskVertexOut {
 
 @vertex
 fn vs_depth(in: FoliageDepthMaskVertexIn) -> FoliageDepthMaskVertexOut {
-	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom.y);
+	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom);
 	var out: FoliageDepthMaskVertexOut;
 	out.clip = camera.view_proj * world;
 	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
@@ -355,7 +355,7 @@ func (r *Renderer) RecordDepthPrepass(target render3d.ShadowPassTarget) error {
 			gf := &gt.foliage[fi]
 			for pi := range gf.parts {
 				fp := &gf.parts[pi]
-				if fp.count == 0 || fp.src.Material.AlphaMode == render3d.AlphaBlend || ssaoDepthSkipsDraw(fp.pipelineID) {
+				if fp.count == 0 || fp.src.Material.AlphaMode == render3d.AlphaBlend || ssaoDepthSkipsDraw(fp.pipelineID) || r.foliageMaterial(fp.matSlot) == nil {
 					continue
 				}
 				bit := uint8(1) << ssaoCullIndex(fp.pipelineID)
@@ -750,6 +750,10 @@ func (r *Renderer) drawOpaqueFoliageDepth(pass *gpu.RenderPass) {
 				if fp.count == 0 || fp.src.Material.AlphaMode == render3d.AlphaBlend || ssaoDepthSkipsDraw(fp.pipelineID) {
 					continue
 				}
+				mat := r.foliageMaterial(fp.matSlot)
+				if mat == nil || fp.draw.group == nil {
+					continue
+				}
 				if int(fp.meshSlot) >= len(r.meshes) {
 					continue
 				}
@@ -759,17 +763,11 @@ func (r *Renderer) drawOpaqueFoliageDepth(pass *gpu.RenderPass) {
 				}
 				cullID := ssaoCullIndex(fp.pipelineID)
 				masked := fp.src.Material.AlphaMode == render3d.AlphaMask || fp.src.Material.AlphaHash || fp.hasFading
-				if fp.draw.group == nil {
-					continue
-				}
 				var pipe *gpu.Pipeline
 				var matGroup *gpu.BindGroup
 				if masked {
 					pipe = r.foliageDepthMaskPipes[cullID]
-					if int(fp.matSlot) >= len(r.materials) || r.materials[fp.matSlot] == nil || r.materials[fp.matSlot].group == nil {
-						continue
-					}
-					matGroup = r.materials[fp.matSlot].group
+					matGroup = mat.group
 				} else {
 					pipe = r.foliageDepthPipes[cullID]
 				}

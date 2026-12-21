@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	// foliageAnimUniformSize is the byte size of FoliageAnimUniform: 4 vec4 headers plus 8 interactor A/B vec4 pairs.
-	foliageAnimUniformSize = 4*16 + MaxFoliageInteractors*2*16
+	// foliageAnimUniformSize is the byte size of FoliageAnimUniform: 5 vec4 headers (including local_y_row) plus 8 interactor A/B vec4 pairs.
+	foliageAnimUniformSize = 5*16 + MaxFoliageInteractors*2*16
 	// foliageShadowMaxSlots holds one dynamic-offset LightViewProj slot per shadow sub-pass in RecordShadows (1 dir + 4 CSM + 4 spot + 6 point, rounded to 16).
 	foliageShadowMaxSlots = 16
 )
@@ -33,15 +33,17 @@ struct FoliageAnimUniform {
 	wind_params: vec4<f32>,
 	height_bend: vec4<f32>,
 	meta: vec4<f32>,
+	local_y_row: vec4<f32>,
 	interactor_a: array<vec4<f32>, 8>,
 	interactor_b: array<vec4<f32>, 8>,
 }
 
 @group(%d) @binding(6) var<uniform> foliage_anim: FoliageAnimUniform;
 
-fn foliage_deform_world(local_pos: vec3<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>, m3: vec4<f32>, phase: f32) -> vec4<f32> {
+fn foliage_deform_world(local_pos: vec3<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>, m3: vec4<f32>, inst_custom: vec4<f32>) -> vec4<f32> {
 	var world = m0 * local_pos.x + m1 * local_pos.y + m2 * local_pos.z + m3;
-	let h_t = clamp(local_pos.y * foliage_anim.height_bend.x, 0.0, 1.0);
+	let inst_y = dot(vec4<f32>(local_pos, 1.0), foliage_anim.local_y_row);
+	let h_t = clamp(inst_y * foliage_anim.height_bend.x, 0.0, 1.0);
 	var h_weight: f32 = 0.0;
 	if (h_t > 0.0) {
 		h_weight = pow(h_t, foliage_anim.height_bend.y);
@@ -49,6 +51,7 @@ fn foliage_deform_world(local_pos: vec3<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: 
 	if (h_weight <= 0.0) {
 		return world;
 	}
+	let phase = inst_custom.y;
 	let wdir = foliage_anim.wind_dir.xy;
 	let wperp = vec2<f32>(-wdir.y, wdir.x);
 	let t = foliage_anim.wind_dir.z;
@@ -64,7 +67,7 @@ fn foliage_deform_world(local_pos: vec3<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: 
 		let sway_arg = t * speed + phase;
 		let primary = sin(sway_arg);
 		let flutter = cos(sway_arg * 1.73 + phase * 0.5) * 0.25;
-		let proj = m3.x * wdir.x + m3.z * wdir.y;
+		let proj = inst_custom.z * wdir.x + inst_custom.w * wdir.y;
 		let gust_wave = 0.5 + 0.5 * sin(proj * gust_scale - t * gust_freq + phase * 0.25);
 		let gust_peak = gust_wave * gust_wave;
 		let disp_along = (primary * strength + gust_peak * gust_strength) * h_weight;
@@ -333,7 +336,7 @@ struct VertexOut {
 @vertex
 fn vs_main(in: FoliageVertexIn) -> VertexOut {
 	var out: VertexOut;
-	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom.y);
+	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom);
 	out.clip = camera.view_proj * world;
 	out.world_pos = world.xyz;
 	let nx = cross(in.inst_m1.xyz, in.inst_m2.xyz);
@@ -408,18 +411,21 @@ type gpuTerrainChunk struct {
 }
 
 type gpuFoliagePart struct {
-	src        FoliagePart
-	meshSlot   uint32
-	matSlot    uint32
-	hasMesh    bool
-	hasMat     bool
-	pipelineID uint32
-	draw       partDraw
-	animBuf    *gpu.Buffer
-	meshMaxY   float32
-	hasFading  bool
-	instBuf    *render3d.InstanceBuffer
-	count      uint32
+	src             FoliagePart
+	meshSlot        uint32
+	matSlot         uint32
+	hasMesh         bool
+	hasMat          bool
+	pipelineID      uint32
+	draw            partDraw
+	animBuf         *gpu.Buffer
+	layerMaxY       float32
+	localYRow       math3d.Vec4
+	hasFading       bool
+	shadowHasFading bool
+	instBuf         *render3d.InstanceBuffer
+	count           uint32
+	shadowCount     uint32
 }
 
 type gpuTerrainFoliage struct {
@@ -537,6 +543,7 @@ func (r *Renderer) setupTerrains(label string, opts RendererOptions) error {
 					src:   fl,
 					parts: make([]gpuFoliagePart, len(fl.Parts)),
 				}
+				layerMaxY := foliageLayerMaxY(fl.Parts)
 				for pi, fp := range fl.Parts {
 					gp := &gf.parts[pi]
 					gp.src = fp
@@ -584,12 +591,13 @@ func (r *Renderer) setupTerrains(label string, opts RendererOptions) error {
 					gp.draw.probeBuf = probeBuf
 					r.residentBufferBytes += render3d.ProbeIBLUniformSize
 
-					gp.meshMaxY = foliagePartMaxY(fp)
+					gp.layerMaxY = layerMaxY
+					gp.localYRow = foliageLocalYRow(fp.LocalMatrix)
 					var zeroLayer world3d.FoliageLayer
 					if fl.Field != nil {
 						zeroLayer = fl.Field.Layer
 					}
-					encodeFoliageAnimUniform(r.foliageAnimScratch[:], zeroLayer, gp.meshMaxY, r.foliageWind, r.foliageInteractors)
+					encodeFoliageAnimUniform(r.foliageAnimScratch[:], zeroLayer, gp.layerMaxY, gp.localYRow, r.foliageWind, r.foliageInteractors)
 					animBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 						Label:    fmt.Sprintf("%s.foliage.%d.%d.%d.anim", label, ti, fi, pi),
 						Size:     foliageAnimUniformSize,
@@ -781,7 +789,11 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 		clearFoliage := func() {
 			for fi := range gt.foliage {
 				for pi := range gt.foliage[fi].parts {
-					gt.foliage[fi].parts[pi].count = 0
+					p := &gt.foliage[fi].parts[pi]
+					p.count = 0
+					p.shadowCount = 0
+					p.hasFading = false
+					p.shadowHasFading = false
 				}
 			}
 		}
@@ -903,11 +915,16 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 		}
 		pu.Encode(r.probeScratch[:])
 
+		shadowsActive := r.shading == ShadingLit && (r.dirShadowActive || r.spotShadowActive || r.ptShadowActive)
 		for fi := range gt.foliage {
 			gf := &gt.foliage[fi]
 			if gf.src == nil || gf.src.Field == nil {
 				for pi := range gf.parts {
-					gf.parts[pi].count = 0
+					p := &gf.parts[pi]
+					p.count = 0
+					p.shadowCount = 0
+					p.hasFading = false
+					p.shadowHasFading = false
 				}
 				continue
 			}
@@ -919,50 +936,102 @@ func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.Reflec
 			if len(gf.src.Field.Layer.Instances) > 0 {
 				r.foliageScratch = append(r.foliageScratch, gf.src.Field.Layer.ExplicitInstances(t.Heightmap)...)
 			}
+			visCount := len(r.foliageScratch)
+
+			wantLayerShadow := shadowsActive && gf.src.Field.Layer.CastsShadows()
+			if wantLayerShadow {
+				hasShadowPart := false
+				for pi := range gf.parts {
+					if gf.parts[pi].src.Material.AlphaMode != render3d.AlphaBlend && r.foliageMaterial(gf.parts[pi].matSlot) != nil {
+						hasShadowPart = true
+						break
+					}
+				}
+				if hasShadowPart {
+					r.foliageScratch = gf.src.Field.CollectOutsideFrustum(localCamPos, localFrustum, q, r.foliageScratch)
+				} else {
+					wantLayerShadow = false
+				}
+			}
+
 			if len(r.foliageScratch) == 0 {
 				for pi := range gf.parts {
-					gf.parts[pi].count = 0
+					p := &gf.parts[pi]
+					p.count = 0
+					p.shadowCount = 0
+					p.hasFading = false
+					p.shadowHasFading = false
 				}
 				continue
 			}
 			for pi := range gf.parts {
 				fp := &gf.parts[pi]
+				partShadow := wantLayerShadow && fp.src.Material.AlphaMode != render3d.AlphaBlend && r.foliageMaterial(fp.matSlot) != nil
+				uploadCount := visCount
+				if partShadow {
+					uploadCount = len(r.foliageScratch)
+				}
+				if uploadCount == 0 {
+					fp.count = 0
+					fp.shadowCount = 0
+					fp.hasFading = false
+					fp.shadowHasFading = false
+					continue
+				}
 				r.foliageMatScratch = r.foliageMatScratch[:0]
 				r.foliageCustomScratch = r.foliageCustomScratch[:0]
 				local := fp.src.LocalMatrix
 				hasLocal := local != math3d.Mat4Identity()
 				hasWorld := worldMat != math3d.Mat4Identity()
 				hasFading := false
-				for _, inst := range r.foliageScratch {
-					m := inst.Transform
+				shadowHasFading := false
+				for idx, inst := range r.foliageScratch[:uploadCount] {
+					root := inst.Transform
 					if hasWorld {
-						m = worldMat.Mul(m)
+						root = worldMat.Mul(root)
 					}
+					m := root
 					if hasLocal {
 						m = m.Mul(local)
 					}
 					r.foliageMatScratch = append(r.foliageMatScratch, m)
 					fade := sanitizeFoliageFade(inst.Fade)
 					if fade < 1 {
-						hasFading = true
+						shadowHasFading = true
+						if idx < visCount {
+							hasFading = true
+						}
 					}
 					phase := inst.Phase
 					if !isFinite32(phase) {
 						phase = 0
 					}
-					r.foliageCustomScratch = append(r.foliageCustomScratch, math3d.Vec4{X: fade, Y: phase})
+					rootX, rootZ := root[12], root[14]
+					if !isFinite32(rootX) {
+						rootX = 0
+					}
+					if !isFinite32(rootZ) {
+						rootZ = 0
+					}
+					r.foliageCustomScratch = append(r.foliageCustomScratch, math3d.Vec4{X: fade, Y: phase, Z: rootX, W: rootZ})
 				}
 				if err := fp.instBuf.Upload(r.foliageMatScratch, nil, r.foliageCustomScratch); err != nil {
 					return fmt.Errorf("scenemodel: terrain %q foliage %q upload: %w", t.Object, gf.src.Name, err)
 				}
-				fp.count = fp.instBuf.Count()
+				fp.count = uint32(visCount)
+				if partShadow {
+					fp.shadowCount = fp.instBuf.Count()
+				} else {
+					fp.shadowCount = 0
+				}
 				fp.hasFading = hasFading
+				fp.shadowHasFading = shadowHasFading
 				if err := r.rebindFoliagePartDraw(fp, tex0, tex1, skyTex); err != nil {
 					return fmt.Errorf("scenemodel: terrain %q foliage %q bind probes: %w", t.Object, gf.src.Name, err)
 				}
 				r.dev.WriteBuffer(fp.draw.probeBuf, 0, r.probeScratch[:])
 				if fp.animBuf != nil {
-					encodeFoliageAnimUniform(r.foliageAnimScratch[:], gf.src.Field.Layer, fp.meshMaxY, r.foliageWind, r.foliageInteractors)
+					encodeFoliageAnimUniform(r.foliageAnimScratch[:], gf.src.Field.Layer, fp.layerMaxY, fp.localYRow, r.foliageWind, r.foliageInteractors)
 					r.dev.WriteBuffer(fp.animBuf, 0, r.foliageAnimScratch[:])
 				}
 			}
@@ -1020,13 +1089,12 @@ func (r *Renderer) drawFoliage(pass *gpu.RenderPass, transparent bool) {
 				if isBlend != transparent {
 					continue
 				}
-				if int(fp.matSlot) >= len(r.materials) || int(fp.meshSlot) >= len(r.meshes) {
+				mat := r.foliageMaterial(fp.matSlot)
+				if mat == nil || int(fp.meshSlot) >= len(r.meshes) {
 					continue
 				}
-				mat := r.materials[fp.matSlot]
 				mesh := r.meshes[fp.meshSlot]
-				// Foliage has no custom shader pipeline; a custom material's group only holds the defaults the auxiliary shadings use.
-				if mat == nil || mat.group == nil || mat.custom != nil || mesh == nil || mesh.gpu == nil {
+				if mesh == nil || mesh.gpu == nil {
 					continue
 				}
 				if !boundHeader {
@@ -1272,32 +1340,98 @@ func sanitizeFoliageFade(v float32) float32 {
 	return math3d.Clamp(v, 0, 1)
 }
 
-func foliagePartMaxY(fp FoliagePart) float32 {
-	b := fp.Mesh.Bounds()
-	if !b.Empty() && isFinite32(b.Max.Y) && b.Max.Y > 1e-4 {
-		return b.Max.Y
+// foliageMaterial returns the standard material for a foliage part, or nil when
+// the slot is invalid or uses a custom shader (foliage has no custom shader
+// pipeline, so main, SSAO depth prepass, and shadow passes skip it uniformly).
+func (r *Renderer) foliageMaterial(matSlot uint32) *sharedMaterial {
+	if int(matSlot) >= len(r.materials) {
+		return nil
+	}
+	mat := r.materials[matSlot]
+	if mat == nil || mat.group == nil || mat.custom != nil {
+		return nil
+	}
+	return mat
+}
+
+func aabbFinite(b math3d.AABB) bool {
+	return isFinite32(b.Min.X) && isFinite32(b.Min.Y) && isFinite32(b.Min.Z) &&
+		isFinite32(b.Max.X) && isFinite32(b.Max.Y) && isFinite32(b.Max.Z)
+}
+
+func foliageSwayPad(layer world3d.FoliageLayer, global FoliageWind) float32 {
+	pick := func(layerVal, globalVal float32) float32 {
+		lv := sanitizeNonNeg32(layerVal)
+		gv := sanitizeNonNeg32(globalVal)
+		if global.Override {
+			return gv
+		}
+		if lv > 0 {
+			return lv
+		}
+		return gv
+	}
+	strength := pick(layer.Wind.Strength, global.Strength)
+	gustStrength := pick(layer.Wind.GustStrength, global.GustStrength)
+	// Account for primary sway, perpendicular flutter (0.25x), and peak gust displacement.
+	pad := strength*1.25 + gustStrength
+	if !isFinite32(pad) || pad < 0 {
+		return 0
+	}
+	return pad
+}
+
+func foliageLayerMaxY(parts []FoliagePart) float32 {
+	var maxY float32
+	for _, fp := range parts {
+		b := fp.Mesh.Bounds()
+		if b.Empty() {
+			continue
+		}
+		if mat4Finite(fp.LocalMatrix) && fp.LocalMatrix != math3d.Mat4Identity() {
+			b = b.Transform(fp.LocalMatrix)
+		}
+		if isFinite32(b.Max.Y) && b.Max.Y > maxY {
+			maxY = b.Max.Y
+		}
+	}
+	if maxY > 1e-4 {
+		return maxY
 	}
 	return 1
 }
 
-func encodeFoliageAnimUniform(dst []byte, layer world3d.FoliageLayer, meshMaxY float32, global FoliageWind, interactors []FoliageInteractor) {
+// foliageLocalYRow returns row 1 of column-major localMat so dot(vec4(localPos, 1), row)
+// yields the vertex height in instance-local +Y space regardless of node rotation/scale/translation.
+func foliageLocalYRow(localMat math3d.Mat4) math3d.Vec4 {
+	if !mat4Finite(localMat) {
+		return math3d.Vec4{Y: 1}
+	}
+	return math3d.Vec4{X: localMat[1], Y: localMat[5], Z: localMat[9], W: localMat[13]}
+}
+
+func normalizeWindDir(d math3d.Vec2) (x, z float32, ok bool) {
+	if !isFinite32(d.X) || !isFinite32(d.Y) {
+		return 0, 0, false
+	}
+	mag := math.Hypot(float64(d.X), float64(d.Y))
+	if math.IsNaN(mag) || math.IsInf(mag, 0) || mag <= 1e-6 {
+		return 0, 0, false
+	}
+	return float32(float64(d.X) / mag), float32(float64(d.Y) / mag), true
+}
+
+func encodeFoliageAnimUniform(dst []byte, layer world3d.FoliageLayer, layerMaxY float32, localYRow math3d.Vec4, global FoliageWind, interactors []FoliageInteractor) {
 	clear(dst[:foliageAnimUniformSize])
 
-	// Resolve horizontal wind direction (defaults to +X).
+	// Resolve horizontal wind direction in float64 (defaults to +X).
 	dirX, dirZ := float32(1), float32(0)
-	if isFinite32(layer.Wind.Direction.X) && isFinite32(layer.Wind.Direction.Y) {
-		if len2 := layer.Wind.Direction.X*layer.Wind.Direction.X + layer.Wind.Direction.Y*layer.Wind.Direction.Y; len2 > 1e-12 {
-			inv := float32(1.0 / math.Sqrt(float64(len2)))
-			dirX, dirZ = layer.Wind.Direction.X*inv, layer.Wind.Direction.Y*inv
-		}
+	lx, lz, hasLayerDir := normalizeWindDir(layer.Wind.Direction)
+	if hasLayerDir {
+		dirX, dirZ = lx, lz
 	}
-	if isFinite32(global.Direction.X) && isFinite32(global.Direction.Y) {
-		if len2 := global.Direction.X*global.Direction.X + global.Direction.Y*global.Direction.Y; len2 > 1e-12 {
-			if global.Override || (layer.Wind.Direction.X == 0 && layer.Wind.Direction.Y == 0) {
-				inv := float32(1.0 / math.Sqrt(float64(len2)))
-				dirX, dirZ = global.Direction.X*inv, global.Direction.Y*inv
-			}
-		}
+	if gx, gz, hasGlobalDir := normalizeWindDir(global.Direction); hasGlobalDir && (global.Override || !hasLayerDir) {
+		dirX, dirZ = gx, gz
 	}
 
 	pick := func(layerVal, globalVal float32) float32 {
@@ -1336,7 +1470,7 @@ func encodeFoliageAnimUniform(dst []byte, layer world3d.FoliageLayer, meshMaxY f
 
 	maxH := sanitizeNonNeg32(layer.Wind.MaxHeight)
 	if maxH <= 1e-4 {
-		maxH = meshMaxY
+		maxH = layerMaxY
 	}
 	if maxH <= 1e-4 {
 		maxH = 1
@@ -1372,8 +1506,8 @@ func encodeFoliageAnimUniform(dst []byte, layer world3d.FoliageLayer, meshMaxY f
 			if san.Radius+bendRadiusOff <= 1e-4 {
 				continue
 			}
-			aOff := 64 + count*16
-			bOff := 64 + MaxFoliageInteractors*16 + count*16
+			aOff := 80 + count*16
+			bOff := 80 + MaxFoliageInteractors*16 + count*16
 			putF32Vec4(dst[aOff:], san.Position.X, san.Position.Y, san.Position.Z, san.Radius)
 			putF32Vec4(dst[bOff:], san.EndPosition.X, san.EndPosition.Y, san.EndPosition.Z, san.Strength)
 			count++
@@ -1384,6 +1518,7 @@ func encodeFoliageAnimUniform(dst []byte, layer world3d.FoliageLayer, meshMaxY f
 	putF32Vec4(dst[16:], strength, gustStrength, gustFreq, gustScale)
 	putF32Vec4(dst[32:], invMaxH, heightExp, bendRadiusOff, bendCompliance)
 	putF32Vec4(dst[48:], float32(count), 0, 0, 0)
+	putF32Vec4(dst[64:], localYRow.X, localYRow.Y, localYRow.Z, localYRow.W)
 }
 
 func putF32Vec4(dst []byte, x, y, z, w float32) {
@@ -1436,7 +1571,7 @@ struct FoliageShadowVertexIn {
 
 @vertex
 fn vs_shadow(in: FoliageShadowVertexIn) -> @builtin(position) vec4<f32> {
-	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom.y);
+	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom);
 	return shadow_vp * world;
 }
 `
@@ -1467,7 +1602,7 @@ struct FoliageShadowMaskVertexOut {
 
 @vertex
 fn vs_shadow(in: FoliageShadowMaskVertexIn) -> FoliageShadowMaskVertexOut {
-	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom.y);
+	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom);
 	var out: FoliageShadowMaskVertexOut;
 	out.clip = shadow_vp * world;
 	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
@@ -1495,10 +1630,10 @@ fn fs_shadow_mask(in: FoliageShadowMaskVertexOut) {
 )
 
 func (r *Renderer) ensureFoliageShadowResources(solidMask, maskMask uint8) bool {
-	if r.foliageDrawLayout == nil || (solidMask == 0 && maskMask == 0) {
+	if r.foliageDrawLayout == nil || !r.foliageDrawLayout.Valid() || (solidMask == 0 && maskMask == 0) {
 		return false
 	}
-	if r.foliageShadowVPLayout == nil {
+	if r.foliageShadowVPLayout == nil || !r.foliageShadowVPLayout.Valid() {
 		layout, err := r.dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
 			Label: r.label + ".foliage.shadow.vp",
 			Entries: []gpu.BindGroupLayoutEntry{{
@@ -1511,9 +1646,12 @@ func (r *Renderer) ensureFoliageShadowResources(solidMask, maskMask uint8) bool 
 		if err != nil {
 			return false
 		}
+		if r.foliageShadowVPLayout != nil {
+			_ = r.foliageShadowVPLayout.Close()
+		}
 		r.foliageShadowVPLayout = layout
 	}
-	if r.foliageShadowVPBuf == nil {
+	if r.foliageShadowVPBuf == nil || !r.foliageShadowVPBuf.Valid() {
 		align := uint64(r.dev.Limits().MinUniformBufferAlignment)
 		if align < 64 {
 			align = 256
@@ -1529,10 +1667,23 @@ func (r *Renderer) ensureFoliageShadowResources(solidMask, maskMask uint8) bool 
 		if err != nil {
 			return false
 		}
+		if r.foliageShadowVPBuf != nil {
+			oldSz := r.foliageShadowVPBuf.Size()
+			_ = r.foliageShadowVPBuf.Close()
+			if r.residentBufferBytes >= oldSz {
+				r.residentBufferBytes -= oldSz
+			} else {
+				r.residentBufferBytes = 0
+			}
+		}
 		r.foliageShadowVPBuf = buf
 		r.residentBufferBytes += bufSize
+		if r.foliageShadowVPGroup != nil {
+			_ = r.foliageShadowVPGroup.Close()
+			r.foliageShadowVPGroup = nil
+		}
 	}
-	if r.foliageShadowVPGroup == nil {
+	if r.foliageShadowVPGroup == nil || !r.foliageShadowVPGroup.Valid() {
 		bg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
 			Label:   r.label + ".foliage.shadow.vp",
 			Layout:  r.foliageShadowVPLayout,
@@ -1541,6 +1692,9 @@ func (r *Renderer) ensureFoliageShadowResources(solidMask, maskMask uint8) bool 
 		if err != nil {
 			return false
 		}
+		if r.foliageShadowVPGroup != nil {
+			_ = r.foliageShadowVPGroup.Close()
+		}
 		r.foliageShadowVPGroup = bg
 	}
 
@@ -1548,7 +1702,7 @@ func (r *Renderer) ensureFoliageShadowResources(solidMask, maskMask uint8) bool 
 	buildSet := func(dst *[3]*gpu.Pipeline, want uint8, suffix, wgsl, fragEntry string, layouts []*gpu.BindGroupLayout) bool {
 		missing := uint8(0)
 		for id := range 3 {
-			if want&(uint8(1)<<id) != 0 && dst[id] == nil {
+			if want&(uint8(1)<<id) != 0 && (dst[id] == nil || !dst[id].Valid()) {
 				missing |= uint8(1) << id
 			}
 		}
@@ -1586,6 +1740,9 @@ func (r *Renderer) ensureFoliageShadowResources(solidMask, maskMask uint8) bool 
 			if err != nil {
 				return false
 			}
+			if dst[id] != nil {
+				_ = dst[id].Close()
+			}
 			dst[id] = pipe
 		}
 		return true
@@ -1619,11 +1776,11 @@ func (r *Renderer) recordFoliageShadows(pass *gpu.RenderPass, lightViewProj math
 			}
 			for pi := range gf.parts {
 				fp := &gf.parts[pi]
-				if fp.count == 0 || fp.src.Material.AlphaMode == render3d.AlphaBlend || fp.draw.group == nil {
+				if fp.shadowCount == 0 || fp.src.Material.AlphaMode == render3d.AlphaBlend || fp.draw.group == nil || r.foliageMaterial(fp.matSlot) == nil {
 					continue
 				}
 				bit := uint8(1) << ssaoCullIndex(fp.pipelineID)
-				if fp.src.Material.AlphaMode == render3d.AlphaMask || fp.src.Material.AlphaHash || fp.hasFading {
+				if fp.src.Material.AlphaMode == render3d.AlphaMask || fp.src.Material.AlphaHash || fp.shadowHasFading {
 					maskMask |= bit
 				} else {
 					solidMask |= bit
@@ -1659,10 +1816,11 @@ func (r *Renderer) recordFoliageShadows(pass *gpu.RenderPass, lightViewProj math
 			}
 			for pi := range gf.parts {
 				fp := &gf.parts[pi]
-				if fp.count == 0 || fp.src.Material.AlphaMode == render3d.AlphaBlend || fp.draw.group == nil {
+				if fp.shadowCount == 0 || fp.src.Material.AlphaMode == render3d.AlphaBlend || fp.draw.group == nil {
 					continue
 				}
-				if int(fp.meshSlot) >= len(r.meshes) {
+				mat := r.foliageMaterial(fp.matSlot)
+				if mat == nil || int(fp.meshSlot) >= len(r.meshes) {
 					continue
 				}
 				mesh := r.meshes[fp.meshSlot]
@@ -1670,15 +1828,12 @@ func (r *Renderer) recordFoliageShadows(pass *gpu.RenderPass, lightViewProj math
 					continue
 				}
 				cullID := ssaoCullIndex(fp.pipelineID)
-				masked := fp.src.Material.AlphaMode == render3d.AlphaMask || fp.src.Material.AlphaHash || fp.hasFading
+				masked := fp.src.Material.AlphaMode == render3d.AlphaMask || fp.src.Material.AlphaHash || fp.shadowHasFading
 				var pipe *gpu.Pipeline
 				var matGroup *gpu.BindGroup
 				if masked {
 					pipe = r.foliageShadowMaskPipes[cullID]
-					if int(fp.matSlot) >= len(r.materials) || r.materials[fp.matSlot] == nil || r.materials[fp.matSlot].group == nil {
-						continue
-					}
-					matGroup = r.materials[fp.matSlot].group
+					matGroup = mat.group
 				} else {
 					pipe = r.foliageShadowPipes[cullID]
 				}
@@ -1697,7 +1852,7 @@ func (r *Renderer) recordFoliageShadows(pass *gpu.RenderPass, lightViewProj math
 				if masked {
 					pass.SetBindGroup(2, matGroup)
 				}
-				mesh.gpu.DrawInstanced(pass, fp.instBuf, 0, fp.count)
+				mesh.gpu.DrawInstanced(pass, fp.instBuf, 0, fp.shadowCount)
 			}
 		}
 	}
