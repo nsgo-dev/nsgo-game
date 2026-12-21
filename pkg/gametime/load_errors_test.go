@@ -111,6 +111,32 @@ func TestDayNightLoadErrors(t *testing.T) {
 		loaderrtest.ExpectField(t, err, "", data, "stops[0].intensity")
 	})
 
+	const stop = "version: 1\nstops:\n  - hour: 12\n    ambient: '#ffffff00'\n    sunDirection: [0, -1, 0]\n    intensity: 1\n"
+	for _, tc := range []struct {
+		name, extra, field string
+	}{
+		{"invalid fogColor", "    fogColor: not-a-color\n", "stops[0].fogColor"},
+		{"invalid skyZenith", "    skyZenith: not-a-color\n", "stops[0].skyZenith"},
+		{"invalid skyHorizon", "    skyHorizon: not-a-color\n", "stops[0].skyHorizon"},
+		{"negative fogDensity", "    fogDensity: -0.1\n", "stops[0].fogDensity"},
+		{"non-finite exposure", "    exposure: .inf\n", "stops[0].exposure"},
+		{"zero moonDirection", "    moonDirection: [0, 0, 0]\n    moonIntensity: 0.2\n", "stops[0].moonDirection"},
+		{"invalid moonColor", "    moonColor: not-a-color\n    moonDirection: [0, -1, 0]\n    moonIntensity: 0.2\n", "stops[0].moonColor"},
+		{"negative moonIntensity", "    moonDirection: [0, -1, 0]\n    moonIntensity: -1\n", "stops[0].moonIntensity"},
+		{"moonDirection without moonIntensity", "    moonDirection: [0, -1, 0]\n", "stops[0].moonDirection"},
+		{"moonIntensity without moonDirection", "    moonIntensity: 0.2\n", "stops[0].moonIntensity"},
+		{"moonColor without moonDirection", "    moonColor: '#9fb2e0'\n", "stops[0].moonColor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(stop + tc.extra)
+			_, err := gametime.ParseDayNight(data)
+			loaderrtest.ExpectField(t, err, "", data, tc.field)
+			if !errors.Is(err, gametime.ErrInvalidDayNight) {
+				t.Errorf("errors.Is(err, ErrInvalidDayNight) = false (err: %v)", err)
+			}
+		})
+	}
+
 	t.Run("LoadDayNightFS names file", func(t *testing.T) {
 		data := []byte("version: 1\nstops:\n  - hour: 12\n    ambient: not-a-color\n    sunDirection: [0, -1, 0]\n    intensity: 1\n")
 		fsys := fstest.MapFS{"data/daynight.yaml": &fstest.MapFile{Data: data}}

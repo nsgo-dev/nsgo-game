@@ -141,6 +141,22 @@ daynight3d.ApplyDirectional(sample, &sun)
 daynight3d.ApplyLightRig(sample, &rig)
 ```
 
+Stops can also key the rest of a 3D time of day: `fogColor` and `fogDensity`, gradient sky `skyZenith` and `skyHorizon`, tone-mapping `exposure`, and a second directional light with `moonColor`, `moonDirection` and `moonIntensity`. Each is optional and is its own track: a stop that omits it does not key it, and `Sample` interpolates it between the nearest stops that do (colors in linear RGB, like `sunColor`), setting the sample's `HasFogColor`, `HasSkyZenith`, `HasExposure`, `HasMoon` and similar flags. A moon needs `moonDirection` and `moonIntensity` on at least one stop each. To drive a `scenemodel` scene, apply a sample to its environment before each prepared frame; the renderer reads the fog and exposure every frame and uploads a re-baked gradient sky, while image-based lighting keeps the sky the scene was built with:
+
+```go
+env := &built.Environment
+daynight3d.ApplyFog(sample, &env.Fog)
+daynight3d.ApplyExposure(sample, &env.ToneMap)
+zenith, horizon := env.SkyZenith, env.SkyHorizon
+daynight3d.ApplySkyGradient(sample, &zenith, &horizon)
+if err := env.SetGradientSky(zenith, horizon); err != nil {
+	return err
+}
+rig := built.LightRig()
+daynight3d.ApplyLightRig(sample, &rig) // the moon becomes rig.Directional[1]
+stats, err := renderer.Prepare(cam, rig)
+```
+
 [`examples/features/day-night`](../../../examples/features/day-night/README.md) shows the rendered 2D day-night ambient tint at noon, sunset, and midnight without external assets.
 
 ## Dialogue and quest variables

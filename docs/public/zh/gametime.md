@@ -141,6 +141,22 @@ daynight3d.ApplyDirectional(sample, &sun)
 daynight3d.ApplyLightRig(sample, &rig)
 ```
 
+关键帧还可以控制 3D 昼夜的其余部分：雾的 `fogColor` 与 `fogDensity`、渐变天空的 `skyZenith` 与 `skyHorizon`、色调映射的 `exposure`，以及由 `moonColor`、`moonDirection`、`moonIntensity` 定义的第二盏方向光。它们都是可选的，且各自独立成轨：省略某字段的关键帧不参与该轨，`Sample` 在设置了该字段的最近关键帧之间插值（颜色与 `sunColor` 一样在线性 RGB 中插值），并设置采样结果的 `HasFogColor`、`HasSkyZenith`、`HasExposure`、`HasMoon` 等标志。月光要求 `moonDirection` 与 `moonIntensity` 各至少出现在一个关键帧上。驱动 `scenemodel` 场景时，在每帧 Prepare 之前把采样结果应用到场景环境；渲染器每帧读取雾与曝光，并上传重新烘焙的渐变天空，基于图像的光照仍使用构建场景时的天空：
+
+```go
+env := &built.Environment
+daynight3d.ApplyFog(sample, &env.Fog)
+daynight3d.ApplyExposure(sample, &env.ToneMap)
+zenith, horizon := env.SkyZenith, env.SkyHorizon
+daynight3d.ApplySkyGradient(sample, &zenith, &horizon)
+if err := env.SetGradientSky(zenith, horizon); err != nil {
+	return err
+}
+rig := built.LightRig()
+daynight3d.ApplyLightRig(sample, &rig) // the moon becomes rig.Directional[1]
+stats, err := renderer.Prepare(cam, rig)
+```
+
 [`examples/features/day-night`](../../../examples/features/day-night/README.md) 无需外部素材即可展示正午、日落与午夜的 2D 昼夜色调对比截图。
 
 ## 对话与任务变量

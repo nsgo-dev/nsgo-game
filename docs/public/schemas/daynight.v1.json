@@ -66,6 +66,49 @@
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
+        },
+        "fogColor": {
+          "description": "FogColor optionally keys the 3D fog sRGB color parsed by core.ParseColor (for example \"#9fb4cc\" at noon); converted to linear RGB when sampled.",
+          "type": "string"
+        },
+        "fogDensity": {
+          "description": "FogDensity optionally keys the 3D exponential fog density (render3d.Fog.Density); must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "skyZenith": {
+          "description": "SkyZenith optionally keys the sRGB zenith color of a gradient sky, parsed by core.ParseColor; converted to linear RGB when sampled.",
+          "type": "string"
+        },
+        "skyHorizon": {
+          "description": "SkyHorizon optionally keys the sRGB horizon color of a gradient sky, parsed by core.ParseColor; converted to linear RGB when sampled.",
+          "type": "string"
+        },
+        "exposure": {
+          "description": "Exposure optionally keys the linear tone-mapping exposure multiplier (render3d.ToneMapOptions.Exposure, 1 for 0 EV); must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "moonColor": {
+          "description": "MoonColor optionally keys the sRGB color of the second directional light, parsed by core.ParseColor (defaults to \"#ffffff\" when the gradient has a moon); converted to linear RGB when sampled.",
+          "type": "string"
+        },
+        "moonDirection": {
+          "description": "MoonDirection optionally keys the world-space travel direction [x, y, z] of the second directional light's rays. Must be finite and non-zero. A gradient that sets it on any stop must set moonIntensity on some stop, and the other way round.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "moonIntensity": {
+          "description": "MoonIntensity optionally keys the intensity of the second directional light; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
         }
       },
       "required": [

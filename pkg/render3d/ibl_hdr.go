@@ -1595,6 +1595,37 @@ func UploadCubemapHDR(cx *core.Scope, dev *gpu.Device, cm *HDRCubemap, opts Cube
 	return cmGPU, nil
 }
 
+// WriteCubemapHDR rewrites every face and mip level of dst, a cubemap [UploadCubemapHDR] created, with cm, so a sky that changes at runtime keeps its texture and the bind groups that sample it. cm must have dst's face size and carry exactly dst's mip levels (precomputed Mips, or none for a single-level cubemap); dst's format must be one UploadCubemapHDR writes. Errors wrap [ErrInvalidCubemap], except a closed dst or nil device, which return a [gpu.ErrDeviceLost] error.
+func WriteCubemapHDR(dev *gpu.Device, dst *GPUCubemap, cm *HDRCubemap) error {
+	if err := cm.Validate(); err != nil {
+		return err
+	}
+	if dev == nil || !dst.Valid() {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: WriteCubemapHDR needs a live device and an open cubemap"}
+	}
+	switch dst.format {
+	case gpu.FormatRGBA16Float, gpu.FormatRGBA32Float, gpu.FormatRGBA8Unorm:
+	default:
+		return fmt.Errorf("%w: WriteCubemapHDR cannot write format %s", ErrInvalidCubemap, dst.format)
+	}
+	if uint32(cm.Size) != dst.size || uint32(1+len(cm.Mips)) != dst.mipLevels {
+		return fmt.Errorf("%w: WriteCubemapHDR source is %d texels with %d mip levels, destination is %d texels with %d", ErrInvalidCubemap, cm.Size, 1+len(cm.Mips), dst.size, dst.mipLevels)
+	}
+	for lvl := range dst.mipLevels {
+		faces, size := cm.Faces, cm.Size
+		if lvl > 0 {
+			faces = cm.Mips[lvl-1]
+			mw, _ := gpu.MipSize(dst.size, dst.size, lvl)
+			size = int(mw)
+		}
+		for face := range gpu.CubeFace(6) {
+			data, bytesPerRow := encodeHDRFaceBytes(faces[face], size, dst.format)
+			dev.WriteTextureMip(dst.tex, lvl, uint32(face), data, bytesPerRow)
+		}
+	}
+	return nil
+}
+
 // --- Internal HDR sampling, pyramid, and float16 packing helpers ---
 
 func sampleHDRFace(pix [][3]float32, size int, u, v float32) [3]float32 {

@@ -1,0 +1,52 @@
+version: 1
+hoursPerDay: 24
+stops:
+  - hour: 0
+    ambient: '#0d1633b8'
+    sunColor: '#6b88cc'
+    sunDirection: [0.25, -0.94, 0.22]
+    intensity: 0
+    ambientIntensity: 0.08
+    fogColor: '#121a2b'
+    fogDensity: 0.03
+    skyZenith: '#050a1a'
+    skyHorizon: '#1a2338'
+    exposure: 2
+    moonColor: '#9fb2e0'
+    moonDirection: [-0.3, -0.9, 0.3]
+    moonIntensity: 0.25
+  - hour: 6
+    ambient: '#ff9e5e38'
+    sunColor: '#ffb37a'
+    sunDirection: [0.92, -0.34, 0.19]
+    intensity: 0.6
+    ambientIntensity: 0.25
+    fogColor: '#d8a888'
+    skyZenith: '#4a6ab0'
+    skyHorizon: '#f0a070'
+    exposure: 1.4
+    moonIntensity: 0.05
+  - hour: 12
+    ambient: '#ffffff00'
+    sunColor: '#fff8eb'
+    sunDirection: [0.08, -0.98, 0.18]
+    intensity: 1.35
+    ambientIntensity: 0.45
+    fogColor: '#b8c8d8'
+    fogDensity: 0.005
+    skyZenith: '#3a6fd8'
+    skyHorizon: '#bcd6f2'
+    exposure: 1
+    moonDirection: [0.3, -0.9, -0.3]
+    moonIntensity: 0
+  - hour: 18.5
+    ambient: '#e86a3848'
+    sunColor: '#ff8c4a'
+    sunDirection: [-0.9, -0.38, 0.21]
+    intensity: 0.7
+    ambientIntensity: 0.22
+    fogColor: '#c07a5a'
+    skyZenith: '#2a3a78'
+    skyHorizon: '#e8784a'
+    exposure: 1.3
+    moonIntensity: 0.1

@@ -29,7 +29,7 @@ const (
 	minSunDirLenSq = 1e-8
 )
 
-// ErrInvalidDayNight reports that a day-night lighting gradient breaks the schema: a wrong version, non-positive hoursPerDay, empty or unsorted stops, invalid colors, non-finite values, zero sunDirection, or negative intensity.
+// ErrInvalidDayNight reports that a day-night lighting gradient breaks the schema: a wrong version, non-positive hoursPerDay, empty or unsorted stops, invalid colors, non-finite values, zero sunDirection or moonDirection, negative intensity, density or exposure, or a moon keyed with only one of moonDirection and moonIntensity.
 var ErrInvalidDayNight = errors.New("gametime: invalid day-night gradient")
 
 // DayNightStop defines the 2D and 3D lighting state at one keyframe hour of the day.
@@ -46,6 +46,25 @@ type DayNightStop struct {
 	Intensity float32 `yaml:"intensity" schema:"minimum=0"`
 	// AmbientIntensity optionally sets the 3D isotropic ambient fill intensity; must be finite and non-negative.
 	AmbientIntensity float32 `yaml:"ambientIntensity,omitempty" schema:"minimum=0"`
+
+	// The fields below are optional tracks: a stop that omits one does not key it, and Sample interpolates each track between the nearest stops that set it, wrapping across midnight. A track no stop sets leaves its Has flag on DayNightSample false.
+
+	// FogColor optionally keys the 3D fog sRGB color parsed by core.ParseColor (for example "#9fb4cc" at noon); converted to linear RGB when sampled.
+	FogColor string `yaml:"fogColor,omitempty"`
+	// FogDensity optionally keys the 3D exponential fog density (render3d.Fog.Density); must be finite and non-negative.
+	FogDensity *float32 `yaml:"fogDensity,omitempty" schema:"minimum=0"`
+	// SkyZenith optionally keys the sRGB zenith color of a gradient sky, parsed by core.ParseColor; converted to linear RGB when sampled.
+	SkyZenith string `yaml:"skyZenith,omitempty"`
+	// SkyHorizon optionally keys the sRGB horizon color of a gradient sky, parsed by core.ParseColor; converted to linear RGB when sampled.
+	SkyHorizon string `yaml:"skyHorizon,omitempty"`
+	// Exposure optionally keys the linear tone-mapping exposure multiplier (render3d.ToneMapOptions.Exposure, 1 for 0 EV); must be finite and non-negative.
+	Exposure *float32 `yaml:"exposure,omitempty" schema:"minimum=0"`
+	// MoonColor optionally keys the sRGB color of the second directional light, parsed by core.ParseColor (defaults to "#ffffff" when the gradient has a moon); converted to linear RGB when sampled.
+	MoonColor string `yaml:"moonColor,omitempty"`
+	// MoonDirection optionally keys the world-space travel direction [x, y, z] of the second directional light's rays. Must be finite and non-zero. A gradient that sets it on any stop must set moonIntensity on some stop, and the other way round.
+	MoonDirection *[3]float32 `yaml:"moonDirection,omitempty,flow"`
+	// MoonIntensity optionally keys the intensity of the second directional light; must be finite and non-negative.
+	MoonIntensity *float32 `yaml:"moonIntensity,omitempty" schema:"minimum=0"`
 }
 
 // DayNight is a cyclic day-night lighting gradient keyed by hour of day.
@@ -58,7 +77,7 @@ type DayNight struct {
 	Stops []DayNightStop `yaml:"stops" schema:"required"`
 }
 
-// DayNightSample is the interpolated lighting state at one moment in the day cycle. [DayNightSample.Apply2D] applies it to a [lights2d.Scene]; package daynight3d applies it to 3D directional and ambient lights.
+// DayNightSample is the interpolated lighting state at one moment in the day cycle. [DayNightSample.Apply2D] applies it to a [lights2d.Scene]; package daynight3d applies it to 3D directional and ambient lights, fog, exposure and a gradient sky.
 type DayNightSample struct {
 	// Hour is the sampled hour wrapped into [0, HoursPerDay).
 	Hour float64
@@ -74,6 +93,35 @@ type DayNightSample struct {
 	SunDirection math3d.Vec3
 	// Intensity is the interpolated directional sunlight intensity.
 	Intensity float32
+
+	// FogColor is the interpolated linear RGB fog color when HasFogColor is true.
+	FogColor math3d.Vec3
+	// HasFogColor reports whether any stop keys fogColor.
+	HasFogColor bool
+	// FogDensity is the interpolated fog density when HasFogDensity is true.
+	FogDensity float32
+	// HasFogDensity reports whether any stop keys fogDensity.
+	HasFogDensity bool
+	// SkyZenith is the interpolated linear RGB gradient sky zenith color when HasSkyZenith is true.
+	SkyZenith math3d.Vec3
+	// HasSkyZenith reports whether any stop keys skyZenith.
+	HasSkyZenith bool
+	// SkyHorizon is the interpolated linear RGB gradient sky horizon color when HasSkyHorizon is true.
+	SkyHorizon math3d.Vec3
+	// HasSkyHorizon reports whether any stop keys skyHorizon.
+	HasSkyHorizon bool
+	// Exposure is the interpolated linear tone-mapping exposure multiplier when HasExposure is true.
+	Exposure float32
+	// HasExposure reports whether any stop keys exposure.
+	HasExposure bool
+	// MoonColor is the interpolated linear RGB tint of the second directional light when HasMoon is true (white when no stop keys moonColor).
+	MoonColor math3d.Vec3
+	// MoonDirection is the interpolated unit world-space travel direction of the second directional light when HasMoon is true.
+	MoonDirection math3d.Vec3
+	// MoonIntensity is the interpolated intensity of the second directional light when HasMoon is true.
+	MoonIntensity float32
+	// HasMoon reports whether the gradient keys a second directional light (moonDirection and moonIntensity).
+	HasMoon bool
 }
 
 // DefaultDayNight returns a validated 24-hour day-night gradient with midnight, pre-dawn, dawn, noon, sunset, and twilight keyframes tuned for both 2D ambient overlays and 3D directional sunlight.
@@ -250,6 +298,78 @@ func ValidateDayNight(dn *DayNight) error {
 		if !isFinite32(st.AmbientIntensity) || st.AmbientIntensity < 0 {
 			return loaderr.Errorf(loaderr.Join(base, "ambientIntensity"), "set ambientIntensity to a finite non-negative number", "%w: stop %d ambientIntensity must be finite and >= 0, got %v", ErrInvalidDayNight, i, st.AmbientIntensity)
 		}
+		if err := validateOptionalStopFields(base, i, &st); err != nil {
+			return err
+		}
+	}
+	return validateMoonTracks(dn.Stops)
+}
+
+func validateOptionalStopFields(base string, i int, st *DayNightStop) error {
+	for _, c := range []struct{ key, value, example string }{
+		{"fogColor", st.FogColor, "#9fb4cc"},
+		{"skyZenith", st.SkyZenith, "#3a6fd8"},
+		{"skyHorizon", st.SkyHorizon, "#bcd6f2"},
+		{"moonColor", st.MoonColor, "#9fb2e0"},
+	} {
+		if c.value == "" {
+			continue
+		}
+		if _, err := core.ParseColor(c.value); err != nil {
+			return loaderr.Errorf(loaderr.Join(base, c.key), fmt.Sprintf("use a valid CSS color string such as %q", c.example), "%w: stop %d %s %q: %v", ErrInvalidDayNight, i, c.key, c.value, err)
+		}
+	}
+	for _, c := range []struct {
+		key   string
+		value *float32
+	}{
+		{"fogDensity", st.FogDensity},
+		{"exposure", st.Exposure},
+		{"moonIntensity", st.MoonIntensity},
+	} {
+		if c.value != nil && (!isFinite32(*c.value) || *c.value < 0) {
+			return loaderr.Errorf(loaderr.Join(base, c.key), fmt.Sprintf("set %s to a finite non-negative number, or omit it", c.key), "%w: stop %d %s must be finite and >= 0, got %v", ErrInvalidDayNight, i, c.key, *c.value)
+		}
+	}
+	if d := st.MoonDirection; d != nil {
+		if !isFiniteVec3(*d) {
+			return loaderr.Errorf(loaderr.Join(base, "moonDirection"), "set moonDirection to three finite numbers", "%w: stop %d moonDirection must be finite", ErrInvalidDayNight, i)
+		}
+		if lenSq := float64(d[0])*float64(d[0]) + float64(d[1])*float64(d[1]) + float64(d[2])*float64(d[2]); lenSq <= minSunDirLenSq {
+			return loaderr.Errorf(loaderr.Join(base, "moonDirection"), "set moonDirection to a non-zero 3D vector such as [0.3, -0.9, -0.2]", "%w: stop %d moonDirection must be non-zero", ErrInvalidDayNight, i)
+		}
+	}
+	return nil
+}
+
+// validateMoonTracks checks that a gradient keying any moon field keys both moonDirection and moonIntensity, since a second directional light needs a direction and a brightness.
+func validateMoonTracks(stops []DayNightStop) error {
+	dirAt, intensityAt, colorAt := -1, -1, -1
+	for i := range stops {
+		st := &stops[i]
+		if dirAt < 0 && st.MoonDirection != nil {
+			dirAt = i
+		}
+		if intensityAt < 0 && st.MoonIntensity != nil {
+			intensityAt = i
+		}
+		if colorAt < 0 && st.MoonColor != "" {
+			colorAt = i
+		}
+	}
+	if dirAt < 0 {
+		for _, c := range []struct {
+			at  int
+			key string
+		}{{intensityAt, "moonIntensity"}, {colorAt, "moonColor"}} {
+			if c.at >= 0 {
+				return loaderr.Errorf(loaderr.Join(loaderr.Path("stops", c.at), c.key), "add moonDirection to at least one stop, or remove the moon fields", "%w: stop %d sets %s but no stop sets moonDirection", ErrInvalidDayNight, c.at, c.key)
+			}
+		}
+		return nil
+	}
+	if intensityAt < 0 {
+		return loaderr.Errorf(loaderr.Join(loaderr.Path("stops", dirAt), "moonDirection"), "add moonIntensity to at least one stop, or remove moonDirection", "%w: stop %d sets moonDirection but no stop sets moonIntensity", ErrInvalidDayNight, dirAt)
 	}
 	return nil
 }
@@ -273,7 +393,7 @@ func (dn *DayNight) SampleClock(c *Clock) DayNightSample {
 	return dn.Sample(hour)
 }
 
-// Sample evaluates the cyclic day-night gradient at hour (wrapped modulo HoursPerDay). Non-finite inputs (NaN or Inf) are treated as 0 so Sample always returns finite colors and a unit SunDirection. If dn is nil or has no stops, Sample returns a safe neutral daylight sample.
+// Sample evaluates the cyclic day-night gradient at hour (wrapped modulo HoursPerDay). Non-finite inputs (NaN or Inf) are treated as 0 so Sample always returns finite colors and a unit SunDirection. Colors are interpolated in linear RGB except Ambient, which stays in sRGB for 2D. Each optional track (fog, sky, exposure, moon) is interpolated between the nearest stops that key it and sets its Has flag. If dn is nil or has no stops, Sample returns a safe neutral daylight sample with no optional tracks.
 func (dn *DayNight) Sample(hour float64) DayNightSample {
 	if dn == nil || len(dn.Stops) == 0 {
 		return DayNightSample{
@@ -297,7 +417,9 @@ func (dn *DayNight) Sample(hour float64) DayNightSample {
 	}
 
 	if len(dn.Stops) == 1 {
-		return sampleSingleStop(h, dn.Stops[0])
+		s := sampleSingleStop(h, dn.Stops[0])
+		sampleTracks(&s, dn.Stops, h, period)
+		return s
 	}
 
 	// Find bracketing stops (a, b) with wrap-around across midnight.
@@ -330,7 +452,110 @@ func (dn *DayNight) Sample(hour float64) DayNightSample {
 	if span > 0 && !math.IsNaN(span) && !math.IsInf(span, 0) {
 		t = clamp01(dist / span)
 	}
-	return lerpStops(h, a, b, t)
+	s := lerpStops(h, a, b, t)
+	sampleTracks(&s, dn.Stops, h, period)
+	return s
+}
+
+// sampleTracks fills the optional tracks of s, each interpolated between the nearest stops that key it.
+func sampleTracks(s *DayNightSample, stops []DayNightStop, h, period float64) {
+	if a, b, t, ok := trackSpan(stops, h, period, func(st *DayNightStop) bool { return st.FogColor != "" }); ok {
+		s.FogColor, s.HasFogColor = lerpLinearColor(stops[a].FogColor, stops[b].FogColor, t), true
+	}
+	if a, b, t, ok := trackSpan(stops, h, period, func(st *DayNightStop) bool { return st.FogDensity != nil }); ok {
+		s.FogDensity, s.HasFogDensity = lerpNonNeg(*stops[a].FogDensity, *stops[b].FogDensity, t), true
+	}
+	if a, b, t, ok := trackSpan(stops, h, period, func(st *DayNightStop) bool { return st.SkyZenith != "" }); ok {
+		s.SkyZenith, s.HasSkyZenith = lerpLinearColor(stops[a].SkyZenith, stops[b].SkyZenith, t), true
+	}
+	if a, b, t, ok := trackSpan(stops, h, period, func(st *DayNightStop) bool { return st.SkyHorizon != "" }); ok {
+		s.SkyHorizon, s.HasSkyHorizon = lerpLinearColor(stops[a].SkyHorizon, stops[b].SkyHorizon, t), true
+	}
+	if a, b, t, ok := trackSpan(stops, h, period, func(st *DayNightStop) bool { return st.Exposure != nil }); ok {
+		s.Exposure, s.HasExposure = lerpNonNeg(*stops[a].Exposure, *stops[b].Exposure, t), true
+	}
+	da, db, dt, hasDir := trackSpan(stops, h, period, func(st *DayNightStop) bool { return st.MoonDirection != nil })
+	ia, ib, it, hasIntensity := trackSpan(stops, h, period, func(st *DayNightStop) bool { return st.MoonIntensity != nil })
+	if !hasDir || !hasIntensity {
+		return
+	}
+	s.HasMoon = true
+	s.MoonDirection = lerpDirection(safeNorm3(*stops[da].MoonDirection), safeNorm3(*stops[db].MoonDirection), dt)
+	s.MoonIntensity = lerpNonNeg(*stops[ia].MoonIntensity, *stops[ib].MoonIntensity, it)
+	s.MoonColor = math3d.Vec3{X: 1, Y: 1, Z: 1}
+	if a, b, t, ok := trackSpan(stops, h, period, func(st *DayNightStop) bool { return st.MoonColor != "" }); ok {
+		s.MoonColor = lerpLinearColor(stops[a].MoonColor, stops[b].MoonColor, t)
+	}
+}
+
+// trackSpan returns the indexes of the stops keying a track (those for which has is true) on either side of hour h, and the blend factor t from stop a to stop b, wrapping across midnight. A track keyed by one stop returns that stop twice with t = 0, and ok is false when no stop keys it.
+func trackSpan(stops []DayNightStop, h, period float64, has func(*DayNightStop) bool) (a, b int, t float64, ok bool) {
+	a, b = -1, -1
+	first, last := -1, -1
+	for i := range stops {
+		if !has(&stops[i]) {
+			continue
+		}
+		if first < 0 {
+			first = i
+		}
+		last = i
+		if stops[i].Hour <= h {
+			a = i
+		} else if b < 0 {
+			b = i
+		}
+	}
+	if first < 0 {
+		return 0, 0, 0, false
+	}
+	if a < 0 {
+		a = last
+	}
+	if b < 0 {
+		b = first
+	}
+	if a == b {
+		return a, b, 0, true
+	}
+	span := stops[b].Hour - stops[a].Hour
+	if span <= 0 {
+		span += period
+	}
+	dist := h - stops[a].Hour
+	if dist < 0 {
+		dist += period
+	}
+	if span > 0 && !math.IsNaN(span) && !math.IsInf(span, 0) {
+		t = clamp01(dist / span)
+	}
+	return a, b, t, true
+}
+
+// lerpLinearColor interpolates two sRGB CSS colors in linear RGB, as Sample does for sunColor. An unparsable color reads as black.
+func lerpLinearColor(a, b string, t float64) math3d.Vec3 {
+	ca := parseColorFallback(a, core.RGB(0x000000))
+	cb := parseColorFallback(b, core.RGB(0x000000))
+	r1, g1, b1, _ := ca.Components()
+	r2, g2, b2, _ := cb.Components()
+	return math3d.Vec3{
+		X: float32(lerp64(srgbToLinear(r1), srgbToLinear(r2), t)),
+		Y: float32(lerp64(srgbToLinear(g1), srgbToLinear(g2), t)),
+		Z: float32(lerp64(srgbToLinear(b1), srgbToLinear(b2), t)),
+	}
+}
+
+func lerpNonNeg(a, b float32, t float64) float32 {
+	return float32(math.Max(0, lerp64(safeNonNeg(a), safeNonNeg(b), t)))
+}
+
+// lerpDirection interpolates two unit directions component-wise and renormalizes, as Sample does for sunDirection.
+func lerpDirection(a, b math3d.Vec3, t float64) math3d.Vec3 {
+	return safeNormVec3(math3d.Vec3{
+		X: float32(lerp64(float64(a.X), float64(b.X), t)),
+		Y: float32(lerp64(float64(a.Y), float64(b.Y), t)),
+		Z: float32(lerp64(float64(a.Z), float64(b.Z), t)),
+	})
 }
 
 func sampleSingleStop(h float64, st DayNightStop) DayNightSample {

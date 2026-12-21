@@ -54,6 +54,8 @@ type PostTarget struct {
 	lens        *render3d.LensPass
 	lut         *render3d.GPUTexture
 	opts        render3d.ToneMapOptions
+	// env is the built scene's environment, whose ToneMap.Exposure Resolve, ResolveTexture and Execute read each frame so a game can animate exposure.
+	env *Environment
 
 	colors [1]gpu.ColorAttachment
 	depth  gpu.DepthStencilAttachment
@@ -81,7 +83,7 @@ func NewPostTarget(cx *core.Scope, dev *gpu.Device, built *Built, opts PostTarge
 	if depthFormat == gpu.FormatUndefined {
 		depthFormat = gpu.FormatDepth24Plus
 	}
-	p := &PostTarget{dev: dev, label: label, retained: opts.Retained, opts: built.Environment.ToneMap}
+	p := &PostTarget{dev: dev, label: label, retained: opts.Retained, opts: built.Environment.ToneMap, env: &built.Environment}
 	if p.hdr, err = render3d.NewHDRTarget(nil, dev, render3d.HDRTargetDesc{
 		Label:       label + ".hdr",
 		Width:       w,
@@ -211,8 +213,25 @@ func (p *PostTarget) HDRTarget() *render3d.HDRTarget { return p.hdr }
 // DepthTexture returns the depth texture the scene pass stores, for passes after it to sample. It is multisampled when SampleCount is above 1.
 func (p *PostTarget) DepthTexture() *gpu.Texture { return p.hdr.DepthTexture() }
 
-// ToneMap returns the options Resolve applies: the environment's operator, exposure and color adjustments, with the uploaded LUT in Adjust.LUT and, when HasAutoExposure is true, the auto exposure pass in AutoExposure.
-func (p *PostTarget) ToneMap() render3d.ToneMapOptions { return p.opts }
+// ToneMap returns the options Resolve, ResolveTexture and the composer's tone map stage apply: the environment's operator and color adjustments as NewPostTarget found them, its exposure as Built.Environment.ToneMap.Exposure holds it now, the uploaded LUT in Adjust.LUT and, when HasAutoExposure is true, the auto exposure pass in AutoExposure.
+func (p *PostTarget) ToneMap() render3d.ToneMapOptions {
+	opts := p.opts
+	if p.env != nil {
+		opts.Exposure = p.env.ToneMap.Exposure
+	}
+	return opts
+}
+
+// syncToneMapExposure copies the environment's current exposure into the composer's tone map stage, so Execute and ExecuteInputs follow a game that animates Built.Environment.ToneMap.Exposure the way Resolve does.
+func (p *PostTarget) syncToneMapExposure() {
+	if p.tonemapPass == nil || p.env == nil {
+		return
+	}
+	if opts := p.tonemapPass.Options(); opts.Exposure != p.env.ToneMap.Exposure {
+		opts.Exposure = p.env.ToneMap.Exposure
+		p.tonemapPass.SetOptions(opts)
+	}
+}
 
 // RenderPassDesc returns the scene pass's descriptor: clear the HDR color to clear (Renderer.ClearColor under LinearOutput gives the linear sky color) and the depth to 1, and store both. The returned slices point into p, so it does not allocate; use the descriptor before the next call.
 func (p *PostTarget) RenderPassDesc(clear core.Color) gpu.RenderPassDesc {
@@ -278,6 +297,7 @@ func (p *PostTarget) Execute(rec render3d.RenderPassRecorder, src, depth, dst *g
 	if p.bloomPass != nil && p.bloom.Config().Intensity <= 0 {
 		p.bloomPass.SetEnabled(false)
 	}
+	p.syncToneMapExposure()
 	if src == nil {
 		src = p.hdr.ColorTexture()
 	}
@@ -301,6 +321,7 @@ func (p *PostTarget) ExecuteInputs(rec render3d.RenderPassRecorder, inputs rende
 	if p.bloomPass != nil && p.bloom.Config().Intensity <= 0 {
 		p.bloomPass.SetEnabled(false)
 	}
+	p.syncToneMapExposure()
 	if inputs.SceneColor == nil {
 		inputs.SceneColor = p.hdr.ColorTexture()
 	}
@@ -392,7 +413,7 @@ func (p *PostTarget) Resolve(pass *gpu.RenderPass) error {
 	if p == nil || p.tonemap == nil || p.hdr == nil {
 		return errors.New("scenemodel: post target: closed")
 	}
-	return p.tonemap.DrawTarget(pass, p.dev, p.hdr, p.opts)
+	return p.tonemap.DrawTarget(pass, p.dev, p.hdr, p.ToneMap())
 }
 
 // ResolveTexture is Resolve for src instead of the HDR target's own color, for a pass such as bloom or depth of field that wrote the scene's linear color into another texture in ColorFormat and of the target's size.
@@ -400,7 +421,7 @@ func (p *PostTarget) ResolveTexture(pass *gpu.RenderPass, src *gpu.Texture) erro
 	if p == nil || p.tonemap == nil || p.hdr == nil {
 		return errors.New("scenemodel: post target: closed")
 	}
-	return p.tonemap.Draw(pass, p.dev, src, p.opts)
+	return p.tonemap.Draw(pass, p.dev, src, p.ToneMap())
 }
 
 // Resize recreates the HDR target and resizes p's [render3d.PostComposer] and all registered passes at width x height when the size changed.

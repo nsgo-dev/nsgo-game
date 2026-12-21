@@ -13,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/gametime"
 	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -203,5 +204,131 @@ func TestDayNightRenderedTintBeforeAfter(t *testing.T) {
 		writePNG("noon.png", noonImg)
 		writePNG("sunset.png", sunsetImg)
 		writePNG("midnight.png", midnightImg)
+	}
+}
+
+func loadDayNightFixture(t *testing.T, name string) *gametime.DayNight {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dn, err := gametime.ParseDayNight(data)
+	if err != nil {
+		t.Fatalf("ParseDayNight(%s): %v", name, err)
+	}
+	return dn
+}
+
+func near32(a, b float32) bool { return math.Abs(float64(a)-float64(b)) <= 1e-5 }
+
+func nearVec3(a, b math3d.Vec3) bool { return near32(a.X, b.X) && near32(a.Y, b.Y) && near32(a.Z, b.Z) }
+
+func TestDayNightEnvironmentTracks(t *testing.T) {
+	dn := loadDayNightFixture(t, "daynight_environment.yaml")
+
+	midnight := dn.Sample(0)
+	if !midnight.HasFogColor || !midnight.HasFogDensity || !midnight.HasSkyZenith || !midnight.HasSkyHorizon || !midnight.HasExposure || !midnight.HasMoon {
+		t.Fatalf("midnight sample is missing a keyed track: %+v", midnight)
+	}
+	if midnight.Exposure != 2 || !near32(midnight.FogDensity, 0.03) || !near32(midnight.MoonIntensity, 0.25) {
+		t.Fatalf("midnight exposure %v, fogDensity %v, moonIntensity %v; want 2, 0.03, 0.25", midnight.Exposure, midnight.FogDensity, midnight.MoonIntensity)
+	}
+
+	// fogDensity is keyed only at 0 and 12, so 06:00 and 18:00 (wrapping to midnight) both fall halfway between 0.03 and 0.005.
+	for _, h := range []float64{6, 18} {
+		if got := dn.Sample(h).FogDensity; !near32(got, 0.0175) {
+			t.Errorf("hour %v fogDensity = %v, want 0.0175 between the stops that key it", h, got)
+		}
+	}
+	// exposure is keyed on every stop: 21:15 is halfway from 18:30 (1.3) to midnight (2).
+	if got := dn.Sample(21.25).Exposure; !near32(got, 1.65) {
+		t.Errorf("hour 21.25 exposure = %v, want 1.65", got)
+	}
+	// moonDirection is keyed at 0 and 12 with mirrored x and z, so 06:00 points straight down.
+	dawn := dn.Sample(6)
+	if !nearVec3(dawn.MoonDirection, math3d.Vec3{X: 0, Y: -1, Z: 0}) {
+		t.Errorf("hour 6 moonDirection = %+v, want straight down", dawn.MoonDirection)
+	}
+	if got := dn.Sample(3).MoonIntensity; !near32(got, 0.15) {
+		t.Errorf("hour 3 moonIntensity = %v, want 0.15", got)
+	}
+	// moonColor is keyed only at midnight, so it holds all day.
+	if noon := dn.Sample(12); noon.MoonColor != midnight.MoonColor || noon.MoonIntensity != 0 {
+		t.Errorf("noon moon color %+v intensity %v, want %+v and 0", noon.MoonColor, noon.MoonIntensity, midnight.MoonColor)
+	}
+	for step := 0; step < 96; step++ {
+		s := dn.Sample(float64(step) * 0.25)
+		if math.Abs(float64(s.MoonDirection.Len())-1) > 1e-4 {
+			t.Fatalf("hour %v: non-unit moon direction %+v", s.Hour, s.MoonDirection)
+		}
+	}
+}
+
+func TestDayNightEnvironmentColorsInterpolateLikeSunColor(t *testing.T) {
+	dn := &gametime.DayNight{
+		Version: gametime.DayNightFormatVersion,
+		Stops: []gametime.DayNightStop{
+			{Hour: 0, Ambient: "#00000080", SunColor: "#203040", SunDirection: [3]float32{0, -1, 0}, Intensity: 1, FogColor: "#203040", SkyZenith: "#203040", SkyHorizon: "#203040", MoonColor: "#203040", MoonDirection: &[3]float32{0, -1, 0}, MoonIntensity: new(float32(1))},
+			{Hour: 12, Ambient: "#00000000", SunColor: "#f0c080", SunDirection: [3]float32{0, -1, 0}, Intensity: 1, FogColor: "#f0c080", SkyZenith: "#f0c080", SkyHorizon: "#f0c080", MoonColor: "#f0c080"},
+		},
+	}
+	if err := gametime.ValidateDayNight(dn); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []float64{0, 3, 6, 9, 12, 17, 23.5} {
+		s := dn.Sample(h)
+		for name, got := range map[string]math3d.Vec3{"fogColor": s.FogColor, "skyZenith": s.SkyZenith, "skyHorizon": s.SkyHorizon, "moonColor": s.MoonColor} {
+			if got != s.SunColor {
+				t.Errorf("hour %v %s = %+v, want sunColor's linear %+v", h, name, got, s.SunColor)
+			}
+		}
+	}
+}
+
+func TestDayNightWithoutEnvironmentTracksSamplesUnchanged(t *testing.T) {
+	plain := loadDayNightFixture(t, "daynight.yaml")
+	def := gametime.DefaultDayNight()
+	var nilDN *gametime.DayNight
+	for step := -4; step < 100; step++ {
+		h := float64(step) * 0.25
+		for _, s := range []gametime.DayNightSample{plain.Sample(h), def.Sample(h), nilDN.Sample(h)} {
+			if s.HasFogColor || s.HasFogDensity || s.HasSkyZenith || s.HasSkyHorizon || s.HasExposure || s.HasMoon {
+				t.Fatalf("hour %v: gradient without environment fields reported a track: %+v", h, s)
+			}
+			if s.FogColor != (math3d.Vec3{}) || s.FogDensity != 0 || s.SkyZenith != (math3d.Vec3{}) || s.SkyHorizon != (math3d.Vec3{}) || s.Exposure != 0 || s.MoonColor != (math3d.Vec3{}) || s.MoonDirection != (math3d.Vec3{}) || s.MoonIntensity != 0 {
+				t.Fatalf("hour %v: gradient without environment fields set environment values: %+v", h, s)
+			}
+		}
+	}
+	// Environment tracks do not change the sun and ambient fields of the stops they sit on.
+	env := loadDayNightFixture(t, "daynight_environment.yaml")
+	stripped := &gametime.DayNight{Version: env.Version, HoursPerDay: env.HoursPerDay}
+	for _, st := range env.Stops {
+		stripped.Stops = append(stripped.Stops, gametime.DayNightStop{Hour: st.Hour, Ambient: st.Ambient, SunColor: st.SunColor, SunDirection: st.SunDirection, Intensity: st.Intensity, AmbientIntensity: st.AmbientIntensity})
+	}
+	for step := 0; step < 96; step++ {
+		h := float64(step) * 0.25
+		got, want := env.Sample(h), stripped.Sample(h)
+		if got.Ambient != want.Ambient || got.AmbientLinear != want.AmbientLinear || got.AmbientIntensity != want.AmbientIntensity || got.SunColor != want.SunColor || got.SunDirection != want.SunDirection || got.Intensity != want.Intensity {
+			t.Fatalf("hour %v: environment tracks changed the sun or ambient: %+v vs %+v", h, got, want)
+		}
+	}
+}
+
+func TestDayNightSingleStopEnvironmentTracks(t *testing.T) {
+	data := []byte("version: 1\nstops:\n  - hour: 9\n    ambient: '#ffffff00'\n    sunDirection: [0, -1, 0]\n    intensity: 1\n    fogDensity: 0.02\n    exposure: 0.5\n    moonDirection: [0, -2, 0]\n    moonIntensity: 0.3\n")
+	dn, err := gametime.ParseDayNight(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []float64{0, 9, 20} {
+		s := dn.Sample(h)
+		if !s.HasFogDensity || !near32(s.FogDensity, 0.02) || !s.HasExposure || s.Exposure != 0.5 || s.HasFogColor || s.HasSkyZenith {
+			t.Fatalf("hour %v: single-stop tracks %+v", h, s)
+		}
+		if !s.HasMoon || s.MoonDirection != (math3d.Vec3{X: 0, Y: -1, Z: 0}) || !near32(s.MoonIntensity, 0.3) || s.MoonColor != (math3d.Vec3{X: 1, Y: 1, Z: 1}) {
+			t.Fatalf("hour %v: single-stop moon %+v, want unit direction and white default color", h, s)
+		}
 	}
 }
