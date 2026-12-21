@@ -30,17 +30,24 @@
       }
     },
     "states": {
-      "description": "States are the named animation states, each playing one animation clip.",
+      "description": "States are the named animation states of the base layer.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/StateDoc"
       }
     },
     "transitions": {
-      "description": "Transitions are the directed edges evaluated in declaration order on every fixed Update step.",
+      "description": "Transitions are the directed edges evaluated on every fixed Update step, ordered by descending priority and declaration order.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/TransitionDoc"
+      }
+    },
+    "layers": {
+      "description": "Layers are optional additional concurrent state machine layers composited in declaration order on top of the base layer.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/StateMachineLayerDoc"
       }
     }
   },
@@ -51,26 +58,101 @@
   ],
   "additionalProperties": false,
   "definitions": {
-    "Blend2DDoc": {
-      "description": "Blend2DDoc selects a clip sample from a two-dimensional parameter vector.",
+    "Blend1DDoc": {
+      "description": "Blend1DDoc selects or blends clip samples along a single scalar float parameter.",
       "type": "object",
       "properties": {
-        "x": {
-          "type": "string"
-        },
-        "y": {
+        "param": {
+          "description": "Param is the declared float parameter name driving the 1D blend space.",
           "type": "string"
         },
         "mode": {
-          "type": "string"
+          "description": "Mode selects \"discrete\" (nearest sample with phase sync, default when empty) or \"blend\" (linear numeric and color blending).",
+          "type": "string",
+          "enum": [
+            "discrete",
+            "blend"
+          ]
+        },
+        "hysteresis": {
+          "description": "Hysteresis is an optional non-negative dead-band distance preventing rapid oscillation between adjacent samples in \"discrete\" mode.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
         },
         "samples": {
+          "description": "Samples are the clips placed along Param.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Blend1DSampleDoc"
+          }
+        }
+      },
+      "required": [
+        "param",
+        "samples"
+      ],
+      "additionalProperties": false
+    },
+    "Blend1DSampleDoc": {
+      "description": "Blend1DSampleDoc places one clip at Value on a Blend1DDoc's parameter axis.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "description": "Value is the sample coordinate along Param.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "clip": {
+          "description": "Clip is the project-relative path or resolver key of the animation clip resource.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "clip"
+      ],
+      "additionalProperties": false
+    },
+    "Blend2DDoc": {
+      "description": "Blend2DDoc selects or blends clip samples from a two-dimensional parameter vector.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "description": "X is the declared float parameter name for the horizontal axis.",
+          "type": "string"
+        },
+        "y": {
+          "description": "Y is the declared float parameter name for the vertical axis.",
+          "type": "string"
+        },
+        "mode": {
+          "description": "Mode selects \"discrete\" (nearest sample with phase sync, default when empty) or \"blend\" (barycentric numeric and color blending).",
+          "type": "string",
+          "enum": [
+            "discrete",
+            "blend"
+          ]
+        },
+        "hysteresis": {
+          "description": "Hysteresis is an optional non-negative dead-band distance preventing directional chatter in \"discrete\" mode.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "samples": {
+          "description": "Samples are the clips placed in the 2D parameter space.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/BlendSampleDoc"
           }
         }
       },
+      "required": [
+        "x",
+        "y",
+        "samples"
+      ],
       "additionalProperties": false
     },
     "BlendSampleDoc": {
@@ -78,19 +160,25 @@
       "type": "object",
       "properties": {
         "x": {
+          "description": "X is the sample horizontal coordinate.",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
         "y": {
+          "description": "Y is the sample vertical coordinate.",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
         "clip": {
+          "description": "Clip is the project-relative path or resolver key of the animation clip resource.",
           "type": "string"
         }
       },
+      "required": [
+        "clip"
+      ],
       "additionalProperties": false
     },
     "ParamDoc": {
@@ -136,8 +224,16 @@
           "description": "Clip is the project-relative path or resolver key of the animation clip resource played while this state is active.",
           "type": "string"
         },
+        "blend1d": {
+          "description": "Blend1D optionally makes this state a 1D blend space driven by one float parameter, instead of playing Clip. A state chooses exactly one of clip, blend1d, blend2d or states.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Blend1DDoc"
+            }
+          ]
+        },
         "blend2d": {
-          "description": "Blend2D optionally makes this state a 2D blend space that picks among clip samples by two float parameters, instead of playing Clip. A state chooses exactly one of clip, blend2d or states.",
+          "description": "Blend2D optionally makes this state a 2D blend space that picks or blends clip samples by two float parameters, instead of playing Clip. A state chooses exactly one of clip, blend1d, blend2d or states.",
           "allOf": [
             {
               "$ref": "#/definitions/Blend2DDoc"
@@ -145,7 +241,7 @@
           ]
         },
         "states": {
-          "description": "Nested optionally names a nested state machine resource this state runs, instead of playing Clip. A state chooses exactly one of clip, blend2d or states. Metadata only until nested-machine playback lands.",
+          "description": "Nested optionally names a nested state machine resource this state runs, instead of playing Clip. A state chooses exactly one of clip, blend1d, blend2d or states.",
           "type": "string"
         },
         "speed": {
@@ -176,6 +272,72 @@
       ],
       "additionalProperties": false
     },
+    "StateMachineLayerDoc": {
+      "description": "StateMachineLayerDoc declares one concurrent overlay state machine layer composited over lower layers.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Name is the unique layer identifier within the state machine, such as \"upper_body\" or \"hit_flash\".",
+          "type": "string"
+        },
+        "weight": {
+          "description": "Weight is the optional layer influence in [0, 1]; nil defaults to 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "weightParam": {
+          "description": "WeightParam optionally names a declared float parameter (clamped to [0, 1]) that drives layer weight at runtime.",
+          "type": "string"
+        },
+        "mode": {
+          "description": "Mode selects how this layer composes onto lower layers: \"replace\" (default) or \"additive\".",
+          "type": "string",
+          "enum": [
+            "replace",
+            "additive"
+          ]
+        },
+        "properties": {
+          "description": "Properties optionally restricts which track property names (such as \"tint\", \"alpha\", or \"sprite.frame\") this layer writes; empty allows all properties.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "targets": {
+          "description": "Targets optionally restricts which track target IDs (such as \"\" for self or a child object ID) this layer writes; empty allows all targets.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "entry": {
+          "description": "Entry is the name of the layer's initial state when playback starts or resets.",
+          "type": "string"
+        },
+        "states": {
+          "description": "States are the named animation states of this layer.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/StateDoc"
+          }
+        },
+        "transitions": {
+          "description": "Transitions are the directed edges evaluated on every fixed Update step for this layer.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/TransitionDoc"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "entry",
+        "states"
+      ],
+      "additionalProperties": false
+    },
     "TransitionDoc": {
       "description": "TransitionDoc declares one directed transition from From (or \"*\" for any state) to To.",
       "type": "object",
@@ -197,11 +359,11 @@
           "type": "string"
         },
         "onEnd": {
-          "description": "OnEnd fires this transition when the source state's clip finishes playing (and When, if set, is also true).",
+          "description": "OnEnd fires this transition when the source state finishes playing (and When, if set, is also true).",
           "type": "boolean"
         },
         "switch": {
-          "description": "Switch selects when the transition takes effect: \"immediate\", \"sync\" or \"atEnd\" (which, like OnEnd, waits for the source clip to finish); empty means immediate. Metadata only until runtime crossfade lands.",
+          "description": "Switch selects when and how the transition takes effect: \"immediate\" (default), \"sync\" (preserves normalized clip phase), or \"atEnd\" (waits for the source state or loop cycle to finish).",
           "type": "string",
           "enum": [
             "immediate",
@@ -210,13 +372,13 @@
           ]
         },
         "xfade": {
-          "description": "XFade is the crossfade length into the target state; must be finite and non-negative. Metadata only until runtime crossfade lands.",
+          "description": "XFade is the crossfade duration in seconds into the target state; numeric and color tracks blend linearly while discrete frames switch at midpoint.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "priority": {
-          "description": "Priority orders transitions that could fire at the same time. Metadata only until runtime travel playback lands.",
+          "description": "Priority orders transitions that could fire on the same step; higher priority wins over declaration order.",
           "type": "integer",
           "minimum": -9223372036854776000,
           "maximum": 9223372036854776000

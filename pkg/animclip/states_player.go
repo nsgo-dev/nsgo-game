@@ -1,11 +1,13 @@
 package animclip
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,10 +84,212 @@ func (r FSStates) StateMachine(path string) (*StateMachineDoc, error) {
 	return ParseStateMachine(data)
 }
 
+// StateMachineOptions configures optional resolvers and metadata when building a StateMachine.
+type StateMachineOptions struct {
+	// States resolves nested *.states.yaml documents referenced by StateDoc.Nested.
+	States StatesResolver
+	// RootPath optionally records the root state machine's path so direct self-cycles are detected at build time.
+	RootPath string
+}
+
+type stateKind uint8
+
+const (
+	stateKindClip stateKind = iota
+	stateKindBlend1D
+	stateKindBlend2D
+	stateKindNested
+)
+
 type compiledState struct {
 	doc    StateDoc
-	player *Player
+	kind   stateKind
 	speed  float64
+	player *Player
+	pose   *poseBuffer
+	blend  *blendSpaceRuntime
+	nested *StateMachine
+}
+
+func (cs *compiledState) activePlayer() *Player {
+	if cs == nil {
+		return nil
+	}
+	switch cs.kind {
+	case stateKindClip:
+		return cs.player
+	case stateKindBlend1D, stateKindBlend2D:
+		return cs.blend.activePlayer()
+	case stateKindNested:
+		return cs.nested.ActivePlayer()
+	default:
+		return nil
+	}
+}
+
+func (cs *compiledState) stateTime() time.Duration {
+	if cs == nil {
+		return 0
+	}
+	switch cs.kind {
+	case stateKindClip:
+		return cs.player.Time()
+	case stateKindBlend1D, stateKindBlend2D:
+		return cs.blend.stateTime()
+	case stateKindNested:
+		return cs.nested.StateTime()
+	default:
+		return 0
+	}
+}
+
+func (cs *compiledState) stateLength() time.Duration {
+	if cs == nil {
+		return 0
+	}
+	switch cs.kind {
+	case stateKindClip:
+		return cs.player.Length()
+	case stateKindBlend1D, stateKindBlend2D:
+		return cs.blend.stateLength()
+	case stateKindNested:
+		return cs.nested.StateLength()
+	default:
+		return 0
+	}
+}
+
+func (cs *compiledState) normalizedPhase() float64 {
+	if cs == nil {
+		return 0
+	}
+	switch cs.kind {
+	case stateKindClip:
+		length := cs.player.Length()
+		if length <= 0 {
+			return 0
+		}
+		ph := float64(cs.player.Time()) / float64(length)
+		if cs.player.Loop() {
+			return wrapUnit(ph)
+		}
+		return clampUnit(ph)
+	case stateKindBlend1D, stateKindBlend2D:
+		return cs.blend.normalizedPhase()
+	case stateKindNested:
+		return cs.nested.base.normalizedPhase()
+	default:
+		return 0
+	}
+}
+
+func (cs *compiledState) done() bool {
+	if cs == nil {
+		return false
+	}
+	switch cs.kind {
+	case stateKindClip:
+		return cs.player.Done()
+	case stateKindBlend1D, stateKindBlend2D:
+		return cs.blend.done()
+	case stateKindNested:
+		return cs.nested.StateDone()
+	default:
+		return false
+	}
+}
+
+func (cs *compiledState) setPlaying(playing bool) {
+	if cs == nil {
+		return
+	}
+	switch cs.kind {
+	case stateKindClip:
+		if playing {
+			cs.player.Play()
+		} else {
+			cs.player.Pause()
+		}
+	case stateKindBlend1D, stateKindBlend2D:
+		cs.blend.setPlaying(playing)
+	case stateKindNested:
+		if playing {
+			cs.nested.Play()
+		} else {
+			cs.nested.Pause()
+		}
+	}
+}
+
+func (cs *compiledState) currentPose() *poseBuffer {
+	if cs == nil {
+		return nil
+	}
+	switch cs.kind {
+	case stateKindClip:
+		return cs.pose
+	case stateKindBlend1D, stateKindBlend2D:
+		return cs.blend.pose()
+	case stateKindNested:
+		return cs.nested.composedPose
+	default:
+		return nil
+	}
+}
+
+func (cs *compiledState) enter(getFloat func(string) float64, parentFloats map[string]float64, parentBools map[string]bool, playing bool) {
+	cs.enterSynced(0, getFloat, parentFloats, parentBools, playing)
+}
+
+func (cs *compiledState) enterSynced(phase float64, getFloat func(string) float64, parentFloats map[string]float64, parentBools map[string]bool, playing bool) {
+	if cs == nil {
+		return
+	}
+	switch cs.kind {
+	case stateKindClip:
+		if phase <= 0 {
+			cs.player.Restart()
+		} else {
+			var ph float64
+			if cs.player.Loop() {
+				ph = wrapUnit(phase)
+			} else {
+				ph = clampUnit(phase)
+			}
+			t := time.Duration(math.Round(ph * float64(cs.player.Length())))
+			cs.player.Seek(t)
+			cs.player.Play()
+		}
+		if !playing {
+			cs.player.Pause()
+		}
+	case stateKindBlend1D, stateKindBlend2D:
+		cs.blend.enterSynced(phase, getFloat, playing)
+	case stateKindNested:
+		cs.nested.resetToEntry(parentFloats, parentBools, phase, playing)
+	}
+}
+
+func (cs *compiledState) update(dt time.Duration, getFloat func(string) float64) (loopWrapped bool) {
+	if cs == nil || dt <= 0 {
+		return false
+	}
+	switch cs.kind {
+	case stateKindClip:
+		prevTime := cs.player.Time()
+		length := cs.player.Length()
+		if cs.player.Loop() && length > 0 && prevTime+dt >= length {
+			loopWrapped = true
+		}
+		cs.player.Update(dt)
+		return loopWrapped
+	case stateKindBlend1D, stateKindBlend2D:
+		return cs.blend.update(dt, getFloat)
+	case stateKindNested:
+		return cs.nested.stepNested(dt)
+	default:
+		return false
+	}
 }
 
 type compiledTransition struct {
@@ -93,27 +297,300 @@ type compiledTransition struct {
 	cond *Condition
 }
 
+func (tr *compiledTransition) waitsForEnd() bool {
+	return tr.doc.OnEnd || tr.doc.Switch == "atEnd"
+}
+
+type activeXFade struct {
+	fromState  *compiledState
+	frozenFrom *poseBuffer
+	duration   time.Duration
+	elapsed    time.Duration
+}
+
+type stateMachineRunner struct {
+	states      map[string]*compiledState
+	transitions []compiledTransition
+	entry       string
+	current     string
+	previous    string
+	xfade       *activeXFade
+	outPose     *poseBuffer
+
+	getFloat     func(string) float64
+	getBool      func(string) bool
+	parentFloats map[string]float64
+	parentBools  map[string]bool
+	onTransition func(from, to string)
+}
+
+func (r *stateMachineRunner) activeState() *compiledState {
+	if r == nil {
+		return nil
+	}
+	return r.states[r.current]
+}
+
+func (r *stateMachineRunner) normalizedPhase() float64 {
+	if cs := r.activeState(); cs != nil {
+		return cs.normalizedPhase()
+	}
+	return 0
+}
+
+func (r *stateMachineRunner) activeDone() bool {
+	if cs := r.activeState(); cs != nil {
+		return cs.done()
+	}
+	return false
+}
+
+func (r *stateMachineRunner) isBlending() bool {
+	return r != nil && r.xfade != nil
+}
+
+func (r *stateMachineRunner) blendProgress() float64 {
+	if r == nil || r.xfade == nil || r.xfade.duration <= 0 {
+		return 1
+	}
+	return clampUnit(float64(r.xfade.elapsed) / float64(r.xfade.duration))
+}
+
+func (r *stateMachineRunner) setPlaying(playing bool) {
+	if r == nil {
+		return
+	}
+	if cs := r.activeState(); cs != nil {
+		cs.setPlaying(playing)
+	}
+	if r.xfade != nil && r.xfade.fromState != nil && r.xfade.fromState != r.activeState() {
+		r.xfade.fromState.setPlaying(playing)
+	}
+}
+
+func (r *stateMachineRunner) reset(phase float64, playing bool) {
+	if r == nil {
+		return
+	}
+	r.previous = ""
+	r.current = r.entry
+	r.xfade = nil
+	if cs := r.states[r.current]; cs != nil {
+		cs.enterSynced(phase, r.getFloat, r.parentFloats, r.parentBools, playing)
+		r.outPose.copyFrom(cs.currentPose())
+	} else {
+		r.outPose.clear()
+	}
+}
+
+func (r *stateMachineRunner) setState(name string, playing bool) bool {
+	if r == nil {
+		return false
+	}
+	cs, ok := r.states[name]
+	if !ok {
+		return false
+	}
+	prev := r.current
+	changed := name != prev
+	if changed {
+		r.previous = prev
+	}
+	r.current = name
+	r.xfade = nil
+	cs.enter(r.getFloat, r.parentFloats, r.parentBools, playing)
+	r.outPose.copyFrom(cs.currentPose())
+	if changed && r.onTransition != nil {
+		r.onTransition(prev, name)
+	}
+	return true
+}
+
+func (r *stateMachineRunner) evalTransitions(onlyOnEnd, loopWrapped, playing bool) bool {
+	cs := r.states[r.current]
+	done := cs != nil && cs.done()
+	for i := range r.transitions {
+		tr := &r.transitions[i]
+		if tr.doc.From != AnyState && tr.doc.From != r.current {
+			continue
+		}
+		if tr.doc.To == r.current {
+			continue
+		}
+		if onlyOnEnd && !tr.waitsForEnd() {
+			continue
+		}
+		if tr.doc.Switch == "atEnd" {
+			if !done && !loopWrapped {
+				continue
+			}
+		} else if tr.doc.OnEnd {
+			if !done {
+				continue
+			}
+		}
+		if tr.cond != nil && !tr.cond.Eval(r.getFloat, r.getBool) {
+			continue
+		}
+		r.executeTransition(tr, playing)
+		return true
+	}
+	return false
+}
+
+func (r *stateMachineRunner) executeTransition(tr *compiledTransition, playing bool) {
+	from := r.current
+	fromState := r.states[from]
+	fromPhase := 0.0
+	if fromState != nil {
+		fromPhase = fromState.normalizedPhase()
+	}
+
+	xfadeDur := Seconds(tr.doc.XFade)
+	if xfadeDur > 0 && fromState != nil {
+		var xf *activeXFade
+		if r.xfade != nil {
+			// Freeze the current blended pose so an interrupted crossfade never pops.
+			xf = &activeXFade{
+				frozenFrom: r.outPose.clone(),
+				duration:   xfadeDur,
+				elapsed:    0,
+			}
+		} else {
+			xf = &activeXFade{
+				fromState: fromState,
+				duration:  xfadeDur,
+				elapsed:   0,
+			}
+		}
+		r.xfade = xf
+	} else {
+		r.xfade = nil
+	}
+
+	r.previous = from
+	r.current = tr.doc.To
+	if next := r.states[r.current]; next != nil {
+		if tr.doc.Switch == "sync" {
+			next.enterSynced(fromPhase, r.getFloat, r.parentFloats, r.parentBools, playing)
+		} else {
+			next.enter(r.getFloat, r.parentFloats, r.parentBools, playing)
+		}
+		if r.xfade != nil {
+			fromPose := r.xfade.frozenFrom
+			if fromPose == nil && r.xfade.fromState != nil {
+				fromPose = r.xfade.fromState.currentPose()
+			}
+			blendTwoPoses(r.outPose, fromPose, next.currentPose(), 0)
+		} else {
+			r.outPose.copyFrom(next.currentPose())
+		}
+	}
+	if r.onTransition != nil {
+		r.onTransition(from, r.current)
+	}
+}
+
+func (r *stateMachineRunner) update(dt time.Duration, speedMult float64, playing bool) (loopWrapped bool) {
+	cs := r.states[r.current]
+	if cs == nil {
+		return false
+	}
+
+	transitioned := r.evalTransitions(false, false, playing)
+	cs = r.states[r.current]
+	if cs == nil {
+		return false
+	}
+
+	if r.xfade != nil {
+		xf := r.xfade
+		xf.elapsed += scaleStateDuration(dt, speedMult)
+		if xf.frozenFrom == nil && xf.fromState != nil && xf.fromState != cs {
+			if fromScaled := scaleStateDuration(dt, xf.fromState.speed*speedMult); fromScaled > 0 {
+				xf.fromState.update(fromScaled, r.getFloat)
+			}
+		}
+		if curScaled := scaleStateDuration(dt, cs.speed*speedMult); curScaled > 0 {
+			loopWrapped = cs.update(curScaled, r.getFloat)
+		}
+		// If a cue callback switched state mid-step via SetState, r.states[r.current] changed and already posed.
+		if r.states[r.current] == cs && r.xfade == xf {
+			alpha := clampUnit(float64(xf.elapsed) / float64(xf.duration))
+			fromPose := xf.frozenFrom
+			if fromPose == nil && xf.fromState != nil {
+				fromPose = xf.fromState.currentPose()
+			}
+			blendTwoPoses(r.outPose, fromPose, cs.currentPose(), alpha)
+			if xf.elapsed >= xf.duration {
+				r.xfade = nil
+			}
+		}
+	} else {
+		if curScaled := scaleStateDuration(dt, cs.speed*speedMult); curScaled > 0 {
+			loopWrapped = cs.update(curScaled, r.getFloat)
+		}
+		if r.states[r.current] == cs {
+			r.outPose.copyFrom(cs.currentPose())
+		}
+	}
+
+	// If the active state finished (or wrapped a loop cycle for switch: atEnd) and no transition or cue handler already switched state, take a matching end transition on this step so there is no one-step stall.
+	if !transitioned && r.states[r.current] == cs && (cs.done() || loopWrapped) {
+		r.evalTransitions(true, loopWrapped, playing)
+	}
+	return loopWrapped
+}
+
+type compiledLayer struct {
+	name            string
+	baseWeight      float64
+	weightParam     string
+	manualWeight    float64
+	hasManualWeight bool
+	mode            LayerBlendMode
+	propFilter      map[string]struct{}
+	targetFilter    map[string]struct{}
+	runner          *stateMachineRunner
+}
+
+func (l *compiledLayer) effectiveWeight(getFloat func(string) float64) float64 {
+	if l.hasManualWeight {
+		return clampUnit(l.manualWeight)
+	}
+	if l.weightParam != "" {
+		return clampUnit(getFloat(l.weightParam))
+	}
+	return clampUnit(l.baseWeight)
+}
+
 var _ sceneformat.AnimatorController = (*StateMachine)(nil)
 
 // StateMachine plays a *.states.yaml sprite animation graph on deterministic gameloop.Loop fixed steps.
 // The game (or editor preview) sets named float, bool and trigger parameters and calls Update(dt).
 type StateMachine struct {
-	// OnTransition, when set, is called synchronously whenever the machine switches states.
+	// OnTransition, when set, is called synchronously whenever the base machine switches states.
 	OnTransition func(from, to string)
-	// OnEvent, when set, is called synchronously whenever the active state's clip crosses a named cue event.
+	// OnLayerTransition, when set, is called synchronously whenever an overlay layer switches states.
+	OnLayerTransition func(layer, from, to string)
+	// OnEvent, when set, is called synchronously whenever an active clip crosses a named cue event.
 	OnEvent func(state, event string)
 
-	doc         *StateMachineDoc
-	states      map[string]*compiledState
-	transitions []compiledTransition
+	doc          *StateMachineDoc
+	base         *stateMachineRunner
+	layers       []*compiledLayer
+	layersByName map[string]*compiledLayer
+	nestedList   []*StateMachine
+
+	compositor   *poseCompositor
+	composedPose *poseBuffer
+	isChild      bool
 
 	paramTypes map[string]ParamType
 	floats     map[string]float64
 	bools      map[string]bool
 	triggers   map[string]bool
 
-	current   string
-	previous  string
 	playing   bool
 	speedMult float64
 
@@ -123,15 +600,20 @@ type StateMachine struct {
 	pendingTriggers map[string]bool
 }
 
-// NewStateMachine validates doc, resolves every state's clip through clips, builds a Player for each state bound via bind, and starts at doc.Entry (playing and posed at time 0). It refuses a document with a blend2d or nested state, which it cannot play yet.
+// NewStateMachine validates doc, resolves every state's clip (and blend1d/blend2d samples) through clips, builds players bound via bind, and starts at doc.Entry (playing and posed at time 0).
+// If doc contains nested states (StateDoc.Nested), clips may also implement StatesResolver, or callers can pass a StatesResolver explicitly via NewStateMachineWithOptions.
 func NewStateMachine(doc *StateMachineDoc, clips ClipResolver, reg *sceneformat.ComponentRegistry, bind Binder) (*StateMachine, error) {
+	var opts StateMachineOptions
+	if sr, ok := clips.(StatesResolver); ok {
+		opts.States = sr
+	}
+	return NewStateMachineWithOptions(doc, clips, reg, bind, opts)
+}
+
+// NewStateMachineWithOptions validates doc, resolves clips, blend spaces, overlay layers, and any nested state machines via opts.States (refusing nested cycles and excessive nesting depth), and starts at doc.Entry posed at time 0.
+func NewStateMachineWithOptions(doc *StateMachineDoc, clips ClipResolver, reg *sceneformat.ComponentRegistry, bind Binder, opts StateMachineOptions) (*StateMachine, error) {
 	if err := ValidateStateMachine(doc); err != nil {
 		return nil, err
-	}
-	for _, st := range doc.States {
-		if st.Blend2D != nil || st.Nested != "" {
-			return nil, fmt.Errorf("animclip: state %q is a blend2d or nested state, which StateMachine does not play yet; give it a clip", st.Name)
-		}
 	}
 	if clips == nil {
 		return nil, errors.New("animclip: nil clip resolver")
@@ -139,61 +621,297 @@ func NewStateMachine(doc *StateMachineDoc, clips ClipResolver, reg *sceneformat.
 	if bind == nil {
 		return nil, errors.New("animclip: nil binder")
 	}
+	ancestors := make(map[string]bool)
+	ancestorDocs := map[*StateMachineDoc]bool{doc: true}
+	var stack []string
+	if opts.RootPath != "" {
+		ancestors[opts.RootPath] = true
+		stack = append(stack, opts.RootPath)
+	}
+	comp := newPoseCompositor(bind)
+	sm, err := buildStateMachine(doc, clips, reg, comp, opts.States, ancestors, ancestorDocs, stack, 0, false)
+	if err != nil {
+		return nil, err
+	}
+	sm.Reset()
+	return sm, nil
+}
+
+func buildStateMachine(
+	doc *StateMachineDoc,
+	clips ClipResolver,
+	reg *sceneformat.ComponentRegistry,
+	comp *poseCompositor,
+	statesRes StatesResolver,
+	ancestors map[string]bool,
+	ancestorDocs map[*StateMachineDoc]bool,
+	stack []string,
+	depth int,
+	isChild bool,
+) (*StateMachine, error) {
 	cloned := doc.Clone()
 	paramTypes := cloned.paramTypeMap()
 
 	sm := &StateMachine{
-		doc:        cloned,
-		states:     make(map[string]*compiledState, len(cloned.States)),
-		paramTypes: paramTypes,
-		floats:     make(map[string]float64),
-		bools:      make(map[string]bool),
-		triggers:   make(map[string]bool),
-		playing:    true,
-		speedMult:  1,
+		doc:          cloned,
+		compositor:   comp,
+		composedPose: newPoseBuffer(),
+		isChild:      isChild,
+		paramTypes:   paramTypes,
+		floats:       make(map[string]float64),
+		bools:        make(map[string]bool),
+		triggers:     make(map[string]bool),
+		layersByName: make(map[string]*compiledLayer, len(cloned.Layers)),
+		playing:      true,
+		speedMult:    1,
 	}
 
-	for _, st := range cloned.States {
-		clip, err := clips.Animation(st.Clip)
-		if err != nil {
-			return nil, fmt.Errorf("animclip: state %q clip %q: %w", st.Name, st.Clip, err)
-		}
-		player, err := NewPlayer(clip, reg, bind)
-		if err != nil {
-			return nil, fmt.Errorf("animclip: state %q clip %q: %w", st.Name, st.Clip, err)
-		}
-		if st.Loop != nil {
-			player.SetLoop(*st.Loop)
-		}
-		stateName := st.Name
-		player.OnEvent = func(ev string) {
+	baseRunner, baseNested, err := buildRunner(
+		cloned.States,
+		cloned.Entry,
+		cloned.Transitions,
+		paramTypes,
+		clips,
+		reg,
+		comp,
+		statesRes,
+		ancestors,
+		ancestorDocs,
+		stack,
+		depth,
+		sm.getFloat,
+		sm.getBool,
+		sm.floats,
+		sm.bools,
+		func(from, to string) {
+			sm.emitTransition(from, to)
+		},
+		func(stateName, ev string) {
 			sm.emitClipEvent(stateName, ev)
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	sm.base = baseRunner
+	sm.nestedList = append(sm.nestedList, baseNested...)
+
+	for _, layerDoc := range cloned.Layers {
+		layerName := layerDoc.Name
+		lr, layerNested, err := buildRunner(
+			layerDoc.States,
+			layerDoc.Entry,
+			layerDoc.Transitions,
+			paramTypes,
+			clips,
+			reg,
+			comp,
+			statesRes,
+			ancestors,
+			ancestorDocs,
+			stack,
+			depth,
+			sm.getFloat,
+			sm.getBool,
+			sm.floats,
+			sm.bools,
+			func(from, to string) {
+				if sm.OnLayerTransition != nil {
+					sm.OnLayerTransition(layerName, from, to)
+				}
+			},
+			func(stateName, ev string) {
+				sm.emitClipEvent(layerName+":"+stateName, ev)
+			},
+		)
+		if err != nil {
+			return nil, fmt.Errorf("animclip: layer %q: %w", layerName, err)
 		}
+		sm.nestedList = append(sm.nestedList, layerNested...)
+
+		baseWeight := 1.0
+		if layerDoc.Weight != nil {
+			baseWeight = clampUnit(float64(*layerDoc.Weight))
+		}
+		mode := layerDoc.Mode
+		if mode == "" {
+			mode = LayerBlendReplace
+		}
+		var propFilter map[string]struct{}
+		if len(layerDoc.Properties) > 0 {
+			propFilter = make(map[string]struct{}, len(layerDoc.Properties))
+			for _, p := range layerDoc.Properties {
+				propFilter[p] = struct{}{}
+			}
+		}
+		var targetFilter map[string]struct{}
+		if len(layerDoc.Targets) > 0 {
+			targetFilter = make(map[string]struct{}, len(layerDoc.Targets))
+			for _, t := range layerDoc.Targets {
+				targetFilter[t] = struct{}{}
+			}
+		}
+		cl := &compiledLayer{
+			name:         layerName,
+			baseWeight:   baseWeight,
+			weightParam:  layerDoc.WeightParam,
+			mode:         mode,
+			propFilter:   propFilter,
+			targetFilter: targetFilter,
+			runner:       lr,
+		}
+		sm.layers = append(sm.layers, cl)
+		sm.layersByName[layerName] = cl
+	}
+
+	return sm, nil
+}
+
+func buildRunner(
+	stateDocs []StateDoc,
+	entry string,
+	transitionDocs []TransitionDoc,
+	paramTypes map[string]ParamType,
+	clips ClipResolver,
+	reg *sceneformat.ComponentRegistry,
+	comp *poseCompositor,
+	statesRes StatesResolver,
+	ancestors map[string]bool,
+	ancestorDocs map[*StateMachineDoc]bool,
+	stack []string,
+	depth int,
+	getFloat func(string) float64,
+	getBool func(string) bool,
+	parentFloats map[string]float64,
+	parentBools map[string]bool,
+	onTransition func(from, to string),
+	onEvent func(state, event string),
+) (*stateMachineRunner, []*StateMachine, error) {
+	states := make(map[string]*compiledState, len(stateDocs))
+	var nestedList []*StateMachine
+
+	for _, st := range stateDocs {
+		stateName := st.Name
 		spd := float64(st.Speed)
 		if spd <= 0 {
 			spd = 1
 		}
-		sm.states[st.Name] = &compiledState{doc: st, player: player, speed: spd}
+		switch {
+		case st.Blend1D != nil:
+			bs, err := newBlend1DRuntime(st.Blend1D, st.Loop, clips, reg, comp, func(ev string) {
+				if onEvent != nil {
+					onEvent(stateName, ev)
+				}
+			})
+			if err != nil {
+				return nil, nil, fmt.Errorf("animclip: state %q blend1d: %w", st.Name, err)
+			}
+			states[st.Name] = &compiledState{doc: st, kind: stateKindBlend1D, speed: spd, blend: bs}
+
+		case st.Blend2D != nil:
+			bs, err := newBlend2DRuntime(st.Blend2D, st.Loop, clips, reg, comp, func(ev string) {
+				if onEvent != nil {
+					onEvent(stateName, ev)
+				}
+			})
+			if err != nil {
+				return nil, nil, fmt.Errorf("animclip: state %q blend2d: %w", st.Name, err)
+			}
+			states[st.Name] = &compiledState{doc: st, kind: stateKindBlend2D, speed: spd, blend: bs}
+
+		case st.Nested != "":
+			if statesRes == nil {
+				return nil, nil, fmt.Errorf("animclip: state %q references nested state machine %q, which requires a StatesResolver", st.Name, st.Nested)
+			}
+			if ancestors[st.Nested] {
+				chain := append(slices.Clone(stack), st.Nested)
+				return nil, nil, fmt.Errorf("animclip: state %q: nested state machine cycle detected (%s)", st.Name, strings.Join(chain, " -> "))
+			}
+			if depth+1 > MaxNestedStateMachineDepth {
+				return nil, nil, fmt.Errorf("animclip: state %q (%q): nested state machine depth exceeds maximum %d", st.Name, st.Nested, MaxNestedStateMachineDepth)
+			}
+			subDoc, err := statesRes.StateMachine(st.Nested)
+			if err != nil {
+				return nil, nil, fmt.Errorf("animclip: state %q nested %q: %w", st.Name, st.Nested, err)
+			}
+			if ancestorDocs[subDoc] {
+				chain := append(slices.Clone(stack), st.Nested)
+				return nil, nil, fmt.Errorf("animclip: state %q: nested state machine cycle detected (%s)", st.Name, strings.Join(chain, " -> "))
+			}
+			if err := ValidateStateMachine(subDoc); err != nil {
+				return nil, nil, fmt.Errorf("animclip: state %q nested %q: %w", st.Name, st.Nested, err)
+			}
+			ancestors[st.Nested] = true
+			ancestorDocs[subDoc] = true
+			nextStack := append(slices.Clone(stack), st.Nested)
+			subSM, err := buildStateMachine(subDoc, clips, reg, comp, statesRes, ancestors, ancestorDocs, nextStack, depth+1, true)
+			delete(ancestors, st.Nested)
+			delete(ancestorDocs, subDoc)
+			if err != nil {
+				return nil, nil, fmt.Errorf("animclip: state %q nested %q: %w", st.Name, st.Nested, err)
+			}
+			subSM.OnEvent = func(subState, ev string) {
+				if onEvent != nil {
+					onEvent(stateName+"/"+subState, ev)
+				}
+			}
+			nestedList = append(nestedList, subSM)
+			states[st.Name] = &compiledState{doc: st, kind: stateKindNested, speed: spd, nested: subSM}
+
+		default:
+			clip, err := clips.Animation(st.Clip)
+			if err != nil {
+				return nil, nil, fmt.Errorf("animclip: state %q clip %q: %w", st.Name, st.Clip, err)
+			}
+			buf := newPoseBuffer()
+			player, err := NewPlayer(clip, reg, comp.binderFor(buf))
+			if err != nil {
+				return nil, nil, fmt.Errorf("animclip: state %q clip %q: %w", st.Name, st.Clip, err)
+			}
+			if st.Loop != nil {
+				player.SetLoop(*st.Loop)
+			}
+			player.OnEvent = func(ev string) {
+				if onEvent != nil {
+					onEvent(stateName, ev)
+				}
+			}
+			states[st.Name] = &compiledState{doc: st, kind: stateKindClip, speed: spd, player: player, pose: buf}
+		}
 	}
 
-	sm.transitions = make([]compiledTransition, len(cloned.Transitions))
-	for i, tr := range cloned.Transitions {
+	transitions := make([]compiledTransition, len(transitionDocs))
+	for i, tr := range transitionDocs {
 		var cond *Condition
 		if when := strings.TrimSpace(tr.When); when != "" {
 			var err error
 			cond, err = CompileCondition(when, paramTypes)
 			if err != nil {
-				return nil, fmt.Errorf("animclip: transition %d (%s -> %s): %w", i, tr.From, tr.To, err)
+				return nil, nil, fmt.Errorf("animclip: transition %d (%s -> %s): %w", i, tr.From, tr.To, err)
 			}
 		}
-		sm.transitions[i] = compiledTransition{doc: tr, cond: cond}
+		transitions[i] = compiledTransition{doc: tr, cond: cond}
 	}
+	// Higher priority transitions take precedence over declaration order; ties preserve declaration order.
+	slices.SortStableFunc(transitions, func(a, b compiledTransition) int {
+		return cmp.Compare(b.doc.Priority, a.doc.Priority)
+	})
 
-	sm.Reset()
-	return sm, nil
+	runner := &stateMachineRunner{
+		states:       states,
+		transitions:  transitions,
+		entry:        entry,
+		outPose:      newPoseBuffer(),
+		getFloat:     getFloat,
+		getBool:      getBool,
+		parentFloats: parentFloats,
+		parentBools:  parentBools,
+		onTransition: onTransition,
+	}
+	return runner, nestedList, nil
 }
 
-// NewAnimator builds a StateMachine for objectID in built from its built-in "animator" component, resolving the states file via states and each state's clip via clips.
+// NewAnimator builds a StateMachine for objectID in built from its built-in "animator" component, resolving the states file (and any nested state machines) via states and each state's clip via clips.
 func NewAnimator(built *sceneformat.BuiltScene, objectID string, states StatesResolver, clips ClipResolver, reg *sceneformat.ComponentRegistry) (*StateMachine, error) {
 	if built == nil {
 		return nil, errors.New("animclip: nil built scene")
@@ -219,7 +937,10 @@ func NewAnimator(built *sceneformat.BuiltScene, objectID string, states StatesRe
 	if err != nil {
 		return nil, fmt.Errorf("animclip: object %q animator states %q: %w", objectID, cfg.States, err)
 	}
-	sm, err := NewStateMachine(doc, clips, reg, BindScene(built, objectID))
+	sm, err := NewStateMachineWithOptions(doc, clips, reg, BindScene(built, objectID), StateMachineOptions{
+		States:   states,
+		RootPath: cfg.States,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -281,60 +1002,142 @@ func Connect(sm *StateMachine, signals *sceneformat.Signals, objectID string) er
 // Doc returns a copy of the StateMachineDoc this player runs.
 func (sm *StateMachine) Doc() *StateMachineDoc { return sm.doc.Clone() }
 
-// State returns the name of the currently active state.
-func (sm *StateMachine) State() string { return sm.current }
+// State returns the name of the currently active state on the base layer.
+func (sm *StateMachine) State() string { return sm.base.current }
 
-// PreviousState returns the name of the state active before the last transition, or "" before any transition has fired.
-func (sm *StateMachine) PreviousState() string { return sm.previous }
+// PreviousState returns the name of the state active before the last transition on the base layer, or "" before any transition has fired.
+func (sm *StateMachine) PreviousState() string { return sm.base.previous }
 
-// ActivePlayer returns the clip Player of the currently active state, or nil.
+// IsBlending reports whether the base layer is currently executing a crossfade transition.
+func (sm *StateMachine) IsBlending() bool { return sm.base.isBlending() }
+
+// BlendProgress returns the base layer's normalized crossfade progress in [0, 1], or 1 when not crossfading.
+func (sm *StateMachine) BlendProgress() float64 { return sm.base.blendProgress() }
+
+// NestedMachine returns the active nested *StateMachine when the current base state is a nested state, or nil otherwise.
+func (sm *StateMachine) NestedMachine() *StateMachine {
+	if cs := sm.base.activeState(); cs != nil && cs.kind == stateKindNested {
+		return cs.nested
+	}
+	return nil
+}
+
+// ActiveStatePath returns the active state path joined with "/" through any nested sub-machines (for example "combat/strike", or "idle" for a non-nested state).
+func (sm *StateMachine) ActiveStatePath() string {
+	cur := sm.State()
+	if sub := sm.NestedMachine(); sub != nil {
+		if subPath := sub.ActiveStatePath(); subPath != "" {
+			return cur + "/" + subPath
+		}
+	}
+	return cur
+}
+
+// LayerCount returns the number of overlay layers declared in the state machine.
+func (sm *StateMachine) LayerCount() int { return len(sm.layers) }
+
+// LayerNames returns the overlay layer names in declaration order.
+func (sm *StateMachine) LayerNames() []string {
+	if len(sm.layers) == 0 {
+		return nil
+	}
+	out := make([]string, len(sm.layers))
+	for i, l := range sm.layers {
+		out[i] = l.name
+	}
+	return out
+}
+
+// LayerState returns the currently active state of the named overlay layer, or "" when no such layer exists.
+func (sm *StateMachine) LayerState(layer string) string {
+	if l := sm.layersByName[layer]; l != nil {
+		return l.runner.current
+	}
+	return ""
+}
+
+// SetLayerState immediately switches the named overlay layer to state, re-composites, and flushes. Returns false when layer or state does not exist.
+func (sm *StateMachine) SetLayerState(layer, state string) bool {
+	l := sm.layersByName[layer]
+	if l == nil {
+		return false
+	}
+	if !l.runner.setState(state, sm.playing) {
+		return false
+	}
+	sm.composeAndFlush()
+	return true
+}
+
+// LayerWeight returns the effective blend weight in [0, 1] of the named overlay layer, or 0 when absent.
+func (sm *StateMachine) LayerWeight(layer string) float64 {
+	if l := sm.layersByName[layer]; l != nil {
+		return l.effectiveWeight(sm.getFloat)
+	}
+	return 0
+}
+
+// SetLayerWeight overrides the runtime blend weight (clamped to [0, 1]) of the named overlay layer and re-composites. Non-finite values and unknown layer names are ignored.
+func (sm *StateMachine) SetLayerWeight(layer string, weight float64) {
+	l := sm.layersByName[layer]
+	if l == nil || math.IsNaN(weight) || math.IsInf(weight, 0) {
+		return
+	}
+	l.manualWeight = clampUnit(weight)
+	l.hasManualWeight = true
+	sm.composeAndFlush()
+}
+
+// ActivePlayer returns the clip Player of the currently active state (or dominant sample / active nested clip), or nil.
 func (sm *StateMachine) ActivePlayer() *Player {
-	if cs := sm.states[sm.current]; cs != nil {
-		return cs.player
+	if cs := sm.base.activeState(); cs != nil {
+		return cs.activePlayer()
 	}
 	return nil
 }
 
 // StateTime returns the active clip's current playback time.
 func (sm *StateMachine) StateTime() time.Duration {
-	if p := sm.ActivePlayer(); p != nil {
-		return p.Time()
+	if cs := sm.base.activeState(); cs != nil {
+		return cs.stateTime()
 	}
 	return 0
 }
 
 // StateLength returns the active clip's total length.
 func (sm *StateMachine) StateLength() time.Duration {
-	if p := sm.ActivePlayer(); p != nil {
-		return p.Length()
+	if cs := sm.base.activeState(); cs != nil {
+		return cs.stateLength()
 	}
 	return 0
 }
 
-// StateDone reports whether the active non-looping clip has played to its end.
+// StateDone reports whether the active non-looping state (including a nested sub-machine that reached a terminal finished state) has played to its end.
 func (sm *StateMachine) StateDone() bool {
-	if p := sm.ActivePlayer(); p != nil {
-		return p.Done()
+	if sm.base.isBlending() {
+		return false
 	}
-	return false
+	return sm.base.activeDone()
 }
 
 // Playing reports whether playback advances on Update.
 func (sm *StateMachine) Playing() bool { return sm.playing }
 
-// Play resumes fixed-step playback.
+// Play resumes fixed-step playback on the base machine and all layers.
 func (sm *StateMachine) Play() {
 	sm.playing = true
-	if p := sm.ActivePlayer(); p != nil {
-		p.Play()
+	sm.base.setPlaying(true)
+	for _, l := range sm.layers {
+		l.runner.setPlaying(true)
 	}
 }
 
-// Pause halts playback at the current state and time.
+// Pause halts playback at the current state and time on the base machine and all layers.
 func (sm *StateMachine) Pause() {
 	sm.playing = false
-	if p := sm.ActivePlayer(); p != nil {
-		p.Pause()
+	sm.base.setPlaying(false)
+	for _, l := range sm.layers {
+		l.runner.setPlaying(false)
 	}
 }
 
@@ -349,8 +1152,21 @@ func (sm *StateMachine) SetSpeed(speed float64) {
 // Speed returns the global playback speed multiplier.
 func (sm *StateMachine) Speed() float64 { return sm.speedMult }
 
-// Reset restores all parameters to their defaults, clears triggers, re-enters doc.Entry and poses frame 0.
+// Reset restores all parameters to their defaults, clears triggers, resets all overlay layers and nested machines, re-enters doc.Entry and poses frame 0.
 func (sm *StateMachine) Reset() {
+	sm.initDefaultParams()
+	for _, l := range sm.layers {
+		l.hasManualWeight = false
+		l.manualWeight = 0
+	}
+	sm.base.reset(0, sm.playing)
+	for _, l := range sm.layers {
+		l.runner.reset(0, sm.playing)
+	}
+	sm.composeAndFlush()
+}
+
+func (sm *StateMachine) initDefaultParams() {
 	clear(sm.floats)
 	clear(sm.bools)
 	clear(sm.triggers)
@@ -373,57 +1189,67 @@ func (sm *StateMachine) Reset() {
 			sm.triggers[p.Name] = false
 		}
 	}
-	sm.previous = ""
-	sm.current = sm.doc.Entry
-	if cs := sm.states[sm.current]; cs != nil {
-		cs.player.Restart()
-		if !sm.playing {
-			cs.player.Pause()
-		}
-	}
 }
 
-// SetState switches immediately to state name, restarting its clip from time 0 and posing frame 0.
+func (sm *StateMachine) resetToEntry(parentFloats map[string]float64, parentBools map[string]bool, phase float64, playing bool) {
+	sm.playing = playing
+	sm.initDefaultParams()
+	for k, v := range parentFloats {
+		if sm.paramTypes[k] == ParamFloat {
+			sm.floats[k] = v
+		}
+	}
+	for k, v := range parentBools {
+		if sm.paramTypes[k] == ParamBool {
+			sm.bools[k] = v
+		}
+	}
+	for _, l := range sm.layers {
+		l.hasManualWeight = false
+		l.manualWeight = 0
+	}
+	sm.base.reset(phase, playing)
+	for _, l := range sm.layers {
+		l.runner.reset(phase, playing)
+	}
+	sm.composePose()
+}
+
+// SetState switches immediately to state name on the base layer, cancelling any active crossfade, restarting its state from time 0 and posing frame 0.
 // When switching to a different state, OnTransition and any connected "animator.stateChanged" signal fire.
-// Returns false when name is not a state in the machine.
+// Returns false when name is not a state in the base machine.
 func (sm *StateMachine) SetState(name string) bool {
-	cs, ok := sm.states[name]
-	if !ok {
+	if !sm.base.setState(name, sm.playing) {
 		return false
 	}
-	prev := sm.current
-	changed := name != prev
-	if changed {
-		sm.previous = prev
-	}
-	sm.current = name
-	cs.player.Restart()
-	if !sm.playing {
-		cs.player.Pause()
-	}
-	if changed {
-		sm.emitTransition(prev, name)
-	}
+	sm.composeAndFlush()
 	return true
 }
 
-// SetFloat sets a declared float parameter to v. Non-finite values and unknown/non-float names are ignored.
+// SetFloat sets a declared float parameter to v (forwarding to nested sub-machines that declare the same parameter). Non-finite values and unknown/non-float names are ignored.
 func (sm *StateMachine) SetFloat(name string, v float64) {
-	if sm.paramTypes[name] != ParamFloat || math.IsNaN(v) || math.IsInf(v, 0) {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return
 	}
-	sm.floats[name] = v
+	if sm.paramTypes[name] == ParamFloat {
+		sm.floats[name] = v
+	}
+	for _, sub := range sm.nestedList {
+		sub.SetFloat(name, v)
+	}
 }
 
 // Float returns the current value of float parameter name, or 0 when unset.
 func (sm *StateMachine) Float(name string) float64 { return sm.floats[name] }
 
-// SetBool sets a declared bool parameter to v. Unknown/non-bool names are ignored.
+// SetBool sets a declared bool parameter to v (forwarding to nested sub-machines that declare the same parameter). Unknown/non-bool names are ignored.
 func (sm *StateMachine) SetBool(name string, v bool) {
-	if sm.paramTypes[name] != ParamBool {
-		return
+	if sm.paramTypes[name] == ParamBool {
+		sm.bools[name] = v
 	}
-	sm.bools[name] = v
+	for _, sub := range sm.nestedList {
+		sub.SetBool(name, v)
+	}
 }
 
 // Bool returns the current value of bool or trigger parameter name.
@@ -434,27 +1260,31 @@ func (sm *StateMachine) Bool(name string) bool {
 	return sm.bools[name]
 }
 
-// Trigger pulses a declared trigger parameter for the next Update step.
+// Trigger pulses a declared trigger parameter for the next Update step (forwarding to nested sub-machines that declare the same trigger).
 func (sm *StateMachine) Trigger(name string) {
-	if sm.paramTypes[name] != ParamTrigger {
-		return
-	}
-	sm.triggers[name] = true
-	if sm.updating {
-		if sm.pendingTriggers == nil {
-			sm.pendingTriggers = make(map[string]bool)
+	if sm.paramTypes[name] == ParamTrigger {
+		sm.triggers[name] = true
+		if sm.updating {
+			if sm.pendingTriggers == nil {
+				sm.pendingTriggers = make(map[string]bool)
+			}
+			sm.pendingTriggers[name] = true
 		}
-		sm.pendingTriggers[name] = true
+	}
+	for _, sub := range sm.nestedList {
+		sub.Trigger(name)
 	}
 }
 
 // ResetTrigger clears a latched trigger parameter before Update consumes it.
 func (sm *StateMachine) ResetTrigger(name string) {
-	if sm.paramTypes[name] != ParamTrigger {
-		return
+	if sm.paramTypes[name] == ParamTrigger {
+		sm.triggers[name] = false
+		delete(sm.pendingTriggers, name)
 	}
-	sm.triggers[name] = false
-	delete(sm.pendingTriggers, name)
+	for _, sub := range sm.nestedList {
+		sub.ResetTrigger(name)
+	}
 }
 
 // Params returns a snapshot map of all declared parameters and their current values.
@@ -473,11 +1303,25 @@ func (sm *StateMachine) Params() map[string]any {
 	return out
 }
 
-// Update advances the state machine by one fixed step dt: evaluates transitions in declaration order, advances the active clip player (firing clip events), checks clip-end transitions if the clip finished on this step, and resets all trigger pulses at the end of the step.
+// Update advances the state machine by one fixed step dt: evaluates transitions ordered by descending priority, advances active clips, blend spaces, crossfades, nested sub-machines, and overlay layers, composites and flushes the final pose, checks end transitions, and resets trigger pulses at step end.
 func (sm *StateMachine) Update(dt time.Duration) {
 	if !sm.playing || dt <= 0 {
 		return
 	}
+	sm.stepInternal(dt)
+	sm.composeAndFlush()
+}
+
+func (sm *StateMachine) stepNested(dt time.Duration) bool {
+	if !sm.playing || dt <= 0 {
+		return false
+	}
+	wrapped := sm.stepInternal(dt)
+	sm.composePose()
+	return wrapped
+}
+
+func (sm *StateMachine) stepInternal(dt time.Duration) (baseLoopWrapped bool) {
 	sm.updating = true
 	defer func() {
 		sm.updating = false
@@ -486,67 +1330,46 @@ func (sm *StateMachine) Update(dt time.Duration) {
 			sm.triggers[k] = true
 		}
 		clear(sm.pendingTriggers)
+		// Clear triggers on inactive nested sub-machines so unused pulses do not linger across steps.
+		activeNested := sm.NestedMachine()
+		for _, sub := range sm.nestedList {
+			if sub != activeNested {
+				sub.clearTriggersRecursive()
+			}
+		}
 	}()
 
-	cs := sm.states[sm.current]
-	if cs == nil {
-		return
+	baseLoopWrapped = sm.base.update(dt, sm.speedMult, sm.playing)
+	for _, l := range sm.layers {
+		l.runner.update(dt, sm.speedMult, sm.playing)
 	}
+	return baseLoopWrapped
+}
 
-	transitioned := sm.evalTransitions(false)
-	cs = sm.states[sm.current]
-	if cs == nil {
-		return
-	}
-
-	var scaled time.Duration
-	scaledF := math.Round(float64(dt) * cs.speed * sm.speedMult)
-	if scaledF >= float64(math.MaxInt64) {
-		scaled = time.Duration(math.MaxInt64)
-	} else if scaledF > 0 {
-		scaled = time.Duration(scaledF)
-	}
-	if scaled > 0 {
-		cs.player.Update(scaled)
-	}
-
-	// If a non-looping clip reached its end during this step and no transition already fired (and no cue handler already switched state), take a matching onEnd transition immediately so there is no one-step stall.
-	if !transitioned && sm.states[sm.current] == cs && cs.player.Done() {
-		sm.evalTransitions(true)
+func (sm *StateMachine) clearTriggersRecursive() {
+	sm.clearTriggers()
+	clear(sm.pendingTriggers)
+	for _, sub := range sm.nestedList {
+		sub.clearTriggersRecursive()
 	}
 }
 
-func (sm *StateMachine) evalTransitions(onlyOnEnd bool) bool {
-	cs := sm.states[sm.current]
-	done := cs != nil && cs.player.Done()
-	for i := range sm.transitions {
-		tr := &sm.transitions[i]
-		if tr.doc.From != AnyState && tr.doc.From != sm.current {
+func (sm *StateMachine) composePose() {
+	sm.composedPose.copyFrom(sm.base.outPose)
+	for _, l := range sm.layers {
+		w := l.effectiveWeight(sm.getFloat)
+		if w <= 0 {
 			continue
 		}
-		if tr.doc.To == sm.current {
-			continue
-		}
-		if onlyOnEnd && !tr.doc.OnEnd {
-			continue
-		}
-		if tr.doc.OnEnd && !done {
-			continue
-		}
-		if tr.cond != nil && !tr.cond.Eval(sm.getFloat, sm.getBool) {
-			continue
-		}
-		from := sm.current
-		sm.previous = from
-		sm.current = tr.doc.To
-		if next := sm.states[sm.current]; next != nil {
-			next.player.Restart()
-		}
-		clear(sm.pendingTriggers)
-		sm.emitTransition(from, sm.current)
-		return true
+		applyLayerPose(sm.composedPose, l.runner.outPose, w, l.mode, l.propFilter, l.targetFilter)
 	}
-	return false
+}
+
+func (sm *StateMachine) composeAndFlush() {
+	sm.composePose()
+	if !sm.isChild && sm.compositor != nil {
+		sm.compositor.flush(sm.composedPose)
+	}
 }
 
 func (sm *StateMachine) emitTransition(from, to string) {
@@ -588,4 +1411,18 @@ func (sm *StateMachine) clearTriggers() {
 	for k := range maps.Keys(sm.triggers) {
 		sm.triggers[k] = false
 	}
+}
+
+func scaleStateDuration(dt time.Duration, factor float64) time.Duration {
+	if dt <= 0 || math.IsNaN(factor) || math.IsInf(factor, 0) || factor <= 0 {
+		return 0
+	}
+	scaledF := math.Round(float64(dt) * factor)
+	if scaledF >= float64(math.MaxInt64) {
+		return time.Duration(math.MaxInt64)
+	}
+	if scaledF <= 0 {
+		return 0
+	}
+	return time.Duration(scaledF)
 }

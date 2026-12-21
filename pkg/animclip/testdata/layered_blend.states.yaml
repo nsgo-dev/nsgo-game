@@ -1,0 +1,90 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/states.v1.json
+version: 1
+name: HeroLayered
+entry: locomotion
+parameters:
+  - name: face.x
+    type: float
+    default: 1
+  - name: face.y
+    type: float
+  - name: speed
+    type: float
+  - name: attack
+    type: trigger
+  - name: flash_weight
+    type: float
+  - name: hurt
+    type: trigger
+states:
+  - name: locomotion
+    blend2d:
+      x: face.x
+      "y": face.y
+      mode: discrete
+      hysteresis: 0.15
+      samples:
+        - x: 1
+          "y": 0
+          clip: anim/walk_right.animation.yaml
+        - x: -1
+          "y": 0
+          clip: anim/walk_left.animation.yaml
+        - x: 0
+          "y": 1
+          clip: anim/walk_down.animation.yaml
+        - x: 0
+          "y": -1
+          clip: anim/walk_up.animation.yaml
+  - name: sprint
+    blend1d:
+      param: speed
+      mode: blend
+      samples:
+        - value: 0
+          clip: anim/walk_right.animation.yaml
+        - value: 1
+          clip: anim/run_right.animation.yaml
+  - name: combat
+    states: anim/combat.states.yaml
+transitions:
+  - from: locomotion
+    to: sprint
+    when: speed > 0.5
+    switch: sync
+    xfade: 0.15
+    priority: 1
+  - from: sprint
+    to: locomotion
+    when: speed <= 0.5
+    switch: sync
+    xfade: 0.15
+  - from: '*'
+    to: combat
+    when: attack
+    priority: 10
+  - from: combat
+    to: locomotion
+    switch: atEnd
+layers:
+  - name: hit_flash
+    weight: 0.5
+    weightParam: flash_weight
+    mode: additive
+    properties:
+      - tint
+    targets:
+      - ""
+    entry: clear
+    states:
+      - name: clear
+        clip: anim/flash_clear.animation.yaml
+      - name: flash
+        clip: anim/flash_red.animation.yaml
+    transitions:
+      - from: clear
+        to: flash
+        when: hurt
+      - from: flash
+        to: clear
+        switch: atEnd
