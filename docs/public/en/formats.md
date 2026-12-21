@@ -6066,7 +6066,7 @@ These are read as the tools that make them write them, never converted into a fo
 
 | Files | Read by | Guide |
 | --- | --- | --- |
-| glTF 2.0 (`.gltf` with its buffers, or `.glb`), including Draco and meshopt compression; OBJ (`.obj`), STL (`.stl`), and PLY (`.ply`) model files | `gltf.Load`, `gltf.LoadFS`, `gltf.LoadModelFS`, `gltf.LoadPLY` | [3D Models from Blender](3d-models-blender.md) |
+| glTF 2.0 (`.gltf` with its buffers, or `.glb`), including Draco and meshopt compression; OBJ (`.obj`), STL (`.stl`), PLY (`.ply`), and FBX (`.fbx`, binary v7100–v7700 and ASCII) model files | `gltf.Load`, `gltf.LoadFS`, `gltf.LoadModelFS`, `gltf.LoadPLY`, `gltf.LoadFBX` | [3D Models from Blender](3d-models-blender.md) |
 
 <!-- format: world3d -->
 ### Grid map mesh library

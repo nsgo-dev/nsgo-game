@@ -5,7 +5,7 @@ group: 3D 与实时渲染
 order: 94
 ---
 
-在 Blender 4.x 中准备静态、蒙皮和带动画的 3D 模型，或将 FBX 资产转换为符合 NSGo 3D 约定的 glTF 2.0（`.glb`/`.gltf`）。场景文件与 `gltf.LoadModelFS` 也可以直接加载 OBJ+MTL、STL 和 PLY，且 `pkg/gltf` 提供纯 Go 的 `ExportOBJ`、`ExportSTL` 与 `ExportPLY` 导出器；发布时仍推荐使用 `.glb`。
+在 Blender 4.x 中准备静态、蒙皮和带动画的 3D 模型，或将 FBX 资产转换为符合 NSGo 3D 约定的 glTF 2.0（`.glb`/`.gltf`）。场景文件与 `gltf.LoadModelFS` 也可以直接加载 OBJ+MTL、STL、PLY 和 FBX，且 `pkg/gltf` 提供纯 Go 的 `ExportOBJ`、`ExportSTL` 与 `ExportPLY` 导出器；发布时仍推荐使用 `.glb`。
 
 > NSGo 的 3D 渲染层位于[概览](index.md)中的阶段 2（[nsgo#1059](https://github.com/nsgo-dev/nsgo/issues/1059)）。本页给出统一的坐标、导出与 glTF 2.0 资产约定，便于提前制作、批量转换与校验 3D 模型，避免后续返工重导。
 
@@ -124,7 +124,9 @@ Blender 合成器中由 Ellipse Mask、Blur 和 Mix 组成的暗角，可以映�
 
 ## 从其他工具转换 FBX 与 OBJ
 
-来自 Maya、3ds Max、ZBrush、Mixamo 或素材商店的模型通常是 `.fbx` 或 `.obj`，经常带有**厘米单位**（放大了 `100×`）或 **Z-up 朝向**。条件允许时，发布前把它们转换为 `.glb`。`gltf.LoadModelFS` 可以直接解析 OBJ+MTL、STL 和 PLY（ASCII 及二进制小端/大端网格与点云），FBX 仍需转换。
+来自 Maya、3ds Max、ZBrush、Mixamo 或素材商店的模型通常是 `.fbx` 或 `.obj`，经常带有**厘米单位**（放大了 `100×`）或 **Z-up 朝向**。条件允许时，发布前把它们转换为 `.glb`。`gltf.LoadModelFS` 可以用纯 Go 直接解析 OBJ+MTL、STL、PLY（ASCII 及二进制小端/大端网格与点云）和 FBX（支持含 zlib 压缩数组的二进制 v7100–v7700 及 ASCII 格式，也可直接调用 `gltf.LoadFBX`、`LoadFBXBytes`、`LoadFBXFS`）。
+
+直接加载 FBX 时，导入器会读取 `GlobalSettings`（`UpAxis`、`FrontAxis`、`CoordAxis`、符号与 `UnitScaleFactor`，默认 `1.0` 厘米 → `0.01` 米）并将场景归一化为 glTF 右手 Y-up 米制坐标（左手系导出会自动翻转三角形绕序），同时遵循 `PreRotation`、`PostRotation`、`RotationOrder`、旋转/缩放枢轴以及 `GeometricTranslation`/`GeometricRotation`/`GeometricScaling`。导入器会对四边形和凹多边形做三角剖分，保留显式法线或在缺省时按 `LayerElementSmoothing` 生成面积加权平滑/平面法线，对多套 UV（`TEXCOORD_0`/`TEXCOORD_1`）翻转 V 轴，读取 `COLOR_0` 与多材质面映射，转换 Phong/Lambert/PBR 材质参数及内嵌 `Video` `Content` 或外部 PNG/JPEG/WebP 贴图（支持 `EXT_texture_webp` 与 `KHR_texture_transform`），将骨骼 `Skin`/`Cluster` 权重归一化为每顶点最多 4 根骨骼，并将 `BlendShape` 变形目标及 `AnimationStack` 的 TRS/`DeformPercent` 轨道转为 glTF 动画。
 
 直接加载 OBJ 时，导入器会保留文件中已有的法线（`vn`）。如果 OBJ 省略了法线，处于同一非零平滑组（`s <group>` 或 `s on`）的面会按面积加权生成平滑顶点法线，而 `s off`、`s 0` 以及不同平滑组边界处的面会拆分为带平面法线的硬边。MTL 导入支持 `Kd`、`d`/`Tr`、`Ke`、`Pr`/`Pm`（省略 `Pr` 时自动回退到 `Ns`/`Ks` 计算粗糙度）、PNG/JPEG/WebP 贴图（`map_Kd`、`map_Ke`、与基础色 Alpha 合并的 `map_d`、带 `-bm` 的 `map_Bump`/`bump`/`norm` 以及 `map_Pr`/`map_Pm`），以及映射到 `KHR_texture_transform` 的 `-s`/`-o` UV 变换选项。需要与外部工具交换 `*gltf.Document` 资产时，可使用 `gltf.ExportOBJ`（附带 `.mtl`）、`gltf.ExportSTL`（二进制或 ASCII）或 `gltf.ExportPLY`（ASCII 或二进制小端/大端网格与点云）。
 

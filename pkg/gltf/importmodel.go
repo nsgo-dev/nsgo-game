@@ -21,16 +21,17 @@ import (
 	"github.com/udhos/gwob"
 )
 
-// LoadModelFS loads a glTF, OBJ, STL, or PLY model from fsys by the extension of path, in any case. A .gltf or .glb file loads with LoadFS. An OBJ, STL, or PLY file is converted to an in-memory glTF document, so downstream scene, renderer, physics and navmesh code keep one model contract:
+// LoadModelFS loads a glTF, OBJ, STL, PLY, or FBX model from fsys by the extension of path, in any case. A .gltf or .glb file loads with LoadFS. An OBJ, STL, PLY, or FBX file is converted to an in-memory glTF document, so downstream scene, renderer, physics and navmesh code keep one model contract:
 //
 //   - OBJ: each o or g statement becomes a node with a mesh of the same name, and each material the object uses becomes one primitive of that mesh. Faces without vn get area-weighted smooth normals across faces sharing a non-zero smoothing group (s <group> or s on), and flat face normals for s off, s 0, or across smoothing-group boundaries. Texture coordinates are flipped from OBJ's bottom-left origin to glTF's top-left one. The mtllib file is resolved relative to the .obj, and its Kd, d or Tr, Ke, Pr and Pm become baseColorFactor, alpha (with alphaMode BLEND below 1), emissiveFactor, roughnessFactor (falling back from Ns/Ks when Pr is omitted, or 1 when all are absent) and metallicFactor (0 when absent), all clamped to [0, 1]. Its maps are PNG, JPEG, or WebP images resolved relative to the .mtl: map_Kd becomes baseColorTexture (combined with map_d opacity into alpha with alphaMode BLEND when map_d is set); map_Ke becomes emissiveTexture (with emissiveFactor defaulting to white when Ke is absent); map_Bump, bump or norm becomes normalTexture (with -bm as scale); map_Pr and map_Pm, greyscale images of one size, are packed into one PNG as the green and blue channels of metallicRoughnessTexture. Texture map options -s uScale vScale [wScale] and -o uOffset vOffset [wOffset] map to KHR_texture_transform.
 //   - STL, ASCII or binary: one node and mesh named after the file, with flat normals derived from each facet's winding (the facet normals in the file are ignored).
 //   - PLY, ASCII or binary (little- or big-endian): one node and mesh named after the file, supporting triangle/polygon meshes (fan-triangulated) and point clouds (ModePoints when 0 faces), with POSITION, optional NORMAL, COLOR_0, TEXCOORD_0, and custom scalar attributes.
+//   - FBX, binary (v7100–v7700, including zlib-compressed arrays) or ASCII: normalized from GlobalSettings axes and UnitScaleFactor (default 1 cm = 0.01 m) to glTF right-handed Y-up meters, with triangulated polygons, normals (or smoothing-group/flat normals when omitted), multi-set UVs (V-flipped), vertex colors, multi-material primitives, Phong/Lambert/PBR materials with embedded Video Content or external PNG/JPEG/WebP textures, node hierarchies (including PreRotation/PostRotation/RotationOrder/pivots/geometric transforms), skeletal skins (top-4 normalized joints), BlendShape morph targets, and keyframe TRS and morph-weight animations.
 //
-// No unit or axis conversion is applied. A malformed file, a missing .mtl or texture, and a face that mixes vertices with and without texture coordinates or normals are errors naming the file and the line or byte offset.
+// No unit or axis conversion is applied to OBJ, STL, or PLY. A malformed file, a missing .mtl or texture, and a face that mixes vertices with and without texture coordinates or normals are errors naming the file and the line or byte offset.
 func LoadModelFS(fsys fs.FS, path string) (*Document, error) {
 	ext := strings.ToLower(pathpkg.Ext(path))
-	if ext != ".obj" && ext != ".stl" && ext != ".ply" {
+	if ext != ".obj" && ext != ".stl" && ext != ".ply" && ext != ".fbx" {
 		return LoadFS(fsys, path)
 	}
 	if fsys == nil {
@@ -38,6 +39,9 @@ func LoadModelFS(fsys fs.FS, path string) (*Document, error) {
 	}
 	if ext == ".ply" {
 		return LoadPLYFS(fsys, path)
+	}
+	if ext == ".fbx" {
+		return LoadFBXFS(fsys, path)
 	}
 	data, err := fs.ReadFile(fsys, path)
 	if err != nil {
