@@ -46,11 +46,13 @@ type Mesh struct {
 	LinearColors []math3d.Vec4
 	Tangents     []math3d.Vec4
 	UV2s         []math3d.Vec2
+	// ExtraUVs holds the UV sets after UVs and UV2s, ExtraUVs[i] being glTF TEXCOORD_(i+2), such as the piece index and pivot vertex animation textures keep in a third and fourth set. Each set is empty or has one entry per position. The GPU draw paths ignore them; [Mesh.GenerateNormals] and render3d.SplitMeshSpatialXZ carry them to the vertices they make, while [Mesh.Subdivide], render3d.SimplifyMesh and the other operations that build new vertices drop them.
+	ExtraUVs [][]math3d.Vec2
 	// Custom holds application-specific per-vertex attributes by name, such as a baked dirt or wind mask, which glTF writes as accessors named with a leading underscore (_DIRT, _WIND). Each name must start with an underscore. The GPU draw paths ignore them; [Mesh.GenerateNormals] and render3d.SplitMeshSpatialXZ carry them to the vertices they make, while [Mesh.Subdivide], render3d.SimplifyMesh and the other operations that build new vertices drop them.
 	Custom map[string]VertexAttribute
 }
 
-// Validate reports whether m can be uploaded: at least one triangle, normals, UVs, colors, linear colors, tangents and UV2s that are each empty or match the position count, finite attribute values, custom attributes that [VertexAttribute.Validate] accepts for the position count under names starting with an underscore, an index count (or, without indices, a vertex count) that is a multiple of three, and every index in range. Every error wraps [ErrInvalidMesh].
+// Validate reports whether m can be uploaded: at least one triangle, normals, UVs, colors, linear colors, tangents, UV2s and extra UV sets that are each empty or match the position count, finite attribute values, custom attributes that [VertexAttribute.Validate] accepts for the position count under names starting with an underscore, an index count (or, without indices, a vertex count) that is a multiple of three, and every index in range. Every error wraps [ErrInvalidMesh].
 func (m Mesh) Validate() error {
 	n := len(m.Positions)
 	if n == 0 {
@@ -76,6 +78,11 @@ func (m Mesh) Validate() error {
 	}
 	if len(m.UV2s) != 0 && len(m.UV2s) != n {
 		return fmt.Errorf("%w: %d UV2s for %d positions", ErrInvalidMesh, len(m.UV2s), n)
+	}
+	for k, set := range m.ExtraUVs {
+		if len(set) != 0 && len(set) != n {
+			return fmt.Errorf("%w: %d extra UVs in set %d for %d positions", ErrInvalidMesh, len(set), k, n)
+		}
 	}
 	for i, p := range m.Positions {
 		if !finite3(p) {
@@ -105,6 +112,13 @@ func (m Mesh) Validate() error {
 	for i, uv := range m.UV2s {
 		if !finite(uv.X) || !finite(uv.Y) {
 			return fmt.Errorf("%w: UV2 %d is not finite", ErrInvalidMesh, i)
+		}
+	}
+	for k, set := range m.ExtraUVs {
+		for i, uv := range set {
+			if !finite(uv.X) || !finite(uv.Y) {
+				return fmt.Errorf("%w: extra UV %d in set %d is not finite", ErrInvalidMesh, i, k)
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(m.Custom)) {

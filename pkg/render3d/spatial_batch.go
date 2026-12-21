@@ -38,7 +38,7 @@ type SpatialMeshChunk struct {
 // SplitMeshSpatialXZ splits a large world-spanning [Mesh] into XZ grid cells of cellSize world units
 // so each chunk receives a tight AABB for view-frustum and shadow-cascade culling.
 // Meshes with fewer than minTriangles triangles or smaller horizontal extent than 1.25*cellSize
-// are returned intact as a single chunk. Each chunk keeps its vertices' per-vertex attributes, Mesh.Custom included.
+// are returned intact as a single chunk. Each chunk keeps its vertices' per-vertex attributes, Mesh.ExtraUVs and Mesh.Custom included.
 func SplitMeshSpatialXZ(mesh Mesh, lmin, lmax math3d.Vec3, cellSize float32, minTriangles int) []SpatialMeshChunk {
 	if !finite(cellSize) || cellSize <= 0 {
 		return []SpatialMeshChunk{{Mesh: mesh, LocalMin: lmin, LocalMax: lmax}}
@@ -140,7 +140,7 @@ func SplitMeshSpatialXZ(mesh Mesh, lmin, lmax math3d.Vec3, cellSize float32, min
 			cUV2 = make([]math3d.Vec2, 0, cap(cPos))
 		}
 		var cSrc []uint32
-		if len(mesh.Custom) > 0 {
+		if len(mesh.Custom) > 0 || len(mesh.ExtraUVs) > 0 {
 			cSrc = make([]uint32, 0, cap(cPos))
 		}
 		cIdx := make([]uint32, len(triIdx))
@@ -206,6 +206,7 @@ func SplitMeshSpatialXZ(mesh Mesh, lmin, lmax math3d.Vec3, cellSize float32, min
 				LinearColors: cLinearColor,
 				Tangents:     cTangent,
 				UV2s:         cUV2,
+				ExtraUVs:     gatherExtraUVs(mesh.ExtraUVs, len(pos), cSrc),
 				Custom:       gatherCustom(mesh.Custom, len(pos), cSrc),
 			},
 			LocalMin: cmin,

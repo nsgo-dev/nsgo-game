@@ -320,6 +320,11 @@ func appendLerpVertex(mesh *render3d.Mesh, a, b uint32, f float32) uint32 {
 	if len(mesh.UV2s) > 0 {
 		mesh.UV2s = append(mesh.UV2s, lerp2(mesh.UV2s[a], mesh.UV2s[b]))
 	}
+	for k, set := range mesh.ExtraUVs {
+		if len(set) > 0 {
+			mesh.ExtraUVs[k] = append(set, lerp2(set[a], set[b]))
+		}
+	}
 	if len(mesh.Tangents) > 0 {
 		ta, tb := mesh.Tangents[a], mesh.Tangents[b]
 		t := math3d.Vec4{X: lerp(ta.X, tb.X), Y: lerp(ta.Y, tb.Y), Z: lerp(ta.Z, tb.Z), W: ta.W}
@@ -369,6 +374,7 @@ func cloneMesh(m render3d.Mesh) render3d.Mesh {
 		LinearColors: append([]math3d.Vec4(nil), m.LinearColors...),
 		Tangents:     append([]math3d.Vec4(nil), m.Tangents...),
 		UV2s:         append([]math3d.Vec2(nil), m.UV2s...),
+		ExtraUVs:     cloneExtraUVs(m.ExtraUVs),
 		Custom:       cloneCustom(m.Custom),
 	}
 }

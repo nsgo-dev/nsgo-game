@@ -85,7 +85,7 @@ type ExportReport struct {
 
 // ExportSkipped records one texture, material map, material property, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "custom_attribute", "morph_targets", "lod_morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "extra_uv_set", "custom_attribute", "morph_targets", "lod_morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string
@@ -95,7 +95,7 @@ type ExportSkipped struct {
 
 // ExportGLB writes the built scene b to w as a deterministic binary glTF 2.0 (.glb) document using each scene3d node's current live transform, so calling ExportGLB after cutscene.TimelinePlayer.Seek exports the posed scene.
 //
-// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Each application-specific attribute in render3d.Mesh.Custom is written as an accessor under its name, keeping its component type, and a coarser LOD level that lacks one its level 0 has is recorded as "custom_attribute". Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera, a light or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera, light or animation channels stay on a transform-only node named after it with a "_transform" suffix. With opts.Flatten, a skinned node's camera or light is split off the same way, onto a node with its world transform. Only LOD level 0 is written unless opts.LODs is set.
+// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Its further UV sets (render3d.Mesh.ExtraUVs) follow as TEXCOORD_2, TEXCOORD_3 and so on, each written only when every lower-numbered set is, as glTF requires; a set left out that way, or that a coarser LOD level lacks while its level 0 writes it, is recorded as "extra_uv_set". Each application-specific attribute in render3d.Mesh.Custom is written as an accessor under its name, keeping its component type, and a coarser LOD level that lacks one its level 0 has is recorded as "custom_attribute". Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera, a light or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera, light or animation channels stay on a transform-only node named after it with a "_transform" suffix. With opts.Flatten, a skinned node's camera or light is split off the same way, onto a node with its world transform. Only LOD level 0 is written unless opts.LODs is set.
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
@@ -380,6 +380,9 @@ type exportGeomKey struct {
 	// customHash tells apart parts that share a MeshID but carry different render3d.Mesh.Custom attributes, as instances given their own values in code can.
 	hasCustom  bool
 	customHash [32]byte
+	// extraUVHash does the same for render3d.Mesh.ExtraUVs.
+	hasExtraUV  bool
+	extraUVHash [32]byte
 }
 
 type pendingNodeSkin struct {
@@ -1963,6 +1966,12 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 					e.addSkip("custom_attribute", d.Object, fmt.Sprintf("part %d LOD level %d has no %s, which level 0 carries", pi, level, name))
 				}
 			}
+			lod := &p.LODs[level].Mesh
+			for k := range exportableExtraUVs(&p.Mesh) {
+				if k >= len(lod.ExtraUVs) || len(lod.ExtraUVs[k]) != len(lod.Positions) {
+					e.addSkip("extra_uv_set", d.Object, fmt.Sprintf("part %d LOD level %d has no TEXCOORD_%d, which level 0 carries", pi, level, k+2))
+				}
+			}
 		}
 		sig.WriteString("lod")
 		sig.WriteString(strconv.Itoa(level))
@@ -1984,6 +1993,7 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 		if n := len(p.Mesh.Positions); len(p.Mesh.UV2s) == n && len(p.Mesh.UVs) != n {
 			e.addSkip("texcoord_1", d.Object, fmt.Sprintf("part %d has a second UV set (UV2s) but no first one, which glTF requires before TEXCOORD_1", pi))
 		}
+		e.reportExtraUVGaps(&p.Mesh, d.Object, pi)
 
 		matIdx, err := e.exportMaterial(p)
 		if err != nil {
@@ -2017,6 +2027,10 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 		if geomKey.hasCustom {
 			sig.WriteString(":c")
 			sig.WriteString(hex.EncodeToString(geomKey.customHash[:]))
+		}
+		if geomKey.hasExtraUV {
+			sig.WriteString(":u")
+			sig.WriteString(hex.EncodeToString(geomKey.extraUVHash[:]))
 		}
 		if geomKey.hasSkin {
 			sig.WriteString(":s")
@@ -2120,6 +2134,10 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 		key.hasCustom = true
 		key.customHash = hashCustom(m.Custom)
 	}
+	if len(m.ExtraUVs) > 0 {
+		key.hasExtraUV = true
+		key.extraUVHash = hashExtraUVs(m.ExtraUVs)
+	}
 	if skin != nil && p.Skin != nil {
 		skinJoints, skinWeights = preparePartSkinData(p.Skin)
 		key.hasSkin = true
@@ -2202,7 +2220,7 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 		})
 	}
 
-	// glTF requires TEXCOORD_n sets to be numbered from 0, so the second UV set is written only beside the first; exportDrawableMesh reports one without it.
+	// glTF requires TEXCOORD_n sets to be numbered from 0, so the second UV set is written only beside the first and each extra set only after every lower one; exportDrawableLevelMesh reports the sets left out.
 	if len(m.UVs) == n && len(m.UV2s) == n {
 		uv2Buf := make([]byte, n*8)
 		for i, uv := range m.UV2s {
@@ -2217,6 +2235,7 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 			Type:          string(gltf.AccessorVec2),
 		})
 	}
+	e.exportExtraUVs(&m, attrs)
 
 	if len(m.Tangents) == n {
 		tanBuf := make([]byte, n*16)

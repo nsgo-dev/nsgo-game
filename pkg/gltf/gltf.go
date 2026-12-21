@@ -1290,6 +1290,28 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (err error) 
 				}
 				prim.TexCoords1 = uv
 			}
+			// UV sets are numbered from 0 without gaps (glTF 2.0 §3.7.2.1), so TexCoords stops at the first missing TEXCOORD_n; a later set stays reachable through PrimitiveTexCoords.
+			if prim.TexCoords0 != nil {
+				prim.TexCoords = [][]math3d.Vec2{prim.TexCoords0}
+				if prim.TexCoords1 != nil {
+					prim.TexCoords = append(prim.TexCoords, prim.TexCoords1)
+					for set := 2; ; set++ {
+						name := fmt.Sprintf("TEXCOORD_%d", set)
+						accIdx, ok := rp.Attributes[name]
+						if !ok {
+							break
+						}
+						if err := d.chargeDecodedBytes(decodedBytes, uint64(d.Accessors[accIdx].Count)*8); err != nil {
+							return err
+						}
+						uv, err := d.ReadVec2(accIdx)
+						if err != nil {
+							return fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, name, err)
+						}
+						prim.TexCoords = append(prim.TexCoords, uv)
+					}
+				}
+			}
 			if accIdx, ok := rp.Attributes["COLOR_0"]; ok {
 				acc := d.Accessors[accIdx]
 				if err := d.chargeDecodedBytes(decodedBytes, uint64(acc.Count)*16); err != nil {
@@ -1555,7 +1577,7 @@ func (d *Document) validatePrimitive(rp rawPrimitive, prim *Primitive) error {
 	if err := finite4("COLOR_0", prim.Colors0); err != nil {
 		return err
 	}
-	for _, uv := range [][]math3d.Vec2{prim.TexCoords0, prim.TexCoords1} {
+	for _, uv := range append([][]math3d.Vec2{prim.TexCoords0, prim.TexCoords1}, prim.TexCoords[min(len(prim.TexCoords), 2):]...) {
 		for i, v := range uv {
 			if !finite32(v.X) || !finite32(v.Y) {
 				return fmt.Errorf("TEXCOORD element %d is not finite", i)
