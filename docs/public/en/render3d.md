@@ -1307,6 +1307,7 @@ The camera is any `*scene3d.Camera`, such as `scenemodel.Camera.SceneCamera` or 
 - **Output**: `RenderCamera` returns the averaged linear radiance per pixel in a `CameraImage`; `RenderCameraImage` applies `built.Environment.ToneMap` (exposure, tone-mapping operator and color adjustments) through `render3d.ApplyToneMap`.
 - **Determinism**: each sample seeds its RNG from `(Seed, x, y, sample)` and the image is split into fixed tiles, so the bytes are the same for any `Workers` value and on every run with the same `Seed`, and a different `Seed` changes only the noise.
 - **Not modeled**: `anisotropy`, `rim`, `backlight`, light absorbed inside a transmissive volume, shadow rays through glass (light reaches a surface through glass only along sampled paths, so glass shadows fill in with noisy caustics), the environment's LUT and fog, particle emitters, smoke domains, fog volumes, depth of field, motion blur and denoising.
+- **Standalone BVH and batched GPU ray queries**: `lightbake.NewBVH(positions, indices)` builds the same binned-SAH BVH over plain double-sided triangles (skipping degenerate triangles while keeping input triangle indices in `Hit.TriIdx`), and `(*BVH).TraceBatch(hw, rays, tMin, tMax, anyHit, out)` runs closest-hit or any-hit batches over the shared threaded GPU traversal (recording misses as `Hit{TriIdx: -1}` and tiling batches within device texture and storage-buffer limits) or falls back to matching CPU traversal when `hw` is nil.
 
 ## Point and spot light shadows (`SpotShadowMap`, `SpotShadowAtlas`, `PointShadowMap`)
 

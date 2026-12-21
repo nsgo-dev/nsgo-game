@@ -12,7 +12,7 @@
 // versioned YAML sidecar (*.lightmaps.yaml) alongside RGBM PNG or Radiance
 // .hdr atlases and optional glTF-style .bin UV2 buffers.
 //
-// The same tracer also renders a camera's view of a scene as an offline reference image beside the rasterizer ([RenderCamera], [RenderCameraImage], and `game render -renderer pathtrace`).
+// The same tracer also renders a camera's view of a scene as an offline reference image beside the rasterizer ([RenderCamera], [RenderCameraImage], and `game render -renderer pathtrace`), and exposes its binned-SAH [BVH] directly for plain triangle soups ([NewBVH]) and batched CPU/GPU closest-hit and any-hit queries ([BVH.TraceBatch]).
 //
 // Game runtimes never import this package; runtime scenes load the baked
 // outputs directly through pkg/render3d and pkg/scenemodel.

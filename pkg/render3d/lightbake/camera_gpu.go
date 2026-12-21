@@ -35,7 +35,7 @@ func (q *rayQuery) occluded(b *BVH, r Ray, minT, maxT float32) bool {
 
 // Traverse threaded nodes in preorder. A miss jumps past the whole subtree. The leaf records follow their bounds inline.
 func (b *BVH) gpuTree(shade bool) ([]byte, error) {
-	if len(b.leafTris) > 1<<24 || 2*len(b.nodes)+3*len(b.leafTris) > 1<<24 {
+	if len(b.leafTris) >= 1<<24 || 1+2*len(b.nodes)+3*len(b.leafTris) > 1<<24 {
 		return nil, fmt.Errorf("lightbake: GPU tree exceeds exact float indices")
 	}
 	buf := make([]byte, 16, 16*(1+2*len(b.nodes)+3*len(b.leafTris)))
@@ -95,9 +95,8 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 }
 
 ` + maskWGSL + `
-// A zero limit selects camera geometry, positive limits select any shadow caster and negative limits the nearest caster.
-fn traverse(ray:vec4<f32>,dir:vec3<f32>,limit:f32,masks:bool)->vec4<f32>{
- var hit = vec4<f32>(-1.0, select(abs(limit), 1e30, limit == 0.0), 0.0, 0.0);
+fn traverseRange(origin:vec3<f32>,tMin:f32,dir:vec3<f32>,tMax:f32,shadow:bool,anyHit:bool,masks:bool)->vec4<f32>{
+ var hit = vec4<f32>(-1.0, tMax, 0.0, 0.0);
 
  let inv = select(vec3<f32>(1e30),vec3<f32>(1.0)/dir,abs(dir)>vec3<f32>(1e-30));
  var i = 1u;
@@ -106,11 +105,11 @@ fn traverse(ray:vec4<f32>,dir:vec3<f32>,limit:f32,masks:bool)->vec4<f32>{
   if(i >= end){break;}
   let lo = tree[i];
   let hi = tree[i+1u];
-  let a = (lo.xyz-ray.xyz)*inv;
-  let b = (hi.xyz-ray.xyz)*inv;
+  let a = (lo.xyz-origin)*inv;
+  let b = (hi.xyz-origin)*inv;
   let mn = min(a,b);
   let mx = max(a,b);
-  if(max(max(mn.x,mn.y),max(mn.z,ray.w))>min(min(mx.x,mx.y),min(mx.z,hit.y))){
+  if(max(max(mn.x,mn.y),max(mn.z,tMin))>min(min(mx.x,mx.y),min(mx.z,hit.y))){
    i=u32(lo.w);
   }else{
    i=i+2u;
@@ -121,30 +120,35 @@ fn traverse(ray:vec4<f32>,dir:vec3<f32>,limit:f32,masks:bool)->vec4<f32>{
     let e1=tree[i+1u];
     let e2=tree[i+2u].xyz;
     let tag=u32(tree[i+2u].w);
-    let flag=select(e1.w,f32(tag&3u),limit!=0.0);
+    let flag=select(e1.w,f32(tag&3u),shadow);
     i=i+3u;
     let pv=cross(dir,e2);
     let det=dot(e1.xyz,pv);
     if(flag>0.0 && (det>=1e-8 || (flag==2.0 && det<= -1e-8))){
-     let tv=ray.xyz-v0.xyz;
+     let tv=origin-v0.xyz;
      let u=dot(tv,pv)/det;
      let q=cross(tv,e1.xyz);
      let v=dot(dir,q)/det;
      let d=dot(e2,q)/det;
-     if(u>=0.0 && v>=0.0 && u+v<=1.0 && d>=ray.w && d<=hit.y){
+     if(u>=0.0 && v>=0.0 && u+v<=1.0 && d>=tMin && d<=hit.y){
       if(masks && tag>=4u){
-       let state=maskVisibility(tag>>2u,u,v,ray.xyz,dir);
+       let state=maskVisibility(tag>>2u,u,v,origin,dir);
        if(state==2u){return vec4<f32>(-2.0);}
        if(state==0u){continue;}
       }
       hit=vec4<f32>(v0.w,d,u,v);
-      if(limit>0.0){i=end; break;}
+      if(anyHit){i=end; break;}
      }
     }
    }
   }
  }
  return hit;
+}
+
+// A zero limit selects camera geometry, positive limits select any shadow caster and negative limits the nearest caster.
+fn traverse(ray:vec4<f32>,dir:vec3<f32>,limit:f32,masks:bool)->vec4<f32>{
+ return traverseRange(ray.xyz,ray.w,dir,select(abs(limit),1e30,limit==0.0),limit!=0.0,limit>0.0,masks);
 }
 `
 

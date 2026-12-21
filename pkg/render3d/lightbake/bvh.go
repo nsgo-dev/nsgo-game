@@ -1,6 +1,7 @@
 package lightbake
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -12,7 +13,8 @@ type Ray struct {
 	Dir    math3d.Vec3
 }
 
-// Hit describes the closest intersection of a Ray with static scene geometry.
+// Hit describes an intersection of a Ray with static geometry.
+// In batched queries such as [BVH.TraceBatch], a miss is reported with TriIdx == -1.
 type Hit struct {
 	T          float32
 	TriIdx     int
@@ -82,6 +84,82 @@ type BVH struct {
 	// maps and triData are the per-material textures and per-triangle attributes the tracer reads beyond geometry (see surfaceMaps), kept here so a probe grid baked over this BVH reads them too; maps is nil when no material needs any.
 	maps    []*cameraMaps
 	triData cameraTriData
+}
+
+// NewBVH builds a deterministic binned-SAH BVH over plain double-sided triangles
+// without materials, alpha masks, or shadow flags.
+//
+// When indices is nil, positions are taken three at a time; otherwise indices
+// holds vertex-index triples into positions. Empty inputs return an empty BVH
+// whose queries report misses. Degenerate triangles are skipped while preserving
+// each non-degenerate triangle's original input triangle index in [Hit.TriIdx].
+func NewBVH(positions []math3d.Vec3, indices []uint32) (*BVH, error) {
+	var triCount int
+	if indices == nil {
+		if len(positions)%3 != 0 {
+			return nil, fmt.Errorf("lightbake: NewBVH unindexed positions length %d is not a multiple of 3", len(positions))
+		}
+		triCount = len(positions) / 3
+	} else {
+		if len(indices)%3 != 0 {
+			return nil, fmt.Errorf("lightbake: NewBVH indices length %d is not a multiple of 3", len(indices))
+		}
+		triCount = len(indices) / 3
+	}
+	if triCount == 0 {
+		return buildBVH(nil), nil
+	}
+
+	tris := make([]bvhTriangle, 0, triCount)
+	posLen := uint64(len(positions))
+	for t := range triCount {
+		var i0, i1, i2 uint32
+		if indices == nil {
+			i0, i1, i2 = uint32(t*3), uint32(t*3+1), uint32(t*3+2)
+		} else {
+			i0, i1, i2 = indices[t*3], indices[t*3+1], indices[t*3+2]
+			if uint64(i0) >= posLen || uint64(i1) >= posLen || uint64(i2) >= posLen {
+				return nil, fmt.Errorf("lightbake: NewBVH triangle %d index (%d,%d,%d) out of range for %d positions", t, i0, i1, i2, len(positions))
+			}
+		}
+		p0, p1, p2 := positions[i0], positions[i1], positions[i2]
+		if !isFiniteVec3(p0) {
+			return nil, fmt.Errorf("lightbake: NewBVH position %d is not finite", i0)
+		}
+		if !isFiniteVec3(p1) {
+			return nil, fmt.Errorf("lightbake: NewBVH position %d is not finite", i1)
+		}
+		if !isFiniteVec3(p2) {
+			return nil, fmt.Errorf("lightbake: NewBVH position %d is not finite", i2)
+		}
+		e1 := p1.Sub(p0)
+		e2 := p2.Sub(p0)
+		cross := e1.Cross(e2)
+		area2 := cross.Len()
+		if !(area2 > 1e-10) || math.IsInf(float64(area2), 0) {
+			continue
+		}
+		fn := cross.Scale(1 / area2)
+		tris = append(tris, bvhTriangle{
+			v0:          p0,
+			e1:          e1,
+			e2:          e2,
+			n0:          fn,
+			n1:          fn,
+			n2:          fn,
+			faceNormal:  fn,
+			centroid:    p0.Scale(1.0 / 3.0).Add(p1.Scale(1.0 / 3.0)).Add(p2.Scale(1.0 / 3.0)),
+			bounds:      math3d.AABBEmpty().ExpandPoint(p0).ExpandPoint(p1).ExpandPoint(p2),
+			area:        0.5 * area2,
+			doubleSided: true,
+			origIdx:     t,
+		})
+	}
+	return buildBVH(tris), nil
+}
+
+func isFiniteVec3(v math3d.Vec3) bool {
+	return isFinite32(v.X) && isFinite32(v.Y) && isFinite32(v.Z)
 }
 
 // buildBVH constructs a deterministic binned-SAH BVH over tris.
@@ -477,4 +555,50 @@ func (b *BVH) Occluded(ray Ray, tMin, tMax float32) bool {
 		}
 	}
 	return false
+}
+
+// intersectAny finds the first triangle in preorder (matching gpuTree / traverseRange) that blocks ray within [tMin, tMax], applying the same filters as Occluded.
+func (b *BVH) intersectAny(ray Ray, tMin, tMax float32) (Hit, bool) {
+	if b == nil || len(b.nodes) == 0 {
+		return Hit{TriIdx: -1}, false
+	}
+	invDir := invRayDir(ray.Dir)
+	if _, ok := intersectAABB(b.nodes[0].bounds, ray.Origin, invDir, tMin, tMax); !ok {
+		return Hit{TriIdx: -1}, false
+	}
+	var stack [64]int
+	sp := 1
+	stack[0] = 0
+	for sp > 0 {
+		sp--
+		n := &b.nodes[stack[sp]]
+		if n.triCount > 0 {
+			end := n.leftFirst + n.triCount
+			for i := n.leftFirst; i < end; i++ {
+				if d, u, v, ok := intersectTriangle(&b.leafTris[i], ray, tMin, tMax); ok {
+					lt := &b.leafTris[i]
+					if lt.effect || lt.noShadow {
+						continue
+					}
+					if lt.alphaTested && b.alpha != nil && b.alpha.passes(lt, ray, u, v) {
+						continue
+					}
+					return lt.surfaceHit(ray, d, u, v), true
+				}
+			}
+			continue
+		}
+		lIdx := int(n.leftFirst)
+		rIdx := lIdx + 1
+		// Push right before left so the LIFO stack pops left first, matching gpuTree preorder.
+		if _, ok := intersectAABB(b.nodes[rIdx].bounds, ray.Origin, invDir, tMin, tMax); ok {
+			stack[sp] = rIdx
+			sp++
+		}
+		if _, ok := intersectAABB(b.nodes[lIdx].bounds, ray.Origin, invDir, tMin, tMax); ok {
+			stack[sp] = lIdx
+			sp++
+		}
+	}
+	return Hit{TriIdx: -1}, false
 }
