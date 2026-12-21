@@ -16,7 +16,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/online/wsclient"
 ```go
 ws, err := wsclient.Dial(ctx, "wss://chat.example.com/socket", wsclient.Options{
 	Protocols:  []string{"v1.json"},
-	Header:     http.Header{"Authorization": {"Bearer " + tok}}, // 仅原生平台
+	Header:     map[string][]string{"Authorization": {"Bearer " + tok}}, // 仅原生平台
 	MaxMessage: 1 << 20,
 })
 if err != nil {
@@ -58,7 +58,7 @@ if ws.State() == wsclient.Closed {
 | 选项 | 含义 |
 | --- | --- |
 | `Protocols` | 按偏好顺序提供的子协议；服务器选定一个或都不选。所有平台都支持。 |
-| `Header` | 额外的握手请求头，比如 `Authorization` 令牌。仅原生平台：浏览器 WebSocket API 无法设置请求头，所以在浏览器里给非空的 `Header` 会让 `Dial` 返回 `ErrHeadersUnsupported`，而不是悄悄丢弃。在 Web 上把凭据放进浏览器自动携带的 Cookie，或放进服务器接受的子协议或查询参数里。 |
+| `Header` | 额外的握手请求头，比如 `Authorization` 令牌。仅原生平台：浏览器 WebSocket API 无法设置请求头，所以在浏览器里给非空的 `Header` 会让 `Dial` 返回 `ErrHeadersUnsupported`，而不是悄悄丢弃。在 Web 上把凭据放进浏览器自动携带的 Cookie，或放进服务器接受的子协议或查询参数里。这个字段是普通的 `map[string][]string`，浏览器构建因此不会链接 `net/http`；原生代码可以直接把 `http.Header` 值赋给它。 |
 | `MaxMessage` | 客户端接收或发送的最大消息字节数（为 0 时 4 MiB）。更大的入站消息会被拒绝：连接以 1009 关闭，`Err` 报告 `ErrMessageTooLarge`。 |
 | `MaxInbox` | 排队等待 `Recv` 的消息上限（为 0 时 256，负数表示不设限）。超出上限时丢弃最旧的消息腾出位置，并用 `Dropped` 计数，所以停止消费的游戏先丢最旧的状态，而不是让内存无限增长。 |
 

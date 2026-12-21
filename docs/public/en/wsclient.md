@@ -16,7 +16,7 @@ To talk to a server written with this repository's netplay package, keep using `
 ```go
 ws, err := wsclient.Dial(ctx, "wss://chat.example.com/socket", wsclient.Options{
 	Protocols:  []string{"v1.json"},
-	Header:     http.Header{"Authorization": {"Bearer " + tok}}, // native only
+	Header:     map[string][]string{"Authorization": {"Bearer " + tok}}, // native only
 	MaxMessage: 1 << 20,
 })
 if err != nil {
@@ -58,7 +58,7 @@ if ws.State() == wsclient.Closed {
 | Option | Meaning |
 | --- | --- |
 | `Protocols` | Subprotocols offered in preference order; the server picks one or none. Works on every target. |
-| `Header` | Extra handshake headers such as an `Authorization` token. Native only: the browser WebSocket API cannot set headers, so a browser `Dial` with a non-empty `Header` fails with `ErrHeadersUnsupported` instead of silently dropping them. On the web, put credentials in a cookie the browser attaches, or in a subprotocol or query parameter the server accepts. |
+| `Header` | Extra handshake headers such as an `Authorization` token. Native only: the browser WebSocket API cannot set headers, so a browser `Dial` with a non-empty `Header` fails with `ErrHeadersUnsupported` instead of silently dropping them. On the web, put credentials in a cookie the browser attaches, or in a subprotocol or query parameter the server accepts. The field is a plain `map[string][]string`, so a browser build does not link `net/http`; an `http.Header` value is assignable to it in native code. |
 | `MaxMessage` | The largest message, in bytes, the client receives or sends (4 MiB when zero). A larger incoming message is refused: the connection closes with 1009 and `Err` reports `ErrMessageTooLarge`. |
 | `MaxInbox` | The most received messages queued for `Recv` (256 when zero, negative for unbounded). Past the bound the oldest queued message is dropped to make room and `Dropped` counts the loss, so a game that stops draining loses the stalest state first rather than growing memory without bound. |
 
