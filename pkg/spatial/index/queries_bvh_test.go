@@ -815,3 +815,123 @@ func TestQueriesAndBVHZeroAllocSteadyState(t *testing.T) {
 		t.Fatalf("DynamicBVH queries + fat-AABB Update allocs = %v, want 0", got)
 	}
 }
+
+func TestReviewRegressionCases(t *testing.T) {
+	// 1. Non-power-of-two cellSize=0.1 vertical ray at x=1.7 (17*0.1 > 1.7 by 1 ULP).
+	{
+		sh := NewHash[int](0.1)
+		sh.Insert(1, makeBounds(1.7, 1.0, 0.5, 0.5))
+		if id, dist, _, ok := sh.QueryRayFirst(Point{1.7, 0}, Point{0, 1}, 10); !ok || id != 1 || math.Abs(dist-1.0) > 1e-12 {
+			t.Fatalf("Hash(0.1) vertical ray at x=1.7: got (%d, %v, %v), want (1, 1, true)", id, dist, ok)
+		}
+		if hits := sh.QueryRay(Point{1.7, 0}, Point{0, 1}, 10, nil); len(hits) != 1 || hits[0].ID != 1 {
+			t.Fatalf("Hash(0.1) QueryRay at x=1.7: got %+v, want [1]", hits)
+		}
+	}
+
+	// 2. Hash(1).QuerySegment((0,0), (1,6)) against [1,2]x[6,7] (endpoint 1-ULP rounding).
+	{
+		sh := NewHash[int](1)
+		sh.Insert(1, makeBounds(1, 6, 1, 1))
+		if got := sh.QuerySegment(Point{0, 0}, Point{1, 6}, nil); !slices.Equal(got, []int{1}) {
+			t.Fatalf("Hash(1).QuerySegment((0,0),(1,6)) = %v, want [1]", got)
+		}
+	}
+
+	// 3. Far origin (-2e14, -1e14) dir (2, 1) on Hash(1) must not drift at 45 deg.
+	{
+		sh := NewHash[int](1)
+		sh.Insert(1, makeBounds(10, 5, 1, 1))
+		sh.Insert(2, makeBounds(20, 10, 1, 1))
+		if id, _, _, ok := sh.QueryRayFirst(Point{-2e14, -1e14}, Point{2, 1}, math.Inf(1)); !ok || id != 1 {
+			t.Fatalf("far origin QueryRayFirst = (%d, %v), want (1, true)", id, ok)
+		}
+		if hits := sh.QueryRay(Point{-2e14, -1e14}, Point{2, 1}, math.Inf(1), nil); len(hits) != 2 || hits[0].ID != 1 || hits[1].ID != 2 {
+			t.Fatalf("far origin QueryRay = %+v, want [1, 2]", hits)
+		}
+	}
+
+	// 4. Tiny cellSize=1e-13 origin (0, 0) dir (2, 1) must not drift at 45 deg.
+	{
+		sh := NewHash[int](1e-13)
+		sh.Insert(1, makeBounds(6e-13, 3e-13, 1e-13, 1e-13))
+		sh.Insert(2, makeBounds(10e-13, 5e-13, 1e-13, 1e-13))
+		if id, _, _, ok := sh.QueryRayFirst(Point{0, 0}, Point{2, 1}, 1e-10); !ok || id != 1 {
+			t.Fatalf("tiny cellSize QueryRayFirst = (%d, %v), want (1, true)", id, ok)
+		}
+		if hits := sh.QueryRay(Point{0, 0}, Point{2, 1}, 1e-10, nil); len(hits) != 2 || hits[0].ID != 1 || hits[1].ID != 2 {
+			t.Fatalf("tiny cellSize QueryRay = %+v, want [1, 2]", hits)
+		}
+	}
+
+	// 5. Extreme +/-1e308 convex polygon on DynamicBVH: no false hit outside hypotenuse.
+	{
+		bvh := NewDynamicBVH[int]()
+		bvh.Insert(1, makeBounds(-5e307, -5e307, 1e307, 1e307)) // inside triangle
+		bvh.Insert(2, makeBounds(5e307, 5e307, 1e307, 1e307))   // outside hypotenuse
+		tri := []Point{{-1e308, -1e308}, {1e308, -1e308}, {-1e308, 1e308}}
+		if got := bvh.QueryConvex(tri, nil); !slices.Equal(got, []int{1}) {
+			t.Fatalf("extreme convex SAT = %v, want [1]", got)
+		}
+	}
+
+	// 6. DynamicBVH duplicate Insert preserves order without leaking leaves, Remove all zeroes Bounds,
+	//    and KNearest handles k <= 0, k > Len(), maxDist <= 0, NaN point.
+	{
+		bvh := NewDynamicBVH[int]()
+		bvh.Insert(1, makeBounds(10, 0, 2, 2))
+		bvh.Insert(2, makeBounds(10, 0, 2, 2))
+		// Re-inserting ID 1 updates it in place and preserves its earlier order.
+		bvh.Insert(1, makeBounds(10, 0, 2, 2))
+		if bvh.Len() != 2 {
+			t.Fatalf("Len after duplicate Insert = %d, want 2", bvh.Len())
+		}
+		if hits := bvh.QueryRay(Point{0, 1}, Point{1, 0}, 50, nil); len(hits) != 2 || hits[0].ID != 1 || hits[1].ID != 2 {
+			t.Fatalf("duplicate Insert order/count = %+v, want [1, 2]", hits)
+		}
+		if got := bvh.KNearest(Point{0, 1}, 0, 50, nil, nil); len(got) != 0 {
+			t.Fatalf("KNearest(k=0) = %v, want empty", got)
+		}
+		if got := bvh.KNearest(Point{0, 1}, -3, 50, nil, nil); len(got) != 0 {
+			t.Fatalf("KNearest(k=-3) = %v, want empty", got)
+		}
+		if got := bvh.KNearest(Point{0, 1}, 10, 50, nil, nil); !slices.Equal(got, []int{1, 2}) {
+			t.Fatalf("KNearest(k>Len) = %v, want [1 2]", got)
+		}
+		if got := bvh.KNearest(Point{0, 1}, 2, -1, nil, nil); len(got) != 0 {
+			t.Fatalf("KNearest(maxDist=-1) = %v, want empty", got)
+		}
+		if got := bvh.KNearest(Point{0, 1}, 2, 0, nil, nil); len(got) != 0 {
+			t.Fatalf("KNearest(maxDist=0, away) = %v, want empty", got)
+		}
+		if got := bvh.KNearest(Point{10, 1}, 2, 0, nil, nil); !slices.Equal(got, []int{1, 2}) {
+			t.Fatalf("KNearest(maxDist=0, touching) = %v, want [1 2]", got)
+		}
+		if got := bvh.KNearest(Point{math.NaN(), 1}, 2, 50, nil, nil); len(got) != 0 {
+			t.Fatalf("KNearest(NaN) = %v, want empty", got)
+		}
+		bvh.Remove(1)
+		bvh.Remove(2)
+		if bvh.Len() != 0 || bvh.Bounds() != (Bounds{}) {
+			t.Fatalf("after removing all: Len=%d Bounds=%+v, want 0 and zero Bounds", bvh.Len(), bvh.Bounds())
+		}
+	}
+
+	// 7. Touching-only (edge/corner-sharing) boxes must emit 0 pairs in Hash, Quadtree, DynamicBVH.
+	for _, tc := range []struct {
+		name string
+		idx  queryIndex
+	}{
+		{"hash", NewHash[int](10)},
+		{"quadtree", NewQuadtree[int](makeBounds(0, 0, 100, 100), 2, 4)},
+		{"bvh", NewDynamicBVH[int]()},
+	} {
+		tc.idx.Insert(1, makeBounds(0, 0, 10, 10))
+		tc.idx.Insert(2, makeBounds(10, 0, 10, 10))  // shares right edge of 1
+		tc.idx.Insert(3, makeBounds(0, 10, 10, 10))  // shares bottom edge of 1
+		tc.idx.Insert(4, makeBounds(10, 10, 10, 10)) // shares corner with 1, edges with 2 & 3
+		tc.idx.QueryPairs(func(a, b int) {
+			t.Fatalf("%s emitted touching-only pair (%d, %d)", tc.name, a, b)
+		})
+	}
+}

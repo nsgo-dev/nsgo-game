@@ -74,21 +74,26 @@ func (b *DynamicBVH[ID]) QueryCircle(center Point, radius float64, out []ID) []I
 }
 
 // Nearest returns the closest accepted ID and its distance to p, measured to
-// the entry's bounds. Equal distances favor earlier insertions. maxDist is
-// inclusive and may be +Inf.
+// the entry's bounds. Equal distances favor earlier insertions. A nil accept
+// accepts every ID. maxDist is inclusive and may be +Inf. accept must not
+// access or mutate the BVH during the call.
 func (b *DynamicBVH[ID]) Nearest(p Point, maxDist float64, accept func(ID) bool) (ID, float64, bool) {
 	return b.core.Nearest(p.X, p.Y, maxDist, accept)
 }
 
 // KNearest appends up to k accepted IDs ordered by distance to p, with ties
-// in insertion order.
+// in insertion order. The distance and filter rules are those of Nearest;
+// accept must not access or mutate the BVH during the call.
 func (b *DynamicBVH[ID]) KNearest(p Point, k int, maxDist float64, accept func(ID) bool, out []ID) []ID {
 	return b.core.KNearest(p.X, p.Y, k, maxDist, accept, out)
 }
 
 // QueryRay appends all items hit by the ray starting at origin in direction dir
 // up to maxDist (which may be +Inf), ordered by ascending T with ties broken by
-// insertion order.
+// insertion order. Direction dir is normalized so T and maxDist are in world
+// Euclidean distance units. Rays starting strictly inside an item's bounds
+// report T == 0 with zero normal (0, 0). Non-finite inputs, zero-length dir, or
+// maxDist <= 0 return out unchanged.
 func (b *DynamicBVH[ID]) QueryRay(origin, dir Point, maxDist float64, out []RayHit[ID]) []RayHit[ID] {
 	r := spatialcore.MakeRay(origin.X, origin.Y, dir.X, dir.Y, maxDist)
 	if !r.Valid {
@@ -107,8 +112,11 @@ func (b *DynamicBVH[ID]) QueryRay(origin, dir Point, maxDist float64, out []RayH
 
 // QueryRayFirst returns the closest item hit by the ray starting at origin in
 // direction dir up to maxDist (which may be +Inf), using slab-ordered
-// branch-and-bound early termination. Ties at equal distance favor earlier
-// insertions.
+// branch-and-bound early termination. Direction dir is normalized so T and
+// maxDist are in world Euclidean distance units. Rays starting strictly inside
+// an item's bounds report T == 0 with zero normal (0, 0). Non-finite inputs,
+// zero-length dir, or maxDist <= 0 return ok = false. Ties at equal distance
+// favor earlier insertions.
 func (b *DynamicBVH[ID]) QueryRayFirst(origin, dir Point, maxDist float64) (ID, float64, Point, bool) {
 	r := spatialcore.MakeRay(origin.X, origin.Y, dir.X, dir.Y, maxDist)
 	if !r.Valid {

@@ -227,9 +227,9 @@ func (sh *Hash[ID]) Query(area core.Bounds, out []ID) []ID {
 		return out
 	}
 	gen := sh.nextQueryVisit()
-	for cy := minY; cy <= maxY; cy++ {
-		for cx := minX; cx <= maxX; cx++ {
-			for nIdx := sh.cellHead(cx, cy); nIdx != -1; nIdx = sh.nodes[nIdx].next {
+	for cy := int64(minY); cy <= int64(maxY); cy++ {
+		for cx := int64(minX); cx <= int64(maxX); cx++ {
+			for nIdx := sh.cellHead(int32(cx), int32(cy)); nIdx != -1; nIdx = sh.nodes[nIdx].next {
 				e := &sh.entries[sh.nodes[nIdx].entry]
 				if e.queryVisit == gen {
 					continue
@@ -272,9 +272,9 @@ func (sh *Hash[ID]) QueryCircle(center core.Point, radius float32, out []ID) []I
 	}
 	gen := sh.nextQueryVisit()
 	r2 := float64(radius) * float64(radius)
-	for cy := minY; cy <= maxY; cy++ {
-		for cx := minX; cx <= maxX; cx++ {
-			for nIdx := sh.cellHead(cx, cy); nIdx != -1; nIdx = sh.nodes[nIdx].next {
+	for cy := int64(minY); cy <= int64(maxY); cy++ {
+		for cx := int64(minX); cx <= int64(maxX); cx++ {
+			for nIdx := sh.cellHead(int32(cx), int32(cy)); nIdx != -1; nIdx = sh.nodes[nIdx].next {
 				e := &sh.entries[sh.nodes[nIdx].entry]
 				if e.queryVisit == gen {
 					continue
@@ -321,9 +321,9 @@ func (sh *Hash[ID]) QueryPairs(fn func(a, b ID)) {
 			continue
 		}
 		gen := sh.nextPairVisit()
-		for cy := ea.minY; cy <= ea.maxY; cy++ {
-			for cx := ea.minX; cx <= ea.maxX; cx++ {
-				for nIdx := sh.cellHead(cx, cy); nIdx != -1; nIdx = sh.nodes[nIdx].next {
+		for cy := int64(ea.minY); cy <= int64(ea.maxY); cy++ {
+			for cx := int64(ea.minX); cx <= int64(ea.maxX); cx++ {
+				for nIdx := sh.cellHead(int32(cx), int32(cy)); nIdx != -1; nIdx = sh.nodes[nIdx].next {
 					j := sh.nodes[nIdx].entry
 					if j <= i {
 						continue
@@ -425,8 +425,8 @@ func (sh *Hash[ID]) addToCells(eIdx int32, minX, maxX, minY, maxY int32) {
 	if len(sh.cellTable) == 0 {
 		sh.rehashCellTable(initialCellTableSize)
 	}
-	for cy := minY; cy <= maxY; cy++ {
-		for cx := minX; cx <= maxX; cx++ {
+	for cy := int64(minY); cy <= int64(maxY); cy++ {
+		for cx := int64(minX); cx <= int64(maxX); cx++ {
 			if (sh.cellUsed+1)*2 > len(sh.cellTable) {
 				targetSize := len(sh.cellTable)
 				if (sh.cellActive+1)*4 >= targetSize {
@@ -434,7 +434,7 @@ func (sh *Hash[ID]) addToCells(eIdx int32, minX, maxX, minY, maxY int32) {
 				}
 				sh.rehashCellTable(targetSize)
 			}
-			key := packCellKey(cx, cy)
+			key := packCellKey(int32(cx), int32(cy))
 			mask := sh.cellMask
 			epoch := sh.cellEpoch
 			idx := hashCellKey(key) & mask
@@ -472,9 +472,9 @@ func (sh *Hash[ID]) removeFromCells(eIdx int32, minX, maxX, minY, maxY int32) {
 	}
 	mask := sh.cellMask
 	epoch := sh.cellEpoch
-	for cy := minY; cy <= maxY; cy++ {
-		for cx := minX; cx <= maxX; cx++ {
-			key := packCellKey(cx, cy)
+	for cy := int64(minY); cy <= int64(maxY); cy++ {
+		for cx := int64(minX); cx <= int64(maxX); cx++ {
+			key := packCellKey(int32(cx), int32(cy))
 			idx := hashCellKey(key) & mask
 			for {
 				s := &sh.cellTable[idx]

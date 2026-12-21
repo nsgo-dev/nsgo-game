@@ -146,3 +146,70 @@ func TestBVHChurnInvariantsAndExtremeCoords(t *testing.T) {
 	b.Clear()
 	verifyBVHInvariants(t, b)
 }
+
+func TestGeomExtremePrecisionAndNaNGuards(t *testing.T) {
+	// MakeRay with extreme finite direction (1.5e308, 1.5e308) must normalize cleanly.
+	r := MakeRay(0, 0, 1.5e308, 1.5e308, 100)
+	if !r.Valid {
+		t.Fatal("MakeRay(1.5e308, 1.5e308) should be valid")
+	}
+	if math.Abs(r.UX-math.Sqrt2/2) > 1e-12 || math.Abs(r.UY-math.Sqrt2/2) > 1e-12 {
+		t.Fatalf("MakeRay normalized dir = (%v, %v), want (%v, %v)", r.UX, r.UY, math.Sqrt2/2, math.Sqrt2/2)
+	}
+	if hitT, _, _, ok := RayAABB(r, AABB{MinX: 10, MinY: 10, MaxX: 20, MaxY: 20}); !ok || math.Abs(hitT-math.Hypot(10, 10)) > 1e-12 {
+		t.Fatalf("RayAABB extreme dir = (%v, %v), want (%v, true)", hitT, ok, math.Hypot(10, 10))
+	}
+
+	// SegmentAABB must reject NaN and Inf endpoints directly.
+	box := AABB{MinX: 0, MinY: 0, MaxX: 10, MaxY: 10}
+	if SegmentAABB(math.NaN(), 5, 5, 5, box) {
+		t.Fatal("SegmentAABB returned true for NaN ax")
+	}
+	if SegmentAABB(5, math.NaN(), 5, 5, box) {
+		t.Fatal("SegmentAABB returned true for NaN ay")
+	}
+	if SegmentAABB(5, 5, math.NaN(), 5, box) {
+		t.Fatal("SegmentAABB returned true for NaN bx")
+	}
+	if SegmentAABB(5, 5, 5, math.NaN(), box) {
+		t.Fatal("SegmentAABB returned true for NaN by")
+	}
+	if SegmentAABB(math.Inf(1), 5, 5, 5, box) {
+		t.Fatal("SegmentAABB returned true for Inf ax")
+	}
+
+	// Extreme +/-1e308 convex polygon: must stay valid, keep every edge, and reject
+	// separated boxes (no 0 * Inf = NaN false hits and no silently dropped edges).
+	type pt struct{ x, y float64 }
+	xy := func(p pt) (float64, float64) { return p.x, p.y }
+	tri := []pt{{-1e308, -1e308}, {1e308, -1e308}, {-1e308, 1e308}}
+	poly := PrepareConvex(tri, xy, nil)
+	if !poly.Valid {
+		t.Fatal("PrepareConvex on +/-1e308 triangle should be valid")
+	}
+	if poly.axisCount != 3 {
+		t.Fatalf("PrepareConvex dropped an edge: axisCount = %d, want 3", poly.axisCount)
+	}
+	// Box inside lower-left half (below hypotenuse x + y = 0) must hit.
+	if !poly.IntersectsAABB(AABB{MinX: -5e307, MinY: -5e307, MaxX: -4e307, MaxY: -4e307}) {
+		t.Fatal("extreme triangle missed interior box")
+	}
+	// Box strictly above hypotenuse x + y = 0 (inside triangle's AABB, outside triangle)
+	// must NOT hit — verifies the diagonal edge was not dropped and no 0*Inf=NaN occurred.
+	if poly.IntersectsAABB(AABB{MinX: 5e307, MinY: 5e307, MaxX: 9e307, MaxY: 9e307}) {
+		t.Fatal("extreme triangle falsely hit box outside hypotenuse")
+	}
+
+	// Normal polygon tested against a +/-1e308 box overlapping its bounds along a horizontal
+	// edge (nx == 0) must not produce (-Inf)*0 = NaN false hit when separated on Y.
+	normTri := []pt{{0, 0}, {10, 0}, {5, 10}}
+	normPoly := PrepareConvex(normTri, xy, nil)
+	if !normPoly.Valid {
+		t.Fatal("normal triangle invalid")
+	}
+	// Box overlaps normPoly's AABB in X ([-1e308, 1e308]) and Y ([8, 10]),
+	// specifically in the upper-right corner [9, 1e308] x [8, 10] strictly outside the right slanted edge.
+	if normPoly.IntersectsAABB(AABB{MinX: 9, MinY: 8, MaxX: 1e308, MaxY: 10}) {
+		t.Fatal("normal triangle falsely hit extreme box outside slanted edge")
+	}
+}

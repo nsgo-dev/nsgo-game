@@ -93,6 +93,11 @@ func MakeRay(ox, oy, dx, dy, maxDist float64) Ray {
 		return Ray{}
 	}
 	length := math.Hypot(dx, dy)
+	if math.IsInf(length, 0) {
+		dx *= 0.5
+		dy *= 0.5
+		length = math.Hypot(dx, dy)
+	}
 	if !(length > 0) || math.IsInf(length, 0) {
 		return Ray{}
 	}
@@ -261,8 +266,11 @@ func RayAABBInterval(r Ray, b AABB, maxLimit float64) (tMin, tMax float64, ok bo
 
 // SegmentAABB reports whether the closed line segment from (ax, ay) to (bx, by)
 // intersects closed box b. A degenerate segment (a == b) tests closed point
-// containment in b.
+// containment in b. Non-finite endpoints never intersect.
 func SegmentAABB(ax, ay, bx, by float64, b AABB) bool {
+	if !IsFinite(ax) || !IsFinite(ay) || !IsFinite(bx) || !IsFinite(by) {
+		return false
+	}
 	segMinX, segMaxX := min(ax, bx), max(ax, bx)
 	segMinY, segMaxY := min(ay, by), max(ay, by)
 	if segMaxX < b.MinX || segMinX > b.MaxX || segMaxY < b.MinY || segMinY > b.MaxY {
@@ -372,7 +380,19 @@ type ConvexPoly struct {
 	inlineAxes [maxInlinePolyAxes]PolyAxis
 	heapAxes   []PolyAxis
 	axisCount  int
+	scale      float64
 	Valid      bool
+}
+
+func relDot(x, y, ox, oy, nx, ny float64) float64 {
+	var sum float64
+	if nx != 0 {
+		sum = float64((x - ox) * nx)
+	}
+	if ny != 0 {
+		sum += float64((y - oy) * ny)
+	}
+	return sum
 }
 
 // PrepareConvex builds a ConvexPoly from verts using non-capturing coordinate
@@ -401,31 +421,47 @@ func PrepareConvex[P any](verts []P, xy func(P) (float64, float64), scratch *[]P
 		minY = min(minY, y)
 		maxY = max(maxY, y)
 	}
-	extent := max(maxX-minX, maxY-minY)
-	if !(extent > 0) {
+	// Scale by 0.5 before subtracting so spans near +/-MaxFloat64 never overflow.
+	halfSpanX := maxX*0.5 - minX*0.5
+	halfSpanY := maxY*0.5 - minY*0.5
+	maxHalfSpan := max(halfSpanX, halfSpanY)
+	if !(maxHalfSpan > 0) || !IsFinite(maxHalfSpan) {
 		return p
 	}
-	// Scale coordinates by invScale only when computing signed area so large
-	// polygons cannot overflow area2.
-	invScale := 1.0
-	if !IsFinite(extent) || extent > 1e100 {
-		invScale = 1.0 / max(math.Abs(maxX-minX)*0.5, math.Abs(maxY-minY)*0.5)
-		if !IsFinite(invScale) || invScale == 0 {
-			return p
-		}
+	// Pick a power-of-10 scale so area2 neither overflows nor underflows.
+	areaScale := 1.0
+	switch {
+	case maxHalfSpan > 1e150:
+		areaScale = 1e-200
+	case maxHalfSpan > 1e50:
+		areaScale = 1e-100
+	case maxHalfSpan < 1e-150:
+		areaScale = 1e200
+	case maxHalfSpan < 1e-50:
+		areaScale = 1e100
 	}
+	sx0 := x0 * areaScale
+	sy0 := y0 * areaScale
 	area2 := 0.0
 	for i := 1; i < n-1; i++ {
 		xi, yi := xy(verts[i])
 		xj, yj := xy(verts[i+1])
-		ax := (xi - x0) * invScale
-		ay := (yi - y0) * invScale
-		bx := (xj - x0) * invScale
-		by := (yj - y0) * invScale
+		ax := xi*areaScale - sx0
+		ay := yi*areaScale - sy0
+		bx := xj*areaScale - sx0
+		by := yj*areaScale - sy0
 		area2 += float64(ax*by) - float64(ay*bx)
 	}
 	if area2 == 0 || !IsFinite(area2) {
 		return p
+	}
+
+	// Pre-scale stored axis origins and projections by 0.25 (exact exponent step)
+	// when coordinates are near MaxFloat64 so dot products cannot overflow.
+	maxAbs := max(math.Abs(minX), math.Abs(maxX), math.Abs(minY), math.Abs(maxY))
+	projScale := 1.0
+	if maxAbs > 1e307 {
+		projScale = 0.25
 	}
 
 	useInline := n <= maxInlinePolyAxes
@@ -449,8 +485,17 @@ func PrepareConvex[P any](verts []P, xy func(P) (float64, float64), scratch *[]P
 		xj, yj := xy(verts[j])
 		ex := xj - xi
 		ey := yj - yi
+		if !IsFinite(ex) || !IsFinite(ey) {
+			ex = xj*0.5 - xi*0.5
+			ey = yj*0.5 - yi*0.5
+		}
 		elen := math.Hypot(ex, ey)
-		if !(elen > 0) || math.IsInf(elen, 0) {
+		if math.IsInf(elen, 0) {
+			ex *= 0.5
+			ey *= 0.5
+			elen = math.Hypot(ex, ey)
+		}
+		if !(elen > 0) {
 			continue
 		}
 		var nx, ny float64
@@ -461,11 +506,13 @@ func PrepareConvex[P any](verts []P, xy func(P) (float64, float64), scratch *[]P
 			nx = -ey / elen
 			ny = ex / elen
 		}
+		ox := xi * projScale
+		oy := yi * projScale
 		pMin := 0.0
 		pMax := 0.0
 		for k := range n {
 			xk, yk := xy(verts[k])
-			d := float64((xk-xi)*nx) + float64((yk-yi)*ny)
+			d := relDot(xk*projScale, yk*projScale, ox, oy, nx, ny)
 			if d < pMin {
 				pMin = d
 			}
@@ -474,8 +521,8 @@ func PrepareConvex[P any](verts []P, xy func(P) (float64, float64), scratch *[]P
 			}
 		}
 		ax := PolyAxis{
-			OX:   xi,
-			OY:   yi,
+			OX:   ox,
+			OY:   oy,
 			NX:   nx,
 			NY:   ny,
 			PMin: pMin,
@@ -500,6 +547,7 @@ func PrepareConvex[P any](verts []P, xy func(P) (float64, float64), scratch *[]P
 	}
 	p.Bounds = AABB{MinX: minX, MinY: minY, MaxX: maxX, MaxY: maxY}
 	p.axisCount = axisCount
+	p.scale = projScale
 	p.Valid = true
 	return p
 }
@@ -519,6 +567,7 @@ func (p *ConvexPoly) IntersectsAABB(b AABB) bool {
 	} else {
 		axes = p.inlineAxes[:p.axisCount]
 	}
+	s := p.scale
 	for i := range axes {
 		ax := &axes[i]
 		var minCX, maxCX float64
@@ -533,12 +582,22 @@ func (p *ConvexPoly) IntersectsAABB(b AABB) bool {
 		} else {
 			minCY, maxCY = b.MaxY, b.MinY
 		}
-		bMin := float64((minCX-ax.OX)*ax.NX) + float64((minCY-ax.OY)*ax.NY)
-		if bMin > ax.PMax {
+		bMin := relDot(minCX*s, minCY*s, ax.OX, ax.OY, ax.NX, ax.NY)
+		if !IsFinite(bMin) {
+			bMin = relDot(minCX*0.25, minCY*0.25, ax.OX*0.25, ax.OY*0.25, ax.NX, ax.NY)
+			if bMin > ax.PMax*0.25 {
+				return false
+			}
+		} else if bMin > ax.PMax {
 			return false
 		}
-		bMax := float64((maxCX-ax.OX)*ax.NX) + float64((maxCY-ax.OY)*ax.NY)
-		if bMax < ax.PMin {
+		bMax := relDot(maxCX*s, maxCY*s, ax.OX, ax.OY, ax.NX, ax.NY)
+		if !IsFinite(bMax) {
+			bMax = relDot(maxCX*0.25, maxCY*0.25, ax.OX*0.25, ax.OY*0.25, ax.NX, ax.NY)
+			if bMax < ax.PMin*0.25 {
+				return false
+			}
+		} else if bMax < ax.PMin {
 			return false
 		}
 	}
