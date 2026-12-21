@@ -7,10 +7,12 @@ import (
 	"image"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
@@ -24,6 +26,15 @@ const toonPipelineBit uint32 = 512
 func drawsToon(m *Material) bool {
 	return m.Shading == MaterialToon && !m.Unlit && !drawsTransmission(m) && m.Shader == nil
 }
+
+// sceneToonDrawUniformSize is the size of the draw uniform of a part registered with cel shading: render3d's PBR draw uniform followed by toon_rim and toon_ext (toonDrawExt), which hold the rim's color, edge and softness and the ramp flag the packed fields have no room for (#4233).
+const sceneToonDrawUniformSize = render3d.PBRDrawUniformSize + 32
+
+// toonDrawUniformWGSL replaces the prelude's PBRDrawUniform declaration in the toon shader with one that adds toon_rim and toon_ext after ext_params, at render3d.PBRDrawUniformSize, where encodePartDrawUniform writes toonDrawExt.
+const (
+	pbrDrawUniformTailWGSL  = "\text_params: vec4<f32>,\n}\n\n@group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;"
+	toonDrawUniformTailWGSL = "\text_params: vec4<f32>,\n\ttoon_rim: vec4<f32>,\n\ttoon_ext: vec4<f32>,\n}\n\n@group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;"
+)
 
 // drawExtParamsOffset is the byte offset of ext_params in the PBRDrawUniform block: clearcoat, clearcoat roughness, transmission and IOR for a PBR part, which a toon part draws without, so the toon shader reads its shadow color and smoothness there.
 const drawExtParamsOffset = 208
@@ -118,6 +129,76 @@ var (
 	toonFaceDefaultForward = math3d.Vec3{Z: 1}
 	toonFaceDefaultRight   = math3d.Vec3{X: -1}
 )
+
+// toonRimShape returns the edge and softness Renderer draws t's rim with: RimThreshold clamped to [0, 1] and RimSmoothness clamped to [0, 0.5], nil or NaN taking resource.DefaultToonRimThreshold and resource.DefaultToonRimSmoothness.
+func toonRimShape(t ToonShading) (threshold, smooth float32) {
+	threshold, smooth = resource.DefaultToonRimThreshold, resource.DefaultToonRimSmoothness
+	if v := t.RimThreshold; v != nil && !math.IsNaN(float64(*v)) {
+		threshold = min(max(*v, 0), 1)
+	}
+	if v := t.RimSmoothness; v != nil && !math.IsNaN(float64(*v)) {
+		smooth = min(max(*v, 0), 0.5)
+	}
+	return threshold, smooth
+}
+
+// toonRimColor returns the linear color Renderer draws t's cel rim in: CelRimColor with each channel finite and at least 0, white when that leaves it black.
+func toonRimColor(t ToonShading) math3d.Vec3 {
+	var c [3]float32
+	for i, v := range [3]float32{t.CelRimColor.X, t.CelRimColor.Y, t.CelRimColor.Z} {
+		if !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) && v > 0 {
+			c[i] = v
+		}
+	}
+	if c == [3]float32{} {
+		return math3d.Vec3{X: 1, Y: 1, Z: 1}
+	}
+	return math3d.Vec3{X: c[0], Y: c[1], Z: c[2]}
+}
+
+// toonRim returns the light the toon shader's rim adds at a surface whose unit normal and unit direction to the eye have dot product ndv: t's rim color times its strength, quantized as toonDrawParams packs it, times the rim's step across toonRimShape's edge of 1 - N·V, hard when the softness is 0.
+func toonRim(t ToonShading, ndv float32) math3d.Vec3 {
+	strength := float32(math.Round(float64(toonUnit(t.Rim))*4095)) / 4095
+	if strength <= 0 {
+		return math3d.Vec3{}
+	}
+	threshold, smooth := toonRimShape(t)
+	x := 1 - min(max(ndv, 0), 1)
+	var f float32
+	if smooth <= 1e-5 {
+		if x >= threshold {
+			f = 1
+		}
+	} else {
+		f = smoothstep32(threshold-smooth, threshold+smooth, x)
+	}
+	return toonRimColor(t).Scale(strength * f)
+}
+
+// toonRampCoord returns the U at which the toon shader reads t's ramp for a light at ndl = N·L (unclamped) with filtered shadow visibility shadowVis, on a part without a face shadow map: clamp(ndl, 0, 1) times the share of the light the cast shadow leaves (toonShadowStep at t's smoothness), so a shadowed surface reads the ramp's left end.
+func toonRampCoord(t ToonShading, ndl, shadowVis float32) float32 {
+	return min(max(ndl, 0), 1) * toonShadowStep(shadowVis, toonExtParams(t)[3])
+}
+
+// toonRampMap returns the ramp Renderer binds in m's metallic-roughness slot, which the toon shader does not otherwise sample: m.Toon.Ramp when Renderer draws m with cel shading, nil otherwise.
+func toonRampMap(m *Material) *Texture {
+	if !drawsToon(m) {
+		return nil
+	}
+	return m.Toon.Ramp
+}
+
+// toonDrawExt returns the toon_rim and toon_ext vectors the toon shader reads after ext_params for material m: toonRimColor in toon_rim.xyz and toonRimShape's edge in its w, the softness in toon_ext.x and 1 in toon_ext.y when m has a ramp Renderer draws (toonRampMap).
+func toonDrawExt(m *Material) (rim, ext [4]float32) {
+	c := toonRimColor(m.Toon)
+	threshold, smooth := toonRimShape(m.Toon)
+	rim = [4]float32{c.X, c.Y, c.Z, threshold}
+	ext[0] = smooth
+	if toonRampMap(m) != nil {
+		ext[1] = 1
+	}
+	return rim, ext
+}
 
 // toonFaceMap returns the face shadow map Renderer binds in m's occlusion slot, which the toon shader does not otherwise sample: m.Toon.FaceShadow.Map when Renderer draws m with cel shading, nil otherwise.
 func toonFaceMap(m *Material) *Texture {
@@ -250,9 +331,16 @@ func toonFaceLit(f ToonFaceShadow, forward, right, l math3d.Vec3, mapRight, mapL
 	return smoothstep32(a-smooth, a+smooth, t)
 }
 
-// encodePartDrawUniform encodes the draw uniform of a part drawn through drawResolved: encodeDrawUniform's, with toonDrawParams in visibility.w, toonExtParams in ext_params, toonSpecularParams in normal_matrix's fourth column and toonFaceParams at drawToonFaceOffsets when the part draws with cel shading, the specular only when it has a specular color, so that column stays as PBRDrawUniform.Encode wrote it otherwise. faceNode is the node whose axes the face shadow's Forward and Right are in (toonFaceNode); nil takes u.Model's.
+// encodePartDrawUniform encodes the draw uniform of a part drawn through drawResolved: encodeDrawUniform's, with toonDrawParams in visibility.w, toonExtParams in ext_params, toonSpecularParams in normal_matrix's fourth column and toonFaceParams at drawToonFaceOffsets when the part draws with cel shading, the specular only when it has a specular color, so that column stays as PBRDrawUniform.Encode wrote it otherwise, and then, when dst holds sceneToonDrawUniformSize bytes, toonDrawExt after them, returning all sceneToonDrawUniformSize bytes. faceNode is the node whose axes the face shadow's Forward and Right are in (toonFaceNode); nil takes u.Model's.
 func encodePartDrawUniform(u *render3d.PBRDrawUniform, m *Material, faceNode *scene3d.Node, dst []byte) []byte {
 	out := encodeDrawUniform(u, m, dst)
+	if len(dst) >= sceneToonDrawUniformSize {
+		out = dst[:sceneToonDrawUniformSize]
+		rim, ext := toonDrawExt(m)
+		for i, v := range append(rim[:], ext[:]...) {
+			binary.LittleEndian.PutUint32(out[render3d.PBRDrawUniformSize+4*i:], math.Float32bits(v))
+		}
+	}
 	if drawsToon(m) {
 		binary.LittleEndian.PutUint32(out[drawOcclusionStrengthOffset:], toonDrawParams(m.Toon))
 		for i, v := range toonExtParams(m.Toon) {
@@ -366,6 +454,7 @@ struct SmToonParams {
 	face_map_left: f32,
 	shade_direct_on: bool,
 	shade_direct: vec3<f32>,
+	ramp_on: bool,
 }
 
 // sm_toon_oct_decode matches octDecode24.
@@ -475,16 +564,37 @@ fn sm_toon_specular(n: vec3<f32>, l: vec3<f32>, vis: f32, p: SmToonParams) -> f3
 	return s * sm_toon_shadow(vis, p);
 }
 
-// sm_toon_light is the light of color radiance, arriving along unit direction l with shadow visibility vis, that a toon surface with unit normal n and base color base_color reflects, key being true for the key light: its banded diffuse share, from the face shadow map instead of N·L when the part has one, and, when the part has one, its cel specular.
+// sm_toon_rim is the cel rim toonRim computes at a surface with unit normal n seen along unit view direction view_dir, for rim strength strength: toon_rim's color times the step of 1 - N·V across toon_rim.w's edge, softened by toon_ext.x on each side and hard when that is 0.
+fn sm_toon_rim(n: vec3<f32>, view_dir: vec3<f32>, strength: f32) -> vec3<f32> {
+	let x = 1.0 - clamp(dot(n, view_dir), 0.0, 1.0);
+	let edge = pbr_draw.toon_rim.w;
+	let soft = pbr_draw.toon_ext.x;
+	var rim = select(0.0, 1.0, x >= edge);
+	if (soft > 0.00001) {
+		rim = sm_toon_smoothstep(edge - soft, edge + soft, x);
+	}
+	return pbr_draw.toon_rim.rgb * (strength * rim);
+}
+
+// sm_toon_ramp reads a toon part's ramp, bound in its metallic-roughness slot (toonRampMap), at u along its middle row.
+fn sm_toon_ramp(u: f32) -> vec3<f32> {
+	return textureSampleLevel(mr_tex, mr_samp, vec2<f32>(clamp(u, 0.0, 1.0), 0.5), 0.0).rgb;
+}
+
+// sm_toon_light is the light of color radiance, arriving along unit direction l with shadow visibility vis, that a toon surface with unit normal n and base color base_color reflects, key being true for the key light: its banded diffuse share, from the face shadow map instead of N·L when the part has one, tinted by the ramp's color at that share or at N·L times the cast shadow's share (toonRampCoord) when the part has a ramp, else by MToon's shade color when it has one, else as toonTint does, and, when the part has one, its cel specular.
 fn sm_toon_light(n: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, vis: f32, base_color: vec3<f32>, p: SmToonParams, key: bool) -> vec3<f32> {
 	var band: f32;
 	if (p.face_on) {
 		band = min(sm_toon_face(l, p), sm_toon_shadow(vis, p));
+	} else if (p.ramp_on) {
+		band = clamp(dot(n, l), 0.0, 1.0) * sm_toon_shadow(vis, p);
 	} else {
 		band = sm_toon_band(dot(n, l), vis, p);
 	}
 	var c: vec3<f32>;
-	if (p.shade_direct_on && (!p.key_only || key)) {
+	if (p.ramp_on) {
+		c = base_color * (radiance * sm_toon_ramp(band));
+	} else if (p.shade_direct_on && (!p.key_only || key)) {
 		c = mix(p.shade_direct, base_color, band) * radiance;
 	} else {
 		c = base_color * (radiance * sm_toon_tint(band, p, key));
@@ -651,7 +761,7 @@ fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_co
 }
 `
 
-// toonFragmentBodyWGSL opens the toon fragment stage: litFragmentBodyWGSL's discards, normal and shadow lookups, then banded direct light with its cel specular, unbanded light-probe SH irradiance without specular IBL, the Fresnel rim render3d.DefaultToonMaterial uses and emissive, ending in fog like litFragmentBodyWGSL so the lit or linear tail closes it.
+// toonFragmentBodyWGSL opens the toon fragment stage: litFragmentBodyWGSL's discards, normal and shadow lookups, then banded or ramped direct light with its cel specular, unbanded light-probe SH irradiance without specular IBL, the colored Fresnel rim toonRim computes and emissive, ending in fog like litFragmentBodyWGSL so the lit or linear tail closes it.
 const toonFragmentBodyWGSL = `
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
@@ -718,6 +828,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	toon.face_map_left = face_map_left;
 	toon.shade_direct_on = false;
 	toon.shade_direct = vec3<f32>(0.0, 0.0, 0.0);
+	// toon_rim and toon_ext hold toonDrawExt: the rim color and edge, the rim softness and the ramp flag.
+	toon.ramp_on = pbr_draw.toon_ext.y > 0.5;
 	let rim_strength = f32((pbr_draw.visibility.w >> 4u) & 4095u) / 4095.0;
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
 	var lit = shade_toon_clustered_layered(in.world_pos, n, base.rgb, toon, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ssao);
@@ -725,14 +837,13 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 		lit = lit + base.rgb * (evaluate_probe_irradiance_sh(n) * (0.31830989 * probe_ibl.params.x * ssao));
 	}
 	if (rim_strength > 0.0) {
-		let rim = sm_toon_smoothstep(0.61, 0.69, 1.0 - clamp(dot(n, view_dir), 0.0, 1.0));
-		lit = lit + vec3<f32>(rim_strength * rim);
+		lit = lit + sm_toon_rim(n, view_dir, rim_strength);
 	}
 	lit = lit + pbr_draw.emissive.rgb * emissive_texel.rgb;
 	let fogged = select(apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog), lit, (pbr_draw.visibility.y & 524288u) != 0u);
 `
 
-// toonShaderWGSL returns the toon scene shader for the clustered storage or uniform-buffer fallback lights, tone mapped or linear, with or without vertex colors.
+// toonShaderWGSL returns the toon scene shader for the clustered storage or uniform-buffer fallback lights, tone mapped or linear, with or without vertex colors, its PBRDrawUniform extended by toonDrawUniformTailWGSL.
 func toonShaderWGSL(fallback, linear, colored bool) string {
 	clustered, tail := toonClusteredStorageWGSL, litFragmentTailWGSL
 	if fallback {
@@ -741,7 +852,12 @@ func toonShaderWGSL(fallback, linear, colored bool) string {
 	if linear {
 		tail = linearFragmentTailWGSL
 	}
-	return shaderPreludeWGSL(fallback, colored) + toonLightingWGSL + clustered + coloredBaseExpr(toonFragmentBodyWGSL, colored) + tail
+	return toonShaderPreludeWGSL(fallback, colored) + toonLightingWGSL + clustered + coloredBaseExpr(toonFragmentBodyWGSL, colored) + tail
+}
+
+// toonShaderPreludeWGSL is shaderPreludeWGSL with its PBRDrawUniform extended by toonDrawUniformTailWGSL, for the toon and extended MToon shaders.
+func toonShaderPreludeWGSL(fallback, colored bool) string {
+	return strings.Replace(shaderPreludeWGSL(fallback, colored), pbrDrawUniformTailWGSL, toonDrawUniformTailWGSL, 1)
 }
 
 // toonPipeIndex returns the index of the colored or uncolored toon pipeline set in r.toonPipes.
@@ -1084,6 +1200,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	toon.shade_direct_on = mtoon.shade_color.w > 0.5;
 	let shade_lin = select(vec3<f32>(1.0, 1.0, 1.0), sm_mtoon_srgb_to_linear(shade_raw.rgb), mtoon.layers.x > 0.5);
 	toon.shade_direct = mtoon.shade_color.rgb * shade_lin;
+	toon.ramp_on = pbr_draw.toon_ext.y > 0.5;
 
 	let rim_strength = f32((pbr_draw.visibility.w >> 4u) & 4095u) / 4095.0;
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
@@ -1123,8 +1240,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 		let rim_mix = mix(vec3<f32>(1.0, 1.0, 1.0), rim_light, mtoon.layers2.y);
 		lit = lit + mtoon.rim_params.xyz * rim_lin * rim_fresnel * rim_mix;
 	} else if (rim_strength > 0.0) {
-		let rim = sm_toon_smoothstep(0.61, 0.69, 1.0 - clamp(dot(n, view_dir), 0.0, 1.0));
-		lit = lit + vec3<f32>(rim_strength * rim);
+		lit = lit + sm_toon_rim(n, view_dir, rim_strength);
 	}
 	if (mtoon.shift_rimlift.w > 0.5) {
 		let mc_lin = sm_mtoon_srgb_to_linear(matcap_raw.rgb);
@@ -1142,7 +1258,7 @@ func mtoonShaderWGSL(fallback, linear, colored bool) string {
 	if linear {
 		tail = linearFragmentTailWGSL
 	}
-	return shaderPreludeWGSL(fallback, colored) + toonLightingWGSL + clustered + mtoonExtWGSL + coloredBaseExpr(mtoonFragmentBodyWGSL, colored) + tail
+	return toonShaderPreludeWGSL(fallback, colored) + toonLightingWGSL + clustered + mtoonExtWGSL + coloredBaseExpr(mtoonFragmentBodyWGSL, colored) + tail
 }
 
 func (r *Renderer) ensureMToonTexLayout() error {

@@ -47,7 +47,7 @@ fn fs_copy(in: CopyVertexOut) -> @location(0) vec4<f32> {
 }
 `
 
-// drawUniformSize returns the size of a part's draw uniform buffer: the transmissive layout for a part registered as transmissive, the PBR draw uniform and its tint colors for one registered as lobe-mapped (tinted), render3d's PBR draw uniform otherwise.
+// drawUniformSize returns the size of a part's draw uniform buffer: the transmissive layout for a part registered as transmissive, the PBR draw uniform and its tint colors for one registered as lobe-mapped (tinted), the toon layout otherwise, so a part whose material turns to cel shading after it was registered still has the toon extension its shader reads.
 func drawUniformSize(trans, tinted bool) uint64 {
 	switch {
 	case trans:
@@ -55,7 +55,7 @@ func drawUniformSize(trans, tinted bool) uint64 {
 	case tinted:
 		return tintDrawUniformSize
 	}
-	return render3d.PBRDrawUniformSize
+	return sceneToonDrawUniformSize
 }
 
 // encodeTransDrawUniform encodes u into dst as encodeDrawUniform does, followed by trans_params (transmission, effective IOR, volume thickness factor, inverse Beer-Lambert attenuation distance) and volume_attenuation (linear RGB attenuation color, reserved padding).

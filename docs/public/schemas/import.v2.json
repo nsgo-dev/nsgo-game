@@ -529,7 +529,7 @@
           "maximum": 0.5
         },
         "fps": {
-          "description": "FPS is the frame rate that ModelSlice.Start and End count frames at and that game assets resamples animation keyframes at when positive; 0 leaves it unset. Materials is recorded and checked but not applied by scenemodel yet.",
+          "description": "FPS is the frame rate that ModelSlice.Start and End count frames at and that game assets resamples animation keyframes at when positive; 0 leaves it unset.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
@@ -542,7 +542,7 @@
           }
         },
         "materials": {
-          "description": "Materials maps a glTF material name to the slash-separated path, relative to the project root, of the material file that replaces it.",
+          "description": "Materials maps a glTF material name to the slash-separated path, relative to the project root, of the material file that replaces it: scenemodel draws every primitive using a material of that name with the file's material, unless the scene object's own material replaces them all, and fails the build when no material of the model has the name.",
           "type": "object",
           "additionalProperties": {
             "type": "string"

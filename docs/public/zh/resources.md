@@ -527,6 +527,8 @@ gradient 和 noise 在线性光中混合相邻色标，alpha 按原值混合。n
 
 将 `uv.triplanar` 设为 `true` 时，材质的纹理会在对象空间沿三个坐标平面（YZ、XZ、XY）做盒式投影而不再读取网格 UV，因此对象移动或旋转时纹理会牢牢贴附在表面上，且在 CSG 并集的接缝处保持连续。三个平面的采样使用对象空间法线归一化后的 `pow(abs(n), 4)` 权重混合，与地形三平面投影公式一致（法线贴图在对象空间中采用 Whiteout 混合）。在每个投影平面上，`uv.scale` 表示每米对象空间的重复次数（未设置的 `[0, 0]` 默认为 `[1, 1]`），`uv.offset` 在缩放之后相加。三平面投影适用于 `scenemodel.Renderer` 的光照、线性、无光照、卡通、透射、辅助、SSAO 深度裁切、SSR 与轮廓线着色器（含回退与顶点色变体），但不适用于带烘焙光照贴图的部件（这些部件仍按网格 UV 采样）。
 
+`clearcoatMap` 与 `clearcoatRoughnessMap` 让清漆强度（红色通道）和粗糙度（绿色通道）随表面变化，`transmissionMap` 让透射（红色通道）随表面变化，`sheen.colorMap`（RGB）与 `sheen.roughnessMap`（alpha）让光泽随表面变化，各自与对应的 glTF 贴图一样乘以其系数；它们接受 `texture`、`filter` 与 `repeat`，不接受 `scale` 或 `strength`。`toon.ramp` 是一张 sRGB 图像，其 U 轴取代色阶：每个光源的 N·L 截取到 0 到 1 并受经过滤的阴影封顶后采样该渐变图，因此 `toon.bands`、`toon.threshold` 与 `toon.shadowColor` 会被忽略，`toon.smoothness` 仍会柔化投影边缘，脸部上仍由 `toon.faceShadow` 决定采样列。`toon.rimColor`（CSS 颜色，未设置时为白色）为 `toon.rim` 边缘光着色，边缘从 N·V = `toon.rimThreshold`（0 到 1，默认 `0.65`）开始，并由 `toon.rimSmoothness`（0 到 0.5，默认 `0.04`，`0` 为硬边）柔化。贴图上的 `repeat` 会为该贴图替换材质的 `repeat`；清漆贴图共用一个采样器，光泽贴图也共用一个，因此各组中第一张存在的贴图决定其寻址方式。
+
 ## 插件资源类型
 
 插件可以通过 `resource.RegisterKind`（或声明式地在 `gameplugin.Plugin.ResourceKinds` 中配置并经由 `gameplugin.Install` 安装）注册自定义资源类型。注册的类型必须采用 `<插件>.<名称>` 命名空间格式（如 `dialoguekit.graph`），不可覆盖内置类型，且构造函数返回一个指向内嵌 `resource.Header`（带 `` `yaml:",inline"` `` 标签）结构体的指针：

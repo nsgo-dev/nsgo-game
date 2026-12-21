@@ -692,11 +692,11 @@ type Model struct {
 	LODs []ModelLOD `yaml:"lods,omitempty"`
 	// LODHysteresis is the optional relative deadband in [0, 0.5] used by render3d.Queue to prevent LOD popping near thresholds.
 	LODHysteresis float32 `yaml:"lodHysteresis,omitempty" schema:"minimum=0,maximum=0.5"`
-	// FPS is the frame rate that ModelSlice.Start and End count frames at and that game assets resamples animation keyframes at when positive; 0 leaves it unset. Materials is recorded and checked but not applied by scenemodel yet.
+	// FPS is the frame rate that ModelSlice.Start and End count frames at and that game assets resamples animation keyframes at when positive; 0 leaves it unset.
 	FPS float32 `yaml:"fps,omitempty" schema:"minimum=0"`
 	// Clips renames, sets the loop mode of, or slices the model's animations, each naming its source animation once.
 	Clips []ModelClip `yaml:"clips,omitempty"`
-	// Materials maps a glTF material name to the slash-separated path, relative to the project root, of the material file that replaces it.
+	// Materials maps a glTF material name to the slash-separated path, relative to the project root, of the material file that replaces it: scenemodel draws every primitive using a material of that name with the file's material, unless the scene object's own material replaces them all, and fails the build when no material of the model has the name.
 	Materials map[string]string `yaml:"materials,omitempty"`
 	// SkipNodes names the glTF nodes to leave out, each once.
 	SkipNodes []string `yaml:"skipNodes,omitempty"`

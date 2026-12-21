@@ -135,7 +135,7 @@ func (r *Renderer) setupHandleFurs(slot uint32, furs []*Fur) error {
 			Label:    fmt.Sprintf("%s.fur.draw.%d.%d", r.label, slot, fi),
 			Size:     render3d.PBRDrawUniformSize,
 			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-			Data:     r.drawScratch[:],
+			Data:     r.drawScratch[:render3d.PBRDrawUniformSize],
 			Retained: retained,
 		})
 		if err != nil {

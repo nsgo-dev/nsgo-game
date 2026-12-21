@@ -440,7 +440,7 @@ func (b *builder) foliageParts(objectID string, fl world3d.FoliageLayerDoc) ([]F
 	if err != nil {
 		return nil, 0, err
 	}
-	g := gltfObject{builder: b, doc: gltfDoc, object: objectID, override: fl.Material}
+	g := gltfObject{builder: b, doc: gltfDoc, object: objectID, override: fl.Material, sidecarModel: fl.Mesh}
 	var out []FoliagePart
 	bounds := math3d.AABBEmpty()
 

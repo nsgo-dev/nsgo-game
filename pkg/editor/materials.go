@@ -187,6 +187,7 @@ func cloneTextureMap(tm *resource.TextureMap) *resource.TextureMap {
 	cp := *tm
 	cp.Scale = cloneFloat32Ptr(tm.Scale)
 	cp.Strength = cloneFloat32Ptr(tm.Strength)
+	cp.Repeat = clonePtr(tm.Repeat)
 	return &cp
 }
 
@@ -244,6 +245,9 @@ func cloneMaterial(m resource.Material) resource.Material {
 	}
 	out.NormalMap = cloneTextureMap(m.NormalMap)
 	out.EmissiveMap = cloneTextureMap(m.EmissiveMap)
+	out.ClearcoatMap = cloneTextureMap(m.ClearcoatMap)
+	out.ClearcoatRoughnessMap = cloneTextureMap(m.ClearcoatRoughnessMap)
+	out.TransmissionMap = cloneTextureMap(m.TransmissionMap)
 	if m.HeightMap != nil {
 		cp := *m.HeightMap
 		cp.Scale = cloneFloat32Ptr(m.HeightMap.Scale)
@@ -263,6 +267,8 @@ func cloneMaterial(m resource.Material) resource.Material {
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)
 	out.Toon.Threshold = cloneFloat32Ptr(m.Toon.Threshold)
+	out.Toon.RimThreshold = cloneFloat32Ptr(m.Toon.RimThreshold)
+	out.Toon.RimSmoothness = cloneFloat32Ptr(m.Toon.RimSmoothness)
 	if f := m.Toon.FaceShadow; f != nil {
 		cp := *f
 		cp.Forward, cp.Right = clonePtr(f.Forward), clonePtr(f.Right)
@@ -290,6 +296,12 @@ func cloneMaterial(m resource.Material) resource.Material {
 		cp := *m.AmbientOcclusion
 		cp.Strength = cloneFloat32Ptr(m.AmbientOcclusion.Strength)
 		out.AmbientOcclusion = &cp
+	}
+	if m.Sheen != nil {
+		cp := *m.Sheen
+		cp.Strength, cp.Roughness = cloneFloat32Ptr(m.Sheen.Strength), cloneFloat32Ptr(m.Sheen.Roughness)
+		cp.ColorMap, cp.RoughnessMap = cloneTextureMap(m.Sheen.ColorMap), cloneTextureMap(m.Sheen.RoughnessMap)
+		out.Sheen = &cp
 	}
 	return out
 }

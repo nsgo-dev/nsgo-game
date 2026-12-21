@@ -135,16 +135,21 @@ const (
 	materialMapCount
 )
 
-// materialMapSRGB says which of the maps hold sRGB color rather than linear data.
-var materialMapSRGB = [materialMapCount]bool{materialMapEmissive: true}
+// materialMapsSRGB says which of m's maps (materialMaps) hold sRGB color rather than linear data: the emissive map, and the toon ramp in the metallic-roughness slot.
+func materialMapsSRGB(m *Material) [materialMapCount]bool {
+	return [materialMapCount]bool{materialMapMetallicRoughness: toonRampMap(m) != nil, materialMapEmissive: true}
+}
 
-// materialMaps returns m's metallic-roughness, occlusion and emissive textures, each nil when m has none. A toon part's face shadow map (toonFaceMap) takes the occlusion slot, which the toon shader reads it from and no other shader a toon part draws with samples.
+// materialMaps returns m's metallic-roughness, occlusion and emissive textures, each nil when m has none. A toon part's face shadow map (toonFaceMap) takes the occlusion slot and its ramp (toonRampMap) the metallic-roughness slot, which the toon shader reads them from and no other shader a toon part draws with samples.
 func materialMaps(m *Material) [materialMapCount]*Texture {
-	occlusion := m.OcclusionTexture
+	mr, occlusion := m.MetallicRoughnessTexture, m.OcclusionTexture
 	if face := toonFaceMap(m); face != nil {
 		occlusion = face
 	}
-	return [materialMapCount]*Texture{m.MetallicRoughnessTexture, occlusion, m.EmissiveTexture}
+	if ramp := toonRampMap(m); ramp != nil {
+		mr = ramp
+	}
+	return [materialMapCount]*Texture{mr, occlusion, m.EmissiveTexture}
 }
 
 func makeMeshResKey(b *Built, mk meshKey, localID uint32, colored bool) meshResKey {
@@ -165,9 +170,10 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 	}
 	k.shaderHash = customShaderKeyHash(mat)
 	k.baseCoverage = math.Float32bits(baseColorCoverage(mat))
+	srgb := materialMapsSRGB(mat)
 	for i, t := range materialMaps(mat) {
 		if t != nil {
-			k.maps[i] = makeTextureResKey(t, materialMapSRGB[i])
+			k.maps[i] = makeTextureResKey(t, srgb[i])
 		}
 	}
 	if scale := effectiveNormalScale(mat.NormalScale); !mat.Unlit && mat.NormalTexture != nil && scale != 0 {
@@ -2084,12 +2090,13 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 			return 0, false, err
 		}
 	}
+	srgb := materialMapsSRGB(mat)
 	for i, t := range materialMaps(mat) {
 		if t == nil {
 			continue
 		}
 		mm := &sm.maps[i]
-		if mm.tex, mm.sampler, err = r.acquireMaterialTexture(obj, t, materialMapSRGB[i], 0, allowAsync); err != nil {
+		if mm.tex, mm.sampler, err = r.acquireMaterialTexture(obj, t, srgb[i], 0, allowAsync); err != nil {
 			r.releaseMaterialTextures(sm)
 			return 0, false, err
 		}
