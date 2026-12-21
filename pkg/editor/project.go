@@ -224,6 +224,7 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 		e.resetPanes3D()
 		e.Camera3D = DefaultOrbitCamera3D()
 		e.cameraBookmarks3D = nil
+		e.guides2D = Guides2D{}
 		e.hidden, e.locked, e.layerLocked = nil, nil, nil
 		if len(openedDoc.Layers) > 0 {
 			e.ActiveLayer = openedDoc.Layers[0].Name
@@ -248,6 +249,7 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 		e.resetPanes3D()
 		e.Camera3D = DefaultOrbitCamera3D()
 		e.cameraBookmarks3D = nil
+		e.guides2D = Guides2D{}
 		e.hidden, e.locked, e.layerLocked = nil, nil, nil
 		if len(e.Doc.Layers) > 0 {
 			e.ActiveLayer = e.Doc.Layers[0].Name
@@ -264,6 +266,7 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 		placeholder = e.canReplacePlaceholderTab()
 		e.resetPanes3D()
 		e.cameraBookmarks3D = nil
+		e.guides2D = Guides2D{}
 		e.History = e.newTabHistory()
 		e.resetTabsToActive(placeholder)
 	}

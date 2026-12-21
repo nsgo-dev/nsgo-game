@@ -103,6 +103,21 @@ func (e *Editor) ApplicationMenu() []desktop.MenuItem {
 			sep,
 			cmdItem(CmdGroup, e.T("menu.group"), false),
 			cmdItem(CmdUngroup, e.T("menu.ungroup"), false),
+			{
+				Label: e.T("menu.alignAndDistribute"),
+				Items: []desktop.MenuItem{
+					cmdItem(CmdAlignLeft2D, e.T("cmd.alignLeft2d.label"), false),
+					cmdItem(CmdAlignCenterX2D, e.T("cmd.alignCenterX2d.label"), false),
+					cmdItem(CmdAlignRight2D, e.T("cmd.alignRight2d.label"), false),
+					sep,
+					cmdItem(CmdAlignTop2D, e.T("cmd.alignTop2d.label"), false),
+					cmdItem(CmdAlignCenterY2D, e.T("cmd.alignCenterY2d.label"), false),
+					cmdItem(CmdAlignBottom2D, e.T("cmd.alignBottom2d.label"), false),
+					sep,
+					cmdItem(CmdDistributeHorizontal2D, e.T("cmd.distributeHorizontal2d.label"), false),
+					cmdItem(CmdDistributeVertical2D, e.T("cmd.distributeVertical2d.label"), false),
+				},
+			},
 			sep,
 			cmdItem(CmdDropToGround3D, e.T("cmd.dropToGround3d.label"), false),
 			cmdItem(CmdDropToGroundAlign3D, e.T("cmd.dropToGroundAlign3d.label"), false),
@@ -305,8 +320,11 @@ func (e *Editor) ApplicationMenu() []desktop.MenuItem {
 			sep,
 			cmdItem(CmdToggleAllShapes, e.T("menu.toggleAllShapes"), false),
 			cmdItem(CmdToggleShowGrid, e.T("menu.toggleShowGrid"), false),
+			cmdItem(CmdToggleShowRulers, e.T("menu.toggleShowRulers"), false),
+			cmdItem(CmdClearGuides2D, e.T("menu.clearGuides2d"), false),
 			cmdItem(CmdToggleSnapGrid, e.T("menu.toggleSnapGrid"), false),
 			cmdItem(CmdToggleSnapPixel, e.T("menu.toggleSnapPixel"), false),
+			cmdItem(CmdToggleSmartSnap, e.T("menu.toggleSmartSnap"), false),
 			cmdItem(CmdToggleSnapRotation, e.T("menu.toggleSnapRotation"), false),
 			cmdItem(CmdToggleSnapScale, e.T("menu.toggleSnapScale"), false),
 			cmdItem(CmdToggleSnapVertex, e.T("cmd.toggleSnapVertex.label"), false),
@@ -498,7 +516,7 @@ func (e *Editor) bindApplicationMenu(cx *core.Scope, rev *core.Signal[uint64]) {
 			e.TerrainOpen(),
 			e.RigOpen(),
 		)
-		fmt.Fprintf(&b, "|%v|%v|%d|%d", e.BakeExport3DOpen(), e.SnapVertex, e.GizmoPivot3D, e.Viewport3DLayout())
+		fmt.Fprintf(&b, "|%v|%v|%d|%d|%v|%v|%v|%v|%v", e.BakeExport3DOpen(), e.SnapVertex, e.GizmoPivot3D, e.Viewport3DLayout(), e.ShowRulers, e.SmartSnap, e.hasGuides2D(), e.canAlign2D(), e.canDistribute2D())
 		for _, info := range e.Panels() {
 			b.WriteByte('|')
 			b.WriteString(info.Key)

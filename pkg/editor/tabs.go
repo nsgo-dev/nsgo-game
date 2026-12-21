@@ -66,6 +66,7 @@ type sceneTab struct {
 	sketch               sketchState
 	view2D               View2D
 	view2DFree           bool
+	guides2D             Guides2D
 	camera3D             OrbitCamera3D
 	lookThroughCamera3D  bool
 	paneCameras3D        [4]OrbitCamera3D
@@ -179,6 +180,7 @@ func (e *Editor) syncActiveTab() {
 	t.sketch = cloneSketchState(e.sketch)
 	t.view2D = e.view2D
 	t.view2DFree = e.view2DFree
+	t.guides2D = e.guides2D.clone()
 	activePane := e.ActiveViewport3DPane()
 	t.activePane3D = activePane
 	for i := range 4 {
@@ -268,6 +270,7 @@ func (e *Editor) loadActiveTab() {
 	e.sketch = cloneSketchState(t.sketch)
 	e.view2D = t.view2D
 	e.view2DFree = t.view2DFree
+	e.guides2D = t.guides2D.clone()
 	for i := range 4 {
 		e.panes3D[i].camera = t.paneCameras3D[i]
 		e.panes3D[i].lookThroughCamera3D = t.paneLookThrough3D[i]
@@ -324,6 +327,8 @@ func (e *Editor) canReplacePlaceholderTab() bool {
 // cancelTransientInteraction cancels any viewport drag or preview and commits any in-progress tile, GridMap or terrain stroke before changing or closing a tab.
 func (e *Editor) cancelTransientInteraction() {
 	e.CancelDrag2D()
+	e.CancelGuideDrag2D()
+	e.clearSmartSnapLines2D()
 	e.CancelMarquee2D()
 	e.CancelInspectorScrub()
 	e.CancelShapeDrag2D()
@@ -610,6 +615,7 @@ func (e *Editor) SaveTab(index int) error {
 	}
 	if index == e.activeTab {
 		e.CancelDrag2D()
+		e.CancelGuideDrag2D()
 		e.CancelInspectorScrub()
 		e.CancelShapeDrag2D()
 		e.CancelPluginDrag2D()

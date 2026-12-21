@@ -1356,6 +1356,18 @@ strings:
   cmd.agentPanel.label: 智能体面板
   cmd.agentTab.desc: 将右侧面板切换为智能体对话线程
   cmd.agentTab.label: 智能体面板
+  cmd.alignBottom2d.desc: 对齐所选 2D 对象的底边
+  cmd.alignBottom2d.label: 底对齐
+  cmd.alignCenterX2d.desc: 水平居中对齐所选 2D 对象
+  cmd.alignCenterX2d.label: 水平居中对齐
+  cmd.alignCenterY2d.desc: 垂直居中对齐所选 2D 对象
+  cmd.alignCenterY2d.label: 垂直居中对齐
+  cmd.alignLeft2d.desc: 对齐所选 2D 对象的左边
+  cmd.alignLeft2d.label: 左对齐
+  cmd.alignRight2d.desc: 对齐所选 2D 对象的右边
+  cmd.alignRight2d.label: 右对齐
+  cmd.alignTop2d.desc: 对齐所选 2D 对象的顶边
+  cmd.alignTop2d.label: 顶对齐
   cmd.animate.desc: 为所选对象创建或打开动画片段
   cmd.animate.label: 动画编辑
   cmd.applyOverridesToSource.desc: 将所选场景实例的覆盖写回其源场景文件
@@ -1397,6 +1409,8 @@ strings:
   cmd.checkForUpdates.label: 检查更新
   cmd.checkProblems.desc: 重新运行资源与项目校验检查
   cmd.checkProblems.label: 检查问题
+  cmd.clearGuides2d.desc: 清除当前 2D 场景中的所有水平和垂直参考线
+  cmd.clearGuides2d.label: 清除 2D 参考线
   cmd.closeTab.desc: 关闭当前场景标签页，若有未保存更改会先询问
   cmd.closeTab.label: 关闭场景标签页
   cmd.commandPalette.desc: 搜索并运行编辑器命令、插件工具、面板与项目文件
@@ -1417,6 +1431,10 @@ strings:
   cmd.debugGame.label: 调试游戏
   cmd.delete.desc: 从场景中移除当前选中的对象
   cmd.delete.label: 删除选中对象
+  cmd.distributeHorizontal2d.desc: 在水平方向上等距分布三个或更多选中的 2D 对象
+  cmd.distributeHorizontal2d.label: 水平均匀分布
+  cmd.distributeVertical2d.desc: 在垂直方向上等距分布三个或更多选中的 2D 对象
+  cmd.distributeVertical2d.label: 垂直均匀分布
   cmd.dropToGround3d.desc: 将选中 3D 对象的底部包围盒贴合到下方表面
   cmd.dropToGround3d.label: 落到地面
   cmd.dropToGroundAlign3d.desc: 将选中 3D 对象落到下方表面并使其上轴对齐表面法线
@@ -1645,6 +1663,10 @@ strings:
   cmd.toggleAllShapes.label: 显示全部组件形状
   cmd.toggleShowGrid.desc: 切换 2D 视口中的吸附网格叠加层
   cmd.toggleShowGrid.label: 显示吸附网格
+  cmd.toggleShowRulers.desc: 切换 2D 视口顶部与左侧的世界坐标标尺
+  cmd.toggleShowRulers.label: 显示 2D 标尺
+  cmd.toggleSmartSnap.desc: 切换 2D 拖拽时对可见同级对象边缘与中心的磁吸对齐
+  cmd.toggleSmartSnap.label: 智能吸附（2D）
   cmd.toggleSnapGrid.desc: 切换对象放置、拖拽、2D 手柄和 3D 平移操纵器的网格吸附
   cmd.toggleSnapGrid.label: 吸附到网格
   cmd.toggleSnapPixel.desc: 切换对象放置和拖拽时的整点（像素）吸附
@@ -3288,6 +3310,7 @@ strings:
   materialExtra.texture: 贴图
   materialExtra.valueLabel: '{label}数值'
   menu.agentPanel: 智能体面板
+  menu.alignAndDistribute: 对齐与分布
   menu.applyOverridesToSource: 将覆盖应用到源场景
   menu.askAgent: 向智能体询问选中内容
   menu.askFrozenFrame: 画面看起来不对
@@ -3297,6 +3320,7 @@ strings:
   menu.changes: 变更与提交
   menu.checkForUpdates: 检查更新…
   menu.checkProblems: 检查问题
+  menu.clearGuides2d: 清除 2D 参考线
   menu.closeTab: 关闭场景标签页
   menu.collider: 碰撞体
   menu.commandPalette: 命令面板…
@@ -3398,6 +3422,8 @@ strings:
   menu.terrainEditor: 3D 地形编辑器
   menu.toggleAllShapes: 显示全部组件形状
   menu.toggleShowGrid: 显示吸附网格
+  menu.toggleShowRulers: 显示 2D 标尺
+  menu.toggleSmartSnap: 智能吸附（2D）
   menu.toggleSnapGrid: 吸附到网格
   menu.toggleSnapPixel: 吸附到像素
   menu.toggleSnapRotation: 旋转步进吸附
@@ -5117,6 +5143,8 @@ strings:
   snap.scale: 缩放
   snap.scaleStep: 缩放步进
   snap.showGrid: 显示 2D 网格叠加层
+  snap.showRulers: 显示 2D 标尺
+  snap.smart: 智能吸附（2D 同级对象）
   snap.title: 吸附设置
   snap.vertex: 顶点吸附（V）
   specFeedback.darkTheme: 深色主题

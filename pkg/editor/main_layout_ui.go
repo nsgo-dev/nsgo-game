@@ -2109,17 +2109,22 @@ func viewportCameraCaptionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 					cur := ed.Palette(cx)
 					cx0, cy0 := ed.ScreenToCanvas(0, 0)
 					cw, ch := ed.CanvasSize()
+					rulerOff := core.Points(0)
+					if ed.ShowRulers {
+						rulerOff = core.Points(RulerThickness2D)
+					}
 					left := core.Points(cx0)
 					top := core.Points(cy0) - 20
-					minTop := core.Points(8)
+					minLeft := rulerOff + 12
+					minTop := rulerOff + 8
 					if ed.OverlayLegendOpen() {
-						minTop = 48
+						minTop = rulerOff + 48
 					}
-					if cw <= 0 || ch <= 0 || left < 12 || left > core.Points(cw)-140 || top < minTop || top > core.Points(ch)-56 {
-						left = 16
-						top = 12
+					if cw <= 0 || ch <= 0 || left < minLeft || left > core.Points(cw)-140 || top < minTop || top > core.Points(ch)-56 {
+						left = rulerOff + 16
+						top = rulerOff + 12
 						if ed.OverlayLegendOpen() {
-							top = 52
+							top = rulerOff + 52
 						}
 					}
 					return core.Style{

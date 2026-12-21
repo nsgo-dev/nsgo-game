@@ -1356,6 +1356,18 @@ strings:
   cmd.agentPanel.label: Agent Panel
   cmd.agentTab.desc: Switch the right panel to the Agent thread
   cmd.agentTab.label: Agent Panel
+  cmd.alignBottom2d.desc: Align the bottom edges of selected 2D objects
+  cmd.alignBottom2d.label: Align Bottom
+  cmd.alignCenterX2d.desc: Align the horizontal centers of selected 2D objects
+  cmd.alignCenterX2d.label: Align Center Horizontal
+  cmd.alignCenterY2d.desc: Align the vertical centers of selected 2D objects
+  cmd.alignCenterY2d.label: Align Center Vertical
+  cmd.alignLeft2d.desc: Align the left edges of selected 2D objects
+  cmd.alignLeft2d.label: Align Left
+  cmd.alignRight2d.desc: Align the right edges of selected 2D objects
+  cmd.alignRight2d.label: Align Right
+  cmd.alignTop2d.desc: Align the top edges of selected 2D objects
+  cmd.alignTop2d.label: Align Top
   cmd.animate.desc: Create or open an animation clip for the selected object
   cmd.animate.label: Animate
   cmd.applyOverridesToSource.desc: Write the selected scene instance's overrides back to its source scene file
@@ -1397,6 +1409,8 @@ strings:
   cmd.checkForUpdates.label: Check for Updates
   cmd.checkProblems.desc: Re-run asset and project validation checks
   cmd.checkProblems.label: Check Problems
+  cmd.clearGuides2d.desc: Remove all horizontal and vertical guide lines from the active 2D scene
+  cmd.clearGuides2d.label: Clear 2D Guides
   cmd.closeTab.desc: Close the active scene tab, asking first if it has unsaved changes
   cmd.closeTab.label: Close Scene Tab
   cmd.commandPalette.desc: Search and run editor commands, plugin tools, panels, and project files
@@ -1417,6 +1431,10 @@ strings:
   cmd.debugGame.label: Debug Game
   cmd.delete.desc: Remove the currently selected object from the scene
   cmd.delete.label: Delete Selected Object
+  cmd.distributeHorizontal2d.desc: Distribute three or more selected 2D objects evenly horizontally
+  cmd.distributeHorizontal2d.label: Distribute Horizontally
+  cmd.distributeVertical2d.desc: Distribute three or more selected 2D objects evenly vertically
+  cmd.distributeVertical2d.label: Distribute Vertically
   cmd.dropToGround3d.desc: Align the bottom bounding box of selected 3D objects onto the surface beneath them
   cmd.dropToGround3d.label: Drop Selected to Ground
   cmd.dropToGroundAlign3d.desc: Drop selected 3D objects onto the surface beneath them and align their up axis to the surface normal
@@ -1645,6 +1663,10 @@ strings:
   cmd.toggleAllShapes.label: Show All Component Shapes
   cmd.toggleShowGrid.desc: Toggle the 2D snap grid overlay in the 2D viewport
   cmd.toggleShowGrid.label: Show Snap Grid
+  cmd.toggleShowRulers.desc: Toggle top and left world-coordinate rulers in the 2D viewport
+  cmd.toggleShowRulers.label: Show 2D Rulers
+  cmd.toggleSmartSnap.desc: Toggle magnetic snapping to visible sibling object edges and centers in 2D drags
+  cmd.toggleSmartSnap.label: Smart Snap (2D)
   cmd.toggleSnapGrid.desc: Toggle grid snapping for object placement, drags, 2D handles, and 3D translate gizmos
   cmd.toggleSnapGrid.label: Snap to Grid
   cmd.toggleSnapPixel.desc: Toggle whole-point (pixel) snapping for object placement and drags
@@ -3288,6 +3310,7 @@ strings:
   materialExtra.texture: Texture
   materialExtra.valueLabel: '{label} value'
   menu.agentPanel: Agent Panel
+  menu.alignAndDistribute: Align & Distribute
   menu.applyOverridesToSource: Apply Overrides to Source
   menu.askAgent: Ask the Agent About Selection
   menu.askFrozenFrame: Something Looks Wrong
@@ -3297,6 +3320,7 @@ strings:
   menu.changes: Changes & Commit
   menu.checkForUpdates: Check for Updates...
   menu.checkProblems: Check Problems
+  menu.clearGuides2d: Clear 2D Guides
   menu.closeTab: Close Scene Tab
   menu.collider: Collider
   menu.commandPalette: Command Palette...
@@ -3398,6 +3422,8 @@ strings:
   menu.terrainEditor: 3D Terrain Editor
   menu.toggleAllShapes: Show All Component Shapes
   menu.toggleShowGrid: Show Snap Grid
+  menu.toggleShowRulers: Show 2D Rulers
+  menu.toggleSmartSnap: Smart Snap (2D)
   menu.toggleSnapGrid: Snap to Grid
   menu.toggleSnapPixel: Snap to Pixels
   menu.toggleSnapRotation: Snap Rotation
@@ -5117,6 +5143,8 @@ strings:
   snap.scale: Scale
   snap.scaleStep: Scale step
   snap.showGrid: Show 2D grid overlay
+  snap.showRulers: Show 2D rulers
+  snap.smart: Smart snap (2D siblings)
   snap.title: Snapping
   snap.vertex: Vertex snap (V)
   specFeedback.darkTheme: Dark theme

@@ -776,10 +776,11 @@ func specToastIcon(p theme.Palette, kind ToastKind) core.Node {
 // and second cue. Turning a row off hides that kind and saves the choice per person in EditorSettings.
 func viewportOverlayLegendView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	type legendStateKey struct {
-		visible  bool
-		dark     bool
-		viewMode ViewMode
-		lang     string
+		visible    bool
+		dark       bool
+		viewMode   ViewMode
+		showRulers bool
+		lang       string
 	}
 	keyMemo := core.NewMemo(cx, func() legendStateKey {
 		_ = rev.Get()
@@ -790,10 +791,11 @@ func viewportOverlayLegendView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 			return legendStateKey{}
 		}
 		return legendStateKey{
-			visible:  true,
-			dark:     ed.Palette(cx).Dark,
-			viewMode: ed.ViewMode,
-			lang:     ed.ResolvedLanguage(),
+			visible:    true,
+			dark:       ed.Palette(cx).Dark,
+			viewMode:   ed.ViewMode,
+			showRulers: ed.ShowRulers,
+			lang:       ed.ResolvedLanguage(),
 		}
 	})
 
@@ -810,6 +812,10 @@ func viewportOverlayLegendView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 				p := theme.PaletteFor(k.dark)
 				leftPt := core.Pt(10)
 				topPt := core.Pt(8)
+				if k.viewMode == ViewMode2D && k.showRulers {
+					leftPt = core.Pt(core.Points(RulerThickness2D + 8))
+					topPt = core.Pt(core.Points(RulerThickness2D + 8))
+				}
 				if k.viewMode == ViewMode3D {
 					// Sit as a compact 1×6 strip at y ∈ [120, 148] beneath view3d-bar + view3d-help
 					// and the top-right orientation widget, clear of top-view ortho pick targets (y≈110),
