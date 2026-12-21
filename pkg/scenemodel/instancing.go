@@ -16,7 +16,7 @@ const InstanceColorAttribute = "_COLOR"
 
 // Instances holds the copies a Drawable draws of its parts, read from its glTF node's EXT_mesh_gpu_instancing extension. Renderer draws each part once for every instance with one instanced draw call (two when some instances are mirrored by a negative scale), at the drawable's node world matrix times the instance's transform; the node's children are not instanced.
 //
-// Renderer uploads the instances when it registers the drawable and again whenever the node's world matrix changes. Instanced parts draw with their material's base color, metallic-roughness, occlusion and emissive maps, alpha mode and unlit flag, but without vertex colors, normal maps, lightmaps, coarser LODs, toon, rim, backlight, anisotropy, transmission or custom shaders, and they cast no shadows; a skinned glTF node cannot be instanced.
+// Renderer reads the instances and their bounds when it registers the drawable and uploads them again, placed at the node, whenever the node's world matrix changes, so treat Instances as read-only once a Renderer holds the drawable. Instanced parts draw with their material's base color, metallic-roughness, occlusion and emissive maps, alpha mode and unlit flag, but without vertex colors, normal maps, lightmaps, coarser LODs, toon, rim, backlight, anisotropy, transmission or custom shaders, and they cast no shadows and make no model occluders (sceneformat.OccluderModel); a skinned glTF node cannot be instanced.
 type Instances struct {
 	// Transforms holds each instance's translation, rotation and scale in the space of the drawable's node.
 	Transforms []math3d.Transform
@@ -60,11 +60,31 @@ func (in *Instances) validate() error {
 	return nil
 }
 
-// matrix returns instance i's matrix in the space of the drawable's node, with its rotation normalized, as glTF requires of the stored quaternion.
-func (in *Instances) matrix(i int) math3d.Mat4 {
+// Matrix returns instance i's matrix in the space of the drawable's node, with its rotation normalized, as glTF requires of the stored quaternion. Renderer draws the instance at the node's world matrix times it.
+func (in *Instances) Matrix(i int) math3d.Mat4 {
 	t := in.Transforms[i]
 	t.Rot = t.Rot.Norm()
 	return t.ToMat4()
+}
+
+// Color returns the linear RGBA color Renderer multiplies instance i's base color and alpha by: its InstanceColorAttribute value clamped to [0, 1], with alpha 1 for a three-component color and a non-finite channel read as 0. It reports false, meaning white, when the instances have no three- or four-component color for every instance.
+func (in *Instances) Color(i int) (math3d.Vec4, bool) {
+	a, ok := in.Custom[InstanceColorAttribute]
+	if !ok || (a.Components != 3 && a.Components != 4) || len(a.Data) < a.Components*len(in.Transforms) || i < 0 || i >= len(in.Transforms) {
+		return math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, false
+	}
+	v := a.Data[i*a.Components:]
+	unit := func(c float32) float32 {
+		if !isFinite32(c) {
+			return 0
+		}
+		return min(max(c, 0), 1)
+	}
+	c := math3d.Vec4{X: unit(v[0]), Y: unit(v[1]), Z: unit(v[2]), W: 1}
+	if a.Components == 4 {
+		c.W = unit(v[3])
+	}
+	return c, true
 }
 
 // bounds returns the union of local, the bounds of the drawable's parts, placed at every instance.
@@ -74,25 +94,20 @@ func (in *Instances) bounds(local math3d.AABB) math3d.AABB {
 		return out
 	}
 	for i := range in.Transforms {
-		out = out.Union(local.Transform(in.matrix(i)))
+		out = out.Union(local.Transform(in.Matrix(i)))
 	}
 	return out
 }
 
-// colors returns each instance's InstanceColorAttribute value as an 8-bit color with sRGB-encoded red, green and blue and linear alpha, which the instanced shaders decode back to linear, or nil when the instances have no three- or four-component color.
+// colors returns each instance's Color as an 8-bit color with sRGB-encoded red, green and blue and linear alpha, which the instanced shaders decode back to linear, or nil when the instances have no color.
 func (in *Instances) colors(dst []core.Color) []core.Color {
-	a, ok := in.Custom[InstanceColorAttribute]
-	if !ok || (a.Components != 3 && a.Components != 4) || len(a.Data) < a.Components*len(in.Transforms) {
+	if _, ok := in.Color(0); !ok {
 		return nil
 	}
 	dst = dst[:0]
 	for i := range in.Transforms {
-		v := a.Data[i*a.Components:]
-		alpha := byte(255)
-		if a.Components == 4 {
-			alpha = byte(min(max(v[3], 0), 1)*255 + 0.5)
-		}
-		dst = append(dst, core.Color(uint32(linearChannelToSRGBByte(v[0]))<<24|uint32(linearChannelToSRGBByte(v[1]))<<16|uint32(linearChannelToSRGBByte(v[2]))<<8|uint32(alpha)))
+		c, _ := in.Color(i)
+		dst = append(dst, core.Color(uint32(linearChannelToSRGBByte(c.X))<<24|uint32(linearChannelToSRGBByte(c.Y))<<16|uint32(linearChannelToSRGBByte(c.Z))<<8|uint32(byte(c.W*255+0.5))))
 	}
 	return dst
 }

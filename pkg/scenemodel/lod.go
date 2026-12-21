@@ -127,7 +127,7 @@ func partLODEntry(p Part, minScreenRatio, maxDistance float32) PartLOD {
 	}
 }
 
-// GeometryChanged tells b that the geometry of d's parts changed after Build: a part's Mesh or VertexColors, or the Mesh, VertexColors or thresholds of its LODs, or which levels it has. Each part and each level gets a fresh MeshID and stops sharing a GPU mesh with other parts and Built instances, level 0 takes the part's Mesh, MeshID and VertexColors, each level's Triangles and Vertices are counted again, and the levels AppendDrawItems hands out for a rigid part are rebuilt, including which levels draw nothing (an empty Mesh) or with their own Material; a rigid drawable's node bounds are set to its parts' bounds, and a skinned one's are left to UpdateSkinBounds. Morph targets hold one delta per vertex, so a part whose Mesh no longer has as many vertices as its targets' base loses them, as SetMorphTargets(i, nil) removes them (read them first with MorphTargets and set new ones afterwards to keep a face rig), and a coarser level whose Mesh changed vertex count loses its own; a part or level that kept its vertex count keeps its targets over the edited Mesh. Call it before passing b to NewRenderer or Renderer.Add: a Built added with Renderer.Add must be removed and added again, and the Built passed to NewRenderer needs a new Renderer.
+// GeometryChanged tells b that the geometry of d's parts changed after Build: a part's Mesh or VertexColors, or the Mesh, VertexColors or thresholds of its LODs, or which levels it has. Each part and each level gets a fresh MeshID and stops sharing a GPU mesh with other parts and Built instances, level 0 takes the part's Mesh, MeshID and VertexColors, each level's Triangles and Vertices are counted again, and the levels AppendDrawItems hands out for a rigid part are rebuilt, including which levels draw nothing (an empty Mesh) or with their own Material; a rigid drawable's node bounds are set to its parts' bounds (at every instance for an instanced drawable, Drawable.Instances), and a skinned one's are left to UpdateSkinBounds. Morph targets hold one delta per vertex, so a part whose Mesh no longer has as many vertices as its targets' base loses them, as SetMorphTargets(i, nil) removes them (read them first with MorphTargets and set new ones afterwards to keep a face rig), and a coarser level whose Mesh changed vertex count loses its own; a part or level that kept its vertex count keeps its targets over the edited Mesh. Call it before passing b to NewRenderer or Renderer.Add: a Built added with Renderer.Add must be removed and added again, and the Built passed to NewRenderer needs a new Renderer.
 func (b *Built) GeometryChanged(d *Drawable) {
 	if b == nil || d == nil {
 		return
@@ -160,6 +160,9 @@ func (b *Built) GeometryChanged(d *Drawable) {
 		bounds = bounds.Union(d.Parts[i].Mesh.Bounds())
 	}
 	if d.Node != nil && d.Skin == nil {
+		if d.Instances != nil {
+			bounds = d.Instances.bounds(bounds)
+		}
 		d.Node.SetLocalBounds(bounds)
 	}
 }

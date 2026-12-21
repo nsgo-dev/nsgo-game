@@ -66,6 +66,10 @@ func (b *builder) buildObjectOccluders(o *sceneformat.ObjectDoc, n *scene3d.Node
 		})
 	case sceneformat.OccluderModel:
 		for _, d := range b.built.Drawables[startDrawables:] {
+			// An instanced drawable's mesh would occlude once at its node, where no instance need stand, hiding what lies behind empty space.
+			if d.Instances != nil {
+				continue
+			}
 			for pi := range d.Parts {
 				p := &d.Parts[pi]
 				// The coarsest level stands for the part, with the material it draws with there; a part hidden at it, which its drawable's coarsest level replaces, adds no geometry.
