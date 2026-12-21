@@ -66,6 +66,21 @@ camPos := vp.SnapPoint(targetPos)
 
 包级函数 `screen.Snap(x, y)` 与 `screen.SnapPoint(p)` 会无条件四舍五入到整数虚拟像素。
 
+在缩放或高密度屏幕上，一个点不一定是整数个设备像素（许多笔记本和手机上是 1.25、1.5 或 2.625 个），因此整数点的缩放或偏移仍可能把虚拟像素切得不均匀。在画布绘制的地方用 `cx.Env().PixelRatio()` 设置 `PixelRatio`：
+
+```go
+return core.Canvas{
+	Draw: func(d *core.Drawing, window core.Size) {
+		vp.PixelRatio = cx.Env().PixelRatio() // 比例变化时重绘
+		vp.Draw(d, window, drawGame)
+	},
+}
+```
+
+此时 `IntegerScale` 选取让每个虚拟像素覆盖整数个设备像素的最大缩放（比例 1.25、窗口 1000×600 时取 2.4 点，即 3 个设备像素，而不是 3 点，即 3.75 个），连一个设备像素都放不下时仍回退到浮点 Fit；`PixelSnap` 把偏移对齐到整数设备像素。在 `Draw` 里读取比例会在它变化时（例如窗口移到另一块显示器）重绘画布。为 0 时两者都按点计算。
+
+`IntegerScale` 优先于 `Mode`，任何模式都按整数缩放的 `ModeFit` 布局。`PixelSnap` 调整 `ModeFit`、`ModeFill` 与 `IntegerScale` 的偏移；`ModeStretch` 与 `ModeExpand` 始终从窗口原点开始。
+
 ## 转换指针坐标
 
 使用 `ViewToGame` 将 `core.PressEvent`、`core.TouchEvent` 或 `core.MouseEvent` 中的视图坐标转换为虚拟游戏坐标，使用 `GameToView` 执行反向转换：

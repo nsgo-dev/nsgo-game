@@ -1,4 +1,9 @@
 // Package screen maps a game's virtual canvas onto any window size, converts pointer input between view and virtual coordinates, keeps HUD layers inside the platform's safe area, and applies a player's video settings (full screen, display and frame cap) with Video.
+//
+// Viewport works in points unless its PixelRatio is set. A pixel-art game that sets IntegerScale or PixelSnap should also set PixelRatio from core.Env.PixelRatio where it lays out or draws, such as inside core.Canvas.Draw, where reading the ratio subscribes the canvas to its changes (a window moving to another display, browser zoom), so every virtual pixel covers a whole number of device pixels and the canvas starts on a device pixel:
+//
+//	vp.PixelRatio = cx.Env().PixelRatio()
+//	vp.Draw(d, window, drawGame)
 package screen
 
 import (
@@ -43,10 +48,12 @@ type Viewport struct {
 	Width, Height float32
 	// Mode chooses how the virtual canvas adapts to the window's aspect ratio. Its zero value is ModeFit.
 	Mode Mode
-	// IntegerScale scales by the largest whole integer >= 1 that fits the virtual canvas inside the window, falling back to fractional ModeFit when the window is smaller than 1x, centered with bars.
+	// IntegerScale scales by the largest whole integer >= 1 that fits the virtual canvas inside the window, falling back to fractional ModeFit when the window is smaller than 1x, centered with bars. It takes precedence over Mode, so every mode, ModeStretch and ModeExpand included, lays out as an integer-scaled ModeFit. With PixelRatio set, the scale is instead the largest that fits with a whole number of device pixels per virtual pixel (scale*PixelRatio an integer), and the fallback applies when not even one device pixel per virtual pixel fits.
 	IntegerScale bool
-	// PixelSnap aligns viewport offsets to whole points and causes the Viewport's Snap and SnapPoint methods to round coordinates to whole virtual pixels.
+	// PixelSnap aligns viewport offsets to whole points, or to whole device pixels (multiples of 1/PixelRatio points) when PixelRatio is set, and causes the Viewport's Snap and SnapPoint methods to round coordinates to whole virtual pixels. Only ModeFit, ModeFill and IntegerScale have offsets; ModeStretch and ModeExpand always place the canvas at the window's origin.
 	PixelSnap bool
+	// PixelRatio is the number of device pixels per point, as core.Env.PixelRatio reports it, that IntegerScale and PixelSnap align to. Zero, a negative value, NaN or infinity leaves both working in points. Keep it equal to the ratio the window has now: it changes when the window moves to another display or the browser zooms. A canvas drawn below the screen's density with core.Canvas.ResolutionScale has PixelRatio times that scale pixels per point, and that product is the value to set.
+	PixelRatio float32
 	// BarColor is the color filled into letterbox and pillarbox bars. Zero defaults to opaque black; core.Transparent draws no bars.
 	BarColor core.Color
 }
@@ -77,13 +84,22 @@ func (v Viewport) Layout(window core.Size) Placement {
 	sy := winH / virH
 	cross := winW*virH - winH*virW
 
+	ratio := v.pixelRatio()
 	if v.IntegerScale {
 		scale := min(sx, sy)
-		if scale >= 1 {
+		fits := scale >= 1
+		if ratio > 0 {
+			// The tolerance keeps a ratio such as 1.1, which float32 holds a little off, from losing a device pixel on a window the scale fits exactly; the rectangle is clamped to the window below.
+			devicePixels := math.Floor(scale*ratio + 1e-9)
+			fits = devicePixels >= 1
+			if fits {
+				scale = devicePixels / ratio
+			}
+		} else if fits {
 			scale = math.Floor(scale)
 		}
 		var rectW, rectH float64
-		if scale < 1 {
+		if !fits {
 			if cross < 0 {
 				rectW, rectH = winW, virH*scale
 			} else if cross > 0 {
@@ -99,8 +115,8 @@ func (v Viewport) Layout(window core.Size) Placement {
 		ox := (winW - rectW) / 2
 		oy := (winH - rectH) / 2
 		if v.PixelSnap {
-			ox = round(ox)
-			oy = round(oy)
+			ox = snapOffset(ox, ratio)
+			oy = snapOffset(oy, ratio)
 		}
 		return Placement{
 			Rect: core.Bounds{
@@ -132,8 +148,8 @@ func (v Viewport) Layout(window core.Size) Placement {
 		ox := (winW - rectW) / 2
 		oy := (winH - rectH) / 2
 		if v.PixelSnap {
-			ox = round(ox)
-			oy = round(oy)
+			ox = snapOffset(ox, ratio)
+			oy = snapOffset(oy, ratio)
 		}
 		return Placement{
 			Rect: core.Bounds{
@@ -187,8 +203,8 @@ func (v Viewport) Layout(window core.Size) Placement {
 		ox := (winW - rectW) / 2
 		oy := (winH - rectH) / 2
 		if v.PixelSnap {
-			ox = round(ox)
-			oy = round(oy)
+			ox = snapOffset(ox, ratio)
+			oy = snapOffset(oy, ratio)
 		}
 		return Placement{
 			Rect: core.Bounds{
@@ -419,6 +435,23 @@ func intersectBounds(a, b core.Bounds) core.Bounds {
 		Origin: core.Point{X: x0, Y: y0},
 		Size:   core.Size{Width: x1 - x0, Height: y1 - y0},
 	}
+}
+
+// pixelRatio returns v.PixelRatio as a float64, or 0 when it is not a positive finite number.
+func (v Viewport) pixelRatio() float64 {
+	r := float64(v.PixelRatio)
+	if !(r > 0) || math.IsInf(r, 1) {
+		return 0
+	}
+	return r
+}
+
+// snapOffset rounds a viewport offset in points to whole points, or to whole device pixels when ratio is positive.
+func snapOffset(o, ratio float64) float64 {
+	if ratio <= 0 {
+		return round(o)
+	}
+	return round(o*ratio) / ratio
 }
 
 func round(v float64) float64 {

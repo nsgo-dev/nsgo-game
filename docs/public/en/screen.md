@@ -66,6 +66,21 @@ camPos := vp.SnapPoint(targetPos)
 
 Unconditional helpers `screen.Snap(x, y)` and `screen.SnapPoint(p)` round to whole virtual pixels regardless of viewport flags.
 
+On scaled and high-density displays a point is not always a whole number of device pixels (1.25, 1.5 or 2.625 of them on many laptops and phones), so a whole-point scale or offset can still split virtual pixels unevenly. Set `PixelRatio` from `cx.Env().PixelRatio()` where the canvas draws:
+
+```go
+return core.Canvas{
+	Draw: func(d *core.Drawing, window core.Size) {
+		vp.PixelRatio = cx.Env().PixelRatio() // redraws when the ratio changes
+		vp.Draw(d, window, drawGame)
+	},
+}
+```
+
+`IntegerScale` then picks the largest scale at which each virtual pixel covers a whole number of device pixels (at 1.25 in a 1000×600 window, 2.4 points, which is 3 device pixels, rather than 3 points, which is 3.75), still falling back to fractional Fit when not even one device pixel fits, and `PixelSnap` rounds offsets to whole device pixels. Reading the ratio inside `Draw` redraws the canvas when it changes, for example when the window moves to another display. Zero keeps both in points.
+
+`IntegerScale` takes precedence over `Mode`, so every mode lays out as an integer-scaled `ModeFit`. `PixelSnap` moves the offsets of `ModeFit`, `ModeFill` and `IntegerScale`; `ModeStretch` and `ModeExpand` always start at the window's origin.
+
 ## Converting pointer coordinates
 
 Convert view-space pointer coordinates (from `core.PressEvent`, `core.TouchEvent`, or `core.MouseEvent`) into virtual game coordinates with `ViewToGame`, and back with `GameToView`:
