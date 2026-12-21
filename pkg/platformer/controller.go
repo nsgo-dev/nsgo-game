@@ -5,12 +5,15 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/physics"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // Input is one fixed step's player input.
 type Input struct {
 	// Move is the horizontal axis in [-1, 1], negative to the left; values outside are clamped and NaN reads as 0.
 	Move float32
+	// MoveY is the vertical axis in [-1, 1], negative up and positive down as Y is in package physics; values outside are clamped and NaN reads as 0. Down counts as held when (Move, MoveY) is nearest to down, down-left or down-right among the eight 45-degree directions, so apply a stick's dead zone before filling the axes.
+	MoveY float32
 	// JumpPressed reports that the jump button went down during this step.
 	JumpPressed bool
 	// JumpHeld reports that the jump button is down at the end of this step.
@@ -65,8 +68,12 @@ type StepResult struct {
 	DashStarted bool
 	// Dashing reports that the step moved as part of a dash.
 	Dashing bool
-	// DashDir is -1 for a dash to the left, 1 for one to the right and 0 when not dashing.
-	DashDir int
+	// DashDir is the unit direction the step dashed along, such as (1, 0) for a dash to the right or (0.7071, -0.7071) for one up and to the right, and zero when not dashing.
+	DashDir core.Point
+	// DropStarted reports that the step dropped the body through the one-way platform it stood on.
+	DropStarted bool
+	// Dropping reports that the step moved with Body.OneWayDrop set by a drop the controller started.
+	Dropping bool
 }
 
 // window tracks the time since an event and whether it is still within a duration.
@@ -93,11 +100,13 @@ func (w *window) advance(dt, d time.Duration) {
 	}
 }
 
-// Controller drives a physics.CharacterBody as a platformer character with coyote time, jump buffering, variable jump height, wall slides, wall jumps, air jumps and a dash. Call Step once per fixed gameloop.Loop step; it reads the contacts the body's previous Move left on its Body, sets the velocity from the input and the Config, and then moves the body.
+// Controller drives a physics.CharacterBody as a platformer character with coyote time, jump buffering, variable jump height, wall slides, wall jumps, air jumps, a dash and dropping through one-way platforms. Call Step once per fixed gameloop.Loop step; it reads the contacts the body's previous Move left on its Body, sets the velocity from the input and the Config, and then moves the body.
 //
 // Every timing is measured in step time: an event on a step opens a window that stays open on later steps while less than its duration has passed since that step, so at a fixed dt a duration D covers ceil(D/dt) steps counting the event's own step, and a zero duration covers only that step. Each step is allowed 1ns of slack for gameloop.Loop's dt being truncated to whole nanoseconds, so at 60 Hz a 100ms window covers 6 steps.
 //
 // A rising controller jump is cut only while the body's VY is the one the previous Step left; a VY the game sets in between, such as a spring, ends the jump and is never cut. A body that is rising in the air cannot use coyote time either, so a jump press does not replace such a launch with a ground jump.
+//
+// A drop (Config.DropThrough) sets Body.OneWayDrop and moves; if the body is still grounded after that move, the ground was not one-way, so the controller puts the body back as it was before the move and runs the step as if no drop had been asked for. Otherwise the drop goes on, with Body.OneWayDrop set, until the body has fallen its own height below where it stood (clear of that platform, and short of any platform below it that the body could stand on), lands, or stops falling; the controller then clears Body.OneWayDrop.
 type Controller struct {
 	// Body is the character the controller moves.
 	Body *physics.CharacterBody
@@ -116,7 +125,9 @@ type Controller struct {
 	airDashed    bool    // whether the body dashed in the air since last touching ground or a wall
 	dash         window  // since the current dash started
 	dashCooldown window  // since the last dash started
-	dashDir      int     // -1 left, 1 right, 0 when not dashing
+	dashX, dashY int     // the dash's direction, each -1, 0 or 1; both 0 when not dashing
+	dropping     bool    // whether the controller set Body.OneWayDrop for a drop in progress
+	dropUntil    float32 // the body's bottom edge at which the drop in progress is clear of the platform it left
 }
 
 // NewController returns a Controller moving body with cfg, or an error from cfg.Validate.
@@ -143,17 +154,20 @@ func (c *Controller) SetConfig(cfg Config) error {
 	}
 	if cfg.DashSpeed == 0 || cfg.DashTime == 0 {
 		if c.dash.on && c.Body != nil {
-			clampDashExit(c.Body.Body, c.dashDir, c.cfg.DashSpeed, cfg.RunSpeed)
+			clampDashExit(c.Body.Body, c.dashX, c.dashY, c.cfg.DashSpeed, cfg.RunSpeed, cfg.JumpSpeed)
 		}
 		c.dash = window{}
-		c.dashDir = 0
+		c.dashX, c.dashY = 0, 0
 	}
 	c.cfg = cfg
 	return nil
 }
 
-// Reset forgets every timer, the jump and dash in progress, and refills air moves, such as after a respawn; it leaves the body as it is.
+// Reset forgets every timer, the jump, dash and drop in progress, and refills air moves, such as after a respawn. It leaves the body as it is, except that it clears Body.OneWayDrop when a drop the controller started is in progress.
 func (c *Controller) Reset() {
+	if c.dropping && c.Body != nil && c.Body.Body != nil {
+		c.Body.Body.OneWayDrop = false
+	}
 	c.coyote, c.buffer, c.wall, c.lock = window{}, window{}, window{}, window{}
 	c.wallSide = 0
 	c.jumping = false
@@ -162,10 +176,12 @@ func (c *Controller) Reset() {
 	c.airJumpsLeft = c.cfg.AirJumps
 	c.airDashed = false
 	c.dash, c.dashCooldown = window{}, window{}
-	c.dashDir = 0
+	c.dashX, c.dashY = 0, 0
+	c.dropping = false
+	c.dropUntil = 0
 }
 
-// Step runs one fixed step of dt: it advances the timers, applies horizontal input or a dash, starts a ground, wall or air jump when one is allowed, cuts a rising jump whose button is up, applies gravity with the wall-slide and fall caps, and moves the body against grid, slopes and platforms with CharacterBody.Move. A nil controller or body, or dt <= 0, does nothing.
+// Step runs one fixed step of dt: it advances the timers, applies horizontal input or a dash, drops through a one-way platform or starts a ground, wall or air jump when one is allowed, cuts a rising jump whose button is up, applies gravity with the wall-slide and fall caps, and moves the body against grid, slopes and platforms with CharacterBody.Move. A nil controller or body, or dt <= 0, does nothing.
 func (c *Controller) Step(in Input, grid physics.TileGrid, slopes []physics.Slope, platforms []*physics.MovingPlatform, dt time.Duration) StepResult {
 	return c.step(in, nil, grid, slopes, platforms, dt, false)
 }
@@ -195,15 +211,21 @@ func (c *Controller) step(in Input, world *physics.World, grid physics.TileGrid,
 	}
 
 	wasDashing := c.dash.on
-	prevDashDir := c.dashDir
 	c.dash.advance(dt, cfg.DashTime)
 	c.dashCooldown.advance(dt, cfg.DashCooldown)
 	if c.dash.on && (cfg.DashSpeed == 0 || cfg.DashTime == 0) {
 		c.dash = window{}
 	}
 	if wasDashing && !c.dash.on {
-		c.dashDir = 0
-		clampDashExit(b, prevDashDir, cfg.DashSpeed, cfg.RunSpeed)
+		clampDashExit(b, c.dashX, c.dashY, cfg.DashSpeed, cfg.RunSpeed, cfg.JumpSpeed)
+		c.dashX, c.dashY = 0, 0
+	}
+
+	// A drop ends once the body has fallen clear of the platform it left, landed, or stopped falling.
+	if c.dropping && (c.Body.Grounded || b.VY <= 0 || b.Bounds().Bottom() >= c.dropUntil) {
+		b.OneWayDrop = false
+		c.dropping = false
+		c.dropUntil = 0
 	}
 
 	// A VY the game set since the previous Step, such as a spring, ends the controller jump: that launch is never cut.
@@ -249,6 +271,11 @@ func (c *Controller) step(in Input, world *physics.World, grid physics.TileGrid,
 		move = 0
 	}
 	move = min(max(move, -1), 1)
+	moveY := in.MoveY
+	if moveY != moveY {
+		moveY = 0
+	}
+	moveY = min(max(moveY, -1), 1)
 	if move < 0 {
 		c.facing = -1
 	} else if move > 0 {
@@ -256,10 +283,11 @@ func (c *Controller) step(in Input, world *physics.World, grid physics.TileGrid,
 	}
 
 	var res StepResult
+	res.Dropping = c.dropping
 
-	// Dash: moves horizontally at DashSpeed without gravity until DashTime passes or it hits a wall.
+	// Dash: moves at DashSpeed along its direction without gravity until DashTime passes or it runs into a wall, ceiling or floor in that direction.
 	if in.DashPressed && !c.dash.on && cfg.DashSpeed > 0 && cfg.DashTime > 0 && !c.dashCooldown.on && (grounded || !c.airDashed) {
-		c.dashDir = c.facing
+		c.dashX, c.dashY = c.dashDirection(move, moveY)
 		c.dash.start()
 		if cfg.DashCooldown > 0 {
 			c.dashCooldown.start()
@@ -275,18 +303,15 @@ func (c *Controller) step(in Input, world *physics.World, grid physics.TileGrid,
 	}
 	if c.dash.on {
 		res.Dashing = true
-		res.DashDir = c.dashDir
-		b.VX = float32(c.dashDir) * cfg.DashSpeed
-		b.VY = 0
-		if useWorld {
-			res.Move = c.Body.MoveWorld(world, slopes, platforms, dt)
-		} else {
-			res.Move = c.Body.Move(grid, slopes, platforms, dt)
-		}
-		if (c.dashDir < 0 && res.Move.OnLeftWall) || (c.dashDir > 0 && res.Move.OnRightWall) {
-			clampDashExit(b, c.dashDir, cfg.DashSpeed, cfg.RunSpeed)
+		dirX, dirY := dashVelocity(c.dashX, c.dashY, 1)
+		res.DashDir = core.Point{X: core.Points(dirX), Y: core.Points(dirY)}
+		b.VX, b.VY = dashVelocity(c.dashX, c.dashY, cfg.DashSpeed)
+		res.Move = c.move(world, grid, slopes, platforms, dt, useWorld)
+		m := &res.Move
+		if (c.dashX < 0 && m.OnLeftWall) || (c.dashX > 0 && m.OnRightWall) || (c.dashY < 0 && m.OnCeiling) || (c.dashY > 0 && m.Grounded) {
+			clampDashExit(b, c.dashX, c.dashY, cfg.DashSpeed, cfg.RunSpeed, cfg.JumpSpeed)
 			c.dash = window{}
-			c.dashDir = 0
+			c.dashX, c.dashY = 0, 0
 		}
 		c.leftVY = b.VY
 		return res
@@ -310,6 +335,32 @@ func (c *Controller) step(in Input, world *physics.World, grid physics.TileGrid,
 			}
 		}
 		b.VX = approach(b.VX, target, accel*secs)
+	}
+
+	// Drop through a one-way platform: try the move with Body.OneWayDrop set, and keep it only if it leaves the ground.
+	if grounded && !c.dropping && c.wantsDrop(move, moveY) {
+		saved := *b
+		savedGrounded, savedNormal, savedRiding := c.Body.Grounded, c.Body.GroundNormal, c.Body.Riding
+		bounds := b.Bounds()
+		b.OneWayDrop = true
+		b.VY += cfg.Gravity * secs
+		if cfg.MaxFallSpeed > 0 && b.VY > cfg.MaxFallSpeed {
+			b.VY = cfg.MaxFallSpeed
+		}
+		res.Move = c.move(world, grid, slopes, platforms, dt, useWorld)
+		if !c.Body.Grounded {
+			c.dropping = true
+			c.dropUntil = bounds.Bottom() + bounds.H
+			c.buffer = window{}
+			c.coyote = window{}
+			c.jumping = false
+			res.DropStarted = true
+			res.Dropping = true
+			c.leftVY = b.VY
+			return res
+		}
+		*b = saved
+		c.Body.Grounded, c.Body.GroundNormal, c.Body.Riding = savedGrounded, savedNormal, savedRiding
 	}
 
 	// Jumps: a buffered press leaves the ground first, then a wall; a fresh press in the air uses an air jump.
@@ -367,28 +418,109 @@ func (c *Controller) step(in Input, world *physics.World, grid physics.TileGrid,
 		b.VY = cfg.MaxFallSpeed
 	}
 
-	if useWorld {
-		res.Move = c.Body.MoveWorld(world, slopes, platforms, dt)
-	} else {
-		res.Move = c.Body.Move(grid, slopes, platforms, dt)
-	}
+	res.Move = c.move(world, grid, slopes, platforms, dt, useWorld)
 	c.leftVY = b.VY
 	return res
 }
 
-// clampDashExit reduces a body's horizontal velocity at the end of a dash to runSpeed (or zero when runSpeed is 0 and the body still holds the dash velocity).
-func clampDashExit(b *physics.Body, dir int, dashSpeed, runSpeed float32) {
-	if b == nil || dir == 0 {
+// move moves the body by its velocity for dt against world or grid, with slopes and platforms.
+func (c *Controller) move(world *physics.World, grid physics.TileGrid, slopes []physics.Slope, platforms []*physics.MovingPlatform, dt time.Duration, useWorld bool) physics.MoveResult {
+	if useWorld {
+		return c.Body.MoveWorld(world, slopes, platforms, dt)
+	}
+	return c.Body.Move(grid, slopes, platforms, dt)
+}
+
+// wantsDrop reports whether this step's input asks to drop through a one-way platform under Config.DropThrough. It reads the jump buffer, so call it after a jump press has opened it.
+func (c *Controller) wantsDrop(move, moveY float32) bool {
+	if _, y := octant(move, moveY); y <= 0 {
+		return false
+	}
+	switch c.cfg.DropThrough {
+	case DropDownJump:
+		return c.buffer.on
+	case DropDown:
+		return !c.buffer.on
+	}
+	return false
+}
+
+// dashDirection returns the direction a dash starting with input (move, moveY) takes under Config.DashDirections, each component -1, 0 or 1, falling back to facing when the input gives none.
+func (c *Controller) dashDirection(move, moveY float32) (int, int) {
+	var x, y int
+	switch c.cfg.DashDirections {
+	case DashEight:
+		x, y = octant(move, moveY)
+	case DashFour:
+		switch ax, ay := abs32(move), abs32(moveY); {
+		case ax == 0 && ay == 0:
+		case ax >= ay:
+			x = sign(move)
+		default:
+			y = sign(moveY)
+		}
+	}
+	if x == 0 && y == 0 {
+		return c.facing, 0
+	}
+	return x, y
+}
+
+// tan22 is tan(22.5 degrees), the ratio between the axes at the border of two of the eight 45-degree directions.
+const tan22 float32 = math.Sqrt2 - 1
+
+// invSqrt2 is 1/sqrt(2), each axis's share of a unit diagonal.
+const invSqrt2 float32 = 1 / math.Sqrt2
+
+// octant returns the nearest of the eight 45-degree directions to (x, y), each component -1, 0 or 1, or (0, 0) when both are zero.
+func octant(x, y float32) (int, int) {
+	ax, ay := abs32(x), abs32(y)
+	var dx, dy int
+	if ax > tan22*ay {
+		dx = sign(x)
+	}
+	if ay > tan22*ax {
+		dy = sign(y)
+	}
+	return dx, dy
+}
+
+// dashVelocity returns the velocity of a dash in direction (dx, dy) at speed, with a diagonal split evenly between the axes so it moves at speed overall.
+func dashVelocity(dx, dy int, speed float32) (float32, float32) {
+	if dx != 0 && dy != 0 {
+		speed *= invSqrt2
+	}
+	return float32(dx) * speed, float32(dy) * speed
+}
+
+// clampDashExit reduces a body's velocity at the end of a dash in direction (dx, dy): horizontal speed along the dash to runSpeed (or zero when runSpeed is 0 and the body still holds the dash velocity), and upward speed along the dash to jumpSpeed (or zero when jumpSpeed is 0 and the body still holds the dash velocity). Downward speed is left to MaxFallSpeed.
+func clampDashExit(b *physics.Body, dx, dy int, dashSpeed, runSpeed, jumpSpeed float32) {
+	if b == nil || (dx == 0 && dy == 0) {
 		return
 	}
-	if runSpeed > 0 {
-		if sign(b.VX) == dir && float32(math.Abs(float64(b.VX))) > runSpeed {
-			b.VX = float32(dir) * runSpeed
+	vx, vy := dashVelocity(dx, dy, dashSpeed)
+	if dx != 0 {
+		if runSpeed > 0 {
+			if sign(b.VX) == dx && abs32(b.VX) > runSpeed {
+				b.VX = float32(dx) * runSpeed
+			}
+		} else if b.VX == vx {
+			b.VX = 0
 		}
-	} else if b.VX == float32(dir)*dashSpeed {
-		b.VX = 0
+	}
+	if dy < 0 {
+		if jumpSpeed > 0 {
+			if b.VY < -jumpSpeed {
+				b.VY = -jumpSpeed
+			}
+		} else if b.VY == vy {
+			b.VY = 0
+		}
 	}
 }
+
+// abs32 returns |v|.
+func abs32(v float32) float32 { return float32(math.Abs(float64(v))) }
 
 // approach moves v toward target by at most step, or straight to it when step is zero.
 func approach(v, target, step float32) float32 {
