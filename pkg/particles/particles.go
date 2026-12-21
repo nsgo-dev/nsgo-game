@@ -44,7 +44,6 @@ type Particle struct {
 	baseFrame       sprite.Frame
 	flipbookStart   int
 	velAngle        float32
-	hasVelAngle     bool
 	initialRotation float32
 	rotationSpeed   float32
 	damping         float32
@@ -925,6 +924,7 @@ func (e *Emitter) spawnAt(originX, originY, ivx, ivy float32) {
 			frame = e.Frames[e.rng.IntN(len(e.Frames))]
 		}
 	}
+	baseFrame = frame
 
 	dx, dy := e.Shape.sample(e.rng)
 	speed := e.randFloat(e.SpeedMin, e.SpeedMax)
@@ -960,10 +960,8 @@ func (e *Emitter) spawnAt(originX, originY, ivx, ivy float32) {
 	}
 
 	var velAngle float32
-	var hasVelAngle bool
 	if vx != 0 || vy != 0 {
 		velAngle = float32(math.Atan2(float64(vy), float64(vx)))
-		hasVelAngle = true
 	}
 
 	p := Particle{
@@ -976,7 +974,6 @@ func (e *Emitter) spawnAt(originX, originY, ivx, ivy float32) {
 		baseFrame:       baseFrame,
 		flipbookStart:   flipbookStart,
 		velAngle:        velAngle,
-		hasVelAngle:     hasVelAngle,
 		initialRotation: e.randFloat(e.InitialRotationMin, e.InitialRotationMax),
 		rotationSpeed:   e.randFloat(e.RotationSpeedMin, e.RotationSpeedMax),
 		damping:         e.randFloat(e.DampingMin, e.DampingMax),
@@ -1058,7 +1055,6 @@ func (e *Emitter) evalCurves(p *Particle) {
 	if e.AlignToVelocity {
 		if p.VX != 0 || p.VY != 0 {
 			p.velAngle = float32(math.Atan2(float64(p.VY), float64(p.VX)))
-			p.hasVelAngle = true
 		}
 		rot = p.velAngle + p.initialRotation
 	} else {

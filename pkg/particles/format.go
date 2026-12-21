@@ -1672,12 +1672,16 @@ func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent
 		return nil, false, fmt.Errorf("particles: sub-emitter nesting exceeds max depth %d", maxConfigSubDepth)
 	}
 	if cfg.Blend != core.CompositeSourceOver || cfg.AlignToVelocity || cfg.VelocityStretch != 0 ||
-		cfg.StretchMin != 0 || cfg.StretchMax != 0 || cfg.Flipbook.Active() ||
+		cfg.StretchMin != 0 || cfg.StretchMax != 0 ||
+		cfg.Flipbook.Active() || cfg.Flipbook.Columns != 0 || cfg.Flipbook.Rows != 0 || cfg.Flipbook.FPS != 0 || cfg.Flipbook.Offset != 0 ||
 		len(cfg.Attractors) > 0 || cfg.Turbulence != (Turbulence2D{}) ||
 		cfg.Shape.kind == shapeLine || cfg.Shape.innerRadius != 0 {
 		return nil, false, nil
 	}
 	if err := validateConfigFloats(cfg); err != nil {
+		return nil, false, err
+	}
+	if err := validateConfigFeatures2D(cfg, ""); err != nil {
 		return nil, false, err
 	}
 	for i, b := range cfg.Bursts {

@@ -330,23 +330,21 @@ func (a *Attractor2D) accel(wx, wy float32) (ax, ay float32) {
 		sampleX, sampleY := wx, wy
 		hasRot := a.Rotation != 0 && !isBadFloat(a.Rotation)
 		var sinR, cosR float32
+		lx, ly := wx-a.X, wy-a.Y
 		if hasRot {
 			sn, cs := math.Sincos(float64(a.Rotation))
 			sinR, cosR = float32(sn), float32(cs)
+			lx, ly = cosR*lx+sinR*ly, -sinR*lx+cosR*ly
+			sampleX, sampleY = a.X+lx, a.Y+ly
 		}
 		if !isBadFloat(a.Width) && !isBadFloat(a.Height) && a.Width > 0 && a.Height > 0 {
 			hx, hy := a.Width*0.5, a.Height*0.5
-			lx, ly := wx-a.X, wy-a.Y
-			if hasRot {
-				lx, ly = cosR*lx+sinR*ly, -sinR*lx+cosR*ly
-			}
 			absX := float32(math.Abs(float64(lx)))
 			absY := float32(math.Abs(float64(ly)))
 			if absX > hx || absY > hy {
 				return 0, 0
 			}
 			att = attFactor2D(max(absX/hx, absY/hy), attExp)
-			sampleX, sampleY = a.X+lx, a.Y+ly
 		}
 		var fx, fy float32
 		if a.VectorFieldFn != nil {

@@ -267,6 +267,18 @@ func TestParticlesValidationAndErrors(t *testing.T) {
 		t.Fatalf("Build with missing frame = %v, want error naming missing_frame", err)
 	}
 
+	// Missing flipbook frame is rejected against the atlas too.
+	fbFS := fstest.MapFS{
+		"fx/fb.particles.yaml": {Data: []byte("version: 1\nflipbook:\n  frameNames:\n    - spark\n    - missing_fb_frame\n")},
+	}
+	docFB, err := sceneformat.Parse([]byte(objectScene("2", "particles: {file: fx/fb.particles.yaml, atlas: fx}")))
+	if err != nil {
+		t.Fatalf("Parse flipbook scene: %v", err)
+	}
+	if _, err := sceneformat.Build(docFB, sceneformat.FSAssets{FS: fbFS, Atlases: atlases}); err == nil || !strings.Contains(err.Error(), "missing_fb_frame") {
+		t.Fatalf("Build with missing flipbook frame = %v, want error naming missing_fb_frame", err)
+	}
+
 	// Custom ParticlesResolver is supported without FileResolver.
 	doc2, err := sceneformat.Parse([]byte(objectScene("2", "particles: {file: fx/custom.yaml}")))
 	if err != nil {

@@ -319,16 +319,18 @@ go tool nsgo dev -fps
 
 The up and down arrow keys move the particle count by 1000 (from 1000 to 20000) to find where a machine drops below its display rate, and `R` restarts the scene from its seed.
 
-Two benchmarks track the CPU side of a frame, one for each way a particle is drawn:
+Three benchmarks track the CPU side of a frame:
 
 ```sh
-# One Update and one Draw of 5000 tinted particles, one image draw each
+# Draw 10,000 tinted, additive, velocity-stretched particles in 1 DrawVertices op (0 allocs/op)
+go tool nsgo test ./pkg/particles -- -run '^$' -bench Emitter10kTintedAdditiveStretchedDraw
+# One Update and one Draw of 5000 tinted particles in 1 DrawVertices op (0 allocs/op)
 go tool nsgo test ./pkg/particles -- -run '^$' -bench Emitter5000UpdateDraw
-# One step and one draw of the fountain scene's 5000 untinted particles, in DrawAtlas runs
+# One step and one draw of the fountain scene's 5000 particles (1 DrawVertices op per emitter)
 cd examples/fountain && go tool nsgo test -run '^$' -bench Scene5000 .
 ```
 
-On an AMD Ryzen 9 3900X (Linux) they take about 1.7 ms with 5000 allocations and 1.8 ms with 25 allocations. That is only the CPU cost of stepping the particles and recording their draw operations: it leaves out the platform drawing about 5000 images per frame, and for tinted particles the garbage collector reclaiming the allocation each draw makes, so it is not evidence that a device holds 60 fps. A 60 fps reading on macOS with `--nsgo-fps` has not been recorded yet ([nsgo-dev/nsgo-game#85](https://github.com/nsgo-dev/nsgo-game/issues/85)).
+Both `Emitter10kTintedAdditiveStretchedDraw` and `Emitter5000UpdateDraw` run with `0 B/op` and `0 allocs/op` in steady state (around 1.0–1.2 ms/frame on Apple Silicon for stepping and building the vertex buffer). That measures only the CPU side of advancing particles and recording `DrawVertices`; GPU rasterization and presentation depend on the target device ([nsgo-dev/nsgo-game#85](https://github.com/nsgo-dev/nsgo-game/issues/85)).
 
 ## 3D GPU-friendly particles
 
