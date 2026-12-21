@@ -217,6 +217,7 @@ if s, ok := entities.Resource[Score](world); ok {
 世界可序列化为确定性的 `WorldSnapshot` JSON 结构，并直接与 `game/save` 协同工作。
 
 - `RegisterCodec[T](w, typeName)` 为组件类型 `T` 注册 JSON 编解码器；未注册的组件不会写入快照。
+- `w.QueryCodec(with, without)` 按已注册的组件编解码器名称动态查询存活实体（从最小的 `with` 存储按确定性稠密顺序驱动，`with` 为空时按槽位索引升序遍历），全程零反射；`with` 或 `without` 中出现未注册名称时返回 `ErrUnknownCodec`。
 - `RegisterResourceCodec[T](w, name)` 为世界资源类型 `T` 注册 JSON 编解码器；未注册的资源不会写入快照，资源编解码器名称空间与组件编解码器相互独立。
 - `w.Snapshot()` 按槽位索引升序输出存活实体、按编解码器名称升序输出组件，并按资源编解码器名称升序把已注册资源写入 `WorldSnapshot.Resources`（带 `omitempty`，无已注册资源时保持原有 `{"entities":[...]}` 结构）。索引与代数完整保留，使组件中保存的 `Entity` 引用在恢复后依然有效。
 - `w.Restore(snap)` 先把实体、组件与资源全部解码到临时世界再原子提交；若缺少任意组件或资源编解码器（`ErrUnknownCodec`）、资源名为空或重复（`ErrInvalidSnapshot`）或解码失败，原有实体与原有资源均保持完好。快照未包含的槽位（包括空快照）会保留递增后的代数，使 `Restore` 之前的旧句柄即便在重新生成实体后仍保持失效；回滚到更早代数时也会保留代数下限，避免销毁恢复后的实体时复用到回滚前已发出的代数。快照中未出现的资源会在提交时清除，确保回滚与旧版存档不会遗留过期世界状态。

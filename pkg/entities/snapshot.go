@@ -184,6 +184,137 @@ func (w *World) HasCodec(e Entity, typeName string) bool {
 	return codec.has(w, e)
 }
 
+// QueryCodec returns all live entities in w carrying every component codec named in with
+// and none of the component codecs named in without, in deterministic order with zero reflection.
+//
+// When with is non-empty, iteration is driven by the smallest sparse set in with (first on ties)
+// in dense order; when with is empty, live entities are visited in ascending slot-index order.
+// Unknown codec names in either with or without return an error wrapping [ErrUnknownCodec].
+func (w *World) QueryCodec(with []string, without []string) ([]Entity, error) {
+	if w == nil {
+		return nil, errors.New("entities: nil world")
+	}
+	if w.disposed {
+		return nil, ErrWorldDisposed
+	}
+
+	var withKeys []typeKey
+	if len(with) > 0 {
+		withKeys = make([]typeKey, 0, len(with))
+		for _, name := range with {
+			codec, ok := w.codecs[name]
+			if !ok {
+				return nil, fmt.Errorf("entities: component %q: %w", name, ErrUnknownCodec)
+			}
+			if !slices.Contains(withKeys, codec.key) {
+				withKeys = append(withKeys, codec.key)
+			}
+		}
+	}
+	var withoutKeys []typeKey
+	conflict := false
+	if len(without) > 0 {
+		withoutKeys = make([]typeKey, 0, len(without))
+		for _, name := range without {
+			codec, ok := w.codecs[name]
+			if !ok {
+				return nil, fmt.Errorf("entities: component %q: %w", name, ErrUnknownCodec)
+			}
+			if slices.Contains(withKeys, codec.key) {
+				conflict = true
+			}
+			if !slices.Contains(withoutKeys, codec.key) {
+				withoutKeys = append(withoutKeys, codec.key)
+			}
+		}
+	}
+	if conflict || w.count == 0 {
+		return nil, nil
+	}
+
+	var exclStores []anyStore
+	if len(withoutKeys) > 0 && w.byType != nil {
+		exclStores = make([]anyStore, 0, len(withoutKeys))
+		for _, k := range withoutKeys {
+			if s := w.byType[k]; s != nil && s.len() > 0 {
+				exclStores = append(exclStores, s)
+			}
+		}
+	}
+
+	if len(withKeys) == 0 {
+		out := make([]Entity, 0, w.count)
+		for i := 0; i < len(w.states); i++ {
+			if w.states[i] != slotAlive {
+				continue
+			}
+			e := makeEntity(uint32(i), w.gens[i])
+			excluded := false
+			for _, ex := range exclStores {
+				if ex.hasEntity(e) {
+					excluded = true
+					break
+				}
+			}
+			if !excluded {
+				out = append(out, e)
+			}
+		}
+		if len(out) == 0 {
+			return nil, nil
+		}
+		return out, nil
+	}
+
+	if w.byType == nil {
+		return nil, nil
+	}
+	withStores := make([]anyStore, len(withKeys))
+	driverIdx := 0
+	for i, k := range withKeys {
+		s := w.byType[k]
+		if s == nil || s.len() == 0 {
+			return nil, nil
+		}
+		withStores[i] = s
+		if s.len() < withStores[driverIdx].len() {
+			driverIdx = i
+		}
+	}
+
+	driver := withStores[driverIdx]
+	dense := driver.denseEntities()
+	out := make([]Entity, 0, len(dense))
+	for _, e := range dense {
+		ok := true
+		for i, s := range withStores {
+			if i == driverIdx {
+				continue
+			}
+			if !s.hasEntity(e) {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		for _, ex := range exclStores {
+			if ex.hasEntity(e) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			out = append(out, e)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
 // EncodeComponent encodes the codec-registered component named typeName on live entity e as JSON.
 // It returns (nil, false, nil) when e is not alive, typeName is not registered, or e does not carry the component.
 func (w *World) EncodeComponent(e Entity, typeName string) (json.RawMessage, bool, error) {

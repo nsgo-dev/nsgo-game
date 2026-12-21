@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
@@ -177,5 +178,130 @@ func TestWorldPatchComponentPreservesRuntimeFieldsAndRefusesUnencodable(t *testi
 	}
 	if _, err := w.Snapshot(); err != nil {
 		t.Fatalf("Snapshot after refused NaN edit: %v", err)
+	}
+}
+
+func TestWorldQueryCodec(t *testing.T) {
+	type pos struct{ X, Y float64 }
+	type vel struct{ DX, DY float64 }
+	type frozen struct{}
+	type tag struct{ Name string }
+
+	w := entities.NewWorld()
+	for _, fn := range []func() error{
+		func() error { return entities.RegisterCodec[pos](w, "pos") },
+		func() error { return entities.RegisterCodec[vel](w, "vel") },
+		func() error { return entities.RegisterCodec[frozen](w, "frozen") },
+		func() error { return entities.RegisterCodec[tag](w, "tag") },
+	} {
+		if err := fn(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Empty world still validates unknown codecs in both with and without.
+	if _, err := w.QueryCodec([]string{"unknown"}, nil); !errors.Is(err, entities.ErrUnknownCodec) {
+		t.Fatalf("unknown with = %v, want ErrUnknownCodec", err)
+	}
+	if _, err := w.QueryCodec(nil, []string{"unknown"}); !errors.Is(err, entities.ErrUnknownCodec) {
+		t.Fatalf("unknown without = %v, want ErrUnknownCodec", err)
+	}
+	if _, err := w.QueryCodec([]string{"pos"}, []string{"unknown"}); !errors.Is(err, entities.ErrUnknownCodec) {
+		t.Fatalf("unknown without on empty store = %v, want ErrUnknownCodec", err)
+	}
+
+	e1 := w.Spawn()
+	e2 := w.Spawn()
+	e3 := w.Spawn()
+	e4 := w.Spawn()
+	eDead := w.Spawn()
+
+	entities.Set(w, e1, pos{X: 1})
+	entities.Set(w, e2, pos{X: 2})
+	entities.Set(w, e3, pos{X: 3})
+	entities.Set(w, e4, pos{X: 4})
+	entities.Set(w, eDead, pos{X: 99})
+
+	// vel store has fewer entries than pos store, so QueryCodec drives from vel in dense order.
+	entities.Set(w, e3, vel{DX: 3})
+	entities.Set(w, e1, vel{DX: 1})
+	entities.Set(w, eDead, vel{DX: 99})
+
+	entities.Set(w, e3, frozen{})
+	entities.Set(w, e4, tag{Name: "npc"})
+
+	// Destroy eDead before querying; destroyed entities must never appear.
+	w.Destroy(eDead)
+
+	// Single with matches dense order of pos (eDead swap-removed with e4).
+	var wantPos []entities.Entity
+	entities.Each1[pos](w, func(e entities.Entity, _ *pos) bool {
+		wantPos = append(wantPos, e)
+		return true
+	})
+	gotPos, err := w.QueryCodec([]string{"pos"}, nil)
+	if err != nil {
+		t.Fatalf("QueryCodec(pos): %v", err)
+	}
+	if !slices.Equal(gotPos, wantPos) {
+		t.Fatalf("QueryCodec(pos) = %v, want %v", gotPos, wantPos)
+	}
+
+	// Multiple with matches Each2 deterministic dense order (driven by smallest store).
+	var wantPosVel []entities.Entity
+	entities.Each2[pos, vel](w, func(e entities.Entity, _ *pos, _ *vel) bool {
+		wantPosVel = append(wantPosVel, e)
+		return true
+	})
+	gotPosVel, err := w.QueryCodec([]string{"pos", "vel"}, nil)
+	if err != nil {
+		t.Fatalf("QueryCodec(pos, vel): %v", err)
+	}
+	if !slices.Equal(gotPosVel, wantPosVel) {
+		t.Fatalf("QueryCodec(pos, vel) = %v, want %v", gotPosVel, wantPosVel)
+	}
+
+	// Duplicate names in with / without are deduplicated cleanly.
+	gotDup, err := w.QueryCodec([]string{"pos", "vel", "pos"}, []string{"frozen", "frozen"})
+	if err != nil {
+		t.Fatalf("QueryCodec(dup): %v", err)
+	}
+	if !slices.Equal(gotDup, []entities.Entity{e1}) {
+		t.Fatalf("QueryCodec(pos+vel - frozen) = %v, want [%v]", gotDup, e1)
+	}
+
+	// Overlapping with and without yields empty result (no error for valid codecs).
+	gotConflict, err := w.QueryCodec([]string{"pos"}, []string{"pos"})
+	if err != nil || len(gotConflict) != 0 {
+		t.Fatalf("QueryCodec(pos - pos) = (%v, %v), want empty nil err", gotConflict, err)
+	}
+
+	// Empty with returns all live entities not excluded by without in ascending slot-index order.
+	gotAll, err := w.QueryCodec(nil, []string{"frozen"})
+	if err != nil {
+		t.Fatalf("QueryCodec(nil, frozen): %v", err)
+	}
+	if !slices.Equal(gotAll, []entities.Entity{e1, e2, e4}) {
+		t.Fatalf("QueryCodec(nil, frozen) = %v, want [%v %v %v]", gotAll, e1, e2, e4)
+	}
+
+	// Unpopulated registered store returns empty result without error.
+	type unused struct{ V int }
+	if err := entities.RegisterCodec[unused](w, "unused"); err != nil {
+		t.Fatal(err)
+	}
+	gotUnused, err := w.QueryCodec([]string{"pos", "unused"}, nil)
+	if err != nil || len(gotUnused) != 0 {
+		t.Fatalf("QueryCodec(pos, unused) = (%v, %v), want empty nil err", gotUnused, err)
+	}
+
+	// Nil and disposed world errors.
+	var nilW *entities.World
+	if _, err := nilW.QueryCodec([]string{"pos"}, nil); err == nil {
+		t.Fatal("expected error for nil world")
+	}
+	w.Dispose()
+	if _, err := w.QueryCodec([]string{"pos"}, nil); !errors.Is(err, entities.ErrWorldDisposed) {
+		t.Fatalf("disposed world QueryCodec = %v, want ErrWorldDisposed", err)
 	}
 }
