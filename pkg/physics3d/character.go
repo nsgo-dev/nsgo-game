@@ -977,8 +977,8 @@ func (c *CharacterController) applyWallPushes(charVel Vec3, dtSec float32) {
 		}
 
 		// Effective inverse mass along pushDir at the world contact point.
-		kBody := b.InvMass
-		if !b.LockRotation {
+		kBody := activeLinearInvMassAlong(b, pushDir)
+		if !b.allAngularLocked() {
 			rCrossN := r.Cross(pushDir)
 			invI := b.WorldInvInertiaTensor()
 			angTerm := invI.MulVec(rCrossN).Cross(r).Dot(pushDir)
@@ -1058,8 +1058,8 @@ func (c *CharacterController) applyGroundWeight(netAccel, groundPoint Vec3, hasG
 	}
 	relDownVel := prevDownVel + float32(downMag*dtSec) - curDownVel
 	if isFinite32(relDownVel) && relDownVel > 0 {
-		kBody := b.InvMass
-		if !b.LockRotation {
+		kBody := activeLinearInvMassAlong(b, downDir)
+		if !b.allAngularLocked() {
 			rCrossN := r.Cross(downDir)
 			invI := b.WorldInvInertiaTensor()
 			angTerm := invI.MulVec(rCrossN).Cross(r).Dot(downDir)
@@ -1078,7 +1078,7 @@ func (c *CharacterController) applyGroundWeight(netAccel, groundPoint Vec3, hasG
 						b.ApplyImpulseAtPoint(impulse, pt)
 					} else {
 						// A sustained load is not a disturbance: ApplyImpulseAtPoint would reset the sleep timer and keep the body awake under a standing character forever.
-						b.Vel = b.Vel.Add(impulse.Scale(b.InvMass))
+						b.Vel = b.Vel.Add(maskLinearVec(impulse, b.AllowedDOFs).Scale(b.InvMass))
 						b.applyAngularImpulseWorld(r.Cross(impulse))
 					}
 				}

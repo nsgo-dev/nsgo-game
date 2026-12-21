@@ -72,6 +72,19 @@ type Body struct {
 	// and angular impulses are ignored, which InvInertia == 0 alone could not
 	// express while 0 also meant "compute a default" (#546).
 	LockRotation bool
+	// AllowedDOFs locks individual world-space linear and/or angular axes on a
+	// dynamic body. Zero (DOFsAll) leaves all six axes free. Combine
+	// LockLinearX..LockAngularZ with bitwise OR; angular locks combine with
+	// LockRotation cleanly.
+	AllowedDOFs AllowedDOFs
+	// SurfaceVel adds a virtual world-space linear surface velocity (units per
+	// second) during contact friction resolution without moving the body itself,
+	// for static or kinematic conveyor belts and treadmills.
+	SurfaceVel Vec3
+	// SurfaceAngularVel adds a virtual world-space angular surface velocity
+	// (radians per second about WorldCenterOfMass) during contact friction
+	// resolution without rotating the body itself, for static turntables and rollers.
+	SurfaceAngularVel Vec3
 	// Restitution is the bounciness in [0, 1]. Overridden when Material is non-nil.
 	Restitution float32
 	// Friction is the Coulomb friction coefficient (>= 0). Overridden when Material is non-nil.
@@ -145,7 +158,10 @@ type Body struct {
 	invICacheRot   Quat
 	invICacheLocal SymMat3
 	invICacheWorld SymMat3
+	invICacheDOFs  AllowedDOFs
 	invICacheValid bool
+	force          Vec3
+	torque         Vec3
 }
 
 // NewStaticBody returns a static Body placed at pos with default friction.
@@ -255,36 +271,57 @@ func (b *Body) Wake() {
 	b.sleepTimer = 0
 }
 
-// ApplyImpulse adds impulse / Mass to a dynamic body's velocity and wakes it.
+// ApplyImpulse adds impulse / Mass to a dynamic body's velocity (respecting
+// linear AllowedDOFs locks) and wakes it.
 func (b *Body) ApplyImpulse(impulse Vec3) {
-	if b.Static || b.Kinematic || b.InvMass == 0 {
+	if b == nil || b.Static || b.Kinematic || b.InvMass == 0 || !isFiniteVec(impulse) {
+		return
+	}
+	imp := maskLinearVec(impulse, b.AllowedDOFs)
+	if imp == (Vec3{}) {
 		return
 	}
 	b.Wake()
-	b.Vel = b.Vel.Add(impulse.Scale(b.InvMass))
+	b.Vel = b.Vel.Add(imp.Scale(b.InvMass))
 }
 
 // ApplyAngularImpulse adds the angular velocity delta produced by impulse to a
-// dynamic body (using InvInertiaTensor when set, otherwise scalar InvInertia)
-// and wakes it.
+// dynamic body (using WorldInvInertiaTensor, honoring LockRotation and angular
+// AllowedDOFs locks) and wakes it.
 func (b *Body) ApplyAngularImpulse(impulse Vec3) {
-	if b.Static || b.Kinematic || b.LockRotation || (b.InvInertia == 0 && b.InvInertiaTensor.IsZero()) {
+	if b == nil || b.Static || b.Kinematic || b.allAngularLocked() || (b.InvInertia == 0 && b.InvInertiaTensor.IsZero()) || !isFiniteVec(impulse) {
+		return
+	}
+	imp := maskAngularVec(impulse, b.effectiveDOFLocks())
+	if imp == (Vec3{}) {
 		return
 	}
 	b.Wake()
-	b.applyAngularImpulseWorld(impulse)
+	b.applyAngularImpulseWorld(imp)
 }
 
 // ApplyImpulseAtPoint applies linear impulse at worldPoint, imparting both
-// linear velocity and torque about WorldCenterOfMass, and wakes b.
+// linear velocity and torque about WorldCenterOfMass (honoring AllowedDOFs
+// locks), and wakes b.
 func (b *Body) ApplyImpulseAtPoint(impulse, worldPoint Vec3) {
-	if b.Static || b.Kinematic || b.InvMass == 0 {
+	if b == nil || b.Static || b.Kinematic || !isFiniteVec(impulse) || !isFiniteVec(worldPoint) {
+		return
+	}
+	linImp := maskLinearVec(impulse, b.AllowedDOFs)
+	r := worldPoint.Sub(b.WorldCenterOfMass())
+	angImp := maskAngularVec(r.Cross(impulse), b.effectiveDOFLocks())
+	hasLin := b.InvMass > 0 && linImp != (Vec3{})
+	hasAng := !b.allAngularLocked() && (b.InvInertia > 0 || !b.InvInertiaTensor.IsZero()) && angImp != (Vec3{})
+	if !hasLin && !hasAng {
 		return
 	}
 	b.Wake()
-	b.Vel = b.Vel.Add(impulse.Scale(b.InvMass))
-	r := worldPoint.Sub(b.WorldCenterOfMass())
-	b.applyAngularImpulseWorld(r.Cross(impulse))
+	if hasLin {
+		b.Vel = b.Vel.Add(linImp.Scale(b.InvMass))
+	}
+	if hasAng {
+		b.applyAngularImpulseWorld(angImp)
+	}
 }
 
 func computeDefaultInvInertia(shape Shape, mass float32) float32 {
@@ -382,6 +419,7 @@ type solverContact struct {
 	a, b           *Body
 	childA, childB int
 	pairPoint      Vec3
+	pairDepth      float32
 	normal         Vec3
 	depth          float32
 	point          Vec3
@@ -400,11 +438,14 @@ type solverContact struct {
 	bias           float32
 	normalImpulse  float32
 	tangentImpulse Vec3
+	tangentVel     Vec3
 	isStaticTri    bool
 	isHeightfield  bool
 	isVoxel        bool
 	tri            Triangle
 	triIdx         int
+	triMesh        *TriMeshCollider
+	heightfield    *HeightfieldCollider
 	voxel          *VoxelCollider
 	voxelX         int
 	voxelY         int
@@ -466,6 +507,17 @@ type World struct {
 	// OnJointBreak is invoked deterministically for each joint broken during
 	// World.Step in joint insertion order.
 	OnJointBreak func(JointBreakEvent)
+	// ShouldCollide optionally filters body-body collisions, triggers, and CCD
+	// sweeps before narrowphase. Bodies are always passed in canonical ID order
+	// (a.ID <= b.ID) in deterministic pair order across Workers=1 and Workers>1.
+	// Returning false suppresses collision and trigger overlap for that pair.
+	ShouldCollide func(a, b *Body) bool
+	// PreSolve is optionally invoked once per active solid contact manifold in
+	// deterministic contact order before warm-starting and velocity/position
+	// solving (identical across Workers=1 and Workers>1). Callbacks may call
+	// c.Disable() or override Friction, Restitution, and TangentVel for the
+	// current substep.
+	PreSolve func(*PreSolveContact)
 
 	bodies             []*Body
 	nextID             int
@@ -555,6 +607,11 @@ func (w *World) AddBody(b Body) *Body {
 	if !isFiniteVec(b.CenterOfMass) {
 		b.CenterOfMass = Vec3{}
 	}
+	b.AllowedDOFs &= LockAll
+	b.SurfaceVel = finiteVecOrZero(b.SurfaceVel)
+	b.SurfaceAngularVel = finiteVecOrZero(b.SurfaceAngularVel)
+	b.force = finiteVecOrZero(b.force)
+	b.torque = finiteVecOrZero(b.torque)
 	if !isFinite32(b.Mass) {
 		b.Mass = 0
 	}
@@ -623,6 +680,10 @@ func (w *World) AddBody(b Body) *Body {
 			b.InvInertia = computeDefaultInvInertia(b.Shape, b.Mass)
 		} else if !b.InvInertiaTensor.IsZero() && b.InvInertia <= 0 {
 			b.InvInertia = scalarInvInertiaFromTensor(b.InvInertiaTensor)
+		}
+		if b.AllowedDOFs != 0 {
+			b.Vel = maskLinearVec(b.Vel, b.AllowedDOFs)
+			b.AngVel = maskAngularVec(b.AngVel, b.effectiveDOFLocks())
 		}
 	}
 
@@ -760,9 +821,16 @@ func (w *World) QueryOverlap(shape Shape) []OverlapHit {
 // already holds the exact sorted ContactStay slice, so all substeps, tree
 // queries, and activeContacts map copies can be skipped cleanly.
 func (w *World) trySkipSleepingStep() bool {
-	if !w.allSleepingStable || w.DisableSleep || len(w.joints) > 0 || len(w.voxels) > 0 ||
+	if !w.allSleepingStable || w.DisableSleep || w.ShouldCollide != nil || w.PreSolve != nil ||
+		len(w.joints) > 0 || len(w.voxels) > 0 ||
 		w.Gravity != w.sleepSnapGravity || !w.bp.initialized || len(w.bp.bodyProxies) != len(w.bodies) {
 		return false
+	}
+	for _, tm := range w.triMeshes {
+		if tm.hasSurfaceMotion() {
+			w.allSleepingStable = false
+			return false
+		}
 	}
 	proxies := w.bp.proxies
 	bodyProxies := w.bp.bodyProxies
@@ -773,6 +841,7 @@ func (w *World) trySkipSleepingStep() bool {
 		p := &proxies[bodyProxies[i]]
 		if b.Pos != p.cachedPos || b.Rot != p.cachedRot ||
 			b.Vel != (Vec3{}) || b.AngVel != (Vec3{}) ||
+			b.force != (Vec3{}) || b.torque != (Vec3{}) || b.hasSurfaceMotion() ||
 			(!b.Static && !b.Kinematic && (!b.Sleeping || !b.allowsSleep())) ||
 			b.IsTrigger || p.hasTriggerChild ||
 			b.Layer != p.cachedLayer || b.Mask != p.cachedMask ||
@@ -808,10 +877,16 @@ func (w *World) trySkipSleepingStep() bool {
 }
 
 func (w *World) updateAllSleepingStable() {
-	if w.DisableSleep || !w.lastReconcileAllStay || len(w.bodies) == 0 ||
+	if w.DisableSleep || w.ShouldCollide != nil || w.PreSolve != nil || !w.lastReconcileAllStay || len(w.bodies) == 0 ||
 		len(w.joints) > 0 || len(w.voxels) > 0 || !w.bp.initialized || len(w.bp.bodyProxies) != len(w.bodies) {
 		w.allSleepingStable = false
 		return
+	}
+	for _, tm := range w.triMeshes {
+		if tm.hasSurfaceMotion() {
+			w.allSleepingStable = false
+			return
+		}
 	}
 	proxies := w.bp.proxies
 	bodyProxies := w.bp.bodyProxies
@@ -821,6 +896,7 @@ func (w *World) updateAllSleepingStable() {
 		}
 		p := &proxies[bodyProxies[i]]
 		if b.IsTrigger || p.hasTriggerChild || b.Vel != (Vec3{}) || b.AngVel != (Vec3{}) ||
+			b.force != (Vec3{}) || b.torque != (Vec3{}) || b.hasSurfaceMotion() ||
 			(!b.Static && !b.Kinematic && (!b.Sleeping || !b.allowsSleep())) ||
 			b.Pos != p.cachedPos || b.Rot != p.cachedRot {
 			w.allSleepingStable = false
@@ -829,6 +905,15 @@ func (w *World) updateAllSleepingStable() {
 	}
 	w.sleepSnapGravity = w.Gravity
 	w.allSleepingStable = true
+}
+
+func (w *World) clearBodyForces() {
+	for _, b := range w.bodies {
+		if b != nil && (b.force != (Vec3{}) || b.torque != (Vec3{})) {
+			b.force = Vec3{}
+			b.torque = Vec3{}
+		}
+	}
 }
 
 // Step advances the rigid-body simulation by dt using symplectic Euler integration, deterministic collision detection, warm-started iterative impulse resolution with Coulomb friction, 3D joint solving, positional correction, and deterministic contact/trigger event dispatch.
@@ -853,6 +938,7 @@ func (w *World) Step(dt time.Duration) {
 		if w.EnablePositionCleanup {
 			w.cleanupJointPositions(float32(dt.Seconds()))
 		}
+		w.clearBodyForces()
 		w.updateAllSleepingStable()
 		return
 	}
@@ -884,6 +970,7 @@ func (w *World) Step(dt time.Duration) {
 			w.OnJointBreak(ev)
 		}
 	}
+	w.clearBodyForces()
 	w.updateAllSleepingStable()
 }
 
@@ -960,11 +1047,23 @@ func (w *World) stepSubstep(dt time.Duration) {
 		if b.Static || b.Kinematic || b.Sleeping {
 			continue
 		}
+		locks := b.effectiveDOFLocks()
 		gScale := b.EffectiveGravityScale()
 		if len(areaTriggers) == 0 {
 			b.Vel = b.Vel.Add(w.Gravity.Scale(gScale * dtSec))
+			if b.force != (Vec3{}) && b.InvMass > 0 {
+				b.Vel = b.Vel.Add(maskLinearVec(b.force, locks).Scale(b.InvMass * dtSec))
+			}
 			if linDamp := b.effectiveLinearDamping(); linDamp > 0 {
 				b.Vel = b.Vel.Scale(1 / (1 + float32(linDamp*dtSec)))
+			}
+			if locks&LockLinearAll != 0 {
+				b.Vel = maskLinearVec(b.Vel, locks)
+			}
+			if b.torque != (Vec3{}) {
+				if invT := b.WorldInvInertiaTensor(); !invT.IsZero() {
+					b.AngVel = b.AngVel.Add(invT.MulVec(b.torque).Scale(dtSec))
+				}
 			}
 			if b.AngVel.LenSq() > 0 {
 				if angDamp := b.effectiveAngularDamping(); angDamp > 0 {
@@ -972,12 +1071,18 @@ func (w *World) stepSubstep(dt time.Duration) {
 				}
 				integrateGyroscopic(b, dtSec)
 			}
+			if locks&LockAngularAll != 0 {
+				b.AngVel = maskAngularVec(b.AngVel, locks)
+			}
 			continue
 		}
 
 		eff := w.evaluateBodyAreas(b, areaTriggers)
 		accel := eff.Gravity.Add(eff.BuoyancyAccel).Scale(gScale)
 		b.Vel = b.Vel.Add(accel.Scale(dtSec))
+		if b.force != (Vec3{}) && b.InvMass > 0 {
+			b.Vel = b.Vel.Add(maskLinearVec(b.force, locks).Scale(b.InvMass * dtSec))
+		}
 
 		if eff.FluidLinearDrag > 0 {
 			factor := 1 / (1 + float32(eff.FluidLinearDrag*dtSec))
@@ -986,12 +1091,23 @@ func (w *World) stepSubstep(dt time.Duration) {
 		if eff.LinearDamping > 0 {
 			b.Vel = b.Vel.Scale(1 / (1 + float32(eff.LinearDamping*dtSec)))
 		}
+		if locks&LockLinearAll != 0 {
+			b.Vel = maskLinearVec(b.Vel, locks)
+		}
+		if b.torque != (Vec3{}) {
+			if invT := b.WorldInvInertiaTensor(); !invT.IsZero() {
+				b.AngVel = b.AngVel.Add(invT.MulVec(b.torque).Scale(dtSec))
+			}
+		}
 		if b.AngVel.LenSq() > 0 {
 			angDamp := eff.AngularDamping + eff.FluidAngularDrag
 			if angDamp > 0 {
 				b.AngVel = b.AngVel.Scale(1 / (1 + float32(angDamp*dtSec)))
 			}
 			integrateGyroscopic(b, dtSec)
+		}
+		if locks&LockAngularAll != 0 {
+			b.AngVel = maskAngularVec(b.AngVel, locks)
 		}
 	}
 
@@ -1009,26 +1125,26 @@ func (w *World) stepSubstep(dt time.Duration) {
 
 	contacts := w.contactsBuf[:0]
 	recordContact := func(a, b *Body, ci, cj int, shapeA, shapeB Shape, c Contact, isTrig bool) {
-		key, swapped := canonicalContactKey(a.ID, ci, b.ID, cj)
-		evA, evB, evChildA, evChildB, evNorm := a, b, ci, cj, c.Normal
-		if swapped {
-			evA, evB, evChildA, evChildB, evNorm = b, a, cj, ci, c.Normal.Neg()
-		}
-		currentPairs[key] = activeContactRecord{
-			a:         evA,
-			b:         evB,
-			childA:    evChildA,
-			childB:    evChildB,
-			point:     c.Point,
-			normal:    evNorm,
-			depth:     c.Depth,
-			isTrigger: isTrig,
+		bothInactive := (a.Static || a.Kinematic || a.Sleeping) && (b.Static || b.Kinematic || b.Sleeping)
+		if isTrig || bothInactive || w.PreSolve == nil {
+			key, swapped := canonicalContactKey(a.ID, ci, b.ID, cj)
+			evA, evB, evChildA, evChildB, evNorm := a, b, ci, cj, c.Normal
+			if swapped {
+				evA, evB, evChildA, evChildB, evNorm = b, a, cj, ci, c.Normal.Neg()
+			}
+			currentPairs[key] = activeContactRecord{
+				a:         evA,
+				b:         evB,
+				childA:    evChildA,
+				childB:    evChildB,
+				point:     c.Point,
+				normal:    evNorm,
+				depth:     c.Depth,
+				isTrigger: isTrig,
+			}
 		}
 
-		if isTrig {
-			return
-		}
-		if (a.Static || a.Kinematic || a.Sleeping) && (b.Static || b.Kinematic || b.Sleeping) {
+		if isTrig || bothInactive {
 			return
 		}
 
@@ -1059,6 +1175,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 				childA:      ci,
 				childB:      cj,
 				pairPoint:   c.Point,
+				pairDepth:   c.Depth,
 				normal:      c.Normal,
 				depth:       mp.depth,
 				point:       mp.point,
@@ -1121,6 +1238,9 @@ func (w *World) stepSubstep(dt time.Duration) {
 			if !aabbOverlap(pA.worldBounds, pB.worldBounds) {
 				continue
 			}
+			if !w.shouldCollidePair(a, b) {
+				continue
+			}
 			c := TestShapes(pA.worldShape, pB.worldShape)
 			if !c.Hit {
 				continue
@@ -1136,6 +1256,33 @@ func (w *World) stepSubstep(dt time.Duration) {
 		countB := b.childCount()
 		if countA == 0 || countB == 0 {
 			continue
+		}
+		if w.ShouldCollide != nil {
+			canAny := false
+			for ia := 0; ia < countA && !canAny; ia++ {
+				ci := -1
+				if a.Shape.Kind == ShapeCompound {
+					ci = ia
+				}
+				layerA, maskA, trigA := a.childEffective(ci)
+				for ib := 0; ib < countB; ib++ {
+					cj := -1
+					if b.Shape.Kind == ShapeCompound {
+						cj = ib
+					}
+					layerB, maskB, trigB := b.childEffective(cj)
+					if a.Static && b.Static && !(trigA || trigB) {
+						continue
+					}
+					if canCollideMasks(layerA, maskA, layerB, maskB) {
+						canAny = true
+						break
+					}
+				}
+			}
+			if !canAny || !w.shouldCollidePair(a, b) {
+				continue
+			}
 		}
 		for ia := 0; ia < countA; ia++ {
 			ci := -1
@@ -1181,16 +1328,16 @@ func (w *World) stepSubstep(dt time.Duration) {
 	// Preserve existing solid activeContacts between unchanged resting (sleeping
 	// or static) bodies whose pairs were skipped by findBodyPairs.
 	if !w.bp.bruteForce && len(w.activeContacts) > 0 {
-		for k, rec := range w.activeContacts {
+		keepActive := func(k contactKey, rec activeContactRecord) {
 			if rec.isTrigger {
-				continue
+				return
 			}
 			if _, already := currentPairs[k]; already {
-				continue
+				return
 			}
 			a, b := rec.a, rec.b
 			if !w.inWorld(a) || !w.inWorld(b) {
-				continue
+				return
 			}
 			pA := &w.bp.proxies[w.bp.bodyProxies[a.islandIdx]]
 			pB := &w.bp.proxies[w.bp.bodyProxies[b.islandIdx]]
@@ -1199,23 +1346,40 @@ func (w *World) stepSubstep(dt time.Duration) {
 				a.movingKinematic() || b.movingKinematic() ||
 				a.movedSinceStep() || b.movedSinceStep() ||
 				a.IsTrigger || b.IsTrigger {
-				continue
+				return
 			}
 			if w.isPairIgnored(a.ID, b.ID) {
-				continue
+				return
 			}
 			if jointIgnored != nil {
 				pairK, _ := canonicalPairKey(a.ID, b.ID)
 				if _, ok := jointIgnored[pairK]; ok {
-					continue
+					return
 				}
 			}
 			layerA, maskA, trigA := a.childEffective(rec.childA)
 			layerB, maskB, trigB := b.childEffective(rec.childB)
 			if trigA || trigB || !canCollideMasks(layerA, maskA, layerB, maskB) {
-				continue
+				return
+			}
+			if !w.shouldCollidePair(a, b) {
+				return
 			}
 			currentPairs[k] = rec
+		}
+		if w.ShouldCollide != nil {
+			keys := make([]contactKey, 0, len(w.activeContacts))
+			for k := range w.activeContacts {
+				keys = append(keys, k)
+			}
+			slices.SortFunc(keys, compareContactKeys)
+			for _, k := range keys {
+				keepActive(k, w.activeContacts[k])
+			}
+		} else {
+			for k, rec := range w.activeContacts {
+				keepActive(k, rec)
+			}
 		}
 	}
 	w.bp.clearChanged()
@@ -1283,6 +1447,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 								isStaticTri: true,
 								tri:         tri,
 								triIdx:      triIdx,
+								triMesh:     tm,
 								staticID:    tm.ID,
 							}
 							if mp.hasPlane {
@@ -1342,6 +1507,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 								isStaticTri:   true,
 								isHeightfield: true,
 								tri:           tri,
+								heightfield:   hf,
 								staticID:      hf.ID,
 							}
 							if mp.hasPlane {
@@ -1465,6 +1631,12 @@ func (w *World) stepSubstep(dt time.Duration) {
 			w.contactsBuf = contacts
 		}
 		w.contactSortKeys = keys[:0]
+	}
+
+	// 2c. Deterministic PreSolve hook before warm-starting and velocity/position solving.
+	if w.PreSolve != nil && len(contacts) > 0 {
+		contacts = w.runPreSolve(contacts, currentPairs)
+		w.contactsBuf = contacts
 	}
 
 	// Refresh cached world-space inverse inertia tensors once before warm-start
@@ -1853,7 +2025,29 @@ func solveBlockLCP(
 	normals, rA, rB []Vec3,
 	rhs, oldX, out []float64,
 ) bool {
-	invM := float64(invA) + float64(invB)
+	return solveBlockLCPMasked(m, invA, DOFsAll, invTA, invB, DOFsAll, invTB, normals, rA, rB, rhs, oldX, out)
+}
+
+func solveBlockLCPMasked(
+	m int,
+	invA float32, locksA AllowedDOFs, invTA SymMat3,
+	invB float32, locksB AllowedDOFs, invTB SymMat3,
+	normals, rA, rB []Vec3,
+	rhs, oldX, out []float64,
+) bool {
+	hasLinLock := (locksA&LockLinearAll) != 0 || (locksB&LockLinearAll) != 0
+	var invM float64
+	var invMX, invMY, invMZ float64
+	if !hasLinLock {
+		invM = float64(invA) + float64(invB)
+	} else {
+		av := maskLinearVec(Vec3{X: invA, Y: invA, Z: invA}, locksA)
+		bv := maskLinearVec(Vec3{X: invB, Y: invB, Z: invB}, locksB)
+		invMX = float64(av.X) + float64(bv.X)
+		invMY = float64(av.Y) + float64(bv.Y)
+		invMZ = float64(av.Z) + float64(bv.Z)
+		invM = invMX + invMY + invMZ
+	}
 	if invM == 0 && invTA.IsZero() && invTB.IsZero() {
 		for i := range m {
 			if oldX != nil {
@@ -1877,8 +2071,18 @@ func solveBlockLCP(
 	var a [maxManifoldPoints][maxManifoldPoints]float64
 	var diagSum float64
 	for i := range m {
+		ni := normals[i]
 		for j := i; j < m; j++ {
-			linTerm := float64(invM * float64(normals[i].Dot(normals[j])))
+			nj := normals[j]
+			var linTerm float64
+			if !hasLinLock {
+				linTerm = float64(invM * float64(ni.Dot(nj)))
+			} else {
+				px := float64(float64(ni.X) * float64(nj.X))
+				py := float64(float64(ni.Y) * float64(nj.Y))
+				pz := float64(float64(ni.Z) * float64(nj.Z))
+				linTerm = float64(float64(invMX*px)+float64(invMY*py)) + float64(invMZ*pz)
+			}
 			v := linTerm + float64(rAxN[i].Dot(iArAxN[j])) + float64(rBxN[i].Dot(iBrBxN[j]))
 			a[i][j] = v
 			a[j][i] = v
@@ -2016,7 +2220,7 @@ func solveManifoldBlockNormal(group []solverContact) bool {
 		rhs[i] = -float64(vn - c.bias)
 		oldJ[i] = float64(c.normalImpulse)
 	}
-	if !solveBlockLCP(m, invA, invTA, invB, invTB, normals[:m], rA[:m], rB[:m], rhs[:m], oldJ[:m], newJD[:m]) {
+	if !solveBlockLCPMasked(m, invA, first.a.AllowedDOFs, invTA, invB, locksOf(first.b), invTB, normals[:m], rA[:m], rB[:m], rhs[:m], oldJ[:m], newJD[:m]) {
 		return false
 	}
 
@@ -2047,14 +2251,14 @@ func solveManifoldBlockNormal(group []solverContact) bool {
 		}
 	}
 	if invA > 0 {
-		first.a.Vel = first.a.Vel.Add(totalLin.Scale(invA))
+		first.a.Vel = first.a.Vel.Add(maskLinearVec(totalLin, first.a.AllowedDOFs).Scale(invA))
 	}
 	if !invTA.IsZero() {
 		first.a.AngVel = first.a.AngVel.Add(invTA.MulVec(totalAngA))
 	}
 	if first.b != nil {
 		if invB > 0 {
-			first.b.Vel = first.b.Vel.Sub(totalLin.Scale(invB))
+			first.b.Vel = first.b.Vel.Sub(maskLinearVec(totalLin, first.b.AllowedDOFs).Scale(invB))
 		}
 		if !invTB.IsZero() {
 			first.b.AngVel = first.b.AngVel.Sub(invTB.MulVec(totalAngB))
@@ -2258,13 +2462,13 @@ func propagateShockVelocity(contacts []solverContact, order []int, mask []bool, 
 		}
 		solved := false
 		if count == 1 {
-			effK := invM + invT.QuadForm(rUs[0].Cross(n))
+			effK := activeLinearInvMassAlong(upper, n) + invT.QuadForm(rUs[0].Cross(n))
 			if effK > 0 && rhs[0] > 0 {
 				dj[0] = rhs[0] / float64(effK)
 				solved = true
 			}
 		} else {
-			solved = solveBlockLCP(count, invM, invT, 0, SymMat3{}, normals[:count], rUs[:count], zeroRs[:count], rhs[:count], nil, dj[:count])
+			solved = solveBlockLCPMasked(count, invM, upper.AllowedDOFs, invT, 0, DOFsAll, SymMat3{}, normals[:count], rUs[:count], zeroRs[:count], rhs[:count], nil, dj[:count])
 		}
 		if solved {
 			var totalLin, totalAng Vec3
@@ -2277,7 +2481,7 @@ func propagateShockVelocity(contacts []solverContact, order []int, mask []bool, 
 				totalAng = totalAng.Add(rUs[k].Cross(imp))
 			}
 			if invM > 0 {
-				upper.Vel = upper.Vel.Add(totalLin.Scale(invM))
+				upper.Vel = upper.Vel.Add(maskLinearVec(totalLin, upper.AllowedDOFs).Scale(invM))
 			}
 			if !invT.IsZero() {
 				upper.AngVel = upper.AngVel.Add(invT.MulVec(totalAng))
@@ -2287,7 +2491,7 @@ func propagateShockVelocity(contacts []solverContact, order []int, mask []bool, 
 				if rhs[k] <= 0 {
 					continue
 				}
-				effK := invM + invT.QuadForm(rUs[k].Cross(n))
+				effK := activeLinearInvMassAlong(upper, n) + invT.QuadForm(rUs[k].Cross(n))
 				if effK <= 0 {
 					continue
 				}
@@ -2317,13 +2521,19 @@ func (w *World) resolveResidualPenetration(contacts []solverContact, order []int
 			switch side {
 			case 1:
 				if activeInvMass(c.a) > 0 {
-					c.a.Pos = c.a.Pos.Add(cur.Normal.Scale(corr))
-					depth = shockKeepDepth
+					delta := maskLinearVec(cur.Normal.Scale(corr), c.a.AllowedDOFs)
+					if delta != (Vec3{}) {
+						c.a.Pos = c.a.Pos.Add(delta)
+						depth = shockKeepDepth
+					}
 				}
 			case -1:
 				if activeInvMass(c.b) > 0 {
-					c.b.Pos = c.b.Pos.Sub(cur.Normal.Scale(corr))
-					depth = shockKeepDepth
+					delta := maskLinearVec(cur.Normal.Scale(corr), c.b.AllowedDOFs)
+					if delta != (Vec3{}) {
+						c.b.Pos = c.b.Pos.Sub(delta)
+						depth = shockKeepDepth
+					}
 				}
 			}
 		}
@@ -2466,10 +2676,17 @@ func activeInvMass(b *Body) float32 {
 }
 
 func activeInvInertia(b *Body) float32 {
-	if b.Static || b.Kinematic || b.Sleeping {
+	if b.Static || b.Kinematic || b.Sleeping || b.allAngularLocked() {
 		return 0
 	}
 	return b.InvInertia
+}
+
+func locksOf(b *Body) AllowedDOFs {
+	if b == nil {
+		return DOFsAll
+	}
+	return b.AllowedDOFs
 }
 
 // pointVel returns the velocity of the point at offset r from b's center, including rotation. A nil body (static geometry) does not move.
@@ -2486,7 +2703,7 @@ func applyContactImpulse(b *Body, r, p Vec3) {
 		return
 	}
 	if invM := activeInvMass(b); invM > 0 {
-		b.Vel = b.Vel.Add(p.Scale(invM))
+		b.Vel = b.Vel.Add(maskLinearVec(p, b.AllowedDOFs).Scale(invM))
 	}
 	if invT, ok := activeWorldInvInertia(b); ok {
 		b.AngVel = b.AngVel.Add(invT.MulVec(r.Cross(p)))

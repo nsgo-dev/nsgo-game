@@ -69,7 +69,7 @@ func (b *Body) canWakeOther() bool {
 	if b.IsTrigger {
 		return b.Area.Active() && (b.movedSinceStep() || b.Vel != (Vec3{}) || b.AngVel != (Vec3{}))
 	}
-	return b.awakeDynamic() || b.movingKinematic() || (b.isFixed() && b.movedSinceStep())
+	return b.awakeDynamic() || b.movingKinematic() || b.hasSurfaceMotion() || (b.isFixed() && b.movedSinceStep())
 }
 
 // effectiveSleepThresholds returns w's active sleep thresholds, falling back to
@@ -260,7 +260,7 @@ func (w *World) wakeDisturbed(dtSec float32) {
 		if b == nil || b.Static || b.Kinematic || !b.Sleeping {
 			continue
 		}
-		if w.DisableSleep || !b.allowsSleep() || b.Vel != (Vec3{}) || b.AngVel != (Vec3{}) || b.movedSinceStep() {
+		if w.DisableSleep || !b.allowsSleep() || b.Vel != (Vec3{}) || b.AngVel != (Vec3{}) || b.force != (Vec3{}) || b.torque != (Vec3{}) || b.movedSinceStep() {
 			b.Wake()
 			continue
 		}
@@ -288,10 +288,10 @@ func (w *World) wakeDisturbed(dtSec float32) {
 			case inA && !inB:
 				a.wakeIfSleeping()
 			case inA && inB:
-				if a.isFixed() && (a.movedSinceStep() || a.movingKinematic()) {
+				if a.hasSurfaceMotion() || (a.isFixed() && (a.movedSinceStep() || a.movingKinematic())) {
 					b.wakeIfSleeping()
 				}
-				if b.isFixed() && (b.movedSinceStep() || b.movingKinematic()) {
+				if b.hasSurfaceMotion() || (b.isFixed() && (b.movedSinceStep() || b.movingKinematic())) {
 					a.wakeIfSleeping()
 				}
 			}
@@ -315,15 +315,26 @@ func (w *World) wakeDisturbed(dtSec float32) {
 					a.wakeIfSleeping()
 				}
 			case inA && inB:
-				if a.isFixed() && (a.movedSinceStep() || a.movingKinematic()) {
+				if a.hasSurfaceMotion() || (a.isFixed() && (a.movedSinceStep() || a.movingKinematic())) {
 					b.wakeIfSleeping()
 				}
-				if b.isFixed() && (b.movedSinceStep() || b.movingKinematic()) {
+				if b.hasSurfaceMotion() || (b.isFixed() && (b.movedSinceStep() || b.movingKinematic())) {
 					a.wakeIfSleeping()
 				}
 			}
 		}
 		w.wakeForVoxels()
+		for _, tm := range w.triMeshes {
+			if tm.hasSurfaceMotion() && boxIsFinite(tm.Bounds) {
+				pad := tm.Bounds
+				pad.HalfExtents = Vec3{
+					X: pad.HalfExtents.X + triMeshRefitWakePad,
+					Y: pad.HalfExtents.Y + triMeshRefitWakePad,
+					Z: pad.HalfExtents.Z + triMeshRefitWakePad,
+				}
+				w.WakeInBox(pad)
+			}
+		}
 	}
 
 	// Prepare joints before velocity integration so active motors/springs wake
@@ -384,6 +395,9 @@ func (w *World) wakeTouched(pairs []bpBodyPair, jointIgnored map[pairKey]struct{
 				if !CanCollide(a, b) {
 					continue
 				}
+				if !w.shouldCollidePair(a, b) {
+					continue
+				}
 				if TestShapes(pA.worldShape, pB.worldShape).Hit {
 					if aSleeper && bCanWake {
 						a.Wake()
@@ -400,6 +414,9 @@ func (w *World) wakeTouched(pairs []bpBodyPair, jointIgnored map[pairKey]struct{
 			countA := a.childCount()
 			countB := b.childCount()
 			if countA == 0 || countB == 0 {
+				continue
+			}
+			if !w.shouldCollidePair(a, b) {
 				continue
 			}
 			hitWake := false
@@ -521,7 +538,7 @@ func (w *World) updateSleep(contacts []solverContact, prevPos []Vec3, dtSec, vel
 		if b.Static || b.Kinematic || b.Sleeping || b.IsTrigger {
 			continue
 		}
-		if !b.allowsSleep() {
+		if !b.allowsSleep() || b.force != (Vec3{}) || b.torque != (Vec3{}) {
 			b.sleepTimer = 0
 			continue
 		}
@@ -552,16 +569,28 @@ func (w *World) updateSleep(contacts []solverContact, prevPos []Vec3, dtSec, vel
 		}
 	}
 
-	// Bodies touching a moving or moved kinematic body never count as resting.
+	// Bodies touching a moving/moved kinematic body, a conveyor surface, or a
+	// PreSolve TangentVel never count as resting.
 	for i := range contacts {
 		c := &contacts[i]
+		if c.tangentVel != (Vec3{}) {
+			if c.a.awakeDynamic() {
+				c.a.sleepTimer = 0
+			}
+			if c.b != nil && c.b.awakeDynamic() {
+				c.b.sleepTimer = 0
+			}
+		}
+		if c.triMesh != nil && c.triMesh.hasSurfaceMotion() && c.a.awakeDynamic() {
+			c.a.sleepTimer = 0
+		}
 		if c.b == nil {
 			continue
 		}
-		if (c.a.movingKinematic() || c.a.movedKinematic()) && c.b.awakeDynamic() {
+		if (c.a.movingKinematic() || c.a.movedKinematic() || c.a.hasSurfaceMotion()) && c.b.awakeDynamic() {
 			c.b.sleepTimer = 0
 		}
-		if (c.b.movingKinematic() || c.b.movedKinematic()) && c.a.awakeDynamic() {
+		if (c.b.movingKinematic() || c.b.movedKinematic() || c.b.hasSurfaceMotion()) && c.a.awakeDynamic() {
 			c.a.sleepTimer = 0
 		}
 	}

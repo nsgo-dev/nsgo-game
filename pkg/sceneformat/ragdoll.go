@@ -905,6 +905,7 @@ func addStaticObjectCollider3D(
 			tm.Mask = maskBits
 			tm.Friction = friction
 			tm.Restitution = restitution
+			tm.SurfaceVel, tm.SurfaceAngularVel = body3DSurfaceVel(bodyResolved)
 			world.AddTriMesh(tm)
 			return nil
 		}
@@ -935,6 +936,7 @@ func addStaticObjectCollider3D(
 		physMat.ApplyTo3D(&b)
 	}
 	applyBody3DMaterialFields(&b, bodyResolved, rawBodyMap, physMat != nil)
+	b.SurfaceVel, b.SurfaceAngularVel = body3DSurfaceVel(bodyResolved)
 	world.AddBody(b)
 	return nil
 }

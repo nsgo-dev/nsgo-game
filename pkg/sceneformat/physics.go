@@ -193,11 +193,28 @@ func Body3DComponent() ComponentType {
 			{Name: "vx", Kind: FieldFloat, Default: 0.0, Step: 0.5, Doc: "Initial linear velocity along X in units per second."},
 			{Name: "vy", Kind: FieldFloat, Default: 0.0, Step: 0.5, Doc: "Initial linear velocity along Y in units per second."},
 			{Name: "vz", Kind: FieldFloat, Default: 0.0, Step: 0.5, Doc: "Initial linear velocity along Z in units per second."},
+			{Name: "angVx", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Initial angular velocity about X in radians per second."},
+			{Name: "angVy", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Initial angular velocity about Y in radians per second."},
+			{Name: "angVz", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Initial angular velocity about Z in radians per second."},
 			{Name: "friction", Kind: FieldFloat, Default: 0.5, Min: Float64(0), Step: 0.05, Doc: "Coulomb friction coefficient (>= 0)."},
 			{Name: "restitution", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(1), Step: 0.05, Doc: "Bounciness in [0, 1]."},
 			{Name: "linearDamping", Kind: FieldFloat, Default: 0.01, Min: Float64(0), Step: 0.01, Doc: "Linear velocity damping per second (>= 0)."},
 			{Name: "angularDamping", Kind: FieldFloat, Default: 0.05, Min: Float64(0), Step: 0.01, Doc: "Angular velocity damping per second (>= 0)."},
 			{Name: "lockRotation", Kind: FieldBool, Default: false, Doc: "Prevents rotation impulses on dynamic bodies."},
+			{Name: "lockLinearX", Kind: FieldBool, Default: false, Doc: "Locks world-space translation along the X axis on dynamic bodies."},
+			{Name: "lockLinearY", Kind: FieldBool, Default: false, Doc: "Locks world-space translation along the Y axis on dynamic bodies."},
+			{Name: "lockLinearZ", Kind: FieldBool, Default: false, Doc: "Locks world-space translation along the Z axis on dynamic bodies."},
+			{Name: "lockAngularX", Kind: FieldBool, Default: false, Doc: "Locks world-space rotation about the X axis on dynamic bodies."},
+			{Name: "lockAngularY", Kind: FieldBool, Default: false, Doc: "Locks world-space rotation about the Y axis on dynamic bodies."},
+			{Name: "lockAngularZ", Kind: FieldBool, Default: false, Doc: "Locks world-space rotation about the Z axis on dynamic bodies."},
+			{Name: "bullet", Kind: FieldBool, Default: false, Doc: "Enables continuous collision detection against dynamic as well as static bodies."},
+			{Name: "allowSleep", Kind: FieldBool, Default: true, Doc: "Allows a resting dynamic body and its island to fall asleep (set false to keep it awake)."},
+			{Name: "surfaceVelX", Kind: FieldFloat, Default: 0.0, Step: 0.5, Doc: "Virtual world-space conveyor surface velocity along X in units per second."},
+			{Name: "surfaceVelY", Kind: FieldFloat, Default: 0.0, Step: 0.5, Doc: "Virtual world-space conveyor surface velocity along Y in units per second."},
+			{Name: "surfaceVelZ", Kind: FieldFloat, Default: 0.0, Step: 0.5, Doc: "Virtual world-space conveyor surface velocity along Z in units per second."},
+			{Name: "surfaceAngVx", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Virtual world-space conveyor angular surface velocity about X in radians per second."},
+			{Name: "surfaceAngVy", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Virtual world-space conveyor angular surface velocity about Y in radians per second."},
+			{Name: "surfaceAngVz", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Virtual world-space conveyor angular surface velocity about Z in radians per second."},
 			{Name: "layer", Kind: FieldString, Default: "", Doc: "Named collision layer declared in game.yaml physics.layers (empty falls back to collider3d.layer or all)."},
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this body interacts with (empty falls back to collider3d.mask or all)."},
 			{Name: "material", Kind: FieldString, Default: "", Doc: "Optional project-relative path to a shared .physics.yaml PhysicsMaterial resource."},
@@ -1670,6 +1687,7 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 					tm.Layer = layerMask
 					tm.Mask = maskBits
 					tm.Friction, tm.Restitution = staticSurface()
+					tm.SurfaceVel, tm.SurfaceAngularVel = body3DSurfaceVel(bodyResolved)
 					col.triMeshes[o.ID] = col.world.AddTriMesh(tm)
 				}
 			}
@@ -1698,6 +1716,7 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 			tm.Mask = maskBits
 			tm.Friction = friction
 			tm.Restitution = restitution
+			tm.SurfaceVel, tm.SurfaceAngularVel = body3DSurfaceVel(bodyResolved)
 			stored := col.world.AddTriMesh(tm)
 			col.triMeshes[o.ID] = stored
 			return nil
@@ -1728,6 +1747,9 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 		b = physics3d.NewDynamicBody(shape, pos, float32(bodyResolved["mass"].(float64)))
 		b.SetGravityScale(float32(bodyResolved["gravityScale"].(float64)))
 		b.LockRotation = bodyResolved["lockRotation"].(bool)
+		b.AllowedDOFs = body3DAllowedDOFs(bodyResolved)
+		b.Bullet = bodyResolved["bullet"].(bool)
+		b.SetAllowSleep(bodyResolved["allowSleep"].(bool))
 	case "kinematic":
 		b = physics3d.Body{
 			Shape:     shape,
@@ -1750,7 +1772,13 @@ func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 			Y: float32(bodyResolved["vy"].(float64)),
 			Z: float32(bodyResolved["vz"].(float64)),
 		}
+		b.AngVel = physics3d.Vec3{
+			X: float32(bodyResolved["angVx"].(float64)),
+			Y: float32(bodyResolved["angVy"].(float64)),
+			Z: float32(bodyResolved["angVz"].(float64)),
+		}
 	}
+	b.SurfaceVel, b.SurfaceAngularVel = body3DSurfaceVel(bodyResolved)
 
 	if physMat != nil {
 		physMat.ApplyTo3D(&b)
@@ -1893,6 +1921,43 @@ func applyBody3DMaterialFields(b *physics3d.Body, resolved, raw map[string]any, 
 	if !hasMat || hasKey(raw, "angularDamping") {
 		b.AngularDamping = float32(resolved["angularDamping"].(float64))
 	}
+}
+
+func body3DAllowedDOFs(resolved map[string]any) physics3d.AllowedDOFs {
+	var locks physics3d.AllowedDOFs
+	if resolved["lockLinearX"].(bool) {
+		locks |= physics3d.LockLinearX
+	}
+	if resolved["lockLinearY"].(bool) {
+		locks |= physics3d.LockLinearY
+	}
+	if resolved["lockLinearZ"].(bool) {
+		locks |= physics3d.LockLinearZ
+	}
+	if resolved["lockAngularX"].(bool) {
+		locks |= physics3d.LockAngularX
+	}
+	if resolved["lockAngularY"].(bool) {
+		locks |= physics3d.LockAngularY
+	}
+	if resolved["lockAngularZ"].(bool) {
+		locks |= physics3d.LockAngularZ
+	}
+	return locks
+}
+
+func body3DSurfaceVel(resolved map[string]any) (lin, ang physics3d.Vec3) {
+	lin = physics3d.Vec3{
+		X: float32(resolved["surfaceVelX"].(float64)),
+		Y: float32(resolved["surfaceVelY"].(float64)),
+		Z: float32(resolved["surfaceVelZ"].(float64)),
+	}
+	ang = physics3d.Vec3{
+		X: float32(resolved["surfaceAngVx"].(float64)),
+		Y: float32(resolved["surfaceAngVy"].(float64)),
+		Z: float32(resolved["surfaceAngVz"].(float64)),
+	}
+	return lin, ang
 }
 
 func hasKey(m map[string]any, key string) bool {

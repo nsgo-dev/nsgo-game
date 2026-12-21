@@ -451,8 +451,9 @@ func (j *RackAndPinionJoint) SolveVelocity(dt float32) {
 	s := rotB.RotateVec(j.LocalAxisB.Norm())
 	r := j.Ratio
 	invA := invTA.QuadForm(a)
+	invLinB := activeLinearInvMassAlong(j.BodyB, s)
 	rSq := float32(r * r)
-	k := invMB + float32(rSq*invA)
+	k := invLinB + float32(rSq*invA)
 	if !isFinite32(k) || k <= 1e-12 {
 		return
 	}
@@ -467,7 +468,7 @@ func (j *RackAndPinionJoint) SolveVelocity(dt float32) {
 	impLinB := s.Scale(dLambda)
 	impAngA := a.Scale(-float32(r * dLambda))
 	if invMB > 0 {
-		j.BodyB.Vel = j.BodyB.Vel.Add(impLinB.Scale(invMB))
+		j.BodyB.Vel = j.BodyB.Vel.Add(maskLinearVec(impLinB, j.BodyB.AllowedDOFs).Scale(invMB))
 	}
 	if !invTA.IsZero() {
 		j.BodyA.AngVel = j.BodyA.AngVel.Add(invTA.MulVec(impAngA))
@@ -496,8 +497,9 @@ func (j *RackAndPinionJoint) SolvePosition(dt float32) {
 	s := rotB.RotateVec(j.LocalAxisB.Norm())
 	r := j.Ratio
 	invA := invTA.QuadForm(a)
+	invLinB := activeLinearInvMassAlong(j.BodyB, s)
 	rSq := float32(r * r)
-	k := invMB + float32(rSq*invA)
+	k := invLinB + float32(rSq*invA)
 	if !isFinite32(k) || k <= 1e-12 {
 		return
 	}
@@ -730,8 +732,8 @@ func (j *PulleyJoint) SolveVelocity(dt float32) {
 	uA, uB, rA, rB, _, _ := j.ropeGeometry()
 	r := j.Ratio
 	rSq := float32(r * r)
-	kA := invMA + invTA.QuadForm(rA.Cross(uA))
-	kB := invMB + invTB.QuadForm(rB.Cross(uB))
+	kA := activeLinearInvMassAlong(j.BodyA, uA) + invTA.QuadForm(rA.Cross(uA))
+	kB := activeLinearInvMassAlong(j.BodyB, uB) + invTB.QuadForm(rB.Cross(uB))
 	k := kA + float32(rSq*kB)
 	if !isFinite32(k) || k <= 1e-12 {
 		return
@@ -797,8 +799,8 @@ func (j *PulleyJoint) SolvePosition(dt float32) {
 	}
 	r := j.Ratio
 	rSq := float32(r * r)
-	kA := invMA + invTA.QuadForm(rA.Cross(uA))
-	kB := invMB + invTB.QuadForm(rB.Cross(uB))
+	kA := activeLinearInvMassAlong(j.BodyA, uA) + invTA.QuadForm(rA.Cross(uA))
+	kB := activeLinearInvMassAlong(j.BodyB, uB) + invTB.QuadForm(rB.Cross(uB))
 	k := kA + float32(rSq*kB)
 	if !isFinite32(k) || k <= 1e-12 {
 		return
@@ -1539,7 +1541,8 @@ func (j *PathJoint) SolveVelocity(dt float32) {
 		_, _, velB, angB, _, _ := bodyKinematics(j.BodyB)
 		rAxd := rA.Cross(dir)
 		rBxd := rB.Cross(dir)
-		w := float32(invMSum+invTA.QuadForm(rAxd)) + invTB.QuadForm(rBxd)
+		invLin := activeLinearInvMassPairAlong(j.BodyA, j.BodyB, dir)
+		w := float32(invLin+invTA.QuadForm(rAxd)) + invTB.QuadForm(rBxd)
 		if w <= 1e-12 {
 			return
 		}
@@ -1555,7 +1558,8 @@ func (j *PathJoint) SolveVelocity(dt float32) {
 
 	rAxt := rA.Cross(worldTan)
 	rBxt := rB.Cross(worldTan)
-	wTan := float32(invMSum+invTA.QuadForm(rAxt)) + invTB.QuadForm(rBxt)
+	invTanLin := activeLinearInvMassPairAlong(j.BodyA, j.BodyB, worldTan)
+	wTan := float32(invTanLin+invTA.QuadForm(rAxt)) + invTB.QuadForm(rBxt)
 
 	// 2. Tangential velocity motor.
 	if isFinite32(j.MotorMaxForce) && j.MotorMaxForce > 0 && isFinite32(j.MotorTargetVel) && dt > 0 && wTan > 1e-12 {
@@ -1761,7 +1765,7 @@ func (j *PathJoint) SolvePosition(dt float32) {
 	along := diff.Dot(worldTan)
 	perp := diff.Sub(worldTan.Scale(along))
 	if perp.LenSq() > 1e-10 {
-		k := pointConstraintMassMatrix(invMA, invTA, rA, invMB, invTB, rB)
+		k := pointConstraintMassMatrixBodies(j.BodyA, invMA, invTA, rA, j.BodyB, invMB, invTB, rB)
 		p := k.Solve(perp.Scale(-0.8))
 		p = p.Sub(worldTan.Scale(p.Dot(worldTan)))
 		applyAnchorPositionCorrection(j.BodyA, j.BodyB, rA, rB, p)
@@ -1795,7 +1799,7 @@ func (j *PathJoint) SolvePosition(dt float32) {
 						rA = worldTarget.Sub(j.BodyA.WorldCenterOfMass())
 					}
 					rB = jointAnchorOffset(j.BodyB, rotB, j.LocalAnchorB)
-					k := pointConstraintMassMatrix(invMA, invTA, rA, invMB, invTB, rB)
+					k := pointConstraintMassMatrixBodies(j.BodyA, invMA, invTA, rA, j.BodyB, invMB, invTB, rB)
 					p := k.Solve(errVec.Scale(-0.8))
 					applyAnchorPositionCorrection(j.BodyA, j.BodyB, rA, rB, p)
 				}

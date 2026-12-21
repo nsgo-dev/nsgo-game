@@ -267,34 +267,50 @@ func (b *Body) SetInertiaTensor(inertia SymMat3) {
 // access to b (e.g. before parallel velocity solve or inside a body's owning
 // island during position correction).
 func (b *Body) refreshInvICache() {
-	if b == nil || b.Static || b.Kinematic || b.LockRotation || b.InvInertiaTensor.IsZero() {
+	if b == nil || b.Static || b.Kinematic || b.allAngularLocked() || b.InvInertiaTensor.IsZero() {
 		return
 	}
-	if b.invICacheValid && b.invICacheRot == b.Rot && b.invICacheLocal == b.InvInertiaTensor {
+	angLocks := b.AllowedDOFs & LockAngularAll
+	if b.invICacheValid && b.invICacheRot == b.Rot && b.invICacheLocal == b.InvInertiaTensor && b.invICacheDOFs == angLocks {
 		return
 	}
-	b.invICacheWorld = b.InvInertiaTensor.Rotated(normalizedQuat(b.Rot))
+	world := b.InvInertiaTensor.Rotated(normalizedQuat(b.Rot))
+	if angLocks != 0 {
+		world = maskWorldInvInertia(world, angLocks)
+	}
+	b.invICacheWorld = world
 	b.invICacheRot = b.Rot
 	b.invICacheLocal = b.InvInertiaTensor
+	b.invICacheDOFs = angLocks
 	b.invICacheValid = true
 }
 
 // WorldInvInertiaTensor returns b's world-space 3x3 inverse inertia tensor
-// R * InvInertiaTensor * R^T, or the zero matrix when b is nil, static,
-// kinematic, or has LockRotation set. When InvInertiaTensor is zero and scalar
-// InvInertia > 0, it returns an isotropic diagonal tensor.
+// R * InvInertiaTensor * R^T (with rows and columns zeroed for locked world
+// angular axes), or the zero matrix when b is nil, static, kinematic, or has
+// all angular axes locked. When InvInertiaTensor is zero and scalar
+// InvInertia > 0, it returns an isotropic diagonal tensor (masked by locks).
 func (b *Body) WorldInvInertiaTensor() SymMat3 {
-	if b == nil || b.Static || b.Kinematic || b.LockRotation {
+	if b == nil || b.Static || b.Kinematic || b.allAngularLocked() {
 		return SymMat3{}
 	}
+	angLocks := b.AllowedDOFs & LockAngularAll
 	if !b.InvInertiaTensor.IsZero() {
-		if b.invICacheValid && b.invICacheRot == b.Rot && b.invICacheLocal == b.InvInertiaTensor {
+		if b.invICacheValid && b.invICacheRot == b.Rot && b.invICacheLocal == b.InvInertiaTensor && b.invICacheDOFs == angLocks {
 			return b.invICacheWorld
 		}
-		return b.InvInertiaTensor.Rotated(normalizedQuat(b.Rot))
+		world := b.InvInertiaTensor.Rotated(normalizedQuat(b.Rot))
+		if angLocks != 0 {
+			world = maskWorldInvInertia(world, angLocks)
+		}
+		return world
 	}
 	if b.InvInertia > 0 {
-		return SymMat3{XX: b.InvInertia, YY: b.InvInertia, ZZ: b.InvInertia}
+		m := SymMat3{XX: b.InvInertia, YY: b.InvInertia, ZZ: b.InvInertia}
+		if angLocks != 0 {
+			m = maskWorldInvInertia(m, angLocks)
+		}
+		return m
 	}
 	return SymMat3{}
 }
@@ -314,6 +330,10 @@ func activeWorldInvInertiaMatrix(b *Body) SymMat3 {
 func applyBodyPositionCorrection(b *Body, linDelta, angDelta Vec3) {
 	if b == nil || b.Static || b.Kinematic || b.Sleeping {
 		return
+	}
+	if locks := b.effectiveDOFLocks(); locks != 0 {
+		linDelta = maskLinearVec(linDelta, locks)
+		angDelta = maskAngularVec(angDelta, locks)
 	}
 	if b.CenterOfMass == (Vec3{}) {
 		b.Pos = b.Pos.Add(linDelta)
@@ -457,7 +477,7 @@ func gyroJacobian(ib sym3d, w, iw dv, s float64) [3][3]float64 {
 // momentum magnitude, producing the intermediate-axis / Dzhanibekov flip for
 // asymmetric bodies while leaving isotropic bodies unchanged).
 func integrateGyroscopic(b *Body, dt float32) {
-	if b.LockRotation || b.InvInertiaTensor.IsZero() || dt <= 0 {
+	if b.hasAngularLock() || b.InvInertiaTensor.IsZero() || dt <= 0 {
 		return
 	}
 	invT := b.InvInertiaTensor

@@ -548,6 +548,16 @@ func (w *World) sweepFastBody(
 			return cmp.Compare(a.body.ID, b.body.ID)
 		})
 	}
+	if w.ShouldCollide != nil && len(candBodies) > 0 {
+		kept := candBodies[:0]
+		for _, cb := range candBodies {
+			if w.shouldCollidePair(b, cb.body) {
+				kept = append(kept, cb)
+			}
+		}
+		clear(candBodies[len(kept):])
+		candBodies = kept
+	}
 	if len(candTMs) > 1 {
 		slices.SortFunc(candTMs, func(a, b *TriMeshCollider) int {
 			return cmp.Compare(a.ID, b.ID)
@@ -785,6 +795,59 @@ func (w *World) sweepFastBody(
 		return
 	}
 
+	var overrideRest float32
+	hasOverrideRest := false
+	if w.PreSolve != nil {
+		var defFric, defRest float32
+		switch {
+		case best.body != nil:
+			defFric = sqrt32(b.effectiveFriction() * best.body.effectiveFriction())
+			defRest = max(b.effectiveRestitution(), best.body.effectiveRestitution())
+		case best.triMesh != nil:
+			f, r := best.triMesh.triangleSurface(best.subIdx)
+			defFric = sqrt32(b.effectiveFriction() * f)
+			defRest = max(b.effectiveRestitution(), r)
+		case best.heightfield != nil:
+			f, r := best.heightfield.cellSurface(best.cellX, best.cellZ)
+			defFric = sqrt32(b.effectiveFriction() * f)
+			defRest = max(b.effectiveRestitution(), r)
+		case best.voxel != nil:
+			defFric = sqrt32(b.effectiveFriction() * best.voxel.Friction)
+			defRest = max(b.effectiveRestitution(), best.voxel.Restitution)
+		default:
+			defFric = b.effectiveFriction()
+			defRest = b.effectiveRestitution()
+		}
+		bodyA, bodyB := b, best.body
+		childA, childB := best.childA, best.childB
+		norm := best.n.neg().vec3().Norm()
+		if bodyB != nil && bodyA.ID > bodyB.ID {
+			bodyA, bodyB = bodyB, bodyA
+			childA, childB = childB, childA
+			norm = norm.Neg()
+		}
+		psc := PreSolveContact{
+			BodyA:       bodyA,
+			BodyB:       bodyB,
+			ChildIndexA: childA,
+			ChildIndexB: childB,
+			TriMesh:     best.triMesh,
+			Heightfield: best.heightfield,
+			Voxel:       best.voxel,
+			Point:       best.point.vec3(),
+			Normal:      norm,
+			Depth:       0,
+			Friction:    defFric,
+			Restitution: defRest,
+		}
+		w.PreSolve(&psc)
+		if psc.disabled {
+			return
+		}
+		overrideRest = sanitizeRestitution(psc.Restitution)
+		hasOverrideRest = true
+	}
+
 	// Place b at the earliest time of impact (already separated by targetSep).
 	b.Pos, b.Rot = mot.poseAt(best.t)
 
@@ -802,7 +865,7 @@ func (w *World) sweepFastBody(
 	}
 
 	// Remove approach velocity along the impact normal(s) with restitution.
-	w.resolveImpact3D(b, &best, targetSep)
+	w.resolveImpact3D(b, &best, targetSep, overrideRest, hasOverrideRest)
 
 	// Record body-body CCD impacts so OnContact emits ContactEnter even if
 	// restitution rebounds the body clear on the same step.
@@ -1426,22 +1489,26 @@ func sweepVoxelCCD(
 // (transferring momentum to a dynamic target), applying restitution above
 // restitutionVelThreshold and using a multi-point block LCP when a flat face
 // meets a planar surface so flat landings stay flat.
-func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64) {
+func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64, overrideRest float32, hasOverrideRest bool) {
 	o := hit.body
 	var e float32
-	switch {
-	case o != nil:
-		e = max(b.effectiveRestitution(), o.effectiveRestitution())
-	case hit.triMesh != nil:
-		_, r := hit.triMesh.triangleSurface(hit.subIdx)
-		e = max(b.effectiveRestitution(), r)
-	case hit.heightfield != nil:
-		_, r := hit.heightfield.cellSurface(hit.cellX, hit.cellZ)
-		e = max(b.effectiveRestitution(), r)
-	case hit.voxel != nil:
-		e = max(b.effectiveRestitution(), hit.voxel.Restitution)
-	default:
-		e = b.effectiveRestitution()
+	if hasOverrideRest {
+		e = overrideRest
+	} else {
+		switch {
+		case o != nil:
+			e = max(b.effectiveRestitution(), o.effectiveRestitution())
+		case hit.triMesh != nil:
+			_, r := hit.triMesh.triangleSurface(hit.subIdx)
+			e = max(b.effectiveRestitution(), r)
+		case hit.heightfield != nil:
+			_, r := hit.heightfield.cellSurface(hit.cellX, hit.cellZ)
+			e = max(b.effectiveRestitution(), r)
+		case hit.voxel != nil:
+			e = max(b.effectiveRestitution(), hit.voxel.Restitution)
+		default:
+			e = b.effectiveRestitution()
+		}
 	}
 
 	outN := hit.n.neg().vec3().Norm()
@@ -1548,7 +1615,7 @@ func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64) {
 		return
 	}
 
-	if count >= 2 && solveBlockLCP(count, invA, invTA, invB, invTB, normals[:count], rAs[:count], rBs[:count], rhs[:count], nil, lam[:count]) {
+	if count >= 2 && solveBlockLCPMasked(count, invA, b.AllowedDOFs, invTA, invB, locksOf(o), invTB, normals[:count], rAs[:count], rBs[:count], rhs[:count], nil, lam[:count]) {
 		var totalLin, totalAngA, totalAngB Vec3
 		for k := range count {
 			if !(lam[k] > 0) || math.IsNaN(lam[k]) || math.IsInf(lam[k], 0) {
@@ -1562,14 +1629,14 @@ func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64) {
 			}
 		}
 		if invA > 0 {
-			b.Vel = b.Vel.Add(totalLin.Scale(invA))
+			b.Vel = b.Vel.Add(maskLinearVec(totalLin, b.AllowedDOFs).Scale(invA))
 		}
 		if !invTA.IsZero() {
 			b.AngVel = b.AngVel.Add(invTA.MulVec(totalAngA))
 		}
 		if o != nil {
 			if invB > 0 {
-				o.Vel = o.Vel.Sub(totalLin.Scale(invB))
+				o.Vel = o.Vel.Sub(maskLinearVec(totalLin, o.AllowedDOFs).Scale(invB))
 			}
 			if !invTB.IsZero() {
 				o.AngVel = o.AngVel.Sub(invTB.MulVec(totalAngB))
@@ -1588,7 +1655,7 @@ func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64) {
 		_, hasTA := activeWorldInvInertia(b)
 		_, hasTB := activeWorldInvInertia(o)
 		var kn float32
-		if hasTA || hasTB {
+		if hasTA || hasTB || b.hasLinearLock() || o.hasLinearLock() {
 			kn = contactEffectiveMassBodies(b, rA, o, rB, n)
 		} else {
 			invIA := activeInvInertia(b)
