@@ -284,6 +284,29 @@ func shapeMinExtent(s Shape) float32 {
 		return float32(s.Hull.geom.halfWidth)
 	case ShapeCylinder:
 		return min(s.Cylinder.Radius, s.Cylinder.Height()*0.5)
+	case ShapeTaperedCapsule:
+		g := analyzeTaperedCapsule(s.TaperedCapsule)
+		if !g.valid {
+			return 0
+		}
+		if g.sphere {
+			return float32(g.sphR)
+		}
+		rMin := min(g.rA, g.rB)
+		if rMin > 0 {
+			return float32(rMin)
+		}
+		return float32(min(max(g.rA, g.rB), g.h*0.5))
+	case ShapeTaperedCylinder:
+		g := analyzeTaperedCylinder(s.TaperedCylinder)
+		if !g.valid {
+			return 0
+		}
+		rMin := min(g.rA, g.rB)
+		if rMin > 0 {
+			return float32(min(rMin, g.h*0.5))
+		}
+		return float32(min(max(g.rA, g.rB)*0.5, g.h*0.5))
 	case ShapeCompound:
 		var best float32
 		for _, c := range s.Children {
@@ -331,6 +354,29 @@ func shapeCoreReach(s Shape, localCOM Vec3) (coreReach, totalRadius float64) {
 		rim := math.Sqrt(float64(half*half) + float64(rad*rad))
 		c := float64(mid.Sub(localCOM).Len()) + rim
 		return c, c
+	case ShapeTaperedCapsule:
+		g := analyzeTaperedCapsule(s.TaperedCapsule)
+		if !g.valid {
+			return 0, 0
+		}
+		if g.sphere {
+			c := float64(g.sphC.vec3().Sub(localCOM).Len())
+			return c, c + g.sphR
+		}
+		rMin := min(g.rA, g.rB)
+		dA := float64(s.TaperedCapsule.A.Sub(localCOM).Len()) + g.rA
+		dB := float64(s.TaperedCapsule.B.Sub(localCOM).Len()) + g.rB
+		tr := max(dA, dB)
+		return max(tr-rMin, 0), tr
+	case ShapeTaperedCylinder:
+		g := analyzeTaperedCylinder(s.TaperedCylinder)
+		if !g.valid {
+			return 0, 0
+		}
+		dA := float64(s.TaperedCylinder.A.Sub(localCOM).Len()) + g.rA
+		dB := float64(s.TaperedCylinder.B.Sub(localCOM).Len()) + g.rB
+		tr := max(dA, dB)
+		return tr, tr
 	case ShapeCompound:
 		for _, ch := range s.Children {
 			if ch.Trigger {

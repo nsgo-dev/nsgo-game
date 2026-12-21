@@ -418,7 +418,7 @@ func TestPhysicsComponentValidationRejectsUnknownFieldsAndBadEnums(t *testing.T)
 		},
 		{
 			name: "invalid 3d shape enum",
-			yaml: "version: 2\nlayers:\n  - name: a\n    objects:\n      - id: p\n        components:\n          collider3d:\n            shape: cone\n",
+			yaml: "version: 2\nlayers:\n  - name: a\n    objects:\n      - id: p\n        components:\n          collider3d:\n            shape: pyramid\n",
 			want: "must be one of box, sphere, capsule",
 		},
 		{

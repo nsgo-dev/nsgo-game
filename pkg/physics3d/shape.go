@@ -84,6 +84,10 @@ const (
 	ShapeCylinder
 	// ShapeCompound selects Shape.Children.
 	ShapeCompound
+	// ShapeTaperedCapsule selects Shape.TaperedCapsule.
+	ShapeTaperedCapsule
+	// ShapeTaperedCylinder selects Shape.TaperedCylinder.
+	ShapeTaperedCylinder
 )
 
 // Shape is a tagged wrapper holding one 3D collision primitive or a compound
@@ -97,10 +101,14 @@ type Shape struct {
 	Hull ConvexHull
 	// Cylinder is the cylinder of a ShapeCylinder shape.
 	Cylinder Cylinder
-	// Rot orients a Box or a ConvexHull about its Center, making the box an oriented box. The zero value and identity leave them unrotated; spheres, capsules and cylinders ignore it.
+	// Rot orients a Box or a ConvexHull about its Center, making the box an oriented box. The zero value and identity leave them unrotated; spheres, capsules, cylinders, tapered capsules and tapered cylinders ignore it.
 	Rot Quat
 	// Children holds the child colliders when Kind == ShapeCompound.
 	Children []CompoundChild `json:"Children,omitempty"`
+	// TaperedCapsule is the tapered capsule of a ShapeTaperedCapsule shape.
+	TaperedCapsule TaperedCapsule `json:"TaperedCapsule,omitzero"`
+	// TaperedCylinder is the tapered cylinder or cone of a ShapeTaperedCylinder shape.
+	TaperedCylinder TaperedCylinder `json:"TaperedCylinder,omitzero"`
 }
 
 // BoxShape wraps b in a Shape.
@@ -128,6 +136,16 @@ func CylinderShape(c Cylinder) Shape {
 	return Shape{Kind: ShapeCylinder, Cylinder: c}
 }
 
+// TaperedCapsuleShape wraps c in a Shape.
+func TaperedCapsuleShape(c TaperedCapsule) Shape {
+	return Shape{Kind: ShapeTaperedCapsule, TaperedCapsule: c}
+}
+
+// TaperedCylinderShape wraps c in a Shape.
+func TaperedCylinderShape(c TaperedCylinder) Shape {
+	return Shape{Kind: ShapeTaperedCylinder, TaperedCylinder: c}
+}
+
 // Translated returns a copy of s shifted by offset.
 func (s Shape) Translated(offset Vec3) Shape {
 	switch s.Kind {
@@ -141,6 +159,10 @@ func (s Shape) Translated(offset Vec3) Shape {
 		return Shape{Kind: ShapeConvexHull, Hull: s.Hull.Translated(offset), Rot: s.Rot}
 	case ShapeCylinder:
 		return CylinderShape(s.Cylinder.Translated(offset))
+	case ShapeTaperedCapsule:
+		return TaperedCapsuleShape(s.TaperedCapsule.Translated(offset))
+	case ShapeTaperedCylinder:
+		return TaperedCylinderShape(s.TaperedCylinder.Translated(offset))
 	case ShapeCompound:
 		if len(s.Children) == 0 {
 			return Shape{Kind: ShapeCompound}
@@ -200,6 +222,20 @@ func (s Shape) Transformed(pos Vec3, rot Quat) Shape {
 			B:      rot.RotateVec(s.Cylinder.B).Add(pos),
 			Radius: s.Cylinder.Radius,
 		})
+	case ShapeTaperedCapsule:
+		return TaperedCapsuleShape(TaperedCapsule{
+			A:       rot.RotateVec(s.TaperedCapsule.A).Add(pos),
+			B:       rot.RotateVec(s.TaperedCapsule.B).Add(pos),
+			RadiusA: s.TaperedCapsule.RadiusA,
+			RadiusB: s.TaperedCapsule.RadiusB,
+		})
+	case ShapeTaperedCylinder:
+		return TaperedCylinderShape(TaperedCylinder{
+			A:       rot.RotateVec(s.TaperedCylinder.A).Add(pos),
+			B:       rot.RotateVec(s.TaperedCylinder.B).Add(pos),
+			RadiusA: s.TaperedCylinder.RadiusA,
+			RadiusB: s.TaperedCylinder.RadiusB,
+		})
 	case ShapeCompound:
 		if len(s.Children) == 0 {
 			return Shape{Kind: ShapeCompound}
@@ -247,6 +283,10 @@ func (s Shape) Bounds() Box {
 		return s.Hull.geom.bounds(s.Hull.Center, s.Rot)
 	case ShapeCylinder:
 		return s.Cylinder.bounds()
+	case ShapeTaperedCapsule:
+		return s.TaperedCapsule.bounds()
+	case ShapeTaperedCylinder:
+		return s.TaperedCylinder.bounds()
 	case ShapeCompound:
 		return compoundBounds(s.Children)
 	default:
@@ -256,7 +296,7 @@ func (s Shape) Bounds() Box {
 
 // isConvexKind reports whether s goes through the GJK and EPA narrow phase.
 func isConvexKind(s Shape) bool {
-	return s.Kind == ShapeConvexHull || s.Kind == ShapeCylinder
+	return s.Kind == ShapeConvexHull || s.Kind == ShapeCylinder || s.Kind == ShapeTaperedCapsule || s.Kind == ShapeTaperedCylinder
 }
 
 // Contact describes an overlap between two shapes A and B.

@@ -1731,6 +1731,16 @@ func hashShape3D(h *detmath.Hasher, s Shape) {
 		hashVec3(h, s.Cylinder.A)
 		hashVec3(h, s.Cylinder.B)
 		h.WriteFloat32(s.Cylinder.Radius)
+	case ShapeTaperedCapsule:
+		hashVec3(h, s.TaperedCapsule.A)
+		hashVec3(h, s.TaperedCapsule.B)
+		h.WriteFloat32(s.TaperedCapsule.RadiusA)
+		h.WriteFloat32(s.TaperedCapsule.RadiusB)
+	case ShapeTaperedCylinder:
+		hashVec3(h, s.TaperedCylinder.A)
+		hashVec3(h, s.TaperedCylinder.B)
+		h.WriteFloat32(s.TaperedCylinder.RadiusA)
+		h.WriteFloat32(s.TaperedCylinder.RadiusB)
 	case ShapeCompound:
 		h.WriteInt(len(s.Children))
 		for _, c := range s.Children {

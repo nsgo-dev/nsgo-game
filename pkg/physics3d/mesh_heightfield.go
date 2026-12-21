@@ -373,7 +373,7 @@ func TestShapeTriangle(s Shape, tri Triangle) Contact {
 			return f.contactToWorld(TestBoxTriangle(Box{HalfExtents: s.Box.HalfExtents}, local))
 		}
 		return TestBoxTriangle(s.Box, tri)
-	case ShapeConvexHull, ShapeCylinder:
+	case ShapeConvexHull, ShapeCylinder, ShapeTaperedCapsule, ShapeTaperedCylinder:
 		return testConvexTriangle(toCvx(s), tri)
 	case ShapeCompound:
 		var best Contact
@@ -1061,6 +1061,12 @@ func shapeUnderTriangle(s Shape, tri Triangle, n Vec3, solidOnly bool) bool {
 	case ShapeCylinder:
 		a, b := s.Cylinder.A, s.Cylinder.B
 		return under(a) || under(b) || under(a.Add(b).Scale(0.5))
+	case ShapeTaperedCapsule:
+		a, b := s.TaperedCapsule.A, s.TaperedCapsule.B
+		return under(a) || under(b) || under(a.Add(b).Scale(0.5))
+	case ShapeTaperedCylinder:
+		a, b := s.TaperedCylinder.A, s.TaperedCylinder.B
+		return under(a) || under(b) || under(a.Add(b).Scale(0.5))
 	case ShapeCompound:
 		for _, child := range s.Children {
 			if solidOnly && child.Trigger {
@@ -1112,13 +1118,13 @@ func shapeMinAlongOpt(s Shape, n Vec3, solidOnly bool) float32 {
 			r = float32(float32(e.X*abs32(ax[0].Dot(n)))+float32(e.Y*abs32(ax[1].Dot(n)))) + float32(e.Z*abs32(ax[2].Dot(n)))
 		}
 		return s.Box.Center.Dot(n) - r
-	case ShapeConvexHull, ShapeCylinder:
+	case ShapeConvexHull, ShapeCylinder, ShapeTaperedCapsule, ShapeTaperedCylinder:
 		c := toCvx(s)
 		if !c.valid() {
 			return 0
 		}
 		nd := toDV(n)
-		return float32(c.support(nd.neg()).dot(nd))
+		return float32(c.support(nd.neg()).dot(nd) - c.margin)
 	case ShapeCompound:
 		hasAny := false
 		var minV float32

@@ -323,6 +323,18 @@ func computeDefaultInvInertia(shape Shape, mass float32) float32 {
 		h := shape.Cylinder.Height()
 		inertia = mass * (float32(6*r*r) + float32(h*h)) / 18
 		center = shape.Cylinder.Center()
+	case ShapeTaperedCapsule:
+		vol, cen, iAxisU, iPerpU := shape.TaperedCapsule.massProperties()
+		if vol > 0 {
+			inertia = mass * float32((iAxisU+float64(2.0*iPerpU))/3.0)
+			center = cen.vec3()
+		}
+	case ShapeTaperedCylinder:
+		vol, cen, iAxisU, iPerpU := shape.TaperedCylinder.massProperties()
+		if vol > 0 {
+			inertia = mass * float32((iAxisU+float64(2.0*iPerpU))/3.0)
+			center = cen.vec3()
+		}
 	case ShapeCompound:
 		if props := ComputeCompoundMassProperties(shape.Children, mass); props.ScalarInvI > 0 {
 			return props.ScalarInvI

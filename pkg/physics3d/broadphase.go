@@ -893,6 +893,10 @@ func shapesEqual(a, b Shape) bool {
 		return a.Hull == b.Hull && a.Rot == b.Rot
 	case ShapeCylinder:
 		return a.Cylinder == b.Cylinder
+	case ShapeTaperedCapsule:
+		return a.TaperedCapsule == b.TaperedCapsule
+	case ShapeTaperedCylinder:
+		return a.TaperedCylinder == b.TaperedCylinder
 	case ShapeCompound:
 		if len(a.Children) != len(b.Children) {
 			return false

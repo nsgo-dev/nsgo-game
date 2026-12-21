@@ -239,6 +239,10 @@ func DrawShape(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, s ph
 		drawEdges(d, viewProj, viewport, physics3d.ConvexHullEdges(s.Hull, s.Rot), st.HullColor, st.LineWidth, st.DepthNO)
 	case physics3d.ShapeCylinder:
 		drawEdges(d, viewProj, viewport, physics3d.CylinderEdges(s.Cylinder, st.SphereSegments), st.CylinderColor, st.LineWidth, st.DepthNO)
+	case physics3d.ShapeTaperedCapsule:
+		drawEdges(d, viewProj, viewport, physics3d.TaperedCapsuleEdges(s.TaperedCapsule, st.SphereSegments), st.CapsuleColor, st.LineWidth, st.DepthNO)
+	case physics3d.ShapeTaperedCylinder:
+		drawEdges(d, viewProj, viewport, physics3d.TaperedCylinderEdges(s.TaperedCylinder, st.SphereSegments), st.CylinderColor, st.LineWidth, st.DepthNO)
 	case physics3d.ShapeCompound:
 		for _, c := range s.Children {
 			DrawShape(d, viewProj, viewport, c.LocalShape(), st)

@@ -311,6 +311,10 @@ func primitiveCentroid(s Shape) Vec3 {
 		return c.centroid().vec3()
 	case ShapeCylinder:
 		return s.Cylinder.Center()
+	case ShapeTaperedCapsule:
+		return s.TaperedCapsule.Centroid()
+	case ShapeTaperedCylinder:
+		return s.TaperedCylinder.Centroid()
 	default:
 		return Vec3{}
 	}
@@ -419,6 +423,10 @@ func primitiveLocalInertia(s Shape, m float64) SymMat3 {
 			XZ: float32(diff * float64(ux*uz)),
 			YZ: float32(diff * float64(uy*uz)),
 		}
+	case ShapeTaperedCapsule:
+		return s.TaperedCapsule.localInertia(m)
+	case ShapeTaperedCylinder:
+		return s.TaperedCylinder.localInertia(m)
 	default:
 		return SymMat3{}
 	}

@@ -2276,7 +2276,7 @@ func maxShapeExtent(s Shape) float32 {
 		return s.Sphere.Center.Len() + s.Sphere.Radius
 	case ShapeCapsule:
 		return max(s.Capsule.A.Len(), s.Capsule.B.Len()) + s.Capsule.Radius
-	case ShapeConvexHull, ShapeCylinder, ShapeCompound:
+	case ShapeConvexHull, ShapeCylinder, ShapeTaperedCapsule, ShapeTaperedCylinder, ShapeCompound:
 		b := s.Bounds()
 		return b.Center.Len() + b.HalfExtents.Len()
 	default:
