@@ -2,10 +2,12 @@ package assetcheck_test
 
 import (
 	"bytes"
+	"image"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
@@ -85,5 +87,47 @@ layers:
 	}
 	if !sawHDR || !sawGrid {
 		t.Fatalf("expected problems on both probe files, got %v", badRep.Problems)
+	}
+}
+
+func TestCheckReflectionProbeKTX2Cubemap(t *testing.T) {
+	cube, err := render3d.NewHDRCubemap(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cube.Mips = [][6][][3]float32{{}, {}}
+	for m, size := range []int{2, 1} {
+		for face := range 6 {
+			cube.Mips[m][face] = make([][3]float32, size*size)
+		}
+	}
+	good, err := render3d.EncodeCubemapKTX2(cube, ktx2.FloatOptions{})
+	if err != nil {
+		t.Fatalf("EncodeCubemapKTX2: %v", err)
+	}
+	flat, err := ktx2.Encode(image.NewNRGBA(image.Rect(0, 0, 4, 4)), ktx2.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sceneYAML = "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: refl\n        reflectionProbe: {size: [4, 2, 4], cubemap: probes/room.ktx2}\n"
+	check := func(data []byte) []assetcheck.Problem {
+		t.Helper()
+		rep, err := assetcheck.Check(fstest.MapFS{
+			"game.yaml":              {Data: []byte("version: 2\nname: ProbeCheck\nid: dev.example.probes\nappVersion: 0.1.0\nwindow: {width: 640, height: 360}\n")},
+			"scenes/room.scene.yaml": {Data: []byte(sceneYAML)},
+			"probes/room.ktx2":       {Data: data},
+		})
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		return rep.Problems
+	}
+	if problems := check(good); len(problems) != 0 {
+		t.Fatalf("prefiltered RGBA16F cubemap problems = %v, want none", problems)
+	}
+	// A 2D RGBA8 texture is not a probe cubemap.
+	problems := check(flat)
+	if len(problems) != 1 || problems[0].File != "probes/room.ktx2" {
+		t.Fatalf("2D KTX2 probe problems = %v, want one against probes/room.ktx2", problems)
 	}
 }

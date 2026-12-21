@@ -590,9 +590,19 @@ func (s *SkyDoc) Clone() *SkyDoc {
 // hdrExtensions are the Radiance HDR file extensions, compared without case.
 var hdrExtensions = []string{".hdr", ".pic"}
 
-// IsHDRPath reports whether p names a Radiance HDR image by its extension, .hdr or .pic in any case, as ReflectionProbeDoc.Cubemap requires.
+// IsHDRPath reports whether p names a Radiance HDR image by its extension, .hdr or .pic in any case.
 func IsHDRPath(p string) bool {
 	return slices.Contains(hdrExtensions, strings.ToLower(path.Ext(p)))
+}
+
+// IsKTX2Path reports whether p names a KTX2 file by its extension, .ktx2 in any case.
+func IsKTX2Path(p string) bool {
+	return strings.EqualFold(path.Ext(p), ".ktx2")
+}
+
+// IsReflectionProbeCubemapPath reports whether p names a file ReflectionProbeDoc.Cubemap accepts by its extension, in any case: a Radiance .hdr or .pic image or a .ktx2 cubemap.
+func IsReflectionProbeCubemapPath(p string) bool {
+	return IsHDRPath(p) || IsKTX2Path(p)
 }
 
 // IsSkyHDRPath reports whether p names a panorama SkyDoc.HDR accepts by its extension, in any case: a Radiance .hdr or .pic image or an OpenEXR .exr image.

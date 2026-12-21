@@ -85,6 +85,15 @@ func TestReflectionAndLightProbesRoundTripAndValidation(t *testing.T) {
 		t.Error("expected error for non-HDR cubemap path")
 	}
 
+	// A prefiltered KTX2 cubemap is accepted in any case.
+	for _, p := range []string{"probes/room.ktx2", "probes/room.KTX2", "probes/room.pic"} {
+		ktxCubemap := doc.Clone()
+		ktxCubemap.Layers[0].Objects[0].ReflectionProbe.Cubemap = p
+		if err := sceneformat.Validate(ktxCubemap); err != nil {
+			t.Errorf("cubemap %q: Validate = %v, want nil", p, err)
+		}
+	}
+
 	// Non-positive probe size rejected.
 	badSize := doc.Clone()
 	badSize.Layers[0].Objects[0].ReflectionProbe.Size = &[3]float32{4, 0, 4}

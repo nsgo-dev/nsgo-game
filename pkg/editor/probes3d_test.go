@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -394,5 +395,54 @@ func TestBakeProbesRebakeFallbackLitMissingTargetAndStandaloneScene(t *testing.T
 	}
 	if len(builtStandalone.LightProbeGrids) != 1 || builtStandalone.LightProbeGrids[0].Grid == nil {
 		t.Fatalf("standalone Scene3D() did not load baked light probe grid")
+	}
+}
+
+func TestBakeReflectionProbeWritesPrefilteredKTX2(t *testing.T) {
+	projDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projDir, "game.yaml"), []byte("version: 2\nname: ProbeKTX2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sz := [3]float32{8, 6, 8}
+	ed, err := editor.New(&sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "ProbeKTX2",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "wall", Mesh: "box", X: 2.5, ScaleX: sceneformat.Float32(0.5), ScaleY: sceneformat.Float32(4), ScaleZ: sceneformat.Float32(4)},
+				{ID: "rp", ReflectionProbe: &sceneformat.ReflectionProbeDoc{Size: &sz, Resolution: 16, Cubemap: "probes/room.ktx2"}},
+			},
+		}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed.ProjectPath = filepath.Join(projDir, "game.yaml")
+	rel, err := ed.BakeReflectionProbe3D("rp")
+	if err != nil {
+		t.Fatalf("BakeReflectionProbe3D: %v", err)
+	}
+	if rel != "probes/room.ktx2" {
+		t.Fatalf("baked to %q, want probes/room.ktx2", rel)
+	}
+	data, err := os.ReadFile(filepath.Join(projDir, "probes", "room.ktx2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tex, err := ktx2.DecodeCubemap(data)
+	if err != nil {
+		t.Fatalf("DecodeCubemap: %v", err)
+	}
+	// A 16x16 bake prefiltered with the defaults keeps its size and has 5 roughness levels.
+	if tex.Format != ktx2.FormatRGBA16F || tex.Width != 16 || len(tex.Levels) != 5 {
+		t.Fatalf("baked KTX2 is %s %dx%d with %d levels, want rgba16f 16x16 with 5", tex.Format, tex.Width, tex.Height, len(tex.Levels))
+	}
+	built, err := ed.Scene3D()
+	if err != nil {
+		t.Fatalf("Scene3D: %v", err)
+	}
+	if pref := built.ReflectionProbes[0].Prefiltered; pref == nil || pref.Size != 16 || pref.MipLevels() != 5 {
+		t.Fatalf("loaded probe = %+v, want the baked 16x16 chain of 5 levels", pref)
 	}
 }

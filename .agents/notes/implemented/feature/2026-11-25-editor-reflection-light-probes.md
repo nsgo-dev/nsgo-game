@@ -34,6 +34,8 @@ Issue #903 requires authoring and baking 3D reflection probes and light probe gr
 
 Writing reflection probe cubemaps as `.ktx2` files was considered. Rejected because `packages/game/tooling/ktx2/container.go` currently enforces `FaceCount == 1` (2D textures only) and lacks cubemap container support, whereas `render3d` already provides complete pure-Go Radiance `.hdr` RGBE encode/decode and `HDRCubemap` prefiltering that integrates directly with `sceneformat.IsHDRPath` and `scenemodel.HDRResolver`.
 
+`.hdr` stays the default bake output; [prefiltered KTX2 reflection probe cubemaps](./2026-12-21-ktx2-reflection-probe-cubemaps-4085.md) adds `.ktx2` probes once `pkg/ktx2` gained cubemap and float support.
+
 ### Equirectangular 2:1 `.hdr` for baked reflection cubemaps
 
 Projecting the 6 baked cubemap faces into a 2:1 equirectangular `.hdr` on save and re-sampling back to a cubemap on load was considered. Rejected because double resampling blurs sharp specular reflections and introduces pole distortion; a 6×1 horizontal face strip preserves every baked face texel losslessly while `CubemapFromHDRImage` still falls back to equirectangular decoding for externally authored `.hdr` files.

@@ -1,6 +1,6 @@
 // Package ktx2 is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package ktx2 provides a pure-Go KTX2 v2.0 texture container encoder, decoder, supercompression decoder (BasisLZ, Zstandard, ZLIB), mipmap chain generator, Basis Universal ETC1S and UASTC 4x4 codecs, and block texture transcoder (BC1, BC3, BC4, BC5, BC7, ETC2 RGB8/RGBA8, EAC R11/RG11, ASTC 4x4, RGBA8).
+// Package ktx2 provides a pure-Go KTX2 v2.0 texture container encoder and decoder for 2D textures and cubemaps, supercompression decoder (BasisLZ, Zstandard, ZLIB), mipmap chain generator, linear RGBA16F and RGBA32F float formats, Basis Universal ETC1S and UASTC 4x4 codecs, and block texture transcoder (BC1, BC3, BC4, BC5, BC7, ETC2 RGB8/RGBA8, EAC R11/RG11, ASTC 4x4, RGBA8).
 package ktx2
 
 import (
@@ -22,6 +22,8 @@ const (
 	VkFormatUndefined            uint32 = 0
 	VkFormatR8G8B8A8Unorm        uint32 = 37
 	VkFormatR8G8B8A8SRGB         uint32 = 43
+	VkFormatR16G16B16A16SFloat   uint32 = 97
+	VkFormatR32G32B32A32SFloat   uint32 = 109
 	VkFormatBC1RGBAUnormBlock    uint32 = 133
 	VkFormatBC1RGBASRGBBlock     uint32 = 134
 	VkFormatBC3UnormBlock        uint32 = 137
@@ -63,6 +65,8 @@ const (
 	DFDChannelRGBSDAGreen     uint8  = 1
 	DFDChannelRGBSDABlue      uint8  = 2
 	DFDChannelRGBSDAAlpha     uint8  = 15
+	DFDSampleFloat            uint8  = 0x80 // channelType qualifier: the sample is IEEE 754 floating point
+	DFDSampleSigned           uint8  = 0x40 // channelType qualifier: the sample is signed
 	DFDChannelBC1AColor       uint8  = 0
 	DFDChannelBC3Color        uint8  = 0
 	DFDChannelBC3Alpha        uint8  = 15
@@ -107,6 +111,10 @@ const (
 	FormatBC5     Format = "bc5"
 	FormatEACR11  Format = "eac-r11"
 	FormatEACRG11 Format = "eac-rg11"
+	// FormatRGBA16F is linear RGBA with one IEEE 754 binary16 half float per channel (VK_FORMAT_R16G16B16A16_SFLOAT), for high dynamic range data such as prefiltered reflection probe cubemaps. Encode it with [EncodeFloat] or [EncodeFloatCubemap].
+	FormatRGBA16F Format = "rgba16f"
+	// FormatRGBA32F is linear RGBA with one IEEE 754 binary32 float per channel (VK_FORMAT_R32G32B32A32_SFLOAT). Encode it with [EncodeFloat] or [EncodeFloatCubemap].
+	FormatRGBA32F Format = "rgba32f"
 )
 
 // ParseFormat parses a format name as game tex's -format flag, game.yaml's texture targets and an image sidecar spell it: rgba8, bc1/dxt1, bc3/dxt5, bc7, etc2, etc2-rgba, astc4x4 or uastc. [FormatETC1S], [FormatBC4], [FormatBC5], [FormatEACR11] and [FormatEACRG11] are set through [Options].Format from Go.
@@ -141,9 +149,17 @@ func (f Format) String() string {
 	return string(f)
 }
 
-// VkFormat returns the Vulkan VkFormat ID for f and the requested sRGB color space. Universal formats (FormatUASTC, FormatETC1S) use VkFormatUndefined (0) per KTX2 v2.0, with the pixel representation described in the DFD.
+// VkFormat returns the Vulkan VkFormat ID for f and the requested sRGB color space. Universal formats (FormatUASTC, FormatETC1S) use VkFormatUndefined (0) per KTX2 v2.0, with the pixel representation described in the DFD. Float formats are always linear, so asking for one in sRGB is an error.
 func (f Format) VkFormat(srgb bool) (uint32, error) {
 	switch f {
+	case FormatRGBA16F, FormatRGBA32F:
+		if srgb {
+			return 0, fmt.Errorf("ktx2: float format %s has no sRGB variant", f)
+		}
+		if f == FormatRGBA16F {
+			return VkFormatR16G16B16A16SFloat, nil
+		}
+		return VkFormatR32G32B32A32SFloat, nil
 	case "", FormatRGBA8:
 		if srgb {
 			return VkFormatR8G8B8A8SRGB, nil
@@ -239,6 +255,10 @@ func FormatFromVk(vk uint32) (Format, bool, bool) {
 		return FormatEACR11, false, true
 	case VkFormatEACR11G11UnormBlock:
 		return FormatEACRG11, false, true
+	case VkFormatR16G16B16A16SFloat:
+		return FormatRGBA16F, false, true
+	case VkFormatR32G32B32A32SFloat:
+		return FormatRGBA32F, false, true
 	default:
 		return "", false, false
 	}
@@ -278,6 +298,11 @@ func FormatFromHeaderDFD(h Header, dfd DFD) (format Format, srgb bool, hasAlpha 
 	}
 }
 
+// IsFloat reports whether f stores linear floating-point channels ([FormatRGBA16F] or [FormatRGBA32F]).
+func (f Format) IsFloat() bool {
+	return f == FormatRGBA16F || f == FormatRGBA32F
+}
+
 // IsBlockCompressed reports whether f stores 4x4 texel blocks rather than uncompressed pixels.
 func (f Format) IsBlockCompressed() bool {
 	return f.BlockDim() > 1
@@ -303,12 +328,12 @@ func (f Format) BlockDim() int {
 	}
 }
 
-// BlockBytes returns the byte size of one texel block (4 for RGBA8, 8 for BC1/BC4/ETC2/EAC R11, 16 for BC3/BC5/BC7/ETC2RGBA/EAC RG11/ASTC4x4/UASTC).
+// BlockBytes returns the byte size of one texel block (4 for RGBA8, 8 for BC1/BC4/ETC2/EAC R11/RGBA16F, 16 for BC3/BC5/BC7/ETC2RGBA/EAC RG11/ASTC4x4/UASTC/RGBA32F).
 func (f Format) BlockBytes() int {
 	switch f {
-	case FormatBC1, FormatBC4, FormatETC2, FormatEACR11:
+	case FormatBC1, FormatBC4, FormatETC2, FormatEACR11, FormatRGBA16F:
 		return 8
-	case FormatBC3, FormatBC5, FormatBC7, FormatETC2RGBA, FormatEACRG11, FormatASTC4x4, FormatUASTC:
+	case FormatBC3, FormatBC5, FormatBC7, FormatETC2RGBA, FormatEACRG11, FormatASTC4x4, FormatUASTC, FormatRGBA32F:
 		return 16
 	default:
 		return 4

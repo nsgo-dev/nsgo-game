@@ -34,7 +34,7 @@ type ReflectionProbeDoc struct {
 	BoxProjection *bool `yaml:"boxProjection,omitempty"`
 	// Resolution is the cubemap face edge length in texels used when baking; 0 defaults to 64. Must be in [0, 1024].
 	Resolution int `yaml:"resolution,omitempty" schema:"minimum=0,maximum=1024"`
-	// Cubemap optionally names the baked cubemap image file by its slash-separated path from the project root, such as "probes/room_refl.hdr" (Radiance .hdr or .pic).
+	// Cubemap optionally names the baked cubemap file by its slash-separated path from the project root: a Radiance .hdr or .pic image such as "probes/room_refl.hdr", prefiltered into roughness mips when the scene loads, or a KTX2 RGBA16F or RGBA32F cubemap such as "probes/room_refl.ktx2", whose mip levels are already the prefiltered roughness levels.
 	Cubemap string `yaml:"cubemap,omitempty"`
 }
 
@@ -219,8 +219,8 @@ func validateReflectionProbe(version int, p []string, where string, rp *Reflecti
 		if !validFilePath(rp.Cubemap) {
 			return fieldErr(at(pp, "cubemap"), "sceneformat: %s reflectionProbe cubemap %q must be a slash-separated path relative to the project root", where, rp.Cubemap)
 		}
-		if !IsHDRPath(rp.Cubemap) {
-			return fieldErr(at(pp, "cubemap"), "sceneformat: %s reflectionProbe cubemap %q must be a Radiance HDR image ending in .hdr or .pic", where, rp.Cubemap)
+		if !IsReflectionProbeCubemapPath(rp.Cubemap) {
+			return fieldErr(at(pp, "cubemap"), "sceneformat: %s reflectionProbe cubemap %q must be a Radiance HDR image ending in .hdr or .pic or a KTX2 cubemap ending in .ktx2", where, rp.Cubemap)
 		}
 	}
 	return nil

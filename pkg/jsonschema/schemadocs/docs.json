@@ -15448,7 +15448,7 @@
 		"ReflectionProbeDoc.BlendDistance": "BlendDistance is the inward fade width in world units from the influence box faces; 0 gives a sharp boundary. Must be finite and non-negative.",
 		"ReflectionProbeDoc.BoxProjection": "BoxProjection enables parallax-corrected ray-AABB reflection lookup when true; nil defaults to true.",
 		"ReflectionProbeDoc.Center": "Center is the optional local-space center [x, y, z] of the influence box relative to the object's origin; nil centers it at [0, 0, 0].",
-		"ReflectionProbeDoc.Cubemap": "Cubemap optionally names the baked cubemap image file by its slash-separated path from the project root, such as \"probes/room_refl.hdr\" (Radiance .hdr or .pic).",
+		"ReflectionProbeDoc.Cubemap": "Cubemap optionally names the baked cubemap file by its slash-separated path from the project root: a Radiance .hdr or .pic image such as \"probes/room_refl.hdr\", prefiltered into roughness mips when the scene loads, or a KTX2 RGBA16F or RGBA32F cubemap such as \"probes/room_refl.ktx2\", whose mip levels are already the prefiltered roughness levels.",
 		"ReflectionProbeDoc.Intensity": "Intensity scales the probe's reflected radiance; nil defaults to 1. Must be finite and non-negative.",
 		"ReflectionProbeDoc.Priority": "Priority breaks ties when reflection probes overlap; higher values take precedence.",
 		"ReflectionProbeDoc.Resolution": "Resolution is the cubemap face edge length in texels used when baking; 0 defaults to 64. Must be in [0, 1024].",

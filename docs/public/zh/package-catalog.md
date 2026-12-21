@@ -33,7 +33,7 @@ order: 200
 | `resource` | `github.com/nsgo-dev/nsgo-game/pkg/resource` | [resource](resources.md) | 共享 YAML 资源文件（材质、曲线、渐变、动画片段、UI 主题、总线布局、物理材质），以及共享并重载它们的 `Library` |
 | `proctex` | `github.com/nsgo-dev/nsgo-game/pkg/proctex` | [resource](resources.md#程序化纹理) | 根据材质文件的 `procedural` 规格生成棋盘格、渐变与可平铺噪声基础色纹理，在所有平台上逐字节一致 |
 | `importsettings` | `github.com/nsgo-dev/nsgo-game/pkg/importsettings` | [导入设置旁注文件](formats.md#导入设置旁注文件) | 图片、声音、字体或模型旁边的 `.import.yaml` 旁注文件，说明 `game assets` 如何导入它，并覆盖目标的设置 |
-| `ktx2` | `github.com/nsgo-dev/nsgo-game/pkg/ktx2` | [tex](cli.md#tex) | KTX2 纹理容器的编码与解码、mipmap 链、Basis Universal ETC1S 与 UASTC 编解码，以及转码为 BC、ETC2、EAC 和 ASTC 块 |
+| `ktx2` | `github.com/nsgo-dev/nsgo-game/pkg/ktx2` | [tex](cli.md#tex) | KTX2 纹理与立方体贴图容器的编码与解码、RGBA16F 与 RGBA32F 浮点格式、mipmap 链、Basis Universal ETC1S 与 UASTC 编解码，以及转码为 BC、ETC2、EAC 和 ASTC 块 |
 | `loaderr` | `github.com/nsgo-dev/nsgo-game/pkg/loaderr` | [可据以行动的错误](errors.md) | 每个加载器在文件无法使用时返回的错误：文件、行、列、字段、期望的内容以及修复方法 |
 | `lfs` | `github.com/nsgo-dev/nsgo-game/pkg/lfs` | [Git LFS 指针](assets.md#git-lfs-指针) | 严格的 Git LFS 指针解析，以及加载器和索引对未获取内容报告的错误 |
 | `text` | `github.com/nsgo-dev/nsgo-game/pkg/text` | [text](text.md) | AngelCode BMFont 位图字体、2D 与 3D 世界空间中的有向距离场字体，以及 `DrawPlatform` 平台矢量文本 |

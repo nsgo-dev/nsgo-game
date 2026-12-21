@@ -12,9 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// ReflectionProbe is a 3D reflection probe built from a scene object (sceneformat.ObjectDoc.ReflectionProbe),
-// linked to its scene3d.Node and holding any baked cubemap and GGX prefiltered specular mip chain loaded
-// from Doc.Cubemap.
+// ReflectionProbe is a 3D reflection probe built from a scene object (sceneformat.ObjectDoc.ReflectionProbe), linked to its scene3d.Node and holding any baked cubemap and GGX prefiltered specular mip chain loaded from Doc.Cubemap.
 type ReflectionProbe struct {
 	// Node is the scene3d node placing the reflection probe.
 	Node *scene3d.Node
@@ -22,9 +20,9 @@ type ReflectionProbe struct {
 	Object string
 	// Doc is a copy of the source reflection probe definition.
 	Doc sceneformat.ReflectionProbeDoc
-	// Cubemap is the loaded base-mip linear HDR cubemap when Doc.Cubemap is set, or nil when unbaked.
+	// Cubemap is the loaded base-mip linear HDR cubemap when Doc.Cubemap is set, or nil when unbaked. For a prefiltered .ktx2 cubemap it is the file's level 0, the roughness 0 level, sharing Prefiltered's faces.
 	Cubemap *render3d.HDRCubemap
-	// Prefiltered is the GGX roughness-prefiltered HDR cubemap built from Cubemap, or nil when unbaked.
+	// Prefiltered is the GGX roughness-prefiltered HDR cubemap, built from Cubemap with PrefilterReflectionProbe for a .hdr or .pic file and read as-is from a .ktx2 file, or nil when unbaked.
 	Prefiltered *render3d.HDRCubemap
 }
 
@@ -174,7 +172,49 @@ func (b *Built) SampleLightProbes(worldPos math3d.Vec3) (render3d.IrradianceSH, 
 	return chosen.Grid.Sample(worldPos).Scale(chosen.Doc.EffectiveIntensity()), true
 }
 
-var errNoLightProbeResolver = errors.New("naming a lightProbeGrid data file requires a LightProbeGridResolver")
+var (
+	errNoLightProbeResolver = errors.New("naming a lightProbeGrid data file requires a LightProbeGridResolver")
+	errNoKTX2ProbeResolver  = errors.New("naming a .ktx2 reflectionProbe cubemap requires a KTX2Resolver")
+)
+
+// ReflectionProbePrefilterOptions bounds the GGX roughness mip chain PrefilterReflectionProbe builds from a baked reflection probe cubemap.
+type ReflectionProbePrefilterOptions struct {
+	// MaxBaseSize caps the edge length of the roughness 0 level; a smaller source cubemap keeps its own size. Zero or less takes the default.
+	MaxBaseSize int
+	// MaxMipLevels caps the number of roughness levels, spanning roughness 0 at level 0 to roughness 1 at the last; a base level too small for that many stops at 1x1. Zero or less takes the default.
+	MaxMipLevels int
+	// SampleCount is the number of GGX importance samples per texel on levels rougher than 0. Zero or less takes the default.
+	SampleCount int
+}
+
+// DefaultReflectionProbePrefilterOptions returns the options Build prefilters a .hdr or .pic reflection probe cubemap with: a base level of at most 32x32, at most 5 roughness levels and 16 samples per texel.
+func DefaultReflectionProbePrefilterOptions() ReflectionProbePrefilterOptions {
+	return ReflectionProbePrefilterOptions{MaxBaseSize: 32, MaxMipLevels: 5, SampleCount: 16}
+}
+
+// PrefilterReflectionProbe builds the GGX roughness-prefiltered mip chain of the baked reflection probe cubemap cube with render3d.PrefilterEnvironmentHDR, as Build does when it loads a .hdr or .pic probe with DefaultReflectionProbePrefilterOptions. An offline baker writes the result with render3d.EncodeCubemapKTX2 so a .ktx2 probe loads without prefiltering and shades as the .hdr one would.
+func PrefilterReflectionProbe(cube *render3d.HDRCubemap, opts ReflectionProbePrefilterOptions) (*render3d.HDRCubemap, error) {
+	if err := cube.Validate(); err != nil {
+		return nil, err
+	}
+	def := DefaultReflectionProbePrefilterOptions()
+	if opts.MaxBaseSize <= 0 {
+		opts.MaxBaseSize = def.MaxBaseSize
+	}
+	if opts.MaxMipLevels <= 0 {
+		opts.MaxMipLevels = def.MaxMipLevels
+	}
+	if opts.SampleCount <= 0 {
+		opts.SampleCount = def.SampleCount
+	}
+	baseSize := min(cube.Size, opts.MaxBaseSize)
+	maxMips := int(gpu.MaxMipLevels(uint32(baseSize), uint32(baseSize)))
+	return render3d.PrefilterEnvironmentHDR(cube, render3d.PrefilterOptions{
+		BaseSize:    baseSize,
+		MipLevels:   min(maxMips, opts.MaxMipLevels),
+		SampleCount: opts.SampleCount,
+	})
+}
 
 func (b *builder) buildReflectionProbe(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	if o.ReflectionProbe == nil {
@@ -186,35 +226,62 @@ func (b *builder) buildReflectionProbe(o *sceneformat.ObjectDoc, n *scene3d.Node
 		Doc:    *o.ReflectionProbe.Clone(),
 	}
 	if rp.Doc.Cubemap != "" {
-		hr, ok := b.models.(HDRResolver)
-		if !ok {
-			return fmt.Errorf("reflectionProbe cubemap %q: %w", rp.Doc.Cubemap, errNoHDRResolver)
+		var err error
+		if sceneformat.IsKTX2Path(rp.Doc.Cubemap) {
+			err = b.loadReflectionProbeKTX2(rp)
+		} else {
+			err = b.loadReflectionProbeHDR(rp)
 		}
-		img, err := hr.HDR(rp.Doc.Cubemap)
 		if err != nil {
 			return fmt.Errorf("reflectionProbe cubemap %q: %w", rp.Doc.Cubemap, err)
 		}
-		if img == nil {
-			return fmt.Errorf("reflectionProbe cubemap %q: HDRResolver returned nil", rp.Doc.Cubemap)
-		}
-		cube, err := render3d.CubemapFromHDRImage(img)
-		if err != nil {
-			return fmt.Errorf("reflectionProbe cubemap %q: %w", rp.Doc.Cubemap, err)
-		}
-		baseSize := min(cube.Size, 32)
-		maxMips := int(gpu.MaxMipLevels(uint32(baseSize), uint32(baseSize)))
-		pref, err := render3d.PrefilterEnvironmentHDR(cube, render3d.PrefilterOptions{
-			BaseSize:    baseSize,
-			MipLevels:   min(maxMips, 5),
-			SampleCount: 16,
-		})
-		if err != nil {
-			return fmt.Errorf("reflectionProbe cubemap %q prefilter: %w", rp.Doc.Cubemap, err)
-		}
-		rp.Cubemap = cube
-		rp.Prefiltered = pref
 	}
 	b.built.ReflectionProbes = append(b.built.ReflectionProbes, rp)
+	return nil
+}
+
+// loadReflectionProbeHDR loads rp's Radiance cubemap strip or panorama through the HDRResolver and prefilters it with DefaultReflectionProbePrefilterOptions.
+func (b *builder) loadReflectionProbeHDR(rp *ReflectionProbe) error {
+	hr, ok := b.models.(HDRResolver)
+	if !ok {
+		return errNoHDRResolver
+	}
+	img, err := hr.HDR(rp.Doc.Cubemap)
+	if err != nil {
+		return err
+	}
+	if img == nil {
+		return errors.New("HDRResolver returned nil")
+	}
+	cube, err := render3d.CubemapFromHDRImage(img)
+	if err != nil {
+		return err
+	}
+	pref, err := PrefilterReflectionProbe(cube, DefaultReflectionProbePrefilterOptions())
+	if err != nil {
+		return fmt.Errorf("prefilter: %w", err)
+	}
+	rp.Cubemap = cube
+	rp.Prefiltered = pref
+	return nil
+}
+
+// loadReflectionProbeKTX2 loads rp's prefiltered float KTX2 cubemap through the KTX2Resolver, taking its mip levels as the roughness levels without prefiltering.
+func (b *builder) loadReflectionProbeKTX2(rp *ReflectionProbe) error {
+	kr, ok := b.models.(KTX2Resolver)
+	if !ok {
+		return errNoKTX2ProbeResolver
+	}
+	raw, err := kr.KTX2(rp.Doc.Cubemap)
+	if err != nil {
+		return err
+	}
+	pref, err := render3d.DecodeCubemapKTX2(raw)
+	if err != nil {
+		return err
+	}
+	rp.Cubemap = &render3d.HDRCubemap{Size: pref.Size, Faces: pref.Faces}
+	rp.Prefiltered = pref
 	return nil
 }
 

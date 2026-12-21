@@ -9,8 +9,10 @@ import (
 	"math"
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo/gpu"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -92,6 +94,68 @@ func DecodeCubemapHDR(r io.Reader) (*HDRCubemap, error) {
 		return nil, err
 	}
 	return CubemapFromHDRImage(img)
+}
+
+// EncodeCubemapKTX2 writes every mip level of cm (Faces, then Mips) as a linear float KTX2 cubemap (faceCount 6, faces +X, -X, +Y, -Y, +Z, -Z) in opts.Format, [ktx2.FormatRGBA16F] by default, with alpha 1. [DecodeCubemapKTX2] reads it back; for a reflection probe cubemap (sceneformat.ReflectionProbeDoc.Cubemap), cm is the prefiltered roughness mip chain scenemodel.PrefilterReflectionProbe returns.
+func EncodeCubemapKTX2(cm *HDRCubemap, opts ktx2.FloatOptions) ([]byte, error) {
+	if err := cm.Validate(); err != nil {
+		return nil, err
+	}
+	levels := make([][6]*ktx2.FloatImage, cm.MipLevels())
+	for lvl := range levels {
+		for face := range gpu.CubeFace(ProbeCubeFaceCount) {
+			pix, size := cm.faceAtMip(lvl, face)
+			img := ktx2.NewFloatImage(size, size)
+			for i, c := range pix {
+				copy(img.Pix[i*4:i*4+3], c[:])
+				img.Pix[i*4+3] = 1
+			}
+			levels[lvl][face] = img
+		}
+	}
+	data, err := ktx2.EncodeFloatCubemap(levels, opts)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCubemap, err)
+	}
+	return data, nil
+}
+
+// DecodeCubemapKTX2 decodes a KTX2 cubemap (faceCount 6) in [ktx2.FormatRGBA16F] or [ktx2.FormatRGBA32F], uncompressed or Zstandard or ZLIB supercompressed, into a linear [*HDRCubemap] holding all its mip levels: level 0 in Faces and the rest in Mips. Alpha is dropped, and a file whose texels are negative or not finite is refused. Every error wraps [ErrInvalidCubemap].
+func DecodeCubemapKTX2(data []byte) (*HDRCubemap, error) {
+	tex, err := ktx2.DecodeCubemap(data)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCubemap, err)
+	}
+	if !tex.Format.IsFloat() {
+		return nil, fmt.Errorf("%w: KTX2 cubemap format %s is not rgba16f or rgba32f", ErrInvalidCubemap, tex.Format)
+	}
+	cm := &HDRCubemap{Size: tex.Width}
+	if len(tex.Levels) > 1 {
+		cm.Mips = make([][6][][3]float32, len(tex.Levels)-1)
+	}
+	for lvl := range tex.Levels {
+		var faces [6][][3]float32
+		for face := range ProbeCubeFaceCount {
+			img, err := tex.DecodeFaceFloat(lvl, face)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrInvalidCubemap, err)
+			}
+			pix := make([][3]float32, img.Width*img.Height)
+			for i := range pix {
+				pix[i] = [3]float32{img.Pix[i*4], img.Pix[i*4+1], img.Pix[i*4+2]}
+			}
+			faces[face] = pix
+		}
+		if lvl == 0 {
+			cm.Faces = faces
+		} else {
+			cm.Mips[lvl-1] = faces
+		}
+	}
+	if err := cm.Validate(); err != nil {
+		return nil, err
+	}
+	return cm, nil
 }
 
 // HalfToFloat32 converts an IEEE 754 binary16 half-float bit pattern into a float32.

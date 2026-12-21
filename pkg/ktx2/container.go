@@ -99,14 +99,14 @@ type DFD struct {
 	Samples              []DFDSample
 }
 
-// Level holds one mip level's dimensions and de-supercompressed payload bytes.
+// Level holds one mip level's dimensions and de-supercompressed payload bytes: for a cubemap, the level's six faces one after another in +X, -X, +Y, -Y, +Z, -Z order, each [Format.LevelByteSize] bytes.
 type Level struct {
 	Width  int
 	Height int
 	Data   []byte
 }
 
-// Texture holds a fully parsed and validated 2D KTX2 v2.0 container.
+// Texture holds a fully parsed and validated 2D or cubemap KTX2 v2.0 container.
 type Texture struct {
 	Header   Header
 	DFD      DFD
@@ -116,10 +116,20 @@ type Texture struct {
 	HasAlpha bool
 	Width    int
 	Height   int
-	Levels   []Level
-	SGD      []byte
-	etc1s    *basisLZGlobalData
+	// Faces is 6 for a cubemap from [DecodeCubemap] and 1 (or 0 in a Texture built by hand) for a 2D texture.
+	Faces  int
+	Levels []Level
+	SGD    []byte
+	etc1s  *basisLZGlobalData
 }
+
+// faceCount returns t's number of faces, treating zero as a 2D texture's one.
+func (t *Texture) faceCount() int {
+	return max(t.Faces, 1)
+}
+
+// errCubemapLevel is returned by the whole-level decoding and transcoding methods for a cubemap, whose faces decode one at a time.
+var errCubemapLevel = errors.New("ktx2: a cubemap decodes one face at a time with DecodeFaceRGBA or DecodeFaceFloat")
 
 // Encode encodes img into a spec-compliant KTX2 v2.0 byte slice. With Options.Mipmaps it encodes the chain GenerateMipmaps builds, exactly as EncodeLevels would.
 func Encode(img image.Image, opts Options) ([]byte, error) {
@@ -187,7 +197,7 @@ func levelNRGBA(img image.Image) *image.NRGBA {
 	return ToNRGBA(img)
 }
 
-// encodeFormat resolves opts' format and Vulkan format and refuses the encodings Encode and EncodeLevels do not write.
+// encodeFormat resolves opts' format and Vulkan format and refuses the encodings Encode, EncodeLevels and EncodeCubemap do not write: ETC1S, and the float formats EncodeFloat and EncodeFloatCubemap write.
 func encodeFormat(opts Options) (Format, uint32, error) {
 	format := opts.Format
 	if format == "" {
@@ -195,6 +205,9 @@ func encodeFormat(opts Options) (Format, uint32, error) {
 	}
 	if format == FormatETC1S {
 		return "", 0, errors.New("ktx2: encoding FormatETC1S is not supported (use FormatUASTC)")
+	}
+	if format.IsFloat() {
+		return "", 0, fmt.Errorf("ktx2: %s holds float data; encode it with EncodeFloat or EncodeFloatCubemap", format)
 	}
 	vkFmt, err := format.VkFormat(opts.SRGB)
 	if err != nil {
@@ -209,19 +222,50 @@ func encodeFormat(opts Options) (Format, uint32, error) {
 // encodeMips writes mips, base level first and each 0-origin, as one KTX2 container; Encode and EncodeLevels both end here, so equal chains encode to equal bytes.
 func encodeMips(mips []*image.NRGBA, format Format, vkFmt uint32, opts Options) ([]byte, error) {
 	w, h := mips[0].Bounds().Dx(), mips[0].Bounds().Dy()
-	levelCount := len(mips)
-
 	// A deliberately computed chain may fade to transparent below an opaque base level, so alpha is looked for in every level; a box-filtered chain of an opaque base stays opaque, so Encode's answer is the base level's.
 	hasAlpha := slices.ContainsFunc(mips, imageHasAlpha)
+	raw := make([][]byte, len(mips))
+	for i, mip := range mips {
+		raw[i] = encodeLevel(mip, format, opts.SRGB)
+	}
+	return assembleContainer(containerSpec{
+		format:           format,
+		vkFormat:         vkFmt,
+		typeSize:         1, // 1 for RGBA8, UASTC, and all _BLOCK formats
+		width:            w,
+		height:           h,
+		faces:            1,
+		supercompression: opts.Supercompression,
+		dfd:              buildDFD(format, opts.SRGB, hasAlpha),
+		kvd:              buildKVD(opts.KVD),
+	}, raw)
+}
+
+// containerSpec describes the header fields and descriptor blocks assembleContainer writes around a texture's level payloads.
+type containerSpec struct {
+	format           Format
+	vkFormat         uint32
+	typeSize         uint32
+	width, height    int
+	faces            int
+	supercompression uint32
+	dfd, kvd         []byte
+}
+
+// assembleContainer writes a KTX2 v2.0 file holding raw, one uncompressed payload per mip level from level 0, each the level's faces in order, compressing every level with spec.supercompression (SupercompressionNone or SupercompressionZLIB).
+func assembleContainer(spec containerSpec, raw [][]byte) ([]byte, error) {
+	if spec.supercompression != SupercompressionNone && spec.supercompression != SupercompressionZLIB {
+		return nil, fmt.Errorf("ktx2: unsupported encode supercompression scheme %d", spec.supercompression)
+	}
+	levelCount := len(raw)
 	encodedLevels := make([][]byte, levelCount)
 	uncompressedLens := make([]uint64, levelCount)
-	for i, mip := range mips {
-		raw := encodeLevel(mip, format, opts.SRGB)
-		uncompressedLens[i] = uint64(len(raw))
-		if opts.Supercompression == SupercompressionZLIB {
+	for i, data := range raw {
+		uncompressedLens[i] = uint64(len(data))
+		if spec.supercompression == SupercompressionZLIB {
 			var zbuf bytes.Buffer
 			zw := zlib.NewWriter(&zbuf)
-			if _, err := zw.Write(raw); err != nil {
+			if _, err := zw.Write(data); err != nil {
 				return nil, fmt.Errorf("ktx2: zlib compress level %d: %w", i, err)
 			}
 			if err := zw.Close(); err != nil {
@@ -229,13 +273,11 @@ func encodeMips(mips []*image.NRGBA, format Format, vkFmt uint32, opts Options) 
 			}
 			encodedLevels[i] = zbuf.Bytes()
 		} else {
-			encodedLevels[i] = raw
+			encodedLevels[i] = data
 		}
 	}
 
-	dfd := buildDFD(format, opts.SRGB, hasAlpha)
-	kvd := buildKVD(opts.KVD)
-
+	dfd, kvd := spec.dfd, spec.kvd
 	levelIndexOffset := uint64(HeaderSize)
 	dfdOffset := levelIndexOffset + uint64(levelCount)*LevelIndexEntrySize
 	kvdOffset := dfdOffset + uint64(len(dfd))
@@ -244,8 +286,8 @@ func encodeMips(mips []*image.NRGBA, format Format, vkFmt uint32, opts Options) 
 	}
 
 	dataCursor := dfdOffset + uint64(len(dfd)) + uint64(len(kvd))
-	align := format.levelAlignment()
-	if opts.Supercompression != SupercompressionNone {
+	align := spec.format.levelAlignment()
+	if spec.supercompression != SupercompressionNone {
 		// Per KTX2 spec §3.6, supercompressed levels require no padding (alignment 1).
 		align = 1
 	}
@@ -269,15 +311,15 @@ func encodeMips(mips []*image.NRGBA, format Format, vkFmt uint32, opts Options) 
 	copy(out[0:12], Identifier[:])
 
 	// 2. Header + Index (68 bytes, offsets 12..79)
-	binary.LittleEndian.PutUint32(out[12:16], vkFmt)
-	binary.LittleEndian.PutUint32(out[16:20], 1) // typeSize = 1 for RGBA8, UASTC, and all _BLOCK formats
-	binary.LittleEndian.PutUint32(out[20:24], uint32(w))
-	binary.LittleEndian.PutUint32(out[24:28], uint32(h))
-	binary.LittleEndian.PutUint32(out[28:32], 0) // pixelDepth = 0 (2D)
+	binary.LittleEndian.PutUint32(out[12:16], spec.vkFormat)
+	binary.LittleEndian.PutUint32(out[16:20], spec.typeSize)
+	binary.LittleEndian.PutUint32(out[20:24], uint32(spec.width))
+	binary.LittleEndian.PutUint32(out[24:28], uint32(spec.height))
+	binary.LittleEndian.PutUint32(out[28:32], 0) // pixelDepth = 0 (2D or cubemap)
 	binary.LittleEndian.PutUint32(out[32:36], 0) // layerCount = 0 (non-array)
-	binary.LittleEndian.PutUint32(out[36:40], 1) // faceCount = 1 (2D)
+	binary.LittleEndian.PutUint32(out[36:40], uint32(spec.faces))
 	binary.LittleEndian.PutUint32(out[40:44], uint32(levelCount))
-	binary.LittleEndian.PutUint32(out[44:48], opts.Supercompression)
+	binary.LittleEndian.PutUint32(out[44:48], spec.supercompression)
 	binary.LittleEndian.PutUint32(out[48:52], uint32(dfdOffset))
 	binary.LittleEndian.PutUint32(out[52:56], uint32(len(dfd)))
 	binary.LittleEndian.PutUint32(out[56:60], uint32(kvdOffset))
@@ -517,6 +559,11 @@ func buildDFD(format Format, srgb, hasAlpha bool) []byte {
 		}
 	}
 
+	return writeDFD(colorModel, primaries, transfer, blockDim, bytesPlane, samples)
+}
+
+// writeDFD serializes a Khronos Basic Data Format Descriptor v1.3 block, prefixed by its total size, with the given color model, primaries, transfer function, texel block dimensions (each minus one), bytes per plane and samples.
+func writeDFD(colorModel, primaries, transfer uint8, blockDim [4]uint8, bytesPlane [8]uint8, samples []DFDSample) []byte {
 	blockSize := uint32(24 + 16*len(samples))
 	totalSize := 4 + blockSize
 	buf := make([]byte, totalSize)
@@ -756,8 +803,11 @@ func Validate(data []byte) error {
 	if h.PixelWidth > maxTextureDimension || h.PixelHeight > maxTextureDimension {
 		return fmt.Errorf("ktx2: texture dimensions %dx%d exceed maximum %d", h.PixelWidth, h.PixelHeight, maxTextureDimension)
 	}
-	if h.FaceCount == 0 {
-		return errors.New("ktx2: faceCount must be >= 1")
+	if h.FaceCount != 1 && h.FaceCount != 6 {
+		return fmt.Errorf("ktx2: faceCount %d must be 1 or 6", h.FaceCount)
+	}
+	if h.FaceCount == 6 && (h.PixelWidth != h.PixelHeight || h.PixelDepth != 0) {
+		return fmt.Errorf("ktx2: cubemap faces must be square 2D images, not %dx%dx%d", h.PixelWidth, h.PixelHeight, h.PixelDepth)
 	}
 	if maxMips := MipLevelCount(int(h.PixelWidth), int(h.PixelHeight)); len(levels) > maxMips {
 		return fmt.Errorf("ktx2: levelCount %d exceeds max %d for %dx%d", len(levels), maxMips, h.PixelWidth, h.PixelHeight)
@@ -801,13 +851,15 @@ func Validate(data []byte) error {
 		}
 	}
 
+	// Every level holds each layer's faces one after another.
+	images := uint64(h.FaceCount) * uint64(max(h.LayerCount, 1))
 	for lvl, entry := range levels {
 		if !rangeInBounds(entry.ByteOffset, entry.ByteLength, len(data)) {
 			return fmt.Errorf("ktx2: level %d payload out of bounds", lvl)
 		}
 		if known && format != FormatETC1S {
 			w, ht := MipDimensions(int(h.PixelWidth), int(h.PixelHeight), lvl)
-			wantBytes := uint64(format.LevelByteSize(w, ht))
+			wantBytes := uint64(format.LevelByteSize(w, ht)) * images
 			switch h.SupercompressionScheme {
 			case SupercompressionNone:
 				if entry.ByteLength != wantBytes {
@@ -826,13 +878,18 @@ func Validate(data []byte) error {
 	return nil
 }
 
-// Decode parses, validates, and de-supercompresses a 2D KTX2 v2.0 container. Supports SupercompressionNone (0), SupercompressionBasisLZ (1), SupercompressionZstandard (2), and SupercompressionZLIB (3) across RGBA8, BC1, BC3, BC4, BC5, BC7, ETC2 RGB8/RGBA8, EAC R11/RG11, ASTC 4x4, Basis Universal UASTC 4x4, and BasisLZ/ETC1S. A Zstandard or ZLIB texture whose levels inflate to more than 256 MiB in total is refused from its header, before anything is decompressed.
+// Decode parses, validates, and de-supercompresses a 2D KTX2 v2.0 container. Supports SupercompressionNone (0), SupercompressionBasisLZ (1), SupercompressionZstandard (2), and SupercompressionZLIB (3) across RGBA8, RGBA16F, RGBA32F, BC1, BC3, BC4, BC5, BC7, ETC2 RGB8/RGBA8, EAC R11/RG11, ASTC 4x4, Basis Universal UASTC 4x4, and BasisLZ/ETC1S. A Zstandard or ZLIB texture whose levels inflate to more than 256 MiB in total is refused from its header, before anything is decompressed. A cubemap is refused; read one with [DecodeCubemap].
 func Decode(data []byte) (*Texture, error) {
-	return decode(data, -1)
+	return decode(data, -1, 1)
 }
 
-// decode is Decode, de-supercompressing only level only when only is not negative: the other levels keep their dimensions and no data, so DecodeRGBA neither inflates nor budgets levels it does not return.
-func decode(data []byte, only int) (*Texture, error) {
+// DecodeCubemap parses, validates, and de-supercompresses a KTX2 v2.0 cubemap (faceCount 6) as [Decode] does a 2D texture, in any format and supercompression Decode supports except BasisLZ/ETC1S. Each returned level holds its six faces one after another; read one face with [Texture.FaceData], [Texture.DecodeFaceRGBA] or [Texture.DecodeFaceFloat].
+func DecodeCubemap(data []byte) (*Texture, error) {
+	return decode(data, -1, 6)
+}
+
+// decode is Decode for a texture of faces faces (1 or 6), de-supercompressing only level only when only is not negative: the other levels keep their dimensions and no data, so DecodeRGBA neither inflates nor budgets levels it does not return.
+func decode(data []byte, only, faces int) (*Texture, error) {
 	if err := Validate(data); err != nil {
 		return nil, err
 	}
@@ -846,8 +903,11 @@ func decode(data []byte, only int) (*Texture, error) {
 	if h.LayerCount > 1 {
 		return nil, fmt.Errorf("ktx2: texture arrays (layerCount=%d) are not supported", h.LayerCount)
 	}
-	if h.FaceCount != 1 {
-		return nil, fmt.Errorf("ktx2: cubemap/multi-face textures (faceCount=%d) are not supported", h.FaceCount)
+	if int(h.FaceCount) != faces {
+		if faces == 1 {
+			return nil, fmt.Errorf("ktx2: cubemap/multi-face textures (faceCount=%d) are not supported by Decode (use DecodeCubemap)", h.FaceCount)
+		}
+		return nil, fmt.Errorf("ktx2: faceCount %d is not a cubemap", h.FaceCount)
 	}
 
 	dfd, err := ParseDFD(data[h.DFDByteOffset : h.DFDByteOffset+h.DFDByteLength])
@@ -870,6 +930,9 @@ func decode(data []byte, only int) (*Texture, error) {
 	if !ok {
 		return nil, fmt.Errorf("ktx2: unsupported texture format (vkFormat=%d, dfdColorModel=%d)", h.VkFormat, dfd.ColorModel)
 	}
+	if faces > 1 && format == FormatETC1S {
+		return nil, errors.New("ktx2: BasisLZ/ETC1S cubemaps are not supported")
+	}
 
 	if h.SupercompressionScheme == SupercompressionZstandard || h.SupercompressionScheme == SupercompressionZLIB {
 		// Payloads copied from data are bounded by the file the caller already holds; inflated ones are bounded here, from the header, before any is decompressed.
@@ -879,7 +942,7 @@ func decode(data []byte, only int) (*Texture, error) {
 				continue
 			}
 			w, ht := MipDimensions(int(h.PixelWidth), int(h.PixelHeight), lvl)
-			total += uint64(format.LevelByteSize(w, ht))
+			total += uint64(format.LevelByteSize(w, ht)) * uint64(faces)
 		}
 		if total > maxDecodedTextureBytes {
 			return nil, fmt.Errorf("ktx2: levels inflate to %d bytes, over the %d-byte texture limit", total, maxDecodedTextureBytes)
@@ -905,7 +968,7 @@ func decode(data []byte, only int) (*Texture, error) {
 			}
 			payload = slices.Clone(rawSlice)
 		case SupercompressionZstandard:
-			want := uint64(format.LevelByteSize(w, ht))
+			want := uint64(format.LevelByteSize(w, ht)) * uint64(faces)
 			if want == 0 || want > maxUncompressedLevelBytes {
 				return nil, fmt.Errorf("ktx2: level %d uncompressed size %d out of range", lvl, want)
 			}
@@ -918,7 +981,7 @@ func decode(data []byte, only int) (*Texture, error) {
 			}
 			payload = dec
 		case SupercompressionZLIB:
-			want := uint64(format.LevelByteSize(w, ht))
+			want := uint64(format.LevelByteSize(w, ht)) * uint64(faces)
 			if want == 0 || want > maxUncompressedLevelBytes {
 				return nil, fmt.Errorf("ktx2: level %d uncompressed size %d out of range", lvl, want)
 			}
@@ -961,6 +1024,7 @@ func decode(data []byte, only int) (*Texture, error) {
 		HasAlpha: hasAlpha,
 		Width:    int(h.PixelWidth),
 		Height:   int(h.PixelHeight),
+		Faces:    faces,
 		Levels:   levels,
 		SGD:      sgd,
 		etc1s:    etc1sGD,
@@ -989,10 +1053,13 @@ func ReadLevel(data []byte, level int) (raw []byte, width, height int, err error
 	return out, w, ht, nil
 }
 
-// DecodeLevelRGBA decodes mip level (0 = base) of t into *image.NRGBA.
+// DecodeLevelRGBA decodes mip level (0 = base) of the 2D texture t into *image.NRGBA, clamping a float format's linear channels to [0, 1]. A cubemap returns an error; decode its faces with [Texture.DecodeFaceRGBA].
 func (t *Texture) DecodeLevelRGBA(level int) (*image.NRGBA, error) {
 	if t == nil {
 		return nil, errors.New("ktx2: nil texture")
+	}
+	if t.faceCount() > 1 {
+		return nil, errCubemapLevel
 	}
 	if level < 0 || level >= len(t.Levels) {
 		return nil, fmt.Errorf("ktx2: level %d out of range [0, %d)", level, len(t.Levels))
@@ -1011,6 +1078,9 @@ func (t *Texture) DecodeLevelRGBA(level int) (*image.NRGBA, error) {
 func (t *Texture) Transcode(target Format) ([]Level, error) {
 	if t == nil {
 		return nil, errors.New("ktx2: nil texture")
+	}
+	if t.faceCount() > 1 {
+		return nil, errCubemapLevel
 	}
 	target, err := validateTargetFormat(target)
 	if err != nil {
@@ -1056,6 +1126,9 @@ func (t *Texture) Transcode(target Format) ([]Level, error) {
 func (t *Texture) TranscodeLevel(level int, target Format) (Level, error) {
 	if t == nil {
 		return Level{}, errors.New("ktx2: nil texture")
+	}
+	if t.faceCount() > 1 {
+		return Level{}, errCubemapLevel
 	}
 	if level < 0 || level >= len(t.Levels) {
 		return Level{}, fmt.Errorf("ktx2: transcode level %d out of range", level)
@@ -1119,12 +1192,14 @@ func decodeLevelToRGBA(format Format, raw []byte, w, ht int, srgb bool) (*image.
 		return decodeASTC4x4(raw, w, ht, srgb)
 	case FormatUASTC:
 		return decodeUASTC(raw, w, ht, srgb), nil
+	case FormatRGBA16F, FormatRGBA32F:
+		return floatLevelToNRGBA(format, raw, w, ht), nil
 	default:
 		return nil, fmt.Errorf("ktx2: unsupported format %q", format)
 	}
 }
 
-// DecodeRGBA decodes the specified mip level (0 = base) of a KTX2 texture into *image.NRGBA. Supports RGBA8, BC1, BC3, BC4, BC5, BC7, ETC2 RGB8/RGBA8, EAC R11/RG11, ASTC 4x4, Basis Universal UASTC 4x4, and BasisLZ/ETC1S with uncompressed, BasisLZ, Zstandard, or ZLIB supercompression.
+// DecodeRGBA decodes the specified mip level (0 = base) of a 2D KTX2 texture into *image.NRGBA. Supports RGBA8, RGBA16F and RGBA32F (clamped to [0, 1]), BC1, BC3, BC4, BC5, BC7, ETC2 RGB8/RGBA8, EAC R11/RG11, ASTC 4x4, Basis Universal UASTC 4x4, and BasisLZ/ETC1S with uncompressed, BasisLZ, Zstandard, or ZLIB supercompression.
 func DecodeRGBA(data []byte, level int) (*image.NRGBA, error) {
 	if level < 0 {
 		return nil, fmt.Errorf("ktx2: level %d out of range", level)
@@ -1136,7 +1211,7 @@ func DecodeRGBA(data []byte, level int) (*image.NRGBA, error) {
 			return nil, err
 		}
 	}
-	tex, err := decode(data, level)
+	tex, err := decode(data, level, 1)
 	if err != nil {
 		return nil, err
 	}

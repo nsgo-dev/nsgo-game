@@ -140,6 +140,9 @@ func (t *Texture) NewTranscoder(target Format) (*Transcoder, error) {
 	if t == nil {
 		return nil, errors.New("ktx2: nil texture")
 	}
+	if t.faceCount() > 1 {
+		return nil, errCubemapLevel
+	}
 	target, err := validateTargetFormat(target)
 	if err != nil {
 		return nil, err
