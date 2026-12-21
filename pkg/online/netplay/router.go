@@ -40,6 +40,8 @@ const (
 	KindHostMigration MessageID = 9
 	// KindSignaling is the reserved message ID for P2P and WebRTC signaling messages (SDP offers, answers, and ICE/UDP candidates).
 	KindSignaling MessageID = 10
+	// KindVoice is the reserved message ID for real-time VoIP voice chat traffic (pkg/online/voice).
+	KindVoice MessageID = 11
 
 	// ReservedMessageIDMax is the highest message ID reserved for pkg/online/netplay's built-in consumers.
 	// Application messages must use explicit IDs strictly greater than ReservedMessageIDMax (>= 16).
@@ -309,7 +311,7 @@ func (r *Router) SetOnError(fn func(id MessageID, pkt Packet, err error)) {
 // arriving with id pass through r's middleware and are queued into the view's inbox
 // with the envelope stripped.
 //
-// Sub accepts reserved built-in IDs (KindReplication..KindRelay, 1..15) as well as
+// Sub accepts reserved built-in IDs (KindReplication..KindVoice, 1..15) as well as
 // explicit application IDs (>= 16). It panics if id is 0 or already registered.
 func (r *Router) Sub(id MessageID) *SubTransport {
 	if r == nil {

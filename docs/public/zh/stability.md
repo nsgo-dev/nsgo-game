@@ -245,6 +245,7 @@ order: 204
 | `game/pkg/online/storeverify/wechatpay/sqlitestore` | 实验性 | [liveops](liveops.md) |
 | `game/pkg/online/storeverify/wechatpay/sqlstore` | 实验性 | [liveops](liveops.md) |
 | `game/pkg/online/storeverify/wechatpay/storetest` | 实验性 | [liveops](liveops.md) |
+| `game/pkg/online/voice` | 实验性 | [voice](voice.md) |
 | `game/pkg/online/wsclient` | 实验性 | [wsclient](wsclient.md) |
 | `game/pkg/particles` | 实验性 | [particles](particles.md) |
 | `game/pkg/pathfind` | 稳定 | [pathfind](pathfind.md) |

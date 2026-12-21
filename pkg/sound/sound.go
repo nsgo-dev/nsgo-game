@@ -450,7 +450,7 @@ func (m *Mixer) apply() {
 			continue
 		}
 		g := m.gain(s.Group)
-		effL := m.effectiveListener3DFor(m.listener3D, s.pcm != nil)
+		effL := m.effectiveListener3DFor(m.listener3D, s.isSoftware())
 		for _, p := range s.live {
 			if p.spatial != nil {
 				if p.spatial.lastSpatialMode != effL.SpatialMode {
@@ -478,7 +478,7 @@ func (m *Mixer) apply() {
 		}
 		g := m.gain(f.effect.Group)
 		if f.spatial != nil {
-			effL := m.effectiveListener3DFor(m.listener3D, f.effect.pcm != nil)
+			effL := m.effectiveListener3DFor(m.listener3D, f.effect.isSoftware())
 			if f.spatial.lastSpatialMode != effL.SpatialMode {
 				f.spatial.recompute(effL)
 			}
@@ -535,6 +535,7 @@ type Effect struct {
 	m       *Mixer
 	sound   *audio.Sound
 	pcm     *rtPCM
+	stream  *PCMStream
 	// live are the active non-fading playbacks that have not ended, oldest first.
 	live []*playback
 	// caption and captionLabel are the optional callback SetCaption installs for positional plays.
@@ -550,8 +551,12 @@ func (s *Effect) SetCaption(label string, callback func(label string, pan float3
 	s.captionLabel, s.caption = label, callback
 }
 
+func (s *Effect) isSoftware() bool {
+	return s != nil && (s.pcm != nil || s.stream != nil)
+}
+
 func (s *Effect) playable() bool {
-	return s != nil && s.m != nil && (s.sound != nil || (s.pcm != nil && s.m.rt != nil))
+	return s != nil && s.m != nil && (s.sound != nil || (s.isSoftware() && s.m.rt != nil))
 }
 
 func (s *Effect) emitCaption(pan float32) {
@@ -718,6 +723,11 @@ func (s *Effect) playInternalWithOneShot3D(v audio.Voice, dist float32, spatial3
 		// Keep looping 2D voices alive behind full occlusion so clearing the obstacle makes them audible.
 		admitSpatialGain = spatial2D.baseGain
 	}
+	if s.stream != nil && admitSpatialGain == 0 {
+		// Keep live streaming voices attached even when initially beyond Far or occluded so
+		// moving into audible range plays seamlessly without recreating the stream.
+		admitSpatialGain = 1
+	}
 	if !(baseBusGain*baseVol*admitSpatialGain > 0) {
 		return nil, false
 	}
@@ -812,7 +822,7 @@ func (s *Effect) playInternalWithOneShot3D(v audio.Voice, dist float32, spatial3
 		return nil, false
 	}
 
-	useSoftware := s.pcm != nil && m.rt != nil
+	useSoftware := s.isSoftware() && m.rt != nil
 	if !useSoftware {
 		// Ensure hardware slot headroom below platformMaxVoices (32) before starting backend playback.
 		m.freeHardwareHeadroom(1)
@@ -863,7 +873,12 @@ func (s *Effect) playInternalWithOneShot3D(v audio.Voice, dist float32, spatial3
 			initAz = oneShot3D.azimuthDeg
 			initEl = oneShot3D.elevationDeg
 		}
-		rp := m.rt.startVoiceSpatial(s.pcm, s.Group, v.Volume, v.Pan, v.Rate, cutoffHz, initMode, initAz, initEl, v.Loop, 0)
+		var rp *rtPlayback
+		if s.stream != nil {
+			rp = m.rt.startStreamSpatial(s.stream, s.Group, v.Volume, v.Pan, v.Rate, cutoffHz, initMode, initAz, initEl)
+		} else {
+			rp = m.rt.startVoiceSpatial(s.pcm, s.Group, v.Volume, v.Pan, v.Rate, cutoffHz, initMode, initAz, initEl, v.Loop, 0)
+		}
 		if rp == nil {
 			if spatial3D != nil {
 				spatial3D.playback = nil
@@ -1007,9 +1022,10 @@ func (s *Effect) Close() {
 	if s == nil {
 		return
 	}
-	if s.pcm != nil {
+	if s.pcm != nil || s.stream != nil {
 		s.Stop()
 		s.pcm = nil
+		s.stream = nil
 	}
 	if s.sound == nil {
 		return

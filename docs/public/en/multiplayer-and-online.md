@@ -37,6 +37,7 @@ The services are Go code you run yourself. [backend](backend.md) serves them fro
 | --- | --- |
 | [netplay](netplay.md) | Connect players over WebSocket or UDP, with lockstep, rollback or server authority. |
 | [netplay/wire](netplay-wire.md) | Describe network messages in YAML and generate their Go code. |
+| [Voice chat (voice)](voice.md) | Pure-Go real-time VoIP with VAD, IMA-ADPCM, adaptive jitter buffer/PLC, channel relay and 2D/3D spatial audio. |
 | [LAN discovery (lan)](lan.md) | Find and join games on the same network without typing an address. |
 | [Port mapping (portmap)](portmap.md) | Open a port on the player's router to host a game. |
 | [wsclient](wsclient.md) | Connect to a WebSocket server this engine did not write. |

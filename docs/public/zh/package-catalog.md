@@ -91,6 +91,7 @@ order: 200
 | `spatial/index` | `github.com/nsgo-dev/nsgo-game/pkg/spatial/index` | [spatial](spatial.md#无头模拟空间索引) | 不依赖 NSGo UI 的 float64 2D 宽相索引（`Hash` 与 `Quadtree`），提供无头模拟用的确定性查询 |
 | `idle` | `github.com/nsgo-dev/nsgo-game/pkg/idle` | [idle](idle.md) | 超出 float64 范围的 `Number`、带上限的离线收益，以及大数字的缩写、科学计数法与本地化格式 |
 | `netplay` | `github.com/nsgo-dev/nsgo-game/pkg/online/netplay` | [netplay](netplay.md) | 跨平台 WebSocket/UDP/回环传输、服务端权威增量复制与锁步/回滚同步 |
+| `voice` | `github.com/nsgo-dev/nsgo-game/pkg/online/voice` | [voice](voice.md) | 纯 Go 实时 VoIP 语音聊天：可注入 PCM 采集、VAD 与噪声门、IMA-ADPCM/PCM16 编解码、带丢包隐藏的自适应抖动缓冲、频道/距离中继与 2D/3D 空间化 `sound` 播放 |
 | `wsclient` | `github.com/nsgo-dev/nsgo-game/pkg/online/wsclient` | [wsclient](wsclient.md) | 连接第三方服务器的朴素 WebSocket 客户端，原生与 Web 平台同一套 API |
 | `httpfetch` | `github.com/nsgo-dev/nsgo-game/pkg/online/httpfetch` | [httpfetch](httpfetch.md) | 请求游戏自己的服务器，Web 构建经浏览器 `fetch` 发出，不链接 `net/http` 与 TLS |
 | `gameserver` | `github.com/nsgo-dev/nsgo-game/pkg/online/gameserver` | [gameserver](gameserver.md) | 专用服务器无头固定步长 `Runner`：多场比赛独立速率、超时报告与有界信号停止 |

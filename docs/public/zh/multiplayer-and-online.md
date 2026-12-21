@@ -37,6 +37,7 @@ go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template coop2d mygame
 | --- | --- |
 | [netplay](netplay.md) | 通过 WebSocket 或 UDP 连接玩家，支持锁步、回滚或服务器权威。 |
 | [netplay/wire](netplay-wire.md) | 用 YAML 描述网络消息并生成 Go 代码。 |
+| [实时语音（voice）](voice.md) | 纯 Go 实时 VoIP：VAD、IMA-ADPCM、自适应抖动缓冲与丢包隐藏、频道中继与 2D/3D 空间化播放。 |
 | [局域网发现（lan）](lan.md) | 不用输入地址，就能发现并加入同一网络中的游戏。 |
 | [端口映射 (portmap)](portmap.md) | 在玩家的路由器上打开端口，以便开房。 |
 | [wsclient](wsclient.md) | 连接并非由本引擎编写的 WebSocket 服务器。 |
