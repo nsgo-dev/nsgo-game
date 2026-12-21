@@ -264,21 +264,33 @@ func (t *Trail) EvaluateAt(u float32) (width float32, color core.Color) {
 	return w, color
 }
 
-// Draw builds the ribbon strip along perpendicular normals and draws it into d.
-// Does nothing if fewer than 2 points are active.
+// Draw builds the ribbon strip along perpendicular normals and draws it into d. Does nothing if fewer than 2 points are active.
 func (t *Trail) Draw(d *core.Drawing) {
+	t.draw(d, false)
+}
+
+// draw draws the ribbon as Draw does; with reduceFlashes, every color passes through reduceFlashColor, as an emitter whose ReduceFlashes reports true requires of its particle trails.
+func (t *Trail) draw(d *core.Drawing, reduceFlashes bool) {
 	n := len(t.points)
 	if d == nil || n < 2 {
 		return
 	}
 
 	t.buildGeometry()
+	if reduceFlashes {
+		for i, c := range t.colors {
+			t.colors[i] = reduceFlashColor(c)
+		}
+	}
 
 	textured := !t.cfg.Texture.Empty()
 	hasGradient := len(t.cfg.ColorGradient) > 0
 
 	if !textured && !hasGradient {
 		col := t.cfg.baseColor()
+		if reduceFlashes {
+			col = reduceFlashColor(col)
+		}
 		if col&0xff == 0 {
 			return
 		}

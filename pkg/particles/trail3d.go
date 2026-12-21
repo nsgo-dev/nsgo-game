@@ -290,7 +290,7 @@ func appendTrail3DVert(dst []byte, pos, normal math3d.Vec3, u, v float32, col co
 	return dst
 }
 
-func (t *particleTrail3D) appendRibbon(dst []byte, cfg Trail3DConfig, camPos, camRight, camUp math3d.Vec3) []byte {
+func (t *particleTrail3D) appendRibbon(dst []byte, cfg Trail3DConfig, reduceFlashes bool, camPos, camRight, camUp math3d.Vec3) []byte {
 	n := len(t.points)
 	if n < 2 {
 		return dst
@@ -336,6 +336,9 @@ func (t *particleTrail3D) appendRibbon(dst []byte, cfg Trail3DConfig, camPos, ca
 		}
 		u := max(clamp01(uLen), clamp01(p.age/lifeSec))
 		w, col := cfg.evaluateAt(u)
+		if reduceFlashes {
+			col = reduceFlashColor(col)
+		}
 		hw := side.Scale(w * 0.5)
 		curL := p.pos.Add(hw)
 		curR := p.pos.Sub(hw)
@@ -356,7 +359,7 @@ func (t *particleTrail3D) appendRibbon(dst []byte, cfg Trail3DConfig, camPos, ca
 	return dst
 }
 
-func (t *particleTrail3D) appendTube(dst []byte, cfg Trail3DConfig) []byte {
+func (t *particleTrail3D) appendTube(dst []byte, cfg Trail3DConfig, reduceFlashes bool) []byte {
 	n := len(t.points)
 	if n < 2 {
 		return dst
@@ -417,6 +420,9 @@ func (t *particleTrail3D) appendTube(dst []byte, cfg Trail3DConfig) []byte {
 		}
 		u := max(clamp01(uLen), clamp01(p.age/lifeSec))
 		w, col := cfg.evaluateAt(u)
+		if reduceFlashes {
+			col = reduceFlashColor(col)
+		}
 		r := w * 0.5
 
 		if i > 0 && (prevR > 0 || r > 0) {
