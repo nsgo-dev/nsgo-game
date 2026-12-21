@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"path"
 	"strings"
@@ -15,7 +16,7 @@ import (
 const (
 	// maxLDtkLayerTiles caps a single LDtk layer grid at 16,777,216 cells (64 MiB of uint32 GIDs), matching Tiled's maxTiledLayerTiles.
 	maxLDtkLayerTiles = maxTiledLayerTiles
-	// maxLDtkTotalTiles caps the total dense tile cells allocated across one LoadLDtk or LoadLDtkAll call (64 Mi cells, 256 MiB of uint32 GIDs).
+	// maxLDtkTotalTiles caps the total dense cells allocated across one LoadLDtk or LoadLDtkAll call, counting tile layers (uint32 GIDs) and IntGrid value grids (int32 values) alike (64 Mi cells, 256 MiB).
 	maxLDtkTotalTiles = 64 << 20
 )
 
@@ -55,7 +56,7 @@ type LDtkOptions struct {
 
 // LoadLDtk parses an LDtk JSON project and builds a Tilemap for the level matching levelIdentifier (or the first level when levelIdentifier is empty).
 //
-// Tiles (gridTiles), AutoLayer (autoLayerTiles), IntGrid (intGridCsv mapped to TileSolid/TileFlags plus optional autoLayerTiles), Entities (entityInstances mapped to ObjectLayer with IID and fieldInstances properties including typed EntityRef values), level backgrounds (bgRelPath, __bgPos, bgColor), layer parallax factors (defs.layers parallaxFactorX/Y), and per-tile alpha (a) are supported, including LDtk flip bits (bit 0 = FlipHorizontal, bit 1 = FlipVertical).
+// Tiles (gridTiles), AutoLayer (autoLayerTiles), IntGrid (intGridCsv kept as an IntGridLayer in Tilemap.IntGrids and mapped to TileSolid/TileFlags, plus optional autoLayerTiles), Entities (entityInstances mapped to ObjectLayer with IID and fieldInstances properties including typed EntityRef values), level backgrounds (bgRelPath, __bgPos, bgColor), layer parallax factors (defs.layers parallaxFactorX/Y), and per-tile alpha (a) are supported, including LDtk flip bits (bit 0 = FlipHorizontal, bit 1 = FlipVertical).
 // Projects that store levels in separate .ldtkl files (externalLevels: true) require LoadLDtkWith and LDtkOptions.LoadExternalLevel.
 // Layer parallax is measured from the level center, as in LDtk, through Tilemap.ParallaxOrigin; a layer's parallaxScaling is kept in its Properties and not applied.
 // When multiple tiles occupy the same cell in a Tiles, AutoLayer, or IntGrid auto-layer, additional TileLayers named "<layer>#2", "<layer>#3", ... are emitted in LDtk's draw order so earlier tiles are preserved beneath later ones.
@@ -617,10 +618,11 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 		nextGID += uint64(tileCount)
 	}
 
-	// Count stacked tile depths and enforce the cumulative dense tile budget before allocating any layer buffers.
+	// Count stacked tile depths and enforce the cumulative dense buffer budget (tile layers plus IntGrid value grids) before allocating any layer buffers.
 	layerDepths := make([]int, len(lvl.LayerInstances))
 	for i, li := range lvl.LayerInstances {
-		if !ldtkLayerAllocatesTiles(li) {
+		allocatesTiles := ldtkLayerAllocatesTiles(li)
+		if !allocatesTiles && li.Type != "IntGrid" {
 			continue
 		}
 		lw, lh := li.CWid, li.CHei
@@ -634,20 +636,28 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 		if layerGrid <= 0 {
 			layerGrid = gridSize
 		}
-		ts, def := resolveLDtkLayerTileset(li, tilesetsByUID, tilesetDefsByUID)
-		depth := countLDtkTileStackDepth(ldtkLayerTiles(li), lw, lh, layerGrid, ts, def)
-		layerDepths[i] = depth
+		depth := 0
+		if allocatesTiles {
+			ts, def := resolveLDtkLayerTileset(li, tilesetsByUID, tilesetDefsByUID)
+			depth = countLDtkTileStackDepth(ldtkLayerTiles(li), lw, lh, layerGrid, ts, def)
+			layerDepths[i] = depth
+		}
+		// An IntGrid layer also keeps one dense value grid (IntGridLayer.Values).
+		buffers := depth
+		if li.Type == "IntGrid" {
+			buffers++
+		}
 		if totalTiles != nil {
 			cells := lw * lh
 			remaining := maxLDtkTotalTiles - *totalTiles
-			if cells > remaining/depth {
+			if cells > remaining/buffers {
 				layerAt := loaderr.Join(at, "layerInstances", i)
 				if depth > 1 {
 					return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce layer dimensions, tile stack depth, or load levels lazily with LoadLDtkWorld", "layer %q size %dx%d with stack depth %d exceeds maximum total tile allocation (%d cells)", li.Identifier, lw, lh, depth, maxLDtkTotalTiles))
 				}
 				return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce layer dimensions or load levels lazily with LoadLDtkWorld", "layer %q size %dx%d exceeds maximum total tile allocation (%d cells)", li.Identifier, lw, lh, maxLDtkTotalTiles))
 			}
-			*totalTiles += cells * depth
+			*totalTiles += cells * buffers
 		}
 	}
 
@@ -657,15 +667,11 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 	}
 
 	// Index layer definitions (for parallax and IntGrid value definitions) by UID and identifier.
-	type ldtkIntGridEntry struct {
-		identifier string
-		group      string
-	}
 	layerDefsByUID := make(map[int]ldtkLayerDef, len(proj.Defs.Layers))
 	layerDefsByName := make(map[string]ldtkLayerDef, len(proj.Defs.Layers))
-	intGridDefsByUID := make(map[int]map[int]ldtkIntGridEntry, len(proj.Defs.Layers))
-	intGridDefsByName := make(map[string]map[int]ldtkIntGridEntry, len(proj.Defs.Layers))
-	for _, ldef := range proj.Defs.Layers {
+	intGridDefsByUID := make(map[int]map[int32]IntGridValueDef, len(proj.Defs.Layers))
+	intGridDefsByName := make(map[string]map[int32]IntGridValueDef, len(proj.Defs.Layers))
+	for di, ldef := range proj.Defs.Layers {
 		layerDefsByUID[ldef.UID] = ldef
 		layerDefsByName[ldef.Identifier] = ldef
 		if len(ldef.IntGridValues) == 0 {
@@ -675,11 +681,25 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 		for _, g := range ldef.IntGridValuesGroups {
 			groups[g.UID] = g.Identifier
 		}
-		vals := make(map[int]ldtkIntGridEntry, len(ldef.IntGridValues))
-		for _, v := range ldef.IntGridValues {
-			vals[v.Value] = ldtkIntGridEntry{
-				identifier: v.Identifier,
-				group:      groups[v.GroupUID],
+		vals := make(map[int32]IntGridValueDef, len(ldef.IntGridValues))
+		for vi, v := range ldef.IntGridValues {
+			var color core.Color
+			if v.Color != "" {
+				c, ok := parseLDtkColor(v.Color)
+				if !ok {
+					return nil, &loaderr.Error{
+						Field:    loaderr.Path("defs", "layers", di, "intGridValues", vi, "color"),
+						Problem:  fmt.Sprintf("IntGrid value %d color %q is not a hex color", v.Value, v.Color),
+						Expected: `"#RRGGBB"`,
+						Fix:      "pick the value's color again in LDtk",
+					}
+				}
+				color = c
+			}
+			vals[v.Value] = IntGridValueDef{
+				Identifier: v.Identifier,
+				Group:      groups[v.GroupUID],
+				Color:      color,
 			}
 		}
 		intGridDefsByUID[ldef.UID] = vals
@@ -779,7 +799,7 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 			addLDtkTileLayers(li.AutoLayerTiles)
 
 		case "IntGrid":
-			var valDefs map[int]ldtkIntGridEntry
+			var valDefs map[int32]IntGridValueDef
 			if li.LayerDefUID != nil {
 				valDefs = intGridDefsByUID[*li.LayerDefUID]
 			}
@@ -793,11 +813,28 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 				col := idx % lw
 				row := idx / lw
 				entry := valDefs[v]
-				flag := resolveLDtkIntGridFlag(v, entry.identifier, entry.group, opts.IntGridValueFlags, customNameFlags)
+				flag := resolveLDtkIntGridFlag(int(v), entry.Identifier, entry.Group, opts.IntGridValueFlags, customNameFlags)
 				if flag != 0 {
 					m.SetCellFlags(col, row, m.FlagsAt(col, row)|flag)
 				}
 			}
+			values := make([]int32, lw*lh)
+			copy(values, li.IntGridCSV)
+			var defs map[int32]IntGridValueDef
+			if valDefs != nil {
+				// Copy per layer so editing one map's definitions never reaches another layer or level.
+				defs = maps.Clone(valDefs)
+			}
+			m.IntGrids = append(m.IntGrids, IntGridLayer{
+				Name:     li.Identifier,
+				Width:    lw,
+				Height:   lh,
+				GridSize: layerGrid,
+				OffsetX:  ox,
+				OffsetY:  oy,
+				Values:   values,
+				Defs:     defs,
+			})
 			if len(li.AutoLayerTiles) > 0 {
 				addLDtkTileLayers(li.AutoLayerTiles)
 			}
@@ -1181,6 +1218,15 @@ func resolveLDtkIntGridFlag(value int, identifier, group string, valueFlags map[
 	return ldtkIntGridFlag(value, identifier, group)
 }
 
+// parseLDtkColor parses an LDtk "#RRGGBB" color.
+func parseLDtkColor(s string) (core.Color, bool) {
+	hex, ok := strings.CutPrefix(s, "#")
+	if !ok || len(hex) != 6 {
+		return 0, false
+	}
+	return parseTiledColor(hex)
+}
+
 func ldtkIntGridFlag(value int, identifier, group string) TileFlags {
 	if value <= 0 {
 		return 0
@@ -1348,7 +1394,7 @@ type ldtkLayerDef struct {
 }
 
 type ldtkIntGridValue struct {
-	Value      int    `json:"value"`
+	Value      int32  `json:"value"`
 	Identifier string `json:"identifier"`
 	Color      string `json:"color"`
 	GroupUID   int    `json:"groupUid"`
@@ -1406,7 +1452,7 @@ type ldtkLayerInstance struct {
 	OverrideTilesetUID *int                 `json:"overrideTilesetUid"`
 	LayerDefUID        *int                 `json:"layerDefUid"`
 	Visible            *bool                `json:"visible"`
-	IntGridCSV         []int                `json:"intGridCsv"`
+	IntGridCSV         []int32              `json:"intGridCsv"`
 	GridTiles          []ldtkTileInstance   `json:"gridTiles"`
 	AutoLayerTiles     []ldtkTileInstance   `json:"autoLayerTiles"`
 	EntityInstances    []ldtkEntityInstance `json:"entityInstances"`

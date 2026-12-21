@@ -40,12 +40,27 @@ func checkFuzzedLDtkMap(t *testing.T, m *tilemap.Tilemap) int {
 		}
 		total += cells
 	}
+	for i := range m.IntGrids {
+		g := &m.IntGrids[i]
+		if g.Width <= 0 || g.Height <= 0 || g.Width > math.MaxInt/g.Height {
+			t.Fatalf("IntGrid %d (%q) has invalid size %dx%d", i, g.Name, g.Width, g.Height)
+		}
+		cells := g.Width * g.Height
+		if cells > fuzzLDtkMaxLayerTiles {
+			t.Fatalf("IntGrid %d (%q) has %d cells, exceeds max %d", i, g.Name, cells, fuzzLDtkMaxLayerTiles)
+		}
+		if len(g.Values) != cells {
+			t.Fatalf("IntGrid %d (%q) len(Values) = %d, want %d (%dx%d)", i, g.Name, len(g.Values), cells, g.Width, g.Height)
+		}
+		total += cells
+	}
 	return total
 }
 
 func FuzzLoadLDtk(f *testing.F) {
 	f.Add([]byte(sampleLDtkJSON))
 	f.Add([]byte(groupedLDtkJSON))
+	f.Add([]byte(intGridValuesLDtkJSON))
 	f.Add([]byte(stackedLDtkJSON))
 	f.Add([]byte(pivotEntitiesLDtkJSON))
 	f.Add(makeAdjacentLDtkProject("Free", 0, 0, 64, 0))

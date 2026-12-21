@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"maps"
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -394,6 +396,175 @@ func TestLoadLDtkWithCustomIntGridMappingAndGroups(t *testing.T) {
 	}
 }
 
+// intGridValuesLDtkJSON has an 8 px IntGrid layer of height bands 1..3 (2 and 3 in group "Bands") on a 16 px project, plus a "Raw" IntGrid layer without a definition, in two levels.
+const intGridValuesLDtkJSON = `{
+	"defaultGridSize": 16,
+	"defs": {
+		"layers": [
+			{
+				"uid": 7,
+				"identifier": "Height",
+				"type": "IntGrid",
+				"gridSize": 8,
+				"intGridValuesGroups": [
+					{"uid": 50, "identifier": "Bands", "color": "#123456"}
+				],
+				"intGridValues": [
+					{"value": 1, "identifier": "Low", "color": "#FF0000", "groupUid": 0},
+					{"value": 2, "identifier": "Mid", "color": "#00FF00", "groupUid": 50},
+					{"value": 3, "identifier": "High", "color": "#0000FF", "groupUid": 50}
+				]
+			}
+		]
+	},
+	"levels": [
+		{
+			"identifier": "A",
+			"pxWid": 32,
+			"pxHei": 16,
+			"layerInstances": [
+				{
+					"__identifier": "Height",
+					"__type": "IntGrid",
+					"__cWid": 4,
+					"__cHei": 2,
+					"__gridSize": 8,
+					"__pxTotalOffsetX": 4,
+					"__pxTotalOffsetY": -2,
+					"layerDefUid": 7,
+					"intGridCsv": [1, 2, 3, 0, 3]
+				},
+				{
+					"__identifier": "Raw",
+					"__type": "IntGrid",
+					"__cWid": 2,
+					"__cHei": 1,
+					"__gridSize": 16,
+					"layerDefUid": 99,
+					"intGridCsv": [0, 9]
+				}
+			]
+		},
+		{
+			"identifier": "B",
+			"pxWid": 32,
+			"pxHei": 16,
+			"layerInstances": [
+				{
+					"__identifier": "Height",
+					"__type": "IntGrid",
+					"__cWid": 4,
+					"__cHei": 2,
+					"__gridSize": 8,
+					"layerDefUid": 7,
+					"intGridCsv": [3, 3, 3, 3, 2, 2, 2, 2]
+				}
+			]
+		}
+	]
+}`
+
+func TestLoadLDtkKeepsIntGridValuesAndDefinitions(t *testing.T) {
+	// Values 2 and 3 (group "Bands") and Raw's 9 map to no flag; value 1 keeps the built-in TileSolid mapping.
+	opts := tilemap.LDtkOptions{IntGridFlags: map[string]tilemap.TileFlags{"bands": 0}, IntGridValueFlags: map[int]tilemap.TileFlags{9: 0}}
+	m, err := tilemap.LoadLDtkWith([]byte(intGridValuesLDtkJSON), "A", opts)
+	if err != nil {
+		t.Fatalf("LoadLDtkWith: %v", err)
+	}
+	if len(m.IntGrids) != 2 {
+		t.Fatalf("len(IntGrids) = %d, want 2", len(m.IntGrids))
+	}
+
+	h := m.IntGrid("Height")
+	if h == nil {
+		t.Fatal(`IntGrid("Height") = nil`)
+	}
+	if h.Width != 4 || h.Height != 2 || h.GridSize != 8 || h.OffsetX != 4 || h.OffsetY != -2 {
+		t.Fatalf("Height layer = %dx%d grid %d offset (%v, %v), want 4x2 grid 8 offset (4, -2)", h.Width, h.Height, h.GridSize, h.OffsetX, h.OffsetY)
+	}
+	wantValues := []int32{1, 2, 3, 0, 3, 0, 0, 0}
+	if !slices.Equal(h.Values, wantValues) {
+		t.Fatalf("Height values = %v, want %v (short intGridCsv padded with 0)", h.Values, wantValues)
+	}
+	for _, c := range []struct {
+		col, row int
+		want     int32
+	}{{0, 0, 1}, {1, 0, 2}, {2, 0, 3}, {3, 0, 0}, {0, 1, 3}, {3, 1, 0}, {-1, 0, 0}, {4, 0, 0}, {0, 2, 0}} {
+		if got := m.IntGridAt("Height", c.col, c.row); got != c.want {
+			t.Errorf("IntGridAt(Height, %d, %d) = %d, want %d", c.col, c.row, got, c.want)
+		}
+	}
+
+	wantDefs := map[int32]tilemap.IntGridValueDef{
+		1: {Identifier: "Low", Color: core.RGB(0xFF0000)},
+		2: {Identifier: "Mid", Group: "Bands", Color: core.RGB(0x00FF00)},
+		3: {Identifier: "High", Group: "Bands", Color: core.RGB(0x0000FF)},
+	}
+	if !maps.Equal(h.Defs, wantDefs) {
+		t.Fatalf("Height defs = %+v, want %+v", h.Defs, wantDefs)
+	}
+	if got := h.Defs[h.At(1, 0)].Identifier; got != "Mid" {
+		t.Errorf("identifier at (1, 0) = %q, want Mid", got)
+	}
+	for id, want := range map[string]int32{"Low": 1, "Mid": 2, "High": 3} {
+		if v, ok := h.Value(id); !ok || v != want {
+			t.Errorf("Value(%q) = (%d, %v), want (%d, true)", id, v, ok, want)
+		}
+	}
+	if v, ok := h.Value("mid"); ok {
+		t.Errorf(`Value("mid") = (%d, true), want case-sensitive miss`, v)
+	}
+
+	// The flag mapping is unchanged: only value 1 sets a flag, and 2 and 3 leave none.
+	if got := m.FlagsAt(0, 0); got != tilemap.TileSolid {
+		t.Errorf("FlagsAt(0, 0) = %v, want TileSolid", got)
+	}
+	for _, c := range [][2]int{{1, 0}, {2, 0}, {0, 1}} {
+		if got := m.FlagsAt(c[0], c[1]); got != 0 {
+			t.Errorf("FlagsAt(%d, %d) = %v, want 0 for a value mapped to no flag", c[0], c[1], got)
+		}
+	}
+
+	// A layer without a definition keeps its values and has no Defs.
+	raw := m.IntGrid("Raw")
+	if raw == nil || raw.GridSize != 16 || !slices.Equal(raw.Values, []int32{0, 9}) || raw.Defs != nil {
+		t.Fatalf("Raw layer = %+v, want values [0 9], grid 16, nil Defs", raw)
+	}
+	if v, ok := raw.Value("Low"); ok {
+		t.Errorf(`Raw.Value("Low") = (%d, true), want false`, v)
+	}
+
+	// Missing layers read as empty.
+	if m.IntGrid("Missing") != nil || m.IntGridAt("Missing", 0, 0) != 0 {
+		t.Error("missing IntGrid layer is not empty")
+	}
+	var none *tilemap.IntGridLayer
+	if _, ok := none.Value("Low"); ok || none.At(0, 0) != 0 {
+		t.Error("nil IntGridLayer is not empty")
+	}
+
+	// LoadLDtkAllWith and LoadLDtkWorldWith keep the same data, and each level owns its Defs.
+	all, err := tilemap.LoadLDtkAllWith([]byte(intGridValuesLDtkJSON), opts)
+	if err != nil {
+		t.Fatalf("LoadLDtkAllWith: %v", err)
+	}
+	if got := all["B"].IntGridAt("Height", 0, 1); got != 2 {
+		t.Fatalf("level B IntGridAt(Height, 0, 1) = %d, want 2", got)
+	}
+	all["A"].IntGrid("Height").Defs[1] = tilemap.IntGridValueDef{Identifier: "Changed"}
+	if got := all["B"].IntGrid("Height").Defs[1].Identifier; got != "Low" {
+		t.Fatalf("level B def 1 = %q after editing level A, want Low", got)
+	}
+	w, err := tilemap.LoadLDtkWorldWith([]byte(intGridValuesLDtkJSON), "", opts)
+	if err != nil {
+		t.Fatalf("LoadLDtkWorldWith: %v", err)
+	}
+	lb, err := w.Levels[1].Load()
+	if err != nil || !slices.Equal(lb.IntGrid("Height").Values, []int32{3, 3, 3, 3, 2, 2, 2, 2}) {
+		t.Fatalf("world level B = (%+v, %v)", lb, err)
+	}
+}
+
 func TestLoadLDtkMalformedLayerBoundsAndOverflow(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -472,6 +643,24 @@ func TestLoadLDtkMalformedLayerBoundsAndOverflow(t *testing.T) {
 			json:      `{"defaultGridSize":16,"levels":[{"identifier":"L","pxWid":64,"pxHei":64,"layerInstances":[{"__identifier":"L0","__type":"Tiles","__cWid":4096,"__cHei":4096},{"__identifier":"L1","__type":"Tiles","__cWid":4096,"__cHei":4096},{"__identifier":"L2","__type":"Tiles","__cWid":4096,"__cHei":4096},{"__identifier":"L3","__type":"Tiles","__cWid":4096,"__cHei":4096},{"__identifier":"L4","__type":"Tiles","__cWid":4096,"__cHei":4096}]}]}`,
 			wantField: "levels[0].layerInstances[4].__cWid",
 			wantSub:   "total tile allocation",
+		},
+		{
+			name:      "cumulative IntGrid value budget exceeded (#4126)",
+			json:      `{"defaultGridSize":16,"levels":[{"identifier":"L","pxWid":64,"pxHei":64,"layerInstances":[{"__identifier":"G0","__type":"IntGrid","__cWid":4096,"__cHei":4096},{"__identifier":"G1","__type":"IntGrid","__cWid":4096,"__cHei":4096},{"__identifier":"G2","__type":"IntGrid","__cWid":4096,"__cHei":4096},{"__identifier":"G3","__type":"IntGrid","__cWid":4096,"__cHei":4096},{"__identifier":"G4","__type":"IntGrid","__cWid":4096,"__cHei":4096}]}]}`,
+			wantField: "levels[0].layerInstances[4].__cWid",
+			wantSub:   "total tile allocation",
+		},
+		{
+			name:      "IntGrid value outside int32",
+			json:      `{"defaultGridSize":16,"levels":[{"identifier":"L","pxWid":32,"pxHei":16,"layerInstances":[{"__identifier":"G","__type":"IntGrid","__cWid":2,"__cHei":1,"__gridSize":16,"intGridCsv":[1,4294967296]}]}]}`,
+			wantField: "levels[0].layerInstances[0].intGridCsv[1]",
+			wantSub:   "int32",
+		},
+		{
+			name:      "IntGrid value definition color not hex",
+			json:      `{"defaultGridSize":16,"defs":{"layers":[{"uid":1,"identifier":"G","type":"IntGrid","intGridValues":[{"value":1,"identifier":"Wall","color":"red"}]}]},"levels":[{"identifier":"L","pxWid":16,"pxHei":16,"layerInstances":[]}]}`,
+			wantField: "defs.layers[0].intGridValues[0].color",
+			wantSub:   "hex color",
 		},
 		{
 			name:      "negative level pxWid",
