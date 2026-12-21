@@ -1579,6 +1579,8 @@ type ObjectDoc struct {
 	ModelLightIntensity *float32 `yaml:"modelLightIntensity,omitempty" schema:"minimum=0"`
 	// GridMap optionally names a 3D grid map file (*.gridmap.yaml or *.gridmap.yml) by its slash-separated path from the project root, such as "levels/dungeon.gridmap.yaml". Package scenemodel loads it and instances its tiles with world3d.GridMap.BuildInstances. It cannot be combined with Mesh or Model. Version 2.
 	GridMap string `yaml:"gridMap,omitempty"`
+	// GridMapColliders gives the grid map named by GridMap static colliders when the scene's 3D physics is built (BuildPhysics, BuildPhysics3D and scenemodel.BuildPhysics): "boxes" adds the static box bodies world3d.GridMap.AddCollidersToWorld makes from each tile's collider boxes, merged along X, then Z, then Y, and "mesh" adds one static triangle mesh of every tile's drawn meshes. Both are placed with the object and tagged with its ID. "" (the default) adds none. It requires GridMap. Version 4.
+	GridMapColliders GridMapCollidersMode `yaml:"gridMapColliders,omitempty" schema:"enum=boxes|mesh"`
 	// Terrain optionally names a terrain height and material file (*.terrain.yaml or *.terrain.yml). It cannot be combined with Mesh, Model or GridMap. Version 4.
 	Terrain string `yaml:"terrain,omitempty"`
 	// Occluder optionally marks this 3D object as an occluder for render3d.OcclusionBuffer, using its own 3D geometry (mode "model"), an explicit local-space box (mode "box") or occlusion-only geometry that is never drawn (mode "mesh", version 4). Version 2.
@@ -1775,6 +1777,8 @@ type ObjectOverride struct {
 	ModelLightIntensity *float32 `yaml:"modelLightIntensity,omitempty" schema:"minimum=0"`
 	// GridMap replaces the 3D grid map file the object draws, a slash-separated path from the project root; "" removes it.
 	GridMap *string `yaml:"gridMap,omitempty"`
+	// GridMapColliders replaces the static colliders the object's grid map gets; "" removes them. Version 4.
+	GridMapColliders *GridMapCollidersMode `yaml:"gridMapColliders,omitempty" schema:"enum=|boxes|mesh"`
 	// Terrain replaces the terrain file the object draws.
 	Terrain *string `yaml:"terrain,omitempty"`
 	// Occluder replaces the object's 3D occluder definition.
@@ -2014,6 +2018,16 @@ type SpriteRef struct {
 	// Frame names the frame inside the atlas.
 	Frame string `yaml:"frame" schema:"required,minLength=1"`
 }
+
+// GridMapCollidersMode selects the static colliders a grid map object gets when the scene's 3D physics is built (ObjectDoc.GridMapColliders).
+type GridMapCollidersMode string
+
+const (
+	// GridMapCollidersBoxes adds the merged static box bodies world3d.GridMap.AddCollidersToWorld makes from the tiles' collider boxes.
+	GridMapCollidersBoxes GridMapCollidersMode = "boxes"
+	// GridMapCollidersMesh adds one static triangle mesh of the tiles' drawn meshes.
+	GridMapCollidersMesh GridMapCollidersMode = "mesh"
+)
 
 // OccluderMode selects the geometry a 3D object contributes to a render3d.OcclusionBuffer (OccluderDoc.Mode).
 type OccluderMode string
@@ -2715,6 +2729,7 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		o.ModelLights ||
 		o.ModelLightIntensity != nil ||
 		o.GridMap != "" ||
+		o.GridMapColliders != "" ||
 		o.Terrain != "" ||
 		o.Array != nil ||
 		o.Subdivide != nil ||
@@ -2874,6 +2889,9 @@ func validateObjects(version int, path []string, layer, parent string, inCSGComb
 			}
 			if o.MaterialOverlay && (o.Material == "" || o.Model == "" && o.GridMap == "") {
 				return fieldErr(at(op, "materialOverlay"), "sceneformat: %s materialOverlay requires material and a model or gridMap", where)
+			}
+			if o.GridMapColliders != "" && o.GridMap == "" {
+				return fieldErr(at(op, "gridMapColliders"), "sceneformat: %s gridMapColliders requires gridMap", where)
 			}
 			if err := validateInstance(version, op, layer, o); err != nil {
 				return err
@@ -3292,6 +3310,14 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 	}
 	if version < 4 && o.Occluder != nil && o.Occluder.Mode == OccluderMesh {
 		return fieldErr(at(path, "occluder", "mode"), "sceneformat: %s: occluder mode %q needs version 4, not %d", where, OccluderMesh, version)
+	}
+	if version < 4 && o.GridMapColliders != "" {
+		return fieldErr(at(path, "gridMapColliders"), "sceneformat: %s: gridMapColliders needs version 4, not %d", where, version)
+	}
+	switch o.GridMapColliders {
+	case "", GridMapCollidersBoxes, GridMapCollidersMesh:
+	default:
+		return fieldErr(at(path, "gridMapColliders"), "sceneformat: %s gridMapColliders %q must be %q or %q", where, o.GridMapColliders, GridMapCollidersBoxes, GridMapCollidersMesh)
 	}
 	if !isFinite(o.Depth) || o.Depth < 0 {
 		return fieldErr(at(path, "depth"), "sceneformat: %s depth %v must be finite and non-negative", where, o.Depth)

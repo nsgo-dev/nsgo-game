@@ -166,12 +166,12 @@ func (e *Editor) ActiveGridMapTile() uint16 {
 	return e.gridMap.activeTileID
 }
 
-// GridMapOrientation returns the currently active 3D orientation index in 0..23 for GridMap painting.
+// GridMapOrientation returns the currently active 3D orientation index in 0..47 (24..47 mirror the item) for GridMap painting.
 func (e *Editor) GridMapOrientation() uint8 {
 	if e == nil {
 		return 0
 	}
-	return e.gridMap.orientation % world3d.GridOrientationCount
+	return e.gridMap.orientation % world3d.GridOrientationCountWithMirrors
 }
 
 // SetGridMapTool switches the active 3D GridMap tool. Choosing a paint, erase, pick, or box-fill tool
@@ -254,7 +254,7 @@ func (e *Editor) SetActiveGridMapTileByName(name string) bool {
 	return true
 }
 
-// SetGridMapOrientation sets the active GridMap item orientation (0..23) as an undoable command.
+// SetGridMapOrientation sets the active GridMap item orientation (0..47) as an undoable command.
 func (e *Editor) SetGridMapOrientation(orient uint8) error {
 	if e == nil {
 		return ErrNoGridMap
@@ -262,7 +262,7 @@ func (e *Editor) SetGridMapOrientation(orient uint8) error {
 	if e.playing {
 		return ErrPlaying
 	}
-	orient %= world3d.GridOrientationCount
+	orient %= world3d.GridOrientationCountWithMirrors
 	if e.gridMap.orientation == orient {
 		return nil
 	}
@@ -304,7 +304,7 @@ func (e *Editor) RotateGridMapOrientation(axis world3d.GridAxis, quarterTurns in
 	return nil
 }
 
-// StepGridMapOrientation advances the active GridMap item orientation modulo 24 by delta as an undoable command.
+// StepGridMapOrientation advances the active GridMap item orientation by delta through the 24 rotations as an undoable command, keeping a mirrored orientation mirrored.
 func (e *Editor) StepGridMapOrientation(delta int) error {
 	if e == nil {
 		return ErrNoGridMap
@@ -313,7 +313,9 @@ func (e *Editor) StepGridMapOrientation(delta int) error {
 		return ErrPlaying
 	}
 	n := world3d.GridOrientationCount
-	next := uint8(((int(e.gridMap.orientation)+delta)%n + n) % n)
+	cur := e.gridMap.orientation % world3d.GridOrientationCountWithMirrors
+	base := cur - cur%world3d.GridOrientationCount
+	next := base + uint8(((int(cur%world3d.GridOrientationCount)+delta)%n+n)%n)
 	return e.SetGridMapOrientation(next)
 }
 
@@ -874,7 +876,7 @@ func (e *Editor) SaveGridMapFile(p string) error {
 
 // --- Direct undoable GridMap cell edits ---
 
-// PaintGridMapCell sets cell c in the open GridMap to tileID with orientation orient (0..23) as an undoable command.
+// PaintGridMapCell sets cell c in the open GridMap to tileID with orientation orient (0..47) as an undoable command.
 func (e *Editor) PaintGridMapCell(c world3d.GridCoord, tileID uint16, orient uint8) error {
 	if e == nil || e.gridMap.grid == nil {
 		return ErrNoGridMap
@@ -891,7 +893,7 @@ func (e *Editor) PaintGridMapCell(c world3d.GridCoord, tileID uint16, orient uin
 	if _, ok := e.gridMap.grid.Library.Get(tileID); !ok {
 		return fmt.Errorf("editor: grid map mesh library has no tile ID %d", tileID)
 	}
-	orient %= world3d.GridOrientationCount
+	orient %= world3d.GridOrientationCountWithMirrors
 	oldCell, hadOld := e.gridMap.grid.Cell(c)
 	newCell := world3d.GridCell{TileID: tileID, Orientation: orient}
 	if hadOld && oldCell == newCell {
@@ -936,8 +938,7 @@ func (e *Editor) EraseGridMapCell(c world3d.GridCoord) error {
 	return nil
 }
 
-// FillGridMapBox fills every cell in the inclusive box [minC, maxC] with tileID and orient (0..23)
-// in a single undoable command. Setting tileID to 0 clears the box.
+// FillGridMapBox fills every cell in the inclusive box [minC, maxC] with tileID and orient (0..47) in a single undoable command. Setting tileID to 0 clears the box.
 func (e *Editor) FillGridMapBox(minC, maxC world3d.GridCoord, tileID uint16, orient uint8) error {
 	if e == nil || e.gridMap.grid == nil {
 		return ErrNoGridMap
@@ -953,7 +954,7 @@ func (e *Editor) FillGridMapBox(minC, maxC world3d.GridCoord, tileID uint16, ori
 			return fmt.Errorf("editor: grid map mesh library has no tile ID %d", tileID)
 		}
 	}
-	orient %= world3d.GridOrientationCount
+	orient %= world3d.GridOrientationCountWithMirrors
 	x0, x1 := min(minC.X, maxC.X), max(minC.X, maxC.X)
 	y0, y1 := min(minC.Y, maxC.Y), max(minC.Y, maxC.Y)
 	z0, z1 := min(minC.Z, maxC.Z), max(minC.Z, maxC.Z)
@@ -1037,7 +1038,7 @@ func (e *Editor) PickGridMapCell(c world3d.GridCoord) bool {
 		return false
 	}
 	e.gridMap.activeTileID = cell.TileID
-	e.gridMap.orientation = cell.Orientation % world3d.GridOrientationCount
+	e.gridMap.orientation = cell.Orientation % world3d.GridOrientationCountWithMirrors
 	label := fmt.Sprintf("tile %d", cell.TileID)
 	if e.gridMap.grid.Library != nil {
 		if def, exists := e.gridMap.grid.Library.Get(cell.TileID); exists && def.Name != "" {
@@ -1099,12 +1100,12 @@ type gridMapOrientCmd struct {
 func (c *gridMapOrientCmd) Label() string { return c.label }
 
 func (c *gridMapOrientCmd) Do() {
-	c.ed.gridMap.orientation = c.newOrient % world3d.GridOrientationCount
+	c.ed.gridMap.orientation = c.newOrient % world3d.GridOrientationCountWithMirrors
 	c.ed.Status = c.label
 }
 
 func (c *gridMapOrientCmd) Undo() {
-	c.ed.gridMap.orientation = c.oldOrient % world3d.GridOrientationCount
+	c.ed.gridMap.orientation = c.oldOrient % world3d.GridOrientationCountWithMirrors
 }
 
 // --- 3D Ray-Floor Projection, Strokes, and Hover ---
@@ -1265,7 +1266,7 @@ func (e *Editor) BeginGridMapStroke(tool GridMapTool, sx, sy, w, h float32) bool
 		tool:    tool,
 		floor:   e.gridMap.floor,
 		tileID:  e.gridMap.activeTileID,
-		orient:  e.gridMap.orientation % world3d.GridOrientationCount,
+		orient:  e.gridMap.orientation % world3d.GridOrientationCountWithMirrors,
 		vpW:     w,
 		vpH:     h,
 		changed: make(map[world3d.GridCoord]bool),

@@ -88,7 +88,7 @@ _ = inBounds
 
 ## 模块化 3D `GridMap`
 
-在整数格点 `GridCoord{X, Y, Z}` 上摆放可复用的 3D 网格瓦片，支持 24 种立方体正交朝向（`GridOrientationMat4`、`RotateGridOrientation`、`FindGridOrientation`）、碰撞盒提取、按区块裁剪的射线检测（沿射线对区块排序，再逐个测试区块中被占用的格子）、格子遍历（`EachCell`）、按 ID 排序的网格库枚举（`MeshLibrary.Items`）以及带视锥裁剪的实例化合批。`LoadMeshLibraryFromGLTF` 同时支持读取 `.gltf` JSON 和二进制 `.glb` 网格库：
+在整数格点 `GridCoord{X, Y, Z}` 上摆放可复用的 3D 网格瓦片，支持 24 种立方体正交旋转及其 24 种镜像（朝向 24 到 47 先取反瓦片局部 X 再旋转；`GridOrientationMat4`、`RotateGridOrientation`、`MirrorGridOrientation`、`FindGridOrientation`）、碰撞盒提取、按区块裁剪的射线检测（沿射线对区块排序，再逐个测试区块中被占用的格子）、格子遍历（`EachCell`）、按 ID 排序的网格库枚举（`MeshLibrary.Items`）以及带视锥裁剪的实例化合批。`LoadMeshLibraryFromGLTF` 同时支持读取 `.gltf` JSON 和二进制 `.glb` 网格库。每个顶层节点成为一个以其名字命名的瓦片，其子节点按各自的节点变换合并为 `MeshTileDef.Parts`；顶层节点的旋转和缩放会生效，平移只用于在制作文件中排布素材，不会生效。`BuildInstances` 为每个部件输出一个实例，镜像实例的行列式为负，渲染器据此翻转绕序：
 
 ```go
 lib, err := world3d.LoadMeshLibraryFromGLTF(gltfBytes) // 或使用 world3d.NewMeshLibrary()

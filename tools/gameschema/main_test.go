@@ -587,7 +587,7 @@ func TestWorld3DSchemasShapeAndValidation(t *testing.T) {
 			fixture: filepath.Join(root, "pkg", "world3d", "testdata", "dungeon.gridmap.yaml"),
 			badYAML: []string{
 				"version: 1\nunknownKey: true\n",
-				"version: 1\ncells: [{at: [0, 0, 0], tile: floor, orientation: 24}]\n",
+				"version: 1\ncells: [{at: [0, 0, 0], tile: floor, orientation: 48}]\n",
 			},
 		},
 		{

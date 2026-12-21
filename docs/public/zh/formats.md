@@ -6290,7 +6290,7 @@ entries:
 
 | 文件 | 读取函数 | 指南 |
 | --- | --- | --- |
-| glTF 2.0 JSON 文档，其中带网格的节点成为库中的图块，包围盒取自 `POSITION` 访问器 | `world3d.LoadMeshLibraryFromGLTF` | [world3d](world3d.md) |
+| glTF 2.0 文档，其中每个顶层节点连同子节点按各自变换合并为库中的一个图块，包围盒取自 `POSITION` 访问器 | `world3d.LoadMeshLibraryFromGLTF` | [world3d](world3d.md) |
 
 <!-- format: tooling/gamedebug#trace -->
 ### 性能分析器跟踪

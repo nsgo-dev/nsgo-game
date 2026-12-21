@@ -215,11 +215,11 @@ cells:
 		{"missing box max", "version: 1\nboxes: [{min: [0, 0, 0], tile: a}]\n", "max"},
 		{"inverted box", "version: 1\nboxes: [{min: [2, 0, 0], max: [1, 0, 0], tile: a}]\n", "less than min"},
 		{"overlapping boxes", "version: 1\nboxes: [{min: [0, 0, 0], max: [2, 0, 2], tile: a}, {min: [2, 0, 2], max: [4, 0, 4], tile: b}]\n", "overlaps"},
-		{"bad box orient", "version: 1\nboxes: [{min: [0, 0, 0], max: [1, 0, 0], tile: a, orientation: 24}]\n", "orientation"},
+		{"bad box orient", "version: 1\nboxes: [{min: [0, 0, 0], max: [1, 0, 0], tile: a, orientation: 48}]\n", "orientation"},
 		{"empty box tile", "version: 1\nboxes: [{min: [0, 0, 0], max: [1, 0, 0], tile: ''}]\n", "tile"},
 		{"missing cell at", "version: 1\ncells: [{tile: a}]\n", "at"},
 		{"duplicate cell", "version: 1\ncells: [{at: [1, 2, 3], tile: a}, {at: [1, 2, 3], tile: b}]\n", "duplicate cell"},
-		{"bad cell orient", "version: 1\ncells: [{at: [0, 0, 0], tile: a, orientation: 30}]\n", "orientation"},
+		{"bad cell orient", "version: 1\ncells: [{at: [0, 0, 0], tile: a, orientation: 60}]\n", "orientation"},
 		{"empty cell tile", "version: 1\ncells: [{at: [0, 0, 0], tile: ''}]\n", "tile"},
 	}
 	for _, tc := range badCases {

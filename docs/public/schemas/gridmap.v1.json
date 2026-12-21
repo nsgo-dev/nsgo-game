@@ -84,10 +84,10 @@
           "minLength": 1
         },
         "orientation": {
-          "description": "Orientation is the orthogonal cube rotation index in 0..23 (0..3 are 0°, 90°, 180°, 270° around +Y); omitted defaults to 0.",
+          "description": "Orientation is the orthogonal cube orientation index: a rotation in 0..23 (0..3 are 0°, 90°, 180°, 270° around +Y), or in 24..47 the mirror image of rotation orientation-24, which negates the tile's local X before rotating; omitted defaults to 0.",
           "type": "integer",
           "minimum": 0,
-          "maximum": 23
+          "maximum": 47
         }
       },
       "required": [
@@ -116,10 +116,10 @@
           "minLength": 1
         },
         "orientation": {
-          "description": "Orientation is the orthogonal cube rotation index in 0..23 (0..3 are 0°, 90°, 180°, 270° around +Y); omitted defaults to 0.",
+          "description": "Orientation is the orthogonal cube orientation index: a rotation in 0..23 (0..3 are 0°, 90°, 180°, 270° around +Y), or in 24..47 the mirror image of rotation orientation-24, which negates the tile's local X before rotating; omitted defaults to 0.",
           "type": "integer",
           "minimum": 0,
-          "maximum": 23
+          "maximum": 47
         }
       },
       "required": [

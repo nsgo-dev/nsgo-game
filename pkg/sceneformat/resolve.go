@@ -667,6 +667,8 @@ func validateOverrides(version int, path []string, where string, ovs map[string]
 				return fieldErr(at(op, "materialOverlay"), "sceneformat: %s: materialOverlay needs version 4, not %d", owhere, version)
 			case ov.ShaderParams != nil:
 				return fieldErr(at(op, "shaderParams"), "sceneformat: %s: shaderParams needs version 4, not %d", owhere, version)
+			case ov.GridMapColliders != nil:
+				return fieldErr(at(op, "gridMapColliders"), "sceneformat: %s: gridMapColliders needs version 4, not %d", owhere, version)
 			}
 		}
 		var probe ObjectDoc
@@ -730,6 +732,7 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	setValue(&o.ModelLights, ov.ModelLights)
 	setPointer(&o.ModelLightIntensity, ov.ModelLightIntensity)
 	setValue(&o.GridMap, ov.GridMap)
+	setValue(&o.GridMapColliders, ov.GridMapColliders)
 	setValue(&o.Terrain, ov.Terrain)
 	if ov.Occluder != nil {
 		o.Occluder = cloneOccluder(ov.Occluder)
@@ -1169,6 +1172,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.ModelLights = clonePtr(ov.ModelLights)
 		c.ModelLightIntensity = clonePtr(ov.ModelLightIntensity)
 		c.GridMap = clonePtr(ov.GridMap)
+		c.GridMapColliders = clonePtr(ov.GridMapColliders)
 		c.Terrain = clonePtr(ov.Terrain)
 		c.Occluder = cloneOccluder(ov.Occluder)
 		c.CastShadow = clonePtr(ov.CastShadow)

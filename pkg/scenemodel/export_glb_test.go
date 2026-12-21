@@ -232,8 +232,8 @@ boxes:
     tile: Crate
 cells:
   - at: [0, 1, 0]
-    tile: Lid
-    orientation: 4
+    tile: Crate
+    orientation: 28
 `
 	fsys := fstest.MapFS{
 		"models/crate.glb":                 {Data: crateGLB(t)},

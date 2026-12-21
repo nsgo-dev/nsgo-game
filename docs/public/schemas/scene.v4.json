@@ -6362,6 +6362,14 @@
           "description": "GridMap optionally names a 3D grid map file (*.gridmap.yaml or *.gridmap.yml) by its slash-separated path from the project root, such as \"levels/dungeon.gridmap.yaml\". Package scenemodel loads it and instances its tiles with world3d.GridMap.BuildInstances. It cannot be combined with Mesh or Model. Version 2.",
           "type": "string"
         },
+        "gridMapColliders": {
+          "description": "GridMapColliders gives the grid map named by GridMap static colliders when the scene's 3D physics is built (BuildPhysics, BuildPhysics3D and scenemodel.BuildPhysics): \"boxes\" adds the static box bodies world3d.GridMap.AddCollidersToWorld makes from each tile's collider boxes, merged along X, then Z, then Y, and \"mesh\" adds one static triangle mesh of every tile's drawn meshes. Both are placed with the object and tagged with its ID. \"\" (the default) adds none. It requires GridMap. Version 4.",
+          "type": "string",
+          "enum": [
+            "boxes",
+            "mesh"
+          ]
+        },
         "terrain": {
           "description": "Terrain optionally names a terrain height and material file (*.terrain.yaml or *.terrain.yml). It cannot be combined with Mesh, Model or GridMap. Version 4.",
           "type": "string"
@@ -7437,6 +7445,15 @@
         "gridMap": {
           "description": "GridMap replaces the 3D grid map file the object draws, a slash-separated path from the project root; \"\" removes it.",
           "type": "string"
+        },
+        "gridMapColliders": {
+          "description": "GridMapColliders replaces the static colliders the object's grid map gets; \"\" removes them. Version 4.",
+          "type": "string",
+          "enum": [
+            "",
+            "boxes",
+            "mesh"
+          ]
         },
         "terrain": {
           "description": "Terrain replaces the terrain file the object draws.",

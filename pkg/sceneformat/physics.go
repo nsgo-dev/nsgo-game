@@ -1032,6 +1032,8 @@ type PhysicsScene struct {
 	TriMeshes3D map[string]*physics3d.TriMeshCollider
 	// Heightfields3D maps object IDs to their static 3D terrain heightfield colliders.
 	Heightfields3D map[string]*physics3d.HeightfieldCollider
+	// GridMapBodies3D maps the IDs of grid map objects with ObjectDoc.GridMapColliders "boxes" to their static box bodies, in world3d.GridMap.BuildStaticBodies order; a "mesh" grid map's collider is in TriMeshes3D.
+	GridMapBodies3D map[string][]*physics3d.Body
 	// Joints3D maps joint object IDs to their active 3D Joint3D constraints.
 	Joints3D map[string]physics3d.Joint3D
 
@@ -1118,6 +1120,7 @@ func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetRe
 		Bodies3D:          make(map[string]*physics3d.Body),
 		TriMeshes3D:       make(map[string]*physics3d.TriMeshCollider),
 		Heightfields3D:    make(map[string]*physics3d.HeightfieldCollider),
+		GridMapBodies3D:   make(map[string][]*physics3d.Body),
 		Joints3D:          make(map[string]physics3d.Joint3D),
 		bodyID3D:          make(map[int]string),
 		jointID2D:         make(map[physics.Joint]string),
@@ -1641,6 +1644,7 @@ type physics3DCollector struct {
 	bodies        map[string]*physics3d.Body
 	triMeshes     map[string]*physics3d.TriMeshCollider
 	heightfields  map[string]*physics3d.HeightfieldCollider
+	gridMapBodies map[string][]*physics3d.Body
 	layers        *PhysicsLayerTable
 	getPhysicsMat func(string) (*resource.PhysicsMaterial, error)
 	assetCache    *physics3DAssetCache
@@ -1662,6 +1666,7 @@ func (ps *PhysicsScene) buildObject3D(
 		bodies:        ps.Bodies3D,
 		triMeshes:     ps.TriMeshes3D,
 		heightfields:  ps.Heightfields3D,
+		gridMapBodies: ps.GridMapBodies3D,
 		layers:        layers,
 		getPhysicsMat: getPhysicsMat,
 		assetCache:    assetCache,
@@ -1687,6 +1692,9 @@ func buildObject3DInto(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 		return nil
 	}
 	if err := buildObject3DBody(col, o, world); err != nil {
+		return err
+	}
+	if err := buildGridMapColliders3D(col, o, world); err != nil {
 		return err
 	}
 	if col.onHitbox == nil {
@@ -2978,6 +2986,7 @@ func (ps *PhysicsScene) removeObject3D(objectID string) {
 	clear(ps.bindings3D[len(kept):])
 	ps.bindings3D = kept
 	delete(ps.Bodies3D, objectID)
+	delete(ps.GridMapBodies3D, objectID)
 	if tm, ok := ps.TriMeshes3D[objectID]; ok {
 		if tm != nil && ps.World3D != nil {
 			ps.World3D.RemoveTriMesh(tm.ID)
