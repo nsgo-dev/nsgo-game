@@ -1151,7 +1151,7 @@ func (bp *broadphase3D) ensureStaticTree() {
 	}
 	for _, pid := range bp.triMeshProxies {
 		p := &bp.proxies[pid]
-		if p.triMesh == nil || len(p.triMesh.nodes) == 0 || !boxIsFinite(p.triMesh.Bounds) {
+		if !p.triMesh.hasValidBVH() {
 			p.nodeID = aabbNullNode
 			continue
 		}
@@ -1282,7 +1282,7 @@ func (bp *broadphase3D) removeBody(w *World, idx int) {
 func (bp *broadphase3D) insertTriMeshEntry(tm *TriMeshCollider, order int) {
 	pid := bp.allocProxy()
 	nodeID := aabbNullNode
-	if tm != nil && len(tm.nodes) > 0 && boxIsFinite(tm.Bounds) && !bp.staticDirty {
+	if tm.hasValidBVH() && !bp.staticDirty {
 		nodeID = bp.staticTree.createProxy(aabbBoundsFromBox(tm.Bounds, 0), pid)
 		bp.staticEdits++
 	}
@@ -1330,7 +1330,7 @@ func (bp *broadphase3D) updateTriMesh(w *World, tm *TriMeshCollider) {
 	if bp.staticDirty {
 		return
 	}
-	valid := len(tm.nodes) > 0 && boxIsFinite(tm.Bounds)
+	valid := tm.hasValidBVH()
 	var tight aabbBounds
 	if valid {
 		tight = aabbBoundsFromBox(tm.Bounds, 0)
@@ -1747,7 +1747,7 @@ func (bp *broadphase3D) queryAABB(bounds Box, visit func(p *bpProxy) bool) {
 			}
 		}
 		for _, pid := range bp.triMeshProxies {
-			if tm := bp.proxies[pid].triMesh; tm != nil && len(tm.nodes) > 0 {
+			if tm := bp.proxies[pid].triMesh; tm.hasValidBVH() {
 				if !visit(&bp.proxies[pid]) {
 					return
 				}
@@ -1802,7 +1802,7 @@ func (bp *broadphase3D) raycastOrdered(r *raySlab, maxDist float32, visit func(p
 			}
 		}
 		for _, pid := range bp.triMeshProxies {
-			if tm := bp.proxies[pid].triMesh; tm == nil || len(tm.nodes) == 0 {
+			if tm := bp.proxies[pid].triMesh; !tm.hasValidBVH() {
 				continue
 			}
 			var keep bool
@@ -1848,7 +1848,7 @@ func (bp *broadphase3D) sweptAABBOrdered(r *raySlab, he Vec3, maxDist float32, v
 			}
 		}
 		for _, pid := range bp.triMeshProxies {
-			if tm := bp.proxies[pid].triMesh; tm == nil || len(tm.nodes) == 0 {
+			if tm := bp.proxies[pid].triMesh; !tm.hasValidBVH() {
 				continue
 			}
 			var keep bool
@@ -1894,7 +1894,7 @@ func (bp *broadphase3D) closestPointOrdered(p dv, maxDistSq float64, visit func(
 			}
 		}
 		for _, pid := range bp.triMeshProxies {
-			if tm := bp.proxies[pid].triMesh; tm == nil || len(tm.nodes) == 0 {
+			if tm := bp.proxies[pid].triMesh; !tm.hasValidBVH() {
 				continue
 			}
 			var keep bool

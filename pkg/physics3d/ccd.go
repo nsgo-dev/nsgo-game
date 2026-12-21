@@ -1180,6 +1180,9 @@ func sweepTriMeshCCD(
 	childA int,
 	best *ccdHit3D,
 ) {
+	if tm == nil || len(tm.nodes) == 0 || len(tm.Triangles) == 0 || len(tm.triOrder) != len(tm.Triangles) {
+		return
+	}
 	delta := mot.pos1.Sub(mot.pos0)
 	dist := delta.Len()
 	useRay := !mot.hasRot && dist > 1e-9
@@ -1274,6 +1277,9 @@ func sweepHeightfieldCCD(
 	childA int,
 	best *ccdHit3D,
 ) {
+	if !hf.valid() {
+		return
+	}
 	delta := mot.pos1.Sub(mot.pos0)
 	dist := delta.Len()
 	useRay := !mot.hasRot && dist > 1e-9
