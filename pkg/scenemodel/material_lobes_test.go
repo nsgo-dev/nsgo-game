@@ -3,6 +3,7 @@ package scenemodel_test
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"testing"
 	"testing/fstest"
@@ -11,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d/lightbake"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -169,24 +171,8 @@ func pixelsDiffering(a, b *image.RGBA, tol int) int {
 	return n
 }
 
-// lobeSphereCurvature is how far the unit normal of buildLobeSphere's sphere, of radius 0.5, turns per scene unit: the curvature the feature shader takes from screen-space derivatives on every device that has them, the software one included.
+// lobeSphereCurvature is how far the unit normal of buildLobeSphere's sphere, of radius 0.5, turns per scene unit: the curvature the feature shader takes from screen-space derivatives on every device that has them, the software one included, and the PBRMaterial.Curvature its CPU references take.
 const lobeSphereCurvature = 2
-
-// curvedSubsurface moves want, a CPU reference that wraps a solid subsurface by the fixed width render3d.ShadePoint and ShadeClusteredPoint use where the curvature is unknown, to the wrap at curvature. shade is the reference under the one light whose n·l is ndotl, without ambient light; the subsurface term is the part of it the subsurface tint adds, linear in the wrap's term, so it is rescaled from the fixed wrap's term to the curved one's.
-func curvedSubsurface(want math3d.Vec3, mat render3d.PBRMaterial, ndotl, curvature float32, shade func(render3d.PBRMaterial) math3d.Vec3) math3d.Vec3 {
-	if mat.Subsurface.Amount <= 0 || mat.Subsurface.Radius <= 0 {
-		return want
-	}
-	term := func(wrap float32) float32 { return max(ndotl+wrap, 0) / ((1 + wrap) * (1 + wrap)) }
-	fixed := term(render3d.SubsurfaceWrap(mat.Subsurface.Radius, -1))
-	if fixed <= 0 {
-		return want
-	}
-	untinted := mat
-	untinted.Subsurface.Color = [3]float32{}
-	ss := shade(mat).Sub(shade(untinted))
-	return want.Add(ss.Scale(term(render3d.SubsurfaceWrap(mat.Subsurface.Radius, curvature))/fixed - 1))
-}
 
 // checkLobeGolden renders the lobe material and the same material without it on the GPU view (full and NoGPUCompute) and the software renderer, checks the lobe changes the picture visibly on each, matches the CPU reference at the given surface normals, and compares the GPU view's image with the golden.
 func checkLobeGolden(t *testing.T, golden, plainMat, lobeMat string, rig render3d.LightRig, normals []math3d.Vec3) {
@@ -198,7 +184,7 @@ func checkLobeGolden(t *testing.T, golden, plainMat, lobeMat string, rig render3
 	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})
 
 	mat := lobed.Drawables[0].Parts[0].Material
-	cpuMat := render3d.PBRMaterial{BaseColor: mat.BaseColor.XYZ(), Metallic: mat.Metallic, Roughness: mat.Roughness, Sheen: mat.Sheen, Subsurface: mat.Subsurface}
+	cpuMat := render3d.PBRMaterial{BaseColor: mat.BaseColor.XYZ(), Metallic: mat.Metallic, Roughness: mat.Roughness, Sheen: mat.Sheen, Subsurface: mat.Subsurface, Curvature: lobeSphereCurvature}
 
 	sw := renderLobesSoftware(t, lobed, cam, rig, w, h)
 	if n := pixelsDiffering(sw, renderLobesSoftware(t, plain, cam, rig, w, h), 6); n < 60 {
@@ -224,12 +210,6 @@ func checkLobeGolden(t *testing.T, golden, plainMat, lobeMat string, rig render3
 				px, py := projectToPixel(cam, p, w, h)
 				v := cam.Pos.Sub(p).Norm()
 				want := render3d.ShadePoint(p, n, v, cpuMat, rig)
-				if len(rig.Directional) == 1 {
-					direct := render3d.LightRig{Directional: rig.Directional}
-					want = curvedSubsurface(want, cpuMat, -n.Dot(rig.Directional[0].Direction), lobeSphereCurvature, func(m render3d.PBRMaterial) math3d.Vec3 {
-						return render3d.ShadePoint(p, n, v, m, direct)
-					})
-				}
 				checkChannelClose(t, fmt.Sprintf("normal %.2f", n), img.RGBAAt(px, py), want, 6)
 			}
 			assertReference(t, gametest.GoldenPath("", golden), img)
@@ -267,54 +247,132 @@ func TestMaterialSubsurfaceGoldenAndCPUParity(t *testing.T) {
 	})
 }
 
-// TestSolidSubsurfaceWrapsByCurvatureOnHardware renders a solid subsurface sphere of radius 0.5 on the hardware device, whose screen-space derivatives give the feature shader the sphere's curvature of about 2: a subsurface radius of 1 wraps the grazing key light by the full width of 1 and one of 0.02 by almost nothing, and a pixel just past the terminator matches render3d.ShadePoint with the wrap render3d.SubsurfaceWrap gives.
-func TestSolidSubsurfaceWrapsByCurvatureOnHardware(t *testing.T) {
-	const w, h = 96, 72
-	hr, err := gpu.NewHardwareRenderer(w, h, gpu.FormatDepth24Plus)
-	if err != nil {
-		t.Skipf("no hardware GPU device: %v", err)
-	}
-	t.Cleanup(hr.Close)
+// TestSolidSubsurfaceSphereTerminatorAgreesAcrossDevices renders a solid subsurface sphere of radius 0.5, whose curvature is 2, under a directional light grazing it from the side, on the software device, the hardware device (where there is one) and lightbake.RenderCamera, and checks each against render3d.ShadePoint with that Curvature: a subsurface radius of 1 wraps by the full width and one of 0.02 by almost nothing. The pixels lie just before the terminator on all three and just past it on the rasterizers; RenderCamera's shadow rays toward a light below the surface meet the sphere itself. ShadePoint with UnknownCurvature, the fixed wrap of 0.5, misses the probe pixel of each radius on every device that sees it.
+func TestSolidSubsurfaceSphereTerminatorAgreesAcrossDevices(t *testing.T) {
+	const w, h, tol = 96, 72, 6
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 1.8}, math3d.DegToRad(40), float32(w)/h, 0.1, 20)
 	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})
-	key := math3d.Vec3{X: 1, Y: -0.2, Z: -0.15}.Norm()
-	rig := render3d.LightRig{
-		Ambient:     render3d.AmbientLight{Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 0.03},
-		Directional: []render3d.DirectionalLight{{Direction: key, Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 3}},
+	build := func(t *testing.T, radius float32) *scenemodel.Built {
+		t.Helper()
+		doc, err := sceneformat.Parse([]byte(`version: 4
+environment:
+  iblIntensity: 0
+  ambientIntensity: 0
+  tonemapping: none
+layers:
+  - name: world
+    objects:
+      - id: key
+        rotY: -1.42
+        light: {kind: directional, intensity: 3}
+      - id: sphere
+        mesh: sphere
+        material: materials/m.material.yaml
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		material := fmt.Sprintf("type: material\nversion: 1\nbaseColor: '#e8cbb4'\nroughness: 0.6\nsubsurface:\n  amount: 0.6\n  color: '#ff5a3c'\n  radius: %g\n", radius)
+		built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{"materials/m.material.yaml": {Data: []byte(material)}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return built
 	}
-	const base = "baseColor: '#e8cbb4'\nroughness: 0.6\nsubsurface:\n  amount: 0.6\n  color: '#ff5a3c'\n"
-	n := math3d.Vec3{X: 0.3, Y: 0.1, Z: 0.95}.Norm()
-	ndotl := -n.Dot(key)
-	if ndotl >= 0 || ndotl < -0.3 {
-		t.Fatalf("n.l = %v, want just past the terminator", ndotl)
+	rig, _ := build(t, 1).SceneLights()
+	if len(rig.Directional) != 1 {
+		t.Fatalf("scene lights = %+v, want one directional light", rig)
 	}
-	p := n.Scale(0.5)
-	px, py := projectToPixel(cam, p, w, h)
-	term := func(wrap float32) float32 { return max(ndotl+wrap, 0) / ((1 + wrap) * (1 + wrap)) }
+	toLight := rig.Directional[0].Direction.Scale(-1).Norm()
+	if math.Abs(float64(toLight.Z)) > 0.5 {
+		t.Fatalf("light arrives from %v, want it grazing the sphere from the side", toLight)
+	}
+	// facing returns the sphere normal at n·l = ndotl that faces the camera most.
+	facing := func(ndotl float32) math3d.Vec3 {
+		z := math3d.Vec3{Z: 1}
+		u := z.Sub(toLight.Scale(z.Dot(toLight))).Norm()
+		return toLight.Scale(ndotl).Add(u.Scale(float32(math.Sqrt(float64(1 - ndotl*ndotl)))))
+	}
+	lit, past := facing(0.15), facing(-0.15)
+
+	type device struct {
+		name   string
+		render func(t *testing.T, built *scenemodel.Built) func(x, y int) color.RGBA
+		past   bool
+	}
+	raster := func(dev *gpu.Device, finish func() (*image.RGBA, error)) func(t *testing.T, built *scenemodel.Built) func(x, y int) color.RGBA {
+		return func(t *testing.T, built *scenemodel.Built) func(x, y int) color.RGBA {
+			return renderLobes(t, dev, finish, built, cam, rig, w, h).RGBAAt
+		}
+	}
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	devices := []device{{"software", raster(sr.Device(), func() (*image.RGBA, error) {
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			return nil, err
+		}
+		out := image.NewRGBA(sr.Image().Bounds())
+		copy(out.Pix, sr.Image().Pix)
+		return out, nil
+	}), true}}
+	if hr, err := gpu.NewHardwareRenderer(w, h, gpu.FormatDepth24Plus); err != nil {
+		t.Logf("no hardware GPU device: %v", err)
+	} else {
+		t.Cleanup(hr.Close)
+		devices = append(devices, device{"hardware", raster(hr.Device(), func() (*image.RGBA, error) {
+			hr.WaitIdle()
+			if err := hr.LastError(); err != nil {
+				return nil, err
+			}
+			return hr.Image()
+		}), true})
+	}
+	devices = append(devices, device{"RenderCamera", func(t *testing.T, built *scenemodel.Built) func(x, y int) color.RGBA {
+		img, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 16, DirectOnly: true})
+		if err != nil {
+			t.Fatalf("RenderCamera: %v", err)
+		}
+		return func(x, y int) color.RGBA {
+			c := img.At(x, y)
+			return color.RGBA{R: linearToU8(c.X), G: linearToU8(c.Y), B: linearToU8(c.Z), A: 255}
+		}
+	}, false})
+
 	for _, tc := range []struct {
 		radius, wrap float32
-	}{{1, 1}, {0.02, 0}} {
-		t.Run(fmt.Sprint(tc.radius), func(t *testing.T) {
-			built := buildLobeSphere(t, base+fmt.Sprintf("  radius: %g\n", tc.radius))
-			img := renderLobes(t, hr.Device(), func() (*image.RGBA, error) {
-				hr.WaitIdle()
-				if err := hr.LastError(); err != nil {
-					return nil, err
+		probe        math3d.Vec3 // where the fixed wrap is visibly wrong for this radius
+	}{{1, 1, past}, {0.02, 0.04, lit}} {
+		built := build(t, tc.radius)
+		mat := built.Drawables[0].Parts[0].Material
+		cpuMat := render3d.PBRMaterial{BaseColor: mat.BaseColor.XYZ(), Metallic: mat.Metallic, Roughness: mat.Roughness, Subsurface: mat.Subsurface, Curvature: lobeSphereCurvature}
+		if got := render3d.SubsurfaceWrap(tc.radius, lobeSphereCurvature); math.Abs(float64(got-tc.wrap)) > 1e-6 {
+			t.Fatalf("SubsurfaceWrap(%v, %v) = %v, want %v", tc.radius, lobeSphereCurvature, got, tc.wrap)
+		}
+		fixedMat := cpuMat
+		fixedMat.Curvature = render3d.UnknownCurvature
+		for _, d := range devices {
+			t.Run(fmt.Sprintf("%s/radius %v", d.name, tc.radius), func(t *testing.T) {
+				at := d.render(t, built)
+				for _, n := range []math3d.Vec3{lit, past} {
+					if n == past && !d.past {
+						continue
+					}
+					p := n.Scale(0.5)
+					v := cam.Pos.Sub(p).Norm()
+					px, py := projectToPixel(cam, p, w, h)
+					got := at(px, py)
+					checkChannelClose(t, fmt.Sprintf("n.l %.2f", n.Dot(toLight)), got, render3d.ShadePoint(p, n, v, cpuMat, rig), tol)
+					if n != tc.probe {
+						continue
+					}
+					fixed := render3d.ShadePoint(p, n, v, fixedMat, rig)
+					if dr := int(got.R) - int(linearToU8(fixed.X)); dr <= tol && dr >= -tol {
+						t.Errorf("n.l %.2f: red %d is within %d of the fixed wrap's %d, so the pixel does not tell the wraps apart", n.Dot(toLight), got.R, tol, linearToU8(fixed.X))
+					}
 				}
-				return hr.Image()
-			}, built, cam, rig, w, h)
-			mat := built.Drawables[0].Parts[0].Material
-			cpuMat := render3d.PBRMaterial{BaseColor: mat.BaseColor.XYZ(), Metallic: mat.Metallic, Roughness: mat.Roughness, Subsurface: mat.Subsurface}
-			// ShadePoint wraps by the fixed width it uses where the curvature is unknown; replace that part of its subsurface term with the wrap at the sphere's curvature.
-			ss := cpuMat.BaseColor.Scale(mat.Subsurface.Amount / math.Pi)
-			ss = math3d.Vec3{X: ss.X * mat.Subsurface.Color[0], Y: ss.Y * mat.Subsurface.Color[1], Z: ss.Z * mat.Subsurface.Color[2]}
-			fixed := render3d.SubsurfaceWrap(tc.radius, -1)
-			if got := render3d.SubsurfaceWrap(tc.radius, 2); math.Abs(float64(got-tc.wrap)) > 0.05 {
-				t.Fatalf("SubsurfaceWrap(%v, 2) = %v, want about %v", tc.radius, got, tc.wrap)
-			}
-			want := render3d.ShadePoint(p, n, cam.Pos.Sub(p).Norm(), cpuMat, rig).Add(ss.Scale((term(tc.wrap) - term(fixed)) * 3))
-			checkChannelClose(t, fmt.Sprintf("radius %v", tc.radius), img.RGBAAt(px, py), want, 6)
-		})
+			})
+		}
 	}
 }
 
@@ -368,7 +426,7 @@ environment:
 				t.Fatalf("scene lights = %+v, want one area light", local)
 			}
 			m := built.Drawables[0].Parts[0].Material
-			cpuMat := render3d.PBRMaterial{BaseColor: m.BaseColor.XYZ(), Metallic: m.Metallic, Roughness: m.Roughness, Sheen: m.Sheen, Subsurface: m.Subsurface}
+			cpuMat := render3d.PBRMaterial{BaseColor: m.BaseColor.XYZ(), Metallic: m.Metallic, Roughness: m.Roughness, Sheen: m.Sheen, Subsurface: m.Subsurface, Curvature: lobeSphereCurvature}
 			var lit bool
 			for _, prof := range []struct {
 				name string
@@ -380,10 +438,6 @@ environment:
 						p := n.Scale(0.5)
 						v := cam.Pos.Sub(p).Norm()
 						want := render3d.ShadeClusteredPoint(p, n, v, cpuMat, rig, local)
-						// The subsurface lobe sees an area light as light from its center.
-						want = curvedSubsurface(want, cpuMat, n.Dot(local[0].Position.Sub(p).Norm()), lobeSphereCurvature, func(m render3d.PBRMaterial) math3d.Vec3 {
-							return render3d.ShadeClusteredPoint(p, n, v, m, render3d.LightRig{}, local)
-						})
 						lit = lit || want.X > 0.02
 						px, py := projectToPixel(cam, p, w, h)
 						checkChannelClose(t, fmt.Sprintf("normal %.2f", n), img.RGBAAt(px, py), want, 6)
