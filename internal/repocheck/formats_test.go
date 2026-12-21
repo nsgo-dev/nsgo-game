@@ -94,6 +94,7 @@ var notJSONFormats = map[string]string{
 	"online/liveops/consent":             "decodes the JSON consent envelope whose format is documented under online/liveops#consent",
 	"online/liveops/inbox":               "decodes JSON bodies of its HTTP API and internal server-owned records, not a standalone file format",
 	"online/social":                      "decodes the JSON bodies of its HTTP API, which is data on the wire",
+	"modding/modstd":                     "decodes the JSON an ECS component codec encodes into a value it hands to a mod script's game/ecs get call, which is an in-memory script value rather than a file",
 }
 
 // codeFormat is an entry of the File Formats page for a format that is not a YAML format with conformance checks: a JSON format, a Yarn script or another tool's format.
@@ -143,6 +144,7 @@ var codeFormats = map[string]codeFormat{
 	"assets/remote#catalog":               {decl: "ParseCatalog", lang: "json", read: readCatalog},
 	"tooling/sizecheck":                   {decl: "LoadBudget", lang: "json", checkedBy: "TestBudgetExamplesOnFormatsPage"},
 	"tooling/sizecheck#mobile":            {decl: "LoadMobileBudget", lang: "json", checkedBy: "TestBudgetExamplesOnFormatsPage"},
+	"editor/thumbcache":                   {decl: "diskManifest", lang: "json", checkedBy: "TestManifestExamplesOnFormatsPage"},
 	"internal/apiref":                     {decl: "Unmarshal", lang: "json", read: readAPIReference},
 	"dialogue":                            {decl: "ParseYarn", lang: "yarn", read: readYarn},
 	"tilemap":                             {decl: "LoadTiled"},
@@ -296,6 +298,7 @@ var formatVersions = map[string]string{
 	"online/netplay.LayoutVersion":                  "online/netplay#layout",
 	"online/netplay.ReplicationConfigVersion":       "online/netplay#replication",
 	"online/netplay.ReplicationVersion":             "",
+	"online/netplay.HostMigrationVersion":           "",
 	"online/netplay/roomstate.CurrentVersion":       "online/netplay/roomstate",
 	"online/netplay/roomstate.ProtocolVersion":      "",
 	"online/netplay/wire.CurrentVersion":            "online/netplay/wire",
@@ -414,6 +417,7 @@ var notFormatVersions = map[string]string{
 	"flow.VarsSnapshotVersion":                      "the version of in-memory/JSON variable store snapshots saved inside game save slots rather than a standalone file format; docs/public/en/flow.md documents it",
 	"gametime.SnapshotVersion":                      "the version of in-memory/JSON/YAML clock snapshots saved inside game save slots rather than a standalone file format; docs/public/en/gametime.md documents it",
 	"online/netplay.ReplicationVersion":             "the version of the replication protocol on the wire between a ServerWorld and its ClientWorlds, which no file holds; docs/public/en/netplay.md documents it",
+	"online/netplay.HostMigrationVersion":           "the version of the binary host migration protocol on the wire between HostMigrator peers, covering the MigrationCheckpoint encoding of EncodeCheckpoint and DecodeCheckpoint and the heartbeat, checkpoint part, handover and host claim messages sent on KindHostMigration, which no file holds; docs/public/en/netplay.md documents it",
 	"online/netplay/roomstate.ProtocolVersion":      "the version of the binary room state sync wire protocol between roomstate.Server and roomstate.Client, which no file holds; docs/public/en/netplay.md documents it",
 	"online/netplay/wire.HandshakeHelloVersion":     "the version of the connection handshake hello message on the wire, generated from pkg/online/netplay/wire/handshake.wire.yaml; docs/public/en/netplay-wire.md documents it",
 	"online/netplay/wire.HandshakeRejectVersion":    "the version of the connection handshake reject message on the wire, generated from pkg/online/netplay/wire/handshake.wire.yaml; docs/public/en/netplay-wire.md documents it",

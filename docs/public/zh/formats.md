@@ -5882,6 +5882,44 @@ entries:
     accessed: 1732742400000000002
 ```
 
+<!-- format: editor/thumbcache -->
+### 缩略图缓存清单
+
+| 文件 | 版本 | 读写函数 | 字段 |
+| --- | --- | --- | --- |
+| `thumbcache.Config.CacheDir` 中的 `manifest.json`，编辑器把该目录设为项目的 `.nsgo/cache/thumbs/`，与缓存的 `<hash>.png` 缩略图放在一起 | `version: 1` | `thumbcache.Service` | [编辑器](editor.md#资源抽屉1052) |
+
+```json
+{
+  "version": 1,
+  "rendererVersion": "thumbcache.v1",
+  "entries": [
+    {
+      "path": "art/coin.png",
+      "kind": "image",
+      "hash": "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752",
+      "file": "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752.png",
+      "sizeBytes": 2048,
+      "sourceWidth": 16,
+      "sourceHeight": 16,
+      "lastUsedUnixNano": 1732742400000000001
+    },
+    {
+      "path": "mesh:box",
+      "kind": "mesh",
+      "hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "file": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.png",
+      "sizeBytes": 4096,
+      "sourceWidth": 128,
+      "sourceHeight": 128,
+      "lastUsedUnixNano": 1732742400000000002
+    }
+  ]
+}
+```
+
+条目按 `path`（项目文件，或内置图元的 `mesh:<name>`）排序，每个条目记录缩略图的 `kind`；`hash`，即 `rendererVersion`、缩略图尺寸、类型、路径以及文件及其依赖内容的 SHA-256；以该哈希命名的缓存 PNG `file` 及其 `sizeBytes`，计入 LRU 字节预算；`sourceWidth` 和 `sourceHeight`，即解码后图片的尺寸或渲染出的缩略图尺寸，为 0 时省略；以及 `lastUsedUnixNano`。清单是可随时丢弃的缓存：无法解析、或 `version`、`rendererVersion` 不同的清单会连同缓存的 PNG 一起删除，缺少 `path`、`hash` 或 `file` 不是单纯文件名的条目会被跳过。
+
 <!-- format: tooling/sizecheck -->
 ### WebAssembly 体积预算
 
