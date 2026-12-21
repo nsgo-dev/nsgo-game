@@ -86,7 +86,7 @@ func Joint3DComponent() ComponentType {
 			{Name: "maxDistance", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.25, Doc: "Maximum allowed distance for a distance joint (>= minDistance)."},
 			{Name: "stiffness", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1.0, Doc: "Spring stiffness for a distance joint (0 = rigid, > 0 = soft spring)."},
 			{Name: "damping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.5, Doc: "Damping coefficient for a distance joint (>= 0)."},
-			{Name: "anchorB", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "Optional attachment anchor [x, y, z] on bodyB in this object's local space for a pulley joint."},
+			{Name: "anchorB", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "Optional attachment anchor [x, y, z] on bodyB in this object's local space for a pulley joint (zero or omitted attaches at bodyB's origin)."},
 			{Name: "pulleyAnchorA", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "First pulley sheave position [x, y, z] in this object's local space for a pulley joint."},
 			{Name: "pulleyAnchorB", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "Second pulley sheave position [x, y, z] in this object's local space for a pulley joint."},
 			{Name: "minLength", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.25, Doc: "Minimum weighted rope length (lengthA + ratio*lengthB) for a pulley joint (>= 0)."},
@@ -1118,8 +1118,8 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 		if hasAnchor {
 			locA = localAnchorA
 		}
-		if hasKey(rawMap, "anchorB") {
-			ab := resolved["anchorB"].([3]float64)
+		// A zero anchorB, the default the editor fills in, attaches rope B at bodyB's origin.
+		if ab := resolved["anchorB"].([3]float64); ab != ([3]float64{}) {
 			wAB := world3D.TransformPoint(math3d.Vec3{X: float32(ab[0]), Y: float32(ab[1]), Z: float32(ab[2])})
 			locB = rotB.Conjugate().RotateVec(physics3d.Vec3{X: wAB.X, Y: wAB.Y, Z: wAB.Z}.Sub(bodyB.Pos))
 		}
