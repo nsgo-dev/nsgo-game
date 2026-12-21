@@ -224,7 +224,7 @@ func TestExportGLBVariantsFollowMaterialFiles(t *testing.T) {
 	}
 }
 
-// TestExportGLBCodeAuthoredVariants checks that variants set on a built scene in code are exported, that drawables differing only in their mappings do not share a glTF mesh, and that mappings naming no variant or one variant twice are rejected.
+// TestExportGLBCodeAuthoredVariants checks that variants set on a built scene in code are exported, that drawables differing only in their mappings do not share a glTF mesh, and that mappings naming no variant or one variant twice, or a variant material reading a UV set the mesh lacks, are rejected.
 func TestExportGLBCodeAuthoredVariants(t *testing.T) {
 	built := singleTriangleScene(t, scenemodel.Material{Name: "Base", BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, Roughness: 1})
 	tri := built.Drawables[0]
@@ -261,6 +261,7 @@ func TestExportGLBCodeAuthoredVariants(t *testing.T) {
 	}{
 		{[]scenemodel.PartVariant{{Variant: 2, MaterialID: 901, Material: red.Material}}, "out of range"},
 		{[]scenemodel.PartVariant{red, red}, "more than once"},
+		{[]scenemodel.PartVariant{{Variant: 0, MaterialID: 902, Material: scenemodel.Material{Name: "Decal", BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, Roughness: 1, UVTexCoord: 1}}}, "requires TEXCOORD_1"},
 	} {
 		tri.Parts[0].Variants = tt.variants
 		var buf bytes.Buffer
