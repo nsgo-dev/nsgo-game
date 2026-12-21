@@ -1,0 +1,144 @@
+package fluid3d_test
+
+import (
+	"math"
+	"slices"
+	"testing"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
+)
+
+func TestDomainWorkersBitIdentical(t *testing.T) {
+	run := func(workers int) (uint64, []float32, []float32, []float32) {
+		dom, err := fluid3d.NewDomain(fluid3d.Config{
+			NX:            16,
+			NY:            20,
+			NZ:            16,
+			Size:          [3]float32{2, 2.5, 2},
+			StepRate:      24,
+			Substeps:      1,
+			Seed:          11,
+			Boundary:      fluid3d.BoundaryOpen,
+			Buoyancy:      1.0,
+			HeatBuoyancy:  2.2,
+			Vorticity:     0.35,
+			Dissipation:   0.15,
+			Cooling:       1.2,
+			ReactionSpeed: 1.5,
+			FlameSmoke:    0.8,
+			FlameHeat:     2.0,
+			Ignition:      0.4,
+			Workers:       workers,
+		})
+		if err != nil {
+			t.Fatalf("NewDomain: %v", err)
+		}
+		src := fluid3d.SourceFromLocalBounds(
+			fluid3d.SourceSphere,
+			[3]float32{0, -0.4, 0},
+			[3]float32{0.3, 0.15, 0.3},
+			2.0,
+			1.2,
+			[3]float32{0, 0.6, 0},
+		)
+		src.Fuel = 1.5
+		for range 16 {
+			dom.Step(src)
+		}
+		if dom.TotalDensity() <= 0 {
+			t.Fatalf("Workers=%d produced zero smoke density", workers)
+		}
+		return dom.Hash(),
+			slices.Clone(dom.Density()),
+			slices.Clone(dom.Temperature()),
+			slices.Clone(dom.VelY())
+	}
+
+	h1, d1, t1, vy1 := run(1)
+	for _, w := range []int{2, 4} {
+		hw, dw, tw, vyw := run(w)
+		if h1 != hw {
+			t.Fatalf("Domain hash mismatch: Workers=1 -> %#016x, Workers=%d -> %#016x", h1, w, hw)
+		}
+		for i := range d1 {
+			if math.Float32bits(d1[i]) != math.Float32bits(dw[i]) {
+				t.Fatalf("Workers=%d density[%d] bit mismatch: %g vs %g", w, i, d1[i], dw[i])
+			}
+			if math.Float32bits(t1[i]) != math.Float32bits(tw[i]) {
+				t.Fatalf("Workers=%d temp[%d] bit mismatch: %g vs %g", w, i, t1[i], tw[i])
+			}
+		}
+		for i := range vy1 {
+			if math.Float32bits(vy1[i]) != math.Float32bits(vyw[i]) {
+				t.Fatalf("Workers=%d velY[%d] bit mismatch: %g vs %g", w, i, vy1[i], vyw[i])
+			}
+		}
+	}
+}
+
+func TestLiquidDomainWorkersBitIdentical(t *testing.T) {
+	type result struct {
+		hash uint64
+		pos  [][3]float32
+		vel  [][3]float32
+		sdf  []float32
+	}
+	run := func(workers int) result {
+		cfg := damBreakConfig()
+		cfg.Resolution = 16
+		cfg.Viscosity = 0.002
+		cfg.Workers = workers
+		cfg.Obstacles = []fluid3d.Obstacle{
+			fluid3d.ObstacleSphere{Center: [3]float32{0.1, -0.35, 0}, Radius: 0.12},
+		}
+		dom := damBreak(t, cfg)
+		inflow := fluid3d.LiquidSource{
+			Shape:       fluid3d.SourceBox,
+			Center:      [3]float32{0.3, 0.25, 0},
+			HalfExtents: [3]float32{0.06, 0.06, 0.06},
+			Velocity:    [3]float32{-0.8, -0.2, 0},
+		}
+		for range 12 {
+			dom.Step(inflow)
+		}
+		for range 8 {
+			dom.Step()
+		}
+		sdf := dom.SurfaceSDF(nil, 0)
+		return result{
+			hash: dom.Hash(),
+			pos:  slices.Clone(dom.Positions()),
+			vel:  slices.Clone(dom.Velocities()),
+			sdf:  sdf,
+		}
+	}
+
+	r1 := run(1)
+	for _, w := range []int{2, 4} {
+		rw := run(w)
+		if r1.hash != rw.hash {
+			t.Fatalf("LiquidDomain hash mismatch: Workers=1 -> %#016x, Workers=%d -> %#016x", r1.hash, w, rw.hash)
+		}
+		if len(r1.pos) != len(rw.pos) {
+			t.Fatalf("particle count mismatch: %d vs %d", len(r1.pos), len(rw.pos))
+		}
+		for i := range r1.pos {
+			for a := range 3 {
+				if math.Float32bits(r1.pos[i][a]) != math.Float32bits(rw.pos[i][a]) {
+					t.Fatalf("Workers=%d pos[%d][%d] diverged: %v vs %v", w, i, a, r1.pos[i], rw.pos[i])
+				}
+				if math.Float32bits(r1.vel[i][a]) != math.Float32bits(rw.vel[i][a]) {
+					t.Fatalf("Workers=%d vel[%d][%d] diverged: %v vs %v", w, i, a, r1.vel[i], rw.vel[i])
+				}
+			}
+		}
+		if len(r1.sdf) != len(rw.sdf) {
+			t.Fatalf("SDF len mismatch: %d vs %d", len(r1.sdf), len(rw.sdf))
+		}
+		for i := range r1.sdf {
+			if math.Float32bits(r1.sdf[i]) != math.Float32bits(rw.sdf[i]) {
+				t.Fatalf("Workers=%d SurfaceSDF[%d] diverged: %g vs %g", w, i, r1.sdf[i], rw.sdf[i])
+			}
+		}
+	}
+}

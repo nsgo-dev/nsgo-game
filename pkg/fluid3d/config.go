@@ -141,6 +141,11 @@ type Config struct {
 	FlameHeat float32
 	// Ignition is the temperature at or above which fuel burns.
 	Ignition float32
+	// Workers controls deterministic Z-slab CPU parallelism. Zero (the default) uses
+	// GOMAXPROCS automatically on grids with at least 16,384 cells; 1 forces single-threaded
+	// execution; values > 1 run up to Workers parallel Z-slab workers. Results and Hash()
+	// are bit-identical for any value of Workers.
+	Workers int
 }
 
 // FireEnabled reports whether cfg carries fuel and flame fields (ReactionSpeed > 0).

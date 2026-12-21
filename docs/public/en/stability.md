@@ -130,6 +130,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/fighting` | Experimental | [fighting](fighting.md) |
 | `game/pkg/flow` | Stable | [flow](flow.md) |
 | `game/pkg/fluid3d` | Experimental | [render3d](render3d.md) |
+| `game/pkg/fluid3d/gpufluid` | Experimental | [render3d](render3d.md) |
 | `game/pkg/fog` | Experimental | [fog](fog.md) |
 | `game/pkg/framedata` | Experimental | [framedata](framedata.md) |
 | `game/pkg/gameloop` | Stable | [Loop](loop.md) |
@@ -254,6 +255,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/pathfind3d/navbake3d` | Experimental | [navbake3d](navbake3d.md) |
 | `game/pkg/physics` | Stable | [physics](physics.md) |
 | `game/pkg/physics3d` | Experimental | [physics3d](physics3d.md) |
+| `game/pkg/physics3d/gpuxpbd` | Experimental | [physics3d](physics3d.md) |
 | `game/pkg/physics3d/physics3ddebug` | Experimental | [physics3d](physics3d.md) |
 | `game/pkg/physics3d/physics3dgltf` | Experimental | [physics3d](physics3d.md) |
 | `game/pkg/pixelfx` | Experimental | [pixelfx](pixelfx.md) |

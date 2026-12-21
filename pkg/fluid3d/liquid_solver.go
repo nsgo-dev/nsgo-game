@@ -4,6 +4,7 @@ import "math"
 
 // advance runs one FLIP step of dt seconds: particles to grid, forces, pressure projection with a free surface, grid to particles, and particle advection.
 func (d *LiquidDomain) advance(dt float32) {
+	d.bucketParticlesZ()
 	d.markLiquid()
 	d.particlesToGrid()
 	for a := range 3 {
@@ -29,15 +30,35 @@ func (d *LiquidDomain) advance(dt float32) {
 
 // markLiquid flags non-solid cells holding at least one particle and splats the particle density used for volume correction.
 func (d *LiquidDomain) markLiquid() {
-	d.countParticles()
+	clear(d.count)
 	clear(d.weight)
-	for c := range d.n {
-		d.liquid[c] = d.count[c] > 0 && !d.cellSolid[c]
-	}
-	for i := range d.pos {
-		g := d.gridCoord(d.pos[i])
-		splatTrilinear(d.weight, nil, [3]int{d.nx, d.ny, d.nz}, g[0]-0.5, g[1]-0.5, g[2]-0.5, 1, true)
-	}
+	nx, ny, nz := d.nx, d.ny, d.nz
+	plane := nx * ny
+	// Count particles and flag liquid cells per Z-slice (strictly disjoint Z-planes).
+	d.runParallelRange(nz, func(k0, k1 int) {
+		for k := k0; k < k1; k++ {
+			for _, pi := range d.zBucketItems[d.zBucketStart[k]:d.zBucketStart[k+1]] {
+				g := d.gridCoord(d.pos[pi])
+				i := clampInt(int(g[0]), 0, nx-1)
+				j := clampInt(int(g[1]), 0, ny-1)
+				d.count[i+nx*(j+ny*k)]++
+			}
+			base := k * plane
+			for off := range plane {
+				c := base + off
+				d.liquid[c] = d.count[c] > 0 && !d.cellSolid[c]
+			}
+		}
+	})
+	// Splat particle density weights in 3 disjoint Z-slice color passes so every cell receives
+	// additions in the exact same deterministic order regardless of d.Workers.
+	dims := [3]int{nx, ny, nz}
+	d.runZColorPasses(func(k int) {
+		for _, pi := range d.zBucketItems[d.zBucketStart[k]:d.zBucketStart[k+1]] {
+			g := d.gridCoord(d.pos[pi])
+			splatTrilinear(d.weight, nil, dims, g[0]-0.5, g[1]-0.5, g[2]-0.5, 1, true)
+		}
+	})
 }
 
 // splatTrilinear adds val (and the weight itself to wgrid when non-nil) to the eight grid samples around index coordinate (x, y, z). Samples outside the grid are skipped, or with clampEdges folded onto the nearest edge sample so a particle's whole weight stays in the grid.
@@ -105,24 +126,36 @@ func (d *LiquidDomain) particlesToGrid() {
 		clear(f.vel)
 		clear(f.w)
 	}
-	for i := range d.pos {
-		g := d.gridCoord(d.pos[i])
-		for a := range 3 {
-			f := &d.face[a]
-			fc := faceCoord(g, a)
-			splatTrilinear(f.vel, f.w, f.dims, fc[0], fc[1], fc[2], d.vel[i][a], false)
-		}
-	}
-	for a := range 3 {
-		f := &d.face[a]
-		for idx, w := range f.w {
-			f.valid[idx] = w > 0 && !f.solid[idx]
-			if f.valid[idx] {
-				f.vel[idx] /= w
-			} else {
-				f.vel[idx] = 0
+	// Deterministic 3-color Z-slice scatter: every particle in Z-slice k only writes to
+	// Z-slices {k-1, k, k+1} (X/Y faces) or {k, k+1} (Z faces), so slices with the same
+	// k%3 are strictly disjoint and produce bit-identical sums for any d.Workers.
+	d.runZColorPasses(func(k int) {
+		for _, pi := range d.zBucketItems[d.zBucketStart[k]:d.zBucketStart[k+1]] {
+			g := d.gridCoord(d.pos[pi])
+			v := d.vel[pi]
+			for a := range 3 {
+				f := &d.face[a]
+				fc := faceCoord(g, a)
+				splatTrilinear(f.vel, f.w, f.dims, fc[0], fc[1], fc[2], v[a], false)
 			}
 		}
+	})
+	for a := range 3 {
+		f := &d.face[a]
+		plane := f.dims[0] * f.dims[1]
+		d.runParallelRange(f.dims[2], func(k0, k1 int) {
+			start := k0 * plane
+			end := k1 * plane
+			for idx := start; idx < end; idx++ {
+				w := f.w[idx]
+				f.valid[idx] = w > 0 && !f.solid[idx]
+				if f.valid[idx] {
+					f.vel[idx] /= w
+				} else {
+					f.vel[idx] = 0
+				}
+			}
+		})
 	}
 }
 
@@ -137,50 +170,70 @@ func zeroSolidFaces(f *faceGrid) {
 // extrapolate extends valid face velocities into invalid faces one layer at a time, averaging valid neighbors; each layer reads only the previous one, so the result does not depend on loop order.
 func (d *LiquidDomain) extrapolate(f *faceGrid) {
 	nx, ny, nz := f.dims[0], f.dims[1], f.dims[2]
+	if cap(d.slabChanged) < nz {
+		d.slabChanged = make([]bool, nz)
+	}
+	slabChanged := d.slabChanged[:nz]
+	plane := nx * ny
 	for range liquidExtrapolationLayers {
 		copy(f.next, f.valid)
-		changed := false
-		for k := range nz {
-			for j := range ny {
-				for i := range nx {
-					idx := f.idx(i, j, k)
-					if f.valid[idx] || f.solid[idx] {
-						continue
-					}
-					var sum float32
-					cnt := 0
-					add := func(ii, jj, kk int) {
-						if ii < 0 || jj < 0 || kk < 0 || ii >= nx || jj >= ny || kk >= nz {
-							return
+		clear(slabChanged)
+		d.runParallelRange(nz, func(k0, k1 int) {
+			for k := k0; k < k1; k++ {
+				localChanged := false
+				for j := range ny {
+					for i := range nx {
+						idx := f.idx(i, j, k)
+						if f.valid[idx] || f.solid[idx] {
+							continue
 						}
-						n := f.idx(ii, jj, kk)
-						if f.valid[n] {
-							sum += f.vel[n]
-							cnt++
+						var sum float32
+						cnt := 0
+						add := func(ii, jj, kk int) {
+							if ii < 0 || jj < 0 || kk < 0 || ii >= nx || jj >= ny || kk >= nz {
+								return
+							}
+							n := f.idx(ii, jj, kk)
+							if f.valid[n] {
+								sum += f.vel[n]
+								cnt++
+							}
 						}
-					}
-					add(i-1, j, k)
-					add(i+1, j, k)
-					add(i, j-1, k)
-					add(i, j+1, k)
-					add(i, j, k-1)
-					add(i, j, k+1)
-					if cnt > 0 {
-						f.tmp[idx] = sum / float32(cnt)
-						f.next[idx] = true
-						changed = true
+						add(i-1, j, k)
+						add(i+1, j, k)
+						add(i, j-1, k)
+						add(i, j+1, k)
+						add(i, j, k-1)
+						add(i, j, k+1)
+						if cnt > 0 {
+							f.tmp[idx] = sum / float32(cnt)
+							f.next[idx] = true
+							localChanged = true
+						}
 					}
 				}
+				slabChanged[k] = localChanged
+			}
+		})
+		changed := false
+		for k := range nz {
+			if slabChanged[k] {
+				changed = true
+				break
 			}
 		}
 		if !changed {
 			return
 		}
-		for idx := range f.next {
-			if f.next[idx] && !f.valid[idx] {
-				f.vel[idx] = f.tmp[idx]
+		d.runParallelRange(nz, func(k0, k1 int) {
+			start := k0 * plane
+			end := k1 * plane
+			for idx := start; idx < end; idx++ {
+				if f.next[idx] && !f.valid[idx] {
+					f.vel[idx] = f.tmp[idx]
+				}
 			}
-		}
+		})
 		f.valid, f.next = f.next, f.valid
 	}
 }
@@ -192,11 +245,16 @@ func (d *LiquidDomain) applyGravity(dt float32) {
 			continue
 		}
 		f := &d.face[a]
-		for idx := range f.vel {
-			if !f.solid[idx] {
-				f.vel[idx] += dv
+		plane := f.dims[0] * f.dims[1]
+		d.runParallelRange(f.dims[2], func(k0, k1 int) {
+			start := k0 * plane
+			end := k1 * plane
+			for idx := start; idx < end; idx++ {
+				if !f.solid[idx] {
+					f.vel[idx] += dv
+				}
 			}
-		}
+		})
 	}
 }
 
@@ -212,14 +270,16 @@ func (d *LiquidDomain) isFluidFace(a, i, j, k int) bool {
 
 func (d *LiquidDomain) markFluidFaces(a int) {
 	f := &d.face[a]
-	for k := range f.dims[2] {
-		for j := range f.dims[1] {
-			for i := range f.dims[0] {
-				idx := f.idx(i, j, k)
-				f.valid[idx] = !f.solid[idx] && d.isFluidFace(a, i, j, k)
+	d.runParallelRange(f.dims[2], func(k0, k1 int) {
+		for k := k0; k < k1; k++ {
+			for j := range f.dims[1] {
+				for i := range f.dims[0] {
+					idx := f.idx(i, j, k)
+					f.valid[idx] = !f.solid[idx] && d.isFluidFace(a, i, j, k)
+				}
 			}
 		}
-	}
+	})
 }
 
 // applyViscosity solves (I - nu*dt*Laplacian) u = u* on fluid faces with fixed Jacobi iterations; solid faces are no-slip and air faces keep their extrapolated velocity.
@@ -238,29 +298,31 @@ func (d *LiquidDomain) applyViscosity(dt float32) {
 		copy(f.w, f.vel)
 		for range liquidViscosityIterations {
 			copy(f.tmp, f.vel)
-			for k := range nz {
-				for j := range ny {
-					for i := range nx {
-						idx := f.idx(i, j, k)
-						if !f.valid[idx] {
-							continue
-						}
-						sum := f.w[idx]
-						nb := func(b, off int) float32 {
-							c := [3]int{i, j, k}
-							c[b] += off
-							if c[b] < 0 || c[b] >= f.dims[b] {
-								return 0
+			d.runParallelRange(nz, func(k0, k1 int) {
+				for k := k0; k < k1; k++ {
+					for j := range ny {
+						for i := range nx {
+							idx := f.idx(i, j, k)
+							if !f.valid[idx] {
+								continue
 							}
-							return f.tmp[f.idx(c[0], c[1], c[2])]
+							sum := f.w[idx]
+							nb := func(b, off int) float32 {
+								c := [3]int{i, j, k}
+								c[b] += off
+								if c[b] < 0 || c[b] >= f.dims[b] {
+									return 0
+								}
+								return f.tmp[f.idx(c[0], c[1], c[2])]
+							}
+							for b := range 3 {
+								sum += float32(coef[b] * (nb(b, -1) + nb(b, 1)))
+							}
+							f.vel[idx] = sum / diag
 						}
-						for b := range 3 {
-							sum += float32(coef[b] * (nb(b, -1) + nb(b, 1)))
-						}
-						f.vel[idx] = sum / diag
 					}
 				}
-			}
+			})
 		}
 		zeroSolidFaces(f)
 	}

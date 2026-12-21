@@ -309,7 +309,16 @@ type SoftWorld struct {
 	// ContactTriangles enables continuous vertex-face and edge-edge constraints for these particle index triples. AddCloth registers them when MeshSelfContact is enabled.
 	ContactTriangles [][3]int
 
+	// Workers controls deterministic graph-colored parallel XPBD stepping and vertex normal
+	// recomputation. Values <= 0 use the legacy sequential constraint sweep order on the
+	// calling goroutine. Values >= 1 solve independent graph-colored constraint batches
+	// (single-threaded for 1, worker-pool parallel for > 1) and produce bit-identical
+	// particle state, normals, and Checksum values for any positive worker count.
+	// Workers is excluded from Checksum.
+	Workers int
+
 	bodyHistory []rigidBodyPose3D
+	colorCache  softColorCache
 }
 
 // NewSoftWorld returns a SoftWorld with standard Y-up gravity (0, -9.81, 0),
@@ -1027,6 +1036,12 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		}
 	}
 
+	useColored := sw.Workers >= 1
+	workers := sw.Workers
+	if useColored {
+		sw.ensureColoring(rigidAttachForParticle, attachToTracked, len(tracked))
+	}
+
 	for range substeps {
 		// Advance attached rigid bodies smoothly through their per-substep motion.
 		for ti := range tracked {
@@ -1039,26 +1054,33 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		// Contact bias can modify prev during a solve. Preserve the true substep origin for mesh sweeps.
 		copy(surface.start, pos)
 		// Predict particle positions.
-		for i := range sw.Particles {
-			p := &sw.Particles[i]
-			prev[i] = pos[i]
-			hits[i] = collisionHit3D{}
+		predictRange := func(lo, hi int) {
+			for i := lo; i < hi; i++ {
+				p := &sw.Particles[i]
+				prev[i] = pos[i]
+				hits[i] = collisionHit3D{}
 
-			if p.IsPinned() {
-				vel[i] = vec3d{}
-				continue
+				if p.IsPinned() {
+					vel[i] = vec3d{}
+					continue
+				}
+				if ai := rigidAttachForParticle[i]; ai >= 0 {
+					ti := attachToTracked[ai]
+					anchor, _ := tracked[ti].worldAnchor(sw.Attachments[ai].LocalAnchor)
+					pos[i] = anchor
+					continue
+				}
+				w := p.effectiveInvMass()
+				accel := extAccel.add(toVec3d(p.Wind)).add(p.force.scale(w))
+				vel[i] = vel[i].add(accel.scale(h)).scale(dampFactor)
+				preHitVel[i] = vel[i]
+				pos[i] = pos[i].add(vel[i].scale(h))
 			}
-			if ai := rigidAttachForParticle[i]; ai >= 0 {
-				ti := attachToTracked[ai]
-				anchor, _ := tracked[ti].worldAnchor(sw.Attachments[ai].LocalAnchor)
-				pos[i] = anchor
-				continue
-			}
-			w := p.effectiveInvMass()
-			accel := extAccel.add(toVec3d(p.Wind)).add(p.force.scale(w))
-			vel[i] = vel[i].add(accel.scale(h)).scale(dampFactor)
-			preHitVel[i] = vel[i]
-			pos[i] = pos[i].add(vel[i].scale(h))
+		}
+		if useColored && workers > 1 {
+			runSoftParallel(workers, len(sw.Particles), predictRange)
+		} else {
+			predictRange(0, len(sw.Particles))
 		}
 
 		// Reset XPBD Lagrange multipliers for this substep.
@@ -1076,24 +1098,68 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		}
 
 		for iter := 0; iter < iters; iter++ {
-			// Distance constraints (alternating sweep order for fast chain convergence).
-			nDist := len(sw.Distances)
-			for k := 0; k < nDist; k++ {
-				di := k
-				if iter&1 == 1 {
-					di = nDist - 1 - k
+			if useColored {
+				// Distance constraints: solve independent graph-colored batches (alternating batch order).
+				distBatches := sw.colorCache.dist.Batches
+				distOrder := sw.colorCache.dist.Order
+				for bIdx := range distBatches {
+					bi := bIdx
+					if iter&1 == 1 {
+						bi = len(distBatches) - 1 - bIdx
+					}
+					batch := distBatches[bi]
+					count := batch.End - batch.Start
+					runSoftParallel(workers, count, func(lo, hi int) {
+						for k := lo; k < hi; k++ {
+							di := distOrder[batch.Start+k]
+							sw.solveDistance3D(&sw.Distances[di], pos, invHSq, rigidAttachForParticle, attachToTracked, tracked)
+						}
+					})
 				}
-				sw.solveDistance3D(&sw.Distances[di], pos, invHSq, rigidAttachForParticle, attachToTracked, tracked)
-			}
 
-			// Dihedral bending constraints.
-			for bi := range sw.Bendings {
-				sw.solveBending3D(&sw.Bendings[bi], pos, invHSq)
-			}
+				// Dihedral bending constraints in independent color batches.
+				bendOrder := sw.colorCache.bend.Order
+				for _, batch := range sw.colorCache.bend.Batches {
+					count := batch.End - batch.Start
+					runSoftParallel(workers, count, func(lo, hi int) {
+						for k := lo; k < hi; k++ {
+							bi := bendOrder[batch.Start+k]
+							sw.solveBending3D(&sw.Bendings[bi], pos, invHSq)
+						}
+					})
+				}
 
-			// Tetrahedral volume constraints.
-			for vi := range sw.Volumes {
-				sw.solveVolume3D(&sw.Volumes[vi], pos, invHSq)
+				// Tetrahedral volume constraints in independent color batches.
+				volOrder := sw.colorCache.vol.Order
+				for _, batch := range sw.colorCache.vol.Batches {
+					count := batch.End - batch.Start
+					runSoftParallel(workers, count, func(lo, hi int) {
+						for k := lo; k < hi; k++ {
+							vi := volOrder[batch.Start+k]
+							sw.solveVolume3D(&sw.Volumes[vi], pos, invHSq)
+						}
+					})
+				}
+			} else {
+				// Distance constraints (alternating sweep order for fast chain convergence).
+				nDist := len(sw.Distances)
+				for k := 0; k < nDist; k++ {
+					di := k
+					if iter&1 == 1 {
+						di = nDist - 1 - k
+					}
+					sw.solveDistance3D(&sw.Distances[di], pos, invHSq, rigidAttachForParticle, attachToTracked, tracked)
+				}
+
+				// Dihedral bending constraints.
+				for bi := range sw.Bendings {
+					sw.solveBending3D(&sw.Bendings[bi], pos, invHSq)
+				}
+
+				// Tetrahedral volume constraints.
+				for vi := range sw.Volumes {
+					sw.solveVolume3D(&sw.Volumes[vi], pos, invHSq)
+				}
 			}
 
 			// Compliant rigid attachments.
@@ -1117,11 +1183,18 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 
 			// Resolve collisions against 3D world bodies, triangle meshes, and heightfields.
 			if sw.World != nil {
-				for i := range sw.Particles {
-					if sw.Particles[i].IsPinned() || rigidAttachForParticle[i] >= 0 {
-						continue
+				collideRange := func(lo, hi int) {
+					for i := lo; i < hi; i++ {
+						if sw.Particles[i].IsPinned() || rigidAttachForParticle[i] >= 0 {
+							continue
+						}
+						sw.resolveParticleCollisions3D(i, pos, prev, h, worldBodies, bodyShapes, bodyBounds, attachedBodyOfParticle[i], &hits[i])
 					}
-					sw.resolveParticleCollisions3D(i, pos, prev, h, worldBodies, bodyShapes, bodyBounds, attachedBodyOfParticle[i], &hits[i])
+				}
+				if useColored && workers > 1 {
+					runSoftParallel(workers, len(sw.Particles), collideRange)
+				} else {
+					collideRange(0, len(sw.Particles))
 				}
 			}
 		}
@@ -1135,36 +1208,49 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 			}
 		}
 		// Derive XPBD velocities from constrained displacements.
+		velRange := func(lo, hi int) {
+			for i := lo; i < hi; i++ {
+				p := &sw.Particles[i]
+				if p.IsPinned() {
+					vel[i] = vec3d{}
+					continue
+				}
+				vel[i] = pos[i].sub(prev[i]).scale(invH)
 
-		for i := range sw.Particles {
-			p := &sw.Particles[i]
-			if p.IsPinned() {
-				vel[i] = vec3d{}
-				continue
-			}
-			vel[i] = pos[i].sub(prev[i]).scale(invH)
-
-			if hits[i].hit && hits[i].rest > 0 {
-				restThresh := max(0.5, 2.0*extAccel.add(toVec3d(p.Wind)).len()*h)
-				preVN := preHitVel[i].dot(hits[i].normal)
-				if -preVN > restThresh {
-					curVN := vel[i].dot(hits[i].normal)
-					targetVN := float64(-hits[i].rest * preVN)
-					if targetVN > curVN {
-						vel[i] = vel[i].add(hits[i].normal.scale(targetVN - curVN))
+				if hits[i].hit && hits[i].rest > 0 {
+					restThresh := max(0.5, 2.0*extAccel.add(toVec3d(p.Wind)).len()*h)
+					preVN := preHitVel[i].dot(hits[i].normal)
+					if -preVN > restThresh {
+						curVN := vel[i].dot(hits[i].normal)
+						targetVN := float64(-hits[i].rest * preVN)
+						if targetVN > curVN {
+							vel[i] = vel[i].add(hits[i].normal.scale(targetVN - curVN))
+						}
 					}
 				}
 			}
 		}
+		if useColored && workers > 1 {
+			runSoftParallel(workers, len(sw.Particles), velRange)
+		} else {
+			velRange(0, len(sw.Particles))
+		}
 	}
 
 	// Write back particle state and clear accumulated forces.
-	for i := range sw.Particles {
-		p := &sw.Particles[i]
-		p.PrevPos = prev[i].toVec3()
-		p.Pos = pos[i].toVec3()
-		p.Vel = vel[i].toVec3()
-		p.force = vec3d{}
+	writeRange := func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			p := &sw.Particles[i]
+			p.PrevPos = prev[i].toVec3()
+			p.Pos = pos[i].toVec3()
+			p.Vel = vel[i].toVec3()
+			p.force = vec3d{}
+		}
+	}
+	if useColored && workers > 1 {
+		runSoftParallel(workers, len(sw.Particles), writeRange)
+	} else {
+		writeRange(0, len(sw.Particles))
 	}
 
 	// Write back two-way coupled rigid bodies and save pose history.

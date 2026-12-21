@@ -130,6 +130,7 @@ order: 204
 | `game/pkg/fighting` | 实验性 | [fighting](fighting.md) |
 | `game/pkg/flow` | 稳定 | [flow](flow.md) |
 | `game/pkg/fluid3d` | 实验性 | [render3d](render3d.md) |
+| `game/pkg/fluid3d/gpufluid` | 实验性 | [render3d](render3d.md) |
 | `game/pkg/fog` | 实验性 | [fog](fog.md) |
 | `game/pkg/framedata` | 实验性 | [framedata](framedata.md) |
 | `game/pkg/gameloop` | 稳定 | [Loop](loop.md) |
@@ -254,6 +255,7 @@ order: 204
 | `game/pkg/pathfind3d/navbake3d` | 实验性 | [navbake3d](navbake3d.md) |
 | `game/pkg/physics` | 稳定 | [physics](physics.md) |
 | `game/pkg/physics3d` | 实验性 | [physics3d](physics3d.md) |
+| `game/pkg/physics3d/gpuxpbd` | 实验性 | [physics3d](physics3d.md) |
 | `game/pkg/physics3d/physics3ddebug` | 实验性 | [physics3d](physics3d.md) |
 | `game/pkg/physics3d/physics3dgltf` | 实验性 | [physics3d](physics3d.md) |
 | `game/pkg/pixelfx` | 实验性 | [pixelfx](pixelfx.md) |

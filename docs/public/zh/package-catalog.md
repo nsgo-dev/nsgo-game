@@ -23,7 +23,8 @@ order: 200
 | `editor/thumbcache` | `github.com/nsgo-dev/nsgo-game/pkg/editor/thumbcache` | [场景编辑器](editor.md) | 独立于 UI 线程的资源缩略图渲染服务与内容哈希磁盘缓存（`thumbcache.Service`），支持 3D glTF 模型、PBR 材质、2D/3D 粒子、预制体、Aseprite、KTX2、WebP 与位图 |
 | `motion` | `github.com/nsgo-dev/nsgo-game/pkg/motion` | [scene](scene.md#场景文件中的运动行为组件) | 步率无关的确定性 2D 运动辅助类型（`Bullet`、`Sine`、`Rotate`、`Orbit`、`MoveTo`、`Wrap`、`Bound`、`DestroyOutside`、`Fade`、`Flash`），与场景行为组件共享数学实现 |
 | `physics` | `github.com/nsgo-dev/nsgo-game/pkg/physics` | [physics](physics.md) | `Box`/`Circle` 重叠检测、`MoveAndSlide` 瓦片滑动解析与 `World` 空间查询 |
-| `physics3d` | `github.com/nsgo-dev/nsgo-game/pkg/physics3d` | [physics3d](physics3d.md) | 确定性的 3D 碰撞检测、射线检测、刚体动力学与运动学角色控制器 |
+| `physics3d` | `github.com/nsgo-dev/nsgo-game/pkg/physics3d` | [physics3d](physics3d.md) | 确定性的 3D 碰撞检测、射线检测、刚体动力学、图着色并行 XPBD 布料/软体与运动学角色控制器 |
+| `physics3d/gpuxpbd` | `github.com/nsgo-dev/nsgo-game/pkg/physics3d/gpuxpbd` | [physics3d](physics3d.md#绳索布料与软体xpbd) | 可选的 WGSL GPU 计算后端，将高顶点 XPBD 布料与软体直接写入 GPU 顶点缓冲，在不支持计算的设备上自动回退至 CPU |
 | `platformer` | `github.com/nsgo-dev/nsgo-game/pkg/platformer` | [platformer](platformer.md) | 基于 `CharacterBody` 的平台跳跃 `Controller`：土狼时间、跳跃缓冲、可变跳跃高度、贴墙下滑与蹬墙跳，参数来自 YAML 配置 |
 | `screen` | `github.com/nsgo-dev/nsgo-game/pkg/screen` | [screen](screen.md) | 虚拟分辨率 `Viewport` 缩放、像素对齐、移动端安全区与视频设置 |
 | `project` | `github.com/nsgo-dev/nsgo-game/pkg/project` | [项目文件](project.md) | 唯一的项目文件 `game.yaml`：窗口、虚拟分辨率、输入映射、音频总线、自动加载和导出预设，并与 `nsgo.yaml` 保持一致 |
@@ -138,7 +139,8 @@ order: 200
 | `voxel` | `github.com/nsgo-dev/nsgo-game/pkg/voxel` | [voxel](voxel.md) | 分块 3D 体素世界：贪婪网格合并、跨区块剔除与 AO、脏区块局部重建、DDA 射线拾取与 YAML 存档 |
 | `mesh3d` | `github.com/nsgo-dev/nsgo-game/pkg/mesh3d` | [render3d](render3d.md) | 3D 几何工具共用的 CPU 三角网格 `Mesh`：校验、顶点与索引编码、法线、切线（MikkTSpace）、Loop 细分、程序化/参数化网格生成器，以及 Marching Cubes 等值面、元球与液体 SDF 网格提取，不依赖 GPU 或音频 |
 | `render3d` | `github.com/nsgo-dev/nsgo-game/pkg/render3d` | [render3d](render3d.md) | GPU 网格缓冲、纹理与采样器、相机 uniform、CPU 视锥裁剪、绘制排序、零分配实例化、LOD 滞回、调试线框/手柄、公告板、3D 条带拖尾与 GPU 预算 |
-| `fluid3d` | `github.com/nsgo-dev/nsgo-game/pkg/fluid3d` | [render3d](render3d.md#烟雾与火焰域) | 确定性固定步长 3D 流体：用于烟雾与火焰域的稳定流体气体求解器（浮力、涡度约束、红黑 Gauss-Seidel 压力投影与平行光自阴影），以及带自由液面、入流、网格或 SDF 障碍物与液面 SDF 提取的 FLIP 液体求解器（[液体域](render3d.md#液体域)） |
+| `fluid3d` | `github.com/nsgo-dev/nsgo-game/pkg/fluid3d` | [render3d](render3d.md#烟雾与火焰域) | 纯 Go 确定性并行 3D 流体（带 `Workers` 的 `Domain` 与 `LiquidDomain`），用于烟雾/火焰与 FLIP 液体模拟（[液体域](render3d.md#液体域)） |
+| `fluid3d/gpufluid` | `github.com/nsgo-dev/nsgo-game/pkg/fluid3d/gpufluid` | [render3d](render3d.md#烟雾与火焰域) | 可选 WGSL GPU 计算 3D 烟雾/火焰（`GPUDomain`）与 FLIP 液体（`GPULiquidDomain`）求解器，直接写入 `gpu.Dim3D` 纹理并自动回退至 CPU |
 | `scenemodel` | `github.com/nsgo-dev/nsgo-game/pkg/scenemodel` | [scenemodel](scenemodel.md) | 在 3D 中绘制场景文件的对象：内置基本形体和可替换材质的 glTF 模型，构建成带包围盒的 `scene3d` 节点树，并由带光照和纹理的渲染器绘制 |
 | `gltf` | `github.com/nsgo-dev/nsgo-game/pkg/gltf` | [从 Blender 导入 3D 模型](3d-models-blender.md) | 纯 Go 的 glTF 2.0 与 GLB 加载器：类型化访问器、节点层级、PBR 材质、蒙皮、变形目标、动画以及 Draco/meshopt 压缩 |
 | `jsonschema` | `github.com/nsgo-dev/nsgo-game/pkg/jsonschema` | [YAML 文件的 Schema](schemas.md) | 由 Go 类型生成供编辑器和 AI 工具使用的 JSON Schema、已发布的场景 Schema，以及带 JSON Pointer 路径的校验 |

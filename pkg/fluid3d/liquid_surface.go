@@ -18,48 +18,50 @@ func (d *LiquidDomain) SurfaceSDF(dst []float32, radius float32) []float32 {
 	for a := range 3 {
 		span[a] = int(math.Ceil(float64(reach * d.invH[a])))
 	}
-	for k := range d.nz {
-		for j := range d.ny {
-			for i := range d.nx {
-				x := [3]float32{
-					float32((float32(i)+0.5)*d.h[0]) - d.half[0],
-					float32((float32(j)+0.5)*d.h[1]) - d.half[1],
-					float32((float32(k)+0.5)*d.h[2]) - d.half[2],
-				}
-				var sumW float32
-				var sumP [3]float32
-				for kk := max(k-span[2], 0); kk <= min(k+span[2], d.nz-1); kk++ {
-					for jj := max(j-span[1], 0); jj <= min(j+span[1], d.ny-1); jj++ {
-						for ii := max(i-span[0], 0); ii <= min(i+span[0], d.nx-1); ii++ {
-							c := d.cellIdx(ii, jj, kk)
-							for _, pi := range d.bucketItems[d.bucketStart[c]:d.bucketStart[c+1]] {
-								p := d.pos[pi]
-								dx, dy, dz := p[0]-x[0], p[1]-x[1], p[2]-x[2]
-								s := float32(float32(float32(float32(dx*dx)+float32(dy*dy))+float32(dz*dz)) * invReach2)
-								if s >= 1 {
-									continue
-								}
-								t := 1 - s
-								w := float32(float32(t*t) * t)
-								sumW += w
-								for a := range 3 {
-									sumP[a] += float32(w * p[a])
+	d.runParallelRange(d.nz, func(k0, k1 int) {
+		for k := k0; k < k1; k++ {
+			for j := range d.ny {
+				for i := range d.nx {
+					x := [3]float32{
+						float32((float32(i)+0.5)*d.h[0]) - d.half[0],
+						float32((float32(j)+0.5)*d.h[1]) - d.half[1],
+						float32((float32(k)+0.5)*d.h[2]) - d.half[2],
+					}
+					var sumW float32
+					var sumP [3]float32
+					for kk := max(k-span[2], 0); kk <= min(k+span[2], d.nz-1); kk++ {
+						for jj := max(j-span[1], 0); jj <= min(j+span[1], d.ny-1); jj++ {
+							for ii := max(i-span[0], 0); ii <= min(i+span[0], d.nx-1); ii++ {
+								c := d.cellIdx(ii, jj, kk)
+								for _, pi := range d.bucketItems[d.bucketStart[c]:d.bucketStart[c+1]] {
+									p := d.pos[pi]
+									dx, dy, dz := p[0]-x[0], p[1]-x[1], p[2]-x[2]
+									s := float32(float32(float32(float32(dx*dx)+float32(dy*dy))+float32(dz*dz)) * invReach2)
+									if s >= 1 {
+										continue
+									}
+									t := 1 - s
+									w := float32(float32(t*t) * t)
+									sumW += w
+									for a := range 3 {
+										sumP[a] += float32(w * p[a])
+									}
 								}
 							}
 						}
 					}
+					phi := reach
+					if sumW > 0 {
+						dx := x[0] - sumP[0]/sumW
+						dy := x[1] - sumP[1]/sumW
+						dz := x[2] - sumP[2]/sumW
+						phi = min(sqrt32(float32(float32(dx*dx)+float32(dy*dy))+float32(dz*dz))-radius, reach)
+					}
+					dst[d.cellIdx(i, j, k)] = phi
 				}
-				phi := reach
-				if sumW > 0 {
-					dx := x[0] - sumP[0]/sumW
-					dy := x[1] - sumP[1]/sumW
-					dz := x[2] - sumP[2]/sumW
-					phi = min(sqrt32(float32(float32(dx*dx)+float32(dy*dy))+float32(dz*dz))-radius, reach)
-				}
-				dst[d.cellIdx(i, j, k)] = phi
 			}
 		}
-	}
+	})
 	return dst
 }
 

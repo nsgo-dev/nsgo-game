@@ -1,0 +1,741 @@
+package gpufluid
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/gpu"
+)
+
+const (
+	gpuFluidMaxSources = 16
+	gpuFluidSourceSize = 96  // 6 * vec4<f32>
+	gpuFluidParamsSize = 112 // 7 * vec4
+	gpuFluidWG         = 4
+)
+
+// GPUDomainOptions configures NewGPUDomain.
+type GPUDomainOptions struct {
+	// Label names the GPU buffers, texture, and pipelines in capture tools.
+	Label string
+	// LightDir is the initial domain-local direction toward the directional light
+	// used for volumetric self-shadowing transmittance packed into channel B.
+	// Zero disables self-shadowing (transmittance = 1).
+	LightDir [3]float32
+	// Extinction scales Beer-Lambert self-shadowing attenuation (default 0 = no attenuation).
+	Extinction float32
+}
+
+// GPUDomain runs a 3D Eulerian smoke/fire fluid simulation in WGSL compute
+// shaders and updates a gpu.Dim3D FormatRGBA16Float texture directly
+// (R = density, G = temperature, B = directional transmittance, A = 1) via
+// CopyBufferToTexture with zero per-frame CPU readbacks.
+//
+// When dev is nil or lacks compute shader or 3D texture support, GPUDomain
+// falls back seamlessly to a CPU fluid3d.Domain (uploading the 3D texture when
+// SupportsTexture3D is true).
+type GPUDomain struct {
+	cx    *core.Scope
+	dev   *gpu.Device
+	label string
+
+	cfg       fluid3d.Config
+	nx        int
+	ny        int
+	nz        int
+	subDt     float32
+	stepCount int
+
+	lightDir   [3]float32
+	extinction float32
+
+	gpuActive bool
+	cpuDomain *fluid3d.Domain
+	cpuTrans  []float32
+	cpuPacked []byte
+
+	tex           *gpu.Texture
+	packBytesPerR uint32
+	packRowU32    uint32
+
+	layout       *gpu.BindGroupLayout
+	pipeClear    *gpu.ComputePipeline
+	pipeAdvVel   *gpu.ComputePipeline
+	pipeDiv      *gpu.ComputePipeline
+	pipeJacobi   *gpu.ComputePipeline
+	pipeProj     *gpu.ComputePipeline
+	pipeAdvScal  *gpu.ComputePipeline
+	pipeCopyScal *gpu.ComputePipeline
+	pipePack     *gpu.ComputePipeline
+
+	paramsBuf  *gpu.Buffer
+	velA       *gpu.Buffer
+	velB       *gpu.Buffer
+	scalarA    *gpu.Buffer
+	scalarB    *gpu.Buffer
+	divBuf     *gpu.Buffer
+	pressA     *gpu.Buffer
+	pressB     *gpu.Buffer
+	sourcesBuf *gpu.Buffer
+	packBuf    *gpu.Buffer
+
+	// groupA binds (pressA -> press_in, pressB -> press_out);
+	// groupB swaps them for zero-copy Jacobi ping-pong.
+	groupA *gpu.BindGroup
+	groupB *gpu.BindGroup
+
+	closed bool
+}
+
+// NewGPUDomain validates cfg and allocates a GPUDomain on dev scoped to cx.
+// When dev is nil or lacks compute or 3D texture support, NewGPUDomain falls
+// back automatically to a CPU fluid3d.Domain.
+func NewGPUDomain(cx *core.Scope, dev *gpu.Device, cfg fluid3d.Config, opts GPUDomainOptions) (*GPUDomain, error) {
+	norm, err := cfg.Validate()
+	if err != nil {
+		return nil, err
+	}
+	label := opts.Label
+	if label == "" {
+		label = "fluid3d.gpu_domain"
+	}
+	subDt := 1 / float32(norm.StepRate*float32(norm.Substeps))
+	packBPR := alignUp256(uint32(norm.NX * 8))
+
+	g := &GPUDomain{
+		cx:            cx,
+		dev:           dev,
+		label:         label,
+		cfg:           norm,
+		nx:            norm.NX,
+		ny:            norm.NY,
+		nz:            norm.NZ,
+		subDt:         subDt,
+		lightDir:      normalizeLightDir(opts.LightDir),
+		extinction:    max(opts.Extinction, 0),
+		packBytesPerR: packBPR,
+		packRowU32:    packBPR / 4,
+	}
+
+	if dev != nil && dev.SupportsCompute() && dev.SupportsTexture3D() {
+		g.gpuActive = true
+		if err := g.initGPU(); err != nil {
+			_ = g.Close()
+			return nil, err
+		}
+		return g, nil
+	}
+
+	// Automatic CPU fallback.
+	dom, err := fluid3d.NewDomain(norm)
+	if err != nil {
+		return nil, err
+	}
+	g.cpuDomain = dom
+	if dev != nil && dev.SupportsTexture3D() {
+		tex, err := dev.CreateTexture(cx, gpu.TextureDesc{
+			Label:     label + " volume3d (cpu fallback)",
+			Dimension: gpu.Dim3D,
+			Width:     uint32(g.nx),
+			Height:    uint32(g.ny),
+			Depth:     uint32(g.nz),
+			MipLevels: 1,
+			Format:    gpu.FormatRGBA16Float,
+			Usage:     gpu.TextureSampled | gpu.TextureCopyDst | gpu.TextureCopySrc,
+		})
+		if err != nil {
+			return nil, err
+		}
+		g.tex = tex
+		g.cpuPacked = make([]byte, g.nx*g.ny*g.nz*8)
+	}
+	return g, nil
+}
+
+// UsesGPU reports whether g runs in GPU compute shaders (true) or CPU fallback (false).
+func (g *GPUDomain) UsesGPU() bool { return g != nil && g.gpuActive }
+
+// Dims returns the grid dimensions (NX, NY, NZ).
+func (g *GPUDomain) Dims() (nx, ny, nz int) {
+	if g == nil {
+		return 0, 0, 0
+	}
+	return g.nx, g.ny, g.nz
+}
+
+// StepCount returns how many fixed steps g has executed.
+func (g *GPUDomain) StepCount() int {
+	if g == nil {
+		return 0
+	}
+	return g.stepCount
+}
+
+// Texture returns the gpu.Dim3D FormatRGBA16Float volume texture updated by Step,
+// or nil when running without a 3D-texture-capable device or after Close.
+func (g *GPUDomain) Texture() *gpu.Texture {
+	if g == nil || g.closed {
+		return nil
+	}
+	return g.tex
+}
+
+// CPUDomain returns the fallback CPU fluid3d.Domain when UsesGPU() is false, or nil on the GPU path.
+func (g *GPUDomain) CPUDomain() *fluid3d.Domain {
+	if g == nil || g.gpuActive {
+		return nil
+	}
+	return g.cpuDomain
+}
+
+// SetLighting updates the directional light vector and extinction coefficient
+// used when packing Beer-Lambert transmittance into channel B of Texture().
+func (g *GPUDomain) SetLighting(localToLight [3]float32, extinction float32) {
+	if g == nil {
+		return
+	}
+	g.lightDir = normalizeLightDir(localToLight)
+	if !isFinite32(extinction) || extinction < 0 {
+		extinction = 0
+	}
+	g.extinction = extinction
+}
+
+func (g *GPUDomain) initGPU() error {
+	dev, cx := g.dev, g.cx
+	var err error
+	n := uint64(g.nx) * uint64(g.ny) * uint64(g.nz)
+
+	if g.tex, err = dev.CreateTexture(cx, gpu.TextureDesc{
+		Label:     g.label + " volume3d",
+		Dimension: gpu.Dim3D,
+		Width:     uint32(g.nx),
+		Height:    uint32(g.ny),
+		Depth:     uint32(g.nz),
+		MipLevels: 1,
+		Format:    gpu.FormatRGBA16Float,
+		Usage:     gpu.TextureSampled | gpu.TextureCopyDst | gpu.TextureCopySrc,
+	}); err != nil {
+		return err
+	}
+
+	if g.layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+		Label: g.label + " layout",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 7, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 8, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 9, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+		},
+	}); err != nil {
+		return err
+	}
+
+	type pipeSpec struct {
+		dst   **gpu.ComputePipeline
+		entry string
+		src   string
+	}
+	specs := []pipeSpec{
+		{&g.pipeClear, "clear_domain", gpuDomainCommonWGSL + "\n" + gpuDomainClearWGSL},
+		{&g.pipeAdvVel, "advect_vel_sources", gpuDomainCommonWGSL + "\n" + gpuDomainAdvectVelSourcesWGSL},
+		{&g.pipeDiv, "divergence_pass", gpuDomainCommonWGSL + "\n" + gpuDomainDivergenceWGSL},
+		{&g.pipeJacobi, "jacobi_pressure", gpuDomainCommonWGSL + "\n" + gpuDomainJacobiWGSL},
+		{&g.pipeProj, "project_velocity", gpuDomainCommonWGSL + "\n" + gpuDomainProjectWGSL},
+		{&g.pipeAdvScal, "advect_scalars", gpuDomainCommonWGSL + "\n" + gpuDomainAdvectScalarsWGSL},
+		{&g.pipeCopyScal, "copy_scalars", gpuDomainCommonWGSL + "\n" + gpuDomainCopyScalarsWGSL},
+		{&g.pipePack, "pack_volume", gpuDomainCommonWGSL + "\n" + gpuDomainPackVolumeWGSL},
+	}
+	for _, sp := range specs {
+		mod, err := gpu.CompileWGSL(sp.src)
+		if err != nil {
+			return fmt.Errorf("gpufluid: compile GPU domain shader %s: %w", sp.entry, err)
+		}
+		if *sp.dst, err = dev.CreateComputePipeline(cx, gpu.ComputePipelineDesc{
+			Label:   g.label + " " + sp.entry,
+			Compute: gpu.ShaderStage{Module: mod, EntryPoint: sp.entry},
+			Layouts: []*gpu.BindGroupLayout{g.layout},
+		}); err != nil {
+			return err
+		}
+	}
+
+	if g.paramsBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " params",
+		Size:  gpuFluidParamsSize,
+		Usage: gpu.UsageUniform | gpu.UsageCopyDst,
+	}); err != nil {
+		return err
+	}
+	if g.velA, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " velA",
+		Size:  n * 16,
+		Usage: gpu.UsageStorage,
+	}); err != nil {
+		return err
+	}
+	if g.velB, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " velB",
+		Size:  n * 16,
+		Usage: gpu.UsageStorage,
+	}); err != nil {
+		return err
+	}
+	if g.scalarA, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " scalarA",
+		Size:  n * 16,
+		Usage: gpu.UsageStorage | gpu.UsageCopySrc,
+	}); err != nil {
+		return err
+	}
+	if g.scalarB, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " scalarB",
+		Size:  n * 16,
+		Usage: gpu.UsageStorage,
+	}); err != nil {
+		return err
+	}
+	if g.divBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " div",
+		Size:  n * 4,
+		Usage: gpu.UsageStorage,
+	}); err != nil {
+		return err
+	}
+	if g.pressA, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " pressA",
+		Size:  n * 4,
+		Usage: gpu.UsageStorage,
+	}); err != nil {
+		return err
+	}
+	if g.pressB, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " pressB",
+		Size:  n * 4,
+		Usage: gpu.UsageStorage,
+	}); err != nil {
+		return err
+	}
+	if g.sourcesBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " sources",
+		Size:  gpuFluidMaxSources * gpuFluidSourceSize,
+		Usage: gpu.UsageStorage | gpu.UsageCopyDst,
+	}); err != nil {
+		return err
+	}
+	packBytes := uint64(g.packBytesPerR) * uint64(g.ny) * uint64(g.nz)
+	if g.packBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " pack",
+		Size:  packBytes,
+		Usage: gpu.UsageStorage | gpu.UsageCopySrc,
+	}); err != nil {
+		return err
+	}
+
+	makeGroup := func(label string, pIn, pOut *gpu.Buffer) (*gpu.BindGroup, error) {
+		return dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+			Label:  label,
+			Layout: g.layout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: g.paramsBuf, Size: gpuFluidParamsSize},
+				{Binding: 1, Buffer: g.velA},
+				{Binding: 2, Buffer: g.velB},
+				{Binding: 3, Buffer: g.scalarA},
+				{Binding: 4, Buffer: g.scalarB},
+				{Binding: 5, Buffer: g.divBuf},
+				{Binding: 6, Buffer: pIn},
+				{Binding: 7, Buffer: pOut},
+				{Binding: 8, Buffer: g.sourcesBuf},
+				{Binding: 9, Buffer: g.packBuf},
+			},
+		})
+	}
+	if g.groupA, err = makeGroup(g.label+" groupA", g.pressA, g.pressB); err != nil {
+		return err
+	}
+	if g.groupB, err = makeGroup(g.label+" groupB", g.pressB, g.pressA); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Reset clears all simulation fields and resets StepCount to zero.
+// On the GPU path enc must be non-nil to record the GPU clear pass.
+func (g *GPUDomain) Reset(enc *gpu.Encoder) error {
+	if g == nil || g.closed {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "gpufluid: GPUDomain is closed"}
+	}
+	g.stepCount = 0
+	if !g.gpuActive {
+		if g.cpuDomain != nil {
+			g.cpuDomain.Reset()
+		}
+		return nil
+	}
+	if enc == nil {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "gpufluid: nil encoder on GPU reset"}
+	}
+	g.dev.WriteBuffer(g.paramsBuf, 0, g.encodeParams(0))
+	wx, wy, wz := g.dispatchDims()
+	pass := enc.BeginComputePass()
+	pass.SetPipeline(g.pipeClear)
+	pass.SetBindGroup(0, g.groupA)
+	pass.Dispatch(wx, wy, wz)
+	pass.SetPipeline(g.pipePack)
+	pass.SetBindGroup(0, g.groupA)
+	pass.Dispatch(wx, wy, wz)
+	pass.End()
+	g.copyPackedToTexture(enc)
+	return nil
+}
+
+// Step advances the fluid simulation by one fixed step and updates Texture()
+// directly on the GPU via CopyBufferToTexture with zero CPU readbacks.
+// When UsesGPU() is false, enc may be nil and Step advances the CPU fallback fluid3d.Domain.
+func (g *GPUDomain) Step(enc *gpu.Encoder, sources ...fluid3d.Source) error {
+	if g == nil || g.closed {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "gpufluid: GPUDomain is closed"}
+	}
+	if !g.gpuActive {
+		g.cpuDomain.Step(sources...)
+		g.stepCount = g.cpuDomain.StepCount()
+		if g.tex != nil && g.dev != nil {
+			g.uploadCPUTexture()
+		}
+		return nil
+	}
+	if enc == nil {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "gpufluid: nil encoder on GPU compute path"}
+	}
+
+	srcBytes, nSrc := encodeGPUSources(sources)
+	if nSrc > 0 {
+		g.dev.WriteBuffer(g.sourcesBuf, 0, srcBytes)
+	}
+	g.dev.WriteBuffer(g.paramsBuf, 0, g.encodeParams(nSrc))
+
+	wx, wy, wz := g.dispatchDims()
+	pass := enc.BeginComputePass()
+	for range g.cfg.Substeps {
+		pass.SetPipeline(g.pipeAdvVel)
+		pass.SetBindGroup(0, g.groupA)
+		pass.Dispatch(wx, wy, wz)
+
+		pass.SetPipeline(g.pipeDiv)
+		pass.SetBindGroup(0, g.groupA)
+		pass.Dispatch(wx, wy, wz)
+
+		// Even iteration count guarantees final pressure lands in pressA (bound as press_in in groupA).
+		iters := g.cfg.PressureIterations
+		if iters&1 == 1 {
+			iters++
+		}
+		pass.SetPipeline(g.pipeJacobi)
+		for it := range iters {
+			if it&1 == 0 {
+				pass.SetBindGroup(0, g.groupA)
+			} else {
+				pass.SetBindGroup(0, g.groupB)
+			}
+			pass.Dispatch(wx, wy, wz)
+		}
+
+		pass.SetPipeline(g.pipeProj)
+		pass.SetBindGroup(0, g.groupA)
+		pass.Dispatch(wx, wy, wz)
+
+		pass.SetPipeline(g.pipeAdvScal)
+		pass.SetBindGroup(0, g.groupA)
+		pass.Dispatch(wx, wy, wz)
+
+		pass.SetPipeline(g.pipeCopyScal)
+		pass.SetBindGroup(0, g.groupA)
+		pass.Dispatch(wx, wy, wz)
+	}
+
+	pass.SetPipeline(g.pipePack)
+	pass.SetBindGroup(0, g.groupA)
+	pass.Dispatch(wx, wy, wz)
+	pass.End()
+
+	g.copyPackedToTexture(enc)
+	g.stepCount++
+	return nil
+}
+
+func (g *GPUDomain) copyPackedToTexture(enc *gpu.Encoder) {
+	enc.CopyBufferToTexture(
+		gpu.BufferCopy{
+			Buffer: g.packBuf,
+			Layout: gpu.DataLayout{
+				BytesPerRow:  g.packBytesPerR,
+				RowsPerImage: uint32(g.ny),
+			},
+		},
+		gpu.TextureCopy{Texture: g.tex},
+		uint32(g.nx), uint32(g.ny), uint32(g.nz),
+	)
+}
+
+func (g *GPUDomain) uploadCPUTexture() {
+	g.cpuTrans = g.cpuDomain.ComputeLightTransmittance(g.cpuTrans, g.lightDir, g.extinction)
+	dens := g.cpuDomain.Density()
+	temp := g.cpuDomain.Temperature()
+	oneH := float32ToFloat16(1.0)
+	for i := range dens {
+		off := i * 8
+		binary.LittleEndian.PutUint16(g.cpuPacked[off+0:], float32ToFloat16(max(dens[i], 0)))
+		binary.LittleEndian.PutUint16(g.cpuPacked[off+2:], float32ToFloat16(max(temp[i], 0)))
+		binary.LittleEndian.PutUint16(g.cpuPacked[off+4:], float32ToFloat16(clamp32(g.cpuTrans[i], 0, 1)))
+		binary.LittleEndian.PutUint16(g.cpuPacked[off+6:], oneH)
+	}
+	g.dev.WriteTextureRegion(gpu.TextureWrite{
+		Texture: g.tex,
+		Width:   uint32(g.nx),
+		Height:  uint32(g.ny),
+		Depth:   uint32(g.nz),
+	}, g.cpuPacked, gpu.DataLayout{
+		BytesPerRow:  uint32(g.nx * 8),
+		RowsPerImage: uint32(g.ny),
+	})
+}
+
+func (g *GPUDomain) dispatchDims() (uint32, uint32, uint32) {
+	return uint32((g.nx + gpuFluidWG - 1) / gpuFluidWG),
+		uint32((g.ny + gpuFluidWG - 1) / gpuFluidWG),
+		uint32((g.nz + gpuFluidWG - 1) / gpuFluidWG)
+}
+
+func (g *GPUDomain) encodeParams(nSources int) []byte {
+	b := make([]byte, gpuFluidParamsSize)
+	binary.LittleEndian.PutUint32(b[0:], uint32(g.nx))
+	binary.LittleEndian.PutUint32(b[4:], uint32(g.ny))
+	binary.LittleEndian.PutUint32(b[8:], uint32(g.nz))
+	binary.LittleEndian.PutUint32(b[12:], uint32(g.cfg.Boundary))
+
+	putF32LE(b[16:], g.cfg.Size[0])
+	putF32LE(b[20:], g.cfg.Size[1])
+	putF32LE(b[24:], g.cfg.Size[2])
+	putF32LE(b[28:], g.subDt)
+
+	putF32LE(b[32:], float32(g.nx)/g.cfg.Size[0])
+	putF32LE(b[36:], float32(g.ny)/g.cfg.Size[1])
+	putF32LE(b[40:], float32(g.nz)/g.cfg.Size[2])
+	putF32LE(b[44:], g.cfg.Vorticity)
+
+	putF32LE(b[48:], g.cfg.Buoyancy)
+	putF32LE(b[52:], g.cfg.HeatBuoyancy)
+	putF32LE(b[56:], g.cfg.Dissipation)
+	putF32LE(b[60:], g.cfg.Cooling)
+
+	putF32LE(b[64:], g.cfg.ReactionSpeed)
+	putF32LE(b[68:], g.cfg.FlameSmoke)
+	putF32LE(b[72:], g.cfg.FlameHeat)
+	putF32LE(b[76:], g.cfg.Ignition)
+
+	putF32LE(b[80:], g.lightDir[0])
+	putF32LE(b[84:], g.lightDir[1])
+	putF32LE(b[88:], g.lightDir[2])
+	putF32LE(b[92:], g.extinction)
+
+	binary.LittleEndian.PutUint32(b[96:], g.packRowU32)
+	binary.LittleEndian.PutUint32(b[100:], uint32(nSources))
+	if g.cfg.FireEnabled() {
+		binary.LittleEndian.PutUint32(b[104:], 1)
+	}
+	return b
+}
+
+// Close releases all GPU resources held by g. Calling Close multiple times or
+// on a nil receiver is safe and returns nil.
+func (g *GPUDomain) Close() error {
+	if g == nil || g.closed {
+		return nil
+	}
+	g.closed = true
+	if g.groupA != nil {
+		_ = g.groupA.Close()
+		g.groupA = nil
+	}
+	if g.groupB != nil {
+		_ = g.groupB.Close()
+		g.groupB = nil
+	}
+	for _, b := range []**gpu.Buffer{
+		&g.packBuf, &g.sourcesBuf, &g.pressB, &g.pressA, &g.divBuf,
+		&g.scalarB, &g.scalarA, &g.velB, &g.velA, &g.paramsBuf,
+	} {
+		if *b != nil {
+			_ = (*b).Close()
+			*b = nil
+		}
+	}
+	for _, p := range []**gpu.ComputePipeline{
+		&g.pipePack, &g.pipeCopyScal, &g.pipeAdvScal, &g.pipeProj,
+		&g.pipeJacobi, &g.pipeDiv, &g.pipeAdvVel, &g.pipeClear,
+	} {
+		if *p != nil {
+			_ = (*p).Close()
+			*p = nil
+		}
+	}
+	if g.layout != nil {
+		_ = g.layout.Close()
+		g.layout = nil
+	}
+	if g.tex != nil {
+		_ = g.tex.Close()
+		g.tex = nil
+	}
+	return nil
+}
+
+func encodeGPUSources(sources []fluid3d.Source) ([]byte, int) {
+	var out []byte
+	count := 0
+	for _, src := range sources {
+		if count >= gpuFluidMaxSources {
+			break
+		}
+		if src.Shape > fluid3d.SourceBox || src.Mode > fluid3d.EmitReplace {
+			continue
+		}
+		if !isFinite32(src.Rate) || src.Rate < 0 || !isFinite32(src.Temperature) || src.Temperature < 0 {
+			continue
+		}
+		if !isFinite32(src.Velocity[0]) || !isFinite32(src.Velocity[1]) || !isFinite32(src.Velocity[2]) {
+			continue
+		}
+		m := src.DomainToSource
+		if !isFiniteMat4(m) {
+			continue
+		}
+		if isZeroMat4(m) {
+			m = identityMat4()
+		}
+		rateOrDens := src.Rate
+		if src.Mode == fluid3d.EmitReplace {
+			if !isFinite32(src.Density) || src.Density < 0 {
+				continue
+			}
+			rateOrDens = src.Density
+		}
+		fuel := src.Fuel
+		if !isFinite32(fuel) || fuel < 0 {
+			fuel = 0
+		}
+		rec := make([]byte, gpuFluidSourceSize)
+		for i := range 16 {
+			putF32LE(rec[i*4:], m[i])
+		}
+		putF32LE(rec[64:], src.Velocity[0])
+		putF32LE(rec[68:], src.Velocity[1])
+		putF32LE(rec[72:], src.Velocity[2])
+		putF32LE(rec[76:], rateOrDens)
+		putF32LE(rec[80:], src.Temperature)
+		putF32LE(rec[84:], fuel)
+		putF32LE(rec[88:], float32(src.Shape))
+		putF32LE(rec[92:], float32(src.Mode))
+		out = append(out, rec...)
+		count++
+	}
+	return out, count
+}
+
+func alignUp256(n uint32) uint32 {
+	if n == 0 {
+		return 256
+	}
+	return (n + 255) &^ 255
+}
+
+func normalizeLightDir(v [3]float32) [3]float32 {
+	if !isFinite32(v[0]) || !isFinite32(v[1]) || !isFinite32(v[2]) {
+		return [3]float32{}
+	}
+	ls := v[0]*v[0] + v[1]*v[1] + v[2]*v[2]
+	if ls <= 1e-12 {
+		return [3]float32{}
+	}
+	inv := float32(1.0 / math.Sqrt(float64(ls)))
+	return [3]float32{v[0] * inv, v[1] * inv, v[2] * inv}
+}
+
+func isFinite32(v float32) bool {
+	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
+}
+
+func isFiniteMat4(m [16]float32) bool {
+	for _, v := range m {
+		if !isFinite32(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func isZeroMat4(m [16]float32) bool {
+	for _, v := range m {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func identityMat4() [16]float32 {
+	return [16]float32{
+		1, 0, 0, 0,
+		0, 1, 0, 0,
+		0, 0, 1, 0,
+		0, 0, 0, 1,
+	}
+}
+
+func clamp32(v, lo, hi float32) float32 {
+	if !(v >= lo) {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func putF32LE(dst []byte, v float32) {
+	binary.LittleEndian.PutUint32(dst, math.Float32bits(v))
+}
+
+func float32ToFloat16(v float32) uint16 {
+	bits := math.Float32bits(v)
+	sign := uint16((bits >> 16) & 0x8000)
+	exp := int((bits>>23)&0xff) - 127
+	mant := bits & 0x7fffff
+	if exp == 128 {
+		if mant != 0 {
+			return 0
+		}
+		return sign | 0x7bff
+	}
+	if exp > 15 {
+		return sign | 0x7bff
+	}
+	if exp < -14 {
+		if exp < -24 {
+			return sign
+		}
+		shift := uint(-14 - exp)
+		m := uint16((mant | 0x800000) >> (shift + 13))
+		return sign | m
+	}
+	return sign | uint16(exp+15)<<10 | uint16(mant>>13)
+}
