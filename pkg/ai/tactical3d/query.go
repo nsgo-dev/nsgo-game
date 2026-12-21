@@ -79,6 +79,9 @@ type Candidate struct {
 	PolyRef pathfind3d.NavPolyRef
 	// Score is the final composite score computed by Query.
 	Score float64
+
+	polyMesh  *pathfind3d.NavMesh
+	polyTiled *pathfind3d.TiledNavMesh
 }
 
 // Context supplies per-agent 3D runtime state to a Query.
@@ -147,6 +150,9 @@ func (g *CoverPointGenerator) Generate(ctx Context, dst []Candidate) []Candidate
 	maxRadSq := float64(g.MaxRadius) * float64(g.MaxRadius)
 	useVert := g.MaxVerticalDiff > 0 && !math.IsInf(float64(g.MaxVerticalDiff), 0)
 	maxVert := float64(g.MaxVerticalDiff)
+	if (useRad || useVert) && !isFiniteVec3(center) {
+		return dst
+	}
 
 	for i := range g.Points {
 		cp := &g.Points[i]
@@ -242,6 +248,9 @@ func (g *RingGenerator) Generate(ctx Context, dst []Candidate) []Candidate {
 	}
 
 	center := resolveOrigin3D(g.Center, ai.OriginTarget, g.CustomCenter, ctx)
+	if !isFiniteVec3(center) {
+		return dst
+	}
 	fullCircle := !(g.Arc > 0) || float64(g.Arc) >= 2*math.Pi-1e-6 || math.IsInf(float64(g.Arc), 0)
 	baseAng := float64(g.StartAngle)
 	if math.IsNaN(baseAng) || math.IsInf(baseAng, 0) {
@@ -283,6 +292,8 @@ func (g *RingGenerator) Generate(ctx Context, dst []Candidate) []Candidate {
 			polyIdx := -1
 			var polyRef pathfind3d.NavPolyRef
 			up := math3d.Vec3UnitY()
+			var polyMesh *pathfind3d.NavMesh
+			var polyTiled *pathfind3d.TiledNavMesh
 			if projectStatic {
 				pt, idx, ok := g.NavMesh.NearestPointWithFilter(pos, extent, filter)
 				if !ok {
@@ -290,6 +301,7 @@ func (g *RingGenerator) Generate(ctx Context, dst []Candidate) []Candidate {
 				}
 				pos = pt
 				polyIdx = idx
+				polyMesh = g.NavMesh
 				if idx >= 0 && idx < len(g.NavMesh.Polys) {
 					up = g.NavMesh.Polys[idx].Normal
 				}
@@ -300,6 +312,7 @@ func (g *RingGenerator) Generate(ctx Context, dst []Candidate) []Candidate {
 				}
 				pos = pt
 				polyRef = ref
+				polyTiled = g.TiledMesh
 				if n, hasN := g.TiledMesh.PolygonNormal(ref); hasN {
 					up = n
 				}
@@ -316,6 +329,8 @@ func (g *RingGenerator) Generate(ctx Context, dst []Candidate) []Candidate {
 				CoverIndex: -1,
 				PolyIndex:  polyIdx,
 				PolyRef:    polyRef,
+				polyMesh:   polyMesh,
+				polyTiled:  polyTiled,
 			})
 		}
 	}
@@ -349,9 +364,8 @@ type GridGenerator struct {
 	// walkable floor containing (X, Z) within vertical range ProjectionExtent.Y (unbounded vertically when Y <= 0).
 	ProjectAllFloors bool
 
-	tileCoordsBuf []world3d.ChunkCoord
-	polyRefsBuf   []pathfind3d.NavPolyRef
-	floorHits     []gridFloorHit
+	polyRefsBuf []pathfind3d.NavPolyRef
+	floorHits   []gridFloorHit
 }
 
 type gridFloorHit struct {
@@ -380,6 +394,9 @@ func (g *GridGenerator) Generate(ctx Context, dst []Candidate) []Candidate {
 	}
 
 	center := resolveOrigin3D(g.Center, ai.OriginQuerier, g.CustomCenter, ctx)
+	if !isFiniteVec3(center) {
+		return dst
+	}
 	sp := float64(spacing)
 	nx := int(math.Floor(hx/sp + 1e-6))
 	nz := int(math.Floor(hz/sp + 1e-6))
@@ -388,10 +405,6 @@ func (g *GridGenerator) Generate(ctx Context, dst []Candidate) []Candidate {
 	projectTiled := !projectStatic && g.TiledMesh != nil
 	filter := effectiveFilter(g.NavFilter)
 	extent := defaultProjectionExtent(g.ProjectionExtent, spacing*0.5)
-
-	if g.ProjectAllFloors && projectTiled {
-		g.tileCoordsBuf = g.TiledMesh.AppendTileCoords(g.tileCoordsBuf[:0])
-	}
 
 	for iz := -nz; iz <= nz; iz++ {
 		z := float32(float64(center.Z) + float64(iz)*sp)
@@ -423,6 +436,7 @@ func (g *GridGenerator) Generate(ctx Context, dst []Candidate) []Candidate {
 						Up:         up,
 						CoverIndex: -1,
 						PolyIndex:  idx,
+						polyMesh:   g.NavMesh,
 					})
 				} else {
 					pt, ref, ok := g.TiledMesh.NearestPointWithFilter(probe, extent, filter)
@@ -439,6 +453,7 @@ func (g *GridGenerator) Generate(ctx Context, dst []Candidate) []Candidate {
 						CoverIndex: -1,
 						PolyIndex:  -1,
 						PolyRef:    ref,
+						polyTiled:  g.TiledMesh,
 					})
 				}
 				continue
@@ -527,12 +542,21 @@ func (g *GridGenerator) Generate(ctx Context, dst []Candidate) []Candidate {
 					continue
 				}
 				prevY = h.y
+				var pm *pathfind3d.NavMesh
+				var pt *pathfind3d.TiledNavMesh
+				if projectStatic {
+					pm = g.NavMesh
+				} else {
+					pt = g.TiledMesh
+				}
 				dst = append(dst, Candidate{
 					Pos:        math3d.Vec3{X: x, Y: h.y, Z: z},
 					Up:         h.up,
 					CoverIndex: -1,
 					PolyIndex:  h.polyIdx,
 					PolyRef:    h.polyRef,
+					polyMesh:   pm,
+					polyTiled:  pt,
 				})
 			}
 		}
@@ -583,6 +607,9 @@ func (g *NavMesh3DGenerator) Generate(ctx Context, dst []Candidate) []Candidate 
 	center := resolveOrigin3D(g.Center, ai.OriginQuerier, g.CustomCenter, ctx)
 	filter := effectiveFilter(g.Filter)
 	useRad := g.MaxRadius > 0 && !math.IsInf(float64(g.MaxRadius), 0)
+	if useRad && !isFiniteVec3(center) {
+		return dst
+	}
 	maxRad := float64(g.MaxRadius)
 	maxRadSq := maxRad * maxRad
 	useGrid := g.Spacing > 0 && !math.IsInf(float64(g.Spacing), 0)
@@ -602,6 +629,7 @@ func (g *NavMesh3DGenerator) Generate(ctx Context, dst []Candidate) []Candidate 
 					Up:         p.Normal,
 					CoverIndex: -1,
 					PolyIndex:  i,
+					polyMesh:   g.NavMesh,
 				})
 			}
 			return dst
@@ -633,6 +661,7 @@ func (g *NavMesh3DGenerator) Generate(ctx Context, dst []Candidate) []Candidate 
 					CoverIndex: -1,
 					PolyIndex:  -1,
 					PolyRef:    ref,
+					polyTiled:  g.TiledMesh,
 				})
 			}
 		}
@@ -749,12 +778,21 @@ func (g *NavMesh3DGenerator) Generate(ctx Context, dst []Candidate) []Candidate 
 				continue
 			}
 		}
+		var pm *pathfind3d.NavMesh
+		var pt *pathfind3d.TiledNavMesh
+		if g.NavMesh != nil {
+			pm = g.NavMesh
+		} else {
+			pt = g.TiledMesh
+		}
 		dst = append(dst, Candidate{
 			Pos:        math3d.Vec3{X: h.x, Y: h.y, Z: h.z},
 			Up:         h.up,
 			CoverIndex: -1,
 			PolyIndex:  h.polyIdx,
 			PolyRef:    h.polyRef,
+			polyMesh:   pm,
+			polyTiled:  pt,
 		})
 	}
 	return dst

@@ -116,6 +116,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/ai/cover3d` | Experimental | `ai` cover points generated from the colliders of a `physics3d` world on the XZ plane |
 | `game/pkg/ai/perception3d` | Experimental | `ai` perception for 3D agents on `math3d.Vec3`, with `physics3d` line of sight |
 | `game/pkg/ai/smart3d` | Experimental | 3D smart-object slot registry on `math3d.Vec3` and `math3d.Quat` |
+| `game/pkg/ai/tactical3d` | Experimental | 3D EQS `Query`, 3D `PointReservations`, and multi-floor `NavInfluenceMap` over `pathfind3d` |
 | `game/pkg/pathfind` | Stable | Grid `AStar`, HPA*, JPS, graph and waypoint search, 2D `NavMesh` with `NavAgent`, tiled meshes and budgeted path queues |
 | `game/pkg/pathfind/navbake` | Experimental | Bakes 2D navmeshes from obstacles or tilemaps with an agent radius, versioned YAML meshes, debug drawing |
 | `game/pkg/platformer` | Experimental | Platformer `Controller` (coyote time, jump buffer, variable jump, wall slide/jump) from YAML |

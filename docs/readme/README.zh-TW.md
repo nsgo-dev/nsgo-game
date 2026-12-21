@@ -84,7 +84,7 @@ bunx skills add nsgo-dev/nsgo-game
 | 領域 | 核心套件 |
 | --- | --- |
 | **核心 2D** | `gameloop`（[主迴圈](../../docs/public/zh/loop.md)）、`sprite`、`tilemap`、`tilemap/tileshape`、`scene`、`sceneformat`、`screen`、`input`、`sound`、`text`、`assets`、`resource`、`save`、`math2d`、`random`、`mempool`、`spatial`、`loaderr`（[錯誤](../../docs/public/zh/errors.md)）、`lfs`（[Git LFS](../../docs/public/zh/assets.md)）、`expr`（[運算式](../../docs/public/zh/expr.md)） |
-| **物理與 AI** | `physics`（[2D 剛體](../../docs/public/zh/physics2d-rigid.md)）、`physics3d`、`ai`、`ai/cover3d`、`ai/perception3d`、`ai/smart3d`、`pathfind`、`pathfind/navbake`、`pathfind3d`、`pathfind3d/navbake3d`、`vehicle3d` |
+| **物理與 AI** | `physics`（[2D 剛體](../../docs/public/zh/physics2d-rigid.md)）、`physics3d`、`ai`、`ai/cover3d`、`ai/perception3d`、`ai/smart3d`、`ai/tactical3d`、`pathfind`、`pathfind/navbake`、`pathfind3d`、`pathfind3d/navbake3d`、`vehicle3d` |
 | **3D 與算繪** | `math3d`、`mesh3d`、`scene3d`、`render3d`、`fluid3d`、`gltf`、`ktx2`、`scenemodel`、`proctex`、`anim3d`、`world3d`、`voxel`（[Blender](../../docs/public/zh/3d-models-blender.md)） |
 | **動畫與特效** | `tween`、`motion`、`animclip`、`skeletal`、`particles`、`pixelfx`、`lights2d`、`postfx`、`cutscene`、`camera`、`quality`、`sessionstats` |
 | **玩法套件** | `flow`、`dialogue`、`entities`、`platformer`、`rooms`、`worldmap`、`fog`、`procgen`、`stats`、`tags`、`inventory`、`ability`、`cues`、`quest`、`loot`、`rpgdata`、`battle`、`spawn`、`cards`、`bullets`、`fighting`、`framedata`、`rts`、`rhythm`、`idle`、`vn`、`undo`、`cards/deck`、`farming`、`gametime`、`hostbridge`、`match3`、`mergegame`、`placement`、`progression` |

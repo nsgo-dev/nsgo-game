@@ -107,10 +107,12 @@ type navInfNode struct {
 }
 
 type navInfEdge struct {
-	to      int
-	dist    float32
-	flags   uint32
-	offMesh bool
+	to          int
+	dist        float32
+	flags       uint32
+	area        pathfind3d.NavArea
+	filterFlags pathfind3d.NavFlags
+	offMesh     bool
 }
 
 type navSourceSlot struct {
@@ -332,14 +334,14 @@ func (m *NavInfluenceMap) sampleCandidate(c *Candidate, snapExtent math3d.Vec3, 
 		return 0, false
 	}
 	m.syncTopology()
-	if m.mesh != nil && c.PolyIndex >= 0 && c.PolyIndex < len(m.values) {
+	if m.mesh != nil && c.polyMesh == m.mesh && c.PolyIndex >= 0 && c.PolyIndex < len(m.values) {
 		n := &m.nodes[c.PolyIndex]
 		if filter.Allows(n.area, n.flags) {
 			return m.values[c.PolyIndex], true
 		}
 		return 0, false
 	}
-	if m.tiled != nil && c.PolyRef.Valid() {
+	if m.tiled != nil && c.polyTiled == m.tiled && c.PolyRef.Valid() {
 		if idx, ok := m.refIndex[c.PolyRef]; ok && idx >= 0 && idx < len(m.values) {
 			n := &m.nodes[idx]
 			if filter.Allows(n.area, n.flags) {
@@ -427,6 +429,7 @@ func (m *NavInfluenceMap) RemoveSource(id InfluenceSourceID) bool {
 		return false
 	}
 	s := &m.slots[idx]
+	s.src = InfluenceSource{}
 	s.active = false
 	s.gen++
 	if s.gen == 0 {
@@ -456,14 +459,25 @@ func (m *NavInfluenceMap) SourceCount() int {
 }
 
 // ClearSources removes all tracked emitters and marks the map dirty so the next Update or Spread
-// clears their influence.
+// clears their influence. Previously issued InfluenceSourceID handles remain permanently invalid.
 func (m *NavInfluenceMap) ClearSources() {
 	if m == nil {
 		return
 	}
 	hadAny := m.sourceCount > 0 || m.dirty
-	m.slots = m.slots[:0]
 	m.freeSlots = m.freeSlots[:0]
+	for i := range m.slots {
+		s := &m.slots[i]
+		s.src = InfluenceSource{}
+		if s.active {
+			s.active = false
+			s.gen++
+			if s.gen == 0 {
+				s.gen = 1
+			}
+		}
+		m.freeSlots = append(m.freeSlots, uint32(i))
+	}
 	m.sourceCount = 0
 	if hadAny {
 		m.dirty = true
@@ -609,14 +623,11 @@ func (m *NavInfluenceMap) Spread(opts SpreadOptions) {
 				end := nd.edgeStart + nd.edgeCount
 				for ei := nd.edgeStart; ei < end; ei++ {
 					e := m.edges[ei]
-					if e.offMesh && !opts.IncludeOffMesh {
+					if !edgeTraversable(e, opts.IncludeOffMesh, filter) {
 						continue
 					}
 					v := e.to
 					if m.allowed[v] == 0 {
-						continue
-					}
-					if e.flags != 0 && !edgeFlagsAllowed(e.flags, filter) {
 						continue
 					}
 					var factor float32
@@ -850,8 +861,9 @@ func (m *NavInfluenceMap) Abs() {
 }
 
 // Clamp clamps every polygon value in m into [minVal, maxVal] in place.
+// Non-finite NaN bounds or minVal > maxVal are ignored.
 func (m *NavInfluenceMap) Clamp(minVal, maxVal float32) {
-	if m == nil || minVal > maxVal {
+	if m == nil || math.IsNaN(float64(minVal)) || math.IsNaN(float64(maxVal)) || minVal > maxVal {
 		return
 	}
 	m.syncTopology()
@@ -1105,7 +1117,10 @@ func (m *NavInfluenceMap) rebuildStaticGraph() {
 			}
 			dstCenter := nm.Polys[lnk.Neighbor].Center
 			var d float32
+			var area pathfind3d.NavArea
+			var filterFlags pathfind3d.NavFlags
 			if lnk.OffMesh {
+				area, filterFlags, _ = nm.OffMeshLinkMeta(*lnk)
 				if lnk.Cost > 0 && !math.IsNaN(float64(lnk.Cost)) && !math.IsInf(float64(lnk.Cost), 0) {
 					d = lnk.Cost
 				} else {
@@ -1116,10 +1131,12 @@ func (m *NavInfluenceMap) rebuildStaticGraph() {
 				d = float32(dist3D64(p.Center, mid) + dist3D64(mid, dstCenter))
 			}
 			m.edges = append(m.edges, navInfEdge{
-				to:      lnk.Neighbor,
-				dist:    d,
-				flags:   lnk.Flags,
-				offMesh: lnk.OffMesh,
+				to:          lnk.Neighbor,
+				dist:        d,
+				flags:       lnk.Flags,
+				area:        area,
+				filterFlags: filterFlags,
+				offMesh:     lnk.OffMesh,
 			})
 		}
 		m.nodes[i] = navInfNode{
@@ -1204,10 +1221,12 @@ func (m *NavInfluenceMap) rebuildTiledGraph() {
 				d = float32(dist3D64(nd.center, mid) + dist3D64(mid, dstCenter))
 			}
 			m.edges = append(m.edges, navInfEdge{
-				to:      toIdx,
-				dist:    d,
-				flags:   lnk.Flags,
-				offMesh: lnk.OffMesh,
+				to:          toIdx,
+				dist:        d,
+				flags:       lnk.Flags,
+				area:        lnk.Area,
+				filterFlags: lnk.FilterFlags,
+				offMesh:     lnk.OffMesh,
 			})
 		}
 		nd.edgeStart = edgeStart
@@ -1370,15 +1389,12 @@ func (m *NavInfluenceMap) runDijkstra(startIdx int, maxDist float64, infRad bool
 		end := nd.edgeStart + nd.edgeCount
 		for ei := nd.edgeStart; ei < end; ei++ {
 			e := m.edges[ei]
-			if e.offMesh && !includeOffMesh {
+			if !edgeTraversable(e, includeOffMesh, filter) {
 				continue
 			}
 			v := e.to
 			vn := &m.nodes[v]
 			if !filter.Allows(vn.area, vn.flags) {
-				continue
-			}
-			if e.flags != 0 && !edgeFlagsAllowed(e.flags, filter) {
 				continue
 			}
 			nextD := cur.dist + float64(e.dist)
@@ -1477,11 +1493,6 @@ func (m *NavInfluenceMap) valueForNode(target *NavInfluenceMap, targetIdx int) f
 		return m.values[targetIdx]
 	}
 	nd := &target.nodes[targetIdx]
-	if m.tiled != nil && nd.polyRef.Valid() {
-		if idx, ok := m.refIndex[nd.polyRef]; ok {
-			return m.values[idx]
-		}
-	}
 	if v, ok := m.Sample(nd.center); ok {
 		return v
 	}
@@ -1548,6 +1559,16 @@ func evalFalloff3D(dist, radius float32, src InfluenceSource) float32 {
 		}
 		return float32(f)
 	}
+}
+
+func edgeTraversable(e navInfEdge, includeOffMesh bool, filter pathfind3d.NavFilter) bool {
+	if e.offMesh {
+		return includeOffMesh && filter.Allows(e.area, e.filterFlags)
+	}
+	if e.flags != 0 {
+		return edgeFlagsAllowed(e.flags, filter)
+	}
+	return true
 }
 
 func edgeFlagsAllowed(raw uint32, filter pathfind3d.NavFilter) bool {

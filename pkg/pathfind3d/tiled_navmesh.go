@@ -1809,16 +1809,19 @@ func (tm *TiledNavMesh) PolygonFlags(ref NavPolyRef) NavFlags {
 // TiledNavLink describes a traversable 3D portal edge or off-mesh link from one
 // polygon in a TiledNavMesh to another. For shared-edge portals (OffMesh == false),
 // Left and Right are the portal endpoints; for off-mesh links, Left and Right hold
-// the entry point and End holds the exit point.
+// the entry point, End holds the exit point, and Area and FilterFlags hold the
+// off-mesh link's NavFilter metadata.
 type TiledNavLink struct {
-	Neighbor NavPolyRef
-	Left     math3d.Vec3
-	Right    math3d.Vec3
-	End      math3d.Vec3
-	Flags    uint32
-	Cost     float32
-	LinkID   int
-	OffMesh  bool
+	Neighbor    NavPolyRef
+	Left        math3d.Vec3
+	Right       math3d.Vec3
+	End         math3d.Vec3
+	Flags       uint32
+	Area        NavArea
+	FilterFlags NavFlags
+	Cost        float32
+	LinkID      int
+	OffMesh     bool
 }
 
 // PolygonCenter returns the 3D centroid of ref, or false if ref is stale or invalid.
@@ -1880,15 +1883,22 @@ func (tm *TiledNavMesh) AppendLinks(dst []TiledNavLink, ref NavPolyRef) []TiledN
 		if toSlot == nil {
 			continue
 		}
+		var area NavArea
+		var filterFlags NavFlags
+		if l.offMesh {
+			_, area, filterFlags, _ = tm.offMeshMeta(l)
+		}
 		dst = append(dst, TiledNavLink{
-			Neighbor: NavPolyRef{Tile: toSlot.coord, Poly: l.toPoly, Salt: toSlot.salt},
-			Left:     l.left,
-			Right:    l.right,
-			End:      l.endPos,
-			Flags:    l.flags,
-			Cost:     float32(l.cost),
-			LinkID:   l.linkID,
-			OffMesh:  l.offMesh,
+			Neighbor:    NavPolyRef{Tile: toSlot.coord, Poly: l.toPoly, Salt: toSlot.salt},
+			Left:        l.left,
+			Right:       l.right,
+			End:         l.endPos,
+			Flags:       l.flags,
+			Area:        area,
+			FilterFlags: filterFlags,
+			Cost:        float32(l.cost),
+			LinkID:      l.linkID,
+			OffMesh:     l.offMesh,
 		})
 	}
 	return dst
