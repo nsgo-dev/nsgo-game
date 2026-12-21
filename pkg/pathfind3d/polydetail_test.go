@@ -308,3 +308,240 @@ func TestTiledNavMeshCarvingPreservesPolyDetailAndLinksTJunctions(t *testing.T) 
 		t.Fatalf("expected restored tile to return to 1 coarse polygon, got %d", tm.PolygonCount())
 	}
 }
+
+func TestInvalidPolyDetailSanitizationAndFallback(t *testing.T) {
+	baseVerts := []math3d.Vec3{
+		{X: 0, Y: 2, Z: 0},
+		{X: 0, Y: 2, Z: 10},
+		{X: 10, Y: 2, Z: 10},
+		{X: 10, Y: 2, Z: 0},
+	}
+	nan := float32(math.NaN())
+	posInf := float32(math.Inf(1))
+	negInf := float32(math.Inf(-1))
+
+	invalidDetails := []struct {
+		name   string
+		detail *pathfind3d.PolyDetail
+	}{
+		{
+			name: "out_of_range_indices",
+			detail: &pathfind3d.PolyDetail{
+				Vertices:  []math3d.Vec3{{X: 5, Y: 4, Z: 5}},
+				Triangles: [][3]int{{0, 1, 99}, {-1, 0, 2}},
+			},
+		},
+		{
+			name: "degenerate_zero_area_tris",
+			detail: &pathfind3d.PolyDetail{
+				Vertices:  []math3d.Vec3{{X: 5, Y: 5, Z: 0}}, // collinear with (0,2,0)-(10,2,0)
+				Triangles: [][3]int{{0, 0, 1}, {0, 4, 3}},
+			},
+		},
+		{
+			name: "non_finite_detail_vertices",
+			detail: &pathfind3d.PolyDetail{
+				Vertices: []math3d.Vec3{
+					{X: 5, Y: nan, Z: 5},
+					{X: 5, Y: posInf, Z: 5},
+					{X: 5, Y: negInf, Z: 5},
+				},
+				Triangles: [][3]int{{0, 1, 4}, {1, 2, 5}, {2, 3, 6}},
+			},
+		},
+		{
+			name: "empty_triangles",
+			detail: &pathfind3d.PolyDetail{
+				Vertices:  []math3d.Vec3{{X: 5, Y: 9, Z: 5}},
+				Triangles: nil,
+			},
+		},
+	}
+
+	for _, tc := range invalidDetails {
+		t.Run(tc.name, func(t *testing.T) {
+			// Direct NavPoly evaluation must fall back cleanly to the supporting plane (Y=2).
+			manualPoly := pathfind3d.NavPoly{
+				Vertices: baseVerts,
+				Normal:   math3d.Vec3{X: 0, Y: 1, Z: 0},
+				PlaneD:   -2,
+				Bounds: math3d.AABB{
+					Min: math3d.Vec3{X: 0, Y: 2, Z: 0},
+					Max: math3d.Vec3{X: 10, Y: 2, Z: 10},
+				},
+				Detail: tc.detail,
+			}
+			yDetail, ok := pathfind3d.DetailHeightAt(&manualPoly, 5, 5)
+			if !ok || math.IsNaN(float64(yDetail)) || math.IsInf(float64(yDetail), 0) || math.Abs(float64(yDetail-2)) > 1e-4 {
+				t.Fatalf("DetailHeightAt fallback got (%v, %v), want (2, true)", yDetail, ok)
+			}
+			yHeight := manualPoly.HeightAt(5, 5)
+			if math.IsNaN(float64(yHeight)) || math.IsInf(float64(yHeight), 0) || math.Abs(float64(yHeight-2)) > 1e-4 {
+				t.Fatalf("HeightAt fallback got %v, want 2", yHeight)
+			}
+			if _, okOut := pathfind3d.DetailHeightAt(&manualPoly, 25, 25); okOut {
+				t.Fatal("DetailHeightAt unexpectedly succeeded outside polygon")
+			}
+
+			// BuildNavMeshWithAreas and BakeNavTile must sanitize invalid detail triangles cleanly.
+			input := pathfind3d.NavPolygonInput{
+				Vertices: baseVerts,
+				Area:     pathfind3d.NavAreaDefault,
+				Flags:    pathfind3d.NavFlagWalk,
+				Detail:   tc.detail,
+			}
+			nm := pathfind3d.BuildNavMeshWithAreas([]pathfind3d.NavPolygonInput{input}, math3d.DegToRad(45))
+			if len(nm.Polys) != 1 {
+				t.Fatalf("expected 1 sanitized polygon in NavMesh, got %d", len(nm.Polys))
+			}
+			if nm.Polys[0].Detail != nil {
+				t.Fatalf("expected invalid PolyDetail to be sanitized to nil in NavMesh, got %+v", nm.Polys[0].Detail)
+			}
+			if h, okH := nm.GetPolyHeight(0, 5, 5); !okH || math.Abs(float64(h-2)) > 1e-4 {
+				t.Fatalf("NavMesh.GetPolyHeight got (%v, %v), want (2, true)", h, okH)
+			}
+
+			tile := pathfind3d.BakeNavTile(world3d.ChunkCoord{X: 0, Z: 0}, 16, math3d.Vec3{}, []pathfind3d.NavPolygonInput{input}, math3d.DegToRad(45))
+			tm := pathfind3d.NewTiledNavMesh(pathfind3d.TiledNavMeshConfig{TileSize: 16})
+			tm.SetTile(world3d.ChunkCoord{X: 0, Z: 0}, tile)
+			if tm.PolygonCount() != 1 {
+				t.Fatalf("expected 1 sanitized polygon in TiledNavMesh, got %d", tm.PolygonCount())
+			}
+			np, ref, okN := tm.NearestPoint(math3d.Vec3{X: 5, Y: 2, Z: 5}, math3d.Vec3{X: 2, Y: 2, Z: 2})
+			if !okN || math.Abs(float64(np.Y-2)) > 1e-4 {
+				t.Fatalf("TiledNavMesh.NearestPoint got (%v, %v, %v), want Y=2", np, ref, okN)
+			}
+		})
+	}
+}
+
+func TestTiledNavMeshCarvingMarkOverlappingAndValleyPolyDetail(t *testing.T) {
+	// 1) Valley / depression PolyDetail: outer rim at Y=2.0, interior center depressed to Y=-1.5.
+	valley := makeHillQuad(0, 0, 16, 2.0, -1.5)
+	nm := pathfind3d.BuildNavMeshWithAreas([]pathfind3d.NavPolygonInput{valley}, math3d.DegToRad(45))
+	if len(nm.Polys) != 1 {
+		t.Fatalf("expected 1 valley polygon, got %d", len(nm.Polys))
+	}
+	if nm.Polys[0].Bounds.Min.Y > -1.49 {
+		t.Fatalf("NavMesh valley Bounds.Min.Y=%v, want <= -1.5", nm.Polys[0].Bounds.Min.Y)
+	}
+	nearNM, _, okNM := nm.NearestPoint(math3d.Vec3{X: 8, Y: -3, Z: 8}, math3d.Vec3{X: 2, Y: 3, Z: 2})
+	if !okNM || math.Abs(float64(nearNM.Y-(-1.5))) > 0.05 {
+		t.Fatalf("NavMesh valley NearestPoint from below got %v, want Y=-1.5", nearNM)
+	}
+
+	tm := pathfind3d.NewTiledNavMesh(pathfind3d.TiledNavMeshConfig{TileSize: 16})
+	tile := pathfind3d.BakeNavTile(world3d.ChunkCoord{X: 0, Z: 0}, 16, math3d.Vec3{}, []pathfind3d.NavPolygonInput{valley}, math3d.DegToRad(45))
+	tm.SetTile(world3d.ChunkCoord{X: 0, Z: 0}, tile)
+	nearTM, refTM, okTM := tm.NearestPoint(math3d.Vec3{X: 8, Y: -3, Z: 8}, math3d.Vec3{X: 2, Y: 3, Z: 2})
+	if !okTM || math.Abs(float64(nearTM.Y-(-1.5))) > 0.05 {
+		t.Fatalf("TiledNavMesh valley NearestPoint from below got %v (ref=%v), want Y=-1.5", nearTM, refTM)
+	}
+
+	// Non-overlapping obstacle outside the tile/polygon footprint should keep the single polygon intact.
+	outsideObs := pathfind3d.NavBoxObstacle(math3d.Vec3{X: 16.5, Y: -5, Z: 16.5}, math3d.Vec3{X: 18, Y: 5, Z: 18})
+	outID, ok := tm.AddObstacle(outsideObs)
+	if !ok {
+		t.Fatal("AddObstacle outside failed")
+	}
+	if tm.PolygonCount() != 1 {
+		t.Fatalf("non-overlapping obstacle split polygon: got %d, want 1", tm.PolygonCount())
+	}
+	tm.RemoveObstacle(outID)
+
+	// 2) NavObstacleMark on PolyDetail: mark [6,10]x[6,10] with a custom area while preserving valley elevation.
+	markArea := pathfind3d.NavArea(5)
+	markObs := pathfind3d.NavBoxObstacle(math3d.Vec3{X: 6, Y: -3, Z: 6}, math3d.Vec3{X: 10, Y: 4, Z: 10})
+	markObs.Mode = pathfind3d.NavObstacleMark
+	markObs.Area = markArea
+	markID, ok := tm.AddObstacle(markObs)
+	if !ok {
+		t.Fatal("AddObstacle NavObstacleMark failed")
+	}
+	// Default filter allows markArea and still evaluates exact valley height (-1.5 at center).
+	centerRef, ok := tm.FindPolygon(math3d.Vec3{X: 8, Y: -1.5, Z: 8})
+	if !ok {
+		t.Fatal("marked valley center not found under DefaultNavFilter")
+	}
+	if h, okH := tm.GetPolyHeight(centerRef, 8, 8); !okH || math.Abs(float64(h-(-1.5))) > 0.05 {
+		t.Fatalf("marked valley center GetPolyHeight got (%v, %v), want (-1.5, true)", h, okH)
+	}
+	// A filter excluding markArea must detour around the marked zone while preserving valley elevation.
+	blockMark := pathfind3d.DefaultNavFilter()
+	blockMark.SetAreaCost(markArea, 0)
+	start := math3d.Vec3{X: 2, Y: hillExactY(0, 0, 16, 2.0, -1.5, 2, 8), Z: 8}
+	goal := math3d.Vec3{X: 14, Y: hillExactY(0, 0, 16, 2.0, -1.5, 14, 8), Z: 8}
+	resMark := tm.FindPathWithFilterAndOptions(start, goal, blockMark, pathfind.PathOptions{})
+	if !resMark.Found || len(resMark.Path) < 3 {
+		t.Fatalf("expected detour around marked valley zone, got %+v", resMark)
+	}
+	for _, pt := range resMark.Path {
+		if pt.X > 6.05 && pt.X < 9.95 && pt.Z > 6.05 && pt.Z < 9.95 {
+			t.Fatalf("path entered cost-blocked marked area at %v", pt)
+		}
+		wantY := hillExactY(0, 0, 16, 2.0, -1.5, pt.X, pt.Z)
+		if math.Abs(float64(pt.Y-wantY)) > 0.08 {
+			t.Fatalf("marked valley path waypoint %v has Y=%v, want %v", pt, pt.Y, wantY)
+		}
+	}
+	tm.RemoveObstacle(markID)
+
+	// 3) Multiple overlapping obstacles carving the same PolyDetail polygon.
+	obsA, ok := tm.AddObstacle(pathfind3d.NavBoxObstacle(math3d.Vec3{X: 4, Y: -3, Z: 4}, math3d.Vec3{X: 9, Y: 4, Z: 9}))
+	if !ok {
+		t.Fatal("AddObstacle A failed")
+	}
+	obsB, ok := tm.AddObstacle(pathfind3d.NavBoxObstacle(math3d.Vec3{X: 7, Y: -3, Z: 7}, math3d.Vec3{X: 12, Y: 4, Z: 12}))
+	if !ok {
+		t.Fatal("AddObstacle B failed")
+	}
+	resCarve := tm.FindPathWithOptions(start, goal, pathfind.PathOptions{})
+	if !resCarve.Found || len(resCarve.Path) < 3 {
+		t.Fatalf("expected valid path around overlapping obstacles, got %+v", resCarve)
+	}
+	for _, pt := range resCarve.Path {
+		if (pt.X > 4.05 && pt.X < 8.95 && pt.Z > 4.05 && pt.Z < 8.95) ||
+			(pt.X > 7.05 && pt.X < 11.95 && pt.Z > 7.05 && pt.Z < 11.95) {
+			t.Fatalf("path entered overlapping carved obstacle at %v", pt)
+		}
+		wantY := hillExactY(0, 0, 16, 2.0, -1.5, pt.X, pt.Z)
+		if math.Abs(float64(pt.Y-wantY)) > 0.08 {
+			t.Fatalf("multi-carved valley waypoint %v has Y=%v, want %v", pt, pt.Y, wantY)
+		}
+	}
+	tm.RemoveObstacle(obsA)
+	tm.RemoveObstacle(obsB)
+}
+
+func TestRandomPointAroundDetailFallbackStaysOnSurface(t *testing.T) {
+	// Steep 40x40 hill detail polygon with tiny query radius so rejection sampling exercises the bisection fallback.
+	hill := makeHillQuad(0, 0, 40, 0, 6.0)
+	nm := pathfind3d.BuildNavMeshWithAreas([]pathfind3d.NavPolygonInput{hill}, math3d.DegToRad(45))
+	tm := pathfind3d.BuildTiledNavMeshWithAreas([]pathfind3d.NavPolygonInput{hill}, math3d.DegToRad(45), 40)
+
+	center := math3d.Vec3{X: 15, Y: hillExactY(0, 0, 40, 0, 6.0, 15, 15), Z: 15}
+	const radius float32 = 0.05
+	for seed := uint64(1); seed <= 30; seed++ {
+		pNM, idx, ok := nm.RandomPointAround(center, radius, random.New(seed))
+		if !ok {
+			t.Fatalf("seed %d: NavMesh.RandomPointAround failed", seed)
+		}
+		if d := pNM.Sub(center).Len(); d > radius+1e-3 {
+			t.Fatalf("seed %d: NavMesh point %v exceeded radius %v (dist=%v)", seed, pNM, radius, d)
+		}
+		if h, okH := nm.GetPolyHeight(idx, pNM.X, pNM.Z); !okH || math.Abs(float64(pNM.Y-h)) > 1e-3 {
+			t.Fatalf("seed %d: NavMesh point %v off detail surface (h=%v, ok=%v)", seed, pNM, h, okH)
+		}
+
+		pTM, ref, ok := tm.RandomPointAround(center, radius, random.New(seed))
+		if !ok {
+			t.Fatalf("seed %d: TiledNavMesh.RandomPointAround failed", seed)
+		}
+		if d := pTM.Sub(center).Len(); d > radius+1e-3 {
+			t.Fatalf("seed %d: TiledNavMesh point %v exceeded radius %v (dist=%v)", seed, pTM, radius, d)
+		}
+		if h, okH := tm.GetPolyHeight(ref, pTM.X, pTM.Z); !okH || math.Abs(float64(pTM.Y-h)) > 1e-3 {
+			t.Fatalf("seed %d: TiledNavMesh point %v off detail surface (h=%v, ok=%v)", seed, pTM, h, okH)
+		}
+	}
+}

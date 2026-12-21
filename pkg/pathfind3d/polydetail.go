@@ -141,7 +141,11 @@ func detailVertexAt(poly *NavPoly, idx int) (math3d.Vec3, bool) {
 		return math3d.Vec3{}, false
 	}
 	if idx < n {
-		return poly.Vertices[idx], true
+		v := poly.Vertices[idx]
+		if !isFiniteVec3(v) {
+			return math3d.Vec3{}, false
+		}
+		return v, true
 	}
 	if poly.Detail == nil {
 		return math3d.Vec3{}, false
@@ -150,7 +154,11 @@ func detailVertexAt(poly *NavPoly, idx int) (math3d.Vec3, bool) {
 	if ei >= len(poly.Detail.Vertices) {
 		return math3d.Vec3{}, false
 	}
-	return poly.Detail.Vertices[ei], true
+	v := poly.Detail.Vertices[ei]
+	if !isFiniteVec3(v) {
+		return math3d.Vec3{}, false
+	}
+	return v, true
 }
 
 func detailTriVerts(poly *NavPoly, tri [3]int) (a, b, c math3d.Vec3, ok bool) {
@@ -211,7 +219,10 @@ func detailHeightAtRaw(poly *NavPoly, x, z float32) (y float32, edgeDistSq float
 				w2 /= sum
 			}
 			hy := float64(w0*float64(a.Y)) + float64(w1*float64(b.Y)) + float64(w2*float64(c.Y))
-			return float32(hy), 0, true
+			hy32 := float32(hy)
+			if isFinite32(hy32) {
+				return hy32, 0, true
+			}
 		}
 	}
 
@@ -221,7 +232,7 @@ func detailHeightAtRaw(poly *NavPoly, x, z float32) (y float32, edgeDistSq float
 	found := false
 	for _, tri := range poly.Detail.Triangles {
 		a, b, c, valid := detailTriVerts(poly, tri)
-		if !valid {
+		if !valid || math.Abs(orientXZ64(a, b, c)) <= 1e-12 {
 			continue
 		}
 		edges := [3][2]math3d.Vec3{{a, b}, {b, c}, {c, a}}
@@ -239,14 +250,15 @@ func detailHeightAtRaw(poly *NavPoly, x, z float32) (y float32, edgeDistSq float
 			cz := az + float64(ez*t)
 			dx, dz := px-cx, pz-cz
 			d2 := float64(dx*dx) + float64(dz*dz)
-			if d2 < bestDistSq {
+			candY := float64(e[0].Y) + float64(t*float64(e[1].Y-e[0].Y))
+			if d2 < bestDistSq && isFinite32(float32(candY)) {
 				bestDistSq = d2
-				bestY = float64(e[0].Y) + float64(t*float64(e[1].Y-e[0].Y))
+				bestY = candY
 				found = true
 			}
 		}
 	}
-	if !found {
+	if !found || !isFinite32(float32(bestY)) {
 		return 0, 0, false
 	}
 	return float32(bestY), bestDistSq, true
@@ -255,7 +267,8 @@ func detailHeightAtRaw(poly *NavPoly, x, z float32) (y float32, edgeDistSq float
 // DetailHeightAt evaluates the exact 3D surface height of poly at (x, z), matching Detour's
 // dtNavMesh::getPolyHeight: when poly carries a PolyDetail height mesh, it tests detail triangles
 // in XZ with barycentric Y interpolation and falls back to the closest detail edge on boundaries;
-// when poly has no detail mesh, it evaluates poly's supporting plane for points inside poly.
+// when poly has no detail mesh (or all detail triangles are invalid/degenerate), it evaluates
+// poly's supporting plane for points inside poly.
 //
 // Returns (0, false) if poly is nil, (x, z) is non-finite, or (x, z) lies outside poly's XZ footprint.
 func DetailHeightAt(poly *NavPoly, x, z float32) (float32, bool) {
@@ -263,14 +276,13 @@ func DetailHeightAt(poly *NavPoly, x, z float32) (float32, bool) {
 		return 0, false
 	}
 	if poly.Detail != nil && len(poly.Detail.Triangles) > 0 {
-		y, edgeDistSq, ok := detailHeightAtRaw(poly, x, z)
-		if !ok {
+		if y, edgeDistSq, ok := detailHeightAtRaw(poly, x, z); ok {
+			if edgeDistSq == 0 || edgeDistSq <= float64(sharedEdgeEps)*float64(sharedEdgeEps) || poly.ContainsXZ(x, z) {
+				return y, true
+			}
 			return 0, false
 		}
-		if edgeDistSq == 0 || edgeDistSq <= float64(sharedEdgeEps)*float64(sharedEdgeEps) || poly.ContainsXZ(x, z) {
-			return y, true
-		}
-		return 0, false
+		// Fall through to the supporting plane when detail data has no valid triangles.
 	}
 	if !poly.ContainsXZ(x, z) {
 		return 0, false
@@ -278,7 +290,11 @@ func DetailHeightAt(poly *NavPoly, x, z float32) (float32, bool) {
 	if math.Abs(float64(poly.Normal.Y)) < 1e-7 {
 		return 0, false
 	}
-	return poly.planeHeightAt(x, z), true
+	y := poly.planeHeightAt(x, z)
+	if !isFinite32(y) {
+		return 0, false
+	}
+	return y, true
 }
 
 // DetailHeightAt evaluates the exact 3D surface height of p at (x, z) using its PolyDetail height
@@ -690,6 +706,10 @@ func clipDetailToConvexXZ(
 	parentDetail *PolyDetail,
 	subXZ []vec2XZ,
 ) (verts []math3d.Vec3, detail *PolyDetail, pl plane3D, minY, maxY float32) {
+	nSub := len(subXZ)
+	if nSub < 3 {
+		return nil, nil, parentPlane, 0, 0
+	}
 	parentPoly := NavPoly{
 		Vertices: parentVerts,
 		Normal:   parentPlane.normal,
@@ -697,7 +717,6 @@ func clipDetailToConvexXZ(
 		Detail:   parentDetail,
 	}
 
-	nSub := len(subXZ)
 	verts = make([]math3d.Vec3, nSub)
 	minY, maxY = float32(math.Inf(1)), float32(math.Inf(-1))
 	for i, p := range subXZ {
@@ -746,8 +765,6 @@ func clipDetailToConvexXZ(
 		}
 		idx := nSub + len(extra)
 		extra = append(extra, v)
-		minY = min(minY, v.Y)
-		maxY = max(maxY, v.Y)
 		return idx
 	}
 
@@ -830,24 +847,48 @@ func clipDetailToConvexXZ(
 		return verts, nil, pl, minY, maxY
 	}
 
-	// Drop detail if the clipped sub-polygon is completely planar within 1e-4.
+	// Compact extra vertices strictly to those referenced by surviving non-degenerate triangles.
+	extraRemap := make([]int, len(extra))
+	for i := range extraRemap {
+		extraRemap[i] = -1
+	}
+	compactExtra := make([]math3d.Vec3, 0, len(extra))
+	for ti := range tris {
+		for k := range 3 {
+			idx := tris[ti][k]
+			if idx < nSub {
+				continue
+			}
+			ei := idx - nSub
+			if extraRemap[ei] < 0 {
+				extraRemap[ei] = nSub + len(compactExtra)
+				compactExtra = append(compactExtra, extra[ei])
+			}
+			tris[ti][k] = extraRemap[ei]
+		}
+	}
+	extra = compactExtra
+
+	// Recompute Y bounds and planarity strictly over outer verts + surviving detail verts.
+	vertsMinY, vertsMaxY := float32(math.Inf(1)), float32(math.Inf(-1))
 	nonPlanar := false
 	for _, v := range verts {
-		if math.Abs(float64(v.Y-pl.heightAt(float64(v.X), float64(v.Z)))) > 1e-4 {
+		vertsMinY = min(vertsMinY, v.Y)
+		vertsMaxY = max(vertsMaxY, v.Y)
+		if !nonPlanar && math.Abs(float64(v.Y-pl.heightAt(float64(v.X), float64(v.Z)))) > 1e-4 {
 			nonPlanar = true
-			break
+		}
+	}
+	minY, maxY = vertsMinY, vertsMaxY
+	for _, v := range extra {
+		minY = min(minY, v.Y)
+		maxY = max(maxY, v.Y)
+		if !nonPlanar && math.Abs(float64(v.Y-pl.heightAt(float64(v.X), float64(v.Z)))) > 1e-4 {
+			nonPlanar = true
 		}
 	}
 	if !nonPlanar {
-		for _, v := range extra {
-			if math.Abs(float64(v.Y-pl.heightAt(float64(v.X), float64(v.Z)))) > 1e-4 {
-				nonPlanar = true
-				break
-			}
-		}
-	}
-	if !nonPlanar {
-		return verts, nil, pl, minY, maxY
+		return verts, nil, pl, vertsMinY, vertsMaxY
 	}
 	return verts, &PolyDetail{Vertices: extra, Triangles: tris}, pl, minY, maxY
 }
