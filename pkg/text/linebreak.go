@@ -108,6 +108,8 @@ type LineLayout struct {
 
 	// lineDirs holds the UAX #9 P2/P3 base direction of the paragraph each line in Lines came from.
 	lineDirs []l10n.Direction
+	// lineSoftBreak reports whether line i ended with a soft wrap break (eligible for AlignJustify).
+	lineSoftBreak []bool
 }
 
 func (l LineLayout) lineDir(i int) l10n.Direction {
@@ -115,6 +117,13 @@ func (l LineLayout) lineDir(i int) l10n.Direction {
 		return l.lineDirs[i]
 	}
 	return l10n.DirLTR
+}
+
+func (l LineLayout) lineCanJustify(i int) bool {
+	if i >= 0 && i < len(l.lineSoftBreak) {
+		return l.lineSoftBreak[i]
+	}
+	return false
 }
 
 // runeSegment is a [start, end) rune range in a paragraph representing one atomic break unit.
@@ -353,6 +362,7 @@ func LayoutLines(s string, opts LineLayoutOptions, measure func(string) float32)
 
 	var lines []string
 	var lineDirs []l10n.Direction
+	var lineSoftBreak []bool
 	overflow := false
 
 	for _, para := range paragraphs {
@@ -360,6 +370,7 @@ func LayoutLines(s string, opts LineLayoutOptions, measure func(string) float32)
 		if para == "" {
 			lines = append(lines, "")
 			lineDirs = append(lineDirs, paraDir)
+			lineSoftBreak = append(lineSoftBreak, false)
 			continue
 		}
 		if opts.MaxWidth <= 0 || effectiveWrap == WrapNone {
@@ -369,21 +380,24 @@ func LayoutLines(s string, opts LineLayoutOptions, measure func(string) float32)
 			}
 			lines = append(lines, clean)
 			lineDirs = append(lineDirs, paraDir)
+			lineSoftBreak = append(lineSoftBreak, false)
 			continue
 		}
 		if effectiveWrap == WrapArbitrary {
 			wrapped := wrapParagraphArbitrary(para, opts.MaxWidth, measure)
 			lines = append(lines, wrapped...)
-			for range wrapped {
+			for i := range wrapped {
 				lineDirs = append(lineDirs, paraDir)
+				lineSoftBreak = append(lineSoftBreak, i+1 < len(wrapped))
 			}
 			continue
 		}
-		wrapped, paraOver := wrapParagraphUAX14(para, opts.MaxWidth, effectiveWrap, opts.LineBreak, measure)
+		wrapped, wrappedSoft, paraOver := wrapParagraphUAX14(para, opts.MaxWidth, effectiveWrap, opts.LineBreak, measure)
 		if paraOver {
 			overflow = true
 		}
 		lines = append(lines, wrapped...)
+		lineSoftBreak = append(lineSoftBreak, wrappedSoft...)
 		for range wrapped {
 			lineDirs = append(lineDirs, paraDir)
 		}
@@ -394,6 +408,7 @@ func LayoutLines(s string, opts LineLayoutOptions, measure func(string) float32)
 	if opts.MaxLines > 0 && len(lines) > opts.MaxLines {
 		lines = lines[:opts.MaxLines]
 		lineDirs = lineDirs[:opts.MaxLines]
+		lineSoftBreak = lineSoftBreak[:opts.MaxLines]
 		overflow = true
 		hadMoreLines = true
 	}
@@ -408,6 +423,7 @@ func LayoutLines(s string, opts LineLayoutOptions, measure func(string) float32)
 				truncated = true
 				lastIdx := len(lines) - 1
 				lines[lastIdx] = ellipsizeLine(lines[lastIdx], opts.MaxWidth, opts.Overrun, opts.LineBreak, ellipsis, true, measure)
+				lineSoftBreak[lastIdx] = false
 			}
 		}
 		if opts.MaxWidth > 0 {
@@ -420,6 +436,7 @@ func LayoutLines(s string, opts LineLayoutOptions, measure func(string) float32)
 					} else {
 						lines[i] = ellipsizeLine(line, opts.MaxWidth, opts.Overrun, opts.LineBreak, ellipsis, false, measure)
 					}
+					lineSoftBreak[i] = false
 				}
 			}
 		}
@@ -435,11 +452,12 @@ func LayoutLines(s string, opts LineLayoutOptions, measure func(string) float32)
 		overflow = true
 	}
 	return LineLayout{
-		Lines:        lines,
-		MaxLineWidth: maxW,
-		Truncated:    truncated,
-		Overflow:     overflow,
-		lineDirs:     lineDirs,
+		Lines:         lines,
+		MaxLineWidth:  maxW,
+		Truncated:     truncated,
+		Overflow:      overflow,
+		lineDirs:      lineDirs,
+		lineSoftBreak: lineSoftBreak,
 	}
 }
 
@@ -471,14 +489,15 @@ func wrapParagraphArbitrary(para string, maxWidth float32, measure func(string) 
 	return lines
 }
 
-func wrapParagraphUAX14(para string, maxWidth float32, wrap Wrap, style LineBreakStyle, measure func(string) float32) ([]string, bool) {
+func wrapParagraphUAX14(para string, maxWidth float32, wrap Wrap, style LineBreakStyle, measure func(string) float32) ([]string, []bool, bool) {
 	runes := []rune(para)
 	segs := segmentRunes(runes, style)
 	if len(segs) == 0 {
-		return []string{""}, false
+		return []string{""}, []bool{false}, false
 	}
 
 	var lines []string
+	var softBreaks []bool
 	var curRaw string
 	overflow := false
 	isFirstLine := true
@@ -486,6 +505,7 @@ func wrapParagraphUAX14(para string, maxWidth float32, wrap Wrap, style LineBrea
 	flushLine := func(softBreak bool) {
 		vis := visibleLine(curRaw, softBreak)
 		lines = append(lines, vis)
+		softBreaks = append(softBreaks, softBreak)
 		curRaw = ""
 		isFirstLine = false
 	}
@@ -572,6 +592,7 @@ func wrapParagraphUAX14(para string, maxWidth float32, wrap Wrap, style LineBrea
 			pieces := splitWordByGrapheme(body, maxWidth, measure)
 			for i := 0; i < len(pieces)-1; i++ {
 				lines = append(lines, pieces[i])
+				softBreaks = append(softBreaks, true)
 				isFirstLine = false
 			}
 			curRaw = pieces[len(pieces)-1] + trailing
@@ -586,9 +607,10 @@ func wrapParagraphUAX14(para string, maxWidth float32, wrap Wrap, style LineBrea
 		vis := visibleLine(curRaw, false)
 		if vis != "" || len(lines) == 0 {
 			lines = append(lines, vis)
+			softBreaks = append(softBreaks, false)
 		}
 	}
-	return lines, overflow
+	return lines, softBreaks, overflow
 }
 
 func splitWordByGrapheme(word string, maxWidth float32, measure func(string) float32) []string {

@@ -180,6 +180,9 @@ func (l RichLayout) CaretAt(pos core.Point) int {
 		return 0
 	}
 	px, py := float32(pos.X), float32(pos.Y)
+	if l.vertical {
+		return l.caretAtVertical(px, py)
+	}
 
 	// Find vertical bounds of all cells to clamp above-first / below-last.
 	minY := float32(l.glyphCells[0].bounds.Origin.Y)
@@ -271,6 +274,86 @@ func (l RichLayout) CaretAt(pos core.Point) int {
 		return best.runeStart
 	}
 	if best.rtl {
+		return best.runeStart
+	}
+	return best.runeEnd
+}
+
+func (l RichLayout) caretAtVertical(px, py float32) int {
+	// Columns run right-to-left (column 0 has the largest X).
+	minX := float32(l.glyphCells[0].bounds.Origin.X)
+	maxRight := minX + float32(l.glyphCells[0].bounds.Size.Width)
+	for _, c := range l.glyphCells[1:] {
+		cx := float32(c.bounds.Origin.X)
+		cr := cx + float32(c.bounds.Size.Width)
+		if cx < minX {
+			minX = cx
+		}
+		if cr > maxRight {
+			maxRight = cr
+		}
+	}
+	if px > maxRight {
+		return 0
+	}
+	if px < minX {
+		return l.plainRuneCount
+	}
+
+	var colCells []richGlyphCell
+	for _, c := range l.glyphCells {
+		cx := float32(c.bounds.Origin.X)
+		cr := cx + float32(c.bounds.Size.Width)
+		if px >= cx && px < cr {
+			colCells = append(colCells, c)
+		}
+	}
+	if len(colCells) == 0 {
+		bestDist := float32(math.Inf(1))
+		bestX := float32(0)
+		for _, c := range l.glyphCells {
+			cx := float32(c.bounds.Origin.X)
+			cw := float32(c.bounds.Size.Width)
+			dist := float32(math.Abs(float64(px - (cx + cw*0.5))))
+			if dist < bestDist {
+				bestDist = dist
+				bestX = cx
+			}
+		}
+		for _, c := range l.glyphCells {
+			if nearCoord32(float32(c.bounds.Origin.X), bestX) {
+				colCells = append(colCells, c)
+			}
+		}
+	}
+	if len(colCells) == 0 {
+		return 0
+	}
+	best := colCells[0]
+	bestDist := float32(math.Inf(1))
+	for _, c := range colCells {
+		cy := float32(c.bounds.Origin.Y)
+		cb := cy + float32(c.bounds.Size.Height)
+		if py >= cy && py < cb {
+			mid := cy + float32(c.bounds.Size.Height)*0.5
+			if py < mid {
+				return c.runeStart
+			}
+			return c.runeEnd
+		}
+		var dist float32
+		if py < cy {
+			dist = cy - py
+		} else {
+			dist = py - cb
+		}
+		if dist < bestDist {
+			bestDist = dist
+			best = c
+		}
+	}
+	cy := float32(best.bounds.Origin.Y)
+	if py < cy {
 		return best.runeStart
 	}
 	return best.runeEnd

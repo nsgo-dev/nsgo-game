@@ -492,6 +492,12 @@ type TextDrawParams struct {
 	Baseline core.TextBaseline
 	// MaxWidth is the available inner text width in points when > 0.
 	MaxWidth float32
+	// MaxHeight is the available inner text height in points when > 0.
+	MaxHeight float32
+	// FitToBox enables deterministic auto-shrink to fit (MaxWidth, MaxHeight).
+	FitToBox bool
+	// MinScale sets the lower scale factor bound for FitToBox relative to Font.Size.
+	MinScale float32
 	// Wrap is the widget's wrapping mode (WrapDefault and WrapNone draw a single line).
 	Wrap text.Wrap
 	// Overrun is the widget's truncation policy when text exceeds MaxWidth or MaxLines.

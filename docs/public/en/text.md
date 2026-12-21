@@ -50,8 +50,12 @@ font.Draw(d, "PRESS START TO CONTINUE", 160, 120, text.Options{
 
 | Field | Behavior |
 | --- | --- |
-| `MaxWidth` | When `> 0`, wraps lines to fit within `MaxWidth` points and aligns `AlignCenter`/`AlignRight`/`AlignStart`/`AlignEnd` inside `[x, x+MaxWidth]`. When `<= 0`, aligns relative to `x` directly (centered at `x`, or right edge at `x`). |
-| `Align` | `AlignLeft` (default), `AlignCenter`, `AlignRight`, `AlignStart` (left in LTR paragraphs, right in RTL paragraphs), or `AlignEnd` (right in LTR paragraphs, left in RTL paragraphs). |
+| `MaxWidth` | When `> 0`, wraps lines to fit within `MaxWidth` points and aligns `AlignCenter`/`AlignRight`/`AlignStart`/`AlignEnd`/`AlignJustify` inside `[x, x+MaxWidth]`. When `<= 0`, aligns relative to `x` directly (centered at `x`, or right edge at `x`). |
+| `MaxHeight`, `FitToBox`, `MinScale` | When `FitToBox` is true and `MaxWidth > 0` or `MaxHeight > 0`, deterministically scales overflowing text down within `[MinScale, Scale]` to fit the box, falling back to `Overrun` at `MinScale` (`MinScale <= 0` defaults to 10% of `Scale`). |
+| `Align` | `AlignLeft` (default), `AlignCenter`, `AlignRight`, `AlignStart` (left in LTR, right in RTL), `AlignEnd` (right in LTR, left in RTL), or `AlignJustify` (flushes both margins on non-final wrapped lines across spaces or CJK character gaps while keeping final lines aligned to `AlignStart`). |
+| `TabWidth`, `TabStops` | Advances `'\t'` to the next explicit stop in `TabStops`, or the next multiple of `TabWidth` (defaulting to four space widths), consistently across measure, wrap, layout, and draw. |
+| `Gradient` | Optional `*TextGradient` (`VerticalGradient`, `HorizontalGradient`, `LinearGradient`) applying a multi-stop linear fill across the text block or per line (`PerLine`). |
+| `WritingMode` | `WritingHorizontal` (default) or `WritingVerticalRL` (top-to-bottom, right-to-left vertical CJK columns wrapping against `MaxHeight` with vertical punctuation forms or 90° clockwise rotation). |
 | `Scale` | Multiplies glyph positions and sizes (`0` means `1`; negative draws nothing). |
 | `Alpha` | Opacity in `[0, 1]` (`0` means `1`; negative draws nothing). |
 | `LineSpacing` | Extra vertical spacing between lines, in points. |
@@ -216,3 +220,13 @@ Bitmap (`Options`), signed-distance-field (`SDFOptions`), platform (`PlatformSty
 - **Soft hyphens, NBSP, and Southeast Asian scripts**: non-breaking spaces (`U+00A0`) and word joiners (`U+2060`) keep tokens glued together; soft hyphens (`U+00AD`) remain hidden unless a soft break occurs after them, where they render as `-`; continuous Thai, Lao, Khmer, and Myanmar runs break along orthographic syllable boundaries without detaching combining marks or leading vowels.
 - **`Overrun` and `MaxLines`**: cap visible lines with `MaxLines` (`> 0`) and control truncation with `OverrunClip`, `OverrunEllipsis`, or `OverrunWordEllipsis` (default `OverrunNone` leaves lines uncut). Bitmap and SDF fonts append `…` when the font defines `U+2026` and fall back to `...` otherwise; platform text uses `…`. Right-to-left lines (`DirectionRTL` or `DirectionAuto` with RTL text) reorder after truncation so the ellipsis sits at the visual left edge.
 - **Standalone helpers**: call `LayoutLines` to run the shared UAX #14 wrapping, line-cap, and overrun engine with any width measurer, `LineBreakOpportunities` to query UAX #14 byte offsets directly, or `BreakLines` and `Ellipsize` for simple rune-count limits.
+
+## Justification, fit-to-box, tab stops, gradient fills, and vertical CJK layout
+
+Bitmap (`Options`), SDF (`SDFOptions`), platform (`PlatformStyle`), and rich text (`RichOptions`, plus `[justify]...[/justify]`) share five typographic upgrades (with `MaxHeight`, `FitToBox`, and `MinScale` also exposed on `gameui.Label`, `gameui.Button`, and `gameui.RichLabel`):
+
+- **`AlignJustify`**: distributes leftover width on non-final soft-wrapped lines across interior spaces (and inter-character CJK gaps when spaceless), while keeping final paragraph lines, explicit newlines, and single-line text aligned to `AlignStart` per BiDi direction.
+- **2D fit-to-box auto-shrink (`FitToBox`, `MaxHeight`, `MinScale`)**: deterministically binary-searches scale down within `[MinScale, Scale]` (or `[MinScale, 1]` of `Size`/`Font.Size`) to fit `(MaxWidth, MaxHeight)`, falling back to `Overrun` at `MinScale`.
+- **Tab stops (`TabWidth`, `TabStops`)**: expands `'\t'` to explicit column stops or fixed repeating intervals consistently across measurement, wrapping, rich-text hit-testing, and rendering.
+- **Gradient fills (`TextGradient`)**: samples clamped multi-stop linear gradients in premultiplied-alpha-safe space across BMFont, SDF (composited over outlines), platform (`core.CanvasLinear`), and rich text (respecting per-token `[color=...]` overrides).
+- **Vertical CJK (`WritingVerticalRL`)**: flows columns top-to-bottom, right-to-left, wrapping against `MaxHeight` with UAX #14 kinsoku rules, using vertical presentation forms when available in bitmap/SDF fonts or rotating horizontal brackets and dashes 90° clockwise.

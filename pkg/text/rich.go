@@ -354,6 +354,8 @@ type RichPlacement struct {
 	FauxBold bool
 	// FauxItalic is true when Italic is active without a dedicated ItalicFont/BoldItalicFont.
 	FauxItalic bool
+	// Rotated is true when WritingVerticalRL rotates this glyph 90 degrees clockwise.
+	Rotated bool
 	// PlatformFont is set when laid out via LayoutRichPlatform.
 	PlatformFont core.Font
 	// isPlatform marks placements laid out for platform text rendering.
@@ -394,9 +396,10 @@ type RichLayout struct {
 	sdfFont       *SDFFont
 	sdfPixelScale float32
 	// platformBaselineYShift records the Y adjustment for platform text baseline mode.
-	platformColor   core.Color
-	platformAlpha   float32
-	platformEffects TextEffects
+	platformColor    core.Color
+	platformAlpha    float32
+	platformEffects  TextEffects
+	platformGradient *TextGradient
 	// platformRuns holds the runs the platform shapes, in visual order line by line.
 	platformRuns []*platformRun
 	// bgRects holds [bgcolor=...] and table cell background rectangles drawn behind text.
@@ -407,6 +410,10 @@ type RichLayout struct {
 	glyphCells []richGlyphCell
 	// plainRuneCount is the rune count of the source RichText.PlainText().
 	plainRuneCount int
+	// vertical reports whether this layout uses WritingVerticalRL columns.
+	vertical bool
+	// overflow reports whether any line exceeded MaxWidth or MaxLines before overrun handling.
+	overflow bool
 }
 
 // --- Markup Parser ---
@@ -443,6 +450,7 @@ const (
 	richTagLeft
 	richTagCenter
 	richTagRight
+	richTagJustify
 	richTagIndent
 	richTagUL
 	richTagOL
@@ -768,7 +776,7 @@ func richNodesHaveContent(nodes []richParseNode) bool {
 
 func isBlockRichTag(k richTagKind) bool {
 	switch k {
-	case richTagLeft, richTagCenter, richTagRight, richTagIndent, richTagUL, richTagOL, richTagTable:
+	case richTagLeft, richTagCenter, richTagRight, richTagJustify, richTagIndent, richTagUL, richTagOL, richTagTable:
 		return true
 	default:
 		return false
@@ -841,7 +849,7 @@ func (e *richEmitter) emit(nodes []richParseNode, style RichStyle, ctx richBlock
 			case richTagLink:
 				e.emitLink(n, childStyle, childCtx)
 				continue
-			case richTagLeft, richTagCenter, richTagRight:
+			case richTagLeft, richTagCenter, richTagRight, richTagJustify:
 				e.ensureLineBreakBefore(style, ctx)
 				childCtx.hasAlign = true
 				switch n.tagKind {
@@ -851,6 +859,8 @@ func (e *richEmitter) emit(nodes []richParseNode, style RichStyle, ctx richBlock
 					childCtx.align = AlignCenter
 				case richTagRight:
 					childCtx.align = AlignRight
+				case richTagJustify:
+					childCtx.align = AlignJustify
 				}
 				e.emit(n.children, childStyle, childCtx)
 				if idx+1 < len(nodes) && richNodesHaveContent(nodes[idx+1:]) && !richNodesStartWithNewline(nodes[idx+1:]) && e.needsLineBreakBefore() {
@@ -1092,6 +1102,8 @@ func parseClosingTag(name string, customEffects map[string]GlyphEffectFunc) (ric
 		return richTagCenter, "", true
 	case "right":
 		return richTagRight, "", true
+	case "justify":
+		return richTagJustify, "", true
 	case "indent":
 		return richTagIndent, "", true
 	case "ul":
@@ -1285,7 +1297,7 @@ func parseOpeningTag(inner, rawTag string, stack []*richParseNode, customEffects
 		}
 		return richParseNode{kind: parseNodeTag, rawOpen: rawTag, tagKind: richTagBgColor, bgColor: col}, false, true
 
-	case "left", "center", "right":
+	case "left", "center", "right", "justify":
 		if hasPrimary || len(rest) > 0 {
 			return richParseNode{}, false, false
 		}
@@ -1295,6 +1307,8 @@ func parseOpeningTag(inner, rawTag string, stack []*richParseNode, customEffects
 			kind = richTagCenter
 		case "right":
 			kind = richTagRight
+		case "justify":
+			kind = richTagJustify
 		}
 		return richParseNode{kind: parseNodeTag, rawOpen: rawTag, tagKind: kind}, false, true
 
@@ -2316,16 +2330,17 @@ func makeRichEllipsisTokens(template []indexedRichToken, ellipsis string) []inde
 }
 
 type wrappedRichLine struct {
-	tokens   []indexedRichToken
-	autoDir  l10n.Direction
-	hasAlign bool
-	align    Align
-	indent   int
+	tokens    []indexedRichToken
+	autoDir   l10n.Direction
+	hasAlign  bool
+	align     Align
+	indent    int
+	softBreak bool
 }
 
-func layoutRichLines(items []indexedRichToken, opts LineLayoutOptions, indentStep float32, measure func([]indexedRichToken) float32) []wrappedRichLine {
+func layoutRichLines(items []indexedRichToken, opts LineLayoutOptions, indentStep float32, measure func([]indexedRichToken) float32) ([]wrappedRichLine, bool) {
 	if len(items) == 0 {
-		return nil
+		return nil, false
 	}
 	if !finite32(opts.MaxWidth) || opts.MaxWidth < 0 {
 		opts.MaxWidth = 0
@@ -2346,6 +2361,7 @@ func layoutRichLines(items []indexedRichToken, opts LineLayoutOptions, indentSte
 	}
 
 	var lines []wrappedRichLine
+	overflow := false
 	for _, para := range paragraphs {
 		paraDir := l10n.TextDirection(string(richRunes(para)))
 		var hasAlign bool
@@ -2366,8 +2382,12 @@ func layoutRichLines(items []indexedRichToken, opts LineLayoutOptions, indentSte
 			wrapW = max(1, opts.MaxWidth-indentPx)
 		}
 		if wrapW <= 0 || effectiveWrap == WrapNone {
+			vis := visibleRichLine(para, false)
+			if wrapW > 0 && measure(vis) > wrapW {
+				overflow = true
+			}
 			lines = append(lines, wrappedRichLine{
-				tokens:   visibleRichLine(para, false),
+				tokens:   vis,
 				autoDir:  paraDir,
 				hasAlign: hasAlign,
 				align:    paraAlign,
@@ -2376,18 +2396,32 @@ func layoutRichLines(items []indexedRichToken, opts LineLayoutOptions, indentSte
 			continue
 		}
 		var wrapped [][]indexedRichToken
+		var wrappedSoft []bool
 		if effectiveWrap == WrapArbitrary {
 			wrapped = wrapRichArbitrary(para, wrapW, measure)
+			wrappedSoft = make([]bool, len(wrapped))
+			for i := 0; i < len(wrapped)-1; i++ {
+				wrappedSoft[i] = true
+			}
 		} else {
-			wrapped = wrapRichParagraphUAX14(para, wrapW, effectiveWrap, opts.LineBreak, measure)
+			var paraOver bool
+			wrapped, wrappedSoft, paraOver = wrapRichParagraphUAX14(para, wrapW, effectiveWrap, opts.LineBreak, measure)
+			if paraOver {
+				overflow = true
+			}
 		}
-		for _, ln := range wrapped {
+		for i, ln := range wrapped {
+			sb := false
+			if i < len(wrappedSoft) {
+				sb = wrappedSoft[i]
+			}
 			lines = append(lines, wrappedRichLine{
-				tokens:   ln,
-				autoDir:  paraDir,
-				hasAlign: hasAlign,
-				align:    paraAlign,
-				indent:   paraIndent,
+				tokens:    ln,
+				autoDir:   paraDir,
+				hasAlign:  hasAlign,
+				align:     paraAlign,
+				indent:    paraIndent,
+				softBreak: sb,
 			})
 		}
 	}
@@ -2396,6 +2430,7 @@ func layoutRichLines(items []indexedRichToken, opts LineLayoutOptions, indentSte
 	if opts.MaxLines > 0 && len(lines) > opts.MaxLines {
 		lines = lines[:opts.MaxLines]
 		hadMoreLines = true
+		overflow = true
 	}
 
 	if opts.Overrun != OverrunNone {
@@ -2406,21 +2441,32 @@ func layoutRichLines(items []indexedRichToken, opts LineLayoutOptions, indentSte
 				lineMaxW = max(1, lineMaxW-effectiveIndentPx(lines[lastIdx].indent, indentStep, opts.MaxWidth))
 			}
 			lines[lastIdx].tokens = ellipsizeRichLine(lines[lastIdx].tokens, lineMaxW, opts.Overrun, opts.LineBreak, ellipsis, true, measure)
+			lines[lastIdx].softBreak = false
 		}
 		if opts.MaxWidth > 0 {
 			for i := range lines {
 				lineMaxW := max(1, opts.MaxWidth-effectiveIndentPx(lines[i].indent, indentStep, opts.MaxWidth))
 				if measure(lines[i].tokens) > lineMaxW {
+					overflow = true
 					if opts.Overrun == OverrunClip {
 						lines[i].tokens = clipRichLine(lines[i].tokens, lineMaxW, measure)
 					} else {
 						lines[i].tokens = ellipsizeRichLine(lines[i].tokens, lineMaxW, opts.Overrun, opts.LineBreak, ellipsis, false, measure)
 					}
+					lines[i].softBreak = false
 				}
 			}
 		}
 	}
-	return lines
+	if opts.MaxWidth > 0 {
+		for i := range lines {
+			lineMaxW := max(1, opts.MaxWidth-effectiveIndentPx(lines[i].indent, indentStep, opts.MaxWidth))
+			if measure(lines[i].tokens) > lineMaxW {
+				overflow = true
+			}
+		}
+	}
+	return lines, overflow
 }
 
 func wrapRichArbitrary(para []indexedRichToken, maxWidth float32, measure func([]indexedRichToken) float32) [][]indexedRichToken {
@@ -2452,20 +2498,23 @@ func wrapRichArbitrary(para []indexedRichToken, maxWidth float32, measure func([
 	return lines
 }
 
-func wrapRichParagraphUAX14(para []indexedRichToken, maxWidth float32, wrap Wrap, style LineBreakStyle, measure func([]indexedRichToken) float32) [][]indexedRichToken {
+func wrapRichParagraphUAX14(para []indexedRichToken, maxWidth float32, wrap Wrap, style LineBreakStyle, measure func([]indexedRichToken) float32) ([][]indexedRichToken, []bool, bool) {
 	runes := richRunes(para)
 	segs := segmentRunes(runes, style)
 	if len(segs) == 0 {
-		return [][]indexedRichToken{nil}
+		return [][]indexedRichToken{nil}, []bool{false}, false
 	}
 
 	var lines [][]indexedRichToken
+	var softBreaks []bool
 	var curRaw []indexedRichToken
+	overflow := false
 	isFirstLine := true
 
 	flushLine := func(softBreak bool) {
 		vis := visibleRichLine(curRaw, softBreak)
 		lines = append(lines, vis)
+		softBreaks = append(softBreaks, softBreak)
 		curRaw = nil
 		isFirstLine = false
 	}
@@ -2542,7 +2591,10 @@ func wrapRichParagraphUAX14(para []indexedRichToken, maxWidth float32, wrap Wrap
 				}
 			}
 		}
-		if segFits || wrap == WrapWord {
+		if segFits {
+			curRaw = append([]indexedRichToken(nil), segItems...)
+		} else if wrap == WrapWord {
+			overflow = true
 			curRaw = append([]indexedRichToken(nil), segItems...)
 		} else {
 			trimmed := trimRightRichSpace(segItems)
@@ -2550,6 +2602,7 @@ func wrapRichParagraphUAX14(para []indexedRichToken, maxWidth float32, wrap Wrap
 			pieces := splitRichWordByCluster(trimmed, maxWidth, measure)
 			for i := 0; i < len(pieces)-1; i++ {
 				lines = append(lines, pieces[i])
+				softBreaks = append(softBreaks, true)
 				isFirstLine = false
 			}
 			curRaw = append(pieces[len(pieces)-1], trailing...)
@@ -2564,9 +2617,10 @@ func wrapRichParagraphUAX14(para []indexedRichToken, maxWidth float32, wrap Wrap
 		vis := visibleRichLine(curRaw, false)
 		if len(vis) > 0 || len(lines) == 0 {
 			lines = append(lines, vis)
+			softBreaks = append(softBreaks, false)
 		}
 	}
-	return lines
+	return lines, softBreaks, overflow
 }
 
 func splitRichWordByCluster(word []indexedRichToken, maxWidth float32, measure func([]indexedRichToken) float32) [][]indexedRichToken {
@@ -2778,9 +2832,55 @@ func MeasureRich(font *Font, rt RichText, opts RichOptions) core.Size {
 // Inline icons are measured and wrapped identically to glyphs using their
 // resolved advance width, and aligned to each line's baseline.
 func LayoutRich(font *Font, rt RichText, opts RichOptions) RichLayout {
-	if font == nil || len(rt.Tokens) == 0 || opts.Scale < 0 {
+	if font == nil || len(rt.Tokens) == 0 || !finite32(opts.Scale) || opts.Scale < 0 {
 		return RichLayout{}
 	}
+	baseScale := resolveScale(opts.Scale)
+	maxW := sanitizeNonNegFinite32(opts.MaxWidth)
+	maxH := sanitizeNonNegFinite32(opts.MaxHeight)
+	baseSpacing := opts.LineSpacing
+	if !finite32(baseSpacing) {
+		baseSpacing = 0
+	}
+	baseTC := tabConfig{tabWidth: opts.TabWidth, tabStops: opts.TabStops}
+
+	if opts.FitToBox && (maxW > 0 || maxH > 0) {
+		bestScale := fitBoxScale(baseScale, opts.MinScale, func(candScale float32) bool {
+			ratio := candScale / baseScale
+			probeOpts := opts
+			probeOpts.Scale = candScale
+			probeOpts.LineSpacing = baseSpacing * ratio
+			probeOpts.FitToBox = false
+			probeOpts.Overrun = OverrunNone
+			candTC := baseTC.scaled(ratio)
+			probeOpts.TabWidth = candTC.tabWidth
+			probeOpts.TabStops = candTC.tabStops
+			sub := layoutRichResolved(font, rt, probeOpts)
+			if sub.overflow {
+				return false
+			}
+			if maxW > 0 && float32(sub.Size.Width) > maxW+1e-3 {
+				return false
+			}
+			if maxH > 0 && float32(sub.Size.Height) > maxH+1e-3 {
+				return false
+			}
+			return true
+		})
+		ratio := bestScale / baseScale
+		finalOpts := opts
+		finalOpts.Scale = bestScale
+		finalOpts.LineSpacing = baseSpacing * ratio
+		finalOpts.FitToBox = false
+		scaledTC := baseTC.scaled(ratio)
+		finalOpts.TabWidth = scaledTC.tabWidth
+		finalOpts.TabStops = scaledTC.tabStops
+		return layoutRichResolved(font, rt, finalOpts)
+	}
+	return layoutRichResolved(font, rt, opts)
+}
+
+func layoutRichResolved(font *Font, rt RichText, opts RichOptions) RichLayout {
 	items, totalUnits, plainRuneCount := indexRichTokens(rt)
 	var links []RichLink
 	if len(rt.Links) > 0 {
@@ -2821,6 +2921,7 @@ func LayoutRich(font *Font, rt RichText, opts RichOptions) RichLayout {
 
 	for bi, blk := range blocks {
 		if opts.MaxLines > 0 && usedLines >= opts.MaxLines {
+			layout.overflow = true
 			break
 		}
 		if bi > 0 {
@@ -2832,6 +2933,9 @@ func LayoutRich(font *Font, rt RichText, opts RichOptions) RichLayout {
 				subOpts.MaxLines = opts.MaxLines - usedLines
 			}
 			sub := layoutRichItemsBitmap(font, blk.items, subOpts, baseScale, indentStep, dir)
+			if sub.overflow {
+				layout.overflow = true
+			}
 			offsetRichLayoutInto(&layout, sub, 0, curY)
 			usedLines += len(sub.Lines)
 			if float32(sub.Size.Width) > maxW {
@@ -2967,6 +3071,11 @@ func layoutRichItemsBitmap(font *Font, items []indexedRichToken, opts RichOption
 	if len(items) == 0 {
 		return RichLayout{}
 	}
+	tc := tabConfig{tabWidth: opts.TabWidth, tabStops: opts.TabStops}
+	if opts.WritingMode == WritingVerticalRL {
+		return layoutRichItemsBitmapVertical(font, items, opts, baseScale, tc)
+	}
+	spaceAdv := font.tabSpaceAdvance(baseScale)
 	measureSeq := func(seq []indexedRichToken) float32 {
 		var penX float32
 		var prevRune rune
@@ -2979,6 +3088,11 @@ func layoutRichItemsBitmap(font *Font, items []indexedRichToken, opts RichOption
 			switch tok.Kind {
 			case TokenGlyph:
 				if it.ligated {
+					continue
+				}
+				if tok.Rune == '\t' {
+					penX = nextTabStop(penX, tc, spaceAdv)
+					hasPrev = false
 					continue
 				}
 				af, _, _ := resolveBitmapStyleFont(font, tok.Style, opts)
@@ -3016,9 +3130,11 @@ func layoutRichItemsBitmap(font *Font, items []indexedRichToken, opts RichOption
 	measureJoined := func(seq []indexedRichToken) float32 {
 		return measureSeq(shapeRichArabicLine(font, opts, seq))
 	}
-	wrapped := layoutRichLines(items, font.lineLayoutOptions(opts.Options), indentStep, measureJoined)
+	lo := font.lineLayoutOptions(opts.Options)
+	lo.MaxLines = effectiveCapLines(opts.MaxLines, sanitizeNonNegFinite32(opts.MaxHeight), font.LineHeight*baseScale, opts.LineSpacing, opts.Overrun)
+	wrapped, overflow := layoutRichLines(items, lo, indentStep, measureJoined)
 	if len(wrapped) == 0 {
-		return RichLayout{}
+		return RichLayout{overflow: overflow}
 	}
 	orderedLines := make([][]indexedRichToken, len(wrapped))
 	lineDirs := make([]l10n.Direction, len(wrapped))
@@ -3036,7 +3152,8 @@ func layoutRichItemsBitmap(font *Font, items []indexedRichToken, opts RichOption
 	}
 
 	layout := RichLayout{
-		Lines: make([]RichLine, 0, len(orderedLines)),
+		Lines:    make([]RichLine, 0, len(orderedLines)),
+		overflow: overflow,
 	}
 
 	var curY float32
@@ -3046,13 +3163,6 @@ func layoutRichItemsBitmap(font *Font, items []indexedRichToken, opts RichOption
 		wl := wrapped[lineIdx]
 		lineW := measureSeq(line)
 		indentPx := effectiveIndentPx(wl.indent, indentStep, opts.MaxWidth)
-		effLineW := lineW
-		if indentPx > 0 {
-			effLineW = indentPx + lineW
-		}
-		if effLineW > maxLineW {
-			maxLineW = effLineW
-		}
 		lineAlign := opts.Align
 		if wl.hasAlign {
 			lineAlign = wl.align
@@ -3061,12 +3171,35 @@ func layoutRichItemsBitmap(font *Font, items []indexedRichToken, opts RichOption
 		if effMaxW > 0 {
 			effMaxW = max(0, opts.MaxWidth-indentPx)
 		}
+		clusters := groupRichClusters(line)
 		resolvedAlign := resolveAlign(lineAlign, lineDirs[lineIdx])
+		var plan justifyPlan
+		if resolvedAlign == AlignJustify {
+			if effMaxW > 0 && wl.softBreak && lineW < effMaxW {
+				plan = buildRichClusterJustifyPlan(clusters, lineW, effMaxW)
+			}
+			if plan.active {
+				resolvedAlign = AlignLeft
+			} else {
+				resolvedAlign = resolveAlign(AlignStart, lineDirs[lineIdx])
+			}
+		}
+		spanW := lineW
+		if plan.active {
+			spanW = effMaxW
+		}
+		effLineW := spanW
+		if indentPx > 0 {
+			effLineW = indentPx + spanW
+		}
+		if effLineW > maxLineW {
+			maxLineW = effLineW
+		}
 		var startX float32
 		if lineDirs[lineIdx] == l10n.DirRTL && opts.MaxWidth > 0 {
-			startX = alignedX(0, lineW, effMaxW, resolvedAlign)
+			startX = alignedX(0, spanW, effMaxW, resolvedAlign)
 		} else {
-			startX = indentPx + alignedX(0, lineW, effMaxW, resolvedAlign)
+			startX = indentPx + alignedX(0, spanW, effMaxW, resolvedAlign)
 		}
 
 		// Compute line ascent and descent accommodating scaled glyphs and tall icons.
@@ -3114,7 +3247,7 @@ func layoutRichItemsBitmap(font *Font, items []indexedRichToken, opts RichOption
 			Index:    lineIdx,
 			X:        startX,
 			Y:        curY,
-			Width:    lineW,
+			Width:    spanW,
 			Height:   lineH,
 			Baseline: ascent,
 		})
@@ -3125,7 +3258,7 @@ func layoutRichItemsBitmap(font *Font, items []indexedRichToken, opts RichOption
 		var prevScale float32
 		hasPrev := false
 
-		for _, cl := range groupRichClusters(line) {
+		for clIdx, cl := range clusters {
 			clusterStartX := startX + penX
 			clusterRuneStart := -1
 			clusterRuneEnd := -1
@@ -3150,6 +3283,15 @@ func layoutRichItemsBitmap(font *Font, items []indexedRichToken, opts RichOption
 				switch tok.Kind {
 				case TokenGlyph:
 					if it.ligated {
+						continue
+					}
+					if tok.Rune == '\t' {
+						tokStartX := startX + penX
+						nextX := nextTabStop(penX, tc, spaceAdv)
+						adv := nextX - penX
+						appendRichBgRect(&layout.bgRects, tokStartX, curY, adv, lineH, tok.Style.BgColor, it.index)
+						penX = nextX
+						hasPrev = false
 						continue
 					}
 					af, fauxB, fauxI := resolveBitmapStyleFont(font, tok.Style, opts)
@@ -3229,6 +3371,15 @@ func layoutRichItemsBitmap(font *Font, items []indexedRichToken, opts RichOption
 					}
 					appendRichBgRect(&layout.bgRects, tokStartX, curY, adv, lineH, tok.Style.BgColor, it.index)
 					penX += adv
+				}
+			}
+
+			if plan.active && clIdx < len(plan.gapMask) && plan.gapMask[clIdx] {
+				gapStartX := startX + penX
+				penX += plan.perGap
+				hasPrev = false
+				if len(cl) > 0 && cl[0].token.Style.BgColor != 0 {
+					appendRichBgRect(&layout.bgRects, gapStartX, curY, plan.perGap, lineH, cl[0].token.Style.BgColor, cl[0].index)
 				}
 			}
 
@@ -3318,9 +3469,84 @@ func platformFontMetrics(d *core.Drawing, f core.Font, lineHeightOverride float3
 // LayoutRichPlatform lays out rt using platform text measurements from d,
 // treating inline icons as glyphs aligned to the text baseline.
 func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts RichOptions) RichLayout {
-	if d == nil || len(rt.Tokens) == 0 || opts.Scale < 0 || style.Alpha < 0 || opts.Alpha < 0 {
+	if d == nil || len(rt.Tokens) == 0 || !finite32(opts.Scale) || opts.Scale < 0 || !finite32(style.Alpha) || style.Alpha < 0 || !finite32(opts.Alpha) || opts.Alpha < 0 {
 		return RichLayout{}
 	}
+	baseScale := resolveScale(opts.Scale)
+	maxW := sanitizeNonNegFinite32(style.MaxWidth)
+	if maxW <= 0 {
+		maxW = sanitizeNonNegFinite32(opts.MaxWidth)
+	}
+	maxH := sanitizeNonNegFinite32(style.MaxHeight)
+	if maxH <= 0 {
+		maxH = sanitizeNonNegFinite32(opts.MaxHeight)
+	}
+	fitToBox := style.FitToBox || opts.FitToBox
+	minScale := style.MinScale
+	if !finite32(minScale) || minScale <= 0 {
+		minScale = opts.MinScale
+	}
+	if fitToBox && (maxW > 0 || maxH > 0) {
+		baseSpacing := style.LineSpacing
+		if baseSpacing == 0 {
+			baseSpacing = opts.LineSpacing
+		}
+		if !finite32(baseSpacing) {
+			baseSpacing = 0
+		}
+		baseTC := tabConfig{tabWidth: style.TabWidth, tabStops: style.TabStops}
+		if baseTC.tabWidth <= 0 && len(baseTC.tabStops) == 0 {
+			baseTC = tabConfig{tabWidth: opts.TabWidth, tabStops: opts.TabStops}
+		}
+		minFactor := resolveFitMinScale(1, minScale)
+		if style.MinScale <= 0 && opts.MinScale > 0 && finite32(opts.MinScale) {
+			minFactor = resolveFitMinScale(baseScale, opts.MinScale) / baseScale
+		}
+		bestFactor := fitBoxScale(1, minFactor, func(factor float32) bool {
+			probeStyle := style
+			probeStyle.FitToBox = false
+			probeStyle.Overrun = OverrunNone
+			probeStyle.LineSpacing = baseSpacing * factor
+			scaledTC := baseTC.scaled(factor)
+			probeStyle.TabWidth = scaledTC.tabWidth
+			probeStyle.TabStops = scaledTC.tabStops
+			probeOpts := opts
+			probeOpts.Scale = baseScale * factor
+			probeOpts.FitToBox = false
+			probeOpts.Overrun = OverrunNone
+			probeOpts.LineSpacing = baseSpacing * factor
+			probeOpts.TabWidth = scaledTC.tabWidth
+			probeOpts.TabStops = scaledTC.tabStops
+			sub := layoutRichPlatformResolved(d, rt, probeStyle, probeOpts)
+			if sub.overflow {
+				return false
+			}
+			if maxW > 0 && float32(sub.Size.Width) > maxW+1e-3 {
+				return false
+			}
+			if maxH > 0 && float32(sub.Size.Height) > maxH+1e-3 {
+				return false
+			}
+			return true
+		})
+		finalStyle := style
+		finalStyle.FitToBox = false
+		finalStyle.LineSpacing = baseSpacing * bestFactor
+		scaledTC := baseTC.scaled(bestFactor)
+		finalStyle.TabWidth = scaledTC.tabWidth
+		finalStyle.TabStops = scaledTC.tabStops
+		finalOpts := opts
+		finalOpts.Scale = baseScale * bestFactor
+		finalOpts.FitToBox = false
+		finalOpts.LineSpacing = baseSpacing * bestFactor
+		finalOpts.TabWidth = scaledTC.tabWidth
+		finalOpts.TabStops = scaledTC.tabStops
+		return layoutRichPlatformResolved(d, rt, finalStyle, finalOpts)
+	}
+	return layoutRichPlatformResolved(d, rt, style, opts)
+}
+
+func layoutRichPlatformResolved(d *core.Drawing, rt RichText, style PlatformStyle, opts RichOptions) RichLayout {
 	items, totalUnits, plainRuneCount := indexRichTokens(rt)
 	var links []RichLink
 	if len(rt.Links) > 0 {
@@ -3331,9 +3557,13 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 	}
 
 	baseScale := resolveScale(opts.Scale)
-	maxWidth := style.MaxWidth
+	maxWidth := sanitizeNonNegFinite32(style.MaxWidth)
 	if maxWidth <= 0 {
-		maxWidth = opts.MaxWidth
+		maxWidth = sanitizeNonNegFinite32(opts.MaxWidth)
+	}
+	maxHeight := sanitizeNonNegFinite32(style.MaxHeight)
+	if maxHeight <= 0 {
+		maxHeight = sanitizeNonNegFinite32(opts.MaxHeight)
 	}
 	align := style.Align
 	if align == AlignLeft && opts.Align != AlignLeft {
@@ -3342,6 +3572,18 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 	lineSpacing := style.LineSpacing
 	if lineSpacing == 0 {
 		lineSpacing = opts.LineSpacing
+	}
+	writingMode := style.WritingMode
+	if writingMode == WritingHorizontal && opts.WritingMode != WritingHorizontal {
+		writingMode = opts.WritingMode
+	}
+	tc := tabConfig{tabWidth: style.TabWidth, tabStops: style.TabStops}
+	if tc.tabWidth <= 0 && len(tc.tabStops) == 0 {
+		tc = tabConfig{tabWidth: opts.TabWidth, tabStops: opts.TabStops}
+	}
+	grad := style.Gradient
+	if !grad.Active() && opts.Gradient.Active() {
+		grad = opts.Gradient
 	}
 
 	baseFont := resolvePlatformFont(style.Font)
@@ -3409,25 +3651,32 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 
 	blocks := splitRichBlocks(items, rt.tables)
 	if len(blocks) == 1 && blocks[0].table == nil {
-		layout := layoutRichItemsPlatform(d, blocks[0].items, style, opts, baseFont, baseScale, maxWidth, lineSpacing, indentStep, firstLineOffsetY, align, dir, baseLineH, baseAsc, baseDesc, wrapMode, lineBreak, overrun, maxLines, iconAdvance)
+		var layout RichLayout
+		if writingMode == WritingVerticalRL {
+			layout = layoutRichItemsPlatformVertical(d, blocks[0].items, style, opts, baseFont, baseScale, maxWidth, maxHeight, lineSpacing, align, baseLineH, wrapMode, lineBreak, overrun, maxLines, tc)
+		} else {
+			layout = layoutRichItemsPlatform(d, blocks[0].items, style, opts, baseFont, baseScale, maxWidth, maxHeight, lineSpacing, indentStep, firstLineOffsetY, align, dir, baseLineH, baseAsc, baseDesc, wrapMode, lineBreak, overrun, maxLines, tc, iconAdvance)
+		}
 		layout.TotalUnits = totalUnits
 		layout.Links = links
 		layout.isPlatform = true
 		layout.platformColor = defColor
 		layout.platformAlpha = effAlpha
 		layout.platformEffects = defEffects
+		layout.platformGradient = grad
 		layout.plainRuneCount = plainRuneCount
 		return layout
 	}
 
 	layout := RichLayout{
-		TotalUnits:      totalUnits,
-		Links:           links,
-		isPlatform:      true,
-		platformColor:   defColor,
-		platformAlpha:   effAlpha,
-		platformEffects: defEffects,
-		plainRuneCount:  plainRuneCount,
+		TotalUnits:       totalUnits,
+		Links:            links,
+		isPlatform:       true,
+		platformColor:    defColor,
+		platformAlpha:    effAlpha,
+		platformEffects:  defEffects,
+		platformGradient: grad,
+		plainRuneCount:   plainRuneCount,
 	}
 
 	curY := firstLineOffsetY
@@ -3437,6 +3686,7 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 
 	for bi, blk := range blocks {
 		if maxLines > 0 && usedLines >= maxLines {
+			layout.overflow = true
 			break
 		}
 		if bi > 0 {
@@ -3448,7 +3698,10 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 			if maxLines > 0 {
 				remLines = maxLines - usedLines
 			}
-			sub := layoutRichItemsPlatform(d, blk.items, style, opts, baseFont, baseScale, maxWidth, lineSpacing, indentStep, 0, align, dir, baseLineH, baseAsc, baseDesc, wrapMode, lineBreak, overrun, remLines, iconAdvance)
+			sub := layoutRichItemsPlatform(d, blk.items, style, opts, baseFont, baseScale, maxWidth, 0, lineSpacing, indentStep, 0, align, dir, baseLineH, baseAsc, baseDesc, wrapMode, lineBreak, overrun, remLines, tc, iconAdvance)
+			if sub.overflow {
+				layout.overflow = true
+			}
 			offsetRichLayoutInto(&layout, sub, 0, curY)
 			usedLines += len(sub.Lines)
 			if float32(sub.Size.Width) > maxLineW {
@@ -3476,7 +3729,7 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 			if len(cellItems) == 0 {
 				continue
 			}
-			sub := layoutRichItemsPlatform(d, cellItems, style, opts, baseFont, baseScale, 0, lineSpacing, indentStep, 0, align, dir, baseLineH, baseAsc, baseDesc, WrapNone, lineBreak, OverrunNone, 0, iconAdvance)
+			sub := layoutRichItemsPlatform(d, cellItems, style, opts, baseFont, baseScale, 0, 0, lineSpacing, indentStep, 0, align, dir, baseLineH, baseAsc, baseDesc, WrapNone, lineBreak, OverrunNone, 0, tc, iconAdvance)
 			c := ci % cols
 			if float32(sub.Size.Width) > colNat[c] {
 				colNat[c] = float32(sub.Size.Width)
@@ -3522,6 +3775,7 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 		rows := (len(blk.cells) + cols - 1) / cols
 		for r := 0; r < rows; r++ {
 			if maxLines > 0 && usedLines >= maxLines {
+				layout.overflow = true
 				break
 			}
 			if r > 0 {
@@ -3544,7 +3798,10 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 				if colW[c] > 0 && cellWrap == WrapDefault {
 					cellWrap = WrapWordSmart
 				}
-				sub := layoutRichItemsPlatform(d, blk.cells[ci], style, opts, baseFont, baseScale, colW[c], lineSpacing, indentStep, 0, align, dir, baseLineH, baseAsc, baseDesc, cellWrap, lineBreak, overrun, remRowLines, iconAdvance)
+				sub := layoutRichItemsPlatform(d, blk.cells[ci], style, opts, baseFont, baseScale, colW[c], 0, lineSpacing, indentStep, 0, align, dir, baseLineH, baseAsc, baseDesc, cellWrap, lineBreak, overrun, remRowLines, tc, iconAdvance)
+				if sub.overflow {
+					layout.overflow = true
+				}
 				rowLayouts[c] = sub
 				if float32(sub.Size.Height) > rowH {
 					rowH = float32(sub.Size.Height)
@@ -3582,7 +3839,7 @@ func layoutRichItemsPlatform(
 	style PlatformStyle,
 	opts RichOptions,
 	baseFont core.Font,
-	baseScale, maxWidth, lineSpacing, indentStep, firstLineOffsetY float32,
+	baseScale, maxWidth, maxHeight, lineSpacing, indentStep, firstLineOffsetY float32,
 	align Align,
 	dir RichDirection,
 	baseLineH, baseAsc, baseDesc float32,
@@ -3590,11 +3847,14 @@ func layoutRichItemsPlatform(
 	lineBreak LineBreakStyle,
 	overrun Overrun,
 	maxLines int,
+	tc tabConfig,
 	iconAdvance func(RichToken) (float32, bool),
 ) RichLayout {
 	if len(items) == 0 {
 		return RichLayout{isPlatform: true}
 	}
+	baseScaledFont := resolveRichPlatformFont(baseFont, RichStyle{Scale: 1}, baseScale)
+	spaceAdv := platformSpaceAdvance(d, baseScaledFont)
 	measureSeq := func(seq []indexedRichToken) float32 {
 		var width float32
 		var runBuf strings.Builder
@@ -3612,6 +3872,11 @@ func layoutRichItemsPlatform(
 			tok := it.token
 			switch tok.Kind {
 			case TokenGlyph:
+				if tok.Rune == '\t' {
+					flushRun()
+					width = nextTabStop(width, tc, spaceAdv)
+					continue
+				}
 				pf := resolveRichPlatformFont(baseFont, tok.Style, baseScale)
 				if inRun && pf.Equal(runFont) {
 					runBuf.WriteRune(tok.Rune)
@@ -3638,21 +3903,23 @@ func layoutRichItemsPlatform(
 		return width
 	}
 
-	wrapped := layoutRichLines(items, LineLayoutOptions{
+	effMaxLines := effectiveCapLines(maxLines, maxHeight, baseLineH, lineSpacing, overrun)
+	wrapped, overflow := layoutRichLines(items, LineLayoutOptions{
 		MaxWidth:  maxWidth,
 		Wrap:      wrapMode,
 		LineBreak: lineBreak,
 		Overrun:   overrun,
-		MaxLines:  maxLines,
+		MaxLines:  effMaxLines,
 		Ellipsis:  "…",
 	}, indentStep, measureSeq)
 	if len(wrapped) == 0 {
-		return RichLayout{isPlatform: true}
+		return RichLayout{isPlatform: true, overflow: overflow}
 	}
 
 	layout := RichLayout{
 		Lines:      make([]RichLine, 0, len(wrapped)),
 		isPlatform: true,
+		overflow:   overflow,
 	}
 
 	curY := firstLineOffsetY
@@ -3663,18 +3930,18 @@ func layoutRichItemsPlatform(
 		line := wl.tokens
 		baseDir := resolveBaseDirection(dir, wl.autoDir)
 		shapedItems := shapePlatformLine(d, line, baseDir, baseFont, baseScale, iconAdvance)
+		// Resolve tab item widths sequentially along the line.
 		var lineW float32
-		for _, item := range shapedItems {
-			lineW += item.width
+		for i := range shapedItems {
+			if shapedItems[i].tab != nil {
+				nextX := nextTabStop(lineW, tc, spaceAdv)
+				shapedItems[i].width = nextX - lineW
+				lineW = nextX
+			} else {
+				lineW += shapedItems[i].width
+			}
 		}
 		indentPx := effectiveIndentPx(wl.indent, indentStep, maxWidth)
-		effLineW := lineW
-		if indentPx > 0 {
-			effLineW = indentPx + lineW
-		}
-		if effLineW > maxLineW {
-			maxLineW = effLineW
-		}
 		lineAlign := align
 		if wl.hasAlign {
 			lineAlign = wl.align
@@ -3684,11 +3951,36 @@ func layoutRichItemsPlatform(
 			effMaxW = max(0, maxWidth-indentPx)
 		}
 		resolvedAlign := resolveAlign(lineAlign, baseDir)
+		var extraAfter []float32
+		justified := false
+		if resolvedAlign == AlignJustify {
+			if effMaxW > 0 && wl.softBreak && lineW < effMaxW {
+				var ok bool
+				shapedItems, extraAfter, ok = justifyPlatformItems(d, shapedItems, lineW, effMaxW)
+				justified = ok
+			}
+			if justified {
+				resolvedAlign = AlignLeft
+			} else {
+				resolvedAlign = resolveAlign(AlignStart, baseDir)
+			}
+		}
+		spanW := lineW
+		if justified {
+			spanW = effMaxW
+		}
+		effLineW := spanW
+		if indentPx > 0 {
+			effLineW = indentPx + spanW
+		}
+		if effLineW > maxLineW {
+			maxLineW = effLineW
+		}
 		var startX float32
 		if baseDir == l10n.DirRTL && maxWidth > 0 {
-			startX = alignedX(0, lineW, effMaxW, resolvedAlign)
+			startX = alignedX(0, spanW, effMaxW, resolvedAlign)
 		} else {
-			startX = indentPx + alignedX(0, lineW, effMaxW, resolvedAlign)
+			startX = indentPx + alignedX(0, spanW, effMaxW, resolvedAlign)
 		}
 
 		ascent := baseAsc
@@ -3730,13 +4022,39 @@ func layoutRichItemsPlatform(
 			Index:    lineIdx,
 			X:        startX,
 			Y:        curY,
-			Width:    lineW,
+			Width:    spanW,
 			Height:   lineH,
 			Baseline: ascent,
 		})
 
 		penX := startX
-		for _, item := range shapedItems {
+		for itemIdx, item := range shapedItems {
+			exGap := float32(0)
+			if itemIdx < len(extraAfter) {
+				exGap = extraAfter[itemIdx]
+			}
+			if item.tab != nil {
+				tabTok := item.tab
+				tabW := item.width
+				appendRichBgRect(&layout.bgRects, penX, curY, tabW, lineH, tabTok.token.Style.BgColor, tabTok.index)
+				if tabTok.linkIndex >= 0 {
+					appendRichLinkRect(&layout.linkRects, tabTok.linkIndex, penX, curY, tabW, lineH)
+				}
+				if !tabTok.isEllipsis && tabTok.runeStart >= 0 && tabW > 0 {
+					layout.glyphCells = append(layout.glyphCells, richGlyphCell{
+						runeStart: tabTok.runeStart,
+						runeEnd:   tabTok.runeStart + 1,
+						line:      lineIdx,
+						bounds: core.Bounds{
+							Origin: core.Point{X: core.Points(penX), Y: core.Points(curY)},
+							Size:   core.Size{Width: core.Points(tabW), Height: core.Points(lineH)},
+						},
+						rtl: tabTok.rtl,
+					})
+				}
+				penX += tabW + exGap
+				continue
+			}
 			if item.icon == nil {
 				run := item.run
 				run.x = penX
@@ -3751,18 +4069,22 @@ func layoutRichItemsPlatform(
 					cl := &run.clusters[c]
 					cx := penX + run.clusterX(*cl)
 					cw := cl.end - cl.start
-					appendRichBgRect(&layout.bgRects, cx, curY, cw, lineH, cl.style.BgColor, cl.index)
-					if cl.linkIndex >= 0 {
-						appendRichLinkRect(&layout.linkRects, cl.linkIndex, cx, curY, cw, lineH)
+					cellW := cw
+					if k == len(run.clusters)-1 && exGap > 0 {
+						cellW += exGap
 					}
-					if !cl.isEllipsis && cl.runeStart >= 0 && cw > 0 {
+					appendRichBgRect(&layout.bgRects, cx, curY, cellW, lineH, cl.style.BgColor, cl.index)
+					if cl.linkIndex >= 0 {
+						appendRichLinkRect(&layout.linkRects, cl.linkIndex, cx, curY, cellW, lineH)
+					}
+					if !cl.isEllipsis && cl.runeStart >= 0 && cellW > 0 {
 						layout.glyphCells = append(layout.glyphCells, richGlyphCell{
 							runeStart: cl.runeStart,
 							runeEnd:   cl.runeEnd,
 							line:      lineIdx,
 							bounds: core.Bounds{
 								Origin: core.Point{X: core.Points(cx), Y: core.Points(curY)},
-								Size:   core.Size{Width: core.Points(cw), Height: core.Points(lineH)},
+								Size:   core.Size{Width: core.Points(cellW), Height: core.Points(lineH)},
 							},
 							rtl: run.rtl,
 						})
@@ -3796,16 +4118,16 @@ func layoutRichItemsPlatform(
 					})
 				}
 				layout.platformRuns = append(layout.platformRuns, run)
-				penX += item.width
+				penX += item.width + exGap
 				continue
 			}
 			tok := item.icon.token
 			itemScale := baseScale * tok.Style.effectiveScale()
 			icon, _ := opts.Icons(tok.IconName)
 			iw, ih, _, bOff := resolveIconMetrics(icon, tok, itemScale)
-			appendRichBgRect(&layout.bgRects, penX, curY, item.width, lineH, tok.Style.BgColor, item.icon.index)
+			appendRichBgRect(&layout.bgRects, penX, curY, item.width+exGap, lineH, tok.Style.BgColor, item.icon.index)
 			if item.icon.linkIndex >= 0 {
-				appendRichLinkRect(&layout.linkRects, item.icon.linkIndex, penX, curY, item.width, lineH)
+				appendRichLinkRect(&layout.linkRects, item.icon.linkIndex, penX, curY, item.width+exGap, lineH)
 			}
 			if iw > 0 && ih > 0 {
 				layout.Placements = append(layout.Placements, RichPlacement{
@@ -3825,7 +4147,7 @@ func layoutRichItemsPlatform(
 					isPlatform: true,
 				})
 			}
-			penX += item.width
+			penX += item.width + exGap
 		}
 
 		curY += lineH
@@ -3977,12 +4299,8 @@ func drawBitmapRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, op
 		}
 		if entry, ok := p.Font.cachedGlyphSilhouette(atlas, p.Glyph, radius, col); ok {
 			padPts := float32(entry.pad) * p.Scale
-			d.DrawImageFrom(
-				entry.img,
-				0, 0, entry.w, entry.h,
-				ox+p.X+dx-padPts, oy+p.Y+dy-padPts,
-				entry.w*p.Scale, entry.h*p.Scale,
-			)
+			frame := sprite.Frame{X: 0, Y: 0, W: entry.w, H: entry.h}
+			drawBitmapPlacementImage(d, entry.img, frame, ox+p.X+dx-padPts, oy+p.Y+dy-padPts, entry.w*p.Scale, entry.h*p.Scale, p.Rotated)
 			return
 		}
 		frame := p.Glyph.Frame
@@ -4129,6 +4447,15 @@ func drawBitmapRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, op
 		drawRichBitmapDecorations(1)
 	}
 
+	useGrad := opts.Gradient.Active()
+	var ng normalizedGradient
+	var globalGradBox gradientBox
+	var lineGradBoxes map[int]gradientBox
+	if useGrad {
+		ng = normalizeGradient(opts.Gradient)
+		globalGradBox, lineGradBoxes = richPlacementsGradientBoxes(layout.Placements, ox, oy, opts.Gradient.PerLine)
+	}
+
 	var curBatch *sprite.Batch
 	flushBatch := func() {
 		if curBatch != nil && len(curBatch.Sprites) > 0 {
@@ -4160,8 +4487,64 @@ func drawBitmapRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, op
 			continue
 		}
 
+		if p.Kind == TokenGlyph && useGrad && p.Style.Color == 0 && colOverride == nil && p.Font != nil {
+			atlas := p.Font.Pages[p.Glyph.Page]
+			if atlas != nil {
+				flushBatch()
+				box := globalGradBox
+				if opts.Gradient.PerLine {
+					if lb, ok := lineGradBoxes[p.Line]; ok && lb.valid() {
+						box = lb
+					}
+				}
+				if baseAlpha < 1 {
+					d.Save()
+					d.SetAlpha(baseAlpha)
+				}
+				if img, iw, ih, ok := p.Font.cachedGradientGlyph(atlas, p.Glyph, px, py, p.Scale, p.Rotated, ng, box); ok {
+					frame := sprite.Frame{X: 0, Y: 0, W: iw, H: ih}
+					drawBitmapPlacementImage(d, img, frame, px, py, iw*p.Scale, ih*p.Scale, p.Rotated)
+					if p.FauxBold {
+						drawBitmapPlacementImage(d, img, frame, px+p.Scale, py, iw*p.Scale, ih*p.Scale, p.Rotated)
+					}
+				} else {
+					cx := float64(px) + float64(p.W)*0.5
+					cy := float64(py) + float64(p.H)*0.5
+					col := opts.Gradient.Sample(float32(box.projectT(ng, cx, cy)))
+					frame := p.Glyph.Frame
+					if !p.Rotated {
+						d.DrawTintedImageFrom(atlas.Image, col, frame.X, frame.Y, frame.W, frame.H, px, py, p.W, p.H)
+					} else {
+						d.Save().Translate(float32(cx), float32(cy)).Rotate(math.Pi/2).
+							DrawTintedImageFrom(atlas.Image, col, frame.X, frame.Y, frame.W, frame.H, -p.W*0.5, -p.H*0.5, p.W, p.H).
+							Restore()
+					}
+				}
+				if baseAlpha < 1 {
+					d.Restore()
+				}
+				continue
+			}
+		}
+
 		atlas, sp, ok := buildPlacementSprite(p, ox+dx, oy+dy, baseAlpha, effColor, opts.Z)
 		if !ok || atlas == nil {
+			continue
+		}
+
+		if p.Kind == TokenGlyph && p.Rotated {
+			flushBatch()
+			if sp.Alpha < 1 {
+				d.Save()
+				d.SetAlpha(sp.Alpha)
+			}
+			drawBitmapPlacementImage(d, atlas.Image, sp.Frame, sp.X, sp.Y, sp.Frame.W*sp.ScaleX, sp.Frame.H*sp.ScaleY, true)
+			if p.FauxBold {
+				drawBitmapPlacementImage(d, atlas.Image, sp.Frame, sp.X+p.Scale, sp.Y, sp.Frame.W*sp.ScaleX, sp.Frame.H*sp.ScaleY, true)
+			}
+			if sp.Alpha < 1 {
+				d.Restore()
+			}
 			continue
 		}
 
@@ -4258,15 +4641,41 @@ func drawPlatformRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, 
 	}
 
 	defEffects := mergeTextEffects(layout.platformEffects, opts.Effects)
+	grad := opts.Gradient
+	if !grad.Active() {
+		grad = layout.platformGradient
+	}
+	useGrad := grad.Active()
+	var ng normalizedGradient
+	var globalGradBox gradientBox
+	var lineGradBoxes map[int]gradientBox
+	if useGrad {
+		ng = normalizeGradient(grad)
+		globalGradBox, lineGradBoxes = richPlacementsGradientBoxes(layout.Placements, ox, oy, grad.PerLine)
+	}
 
-	drawPlatformSpan := func(txt string, sx, baseY, spanW float32, pf core.Font, col core.Color, fx TextEffects) {
-		if fx.IsZero() {
+	drawPlatformSpan := func(txt string, sx, baseY, spanW float32, pf core.Font, col core.Color, fx TextEffects, rotated bool, applyGrad bool, lineIdx int) {
+		var spanGrad *core.CanvasGradient
+		if applyGrad {
+			box := globalGradBox
+			if grad.PerLine {
+				if lb, ok := lineGradBoxes[lineIdx]; ok && lb.valid() {
+					box = lb
+				}
+			}
+			if box.valid() {
+				spanGrad = box.toCanvasLinear(ng)
+			}
+		}
+		if fx.IsZero() && !rotated && spanGrad == nil {
 			applyColor(col)
 			d.FillText(txt, sx, baseY, pf)
 			return
 		}
 		d.Save()
-		if col != 0 {
+		if spanGrad != nil {
+			d.SetFillGradient(spanGrad)
+		} else if col != 0 {
 			d.SetFillColor(col)
 		}
 		hasShadow := fx.hasShadow()
@@ -4284,12 +4693,31 @@ func drawPlatformRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, 
 			}
 			d.SetShadow(fx.ShadowColor, float32(fx.Shadow.X), float32(fx.Shadow.Y), blur)
 		}
+		drawOp := func(stroke bool) {
+			if rotated {
+				d.Save().Translate(sx, baseY).Rotate(math.Pi / 2).
+					SetTextAlign(core.TextAlignCenter).
+					SetTextBaseline(core.BaselineMiddle)
+				if stroke {
+					d.StrokeText(txt, 0, 0, pf)
+				} else {
+					d.FillText(txt, 0, 0, pf)
+				}
+				d.Restore()
+				return
+			}
+			if stroke {
+				d.StrokeText(txt, sx, baseY, pf)
+			} else {
+				d.FillText(txt, sx, baseY, pf)
+			}
+		}
 		if hasOutline {
 			d.SetStrokeColor(fx.OutlineColor).
-				SetLineWidth(fx.Outline*2).
-				SetLineJoin(core.JoinRound).
-				StrokeText(txt, sx, baseY, pf)
-			if hasLines && spanW > 0 {
+				SetLineWidth(fx.Outline * 2).
+				SetLineJoin(core.JoinRound)
+			drawOp(true)
+			if hasLines && spanW > 0 && !rotated {
 				d.Save().SetFillColor(fx.OutlineColor)
 				if fx.Underline {
 					d.FillRect(sx-fx.Outline, dm.underlineY-fx.Outline, spanW+2*fx.Outline, dm.thickness+2*fx.Outline)
@@ -4303,8 +4731,8 @@ func drawPlatformRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, 
 				d.SetShadow(core.Transparent, 0, 0, 0)
 			}
 		}
-		d.FillText(txt, sx, baseY, pf)
-		if hasLines && spanW > 0 {
+		drawOp(false)
+		if hasLines && spanW > 0 && !rotated {
 			if fx.Underline {
 				d.FillRect(sx, dm.underlineY, spanW, dm.thickness)
 			}
@@ -4333,11 +4761,22 @@ func drawPlatformRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, 
 				continue
 			}
 			spanFX := mergeTextEffects(defEffects, c.style.Effects)
+			lineIdx := 0
+			if c.placement >= 0 && c.placement < len(layout.Placements) {
+				lineIdx = layout.Placements[c.placement].Line
+			}
 			if c.style.Effect.Kind != EffectNone {
 				if c.placement >= 0 {
 					p := layout.Placements[c.placement]
 					dx, dy, colOverride := evalPlacementEffect(p, opts.Elapsed)
-					drawPlatformSpan(run.spanText(a, a+1), ox+p.X+dx, oy+p.BaselineY+dy, p.W, run.font, resolvePlacementColor(p, defColor, colOverride), spanFX)
+					px := ox + p.X + dx
+					py := oy + p.BaselineY + dy
+					if run.rotated {
+						px = ox + run.x + dx
+						py = oy + run.baselineY + dy
+					}
+					applyGrad := useGrad && p.Style.Color == 0 && colOverride == nil
+					drawPlatformSpan(run.spanText(a, a+1), px, py, p.W, run.font, resolvePlacementColor(p, defColor, colOverride), spanFX, run.rotated, applyGrad, p.Line)
 				}
 				a++
 				continue
@@ -4346,7 +4785,7 @@ func drawPlatformRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, 
 			b := a + 1
 			for b < len(run.clusters) {
 				next := run.clusters[b]
-				if !visible(next) || next.style.Effect.Kind != EffectNone || resolveStyleColor(next.style, defColor) != spanColor || mergeTextEffects(defEffects, next.style.Effects) != spanFX {
+				if !visible(next) || next.style.Effect.Kind != EffectNone || resolveStyleColor(next.style, defColor) != spanColor || mergeTextEffects(defEffects, next.style.Effects) != spanFX || (useGrad && (next.style.Color == 0) != (c.style.Color == 0)) {
 					break
 				}
 				b++
@@ -4356,7 +4795,11 @@ func drawPlatformRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, 
 			if run.rtl {
 				x = run.x + run.width - run.clusters[b-1].end
 			}
-			drawPlatformSpan(run.spanText(a, b), ox+x, oy+run.baselineY, width, run.font, spanColor, spanFX)
+			if run.rotated {
+				x = run.x
+			}
+			applyGrad := useGrad && c.style.Color == 0
+			drawPlatformSpan(run.spanText(a, b), ox+x, oy+run.baselineY, width, run.font, spanColor, spanFX, run.rotated, applyGrad, lineIdx)
 			a = b
 		}
 	}

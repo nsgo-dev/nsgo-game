@@ -31,6 +31,10 @@ type glyphKey struct {
 	field        FieldType
 	size         uint32 // math.Float32bits of the font's Size
 	rng, middle  uint32 // math.Float32bits of the font's DistanceRange and DistanceRangeMiddle
+	gradHash     uint64
+	gradT0       int32
+	gradDtX      int32
+	gradDtY      int32
 }
 
 type glyphEntry struct {
@@ -190,6 +194,90 @@ func (f *SDFFont) resolve(fp *fieldPage, g Glyph, scale float32, st sdfStyle) *i
 				ca = fa*fill + oA
 			} else {
 				cr, cg, cb, ca = fr*fa*fill, fg*fa*fill, fb*fa*fill, fa*fill
+			}
+			o := j*img.Stride + i*4
+			img.Pix[o] = to8(cr)
+			img.Pix[o+1] = to8(cg)
+			img.Pix[o+2] = to8(cb)
+			img.Pix[o+3] = to8(ca)
+		}
+	}
+	return img
+}
+
+// glyphImageGradient returns g's image resolved near scale output pixels per atlas pixel with a linear gradient fill.
+func (f *SDFFont) glyphImageGradient(g Glyph, scale float32, st sdfStyle, t0, dtX, dtY float64, ng normalizedGradient) (*glyphEntry, bool) {
+	if g.Frame.W <= 0 || g.Frame.H <= 0 || !(scale > 0) || math.IsInf(float64(scale), 0) || len(ng.stops) == 0 {
+		return nil, false
+	}
+	fp := f.pages[g.Page]
+	if fp == nil {
+		return nil, false
+	}
+	step, q := quantizeScale(scale, g)
+	scaleRatio := float64(scale) / float64(q)
+	qDtX := dtX * scaleRatio
+	qDtY := dtY * scaleRatio
+	key := glyphKey{
+		r: g.ID, page: g.Page, frame: [4]float32{g.Frame.X, g.Frame.Y, g.Frame.W, g.Frame.H},
+		step: step, color: st.color, outlineColor: st.outlineColor, outline: math.Float32bits(st.outline),
+		field: f.Field, size: math.Float32bits(f.Size), rng: math.Float32bits(f.DistanceRange), middle: math.Float32bits(f.DistanceRangeMiddle),
+		gradHash: ng.hash,
+		gradT0:   quantizeGradParam(t0),
+		gradDtX:  quantizeGradParam(qDtX),
+		gradDtY:  quantizeGradParam(qDtY),
+	}
+	if e, ok := f.cache.get(key); ok {
+		return e, true
+	}
+	img := f.resolveGradient(fp, g, q, st, t0, qDtX, qDtY, ng)
+	e := &glyphEntry{key: key, img: core.ImageSource{Pixels: img}, scale: q, bytes: len(img.Pix)}
+	f.cache.put(e, f.cacheLimit())
+	return e, true
+}
+
+func (f *SDFFont) resolveGradient(fp *fieldPage, g Glyph, scale float32, st sdfStyle, t0, dtX, dtY float64, ng normalizedGradient) *image.RGBA {
+	w := max(1, int(math.Ceil(float64(g.Frame.W*scale))))
+	h := max(1, int(math.Ceil(float64(g.Frame.H*scale))))
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+
+	toPixels := f.DistanceRange * scale
+	on := 0.5 - float64(f.DistanceRangeMiddle/f.DistanceRange)
+	outlinePx := min(st.outline*f.Size*scale, float32(on)*f.DistanceRange*scale-0.5)
+	hasOutline := outlinePx > 0 && st.outlineColor&0xff != 0
+
+	or, og, ob, oa := st.outlineColor.Components()
+
+	x0, y0 := g.Frame.X, g.Frame.Y
+	minX, maxX := float64(x0), float64(x0+g.Frame.W-1)
+	minY, maxY := float64(y0), float64(y0+g.Frame.H-1)
+	if maxX < minX {
+		maxX = minX
+	}
+	if maxY < minY {
+		maxY = minY
+	}
+	inv := 1 / float64(scale)
+	for j := range h {
+		ty := min(max(float64(y0)+(float64(j)+0.5)*inv-0.5, minY), maxY)
+		rowT := t0 + (float64(j)+0.5)*dtY
+		for i := range w {
+			tx := min(max(float64(x0)+(float64(i)+0.5)*inv-0.5, minX), maxX)
+			edge, outer := fp.sample(tx, ty, f.Field)
+			fill := clamp01((edge-on)*float64(toPixels) + 0.5)
+			t := clamp01(rowT + (float64(i)+0.5)*dtX)
+			gpr, gpg, gpb, ga := ng.samplePremul(t)
+			ffr, ffg, ffb, ffa := gpr*fill, gpg*fill, gpb*fill, ga*fill
+			var cr, cg, cb, ca float64
+			if hasOutline {
+				ol := clamp01((outer-on)*float64(toPixels) + float64(outlinePx) + 0.5)
+				oA := oa * ol * (1 - ffa)
+				cr = ffr + or*oA
+				cg = ffg + og*oA
+				cb = ffb + ob*oA
+				ca = ffa + oA
+			} else {
+				cr, cg, cb, ca = ffr, ffg, ffb, ffa
 			}
 			o := j*img.Stride + i*4
 			img.Pix[o] = to8(cr)

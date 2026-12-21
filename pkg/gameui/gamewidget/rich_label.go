@@ -42,6 +42,12 @@ type RichLabel struct {
 	Overrun text.Overrun
 	// MaxLines caps the number of laid-out lines when > 0.
 	MaxLines int
+	// MaxHeight optionally caps the text fit box height in points when > 0; when 0 and FitToBox is true, the label's inner height is used.
+	MaxHeight float32
+	// FitToBox deterministically scales overflowing rich text down within [MinScale, 1] to fit the label's inner box, falling back to Overrun at MinScale.
+	FitToBox bool
+	// MinScale sets the lower scale factor bound for FitToBox (<= 0 defaults to 0.1).
+	MinScale float32
 	// Effects configures default outline, drop shadow, underline, and strikethrough effects.
 	Effects text.TextEffects
 	// Direction overrides paragraph bidirectional ordering (DirectionAuto detects per paragraph).
@@ -362,7 +368,7 @@ func (r *RichLabel) resolveColor(theme *Theme, wStyle resolvedStyle) core.Color 
 	return color
 }
 
-func (r *RichLabel) buildRichOptions(maxW float32, theme *Theme, font core.Font, color core.Color) (text.RichOptions, text.PlatformStyle) {
+func (r *RichLabel) buildRichOptions(maxW, maxH float32, theme *Theme, font core.Font, color core.Color) (text.RichOptions, text.PlatformStyle) {
 	effWrap := r.Wrap
 	if effWrap == text.WrapDefault {
 		if maxW > 0 {
@@ -376,9 +382,16 @@ func (r *RichLabel) buildRichOptions(maxW float32, theme *Theme, font core.Font,
 		themeFX = theme.TextEffects
 	}
 	effFX := resolveTextEffects(r.Effects, themeFX)
+	effMaxH := r.MaxHeight
+	if effMaxH <= 0 && r.FitToBox {
+		effMaxH = maxH
+	}
 	richOpts := text.RichOptions{
 		Options: text.Options{
 			MaxWidth:    maxW,
+			MaxHeight:   effMaxH,
+			FitToBox:    r.FitToBox,
+			MinScale:    r.MinScale,
 			Wrap:        effWrap,
 			Overrun:     r.Overrun,
 			MaxLines:    r.MaxLines,
@@ -397,6 +410,9 @@ func (r *RichLabel) buildRichOptions(maxW float32, theme *Theme, font core.Font,
 		Font:        font,
 		Color:       color,
 		MaxWidth:    maxW,
+		MaxHeight:   effMaxH,
+		FitToBox:    r.FitToBox,
+		MinScale:    r.MinScale,
 		Wrap:        effWrap,
 		Overrun:     r.Overrun,
 		MaxLines:    r.MaxLines,
@@ -408,11 +424,11 @@ func (r *RichLabel) buildRichOptions(maxW float32, theme *Theme, font core.Font,
 	return richOpts, pStyle
 }
 
-func (r *RichLabel) computeLayout(d *core.Drawing, maxW float32, theme *Theme, color core.Color) (text.RichLayout, text.RichOptions) {
+func (r *RichLabel) computeLayout(d *core.Drawing, maxW, maxH float32, theme *Theme, color core.Color) (text.RichLayout, text.RichOptions) {
 	rt := r.ensureParsed()
 	th := resolveTheme(theme)
 	font := resolveFont(r.Font, th.styleFont(StyleTypeLabel, r.Variation), th.TextScale)
-	richOpts, pStyle := r.buildRichOptions(maxW, &th, font, color)
+	richOpts, pStyle := r.buildRichOptions(maxW, maxH, &th, font, color)
 	if len(rt.Tokens) == 0 {
 		return text.RichLayout{}, richOpts
 	}
@@ -425,6 +441,9 @@ func (r *RichLabel) computeLayout(d *core.Drawing, maxW float32, theme *Theme, c
 			scale = float32(font.Size) / r.BitmapFont.Size
 		}
 		richOpts.Scale = scale
+		if r.MinScale > 0 {
+			richOpts.MinScale = scale * r.MinScale
+		}
 		return text.LayoutRich(r.BitmapFont, rt, richOpts), richOpts
 	}
 	if r.SDFFont != nil {
@@ -433,6 +452,9 @@ func (r *RichLabel) computeLayout(d *core.Drawing, maxW float32, theme *Theme, c
 			scale = float32(font.Size) / r.SDFFont.Size
 		}
 		richOpts.Scale = scale
+		if r.MinScale > 0 {
+			richOpts.MinScale = scale * r.MinScale
+		}
 		return text.LayoutRichSDF(r.SDFFont, rt, richOpts), richOpts
 	}
 	if d == nil {
@@ -450,7 +472,11 @@ func (r *RichLabel) measureAtWidth(outerW float32, theme *Theme) (float32, float
 	padX := nonNegFinite32(float32(r.Padding.Left)) + nonNegFinite32(float32(r.Padding.Right))
 	padY := nonNegFinite32(float32(r.Padding.Top)) + nonNegFinite32(float32(r.Padding.Bottom))
 	innerW := max(0, nonNegFinite32(outerW)-padX)
-	layout, _ := r.computeLayout(nil, innerW, &th, r.Color)
+	innerH := float32(0)
+	if r.Height > 0 {
+		innerH = max(0, nonNegFinite32(r.Height)-padY)
+	}
+	layout, _ := r.computeLayout(nil, innerW, innerH, &th, r.Color)
 	w, h := float32(layout.Size.Width), float32(layout.Size.Height)
 	if h <= 0 {
 		font := resolveFont(r.Font, th.styleFont(StyleTypeLabel, r.Variation), th.TextScale)
@@ -505,8 +531,10 @@ func (r *RichLabel) layout(bounds core.Bounds, theme *Theme) {
 	wStyle := th.widgetStyle(StyleTypeLabel, r.Variation, WidgetState{})
 	color := r.resolveColor(&th, wStyle)
 	padX := nonNegFinite32(float32(r.Padding.Left)) + nonNegFinite32(float32(r.Padding.Right))
+	padY := nonNegFinite32(float32(r.Padding.Top)) + nonNegFinite32(float32(r.Padding.Bottom))
 	innerW := max(0, float32(bounds.Size.Width)-padX)
-	layout, _ := r.computeLayout(nil, innerW, &th, color)
+	innerH := max(0, float32(bounds.Size.Height)-padY)
+	layout, _ := r.computeLayout(nil, innerW, innerH, &th, color)
 	r.lastLayout = layout
 	r.lastOrigin = core.Point{
 		X: bounds.Origin.X + r.Padding.Left + wStyle.offset.X,
@@ -544,12 +572,14 @@ func (r *RichLabel) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 	color := r.resolveColor(&th, wStyle)
 	padX := nonNegFinite32(float32(r.Padding.Left)) + nonNegFinite32(float32(r.Padding.Right))
+	padY := nonNegFinite32(float32(r.Padding.Top)) + nonNegFinite32(float32(r.Padding.Bottom))
 	innerW := max(0, float32(r.bounds.Size.Width)-padX)
+	innerH := max(0, float32(r.bounds.Size.Height)-padY)
 	origin := core.Point{
 		X: r.bounds.Origin.X + r.Padding.Left + wStyle.offset.X,
 		Y: r.bounds.Origin.Y + r.Padding.Top + wStyle.offset.Y,
 	}
-	layout, drawOpts := r.computeLayout(d, innerW, &th, color)
+	layout, drawOpts := r.computeLayout(d, innerW, innerH, &th, color)
 	r.lastLayout = layout
 	r.lastOrigin = origin
 	r.lastLayoutValid = true

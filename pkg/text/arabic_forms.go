@@ -306,7 +306,11 @@ func (f *Font) shapeArabicLine(line string) string {
 
 // measureLogicalLine measures line, one line in logical order, as it draws: with its Arabic letters joined.
 func (f *Font) measureLogicalLine(line string, scale float32) float32 {
-	return f.measureLine(f.shapeArabicLine(line), scale)
+	return f.measureLogicalLineTabs(line, scale, tabConfig{})
+}
+
+func (f *Font) measureLogicalLineTabs(line string, scale float32, tc tabConfig) float32 {
+	return f.measureLineTabs(f.shapeArabicLine(line), scale, tc)
 }
 
 // visualLineDir returns line, one wrapped line in logical order, as it draws: its Arabic letters joined, then in visual order for base.

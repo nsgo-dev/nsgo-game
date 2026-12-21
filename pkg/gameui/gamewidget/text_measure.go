@@ -89,10 +89,13 @@ type textMeasureKey struct {
 	weight   core.FontWeight
 	italic   bool
 	language string
-	maxWidth uint32
-	wrap     text.Wrap
-	overrun  text.Overrun
-	maxLines int
+	maxWidth  uint32
+	maxHeight uint32
+	wrap      text.Wrap
+	overrun   text.Overrun
+	maxLines  int
+	fitToBox  bool
+	minScale  uint32
 }
 
 type textBoxMeasurement struct {
@@ -170,6 +173,10 @@ func resolveWidgetWrap(w text.Wrap) text.Wrap {
 // laid out without a drawing. Results are cached on theme.measureCache per string,
 // font, width, and layout options.
 func measureTextBox(s string, font core.Font, maxWidth float32, wrap text.Wrap, overrun text.Overrun, maxLines int, theme *Theme) textBoxMeasurement {
+	return measureTextBoxFit(s, font, maxWidth, 0, wrap, overrun, maxLines, false, 0, theme)
+}
+
+func measureTextBoxFit(s string, font core.Font, maxWidth, maxHeight float32, wrap text.Wrap, overrun text.Overrun, maxLines int, fitToBox bool, minScale float32, theme *Theme) textBoxMeasurement {
 	if font.Size <= 0 {
 		font.Size = core.DefaultFontSize
 	}
@@ -177,15 +184,26 @@ func measureTextBox(s string, font core.Font, maxWidth float32, wrap text.Wrap, 
 	if maxWidth < 0 || math.IsNaN(float64(maxWidth)) || math.IsInf(float64(maxWidth), 0) {
 		maxWidth = 0
 	}
-	// Quantize positive widths to 0.25 pt so floating-point layout jitter hits the cache
-	// without collapsing tiny positive widths into 0 (unlimited width).
-	var quantW float32
-	if maxWidth > 0 {
-		quantW = float32(math.Round(float64(maxWidth)*4) / 4)
-		if quantW <= 0 {
-			quantW = 0.25
-		}
+	if maxHeight < 0 || math.IsNaN(float64(maxHeight)) || math.IsInf(float64(maxHeight), 0) {
+		maxHeight = 0
 	}
+	if math.IsNaN(float64(minScale)) || math.IsInf(float64(minScale), 0) || minScale < 0 {
+		minScale = 0
+	}
+	// Quantize positive dimensions to 0.25 pt so floating-point layout jitter hits the cache
+	// without collapsing tiny positive dimensions into 0 (unlimited).
+	quantDim := func(v float32) float32 {
+		if v <= 0 {
+			return 0
+		}
+		q := float32(math.Round(float64(v)*4) / 4)
+		if q <= 0 {
+			q = 0.25
+		}
+		return q
+	}
+	quantW := quantDim(maxWidth)
+	quantH := quantDim(maxHeight)
 
 	var kind measureSourceKind
 	var customPtr uintptr
@@ -210,16 +228,19 @@ func measureTextBox(s string, font core.Font, maxWidth float32, wrap text.Wrap, 
 		cache = theme.measureCache
 	}
 	key := textMeasureKey{
-		text:     s,
-		family:   font.Family,
-		size:     font.Size,
-		weight:   font.Weight,
-		italic:   font.Italic,
-		language: font.Language,
-		maxWidth: math.Float32bits(quantW),
-		wrap:     effWrap,
-		overrun:  overrun,
-		maxLines: maxLines,
+		text:      s,
+		family:    font.Family,
+		size:      font.Size,
+		weight:    font.Weight,
+		italic:    font.Italic,
+		language:  font.Language,
+		maxWidth:  math.Float32bits(quantW),
+		maxHeight: math.Float32bits(quantH),
+		wrap:      effWrap,
+		overrun:   overrun,
+		maxLines:  maxLines,
+		fitToBox:  fitToBox,
+		minScale:  math.Float32bits(minScale),
 	}
 	if cache != nil {
 		cache.syncSource(kind, customPtr, drawingSig)
@@ -228,51 +249,53 @@ func measureTextBox(s string, font core.Font, maxWidth float32, wrap text.Wrap, 
 		}
 	}
 
-	var res textBoxMeasurement
-	if effWrap == text.WrapNone && overrun == text.OverrunNone && maxLines <= 0 {
-		var w, h float32
-		switch kind {
-		case measureSourceCustom:
-			w, h = theme.TextMeasurer(s, font)
-			if h <= 0 {
-				h = float32(font.Size) * 1.25
+	measureAt := func(f core.Font, ov text.Overrun) textBoxMeasurement {
+		var r textBoxMeasurement
+		if effWrap == text.WrapNone && ov == text.OverrunNone && maxLines <= 0 {
+			var w, h float32
+			switch kind {
+			case measureSourceCustom:
+				w, h = theme.TextMeasurer(s, f)
+				if h <= 0 {
+					h = float32(f.Size) * 1.25
+				}
+			case measureSourceDrawing:
+				w, h = measureSingleLineDrawing(theme.drawing, s, f)
+			default:
+				w, h = MeasureScreenText(s, float32(f.Size))
 			}
-		case measureSourceDrawing:
-			w, h = measureSingleLineDrawing(theme.drawing, s, font)
-		default:
-			w, h = MeasureScreenText(s, float32(font.Size))
+			r.width = w
+			r.height = h
+			r.lineHeight = h
+			r.lines = 1
+			if maxWidth > 0 && w > maxWidth {
+				r.overflow = true
+			}
+			return r
 		}
-		res.width = w
-		res.height = h
-		res.lineHeight = h
-		res.lines = 1
-		if maxWidth > 0 && w > maxWidth {
-			res.overflow = true
-		}
-	} else {
 		var measureLine func(string) float32
 		var lineH float32
 		switch kind {
 		case measureSourceCustom:
 			m := theme.TextMeasurer
 			measureLine = func(line string) float32 {
-				w, h := m(line, font)
+				w, h := m(line, f)
 				if lineH <= 0 && h > 0 {
 					lineH = h
 				}
 				return w
 			}
 			if s == "" {
-				_, lineH = m("Mg", font)
+				_, lineH = m("Mg", f)
 			}
 		case measureSourceDrawing:
 			d := theme.drawing
 			measureLine = func(line string) float32 {
-				return d.MeasureText(line, font)
+				return d.MeasureText(line, f)
 			}
-			lineH = measureLineHeightDrawing(d, font)
+			lineH = measureLineHeightDrawing(d, f)
 		default:
-			sz := float32(font.Size)
+			sz := float32(f.Size)
 			measureLine = func(line string) float32 {
 				w, _ := MeasureScreenText(line, sz)
 				return w
@@ -282,39 +305,99 @@ func measureTextBox(s string, font core.Font, maxWidth float32, wrap text.Wrap, 
 
 		if s == "" {
 			if lineH <= 0 {
-				lineH = float32(font.Size) * 1.25
+				lineH = float32(f.Size) * 1.25
 			}
-			res.height = lineH
-			res.lineHeight = lineH
-			res.lines = 1
-		} else {
-			laid := text.LayoutLines(s, text.LineLayoutOptions{
-				MaxWidth: maxWidth,
-				Wrap:     effWrap,
-				Overrun:  overrun,
-				MaxLines: maxLines,
-				Ellipsis: "…",
-			}, measureLine)
+			r.height = lineH
+			r.lineHeight = lineH
+			r.lines = 1
+			return r
+		}
+		capLines := maxLines
+		if maxHeight > 0 && ov != text.OverrunNone && lineH > 0 {
+			hCap := max(1, int(math.Floor(float64((maxHeight+1e-4)/lineH))))
+			if capLines <= 0 || hCap < capLines {
+				capLines = hCap
+			}
+		}
+		laid := text.LayoutLines(s, text.LineLayoutOptions{
+			MaxWidth: maxWidth,
+			Wrap:     effWrap,
+			Overrun:  ov,
+			MaxLines: capLines,
+			Ellipsis: "…",
+		}, measureLine)
+		if lineH <= 0 {
+			if kind == measureSourceCustom {
+				_, lineH = theme.TextMeasurer("Mg", f)
+			}
 			if lineH <= 0 {
-				if kind == measureSourceCustom {
-					_, lineH = theme.TextMeasurer("Mg", font)
-				}
-				if lineH <= 0 {
-					lineH = float32(font.Size) * 1.25
-				}
+				lineH = float32(f.Size) * 1.25
 			}
-			nLines := len(laid.Lines)
-			if nLines == 0 {
-				nLines = 1
+		}
+		nLines := len(laid.Lines)
+		if nLines == 0 {
+			nLines = 1
+		}
+		r.width = laid.MaxLineWidth
+		r.height = float32(nLines) * lineH
+		r.lineHeight = lineH
+		r.lines = nLines
+		r.truncated = laid.Truncated
+		r.overflow = laid.Overflow
+		return r
+	}
+
+	effFont := font
+	if fitToBox && (maxWidth > 0 || maxHeight > 0) && s != "" {
+		lo := minScale
+		if lo <= 0 {
+			lo = 0.1
+		}
+		if lo > 1 {
+			lo = 1
+		}
+		hi := float32(1)
+		fits := func(scale float32) bool {
+			f := font
+			f.Size = core.Points(float32(font.Size) * scale)
+			if f.Size <= 0 {
+				f.Size = 0.5
 			}
-			res.width = laid.MaxLineWidth
-			res.height = float32(nLines) * lineH
-			res.lineHeight = lineH
-			res.lines = nLines
-			res.truncated = laid.Truncated
-			res.overflow = laid.Overflow
+			m := measureAt(f, text.OverrunNone)
+			if m.overflow {
+				return false
+			}
+			if maxWidth > 0 && m.width > maxWidth+1e-3 {
+				return false
+			}
+			if maxHeight > 0 && m.height > maxHeight+1e-3 {
+				return false
+			}
+			return true
+		}
+		bestScale := hi
+		if !fits(hi) {
+			if lo >= hi || !fits(lo) {
+				bestScale = lo
+			} else {
+				for range 20 {
+					mid := lo + (hi-lo)*0.5
+					if fits(mid) {
+						lo = mid
+					} else {
+						hi = mid
+					}
+				}
+				bestScale = lo
+			}
+		}
+		effFont.Size = core.Points(float32(font.Size) * bestScale)
+		if effFont.Size <= 0 {
+			effFont.Size = 0.5
 		}
 	}
+
+	res := measureAt(effFont, overrun)
 
 	if cache != nil {
 		cache.put(key, res)

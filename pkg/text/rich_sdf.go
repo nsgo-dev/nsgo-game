@@ -68,11 +68,34 @@ func drawSDFRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, opts 
 		return st
 	}
 
-	drawGlyphAffine := func(p RichPlacement, dx, dy float32, st sdfStyle) {
-		m := math2d.Affine{A: p.Scale, D: p.Scale, Tx: ox + p.X + dx, Ty: oy + p.Y + dy}
-		if p.FauxItalic {
-			m.C = -fauxItalicShear * p.Scale
-			m.Tx += fauxItalicShear * (p.BaselineY - p.Y)
+	drawGlyphAffine := func(p RichPlacement, dx, dy float32, st sdfStyle, useGrad bool, ng normalizedGradient, box gradientBox) {
+		var m math2d.Affine
+		if p.Rotated {
+			cx := ox + p.X + dx + p.W*0.5
+			cy := oy + p.Y + dy + p.H*0.5
+			m = math2d.Affine{
+				A:  0,
+				B:  p.Scale,
+				C:  -p.Scale,
+				D:  0,
+				Tx: cx + p.H*0.5,
+				Ty: cy - p.W*0.5,
+			}
+		} else {
+			m = math2d.Affine{A: p.Scale, D: p.Scale, Tx: ox + p.X + dx, Ty: oy + p.Y + dy}
+			if p.FauxItalic {
+				m.C = -fauxItalicShear * p.Scale
+				m.Tx += fauxItalicShear * (p.BaselineY - p.Y)
+			}
+		}
+		if useGrad {
+			f.drawGlyphGradient(d, p.Glyph, m, ps, st, ng, box)
+			if p.FauxBold {
+				mBold := m
+				mBold.Tx += p.Scale
+				f.drawGlyphGradient(d, p.Glyph, mBold, ps, st, ng, box)
+			}
+			return
 		}
 		f.drawGlyph(d, p.Glyph, m, ps, st)
 		if p.FauxBold {
@@ -80,6 +103,15 @@ func drawSDFRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, opts 
 			mBold.Tx += p.Scale
 			f.drawGlyph(d, p.Glyph, mBold, ps, st)
 		}
+	}
+
+	useGrad := opts.Gradient.Active()
+	var ng normalizedGradient
+	var globalGradBox gradientBox
+	var lineGradBoxes map[int]gradientBox
+	if useGrad {
+		ng = normalizeGradient(opts.Gradient)
+		globalGradBox, lineGradBoxes = richPlacementsGradientBoxes(layout.Placements, ox, oy, opts.Gradient.PerLine)
 	}
 
 	drawSDFDecorationPass := func(mode uint8) {
@@ -167,7 +199,7 @@ func drawSDFRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, opts 
 			shadowSt.outline = st.outline
 			shadowSt.outlineColor = fx.ShadowColor
 		}
-		drawGlyphAffine(p, dx+float32(fx.Shadow.X), dy+float32(fx.Shadow.Y), shadowSt)
+		drawGlyphAffine(p, dx+float32(fx.Shadow.X), dy+float32(fx.Shadow.Y), shadowSt, false, ng, globalGradBox)
 	}
 	drawSDFDecorationPass(0)
 
@@ -190,7 +222,14 @@ func drawSDFRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, opts 
 		fx := mergeTextEffects(opts.Effects, p.Style.Effects)
 		effColor := resolvePlacementColor(p, opts.Color, colOverride)
 		st := sdfStyleFor(p, effColor, fx)
-		drawGlyphAffine(p, dx, dy, st)
+		applyGrad := useGrad && p.Style.Color == 0 && colOverride == nil
+		box := globalGradBox
+		if applyGrad && opts.Gradient.PerLine {
+			if lb, ok := lineGradBoxes[p.Line]; ok && lb.valid() {
+				box = lb
+			}
+		}
+		drawGlyphAffine(p, dx, dy, st, applyGrad, ng, box)
 	}
 
 	// Pass 4: Decoration fills.
