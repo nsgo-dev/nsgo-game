@@ -26,14 +26,26 @@
       "type": "object",
       "properties": {
         "id": {
+          "description": "ID names the batch uniquely within the plan.",
           "type": "string",
           "minLength": 1
         },
         "approval": {
+          "description": "Approval names who approves the batch's spending.",
           "type": "string",
           "minLength": 1
         },
+        "approvalState": {
+          "description": "ApprovalState is pending, approved or rejected; omitted means approved, so a batch written before the field existed keeps its meaning. Only an approved batch's generators may spend money.",
+          "type": "string",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ]
+        },
         "assets": {
+          "description": "Assets lists the batch's planned assets.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -53,10 +65,12 @@
       "type": "object",
       "properties": {
         "id": {
+          "description": "ID names the item uniquely within the plan.",
           "type": "string",
           "minLength": 1
         },
         "kind": {
+          "description": "Kind is the asset's media kind.",
           "type": "string",
           "enum": [
             "image",
@@ -69,10 +83,12 @@
           ]
         },
         "target": {
+          "description": "Target is the project-relative slash path the asset is written to.",
           "type": "string",
           "minLength": 1
         },
         "priority": {
+          "description": "Priority orders the work.",
           "type": "string",
           "enum": [
             "high",
@@ -81,28 +97,49 @@
           ]
         },
         "placeholder": {
+          "description": "Placeholder is the project-relative file that ships until the asset exists.",
           "type": "string"
         },
         "notes": {
+          "description": "Notes are free text for whoever makes the asset.",
           "type": "string"
         },
         "status": {
-          "type": "string"
+          "description": "Status is planned, placeholder, generating, picked or imported.",
+          "type": "string",
+          "enum": [
+            "planned",
+            "placeholder",
+            "generating",
+            "picked",
+            "imported"
+          ]
         },
         "generator": {
-          "type": "string"
+          "description": "Generator is the command line that makes the asset: its first word names the tool that owns and runs it (kiln, editor or plugin), and the words after it are that tool's arguments, split by shell quoting rules without a shell.",
+          "type": "string",
+          "pattern": "^(kiln|editor|plugin)([ \\t]|$)"
         },
         "maxRetries": {
+          "description": "MaxRetries is how many times a failed generation may be retried, so the generator runs at most MaxRetries + 1 times.",
           "type": "integer",
-          "minimum": -9223372036854776000,
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "attempts": {
+          "description": "Attempts counts the generator runs started so far, across runs of the tool that started them; it never exceeds MaxRetries + 1, so an item whose attempts reached that and whose status is not picked or imported has given up.",
+          "type": "integer",
+          "minimum": 0,
           "maximum": 9223372036854776000
         },
         "reuse": {
+          "description": "Reuse counts the places in the game that use the asset, which weighs how much generating it matters.",
           "type": "integer",
-          "minimum": -9223372036854776000,
+          "minimum": 0,
           "maximum": 9223372036854776000
         },
         "fallbackReason": {
+          "description": "FallbackReason explains why the placeholder ships instead of the asset.",
           "type": "string"
         }
       },

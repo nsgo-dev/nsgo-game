@@ -12,7 +12,7 @@ Items now optionally record lifecycle status, generator, retry and reuse counts,
 
 ## Consequences
 
-The file can carry planning metadata ahead of editor approvals. Submission, approval UI, Pick updates, and retry enforcement remain coordinated with #1939 and #1748.
+The file can carry planning metadata ahead of editor approvals. The generator syntax, attempt counting, approval state, comment-keeping updates and editor pick updates are recorded in [the generator and attempts note](2026-12-21-assets-plan-generator-attempts-4172.md).
 
 ## Alternatives considered
 

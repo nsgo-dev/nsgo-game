@@ -1560,6 +1560,11 @@ func (e *Editor) prepareAssetGenCall(params GenerateAssetParams) (*preparedAsset
 	if err != nil {
 		return nil, err
 	}
+	if projectDir != "" {
+		if err := checkAssetsPlanApproval(projectDir, target); err != nil {
+			return nil, err
+		}
+	}
 
 	count := params.Count
 	if count <= 0 {
@@ -2469,6 +2474,20 @@ func (e *Editor) PickGeneratedCandidate(requestID, candidateID string) error {
 		})
 	}
 
+	// A pick fulfils the assets plan items that target the asset, in the same undoable step.
+	if !seenRel[project.AssetsPlanFileName] {
+		planChange, err := assetsPlanPickChange(root, assetRel)
+		if err != nil {
+			return err
+		}
+		if planChange != nil {
+			if err := verifyAssetGenWritePath(root, planChange.abs, planChange.rel); err != nil {
+				return err
+			}
+			changes = append(changes, *planChange)
+		}
+	}
+
 	nextStatus := AssetGenPicked
 	if importsettings.IsUnknownLicense(srcDoc.License) {
 		nextStatus = AssetGenLicenseUnknown
@@ -2557,6 +2576,17 @@ func (e *Editor) UndoPickedCandidate(requestID, candidateID string) error {
 		if err := verifyAssetGenWritePath(root, pf.abs, pf.rel); err != nil {
 			return err
 		}
+		if pf.planStatuses != nil {
+			// Give the plan items back their statuses rather than the whole file, so plan edits made since the pick survive.
+			cur, restore, ok, err := assetsPlanUnpickBytes(root, pf.planStatuses)
+			if err != nil {
+				return err
+			}
+			if ok {
+				revertFiles = append(revertFiles, unpickFileChange{rel: pf.rel, abs: pf.abs, curExists: true, curBytes: cur, restoreExists: true, restoreBytes: restore})
+			}
+			continue
+		}
 		curExists, curBytes, err := readOptionalBoundedFile(pf.abs, maxGeneratedModelBytes)
 		if err != nil {
 			return err
@@ -2606,6 +2636,8 @@ type pickedFileChange struct {
 	afterBytes   []byte
 	// afterRemove deletes the file instead of writing afterBytes: a secondary file of an earlier pick that the new pick does not produce.
 	afterRemove bool
+	// planStatuses, set on the change to assets.plan.yaml, maps each plan item the pick marked picked to its status before the pick.
+	planStatuses map[string]string
 }
 
 // staleGeneratedSecondaryFiles returns the files listed in the existing generated-asset sidecar at sourceRel that keep is missing, in sidecar order. A missing or unreadable sidecar, or one that is not a valid generated-asset record, yields none: Pick then overwrites it as before.

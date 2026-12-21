@@ -208,7 +208,7 @@ export:
 version: 1
 batches:
   - id: characters
-    approval: approved-by-ana
+    approval: ana
     assets:
       - id: hero
         kind: model
@@ -217,7 +217,7 @@ batches:
         placeholder: art/hero-placeholder.png
 ```
 
-`project.ParseAssetsPlan` 会拒绝未知字段、重复 ID、绝对路径以及不支持的优先级或媒体类型。`project.EncodeAssetsPlan` 写入规范格式和公开的 schema 头。
+`project.ParseAssetsPlan` 会拒绝未知字段、重复 ID、绝对路径、不支持的优先级或媒体类型、归属未知工具的生成器命令，以及超过 `maxRetries + 1` 的 `attempts`。`project.EncodeAssetsPlan` 写入规范格式和公开的 schema 头；`project.UpdateAssetsPlanItem` 修改单个条目并保留文件中的注释。生成器写法和审批状态见[格式](formats.md#资源计划)。
 
 ### 运行时内存
 

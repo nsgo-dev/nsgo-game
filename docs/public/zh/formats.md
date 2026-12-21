@@ -89,14 +89,15 @@ assets:
 
 | 文件 | 版本 | 读写函数 | 字段 |
 | --- | --- | --- | --- |
-| 项目根目录的 `assets.plan.yaml` | `version: 1` | `project.ParseAssetsPlan`、`project.EncodeAssetsPlan` | 按审批批次记录待制作的图片、声音、模型和动画；schema `https://nsgo.games/schemas/assets-plan.v1.json` |
+| 项目根目录的 `assets.plan.yaml` | `version: 1` | `project.ParseAssetsPlan`、`project.EncodeAssetsPlan`、`project.UpdateAssetsPlanItem` | 按审批批次记录待制作的图片、声音、模型和动画；schema `https://nsgo.games/schemas/assets-plan.v1.json` |
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/assets-plan.v1.json
 version: 1
 batches:
   - id: characters
-    approval: approved-by-ana
+    approval: ana
+    approvalState: approved
     assets:
       - id: hero
         kind: model
@@ -104,6 +105,15 @@ batches:
         priority: high
         placeholder: art/hero-placeholder.png
         notes: full-body rig
+        status: placeholder
+        generator: editor mesh-gen
+        maxRetries: 2
+        attempts: 1
+      - id: crate
+        kind: texture
+        target: art/crate.png
+        priority: low
+        generator: kiln texwood -seed 3
 ```
 
 <!-- format: tooling/templatemeta -->
@@ -6267,7 +6277,19 @@ Ren: The sky is the same size. #line:obs_06
 每个条目以一行 `<!-- format: <包>[#<名称>] -->` 开始。每种 YAML 格式的一致性测试（`internal/formattest`）以此指明它的条目，并检查其中的每个 YAML 示例（本页和英文页）加载再保存后字节不变。其余由 `internal/repocheck` 中的 `TestFormatsPage` 检查：两种语言列出相同的条目且顺序相同；其他每个条目都在该测试中登记了读取其格式的声明，该包必须仍有这个声明，且条目中的 JSON 和 Yarn 示例能被该格式的读取函数加载；每个解码 JSON 的包都有条目，除非测试说明了它为何不需要；每个名称以 `Version` 结尾的导出整数常量都是本页所列某种格式的版本。这些检查都发现不了的格式仍可能漏掉，例如某个已有条目的包中一种没有版本的文本格式，所以新增格式时在同一次改动中把条目加到本页。
 
 图像导入设置支持工具链提供的 KTX2 格式，包括 BC7、ETC2 RGBA、ASTC 4x4 与 UASTC，并支持可选 `maxSize` 与按目标覆盖格式。
-`assets.plan.yaml` 资源条目可包含 `status`（`planned`、`placeholder`、`generating`、`picked` 或 `imported`）、`generator`、非负的 `maxRetries` 与 `reuse` 计数，以及 `fallbackReason`。这些字段描述规划状态。编辑器审批与生成器提交仍依赖 #1939 和 #1748。
+`assets.plan.yaml` 的批次可包含 `approvalState`：`pending`、`approved` 或 `rejected`。省略时表示已批准，与该字段出现之前的含义相同。工具只在批次已批准时运行其中会花钱的生成器；未批准批次中规划的目标，编辑器拒绝生成。
+
+资源条目可包含 `status`（`planned`、`placeholder`、`generating`、`picked` 或 `imported`）、`generator`、非负的 `maxRetries`、`attempts` 与 `reuse` 计数，以及 `fallbackReason`。`attempts` 跨多次工具运行累计生成器的运行次数，工具每开始一次运行就加一。它最多为 `maxRetries + 1`；用完次数且不是 `picked` 或 `imported` 的条目即已放弃。`fallbackReason` 只说明为什么发布占位资源。
+
+`generator` 是一行命令，第一个词指明拥有并运行它的工具。其后的词按 shell 的规则切分，但不经过 shell：引号和反斜杠用于组合词，未加引号的 `|`、`&`、`;`、`<`、`>`、`` ` ``、`$`、`(`、`)`、`*` 和 `?` 会被拒绝。`project.ParseAssetsPlanGenerator` 解析一行命令，加载器拒绝其他第一个词。
+
+| 第一个词 | 写法 | 由谁运行 |
+| --- | --- | --- |
+| `kiln` | `kiln <command> [args...]` | `kiln plan -fulfil`，仅限不访问付费或网络服务的 kiln 命令 |
+| `editor` | `editor <server>`，指定 Settings > Tools 中的一个生成服务器 | 编辑器中的人或代理，且批次已批准 |
+| `plugin` | `plugin <plugin-id> [args...]` | 仅由该 ID 的编辑器插件运行 |
+
+工具跳过不归它所有的生成器条目。`project.UpdateAssetsPlanItem` 原地修改一个条目，保留注释、键顺序和未改动的值；在编辑器中挑选生成的候选时，用它把指向该资源的条目标记为 `picked`，并与挑选合为同一个可撤销步骤。
 
 图像导入设置支持工具链提供的 KTX2 格式，包括 BC7、ETC2 RGBA、ASTC 4x4 与 UASTC，并支持可选 `maxSize` 与按目标覆盖格式。
 
