@@ -18,15 +18,18 @@ func (d *Drawable) PosedMesh(pi int) (render3d.Mesh, math3d.Mat4) {
 	m := p.Mesh
 	n := len(m.Positions)
 	if p.morph != nil && anyNonZero(d.morphWeights) {
-		pos, nrm := evalMorphMeshCPU(partMorph(p), d.morphWeights, nil, nil)
+		mm := partMorph(p)
+		pos, nrm := evalMorphMeshCPU(mm, d.morphWeights, nil, nil)
 		if len(pos) == n {
 			m.Positions = pos
 			if len(nrm) == n {
 				m.Normals = nrm
 			}
-			// Morph targets carry no tangents, so a normal-mapped part regenerates them for the blended shape, as Renderer does, keeping the rest tangents when that fails.
+			// A normal-mapped part morphs its tangents by the targets' tangent deltas or, when they carry none, regenerates them for the blended shape, as Renderer does, keeping the rest tangents when that fails.
 			if len(m.Tangents) == n {
-				if nm, ok, err := withNormalMapTangents(m, &p.Material, nil); err == nil && ok && len(nm.Tangents) == n {
+				if hasTangentDeltas(mm) {
+					m.Tangents = render3d.MorphTangents(nil, mm.Base.Tangents, m.Normals, mm.Targets, d.morphWeights)
+				} else if nm, ok, err := withNormalMapTangents(m, &p.Material, nil); err == nil && ok && len(nm.Tangents) == n {
 					m.Tangents = nm.Tangents
 				}
 			}

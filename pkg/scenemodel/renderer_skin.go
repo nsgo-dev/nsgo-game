@@ -137,9 +137,12 @@ func skinMeshCPU(s *partSkinState, d *Drawable, mat *Material, mesh *render3d.Me
 		if len(s.morphNrm) > 0 {
 			morphed.Normals = s.morphNrm
 		}
-		// Morph targets carry no tangents, so a normal-mapped part regenerates them for the blended shape, as updateMorphAuxBuffers does for an unskinned one, keeping the rest tangents when that fails.
+		// A normal-mapped part morphs its tangents by the targets' tangent deltas or, when they carry none, regenerates them for the blended shape, as updateMorphAuxBuffers does for an unskinned one, keeping the rest tangents when that fails.
 		if len(morphed.Tangents) == len(morphed.Positions) {
-			if nm, ok, err := withNormalMapTangents(morphed, mat, nil); err == nil && ok && len(nm.Tangents) == len(morphed.Positions) {
+			if hasTangentDeltas(mm) {
+				s.morphTan = render3d.MorphTangents(s.morphTan, mm.Base.Tangents, morphed.Normals, mm.Targets, d.morphWeights)
+				morphed.Tangents = s.morphTan
+			} else if nm, ok, err := withNormalMapTangents(morphed, mat, nil); err == nil && ok && len(nm.Tangents) == len(morphed.Positions) {
 				s.morphTan = nm.Tangents
 				morphed.Tangents = s.morphTan
 			}

@@ -9,22 +9,17 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// MorphTarget holds per-vertex displacement deltas for a single morph target.
-// Positions, Normals, and Tangents are optional: each is either empty or holds
-// one delta per base vertex. A [github.com/nsgo-dev/nsgo-game/pkg/gltf.MorphTarget]
-// maps directly to these fields.
+// MorphTarget holds per-vertex displacement deltas for a single morph target. Positions, Normals and Tangents are optional: each is either empty or holds one delta per base vertex. A [github.com/nsgo-dev/nsgo-game/pkg/gltf.MorphTarget] maps directly to these fields.
 type MorphTarget struct {
 	Positions []math3d.Vec3
 	Normals   []math3d.Vec3
-	Tangents  []math3d.Vec3
+	// Tangents holds xyz deltas for the base mesh's Tangents, as a glTF target's TANGENT does; the handedness in W is not morphed. [MorphTangents] applies them for a whole mesh against the morphed normals, and [EvalMorphVertexTangent] for one vertex.
+	Tangents []math3d.Vec3
 }
 
-// MorphMesh pairs a base [Mesh] with zero or more [MorphTarget] displacement
-// deltas and optional initial Weights, ready to upload with [UploadMorphMesh].
+// MorphMesh pairs a base [Mesh] with zero or more [MorphTarget] displacement deltas and optional initial Weights, ready to upload with [UploadMorphMesh]. Tangent deltas apply to Base.Tangents; a target's Tangents are ignored when the base has none.
 //
-// Each target's Positions and Normals must be empty or match len(Base.Positions)
-// with finite values. When Weights is non-empty, its length must match
-// len(Targets) and every weight must be finite.
+// Each target's Positions, Normals and Tangents must be empty or match len(Base.Positions) with finite values. When Weights is non-empty, its length must match len(Targets) and every weight must be finite.
 type MorphMesh struct {
 	Base    Mesh
 	Targets []MorphTarget
@@ -96,6 +91,7 @@ type GPUMorphMesh struct {
 	basePositions []math3d.Vec3
 	baseNormals   []math3d.Vec3
 	baseUVs       []math3d.Vec2
+	baseTangents  []math3d.Vec4
 	targets       []MorphTarget
 	weights       []float32
 	blendedPos    []math3d.Vec3
@@ -137,6 +133,7 @@ func UploadMorphMesh(cx *core.Scope, dev *gpu.Device, m MorphMesh, opts MeshUplo
 		basePositions: slices.Clone(m.Base.Positions),
 		baseNormals:   slices.Clone(m.Base.Normals),
 		baseUVs:       slices.Clone(m.Base.UVs),
+		baseTangents:  slices.Clone(m.Base.Tangents),
 		targets:       targets,
 		weights:       weights,
 		blendedPos:    make([]math3d.Vec3, n),
@@ -250,6 +247,15 @@ func (m *GPUMorphMesh) Update(dev *gpu.Device) bool {
 	dev.WriteBuffer(m.mesh.VertexBuffer(), 0, m.vertexBytes)
 	m.gpuDirty = false
 	return true
+}
+
+// Tangents writes m's tangents for its current weights into dst[:0], reusing dst's backing array when it has enough capacity, and returns the slice: the base mesh's Tangents morphed as [MorphTangents] describes, against the blended normals. The vertex buffer has no tangent attribute, so a normal-mapped pipeline that reads tangents from a buffer of its own rewrites it from this after [GPUMorphMesh.Update]. It returns dst emptied when m is nil or its base mesh had no tangents.
+func (m *GPUMorphMesh) Tangents(dst []math3d.Vec4) []math3d.Vec4 {
+	if m == nil || len(m.baseTangents) == 0 {
+		return dst[:0]
+	}
+	m.ensureBlended()
+	return MorphTangents(dst, m.baseTangents, m.blendedNorm, m.targets, m.weights)
 }
 
 // Mesh returns the underlying [GPUMesh], or nil if m is nil.
@@ -468,4 +474,55 @@ func EvalMorphVertexTangent(basePos, baseNormal math3d.Vec3, baseTangent math3d.
 	}
 	tangent = math3d.Vec4{X: t.X, Y: t.Y, Z: t.Z, W: baseTangent.W}
 	return pos, normal, tangent
+}
+
+// MorphTangents writes base's tangents morphed by targets at weights into dst[:0], reusing dst's backing array when it has enough capacity, and returns the slice. Each tangent's xyz gets the weighted Tangents deltas of the targets added, is made orthogonal to normals[i], the morphed normal, when normals holds one per tangent, and is normalized; W, the handedness, is kept, since glTF morphs only xyz. A tangent the deltas collapse onto its normal falls back to its base direction made orthogonal to that normal, or to any direction orthogonal to it. When no target with a non-zero weight has Tangents deltas, or Normals deltas while normals is given, base is copied as it is. Weights beyond len(targets) and targets beyond len(weights) are ignored, and a target whose Tangents do not hold one delta per base tangent adds nothing. dst must not share base's backing array.
+func MorphTangents(dst, base []math3d.Vec4, normals []math3d.Vec3, targets []MorphTarget, weights []float32) []math3d.Vec4 {
+	dst = append(dst[:0], base...)
+	n := len(base)
+	morphed := false
+	for k, w := range weights {
+		if w == 0 || k >= len(targets) {
+			continue
+		}
+		t := &targets[k]
+		if len(t.Normals) == n && len(normals) == n {
+			morphed = true
+		}
+		if len(t.Tangents) != n {
+			continue
+		}
+		morphed = true
+		for i, d := range t.Tangents {
+			dst[i].X += d.X * w
+			dst[i].Y += d.Y * w
+			dst[i].Z += d.Z * w
+		}
+	}
+	if !morphed {
+		return dst
+	}
+	for i := range dst {
+		t := math3d.Vec3{X: dst[i].X, Y: dst[i].Y, Z: dst[i].Z}
+		b := math3d.Vec3{X: base[i].X, Y: base[i].Y, Z: base[i].Z}
+		var nrm math3d.Vec3
+		if len(normals) == n {
+			nrm = normals[i].Norm()
+		}
+		if nrm != (math3d.Vec3{}) {
+			t = t.Sub(nrm.Scale(nrm.Dot(t)))
+			b = b.Sub(nrm.Scale(nrm.Dot(b)))
+			if t.LenSq() <= 1e-12 {
+				t = b
+			}
+			if t.LenSq() <= 1e-12 {
+				t = anyPerpendicular(nrm)
+			}
+		} else if t.LenSq() <= 1e-12 {
+			t = b
+		}
+		t = t.Norm()
+		dst[i] = math3d.Vec4{X: t.X, Y: t.Y, Z: t.Z, W: base[i].W}
+	}
+	return dst
 }

@@ -449,12 +449,12 @@ func (r *Renderer) uploadTangents(slot uint32, m render3d.Mesh) (*gpu.Buffer, er
 	return buf, nil
 }
 
-// updateTangents rewrites buf with tangents generated for m when buf is non-nil and matches m's vertex count.
+// updateTangents rewrites buf with m's tangents when it has one per position, such as a morph's tangents morphed by their deltas, or tangents generated for m otherwise, when buf is non-nil and matches m's vertex count.
 func (r *Renderer) updateTangents(buf *gpu.Buffer, m render3d.Mesh, mat *Material) {
 	if buf == nil || mat == nil || len(m.UVs) == 0 || len(m.UVs) != len(m.Positions) {
 		return
 	}
-	nm, ok, err := withNormalMapTangents(m, mat, nil)
+	nm, ok, err := withNormalMapTangents(m, mat, m.Tangents)
 	if err != nil || !ok || len(nm.Tangents) != len(m.Positions) {
 		return
 	}

@@ -986,7 +986,11 @@ func (r *Renderer) acquireMorphMesh(obj string, mm render3d.MorphMesh, weights [
 		pos, norm := evalMorphMeshCPU(&mm, weights, nil, nil)
 		auxMesh = render3d.Mesh{Positions: pos, Normals: norm, UVs: mm.Base.UVs, Indices: mm.Base.Indices}
 		if len(evalMesh.Tangents) == len(evalMesh.Positions) && mat != nil {
-			if nm, ok, tErr := withNormalMapTangents(auxMesh, mat, nil); tErr == nil && ok {
+			var written []math3d.Vec4
+			if hasTangentDeltas(&mm) {
+				written = render3d.MorphTangents(nil, mm.Base.Tangents, norm, mm.Targets, weights)
+			}
+			if nm, ok, tErr := withNormalMapTangents(auxMesh, mat, written); tErr == nil && ok {
 				auxMesh.Tangents = nm.Tangents
 			}
 		}
@@ -2610,6 +2614,9 @@ func (r *Renderer) updateMorphAuxBuffers(sm *sharedMesh, mm *render3d.MorphMesh,
 		Normals:   norm,
 		UVs:       mm.Base.UVs,
 		Indices:   mm.Base.Indices,
+	}
+	if sm.tangents != nil && hasTangentDeltas(mm) {
+		m.Tangents = render3d.MorphTangents(nil, mm.Base.Tangents, norm, mm.Targets, weights)
 	}
 	if sm.colored != nil && sm.colored.Valid() {
 		cm := render3d.ColoredMesh{

@@ -501,6 +501,29 @@ func bakeMorphMeshWorld(mm *render3d.MorphMesh, partWorld math3d.Mat4, normalMat
 			baseNrm[v] = wn
 		}
 	}
+	// Tangents with deltas go to world space as the part's Mesh tangents do: by partWorld's linear part, orthogonal to the world normal, with the handedness flipped by a mirroring matrix. tanScale undoes, per vertex, the normalization that follows, so a delta moved by the same linear part keeps its size relative to its base tangent.
+	var (
+		baseTan  []math3d.Vec4
+		tanScale []float32
+	)
+	if hasTangentDeltas(mm) {
+		baseTan, tanScale = make([]math3d.Vec4, n), make([]float32, n)
+		detSign := float32(1)
+		if flipWinding {
+			detSign = -1
+		}
+		for v, t := range mm.Base.Tangents {
+			wt := partWorld.TransformDir(math3d.Vec3{X: t.X, Y: t.Y, Z: t.Z})
+			if len(baseNrm) == n {
+				wt = wt.Sub(baseNrm[v].Scale(wt.Dot(baseNrm[v])))
+			}
+			tanScale[v] = 1
+			if l := wt.Len(); l > 1e-6 {
+				wt, tanScale[v] = wt.Scale(1/l), 1/l
+			}
+			baseTan[v] = math3d.Vec4{X: wt.X, Y: wt.Y, Z: wt.Z, W: t.W * detSign}
+		}
+	}
 	baseUV := slices.Clone(mm.Base.UVs)
 	baseUV2 := slices.Clone(mm.Base.UV2s)
 	baseIdx := slices.Clone(mm.Base.Indices)
@@ -515,6 +538,9 @@ func bakeMorphMeshWorld(mm *render3d.MorphMesh, partWorld math3d.Mat4, normalMat
 				if len(baseNrm) == n {
 					baseNrm[k+1], baseNrm[k+2] = baseNrm[k+2], baseNrm[k+1]
 				}
+				if len(baseTan) == n {
+					baseTan[k+1], baseTan[k+2] = baseTan[k+2], baseTan[k+1]
+				}
 				if len(baseUV) == n {
 					baseUV[k+1], baseUV[k+2] = baseUV[k+2], baseUV[k+1]
 				}
@@ -526,7 +552,7 @@ func bakeMorphMeshWorld(mm *render3d.MorphMesh, partWorld math3d.Mat4, normalMat
 	}
 	targets := make([]render3d.MorphTarget, len(mm.Targets))
 	for ti, srcT := range mm.Targets {
-		var tPos, tNrm []math3d.Vec3
+		var tPos, tNrm, tTan []math3d.Vec3
 		if len(srcT.Positions) == n {
 			tPos = make([]math3d.Vec3, n)
 			for v := range n {
@@ -553,12 +579,27 @@ func bakeMorphMeshWorld(mm *render3d.MorphMesh, partWorld math3d.Mat4, normalMat
 				}
 			}
 		}
-		targets[ti] = render3d.MorphTarget{Positions: tPos, Normals: tNrm}
+		if len(srcT.Tangents) == n {
+			tTan = make([]math3d.Vec3, n)
+			for v := range n {
+				tTan[v] = partWorld.TransformDir(srcT.Tangents[v])
+				if tanScale != nil {
+					tTan[v] = tTan[v].Scale(tanScale[v])
+				}
+			}
+			if flipWinding && len(mm.Base.Indices) == 0 {
+				for k := 0; k+2 < n; k += 3 {
+					tTan[k+1], tTan[k+2] = tTan[k+2], tTan[k+1]
+				}
+			}
+		}
+		targets[ti] = render3d.MorphTarget{Positions: tPos, Normals: tNrm, Tangents: tTan}
 	}
 	return &render3d.MorphMesh{
 		Base: render3d.Mesh{
 			Positions: basePos,
 			Normals:   baseNrm,
+			Tangents:  baseTan,
 			UVs:       baseUV,
 			UV2s:      baseUV2,
 			Indices:   baseIdx,
