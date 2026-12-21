@@ -839,6 +839,8 @@
 		"StateMachineLayerDoc.Weight": "Weight is the optional layer influence in [0, 1]; nil defaults to 1.",
 		"StateMachineLayerDoc.WeightParam": "WeightParam optionally names a declared float parameter (clamped to [0, 1]) that drives layer weight at runtime.",
 		"StateMachineOptions": "StateMachineOptions configures optional resolvers and metadata when building a StateMachine.",
+		"StateMachineOptions.RootMotion": "RootMotion, when true, enables 2D root-motion extraction for RootMotionTarget (empty string matches empty-target self tracks) before the initial entry pose is flushed so frame 0 does not overwrite x, y, or rotation. Setting RootMotionTarget to a non-empty string enables RootMotion automatically.",
+		"StateMachineOptions.RootMotionTarget": "RootMotionTarget names the target whose x, y, and rotation tracks are extracted as 2D root motion before the initial entry pose is flushed. Non-empty enables root motion automatically even when RootMotion is false.",
 		"StateMachineOptions.RootPath": "RootPath optionally records the root state machine's path so direct self-cycles are detected at build time.",
 		"StateMachineOptions.States": "States resolves nested *.states.yaml documents referenced by StateDoc.Nested.",
 		"StatesMap": "StatesMap is an in-memory StatesResolver keyed by path.",
