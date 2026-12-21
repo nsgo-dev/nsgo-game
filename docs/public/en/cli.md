@@ -421,7 +421,7 @@ go tool game deps scenes/level1.scene.yaml
 go tool game deps -json scenes/level1.scene.yaml
 ```
 
-Resolves a YAML scene file (including instanced and inherited scenes, tilemaps, tilesets, chunk folders, images, atlases, materials, particles, models, sounds, and skeletal rigs) with `sceneformat.Dependencies` and prints every dependency deduplicated and sorted by kind and path. Pass `-in <dir>` to override the project root, or `-json` to print a JSON array of `{"kind", "path"}` objects for pack or DLC build scripts.
+Resolves a YAML scene file (including instanced and inherited scenes, tilemaps, tilesets, chunk folders, images, atlases, materials, 2D and 3D particle emitters, particle effects and the emitter files they name, models, sounds, and skeletal rigs) with `sceneformat.Dependencies` and prints every dependency deduplicated and sorted by kind and path. Pass `-in <dir>` to override the project root, or `-json` to print a JSON array of `{"kind", "path"}` objects for pack or DLC build scripts.
 
 ### diff
 

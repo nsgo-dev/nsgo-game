@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
@@ -16,24 +17,26 @@ import (
 
 // Dependency kind values reported in Dependency.Kind.
 const (
-	DependencyAtlas     = "atlas"
-	DependencyImage     = "image"
-	DependencyTilemap   = "tilemap"
-	DependencyTileset   = "tileset"
-	DependencyMaterial  = "material"
-	DependencyParticles = "particles"
-	DependencyScene     = "scene"
-	DependencyModel     = "model"
-	DependencySound     = "sound"
-	DependencySkeleton  = "skeleton"
-	DependencyScript    = "script"
+	DependencyAtlas       = "atlas"
+	DependencyImage       = "image"
+	DependencyTilemap     = "tilemap"
+	DependencyTileset     = "tileset"
+	DependencyMaterial    = "material"
+	DependencyParticles   = "particles"
+	DependencyParticles3D = "particles3d"
+	DependencyEffect      = "effect"
+	DependencyScene       = "scene"
+	DependencyModel       = "model"
+	DependencySound       = "sound"
+	DependencySkeleton    = "skeleton"
+	DependencyScript      = "script"
 	// DependencyChunks is the directory a streamed tilemap (TilemapDoc.Chunks) reads its chunk files from, one folder per tile layer, which a game streams in as it runs rather than loading up front.
 	DependencyChunks = "chunks"
 )
 
 // Dependency is one resource a scene depends on, directly or through scenes it instances or inherits.
 type Dependency struct {
-	// Kind identifies the dependency kind: "atlas", "image", "tilemap", "tileset", "chunks", "material", "particles", "scene", "model", "sound", "skeleton", or "script".
+	// Kind identifies the dependency kind: "atlas", "image", "tilemap", "tileset", "chunks", "material", "particles" (a 2D emitter file), "particles3d" (a 3D emitter file), "effect" (a particle effect file), "scene", "model", "sound", "skeleton", or "script".
 	Kind string `json:"kind"`
 	// Path is the slash-separated path relative to the project root, or for an atlas, the atlas name written in the scene.
 	Path string `json:"path"`
@@ -61,13 +64,9 @@ func (r *recordingSceneResolver) Scene(p string) (*SceneDoc, error) {
 	return doc, nil
 }
 
-// Dependencies validates and resolves doc (loading any instanced or inherited scenes through scenes),
-// collects every resource the resolved scene depends on, and returns them deduplicated and sorted by
-// Kind then Path.
+// Dependencies validates and resolves doc (loading any instanced or inherited scenes through scenes), collects every resource the resolved scene depends on, and returns them deduplicated and sorted by Kind then Path.
 //
-// When scenes also implements FileResolver (such as FSAssets or project.Resolver), Dependencies also
-// reads referenced YAML tilesets (*.tileset.yaml), Tiled maps (.tmj, .tmx), LDtk projects (.ldtk),
-// and shared material files (*.material.yaml) to report the tilesets, atlases, and images they use.
+// When scenes also implements FileResolver (such as FSAssets or project.Resolver), Dependencies also reads referenced YAML tilesets (*.tileset.yaml), Tiled maps (.tmj, .tmx), LDtk projects (.ldtk), shared material files (*.material.yaml), and particle effect files to report the tilesets, atlases, images, and 2D and 3D emitter files they use.
 func Dependencies(doc *SceneDoc, scenes SceneResolver) ([]Dependency, error) {
 	resolved, deps, err := resolveWithDependencies(doc, scenes)
 	if err != nil {
@@ -118,6 +117,7 @@ func resolveWithDependencies(doc *SceneDoc, scenes SceneResolver) (*SceneDoc, []
 	fr, hasFiles := scenes.(FileResolver)
 	readTilesets := make(map[string]bool)
 	readMaterials := make(map[string]bool)
+	readEffects := make(map[string]bool)
 
 	if resolved.Environment != nil && resolved.Environment.Sky != nil && resolved.Environment.Sky.HDR != "" {
 		add(DependencyImage, resolved.Environment.Sky.HDR)
@@ -139,7 +139,7 @@ func resolveWithDependencies(doc *SceneDoc, scenes SceneResolver) (*SceneDoc, []
 
 		var objErr error
 		WalkObjects(ld.Objects, func(o, _ *ObjectDoc) bool {
-			if err := collectObjectDeps(o, fr, hasFiles, readMaterials, add); err != nil {
+			if err := collectObjectDeps(o, fr, hasFiles, readMaterials, readEffects, add); err != nil {
 				objErr = objectErr(ld.Name, o.ID, err)
 				return false
 			}
@@ -303,6 +303,7 @@ func collectObjectDeps(
 	fr FileResolver,
 	hasFiles bool,
 	readMaterials map[string]bool,
+	readEffects map[string]bool,
 	add func(kind, p string),
 ) error {
 	if o.Sprite != nil && o.Sprite.Atlas != "" {
@@ -330,9 +331,18 @@ func collectObjectDeps(
 		if o.Particles.Atlas != "" {
 			add(DependencyAtlas, o.Particles.Atlas)
 		}
+		if o.Particles.Effect != "" {
+			add(DependencyEffect, o.Particles.Effect)
+			if hasFiles && !readEffects[o.Particles.Effect] {
+				readEffects[o.Particles.Effect] = true
+				if err := collectEffectDeps(o.Particles.Effect, fr, add); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	if o.Particles3D != nil && o.Particles3D.File != "" {
-		add(DependencyParticles, o.Particles3D.File)
+		add(DependencyParticles3D, o.Particles3D.File)
 	}
 	if o.Model != "" {
 		add(DependencyModel, o.Model)
@@ -450,6 +460,29 @@ func collectObjectDeps(
 		}
 		if tex := res["texture"].(string); tex != "" {
 			add(DependencyImage, tex)
+		}
+	}
+	return nil
+}
+
+// collectEffectDeps reads the effect file at p and reports the emitter files it names, which Build loads through the same 2D and 3D particle loaders as particles.file and particles3d.file.
+func collectEffectDeps(p string, fr FileResolver, add func(kind, p string)) error {
+	data, err := fr.ReadFile(p)
+	if err != nil {
+		return fmt.Errorf("read effect %q: %w", p, err)
+	}
+	eff, err := particles.UnmarshalEffectYAML(data)
+	if err != nil {
+		return loaderr.WithFile(err, p)
+	}
+	for _, em := range eff.Emitters {
+		if em.File != "" {
+			add(DependencyParticles, em.File)
+		}
+	}
+	for _, em := range eff.Emitters3D {
+		if em.File != "" {
+			add(DependencyParticles3D, em.File)
 		}
 	}
 	return nil

@@ -421,7 +421,7 @@ go tool game deps scenes/level1.scene.yaml
 go tool game deps -json scenes/level1.scene.yaml
 ```
 
-使用 `sceneformat.Dependencies` 解析一个 YAML 场景文件（包括实例化与继承的场景、瓦片地图、图块集、分块文件夹、图片、图集、材质、粒子、模型、声音与骨骼），并按类型和路径去重排序打印全部依赖。可通过 `-in <dir>` 指定项目根目录，或传入 `-json` 输出由 `{"kind", "path"}` 组成的 JSON 数组，供资源包或 DLC 构建脚本使用。
+使用 `sceneformat.Dependencies` 解析一个 YAML 场景文件（包括实例化与继承的场景、瓦片地图、图块集、分块文件夹、图片、图集、材质、2D 与 3D 粒子发射器、粒子特效及其引用的发射器文件、模型、声音与骨骼），并按类型和路径去重排序打印全部依赖。可通过 `-in <dir>` 指定项目根目录，或传入 `-json` 输出由 `{"kind", "path"}` 组成的 JSON 数组，供资源包或 DLC 构建脚本使用。
 
 ### diff
 
