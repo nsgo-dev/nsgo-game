@@ -466,8 +466,9 @@ func buildDFD(format Format, srgb, hasAlpha bool) []byte {
 		colorModel = DFDModelBC1A
 		blockDim = [4]uint8{3, 3, 0, 0}
 		bytesPlane[0] = 8
+		// FormatBC1 is written as VK_FORMAT_BC1_RGBA_*, whose punch-through alpha KTX-Software's createDFDCompressed labels BC1A_ALPHAPRESENT; BC1A_COLOR belongs to the RGB-only vkFormats.
 		samples = []DFDSample{
-			{BitOffset: 0, BitLength: 63, ChannelType: DFDChannelBC1AColor, SampleLower: 0, SampleUpper: 0xFFFFFFFF},
+			{BitOffset: 0, BitLength: 63, ChannelType: DFDChannelBC1AAlphaPresent, SampleLower: 0, SampleUpper: 0xFFFFFFFF},
 		}
 	case FormatBC3:
 		colorModel = DFDModelBC3
