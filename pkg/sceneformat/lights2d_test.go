@@ -3,6 +3,7 @@ package sceneformat_test
 import (
 	"bytes"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -250,6 +251,124 @@ layers:
 	backR, _, _ := built.Lights2D.EvaluateAt(64, 40)
 	if frontR <= backR+0.2 {
 		t.Fatalf("expected tilemap occluder to cast shadow: front=%v back=%v", frontR, backR)
+	}
+}
+
+func TestLights2DTilemapOccluderPhysicsLayer(t *testing.T) {
+	// The same wedge polygon, once as the tile's default collision shape and once on its "collision" physics layer.
+	defaultTileset := `version: 1
+name: walls
+tileWidth: 16
+tileHeight: 16
+columns: 1
+tileCount: 1
+image: tiles.png
+tiles:
+  - id: 0
+    solid: true
+    shapes:
+      - kind: polygon
+        points: [[0, 0], [16, 0], [8, 16]]
+`
+	layerTileset := `version: 2
+name: walls
+tileWidth: 16
+tileHeight: 16
+columns: 1
+tileCount: 1
+image: tiles.png
+physicsLayers:
+  - name: collision
+tiles:
+  - id: 0
+    physics:
+      collision:
+        shapes:
+          - kind: polygon
+            points: [[0, 0], [16, 0], [8, 16]]
+`
+	build := func(t *testing.T, tileset, occluder string) *sceneformat.BuiltScene {
+		t.Helper()
+		sceneYAML := `version: 2
+name: Tile Shadow
+virtualWidth: 160
+virtualHeight: 160
+ambientColor: rgba(0, 0, 0, 0.8)
+layers:
+  - name: world
+    space: world
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      width: 5
+      height: 5
+      tilesetFile: walls.tileset.yaml
+      tileLayers:
+        - name: solid
+          rows:
+            - ". . . . ."
+            - ". . 0 . ."
+            - ". . 0 . ."
+            - ". . 0 . ."
+            - ". . . . ."
+    objects:
+      - id: wall_occ
+        components:
+          occluder2d:
+` + occluder + `
+      - id: lamp
+        x: 16
+        "y": 40
+        components:
+          light2d:
+            castShadows: true
+            color: '#ffffff'
+            intensity: 1
+            kind: point
+            radius: 120
+            version: 1
+`
+		doc, err := sceneformat.ParseWith([]byte(sceneYAML), sceneformat.ParseOptions{Components: sceneformat.Lights2DComponentRegistry()})
+		if err != nil {
+			t.Fatalf("ParseWith: %v", err)
+		}
+		built, err := sceneformat.Build(doc, sceneformat.FSAssets{FS: fstest.MapFS{"walls.tileset.yaml": &fstest.MapFile{Data: []byte(tileset)}}})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		return built
+	}
+	want := build(t, defaultTileset, "            shape: tilemap\n            version: 2")
+	got := build(t, layerTileset, "            shape: tilemap\n            physicsLayer: collision\n            version: 2")
+	if want.Lights2D == nil || len(want.Lights2D.Occluders) == 0 {
+		t.Fatal("default collision shapes cast no occluders")
+	}
+	if got.Lights2D == nil || !reflect.DeepEqual(got.Lights2D.Occluders, want.Lights2D.Occluders) {
+		t.Fatalf("physicsLayer occluders = %+v, want the default-shape occluders %+v", got.Lights2D, want.Lights2D.Occluders)
+	}
+	for y := float32(8); y < 80; y += 8 {
+		for x := float32(8); x < 80; x += 8 {
+			gr, gg, gb := got.Lights2D.EvaluateAt(x, y)
+			wr, wg, wb := want.Lights2D.EvaluateAt(x, y)
+			if gr != wr || gg != wg || gb != wb {
+				t.Fatalf("light at (%v, %v) = (%v, %v, %v), want (%v, %v, %v)", x, y, gr, gg, gb, wr, wg, wb)
+			}
+		}
+	}
+
+	// Without physicsLayer the tiles of the physics-layer tileset have no default collision, so nothing casts a shadow.
+	none := build(t, layerTileset, "            shape: tilemap\n            version: 2")
+	if none.Lights2D != nil && len(none.Lights2D.Occluders) != 0 {
+		t.Fatalf("default collision of a physics-layer-only tileset cast %d occluders", len(none.Lights2D.Occluders))
+	}
+
+	// physicsLayer is a version 2 field.
+	doc, err := sceneformat.ParseWith([]byte("version: 2\nlayers:\n  - name: world\n    space: world\n    objects:\n      - id: occ\n        components:\n          occluder2d:\n            shape: tilemap\n            physicsLayer: collision\n            version: 1\n"), sceneformat.ParseOptions{Components: sceneformat.Lights2DComponentRegistry()})
+	if err == nil {
+		_, _, err = sceneformat.ExtractOccluder2D(&doc.Layers[0].Objects[0], nil)
+	}
+	if err == nil || !strings.Contains(err.Error(), `"physicsLayer" requires version 2`) {
+		t.Fatalf("version 1 physicsLayer: error %v", err)
 	}
 }
 

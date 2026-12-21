@@ -2,7 +2,7 @@ package tilemap
 
 import "fmt"
 
-// Bitmask constants for 4-bit cardinal and 8-bit corner-gated autotiling.
+// Bitmask constants for 4-bit cardinal, 8-bit corner-gated and 4-bit corner autotiling.
 const (
 	MaskNorth     uint8 = 1 << 0
 	MaskEast      uint8 = 1 << 1
@@ -14,7 +14,7 @@ const (
 	MaskNorthWest uint8 = 1 << 7
 )
 
-// AutotileMode chooses between 4-bit cardinal (16-tile) and 8-bit corner-gated (47-tile) autotiling.
+// AutotileMode chooses between 4-bit cardinal (16-tile), 8-bit corner-gated (47-tile) and 4-bit corner (16-tile) autotiling.
 type AutotileMode int
 
 const (
@@ -22,6 +22,18 @@ const (
 	Autotile4 AutotileMode = iota
 	// Autotile8 uses the 4 cardinal neighbors plus 4 corner-gated diagonal neighbors (47 combinations).
 	Autotile8
+	// AutotileCorner uses the 4 corners of the cell (NE, SE, SW, NW; 16 combinations), as Tiled's corner Wang set and Godot's match-corners terrain mode do: a corner holds the terrain when the three other cells sharing it also match (ComputeMaskCorner).
+	AutotileCorner
+)
+
+// AutotileEdge chooses how autotiling treats the cells beyond the edge of a bounded tile layer.
+type AutotileEdge int
+
+const (
+	// AutotileEdgeEmpty treats cells outside the layer as empty, so terrain along the border gets edge or cap tiles.
+	AutotileEdgeEmpty AutotileEdge = iota
+	// AutotileEdgeExtend treats cells outside the layer as the same terrain, so terrain that runs to the border keeps its interior tiles there, as Tiled and Godot paint it.
+	AutotileEdgeExtend
 )
 
 // AutotileSet maps autotile neighbor bitmasks to tile GIDs, falling back to Default when a mask has no entry in Tiles.
@@ -29,6 +41,8 @@ type AutotileSet struct {
 	Mode    AutotileMode
 	Tiles   map[uint8]uint32
 	Default uint32
+	// Edge chooses whether cells beyond a bounded layer's edge count as the terrain (AutotileEdgeExtend) or not (AutotileEdgeEmpty, the zero value). Chunked layers have no edge and ignore it.
+	Edge AutotileEdge
 }
 
 // Tile returns the GID mapped to mask, or s.Default when mask is not present in s.Tiles.
@@ -102,10 +116,41 @@ func ComputeMask8(match func(col, row int) bool, col, row int) uint8 {
 	return mask
 }
 
-// ComputeMask computes the neighbor bitmask at (col, row) using s.Mode (ComputeMask4 for Autotile4, ComputeMask8 for Autotile8).
+// ComputeMaskCorner computes the 4-bit corner mask (NE, SE, SW, NW) at (col, row) for a cell that holds the terrain.
+//
+// A corner bit is set when the three other cells sharing that corner all match (NE needs north, east and northeast), so the corner lies inside the terrain, as a vertex of a Tiled corner Wang set painted with the terrain does.
+func ComputeMaskCorner(match func(col, row int) bool, col, row int) uint8 {
+	if match == nil {
+		return 0
+	}
+	n := match(col, row-1)
+	e := match(col+1, row)
+	s := match(col, row+1)
+	w := match(col-1, row)
+
+	var mask uint8
+	if n && e && match(col+1, row-1) {
+		mask |= MaskNorthEast
+	}
+	if s && e && match(col+1, row+1) {
+		mask |= MaskSouthEast
+	}
+	if s && w && match(col-1, row+1) {
+		mask |= MaskSouthWest
+	}
+	if n && w && match(col-1, row-1) {
+		mask |= MaskNorthWest
+	}
+	return mask
+}
+
+// ComputeMask computes the neighbor bitmask at (col, row) using s.Mode (ComputeMask4 for Autotile4, ComputeMask8 for Autotile8, ComputeMaskCorner for AutotileCorner).
 func (s AutotileSet) ComputeMask(match func(col, row int) bool, col, row int) uint8 {
-	if s.Mode == Autotile8 {
+	switch s.Mode {
+	case Autotile8:
 		return ComputeMask8(match, col, row)
+	case AutotileCorner:
+		return ComputeMaskCorner(match, col, row)
 	}
 	return ComputeMask4(match, col, row)
 }
@@ -114,12 +159,13 @@ func (s AutotileSet) computeMask(match func(col, row int) bool, col, row int) ui
 	return s.ComputeMask(match, col, row)
 }
 
-// ValidTerrainMask reports whether mask is a valid neighbor bitmask for mode:
-// for Autotile4 only the four cardinal bits (N, E, S, W) may be set;
-// for Autotile8 each diagonal corner bit may only be set when both adjacent cardinal bits are also set.
+// ValidTerrainMask reports whether mask is a valid neighbor bitmask for mode: for Autotile4 only the four cardinal bits (N, E, S, W) may be set; for AutotileCorner only the four corner bits (NE, SE, SW, NW) may be set; for Autotile8 each diagonal corner bit may only be set when both adjacent cardinal bits are also set.
 func ValidTerrainMask(mode AutotileMode, mask uint8) bool {
-	if mode == Autotile4 {
-		return mask&^(MaskNorth|MaskEast|MaskSouth|MaskWest) == 0
+	switch mode {
+	case Autotile4:
+		return mask&^cardinalMask == 0
+	case AutotileCorner:
+		return mask&^cornerMask == 0
 	}
 	for _, c := range []struct{ corner, edges uint8 }{
 		{MaskNorthEast, MaskNorth | MaskEast},
@@ -134,18 +180,22 @@ func ValidTerrainMask(mode AutotileMode, mask uint8) bool {
 	return true
 }
 
-// ToggleTerrainMask toggles bit in mask while keeping the result valid for mode.
-// In Autotile4 diagonal bits are ignored and stripped.
-// In Autotile8 enabling a corner bit also enables its two adjacent cardinal edges,
-// and disabling an edge bit clears any corner bits that depend on it.
+// cardinalMask holds the four edge bits and cornerMask the four corner bits of a terrain mask.
+const (
+	cardinalMask = MaskNorth | MaskEast | MaskSouth | MaskWest
+	cornerMask   = MaskNorthEast | MaskSouthEast | MaskSouthWest | MaskNorthWest
+)
+
+// ToggleTerrainMask toggles bit in mask while keeping the result valid for mode. In Autotile4 diagonal bits are ignored and stripped; in AutotileCorner edge bits are. In Autotile8 enabling a corner bit also enables its two adjacent cardinal edges, and disabling an edge bit clears any corner bits that depend on it.
 func ToggleTerrainMask(mode AutotileMode, mask, bit uint8) uint8 {
-	const cardinal = MaskNorth | MaskEast | MaskSouth | MaskWest
-	if mode == Autotile4 {
-		mask &= cardinal
-		if bit&cardinal == 0 {
-			return mask
+	switch mode {
+	case Autotile4, AutotileCorner:
+		keep := uint8(cardinalMask)
+		if mode == AutotileCorner {
+			keep = cornerMask
 		}
-		return mask ^ (bit & cardinal)
+		mask &= keep
+		return mask ^ (bit & keep)
 	}
 	if bit == 0 {
 		return mask
@@ -221,6 +271,8 @@ func TerrainNeighborsMask(neighbors []string) (uint8, error) {
 
 // ApplyAutotile updates every terrain cell in layerIndex using set's bitmask-to-GID mapping.
 //
+// Cells beyond a bounded layer's edge count as the terrain when set.Edge is AutotileEdgeExtend, and as empty otherwise.
+//
 // terrainID reports whether a raw tile GID belongs to the terrain (nil treats any non-zero GID as terrain).
 func (m *Tilemap) ApplyAutotile(layerIndex int, set AutotileSet, terrainID func(gid uint32) bool) {
 	if layerIndex < 0 || layerIndex >= len(m.Layers) {
@@ -280,9 +332,10 @@ func (m *Tilemap) ApplyAutotile(layerIndex int, set AutotileSet, terrainID func(
 			}
 		}
 	}
+	extend := set.Edge == AutotileEdgeExtend
 	match := func(c, r int) bool {
 		if c < 0 || r < 0 || c >= lw || r >= lh {
-			return false
+			return extend
 		}
 		return member[r*lw+c]
 	}
@@ -572,6 +625,8 @@ func (m *Tilemap) ReconcileChunkAutotile(layerIndex int, coord ChunkCoord, set A
 
 // SetAutotile places (placed=true) or removes (placed=false) a terrain tile at (col, row) in layerIndex and updates that cell and all 8 surrounding terrain neighbors cleanly.
 //
+// Cells beyond a bounded layer's edge count as the terrain when set.Edge is AutotileEdgeExtend, and as empty otherwise.
+//
 // terrainID reports whether a raw tile GID belongs to the terrain (nil treats any non-zero GID as terrain).
 func (m *Tilemap) SetAutotile(layerIndex, col, row int, placed bool, set AutotileSet, terrainID func(gid uint32) bool) {
 	if layerIndex < 0 || layerIndex >= len(m.Layers) {
@@ -589,6 +644,7 @@ func (m *Tilemap) SetAutotile(layerIndex, col, row int, placed bool, set Autotil
 	inBounds := func(c, r int) bool {
 		return chunked || (c >= 0 && r >= 0 && c < lw && r < lh)
 	}
+	extend := set.Edge == AutotileEdgeExtend
 
 	// Snapshot the 5x5 neighborhood around (col, row) so the target and its 8 neighbors all evaluate against consistent post-edit membership.
 	var grid [5][5]bool
@@ -601,6 +657,8 @@ func (m *Tilemap) SetAutotile(layerIndex, col, row int, placed bool, set Autotil
 			}
 			if inBounds(nc, nr) {
 				grid[dy+2][dx+2] = terrainID(m.TileAt(layerIndex, nc, nr))
+			} else {
+				grid[dy+2][dx+2] = extend
 			}
 		}
 	}
@@ -611,7 +669,7 @@ func (m *Tilemap) SetAutotile(layerIndex, col, row int, placed bool, set Autotil
 			return grid[dy+2][dx+2]
 		}
 		if !inBounds(c, r) {
-			return false
+			return extend
 		}
 		return terrainID(m.TileAt(layerIndex, c, r))
 	}

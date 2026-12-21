@@ -271,8 +271,11 @@ func tilesetEditorPanel(cx *core.Scope, ed *Editor, rev *core.Memo[uint64]) core
 						for _, td := range doc.Terrains {
 							name := td.Name
 							modeLabel := ed.T("tilesetEditor.mode4Bit")
-							if td.Mode == "blob" {
+							switch td.Mode {
+							case "blob":
 								modeLabel = ed.T("tilesetEditor.mode8Bit")
+							case "corner":
+								modeLabel = ed.T("tilesetEditor.modeCornerShort")
 							}
 							btns = append(btns, ui.ToggleButton{
 								TestID:   "tileset-terrain-" + name,
@@ -349,6 +352,17 @@ func tilesetEditorPanel(cx *core.Scope, ed *Editor, rev *core.Memo[uint64]) core
 									}
 								},
 							},
+							ui.ToggleButton{
+								TestID:   "tileset-new-terrain-mode-corner",
+								Text:     ed.T("tilesetEditor.modeCornerShort"),
+								Disabled: disabled,
+								On:       func() bool { return newMode.Get() == "corner" },
+								OnChange: func(on bool) {
+									if on {
+										newMode.Set("corner")
+									}
+								},
+							},
 						},
 					},
 					core.Dynamic(func(cx *core.Scope) core.Node {
@@ -391,6 +405,17 @@ func tilesetEditorPanel(cx *core.Scope, ed *Editor, rev *core.Memo[uint64]) core
 											OnChange: func(on bool) {
 												if on {
 													ed.report(ed.SetTilesetTerrainMode(sel, "blob"))
+												}
+											},
+										},
+										ui.ToggleButton{
+											TestID:   "tileset-mode-corner",
+											Text:     ed.T("tilesetEditor.modeCorner"),
+											Disabled: disabled,
+											On:       func() bool { return td.Mode == "corner" },
+											OnChange: func(on bool) {
+												if on {
+													ed.report(ed.SetTilesetTerrainMode(sel, "corner"))
 												}
 											},
 										},
@@ -624,7 +649,7 @@ func tilesetTerrainMaskTab(cx *core.Scope, ed *Editor, p theme.Palette, disabled
 		}
 	}
 	_, td := terrainDocByName(st.doc, selTerrain)
-	isBlob := td != nil && td.Mode == "blob"
+	mode := terrainModeForDoc(td)
 	_, assigned := tileDocMask(st.doc, selTile, selTerrain)
 	mask := st.editMask
 	conflict := st.conflictTile
@@ -651,7 +676,7 @@ func tilesetTerrainMaskTab(cx *core.Scope, ed *Editor, p theme.Palette, disabled
 			Text:   label,
 			Label:  ed.T("tilesetEditor.toggleNeighbor", l10n.Param("dir", label)),
 			Disabled: func() bool {
-				return disabled() || (corner && !isBlob)
+				return disabled() || (corner && mode == tilemap.Autotile4) || (!corner && mode == tilemap.AutotileCorner)
 			},
 			On: func() bool { return active },
 			OnChange: func(bool) {

@@ -85,7 +85,7 @@ const tilesetEditSchema = `{
           },
           "terrain": {"type": "string"},
           "neighbors": {"type": "array", "items": {"type": "string"}},
-          "mode": {"type": "string", "enum": ["cardinal", "blob"]},
+          "mode": {"type": "string", "enum": ["cardinal", "blob", "corner"]},
           "key": {"type": "string"},
           "value": {}
         }

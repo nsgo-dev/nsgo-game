@@ -101,29 +101,53 @@ type TilesetNavigationLayer struct {
 	Flags uint32
 }
 
-// TileNavigation holds one tile's walkable navigation polygon, area ID and optional flags on one navigation layer.
+// TileNavigation holds one tile's walkable navigation polygons, area ID and optional flags on one navigation layer.
 type TileNavigation struct {
-	// Polygon are the vertices of the walkable polygon in the tile's coordinates.
+	// Polygon are the vertices of the walkable polygon in the tile's coordinates, the first when the tile has several.
 	Polygon []core.Point
+	// Extra are the tile's further walkable polygons, separate from Polygon, in the tile's coordinates (TileNavigationDoc.Polygons beyond the first).
+	Extra [][]core.Point
 	// Area is the navigation area ID (0 for default, matching pathfind.NavArea).
 	Area uint8
 	// Flags holds optional per-tile navigation flags overriding the navigation layer's Flags when non-zero.
 	Flags uint32
 }
 
-// Flipped returns tn with its Polygon mirrored and rotated according to the Tiled flip bits in flags for a tile of tileWidth by tileHeight.
+// Polygons returns every walkable polygon of tn: Polygon, when it has points, followed by Extra.
+func (tn TileNavigation) Polygons() [][]core.Point {
+	out := make([][]core.Point, 0, 1+len(tn.Extra))
+	if len(tn.Polygon) > 0 {
+		out = append(out, tn.Polygon)
+	}
+	return append(out, tn.Extra...)
+}
+
+// Flipped returns tn with its Polygon and Extra polygons mirrored and rotated according to the Tiled flip bits in flags for a tile of tileWidth by tileHeight.
 func (tn TileNavigation) Flipped(flags uint32, tileWidth, tileHeight float32) TileNavigation {
 	flags &= FlipMask
-	if flags == 0 || len(tn.Polygon) == 0 {
+	if flags == 0 || (len(tn.Polygon) == 0 && len(tn.Extra) == 0) {
 		return tn
 	}
 	a, b, c, d, e, f := flipMatrix(flags, 0, 0, tileWidth, tileHeight)
-	pts := make([]core.Point, len(tn.Polygon))
-	for i, p := range tn.Polygon {
-		x, y := float32(p.X), float32(p.Y)
-		pts[i] = core.Point{X: core.Points(a*x + c*y + e), Y: core.Points(b*x + d*y + f)}
+	flip := func(poly []core.Point) []core.Point {
+		if poly == nil {
+			return nil
+		}
+		pts := make([]core.Point, len(poly))
+		for i, p := range poly {
+			x, y := float32(p.X), float32(p.Y)
+			pts[i] = core.Point{X: core.Points(a*x + c*y + e), Y: core.Points(b*x + d*y + f)}
+		}
+		return pts
 	}
-	tn.Polygon = pts
+	tn.Polygon = flip(tn.Polygon)
+	if tn.Extra != nil {
+		extra := make([][]core.Point, len(tn.Extra))
+		for i, poly := range tn.Extra {
+			extra[i] = flip(poly)
+		}
+		tn.Extra = extra
+	}
 	return tn
 }
 

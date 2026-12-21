@@ -5735,6 +5735,7 @@ strings:
   tilePaletteExtra.imageResolveErr: 'Tileset {tileset} image {image} cannot be resolved: {err}'
   tilePaletteExtra.mode4Bit: 4-bit
   tilePaletteExtra.mode8Bit: 8-bit
+  tilePaletteExtra.modeCorner: Corner
   tilePaletteExtra.noAtlasReturned: the resolver returned no atlas
   tilePaletteExtra.noInlineTilemap: Layer {layer} has no inline tilemap to paint
   tilePaletteExtra.noLayerSelected: No layer is selected
@@ -5884,6 +5885,8 @@ strings:
   tilesetEditor.mode8Bit: 8-bit
   tilesetEditor.modeBlob: Blob (8-bit)
   tilesetEditor.modeCardinal: Cardinal (4-bit)
+  tilesetEditor.modeCorner: Corner (4-bit)
+  tilesetEditor.modeCornerShort: Corner
   tilesetEditor.newTerrainLabel: New terrain name
   tilesetEditor.newTerrainPlaceholder: Terrain name...
   tilesetEditor.noTerrains: No terrains yet

@@ -923,8 +923,11 @@ func tileLayerControls(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p T
 		for _, t := range p.Terrains {
 			terrain := t
 			modeTag := ed.T("tilePaletteExtra.mode4Bit")
-			if terrain.Mode == "blob" {
+			switch terrain.Mode {
+			case "blob":
 				modeTag = ed.T("tilePaletteExtra.mode8Bit")
+			case "corner":
+				modeTag = ed.T("tilePaletteExtra.modeCorner")
 			}
 			tBtns = append(tBtns, ui.ToggleButton{
 				TestID: "tile-terrain-" + terrain.Name,

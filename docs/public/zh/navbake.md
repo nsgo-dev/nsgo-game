@@ -66,7 +66,7 @@ meshes, err := navbake.BakeAll(src, agents, navbake.Options{})
 
 格子采用地图 `Orientation` 给出的世界空间形状：正交地图是正方形，等距与交错地图是菱形，六边形地图是六边形，因此网格与绘制出的图块对齐。相邻的实心格合并为一个障碍物；只在角上相接的两个实心格之间不会留下圆形代理能通过的缝；被实心格围住的空地仍可行走，但从外面到达不了。
 
-对于在一或多个导航层上绘制了逐瓦片导航多边形（含区域 ID 与标志）的版本 2 图块集，可改用 `FromTilemapLayers(m, layers...)`（不传层名时包含地图图块集声明的所有导航层）。已放置瓦片会在正交、等距、交错与六边形地图上将翻转后的世界空间导航多边形写入 `Source.Regions`；`Bake` 会将各多边形的区域与标志保存在 `Mesh.PolygonAreas` 与 `Mesh.PolygonFlags` 中，`Mesh.NavMesh()` 与 `Mesh.TiledNavMesh(tileSize)` 会将其转发给 `pathfind.BuildNavMeshWithAreas` / `BuildTiledNavMeshWithAreas`，以便配合 `pathfind.NavFilter` 按通行代价与标志寻路。
+对于在一或多个导航层上绘制了逐瓦片导航多边形（含区域 ID 与标志）的版本 2 图块集，可改用 `FromTilemapLayers(m, layers...)`（不传层名时包含地图图块集声明的所有导航层）。`FromTilemapLayersOptions(m, TilemapLayersOptions{NavigationLayers, MapLayers})` 还能限定地图中哪些瓦片层参与烘焙，因此只指定地面层时，与地面共用图块集的墙体层不会加入任何多边形。已放置瓦片会在正交、等距、交错与六边形地图上将翻转后的每一个世界空间导航多边形写入 `Source.Regions`；`Bake` 会将各多边形的区域与标志保存在 `Mesh.PolygonAreas` 与 `Mesh.PolygonFlags` 中，`Mesh.NavMesh()` 与 `Mesh.TiledNavMesh(tileSize)` 会将其转发给 `pathfind.BuildNavMeshWithAreas` / `BuildTiledNavMeshWithAreas`，以便配合 `pathfind.NavFilter` 按通行代价与标志寻路。
 
 ## 网格文件
 

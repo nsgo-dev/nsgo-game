@@ -229,11 +229,20 @@
           "minLength": 1
         },
         "mode": {
-          "description": "Mode is \"cardinal\", which matches the four edge neighbours (Autotile4, 16 tiles), or \"blob\", which also matches a corner neighbour when both edges beside it match (Autotile8, 47 tiles).",
+          "description": "Mode is \"cardinal\", which matches the four edge neighbours (Autotile4, 16 tiles), \"blob\", which also matches a corner neighbour when both edges beside it match (Autotile8, 47 tiles), or \"corner\" (version 2), which matches the four corners of the cell as Tiled's corner Wang set and Godot's match-corners mode do (AutotileCorner, 16 tiles).",
           "type": "string",
           "enum": [
             "cardinal",
-            "blob"
+            "blob",
+            "corner"
+          ]
+        },
+        "edge": {
+          "description": "Edge is \"empty\" (the default), which treats cells beyond the map's edge as holding no terrain, or \"extend\" (version 2), which treats them as the same terrain, so terrain running to the edge keeps its interior tiles there (AutotileSet.Edge).",
+          "type": "string",
+          "enum": [
+            "empty",
+            "extend"
           ]
         },
         "default": {
@@ -430,7 +439,7 @@
           "type": "string"
         },
         "neighbors": {
-          "description": "Neighbors lists the directions in which a cell of the same terrain lies next to a cell this tile fills: north, east, south and west, and for a blob terrain also northeast, southeast, southwest and northwest, each only with both edges beside it (northeast with north and east), since a corner matches only when they do. No two tiles of one terrain list the same set, and the tile that lists none is the terrain's default. It requires Terrain.",
+          "description": "Neighbors lists the directions in which a cell of the same terrain lies next to a cell this tile fills: north, east, south and west, and for a blob terrain also northeast, southeast, southwest and northwest, each only with both edges beside it (northeast with north and east), since a corner matches only when they do. A corner terrain lists only the corners northeast, southeast, southwest and northwest that lie inside the terrain. No two tiles of one terrain list the same set, and the tile that lists none is the terrain's default. It requires Terrain.",
           "type": "array",
           "items": {
             "type": "string"
@@ -464,11 +473,11 @@
       "additionalProperties": false
     },
     "TileNavigationDoc": {
-      "description": "TileNavigationDoc describes one tile's walkable navigation polygon, area ID and optional flags on one navigation layer in a version 2 TilesetDoc.",
+      "description": "TileNavigationDoc describes one tile's walkable navigation polygons, area ID and optional flags on one navigation layer in a version 2 TilesetDoc. Exactly one of Polygon and Polygons is set.",
       "type": "object",
       "properties": {
         "polygon": {
-          "description": "Polygon is the walkable polygon in the tile's coordinates, as [x, y] pairs (at least 3 points).",
+          "description": "Polygon is the walkable polygon in the tile's coordinates, as [x, y] pairs (at least 3 points): shorthand for Polygons with one polygon.",
           "type": "array",
           "items": {
             "type": "array",
@@ -476,6 +485,21 @@
               "type": "number",
               "minimum": -3.4028234663852886e+38,
               "maximum": 3.4028234663852886e+38
+            }
+          }
+        },
+        "polygons": {
+          "description": "Polygons are the tile's separate walkable polygons in its coordinates, each as [x, y] pairs (at least 3 points), such as the two walkways of a bridge tile with rails or the floor around a pillar.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -3.4028234663852886e+38,
+                "maximum": 3.4028234663852886e+38
+              }
             }
           }
         },
@@ -492,9 +516,6 @@
           "maximum": 4294967295
         }
       },
-      "required": [
-        "polygon"
-      ],
       "additionalProperties": false
     },
     "TilePhysicsDoc": {
