@@ -541,7 +541,7 @@ type MorphTarget struct {
 	Normals []math3d.Vec3
 }
 
-// SetMorphTargets gives part pi of d the morph targets targets, with the part's Mesh as the base shape, so the part renders, poses through SetMorphWeights and cutscene morph tracks, and exports through ExportGLB like a part built from a glTF model with targets. Every part of d that has targets must use the same names in the same order; a nil or empty targets removes part pi's targets. Each call resets d's weights to 0. Call it before a Renderer prepares d: a Renderer that already holds d keeps the geometry it uploaded. It returns an error, leaving d unchanged, when pi is out of range, a target's delta count differs from the part's vertex count, a delta is not finite, two targets share a non-empty name, or the names differ from another part's.
+// SetMorphTargets gives part pi of d the morph targets targets, with the part's Mesh as the base shape, so the part renders, poses through SetMorphWeights and cutscene morph tracks, and exports through ExportGLB like a part built from a glTF model with targets; level 0 of the part's LODs, which is the part, takes the same targets, and SetLODMorphTargets gives its coarser levels theirs. Every part of d that has targets must use the same names in the same order; a nil or empty targets removes part pi's targets. Each call resets d's weights to 0. Call it before a Renderer prepares d: a Renderer that already holds d keeps the geometry it uploaded. It returns an error, leaving d unchanged, when pi is out of range, a target's delta count differs from the part's vertex count, a delta is not finite, two targets share a non-empty name, or the names differ from another part's.
 func (d *Drawable) SetMorphTargets(pi int, targets []MorphTarget) error {
 	if d == nil {
 		return errors.New("scenemodel: nil drawable")
@@ -550,33 +550,9 @@ func (d *Drawable) SetMorphTargets(pi int, targets []MorphTarget) error {
 		return fmt.Errorf("scenemodel: object %q: part %d out of range [0, %d)", d.Object, pi, len(d.Parts))
 	}
 	p := &d.Parts[pi]
-	var (
-		names []string
-		mm    *render3d.MorphMesh
-	)
-	if len(targets) > 0 {
-		n := len(p.Mesh.Positions)
-		names = make([]string, len(targets))
-		mm = &render3d.MorphMesh{Base: p.Mesh, Targets: make([]render3d.MorphTarget, len(targets)), Weights: make([]float32, len(targets))}
-		for ti, t := range targets {
-			if len(t.Positions) != n {
-				return fmt.Errorf("%w: object %q part %d: morph target %d (%q) has %d position deltas for %d vertices", render3d.ErrInvalidMesh, d.Object, pi, ti, t.Name, len(t.Positions), n)
-			}
-			if len(t.Normals) != 0 && len(t.Normals) != n {
-				return fmt.Errorf("%w: object %q part %d: morph target %d (%q) has %d normal deltas for %d vertices", render3d.ErrInvalidMesh, d.Object, pi, ti, t.Name, len(t.Normals), n)
-			}
-			if t.Name != "" && slices.Contains(names[:ti], t.Name) {
-				return fmt.Errorf("%w: object %q part %d: morph target name %q is used twice", render3d.ErrInvalidMesh, d.Object, pi, t.Name)
-			}
-			names[ti] = t.Name
-			mm.Targets[ti] = render3d.MorphTarget{Positions: slices.Clone(t.Positions)}
-			if len(t.Normals) != 0 {
-				mm.Targets[ti].Normals = slices.Clone(t.Normals)
-			}
-		}
-		if err := mm.Validate(); err != nil {
-			return fmt.Errorf("object %q part %d: %w", d.Object, pi, err)
-		}
+	mm, names, err := newMorphMesh(p.Mesh, targets, fmt.Sprintf("object %q part %d", d.Object, pi))
+	if err != nil {
+		return err
 	}
 	// The other parts with targets fix the drawable's names.
 	var others []string
@@ -590,6 +566,10 @@ func (d *Drawable) SetMorphTargets(pi int, targets []MorphTarget) error {
 		return fmt.Errorf("%w: object %q part %d: morph target names %q differ from the drawable's %q", render3d.ErrInvalidMesh, d.Object, pi, names, others)
 	}
 	p.morph, p.morphRawNames = mm, names
+	// Renderer draws a part with LODs through its levels, and level 0 is the part.
+	if len(p.LODs) > 0 {
+		p.LODs[0].morph = mm
+	}
 	if names == nil {
 		names = others
 	}
@@ -608,11 +588,96 @@ func (d *Drawable) MorphTargets(pi int) []MorphTarget {
 		return nil
 	}
 	p := &d.Parts[pi]
-	n := len(p.morph.Base.Positions)
-	out := make([]MorphTarget, len(p.morph.Targets))
-	for ti, t := range p.morph.Targets {
-		if ti < len(p.morphRawNames) {
-			out[ti].Name = p.morphRawNames[ti]
+	return morphTargetsOf(p.morph, p.morphRawNames)
+}
+
+// SetLODMorphTargets gives coarser LOD level level of part pi of d (p.LODs[level], level 1 or more) the morph targets targets, with the level's Mesh as the base shape, so the level draws morphed by SetMorphWeights and cutscene morph tracks as the part does, and ExportGLB with ExportOptions.LODs writes the targets on the level's mesh. A level's targets are driven by d's weights, so d must have targets on one of its parts, and targets must hold one target for each name MorphTargetNames lists, in the same order and with the same name the drawable's target has (MorphTargets returns those names, "" for an unnamed one); a nil or empty targets removes the level's targets, so it draws its Mesh. d's names and weights are unchanged. Level 0 is the part itself, whose targets SetMorphTargets sets. Call it before a Renderer prepares d: a Renderer that already holds d keeps the geometry it uploaded. Built.GeometryChanged keeps the targets over an edited level Mesh with the same vertex count and drops them when the count changes. It returns an error, leaving d unchanged, when pi or level is out of range, level is 0, d has no targets, a target's delta count differs from the level's vertex count, a delta is not finite, or the targets' count or names differ from d's.
+func (d *Drawable) SetLODMorphTargets(pi, level int, targets []MorphTarget) error {
+	if d == nil {
+		return errors.New("scenemodel: nil drawable")
+	}
+	if pi < 0 || pi >= len(d.Parts) {
+		return fmt.Errorf("scenemodel: object %q: part %d out of range [0, %d)", d.Object, pi, len(d.Parts))
+	}
+	p := &d.Parts[pi]
+	if level == 0 {
+		return fmt.Errorf("scenemodel: object %q part %d: LOD 0 is the part itself; set its targets with SetMorphTargets", d.Object, pi)
+	}
+	if level < 0 || level >= len(p.LODs) {
+		return fmt.Errorf("scenemodel: object %q part %d: LOD %d out of range [1, %d)", d.Object, pi, level, len(p.LODs))
+	}
+	lv := &p.LODs[level]
+	if len(targets) == 0 {
+		lv.morph = nil
+		return nil
+	}
+	if len(d.morphRawNames) == 0 {
+		return fmt.Errorf("%w: object %q part %d LOD %d: the drawable has no morph targets to drive the level's; give its parts targets with SetMorphTargets first", render3d.ErrInvalidMesh, d.Object, pi, level)
+	}
+	mm, names, err := newMorphMesh(lv.Mesh, targets, fmt.Sprintf("object %q part %d LOD %d", d.Object, pi, level))
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(names, d.morphRawNames) {
+		return fmt.Errorf("%w: object %q part %d LOD %d: morph target names %q differ from the drawable's %q", render3d.ErrInvalidMesh, d.Object, pi, level, names, d.morphRawNames)
+	}
+	lv.morph = mm
+	return nil
+}
+
+// LODMorphTargets returns the morph targets of coarser LOD level level of part pi of d in the form SetLODMorphTargets takes, as MorphTargets does for the part: each target named as d's target with the same index, a copy of its position deltas, one per vertex of the level's base shape, and a copy of its normal deltas or nil. A level loaded from a glTF model whose target count differs from d's, which d's weights do not drive, gets unnamed targets. It returns nil when d is nil, pi or level is out of range, level is 0 (the part itself, whose targets MorphTargets returns), or the level has no targets.
+func (d *Drawable) LODMorphTargets(pi, level int) []MorphTarget {
+	if d == nil || pi < 0 || pi >= len(d.Parts) || level < 1 || level >= len(d.Parts[pi].LODs) {
+		return nil
+	}
+	mm := d.Parts[pi].LODs[level].morph
+	if mm == nil {
+		return nil
+	}
+	var names []string
+	if len(mm.Targets) == len(d.morphRawNames) {
+		names = d.morphRawNames
+	}
+	return morphTargetsOf(mm, names)
+}
+
+// newMorphMesh returns targets as a render3d.MorphMesh over base with zero initial weights, and their names, or nil and nil when targets is empty. It reports, prefixed with where, a target whose delta count differs from base's vertex count, a delta that is not finite or two targets sharing a non-empty name.
+func newMorphMesh(base render3d.Mesh, targets []MorphTarget, where string) (*render3d.MorphMesh, []string, error) {
+	if len(targets) == 0 {
+		return nil, nil, nil
+	}
+	n := len(base.Positions)
+	names := make([]string, len(targets))
+	mm := &render3d.MorphMesh{Base: base, Targets: make([]render3d.MorphTarget, len(targets)), Weights: make([]float32, len(targets))}
+	for ti, t := range targets {
+		if len(t.Positions) != n {
+			return nil, nil, fmt.Errorf("%w: %s: morph target %d (%q) has %d position deltas for %d vertices", render3d.ErrInvalidMesh, where, ti, t.Name, len(t.Positions), n)
+		}
+		if len(t.Normals) != 0 && len(t.Normals) != n {
+			return nil, nil, fmt.Errorf("%w: %s: morph target %d (%q) has %d normal deltas for %d vertices", render3d.ErrInvalidMesh, where, ti, t.Name, len(t.Normals), n)
+		}
+		if t.Name != "" && slices.Contains(names[:ti], t.Name) {
+			return nil, nil, fmt.Errorf("%w: %s: morph target name %q is used twice", render3d.ErrInvalidMesh, where, t.Name)
+		}
+		names[ti] = t.Name
+		mm.Targets[ti] = render3d.MorphTarget{Positions: slices.Clone(t.Positions)}
+		if len(t.Normals) != 0 {
+			mm.Targets[ti].Normals = slices.Clone(t.Normals)
+		}
+	}
+	if err := mm.Validate(); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", where, err)
+	}
+	return mm, names, nil
+}
+
+// morphTargetsOf returns copies of mm's targets as MorphTargets, named from names where it has an entry: position deltas one per vertex of mm's base (zeros for a target without them) and normal deltas or nil.
+func morphTargetsOf(mm *render3d.MorphMesh, names []string) []MorphTarget {
+	n := len(mm.Base.Positions)
+	out := make([]MorphTarget, len(mm.Targets))
+	for ti, t := range mm.Targets {
+		if ti < len(names) {
+			out[ti].Name = names[ti]
 		}
 		if len(t.Positions) == n {
 			out[ti].Positions = slices.Clone(t.Positions)
