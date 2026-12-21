@@ -13,7 +13,6 @@ const (
 	defaultMaxSlopeAngle   = float32(45 * math.Pi / 180)
 	defaultStepHeight      = 0.35
 	defaultFloorSnapLength = 0.35
-	defaultCharacterMass   = 70
 	ceilingNormalDot       = -0.7
 	contactSkin            = 1e-4
 	resizeClearanceEps     = 1e-3
@@ -70,11 +69,7 @@ type CharacterController struct {
 	Radius float32
 	// Height is the total height of the capsule (clamped to at least 2*Radius).
 	Height float32
-	// Mass is the character's mass in kilograms, used for fluid buoyancy,
-	// mass-aware dynamic wall pushing, and downward weight on dynamic GroundBody
-	// floors. NewCharacterController initializes it to 70. Values <= 0 disable
-	// buoyancy acceleration, downward floor load, and MaxPushForce-only pushing
-	// (while legacy PushForce > 0 still pushes as a kinematic infinite-mass pusher).
+	// Mass is the character's mass in kilograms. It is 0 by default (including from NewCharacterController), which keeps the character massless: no Archimedes buoyancy in fluid areas, no downward weight on dynamic GroundBody floors, and no MaxPushForce-only pushing, while legacy PushForce > 0 still pushes as a kinematic infinite-mass pusher. Set it to a positive value to enable all three; buoyancy then floats the capsule when Mass is below FluidDensity times its volume (about 0.45 m^3 for radius 0.3 and height 1.8).
 	Mass float32
 	// UpDirection defines the upward unit direction for capsule orientation,
 	// floor/wall/ceiling classification, jumping, and floor snapping.
@@ -285,11 +280,7 @@ func (c *CharacterController) effectiveFloorSnapLength() float32 {
 	return c.FloorSnapLength
 }
 
-// NewCharacterController returns a CharacterController at pos with the given
-// capsule radius and height, a default Mass of 70 kg, UpDirection (0, 1, 0),
-// StepHeight of 0.35, FloorSnapLength of 0.35, 45-degree MaxSlopeAngle, and
-// FloorStopOnSlope, FloorConstantSpeed, SlideOnCeiling, and ApplyPlatformYaw
-// enabled.
+// NewCharacterController returns a CharacterController at pos with the given capsule radius and height, UpDirection (0, 1, 0), StepHeight of 0.35, FloorSnapLength of 0.35, 45-degree MaxSlopeAngle, and FloorStopOnSlope, FloorConstantSpeed, SlideOnCeiling, and ApplyPlatformYaw enabled. Mass stays 0, so the character gets no fluid buoyancy, puts no weight on dynamic floors, and pushes only through PushForce until the caller sets Mass.
 func NewCharacterController(pos Vec3, radius, height float32) *CharacterController {
 	if height < 2*radius {
 		height = 2 * radius
@@ -298,7 +289,6 @@ func NewCharacterController(pos Vec3, radius, height float32) *CharacterControll
 		Pos:                pos,
 		Radius:             radius,
 		Height:             height,
-		Mass:               defaultCharacterMass,
 		UpDirection:        Vec3{Y: 1},
 		StepHeight:         defaultStepHeight,
 		FloorSnapLength:    defaultFloorSnapLength,

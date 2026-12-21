@@ -156,8 +156,6 @@ func TestCharacterControllerDynamicMovingPlatform(t *testing.T) {
 
 	initLocal := physics3d.Vec3{X: 1.2, Y: 0.5, Z: -0.6}
 	cc := physics3d.NewCharacterController(barge.Pos.Add(initLocal), 0.3, 1.8)
-	// Isolate pure platform carry without character weight tipping the unsupported weightless barge.
-	cc.Mass = 0
 	if res := cc.Move(w, physics3d.Vec3{}, step60); !res.Grounded || res.GroundBody != barge {
 		t.Fatalf("character did not land on dynamic barge: %+v", res)
 	}
@@ -896,6 +894,7 @@ func TestCharacterControllerMassAwarePushAndDynamicFloorWeight(t *testing.T) {
 			8,
 		))
 		cc := physics3d.NewCharacterController(physics3d.Vec3{X: 0.5, Y: 1.1, Z: 0}, 0.3, 1.8)
+		cc.Mass = 70
 		cc.MaxPushForce = 200
 
 		maxAbsAngVelZ := float32(0)
@@ -931,6 +930,7 @@ func TestCharacterControllerMassAwarePushAndDynamicFloorWeight(t *testing.T) {
 			b := pw.AddBody(bDef)
 			c := physics3d.NewCharacterController(physics3d.Vec3{X: 0, Y: 0, Z: 0}, 0.3, 1.8)
 			c.StepHeight = 0.2
+			c.Mass = 70
 			c.MaxPushForce = 120
 			for range 60 {
 				c.Move(pw, physics3d.Vec3{X: 2.0}, step60)
@@ -1036,6 +1036,37 @@ func TestCharacterControllerFluidBuoyancyAndSwimmingState(t *testing.T) {
 		}
 		if !approxVec(res.FluidVelocity, physics3d.Vec3{X: 3.0}, 1e-4) {
 			t.Fatalf("FluidVelocity with zero drag = %v, want (3, 0, 0)", res.FluidVelocity)
+		}
+	})
+
+	t.Run("DefaultCharacterStandsOnFloorInShallowFluid", func(t *testing.T) {
+		// A 70 kg default capsule (~155 kg/m^3) floated off the floor of any fluid area, so NewCharacterController leaves Mass at 0 and buoyancy is opt-in.
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -20, Y: -1, Z: -20}, physics3d.Vec3{X: 20, Y: 0, Z: 20})),
+			physics3d.Vec3{},
+		))
+		water := physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -20, Y: 0, Z: -20}, physics3d.Vec3{X: 20, Y: 0.6, Z: 20})),
+			physics3d.Vec3{},
+		)
+		water.IsTrigger = true
+		water.Area = physics3d.AreaSettings{FluidDensity: 1000, FluidLinearDrag: 2.0}
+		w.AddBody(water)
+
+		cc := physics3d.NewCharacterController(physics3d.Vec3{}, 0.3, 1.8)
+		if cc.Mass != 0 {
+			t.Errorf("NewCharacterController Mass = %v, want 0", cc.Mass)
+		}
+		var res physics3d.MoveResult
+		for range 300 {
+			res = cc.Move(w, physics3d.Vec3{}, step60)
+		}
+		if !res.InFluid || res.SubmergedFraction <= 0 {
+			t.Fatalf("expected character to wade in shallow water: inFluid=%v sub=%v", res.InFluid, res.SubmergedFraction)
+		}
+		if !res.Grounded || !approx(res.Pos.Y, 0, 0.02) {
+			t.Fatalf("expected default character to stand on the floor in 0.6 m of water, got Pos=%v Grounded=%v", res.Pos, res.Grounded)
 		}
 	})
 }
@@ -1705,6 +1736,7 @@ func TestCharacterControllerReviewRegressions(t *testing.T) {
 		}
 		cc1 := physics3d.NewCharacterController(physics3d.Vec3{X: 0.65, Y: 0}, 0.3, 1.8)
 		cc1.StepHeight = 0.2
+		cc1.Mass = 70
 		cc1.MaxPushForce = 200
 		for range 10 {
 			cc1.Move(w1, physics3d.Vec3{X: 2.0}, step60)

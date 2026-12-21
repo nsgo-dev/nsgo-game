@@ -247,7 +247,7 @@ _ = levelCols
 - **阻尼覆盖**：`LinearDampingMode` / `LinearDamping` 与 `AngularDampingMode` / `AngularDamping` 使用相同的优先级和合并/替换/叠加规则覆盖刚体自身阻尼。
 - **浮力与流体阻力**：设置 `FluidDensity`（kg/m³）后，根据刚体包围盒的浸没比例施加阿基米德浮力，使隐含密度为 `Mass / Volume` 的刚体稳定悬浮在浸没比例 `(Mass / Volume) / FluidDensity` 处，并配合 `FluidLinearDrag`、`FluidAngularDrag` 以及可选的水流速度 `FluidVelocity`。
 - **区域形状**：区域可以是任意形状。判断点是否在凸包或圆柱体区域内时按其精确形状而非包围盒，凸包和圆柱体的浮力体积也取其自身体积（`ConvexHull.Volume`，或 πr²h）。
-- **查询与角色控制器**：可通过 `world.GravityAt(point)` 或 `world.AreaEffectAtShape(shape, layer, mask)` 直接查询解算后的区域效果。`CharacterController.Move` 自动应用重叠区域的重力与阿基米德浮力（基于 `CharacterController.Mass` 并乘以 `CharacterController.GravityScale`）、流体阻力与线性阻尼，并在控制器与 `MoveResult` 上报告 `SubmergedFraction`、`InFluid` 和 `FluidVelocity`；`CharacterController.EffectiveGravity(world)` 返回当前生效的重力向量。
+- **查询与角色控制器**：可通过 `world.GravityAt(point)` 或 `world.AreaEffectAtShape(shape, layer, mask)` 直接查询解算后的区域效果。`CharacterController.Move` 自动应用重叠区域的重力与阿基米德浮力（`CharacterController.Mass` 为正时据此计算，并乘以 `CharacterController.GravityScale`）、流体阻力与线性阻尼，并在控制器与 `MoveResult` 上报告 `SubmergedFraction`、`InFluid` 和 `FluidVelocity`；`CharacterController.EffectiveGravity(world)` 返回当前生效的重力向量。
 
 ```go
 water := physics3d.NewStaticBody(
@@ -283,7 +283,7 @@ world.AddBody(water)
 - 在验证头顶净空、水平前进增益和可站立踏面后，自动迈上不超过 `StepHeight` 的台阶。
 - 通过 `CanResize(world, radius, height)` 与 `TryResize(world, radius, height)` 在调整尺寸（如蹲下后起身）前检查头顶和周围净空。
 - 遇到竖直墙面时干净停止，斜向撞墙时沿墙面切向滑行而不穿透，并在 `MoveResult.SlideCollisions`（`SlideCollision`）中按碰撞顺序报告接触记录。
-- 以结合质量与接近速度的接触点冲量（`ApplyImpulseAtPoint`）推动走进的动态刚体，受 `PushForce` / `MaxPushForce`（牛顿）限幅（两者均为 0 时动态刚体像墙一样挡住角色），并根据 `Mass` 对动态 `GroundBody` 地面（如跷跷板和浮力木筏）施加向下的重量载荷。
+- 以结合质量与接近速度的接触点冲量（`ApplyImpulseAtPoint`）推动走进的动态刚体，受 `PushForce` / `MaxPushForce`（牛顿）限幅（两者均为 0 时动态刚体像墙一样挡住角色），并根据 `Mass` 对动态 `GroundBody` 地面（如跷跷板和浮力木筏）施加向下的重量载荷。`Mass` 默认为 0，此时不施加这种重量、浮力，也不进行仅靠 `MaxPushForce` 的推动；需要时设置它（例如 70 kg）来启用。
 - 在重叠的流体 `AreaSettings` 触发器中上报 `SubmergedFraction`、`InFluid` 与 `FluidVelocity`，并依据 `Mass` 施加真实的阿基米德浮力。
 - 在 `CharacterController` 和 `MoveResult` 中上报支撑刚体（`GroundBody`）、接触点处的地面速度（`GroundVelocity`）以及本步偏航角增量（`GroundYawDelta`）。
 - 每步按运动学或动态地面刚体的精确线性与角运动携带角色——绕平台枢轴无漂移旋转胶囊位置，并在 `ApplyPlatformYaw` 为 `true`（`NewCharacterController` 默认开启）时将 `GroundYawDelta` 累加到 `Yaw`。
