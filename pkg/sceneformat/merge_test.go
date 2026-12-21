@@ -702,7 +702,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.LayerDoc]():           32,
 		reflect.TypeFor[sceneformat.TilemapDoc]():         13,
 		reflect.TypeFor[sceneformat.TileLayerDoc]():       4,
-		reflect.TypeFor[sceneformat.ObjectDoc]():          92,
+		reflect.TypeFor[sceneformat.ObjectDoc]():          93,
 		reflect.TypeFor[sceneformat.ScriptDoc]():          3,
 		reflect.TypeFor[sceneformat.CanvasGroupDoc]():     7,
 		reflect.TypeFor[sceneformat.BackBufferCopyDoc]():  4,
@@ -732,7 +732,8 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.LiquidSourceDoc]():     6,
 		reflect.TypeFor[sceneformat.SoftBody3DDoc]():       22,
 		reflect.TypeFor[sceneformat.LayerOverride]():       30,
-		reflect.TypeFor[sceneformat.ObjectOverride]():      88,
+		reflect.TypeFor[sceneformat.ObjectOverride]():      89,
+		reflect.TypeFor[sceneformat.ShaderParamsDoc]():     5,
 		reflect.TypeFor[sceneformat.ConnectionDoc]():      7,
 	}
 	for typ, want := range wantCounts {

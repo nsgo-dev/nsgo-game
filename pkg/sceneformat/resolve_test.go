@@ -750,6 +750,8 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 							Path:  "scripts/patrol.tsx",
 							Props: map[string]any{"speed": 4.5},
 						}))
+					case reflect.TypeFor[sceneformat.ShaderParamsDoc]():
+						e.Set(reflect.ValueOf(sceneformat.ShaderParamsDoc{Float: map[string]float32{"gain": 2}}))
 					default:
 						t.Fatalf("unhandled struct override field type %v", e.Type())
 					}

@@ -49,6 +49,7 @@ layers:
 | `modelNode` | 版本 2，需要 `model`。模型中第一个叫这个名字的节点，画在对象的节点上，它的后代作为子节点；对象自己的变换取代该节点的变换。 |
 | `modelMesh` | 版本 2，需要 `model`，不能与 `modelNode` 同时使用。模型中第一个叫这个名字的网格，画在对象原点。 |
 | `morphWeights` | 版本 4，需要 `model`。对象所绘制网格的变形目标权重，以目标名（来自 glTF 网格的 `extras.targetNames`，回退到图元 extras 和目标 accessor 名称）或索引（`"0"`、`"1"`……）为键，例如 `{ thin: 0.0, angle: 1.0 }`。每个权重取代所有拥有该目标的已绘制网格上该目标的权重，同一目标同时用名字和索引指定时以名字为准，没有指定的目标保留 glTF 文件中的权重。权重必须是有限值，`Build` 会把没有任何已绘制网格拥有的键报告为 `morphWeights.<键>` 处的错误。在覆盖中它替换整个映射，`{}` 会清空它。 |
+| `shaderParams` | 版本 4。对象自定义 `shader` 材质参数的取值，按种类和名称组织，与材质文件的 `params` 相同（`float`、`vec2`、`vec3`、`vec4`、`color`；纹理仍用材质的），例如 `{ float: { gain: 0.5 }, color: { tint: "#ff8040" } }`。它们只替换这个对象的材质取值，因此共用同一着色器材质的对象仍共用一条管线，各自以自己的取值绘制。对象的自定义着色器材质都没有以该种类声明的名称时，`Build` 会把它报告为 `shaderParams.<种类>.<名称>` 处的错误；`Built.SetShaderParam` 在运行时修改或删除取值，从下一次 `Prepare` 起生效。 |
 | `modelLights` | 版本 4，需要 `model`。为 `true` 时，模型的 `KHR_lights_punctual` 光源会成为挂在其 glTF 节点所建节点上的 3D 光源，因此会跟随对象：使用 `modelNode` 时只取该节点子树中的光源，使用 `modelMesh` 时没有光源。默认关闭，因此带光源的模型不会改变已有场景。 |
 | `modelLightIntensity` | 版本 4，需要 `model`。模型光源强度的有限非负乘数，未设置时为 1。glTF 光源强度是光度学单位（点光和聚光为坎德拉，方向光为勒克斯），而场景光源的 `intensity` 是无单位的缩放，各导出器也不同（Blender 提供 Standard、Unitless 和 Raw 三种光照模式），因此用它让模型光源适配场景。 |
 | `gridMap` | 版本 2。模块化 3D [`*.gridmap.yaml` 文件](world3d.md#模块化-3d-gridmap)，用从项目根目录起、以斜杠分隔的路径指定。`Build` 加载网格地图及其 glTF `meshLibrary`，调用 `world3d.GridMap.BuildInstances`，为每个瓦片实例创建共用 `MeshID` 和 `MaterialID` 的子节点，并按 `GridMap.Bounds()` 设置对象节点的 `LocalBounds`。不能与 `mesh` 或 `model` 同时使用。 |
@@ -325,6 +326,8 @@ rgb := sd.rgb * max(dot(sd.n, lightDir), 0.0)
 `scenemodel` 只在调用了其中之一或 `sceneDecals` 的源码中声明这两个函数及其 `SceneDecalSurface` 返回类型，并因此保留 `SceneDecal`、`SceneDecalSurface`、`SceneDecalEnvUniform`、`scene_env` 以及以 `scene_decal` 开头的名称。在有受光贴花的渲染器上，它们从 `@group(3)` 读取贴花，因此这样的着色器不能自己声明 group 3；在 `ShadingUnlit` 下、没有受光贴花的渲染器上以及 `Build` 的编译检查中，它们原样返回颜色和法线。不调用它们的着色器，以及自行定义了 `sceneDecals` 函数的 Kage 着色器，与以前编译结果相同，通过覆盖层接受贴花。
 
 引用同一着色器材质文件的两个对象共用同一个 `MaterialID` 和同一个 `render3d.CustomMaterial`；设置了 `localMaterial: true` 或参数不同的对象会获得各自的 `CustomMaterial` 实例。自定义管线、绑定组、uniform 缓冲区与纹理绑定和其他材质一样采用引用计数生命周期，通过 `Renderer.Remove` 移除最后一个使用该着色器材质的句柄时会立即释放它们。
+
+自定义着色器材质还能读取 `frame` uniform（`render3d.FrameWGSL`）：`frame.time` 是 `Built.SeekTime` 最近设置的场景时间（`RenderImage` 用 `RenderImageOptions.Time`），因此读取它的着色器会随游戏每帧推进场景时间而动起来，同一时间绘制出同一幅图像；`frame.delta` 是该时间相对渲染器上一帧的变化量，`frame.frame` 是渲染器的帧计数。设置了 `shaderParams` 的对象通过共享材质的一个 `render3d.CustomMaterialInstance` 绘制，它在材质取值之上持有对象自己的取值，和色调一样在每次 `Prepare` 时从对象读取。
 
 ### 场景贴花
 

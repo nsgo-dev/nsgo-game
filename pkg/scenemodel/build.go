@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
@@ -973,6 +974,10 @@ type Built struct {
 	csgColliders []csgColliderSource
 	// models retains the ModelResolver passed to Build/BuildObject so BuildPhysics can share loaded models, terrains, and physics materials when no separate resolver is passed.
 	models ModelResolver
+	// seekTime is the time SeekTime last set, which a Renderer created with this Built writes to custom shader materials as frame.time.
+	seekTime time.Duration
+	// shaderParamKinds maps the ObjectDoc of each object that draws parts to the uniform parameters their custom shader materials declare, indexed by the first SetShaderParam.
+	shaderParamKinds map[*sceneformat.ObjectDoc]map[string]shaderParamKinds
 }
 
 // Build builds doc's layers and objects into a 3D node tree under parent, as sceneformat.BuildNodes3D does, and gives every object that names a look its geometry and material:
@@ -1500,6 +1505,9 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 		if o.Layers != 0 && d.Node != nil {
 			d.Node.Layer = o.Layers
 		}
+	}
+	if err := validateObjectShaderParams(o, b.built.Drawables[startDrawables:]); err != nil {
+		return err
 	}
 	if o.Skin != nil {
 		b.queueEnvelopeSkins(o, n, startDrawables, layer, docPath)

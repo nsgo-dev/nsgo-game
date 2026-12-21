@@ -499,6 +499,7 @@ func (r *Renderer) drawBlended(pass *gpu.RenderPass, draws []render3d.ResolvedDr
 		}
 		r.drawResolved(pass, &st, rd)
 	}
+	st.unbindFrameGroup(pass, r.cam.BindGroup())
 	if final {
 		for ; next < len(r.billboardDraws); next++ {
 			r.drawBillboard(pass, &r.billboardDraws[next])

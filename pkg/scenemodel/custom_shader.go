@@ -324,6 +324,7 @@ func customShaderDescFromMaterial(
 		Source:         cs.Source,
 		Params:         cs.ShaderParamDescs(),
 		CameraLayout:   camLayout,
+		Frame:          true,
 		DrawLayout:     drawLayout,
 		ManualBindings: cs.ManualBindings,
 		Blend:          blend,

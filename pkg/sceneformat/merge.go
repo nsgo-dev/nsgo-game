@@ -1712,6 +1712,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		Material:         mergePtr(m, st, ctx, fn("material"), b.Material, o.Material, t.Material),
 		LocalMaterial:    mergePtr(m, st, ctx, fn("localMaterial"), b.LocalMaterial, o.LocalMaterial, t.LocalMaterial),
 		MaterialOverlay:  mergePtr(m, st, ctx, fn("materialOverlay"), b.MaterialOverlay, o.MaterialOverlay, t.MaterialOverlay),
+		ShaderParams:     mergeShaderParams(m, st, ctx, fn("shaderParams"), b.ShaderParams, o.ShaderParams, t.ShaderParams),
 		Particles:        m.mergeParticles(st, ctx, fn("particles"), b.Particles, o.Particles, t.Particles),
 		Light:            m.mergeLight(st, ctx, fn("light"), b.Light, o.Light, t.Light),
 		Camera:           m.mergeCamera3D(st, ctx, fn("camera"), b.Camera, o.Camera, t.Camera),
@@ -3668,6 +3669,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		Material:         mergeScalar(m, st, ctx, "material", b.Material, o.Material, t.Material),
 		LocalMaterial:    mergeScalar(m, st, ctx, "localMaterial", b.LocalMaterial, o.LocalMaterial, t.LocalMaterial),
 		MaterialOverlay:  mergeScalar(m, st, ctx, "materialOverlay", b.MaterialOverlay, o.MaterialOverlay, t.MaterialOverlay),
+		ShaderParams:     mergeShaderParams(m, st, ctx, "shaderParams", b.ShaderParams, o.ShaderParams, t.ShaderParams),
 		Particles:        m.mergeParticles(st, ctx, "particles", b.Particles, o.Particles, t.Particles),
 		Light:            m.mergeLight(st, ctx, "light", b.Light, o.Light, t.Light),
 		Camera:           m.mergeCamera3D(st, ctx, "camera", b.Camera, o.Camera, t.Camera),
@@ -4622,6 +4624,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		ptrEqual(a.Material, b.Material) &&
 		ptrEqual(a.LocalMaterial, b.LocalMaterial) &&
 		ptrEqual(a.MaterialOverlay, b.MaterialOverlay) &&
+		a.ShaderParams.Equal(b.ShaderParams) &&
 		particlesEqual(a.Particles, b.Particles) &&
 		lightEqual(a.Light, b.Light) &&
 		camera3DEqual(a.Camera, b.Camera) &&
@@ -4716,6 +4719,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		a.Material == b.Material &&
 		a.LocalMaterial == b.LocalMaterial &&
 		a.MaterialOverlay == b.MaterialOverlay &&
+		a.ShaderParams.Equal(b.ShaderParams) &&
 		particlesEqual(a.Particles, b.Particles) &&
 		lightEqual(a.Light, b.Light) &&
 		camera3DEqual(a.Camera, b.Camera) &&
@@ -4941,6 +4945,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		Material:         clonePtr(o.Material),
 		LocalMaterial:    clonePtr(o.LocalMaterial),
 		MaterialOverlay:  clonePtr(o.MaterialOverlay),
+		ShaderParams:     o.ShaderParams.Clone(),
 		Particles:        cloneParticles(o.Particles),
 		Light:            o.Light.Clone(),
 		Camera:           o.Camera.Clone(),
@@ -5031,6 +5036,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.Alpha = clonePtr(o.Alpha)
 	cp.Visible = clonePtr(o.Visible)
 	cp.MorphWeights = maps.Clone(o.MorphWeights)
+	cp.ShaderParams = o.ShaderParams.Clone()
 	cp.VisibilityLayers = slices.Clone(o.VisibilityLayers)
 	cp.LightMask = clonePtr(o.LightMask)
 	cp.CanvasGroup = o.CanvasGroup.Clone()

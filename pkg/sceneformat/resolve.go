@@ -651,6 +651,8 @@ func validateOverrides(version int, path []string, where string, ovs map[string]
 				return fieldErr(at(op, "skin"), "sceneformat: %s: skin needs version 4, not %d", owhere, version)
 			case ov.MaterialOverlay != nil:
 				return fieldErr(at(op, "materialOverlay"), "sceneformat: %s: materialOverlay needs version 4, not %d", owhere, version)
+			case ov.ShaderParams != nil:
+				return fieldErr(at(op, "shaderParams"), "sceneformat: %s: shaderParams needs version 4, not %d", owhere, version)
 			}
 		}
 		var probe ObjectDoc
@@ -762,6 +764,13 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	setValue(&o.Material, ov.Material)
 	setValue(&o.LocalMaterial, ov.LocalMaterial)
 	setValue(&o.MaterialOverlay, ov.MaterialOverlay)
+	if ov.ShaderParams != nil {
+		if ov.ShaderParams.IsEmpty() {
+			o.ShaderParams = nil
+		} else {
+			o.ShaderParams = ov.ShaderParams.Clone()
+		}
+	}
 	setPointer(&o.Particles, ov.Particles)
 	if ov.Light != nil {
 		o.Light = ov.Light.Clone()
@@ -1059,6 +1068,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.Alpha = clonePtr(o.Alpha)
 	out.Visible = clonePtr(o.Visible)
 	out.MorphWeights = maps.Clone(o.MorphWeights)
+	out.ShaderParams = o.ShaderParams.Clone()
 	out.VisibilityLayers = slices.Clone(o.VisibilityLayers)
 	out.LightMask = clonePtr(o.LightMask)
 	out.CanvasGroup = o.CanvasGroup.Clone()
@@ -1167,6 +1177,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.Material = clonePtr(ov.Material)
 		c.LocalMaterial = clonePtr(ov.LocalMaterial)
 		c.MaterialOverlay = clonePtr(ov.MaterialOverlay)
+		c.ShaderParams = ov.ShaderParams.Clone()
 		c.Particles = clonePtr(ov.Particles)
 		c.Light = ov.Light.Clone()
 		c.Camera = ov.Camera.Clone()

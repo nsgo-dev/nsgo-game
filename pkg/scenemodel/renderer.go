@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -1034,7 +1035,12 @@ type Renderer struct {
 	// skipSky makes DrawSky draw nothing and HasSky report false, for an ImageRenderer with RenderImageOptions.TransparentBackground.
 	skipSky bool
 
-	cam                   *render3d.CameraBuffer
+	cam *render3d.CameraBuffer
+	// frame pairs cam with the frame uniform block that custom shader materials read at render3d.CameraGroup (frame.time, frame.delta, frame.frame); frameTime is the scene time of the last frame written to it, frameCount how many frames were written and frameStarted whether one was.
+	frame                 *render3d.FrameBuffer
+	frameTime             time.Duration
+	frameCount            uint32
+	frameStarted          bool
 	clustered             *render3d.ClusteredLightSystem
 	sceneLayout           *gpu.BindGroupLayout
 	sceneGroup            *gpu.BindGroup
@@ -1575,6 +1581,9 @@ func (r *Renderer) setup(opts RendererOptions) error {
 	var err error
 	if r.cam, err = render3d.NewCameraBuffer(nil, dev); err != nil {
 		return fmt.Errorf("scenemodel: camera buffer: %w", err)
+	}
+	if r.frame, err = render3d.NewFrameBuffer(nil, dev, r.cam); err != nil {
+		return fmt.Errorf("scenemodel: frame buffer: %w", err)
 	}
 	if err := r.setupSceneResources(nil, label, opts); err != nil {
 		return err
@@ -4636,6 +4645,7 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				return fmt.Errorf("scenemodel: lightmap lights: %w", err)
 			}
 		}
+		r.writeFrameUniform()
 		r.writeDecalLights(lights, localLights)
 	}
 
@@ -4844,11 +4854,15 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			if partMirrored(pr, world) {
 				pipeline |= mirroredPipeline
 			}
-			// A custom shader part draws with the CustomMaterial variant for this shading's color target and winding, compiled here on first use.
+			// A custom shader part draws with the CustomMaterial variant for this shading's color target and winding, compiled here on first use, and with its object's own shader parameter values when the object sets any.
 			if writeGPU && int(pr.matSlot) < len(r.materials) {
 				if sm := r.materials[pr.matSlot]; sm != nil && sm.custom != nil {
-					if _, err := r.customMaterialFor(sm, pipeline&mirroredPipeline != 0, true); err != nil {
+					cm, err := r.customMaterialFor(sm, pipeline&mirroredPipeline != 0, true)
+					if err != nil {
 						return fmt.Errorf("scenemodel: custom material variant: %w", err)
+					}
+					if err := r.syncPartShaderParams(pr, cm); err != nil {
+						return fmt.Errorf("scenemodel: object %q shader parameters: %w", d.Object, err)
 					}
 				}
 			}
@@ -5814,6 +5828,24 @@ func (r *Renderer) partRecordFor(id uint64) *partRecord {
 type drawState struct {
 	pipe       *gpu.Pipeline
 	lightGroup *gpu.BindGroup
+	// frameBound records that render3d.CameraGroup holds r.frame's camera and frame group, which custom shader materials read, rather than the camera group.
+	frameBound bool
+}
+
+// bindFrameGroup binds group, the camera and frame group custom shader materials read, at render3d.CameraGroup.
+func (st *drawState) bindFrameGroup(pass *gpu.RenderPass, group *gpu.BindGroup) {
+	if !st.frameBound {
+		st.frameBound = true
+		pass.SetBindGroup(render3d.CameraGroup, group)
+	}
+}
+
+// unbindFrameGroup binds cam, the camera group every other pipeline reads, back at render3d.CameraGroup after a custom shader material drew.
+func (st *drawState) unbindFrameGroup(pass *gpu.RenderPass, cam *gpu.BindGroup) {
+	if st.frameBound {
+		st.frameBound = false
+		pass.SetBindGroup(render3d.CameraGroup, cam)
+	}
 }
 
 func (st *drawState) setPipeline(pass *gpu.RenderPass, pipe *gpu.Pipeline) {
@@ -5849,15 +5881,27 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			if cm == nil {
 				return
 			}
+			var inst *render3d.CustomMaterialInstance
+			if pr.shaderParams {
+				if inst = pr.shaderInstanceFor(cm); inst == nil {
+					return
+				}
+			}
+			st.bindFrameGroup(pass, r.frame.BindGroup())
 			pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 			r.bindCustomDecals(pass, mat)
-			cm.Draw(pass, mesh.gpu)
+			if inst != nil {
+				inst.Draw(pass, mesh.gpu)
+			} else {
+				cm.Draw(pass, mesh.gpu)
+			}
 			st.pipe = cm.Pipeline()
 			// CustomMaterial.Draw binds @group(1) (CustomMaterialGroup == LightGroup), so the next PBR draw must rebind r.sceneGroup.
 			st.lightGroup = nil
 			return
 		}
 	}
+	st.unbindFrameGroup(pass, r.cam.BindGroup())
 	if !r.shading.auxiliary() && hasPerMaterialShading(&pr.part.Material) {
 		r.drawPerMaterialShading(pass, st, pr, pd, rd)
 		return
@@ -6079,6 +6123,7 @@ func (r *Renderer) drawList(pass *gpu.RenderPass, draws []render3d.ResolvedDraw,
 		}
 		r.drawResolved(pass, &st, rd)
 	}
+	st.unbindFrameGroup(pass, r.cam.BindGroup())
 }
 
 // DrawOpaque records the opaque, cutout and alpha-hashed parts Prepare planned into pass, followed by their inverted-hull outlines (none in ShadingDepth, ShadingNormal and ShadingObjectID), along with any visible terrain chunks, static fur strands and opaque/cutout foliage, then the scene decals projected onto them (none in auxiliary passes), and last the opaque and cutout parts that do not test depth. Eligible multi-instance opaque batches are submitted automatically through a shared GPU instance buffer; callers submitting multiple Prepare/DrawOpaque pairs into one command encoder must call BeginFrame once per submitted frame/encoder.
@@ -6990,6 +7035,9 @@ func (r *Renderer) Close() error {
 	}
 	if r.shadowSampler != nil {
 		err = errors.Join(err, r.shadowSampler.Close())
+	}
+	if r.frame != nil {
+		err = errors.Join(err, r.frame.Close())
 	}
 	if r.cam != nil {
 		err = errors.Join(err, r.cam.Close())
