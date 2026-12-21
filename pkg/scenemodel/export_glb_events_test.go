@@ -37,7 +37,7 @@ func TestExportGLBAnimationEvents(t *testing.T) {
 		}
 	}
 	events := []anim3d.ClipEvent{
-		{Time: 0.75, Name: "footstep_r", Payload: "stone"},
+		{Time: 0.75, Duration: 0.125, Name: "footstep_r", Payload: "stone"},
 		{Time: 0.25, Name: "footstep_l", Data: map[string]any{"volume": 0.5}},
 	}
 	want := []anim3d.ClipEvent{events[1], events[0]}
@@ -79,6 +79,8 @@ func TestExportGLBAnimationEvents(t *testing.T) {
 		{anim3d.ClipEvent{Time: float32(math.NaN()), Name: "x"}, "event 0"},
 		{anim3d.ClipEvent{Time: -1, Name: "x"}, "non-negative"},
 		{anim3d.ClipEvent{Time: 1}, "no name"},
+		{anim3d.ClipEvent{Time: 1, Duration: -0.5, Name: "x"}, "duration -0.5 must be non-negative"},
+		{anim3d.ClipEvent{Time: 1, Duration: float32(math.Inf(1)), Name: "x"}, "event duration"},
 	} {
 		opts := scenemodel.ExportOptions{Animations: []scenemodel.GLBAnimation{clip([]anim3d.ClipEvent{c.ev})}}
 		if err := scenemodel.ExportGLB(built, &strings.Builder{}, opts); err == nil || !strings.Contains(err.Error(), c.want) {

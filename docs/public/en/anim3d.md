@@ -5,7 +5,7 @@ group: 3D & Real-Time
 order: 102
 ---
 
-`game/anim3d` provides 3D skeletal animation driven on `gameloop.Loop`'s fixed steps: glTF 2.0 node and skin playback (`Player`, `ClipFromGLTF`), pose state machines with cross-fade transitions, 1D/2D blend spaces with foot-phase synchronization, bone-masked override and additive layers, timed clip events, two-bone and FABRIK inverse kinematics, and root motion extraction.
+`game/anim3d` provides 3D skeletal animation driven on `gameloop.Loop`'s fixed steps: glTF 2.0 node and skin playback (`Player`, `ClipFromGLTF`), pose state machines with cross-fade transitions, 1D/2D blend spaces with foot-phase synchronization, bone-masked override and additive layers, timed and ranged clip events, two-bone and FABRIK inverse kinematics, and root motion extraction and warping.
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/anim3d"
@@ -113,7 +113,7 @@ For manual composition, use `BlendPoses`, `BlendPosesWeighted`, `BlendPosesMaske
 
 ## Clip events
 
-Attach timed `ClipEvent` markers (`Time`, `Name`, `Payload`, `Data`) to clips directly via `clip.AddEvent` or load them from glTF `extras` (`LoadEventsFromGLTFExtras`) or versioned JSON sidecar files (`LoadEventsSidecar` / `MarshalEventsSidecar`):
+Attach timed `ClipEvent` markers (`Time`, `Duration`, `Name`, `Payload`, `Data`) to clips directly via `clip.AddEvent` or load them from glTF `extras` (`LoadEventsFromGLTFExtras`) or versioned JSON sidecar files (`LoadEventsSidecar` / `MarshalEventsSidecar`):
 
 ```go
 walkClip.AddEvent(anim3d.ClipEvent{Time: 0.25, Name: "footstep", Payload: "left"})
@@ -125,7 +125,9 @@ sm.OnEvent(func(ev anim3d.FiredEvent) {
 })
 ```
 
-`LoadEventsSidecar` requires the versioned `{"version": 1, "clips": {...}}` envelope (`EventsSidecarVersion`) and refuses missing or unsupported versions, unknown or misspelled keys, duplicate keys, and trailing data with a located `*loaderr.Error`. `LoadEventsFromGLTFExtras` and `ClipFromGLTF` ignore absent, `null`, or non-object `extras` as well as unrelated `extras` keys, and return a `*loaderr.Error` naming `animations[i].extras...` when `events` or `nsgo_events` is present and malformed.
+An event with a positive `Duration` is a ranged notify, such as a hitbox or a motion-warping window, from `Time` to `Time + Duration` (clamped to the clip's end). Playback fires it as two edges, `FiredEvent.Phase` `EventBegin` when it enters the range and `EventEnd` when it leaves, each once per pass across loop wraps and steps of any size; backward playback, including the reverse half of a `LoopPingPong` cycle, enters at the range's end. Instant events fire as `EventInstant`. `CollectClipEventEdges` returns the edges one step crosses, while `CollectClipEvents` reports each event once, on entry.
+
+`LoadEventsSidecar` requires the versioned `{"version": 2, "clips": {...}}` envelope (`EventsSidecarVersion`; version 1 files, which have no `duration`, still load) and refuses missing or unsupported versions, a negative `duration`, unknown or misspelled keys, duplicate keys, and trailing data with a located `*loaderr.Error`. `LoadEventsFromGLTFExtras` and `ClipFromGLTF` ignore absent, `null`, or non-object `extras` as well as unrelated `extras` keys, and return a `*loaderr.Error` naming `animations[i].extras...` when `events` or `nsgo_events` is present and malformed.
 
 During a crossfade each state fires its events at its crossfade weight at the midpoint of the part of the step inside the crossfade, so the step that completes the crossfade still fires the outgoing state's events.
 
@@ -144,6 +146,14 @@ opts := anim3d.RootMotionOptions{RootJoint: 0, ExtractYawOnly: true, StripRootXZ
 rm := anim3d.ExtractRootMotion(attackClip, prevTime, currTime, opts)
 pose = anim3d.StripRootMotion(pose, opts)
 characterTransform = anim3d.ApplyRootMotion(characterTransform, rm)
+```
+
+For vaults, mantles, climbs and lunges whose obstacles vary, `WarpRootMotion` replaces `ApplyRootMotion` and bends the root motion inside a `MotionWarp` window so the character reaches `Target` exactly at the window's end, as Unreal's Motion Warping and Unity's `MatchTarget` do. `Components` selects `WarpHorizontal` (X and Z), `WarpVertical` (Y) and `WarpYaw`; each step takes the share of the remaining correction that its authored motion is of the motion left in the window, so the clip keeps its timing, and everything outside the window or not selected moves exactly as authored. Only forward playback through the window is warped; the reverse half of a `LoopPingPong` cycle moves as authored:
+
+```go
+start, end := vaultWindow.Span() // a ranged ClipEvent
+warp := anim3d.MotionWarp{Start: start, End: end, Target: ledgeTransform, Components: anim3d.WarpAll}
+characterTransform = anim3d.WarpRootMotion(vaultClip, prevTime, currTime, characterTransform, warp, opts)
 ```
 
 A step that crosses the end of a looping clip, whether passed as wrapped times (`currTime < prevTime`) or monotonic ones, is split at each loop boundary and its rotations compose in playback order, so one long step turns the character exactly as the shorter steps on either side of the boundary would, including clips that pitch and yaw at once. `DeltaPos` is measured in the clip's root parent space and the pieces add.

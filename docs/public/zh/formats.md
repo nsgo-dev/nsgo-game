@@ -5847,13 +5847,18 @@ JSON 字符串表与 YAML 字符串表使用相同的模板语法（普通与带
 
 | 文件 | 版本 | 读写函数 | 字段 |
 | --- | --- | --- | --- |
-| 模型旁边的 JSON 旁注文件，或 glTF 动画的 `extras` | 旁注文件中为 `version: 1`（`anim3d.EventsSidecarVersion`），拒绝未知字段与重复键 | `anim3d.LoadEventsSidecar`、`anim3d.MarshalEventsSidecar`、`anim3d.LoadEventsFromGLTFExtras` | [anim3d](anim3d.md)、[从 Blender 导入 3D 模型](3d-models-blender.md) |
+| 模型旁边的 JSON 旁注文件，或 glTF 动画的 `extras` | 旁注文件中为 `version: 2`（`anim3d.EventsSidecarVersion`；不含 `duration` 的版本 1 仍可读取），拒绝未知字段、重复键与负的时长 | `anim3d.LoadEventsSidecar`、`anim3d.MarshalEventsSidecar`、`anim3d.LoadEventsFromGLTFExtras` | [anim3d](anim3d.md)、[从 Blender 导入 3D 模型](3d-models-blender.md) |
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "clips": {
     "attack": [
+      {
+        "time": 0.3,
+        "duration": 0.2,
+        "name": "hitbox"
+      },
       {
         "time": 0.4,
         "name": "hit",

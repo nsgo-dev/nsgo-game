@@ -39,17 +39,7 @@ func ExtractRootMotion(clip *Clip, prevTime, currTime time.Duration, opts RootMo
 		return RootMotion{DeltaRot: math3d.QuatIdentity()}
 	}
 
-	root := opts.RootJoint
-	// segment returns the motion between two in-range clip times. Yaw-only extraction runs per segment so that a step crossing a loop boundary composes exactly like the two steps a caller would take on either side of it.
-	segment := func(from, to time.Duration) RootMotion {
-		a := clip.sampleJointClamped(root, from)
-		b := clip.sampleJointClamped(root, to)
-		rot := b.Rot.Mul(a.Rot.Inverse()).Norm()
-		if opts.ExtractYawOnly {
-			rot = extractYawQuat(rot)
-		}
-		return RootMotion{DeltaPos: b.Pos.Sub(a.Pos), DeltaRot: rot}
-	}
+	segment := func(from, to time.Duration) RootMotion { return rootMotionSegment(clip, from, to, opts) }
 
 	mode := clip.EffectiveLoopMode()
 	if mode == LoopOnce {
@@ -112,6 +102,17 @@ func ExtractRootMotion(clip *Clip, prevTime, currTime time.Duration, opts RootMo
 		}
 	}
 	return composeRootMotion(rm, segment(0, p1))
+}
+
+// rootMotionSegment returns the root motion between two in-range clip times. Yaw-only extraction runs per segment so that a step crossing a loop boundary composes exactly like the two steps a caller would take on either side of it.
+func rootMotionSegment(clip *Clip, from, to time.Duration, opts RootMotionOptions) RootMotion {
+	a := clip.sampleJointClamped(opts.RootJoint, from)
+	b := clip.sampleJointClamped(opts.RootJoint, to)
+	rot := b.Rot.Mul(a.Rot.Inverse()).Norm()
+	if opts.ExtractYawOnly {
+		rot = extractYawQuat(rot)
+	}
+	return RootMotion{DeltaPos: b.Pos.Sub(a.Pos), DeltaRot: rot}
 }
 
 // composeRootMotion joins two consecutive segments, a first. Rotations compose in the order ApplyRootMotion applies successive steps (world.Rot * a * b), so a step across a loop boundary turns the character exactly as the two steps on either side of it would; positions add because DeltaPos is measured in the clip's root parent space.

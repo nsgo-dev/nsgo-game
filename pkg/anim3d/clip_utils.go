@@ -98,10 +98,7 @@ var ErrNilClip = errors.New("anim3d: nil clip")
 // into a new Clip whose duration is endSec - startSec and whose keyframes and
 // events are shifted so startSec becomes 0.
 //
-// TRS tracks, preserved STEP/CUBICSPLINE curves, morph tracks, KHR_animation_pointer
-// tracks, and ClipEvents are all sliced cleanly: exact interpolated boundary
-// keyframes are synthesized at startSec and endSec (preserving STEP, LINEAR,
-// and exact Hermite CUBICSPLINE derivatives). Subclip does not mutate clip.
+// TRS tracks, preserved STEP/CUBICSPLINE curves, morph tracks, KHR_animation_pointer tracks, and ClipEvents are all sliced cleanly: exact interpolated boundary keyframes are synthesized at startSec and endSec (preserving STEP, LINEAR, and exact Hermite CUBICSPLINE derivatives), and a ranged ClipEvent that starts before startSec but ends after it keeps the part of its range inside the subclip. Subclip does not mutate clip.
 func Subclip(clip *Clip, name string, startSec, endSec float32) (*Clip, error) {
 	if clip == nil {
 		return nil, ErrNilClip
@@ -207,7 +204,13 @@ func Subclip(clip *Clip, name string, startSec, endSec float32) (*Clip, error) {
 	var outEvents []ClipEvent
 	subDurSec := float32(subDur.Seconds())
 	for _, ev := range clip.Events {
+		cp := ev
 		et := float64(ev.Time)
+		if end := et + float64(ev.Duration); et < s64 && ev.Duration > 0 && end > s64 {
+			// A ranged event that began before startSec keeps the part of its range inside the subclip.
+			cp.Duration = float32(end - s64)
+			et = s64
+		}
 		if et < s64 || et > e64 {
 			continue
 		}
@@ -218,7 +221,6 @@ func Subclip(clip *Clip, name string, startSec, endSec float32) (*Clip, error) {
 		if shifted > subDurSec {
 			shifted = subDurSec
 		}
-		cp := ev
 		cp.Time = shifted
 		if ev.Data != nil {
 			cp.Data = maps.Clone(ev.Data)

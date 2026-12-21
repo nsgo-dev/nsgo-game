@@ -155,6 +155,43 @@ func ExampleCollectClipEvents() {
 	// left
 }
 
+// CollectClipEventEdges reports when playback enters and leaves a ranged event.
+func ExampleCollectClipEventEdges() {
+	events := []anim3d.ClipEvent{{Time: 0.2, Duration: 0.3, Name: "hitbox"}, {Time: 0.4, Name: "hit"}}
+	for _, step := range [][2]float32{{0, 0.3}, {0.3, 0.6}} {
+		for _, e := range anim3d.CollectClipEventEdges(events, step[0], step[1], 1, anim3d.LoopOnce) {
+			fmt.Println(e.Event.Name, e.Phase)
+		}
+	}
+	// Output:
+	// hitbox begin
+	// hit instant
+	// hitbox end
+}
+
+// WarpRootMotion bends a vault's authored 2 m of root motion so the character lands on a ledge 3 m away and 1 m up.
+func ExampleWarpRootMotion() {
+	clip := slide("vault", time.Second, 2, false)
+	window := anim3d.ClipEvent{Time: 0.25, Duration: 0.5, Name: "warp"}
+	start, end := window.Span()
+	warp := anim3d.MotionWarp{
+		Start: start, End: end,
+		Target:     math3d.Transform{Pos: math3d.Vec3{X: 3, Y: 1}},
+		Components: anim3d.WarpHorizontal | anim3d.WarpVertical,
+	}
+	world := math3d.TransformIdentity()
+	for t := time.Duration(0); t < time.Second; t += 125 * time.Millisecond {
+		world = anim3d.WarpRootMotion(clip, t, t+125*time.Millisecond, world, warp, anim3d.RootMotionOptions{})
+		if t+125*time.Millisecond == end {
+			fmt.Printf("at window end: x=%.2f y=%.2f\n", world.Pos.X, world.Pos.Y)
+		}
+	}
+	fmt.Printf("at clip end: x=%.2f y=%.2f\n", world.Pos.X, world.Pos.Y)
+	// Output:
+	// at window end: x=3.00 y=1.00
+	// at clip end: x=3.50 y=1.00
+}
+
 // An EventDispatcher queues fired events for the game to drain each frame.
 func ExampleEventDispatcher() {
 	clip := slide("attack", time.Second, 0, false)
@@ -204,7 +241,7 @@ func ExampleMarshalEventsSidecar() {
 	clips, err := anim3d.LoadEventsSidecar(data)
 	fmt.Println(len(clips["walk"]), err)
 	// Output:
-	// {"version":1,"clips":{"walk":[{"time":0,"name":"start"},{"time":0.5,"name":"footstep"}]}}
+	// {"version":2,"clips":{"walk":[{"time":0,"name":"start"},{"time":0.5,"name":"footstep"}]}}
 	// 2 <nil>
 }
 

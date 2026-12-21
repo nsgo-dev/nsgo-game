@@ -717,10 +717,11 @@ func collectPhaseEvents(clip *Clip, footPhaseOffset float32, prevPhase, prevPing
 		prevSec = (prevPlayed + float64(footPhaseOffset)) * durSec
 		nextSec = (nextPlayed + float64(footPhaseOffset)) * durSec
 	}
-	fired := collectDirectedWithMode(clip.Events, prevSec, nextSec, durSec, mode)
-	for _, ev := range fired {
+	fired := collectDirected(clip.Events, prevSec, nextSec, durSec, mode)
+	for _, edge := range fired {
 		emit(FiredEvent{
-			Event:  ev,
+			Event:  edge.Event,
+			Phase:  edge.Phase,
 			State:  stateName,
 			Clip:   clip.Name,
 			Weight: weight,
