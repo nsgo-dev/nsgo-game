@@ -675,6 +675,7 @@ type wtClientConn struct {
 	// dgramPrefix is the length of the session ID that HTTP/3 puts before each datagram, and dgramMax the largest frame Send last learned QUIC would take as one datagram, zero until it first checks.
 	dgramPrefix int
 	dgramMax    atomic.Int64
+	ipTracked   bool
 }
 
 // wtDatagramProbe is larger than any UDP packet, so QUIC refuses it as a datagram with its current size limit and never queues it.
@@ -717,6 +718,7 @@ type WebTransportServer struct {
 	origins        []string
 	trustedProxies []netip.Prefix
 	ka             wsKeepAlive
+	preAuth        *preAuthLimiter
 	serveDone      chan struct{}
 	closeCh        chan struct{}
 
@@ -778,15 +780,24 @@ func listenWebTransportConn(pc stdnet.PacketConn, serverID PeerID, auth Auth, cf
 
 	ka := serverKeepAlive(auth)
 	trustedProxies, _ := parseTrustedProxies(auth.TrustedProxies)
+	preAuth := newPreAuthLimiter(auth.PreAuth, auth.Now)
+	table := newSessionTable(auth, serverID, false)
+	table.onUnlink = func(link any) {
+		if c, ok := link.(*wtClientConn); ok && c != nil && c.ipTracked {
+			c.ipTracked = false
+			preAuth.removeActive(c.remoteAddr.Addr())
+		}
+	}
 	s := &WebTransportServer{
 		pc:             pc,
 		serverID:       serverID,
 		origins:        origins,
 		trustedProxies: trustedProxies,
 		ka:             ka,
+		preAuth:        preAuth,
 		serveDone:      make(chan struct{}),
 		closeCh:        make(chan struct{}),
-		table:          newSessionTable(auth, serverID, false),
+		table:          table,
 		channels:       auth.Channels,
 		changed:        make(chan struct{}, 1),
 	}
@@ -812,18 +823,29 @@ func listenWebTransportConn(pc stdnet.PacketConn, serverID PeerID, auth Auth, cf
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
+		peerAddr := parseRemoteAddrPort(r.RemoteAddr)
+		remoteAddr := resolveForwardedAddr(peerAddr, s.trustedProxies, r.Header.Values("Forwarded"), r.Header.Values("X-Forwarded-For"))
+		switch s.preAuth.tryBeginHandshake(remoteAddr.Addr()) {
+		case preAuthAllow:
+		case preAuthBanned:
+			w.WriteHeader(http.StatusForbidden)
+			return
+		default:
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
 		sess, err := wtSrv.Upgrade(w, r)
 		if err != nil {
+			s.preAuth.releaseSlot()
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		// HTTP/3 puts the session's ID, its CONNECT stream's ID divided by 4, before each datagram (RFC 9297); Upgrade has already taken the stream over.
 		prefix := quicvarint.Len(uint64(w.(http3.HTTPStreamer).HTTPStream().StreamID() / 4))
-		peerAddr := parseRemoteAddrPort(r.RemoteAddr)
 		if !peerAddr.IsValid() {
 			peerAddr = addrPortFromNetAddr(sess.RemoteAddr())
+			remoteAddr = resolveForwardedAddr(peerAddr, s.trustedProxies, r.Header.Values("Forwarded"), r.Header.Values("X-Forwarded-For"))
 		}
-		remoteAddr := resolveForwardedAddr(peerAddr, s.trustedProxies, r.Header.Values("Forwarded"), r.Header.Values("X-Forwarded-For"))
 		go s.handleSession(sess, prefix, remoteAddr)
 	})
 	s.wtSrv = wtSrv
@@ -840,7 +862,41 @@ func (s *WebTransportServer) Addr() stdnet.Addr {
 	return s.pc.LocalAddr()
 }
 
+// Ban adds an IP address or CIDR prefix to the server's pre-auth denylist so future upgrades from matching addresses are refused with 403 before authentication.
+func (s *WebTransportServer) Ban(ipOrCIDR string) error {
+	return s.preAuth.ban(ipOrCIDR)
+}
+
+// Unban removes a previously banned IP address or CIDR prefix from the server's pre-auth denylist.
+func (s *WebTransportServer) Unban(ipOrCIDR string) error {
+	return s.preAuth.unban(ipOrCIDR)
+}
+
+// IsBanned reports whether addr matches the server's pre-auth denylist.
+func (s *WebTransportServer) IsBanned(addr netip.Addr) bool {
+	return s.preAuth.isBanned(addr)
+}
+
+// SetPreAuthLimits updates the server's pre-auth rate, concurrency, and active-per-IP limits and merges any BannedIPs entries into the denylist.
+func (s *WebTransportServer) SetPreAuthLimits(limits PreAuthLimits) error {
+	return s.preAuth.setLimits(limits)
+}
+
+// PreAuthStats returns the server's pre-auth throttling and ban counters.
+func (s *WebTransportServer) PreAuthStats() PreAuthStats {
+	return s.preAuth.stats()
+}
+
 func (s *WebTransportServer) handleSession(sess *webtransport.Session, dgramPrefix int, remoteAddr netip.AddrPort) {
+	slotHeld := true
+	releaseSlot := func() {
+		if slotHeld {
+			slotHeld = false
+			s.preAuth.releaseSlot()
+		}
+	}
+	defer releaseSlot()
+
 	hsCtx, cancel := context.WithTimeout(sess.Context(), wtHandshakeTimeout)
 	stream, err := sess.AcceptStream(hsCtx)
 	cancel()
@@ -889,6 +945,7 @@ func (s *WebTransportServer) handleSession(sess *webtransport.Session, dgramPref
 		return
 	}
 	client.writeMu.Unlock()
+	releaseSlot()
 	if err != nil {
 		s.clientGone(client, false)
 		return
@@ -1003,8 +1060,24 @@ func (s *WebTransportServer) admit(h hello, c *wtClientConn) ([]byte, bool) {
 	}
 	now := s.table.now()
 	s.table.expire(now)
-	if sess := s.table.resume(h, now); sess != nil {
-		old, _ := sess.link.(*wtClientConn)
+	if cand := s.table.peekResume(h); cand != nil {
+		old, _ := cand.link.(*wtClientConn)
+		sameIP := old != nil && old.ipTracked && canonicalPreAuthIP(old.remoteAddr.Addr()) == canonicalPreAuthIP(c.remoteAddr.Addr())
+		if !sameIP && !s.preAuth.canAdmitActive(c.remoteAddr.Addr()) {
+			s.mu.Unlock()
+			return encodeReject(h.nonce, RejectServerFull, reasonTooManyConns, 0, 0), false
+		}
+		sess := s.table.resume(h, now)
+		if old != nil && old.ipTracked {
+			old.ipTracked = false
+			if !sameIP {
+				s.preAuth.removeActive(old.remoteAddr.Addr())
+			}
+		}
+		if !sameIP {
+			s.preAuth.addActive(c.remoteAddr.Addr())
+		}
+		c.ipTracked = true
 		sess.link = c
 		c.id = sess.id
 		reply := encodeWelcome(s.table.welcomeFor(sess, h.nonce, true))
@@ -1044,11 +1117,27 @@ func (s *WebTransportServer) admit(h hello, c *wtClientConn) ([]byte, bool) {
 		}
 		return encodeReject(h.nonce, code, reason, retryAfter, 0), false
 	}
+	replacingSameIP := false
+	if account != "" && s.table.auth.DuplicateLogin == ReplaceOld {
+		if existing := s.table.byAccount[account]; existing != nil {
+			if old, ok := existing.link.(*wtClientConn); ok && old != nil && old.ipTracked &&
+				canonicalPreAuthIP(old.remoteAddr.Addr()) == canonicalPreAuthIP(c.remoteAddr.Addr()) {
+				replacingSameIP = true
+			}
+		}
+	}
+	if !replacingSameIP && !s.preAuth.canAdmitActive(c.remoteAddr.Addr()) {
+		s.table.release(id)
+		s.mu.Unlock()
+		return encodeReject(h.nonce, RejectServerFull, reasonTooManyConns, 0, 0), false
+	}
 	sess, _, replacedLink, ok := s.table.commit(id, account, s.table.now())
 	if !ok {
 		s.mu.Unlock()
 		return encodeReject(h.nonce, RejectAlreadySignedIn, reasonAlreadySignedIn, 0, 0), false
 	}
+	s.preAuth.addActive(c.remoteAddr.Addr())
+	c.ipTracked = true
 	sess.link = c
 	c.id = id
 	reply := encodeWelcome(s.table.welcomeFor(sess, h.nonce, false))
