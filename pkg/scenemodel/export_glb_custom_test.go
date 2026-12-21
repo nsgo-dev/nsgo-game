@@ -119,7 +119,7 @@ layers:
 	}
 }
 
-// TestExportGLBWritesCodeBuiltCustomAttributes exports render3d meshes given custom attributes in code: two instances sharing a MeshID with their own values each get their own accessor, a generated LOD level without the attribute is reported, and a name without a leading underscore, which glTF reserves, is refused (#4030).
+// TestExportGLBWritesCodeBuiltCustomAttributes exports render3d meshes given custom attributes in code: two instances sharing a MeshID with their own values each get their own accessor, a LOD level without the attribute is reported, and a name without a leading underscore, which glTF reserves, is refused (#4030).
 func TestExportGLBWritesCodeBuiltCustomAttributes(t *testing.T) {
 	tri := func(wind ...float32) render3d.Mesh {
 		m := render3d.Mesh{Positions: []math3d.Vec3{{}, {X: 1}, {Y: 1}}, Indices: []uint32{0, 1, 2}}

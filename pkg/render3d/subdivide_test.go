@@ -2,8 +2,10 @@ package render3d_test
 
 import (
 	"errors"
+	"maps"
 	"math"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -495,5 +497,149 @@ func TestSubdivideLinearColorsPrecisionSeamsAndValidation(t *testing.T) {
 		if _, err := badVal.Subdivide(1); !errors.Is(err, render3d.ErrInvalidMesh) {
 			t.Errorf("non-finite LinearColor %v err = %v, want ErrInvalidMesh", bad, err)
 		}
+	}
+}
+
+// customMask returns the 4-component float _MASK and 1-component unorm8 _WIND values a plane vertex at p carries in the custom attribute tests: linear in X and Z, with sub-8-bit and out-of-[0, 1] channels so quantization or clamping would show.
+func customMask(p math3d.Vec3) ([4]float32, float32) {
+	u, v := p.X+0.5, p.Z+0.5
+	return [4]float32{0.001 + 0.002*u, 0.0005 + 0.0015*v, 1.25 + 1.5*u, -0.75 + 0.5*v}, u
+}
+
+// withCustomMask returns m with _MASK and _WIND set from each position by customMask.
+func withCustomMask(m render3d.Mesh) render3d.Mesh {
+	mask := render3d.VertexAttribute{Format: render3d.VertexAttributeFloat, Components: 4}
+	wind := render3d.VertexAttribute{Format: render3d.VertexAttributeUnorm8, Components: 1}
+	for _, p := range m.Positions {
+		mv, wv := customMask(p)
+		mask.Data = append(mask.Data, mv[:]...)
+		wind.Data = append(wind.Data, wv)
+	}
+	m.Custom = map[string]render3d.VertexAttribute{"_MASK": mask, "_WIND": wind}
+	return m
+}
+
+// customRange returns the per-component minimum and maximum of a.
+func customRange(a render3d.VertexAttribute) (lo, hi []float32) {
+	lo = slices.Clone(a.Data[:a.Components])
+	hi = slices.Clone(a.Data[:a.Components])
+	for i, x := range a.Data {
+		c := i % a.Components
+		lo[c], hi[c] = min(lo[c], x), max(hi[c], x)
+	}
+	return lo, hi
+}
+
+// checkCustomCarried fails unless out has every custom attribute of in with its format and components, one entry per vertex, and each value within the input's range of that component.
+func checkCustomCarried(t *testing.T, in, out render3d.Mesh) {
+	t.Helper()
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if len(out.Custom) != len(in.Custom) {
+		t.Fatalf("custom attributes = %v, want %d of them", slices.Sorted(maps.Keys(out.Custom)), len(in.Custom))
+	}
+	for name, a := range in.Custom {
+		got, ok := out.Custom[name]
+		if !ok {
+			t.Fatalf("custom attribute %s dropped", name)
+		}
+		if got.Format != a.Format || got.Components != a.Components || len(got.Data) != a.Components*len(out.Positions) {
+			t.Fatalf("%s = %s x%d with %d values, want %s x%d with %d", name, got.Format, got.Components, len(got.Data), a.Format, a.Components, a.Components*len(out.Positions))
+		}
+		lo, hi := customRange(a)
+		for i, x := range got.Data {
+			if c := i % a.Components; x < lo[c] || x > hi[c] {
+				t.Fatalf("%s value %d = %v, outside the input range [%v, %v]", name, i, x, lo[c], hi[c])
+			}
+		}
+	}
+}
+
+func TestSubdivideCarriesCustomAttributes(t *testing.T) {
+	m := withCustomMask(makeSubdividedPlane(3))
+	orig := slices.Clone(m.Custom["_MASK"].Data)
+	for levels := 1; levels <= render3d.MaxSubdivideLevels; levels++ {
+		out, err := m.Subdivide(levels)
+		if err != nil {
+			t.Fatalf("Subdivide(%d): %v", levels, err)
+		}
+		checkCustomCarried(t, m, out)
+		// Corner k of input triangle tri lands on corner k of output triangle tri*4^levels + k*(4^levels-1)/3 and keeps its values exactly.
+		n := 1 << (2 * levels)
+		for tri := range len(m.Indices) / 3 {
+			for k := range 3 {
+				src := int(m.Indices[tri*3+k])
+				dst := int(out.Indices[(tri*n+k*(n-1)/3)*3+k])
+				for name, a := range m.Custom {
+					c := a.Components
+					if got, want := out.Custom[name].Data[dst*c:dst*c+c], a.Data[src*c:src*c+c]; !slices.Equal(got, want) {
+						t.Fatalf("level %d triangle %d corner %d: %s = %v, want %v", levels, tri, k, name, got, want)
+					}
+				}
+			}
+		}
+		again, err := m.Subdivide(levels)
+		if err != nil {
+			t.Fatalf("Subdivide(%d) again: %v", levels, err)
+		}
+		if !reflect.DeepEqual(out, again) {
+			t.Fatalf("Subdivide(%d) with custom attributes is not deterministic", levels)
+		}
+	}
+	if !slices.Equal(m.Custom["_MASK"].Data, orig) {
+		t.Fatal("Subdivide mutated the input's custom attribute")
+	}
+
+	// An edge midpoint takes the float64 average of its ends, rounded once.
+	out, err := m.Subdivide(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := int(m.Indices[0]), int(m.Indices[1])
+	ab := int(out.Indices[1])
+	mask := m.Custom["_MASK"].Data
+	for c := range 4 {
+		want := float32(0.5 * (float64(mask[a*4+c]) + float64(mask[b*4+c])))
+		if got := out.Custom["_MASK"].Data[ab*4+c]; got != want {
+			t.Fatalf("midpoint _MASK[%d] = %v, want %v", c, got, want)
+		}
+	}
+
+	// A hard _MASK seam (same position, different value) on a mesh with no other attribute stays split, with no bleeding across it, while the geometry stays welded.
+	left := []float32{0.001234, 0.25, 1.5, 0.9}
+	right := []float32{0.75, 0.002345, -0.5, 0.1}
+	seam := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -1}, {}, {Y: 1},
+			{}, {X: 1}, {Y: 1},
+		},
+		Indices: []uint32{0, 1, 2, 3, 4, 5},
+		Custom:  map[string]render3d.VertexAttribute{"_MASK": {Components: 4, Data: slices.Concat(left, left, left, right, right, right)}},
+	}
+	seamOut, err := seam.Subdivide(2)
+	if err != nil {
+		t.Fatalf("seam Subdivide: %v", err)
+	}
+	checkCustomCarried(t, seam, seamOut)
+	tris := len(seamOut.Indices) / 3
+	for ti := range tris {
+		want := left
+		if ti >= tris/2 {
+			want = right
+		}
+		for k := range 3 {
+			v := int(seamOut.Indices[ti*3+k])
+			if got := seamOut.Custom["_MASK"].Data[v*4 : v*4+4]; !slices.Equal(got, want) {
+				t.Fatalf("seam triangle %d corner %d _MASK = %v, want %v (bleed across seam)", ti, k, got, want)
+			}
+		}
+	}
+	welded := false
+	for _, n := range edgeUse(seamOut) {
+		welded = welded || n == 2
+	}
+	if !welded {
+		t.Fatal("seam mesh was not welded along its shared edge")
 	}
 }

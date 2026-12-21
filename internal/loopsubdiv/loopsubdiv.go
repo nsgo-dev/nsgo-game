@@ -11,19 +11,26 @@ import (
 // MaxJoints bounds the joint indices of [Input].Joints; render3d.MaxBoneTextureJoints, which render3d.SkinnedMesh.Validate enforces, must not exceed it.
 const MaxJoints = 4096
 
-// Input is validated triangle-list geometry: Positions, Indices (empty for a non-indexed mesh) and the optional per-vertex attributes Loop subdivision interpolates. Joints and Weights are either both empty or hold one entry per position, with every joint below [MaxJoints].
+// Attribute is a per-vertex attribute of Components float32 values per vertex, vertex i's values being Data[i*Components : (i+1)*Components].
+type Attribute struct {
+	Components int
+	Data       []float32
+}
+
+// Input is validated triangle-list geometry: Positions, Indices (empty for a non-indexed mesh) and the optional per-vertex attributes Loop subdivision interpolates. Each of Custom holds one entry per position and from 1 to 4 components. Joints and Weights are either both empty or hold one entry per position, with every joint below [MaxJoints].
 type Input struct {
 	Positions    []math3d.Vec3
 	UVs          []math3d.Vec2
 	UV2s         []math3d.Vec2
 	Colors       []core.Color
 	LinearColors []math3d.Vec4
+	Custom       []Attribute
 	Indices      []uint32
 	Joints       [][4]uint16
 	Weights      []math3d.Vec4
 }
 
-// Output is the indexed, subdivided geometry with smooth normals. An attribute the input lacks is nil, and Joints and Weights are nil for an unskinned input.
+// Output is the indexed, subdivided geometry with smooth normals. An attribute the input lacks is nil, Custom holds one entry per [Input].Custom in the same order with the same Components, and Joints and Weights are nil for an unskinned input.
 type Output struct {
 	Positions    []math3d.Vec3
 	Normals      []math3d.Vec3
@@ -31,6 +38,7 @@ type Output struct {
 	UV2s         []math3d.Vec2
 	Colors       []core.Color
 	LinearColors []math3d.Vec4
+	Custom       []Attribute
 	Indices      []uint32
 	Joints       [][4]uint16
 	Weights      []math3d.Vec4
@@ -206,12 +214,13 @@ type loopSurface struct {
 	pos []math3d.Vec3
 	// geo holds three welded position indices per triangle.
 	geo []uint32
-	// attr holds three attribute indices per triangle, into uv, uv2, color and linearColor; it is nil when the mesh has no attributes.
+	// attr holds three attribute indices per triangle, into uv, uv2, color, linearColor and custom; it is nil when the mesh has no attributes.
 	attr        []uint32
 	uv          []math3d.Vec2
 	uv2         []math3d.Vec2
 	color       []core.Color
 	linearColor []math3d.Vec4
+	custom      []Attribute
 	// skin holds one canonicalized influence per welded vertex in pos; nil for unskinned meshes.
 	skin []skinInfluence
 }
@@ -233,7 +242,7 @@ func newLoopSurfaceWithCanon(m Input) (loopSurface, []uint32) {
 	}
 	weld := make(map[qKey]uint32, len(m.Positions))
 	canon := make([]uint32, len(m.Positions))
-	s := loopSurface{uv: m.UVs, uv2: m.UV2s, color: m.Colors, linearColor: m.LinearColors}
+	s := loopSurface{uv: m.UVs, uv2: m.UV2s, color: m.Colors, linearColor: m.LinearColors, custom: m.Custom}
 	for i, p := range m.Positions {
 		k := qKey{q(p.X), q(p.Y), q(p.Z)}
 		c, ok := weld[k]
@@ -244,7 +253,7 @@ func newLoopSurfaceWithCanon(m Input) (loopSurface, []uint32) {
 		}
 		canon[i] = c
 	}
-	hasAttr := len(m.UVs) > 0 || len(m.UV2s) > 0 || len(m.Colors) > 0 || len(m.LinearColors) > 0
+	hasAttr := len(m.UVs) > 0 || len(m.UV2s) > 0 || len(m.Colors) > 0 || len(m.LinearColors) > 0 || len(m.Custom) > 0
 	m.eachTriangle(func(a, b, c uint32) {
 		s.geo = append(s.geo, canon[a], canon[b], canon[c])
 		if hasAttr {
@@ -466,6 +475,13 @@ func (next *loopSurface) subdivideAttrs(s loopSurface) {
 	next.color = append([]core.Color(nil), s.color...)
 	next.linearColor = append([]math3d.Vec4(nil), s.linearColor...)
 	n := uint32(max(len(s.uv), len(s.uv2), len(s.color), len(s.linearColor)))
+	if len(s.custom) > 0 {
+		next.custom = make([]Attribute, len(s.custom))
+		for i, a := range s.custom {
+			next.custom[i] = Attribute{Components: a.Components, Data: append([]float32(nil), a.Data...)}
+			n = max(n, uint32(len(a.Data)/a.Components))
+		}
+	}
 	mid := make(map[[2]uint32]uint32, len(s.attr))
 	midpoint := func(a, b uint32) uint32 {
 		if a > b {
@@ -491,6 +507,13 @@ func (next *loopSurface) subdivideAttrs(s loopSurface) {
 		}
 		if len(next.linearColor) > 0 {
 			next.linearColor = append(next.linearColor, midLinearColor(next.linearColor[a], next.linearColor[b]))
+		}
+		for ci := range next.custom {
+			c := &next.custom[ci]
+			k := c.Components
+			for j := range k {
+				c.Data = append(c.Data, float32(0.5*(float64(c.Data[int(a)*k+j])+float64(c.Data[int(b)*k+j]))))
+			}
 		}
 		return i
 	}
@@ -538,6 +561,12 @@ func (s loopSurface) buildMesh() Output {
 	hasSkin := len(s.skin) > 0
 	var out Output
 	out.Indices = make([]uint32, len(s.geo))
+	if len(s.custom) > 0 {
+		out.Custom = make([]Attribute, len(s.custom))
+		for i, a := range s.custom {
+			out.Custom[i].Components = a.Components
+		}
+	}
 	if s.attr == nil {
 		out.Positions = s.pos
 		out.Normals = normals
@@ -572,6 +601,10 @@ func (s loopSurface) buildMesh() Output {
 			}
 			if len(s.linearColor) > 0 {
 				out.LinearColors = append(out.LinearColors, s.linearColor[key[1]])
+			}
+			for ci, a := range s.custom {
+				k := int(key[1]) * a.Components
+				out.Custom[ci].Data = append(out.Custom[ci].Data, a.Data[k:k+a.Components]...)
 			}
 			if hasSkin {
 				out.Joints = append(out.Joints, s.skin[g].joints)

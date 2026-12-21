@@ -2081,7 +2081,7 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 			return -1, nil
 		}
 		morph = e.lodMorphExportable(d, parts, level)
-		// A generated LOD level (render3d.SimplifyMesh) has no custom attributes.
+		// A LOD level the caller built without a custom attribute its level 0 has cannot write it; generated levels (render3d.SimplifyMesh) carry every one.
 		for pi := range d.Parts {
 			p := &d.Parts[pi]
 			if level >= len(p.LODs) || p.LODs[level].hidden() {

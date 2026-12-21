@@ -58,7 +58,7 @@ type Mesh struct {
 	UV2s         []math3d.Vec2
 	// ExtraUVs holds the UV sets after UVs and UV2s, ExtraUVs[i] being glTF TEXCOORD_(i+2), such as the piece index and pivot vertex animation textures keep in a third and fourth set. Each set is empty or has one entry per position. The GPU draw paths ignore them; [Mesh.GenerateNormals] and render3d.SplitMeshSpatialXZ carry them to the vertices they make, while [Mesh.Subdivide], render3d.SimplifyMesh and the other operations that build new vertices drop them.
 	ExtraUVs [][]math3d.Vec2
-	// Custom holds application-specific per-vertex attributes by name, such as a baked dirt or wind mask, which glTF writes as accessors named with a leading underscore (_DIRT, _WIND). Each name must start with an underscore. The GPU draw paths ignore them; [Mesh.GenerateNormals] and render3d.SplitMeshSpatialXZ carry them to the vertices they make, while [Mesh.Subdivide], render3d.SimplifyMesh and the other operations that build new vertices drop them.
+	// Custom holds application-specific per-vertex attributes by name, such as a baked dirt or wind mask, which glTF writes as accessors named with a leading underscore (_DIRT, _WIND). Each name must start with an underscore. The GPU draw paths ignore them; [Mesh.GenerateNormals] and render3d.SplitMeshSpatialXZ carry them to the vertices they make, [Mesh.Subdivide] and render3d.SimplifyMesh interpolate them as they do LinearColors and keep their seams, and the other operations that build new vertices drop them.
 	Custom map[string]VertexAttribute
 	// Groups optionally partitions the mesh's draw range into per-material sub-ranges for multi-material rendering without splitting GPU vertex/index buffers.
 	Groups []MeshGroup
