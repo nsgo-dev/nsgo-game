@@ -1285,11 +1285,11 @@ func (j *RevoluteJoint) solvePosition() {
 			}
 			if math.Abs(angErr) > 1e-6 {
 				angImp := -angErr / invISum
-				if !j.A.Static {
-					j.A.Angle = float32(float64(j.A.Angle) - float64(angImp*invIA))
+				if !j.A.fixed() {
+					j.A.applyPositionDelta(0, 0, -float64(angImp*invIA))
 				}
-				if !j.B.Static {
-					j.B.Angle = float32(float64(j.B.Angle) + float64(angImp*invIB))
+				if !j.B.fixed() {
+					j.B.applyPositionDelta(0, 0, float64(angImp*invIB))
 				}
 			}
 		}
@@ -2487,7 +2487,8 @@ func NewMotorJoint(a, b *RigidBody, maxForce, maxTorque float32) *MotorJoint {
 		CorrectionFactor: 0.3,
 	}
 	if a != nil && b != nil {
-		j.LinearOffset = a.WorldToLocal(core.Point{X: core.Points(b.X), Y: core.Points(b.Y)})
+		pivBX, pivBY := b.solverPivot()
+		j.LinearOffset = a.WorldToLocal(core.Point{X: core.Points(pivBX), Y: core.Points(pivBY)})
 		j.AngularOffset = b.Angle - a.Angle
 	}
 	return j

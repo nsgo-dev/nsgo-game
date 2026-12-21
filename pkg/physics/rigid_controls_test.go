@@ -1046,3 +1046,621 @@ func TestRigidControlsSnapshotRestoreAndParallelDeterminism(t *testing.T) {
 		t.Fatal("expected error for negative World IgnoredPair index")
 	}
 }
+
+func TestPreSolveDisableTileSeamNoGhostSentinel(t *testing.T) {
+	const dt = time.Second / 60
+
+	// Step 1 disable on a box straddling a 2-tile seam: zero ContactBegin, zero cached contacts, falls through.
+	t.Run("disable_on_step_1_straddling_two_tiles", func(t *testing.T) {
+		grid := NewGrid(12, 12, 16, 16)
+		grid.FillRect(0, 6, 12, 1, TileSolid) // top at Y = 96
+		w := &RigidWorld{GravityY: 600, Tiles: grid, DisableSleep: true}
+		// X=80 straddles the seam between col 4 (64..80) and col 5 (80..96); bottom at 96.5 overlaps both tiles.
+		box := NewRigidBox(80, 88.5, 20, 16, 1)
+		w.AddBody(box)
+		w.PreSolve = func(c *PreSolveContact) {
+			if c.Tile {
+				c.Disable()
+			}
+		}
+
+		w.Step(dt)
+		if len(w.ContactEvents()) != 0 {
+			t.Fatalf("PreSolve.Disable on step 1 emitted bogus events: %+v", w.ContactEvents())
+		}
+		if len(w.contacts) != 0 {
+			t.Fatalf("PreSolve.Disable left ghost cached contacts: %d", len(w.contacts))
+		}
+		for range 15 {
+			w.Step(dt)
+		}
+		if box.Y < 110 {
+			t.Fatalf("box did not fall through disabled 2-tile seam: Y=%v", box.Y)
+		}
+	})
+
+	// Disable after landing on a 2-tile seam: immediate ContactEnd and zero cached contacts.
+	t.Run("disable_after_landing_emits_immediate_contact_end", func(t *testing.T) {
+		grid := NewGrid(12, 12, 16, 16)
+		grid.FillRect(0, 6, 12, 1, TileSolid)
+		w := &RigidWorld{GravityY: 600, Tiles: grid, DisableSleep: true}
+		box := NewRigidBox(80, 88, 20, 16, 1)
+		w.AddBody(box)
+		disable := false
+		w.PreSolve = func(c *PreSolveContact) {
+			if disable && c.Tile {
+				c.Disable()
+			}
+		}
+		for range 10 {
+			w.Step(dt)
+		}
+		if len(w.touching) == 0 {
+			t.Fatal("box did not establish tile contact on 2-tile seam")
+		}
+
+		disable = true
+		w.Step(dt)
+		var sawEnd bool
+		for _, ev := range w.ContactEvents() {
+			if ev.Kind == ContactEnd && ev.Tile && ev.BodyA == box {
+				sawEnd = true
+			}
+			if ev.Kind == ContactBegin {
+				t.Fatalf("unexpected ContactBegin when disabling tile seam: %+v", ev)
+			}
+		}
+		if !sawEnd {
+			t.Fatalf("disabling 2-tile seam did not emit immediate ContactEnd: events=%+v", w.ContactEvents())
+		}
+		if len(w.contacts) != 0 {
+			t.Fatalf("disabling 2-tile seam left ghost cached contacts: %d", len(w.contacts))
+		}
+	})
+}
+
+func TestOneWaySpeculativeDistancePolygonCapsuleCompound(t *testing.T) {
+	const dt = time.Second / 60
+
+	makeShapes := []struct {
+		name  string
+		build func() *RigidBody
+	}{
+		{
+			name: "polygon",
+			build: func() *RigidBody {
+				p := NewBoxPolygon(100, 100, 20, 16, 0)
+				return NewRigidBody(PolygonShape(p), 2)
+			},
+		},
+		{
+			name: "capsule",
+			build: func() *RigidBody {
+				c := CapsuleShape(Capsule{X1: 94, Y1: 100, X2: 106, Y2: 100, R: 8})
+				return NewRigidBody(c, 2)
+			},
+		},
+		{
+			name: "compound",
+			build: func() *RigidBody {
+				comp := CompoundShape(
+					CompoundChild{Shape: BoxShape(Box{X: -10, Y: -8, W: 10, H: 16}), OffsetX: -5},
+					CompoundChild{Shape: BoxShape(Box{X: -10, Y: -8, W: 10, H: 16}), OffsetX: 5},
+				)
+				b := NewRigidBody(comp, 2)
+				b.X, b.Y = 100, 100
+				return b
+			},
+		},
+	}
+
+	for _, tc := range makeShapes {
+		t.Run(tc.name+"_speculative_hop_and_landing", func(t *testing.T) {
+			w := &RigidWorld{GravityY: 600, DisableSleep: true}
+			plat := NewStaticRigidBox(100, 114.5, 160, 12) // top at 108.5; body bottom at 108 -> gap = 0.5px (< speculativeDistance = 1.0)
+			plat.OneWay = true
+			b := tc.build()
+			b.VY = -12 // tiny upward hop inside speculativeDistance without overlapping
+			w.AddBody(plat, b)
+
+			for range 45 {
+				w.Step(dt)
+			}
+			// Must NOT poison oneWayPassThrough; must land on top (~Y=100.5).
+			if b.Y > 105 {
+				t.Fatalf("%s fell through one-way platform after speculative hop: Y=%v", tc.name, b.Y)
+			}
+		})
+
+		t.Run(tc.name+"_jump_through_and_land_at_speculative_apex", func(t *testing.T) {
+			w := &RigidWorld{GravityY: 600, DisableSleep: true}
+			plat := NewStaticRigidBox(100, 120, 160, 10) // Y in [115, 125]
+			plat.OneWay = true
+			b := tc.build()
+			b.Y = 142
+			b.VY = -310 // clears top of platform and turns around near top
+			w.AddBody(plat, b)
+
+			for range 90 {
+				w.Step(dt)
+			}
+			if b.Y > 112 || b.Y < 95 {
+				t.Fatalf("%s did not land cleanly on top after clearing one-way platform: Y=%v", tc.name, b.Y)
+			}
+		})
+	}
+
+	// Sleeping pair inside oneWayPassThrough must survive steps where another body is awake.
+	t.Run("sleeping_pair_preserved_in_oneWayPassThrough", func(t *testing.T) {
+		w := &RigidWorld{GravityY: 0}
+		plat := NewStaticRigidBox(100, 100, 80, 20)
+		plat.OneWay = true
+		sleeper := NewRigidBox(100, 105, 16, 16, 1) // overlapping from bottom half -> enters pass-through
+		sleeper.VY = -1
+		mover := NewRigidBox(300, 100, 16, 16, 1)
+		mover.VX = 20
+		mover.SetAllowSleep(false)
+		w.AddBody(plat, sleeper, mover)
+
+		w.Step(dt)
+		if !w.isOneWayPassThrough(plat, sleeper) {
+			t.Fatal("expected sleeper to enter oneWayPassThrough")
+		}
+		sleeper.VY = 0
+		for range 120 {
+			w.Step(dt)
+		}
+		if !sleeper.Sleeping() {
+			t.Fatal("expected zero-gravity sleeper to fall asleep")
+		}
+		if !w.isOneWayPassThrough(plat, sleeper) {
+			t.Fatal("sleeping pair was dropped from oneWayPassThrough while mover stepped")
+		}
+	})
+}
+
+func TestCustomCenterOfMassMotorJointRevoluteLimitAndClearFreeShape(t *testing.T) {
+	const dt = time.Second / 60
+
+	t.Run("motor_joint_does_not_jump_with_custom_com", func(t *testing.T) {
+		w := &RigidWorld{GravityY: 0, DisableSleep: true}
+		a := NewStaticRigidBox(100, 100, 20, 20)
+		b := NewRigidBox(160, 110, 30, 20, 2)
+		b.SetCenterOfMass(core.Point{X: 14, Y: -6})
+		j := NewMotorJoint(a, b, 500, 500)
+		w.AddBody(a, b)
+		w.AddJoint(j)
+
+		startX, startY, startAng := b.X, b.Y, b.Angle
+		w.Step(dt)
+		if math.Abs(float64(b.X-startX)) > 1e-3 || math.Abs(float64(b.Y-startY)) > 1e-3 || math.Abs(float64(b.Angle-startAng)) > 1e-3 {
+			t.Fatalf("NewMotorJoint jumped custom-COM body on Step 1: start=(%v,%v,%v) got=(%v,%v,%v)", startX, startY, startAng, b.X, b.Y, b.Angle)
+		}
+	})
+
+	t.Run("revolute_limit_position_cleanup_rotates_around_world_com", func(t *testing.T) {
+		w := &RigidWorld{GravityY: 0, DisableSleep: true, EnablePositionCleanup: true}
+		a := NewStaticRigidBox(100, 100, 10, 10)
+		b := NewRigidBox(100, 100, 40, 10, 2)
+		b.SetCenterOfMass(core.Point{X: 16, Y: 0})
+		b.Angle = 0.6 // starts past upper limit
+		j := NewRevoluteJoint(a, b, core.Point{X: 100, Y: 100})
+		j.ReferenceAngle = 0
+		j.EnableLimit = true
+		j.LowerAngle = 0
+		j.UpperAngle = 0.2
+		j.Softness = JointSoftness{Hertz: 5, DampingRatio: 0.7} // soft=true skips point projection in solvePosition so angular limit projection is tested in isolation
+		w.AddBody(a, b)
+		w.AddJoint(j)
+
+		// Prepare joint state and invoke solvePosition directly to isolate angular limit projection.
+		w.Step(dt)
+		b.Angle = 0.6
+		comBefore := b.WorldCenterOfMass()
+		j.solvePosition()
+		comAfter := b.WorldCenterOfMass()
+		if math.Hypot(float64(comAfter.X-comBefore.X), float64(comAfter.Y-comBefore.Y)) > 1e-3 {
+			t.Fatalf("RevoluteJoint.solvePosition angular limit shifted WorldCenterOfMass: before=%+v after=%+v", comBefore, comAfter)
+		}
+		if b.Angle > 0.21 {
+			t.Fatalf("RevoluteJoint.solvePosition did not clamp angular limit: Angle=%v", b.Angle)
+		}
+	})
+
+	t.Run("clear_center_of_mass_recenters_free_shapes_preserving_world_geometry", func(t *testing.T) {
+		// Polygon at non-zero angle with off-centroid COM.
+		poly := NewBoxPolygon(60, 50, 20, 10, 0)
+		pb := &RigidBody{Shape: PolygonShape(poly), X: 50, Y: 50, Mass: 3, Angle: 0.4}
+		pb.SetCenterOfMass(core.Point{X: 0, Y: 0})
+		pb.syncShape()
+		boundsBefore := pb.Shape.Bounds()
+		cxBefore, cyBefore := pb.Shape.Centroid()
+
+		pb.ClearCenterOfMass()
+		boundsAfter := pb.Shape.Bounds()
+		if math.Abs(float64(boundsAfter.X-boundsBefore.X)) > 1e-2 || math.Abs(float64(boundsAfter.Y-boundsBefore.Y)) > 1e-2 ||
+			math.Abs(float64(boundsAfter.W-boundsBefore.W)) > 1e-2 || math.Abs(float64(boundsAfter.H-boundsBefore.H)) > 1e-2 {
+			t.Fatalf("ClearCenterOfMass shifted polygon world bounds: before=%+v after=%+v", boundsBefore, boundsAfter)
+		}
+		if math.Abs(float64(pb.X-cxBefore)) > 1e-2 || math.Abs(float64(pb.Y-cyBefore)) > 1e-2 {
+			t.Fatalf("ClearCenterOfMass did not recenter polygon pose: got=(%v,%v) want=(%v,%v)", pb.X, pb.Y, cxBefore, cyBefore)
+		}
+		wantPolyI := PolygonShape(poly).MomentOfInertia(3)
+		if math.Abs(float64(pb.Inertia-wantPolyI)) > 1e-1 {
+			t.Fatalf("ClearCenterOfMass polygon Inertia=%v, want %v", pb.Inertia, wantPolyI)
+		}
+
+		// Compound at non-zero angle with off-centroid COM.
+		comp := CompoundShape(
+			CompoundChild{Shape: BoxShape(Box{X: 0, Y: -5, W: 20, H: 10}), OffsetX: 20},
+		)
+		cb := &RigidBody{Shape: comp, X: 0, Y: 0, Mass: 4, Angle: 0.3}
+		cb.SetCenterOfMass(core.Point{X: 0, Y: 0})
+		cb.syncShape()
+		cBoundsBefore := cb.Shape.Bounds()
+		cCxBefore, cCyBefore := cb.Shape.Centroid()
+
+		cb.ClearCenterOfMass()
+		cBoundsAfter := cb.Shape.Bounds()
+		if math.Abs(float64(cBoundsAfter.X-cBoundsBefore.X)) > 1e-2 || math.Abs(float64(cBoundsAfter.Y-cBoundsBefore.Y)) > 1e-2 {
+			t.Fatalf("ClearCenterOfMass shifted compound world bounds: before=%+v after=%+v", cBoundsBefore, cBoundsAfter)
+		}
+		if math.Abs(float64(cb.X-cCxBefore)) > 1e-2 || math.Abs(float64(cb.Y-cCyBefore)) > 1e-2 {
+			t.Fatalf("ClearCenterOfMass did not recenter compound pose: got=(%v,%v) want=(%v,%v)", cb.X, cb.Y, cCxBefore, cCyBefore)
+		}
+		wantCompI := comp.MomentOfInertia(4)
+		if math.Abs(float64(cb.Inertia-wantCompI)) > 1e-1 {
+			t.Fatalf("ClearCenterOfMass compound Inertia=%v, want %v", cb.Inertia, wantCompI)
+		}
+	})
+
+	t.Run("apply_impulse_at_point_before_first_step_initializes_local_shape", func(t *testing.T) {
+		poly := NewBoxPolygon(60, 50, 20, 10, 0)
+		pb := &RigidBody{
+			Shape:        PolygonShape(poly),
+			X:            50,
+			Y:            50,
+			Mass:         2,
+			CenterOfMass: core.Point{X: 4, Y: 0},
+		}
+		pb.ApplyImpulseAtPoint(0, 40, core.Point{X: 70, Y: 50})
+		if pb.InvInertia <= 0 || pb.AngularVel == 0 || pb.X != 50 || pb.Y != 50 {
+			t.Fatalf("ApplyImpulseAtPoint before Step failed: X=%v Y=%v InvI=%v AngVel=%v", pb.X, pb.Y, pb.InvInertia, pb.AngularVel)
+		}
+	})
+}
+
+func TestShouldCollideAndDirectMutationsWakeSleepingBodies(t *testing.T) {
+	const dt = time.Second / 60
+
+	t.Run("should_collide_flipping_false_wakes_sleeping_resting_body", func(t *testing.T) {
+		w := &RigidWorld{GravityY: 600}
+		floor := NewStaticRigidBox(100, 120, 200, 20)
+		box := NewRigidBox(100, 100, 20, 20, 1)
+		w.AddBody(floor, box)
+
+		allow := true
+		w.ShouldCollide = func(a, b *RigidBody) bool {
+			return allow
+		}
+		for range 180 {
+			w.Step(dt)
+		}
+		if !box.Sleeping() {
+			t.Fatal("box did not sleep on floor")
+		}
+
+		allow = false
+		for range 25 {
+			w.Step(dt)
+		}
+		if box.Sleeping() || box.Y < 130 {
+			t.Fatalf("ShouldCollide=false did not wake sleeping resting body: sleeping=%v Y=%v", box.Sleeping(), box.Y)
+		}
+	})
+
+	t.Run("direct_lock_rotation_and_com_mutations_wake_sleeping_body", func(t *testing.T) {
+		// Direct LockRotation = false on sleeping body balanced on an edge wakes it and lets it tip.
+		w := &RigidWorld{GravityY: 600}
+		ledge := NewStaticRigidBox(100, 120, 20, 20) // spans X in [90, 110]
+		box := NewRigidBox(112, 100, 20, 20, 1)      // overhanging right edge while rotation-locked
+		box.LockRotation = true
+		w.AddBody(ledge, box)
+		for range 180 {
+			w.Step(dt)
+		}
+		if !box.Sleeping() {
+			t.Fatal("locked overhanging box did not sleep")
+		}
+
+		box.LockRotation = false
+		w.Step(dt)
+		if box.Sleeping() || box.InvInertia <= 0 {
+			t.Fatalf("unlocking LockRotation did not wake sleeping body: sleeping=%v InvInertia=%v", box.Sleeping(), box.InvInertia)
+		}
+
+		// Direct CenterOfMass mutation on sleeping body wakes it (including all-sleeping fast path).
+		w2 := &RigidWorld{GravityY: 600}
+		floor := NewStaticRigidBox(100, 120, 200, 20)
+		b2 := NewRigidBox(100, 100, 20, 20, 1)
+		w2.AddBody(floor, b2)
+		for range 180 {
+			w2.Step(dt)
+		}
+		if !b2.Sleeping() {
+			t.Fatal("b2 did not sleep")
+		}
+		b2.CenterOfMass = core.Point{X: 12, Y: 0}
+		w2.Step(dt)
+		if b2.Sleeping() {
+			t.Fatal("direct CenterOfMass mutation did not wake sleeping body")
+		}
+	})
+
+	t.Run("direct_allow_sleep_false_keeps_joint_island_awake", func(t *testing.T) {
+		w := &RigidWorld{GravityY: 600}
+		floorA := NewStaticRigidBox(100, 140, 200, 20)
+		a1 := NewRigidBox(85, 120, 20, 20, 1)
+		a2 := NewRigidBox(115, 120, 20, 20, 1)
+		floorB := NewStaticRigidBox(400, 140, 200, 20)
+		b1 := NewRigidBox(400, 120, 20, 20, 1)
+		w.AddBody(floorA, a1, a2, floorB, b1)
+		w.AddJoint(NewDistanceJoint(a1, a2, core.Point{X: 0, Y: 0}, core.Point{X: 0, Y: 0}, 30))
+
+		for range 180 {
+			w.Step(dt)
+		}
+		if !a1.Sleeping() || !a2.Sleeping() || !b1.Sleeping() {
+			t.Fatalf("expected both islands asleep: a1=%v a2=%v b1=%v", a1.Sleeping(), a2.Sleeping(), b1.Sleeping())
+		}
+
+		// Direct field mutation on constructed body (allowSleepSet is already true).
+		a1.AllowSleep = false
+		for range 180 {
+			w.Step(dt)
+		}
+		if a1.Sleeping() || a2.Sleeping() {
+			t.Fatalf("joint-connected island should stay awake: a1=%v a2=%v", a1.Sleeping(), a2.Sleeping())
+		}
+		if !b1.Sleeping() {
+			t.Fatal("independent island B should stay asleep")
+		}
+	})
+}
+
+func TestLockRotationAcrossAllJointTypes(t *testing.T) {
+	const dt = time.Second / 60
+
+	checkJoint := func(name string, setup func(w *RigidWorld) []*RigidBody) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			w := &RigidWorld{GravityY: 600, DisableSleep: true, EnablePositionCleanup: true}
+			locked := setup(w)
+			initAngles := make([]float32, len(locked))
+			for i, b := range locked {
+				initAngles[i] = b.Angle
+			}
+			for range 30 {
+				w.Step(dt)
+				for i, b := range locked {
+					if b.InvInertia != 0 || b.AngularVel != 0 || b.Angle != initAngles[i] {
+						t.Fatalf("%s rotated locked body %d: InvI=%v AngVel=%v Angle=%v want=%v", name, i, b.InvInertia, b.AngularVel, b.Angle, initAngles[i])
+					}
+				}
+			}
+		})
+	}
+
+	checkJoint("RevoluteJoint", func(w *RigidWorld) []*RigidBody {
+		a := NewStaticRigidBox(100, 100, 10, 10)
+		b := NewRigidBox(130, 100, 20, 20, 2)
+		b.LockRotation = true
+		b.Angle = 0.2
+		j := NewRevoluteJoint(a, b, core.Point{X: 115, Y: 100})
+		j.EnableMotor = true
+		j.MotorSpeed = 10
+		j.MaxMotorTorque = 5000
+		j.EnableLimit = true
+		j.LowerAngle = -0.1
+		j.UpperAngle = 0.1
+		w.AddBody(a, b)
+		w.AddJoint(j)
+		return []*RigidBody{b}
+	})
+
+	checkJoint("WeldJoint", func(w *RigidWorld) []*RigidBody {
+		a := NewStaticRigidBox(100, 100, 10, 10)
+		b := NewRigidBox(130, 100, 20, 20, 2)
+		b.LockRotation = true
+		b.Angle = 0.3
+		j := NewWeldJoint(a, b, core.Point{X: 115, Y: 100})
+		w.AddBody(a, b)
+		w.AddJoint(j)
+		return []*RigidBody{b}
+	})
+
+	checkJoint("PrismaticJoint", func(w *RigidWorld) []*RigidBody {
+		a := NewStaticRigidBox(100, 100, 10, 10)
+		b := NewRigidBox(130, 110, 20, 20, 2)
+		b.LockRotation = true
+		b.Angle = -0.15
+		j := NewPrismaticJoint(a, b, core.Point{X: 115, Y: 100}, core.Point{X: 1, Y: 0})
+		j.EnableMotor = true
+		j.MotorSpeed = 80
+		j.MaxMotorForce = 2000
+		w.AddBody(a, b)
+		w.AddJoint(j)
+		return []*RigidBody{b}
+	})
+
+	checkJoint("WheelJoint", func(w *RigidWorld) []*RigidBody {
+		a := NewStaticRigidBox(100, 100, 10, 10)
+		b := NewRigidBox(100, 130, 20, 20, 2)
+		b.LockRotation = true
+		b.Angle = 0.1
+		j := NewWheelJoint(a, b, core.Point{X: 100, Y: 130}, core.Point{X: 0, Y: 1})
+		j.EnableMotor = true
+		j.MotorSpeed = 15
+		j.MaxMotorTorque = 5000
+		w.AddBody(a, b)
+		w.AddJoint(j)
+		return []*RigidBody{b}
+	})
+
+	checkJoint("MotorJoint", func(w *RigidWorld) []*RigidBody {
+		a := NewStaticRigidBox(100, 100, 10, 10)
+		b := NewRigidBox(140, 100, 20, 20, 2)
+		b.LockRotation = true
+		b.Angle = 0.25
+		j := NewMotorJoint(a, b, 2000, 5000)
+		j.AngularOffset = 1.5
+		w.AddBody(a, b)
+		w.AddJoint(j)
+		return []*RigidBody{b}
+	})
+
+	checkJoint("FrictionJoint", func(w *RigidWorld) []*RigidBody {
+		a := NewStaticRigidBox(100, 100, 10, 10)
+		b := NewRigidBox(120, 100, 20, 20, 2)
+		b.LockRotation = true
+		b.Angle = 0.4
+		b.VX = 100
+		j := NewFrictionJoint(a, b, core.Point{X: 110, Y: 100}, 2000, 5000)
+		w.AddBody(a, b)
+		w.AddJoint(j)
+		return []*RigidBody{b}
+	})
+
+	checkJoint("GearJoint", func(w *RigidWorld) []*RigidBody {
+		ground := NewStaticRigidBox(100, 100, 10, 10)
+		b1 := NewRigidBox(100, 100, 20, 20, 2)
+		b2 := NewRigidBox(150, 100, 20, 20, 2)
+		b2.LockRotation = true
+		b2.Angle = 0.1
+		j1 := NewRevoluteJoint(ground, b1, core.Point{X: 100, Y: 100})
+		j1.EnableMotor = true
+		j1.MotorSpeed = 8
+		j1.MaxMotorTorque = 5000
+		j2 := NewRevoluteJoint(ground, b2, core.Point{X: 150, Y: 100})
+		gear := NewGearJoint(j1, j2, 1.0)
+		w.AddBody(ground, b1, b2)
+		w.AddJoint(j1, j2, gear)
+		return []*RigidBody{b2}
+	})
+
+	checkJoint("PulleyJoint", func(w *RigidWorld) []*RigidBody {
+		a := NewRigidBox(80, 120, 20, 20, 1)
+		b := NewRigidBox(160, 120, 20, 20, 4)
+		a.LockRotation = true
+		b.LockRotation = true
+		a.Angle = 0.05
+		b.Angle = -0.05
+		j := NewPulleyJoint(a, b, core.Point{X: 80, Y: 40}, core.Point{X: 160, Y: 40}, core.Point{X: 88, Y: 112}, core.Point{X: 152, Y: 112}, 1.0)
+		w.AddBody(a, b)
+		w.AddJoint(j)
+		return []*RigidBody{a, b}
+	})
+}
+
+func TestOneWayRigidSlideCustomUpAndCCDOrdering(t *testing.T) {
+	const dt = time.Second / 60
+
+	t.Run("rigid_one_way_angle_zero_uses_rigidOneWayNormal_under_custom_up", func(t *testing.T) {
+		rw := &RigidWorld{}
+		plat := NewStaticRigidBox(100, 100, 100, 10) // Angle == 0, OneWayNormal == (0,0) -> world normal (0,-1)
+		plat.OneWay = true
+		rw.AddBody(plat)
+
+		w := &World{RigidWorld: rw}
+		// Mover falling downward onto top face with custom Up=(1,0) must still be blocked by plat's (0,-1) normal.
+		mDown := NewBoxBody(92, 70, 16, 16)
+		mDown.VY = 300
+		w.Add(mDown)
+		res := w.MoveAndSlideWith(mDown, dt*4, MoveOptions{UpX: 1, UpY: 0})
+		if len(res.Collisions) == 0 || mDown.Shape.Box.Y > 79.5 {
+			t.Fatalf("RigidBody.OneWay at Angle=0 failed under custom Up: colls=%d Y=%v", len(res.Collisions), mDown.Shape.Box.Y)
+		}
+	})
+
+	t.Run("ccd_culls_non_overlapping_aabb_before_should_collide_and_respects_presolve_disable", func(t *testing.T) {
+		w := &RigidWorld{GravityY: 0, DisableSleep: true}
+		farWall := NewStaticRigidBox(2000, 2000, 20, 20)
+		nearWall := NewStaticRigidBox(120, 100, 20, 100)
+		// Start slightly overlapping nearWall so PreSolve sees and disables the contact, with high VX that would trigger CCD.
+		fast := NewRigidBox(104, 100, 16, 16, 1)
+		fast.Bullet = true
+		fast.VX = 3000
+		w.AddBody(farWall, nearWall, fast)
+
+		var sawFarInShouldCollide bool
+		w.ShouldCollide = func(a, b *RigidBody) bool {
+			if a == farWall || b == farWall {
+				sawFarInShouldCollide = true
+			}
+			return true
+		}
+		w.PreSolve = func(c *PreSolveContact) {
+			if (c.BodyA == nearWall && c.BodyB == fast) || (c.BodyA == fast && c.BodyB == nearWall) {
+				c.Disable()
+			}
+		}
+
+		w.Step(dt)
+		if sawFarInShouldCollide {
+			t.Fatal("CCD called ShouldCollide for distant body with non-overlapping swept AABB")
+		}
+		if fast.X < 140 {
+			t.Fatalf("CCD snapped back fast body whose contact was disabled by PreSolve: X=%v", fast.X)
+		}
+	})
+}
+
+func TestRigidControlsNonFiniteAndUnnormalizedInputs(t *testing.T) {
+	const dt = time.Second / 60
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+
+	// SetCenterOfMass with NaN/Inf is ignored safely.
+	b := NewRigidBox(100, 100, 20, 20, 2)
+	origInertia := b.Inertia
+	b.SetCenterOfMass(core.Point{X: core.Points(nan), Y: 5})
+	b.SetCenterOfMass(core.Point{X: 5, Y: core.Points(inf)})
+	if b.CenterOfMass != (core.Point{}) || b.Inertia != origInertia {
+		t.Fatalf("non-finite SetCenterOfMass mutated body: COM=%+v Inertia=%v", b.CenterOfMass, b.Inertia)
+	}
+
+	// Unnormalized OneWayNormal (0, -10) normalizes to (0, -1); NaN OneWayNormal and negative/NaN OneWayMargin fall back cleanly.
+	plat := NewStaticRigidBox(100, 120, 120, 12)
+	plat.OneWay = true
+	plat.OneWayNormalX = 0
+	plat.OneWayNormalY = -10
+	plat.OneWayMargin = -5
+	ux, uy := rigidOneWayNormal(plat)
+	if math.Abs(ux) > 1e-6 || math.Abs(uy-(-1)) > 1e-6 {
+		t.Fatalf("unnormalized OneWayNormal got (%v, %v), want (0, -1)", ux, uy)
+	}
+	if got := rigidOneWayMargin(plat); got != oneWayTileMargin {
+		t.Fatalf("negative OneWayMargin got %v, want default %v", got, oneWayTileMargin)
+	}
+
+	plat.OneWayNormalX = nan
+	plat.OneWayNormalY = nan
+	plat.OneWayMargin = nan
+	ux, uy = rigidOneWayNormal(plat)
+	if math.IsNaN(ux) || math.IsNaN(uy) || math.Abs(uy-(-1)) > 1e-6 {
+		t.Fatalf("NaN OneWayNormal did not fall back cleanly: (%v, %v)", ux, uy)
+	}
+	if got := rigidOneWayMargin(plat); math.IsNaN(got) || got != oneWayTileMargin {
+		t.Fatalf("NaN OneWayMargin did not fall back cleanly: %v", got)
+	}
+
+	w := &RigidWorld{GravityY: 600, DisableSleep: true}
+	drop := NewRigidBox(100, 80, 20, 20, 1)
+	w.AddBody(plat, drop)
+	for range 45 {
+		w.Step(dt)
+	}
+	if math.IsNaN(float64(drop.X)) || math.IsNaN(float64(drop.Y)) || math.Abs(float64(drop.Y-104)) > 1.5 {
+		t.Fatalf("box did not land cleanly on fallback one-way platform: (%v, %v)", drop.X, drop.Y)
+	}
+}
