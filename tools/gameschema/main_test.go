@@ -19,6 +19,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
 	"github.com/nsgo-dev/nsgo-game/pkg/inventory"
 	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
@@ -1613,6 +1614,7 @@ func TestAuthoredFormatSchemasValidateFixtures(t *testing.T) {
 		{placement.SchemaURL, "pkg/placement/testdata/hex.yaml"},
 		{rhythm.SchemaURL, "pkg/rhythm/testdata/opening.beatmap.yaml"},
 		{gameui.CreditsSchemaURL, "pkg/gameui/gamewidget/testdata/caverun.credits.yaml"},
+		{input.RumblePatternSchemaURL, "pkg/input/testdata/explosion.rumble.yaml"},
 	}
 	for _, c := range cases {
 		t.Run(filepath.Base(c.file), func(t *testing.T) {
@@ -1647,6 +1649,7 @@ func TestAuthoredSchemaDocsExamplesValidate(t *testing.T) {
 		"placement":                 placement.SchemaURL,
 		"rhythm":                    rhythm.SchemaURL,
 		"gameui/gamewidget#credits": gameui.CreditsSchemaURL,
+		"input#rumble":              input.RumblePatternSchemaURL,
 		"assets#groups":             assets.GroupsSchemaURL,
 	}
 	for _, lang := range []string{"en", "zh"} {

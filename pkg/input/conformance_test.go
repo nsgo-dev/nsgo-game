@@ -24,3 +24,12 @@ func TestGlyphSetFormatConformance(t *testing.T) {
 		Doc:    "input#glyphs",
 	})
 }
+
+func TestRumblePatternFormatConformance(t *testing.T) {
+	formattest.Run(t, formattest.Format[[]input.RumbleStep]{
+		Decode: input.ParseRumblePattern,
+		Encode: input.EncodeRumblePattern,
+		Files:  []string{"testdata/*.rumble.yaml"},
+		Doc:    "input#rumble",
+	})
+}

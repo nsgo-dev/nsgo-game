@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/rumble.v1.json
+version: 1
+steps:
+  - {low: 1, high: 0.8, ms: 100}
+  - {ms: 70}
+  - {low: 0.45, high: 0.3, ms: 140}
+  - {low: 0.2, ms: 60}
+  - {high: 0.15, ms: 40}

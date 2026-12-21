@@ -516,6 +516,13 @@ var formats = []format{
 		types: durationStringTypes,
 	},
 	{
+		url:     input.RumblePatternSchemaURL,
+		title:   "NSGo game rumble pattern (version 1)",
+		typ:     reflect.TypeFor[input.RumblePatternDoc](),
+		pkg:     "input",
+		version: input.RumblePatternVersion,
+	},
+	{
 		url:       gameui.ScreenSchemaURL,
 		title:     "NSGo game UI screen (version 1)",
 		typ:       reflect.TypeFor[gameui.ScreenDoc](),

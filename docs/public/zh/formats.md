@@ -1347,6 +1347,22 @@ devices:
       glyph: A
 ```
 
+<!-- format: input#rumble -->
+### 震动序列
+
+| 文件 | 版本 | 读写函数 | 字段 |
+| --- | --- | --- | --- |
+| `*.rumble.yaml`，与音效一同编写的手柄震动序列 | `version: 1` | `input.ParseRumblePattern`、`input.LoadRumblePatternFS`、`input.EncodeRumblePattern` | [input](input.md#触觉反馈)；Schema 为 `https://nsgo.games/schemas/rumble.v1.json` |
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/rumble.v1.json
+version: 1
+steps:
+  - {low: 1, high: 0.8, ms: 100}
+  - {ms: 70}
+  - {low: 0.45, high: 0.3, ms: 140}
+```
+
 <!-- format: sceneformat#conflict -->
 ### 场景合并冲突报告
 

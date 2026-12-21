@@ -145,3 +145,28 @@ func ExamplePlayers() {
 	// p0: jump=true move=-0.50
 	// p1: jump=false move=0.75
 }
+
+// ParseRumblePattern reads a pattern a designer wrote beside its sound into the steps Haptics.PlayPattern plays.
+func ExampleParseRumblePattern() {
+	steps, err := input.ParseRumblePattern([]byte(`version: 1
+steps:
+  - {low: 1, high: 0.8, ms: 100}
+  - {ms: 70}
+  - {low: 0.45, high: 0.3, ms: 140}
+`))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	h := input.NewHaptics(nil)
+	h.GamepadRumble = func(low, high float32, d time.Duration) { fmt.Println(low, high, d) }
+	h.PlayPattern(steps...)
+	for h.Rumbling() {
+		h.Update(10 * time.Millisecond)
+	}
+	// Output:
+	// 1 0.8 100ms
+	// 0 0 0s
+	// 0.45 0.3 140ms
+	// 0 0 0s
+}
