@@ -795,6 +795,50 @@ func compoundHasSolidMass(s Shape) bool {
 	return compoundResolvedMassProps(s.Compound.Children).Mass > 0
 }
 
+// shapeOverlapsTriggerPair reports whether two triggers overlap while respecting
+// their Layer/Mask compatibility, including per-child Layer/Mask overrides on
+// ShapeCompound trigger shapes.
+func shapeOverlapsTriggerPair(aShape Shape, aLayer, aMask LayerMask, bShape Shape, bLayer, bMask LayerMask) bool {
+	if aShape.Empty() || bShape.Empty() {
+		return false
+	}
+	if aShape.Kind != ShapeCompound && bShape.Kind != ShapeCompound {
+		return layersInteract(aLayer, aMask, bLayer, bMask) && TestShapes(aShape, bShape).Hit
+	}
+	if aShape.Kind == ShapeCompound {
+		if aShape.Compound == nil {
+			return false
+		}
+		for i := range aShape.Compound.Children {
+			c := aShape.Compound.Children[i]
+			if c.Shape.Empty() {
+				continue
+			}
+			cl := childEffectiveLayer(c.Layer, aLayer)
+			cm := childEffectiveMask(c.Mask, aMask)
+			if shapeOverlapsTriggerPair(c.LocalShape(), cl, cm, bShape, bLayer, bMask) {
+				return true
+			}
+		}
+		return false
+	}
+	if bShape.Compound == nil {
+		return false
+	}
+	for i := range bShape.Compound.Children {
+		c := bShape.Compound.Children[i]
+		if c.Shape.Empty() {
+			continue
+		}
+		cl := childEffectiveLayer(c.Layer, bLayer)
+		cm := childEffectiveMask(c.Mask, bMask)
+		if shapeOverlapsTriggerPair(aShape, aLayer, aMask, c.LocalShape(), cl, cm) {
+			return true
+		}
+	}
+	return false
+}
+
 // shapeOverlapsTriggerFiltered reports whether bShape (with base layer/mask)
 // overlaps trShape (with trLayer/trMask). For ShapeCompound, Sensor children
 // are skipped and each solid child's effective layer/mask override is honored.
@@ -934,13 +978,17 @@ func testCompoundShapes(a, b Shape) Contact {
 }
 
 func raycastCompound(fx, fy, dx, dy float64, c *Compound) (RaycastHit, bool) {
+	return raycastCompoundOpt(fx, fy, dx, dy, c, true)
+}
+
+func raycastCompoundOpt(fx, fy, dx, dy float64, c *Compound, hitFromInside bool) (RaycastHit, bool) {
 	if c == nil || len(c.Children) == 0 {
 		return RaycastHit{}, false
 	}
 	var best RaycastHit
 	found := false
 	for i := range c.Children {
-		if h, ok := raycastShape(fx, fy, dx, dy, c.Children[i].LocalShape()); ok {
+		if h, ok := raycastShapeOpt(fx, fy, dx, dy, c.Children[i].LocalShape(), hitFromInside); ok {
 			if !found || h.T < best.T {
 				best = h
 				found = true
@@ -1162,13 +1210,21 @@ func collideRigidCompoundPair(a, b *RigidBody, out []rigidManifold) []rigidManif
 }
 
 // rigidSensorOverlaps reports whether any sensor fixture of sensorBody overlaps
-// any non-sensor (solid) fixture of visitorBody, respecting per-child layers
-// and masks.
+// any qualifying fixture of visitorBody (non-sensor solid fixtures always, plus
+// sensor fixtures when sensorBody.DetectSensors is true), respecting per-child
+// layers and masks.
 func rigidSensorOverlaps(sensorBody, visitorBody *RigidBody) bool {
-	if sensorBody == nil || visitorBody == nil || visitorBody.Sensor {
+	if sensorBody == nil || visitorBody == nil {
 		return false
 	}
-	if !sensorBody.hasAnySensor() || !visitorBody.hasAnySolid() {
+	allowVisitorSensors := sensorBody.DetectSensors
+	if !allowVisitorSensors && visitorBody.Sensor {
+		return false
+	}
+	if !sensorBody.hasAnySensor() {
+		return false
+	}
+	if !visitorBody.hasAnySolid() && !(allowVisitorSensors && visitorBody.hasAnySensor()) {
 		return false
 	}
 	if sensorBody.Shape.Kind != ShapeCompound && visitorBody.Shape.Kind != ShapeCompound {
@@ -1227,7 +1283,7 @@ func rigidSensorOverlaps(sensorBody, visitorBody *RigidBody) bool {
 			var wsV Shape
 			if isCompV {
 				cv := childrenV[iv]
-				if cv.Sensor || cv.Shape.Empty() {
+				if (!allowVisitorSensors && (visitorBody.Sensor || cv.Sensor)) || cv.Shape.Empty() {
 					continue
 				}
 				lv = childEffectiveLayer(cv.Layer, visitorBody.Layer)

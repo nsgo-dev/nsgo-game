@@ -1,0 +1,3 @@
+### Added
+
+- `pkg/physics`: extend 2D `ShapeCast` to all shape kinds (including sweeping `Segment` and `Chain` shapes, rotated shapes, and chain ghost-vertex filtering), query `TileLayers` consistently across `World` and `RigidWorld` queries, add `RaycastOptions`/`QueryOptions` (`HitFromInside`, `ExcludeBodies`, `ExcludeRigidBodies`) and `ShapeCastOptions` exclusions/`IgnoreInitialOverlap`, add non-mutating `World.TestMotion` and single-hit `World.MoveAndCollide`, and add Trigger-to-Trigger `TriggerAreaEvents`/`OnTrigger*` callbacks plus opt-in `RigidBody.DetectSensors` sensor-to-sensor overlaps (#4345).

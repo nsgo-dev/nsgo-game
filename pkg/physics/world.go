@@ -59,6 +59,77 @@ type RaycastHit struct {
 	TileFlags TileFlags
 }
 
+// RaycastOptions configures filtering and interior-hit rules for World.RaycastWith,
+// World.RaycastFirstWith, RigidWorld.RaycastWith, RigidWorld.RaycastFirstWith,
+// and RaycastShapeWith.
+type RaycastOptions struct {
+	// QueryMask selects which target kinds (bodies, solid tiles, one-way tiles, and in a RigidWorld sensors) to inspect. Zero defaults to QueryAll, which leaves sensors out.
+	QueryMask QueryMask
+	// LayerMask filters bodies and TileLayers by their Layer bitmask. Zero defaults to LayerAll.
+	LayerMask LayerMask
+	// HitFromInside, when true, reports a T == 0 hit when a ray starts inside a shape or solid tile.
+	// When false (the zero-value default for *With methods), shapes and contiguous starting solid tiles
+	// containing the ray origin are skipped while targets entered further along the ray still hit.
+	HitFromInside bool
+	// IgnoreBody optionally excludes one World body from the raycast.
+	IgnoreBody *Body
+	// IgnoreRigidBody optionally excludes one RigidWorld body from the raycast.
+	IgnoreRigidBody *RigidBody
+	// ExcludeBodies optionally excludes additional World bodies from the raycast.
+	ExcludeBodies []*Body
+	// ExcludeRigidBodies optionally excludes additional RigidWorld bodies from the raycast.
+	ExcludeRigidBodies []*RigidBody
+}
+
+// QueryOptions configures filtering for World.QueryOverlapWith, World.QueryPointWith,
+// RigidWorld.QueryOverlapWith, and RigidWorld.QueryPointWith.
+type QueryOptions struct {
+	// QueryMask selects which target kinds (bodies, solid tiles, one-way tiles, and in a RigidWorld sensors) to inspect. Zero defaults to QueryAll, which leaves sensors out.
+	QueryMask QueryMask
+	// LayerMask filters bodies and TileLayers by their Layer bitmask. Zero defaults to LayerAll.
+	LayerMask LayerMask
+	// IgnoreBody optionally excludes one World body from the query.
+	IgnoreBody *Body
+	// IgnoreRigidBody optionally excludes one RigidWorld body from the query.
+	IgnoreRigidBody *RigidBody
+	// ExcludeBodies optionally excludes additional World bodies from the query.
+	ExcludeBodies []*Body
+	// ExcludeRigidBodies optionally excludes additional RigidWorld bodies from the query.
+	ExcludeRigidBodies []*RigidBody
+}
+
+func bodyExcludedWith(b, ignore *Body, exclude []*Body) bool {
+	if b == nil || b == ignore {
+		return true
+	}
+	for _, ex := range exclude {
+		if ex == b {
+			return true
+		}
+	}
+	return false
+}
+
+func rigidBodyExcludedWith(b, ignore *RigidBody, exclude []*RigidBody) bool {
+	if b == nil || b == ignore {
+		return true
+	}
+	for _, ex := range exclude {
+		if ex == b {
+			return true
+		}
+	}
+	return false
+}
+
+func tileCellLayerOK(cellLayers TileGridCellLayers, col, row int, layerMask LayerMask) bool {
+	if cellLayers == nil {
+		return true
+	}
+	cl, _ := cellLayers.TileLayersAt(col, row)
+	return (effectiveLayer(cl) & layerMask) != 0
+}
+
 // World holds bodies, triggers, an optional TileGrid, optional per-layer TileLayers and an optional RigidWorld for spatial queries and MoveAndSlide.
 type World struct {
 	Bodies   []*Body
@@ -74,11 +145,13 @@ type World struct {
 	GravityX  float32
 	GravityY  float32
 
-	triggerActive   map[*Trigger][]*Body
-	slideCollisions []SlideCollision
-	userIgnored     map[[2]*Body]struct{}
-	nextBodyID      uint64
-	nextTriggerID   uint64
+	triggerActive     map[*Trigger][]*Body
+	triggerAreaActive [][2]*Trigger
+	triggerAreaEvents []TriggerAreaEvent
+	slideCollisions   []SlideCollision
+	userIgnored       map[[2]*Body]struct{}
+	nextBodyID        uint64
+	nextTriggerID     uint64
 }
 
 func (w *World) ensureBodyID(b *Body) {
@@ -141,18 +214,25 @@ func (w *World) QueryOverlapMask(shape Shape, mask QueryMask) []OverlapHit {
 // QueryOverlapLayer returns all bodies and tiles matching mask and layerMask that overlap shape in deterministic order.
 // A zero layerMask defaults to LayerAll; bodies match when their effective Layer shares at least one bit with layerMask.
 func (w *World) QueryOverlapLayer(shape Shape, mask QueryMask, layerMask LayerMask) []OverlapHit {
-	if shape.Empty() {
+	return w.QueryOverlapWith(shape, QueryOptions{QueryMask: mask, LayerMask: layerMask})
+}
+
+// QueryOverlapWith returns all bodies and tiles matching opts that overlap shape in deterministic order:
+// matching bodies in World.Bodies order followed by matching tiles from Tiles and TileLayers in row-major order.
+func (w *World) QueryOverlapWith(shape Shape, opts QueryOptions) []OverlapHit {
+	if w == nil || shape.Empty() {
 		return nil
 	}
+	mask := opts.QueryMask
 	if mask == 0 {
 		mask = QueryAll
 	}
-	layerMask = effectiveLayer(layerMask)
+	layerMask := effectiveLayer(opts.LayerMask)
 	var hits []OverlapHit
 
 	if mask&QueryBodies != 0 {
 		for _, b := range w.Bodies {
-			if b == nil || b.Shape.Empty() {
+			if bodyExcludedWith(b, opts.IgnoreBody, opts.ExcludeBodies) || b.Shape.Empty() {
 				continue
 			}
 			if b.Shape.Kind == ShapeCompound && b.Shape.Compound != nil {
@@ -180,7 +260,7 @@ func (w *World) QueryOverlapLayer(shape Shape, mask QueryMask, layerMask LayerMa
 		}
 	}
 
-	hits = appendTileOverlaps(hits, w.Tiles, shape, mask)
+	hits = appendTileOverlapsFiltered(hits, w.Tiles, layerMask, shape, mask)
 	for _, g := range w.TileLayers {
 		if g == nil {
 			continue
@@ -189,13 +269,17 @@ func (w *World) QueryOverlapLayer(shape Shape, mask QueryMask, layerMask LayerMa
 		if (effectiveLayer(gl) & layerMask) == 0 {
 			continue
 		}
-		hits = appendTileOverlaps(hits, g, shape, mask)
+		hits = appendTileOverlapsFiltered(hits, g, layerMask, shape, mask)
 	}
 	return hits
 }
 
 // appendTileOverlaps appends to hits the tiles of grid matching mask that overlap shape, in row-major order.
 func appendTileOverlaps(hits []OverlapHit, grid TileGrid, shape Shape, mask QueryMask) []OverlapHit {
+	return appendTileOverlapsFiltered(hits, grid, LayerAll, shape, mask)
+}
+
+func appendTileOverlapsFiltered(hits []OverlapHit, grid TileGrid, layerMask LayerMask, shape Shape, mask QueryMask) []OverlapHit {
 	if grid == nil || mask&(QueryTiles|QueryOneWay) == 0 {
 		return hits
 	}
@@ -204,6 +288,7 @@ func appendTileOverlaps(hits []OverlapHit, grid TileGrid, shape Shape, mask Quer
 	if !(tileW > 0 && tileH > 0 && cols > 0 && rows > 0) {
 		return hits
 	}
+	cellLayers, _ := grid.(TileGridCellLayers)
 	bounds := shape.Bounds()
 	tw, th := float64(tileW), float64(tileH)
 	ox, oy := tileGridOrigin(grid)
@@ -215,6 +300,9 @@ func appendTileOverlaps(hits []OverlapHit, grid TileGrid, shape Shape, mask Quer
 
 	for row := minRow; row <= maxRow; row++ {
 		for col := minCol; col <= maxCol; col++ {
+			if !tileCellLayerOK(cellLayers, col, row, layerMask) {
+				continue
+			}
 			flags := grid.TileFlagsAt(col, row)
 			if !tileMatchesOverlap(flags, mask) {
 				continue
@@ -246,10 +334,18 @@ func (w *World) QueryPoint(x, y float32) []*Body {
 
 // QueryPointLayer returns all bodies in World.Bodies matching layerMask whose shape contains (x, y), in World.Bodies order.
 func (w *World) QueryPointLayer(x, y float32, layerMask LayerMask) []*Body {
-	layerMask = effectiveLayer(layerMask)
+	return w.QueryPointWith(x, y, QueryOptions{LayerMask: layerMask})
+}
+
+// QueryPointWith returns all bodies in World.Bodies matching opts whose shape contains (x, y), in World.Bodies order.
+func (w *World) QueryPointWith(x, y float32, opts QueryOptions) []*Body {
+	if w == nil {
+		return nil
+	}
+	layerMask := effectiveLayer(opts.LayerMask)
 	var hits []*Body
 	for _, b := range w.Bodies {
-		if b == nil || b.Shape.Empty() {
+		if bodyExcludedWith(b, opts.IgnoreBody, opts.ExcludeBodies) || b.Shape.Empty() {
 			continue
 		}
 		if b.Shape.Kind == ShapeCompound && b.Shape.Compound != nil {
@@ -279,20 +375,36 @@ func (w *World) Raycast(from, to core.Point, mask QueryMask) []RaycastHit {
 // RaycastLayer casts a segment from from to to against targets selected by mask and layerMask
 // and returns every hit sorted by ascending distance T in [0, 1].
 func (w *World) RaycastLayer(from, to core.Point, mask QueryMask, layerMask LayerMask) []RaycastHit {
+	return w.RaycastWith(from, to, RaycastOptions{
+		QueryMask:     mask,
+		LayerMask:     layerMask,
+		HitFromInside: true,
+	})
+}
+
+// RaycastWith casts a segment from from to to against targets matching opts and returns every hit
+// sorted by ascending distance T in [0, 1]. Equal distances keep bodies (in World.Bodies order)
+// before tiles (from Tiles then TileLayers). A zero opts.QueryMask defaults to QueryAll, a zero
+// opts.LayerMask defaults to LayerAll, and opts.HitFromInside defaults to false.
+func (w *World) RaycastWith(from, to core.Point, opts RaycastOptions) []RaycastHit {
+	if w == nil || !segmentFinite(from, to) {
+		return nil
+	}
+	mask := opts.QueryMask
 	if mask == 0 {
 		mask = QueryAll
 	}
-	layerMask = effectiveLayer(layerMask)
+	layerMask := effectiveLayer(opts.LayerMask)
 	fx, fy := float64(from.X), float64(from.Y)
 	dx, dy := float64(to.X)-fx, float64(to.Y)-fy
 
 	var hits []RaycastHit
 	if mask&QueryBodies != 0 {
 		for _, b := range w.Bodies {
-			if b == nil || b.Shape.Empty() {
+			if bodyExcludedWith(b, opts.IgnoreBody, opts.ExcludeBodies) || b.Shape.Empty() {
 				continue
 			}
-			if h, ok := raycastBodyFiltered(fx, fy, dx, dy, b, layerMask); ok {
+			if h, ok := raycastBodyFilteredOpt(fx, fy, dx, dy, b, layerMask, opts.HitFromInside); ok {
 				h.Body = b
 				hits = append(hits, h)
 			}
@@ -301,7 +413,7 @@ func (w *World) RaycastLayer(from, to core.Point, mask QueryMask, layerMask Laye
 
 	if mask&(QueryTiles|QueryOneWay) != 0 {
 		if w.Tiles != nil {
-			tileHits := raycastTiles(fx, fy, dx, dy, w.Tiles, mask, 1.0, false)
+			tileHits := raycastTilesOpt(fx, fy, dx, dy, w.Tiles, layerMask, mask, 1.0, false, opts.HitFromInside)
 			hits = append(hits, tileHits...)
 		}
 		for _, g := range w.TileLayers {
@@ -312,7 +424,7 @@ func (w *World) RaycastLayer(from, to core.Point, mask QueryMask, layerMask Laye
 			if (effectiveLayer(gl) & layerMask) == 0 {
 				continue
 			}
-			tileHits := raycastTiles(fx, fy, dx, dy, g, mask, 1.0, false)
+			tileHits := raycastTilesOpt(fx, fy, dx, dy, g, layerMask, mask, 1.0, false, opts.HitFromInside)
 			hits = append(hits, tileHits...)
 		}
 	}
@@ -330,10 +442,25 @@ func (w *World) RaycastFirst(from, to core.Point, mask QueryMask) (RaycastHit, b
 
 // RaycastFirstLayer returns the closest hit along the segment from from to to matching mask and layerMask.
 func (w *World) RaycastFirstLayer(from, to core.Point, mask QueryMask, layerMask LayerMask) (RaycastHit, bool) {
+	return w.RaycastFirstWith(from, to, RaycastOptions{
+		QueryMask:     mask,
+		LayerMask:     layerMask,
+		HitFromInside: true,
+	})
+}
+
+// RaycastFirstWith returns the closest hit along the segment from from to to matching opts.
+// A zero opts.QueryMask defaults to QueryAll, a zero opts.LayerMask defaults to LayerAll,
+// and opts.HitFromInside defaults to false.
+func (w *World) RaycastFirstWith(from, to core.Point, opts RaycastOptions) (RaycastHit, bool) {
+	if w == nil || !segmentFinite(from, to) {
+		return RaycastHit{}, false
+	}
+	mask := opts.QueryMask
 	if mask == 0 {
 		mask = QueryAll
 	}
-	layerMask = effectiveLayer(layerMask)
+	layerMask := effectiveLayer(opts.LayerMask)
 	fx, fy := float64(from.X), float64(from.Y)
 	dx, dy := float64(to.X)-fx, float64(to.Y)-fy
 
@@ -343,10 +470,10 @@ func (w *World) RaycastFirstLayer(from, to core.Point, mask QueryMask, layerMask
 
 	if mask&QueryBodies != 0 {
 		for _, b := range w.Bodies {
-			if b == nil || b.Shape.Empty() {
+			if bodyExcludedWith(b, opts.IgnoreBody, opts.ExcludeBodies) || b.Shape.Empty() {
 				continue
 			}
-			if h, ok := raycastBodyFiltered(fx, fy, dx, dy, b, layerMask); ok {
+			if h, ok := raycastBodyFilteredOpt(fx, fy, dx, dy, b, layerMask, opts.HitFromInside); ok {
 				if !hasBest || h.T < best.T {
 					h.Body = b
 					best = h
@@ -359,7 +486,7 @@ func (w *World) RaycastFirstLayer(from, to core.Point, mask QueryMask, layerMask
 
 	if mask&(QueryTiles|QueryOneWay) != 0 {
 		checkGrid := func(g TileGrid) {
-			tileHits := raycastTiles(fx, fy, dx, dy, g, mask, maxT, true)
+			tileHits := raycastTilesOpt(fx, fy, dx, dy, g, layerMask, mask, maxT, true, opts.HitFromInside)
 			if len(tileHits) > 0 {
 				h := tileHits[0]
 				if !hasBest || h.T < best.T {
@@ -402,7 +529,7 @@ func tileMatchesRay(flags TileFlags, mask QueryMask, ny float32) bool {
 	return false
 }
 
-func raycastBodyFiltered(fx, fy, dx, dy float64, b *Body, layerMask LayerMask) (RaycastHit, bool) {
+func raycastBodyFilteredOpt(fx, fy, dx, dy float64, b *Body, layerMask LayerMask, hitFromInside bool) (RaycastHit, bool) {
 	if b.Shape.Kind == ShapeCompound && b.Shape.Compound != nil {
 		var best RaycastHit
 		found := false
@@ -411,7 +538,7 @@ func raycastBodyFiltered(fx, fy, dx, dy float64, b *Body, layerMask LayerMask) (
 			if ch.Shape.Empty() || (childEffectiveLayer(ch.Layer, b.Layer)&layerMask) == 0 {
 				continue
 			}
-			if h, ok := raycastShape(fx, fy, dx, dy, ch.LocalShape()); ok && (!found || h.T < best.T) {
+			if h, ok := raycastShapeOpt(fx, fy, dx, dy, ch.LocalShape(), hitFromInside); ok && (!found || h.T < best.T) {
 				best, found = h, true
 			}
 		}
@@ -420,29 +547,37 @@ func raycastBodyFiltered(fx, fy, dx, dy float64, b *Body, layerMask LayerMask) (
 	if (b.layer() & layerMask) == 0 {
 		return RaycastHit{}, false
 	}
-	return raycastShape(fx, fy, dx, dy, b.Shape)
+	return raycastShapeOpt(fx, fy, dx, dy, b.Shape, hitFromInside)
 }
 
 func raycastShape(fx, fy, dx, dy float64, s Shape) (RaycastHit, bool) {
+	return raycastShapeOpt(fx, fy, dx, dy, s, true)
+}
+
+func raycastShapeOpt(fx, fy, dx, dy float64, s Shape, hitFromInside bool) (RaycastHit, bool) {
 	switch s.Kind {
 	case ShapeBox:
-		return raycastBox(fx, fy, dx, dy, s.Box)
+		return raycastBoxOpt(fx, fy, dx, dy, s.Box, hitFromInside)
 	case ShapeCircle:
-		return raycastCircle(fx, fy, dx, dy, s.Circle)
+		return raycastCircleOpt(fx, fy, dx, dy, s.Circle, hitFromInside)
 	case ShapeChain:
 		return raycastChain(fx, fy, dx, dy, s.Chain)
 	case ShapeCompound:
-		return raycastCompound(fx, fy, dx, dy, s.Compound)
+		return raycastCompoundOpt(fx, fy, dx, dy, s.Compound, hitFromInside)
 	default:
 		h, ok := shapeHull(s)
 		if !ok {
 			return RaycastHit{}, false
 		}
-		return raycastHull(fx, fy, dx, dy, &h)
+		return raycastHullOpt(fx, fy, dx, dy, &h, hitFromInside)
 	}
 }
 
 func raycastBox(fx, fy, dx, dy float64, b Box) (RaycastHit, bool) {
+	return raycastBoxOpt(fx, fy, dx, dy, b, true)
+}
+
+func raycastBoxOpt(fx, fy, dx, dy float64, b Box, hitFromInside bool) (RaycastHit, bool) {
 	if b.Empty() {
 		return RaycastHit{}, false
 	}
@@ -450,7 +585,7 @@ func raycastBox(fx, fy, dx, dy float64, b Box) (RaycastHit, bool) {
 	minY, maxY := float64(b.Y), float64(b.Y)+float64(b.H)
 
 	if dx == 0 && dy == 0 {
-		if fx >= minX && fx <= maxX && fy >= minY && fy <= maxY {
+		if hitFromInside && fx >= minX && fx <= maxX && fy >= minY && fy <= maxY {
 			return RaycastHit{
 				T:     0,
 				Point: core.Point{X: core.Points(fx), Y: core.Points(fy)},
@@ -512,7 +647,7 @@ func raycastBox(fx, fy, dx, dy float64, b Box) (RaycastHit, bool) {
 	}
 	if tNear < 0 {
 		// Ray started on an exit edge moving outward: zero interior intersection.
-		if tFar == 0 {
+		if tFar == 0 || !hitFromInside {
 			return RaycastHit{}, false
 		}
 		return RaycastHit{
@@ -529,6 +664,10 @@ func raycastBox(fx, fy, dx, dy float64, b Box) (RaycastHit, bool) {
 }
 
 func raycastCircle(fx, fy, dx, dy float64, c Circle) (RaycastHit, bool) {
+	return raycastCircleOpt(fx, fy, dx, dy, c, true)
+}
+
+func raycastCircleOpt(fx, fy, dx, dy float64, c Circle, hitFromInside bool) (RaycastHit, bool) {
 	if c.Empty() {
 		return RaycastHit{}, false
 	}
@@ -538,13 +677,16 @@ func raycastCircle(fx, fy, dx, dy float64, c Circle) (RaycastHit, bool) {
 	distSq := float64(ox*ox) + float64(oy*oy)
 
 	if distSq < rSq {
+		if !hitFromInside {
+			return RaycastHit{}, false
+		}
 		return RaycastHit{
 			T:     0,
 			Point: core.Point{X: core.Points(fx), Y: core.Points(fy)},
 		}, true
 	}
 	if distSq == rSq {
-		if (dx == 0 && dy == 0) || float64(ox*dx)+float64(oy*dy) < 0 {
+		if (dx == 0 && dy == 0 && hitFromInside) || float64(ox*dx)+float64(oy*dy) < 0 {
 			return RaycastHit{
 				T:       0,
 				Point:   core.Point{X: core.Points(fx), Y: core.Points(fy)},
@@ -589,11 +731,16 @@ func raycastCircle(fx, fy, dx, dy float64, c Circle) (RaycastHit, bool) {
 
 // raycastTiles traverses grid with 2D DDA along [0, maxT] and returns all matching tile hits (or only the first when stopAtFirst is true).
 func raycastTiles(fx, fy, dx, dy float64, grid TileGrid, mask QueryMask, maxT float64, stopAtFirst bool) []RaycastHit {
+	return raycastTilesOpt(fx, fy, dx, dy, grid, LayerAll, mask, maxT, stopAtFirst, true)
+}
+
+func raycastTilesOpt(fx, fy, dx, dy float64, grid TileGrid, layerMask LayerMask, mask QueryMask, maxT float64, stopAtFirst bool, hitFromInside bool) []RaycastHit {
 	tileW, tileH := grid.TileSize()
 	cols, rows := grid.GridSize()
 	if tileW <= 0 || tileH <= 0 || cols <= 0 || rows <= 0 {
 		return nil
 	}
+	cellLayers, _ := grid.(TileGridCellLayers)
 	tw, th := float64(tileW), float64(tileH)
 	ox, oy := tileGridOrigin(grid)
 	fx -= ox
@@ -670,6 +817,9 @@ func raycastTiles(fx, fy, dx, dy float64, grid TileGrid, mask QueryMask, maxT fl
 
 	// Zero-length ray inside the grid.
 	if dx == 0 && dy == 0 {
+		if !hitFromInside {
+			return nil
+		}
 		col := int(math.Floor(startX / tw))
 		row := int(math.Floor(startY / th))
 		if col == cols && startX == gridW {
@@ -679,6 +829,9 @@ func raycastTiles(fx, fy, dx, dy float64, grid TileGrid, mask QueryMask, maxT fl
 			row = rows - 1
 		}
 		if col < 0 || col >= cols || row < 0 || row >= rows {
+			return nil
+		}
+		if !tileCellLayerOK(cellLayers, col, row, layerMask) {
 			return nil
 		}
 		flags := grid.TileFlagsAt(col, row)
@@ -727,19 +880,29 @@ func raycastTiles(fx, fy, dx, dy float64, grid TileGrid, mask QueryMask, maxT fl
 	}
 
 	var hits []RaycastHit
-	if flags := grid.TileFlagsAt(col, row); tileMatchesRay(flags, mask, ny) {
-		hits = append(hits, RaycastHit{
-			T:         float32(tStart),
-			Point:     core.Point{X: core.Points(ox + startX), Y: core.Points(oy + startY)},
-			NormalX:   nx,
-			NormalY:   ny,
-			Tile:      true,
-			Col:       col,
-			Row:       row,
-			TileFlags: flags,
-		})
-		if stopAtFirst {
-			return hits
+	inStartingSolid := false
+	if tileCellLayerOK(cellLayers, col, row, layerMask) {
+		flags := grid.TileFlagsAt(col, row)
+		if tileMatchesRay(flags, mask, ny) {
+			if !hitFromInside && tStart == 0 && nx == 0 && ny == 0 {
+				if flags&TileSolid != 0 && mask&QueryTiles != 0 {
+					inStartingSolid = true
+				}
+			} else {
+				hits = append(hits, RaycastHit{
+					T:         float32(tStart),
+					Point:     core.Point{X: core.Points(ox + startX), Y: core.Points(oy + startY)},
+					NormalX:   nx,
+					NormalY:   ny,
+					Tile:      true,
+					Col:       col,
+					Row:       row,
+					TileFlags: flags,
+				})
+				if stopAtFirst {
+					return hits
+				}
+			}
 		}
 	}
 
@@ -806,7 +969,18 @@ func raycastTiles(fx, fy, dx, dy float64, grid TileGrid, mask QueryMask, maxT fl
 			}
 		}
 
-		if flags := grid.TileFlagsAt(col, row); tileMatchesRay(flags, mask, hny) {
+		cellOK := tileCellLayerOK(cellLayers, col, row, layerMask)
+		flags := TileFlags(0)
+		if cellOK {
+			flags = grid.TileFlagsAt(col, row)
+		}
+		if inStartingSolid {
+			if cellOK && flags&TileSolid != 0 && mask&QueryTiles != 0 {
+				continue
+			}
+			inStartingSolid = false
+		}
+		if cellOK && tileMatchesRay(flags, mask, hny) {
 			hits = append(hits, RaycastHit{
 				T:         float32(tHit),
 				Point:     core.Point{X: core.Points(ox + fx + float64(dx*tHit)), Y: core.Points(oy + fy + float64(dy*tHit))},

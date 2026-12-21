@@ -40,7 +40,7 @@ type ContactEvent struct {
 	ApproachSpeed    float32
 }
 
-// SensorEvent reports that a body that is not a sensor began or ended overlapping a sensor in the last Step, or left RigidWorld.Bodies while overlapping it.
+// SensorEvent reports that a visitor body began or ended overlapping a sensor in the last Step, or left RigidWorld.Bodies while overlapping it. Visitors are non-sensor bodies by default, and also other sensors when Sensor.DetectSensors is true.
 type SensorEvent struct {
 	Kind    ContactEventKind
 	Sensor  *RigidBody
@@ -465,7 +465,7 @@ func (t *rigidTouch) bodyB(w *RigidWorld) *RigidBody {
 	return t.b
 }
 
-// updateSensorEvents finds every sensor and body that is not a sensor overlapping at the bodies' current poses and records the overlaps that began and ended since the last Step.
+// updateSensorEvents finds every sensor and qualifying overlapping body (non-sensor bodies, plus other sensors when DetectSensors is set) at the bodies' current poses and records the overlaps that began and ended since the last Step.
 func (w *RigidWorld) updateSensorEvents() {
 	events := w.sensorEvents[:0]
 	anySensor := len(w.bp.sensorList) > 0
@@ -511,6 +511,21 @@ func (w *RigidWorld) updateSensorEvents() {
 				continue
 			}
 			if a.Shape.Kind != ShapeCompound && b.Shape.Kind != ShapeCompound {
+				if a.Sensor && b.Sensor {
+					if !a.DetectSensors && !b.DetectSensors {
+						continue
+					}
+					if buf = collideRigidPair(a, b, buf[:0]); len(buf) == 0 {
+						continue
+					}
+					if a.DetectSensors {
+						recordSense(rigidSense{sensor: a, visitor: b})
+					}
+					if b.DetectSensors {
+						recordSense(rigidSense{sensor: b, visitor: a})
+					}
+					continue
+				}
 				if a.Sensor == b.Sensor {
 					continue
 				}
@@ -524,10 +539,10 @@ func (w *RigidWorld) updateSensorEvents() {
 				recordSense(s)
 				continue
 			}
-			if a.hasAnySensor() && b.hasAnySolid() && rigidSensorOverlaps(a, b) {
+			if a.hasAnySensor() && (b.hasAnySolid() || (a.DetectSensors && b.hasAnySensor())) && rigidSensorOverlaps(a, b) {
 				recordSense(rigidSense{sensor: a, visitor: b})
 			}
-			if b.hasAnySensor() && a.hasAnySolid() && rigidSensorOverlaps(b, a) {
+			if b.hasAnySensor() && (a.hasAnySolid() || (b.DetectSensors && a.hasAnySensor())) && rigidSensorOverlaps(b, a) {
 				recordSense(rigidSense{sensor: b, visitor: a})
 			}
 		}

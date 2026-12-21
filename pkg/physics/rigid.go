@@ -62,10 +62,12 @@ type RigidBody struct {
 	Static       bool
 	// Kinematic makes the body move only as it is told: by VX, VY and AngularVel, which Step integrates with no gravity, force, damping or area effect, or by SetTargetPose. The solver treats it as having infinite mass, so it pushes and carries the dynamic bodies it touches and nothing it touches moves it; it never collides with static or other kinematic bodies or tiles, and never sleeps. Step zeroes InvMass and InvInertia while it is set and derives them again from Mass and Inertia once it is cleared. Static takes precedence: a body with both set is static. A kinematic body never uses Mass, but NewRigidBox, NewRigidCircle and NewRigidBody make a body static when its mass is not positive, so build it with a positive mass or clear Static after building it with zero.
 	Kinematic bool
-	// Sensor makes the body detect overlaps instead of colliding: it takes part in no contact, is not hit by continuous collision, and reports a SensorEvent when a body that is not a sensor starts or stops overlapping it. A sensor moves as its kind (static, kinematic or dynamic) says, and never detects another sensor.
+	// Sensor makes the body detect overlaps instead of colliding: it takes part in no contact, is not hit by continuous collision, and reports a SensorEvent when a body that is not a sensor starts or stops overlapping it. A sensor moves as its kind (static, kinematic or dynamic) says, and detects another sensor only when DetectSensors is set.
 	Sensor bool
-	Layer  LayerMask
-	Mask   LayerMask
+	// DetectSensors, when true on a sensor body (or a body carrying a sensor compound child), enables RigidWorld.SensorEvents to report overlaps between this sensor and other sensors in addition to solid bodies (still respecting Layer/Mask, IgnoreCollision, and ShouldCollide). When false (the default), sensor-vs-sensor pairs are ignored.
+	DetectSensors bool
+	Layer         LayerMask
+	Mask          LayerMask
 	// LockRotation keeps a dynamic body from rotating: prepareMass zeroes
 	// InvInertia, AngularVel, and pending torque so impacts, impulses, joints,
 	// and CCD impart no angular velocity while preserving Angle unless set

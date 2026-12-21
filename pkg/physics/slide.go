@@ -58,6 +58,10 @@ type MoveOptions struct {
 	Exclude []*Body
 	// FloorSnapLength keeps a grounded body on the floor when a step leaves it: when the body was Grounded before the call, is not moving along Up, and the step ends without a floor contact, the body is swept up to this far against Up from where the step ended and stays there if that sweep lands on a floor, such as walking down a slope or over a small step. Values <= 0, NaN or infinite disable snapping, as does MotionFloating.
 	FloorSnapLength float32
+	// SafeMargin is an optional non-negative clearance (in pixels) kept between the moving body and a blocking collider in World.TestMotion and World.MoveAndCollide so SafeFraction stops short of grazing contact. Zero leaves no extra margin beyond depenetration recovery; negative or non-finite values are rejected by TestMotion and MoveAndCollide.
+	SafeMargin float32
+	// RecoveryAsCollision, when true in World.TestMotion and World.MoveAndCollide, reports an initial overlap resolved by depenetration recovery as a collision even when the subsequent sweep encounters no obstacle.
+	RecoveryAsCollision bool
 }
 
 // SlideCollision describes one contact encountered during World.MoveAndSlide or World.MoveAndSlideWith.

@@ -1088,7 +1088,9 @@ func (bp *rigidBroadphase2D) collectSensorPairs(w *RigidWorld) []uint64 {
 			i, j = j, i
 		}
 		a, b := bodies[i], bodies[j]
-		if (!a.hasAnySensor() || !b.hasAnySolid()) && (!b.hasAnySensor() || !a.hasAnySolid()) {
+		aDetectsB := a.hasAnySensor() && (b.hasAnySolid() || (a.DetectSensors && b.hasAnySensor()))
+		bDetectsA := b.hasAnySensor() && (a.hasAnySolid() || (b.DetectSensors && a.hasAnySensor()))
+		if !aDetectsB && !bDetectsA {
 			return
 		}
 		if !bodiesMayCollide(a, b) {
@@ -1123,7 +1125,10 @@ func (bp *rigidBroadphase2D) collectSensorPairs(w *RigidWorld) []uint64 {
 			bw := bodies[wi]
 			if bw.hasAnySensor() {
 				for j, b := range bodies {
-					if j == wi || b == nil || b.Shape.Empty() || !b.hasAnySolid() || !bodiesMayCollide(bw, b) {
+					if j == wi || b == nil || b.Shape.Empty() || !bodiesMayCollide(bw, b) {
+						continue
+					}
+					if !b.hasAnySolid() && !((bw.DetectSensors || b.DetectSensors) && b.hasAnySensor()) {
 						continue
 					}
 					if !culled(wi, j) {
