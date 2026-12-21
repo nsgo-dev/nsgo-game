@@ -189,6 +189,9 @@ type BTNodeSnapshot struct {
 	// LastResult is the cached condition result from the last revision check of a blackboard_condition node.
 	LastResult bool `json:"lastResult,omitempty" yaml:"lastResult,omitempty"`
 
+	// StateTree holds the embedded snapshot of a [*StateTree] node.
+	StateTree *StateTreeSnapshot `json:"stateTree,omitempty" yaml:"stateTree,omitempty"`
+
 	// State holds custom serializable state returned by a [SnapshotNode].
 	State any `json:"state,omitempty" yaml:"state,omitempty"`
 }
@@ -279,11 +282,28 @@ func RestoreBehaviorTree(root Node, snap BehaviorTreeSnapshot) error {
 		node  SnapshotNode
 		state any
 	}
+	type stateTreePending struct {
+		path string
+		tree *StateTree
+		snap StateTreeSnapshot
+	}
 	appliers := make([]func(), 0, len(entries))
 	var customNodes []customPending
+	var stateTrees []stateTreePending
 
 	for i, e := range entries {
 		rec := &snap.Nodes[i]
+		if st, ok := e.node.(*StateTree); ok {
+			if rec.StateTree == nil {
+				return fmt.Errorf("%w: path %q: missing state_tree snapshot", ErrInvalidBTSnapshot, e.path)
+			}
+			stateTrees = append(stateTrees, stateTreePending{
+				path: e.path,
+				tree: st,
+				snap: *rec.StateTree,
+			})
+			continue
+		}
 		apply, custom, err := validateBTNodeRestore(e, rec)
 		if err != nil {
 			return err
@@ -300,23 +320,46 @@ func RestoreBehaviorTree(root Node, snap BehaviorTreeSnapshot) error {
 		}
 	}
 
-	// Phase 2: apply custom SnapshotNodes transactionally with rollback on error.
+	// Phase 2: apply custom SnapshotNodes and embedded StateTrees transactionally with rollback on error.
+	var savedCustom []any
 	if len(customNodes) > 0 {
-		saved := make([]any, len(customNodes))
+		savedCustom = make([]any, len(customNodes))
 		for i, c := range customNodes {
 			prev, err := c.node.SnapshotState()
 			if err != nil {
 				return fmt.Errorf("%w: path %q: capture rollback state: %w", ErrInvalidBTSnapshot, c.path, err)
 			}
-			saved[i] = prev
+			savedCustom[i] = prev
 		}
-		for i, c := range customNodes {
-			if err := c.node.RestoreState(c.state); err != nil {
-				for j := i - 1; j >= 0; j-- {
-					_ = customNodes[j].node.RestoreState(saved[j])
-				}
-				return fmt.Errorf("%w: path %q: %w", ErrInvalidBTSnapshot, c.path, err)
+	}
+	var savedStateTrees []StateTreeSnapshot
+	if len(stateTrees) > 0 {
+		savedStateTrees = make([]StateTreeSnapshot, len(stateTrees))
+		for i, s := range stateTrees {
+			prev, err := s.tree.Snapshot()
+			if err != nil {
+				return fmt.Errorf("%w: path %q: capture rollback state: %w", ErrInvalidBTSnapshot, s.path, err)
 			}
+			savedStateTrees[i] = prev
+		}
+	}
+	for i, c := range customNodes {
+		if err := c.node.RestoreState(c.state); err != nil {
+			for j := i - 1; j >= 0; j-- {
+				_ = customNodes[j].node.RestoreState(savedCustom[j])
+			}
+			return fmt.Errorf("%w: path %q: %w", ErrInvalidBTSnapshot, c.path, err)
+		}
+	}
+	for i, s := range stateTrees {
+		if err := s.tree.Restore(s.snap); err != nil {
+			for j := i - 1; j >= 0; j-- {
+				_ = stateTrees[j].tree.Restore(savedStateTrees[j])
+			}
+			for j := len(customNodes) - 1; j >= 0; j-- {
+				_ = customNodes[j].node.RestoreState(savedCustom[j])
+			}
+			return fmt.Errorf("%w: path %q: %w", ErrInvalidBTSnapshot, s.path, err)
 		}
 	}
 
@@ -480,6 +523,8 @@ func walkBTTree(n Node, p string, depth int, ancestors map[uintptr]bool, out *[]
 		if !isNilNode(v.root) {
 			return walkBTTree(v.root, childPath(p, 0), depth+1, ancestors, out)
 		}
+	case *StateTree:
+		// Embedded StateTree captures its own tasks inside StateTreeSnapshot.
 	case *actionNode, *conditionNode, *waitNode:
 		// Leaves have no children.
 	default:
@@ -542,6 +587,8 @@ func btNodeKind(n Node, p string) (string, error) {
 		return "utility_selector", nil
 	case *BehaviorTree:
 		return "behavior_tree", nil
+	case *StateTree:
+		return "state_tree", nil
 	default:
 		if sn, ok := v.(SnapshotNode); ok {
 			k := sn.SnapshotKind()
@@ -637,6 +684,12 @@ func captureBTNode(e btTreeEntry) (BTNodeSnapshot, error) {
 		if running >= 0 {
 			rec.RunningChild = intPtr(running)
 		}
+	case *StateTree:
+		stSnap, err := v.Snapshot()
+		if err != nil {
+			return BTNodeSnapshot{}, fmt.Errorf("%w: path %q: %w", ErrInvalidBTSnapshot, e.path, err)
+		}
+		rec.StateTree = &stSnap
 	case *inverterNode, *succeederNode, *failerNode, *untilFailNode, *actionNode, *conditionNode, *BehaviorTree:
 		// Stateless built-in nodes.
 	default:

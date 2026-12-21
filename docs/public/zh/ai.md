@@ -311,11 +311,29 @@ _ = pathBuf
 - **实时调试浮层与转向引导**：将 `gamedebug.BehaviorTreeSnapshot("guard", inspector)` 交给 [`game/pkg/tooling/gamedebug`](gamedebug.md) 即可在浮层中高亮显示当前运行路径，并用 `overlay.DrawSteering` 绘制速度、期望速度、目标与路径（`-tags release` 下全部裁剪）。
 ## 状态树
 
-状态树用严格的版本 1 `*.statetree.yaml` 文件描述设计者编写的状态，例如守卫的巡逻与战斗，以及战斗下嵌套的攻击与换位，使用的黑板与动作和行为树相同（JSON Schema `https://nsgo.games/schemas/statetree.v1.json`）。`ParseStateTree` / `ParseStateTreeWith`、`LoadStateTreeFS`、`ValidateStateTree` 与 `EncodeStateTree` 负责读取、校验和写出：
+状态树用严格的版本 1 `*.statetree.yaml` 文件描述设计者编写的状态，例如守卫的巡逻与战斗，以及战斗下嵌套的攻击与换位，使用的黑板与动作和行为树相同（JSON Schema `https://nsgo.games/schemas/statetree.v1.json`）。`ParseStateTree` / `ParseStateTreeWith`、`LoadStateTreeFS`、`ValidateStateTree` 与 `EncodeStateTree` 负责读取、校验和写出，`BuildStateTree` 与 `BuildStateTreeFS` 则将其编译为确定性的 `*StateTree`（`ai.Node`）：
 
 ```go
-doc, err := ai.LoadStateTreeFS(assetsFS, "ai/guard.statetree.yaml")
+st, err := ai.BuildStateTreeFS(assetsFS, "ai/guard.statetree.yaml", ai.BTBindings{
+	Blackboard: agentBB,
+	Stream:     rng,
+	Actions: map[string]func(ai.BTNodeContext) (ai.Node, error){
+		"attack": func(ctx ai.BTNodeContext) (ai.Node, error) {
+			dmg, _ := ctx.Params.Int("damage")
+			return ai.Action(func(dt time.Duration) ai.Status { return doAttack(dmg) }), nil
+		},
+	},
+})
 if err != nil {
+	return err
+}
+st.SendEvent("enemy_lost")
+st.Tick(dt)
+snap, err := st.Snapshot()
+if err != nil {
+	return err
+}
+if err := st.Restore(snap); err != nil {
 	return err
 }
 ```
@@ -368,7 +386,7 @@ states:
 - 未知字段、不支持的版本、尾随 YAML 文档、重复或保留的 id、非法运算符或值、无法解析的目标、负延迟，以及不适用的字段（没有子状态却写 `select`、没有任务却写 `completeWhen`、其他触发方式下写 `event` 或 `conditions`）都会被拒绝，并通过 `*loaderr.Error` 报告文件、行号、列号、字段路径与修复提示。
 - `EncodeStateTree` 以固定键顺序写出带 `StateTreeSchemaComment` 前缀的规范 2 空格 YAML，确保加载再保存不产生任何字节差异。
 
-目前交付的是格式这一层：用 `BTBindings` 步进状态树、快照以及 AI 检查器视图留待 #1725 的后续工作。
+- `*StateTree` 实现 `ai.Node`（`Tick`、`Reset`）并提供 `SendEvent`、`ActiveStates`、`Status`、`Blackboard` 与 `ResetCooldowns`，同时通过 `Snapshot` / `Restore`（`StateTreeSnapshot`，嵌入 `BehaviorTree` 快照时也会一并保存）以原子方式保存和恢复运行中状态。状态树的 AI 检查器视图留待后续工作。
 
 ## 效用 AI
 
