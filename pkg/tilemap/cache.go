@@ -368,6 +368,7 @@ func (m *Tilemap) CacheStaticLayer(layerIndex int, images map[string]image.Image
 
 	tiles := make([]bakedTile, 0, min(lw*lh, len(layer.Data)))
 	hasNonZeroZ := false
+	hasAlphas := len(layer.TileAlphas) > 0
 	visitCell := func(col, row int) error {
 		idx := row*lw + col
 		if idx < 0 || idx >= len(layer.Data) {
@@ -376,6 +377,13 @@ func (m *Tilemap) CacheStaticLayer(layerIndex int, images map[string]image.Image
 		gid := layer.Data[idx]
 		if gid == 0 {
 			return nil
+		}
+		tileAlpha := float32(1)
+		if hasAlphas {
+			tileAlpha = layer.tileAlphaAtIndex(idx)
+			if tileAlpha <= 0 {
+				return nil
+			}
 		}
 		ts, localID := m.TilesetForGID(gid)
 		if ts == nil {
@@ -402,6 +410,10 @@ func (m *Tilemap) CacheStaticLayer(layerIndex int, images map[string]image.Image
 				altZ = a.Z
 				texOX, texOY = a.TextureOriginX, a.TextureOriginY
 			}
+		}
+		if tileAlpha < 1 {
+			alphaByte := uint32(math.Round(float64(tileAlpha) * 255))
+			altTint, altTinted = multiplyTint(altTint, altTinted, core.Color(0xffffff00|alphaByte), true)
 		}
 		if isInvisibleTint(altTint, altTinted) {
 			return nil

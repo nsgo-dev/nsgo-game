@@ -437,12 +437,14 @@ func (m *Tilemap) drawProjectedLayer(d *core.Drawing, layer *TileLayer, cam *Cam
 
 	m.syncDrawerStats()
 	savedLayer := false
+	hasAlphas := !chunked && len(layer.TileAlphas) > 0
 	drawCell := func(col, row int) {
 		var gid uint32
+		var idx int
 		if chunked {
 			gid = layer.tileAtChunked(col, row)
 		} else {
-			idx := row*lw + col
+			idx = row*lw + col
 			if idx < 0 || idx >= len(layer.Data) {
 				return
 			}
@@ -450,6 +452,13 @@ func (m *Tilemap) drawProjectedLayer(d *core.Drawing, layer *TileLayer, cam *Cam
 		}
 		if gid == 0 {
 			return
+		}
+		tileAlpha := float32(1)
+		if hasAlphas {
+			tileAlpha = layer.tileAlphaAtIndex(idx)
+			if tileAlpha <= 0 {
+				return
+			}
 		}
 		ts, localID := m.TilesetForGID(gid)
 		if ts == nil {
@@ -473,16 +482,48 @@ func (m *Tilemap) drawProjectedLayer(d *core.Drawing, layer *TileLayer, cam *Cam
 				return
 			}
 		}
+		if m.atlasBatching {
+			if hasAlphas {
+				m.ysortDrawer.Push(d, &YSortTile{
+					ts:           ts,
+					frameLocalID: tileFrameLocalID(ts, localID),
+					sx:           sx,
+					sy:           sy,
+					sw:           sw,
+					sh:           sh,
+					ox:           ox,
+					oy:           oy,
+					dstX:         dstX,
+					dstY:         dstY,
+					tw:           tw,
+					th:           th,
+					opacity:      layer.Opacity * tileAlpha,
+					tint:         tint,
+					tinted:       tinted,
+					flags:        flags,
+				})
+				return
+			}
+			if layer.Opacity < 1 && !savedLayer {
+				d.Save().SetAlpha(layer.Opacity)
+				savedLayer = true
+			}
+			m.queueLayerTile(d, tint, tinted, ts, localID, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
+			return
+		}
+		if tileAlpha < 1 {
+			d.Save().SetAlpha(layer.Opacity * tileAlpha)
+			m.recordPlacedTile(tint, tinted, flags)
+			drawPlacedTile(d, img, tint, tinted, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
+			d.Restore()
+			return
+		}
 		if layer.Opacity < 1 && !savedLayer {
 			d.Save().SetAlpha(layer.Opacity)
 			savedLayer = true
 		}
-		if m.atlasBatching {
-			m.queueLayerTile(d, tint, tinted, ts, localID, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
-		} else {
-			m.recordPlacedTile(tint, tinted, flags)
-			drawPlacedTile(d, img, tint, tinted, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
-		}
+		m.recordPlacedTile(tint, tinted, flags)
+		drawPlacedTile(d, img, tint, tinted, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
 	}
 
 	tw, th := float64(m.TileWidth), float64(m.TileHeight)

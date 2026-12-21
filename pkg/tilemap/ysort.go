@@ -579,12 +579,14 @@ func (m *Tilemap) AppendYSortTiles(dst []YSortTile, layer *TileLayer, cam *Camer
 		vbMaxY = vbMinY + float64(vb.Size.Height)
 	}
 
+	hasAlphas := !chunked && len(layer.TileAlphas) > 0
 	appendCell := func(col, row int) {
 		var gid uint32
+		var idx int
 		if chunked {
 			gid = layer.tileAtChunked(col, row)
 		} else {
-			idx := row*lw + col
+			idx = row*lw + col
 			if idx < 0 || idx >= len(layer.Data) {
 				return
 			}
@@ -592,6 +594,13 @@ func (m *Tilemap) AppendYSortTiles(dst []YSortTile, layer *TileLayer, cam *Camer
 		}
 		if gid == 0 {
 			return
+		}
+		tileAlpha := float32(1)
+		if hasAlphas {
+			tileAlpha = layer.tileAlphaAtIndex(idx)
+			if tileAlpha <= 0 {
+				return
+			}
 		}
 		ts, localID := m.TilesetForGID(gid)
 		if ts == nil {
@@ -640,7 +649,7 @@ func (m *Tilemap) AppendYSortTiles(dst []YSortTile, layer *TileLayer, cam *Camer
 			dstY:         dstY,
 			tw:           tw,
 			th:           th,
-			opacity:      layer.Opacity,
+			opacity:      layer.Opacity * tileAlpha,
 			tint:         tint,
 			tinted:       tinted,
 			flags:        flags,

@@ -36,9 +36,12 @@ type LevelNeighbour struct {
 
 // LDtkOptions configures LoadLDtkWith, LoadLDtkAllWith, and LoadLDtkWorldWith.
 type LDtkOptions struct {
-	// ResolveImage maps an LDtk tileset relative path into an ImageSource.
+	// ResolveImage maps an LDtk tileset or level background relative path into an ImageSource.
 	// When nil, core.ImageSource{URI: relPath} is used.
 	ResolveImage func(relPath string) core.ImageSource
+	// LoadExternalLevel reads an external LDtk level file (.ldtkl) given the level's externalRelPath
+	// relative to the .ldtk project file. Required when the project saves levels as separate files.
+	LoadExternalLevel func(relPath string) ([]byte, error)
 	// IntGridFlags maps LDtk IntGrid value identifiers or IntGrid value group identifiers
 	// (case-insensitive) to TileFlags, overriding the built-in heuristic.
 	// Mapping a name to 0 explicitly marks matching IntGrid cells non-colliding.
@@ -51,10 +54,11 @@ type LDtkOptions struct {
 
 // LoadLDtk parses an LDtk JSON project and builds a Tilemap for the level matching levelIdentifier (or the first level when levelIdentifier is empty).
 //
-// Tiles (gridTiles), AutoLayer (autoLayerTiles), IntGrid (intGridCsv mapped to TileSolid/TileFlags plus optional autoLayerTiles), and Entities (entityInstances mapped to ObjectLayer with fieldInstances properties) are supported, including LDtk flip bits (bit 0 = FlipHorizontal, bit 1 = FlipVertical).
+// Tiles (gridTiles), AutoLayer (autoLayerTiles), IntGrid (intGridCsv mapped to TileSolid/TileFlags plus optional autoLayerTiles), Entities (entityInstances mapped to ObjectLayer with IID and fieldInstances properties including typed EntityRef values), level backgrounds (bgRelPath, __bgPos, bgColor), layer parallax factors (defs.layers parallaxFactorX/Y), and per-tile alpha (a) are supported, including LDtk flip bits (bit 0 = FlipHorizontal, bit 1 = FlipVertical).
+// Projects that store levels in separate .ldtkl files (externalLevels: true) require LoadLDtkWith and LDtkOptions.LoadExternalLevel.
 // When multiple tiles occupy the same cell in a Tiles, AutoLayer, or IntGrid auto-layer, additional TileLayers named "<layer>#2", "<layer>#3", ... are emitted in LDtk's draw order so earlier tiles are preserved beneath later ones.
 // Entity positions convert LDtk's pivot-relative px to top-left (X, Y) using __pivot (falling back to defs.entities pivotX/pivotY, or (0, 0) when omitted) and store the normalized anchor in Object.PivotX and Object.PivotY.
-// For Free and GridVania layouts, the returned Tilemap's Origin is set from the level's (worldX, worldY) and its Neighbours are populated from __neighbours.
+// For Free and GridVania layouts, the returned Tilemap's Origin is set from the level's (worldX, worldY); for LinearHorizontal and LinearVertical layouts, levels are placed contiguously from (0, 0); Neighbours are populated from __neighbours.
 //
 // Its errors are *loaderr.Error values that give the line and field of the problem and how to fix it; a caller that read data from a file names it with loaderr.WithFile.
 func LoadLDtk(data []byte, levelIdentifier string, resolveImage func(relPath string) core.ImageSource) (*Tilemap, error) {
@@ -163,7 +167,7 @@ func loadLDtkAll(data []byte, opts LDtkOptions) (map[string]*Tilemap, error) {
 // LoadLDtkWorld parses an LDtk JSON project (.ldtk) into a LevelWorld whose levels carry their world Origin, pixel Bounds, WorldDepth, and Neighbours list, and load lazily into *Tilemap values on demand.
 //
 // An empty worldIdentifier selects the project's top-level levels (or the sole world when multi-worlds has one entry); a multi-world project with multiple worlds names the world by its identifier.
-// The world's layout must be Free or GridVania (or omitted, defaulting to Free); LinearHorizontal and LinearVertical layouts are refused because they assign no 2D world coordinates.
+// Free and GridVania (or omitted, defaulting to Free) place levels at (worldX, worldY); LinearHorizontal and LinearVertical place levels contiguously along X or Y starting at (0, 0).
 //
 // Its errors are *loaderr.Error values, as LoadLDtk's are.
 func LoadLDtkWorld(data []byte, worldIdentifier string, resolveImage func(relPath string) core.ImageSource) (*LevelWorld, error) {
@@ -225,12 +229,12 @@ func loadLDtkWorld(data []byte, worldIdentifier string, opts LDtkOptions) (*Leve
 		return nil, loaderr.Errorf("levels", "add a level to the project in LDtk", "project contains no levels")
 	}
 
-	if !hasLDtkWorldPositions(layout) {
+	if !isSupportedLDtkWorldLayout(layout) {
 		return nil, &loaderr.Error{
 			Field:    layoutField,
-			Problem:  fmt.Sprintf("LDtk world layout %q gives levels no 2D world positions", *layout),
-			Expected: `"Free" or "GridVania"`,
-			Fix:      "set the world layout to Free or GridVania in LDtk",
+			Problem:  fmt.Sprintf("unsupported LDtk world layout %q", *layout),
+			Expected: `"Free", "GridVania", "LinearHorizontal", or "LinearVertical"`,
+			Fix:      "set the world layout to Free, GridVania, LinearHorizontal, or LinearVertical in LDtk",
 		}
 	}
 	if len(levels) == 0 {
@@ -248,6 +252,7 @@ func loadLDtkWorld(data []byte, worldIdentifier string, opts LDtkOptions) (*Leve
 		Layout: layoutName,
 		Levels: make([]WorldLevel, len(levels)),
 	}
+	var linearCursor int64
 	for i := range levels {
 		lvl := &levels[i]
 		if lvl.PxWid < 0 {
@@ -256,7 +261,25 @@ func loadLDtkWorld(data []byte, worldIdentifier string, opts LDtkOptions) (*Leve
 		if lvl.PxHei < 0 {
 			return nil, loaderr.Errorf(loaderr.Join(levelsPath, i, "pxHei"), "set the level's pixel height to 0 or more in LDtk", "level %q pixel height %d must be non-negative", lvl.Identifier, lvl.PxHei)
 		}
-		origin := core.Point{X: core.Points(lvl.WorldX), Y: core.Points(lvl.WorldY)}
+		var origin core.Point
+		switch layoutName {
+		case "LinearHorizontal":
+			origin = core.Point{X: core.Points(linearCursor), Y: 0}
+			if int64(lvl.PxWid) <= math.MaxInt64-linearCursor {
+				linearCursor += int64(lvl.PxWid)
+			} else {
+				linearCursor = math.MaxInt64
+			}
+		case "LinearVertical":
+			origin = core.Point{X: 0, Y: core.Points(linearCursor)}
+			if int64(lvl.PxHei) <= math.MaxInt64-linearCursor {
+				linearCursor += int64(lvl.PxHei)
+			} else {
+				linearCursor = math.MaxInt64
+			}
+		default:
+			origin = core.Point{X: core.Points(lvl.WorldX), Y: core.Points(lvl.WorldY)}
+		}
 		neighbours := resolveLDtkNeighbours(levels, lvl)
 		idx := i
 		world.Levels[i] = WorldLevel{
@@ -277,11 +300,53 @@ func loadLDtkWorld(data []byte, worldIdentifier string, opts LDtkOptions) (*Leve
 	return world, nil
 }
 
-func hasLDtkWorldPositions(layout *string) bool {
-	if layout == nil || *layout == "" || *layout == "Free" || *layout == "GridVania" {
+func isSupportedLDtkWorldLayout(layout *string) bool {
+	if layout == nil || *layout == "" {
 		return true
 	}
-	return false
+	switch *layout {
+	case "Free", "GridVania", "LinearHorizontal", "LinearVertical":
+		return true
+	default:
+		return false
+	}
+}
+
+func ldtkLevelOrigin(levels []ldtkLevel, layout *string, index int) core.Point {
+	layoutName := "Free"
+	if layout != nil && *layout != "" {
+		layoutName = *layout
+	}
+	switch layoutName {
+	case "LinearHorizontal":
+		var x int64
+		for k := range index {
+			if w := levels[k].PxWid; w > 0 {
+				if int64(w) <= math.MaxInt64-x {
+					x += int64(w)
+				} else {
+					x = math.MaxInt64
+				}
+			}
+		}
+		return core.Point{X: core.Points(x), Y: 0}
+	case "LinearVertical":
+		var y int64
+		for k := range index {
+			if h := levels[k].PxHei; h > 0 {
+				if int64(h) <= math.MaxInt64-y {
+					y += int64(h)
+				} else {
+					y = math.MaxInt64
+				}
+			}
+		}
+		return core.Point{X: 0, Y: core.Points(y)}
+	case "Free", "GridVania":
+		return core.Point{X: core.Points(levels[index].WorldX), Y: core.Points(levels[index].WorldY)}
+	default:
+		return core.Point{}
+	}
 }
 
 func resolveLDtkNeighbours(levels []ldtkLevel, lvl *ldtkLevel) []LevelNeighbour {
@@ -334,8 +399,57 @@ func isLDtkGridLayer(typ string) bool {
 // buildLDtkLevel builds levels[index].
 func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, levelsPath string, index int, opts LDtkOptions, totalTiles *int) (*Tilemap, error) {
 	resolveImage := opts.ResolveImage
-	lvl := &levels[index]
-	at := loaderr.Join(levelsPath, index)
+	resolvedLvl := levels[index]
+	lvl := &resolvedLvl
+	projAt := loaderr.Join(levelsPath, index)
+	at := projAt
+
+	var extFile string
+	var extData []byte
+	if lvl.ExternalRelPath != "" && len(lvl.LayerInstances) == 0 {
+		if opts.LoadExternalLevel == nil {
+			return nil, loaderr.Errorf(
+				loaderr.Join(projAt, "externalRelPath"),
+				"pass LDtkOptions.LoadExternalLevel to LoadLDtkWith, LoadLDtkAllWith, or LoadLDtkWorldWith, or disable external levels in LDtk",
+				"level %q stores its layers in external file %q, which requires LDtkOptions.LoadExternalLevel",
+				lvl.Identifier,
+				lvl.ExternalRelPath,
+			)
+		}
+		rawExt, err := opts.LoadExternalLevel(lvl.ExternalRelPath)
+		if err != nil {
+			return nil, loaderr.Errorf(
+				loaderr.Join(projAt, "externalRelPath"),
+				"ensure the external .ldtkl file exists at the path relative to the .ldtk project",
+				"read external level %q: %w",
+				lvl.ExternalRelPath,
+				err,
+			)
+		}
+		var extLvl ldtkLevel
+		if err := json.Unmarshal(rawExt, &extLvl); err != nil {
+			return nil, loaderr.LocateJSON(err, lvl.ExternalRelPath, rawExt, fixLDtk)
+		}
+		mergeExternalLDtkLevel(lvl, &extLvl)
+		extFile = lvl.ExternalRelPath
+		extData = rawExt
+		at = ""
+	} else if proj.ExternalLevels && lvl.LayerInstances == nil && lvl.ExternalRelPath == "" {
+		return nil, loaderr.Errorf(
+			loaderr.Join(projAt, "externalRelPath"),
+			"re-save the project in LDtk so every external level has an externalRelPath",
+			"level %q has no externalRelPath while externalLevels is true",
+			lvl.Identifier,
+		)
+	}
+
+	locateLevelErr := func(err error) error {
+		if err == nil || extFile == "" {
+			return err
+		}
+		return loaderr.LocateJSON(err, extFile, extData, fixLDtk)
+	}
+
 	gridSize := proj.DefaultGridSize
 	if gridSize <= 0 {
 		for _, li := range lvl.LayerInstances {
@@ -346,36 +460,36 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 		}
 	}
 	if gridSize <= 0 {
-		return nil, loaderr.Errorf(at, "set the project's default grid size, or a layer's grid size, above 0 in LDtk", "level %q has no positive grid size", lvl.Identifier)
+		return nil, locateLevelErr(loaderr.Errorf(at, "set the project's default grid size, or a layer's grid size, above 0 in LDtk", "level %q has no positive grid size", lvl.Identifier))
 	}
 	if lvl.PxWid < 0 {
-		return nil, loaderr.Errorf(loaderr.Join(at, "pxWid"), "set the level's pixel width to 0 or more in LDtk", "level %q pixel width %d must be non-negative", lvl.Identifier, lvl.PxWid)
+		return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(at, "pxWid"), "set the level's pixel width to 0 or more in LDtk", "level %q pixel width %d must be non-negative", lvl.Identifier, lvl.PxWid))
 	}
 	if lvl.PxHei < 0 {
-		return nil, loaderr.Errorf(loaderr.Join(at, "pxHei"), "set the level's pixel height to 0 or more in LDtk", "level %q pixel height %d must be non-negative", lvl.Identifier, lvl.PxHei)
+		return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(at, "pxHei"), "set the level's pixel height to 0 or more in LDtk", "level %q pixel height %d must be non-negative", lvl.Identifier, lvl.PxHei))
 	}
 
 	mapW := lvl.PxWid / gridSize
 	mapH := lvl.PxHei / gridSize
 	if mapW > 0 && mapH > 0 && mapW > math.MaxInt/mapH {
-		return nil, loaderr.Errorf(loaderr.Join(at, "pxWid"), "reduce the level dimensions or increase the grid size in LDtk", "level %q grid size %dx%d overflows", lvl.Identifier, mapW, mapH)
+		return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(at, "pxWid"), "reduce the level dimensions or increase the grid size in LDtk", "level %q grid size %dx%d overflows", lvl.Identifier, mapW, mapH))
 	}
 
 	// Validate explicit layer dimensions before merging them into the level grid size.
 	for i, li := range lvl.LayerInstances {
 		layerAt := loaderr.Join(at, "layerInstances", i)
 		if li.CWid < 0 {
-			return nil, loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "set the layer's grid width to 0 or more in LDtk", "layer %q width %d must be non-negative", li.Identifier, li.CWid)
+			return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "set the layer's grid width to 0 or more in LDtk", "layer %q width %d must be non-negative", li.Identifier, li.CWid))
 		}
 		if li.CHei < 0 {
-			return nil, loaderr.Errorf(loaderr.Join(layerAt, "__cHei"), "set the layer's grid height to 0 or more in LDtk", "layer %q height %d must be non-negative", li.Identifier, li.CHei)
+			return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cHei"), "set the layer's grid height to 0 or more in LDtk", "layer %q height %d must be non-negative", li.Identifier, li.CHei))
 		}
 		if isLDtkGridLayer(li.Type) && li.CWid > 0 && li.CHei > 0 {
 			if li.CWid > math.MaxInt/li.CHei {
-				return nil, loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer dimensions in LDtk", "layer %q size %dx%d overflows", li.Identifier, li.CWid, li.CHei)
+				return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer dimensions in LDtk", "layer %q size %dx%d overflows", li.Identifier, li.CWid, li.CHei))
 			}
 			if cells := li.CWid * li.CHei; cells > maxLDtkLayerTiles {
-				return nil, loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer dimensions in LDtk", "layer %q size %dx%d (%d cells) exceeds maximum allowed layer size (%d cells)", li.Identifier, li.CWid, li.CHei, cells, maxLDtkLayerTiles)
+				return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer dimensions in LDtk", "layer %q size %dx%d (%d cells) exceeds maximum allowed layer size (%d cells)", li.Identifier, li.CWid, li.CHei, cells, maxLDtkLayerTiles))
 			}
 		}
 		if li.CWid > mapW {
@@ -400,43 +514,59 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 			lh = mapH
 		}
 		if lw <= 0 {
-			return nil, loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "give the layer or level a positive grid width in LDtk", "layer %q effective width %d must be positive", li.Identifier, lw)
+			return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "give the layer or level a positive grid width in LDtk", "layer %q effective width %d must be positive", li.Identifier, lw))
 		}
 		if lh <= 0 {
-			return nil, loaderr.Errorf(loaderr.Join(layerAt, "__cHei"), "give the layer or level a positive grid height in LDtk", "layer %q effective height %d must be positive", li.Identifier, lh)
+			return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cHei"), "give the layer or level a positive grid height in LDtk", "layer %q effective height %d must be positive", li.Identifier, lh))
 		}
 		if lw > math.MaxInt/lh {
-			return nil, loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer or level dimensions in LDtk", "layer %q size %dx%d overflows", li.Identifier, lw, lh)
+			return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer or level dimensions in LDtk", "layer %q size %dx%d overflows", li.Identifier, lw, lh))
 		}
 		cells := lw * lh
 		if cells > maxLDtkLayerTiles {
-			return nil, loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer or level dimensions in LDtk", "layer %q size %dx%d (%d cells) exceeds maximum allowed layer size (%d cells)", li.Identifier, lw, lh, cells, maxLDtkLayerTiles)
+			return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer or level dimensions in LDtk", "layer %q size %dx%d (%d cells) exceeds maximum allowed layer size (%d cells)", li.Identifier, lw, lh, cells, maxLDtkLayerTiles))
 		}
 		if li.Type == "IntGrid" && len(li.IntGridCSV) > cells {
-			return nil, loaderr.Errorf(loaderr.Join(layerAt, "intGridCsv"), "re-save the project in LDtk so intGridCsv has at most __cWid * __cHei cells", "layer %q intGridCsv has %d cells, more than %dx%d (%d)", li.Identifier, len(li.IntGridCSV), lw, lh, cells)
+			return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "intGridCsv"), "re-save the project in LDtk so intGridCsv has at most __cWid * __cHei cells", "layer %q intGridCsv has %d cells, more than %dx%d (%d)", li.Identifier, len(li.IntGridCSV), lw, lh, cells))
 		}
 	}
 	if mapW > 0 && mapH > 0 && mapW > math.MaxInt/mapH {
-		return nil, loaderr.Errorf(at, "reduce the level or layer dimensions in LDtk", "level %q size %dx%d overflows", lvl.Identifier, mapW, mapH)
+		return nil, locateLevelErr(loaderr.Errorf(at, "reduce the level or layer dimensions in LDtk", "level %q size %dx%d overflows", lvl.Identifier, mapW, mapH))
 	}
 
 	props, err := parseLDtkFields(lvl.FieldInstances, loaderr.Join(at, "fieldInstances"))
 	if err != nil {
-		return nil, err
+		return nil, locateLevelErr(err)
 	}
 
-	var origin core.Point
-	if hasLDtkWorldPositions(layout) {
-		origin = core.Point{X: core.Points(lvl.WorldX), Y: core.Points(lvl.WorldY)}
+	bgColorHex := lvl.BgColor
+	if bgColorHex == "" {
+		bgColorHex = lvl.EffectiveBgColor
 	}
+	if bgColorHex == "" {
+		bgColorHex = proj.DefaultLevelBgColor
+	}
+	var bgColor core.Color
+	if bgColorHex != "" {
+		if parsed, ok := parseTiledColor(bgColorHex); ok {
+			bgColor = parsed
+		}
+	}
+
+	origin := ldtkLevelOrigin(levels, layout, index)
 	m := &Tilemap{
-		Width:      mapW,
-		Height:     mapH,
-		TileWidth:  float32(gridSize),
-		TileHeight: float32(gridSize),
-		Origin:     origin,
-		Properties: props,
-		Neighbours: resolveLDtkNeighbours(levels, lvl),
+		Width:           mapW,
+		Height:          mapH,
+		TileWidth:       float32(gridSize),
+		TileHeight:      float32(gridSize),
+		Origin:          origin,
+		Properties:      props,
+		BackgroundColor: bgColor,
+		Neighbours:      resolveLDtkNeighbours(levels, lvl),
+	}
+
+	if lvl.BgRelPath != "" {
+		m.addImageLayer(buildLDtkBackgroundLayer(lvl, bgColorHex, resolveImage))
 	}
 
 	// Build tilesets from defs.tilesets with sequential non-overlapping FirstGIDs.
@@ -530,9 +660,9 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 			if cells > remaining/depth {
 				layerAt := loaderr.Join(at, "layerInstances", i)
 				if depth > 1 {
-					return nil, loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce layer dimensions, tile stack depth, or load levels lazily with LoadLDtkWorld", "layer %q size %dx%d with stack depth %d exceeds maximum total tile allocation (%d cells)", li.Identifier, lw, lh, depth, maxLDtkTotalTiles)
+					return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce layer dimensions, tile stack depth, or load levels lazily with LoadLDtkWorld", "layer %q size %dx%d with stack depth %d exceeds maximum total tile allocation (%d cells)", li.Identifier, lw, lh, depth, maxLDtkTotalTiles))
 				}
-				return nil, loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce layer dimensions or load levels lazily with LoadLDtkWorld", "layer %q size %dx%d exceeds maximum total tile allocation (%d cells)", li.Identifier, lw, lh, maxLDtkTotalTiles)
+				return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce layer dimensions or load levels lazily with LoadLDtkWorld", "layer %q size %dx%d exceeds maximum total tile allocation (%d cells)", li.Identifier, lw, lh, maxLDtkTotalTiles))
 			}
 			*totalTiles += cells * depth
 		}
@@ -543,14 +673,18 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 		entityDefsByUID[edef.UID] = edef
 	}
 
-	// Index IntGrid value definitions (and their group names) from defs.layers by layer UID and identifier.
+	// Index layer definitions (for parallax and IntGrid value definitions) by UID and identifier.
 	type ldtkIntGridEntry struct {
 		identifier string
 		group      string
 	}
+	layerDefsByUID := make(map[int]ldtkLayerDef, len(proj.Defs.Layers))
+	layerDefsByName := make(map[string]ldtkLayerDef, len(proj.Defs.Layers))
 	intGridDefsByUID := make(map[int]map[int]ldtkIntGridEntry, len(proj.Defs.Layers))
 	intGridDefsByName := make(map[string]map[int]ldtkIntGridEntry, len(proj.Defs.Layers))
 	for _, ldef := range proj.Defs.Layers {
+		layerDefsByUID[ldef.UID] = ldef
+		layerDefsByName[ldef.Identifier] = ldef
 		if len(ldef.IntGridValues) == 0 {
 			continue
 		}
@@ -590,6 +724,21 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 		ox := float32(li.PxTotalOffsetX)
 		oy := float32(li.PxTotalOffsetY)
 
+		ldef, hasLDef := layerDefsByUID[li.LayerDefUID]
+		if !hasLDef {
+			ldef, hasLDef = layerDefsByName[li.Identifier]
+		}
+		parallaxX, parallaxY := float32(1), float32(1)
+		var layerProps Properties
+		if hasLDef {
+			parallaxX, parallaxY = ldtkLayerParallax(ldef)
+			if ldef.ParallaxScaling != nil {
+				layerProps = Properties{
+					"parallaxScaling": {Name: "parallaxScaling", Type: "bool", Value: *ldef.ParallaxScaling},
+				}
+			}
+		}
+
 		layerGrid := li.GridSize
 		if layerGrid <= 0 {
 			layerGrid = gridSize
@@ -604,24 +753,33 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 
 		addLDtkTileLayers := func(tiles []ldtkTileInstance) {
 			ts, def := resolveLDtkLayerTileset(li, tilesetsByUID, tilesetDefsByUID)
-			layers := buildLDtkTileLayers(tiles, lw, lh, layerGrid, layerDepths[i], ts, def)
+			layers, alphas := buildLDtkTileLayers(tiles, lw, lh, layerGrid, layerDepths[i], ts, def)
 			for d, data := range layers {
 				name := li.Identifier
 				if d > 0 {
 					name = fmt.Sprintf("%s#%d", li.Identifier, d+1)
+				}
+				var propsCopy Properties
+				if len(layerProps) > 0 {
+					propsCopy = make(Properties, len(layerProps))
+					for k, v := range layerProps {
+						propsCopy[k] = v
+					}
 				}
 				m.addTileLayer(TileLayer{
 					Name:        name,
 					Width:       lw,
 					Height:      lh,
 					Data:        data,
+					TileAlphas:  alphas[d],
 					OffsetX:     ox,
 					OffsetY:     oy,
-					ParallaxX:   1,
-					ParallaxY:   1,
+					ParallaxX:   parallaxX,
+					ParallaxY:   parallaxY,
 					HasParallax: true,
 					Opacity:     opacity,
 					Visible:     visible,
+					Properties:  propsCopy,
 				})
 			}
 		}
@@ -659,7 +817,7 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 			for j, ent := range li.EntityInstances {
 				ep, err := parseLDtkFields(ent.FieldInstances, loaderr.Join(at, "layerInstances", i, "entityInstances", j, "fieldInstances"))
 				if err != nil {
-					return nil, err
+					return nil, locateLevelErr(err)
 				}
 				shape := ObjectRect
 				if ent.Width == 0 && ent.Height == 0 {
@@ -673,6 +831,7 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 				}
 				objs[j] = Object{
 					ID:         j + 1,
+					IID:        ent.IID,
 					Name:       ent.Identifier,
 					Type:       ent.Identifier,
 					Shape:      shape,
@@ -686,16 +845,17 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 					Properties: ep,
 				}
 			}
-			m.Objects = append(m.Objects, ObjectLayer{
+			m.addObjectLayer(ObjectLayer{
 				Name:        li.Identifier,
 				OffsetX:     ox,
 				OffsetY:     oy,
-				ParallaxX:   1,
-				ParallaxY:   1,
+				ParallaxX:   parallaxX,
+				ParallaxY:   parallaxY,
 				HasParallax: true,
 				Opacity:     opacity,
 				Visible:     visible,
 				Objects:     objs,
+				Properties:  layerProps,
 			})
 		}
 	}
@@ -810,19 +970,152 @@ func countLDtkTileStackDepth(tiles []ldtkTileInstance, lw, lh, gridSize int, ts 
 	return maxDepth
 }
 
-func buildLDtkTileLayers(tiles []ldtkTileInstance, lw, lh, gridSize, depth int, ts *Tileset, def ldtkTilesetDef) [][]uint32 {
+func mergeExternalLDtkLevel(dst, src *ldtkLevel) {
+	dst.LayerInstances = src.LayerInstances
+	if len(src.FieldInstances) > 0 {
+		dst.FieldInstances = src.FieldInstances
+	}
+	if src.BgRelPath != "" {
+		dst.BgRelPath = src.BgRelPath
+	}
+	if src.BgPos != nil {
+		dst.BgPos = src.BgPos
+	}
+	if src.BgColor != "" {
+		dst.BgColor = src.BgColor
+	}
+	if src.EffectiveBgColor != "" {
+		dst.EffectiveBgColor = src.EffectiveBgColor
+	}
+	if src.BgPivotX != nil {
+		dst.BgPivotX = src.BgPivotX
+	}
+	if src.BgPivotY != nil {
+		dst.BgPivotY = src.BgPivotY
+	}
+	if len(dst.Neighbours) == 0 && len(src.Neighbours) > 0 {
+		dst.Neighbours = src.Neighbours
+	}
+	if dst.PxWid == 0 && src.PxWid != 0 {
+		dst.PxWid = src.PxWid
+	}
+	if dst.PxHei == 0 && src.PxHei != 0 {
+		dst.PxHei = src.PxHei
+	}
+}
+
+func ldtkLayerParallax(ldef ldtkLayerDef) (px, py float32) {
+	// LDtk parallaxFactorX/Y defaults to 0 (normal 1:1 world scroll), with positive values
+	// scrolling slower toward 1 (fixed to screen) and negative values scrolling faster.
+	// tilemap.TileLayer uses Tiled semantics (1 = normal, 0 = fixed), so parallax = 1 - factor.
+	fx := ldef.ParallaxFactorX
+	fy := ldef.ParallaxFactorY
+	if math.IsNaN(fx) || math.IsInf(fx, 0) {
+		fx = 0
+	}
+	if math.IsNaN(fy) || math.IsInf(fy, 0) {
+		fy = 0
+	}
+	return float32(1 - fx), float32(1 - fy)
+}
+
+func buildLDtkBackgroundLayer(lvl *ldtkLevel, bgColorHex string, resolveImage func(relPath string) core.ImageSource) ImageLayer {
+	var img core.ImageSource
+	if resolveImage != nil {
+		img = resolveImage(lvl.BgRelPath)
+	} else {
+		img = core.ImageSource{URI: lvl.BgRelPath}
+	}
+	il := ImageLayer{
+		Name:        "Background",
+		Image:       img,
+		ParallaxX:   1,
+		ParallaxY:   1,
+		HasParallax: true,
+		Opacity:     1,
+		Visible:     true,
+	}
+	if bp := lvl.BgPos; bp != nil {
+		if len(bp.TopLeftPx) >= 2 && isFiniteFloat64(bp.TopLeftPx[0]) && isFiniteFloat64(bp.TopLeftPx[1]) {
+			il.OffsetX = float32(bp.TopLeftPx[0])
+			il.OffsetY = float32(bp.TopLeftPx[1])
+		}
+		sx, sy := 1.0, 1.0
+		if len(bp.Scale) >= 2 {
+			if isFiniteFloat64(bp.Scale[0]) && bp.Scale[0] > 0 {
+				sx = bp.Scale[0]
+			}
+			if isFiniteFloat64(bp.Scale[1]) && bp.Scale[1] > 0 {
+				sy = bp.Scale[1]
+			}
+		}
+		if len(bp.CropRect) >= 4 &&
+			isFiniteFloat64(bp.CropRect[0]) && isFiniteFloat64(bp.CropRect[1]) &&
+			isFiniteFloat64(bp.CropRect[2]) && isFiniteFloat64(bp.CropRect[3]) &&
+			bp.CropRect[2] > 0 && bp.CropRect[3] > 0 {
+			il.SourceX = float32(bp.CropRect[0])
+			il.SourceY = float32(bp.CropRect[1])
+			il.SourceWidth = float32(bp.CropRect[2])
+			il.SourceHeight = float32(bp.CropRect[3])
+			il.Width = float32(bp.CropRect[2] * sx)
+			il.Height = float32(bp.CropRect[3] * sy)
+		}
+	}
+	if bgColorHex != "" || lvl.BgPivotX != nil || lvl.BgPivotY != nil {
+		props := make(Properties)
+		if bgColorHex != "" {
+			props["bgColor"] = Property{Name: "bgColor", Type: "color", Value: bgColorHex}
+		}
+		if lvl.BgPivotX != nil && isFiniteFloat64(*lvl.BgPivotX) {
+			props["bgPivotX"] = Property{Name: "bgPivotX", Type: "float", Value: *lvl.BgPivotX}
+		}
+		if lvl.BgPivotY != nil && isFiniteFloat64(*lvl.BgPivotY) {
+			props["bgPivotY"] = Property{Name: "bgPivotY", Type: "float", Value: *lvl.BgPivotY}
+		}
+		if len(props) > 0 {
+			il.Properties = props
+		}
+	}
+	return il
+}
+
+func isFiniteFloat64(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func ldtkTileAlpha(tile ldtkTileInstance) float32 {
+	if tile.A == nil {
+		return 1
+	}
+	return clampTileAlpha(*tile.A)
+}
+
+func buildLDtkTileLayers(tiles []ldtkTileInstance, lw, lh, gridSize, depth int, ts *Tileset, def ldtkTilesetDef) ([][]uint32, [][]float32) {
 	if lw <= 0 || lh <= 0 || lw > math.MaxInt/lh || lw*lh > maxLDtkLayerTiles {
-		return nil
+		return nil, nil
 	}
 	if depth < 1 {
 		depth = 1
 	}
 	layers := make([][]uint32, depth)
+	alphas := make([][]float32, depth)
 	for d := range depth {
 		layers[d] = make([]uint32, lw*lh)
 	}
 	if ts == nil || gridSize <= 0 {
-		return layers
+		return layers, alphas
+	}
+	setAlpha := func(slot, idx int, a float32) {
+		if a < 1 && alphas[slot] == nil {
+			buf := make([]float32, lw*lh)
+			for k := range buf {
+				buf[k] = 1
+			}
+			alphas[slot] = buf
+		}
+		if alphas[slot] != nil {
+			alphas[slot][idx] = a
+		}
 	}
 	tileStep := ldtkTileStep(ts, gridSize)
 	if depth == 1 {
@@ -833,8 +1126,9 @@ func buildLDtkTileLayers(tiles []ldtkTileInstance, lw, lh, gridSize, depth int, 
 				continue
 			}
 			data[idx] = gid
+			setAlpha(0, idx, ldtkTileAlpha(tile))
 		}
-		return layers
+		return layers, alphas
 	}
 	nextSlot := make(map[int]int, len(tiles))
 	for _, tile := range tiles {
@@ -847,9 +1141,10 @@ func buildLDtkTileLayers(tiles []ldtkTileInstance, lw, lh, gridSize, depth int, 
 			continue
 		}
 		layers[slot][idx] = gid
+		setAlpha(slot, idx, ldtkTileAlpha(tile))
 		nextSlot[idx] = slot + 1
 	}
-	return layers
+	return layers, alphas
 }
 
 func resolveLDtkIntGridFlag(value int, identifier, group string, valueFlags map[int]TileFlags, nameFlags map[string]TileFlags) TileFlags {
@@ -955,6 +1250,20 @@ func parseLDtkFields(fields []ldtkFieldInstance, at string) (Properties, error) 
 				return nil, bad(err)
 			}
 			val = s
+		case f.Type == "EntityRef":
+			typ = "entityref"
+			var ref EntityRef
+			if err := json.Unmarshal(f.Value, &ref); err != nil {
+				return nil, bad(err)
+			}
+			val = ref
+		case f.Type == "Array<EntityRef>":
+			typ = "array<entityref>"
+			var refs []EntityRef
+			if err := json.Unmarshal(f.Value, &refs); err != nil {
+				return nil, bad(err)
+			}
+			val = refs
 		case f.Type == "String" || f.Type == "Multilines" || f.Type == "FilePath" || strings.HasPrefix(f.Type, "LocalEnum.") || strings.HasPrefix(f.Type, "ExternEnum."):
 			typ = "string"
 			var s string
@@ -974,11 +1283,14 @@ func parseLDtkFields(fields []ldtkFieldInstance, at string) (Properties, error) 
 }
 
 type ldtkProject struct {
-	DefaultGridSize int         `json:"defaultGridSize"`
-	WorldLayout     *string     `json:"worldLayout"`
-	Defs            ldtkDefs    `json:"defs"`
-	Levels          []ldtkLevel `json:"levels"`
-	Worlds          []ldtkWorld `json:"worlds"`
+	DefaultGridSize     int         `json:"defaultGridSize"`
+	ExternalLevels      bool        `json:"externalLevels"`
+	DefaultLevelBgColor string      `json:"defaultLevelBgColor"`
+	BgColor             string      `json:"bgColor"`
+	WorldLayout         *string     `json:"worldLayout"`
+	Defs                ldtkDefs    `json:"defs"`
+	Levels              []ldtkLevel `json:"levels"`
+	Worlds              []ldtkWorld `json:"worlds"`
 }
 
 type ldtkWorld struct {
@@ -1019,6 +1331,9 @@ type ldtkLayerDef struct {
 	Identifier          string                  `json:"identifier"`
 	Type                string                  `json:"type"`
 	GridSize            int                     `json:"gridSize"`
+	ParallaxFactorX     float64                 `json:"parallaxFactorX"`
+	ParallaxFactorY     float64                 `json:"parallaxFactorY"`
+	ParallaxScaling     *bool                   `json:"parallaxScaling"`
 	IntGridValues       []ldtkIntGridValue      `json:"intGridValues"`
 	IntGridValuesGroups []ldtkIntGridValueGroup `json:"intGridValuesGroups"`
 }
@@ -1037,17 +1352,30 @@ type ldtkIntGridValueGroup struct {
 }
 
 type ldtkLevel struct {
-	Identifier     string              `json:"identifier"`
-	IID            string              `json:"iid"`
-	UID            int                 `json:"uid"`
-	WorldX         int                 `json:"worldX"`
-	WorldY         int                 `json:"worldY"`
-	WorldDepth     int                 `json:"worldDepth"`
-	PxWid          int                 `json:"pxWid"`
-	PxHei          int                 `json:"pxHei"`
-	Neighbours     []ldtkNeighbour     `json:"__neighbours"`
-	FieldInstances []ldtkFieldInstance `json:"fieldInstances"`
-	LayerInstances []ldtkLayerInstance `json:"layerInstances"`
+	Identifier       string              `json:"identifier"`
+	IID              string              `json:"iid"`
+	UID              int                 `json:"uid"`
+	WorldX           int                 `json:"worldX"`
+	WorldY           int                 `json:"worldY"`
+	WorldDepth       int                 `json:"worldDepth"`
+	PxWid            int                 `json:"pxWid"`
+	PxHei            int                 `json:"pxHei"`
+	ExternalRelPath  string              `json:"externalRelPath"`
+	BgRelPath        string              `json:"bgRelPath"`
+	BgPos            *ldtkLevelBgPos     `json:"__bgPos"`
+	BgColor          string              `json:"bgColor"`
+	EffectiveBgColor string              `json:"__bgColor"`
+	BgPivotX         *float64            `json:"bgPivotX"`
+	BgPivotY         *float64            `json:"bgPivotY"`
+	Neighbours       []ldtkNeighbour     `json:"__neighbours"`
+	FieldInstances   []ldtkFieldInstance `json:"fieldInstances"`
+	LayerInstances   []ldtkLayerInstance `json:"layerInstances"`
+}
+
+type ldtkLevelBgPos struct {
+	TopLeftPx []float64 `json:"topLeftPx"`
+	Scale     []float64 `json:"scale"`
+	CropRect  []float64 `json:"cropRect"`
 }
 
 type ldtkNeighbour struct {
@@ -1076,10 +1404,11 @@ type ldtkLayerInstance struct {
 }
 
 type ldtkTileInstance struct {
-	Px  []int `json:"px"`
-	Src []int `json:"src"`
-	F   int   `json:"f"`
-	T   *int  `json:"t"`
+	Px  []int    `json:"px"`
+	Src []int    `json:"src"`
+	F   int      `json:"f"`
+	T   *int     `json:"t"`
+	A   *float32 `json:"a"`
 }
 
 type ldtkEntityInstance struct {

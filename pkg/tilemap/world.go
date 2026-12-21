@@ -34,7 +34,7 @@ type WorldLevel struct {
 type LevelWorld struct {
 	// Name is the world identifier (for multi-world LDtk projects) or empty.
 	Name string
-	// Layout is the world layout ("Free", "GridVania", or "Tiled").
+	// Layout is the world layout ("Free", "GridVania", "LinearHorizontal", "LinearVertical", or "Tiled").
 	Layout string
 	// Levels lists every level in deterministic world order.
 	Levels []WorldLevel
@@ -47,6 +47,19 @@ func (w *LevelWorld) Level(id string) *WorldLevel {
 	}
 	for i := range w.Levels {
 		if w.Levels[i].ID == id {
+			return &w.Levels[i]
+		}
+	}
+	return nil
+}
+
+// LevelByIID returns the first WorldLevel with the given non-empty IID, or nil if none matches.
+func (w *LevelWorld) LevelByIID(iid string) *WorldLevel {
+	if w == nil || iid == "" {
+		return nil
+	}
+	for i := range w.Levels {
+		if w.Levels[i].IID == iid {
 			return &w.Levels[i]
 		}
 	}
@@ -444,6 +457,21 @@ func (s *WorldStream) Map(id string) *Tilemap {
 		}
 	}
 	return nil
+}
+
+// ObjectByIID searches all currently loaded levels in deterministic world order for the first
+// Object with the given non-empty IID, returning the object along with its owning WorldLevel
+// and Tilemap (or nil, nil, nil if none matches).
+func (s *WorldStream) ObjectByIID(iid string) (*Object, *WorldLevel, *Tilemap) {
+	if s == nil || iid == "" {
+		return nil, nil, nil
+	}
+	for _, sl := range s.loaded {
+		if obj := sl.tm.ObjectByIID(iid); obj != nil {
+			return obj, sl.level, sl.tm
+		}
+	}
+	return nil, nil, nil
 }
 
 // Draw draws every currently loaded level into d in deterministic world order, honoring each level's Origin and culling to cam.

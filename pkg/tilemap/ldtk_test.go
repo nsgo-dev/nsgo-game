@@ -1,7 +1,10 @@
 package tilemap_test
 
 import (
+	"errors"
 	"fmt"
+	"image"
+	"image/color"
 	"runtime"
 	"strings"
 	"testing"
@@ -985,5 +988,645 @@ func TestLoadLDtkEntityPivot(t *testing.T) {
 	wantBottomCenterBody := physics.Box{X: 96, Y: 166, W: 16, H: 32}
 	if bodies[1].Tag != "BottomCenter" || bodies[1].Shape.Box != wantBottomCenterBody {
 		t.Fatalf("BottomCenter PhysicsBody = (tag:%q box:%+v), want (BottomCenter, %+v)", bodies[1].Tag, bodies[1].Shape.Box, wantBottomCenterBody)
+	}
+}
+
+func TestLoadLDtkExternalLevels(t *testing.T) {
+	projectJSON := []byte(`{
+		"defaultGridSize": 16,
+		"externalLevels": true,
+		"defs": {
+			"tilesets": [
+				{"uid": 10, "identifier": "Tiles", "relPath": "tiles.png", "pxWid": 32, "pxHei": 16, "tileGridSize": 16, "__cWid": 2, "__cHei": 1}
+			],
+			"layers": [
+				{"uid": 20, "identifier": "Walls", "type": "IntGrid", "gridSize": 16, "intGridValues": [{"value": 1, "identifier": "solid", "color": "#FFFFFF"}]}
+			]
+		},
+		"levels": [
+			{
+				"identifier": "Level_0",
+				"iid": "lvl-0",
+				"uid": 0,
+				"worldX": 0,
+				"worldY": 0,
+				"pxWid": 32,
+				"pxHei": 16,
+				"externalRelPath": "world/Level_0.ldtkl",
+				"layerInstances": null
+			},
+			{
+				"identifier": "Level_1",
+				"iid": "lvl-1",
+				"uid": 1,
+				"worldX": 32,
+				"worldY": 0,
+				"pxWid": 32,
+				"pxHei": 16,
+				"externalRelPath": "world/Level_1.ldtkl",
+				"layerInstances": null
+			}
+		]
+	}`)
+
+	levelFiles := map[string][]byte{
+		"world/Level_0.ldtkl": []byte(`{
+			"identifier": "Level_0",
+			"iid": "lvl-0",
+			"uid": 0,
+			"pxWid": 32,
+			"pxHei": 16,
+			"fieldInstances": [
+				{"__identifier": "zone", "__type": "String", "__value": "entrance"}
+			],
+			"layerInstances": [
+				{
+					"__identifier": "Entities",
+					"__type": "Entities",
+					"__cWid": 2,
+					"__cHei": 1,
+					"__gridSize": 16,
+					"__opacity": 1,
+					"visible": true,
+					"entityInstances": [
+						{"__identifier": "Spawn", "iid": "spawn-0", "px": [8, 8], "width": 0, "height": 0}
+					]
+				},
+				{
+					"__identifier": "Ground",
+					"__type": "Tiles",
+					"__cWid": 2,
+					"__cHei": 1,
+					"__gridSize": 16,
+					"__opacity": 1,
+					"__tilesetDefUid": 10,
+					"visible": true,
+					"gridTiles": [{"px": [0, 0], "src": [0, 0], "f": 0, "t": 0}]
+				},
+				{
+					"__identifier": "Walls",
+					"__type": "IntGrid",
+					"__cWid": 2,
+					"__cHei": 1,
+					"__gridSize": 16,
+					"__opacity": 1,
+					"layerDefUid": 20,
+					"visible": true,
+					"intGridCsv": [1, 0]
+				}
+			]
+		}`),
+		"world/Level_1.ldtkl": []byte(`{
+			"identifier": "Level_1",
+			"iid": "lvl-1",
+			"uid": 1,
+			"pxWid": 32,
+			"pxHei": 16,
+			"layerInstances": [
+				{
+					"__identifier": "Walls",
+					"__type": "IntGrid",
+					"__cWid": 2,
+					"__cHei": 1,
+					"__gridSize": 16,
+					"__opacity": 1,
+					"layerDefUid": 20,
+					"visible": true,
+					"intGridCsv": [0, 1]
+				}
+			]
+		}`),
+	}
+
+	var reads []string
+	opts := tilemap.LDtkOptions{
+		ResolveImage: func(relPath string) core.ImageSource { return core.ImageSource{URI: "asset:" + relPath} },
+		LoadExternalLevel: func(relPath string) ([]byte, error) {
+			reads = append(reads, relPath)
+			b, ok := levelFiles[relPath]
+			if !ok {
+				return nil, errors.New("not found")
+			}
+			return b, nil
+		},
+	}
+
+	// LoadLDtkWith reads only the requested external level.
+	m0, err := tilemap.LoadLDtkWith(projectJSON, "Level_0", opts)
+	if err != nil {
+		t.Fatalf("LoadLDtkWith: %v", err)
+	}
+	if len(reads) != 1 || reads[0] != "world/Level_0.ldtkl" {
+		t.Fatalf("LoadLDtkWith reads = %v, want [world/Level_0.ldtkl]", reads)
+	}
+	if m0.TileAt(0, 0, 0) != 1 || m0.FlagsAt(0, 0) != tilemap.TileSolid || m0.FlagsAt(1, 0) != 0 {
+		t.Fatalf("Level_0 tile=%d flags=(%v,%v)", m0.TileAt(0, 0, 0), m0.FlagsAt(0, 0), m0.FlagsAt(1, 0))
+	}
+	if z, ok := m0.Properties.String("zone"); !ok || z != "entrance" {
+		t.Fatalf("Level_0 zone = (%q, %v), want (entrance, true)", z, ok)
+	}
+	if sp := m0.ObjectByIID("spawn-0"); sp == nil || sp.Name != "Spawn" {
+		t.Fatalf("Level_0 ObjectByIID(spawn-0) = %+v", sp)
+	}
+
+	// LoadLDtkAllWith loads every external level.
+	reads = nil
+	all, err := tilemap.LoadLDtkAllWith(projectJSON, opts)
+	if err != nil {
+		t.Fatalf("LoadLDtkAllWith: %v", err)
+	}
+	if len(all) != 2 || all["Level_0"].FlagsAt(0, 0) != tilemap.TileSolid || all["Level_1"].FlagsAt(1, 0) != tilemap.TileSolid {
+		t.Fatalf("LoadLDtkAllWith levels = %+v", all)
+	}
+
+	// LoadLDtkWorldWith defers .ldtkl reads until WorldLevel.Load is called.
+	reads = nil
+	w, err := tilemap.LoadLDtkWorldWith(projectJSON, "", opts)
+	if err != nil {
+		t.Fatalf("LoadLDtkWorldWith: %v", err)
+	}
+	if len(reads) != 0 {
+		t.Fatalf("LoadLDtkWorldWith eagerly read external levels: %v", reads)
+	}
+	m1, err := w.LoadLevel("Level_1")
+	if err != nil {
+		t.Fatalf("LoadLevel(Level_1): %v", err)
+	}
+	if len(reads) != 1 || reads[0] != "world/Level_1.ldtkl" || m1.FlagsAt(1, 0) != tilemap.TileSolid {
+		t.Fatalf("LoadLevel(Level_1) reads=%v flags=%v", reads, m1.FlagsAt(1, 0))
+	}
+
+	// Missing LoadExternalLevel callback returns an actionable *loaderr.Error pointing at externalRelPath.
+	_, err = tilemap.LoadLDtkWith(projectJSON, "Level_0", tilemap.LDtkOptions{})
+	if err == nil {
+		t.Fatal("expected error when LoadExternalLevel is nil")
+	}
+	le, ok := loaderr.As(err)
+	if !ok || le.Field != "levels[0].externalRelPath" || le.Line == 0 || le.Fix == "" {
+		t.Fatalf("missing callback error = %v (loaderr=%+v), want loaderr on levels[0].externalRelPath", err, le)
+	}
+
+	// Read error wraps underlying error at externalRelPath.
+	sentinel := errors.New("disk offline")
+	_, err = tilemap.LoadLDtkWith(projectJSON, "Level_0", tilemap.LDtkOptions{
+		LoadExternalLevel: func(string) ([]byte, error) { return nil, sentinel },
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("read error = %v, want errors.Is(sentinel)", err)
+	}
+	if le, ok := loaderr.As(err); !ok || le.Field != "levels[0].externalRelPath" {
+		t.Fatalf("read error loaderr = %+v, want field levels[0].externalRelPath", le)
+	}
+
+	// Malformed JSON and invalid layer inside .ldtkl point at the .ldtkl file.
+	_, err = tilemap.LoadLDtkWith(projectJSON, "Level_0", tilemap.LDtkOptions{
+		LoadExternalLevel: func(string) ([]byte, error) { return []byte(`{"layerInstances": [`), nil },
+	})
+	if le, ok := loaderr.As(err); !ok || le.File != "world/Level_0.ldtkl" || le.Line == 0 {
+		t.Fatalf("malformed .ldtkl error = %v (loaderr=%+v), want File=world/Level_0.ldtkl", err, le)
+	}
+	_, err = tilemap.LoadLDtkWith(projectJSON, "Level_0", tilemap.LDtkOptions{
+		LoadExternalLevel: func(string) ([]byte, error) {
+			return []byte(`{"identifier":"Level_0","pxWid":32,"pxHei":16,"layerInstances":[{"__identifier":"Bad","__type":"Tiles","__cWid":-4,"__cHei":1}]}`), nil
+		},
+	})
+	if le, ok := loaderr.As(err); !ok || le.File != "world/Level_0.ldtkl" || le.Field != "layerInstances[0].__cWid" {
+		t.Fatalf("invalid .ldtkl layer error = %v (loaderr=%+v), want File=world/Level_0.ldtkl Field=layerInstances[0].__cWid", err, le)
+	}
+
+	// externalLevels: true with null layerInstances and missing externalRelPath reports actionable error.
+	missingRel := []byte(`{"defaultGridSize":16,"externalLevels":true,"levels":[{"identifier":"L0","pxWid":16,"pxHei":16,"layerInstances":null}]}`)
+	_, err = tilemap.LoadLDtkWith(missingRel, "L0", opts)
+	if le, ok := loaderr.As(err); !ok || le.Field != "levels[0].externalRelPath" || le.Fix == "" {
+		t.Fatalf("missing externalRelPath error = %v (loaderr=%+v), want field levels[0].externalRelPath", err, le)
+	}
+}
+
+func TestLoadLDtkBackgroundAndLayerParallax(t *testing.T) {
+	raw := []byte(`{
+		"defaultGridSize": 16,
+		"defaultLevelBgColor": "#102030",
+		"defs": {
+			"tilesets": [
+				{"uid": 1, "identifier": "Tiles", "relPath": "tiles.png", "pxWid": 32, "pxHei": 16, "tileGridSize": 16, "__cWid": 2, "__cHei": 1}
+			],
+			"layers": [
+				{"uid": 10, "identifier": "SkyTiles", "type": "Tiles", "gridSize": 16, "parallaxFactorX": 0.5, "parallaxFactorY": 0.25, "parallaxScaling": true},
+				{"uid": 11, "identifier": "FixedLayer", "type": "Tiles", "gridSize": 16, "parallaxFactorX": 1.0, "parallaxFactorY": 0.0, "parallaxScaling": false},
+				{"uid": 12, "identifier": "ForegroundEntities", "type": "Entities", "gridSize": 16, "parallaxFactorX": -0.5, "parallaxFactorY": 0.5}
+			]
+		},
+		"levels": [
+			{
+				"identifier": "BgLevel",
+				"uid": 0,
+				"pxWid": 64,
+				"pxHei": 48,
+				"bgRelPath": "bg/sky.png",
+				"bgColor": "#112233",
+				"__bgColor": "#112233",
+				"bgPivotX": 0.5,
+				"bgPivotY": 0.25,
+				"__bgPos": {
+					"topLeftPx": [10, 20],
+					"scale": [2, 1.5],
+					"cropRect": [4, 8, 32, 24]
+				},
+				"layerInstances": [
+					{
+						"__identifier": "ForegroundEntities",
+						"__type": "Entities",
+						"__cWid": 4,
+						"__cHei": 3,
+						"__gridSize": 16,
+						"__opacity": 1,
+						"layerDefUid": 12,
+						"visible": true,
+						"entityInstances": [
+							{"__identifier": "Marker", "iid": "m-1", "px": [0, 0], "width": 0, "height": 0}
+						]
+					},
+					{
+						"__identifier": "FixedLayer",
+						"__type": "Tiles",
+						"__cWid": 4,
+						"__cHei": 3,
+						"__gridSize": 16,
+						"__opacity": 1,
+						"__tilesetDefUid": 1,
+						"layerDefUid": 11,
+						"visible": true,
+						"gridTiles": [{"px": [0, 0], "src": [16, 0], "f": 0, "t": 1}]
+					},
+					{
+						"__identifier": "SkyTiles",
+						"__type": "Tiles",
+						"__cWid": 4,
+						"__cHei": 3,
+						"__gridSize": 16,
+						"__opacity": 1,
+						"__tilesetDefUid": 1,
+						"layerDefUid": 10,
+						"visible": true,
+						"gridTiles": [{"px": [0, 0], "src": [0, 0], "f": 0, "t": 0}]
+					}
+				]
+			}
+		]
+	}`)
+
+	resolve := func(rel string) core.ImageSource { return core.ImageSource{URI: "asset:" + rel} }
+	m, err := tilemap.LoadLDtk(raw, "BgLevel", resolve)
+	if err != nil {
+		t.Fatalf("LoadLDtk: %v", err)
+	}
+
+	if m.BackgroundColor != core.RGB(0x112233) {
+		t.Fatalf("BackgroundColor = %#08x, want %#08x", uint32(m.BackgroundColor), uint32(core.RGB(0x112233)))
+	}
+	if len(m.ImageLayers) != 1 {
+		t.Fatalf("len(ImageLayers) = %d, want 1", len(m.ImageLayers))
+	}
+	bg := m.ImageLayers[0]
+	if bg.Image.URI != "asset:bg/sky.png" ||
+		bg.OffsetX != 10 || bg.OffsetY != 20 ||
+		bg.SourceX != 4 || bg.SourceY != 8 || bg.SourceWidth != 32 || bg.SourceHeight != 24 ||
+		bg.Width != 64 || bg.Height != 36 || !bg.Visible || bg.Opacity != 1 {
+		t.Fatalf("bg ImageLayer = %+v", bg)
+	}
+	if c, ok := bg.Properties.Color("bgColor"); !ok || c != core.RGB(0x112233) {
+		t.Fatalf("bg.Properties.Color(bgColor) = (%#08x, %v)", uint32(c), ok)
+	}
+	if px, ok := bg.Properties.Float("bgPivotX"); !ok || px != 0.5 {
+		t.Fatalf("bgPivotX = (%v, %v), want (0.5, true)", px, ok)
+	}
+	if py, ok := bg.Properties.Float("bgPivotY"); !ok || py != 0.25 {
+		t.Fatalf("bgPivotY = (%v, %v), want (0.25, true)", py, ok)
+	}
+
+	// Verify layer parallax mapping (LDtk factor f -> tilemap parallax 1 - f).
+	sky := m.Layer("SkyTiles")
+	if sky == nil || sky.ParallaxX != 0.5 || sky.ParallaxY != 0.75 || !sky.HasParallax {
+		t.Fatalf("SkyTiles parallax = %+v, want (0.5, 0.75, true)", sky)
+	}
+	if ps, ok := sky.Properties.Bool("parallaxScaling"); !ok || !ps {
+		t.Fatalf("SkyTiles parallaxScaling = (%v, %v), want (true, true)", ps, ok)
+	}
+	fixed := m.Layer("FixedLayer")
+	if fixed == nil || fixed.ParallaxX != 0 || fixed.ParallaxY != 1 || !fixed.HasParallax {
+		t.Fatalf("FixedLayer parallax = %+v, want (0, 1, true)", fixed)
+	}
+	if ps, ok := fixed.Properties.Bool("parallaxScaling"); !ok || ps {
+		t.Fatalf("FixedLayer parallaxScaling = (%v, %v), want (false, true)", ps, ok)
+	}
+	fgEnt := m.ObjectLayer("ForegroundEntities")
+	if fgEnt == nil || fgEnt.ParallaxX != 1.5 || fgEnt.ParallaxY != 0.5 || !fgEnt.HasParallax {
+		t.Fatalf("ForegroundEntities parallax = %+v, want (1.5, 0.5, true)", fgEnt)
+	}
+
+	// Verify exact draw ops: background ImageLayer draws first with cropped source rect,
+	// then SkyTiles and FixedLayer shift by cam * (1 - parallax) = cam * ldtkParallaxFactor.
+	bgImg := core.ImageSource{URI: "asset:bg/sky.png"}
+	tilesImg := core.ImageSource{URI: "asset:tiles.png"}
+	cam := &tilemap.Camera{X: 100, Y: 40, Width: 400, Height: 400}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.View{Children: []core.Node{
+			core.Canvas{TestID: "ldtk", Style: core.Style{Width: core.Pt(400), Height: core.Pt(400)}, Draw: func(d *core.Drawing, _ core.Size) {
+				m.Draw(d, cam)
+			}},
+			core.Canvas{TestID: "want", Style: core.Style{Width: core.Pt(400), Height: core.Pt(400)}, Draw: func(d *core.Drawing, _ core.Size) {
+				// Bottom background image layer with cropRect=(4,8,32,24) scaled by (2,1.5) -> (64,36) at (10,20).
+				d.DrawImageFrom(bgImg, 4, 8, 32, 24, 10, 20, 64, 36)
+				// SkyTiles: parallax (0.5, 0.75) -> offset += (100*0.5, 40*0.25) = (50, 10).
+				d.DrawImageFrom(tilesImg, 0, 0, 16, 16, 50, 10, 16, 16)
+				// FixedLayer: parallax (0, 1) -> offset += (100*1, 40*0) = (100, 0).
+				d.DrawImageFrom(tilesImg, 16, 0, 16, 16, 100, 0, 16, 16)
+			}},
+		}}
+	})
+	sameOps(t, app.Find("ldtk").Ops, app.Find("want").Ops)
+}
+
+func TestLoadLDtkEntityIIDAndEntityRef(t *testing.T) {
+	raw := []byte(`{
+		"defaultGridSize": 16,
+		"worldLayout": "Free",
+		"levels": [
+			{
+				"identifier": "RoomA",
+				"iid": "lvl-a",
+				"uid": 1,
+				"worldX": 0,
+				"worldY": 0,
+				"pxWid": 64,
+				"pxHei": 64,
+				"layerInstances": [
+					{
+						"__identifier": "Entities",
+						"__type": "Entities",
+						"__cWid": 4,
+						"__cHei": 4,
+						"__gridSize": 16,
+						"__opacity": 1,
+						"visible": true,
+						"entityInstances": [
+							{
+								"__identifier": "Switch",
+								"iid": "sw-1",
+								"px": [16, 16],
+								"width": 16,
+								"height": 16,
+								"fieldInstances": [
+									{
+										"__identifier": "target",
+										"__type": "EntityRef",
+										"__value": {"entityIid": "door-1", "layerIid": "lay-b", "levelIid": "lvl-b", "worldIid": "wld-1"}
+									},
+									{
+										"__identifier": "patrol",
+										"__type": "Array<EntityRef>",
+										"__value": [
+											{"entityIid": "wp-1", "layerIid": "lay-a", "levelIid": "lvl-a", "worldIid": "wld-1"},
+											{"entityIid": "door-1", "layerIid": "lay-b", "levelIid": "lvl-b", "worldIid": "wld-1"}
+										]
+									},
+									{
+										"__identifier": "optionalRef",
+										"__type": "EntityRef",
+										"__value": null
+									}
+								]
+							},
+							{
+								"__identifier": "Waypoint",
+								"iid": "wp-1",
+								"px": [48, 16],
+								"width": 0,
+								"height": 0,
+								"fieldInstances": []
+							}
+						]
+					}
+				]
+			},
+			{
+				"identifier": "RoomB",
+				"iid": "lvl-b",
+				"uid": 2,
+				"worldX": 64,
+				"worldY": 0,
+				"pxWid": 64,
+				"pxHei": 64,
+				"layerInstances": [
+					{
+						"__identifier": "Entities",
+						"__type": "Entities",
+						"__cWid": 4,
+						"__cHei": 4,
+						"__gridSize": 16,
+						"__opacity": 1,
+						"visible": true,
+						"entityInstances": [
+							{
+								"__identifier": "Door",
+								"iid": "door-1",
+								"px": [0, 32],
+								"width": 16,
+								"height": 32,
+								"fieldInstances": []
+							}
+						]
+					}
+				]
+			}
+		]
+	}`)
+
+	world, err := tilemap.LoadLDtkWorld(raw, "", nil)
+	if err != nil {
+		t.Fatalf("LoadLDtkWorld: %v", err)
+	}
+	if lvl := world.LevelByIID("lvl-b"); lvl == nil || lvl.ID != "RoomB" {
+		t.Fatalf("LevelByIID(lvl-b) = %+v, want RoomB", lvl)
+	}
+	if world.LevelByIID("") != nil || world.LevelByIID("missing") != nil {
+		t.Fatal("LevelByIID should return nil for empty/missing IID")
+	}
+
+	stream := tilemap.NewWorldStream(tilemap.WorldStreamConfig{World: world})
+	stream.Update(core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 128, Height: 64}})
+
+	roomA := stream.Map("RoomA")
+	sw := roomA.ObjectByIID("sw-1")
+	if sw == nil || sw.IID != "sw-1" || sw.Name != "Switch" {
+		t.Fatalf("roomA.ObjectByIID(sw-1) = %+v", sw)
+	}
+	if roomA.ObjectByIID("") != nil || roomA.ObjectByIID("door-1") != nil {
+		t.Fatal("roomA.ObjectByIID returned unexpected object")
+	}
+
+	ref, ok := sw.Properties.EntityRef("target")
+	wantRef := tilemap.EntityRef{EntityIID: "door-1", LayerIID: "lay-b", LevelIID: "lvl-b", WorldIID: "wld-1"}
+	if !ok || ref != wantRef {
+		t.Fatalf("target EntityRef = (%+v, %v), want (%+v, true)", ref, ok, wantRef)
+	}
+	if _, ok := sw.Properties.EntityRef("optionalRef"); ok {
+		t.Fatal("null optionalRef should not return ok=true from EntityRef")
+	}
+
+	patrol, ok := sw.Properties.EntityRefs("patrol")
+	if !ok || len(patrol) != 2 || patrol[0].EntityIID != "wp-1" || patrol[1].EntityIID != "door-1" {
+		t.Fatalf("patrol EntityRefs = (%+v, %v)", patrol, ok)
+	}
+
+	// Resolve cross-level EntityRef via WorldStream.ObjectByIID.
+	door, doorLvl, doorMap := stream.ObjectByIID(ref.EntityIID)
+	if door == nil || door.Name != "Door" || door.IID != "door-1" || doorLvl == nil || doorLvl.ID != "RoomB" || doorMap == nil || doorMap.Origin != (core.Point{X: 64, Y: 0}) {
+		t.Fatalf("stream.ObjectByIID(door-1) = (%+v, %+v, %+v)", door, doorLvl, doorMap)
+	}
+	if o, l, m := stream.ObjectByIID("missing"); o != nil || l != nil || m != nil {
+		t.Fatalf("stream.ObjectByIID(missing) = (%v, %v, %v), want nil", o, l, m)
+	}
+}
+
+func TestLoadLDtkTileAlpha(t *testing.T) {
+	raw := []byte(`{
+		"defaultGridSize": 16,
+		"defs": {
+			"tilesets": [
+				{"uid": 1, "identifier": "Tiles", "relPath": "tiles.png", "pxWid": 32, "pxHei": 16, "tileGridSize": 16, "__cWid": 2, "__cHei": 1}
+			]
+		},
+		"levels": [
+			{
+				"identifier": "AlphaLevel",
+				"uid": 0,
+				"pxWid": 64,
+				"pxHei": 16,
+				"layerInstances": [
+					{
+						"__identifier": "Mist",
+						"__type": "AutoLayer",
+						"__cWid": 4,
+						"__cHei": 1,
+						"__gridSize": 16,
+						"__opacity": 0.5,
+						"__tilesetDefUid": 1,
+						"visible": true,
+						"autoLayerTiles": [
+							{"px": [0, 0], "src": [0, 0], "f": 0, "t": 0, "a": 1.0},
+							{"px": [16, 0], "src": [16, 0], "f": 0, "t": 1, "a": 0.5},
+							{"px": [32, 0], "src": [0, 0], "f": 0, "t": 0, "a": 0.0},
+							{"px": [48, 0], "src": [16, 0], "f": 0, "t": 1},
+							{"px": [0, 0], "src": [16, 0], "f": 0, "t": 1, "a": 0.4}
+						]
+					}
+				]
+			}
+		]
+	}`)
+
+	px := image.NewRGBA(image.Rect(0, 0, 32, 16))
+	for y := range 16 {
+		for x := range 32 {
+			px.SetRGBA(x, y, color.RGBA{R: 200, G: 100, B: 40, A: 255})
+		}
+	}
+	img := core.ImageSource{URI: "asset:tiles.png", Pixels: px}
+	m, err := tilemap.LoadLDtk(raw, "AlphaLevel", func(string) core.ImageSource { return img })
+	if err != nil {
+		t.Fatalf("LoadLDtk: %v", err)
+	}
+	if len(m.Layers) != 2 || m.Layers[0].Name != "Mist" || m.Layers[1].Name != "Mist#2" {
+		t.Fatalf("Layers = %+v, want [Mist, Mist#2]", m.Layers)
+	}
+	if got := m.Layers[0].TileAlphaAt(0, 0); got != 1 {
+		t.Fatalf("Mist(0,0) alpha = %v, want 1", got)
+	}
+	if got := m.Layers[0].TileAlphaAt(1, 0); got != 0.5 {
+		t.Fatalf("Mist(1,0) alpha = %v, want 0.5", got)
+	}
+	if got := m.Layers[0].TileAlphaAt(2, 0); got != 0 {
+		t.Fatalf("Mist(2,0) alpha = %v, want 0", got)
+	}
+	if got := m.Layers[0].TileAlphaAt(3, 0); got != 1 {
+		t.Fatalf("Mist(3,0) alpha = %v, want 1 (default)", got)
+	}
+	if got := m.Layers[1].TileAlphaAt(0, 0); got != 0.4 {
+		t.Fatalf("Mist#2(0,0) alpha = %v, want 0.4", got)
+	}
+
+	// Verify exact live draw ops: layer Opacity=0.5 combines multiplicatively with tile alpha (0.5*0.5=0.25, 0.5*0.4=0.2), and alpha=0 is skipped.
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.View{Children: []core.Node{
+			core.Canvas{TestID: "ldtk", Style: core.Style{Width: core.Pt(64), Height: core.Pt(16)}, Draw: func(d *core.Drawing, _ core.Size) {
+				m.Draw(d, nil)
+			}},
+			core.Canvas{TestID: "want", Style: core.Style{Width: core.Pt(64), Height: core.Pt(16)}, Draw: func(d *core.Drawing, _ core.Size) {
+				// Mist (opacity 0.5):
+				// (0,0) a=1 -> layer alpha 0.5
+				d.Save().SetAlpha(0.5)
+				d.DrawImageFrom(img, 0, 0, 16, 16, 0, 0, 16, 16)
+				// (1,0) a=0.5 -> combined alpha 0.25
+				d.Save().SetAlpha(0.25)
+				d.DrawImageFrom(img, 16, 0, 16, 16, 16, 0, 16, 16)
+				d.Restore()
+				// (2,0) a=0 -> skipped
+				// (3,0) a=1 -> restored layer alpha 0.5
+				d.DrawImageFrom(img, 16, 0, 16, 16, 48, 0, 16, 16)
+				d.Restore()
+				// Mist#2 (opacity 0.5): (0,0) a=0.4 -> combined alpha 0.2
+				d.Save().SetAlpha(0.2)
+				d.DrawImageFrom(img, 16, 0, 16, 16, 0, 0, 16, 16)
+				d.Restore()
+			}},
+		}}
+	})
+	sameOps(t, app.Find("ldtk").Ops, app.Find("want").Ops)
+
+	// Verify CacheStaticLayer bakes per-tile alpha into RGBA pixels.
+	rgba, _, err := m.CacheStaticLayer(0, nil)
+	if err != nil {
+		t.Fatalf("CacheStaticLayer: %v", err)
+	}
+	if a := rgba.RGBAAt(2, 2).A; a != 255 {
+		t.Fatalf("cached (0,0) alpha = %d, want 255", a)
+	}
+	if a := rgba.RGBAAt(18, 2).A; a < 126 || a > 129 {
+		t.Fatalf("cached (1,0) alpha = %d, want ~128", a)
+	}
+	if a := rgba.RGBAAt(34, 2).A; a != 0 {
+		t.Fatalf("cached (2,0) alpha = %d, want 0 (transparent)", a)
+	}
+
+	// Verify SetAtlasBatching(true) and YSort also honor per-tile alpha.
+	m.ClearLayerCache(0)
+	m.SetAtlasBatching(true)
+	var dBatched core.Drawing
+	m.DrawLayer(&dBatched, &m.Layers[0], nil)
+	hasAlphaQuarter := false
+	for _, op := range dBatched.Ops {
+		if op.Kind == core.DrawAlpha && op.A == 0.25 {
+			hasAlphaQuarter = true
+			break
+		}
+	}
+	if !hasAlphaQuarter {
+		t.Fatalf("atlas-batched draw with TileAlphas did not emit SetAlpha(0.25): %+v", dBatched.Ops)
+	}
+
+	m.SetAtlasBatching(false)
+	m.Layers[0].YSort = true
+	var dYSort core.Drawing
+	m.DrawLayer(&dYSort, &m.Layers[0], nil)
+	hasAlphaQuarter = false
+	for _, op := range dYSort.Ops {
+		if op.Kind == core.DrawAlpha && op.A == 0.25 {
+			hasAlphaQuarter = true
+			break
+		}
+	}
+	if !hasAlphaQuarter {
+		t.Fatalf("YSort draw with TileAlphas did not emit SetAlpha(0.25): %+v", dYSort.Ops)
 	}
 }
