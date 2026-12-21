@@ -32,6 +32,9 @@ import (
 // AttachmentKey is the scene3d.Node attachment under which Build stores the *Drawable of each node that draws geometry, so code that holds a node, such as an editor's picking, can find what it draws with scene3d.AttachmentAs.
 const AttachmentKey = "scenemodel.drawable"
 
+// ExtrasAttachmentKey is the scene3d.Node attachment holding a node's glTF extras as a json.RawMessage. Build stores the extras of each glTF model node on the scene node it builds for it, and ExportGLB with ExportOptions.NodeExtras writes the attachment as the extras of the node's glTF node, so code that builds or edits a scene can attach metadata, such as a gameplay role, that survives export and load.
+const ExtrasAttachmentKey = "scenemodel.extras"
+
 // Decal is a scene object's projected texture, from ObjectDoc.Decal. Renderer projects Value onto the parts of every drawn receiver whose layer matches Value.LayerMask, placing the box from Node's current world transform, so game code moves a decal by moving Node and fades it through Value.Opacity or Value.Albedo.
 type Decal struct {
 	// Node is the scene object's node; the decal is not drawn while Node or an ancestor is hidden or disabled.
@@ -2508,9 +2511,14 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 		}
 		at = scene3d.NewNode(gn.Name)
 		at.Local = gn.Transform()
+		// A KHR_node_visibility hidden node starts hidden with its subtree; a node built on the object's own node keeps the object's visibility instead.
+		at.Visible = !gn.Hidden
 		if err := n.AddChild(at); err != nil {
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
 		}
+	}
+	if len(gn.Extras) > 0 {
+		at.SetAttachment(ExtrasAttachmentKey, slices.Clone(gn.Extras))
 	}
 	if g.modelLights && gn.Light >= 0 && gn.Light < len(g.doc.Lights) {
 		gl := g.doc.Lights[gn.Light]
