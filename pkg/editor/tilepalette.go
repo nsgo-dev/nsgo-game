@@ -23,7 +23,8 @@ type paletteFileImageCache struct {
 	filesRev  uint64
 	assetsRev uint64
 	resolver  sceneformat.AssetResolver
-	data      []byte
+	img       core.ImageSource
+	err       error
 	diskReads uint64
 }
 
@@ -41,23 +42,21 @@ func sameAssetResolver(a, b sceneformat.AssetResolver) bool {
 	return a == b
 }
 
-func (e *Editor) cachedPaletteFileImage(uri string, fr sceneformat.FileResolver) []byte {
+// cachedPaletteImage returns what load returns for the tileset image at uri, calling it again only once uri, the editor's files or assets revision, or its Resolver has changed.
+func (e *Editor) cachedPaletteImage(uri string, load func(string) (core.ImageSource, error)) (core.ImageSource, error) {
 	c := &e.paletteImgCache
 	if c.valid && c.uri == uri && c.filesRev == e.filesRev && c.assetsRev == e.assetsRev && sameAssetResolver(c.resolver, e.Resolver) {
-		return c.data
+		return c.img, c.err
 	}
 	c.diskReads++
-	data, err := fr.ReadFile(uri)
-	if err != nil {
-		data = nil
-	}
+	img, err := load(uri)
 	c.valid = true
 	c.uri = uri
 	c.filesRev = e.filesRev
 	c.assetsRev = e.assetsRev
 	c.resolver = e.Resolver
-	c.data = data
-	return data
+	c.img, c.err = img, err
+	return img, err
 }
 
 // TilePalette is what the tile palette shows for the active layer: the tiles of the tileset its inline tilemap names, in tile ID order, or, when there are none to pick, why.
@@ -226,14 +225,17 @@ func (e *Editor) layeredPalette(p TilePalette, tm *sceneformat.TilemapDoc) TileP
 		}
 		img = atlas.Image
 	} else if ir, ok := e.Resolver.(sceneformat.ImageResolver); ok {
-		if img, err = ir.Image(doc.Image); err != nil {
+		if img, err = e.cachedPaletteImage(doc.Image, ir.Image); err != nil {
 			p.Message = e.T("tilePaletteExtra.imageResolveErr", l10n.Param("tileset", strconv.Quote(tm.TilesetFile)), l10n.Param("image", strconv.Quote(doc.Image)), l10n.Param("err", err))
 			return p
 		}
 	} else if fr, ok := e.Resolver.(sceneformat.FileResolver); ok {
-		if data := e.cachedPaletteFileImage(doc.Image, fr); len(data) > 0 {
-			img = core.ImageSource{URI: doc.Image, Data: data}
-		}
+		img, _ = e.cachedPaletteImage(doc.Image, func(uri string) (core.ImageSource, error) {
+			if data, err := fr.ReadFile(uri); err == nil && len(data) > 0 {
+				return core.ImageSource{URI: uri, Data: data}, nil
+			}
+			return core.ImageSource{URI: uri}, nil
+		})
 	}
 	metaByID := make(map[int]tilemap.TileDoc, len(doc.Tiles))
 	for _, td := range doc.Tiles {

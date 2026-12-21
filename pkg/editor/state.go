@@ -1017,7 +1017,7 @@ type Editor struct {
 	tileReviewSeq uint64
 	// sketch holds the session-only viewport sketch layer, confirmation hold, reading card, and post-sketch review state.
 	sketch sketchState
-	// paletteImgCache caches FileResolver-loaded tileset images across TilePalette() calls so 60 Hz rev bumps avoid disk reads.
+	// paletteImgCache caches the tileset image TilePalette() loads through the Resolver's ImageResolver or FileResolver, so 60 Hz rev bumps avoid disk reads.
 	paletteImgCache paletteFileImageCache
 	// inspectAssetFile prefers the selected asset's import settings in InspectorView over SelectedID after selecting an asset in FilesView.
 	inspectAssetFile bool
