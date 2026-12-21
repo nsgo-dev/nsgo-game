@@ -27,7 +27,7 @@ const FormatVersion = 1
 // DefaultLimit is the regression allowed for each metric, in percent, in a Baseline made by NewBaseline.
 const DefaultLimit = 25
 
-// Metrics are one benchmark's per-operation costs: the median of the runs measured, or the stored baseline.
+// Metrics are one benchmark's per-operation costs (the median of the runs measured, or the stored baseline) plus optional steady-state frame GC-pause and allocation ceilings/measurements.
 type Metrics struct {
 	// NsPerOp is the time per operation in nanoseconds.
 	NsPerOp float64
@@ -35,6 +35,27 @@ type Metrics struct {
 	BytesPerOp float64
 	// AllocsPerOp is the number of allocations per operation.
 	AllocsPerOp float64
+	// P99GCPauseUs is the 99th-percentile GC STW pause in microseconds (optional absolute cap in a baseline, or measured value from a run).
+	P99GCPauseUs *float64
+	// MaxGCPauseUs is the maximum GC STW pause in microseconds (optional absolute cap in a baseline, or measured value from a run).
+	MaxGCPauseUs *float64
+	// MaxAllocsPerFrame is the steady-state allocations per frame (optional absolute cap in a baseline, or measured value from a run).
+	MaxAllocsPerFrame *float64
+}
+
+// FrameBudget sets optional absolute ceilings for steady-state multi-frame GC pauses and allocations.
+// Any nil field leaves that metric unbounded unless overridden on an individual benchmark entry.
+type FrameBudget struct {
+	// P99GCPauseUs is the maximum allowed 99th-percentile GC STW pause in microseconds.
+	P99GCPauseUs *float64
+	// MaxGCPauseUs is the maximum allowed single GC STW pause in microseconds.
+	MaxGCPauseUs *float64
+	// MaxAllocsPerFrame is the maximum allowed steady-state allocations per frame.
+	MaxAllocsPerFrame *float64
+}
+
+func (fb *FrameBudget) empty() bool {
+	return fb == nil || (fb.P99GCPauseUs == nil && fb.MaxGCPauseUs == nil && fb.MaxAllocsPerFrame == nil)
 }
 
 // Limits are how much each metric may grow over its baseline, in percent, before a benchmark counts as regressed.
@@ -57,6 +78,8 @@ type Baseline struct {
 	CPU string
 	// Limits are the allowed regressions.
 	Limits Limits
+	// FrameBudget sets optional baseline-wide steady-state GC-pause and allocation ceilings.
+	FrameBudget *FrameBudget
 	// Benchmarks are the baseline metrics by benchmark name.
 	Benchmarks map[string]Metrics
 }
@@ -89,6 +112,23 @@ func (b *Baseline) Validate() error {
 			return loaderr.Errorf("max_regression_pct."+l.name, fmt.Sprintf("set max_regression_pct.%s to a finite positive percentage such as %d", l.name, DefaultLimit), "bench: max_regression_pct %s must be a positive number, not %v", l.name, l.value)
 		}
 	}
+	if b.FrameBudget != nil {
+		if b.FrameBudget.empty() {
+			return loaderr.Errorf("frame_budget", "set at least one of p99_gc_pause_us, max_gc_pause_us, or max_allocs_per_frame in frame_budget, or omit frame_budget", "bench: frame_budget must set at least one ceiling")
+		}
+		for _, f := range []struct {
+			key string
+			v   *float64
+		}{
+			{"p99_gc_pause_us", b.FrameBudget.P99GCPauseUs},
+			{"max_gc_pause_us", b.FrameBudget.MaxGCPauseUs},
+			{"max_allocs_per_frame", b.FrameBudget.MaxAllocsPerFrame},
+		} {
+			if f.v != nil && (!(*f.v >= 0) || math.IsInf(*f.v, 0)) {
+				return loaderr.Errorf("frame_budget."+f.key, "set each frame_budget ceiling to a finite number >= 0", "bench: frame_budget %s must be a finite number of at least 0", f.key)
+			}
+		}
+	}
 	names := make([]string, 0, len(b.Benchmarks))
 	for name := range b.Benchmarks {
 		names = append(names, name)
@@ -107,44 +147,104 @@ func (b *Baseline) Validate() error {
 				return loaderr.Errorf("benchmarks."+name+"."+f.key, "set each benchmark metric to a finite number >= 0", "bench: benchmark %s has a metric that is not a finite number of at least 0", name)
 			}
 		}
+		for _, f := range []struct {
+			key string
+			v   *float64
+		}{
+			{"p99_gc_pause_us", m.P99GCPauseUs},
+			{"max_gc_pause_us", m.MaxGCPauseUs},
+			{"max_allocs_per_frame", m.MaxAllocsPerFrame},
+		} {
+			if f.v != nil && (!(*f.v >= 0) || math.IsInf(*f.v, 0)) {
+				return loaderr.Errorf("benchmarks."+name+"."+f.key, "set each benchmark metric to a finite number >= 0", "bench: benchmark %s has a metric that is not a finite number of at least 0", name)
+			}
+		}
 	}
 	return nil
 }
 
-// Update sets the baseline of every benchmark in run to its measured metrics, leaving the others as they were, and records run's CPU as the baseline's, "" when run does not name one. Record every benchmark of a baseline on one machine, since the CPU stands for all of them.
+// Update sets the baseline of every benchmark in run to its measured metrics, leaving the others as they were, and records run's CPU as the baseline's, "" when run does not name one. Existing per-benchmark GC-pause and frame-allocation ceilings are preserved. Record every benchmark of a baseline on one machine, since the CPU stands for all of them.
 func (b *Baseline) Update(run Run) {
 	if b.Benchmarks == nil {
 		b.Benchmarks = make(map[string]Metrics, len(run.Benchmarks))
 	}
 	for name, m := range run.Benchmarks {
-		b.Benchmarks[name] = m
+		prev, existed := b.Benchmarks[name]
+		next := Metrics{
+			NsPerOp:           m.NsPerOp,
+			BytesPerOp:        m.BytesPerOp,
+			AllocsPerOp:       m.AllocsPerOp,
+			P99GCPauseUs:      cloneFloatPtr(m.P99GCPauseUs),
+			MaxGCPauseUs:      cloneFloatPtr(m.MaxGCPauseUs),
+			MaxAllocsPerFrame: cloneFloatPtr(m.MaxAllocsPerFrame),
+		}
+		if existed {
+			if prev.P99GCPauseUs != nil {
+				next.P99GCPauseUs = cloneFloatPtr(prev.P99GCPauseUs)
+			}
+			if prev.MaxGCPauseUs != nil {
+				next.MaxGCPauseUs = cloneFloatPtr(prev.MaxGCPauseUs)
+			}
+			if prev.MaxAllocsPerFrame != nil {
+				next.MaxAllocsPerFrame = cloneFloatPtr(prev.MaxAllocsPerFrame)
+			}
+		}
+		b.Benchmarks[name] = next
 	}
 	b.CPU = run.CPU
 }
 
-// baselineDoc is the YAML form of a Baseline. Field order is the key order Encode writes. Limits and every metric are pointers so a missing key is refused instead of read as 0.
-type baselineDoc struct {
-	Version    int                    `yaml:"version"`
-	Note       string                 `yaml:"note,omitempty"`
-	CPU        string                 `yaml:"cpu,omitempty"`
-	Limits     *metricsDoc            `yaml:"max_regression_pct"`
-	Benchmarks map[string]*metricsDoc `yaml:"benchmarks"`
+func cloneFloatPtr(p *float64) *float64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
-// metricsDoc is the YAML form of Metrics and of Limits, which name the same three metrics.
-type metricsDoc struct {
+// baselineDoc is the YAML form of a Baseline. Field order is the key order Encode writes. Limits and every required metric are pointers so a missing key is refused instead of read as 0.
+type baselineDoc struct {
+	Version     int                    `yaml:"version"`
+	Note        string                 `yaml:"note,omitempty"`
+	CPU         string                 `yaml:"cpu,omitempty"`
+	Limits      *limitsDoc             `yaml:"max_regression_pct"`
+	FrameBudget *frameBudgetDoc        `yaml:"frame_budget,omitempty"`
+	Benchmarks  map[string]*metricsDoc `yaml:"benchmarks"`
+}
+
+// limitsDoc is the YAML form of Limits.
+type limitsDoc struct {
 	NsPerOp     *float64 `yaml:"ns_per_op"`
 	BytesPerOp  *float64 `yaml:"bytes_per_op"`
 	AllocsPerOp *float64 `yaml:"allocs_per_op"`
 }
 
-// MarshalYAML writes the metrics as a one-line flow mapping with each number in plain decimal, so 3500000 is not written as 3.5e+06 and a hand-written file survives a load and save unchanged.
-func (m metricsDoc) MarshalYAML() (any, error) {
+// frameBudgetDoc is the YAML form of FrameBudget.
+type frameBudgetDoc struct {
+	P99GCPauseUs      *float64 `yaml:"p99_gc_pause_us,omitempty"`
+	MaxGCPauseUs      *float64 `yaml:"max_gc_pause_us,omitempty"`
+	MaxAllocsPerFrame *float64 `yaml:"max_allocs_per_frame,omitempty"`
+}
+
+// metricsDoc is the YAML form of Metrics.
+type metricsDoc struct {
+	NsPerOp           *float64 `yaml:"ns_per_op"`
+	BytesPerOp        *float64 `yaml:"bytes_per_op"`
+	AllocsPerOp       *float64 `yaml:"allocs_per_op"`
+	P99GCPauseUs      *float64 `yaml:"p99_gc_pause_us,omitempty"`
+	MaxGCPauseUs      *float64 `yaml:"max_gc_pause_us,omitempty"`
+	MaxAllocsPerFrame *float64 `yaml:"max_allocs_per_frame,omitempty"`
+}
+
+func marshalFlowMetrics(fields []struct {
+	key   string
+	value *float64
+}) (*yaml.Node, error) {
 	n := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Style: yaml.FlowStyle}
-	for _, f := range []struct {
-		key   string
-		value *float64
-	}{{"ns_per_op", m.NsPerOp}, {"bytes_per_op", m.BytesPerOp}, {"allocs_per_op", m.AllocsPerOp}} {
+	for _, f := range fields {
+		if f.value == nil {
+			continue
+		}
 		v := *f.value
 		if v == 0 {
 			v = 0 // negative zero reads back as 0
@@ -156,9 +256,86 @@ func (m metricsDoc) MarshalYAML() (any, error) {
 	return n, nil
 }
 
+// MarshalYAML writes the limits as a one-line flow mapping with plain decimal numbers.
+func (l limitsDoc) MarshalYAML() (any, error) {
+	return marshalFlowMetrics([]struct {
+		key   string
+		value *float64
+	}{
+		{"ns_per_op", l.NsPerOp},
+		{"bytes_per_op", l.BytesPerOp},
+		{"allocs_per_op", l.AllocsPerOp},
+	})
+}
+
+// MarshalYAML writes the frame budget ceilings as a one-line flow mapping with plain decimal numbers.
+func (fb frameBudgetDoc) MarshalYAML() (any, error) {
+	return marshalFlowMetrics([]struct {
+		key   string
+		value *float64
+	}{
+		{"p99_gc_pause_us", fb.P99GCPauseUs},
+		{"max_gc_pause_us", fb.MaxGCPauseUs},
+		{"max_allocs_per_frame", fb.MaxAllocsPerFrame},
+	})
+}
+
+// MarshalYAML writes the metrics as a one-line flow mapping with each number in plain decimal, so 3500000 is not written as 3.5e+06 and a hand-written file survives a load and save unchanged.
+func (m metricsDoc) MarshalYAML() (any, error) {
+	return marshalFlowMetrics([]struct {
+		key   string
+		value *float64
+	}{
+		{"ns_per_op", m.NsPerOp},
+		{"bytes_per_op", m.BytesPerOp},
+		{"allocs_per_op", m.AllocsPerOp},
+		{"p99_gc_pause_us", m.P99GCPauseUs},
+		{"max_gc_pause_us", m.MaxGCPauseUs},
+		{"max_allocs_per_frame", m.MaxAllocsPerFrame},
+	})
+}
+
+func docOfLimits(l Limits) *limitsDoc {
+	ns, bytes, allocs := l.NsPerOp, l.BytesPerOp, l.AllocsPerOp
+	return &limitsDoc{NsPerOp: &ns, BytesPerOp: &bytes, AllocsPerOp: &allocs}
+}
+
+func docOfFrameBudget(fb *FrameBudget) *frameBudgetDoc {
+	if fb == nil {
+		return nil
+	}
+	return &frameBudgetDoc{
+		P99GCPauseUs:      cloneFloatPtr(fb.P99GCPauseUs),
+		MaxGCPauseUs:      cloneFloatPtr(fb.MaxGCPauseUs),
+		MaxAllocsPerFrame: cloneFloatPtr(fb.MaxAllocsPerFrame),
+	}
+}
+
 func docOf(m Metrics) *metricsDoc {
 	ns, bytes, allocs := m.NsPerOp, m.BytesPerOp, m.AllocsPerOp
-	return &metricsDoc{NsPerOp: &ns, BytesPerOp: &bytes, AllocsPerOp: &allocs}
+	return &metricsDoc{
+		NsPerOp:           &ns,
+		BytesPerOp:        &bytes,
+		AllocsPerOp:       &allocs,
+		P99GCPauseUs:      cloneFloatPtr(m.P99GCPauseUs),
+		MaxGCPauseUs:      cloneFloatPtr(m.MaxGCPauseUs),
+		MaxAllocsPerFrame: cloneFloatPtr(m.MaxAllocsPerFrame),
+	}
+}
+
+func (l *limitsDoc) limits(fieldPrefix, where string) (Limits, error) {
+	if l == nil {
+		return Limits{}, loaderr.Errorf(fieldPrefix, fmt.Sprintf("set %s to {ns_per_op, bytes_per_op, allocs_per_op}", fieldPrefix), "bench: decode: %s is empty", where)
+	}
+	switch {
+	case l.NsPerOp == nil:
+		return Limits{}, loaderr.Errorf(fieldPrefix, fmt.Sprintf("add ns_per_op to %s", fieldPrefix), "bench: decode: %s has no ns_per_op", where)
+	case l.BytesPerOp == nil:
+		return Limits{}, loaderr.Errorf(fieldPrefix, fmt.Sprintf("add bytes_per_op to %s", fieldPrefix), "bench: decode: %s has no bytes_per_op", where)
+	case l.AllocsPerOp == nil:
+		return Limits{}, loaderr.Errorf(fieldPrefix, fmt.Sprintf("add allocs_per_op to %s", fieldPrefix), "bench: decode: %s has no allocs_per_op", where)
+	}
+	return Limits{NsPerOp: *l.NsPerOp, BytesPerOp: *l.BytesPerOp, AllocsPerOp: *l.AllocsPerOp}, nil
 }
 
 func (m *metricsDoc) metrics(fieldPrefix, where string) (Metrics, error) {
@@ -173,7 +350,14 @@ func (m *metricsDoc) metrics(fieldPrefix, where string) (Metrics, error) {
 	case m.AllocsPerOp == nil:
 		return Metrics{}, loaderr.Errorf(fieldPrefix, fmt.Sprintf("add allocs_per_op to %s", fieldPrefix), "bench: decode: %s has no allocs_per_op", where)
 	}
-	return Metrics{NsPerOp: *m.NsPerOp, BytesPerOp: *m.BytesPerOp, AllocsPerOp: *m.AllocsPerOp}, nil
+	return Metrics{
+		NsPerOp:           *m.NsPerOp,
+		BytesPerOp:        *m.BytesPerOp,
+		AllocsPerOp:       *m.AllocsPerOp,
+		P99GCPauseUs:      cloneFloatPtr(m.P99GCPauseUs),
+		MaxGCPauseUs:      cloneFloatPtr(m.MaxGCPauseUs),
+		MaxAllocsPerFrame: cloneFloatPtr(m.MaxAllocsPerFrame),
+	}, nil
 }
 
 // Encode validates b and writes it as deterministic YAML text: the version, the note, the CPU, the limits, then one line per benchmark in name order. The note and the CPU are left out when empty.
@@ -192,11 +376,12 @@ func (b *Baseline) Encode() ([]byte, error) {
 		return nil, err
 	}
 	doc := baselineDoc{
-		Version:    b.Version,
-		Note:       b.Note,
-		CPU:        b.CPU,
-		Limits:     docOf(Metrics(b.Limits)),
-		Benchmarks: make(map[string]*metricsDoc, len(b.Benchmarks)),
+		Version:     b.Version,
+		Note:        b.Note,
+		CPU:         b.CPU,
+		Limits:      docOfLimits(b.Limits),
+		FrameBudget: docOfFrameBudget(b.FrameBudget),
+		Benchmarks:  make(map[string]*metricsDoc, len(b.Benchmarks)),
 	}
 	for name, m := range b.Benchmarks {
 		doc.Benchmarks[name] = docOf(m)
@@ -243,16 +428,25 @@ func Decode(data []byte) (*Baseline, error) {
 		}
 		return nil, loaderr.Locate(fmt.Errorf("bench: decode: %w", err), "", data, fixBaseline)
 	}
-	limits, err := doc.Limits.metrics("max_regression_pct", "max_regression_pct")
+	limits, err := doc.Limits.limits("max_regression_pct", "max_regression_pct")
 	if err != nil {
 		return nil, loaderr.Locate(err, "", data, "")
 	}
+	var fb *FrameBudget
+	if doc.FrameBudget != nil {
+		fb = &FrameBudget{
+			P99GCPauseUs:      cloneFloatPtr(doc.FrameBudget.P99GCPauseUs),
+			MaxGCPauseUs:      cloneFloatPtr(doc.FrameBudget.MaxGCPauseUs),
+			MaxAllocsPerFrame: cloneFloatPtr(doc.FrameBudget.MaxAllocsPerFrame),
+		}
+	}
 	b := &Baseline{
-		Version:    doc.Version,
-		Note:       doc.Note,
-		CPU:        doc.CPU,
-		Limits:     Limits(limits),
-		Benchmarks: make(map[string]Metrics, len(doc.Benchmarks)),
+		Version:     doc.Version,
+		Note:        doc.Note,
+		CPU:         doc.CPU,
+		Limits:      limits,
+		FrameBudget: fb,
+		Benchmarks:  make(map[string]Metrics, len(doc.Benchmarks)),
 	}
 	names := make([]string, 0, len(doc.Benchmarks))
 	for name := range doc.Benchmarks {
@@ -315,7 +509,7 @@ type Run struct {
 //
 // A trailing -N suffix (N >= 2, as Go's testing package formats GOMAXPROCS > 1) is stripped only when every parsed benchmark line in the input ends with the same -N suffix and verbose output does not declare those raw names verbatim. Lines with different full names are never merged.
 func ParseOutput(r io.Reader) (Run, error) {
-	type series struct{ ns, bytes, allocs []float64 }
+	type series struct{ ns, bytes, allocs, p99GC, maxGC, allocsFrame []float64 }
 	grouped := make(map[string]*series)
 	var declared map[string]struct{}
 	cpu, cpuConflict := "", false
@@ -375,6 +569,15 @@ func ParseOutput(r io.Reader) (Run, error) {
 				m.BytesPerOp = v
 			case "allocs/op":
 				m.AllocsPerOp = v
+			case "p99_gc_pause_us", "p99-gc-pause-us":
+				vv := v
+				m.P99GCPauseUs = &vv
+			case "max_gc_pause_us", "max-gc-pause-us":
+				vv := v
+				m.MaxGCPauseUs = &vv
+			case "allocs/frame", "max_allocs_per_frame":
+				vv := v
+				m.MaxAllocsPerFrame = &vv
 			}
 		}
 		if !hasNs {
@@ -389,6 +592,15 @@ func ParseOutput(r io.Reader) (Run, error) {
 		s.ns = append(s.ns, m.NsPerOp)
 		s.bytes = append(s.bytes, m.BytesPerOp)
 		s.allocs = append(s.allocs, m.AllocsPerOp)
+		if m.P99GCPauseUs != nil {
+			s.p99GC = append(s.p99GC, *m.P99GCPauseUs)
+		}
+		if m.MaxGCPauseUs != nil {
+			s.maxGC = append(s.maxGC, *m.MaxGCPauseUs)
+		}
+		if m.MaxAllocsPerFrame != nil {
+			s.allocsFrame = append(s.allocsFrame, *m.MaxAllocsPerFrame)
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return Run{}, fmt.Errorf("bench: read results: %w", err)
@@ -401,7 +613,20 @@ func ParseOutput(r io.Reader) (Run, error) {
 		if strip != "" {
 			name = strings.TrimSuffix(rawName, strip)
 		}
-		out[name] = Metrics{NsPerOp: median(s.ns), BytesPerOp: median(s.bytes), AllocsPerOp: median(s.allocs)}
+		m := Metrics{NsPerOp: median(s.ns), BytesPerOp: median(s.bytes), AllocsPerOp: median(s.allocs)}
+		if len(s.p99GC) > 0 {
+			v := median(s.p99GC)
+			m.P99GCPauseUs = &v
+		}
+		if len(s.maxGC) > 0 {
+			v := median(s.maxGC)
+			m.MaxGCPauseUs = &v
+		}
+		if len(s.allocsFrame) > 0 {
+			v := median(s.allocsFrame)
+			m.MaxAllocsPerFrame = &v
+		}
+		out[name] = m
 	}
 	return Run{CPU: cpu, Benchmarks: out}, nil
 }
@@ -633,6 +858,41 @@ func evaluateWith(b *Baseline, run Run, strict bool, ref *Reference) Report {
 					c.unit, formatPct(c.delta), formatNum(c.got), c.against, formatNum(c.baselineVal), formatNum(c.limit)))
 			}
 		}
+		p99Cap := effectiveCeiling(base.P99GCPauseUs, b.FrameBudget, func(fb *FrameBudget) *float64 { return fb.P99GCPauseUs })
+		maxCap := effectiveCeiling(base.MaxGCPauseUs, b.FrameBudget, func(fb *FrameBudget) *float64 { return fb.MaxGCPauseUs })
+		allocsFrameCap := effectiveCeiling(base.MaxAllocsPerFrame, b.FrameBudget, func(fb *FrameBudget) *float64 { return fb.MaxAllocsPerFrame })
+		res.Baseline.P99GCPauseUs = cloneFloatPtr(p99Cap)
+		res.Baseline.MaxGCPauseUs = cloneFloatPtr(maxCap)
+		res.Baseline.MaxAllocsPerFrame = cloneFloatPtr(allocsFrameCap)
+		if p99Cap != nil {
+			if got.P99GCPauseUs == nil {
+				res.Regressions = append(res.Regressions, fmt.Sprintf("p99_gc_pause_us not reported by benchmark (max %s us)", formatNum(*p99Cap)))
+			} else if math.IsNaN(*got.P99GCPauseUs) || math.IsInf(*got.P99GCPauseUs, 0) || *got.P99GCPauseUs < 0 {
+				res.Regressions = append(res.Regressions, fmt.Sprintf("p99_gc_pause_us is not a finite, non-negative number (got %s)", formatNum(*got.P99GCPauseUs)))
+			} else if *got.P99GCPauseUs > *p99Cap {
+				res.Regressions = append(res.Regressions, fmt.Sprintf("p99_gc_pause_us exceeded budget (got %s us, max %s us)", formatNum(*got.P99GCPauseUs), formatNum(*p99Cap)))
+			}
+		}
+		if maxCap != nil {
+			if got.MaxGCPauseUs == nil {
+				res.Regressions = append(res.Regressions, fmt.Sprintf("max_gc_pause_us not reported by benchmark (max %s us)", formatNum(*maxCap)))
+			} else if math.IsNaN(*got.MaxGCPauseUs) || math.IsInf(*got.MaxGCPauseUs, 0) || *got.MaxGCPauseUs < 0 {
+				res.Regressions = append(res.Regressions, fmt.Sprintf("max_gc_pause_us is not a finite, non-negative number (got %s)", formatNum(*got.MaxGCPauseUs)))
+			} else if *got.MaxGCPauseUs > *maxCap {
+				res.Regressions = append(res.Regressions, fmt.Sprintf("max_gc_pause_us exceeded budget (got %s us, max %s us)", formatNum(*got.MaxGCPauseUs), formatNum(*maxCap)))
+			}
+		}
+		if allocsFrameCap != nil {
+			gotAllocs := got.AllocsPerOp
+			if got.MaxAllocsPerFrame != nil {
+				gotAllocs = *got.MaxAllocsPerFrame
+			}
+			if math.IsNaN(gotAllocs) || math.IsInf(gotAllocs, 0) || gotAllocs < 0 {
+				res.Regressions = append(res.Regressions, fmt.Sprintf("allocs/frame is not a finite, non-negative number (got %s)", formatNum(gotAllocs)))
+			} else if gotAllocs > *allocsFrameCap {
+				res.Regressions = append(res.Regressions, fmt.Sprintf("allocs/frame exceeded budget (got %s, max %s)", formatNum(gotAllocs), formatNum(*allocsFrameCap)))
+			}
+		}
 		rep.Results = append(rep.Results, res)
 	}
 	for name := range measured {
@@ -648,6 +908,17 @@ func evaluateWith(b *Baseline, run Run, strict bool, ref *Reference) Report {
 		slices.SortFunc(rep.Results, func(a, b Result) int { return strings.Compare(a.Name, b.Name) })
 	}
 	return rep
+}
+
+// effectiveCeiling returns perBench if set, else the baseline-wide frame budget ceiling.
+func effectiveCeiling(perBench *float64, fb *FrameBudget, pick func(*FrameBudget) *float64) *float64 {
+	if perBench != nil {
+		return perBench
+	}
+	if fb != nil {
+		return pick(fb)
+	}
+	return nil
 }
 
 // storedScale returns how much the time b stores for the benchmark name in stored has changed from the time the reference's baseline refB stores for it, or 1 when either does not store a positive time.
@@ -711,11 +982,21 @@ func (r Report) String() string {
 			fmt.Fprintf(&b, "  [%s] %s: not in the baseline\n", status, res.Name)
 			continue
 		}
-		fmt.Fprintf(&b, "  [%s] %-40s ns/op: %11.1f (base %11.1f, %7s) | B/op: %9.1f (base %9.1f, %7s) | allocs/op: %7.1f (base %7.1f, %7s)\n",
+		fmt.Fprintf(&b, "  [%s] %-40s ns/op: %11.1f (base %11.1f, %7s) | B/op: %9.1f (base %9.1f, %7s) | allocs/op: %7.1f (base %7.1f, %7s)",
 			status, res.Name,
 			res.Measured.NsPerOp, res.Baseline.NsPerOp, formatPct(res.Delta.NsPerOp),
 			res.Measured.BytesPerOp, res.Baseline.BytesPerOp, formatPct(res.Delta.BytesPerOp),
 			res.Measured.AllocsPerOp, res.Baseline.AllocsPerOp, formatPct(res.Delta.AllocsPerOp))
+		if res.Measured.P99GCPauseUs != nil || res.Baseline.P99GCPauseUs != nil {
+			fmt.Fprintf(&b, " | p99_gc_us: %s", formatCeilingMetric(res.Measured.P99GCPauseUs, res.Baseline.P99GCPauseUs))
+		}
+		if res.Measured.MaxGCPauseUs != nil || res.Baseline.MaxGCPauseUs != nil {
+			fmt.Fprintf(&b, " | max_gc_us: %s", formatCeilingMetric(res.Measured.MaxGCPauseUs, res.Baseline.MaxGCPauseUs))
+		}
+		if res.Measured.MaxAllocsPerFrame != nil || res.Baseline.MaxAllocsPerFrame != nil {
+			fmt.Fprintf(&b, " | allocs/frame: %s", formatCeilingMetric(res.Measured.MaxAllocsPerFrame, res.Baseline.MaxAllocsPerFrame))
+		}
+		b.WriteByte('\n')
 		for _, msg := range res.Regressions {
 			fmt.Fprintf(&b, "         -> %s\n", msg)
 		}
@@ -729,4 +1010,15 @@ func (r Report) String() string {
 		}
 	}
 	return b.String()
+}
+
+func formatCeilingMetric(measured, capVal *float64) string {
+	got := "-"
+	if measured != nil {
+		got = fmt.Sprintf("%.1f", *measured)
+	}
+	if capVal != nil {
+		return fmt.Sprintf("%s (max %s)", got, formatNum(*capVal))
+	}
+	return got
 }

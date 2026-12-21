@@ -291,7 +291,7 @@ go tool game loadtest [flags] run|check [loadtest.yaml]
 
 ## game size
 
-Measure a WebAssembly, Android AAB or APK, or iOS IPA package and fail when it exceeds its size budget.
+Measure a WebAssembly, mini-game, Android AAB or APK, or iOS IPA package and fail when it exceeds its size budget.
 
 ```sh
 go tool game size [flags] [package]
@@ -301,11 +301,11 @@ go tool game size [flags] [package]
 | --- | --- | --- |
 | `-abi-budget-mb MiB` |  | override the per-ABI native library budget in MiB for Android packages (> 0) |
 | `-baseline file` |  | optional path to a previous game size -json report file to show size deltas against |
-| `-budget file` |  | path to the budget JSON file (for wasm defaults to benchmarks/web-budget.json; for mobile packages defaults to the platform's built-in budget) |
+| `-budget file` |  | path to the budget JSON file (for wasm defaults to benchmarks/web-budget.json; for mobile and minigame packages defaults to the platform's built-in budget) |
 | `-budget-mb MiB` |  | override the total package size budget in MiB (> 0) |
-| `-file archive` |  | path to the package archive (.aab, .apk, .ipa, or .wasm); may also be passed as the positional argument |
+| `-file archive` |  | path to the package archive (.aab, .apk, .ipa, .wasm, or mini-game directory); may also be passed as the positional argument |
 | `-json` |  | output the report as JSON |
-| `-kind kind` |  | package kind: aab, apk, ipa, or wasm (inferred from the file extension when omitted, defaults to wasm) |
+| `-kind kind` |  | package kind: aab, apk, ipa, minigame, or wasm (inferred from the file extension when omitted, defaults to wasm) |
 | `-markdown` |  | output the report as a Markdown summary |
 | `-wasm file` |  | optional path to an already built .wasm file; if empty in wasm mode, builds the budget's target with GOOS=js GOARCH=wasm |
 

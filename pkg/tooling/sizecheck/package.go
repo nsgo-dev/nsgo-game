@@ -303,6 +303,7 @@ func measureWebDir(dir string) (ArtifactMeasurement, error) {
 			} else {
 				wasmMeas.RawBytes += wm.RawBytes
 				wasmMeas.GzipBytes += wm.GzipBytes
+				wasmMeas.BrotliBytes += wm.BrotliBytes
 			}
 			totals.CodeBytes += wm.RawBytes
 			return nil
@@ -528,6 +529,7 @@ func measureZipArtifact(zipPath string, kind PackageKind) (ArtifactMeasurement, 
 						} else {
 							wasmMeas.RawBytes += wm.RawBytes
 							wasmMeas.GzipBytes += wm.GzipBytes
+							wasmMeas.BrotliBytes += wm.BrotliBytes
 						}
 					}
 				}

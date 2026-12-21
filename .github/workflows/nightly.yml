@@ -234,6 +234,8 @@ jobs:
         run: go tool game bench -baseline tools/benchmarks/physics3d-baseline.yaml -against "$RUNNER_TEMP/base" -bench 'BenchmarkWorld(2000Boxes|10000Boxes|10000Sparse|Sleeping)$' ./pkg/physics3d
       - name: Check 2D and 3D 1000-agent NavCrowd baselines
         run: go tool game bench -baseline tools/benchmarks/navcrowd-baseline.yaml -against "$RUNNER_TEMP/base" -bench 'BenchmarkNavCrowd(2D|3D)Step1000$' ./pkg/ai ./pkg/pathfind3d
+      - name: Check 3D frame loop, skinning, animation, and worldsync baselines
+        run: go tool game bench -baseline tools/benchmarks/render3d-frame-baseline.yaml -against "$RUNNER_TEMP/base" -bench 'Benchmark(Render3DClusterAssign256|ScenemodelPrepareSkinned|Anim3DPlayerStep|WorldSyncInterpolate256)SteadyState$' ./pkg/render3d ./pkg/scenemodel ./pkg/anim3d ./pkg/online/netplay/worldsync
       - name: Check the self-hosted leaderboard's 50 ms query budget on a million entries
         run: go test -run='^$' -bench='Top|Around|Friends' -benchtime=50x ./pkg/online/leaderboard/selfhost
       - name: Check KTX2 UASTC 1024x1024 transcoding budget (native and js/wasm)
@@ -295,6 +297,39 @@ jobs:
             go tool game size -kind wasm -budget tools/benchmarks/web-budget.json -baseline "$base_json" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
           else
             go tool game size -kind wasm -budget tools/benchmarks/web-budget.json -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Check 3D wasm size against budget
+        env:
+          BASE_SHA: ${{ needs.base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          base_root=""
+          base_dir=""
+          base_json=""
+          cleanup() {
+            if [ -n "$base_dir" ]; then
+              git worktree remove --force "$base_dir" >/dev/null 2>&1 || true
+            fi
+            if [ -n "$base_root" ]; then
+              rm -rf "$base_root"
+            fi
+          }
+          trap cleanup EXIT
+          if [ -n "${BASE_SHA:-}" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            base_root=$(mktemp -d)
+            base_dir="$base_root/worktree"
+            candidate="$base_root/base3d.json"
+            if git worktree add --detach "$base_dir" "$BASE_SHA" >/dev/null 2>&1; then
+              (cd "$base_dir" && go tool game size -kind wasm -budget tools/benchmarks/web3d-budget.json -json > "$candidate" 2>/dev/null) || true
+              if [ -s "$candidate" ] && grep -q '"raw_bytes"' "$candidate"; then
+                base_json="$candidate"
+              fi
+            fi
+          fi
+          if [ -n "$base_json" ]; then
+            go tool game size -kind wasm -budget tools/benchmarks/web3d-budget.json -baseline "$base_json" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            go tool game size -kind wasm -budget tools/benchmarks/web3d-budget.json -markdown | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
   caverun-web-size-budget:

@@ -224,7 +224,7 @@ func onlyTimingRegressions(rep bench.Report) bool {
 		if res.Passed() {
 			continue
 		}
-		if res.Missing || len(res.Regressions) != 1 || res.Delta.NsPerOp <= rep.Limits.NsPerOp {
+		if res.Missing || len(res.Regressions) != 1 || !strings.HasPrefix(res.Regressions[0], "ns/op ") || res.Delta.NsPerOp <= rep.Limits.NsPerOp {
 			return false
 		}
 		found = true

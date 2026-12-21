@@ -1,0 +1,10 @@
+version: 1
+note: Steady-state 3D frame loop, skinning, animation, and worldsync baselines with GC-pause and per-frame allocation ceilings. Update with go tool game bench -baseline tools/benchmarks/render3d-frame-baseline.yaml -update -bench 'Benchmark(Render3DClusterAssign256|ScenemodelPrepareSkinned|Anim3DPlayerStep|WorldSyncInterpolate256)SteadyState$' ./pkg/render3d ./pkg/scenemodel ./pkg/anim3d ./pkg/online/netplay/worldsync
+cpu: AMD EPYC 9R45 96-Core Processor
+max_regression_pct: {ns_per_op: 15, bytes_per_op: 25, allocs_per_op: 25}
+frame_budget: {p99_gc_pause_us: 2000, max_gc_pause_us: 5000}
+benchmarks:
+  BenchmarkAnim3DPlayerStepSteadyState: {ns_per_op: 5000, bytes_per_op: 0, allocs_per_op: 0, max_allocs_per_frame: 0}
+  BenchmarkRender3DClusterAssign256SteadyState: {ns_per_op: 90000, bytes_per_op: 0, allocs_per_op: 0, max_allocs_per_frame: 0}
+  BenchmarkScenemodelPrepareSkinnedSteadyState: {ns_per_op: 250000, bytes_per_op: 220000, allocs_per_op: 53, max_allocs_per_frame: 60}
+  BenchmarkWorldSyncInterpolate256SteadyState: {ns_per_op: 65000, bytes_per_op: 0, allocs_per_op: 0, max_allocs_per_frame: 0}
