@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
@@ -125,13 +126,23 @@ type Builder struct {
 	Include []string
 	// Exclude lists optional slash-separated project-relative glob patterns (supporting ** and path.Match wildcards) omitted from asset targets and the generated manifest.
 	Exclude []string
+	// Platform names the optional export platform (one of project.Platforms, such as "ios", "web", or "windows") used to apply per-platform image.targets overrides during texture and model builds. Empty uses only the base image settings.
+	Platform string
+	// Jobs is the maximum number of independent asset targets (atlases, textures, audio, fonts, models, and data tables) built concurrently. Values of 0 or 1 run targets sequentially in declaration order.
+	Jobs int
 
-	// tools memoizes Audio's Tool for each format during a build.
-	tools map[audioconv.Format]string
+	// tools memoizes Audio's Tool for each format during a build (pointer so Builder stays safe to copy by value).
+	tools *toolMemo
 	// readers maps each input file of a build, slash-separated and relative to Root, to the kinds of target that read it.
 	readers map[string]reader
 	// pluginOwned maps each plugin-owned source asset (whose sidecar has a plugin section and whose exact-case source file exists) to its PluginSource entry.
 	pluginOwned map[string]PluginSource
+}
+
+// toolMemo safely memoizes Audio's external tool description per format across parallel workers without making Builder non-copyable.
+type toolMemo struct {
+	mu       sync.Mutex
+	byFormat map[audioconv.Format]string
 }
 
 // reader is a set of the kinds of target that read one input file.
@@ -152,6 +163,12 @@ const cacheFormat = "assetbuild/1"
 func (b *Builder) Build(ctx context.Context, a *project.Assets) (*Report, error) {
 	if b.Force && b.Check {
 		return nil, errors.New("assetbuild: Force and Check cannot both be set")
+	}
+	if b.Jobs < 0 {
+		return nil, fmt.Errorf("assetbuild: Jobs %d must not be negative", b.Jobs)
+	}
+	if b.Platform != "" && !slices.Contains(project.Platforms, b.Platform) {
+		return nil, fmt.Errorf("assetbuild: unknown platform %q (want one of %s)", b.Platform, strings.Join(project.Platforms, ", "))
 	}
 	if a == nil {
 		return &Report{}, nil
@@ -182,7 +199,7 @@ func (b *Builder) Build(ctx context.Context, a *project.Assets) (*Report, error)
 		}
 		a = filterAssets(a, b.Include, b.Exclude)
 	}
-	b.tools = nil
+	b.tools = &toolMemo{byFormat: map[audioconv.Format]string{}}
 	pluginOwned, pluginList, err := b.scanPluginSources()
 	if err != nil {
 		return nil, err
@@ -197,21 +214,11 @@ func (b *Builder) Build(ctx context.Context, a *project.Assets) (*Report, error)
 	next := &cache{Version: cacheVersion}
 	r := &Report{PluginSources: pluginList}
 
-	type step struct {
-		id   string
-		kind Kind
-		// prepare reads the target's inputs and import settings and returns what builds it.
-		prepare func() (prepared, error)
-		// pages names the pages a KindAtlas or KindFont step writes, whose folder may hold pages of an earlier build; nil for the other kinds.
-		pages *pageSet
-		// dataTableOut is the output folder of a KindDataTable step, whose stray YAML files are checked or removed.
-		dataTableOut string
-	}
-	var steps []step
+	var steps []buildStep
 	for idx, at := range a.Atlases {
 		scales := at.NormalizedScales()
 		selfIdx := idx
-		steps = append(steps, step{
+		steps = append(steps, buildStep{
 			id:      "atlas " + path.Join(at.Out, at.Name),
 			kind:    KindAtlas,
 			prepare: func() (prepared, error) { return b.atlas(at) },
@@ -224,150 +231,91 @@ func (b *Builder) Build(ctx context.Context, a *project.Assets) (*Report, error)
 		})
 	}
 	for _, t := range a.Textures {
-		steps = append(steps, step{id: "texture " + t.Out, kind: KindTexture, prepare: func() (prepared, error) { return b.texture(t) }})
+		steps = append(steps, buildStep{id: "texture " + t.Out, kind: KindTexture, prepare: func() (prepared, error) { return b.texture(t) }})
 	}
 	for _, au := range a.Audio {
-		steps = append(steps, step{id: "audio " + au.Out, kind: KindAudio, prepare: func() (prepared, error) { return b.audio(ctx, au) }})
+		steps = append(steps, buildStep{id: "audio " + au.Out, kind: KindAudio, prepare: func() (prepared, error) { return b.audio(ctx, au) }})
 	}
 	for _, f := range a.Fonts {
 		dir, name := f.FontPages()
-		steps = append(steps, step{id: "font " + f.Out, kind: KindFont, prepare: func() (prepared, error) { return b.font(f) }, pages: &pageSet{dir: dir, name: name, pngOnly: true}})
+		steps = append(steps, buildStep{id: "font " + f.Out, kind: KindFont, prepare: func() (prepared, error) { return b.font(f) }, pages: &pageSet{dir: dir, name: name, pngOnly: true}})
 	}
 	for _, m := range a.Models {
-		steps = append(steps, step{id: "model " + m.Out, kind: KindModel, prepare: func() (prepared, error) { return b.model(m) }})
+		steps = append(steps, buildStep{id: "model " + m.Out, kind: KindModel, prepare: func() (prepared, error) { return b.model(m) }})
 	}
 	for _, dt := range a.DataTables {
-		steps = append(steps, step{id: "datatable " + dt.Out, kind: KindDataTable, prepare: func() (prepared, error) { return b.dataTables(dt) }, dataTableOut: dt.Out})
+		steps = append(steps, buildStep{id: "datatable " + dt.Out, kind: KindDataTable, prepare: func() (prepared, error) { return b.dataTables(dt) }, dataTableOut: dt.Out})
 	}
 
 	var runErr error
 	// written maps each output path claimed in this run to the target that claimed it.
 	written := map[string]string{}
-	for _, s := range steps {
-		if err := ctx.Err(); err != nil {
-			runErr = err
-			break
+	if b.Jobs <= 1 || len(steps) <= 1 {
+		for _, s := range steps {
+			if err := ctx.Err(); err != nil {
+				runErr = err
+				break
+			}
+			out := b.runStep(s, prev)
+			if out.err != nil {
+				runErr = out.err
+				break
+			}
+			if err := b.commitStep(s, out, r, next, written); err != nil {
+				runErr = err
+				break
+			}
 		}
-		old := prev.lookup(s.id)
-		p, err := s.prepare()
-		key, build := p.key, p.build
-		if err != nil {
-			runErr = fmt.Errorf("assetbuild: %s: %w", s.id, err)
-			break
+	} else if err := ctx.Err(); err != nil {
+		runErr = err
+	} else {
+		outcomes := make([]stepOutcome, len(steps))
+		jobsCh := make(chan int, len(steps))
+		for i := range steps {
+			jobsCh <- i
 		}
-		t := Target{ID: s.id, Kind: s.kind}
-		if !b.Force && old != nil && old.Key == key && b.outputsIntact(old) {
-			t.Status = UpToDate
-			t.Outputs = old.paths()
-			t.Warnings = slices.Clone(old.Warnings)
-			next.Targets = append(next.Targets, *old)
-		} else if b.Check {
-			var current bool
-			var outs []string
-			var warns []string
-			if p.encoded != "" && old == nil {
-				// Another encoder, or another version of one, writes other bytes for the same input, so with no cache entry from this machine only the output's presence can be checked.
-				_, err := os.Stat(b.abs(p.encoded))
-				if err != nil && !errors.Is(err, fs.ErrNotExist) {
-					runErr = fmt.Errorf("assetbuild: %s: %w", s.id, err)
-					break
+		close(jobsCh)
+		workers := min(b.Jobs, len(steps))
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for i := range jobsCh {
+					if err := ctx.Err(); err != nil {
+						outcomes[i] = stepOutcome{err: err}
+						continue
+					}
+					outcomes[i] = b.runStep(steps[i], prev)
 				}
-				if err == nil {
-					current, outs = true, []string{p.encoded}
+			}()
+		}
+		wg.Wait()
+
+		var errs []error
+		allCtxErr := true
+		for i, s := range steps {
+			out := outcomes[i]
+			if out.err != nil {
+				if !errors.Is(out.err, ctx.Err()) || ctx.Err() == nil {
+					allCtxErr = false
 				}
+				errs = append(errs, out.err)
+				continue
+			}
+			if err := b.commitStep(s, out, r, next, written); err != nil {
+				allCtxErr = false
+				errs = append(errs, err)
+			}
+		}
+		if len(errs) > 0 {
+			if allCtxErr && ctx.Err() != nil {
+				runErr = ctx.Err()
+			} else if len(errs) == 1 {
+				runErr = errs[0]
 			} else {
-				// Without a matching cache entry, as in a fresh checkout that does not commit the cache, the target is built in a temporary folder and is up to date when the files on disk are what it writes.
-				current, outs, warns, err = b.matchesDisk(build)
-				if err != nil {
-					runErr = fmt.Errorf("assetbuild: %s: %w", s.id, err)
-					break
-				}
+				runErr = errors.Join(errs...)
 			}
-			t.Warnings = warns
-			switch {
-			case current:
-				t.Status = UpToDate
-				t.Outputs = outs
-			case old != nil:
-				t.Status = Stale
-				t.Outputs = old.paths()
-			default:
-				t.Status = Stale
-			}
-		} else {
-			outs, warns, err := build(b.Root)
-			if err != nil {
-				runErr = fmt.Errorf("assetbuild: %s: %w", s.id, err)
-				break
-			}
-			entry, err := record(b.Root, s.id, key, outs)
-			if err != nil {
-				runErr = fmt.Errorf("assetbuild: %s: %w", s.id, err)
-				break
-			}
-			entry.Warnings = slices.Clone(warns)
-			if old != nil {
-				if err := b.removeStale(old, entry, written); err != nil {
-					runErr = fmt.Errorf("assetbuild: %s: %w", s.id, err)
-					break
-				}
-			}
-			t.Status = Built
-			t.Outputs = entry.paths()
-			t.Warnings = warns
-			next.Targets = append(next.Targets, *entry)
-		}
-		if s.pages != nil && t.Status != Stale {
-			// Pages of this atlas's or font's name that it does not write, such as ui-1.png left by a build that needed more pages and committed without the cache, would be listed by the manifest as current.
-			extra, err := b.extraPages(*s.pages, t.Outputs)
-			if err != nil {
-				runErr = fmt.Errorf("assetbuild: %s: %w", s.id, err)
-				break
-			}
-			if len(extra) > 0 && b.Check {
-				t.Status = Stale
-				t.Outputs = nil
-				if old != nil {
-					t.Outputs = old.paths()
-				}
-			}
-			if len(extra) > 0 && !b.Check {
-				if err := b.remove(extra, written); err != nil {
-					runErr = fmt.Errorf("assetbuild: %s: %w", s.id, err)
-					break
-				}
-			}
-		}
-		if s.dataTableOut != "" && t.Status != Stale {
-			extra, err := b.extraDataTables(s.dataTableOut, t.Outputs)
-			if err != nil {
-				runErr = fmt.Errorf("assetbuild: %s: %w", s.id, err)
-				break
-			}
-			if len(extra) > 0 && b.Check {
-				t.Status = Stale
-				t.Outputs = nil
-				if old != nil {
-					t.Outputs = old.paths()
-				}
-			}
-			if len(extra) > 0 && !b.Check {
-				if err := b.remove(extra, written); err != nil {
-					runErr = fmt.Errorf("assetbuild: %s: %w", s.id, err)
-					break
-				}
-			}
-		}
-		for _, o := range t.Outputs {
-			if other, dup := written[o]; dup {
-				runErr = fmt.Errorf("assetbuild: %s and %s both write %s", other, s.id, o)
-				break
-			}
-			written[o] = s.id
-		}
-		r.Targets = append(r.Targets, t)
-		if runErr != nil {
-			break
 		}
 	}
 
@@ -378,7 +326,7 @@ func (b *Builder) Build(ctx context.Context, a *project.Assets) (*Report, error)
 	if runErr == nil && !b.Check {
 		// A target renamed, moved or removed from game.yaml leaves its cache entry behind; its files go before the manifest scans for assets, so neither the output folders nor the manifest keep them.
 		for _, e := range prev.Targets {
-			if e.Target == remoteID || slices.ContainsFunc(steps, func(s step) bool { return s.id == e.Target }) {
+			if e.Target == remoteID || slices.ContainsFunc(steps, func(s buildStep) bool { return s.id == e.Target }) {
 				continue
 			}
 			if err := b.remove(e.paths(), written); err != nil {
@@ -430,6 +378,148 @@ func (b *Builder) Build(ctx context.Context, a *project.Assets) (*Report, error)
 		runErr = err
 	}
 	return r, runErr
+}
+
+type buildStep struct {
+	id   string
+	kind Kind
+	// prepare reads the target's inputs and import settings and returns what builds it.
+	prepare func() (prepared, error)
+	// pages names the pages a KindAtlas or KindFont step writes, whose folder may hold pages of an earlier build; nil for the other kinds.
+	pages *pageSet
+	// dataTableOut is the output folder of a KindDataTable step, whose stray YAML files are checked or removed.
+	dataTableOut string
+}
+
+type stepOutcome struct {
+	target Target
+	entry  *cacheEntry
+	old    *cacheEntry
+	err    error
+}
+
+// runStep prepares and executes one independent build step without mutating shared report, cache, or written maps.
+func (b *Builder) runStep(s buildStep, prev *cache) stepOutcome {
+	old := prev.lookup(s.id)
+	p, err := s.prepare()
+	if err != nil {
+		return stepOutcome{err: fmt.Errorf("assetbuild: %s: %w", s.id, err)}
+	}
+	t := Target{ID: s.id, Kind: s.kind}
+	if !b.Force && old != nil && old.Key == p.key && b.outputsIntact(old) {
+		t.Status = UpToDate
+		t.Outputs = old.paths()
+		t.Warnings = slices.Clone(old.Warnings)
+		e := *old
+		return stepOutcome{target: t, entry: &e, old: old}
+	}
+	if b.Check {
+		var current bool
+		var outs []string
+		var warns []string
+		if p.encoded != "" && old == nil {
+			// Another encoder, or another version of one, writes other bytes for the same input, so with no cache entry from this machine only the output's presence can be checked.
+			_, err := os.Stat(b.abs(p.encoded))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return stepOutcome{err: fmt.Errorf("assetbuild: %s: %w", s.id, err)}
+			}
+			if err == nil {
+				current, outs = true, []string{p.encoded}
+			}
+		} else {
+			// Without a matching cache entry, as in a fresh checkout that does not commit the cache, the target is built in a temporary folder and is up to date when the files on disk are what it writes.
+			current, outs, warns, err = b.matchesDisk(p.build)
+			if err != nil {
+				return stepOutcome{err: fmt.Errorf("assetbuild: %s: %w", s.id, err)}
+			}
+		}
+		t.Warnings = warns
+		switch {
+		case current:
+			t.Status = UpToDate
+			t.Outputs = outs
+		case old != nil:
+			t.Status = Stale
+			t.Outputs = old.paths()
+		default:
+			t.Status = Stale
+		}
+		return stepOutcome{target: t, old: old}
+	}
+
+	outs, warns, err := p.build(b.Root)
+	if err != nil {
+		return stepOutcome{err: fmt.Errorf("assetbuild: %s: %w", s.id, err)}
+	}
+	entry, err := record(b.Root, s.id, p.key, outs)
+	if err != nil {
+		return stepOutcome{err: fmt.Errorf("assetbuild: %s: %w", s.id, err)}
+	}
+	entry.Warnings = slices.Clone(warns)
+	t.Status = Built
+	t.Outputs = entry.paths()
+	t.Warnings = warns
+	return stepOutcome{target: t, entry: entry, old: old}
+}
+
+// commitStep finalizes one step outcome in deterministic declaration order: removing stale/extra outputs, verifying output uniqueness, and recording into r and next.
+func (b *Builder) commitStep(s buildStep, out stepOutcome, r *Report, next *cache, written map[string]string) error {
+	t := out.target
+	if !b.Check && t.Status == Built && out.old != nil && out.entry != nil {
+		if err := b.removeStale(out.old, out.entry, written); err != nil {
+			return fmt.Errorf("assetbuild: %s: %w", s.id, err)
+		}
+	}
+	if !b.Check && out.entry != nil {
+		next.Targets = append(next.Targets, *out.entry)
+	}
+	if s.pages != nil && t.Status != Stale {
+		// Pages of this atlas's or font's name that it does not write, such as ui-1.png left by a build that needed more pages and committed without the cache, would be listed by the manifest as current.
+		extra, err := b.extraPages(*s.pages, t.Outputs)
+		if err != nil {
+			return fmt.Errorf("assetbuild: %s: %w", s.id, err)
+		}
+		if len(extra) > 0 && b.Check {
+			t.Status = Stale
+			t.Outputs = nil
+			if out.old != nil {
+				t.Outputs = out.old.paths()
+			}
+		}
+		if len(extra) > 0 && !b.Check {
+			if err := b.remove(extra, written); err != nil {
+				return fmt.Errorf("assetbuild: %s: %w", s.id, err)
+			}
+		}
+	}
+	if s.dataTableOut != "" && t.Status != Stale {
+		extra, err := b.extraDataTables(s.dataTableOut, t.Outputs)
+		if err != nil {
+			return fmt.Errorf("assetbuild: %s: %w", s.id, err)
+		}
+		if len(extra) > 0 && b.Check {
+			t.Status = Stale
+			t.Outputs = nil
+			if out.old != nil {
+				t.Outputs = out.old.paths()
+			}
+		}
+		if len(extra) > 0 && !b.Check {
+			if err := b.remove(extra, written); err != nil {
+				return fmt.Errorf("assetbuild: %s: %w", s.id, err)
+			}
+		}
+	}
+	var dupErr error
+	for _, o := range t.Outputs {
+		if other, dup := written[o]; dup {
+			dupErr = fmt.Errorf("assetbuild: %s and %s both write %s", other, s.id, o)
+			break
+		}
+		written[o] = s.id
+	}
+	r.Targets = append(r.Targets, t)
+	return dupErr
 }
 
 // abs returns the filesystem path of rel, a slash-separated path relative to b.Root.
@@ -644,28 +734,37 @@ func (b *Builder) atlas(a project.AtlasTarget) (prepared, error) {
 	}}, nil
 }
 
+type textureKeySettings struct {
+	Options  ktx2.Options
+	MaxSize  int    `json:"MaxSize,omitempty"`
+	Platform string `json:"Platform,omitempty"`
+}
+
 func (b *Builder) texture(t project.TextureTarget) (prepared, error) {
 	im, sc, err := b.imageSettings(t.In)
 	if err != nil {
 		return prepared{}, err
 	}
 	var filter string
+	var maxSize int
 	if im != nil {
 		if b.readers[path.Clean(t.In)]&readByAtlas == 0 {
 			if err := rejectAtlasImageSettings(t.In, im, "a texture target encodes the whole image"); err != nil {
 				return prepared{}, err
 			}
 		}
-		if im.Format != "" {
-			t.Format = im.Format
+		eff := im.ForPlatform(b.Platform)
+		if eff.Format != "" {
+			t.Format = eff.Format
 		}
-		if im.Mipmaps != nil {
-			t.Mipmaps = *im.Mipmaps
+		if eff.Mipmaps != nil {
+			t.Mipmaps = *eff.Mipmaps
 		}
-		if im.SRGB != nil {
-			t.SRGB = *im.SRGB
+		if eff.SRGB != nil {
+			t.SRGB = *eff.SRGB
 		}
-		filter = im.Filter
+		filter = eff.Filter
+		maxSize = eff.MaxSize
 	}
 	format, err := ktx2.ParseFormat(t.Format)
 	if err != nil {
@@ -675,7 +774,11 @@ func (b *Builder) texture(t project.TextureTarget) (prepared, error) {
 	if filter != "" {
 		opts.KVD = map[string]string{importsettings.FilterKey: filter}
 	}
-	k, err := newKeyer(b, KindTexture, opts)
+	k, err := newKeyer(b, KindTexture, textureKeySettings{
+		Options:  opts,
+		MaxSize:  maxSize,
+		Platform: b.Platform,
+	})
 	if err != nil {
 		return prepared{}, err
 	}
@@ -694,6 +797,9 @@ func (b *Builder) texture(t project.TextureTarget) (prepared, error) {
 		img, _, err := image.Decode(bytes.NewReader(data))
 		if err != nil {
 			return nil, nil, fmt.Errorf("decode %s: %w", t.In, err)
+		}
+		if maxSize > 0 {
+			img = downscaleMaxSize(img, maxSize, opts.SRGB)
 		}
 		out, err := ktx2.Encode(img, opts)
 		if err != nil {
@@ -717,7 +823,17 @@ type audioSettings struct {
 
 // encoderTool returns Audio's Tool for format, memoized for one Build so each format runs ffmpeg -version at most once per build. A missing encoder is "none": a target keyed with it is rebuilt, and fails, until an encoder is installed.
 func (b *Builder) encoderTool(ctx context.Context, enc *audioconv.Encoder, format audioconv.Format) (string, error) {
-	if tool, ok := b.tools[format]; ok {
+	memo := b.tools
+	if memo == nil {
+		tool, err := enc.Tool(ctx, format)
+		if errors.Is(err, audioconv.ErrEncoderNotFound) {
+			return "none", nil
+		}
+		return tool, err
+	}
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	if tool, ok := memo.byFormat[format]; ok {
 		return tool, nil
 	}
 	tool, err := enc.Tool(ctx, format)
@@ -727,10 +843,10 @@ func (b *Builder) encoderTool(ctx context.Context, enc *audioconv.Encoder, forma
 	if err != nil {
 		return "", err
 	}
-	if b.tools == nil {
-		b.tools = map[audioconv.Format]string{}
+	if memo.byFormat == nil {
+		memo.byFormat = map[audioconv.Format]string{}
 	}
-	b.tools[format] = tool
+	memo.byFormat[format] = tool
 	return tool, nil
 }
 
@@ -1135,6 +1251,12 @@ func textureSettings(im *importsettings.Image) []string {
 	}
 	if im.SRGB != nil {
 		set = append(set, "srgb")
+	}
+	if im.MaxSize != 0 {
+		set = append(set, "maxSize")
+	}
+	if len(im.Targets) > 0 {
+		set = append(set, "targets")
 	}
 	return set
 }

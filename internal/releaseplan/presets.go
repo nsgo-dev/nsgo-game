@@ -2,6 +2,7 @@ package releaseplan
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"go/format"
@@ -13,7 +14,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
 	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetbuild"
 	toolingassets "github.com/nsgo-dev/nsgo-game/pkg/tooling/assets"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/manifest"
 )
@@ -45,8 +48,10 @@ type PresetBuild struct {
 	Include []string
 	// Exclude are the preset's project-relative asset exclude globs.
 	Exclude []string
-	// ExcludedAssets are the sorted project-relative paths under resources/ or assets/ left out by Include/Exclude.
+	// ExcludedAssets are the sorted project-relative paths under resources/ or assets/ left out by Include/Exclude or PruneUnused.
 	ExcludedAssets []string
+	// PrunedAssets are the sorted project-relative paths of unreferenced assets pruned for this build when Options.PruneUnused is true.
+	PrunedAssets []string
 	// Env are the environment overrides applied when executing Args.
 	Env []string
 	// Args are the arguments passed to the `go` command.
@@ -225,8 +230,8 @@ func scanExcludedAssets(absDir string, assets *project.Assets, include, exclude 
 	return excluded, nil
 }
 
-// PreparePresetBuild applies a PresetBuild's generated features.go, filtered asset manifest, and staged resource exclusions before invoking nsgo build.
-// The returned cleanup function restores any modified manifest and staged resources/ files (leaving the generated features.go intact for single-preset inspection).
+// PreparePresetBuild applies a PresetBuild's generated features.go, platform-specific image asset overrides, filtered asset manifest, and staged resource exclusions before invoking nsgo build.
+// The returned cleanup function restores any modified assets, manifest, and staged resources/ files (leaving the generated features.go intact for single-preset inspection).
 func PreparePresetBuild(dir string, assets *project.Assets, pb PresetBuild) (cleanup func() error, err error) {
 	var cleanups []func() error
 	runCleanups := func() error {
@@ -253,14 +258,32 @@ func PreparePresetBuild(dir string, assets *project.Assets, pb PresetBuild) (cle
 		cleanups = append(cleanups, restoreNSGo)
 	}
 
-	if len(pb.Include) > 0 || len(pb.Exclude) > 0 {
-		// Regenerate the manifest with the preset's asset filters if configured, restoring the original bytes afterward.
+	if assets != nil && pb.Platform != "" {
+		if platAssets := filterPlatformOverrideAssets(dir, assets); platAssets != nil {
+			restoreAssets, err := buildPlatformOverrideAssets(dir, platAssets, pb)
+			if err != nil {
+				_ = runCleanups()
+				return nil, err
+			}
+			if restoreAssets != nil {
+				cleanups = append(cleanups, restoreAssets)
+			}
+		}
+	}
+
+	if len(pb.Include) > 0 || len(pb.Exclude) > 0 || len(pb.ExcludedAssets) > 0 {
+		prunedSet := make(map[string]bool, len(pb.PrunedAssets))
+		for _, p := range pb.PrunedAssets {
+			prunedSet[p] = true
+		}
+		// Regenerate the manifest with the preset's asset filters and pruned assets if configured, restoring the original bytes afterward.
 		if assets != nil && assets.Manifest != nil {
 			m := assets.Manifest
 			manifestPath := filepath.Join(dir, filepath.FromSlash(m.Out))
 			origBytes, readErr := os.ReadFile(manifestPath)
 			hadOrig := readErr == nil
 			if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+				_ = runCleanups()
 				return nil, readErr
 			}
 			mOpts := manifest.DefaultOptions()
@@ -278,18 +301,24 @@ func PreparePresetBuild(dir string, assets *project.Assets, pb PresetBuild) (cle
 				if inDir != "" && inDir != "." {
 					projRel = path.Join(inDir, rel)
 				}
+				if prunedSet[projRel] {
+					return false
+				}
 				return project.MatchAssetFilter(pb.Include, pb.Exclude, projRel)
 			}
 			inAbs := filepath.Join(dir, filepath.FromSlash(m.In))
 			if st, serr := os.Stat(inAbs); serr == nil && st.IsDir() {
 				src, gerr := manifest.GenerateFilter(inAbs, mOpts, keep)
 				if gerr != nil {
+					_ = runCleanups()
 					return nil, gerr
 				}
 				if err := os.MkdirAll(filepath.Dir(manifestPath), 0o755); err != nil {
+					_ = runCleanups()
 					return nil, err
 				}
 				if err := os.WriteFile(manifestPath, src, 0o644); err != nil {
+					_ = runCleanups()
 					return nil, err
 				}
 				cleanups = append(cleanups, func() error {
@@ -360,6 +389,134 @@ func PreparePresetBuild(dir string, assets *project.Assets, pb PresetBuild) (cle
 	return runCleanups, nil
 }
 
+// hasPlatformImageOverrides reports whether any texture or model target in assets reads an image sidecar defining per-platform image.targets overrides.
+func hasPlatformImageOverrides(dir string, assets *project.Assets) bool {
+	return filterPlatformOverrideAssets(dir, assets) != nil
+}
+
+// filterPlatformOverrideAssets returns a narrowed *project.Assets holding only the texture and model targets whose image sidecars define image.targets overrides, or nil when none do.
+func filterPlatformOverrideAssets(dir string, assets *project.Assets) *project.Assets {
+	if assets == nil {
+		return nil
+	}
+	var textures []project.TextureTarget
+	for _, t := range assets.Textures {
+		if imageSidecarHasTargets(dir, t.In) {
+			textures = append(textures, t)
+		}
+	}
+	var models []project.ModelTarget
+	for _, m := range assets.Models {
+		texFmt := m.TextureFormat
+		if texFmt == "" {
+			if raw, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(importsettings.Path(m.In)))); err == nil {
+				if f, err := importsettings.Parse(raw); err == nil && f.Model != nil {
+					texFmt = f.Model.TextureFormat
+				}
+			}
+		}
+		if texFmt == "" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(m.In)))
+		if err != nil {
+			continue
+		}
+		files, err := assetbuild.ModelFiles(m.In, data)
+		if err != nil {
+			continue
+		}
+		for _, rel := range files {
+			if imageSidecarHasTargets(dir, rel) {
+				models = append(models, m)
+				break
+			}
+		}
+	}
+	if len(textures) == 0 && len(models) == 0 {
+		return nil
+	}
+	return &project.Assets{
+		Cache:    assets.Cache,
+		Textures: textures,
+		Models:   models,
+	}
+}
+
+func imageSidecarHasTargets(dir, assetRel string) bool {
+	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(importsettings.Path(assetRel))))
+	if err != nil {
+		return false
+	}
+	f, err := importsettings.Parse(data)
+	return err == nil && f.Image != nil && len(f.Image.Targets) > 0
+}
+
+func buildPlatformOverrideAssets(dir string, platAssets *project.Assets, pb PresetBuild) (func() error, error) {
+	type snapshot struct {
+		path    string
+		existed bool
+		data    []byte
+		mode    fs.FileMode
+	}
+	var tracked []string
+	for _, t := range platAssets.Textures {
+		tracked = append(tracked, t.Out)
+	}
+	for _, m := range platAssets.Models {
+		tracked = append(tracked, m.Out)
+	}
+	tracked = append(tracked, platAssets.CachePath())
+
+	snaps := make([]snapshot, 0, len(tracked))
+	for _, rel := range tracked {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		info, err := os.Stat(full)
+		if errors.Is(err, fs.ErrNotExist) {
+			snaps = append(snaps, snapshot{path: full, existed: false})
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil, err
+		}
+		snaps = append(snaps, snapshot{path: full, existed: true, data: data, mode: info.Mode().Perm()})
+	}
+
+	restore := func() error {
+		var errs []error
+		for _, s := range snaps {
+			if s.existed {
+				if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				if err := os.WriteFile(s.path, s.data, s.mode); err != nil {
+					errs = append(errs, err)
+				}
+			} else if err := os.Remove(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+		return errors.Join(errs...)
+	}
+
+	b := &assetbuild.Builder{
+		Root:     dir,
+		Platform: pb.Platform,
+		Include:  pb.Include,
+		Exclude:  pb.Exclude,
+	}
+	if _, err := b.Build(context.Background(), platAssets); err != nil {
+		_ = restore()
+		return nil, fmt.Errorf("build %s platform assets: %w", pb.Platform, err)
+	}
+	return restore, nil
+}
+
 // MiniGameSubpackagesFor returns the nsgo.yaml minigame.subpackages that lay out pb's mini game deliveries, and whether pb has any: nil and false when it builds no mini game target with a delivery. Every mini game delivery of one build must place its groups in the same subpackages, as nsgo.yaml holds one list for the build.
 func MiniGameSubpackagesFor(pb PresetBuild) ([]project.NSGoMiniGameSubpackage, bool, error) {
 	var (
@@ -416,14 +573,24 @@ func writeMiniGameSubpackages(dir string, pb PresetBuild) (func() error, error) 
 	return func() error { return os.WriteFile(nsgoPath, orig, info.Mode().Perm()) }, nil
 }
 
-// filterMeasuredResources removes files excluded by include/exclude from MeasureDir results before computing delivery layout and caps.
-func filterMeasuredResources(groups []toolingassets.Group, loose []toolingassets.File, include, exclude []string) ([]toolingassets.Group, []toolingassets.File) {
-	if len(include) == 0 && len(exclude) == 0 {
+// filterMeasuredResources removes files excluded by include/exclude or pruned as unreferenced from MeasureDir results before computing delivery layout and caps.
+func filterMeasuredResources(groups []toolingassets.Group, loose []toolingassets.File, include, exclude, pruned []string) ([]toolingassets.Group, []toolingassets.File) {
+	if len(include) == 0 && len(exclude) == 0 && len(pruned) == 0 {
 		return groups, loose
+	}
+	prunedSet := make(map[string]bool, len(pruned))
+	for _, p := range pruned {
+		prunedSet[p] = true
+	}
+	allow := func(rel string) bool {
+		if prunedSet[rel] {
+			return false
+		}
+		return project.MatchAssetFilter(include, exclude, rel)
 	}
 	var keptLoose []toolingassets.File
 	for _, f := range loose {
-		if project.MatchAssetFilter(include, exclude, "resources/"+f.Path) {
+		if allow("resources/" + f.Path) {
 			keptLoose = append(keptLoose, f)
 		}
 	}
@@ -431,7 +598,7 @@ func filterMeasuredResources(groups []toolingassets.Group, loose []toolingassets
 	for _, g := range groups {
 		var keptFiles []toolingassets.File
 		for _, f := range g.Files {
-			if project.MatchAssetFilter(include, exclude, "resources/"+f.Path) {
+			if allow("resources/" + f.Path) {
 				keptFiles = append(keptFiles, f)
 			}
 		}

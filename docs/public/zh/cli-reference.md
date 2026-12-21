@@ -194,10 +194,12 @@ go tool game release [flags] [dir]
 | `-channel channel` |  | the channel the packages are handed out through: direct, store, steam or none (default: nsgo.yaml's updates.channel) |
 | `-dry-run` |  | print the nsgo build command instead of running it, and run the plugin build hooks as a dry run |
 | `-jobs int` |  | how many targets build at once (default: nsgo's) |
+| `-keep pattern` |  | glob pattern (supporting \*\* and path.Match wildcards) of unreferenced asset paths to keep when -prune-unused is set; repeat or comma-separate for multiple |
 | `-key-alias alias` |  | the alias of the Android keystore key (default: nsgo.yaml's sign.key\_alias, else its only key) |
 | `-keystore keystore` |  | the Android keystore, PKCS#12 or JKS; NSGO\_KEYSTORE\_PASSWORD and NSGO\_KEY\_PASSWORD give its passwords (default: nsgo.yaml's sign.keystore) |
 | `-output directory` |  | the output directory (default: game.yaml's export.output, else nsgo.yaml's build.output) |
 | `-preset preset` |  | build only the named export preset from game.yaml |
+| `-prune-unused` |  | exclude unreferenced assets (as game check -unused reports) from release manifests, delivery layouts, and packaged resources/ |
 | `-release-notes file` |  | a Markdown file of the release's notes for the update prompts |
 | `-sign identity` |  | the macOS and iOS codesign identity (default: nsgo.yaml's sign.identity) |
 | `-strict` |  | fail with an error instead of warning when building an experimental target platform |
@@ -430,6 +432,8 @@ go tool game check [flags] [dir] | flashes [flags] <recording>
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `-in string` |  | directory to check (alternative to the positional argument; defaults to the current directory) |
+| `-keep pattern` |  | glob pattern (supporting \*\* and path.Match wildcards) of asset paths to exempt from -unused; repeat or comma-separate for multiple |
+| `-unused` |  | also report unreferenced asset files (use -keep to exempt dynamically loaded paths) |
 
 ## game deps
 
@@ -487,7 +491,9 @@ go tool game assets [flags]
 | `-check` |  | list the targets that are out of date without building them, and fail if there are any |
 | `-force` |  | rebuild every target, even those the cache says are up to date |
 | `-in string` | `game.yaml` | project file whose assets section declares the targets |
-| `-preset preset` |  | apply the named export preset's include and exclude asset filters from game.yaml |
+| `-jobs int` |  | how many independent asset targets build at once (0 uses runtime.GOMAXPROCS) |
+| `-platform platform` |  | apply per-platform image.targets overrides for platform (defaults to -preset's platform when -preset is set) |
+| `-preset preset` |  | apply the named export preset's platform and include/exclude asset filters from game.yaml |
 | `-resources` |  | write asset outputs into resources/ and emit "asset:" URIs in the manifest instead of //go:embed |
 
 ## game datatable

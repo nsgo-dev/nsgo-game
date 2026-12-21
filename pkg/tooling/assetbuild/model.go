@@ -29,6 +29,10 @@ type modelSettings struct {
 	Scale         float64
 	Animations    bool
 	TextureFormat string
+	Platform      string                     `json:"Platform,omitempty"`
+	FPS           float32                    `json:"FPS,omitempty"`
+	Clips         []importsettings.ModelClip `json:"Clips,omitempty"`
+	SkipNodes     []string                   `json:"SkipNodes,omitempty"`
 }
 
 func (b *Builder) model(t project.ModelTarget) (prepared, error) {
@@ -39,23 +43,29 @@ func (b *Builder) model(t project.ModelTarget) (prepared, error) {
 	if err := onlySection(settings, "model", t.In, "a model target packs it as a model"); err != nil {
 		return prepared{}, err
 	}
+	ms := modelSettings{Scale: t.Scale, Animations: true, TextureFormat: t.TextureFormat}
 	if settings != nil && settings.Model != nil {
 		if settings.Model.Scale != 0 {
-			t.Scale = settings.Model.Scale
+			ms.Scale = settings.Model.Scale
 		}
 		if settings.Model.Animations != nil {
 			t.Animations = settings.Model.Animations
 		}
 		if settings.Model.TextureFormat != "" {
-			t.TextureFormat = settings.Model.TextureFormat
+			ms.TextureFormat = settings.Model.TextureFormat
 		}
+		ms.FPS = settings.Model.FPS
+		ms.Clips = settings.Model.Clips
+		ms.SkipNodes = settings.Model.SkipNodes
 	}
-	ms := modelSettings{Scale: t.Scale, Animations: true, TextureFormat: t.TextureFormat}
 	if ms.Scale == 0 {
 		ms.Scale = 1
 	}
 	if t.Animations != nil {
 		ms.Animations = *t.Animations
+	}
+	if ms.TextureFormat != "" {
+		ms.Platform = b.Platform
 	}
 	k, err := newKeyer(b, KindModel, ms)
 	if err != nil {
@@ -75,7 +85,7 @@ func (b *Builder) model(t project.ModelTarget) (prepared, error) {
 		return prepared{}, fmt.Errorf("%s: %w", t.In, err)
 	}
 	files := map[string][]byte{}
-	imgSettings := map[string]*importsettings.Image{}
+	imgSettings := map[string]importsettings.ImageOverride{}
 	for _, uri := range externalURIs(doc) {
 		rel, err := resolveModelURI(t.In, uri)
 		if err != nil {
@@ -113,12 +123,13 @@ func (b *Builder) model(t project.ModelTarget) (prepared, error) {
 						return prepared{}, err
 					}
 				}
-				if im.Format != "" {
-					if err := project.ValidateModelTextureFormat(im.Format); err != nil {
+				eff := im.ForPlatform(b.Platform)
+				if eff.Format != "" {
+					if err := project.ValidateModelTextureFormat(eff.Format); err != nil {
 						return prepared{}, fmt.Errorf("%s: model texture %s (KHR_texture_basisu): %w", importsettings.Path(rel), rel, err)
 					}
 				}
-				imgSettings[uri] = im
+				imgSettings[uri] = eff
 			}
 			if imSc != nil {
 				k.input(importsettings.Path(rel), imSc)
@@ -388,8 +399,8 @@ func appendStringUnique(doc map[string]any, key, value string) {
 	doc[key] = append(arr, value)
 }
 
-// packGLB packs the model in data, a .gltf or .glb file, into one GLB file: the buffers it holds or names are merged into the GLB's binary chunk and the images it names are embedded in it, files holding what data names by relative URI. When s.TextureFormat is non-empty (such as "uastc"), PNG and JPEG images are transcoded into KTX2 containers using KHR_texture_basisu, following each external image's sidecar settings in imgSettings when present. With s.Scale other than 1 each root node of a scene is put under a new node scaled by it, one per root however many scenes list it, and with s.Animations false the animations are left out. The JSON keeps every other property, extensions and extras included, in sorted key order.
-func packGLB(data []byte, files map[string][]byte, s modelSettings, imgSettings map[string]*importsettings.Image) ([]byte, error) {
+// packGLB packs the model in data, a .gltf or .glb file, into one GLB file: the buffers it holds or names are merged into the GLB's binary chunk and the images it names are embedded in it, files holding what data names by relative URI. When s.TextureFormat is non-empty (such as "uastc"), PNG and JPEG images are transcoded into KTX2 containers using KHR_texture_basisu, following each external image's resolved sidecar settings in imgSettings when present. With s.SkipNodes non-empty, matching nodes and their descendants are pruned and all node references are remapped. With s.Scale other than 1 each surviving root node of a scene is put under a new node scaled by it, one per root however many scenes list it. With s.Animations false the animations are left out; otherwise s.Clips and s.FPS rename, slice, and resample animations cleanly. The JSON keeps every other property, extensions and extras included, in sorted key order.
+func packGLB(data []byte, files map[string][]byte, s modelSettings, imgSettings map[string]importsettings.ImageOverride) ([]byte, error) {
 	resolve := func(uri string) ([]byte, error) {
 		if strings.HasPrefix(uri, "data:") {
 			d, _, err := dataURI(uri)
@@ -500,9 +511,11 @@ func packGLB(data []byte, files map[string][]byte, s modelSettings, imgSettings 
 			if strings.EqualFold(mime, "image/ktx2") || bytes.HasPrefix(id, ktx2.Identifier[:]) {
 				ktx2Images[idx] = true
 			} else {
-				var im *importsettings.Image
+				var im *importsettings.ImageOverride
 				if !strings.HasPrefix(uri, "data:") {
-					im = imgSettings[uri]
+					if ov, ok := imgSettings[uri]; ok {
+						im = &ov
+					}
 				}
 				encoded, err := encodeModelImageKTX2(id, s.TextureFormat, imageSRGB[idx], im)
 				if err != nil {
@@ -613,6 +626,24 @@ func packGLB(data []byte, files map[string][]byte, s modelSettings, imgSettings 
 		delete(doc, "buffers")
 	}
 
+	var nodeRemap []int
+	var origAnimIndices []int
+	if len(s.SkipNodes) > 0 {
+		nodeRemap, origAnimIndices, err = pruneSkippedNodes(doc, s.SkipNodes)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if !s.Animations {
+		delete(doc, "animations")
+	} else if len(s.Clips) > 0 || s.FPS > 0 {
+		bin, err = processModelAnimations(doc, parsedDoc, bin, nodeRemap, origAnimIndices, s.Clips, s.FPS)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if s.Scale != 1 {
 		nodes, _ := doc["nodes"].([]any)
 		sc := json.Number(fmt.Sprint(s.Scale))
@@ -639,9 +670,6 @@ func packGLB(data []byte, files map[string][]byte, s modelSettings, imgSettings 
 		if nodes != nil {
 			doc["nodes"] = nodes
 		}
-	}
-	if !s.Animations {
-		delete(doc, "animations")
 	}
 
 	var js bytes.Buffer
@@ -678,8 +706,8 @@ func packGLB(data []byte, files map[string][]byte, s modelSettings, imgSettings 
 	return glb, nil
 }
 
-// encodeModelImageKTX2 decodes a PNG or JPEG image from raw and encodes it as a KTX2 container for KHR_texture_basisu, applying optional image sidecar overrides. The levels are not supercompressed: KHR_texture_basisu allows UASTC only without supercompression or with Zstandard, which ktx2 cannot write.
-func encodeModelImageKTX2(raw []byte, defaultFormat string, defaultSRGB bool, im *importsettings.Image) ([]byte, error) {
+// encodeModelImageKTX2 decodes a PNG or JPEG image from raw and encodes it as a KTX2 container for KHR_texture_basisu, applying optional resolved image sidecar overrides including MaxSize downscaling. The levels are not supercompressed: KHR_texture_basisu allows UASTC only without supercompression or with Zstandard, which ktx2 cannot write.
+func encodeModelImageKTX2(raw []byte, defaultFormat string, defaultSRGB bool, im *importsettings.ImageOverride) ([]byte, error) {
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("decode image: %w", err)
@@ -687,6 +715,7 @@ func encodeModelImageKTX2(raw []byte, defaultFormat string, defaultSRGB bool, im
 	fmtName := defaultFormat
 	mipmaps := true
 	srgb := defaultSRGB
+	var maxSize int
 	var kvd map[string]string
 	if im != nil {
 		if im.Format != "" {
@@ -701,6 +730,10 @@ func encodeModelImageKTX2(raw []byte, defaultFormat string, defaultSRGB bool, im
 		if im.Filter != "" {
 			kvd = map[string]string{importsettings.FilterKey: im.Filter}
 		}
+		maxSize = im.MaxSize
+	}
+	if maxSize > 0 {
+		img = downscaleMaxSize(img, maxSize, srgb)
 	}
 	format, err := ktx2.ParseFormat(fmtName)
 	if err != nil {

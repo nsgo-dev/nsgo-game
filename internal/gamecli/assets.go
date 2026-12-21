@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -25,11 +26,16 @@ var assetsCommand = &command{
 	name:    "assets",
 	summary: "Pack atlases, encode textures, convert audio, bake fonts, pack models, filter data tables and generate the manifest from game.yaml, rebuilding only what changed",
 	define:  defineAssets,
+	complete: map[string]completion{
+		"platform": oneOf(project.Platforms...),
+	},
 }
 
 func defineAssets(a *app, fs *flag.FlagSet) func() error {
 	inPath := inFlag(fs, project.FileName, "project file whose assets section declares the targets")
-	presetName := fs.String("preset", "", "apply the named export `preset`'s include and exclude asset filters from game.yaml")
+	presetName := fs.String("preset", "", "apply the named export `preset`'s platform and include/exclude asset filters from game.yaml")
+	platform := fs.String("platform", "", "apply per-platform image.targets overrides for `platform` (defaults to -preset's platform when -preset is set)")
+	jobs := fs.Int("jobs", 0, "how many independent asset targets build at once (0 uses runtime.GOMAXPROCS)")
 	force := fs.Bool("force", false, "rebuild every target, even those the cache says are up to date")
 	check := fs.Bool("check", false, "list the targets that are out of date without building them, and fail if there are any")
 	resources := fs.Bool("resources", false, "write asset outputs into resources/ and emit \"asset:\" URIs in the manifest instead of //go:embed")
@@ -43,6 +49,12 @@ func defineAssets(a *app, fs *flag.FlagSet) func() error {
 		}
 		if *force && *check {
 			return usagef("-force and -check are mutually exclusive")
+		}
+		if *jobs < 0 {
+			return usagef("-jobs %d must not be negative", *jobs)
+		}
+		if *platform != "" && !slices.Contains(project.Platforms, *platform) {
+			return usagef("-platform %q must be one of %s", *platform, strings.Join(project.Platforms, ", "))
 		}
 		data, err := os.ReadFile(*inPath)
 		if err != nil {
@@ -81,12 +93,18 @@ func defineAssets(a *app, fs *flag.FlagSet) func() error {
 			}
 			return errors.New("assets: dataTables targets require a project editor command with registered row types; run `game generate editor` and register row types in editorcmd.Options.DataTables")
 		}
+		effectiveJobs := *jobs
+		if effectiveJobs == 0 {
+			effectiveJobs = runtime.GOMAXPROCS(0)
+		}
 		b := &assetbuild.Builder{
-			Root:    filepath.Dir(*inPath),
-			Audio:   a.audio,
-			Version: assetsToolVersion(),
-			Force:   *force,
-			Check:   *check,
+			Root:     filepath.Dir(*inPath),
+			Audio:    a.audio,
+			Version:  assetsToolVersion(),
+			Force:    *force,
+			Check:    *check,
+			Platform: *platform,
+			Jobs:     effectiveJobs,
 		}
 		if *presetName != "" {
 			p, ok := f.PresetByName(*presetName)
@@ -95,6 +113,9 @@ func defineAssets(a *app, fs *flag.FlagSet) func() error {
 			}
 			b.Include = p.Include
 			b.Exclude = p.Exclude
+			if b.Platform == "" {
+				b.Platform = p.Platform
+			}
 		}
 		if *resources {
 			b.ResourcesDir = "resources"

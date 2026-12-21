@@ -473,6 +473,9 @@ func defineRelease(a *app, fs *flag.FlagSet) func() error {
 	fs.StringVar(&opts.Notes, "release-notes", "", "a Markdown `file` of the release's notes for the update prompts")
 	fs.IntVar(&opts.Jobs, "jobs", 0, "how many targets build at once (default: nsgo's)")
 	fs.BoolVar(&opts.Strict, "strict", false, "fail with an error instead of warning when building an experimental target platform")
+	fs.BoolVar(&opts.PruneUnused, "prune-unused", false, "exclude unreferenced assets (as game check -unused reports) from release manifests, delivery layouts, and packaged resources/")
+	var keep assetPatternsFlag
+	fs.Var(&keep, "keep", "glob `pattern` (supporting ** and path.Match wildcards) of unreferenced asset paths to keep when -prune-unused is set; repeat or comma-separate for multiple")
 	dryRun := fs.Bool("dry-run", false, "print the nsgo build command instead of running it, and run the plugin build hooks as a dry run")
 
 	return func() error {
@@ -485,6 +488,10 @@ func defineRelease(a *app, fs *flag.FlagSet) func() error {
 		if opts.BuildNumber < 0 {
 			return usagef("-build-number %d must not be negative", opts.BuildNumber)
 		}
+		if len(keep) > 0 && !opts.PruneUnused {
+			return usagef("-keep requires -prune-unused")
+		}
+		opts.Keep = slices.Clone(keep)
 		dir := "."
 		if fs.NArg() == 1 {
 			dir = fs.Arg(0)
@@ -509,6 +516,9 @@ func defineRelease(a *app, fs *flag.FlagSet) func() error {
 		plan, err := releaseplan.Build(dir, opts, settings)
 		if errors.Is(err, releaseplan.ErrInvalidTarget) {
 			return usagef("-target %q names an empty target", opts.Targets)
+		}
+		if errors.Is(err, releaseplan.ErrInvalidKeepPattern) {
+			return usagef("%v", err)
 		}
 		if err != nil {
 			return err
