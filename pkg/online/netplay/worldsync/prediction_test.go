@@ -850,3 +850,65 @@ func TestWorldMirrorClearPredictionRestoresAuthoritativeNonInterpolatedComponent
 		t.Fatalf("X after ClearPrediction = %f, want authoritative 0", p.X)
 	}
 }
+
+func TestWorldMirrorLostOwnershipDropRestoresAuthoritativeNonInterpolatedComponent(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srvWorld := entities.NewWorld()
+	cliWorld := entities.NewWorld()
+	_ = entities.RegisterCodec[pos2D](srvWorld, "p")
+	_ = entities.RegisterCodec[pos2D](cliWorld, "p")
+	prefab := func() map[uint16]*entities.Prefab {
+		p := entities.NewPrefab("p")
+		entities.With(p, pos2D{})
+		return map[uint16]*entities.Prefab{1: p}
+	}
+	rep, err := worldsync.NewWorldReplicator(netplay.NewServerWorld(hub.AddPeer(1)), srvWorld, worldsync.ReplicatorConfig{Prefabs: prefab()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rep.Close()
+	if err := worldsync.Sync[pos2D](rep, worldsync.Always); err != nil {
+		t.Fatal(err)
+	}
+	mirror, err := worldsync.NewWorldMirror(netplay.NewClientWorld(hub.AddPeer(2), 1), cliWorld, worldsync.ReplicatorConfig{Prefabs: prefab()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mirror.Close()
+	if err := worldsync.Sync[pos2D](mirror, worldsync.Always); err != nil {
+		t.Fatal(err)
+	}
+
+	// Another peer owns the entity, so Poll drops any prediction this client starts on it without an owner change.
+	_, netID, err := rep.Spawn(1, nil, worldsync.WithOwnerPeer(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rep.Step(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := mirror.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	cliE, ok := mirror.Entity(netID)
+	if !ok {
+		t.Fatal("entity never spawned on WorldMirror")
+	}
+
+	worldsync.PredictInput(mirror, netID, 0, float32(4), func(w *entities.World, e entities.Entity, dx float32) {
+		p, _ := entities.Get[pos2D](w, e)
+		entities.Set(w, e, pos2D{X: p.X + dx, Y: p.Y})
+	})
+	if p, _ := entities.Get[pos2D](cliWorld, cliE); p.X != 4 {
+		t.Fatalf("predicted X = %f, want 4", p.X)
+	}
+	if err := rep.Step(2); err != nil {
+		t.Fatal(err)
+	}
+	if err := mirror.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := entities.Get[pos2D](cliWorld, cliE); p.X != 0 {
+		t.Fatalf("X after Poll dropped the unowned prediction = %f, want authoritative 0", p.X)
+	}
+}
