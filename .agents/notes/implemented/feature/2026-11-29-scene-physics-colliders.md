@@ -17,4 +17,4 @@ Capsule and segment endpoints are relative to the object's origin plus `offsetX`
 
 ## Consequences
 
-Capsule and segment colliders and triggers build, collide and follow their objects like boxes and circles. Polygon and chain shapes from #1379 remain follow-up work.
+Capsule and segment colliders and triggers build, collide and follow their objects like boxes and circles. Polygon and chain shapes from #1379 landed with #4116; see [2026-12-21-scene-collider2d-polygon-chain-4116.md](2026-12-21-scene-collider2d-polygon-chain-4116.md).

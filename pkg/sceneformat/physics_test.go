@@ -818,9 +818,6 @@ func TestBuildPhysics2DRefusesDegenerateSegmentAndDynamicSegment(t *testing.T) {
 			t.Errorf("%s: BuildPhysics succeeded, want an error", name)
 		}
 	}
-	if _, err := sceneformat.PhysicsComponentRegistry().Resolve("collider2d", map[string]any{"version": 1, "shape": "chain"}); err == nil {
-		t.Error(`collider2d shape "chain" accepted, but no builder handles it`)
-	}
 }
 
 func TestPhysics3DComponentContractCoversRuntimeFields(t *testing.T) {

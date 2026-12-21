@@ -9,9 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// spriteTriggerGroup coordinates one or more physics.Trigger parts belonging to a single
-// sprite-shaped trigger object so enter, stay, and exit fire once per overlapping body
-// even when a concave frame splits into multiple convex polygons.
+// spriteTriggerGroup coordinates one or more physics.Trigger parts belonging to a single sprite-shaped or polygon trigger object so enter, stay, and exit fire once per overlapping body even when a concave frame or outline splits into multiple convex polygons.
 type spriteTriggerGroup struct {
 	ps         *PhysicsScene
 	objID      string

@@ -27,9 +27,9 @@ const PhysicsComponentVersion = 1
 const (
 	// Body2DComponentName is the built-in 2D physics body component (static, kinematic or dynamic).
 	Body2DComponentName = "body2d"
-	// Collider2DComponentName is the built-in 2D collision shape component (box or circle).
+	// Collider2DComponentName is the built-in 2D collision shape component (box, circle, sprite, capsule, segment, polygon, or chain).
 	Collider2DComponentName = "collider2d"
-	// Trigger2DComponentName is the built-in 2D non-solid trigger sensor component (box or circle).
+	// Trigger2DComponentName is the built-in 2D non-solid trigger sensor component (box, circle, sprite, capsule, segment, or polygon).
 	Trigger2DComponentName = "trigger2d"
 	// Joint2DComponentName is the built-in 2D physics joint component (revolute, distance, rope, spring, prismatic, weld, or wheel).
 	Joint2DComponentName = "joint2d"
@@ -55,7 +55,8 @@ type PhysicsMaterialResolver interface {
 
 var physicsBodyKinds = []string{"static", "kinematic", "dynamic"}
 var physicsBody3DKinds = []string{"static", "kinematic", "dynamic", "trigger"}
-var physicsShapes2D = []string{"box", "circle", "sprite", "capsule", "segment"}
+var physicsShapes2D = []string{"box", "circle", "sprite", "capsule", "segment", "polygon", "chain"}
+var physicsTriggerShapes2D = []string{"box", "circle", "sprite", "capsule", "segment", "polygon"}
 var physicsShapes3D = []string{"box", "sphere", "capsule", "cylinder", "taperedCapsule", "taperedCylinder", "cone", "convex", "trimesh", "heightfield"}
 var physicsTriggerShapes3D = []string{"box", "sphere", "capsule", "cylinder", "taperedCapsule", "taperedCylinder", "cone", "convex"}
 var physicsCompoundShapes3D = []string{"box", "sphere", "capsule", "cylinder", "taperedCapsule", "taperedCylinder", "cone", "convex"}
@@ -134,14 +135,16 @@ func Body2DComponent() ComponentType {
 func Collider2DComponent() ComponentType {
 	return ComponentType{
 		Name: Collider2DComponentName,
-		Doc:  "2D collision shape (box, circle, sprite, capsule, or segment) with named collision layer and mask.",
+		Doc:  "2D collision shape (box, circle, sprite, capsule, segment, polygon, or chain) with named collision layer and mask.",
 		Fields: []Field{
 			{Name: "version", Kind: FieldInt, Default: PhysicsComponentVersion, Min: Float64(PhysicsComponentVersion), Max: Float64(PhysicsComponentVersion), Step: 1, Doc: "Component schema version (1)."},
-			{Name: "shape", Kind: FieldString, Default: "box", Enum: physicsShapes2D, Doc: `Collider shape: "box", "circle", "sprite" (follows the current sprite frame's baked collision polygons), "capsule", or "segment".`},
+			{Name: "shape", Kind: FieldString, Default: "box", Enum: physicsShapes2D, Doc: `Collider shape: "box", "circle", "sprite" (follows the current sprite frame's baked collision polygons), "capsule", "segment", "polygon" (a closed outline through points, split into convex pieces of at most 8 vertices when it is concave or longer), or "chain" (a static polyline through points that bodies slide along without catching on its vertices).`},
 			{Name: "x1", Kind: FieldFloat, Default: 0.0, Doc: "First endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY."},
 			{Name: "y1", Kind: FieldFloat, Default: 0.0, Doc: "First endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY."},
 			{Name: "x2", Kind: FieldFloat, Default: 0.0, Doc: "Second endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY."},
 			{Name: "y2", Kind: FieldFloat, Default: 0.0, Doc: "Second endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY."},
+			{Name: "points", Kind: FieldPointList, Doc: "[x, y] vertices of a polygon (at least 3, in either winding, without crossing edges) or chain (at least 2, or 3 for a loop, consecutive points distinct), relative to the object's origin plus offsetX and offsetY."},
+			{Name: "loop", Kind: FieldBool, Default: false, Doc: "Closes a chain back to its first point."},
 			{Name: "width", Kind: FieldFloat, Default: 16.0, Min: Float64(0), Step: 1, Doc: "Box width in points."},
 			{Name: "height", Kind: FieldFloat, Default: 16.0, Min: Float64(0), Step: 1, Doc: "Box height in points."},
 			{Name: "radius", Kind: FieldFloat, Default: 8.0, Min: Float64(0), Step: 1, Doc: "Circle radius in points."},
@@ -164,14 +167,15 @@ func Collider2DComponent() ComponentType {
 func Trigger2DComponent() ComponentType {
 	return ComponentType{
 		Name: Trigger2DComponentName,
-		Doc:  "2D non-solid trigger sensor (box, circle, sprite, capsule, or segment) that fires enter, stay, and exit events.",
+		Doc:  "2D non-solid trigger sensor (box, circle, sprite, capsule, segment, or polygon) that fires enter, stay, and exit events.",
 		Fields: []Field{
 			{Name: "version", Kind: FieldInt, Default: PhysicsComponentVersion, Min: Float64(PhysicsComponentVersion), Max: Float64(PhysicsComponentVersion), Step: 1, Doc: "Component schema version (1)."},
-			{Name: "shape", Kind: FieldString, Default: "box", Enum: physicsShapes2D, Doc: `Trigger shape: "box", "circle", "sprite" (follows the current sprite frame's baked collision polygons), "capsule", or "segment".`},
+			{Name: "shape", Kind: FieldString, Default: "box", Enum: physicsTriggerShapes2D, Doc: `Trigger shape: "box", "circle", "sprite" (follows the current sprite frame's baked collision polygons), "capsule", "segment", or "polygon" (a closed outline through points, split into convex pieces of at most 8 vertices when it is concave or longer).`},
 			{Name: "x1", Kind: FieldFloat, Default: 0.0, Doc: "First endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY."},
 			{Name: "y1", Kind: FieldFloat, Default: 0.0, Doc: "First endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY."},
 			{Name: "x2", Kind: FieldFloat, Default: 0.0, Doc: "Second endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY."},
 			{Name: "y2", Kind: FieldFloat, Default: 0.0, Doc: "Second endpoint of a capsule or segment, relative to the object's origin plus offsetX and offsetY."},
+			{Name: "points", Kind: FieldPointList, Doc: "[x, y] vertices of a polygon (at least 3, in either winding, without crossing edges), relative to the object's origin plus offsetX and offsetY."},
 			{Name: "width", Kind: FieldFloat, Default: 16.0, Min: Float64(0), Step: 1, Doc: "Box width in points."},
 			{Name: "height", Kind: FieldFloat, Default: 16.0, Min: Float64(0), Step: 1, Doc: "Box height in points."},
 			{Name: "radius", Kind: FieldFloat, Default: 8.0, Min: Float64(0), Step: 1, Doc: "Circle radius in points."},
@@ -950,12 +954,12 @@ type PhysicsTriggerEvent struct {
 }
 
 type physicsBinding2D struct {
-	bo              *BuiltObject
-	kind            string // "static", "kinematic", "dynamic"
-	body            *physics.Body
-	rigid           *physics.RigidBody
-	offsetX         float32
-	offsetY         float32
+	bo                *BuiltObject
+	kind              string // "static", "kinematic", "dynamic"
+	body              *physics.Body
+	rigid             *physics.RigidBody
+	offsetX           float32
+	offsetY           float32
 	isTrigger         bool
 	characterDriven   bool
 	trigger           *physics.Trigger
@@ -980,6 +984,8 @@ type physicsBinding2D struct {
 	triggerGroup   *spriteTriggerGroup
 	centroidLocalX float32
 	centroidLocalY float32
+	// polygonParts holds the convex pieces of a polygon collider or trigger that splits into several, relative to the outline's centroid and unrotated; the first piece is body, rigid or trigger and the rest are the extra bodies, rigid bodies or triggers in order. It is nil for every other binding.
+	polygonParts []physics.Polygon
 }
 
 type physicsBinding3D struct {
@@ -1241,27 +1247,15 @@ func (ps *PhysicsScene) buildObject2D(
 			ps.applySpriteShapes2D(b2)
 			ps.bindings2D = append(ps.bindings2D, b2)
 		} else {
-			shape, offX, offY, err := buildShape2D(o.ID, Trigger2DComponentName, resolved, wx, wy, asx, asy)
+			shapes, offX, offY, err := buildShapes2D(o.ID, Trigger2DComponentName, resolved, wx, wy, asx, asy)
 			if err != nil {
 				return err
 			}
-			tr := ps.makeTrigger2D(o.ID, Trigger2DComponentName, shape, layerMask, maskBits)
-			tr.Area = area
-			ps.World2D.AddTrigger(tr)
-			ps.Rigid2D.AddTrigger(tr)
-			ps.Triggers2D[o.ID] = tr
-			ps.bindings2D = append(ps.bindings2D, &physicsBinding2D{
-				bo:                bo,
-				offsetX:           offX,
-				offsetY:           offY,
-				isTrigger:         true,
-				trigger:           tr,
-				triggerComp:       Trigger2DComponentName,
-				hasPointGravity:   hasPointGrav,
-				localGravPointX:   localGX,
-				localGravPointY:   localGY,
-				localGravUnitDist: localUnitDist,
-			})
+			b2 := ps.addTrigger2D(bo, Trigger2DComponentName, shapes, wx, wy, offX, offY, layerMask, maskBits, &area)
+			b2.hasPointGravity = hasPointGrav
+			b2.localGravPointX = localGX
+			b2.localGravPointY = localGY
+			b2.localGravUnitDist = localUnitDist
 		}
 	}
 
@@ -1323,6 +1317,8 @@ func (ps *PhysicsScene) buildObject2D(
 	isSpriteShape := colResolved["shape"].(string) == "sprite"
 	var shape physics.Shape
 	var spriteShapes []physics.Shape
+	// polygonShapes holds the convex pieces of a polygon that splits into several; it is nil for every other shape.
+	var polygonShapes []physics.Shape
 	var offX, offY float32
 	baseOffX := float32(colResolved["offsetX"].(float64))
 	baseOffY := float32(colResolved["offsetY"].(float64))
@@ -1335,13 +1331,22 @@ func (ps *PhysicsScene) buildObject2D(
 			shape = spriteShapes[0]
 		}
 	} else {
-		shape, offX, offY, err = buildShape2D(o.ID, Collider2DComponentName, colResolved, wx, wy, asx, asy)
+		var shapes []physics.Shape
+		shapes, offX, offY, err = buildShapes2D(o.ID, Collider2DComponentName, colResolved, wx, wy, asx, asy)
 		if err != nil {
 			return err
 		}
+		shape = shapes[0]
+		if len(shapes) > 1 {
+			polygonShapes = shapes
+		}
+	}
+	isTrigger := hasCol && colResolved["isTrigger"].(bool)
+	if isTrigger && shape.Kind == physics.ShapeChain {
+		return &ComponentError{Object: o.ID, Component: Collider2DComponentName, Field: "isTrigger", Msg: `shape "chain" is a solid level edge and cannot be a trigger; use "polygon" or "segment"`}
 	}
 
-	if hasCol && colResolved["isTrigger"].(bool) && !hasBody {
+	if isTrigger && !hasBody {
 		if isSpriteShape {
 			grp := newSpriteTriggerGroup(ps, o.ID, Collider2DComponentName, layerMask, maskBits)
 			tr := grp.makePart(physics.Shape{})
@@ -1362,18 +1367,11 @@ func (ps *PhysicsScene) buildObject2D(
 			ps.bindings2D = append(ps.bindings2D, b2)
 			return nil
 		}
-		tr := ps.makeTrigger2D(o.ID, Collider2DComponentName, shape, layerMask, maskBits)
-		ps.World2D.AddTrigger(tr)
-		ps.Rigid2D.AddTrigger(tr)
-		ps.Triggers2D[o.ID] = tr
-		ps.bindings2D = append(ps.bindings2D, &physicsBinding2D{
-			bo:          bo,
-			offsetX:     offX,
-			offsetY:     offY,
-			isTrigger:   true,
-			trigger:     tr,
-			triggerComp: Collider2DComponentName,
-		})
+		shapes := polygonShapes
+		if shapes == nil {
+			shapes = []physics.Shape{shape}
+		}
+		ps.addTrigger2D(bo, Collider2DComponentName, shapes, wx, wy, offX, offY, layerMask, maskBits, nil)
 		return nil
 	}
 
@@ -1423,14 +1421,18 @@ func (ps *PhysicsScene) buildObject2D(
 		case physics.ShapeBox:
 			rb = physics.NewRigidBox(cx, cy, shape.Box.W, shape.Box.H, mass)
 		default:
-			if shape.Kind == physics.ShapeSegment && kind == "dynamic" {
-				return &ComponentError{Object: o.ID, Component: Collider2DComponentName, Field: "shape", Msg: `shape "segment" has no area and cannot collide on a dynamic body`}
+			if err := checkShape2DOnBody(o.ID, shape, polygonShapes, kind, hasPlatform); err != nil {
+				return err
 			}
 			rb = physics.NewRigidBody(shape, mass)
 		}
 	}
 	rb.Tag = o.ID
 	rb.Angle = wrot
+	if polygonShapes != nil {
+		// placePolygonParts2D below turns the pieces about the outline's centroid instead.
+		rb.Angle = 0
+	}
 	rb.Layer = layerMask
 	rb.Mask = maskBits
 	rb.Bullet = bodyResolved["bullet"].(bool)
@@ -1507,8 +1509,59 @@ func (ps *PhysicsScene) buildObject2D(
 		}
 		b2.recordSpriteSnapshot(offX, offY)
 	}
+	if polygonShapes != nil {
+		b2.polygonParts = localPolygonParts(polygonShapes, wx+offX, wy+offY)
+		ps.syncExtraBodies(b2, polygonShapes[1:])
+		ps.syncExtraRigids(b2, polygonShapes[1:])
+		ps.placePolygonParts2D(b2, wx+offX, wy+offY, wrot)
+	}
 	ps.bindings2D = append(ps.bindings2D, b2)
 	return nil
+}
+
+// checkShape2DOnBody refuses a collider2d shape a body of kind cannot hold: a segment or chain, which has no area, on a dynamic body; a polygon that splits into several convex pieces on a dynamic body, since a rigid body holds one convex shape; and such a polygon on a platform controller, which moves one shape.
+func checkShape2DOnBody(objID string, shape physics.Shape, polygonShapes []physics.Shape, kind string, hasPlatform bool) error {
+	switch {
+	case shape.Kind == physics.ShapeSegment && kind == "dynamic":
+		return &ComponentError{Object: objID, Component: Collider2DComponentName, Field: "shape", Msg: `shape "segment" has no area and cannot collide on a dynamic body`}
+	case shape.Kind == physics.ShapeChain && kind == "dynamic":
+		return &ComponentError{Object: objID, Component: Collider2DComponentName, Field: "shape", Msg: `shape "chain" has no area and cannot collide on a dynamic body`}
+	case polygonShapes != nil && kind == "dynamic":
+		return &ComponentError{Object: objID, Component: Collider2DComponentName, Field: "points", Msg: fmt.Sprintf("polygon splits into %d convex pieces, but a dynamic body holds one; give it a convex outline of at most %d points", len(polygonShapes), physics.MaxPolygonVertices)}
+	case polygonShapes != nil && hasPlatform:
+		return &ComponentError{Object: objID, Component: Collider2DComponentName, Field: "points", Msg: fmt.Sprintf("polygon splits into %d convex pieces, but a platform controller moves one shape; give it a convex outline of at most %d points", len(polygonShapes), physics.MaxPolygonVertices)}
+	}
+	return nil
+}
+
+// addTrigger2D registers the trigger shapes of a trigger2d, or of a collider2d with isTrigger and no body2d, for object bo at world position (wx, wy), and returns their binding. A polygon that splits into several pieces gets one trigger per piece, grouped so enter, stay and exit fire once per body. A non-nil area applies to every piece.
+func (ps *PhysicsScene) addTrigger2D(bo *BuiltObject, compName string, shapes []physics.Shape, wx, wy, offX, offY float32, layer, mask physics.LayerMask, area *physics.AreaSettings) *physicsBinding2D {
+	b2 := &physicsBinding2D{
+		bo:          bo,
+		offsetX:     offX,
+		offsetY:     offY,
+		isTrigger:   true,
+		triggerComp: compName,
+	}
+	if len(shapes) == 1 {
+		b2.trigger = ps.makeTrigger2D(bo.ID, compName, shapes[0], layer, mask)
+	} else {
+		b2.triggerGroup = newSpriteTriggerGroup(ps, bo.ID, compName, layer, mask)
+		b2.trigger = b2.triggerGroup.makePart(shapes[0])
+	}
+	if area != nil {
+		b2.trigger.Area = *area
+	}
+	ps.World2D.AddTrigger(b2.trigger)
+	ps.Rigid2D.AddTrigger(b2.trigger)
+	if len(shapes) > 1 {
+		b2.polygonParts = localPolygonParts(shapes, wx+offX, wy+offY)
+		// syncExtraTriggers copies the first piece's area to the others.
+		ps.syncExtraTriggers(b2, shapes[1:])
+	}
+	ps.Triggers2D[bo.ID] = b2.trigger
+	ps.bindings2D = append(ps.bindings2D, b2)
+	return b2
 }
 
 func applyBody2DMaterialFields(rb *physics.RigidBody, resolved, raw map[string]any) {
@@ -2185,6 +2238,7 @@ func resolvePhysicsComponent(objID, compName string, raw any) (map[string]any, e
 	return resolved, nil
 }
 
+// buildShape2D builds every collider2d and trigger2d shape but "sprite" and "polygon", which buildSpriteWorldShapes and buildShapes2D build.
 func buildShape2D(objID, compName string, resolved map[string]any, wx, wy, asx, asy float32) (physics.Shape, float32, float32, error) {
 	shapeKind := resolved["shape"].(string)
 	offX := float32(resolved["offsetX"].(float64)) * asx
@@ -2192,6 +2246,8 @@ func buildShape2D(objID, compName string, resolved map[string]any, wx, wy, asx, 
 	cx, cy := wx+offX, wy+offY
 
 	switch shapeKind {
+	case "chain":
+		return buildChainShape2D(objID, compName, resolved, wx, wy, asx, asy)
 	case "capsule", "segment":
 		x1, y1 := cx+float32(resolved["x1"].(float64))*asx, cy+float32(resolved["y1"].(float64))*asy
 		x2, y2 := cx+float32(resolved["x2"].(float64))*asx, cy+float32(resolved["y2"].(float64))*asy
@@ -2649,6 +2705,17 @@ func (ps *PhysicsScene) stepKinematic2D(b2 *physicsBinding2D, dtSec float32) {
 		return
 	}
 
+	if b2.polygonParts != nil {
+		wx, wy, wrot, _, _, ok := decomposeTRS(b2.bo.World)
+		if !ok {
+			wx, wy, wrot = b2.bo.Doc.X, b2.bo.Doc.Y, b2.bo.Doc.Rotation
+		}
+		cx, cy := wx+b2.offsetX+movedX, wy+b2.offsetY+movedY
+		ps.placePolygonParts2D(b2, cx, cy, wrot)
+		syncBuiltObject2D(b2.bo, cx-b2.offsetX, cy-b2.offsetY, wrot)
+		return
+	}
+
 	cx, cy := shapeCenter2D(b.Shape)
 	if b2.rigid != nil {
 		b2.rigid.X = cx
@@ -2680,6 +2747,10 @@ func (ps *PhysicsScene) syncMovedObject2D(bo *BuiltObject) {
 			continue
 		}
 		cx, cy := wx+b2.offsetX, wy+b2.offsetY
+		if b2.polygonParts != nil {
+			ps.placePolygonParts2D(b2, cx, cy, wrot)
+			continue
+		}
 		if b2.body != nil {
 			syncShape2DToCenter(b2.body, cx, cy)
 		}
@@ -2780,12 +2851,20 @@ func (ps *PhysicsScene) syncCharacterMoved2D(bo *BuiltObject, b *physics.Body) {
 		return
 	}
 	cx, cy := shapeCenter2D(b.Shape)
-	wx, wy := bo.World.Tx, bo.World.Ty
-	if pos, _, _, _, ok := bo.World.Decompose(); ok {
-		wx, wy = pos.X, pos.Y
+	wx, wy, wrot := bo.World.Tx, bo.World.Ty, float32(0)
+	if bo.Doc != nil {
+		wrot = bo.Doc.Rotation
+	}
+	if pos, rot, _, _, ok := bo.World.Decompose(); ok {
+		wx, wy, wrot = pos.X, pos.Y, rot
 	}
 	for _, b2 := range ps.bindings2D {
 		if b2.bo != bo {
+			continue
+		}
+		if b2.polygonParts != nil {
+			// Only a trigger reaches here: checkShape2DOnBody keeps a polygon of several pieces off a platform controller's body.
+			ps.placePolygonParts2D(b2, wx+b2.offsetX, wy+b2.offsetY, wrot)
 			continue
 		}
 		if b2.rigid != nil {
@@ -3114,9 +3193,7 @@ func shapeCenter2D(s physics.Shape) (float32, float32) {
 		return s.Circle.X, s.Circle.Y
 	case physics.ShapeBox:
 		return s.Box.Center()
-	case physics.ShapePolygon:
-		return s.Polygon.Bounds().Center()
-	case physics.ShapeCapsule, physics.ShapeSegment:
+	case physics.ShapePolygon, physics.ShapeCapsule, physics.ShapeSegment, physics.ShapeChain:
 		return s.Centroid()
 	default:
 		return 0, 0
@@ -3134,7 +3211,7 @@ func syncShape2DToCenter(b *physics.Body, cx, cy float32) {
 	case physics.ShapeCircle:
 		b.Shape.Circle.X = cx
 		b.Shape.Circle.Y = cy
-	case physics.ShapePolygon, physics.ShapeCapsule, physics.ShapeSegment:
+	case physics.ShapePolygon, physics.ShapeCapsule, physics.ShapeSegment, physics.ShapeChain:
 		ox, oy := b.Shape.Centroid()
 		b.Shape = b.Shape.Translated(cx-ox, cy-oy)
 	}
@@ -3148,7 +3225,7 @@ func syncRigidShape2D(rb *physics.RigidBody) {
 	case physics.ShapeCircle:
 		rb.Shape.Circle.X = rb.X
 		rb.Shape.Circle.Y = rb.Y
-	case physics.ShapePolygon, physics.ShapeCapsule, physics.ShapeSegment:
+	case physics.ShapePolygon, physics.ShapeCapsule, physics.ShapeSegment, physics.ShapeChain:
 		ox, oy := rb.Shape.Centroid()
 		rb.Shape = rb.Shape.Translated(rb.X-ox, rb.Y-oy)
 	}
@@ -3319,24 +3396,28 @@ func ExtractPhysicsDebug2D(o *ObjectDoc, world *math2d.Affine) []PhysicsDebugSha
 	var out []PhysicsDebugShape2D
 	if rawCol, ok := o.Components[Collider2DComponentName]; ok {
 		if res, err := resolvePhysicsComponent(o.ID, Collider2DComponentName, rawCol); err == nil {
-			if sh, _, _, err := buildShape2D(o.ID, Collider2DComponentName, res, wx, wy, asx, asy); err == nil {
-				out = append(out, PhysicsDebugShape2D{
-					Shape:     sh,
-					Angle:     wrot,
-					IsTrigger: res["isTrigger"].(bool),
-					BodyKind:  bodyKind,
-				})
+			if shapes, _, _, err := buildShapes2D(o.ID, Collider2DComponentName, res, wx, wy, asx, asy); err == nil {
+				for _, sh := range shapes {
+					out = append(out, PhysicsDebugShape2D{
+						Shape:     sh,
+						Angle:     wrot,
+						IsTrigger: res["isTrigger"].(bool),
+						BodyKind:  bodyKind,
+					})
+				}
 			}
 		}
 	}
 	if rawTrig, ok := o.Components[Trigger2DComponentName]; ok {
 		if res, err := resolvePhysicsComponent(o.ID, Trigger2DComponentName, rawTrig); err == nil {
-			if sh, _, _, err := buildShape2D(o.ID, Trigger2DComponentName, res, wx, wy, asx, asy); err == nil {
-				out = append(out, PhysicsDebugShape2D{
-					Shape:     sh,
-					Angle:     wrot,
-					IsTrigger: true,
-				})
+			if shapes, _, _, err := buildShapes2D(o.ID, Trigger2DComponentName, res, wx, wy, asx, asy); err == nil {
+				for _, sh := range shapes {
+					out = append(out, PhysicsDebugShape2D{
+						Shape:     sh,
+						Angle:     wrot,
+						IsTrigger: true,
+					})
+				}
 			}
 		}
 	}

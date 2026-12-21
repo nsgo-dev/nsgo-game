@@ -2540,7 +2540,7 @@ func compilePoolPhysics2D(node *poolNodeTemplate, od *ObjectDoc, ps *PhysicsScen
 		if err != nil {
 			return err
 		}
-		shape, offX, offY, err := buildShape2D(od.ID, Trigger2DComponentName, resolved, 0, 0, asx, asy)
+		shape, offX, offY, err := buildPooledShape2D(od.ID, Trigger2DComponentName, resolved, asx, asy)
 		if err != nil {
 			return err
 		}
@@ -2574,11 +2574,15 @@ func compilePoolPhysics2D(node *poolNodeTemplate, od *ObjectDoc, ps *PhysicsScen
 	if err != nil {
 		return err
 	}
-	shape, offX, offY, err := buildShape2D(od.ID, Collider2DComponentName, colResolved, 0, 0, asx, asy)
+	shape, offX, offY, err := buildPooledShape2D(od.ID, Collider2DComponentName, colResolved, asx, asy)
 	if err != nil {
 		return err
 	}
-	if hasCol && colResolved["isTrigger"].(bool) && !hasBody {
+	isTrigger := hasCol && colResolved["isTrigger"].(bool)
+	if isTrigger && shape.Kind == physics.ShapeChain {
+		return &ComponentError{Object: od.ID, Component: Collider2DComponentName, Field: "isTrigger", Msg: `shape "chain" is a solid level edge and cannot be a trigger; use "polygon" or "segment"`}
+	}
+	if isTrigger && !hasBody {
 		node.hasPhysTrig2D = true
 		node.trigComp = Collider2DComponentName
 		node.trigShapeTpl = shape
@@ -2614,8 +2618,8 @@ func compilePoolPhysics2D(node *poolNodeTemplate, od *ObjectDoc, ps *PhysicsScen
 	case physics.ShapeBox:
 		rb = physics.NewRigidBox(offX, offY, shape.Box.W, shape.Box.H, mass)
 	default:
-		if shape.Kind == physics.ShapeSegment && kind == "dynamic" {
-			return &ComponentError{Object: od.ID, Component: Collider2DComponentName, Field: "shape", Msg: `shape "segment" has no area and cannot collide on a dynamic body`}
+		if err := checkShape2DOnBody(od.ID, shape, nil, kind, false); err != nil {
+			return err
 		}
 		rb = physics.NewRigidBody(shape, mass)
 	}
@@ -2656,6 +2660,18 @@ func compilePoolPhysics2D(node *poolNodeTemplate, od *ObjectDoc, ps *PhysicsScen
 	node.physMask = maskBits
 	node.physOneWay = oneWay
 	return nil
+}
+
+// buildPooledShape2D builds the one shape a pooled object's collider2d or trigger2d holds, relative to the object's origin, refusing a polygon that splits into several convex pieces.
+func buildPooledShape2D(objID, compName string, resolved map[string]any, asx, asy float32) (physics.Shape, float32, float32, error) {
+	shapes, offX, offY, err := buildShapes2D(objID, compName, resolved, 0, 0, asx, asy)
+	if err != nil {
+		return physics.Shape{}, 0, 0, err
+	}
+	if len(shapes) > 1 {
+		return physics.Shape{}, 0, 0, &ComponentError{Object: objID, Component: compName, Field: "points", Msg: fmt.Sprintf("polygon splits into %d convex pieces, but an InstancePool object holds one shape; give it a convex outline of at most %d points", len(shapes), physics.MaxPolygonVertices)}
+	}
+	return shapes[0], offX, offY, nil
 }
 
 // Prewarm ensures at least n recycled slots are ready in p so subsequent Spawn calls perform zero heap allocations.
