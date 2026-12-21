@@ -2624,6 +2624,18 @@ func (r *Renderer) updateMorphAuxBuffers(sm *sharedMesh, mm *render3d.MorphMesh,
 	}
 }
 
+// hasLODMorph reports whether a coarser LOD level of pr, one with a mesh slot of its own, is a morph mesh.
+func (r *Renderer) hasLODMorph(pr *partRecord) bool {
+	for _, ls := range pr.lodSlots {
+		if ls != pr.meshSlot && int(ls) < len(r.meshes) {
+			if lsm := r.meshes[ls]; lsm != nil && lsm.morph != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (r *Renderer) syncMorphMeshes(writeGPU bool) {
 	r.morphPasses++
 	r.morphedParts = 0
@@ -2635,14 +2647,18 @@ func (r *Renderer) syncMorphMeshes(writeGPU bool) {
 				continue
 			}
 			sm := r.meshes[pr.meshSlot]
-			if sm == nil || sm.morph == nil {
+			// A coarser level can have targets while the part has none (Drawable.SetLODMorphTargets on such a part), so its levels follow the weights even when the part's own mesh is not a morph mesh.
+			if sm == nil || (sm.morph == nil && !r.hasLODMorph(pr)) {
 				continue
 			}
 			d := pr.drawable
 			if d != nil && pr.morphGen != d.morphGen {
 				r.morphedParts++
-				_ = sm.morph.SetWeights(d.morphWeights)
-				hasAux := sm.colored != nil || sm.outlineGPU != nil || sm.tangents != nil
+				hasAux := false
+				if sm.morph != nil {
+					_ = sm.morph.SetWeights(d.morphWeights)
+					hasAux = sm.colored != nil || sm.outlineGPU != nil || sm.tangents != nil
+				}
 				for _, ls := range pr.lodSlots {
 					if ls == pr.meshSlot || int(ls) >= len(r.meshes) {
 						continue
@@ -2660,7 +2676,9 @@ func (r *Renderer) syncMorphMeshes(writeGPU bool) {
 				pr.morphGen = d.morphGen
 			}
 			if writeGPU {
-				sm.morph.Update(r.dev)
+				if sm.morph != nil {
+					sm.morph.Update(r.dev)
+				}
 				for _, ls := range pr.lodSlots {
 					if ls == pr.meshSlot || int(ls) >= len(r.meshes) {
 						continue

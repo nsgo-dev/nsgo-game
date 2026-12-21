@@ -26,7 +26,7 @@ func smileTargets(n int) []scenemodel.MorphTarget {
 	return []scenemodel.MorphTarget{{Name: "smile", Positions: up}}
 }
 
-// lodMorphFrame renders built from z on a software renderer and returns the LOD level drawn and the mean y of the drawn pixels, which a raised shape lowers.
+// lodMorphFrame renders built from z on a software renderer and returns the LOD level drawn, the same for every part, and the mean y of the drawn pixels, which a raised shape lowers.
 type lodMorphFrame func(z float32) (int, float64)
 
 func newLODMorphFrame(t *testing.T, built *scenemodel.Built) lodMorphFrame {
@@ -47,8 +47,17 @@ func newLODMorphFrame(t *testing.T, built *scenemodel.Built) lodMorphFrame {
 			t.Fatal(err)
 		}
 		plan := r.Plan()
-		if len(plan.Opaque) != 1 {
-			t.Fatalf("plan.Opaque = %+v, want one draw", plan.Opaque)
+		parts := 0
+		for _, d := range built.Drawables {
+			parts += len(d.Parts)
+		}
+		if len(plan.Opaque) != parts {
+			t.Fatalf("plan.Opaque = %+v, want one draw for each of %d parts", plan.Opaque, parts)
+		}
+		for _, op := range plan.Opaque {
+			if op.LODIndex != plan.Opaque[0].LODIndex {
+				t.Fatalf("plan.Opaque = %+v, want every part on one LOD level", plan.Opaque)
+			}
 		}
 		enc := sr.Device().BeginEncoder()
 		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
@@ -133,6 +142,33 @@ func TestSetLODMorphTargetsDrawsCoarserLevelMorphed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestSetLODMorphTargetsOnPartWithoutTargets gives LOD 1 of a part that has no targets of its own the drawable's target, and checks that the level follows SetMorphWeights after the Renderer prepared the drawable, as a level of a part with targets does (#4080).
+func TestSetLODMorphTargetsOnPartWithoutTargets(t *testing.T) {
+	built := buildLODModel(t, suffixedLODMorphDoc(t, 1))
+	d := built.Drawables[0]
+	p := d.Parts[0]
+	p.LODs = slices.Clone(p.LODs)
+	d.Parts = append(d.Parts, p)
+	if err := d.SetMorphTargets(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetLODMorphTargets(1, 1, smileTargets(len(p.LODs[1].Mesh.Positions))); err != nil {
+		t.Fatal(err)
+	}
+	frame := newLODMorphFrame(t, built)
+	lod, before := frame(12)
+	if lod != 1 {
+		t.Fatalf("far frame draws LOD %d, want 1", lod)
+	}
+	if err := d.SetMorphWeights([]float32{1}); err != nil {
+		t.Fatal(err)
+	}
+	// Part 0's LOD 1 has no targets, so only part 1's LOD 1 can move.
+	if lod, y := frame(12); lod != 1 || before-y < 1 {
+		t.Fatalf("far frame at weight 1: LOD %d, mean y %.1f from %.1f, want part 1's LOD 1 raised", lod, y, before)
 	}
 }
 
