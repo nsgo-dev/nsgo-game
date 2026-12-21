@@ -327,11 +327,11 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 			if !bodiesMayCollide(b, st) {
 				continue
 			}
-			if w.isPairIgnored(b, st, ignoredPairs) || !w.shouldCollidePair(b, st) || w.isOneWayPassThrough(b, st) {
-				continue
-			}
 			sMinX, sMinY, sMaxX, sMaxY := st.worldAABB()
 			if sMaxX < minX || maxX < sMinX || sMaxY < minY || maxY < sMinY {
+				continue
+			}
+			if w.isPairIgnored(b, st, ignoredPairs) || w.isPreSolveDisabled(b, st) || w.isOneWayPassThrough(b, st) || !w.shouldCollidePair(b, st) {
 				continue
 			}
 			candidates = appendStaticPieces(st, minX, minY, maxX, maxY, candidates)
@@ -447,7 +447,7 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 				if o == b || !bodiesMayCollide(b, o) {
 					continue
 				}
-				if w.isPairIgnored(b, o, ignoredPairs) || !w.shouldCollidePair(b, o) || w.isOneWayPassThrough(b, o) {
+				if w.isPairIgnored(b, o, ignoredPairs) || w.isPreSolveDisabled(b, o) || w.isOneWayPassThrough(b, o) {
 					continue
 				}
 				os := starts[oi]
@@ -458,6 +458,9 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 					if odx == 0 && ody == 0 && oda == 0 {
 						oMinX, oMinY, oMaxX, oMaxY := o.worldAABB()
 						if oMaxX < minX || maxX < oMinX || oMaxY < minY || maxY < oMinY {
+							continue
+						}
+						if !w.shouldCollidePair(b, o) {
 							continue
 						}
 						oh, ok := o.rigidHull()
@@ -480,6 +483,9 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 					if oMaxX < minX || maxX < oMinX || oMaxY < minY || maxY < oMinY {
 						continue
 					}
+					if !w.shouldCollidePair(b, o) {
+						continue
+					}
 					sweepChildAgainstMoving(b, 0, false, 0, o, 0, false, 0, x0, y0, a0, dx, dy, da, reach, half, ox0, oy0, oa0, odx, ody, oda, oReach, &best)
 					continue
 				}
@@ -493,6 +499,9 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 				oMinX, oMaxX := min(ox0, ox1)-oBound, max(ox0, ox1)+oBound
 				oMinY, oMaxY := min(oy0, oy1)-oBound, max(oy0, oy1)+oBound
 				if oMaxX < minX || maxX < oMinX || oMaxY < minY || maxY < oMinY {
+					continue
+				}
+				if !w.shouldCollidePair(b, o) {
 					continue
 				}
 				sweepCompoundAgainstMoving(b, o, x0, y0, a0, dx, dy, da, reach, half, ox0, oy0, oa0, odx, ody, oda, oReach, &best)

@@ -375,6 +375,7 @@ func (b *RigidBody) ApplyImpulseAtPoint(ix, iy float32, worldPoint core.Point) {
 	if b == nil || b.fixed() {
 		return
 	}
+	b.ensureLocal()
 	b.prepareMass()
 	b.Wake()
 	pivX, pivY := b.solverPivot()
@@ -455,24 +456,33 @@ func (b *RigidBody) prepareMass() {
 		b.InvMass = 1 / b.Mass
 	}
 	if b.LockRotation {
+		if b.InvInertia != 0 {
+			b.wakeIfSleeping()
+		}
 		b.InvInertia = 0
 		b.AngularVel = 0
 		b.torque = 0
 		return
 	}
-	if b.Inertia == b.derivedInertia && b.CenterOfMass != b.derivedCOM {
-		b.Inertia = 0
-		b.InvInertia = 0
+	if b.CenterOfMass != b.derivedCOM {
+		b.wakeIfSleeping()
+		if b.Inertia == b.derivedInertia {
+			b.Inertia = 0
+			b.InvInertia = 0
+		}
+		b.derivedCOM = b.CenterOfMass
 	}
 	if b.InvInertia == 0 {
 		if b.Inertia > 0 {
 			b.InvInertia = 1 / b.Inertia
+			b.wakeIfSleeping()
 		} else if b.Mass > 0 {
 			if inertia := b.computeDerivedInertia(); inertia > 0 {
 				b.Inertia = float32(inertia)
 				b.InvInertia = float32(1.0 / inertia)
 				b.derivedInertia = b.Inertia
 				b.derivedCOM = b.CenterOfMass
+				b.wakeIfSleeping()
 			}
 		}
 	}
@@ -901,6 +911,7 @@ func (w *RigidWorld) trySkipSleepingStep() bool {
 			if !b.sleeping || b.Kinematic || disableSleep || !b.allowsSleep() ||
 				(b.LockRotation && b.InvInertia != 0) ||
 				(!b.LockRotation && b.InvInertia == 0 && b.Mass > 0) ||
+				b.CenterOfMass != b.derivedCOM ||
 				b.VX != 0 || b.VY != 0 || b.AngularVel != 0 ||
 				b.forceX != 0 || b.forceY != 0 || b.torque != 0 ||
 				b.sleepEnv != (AreaEffect{GravityX: gx * scale, GravityY: gy * scale}) {
@@ -1429,6 +1440,24 @@ func (w *RigidWorld) detectContacts(pairs []uint64, gx, gy, h, subH float64, ign
 		for k := first; k < len(manifolds); k++ {
 			prepareManifold(&manifolds[k], h, subH)
 		}
+	}
+	// Carry over any in-world sleeping pairs already in w.oneWayPassThrough
+	// (the active-pair loop above skips pairs where neither body is awakeDynamic).
+	for k := range w.oneWayPassThrough {
+		a, b := k[0], k[1]
+		if !w.inWorld(a) || !w.inWorld(b) || a.awakeDynamic() || b.awakeDynamic() {
+			continue
+		}
+		if nextPass == nil {
+			nextPass = w.scratch.nextOneWayPass
+			if nextPass == nil {
+				nextPass = make(map[[2]*RigidBody]struct{}, 8)
+				w.scratch.nextOneWayPass = nextPass
+			} else {
+				clear(nextPass)
+			}
+		}
+		nextPass[k] = struct{}{}
 	}
 	if len(nextPass) > 0 {
 		// Swap scratch map into w.oneWayPassThrough (keep previous map as scratch).

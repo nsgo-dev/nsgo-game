@@ -208,7 +208,11 @@ func (w *RigidWorld) wakeDisturbed(areas []activeAreaEntry) {
 		if b == nil || !b.sleeping {
 			continue
 		}
-		if w.DisableSleep || !b.allowsSleep() || b.movedSinceStep() || b.VX != 0 || b.VY != 0 || b.AngularVel != 0 || b.forceX != 0 || b.forceY != 0 || b.torque != 0 || w.restEnvironment(b, areas) != b.sleepEnv {
+		if w.DisableSleep || !b.allowsSleep() ||
+			(b.LockRotation && b.InvInertia != 0) ||
+			(!b.LockRotation && b.InvInertia == 0 && b.Mass > 0) ||
+			b.CenterOfMass != b.derivedCOM ||
+			b.movedSinceStep() || b.VX != 0 || b.VY != 0 || b.AngularVel != 0 || b.forceX != 0 || b.forceY != 0 || b.torque != 0 || w.restEnvironment(b, areas) != b.sleepEnv {
 			b.Wake()
 			continue
 		}
@@ -230,6 +234,11 @@ func (w *RigidWorld) wakeDisturbed(areas []activeAreaEntry) {
 				if a.sleeping && w.tileContactChangedFor(b, w.contacts[i].key.sub) {
 					a.Wake()
 				}
+				continue
+			}
+			if w.isPairIgnored(a, b, nil) || !w.shouldCollidePair(a, b) {
+				a.wakeIfSleeping()
+				b.wakeIfSleeping()
 				continue
 			}
 			if a.fixed() && (a.movedSinceStep() || a.movingKinematic() || rigidHasSurfaceVel(a)) {

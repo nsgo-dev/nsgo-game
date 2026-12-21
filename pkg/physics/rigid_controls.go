@@ -125,7 +125,9 @@ func (b *RigidBody) SetCenterOfMass(local core.Point) {
 }
 
 // ClearCenterOfMass resets b's custom center of mass override back to local
-// origin (0, 0) and recomputes derived inertia for dynamic bodies.
+// origin (0, 0), recenters free shapes (Polygon, Capsule, Compound) onto
+// Shape.Centroid while preserving their world-space geometry, and recomputes
+// derived inertia for dynamic bodies.
 func (b *RigidBody) ClearCenterOfMass() {
 	if b == nil {
 		return
@@ -137,6 +139,12 @@ func (b *RigidBody) ClearCenterOfMass() {
 		b.InvInertia = 0
 		b.derivedInertia = 0
 		b.derivedCOM = core.Point{}
+	}
+	if hasFreeShape(b.Shape.Kind) && b.hasLocal {
+		b.syncShape()
+		b.hasLocal = false
+		b.synced = Shape{}
+		b.ensureLocal()
 	}
 	if !b.fixed() {
 		b.prepareMass()
@@ -425,6 +433,17 @@ func (w *RigidWorld) isOneWayPassThrough(a, b *RigidBody) bool {
 	return ok
 }
 
+func (w *RigidWorld) isPreSolveDisabled(a, b *RigidBody) bool {
+	if len(w.scratch.preSolveDisabled) == 0 {
+		return false
+	}
+	if _, dis := w.scratch.preSolveDisabled[rigidTouchKey{a: a, b: b}]; dis {
+		return true
+	}
+	_, dis := w.scratch.preSolveDisabled[rigidTouchKey{a: b, b: a}]
+	return dis
+}
+
 // oneWayBodyOf returns the one-way fixed body and its dynamic partner when
 // exactly one of (a, b) is a static or kinematic OneWay body and the other is
 // dynamic.
@@ -453,10 +472,26 @@ func (w *RigidWorld) filterOneWayPair(
 	if first >= len(manifolds) {
 		return manifolds, false
 	}
+	// Check whether any manifold in this pair has actual penetration (depth > 0);
+	// purely speculative manifolds (depth <= 0, within speculativeDistance) must
+	// never enter or sustain oneWayPassThrough.
+	anyOverlap := false
+	for k := first; k < len(manifolds) && !anyOverlap; k++ {
+		m := &manifolds[k]
+		for p := range m.count {
+			if m.points[p].depth > 0 {
+				anyOverlap = true
+				break
+			}
+		}
+	}
 	// If this pair was already passing through on the previous step, keep
-	// suppressing it until overlap fully clears.
+	// suppressing it while actual penetration persists.
 	if w.isOneWayPassThrough(a, b) {
-		return manifolds[:first], true
+		if anyOverlap {
+			return manifolds[:first], true
+		}
+		return manifolds[:first], false
 	}
 	ux, uy := rigidOneWayNormal(plat)
 	margin := rigidOneWayMargin(plat)
@@ -515,9 +550,9 @@ func (w *RigidWorld) filterOneWayPair(
 		dst++
 	}
 	if dst == first {
-		// Overlap exists, not held, and failed front-side landing criteria:
-		// mark as pass-through until separation clears.
-		return manifolds[:first], true
+		// Only enter pass-through when actual penetration exists; speculative
+		// non-overlapping manifolds clear without poisoning subsequent landing.
+		return manifolds[:first], anyOverlap
 	}
 	return manifolds[:dst], false
 }
@@ -615,7 +650,35 @@ func (w *RigidWorld) applyPreSolve(manifolds []rigidManifold) []rigidManifold {
 		manifolds[dst] = *m
 		dst++
 	}
-	return manifolds[:dst]
+	out := manifolds[:dst]
+	if len(disabled) > 0 && len(out) > 0 {
+		// Drop any zero-point merged tile wake sentinel whose parent surface was
+		// disabled by PreSolve so it cannot emit bogus (0,0) ContactBegin events,
+		// suppress ContactEnd, or leave ghost entries in the contact cache.
+		kept := 0
+		for i := range out {
+			m := &out[i]
+			if m.count == 0 {
+				if _, wasDisabled := disabled[rigidTouchKey{a: m.a, b: m.b}]; wasDisabled {
+					hasSurface := false
+					for j := range out {
+						o := &out[j]
+						if o.count > 0 && o.a == m.a && o.b == m.b && o.childA == m.childA && o.nx == m.nx && o.ny == m.ny {
+							hasSurface = true
+							break
+						}
+					}
+					if !hasSurface {
+						continue
+					}
+				}
+			}
+			out[kept] = *m
+			kept++
+		}
+		out = out[:kept]
+	}
+	return out
 }
 
 // IgnoreCollision registers a pair exception preventing collisions between a

@@ -1578,17 +1578,7 @@ func rigidSlideOneWaySpec(rb *RigidBody, cfg slideConfig) slideOneWaySpec {
 	if !rb.OneWay {
 		return slideOneWaySpec{}
 	}
-	nx, ny := cfg.upX, cfg.upY
-	if isFinite32(rb.OneWayNormalX) && isFinite32(rb.OneWayNormalY) {
-		ox, oy := float64(rb.OneWayNormalX), float64(rb.OneWayNormalY)
-		if l := detmath.Hypot(ox, oy); l > 0 {
-			nx, ny = ox/l, oy/l
-		} else if rb.Angle != 0 && isFinite32(rb.Angle) {
-			nx, ny = rigidOneWayNormal(rb)
-		}
-	} else if rb.Angle != 0 && isFinite32(rb.Angle) {
-		nx, ny = rigidOneWayNormal(rb)
-	}
+	nx, ny := rigidOneWayNormal(rb)
 	margin := slideOneWayEps
 	if isFinite32(rb.OneWayMargin) && rb.OneWayMargin > 0 {
 		margin = float64(rb.OneWayMargin)
