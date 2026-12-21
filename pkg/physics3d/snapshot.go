@@ -282,14 +282,15 @@ type JointSnapshot struct {
 	DriveBiasVec      Vec3    `json:"driveBiasVec,omitzero"`
 
 	// SixDOFJoint fields
-	LocalFrameA     Quat                       `json:"localFrameA"`
-	LocalFrameB     Quat                       `json:"localFrameB"`
-	Linear          [3]AxisConfig              `json:"linear"`
-	Angular         [3]AxisConfig              `json:"angular"`
-	LinState        [3]SixDOFAxisStateSnapshot `json:"linState"`
-	AngState        [3]SixDOFAxisStateSnapshot `json:"angState"`
-	SingleAxisAngle float32                    `json:"singleAxisAngle,omitempty"`
-	SingleAxisIdx   int                        `json:"singleAxisIdx,omitempty"`
+	LocalFrameA      Quat                       `json:"localFrameA"`
+	LocalFrameB      Quat                       `json:"localFrameB"`
+	Linear           [3]AxisConfig              `json:"linear"`
+	Angular          [3]AxisConfig              `json:"angular"`
+	LinState         [3]SixDOFAxisStateSnapshot `json:"linState"`
+	AngState         [3]SixDOFAxisStateSnapshot `json:"angState"`
+	SingleAxisAngle  float32                    `json:"singleAxisAngle,omitempty"`
+	SingleAxisIdx    int                        `json:"singleAxisIdx,omitempty"`
+	RagdollRootDrive bool                       `json:"ragdollRootDrive,omitempty"`
 
 	// GearJoint / RackAndPinionJoint / PulleyJoint fields
 	Ratio         float32 `json:"ratio,omitempty"`
@@ -750,6 +751,7 @@ func snapshotJoint3D(j Joint3D) (JointSnapshot, bool) {
 			AngState:         snapshotAxisStates(jt.angState),
 			SingleAxisAngle:  jt.singleAxisAngle,
 			SingleAxisIdx:    jt.singleAxisIdx,
+			RagdollRootDrive: jt.ragdollRootDrive,
 		}, true
 	case *GearJoint:
 		return JointSnapshot{
@@ -1087,6 +1089,7 @@ func restoreJoint3D(js JointSnapshot, existing Joint3D, lookup func(int) *Body) 
 			angState:         restoreAxisStates(js.AngState),
 			singleAxisAngle:  js.SingleAxisAngle,
 			singleAxisIdx:    js.SingleAxisIdx,
+			ragdollRootDrive: js.RagdollRootDrive,
 		}
 		return dst, nil
 	case "gear":
@@ -2521,6 +2524,9 @@ func hashJointSnapshot(h *detmath.Hasher, js *JointSnapshot) {
 		h.WriteBool(js.RefInitialized)
 		h.WriteFloat32(js.SingleAxisAngle)
 		h.WriteInt(js.SingleAxisIdx)
+		if js.RagdollRootDrive {
+			h.WriteUint8(1)
+		}
 	case "gear":
 		hashVec3(h, js.LocalAxisA)
 		hashVec3(h, js.LocalAxisB)

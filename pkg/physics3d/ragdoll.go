@@ -239,7 +239,22 @@ func BuildRagdoll(world *World, joints []SkeletonJoint, rootPos Vec3, rootRot Qu
 		}
 	}
 
+	if !isFiniteVec(rootPos) {
+		rootPos = Vec3{}
+	}
+	if !isFiniteQuat(rootRot) {
+		rootRot = QuatIdentity()
+	}
 	rRot := normalizedQuat(rootRot)
+
+	for i := range r.Skeleton {
+		if !isFiniteVec(r.Skeleton[i].LocalPos) {
+			r.Skeleton[i].LocalPos = Vec3{}
+		}
+		if !isFiniteQuat(r.Skeleton[i].LocalRot) {
+			r.Skeleton[i].LocalRot = QuatIdentity()
+		}
+	}
 
 	// 1. Forward kinematics (handles arbitrary parent index ordering safely).
 	worldPos := make([]Vec3, n)
@@ -292,22 +307,23 @@ func BuildRagdoll(world *World, joints []SkeletonJoint, rootPos Vec3, rootRot Qu
 	var totalMass float32
 	for i, sj := range r.Skeleton {
 		radius := sj.Radius
-		if radius <= 0 {
+		if !isFinite32(radius) || radius <= 0 {
 			radius = 0.08
 		}
 		length := sj.Length
-		if length <= 0 {
+		if !isFinite32(length) || length <= 0 {
+			length = 0
 			if len(childIndices[i]) == 1 {
-				if d := r.Skeleton[childIndices[i][0]].LocalPos.Len(); d > 1e-3 {
+				if d := r.Skeleton[childIndices[i][0]].LocalPos.Len(); isFinite32(d) && d > 1e-3 {
 					length = d
 				}
 			}
-			if length <= 0 {
+			if !isFinite32(length) || length <= 0 {
 				length = 0.25
 			}
 		}
 		mass := sj.Mass
-		if mass <= 0 {
+		if !isFinite32(mass) || mass <= 0 {
 			mass = 1.0
 		}
 		totalMass += mass
@@ -547,6 +563,10 @@ func (r *Ragdoll) effectiveDriveParams(boneIdx int) (stiffness, damping, maxTorq
 	return stiffness, damping, maxTorque
 }
 
+func validRagdollMode(mode RagdollMode) bool {
+	return mode >= RagdollKinematic && mode <= RagdollActive
+}
+
 func resolveHingeTargetAngle(hj *HingeJoint, rawTarget float32) float32 {
 	cur := hj.Angle()
 	if !hj.EnableLimits || hj.MinAngle > hj.MaxAngle {
@@ -571,8 +591,69 @@ func resolveHingeTargetAngle(hj *HingeJoint, rawTarget float32) float32 {
 	if found {
 		return best
 	}
-	nearest := cur + wrapPi(rawTarget-cur)
-	return clamp32(nearest, hj.MinAngle, hj.MaxAngle)
+	// Target lies outside [MinAngle, MaxAngle]: clamp to whichever limit stop
+	// has smaller circular distance to rawTarget, breaking ties toward cur.
+	dMin := abs32(wrapPi(rawTarget - hj.MinAngle))
+	dMax := abs32(wrapPi(rawTarget - hj.MaxAngle))
+	const tieTol = float32(1e-5)
+	if abs32(dMin-dMax) <= tieTol {
+		if abs32(hj.MinAngle-cur) <= abs32(hj.MaxAngle-cur) {
+			return hj.MinAngle
+		}
+		return hj.MaxAngle
+	}
+	if dMin < dMax {
+		return hj.MinAngle
+	}
+	return hj.MaxAngle
+}
+
+func (w *World) hasJoint(j Joint3D) bool {
+	if w == nil || j == nil {
+		return false
+	}
+	for _, existing := range w.joints {
+		if existing == j {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Ragdoll) findWorldRootDrive(b *Body) *SixDOFJoint {
+	if r == nil || r.World == nil || b == nil {
+		return nil
+	}
+	for _, j := range r.World.joints {
+		if sj, ok := j.(*SixDOFJoint); ok && sj.ragdollRootDrive && sj.BodyA == nil && sj.BodyB == b {
+			return sj
+		}
+	}
+	return nil
+}
+
+func (r *Ragdoll) removeRootDrive(boneIdx int) {
+	var b *Body
+	if boneIdx >= 0 && boneIdx < len(r.Bodies) {
+		b = r.Bodies[boneIdx]
+	}
+	if boneIdx >= 0 && boneIdx < len(r.rootDrives) && r.rootDrives[boneIdx] != nil {
+		if r.World != nil {
+			r.World.RemoveJoint(r.rootDrives[boneIdx])
+		}
+		r.rootDrives[boneIdx] = nil
+	}
+	// Also clean up any restored ragdoll-owned root SixDOFJoint attached to b
+	// that was reallocated by World.Restore.
+	if r.World != nil && b != nil {
+		for {
+			adopted := r.findWorldRootDrive(b)
+			if adopted == nil {
+				break
+			}
+			r.World.RemoveJoint(adopted)
+		}
+	}
 }
 
 func (r *Ragdoll) disableBoneJointDrive(boneIdx int) {
@@ -588,12 +669,7 @@ func (r *Ragdoll) disableBoneJointDrive(boneIdx int) {
 			j.DriveMaxTorque = 0
 		}
 	}
-	if boneIdx >= 0 && boneIdx < len(r.rootDrives) && r.rootDrives[boneIdx] != nil {
-		if r.World != nil {
-			r.World.RemoveJoint(r.rootDrives[boneIdx])
-		}
-		r.rootDrives[boneIdx] = nil
-	}
+	r.removeRootDrive(boneIdx)
 }
 
 func (r *Ragdoll) updateBoneJointDrive(boneIdx int) {
@@ -662,23 +738,37 @@ func (r *Ragdoll) updateBoneJointDrive(boneIdx int) {
 	angMax := finiteNonNeg(r.RootAngularMaxTorque)
 
 	if linStiff == 0 && linDamp == 0 && angStiff == 0 && angDamp == 0 {
-		if r.rootDrives[boneIdx] != nil {
-			if r.World != nil {
-				r.World.RemoveJoint(r.rootDrives[boneIdx])
-			}
-			r.rootDrives[boneIdx] = nil
-		}
+		r.removeRootDrive(boneIdx)
 		return
 	}
 
 	rd := r.rootDrives[boneIdx]
+	if r.World != nil {
+		if rd != nil && !r.World.hasJoint(rd) {
+			if adopted := r.findWorldRootDrive(b); adopted != nil {
+				rd = adopted
+				r.rootDrives[boneIdx] = rd
+			} else {
+				r.World.AddJoint(rd)
+			}
+		} else if rd == nil {
+			if adopted := r.findWorldRootDrive(b); adopted != nil {
+				rd = adopted
+				r.rootDrives[boneIdx] = rd
+			}
+		}
+	}
 	if rd == nil {
 		rd = NewSixDOFJoint(nil, b, Vec3{}, Vec3{})
+		rd.ragdollRootDrive = true
 		r.rootDrives[boneIdx] = rd
 		if r.World != nil {
 			r.World.AddJoint(rd)
 		}
 	}
+	rd.ragdollRootDrive = true
+	rd.BodyA = nil
+	rd.BodyB = b
 	targetRot := normalizedQuat(r.animRot[boneIdx])
 	targetBodyPos := r.animPos[boneIdx]
 	if boneIdx < len(r.localCenterOffsets) {
@@ -749,7 +839,7 @@ func (r *Ragdoll) applyBoneMode(boneIdx int, mode RagdollMode) {
 // RagdollActive automatically disables all joint angular drives and removes
 // any root world-space spring drives.
 func (r *Ragdoll) SetMode(mode RagdollMode) {
-	if r == nil {
+	if r == nil || !validRagdollMode(mode) {
 		return
 	}
 	r.Mode = mode
@@ -772,9 +862,9 @@ func (r *Ragdoll) BoneMode(boneIdx int) RagdollMode {
 // SetBoneMode sets the simulation mode for a single bone, enabling partial-body
 // ragdolls (for example, keeping pelvis and legs RagdollKinematic while a hit
 // arm or upper torso simulates in RagdollDynamic or RagdollActive). Returns
-// false when r is nil or boneIdx is out of range.
+// false when r is nil, mode is invalid, or boneIdx is out of range.
 func (r *Ragdoll) SetBoneMode(boneIdx int, mode RagdollMode) bool {
-	if r == nil || boneIdx < 0 || boneIdx >= len(r.Bodies) {
+	if r == nil || !validRagdollMode(mode) || boneIdx < 0 || boneIdx >= len(r.Bodies) {
 		return false
 	}
 	r.ensureBoneState()
@@ -786,7 +876,7 @@ func (r *Ragdoll) SetBoneMode(boneIdx int, mode RagdollMode) bool {
 // SetSubtreeMode applies mode to rootBoneIdx and every descendant bone in
 // deterministic breadth-first order, returning the number of bones updated.
 func (r *Ragdoll) SetSubtreeMode(rootBoneIdx int, mode RagdollMode) int {
-	if r == nil || rootBoneIdx < 0 || rootBoneIdx >= len(r.Bodies) {
+	if r == nil || !validRagdollMode(mode) || rootBoneIdx < 0 || rootBoneIdx >= len(r.Bodies) {
 		return 0
 	}
 	r.ensureBoneState()
@@ -823,7 +913,7 @@ func (r *Ragdoll) SetSubtreeMode(rootBoneIdx int, mode RagdollMode) int {
 // SetGroupMode applies mode to every bone whose SkeletonJoint.Group equals
 // group, returning the number of matching bones updated.
 func (r *Ragdoll) SetGroupMode(group string, mode RagdollMode) int {
-	if r == nil || group == "" || len(r.Bodies) == 0 {
+	if r == nil || !validRagdollMode(mode) || group == "" || len(r.Bodies) == 0 {
 		return 0
 	}
 	r.ensureBoneState()
@@ -899,10 +989,12 @@ func (r *Ragdoll) ApplyBoneImpulseByName(name string, impulse, worldPoint Vec3) 
 	return r.ApplyBoneImpulse(idx, impulse, worldPoint)
 }
 
-// IsSettled reports whether every dynamic bone body in r is either sleeping or
-// moving within linThresh (m/s) linearly and angThresh (rad/s) angularly.
-// Returns false when r is nil/empty, thresholds are negative or non-finite, or
-// any bone body has non-finite state.
+// IsSettled reports whether r has at least one dynamic bone body and every
+// dynamic bone body in r is either sleeping or moving within linThresh (m/s)
+// linearly and angThresh (rad/s) angularly. Returns false when r is nil/empty,
+// contains no dynamic bones (all kinematic, static, or nil), thresholds are
+// negative or non-finite, or any bone body has non-finite position, rotation,
+// or velocity.
 func (r *Ragdoll) IsSettled(linThresh, angThresh float32) bool {
 	if r == nil || len(r.Bodies) == 0 {
 		return false
@@ -912,21 +1004,26 @@ func (r *Ragdoll) IsSettled(linThresh, angThresh float32) bool {
 	}
 	linSq := float32(linThresh * linThresh)
 	angSq := float32(angThresh * angThresh)
+	hasDynamic := false
 	for _, b := range r.Bodies {
 		if b == nil {
 			continue
 		}
-		if !isFiniteVec(b.Pos) || !isFiniteVec(b.Vel) || !isFiniteVec(b.AngVel) {
+		if !isFiniteVec(b.Pos) || !isFiniteQuat(b.Rot) || !isFiniteVec(b.Vel) || !isFiniteVec(b.AngVel) {
 			return false
 		}
-		if b.Static || b.Kinematic || b.Sleeping {
+		if b.Static || b.Kinematic {
+			continue
+		}
+		hasDynamic = true
+		if b.Sleeping {
 			continue
 		}
 		if b.Vel.LenSq() > linSq || b.AngVel.LenSq() > angSq {
 			return false
 		}
 	}
-	return true
+	return hasDynamic
 }
 
 // SyncFromPose updates bone bodies and active-ragdoll joint drives from an
@@ -1041,13 +1138,18 @@ func (r *Ragdoll) WritePose() ([]Vec3, []Quat) {
 			rotations[i] = r.animRot[i]
 			continue
 		}
-		rot := normalizedQuat(b.Rot)
+		rot := QuatIdentity()
+		if isFiniteQuat(b.Rot) {
+			rot = normalizedQuat(b.Rot)
+		}
 		rotations[i] = rot
 		var centerOff Vec3
 		if i < len(r.localCenterOffsets) {
 			centerOff = r.localCenterOffsets[i]
 		}
-		positions[i] = b.Pos.Sub(rot.RotateVec(centerOff))
+		if isFiniteVec(b.Pos) {
+			positions[i] = b.Pos.Sub(rot.RotateVec(centerOff))
+		}
 	}
 	return positions, rotations
 }
@@ -1063,7 +1165,13 @@ func (r *Ragdoll) WriteLocalPose(rootPos Vec3, rootRot Quat) []math3d.Transform 
 	if n == 0 {
 		return nil
 	}
-	rRot := normalizedQuat(rootRot)
+	if !isFiniteVec(rootPos) {
+		rootPos = Vec3{}
+	}
+	rRot := QuatIdentity()
+	if isFiniteQuat(rootRot) {
+		rRot = normalizedQuat(rootRot)
+	}
 	out := make([]math3d.Transform, n)
 	for i := range n {
 		parentPos := rootPos
@@ -1158,12 +1266,19 @@ func (r *Ragdoll) BlendIntoLocalPose(targetLocal []math3d.Transform, rootPos Vec
 		b := targetLocal[i]
 		aPos := Vec3{X: a.Pos.X, Y: a.Pos.Y, Z: a.Pos.Z}
 		bPos := Vec3{X: b.Pos.X, Y: b.Pos.Y, Z: b.Pos.Z}
+		if !isFiniteVec(bPos) {
+			bPos = aPos
+		}
 		aRot := normalizedQuat(Quat{X: a.Rot.X, Y: a.Rot.Y, Z: a.Rot.Z, W: a.Rot.W})
-		bRot := normalizedQuat(Quat{X: b.Rot.X, Y: b.Rot.Y, Z: b.Rot.Z, W: b.Rot.W})
+		bRotRaw := Quat{X: b.Rot.X, Y: b.Rot.Y, Z: b.Rot.Z, W: b.Rot.W}
+		bRot := aRot
+		if isFiniteQuat(bRotRaw) {
+			bRot = normalizedQuat(bRotRaw)
+		}
 		aScale := Vec3{X: a.Scale.X, Y: a.Scale.Y, Z: a.Scale.Z}
 		bScale := Vec3{X: b.Scale.X, Y: b.Scale.Y, Z: b.Scale.Z}
-		if bScale == (Vec3{}) {
-			bScale = Vec3{X: 1, Y: 1, Z: 1}
+		if !isFiniteVec(bScale) || bScale == (Vec3{}) {
+			bScale = aScale
 		}
 		var pos, scl Vec3
 		var rot Quat
@@ -1229,7 +1344,7 @@ func (r *Ragdoll) RecoveryRootPose(opts RagdollRecoveryOptions) RagdollRecoveryP
 
 	rootBody := r.Bodies[rootIdx]
 	facingBody := r.Bodies[facingIdx]
-	if rootBody == nil {
+	if rootBody == nil || !isFiniteVec(rootBody.Pos) || !isFiniteQuat(rootBody.Rot) {
 		return RagdollRecoveryPose{
 			RootRot:      QuatIdentity(),
 			Facing:       RagdollFacingUp,
@@ -1237,7 +1352,7 @@ func (r *Ragdoll) RecoveryRootPose(opts RagdollRecoveryOptions) RagdollRecoveryP
 			GroundNormal: worldUp,
 		}
 	}
-	if facingBody == nil {
+	if facingBody == nil || !isFiniteQuat(facingBody.Rot) {
 		facingBody = rootBody
 	}
 
@@ -1271,7 +1386,8 @@ func (r *Ragdoll) RecoveryRootPose(opts RagdollRecoveryOptions) RagdollRecoveryP
 
 	// Determine the resting spine direction from pelvis toward head.
 	var spineDir Vec3
-	if headIdx >= 0 && headIdx < len(r.Bodies) && r.Bodies[headIdx] != nil {
+	if headIdx >= 0 && headIdx < len(r.Bodies) && r.Bodies[headIdx] != nil &&
+		isFiniteVec(r.Bodies[headIdx].Pos) && isFiniteQuat(r.Bodies[headIdx].Rot) {
 		hb := r.Bodies[headIdx]
 		hRot := normalizedQuat(hb.Rot)
 		var hOff Vec3
@@ -1284,22 +1400,26 @@ func (r *Ragdoll) RecoveryRootPose(opts RagdollRecoveryOptions) RagdollRecoveryP
 		spineDir = facingRot.RotateVec(localUp)
 	}
 
-	// Project resting spine onto the ground plane perpendicular to worldUp.
-	// When face-down, standing up faces the head direction (+spine); when face-up,
-	// sitting/standing up faces the feet direction (-spine).
+	// Project resting spine and facing onto the ground plane perpendicular to worldUp.
+	// When the character is still nearly upright (within ~31 degrees of vertical),
+	// keep chest facing direction instead of letting a small sideways head lean
+	// rotate yaw by 90 degrees or flip 180 degrees. When lying down, face-down
+	// stands toward +spine and face-up stands toward -spine.
+	spineLenSq := spineDir.LenSq()
+	upright := spineLenSq > 1e-8 && spineDir.Dot(worldUp) > float32(0.85*sqrt32(spineLenSq))
+	faceHoriz := worldFacing.Sub(worldUp.Scale(worldFacing.Dot(worldUp)))
 	spineHoriz := spineDir.Sub(worldUp.Scale(spineDir.Dot(worldUp)))
+
 	var desiredFwd Vec3
-	if spineHoriz.LenSq() > 1e-6 {
+	if upright && faceHoriz.LenSq() > 1e-6 {
+		desiredFwd = faceHoriz.Norm()
+	} else if spineHoriz.LenSq() > 1e-6 {
 		desiredFwd = spineHoriz.Norm()
 		if faceUp {
 			desiredFwd = desiredFwd.Neg()
 		}
-	} else {
-		// Ragdoll is still nearly upright: fall back to horizontal chest facing.
-		faceHoriz := worldFacing.Sub(worldUp.Scale(worldFacing.Dot(worldUp)))
-		if faceHoriz.LenSq() > 1e-6 {
-			desiredFwd = faceHoriz.Norm()
-		}
+	} else if faceHoriz.LenSq() > 1e-6 {
+		desiredFwd = faceHoriz.Norm()
 	}
 
 	fwdRef := localFwd.Sub(worldUp.Scale(localFwd.Dot(worldUp)))
@@ -1351,6 +1471,10 @@ func (r *Ragdoll) RecoveryRootPose(opts RagdollRecoveryOptions) RagdollRecoveryP
 				if h.Body.IsTrigger {
 					return false
 				}
+				if h.Body.Shape.Kind == ShapeCompound && h.ChildIndex >= 0 &&
+					h.ChildIndex < len(h.Body.Shape.Children) && h.Body.Shape.Children[h.ChildIndex].Trigger {
+					return false
+				}
 				for _, rb := range r.Bodies {
 					if rb == h.Body {
 						return false
@@ -1359,7 +1483,7 @@ func (r *Ragdoll) RecoveryRootPose(opts RagdollRecoveryOptions) RagdollRecoveryP
 			}
 			return true
 		})
-		if ok {
+		if ok && isFiniteVec(hit.Point) {
 			recoveredPos = hit.Point.Add(worldUp.Scale(heightOff))
 			grounded = true
 			if isFiniteVec(hit.Normal) && hit.Normal.LenSq() > 1e-8 {
@@ -1383,6 +1507,9 @@ func (r *Ragdoll) RecoveryRootPose(opts RagdollRecoveryOptions) RagdollRecoveryP
 func (r *Ragdoll) Destroy() {
 	if r == nil || r.World == nil {
 		return
+	}
+	for i := range r.Bodies {
+		r.removeRootDrive(i)
 	}
 	for _, rd := range r.rootDrives {
 		if rd != nil {

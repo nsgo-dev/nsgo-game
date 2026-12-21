@@ -605,3 +605,427 @@ func TestRagdollActiveDeterminism(t *testing.T) {
 		t.Fatalf("recovery root pose mismatch: %+v != %+v", r1, r2)
 	}
 }
+
+func TestRagdollNonIdentityBindPoseActiveTrackingAndLocalPoseRoundTrip(t *testing.T) {
+	// Pre-bent shoulder and elbow bind poses (non-identity LocalRot on both SwingTwist and Hinge bones).
+	preShoulder := physics3d.QuatFromAxisAngle(physics3d.Vec3{Z: 1}, 0.35)
+	preElbow := physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, 0.45)
+	skel := []physics3d.SkeletonJoint{
+		{Name: "pelvis", Parent: -1, LocalPos: physics3d.Vec3{}, Radius: 0.14, Length: 0.25, Mass: 10},
+		{Name: "torso", Parent: 0, LocalPos: physics3d.Vec3{Y: 0.25}, LocalRot: physics3d.QuatFromAxisAngle(physics3d.Vec3{X: 1}, 0.12), Radius: 0.14, Length: 0.40, Mass: 12, SwingLimit: 0.9},
+		{Name: "upperArmL", Parent: 1, LocalPos: physics3d.Vec3{X: -0.22, Y: 0.32}, LocalRot: preShoulder, Radius: 0.06, Length: 0.30, Mass: 2.5, SwingLimit: 1.4, DriveStiffness: 160, DriveDamping: 16},
+		{Name: "elbowL", Parent: 2, LocalPos: physics3d.Vec3{X: -0.30}, LocalRot: preElbow, Radius: 0.05, Length: 0.28, Mass: 2.0, SwingLimit: 1.4, HingeAxis: physics3d.Vec3{Y: 1}, DriveStiffness: 140, DriveDamping: 14},
+	}
+
+	w := physics3d.NewWorld()
+	w.Gravity = physics3d.Vec3{}
+	w.SolverIterations = 12
+	rootPos := physics3d.Vec3{X: 1.0, Y: 2.0, Z: -0.5}
+	rootRot := physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, 0.4)
+	rd := physics3d.BuildRagdoll(w, skel, rootPos, rootRot)
+
+	// Verify WriteLocalPose round-trips FK identically for non-identity bind rotations.
+	bindWorldPos, bindWorldRot := rd.WritePose()
+	bindLocal := rd.WriteLocalPose(rootPos, rootRot)
+	rootXform := math3d.Transform{
+		Pos:   math3d.Vec3{X: rootPos.X, Y: rootPos.Y, Z: rootPos.Z},
+		Rot:   math3d.Quat{X: rootRot.X, Y: rootRot.Y, Z: rootRot.Z, W: rootRot.W},
+		Scale: math3d.Vec3{X: 1, Y: 1, Z: 1},
+	}
+	fk := make([]math3d.Transform, len(skel))
+	for i, sj := range skel {
+		if sj.Parent < 0 {
+			fk[i] = rootXform.Mul(bindLocal[i])
+		} else {
+			fk[i] = fk[sj.Parent].Mul(bindLocal[i])
+		}
+		gotP := physics3d.Vec3{X: fk[i].Pos.X, Y: fk[i].Pos.Y, Z: fk[i].Pos.Z}
+		gotQ := physics3d.Quat{X: fk[i].Rot.X, Y: fk[i].Rot.Y, Z: fk[i].Rot.Z, W: fk[i].Rot.W}
+		if gotP.Dist(bindWorldPos[i]) > 1e-4 || gotQ.AngleTo(bindWorldRot[i]) > 1e-3 {
+			t.Fatalf("bind WriteLocalPose FK bone %d mismatch: dPos=%v dRot=%v", i, gotP.Dist(bindWorldPos[i]), gotQ.AngleTo(bindWorldRot[i]))
+		}
+	}
+
+	// Drive to a new animated pose over both SwingTwistJoint and HingeJoint with kinematic root.
+	rd.SetMode(physics3d.RagdollActive)
+	rd.SetBoneMode(0, physics3d.RagdollKinematic)
+	extras := map[int]physics3d.Quat{
+		1: physics3d.QuatFromAxisAngle(physics3d.Vec3{Z: 1}, -0.2),
+		2: physics3d.QuatFromAxisAngle(physics3d.Vec3{Z: 1}, 0.45),
+		3: physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, 0.55),
+	}
+	targetPos, targetRot := buildAnimatedPose(skel, rootPos, rootRot, extras)
+	dt := time.Second / 60
+	for range 90 {
+		rd.SyncFromPose(targetPos, targetRot)
+		w.Step(dt)
+	}
+	_, gotRot := rd.WritePose()
+	for i := 1; i < len(skel); i++ {
+		if err := gotRot[i].AngleTo(targetRot[i]); err > 0.08 {
+			t.Fatalf("non-identity bind active tracking bone %d (%s) angle err = %v rad, want <= 0.08", i, skel[i].Name, err)
+		}
+	}
+}
+
+func TestRagdollRootDriveSaveRestoreScenarios(t *testing.T) {
+	skel := testActiveRagdollSkeleton()
+	dt := time.Second / 60
+
+	t.Run("ScenarioA_SaveDynamic_SwitchActive_Restore_Reactivate", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		rd := physics3d.BuildRagdoll(w, skel, physics3d.Vec3{Y: 1.5}, physics3d.QuatIdentity())
+		baseJointCount := len(rd.Joints)
+
+		// Save while Dynamic (no root drive in world).
+		snapDyn := w.Save()
+
+		// Switch to Active (adds root drive).
+		rd.SetMode(physics3d.RagdollActive)
+		if len(w.Joints()) != baseJointCount+1 {
+			t.Fatalf("joints in Active = %d, want %d", len(w.Joints()), baseJointCount+1)
+		}
+
+		// Restore Dynamic snapshot (world drops root drive while rd.rootDrives[0] still caches old pointer).
+		if err := w.Restore(snapDyn); err != nil {
+			t.Fatalf("Restore(snapDyn): %v", err)
+		}
+		if len(w.Joints()) != baseJointCount {
+			t.Fatalf("joints after Restore(snapDyn) = %d, want %d", len(w.Joints()), baseJointCount)
+		}
+
+		// Re-activating must re-attach root drive cleanly and hold pelvis against gravity.
+		rd.SetMode(physics3d.RagdollActive)
+		if len(w.Joints()) != baseJointCount+1 {
+			t.Fatalf("joints after re-activating = %d, want %d", len(w.Joints()), baseJointCount+1)
+		}
+		ap, ar := buildAnimatedPose(skel, physics3d.Vec3{Y: 1.5}, physics3d.QuatIdentity(), nil)
+		for range 45 {
+			rd.SyncFromPose(ap, ar)
+			w.Step(dt)
+		}
+		curPos, _ := rd.WritePose()
+		if curPos[0].Y < 1.25 {
+			t.Fatalf("re-activated root drive did not hold pelvis after Restore: Y=%v", curPos[0].Y)
+		}
+	})
+
+	t.Run("ScenarioB_SaveActive_SwitchDynamic_Restore_NoLeakOrDuplicateAndKeepUserSixDOF", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		rd := physics3d.BuildRagdoll(w, skel, physics3d.Vec3{Y: 1.5}, physics3d.QuatIdentity())
+		baseJointCount := len(rd.Joints)
+
+		// Attach a user-owned SixDOFJoint to the pelvis that Ragdoll must NEVER touch.
+		userSix := physics3d.NewSixDOFJoint(nil, rd.Bodies[0], physics3d.Vec3{Y: 1.5}, physics3d.Vec3{})
+		w.AddJoint(userSix)
+
+		// Switch to Active and snapshot (world has baseJointCount + userSix + rootDrive).
+		rd.SetMode(physics3d.RagdollActive)
+		if len(w.Joints()) != baseJointCount+2 {
+			t.Fatalf("joints in Active+userSix = %d, want %d", len(w.Joints()), baseJointCount+2)
+		}
+		snapActive := w.Save()
+
+		// Switch to Dynamic (removes rootDrive, preserves userSix).
+		rd.SetMode(physics3d.RagdollDynamic)
+		if len(w.Joints()) != baseJointCount+1 {
+			t.Fatalf("joints in Dynamic+userSix = %d, want %d", len(w.Joints()), baseJointCount+1)
+		}
+
+		// Restore Active snapshot: world allocates restored rootDrive while rd.rootDrives[0] is nil.
+		if err := w.Restore(snapActive); err != nil {
+			t.Fatalf("Restore(snapActive): %v", err)
+		}
+		if len(w.Joints()) != baseJointCount+2 {
+			t.Fatalf("joints after Restore(snapActive) = %d, want %d", len(w.Joints()), baseJointCount+2)
+		}
+
+		// Re-activating must adopt the restored rootDrive without duplicating it.
+		rd.SetMode(physics3d.RagdollActive)
+		if len(w.Joints()) != baseJointCount+2 {
+			t.Fatalf("joints after adopt Active = %d, want %d (must not duplicate rootDrive)", len(w.Joints()), baseJointCount+2)
+		}
+
+		// Switching to Dynamic must remove the restored rootDrive while keeping userSix intact.
+		rd.SetMode(physics3d.RagdollDynamic)
+		if len(w.Joints()) != baseJointCount+1 {
+			t.Fatalf("joints after Dynamic post-restore = %d, want %d (restored rootDrive must be removed, userSix kept)", len(w.Joints()), baseJointCount+1)
+		}
+		foundUser := false
+		for _, j := range w.Joints() {
+			if j == userSix {
+				foundUser = true
+			}
+		}
+		if !foundUser {
+			t.Fatal("user-created SixDOFJoint was unexpectedly removed")
+		}
+	})
+}
+
+func TestRagdollRecoveryEdgeCases(t *testing.T) {
+	skel := testActiveRagdollSkeleton()
+
+	t.Run("UprightWithSidewaysAndForwardLeanKeepsFacingYaw", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 20, Y: 1, Z: 20}}),
+			physics3d.Vec3{Y: -1},
+		))
+		const yaw = float32(0.5)
+		qYaw := physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, yaw)
+		rd := physics3d.BuildRagdoll(w, skel, physics3d.Vec3{Y: 1.0}, qYaw)
+
+		// Lean head 3 cm sideways (Z roll) while upright — yaw must stay ~0.5 rad, NOT spin ±90deg!
+		leanPos, leanRot := buildAnimatedPose(skel, physics3d.Vec3{Y: 1.0}, qYaw, map[int]physics3d.Quat{
+			1: physics3d.QuatFromAxisAngle(physics3d.Vec3{Z: 1}, 0.05),
+		})
+		rd.SetMode(physics3d.RagdollKinematic)
+		rd.SyncFromPose(leanPos, leanRot)
+		rec := rd.RecoveryRootPose(physics3d.RagdollRecoveryOptions{FacingBone: "torso", HeadBone: "head"})
+		wantFwd := qYaw.RotateVec(physics3d.Vec3{Z: -1})
+		gotFwd := rec.RootRot.RotateVec(physics3d.Vec3{Z: -1})
+		if gotFwd.Dot(wantFwd) < 0.99 {
+			t.Fatalf("upright sideways lean spun yaw: gotFwd=%v wantFwd=%v yaw=%v", gotFwd, wantFwd, rec.Yaw)
+		}
+
+		// Slight 1-degree forward vs backward pitch while upright must NOT flip yaw 180deg.
+		for _, pitch := range []float32{0.02, -0.02} {
+			qTilt := qYaw.Mul(physics3d.QuatFromAxisAngle(physics3d.Vec3{X: 1}, pitch)).Norm()
+			tp, tr := buildAnimatedPose(skel, physics3d.Vec3{Y: 1.0}, qTilt, nil)
+			rd.SyncFromPose(tp, tr)
+			recTilt := rd.RecoveryRootPose(physics3d.RagdollRecoveryOptions{FacingBone: "torso", HeadBone: "head"})
+			fwd := recTilt.RootRot.RotateVec(physics3d.Vec3{Z: -1})
+			if fwd.Dot(wantFwd) < 0.99 {
+				t.Fatalf("upright pitch %v flipped yaw: gotFwd=%v wantFwd=%v", pitch, fwd, wantFwd)
+			}
+		}
+	})
+
+	t.Run("SideLyingAndLocalUpFallbackWithoutHeadBone", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		qSide := physics3d.QuatFromAxisAngle(physics3d.Vec3{Z: 1}, float32(math.Pi/2))
+		rd := physics3d.BuildRagdoll(w, skel, physics3d.Vec3{Y: 0.4}, qSide)
+		g := float32(0.0)
+		// HeadBone omitted -> uses FacingBone's LocalUp.
+		rec := rd.RecoveryRootPose(physics3d.RagdollRecoveryOptions{FacingBone: "torso", GroundHeight: &g})
+		if !isFiniteVec(rec.RootPos) || !isFiniteQuat(rec.RootRot) || math.IsNaN(float64(rec.Yaw)) {
+			t.Fatalf("side-lying recovery produced non-finite pose: %+v", rec)
+		}
+		if rec.RootRot.RotateVec(physics3d.Vec3{Y: 1}).Dot(physics3d.Vec3{Y: 1}) < 0.9999 {
+			t.Fatalf("side-lying recovery RootRot not upright: %+v", rec.RootRot)
+		}
+	})
+
+	t.Run("CompoundTriggerChildIgnoredInGroundRaycast", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		// Floor at Y = 0, plus a compound static body with a trigger child at Y = 0.6 above the floor.
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 20, Y: 0.5, Z: 20}}),
+			physics3d.Vec3{Y: -0.5},
+		))
+		compound := physics3d.NewStaticBody(
+			physics3d.CompoundShape(
+				physics3d.CompoundChild{
+					Shape:   physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 10, Y: 0.05, Z: 10}}),
+					Offset:  physics3d.Vec3{Y: 0.6},
+					Trigger: true,
+				},
+				physics3d.CompoundChild{
+					Shape:  physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.2, Y: 0.2, Z: 0.2}}),
+					Offset: physics3d.Vec3{X: 10},
+				},
+			),
+			physics3d.Vec3{},
+		)
+		w.AddBody(compound)
+
+		rd := physics3d.BuildRagdoll(w, skel, physics3d.Vec3{Y: 1.0}, physics3d.QuatIdentity())
+		rec := rd.RecoveryRootPose(physics3d.RagdollRecoveryOptions{})
+		if !rec.Grounded {
+			t.Fatal("expected raycast to hit floor below compound trigger child")
+		}
+		if math.Abs(float64(rec.RootPos.Y)) > 1e-3 {
+			t.Fatalf("raycast hit compound trigger child instead of floor: RootPos.Y=%v, want 0", rec.RootPos.Y)
+		}
+	})
+
+	t.Run("NonFiniteBodyStateInRecoveryAndIsSettled", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		rd := physics3d.BuildRagdoll(w, skel, physics3d.Vec3{Y: 1.0}, physics3d.QuatIdentity())
+
+		// All-kinematic ragdoll must return false from IsSettled.
+		rd.SetMode(physics3d.RagdollKinematic)
+		if rd.IsSettled(1.0, 1.0) {
+			t.Fatal("IsSettled returned true for all-kinematic ragdoll, want false")
+		}
+
+		// Non-finite rotation must fail IsSettled and never leak NaN from RecoveryRootPose or WriteLocalPose.
+		rd.SetMode(physics3d.RagdollDynamic)
+		nan := float32(math.NaN())
+		rd.Bodies[0].Rot = physics3d.Quat{X: nan, Y: 0, Z: 0, W: 1}
+		if rd.IsSettled(1.0, 1.0) {
+			t.Fatal("IsSettled returned true with NaN body rotation")
+		}
+		rec := rd.RecoveryRootPose(physics3d.RagdollRecoveryOptions{})
+		if !isFiniteVec(rec.RootPos) || !isFiniteQuat(rec.RootRot) || math.IsNaN(float64(rec.Yaw)) {
+			t.Fatalf("RecoveryRootPose leaked non-finite state: %+v", rec)
+		}
+		lp := rd.WriteLocalPose(physics3d.Vec3{X: nan}, physics3d.Quat{W: nan})
+		for i, tr := range lp {
+			if !tr.Pos.IsFinite() || math.IsNaN(float64(tr.Rot.W)) || !tr.Scale.IsFinite() {
+				t.Fatalf("WriteLocalPose bone %d leaked non-finite transform: %+v", i, tr)
+			}
+		}
+	})
+}
+
+func TestRagdollDestroyOffCenterImpulseInvalidModesAndHingeWrapClamp(t *testing.T) {
+	t.Run("DestroyLeavesZeroBodiesAndJointsAndPostDestroySafe", func(t *testing.T) {
+		skel := testActiveRagdollSkeleton()
+		w := physics3d.NewWorld()
+		rd := physics3d.BuildRagdoll(w, skel, physics3d.Vec3{Y: 1.5}, physics3d.QuatIdentity())
+		rd.SetMode(physics3d.RagdollActive)
+		rd.Destroy()
+		if len(w.Bodies()) != 0 || len(w.Joints()) != 0 {
+			t.Fatalf("after Destroy: bodies=%d joints=%d, want 0/0", len(w.Bodies()), len(w.Joints()))
+		}
+		// Post-Destroy operations must all be safe no-ops.
+		rd.SetMode(physics3d.RagdollActive)
+		if rd.SetBoneMode(0, physics3d.RagdollDynamic) || rd.SetSubtreeMode(0, physics3d.RagdollDynamic) != 0 || rd.SetGroupMode("upper_body", physics3d.RagdollDynamic) != 0 {
+			t.Fatal("post-Destroy mode mutation should return false/0")
+		}
+		rd.SyncFromPose([]physics3d.Vec3{{}}, []physics3d.Quat{physics3d.QuatIdentity()})
+		if p, q := rd.WritePose(); p != nil || q != nil {
+			t.Fatal("post-Destroy WritePose should return nil")
+		}
+		if lp := rd.WriteLocalPose(physics3d.Vec3{}, physics3d.QuatIdentity()); lp != nil {
+			t.Fatal("post-Destroy WriteLocalPose should return nil")
+		}
+		if rd.IsSettled(1, 1) || rd.ApplyBoneImpulse(0, physics3d.Vec3{X: 1}, physics3d.Vec3{}) {
+			t.Fatal("post-Destroy IsSettled/ApplyBoneImpulse should return false")
+		}
+		_ = rd.RecoveryRootPose(physics3d.RagdollRecoveryOptions{})
+		rd.Destroy()
+	})
+
+	t.Run("OffCenterImpulseAngularTorqueRootTransitionsAndInvalidModes", func(t *testing.T) {
+		skel := testActiveRagdollSkeleton()
+		w := physics3d.NewWorld()
+		rd := physics3d.BuildRagdoll(w, skel, physics3d.Vec3{Y: 2.0}, physics3d.QuatIdentity())
+		baseJoints := len(rd.Joints)
+
+		// Invalid modes must be rejected without mutating state.
+		rd.SetMode(physics3d.RagdollMode(99))
+		if rd.Mode != physics3d.RagdollDynamic || rd.BoneMode(0) != physics3d.RagdollDynamic {
+			t.Fatalf("invalid SetMode mutated state: Mode=%v BoneMode(0)=%v", rd.Mode, rd.BoneMode(0))
+		}
+		if rd.SetBoneMode(0, physics3d.RagdollMode(-1)) || rd.SetSubtreeMode(0, physics3d.RagdollMode(42)) != 0 || rd.SetGroupMode("upper_body", physics3d.RagdollMode(7)) != 0 {
+			t.Fatal("invalid mode accepted by per-bone/subtree/group setter")
+		}
+
+		// Root mode transitions: Active -> Kinematic -> Active -> Dynamic.
+		rd.SetBoneMode(0, physics3d.RagdollActive)
+		if len(w.Joints()) != baseJoints+1 {
+			t.Fatalf("root Active joints = %d, want %d", len(w.Joints()), baseJoints+1)
+		}
+		rd.SetBoneMode(0, physics3d.RagdollKinematic)
+		if len(w.Joints()) != baseJoints {
+			t.Fatalf("root Kinematic joints = %d, want %d", len(w.Joints()), baseJoints)
+		}
+		rd.SetBoneMode(0, physics3d.RagdollActive)
+		if len(w.Joints()) != baseJoints+1 {
+			t.Fatalf("root re-Active joints = %d, want %d", len(w.Joints()), baseJoints+1)
+		}
+		rd.SetBoneMode(0, physics3d.RagdollDynamic)
+		if len(w.Joints()) != baseJoints {
+			t.Fatalf("root Dynamic joints = %d, want %d", len(w.Joints()), baseJoints)
+		}
+
+		// Off-center impulse at r = (+0.15, 0, 0) with impulse (0, 0, 5) produces torque r x J = (0, -0.75, 0).
+		torso := rd.BodyByName("torso")
+		torso.Vel = physics3d.Vec3{}
+		torso.AngVel = physics3d.Vec3{}
+		hitPt := torso.WorldCenterOfMass().Add(physics3d.Vec3{X: 0.15})
+		if !rd.ApplyBoneImpulseByName("torso", physics3d.Vec3{Z: 5.0}, hitPt) {
+			t.Fatal("off-center ApplyBoneImpulseByName failed")
+		}
+		if torso.Vel.Z <= 0 {
+			t.Fatalf("off-center impulse did not produce +Z linear velocity: %v", torso.Vel)
+		}
+		if torso.AngVel.Y >= -0.1 {
+			t.Fatalf("off-center impulse did not produce expected -Y angular velocity: %v", torso.AngVel)
+		}
+	})
+
+	t.Run("HingeOutOfLimitWrapClampsToNearestStop", func(t *testing.T) {
+		skel := []physics3d.SkeletonJoint{
+			{Name: "base", Parent: -1, Radius: 0.1, Length: 0.2, Mass: 5},
+			{Name: "elbow", Parent: 0, LocalPos: physics3d.Vec3{X: 0.25}, Radius: 0.05, Length: 0.3, Mass: 1, SwingLimit: 0.5, HingeAxis: physics3d.Vec3{Y: 1}},
+		}
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+		rd := physics3d.BuildRagdoll(w, skel, physics3d.Vec3{}, physics3d.QuatIdentity())
+		hj := rd.Joints[0].(*physics3d.HingeJoint)
+
+		// Put current hinge near MinAngle (-0.45 rad).
+		rd.SetMode(physics3d.RagdollKinematic)
+		ap0, ar0 := buildAnimatedPose(skel, physics3d.Vec3{}, physics3d.QuatIdentity(), map[int]physics3d.Quat{
+			1: physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, -0.45),
+		})
+		rd.SyncFromPose(ap0, ar0)
+		w.Step(time.Second / 60)
+
+		// Now switch elbow to Active and supply a target at +2.8 rad (|2.8 - (-0.45)| = 3.25 > pi).
+		// +2.8 is closer circularly to MaxAngle (+0.5, dist 2.3) than MinAngle (-0.5, dist ~2.98).
+		rd.SetBoneMode(1, physics3d.RagdollActive)
+		apTarget, arTarget := buildAnimatedPose(skel, physics3d.Vec3{}, physics3d.QuatIdentity(), map[int]physics3d.Quat{
+			1: physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, 2.8),
+		})
+		rd.SyncFromPose(apTarget, arTarget)
+		if math.Abs(float64(hj.DriveTargetAngle-hj.MaxAngle)) > 1e-4 {
+			t.Fatalf("out-of-limit hinge target = %v, want MaxAngle (%v)", hj.DriveTargetAngle, hj.MaxAngle)
+		}
+	})
+
+	t.Run("BuildRagdollNonFiniteInputsAndBlendIntoLocalPoseSanitization", func(t *testing.T) {
+		nan := float32(math.NaN())
+		inf := float32(math.Inf(1))
+		skel := []physics3d.SkeletonJoint{
+			{Name: "root", Parent: -1, LocalPos: physics3d.Vec3{X: nan}, LocalRot: physics3d.Quat{W: nan}, Radius: nan, Length: inf, Mass: nan},
+			{Name: "child", Parent: 0, LocalPos: physics3d.Vec3{Y: 0.3}, Radius: inf, Length: nan, Mass: inf},
+		}
+		w := physics3d.NewWorld()
+		rd := physics3d.BuildRagdoll(w, skel, physics3d.Vec3{Y: nan}, physics3d.Quat{X: inf})
+		if !isFiniteVec(rd.Bodies[0].Pos) || !isFiniteQuat(rd.Bodies[0].Rot) || !isFinite32Val(rd.RootLinearStiffness) {
+			t.Fatalf("BuildRagdoll leaked non-finite values: pos=%v rot=%v k=%v", rd.Bodies[0].Pos, rd.Bodies[0].Rot, rd.RootLinearStiffness)
+		}
+
+		// BlendIntoLocalPose with non-finite target fields, shorter slice, and non-unit scale.
+		target := []math3d.Transform{
+			{
+				Pos:   math3d.Vec3{X: nan, Y: 1, Z: 0},
+				Rot:   math3d.Quat{X: 0, Y: inf, Z: 0, W: 1},
+				Scale: math3d.Vec3{X: 2, Y: 2, Z: 2},
+			},
+			// Omit index 1 deliberately (mismatched slice length).
+		}
+		blended := rd.BlendIntoLocalPose(target, physics3d.Vec3{}, physics3d.QuatIdentity(), 0.5)
+		if len(blended) != 2 {
+			t.Fatalf("len(blended) = %d, want 2", len(blended))
+		}
+		for i, tr := range blended {
+			if !tr.Pos.IsFinite() || math.IsNaN(float64(tr.Rot.W)) || !tr.Scale.IsFinite() {
+				t.Fatalf("BlendIntoLocalPose bone %d produced non-finite transform: %+v", i, tr)
+			}
+		}
+		// Scale at bone 0 must blend halfway from (1,1,1) to (2,2,2) => (1.5,1.5,1.5).
+		if math.Abs(float64(blended[0].Scale.X-1.5)) > 1e-4 {
+			t.Fatalf("BlendIntoLocalPose non-unit scale = %v, want 1.5", blended[0].Scale)
+		}
+	})
+}
+
+func isFinite32Val(v float32) bool {
+	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
+}
