@@ -1,6 +1,6 @@
 //go:build js && wasm
 
-package client
+package httpfetch
 
 import (
 	"context"
@@ -25,21 +25,29 @@ func (fetchTransport) Do(ctx context.Context, req Request, maxBytes int64) (Resp
 	g := js.Global()
 	fetchFn := g.Get("fetch")
 	if fetchFn.Type() != js.TypeFunction {
-		return Response{}, errors.New("leaderboard client: browser fetch API unavailable")
+		return Response{}, errors.New("httpfetch: browser fetch API unavailable")
 	}
-	if maxBytes <= 0 {
-		maxBytes = DefaultMaxResponseBytes
+	credentials, err := req.Credentials.mode()
+	if err != nil {
+		return Response{}, err
 	}
+	maxBytes = limit(maxBytes)
 
 	init := g.Get("Object").New()
-	init.Set("method", req.Method)
+	if req.Method != "" {
+		init.Set("method", req.Method)
+	}
 	init.Set("redirect", "manual")
 	init.Set("cache", "no-store")
+	init.Set("credentials", credentials)
 
 	if len(req.Header) > 0 {
+		// Joining a name's values with ", " sends what Headers.append builds for a repeated name.
 		headers := g.Get("Object").New()
-		for k, v := range req.Header {
-			headers.Set(k, v)
+		for name, values := range req.Header {
+			if len(values) > 0 {
+				headers.Set(name, strings.Join(values, ", "))
+			}
 		}
 		init.Set("headers", headers)
 	}
@@ -66,7 +74,7 @@ func (fetchTransport) Do(ctx context.Context, req Request, maxBytes int64) (Resp
 		return Response{}, err
 	}
 	if respVal.Type() != js.TypeObject || respVal.IsNull() {
-		return Response{}, errors.New("leaderboard client: fetch returned non-object response")
+		return Response{}, errors.New("httpfetch: fetch returned non-object response")
 	}
 	if t := respVal.Get("type"); t.Type() == js.TypeString {
 		switch t.String() {
@@ -75,13 +83,13 @@ func (fetchTransport) Do(ctx context.Context, req Request, maxBytes int64) (Resp
 				abort()
 			}
 			cancelResponseBody(respVal)
-			return Response{}, errors.New("leaderboard client: unexpected redirect")
+			return Response{}, fmt.Errorf("%w: fetch returned an opaque redirect", ErrRedirect)
 		case "opaque", "error":
 			if abort != nil {
 				abort()
 			}
 			cancelResponseBody(respVal)
-			return Response{}, fmt.Errorf("leaderboard client: unexpected %s fetch response", t.String())
+			return Response{}, fmt.Errorf("httpfetch: unexpected %s fetch response", t.String())
 		}
 	}
 
@@ -91,7 +99,7 @@ func (fetchTransport) Do(ctx context.Context, req Request, maxBytes int64) (Resp
 			abort()
 		}
 		cancelResponseBody(respVal)
-		return Response{}, errors.New("leaderboard client: fetch returned non-numeric status")
+		return Response{}, errors.New("httpfetch: fetch returned non-numeric status")
 	}
 	status := statusVal.Int()
 	if status <= 0 {
@@ -99,21 +107,16 @@ func (fetchTransport) Do(ctx context.Context, req Request, maxBytes int64) (Resp
 			abort()
 		}
 		cancelResponseBody(respVal)
-		return Response{}, fmt.Errorf("leaderboard client: unexpected fetch status %d", status)
+		return Response{}, fmt.Errorf("httpfetch: unexpected fetch status %d", status)
 	}
-	var retryAfter string
-	if headers := respVal.Get("headers"); headers.Type() == js.TypeObject && !headers.IsNull() && headers.Get("get").Type() == js.TypeFunction {
-		if ra := headers.Call("get", "Retry-After"); ra.Type() == js.TypeString {
-			retryAfter = ra.String()
-		}
-		if cl := headers.Call("get", "Content-Length"); cl.Type() == js.TypeString {
-			if n, perr := strconv.ParseInt(strings.TrimSpace(cl.String()), 10, 64); perr == nil && n > maxBytes {
-				if abort != nil {
-					abort()
-				}
-				cancelResponseBody(respVal)
-				return Response{}, fmt.Errorf("%w: Content-Length %d exceeds %d bytes", ErrResponseTooLarge, n, maxBytes)
+	header := responseHeader(respVal.Get("headers"))
+	if cl := header.Get("Content-Length"); cl != "" {
+		if n, perr := strconv.ParseInt(strings.TrimSpace(cl), 10, 64); perr == nil && n > maxBytes {
+			if abort != nil {
+				abort()
 			}
+			cancelResponseBody(respVal)
+			return Response{}, fmt.Errorf("%w: Content-Length %d exceeds %d bytes", ErrResponseTooLarge, n, maxBytes)
 		}
 	}
 
@@ -123,9 +126,37 @@ func (fetchTransport) Do(ctx context.Context, req Request, maxBytes int64) (Resp
 	}
 	return Response{
 		StatusCode: status,
-		RetryAfter: retryAfter,
+		Header:     header,
 		Body:       body,
 	}, nil
+}
+
+// responseHeader copies a fetch Headers object, iterated through entries() (which yields lowercase names and combines repeated headers), or reads nothing from a value that is not one.
+func responseHeader(headers js.Value) ResponseHeader {
+	if headers.Type() != js.TypeObject || headers.IsNull() || headers.Get("entries").Type() != js.TypeFunction {
+		return ResponseHeader{}
+	}
+	it := headers.Call("entries")
+	if it.Type() != js.TypeObject || it.IsNull() || it.Get("next").Type() != js.TypeFunction {
+		return ResponseHeader{}
+	}
+	values := make(map[string][]string)
+	for {
+		step := it.Call("next")
+		if step.Type() != js.TypeObject || step.IsNull() || step.Get("done").Truthy() {
+			break
+		}
+		pair := step.Get("value")
+		if pair.Type() != js.TypeObject || pair.IsNull() || pair.Length() < 2 {
+			continue
+		}
+		name, value := pair.Index(0), pair.Index(1)
+		if name.Type() != js.TypeString || value.Type() != js.TypeString {
+			continue
+		}
+		values[name.String()] = append(values[name.String()], value.String())
+	}
+	return NewResponseHeader(values)
 }
 
 func cancelResponseBody(respVal js.Value) {
@@ -179,7 +210,7 @@ func readFetchBody(ctx context.Context, respVal js.Value, maxBytes int64, abort 
 			}
 			if chunk.Type() != js.TypeObject || chunk.IsNull() {
 				cancelReader()
-				return nil, errors.New("leaderboard client: malformed stream chunk")
+				return nil, errors.New("httpfetch: malformed stream chunk")
 			}
 			if chunk.Get("done").Bool() {
 				finished = true
@@ -212,7 +243,7 @@ func readFetchBody(ctx context.Context, respVal js.Value, maxBytes int64, abort 
 
 	// Fallback when Response.body stream is absent (for example minimal fetch shims): read ArrayBuffer and enforce maxBytes.
 	if respVal.Get("arrayBuffer").Type() != js.TypeFunction {
-		return nil, errors.New("leaderboard client: fetch response has neither body stream nor arrayBuffer")
+		return nil, errors.New("httpfetch: fetch response has neither body stream nor arrayBuffer")
 	}
 	abVal, err := awaitPromise(ctx, respVal.Call("arrayBuffer"), abort)
 	if err != nil {
@@ -234,7 +265,7 @@ func readFetchBody(ctx context.Context, respVal js.Value, maxBytes int64, abort 
 // awaitPromise waits for promise to resolve or reject, releasing both js.Func callbacks once on settlement (including post-abort rejection or callback panic).
 func awaitPromise(ctx context.Context, promise js.Value, abort func()) (js.Value, error) {
 	if promise.Type() != js.TypeObject || promise.IsNull() || promise.Get("then").Type() != js.TypeFunction {
-		return js.Value{}, errors.New("leaderboard client: expected JavaScript Promise")
+		return js.Value{}, errors.New("httpfetch: expected JavaScript Promise")
 	}
 	type outcome struct {
 		val js.Value

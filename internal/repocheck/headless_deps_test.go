@@ -16,6 +16,7 @@ var headlessPackages = []string{
 	"./internal/flashcolor",
 	"./internal/savefile",
 	"./pkg/online/gameserver/...",
+	"./pkg/online/httpfetch",
 	"./pkg/online/leaderboard/selfhost/client",
 	"./pkg/online/admin",
 	"./pkg/online/antiaddiction/...",

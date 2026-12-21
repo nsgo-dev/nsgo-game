@@ -1,6 +1,10 @@
 package client
 
-import "context"
+import (
+	"context"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/online/httpfetch"
+)
 
 // Request is an HTTP request passed to a Transport.
 type Request struct {
@@ -39,7 +43,36 @@ func (f TransportFunc) Do(ctx context.Context, req Request, maxBytes int64) (Res
 	return f(ctx, req, maxBytes)
 }
 
-// DefaultTransport returns the platform default Transport: net/http on native targets and the browser fetch API on js/wasm.
+// DefaultTransport returns the platform default Transport, httpfetch.DefaultTransport: net/http on native targets and the browser fetch API on js/wasm.
 func DefaultTransport() Transport {
-	return defaultTransport()
+	return fetchTransport{t: httpfetch.DefaultTransport()}
+}
+
+// fetchTransport adapts an httpfetch.Transport to the client's Request and Response.
+type fetchTransport struct {
+	t httpfetch.Transport
+}
+
+func (f fetchTransport) Do(ctx context.Context, req Request, maxBytes int64) (Response, error) {
+	var header map[string][]string
+	if len(req.Header) > 0 {
+		header = make(map[string][]string, len(req.Header))
+		for name, v := range req.Header {
+			header[name] = []string{v}
+		}
+	}
+	resp, err := f.t.Do(ctx, httpfetch.Request{
+		Method: req.Method,
+		URL:    req.URL,
+		Header: header,
+		Body:   req.Body,
+	}, maxBytes)
+	if err != nil {
+		return Response{}, err
+	}
+	return Response{
+		StatusCode: resp.StatusCode,
+		RetryAfter: resp.Header.Get("Retry-After"),
+		Body:       resp.Body,
+	}, nil
 }
