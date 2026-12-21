@@ -5,7 +5,8 @@
 // meshes, runtime plane slicing (SliceMesh, SliceResult) and Voronoi mesh
 // fracturing (FractureVoronoi, FractureVoronoiResult, GenerateVoronoiSites),
 // parametric blockout shape generators (box, sphere, cylinder, cone,
-// capsule, torus, extruded/spun/path-swept polygons, extruded text, and arbitrary meshes),
-// mesh3d.Mesh output with normals, UVs, and per-face material IDs,
-// physics3d.TriMeshCollider generation, and deterministic GLB export.
+// capsule, torus, extruded/spun/path-swept polygons, extruded text, SVG path
+// and shape contour loading via LoadSVG/ParseSVGPath/ExtrudeSVGShapes, and
+// arbitrary meshes), mesh3d.Mesh output with normals, UVs, and per-face
+// material IDs, physics3d.TriMeshCollider generation, and deterministic GLB export.
 package csg

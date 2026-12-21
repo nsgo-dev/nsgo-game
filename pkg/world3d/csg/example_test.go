@@ -43,3 +43,20 @@ func ExamplePolygonFromShape() {
 	// Output:
 	// volume=9.3
 }
+
+func ExampleLoadSVGBytes() {
+	const icon = `<svg xmlns="http://www.w3.org/2000/svg">
+		<path fill="#ff6600" fill-rule="evenodd" d="M 0 0 H 4 V 4 H 0 Z M 1 1 H 3 V 3 H 1 Z"/>
+	</svg>`
+	shapes, err := csg.LoadSVGBytes([]byte(icon), csg.SVGOptions{})
+	if err != nil {
+		panic(err)
+	}
+	solid, err := shapes[0].Extrude(1)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("contours=%d holes=%d volume=%.0f\n", len(shapes[0].Contours), len(shapes[0].Contours[0].Holes), solid.ToMesh().Volume())
+	// Output:
+	// contours=1 holes=1 volume=12
+}

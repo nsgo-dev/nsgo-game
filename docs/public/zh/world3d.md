@@ -305,6 +305,10 @@ CSG 根对象（不在组合节点内的组合节点或形状）可以设置 `su
 
 `csg.SliceMesh` 与 `csg.SliceResult` 可沿任意 `math3d.Plane`（`Normal·p + D = 0`）在 `float64` 精度下将封闭的 `mesh3d.Mesh` 或多材质 `csg.Result` 切分为封闭的 `front` 与 `back` 两半。跨面三角形会插值位置、法线、UV 与线性顶点颜色；切口截面会自动缝合有向边界环、按奇偶嵌套分类外轮廓与孔洞（支持空心或多连通网格）、桥接孔洞并在 `float64` 中耳切三角化，同时赋予平面截面 UV（按 `CapUVScale` 缩放或归一化到 `[0, 1]`）与可配置的 `InteriorMaterialID`。`csg.FractureVoronoi` 与 `csg.FractureVoronoiResult` 将封闭网格按各 Voronoi 单元的垂直平分半空间裁剪为互不重叠的封闭碎片（可配合 `csg.GenerateVoronoiSites` 在 AABB 内按种子确定性生成站位点），返回以体积质心 `Offset` 为局部原点的 `FractureShard`（或通过 `KeepWorldSpace` 保留世界坐标），并附带精确的 `Volume`、`Bounds`、`MaterialIDs` 与 `SiteIndex`。
 
+### SVG 轮廓与形状加载
+
+`csg.LoadSVG`、`csg.LoadSVGBytes`、`csg.LoadSVGFS` 与 `csg.ParseSVGPath` 以纯 Go 解析 `.svg` 矢量图形，输出可直接挤出的二维 `SVGShape` 与 `SVGContour` 轮廓，并附带解析后的 `FillColor`、`FillOpacity`、`FillRule`（`SVGFillNonZero` / `SVGFillEvenOdd`）与 `LinearFillColor()`。加载器完整支持 `<path d="...">` 路径语法（绝对与相对形式的 `M/L/H/V/C/S/Q/T/A/Z`、隐式重复命令、紧凑圆弧标志位以及无空格紧排的小数与科学计数法）、基本图元（直角与圆角 `<rect>`、`<circle>`、`<ellipse>`、`<polygon>`、`<polyline>`）、嵌套 `<g transform="...">` 仿射矩阵组合（`translate`、`scale`、`rotate`、`skewX`、`skewY`、`matrix`，镜像翻转后仍保持正确绕序）、继承的展示属性与内联 `style`、按 `SVGOptions.CurveTolerance` 自适应 de Casteljau 曲线展平（默认将 SVG 的 Y 轴向下翻转为 3D Y 轴向上，可经 `KeepYDown` 保留原方向），以及同时支持 `nonzero` 与 `evenodd` 填充规则的多层外轮廓/孔洞/岛屿嵌套分类。每个 `SVGContour` 与 `SVGShape` 均可直接转换为 `csg.Polygon` 挤出（`.Polygon()`、`.Extrude(depth)`）、平面 XY `mesh3d.Mesh` 三角化（`.ShapeMesh()`），或通过 `csg.ExtrudeSVGShapes` 按形状分配材质 ID 批量挤出。格式错误的 XML、`<!ENTITY>` 实体声明、过深嵌套、非有限坐标以及超出预算的元素或顶点数都会返回 `ErrInvalidInput` 或 `ErrComplexityLimit`。
+
 ## 为实例化渲染提供数据
 
 `FoliageField.CollectVisible` 和 `GridMap.BuildInstances` 返回分组变换。将每组数据写入 `render3d.InstanceBuffer`，再为对应的 `GPUMesh` 绘制一次。植被的 `Fade` 可写入实例自定义 `vec4`，材质无需逐对象更新 uniform 就能淡出远处实例。
