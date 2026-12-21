@@ -59,7 +59,7 @@ func CameraZoom(cam *tilemap.Camera, toZoom float32, d time.Duration, curve core
 	}
 }
 
-// CameraRotate returns a tween that rotates cam from its rotation when the tween starts to toRot (in radians) over d with curve, clamping to cam.Bounds if set.
+// CameraRotate returns a tween that rotates cam along the shortest arc across ±π from its rotation when the tween starts to toRot (in radians) over d with curve, clamping to cam.Bounds if set.
 func CameraRotate(cam *tilemap.Camera, toRot float32, d time.Duration, curve core.Curve) *Tween {
 	if d < 0 {
 		d = 0
@@ -75,13 +75,13 @@ func CameraRotate(cam *tilemap.Camera, toRot float32, d time.Duration, curve cor
 			fromRot = cam.Rotation
 		},
 		apply: func(t float64) {
-			cam.Rotation = lerpFloat32(fromRot, toRot, t)
+			cam.Rotation = lerpAngle(fromRot, toRot, t)
 			cam.Clamp()
 		},
 	}
 }
 
-// CameraMove returns a tween that moves cam simultaneously to (toX, toY), toZoom, and toRot over d with curve, clamping to cam.Bounds if set.
+// CameraMove returns a tween that moves cam simultaneously to (toX, toY), toZoom, and toRot (along the shortest arc across ±π) over d with curve, clamping to cam.Bounds if set.
 func CameraMove(cam *tilemap.Camera, toX, toY, toZoom, toRot float32, d time.Duration, curve core.Curve) *Tween {
 	if d < 0 {
 		d = 0
@@ -102,7 +102,7 @@ func CameraMove(cam *tilemap.Camera, toX, toY, toZoom, toRot float32, d time.Dur
 			cam.X = lerpFloat32(fromX, toX, t)
 			cam.Y = lerpFloat32(fromY, toY, t)
 			cam.Zoom = lerpFloat32(fromZoom, toZoom, t)
-			cam.Rotation = lerpFloat32(fromRot, toRot, t)
+			cam.Rotation = lerpAngle(fromRot, toRot, t)
 			cam.Clamp()
 		},
 	}

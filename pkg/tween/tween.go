@@ -78,6 +78,12 @@ func Color(from, to core.Color, d time.Duration, curve core.Curve, set func(core
 	return New(from, to, d, curve, lerpColor, set)
 }
 
+// Angle returns a tween over a radian angle from from to to over d with curve,
+// interpolating along the shortest arc across ±π (from + shortestArc(from, to) * t).
+func Angle(from, to float32, d time.Duration, curve core.Curve, set func(float32)) *Tween {
+	return New(from, to, d, curve, lerpAngle, set)
+}
+
 // Delay waits d before the tween begins moving. Negative durations are treated as 0.
 func (t *Tween) Delay(d time.Duration) *Tween {
 	if d < 0 {
@@ -236,11 +242,14 @@ func (t *Tween) progress(at time.Duration) (eased float64, done bool) {
 	return t.ease(u), false
 }
 
-// Group steps a collection of active tweens and timelines together and removes each once
-// it finishes. Its zero value is ready to use.
+// Group steps a collection of active tweens, timelines, and springs together. Finished
+// tweens and timelines are removed automatically; registered springs stay in the group
+// while settled so subsequent SetTarget or Impulse calls wake them automatically until
+// RemoveSpring or Clear is called. Its zero value is ready to use.
 type Group struct {
 	tweens    []*Tween
 	timelines []*Timeline
+	springs   []SpringStepper
 	paused    bool
 	speed     float64
 	speedSet  bool
@@ -264,6 +273,18 @@ func (g *Group) AddTimeline(tls ...*Timeline) {
 	}
 }
 
+// AddSpring registers one or more non-nil springs (Spring, Spring2D, SpringAngle, or any
+// SpringStepper) to be stepped by Update. Registered springs remain in the group after
+// settling so live SetTarget and Impulse calls wake them automatically; remove them
+// explicitly with RemoveSpring or Clear.
+func (g *Group) AddSpring(springs ...SpringStepper) {
+	for _, sp := range springs {
+		if sp != nil {
+			g.springs = append(g.springs, sp)
+		}
+	}
+}
+
 // Remove deletes tw from the group if present.
 func (g *Group) Remove(tw *Tween) {
 	for i, cur := range g.tweens {
@@ -276,16 +297,33 @@ func (g *Group) Remove(tw *Tween) {
 	}
 }
 
-// Clear removes all tweens and timelines from the group.
+// RemoveSpring deletes sp from the group if present.
+func (g *Group) RemoveSpring(sp SpringStepper) {
+	for i, cur := range g.springs {
+		if cur == sp {
+			copy(g.springs[i:], g.springs[i+1:])
+			g.springs[len(g.springs)-1] = nil
+			g.springs = g.springs[:len(g.springs)-1]
+			return
+		}
+	}
+}
+
+// Clear removes all tweens, timelines, and springs from the group.
 func (g *Group) Clear() {
 	clear(g.tweens)
 	g.tweens = g.tweens[:0]
 	clear(g.timelines)
 	g.timelines = g.timelines[:0]
+	clear(g.springs)
+	g.springs = g.springs[:0]
 }
 
 // Len returns the number of active tweens currently in the group.
 func (g *Group) Len() int { return len(g.tweens) }
+
+// SpringLen returns the number of springs currently registered in the group.
+func (g *Group) SpringLen() int { return len(g.springs) }
 
 // SetPaused suspends the whole group without stopping any tween or timeline, so a game
 // can freeze tweens while its pause menu is up.
@@ -312,7 +350,8 @@ func (g *Group) Bind(cx *core.Scope) {
 	cx.Cleanup(g.Clear)
 }
 
-// Update advances every active tween and timeline in the group by dt and removes any that finish.
+// Update advances every active tween, timeline, and spring in the group by dt,
+// removing finished tweens and timelines while keeping registered springs live.
 func (g *Group) Update(dt time.Duration) {
 	if g.paused {
 		return
@@ -336,19 +375,43 @@ func (g *Group) Update(dt time.Duration) {
 			}
 		}
 	}
-	if len(g.tweens) == 0 {
-		return
-	}
-	batch := make([]*Tween, len(g.tweens))
-	copy(batch, g.tweens)
-	for _, tw := range batch {
-		if !g.contains(tw) {
-			continue
+	if len(g.tweens) != 0 {
+		batch := make([]*Tween, len(g.tweens))
+		copy(batch, g.tweens)
+		for _, tw := range batch {
+			if !g.contains(tw) {
+				continue
+			}
+			if tw.Update(dt) {
+				g.Remove(tw)
+			}
 		}
-		if tw.Update(dt) {
-			g.Remove(tw)
+	}
+	if len(g.springs) != 0 {
+		var stackBuf [8]SpringStepper
+		var batch []SpringStepper
+		if len(g.springs) <= len(stackBuf) {
+			batch = stackBuf[:len(g.springs)]
+		} else {
+			batch = make([]SpringStepper, len(g.springs))
+		}
+		copy(batch, g.springs)
+		for _, sp := range batch {
+			if !g.containsSpring(sp) {
+				continue
+			}
+			sp.Update(dt)
 		}
 	}
+}
+
+func (g *Group) containsSpring(sp SpringStepper) bool {
+	for _, cur := range g.springs {
+		if cur == sp {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *Group) containsTimeline(tl *Timeline) bool {
