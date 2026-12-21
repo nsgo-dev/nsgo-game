@@ -470,7 +470,7 @@ func (c *CharacterController) Move(world *World, wishMove Vec3, dt time.Duration
 		c.hasGroundPose = false
 		c.hasGroundPointVel = false
 		c.lastGroundPointVel = Vec3{}
-		c.weightBody = nil
+		c.releaseWeight()
 		c.kinematicPoses = nil
 	}
 
@@ -1002,12 +1002,20 @@ func (c *CharacterController) applyWallPushes(charVel Vec3, dtSec float32) {
 	}
 }
 
+// releaseWeight forgets the ground weight last loaded onto weightBody and wakes that body if it fell asleep under the load, so it can respond to the load going away.
+func (c *CharacterController) releaseWeight() {
+	if c.weightBody != nil && c.weightBody.Sleeping {
+		c.weightBody.Wake()
+	}
+	c.weightBody = nil
+}
+
 func (c *CharacterController) applyGroundWeight(netAccel, groundPoint Vec3, hasGroundPoint bool, prevGroundBody *Body, hadPrevGroundPointVel bool, prevGroundPointVel Vec3, dtSec float32) {
 	b := c.GroundBody
 	if !c.Grounded || b == nil || b.Static || b.Kinematic || !isFinite32(b.InvMass) || b.InvMass <= 0 || b.IsTrigger {
 		c.hasGroundPointVel = false
 		c.lastGroundPointVel = Vec3{}
-		c.weightBody = nil
+		c.releaseWeight()
 		return
 	}
 	pt := c.Pos
@@ -1019,14 +1027,14 @@ func (c *CharacterController) applyGroundWeight(netAccel, groundPoint Vec3, hasG
 	if m <= 0 || !isFiniteVec3(c.GroundNormal) || c.GroundNormal.LenSq() <= 1e-12 {
 		c.lastGroundPointVel = pointVel(b, r)
 		c.hasGroundPointVel = true
-		c.weightBody = nil
+		c.releaseWeight()
 		return
 	}
 	downMag := -netAccel.Dot(c.GroundNormal)
 	if !isFinite32(downMag) || downMag <= 0 {
 		c.lastGroundPointVel = pointVel(b, r)
 		c.hasGroundPointVel = true
-		c.weightBody = nil
+		c.releaseWeight()
 		return
 	}
 	load := float32(m * downMag)
@@ -1035,6 +1043,9 @@ func (c *CharacterController) applyGroundWeight(netAccel, groundPoint Vec3, hasG
 		c.lastGroundPointVel = pointVel(b, r)
 		c.hasGroundPointVel = true
 		return
+	}
+	if c.weightBody != b {
+		c.releaseWeight()
 	}
 	c.weightBody = b
 	c.weightPoint = pt
