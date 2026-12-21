@@ -128,13 +128,14 @@ wheels:
 
 ## Races and laps
 
-A race is an ordered list of checkpoint triggers. `AddCheckpoint` adds a static trigger body to the world, and `NewRace` tracks racers through them for a number of laps:
+A race is an ordered list of checkpoint triggers. `AddCheckpoint` adds an axis-aligned static trigger body to the world, `AddCheckpointAt` places one with an orientation so a gate spans an angled straight cleanly, and `NewRace` tracks racers through them for a number of laps:
 
 ```go
 gate := physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 7, Y: 2, Z: 0.5}})
+angled := physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, math.Pi/4)
 race, err := vehicle3d.NewRace(3,
 	vehicle3d.AddCheckpoint(world, gate, start),
-	vehicle3d.AddCheckpoint(world, gate, sector1),
+	vehicle3d.AddCheckpointAt(world, gate, sector1, angled),
 	vehicle3d.AddCheckpoint(world, gate, sector2),
 )
 world.OnTrigger = race.Observe

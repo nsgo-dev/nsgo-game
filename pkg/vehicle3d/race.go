@@ -9,12 +9,35 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 )
 
-// AddCheckpoint adds a static trigger body with shape at pos to world and returns it, ready to pass to NewRace.
+// AddCheckpoint adds an axis-aligned static trigger body with shape at pos to world and returns it, ready to pass to NewRace.
+// Returns nil when world is nil.
 func AddCheckpoint(world *physics3d.World, shape physics3d.Shape, pos physics3d.Vec3) *physics3d.Body {
+	return AddCheckpointAt(world, shape, pos, physics3d.QuatIdentity())
+}
+
+// AddCheckpointAt adds a static trigger body with shape at pos and orientation rot to world and returns it, ready to pass to NewRace.
+// A zero or non-finite rot defaults to physics3d.QuatIdentity(), and non-unit finite rotations are normalized.
+// Returns nil when world is nil.
+func AddCheckpointAt(world *physics3d.World, shape physics3d.Shape, pos physics3d.Vec3, rot physics3d.Quat) *physics3d.Body {
+	if world == nil {
+		return nil
+	}
 	b := physics3d.NewStaticBody(shape, pos)
+	b.Rot = sanitizeCheckpointRot(rot)
 	b.IsTrigger = true
 	b.Tag = "checkpoint"
 	return world.AddBody(b)
+}
+
+func sanitizeCheckpointRot(rot physics3d.Quat) physics3d.Quat {
+	if !finite(rot.X) || !finite(rot.Y) || !finite(rot.Z) || !finite(rot.W) {
+		return physics3d.QuatIdentity()
+	}
+	ls := rot.LenSq()
+	if !finite(ls) || ls <= 1e-12 {
+		return physics3d.QuatIdentity()
+	}
+	return rot
 }
 
 // Racer is one body's progress through a Race. Times are counted in fixed steps; multiply by the step duration for wall time.
