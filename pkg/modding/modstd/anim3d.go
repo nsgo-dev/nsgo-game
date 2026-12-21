@@ -129,7 +129,7 @@ func Anim3D(b Anim3DBindings) modding.ModModule {
 				g.Trigger(param)
 				return nil
 			},
-			"travel": func(cx *core.Scope, graphID, state, layer string) (bool, error) {
+			"travel": func(cx *core.Scope, graphID, state string, layerArg ...string) (bool, error) {
 				if _, err := requireCap(cx, CapAnim3DWrite, ModuleAnim3D, "travel"); err != nil {
 					return false, err
 				}
@@ -137,8 +137,15 @@ func Anim3D(b Anim3DBindings) modding.ModModule {
 				if err != nil {
 					return false, err
 				}
+				if len(layerArg) > 1 {
+					return false, errors.New("modstd: anim3d.travel accepts at most 3 arguments (graphID, state, layer)")
+				}
 				if strings.TrimSpace(state) == "" {
 					return false, errors.New("modstd: anim3d travel requires a non-empty state name")
+				}
+				var layer string
+				if len(layerArg) == 1 {
+					layer = layerArg[0]
 				}
 				if layer != "" {
 					if g.Machine(layer) == nil {
@@ -148,13 +155,20 @@ func Anim3D(b Anim3DBindings) modding.ModModule {
 				}
 				return g.Travel(state), nil
 			},
-			"currentState": func(cx *core.Scope, graphID, layer string) (string, error) {
+			"currentState": func(cx *core.Scope, graphID string, layerArg ...string) (string, error) {
 				if _, err := requireCap(cx, CapAnim3DWrite, ModuleAnim3D, "currentState"); err != nil {
 					return "", err
 				}
 				g, err := resolveGraph(graphID)
 				if err != nil {
 					return "", err
+				}
+				if len(layerArg) > 1 {
+					return "", errors.New("modstd: anim3d.currentState accepts at most 2 arguments (graphID, layer)")
+				}
+				var layer string
+				if len(layerArg) == 1 {
+					layer = layerArg[0]
 				}
 				if layer != "" {
 					if g.Machine(layer) == nil {
@@ -180,13 +194,57 @@ func validateAnimFloatParam(g *anim3d.Graph, param string) error {
 			switch prop {
 			case "blend_position", "blend_position.x", "blend_position.y",
 				"time_scale", "time_seek", "seek", "weight", "add_amount", "blend_amount":
-				return nil
 			default:
 				return fmt.Errorf("modstd: unknown anim3d node float property %q in %q", prop, param)
 			}
+			return validateAnimNodeFloatProp(g, nodeName, prop)
 		}
 	}
 	return validateAnimDeclaredParam(g, param, "float")
+}
+
+func validateAnimNodeFloatProp(g *anim3d.Graph, nodeName, prop string) error {
+	res := g.Resource()
+	if res == nil {
+		return nil
+	}
+	found := false
+	supported := false
+	for _, l := range res.Root.Layers {
+		if l.Name == nodeName {
+			found = true
+			if prop == "weight" ||
+				(prop == "blend_position" && l.Blend1D != nil) ||
+				((prop == "blend_position.x" || prop == "blend_position.y") && l.Blend2D != nil) ||
+				(prop == "time_scale" && l.TimeScale != nil) ||
+				((prop == "time_seek" || prop == "seek") && l.TimeSeek != nil) ||
+				(prop == "add_amount" && l.Add != nil) ||
+				(prop == "blend_amount" && l.Blend != nil) {
+				supported = true
+			}
+		}
+		if l.Machine != nil {
+			for _, st := range l.Machine.States {
+				if st.Name == nodeName {
+					found = true
+					if prop == "weight" ||
+						(prop == "blend_position" && st.Blend1D != nil) ||
+						((prop == "blend_position.x" || prop == "blend_position.y") && st.Blend2D != nil) ||
+						(prop == "time_scale" && st.TimeScale != nil) ||
+						((prop == "time_seek" || prop == "seek") && st.TimeSeek != nil) {
+						supported = true
+					}
+				}
+			}
+		}
+	}
+	if !found {
+		return fmt.Errorf("modstd: unknown anim3d node %q", nodeName)
+	}
+	if !supported {
+		return fmt.Errorf("modstd: anim3d node %q does not support float property %q", nodeName, prop)
+	}
+	return nil
 }
 
 func validateAnimTriggerParam(g *anim3d.Graph, param string) error {

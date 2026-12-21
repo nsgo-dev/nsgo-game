@@ -174,7 +174,7 @@ Games using ECS, 3D scenes, 3D physics, 3D animation, custom materials, or AI bl
 | `game/physics3d` | `physics3d.query`, `physics3d.force` | `raycast`, `raycastFirst`, `findBody`, `getBody`, `applyImpulse`, `applyImpulseAtPoint`, `applyAngularImpulse`, `applyForce`, `applyForceAtPoint` |
 | `game/anim3d` | `anim3d.write` | `setFloat`, `getFloat`, `setBool`, `getBool`, `trigger`, `travel`, `currentState` |
 | `game/material` | `material.write` | `setFloat`, `setInt`, `setBool`, `setVec2`, `setVec3`, `setVec4`, `setColor`, `setParams`, `paramNames` |
-| `game/ai` | `ai.blackboard` | `has`, `kind`, `keys`, `get`, `delete`, `setBool`, `setInt`, `setFloat`, `setString`, `setVec2`, `setVec3`, `setEntity` |
+| `game/ai` | `ai.blackboard` | `has`, `kind`, `keys`, `get`, `remove`, `setBool`, `setInt`, `setFloat`, `setString`, `setVec2`, `setVec3`, `setEntity` |
 
 Attach any subset via `modstd.AttachOptions(&opts, modstd.Bindings{...})` or `modstd.AttachSurface(&surface, modstd.Bindings{...})`, or construct individual modules with `modstd.ECS`, `modstd.Scene3D`, `modstd.Physics3D`, `modstd.Anim3D`, `modstd.Material`, and `modstd.AI`. `modding.WriteModAPIDTS` and `modding.WriteSDK` emit `<module>.d.ts` for each attached standard module while keeping the 2D `game.spawn` API in `game.d.ts` unchanged.
 

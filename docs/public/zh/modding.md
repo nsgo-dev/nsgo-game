@@ -174,7 +174,7 @@ mgr := modding.NewManager(cx, modding.ManagerOptions{
 | `game/physics3d` | `physics3d.query`、`physics3d.force` | `raycast`、`raycastFirst`、`findBody`、`getBody`、`applyImpulse`、`applyImpulseAtPoint`、`applyAngularImpulse`、`applyForce`、`applyForceAtPoint` |
 | `game/anim3d` | `anim3d.write` | `setFloat`、`getFloat`、`setBool`、`getBool`、`trigger`、`travel`、`currentState` |
 | `game/material` | `material.write` | `setFloat`、`setInt`、`setBool`、`setVec2`、`setVec3`、`setVec4`、`setColor`、`setParams`、`paramNames` |
-| `game/ai` | `ai.blackboard` | `has`、`kind`、`keys`、`get`、`delete`、`setBool`、`setInt`、`setFloat`、`setString`、`setVec2`、`setVec3`、`setEntity` |
+| `game/ai` | `ai.blackboard` | `has`、`kind`、`keys`、`get`、`remove`、`setBool`、`setInt`、`setFloat`、`setString`、`setVec2`、`setVec3`、`setEntity` |
 
 通过 `modstd.AttachOptions(&opts, modstd.Bindings{...})` 或 `modstd.AttachSurface(&surface, modstd.Bindings{...})` 按需挂载任意子集，也可使用 `modstd.ECS`、`modstd.Scene3D`、`modstd.Physics3D`、`modstd.Anim3D`、`modstd.Material`、`modstd.AI` 单独构造模块。`modding.WriteModAPIDTS` 与 `modding.WriteSDK` 会为每个启用的标准模块生成对应的 `<module>.d.ts`，同时完整保留 `game.d.ts` 中的 2D `game.spawn` 接口。
 

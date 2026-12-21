@@ -3,6 +3,7 @@ package modstd
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -137,7 +138,7 @@ func Scene3D(b Scene3DBindings) modding.ModModule {
 		Capabilities: []string{CapScene3DRead, CapScene3DWrite, CapCamera3DControl},
 		Doc:          "3D scene graph spawning, node lookup, local/world TRS transforms, visibility/layer toggles, BVH spatial queries, and camera control.",
 		Funcs: map[string]any{
-			"spawn3d": func(cx *core.Scope, prefab string, opts *Spawn3DOptions) (string, error) {
+			"spawn3d": func(cx *core.Scope, prefab string, optsArg ...*Spawn3DOptions) (string, error) {
 				api, err := requireCap(cx, CapScene3DWrite, ModuleScene3D, "spawn3d")
 				if err != nil {
 					return "", err
@@ -145,6 +146,13 @@ func Scene3D(b Scene3DBindings) modding.ModModule {
 				scene, err := getScene()
 				if err != nil {
 					return "", err
+				}
+				if len(optsArg) > 1 {
+					return "", errors.New("modstd: scene3d.spawn3d accepts at most 2 arguments (prefab, opts)")
+				}
+				var opts *Spawn3DOptions
+				if len(optsArg) == 1 {
+					opts = optsArg[0]
 				}
 				if strings.TrimSpace(prefab) == "" {
 					return "", errors.New("modstd: spawn3d requires a non-empty prefab name")
@@ -188,8 +196,16 @@ func Scene3D(b Scene3DBindings) modding.ModModule {
 					}
 					parentID = opts.Parent
 					socket = opts.Socket
-					if socket != "" && strings.TrimSpace(parentID) == "" {
-						return "", errors.New("modstd: spawn3d socket requires a parent node")
+					if socket != "" {
+						if strings.TrimSpace(socket) == "" {
+							return "", errors.New("modstd: spawn3d socket must not be whitespace-only")
+						}
+						if len(socket) > maxStringBytes {
+							return "", fmt.Errorf("modstd: spawn3d socket exceeds maximum length (%d bytes)", maxStringBytes)
+						}
+						if strings.TrimSpace(parentID) == "" {
+							return "", errors.New("modstd: spawn3d socket requires a parent node")
+						}
 					}
 					if parentID != "" {
 						parent, err = resolveSceneNodeStrict(scene, parentID)
@@ -360,12 +376,24 @@ func Scene3D(b Scene3DBindings) modding.ModModule {
 				}
 				if p := n.Parent(); p != nil {
 					parentInv, ok := p.WorldMatrix().Inverse()
-					if !ok {
+					if !ok || !isFiniteMat4_32(parentInv) {
 						return errors.New("modstd: parent world matrix is singular")
 					}
-					pos, rot, scale, ok := parentInv.Mul(desiredWorld.ToMat4()).Decompose()
-					if !ok {
-						return errors.New("modstd: desired world transform is not decomposable to local TRS")
+					desiredMat := desiredWorld.ToMat4()
+					if !isFiniteMat4_32(desiredMat) {
+						return errors.New("modstd: desired world transform overflows float32")
+					}
+					localMat := parentInv.Mul(desiredMat)
+					if !isFiniteMat4_32(localMat) {
+						return errors.New("modstd: desired world transform overflows local matrix")
+					}
+					pos, rot, scale, ok := localMat.Decompose()
+					if !ok || !isFiniteVec3_32(pos) || !isFiniteQuat32(rot) || !isFiniteVec3_32(scale) {
+						return errors.New("modstd: desired world transform is not decomposable to finite local TRS")
+					}
+					rotLenSq := float64(rot.X)*float64(rot.X) + float64(rot.Y)*float64(rot.Y) + float64(rot.Z)*float64(rot.Z) + float64(rot.W)*float64(rot.W)
+					if math.IsNaN(rotLenSq) || math.IsInf(rotLenSq, 0) || rotLenSq < 1e-12 {
+						return errors.New("modstd: desired world transform produced degenerate local rotation")
 					}
 					n.SetLocal(math3d.Transform{Pos: pos, Rot: rot, Scale: scale})
 					return nil
@@ -422,13 +450,20 @@ func Scene3D(b Scene3DBindings) modding.ModModule {
 				n.Layer = mask
 				return nil
 			},
-			"raycast": func(cx *core.Scope, origin, dir Vec3, opts *SceneRaycastOptions) ([]SceneRayHit, error) {
+			"raycast": func(cx *core.Scope, origin, dir Vec3, optsArg ...*SceneRaycastOptions) ([]SceneRayHit, error) {
 				if _, err := requireCap(cx, CapScene3DRead, ModuleScene3D, "raycast"); err != nil {
 					return nil, err
 				}
 				scene, err := getScene()
 				if err != nil {
 					return nil, err
+				}
+				if len(optsArg) > 1 {
+					return nil, errors.New("modstd: scene3d.raycast accepts at most 3 arguments (origin, dir, opts)")
+				}
+				var opts *SceneRaycastOptions
+				if len(optsArg) == 1 {
+					opts = optsArg[0]
 				}
 				ray, mask, maxDist, hasMax, err := parseSceneRay(origin, dir, opts)
 				if err != nil {
@@ -444,13 +479,20 @@ func Scene3D(b Scene3DBindings) modding.ModModule {
 				}
 				return out, nil
 			},
-			"raycastFirst": func(cx *core.Scope, origin, dir Vec3, opts *SceneRaycastOptions) (*SceneRayHit, error) {
+			"raycastFirst": func(cx *core.Scope, origin, dir Vec3, optsArg ...*SceneRaycastOptions) (*SceneRayHit, error) {
 				if _, err := requireCap(cx, CapScene3DRead, ModuleScene3D, "raycastFirst"); err != nil {
 					return nil, err
 				}
 				scene, err := getScene()
 				if err != nil {
 					return nil, err
+				}
+				if len(optsArg) > 1 {
+					return nil, errors.New("modstd: scene3d.raycastFirst accepts at most 3 arguments (origin, dir, opts)")
+				}
+				var opts *SceneRaycastOptions
+				if len(optsArg) == 1 {
+					opts = optsArg[0]
 				}
 				ray, mask, maxDist, hasMax, err := parseSceneRay(origin, dir, opts)
 				if err != nil {
@@ -546,7 +588,7 @@ func Scene3D(b Scene3DBindings) modding.ModModule {
 				cam.Pos = p
 				return nil
 			},
-			"cameraLookAt": func(cx *core.Scope, target Vec3, up *Vec3) error {
+			"cameraLookAt": func(cx *core.Scope, target Vec3, upArg ...*Vec3) error {
 				if _, err := requireCap(cx, CapCamera3DControl, ModuleScene3D, "cameraLookAt"); err != nil {
 					return err
 				}
@@ -554,28 +596,42 @@ func Scene3D(b Scene3DBindings) modding.ModModule {
 				if err != nil {
 					return err
 				}
+				if len(upArg) > 1 {
+					return errors.New("modstd: scene3d.cameraLookAt accepts at most 2 arguments (target, up)")
+				}
 				tgt, err := toMathVec3("target", target)
 				if err != nil {
 					return err
 				}
-				upVec := math3d.Vec3Up()
-				if up != nil {
-					upVec, err = toMathVec3("up", *up)
+				upUnit := math3d.Vec3Up()
+				if len(upArg) == 1 && upArg[0] != nil {
+					upUnit, err = normalizeVec3Float64("up", *upArg[0])
 					if err != nil {
 						return err
 					}
-					if upVec.LenSq() < 1e-12 {
-						return errors.New("modstd: cameraLookAt up vector must be non-zero")
-					}
 				}
-				fwd := tgt.Sub(cam.Pos)
-				if fwd.LenSq() < 1e-12 {
+				fwdUnit, err := normalizeFloat64XYZ(
+					"cameraLookAt target-pos",
+					float64(tgt.X)-float64(cam.Pos.X),
+					float64(tgt.Y)-float64(cam.Pos.Y),
+					float64(tgt.Z)-float64(cam.Pos.Z),
+				)
+				if err != nil {
 					return errors.New("modstd: cameraLookAt target must differ from camera position")
 				}
-				if fwd.Norm().Cross(upVec.Norm()).LenSq() < 1e-12 {
+				cxCross := float64(fwdUnit.Y)*float64(upUnit.Z) - float64(fwdUnit.Z)*float64(upUnit.Y)
+				cyCross := float64(fwdUnit.Z)*float64(upUnit.X) - float64(fwdUnit.X)*float64(upUnit.Z)
+				czCross := float64(fwdUnit.X)*float64(upUnit.Y) - float64(fwdUnit.Y)*float64(upUnit.X)
+				crossSq := cxCross*cxCross + cyCross*cyCross + czCross*czCross
+				if math.IsNaN(crossSq) || math.IsInf(crossSq, 0) || crossSq < 1e-12 {
 					return errors.New("modstd: cameraLookAt forward direction cannot be parallel to up vector")
 				}
-				cam.LookAt(tgt, upVec)
+				q := math3d.LookRotation(fwdUnit, upUnit)
+				qLenSq := float64(q.X)*float64(q.X) + float64(q.Y)*float64(q.Y) + float64(q.Z)*float64(q.Z) + float64(q.W)*float64(q.W)
+				if !isFiniteQuat32(q) || math.IsNaN(qLenSq) || math.IsInf(qLenSq, 0) || qLenSq < 1e-12 {
+					return errors.New("modstd: cameraLookAt produced non-finite camera rotation")
+				}
+				cam.Rot = q
 				return nil
 			},
 			"cameraScreenRay": func(cx *core.Scope, screenX, screenY, viewW, viewH float64) (Ray3D, error) {
@@ -606,6 +662,9 @@ func Scene3D(b Scene3DBindings) modding.ModModule {
 					return Ray3D{}, errors.New("modstd: cameraScreenRay viewport dimensions must be positive")
 				}
 				r := cam.ScreenRay(sx, sy, vw, vh)
+				if !isFiniteVec3_32(r.Origin) || !isFiniteVec3_32(r.Dir) {
+					return Ray3D{}, errors.New("modstd: cameraScreenRay produced non-finite ray")
+				}
 				return Ray3D{
 					Origin:    fromMathVec3(r.Origin),
 					Direction: fromMathVec3(r.Dir),
@@ -635,6 +694,9 @@ func Scene3D(b Scene3DBindings) modding.ModModule {
 					return ScreenPoint{}, errors.New("modstd: cameraWorldToScreen viewport dimensions must be positive")
 				}
 				pt, depth, vis := cam.WorldToScreen(wp, vw, vh)
+				if !isFinite32(pt.X) || !isFinite32(pt.Y) || !isFinite32(depth) {
+					return ScreenPoint{}, errors.New("modstd: cameraWorldToScreen produced non-finite coordinates")
+				}
 				return ScreenPoint{
 					X:       float64(pt.X),
 					Y:       float64(pt.Y),
@@ -748,12 +810,9 @@ func parseSceneRay(origin, dir Vec3, opts *SceneRaycastOptions) (math3d.Ray, uin
 	if err != nil {
 		return math3d.Ray{}, 0, 0, false, err
 	}
-	d, err := toMathVec3("direction", dir)
+	unitDir, err := normalizeVec3Float64("direction", dir)
 	if err != nil {
 		return math3d.Ray{}, 0, 0, false, err
-	}
-	if d.LenSq() < 1e-12 {
-		return math3d.Ray{}, 0, 0, false, errors.New("modstd: ray direction must be non-zero")
 	}
 	mask := scene3d.LayerAll
 	var maxDist float32
@@ -776,7 +835,7 @@ func parseSceneRay(origin, dir Vec3, opts *SceneRaycastOptions) (math3d.Ray, uin
 			hasMax = true
 		}
 	}
-	return math3d.Ray{Origin: orig, Dir: d.Norm()}, mask, maxDist, hasMax, nil
+	return math3d.Ray{Origin: orig, Dir: unitDir}, mask, maxDist, hasMax, nil
 }
 
 func makeSceneRayHit(h scene3d.RayHit) SceneRayHit {

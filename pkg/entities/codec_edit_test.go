@@ -305,3 +305,41 @@ func TestWorldQueryCodec(t *testing.T) {
 		t.Fatalf("disposed world QueryCodec = %v, want ErrWorldDisposed", err)
 	}
 }
+
+func TestWorldQueryCodecSkipsDestroyingEntityDuringCascadeHook(t *testing.T) {
+	type marker struct{ ID int }
+
+	w := entities.NewWorld()
+	if err := entities.RegisterCodec[marker](w, "marker"); err != nil {
+		t.Fatal(err)
+	}
+	h := w.Hierarchy2D()
+	h.SetRemovePolicy(entities.RemoveCascade)
+
+	parent := w.Spawn()
+	child := w.Spawn()
+	survivor := w.Spawn()
+	entities.Set(w, parent, marker{ID: 1})
+	entities.Set(w, child, marker{ID: 2})
+	entities.Set(w, survivor, marker{ID: 3})
+	if err := h.SetParent(child, parent, false); err != nil {
+		t.Fatal(err)
+	}
+
+	var duringChildDestroy []entities.Entity
+	var queryErr error
+	entities.OnRemove[marker](w, func(e entities.Entity, _ *marker) {
+		if e == child {
+			// At this moment parent is in slotDestroying while still in marker's dense slice.
+			duringChildDestroy, queryErr = w.QueryCodec([]string{"marker"}, nil)
+		}
+	})
+
+	w.Destroy(parent)
+	if queryErr != nil {
+		t.Fatalf("QueryCodec during cascade hook: %v", queryErr)
+	}
+	if !slices.Equal(duringChildDestroy, []entities.Entity{survivor}) {
+		t.Fatalf("QueryCodec during cascade hook = %v, want [%v] (must skip slotDestroying parent)", duringChildDestroy, survivor)
+	}
+}
