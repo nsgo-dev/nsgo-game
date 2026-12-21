@@ -39,18 +39,24 @@ func (p P2PPath) String() string {
 var (
 	// ErrHolePunchFailed reports that simultaneous UDP NAT hole-punching could not establish a direct path before PunchTimeout and no RelayFallback was configured.
 	ErrHolePunchFailed = errors.New("net: UDP NAT hole-punching failed")
-	// ErrP2PUnavailable reports that native UDP P2P hole-punching is unavailable on this build target (such as js/wasm, where WebRTCTransport should be used).
+	// ErrP2PUnavailable reports that native UDP P2P hole-punching is unavailable on this build target (such as js/wasm, where WebRTCTransport or RelayFallback should be used).
 	ErrP2PUnavailable = errors.New("net: UDP P2P hole-punching unavailable on this target")
 )
 
 const (
-	// p2pProbeReq and p2pProbeResp are distinct from STUN (top two bits 00), Noise handshake (0xA1..0xA4), and sealed UDP datagrams (0xB1..0xC1) so all three protocols demultiplex unambiguously on one UDP socket.
-	p2pProbeReq  byte = 0xD0
-	p2pProbeResp byte = 0xD1
+	// p2pProbeReq..p2pProbeNominateAck are distinct from STUN (top two bits 00), Noise handshake (0xA1..0xA4), and sealed UDP datagrams (0xB1..0xC1) so all three protocols demultiplex unambiguously on one UDP socket.
+	p2pProbeReq         byte = 0xD0
+	p2pProbeResp        byte = 0xD1
+	p2pProbeNominate    byte = 0xD2
+	p2pProbeNominateAck byte = 0xD3
 
 	p2pProbeHeaderSize = 1 + 4 + 4 + 8 // type(1) + from(4) + to(4) + txID(8)
 	p2pProbeMACSize    = sha256.Size   // 32
 	p2pProbeSize       = p2pProbeHeaderSize + p2pProbeMACSize
+
+	p2pProbeWaitCap        = 256
+	maxP2PRemoteCandidates = 64
+	maxP2PEarlyDatagrams   = 64
 )
 
 type p2pProbeTxID [8]byte
@@ -70,8 +76,8 @@ type p2pSessionKeys struct {
 	recvDir  uint32
 }
 
-// deriveP2PKeys computes forward-secret directional AEAD keys and a connectivity-probe HMAC key from an X25519 shared secret, optional application SessionToken, and the ordered pair of PeerIDs.
-func deriveP2PKeys(localPriv *ecdh.PrivateKey, remotePub *ecdh.PublicKey, localID, remoteID PeerID, sessionToken []byte) (p2pSessionKeys, error) {
+// deriveP2PKeys computes forward-secret directional AEAD keys and a connectivity-probe HMAC key from an X25519 shared secret, ordered ephemeral public keys, session identifier, optional application SessionToken, and the ordered pair of PeerIDs.
+func deriveP2PKeys(localPriv *ecdh.PrivateKey, remotePub *ecdh.PublicKey, localID, remoteID PeerID, session string, sessionToken []byte) (p2pSessionKeys, error) {
 	if err := validateX25519PrivateKey(localPriv); err != nil {
 		return p2pSessionKeys{}, err
 	}
@@ -87,9 +93,13 @@ func deriveP2PKeys(localPriv *ecdh.PrivateKey, remotePub *ecdh.PublicKey, localI
 	}
 	defer clear(shared)
 
+	localPubBytes := localPriv.PublicKey().Bytes()
+	remotePubBytes := remotePub.Bytes()
 	lowID, highID := localID, remoteID
+	pubLow, pubHigh := localPubBytes, remotePubBytes
 	if lowID > highID {
 		lowID, highID = highID, lowID
+		pubLow, pubHigh = remotePubBytes, localPubBytes
 	}
 	var ids [8]byte
 	binary.BigEndian.PutUint32(ids[0:4], uint32(lowID))
@@ -100,10 +110,15 @@ func deriveP2PKeys(localPriv *ecdh.PrivateKey, remotePub *ecdh.PublicKey, localI
 		h.Write([]byte(label))
 		h.Write([]byte{0})
 		h.Write(ids[:])
+		h.Write(pubLow)
+		h.Write(pubHigh)
 		h.Write(shared)
-		var tokLen [4]byte
-		binary.BigEndian.PutUint32(tokLen[:], uint32(len(sessionToken)))
-		h.Write(tokLen[:])
+		var lenBuf [4]byte
+		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(session)))
+		h.Write(lenBuf[:])
+		h.Write([]byte(session))
+		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(sessionToken)))
+		h.Write(lenBuf[:])
 		h.Write(sessionToken)
 		var out [32]byte
 		copy(out[:], h.Sum(nil))
@@ -148,7 +163,7 @@ func decodeP2PPubKeyToken(token string) (*ecdh.PublicKey, error) {
 	return pub, nil
 }
 
-// encodeP2PProbe encodes an HMAC-SHA256 authenticated ICE-lite connectivity probe request or response.
+// encodeP2PProbe encodes an HMAC-SHA256 authenticated ICE-lite connectivity probe or nomination message.
 func encodeP2PProbe(typ byte, from, to PeerID, txID p2pProbeTxID, probeKey [32]byte) []byte {
 	b := make([]byte, p2pProbeSize)
 	b[0] = typ
@@ -161,13 +176,15 @@ func encodeP2PProbe(typ byte, from, to PeerID, txID p2pProbeTxID, probeKey [32]b
 	return b
 }
 
-// decodeP2PProbe validates the size, type, and HMAC-SHA256 tag of an incoming connectivity probe.
+// decodeP2PProbe validates the size, type, and HMAC-SHA256 tag of an incoming connectivity probe or nomination message.
 func decodeP2PProbe(b []byte, probeKey [32]byte) (typ byte, from, to PeerID, txID p2pProbeTxID, ok bool) {
 	if len(b) != p2pProbeSize {
 		return 0, 0, 0, p2pProbeTxID{}, false
 	}
 	typ = b[0]
-	if typ != p2pProbeReq && typ != p2pProbeResp {
+	switch typ {
+	case p2pProbeReq, p2pProbeResp, p2pProbeNominate, p2pProbeNominateAck:
+	default:
 		return 0, 0, 0, p2pProbeTxID{}, false
 	}
 	mac := hmac.New(sha256.New, probeKey[:])
@@ -182,22 +199,36 @@ func decodeP2PProbe(b []byte, probeKey [32]byte) (typ byte, from, to PeerID, txI
 	return typ, from, to, txID, true
 }
 
-// p2pProbeWaitSet tracks outstanding probe transaction IDs during hole-punching.
+// p2pProbeWaitSet tracks up to p2pProbeWaitCap outstanding probe transaction IDs in a bounded FIFO ring buffer so adding entry 257 evicts only the single oldest entry rather than wiping in-flight probes.
 type p2pProbeWaitSet struct {
-	mu   sync.Mutex
-	sent map[p2pProbeTxID]int64 // unix nanos when sent
+	mu    sync.Mutex
+	sent  map[p2pProbeTxID]int64 // unix nanos when sent
+	ring  [p2pProbeWaitCap]p2pProbeTxID
+	head  int
+	count int
 }
 
 func (w *p2pProbeWaitSet) add(id p2pProbeTxID, nowNano int64) {
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.sent == nil {
-		w.sent = make(map[p2pProbeTxID]int64)
+		w.sent = make(map[p2pProbeTxID]int64, p2pProbeWaitCap)
 	}
-	if len(w.sent) >= 256 {
-		clear(w.sent)
+	if _, exists := w.sent[id]; exists {
+		w.sent[id] = nowNano
+		return
+	}
+	if w.count == p2pProbeWaitCap {
+		oldest := w.ring[w.head]
+		delete(w.sent, oldest)
+		w.ring[w.head] = id
+		w.head = (w.head + 1) % p2pProbeWaitCap
+	} else {
+		tail := (w.head + w.count) % p2pProbeWaitCap
+		w.ring[tail] = id
+		w.count++
 	}
 	w.sent[id] = nowNano
-	w.mu.Unlock()
 }
 
 func (w *p2pProbeWaitSet) match(id p2pProbeTxID) (int64, bool) {

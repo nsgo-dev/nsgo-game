@@ -74,6 +74,8 @@ func TestSignalCodecStrictRoundTripAndValidation(t *testing.T) {
 		`{"v":1,"from":1,"to":2,"kind":"offer"}`,
 		`{"v":1,"from":1,"to":2,"kind":"candidate"}`,
 		`{"v":1,"from":1,"to":2,"kind":"candidate","candidate":{"addr":"1.2.3.4:5","type":"bogus"}}`,
+		`{"v":1,"from":1,"to":2,"kind":"candidate","candidate":{"addr":"not-an-addr"}}`,
+		`{"v":1,"from":1,"to":2,"kind":"candidate","candidate":{"addr":"192.0.2.1:0"}}`,
 		`{"v":1,"from":1,"to":2,"kind":"unknown"}`,
 	}
 	for _, raw := range badPayloads {
@@ -135,6 +137,112 @@ func TestTransportSignalerOverRouterSubView(t *testing.T) {
 	}
 	if got.Kind != netplay.SignalOffer || got.SDP != "offer-sdp" || got.Session != "match-7" {
 		t.Fatalf("got %+v, want offer-sdp in match-7", got)
+	}
+}
+
+type statefulSignalStubTx struct {
+	netplay.Transport
+	mu    sync.Mutex
+	state netplay.ConnState
+	err   error
+}
+
+func (s *statefulSignalStubTx) State() netplay.ConnState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state
+}
+
+func (s *statefulSignalStubTx) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
+func TestTransportSignalerRejectsSpoofingSupportsForwarderAndExitsOnClose(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{Seed: 2})
+	tx1 := hub.AddPeer(1)
+	tx2 := hub.AddPeer(2)
+	tx3 := hub.AddPeer(3) // attacker attempting to spoof peer 2
+
+	sig1, err := netplay.NewTransportSignaler(tx1, netplay.TransportSignalerConfig{
+		RemotePeer:   2,
+		Session:      "room-1",
+		PollInterval: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewTransportSignaler: %v", err)
+	}
+	defer func() { _ = sig1.Close() }()
+
+	// Peer 3 sends a forged SignalMessage claiming From: 2.
+	forged, _ := netplay.EncodeSignal(netplay.SignalMessage{
+		Session: "room-1",
+		From:    2,
+		To:      1,
+		Kind:    netplay.SignalOffer,
+		SDP:     "spoofed-sdp",
+	})
+	_ = tx3.Send(1, netplay.ChannelReliableOrdered, forged)
+
+	// Legitimate peer 2 sends its offer.
+	legit, _ := netplay.EncodeSignal(netplay.SignalMessage{
+		Session: "room-1",
+		From:    2,
+		To:      1,
+		Kind:    netplay.SignalOffer,
+		SDP:     "real-sdp",
+	})
+	_ = tx2.Send(1, netplay.ChannelReliableOrdered, legit)
+	hub.Advance(time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	got, err := sig1.RecvSignal(ctx)
+	if err != nil {
+		t.Fatalf("RecvSignal: %v", err)
+	}
+	if got.SDP != "real-sdp" {
+		t.Fatalf("got SDP %q, want real-sdp (spoofed packet from peer 3 must be dropped)", got.SDP)
+	}
+
+	// ForwarderPeer mode accepts messages forwarded by trusted server peer 3 on behalf of peer 2.
+	sigFwd, err := netplay.NewTransportSignaler(tx1, netplay.TransportSignalerConfig{
+		RemotePeer:    2,
+		ForwarderPeer: 3,
+		Session:       "room-1",
+		PollInterval:  time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewTransportSignaler forwarder: %v", err)
+	}
+	defer func() { _ = sigFwd.Close() }()
+	_ = tx3.Send(1, netplay.ChannelReliableOrdered, legit)
+	hub.Advance(time.Millisecond)
+	gotFwd, err := sigFwd.RecvSignal(ctx)
+	if err != nil || gotFwd.SDP != "real-sdp" {
+		t.Fatalf("forwarded RecvSignal = (%+v, %v), want real-sdp", gotFwd, err)
+	}
+
+	// Disconnected underlying transport exits RecvSignal immediately rather than spinning until ctx expires.
+	stub := &statefulSignalStubTx{Transport: tx1, state: netplay.ConnDisconnected, err: netplay.ErrDisconnected}
+	sigClosed, err := netplay.NewTransportSignaler(stub, netplay.TransportSignalerConfig{
+		RemotePeer:   2,
+		PollInterval: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewTransportSignaler stub: %v", err)
+	}
+	defer func() { _ = sigClosed.Close() }()
+
+	longCtx, longCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer longCancel()
+	start := time.Now()
+	if _, err := sigClosed.RecvSignal(longCtx); !errors.Is(err, netplay.ErrDisconnected) {
+		t.Fatalf("RecvSignal on disconnected tx = %v, want ErrDisconnected", err)
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("RecvSignal spun for %v on disconnected transport", elapsed)
 	}
 }
 

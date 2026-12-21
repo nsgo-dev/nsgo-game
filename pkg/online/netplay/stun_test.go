@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
@@ -171,6 +173,15 @@ func TestSTUNErrorResponseAndMalformedPackets(t *testing.T) {
 	var stunErr *netplay.STUNError
 	if !errors.As(err, &stunErr) || stunErr.Code != 420 || stunErr.Reason != "Unknown Attribute" {
 		t.Fatalf("err = %v, want *STUNError{420, Unknown Attribute}", err)
+	}
+
+	// Oversized multibyte UTF-8 reason must be truncated cleanly on a rune boundary.
+	longUTF8 := strings.Repeat("错误", 300) // 1800 bytes of 3-byte runes
+	utf8ErrPkt := netplay.EncodeSTUNErrorResponse(txID, 500, longUTF8)
+	_, err = netplay.DecodeSTUNBindingResponse(utf8ErrPkt, txID)
+	var utf8StunErr *netplay.STUNError
+	if !errors.As(err, &utf8StunErr) || utf8StunErr.Code != 500 || !utf8.ValidString(utf8StunErr.Reason) || len(utf8StunErr.Reason) == 0 || len(utf8StunErr.Reason) > 763 {
+		t.Fatalf("utf8 STUNError = %+v (err=%v), want valid truncated UTF-8 reason", utf8StunErr, err)
 	}
 
 	valid, _ := netplay.EncodeSTUNBindingResponse(txID, netip.MustParseAddrPort("192.0.2.1:3478"))

@@ -1076,13 +1076,13 @@ meleeBuf = view.Overlap3DInto(meleeBuf[:0], shooterID, meleeHitbox)
 原生平台与 WebAssembly 构建均可在无需路由器端口映射的情况下建立点对点直连，共用同一套可插拔 `Signaler` 信令接口（`SignalMessage`，版本 `SignalVersion = 1`），并在对称型 NAT 或防火墙阻断直连时自动回退到 `RelayTransport`：
 
 - **信令适配器（`Signaler`）**：
-  - `NewTransportSignaler(tx, TransportSignalerConfig{...})` 通过任意 `Transport`（例如 `gameserver` 大厅连接或 `router.Sub(netplay.KindSignaling)`）的 `ChannelReliableOrdered` 发送带版本号的 JSON `SignalMessage` 帧。
+  - `NewTransportSignaler(tx, TransportSignalerConfig{...})` 通过任意 `Transport`（例如 `gameserver` 大厅连接或 `router.Sub(netplay.KindSignaling)`）的 `ChannelReliableOrdered` 发送带版本号的 JSON `SignalMessage` 帧，并在传输层校验 `pkt.From == RemotePeer` 或受信任的 `ForwarderPeer`。
   - `NewRealtimeSignaler(RealtimeSignalerConfig{Sender: rtClient, Target: remoteAccount, Session: matchID})` 直接桥接 `pkg/online/realtime/client.Client`（且不在 `netplay` 中引入对 `realtime` 的包依赖）：出站信封默认使用 `RealtimeSignalType`（`"signal"`），游戏循环将收到的通知内容传给 `Push` 即可。
   - `NewMemorySignalerPair()` 创建成对的内存内信令端点，适用于确定性测试。
-- **原生 STUN 与 UDP 打洞（`DialP2P` / `P2PTransport`，`!js`）**：
-  - `DiscoverReflexiveAddr(ctx, conn, STUNConfig{...})` 直接在已绑定的 `net.PacketConn` 上执行 RFC 5389 STUN 绑定请求（支持 IPv4/IPv6 `XOR-MAPPED-ADDRESS` 与 `MAPPED-ADDRESS` 回退及指数退避重传），确保发现的公网端口与后续打洞使用同一个 NAT 映射。
-  - `DialP2P` 通过 `Signaler` 交换临时 X25519 公钥与本地/反射候选地址，结合可选 `SessionToken` 派生双向 ChaCha20-Poly1305 AEAD 密钥与 HMAC-SHA256 探测密钥，并并发发送经认证的 ICE-lite 连通性探测包（`0xD0`/`0xD1`，与 STUN 和 AEAD 游戏包清晰复用同一套接字），同时自动学习对端反射地址（`prflx`）。
-  - 打洞成功后（`Path() == PathDirect`），`P2PTransport` 完整支持 `ChannelReliableOrdered`、额外可靠车道、`ChannelUnreliable`、`ChannelUnreliableSequenced`、低于 MTU 的分片重组、拥塞节流、`InboxReporter`、`LinkReporter` 与 `AddrReporter`。若在 `PunchTimeout` 内无法直连（例如对称型 NAT），`DialP2P` 会干净关闭临时 UDP 套接字并透明切换到 `RelayFallback`（`Path() == PathRelay`）。
+- **原生 STUN 与 UDP 打洞（`DialP2P` / `P2PTransport`，`!js`；`js/wasm` 桩实现返回 `ErrP2PUnavailable` 或委托给 `RelayFallback`）**：
+  - `DiscoverReflexiveAddr(ctx, conn, STUNConfig{...})` 直接在已绑定的 `net.PacketConn` 上执行 RFC 5389 STUN 绑定请求（支持 IPv4/IPv6 `XOR-MAPPED-ADDRESS` 与 `MAPPED-ADDRESS` 回退、按服务器分配超时预算、套接字 IP 地址族过滤及指数退避重传），确保发现的公网端口与后续打洞使用同一个 NAT 映射。
+  - `DialP2P` 通过 `Signaler` 交换临时 X25519 公钥与本地/反射候选地址，结合有序临时公钥、`Session` 与可选 `SessionToken` 派生双向 ChaCha20-Poly1305 AEAD 密钥与 HMAC-SHA256 探测密钥，并并发发送经认证的 ICE-lite 连通性探测包（`0xD0`/`0xD1`），再由控制端（`LocalID < RemoteID`）完成单一地址对提名确认（`0xD2`/`0xD3`），同时自动学习对端反射地址（`prflx`）。
+  - 打洞成功后（`Path() == PathDirect`），`P2PTransport` 完整支持 `ChannelReliableOrdered`、额外可靠车道、`ChannelUnreliable`、`ChannelUnreliableSequenced`、低于 MTU 的分片重组、拥塞节流、`InboxReporter`、`LinkReporter` 与 `AddrReporter`。若在 `PunchTimeout` 内无法直连（例如对称型 NAT），`DialP2P` 会干净关闭临时 UDP 套接字并透明切换到 `RelayFallback`（`Path() == PathRelay`），并将 `State()` 与 `Err()` 透传到中继。
 - **浏览器 WebRTC（`DialWebRTC` / `WebRTCTransport`，`js/wasm`）**：
   - 封装 `RTCPeerConnection` 与双 `RTCDataChannel`：`nsgo-reliable`（`ordered: true`）承载 `ChannelReliableOrdered`、额外可靠车道与 RTT 心跳探测；`nsgo-unreliable`（`ordered: false, maxRetransmits: 0`）承载 `ChannelUnreliable` 与 `ChannelUnreliableSequenced`。
   - `WebRTCRoleAuto` 按 `PeerID` 大小确定性选择发起方（`LocalID < RemoteID`）与应答方（`LocalID > RemoteID`），自动缓冲在 `SetRemoteDescription` 之前提前到达的 trickle ICE 候选，排队缓存 `ConnConnecting` 期间的早期 `Send`，在 ICE 失败或 `ConnectTimeout` 到期时自动切换至 `RelayFallback`，并在 `Close()` 时解绑且 `.Release()` 全部 `js.Func` 回调以防 WASM 内存泄漏。

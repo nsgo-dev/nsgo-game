@@ -30,7 +30,7 @@ type P2PConfig struct {
 	LocalID PeerID
 	// RemoteID is the target peer's non-zero PeerID (must differ from LocalID).
 	RemoteID PeerID
-	// Session optionally scopes signaling messages to a room or match identifier.
+	// Session optionally scopes signaling messages and key derivation to a room or match identifier.
 	Session string
 	// SessionToken is an optional shared secret bound into probe HMACs and ChaCha20-Poly1305 key derivation alongside the ephemeral X25519 exchange.
 	SessionToken []byte
@@ -64,9 +64,9 @@ type P2PConfig struct {
 	Inbox InboxLimits
 }
 
-// P2PTransport is a native peer-to-peer Transport established via RFC 5389 STUN discovery and simultaneous ICE-lite UDP NAT hole-punching, with transparent automatic fallback to a RelayTransport when direct traversal is blocked (such as behind symmetric NATs).
+// P2PTransport is a native peer-to-peer Transport established via RFC 5389 STUN discovery and simultaneous ICE-lite UDP NAT hole-punching (with deterministic controlling-peer candidate nomination), with transparent automatic fallback to a RelayTransport when direct traversal is blocked (such as behind symmetric NATs).
 //
-// On a direct path (Path() == PathDirect), every datagram is encrypted and authenticated with directional ChaCha20-Poly1305 keys derived from an ephemeral X25519 exchange and optional SessionToken, and supports ChannelReliableOrdered (plus extra reliable lanes via ChannelConfig), ChannelUnreliable, and ChannelUnreliableSequenced with below-MTU fragmentation, 64-bit SACK, congestion pacing, and keepalives that maintain NAT pinholes.
+// On a direct path (Path() == PathDirect), every datagram is encrypted and authenticated with directional ChaCha20-Poly1305 keys derived from an ephemeral X25519 exchange, Session, and optional SessionToken, and supports ChannelReliableOrdered (plus extra reliable lanes via ChannelConfig), ChannelUnreliable, and ChannelUnreliableSequenced with below-MTU fragmentation, 64-bit SACK, congestion pacing, and keepalives that maintain NAT pinholes.
 type P2PTransport struct {
 	path          P2PPath
 	localID       PeerID
@@ -107,20 +107,28 @@ type P2PTransport struct {
 	inbox       packetQueue
 }
 
-// DialP2P discovers local and STUN server-reflexive UDP candidates on a single bound socket, exchanges candidates and ephemeral X25519 public keys via cfg.Signaler, and runs simultaneous authenticated ICE-lite connectivity probes to punch cone NATs.
+// DialP2P discovers local and STUN server-reflexive UDP candidates on a single bound socket, exchanges candidates and ephemeral X25519 public keys via cfg.Signaler, and runs simultaneous authenticated ICE-lite connectivity checks with controlling-peer nomination to punch cone NATs.
 //
 // When direct hole-punching times out (such as behind symmetric NATs) and cfg.RelayFallback is set, DialP2P closes the temporary UDP socket cleanly and returns a P2PTransport backed by cfg.RelayFallback with Path() == PathRelay.
 func DialP2P(ctx context.Context, cfg P2PConfig) (*P2PTransport, error) {
+	closeOwnedConn := func() {
+		if cfg.Conn != nil {
+			_ = cfg.Conn.Close()
+		}
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if cfg.LocalID == 0 || cfg.RemoteID == 0 || cfg.LocalID == cfg.RemoteID {
+		closeOwnedConn()
 		return nil, fmt.Errorf("net: P2P requires distinct non-zero LocalID and RemoteID")
 	}
 	if cfg.Signaler == nil {
+		closeOwnedConn()
 		return nil, errors.New("net: P2P requires a non-nil Signaler")
 	}
 	if err := cfg.Compression.Validate(); err != nil {
+		closeOwnedConn()
 		return nil, err
 	}
 	punchTimeout := cfg.PunchTimeout
@@ -183,7 +191,7 @@ func DialP2P(ctx context.Context, cfg P2PConfig) (*P2PTransport, error) {
 		}
 	}
 
-	// Run candidate exchange and simultaneous hole-punching under punchCtx.
+	// Run candidate exchange and simultaneous hole-punching + ICE nomination under punchCtx.
 	punchCtx, punchCancel := context.WithTimeout(ctx, punchTimeout)
 	res, punchErr := runUDPHolePunch(punchCtx, conn, cfg, localPriv, localCandidates, probeInterval)
 	punchCancel()
@@ -225,6 +233,13 @@ func DialP2P(ctx context.Context, cfg P2PConfig) (*P2PTransport, error) {
 			t.metrics.rtt.sample(res.initialRTT)
 			t.peer.rate.onRTT(now, res.initialRTT)
 		}
+		// Replay any authenticated early AEAD datagrams captured during the final nomination step before readLoop begins reading.
+		plainBuf := make([]byte, 0, 65535)
+		for _, early := range res.earlyDatagrams {
+			if t.handleSealedDatagram(early, res.remoteAddr, plainBuf) {
+				break
+			}
+		}
 		t.wg.Add(2)
 		go t.readLoop()
 		go t.keepAliveLoop(t.stop)
@@ -263,9 +278,10 @@ func DialP2P(ctx context.Context, cfg P2PConfig) (*P2PTransport, error) {
 }
 
 type holePunchResult struct {
-	remoteAddr stdnet.Addr
-	keys       p2pSessionKeys
-	initialRTT time.Duration
+	remoteAddr     stdnet.Addr
+	keys           p2pSessionKeys
+	initialRTT     time.Duration
+	earlyDatagrams [][]byte
 }
 
 func runUDPHolePunch(
@@ -277,10 +293,14 @@ func runUDPHolePunch(
 	probeInterval time.Duration,
 ) (holePunchResult, error) {
 	pubToken := encodeP2PPubKeyToken(localPriv.PublicKey())
+	controlling := cfg.LocalID < cfg.RemoteID
 
 	var stateMu sync.Mutex
 	var keys p2pSessionKeys
+	var recvCipher udpCipher
 	hasKeys := false
+	var nominatedAddr stdnet.Addr
+	var nominatedRTT time.Duration
 	remoteAddrs := make([]*stdnet.UDPAddr, 0, 8)
 	seenAddrs := make(map[netip.AddrPort]struct{})
 	addCandidateAddr := func(ap netip.AddrPort) bool {
@@ -289,6 +309,9 @@ func runUDPHolePunch(
 			return false
 		}
 		if _, dup := seenAddrs[ap]; dup {
+			return false
+		}
+		if len(remoteAddrs) >= maxP2PRemoteCandidates {
 			return false
 		}
 		seenAddrs[ap] = struct{}{}
@@ -365,7 +388,7 @@ func runUDPHolePunch(
 				}
 				return
 			}
-			if cfg.Session != "" && msg.Session != "" && msg.Session != cfg.Session {
+			if cfg.Session != "" && msg.Session != cfg.Session {
 				continue
 			}
 			if msg.From != 0 && msg.From != cfg.RemoteID {
@@ -378,8 +401,9 @@ func runUDPHolePunch(
 			stateMu.Lock()
 			if !hasKeys && msg.Token != "" {
 				if remotePub, kerr := decodeP2PPubKeyToken(msg.Token); kerr == nil {
-					if derived, derr := deriveP2PKeys(localPriv, remotePub, cfg.LocalID, cfg.RemoteID, cfg.SessionToken); derr == nil {
+					if derived, derr := deriveP2PKeys(localPriv, remotePub, cfg.LocalID, cfg.RemoteID, cfg.Session, cfg.SessionToken); derr == nil {
 						keys = derived
+						recvCipher = newUDPCipher(derived.recvKey)
 						hasKeys = true
 						changed = true
 					}
@@ -410,21 +434,31 @@ func runUDPHolePunch(
 		}
 	}()
 
-	var waitSet p2pProbeWaitSet
+	var reqWaitSet p2pProbeWaitSet
+	var nomWaitSet p2pProbeWaitSet
 	sendProbes := func() {
 		stateMu.Lock()
-		if !hasKeys || len(remoteAddrs) == 0 {
+		if !hasKeys {
 			stateMu.Unlock()
 			return
 		}
 		probeKey := keys.probeKey
+		nom := nominatedAddr
 		targets := slices.Clone(remoteAddrs)
 		stateMu.Unlock()
 
 		nowNano := time.Now().UnixNano()
+		if controlling && nom != nil {
+			// Controlling peer has selected a single confirmed pair: nominate it explicitly until confirmed.
+			nomTx := newP2PProbeTxID()
+			nomWaitSet.add(nomTx, nowNano)
+			pkt := encodeP2PProbe(p2pProbeNominate, cfg.LocalID, cfg.RemoteID, nomTx, probeKey)
+			_, _ = conn.WriteTo(pkt, nom)
+			return
+		}
 		for _, target := range targets {
 			txID := newP2PProbeTxID()
-			waitSet.add(txID, nowNano)
+			reqWaitSet.add(txID, nowNano)
 			pkt := encodeP2PProbe(p2pProbeReq, cfg.LocalID, cfg.RemoteID, txID, probeKey)
 			_, _ = conn.WriteTo(pkt, target)
 		}
@@ -456,7 +490,10 @@ func runUDPHolePunch(
 		probeWG.Wait()
 	}()
 
-	buf := make([]byte, stunMaxPacketSize)
+	buf := make([]byte, 65535)
+	plainScratch := make([]byte, 0, 65535)
+	var earlyDatagrams [][]byte
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return holePunchResult{}, err
@@ -495,47 +532,133 @@ func runUDPHolePunch(
 		stateMu.Lock()
 		ready := hasKeys
 		curKeys := keys
+		curNom := nominatedAddr
+		curRecvCipher := recvCipher
 		stateMu.Unlock()
 		if !ready {
 			continue
 		}
 
-		typ, fromID, toID, txID, ok := decodeP2PProbe(b, curKeys.probeKey)
-		if !ok || fromID != cfg.RemoteID || toID != cfg.LocalID {
+		if typ, fromID, toID, txID, ok := decodeP2PProbe(b, curKeys.probeKey); ok {
+			if fromID != cfg.RemoteID || toID != cfg.LocalID {
+				continue
+			}
+			switch typ {
+			case p2pProbeReq:
+				// Learn peer-reflexive address (ICE prflx) and immediately answer.
+				fromAP := addrPortFromNetAddr(from)
+				if fromAP.IsValid() && fromAP.Port() != 0 {
+					stateMu.Lock()
+					addCandidateAddr(fromAP)
+					stateMu.Unlock()
+				}
+				resp := encodeP2PProbe(p2pProbeResp, cfg.LocalID, cfg.RemoteID, txID, curKeys.probeKey)
+				_, _ = conn.WriteTo(resp, from)
+				// Controlling peer probes back immediately on prflx if it has not yet nominated a pair.
+				if controlling && curNom == nil {
+					myTx := newP2PProbeTxID()
+					reqWaitSet.add(myTx, time.Now().UnixNano())
+					req := encodeP2PProbe(p2pProbeReq, cfg.LocalID, cfg.RemoteID, myTx, curKeys.probeKey)
+					_, _ = conn.WriteTo(req, from)
+				}
+
+			case p2pProbeResp:
+				sentNano, matched := reqWaitSet.match(txID)
+				if !matched {
+					continue
+				}
+				var rtt time.Duration
+				if d := time.Now().UnixNano() - sentNano; d > 0 {
+					rtt = time.Duration(d)
+				}
+				if controlling {
+					stateMu.Lock()
+					if nominatedAddr == nil {
+						nominatedAddr = from
+						nominatedRTT = rtt
+					}
+					nom := nominatedAddr
+					stateMu.Unlock()
+					// Immediately send nomination on the selected candidate pair.
+					nomTx := newP2PProbeTxID()
+					nomWaitSet.add(nomTx, time.Now().UnixNano())
+					nomPkt := encodeP2PProbe(p2pProbeNominate, cfg.LocalID, cfg.RemoteID, nomTx, curKeys.probeKey)
+					_, _ = conn.WriteTo(nomPkt, nom)
+				} else {
+					// Controlled peer remembers RTT sample while waiting for the controlling peer's nomination.
+					stateMu.Lock()
+					if nominatedRTT == 0 {
+						nominatedRTT = rtt
+					}
+					stateMu.Unlock()
+				}
+
+			case p2pProbeNominate:
+				if controlling {
+					continue
+				}
+				// Controlling peer nominated this exact address pair: confirm back and lock into PathDirect.
+				ack := encodeP2PProbe(p2pProbeNominateAck, cfg.LocalID, cfg.RemoteID, txID, curKeys.probeKey)
+				_, _ = conn.WriteTo(ack, from)
+				_, _ = conn.WriteTo(ack, from)
+				stateMu.Lock()
+				rtt := nominatedRTT
+				stateMu.Unlock()
+				return holePunchResult{
+					remoteAddr:     from,
+					keys:           curKeys,
+					initialRTT:     rtt,
+					earlyDatagrams: earlyDatagrams,
+				}, nil
+
+			case p2pProbeNominateAck:
+				if !controlling {
+					continue
+				}
+				if curNom == nil || !sameUDPAddr(curNom, from) {
+					continue
+				}
+				sentNano, matched := nomWaitSet.match(txID)
+				if !matched {
+					continue
+				}
+				stateMu.Lock()
+				rtt := nominatedRTT
+				stateMu.Unlock()
+				if rtt == 0 {
+					if d := time.Now().UnixNano() - sentNano; d > 0 {
+						rtt = time.Duration(d)
+					}
+				}
+				return holePunchResult{
+					remoteAddr:     curNom,
+					keys:           curKeys,
+					initialRTT:     rtt,
+					earlyDatagrams: earlyDatagrams,
+				}, nil
+			}
 			continue
 		}
 
-		switch typ {
-		case p2pProbeReq:
-			// Learn peer-reflexive address (ICE prflx) and immediately answer + trigger our own probe toward from.
-			fromAP := addrPortFromNetAddr(from)
-			if fromAP.IsValid() && fromAP.Port() != 0 {
-				stateMu.Lock()
-				addCandidateAddr(fromAP)
-				stateMu.Unlock()
+		// Accept authenticated early AEAD game datagrams that arrive during final nomination confirmation:
+		// a valid AEAD datagram from our nominated address proves the controlled peer has already transitioned to PathDirect.
+		if controlling && curNom != nil && sameUDPAddr(curNom, from) {
+			if hdr, ok := parseSealed(b); ok && hdr.peer == cfg.RemoteID {
+				if _, valid := curRecvCipher.open(plainScratch, curKeys.recvDir, b); valid {
+					if len(earlyDatagrams) < maxP2PEarlyDatagrams {
+						earlyDatagrams = append(earlyDatagrams, slices.Clone(b))
+					}
+					stateMu.Lock()
+					rtt := nominatedRTT
+					stateMu.Unlock()
+					return holePunchResult{
+						remoteAddr:     curNom,
+						keys:           curKeys,
+						initialRTT:     rtt,
+						earlyDatagrams: earlyDatagrams,
+					}, nil
+				}
 			}
-			resp := encodeP2PProbe(p2pProbeResp, cfg.LocalID, cfg.RemoteID, txID, curKeys.probeKey)
-			_, _ = conn.WriteTo(resp, from)
-			// Also send an immediate probe request back to from to finish symmetric confirmation within one RTT.
-			myTx := newP2PProbeTxID()
-			waitSet.add(myTx, time.Now().UnixNano())
-			req := encodeP2PProbe(p2pProbeReq, cfg.LocalID, cfg.RemoteID, myTx, curKeys.probeKey)
-			_, _ = conn.WriteTo(req, from)
-
-		case p2pProbeResp:
-			sentNano, matched := waitSet.match(txID)
-			if !matched {
-				continue
-			}
-			var rtt time.Duration
-			if d := time.Now().UnixNano() - sentNano; d > 0 {
-				rtt = time.Duration(d)
-			}
-			return holePunchResult{
-				remoteAddr: from,
-				keys:       curKeys,
-				initialRTT: rtt,
-			}, nil
 		}
 	}
 }
@@ -555,6 +678,8 @@ func gatherLocalUDPCandidates(localAP netip.AddrPort) []ICECandidate {
 			Priority:  200,
 		})
 	}
+	// An IPv4 wildcard socket (0.0.0.0) cannot receive IPv6 traffic; only emit matching IPv4 host candidates.
+	ipv4Only := localAP.Addr().Is4()
 	ifaces, err := stdnet.Interfaces()
 	if err != nil {
 		return nil
@@ -577,6 +702,9 @@ func gatherLocalUDPCandidates(localAP netip.AddrPort) []ICECandidate {
 				continue
 			}
 			ip = ip.Unmap()
+			if ipv4Only && !ip.Is4() {
+				continue
+			}
 			if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
 				continue
 			}
@@ -631,6 +759,12 @@ func (t *P2PTransport) LocalID() PeerID {
 // Peers returns the connected remote peer ID(s).
 func (t *P2PTransport) Peers() []PeerID {
 	if t.relay != nil {
+		t.mu.Lock()
+		closed := t.state == ConnClosed
+		t.mu.Unlock()
+		if closed {
+			return nil
+		}
 		return t.relay.Peers()
 	}
 	t.mu.Lock()
@@ -641,18 +775,39 @@ func (t *P2PTransport) Peers() []PeerID {
 	return []PeerID{t.remoteID}
 }
 
-// State returns the transport's connection state.
+// State returns the transport's connection state (delegating to RelayFallback when Path() == PathRelay).
 func (t *P2PTransport) State() ConnState {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.state
+	st := t.state
+	relay := t.relay
+	t.mu.Unlock()
+	if st == ConnClosed {
+		return ConnClosed
+	}
+	if relay != nil {
+		if sr, ok := relay.(interface{ State() ConnState }); ok {
+			return sr.State()
+		}
+	}
+	return st
 }
 
-// Err returns why a direct P2PTransport disconnected, or nil while open or after Close.
+// Err returns why the transport disconnected (delegating to RelayFallback when Path() == PathRelay), or nil while open or after Close.
 func (t *P2PTransport) Err() error {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.err
+	st := t.state
+	err := t.err
+	relay := t.relay
+	t.mu.Unlock()
+	if st == ConnClosed {
+		return nil
+	}
+	if relay != nil {
+		if er, ok := relay.(interface{ Err() error }); ok {
+			return er.Err()
+		}
+	}
+	return err
 }
 
 // Send transmits payload to to (or PeerBroadcast) on ch.
@@ -870,6 +1025,9 @@ func (t *P2PTransport) Close() error {
 	}
 	err := t.conn.Close()
 	t.wg.Wait()
+	if errors.Is(err, stdnet.ErrClosed) {
+		return nil
+	}
 	return err
 }
 
@@ -891,138 +1049,159 @@ func (t *P2PTransport) readLoop() {
 		}
 		b := buf[:n]
 
-		// Demultiplex STUN and late hole-punching probes cleanly from AEAD game datagrams.
+		// Demultiplex STUN and late hole-punching/nomination probes cleanly from AEAD game datagrams.
 		if IsSTUNPacket(b) {
 			continue
 		}
-		if b[0] == p2pProbeReq {
+		if b[0] == p2pProbeReq || b[0] == p2pProbeNominate {
+			// Only answer late probes/nominations from the nominated peer address while still open.
+			t.mu.Lock()
+			open := t.state == ConnOpen
+			nomAddr := t.remoteAddr
+			t.mu.Unlock()
+			if !open || !sameUDPAddr(nomAddr, from) {
+				continue
+			}
 			typ, fromID, toID, txID, ok := decodeP2PProbe(b, t.probeKey)
-			if ok && typ == p2pProbeReq && fromID == t.remoteID && toID == t.localID {
-				// Answer late probes so a peer still finishing its punch completes cleanly.
-				resp := encodeP2PProbe(p2pProbeResp, t.localID, t.remoteID, txID, t.probeKey)
-				_, _ = t.conn.WriteTo(resp, from)
+			if ok && fromID == t.remoteID && toID == t.localID {
+				switch typ {
+				case p2pProbeReq:
+					resp := encodeP2PProbe(p2pProbeResp, t.localID, t.remoteID, txID, t.probeKey)
+					_, _ = t.conn.WriteTo(resp, from)
+				case p2pProbeNominate:
+					ack := encodeP2PProbe(p2pProbeNominateAck, t.localID, t.remoteID, txID, t.probeKey)
+					_, _ = t.conn.WriteTo(ack, from)
+				}
 			}
 			continue
 		}
-		if b[0] == p2pProbeResp {
+		if b[0] == p2pProbeResp || b[0] == p2pProbeNominateAck {
 			continue
 		}
 
-		hdr, ok := parseSealed(b)
-		if !ok {
-			continue
-		}
-		switch hdr.typ {
-		case udpData, udpReliable, udpAck, udpFragment, udpPing, udpPong, udpBye, udpPacked:
-		default:
-			continue
-		}
-
-		t.mu.Lock()
-		if t.state != ConnOpen || hdr.peer != t.remoteID || !sameUDPAddr(t.remoteAddr, from) || !t.recv.wouldAccept(hdr.seq) {
-			t.mu.Unlock()
-			continue
-		}
-		pt, valid := t.recvCipher.open(plainBuf, t.recvDir, b)
-		if !valid {
-			t.mu.Unlock()
-			continue
-		}
-		t.recv.accept(hdr.seq)
-		t.metrics.recordRecv(hdr.seq, len(b))
-		now := time.Now()
-		t.lastRecv = now
-
-		if hdr.typ == udpBye {
-			t.mu.Unlock()
-			t.markDisconnected(ErrDisconnected)
+		if t.handleSealedDatagram(b, from, plainBuf) {
 			return
 		}
+	}
+}
 
-		var replies [][]byte
-		maxInflated := t.compression.effectiveMaxInflated(maxUDPPayloadSize)
-		switch hdr.typ {
-		case udpData:
-			t.peer.handleDataCompressed(hdr.ch, hdr.seq, pt, hdr.compressed, t.remoteID, t.channels, maxInflated, t.inbox.refuseDecompression, t.inbox.push)
-		case udpFragment:
-			t.peer.handleFragmentCompressed(hdr.ch, pt, hdr.compressed, t.remoteID, t.channels, now, maxInflated, t.inbox.refuseDecompression, t.inbox.push)
-		case udpReliable:
-			t.peer.handleReliableAt(
-				hdr.ch,
+// handleSealedDatagram decrypts and dispatches one AEAD game datagram, returning true if the link received udpBye and should stop reading.
+func (t *P2PTransport) handleSealedDatagram(b []byte, from stdnet.Addr, plainBuf []byte) bool {
+	hdr, ok := parseSealed(b)
+	if !ok {
+		return false
+	}
+	switch hdr.typ {
+	case udpData, udpReliable, udpAck, udpFragment, udpPing, udpPong, udpBye, udpPacked:
+	default:
+		return false
+	}
+
+	t.mu.Lock()
+	if t.state != ConnOpen || hdr.peer != t.remoteID || !sameUDPAddr(t.remoteAddr, from) || !t.recv.wouldAccept(hdr.seq) {
+		t.mu.Unlock()
+		return false
+	}
+	pt, valid := t.recvCipher.open(plainBuf, t.recvDir, b)
+	if !valid {
+		t.mu.Unlock()
+		return false
+	}
+	t.recv.accept(hdr.seq)
+	t.metrics.recordRecv(hdr.seq, len(b))
+	now := time.Now()
+	t.lastRecv = now
+
+	if hdr.typ == udpBye {
+		t.mu.Unlock()
+		t.markDisconnected(ErrDisconnected)
+		return true
+	}
+
+	var replies [][]byte
+	maxInflated := t.compression.effectiveMaxInflated(maxUDPPayloadSize)
+	switch hdr.typ {
+	case udpData:
+		t.peer.handleDataCompressed(hdr.ch, hdr.seq, pt, hdr.compressed, t.remoteID, t.channels, maxInflated, t.inbox.refuseDecompression, t.inbox.push)
+	case udpFragment:
+		t.peer.handleFragmentCompressed(hdr.ch, pt, hdr.compressed, t.remoteID, t.channels, now, maxInflated, t.inbox.refuseDecompression, t.inbox.push)
+	case udpReliable:
+		t.peer.handleReliableAt(
+			hdr.ch,
+			pt,
+			hdr.compressed,
+			t.remoteID,
+			t.channels,
+			now,
+			maxInflated,
+			t.inbox.refuseDecompression,
+			func() bool { return t.inbox.hasReliableRoom(t.remoteID) },
+			t.inbox.admit,
+		)
+		replies = t.peer.pollSend(now, t.sendDir, t.localID, udpData, udpReliable, udpFragment, udpPacked, &t.sendSeq, &t.sendCipher)
+		if acks := t.peer.flushIdleAcks(now, t.sendDir, t.localID, udpAck, &t.sendSeq, &t.sendCipher); len(acks) > 0 {
+			replies = append(replies, acks...)
+		}
+	case udpAck:
+		if !hdr.compressed {
+			if res := t.peer.handleAck(hdr.ch, hdr.seq, pt, t.channels, now); res.hasRTT {
+				t.metrics.rtt.sample(res.lastRTT)
+			}
+			replies = t.peer.pollSend(now, t.sendDir, t.localID, udpData, udpReliable, udpFragment, udpPacked, &t.sendSeq, &t.sendCipher)
+		}
+	case udpPacked:
+		if !hdr.compressed {
+			if rtt, hasRTT := t.peer.handlePacked(
+				hdr.seq,
 				pt,
-				hdr.compressed,
 				t.remoteID,
 				t.channels,
 				now,
 				maxInflated,
+				udpData,
+				udpReliable,
+				udpFragment,
 				t.inbox.refuseDecompression,
 				func() bool { return t.inbox.hasReliableRoom(t.remoteID) },
 				t.inbox.admit,
-			)
+			); hasRTT {
+				t.metrics.rtt.sample(rtt)
+			}
 			replies = t.peer.pollSend(now, t.sendDir, t.localID, udpData, udpReliable, udpFragment, udpPacked, &t.sendSeq, &t.sendCipher)
 			if acks := t.peer.flushIdleAcks(now, t.sendDir, t.localID, udpAck, &t.sendSeq, &t.sendCipher); len(acks) > 0 {
 				replies = append(replies, acks...)
 			}
-		case udpAck:
-			if !hdr.compressed {
-				if res := t.peer.handleAck(hdr.ch, hdr.seq, pt, t.channels, now); res.hasRTT {
-					t.metrics.rtt.sample(res.lastRTT)
-				}
-				replies = t.peer.pollSend(now, t.sendDir, t.localID, udpData, udpReliable, udpFragment, udpPacked, &t.sendSeq, &t.sendCipher)
+		}
+	case udpPing:
+		if !hdr.compressed && (len(pt) == 0 || len(pt) == pingPayloadSize) {
+			if seq, ok := nextSeq(&t.sendSeq); ok {
+				replies = append(replies, t.sendCipher.seal(nil, t.sendDir, udpPong, t.localID, seq, ChannelUnreliable, pt))
 			}
-		case udpPacked:
-			if !hdr.compressed {
-				if rtt, hasRTT := t.peer.handlePacked(
-					hdr.seq,
-					pt,
-					t.remoteID,
-					t.channels,
-					now,
-					maxInflated,
-					udpData,
-					udpReliable,
-					udpFragment,
-					t.inbox.refuseDecompression,
-					func() bool { return t.inbox.hasReliableRoom(t.remoteID) },
-					t.inbox.admit,
-				); hasRTT {
+		}
+	case udpPong:
+		if !hdr.compressed {
+			if tok, ok := decodeUDPPingPayload(pt); ok {
+				if rtt, matched := t.metrics.pings.match(tok, now); matched {
 					t.metrics.rtt.sample(rtt)
-				}
-				replies = t.peer.pollSend(now, t.sendDir, t.localID, udpData, udpReliable, udpFragment, udpPacked, &t.sendSeq, &t.sendCipher)
-				if acks := t.peer.flushIdleAcks(now, t.sendDir, t.localID, udpAck, &t.sendSeq, &t.sendCipher); len(acks) > 0 {
-					replies = append(replies, acks...)
+					t.peer.rate.onRTT(now, rtt)
 				}
 			}
-		case udpPing:
-			if !hdr.compressed && (len(pt) == 0 || len(pt) == pingPayloadSize) {
-				if seq, ok := nextSeq(&t.sendSeq); ok {
-					replies = append(replies, t.sendCipher.seal(nil, t.sendDir, udpPong, t.localID, seq, ChannelUnreliable, pt))
-				}
-			}
-		case udpPong:
-			if !hdr.compressed {
-				if tok, ok := decodeUDPPingPayload(pt); ok {
-					if rtt, matched := t.metrics.pings.match(tok, now); matched {
-						t.metrics.rtt.sample(rtt)
-						t.peer.rate.onRTT(now, rtt)
-					}
-				}
-			}
-		}
-
-		if len(replies) > 0 {
-			t.lastSend = now
-			for _, dg := range replies {
-				t.metrics.recordSent(len(dg))
-			}
-		}
-		remoteAddr := t.remoteAddr
-		t.mu.Unlock()
-
-		for _, dg := range replies {
-			_, _ = t.conn.WriteTo(dg, remoteAddr)
 		}
 	}
+
+	if len(replies) > 0 {
+		t.lastSend = now
+		for _, dg := range replies {
+			t.metrics.recordSent(len(dg))
+		}
+	}
+	remoteAddr := t.remoteAddr
+	t.mu.Unlock()
+
+	for _, dg := range replies {
+		_, _ = t.conn.WriteTo(dg, remoteAddr)
+	}
+	return false
 }
 
 func (t *P2PTransport) keepAliveLoop(stop <-chan struct{}) {
@@ -1043,7 +1222,12 @@ func (t *P2PTransport) keepAliveLoop(stop <-chan struct{}) {
 			if t.idleTimeout > 0 && now.Sub(t.lastRecv) >= t.idleTimeout {
 				t.state = ConnDisconnected
 				t.err = ErrDisconnected
+				conn := t.conn
 				t.mu.Unlock()
+				// Close the socket so readLoop exits cleanly and stops answering late probes.
+				if conn != nil {
+					_ = conn.Close()
+				}
 				return
 			}
 			maxInflated := t.compression.effectiveMaxInflated(maxUDPPayloadSize)
@@ -1091,11 +1275,16 @@ func (t *P2PTransport) keepAliveLoop(stop <-chan struct{}) {
 
 func (t *P2PTransport) markDisconnected(cause error) {
 	t.mu.Lock()
-	if t.state == ConnOpen {
+	wasOpen := t.state == ConnOpen
+	if wasOpen {
 		t.state = ConnDisconnected
 		t.err = cause
 	}
+	conn := t.conn
 	t.mu.Unlock()
+	if wasOpen && conn != nil {
+		_ = conn.Close()
+	}
 }
 
 var (

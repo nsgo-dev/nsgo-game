@@ -492,6 +492,234 @@ func TestDialWebRTCNativeFallbackAndUnavailable(t *testing.T) {
 	}
 }
 
+type statefulMockRelay struct {
+	Transport
+	mu    sync.Mutex
+	state ConnState
+	err   error
+}
+
+func (s *statefulMockRelay) State() ConnState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state
+}
+
+func (s *statefulMockRelay) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
+func TestWebRTCBackToBackFallbackAndChannelOpenRace(t *testing.T) {
+	baseG := runtime.NumGoroutine()
+	sigA, sigB := NewMemorySignalerPair()
+	defer func() { _ = sigA.Close(); _ = sigB.Close() }()
+
+	hub := NewLoopbackHub(LoopbackConfig{Seed: 11})
+	fb := &statefulMockRelay{Transport: hub.AddPeer(1), state: ConnOpen}
+	_ = hub.AddPeer(2)
+
+	makeA, _, aRef, _ := newMockRTCBackendPair(false)
+	var fallbackCalls int
+	var fbMu sync.Mutex
+	fallbackStarted := make(chan struct{})
+	releaseFallback := make(chan struct{})
+
+	tx, err := startWebRTCTransport(context.Background(), WebRTCConfig{
+		LocalID:        1,
+		RemoteID:       2,
+		Session:        "race-room",
+		Signaler:       sigA,
+		ConnectTimeout: 5 * time.Second,
+		RelayFallback: func(ctx context.Context) (Transport, error) {
+			fbMu.Lock()
+			fallbackCalls++
+			fbMu.Unlock()
+			close(fallbackStarted)
+			<-releaseFallback
+			return fb, nil
+		},
+	}, makeA)
+	if err != nil {
+		t.Fatalf("startWebRTCTransport: %v", err)
+	}
+	defer func() { _ = tx.Close() }()
+
+	// Trigger back-to-back browser ICE + connectionState "failed" events AND a racing OnChannelOpen while RelayFallback is still in flight.
+	(*aRef).mu.Lock()
+	cb := (*aRef).cb
+	(*aRef).mu.Unlock()
+	cb.OnICEStateChange("failed")
+	<-fallbackStarted
+	cb.OnICEStateChange("failed")
+	cb.OnChannelOpen(true)
+	cb.OnChannelOpen(false)
+	cb.OnChannelMessage(true, encodeWireFrame(ChannelReliableOrdered, 1, []byte("ignored-during-fallback")))
+	close(releaseFallback)
+
+	waitWebRTCOpen(t, tx, 2*time.Second)
+	if tx.Path() != PathRelay {
+		t.Fatalf("Path = %v, want PathRelay", tx.Path())
+	}
+	fbMu.Lock()
+	calls := fallbackCalls
+	fbMu.Unlock()
+	if calls != 1 {
+		t.Fatalf("RelayFallback called %d times, want 1", calls)
+	}
+
+	// Verify State() and Err() delegate to the underlying RelayFallback.
+	fb.mu.Lock()
+	fb.state = ConnDisconnected
+	fb.err = ErrDisconnected
+	fb.mu.Unlock()
+	if tx.State() != ConnDisconnected || !errors.Is(tx.Err(), ErrDisconnected) {
+		t.Fatalf("delegated State/Err = (%v, %v), want (ConnDisconnected, ErrDisconnected)", tx.State(), tx.Err())
+	}
+
+	_ = tx.Close()
+	_ = sigA.Close()
+	_ = sigB.Close()
+	waitInternalGoroutines(t, baseG)
+}
+
+func TestWebRTCCloseCancelsInFlightRelayFallback(t *testing.T) {
+	baseG := runtime.NumGoroutine()
+	sigA, sigB := NewMemorySignalerPair()
+	defer func() { _ = sigA.Close(); _ = sigB.Close() }()
+
+	makeA, _, aRef, _ := newMockRTCBackendPair(false)
+	entered := make(chan struct{})
+	canceled := make(chan struct{})
+
+	tx, err := startWebRTCTransport(context.Background(), WebRTCConfig{
+		LocalID:        1,
+		RemoteID:       2,
+		Signaler:       sigA,
+		ConnectTimeout: 5 * time.Second,
+		RelayFallback: func(ctx context.Context) (Transport, error) {
+			close(entered)
+			<-ctx.Done()
+			close(canceled)
+			return nil, ctx.Err()
+		},
+	}, makeA)
+	if err != nil {
+		t.Fatalf("startWebRTCTransport: %v", err)
+	}
+
+	(*aRef).mu.Lock()
+	cb := (*aRef).cb
+	(*aRef).mu.Unlock()
+	cb.OnICEStateChange("failed")
+	<-entered
+
+	doneClose := make(chan error, 1)
+	go func() { doneClose <- tx.Close() }()
+
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not cancel in-flight RelayFallback context")
+	}
+	select {
+	case cerr := <-doneClose:
+		if cerr != nil {
+			t.Fatalf("Close err = %v", cerr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Close hung waiting for canceled RelayFallback")
+	}
+	_ = sigA.Close()
+	_ = sigB.Close()
+	waitInternalGoroutines(t, baseG)
+}
+
+func TestWebRTCReliableBacklogAndCandidatesDoneAndScopedSession(t *testing.T) {
+	sigA, sigB := NewMemorySignalerPair()
+	defer func() { _ = sigA.Close(); _ = sigB.Close() }()
+
+	makeA, makeB, _, bRef := newMockRTCBackendPair(false)
+	(*bRef).delayOpen = true
+
+	txA, err := startWebRTCTransport(context.Background(), WebRTCConfig{
+		LocalID:  1,
+		RemoteID: 2,
+		Session:  "scoped-room",
+		Signaler: sigA,
+	}, makeA)
+	if err != nil {
+		t.Fatalf("startWebRTCTransport A: %v", err)
+	}
+	defer func() { _ = txA.Close() }()
+
+	// Fill ConnConnecting pending queue to maxWebRTCPendingFrames.
+	for range maxWebRTCPendingFrames {
+		if err := txA.Send(2, ChannelReliableOrdered, []byte("m")); err != nil {
+			t.Fatalf("Send within pending cap: %v", err)
+		}
+	}
+	// Next reliable send must return ErrReliableBacklog without incrementing seq; unreliable send drops cleanly.
+	txA.mu.Lock()
+	seqBefore := txA.seq[ChannelReliableOrdered]
+	txA.mu.Unlock()
+	if err := txA.Send(2, ChannelReliableOrdered, []byte("overflow")); !errors.Is(err, ErrReliableBacklog) {
+		t.Fatalf("overflow reliable Send = %v, want ErrReliableBacklog", err)
+	}
+	txA.mu.Lock()
+	seqAfter := txA.seq[ChannelReliableOrdered]
+	txA.mu.Unlock()
+	if seqAfter != seqBefore {
+		t.Fatalf("seq incremented on ErrReliableBacklog: %d -> %d", seqBefore, seqAfter)
+	}
+	if err := txA.Send(2, ChannelUnreliable, []byte("drop-unrel")); err != nil {
+		t.Fatalf("overflow unreliable Send = %v, want nil", err)
+	}
+
+	// Send an empty-session offer to B (which expects Session: "scoped-room"): it must be ignored until A's real scoped offer arrives.
+	_ = sigA.SendSignal(context.Background(), SignalMessage{
+		From: 1,
+		To:   2,
+		Kind: SignalOffer,
+		SDP:  "unscoped-should-be-ignored",
+	})
+	txB, err := startWebRTCTransport(context.Background(), WebRTCConfig{
+		LocalID:  2,
+		RemoteID: 1,
+		Session:  "scoped-room",
+		Signaler: sigB,
+	}, makeB)
+	if err != nil {
+		t.Fatalf("startWebRTCTransport B: %v", err)
+	}
+	defer func() { _ = txB.Close() }()
+
+	// Wait for B to process A's real scoped offer and SignalCandidatesDone (empty ICECandidate{} forwarded to AddICECandidate).
+	deadline := time.Now().Add(2 * time.Second)
+	gotEndOfCandidates := false
+	for time.Now().Before(deadline) {
+		(*bRef).mu.Lock()
+		if (*bRef).remoteSDP == "offer:unscoped-should-be-ignored" {
+			(*bRef).mu.Unlock()
+			t.Fatal("B accepted empty-session SignalOffer despite Session: scoped-room")
+		}
+		for _, c := range (*bRef).remoteICE {
+			if c.Candidate == "" {
+				gotEndOfCandidates = true
+			}
+		}
+		(*bRef).mu.Unlock()
+		if gotEndOfCandidates {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !gotEndOfCandidates {
+		t.Fatal("SignalCandidatesDone did not forward empty end-of-candidates to AddICECandidate")
+	}
+}
+
 func waitInternalGoroutines(t *testing.T, baseline int) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)

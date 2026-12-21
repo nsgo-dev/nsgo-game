@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -111,6 +112,12 @@ func (m SignalMessage) Validate() error {
 	case SignalCandidate:
 		if m.Candidate == nil || (m.Candidate.Candidate == "" && m.Candidate.Addr == "") {
 			return fmt.Errorf("%w: candidate message missing candidate address", ErrInvalidSignal)
+		}
+		if m.Candidate.Addr != "" {
+			ap, err := netip.ParseAddrPort(m.Candidate.Addr)
+			if err != nil || !ap.IsValid() || ap.Port() == 0 {
+				return fmt.Errorf("%w: invalid candidate addr %q", ErrInvalidSignal, m.Candidate.Addr)
+			}
 		}
 		switch m.Candidate.Type {
 		case "", CandidateHost, CandidateServerReflexive, CandidatePeerReflexive, CandidateRelay:
@@ -260,10 +267,11 @@ func (s *MemorySignaler) Close() error {
 
 // TransportSignaler adapts any netplay.Transport (such as a gameserver room client, RelayTransport, or Router.Sub(KindSignaling)) into a Signaler over ChannelReliableOrdered.
 type TransportSignaler struct {
-	tx         Transport
-	remotePeer PeerID
-	session    string
-	pollEvery  time.Duration
+	tx            Transport
+	remotePeer    PeerID
+	forwarderPeer PeerID
+	session       string
+	pollEvery     time.Duration
 
 	mu     sync.Mutex
 	closed bool
@@ -272,8 +280,10 @@ type TransportSignaler struct {
 
 // TransportSignalerConfig configures a TransportSignaler.
 type TransportSignalerConfig struct {
-	// RemotePeer is the default PeerID passed to Transport.Send when non-zero; when zero, SendSignal sends to msg.To.
+	// RemotePeer is the remote peer's PeerID. When non-zero and ForwarderPeer is zero, SendSignal targets RemotePeer and RecvSignal requires pkt.From == RemotePeer so another peer cannot spoof msg.From.
 	RemotePeer PeerID
+	// ForwarderPeer, when non-zero, identifies a trusted server/relay peer (such as a gameserver host) that forwards SignalMessages on behalf of RemotePeer: SendSignal targets ForwarderPeer and RecvSignal requires pkt.From == ForwarderPeer (and msg.From == RemotePeer when RemotePeer is non-zero).
+	ForwarderPeer PeerID
 	// Session optionally filters incoming SignalMessages by Session when non-empty.
 	Session string
 	// PollInterval sets how often RecvSignal polls Transport.Recv; zero uses 2ms.
@@ -291,11 +301,12 @@ func NewTransportSignaler(tx Transport, cfg TransportSignalerConfig) (*Transport
 		poll = defaultSignalPollPeriod
 	}
 	return &TransportSignaler{
-		tx:         tx,
-		remotePeer: cfg.RemotePeer,
-		session:    cfg.Session,
-		pollEvery:  poll,
-		done:       make(chan struct{}),
+		tx:            tx,
+		remotePeer:    cfg.RemotePeer,
+		forwarderPeer: cfg.ForwarderPeer,
+		session:       cfg.Session,
+		pollEvery:     poll,
+		done:          make(chan struct{}),
 	}, nil
 }
 
@@ -317,14 +328,38 @@ func (s *TransportSignaler) SendSignal(ctx context.Context, msg SignalMessage) e
 	if err != nil {
 		return err
 	}
-	target := s.remotePeer
+	target := s.forwarderPeer
+	if target == 0 {
+		target = s.remotePeer
+	}
 	if target == 0 {
 		target = msg.To
 	}
 	return s.tx.Send(target, ChannelReliableOrdered, raw)
 }
 
-// RecvSignal polls the underlying Transport until a valid matching SignalMessage arrives, ctx expires, or Close is called.
+func (s *TransportSignaler) underlyingClosedErr() error {
+	if sr, ok := s.tx.(interface{ State() ConnState }); ok {
+		switch sr.State() {
+		case ConnClosed:
+			return ErrSignalClosed
+		case ConnDisconnected:
+			if er, ok := s.tx.(interface{ Err() error }); ok {
+				if err := er.Err(); err != nil {
+					return err
+				}
+			}
+			return ErrDisconnected
+		}
+	} else if er, ok := s.tx.(interface{ Err() error }); ok {
+		if err := er.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RecvSignal polls the underlying Transport until a valid matching SignalMessage arrives, the underlying transport closes/disconnects, ctx expires, or Close is called.
 func (s *TransportSignaler) RecvSignal(ctx context.Context) (SignalMessage, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -345,10 +380,26 @@ func (s *TransportSignaler) RecvSignal(ctx context.Context) (SignalMessage, erro
 			if s.session != "" && msg.Session != s.session {
 				continue
 			}
-			if s.remotePeer != 0 && pkt.From != 0 && pkt.From != s.remotePeer && msg.From != s.remotePeer {
-				continue
+			if s.forwarderPeer != 0 {
+				if pkt.From != s.forwarderPeer {
+					continue
+				}
+				if s.remotePeer != 0 && msg.From != s.remotePeer {
+					continue
+				}
+			} else if s.remotePeer != 0 {
+				// Authenticate the transport-level sender so another peer cannot spoof msg.From.
+				if pkt.From != s.remotePeer {
+					continue
+				}
+				if msg.From != 0 && msg.From != s.remotePeer {
+					continue
+				}
 			}
 			return msg, nil
+		}
+		if err := s.underlyingClosedErr(); err != nil {
+			return SignalMessage{}, err
 		}
 		select {
 		case <-ctx.Done():
