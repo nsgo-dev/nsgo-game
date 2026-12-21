@@ -98,6 +98,61 @@ for !player.Done() {
 
 Inspect playback progress with `player.StepIndex()`, `player.TotalSteps()`, `player.Done()`, and rewind with `player.Reset()`. Once `Done()` is `true`, a subsequent `Step()` releases any actions still held on the final step (firing `JustReleased` once) and leaves all inputs idle.
 
+## Keyframe seeking (`SeekablePlayer`)
+
+For replay viewers, scrubbing, or rewinding across long recordings without re-simulating from step 0, wrap the simulation with `NewSeekablePlayer`:
+
+```go
+sp, err := replay.NewSeekablePlayer(recording, 60, func(seed uint64, src replay.ActionSource) (replay.SeekableSim[SimState], error) {
+	sim := newGameSim(seed)
+	return replay.SeekableSim[SimState]{
+		Step:    func(dt time.Duration) { sim.Step(src, dt) },
+		Save:    func() (SimState, error) { return sim.Snapshot(), nil },
+		Restore: func(s SimState) error { sim.Restore(s); return nil },
+	}, nil
+})
+if err != nil {
+	return err
+}
+if err := sp.Seek(recording.TotalSteps); err != nil {
+	return err
+}
+if err := sp.Seek(120); err != nil {
+	return err
+}
+```
+
+`SeekablePlayer` caches both the simulation snapshot and the `Player` input state at every multiple of `interval` (`DefaultKeyframeInterval` = 60 when `<= 0`). Once keyframes up to a target are populated, any forward or backward `Seek(target)` restores the nearest cached keyframe at or before `target` and steps at most `interval` ticks, producing state identical to linear playback.
+
+## Periodic checkpoints and desync bisection
+
+Recordings accept optional periodic `checkpoints` (`{step, state_hash}`) in strictly increasing step order alongside `result.state_hash`. Configure `Recorder.SetCheckpointInterval(interval, hashFn)` to capture checkpoints automatically during `Step()`, and call `Recorder.RecordCheckpoint(hash)` after the final step when needed.
+
+When a replay diverges, narrow down the first mismatched tick in `O(log N)` probes:
+
+- `replay.Bisect(rec, makeSim)` binary-searches `rec.Checkpoints` (and `rec.Result["state_hash"]`) against a `HashSim`.
+- `replay.BisectRuns(rec, makeRef, makeCand)` binary-searches `[0, rec.TotalSteps]` between two simulations to pinpoint the exact first diverged tick.
+- `replay.BisectRecordings(expected, actual)` binary-searches shared checkpoint steps between two `.replay.yaml` files directly.
+- [`statedump.Bisect`](statedump.md#bisecting-desyncs) binary-searches two simulations and returns both `statedump.Dump` snapshots and the exact `statedump.Diff` field change.
+
+Run `go tool game replay -bisect` to compare two `.replay.yaml` files directly or invoke replay tests with `NSGO_REPLAY_BISECT=1` (see [Command Line](cli.md#replay)).
+
+## Remapping archived input schemas (`Remap`)
+
+When an action or axis name changes across builds, translate archived recordings without mutating the original with `Recording.Remap(actions, axes)`:
+
+```go
+remapped, err := recording.Remap(
+	map[string]string{"old_jump": "jump"},
+	map[string]string{"old_move_x": "move_x"},
+)
+if err != nil {
+	return err
+}
+```
+
+Mappings apply simultaneously (so swaps such as `left` <-> `right` and chain shifts succeed), ignore keys absent from the recording, and reject collisions or empty target names.
+
 ## Automated regression testing (`Run` and `AssertEndState`)
 
 Commit recorded runs (e.g. under `testdata/`) and verify deterministic behavior in `go test` using `replay.Run` and `replay.AssertEndState`:

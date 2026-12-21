@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
 )
 
 // writeRecording copies the replay package's golden recording to dir/name, creating dir.
@@ -192,5 +194,118 @@ func TestFindRecordingsSkipsWhatGoSkips(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("findRecordings(%q) = %q, want %q", arg, got, want)
 		}
+	}
+}
+
+func TestReplayBisectTwoRecordings(t *testing.T) {
+	dir := t.TempDir()
+	exp := writeFile(t, filepath.Join(dir, "expected.replay.yaml"), strings.Join([]string{
+		"version: 2",
+		"seed: 7",
+		"rate: 60",
+		"total_steps: 100",
+		"checkpoints:",
+		"  - {step: 0, state_hash: h0}",
+		"  - {step: 50, state_hash: h50}",
+		"  - {step: 100, state_hash: h100}",
+		"",
+	}, "\n"))
+	same := writeFile(t, filepath.Join(dir, "same.replay.yaml"), strings.Join([]string{
+		"version: 2",
+		"seed: 7",
+		"rate: 60",
+		"total_steps: 100",
+		"checkpoints:",
+		"  - {step: 0, state_hash: h0}",
+		"  - {step: 50, state_hash: h50}",
+		"  - {step: 100, state_hash: h100}",
+		"",
+	}, "\n"))
+	diverged := writeFile(t, filepath.Join(dir, "diverged.replay.yaml"), strings.Join([]string{
+		"version: 2",
+		"seed: 7",
+		"rate: 60",
+		"total_steps: 100",
+		"checkpoints:",
+		"  - {step: 0, state_hash: h0}",
+		"  - {step: 50, state_hash: h50_bad}",
+		"  - {step: 100, state_hash: h100_bad}",
+		"",
+	}, "\n"))
+
+	a, stdout, stderr := newTestApp(t)
+	if code := run([]string{"replay", "-bisect", exp, same}, a); code != 0 {
+		t.Fatalf("matching bisect exit %d (stderr: %s)", code, stderr)
+	}
+	if !strings.Contains(stdout.String(), "match across shared checkpoints") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+
+	a, stdout, stderr = newTestApp(t)
+	if code := run([]string{"replay", "-bisect", exp, diverged}, a); code != 1 {
+		t.Fatalf("diverged bisect exit %d, want 1 (stdout: %s, stderr: %s)", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout.String(), "diverged at step 50 (last matching step 0") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	if !strings.Contains(stderr.String(), "desync detected at step 50") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
+func TestReplayBisectRunsTestsWithBisectEnv(t *testing.T) {
+	dir := t.TempDir()
+	recPath := writeRecording(t, dir, "boss.replay.yaml")
+
+	var gotEnv []string
+	var gotArgs []string
+	a, stdout, stderr := newTestApp(t)
+	a.nsgoEnv = func(env []string, args []string, _, errOut io.Writer) error {
+		gotEnv = append([]string(nil), env...)
+		gotArgs = append([]string(nil), args...)
+		io.WriteString(errOut, passingTally)
+		return nil
+	}
+
+	if code := run([]string{"replay", "-bisect", dir}, a); code != 0 {
+		t.Fatalf("dir bisect exit %d (stderr: %s)", code, stderr)
+	}
+	if !reflect.DeepEqual(gotEnv, []string{replay.EnvBisect + "=1"}) {
+		t.Fatalf("env = %q, want [%s=1]", gotEnv, replay.EnvBisect)
+	}
+	if !reflect.DeepEqual(gotArgs, []string{"test", "-run", "Replay", dir, "-count=1"}) {
+		t.Fatalf("args = %q", gotArgs)
+	}
+	if !strings.Contains(stdout.String(), "bisecting through the tests") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+
+	// Single recording file sets both NSGO_REPLAY_BISECT and NSGO_REPLAY_BISECT_RECORDING.
+	a, stdout, stderr = newTestApp(t)
+	a.nsgoEnv = func(env []string, args []string, _, errOut io.Writer) error {
+		gotEnv = append([]string(nil), env...)
+		gotArgs = append([]string(nil), args...)
+		io.WriteString(errOut, passingTally)
+		return nil
+	}
+	if code := run([]string{"replay", "-bisect", "-run", "^TestBoss$", recPath, dir}, a); code != 0 {
+		t.Fatalf("single file bisect exit %d (stderr: %s)", code, stderr)
+	}
+	absRec, err := filepath.Abs(recPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnv := []string{
+		replay.EnvBisect + "=1",
+		replay.EnvBisectRecording + "=" + absRec,
+	}
+	if !reflect.DeepEqual(gotEnv, wantEnv) {
+		t.Fatalf("env = %q, want %q", gotEnv, wantEnv)
+	}
+	if !reflect.DeepEqual(gotArgs, []string{"test", "-run", "^TestBoss$", dir, "-count=1"}) {
+		t.Fatalf("args = %q", gotArgs)
+	}
+	if !strings.Contains(stdout.String(), "bisecting "+recPath) {
+		t.Fatalf("stdout = %q", stdout)
 	}
 }

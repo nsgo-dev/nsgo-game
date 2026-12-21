@@ -121,3 +121,21 @@ if diff := statedump.Diff(want, got); diff != "" {
 ```
 
 `dump.Snapshot()` returns the entities as an `entities.WorldSnapshot`, so `World.Restore` loads a dump back into a world that registers the same codecs.
+
+## Bisecting desyncs
+
+`Hash(d)` returns the canonical SHA-256 hex digest of `Encode(d)` for storing in [`replay.Recording.Checkpoints`](replay.md#periodic-checkpoints-and-desync-bisection).
+
+When two simulation runs diverge on the same recording, `Bisect(rec, makeRef, makeCand)` binary-searches `[0, rec.TotalSteps]` in `O(log N)` probes and returns the exact first diverged step `Step`, the preceding matching step `LastMatchingStep`, both `Dump` values, their hashes, and `Diff(expected, actual)`:
+
+```go
+res, err := statedump.Bisect(rec, makeRef, makeCand)
+if err != nil {
+	return err
+}
+if res.Diverged {
+	fmt.Print(res.String())
+}
+```
+
+When only one simulation is available alongside a recording containing `statedump.Hash` checkpoints, `BisectCheckpoints(rec, makeSim)` binary-searches `rec.Checkpoints` (and `rec.Result["state_hash"]`) to locate the earliest mismatched checkpoint and capture `Actual`.

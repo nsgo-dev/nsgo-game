@@ -205,9 +205,13 @@ go tool game capture -check ./mygame
 ```sh
 go tool game replay ./...
 go tool game replay -run '^TestBossReplay$' ./levels
+go tool game replay -bisect expected.replay.yaml actual.replay.yaml
+go tool game replay -bisect runs/boss.replay.yaml ./levels
 ```
 
 无界面回放游戏的[输入录像](replay.md)，供 CI 使用。录像要靠游戏自己的模拟才能回放，所以命令通过游戏的测试来回放：它先加载各目录下的每个 `*.replay.yaml` 文件，只要有一个无法回放（未知的键、表头中没有的名字、乱序的步），或者某个目录里一个录像也没有，就直接失败而不运行任何测试，这样写错的路径不会蒙混通过。随后用 `go tool nsgo test` 无界面运行名字匹配 `-run` 的测试，默认是名字中含 `Replay` 的所有测试，有一个失败命令就失败；一次回放的结束状态与测试期望的不同时，`replay.AssertEndState` 正是让测试失败。某个目录里没有任何测试通过时命令也会失败，例如 `-run` 一个测试也没匹配到，这样命名不对的测试或写错的模式不会在一个录像也没回放的情况下蒙混通过。请据此给回放录像的测试命名，例如 `TestLevel1ClearReplay`。
+
+加上 `-bisect` 后，传入两个 `*.replay.yaml` 文件时会直接调用 `replay.BisectRecordings` 二分比对两者的公共检查点，并输出首个不一致的检查点步数与哈希（检测到不同步时退出码为 1）；传入单个 `*.replay.yaml` 文件或目录时，会在运行匹配测试时设置 `NSGO_REPLAY_BISECT=1`（单个文件时同时设置 `NSGO_REPLAY_BISECT_RECORDING`），供测试调用 `replay.Bisect` 或 `statedump.Bisect` 输出首个分歧步和 `statedump.Diff`。
 
 每个目录都按 `nsgo test` 的方式当作一棵树：无论末尾有没有 `/...`，其子目录都会被搜索和测试，跳过名字以 `.` 或 `_` 开头的目录和嵌套模块，但不跳过 `testdata`。默认是 `./...`。命令会运行 `go tool nsgo`，因此模块需要像 NSGo 应用那样把 NSGo 的命令加为工具。
 

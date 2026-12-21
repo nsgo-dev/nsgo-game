@@ -53,8 +53,18 @@ type Recording struct {
 	Ticket string
 	// Result records verifier inputs such as score and state_hash.
 	Result map[string]string
+	// Checkpoints are optional periodic state hashes in strictly increasing Step order for desync verification and bisection.
+	Checkpoints []Checkpoint
 	// Events are the steps where input changed, in strictly increasing Step order.
 	Events []StepEvent
+}
+
+// Checkpoint records a simulation state hash captured after Step completed steps.
+type Checkpoint struct {
+	// Step is the number of completed steps when StateHash was captured, in [0, TotalSteps].
+	Step int
+	// StateHash is the non-empty deterministic state hash at Step.
+	StateHash string
 }
 
 // StepEvent holds the action and axis changes that occurred on Step.
@@ -107,6 +117,21 @@ func (r *Recording) Validate() error {
 	}
 	if err := validateNames("axes", "axis", r.Axes); err != nil {
 		return err
+	}
+
+	prevCheckpointStep := -1
+	for i, cp := range r.Checkpoints {
+		at := loaderr.Path("checkpoints", i)
+		if cp.Step < 0 || cp.Step > r.TotalSteps {
+			return loaderr.Errorf(loaderr.Join(at, "step"), "keep each checkpoint step in [0, total_steps], or raise total_steps", "checkpoint %d step %d out of range [0, %d]", i, cp.Step, r.TotalSteps)
+		}
+		if cp.Step <= prevCheckpointStep {
+			return loaderr.Errorf(loaderr.Join(at, "step"), "list checkpoints in strictly increasing step order", "checkpoint %d step %d is not after previous checkpoint step %d", i, cp.Step, prevCheckpointStep)
+		}
+		prevCheckpointStep = cp.Step
+		if cp.StateHash == "" {
+			return loaderr.Errorf(loaderr.Join(at, "state_hash"), "set state_hash to a non-empty deterministic state hash", "checkpoint %d at step %d has an empty state_hash", i, cp.Step)
+		}
 	}
 
 	prevStep := -1
@@ -259,13 +284,16 @@ func (r *Recording) Clone() *Recording {
 		return nil
 	}
 	out := &Recording{
-		Version:    r.Version,
-		Seed:       r.Seed,
-		Rate:       r.Rate,
-		Actions:    slices.Clone(r.Actions),
-		Axes:       slices.Clone(r.Axes),
-		TotalSteps: r.TotalSteps,
-		Build:      r.Build, Ticket: r.Ticket, Result: maps.Clone(r.Result),
+		Version:     r.Version,
+		Seed:        r.Seed,
+		Rate:        r.Rate,
+		Actions:     slices.Clone(r.Actions),
+		Axes:        slices.Clone(r.Axes),
+		TotalSteps:  r.TotalSteps,
+		Build:       r.Build,
+		Ticket:      r.Ticket,
+		Result:      maps.Clone(r.Result),
+		Checkpoints: slices.Clone(r.Checkpoints),
 	}
 	if len(r.Events) > 0 {
 		out.Events = make([]StepEvent, len(r.Events))
@@ -279,4 +307,49 @@ func (r *Recording) Clone() *Recording {
 		}
 	}
 	return out
+}
+
+// Remap returns a deep copy of r with watched action and axis names translated according to actions and axes.
+//
+// Each mapping maps an old name to a new name and is applied simultaneously across the header, so swaps (such as left <-> right) and shifts (a -> b, b -> c) succeed without spurious conflicts. Mapping entries whose keys do not appear in r are ignored. Remap returns an error if r is invalid, if any matched name maps to an empty string, or if two names would collide on the same target name.
+func (r *Recording) Remap(actions, axes map[string]string) (*Recording, error) {
+	if err := r.Validate(); err != nil {
+		return nil, err
+	}
+	out := r.Clone()
+	if len(actions) > 0 && len(out.Actions) > 0 {
+		remapped, err := remapNames("actions", "action", out.Actions, actions)
+		if err != nil {
+			return nil, err
+		}
+		out.Actions = remapped
+	}
+	if len(axes) > 0 && len(out.Axes) > 0 {
+		remapped, err := remapNames("axes", "axis", out.Axes, axes)
+		if err != nil {
+			return nil, err
+		}
+		out.Axes = remapped
+	}
+	return out, nil
+}
+
+func remapNames(field, kind string, names []string, mapping map[string]string) ([]string, error) {
+	out := make([]string, len(names))
+	seen := make(map[string]int, len(names))
+	for i, orig := range names {
+		next := orig
+		if mapped, ok := mapping[orig]; ok {
+			if mapped == "" {
+				return nil, loaderr.Errorf(loaderr.Path(field, i), "map each "+kind+" to a non-empty name", "%s remap for %q produced an empty name", kind, orig)
+			}
+			next = mapped
+		}
+		if prevIdx, dup := seen[next]; dup {
+			return nil, loaderr.Errorf(loaderr.Path(field, i), "ensure every remapped "+kind+" name is unique", "%s remap collision: %q and %q both map to %q", kind, names[prevIdx], orig, next)
+		}
+		seen[next] = i
+		out[i] = next
+	}
+	return out, nil
 }

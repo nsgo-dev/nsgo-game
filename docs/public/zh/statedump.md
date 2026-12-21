@@ -121,3 +121,21 @@ if diff := statedump.Diff(want, got); diff != "" {
 ```
 
 `dump.Snapshot()` 以 `entities.WorldSnapshot` 返回其中的实体，所以注册了相同编解码器的世界可以用 `World.Restore` 把转储加载回来。
+
+## 二分定位不同步
+
+`Hash(d)` 返回 `Encode(d)` 标准 YAML 输出的 SHA-256 十六进制摘要，可直接存入 [`replay.Recording.Checkpoints`](replay.md#周期性检查点与不同步二分定位)。
+
+当同一份录像在两个模拟实现上产生分歧时，`Bisect(rec, makeRef, makeCand)` 在 `[0, rec.TotalSteps]` 上以 `O(log N)` 次探测二分定位精确的首个分歧步 `Step`、前一个一致步 `LastMatchingStep`、两边的 `Dump` 与哈希，以及 `Diff(expected, actual)`：
+
+```go
+res, err := statedump.Bisect(rec, makeRef, makeCand)
+if err != nil {
+	return err
+}
+if res.Diverged {
+	fmt.Print(res.String())
+}
+```
+
+若只有单个模拟以及带 `statedump.Hash` 检查点的录像，可使用 `BisectCheckpoints(rec, makeSim)` 二分搜索 `rec.Checkpoints`（及 `rec.Result["state_hash"]`），定位最早不一致的检查点并捕获当时的 `Actual`。

@@ -15,16 +15,34 @@ import (
 
 // recordingDoc is the YAML form of a Recording. Field order here is the key order Encode writes. Seed and TotalSteps are pointers so a missing key is refused rather than read as 0, which would replay from the wrong seed or as an empty run.
 type recordingDoc struct {
-	Version    int               `yaml:"version"`
-	Seed       *uint64           `yaml:"seed"`
-	Rate       int               `yaml:"rate"`
-	Actions    []string          `yaml:"actions,omitempty,flow"`
-	Axes       []string          `yaml:"axes,omitempty,flow"`
-	TotalSteps *int              `yaml:"total_steps"`
-	Build      string            `yaml:"build,omitempty"`
-	Ticket     string            `yaml:"ticket,omitempty"`
-	Result     map[string]string `yaml:"result,omitempty"`
-	Steps      []stepDoc         `yaml:"steps,omitempty"`
+	Version     int               `yaml:"version"`
+	Seed        *uint64           `yaml:"seed"`
+	Rate        int               `yaml:"rate"`
+	Actions     []string          `yaml:"actions,omitempty,flow"`
+	Axes        []string          `yaml:"axes,omitempty,flow"`
+	TotalSteps  *int              `yaml:"total_steps"`
+	Build       string            `yaml:"build,omitempty"`
+	Ticket      string            `yaml:"ticket,omitempty"`
+	Result      map[string]string `yaml:"result,omitempty"`
+	Checkpoints []checkpointDoc   `yaml:"checkpoints,omitempty"`
+	Steps       []stepDoc         `yaml:"steps,omitempty"`
+}
+
+// checkpointDoc is the YAML form of a Checkpoint. Step is a pointer so a missing step key is refused rather than read as step 0.
+type checkpointDoc struct {
+	Step      *int   `yaml:"step"`
+	StateHash string `yaml:"state_hash"`
+}
+
+// MarshalYAML writes the checkpoint as a flow mapping so every checkpoint stays on one line.
+func (c checkpointDoc) MarshalYAML() (any, error) {
+	type plain checkpointDoc
+	var n yaml.Node
+	if err := n.Encode(plain(c)); err != nil {
+		return nil, err
+	}
+	n.Style = yaml.FlowStyle
+	return &n, nil
 }
 
 // stepDoc is the YAML form of a StepEvent, naming actions and axes instead of indexing them. Step is a pointer so a missing step key is refused rather than read as step 0.
@@ -135,6 +153,13 @@ func (r *Recording) Encode() ([]byte, error) {
 		TotalSteps: &totalSteps,
 		Build:      r.Build, Ticket: r.Ticket, Result: r.Result,
 	}
+	if len(r.Checkpoints) > 0 {
+		doc.Checkpoints = make([]checkpointDoc, len(r.Checkpoints))
+		for i, cp := range r.Checkpoints {
+			step := cp.Step
+			doc.Checkpoints[i] = checkpointDoc{Step: &step, StateHash: cp.StateHash}
+		}
+	}
 	if len(r.Events) > 0 {
 		doc.Steps = make([]stepDoc, len(r.Events))
 		for i, ev := range r.Events {
@@ -203,6 +228,9 @@ func isSafeReplayIdent(s string) bool {
 }
 
 func tryEncodeReplayFast(r *Recording) ([]byte, bool) {
+	if len(r.Checkpoints) > 0 {
+		return nil, false
+	}
 	if r.Build != "" && !isSafeReplayIdent(r.Build) {
 		return nil, false
 	}
@@ -423,6 +451,16 @@ func decode(data []byte) (*Recording, error) {
 	actionIdx := indexNames(rec.Actions)
 	axisIdx := indexNames(rec.Axes)
 
+	if len(doc.Checkpoints) > 0 {
+		rec.Checkpoints = make([]Checkpoint, len(doc.Checkpoints))
+		for i, cd := range doc.Checkpoints {
+			at := loaderr.Path("checkpoints", i)
+			if cd.Step == nil {
+				return nil, loaderr.Errorf(at, "add step: the completed step count the checkpoint was taken at", "checkpoints entry %d has no step", i)
+			}
+			rec.Checkpoints[i] = Checkpoint{Step: *cd.Step, StateHash: cd.StateHash}
+		}
+	}
 	if len(doc.Steps) > 0 {
 		rec.Events = make([]StepEvent, len(doc.Steps))
 		for i, sd := range doc.Steps {
