@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -1821,6 +1822,167 @@ func TestOnDemandIdleSkipsUpdatesAndDrawsAndWakesOnMarkDirty(t *testing.T) {
 		app.Advance(2 * time.Second)
 		if len(app.Awake) != 0 {
 			t.Fatalf("6s after MarkDirty: awake = %+v, want none", app.Awake)
+		}
+	})
+}
+
+func TestHoldPauseComposesWithSetPausedAndDirectEdits(t *testing.T) {
+	t.Run("game_pauses_during_hold_survives_release", func(t *testing.T) {
+		var events []bool
+		l := &gameloop.Loop{OnPause: func(p bool) { events = append(events, p) }}
+		rel := l.HoldPause()
+		if !l.Paused {
+			t.Fatal("HoldPause did not pause loop")
+		}
+		l.SetPaused(true)
+		rel()
+		if !l.Paused {
+			t.Fatal("releasing hold canceled pause set by SetPaused(true) during hold")
+		}
+		if !slices.Equal(events, []bool{true}) {
+			t.Fatalf("OnPause = %v, want [true]", events)
+		}
+		l.SetPaused(false)
+		if l.Paused {
+			t.Fatal("SetPaused(false) after release did not resume loop")
+		}
+		if !slices.Equal(events, []bool{true, false}) {
+			t.Fatalf("OnPause = %v, want [true false]", events)
+		}
+	})
+
+	t.Run("game_unpauses_during_hold_waits_for_release", func(t *testing.T) {
+		var events []bool
+		l := &gameloop.Loop{OnPause: func(p bool) { events = append(events, p) }}
+		l.SetPaused(true)
+		rel := l.HoldPause()
+		l.SetPaused(false)
+		if !l.Paused {
+			t.Fatal("SetPaused(false) unpaused loop while hold was still active")
+		}
+		if !slices.Equal(events, []bool{true}) {
+			t.Fatalf("OnPause while hold active = %v, want [true]", events)
+		}
+		rel()
+		if l.Paused {
+			t.Fatal("releasing last hold after SetPaused(false) did not resume loop")
+		}
+		if !slices.Equal(events, []bool{true, false}) {
+			t.Fatalf("OnPause after release = %v, want [true false]", events)
+		}
+	})
+
+	t.Run("game_pauses_then_unpauses_during_hold", func(t *testing.T) {
+		var events []bool
+		l := &gameloop.Loop{OnPause: func(p bool) { events = append(events, p) }}
+		rel := l.HoldPause()
+		l.SetPaused(true)
+		l.SetPaused(false)
+		if !l.Paused {
+			t.Fatal("SetPaused(false) during hold cleared active hold")
+		}
+		rel()
+		if l.Paused {
+			t.Fatal("release after SetPaused(true)+SetPaused(false) did not resume")
+		}
+		if !slices.Equal(events, []bool{true, false}) {
+			t.Fatalf("OnPause = %v, want [true false]", events)
+		}
+	})
+
+	t.Run("direct_paused_before_and_during_hold", func(t *testing.T) {
+		// Direct Paused = true before first hold survives release.
+		l := &gameloop.Loop{Paused: true}
+		rel := l.HoldPause()
+		rel()
+		if !l.Paused {
+			t.Fatal("direct Paused=true before hold did not survive release")
+		}
+		// Direct Paused = false before next hold clears remembered game pause.
+		l.Paused = false
+		rel2 := l.HoldPause()
+		rel2()
+		if l.Paused {
+			t.Fatal("direct Paused=false before hold left loop paused after release")
+		}
+		// Direct Paused = false during a hold cannot defeat the hold on the next frame,
+		// and resumes once the hold is released.
+		updates := 0
+		l.Update = func(time.Duration) { updates++ }
+		app := start(t, l)
+		var rel3 func()
+		app.Post(func() {
+			l.SetPaused(true)
+			rel3 = l.HoldPause()
+			l.Paused = false
+		})
+		app.Settle()
+		before := updates
+		app.Advance(100 * time.Millisecond)
+		var pausedDuring bool
+		app.Post(func() { pausedDuring = l.Paused })
+		app.Settle()
+		if !pausedDuring || updates != before {
+			t.Fatalf("direct Paused=false defeated active hold: paused=%v updates=%d want true and %d", pausedDuring, updates, before)
+		}
+		app.Post(func() { rel3() })
+		app.Settle()
+		app.Advance(100 * time.Millisecond)
+		if updates <= before {
+			t.Fatal("loop did not resume after releasing hold following direct Paused=false")
+		}
+	})
+
+	t.Run("nested_idempotent_nil_and_reentrant_on_pause", func(t *testing.T) {
+		var nilLoop *gameloop.Loop
+		nilLoop.SetPaused(true)
+		nilLoop.HoldPause()()
+
+		var l *gameloop.Loop
+		l = &gameloop.Loop{
+			OnPause: func(paused bool) {
+				if paused {
+					// Re-entrant SetPaused(true) inside OnPause must not deadlock and must stick.
+					l.SetPaused(true)
+				}
+			},
+		}
+		r1 := l.HoldPause()
+		r2 := l.HoldPause()
+		r1()
+		r1() // idempotent
+		if !l.Paused {
+			t.Fatal("second hold did not keep loop paused")
+		}
+		r2()
+		r2() // idempotent
+		if !l.Paused {
+			t.Fatal("re-entrant SetPaused(true) inside OnPause did not survive hold release")
+		}
+		l.SetPaused(false)
+		if l.Paused {
+			t.Fatal("SetPaused(false) did not clear re-entrant pause")
+		}
+	})
+
+	t.Run("concurrent_holds_race_safe", func(t *testing.T) {
+		l := &gameloop.Loop{}
+		const workers = 16
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for range 20 {
+					rel := l.HoldPause()
+					rel()
+					rel()
+				}
+			}()
+		}
+		wg.Wait()
+		if l.Paused {
+			t.Fatal("loop stayed paused after all concurrent holds released")
 		}
 	})
 }

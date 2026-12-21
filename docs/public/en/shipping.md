@@ -401,7 +401,7 @@ An embedding page drives a game through NSGo's host channel; `pkg/hostbridge` tu
 | From | Event | Payload | Meaning |
 | --- | --- | --- | --- |
 | Host | `pause` | none | Pause the loop. |
-| Host | `resume` | none | End the host pause; the loop resumes unless the game had paused it before. |
+| Host | `resume` | none | End the host pause; the loop resumes unless the game itself is paused. |
 | Host | `mute` | none | Suspend the mixer, including pause-exempt sounds and music. |
 | Host | `unmute` | none | Release the host's suspension. |
 | Game | `loadingProgress` | `{loaded, total}` | Items loaded so far out of the group watched with `WatchGroup`. |
@@ -418,7 +418,7 @@ bridge.WatchGroup(manager.Group("first"))
 
 `WatchGroup` posts the group's starting counts, every change while it loads, and then `loaded`; it keeps a portal's loading bar moving after the module download ends. Call `GameplayStarted` and `GameplayStopped` around play, as `examples/caverun` does when it enters play, pauses, resumes, wins or loses.
 
-Pause and mute are host-owned holds on top of the game's own state. A `pause` while the game was already paused records that pause, and `resume` leaves it paused. Two `mute` events hold one mixer suspension and one `unmute` releases it, so another part of the game suspending sound (a cutscene, for example) keeps its own hold. Everything is a no-op on a target without a host, so the same code runs in a desktop build and in tests.
+Pause and mute are host-owned holds on top of the game's own state. A `pause` hold composes with `Loop.SetPaused`, so a game paused before or during a host pause stays paused after `resume`, and unpausing the game while a host hold is active waits until `resume`. Two `mute` events hold one mixer suspension and one `unmute` releases it, so another part of the game suspending sound (a cutscene, for example) keeps its own hold. Everything is a no-op on a target without a host, so the same code runs in a desktop build and in tests.
 
 **Host module example.** The game's own page reaches the same channel through a JavaScript host module named by `web.host` in `nsgo.yaml`. The loader calls the module's `createHost(player)` before the app starts; `player.hostEvent(name, payload)` sends the host events, and the object `createHost` returns answers the app's calls in `call(name, args)` and handles its posts in `post(name, data)`. The loader requires `call` even though this game makes no calls. This module forwards the contract to the Poki SDK and runs the pause-and-mute side around a commercial break. It is an example, not a shipped file:
 

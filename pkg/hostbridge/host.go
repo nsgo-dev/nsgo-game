@@ -16,7 +16,7 @@ import (
 const (
 	// EventPause asks the game to pause its loop.
 	EventPause = "pause"
-	// EventResume ends a host pause; the loop resumes unless the game had paused it before.
+	// EventResume ends a host pause; the loop resumes unless the game itself is paused.
 	EventResume = "resume"
 	// EventMute asks the game to suspend its mixer.
 	EventMute = "mute"
@@ -44,8 +44,7 @@ type Bridge struct {
 	mixer *sound.Mixer
 
 	mu          sync.Mutex
-	wasPaused   bool
-	pauseHolds  int
+	detached    bool
 	hostPause   func()
 	hostMute    func()
 	nextSubID   uint64
@@ -60,14 +59,14 @@ func Attach(cx *core.Scope, loop *gameloop.Loop, mixer *sound.Mixer) *Bridge {
 	}
 	cx.OnHostEvent(EventPause, func(any) {
 		b.mu.Lock()
-		already := b.hostPause != nil
+		skip := b.detached || b.hostPause != nil
 		b.mu.Unlock()
-		if already {
+		if skip {
 			return
 		}
 		rel := b.HoldPause()
 		b.mu.Lock()
-		if b.hostPause == nil {
+		if !b.detached && b.hostPause == nil {
 			b.hostPause = rel
 			b.mu.Unlock()
 			return
@@ -86,14 +85,14 @@ func Attach(cx *core.Scope, loop *gameloop.Loop, mixer *sound.Mixer) *Bridge {
 	})
 	cx.OnHostEvent(EventMute, func(any) {
 		b.mu.Lock()
-		already := b.hostMute != nil
+		skip := b.detached || b.hostMute != nil
 		b.mu.Unlock()
-		if already {
+		if skip {
 			return
 		}
 		rel := b.SuspendAudio()
 		b.mu.Lock()
-		if b.hostMute == nil {
+		if !b.detached && b.hostMute == nil {
 			b.hostMute = rel
 			b.mu.Unlock()
 			return
@@ -110,40 +109,32 @@ func Attach(cx *core.Scope, loop *gameloop.Loop, mixer *sound.Mixer) *Bridge {
 			rel()
 		}
 	})
+	cx.Cleanup(func() {
+		b.mu.Lock()
+		b.detached = true
+		pauseRel := b.hostPause
+		b.hostPause = nil
+		muteRel := b.hostMute
+		b.hostMute = nil
+		b.mu.Unlock()
+		if pauseRel != nil {
+			pauseRel()
+		}
+		if muteRel != nil {
+			muteRel()
+		}
+	})
 	return b
 }
 
 // HoldPause acquires a pause hold on the bridge's loop and returns an idempotent release function.
 //
-// When the first hold is acquired, Bridge remembers whether the loop was already paused by the game. Releasing the last hold resumes the loop only if it was not already paused before the hold began, so overlapping host pauses, portal ad breaks and game-side pause menus do not overwrite each other.
+// Multiple concurrent holds (such as an embedding host pause, a portal ad break, and the game's own pause menu via gameloop.Loop.SetPaused) compose through gameloop.Loop.HoldPause: the loop stays paused until every hold is released and the game itself is not paused.
 func (b *Bridge) HoldPause() func() {
 	if b == nil || b.loop == nil {
 		return func() {}
 	}
-	b.mu.Lock()
-	first := b.pauseHolds == 0
-	if first {
-		b.wasPaused = b.loop.Paused
-	}
-	b.pauseHolds++
-	b.mu.Unlock()
-	if first {
-		b.loop.SetPaused(true)
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			b.mu.Lock()
-			if b.pauseHolds > 0 {
-				b.pauseHolds--
-			}
-			resume := b.pauseHolds == 0 && !b.wasPaused
-			b.mu.Unlock()
-			if resume {
-				b.loop.SetPaused(false)
-			}
-		})
-	}
+	return b.loop.HoldPause()
 }
 
 // SuspendAudio acquires a suspension hold on the bridge's mixer and returns an idempotent release function. Multiple concurrent holds (such as an embedding host mute, a portal muteAudio setting, and an ad break) compose through sound.Mixer.Suspend.

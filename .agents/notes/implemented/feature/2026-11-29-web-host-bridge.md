@@ -12,7 +12,7 @@ Embedding pages had no shared event names for pausing and muting a game or obser
 
 Host to game:
 
-- `pause` holds `game.Loop.SetPaused(true)`. It remembers whether the game had already paused itself, so a later `resume` leaves that pause in place instead of resuming gameplay the game did not want resumed. Nested host pause events do not overwrite the remembered state.
+- `pause` holds `gameloop.Loop.HoldPause()`. Holds compose with `Loop.SetPaused` (and direct `Loop.Paused` writes before the first hold), so a game paused before or during a host pause stays paused after `resume`, unpausing during a host pause waits until `resume`, and disposing the bridge's scope releases active host holds. See [Separate pause holds from game pause state in gameloop and hostbridge](../../implemented/bug-fix/2026-12-21-hostbridge-pause-hold.md).
 - `mute` holds exactly one `sound.Mixer.Suspend` until `unmute`, so repeated mutes and a second unmute are harmless and a game-side suspension such as a cutscene keeps its own hold.
 
 Game to host, delivered in the order made:
