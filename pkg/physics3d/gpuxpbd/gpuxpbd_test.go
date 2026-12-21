@@ -30,6 +30,7 @@ func buildTestCloth(cols, rows int) (*physics3d.SoftWorld, physics3d.ClothGrid) 
 		BendCompliance:    0.5,
 		PinTopLeft:        true,
 		PinTopRight:       true,
+		Friction:          0.6,
 	})
 	return sw, grid
 }
@@ -76,6 +77,10 @@ func TestGPUSoftSimClothComputeAndColliders(t *testing.T) {
 	}
 
 	sw, grid := buildTestCloth(6, 6)
+	// Shift one bending RestAngle outside (-pi, pi] to verify encodeBendings normalization.
+	if len(sw.Bendings) > 0 {
+		sw.Bendings[0].RestAngle = float32(2 * math.Pi)
+	}
 	tris := grid.Triangles()
 	uvs := make([][2]float32, len(sw.Particles))
 	for r := 0; r <= grid.Rows; r++ {
@@ -113,10 +118,26 @@ func TestGPUSoftSimClothComputeAndColliders(t *testing.T) {
 	}
 
 	const dt = time.Second / 60
-	for range 30 {
+	for range 20 {
 		enc := dev.BeginEncoder()
 		if err := sim.Step(enc, dt); err != nil {
 			t.Fatalf("Step: %v", err)
+		}
+		dev.Submit(enc.Finish())
+	}
+
+	// Dynamically raise floor plane and adjust sphere via SetPlaneColliders/SetSphereColliders.
+	sphereCenter = physics3d.Vec3{X: 0, Y: 1.1, Z: 0}
+	sim.SetSphereColliders([]gpuxpbd.SphereCollider{
+		{Center: sphereCenter, Radius: sphereRadius, Friction: 0.35},
+	})
+	sim.SetPlaneColliders([]gpuxpbd.PlaneCollider{
+		{Normal: physics3d.Vec3{Y: 1}, Offset: 0.2, Friction: 0.4},
+	})
+	for range 15 {
+		enc := dev.BeginEncoder()
+		if err := sim.Step(enc, dt); err != nil {
+			t.Fatalf("Step after collider update: %v", err)
 		}
 		dev.Submit(enc.Finish())
 	}
@@ -139,7 +160,7 @@ func TestGPUSoftSimClothComputeAndColliders(t *testing.T) {
 		t.Fatalf("unexpected top-left UV (%v, %v)", tlU, tlV)
 	}
 
-	// Free bottom corners must drop under gravity while staying above floor & outside sphere.
+	// Free bottom corners must drop under gravity while staying above raised floor & outside sphere.
 	blPos, _, _, _ := readVertex(raw, grid.Index(0, grid.Rows))
 	if blPos.Y >= 2.0 {
 		t.Fatalf("unpinned bottom-left did not drape under gravity: %+v", blPos)
@@ -149,8 +170,8 @@ func TestGPUSoftSimClothComputeAndColliders(t *testing.T) {
 		if math.IsNaN(float64(pos.X)) || math.IsNaN(float64(pos.Y)) || math.IsNaN(float64(pos.Z)) {
 			t.Fatalf("particle %d has NaN position: %+v", i, pos)
 		}
-		if pos.Y < -1e-2 {
-			t.Fatalf("particle %d penetrated floor plane: %+v", i, pos)
+		if pos.Y < 0.18 {
+			t.Fatalf("particle %d penetrated raised floor plane (offset=0.2): %+v", i, pos)
 		}
 		if d := pos.Dist(sphereCenter); d < sphereRadius-0.02 {
 			t.Fatalf("particle %d penetrated sphere collider: dist=%.4f < %.2f", i, d, sphereRadius)
@@ -161,7 +182,7 @@ func TestGPUSoftSimClothComputeAndColliders(t *testing.T) {
 		}
 	}
 
-	// Idempotent Close().
+	// Idempotent Close() and Step after Close().
 	if err := sim.Close(); err != nil {
 		t.Fatalf("first Close: %v", err)
 	}
@@ -171,14 +192,20 @@ func TestGPUSoftSimClothComputeAndColliders(t *testing.T) {
 	if sim.VertexBuffer() != nil {
 		t.Fatal("VertexBuffer must be nil after Close")
 	}
+	enc := dev.BeginEncoder()
+	if err := sim.Step(enc, dt); !errors.Is(err, gpu.ErrDeviceLost) {
+		t.Fatalf("Step after Close = %v, want ErrDeviceLost", err)
+	}
+	_ = enc.Finish()
+
 	var nilSim *gpuxpbd.GPUSoftSim
 	if err := nilSim.Close(); err != nil {
 		t.Fatalf("nil Close: %v", err)
 	}
 }
 
-func TestGPUSoftSimCPUFallbackWhenComputeUnavailable(t *testing.T) {
-	// Case 1: Non-compute GPU device (e.g. WebGL 2 / GLES 3.0 profile).
+func TestGPUSoftSimCPUFallbackCollidersAndFriction(t *testing.T) {
+	// Case 1: Non-compute GPU device (e.g. WebGL 2 / GLES 3.0 profile) with both sphere and plane colliders.
 	noCompute := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{Texture3D: true})
 	defer noCompute.Close()
 	dev := noCompute.Device()
@@ -187,10 +214,15 @@ func TestGPUSoftSimCPUFallbackWhenComputeUnavailable(t *testing.T) {
 	}
 
 	sw, grid := buildTestCloth(4, 4)
+	sphereCenter := physics3d.Vec3{X: 0, Y: 1.0, Z: 0}
+	sphereRadius := float32(0.75)
 	sim, err := gpuxpbd.NewGPUSoftSim(nil, dev, sw, gpuxpbd.Options{
 		Triangles: grid.Triangles(),
+		SphereColliders: []gpuxpbd.SphereCollider{
+			{Center: sphereCenter, Radius: sphereRadius, Friction: 0.5},
+		},
 		PlaneColliders: []gpuxpbd.PlaneCollider{
-			{Normal: physics3d.Vec3{Y: 1}, Offset: 0},
+			{Normal: physics3d.Vec3{Y: 1}, Offset: 0.4, Friction: 0.5},
 		},
 	})
 	if err != nil {
@@ -198,43 +230,92 @@ func TestGPUSoftSimCPUFallbackWhenComputeUnavailable(t *testing.T) {
 	}
 	defer sim.Close()
 
-	if sim.UsesGPU() {
-		t.Fatal("expected UsesGPU() == false on non-compute device")
-	}
-	if sim.CPUWorld() == nil {
-		t.Fatal("expected non-nil CPUWorld on fallback")
-	}
-	if sim.VertexBuffer() == nil {
-		t.Fatal("expected non-nil VertexBuffer uploaded on non-compute device")
+	if sim.UsesGPU() || sim.CPUWorld() == nil || sim.VertexBuffer() == nil {
+		t.Fatal("expected CPU fallback with valid CPUWorld and VertexBuffer")
 	}
 	if err := sim.Simulate(nil, time.Second/60); !errors.Is(err, gpu.ErrUnsupported) {
 		t.Fatalf("Simulate on CPU fallback = %v, want ErrUnsupported", err)
 	}
 
-	for range 20 {
+	for range 30 {
 		if err := sim.Step(nil, time.Second/60); err != nil {
 			t.Fatalf("CPU fallback Step: %v", err)
 		}
 	}
-	blPos, blNorm, _, _ := readVertex(sim.CPUVertices(), grid.Index(0, grid.Rows))
-	if blPos.Y >= 2.0 {
-		t.Fatalf("CPU fallback cloth did not fall under gravity: %+v", blPos)
+	for i := range len(sw.Particles) {
+		pos, norm, _, _ := readVertex(sim.CPUVertices(), i)
+		if pos.Y < 0.39 {
+			t.Fatalf("CPU fallback particle %d penetrated plane (offset=0.4): %+v", i, pos)
+		}
+		if d := pos.Dist(sphereCenter); d < sphereRadius-0.02 {
+			t.Fatalf("CPU fallback particle %d penetrated sphere: dist=%.4f < %.2f", i, d, sphereRadius)
+		}
+		if math.Abs(float64(norm.Len()-1)) > 1e-3 {
+			t.Fatalf("CPU fallback normal %d not unit length: %+v", i, norm)
+		}
 	}
-	if math.Abs(float64(blNorm.Len()-1)) > 1e-3 {
-		t.Fatalf("CPU fallback normal not unit length: %+v", blNorm)
-	}
-	// Verify vertex buffer is valid on the non-compute device (uploaded via WriteBuffer).
 	if !sim.VertexBuffer().Valid() {
 		t.Fatal("fallback VertexBuffer is not valid")
 	}
 
-	// Case 2: Nil device (pure headless CPU fallback).
+	// Verify SetPlaneColliders and SetSphereColliders take effect on CPU fallback too.
+	sim.SetPlaneColliders([]gpuxpbd.PlaneCollider{{Normal: physics3d.Vec3{Y: 1}, Offset: 0.9, Friction: 0.5}})
+	sim.SetSphereColliders(nil)
+	for range 10 {
+		if err := sim.Step(nil, time.Second/60); err != nil {
+			t.Fatalf("CPU fallback Step after SetPlaneColliders: %v", err)
+		}
+	}
+	for i := range len(sw.Particles) {
+		pos, _, _, _ := readVertex(sim.CPUVertices(), i)
+		if pos.Y < 0.89 {
+			t.Fatalf("CPU fallback particle %d below updated plane (offset=0.9): %+v", i, pos)
+		}
+	}
+
+	// Case 2: Verify Coulomb tangential friction on CPU fallback visibly slows sliding particles.
+	runSlide := func(planeFriction float32) float32 {
+		swSlide := physics3d.NewSoftWorld()
+		swSlide.Substeps = 4
+		swSlide.Iterations = 2
+		swSlide.Damping = 0
+		swSlide.AddParticle(physics3d.Particle{
+			Pos:      physics3d.Vec3{X: 0, Y: 0.05, Z: 0},
+			PrevPos:  physics3d.Vec3{X: 0, Y: 0.05, Z: 0},
+			Vel:      physics3d.Vec3{X: 3.0, Y: 0, Z: 0},
+			InvMass:  1,
+			Radius:   0.05,
+			Friction: 0.9,
+		})
+		s, err := gpuxpbd.NewGPUSoftSim(nil, nil, swSlide, gpuxpbd.Options{
+			PlaneColliders: []gpuxpbd.PlaneCollider{
+				{Normal: physics3d.Vec3{Y: 1}, Offset: 0, Friction: planeFriction},
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewGPUSoftSim slide: %v", err)
+		}
+		defer s.Close()
+		for range 30 {
+			if err := s.Step(nil, time.Second/60); err != nil {
+				t.Fatalf("slide Step: %v", err)
+			}
+		}
+		pos, _, _, _ := readVertex(s.CPUVertices(), 0)
+		return pos.X
+	}
+	xNoFric := runSlide(0)
+	xHighFric := runSlide(0.9)
+	if !(xHighFric < xNoFric-0.3) {
+		t.Fatalf("expected CPU fallback plane friction to brake sliding: xNoFric=%.4f xHighFric=%.4f", xNoFric, xHighFric)
+	}
+
+	// Case 3: Nil device headless CPU fallback & Step after Close.
 	sw2, grid2 := buildTestCloth(3, 3)
 	headless, err := gpuxpbd.NewGPUSoftSim(nil, nil, sw2, gpuxpbd.Options{Triangles: grid2.Triangles()})
 	if err != nil {
 		t.Fatalf("NewGPUSoftSim(nil): %v", err)
 	}
-	defer headless.Close()
 	if headless.UsesGPU() || headless.VertexBuffer() != nil {
 		t.Fatal("nil device should run pure CPU fallback without GPU buffer")
 	}
@@ -243,14 +324,10 @@ func TestGPUSoftSimCPUFallbackWhenComputeUnavailable(t *testing.T) {
 			t.Fatalf("headless Step: %v", err)
 		}
 	}
-	pos, _, _, _ := readVertex(headless.CPUVertices(), grid2.Index(0, grid2.Rows))
-	if pos.Y >= 2.18 {
-		t.Fatalf("headless fallback did not simulate: %+v", pos)
+	if err := headless.Close(); err != nil || headless.Close() != nil {
+		t.Fatal("headless idempotent Close failed")
 	}
-	if err := headless.Close(); err != nil {
-		t.Fatalf("headless Close: %v", err)
-	}
-	if err := headless.Close(); err != nil {
-		t.Fatalf("headless second Close: %v", err)
+	if err := headless.Step(nil, time.Second/60); !errors.Is(err, gpu.ErrDeviceLost) {
+		t.Fatalf("headless Step after Close = %v, want ErrDeviceLost", err)
 	}
 }

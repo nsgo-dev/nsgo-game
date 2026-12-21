@@ -371,7 +371,8 @@ func (d *Domain) beginStepWorkers() {
 	}
 	var workers int
 	if d.Workers > 1 {
-		workers = min(d.Workers, d.nz)
+		maxW := max(64, runtime.GOMAXPROCS(0)*2)
+		workers = min(d.Workers, maxW, d.nz)
 	} else {
 		workers = runtime.GOMAXPROCS(0)
 		if d.n < parallelCellThreshold || workers <= 1 {

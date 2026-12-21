@@ -1,10 +1,11 @@
 package gpufluid
 
 // WGSL compute shaders for GPUDomain (3D Eulerian smoke/fire solver).
-// Each entry point is compiled in its own module (gpuDomainCommonWGSL + entry)
-// because NSGo's WGSL compiler lowers only the first @compute entry point per module.
+// Each compute pass is compiled with only the bind group declarations required
+// by its stage (sim or pack) so every pipeline binds at most 8 storage buffers
+// (matching WebGPU, D3D11 cs_5_0, and OpenGL 4.3 limits).
 
-const gpuDomainCommonWGSL = `struct FluidParams {
+const gpuDomainTypesWGSL = `struct FluidParams {
 	dims: vec4<u32>,            // x = nx, y = ny, z = nz, w = boundary (0=closed, 1=open)
 	size_dt: vec4<f32>,         // xyz = domain size, w = subDt
 	inv_h: vec4<f32>,           // xyz = invDx, invDy, invDz, w = vorticity
@@ -23,20 +24,26 @@ struct GPUSource {
 	temp_fuel: vec4<f32>,       // x = temperature, y = fuel, z = shape (0=sphere, 1=box), w = mode (0=add, 1=replace)
 }
 
-@group(0) @binding(0) var<uniform> params: FluidParams;
-@group(0) @binding(1) var<storage, read_write> vel_in: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read_write> vel_out: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read_write> scalar_in: array<vec4<f32>>;
-@group(0) @binding(4) var<storage, read_write> scalar_out: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read_write> div_buf: array<f32>;
-@group(0) @binding(6) var<storage, read_write> press_in: array<f32>;
-@group(0) @binding(7) var<storage, read_write> press_out: array<f32>;
-@group(0) @binding(8) var<storage, read> sources: array<GPUSource>;
-@group(0) @binding(9) var<storage, read_write> pack_out: array<u32>;
+struct SourceBlock {
+	items: array<GPUSource, 16>,
+}
 
 fn cell_idx(x: u32, y: u32, z: u32) -> u32 {
 	return x + params.dims.x * (y + params.dims.y * z);
 }
+`
+
+// Simulation stage bindings: 2 uniform buffers + 7 storage buffers (<= 8).
+const gpuDomainSimBindingsWGSL = gpuDomainTypesWGSL + `
+@group(0) @binding(0) var<uniform> params: FluidParams;
+@group(0) @binding(1) var<uniform> sources: SourceBlock;
+@group(0) @binding(2) var<storage, read_write> vel_in: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> vel_out: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read_write> scalar_in: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> scalar_out: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read_write> div_buf: array<f32>;
+@group(0) @binding(7) var<storage, read_write> press_in: array<f32>;
+@group(0) @binding(8) var<storage, read_write> press_out: array<f32>;
 
 fn sample_vel_in(fx: f32, fy: f32, fz: f32) -> vec3<f32> {
 	let nx = params.dims.x;
@@ -134,6 +141,46 @@ fn source_falloff(shape: f32, q: vec3<f32>) -> f32 {
 	let t = clamp((1.0 - r2) * 1.5625, 0.0, 1.0);
 	return t * t * (3.0 - 2.0 * t);
 }
+`
+
+// Volume packing stage bindings: 1 uniform buffer + 2 storage buffers (1 ro, 1 rw).
+const gpuDomainPackBindingsWGSL = gpuDomainTypesWGSL + `
+@group(0) @binding(0) var<uniform> params: FluidParams;
+@group(0) @binding(1) var<storage, read> scalar_in: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> pack_out: array<u32>;
+
+fn sample_scalar_in(fx: f32, fy: f32, fz: f32) -> vec4<f32> {
+	let nx = params.dims.x;
+	let ny = params.dims.y;
+	let nz = params.dims.z;
+	let cx = clamp(fx, 0.0, f32(nx - 1u));
+	let cy = clamp(fy, 0.0, f32(ny - 1u));
+	let cz = clamp(fz, 0.0, f32(nz - 1u));
+	let x0 = u32(floor(cx));
+	let y0 = u32(floor(cy));
+	let z0 = u32(floor(cz));
+	let x1 = min(x0 + 1u, nx - 1u);
+	let y1 = min(y0 + 1u, ny - 1u);
+	let z1 = min(z0 + 1u, nz - 1u);
+	let tx = cx - f32(x0);
+	let ty = cy - f32(y0);
+	let tz = cz - f32(z0);
+
+	let c000 = scalar_in[cell_idx(x0, y0, z0)];
+	let c100 = scalar_in[cell_idx(x1, y0, z0)];
+	let c010 = scalar_in[cell_idx(x0, y1, z0)];
+	let c110 = scalar_in[cell_idx(x1, y1, z0)];
+	let c001 = scalar_in[cell_idx(x0, y0, z1)];
+	let c101 = scalar_in[cell_idx(x1, y0, z1)];
+	let c011 = scalar_in[cell_idx(x0, y1, z1)];
+	let c111 = scalar_in[cell_idx(x1, y1, z1)];
+
+	let c00 = mix(c000, c100, tx);
+	let c10 = mix(c010, c110, tx);
+	let c01 = mix(c001, c101, tx);
+	let c11 = mix(c011, c111, tx);
+	return mix(mix(c00, c10, ty), mix(c01, c11, ty), tz);
+}
 
 fn f32_to_f16(v: f32) -> u32 {
 	let bits = bitcast<u32>(v);
@@ -207,7 +254,7 @@ fn advect_vel_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let vel_alpha = vel_rate / (1.0 + vel_rate);
 
 	for (var s = 0u; s < params.pack.y; s = s + 1u) {
-		let src = sources[s];
+		let src = sources.items[s];
 		let q = src.m0.xyz * p_dom.x + src.m1.xyz * p_dom.y + src.m2.xyz * p_dom.z + src.m3.xyz;
 		let falloff = source_falloff(src.temp_fuel.z, q);
 		if (falloff <= 0.0) {
@@ -475,7 +522,8 @@ fn pack_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
 			let ds = length(ds_vec);
 			var tau = 0.5 * sc.x * ext * ds;
 			var p = vec3<f32>(f32(gid.x), f32(gid.y), f32(gid.z));
-			for (var s = 0u; s < 16u; s = s + 1u) {
+			let max_steps = min(max(nx, max(ny, nz)), 64u);
+			for (var s = 0u; s < max_steps; s = s + 1u) {
 				p = p + step_cells;
 				if (p.x < 0.0 || p.x > f32(nx - 1u) || p.y < 0.0 || p.y > f32(ny - 1u) || p.z < 0.0 || p.z > f32(nz - 1u)) {
 					break;

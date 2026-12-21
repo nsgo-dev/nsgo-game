@@ -29,7 +29,7 @@ func (d *LiquidDomain) activeWorkers() int {
 	if d.Workers <= 1 || runtime.GOARCH == "wasm" {
 		return 1
 	}
-	return d.Workers
+	return min(d.Workers, max(64, runtime.GOMAXPROCS(0)*2))
 }
 
 func (d *LiquidDomain) runParallelRange(total int, fn func(lo, hi int)) {

@@ -181,7 +181,7 @@ func TestSoftWorldParallelBitIdentical(t *testing.T) {
 	}
 
 	r1 := run(1)
-	for _, w := range []int{2, 4} {
+	for _, w := range []int{2, 4, 8} {
 		rw := run(w)
 		if r1.checksum != rw.checksum {
 			t.Fatalf("SoftWorld checksum mismatch: Workers=1 -> %#016x, Workers=%d -> %#016x", r1.checksum, w, rw.checksum)
@@ -216,6 +216,89 @@ func TestSoftWorldParallelBitIdentical(t *testing.T) {
 			math.Float32bits(r1.crate.Pos.Z) != math.Float32bits(rw.crate.Pos.Z) ||
 			math.Float32bits(r1.crate.Rot.W) != math.Float32bits(rw.crate.Rot.W) {
 			t.Fatalf("Workers=%d attached crate diverged: %+v vs %+v", w, r1.crate, rw.crate)
+		}
+	}
+}
+
+func TestSoftWorldParallelMultiAttachmentAndMeshHeightfield(t *testing.T) {
+	run := func(workers int) (uint64, physics3d.Body) {
+		world := physics3d.NewWorld()
+		// Static triangle mesh ramp under the cloth.
+		ramp := physics3d.NewTriMeshCollider(
+			[]physics3d.Vec3{
+				{X: -3, Y: 0.2, Z: -3},
+				{X: 3, Y: 0.2, Z: -3},
+				{X: 3, Y: 0.8, Z: 3},
+				{X: -3, Y: 0.8, Z: 3},
+			},
+			[]uint32{0, 2, 1, 0, 3, 2},
+		)
+		world.AddTriMesh(ramp)
+
+		// Static heightfield beside the ramp.
+		heights := make([]float32, 5*5)
+		for rz := range 5 {
+			for cx := range 5 {
+				heights[rz*5+cx] = 0.1 * float32(cx+rz)
+			}
+		}
+		hf := physics3d.NewHeightfieldCollider(5, 5, 0.8, physics3d.Vec3{X: 3.5, Y: 0, Z: -1.6}, heights)
+		world.AddHeightfield(hf)
+
+		// Single dynamic rigid body with MULTIPLE cloth/rope particles attached to it.
+		bar := world.AddBody(physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1.0, Y: 0.12, Z: 0.12}}),
+			physics3d.Vec3{X: 0, Y: 1.6, Z: 0},
+			3.0,
+		))
+
+		sw := physics3d.NewSoftWorld()
+		sw.World = world
+		sw.Workers = workers
+		sw.Damping = 0.03
+
+		cloth := sw.AddCloth(physics3d.ClothConfig{
+			Origin:         physics3d.Vec3{X: -1.0, Y: 2.6, Z: -0.6},
+			Width:          2.0,
+			Height:         1.2,
+			Cols:           8,
+			Rows:           6,
+			TotalMass:      1.0,
+			ParticleRadius: 0.04,
+			PinTopLeft:     true,
+			PinTopRight:    true,
+			Friction:       0.4,
+		})
+		// Attach 4 bottom-edge particles to the SAME dynamic body at distinct local offsets.
+		for _, col := range []int{0, 2, 5, 8} {
+			lx := -1.0 + 2.0*float32(col)/8.0
+			sw.AttachBody(cloth.Index(col, cloth.Rows), bar, physics3d.Vec3{X: lx, Y: 0.12}, 0)
+		}
+		// Soft box dropping onto the heightfield.
+		sw.AddSoftBox(physics3d.SoftBoxConfig{
+			Center:      physics3d.Vec3{X: 5.0, Y: 1.8, Z: 0},
+			HalfExtents: physics3d.Vec3{X: 0.3, Y: 0.3, Z: 0.3},
+		})
+
+		const dt = time.Second / 60
+		for range 40 {
+			world.Step(dt)
+			sw.Step(dt)
+		}
+		return sw.Checksum(), *bar
+	}
+
+	c1, b1 := run(1)
+	for _, w := range []int{2, 4, 8} {
+		cw, bw := run(w)
+		if c1 != cw {
+			t.Fatalf("multi-attach/mesh/hf checksum mismatch: Workers=1 -> %#016x, Workers=%d -> %#016x", c1, w, cw)
+		}
+		if math.Float32bits(b1.Pos.X) != math.Float32bits(bw.Pos.X) ||
+			math.Float32bits(b1.Pos.Y) != math.Float32bits(bw.Pos.Y) ||
+			math.Float32bits(b1.Pos.Z) != math.Float32bits(bw.Pos.Z) ||
+			math.Float32bits(b1.Rot.W) != math.Float32bits(bw.Rot.W) {
+			t.Fatalf("Workers=%d shared dynamic body diverged: %+v vs %+v", w, b1, bw)
 		}
 	}
 }

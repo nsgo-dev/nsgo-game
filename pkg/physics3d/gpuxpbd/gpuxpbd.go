@@ -22,7 +22,8 @@ const (
 	// MaxPlaneColliders is the maximum number of analytic plane colliders evaluated per step.
 	MaxPlaneColliders = 8
 
-	workgroupSize = 64
+	workgroupSize          = 64
+	defaultMaxWorkgroupDim = 65535
 
 	particleStride    = 64
 	distStride        = 32
@@ -64,8 +65,10 @@ type Options struct {
 	PlaneColliders []PlaneCollider
 }
 
-// VertexBufferLayout returns the gpu.VertexBufferLayout matching VertexBuffer:
+// VertexBufferLayout returns the default gpu.VertexBufferLayout matching VertexBuffer:
 // location 0 = float32x3 position (offset 0), location 1 = float32x3 unit normal (offset 16).
+// Callers reading the optional UVs packed into pos_u.w (offset 12) and norm_v.w (offset 28)
+// can instead bind gpu.VertexFloat32x4 at offsets 0 and 16 with Stride = VertexStride.
 func VertexBufferLayout() gpu.VertexBufferLayout {
 	return gpu.VertexBufferLayout{
 		Stride:   VertexStride,
@@ -80,6 +83,10 @@ func VertexBufferLayout() gpu.VertexBufferLayout {
 // GPUSoftSim simulates a physics3d.SoftWorld on the GPU using graph-colored
 // WGSL compute passes, writing positions and smooth vertex normals directly
 // into a renderable GPU vertex buffer with zero per-frame CPU readbacks.
+// Both GPU and CPU fallback paths solve particles, distance/tether constraints,
+// dihedral bending constraints, and analytic sphere/plane colliders with
+// Coulomb friction; tetrahedral volume constraints and SoftWorld.World rigid-body
+// contacts or attachments are not simulated by GPUSoftSim.
 // When dev is nil or dev.SupportsCompute() is false, it falls back seamlessly
 // to a CPU physics3d.SoftWorld.
 type GPUSoftSim struct {
@@ -87,16 +94,17 @@ type GPUSoftSim struct {
 	dev   *gpu.Device
 	label string
 
-	gpuActive  bool
-	nParticles int
-	nDist      int
-	nBend      int
-	nTris      int
-	substeps   int
-	iterations int
-	gravity    physics3d.Vec3
-	wind       physics3d.Vec3
-	damping    float32
+	gpuActive           bool
+	maxWorkgroupsPerDim uint32
+	nParticles          int
+	nDist               int
+	nBend               int
+	nTris               int
+	substeps            int
+	iterations          int
+	gravity             physics3d.Vec3
+	wind                physics3d.Vec3
+	damping             float32
 
 	triangles [][3]int
 	uvs       [][2]float32
@@ -116,16 +124,18 @@ type GPUSoftSim struct {
 	distBatches []physics3d.ConstraintColorBatch
 	bendBatches []physics3d.ConstraintColorBatch
 
-	mainLayout  *gpu.BindGroupLayout
-	batchLayout *gpu.BindGroupLayout
-	pipePredict *gpu.ComputePipeline
-	pipeZero    *gpu.ComputePipeline
-	pipeDist    *gpu.ComputePipeline
-	pipeBend    *gpu.ComputePipeline
-	pipeCollide *gpu.ComputePipeline
-	pipeVel     *gpu.ComputePipeline
-	pipeFaceN   *gpu.ComputePipeline
-	pipePack    *gpu.ComputePipeline
+	simLayout        *gpu.BindGroupLayout
+	constraintLayout *gpu.BindGroupLayout
+	meshLayout       *gpu.BindGroupLayout
+	batchLayout      *gpu.BindGroupLayout
+	pipePredict      *gpu.ComputePipeline
+	pipeZero         *gpu.ComputePipeline
+	pipeDist         *gpu.ComputePipeline
+	pipeBend         *gpu.ComputePipeline
+	pipeCollide      *gpu.ComputePipeline
+	pipeVel          *gpu.ComputePipeline
+	pipeFaceN        *gpu.ComputePipeline
+	pipePack         *gpu.ComputePipeline
 
 	simParamsBuf *gpu.Buffer
 	colliderBuf  *gpu.Buffer
@@ -140,16 +150,70 @@ type GPUSoftSim struct {
 	vertTriBuf   *gpu.Buffer
 	batchBuf     *gpu.Buffer
 
-	mainGroup       *gpu.BindGroup
+	simGroup        *gpu.BindGroup
+	constraintGroup *gpu.BindGroup
+	meshGroup       *gpu.BindGroup
 	distBatchGroups []*gpu.BindGroup
 	bendBatchGroups []*gpu.BindGroup
 
 	closed bool
 }
 
+func simLayoutDesc(label string) gpu.BindGroupLayoutDesc {
+	return gpu.BindGroupLayoutDesc{
+		Label: label + " sim layout",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+		},
+	}
+}
+
+func constraintLayoutDesc(label string) gpu.BindGroupLayoutDesc {
+	return gpu.BindGroupLayoutDesc{
+		Label: label + " constraint layout",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+		},
+	}
+}
+
+func meshLayoutDesc(label string) gpu.BindGroupLayoutDesc {
+	return gpu.BindGroupLayoutDesc{
+		Label: label + " mesh layout",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+		},
+	}
+}
+
+func batchLayoutDesc(label string) gpu.BindGroupLayoutDesc {
+	return gpu.BindGroupLayoutDesc{
+		Label: label + " batch layout",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+		},
+	}
+}
+
 // NewGPUSoftSim creates a GPUSoftSim initialized from sw. When dev is non-nil
 // and dev.SupportsCompute() is true, simulation runs in WGSL compute shaders;
 // otherwise NewGPUSoftSim falls back cleanly to CPU simulation.
+// Both GPU and CPU fallback paths solve particles, Distances, Bendings, and
+// analytic SphereColliders/PlaneColliders; Volumes and SoftWorld.World rigid-body
+// collisions/attachments are omitted on both paths for consistent behavior.
 func NewGPUSoftSim(cx *core.Scope, dev *gpu.Device, sw *physics3d.SoftWorld, opts Options) (*GPUSoftSim, error) {
 	if sw == nil || len(sw.Particles) == 0 {
 		return nil, fmt.Errorf("%w: SoftWorld must contain at least one particle", ErrInvalidConfig)
@@ -175,22 +239,26 @@ func NewGPUSoftSim(cx *core.Scope, dev *gpu.Device, sw *physics3d.SoftWorld, opt
 	}
 
 	s := &GPUSoftSim{
-		cx:         cx,
-		dev:        dev,
-		label:      label,
-		nParticles: n,
-		substeps:   substeps,
-		iterations: iters,
-		gravity:    sw.Gravity,
-		wind:       sw.Wind,
-		damping:    sw.Damping,
-		triangles:  tris,
-		nTris:      len(tris),
-		uvs:        uvs,
+		cx:                  cx,
+		dev:                 dev,
+		label:               label,
+		maxWorkgroupsPerDim: defaultMaxWorkgroupDim,
+		nParticles:          n,
+		substeps:            substeps,
+		iterations:          iters,
+		gravity:             sw.Gravity,
+		wind:                sw.Wind,
+		damping:             sw.Damping,
+		triangles:           tris,
+		nTris:               len(tris),
+		uvs:                 uvs,
 	}
 	s.setCollidersInternal(opts.SphereColliders, opts.PlaneColliders)
 
 	if dev != nil && dev.SupportsCompute() {
+		if lim := dev.Limits().MaxComputeWorkgroupsPerDim; lim > 0 {
+			s.maxWorkgroupsPerDim = lim
+		}
 		s.gpuActive = true
 		if err := s.initGPU(sw); err != nil {
 			_ = s.Close()
@@ -200,7 +268,7 @@ func NewGPUSoftSim(cx *core.Scope, dev *gpu.Device, sw *physics3d.SoftWorld, opt
 	}
 
 	// Automatic CPU fallback when dev is nil or lacks compute shader support.
-	s.cpuWorld = cloneSoftWorldForCPU(sw)
+	s.cpuWorld = cloneSoftWorldForCPU(sw, substeps, iters)
 	s.cpuNormals = make([]physics3d.Vec3, n)
 	s.cpuVertBytes = make([]byte, n*VertexStride)
 	s.packCPUVertices()
@@ -329,31 +397,16 @@ func (s *GPUSoftSim) initGPU(sw *physics3d.SoftWorld) error {
 	s.nDist = len(distCol.Order)
 	s.nBend = len(bendCol.Order)
 
-	if s.mainLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-		Label: s.label + " main layout",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
-			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-			{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-			{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
-			{Binding: 7, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 8, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-			{Binding: 9, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 10, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-			{Binding: 11, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-		},
-	}); err != nil {
+	if s.simLayout, err = dev.CreateBindGroupLayoutDesc(cx, simLayoutDesc(s.label)); err != nil {
 		return err
 	}
-	if s.batchLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-		Label: s.label + " batch layout",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
-		},
-	}); err != nil {
+	if s.constraintLayout, err = dev.CreateBindGroupLayoutDesc(cx, constraintLayoutDesc(s.label)); err != nil {
+		return err
+	}
+	if s.meshLayout, err = dev.CreateBindGroupLayoutDesc(cx, meshLayoutDesc(s.label)); err != nil {
+		return err
+	}
+	if s.batchLayout, err = dev.CreateBindGroupLayoutDesc(cx, batchLayoutDesc(s.label)); err != nil {
 		return err
 	}
 
@@ -364,14 +417,14 @@ func (s *GPUSoftSim) initGPU(sw *physics3d.SoftWorld) error {
 		layouts []*gpu.BindGroupLayout
 	}
 	specs := []pipeSpec{
-		{&s.pipePredict, "predict", xpbdCommonWGSL + "\n" + xpbdPredictWGSL, []*gpu.BindGroupLayout{s.mainLayout}},
-		{&s.pipeZero, "zero_lambda", xpbdCommonWGSL + "\n" + xpbdZeroLambdaWGSL, []*gpu.BindGroupLayout{s.mainLayout}},
-		{&s.pipeDist, "solve_distance", xpbdCommonWGSL + "\n" + xpbdSolveDistWGSL, []*gpu.BindGroupLayout{s.mainLayout, s.batchLayout}},
-		{&s.pipeBend, "solve_bending", xpbdCommonWGSL + "\n" + xpbdSolveBendWGSL, []*gpu.BindGroupLayout{s.mainLayout, s.batchLayout}},
-		{&s.pipeCollide, "collide", xpbdCommonWGSL + "\n" + xpbdCollideWGSL, []*gpu.BindGroupLayout{s.mainLayout}},
-		{&s.pipeVel, "update_vel", xpbdCommonWGSL + "\n" + xpbdUpdateVelWGSL, []*gpu.BindGroupLayout{s.mainLayout}},
-		{&s.pipeFaceN, "face_normals_pass", xpbdCommonWGSL + "\n" + xpbdFaceNormalsWGSL, []*gpu.BindGroupLayout{s.mainLayout}},
-		{&s.pipePack, "pack_vertices", xpbdCommonWGSL + "\n" + xpbdPackVerticesWGSL, []*gpu.BindGroupLayout{s.mainLayout}},
+		{&s.pipePredict, "predict", xpbdSimBindingsWGSL + "\n" + xpbdPredictWGSL, []*gpu.BindGroupLayout{s.simLayout}},
+		{&s.pipeZero, "zero_lambda", xpbdConstraintBindingsWGSL + "\n" + xpbdZeroLambdaWGSL, []*gpu.BindGroupLayout{s.constraintLayout}},
+		{&s.pipeDist, "solve_distance", xpbdConstraintBindingsWGSL + "\n" + xpbdSolveDistWGSL, []*gpu.BindGroupLayout{s.constraintLayout, s.batchLayout}},
+		{&s.pipeBend, "solve_bending", xpbdConstraintBindingsWGSL + "\n" + xpbdSolveBendWGSL, []*gpu.BindGroupLayout{s.constraintLayout, s.batchLayout}},
+		{&s.pipeCollide, "collide", xpbdSimBindingsWGSL + "\n" + xpbdCollideWGSL, []*gpu.BindGroupLayout{s.simLayout}},
+		{&s.pipeVel, "update_vel", xpbdSimBindingsWGSL + "\n" + xpbdUpdateVelWGSL, []*gpu.BindGroupLayout{s.simLayout}},
+		{&s.pipeFaceN, "face_normals_pass", xpbdMeshBindingsWGSL + "\n" + xpbdFaceNormalsWGSL, []*gpu.BindGroupLayout{s.meshLayout}},
+		{&s.pipePack, "pack_vertices", xpbdMeshBindingsWGSL + "\n" + xpbdPackVerticesWGSL, []*gpu.BindGroupLayout{s.meshLayout}},
 	}
 	for _, sp := range specs {
 		mod, err := gpu.CompileWGSL(sp.src)
@@ -485,9 +538,20 @@ func (s *GPUSoftSim) initGPU(sw *physics3d.SoftWorld) error {
 		return err
 	}
 
-	if s.mainGroup, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
-		Label:  s.label + " main group",
-		Layout: s.mainLayout,
+	if s.simGroup, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+		Label:  s.label + " sim group",
+		Layout: s.simLayout,
+		Entries: []gpu.BindGroupEntry{
+			{Binding: 0, Buffer: s.simParamsBuf, Size: simParamsSize},
+			{Binding: 1, Buffer: s.particleBuf},
+			{Binding: 2, Buffer: s.colliderBuf, Size: colliderDataBytes},
+		},
+	}); err != nil {
+		return err
+	}
+	if s.constraintGroup, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+		Label:  s.label + " constraint group",
+		Layout: s.constraintLayout,
 		Entries: []gpu.BindGroupEntry{
 			{Binding: 0, Buffer: s.simParamsBuf, Size: simParamsSize},
 			{Binding: 1, Buffer: s.particleBuf},
@@ -495,12 +559,21 @@ func (s *GPUSoftSim) initGPU(sw *physics3d.SoftWorld) error {
 			{Binding: 3, Buffer: s.distLamBuf},
 			{Binding: 4, Buffer: s.bendBuf},
 			{Binding: 5, Buffer: s.bendLamBuf},
-			{Binding: 6, Buffer: s.colliderBuf, Size: colliderDataBytes},
-			{Binding: 7, Buffer: s.vertexBuf},
-			{Binding: 8, Buffer: s.triBuf},
-			{Binding: 9, Buffer: s.faceNormBuf},
-			{Binding: 10, Buffer: s.vertOffBuf},
-			{Binding: 11, Buffer: s.vertTriBuf},
+		},
+	}); err != nil {
+		return err
+	}
+	if s.meshGroup, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+		Label:  s.label + " mesh group",
+		Layout: s.meshLayout,
+		Entries: []gpu.BindGroupEntry{
+			{Binding: 0, Buffer: s.simParamsBuf, Size: simParamsSize},
+			{Binding: 1, Buffer: s.particleBuf},
+			{Binding: 2, Buffer: s.vertexBuf},
+			{Binding: 3, Buffer: s.triBuf},
+			{Binding: 4, Buffer: s.faceNormBuf},
+			{Binding: 5, Buffer: s.vertOffBuf},
+			{Binding: 6, Buffer: s.vertTriBuf},
 		},
 	}); err != nil {
 		return err
@@ -570,8 +643,9 @@ func (s *GPUSoftSim) initGPU(sw *physics3d.SoftWorld) error {
 // Step advances the simulation by dt. On compute-capable devices it records all
 // XPBD substeps and vertex-normal packing into enc with zero CPU readbacks.
 // On CPU fallback (when UsesGPU() is false), enc may be nil; Step advances the
-// CPU SoftWorld, recomputes normals, and uploads the vertex buffer if a
-// non-compute gpu.Device was provided.
+// CPU SoftWorld, resolves analytic sphere/plane colliders with friction per
+// substep, recomputes normals, and uploads the vertex buffer if a non-compute
+// gpu.Device was provided.
 func (s *GPUSoftSim) Step(enc *gpu.Encoder, dt time.Duration) error {
 	if s == nil || s.closed {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "gpuxpbd: simulation is closed"}
@@ -619,78 +693,113 @@ func (s *GPUSoftSim) Simulate(pass *gpu.ComputePass, dt time.Duration) error {
 	}
 	s.dev.WriteBuffer(s.simParamsBuf, 0, s.encodeSimParams(h, dampFactor, invH, invHSq))
 
-	pGroups := dispatchGroups(s.nParticles)
+	pWX, pWY := dispatch1DShape(s.nParticles, s.maxWorkgroupsPerDim)
 	lamCount := max(s.nDist, s.nBend)
-	lamGroups := dispatchGroups(lamCount)
+	lamWX, lamWY := dispatch1DShape(lamCount, s.maxWorkgroupsPerDim)
 	hasColliders := len(s.spheres) > 0 || len(s.planes) > 0
 
 	for range s.substeps {
 		pass.SetPipeline(s.pipePredict)
-		pass.SetBindGroup(0, s.mainGroup)
-		pass.Dispatch(pGroups, 1, 1)
+		pass.SetBindGroup(0, s.simGroup)
+		if err := pass.Dispatch(pWX, pWY, 1); err != nil {
+			return err
+		}
 
 		if lamCount > 0 {
 			pass.SetPipeline(s.pipeZero)
-			pass.SetBindGroup(0, s.mainGroup)
-			pass.Dispatch(lamGroups, 1, 1)
+			pass.SetBindGroup(0, s.constraintGroup)
+			if err := pass.Dispatch(lamWX, lamWY, 1); err != nil {
+				return err
+			}
 		}
 
 		for iter := range s.iterations {
 			if len(s.distBatches) > 0 {
 				pass.SetPipeline(s.pipeDist)
-				pass.SetBindGroup(0, s.mainGroup)
+				pass.SetBindGroup(0, s.constraintGroup)
 				for bIdx := range s.distBatches {
 					bi := bIdx
 					if iter&1 == 1 {
 						bi = len(s.distBatches) - 1 - bIdx
 					}
 					cnt := s.distBatches[bi].End - s.distBatches[bi].Start
+					wx, wy := dispatch1DShape(cnt, s.maxWorkgroupsPerDim)
 					pass.SetBindGroup(1, s.distBatchGroups[bi])
-					pass.Dispatch(dispatchGroups(cnt), 1, 1)
+					if err := pass.Dispatch(wx, wy, 1); err != nil {
+						return err
+					}
 				}
 			}
 			if len(s.bendBatches) > 0 {
 				pass.SetPipeline(s.pipeBend)
-				pass.SetBindGroup(0, s.mainGroup)
+				pass.SetBindGroup(0, s.constraintGroup)
 				for bi, batch := range s.bendBatches {
 					cnt := batch.End - batch.Start
+					wx, wy := dispatch1DShape(cnt, s.maxWorkgroupsPerDim)
 					pass.SetBindGroup(1, s.bendBatchGroups[bi])
-					pass.Dispatch(dispatchGroups(cnt), 1, 1)
+					if err := pass.Dispatch(wx, wy, 1); err != nil {
+						return err
+					}
 				}
 			}
 			if hasColliders {
 				pass.SetPipeline(s.pipeCollide)
-				pass.SetBindGroup(0, s.mainGroup)
-				pass.Dispatch(pGroups, 1, 1)
+				pass.SetBindGroup(0, s.simGroup)
+				if err := pass.Dispatch(pWX, pWY, 1); err != nil {
+					return err
+				}
 			}
 		}
 
 		pass.SetPipeline(s.pipeVel)
-		pass.SetBindGroup(0, s.mainGroup)
-		pass.Dispatch(pGroups, 1, 1)
+		pass.SetBindGroup(0, s.simGroup)
+		if err := pass.Dispatch(pWX, pWY, 1); err != nil {
+			return err
+		}
 	}
 
 	if s.nTris > 0 {
+		tWX, tWY := dispatch1DShape(s.nTris, s.maxWorkgroupsPerDim)
 		pass.SetPipeline(s.pipeFaceN)
-		pass.SetBindGroup(0, s.mainGroup)
-		pass.Dispatch(dispatchGroups(s.nTris), 1, 1)
+		pass.SetBindGroup(0, s.meshGroup)
+		if err := pass.Dispatch(tWX, tWY, 1); err != nil {
+			return err
+		}
 	}
 	pass.SetPipeline(s.pipePack)
-	pass.SetBindGroup(0, s.mainGroup)
-	pass.Dispatch(pGroups, 1, 1)
-	return nil
+	pass.SetBindGroup(0, s.meshGroup)
+	return pass.Dispatch(pWX, pWY, 1)
 }
 
 func (s *GPUSoftSim) stepCPU(dt time.Duration) {
 	if s.cpuWorld == nil {
 		return
 	}
-	// Sync analytic sphere/plane colliders into a lightweight World when present.
-	if len(s.spheres) > 0 || len(s.planes) > 0 {
+	if len(s.spheres) == 0 && len(s.planes) == 0 {
 		s.cpuWorld.Step(dt)
-		s.resolveCPUAnalyticColliders()
 	} else {
-		s.cpuWorld.Step(dt)
+		// Step one substep at a time so analytic sphere/plane colliders and
+		// Coulomb friction run per substep, matching the GPU solver loop.
+		savedSubsteps := s.cpuWorld.Substeps
+		substeps := savedSubsteps
+		if substeps <= 0 {
+			substeps = s.substeps
+		}
+		if substeps <= 0 {
+			substeps = 1
+		}
+		subDt := dt / time.Duration(substeps)
+		if subDt <= 0 {
+			subDt = 1
+		}
+		h := float32(subDt.Seconds())
+		invH := float32(1.0 / float64(h))
+		s.cpuWorld.Substeps = 1
+		for range substeps {
+			s.cpuWorld.Step(subDt)
+			s.resolveCPUAnalyticColliders(invH)
+		}
+		s.cpuWorld.Substeps = savedSubsteps
 	}
 	s.packCPUVertices()
 	if s.vertexBuf != nil && s.dev != nil {
@@ -698,18 +807,26 @@ func (s *GPUSoftSim) stepCPU(dt time.Duration) {
 	}
 }
 
-func (s *GPUSoftSim) resolveCPUAnalyticColliders() {
+func (s *GPUSoftSim) resolveCPUAnalyticColliders(invH float32) {
 	for i := range s.cpuWorld.Particles {
 		p := &s.cpuWorld.Particles[i]
 		if p.IsPinned() {
 			continue
 		}
+		pos := p.Pos
+		prev := p.PrevPos
 		rad := p.Radius
 		if rad < 1e-4 {
 			rad = 1e-4
 		}
+		pFric := p.Friction
+		if pFric < 0 {
+			pFric = 0
+		}
+		hit := false
+
 		for _, sp := range s.spheres {
-			delta := p.Pos.Sub(sp.Center)
+			delta := pos.Sub(sp.Center)
 			dist := delta.Len()
 			minD := sp.Radius + rad
 			if dist < minD {
@@ -717,22 +834,48 @@ func (s *GPUSoftSim) resolveCPUAnalyticColliders() {
 				if dist > 1e-6 {
 					n = delta.Scale(1 / dist)
 				}
-				p.Pos = p.Pos.Add(n.Scale(minD - dist))
-				if vn := p.Vel.Dot(n); vn < 0 {
-					p.Vel = p.Vel.Sub(n.Scale(vn))
-				}
+				depth := minD - dist
+				pos = pos.Add(n.Scale(depth))
+				pos = applyCPUFriction(pos, prev, n, depth, pFric, sp.Friction)
+				hit = true
 			}
 		}
 		for _, pl := range s.planes {
-			signedD := pl.Normal.Dot(p.Pos) - pl.Offset - rad
+			n := pl.Normal
+			signedD := n.Dot(pos) - pl.Offset - rad
 			if signedD < 0 {
-				p.Pos = p.Pos.Add(pl.Normal.Scale(-signedD))
-				if vn := p.Vel.Dot(pl.Normal); vn < 0 {
-					p.Vel = p.Vel.Sub(pl.Normal.Scale(vn))
-				}
+				depth := -signedD
+				pos = pos.Add(n.Scale(depth))
+				pos = applyCPUFriction(pos, prev, n, depth, pFric, pl.Friction)
+				hit = true
 			}
 		}
+		if hit {
+			p.Pos = pos
+			p.Vel = pos.Sub(prev).Scale(invH)
+		}
 	}
+}
+
+func applyCPUFriction(pos, prev, n physics3d.Vec3, depth, pFric, colFric float32) physics3d.Vec3 {
+	if colFric <= 0 || pFric <= 0 {
+		return pos
+	}
+	mu := float32(math.Sqrt(float64(pFric) * float64(colFric)))
+	if mu <= 0 {
+		return pos
+	}
+	disp := pos.Sub(prev)
+	tang := disp.Sub(n.Scale(disp.Dot(n)))
+	tLen := tang.Len()
+	if tLen <= 1e-6 {
+		return pos
+	}
+	maxSlide := mu * depth
+	if tLen <= maxSlide {
+		return pos.Sub(tang)
+	}
+	return pos.Sub(tang.Scale(maxSlide / tLen))
 }
 
 func (s *GPUSoftSim) packCPUVertices() {
@@ -761,9 +904,11 @@ func (s *GPUSoftSim) Close() error {
 	}
 	s.distBatchGroups = nil
 	s.bendBatchGroups = nil
-	if s.mainGroup != nil {
-		_ = s.mainGroup.Close()
-		s.mainGroup = nil
+	for _, bg := range []**gpu.BindGroup{&s.meshGroup, &s.constraintGroup, &s.simGroup} {
+		if *bg != nil {
+			_ = (*bg).Close()
+			*bg = nil
+		}
 	}
 	for _, b := range []**gpu.Buffer{
 		&s.batchBuf, &s.vertTriBuf, &s.vertOffBuf, &s.faceNormBuf, &s.triBuf,
@@ -784,22 +929,31 @@ func (s *GPUSoftSim) Close() error {
 			*p = nil
 		}
 	}
-	if s.batchLayout != nil {
-		_ = s.batchLayout.Close()
-		s.batchLayout = nil
-	}
-	if s.mainLayout != nil {
-		_ = s.mainLayout.Close()
-		s.mainLayout = nil
+	for _, l := range []**gpu.BindGroupLayout{&s.batchLayout, &s.meshLayout, &s.constraintLayout, &s.simLayout} {
+		if *l != nil {
+			_ = (*l).Close()
+			*l = nil
+		}
 	}
 	return nil
 }
 
-func dispatchGroups(n int) uint32 {
-	if n <= 0 {
-		return 1
+// dispatch1DShape maps a 1D work item count into a 2D (wx, wy) workgroup grid
+// whose X and Y dimensions never exceed maxDim (e.g. MaxComputeWorkgroupsPerDim).
+func dispatch1DShape(count int, maxDim uint32) (uint32, uint32) {
+	if count <= 0 {
+		return 1, 1
 	}
-	return uint32((n + workgroupSize - 1) / workgroupSize)
+	if maxDim == 0 {
+		maxDim = defaultMaxWorkgroupDim
+	}
+	groups := uint64(count+workgroupSize-1) / workgroupSize
+	if groups <= uint64(maxDim) {
+		return uint32(groups), 1
+	}
+	wx := uint64(maxDim)
+	wy := (groups + wx - 1) / wx
+	return uint32(wx), uint32(wy)
 }
 
 func (s *GPUSoftSim) encodeSimParams(h, dampFactor, invH, invHSq float32) []byte {
@@ -909,6 +1063,24 @@ func encodeDistances(constraints []physics3d.DistanceConstraint, order []int) []
 	return b
 }
 
+func normalizeAnglePi(a float32) float32 {
+	f := float64(a)
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	r := math.Mod(f, 2*math.Pi)
+	if r > math.Pi {
+		r -= 2 * math.Pi
+	} else if r <= -math.Pi {
+		r += 2 * math.Pi
+	}
+	out := float32(r)
+	if out <= -float32(math.Pi) {
+		out = float32(math.Pi)
+	}
+	return out
+}
+
 func encodeBendings(constraints []physics3d.BendingConstraint, order []int) []byte {
 	if len(order) == 0 {
 		return make([]byte, bendStride)
@@ -921,7 +1093,7 @@ func encodeBendings(constraints []physics3d.BendingConstraint, order []int) []by
 		binary.LittleEndian.PutUint32(b[off+4:], uint32(c.B))
 		binary.LittleEndian.PutUint32(b[off+8:], uint32(c.C))
 		binary.LittleEndian.PutUint32(b[off+12:], uint32(c.D))
-		putF32(b[off+16:], c.RestAngle)
+		putF32(b[off+16:], normalizeAnglePi(c.RestAngle))
 		putF32(b[off+20:], c.Compliance)
 	}
 	return b
@@ -986,18 +1158,18 @@ func filterValidTriangles(nVerts int, tris [][3]int) [][3]int {
 	return out
 }
 
-func cloneSoftWorldForCPU(src *physics3d.SoftWorld) *physics3d.SoftWorld {
+func cloneSoftWorldForCPU(src *physics3d.SoftWorld, substeps, iters int) *physics3d.SoftWorld {
 	dst := physics3d.NewSoftWorld()
 	dst.Gravity = src.Gravity
 	dst.Wind = src.Wind
 	dst.Damping = src.Damping
-	dst.Substeps = src.Substeps
-	dst.Iterations = src.Iterations
+	dst.Substeps = substeps
+	dst.Iterations = iters
 	dst.Workers = max(src.Workers, 1)
 	dst.Particles = append([]physics3d.Particle(nil), src.Particles...)
 	dst.Distances = append([]physics3d.DistanceConstraint(nil), src.Distances...)
 	dst.Bendings = append([]physics3d.BendingConstraint(nil), src.Bendings...)
-	dst.Volumes = append([]physics3d.VolumeConstraint(nil), src.Volumes...)
+	// Omit src.Volumes so GPU and CPU fallback paths solve the exact same constraint set.
 	return dst
 }
 
