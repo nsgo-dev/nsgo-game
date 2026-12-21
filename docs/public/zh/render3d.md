@@ -398,7 +398,7 @@ mesh.Draw(pass)
 
 ### 变形目标网格（`MorphMesh`、`GPUMorphMesh`）
 
-`MorphMesh` 将基础 `Mesh` 与逐顶点 `MorphTarget` 位置/法线位移增量（字段与 `gltf.MorphTarget` 对应）及可选初始 `Weights` 组合在一起。`UploadMorphMesh` 校验基础网格、变形目标与权重（非法数据均包装 `ErrInvalidMesh`），并创建 `GPUMorphMesh`，其底层仍使用与 `GPUMesh` 完全相同的 32 字节 `MeshVertexLayout` 顶点缓冲和可选索引缓冲，因此任何现有 3D 管线无需修改着色器即可在所有后端绘制——包括不具备计算着色器的 WebGL 2 与 OpenGL ES 3.0：
+`MorphMesh` 将基础 `Mesh` 与逐顶点 `MorphTarget` 位置/法线/切线位移增量（字段与 `gltf.MorphTarget` 对应）及可选初始 `Weights` 组合在一起。`UploadMorphMesh` 校验基础网格、变形目标与权重（非法数据均包装 `ErrInvalidMesh`），并创建 `GPUMorphMesh`，其底层仍使用与 `GPUMesh` 完全相同的 32 字节 `MeshVertexLayout` 顶点缓冲和可选索引缓冲，因此任何现有 3D 管线无需修改着色器即可在所有后端绘制——包括不具备计算着色器的 WebGL 2 与 OpenGL ES 3.0：
 
 ```go
 morph, err := render3d.UploadMorphMesh(cx, dev, render3d.MorphMesh{
@@ -423,6 +423,7 @@ morph.Draw(pass)
 
 - **脏状态追踪**：`SetWeights` 与当前权重逐项比较，仅当至少一个权重变化时才标记脏状态；未变时 `Update` 会同时跳过 CPU 混合与 `Device.WriteBuffer`。
 - **实时物体空间包围盒**：`GPUMorphMesh.Bounds` 会按需执行待处理的 CPU 混合（并缓存结果，确保 `Update` 不会重复混合），同时同步更新底层 `GPUMesh.Bounds` 以供视锥裁剪使用。
+- **切线**：顶点布局不含切线，因此 `GPUMorphMesh.Tangents` 用 `MorphTangents` 返回按当前权重变形后的基础 `Tangents`：把加权切线增量叠加到 xyz，保留 W，并与变形后的法线重新正交归一化，供自带切线缓冲的法线贴图管线使用。
 - **设备丢失恢复**：开启 `MeshUpload.Retained` 后，设备丢失恢复时 NSGo 会用最近一次上传的变形顶点数据重建缓冲；若设备丢失期间调用了 `SetWeights`，网格会保持 `Dirty`，恢复后的首次 `Update` 会立即上传新姿态。
 - **GPU 顶点着色器变形目标、变形与蒙皮联合求值以及实例化变形权重**（#4293）：`NewGPUMorphTable` 将不可变的逐顶点位置、可选法线及可选 `MorphTarget.Tangents` 增量打包进二维 `FormatRGBA32Float` 纹理（按二维行折行以支持任意顶点数与 52+ 个 ARKit 变形目标，在 WGSL 中通过 `textureLoad` 读取，不依赖顶点存储缓冲或浮点线性过滤），并配以动态偏移的 528 字节活跃权重环形 uniform 缓冲（`MaxActiveMorphTargets = 64`，`BeginFrame()` 重置游标并回收扩容退役资源）。更新权重仅上传紧凑 uniform 槽位，零顶点缓冲重传，结果与 CPU `EvalMorphVertex` / `EvalMorphVertexTangent` 一致。`NewGPUMorphSkinGroup` 将 `GPUSkinPalette` 与 `GPUMorphTable` 合并进单个绑定组（`MorphSkinWGSL`、`MorphSkinBindGroupLayout`），在 4 绑定组上限内按 glTF 2.0 顺序先变形再蒙皮，覆盖主通道与阴影通道（`NewGPUMorphMeshPipeline`、`NewLitPBRMorphPipeline`、`NewGPUMorphSkinnedPipeline`、`NewLitPBRMorphSkinnedPipeline`、`NewMorphShadowPipeline`、`NewMorphSkinnedShadowPipeline`、`DirectionalShadowMap.DrawMorphCaster`、`DrawMorphSkinnedCaster`），`scenemodel.NewPartGPUMorphSkin` 可直接桥接 `Drawable` 部件。`NewInstancedMorphMesh` / `NewInstancedMorphMeshShared` 将逐实例变形权重打包进环形子分配的二维 `FormatRGBA32Float` 纹理并与逐实例变换（`InstancedMeshLayout`）结合，单次实例化绘制即可渲染各自独立的变形姿态（`NewInstancedMorphMeshPipeline`、`NewLitPBRInstancedMorphPipeline`、`NewInstancedMorphShadowPipeline`、`DirectionalShadowMap.DrawInstancedMorphCaster`）。`FormatRGBA32Float` 纹理要求 `dev.SupportsFormat(gpu.FormatRGBA32Float)` 为真，目前 NSGo 只在 Vulkan 与软件设备上报告支持；在 Metal、D3D11、OpenGL ES、WebGL 2 和浏览器 WebGPU 上，这些构造函数及 `scenemodel.NewPartGPUMorphSkin` 返回 `gpu.ErrUnsupported`，此时应回退到 CPU `GPUMorphMesh`。
 

@@ -91,6 +91,35 @@ func TestDrawablePosedMeshAppliesMorphWeights(t *testing.T) {
 	}
 }
 
+// TestDrawablePosedMeshZeroWeightsAfterInitialWeights checks that a part built at non-zero initial weights, whose Mesh holds that morphed shape, poses its base shape once the weights are set back to zero, as Renderer draws it.
+func TestDrawablePosedMeshZeroWeightsAfterInitialWeights(t *testing.T) {
+	for _, skinned := range []bool{false, true} {
+		name := "rigid"
+		if skinned {
+			name = "skinned"
+		}
+		t.Run(name, func(t *testing.T) {
+			doc := tangentMorphDoc(t, nil, nil, true, skinned)
+			lift := math3d.Vec3{Z: 0.25}
+			doc.Meshes[0].Primitives[0].Targets[0].Positions = []math3d.Vec3{lift, lift, lift, lift}
+			d := faceDrawable(t, buildTangentMorph(t, doc, 1))
+			if got := d.Parts[0].Mesh.Positions[0].Z; got != lift.Z {
+				t.Fatalf("Mesh built at weight 1 has z %v, want %v", got, lift.Z)
+			}
+			if err := d.SetMorphWeights([]float32{0}); err != nil {
+				t.Fatal(err)
+			}
+			posed, _ := d.PosedMesh(0)
+			for i, p := range posed.Positions {
+				if p.Z != 0 {
+					t.Fatalf("PosedMesh at weight 0: vertex %d = %v, want the base shape at z 0", i, p)
+				}
+			}
+			wantTangents(t, "PosedMesh at weight 0", posed.Tangents, math3d.Vec4{X: 1, W: 1})
+		})
+	}
+}
+
 // TestDrawablePartMirrored checks that PartMirrored answers for the node's scale and the skin's joints together: a mirrored node or a mirrored root joint reverses the winding, both together restore it.
 func TestDrawablePartMirrored(t *testing.T) {
 	built := buildSkinned(t)
