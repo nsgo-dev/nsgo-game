@@ -46,3 +46,24 @@ func ExampleCrashReport_Fingerprint() {
 	// true
 	// false
 }
+
+// ScrubPII strips user home directories, emails, bearer tokens and forbidden PII metadata keys while keeping Fingerprint stable.
+func ExampleScrubPII() {
+	r := crashreport.CrashReport{
+		Message: "failed for player@example.com with Bearer secret_token_12345",
+		Stack:   "goroutine 1 [running]:\nmain.step(0x1)\n\t/" + "Users/you/game/main.go:10 +0x20\n",
+		Metadata: map[string]string{
+			"version": "1.0.0",
+			"email":   "player@example.com",
+		},
+	}
+	before := r.Fingerprint()
+	crashreport.ScrubPII(&r)
+	fmt.Println(r.Message)
+	fmt.Println(r.Fingerprint() == before)
+	fmt.Println(r.Metadata)
+	// Output:
+	// failed for <redacted-email> with Bearer <redacted-token>
+	// true
+	// map[version:1.0.0]
+}

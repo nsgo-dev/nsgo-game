@@ -71,12 +71,14 @@ import "github.com/nsgo-dev/nsgo-game/pkg/online/liveops"
 - `RecordStep(dt, summary)` 与 `RecordStepData(dt, summary, data)` 向环形缓冲区追加一条 `StepRecord` 并返回单调递增的步数。
 - `WrapLoop(l)` 返回带防护的 `*gameloop.Loop`；`GuardLoop(l)` 原地包装 `l.Update` 和 `l.Draw`。如果 `Update` 在单步内未自行调用 `RecordStep`，防护层会自动记录一条 `"update"` 步长（包含触发 panic 的那一步）。
 - `RunSafe(fn)` 防护任意回调并报告是否发生 panic。
-- 发生 panic 时，报告器构造可 JSON 序列化的 `CrashReport`（包含 `Timestamp`、`Panic`、`Message`、`Stack`、`Step`、按时间从旧到新排列的 `LastSteps`、来自 `CaptureState` 的可选 `State` 以及 `Metadata` 副本），并交给 `Reporter`。
+- 发生 panic 时，报告器构造可 JSON 序列化的 `CrashReport`（包含 `Timestamp`、`Panic`、`Message`、`Stack`、`Step`、按时间从旧到新排列的 `LastSteps`、来自 `CaptureState` 的可选 `State`、`Metadata` 副本、来自 `LogRing` 的发布安全 `Logs`、`Environment` 硬件/构建/GPU 适配器信息，以及可选的滚动 `ReplayTail`），并交给 `Reporter`。
 - 需要上报后继续抛出 panic 时，可设置 `Rethrow: true`。
 - 将 `QueueDir` 设为私有数据目录路径，可在 `Reporter` 运行前原子地保存每份恢复的报告。`LoadQueuedReports` 按文件名字典序读取有效 JSON，损坏文件会跳过，留给下一次上传尝试。
 - `CrashReport.Fingerprint()` 会从堆栈中移除运行时地址、goroutine 编号和源代码行号，并返回稳定的 `sha256:` 分组键。
-- `CrashUploader` 只有在同意回调允许崩溃报告用途后才会发送队列。上传前会调用 `Scrub`，成功后删除文件；上传失败会保留剩余队列，供下次启动重试。
-- `CrashReport` 和 `StepRecord` 是 `pkg/online/liveops/crashreport` 中类型的别名；该包不依赖任何 NSGo 或 game 包，因此无头专用服务器也能构造同样的报告结构（`gameserver.Panic.Report`，见[服务器指南](gameserver.md#停止)）。已有代码无需改动。
+- `crashreport.ScrubPII`（以及 `liveops.ScrubCrashReport`）会脱敏 `Message`、`Panic`、`Stack`、`Logs`、`LastSteps`、`Metadata`、`State`、`Environment` 和 `ReplayTail` 中的 macOS/Linux/Windows 用户主目录路径、邮箱地址、Bearer/认证/API 令牌，以及匹配 `analytics.IsForbiddenKey` 的元数据键，同时保持 `Fingerprint()` 稳定不变。
+- `CrashUploader` 只有在同意回调允许崩溃报告用途后才会发送队列。上传前会调用 `Scrub`（未设置时默认运行 `crashreport.ScrubPII`），成功后删除文件；上传失败会保留剩余队列，供下次启动重试。
+- `NewLogRing`、`CollectEnvironment` 和 `NewReplayTailRecorder` 在 `-tags release` 下同样可用（不像 `pkg/tooling/gamedebug` 在发布构建中会被编译移除）。`ExportCrashBundle` 会无条件脱敏并导出字节确定性的离线 `.zip` 诊断包（`crash.yaml`、`logs.txt`、`replay.yaml`、`stack.txt`），且不修改调用方的报告对象。
+- `CrashReport`、`StepRecord`、`LogLine`、`LogRing`、`GPUAdapter` 和 `Environment` 是 `pkg/online/liveops/crashreport` 中类型的别名；该包不依赖任何 NSGo 包，因此无头专用服务器也能构造同样的报告结构（`gameserver.Panic.Report`，见[服务器指南](gameserver.md#停止)）。已有代码无需改动。
 
 ```go
 reporter := liveops.NewCrashReporter(liveops.CrashOptions{

@@ -223,3 +223,14 @@ func (r *Recorder) Recording() *Recording {
 	}
 	return rec
 }
+
+// Tail returns a deep copy of the final maxSteps recorded ticks, rebasing steps
+// and checkpoints to start at 0 while preserving held actions and active axes
+// entering the window. When maxSteps <= 0 or TotalSteps() <= maxSteps, Tail
+// returns the same full snapshot as Recording.
+func (r *Recorder) Tail(maxSteps int) *Recording {
+	if maxSteps <= 0 || r.totalSteps <= maxSteps {
+		return r.Recording()
+	}
+	return tailRecording(FormatVersion, r.seed, r.rate, r.actions, r.axes, r.totalSteps, maxSteps, "", "", nil, r.checkpoints, r.events)
+}

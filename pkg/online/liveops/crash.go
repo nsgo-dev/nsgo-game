@@ -3,6 +3,7 @@ package liveops
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -13,16 +14,50 @@ import (
 	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/crashreport"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
 )
 
 // DefaultHistorySize is the number of recent steps a CrashReporter keeps when CrashOptions.HistorySize is 0 or negative.
 const DefaultHistorySize = 120
 
+// DefaultLogCapacity is the default number of release-safe log lines kept by a LogRing.
+const DefaultLogCapacity = crashreport.DefaultLogCapacity
+
+// DefaultReplayTailSteps is the default rolling window length (5 seconds at 60 Hz) kept by NewReplayTailRecorder.
+const DefaultReplayTailSteps = 300
+
 // StepRecord describes one recorded step in a CrashReporter's fixed-size ring buffer. It is an alias for crashreport.StepRecord, so headless servers build the same schema without importing liveops.
 type StepRecord = crashreport.StepRecord
 
+// LogLine is one release-safe diagnostic log entry captured before a crash. It is an alias for crashreport.LogLine.
+type LogLine = crashreport.LogLine
+
+// LogRing is a release-safe, fixed-capacity ring buffer of diagnostic LogLines. It is an alias for crashreport.LogRing.
+type LogRing = crashreport.LogRing
+
+// GPUAdapter identifies the active graphics API and GPU adapter reported at runtime. It is an alias for crashreport.GPUAdapter.
+type GPUAdapter = crashreport.GPUAdapter
+
+// Environment describes the OS, CPU, Go runtime, build info and GPU adapter at crash time. It is an alias for crashreport.Environment.
+type Environment = crashreport.Environment
+
 // CrashReport is a JSON-marshalable snapshot built when a guarded callback panics. It is an alias for crashreport.CrashReport, so headless servers build the same schema without importing liveops.
 type CrashReport = crashreport.CrashReport
+
+// NewLogRing returns a release-safe LogRing pre-allocated to hold capacity lines (DefaultLogCapacity when capacity <= 0).
+func NewLogRing(capacity int) *LogRing { return crashreport.NewLogRing(capacity) }
+
+// CollectEnvironment gathers release-safe OS, CPU, Go runtime, build-info and optional GPU adapter diagnostics.
+func CollectEnvironment(gpu *GPUAdapter) *Environment { return crashreport.CollectEnvironment(gpu) }
+
+// ScrubCrashReport redacts OS user home paths, email addresses, bearer/auth/API tokens and forbidden PII metadata keys from r in place.
+func ScrubCrashReport(r *CrashReport) { crashreport.ScrubPII(r) }
+
+// ExportCrashBundle writes a scrubbed, deterministic offline diagnostic .zip archive for rep to w.
+// PII is scrubbed unconditionally from a deep copy before writing, so rep is not mutated.
+func ExportCrashBundle(w io.Writer, rep CrashReport) error {
+	return crashreport.ExportBundle(w, rep)
+}
 
 // CrashOptions configures a CrashReporter.
 type CrashOptions struct {
@@ -35,6 +70,20 @@ type CrashOptions struct {
 	CaptureState func() any
 	// Metadata holds initial key-value pairs copied into every CrashReport (such as app version, target OS or scene name).
 	Metadata map[string]string
+	// Logs attaches a shared release-safe LogRing whose buffered lines are copied into every CrashReport.
+	// When nil and LogCapacity > 0, NewCrashReporter creates an internal LogRing of size LogCapacity.
+	Logs *LogRing
+	// LogCapacity configures an internal LogRing when Logs is nil.
+	LogCapacity int
+	// Environment optionally overrides the OS/CPU/build-info diagnostics attached to each CrashReport.
+	// When nil, CollectEnvironment gathers current release-safe environment diagnostics at crash time.
+	Environment *Environment
+	// GPUAdapter optionally returns the active GPU adapter metadata at crash time.
+	GPUAdapter func() GPUAdapter
+	// CaptureReplayTail optionally returns a rolling last-N-ticks replay recording (for example ReplayTailRecorder.Recording) for deterministic crash reproduction.
+	CaptureReplayTail func() *replay.Recording
+	// Scrub optionally transforms each CrashReport before persisting to QueueDir and invoking Reporter.
+	Scrub func(*CrashReport)
 	// Rethrow re-panics with the recovered value after Reporter returns.
 	Rethrow bool
 	// QueueDir persists reports before Reporter runs so a process exit does not lose them. Empty disables the queue.
@@ -54,25 +103,32 @@ type CrashOptions struct {
 
 // CrashReporter records recent simulation steps in a fixed-size ring buffer and catches panics in guarded callbacks or gameloop.Loop runs, building a CrashReport for the app's Reporter.
 type CrashReporter struct {
-	mu             sync.Mutex
-	ring           []StepRecord
-	head           int
-	count          int
-	step           uint64
-	report         func(CrashReport)
-	captureState   func() any
-	metadata       map[string]string
-	rethrow        bool
-	queueDir       string
-	now            func() time.Time
-	consent        *Consent
-	consentPurpose Purpose
-	ageGate        *AgeGate
+	mu                sync.Mutex
+	ring              []StepRecord
+	head              int
+	count             int
+	step              uint64
+	report            func(CrashReport)
+	captureState      func() any
+	metadata          map[string]string
+	logs              *LogRing
+	env               *Environment
+	gpu               GPUAdapter
+	captureGPU        func() GPUAdapter
+	captureReplayTail func() *replay.Recording
+	scrub             func(*CrashReport)
+	rethrow           bool
+	queueDir          string
+	now               func() time.Time
+	consent           *Consent
+	consentPurpose    Purpose
+	ageGate           *AgeGate
 }
 
 // CrashUploader delivers queued reports after the game starts again. Consent
 // is checked before reading or uploading any report. When AgeGate is set and in
-// ChildMode, State snapshots are cleared before Scrub and Upload. A failed upload
+// ChildMode, State snapshots are cleared before Scrub and Upload. When Scrub is
+// nil, crashreport.ScrubPII runs by default before Upload. A failed upload
 // leaves the queue intact for a later retry.
 type CrashUploader struct {
 	QueueDir string
@@ -116,6 +172,8 @@ func (u CrashUploader) Flush() error {
 		}
 		if u.Scrub != nil {
 			u.Scrub(&report)
+		} else {
+			crashreport.ScrubPII(&report)
 		}
 		if err := u.Upload(report); err != nil {
 			return err
@@ -137,17 +195,29 @@ func NewCrashReporter(opts CrashOptions) *CrashReporter {
 	if purpose == "" {
 		purpose = CrashPurpose
 	}
+	logs := opts.Logs
+	if logs == nil && opts.LogCapacity > 0 {
+		logs = NewLogRing(opts.LogCapacity)
+		if opts.Now != nil {
+			logs.SetClock(opts.Now)
+		}
+	}
 	return &CrashReporter{
-		ring:           make([]StepRecord, size),
-		report:         opts.Reporter,
-		captureState:   opts.CaptureState,
-		metadata:       copyStringMap(opts.Metadata),
-		rethrow:        opts.Rethrow,
-		queueDir:       opts.QueueDir,
-		now:            opts.Now,
-		consent:        opts.Consent,
-		consentPurpose: purpose,
-		ageGate:        opts.AgeGate,
+		ring:              make([]StepRecord, size),
+		report:            opts.Reporter,
+		captureState:      opts.CaptureState,
+		metadata:          copyStringMap(opts.Metadata),
+		logs:              logs,
+		env:               opts.Environment.Clone(),
+		captureGPU:        opts.GPUAdapter,
+		captureReplayTail: opts.CaptureReplayTail,
+		scrub:             opts.Scrub,
+		rethrow:           opts.Rethrow,
+		queueDir:          opts.QueueDir,
+		now:               opts.Now,
+		consent:           opts.Consent,
+		consentPurpose:    purpose,
+		ageGate:           opts.AgeGate,
 	}
 }
 
@@ -219,6 +289,48 @@ func (c *CrashReporter) SetMetadata(key, value string) {
 func (c *CrashReporter) DeleteMetadata(key string) {
 	c.mu.Lock()
 	delete(c.metadata, key)
+	c.mu.Unlock()
+}
+
+// Log records a release-safe diagnostic log line into the reporter's LogRing,
+// lazily creating a DefaultLogCapacity ring if neither CrashOptions.Logs nor
+// CrashOptions.LogCapacity was provided.
+func (c *CrashReporter) Log(level, category, message string) {
+	c.mu.Lock()
+	logs := c.logs
+	nowFn := c.now
+	if logs == nil {
+		logs = NewLogRing(DefaultLogCapacity)
+		if nowFn != nil {
+			logs.SetClock(nowFn)
+		}
+		c.logs = logs
+	}
+	c.mu.Unlock()
+
+	var ts time.Time
+	if nowFn != nil {
+		ts = nowFn()
+	} else {
+		ts = time.Now()
+	}
+	logs.LogAt(ts, level, category, message)
+}
+
+// LastLogs returns a chronological copy (oldest to newest) of the buffered
+// release-safe log lines, or nil when no logs have been recorded.
+func (c *CrashReporter) LastLogs() []LogLine {
+	c.mu.Lock()
+	logs := c.logs
+	c.mu.Unlock()
+	return logs.Snapshot()
+}
+
+// SetGPUAdapter records the active GPU adapter metadata included in subsequent
+// CrashReports' Environment field. Call this once the GPU device is ready.
+func (c *CrashReporter) SetGPUAdapter(adapter GPUAdapter) {
+	c.mu.Lock()
+	c.gpu = adapter
 	c.mu.Unlock()
 }
 
@@ -331,7 +443,13 @@ func (c *CrashReporter) reportPanic(r any) any {
 	step := c.step
 	steps := c.snapshotStepsLocked()
 	meta := copyStringMap(c.metadata)
+	logsRing := c.logs
+	envOverride := c.env.Clone()
+	gpuStatic := c.gpu
+	captureGPU := c.captureGPU
+	captureReplayTail := c.captureReplayTail
 	capture := c.captureState
+	scrub := c.scrub
 	reporter := c.report
 	c.mu.Unlock()
 
@@ -347,15 +465,45 @@ func (c *CrashReporter) reportPanic(r any) any {
 		state = safeCapture(capture)
 	}
 
+	var gpuPtr *GPUAdapter
+	if captureGPU != nil {
+		if g := safeCaptureGPU(captureGPU); !g.IsZero() {
+			gpuPtr = &g
+		}
+	}
+	if gpuPtr == nil && !gpuStatic.IsZero() {
+		g := gpuStatic
+		gpuPtr = &g
+	}
+
+	env := envOverride
+	if env == nil {
+		env = crashreport.CollectEnvironment(gpuPtr)
+	} else if env.GPU == nil && gpuPtr != nil {
+		g := *gpuPtr
+		env.GPU = &g
+	}
+
+	var replayTail *replay.Recording
+	if captureReplayTail != nil {
+		replayTail = safeCaptureReplayTail(captureReplayTail)
+	}
+
 	rep := CrashReport{
-		Timestamp: ts,
-		Panic:     r,
-		Message:   fmt.Sprint(r),
-		Stack:     stack,
-		Step:      step,
-		LastSteps: steps,
-		State:     state,
-		Metadata:  meta,
+		Timestamp:   ts,
+		Panic:       r,
+		Message:     fmt.Sprint(r),
+		Stack:       stack,
+		Step:        step,
+		LastSteps:   steps,
+		State:       state,
+		Metadata:    meta,
+		Logs:        logsRing.Snapshot(),
+		Environment: env,
+		ReplayTail:  replayTail,
+	}
+	if scrub != nil {
+		scrub(&rep)
 	}
 	if c.queueDir != "" {
 		_ = persistCrashReport(c.queueDir, rep)
@@ -373,6 +521,24 @@ func safeCapture(fn func() any) (state any) {
 		}
 	}()
 	return fn()
+}
+
+func safeCaptureGPU(fn func() GPUAdapter) (gpu GPUAdapter) {
+	defer func() {
+		if recover() != nil {
+			gpu = GPUAdapter{}
+		}
+	}()
+	return fn()
+}
+
+func safeCaptureReplayTail(fn func() *replay.Recording) (rec *replay.Recording) {
+	defer func() {
+		if recover() != nil {
+			rec = nil
+		}
+	}()
+	return fn().Clone()
 }
 
 func (c *CrashReporter) snapshotStepsLocked() []StepRecord {
