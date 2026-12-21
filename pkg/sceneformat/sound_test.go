@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -1521,5 +1522,567 @@ layers:
 	}
 	if !(siren.Playback().Rate() < 0.8 && siren.Playback().Rate() > 0.6) {
 		t.Fatalf("receding camera Doppler rate = %v, want ~0.708", siren.Playback().Rate())
+	}
+}
+
+func TestAudioListener2DReviewRegressions(t *testing.T) {
+	// 1. SetCurrentAudioListener2D with unknown or dead objectID must preserve the active listener and velocity state.
+	// 2. Camera fallback restores pre-component stereo panning after clearing a mono audio_listener2d,
+	//    while still honoring external mixer.SetListener2D updates when already on camera fallback.
+	// 3. Inactive audio_listener2d (via data layer) and multiple current: true tie-breaking (first active wins).
+	// 4. Parent-child rotated hierarchy for both AudioListener2D and SoundEmitter2D cones.
+	// 5. SoundEmitter2D stops while inactive and resumes cleanly on re-activation without velocity spike.
+	raw := `version: 4
+camera:
+  x: 0
+  y: 0
+dataLayers:
+  - name: ear_a_layer
+    state: active
+  - name: emitter_layer
+    state: active
+layers:
+  - name: world
+    objects:
+      - id: ear_a
+        x: 100
+        y: 0
+        dataLayers: [ear_a_layer]
+        components:
+          audio_listener2d:
+            current: true
+            near: 10
+            far: 400
+            panWidth: 100
+            panningStrength: 0
+      - id: ear_b_parent
+        x: 200
+        y: 0
+        rotation: 1.5707963
+        children:
+          - id: ear_b
+            x: 0
+            y: 0
+            components:
+              audio_listener2d:
+                current: true
+                near: 10
+                far: 400
+                panWidth: 100
+                panningStrength: 1
+      - id: cone_parent
+        x: 200
+        y: 50
+        rotation: 1.5707963
+        children:
+          - id: cone_child
+            x: 0
+            y: 0
+            dataLayers: [emitter_layer]
+            components:
+              sound:
+                sound: sounds/cone.sound.yaml
+                autoplay: true
+                loop: true
+                near: 10
+                far: 400
+                outerGain: 0.3
+`
+	reg := sceneformat.AudioListener2DComponentRegistry()
+	if err := sceneformat.RegisterSoundComponent(reg); err != nil {
+		t.Fatalf("RegisterSoundComponent: %v", err)
+	}
+	doc, err := sceneformat.ParseWith([]byte(raw), sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith: %v", err)
+	}
+
+	app, mixer, fx := startTestSoundMixer(t)
+	// Configure baseline camera stereo listener on mixer BEFORE any audio_listener2d takes over.
+	mixer.SetListener2D(sound.Listener2D{Near: 10, Far: 500, PanWidth: 100})
+
+	// Resource cone with inner/outer angles; cone_child only overrides outerGain: 0.3 (must NOT zero out angles!).
+	resCone := &resource.Sound{
+		Header:   resource.Header{Type: resource.KindSound, Version: 1},
+		Bus:      "ambient",
+		Variants: []resource.SoundVariant{{Source: "sounds/waterfall.wav"}},
+		Spatial: &resource.SoundSpatial{
+			Near: 10,
+			Far:  400,
+			Cone: &resource.SoundCone{
+				Inner:     float32(math.Pi / 3),
+				Outer:     float32(2 * math.Pi / 3),
+				OuterGain: 0.1,
+			},
+		},
+	}
+	resolver := soundAtlasResolver{
+		AtlasMap: sceneformat.AtlasMap{},
+		SoundMap: sceneformat.SoundMap{
+			"sounds/cone.sound.yaml": {Effect: fx, Resource: resCone},
+		},
+	}
+	built, err := sceneformat.Build(doc, resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	built.SoundMixer = mixer
+
+	// Tie-breaking: both ear_a and ear_b are current: true, first active (ear_a) wins.
+	if active := built.ActiveAudioListener2D(); active == nil || active.ID != "ear_a" {
+		t.Fatalf("tie-break ActiveAudioListener2D = %v, want ear_a", active)
+	}
+	built.Update(16 * time.Millisecond)
+	app.Settle()
+
+	// ear_a has panningStrength: 0 -> cone_child plays centered.
+	coneEm := built.Objects["cone_child"].SoundEmitter
+	if !coneEm.Playing() || coneEm.Playback().Pan() != 0 {
+		t.Fatalf("under mono ear_a: playing=%v pan=%v, want true / 0", coneEm.Playing(), coneEm.Playback().Pan())
+	}
+
+	// SetCurrentAudioListener2D with unknown ID returns false and MUST NOT clobber ear_a!
+	if built.SetCurrentAudioListener2D("does_not_exist") {
+		t.Fatal("SetCurrentAudioListener2D(does_not_exist) = true, want false")
+	}
+	if active := built.ActiveAudioListener2D(); active == nil || active.ID != "ear_a" {
+		t.Fatalf("after unknown SetCurrentAudioListener2D: active = %v, want ear_a preserved", active)
+	}
+
+	// Deactivate ear_a via data layer -> inactive ear_a is skipped, ear_b (child of rotated ear_b_parent) becomes active!
+	// ear_b_parent is at (200, 0) rotated +90 deg (+pi/2); cone_child is at (200, 50) (offset (0, +50)).
+	// With camera rotation +pi/2, toView(0, +50) -> x = 0*0 + 50*1 = +50 -> pan = +0.5!
+	// cone_parent is rotated +pi/2 so cone_child emits toward (0, +1) (+Y), pointing AWAY from ear_b at (200, 0) (which is at -Y)!
+	// Because partial outerGain: 0.3 preserved the resource cone angles, cone_child plays at 0.3x distance gain!
+	if err := built.SetDataLayer("ear_a_layer", sceneformat.DataLayerLoaded); err != nil {
+		t.Fatalf("SetDataLayer ear_a_layer loaded: %v", err)
+	}
+	if active := built.ActiveAudioListener2D(); active == nil || active.ID != "ear_b" {
+		t.Fatalf("after deactivating ear_a: ActiveAudioListener2D = %v, want ear_b", active)
+	}
+	built.Update(16 * time.Millisecond)
+	app.Settle()
+	if !near32(coneEm.Playback().Pan(), 0.5) {
+		t.Fatalf("rotated parent-child ear_b pan = %v, want 0.5", coneEm.Playback().Pan())
+	}
+	wantDistGain := (sound.Listener2D{Near: 10, Far: 400}).Gain(math2d.V2(50, 0))
+	if !near32(coneEm.Playback().Gain(), wantDistGain*0.3) {
+		t.Fatalf("rotated parent-child cone_child (partial outerGain=0.3 over resource cone) gain = %v, want %v", coneEm.Playback().Gain(), wantDistGain*0.3)
+	}
+
+	// Free ear_a and verify SetCurrentAudioListener2D on dead ID returns false without clearing ear_b.
+	built.QueueFree("ear_a")
+	built.FlushFree()
+	if built.SetCurrentAudioListener2D("ear_a") {
+		t.Fatal("SetCurrentAudioListener2D(dead ear_a) = true, want false")
+	}
+	if active := built.ActiveAudioListener2D(); active == nil || active.ID != "ear_b" {
+		t.Fatalf("after dead SetCurrentAudioListener2D: active = %v, want ear_b preserved", active)
+	}
+
+	// Clear all listeners -> fall back to Camera at (150, 50) (cone_child is +50 right -> baseline PanWidth=100, PanningStrength=1 -> Pan=+0.5!).
+	// Verifies former mono ear_a / ear_b settings did NOT leak permanently into camera fallback!
+	built.Camera.X = 150
+	built.Camera.Y = 50
+	built.SetCurrentAudioListener2D("")
+	built.Update(16 * time.Millisecond)
+	app.Settle()
+	if !near32(coneEm.Playback().Pan(), 0.5) {
+		t.Fatalf("camera fallback pan = %v, want restored baseline 0.5 (not leaked mono/component settings)", coneEm.Playback().Pan())
+	}
+	// While already on camera fallback, external mixer.SetListener2D updates take effect.
+	mixer.SetListener2D(sound.Listener2D{Near: 10, Far: 500, PanWidth: 200})
+	built.Update(16 * time.Millisecond)
+	app.Settle()
+	if !near32(coneEm.Playback().Pan(), 0.25) {
+		t.Fatalf("camera fallback after external mixer.SetListener2D(PanWidth=200) pan = %v, want 0.25", coneEm.Playback().Pan())
+	}
+
+	// Deactivating SoundEmitter2D's object stops playback; re-activating resumes cleanly with zero velocity spike.
+	if err := built.SetDataLayer("emitter_layer", sceneformat.DataLayerLoaded); err != nil {
+		t.Fatalf("SetDataLayer emitter_layer loaded: %v", err)
+	}
+	built.Update(16 * time.Millisecond)
+	app.Settle()
+	if coneEm.Playing() {
+		t.Fatal("SoundEmitter2D on inactive object should stop playing")
+	}
+	built.Objects["cone_parent"].Doc.X = 250
+	built.Objects["cone_parent"].Sync()
+	if err := built.SetDataLayer("emitter_layer", sceneformat.DataLayerActive); err != nil {
+		t.Fatalf("SetDataLayer emitter_layer active: %v", err)
+	}
+	built.Update(16 * time.Millisecond)
+	app.Settle()
+	if !coneEm.Playing() || coneEm.Velocity() != (math2d.Vec2{}) {
+		t.Fatalf("reactivated SoundEmitter2D: playing=%v vel=%+v, want true and zero velocity", coneEm.Playing(), coneEm.Velocity())
+	}
+}
+
+func TestSoundEmitterDocCloneResolveMergeAndOverridesValidation(t *testing.T) {
+	// 1. Deep-copy Clone(), Resolve prefab override, and 3-way Merge with PanningStrength=0 and Cone.
+	zero := float32(0)
+	orig := &sceneformat.SoundEmitterDoc{
+		Sound:           "sfx/horn.wav",
+		Autoplay:        true,
+		Rolloff:         "inverse",
+		RolloffFactor:   2.5,
+		PanWidth:        150,
+		PanningStrength: &zero,
+		Cone: &sceneformat.SoundConeDoc{
+			Inner:     float32(math.Pi / 2),
+			Outer:     float32(2 * math.Pi),
+			OuterGain: 0.2,
+		},
+	}
+	cp := orig.Clone()
+	if cp == orig || cp.PanningStrength == orig.PanningStrength || cp.Cone == orig.Cone {
+		t.Fatal("SoundEmitterDoc.Clone must deep-copy PanningStrength and Cone pointers")
+	}
+	*cp.PanningStrength = 0.75
+	cp.Cone.OuterGain = 0.9
+	if *orig.PanningStrength != 0 || orig.Cone.OuterGain != 0.2 {
+		t.Fatalf("mutating Clone mutated original: orig=%+v", orig)
+	}
+
+	// SoundConeDoc float32(2*math.Pi) (6.2831855) lossless round-trip in both SoundEmitterDoc and components.sound.
+	fullCircleDoc := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "doc_cone", Sound: orig.Clone()},
+				{
+					ID: "comp_cone",
+					Components: map[string]any{
+						"sound": map[string]any{
+							"sound":          "sfx/horn.wav",
+							"innerConeAngle": float64(float32(2 * math.Pi)),
+							"outerConeAngle": float64(float32(2 * math.Pi)),
+						},
+					},
+				},
+			},
+		}},
+	}
+	enc, err := sceneformat.Encode(fullCircleDoc)
+	if err != nil {
+		t.Fatalf("Encode float32(2*Pi) cone: %v", err)
+	}
+	reg := sceneformat.SoundComponentRegistry()
+	if _, err := sceneformat.ParseWith(enc, sceneformat.ParseOptions{Components: reg}); err != nil {
+		t.Fatalf("ParseWith round-trip float32(2*Pi) cone failed: %v\nYAML:\n%s", err, enc)
+	}
+
+	// Resolve prefab with SoundEmitterDoc override containing PanningStrength=0 and Cone (no aliasing).
+	prefabRaw := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: emitter
+        sound:
+          sound: sfx/base.wav
+          near: 10
+          far: 100
+`
+	levelRaw := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: inst
+        scene: scenes/prefab.scene.yaml
+        overrides:
+          emitter:
+            sound:
+              sound: sfx/override.wav
+              panningStrength: 0
+              cone:
+                inner: 0.5
+                outer: 1.5
+                outerGain: 0.25
+`
+	levelDoc, err := sceneformat.Parse([]byte(levelRaw))
+	if err != nil {
+		t.Fatalf("Parse level: %v", err)
+	}
+	resolved, err := sceneformat.Resolve(levelDoc, newMemScenes(map[string]string{"scenes/prefab.scene.yaml": prefabRaw}))
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	resolvedEm := resolved.Layers[0].Objects[0].Children[0].Sound
+	if resolvedEm == nil || resolvedEm.PanningStrength == nil || *resolvedEm.PanningStrength != 0 || resolvedEm.Cone == nil || !near32(resolvedEm.Cone.OuterGain, 0.25) {
+		t.Fatalf("resolved SoundEmitterDoc unexpected: %+v", resolvedEm)
+	}
+	*resolvedEm.PanningStrength = 0.8
+	if *levelDoc.Layers[0].Objects[0].Overrides["emitter"].Sound.PanningStrength != 0 {
+		t.Fatal("mutating resolved SoundEmitterDoc aliased source level override")
+	}
+
+	// 3-way Merge: theirs updates PanningStrength to 0 and adds Cone while ours leaves Sound untouched.
+	baseDoc, err := sceneformat.Parse([]byte(prefabRaw))
+	if err != nil {
+		t.Fatalf("Parse base: %v", err)
+	}
+	oursDoc, _ := sceneformat.Parse([]byte(prefabRaw))
+	theirsDoc, _ := sceneformat.Parse([]byte(prefabRaw))
+	z := float32(0)
+	theirsDoc.Layers[0].Objects[0].Sound.PanningStrength = &z
+	theirsDoc.Layers[0].Objects[0].Sound.Cone = &sceneformat.SoundConeDoc{Inner: 0.4, Outer: 1.2, OuterGain: 0.3}
+	merged, err := sceneformat.Merge(baseDoc, oursDoc, theirsDoc)
+	if err != nil || len(merged.Conflicts) != 0 {
+		t.Fatalf("Merge err=%v conflicts=%+v", err, merged.Conflicts)
+	}
+	mSound := merged.Doc.Layers[0].Objects[0].Sound
+	if mSound.PanningStrength == nil || *mSound.PanningStrength != 0 || mSound.Cone == nil || !near32(mSound.Cone.OuterGain, 0.3) {
+		t.Fatalf("merged SoundEmitterDoc unexpected: %+v", mSound)
+	}
+	*mSound.PanningStrength = 0.5
+	if *theirsDoc.Layers[0].Objects[0].Sound.PanningStrength != 0 {
+		t.Fatal("mutating merged SoundEmitterDoc aliased theirs")
+	}
+
+	// 2. doc.Overrides and o.Overrides invalid audio_listener2d rejected in both Parse and ParseWith.
+	alReg := sceneformat.AudioListener2DComponentRegistry()
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "doc.Overrides invalid audio_listener2d",
+			yaml: "version: 4\ninherits: scenes/base.scene.yaml\noverrides:\n  player:\n    components:\n      audio_listener2d:\n        rolloff: bogus\n",
+			want: "rolloff",
+		},
+		{
+			name: "o.Overrides invalid audio_listener2d",
+			yaml: "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: inst\n        scene: scenes/prefab.scene.yaml\n        overrides:\n          ear:\n            components:\n              audio_listener2d:\n                near: 200\n                far: 100\n",
+			want: "near",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := sceneformat.Parse([]byte(tc.yaml)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Parse err = %v, want substring %q", err, tc.want)
+			}
+			if _, err := sceneformat.ParseWith([]byte(tc.yaml), sceneformat.ParseOptions{Components: alReg}); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ParseWith err = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+
+	// 3. components.sound cross-field checks (near > far and innerConeAngle > outerConeAngle) in ParseWith.
+	for _, tc := range []struct {
+		name     string
+		yaml     string
+		want     string
+		wantLine int
+	}{
+		{
+			name:     "components.sound near > far",
+			yaml:     "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: s\n        components:\n          sound:\n            sound: sfx/a.wav\n            near: 200\n            far: 100\n",
+			want:     "near",
+			wantLine: 9,
+		},
+		{
+			name:     "components.sound innerConeAngle > outerConeAngle",
+			yaml:     "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: s\n        components:\n          sound:\n            sound: sfx/a.wav\n            innerConeAngle: 2.0\n            outerConeAngle: 1.0\n",
+			want:     "innerConeAngle",
+			wantLine: 9,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := sceneformat.ParseWith([]byte(tc.yaml), sceneformat.ParseOptions{Components: reg})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ParseWith err = %v, want substring %q", err, tc.want)
+			}
+			var ce *sceneformat.ComponentError
+			if !errors.As(err, &ce) || ce.Line != tc.wantLine {
+				t.Fatalf("ParseWith ComponentError line = %v (err=%v), want line %d", ce, err, tc.wantLine)
+			}
+		})
+	}
+}
+
+func TestSoundOcclusion2DScalePhysicsMasksTriggersAndInitialStart(t *testing.T) {
+	// 1. Small-scale (1e-5) Lights2DSoundOcclusion2D must NOT produce false positives on nearby parallel segments,
+	//    and MUST detect genuine crossings at 1e-5 scale.
+	ls := &lights2d.Scene{
+		Occluders: []lights2d.Occluder{
+			{
+				Segments: []lights2d.Segment{
+					{
+						A: core.Point{X: 2e-6, Y: 3e-6},
+						B: core.Point{X: 8e-6, Y: 3e-6},
+					},
+				},
+			},
+		},
+	}
+	fn := sceneformat.Lights2DSoundOcclusion2D(ls, sceneformat.SoundOcclusion2DConfig{FactorPerWall: 0.5, CutoffHz: 800})
+	if f, hz := fn(core.Point{X: 0, Y: 0}, core.Point{X: 1e-5, Y: 0}); f != 0 || hz != 0 {
+		t.Fatalf("small-scale non-intersecting segment falsely occluded: factor=%v cutoff=%v", f, hz)
+	}
+	ls.Occluders[0].Segments[0] = lights2d.Segment{
+		A: core.Point{X: 5e-6, Y: -2e-6},
+		B: core.Point{X: 5e-6, Y: 2e-6},
+	}
+	if f, hz := fn(core.Point{X: 0, Y: 0}, core.Point{X: 1e-5, Y: 0}); !near32(f, 0.5) || !near32(hz, 800) {
+		t.Fatalf("small-scale crossing segment missed: factor=%v cutoff=%v, want 0.5 / 800", f, hz)
+	}
+
+	// 2. PhysicsSoundOcclusion2D: LayerMask, QueryMask, multi-wall compounding, MaxWalls, and Trigger non-occlusion.
+	world := &physics.World{}
+	const (
+		layerWall  physics.LayerMask = 1 << 1
+		layerGlass physics.LayerMask = 1 << 2
+	)
+	world.Add(
+		&physics.Body{Tag: "wall1", Layer: layerWall, Shape: physics.BoxShape(physics.Box{X: 20, Y: -20, W: 5, H: 40})},
+		&physics.Body{Tag: "wall2", Layer: layerWall, Shape: physics.BoxShape(physics.Box{X: 40, Y: -20, W: 5, H: 40})},
+		&physics.Body{Tag: "wall3", Layer: layerWall, Shape: physics.BoxShape(physics.Box{X: 60, Y: -20, W: 5, H: 40})},
+		&physics.Body{Tag: "glass", Layer: layerGlass, Shape: physics.BoxShape(physics.Box{X: 80, Y: -20, W: 5, H: 40})},
+	)
+	world.AddTrigger(&physics.Trigger{
+		Tag:   "zone_trigger",
+		Shape: physics.BoxShape(physics.Box{X: 10, Y: -20, W: 5, H: 40}),
+	})
+
+	from := core.Point{X: 0, Y: 0}
+	to := core.Point{X: 100, Y: 0}
+
+	// Trigger alone (QueryMask excluding bodies) or filtering to a non-matching layer produces zero occlusion.
+	occTilesOnly := sceneformat.PhysicsSoundOcclusion2D(world, sceneformat.SoundOcclusion2DConfig{
+		QueryMask: physics.QueryTiles,
+	})
+	if f, hz := occTilesOnly(from, to); f != 0 || hz != 0 {
+		t.Fatalf("QueryTiles-only with bodies+trigger occluded: factor=%v cutoff=%v", f, hz)
+	}
+	// LayerMask = layerWall hits 3 walls, capped at MaxWalls=2 -> factor = 1 - (1-0.5)^2 = 0.75, cutoff = 1200/sqrt(2).
+	occWallCap2 := sceneformat.PhysicsSoundOcclusion2D(world, sceneformat.SoundOcclusion2DConfig{
+		FactorPerWall: 0.5,
+		CutoffHz:      1200,
+		MaxWalls:      2,
+		LayerMask:     layerWall,
+	})
+	f2, hz2 := occWallCap2(from, to)
+	if !near32(f2, 0.75) || !near32(hz2, float32(1200/math.Sqrt(2))) {
+		t.Fatalf("2-wall capped occlusion = (%v, %v), want (0.75, %v)", f2, hz2, float32(1200/math.Sqrt(2)))
+	}
+	// LayerMask = layerGlass hits only 1 glass body (ignoring the 3 walls and the Trigger).
+	occGlass := sceneformat.PhysicsSoundOcclusion2D(world, sceneformat.SoundOcclusion2DConfig{
+		FactorPerWall: 0.4,
+		CutoffHz:      1000,
+		LayerMask:     layerGlass,
+	})
+	if f1, hz1 := occGlass(from, to); !near32(f1, 0.4) || !near32(hz1, 1000) {
+		t.Fatalf("layerGlass-only occlusion = (%v, %v), want (0.4, 1000)", f1, hz1)
+	}
+	// Ray passing ONLY through the Trigger (from (0, 0) to (18, 0)) must NOT occlude.
+	occAll := sceneformat.PhysicsSoundOcclusion2D(world, sceneformat.SoundOcclusion2DConfig{})
+	if ft, hzt := occAll(core.Point{X: 0, Y: 0}, core.Point{X: 18, Y: 0}); ft != 0 || hzt != 0 {
+		t.Fatalf("physics.Trigger occluded sound: (%v, %v), want (0, 0)", ft, hzt)
+	}
+
+	// 3. Initial 2D occlusion on SoundEmitter2D start:
+	//    - Fully occluded one-shot steals no voice and emits no caption.
+	//    - Partially occluded emitter reports attenuated CaptionEvent loudness on start.
+	//    - Fully occluded looping emitter stays admitted muted and becomes audible when unblocked.
+	raw := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: oneshot_blocked
+        x: 100
+        y: 0
+        components:
+          sound:
+            sound: sounds/shot.sound.yaml
+            autoplay: true
+            loop: false
+            near: 200
+            far: 400
+      - id: loop_blocked
+        x: 100
+        y: 0
+        components:
+          sound:
+            sound: sounds/shot.sound.yaml
+            autoplay: true
+            loop: true
+            near: 200
+            far: 400
+      - id: half_blocked
+        x: 100
+        y: 50
+        components:
+          sound:
+            sound: sounds/shot.sound.yaml
+            autoplay: true
+            loop: false
+            near: 200
+            far: 400
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	app, mixer, fx := startTestSoundMixer(t)
+	fx.Caption = sound.Caption{Key: "sfx.shot"}
+	var captions []sound.CaptionEvent
+	mixer.SetCaptionHandler(func(ev sound.CaptionEvent) {
+		captions = append(captions, ev)
+	})
+	built, err := sceneformat.Build(doc, soundAtlasResolver{
+		AtlasMap: sceneformat.AtlasMap{},
+		SoundMap: sceneformat.SoundMap{"sounds/shot.sound.yaml": {Effect: fx}},
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	built.SoundMixer = mixer
+	blocked := true
+	built.SoundOcclusion2D = func(_, src core.Point) (float32, float32) {
+		if !blocked {
+			return 0, 0
+		}
+		if src.Y == 0 {
+			return 1.0, 400
+		}
+		return 0.5, 800
+	}
+	l := sound.Listener2D{Position: math2d.V2(0, 0), Near: 200, Far: 400}
+	built.UpdateSounds(l, 16*time.Millisecond)
+	app.Settle()
+
+	if built.Objects["oneshot_blocked"].SoundEmitter.Playing() {
+		t.Fatal("fully occluded non-looping SoundEmitter2D should not start or hold a voice")
+	}
+	loopEm := built.Objects["loop_blocked"].SoundEmitter
+	if !loopEm.Playing() || loopEm.Playback().Gain() != 0 {
+		t.Fatalf("fully occluded looping SoundEmitter2D: playing=%v gain=%v, want true and 0", loopEm.Playing(), loopEm.Playback().Gain())
+	}
+	// Check half_blocked emitted an occluded caption loudness (0.5, NOT 1.0), loop_blocked emitted 0,
+	// and oneshot_blocked emitted none (2 events total).
+	if len(captions) != 2 {
+		t.Fatalf("expected 2 caption events (loop_blocked + half_blocked, none for oneshot_blocked), got %+v", captions)
+	}
+	var sawHalf, sawFull bool
+	for _, ev := range captions {
+		if near32(ev.Loudness, 0.5) {
+			sawHalf = true
+		}
+		if near32(ev.Loudness, 1.0) {
+			sawFull = true
+		}
+	}
+	if !sawHalf || sawFull {
+		t.Fatalf("initial occlusion captions = %+v, want attenuated 0.5 loudness and no unoccluded 1.0 loudness", captions)
+	}
+
+	// Unblocking immediately restores audio on the already-admitted looping emitter.
+	blocked = false
+	built.UpdateSounds(l, 16*time.Millisecond)
+	app.Settle()
+	if !loopEm.Playing() || !near32(loopEm.Playback().Gain(), 1.0) {
+		t.Fatalf("unblocked looping emitter: playing=%v gain=%v, want true and 1.0", loopEm.Playing(), loopEm.Playback().Gain())
 	}
 }

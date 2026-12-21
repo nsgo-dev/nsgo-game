@@ -179,10 +179,20 @@ func TestCuePlayAt(t *testing.T) {
 }
 
 func FuzzListener2D(f *testing.F) {
-	f.Add(float32(100), float32(50), float32(0), float32(10), float32(110), float32(0), uint8(0), float32(0), float32(0))
-	f.Add(float32(0), float32(0), float32(1), float32(0), float32(1), float32(-3), uint8(1), float32(-0.5), float32(1e30))
-	f.Fuzz(func(t *testing.T, lx, ly, rot, nearD, farD, width float32, rolloff uint8, px, py float32) {
-		l := sound.Listener2D{Position: math2d.V2(lx, ly), Rotation: rot, Near: nearD, Far: farD, Rolloff: sound.Rolloff(rolloff % 2), PanWidth: width}
+	f.Add(float32(100), float32(50), float32(0), float32(10), float32(110), float32(0), uint8(0), float32(0), float32(1), false, float32(0), float32(0), float32(1), float32(0), float32(1), float32(2), float32(0.2))
+	f.Add(float32(0), float32(0), float32(1), float32(0), float32(1), float32(-3), uint8(2), float32(3), float32(0.5), true, float32(-0.5), float32(1e30), float32(0), float32(1), float32(0.5), float32(3.14), float32(0.1))
+	f.Fuzz(func(t *testing.T, lx, ly, rot, nearD, farD, width float32, rolloff uint8, factor, panStrength float32, hasPanStrength bool, px, py, fx, fy, inner, outer, outerGain float32) {
+		l := sound.Listener2D{
+			Position:           math2d.V2(lx, ly),
+			Rotation:           rot,
+			Near:               nearD,
+			Far:                farD,
+			Rolloff:            sound.Rolloff(rolloff % 3),
+			RolloffFactor:      factor,
+			PanWidth:           width,
+			HasPanningStrength: hasPanStrength,
+			PanningStrength:    panStrength,
+		}
 		pos := math2d.V2(px, py)
 		if p := l.Pan(pos); !(p >= -1 && p <= 1) {
 			t.Fatalf("%+v: Pan(%v) = %v, want within -1 and 1", l, pos, p)
@@ -193,6 +203,29 @@ func FuzzListener2D(f *testing.F) {
 		}
 		if v := l.Voice(pos, audio.Voice{}); v.Volume != g || v.Muted != (g == 0) {
 			t.Fatalf("%+v: Voice(%v) volume %v muted %v, want Gain %v and muted only when silent", l, pos, v.Volume, v.Muted, g)
+		}
+		opts := sound.Spatial2DOptions{
+			RolloffFactor:      factor,
+			PanWidth:           width,
+			HasPanningStrength: hasPanStrength,
+			PanningStrength:    panStrength,
+			SourceForward:      math2d.V2(fx, fy),
+			InnerConeAngle:     inner,
+			OuterConeAngle:     outer,
+			OuterGain:          outerGain,
+		}
+		sp := l.Spatialize(pos, opts)
+		if !(sp.Gain >= 0 && sp.Gain <= 1) {
+			t.Fatalf("Spatialize Gain = %v, want in [0, 1]", sp.Gain)
+		}
+		if !(sp.Pan >= -1 && sp.Pan <= 1) {
+			t.Fatalf("Spatialize Pan = %v, want in [-1, 1]", sp.Pan)
+		}
+		if math.IsNaN(float64(sp.Distance)) || math.IsInf(float64(sp.Distance), 0) || sp.Distance < 0 {
+			t.Fatalf("Spatialize Distance = %v, want finite >= 0", sp.Distance)
+		}
+		if vw := l.VoiceWithOptions(pos, audio.Voice{}, opts); vw.Volume != sp.Gain || vw.Muted != (sp.Gain == 0) || vw.Pan != sp.Pan {
+			t.Fatalf("VoiceWithOptions = %+v, want matching Spatialize %+v", vw, sp)
 		}
 	})
 }
@@ -472,4 +505,139 @@ func TestPlayback2DSetOcclusionAndRealtimeLowPass(t *testing.T) {
 		t.Fatalf("restored RMS = %v, want close to clear RMS %v", rmsRestored, rmsClear)
 	}
 	pb.Stop()
+}
+
+func TestSpatial2DEdgeCasesInitialOcclusionAndBatchUpdate(t *testing.T) {
+	// 1. Spatialize2D at zero distance with active cone returns Gain=1 and Distance=0.
+	l0 := sound.Listener2D{Position: math2d.V2(10, 20), Near: 5, Far: 100, PanWidth: 100}
+	spZero := sound.Spatialize2D(l0, math2d.V2(10, 20), sound.Spatial2DOptions{
+		SourceForward:  math2d.V2(1, 0),
+		InnerConeAngle: float32(math.Pi / 4),
+		OuterConeAngle: float32(math.Pi / 2),
+		OuterGain:      0.1,
+	})
+	if !near(spZero.Gain, 1) || spZero.Distance != 0 || spZero.Pan != 0 {
+		t.Fatalf("zero-distance Spatialize2D = %+v, want Gain=1 Distance=0 Pan=0", spZero)
+	}
+
+	// 2. +Inf PanningStrength with HasPanningStrength=false does NOT override listener PanningStrength.
+	lSoft := sound.Listener2D{Far: 500, PanWidth: 100, PanningStrength: 0.4}
+	spInfPan := lSoft.Spatialize(math2d.V2(300, 0), sound.Spatial2DOptions{
+		PanningStrength: float32(math.Inf(1)),
+	})
+	if !near(spInfPan.Pan, 0.4) {
+		t.Fatalf("HasPanningStrength=false +Inf PanningStrength overrode listener: pan=%v, want 0.4", spInfPan.Pan)
+	}
+
+	// 3. InnerConeAngle=+Inf clamps to OuterConeAngle (matching 3D positional cone), so inside outer is 1.0 and outside is OuterGain.
+	coneInfInner := sound.Spatial2DOptions{
+		SourceForward:  math2d.V2(1, 0),
+		InnerConeAngle: float32(math.Inf(1)),
+		OuterConeAngle: float32(math.Pi / 2), // +/- 45 deg
+		OuterGain:      0.25,
+	}
+	lInside := sound.Listener2D{Position: math2d.V2(10, 5)} // ~26.6 deg < 45 deg
+	if got := lInside.Spatialize(math2d.V2(0, 0), coneInfInner).Gain; !near(got, 1.0) {
+		t.Fatalf("InnerConeAngle=+Inf inside outer cone gain = %v, want 1.0", got)
+	}
+	lOutside := sound.Listener2D{Position: math2d.V2(-10, 0)} // 180 deg > 45 deg
+	if got := lOutside.Spatialize(math2d.V2(0, 0), coneInfInner).Gain; !near(got, 0.25) {
+		t.Fatalf("InnerConeAngle=+Inf outside outer cone gain = %v, want 0.25", got)
+	}
+
+	// 4. Large finite coordinates that overflow float32 Euclidean distance clamp Distance to 0 (never +Inf).
+	lHuge := sound.Listener2D{Position: math2d.V2(-math.MaxFloat32, -math.MaxFloat32)}
+	spHuge := lHuge.Spatialize(math2d.V2(math.MaxFloat32, math.MaxFloat32), sound.Spatial2DOptions{})
+	if math.IsInf(float64(spHuge.Distance), 0) || math.IsNaN(float64(spHuge.Distance)) || spHuge.Distance != 0 {
+		t.Fatalf("overflow distance = %v, want finite 0", spHuge.Distance)
+	}
+
+	// 5. Initial occlusion via Spatial2DOptions starts occluded & filtered from sample 0 (no 1-block pop),
+	//    scales CaptionEvent loudness on start, rejects fully occluded non-looping one-shots, and admits looping voices.
+	const sr = 48000
+	_, mixer, fakeOut := startRealtimeMixer(t, sound.SoftwareOutputOptions{
+		SampleRate: sr,
+		Channels:   2,
+	})
+	var captions []sound.CaptionEvent
+	mixer.SetCaptionHandler(func(ev sound.CaptionEvent) {
+		captions = append(captions, ev)
+	})
+	fx := mixer.PCMEffect(makeSinePCM(6000, 0.8, sr, sr, 2), "sfx", 4)
+	fx.Caption = sound.Caption{Key: "sfx.tone"}
+
+	rms := func(buf []float32) float64 {
+		var sum float64
+		for _, v := range buf {
+			sum += float64(v) * float64(v)
+		}
+		return math.Sqrt(sum / float64(len(buf)))
+	}
+
+	l := sound.Listener2D{Position: math2d.V2(0, 0), Near: 10, Far: 200, PanWidth: 100}
+	mixer.SetListener2D(l)
+
+	// Measure unobstructed first-block RMS and caption loudness.
+	pbClear := fx.Play2DOptions(l, math2d.V2(10, 0), audio.Voice{Volume: 1, Loop: true}, sound.Spatial2DOptions{}, sound.PlayOptions{})
+	bufClear := make([]float32, 512*2)
+	fakeOut.render(bufClear)
+	rmsClearFirst := rms(bufClear)
+	if len(captions) != 1 || !near(captions[0].Loudness, 1.0) {
+		t.Fatalf("clear caption events = %+v, want 1 event with loudness 1.0", captions)
+	}
+	pbClear.Stop()
+
+	// Start partially occluded + 500 Hz low-pass: VERY FIRST rendered block must already be heavily attenuated!
+	captions = nil
+	pbOccStart := fx.Play2DOptions(l, math2d.V2(10, 0), audio.Voice{Volume: 1, Loop: true}, sound.Spatial2DOptions{
+		Occlusion:         0.5,
+		OcclusionCutoffHz: 500,
+	}, sound.PlayOptions{})
+	if !pbOccStart.Playing() || !near(pbOccStart.Gain(), 0.5) || !near(pbOccStart.CutoffHz(), 500) {
+		t.Fatalf("initial occluded playback state: playing=%v gain=%v cutoff=%v", pbOccStart.Playing(), pbOccStart.Gain(), pbOccStart.CutoffHz())
+	}
+	bufOccFirst := make([]float32, 512*2)
+	fakeOut.render(bufOccFirst)
+	if rmsOccFirst := rms(bufOccFirst); !(rmsOccFirst < rmsClearFirst*0.1) {
+		t.Fatalf("first block RMS when started occluded = %v, want < 10%% of clear %v (unoccluded start pop)", rmsOccFirst, rmsClearFirst)
+	}
+	if len(captions) != 1 || !near(captions[0].Loudness, 0.5) {
+		t.Fatalf("occluded start caption events = %+v, want loudness 0.5", captions)
+	}
+	pbOccStart.Stop()
+
+	// Fully occluded (factor=1) non-looping one-shot must NOT start, steal a voice, or emit a caption.
+	captions = nil
+	pbOneShot := fx.Play2DOptions(l, math2d.V2(10, 0), audio.Voice{Volume: 1, Loop: false}, sound.Spatial2DOptions{
+		Occlusion: 1.0,
+	}, sound.PlayOptions{})
+	if pbOneShot.Playing() {
+		t.Fatal("fully occluded non-looping one-shot should not start")
+	}
+	if len(captions) != 0 {
+		t.Fatalf("fully occluded one-shot emitted captions: %+v", captions)
+	}
+
+	// Fully occluded (factor=1) looping voice within range stays admitted muted so clearing occlusion makes it audible.
+	pbLoopOcc := fx.Play2DOptions(l, math2d.V2(10, 0), audio.Voice{Volume: 1, Loop: true}, sound.Spatial2DOptions{
+		Occlusion:         1.0,
+		OcclusionCutoffHz: 500,
+	}, sound.PlayOptions{})
+	if !pbLoopOcc.Playing() || pbLoopOcc.Gain() != 0 {
+		t.Fatalf("fully occluded looping voice should stay admitted muted: playing=%v gain=%v", pbLoopOcc.Playing(), pbLoopOcc.Gain())
+	}
+	// Batch Update clears occlusion, moves source, and toggles Doppler in a single pass.
+	pbLoopOcc.Update(l, math2d.V2(50, 0), math2d.V2(20, 0), sound.Spatial2DOptions{
+		Doppler: true,
+	}, 0, 0)
+	if !near(pbLoopOcc.Pan(), 0.5) || pbLoopOcc.Occlusion() != 0 || !(pbLoopOcc.Gain() > 0) || pbLoopOcc.Rate() == 1.0 {
+		t.Fatalf("after Playback2D.Update: pan=%v occ=%v gain=%v rate=%v", pbLoopOcc.Pan(), pbLoopOcc.Occlusion(), pbLoopOcc.Gain(), pbLoopOcc.Rate())
+	}
+	// Calling Update again with identical args is an idempotent no-op, and disabling Doppler resets Rate to 1.
+	pbLoopOcc.Update(l, math2d.V2(50, 0), math2d.V2(20, 0), sound.Spatial2DOptions{Doppler: true}, 0, 0)
+	pbLoopOcc.Update(l, math2d.V2(50, 0), math2d.V2(20, 0), sound.Spatial2DOptions{Doppler: false}, 0, 0)
+	if !near(pbLoopOcc.Rate(), 1.0) {
+		t.Fatalf("after disabling Doppler via Update: rate=%v, want 1.0", pbLoopOcc.Rate())
+	}
+	pbLoopOcc.Stop()
 }

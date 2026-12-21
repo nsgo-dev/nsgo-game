@@ -526,6 +526,11 @@ func validateObjectComponents(o *ObjectDoc, reg *ComponentRegistry, objIDs map[s
 				return err
 			}
 		}
+		if n == SoundComponentName {
+			if err := checkSoundComponentCrossFields(o.ID, o.Components[n]); err != nil {
+				return err
+			}
+		}
 		if objIDs != nil {
 			if err := validateComponentObjectRefs(o.ID, n, o.Components[n], reg, objIDs); err != nil {
 				return err
@@ -1200,6 +1205,20 @@ func checkComponentsNode(comps *yaml.Node, obj *ObjectDoc, reg *ComponentRegistr
 		}
 		if name == AudioListener2DComponentName {
 			if err := checkAudioListener2DCrossFields(obj.ID, fields); err != nil {
+				var ce *ComponentError
+				if errors.As(err, &ce) {
+					if fn := mappingValue(vn, ce.Field); fn != nil {
+						ce.Line, ce.Column = fn.Line, fn.Column
+					} else {
+						ce.Line, ce.Column = k.Line, k.Column
+					}
+					return ce
+				}
+				return err
+			}
+		}
+		if name == SoundComponentName {
+			if err := checkSoundComponentCrossFields(obj.ID, fields); err != nil {
 				var ce *ComponentError
 				if errors.As(err, &ce) {
 					if fn := mappingValue(vn, ce.Field); fn != nil {
