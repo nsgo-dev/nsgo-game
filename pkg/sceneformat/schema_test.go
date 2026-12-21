@@ -143,6 +143,8 @@ func allFieldKindsComponent() sceneformat.ComponentType {
 			{Name: "unsetCurve", Kind: sceneformat.FieldBezierPoints, Doc: "An unset Bézier path."},
 			{Name: "axes", Kind: sceneformat.FieldJointAxes, Default: []sceneformat.JointAxisDoc{{Mode: "locked"}, {Mode: "free"}, {Mode: "limited", Min: -1, Max: 1}}, Doc: "Three 6DOF joint axes."},
 			{Name: "unsetAxes", Kind: sceneformat.FieldJointAxes, Doc: "An unset 6DOF axis list."},
+			{Name: "waypoints", Kind: sceneformat.FieldVec3List, Default: [][3]float64{{0, 0, 0}, {1, 2, 3}}, Doc: "A list of [x, y, z] waypoints."},
+			{Name: "unsetWaypoints", Kind: sceneformat.FieldVec3List, Doc: "An unset 3D waypoint list."},
 		},
 	}
 }
@@ -163,23 +165,25 @@ func TestComponentTypeSchemaCoversEveryFieldKind(t *testing.T) {
 	}
 
 	wantTypes := map[string]jsonschema.Type{
-		"flag":       jsonschema.TypeBoolean,
-		"count":      jsonschema.TypeInteger,
-		"ratio":      jsonschema.TypeNumber,
-		"mode":       jsonschema.TypeString,
-		"tags":       jsonschema.TypeArray,
-		"unsetTags":  jsonschema.TypeArray,
-		"verts":      jsonschema.TypeArray,
-		"unsetVerts": jsonschema.TypeArray,
-		"anchor":     jsonschema.TypeObject,
-		"box":        jsonschema.TypeObject,
-		"radius":     jsonschema.TypeObject,
-		"poly":       jsonschema.TypeArray,
-		"unsetPoly":  jsonschema.TypeArray,
-		"curve":      jsonschema.TypeArray,
-		"unsetCurve": jsonschema.TypeArray,
-		"axes":       jsonschema.TypeArray,
-		"unsetAxes":  jsonschema.TypeArray,
+		"flag":           jsonschema.TypeBoolean,
+		"count":          jsonschema.TypeInteger,
+		"ratio":          jsonschema.TypeNumber,
+		"mode":           jsonschema.TypeString,
+		"tags":           jsonschema.TypeArray,
+		"unsetTags":      jsonschema.TypeArray,
+		"verts":          jsonschema.TypeArray,
+		"unsetVerts":     jsonschema.TypeArray,
+		"anchor":         jsonschema.TypeObject,
+		"box":            jsonschema.TypeObject,
+		"radius":         jsonschema.TypeObject,
+		"poly":           jsonschema.TypeArray,
+		"unsetPoly":      jsonschema.TypeArray,
+		"curve":          jsonschema.TypeArray,
+		"unsetCurve":     jsonschema.TypeArray,
+		"axes":           jsonschema.TypeArray,
+		"unsetAxes":      jsonschema.TypeArray,
+		"waypoints":      jsonschema.TypeArray,
+		"unsetWaypoints": jsonschema.TypeArray,
 	}
 	for name, wantType := range wantTypes {
 		prop := s.Property(name)

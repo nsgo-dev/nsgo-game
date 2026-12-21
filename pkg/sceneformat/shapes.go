@@ -298,6 +298,46 @@ func checkVec3(v any) ([3]float64, string) {
 	}
 }
 
+func checkVec3List(v any) ([][3]float64, string) {
+	if v == nil {
+		return nil, ""
+	}
+	switch raw := v.(type) {
+	case [][3]float64:
+		out := make([][3]float64, len(raw))
+		for i, pt := range raw {
+			vec, msg := checkVec3(pt)
+			if msg != "" {
+				return nil, fmt.Sprintf("point %d: %s", i, msg)
+			}
+			out[i] = vec
+		}
+		return out, ""
+	case []math3d.Vec3:
+		out := make([][3]float64, len(raw))
+		for i, pt := range raw {
+			vec, msg := checkVec3(pt)
+			if msg != "" {
+				return nil, fmt.Sprintf("point %d: %s", i, msg)
+			}
+			out[i] = vec
+		}
+		return out, ""
+	case []any:
+		out := make([][3]float64, len(raw))
+		for i, elem := range raw {
+			vec, msg := checkVec3(elem)
+			if msg != "" {
+				return nil, fmt.Sprintf("point %d: %s", i, msg)
+			}
+			out[i] = vec
+		}
+		return out, ""
+	default:
+		return nil, "want list of [x, y, z] points, got " + describeValue(v)
+	}
+}
+
 func checkFiniteFloat(key string, v any) (float64, string) {
 	n, ok := toFloat(v)
 	if !ok {
@@ -363,11 +403,22 @@ func ParseVec3(v any) ([3]float64, error) {
 	return vec, nil
 }
 
+// ParseVec3List converts a component field value ([][3]float64, []math3d.Vec3, or decoded YAML sequence of 3-element sequences) to a validated [][3]float64.
+func ParseVec3List(v any) ([][3]float64, error) {
+	pts, msg := checkVec3List(v)
+	if msg != "" {
+		return nil, fmt.Errorf("sceneformat: %s", msg)
+	}
+	return pts, nil
+}
+
 func cloneFieldDefault(v any) any {
 	switch x := v.(type) {
 	case []string:
 		return slices.Clone(x)
 	case [][2]float64:
+		return slices.Clone(x)
+	case [][3]float64:
 		return slices.Clone(x)
 	case []Point:
 		return slices.Clone(x)

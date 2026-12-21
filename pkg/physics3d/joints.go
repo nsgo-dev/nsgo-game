@@ -170,6 +170,49 @@ func softSpringParams(stiffness, damping, err, dt float32) (gamma, bias float32,
 	return gamma, bias, true
 }
 
+// limitRestitutionThreshold is the minimum approaching speed (rad/s or m/s)
+// required to trigger a bouncy joint-limit rebound, preventing resting jitter
+// under gravity while allowing moderate impacts to bounce cleanly.
+const limitRestitutionThreshold = 0.2
+
+// prepareLimitDynamics computes implicit spring (gamma, bias) or restitution
+// velocity bias for an active 1D joint limit.
+// limitState: -1 = lower limit (err <= 0, impulse >= 0), +1 = upper limit (err >= 0, impulse <= 0), 2 = locked (bilateral).
+func prepareLimitDynamics(limitState int, err, vRel, restitution, stiffness, damping, dt float32) (gamma, bias float32, wake bool) {
+	if limitState == 0 || dt <= 0 {
+		return 0, 0, false
+	}
+	if stiffness > 0 {
+		if g, b, ok := softSpringParams(stiffness, damping, err, dt); ok {
+			return g, b, abs32(err) > 1e-4
+		}
+		return 0, 0, false
+	}
+	if restitution > 0 && limitState != 2 {
+		r := clamp32(restitution, 0, 1)
+		if limitState < 0 && vRel < -limitRestitutionThreshold {
+			return 0, float32(r * vRel), false
+		}
+		if limitState > 0 && vRel > limitRestitutionThreshold {
+			return 0, float32(r * vRel), false
+		}
+	}
+	return 0, 0, false
+}
+
+// solveLimitDelta computes the incremental scalar impulse for a 1D joint limit
+// row. When gamma == 0 and bias == 0 it matches the exact rigid zero-restitution
+// formula bit-for-bit.
+func solveLimitDelta(vRel, invEffMass, accImpulse, gamma, bias float32) float32 {
+	if gamma > 0 {
+		return -(float32(vRel+bias) + float32(gamma*accImpulse)) / (invEffMass + gamma)
+	}
+	if bias != 0 {
+		return -(vRel + bias) / invEffMass
+	}
+	return -vRel / invEffMass
+}
+
 // AddJoint registers j in w so it is solved during World.Step and returns j.
 func (w *World) AddJoint(j Joint3D) Joint3D {
 	if j == nil {
@@ -308,6 +351,32 @@ func wakeIfDynamic(b *Body) {
 	if b != nil && !b.Static && !b.Kinematic {
 		b.Wake()
 	}
+}
+
+func applySingleBodyAnchorImpulse(b *Body, r, impulse Vec3) {
+	if b == nil {
+		return
+	}
+	if invM := activeInvMass(b); invM > 0 {
+		b.Vel = b.Vel.Add(impulse.Scale(invM))
+	}
+	if invT := activeWorldInvInertiaMatrix(b); !invT.IsZero() {
+		b.AngVel = b.AngVel.Add(invT.MulVec(r.Cross(impulse)))
+	}
+}
+
+func applySingleBodyAnchorPositionCorrection(b *Body, r, corr Vec3) {
+	if b == nil {
+		return
+	}
+	var lin, ang Vec3
+	if invM := activeInvMass(b); invM > 0 {
+		lin = corr.Scale(invM)
+	}
+	if invT := activeWorldInvInertiaMatrix(b); !invT.IsZero() {
+		ang = invT.MulVec(r.Cross(corr))
+	}
+	applyBodyPositionCorrection(b, lin, ang)
 }
 
 func applyAnchorImpulse(a, b *Body, rA, rB, impulse Vec3) {
@@ -765,12 +834,17 @@ type BallJoint struct {
 	ConeLimit        float32 // maximum half-angle in radians (> 0 enables cone limit)
 	LocalAxisA       Vec3    // cone reference axis in A's local space (defaults to +Y)
 	LocalAxisB       Vec3    // bone/body axis in B's local space (defaults to +Y)
+	LimitRestitution float32 // cone limit bounce in [0, 1] (used when LimitStiffness <= 0)
+	LimitStiffness   float32 // soft cone limit spring stiffness in N*m/rad (> 0 enables soft limit)
+	LimitDamping     float32 // soft cone limit damping in N*m*s/rad (>= 0)
 	BreakForce       float32 // max reaction force in N before breaking (<= 0 disables)
 	BreakTorque      float32 // max reaction torque in N*m before breaking (<= 0 disables)
 	CollideConnected bool
 
 	jointReaction
 	swingImpulse float32
+	limitGamma   float32
+	limitBias    float32
 }
 
 // NewBallJoint creates a BallJoint locking LocalAnchorA on a to LocalAnchorB on b.
@@ -806,10 +880,45 @@ func (j *BallJoint) localAxes() (Vec3, Vec3) {
 	return axA, axB
 }
 
-// Prepare resets per-step accumulated limit impulses.
+// Prepare resets per-step accumulated limit impulses and computes soft/bouncy cone limit parameters.
 func (j *BallJoint) Prepare(dt float32) {
 	j.resetStepReaction(dt)
 	j.swingImpulse = 0
+	j.limitGamma = 0
+	j.limitBias = 0
+
+	if j.ConeLimit <= 0 || (j.LimitStiffness <= 0 && j.LimitRestitution <= 0) || dt <= 0 {
+		return
+	}
+	_, rotA, _, angA, _, invTA := bodyKinematics(j.BodyA)
+	_, rotB, _, angB, _, invTB := bodyKinematics(j.BodyB)
+	if invTA.IsZero() && invTB.IsZero() {
+		return
+	}
+	axA, axB := j.localAxes()
+	wA := rotA.RotateVec(axA)
+	wB := rotB.RotateVec(axB)
+	dot := clamp32(wA.Dot(wB), -1, 1)
+	theta := float32(detmath.Acos(float64(dot)))
+	if j.LimitStiffness > 0 {
+		if theta <= j.ConeLimit {
+			return
+		}
+	} else if theta < j.ConeLimit-1e-4 {
+		return
+	}
+	swingAxis := wA.Cross(wB).Norm()
+	if swingAxis.LenSq() == 0 {
+		swingAxis, _ = orthonormalBasis(wA)
+	}
+	wRel := angB.Sub(angA).Dot(swingAxis)
+	gamma, bias, wake := prepareLimitDynamics(1, theta-j.ConeLimit, wRel, j.LimitRestitution, j.LimitStiffness, j.LimitDamping, dt)
+	j.limitGamma = gamma
+	j.limitBias = bias
+	if wake {
+		wakeIfDynamic(j.BodyA)
+		wakeIfDynamic(j.BodyB)
+	}
 }
 
 // SolveVelocity solves the 3D socket point constraint and optional cone swing limit.
@@ -831,7 +940,11 @@ func (j *BallJoint) SolveVelocity(dt float32) {
 	wB := rotB.RotateVec(axB)
 	dot := clamp32(wA.Dot(wB), -1, 1)
 	theta := float32(detmath.Acos(float64(dot)))
-	if theta <= j.ConeLimit {
+	if j.limitBias == 0 && j.limitGamma == 0 {
+		if theta <= j.ConeLimit {
+			return
+		}
+	} else if theta < j.ConeLimit-1e-4 {
 		return
 	}
 
@@ -845,7 +958,7 @@ func (j *BallJoint) SolveVelocity(dt float32) {
 	}
 	// Positive relative angular velocity around swingAxis increases theta.
 	wRel := angB.Sub(angA).Dot(swingAxis)
-	dLambda := -wRel / invISum
+	dLambda := solveLimitDelta(wRel, invISum, j.swingImpulse, j.limitGamma, j.limitBias)
 	newAcc := j.swingImpulse + dLambda
 	if newAcc > 0 {
 		newAcc = 0
@@ -864,7 +977,7 @@ func (j *BallJoint) SolvePosition(dt float32) {
 	_ = dt
 	solvePointAnchorPosition(j.BodyA, j.BodyB, j.LocalAnchorA, j.LocalAnchorB, 0.8)
 
-	if j.ConeLimit <= 0 {
+	if j.ConeLimit <= 0 || j.LimitStiffness > 0 {
 		return
 	}
 	_, rotA, _, _, _, invTA := bodyKinematics(j.BodyA)
@@ -900,6 +1013,9 @@ type HingeJoint struct {
 	EnableLimits     bool
 	MinAngle         float32 // radians
 	MaxAngle         float32 // radians
+	LimitRestitution float32 // limit bounce in [0, 1] (used when LimitStiffness <= 0)
+	LimitStiffness   float32 // soft limit spring stiffness in N*m/rad (> 0 enables soft limits)
+	LimitDamping     float32 // soft limit damping in N*m*s/rad (>= 0)
 	MotorTargetVel   float32 // desired angular velocity around hinge axis (rad/s)
 	MotorMaxTorque   float32 // max motor torque (N*m); motor active when > 0
 	DriveTargetAngle float32 // target angle in radians for spring/position drive
@@ -920,6 +1036,8 @@ type HingeJoint struct {
 	driveBias      float32
 	driveActive    bool
 	limitImpulse   float32
+	limitGamma     float32
+	limitBias      float32
 	limitState     int // 0 = none, -1 = below min, +1 = above max
 	// angle is the unwrapped hinge angle at the last Prepare, so Angle can continue past ±pi instead of jumping to the other end of the range (#546).
 	angle float32
@@ -1038,6 +1156,8 @@ func (j *HingeJoint) Prepare(dt float32) {
 	j.driveBias = 0
 	j.driveActive = false
 	j.limitImpulse = 0
+	j.limitGamma = 0
+	j.limitBias = 0
 	j.limitState = 0
 
 	if j.MotorMaxTorque > 0 && abs32(j.MotorTargetVel) > 1e-6 {
@@ -1060,10 +1180,27 @@ func (j *HingeJoint) Prepare(dt float32) {
 
 	if j.EnableLimits && j.MinAngle <= j.MaxAngle {
 		ang := j.angle
+		var err float32
 		if ang <= j.MinAngle+1e-4 {
 			j.limitState = -1
+			err = ang - j.MinAngle
 		} else if ang >= j.MaxAngle-1e-4 {
 			j.limitState = 1
+			err = ang - j.MaxAngle
+		}
+		if j.limitState != 0 && (j.LimitStiffness > 0 || j.LimitRestitution > 0) && dt > 0 {
+			axA, _ := j.localAxes()
+			_, rotA, _, angA, _, _ := bodyKinematics(j.BodyA)
+			_, _, _, angB, _, _ := bodyKinematics(j.BodyB)
+			a1 := rotA.RotateVec(axA)
+			wAxis := angB.Sub(angA).Dot(a1)
+			gamma, bias, wake := prepareLimitDynamics(j.limitState, err, wAxis, j.LimitRestitution, j.LimitStiffness, j.LimitDamping, dt)
+			j.limitGamma = gamma
+			j.limitBias = bias
+			if wake {
+				wakeIfDynamic(j.BodyA)
+				wakeIfDynamic(j.BodyB)
+			}
 		}
 	}
 }
@@ -1132,7 +1269,7 @@ func (j *HingeJoint) SolveVelocity(dt float32) {
 		_, _, _, angA, _, _ := bodyKinematics(j.BodyA)
 		_, _, _, angB, _, _ := bodyKinematics(j.BodyB)
 		wAxis := angB.Sub(angA).Dot(a1)
-		dLambda := -wAxis / invAxis
+		dLambda := solveLimitDelta(wAxis, invAxis, j.limitImpulse, j.limitGamma, j.limitBias)
 		newAcc := j.limitImpulse + dLambda
 		if j.limitState < 0 {
 			// Below MinAngle: only allow positive impulse (pushing angle upward).
@@ -1178,8 +1315,8 @@ func (j *HingeJoint) SolvePosition(dt float32) {
 		applyAngularPositionCorrection(j.BodyA, j.BodyB, cross.Scale(1/sinErr), errAngle*0.8)
 	}
 
-	// 2. Clamp hinge angle within [MinAngle, MaxAngle].
-	if j.EnableLimits && j.MinAngle <= j.MaxAngle {
+	// 2. Clamp hinge angle within [MinAngle, MaxAngle] when rigid.
+	if j.EnableLimits && j.MinAngle <= j.MaxAngle && j.LimitStiffness <= 0 {
 		ang := j.Angle()
 		_, rotA, _, _, _, _ = bodyKinematics(j.BodyA)
 		a1 = rotA.RotateVec(axA)
@@ -1202,6 +1339,9 @@ type SliderJoint struct {
 	EnableLimits     bool
 	MinTranslation   float32
 	MaxTranslation   float32
+	LimitRestitution float32 // limit bounce in [0, 1] (used when LimitStiffness <= 0)
+	LimitStiffness   float32 // soft limit spring stiffness in N/m (> 0 enables soft limits)
+	LimitDamping     float32 // soft limit damping in N*s/m (>= 0)
 	MotorTargetVel   float32 // desired linear speed along slide axis (units/s)
 	MotorMaxForce    float32 // max linear motor force (N); active when > 0
 	DriveTargetPos   float32 // target translation along slide axis for spring/position drive
@@ -1221,6 +1361,8 @@ type SliderJoint struct {
 	driveBias      float32
 	driveActive    bool
 	limitImpulse   float32
+	limitGamma     float32
+	limitBias      float32
 	limitState     int
 }
 
@@ -1288,6 +1430,8 @@ func (j *SliderJoint) Prepare(dt float32) {
 	j.driveBias = 0
 	j.driveActive = false
 	j.limitImpulse = 0
+	j.limitGamma = 0
+	j.limitBias = 0
 	j.limitState = 0
 
 	if j.MotorMaxForce > 0 && abs32(j.MotorTargetVel) > 1e-6 {
@@ -1310,10 +1454,28 @@ func (j *SliderJoint) Prepare(dt float32) {
 	}
 
 	if j.EnableLimits && j.MinTranslation <= j.MaxTranslation {
+		var err float32
 		if tr <= j.MinTranslation+1e-4 {
 			j.limitState = -1
+			err = tr - j.MinTranslation
 		} else if tr >= j.MaxTranslation-1e-4 {
 			j.limitState = 1
+			err = tr - j.MaxTranslation
+		}
+		if j.limitState != 0 && (j.LimitStiffness > 0 || j.LimitRestitution > 0) && dt > 0 {
+			_, rotA, velA, angA, _, _ := bodyKinematics(j.BodyA)
+			_, rotB, velB, angB, _, _ := bodyKinematics(j.BodyB)
+			axis := rotA.RotateVec(j.localAxis())
+			rA := jointAnchorOffset(j.BodyA, rotA, j.LocalAnchorA)
+			rB := jointAnchorOffset(j.BodyB, rotB, j.LocalAnchorB)
+			vAxis := velB.Add(angB.Cross(rB)).Sub(velA.Add(angA.Cross(rA))).Dot(axis)
+			gamma, bias, wake := prepareLimitDynamics(j.limitState, err, vAxis, j.LimitRestitution, j.LimitStiffness, j.LimitDamping, dt)
+			j.limitGamma = gamma
+			j.limitBias = bias
+			if wake {
+				wakeIfDynamic(j.BodyA)
+				wakeIfDynamic(j.BodyB)
+			}
 		}
 	}
 }
@@ -1403,7 +1565,7 @@ func (j *SliderJoint) SolveVelocity(dt float32) {
 		_, _, velB, angB, _, _ = bodyKinematics(j.BodyB)
 		vRel := velB.Add(angB.Cross(rB)).Sub(velA.Add(angA.Cross(rA)))
 		vAxis := vRel.Dot(axis)
-		dLambda := -vAxis / invMSum
+		dLambda := solveLimitDelta(vAxis, invMSum, j.limitImpulse, j.limitGamma, j.limitBias)
 		newAcc := j.limitImpulse + dLambda
 		if j.limitState < 0 {
 			if newAcc < 0 {
@@ -1452,7 +1614,7 @@ func (j *SliderJoint) SolvePosition(dt float32) {
 		applyAnchorPositionCorrection(j.BodyA, j.BodyB, rA, rB, p)
 	}
 
-	if j.EnableLimits && j.MinTranslation <= j.MaxTranslation && invMSum > 0 {
+	if j.EnableLimits && j.MinTranslation <= j.MaxTranslation && j.LimitStiffness <= 0 && invMSum > 0 {
 		tr := j.Translation()
 		var err float32
 		if tr < j.MinTranslation-1e-5 {

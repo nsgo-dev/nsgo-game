@@ -473,6 +473,10 @@ func isDrivenJoint(j Joint3D) bool {
 		return jt != nil && jt.MotorMaxTorque > 0 && abs32(jt.MotorTargetVel) > 1e-6
 	case *SliderJoint:
 		return jt != nil && jt.MotorMaxForce > 0 && abs32(jt.MotorTargetVel) > 1e-6
+	case *SwingTwistJoint:
+		return jt != nil && jt.MotorMaxTorque > 0 && jt.MotorTargetVel.LenSq() > 1e-12
+	case *PathJoint:
+		return jt != nil && jt.MotorMaxForce > 0 && abs32(jt.MotorTargetVel) > 1e-6
 	case *SixDOFJoint:
 		if jt == nil {
 			return false

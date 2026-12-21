@@ -59,9 +59,11 @@ const (
 	FieldVec3
 	// FieldColliderShapes3D holds a list of 3D collision shapes [{shape, width, height, depth, radius, offsetX, ...}, ...], each checked like a collider3d shape, and decodes to a Go []map[string]any holding every field of each shape with its default filled in.
 	FieldColliderShapes3D
+	// FieldVec3List holds a list of 3D [x, y, z] vectors (such as 3D path joint waypoints) and decodes to a Go [][3]float64.
+	FieldVec3List
 )
 
-// String returns the kind's name as written in error messages: "bool", "int", "float", "string", "[]string", "[][2]float64", "point", "rect", "circle", "polygon", "smart_slots", "bezier_points", "event_pages", "color", "object", "scene", "resource", "joint_axes", "vec3" or "collider_shapes3d".
+// String returns the kind's name as written in error messages: "bool", "int", "float", "string", "[]string", "[][2]float64", "point", "rect", "circle", "polygon", "smart_slots", "bezier_points", "event_pages", "color", "object", "scene", "resource", "joint_axes", "vec3", "collider_shapes3d" or "[][3]float64".
 func (k FieldKind) String() string {
 	switch k {
 	case FieldBool:
@@ -104,6 +106,8 @@ func (k FieldKind) String() string {
 		return "vec3"
 	case FieldColliderShapes3D:
 		return "collider_shapes3d"
+	case FieldVec3List:
+		return "[][3]float64"
 	default:
 		return "FieldKind(" + strconv.Itoa(int(k)) + ")"
 	}
@@ -265,7 +269,7 @@ func normalizeFields(owner, noun string, fields []Field) ([]Field, error) {
 		}
 		seen[f.Name] = struct{}{}
 		where := fmt.Sprintf("%s %s %q", owner, noun, f.Name)
-		if f.Kind < FieldBool || f.Kind > FieldColliderShapes3D {
+		if f.Kind < FieldBool || f.Kind > FieldVec3List {
 			return nil, fmt.Errorf("sceneformat: %s has unknown kind %v", where, f.Kind)
 		}
 		if len(f.Enum) > 0 && f.Kind != FieldString && f.Kind != FieldStringList {
@@ -764,6 +768,8 @@ func zeroValue(k FieldKind) any {
 		return [3]float64{}
 	case FieldColliderShapes3D:
 		return []map[string]any(nil)
+	case FieldVec3List:
+		return [][3]float64(nil)
 	default:
 		return ""
 	}
@@ -949,6 +955,12 @@ func (f Field) check(v any) (any, string) {
 			return nil, msg
 		}
 		return shapes, ""
+	case FieldVec3List:
+		pts, msg := checkVec3List(v)
+		if msg != "" {
+			return nil, msg
+		}
+		return pts, ""
 	default:
 		return nil, fmt.Sprintf("unknown kind %v", f.Kind)
 	}
