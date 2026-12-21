@@ -16,7 +16,7 @@ Status: implemented
   - `Line3` exposes segment and infinite-line closest-point queries via `clampToLine bool`.
   - `Spherical` and `Cylindrical` follow the package's right-handed Y-up convention (`Phi` from `+Y`, `Theta` from `+Z` toward `+X`). `Spherical.ClampPoles` uses `eps = 1e-5` so `sin(Phi)^2 >= 1e-10 >> 1e-12` stays safely outside `LookAt`'s collinearity threshold in `float32`.
 - **Shortest-arc and query helpers (`vec.go`, `quat.go`, `bounds.go`)**:
-  - `QuatFromUnitVectors` normalizes inputs internally, returns `QuatIdentity` for zero vectors, and chooses a deterministic orthogonal axis for antiparallel pairs (`r < 1e-6`). `spline.go`'s unexported `shortestArcTransport` keeps its existing RMF fallback semantics untouched.
+  - `QuatFromUnitVectors` evaluates normalization, dot, and cross product in `float64`, returns `QuatIdentity` for zero vectors, and chooses a deterministic orthogonal axis for antiparallel pairs (`r < 1e-12`). `spline.go`'s unexported `shortestArcTransport` keeps its existing RMF fallback semantics untouched.
   - `Vec3.AngleTo` and `Quat.AngleTo` use `atan2` in `float64` rather than `acos` to preserve precision near `0` and `pi`.
   - `Ray.Transform` applies `TransformPoint` to `Origin` and `TransformDir` (unnormalized) to `Dir`, preserving the ray parameter `t` across affine transforms (`r.Transform(m).At(t) == m.TransformPoint(r.At(t))`). `Ray.DistanceSqToSegment` runs Eberly's ray-segment Voronoi solver in `float64` and returns `(distSq, pointOnRay, pointOnSegment)`.
 

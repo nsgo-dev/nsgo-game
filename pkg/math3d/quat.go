@@ -36,24 +36,38 @@ func QuatFromAxisAngle(axis Vec3, rad float32) Quat {
 // Antiparallel vectors produce a 180-degree rotation around a deterministic
 // orthogonal axis.
 func QuatFromUnitVectors(from, to Vec3) Quat {
-	a := from.Norm()
-	b := to.Norm()
-	if a == (Vec3{}) || b == (Vec3{}) {
+	fx, fy, fz := float64(from.X), float64(from.Y), float64(from.Z)
+	tx, ty, tz := float64(to.X), float64(to.Y), float64(to.Z)
+	fl := math.Sqrt(fx*fx + fy*fy + fz*fz)
+	tl := math.Sqrt(tx*tx + ty*ty + tz*tz)
+	if fl == 0 || tl == 0 {
 		return QuatIdentity()
 	}
-	r := a.Dot(b) + 1
-	if r < 1e-6 {
+	ax, ay, az := fx/fl, fy/fl, fz/fl
+	bx, by, bz := tx/tl, ty/tl, tz/tl
+
+	r := ax*bx + ay*by + az*bz + 1
+	var qx, qy, qz, qw float64
+	if r < 1e-12 {
 		// Antiparallel: pick a deterministic axis orthogonal to a.
-		var axis Vec3
-		if absf(a.X) > absf(a.Z) {
-			axis = Vec3{-a.Y, a.X, 0}
+		if math.Abs(ax) > math.Abs(az) {
+			qx, qy, qz, qw = -ay, ax, 0, 0
 		} else {
-			axis = Vec3{0, -a.Z, a.Y}
+			qx, qy, qz, qw = 0, -az, ay, 0
 		}
-		return Quat{X: axis.X, Y: axis.Y, Z: axis.Z, W: 0}.Norm()
+	} else {
+		qx = ay*bz - az*by
+		qy = az*bx - ax*bz
+		qz = ax*by - ay*bx
+		qw = r
 	}
-	c := a.Cross(b)
-	return Quat{X: c.X, Y: c.Y, Z: c.Z, W: r}.Norm()
+	inv := 1 / math.Sqrt(qx*qx+qy*qy+qz*qz+qw*qw)
+	return Quat{
+		X: float32(qx * inv),
+		Y: float32(qy * inv),
+		Z: float32(qz * inv),
+		W: float32(qw * inv),
+	}
 }
 
 // QuatFromEuler builds a unit quaternion from intrinsic YXZ Euler angles

@@ -159,6 +159,49 @@ func TestEulerAllSixOrdersMat4QuatAndGimbalLock(t *testing.T) {
 		})
 	}
 
+	// Exact ±90° gimbal-lock quaternions (dyadic/integer components so float64
+	// matrix entries hit hypot == 0 <= 1e-12, executing every else branch) with
+	// a non-zero outer rotation (2*atan2(3, 4) ≈ 73.74°).
+	exactLocks := []struct {
+		order math3d.EulerOrder
+		sign  string
+		q     math3d.Quat
+		zero  func(math3d.Euler) float32
+		outer func(math3d.Euler) float32
+	}{
+		{math3d.EulerXYZ, "+90", math3d.Quat{X: 3, Y: 4, Z: 3, W: 4}, func(e math3d.Euler) float32 { return e.Z }, func(e math3d.Euler) float32 { return e.X }},
+		{math3d.EulerXYZ, "-90", math3d.Quat{X: 3, Y: -4, Z: -3, W: 4}, func(e math3d.Euler) float32 { return e.Z }, func(e math3d.Euler) float32 { return e.X }},
+		{math3d.EulerYXZ, "+90", math3d.Quat{X: 4, Y: 3, Z: -3, W: 4}, func(e math3d.Euler) float32 { return e.Z }, func(e math3d.Euler) float32 { return e.Y }},
+		{math3d.EulerYXZ, "-90", math3d.Quat{X: -4, Y: 3, Z: 3, W: 4}, func(e math3d.Euler) float32 { return e.Z }, func(e math3d.Euler) float32 { return e.Y }},
+		{math3d.EulerZXY, "+90", math3d.Quat{X: 4, Y: 3, Z: 3, W: 4}, func(e math3d.Euler) float32 { return e.Y }, func(e math3d.Euler) float32 { return e.Z }},
+		{math3d.EulerZXY, "-90", math3d.Quat{X: -4, Y: -3, Z: 3, W: 4}, func(e math3d.Euler) float32 { return e.Y }, func(e math3d.Euler) float32 { return e.Z }},
+		{math3d.EulerZYX, "+90", math3d.Quat{X: -3, Y: 4, Z: 3, W: 4}, func(e math3d.Euler) float32 { return e.X }, func(e math3d.Euler) float32 { return e.Z }},
+		{math3d.EulerZYX, "-90", math3d.Quat{X: 3, Y: -4, Z: 3, W: 4}, func(e math3d.Euler) float32 { return e.X }, func(e math3d.Euler) float32 { return e.Z }},
+		{math3d.EulerYZX, "+90", math3d.Quat{X: 3, Y: 3, Z: 4, W: 4}, func(e math3d.Euler) float32 { return e.X }, func(e math3d.Euler) float32 { return e.Y }},
+		{math3d.EulerYZX, "-90", math3d.Quat{X: -3, Y: 3, Z: -4, W: 4}, func(e math3d.Euler) float32 { return e.X }, func(e math3d.Euler) float32 { return e.Y }},
+		{math3d.EulerXZY, "+90", math3d.Quat{X: 3, Y: -3, Z: 4, W: 4}, func(e math3d.Euler) float32 { return e.Y }, func(e math3d.Euler) float32 { return e.X }},
+		{math3d.EulerXZY, "-90", math3d.Quat{X: 3, Y: 3, Z: -4, W: 4}, func(e math3d.Euler) float32 { return e.Y }, func(e math3d.Euler) float32 { return e.X }},
+	}
+	wantOuter := float32(2 * math.Atan2(3, 4))
+	for _, tc := range exactLocks {
+		t.Run("exactLock_"+tc.order.String()+"_"+tc.sign, func(t *testing.T) {
+			qUnit := tc.q.Norm()
+			extracted := tc.q.ToEulerOrder(tc.order)
+			if tc.zero(extracted) != 0 {
+				t.Fatalf("expected folded third angle to be 0 at exact lock, got %+v", extracted)
+			}
+			if !math3d.ApproxEqual(tc.outer(extracted), wantOuter, eps) {
+				t.Fatalf("outer angle = %v, want %v (extracted=%+v)", tc.outer(extracted), wantOuter, extracted)
+			}
+			if !math3d.QuatFromEulerOrder(extracted).ApproxEqual(qUnit, eps) {
+				t.Fatalf("exact lock round-trip failed: %+v -> %v, want %v", extracted, math3d.QuatFromEulerOrder(extracted), qUnit)
+			}
+			if !math3d.Mat4FromEulerOrder(extracted).ApproxEqual(qUnit.ToMat4(), eps) {
+				t.Fatalf("exact lock Mat4 mismatch for %+v", extracted)
+			}
+		})
+	}
+
 	// Verify exact consistency with legacy QuatFromEuler/ToEuler (YXZ) and QuatFromEulerXYZ/ToEulerXYZ (XYZ).
 	pitch, yaw, roll := float32(0.42), float32(-1.13), float32(0.67)
 	qYXZLegacy := math3d.QuatFromEuler(pitch, yaw, roll)
@@ -221,7 +264,7 @@ func TestQuatFromUnitVectorsAndAngleRotateTowards(t *testing.T) {
 			}
 			got := q.RotateVec3(tc.from.Norm())
 			want := tc.to.Norm()
-			if !got.ApproxEqual(want, 1e-3) {
+			if !got.ApproxEqual(want, 1e-5) {
 				t.Fatalf("RotateVec3(%v) = %v, want %v (q=%v)", tc.from.Norm(), got, want, q)
 			}
 		})
@@ -404,6 +447,26 @@ func TestTriangleQueries(t *testing.T) {
 	if got := pointTri.ClosestPoint(math3d.Vec3{X: 5}); got != pointTri.A {
 		t.Fatalf("point triangle ClosestPoint = %v, want %v", got, pointTri.A)
 	}
+
+	// Degenerate triangles with two coincident vertices must still project onto the remaining non-zero edge.
+	coincidentCases := []struct {
+		name string
+		tri  math3d.Triangle
+		p    math3d.Vec3
+		want math3d.Vec3
+	}{
+		{"A==B_edge", math3d.Triangle{A: math3d.Vec3Zero(), B: math3d.Vec3Zero(), C: math3d.Vec3{Y: 4}}, math3d.Vec3{X: 2, Y: 2}, math3d.Vec3{Y: 2}},
+		{"A==B_vertexC", math3d.Triangle{A: math3d.Vec3Zero(), B: math3d.Vec3Zero(), C: math3d.Vec3{Y: 4}}, math3d.Vec3{X: 2, Y: 7}, math3d.Vec3{Y: 4}},
+		{"A==C_edge", math3d.Triangle{A: math3d.Vec3Zero(), B: math3d.Vec3{X: 4}, C: math3d.Vec3Zero()}, math3d.Vec3{X: 2, Y: 3}, math3d.Vec3{X: 2}},
+		{"A==C_vertexB", math3d.Triangle{A: math3d.Vec3Zero(), B: math3d.Vec3{X: 4}, C: math3d.Vec3Zero()}, math3d.Vec3{X: 7, Y: 1}, math3d.Vec3{X: 4}},
+		{"B==C_edge", math3d.Triangle{A: math3d.Vec3Zero(), B: math3d.Vec3{Z: 4}, C: math3d.Vec3{Z: 4}}, math3d.Vec3{X: 1, Z: 3}, math3d.Vec3{Z: 3}},
+		{"B==C_vertexBC", math3d.Triangle{A: math3d.Vec3Zero(), B: math3d.Vec3{Z: 4}, C: math3d.Vec3{Z: 4}}, math3d.Vec3{X: 1, Z: 9}, math3d.Vec3{Z: 4}},
+	}
+	for _, tc := range coincidentCases {
+		if got := tc.tri.ClosestPoint(tc.p); !got.ApproxEqual(tc.want, eps) {
+			t.Fatalf("ClosestPoint(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }
 
 func TestLine3Queries(t *testing.T) {
@@ -505,6 +568,15 @@ func TestSphericalAndCylindrical(t *testing.T) {
 		}
 	}
 
+	// Round-trip right at sphericalPoleEps (both north and south clamped poles) preserves Phi and Theta accurately.
+	for _, rawPhi := range []float32{0, math.Pi} {
+		clamped := (math3d.Spherical{Radius: 1, Phi: rawPhi, Theta: 0.7}).ClampPoles()
+		roundTrip := math3d.SphericalFromVec3(clamped.ToVec3())
+		if !roundTrip.ApproxEqual(clamped, 1e-6) {
+			t.Fatalf("ClampPoles(phi=%v) round-trip = %+v, want %+v", rawPhi, roundTrip, clamped)
+		}
+	}
+
 	// Interior Phi is unchanged by ClampPoles.
 	mid := math3d.Spherical{Radius: 5, Phi: 1.2, Theta: -0.4}
 	if !mid.ClampPoles().ApproxEqual(mid, 1e-7) {
@@ -568,6 +640,22 @@ func TestPlaneSphereAABBRayQueryHelpers(t *testing.T) {
 		if d := pt.SignedDist(planeMat.TransformPoint(sample)); !math3d.ApproxEqual(d, 0, eps) {
 			t.Fatalf("transformed sample %v has SignedDist=%v, want 0", sample, d)
 		}
+	}
+	if d := pt.SignedDist(planeMat.TransformPoint(math3d.Vec3{X: 1, Y: 5, Z: -2})); d <= 0 {
+		t.Fatalf("Plane.Transform failed to preserve positive half-space: SignedDist=%v", d)
+	}
+	// Reflection matrix keeps transformed points on plane and preserves positive half-space.
+	tilted := math3d.PlaneFromPointNormal(math3d.Vec3{X: 1}, math3d.Vec3{X: 1, Y: 1})
+	reflectX := math3d.Scale(math3d.Vec3{X: -1, Y: 1, Z: 1})
+	refPlane := tilted.Transform(reflectX)
+	if !math3d.ApproxEqual(refPlane.Normal.Len(), 1, eps) {
+		t.Fatalf("reflected plane normal not unit: %v", refPlane.Normal)
+	}
+	if d := refPlane.SignedDist(reflectX.TransformPoint(math3d.Vec3{X: 1})); !math3d.ApproxEqual(d, 0, eps) {
+		t.Fatalf("reflected on-plane point SignedDist=%v, want 0", d)
+	}
+	if d := refPlane.SignedDist(reflectX.TransformPoint(math3d.Vec3{X: 3})); d <= 0 {
+		t.Fatalf("reflected positive half-space point SignedDist=%v, want > 0", d)
 	}
 	if sing := p.Transform(math3d.Scale(math3d.Vec3{X: 1, Y: 0, Z: 1})); sing != (math3d.Plane{}) {
 		t.Fatalf("singular Plane.Transform = %+v, want zero", sing)
@@ -709,6 +797,24 @@ func TestPlaneSphereAABBRayQueryHelpers(t *testing.T) {
 			wantDist: 13,
 			wantRay:  math3d.Vec3{X: 2, Y: 0, Z: 0},
 			wantSeg:  math3d.Vec3{X: 0, Y: 3, Z: 0},
+		},
+		{
+			name:     "region4_corner_ahead",
+			r:        math3d.Ray{Origin: math3d.Vec3Zero(), Dir: math3d.Vec3UnitX()},
+			v0:       math3d.Vec3{X: 1, Y: 1, Z: 0},
+			v1:       math3d.Vec3{X: 3, Y: 2, Z: 0},
+			wantDist: 1,
+			wantRay:  math3d.Vec3{X: 1, Y: 0, Z: 0},
+			wantSeg:  math3d.Vec3{X: 1, Y: 1, Z: 0},
+		},
+		{
+			name:     "region2_corner_ahead",
+			r:        math3d.Ray{Origin: math3d.Vec3Zero(), Dir: math3d.Vec3UnitX()},
+			v0:       math3d.Vec3{X: 3, Y: 2, Z: 0},
+			v1:       math3d.Vec3{X: 1, Y: 1, Z: 0},
+			wantDist: 1,
+			wantRay:  math3d.Vec3{X: 1, Y: 0, Z: 0},
+			wantSeg:  math3d.Vec3{X: 1, Y: 1, Z: 0},
 		},
 		{
 			name:     "parallel_ahead",

@@ -22,7 +22,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/math3d"
 | Transform order | `TRS` (`T * R * S`) | Scale first, then rotate, then translate |
 | Clip-space depth (NDC) | `[0, 1]` default (`ZO`) | WebGPU / Metal / Vulkan; `[-1, 1]` available via `*NO` |
 | Quaternions | `(X, Y, Z, W)` | Identity `{0, 0, 0, 1}`; matches glTF 2.0 `[x, y, z, w]` |
-| Euler order | Intrinsic `YXZ` default | `Ry(yaw) * Rx(pitch) * Rz(roll)`; `XYZ` via `*XYZ` |
+| Euler order | Intrinsic `YXZ` default; all 6 orders | `QuatFromEuler` (`YXZ`), `*XYZ`, or `EulerOrder` (`XYZ`, `YXZ`, `ZXY`, `ZYX`, `YZX`, `XZY`) |
 
 ## Coordinate System
 
@@ -94,17 +94,20 @@ Both depth conventions are provided explicitly so code targeting OpenGL or WebGL
 
 - **Equivalence**: `q` and `-q` represent the same 3D rotation. `Slerp` and `Nlerp` automatically negate the target when `q.Dot(b) < 0` so interpolation always follows the **shortest arc**.
 - **Composition**: `q1.Mul(q2)` applies `q2` first and then `q1`, matching `q1.ToMat4().Mul(q2.ToMat4())`.
-- **Euler angles**: `QuatFromEuler(pitch, yaw, roll)` and `ToEuler()` use intrinsic **YXZ** (`Ry(yaw) * Rx(pitch) * Rz(roll)`), standard for cameras and characters. Intrinsic **XYZ** (`Rx(x) * Ry(y) * Rz(z)`) is available via `QuatFromEulerXYZ` and `ToEulerXYZ`. Both extract in float64, so yaw and roll stay separate right up to the ±90° gimbal pole; only an exact lock folds roll into yaw.
+- **Euler angles**: `QuatFromEuler(pitch, yaw, roll)` and `ToEuler()` use intrinsic **YXZ** (`Ry(yaw) * Rx(pitch) * Rz(roll)`), standard for cameras and characters. Intrinsic **XYZ** (`Rx(x) * Ry(y) * Rz(z)`) is available via `QuatFromEulerXYZ` and `ToEulerXYZ`. All six intrinsic orders (`EulerXYZ`, `EulerYXZ`, `EulerZXY`, `EulerZYX`, `EulerYZX`, `EulerXZY`) are available via `Euler`, `QuatFromEulerOrder`, `ToEulerOrder`, and `Mat4FromEulerOrder`, where `Euler{X, Y, Z}` always holds angles around the X, Y, and Z axes respectively. All extractors run in float64, keeping outer axes separate right up to the ±90° gimbal pole; only an exact lock folds the third axis into the first.
+- **Shortest-arc alignment**: `QuatFromUnitVectors(from, to)` builds the shortest-arc rotation between two directions (normalizing internally and handling antiparallel pairs with a deterministic orthogonal 180° axis). `Quat.AngleTo` and `Quat.RotateTowards` measure and step shortest-arc angles.
 - **Orientation vs. View**: `LookRotation(forward, up)` builds a world orientation quaternion whose local `-Z` points along `forward` and local `+Y` points toward `up`. For a camera at `eye` looking at `target`, `Transform{Pos: eye, Rot: LookRotation(target.Sub(eye), up), Scale: Vec3One()}.ToMat4()` is the exact inverse of `LookAt(eye, target, up)`.
 
 `Transform` pairs `Pos`, `Rot`, and `Scale` for scene hierarchies and interpolation (`Lerp` linearly interpolates position and scale and uses `Slerp` for rotation). `parent.Mul(child)` composes TRS directly; for hierarchies that combine non-uniform parent scale with rotated children (which introduces shear), compose as `Mat4`. Likewise `t.Inverse()` undoes `t` under `Mul` but is the geometric inverse only for rigid, uniformly scaled or unrotated transforms: the inverse of a non-uniform scale under a rotation shears, so it is not a TRS. `t.InverseMat4()` returns the exact inverse matrix for every transform (and `false` when a scale component is zero or the inverse would overflow `float32`), so use it to map world points back into a non-uniformly scaled local space.
 
 ## Bounds, Rays, Planes, and Frustums
 
-- **`AABB`**: Axis-aligned bounding box `{Min, Max}`. Start incremental bounds with `AABBEmpty()`, grow with `ExpandPoint` / `Union`, and transform tightly into world space with `Transform(m)`.
-- **`Sphere`**: `{Center, Radius}` with `Contains`, `IntersectsSphere`, and `IntersectsAABB`.
-- **`Plane`**: `{Normal, D}` representing `Normal · p + D = 0`. Call `Normalized()` so `SignedDist(p)` returns Euclidean signed distance (positive on the side `Normal` points toward).
-- **`Ray`**: Half-line `P(t) = Origin + t * Dir` (`t >= 0`) with `IntersectAABB` (slab test), `IntersectSphere`, `IntersectPlane`, and `IntersectTriangle` (double-sided Möller–Trumbore returning `(t, u, v, hit)`). Their parallel tests are relative to the vector lengths, so tiny triangles and short ray directions still hit.
+- **`AABB`**: Axis-aligned bounding box `{Min, Max}`. Start incremental bounds with `AABBEmpty()`, grow with `ExpandPoint` / `Union`, intersect with `Intersect`, query with `ClampPoint` / `ClosestPoint` / `BoundingSphere`, and transform tightly into world space with `Transform(m)`.
+- **`Sphere`**: `{Center, Radius}` with `Contains`, `IntersectsSphere`, `IntersectsAABB`, `ExpandPoint`, `Union`, and `Transform`.
+- **`Plane`**: `{Normal, D}` representing `Normal · p + D = 0`, constructible via `PlaneFromPointNormal` or CCW `PlaneFromCoplanarPoints`. Call `Normalized()` so `SignedDist(p)` returns Euclidean signed distance (positive on the side `Normal` points toward), and use `ProjectPoint`, `IntersectLine`, and `Transform`.
+- **`Ray`**: Half-line `P(t) = Origin + t * Dir` (`t >= 0`) with `IntersectAABB` (slab test), `IntersectSphere`, `IntersectPlane`, `IntersectTriangle` (double-sided Möller–Trumbore returning `(t, u, v, hit)`), `ClosestPointToPoint`, `DistanceSqToSegment`, and affine `Transform` (preserving parameter `t`). Parallel tests are relative to the vector lengths, so tiny triangles and short ray directions still hit.
+- **`Triangle` & `Line3`**: `Triangle{A, B, C}` uses CCW front-face winding (`Normal`, `Area`, `Midpoint`, `IsFrontFacing`, `Barycoord`, plane-projected `ContainsPoint`, and `ClosestPoint`). `Line3{Start, End}` provides `Delta`, `Distance`, `At`, and clamped or unclamped `ClosestPointToPoint` / `ClosestPointToPointParameter`.
+- **`Spherical` & `Cylindrical`**: Right-handed Y-up coordinate conversions (`SphericalFromVec3`/`ToVec3`, `CylindricalFromVec3`/`ToVec3`). `Spherical{Radius, Phi, Theta}` measures polar `Phi` from `+Y` in `[0, π]` and azimuth `Theta` around `+Y` from `+Z` toward `+X`, with `ClampPoles()` keeping orbit directions away from the ±Y poles. `Cylindrical{Radius, Theta, Y}` measures horizontal `Radius` in the XZ plane, azimuth `Theta` from `+Z` toward `+X`, and height `Y`.
 - **`Frustum`**: Six inward-pointing normalized planes (`FrustumLeft` through `FrustumFar`) extracted from any perspective or orthographic view-projection matrix via Gribb–Hartmann (`FrustumFromMat4` for `[0, 1]`, `FrustumFromMat4NO` for `[-1, 1]`), supporting `ContainsPoint`, `IntersectsSphere`, and `IntersectsAABB`. A point on a plane counts as inside, with a small slack relative to the plane's distance from the origin so float rounding does not cull geometry on a distant far plane.
 
 ```go
