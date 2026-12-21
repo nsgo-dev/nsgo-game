@@ -90,6 +90,7 @@ drops, err := roller.Roll("boss") // []loot.Drop{{Item: "gold", Count: 87}, {Ite
 - `softFrom: 74` 加 `softStep: 6`：从第 74 次起，距上次抽到目标的第 n 次抽取时，目标权重增加 `(n - 74 + 1) * 6`。两者都设置时 `softFrom` 必须小于 `guaranteeAt`。
 - 每条规则有一个未中计数：距上次抽到目标的抽取次数，目标无论是自然抽中还是被保底强制抽中都会清零。`roller.Misses("banner", "five")` 读取它，用于显示保底进度。
 - 多条规则在同一次抽取同时触发时，列表中靠前的规则生效，其余规则继续计数，下一次抽取轮到下一条规则。
+- `roller.AppendRollTrace(dst, trace, name)` 与 `AppendRoll` 的掷取完全相同，同时为每次加权抽取（包括嵌套表中的抽取）按发生顺序追加一个 `loot.Pick`：所在的表、抽中条目的索引，以及被硬保底强制时的 `Forced` 和规则名 `Rule`。掉率模拟器、调试叠加层和“保底触发”提示可以读取它，而不会改变掉落。
 
 ## 存档
 

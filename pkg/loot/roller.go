@@ -16,6 +16,14 @@ type Drop struct {
 	Count int    `json:"count" yaml:"count"`
 }
 
+// Pick is one weighted pick a traced roll made: the table it picked from, the index of the picked entry in that table's Entries (document order, the order Library.Chances uses), and, when a hard pity rule forced the pick, Forced and that rule's name. A soft pity ramp only shifts the weights, so a pick it favoured still has Forced false.
+type Pick struct {
+	Table  string `json:"table" yaml:"table"`
+	Entry  int    `json:"entry" yaml:"entry"`
+	Forced bool   `json:"forced,omitempty" yaml:"forced,omitempty"`
+	Rule   string `json:"rule,omitempty" yaml:"rule,omitempty"`
+}
+
 // State is a Roller's pity counters as plain data for save slots, keyed by table name and then by pity rule name. Only non-zero counters are listed. Its map keys marshal in sorted order with encoding/json and YAML, so its text is deterministic.
 type State struct {
 	Pity map[string]map[string]int `json:"pity,omitempty" yaml:"pity,omitempty"`
@@ -59,13 +67,24 @@ func (r *Roller) AppendRoll(dst []Drop, table string) ([]Drop, error) {
 	if !ok {
 		return dst, fmt.Errorf("%w %q", ErrUnknownTable, table)
 	}
-	return r.roll(dst, ti), nil
+	return r.roll(dst, nil, ti), nil
 }
 
-func (r *Roller) roll(dst []Drop, ti int) []Drop {
+// AppendRollTrace is like AppendRoll but also appends to trace one Pick for every weighted pick the roll makes, in the order the picks happen: a pick that selects a nested table comes before the picks of that nested roll. Guaranteed entries are not picks and add none. It draws from the stream and moves the pity counters exactly as AppendRoll does, so for the same stream state both produce the same drops. On an unknown table it returns dst and trace unchanged and an error wrapping ErrUnknownTable.
+func (r *Roller) AppendRollTrace(dst []Drop, trace []Pick, table string) ([]Drop, []Pick, error) {
+	ti, ok := r.lib.byName[table]
+	if !ok {
+		return dst, trace, fmt.Errorf("%w %q", ErrUnknownTable, table)
+	}
+	dst = r.roll(dst, &trace, ti)
+	return dst, trace, nil
+}
+
+// roll appends the drops of one roll of table ti to dst and, when trace is non-nil, its picks to *trace.
+func (r *Roller) roll(dst []Drop, trace *[]Pick, ti int) []Drop {
 	t := &r.lib.tables[ti]
 	for i := range t.guaranteed {
-		dst = r.emit(dst, &t.guaranteed[i])
+		dst = r.emit(dst, trace, &t.guaranteed[i])
 	}
 	if len(t.entries) == 0 {
 		return dst
@@ -75,18 +94,26 @@ func (r *Roller) roll(dst []Drop, ti int) []Drop {
 		n = r.stream.IntRange(t.rollsMin, t.rollsMax)
 	}
 	for range n {
-		dst = r.emit(dst, &t.entries[r.pick(t)])
+		idx, forced := r.pick(t)
+		if trace != nil {
+			p := Pick{Table: t.name, Entry: idx}
+			if forced >= 0 {
+				p.Forced, p.Rule = true, t.pity[forced].name
+			}
+			*trace = append(*trace, p)
+		}
+		dst = r.emit(dst, trace, &t.entries[idx])
 	}
 	return dst
 }
 
-// pick chooses one of t's entries, applying hard and soft pity, and updates t's miss counters.
-func (r *Roller) pick(t *compiledTable) int {
-	idx := -1
+// pick chooses one of t's entries, applying hard and soft pity, and updates t's miss counters. It returns the picked entry's index and the index in t.pity of the hard rule that forced it, or -1 when the pick was weighted.
+func (r *Roller) pick(t *compiledTable) (int, int) {
+	idx, forced := -1, -1
 	for i := range t.pity {
 		p := &t.pity[i]
 		if p.guaranteeAt > 0 && r.misses[p.counter]+1 >= p.guaranteeAt {
-			idx = p.target
+			idx, forced = p.target, i
 			break
 		}
 	}
@@ -116,10 +143,10 @@ func (r *Roller) pick(t *compiledTable) int {
 			r.misses[p.counter]++
 		}
 	}
-	return idx
+	return idx, forced
 }
 
-func (r *Roller) emit(dst []Drop, e *compiledEntry) []Drop {
+func (r *Roller) emit(dst []Drop, trace *[]Pick, e *compiledEntry) []Drop {
 	if e.kind == kindNothing {
 		return dst
 	}
@@ -134,7 +161,7 @@ func (r *Roller) emit(dst []Drop, e *compiledEntry) []Drop {
 		}
 	case kindTable:
 		for range n {
-			dst = r.roll(dst, e.table)
+			dst = r.roll(dst, trace, e.table)
 		}
 	}
 	return dst

@@ -90,6 +90,7 @@ A pity rule raises the chance of one of its table's weighted entries after a run
 - `softFrom: 74` with `softStep: 6` adds `(n - 74 + 1) * 6` to the target's weight on the n-th pick since it was last picked, from the 74th on. `softFrom` must be below `guaranteeAt` when both are set.
 - Each rule keeps a miss counter: the number of picks since its target was last picked, reset whenever the target is picked by chance or by force. `roller.Misses("banner", "five")` reads it for a pity meter.
 - When several rules force the same pick, the first one in the list wins and the others keep counting, so the next pick goes to the next rule.
+- `roller.AppendRollTrace(dst, trace, name)` rolls exactly as `AppendRoll` does and also appends one `loot.Pick` per weighted pick, nested tables included, in the order the picks happen: the table, the index of the picked entry, and `Forced` with the `Rule` name when a hard rule forced it. Drop-rate simulators, debug overlays and "pity triggered" banners read it without changing the drops.
 
 ## Saving
 
