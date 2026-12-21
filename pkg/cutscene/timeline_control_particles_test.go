@@ -326,6 +326,192 @@ flipbook:
 		if len(emCustom.Frames) != 1 || emCustom.Frames[0].Name != "f1" {
 			t.Fatalf("custom Frames overwritten: got %+v, want [f1]", emCustom.Frames)
 		}
+
+		// Explicitly binding custom Flipbook.Frames alongside Atlas preserves the host's custom Flipbook.Frames.
+		customFlipbook := []sprite.Frame{atlas1.Frames["spark"]}
+		tlCustomFB, err := cutscene.NewTimelinePlayer(makeCutscene("fx/flipbook.particles.yaml"), cutscene.TimelineTarget{
+			Doc: &sceneformat.SceneDoc{
+				Version: sceneformat.CurrentVersion,
+				Layers:  []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{ID: "hero", X: 80, Y: 80}}}},
+			},
+			FS: fsys,
+			OnControlParticles: func(_ cutscene.Clip, em *particles.Emitter, active bool) {
+				if active {
+					em.Atlas = atlas1
+					em.Flipbook.Frames = customFlipbook
+				}
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewTimelinePlayer(custom flipbook): %v", err)
+		}
+		tlCustomFB.Seek(time.Second / 60)
+		emCustomFB := tlCustomFB.ActiveParticleEmitters()[0]
+		if len(emCustomFB.Flipbook.Frames) != 1 || emCustomFB.Flipbook.Frames[0].Name != "spark" {
+			t.Fatalf("custom Flipbook.Frames overwritten: got %+v, want [spark]", emCustomFB.Flipbook.Frames)
+		}
+	})
+
+	t.Run("clearing Atlas or swapping to atlas missing frameNames clears stale auto-resolved frames", func(t *testing.T) {
+		atlasMissing := makeParticleTestAtlas(map[string]image.Rectangle{
+			"other": image.Rect(0, 0, 12, 12),
+		})
+
+		// Clearing em.Atlas = nil clears auto-resolved Frames and Flipbook.Frames.
+		for _, partFile := range []string{"fx/sparks.particles.yaml", "fx/flipbook.particles.yaml"} {
+			tlClear, err := cutscene.NewTimelinePlayer(makeCutscene(partFile), cutscene.TimelineTarget{
+				Scene: buildHeroScene(),
+				FS:    fsys,
+				OnControlParticles: func(_ cutscene.Clip, em *particles.Emitter, active bool) {
+					if active {
+						em.Atlas = nil
+					}
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewTimelinePlayer(clear %s): %v", partFile, err)
+			}
+			tlClear.Seek(time.Second / 60)
+			em := tlClear.ActiveParticleEmitters()[0]
+			if len(em.Frames) != 0 || len(em.Flipbook.Frames) != 0 {
+				t.Fatalf("%s: clearing Atlas left stale frames: Frames=%+v Flipbook.Frames=%+v", partFile, em.Frames, em.Flipbook.Frames)
+			}
+		}
+
+		// Swapping to an atlas that lacks frameNames / flipbook.frameNames clears stale UVs from atlas1.
+		for _, partFile := range []string{"fx/sparks.particles.yaml", "fx/flipbook.particles.yaml"} {
+			tlMiss, err := cutscene.NewTimelinePlayer(makeCutscene(partFile), cutscene.TimelineTarget{
+				Scene: buildHeroScene(),
+				FS:    fsys,
+				OnControlParticles: func(_ cutscene.Clip, em *particles.Emitter, active bool) {
+					if active {
+						em.Atlas = atlasMissing
+					}
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewTimelinePlayer(missing %s): %v", partFile, err)
+			}
+			tlMiss.Seek(time.Second / 60)
+			em := tlMiss.ActiveParticleEmitters()[0]
+			if len(em.Frames) != 0 || len(em.Flipbook.Frames) != 0 {
+				t.Fatalf("%s: swapping to atlas without matching frames left stale UVs: Frames=%+v Flipbook.Frames=%+v", partFile, em.Frames, em.Flipbook.Frames)
+			}
+			for i, pt := range em.Particles() {
+				if pt.Frame.W != 0 || pt.Frame.H != 0 {
+					t.Fatalf("%s: particle[%d] kept stale frame from old atlas: %+v", partFile, i, pt.Frame)
+				}
+			}
+		}
+	})
+
+	t.Run("swapping Atlas on reactivation rebinds existing sub-emitter children", func(t *testing.T) {
+		subAtlas1 := makeParticleTestAtlas(map[string]image.Rectangle{
+			"hero":  image.Rect(0, 0, 16, 16),
+			"spark": image.Rect(16, 0, 32, 16),
+			"ember": image.Rect(32, 0, 44, 12),
+		})
+		subAtlas2 := makeParticleTestAtlas(map[string]image.Rectangle{
+			"spark": image.Rect(0, 0, 20, 20),
+			"ember": image.Rect(20, 0, 48, 28),
+		})
+		doc := &sceneformat.SceneDoc{
+			Version:       sceneformat.CurrentVersion,
+			VirtualWidth:  160,
+			VirtualHeight: 160,
+			Layers: []sceneformat.LayerDoc{{
+				Name: "world",
+				Objects: []sceneformat.ObjectDoc{{
+					ID:     "hero",
+					X:      80,
+					Y:      80,
+					Sprite: &sceneformat.SpriteRef{Atlas: "hero.atlas", Frame: "hero"},
+				}},
+			}},
+		}
+		built, err := sceneformat.Build(doc, staticAtlasResolver{atlases: map[string]*sprite.Atlas{"hero.atlas": subAtlas1}})
+		if err != nil {
+			t.Fatalf("sceneformat.Build: %v", err)
+		}
+		subCfgBytes, err := particles.MarshalConfigYAML(particles.Config{
+			Seed:        7,
+			Bursts:      []particles.Burst{{Time: 0, Count: 2}},
+			LifetimeMin: time.Second,
+			LifetimeMax: time.Second,
+			FrameNames:  []string{"spark"},
+			SubEmitters: []particles.SubEmitterRule{{
+				Trigger:    particles.TriggerOnBirth,
+				BurstCount: 1,
+				Config: particles.Config{
+					Seed:        11,
+					LifetimeMin: time.Second,
+					LifetimeMax: time.Second,
+					FrameNames:  []string{"ember"},
+				},
+			}},
+		})
+		if err != nil {
+			t.Fatalf("MarshalConfigYAML: %v", err)
+		}
+		subFS := fstest.MapFS{"fx/sub.particles.yaml": {Data: subCfgBytes}}
+		subCut := cutscene.Cutscene{
+			Version: 2,
+			Kind:    cutscene.KindTimeline,
+			Length:  cutscene.Duration(2 * time.Second),
+			Tracks: []cutscene.Track{{
+				Kind:   cutscene.TrackControl,
+				Target: "hero",
+				Clips: []cutscene.Clip{{
+					Start:     cutscene.Duration(200 * time.Millisecond),
+					Duration:  cutscene.Duration(500 * time.Millisecond),
+					Particles: "fx/sub.particles.yaml",
+				}},
+			}},
+		}
+		activations := 0
+		tl, err := cutscene.NewTimelinePlayer(subCut, cutscene.TimelineTarget{
+			Scene: built,
+			FS:    subFS,
+			OnControlParticles: func(_ cutscene.Clip, em *particles.Emitter, active bool) {
+				if active {
+					activations++
+					if activations == 2 {
+						em.Atlas = subAtlas2
+					}
+				}
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewTimelinePlayer(sub): %v", err)
+		}
+
+		// Activation 1: spawns child sub-emitter bound to subAtlas1 (12x12 ember).
+		tl.Seek(250 * time.Millisecond)
+		em := tl.ActiveParticleEmitters()[0]
+		children := em.Children()
+		if len(children) != 1 || children[0] == nil || children[0].Atlas != subAtlas1 {
+			t.Fatalf("activation 1 child atlas mismatch: children=%+v", children)
+		}
+		if len(children[0].Frames) != 1 || children[0].Frames[0].W != 12 {
+			t.Fatalf("activation 1 child frames = %+v, want 12x12 from subAtlas1", children[0].Frames)
+		}
+
+		// Deactivate, then reactivate with OnControlParticles swapping Atlas -> subAtlas2 (28x28 ember).
+		tl.Seek(0)
+		tl.Seek(250 * time.Millisecond)
+		em2 := tl.ActiveParticleEmitters()[0]
+		children2 := em2.Children()
+		if len(children2) != 1 || children2[0] == nil || children2[0].Atlas != subAtlas2 {
+			t.Fatalf("activation 2 child did not rebind to subAtlas2: atlas=%p want=%p", children2[0].Atlas, subAtlas2)
+		}
+		if len(children2[0].Frames) != 1 || children2[0].Frames[0].W != 28 || children2[0].Frames[0].H != 28 {
+			t.Fatalf("activation 2 child frames = %+v, want 28x28 from subAtlas2", children2[0].Frames)
+		}
+		for i, pt := range children2[0].Particles() {
+			if pt.Frame.W != 28 || pt.Frame.H != 28 {
+				t.Fatalf("activation 2 child particle[%d] kept stale frame: %+v", i, pt.Frame)
+			}
+		}
 	})
 }
 
@@ -579,6 +765,93 @@ tracks:
 			}
 		}
 	})
+
+	t.Run("sub-tick backward Seek resets on moving target to match fresh Seek", func(t *testing.T) {
+		fromX, toX := float32(0), float32(1000)
+		y := float32(20)
+		makeScene := func() *sceneformat.SceneDoc {
+			return &sceneformat.SceneDoc{
+				Version: sceneformat.CurrentVersion,
+				Layers: []sceneformat.LayerDoc{{
+					Name:    "world",
+					Objects: []sceneformat.ObjectDoc{{ID: "hero", X: 0, Y: 20}},
+				}},
+			}
+		}
+		c := cutscene.Cutscene{
+			Version: 2,
+			Kind:    cutscene.KindTimeline,
+			Length:  cutscene.Duration(2 * time.Second),
+			Tracks: []cutscene.Track{
+				{
+					Kind:   cutscene.TrackActor,
+					Target: "hero",
+					Clips: []cutscene.Clip{{
+						Start:    0,
+						Duration: cutscene.Duration(2 * time.Second),
+						Action:   cutscene.ActionWalk,
+						FromX:    &fromX,
+						FromY:    &y,
+						ToX:      &toX,
+						ToY:      &y,
+					}},
+				},
+				{
+					Kind:   cutscene.TrackControl,
+					Target: "hero",
+					Clips: []cutscene.Clip{{
+						Start:     cutscene.Duration(500 * time.Millisecond),
+						Duration:  cutscene.Duration(time.Second),
+						Particles: "fx/burst.particles.yaml",
+					}},
+				},
+			},
+		}
+		fsys := fstest.MapFS{
+			"fx/burst.particles.yaml": {Data: []byte("version: 1\nseed: 7\nrate: 0\nbursts:\n  - time: 0s\n    count: 3\nlifetimeMin: 1s\nlifetimeMax: 1s\nspeedMin: 0\nspeedMax: 0\n")},
+		}
+		scrub, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Doc: makeScene(), FS: fsys})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Same whole 1/60s tick: 525ms (local 25ms, 1 tick) -> 520ms (local 20ms, 1 tick).
+		// Without rawTarget < pc.lastTarget reset, particles would remain at hero's X(525ms) instead of X(520ms).
+		scrub.Seek(525 * time.Millisecond)
+		scrub.Seek(520 * time.Millisecond)
+
+		fresh520, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Doc: makeScene(), FS: fsys})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh520.Seek(520 * time.Millisecond)
+
+		got := scrub.ActiveParticleEmitters()[0].Particles()
+		want := fresh520.ActiveParticleEmitters()[0].Particles()
+		if len(got) != len(want) || len(got) != 3 {
+			t.Fatalf("sub-tick backward Seek(520ms): count=%d, want 3", len(got))
+		}
+		for i := range want {
+			if got[i].X != want[i].X || got[i].Y != want[i].Y || got[i].Age != want[i].Age {
+				t.Fatalf("sub-tick backward Seek(520ms) particle[%d] = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+
+		// Inside first tick [0, 1/60s): 510ms (0 ticks) -> 505ms (0 ticks) resets cleanly and matches fresh Seek(505ms).
+		scrub.Seek(510 * time.Millisecond)
+		scrub.Seek(505 * time.Millisecond)
+		fresh505, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Doc: makeScene(), FS: fsys})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh505.Seek(505 * time.Millisecond)
+		if gotN, wantN := len(scrub.ActiveParticleEmitters()[0].Particles()), len(fresh505.ActiveParticleEmitters()[0].Particles()); gotN != wantN || gotN != 0 {
+			t.Fatalf("sub-tick backward Seek(505ms): count=%d, want %d (0)", gotN, wantN)
+		}
+		if gotX, wantX := scrub.ActiveParticleEmitters()[0].X, fresh505.ActiveParticleEmitters()[0].X; gotX != wantX {
+			t.Fatalf("sub-tick backward Seek(505ms): emitter X=%.3f, want %.3f", gotX, wantX)
+		}
+	})
 }
 
 func TestControlParticles2DChildWorldTransform(t *testing.T) {
@@ -825,10 +1098,193 @@ func TestControlParticles2DChildWorldTransform(t *testing.T) {
 			tl.Seek(time.Second)
 			em := tl.ActiveParticleEmitters()[0]
 			if math.Abs(float64(em.X-110)) > 1e-3 || math.Abs(float64(em.Y-50)) > 1e-3 {
-				t.Fatalf("%s: emitter pos = (%.3f, %.3f), want (110, 50)", mode, em.X, em.Y)
+				t.Fatalf("%s: Seek emitter pos = (%.3f, %.3f), want (110, 50)", mode, em.X, em.Y)
 			}
 			if !approxAngle(em.Rotation, float32(math.Pi/2), 1e-3) {
-				t.Fatalf("%s: emitter rotation = %.4f, want %.4f", mode, em.Rotation, math.Pi/2)
+				t.Fatalf("%s: Seek emitter rotation = %.4f, want %.4f", mode, em.Rotation, math.Pi/2)
+			}
+
+			// Play() + Update(dt) tracks the animated parent identically across steps.
+			tl.Reset()
+			tl.Play()
+			for range 60 {
+				tl.Update(time.Second / 60)
+			}
+			emPlay := tl.ActiveParticleEmitters()[0]
+			if math.Abs(float64(emPlay.X-110)) > 1e-3 || math.Abs(float64(emPlay.Y-50)) > 1e-3 {
+				t.Fatalf("%s: Update emitter pos = (%.3f, %.3f), want (110, 50)", mode, emPlay.X, emPlay.Y)
+			}
+			if !approxAngle(emPlay.Rotation, float32(math.Pi/2), 1e-3) {
+				t.Fatalf("%s: Update emitter rotation = %.4f, want %.4f", mode, emPlay.Rotation, math.Pi/2)
+			}
+		}
+	})
+
+	t.Run("cfg baseX/baseY apply both targeted and untargeted", func(t *testing.T) {
+		partBytes, err := particles.MarshalConfigYAML(particles.Config{
+			X:           3,
+			Y:           4,
+			Rotation:    0.5,
+			Rate:        10,
+			LifetimeMin: time.Second,
+			LifetimeMax: time.Second,
+			Seed:        5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fsys := fstest.MapFS{"fx/base.particles.yaml": {Data: partBytes}}
+
+		// Untargeted: (baseX + offsetX, baseY + offsetY) and baseRot.
+		cUntargeted := cutscene.Cutscene{
+			Version: 2,
+			Kind:    cutscene.KindTimeline,
+			Length:  cutscene.Duration(time.Second),
+			Tracks: []cutscene.Track{{
+				Kind: cutscene.TrackControl,
+				Clips: []cutscene.Clip{{
+					Start:     0,
+					Duration:  cutscene.Duration(time.Second),
+					Particles: "fx/base.particles.yaml",
+					OffsetX:   7,
+					OffsetY:   -2,
+				}},
+			}},
+		}
+		tlUntargeted, err := cutscene.NewTimelinePlayer(cUntargeted, cutscene.TimelineTarget{FS: fsys})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tlUntargeted.Seek(100 * time.Millisecond)
+		emU := tlUntargeted.ActiveParticleEmitters()[0]
+		if math.Abs(float64(emU.X-10)) > 1e-4 || math.Abs(float64(emU.Y-2)) > 1e-4 || !approxAngle(emU.Rotation, 0.5, 1e-4) {
+			t.Fatalf("untargeted baseX/baseY emitter = (%.3f, %.3f, rot=%.3f), want (10, 2, rot=0.5)", emU.X, emU.Y, emU.Rotation)
+		}
+
+		// Targeted: local (3+7, 4-2) = (10, 2) transformed by hero at (100, 50) rotated 90deg -> (100 - 2, 50 + 10) = (98, 60).
+		cTargeted := cutscene.Cutscene{
+			Version: 2,
+			Kind:    cutscene.KindTimeline,
+			Length:  cutscene.Duration(time.Second),
+			Tracks: []cutscene.Track{{
+				Kind:   cutscene.TrackControl,
+				Target: "hero",
+				Clips: []cutscene.Clip{{
+					Start:     0,
+					Duration:  cutscene.Duration(time.Second),
+					Particles: "fx/base.particles.yaml",
+					OffsetX:   7,
+					OffsetY:   -2,
+				}},
+			}},
+		}
+		for _, mode := range []string{"built", "doc"} {
+			doc := &sceneformat.SceneDoc{
+				Version: sceneformat.CurrentVersion,
+				Layers: []sceneformat.LayerDoc{{
+					Name:    "world",
+					Objects: []sceneformat.ObjectDoc{{ID: "hero", X: 100, Y: 50, Rotation: float32(math.Pi / 2)}},
+				}},
+			}
+			target := cutscene.TimelineTarget{FS: fsys}
+			if mode == "built" {
+				built, err := sceneformat.Build(doc, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				target.Scene = built
+			} else {
+				target.Doc = doc
+			}
+			tlT, err := cutscene.NewTimelinePlayer(cTargeted, target)
+			if err != nil {
+				t.Fatalf("%s: NewTimelinePlayer: %v", mode, err)
+			}
+			tlT.Seek(100 * time.Millisecond)
+			emT := tlT.ActiveParticleEmitters()[0]
+			wantRot := float32(math.Pi/2) + 0.5
+			if math.Abs(float64(emT.X-98)) > 1e-3 || math.Abs(float64(emT.Y-60)) > 1e-3 || !approxAngle(emT.Rotation, wantRot, 1e-3) {
+				t.Fatalf("%s: targeted baseX/baseY emitter = (%.3f, %.3f, rot=%.3f), want (98, 60, rot=%.3f)", mode, emT.X, emT.Y, emT.Rotation, wantRot)
+			}
+		}
+	})
+
+	t.Run("3-level parent chain grandparent -> parent -> child in doc-only and built modes", func(t *testing.T) {
+		make3LevelDoc := func() *sceneformat.SceneDoc {
+			return &sceneformat.SceneDoc{
+				Version: sceneformat.CurrentVersion,
+				Layers: []sceneformat.LayerDoc{{
+					Name: "world",
+					Objects: []sceneformat.ObjectDoc{{
+						ID:       "grandparent",
+						X:        100,
+						Y:        50,
+						Rotation: float32(math.Pi / 2),
+						ScaleX:   f32(2),
+						ScaleY:   f32(2),
+						Children: []sceneformat.ObjectDoc{{
+							ID:       "parent",
+							X:        10,
+							Y:        0,
+							Rotation: float32(math.Pi / 2),
+							Children: []sceneformat.ObjectDoc{{
+								ID: "child",
+								X:  5,
+								Y:  0,
+							}},
+						}},
+					}},
+				}},
+			}
+		}
+		ref := make3LevelDoc()
+		gp := &ref.Layers[0].Objects[0]
+		par := &gp.Children[0]
+		ch := &par.Children[0]
+		world := gp.LocalTransform().Mul(par.LocalTransform()).Mul(ch.LocalTransform())
+		wantPos := world.TransformPoint(math2d.Vec2{X: 2, Y: -1})
+		wantRot := float32(math.Atan2(float64(world.B), float64(world.A)))
+
+		fsys := fstest.MapFS{"fx/spark.particles.yaml": {Data: []byte("version: 1\nseed: 1\nrate: 10\nlifetimeMin: 1s\nlifetimeMax: 1s\n")}}
+		c := cutscene.Cutscene{
+			Version: 2,
+			Kind:    cutscene.KindTimeline,
+			Length:  cutscene.Duration(time.Second),
+			Tracks: []cutscene.Track{{
+				Kind:   cutscene.TrackControl,
+				Target: "child",
+				Clips: []cutscene.Clip{{
+					Start:     0,
+					Duration:  cutscene.Duration(time.Second),
+					Particles: "fx/spark.particles.yaml",
+					OffsetX:   2,
+					OffsetY:   -1,
+				}},
+			}},
+		}
+		for _, mode := range []string{"doc", "built"} {
+			doc := make3LevelDoc()
+			target := cutscene.TimelineTarget{FS: fsys}
+			if mode == "built" {
+				built, err := sceneformat.Build(doc, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				target.Scene = built
+			} else {
+				target.Doc = doc
+			}
+			tl, err := cutscene.NewTimelinePlayer(c, target)
+			if err != nil {
+				t.Fatalf("%s: NewTimelinePlayer: %v", mode, err)
+			}
+			tl.Seek(100 * time.Millisecond)
+			em := tl.ActiveParticleEmitters()[0]
+			if math.Abs(float64(em.X-wantPos.X)) > 1e-3 || math.Abs(float64(em.Y-wantPos.Y)) > 1e-3 {
+				t.Fatalf("%s: 3-level emitter pos = (%.3f, %.3f), want (%.3f, %.3f)", mode, em.X, em.Y, wantPos.X, wantPos.Y)
+			}
+			if !approxAngle(em.Rotation, wantRot, 1e-3) {
+				t.Fatalf("%s: 3-level emitter rot = %.4f, want %.4f", mode, em.Rotation, wantRot)
 			}
 		}
 	})

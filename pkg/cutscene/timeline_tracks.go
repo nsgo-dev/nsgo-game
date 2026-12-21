@@ -1856,28 +1856,64 @@ func sameSpriteFrame(a, b sprite.Frame) bool {
 		a.FlipX == b.FlipX && a.FlipY == b.FlipY
 }
 
-// syncAtlasFrames re-resolves frameNames and flipbook.frameNames when a host binds or swaps emitter.Atlas after construction (for example inside OnControlParticles), preserving any custom Frames the host assigned explicitly.
+func syncSubEmitterAtlas(parent *particles.Emitter, prevAtlas *sprite.Atlas) {
+	for i, ch := range parent.Children() {
+		if ch == nil || i >= len(parent.SubEmitters) || ch.Atlas != prevAtlas {
+			continue
+		}
+		rule := parent.SubEmitters[i]
+		ch.Atlas = parent.Atlas
+		if ch.Atlas == nil {
+			ch.Frames = nil
+			ch.Flipbook.Frames = nil
+		} else {
+			if len(rule.Config.FrameNames) > 0 {
+				ch.Frames = resolveParticleAtlasFrames(ch.Atlas, rule.Config.FrameNames)
+			} else {
+				ch.Frames = nil
+			}
+			if len(rule.Config.Flipbook.FrameNames) > 0 {
+				ch.Flipbook.Frames = resolveParticleAtlasFrames(ch.Atlas, rule.Config.Flipbook.FrameNames)
+			} else {
+				ch.Flipbook.Frames = nil
+			}
+			if len(ch.Frames) == 0 && len(parent.Frames) > 0 {
+				ch.Frames = append([]sprite.Frame(nil), parent.Frames...)
+			}
+		}
+		syncSubEmitterAtlas(ch, prevAtlas)
+	}
+}
+
+// syncAtlasFrames re-resolves frameNames and flipbook.frameNames when a host binds, clears, or swaps emitter.Atlas after construction (for example inside OnControlParticles), preserving any custom Frames the host assigned explicitly.
 func (pc *particleControlRuntime) syncAtlasFrames() {
 	em := pc.emitter
 	if em == nil || em.Atlas == pc.resolvedAtlas {
 		return
 	}
+	prevAtlas := pc.resolvedAtlas
 	pc.resolvedAtlas = em.Atlas
-	if em.Atlas == nil {
-		return
-	}
 	if len(pc.frameNames) > 0 && (len(em.Frames) == 0 || slices.EqualFunc(em.Frames, pc.resolvedFrames, sameSpriteFrame)) {
-		if resolved := resolveParticleAtlasFrames(em.Atlas, pc.frameNames); len(resolved) > 0 {
+		resolved := resolveParticleAtlasFrames(em.Atlas, pc.frameNames)
+		if len(resolved) > 0 {
 			em.Frames = resolved
 			pc.resolvedFrames = slices.Clone(resolved)
+		} else {
+			em.Frames = nil
+			pc.resolvedFrames = nil
 		}
 	}
 	if len(pc.flipbookFrameNames) > 0 && (len(em.Flipbook.Frames) == 0 || slices.EqualFunc(em.Flipbook.Frames, pc.resolvedFlipbook, sameSpriteFrame)) {
-		if resolved := resolveParticleAtlasFrames(em.Atlas, pc.flipbookFrameNames); len(resolved) > 0 {
+		resolved := resolveParticleAtlasFrames(em.Atlas, pc.flipbookFrameNames)
+		if len(resolved) > 0 {
 			em.Flipbook.Frames = resolved
 			pc.resolvedFlipbook = slices.Clone(resolved)
+		} else {
+			em.Flipbook.Frames = nil
+			pc.resolvedFlipbook = nil
 		}
 	}
+	syncSubEmitterAtlas(em, prevAtlas)
 }
 
 func (p *TimelinePlayer) objectWorldTransform2D(id string) math2d.Affine {
