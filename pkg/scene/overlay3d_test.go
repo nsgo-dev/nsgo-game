@@ -942,3 +942,63 @@ func TestOverlay3DStructLiteralCustomOnPressAndNilSafety(t *testing.T) {
 		t.Fatal("nil Overlay3D.DispatchTouch returned true")
 	}
 }
+
+func TestOverlay3DBackdropLayerOrderAndPassThrough(t *testing.T) {
+	const size = 64
+	var gpuPresses int
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ov := scene.NewOverlay3D(cx)
+		ov.TestID = "overlay-2d"
+		ov.Backdrop = func(*core.Scope) core.Node {
+			return core.View{
+				TestID: "backdrop-layer",
+				Style: core.Style{
+					Position:        core.Absolute,
+					Top:             core.Pt(8),
+					Left:            core.Pt(8),
+					Width:           core.Pt(48),
+					Height:          core.Pt(24),
+					BackdropFilters: []core.Filter{core.Blur(core.Points(12))},
+				},
+				PointerEvents: core.PointerEventsNone,
+			}
+		}
+		ov.OnDraw = func(d *core.Drawing, _ core.Size) {
+			d.SetFillColor(core.RGB(0xffffff))
+			d.FillRect(12, 12, 20, 8)
+		}
+		return ov.View(cx, gpu.ViewProps{
+			TestID: "viewport",
+			Style:  core.Style{Width: core.Pt(size), Height: core.Pt(size)},
+			OnPress: func(core.PressEvent) {
+				gpuPresses++
+			},
+			Children: []core.Node{
+				core.Text{TestID: "hud-text", Content: "Glass HUD"},
+			},
+		})
+	}, nsgotest.Size(size, size))
+
+	gpuView := app.Find("id:viewport")
+	backdrop := app.Find("id:backdrop-layer")
+	overlayCanvas := app.Find("id:overlay-2d")
+	hudText := app.Find("id:hud-text")
+
+	if len(gpuView.Children) != 3 ||
+		gpuView.Children[0] != backdrop ||
+		gpuView.Children[1] != overlayCanvas ||
+		gpuView.Children[2] != hudText {
+		t.Fatalf("gpu.View child order mismatch: got %d children, want [backdrop, overlayCanvas, hudText]", len(gpuView.Children))
+	}
+	if backdrop.Props.PointerEvents != core.PointerEventsNone {
+		t.Fatalf("backdrop PointerEvents = %v, want PointerEventsNone", backdrop.Props.PointerEvents)
+	}
+	if len(backdrop.Style.Effects.BackdropFilters) != 1 {
+		t.Fatalf("backdrop BackdropFilters = %+v, want 1 blur filter", backdrop.Style.Effects.BackdropFilters)
+	}
+
+	app.PressAt("id:viewport", core.Point{X: 16, Y: 16})
+	if gpuPresses != 1 {
+		t.Fatalf("gpu.View OnPress count = %d, want 1 (backdrop and overlay must pass pointer through)", gpuPresses)
+	}
+}

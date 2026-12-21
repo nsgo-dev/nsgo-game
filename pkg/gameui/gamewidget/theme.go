@@ -72,6 +72,12 @@ type Theme struct {
 	hasDrawingSig bool
 	// measureCache caches text measurements per string, font, width, and wrap/overrun options across frames.
 	measureCache *textMeasureCache
+	// nativeBackdrop is set on internal resolved Theme copies during Draw when a native BackdropOverlay handles blur/tint.
+	nativeBackdrop bool
+	// backdropFallback is set on internal resolved Theme copies during Draw when a CPU BackdropFallback is attached.
+	backdropFallback *BackdropFallback
+	// backdropRoot maps local widget bounds to physical window bounds during BackdropFallback rendering.
+	backdropRoot *Root
 }
 
 type themeSource struct {
@@ -159,6 +165,9 @@ func resolveTheme(t *Theme) Theme {
 			refreshed.drawingSig = out.drawingSig
 			refreshed.hasDrawingSig = out.hasDrawingSig
 			refreshed.measureCache = out.measureCache
+			refreshed.nativeBackdrop = out.nativeBackdrop
+			refreshed.backdropFallback = out.backdropFallback
+			refreshed.backdropRoot = out.backdropRoot
 			out = refreshed
 		}
 	}

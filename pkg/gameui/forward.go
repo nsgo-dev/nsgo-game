@@ -52,6 +52,18 @@ type AspectBox = gamewidget.AspectBox
 // AspectStretch is [gamewidget.AspectStretch].
 type AspectStretch = gamewidget.AspectStretch
 
+// BackdropEffect is [gamewidget.BackdropEffect].
+type BackdropEffect = gamewidget.BackdropEffect
+
+// BackdropFallback is [gamewidget.BackdropFallback].
+type BackdropFallback = gamewidget.BackdropFallback
+
+// BackdropOverlay is [gamewidget.BackdropOverlay].
+type BackdropOverlay = gamewidget.BackdropOverlay
+
+// BackdropRegion is [gamewidget.BackdropRegion].
+type BackdropRegion = gamewidget.BackdropRegion
+
 // Bindings is [gamewidget.Bindings].
 type Bindings = gamewidget.Bindings
 
@@ -345,6 +357,9 @@ type ScanOptions = gamewidget.ScanOptions
 
 // ScreenAnchor is [gamewidget.ScreenAnchor].
 type ScreenAnchor = gamewidget.ScreenAnchor
+
+// ScreenBackdropDoc is [gamewidget.ScreenBackdropDoc].
+type ScreenBackdropDoc = gamewidget.ScreenBackdropDoc
 
 // ScreenBuildOptions is [gamewidget.ScreenBuildOptions].
 type ScreenBuildOptions = gamewidget.ScreenBuildOptions
@@ -1503,6 +1518,11 @@ func Float32(v float32) *float32 {
 	return gamewidget.Float32(v)
 }
 
+// FormatBackdropMaterial calls [gamewidget.FormatBackdropMaterial].
+func FormatBackdropMaterial(m core.BackdropMaterial) string {
+	return gamewidget.FormatBackdropMaterial(m)
+}
+
 // FormatBindingLabel calls [gamewidget.FormatBindingLabel].
 func FormatBindingLabel(token string) string {
 	return gamewidget.FormatBindingLabel(token)
@@ -1596,6 +1616,16 @@ func NewAgeGateScreen(cfg gamewidget.AgeGateScreenConfig) *gamewidget.AgeGateScr
 // NewAnchorOverlay calls [gamewidget.NewAnchorOverlay].
 func NewAnchorOverlay(cx *core.Scope) *gamewidget.AnchorOverlay {
 	return gamewidget.NewAnchorOverlay(cx)
+}
+
+// NewBackdropFallback calls [gamewidget.NewBackdropFallback].
+func NewBackdropFallback() *gamewidget.BackdropFallback {
+	return gamewidget.NewBackdropFallback()
+}
+
+// NewBackdropOverlay calls [gamewidget.NewBackdropOverlay].
+func NewBackdropOverlay(cx *core.Scope) *gamewidget.BackdropOverlay {
+	return gamewidget.NewBackdropOverlay(cx)
 }
 
 // NewBindings calls [gamewidget.NewBindings].
@@ -1711,6 +1741,11 @@ func OSKLayoutForLocale(locale string, kind gamewidget.KeyboardKind) gamewidget.
 // ParseAspectStretch calls [gamewidget.ParseAspectStretch].
 func ParseAspectStretch(s string) (gamewidget.AspectStretch, bool) {
 	return gamewidget.ParseAspectStretch(s)
+}
+
+// ParseBackdropMaterial calls [gamewidget.ParseBackdropMaterial].
+func ParseBackdropMaterial(s string) (core.BackdropMaterial, bool) {
+	return gamewidget.ParseBackdropMaterial(s)
 }
 
 // ParseBindingToken calls [gamewidget.ParseBindingToken].
@@ -1915,6 +1950,11 @@ func ValidateBindings(doc *gamewidget.ScreenDoc, bindings *gamewidget.Bindings) 
 // ValidateScreen calls [gamewidget.ValidateScreen].
 func ValidateScreen(doc *gamewidget.ScreenDoc) error {
 	return gamewidget.ValidateScreen(doc)
+}
+
+// WidgetBackdrop calls [gamewidget.WidgetBackdrop].
+func WidgetBackdrop(w gamewidget.Widget) *gamewidget.BackdropEffect {
+	return gamewidget.WidgetBackdrop(w)
 }
 
 // WidgetMaterial calls [gamewidget.WidgetMaterial].

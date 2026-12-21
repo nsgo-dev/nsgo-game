@@ -96,6 +96,44 @@
       },
       "additionalProperties": false
     },
+    "ScreenBackdropDoc": {
+      "description": "ScreenBackdropDoc declares a real-time backdrop blur and frosted-glass surface on a *.screen.yaml node.",
+      "type": "object",
+      "properties": {
+        "blurRadius": {
+          "description": "BlurRadius is the Gaussian backdrop blur radius in virtual points (>= 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "saturation": {
+          "description": "Saturation scales backdrop color saturation (0 or 1 leaves saturation unchanged; positive values scale saturation).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "tint": {
+          "description": "Tint is an optional CSS color string parsed with core.ParseColor overlaid on the blurred backdrop and used as the fallback fill when blur is unavailable.",
+          "type": "string"
+        },
+        "material": {
+          "description": "Material selects the Apple system backdrop material: ultra_thin (default), thin, regular, thick, or chrome.",
+          "type": "string",
+          "enum": [
+            "ultra_thin",
+            "thin",
+            "regular",
+            "thick",
+            "chrome"
+          ]
+        },
+        "glassEffect": {
+          "description": "GlassEffect enables native glass styling on supported platforms (keeping blurRadius as fallback).",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
     "ScreenMaterialDoc": {
       "description": "ScreenMaterialDoc declares a GPU shader material on a *.screen.yaml node. Exactly one of Preset or Shader must be set.",
       "type": "object",
@@ -736,6 +774,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/ScreenMaterialDoc"
+            }
+          ]
+        },
+        "backdrop": {
+          "description": "Backdrop optionally configures real-time backdrop blur and frosted-glass rendering behind this node (container, vbox, hbox, grid, flow, aspect_box, scroll, tabs, button, color_rect).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ScreenBackdropDoc"
             }
           ]
         },

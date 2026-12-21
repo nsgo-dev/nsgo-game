@@ -171,7 +171,7 @@ return ov.View(cx, gpu.ViewProps{
 })
 ```
 
-- **绘制顺序**：`Scene` 中可见的 `SpaceScreen` 图层与 `Layers` 中可见图层合并后按 `Layer.Order` 稳定升序绘制，随后按切片顺序绘制 `Batches`，最后在 `Save`/`Restore` 保护下执行 `OnDraw`。如果自行管理画布，也可直接调用 `Scene.DrawScreenLayers(d)`。
+- **绘制顺序**：`Scene` 中可见的 `SpaceScreen` 图层与 `Layers` 中可见图层合并后按 `Layer.Order` 稳定升序绘制，随后按切片顺序绘制 `Batches`，最后在 `Save`/`Restore` 保护下执行 `OnDraw`。设置 `Overlay3D.Backdrop`（例如来自 `game/gameui` 的 `backdropOverlay.Node`）可在 3D `gpu.View` 与 2D 叠加画布之间挂载不拦截指针的背景模糊层。如果自行管理画布，也可直接调用 `Scene.DrawScreenLayers(d)`。
 - **透明叠层与虚拟视口**：叠加画布默认无背景填充，透明区域会完整透出下方的 3D 画面，半透明精灵则直接与 3D 画面进行 Alpha 混合。配置 `Viewport` 且 `BarColor` 为零值时，上下/左右黑边区域保持透明而不遮挡 3D 视图；如需绘制不透明黑边，请显式设置 `BarColor`（例如 `core.RGB(0x000000)`）。
 - **指针穿透与命中测试**：叠加画布默认设置 `core.PointerEventsNone`，点击和触摸会无阻挡地穿透到下方的 3D `gpu.View`。需要画布直接接收指针事件时可设置 `Interactive: true`（或提供 `OnPress`），也可结合视图尺寸手动调用 `ov.HitTest`、`ov.HitTestAll`、`ov.DispatchPress` 和 `ov.DispatchTouch`。
 - **3D 到 2D 投影**：使用 `scene.ProjectToOverlay(cam.ViewProj(), p.X, p.Y, p.Z, viewW, viewH)`（或使用 `ov.Project(cam.ViewProj(), p.X, p.Y, p.Z, windowSize)` 自动转换到 `ov.Viewport` 虚拟坐标）通过列主序视图投影矩阵（例如 `game/scene3d` 的 `cam.ViewProj()`）将 3D 世界坐标投影到 2D 叠加层，便于让血条、准星和标记精准跟随 3D 物体。动态 2D 叠加内容更新后调用 `ov.Invalidate()`（或 `ov.SetHidden(bool)`）即可触发重绘。

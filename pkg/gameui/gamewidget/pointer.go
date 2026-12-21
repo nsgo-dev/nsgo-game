@@ -216,7 +216,7 @@ func panelHasExplicitBackground(p *Panel) bool {
 	if p == nil {
 		return false
 	}
-	if p.DrawBackground != nil || p.FrameDrawer != nil || p.NineSlice != nil {
+	if p.DrawBackground != nil || p.FrameDrawer != nil || p.NineSlice != nil || p.Backdrop.Active() {
 		return true
 	}
 	return p.Background != 0 && p.Background != core.Transparent

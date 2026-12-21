@@ -410,6 +410,11 @@ func (s *BuiltScreen) Material(id string) *UIMaterial {
 	return WidgetMaterial(s.Widget(id))
 }
 
+// Backdrop returns the BackdropEffect attached to the built node with id, or nil if the node does not exist or has no backdrop.
+func (s *BuiltScreen) Backdrop(id string) *BackdropEffect {
+	return WidgetBackdrop(s.Widget(id))
+}
+
 // SetValue updates the value of a progress_bar, image_progress, or slider node with id,
 // clamped to the widget's [min, max] range. Non-finite values are ignored. For slider nodes,
 // OnChange fires when the clamped value differs from the current value.
@@ -1012,7 +1017,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Hidden:    hidden,
 				Children:  make([]Widget, 0, len(n.Children)),
 			}
-			if n.Material != nil {
+			if n.Material != nil || n.Backdrop != nil {
 				box.screenBG = bgColor
 				box.screenCornerRadius = n.CornerRadius
 			} else if bgColor != 0 {
@@ -1040,7 +1045,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Hidden:    hidden,
 				Children:  make([]Widget, 0, len(n.Children)),
 			}
-			if n.Material != nil {
+			if n.Material != nil || n.Backdrop != nil {
 				box.screenBG = bgColor
 				box.screenCornerRadius = n.CornerRadius
 			} else if bgColor != 0 {
@@ -1627,6 +1632,13 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				return nil, err
 			}
 			setWidgetMaterial(w, mat)
+		}
+		if n.Backdrop != nil {
+			eff, err := buildScreenBackdrop(n.ID, n.Backdrop)
+			if err != nil {
+				return nil, err
+			}
+			setWidgetBackdrop(w, eff)
 		}
 
 		if tr := WidgetTransform(w); tr != nil {

@@ -175,6 +175,8 @@ type MenuOptions struct {
 	Modal bool
 	// Dim optionally fills a backdrop color behind the popup (MenuSheet defaults to a translucent dim).
 	Dim core.Color
+	// Backdrop optionally applies real-time backdrop blur behind the popup layer.
+	Backdrop *BackdropEffect
 	// Theme optionally overrides the popup menu theme; nil inherits from the active layer or DefaultTheme.
 	Theme *Theme
 	// Translate optionally resolves MenuItem.TextKey when Menu.Translate is nil.

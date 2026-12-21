@@ -278,3 +278,34 @@ func ExampleSheenSweep() {
 	// Output:
 	// preset: sheen_sweep ready: true
 }
+
+// BackdropEffect configures real-time frosted-glass surfaces on HUD widgets and modal layers,
+// collecting physical-window BackdropRegions for BackdropOverlay or degrading to Tint when blur is unavailable.
+func ExampleBackdropEffect() {
+	panel := &gameui.Panel{
+		Width:        180,
+		Height:       64,
+		CornerRadius: 12,
+		Backdrop: &gameui.BackdropEffect{
+			BlurRadius:  14,
+			Saturation:  1.3,
+			Tint:        core.RGBA(0x0f172a, 0.45),
+			Material:    core.BackdropRegular,
+			GlassEffect: true,
+		},
+	}
+	root := gameui.NewRoot(panel)
+	bounds := core.Bounds{Size: core.Size{Width: 320, Height: 180}}
+	root.Layout(bounds)
+
+	regions := root.BackdropRegions()
+	fmt.Println("regions:", len(regions), "blur:", regions[0].Effect.BlurRadius, "material:", gameui.FormatBackdropMaterial(regions[0].Effect.Material))
+
+	// Without BackdropOverlay or BackdropFallback, drawing degrades cleanly to Tint.
+	d := &core.Drawing{}
+	root.Draw(d, bounds)
+	fmt.Println("fallback ops:", len(d.Ops) > 0)
+	// Output:
+	// regions: 1 blur: 14 material: regular
+	// fallback ops: true
+}

@@ -46,7 +46,9 @@ type ColorRect struct {
 	Color        core.Color
 	CornerRadius float32
 	// Material optionally shades this rectangle via Drawing.DrawShader, falling back to Color or Material.FallbackColor when shaders are disabled or unavailable.
-	Material      *UIMaterial
+	Material *UIMaterial
+	// Backdrop optionally applies real-time backdrop blur and frosted-glass styling behind this rectangle.
+	Backdrop      *BackdropEffect
 	Width         float32
 	Height        float32
 	MinWidth      float32
@@ -65,9 +67,10 @@ type ColorRect struct {
 }
 
 // Bounds returns the rectangle's laid-out bounds.
-func (c *ColorRect) Bounds() core.Bounds         { return c.bounds }
-func (c *ColorRect) widgetTransform() *Transform { return &c.Transform }
-func (c *ColorRect) widgetMaterial() *UIMaterial { return c.Material }
+func (c *ColorRect) Bounds() core.Bounds             { return c.bounds }
+func (c *ColorRect) widgetTransform() *Transform     { return &c.Transform }
+func (c *ColorRect) widgetMaterial() *UIMaterial     { return c.Material }
+func (c *ColorRect) widgetBackdrop() *BackdropEffect { return c.Backdrop }
 
 func (c *ColorRect) spec() layoutSpec {
 	return layoutSpec{
@@ -97,6 +100,9 @@ func (c *ColorRect) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		return
 	}
 	r := max(0, c.CornerRadius)
+	if c.Backdrop.Active() {
+		drawBackdropSurface(d, theme, b, UniformCorners(r), c.Backdrop, 1)
+	}
 	if c.Material != nil && c.Material.Mode != UIMaterialShade && c.Material.drawFill(d, b, state, 0, false, UniformCorners(r), c.Color, theme) {
 		return
 	}
@@ -587,7 +593,9 @@ type ScreenCanvas struct {
 	// Variation names a panel variation in Theme.Styles drawn as this canvas's frame; empty leaves it transparent.
 	Variation string
 	// Material optionally shades this canvas's background via Drawing.DrawShader.
-	Material  *UIMaterial
+	Material *UIMaterial
+	// Backdrop optionally applies real-time backdrop blur and frosted-glass styling behind this canvas.
+	Backdrop  *BackdropEffect
 	Width     float32
 	Height    float32
 	MinWidth  float32
@@ -609,9 +617,10 @@ type ScreenCanvas struct {
 }
 
 // Bounds returns the canvas's laid-out rectangle.
-func (c *ScreenCanvas) Bounds() core.Bounds         { return c.bounds }
-func (c *ScreenCanvas) widgetTransform() *Transform { return &c.Transform }
-func (c *ScreenCanvas) widgetMaterial() *UIMaterial { return c.Material }
+func (c *ScreenCanvas) Bounds() core.Bounds             { return c.bounds }
+func (c *ScreenCanvas) widgetTransform() *Transform     { return &c.Transform }
+func (c *ScreenCanvas) widgetMaterial() *UIMaterial     { return c.Material }
+func (c *ScreenCanvas) widgetBackdrop() *BackdropEffect { return c.Backdrop }
 
 // Widget returns the descendant widget with id built into this canvas (for example,
 // a child inside a list item fragment instance), or nil if none has that ID.
@@ -709,6 +718,9 @@ func (c *ScreenCanvas) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		return
 	}
 	r := max(0, c.CornerRadius)
+	if c.Backdrop.Active() {
+		drawBackdropSurface(d, theme, b, UniformCorners(r), c.Backdrop, 1)
+	}
 	if c.Material != nil && c.Material.Mode != UIMaterialShade && c.Material.drawFill(d, b, state, 0, false, UniformCorners(r), c.Background, theme) {
 		return
 	}

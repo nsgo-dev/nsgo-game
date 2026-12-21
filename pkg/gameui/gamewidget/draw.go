@@ -146,8 +146,12 @@ func (p *Panel) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		return
 	}
 	radius := resolveRadius(p.CornerRadius, theme.CornerRadius)
+	backdropActive := p.Backdrop.Active()
+	if backdropActive {
+		drawBackdropSurface(d, theme, b, UniformCorners(radius), p.Backdrop, 1)
+	}
 	bg := p.Background
-	if bg == 0 {
+	if bg == 0 && !backdropActive {
 		bg = theme.PanelBackground
 	}
 	if p.Material != nil && p.Material.shadersEnabled(theme) {
@@ -177,7 +181,7 @@ func (p *Panel) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		return
 	}
 	var box *StyleBox
-	if p.Background == 0 && p.Border == 0 {
+	if p.Background == 0 && p.Border == 0 && !backdropActive {
 		box = theme.widgetStyle(StyleTypePanel, p.Variation, state).box
 	}
 	if drawStyledFrame(d, b, state, theme, box, theme.PanelFrame, theme.FrameDrawer) {
@@ -215,6 +219,9 @@ func (b *VBox) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		return
 	}
 	r := UniformCorners(max(0, b.screenCornerRadius))
+	if b.Backdrop.Active() {
+		drawBackdropSurface(d, theme, b.bounds, r, b.Backdrop, 1)
+	}
 	bg := b.screenBG
 	if b.Material != nil && b.Material.shadersEnabled(theme) {
 		if b.NineSlice != nil && b.Material.Mode != UIMaterialFill {
@@ -263,6 +270,9 @@ func (b *HBox) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		return
 	}
 	r := UniformCorners(max(0, b.screenCornerRadius))
+	if b.Backdrop.Active() {
+		drawBackdropSurface(d, theme, b.bounds, r, b.Backdrop, 1)
+	}
 	bg := b.screenBG
 	if b.Material != nil && b.Material.shadersEnabled(theme) {
 		if b.NineSlice != nil && b.Material.Mode != UIMaterialFill {
@@ -400,6 +410,9 @@ func (b *Button) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		fill = theme.Hover
 	}
 
+	if b.Backdrop.Active() {
+		drawBackdropSurface(d, theme, rect, UniformCorners(radius), b.Backdrop, 1)
+	}
 	frameDrawn := drawCustomFrame(d, rect, state, b.DrawBackground, b.FrameDrawer, nil, nil, nil)
 	if !frameDrawn && b.Material != nil && b.Material.shadersEnabled(theme) {
 		if b.NineSlice != nil && b.Material.Mode != UIMaterialFill {
@@ -426,7 +439,9 @@ func (b *Button) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 				fill = b.Material.FallbackColor
 			}
 			shape := rectPath(x, y, w, h, radius)
-			d.SetFillColor(fill).FillPath(shape, core.NonZero)
+			if !(b.Backdrop.Active() && b.Background == 0 && !state.Disabled && !state.Pressed && !state.Hovered && !state.DropHover) {
+				d.SetFillColor(fill).FillPath(shape, core.NonZero)
+			}
 			if border != 0 && border != core.Transparent && theme.BorderWidth > 0 {
 				d.SetStrokeColor(border).SetLineWidth(theme.BorderWidth).StrokePath(shape)
 			}

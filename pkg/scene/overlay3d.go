@@ -104,6 +104,9 @@ type Overlay3D struct {
 	// OnDraw optionally records additional 2D drawing operations after all
 	// layers and batches, inside the active Viewport transform when set.
 	OnDraw func(d *core.Drawing, size core.Size)
+	// Backdrop optionally builds a native backdrop node (such as gameui.BackdropOverlay.Node)
+	// mounted directly above the 3D gpu.View surface and beneath the 2D overlay canvas in View.
+	Backdrop func(*core.Scope) core.Node
 	// Hidden suppresses drawing and hit testing of the entire 2D overlay when true.
 	Hidden bool
 	// Interactive, when true (or when OnPress is non-nil), enables pointer
@@ -540,15 +543,26 @@ func (o *Overlay3D) Canvas(cx *core.Scope) core.Canvas {
 	}
 }
 
-// View returns a gpu.View configured by props with o's transparent 2D overlay
-// canvas mounted directly above the 3D GPU surface and beneath any native views
-// listed in props.Children.
+// View returns a gpu.View configured by props with o's optional Backdrop node
+// and transparent 2D overlay canvas mounted directly above the 3D GPU surface
+// and beneath any native views listed in props.Children.
 func (o *Overlay3D) View(cx *core.Scope, props gpu.ViewProps) core.Node {
 	if o == nil {
 		return gpu.View(cx, props)
 	}
 	merged := props
-	children := make([]core.Node, 0, len(props.Children)+1)
+	var backdropNode core.Node
+	extra := 1
+	if o.Backdrop != nil {
+		backdropNode = o.Backdrop(cx)
+		if backdropNode != nil {
+			extra++
+		}
+	}
+	children := make([]core.Node, 0, len(props.Children)+extra)
+	if backdropNode != nil {
+		children = append(children, backdropNode)
+	}
 	children = append(children, o.Canvas(cx))
 	children = append(children, props.Children...)
 	merged.Children = children

@@ -1,0 +1,59 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/screen.v1.json
+version: 1
+name: glass_hud
+designWidth: 640
+designHeight: 360
+nodes:
+  - id: hud_panel
+    type: container
+    anchor: top_left
+    offset:
+      x: 16
+      "y": 16
+    width: 220
+    height: 120
+    cornerRadius: 12
+    backdrop:
+      blurRadius: 16
+      saturation: 1.35
+      tint: rgba(15,23,42,0.45)
+      material: regular
+      glassEffect: true
+    children:
+      - id: status_col
+        type: vbox
+        anchor: fill
+        padding:
+          top: 10
+          right: 12
+          bottom: 10
+          left: 12
+        spacing: 8
+        children:
+          - id: title_lbl
+            type: label
+            textKey: hud.title
+          - id: action_btn
+            type: button
+            width: 140
+            height: 44
+            textKey: hud.action
+            touchHitSize: 44
+            cornerRadius: 8
+            backdrop:
+              blurRadius: 8
+              tint: rgba(255,255,255,0.16)
+              material: thin
+  - id: alert_bar
+    type: color_rect
+    anchor: bottom_center
+    offset:
+      "y": 16
+    width: 260
+    height: 44
+    cornerRadius: 10
+    backdrop:
+      blurRadius: 12
+      saturation: 1.2
+      tint: '#0f172a80'
+      material: ultra_thin

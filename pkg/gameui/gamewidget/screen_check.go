@@ -346,6 +346,18 @@ func flattenScreenNodesForCheck(doc *ScreenDoc, backdrop core.Color, overrides m
 				nextBG = parsed
 				nextHasBG = true
 			}
+		} else if effDoc.Backdrop != nil && effDoc.Backdrop.Tint != "" {
+			if parsed, err := core.ParseColor(effDoc.Backdrop.Tint); err == nil && parsed != core.Transparent {
+				base := backdrop
+				if hasAncBG {
+					base = ancBG
+				}
+				if parsed&0xff < 0xff {
+					parsed = parsed.Over(base)
+				}
+				nextBG = parsed
+				nextHasBG = true
+			}
 		} else if th != nil && screenStyleType(effDoc.Type) == StyleTypePanel && (effDoc.Variation != "" || effDoc.Type == NodeTabs) {
 			if box := th.widgetStyle(StyleTypePanel, effDoc.Variation, WidgetState{}).box; box != nil {
 				switch {

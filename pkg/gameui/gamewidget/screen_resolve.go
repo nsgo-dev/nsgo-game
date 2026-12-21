@@ -410,6 +410,9 @@ func validateScreenOverrideForType(nodeID, targetID string, effType ScreenNodeTy
 	if ov.Material != nil && !nodeSupportsMaterial(effType) {
 		return loaderr.Errorf(ovPath("material"), "remove material; only container, vbox, hbox, button, progress_bar, image_progress, image, and color_rect nodes support material", "gameui: node %q override %q of type %q does not support material", nodeID, targetID, effType)
 	}
+	if ov.Backdrop != nil && !nodeSupportsBackdrop(effType) {
+		return loaderr.Errorf(ovPath("backdrop"), "remove backdrop; only container, vbox, hbox, grid, flow, aspect_box, scroll, tabs, button, and color_rect nodes support backdrop", "gameui: node %q override %q of type %q does not support backdrop", nodeID, targetID, effType)
+	}
 	return nil
 }
 
@@ -569,6 +572,9 @@ func (ov *ScreenNodeOverride) applyTo(n *ScreenNodeDoc) {
 	}
 	if ov.Material != nil {
 		n.Material = cloneScreenMaterial(ov.Material)
+	}
+	if ov.Backdrop != nil {
+		n.Backdrop = cloneScreenBackdrop(ov.Backdrop)
 	}
 }
 
