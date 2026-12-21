@@ -562,8 +562,15 @@ func TestReloadSoundAsyncSwapCleanupAndErrorPreservation(t *testing.T) {
 	if firstSound == nil || firstSound.Duration() != 100*time.Millisecond {
 		t.Fatalf("initial sound = %v, want 100ms", firstSound)
 	}
+	// A looping playback of the sound the game kept, such as background music, must survive the reload.
+	var looping *audio.Playback
+	app.Post(func() { looping = firstSound.Play(audio.Voice{Loop: true}) })
+	app.Settle()
+	if looping.Ended() {
+		t.Fatal("looping playback ended before any reload")
+	}
 
-	// Live reload via Manager.Reload decodes asynchronously, swaps the sound, closes the old one, and bumps Revision.
+	// Live reload via Manager.Reload decodes asynchronously, swaps the sound, keeps the old one open, and bumps Revision.
 	var (
 		names []string
 		err   error
@@ -587,6 +594,13 @@ func TestReloadSoundAsyncSwapCleanupAndErrorPreservation(t *testing.T) {
 	}
 	if rev != 1 {
 		t.Fatalf("Revision after sound reload = %d, want 1", rev)
+	}
+	// The replaced sound stays open: its playbacks go on and a handle the game kept (a sound.Mixer effect, say) still plays.
+	var replayed *audio.Playback
+	app.Post(func() { replayed = firstSound.Play(audio.Voice{Loop: true}) })
+	app.Settle()
+	if looping.Ended() || replayed.Ended() {
+		t.Fatalf("replaced sound was closed: looping ended=%v, new play ended=%v", looping.Ended(), replayed.Ended())
 	}
 
 	// Corrupt/undecodable sound bytes preserve the previous working sound and leave Revision unchanged.
@@ -640,6 +654,28 @@ func TestReloadSoundAsyncSwapCleanupAndErrorPreservation(t *testing.T) {
 	}
 	if rev != 2 {
 		t.Fatalf("Revision after ReloadGroup sound = %d, want 2", rev)
+	}
+	if looping.Ended() || replayed.Ended() {
+		t.Fatalf("ReloadGroup closed a replaced sound: looping ended=%v, replayed ended=%v", looping.Ended(), replayed.Ended())
+	}
+
+	// Releasing the group closes the current sound and every sound a reload replaced.
+	app.Post(func() { mgr.ReleaseGroup("sfx") })
+	app.Settle()
+	var afterRelease []*audio.Playback
+	app.Post(func() {
+		for _, s := range []*audio.Sound{firstSound, secondSound, thirdSound} {
+			afterRelease = append(afterRelease, s.Play(audio.Voice{}))
+		}
+	})
+	app.Settle()
+	for i, p := range afterRelease {
+		if !p.Ended() {
+			t.Fatalf("sound %d still playable after ReleaseGroup", i)
+		}
+	}
+	if !looping.Ended() || !replayed.Ended() {
+		t.Fatalf("playbacks of a replaced sound outlived ReleaseGroup: looping ended=%v, replayed ended=%v", looping.Ended(), replayed.Ended())
 	}
 }
 
