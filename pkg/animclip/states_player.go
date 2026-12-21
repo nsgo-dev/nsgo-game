@@ -102,7 +102,6 @@ const (
 )
 
 type compiledState struct {
-	doc    StateDoc
 	kind   stateKind
 	speed  float64
 	player *Player
@@ -278,7 +277,7 @@ func (cs *compiledState) update(dt time.Duration, getFloat func(string) float64)
 	case stateKindClip:
 		prevTime := cs.player.Time()
 		length := cs.player.Length()
-		if cs.player.Loop() && length > 0 && prevTime+dt >= length {
+		if cs.player.Loop() && length > 0 && dt >= length-prevTime {
 			loopWrapped = true
 		}
 		cs.player.Update(dt)
@@ -383,16 +382,16 @@ func (r *stateMachineRunner) reset(phase float64, playing bool) {
 	}
 }
 
-func (r *stateMachineRunner) setState(name string, playing bool) bool {
+func (r *stateMachineRunner) setState(name string, playing bool) (prev string, changed, ok bool) {
 	if r == nil {
-		return false
+		return "", false, false
 	}
-	cs, ok := r.states[name]
-	if !ok {
-		return false
+	cs, exists := r.states[name]
+	if !exists {
+		return "", false, false
 	}
-	prev := r.current
-	changed := name != prev
+	prev = r.current
+	changed = name != prev
 	if changed {
 		r.previous = prev
 	}
@@ -400,10 +399,7 @@ func (r *stateMachineRunner) setState(name string, playing bool) bool {
 	r.xfade = nil
 	cs.enter(r.getFloat, r.parentFloats, r.parentBools, playing)
 	r.outPose.copyFrom(cs.currentPose())
-	if changed && r.onTransition != nil {
-		r.onTransition(prev, name)
-	}
-	return true
+	return prev, changed, true
 }
 
 func (r *stateMachineRunner) evalTransitions(onlyOnEnd, loopWrapped, playing bool) bool {
@@ -511,8 +507,10 @@ func (r *stateMachineRunner) update(dt time.Duration, speedMult float64, playing
 				xf.fromState.update(fromScaled, r.getFloat)
 			}
 		}
-		if curScaled := scaleStateDuration(dt, cs.speed*speedMult); curScaled > 0 {
-			loopWrapped = cs.update(curScaled, r.getFloat)
+		if r.states[r.current] == cs && r.xfade == xf {
+			if curScaled := scaleStateDuration(dt, cs.speed*speedMult); curScaled > 0 {
+				loopWrapped = cs.update(curScaled, r.getFloat)
+			}
 		}
 		// If a cue callback switched state mid-step via SetState, r.states[r.current] changed and already posed.
 		if r.states[r.current] == cs && r.xfade == xf {
@@ -537,7 +535,9 @@ func (r *stateMachineRunner) update(dt time.Duration, speedMult float64, playing
 
 	// If the active state finished (or wrapped a loop cycle for switch: atEnd) and no transition or cue handler already switched state, take a matching end transition on this step so there is no one-step stall.
 	if !transitioned && r.states[r.current] == cs && (cs.done() || loopWrapped) {
-		r.evalTransitions(true, loopWrapped, playing)
+		if r.evalTransitions(true, loopWrapped, playing) {
+			loopWrapped = false
+		}
 	}
 	return loopWrapped
 }
@@ -806,7 +806,7 @@ func buildRunner(
 			if err != nil {
 				return nil, nil, fmt.Errorf("animclip: state %q blend1d: %w", st.Name, err)
 			}
-			states[st.Name] = &compiledState{doc: st, kind: stateKindBlend1D, speed: spd, blend: bs}
+			states[st.Name] = &compiledState{kind: stateKindBlend1D, speed: spd, blend: bs}
 
 		case st.Blend2D != nil:
 			bs, err := newBlend2DRuntime(st.Blend2D, st.Loop, clips, reg, comp, func(ev string) {
@@ -817,7 +817,7 @@ func buildRunner(
 			if err != nil {
 				return nil, nil, fmt.Errorf("animclip: state %q blend2d: %w", st.Name, err)
 			}
-			states[st.Name] = &compiledState{doc: st, kind: stateKindBlend2D, speed: spd, blend: bs}
+			states[st.Name] = &compiledState{kind: stateKindBlend2D, speed: spd, blend: bs}
 
 		case st.Nested != "":
 			if statesRes == nil {
@@ -856,7 +856,7 @@ func buildRunner(
 				}
 			}
 			nestedList = append(nestedList, subSM)
-			states[st.Name] = &compiledState{doc: st, kind: stateKindNested, speed: spd, nested: subSM}
+			states[st.Name] = &compiledState{kind: stateKindNested, speed: spd, nested: subSM}
 
 		default:
 			clip, err := clips.Animation(st.Clip)
@@ -876,7 +876,7 @@ func buildRunner(
 					onEvent(stateName, ev)
 				}
 			}
-			states[st.Name] = &compiledState{doc: st, kind: stateKindClip, speed: spd, player: player, pose: buf}
+			states[st.Name] = &compiledState{kind: stateKindClip, speed: spd, player: player, pose: buf}
 		}
 	}
 
@@ -1056,16 +1056,20 @@ func (sm *StateMachine) LayerState(layer string) string {
 	return ""
 }
 
-// SetLayerState immediately switches the named overlay layer to state, re-composites, and flushes. Returns false when layer or state does not exist.
+// SetLayerState immediately switches the named overlay layer to state, re-composites, and flushes before emitting OnLayerTransition. Returns false when layer or state does not exist.
 func (sm *StateMachine) SetLayerState(layer, state string) bool {
 	l := sm.layersByName[layer]
 	if l == nil {
 		return false
 	}
-	if !l.runner.setState(state, sm.playing) {
+	prev, changed, ok := l.runner.setState(state, sm.playing)
+	if !ok {
 		return false
 	}
 	sm.composeAndFlush()
+	if changed && sm.OnLayerTransition != nil {
+		sm.OnLayerTransition(layer, prev, state)
+	}
 	return true
 }
 
@@ -1215,14 +1219,17 @@ func (sm *StateMachine) resetToEntry(parentFloats map[string]float64, parentBool
 	sm.composePose()
 }
 
-// SetState switches immediately to state name on the base layer, cancelling any active crossfade, restarting its state from time 0 and posing frame 0.
-// When switching to a different state, OnTransition and any connected "animator.stateChanged" signal fire.
+// SetState switches immediately to state name on the base layer, cancelling any active crossfade, restarting its state from time 0 and posing frame 0 before emitting OnTransition and any connected "animator.stateChanged" signal.
 // Returns false when name is not a state in the base machine.
 func (sm *StateMachine) SetState(name string) bool {
-	if !sm.base.setState(name, sm.playing) {
+	prev, changed, ok := sm.base.setState(name, sm.playing)
+	if !ok {
 		return false
 	}
 	sm.composeAndFlush()
+	if changed {
+		sm.emitTransition(prev, name)
+	}
 	return true
 }
 
@@ -1330,11 +1337,17 @@ func (sm *StateMachine) stepInternal(dt time.Duration) (baseLoopWrapped bool) {
 			sm.triggers[k] = true
 		}
 		clear(sm.pendingTriggers)
-		// Clear triggers on inactive nested sub-machines so unused pulses do not linger across steps.
-		activeNested := sm.NestedMachine()
-		for _, sub := range sm.nestedList {
-			if sub != activeNested {
-				sub.clearTriggersRecursive()
+		// Clear triggers on inactive nested sub-machines (across both base and overlay layers) so unused pulses do not linger across steps.
+		if len(sm.nestedList) > 0 {
+			activeNested := make(map[*StateMachine]bool, 1+len(sm.layers))
+			markActiveNested(sm.base, activeNested)
+			for _, l := range sm.layers {
+				markActiveNested(l.runner, activeNested)
+			}
+			for _, sub := range sm.nestedList {
+				if !activeNested[sub] {
+					sub.clearTriggersRecursive()
+				}
 			}
 		}
 	}()
@@ -1344,6 +1357,18 @@ func (sm *StateMachine) stepInternal(dt time.Duration) (baseLoopWrapped bool) {
 		l.runner.update(dt, sm.speedMult, sm.playing)
 	}
 	return baseLoopWrapped
+}
+
+func markActiveNested(r *stateMachineRunner, active map[*StateMachine]bool) {
+	if r == nil {
+		return
+	}
+	if cs := r.activeState(); cs != nil && cs.kind == stateKindNested && cs.nested != nil {
+		active[cs.nested] = true
+	}
+	if r.xfade != nil && r.xfade.fromState != nil && r.xfade.fromState.kind == stateKindNested && r.xfade.fromState.nested != nil {
+		active[r.xfade.fromState.nested] = true
+	}
 }
 
 func (sm *StateMachine) clearTriggersRecursive() {
