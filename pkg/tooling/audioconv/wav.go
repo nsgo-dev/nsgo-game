@@ -290,24 +290,36 @@ func decodePCMSamples(raw []byte, audioFormat, bitsPerSample uint16, channels in
 	return out, nil
 }
 
-// EncodeWAV writes buf as a standard 16-bit signed little-endian PCM RIFF/WAVE stream, followed by a smpl chunk holding buf.Loop as a forward loop that repeats forever when it is set.
+// EncodeWAV writes buf as a standard 16-bit signed little-endian PCM RIFF/WAVE stream, followed by a smpl chunk holding buf.Loop as a forward loop that repeats forever when it is set. It is EncodeWAVBits with 16 bits.
 func EncodeWAV(w io.Writer, buf *Buffer) error {
+	return EncodeWAVBits(w, buf, 16)
+}
+
+// EncodeWAVBits writes buf as an integer PCM RIFF/WAVE stream with bits bits per sample, followed by a smpl chunk holding buf.Loop as a forward loop that repeats forever when it is set. bits is 8 (unsigned, silence at 128), 16, 24 or 32 (signed little-endian), the integer widths DecodeWAV reads.
+//
+// The 8-, 24- and 32-bit encoders scale a sample s to round(s * 2^(bits-1)), the inverse of DecodeWAV's scale for that width, so decoding such a file and encoding it again at the same width returns the same bytes. 16 bits scales by 32767, as EncodeWAV always has. Samples outside [-1, 1], including infinities, clamp to the width's lowest or highest code instead of wrapping, and NaN writes silence. A data chunk of odd length, which 8- and 24-bit mono audio of an odd frame count has, is followed by the pad byte RIFF requires.
+func EncodeWAVBits(w io.Writer, buf *Buffer, bits int) error {
+	switch bits {
+	case 8, 16, 24, 32:
+	default:
+		return fmt.Errorf("audioconv: unsupported PCM bit depth %d for encoding (want 8, 16, 24 or 32)", bits)
+	}
 	if err := buf.Validate(); err != nil {
 		return err
 	}
-	const bitsPerSample = 16
-	const bytesPerSample = 2
+	bytesPerSample := bits / 8
 
 	var smpl []byte
 	if buf.Loop != nil {
 		smpl = smplChunk(buf.SampleRate, *buf.Loop)
 	}
-	dataSize64 := uint64(len(buf.Samples)) * bytesPerSample
-	if dataSize64 > math.MaxUint32-36-uint64(len(smpl)) {
+	dataSize64 := uint64(len(buf.Samples)) * uint64(bytesPerSample)
+	pad := dataSize64 % 2
+	if dataSize64 > math.MaxUint32-36-pad-uint64(len(smpl)) {
 		return errors.New("audioconv: audio buffer exceeds 4 GiB RIFF WAV limit")
 	}
 	dataSize := uint32(dataSize64)
-	riffSize := 36 + dataSize + uint32(len(smpl))
+	riffSize := 36 + dataSize + uint32(pad) + uint32(len(smpl))
 	blockAlign := uint16(buf.Channels * bytesPerSample)
 	byteRate := uint32(buf.SampleRate) * uint32(blockAlign)
 
@@ -323,7 +335,7 @@ func EncodeWAV(w io.Writer, buf *Buffer) error {
 	binary.LittleEndian.PutUint32(hdr[24:28], uint32(buf.SampleRate))
 	binary.LittleEndian.PutUint32(hdr[28:32], byteRate)
 	binary.LittleEndian.PutUint16(hdr[32:34], blockAlign)
-	binary.LittleEndian.PutUint16(hdr[34:36], bitsPerSample)
+	binary.LittleEndian.PutUint16(hdr[34:36], uint16(bits))
 
 	copy(hdr[36:40], "data")
 	binary.LittleEndian.PutUint32(hdr[40:44], dataSize)
@@ -334,16 +346,36 @@ func EncodeWAV(w io.Writer, buf *Buffer) error {
 
 	// Write PCM samples in chunks to keep allocations small.
 	const chunkSamples = 4096
-	var pcm [chunkSamples * 2]byte
+	var pcm [chunkSamples * 4]byte
 	for i := 0; i < len(buf.Samples); i += chunkSamples {
 		end := min(i+chunkSamples, len(buf.Samples))
-		n := end - i
-		for j := range n {
-			q := quantizeInt16(buf.Samples[i+j])
-			binary.LittleEndian.PutUint16(pcm[j*2:j*2+2], uint16(q))
+		src := buf.Samples[i:end]
+		switch bits {
+		case 8:
+			for j, s := range src {
+				pcm[j] = byte(quantizePCM(s, 1<<7) + 128)
+			}
+		case 16:
+			for j, s := range src {
+				binary.LittleEndian.PutUint16(pcm[j*2:], uint16(quantizeInt16(s)))
+			}
+		case 24:
+			for j, s := range src {
+				v := quantizePCM(s, 1<<23)
+				pcm[j*3], pcm[j*3+1], pcm[j*3+2] = byte(v), byte(v>>8), byte(v>>16)
+			}
+		case 32:
+			for j, s := range src {
+				binary.LittleEndian.PutUint32(pcm[j*4:], uint32(quantizePCM(s, 1<<31)))
+			}
 		}
-		if _, err := w.Write(pcm[:n*2]); err != nil {
+		if _, err := w.Write(pcm[:len(src)*bytesPerSample]); err != nil {
 			return fmt.Errorf("audioconv: write wav data: %w", err)
+		}
+	}
+	if pad != 0 {
+		if _, err := w.Write([]byte{0}); err != nil {
+			return fmt.Errorf("audioconv: write wav data pad: %w", err)
 		}
 	}
 	if smpl != nil {
@@ -420,4 +452,19 @@ func quantizeInt16(s float64) int16 {
 		return math.MinInt16
 	}
 	return int16(scaled)
+}
+
+// quantizePCM returns round(s * scale) clamped to the signed integer range [-scale, scale-1], where scale is 2^(bits-1) for a bits-wide sample; NaN is 0.
+func quantizePCM(s, scale float64) int32 {
+	if math.IsNaN(s) {
+		return 0
+	}
+	v := math.Round(s * scale)
+	if v >= scale {
+		return int32(scale - 1)
+	}
+	if v < -scale {
+		return int32(-scale)
+	}
+	return int32(v)
 }

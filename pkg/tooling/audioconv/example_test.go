@@ -43,3 +43,16 @@ func ExampleEncodeWAV() {
 	// Output:
 	// <nil> 8000 1 4
 }
+
+// EncodeWAVBits writes 8-bit unsigned PCM, the format of retro sound effects: silence is 128 and samples past full scale clamp.
+func ExampleEncodeWAVBits() {
+	buf := &audioconv.Buffer{SampleRate: 11025, Channels: 1, Samples: []float64{0, 0.5, -0.5, 1.5, -1.5}}
+	var wav bytes.Buffer
+	if err := audioconv.EncodeWAVBits(&wav, buf, 8); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(wav.Bytes()[34], wav.Bytes()[44:49])
+	// Output:
+	// 8 [128 192 64 255 0]
+}
