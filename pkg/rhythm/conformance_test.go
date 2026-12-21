@@ -16,6 +16,14 @@ func TestFormatConformance(t *testing.T) {
 			Doc:    "rhythm",
 		})
 	})
+	t.Run("chart", func(t *testing.T) {
+		formattest.Run(t, formattest.Format[*rhythm.Chart]{
+			Decode: rhythm.ParseChart,
+			Encode: rhythm.EncodeChart,
+			Files:  []string{"testdata/*.chart.yaml"},
+			Doc:    "rhythm#chart",
+		})
+	})
 	t.Run("calibrations", func(t *testing.T) {
 		formattest.Run(t, formattest.Format[*rhythm.Calibrations]{
 			Decode: rhythm.ParseCalibrations,

@@ -1632,6 +1632,7 @@ func TestAuthoredFormatSchemasValidateFixtures(t *testing.T) {
 		{placement.SchemaURL, "pkg/placement/testdata/farm.yaml"},
 		{placement.SchemaURL, "pkg/placement/testdata/hex.yaml"},
 		{rhythm.SchemaURL, "pkg/rhythm/testdata/opening.beatmap.yaml"},
+		{rhythm.ChartSchemaURL, "pkg/rhythm/testdata/opening-hard.chart.yaml"},
 		{gameui.CreditsSchemaURL, "pkg/gameui/gamewidget/testdata/caverun.credits.yaml"},
 	}
 	for _, c := range cases {
@@ -1666,6 +1667,7 @@ func TestAuthoredSchemaDocsExamplesValidate(t *testing.T) {
 		"loot":                      loot.SchemaURL,
 		"placement":                 placement.SchemaURL,
 		"rhythm":                    rhythm.SchemaURL,
+		"rhythm#chart":              rhythm.ChartSchemaURL,
 		"gameui/gamewidget#credits": gameui.CreditsSchemaURL,
 		"assets#groups":             assets.GroupsSchemaURL,
 	}

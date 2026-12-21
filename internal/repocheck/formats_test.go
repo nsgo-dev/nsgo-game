@@ -345,6 +345,7 @@ var formatVersions = map[string]string{
 	"resource.CurrentVersion":                       "resource",
 	"rhythm.BeatMapVersion":                         "rhythm",
 	"rhythm.CalibrationsVersion":                    "rhythm#calibrations",
+	"rhythm.ChartVersion":                           "rhythm#chart",
 	"rooms.FormatVersion":                           "rooms",
 	"rts.FormationsVersion":                         "rts",
 	"rts.MapVersion":                                "rts#map",

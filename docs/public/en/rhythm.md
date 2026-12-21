@@ -1,11 +1,11 @@
 ---
 title: rhythm
-description: Beat maps, a clock that follows the music, timing windows and calibration.
+description: Beat maps, note charts, a clock that follows the music, timing windows and calibration.
 group: UI & Gameplay
 order: 87
 ---
 
-`game/rhythm` keeps a rhythm game in time with its music: a beat map read from YAML, a music clock that tells the track's position and beat at any engine time, and a calibration of each device's audio and video latency.
+`game/rhythm` keeps a rhythm game in time with its music: a beat map and the note charts played to it, read from YAML, a music clock that tells the track's position and beat at any engine time, and a calibration of each device's audio and video latency.
 
 ```go
 import (
@@ -63,6 +63,33 @@ bar, inBar := timing.Bar(65) // bar 16, 1 beat in
 ```
 
 Each beat's time is computed in `float64` from the start of its own tempo change, so the error does not grow with the length of the track: hours of music with thousands of tempo changes stay within a microsecond of the map, far inside the millisecond a rhythm game needs. A beat before 0 or after the last change keeps the tempo nearest it. A `Timing` never changes, so goroutines may share one.
+
+## Charts
+
+A chart is one difficulty of a track: the notes a player hits, kept as a YAML file beside the beat map it names, such as `opening-hard.chart.yaml`:
+
+```yaml
+version: 1
+beatMap: opening.beatmap.yaml
+id: hard
+name: Hard
+level: 7
+notes:
+  - {beat: 0, lane: 0}
+  - {beat: 0, lane: 3}
+  - {beat: 1.5, lane: 1, length: 2}
+  - {beat: 3.5, lane: 1}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Schema version, `1` |
+| `beatMap` | The track's beat map, a slash-separated path from the chart's directory with no `..` |
+| `id` | The chart's name among the track's charts, such as for saved records: lower-case letters, digits and `-` |
+| `name`, `level` | The difficulty's name a game shows, and its level from 1 to 99 |
+| `notes` | Up to 10,000 notes in time order, and in lane order at one beat: `beat` in beats of the beat map, `lane` from 0 on the left, and `length` in beats for a hold note |
+
+`ParseChart` refuses what `ParseBeatMap` does, plus a note that starts in a lane before the hold before it there ends. `EncodeChart` writes a note to a line with the schema comment first, so a chart a tool generates, such as onsets quantized to the beat map's grid, reads the same as one a person writes. The chart does not know the game's lanes or where the song ends; `Chart.ValidatePlay(lanes, endBeat)` checks those, and its errors name the note's field, so `loaderr.Locate` points at the line. A game times each note by the beat map the chart names: `timing.Time(note.Beat)`, and `timing.Time(note.End())` for where a hold ends.
 
 ## The music clock
 

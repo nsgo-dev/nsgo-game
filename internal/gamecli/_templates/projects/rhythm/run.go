@@ -2,6 +2,8 @@ package main
 
 import (
 	"time"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/rhythm"
 )
 
 // Grade is how a note was played: a hit within one of the judgement windows, or a miss.
@@ -65,7 +67,7 @@ type Judged struct {
 // Run is a chart being played: which notes are judged, the score, the combo and the energy. It knows nothing of clocks or input: the game passes it track positions, as rhythm.Clock.Position gives them, so a test can drive it exactly.
 type Run struct {
 	rules *SongFile
-	chart *Chart
+	chart *rhythm.Chart
 	// times are the notes' track times, in chart order, and end the song's.
 	times []time.Duration
 	end   time.Duration
@@ -85,7 +87,7 @@ type Run struct {
 }
 
 // NewRun starts chart, of the song played by track, under the rules of f.
-func NewRun(f *SongFile, song *Song, track Track, chart *Chart) *Run {
+func NewRun(f *SongFile, song *Song, track Track, chart *rhythm.Chart) *Run {
 	r := &Run{
 		rules:  f,
 		chart:  chart,
@@ -102,7 +104,7 @@ func NewRun(f *SongFile, song *Song, track Track, chart *Chart) *Run {
 }
 
 // Chart returns the chart played.
-func (r *Run) Chart() *Chart { return r.chart }
+func (r *Run) Chart() *rhythm.Chart { return r.chart }
 
 // NoteTime returns the track time of the chart's note i.
 func (r *Run) NoteTime(i int) time.Duration { return r.times[i] }

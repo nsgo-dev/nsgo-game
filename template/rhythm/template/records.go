@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/rhythm"
 	"github.com/nsgo-dev/nsgo-game/pkg/save"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -33,7 +34,7 @@ type Record struct {
 }
 
 // chartKey is how the records name a chart: its song's ID and its own, which renaming or reordering either keeps.
-func chartKey(song *Song, chart *Chart) string { return song.ID + "/" + chart.ID }
+func chartKey(song *Song, chart *rhythm.Chart) string { return song.ID + "/" + chart.ID }
 
 // recordStore saves Records to a save.Store, a versioned JSON slot in the app's storage on every platform.
 type recordStore struct {

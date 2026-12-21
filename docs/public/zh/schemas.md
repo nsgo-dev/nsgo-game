@@ -66,6 +66,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 | 任务书，版本 2 | `https://nsgo.games/schemas/quest.v2.json` | 带 `renamed` 与 `retired` 段的任务书，由 `quest.Parse` 读取（见 [quest](quest.md)） |
 | 战利品表，版本 1 | `https://nsgo.games/schemas/loot.v1.json` | 战利品文档，由 `loot.Parse` 读取（见 [loot](loot.md)） |
 | 节拍图，版本 1 | `https://nsgo.games/schemas/beatmap.v1.json` | 曲目旁的节拍图，由 `rhythm.ParseBeatMap` 读取（见 [rhythm](rhythm.md)） |
+| 谱面，版本 1 | `https://nsgo.games/schemas/chart.v1.json` | 所引用节拍图旁的谱面，由 `rhythm.ParseChart` 读取（见 [rhythm](rhythm.md#谱面)） |
 | 建造足迹，版本 1 | `https://nsgo.games/schemas/placement.v1.json` | 由 `placement.Parse` 读取的足迹文档（见 [placement](placement.md)） |
 | 刷怪计划表，版本 1 | `https://nsgo.games/schemas/spawn.v1.json` | `*.spawn.yaml`，由 `spawn.Parse` 和 `spawn.LoadFS` 读取，并由 `game check` 检查（见 [spawn](spawn.md)） |
 | 三消关卡，版本 1 | `https://nsgo.games/schemas/match3.v1.json` | `*.yaml` 关卡文件，由 `match3.ParseLevel` 和 `match3.LoadLevelFS` 读取（见 [match3](match3-levels.md)） |

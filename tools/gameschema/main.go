@@ -693,6 +693,13 @@ var formats = []format{
 		version: rhythm.BeatMapVersion,
 	},
 	{
+		url:     rhythm.ChartSchemaURL,
+		title:   "NSGo game note chart (version 1)",
+		typ:     reflect.TypeFor[rhythm.Chart](),
+		pkg:     "rhythm",
+		version: rhythm.ChartVersion,
+	},
+	{
 		url:     rts.MapSchemaURL,
 		title:   "NSGo game RTS map (version 1)",
 		typ:     reflect.TypeFor[rts.MapDoc](),

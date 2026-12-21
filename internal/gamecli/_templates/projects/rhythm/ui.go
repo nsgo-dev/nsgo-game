@@ -120,7 +120,7 @@ func (g *rhythmGame) menuView() core.Node {
 			continue
 		}
 		song := &g.lib.Songs[it.song]
-		chart := &song.Charts[it.chart]
+		chart := &g.lib.Tracks[it.song].Charts[it.chart]
 		key := chartKey(song, chart)
 		children = append(children, g.menuButton(fmt.Sprintf("chart-%s-%s", song.ID, chart.ID), i,
 			fmt.Sprintf("%s · %s %d", song.Title, chart.Name, chart.Level),
@@ -346,7 +346,7 @@ func (g *rhythmGame) resultView() core.Node {
 	}
 	children := []core.Node{
 		title("result-title", head),
-		line("result-chart", fmt.Sprintf("%s · %s", song.Title, song.Charts[g.chart].Name), 16, colorTextDim),
+		line("result-chart", fmt.Sprintf("%s · %s", song.Title, g.lib.Tracks[g.song].Charts[g.chart].Name), 16, colorTextDim),
 		line("result-score", formatScore(r.Score), 34, colorText),
 		line("result-rank", "Rank "+rank, 20, colorHighlight),
 		line("result-combo", fmt.Sprintf("Max combo %d", r.MaxCombo), 16, colorText),

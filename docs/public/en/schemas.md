@@ -66,6 +66,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 | Quest book, version 2 | `https://nsgo.games/schemas/quest.v2.json` | a book with `renamed` and `retired` sections, read by `quest.Parse` ([quest](quest.md)) |
 | Loot tables, version 1 | `https://nsgo.games/schemas/loot.v1.json` | a loot document, read by `loot.Parse` ([loot](loot.md)) |
 | Beat map, version 1 | `https://nsgo.games/schemas/beatmap.v1.json` | a beat map beside its track, read by `rhythm.ParseBeatMap` ([rhythm](rhythm.md)) |
+| Note chart, version 1 | `https://nsgo.games/schemas/chart.v1.json` | a chart beside the beat map it names, read by `rhythm.ParseChart` ([rhythm](rhythm.md#charts)) |
 | Placement footprints, version 1 | `https://nsgo.games/schemas/placement.v1.json` | Footprint documents read by `placement.Parse` ([placement](placement.md)) |
 | Spawn schedule, version 1 | `https://nsgo.games/schemas/spawn.v1.json` | `*.spawn.yaml`, read by `spawn.Parse` and `spawn.LoadFS`, checked by `game check` ([spawn](spawn.md)) |
 | Match-3 level, version 1 | `https://nsgo.games/schemas/match3.v1.json` | `*.yaml` level files, read by `match3.ParseLevel` and `match3.LoadLevelFS` ([match3](match3-levels.md)) |
