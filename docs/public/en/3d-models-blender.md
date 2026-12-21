@@ -5,7 +5,7 @@ group: 3D & Real-Time
 order: 94
 ---
 
-Prepare static, skinned, and animated 3D models in Blender 4.x or convert FBX assets into glTF 2.0 (`.glb`/`.gltf`) matching NSGo's 3D conventions. Scene files can also load OBJ+MTL and STL directly; `.glb` remains the recommended shipping format.
+Prepare static, skinned, and animated 3D models in Blender 4.x or convert FBX assets into glTF 2.0 (`.glb`/`.gltf`) matching NSGo's 3D conventions. Scene files and `gltf.LoadModelFS` can also load OBJ+MTL, STL, and PLY directly, and `pkg/gltf` provides pure-Go `ExportOBJ`, `ExportSTL`, and `ExportPLY` exporters; `.glb` remains the recommended shipping format.
 
 > NSGo's 3D rendering layer is Stage 2 of the [overview](index.md) ([nsgo#1059](https://github.com/nsgo-dev/nsgo/issues/1059)). The conventions and glTF 2.0 asset contract on this page let you author, convert, and validate 3D assets ahead of time so they load cleanly without re-exporting.
 
@@ -124,9 +124,9 @@ A Blender compositor vignette built from an Ellipse Mask, Blur and Mix maps to t
 
 ## Converting FBX and OBJ from other tools
 
-Assets from Maya, 3ds Max, ZBrush, Mixamo, or third-party marketplaces frequently arrive as `.fbx` or `.obj`, often in **centimeters** (`100×` too large) or **Z-up** orientation. Convert them to `.glb` for shipping when practical. Scene files can parse OBJ and STL directly, while FBX still requires conversion.
+Assets from Maya, 3ds Max, ZBrush, Mixamo, or third-party marketplaces frequently arrive as `.fbx` or `.obj`, often in **centimeters** (`100×` too large) or **Z-up** orientation. Convert them to `.glb` for shipping when practical. `gltf.LoadModelFS` can parse OBJ+MTL, STL, and PLY (ASCII and binary little/big-endian meshes and point clouds) directly, while FBX still requires conversion.
 
-When a scene loads an OBJ directly, the importer preserves the file's normals when they are present. If an OBJ omits normals, each face receives its own generated flat normal; shared positions are split at those corners so adjacent faces keep their hard edge. This is useful for low-poly props, while smooth shading still requires exporting vertex normals (or converting to glTF in Blender).
+When loading an OBJ directly, the importer preserves file normals (`vn`) when present. If an OBJ omits normals, faces sharing a non-zero smoothing group (`s <group>` or `s on`) receive area-weighted smooth vertex normals, while `s off`, `s 0`, and faces across different smoothing groups split into hard edges with flat normals. MTL import supports `Kd`, `d`/`Tr`, `Ke`, `Pr`/`Pm` (with `Ns`/`Ks` roughness fallback when `Pr` is omitted), PNG/JPEG/WebP maps (`map_Kd`, `map_Ke`, `map_d` packed into base-color alpha, `map_Bump`/`bump`/`norm` with `-bm`, and `map_Pr`/`map_Pm`), and `-s`/`-o` texture UV transforms mapped to `KHR_texture_transform`. To exchange `*gltf.Document` assets with external tools, use `gltf.ExportOBJ` (with `.mtl`), `gltf.ExportSTL` (binary or ASCII), or `gltf.ExportPLY` (ASCII or binary little/big-endian meshes and point clouds).
 
 ### Headless Blender CLI conversion
 

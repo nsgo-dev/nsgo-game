@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	_ "image/jpeg" // map_Pr and map_Pm may be JPEG images.
+	_ "image/jpeg" // map_Pr, map_Pm, map_Kd, and map_d may be JPEG images.
 	"image/png"
 	"io/fs"
 	"math"
@@ -21,19 +21,23 @@ import (
 	"github.com/udhos/gwob"
 )
 
-// LoadModelFS loads a glTF, OBJ, or STL model from fsys by the extension of path, in any case. A .gltf or .glb file loads with LoadFS. An OBJ or STL file is converted to an in-memory glTF document, so downstream scene, renderer, physics and navmesh code keep one model contract:
+// LoadModelFS loads a glTF, OBJ, STL, or PLY model from fsys by the extension of path, in any case. A .gltf or .glb file loads with LoadFS. An OBJ, STL, or PLY file is converted to an in-memory glTF document, so downstream scene, renderer, physics and navmesh code keep one model contract:
 //
-//   - OBJ: each o or g statement becomes a node with a mesh of the same name, and each material the object uses becomes one primitive of that mesh. Faces without vn get flat face normals. Texture coordinates are flipped from OBJ's bottom-left origin to glTF's top-left one. The mtllib file is resolved relative to the .obj, and its Kd, d or Tr, Ke, Pr and Pm become baseColorFactor, alpha (with alphaMode BLEND below 1), emissiveFactor, roughnessFactor (1 when absent) and metallicFactor (0 when absent), all clamped to [0, 1]. Its maps are PNG or JPEG images resolved relative to the .mtl: map_Kd becomes baseColorTexture; map_Bump, bump or norm becomes normalTexture, whose scale is the -bm option, the only option read; map_Pr and map_Pm, greyscale images of one size, are packed into one PNG as the green and blue channels of metallicRoughnessTexture. Statements this importer does not use, such as l, s, Ka or Ks, are ignored.
+//   - OBJ: each o or g statement becomes a node with a mesh of the same name, and each material the object uses becomes one primitive of that mesh. Faces without vn get area-weighted smooth normals across faces sharing a non-zero smoothing group (s <group> or s on), and flat face normals for s off, s 0, or across smoothing-group boundaries. Texture coordinates are flipped from OBJ's bottom-left origin to glTF's top-left one. The mtllib file is resolved relative to the .obj, and its Kd, d or Tr, Ke, Pr and Pm become baseColorFactor, alpha (with alphaMode BLEND below 1), emissiveFactor, roughnessFactor (falling back from Ns/Ks when Pr is omitted, or 1 when all are absent) and metallicFactor (0 when absent), all clamped to [0, 1]. Its maps are PNG, JPEG, or WebP images resolved relative to the .mtl: map_Kd becomes baseColorTexture (combined with map_d opacity into alpha with alphaMode BLEND when map_d is set); map_Ke becomes emissiveTexture (with emissiveFactor defaulting to white when Ke is absent); map_Bump, bump or norm becomes normalTexture (with -bm as scale); map_Pr and map_Pm, greyscale images of one size, are packed into one PNG as the green and blue channels of metallicRoughnessTexture. Texture map options -s uScale vScale [wScale] and -o uOffset vOffset [wOffset] map to KHR_texture_transform.
 //   - STL, ASCII or binary: one node and mesh named after the file, with flat normals derived from each facet's winding (the facet normals in the file are ignored).
+//   - PLY, ASCII or binary (little- or big-endian): one node and mesh named after the file, supporting triangle/polygon meshes (fan-triangulated) and point clouds (ModePoints when 0 faces), with POSITION, optional NORMAL, COLOR_0, TEXCOORD_0, and custom scalar attributes.
 //
 // No unit or axis conversion is applied. A malformed file, a missing .mtl or texture, and a face that mixes vertices with and without texture coordinates or normals are errors naming the file and the line or byte offset.
 func LoadModelFS(fsys fs.FS, path string) (*Document, error) {
 	ext := strings.ToLower(pathpkg.Ext(path))
-	if ext != ".obj" && ext != ".stl" {
+	if ext != ".obj" && ext != ".stl" && ext != ".ply" {
 		return LoadFS(fsys, path)
 	}
 	if fsys == nil {
 		return nil, errors.New("gltf: nil fs.FS")
+	}
+	if ext == ".ply" {
+		return LoadPLYFS(fsys, path)
 	}
 	data, err := fs.ReadFile(fsys, path)
 	if err != nil {
@@ -47,13 +51,14 @@ func LoadModelFS(fsys fs.FS, path string) (*Document, error) {
 
 // importedModel is an OBJ or STL file converted to the parts of a glTF document: one vertex set shared by every primitive, the meshes (one node each), and the materials and embedded images they use.
 type importedModel struct {
-	positions [][3]float32
-	normals   [][3]float32
-	// uvs is nil when the file has no texture coordinates.
-	uvs       [][2]float32
-	meshes    []importedMesh
-	materials []map[string]any
-	images    []importedImage
+	positions        [][3]float32
+	normals          [][3]float32
+	uvs              [][2]float32 // nil when the file has no texture coordinates
+	meshes           []importedMesh
+	materials        []map[string]any
+	images           []importedImage
+	usesTexTransform bool
+	usesTextureWebP  bool
 }
 
 type importedMesh struct {
@@ -63,6 +68,9 @@ type importedMesh struct {
 
 type importedPrimitive struct {
 	indices []uint32
+	// triSmooth holds one smoothing group ID per triangle (len == len(indices)/3)
+	// when imported from OBJ; 0 means flat-shaded (s off / s 0 / unspecified).
+	triSmooth []int
 	// material indexes importedModel.materials, or is -1 for none.
 	material int
 }
@@ -76,6 +84,7 @@ func importOBJ(fsys fs.FS, path string, data []byte) (*Document, error) {
 	if err := checkOBJFaceLayouts(data); err != nil {
 		return nil, fmt.Errorf("gltf: parse OBJ %s: %w", path, err)
 	}
+	normalized := normalizeOBJSmoothOn(data)
 	// gwob drops a malformed line, such as a face with an out-of-range index, and only logs it; the first such message becomes the error.
 	var parseErr error
 	opts := &gwob.ObjParserOptions{Logger: func(msg string) {
@@ -83,7 +92,7 @@ func importOBJ(fsys fs.FS, path string, data []byte) (*Document, error) {
 			parseErr = objParseError(msg)
 		}
 	}}
-	obj, err := gwob.NewObjFromBuf(path, data, opts)
+	obj, err := gwob.NewObjFromBuf(path, normalized, opts)
 	if err == nil {
 		err = parseErr
 	}
@@ -139,30 +148,53 @@ func importOBJ(fsys fs.FS, path string, data []byte) (*Document, error) {
 		}
 		out := mm.gltf()
 		pbr := out["pbrMetallicRoughness"].(map[string]any)
-		if mm.mapKd.file != "" {
-			img, err := m.image(fsys, mtlPath, mm.mapKd, imageIndex)
+		if mm.mapKd.file != "" || mm.mapD.file != "" {
+			var img int
+			var err error
+			var activeMap mtlMap
+			if mm.mapD.file != "" {
+				img, activeMap, err = m.baseColorAlphaImage(fsys, mtlPath, mm.mapKd, mm.mapD, imageIndex)
+				if err != nil {
+					return 0, err
+				}
+				out["alphaMode"] = "BLEND"
+			} else {
+				img, err = m.image(fsys, mtlPath, mm.mapKd, imageIndex)
+				if err != nil {
+					return 0, err
+				}
+				activeMap = mm.mapKd
+			}
+			pbr["baseColorTexture"] = m.textureInfo(img, activeMap)
+		}
+		if mm.mapKe.file != "" {
+			img, err := m.image(fsys, mtlPath, mm.mapKe, imageIndex)
 			if err != nil {
 				return 0, err
 			}
-			pbr["baseColorTexture"] = map[string]any{"index": img}
+			out["emissiveTexture"] = m.textureInfo(img, mm.mapKe)
+			if !mm.hasKe {
+				// glTF multiplies emissiveTexture by emissiveFactor (default 0,0,0), so default to white when Ke was omitted.
+				out["emissiveFactor"] = []float32{1, 1, 1}
+			}
 		}
 		if mm.bump.file != "" {
 			img, err := m.image(fsys, mtlPath, mm.bump, imageIndex)
 			if err != nil {
 				return 0, err
 			}
-			normal := map[string]any{"index": img}
+			normal := m.textureInfo(img, mm.bump)
 			if mm.bumpScale != 1 {
 				normal["scale"] = mm.bumpScale
 			}
 			out["normalTexture"] = normal
 		}
 		if mm.mapPr.file != "" || mm.mapPm.file != "" {
-			img, err := m.metallicRoughnessImage(fsys, mtlPath, mm.mapPr, mm.mapPm, imageIndex)
+			img, activeMap, err := m.metallicRoughnessImage(fsys, mtlPath, mm.mapPr, mm.mapPm, imageIndex)
 			if err != nil {
 				return 0, err
 			}
-			pbr["metallicRoughnessTexture"] = map[string]any{"index": img}
+			pbr["metallicRoughnessTexture"] = m.textureInfo(img, activeMap)
 		}
 		i := len(m.materials)
 		m.materials = append(m.materials, out)
@@ -213,26 +245,144 @@ func importOBJ(fsys fs.FS, path string, data []byte) (*Document, error) {
 			}
 			prim.indices = append(prim.indices, uint32(v))
 		}
+		for tri := 0; tri+2 < group.IndexCount; tri += 3 {
+			prim.triSmooth = append(prim.triSmooth, group.Smooth)
+		}
 	}
 	if !obj.NormCoordFound {
-		m.flatten()
+		m.computeNormals()
 	}
 	return m.encode(path)
 }
 
-// flatten gives every triangle its own three vertices and sets their normals to the triangle's face normal. gwob shares a vertex between faces that name the same v/vt pair, so writing face normals into shared vertices would let the last face win.
-func (m *importedModel) flatten() {
+// normalizeOBJSmoothOn rewrites standalone "s on" lines (case-insensitive) to
+// "s 1" while preserving exact line counts so gwob parses them as smoothing
+// group 1 instead of logging a boolean smooth error.
+func normalizeOBJSmoothOn(data []byte) []byte {
+	lines := strings.Split(string(data), "\n")
+	changed := false
+	for i, raw := range lines {
+		cr := ""
+		line := raw
+		if strings.HasSuffix(line, "\r") {
+			cr = "\r"
+			line = line[:len(line)-1]
+		}
+		trimmed := strings.TrimSpace(line)
+		fields := strings.Fields(trimmed)
+		if len(fields) == 2 && fields[0] == "s" && strings.EqualFold(fields[1], "on") {
+			lines[i] = "s 1" + cr
+			changed = true
+		}
+	}
+	if !changed {
+		return data
+	}
+	return []byte(strings.Join(lines, "\n"))
+}
+
+func canonicalPosKey(p [3]float32) [3]uint32 {
+	canon := func(v float32) uint32 {
+		if v == 0 {
+			return 0
+		}
+		return math.Float32bits(v)
+	}
+	return [3]uint32{canon(p[0]), canon(p[1]), canon(p[2])}
+}
+
+// computeNormals generates vertex normals when the OBJ omitted vn statements.
+// Triangles in a non-zero smoothing group accumulate area-weighted face normals
+// across all triangles in the same mesh and smoothing group sharing a 3D
+// position. Triangles with smoothing group 0 (s off / s 0 / unspecified) get
+// unshared vertices with flat face normals.
+func (m *importedModel) computeNormals() {
+	type smoothPosKey struct {
+		mesh   int
+		smooth int
+		pos    [3]uint32
+	}
+	type smoothVertKey struct {
+		mesh   int
+		smooth int
+		oldIdx uint32
+	}
+
+	accum := map[smoothPosKey][3]float64{}
+	for mi := range m.meshes {
+		for pi := range m.meshes[mi].primitives {
+			p := &m.meshes[mi].primitives[pi]
+			for t := 0; t+2 < len(p.indices); t += 3 {
+				sg := 0
+				if ti := t / 3; ti < len(p.triSmooth) {
+					sg = p.triSmooth[ti]
+				}
+				if sg == 0 {
+					continue
+				}
+				a, b, c := p.indices[t], p.indices[t+1], p.indices[t+2]
+				pa, pb, pc := m.positions[a], m.positions[b], m.positions[c]
+				ux, uy, uz := float64(pb[0]-pa[0]), float64(pb[1]-pa[1]), float64(pb[2]-pa[2])
+				vx, vy, vz := float64(pc[0]-pa[0]), float64(pc[1]-pa[1]), float64(pc[2]-pa[2])
+				// Unnormalized cross product has magnitude 2 * triangle area.
+				cx, cy, cz := uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx
+				if math.IsNaN(cx) || math.IsNaN(cy) || math.IsNaN(cz) || math.IsInf(cx, 0) || math.IsInf(cy, 0) || math.IsInf(cz, 0) {
+					continue
+				}
+				for _, v := range [3]uint32{a, b, c} {
+					key := smoothPosKey{mesh: mi, smooth: sg, pos: canonicalPosKey(m.positions[v])}
+					cur := accum[key]
+					cur[0] += cx
+					cur[1] += cy
+					cur[2] += cz
+					accum[key] = cur
+				}
+			}
+		}
+	}
+
 	var pos, nrm [][3]float32
 	var uvs [][2]float32
+	smoothVerts := map[smoothVertKey]uint32{}
+
 	for mi := range m.meshes {
 		for pi := range m.meshes[mi].primitives {
 			p := &m.meshes[mi].primitives[pi]
 			out := make([]uint32, 0, len(p.indices))
 			for t := 0; t+2 < len(p.indices); t += 3 {
 				a, b, c := p.indices[t], p.indices[t+1], p.indices[t+2]
-				n := faceNormal(m.positions[a], m.positions[b], m.positions[c])
+				sg := 0
+				if ti := t / 3; ti < len(p.triSmooth) {
+					sg = p.triSmooth[ti]
+				}
+				if sg == 0 {
+					n := faceNormal(m.positions[a], m.positions[b], m.positions[c])
+					for _, v := range [3]uint32{a, b, c} {
+						out = append(out, uint32(len(pos)))
+						pos = append(pos, m.positions[v])
+						nrm = append(nrm, n)
+						if m.uvs != nil {
+							uvs = append(uvs, m.uvs[v])
+						}
+					}
+					continue
+				}
 				for _, v := range [3]uint32{a, b, c} {
-					out = append(out, uint32(len(pos)))
+					vk := smoothVertKey{mesh: mi, smooth: sg, oldIdx: v}
+					if idx, ok := smoothVerts[vk]; ok {
+						out = append(out, idx)
+						continue
+					}
+					pk := smoothPosKey{mesh: mi, smooth: sg, pos: canonicalPosKey(m.positions[v])}
+					sum := accum[pk]
+					l := math.Sqrt(sum[0]*sum[0] + sum[1]*sum[1] + sum[2]*sum[2])
+					n := [3]float32{0, 1, 0}
+					if l > 0 && !math.IsNaN(l) && !math.IsInf(l, 0) {
+						n = [3]float32{float32(sum[0] / l), float32(sum[1] / l), float32(sum[2] / l)}
+					}
+					idx := uint32(len(pos))
+					smoothVerts[vk] = idx
+					out = append(out, idx)
 					pos = append(pos, m.positions[v])
 					nrm = append(nrm, n)
 					if m.uvs != nil {
@@ -246,6 +396,39 @@ func (m *importedModel) flatten() {
 	m.positions, m.normals, m.uvs = pos, nrm, uvs
 }
 
+// textureInfo constructs a glTF textureInfo object for texture index img and
+// attaches KHR_texture_transform when mp carries -s or -o options.
+//
+// OBJ texture coordinates have a bottom-left origin while glTF uses top-left
+// (v_gltf = 1 - v_obj). Applying OBJ scale (su, sv) and offset (ou, ov) gives:
+//
+//	v'_obj  = sv * (1 - v_gltf) + ov
+//	v'_gltf = 1 - v'_obj = sv * v_gltf + (1 - sv - ov)
+//
+// so glTF scale is [su, sv] and glTF offset is [ou, 1 - sv - ov].
+func (m *importedModel) textureInfo(img int, mp mtlMap) map[string]any {
+	info := map[string]any{"index": img}
+	if !mp.hasTransform {
+		return info
+	}
+	su, sv := mp.scale[0], mp.scale[1]
+	ou, ov := mp.offset[0], mp.offset[1]
+	gltfOffset := [2]float32{ou, 1 - sv - ov}
+	gltfScale := [2]float32{su, sv}
+	tt := map[string]any{}
+	if gltfOffset != [2]float32{0, 0} {
+		tt["offset"] = gltfOffset[:]
+	}
+	if gltfScale != [2]float32{1, 1} {
+		tt["scale"] = gltfScale[:]
+	}
+	if len(tt) > 0 {
+		m.usesTexTransform = true
+		info["extensions"] = map[string]any{extTextureTransform: tt}
+	}
+	return info
+}
+
 // image returns the index of the image mp names, resolved relative to the .mtl at mtlPath, adding a texture for it on first use.
 func (m *importedModel) image(fsys fs.FS, mtlPath string, mp mtlMap, seen map[string]int) (int, error) {
 	p := mtlImagePath(mtlPath, mp)
@@ -256,14 +439,108 @@ func (m *importedModel) image(fsys fs.FS, mtlPath string, mp mtlMap, seen map[st
 	if err != nil {
 		return 0, err
 	}
+	if mime == "image/webp" {
+		m.usesTextureWebP = true
+	}
 	i := len(m.images)
 	m.images = append(m.images, importedImage{data: data, mimeType: mime})
 	seen[p] = i
 	return i, nil
 }
 
+// mergeMTLMapTransforms resolves the effective UV transform when two MTL maps
+// are combined into one glTF texture (map_Pr+map_Pm or map_Kd+map_d).
+func mergeMTLMapTransforms(mtlPath string, a, b mtlMap) (mtlMap, error) {
+	switch {
+	case a.file != "" && b.file == "":
+		return a, nil
+	case a.file == "" && b.file != "":
+		return b, nil
+	case a.hasTransform && !b.hasTransform:
+		return a, nil
+	case !a.hasTransform && b.hasTransform:
+		return b, nil
+	case a.hasTransform && b.hasTransform:
+		if a.scale != b.scale || a.offset != b.offset {
+			return mtlMap{}, fmt.Errorf("MTL %s line %d: %s and %s have different UV transforms (-s/-o); glTF packs both into one texture, so their transforms must match", mtlPath, b.line, a.stmt, b.stmt)
+		}
+		return a, nil
+	default:
+		return a, nil
+	}
+}
+
+// baseColorAlphaImage packs map_Kd (or white when omitted) and greyscale map_d
+// opacity into one RGBA PNG for glTF's baseColorTexture.
+func (m *importedModel) baseColorAlphaImage(fsys fs.FS, mtlPath string, kd, alphaMap mtlMap, seen map[string]int) (int, mtlMap, error) {
+	activeMap, err := mergeMTLMapTransforms(mtlPath, kd, alphaMap)
+	if err != nil {
+		return 0, mtlMap{}, err
+	}
+	key := "\x00baseColorAlpha\x00"
+	if kd.file != "" {
+		key += mtlImagePath(mtlPath, kd)
+	}
+	key += "\x00" + mtlImagePath(mtlPath, alphaMap)
+	if i, ok := seen[key]; ok {
+		return i, activeMap, nil
+	}
+
+	alphaBytes, _, err := readMTLImage(fsys, mtlPath, alphaMap)
+	if err != nil {
+		return 0, mtlMap{}, err
+	}
+	alphaImg, _, err := image.Decode(bytes.NewReader(alphaBytes))
+	if err != nil {
+		return 0, mtlMap{}, fmt.Errorf("MTL %s line %d: %s %s: %w", mtlPath, alphaMap.line, alphaMap.stmt, mtlImagePath(mtlPath, alphaMap), err)
+	}
+	bounds := alphaImg.Bounds()
+
+	var kdImg image.Image
+	if kd.file != "" {
+		kdBytes, _, err := readMTLImage(fsys, mtlPath, kd)
+		if err != nil {
+			return 0, mtlMap{}, err
+		}
+		kdImg, _, err = image.Decode(bytes.NewReader(kdBytes))
+		if err != nil {
+			return 0, mtlMap{}, fmt.Errorf("MTL %s line %d: %s %s: %w", mtlPath, kd.line, kd.stmt, mtlImagePath(mtlPath, kd), err)
+		}
+		if kdImg.Bounds().Size() != bounds.Size() {
+			return 0, mtlMap{}, fmt.Errorf("MTL %s line %d: %s %s is %v but map_Kd %s is %v; glTF packs both into one baseColorTexture, so they must be the same size", mtlPath, alphaMap.line, alphaMap.stmt, alphaMap.file, bounds.Size(), kd.file, kdImg.Bounds().Size())
+		}
+	}
+
+	out := image.NewNRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+	for y := range bounds.Dy() {
+		for x := range bounds.Dx() {
+			a := color.GrayModel.Convert(alphaImg.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.Gray).Y
+			if kdImg == nil {
+				out.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: a})
+			} else {
+				kb := kdImg.Bounds()
+				c := color.NRGBAModel.Convert(kdImg.At(kb.Min.X+x, kb.Min.Y+y)).(color.NRGBA)
+				combinedA := uint8((uint16(c.A)*uint16(a) + 127) / 255)
+				out.SetNRGBA(x, y, color.NRGBA{R: c.R, G: c.G, B: c.B, A: combinedA})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, out); err != nil {
+		return 0, mtlMap{}, fmt.Errorf("MTL %s: pack map_Kd and map_d: %w", mtlPath, err)
+	}
+	i := len(m.images)
+	m.images = append(m.images, importedImage{data: buf.Bytes(), mimeType: "image/png"})
+	seen[key] = i
+	return i, activeMap, nil
+}
+
 // metallicRoughnessImage returns the index of a PNG that packs the greyscale map_Pr image pr into green and the map_Pm image pm into blue, as glTF's metallicRoughnessTexture stores them, adding a texture for it on first use. A channel without a map is white, so the material's factor alone applies; both maps must have the same size.
-func (m *importedModel) metallicRoughnessImage(fsys fs.FS, mtlPath string, pr, pm mtlMap, seen map[string]int) (int, error) {
+func (m *importedModel) metallicRoughnessImage(fsys fs.FS, mtlPath string, pr, pm mtlMap, seen map[string]int) (int, mtlMap, error) {
+	activeMap, err := mergeMTLMapTransforms(mtlPath, pr, pm)
+	if err != nil {
+		return 0, mtlMap{}, err
+	}
 	key := "\x00metallicRoughness\x00"
 	if pr.file != "" {
 		key += mtlImagePath(mtlPath, pr)
@@ -273,7 +550,7 @@ func (m *importedModel) metallicRoughnessImage(fsys fs.FS, mtlPath string, pr, p
 		key += mtlImagePath(mtlPath, pm)
 	}
 	if i, ok := seen[key]; ok {
-		return i, nil
+		return i, activeMap, nil
 	}
 	var grey [2]image.Image
 	var bounds image.Rectangle
@@ -283,14 +560,14 @@ func (m *importedModel) metallicRoughnessImage(fsys fs.FS, mtlPath string, pr, p
 		}
 		data, _, err := readMTLImage(fsys, mtlPath, mp)
 		if err != nil {
-			return 0, err
+			return 0, mtlMap{}, err
 		}
 		img, _, err := image.Decode(bytes.NewReader(data))
 		if err != nil {
-			return 0, fmt.Errorf("MTL %s line %d: %s %s: %w", mtlPath, mp.line, mp.stmt, mtlImagePath(mtlPath, mp), err)
+			return 0, mtlMap{}, fmt.Errorf("MTL %s line %d: %s %s: %w", mtlPath, mp.line, mp.stmt, mtlImagePath(mtlPath, mp), err)
 		}
 		if grey[0] != nil && img.Bounds().Size() != bounds.Size() {
-			return 0, fmt.Errorf("MTL %s line %d: %s %s is %v but map_Pr %s is %v; glTF packs both into one image, so they must be the same size", mtlPath, mp.line, mp.stmt, mp.file, img.Bounds().Size(), pr.file, bounds.Size())
+			return 0, mtlMap{}, fmt.Errorf("MTL %s line %d: %s %s is %v but map_Pr %s is %v; glTF packs both into one image, so they must be the same size", mtlPath, mp.line, mp.stmt, mp.file, img.Bounds().Size(), pr.file, bounds.Size())
 		}
 		grey[k], bounds = img, img.Bounds()
 	}
@@ -308,12 +585,12 @@ func (m *importedModel) metallicRoughnessImage(fsys fs.FS, mtlPath string, pr, p
 	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, out); err != nil {
-		return 0, fmt.Errorf("MTL %s: pack map_Pr and map_Pm: %w", mtlPath, err)
+		return 0, mtlMap{}, fmt.Errorf("MTL %s: pack map_Pr and map_Pm: %w", mtlPath, err)
 	}
 	i := len(m.images)
 	m.images = append(m.images, importedImage{data: buf.Bytes(), mimeType: "image/png"})
 	seen[key] = i
-	return i, nil
+	return i, activeMap, nil
 }
 
 // mtlImagePath resolves the image mp names relative to the .mtl at mtlPath.
@@ -321,7 +598,7 @@ func mtlImagePath(mtlPath string, mp mtlMap) string {
 	return pathpkg.Join(pathpkg.Dir(mtlPath), strings.ReplaceAll(mp.file, `\`, "/"))
 }
 
-// readMTLImage reads the PNG or JPEG image mp names, with its MIME type.
+// readMTLImage reads the PNG, JPEG, or WebP image mp names, with its MIME type.
 func readMTLImage(fsys fs.FS, mtlPath string, mp mtlMap) ([]byte, string, error) {
 	p := mtlImagePath(mtlPath, mp)
 	var mime string
@@ -330,12 +607,19 @@ func readMTLImage(fsys fs.FS, mtlPath string, mp mtlMap) ([]byte, string, error)
 		mime = "image/png"
 	case ".jpg", ".jpeg":
 		mime = "image/jpeg"
+	case ".webp":
+		mime = "image/webp"
 	default:
-		return nil, "", fmt.Errorf("MTL %s line %d: %s %q must be a PNG or JPEG image", mtlPath, mp.line, mp.stmt, mp.file)
+		return nil, "", fmt.Errorf("MTL %s line %d: %s %q must be a PNG, JPEG, or WebP image", mtlPath, mp.line, mp.stmt, mp.file)
 	}
 	data, err := fs.ReadFile(fsys, p)
 	if err != nil {
 		return nil, "", fmt.Errorf("MTL %s line %d: %s %s: %w", mtlPath, mp.line, mp.stmt, p, err)
+	}
+	if mime == "image/webp" {
+		if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
+			return nil, "", fmt.Errorf("MTL %s line %d: %s %s: invalid WebP image: %w", mtlPath, mp.line, mp.stmt, p, err)
+		}
 	}
 	return data, mime, nil
 }
@@ -344,7 +628,6 @@ func readMTLImage(fsys fs.FS, mtlPath string, mp mtlMap) ([]byte, string, error)
 func objParseError(msg string) error {
 	for _, prefix := range []string{"readLines: ", "scanLines: "} {
 		if rest, ok := strings.CutPrefix(msg, prefix); ok {
-			// Smoothing groups are out of scope, so a value gwob cannot read, such as "s on", is ignored like the statement itself.
 			if strings.HasSuffix(rest, "]: unexpected") || strings.Contains(rest, "bad boolean smooth") {
 				return nil
 			}
@@ -388,11 +671,20 @@ type mtlMaterial struct {
 	kd    [3]float32
 	hasKd bool
 	ke    [3]float32
+	hasKe bool
 	alpha float32
 	// roughness and metallic are Pr and Pm, 1 and 0 when absent.
 	roughness float32
+	hasPr     bool
 	metallic  float32
-	mapKd     mtlMap
+	// Phong shininess exponent (Ns) and specular color (Ks), used as roughness fallback when Pr is omitted.
+	ns    float32
+	hasNs bool
+	ks    [3]float32
+	hasKs bool
+	mapKd mtlMap
+	mapKe mtlMap
+	mapD  mtlMap
 	// bump is the normal map from map_Bump, bump or norm; bumpScale is its -bm option, 1 when absent.
 	bump      mtlMap
 	bumpScale float32
@@ -400,11 +692,32 @@ type mtlMaterial struct {
 	mapPm     mtlMap
 }
 
-// mtlMap is an image file named by an MTL texture statement, with the statement and line that named it for errors; file is empty when the material has no such map.
+// mtlMap is an image file named by an MTL texture statement, with optional -s/-o UV transform and the statement and line that named it for errors; file is empty when the material has no such map.
 type mtlMap struct {
-	file string
-	stmt string
-	line int
+	file         string
+	stmt         string
+	line         int
+	hasTransform bool
+	scale        [2]float32
+	offset       [2]float32
+}
+
+// effectiveRoughness returns Pr when set, else converts Ns/Ks to PBR roughness,
+// defaulting to 1 when none are specified.
+func (m *mtlMaterial) effectiveRoughness() float32 {
+	if m.hasPr {
+		return m.roughness
+	}
+	if m.hasNs {
+		if m.hasKs && max(m.ks[0], m.ks[1], m.ks[2]) == 0 {
+			return 1
+		}
+		return clamp01(float32(math.Sqrt(2.0 / (float64(m.ns) + 2.0))))
+	}
+	if m.hasKs {
+		return clamp01(1 - max(m.ks[0], m.ks[1], m.ks[2]))
+	}
+	return 1
 }
 
 // gltf returns m as a glTF material object, without textures.
@@ -414,10 +727,14 @@ func (m *mtlMaterial) gltf() map[string]any {
 		color = m.kd
 	}
 	out := map[string]any{
-		"name":                 m.name,
-		"pbrMetallicRoughness": map[string]any{"baseColorFactor": []float32{color[0], color[1], color[2], m.alpha}, "metallicFactor": m.metallic, "roughnessFactor": m.roughness},
+		"name": m.name,
+		"pbrMetallicRoughness": map[string]any{
+			"baseColorFactor": []float32{color[0], color[1], color[2], m.alpha},
+			"metallicFactor":  m.metallic,
+			"roughnessFactor": m.effectiveRoughness(),
+		},
 	}
-	if m.ke != [3]float32{} {
+	if m.hasKe && m.ke != [3]float32{} {
 		out["emissiveFactor"] = m.ke[:]
 	}
 	if m.alpha < 1 {
@@ -426,7 +743,7 @@ func (m *mtlMaterial) gltf() map[string]any {
 	return out
 }
 
-// parseMTL reads the materials of an MTL file by name. gwob's own MTL reader cannot tell an absent Kd from black, ignores Tr and keeps Ke as unparsed text, so the importer reads the few statements it converts itself and ignores the rest.
+// parseMTL reads the materials of an MTL file by name. gwob's own MTL reader cannot tell an absent Kd from black, ignores Tr and keeps Ke as unparsed text, so the importer reads the statements it converts itself and ignores the rest.
 func parseMTL(data []byte) (map[string]*mtlMaterial, error) {
 	lib := map[string]*mtlMaterial{}
 	var cur *mtlMaterial
@@ -445,7 +762,7 @@ func parseMTL(data []byte) (map[string]*mtlMaterial, error) {
 			cur = &mtlMaterial{name: rest, alpha: 1, roughness: 1, bumpScale: 1}
 			lib[rest] = cur
 			continue
-		case "Kd", "Ke", "d", "Tr", "Pr", "Pm", "map_Kd", "map_Pr", "map_Pm", "map_Bump", "bump", "norm":
+		case "Kd", "Ke", "Ks", "Ns", "d", "Tr", "Pr", "Pm", "map_Kd", "map_Ke", "map_d", "map_Pr", "map_Pm", "map_Bump", "bump", "norm":
 		default:
 			continue
 		}
@@ -453,17 +770,29 @@ func parseMTL(data []byte) (map[string]*mtlMaterial, error) {
 			return nil, fmt.Errorf("line %d: %s before any newmtl", n+1, key)
 		}
 		switch key {
-		case "Kd", "Ke":
+		case "Kd", "Ke", "Ks":
 			c, err := mtlFloats(rest, 3)
 			if err != nil {
 				return nil, fmt.Errorf("line %d: %s: %w", n+1, key, err)
 			}
 			v := [3]float32{clamp01(c[0]), clamp01(c[1]), clamp01(c[2])}
-			if key == "Kd" {
+			switch key {
+			case "Kd":
 				cur.kd, cur.hasKd = v, true
-			} else {
-				cur.ke = v
+			case "Ke":
+				cur.ke, cur.hasKe = v, true
+			case "Ks":
+				cur.ks, cur.hasKs = v, true
 			}
+		case "Ns":
+			c, err := mtlFloats(rest, 1)
+			if err != nil {
+				return nil, fmt.Errorf("line %d: Ns: %w", n+1, err)
+			}
+			if c[0] < 0 {
+				return nil, fmt.Errorf("line %d: Ns %v must be non-negative", n+1, c[0])
+			}
+			cur.ns, cur.hasNs = c[0], true
 		case "d", "Tr", "Pr", "Pm":
 			c, err := mtlFloats(rest, 1)
 			if err != nil {
@@ -476,45 +805,121 @@ func parseMTL(data []byte) (map[string]*mtlMaterial, error) {
 			case "Tr":
 				cur.alpha = 1 - v
 			case "Pr":
-				cur.roughness = v
+				cur.roughness, cur.hasPr = v, true
 			case "Pm":
 				cur.metallic = v
 			}
-		case "map_Kd", "map_Pr", "map_Pm":
-			if rest == "" || rest[0] == '-' {
-				return nil, fmt.Errorf("line %d: %s must name only the image file, without options", n+1, key)
+		case "map_Kd", "map_Ke", "map_d", "map_Pr", "map_Pm":
+			mp, _, err := parseMTLMap(key, rest, n+1, false)
+			if err != nil {
+				return nil, err
 			}
-			m := mtlMap{file: rest, stmt: key, line: n + 1}
 			switch key {
 			case "map_Kd":
-				cur.mapKd = m
+				cur.mapKd = mp
+			case "map_Ke":
+				cur.mapKe = mp
+			case "map_d":
+				cur.mapD = mp
 			case "map_Pr":
-				cur.mapPr = m
+				cur.mapPr = mp
 			case "map_Pm":
-				cur.mapPm = m
+				cur.mapPm = mp
 			}
 		case "map_Bump", "bump", "norm":
-			// Blender writes map_Bump -bm <strength> <file>; -bm is the only option read, as glTF's normalTexture.scale.
-			file, scale := rest, float32(1)
-			for strings.HasPrefix(file, "-") {
-				opt, after, _ := strings.Cut(file, " ")
-				if opt != "-bm" {
-					return nil, fmt.Errorf("line %d: %s option %s is not supported; only -bm is", n+1, key, opt)
-				}
-				value, after, _ := strings.Cut(strings.TrimSpace(after), " ")
-				c, err := mtlFloats(value, 1)
-				if err != nil {
-					return nil, fmt.Errorf("line %d: %s -bm: %w", n+1, key, err)
-				}
-				scale, file = c[0], strings.TrimSpace(after)
+			mp, scale, err := parseMTLMap(key, rest, n+1, true)
+			if err != nil {
+				return nil, err
 			}
-			if file == "" {
-				return nil, fmt.Errorf("line %d: %s must name an image file", n+1, key)
-			}
-			cur.bump, cur.bumpScale = mtlMap{file: file, stmt: key, line: n + 1}, scale
+			cur.bump, cur.bumpScale = mp, scale
 		}
 	}
 	return lib, nil
+}
+
+// parseMTLMap parses an MTL texture directive's leading options (-s, -o, and
+// optionally -bm) followed by the image filename.
+func parseMTLMap(key, rest string, line int, allowBM bool) (mtlMap, float32, error) {
+	mp := mtlMap{
+		stmt:  key,
+		line:  line,
+		scale: [2]float32{1, 1},
+	}
+	bumpScale := float32(1)
+	s := strings.TrimSpace(rest)
+
+	nextToken := func(str string) (tok, tail string) {
+		str = strings.TrimLeft(str, " \t")
+		if str == "" {
+			return "", ""
+		}
+		end := strings.IndexAny(str, " \t")
+		if end < 0 {
+			return str, ""
+		}
+		return str[:end], strings.TrimLeft(str[end:], " \t")
+	}
+	parseFinite := func(tok string) (float32, bool) {
+		v, err := strconv.ParseFloat(tok, 32)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
+		return float32(v), true
+	}
+
+	for strings.HasPrefix(s, "-") {
+		opt, after := nextToken(s)
+		switch opt {
+		case "-bm":
+			if !allowBM {
+				return mtlMap{}, 0, fmt.Errorf("line %d: %s option %s is not supported", line, key, opt)
+			}
+			valTok, afterVal := nextToken(after)
+			v, ok := parseFinite(valTok)
+			if !ok {
+				return mtlMap{}, 0, fmt.Errorf("line %d: %s -bm: %q is not a finite number", line, key, valTok)
+			}
+			bumpScale = v
+			s = afterVal
+		case "-s", "-o":
+			var nums []float32
+			cur := after
+			for len(nums) < 3 {
+				tok, next := nextToken(cur)
+				if tok == "" {
+					break
+				}
+				// Always leave at least one trailing token for the filename unless more options follow.
+				if next == "" {
+					break
+				}
+				v, ok := parseFinite(tok)
+				if !ok {
+					break
+				}
+				nums = append(nums, v)
+				cur = next
+			}
+			if len(nums) < 2 {
+				return mtlMap{}, 0, fmt.Errorf("line %d: %s %s requires u and v finite numbers before the filename", line, key, opt)
+			}
+			mp.hasTransform = true
+			if opt == "-s" {
+				mp.scale = [2]float32{nums[0], nums[1]}
+			} else {
+				mp.offset = [2]float32{nums[0], nums[1]}
+			}
+			s = cur
+		default:
+			return mtlMap{}, 0, fmt.Errorf("line %d: %s option %s is not supported", line, key, opt)
+		}
+	}
+
+	if s == "" {
+		return mtlMap{}, 0, fmt.Errorf("line %d: %s must name an image file", line, key)
+	}
+	mp.file = s
+	return mp, bumpScale, nil
 }
 
 // mtlFloats parses exactly n finite numbers from s.
@@ -654,7 +1059,15 @@ func (m *importedModel) encode(name string) (*Document, error) {
 	textures := []map[string]any{}
 	for i, img := range m.images {
 		images = append(images, map[string]any{"bufferView": addView(img.data, 0), "mimeType": img.mimeType})
-		textures = append(textures, map[string]any{"source": i})
+		if img.mimeType == "image/webp" {
+			textures = append(textures, map[string]any{
+				"extensions": map[string]any{
+					ExtTextureWebP: map[string]any{"source": i},
+				},
+			})
+		} else {
+			textures = append(textures, map[string]any{"source": i})
+		}
 	}
 	nodes := []map[string]any{}
 	meshes := []map[string]any{}
@@ -692,6 +1105,21 @@ func (m *importedModel) encode(name string) (*Document, error) {
 		"materials":   m.materials,
 		"images":      images,
 		"textures":    textures,
+	}
+	var extUsed []string
+	var extRequired []string
+	if m.usesTextureWebP {
+		extUsed = append(extUsed, ExtTextureWebP)
+		extRequired = append(extRequired, ExtTextureWebP)
+	}
+	if m.usesTexTransform {
+		extUsed = append(extUsed, extTextureTransform)
+	}
+	if len(extUsed) > 0 {
+		root["extensionsUsed"] = extUsed
+	}
+	if len(extRequired) > 0 {
+		root["extensionsRequired"] = extRequired
 	}
 	jsonData, err := json.Marshal(root)
 	if err != nil {
