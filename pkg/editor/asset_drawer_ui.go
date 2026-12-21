@@ -20,6 +20,12 @@ type versionedAssetSnap struct {
 	snap AssetDrawerSnapshot
 }
 
+type versionedAssetItem struct {
+	key  assetDrawerRailKey
+	item AssetDrawerItem
+	ok   bool
+}
+
 func newAssetSnapMemo(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) *core.Memo[versionedAssetSnap] {
 	keyMemo := core.NewMemo(cx, func() assetDrawerRailKey {
 		_ = rev.Get()
@@ -31,6 +37,25 @@ func newAssetSnapMemo(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) *cor
 	}, func(a, b versionedAssetSnap) bool {
 		return a.key == b.key
 	})
+}
+
+// newAssetThumbRevMemo follows the thumbnails finishing off the UI goroutine, which assetDrawerRailKey leaves out.
+func newAssetThumbRevMemo(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) *core.Memo[uint64] {
+	return core.NewMemo(cx, func() uint64 {
+		_ = rev.Get()
+		return ed.thumbReadyRev.Load()
+	})
+}
+
+// newAssetDrawerItemMemo follows it as its thumbnail finishes, so a view redraws the picture and the text derived from it in place rather than rebuilding around them.
+func newAssetDrawerItemMemo(cx *core.Scope, ed *Editor, thumbRev *core.Memo[uint64], it AssetDrawerItem) *core.Memo[AssetDrawerItem] {
+	return core.NewMemoFunc(cx, func() AssetDrawerItem {
+		_ = thumbRev.Get()
+		if cur, ok := ed.assetDrawerItem(it.Path); ok {
+			return cur
+		}
+		return it
+	}, sameAssetDrawerThumb)
 }
 
 func sanitizeAssetTestID(s string) string {
@@ -414,6 +439,7 @@ func AssetsLeftRailView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 // empty states, and the "N assets · M shown" + missing-problem footer.
 func AssetDrawerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	snapMemo := newAssetSnapMemo(cx, ed, rev)
+	thumbRev := newAssetThumbRevMemo(cx, ed, rev)
 
 	kindBtn := func(testID, label string, kind AssetDrawerKind) core.Node {
 		return core.View{
@@ -694,7 +720,7 @@ func AssetDrawerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 		}
 		cards := make([]core.Node, 0, len(snap.VisibleItems))
 		for _, it := range snap.VisibleItems {
-			cards = append(cards, assetDrawerCard(ed, it, it.Path == selectedPath, p))
+			cards = append(cards, assetDrawerCard(cx, ed, thumbRev, it, it.Path == selectedPath, p))
 		}
 		children = append(children, core.View{
 			TestID: "asset-drawer-grid",
@@ -1034,8 +1060,9 @@ func assetDrawerEmptyState(ed *Editor, snap AssetDrawerSnapshot, p theme.Palette
 	}
 }
 
-func assetDrawerCard(ed *Editor, it AssetDrawerItem, selected bool, p theme.Palette) core.Node {
+func assetDrawerCard(cx *core.Scope, ed *Editor, thumbRev *core.Memo[uint64], it AssetDrawerItem, selected bool, p theme.Palette) core.Node {
 	cardID := "asset-card-" + sanitizeAssetTestID(it.Path)
+	latest := newAssetDrawerItemMemo(cx, ed, thumbRev, it)
 	selectedRowFill := ui.Alpha(p.Accent.Fg, 0.14)
 	bgOverlay := ui.Alpha(p.Bg, 0.92)
 
@@ -1103,7 +1130,7 @@ func assetDrawerCard(ed *Editor, it AssetDrawerItem, selected bool, p theme.Pale
 	}
 
 	thumbChildren := []core.Node{
-		assetThumbnailCanvas(ed, it, 112, 72, false, p),
+		assetThumbnailCanvas(ed, latest.Get, 112, 72, false, p),
 	}
 	if it.Missing {
 		thumbChildren = append(thumbChildren, core.View{
@@ -1152,24 +1179,29 @@ func assetDrawerCard(ed *Editor, it AssetDrawerItem, selected bool, p theme.Pale
 		thumbChildren = append(thumbChildren, badgeNode)
 	}
 
-	cardMeta := it.Meta
-	if it.Badge != "" && cardMeta == it.Badge {
-		switch {
-		case it.Dims != "":
-			cardMeta = it.Dims
-		case it.KindLabel != "":
-			cardMeta = it.KindLabel
+	cardMeta := func() string {
+		cur := latest.Get()
+		meta := cur.Meta
+		if cur.Badge != "" && meta == cur.Badge {
+			switch {
+			case cur.Dims != "":
+				meta = cur.Dims
+			case cur.KindLabel != "":
+				meta = cur.KindLabel
+			}
 		}
-	}
-	cardLabel := it.Name
-	if cardMeta != "" {
-		cardLabel = it.Name + ", " + cardMeta
+		return meta
 	}
 
 	cardView := core.View{
 		TestID: cardID,
 		Role:   core.RoleButton,
-		Label:  cardLabel,
+		LabelFunc: func() string {
+			if meta := cardMeta(); meta != "" {
+				return it.Name + ", " + meta
+			}
+			return it.Name
+		},
 		Style: core.Style{
 			Width:        core.Pt(126),
 			Gap:          4,
@@ -1204,8 +1236,8 @@ func assetDrawerCard(ed *Editor, it AssetDrawerItem, selected bool, p theme.Pale
 				},
 			},
 			core.Text{
-				Content:  cardMeta,
-				MaxLines: 1,
+				ContentFunc: cardMeta,
+				MaxLines:    1,
 				Style: core.Style{
 					Padding:  core.Symmetric(0, 2),
 					FontSize: 11,
@@ -1247,21 +1279,23 @@ func assetDrawerCard(ed *Editor, it AssetDrawerItem, selected bool, p theme.Pale
 				},
 			}
 		case AssetKindSprites, AssetKindTiles, AssetKindMaterials, AssetKindParticles, AssetKindPrefabs:
-			dragPayload := AssetDrawerDrag{
-				Path:  it.Path,
-				Name:  it.Name,
-				Kind:  it.Kind,
-				Atlas: it.Atlas,
-				Frame: it.Frame,
-				Image: it.Image,
-				Rect:  it.Rect,
-			}
 			return dragdrop.Source{
 				View: cardView,
-				Data: func() any { return dragPayload },
-				OnStart: func(any) {
+				Data: func() any {
+					cur := latest.Get()
+					return AssetDrawerDrag{
+						Path:  cur.Path,
+						Name:  cur.Name,
+						Kind:  cur.Kind,
+						Atlas: cur.Atlas,
+						Frame: cur.Frame,
+						Image: cur.Image,
+						Rect:  cur.Rect,
+					}
+				},
+				OnStart: func(data any) {
 					ed.SelectAssetPath(it.Path)
-					ed.beginAssetDragPayload(dragPayload)
+					ed.beginAssetDragPayload(data.(AssetDrawerDrag))
 				},
 				OnEnd: func(res dragdrop.Result) {
 					if !res.Dropped {
@@ -1304,12 +1338,28 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 		_ = rev.Get()
 		return ed.assetDrawerPreviewKey()
 	})
+	// The panel rebuilds when the selected asset's own thumbnail finishes, which may bring its clips and dimensions, but not for the other assets' thumbnails.
+	thumbRev := newAssetThumbRevMemo(cx, ed, rev)
+	selMemo := core.NewMemoFunc(cx, func() versionedAssetItem {
+		_ = thumbRev.Get()
+		v := snapMemo.Get()
+		if v.snap.Selected == nil {
+			return versionedAssetItem{key: v.key}
+		}
+		sel := *v.snap.Selected
+		if cur, ok := ed.assetDrawerItem(sel.Path); ok {
+			sel = cur
+		}
+		return versionedAssetItem{key: v.key, item: sel, ok: true}
+	}, func(a, b versionedAssetItem) bool {
+		return a.key == b.key && a.ok == b.ok && sameAssetDrawerThumb(a.item, b.item)
+	})
 
 	content := core.Dynamic(func(cx *core.Scope) core.Node {
 		p := ed.Palette(cx)
 		_ = inspectorKeyMemo.Get()
-		snap := snapMemo.Get().snap
-		if snap.Selected == nil {
+		selected := selMemo.Get()
+		if !selected.ok {
 			return core.View{
 				Style: core.Style{FlexGrow: 1, Padding: core.All(16), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 				Children: []core.Node{
@@ -1320,7 +1370,7 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 				},
 			}
 		}
-		sel := *snap.Selected
+		sel := selected.item
 		hasClips := len(sel.Clips) > 0
 		isAudio := sel.Kind == AssetKindAudio && !sel.Missing
 		isOrbit3D := !sel.Missing && (sel.Kind == AssetKindModels || sel.Kind == AssetKindMaterials)
@@ -1357,7 +1407,7 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 			audioPlaying := isAudio && ed.AssetAudioPlayingPath() == sel.Path
 
 			previewChildren := []core.Node{
-				assetThumbnailCanvas(ed, previewItem, 348, 168, audioPlaying, cur),
+				assetThumbnailCanvas(ed, func() AssetDrawerItem { return previewItem }, 348, 168, audioPlaying, cur),
 			}
 			if sel.Missing {
 				previewChildren = append(previewChildren, core.View{
@@ -1786,7 +1836,7 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 							ed.SetAssetPreviewFrame(idx)
 						},
 						Children: []core.Node{
-							assetThumbnailCanvas(ed, frItem, 36, 40, false, cur),
+							assetThumbnailCanvas(ed, func() AssetDrawerItem { return frItem }, 36, 40, false, cur),
 						},
 					})
 				}
@@ -2153,7 +2203,8 @@ func assetImportSummarySection(ed *Editor, info AssetImportInfo, p theme.Palette
 	}
 }
 
-func assetThumbnailCanvas(ed *Editor, it AssetDrawerItem, w, h float32, audioPlaying bool, p theme.Palette) core.Node {
+// assetThumbnailCanvas draws the asset item returns, and draws it again when a signal item reads changes, as when the asset's thumbnail finishes.
+func assetThumbnailCanvas(ed *Editor, item func() AssetDrawerItem, w, h float32, audioPlaying bool, p theme.Palette) core.Node {
 	checkerAlt := ui.Alpha(p.LineRaised, 0.36)
 	return core.Canvas{
 		Style: core.Style{
@@ -2161,6 +2212,7 @@ func assetThumbnailCanvas(ed *Editor, it AssetDrawerItem, w, h float32, audioPla
 			Height: core.Pct(100),
 		},
 		Draw: func(d *core.Drawing, size core.Size) {
+			it := item()
 			sw, sh := float32(size.Width), float32(size.Height)
 			if sw <= 0 || sh <= 0 {
 				sw, sh = w, h
