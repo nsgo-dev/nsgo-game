@@ -131,21 +131,52 @@ func (v *View) cellOrigin(col, row int) (float64, float64) {
 	return float64(o.X), float64(o.Y)
 }
 
-// cellChunk returns the chunk holding (col, row) with its cells built; the caller has checked the bounds.
+// cellChunk returns the chunk holding (col, row) with its cells built, or nil when unloaded/empty in sparse mode; the caller has checked bounded limits when !v.sparse.
 func (v *View) cellChunk(col, row int) *chunk {
-	cx, cy := col/chunkSize, row/chunkSize
-	ch := &v.chunks[cy*v.ccols+cx]
+	cx, cy := col>>chunkShift, row>>chunkShift
+	if !v.sparse {
+		ch := &v.chunks[cy*v.ccols+cx]
+		if !ch.cellsOK {
+			v.buildCells(ch, cx, cy)
+		}
+		return ch
+	}
+	coord := tilemap.ChunkCoord{X: cx, Y: cy}
+	ch := v.sparseChunks[coord]
+	if ch == nil {
+		return nil
+	}
 	if !ch.cellsOK {
-		v.buildCells(ch, cx, cy)
+		if !v.buildCells(ch, cx, cy) {
+			delete(v.sparseChunks, coord)
+			v.sparseOrderOK = false
+			return nil
+		}
 	}
 	return ch
 }
 
-// geomChunk returns the chunk (cx, cy) with its geometry built.
+// geomChunk returns the chunk (cx, cy) with its geometry built, or nil when unloaded/empty in sparse mode.
 func (v *View) geomChunk(cx, cy int) *chunk {
-	ch := &v.chunks[cy*v.ccols+cx]
-	if !ch.cellsOK {
-		v.buildCells(ch, cx, cy)
+	var ch *chunk
+	if !v.sparse {
+		ch = &v.chunks[cy*v.ccols+cx]
+		if !ch.cellsOK {
+			v.buildCells(ch, cx, cy)
+		}
+	} else {
+		coord := tilemap.ChunkCoord{X: cx, Y: cy}
+		ch = v.sparseChunks[coord]
+		if ch == nil {
+			return nil
+		}
+		if !ch.cellsOK {
+			if !v.buildCells(ch, cx, cy) {
+				delete(v.sparseChunks, coord)
+				v.sparseOrderOK = false
+				return nil
+			}
+		}
 	}
 	if !ch.geomOK {
 		v.buildGeom(ch, cx, cy)
@@ -155,15 +186,18 @@ func (v *View) geomChunk(cx, cy int) *chunk {
 
 // solidAt reports whether (col, row) is a whole solid cell, and returns its partial geometry.
 func (v *View) solidAt(col, row int) (bool, []placed) {
-	if col < 0 || row < 0 || col >= v.cols || row >= v.rows {
+	if !v.sparse && (col < 0 || row < 0 || col >= v.cols || row >= v.rows) {
 		return false, nil
 	}
 	ch := v.cellChunk(col, row)
-	i := (row%chunkSize)*chunkSize + col%chunkSize
+	if ch == nil {
+		return false, nil
+	}
+	i := (row&chunkMask)*chunkSize + (col & chunkMask)
 	return ch.solid[i], ch.placed[ch.start[i]:ch.start[i+1]]
 }
 
-func (v *View) buildCells(ch *chunk, cx, cy int) {
+func (v *View) buildCells(ch *chunk, cx, cy int) bool {
 	if ch.flags == nil {
 		ch.flags = make([]physics.TileFlags, chunkSize*chunkSize)
 		ch.solid = make([]bool, chunkSize*chunkSize)
@@ -178,25 +212,36 @@ func (v *View) buildCells(ch *chunk, cx, cy int) {
 		clear(ch.surfaces)
 	}
 	ch.placed = ch.placed[:0]
+	nonEmpty := false
 	for r := range chunkSize {
 		row := cy*chunkSize + r
 		for c := range chunkSize {
 			col := cx*chunkSize + c
 			i := r*chunkSize + c
 			ch.start[i] = int32(len(ch.placed))
-			if row < v.rows && col < v.cols {
+			if v.sparse || (row < v.rows && col < v.cols) {
 				var surf physics.TileSurface
 				ch.flags[i], ch.solid[i], surf, ch.placed = v.cell(col, row, ch.placed)
+				if ch.flags[i] != 0 || ch.solid[i] {
+					nonEmpty = true
+				}
 				if v.physicsLayer != "" {
 					ch.surfaces[i] = surf
+					if surf != (physics.TileSurface{}) {
+						nonEmpty = true
+					}
 				}
 			}
 		}
 	}
 	ch.start[chunkSize*chunkSize] = int32(len(ch.placed))
+	if len(ch.placed) > 0 {
+		nonEmpty = true
+	}
 	ch.cellsOK = true
 	ch.geomOK = false
 	v.aggOK = 0
+	return nonEmpty
 }
 
 // cell computes the flags, whole solidity and surface metadata of (col, row) from the map, appending its partial geometry to dst.
@@ -220,12 +265,12 @@ func (v *View) cell(col, row int, dst []placed) (physics.TileFlags, bool, physic
 		if !v.all {
 			li = v.layers[k]
 		}
-		gid := m.TileAt(li, col, row)
-		if gid&tilemap.TileIDMask == 0 {
+		cell := m.TileCellAt(li, col, row)
+		if cell.GID&tilemap.TileIDMask == 0 {
 			continue
 		}
 		if v.physicsLayer != "" {
-			tp, ok := m.TilePhysics(gid, v.physicsLayer)
+			tp, ok := m.TileCellPhysics(cell, v.physicsLayer)
 			if !ok {
 				continue
 			}
@@ -248,7 +293,7 @@ func (v *View) cell(col, row int, dst []placed) (physics.TileFlags, bool, physic
 			if tp.OneWay {
 				cls, bit = classOneWay, tilemap.TileOneWay
 			}
-			g := v.tileGeom(gid)
+			g := v.tileGeom(cell)
 			if g == nil {
 				// Empty shapes on a declared physics layer entry mean whole-cell collision.
 				flags |= bit
@@ -264,8 +309,8 @@ func (v *View) cell(col, row int, dst []placed) (physics.TileFlags, bool, physic
 			dst = append(dst, placed{g: g, ox: ox, oy: oy, cls: cls})
 			continue
 		}
-		f := m.Flags(gid)
-		g := v.tileGeom(gid)
+		f := m.Flags(cell.GID)
+		g := v.tileGeom(cell)
 		if g == nil {
 			flags |= f
 			continue
@@ -297,23 +342,23 @@ func (v *View) cell(col, row int, dst []placed) (physics.TileFlags, bool, physic
 	return flags.PhysicsFlags(), solid, surf, dst
 }
 
-// tileGeom returns the cached geometry of gid's collision shapes, or nil when it has none.
-func (v *View) tileGeom(gid uint32) *tileGeom {
-	if g, ok := v.shapes[gid]; ok {
+// tileGeom returns the cached geometry of cell's collision shapes (honouring alternative overrides and composed flips), or nil when it has none.
+func (v *View) tileGeom(cell tilemap.TileCell) *tileGeom {
+	if g, ok := v.shapes[cell]; ok {
 		return g
 	}
 	var g *tileGeom
 	if v.physicsLayer != "" {
-		if tp, ok := v.m.TilePhysics(gid, v.physicsLayer); ok && len(tp.Shapes) > 0 {
-			g = v.makeTileGeom(gid, tp.Shapes)
+		if tp, ok := v.m.TileCellPhysics(cell, v.physicsLayer); ok && len(tp.Shapes) > 0 {
+			g = v.makeTileGeom(cell.GID, tp.Shapes)
 		}
-	} else if shapes := v.m.TileShapes(gid); len(shapes) > 0 {
-		g = v.makeTileGeom(gid, shapes)
+	} else if shapes := v.m.TileCellShapes(cell); len(shapes) > 0 {
+		g = v.makeTileGeom(cell.GID, shapes)
 	}
 	if v.shapes == nil {
-		v.shapes = make(map[uint32]*tileGeom)
+		v.shapes = make(map[tilemap.TileCell]*tileGeom)
 	}
-	v.shapes[gid] = g
+	v.shapes[cell] = g
 	return g
 }
 
@@ -494,12 +539,12 @@ func (v *View) buildGeom(ch *chunk, cx, cy int) {
 
 	for r := range chunkSize {
 		row := cy*chunkSize + r
-		if row >= v.rows {
+		if !v.sparse && row >= v.rows {
 			break
 		}
 		for c := range chunkSize {
 			col := cx*chunkSize + c
-			if col >= v.cols {
+			if !v.sparse && col >= v.cols {
 				break
 			}
 			i := r*chunkSize + c
@@ -728,8 +773,11 @@ func mergeEdges(dst []keyedEdge, order []int32, raw []edge, eps float64) ([]keye
 
 // mergeBoxes appends to dst the whole solid cells of ch merged greedily into rectangles: runs along each row, grown down while the rows below repeat the run.
 func (v *View) mergeBoxes(dst []physics.Box, ch *chunk, cx, cy int) []physics.Box {
-	w := min(chunkSize, v.cols-cx*chunkSize)
-	h := min(chunkSize, v.rows-cy*chunkSize)
+	w, h := chunkSize, chunkSize
+	if !v.sparse {
+		w = min(chunkSize, v.cols-cx*chunkSize)
+		h = min(chunkSize, v.rows-cy*chunkSize)
+	}
 	var used [chunkSize * chunkSize]bool
 	for r := range h {
 		for c := 0; c < w; {

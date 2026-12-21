@@ -182,10 +182,17 @@ func (m *Tilemap) PhysicsLayer(name string) (TilesetPhysicsLayer, bool) {
 
 // TilePhysics returns the TilePhysics definition of gid's tile on physics layer layerName, flipped and rotated by gid's flip bits, and whether the tile defines one on that layer.
 func (m *Tilemap) TilePhysics(gid uint32, layerName string) (TilePhysics, bool) {
-	if m == nil || layerName == "" {
+	return m.TileCellPhysics(TileCell{GID: gid}, layerName)
+}
+
+// TileCellPhysics returns the TilePhysics definition of cell on physics layer layerName, applying any
+// TileAlternative.Shapes override and flipping shapes and surface velocities by the composed flip flags
+// of the alternative and cell, and whether the tile defines physics on that layer.
+func (m *Tilemap) TileCellPhysics(cell TileCell, layerName string) (TilePhysics, bool) {
+	if m == nil || layerName == "" || cell.GID&TileIDMask == 0 {
 		return TilePhysics{}, false
 	}
-	ts, localID := m.TilesetForGID(gid)
+	ts, localID := m.TilesetForGID(cell.GID)
 	if ts == nil || len(ts.TilePhysics) == 0 {
 		return TilePhysics{}, false
 	}
@@ -197,7 +204,16 @@ func (m *Tilemap) TilePhysics(gid uint32, layerName string) (TilePhysics, bool) 
 	if !ok {
 		return TilePhysics{}, false
 	}
-	flags := gid & FlipMask
+	var altFlags uint32
+	if cell.Alt > 0 {
+		if alt, aok := tileAlternativeFor(ts, localID, cell.Alt); aok {
+			altFlags = alt.FlipFlags
+			if len(alt.Shapes) > 0 {
+				tp.Shapes = alt.Shapes
+			}
+		}
+	}
+	flags := composeFlipFlags(altFlags, cell.GID&FlipMask)
 	if flags == 0 {
 		return tp, true
 	}
@@ -253,10 +269,17 @@ func (m *Tilemap) NavigationLayer(name string) (TilesetNavigationLayer, bool) {
 
 // TileNavigation returns the TileNavigation definition of gid's tile on navigation layer layerName, flipped and rotated by gid's flip bits, and whether the tile defines one on that layer.
 func (m *Tilemap) TileNavigation(gid uint32, layerName string) (TileNavigation, bool) {
-	if m == nil || layerName == "" {
+	return m.TileCellNavigation(TileCell{GID: gid}, layerName)
+}
+
+// TileCellNavigation returns the TileNavigation definition of cell on navigation layer layerName,
+// flipping its polygon by the composed flip flags of its TileAlternative and cell, and whether the
+// tile defines navigation on that layer.
+func (m *Tilemap) TileCellNavigation(cell TileCell, layerName string) (TileNavigation, bool) {
+	if m == nil || layerName == "" || cell.GID&TileIDMask == 0 {
 		return TileNavigation{}, false
 	}
-	ts, localID := m.TilesetForGID(gid)
+	ts, localID := m.TilesetForGID(cell.GID)
 	if ts == nil || len(ts.TileNavigation) == 0 {
 		return TileNavigation{}, false
 	}
@@ -268,7 +291,13 @@ func (m *Tilemap) TileNavigation(gid uint32, layerName string) (TileNavigation, 
 	if !ok {
 		return TileNavigation{}, false
 	}
-	flags := gid & FlipMask
+	var altFlags uint32
+	if cell.Alt > 0 {
+		if alt, aok := tileAlternativeFor(ts, localID, cell.Alt); aok {
+			altFlags = alt.FlipFlags
+		}
+	}
+	flags := composeFlipFlags(altFlags, cell.GID&FlipMask)
 	if flags == 0 {
 		return tn, true
 	}

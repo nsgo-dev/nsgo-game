@@ -1,7 +1,9 @@
 package tilemap
 
 import (
+	"cmp"
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -264,4 +266,25 @@ func (m *Tilemap) CellFlags(col, row int) (TileFlags, bool) {
 	}
 	f, ok := m.cellFlags[cellKey{col, row}]
 	return f, ok
+}
+
+// ForEachCellFlags calls fn for every cell with a per-cell flag override set by SetCellFlags,
+// in deterministic row-major (row, col) order.
+func (m *Tilemap) ForEachCellFlags(fn func(col, row int, flags TileFlags)) {
+	if m == nil || fn == nil || len(m.cellFlags) == 0 {
+		return
+	}
+	keys := make([]cellKey, 0, len(m.cellFlags))
+	for k := range m.cellFlags {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b cellKey) int {
+		if c := cmp.Compare(a.row, b.row); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.col, b.col)
+	})
+	for _, k := range keys {
+		fn(k.col, k.row, m.cellFlags[k])
+	}
 }

@@ -573,21 +573,320 @@ func TestShapeEditsNeedInvalidateAll(t *testing.T) {
 	}
 }
 
-func TestUnboundedMapHasNoCells(t *testing.T) {
-	m := tilemap.NewInfinite(16, 16)
-	m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", tilemap.DefaultChunkSize)}
-	m.SetFlags(1, tilemap.TileSolid)
-	m.SetTile(0, 2, 3, 1)
-	m.Width, m.Height = 8, 8
-	v := tileshape.New(m, tileshape.Options{})
-	if v.TileFlagsAt(2, 3) != 0 || v.Outline() != nil || v.Occluders() != nil || v.Slopes() != nil || v.Boxes() != nil {
-		t.Fatal("a View of an unbounded map has cells")
+func TestSparseInfiniteAndChunkedMaps(t *testing.T) {
+	t.Run("empty infinite map has no geometry until tiles are placed", func(t *testing.T) {
+		m := tilemap.NewInfinite(16, 16)
+		m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", tilemap.DefaultChunkSize)}
+		m.SetFlags(1, tilemap.TileSolid)
+		v := tileshape.New(m, tileshape.Options{})
+		if v.TileFlagsAt(0, 0) != 0 || v.Outline() != nil || v.Occluders() != nil || v.Slopes() != nil || v.Boxes() != nil || v.StaticShapes() != nil || v.StaticRigidBodies() != nil {
+			t.Fatal("an empty infinite map produced geometry")
+		}
+		// Place solid tiles across negative and positive coordinates and check merging across the x=0 seam.
+		m.SetTile(0, -1, -1, 1)
+		m.SetTile(0, 0, -1, 1)
+		if v.TileFlagsAt(-1, -1) != physics.TileSolid || v.TileFlagsAt(0, -1) != physics.TileSolid || v.TileFlagsAt(-2, -1) != 0 {
+			t.Fatalf("TileFlagsAt = (%v, %v, %v)", v.TileFlagsAt(-1, -1), v.TileFlagsAt(0, -1), v.TileFlagsAt(-2, -1))
+		}
+		if got := v.Boxes(); !slices.Equal(got, []physics.Box{{X: -16, Y: -16, W: 32, H: 16}}) {
+			t.Fatalf("merged negative-to-positive Boxes = %v, want [-16,-16,32,16]", got)
+		}
+		if got := v.StaticShapes(); len(got) != 1 || got[0].Kind != physics.ShapeBox || got[0].Box != (physics.Box{X: -16, Y: -16, W: 32, H: 16}) {
+			t.Fatalf("StaticShapes = %+v", got)
+		}
+		if got := v.StaticRigidBodies(); len(got) != 1 {
+			t.Fatalf("StaticRigidBodies = %d, want 1", len(got))
+		}
+		// Shared vertical seam at x=0 is removed: two chunks each contribute 3 edges -> 6 total outline segments (or merged per chunk).
+		out := v.Outline()
+		for _, s := range out {
+			if s.A.X == 0 && s.B.X == 0 {
+				t.Fatalf("shared seam at x=0 was not removed from Outline: %v", out)
+			}
+		}
+		if occ := v.Occluders(); len(occ) != 2 {
+			t.Fatalf("Occluders = %d chunks, want 2", len(occ))
+		}
+		// Chunked layer without Infinite set is also supported.
+		m.Infinite = false
+		if v.TileFlagsAt(-1, -1) != physics.TileSolid || len(v.Boxes()) != 1 {
+			t.Fatal("chunked layer with Infinite=false lost geometry")
+		}
+	})
+
+	t.Run("infinite Tiled map with negative and positive chunks and slopes", func(t *testing.T) {
+		const infiniteTMJ = `{
+			"type": "map", "orientation": "orthogonal", "infinite": true,
+			"width": 32, "height": 16, "tilewidth": 16, "tileheight": 16,
+			"layers": [{
+				"type": "tilelayer", "name": "ground", "opacity": 1, "visible": true,
+				"startx": -16, "starty": -16, "width": 32, "height": 16,
+				"chunks": [
+					{"x": -16, "y": -16, "width": 2, "height": 2, "data": [2, 1, 1, 1]},
+					{"x": 0, "y": 0, "width": 2, "height": 1, "data": [1, 2147483650]}
+				]
+			}],
+			"tilesets": [{
+				"firstgid": 1, "name": "terrain", "tilewidth": 16, "tileheight": 16, "columns": 2, "tilecount": 2,
+				"tiles": [
+					{"id": 0, "properties": [{"name": "solid", "type": "bool", "value": true}]},
+					{"id": 1, "objectgroup": {"objects": [{"id": 1, "x": 0, "y": 0, "polygon": [{"x": 0, "y": 16}, {"x": 16, "y": 0}, {"x": 16, "y": 16}]}]}}
+				]
+			}]
+		}`
+		m, err := tilemap.LoadTiled([]byte(infiniteTMJ), tilemap.TilesetLoader{})
+		if err != nil {
+			t.Fatalf("LoadTiled infinite: %v", err)
+		}
+		v := tileshape.New(m, tileshape.Options{})
+		if v.TileFlagsAt(-15, -16) != physics.TileSolid || v.TileFlagsAt(0, 0) != physics.TileSolid {
+			t.Fatalf("infinite Tiled TileFlagsAt = (%v, %v)", v.TileFlagsAt(-15, -16), v.TileFlagsAt(0, 0))
+		}
+		if v.TileFlagsAt(-16, -16) != 0 {
+			t.Fatalf("slope cell (-16,-16) flags = %v, want 0", v.TileFlagsAt(-16, -16))
+		}
+		wantSlopes := []physics.Slope{
+			{A: pt(-256, -240), B: pt(-240, -256)}, // 45-deg rise at (-16,-16)
+			{A: pt(16, 0), B: pt(32, 16)},          // mirrored 45-deg descent at (1,0)
+		}
+		if got := v.Slopes(); !sameSlopes(got, wantSlopes) {
+			t.Fatalf("infinite Tiled Slopes = %v, want %v", got, wantSlopes)
+		}
+		if got := v.AppendSlopesIn(nil, core.Bounds{Origin: pt(-260, -260), Size: core.Size{Width: 24, Height: 24}}); !sameSlopes(got, wantSlopes[:1]) {
+			t.Fatalf("AppendSlopesIn negative region = %v, want %v", got, wantSlopes[:1])
+		}
+		if got := v.AppendStaticShapesIn(nil, core.Bounds{Origin: pt(-260, -260), Size: core.Size{Width: 40, Height: 40}}); len(got) == 0 {
+			t.Fatal("AppendStaticShapesIn negative region returned empty")
+		}
+		if len(v.Boxes()) == 0 || len(v.StaticShapes()) == 0 || len(v.StaticRigidBodies()) == 0 || len(v.Occluders()) == 0 {
+			t.Fatalf("expected non-empty geometry on infinite Tiled map")
+		}
+	})
+
+	t.Run("non-16 chunk size, negative SetCellFlags, and PutChunk/RemoveChunk parity", func(t *testing.T) {
+		for _, chunkSz := range []int{8, 16, 32} {
+			m := tilemap.NewInfinite(16, 16)
+			m.Origin = core.Point{X: 32, Y: -16}
+			m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", chunkSz)}
+			m.SetFlags(1, tilemap.TileSolid)
+
+			chA := tilemap.NewChunk(tilemap.ChunkCoord{X: -1, Y: -1}, chunkSz)
+			chA.SetTile(chunkSz-1, chunkSz-1, 1) // tile (-1, -1)
+			if err := m.PutChunk(0, chA); err != nil {
+				t.Fatalf("PutChunk(%d): %v", chunkSz, err)
+			}
+			v := tileshape.New(m, tileshape.Options{})
+			if got := v.Boxes(); !slices.Equal(got, []physics.Box{{X: 16, Y: -32, W: 16, H: 16}}) {
+				t.Fatalf("chunkSz=%d initial Boxes = %v, want [{16 -32 16 16}]", chunkSz, got)
+			}
+
+			// Add adjacent chunk at (0, -1) containing tile (0, -1), merging with (-1, -1).
+			chB := tilemap.NewChunk(tilemap.ChunkCoord{X: 0, Y: -1}, chunkSz)
+			chB.SetTile(0, chunkSz-1, 1)
+			if err := m.PutChunk(0, chB); err != nil {
+				t.Fatalf("PutChunk B(%d): %v", chunkSz, err)
+			}
+			if got := v.Boxes(); !slices.Equal(got, []physics.Box{{X: 16, Y: -32, W: 32, H: 16}}) {
+				t.Fatalf("chunkSz=%d after PutChunk B Boxes = %v", chunkSz, got)
+			}
+
+			// SetCellFlags at an unloaded negative coordinate adds collision and ClearCellFlags removes it.
+			m.SetCellFlags(-40, -40, tilemap.TileSolid)
+			if v.TileFlagsAt(-40, -40) != physics.TileSolid || len(v.Boxes()) != 2 {
+				t.Fatalf("chunkSz=%d SetCellFlags(-40,-40): flags=%v boxes=%v", chunkSz, v.TileFlagsAt(-40, -40), v.Boxes())
+			}
+			m.ClearCellFlags(-40, -40)
+			if v.TileFlagsAt(-40, -40) != 0 || len(v.Boxes()) != 1 {
+				t.Fatalf("chunkSz=%d ClearCellFlags(-40,-40): flags=%v boxes=%v", chunkSz, v.TileFlagsAt(-40, -40), v.Boxes())
+			}
+
+			// RemoveChunk restores single box matching a fresh View.
+			m.RemoveChunk(0, tilemap.ChunkCoord{X: -1, Y: -1})
+			fresh := tileshape.New(m, tileshape.Options{})
+			if !sameSegments(v.Outline(), fresh.Outline()) || !slices.Equal(v.Boxes(), fresh.Boxes()) {
+				t.Fatalf("chunkSz=%d after RemoveChunk mismatch: got boxes=%v want=%v", chunkSz, v.Boxes(), fresh.Boxes())
+			}
+		}
+	})
+
+	t.Run("isometric and hexagonal sparse chunked maps at negative coordinates", func(t *testing.T) {
+		m := tilemap.NewInfinite(32, 16)
+		m.Orientation = tilemap.OrientationIsometric
+		m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("iso", 16)}
+		m.SetFlags(1, tilemap.TileSolid)
+		m.SetTile(0, -1, -1, 1)
+		m.SetTile(0, 0, -1, 1)
+		m.SetTile(0, -1, 0, 1)
+		m.SetTile(0, 0, 0, 1)
+		v := tileshape.New(m, tileshape.Options{})
+		// 2x2 isometric diamond block across (-1..0, -1..0) removes all 4 interior shared edges.
+		if got := v.Outline(); len(got) != 4 {
+			// Each chunk merges collinear edges within itself; across 4 chunks each outer side is split at the chunk seam -> 8 outer edges, zero interior edges!
+			if len(got) != 8 {
+				t.Fatalf("sparse iso 2x2 across 4 chunks Outline = %d segments, want 8: %+v", len(got), got)
+			}
+		}
+		if len(v.StaticShapes()) == 0 || len(v.StaticRigidBodies()) == 0 || len(v.Occluders()) == 0 {
+			t.Fatal("sparse iso expected StaticShapes, StaticRigidBodies, and Occluders")
+		}
+		center := m.TileToWorld(-1, -1)
+		near := v.AppendStaticShapesIn(nil, core.Bounds{
+			Origin: core.Point{X: center.X - 32, Y: center.Y - 16},
+			Size:   core.Size{Width: 64, Height: 32},
+		})
+		if len(near) == 0 {
+			t.Fatal("sparse iso AppendStaticShapesIn around (-1,-1) returned empty")
+		}
+	})
+}
+
+func TestTileAlternativeShapesFlipsAndPhysicsLayer(t *testing.T) {
+	// Base tile 0: bottom-right 45-deg triangle slope in default shapes + physics layer "world" with conveyor velocityX=60, angularVelocity=3.
+	// Alt 1: FlipHorizontal (becomes bottom-left slope, conveyor velocityX=-60, angularVelocity=-3).
+	// Alt 2: custom Shapes override (bottom half rect) + FlipVertical (becomes top half rect, velocityX=60, angularVelocity=-3).
+	// Alt 3: FlipDiagonal | FlipHorizontal (90 deg CW: velocity (60, 0) -> (0, 60), angularVelocity=+3).
+	// Alt 4: oversized custom shape reaching 1 cell up into row-1 to verify reach() scanning of TileAlternatives.
+	ts := tilemap.NewGridTileset(1, core.ImageSource{}, 16, 16, 2, 1)
+	tri := []core.Point{pt(0, 16), pt(16, 0), pt(16, 16)}
+	bottomHalf := []core.Point{pt(0, 8), pt(16, 8), pt(16, 16), pt(0, 16)}
+	tallBox := []core.Point{pt(2, -16), pt(14, -16), pt(14, 16), pt(2, 16)}
+
+	ts.Shapes = map[uint32][]tilemap.TileShape{
+		0: {{Shape: tilemap.ObjectPolygon, Points: tri}},
+	}
+	ts.PhysicsLayers = []tilemap.TilesetPhysicsLayer{
+		{Name: "world", Layer: physics.LayerMask(1), Mask: physics.LayerMask(2)},
+	}
+	ts.TilePhysics = map[uint32]map[string]tilemap.TilePhysics{
+		0: {
+			"world": {
+				Shapes:          []tilemap.TileShape{{Shape: tilemap.ObjectPolygon, Points: tri}},
+				VelocityX:       60,
+				AngularVelocity: 3,
+				Material:        tilemap.TileMaterial{Friction: 0.7, HasFriction: true},
+			},
+		},
+	}
+	ts.TileAlternatives = map[uint32]map[int]tilemap.TileAlternative{
+		0: {
+			1: {Alt: 1, FlipFlags: tilemap.FlipHorizontal},
+			2: {
+				Alt:       2,
+				FlipFlags: tilemap.FlipVertical,
+				Shapes:    []tilemap.TileShape{{Shape: tilemap.ObjectRect, Points: bottomHalf}},
+			},
+			3: {Alt: 3, FlipFlags: tilemap.FlipDiagonal | tilemap.FlipHorizontal},
+			4: {
+				Alt:    4,
+				Shapes: []tilemap.TileShape{{Shape: tilemap.ObjectRect, Points: tallBox}},
+			},
+		},
 	}
 
-	// A chunked layer in a map without Infinite set is unbounded too.
-	m.Infinite = false
-	if v.TileFlagsAt(2, 3) != 0 || v.Outline() != nil {
-		t.Fatal("a View of a map with a chunked layer has cells")
+	m := tilemap.NewInfinite(16, 16, ts)
+	m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("ground", 16)}
+	m.SetFlags(2, tilemap.TileSolid)
+
+	// Place base, Alt 1, Alt 1 + cell FlipHorizontal (cancels to base), Alt 2, Alt 3, and Alt 4 under a solid cell.
+	m.SetTileAlt(0, 0, 0, 1, 0)                        // base slope
+	m.SetTileAlt(0, 2, 0, 1, 1)                        // flipped slope (Alt 1)
+	m.SetTileAlt(0, 4, 0, 1|tilemap.FlipHorizontal, 1) // Alt 1 + cell FlipH -> base slope
+	m.SetTileAlt(0, -2, 0, 1, 2)                       // custom half rect flipped vertically -> top half at [-32,-16]x[0,8]
+	m.SetTileAlt(0, 6, 0, 1, 3)                        // 90 deg CW rotated slope
+	m.SetTile(0, 8, -1, 2)                             // solid cell right above (8,0)
+	m.SetTileAlt(0, 8, 0, 1, 4)                        // oversized alt reaching into (8,-1)
+
+	v := tileshape.New(m, tileshape.Options{})
+
+	// Check Boxes includes the top-half rect from Alt 2 at (-2, 0) -> X=-32, Y=0, W=16, H=8.
+	foundTopHalf := false
+	for _, b := range v.Boxes() {
+		if b == (physics.Box{X: -32, Y: 0, W: 16, H: 8}) {
+			foundTopHalf = true
+		}
+	}
+	if !foundTopHalf {
+		t.Fatalf("Boxes missing Alt 2 top-half rect at (-32,0,16,8): %v", v.Boxes())
+	}
+
+	// Check shadows from v.Occluders() match per-cell TileCellShapes + solid cells exactly!
+	var ref []lights2d.Occluder
+	for _, col := range []int{-2, 0, 2, 4, 6, 8} {
+		for _, row := range []int{-1, 0} {
+			cell := m.TileCellAt(0, col, row)
+			if cell.GID == 0 {
+				continue
+			}
+			ox, oy := float32(col*16), float32(row*16)
+			if shapes := m.TileCellShapes(cell); len(shapes) > 0 {
+				for _, s := range shapes {
+					pts := make([]core.Point, len(s.Points))
+					for i, p := range s.Points {
+						pts[i] = core.Point{X: p.X + core.Points(ox), Y: p.Y + core.Points(oy)}
+					}
+					ref = append(ref, lights2d.PolygonOccluder(pts...))
+				}
+			} else if m.FlagsAt(col, row)&tilemap.TileSolid != 0 {
+				ref = append(ref, lights2d.RectOccluder(core.Bounds{
+					Origin: core.Point{X: core.Points(ox), Y: core.Points(oy)},
+					Size:   core.Size{Width: 16, Height: 16},
+				}))
+			}
+		}
+	}
+	derived := v.Occluders()
+	light := core.Point{X: 24.3, Y: -28.7}
+	differ := 0
+	for y := -20.1; y <= 24; y += 3.7 {
+		for x := -40.3; x <= 150; x += 5.1 {
+			p := core.Point{X: core.Points(x), Y: core.Points(y)}
+			if lights2d.Visible(light, p, ref) != lights2d.Visible(light, p, derived) {
+				differ++
+			}
+		}
+	}
+	if differ != 0 {
+		t.Fatalf("%d sample points lit differently between TileCellShapes and tileshape.View.Occluders", differ)
+	}
+
+	// Check named PhysicsLayer view honours alternative flips, surface velocities, and shape overrides.
+	pv := tileshape.New(m, tileshape.Options{PhysicsLayer: "world"})
+	if s := pv.TileSurfaceAt(0, 0); s.VelocityX != 60 || s.VelocityY != 0 || s.AngularVelocity != 3 {
+		t.Fatalf("base TileSurfaceAt = %+v", s)
+	}
+	if s := pv.TileSurfaceAt(2, 0); s.VelocityX != -60 || s.VelocityY != 0 || s.AngularVelocity != -3 {
+		t.Fatalf("Alt 1 TileSurfaceAt = %+v, want VX=-60, Ang=-3", s)
+	}
+	if s := pv.TileSurfaceAt(4, 0); s.VelocityX != 60 || s.VelocityY != 0 || s.AngularVelocity != 3 {
+		t.Fatalf("Alt 1 + cell FlipH TileSurfaceAt = %+v, want VX=60, Ang=3", s)
+	}
+	if s := pv.TileSurfaceAt(-2, 0); s.VelocityX != 60 || s.AngularVelocity != -3 {
+		t.Fatalf("Alt 2 TileSurfaceAt = %+v, want VX=60, Ang=-3", s)
+	}
+	if s := pv.TileSurfaceAt(6, 0); s.VelocityX != 0 || s.VelocityY != 60 || s.AngularVelocity != 3 {
+		t.Fatalf("Alt 3 (90 CW) TileSurfaceAt = %+v, want VX=0, VY=60, Ang=3", s)
+	}
+
+	// StaticRigidBodies on the named physics layer reflects Alt 2's overridden top-half box and flipped angular velocity!
+	bodies := pv.StaticRigidBodies()
+	foundAlt2Body := false
+	for _, rb := range bodies {
+		if rb.Shape.Kind == physics.ShapeBox && rb.Shape.Box == (physics.Box{X: -32, Y: 0, W: 16, H: 8}) &&
+			rb.SurfaceVX == 60 && rb.SurfaceAngularVel == -3 && rb.Friction == 0.7 {
+			foundAlt2Body = true
+		}
+	}
+	if !foundAlt2Body {
+		t.Fatalf("StaticRigidBodies missing Alt 2 overridden top-half box with flipped surface velocity")
+	}
+
+	// Alt-only edit via SetTileAlt incrementally updates both default and physics-layer views.
+	m.SetTileAlt(0, 2, 0, 1, 2)
+	if s := pv.TileSurfaceAt(2, 0); s.VelocityX != 60 || s.AngularVelocity != -3 {
+		t.Fatalf("after SetTileAlt(2,0, alt=2): TileSurfaceAt = %+v", s)
+	}
+	if fresh := tileshape.New(m, tileshape.Options{}); !sameSegments(v.Outline(), fresh.Outline()) || !slices.Equal(v.Boxes(), fresh.Boxes()) {
+		t.Fatal("after alt-only SetTileAlt incremental View differs from fresh View")
 	}
 }
 

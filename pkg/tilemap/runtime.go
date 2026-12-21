@@ -2,10 +2,16 @@ package tilemap
 
 const tileEditRingCap = 1024 // power of 2 for branchless ring indexing
 
+type tileEditEntry struct {
+	col, row int
+	w, h     int
+}
+
 type tileEditLog struct {
-	rev    uint64
-	minRev uint64
-	buf    *[tileEditRingCap]cellKey
+	rev        uint64
+	minRev     uint64 // oldest rev replayable by TileRectChangesSince (includes chunk/rect edits)
+	minCellRev uint64 // oldest rev replayable cell-by-cell by TileChangesSince
+	buf        *[tileEditRingCap]tileEditEntry
 }
 
 func (m *Tilemap) recordTileEdit(col, row int) {
@@ -13,13 +19,43 @@ func (m *Tilemap) recordTileEdit(col, row int) {
 		m.edits = &tileEditLog{}
 	}
 	if m.edits.buf == nil {
-		m.edits.buf = new([tileEditRingCap]cellKey)
+		m.edits.buf = new([tileEditRingCap]tileEditEntry)
 	}
-	m.edits.buf[m.edits.rev&(tileEditRingCap-1)] = cellKey{col: col, row: row}
+	m.edits.buf[m.edits.rev&(tileEditRingCap-1)] = tileEditEntry{col: col, row: row, w: 1, h: 1}
 	m.edits.rev++
-	if m.edits.rev > tileEditRingCap && m.edits.minRev < m.edits.rev-tileEditRingCap {
-		m.edits.minRev = m.edits.rev - tileEditRingCap
+	if m.edits.rev > tileEditRingCap {
+		oldest := m.edits.rev - tileEditRingCap
+		if m.edits.minRev < oldest {
+			m.edits.minRev = oldest
+		}
+		if m.edits.minCellRev < oldest {
+			m.edits.minCellRev = oldest
+		}
 	}
+}
+
+// recordTileRectEdit records a rectangular tile invalidation [col, col+w) x [row, row+h)
+// (such as PutChunk, RemoveChunk, or a bulk FillRect). TileRectChangesSince replays it
+// incrementally, while cell-level TileChangesSince signals a full rebuild.
+func (m *Tilemap) recordTileRectEdit(col, row, w, h int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	if m.edits == nil {
+		m.edits = &tileEditLog{}
+	}
+	if m.edits.buf == nil {
+		m.edits.buf = new([tileEditRingCap]tileEditEntry)
+	}
+	m.edits.buf[m.edits.rev&(tileEditRingCap-1)] = tileEditEntry{col: col, row: row, w: w, h: h}
+	m.edits.rev++
+	if m.edits.rev > tileEditRingCap {
+		oldest := m.edits.rev - tileEditRingCap
+		if m.edits.minRev < oldest {
+			m.edits.minRev = oldest
+		}
+	}
+	m.edits.minCellRev = m.edits.rev
 }
 
 func (m *Tilemap) recordBulkTileEdit() {
@@ -28,9 +64,10 @@ func (m *Tilemap) recordBulkTileEdit() {
 	}
 	m.edits.rev++
 	m.edits.minRev = m.edits.rev
+	m.edits.minCellRev = m.edits.rev
 }
 
-// TileRevision returns a counter incremented whenever SetTile, FillRect, PutChunk or RemoveChunk changes a tile cell, or SetFlags, SetCellFlags or ClearCellFlags changes collision flags.
+// TileRevision returns a counter incremented whenever SetTile, SetTileAlt, SetTileCell, FillRect, PutChunk or RemoveChunk changes a tile cell, or SetFlags, SetCellFlags or ClearCellFlags changes collision flags.
 func (m *Tilemap) TileRevision() uint64 {
 	if m == nil || m.edits == nil {
 		return 0
@@ -38,10 +75,37 @@ func (m *Tilemap) TileRevision() uint64 {
 	return m.edits.rev
 }
 
-// TileChangesSince calls fn for each cell (col, row) whose tile or per-cell flags changed (through SetTile, FillRect, SetCellFlags or ClearCellFlags) since rev, and returns the current revision and whether every change since rev fit in the log.
+// TileChangesSince calls fn for each cell (col, row) whose tile or per-cell flags changed (through SetTile, SetTileAlt, SetTileCell, FillRect, SetCellFlags or ClearCellFlags) since rev, and returns the current revision and whether every change since rev fit in the log.
 //
 // When ok is false (for example after a bulk FillRect, a PutChunk or RemoveChunk, a SetFlags call, which can change every cell showing the tile, or more edits than the log holds), callers should rebuild from the full map.
 func (m *Tilemap) TileChangesSince(rev uint64, fn func(col, row int)) (current uint64, ok bool) {
+	if m == nil || m.edits == nil {
+		return 0, rev == 0
+	}
+	log := m.edits
+	if rev == log.rev {
+		return rev, true
+	}
+	if rev > log.rev || rev < log.minCellRev {
+		return log.rev, false
+	}
+	if fn != nil {
+		for r := rev; r < log.rev; r++ {
+			e := log.buf[r&(tileEditRingCap-1)]
+			fn(e.col, e.row)
+		}
+	}
+	return log.rev, true
+}
+
+// TileRectChangesSince calls fn for each changed tile rectangle [col, col+w) x [row, row+h) recorded since rev
+// (through SetTile, SetTileAlt, SetTileCell, FillRect, SetCellFlags, ClearCellFlags, PutChunk or RemoveChunk),
+// and returns the current revision and whether every change since rev fit in the log.
+//
+// Unlike TileChangesSince, PutChunk, RemoveChunk and large FillRect calls are reported incrementally as their
+// bounding tile rectangles instead of forcing a full rebuild. When ok is false (for example after SetFlags
+// or more edits than the log holds), callers should rebuild from the full map.
+func (m *Tilemap) TileRectChangesSince(rev uint64, fn func(col, row, w, h int)) (current uint64, ok bool) {
 	if m == nil || m.edits == nil {
 		return 0, rev == 0
 	}
@@ -55,7 +119,7 @@ func (m *Tilemap) TileChangesSince(rev uint64, fn func(col, row int)) (current u
 	if fn != nil {
 		for r := rev; r < log.rev; r++ {
 			e := log.buf[r&(tileEditRingCap-1)]
-			fn(e.col, e.row)
+			fn(e.col, e.row, e.w, e.h)
 		}
 	}
 	return log.rev, true
@@ -207,7 +271,7 @@ func (m *Tilemap) FillRect(layerIndex, col, row, w, h int, gid uint32) {
 			}
 		}
 		if changed && !trackCells {
-			m.recordBulkTileEdit()
+			m.recordTileRectEdit(col, row, w, h)
 		}
 		return
 	}
@@ -252,7 +316,7 @@ func (m *Tilemap) FillRect(layerIndex, col, row, w, h int, gid uint32) {
 	if changed {
 		m.InvalidateLayerCache(layerIndex)
 		if !trackCells {
-			m.recordBulkTileEdit()
+			m.recordTileRectEdit(x0, y0, x1-x0, y1-y0)
 		}
 	}
 }

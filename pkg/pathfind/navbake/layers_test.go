@@ -220,3 +220,162 @@ func TestFromTilemapLayersIsometricAndHex(t *testing.T) {
 		}
 	})
 }
+
+func TestFromTilemapSparseChunkedAndNegativeCoords(t *testing.T) {
+	t.Run("empty sparse map errors", func(t *testing.T) {
+		m := tilemap.NewInfinite(16, 16)
+		m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", 16)}
+		if _, err := navbake.FromTilemap(m, tilemap.TileSolid); err == nil {
+			t.Fatal("expected error for sparse tilemap with no loaded chunks")
+		}
+	})
+
+	t.Run("orthogonal negative and positive chunks with seam and gap", func(t *testing.T) {
+		m := tilemap.NewInfinite(16, 16)
+		m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", 4)}
+		m.SetFlags(1, tilemap.TileSolid)
+		m.SetFlags(2, 0) // walkable floor tile
+
+		// Load chunk (-1, 0) covering cols [-4, 0) and chunk (0, 0) covering cols [0, 4),
+		// plus a disconnected island chunk (4, 0) covering cols [16, 20).
+		cNeg := tilemap.NewChunk(tilemap.ChunkCoord{X: -1, Y: 0}, 4)
+		cNeg.SetTile(2, 1, 1) // obstacle at col -2, row 1
+		cNeg.SetTile(2, 2, 1) // obstacle at col -2, row 2
+		cPos := tilemap.NewChunk(tilemap.ChunkCoord{X: 0, Y: 0}, 4)
+		cPos.SetTile(0, 0, 2)
+		cIsland := tilemap.NewChunk(tilemap.ChunkCoord{X: 4, Y: 0}, 4)
+		cIsland.SetTile(0, 0, 2)
+		for _, ch := range []*tilemap.Chunk{cNeg, cPos, cIsland} {
+			if err := m.PutChunk(0, ch); err != nil {
+				t.Fatalf("PutChunk: %v", err)
+			}
+		}
+
+		src, err := navbake.FromTilemap(m, tilemap.TileSolid)
+		if err != nil {
+			t.Fatalf("FromTilemap sparse: %v", err)
+		}
+		mesh, err := navbake.Bake(src, navbake.Agent{Name: "walker", Radius: 1}, navbake.Options{})
+		if err != nil {
+			t.Fatalf("Bake sparse: %v", err)
+		}
+		nav := mesh.NavMesh()
+
+		// Path from negative chunk (-4, 1) across the x=0 seam into positive chunk (2, 1) must succeed and avoid (-2, 1..2).
+		start := core.Point{X: -56, Y: 24} // col -4, row 1
+		goal := core.Point{X: 40, Y: 24}   // col 2, row 1
+		path, ok := nav.FindPath(start, goal)
+		if !ok || len(path) <= 2 {
+			t.Fatalf("expected detour path across negative-to-positive seam, got ok=%v path=%v", ok, path)
+		}
+
+		// Point inside the unloaded gap (col 8 -> X=136) or on disconnected island (col 17 -> X=280) is unreachable from start.
+		if _, ok := nav.FindPath(start, core.Point{X: 280, Y: 24}); ok {
+			t.Fatal("unexpected path across unloaded chunk gap to disconnected island")
+		}
+	})
+
+	t.Run("isometric and hexagonal sparse chunks at negative coords", func(t *testing.T) {
+		for _, orient := range []tilemap.Orientation{tilemap.OrientationIsometric, tilemap.OrientationHexagonal} {
+			m := tilemap.NewInfinite(32, 16)
+			m.Orientation = orient
+			if orient == tilemap.OrientationHexagonal {
+				m.TileHeight = 32
+				m.StaggerAxis = tilemap.StaggerY
+				m.StaggerIndex = tilemap.StaggerOdd
+			}
+			m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", 4)}
+			m.SetFlags(1, tilemap.TileSolid)
+			ch := tilemap.NewChunk(tilemap.ChunkCoord{X: -1, Y: -1}, 4)
+			ch.SetTile(1, 1, 1) // obstacle at (-3, -3)
+			if err := m.PutChunk(0, ch); err != nil {
+				t.Fatalf("PutChunk: %v", err)
+			}
+			src, err := navbake.FromTilemap(m, tilemap.TileSolid)
+			if err != nil {
+				t.Fatalf("FromTilemap(orient=%v): %v", orient, err)
+			}
+			mesh, err := navbake.Bake(src, navbake.Agent{Name: "walker"}, navbake.Options{})
+			if err != nil {
+				t.Fatalf("Bake(orient=%v): %v", orient, err)
+			}
+			nav := mesh.NavMesh()
+			if _, ok := nav.FindPath(m.TileToWorld(-4, -4), m.TileToWorld(-1, -1)); !ok {
+				t.Fatalf("orient=%v: expected path across negative chunk around obstacle", orient)
+			}
+		}
+	})
+}
+
+func TestFromTilemapLayersSparseChunkedAndAlternativeFlips(t *testing.T) {
+	// Tile 0 has a walkable navigation polygon covering ONLY its right half [8, 0]..[16, 16] (Area 1).
+	// Alt 1 applies FlipHorizontal -> covers ONLY left half [0, 0]..[8, 16].
+	// Alt 2 applies FlipDiagonal | FlipHorizontal (90 deg CW) -> covers ONLY bottom half [0, 8]..[16, 16].
+	ts := tilemap.NewGridTileset(1, core.ImageSource{}, 16, 16, 2, 1)
+	ts.NavigationLayers = []tilemap.TilesetNavigationLayer{{Name: "ground", Flags: 1}}
+	ts.TileNavigation = map[uint32]map[string]tilemap.TileNavigation{
+		0: {
+			"ground": {
+				Polygon: []core.Point{{X: 8, Y: 0}, {X: 16, Y: 0}, {X: 16, Y: 16}, {X: 8, Y: 16}},
+				Area:    uint8(pathfind.NavAreaRoad),
+			},
+		},
+	}
+	ts.TileAlternatives = map[uint32]map[int]tilemap.TileAlternative{
+		0: {
+			1: {Alt: 1, FlipFlags: tilemap.FlipHorizontal},
+			2: {Alt: 2, FlipFlags: tilemap.FlipDiagonal | tilemap.FlipHorizontal},
+		},
+	}
+
+	m := tilemap.NewInfinite(16, 16, ts)
+	m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("nav", 8)}
+
+	// Place across negative and positive chunks so two halves meet across x=0:
+	// (-1, 0): base tile -> right half [-8, 0] x [0, 16]
+	// (0, 0):  Alt 1 (FlipH) -> left half [0, 8] x [0, 16] (connects seamlessly across x=0!)
+	// (-2, 0): Alt 1 + cell FlipH -> cancels to right half [-24, -16] x [0, 16] (isolated from [-8, 0])
+	// (0, 1):  Alt 2 (90 deg CW) -> bottom half [0, 16] x [24, 32]
+	m.SetTileAlt(0, -1, 0, 1, 0)
+	m.SetTileAlt(0, 0, 0, 1, 1)
+	m.SetTileAlt(0, -2, 0, 1|tilemap.FlipHorizontal, 1)
+	m.SetTileAlt(0, 0, 1, 1, 2)
+
+	src, err := navbake.FromTilemapLayers(m, "ground")
+	if err != nil {
+		t.Fatalf("FromTilemapLayers sparse: %v", err)
+	}
+	if len(src.Regions) != 4 {
+		t.Fatalf("got %d regions, want 4", len(src.Regions))
+	}
+
+	mesh, err := navbake.Bake(src, navbake.Agent{Name: "walker"}, navbake.Options{})
+	if err != nil {
+		t.Fatalf("Bake sparse layers: %v", err)
+	}
+	nav := mesh.NavMesh()
+
+	// (-1, 0) right half [-8, 0] and (0, 0) Alt 1 left half [0, 8] touch at x=0 -> connected!
+	if _, ok := nav.FindPath(core.Point{X: -4, Y: 8}, core.Point{X: 4, Y: 8}); !ok {
+		t.Fatal("expected connected path from (-1,0) base right half to (0,0) Alt 1 flipped left half")
+	}
+	// Right half of (0, 0) [8, 16] is NOT walkable because Alt 1 flipped it to [0, 8].
+	if _, ok := nav.FindPath(core.Point{X: 4, Y: 8}, core.Point{X: 12, Y: 8}); ok {
+		t.Fatal("unwalkable right half of (0,0) Alt 1 unexpectedly connected")
+	}
+	// Left half of (-1, 0) [-16, -8] is NOT walkable, separating (-2, 0) (Alt 1 + cell FlipH = right half [-24, -16]) from (-1, 0).
+	if _, ok := nav.FindPath(core.Point{X: -20, Y: 8}, core.Point{X: -4, Y: 8}); ok {
+		t.Fatal("(-2,0) Alt 1 + cell FlipH should be separated from (-1,0) by (-1,0)'s empty left half")
+	}
+	// Inside (-2, 0)'s right half [-24, -16] IS walkable (Alt 1 + cell FlipH cancelled to base right half).
+	if _, ok := nav.FindPath(core.Point{X: -22, Y: 4}, core.Point{X: -18, Y: 12}); !ok {
+		t.Fatal("(-2,0) Alt 1 + cell FlipH right half should be walkable")
+	}
+	// (0, 1) Alt 2 rotated 90 deg CW covers bottom half [0, 16] x [24, 32], NOT top half [0, 16] x [16, 24].
+	if _, ok := nav.FindPath(core.Point{X: 4, Y: 28}, core.Point{X: 12, Y: 28}); !ok {
+		t.Fatal("(0,1) Alt 2 bottom half should be walkable")
+	}
+	if _, ok := nav.FindPath(core.Point{X: 4, Y: 28}, core.Point{X: 4, Y: 20}); ok {
+		t.Fatal("(0,1) Alt 2 top half should NOT be walkable")
+	}
+}
