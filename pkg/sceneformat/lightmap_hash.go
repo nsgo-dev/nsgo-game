@@ -60,6 +60,23 @@ func hashEnvironment(h hash.Hash, env *EnvironmentDoc) {
 		writeFloat32(h, s.Rotation[1])
 		writeFloat32(h, s.Rotation[2])
 		writeFloat32(h, s.SunDiskScale)
+		if a := s.Atmosphere; a != nil {
+			writeTag(h, "atmosphere")
+			for _, v := range []*float32{a.PlanetRadius, a.AtmosphereHeight, a.ObserverAltitude, a.RayleighScaleHeight, a.MieScattering, a.MieScaleHeight, a.MieG} {
+				writeBool(h, v != nil)
+				if v != nil {
+					writeFloat32(h, *v)
+				}
+			}
+			for _, v := range []*[3]float32{a.RayleighScattering, a.OzoneAbsorption} {
+				writeBool(h, v != nil)
+				if v != nil {
+					writeFloat32(h, v[0])
+					writeFloat32(h, v[1])
+					writeFloat32(h, v[2])
+				}
+			}
+		}
 	} else {
 		writeTag(h, "sky:nil")
 	}

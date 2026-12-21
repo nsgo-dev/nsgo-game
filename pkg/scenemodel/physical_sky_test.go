@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -178,6 +179,37 @@ func TestBuildPhysicalSkyFollowsLightTemperature(t *testing.T) {
 	cool := buildWithTemp(9000)
 	if warm[0]/warm[2] <= cool[0]/cool[2] {
 		t.Fatalf("2500K sky zenith %v is not warmer than 9000K %v", warm, cool)
+	}
+}
+
+// TestBuildPhysicalSkyAtmosphere builds the #4123 scene: a 1000 km planet under a 20 km atmosphere seen from 50 km up bakes a darker zenith and a lower horizon than Earth, and an empty atmosphere block bakes Earth's sky unchanged.
+func TestBuildPhysicalSkyAtmosphere(t *testing.T) {
+	earth := buildPhysicalSky(t, "", -0.5, 0).Environment.SkyCubemap
+	empty := buildPhysicalSky(t, "    atmosphere: {}\n", -0.5, 0).Environment.SkyCubemap
+	if !reflect.DeepEqual(empty, earth) {
+		t.Fatal("an empty atmosphere block bakes a different sky than none")
+	}
+	planet := buildPhysicalSky(t, "    atmosphere: {planetRadius: 1000000, atmosphereHeight: 20000, observerAltitude: 50000}\n", -0.5, 0).Environment.SkyCubemap
+
+	lum := func(c [3]float32) float32 { return 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2] }
+	zenith := math3d.Vec3{Y: 1}
+	if a, b := lum(planet.Sample(zenith)), lum(earth.Sample(zenith)); a >= b/10 {
+		t.Errorf("zenith luminance %v is not much darker than Earth's %v", a, b)
+	}
+	// Earth's ground starts at the horizontal; the small planet's horizon dips about 17.8 degrees, so 5 degrees down is still black space and 30 degrees down is the planet.
+	elevated := func(deg float64) math3d.Vec3 {
+		e := deg * math.Pi / 180
+		return math3d.Vec3{Y: float32(math.Sin(e)), Z: float32(math.Cos(e))}
+	}
+	if a, b := planet.Sample(elevated(-5)), earth.Sample(elevated(-5)); a != [3]float32{} || lum(b) <= 0 {
+		t.Errorf("5 degrees down: small planet %v, Earth %v; want black space and Earth's ground", a, b)
+	}
+	if a := planet.Sample(elevated(-30)); lum(a) <= 0 {
+		t.Errorf("30 degrees down: small planet %v, want its lit ground", a)
+	}
+
+	if _, err := sceneformat.Parse(fmt.Appendf(nil, physicalSkyYAML, "    atmosphere: {mieG: 1}\n", -0.5, 0.0)); err == nil {
+		t.Fatal("Parse accepted an atmosphere with mieG 1")
 	}
 }
 

@@ -739,7 +739,8 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.LensVignetteDoc]():    4,
 		reflect.TypeFor[sceneformat.FilmGrainDoc]():       3,
 		reflect.TypeFor[sceneformat.ScreenEffectDoc]():    2,
-		reflect.TypeFor[sceneformat.SkyDoc]():             12,
+		reflect.TypeFor[sceneformat.SkyDoc]():             13,
+		reflect.TypeFor[sceneformat.SkyAtmosphereDoc]():   9,
 		reflect.TypeFor[sceneformat.FogDoc]():             10,
 		reflect.TypeFor[sceneformat.LayerDoc]():           32,
 		reflect.TypeFor[sceneformat.TilemapDoc]():         14,
@@ -1168,6 +1169,52 @@ func TestMergeVersionMonotonic(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestMergeSkyAtmosphere merges edits to different atmosphere fields of a physical sky and reports edits to the same one as a conflict on its field.
+func TestMergeSkyAtmosphere(t *testing.T) {
+	base := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Environment: &sceneformat.EnvironmentDoc{
+			Sky: &sceneformat.SkyDoc{Kind: sceneformat.SkyPhysical, Atmosphere: &sceneformat.SkyAtmosphereDoc{PlanetRadius: sceneformat.Float32(1e6)}},
+		},
+	}
+	ours := cloneDoc(t, base)
+	theirs := cloneDoc(t, base)
+	ours.Environment.Sky.Atmosphere.ObserverAltitude = sceneformat.Float32(5e4)
+	theirs.Environment.Sky.Atmosphere.MieG = sceneformat.Float32(0)
+	theirs.Environment.Sky.Atmosphere.OzoneAbsorption = &[3]float32{6.5e-7, 1.881e-6, 8.5e-8}
+	res, err := sceneformat.Merge(base, ours, theirs)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if res.HasConflicts() {
+		t.Fatalf("unexpected conflicts: %+v", res.Conflicts)
+	}
+	a := res.Doc.Environment.Sky.Atmosphere
+	if a == nil || a.PlanetRadius == nil || *a.PlanetRadius != 1e6 || a.ObserverAltitude == nil || *a.ObserverAltitude != 5e4 || a.MieG == nil || *a.MieG != 0 || a.OzoneAbsorption == nil {
+		t.Fatalf("merged atmosphere = %+v", a)
+	}
+
+	ours.Environment.Sky.Atmosphere.PlanetRadius = sceneformat.Float32(2e6)
+	theirs.Environment.Sky.Atmosphere.PlanetRadius = sceneformat.Float32(3e6)
+	res, err = sceneformat.Merge(base, ours, theirs)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if len(res.Conflicts) != 1 || res.Conflicts[0].Field != "environment.sky.atmosphere.planetRadius" {
+		t.Fatalf("conflicts = %+v, want one on environment.sky.atmosphere.planetRadius", res.Conflicts)
+	}
+
+	// Deleting the atmosphere on one side while the other edits it is a delete/modify conflict.
+	ours.Environment.Sky.Atmosphere = nil
+	res, err = sceneformat.Merge(base, ours, theirs)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if len(res.Conflicts) != 1 || res.Conflicts[0].Field != "environment.sky.atmosphere" || res.Conflicts[0].Kind != sceneformat.ConflictDeleteModify {
+		t.Fatalf("conflicts = %+v, want a delete/modify conflict on environment.sky.atmosphere", res.Conflicts)
+	}
 }
 
 // TestMergeKeepsSkyLightingCSGAndSoundFields merges disjoint edits to the sky, post-processing, light, camera, CSG, sound and lightmap fields added after Merge was written, which Merge used to drop silently.

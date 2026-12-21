@@ -221,3 +221,36 @@ layers:
 		t.Fatalf("changing spot projector did not change LightmapSceneHash: plain=%q h1=%q h2=%q", plain, h1, h2)
 	}
 }
+
+func TestLightmapSceneHashCoversSkyAtmosphere(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+environment:
+  sky:
+    kind: physical
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: box
+        lightmap:
+          static: true
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	earth := sceneformat.LightmapSceneHash(doc)
+	climbed := doc.Clone()
+	climbed.Environment.Sky.Atmosphere = &sceneformat.SkyAtmosphereDoc{ObserverAltitude: sceneformat.Float32(5000)}
+	h := sceneformat.LightmapSceneHash(climbed)
+	if h == earth {
+		t.Fatal("setting the sky's observer altitude did not change the hash")
+	}
+	hazier := climbed.Clone()
+	hazier.Environment.Sky.Atmosphere.OzoneAbsorption = &[3]float32{6.5e-7, 1.881e-6, 8.5e-8}
+	if got := sceneformat.LightmapSceneHash(hazier); got == h {
+		t.Fatal("setting the sky's ozone absorption did not change the hash")
+	}
+	if got := sceneformat.LightmapSceneHash(climbed.Clone()); got != h {
+		t.Fatalf("hash with an atmosphere not deterministic: %q vs %q", got, h)
+	}
+}
