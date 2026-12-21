@@ -74,8 +74,11 @@ type Flow struct {
 }
 
 func (f *Flow) childClipBounds() (core.Bounds, float32, bool) {
-	if !f.ClipContents || f.bounds.Size.Width <= 0 || f.bounds.Size.Height <= 0 {
+	if !f.ClipContents {
 		return core.Bounds{}, 0, false
+	}
+	if f.bounds.Size.Width <= 0 || f.bounds.Size.Height <= 0 {
+		return core.Bounds{}, 0, true
 	}
 	var r float32
 	if f.CornerRadius > 0 {

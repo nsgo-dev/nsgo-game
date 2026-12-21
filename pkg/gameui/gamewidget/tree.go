@@ -102,23 +102,23 @@ type Tree struct {
 	Drag           *DragSource
 	Drop           *DropTarget
 
-	bounds     core.Bounds
-	viewport   core.Bounds
-	scrollY    float32
-	hoveredRow int
-	pressedRow int
-	pressedDis bool
-	focusedID  string
-	theme      Theme
-	hasTheme   bool
+	bounds        core.Bounds
+	viewport      core.Bounds
+	scrollY       float32
+	hoveredRowOne int // 1-based row index; 0 means none
+	pressedRowOne int // 1-based row index; 0 means none
+	pressedDis    bool
+	focusedID     string
+	focusedItem   *TreeItem
+	selectedItem  *TreeItem
+	theme         Theme
+	hasTheme      bool
 }
 
 // NewTree returns a Tree initialized with top-level items.
 func NewTree(items ...*TreeItem) *Tree {
 	return &Tree{
-		Items:      items,
-		hoveredRow: -1,
-		pressedRow: -1,
+		Items: items,
 	}
 }
 
@@ -245,12 +245,19 @@ func (t *Tree) VisibleItems() []*TreeItem {
 	return out
 }
 
-// FindByID searches the entire tree (including collapsed branches) for the first item with id, guarding against cycles.
+// FindByID searches the visible root scope (including collapsed branches, excluding a hidden Root) for the first item with id, guarding against cycles.
 func (t *Tree) FindByID(id string) *TreeItem {
 	if t == nil || id == "" {
 		return nil
 	}
+	roots := t.topLevelItems()
+	if len(roots) == 0 {
+		return nil
+	}
 	visited := make(map[*TreeItem]struct{})
+	if t.Root != nil && t.HideRoot {
+		visited[t.Root] = struct{}{}
+	}
 	var walk func(items []*TreeItem, depth int) *TreeItem
 	walk = func(items []*TreeItem, depth int) *TreeItem {
 		if depth >= maxTreeDepth {
@@ -273,18 +280,37 @@ func (t *Tree) FindByID(id string) *TreeItem {
 		}
 		return nil
 	}
-	if t.Root != nil {
-		return walk([]*TreeItem{t.Root}, 0)
+	return walk(roots, 0)
+}
+
+func (t *Tree) hasExpandableChildren(it *TreeItem) bool {
+	if it == nil || len(it.Children) == 0 {
+		return false
 	}
-	return walk(t.Items, 0)
+	for _, ch := range it.Children {
+		if ch == nil || ch == it {
+			continue
+		}
+		if t.Root != nil && t.HideRoot && ch == t.Root {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // SelectedItem returns the currently selected TreeItem, or nil if none is selected or found.
 func (t *Tree) SelectedItem() *TreeItem {
-	if t == nil || t.SelectedID == "" {
+	if t == nil {
 		return nil
 	}
-	return t.FindByID(t.SelectedID)
+	if t.SelectedID != "" {
+		return t.FindByID(t.SelectedID)
+	}
+	if t.selectedItem != nil && t.selectedItem.ID == "" {
+		return t.selectedItem
+	}
+	return nil
 }
 
 // Select selects the item with id if it exists and is selectable, scrolling it into view and invoking OnSelect on change.
@@ -293,10 +319,11 @@ func (t *Tree) Select(id string) bool {
 		return false
 	}
 	if id == "" {
-		if t.SelectedID == "" {
+		if t.SelectedID == "" && t.selectedItem == nil {
 			return false
 		}
 		t.SelectedID = ""
+		t.selectedItem = nil
 		if t.OnSelect != nil {
 			t.OnSelect(nil)
 		}
@@ -306,9 +333,11 @@ func (t *Tree) Select(id string) bool {
 	if item == nil || !item.IsSelectable() {
 		return false
 	}
-	changed := t.SelectedID != item.ID
+	changed := t.SelectedID != item.ID || t.selectedItem != item
 	t.SelectedID = item.ID
+	t.selectedItem = item
 	t.focusedID = item.ID
+	t.focusedItem = item
 	t.ensureIDVisible(item.ID)
 	if changed && t.OnSelect != nil {
 		t.OnSelect(item)
@@ -316,13 +345,13 @@ func (t *Tree) Select(id string) bool {
 	return true
 }
 
-// SetExpanded expands or collapses the item with id if it has children, clamping scroll and invoking OnToggle on change.
+// SetExpanded expands or collapses the item with id if it has expandable children, clamping scroll and invoking OnToggle on change.
 func (t *Tree) SetExpanded(id string, expanded bool) bool {
 	if t == nil || t.Disabled || id == "" {
 		return false
 	}
 	item := t.FindByID(id)
-	if item == nil || item.Disabled || len(item.Children) == 0 {
+	if item == nil || item.Disabled || !t.hasExpandableChildren(item) {
 		return false
 	}
 	if item.Expanded == expanded {
@@ -572,6 +601,13 @@ func (t *Tree) activeRowIndex(rows []treeRow) int {
 	if len(rows) == 0 {
 		return -1
 	}
+	if t.focusedItem != nil {
+		for i, r := range rows {
+			if r.item == t.focusedItem {
+				return i
+			}
+		}
+	}
 	if t.focusedID != "" {
 		for i, r := range rows {
 			if r.item.ID == t.focusedID {
@@ -586,6 +622,13 @@ func (t *Tree) activeRowIndex(rows []treeRow) int {
 			}
 		}
 	}
+	if t.selectedItem != nil {
+		for i, r := range rows {
+			if r.item == t.selectedItem {
+				return i
+			}
+		}
+	}
 	return -1
 }
 
@@ -595,10 +638,12 @@ func (t *Tree) focusRow(rows []treeRow, idx int) bool {
 	}
 	it := rows[idx].item
 	t.focusedID = it.ID
+	t.focusedItem = it
 	t.ensureRowVisible(idx)
 	if it.IsSelectable() {
-		changed := t.SelectedID != it.ID
+		changed := t.selectedItem != it || t.SelectedID != it.ID
 		t.SelectedID = it.ID
+		t.selectedItem = it
 		if changed && t.OnSelect != nil {
 			t.OnSelect(it)
 		}
@@ -606,16 +651,33 @@ func (t *Tree) focusRow(rows []treeRow, idx int) bool {
 	return true
 }
 
+func (t *Tree) setHoveredRow(idx int) {
+	if idx < 0 {
+		t.hoveredRowOne = 0
+		return
+	}
+	t.hoveredRowOne = idx + 1
+}
+
+func (t *Tree) clearPressedRow() {
+	t.pressedRowOne = 0
+	t.pressedDis = false
+}
+
 func (t *Tree) handlePointerDown(local core.Point) {
 	idx, disc := t.rowIndexAt(local)
-	t.hoveredRow = idx
-	t.pressedRow = idx
+	t.setHoveredRow(idx)
+	if idx < 0 {
+		t.pressedRowOne = 0
+	} else {
+		t.pressedRowOne = idx + 1
+	}
 	t.pressedDis = disc
 }
 
 func (t *Tree) handlePointerUp(local core.Point) {
-	pressedIdx, pressedDis := t.pressedRow, t.pressedDis
-	t.pressedRow = -1
+	pressedIdx, pressedDis := t.pressedRowOne-1, t.pressedDis
+	t.pressedRowOne = 0
 	t.pressedDis = false
 	if t.Disabled || pressedIdx < 0 {
 		return
@@ -646,7 +708,7 @@ func (t *Tree) handlePointerUp(local core.Point) {
 }
 
 func (t *Tree) toggleRowItem(it *TreeItem) bool {
-	if it == nil || it.Disabled || len(it.Children) == 0 {
+	if it == nil || it.Disabled || !t.hasExpandableChildren(it) {
 		return false
 	}
 	it.Expanded = !it.Expanded
@@ -791,10 +853,13 @@ func (t *Tree) pageStep(dir int) bool {
 	if target >= len(rows) {
 		target = len(rows) - 1
 	}
-	if !rows[target].item.Disabled {
+	if !rows[target].item.Disabled && (rows[target].item.IsSelectable() || rows[target].hasChildren) {
 		return t.focusRow(rows, target)
 	}
-	return t.stepToNextEnabled(rows, target, dir)
+	if t.stepToNextEnabled(rows, target, dir) {
+		return true
+	}
+	return t.stepToNextEnabled(rows, target, -dir)
 }
 
 func (t *Tree) measure(theme *Theme) core.Size {
@@ -864,6 +929,8 @@ func (t *Tree) layout(bounds core.Bounds, theme *Theme) {
 }
 
 func (t *Tree) draw(d *core.Drawing, theme *Theme, state WidgetState) {
+	th := resolveTheme(theme)
+	theme = &th
 	b := t.bounds
 	w, h := float32(b.Size.Width), float32(b.Size.Height)
 	if w <= 0 || h <= 0 {
@@ -905,6 +972,8 @@ func (t *Tree) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		hx := x + padL
 		hy := y + padT
 		hw := max(0, w-padL-padR)
+		d.Save()
+		d.ClipPath(rectPath(x, y, w, h, radius), core.NonZero)
 		d.SetFillColor(theme.Background).FillPath(rectPath(hx, hy, hw, hdrH, 0), core.NonZero)
 		colCount := len(t.ColumnTitles)
 		colW := hw / float32(colCount)
@@ -921,6 +990,7 @@ func (t *Tree) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 				Bounds:   b,
 			})
 		}
+		d.Restore()
 	}
 
 	vp := t.viewport
@@ -958,11 +1028,12 @@ func (t *Tree) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 			Origin: core.Point{X: core.Points(vpX), Y: core.Points(ry)},
 			Size:   core.Size{Width: core.Points(vpW), Height: core.Points(rh)},
 		}
-		selected := t.SelectedID != "" && it.ID == t.SelectedID
+		selected := (t.SelectedID != "" && it.ID == t.SelectedID) || (t.SelectedID == "" && t.selectedItem == it)
+		focused := selected || (t.focusedItem == it) || (t.focusedID != "" && it.ID == t.focusedID)
 		rowState := WidgetState{
-			Hovered:  !state.Disabled && !it.Disabled && t.hoveredRow == i,
-			Pressed:  !state.Disabled && !it.Disabled && (selected || t.pressedRow == i),
-			Focused:  state.Focused && (selected || (t.focusedID != "" && it.ID == t.focusedID)),
+			Hovered:  !state.Disabled && !it.Disabled && t.hoveredRowOne == i+1,
+			Pressed:  !state.Disabled && !it.Disabled && (selected || t.pressedRowOne == i+1),
+			Focused:  state.Focused && focused,
 			Disabled: state.Disabled || it.Disabled,
 		}
 		rowStyle := theme.widgetStyle(StyleTypeList, t.Variation, rowState)

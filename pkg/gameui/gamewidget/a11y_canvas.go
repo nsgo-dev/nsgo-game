@@ -157,6 +157,22 @@ func canvasNodeForWidget(w Widget) (core.CanvasNode, bool) {
 		n.Value, n.Min, n.Max, n.Step = float32(v.clampedValue()), float32(minV), float32(maxV), float32(v.effectiveStep())
 	case *ColorButton:
 		n.Role, n.Label, n.Disabled = core.RoleButton, v.displayLabel(), v.Disabled
+	case *ColorPicker:
+		n.Role, n.Label, n.Disabled = core.RoleGroup, v.Hex(), v.Disabled
+	case *Tree:
+		n.Role, n.Disabled = core.RoleListbox, v.Disabled
+		if sel := v.SelectedItem(); sel != nil {
+			n.Label = sel.Text
+		} else if len(v.ColumnTitles) > 0 {
+			n.Label = v.ColumnTitles[0]
+		}
+	case *SplitContainer:
+		n.Role, n.Disabled = core.RoleAdjustable, !v.IsDraggable()
+		if gb := v.GrabberBounds(); gb.Size.Width > 0 && gb.Size.Height > 0 {
+			n.Bounds = gb
+		}
+		n.Min, n.Max, n.Step = 0, 1, defaultSplitKeyStep
+		n.Value = v.EffectiveRatio()
 	case *ProgressBar:
 		n.Role, n.Label = core.RoleProgressBar, v.Label
 		n.Min, n.Max = progressBounds(v.Min, v.Max)

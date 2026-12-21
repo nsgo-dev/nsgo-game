@@ -180,14 +180,23 @@ func (s *SpinBox) clampedValue() float64 {
 }
 
 func (s *SpinBox) roundForStep(v float64) float64 {
-	prec := s.effectivePrecision()
-	if prec > 0 {
-		scale := math.Pow10(prec)
-		r := math.Round(v*scale) / scale
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return v
+	}
+	roundScaled := func(val, scale float64) float64 {
+		scaled := val * scale
+		if math.IsInf(scaled, 0) || math.IsNaN(scaled) {
+			return val
+		}
+		r := math.Round(scaled) / scale
 		if r == 0 {
 			return 0
 		}
 		return r
+	}
+	prec := s.effectivePrecision()
+	if prec > 0 {
+		return roundScaled(v, math.Pow10(prec))
 	}
 	step := s.effectiveStep()
 	if math.Abs(step-math.Round(step)) < 1e-9 {
@@ -197,11 +206,10 @@ func (s *SpinBox) roundForStep(v float64) float64 {
 		}
 		return r
 	}
-	r := math.Round(v*1e6) / 1e6
-	if r == 0 {
-		return 0
+	if step < 1e-6 {
+		return v
 	}
-	return r
+	return roundScaled(v, 1e6)
 }
 
 // DisplayText returns the formatted string displayed in the value field (or the in-progress edit buffer while typing).
@@ -363,6 +371,9 @@ func (s *SpinBox) handleKeyDown(ev core.KeyEvent) bool {
 		return false
 	}
 	key := strings.ToLower(strings.TrimSpace(ev.Key))
+	if ev.Key == " " {
+		key = "space"
+	}
 	switch key {
 	case "up", "arrowup":
 		return s.StepBy(1) || true
@@ -373,17 +384,24 @@ func (s *SpinBox) handleKeyDown(ev core.KeyEvent) bool {
 	case "pagedown":
 		return s.StepBy(-10) || true
 	case "home":
-		if !s.editing {
-			minV, _ := s.boundsRange()
-			s.SetValue(minV)
+		if s.editing {
 			return true
 		}
+		minV, _ := s.boundsRange()
+		s.SetValue(minV)
+		return true
 	case "end":
-		if !s.editing {
-			_, maxV := s.boundsRange()
-			s.SetValue(maxV)
+		if s.editing {
 			return true
 		}
+		_, maxV := s.boundsRange()
+		s.SetValue(maxV)
+		return true
+	case "left", "arrowleft", "right", "arrowright", "space", " ":
+		if s.editing {
+			return true
+		}
+		return false
 	case "enter", "return":
 		if s.editing {
 			s.commitEdit()
@@ -482,6 +500,8 @@ func (s *SpinBox) layout(bounds core.Bounds, _ *Theme) {
 }
 
 func (s *SpinBox) draw(d *core.Drawing, theme *Theme, state WidgetState) {
+	th := resolveTheme(theme)
+	theme = &th
 	rect := s.bounds
 	w, h := float32(rect.Size.Width), float32(rect.Size.Height)
 	if w <= 0 || h <= 0 {

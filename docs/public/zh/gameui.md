@@ -409,11 +409,11 @@ overlay.Sync(proj)
 | `aspect_box` | `child`、`ratio`、`stretch`、`padding`、`cornerRadius`、`backdrop` |
 | `scroll` | `child`、`vertical`、`horizontal`、`inertia`、`scrollbarVisible`、`padding`、`cornerRadius`、`focusOrder`、`backdrop` |
 | `tabs` | `tabs`（`{ textKey, child }`）、`tabHeight`、`tabSpacing`、`selected`、`padding`、`spacing`、`cornerRadius`、`focusOrder`、`backdrop` |
-| `split_container` | `children`（最多 2 个）、`direction`（`horizontal`/`vertical`）、`splitRatio`、`minFirst`、`minSecond`、`grabberWidth`、`draggable`、`collapsed`、`clipContents`、`cornerRadius`、`focusOrder`、`backdrop` |
+| `split_container` | `children`（最多 2 个）、`direction`（`horizontal`/`vertical`）、`splitRatio`、`minFirst`、`minSecond`、`grabberWidth`、`draggable`、`collapsed`、`clipContents`、`padding`、`cornerRadius`、`focusOrder`、`backdrop` |
 | `container` | `children`、`cornerRadius`、`clipContents`、`material`、`backdrop` |
 | `label` | `sizeMode`、`padding`、`textKey`、`fontSize`、`textColor`、`cornerRadius` |
 | `button` | `sizeMode`、`padding`、`textKey`、`fontSize`、`textColor`、`cornerRadius`、`focusOrder`、`touchHitSize`、`material`、`backdrop` |
-| `color_button` | `textKey`、`showAlpha`、`showHex`、`fontSize`、`textColor`、`cornerRadius`、`focusOrder`、`touchHitSize`、`backdrop` |
+| `color_button` | `textKey`、`showAlpha`、`showHex`、`padding`、`fontSize`、`textColor`、`cornerRadius`、`focusOrder`、`touchHitSize`、`backdrop` |
 | `rich_label` | `textKey`、`fontSize`、`textColor`、`focusOrder` |
 | `sprite_row` | `spacing`、`sprite`、`spriteFrame`、`spriteCount` |
 | `image` | `sprite`、`spriteFrame`、`scale`、`material` |
@@ -421,7 +421,7 @@ overlay.Sync(proj)
 | `touch_stick` | `touchHitSize`、`textColor`（摇杆旋钮颜色） |
 | `touch_button` | `textKey`、`fontSize`、`textColor`、`focusOrder`、`touchHitSize` |
 | `progress_bar` | `textKey`、`min`、`max`、`value`、`fillColor`、`fontSize`、`textColor`、`material` |
-| `spin_box` | `min`、`max`、`value`、`step`、`precision`、`prefix`、`suffix`、`editable`、`fontSize`、`textColor`、`cornerRadius`、`focusOrder`、`backdrop` |
+| `spin_box` | `min`、`max`、`value`、`step`、`precision`、`prefix`、`suffix`、`editable`、`padding`、`fontSize`、`textColor`、`cornerRadius`、`focusOrder`、`backdrop` |
 | `image_progress` | `under`、`progress`、`over`、`fill`、`startAngle`、`span`、`min`、`max`、`value`、`material` |
 | `prompt` | `action`、`label`、`padding`、`spacing`、`fontSize`、`textColor`、`cornerRadius` |
 | `action_bar` | `actions`、`padding`、`spacing`、`fontSize`、`textColor`、`cornerRadius` |

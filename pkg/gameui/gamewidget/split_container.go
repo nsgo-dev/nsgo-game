@@ -99,6 +99,7 @@ type SplitContainer struct {
 	secondBounds      core.Bounds
 	grabberBounds     core.Bounds
 	ratioSet          bool
+	offsetSet         bool
 	dragging          bool
 	dragGrabOffset    float32
 	theme             Theme
@@ -192,6 +193,9 @@ func (s *SplitContainer) effectiveGrabberWidth() float32 {
 
 func (s *SplitContainer) rawRatio() float32 {
 	if isFinite32(s.SplitRatio) {
+		if s.SplitRatio < 0 {
+			return 0
+		}
 		if s.SplitRatio > 0 || s.ratioSet {
 			return clampf(s.SplitRatio, 0, 1)
 		}
@@ -236,8 +240,8 @@ func (s *SplitContainer) EffectiveRatio() float32 {
 		return s.rawRatio()
 	}
 	var firstSize float32
-	if isPositiveFinite32(s.SplitOffset) {
-		firstSize = s.SplitOffset
+	if s.offsetSet || isPositiveFinite32(s.SplitOffset) {
+		firstSize = nonNegFinite32(s.SplitOffset)
 	} else {
 		firstSize = s.rawRatio() * avail
 	}
@@ -258,10 +262,11 @@ func (s *SplitContainer) SetSplitRatio(ratio float32) bool {
 		px := clampf(ratio*avail, minFirst, max(minFirst, avail-minSecond))
 		ratio = clampf(px/avail, 0, 1)
 	}
-	changed := math.Abs(float64(ratio-prev)) > 1e-5 || !s.ratioSet || s.SplitOffset != 0
+	changed := math.Abs(float64(ratio-prev)) > 1e-5 || !s.ratioSet || s.offsetSet || s.SplitOffset != 0
 	s.SplitRatio = ratio
 	s.SplitOffset = 0
 	s.ratioSet = true
+	s.offsetSet = false
 	if s.bounds.Size.Width > 0 && s.bounds.Size.Height > 0 {
 		th := s.resolvedTheme()
 		s.layout(s.bounds, &th)
@@ -283,21 +288,21 @@ func (s *SplitContainer) SetSplitOffset(offset float32) bool {
 	}
 	prevRatio := s.EffectiveRatio()
 	prevOffset := s.SplitOffset
+	wasOffset := s.offsetSet
 	avail, minFirst, minSecond, _ := s.mainAvail()
 	if avail > 0 {
 		offset = clampf(offset, minFirst, max(minFirst, avail-minSecond))
 		s.SplitRatio = clampf(offset/avail, 0, 1)
 		s.ratioSet = true
-	} else if math.IsInf(float64(offset), 1) {
-		return false
 	}
 	s.SplitOffset = offset
+	s.offsetSet = true
 	if s.bounds.Size.Width > 0 && s.bounds.Size.Height > 0 {
 		th := s.resolvedTheme()
 		s.layout(s.bounds, &th)
 	}
 	nextRatio := s.EffectiveRatio()
-	changed := math.Abs(float64(nextRatio-prevRatio)) > 1e-5 || math.Abs(float64(offset-prevOffset)) > 1e-4
+	changed := math.Abs(float64(nextRatio-prevRatio)) > 1e-5 || math.Abs(float64(offset-prevOffset)) > 1e-4 || !wasOffset
 	if changed && s.OnSplitChanged != nil {
 		s.OnSplitChanged(nextRatio)
 	}
@@ -311,7 +316,7 @@ func (s *SplitContainer) StepSplit(delta float32) bool {
 	}
 	cur := s.EffectiveRatio()
 	next := clampf(cur+delta*defaultSplitKeyStep, 0, 1)
-	if isPositiveFinite32(s.SplitOffset) {
+	if s.offsetSet || isPositiveFinite32(s.SplitOffset) {
 		avail, _, _, _ := s.mainAvail()
 		if avail > 0 {
 			return s.SetSplitOffset(next * avail)
@@ -328,8 +333,11 @@ func (s *SplitContainer) resolvedTheme() Theme {
 }
 
 func (s *SplitContainer) childClipBounds() (core.Bounds, float32, bool) {
-	if !s.ClipContents || s.bounds.Size.Width <= 0 || s.bounds.Size.Height <= 0 {
+	if !s.ClipContents {
 		return core.Bounds{}, 0, false
+	}
+	if s.bounds.Size.Width <= 0 || s.bounds.Size.Height <= 0 {
+		return core.Bounds{}, 0, true
 	}
 	var r float32
 	if s.CornerRadius > 0 {
@@ -379,7 +387,7 @@ func (s *SplitContainer) updateDrag(local core.Point) bool {
 		pos = float32(local.X) - float32(s.innerBounds.Origin.X) - s.dragGrabOffset
 	}
 	clamped := clampf(pos, minFirst, max(minFirst, avail-minSecond))
-	if isPositiveFinite32(s.SplitOffset) {
+	if s.offsetSet || isPositiveFinite32(s.SplitOffset) {
 		return s.SetSplitOffset(clamped)
 	}
 	return s.SetSplitRatio(clamped / avail)
@@ -491,8 +499,8 @@ func (s *SplitContainer) layout(bounds core.Bounds, theme *Theme) {
 
 	avail, minFirst, minSecond, grabW := s.mainAvail()
 	var firstSize float32
-	if isPositiveFinite32(s.SplitOffset) {
-		firstSize = s.SplitOffset
+	if s.offsetSet || isPositiveFinite32(s.SplitOffset) {
+		firstSize = nonNegFinite32(s.SplitOffset)
 	} else {
 		firstSize = s.rawRatio() * avail
 	}
@@ -596,12 +604,12 @@ func (s *SplitContainer) draw(d *core.Drawing, theme *Theme, state WidgetState) 
 		}
 		if visibleColor(gripCol) {
 			if s.Orientation == SplitVertical {
-				barW := min(28, max(8, gw*0.25))
-				barH := min(2, max(1, gh*0.25))
+				barW := min(gw, min(28, max(8, gw*0.25)))
+				barH := min(gh, min(2, max(1, gh*0.25)))
 				d.SetFillColor(gripCol).FillPath(rectPath(gx+(gw-barW)/2, gy+(gh-barH)/2, barW, barH, barH/2), core.NonZero)
 			} else {
-				barW := min(2, max(1, gw*0.25))
-				barH := min(28, max(8, gh*0.25))
+				barW := min(gw, min(2, max(1, gw*0.25)))
+				barH := min(gh, min(28, max(8, gh*0.25)))
 				d.SetFillColor(gripCol).FillPath(rectPath(gx+(gw-barW)/2, gy+(gh-barH)/2, barW, barH, barW/2), core.NonZero)
 			}
 		}

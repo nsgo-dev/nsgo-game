@@ -814,6 +814,9 @@ func (r *Root) collectWidgetBackdrops(
 	childHasClip := hasClip
 	if cl, ok := w.(childClipper); ok {
 		if cb, _, want := cl.childClipBounds(); want {
+			if cb.Size.Width <= 0 || cb.Size.Height <= 0 {
+				return dst
+			}
 			mapped := mat.mapAABB(cb)
 			if childHasClip {
 				inter, ok := intersectBounds(childClip, mapped)

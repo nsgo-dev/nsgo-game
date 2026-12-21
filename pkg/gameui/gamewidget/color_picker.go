@@ -198,9 +198,6 @@ func (cp *ColorPicker) SetColor(c core.Color) bool {
 		return false
 	}
 	cp.syncFromColor()
-	if c == 0 {
-		c = core.RGBA(0x000000, 0)
-	}
 	if !cp.ShowAlpha {
 		c = c | 0xff
 	}
@@ -230,9 +227,11 @@ func (cp *ColorPicker) SetHSV(h, s, v, a float32) bool {
 		return false
 	}
 	cp.syncFromColor()
-	h = float32(math.Mod(float64(h), 360))
-	if h < 0 {
-		h += 360
+	if h < 0 || h > 360 {
+		h = float32(math.Mod(float64(h), 360))
+		if h < 0 {
+			h += 360
+		}
 	}
 	s = clampf(s, 0, 1)
 	v = clampf(v, 0, 1)
@@ -242,13 +241,14 @@ func (cp *ColorPicker) SetHSV(h, s, v, a float32) bool {
 		a = clampf(a, 0, 1)
 	}
 	prev := cp.Color
+	prevHue := cp.hue
 	next := hsvToColor(h, s, v, a)
 	cp.hue, cp.sat, cp.val, cp.alpha = h, s, v, a
 	cp.Color = next
 	cp.syncedColor = next
 	cp.hasSynced = true
 	if next == prev {
-		return false
+		return h != prevHue
 	}
 	if cp.OnChange != nil {
 		cp.OnChange(next)
@@ -502,6 +502,9 @@ func (cp *ColorPicker) cyclePart(dir int) {
 	if cp.ShowAlpha {
 		parts = append(parts, ColorPartAlpha)
 	}
+	if cp.IsShowHex() {
+		parts = append(parts, ColorPartHex)
+	}
 	if len(cp.Presets) > 0 {
 		parts = append(parts, ColorPartPresets)
 	}
@@ -543,6 +546,10 @@ func (cp *ColorPicker) adjustActive(dx, dy float32, fine bool) bool {
 				cp.SetActivePart(ColorPartAlpha)
 				return true
 			}
+			if cp.IsShowHex() {
+				cp.SetActivePart(ColorPartHex)
+				return true
+			}
 			if len(cp.Presets) > 0 {
 				cp.SetActivePart(ColorPartPresets)
 				return true
@@ -559,6 +566,30 @@ func (cp *ColorPicker) adjustActive(dx, dy float32, fine bool) bool {
 		}
 		if dy < 0 {
 			cp.SetActivePart(ColorPartHue)
+			return true
+		}
+		if dy > 0 {
+			if cp.IsShowHex() {
+				cp.SetActivePart(ColorPartHex)
+				return true
+			}
+			if len(cp.Presets) > 0 {
+				cp.SetActivePart(ColorPartPresets)
+				return true
+			}
+		}
+		return false
+	case ColorPartHex:
+		if !cp.IsShowHex() {
+			cp.SetActivePart(ColorPartSV)
+			return false
+		}
+		if dy < 0 {
+			if cp.ShowAlpha {
+				cp.SetActivePart(ColorPartAlpha)
+			} else {
+				cp.SetActivePart(ColorPartHue)
+			}
 			return true
 		}
 		if dy > 0 && len(cp.Presets) > 0 {
@@ -581,7 +612,9 @@ func (cp *ColorPicker) adjustActive(dx, dy float32, fine bool) bool {
 			return true
 		}
 		if dy < 0 {
-			if cp.ShowAlpha {
+			if cp.IsShowHex() {
+				cp.SetActivePart(ColorPartHex)
+			} else if cp.ShowAlpha {
 				cp.SetActivePart(ColorPartAlpha)
 			} else {
 				cp.SetActivePart(ColorPartHue)
@@ -600,7 +633,13 @@ func (cp *ColorPicker) handleKeyDown(ev core.KeyEvent) bool {
 		return false
 	}
 	key := strings.ToLower(strings.TrimSpace(ev.Key))
+	if ev.Key == " " {
+		key = "space"
+	}
 	if cp.editingHex {
+		if key == "tab" {
+			return false
+		}
 		switch key {
 		case "enter", "return":
 			cp.commitHexEdit()
@@ -627,7 +666,7 @@ func (cp *ColorPicker) handleKeyDown(ev core.KeyEvent) bool {
 				return true
 			}
 		}
-		return false
+		return true
 	}
 
 	fine := ev.Modifiers.Shift
@@ -641,6 +680,11 @@ func (cp *ColorPicker) handleKeyDown(ev core.KeyEvent) bool {
 	case "down", "arrowdown":
 		return cp.adjustActive(0, 1, fine)
 	case "enter", "return", "space", " ":
+		if cp.activePart == ColorPartHex && cp.IsShowHex() {
+			cp.editingHex = true
+			cp.hexBuf = cp.Hex()
+			return true
+		}
 		cp.cyclePart(1)
 		return true
 	case "escape", "esc":
@@ -730,7 +774,21 @@ func (cp *ColorPicker) layout(bounds core.Bounds, theme *Theme) {
 	if presetH > 0 {
 		extraH += gap + presetH
 	}
-	svH := max(24, ih-extraH)
+	svH := ih - extraH
+	if svH < 24 {
+		// Scale down auxiliary bands proportionally so controls never overflow cp.bounds.
+		minSV := min(float32(24), ih*0.4)
+		rem := max(0, ih-minSV)
+		if extraH > 0 {
+			scale := min(float32(1), rem/extraH)
+			gap *= scale
+			barH *= scale
+			hexH *= scale
+			presetH *= scale
+			extraH *= scale
+		}
+		svH = max(0, ih-extraH)
+	}
 	if svH > ih {
 		svH = ih
 	}
@@ -812,6 +870,8 @@ func drawCheckerboard(d *core.Drawing, b core.Bounds, cell float32) {
 }
 
 func (cp *ColorPicker) draw(d *core.Drawing, theme *Theme, state WidgetState) {
+	th := resolveTheme(theme)
+	theme = &th
 	cp.syncFromColor()
 	b := cp.bounds
 	w, h := float32(b.Size.Width), float32(b.Size.Height)
@@ -847,6 +907,10 @@ func (cp *ColorPicker) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 			}
 		}
 	}
+
+	d.Save()
+	d.ClipPath(rectPath(x, y, w, h, radius), core.NonZero)
+	defer d.Restore()
 
 	// 1. Saturation-Value 2D square.
 	if cp.svRect.Size.Width > 0 && cp.svRect.Size.Height > 0 {
@@ -1034,6 +1098,7 @@ type ColorButton struct {
 	bounds       core.Bounds
 	swatchBounds core.Bounds
 	open         bool
+	colorSet     bool
 	picker       *ColorPicker
 	attachedRoot *Root
 }
@@ -1043,7 +1108,7 @@ func NewColorButton(initial core.Color) *ColorButton {
 	if initial == 0 {
 		initial = core.RGB(0xffffff)
 	}
-	return &ColorButton{Color: initial}
+	return &ColorButton{Color: initial, colorSet: true}
 }
 
 // Bounds returns the color button's laid-out rectangle.
@@ -1090,7 +1155,7 @@ func (cb *ColorButton) Picker() *ColorPicker {
 
 func (cb *ColorButton) effectiveColor() core.Color {
 	c := cb.Color
-	if c == 0 {
+	if !cb.colorSet && c == 0 {
 		c = core.RGB(0xffffff)
 	}
 	if !cb.ShowAlpha {
@@ -1106,10 +1171,16 @@ func (cb *ColorButton) syncPicker() {
 	cb.picker.ShowAlpha = cb.ShowAlpha
 	cb.picker.ShowHex = Bool(true)
 	cb.picker.Presets = cb.Presets
-	cb.picker.Color = cb.effectiveColor()
+	cb.picker.Disabled = cb.Disabled
+	eff := cb.effectiveColor()
+	cb.picker.Color = eff
+	if cb.colorSet && cb.ShowAlpha && eff == 0 {
+		cb.picker.hasSynced = true
+	}
 	cb.picker.syncFromColor()
 	cb.picker.OnChange = func(c core.Color) {
 		cb.Color = c
+		cb.colorSet = true
 		if cb.OnChange != nil {
 			cb.OnChange(c)
 		}
@@ -1124,13 +1195,20 @@ func (cb *ColorButton) SetColor(c core.Color) bool {
 	if !cb.ShowAlpha {
 		c = c | 0xff
 	}
-	if cb.Color == c {
-		return false
-	}
+	prev := cb.effectiveColor()
+	wasSet := cb.colorSet || cb.Color != 0
 	cb.Color = c
+	cb.colorSet = true
 	if cb.picker != nil {
+		cb.picker.ShowAlpha = cb.ShowAlpha
 		cb.picker.Color = c
+		if cb.ShowAlpha && c == 0 {
+			cb.picker.hasSynced = true
+		}
 		cb.picker.syncFromColor()
+	}
+	if wasSet && prev == c {
+		return false
 	}
 	if cb.OnChange != nil {
 		cb.OnChange(c)
@@ -1252,6 +1330,8 @@ func (cb *ColorButton) layout(bounds core.Bounds, theme *Theme) {
 }
 
 func (cb *ColorButton) draw(d *core.Drawing, theme *Theme, state WidgetState) {
+	th := resolveTheme(theme)
+	theme = &th
 	rect := cb.bounds
 	w, h := float32(rect.Size.Width), float32(rect.Size.Height)
 	if w <= 0 || h <= 0 {

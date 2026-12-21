@@ -82,14 +82,17 @@ func (v Viewport) effectiveVirtualSize() (vw, vh float32) {
 func (v Viewport) expandLayout() (scale, outW, outH float32, ok bool) {
 	winW, winH := float64(v.WindowWidth), float64(v.WindowHeight)
 	virW, virH := float64(v.VirtualWidth), float64(v.VirtualHeight)
+	if math.IsNaN(winW) || math.IsInf(winW, 0) || winW <= 0 ||
+		math.IsNaN(winH) || math.IsInf(winH, 0) || winH <= 0 ||
+		math.IsNaN(virW) || math.IsInf(virW, 0) ||
+		math.IsNaN(virH) || math.IsInf(virH, 0) {
+		return 0, 0, 0, false
+	}
 	if virW <= 0 {
 		virW = winW
 	}
 	if virH <= 0 {
 		virH = winH
-	}
-	if winW <= 0 || winH <= 0 || virW <= 0 || virH <= 0 {
-		return 0, 0, 0, false
 	}
 	sx := winW / virW
 	sy := winH / virH
@@ -105,7 +108,11 @@ func (v Viewport) expandLayout() (scale, outW, outH float32, ok bool) {
 		s = sx
 		w, h = virW, virH
 	}
-	return float32(s), float32(w), float32(h), true
+	fs, fw, fh := float32(s), float32(w), float32(h)
+	if !isPositiveFinite32(fs) || !isPositiveFinite32(fw) || !isPositiveFinite32(fh) {
+		return 0, 0, 0, false
+	}
+	return fs, fw, fh, true
 }
 
 // VirtualBounds returns the layout rectangle in virtual coordinates: (0, 0, VirtualWidth, VirtualHeight),

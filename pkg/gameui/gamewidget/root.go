@@ -3,6 +3,7 @@ package gamewidget
 import (
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -440,7 +441,7 @@ type childClipper interface {
 }
 
 func pointInClipBounds(b core.Bounds, cornerRadius float32, p core.Point) bool {
-	if !b.Contains(p) {
+	if b.Size.Width <= 0 || b.Size.Height <= 0 || !b.Contains(p) {
 		return false
 	}
 	r := cornerRadius
@@ -520,6 +521,15 @@ func (r *Root) drawWidget(d *core.Drawing, w Widget, theme *Theme, parentAlpha f
 	childTheme := theme
 	if cl, ok := w.(childClipper); ok {
 		if cb, cr, want := cl.childClipBounds(); want {
+			if cb.Size.Width <= 0 || cb.Size.Height <= 0 {
+				if ov, ok := w.(overlayDrawer); ok {
+					ov.drawOverlay(d, theme, state)
+				}
+				if saved {
+					d.Restore()
+				}
+				return
+			}
 			d.Save()
 			d.ClipPath(rectPath(float32(cb.Origin.X), float32(cb.Origin.Y), float32(cb.Size.Width), float32(cb.Size.Height), cr), core.NonZero)
 			clipped = true
@@ -629,7 +639,15 @@ func (r *Root) popupOpen() bool {
 }
 
 func (r *Root) colorPopupOpen() bool {
-	return r != nil && r.colorPopup != nil && r.colorPopup.open
+	if r == nil || r.colorPopup == nil || !r.colorPopup.open {
+		return false
+	}
+	cb := r.colorPopup
+	if r.Child == nil || cb.Hidden || cb.Disabled || !widgetContainsTarget(r.Child, cb) {
+		r.closeColorPopup()
+		return false
+	}
+	return true
 }
 
 func (r *Root) openColorPopup(cb *ColorButton) {
@@ -665,7 +683,7 @@ func (r *Root) closeColorPopup() {
 		cb.picker.cancelHexEdit()
 	}
 	cb.open = false
-	if r.Child != nil {
+	if r.Child != nil && cb.focusable() && r.isInFocusables(cb) {
 		r.SetFocus(cb)
 	}
 }
@@ -688,6 +706,12 @@ func (r *Root) layoutColorPopup(bounds core.Bounds, d *core.Drawing) {
 	}
 	anchor := r.widgetWindowBounds(r.colorPopup.Bounds())
 	bx, by, bw, bh := sanitizeBounds(bounds)
+	if bw > 0 && pw > bw {
+		pw = bw
+	}
+	if bh > 0 && ph > bh {
+		ph = bh
+	}
 	px := float32(anchor.Origin.X)
 	py := float32(anchor.Origin.Y) + float32(anchor.Size.Height) + 4
 	if bh > 0 && py+ph > by+bh {
@@ -734,6 +758,7 @@ func (r *Root) openLocalPopup(menu Menu, opts MenuOptions, owner Widget, onSelec
 		return nil
 	}
 	r.closeLocalPopup()
+	r.closeColorPopup()
 	r.DismissTooltip()
 	r.CancelDrag()
 	r.clearPointerState()
@@ -834,6 +859,12 @@ func (r *Root) OnContextMenu(p core.Point) bool {
 			return true
 		}
 		r.closeLocalPopup()
+	}
+	if r.colorPopupOpen() {
+		if r.colorPopupBounds.Contains(p) {
+			return true
+		}
+		r.closeColorPopup()
 	}
 	vp, ok := r.mapPoint(p)
 	if !ok {
@@ -1281,6 +1312,22 @@ func (r *Root) handleTabAction(action NavAction) bool {
 	}
 }
 
+func (r *Root) isFocusedTextOrInlineEdit() bool {
+	if r == nil || r.focused == nil {
+		return false
+	}
+	if _, isText := r.focused.(textInputWidget); isText {
+		return true
+	}
+	if sb, ok := r.focused.(*SpinBox); ok && sb.editing {
+		return true
+	}
+	if cp, ok := r.focused.(*ColorPicker); ok && cp.editingHex {
+		return true
+	}
+	return false
+}
+
 func (r *Root) notifyFocusChange(prev, next Widget) {
 	if prev == next {
 		return
@@ -1289,10 +1336,10 @@ func (r *Root) notifyFocusChange(prev, next Widget) {
 		prevTF.textFieldState().composition = core.Composition{}
 		prevTF.fireBlur()
 	}
-	if prevSpin, ok := prev.(*SpinBox); ok && prevSpin.editing {
+	if prevSpin, ok := prev.(*SpinBox); ok && prevSpin.editing && !prevSpin.Disabled {
 		prevSpin.commitEdit()
 	}
-	if prevCP, ok := prev.(*ColorPicker); ok && prevCP.editingHex {
+	if prevCP, ok := prev.(*ColorPicker); ok && prevCP.editingHex && !prevCP.Disabled {
 		prevCP.commitHexEdit()
 	}
 	if nextTF, ok := next.(textInputWidget); ok {
@@ -1356,6 +1403,9 @@ func (r *Root) syncFocusables() {
 		}
 		if rw, ok := w.(rootAttachWidget); ok {
 			rw.attachMenuRoot(r)
+		}
+		if cb, ok := w.(*ColorButton); ok && cb.open && !cb.Disabled && !cb.Hidden && r.colorPopup == nil {
+			r.colorPopup = cb
 		}
 		if widgetFocusOrder(w) > 0 {
 			hasExplicitOrder = true
@@ -1830,7 +1880,7 @@ func activateWidget(w Widget) bool {
 		}
 		if v.IsEditable() {
 			v.editing = true
-			v.editBuf = ""
+			v.editBuf = strconv.FormatFloat(v.clampedValue(), 'f', v.effectivePrecision(), 64)
 			return true
 		}
 		return false
@@ -2104,8 +2154,6 @@ func (r *Root) OnKeyDown(ev core.KeyEvent) bool {
 			switch w := r.focused.(type) {
 			case *Slider:
 				return r.Adjust(-1)
-			case *SpinBox:
-				return r.Adjust(-1)
 			case *SplitContainer:
 				if w.Orientation == SplitHorizontal && w.IsDraggable() {
 					return w.StepSplit(-1)
@@ -2120,8 +2168,6 @@ func (r *Root) OnKeyDown(ev core.KeyEvent) bool {
 		if r.hasFocus {
 			switch w := r.focused.(type) {
 			case *Slider:
-				return r.Adjust(1)
-			case *SpinBox:
 				return r.Adjust(1)
 			case *SplitContainer:
 				if w.Orientation == SplitHorizontal && w.IsDraggable() {
@@ -2241,7 +2287,7 @@ func clearListHover(w Widget) {
 		rl.setHoveredLink(-1)
 	}
 	if tr, ok := w.(*Tree); ok {
-		tr.hoveredRow = -1
+		tr.setHoveredRow(-1)
 	}
 	if sb, ok := w.(*SpinBox); ok {
 		sb.hoveredPart = spinPartNone
@@ -2256,8 +2302,7 @@ func clearListPress(w Widget) {
 		rl.pressedLinkOne = 0
 	}
 	if tr, ok := w.(*Tree); ok {
-		tr.pressedRow = -1
-		tr.pressedDis = false
+		tr.clearPressedRow()
 	}
 	if sb, ok := w.(*SpinBox); ok {
 		sb.pressedPart = spinPartNone
@@ -2634,7 +2679,7 @@ func (r *Root) OnPointerMove(p core.Point) bool {
 	}
 	if tr, isTree := hit.(*Tree); isTree {
 		idx, _ := tr.rowIndexAt(localPt)
-		tr.hoveredRow = idx
+		tr.setHoveredRow(idx)
 	}
 	if sb, isSpin := hit.(*SpinBox); isSpin {
 		sb.handlePointerMove(localPt)
@@ -2714,7 +2759,7 @@ func (r *Root) OnPointerDown(p core.Point) bool {
 		r.hovered = nil
 		r.pressed = nil
 		r.dragging = nil
-		if _, isText := r.focused.(textInputWidget); isText {
+		if r.isFocusedTextOrInlineEdit() {
 			r.ClearFocus()
 		}
 		return false
@@ -2776,7 +2821,7 @@ func (r *Root) OnPointerDown(p core.Point) bool {
 	r.pressed = hit
 	r.dragging = nil
 	if hit == nil {
-		if _, isText := r.focused.(textInputWidget); isText {
+		if r.isFocusedTextOrInlineEdit() {
 			r.ClearFocus()
 		}
 		return sc != nil && EffectivePointerFilter(sc) != PointerPass
@@ -3221,7 +3266,7 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 	}
 	if tr, isTree := hit.(*Tree); isTree {
 		idx, _ := tr.rowIndexAt(localPt)
-		tr.hoveredRow = idx
+		tr.setHoveredRow(idx)
 	}
 	if sb, isSpin := hit.(*SpinBox); isSpin {
 		sb.handlePointerMove(localPt)
@@ -3312,7 +3357,7 @@ func (r *Root) OnPress(ev core.PressEvent) bool {
 	}
 	vp, ok := r.mapPoint(ev.Position)
 	if !ok {
-		if _, isText := r.focused.(textInputWidget); isText {
+		if r.isFocusedTextOrInlineEdit() {
 			r.ClearFocus()
 		}
 		return false
@@ -3352,7 +3397,7 @@ func (r *Root) OnPress(ev core.PressEvent) bool {
 		localPt = scLocal
 	}
 	if hit == nil {
-		if _, isText := r.focused.(textInputWidget); isText {
+		if r.isFocusedTextOrInlineEdit() {
 			r.ClearFocus()
 		}
 		if len(pass) > 0 {
