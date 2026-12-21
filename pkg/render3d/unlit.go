@@ -745,7 +745,7 @@ func newGPUUnlitMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDefa
 
 // UploadGLTFUnlitMaterial extracts a KHR_materials_unlit material from doc.Materials[matIndex], decodes and uploads its baseColorTexture as an sRGB [GPUTexture] with a sampler converted by [SamplerOptionsFromGLTF] (the glTF default sampler when the texture names none), and creates a scope-owned [GPUUnlitMaterial]. Without a baseColorTexture the material binds the fallbacks of defaults.
 //
-// opts applies as in [UploadGLTFMaterials]: Label prefixes the debug labels, Mipmaps forces mipmaps, DisableMipmaps turns them off, mipmaps are otherwise generated when the sampler's minFilter is mipmapped or unset, and MaxMipLevels, MaxAnisotropy and Retained carry over. The decoded texture and created sampler are owned by the returned material and closed with it.
+// opts applies as in [UploadGLTFMaterials]: Label prefixes the debug labels, Mipmaps forces mipmaps, DisableMipmaps turns them off, mipmaps are otherwise generated when the sampler's minFilter is mipmapped or unset, and MaxMipLevels, MaxAnisotropy and Retained carry over. The mip chain of an alphaMode MASK material's texture preserves alpha-tested coverage ([MaskCoverageCutoff]). The decoded texture and created sampler are owned by the returned material and closed with it.
 //
 // A baseColorTexture whose image comes from KHR_texture_basisu (KTX2) uploads through [LoadKTX2] in sRGB. A baseColorTexture with no supported image source (for example an unsupported texture extension with no core source) returns an error wrapping [ErrInvalidUnlitMaterial] instead of silently drawing white.
 func UploadGLTFUnlitMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDefaults, doc *gltf.Document, matIndex int, opts GLTFMaterialUpload) (*GPUUnlitMaterial, error) {
@@ -821,11 +821,12 @@ func UploadGLTFUnlitMaterial(cx *core.Scope, dev *gpu.Device, defaults *Material
 			return nil, fmt.Errorf("%w: decode baseColorTexture image %d: %w", ErrInvalidUnlitMaterial, imgIdx, err)
 		}
 		tex, err = UploadTexture(cx, dev, img, TextureUpload{
-			Label:        label + " baseColor",
-			SRGB:         true,
-			Mipmaps:      !opts.DisableMipmaps && (opts.Mipmaps || wantMipmaps),
-			MaxMipLevels: opts.MaxMipLevels,
-			Retained:     opts.Retained,
+			Label:               label + " baseColor",
+			SRGB:                true,
+			Mipmaps:             !opts.DisableMipmaps && (opts.Mipmaps || wantMipmaps),
+			MaxMipLevels:        opts.MaxMipLevels,
+			Retained:            opts.Retained,
+			AlphaCoverageCutoff: MaskCoverageCutoff(baseMat.AlphaMode, baseMat.AlphaCutoff, baseMat.BaseColorFactor[3]),
 		})
 		if err != nil {
 			return nil, err

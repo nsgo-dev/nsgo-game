@@ -584,7 +584,7 @@ func (r *Renderer) prepareSSRRoughnessGroups() error {
 		if err != nil {
 			return fmt.Errorf("scenemodel: ssr roughness sampler %s: %w", mat.roughSrc.Name, err)
 		}
-		st, err := r.acquireTexture("ssr", mat.roughSrc, false, false)
+		st, err := r.acquireTexture("ssr", mat.roughSrc, false, 0, false)
 		if err != nil {
 			r.releaseSampler(ss)
 			return err

@@ -78,7 +78,7 @@ func (r *Renderer) setupHandleBillboards(slot uint32, b *Built) error {
 		label := fmt.Sprintf("%s.sprite3d.%d.%d", r.label, slot, i)
 		gs := gpuSprite3D{src: s}
 		var err error
-		if gs.tex, err = r.uploadTextureSync(label+".tex", s.Texture, true); err != nil {
+		if gs.tex, err = r.uploadTextureSync(label+".tex", s.Texture, true, 0); err != nil {
 			return fmt.Errorf("scenemodel: object %q sprite3d texture: %w", s.Object, err)
 		}
 		sopts := s.Texture.Sampler

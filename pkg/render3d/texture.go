@@ -313,6 +313,8 @@ type TextureUpload struct {
 	GPUMipmaps bool
 	// MaxMipLevels caps the mipmap chain when Mipmaps or GPUMipmaps is true; zero generates the full chain down to 1x1.
 	MaxMipLevels uint32
+	// AlphaCoverageCutoff, for a mipmapped RGBA8 texture that is alpha-tested at this cutoff (the base color of an [AlphaMask] material, see [MaskCoverageCutoff]), scales the alpha of every box-filtered mip level so the share of its linearly filtered alpha that reaches the cutoff matches the base level's, so thin cutout features such as leaves, fences and hair cards do not thin out and vanish with distance. RGB is unaffected. Zero, a value outside (0, 1], a texture without mipmaps or an RG8 or R8 texture keeps the plain box filter, byte for byte. [UploadTexturePixels] and [GPUTexture.UpdatePixels] build such a chain on the CPU even when GPUMipmaps is set, since GPU mipmap generation cannot rescale alpha; [GPUTexture.UpdateRegion], [GPUTexture.GenerateMipmaps] and the levels given to [UploadTextureMips] do not apply it.
+	AlphaCoverageCutoff float32
 	// Retained keeps a CPU copy of the texture and its uploaded mip levels so NSGo recreates them after a device loss (see [gpu.TextureDesc].Retained). When GPUMipmaps generates levels > 0 on the GPU without uploading them, only mip 0 is replayed on restore; call [GPUTexture.GenerateMipmaps] after restore or use CPU Mipmaps for automatic full-chain replay.
 	Retained bool
 	// Projector keeps a CPU copy of the base level (refreshed by [GPUTexture.UpdatePixels] and [GPUTexture.UpdateRegion]) so the texture can be a spot or point light cookie ([SpotLight.Projector], [PointLight.Projector], [ClusterLight.Projector]): the cookie atlas resamples it on the CPU, and [EvaluateSpotCookie] / [EvaluatePointCookie] sample it. A projector texture uploaded without it is refused by light validation, and so is a float texture uploaded with it. Leave it false for every other texture so it does not hold a second copy of its pixels.
@@ -338,6 +340,8 @@ type GPUTexture struct {
 	retained   bool
 	nonOwning  bool
 	mipGen     *mipDownsampler
+	// coverageCutoff is the [TextureUpload.AlphaCoverageCutoff] its CPU mip chain is built with.
+	coverageCutoff float32
 }
 
 // UploadTexture converts img to straight alpha at opts.Precision (RGBA8 unless it is above [TexturePrecision8] and img is a 16-bit image or a [*FloatImage]) and uploads it to dev, scoped to cx. An invalid image or precision returns an error wrapping [ErrInvalidTexture] before anything is created; a device error (such as [gpu.ErrDeviceLost] or dimensions over [gpu.Limits].MaxTextureDimension2D) is returned as the [gpu.Error] NSGo reports.
@@ -349,7 +353,7 @@ func UploadTexture(cx *core.Scope, dev *gpu.Device, img image.Image, opts Textur
 	return UploadTexturePixels(cx, dev, buf, opts)
 }
 
-// UploadTexturePixels validates buf and uploads it to dev as a sampled 2D texture, scoped to cx. When opts.GPUMipmaps is true and dev supports [gpu.Features].MipmapGeneration, only mip 0 is uploaded and levels 1..MipLevels-1 are generated via [gpu.Device.GenerateMipmaps]; otherwise, when opts.Mipmaps or opts.GPUMipmaps is true, every level of the mipmap chain is generated on the CPU (in linear light for sRGB textures, in float for float textures) and uploaded with [gpu.Device.WriteTextureMip]. A float buffer whose format dev lacks ([gpu.Device.SupportsFormat]) is converted to [gpu.FormatRGBA16Float], or to RGBA8 on a device without that, and [GPUTexture.RequestedFormat] reports the format it asked for.
+// UploadTexturePixels validates buf and uploads it to dev as a sampled 2D texture, scoped to cx. When opts.GPUMipmaps is true, opts.AlphaCoverageCutoff is unset and dev supports [gpu.Features].MipmapGeneration, only mip 0 is uploaded and levels 1..MipLevels-1 are generated via [gpu.Device.GenerateMipmaps]; otherwise, when opts.Mipmaps or opts.GPUMipmaps is true, every level of the mipmap chain is generated on the CPU (in linear light for sRGB textures, in float for float textures, with alpha coverage preserved when opts.AlphaCoverageCutoff is set) and uploaded with [gpu.Device.WriteTextureMip]. A float buffer whose format dev lacks ([gpu.Device.SupportsFormat]) is converted to [gpu.FormatRGBA16Float], or to RGBA8 on a device without that, and [GPUTexture.RequestedFormat] reports the format it asked for.
 func UploadTexturePixels(cx *core.Scope, dev *gpu.Device, buf PixelBuffer, opts TextureUpload) (*GPUTexture, error) {
 	if err := buf.Validate(); err != nil {
 		return nil, err
@@ -395,22 +399,23 @@ func UploadTexturePixels(cx *core.Scope, dev *gpu.Device, buf PixelBuffer, opts 
 		return nil, err
 	}
 	gpuMips := opts.GPUMipmaps && mipLevels > 1
-	if err := uploadTextureWithOptions(dev, tex, buf, format, mipLevels, gpuMips); err != nil {
+	if err := uploadTextureWithOptions(dev, tex, buf, format, mipLevels, gpuMips, opts.AlphaCoverageCutoff); err != nil {
 		_ = tex.Close()
 		return nil, err
 	}
 	gt := &GPUTexture{
-		tex:        tex,
-		cx:         cx,
-		width:      w,
-		height:     h,
-		mipLevels:  mipLevels,
-		layers:     1,
-		format:     format,
-		requested:  requested,
-		label:      label,
-		gpuMipmaps: gpuMips,
-		retained:   opts.Retained,
+		tex:            tex,
+		cx:             cx,
+		width:          w,
+		height:         h,
+		mipLevels:      mipLevels,
+		layers:         1,
+		format:         format,
+		requested:      requested,
+		label:          label,
+		gpuMipmaps:     gpuMips,
+		retained:       opts.Retained,
+		coverageCutoff: opts.AlphaCoverageCutoff,
 	}
 	if opts.Projector {
 		gt.cpuPixels = copyTightPixels(nil, buf, format)
@@ -607,7 +612,7 @@ func (t *GPUTexture) UpdatePixels(dev *gpu.Device, buf PixelBuffer) error {
 	if dev == nil || dev.IsLost() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil or lost device"}
 	}
-	if err := uploadTextureWithOptions(dev, t.tex, buf, t.format, t.mipLevels, t.gpuMipmaps); err != nil {
+	if err := uploadTextureWithOptions(dev, t.tex, buf, t.format, t.mipLevels, t.gpuMipmaps, t.coverageCutoff); err != nil {
 		return err
 	}
 	if t.cpuPixels != nil {
@@ -1365,8 +1370,10 @@ func uploadTextureMip0(dev *gpu.Device, tex *gpu.Texture, buf PixelBuffer, forma
 	dev.WriteTextureMip(tex, 0, 0, buf.Pixels, uint32(stride))
 }
 
-func uploadTextureWithOptions(dev *gpu.Device, tex *gpu.Texture, buf PixelBuffer, format gpu.TextureFormat, mipLevels uint32, gpuMipmaps bool) error {
-	if mipLevels > 1 && gpuMipmaps && dev.Features().MipmapGeneration {
+func uploadTextureWithOptions(dev *gpu.Device, tex *gpu.Texture, buf PixelBuffer, format gpu.TextureFormat, mipLevels uint32, gpuMipmaps bool, coverageCutoff float32) error {
+	// GPU mipmap generation cannot rescale alpha, so a texture that preserves alpha coverage builds its chain on the CPU.
+	coverage := coverageCutoff > 0 && coverageCutoff <= 1 && pixelBytesPerPixel(format) == 4
+	if mipLevels > 1 && gpuMipmaps && !coverage && dev.Features().MipmapGeneration {
 		uploadTextureMip0(dev, tex, buf, format)
 		err := dev.GenerateMipmaps(tex)
 		if err == nil {
@@ -1376,7 +1383,7 @@ func uploadTextureWithOptions(dev *gpu.Device, tex *gpu.Texture, buf PixelBuffer
 			return err
 		}
 	}
-	uploadTextureLevels(dev, tex, buf, format, mipLevels)
+	uploadTextureLevels(dev, tex, buf, format, mipLevels, coverageCutoff)
 	return nil
 }
 
@@ -1397,7 +1404,7 @@ func copyRegionIntoTightPixels(dst []byte, dstWidth, x, y int, buf PixelBuffer, 
 	}
 }
 
-func uploadTextureLevels(dev *gpu.Device, tex *gpu.Texture, buf PixelBuffer, format gpu.TextureFormat, mipLevels uint32) {
+func uploadTextureLevels(dev *gpu.Device, tex *gpu.Texture, buf PixelBuffer, format gpu.TextureFormat, mipLevels uint32, coverageCutoff float32) {
 	if isFloatPixelFormat(buf.Format) && (buf.Format != format || mipLevels > 1) {
 		w, h := uint32(buf.Width), uint32(buf.Height)
 		bpp := uint32(pixelBytesPerPixel(format))
@@ -1443,6 +1450,14 @@ func uploadTextureLevels(dev *gpu.Device, tex *gpu.Texture, buf PixelBuffer, for
 	lvl1W, lvl1H := max(1, w>>1), max(1, h>>1)
 	bufAPtr, bufA := getMipScratch(lvl1W * lvl1H * bpp)
 	defer putMipScratch(bufAPtr)
+	// Coverage-scaled levels go to a third buffer, so each level still downsamples from the unscaled one above it.
+	cov, coverage := newAlphaCoverage(cur, w, h, bpp, coverageCutoff)
+	var scaled []byte
+	if coverage {
+		var scaledPtr *[]byte
+		scaledPtr, scaled = getMipScratch(lvl1W * lvl1H * bpp)
+		defer putMipScratch(scaledPtr)
+	}
 	var bufBPtr *[]byte
 	var bufB []byte
 	if mipLevels > 2 {
@@ -1464,7 +1479,11 @@ func uploadTextureLevels(dev *gpu.Device, tex *gpu.Texture, buf PixelBuffer, for
 		downsamplePixelsBoxInto(dst, cur, curW, curH, nextW, nextH, bpp, srgb)
 		cur = dst
 		curW, curH = nextW, nextH
-		dev.WriteTextureMip(tex, lvl, 0, cur, uint32(curW*bpp))
+		level := cur
+		if coverage {
+			level = cov.remap(scaled[:len(cur)], cur, curW, curH)
+		}
+		dev.WriteTextureMip(tex, lvl, 0, level, uint32(curW*bpp))
 	}
 }
 

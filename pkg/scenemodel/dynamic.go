@@ -115,12 +115,16 @@ type materialResKey struct {
 	// clearcoatMaps and clearcoatNormalScale keep materials differing only in clearcoat textures or coat normal scale apart.
 	clearcoatMaps        [clearcoatTexCount]textureResKey
 	clearcoatNormalScale uint32
+	// baseCoverage is the math.Float32bits of baseColorCoverage, keeping materials whose base color mips preserve alpha coverage at different cutoffs, or not at all, apart.
+	baseCoverage uint32
 }
 
 type textureResKey struct {
 	canonical textureKey
 	manualPtr *Texture
 	srgb      bool
+	// coverage is the math.Float32bits of the render3d.TextureUpload.AlphaCoverageCutoff the mip chain is built with (baseColorCoverage), zero for every texture but an alpha-tested base color.
+	coverage uint32
 }
 
 // The texture maps a material samples besides its base color, in the order of their bindings after base_tex and base_samp in the material bind group.
@@ -160,6 +164,7 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 		}
 	}
 	k.shaderHash = customShaderKeyHash(mat)
+	k.baseCoverage = math.Float32bits(baseColorCoverage(mat))
 	for i, t := range materialMaps(mat) {
 		if t != nil {
 			k.maps[i] = makeTextureResKey(t, materialMapSRGB[i])
@@ -229,6 +234,15 @@ func transThicknessTexture(m *Material) *Texture {
 		return nil
 	}
 	return m.ThicknessTexture
+}
+
+// baseColorCoverage returns the render3d.TextureUpload.AlphaCoverageCutoff m's base color texture uploads with: the texture alpha at which m's alpha test passes (render3d.MaskCoverageCutoff of its cutoff and base color alpha, as the shaders apply them) for an alpha-tested (render3d.AlphaMask) built-in material whose base color texture is mipmapped from a decoded image, and zero, the plain box-filtered mip chain, for every other material. A KTX2 container carries its own mip levels.
+func baseColorCoverage(m *Material) float32 {
+	t := m.BaseColorTexture
+	if t == nil || !t.Mipmaps || (t.KTX2 != nil && len(t.KTX2.Bytes) > 0) || m.Shader != nil || m.AlphaHash {
+		return 0
+	}
+	return render3d.MaskCoverageCutoff(m.AlphaMode, sanitizeAlphaCutoff(m.AlphaCutoff), min(max(m.BaseColor.W, 0), 1))
 }
 
 func makeTextureResKey(t *Texture, srgb bool) textureResKey {
@@ -1682,8 +1696,10 @@ func (r *Renderer) releaseSampler(ss *sharedSampler) {
 	}
 }
 
-func (r *Renderer) acquireTexture(obj string, t *Texture, srgb, allowAsync bool) (*sharedTexture, error) {
+// acquireTexture acquires t uploaded as sRGB color or linear data, with its mip chain preserving alpha coverage at coverage when it is above zero (see baseColorCoverage).
+func (r *Renderer) acquireTexture(obj string, t *Texture, srgb bool, coverage float32, allowAsync bool) (*sharedTexture, error) {
 	key := makeTextureResKey(t, srgb)
+	key.coverage = math.Float32bits(coverage)
 	if st, ok := r.textures[key]; ok && st.state != resFailed {
 		st.refs++
 		return st, nil
@@ -1696,7 +1712,7 @@ func (r *Renderer) acquireTexture(obj string, t *Texture, srgb, allowAsync bool)
 
 	// KTX2 containers upload synchronously: the Uploader queues decoded images only.
 	if !allowAsync || r.uploader == nil || t.KTX2 != nil {
-		gt, err := r.uploadTextureSync(r.label+" "+t.Name, t, srgb)
+		gt, err := r.uploadTextureSync(r.label+" "+t.Name, t, srgb, coverage)
 		if err != nil {
 			return nil, fmt.Errorf("scenemodel: object %q texture %s: %w", obj, t.Name, err)
 		}
@@ -1724,11 +1740,12 @@ func (r *Renderer) acquireTexture(obj string, t *Texture, srgb, allowAsync bool)
 			r.onTextureUploaded(st, gt, uploadErr)
 		},
 		render3d.TextureUpload{
-			Label:     r.label + " " + t.Name,
-			SRGB:      srgb,
-			Mipmaps:   t.Mipmaps,
-			Retained:  r.opts.Retained,
-			Precision: t.Precision,
+			Label:               r.label + " " + t.Name,
+			SRGB:                srgb,
+			Mipmaps:             t.Mipmaps,
+			Retained:            r.opts.Retained,
+			Precision:           t.Precision,
+			AlphaCoverageCutoff: coverage,
 		},
 	)
 
@@ -1740,8 +1757,8 @@ func (r *Renderer) acquireTexture(obj string, t *Texture, srgb, allowAsync bool)
 	return st, nil
 }
 
-// uploadTextureSync uploads t now: its encoded KTX2 container through render3d.LoadKTX2 when set, its decoded image through render3d.UploadTexture otherwise. srgb selects an sRGB GPU format, for base color and emissive textures.
-func (r *Renderer) uploadTextureSync(label string, t *Texture, srgb bool) (*render3d.GPUTexture, error) {
+// uploadTextureSync uploads t now: its encoded KTX2 container through render3d.LoadKTX2 when set, its decoded image through render3d.UploadTexture otherwise. srgb selects an sRGB GPU format, for base color and emissive textures, and coverage is the decoded image's render3d.TextureUpload.AlphaCoverageCutoff.
+func (r *Renderer) uploadTextureSync(label string, t *Texture, srgb bool, coverage float32) (*render3d.GPUTexture, error) {
 	if t.KTX2 != nil && len(t.KTX2.Bytes) > 0 {
 		cs := render3d.KTX2ColorSpaceLinear
 		if srgb {
@@ -1756,11 +1773,12 @@ func (r *Renderer) uploadTextureSync(label string, t *Texture, srgb bool) (*rend
 		return gt, err
 	}
 	return render3d.UploadTexture(nil, r.dev, t.Image, render3d.TextureUpload{
-		Label:     label,
-		SRGB:      srgb,
-		Mipmaps:   t.Mipmaps,
-		Retained:  r.opts.Retained,
-		Precision: t.Precision,
+		Label:               label,
+		SRGB:                srgb,
+		Mipmaps:             t.Mipmaps,
+		Retained:            r.opts.Retained,
+		Precision:           t.Precision,
+		AlphaCoverageCutoff: coverage,
 	})
 }
 
@@ -2052,7 +2070,7 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 
 	sm := &sharedMaterial{key: key, refs: 1}
 	if t := mat.BaseColorTexture; t != nil {
-		if sm.tex, sm.sampler, err = r.acquireMaterialTexture(obj, t, true, allowAsync); err != nil {
+		if sm.tex, sm.sampler, err = r.acquireMaterialTexture(obj, t, true, baseColorCoverage(mat), allowAsync); err != nil {
 			return 0, false, err
 		}
 	}
@@ -2061,20 +2079,20 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 			continue
 		}
 		mm := &sm.maps[i]
-		if mm.tex, mm.sampler, err = r.acquireMaterialTexture(obj, t, materialMapSRGB[i], allowAsync); err != nil {
+		if mm.tex, mm.sampler, err = r.acquireMaterialTexture(obj, t, materialMapSRGB[i], 0, allowAsync); err != nil {
 			r.releaseMaterialTextures(sm)
 			return 0, false, err
 		}
 	}
 
 	if t := transmissionTexture(mat); t != nil {
-		if sm.trans.tex, sm.trans.sampler, err = r.acquireMaterialTexture(obj, t, false, allowAsync); err != nil {
+		if sm.trans.tex, sm.trans.sampler, err = r.acquireMaterialTexture(obj, t, false, 0, allowAsync); err != nil {
 			r.releaseMaterialTextures(sm)
 			return 0, false, err
 		}
 	}
 	if t := transThicknessTexture(mat); t != nil {
-		if sm.thickness.tex, sm.thickness.sampler, err = r.acquireMaterialTexture(obj, t, false, allowAsync); err != nil {
+		if sm.thickness.tex, sm.thickness.sampler, err = r.acquireMaterialTexture(obj, t, false, 0, allowAsync); err != nil {
 			r.releaseMaterialTextures(sm)
 			return 0, false, err
 		}
@@ -2091,7 +2109,7 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 	}
 
 	if t := mat.OutlineWidthSource.Texture; t != nil && mat.HasOutline() && !r.opts.DisableOutlines {
-		if sm.outlineMap.tex, sm.outlineMap.sampler, err = r.acquireMaterialTexture(obj, t, false, allowAsync); err != nil {
+		if sm.outlineMap.tex, sm.outlineMap.sampler, err = r.acquireMaterialTexture(obj, t, false, 0, allowAsync); err != nil {
 			r.releaseNormalMap(sm.normal)
 			sm.normal = nil
 			r.releaseMaterialTextures(sm)
@@ -2274,13 +2292,13 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 	return slot, false, nil
 }
 
-// acquireMaterialTexture acquires t, uploaded as sRGB color or linear data, and its sampler for a material.
-func (r *Renderer) acquireMaterialTexture(obj string, t *Texture, srgb, allowAsync bool) (*sharedTexture, *sharedSampler, error) {
+// acquireMaterialTexture acquires t, uploaded as sRGB color or linear data with the alpha coverage cutoff coverage (see acquireTexture), and its sampler for a material.
+func (r *Renderer) acquireMaterialTexture(obj string, t *Texture, srgb bool, coverage float32, allowAsync bool) (*sharedTexture, *sharedSampler, error) {
 	ss, err := r.acquireSampler(t.Sampler)
 	if err != nil {
 		return nil, nil, fmt.Errorf("scenemodel: object %q texture %s sampler: %w", obj, t.Name, err)
 	}
-	st, err := r.acquireTexture(obj, t, srgb, allowAsync)
+	st, err := r.acquireTexture(obj, t, srgb, coverage, allowAsync)
 	if err != nil {
 		r.releaseSampler(ss)
 		return nil, nil, err
@@ -2427,7 +2445,7 @@ func (r *Renderer) acquireCustomMaterial(obj string, key materialResKey, mat *Ma
 		if err != nil {
 			return rollback(fmt.Errorf("scenemodel: object %q shader texture %s sampler: %w", obj, p.Name, err))
 		}
-		st, err := r.acquireTexture(obj, p.Texture, false, allowAsync)
+		st, err := r.acquireTexture(obj, p.Texture, false, 0, allowAsync)
 		if err != nil {
 			r.releaseSampler(ss)
 			return rollback(err)

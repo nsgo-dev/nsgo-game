@@ -518,7 +518,7 @@ func (r *Renderer) acquireNormalMap(obj string, mat *Material, allowAsync bool) 
 	var params [normalMapParamsSize]byte
 	label := r.label + ".normalmap"
 	if t, scale := mat.NormalTexture, effectiveNormalScale(mat.NormalScale); t != nil && scale != 0 {
-		if nm.tex, nm.sampler, err = r.acquireMaterialTexture(obj, t, false, allowAsync); err != nil {
+		if nm.tex, nm.sampler, err = r.acquireMaterialTexture(obj, t, false, 0, allowAsync); err != nil {
 			return nil, err
 		}
 		binary.LittleEndian.PutUint32(params[0:], math.Float32bits(scale))
@@ -526,7 +526,7 @@ func (r *Renderer) acquireNormalMap(obj string, mat *Material, allowAsync bool) 
 	}
 	if depth := effectiveHeightScale(mat); depth != 0 {
 		t := mat.HeightTexture
-		if nm.heightTex, nm.heightSampler, err = r.acquireMaterialTexture(obj, t, false, allowAsync); err != nil {
+		if nm.heightTex, nm.heightSampler, err = r.acquireMaterialTexture(obj, t, false, 0, allowAsync); err != nil {
 			r.releaseNormalMap(nm)
 			return nil, err
 		}

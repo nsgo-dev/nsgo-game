@@ -209,7 +209,7 @@ func (r *Renderer) setupHandlePointClouds(slot uint32, clouds []*PointCloudDrawa
 		var st *sharedTexture
 		var ss *sharedSampler
 		if pd.Material.BaseColorTexture != nil {
-			st, err = r.acquireTexture(pd.Object, pd.Material.BaseColorTexture, true, false)
+			st, err = r.acquireTexture(pd.Object, pd.Material.BaseColorTexture, true, 0, false)
 			if err != nil {
 				_ = gc.Close()
 				r.releaseHandlePointClouds(he)

@@ -613,7 +613,7 @@ func assertSameTexture(t *testing.T, dev *gpu.Device, sr *gpu.SoftwareRenderer, 
 	}
 }
 
-// TestUploaderTextureMatchesUploadTexture streams the images whose conversion used to differ from UploadTexture (a translucent *image.RGBA, a 16-bit image, a paletted image with transparency, an sRGB mip chain) and compares every mip level with UploadTexture's byte for byte.
+// TestUploaderTextureMatchesUploadTexture streams the images whose conversion used to differ from UploadTexture (a translucent *image.RGBA, a 16-bit image, a paletted image with transparency, an sRGB mip chain, an alpha-coverage-preserving mip chain) and compares every mip level with UploadTexture's byte for byte.
 func TestUploaderTextureMatchesUploadTexture(t *testing.T) {
 	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
 	t.Cleanup(sr.Close)
@@ -646,6 +646,7 @@ func TestUploaderTextureMatchesUploadTexture(t *testing.T) {
 		{"paletted", pal, render3d.TextureUpload{Mipmaps: true}},
 		{"srgb mipmapped", srgbPattern, render3d.TextureUpload{Label: "albedo", SRGB: true, Mipmaps: true}},
 		{"srgb capped mips", translucent, render3d.TextureUpload{SRGB: true, Mipmaps: true, MaxMipLevels: 2}},
+		{"alpha coverage mips", thinLinesImage(64), render3d.TextureUpload{SRGB: true, Mipmaps: true, AlphaCoverageCutoff: 0.5}},
 	}
 	got := make([]*render3d.GPUTexture, len(cases))
 	for i, tc := range cases {

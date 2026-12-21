@@ -225,17 +225,20 @@ func (i GLTFMaterialInfo) Unsupported() []string {
 type gltfTextureKey struct {
 	imageIndex int
 	srgb       bool
+	// coverage is the [TextureUpload.AlphaCoverageCutoff] of a mipmapped base color that [AlphaMask] materials test, zero for every other upload.
+	coverage float32
 }
 
 // GLTFMaterialSet owns every [GPUTexture], [GPUSampler], and [GPUMaterial] (or [GPUExtendedMaterial]) uploaded from a [*gltf.Document] by [UploadGLTFMaterials] or [UploadGLTFExtendedMaterials].
 //
-// Referenced glTF images are decoded once per image index and uploaded once per unique (imageIndex, sRGB) key: color slots (baseColorTexture, emissiveTexture) upload as sRGB ([gpu.FormatRGBA8UnormSRGB]) while data slots (metallicRoughnessTexture, normalTexture, occlusionTexture, clearcoatTexture, clearcoatRoughnessTexture, clearcoatNormalTexture, transmissionTexture) upload as linear ([gpu.FormatRGBA8Unorm]). Packed textures shared across linear slots (such as occlusion + metallic-roughness) or across multiple materials are uploaded only once. Samplers are deduplicated by glTF sampler index, and every texture without a sampler shares one sampler built from the glTF 2.0 default (repeat wrapping, automatic filtering).
+// Referenced glTF images are decoded once per image index and uploaded once per unique (imageIndex, sRGB) key: color slots (baseColorTexture, emissiveTexture) upload as sRGB ([gpu.FormatRGBA8UnormSRGB]) while data slots (metallicRoughnessTexture, normalTexture, occlusionTexture, clearcoatTexture, clearcoatRoughnessTexture, clearcoatNormalTexture, transmissionTexture) upload as linear ([gpu.FormatRGBA8Unorm]). Packed textures shared across linear slots (such as occlusion + metallic-roughness) or across multiple materials are uploaded only once. A mipmapped baseColorTexture of an alphaMode MASK material is uploaded on its own per alpha cutoff, with [TextureUpload.AlphaCoverageCutoff] from [MaskCoverageCutoff], so its mip chain keeps the alpha-tested coverage of the base level. Samplers are deduplicated by glTF sampler index, and every texture without a sampler shares one sampler built from the glTF 2.0 default (repeat wrapping, automatic filtering).
 type GLTFMaterialSet struct {
 	doc                     *gltf.Document
 	materials               []GLTFMaterialInfo
 	defaultMaterial         *GPUMaterial
 	defaultExtendedMaterial *GPUExtendedMaterial
 	textures                []*GPUTexture
+	textureKeys             []gltfTextureKey
 	textureByKey            map[gltfTextureKey]*GPUTexture
 	samplers                []*GPUSampler
 	samplerByIndex          map[int]*GPUSampler
@@ -284,6 +287,8 @@ func uploadGLTFMaterials(cx *core.Scope, dev *gpu.Device, baseDefaults *Material
 		name string
 		ref  *gltf.TextureRef
 		srgb bool
+		// coverage is the base color's MaskCoverageCutoff, zero for every other slot.
+		coverage float32
 	}
 	type plannedSampler struct {
 		index       int
@@ -303,6 +308,8 @@ func uploadGLTFMaterials(cx *core.Scope, dev *gpu.Device, baseDefaults *Material
 
 	// Pass 1: validate every material, sampler, and texture reference before decoding images or creating any GPU resources.
 	parsedMats := make([]Material, len(doc.Materials))
+	// baseCoverage is the coverage of each material's base color texture key.
+	baseCoverage := make([]float32, len(doc.Materials))
 	for i, gm := range doc.Materials {
 		mat, err := mapGLTFMaterialScalars(gm, i)
 		if err != nil {
@@ -315,23 +322,23 @@ func uploadGLTFMaterials(cx *core.Scope, dev *gpu.Device, baseDefaults *Material
 
 		slots := make([]slotSpec, 0, 9)
 		slots = append(slots,
-			slotSpec{"baseColorTexture", gm.BaseColorTexture, true},
-			slotSpec{"metallicRoughnessTexture", gm.MetallicRoughnessTexture, false},
-			slotSpec{"normalTexture", gm.NormalTexture, false},
-			slotSpec{"occlusionTexture", gm.OcclusionTexture, false},
-			slotSpec{"emissiveTexture", gm.EmissiveTexture, true},
+			slotSpec{"baseColorTexture", gm.BaseColorTexture, true, MaskCoverageCutoff(mat.AlphaMode, mat.AlphaCutoff, mat.BaseColorFactor[3])},
+			slotSpec{"metallicRoughnessTexture", gm.MetallicRoughnessTexture, false, 0},
+			slotSpec{"normalTexture", gm.NormalTexture, false, 0},
+			slotSpec{"occlusionTexture", gm.OcclusionTexture, false, 0},
+			slotSpec{"emissiveTexture", gm.EmissiveTexture, true, 0},
 		)
 		if extDefaults != nil {
 			if gm.Clearcoat != nil {
 				slots = append(slots,
-					slotSpec{"clearcoatTexture", gm.Clearcoat.Texture, false},
-					slotSpec{"clearcoatRoughnessTexture", gm.Clearcoat.RoughnessTexture, false},
-					slotSpec{"clearcoatNormalTexture", gm.Clearcoat.NormalTexture, false},
+					slotSpec{"clearcoatTexture", gm.Clearcoat.Texture, false, 0},
+					slotSpec{"clearcoatRoughnessTexture", gm.Clearcoat.RoughnessTexture, false, 0},
+					slotSpec{"clearcoatNormalTexture", gm.Clearcoat.NormalTexture, false, 0},
 				)
 			}
 			if gm.Transmission != nil {
 				slots = append(slots,
-					slotSpec{"transmissionTexture", gm.Transmission.Texture, false},
+					slotSpec{"transmissionTexture", gm.Transmission.Texture, false, 0},
 				)
 			}
 		}
@@ -391,7 +398,15 @@ func uploadGLTFMaterials(cx *core.Scope, dev *gpu.Device, baseDefaults *Material
 
 			useMips := !opts.DisableMipmaps && (opts.Mipmaps || wantMipmaps)
 			isKTX2 := gltfTextureUsesKTX2(doc, tex, imgIdx)
-			key := gltfTextureKey{imageIndex: imgIdx, srgb: slot.srgb}
+			// Only a CPU-built mip chain can preserve alpha coverage: KTX2 containers carry their own levels.
+			var coverage float32
+			if useMips && !isKTX2 {
+				coverage = slot.coverage
+			}
+			if slot.coverage != 0 {
+				baseCoverage[i] = coverage
+			}
+			key := gltfTextureKey{imageIndex: imgIdx, srgb: slot.srgb, coverage: coverage}
 			if tp, ok := texPlans[key]; ok {
 				if useMips {
 					tp.mipmaps = true
@@ -477,17 +492,19 @@ func uploadGLTFMaterials(cx *core.Scope, dev *gpu.Device, baseDefaults *Material
 				decoded[key.imageIndex] = img
 			}
 			gt, err = UploadTexture(cx, dev, img, TextureUpload{
-				Label:        texLabel,
-				SRGB:         key.srgb,
-				Mipmaps:      tp.mipmaps,
-				MaxMipLevels: opts.MaxMipLevels,
-				Retained:     opts.Retained,
+				Label:               texLabel,
+				SRGB:                key.srgb,
+				Mipmaps:             tp.mipmaps,
+				MaxMipLevels:        opts.MaxMipLevels,
+				Retained:            opts.Retained,
+				AlphaCoverageCutoff: key.coverage,
 			})
 		}
 		if err != nil {
 			return cleanup(fmt.Errorf("gltf image %d (%s): %w", key.imageIndex, space, err))
 		}
 		set.textures = append(set.textures, gt)
+		set.textureKeys = append(set.textureKeys, key)
 		set.textureByKey[key] = gt
 	}
 
@@ -511,7 +528,7 @@ func uploadGLTFMaterials(cx *core.Scope, dev *gpu.Device, baseDefaults *Material
 		}
 	}
 
-	resolveSlot := func(ref *gltf.TextureRef, srgb bool) GLTFTextureSlot {
+	resolveSlot := func(ref *gltf.TextureRef, srgb bool, coverage float32) GLTFTextureSlot {
 		if ref == nil {
 			return GLTFTextureSlot{TextureIndex: -1, ImageIndex: -1, SamplerIndex: -1, SRGB: srgb}
 		}
@@ -520,7 +537,7 @@ func uploadGLTFMaterials(cx *core.Scope, dev *gpu.Device, baseDefaults *Material
 		if imgIdx < 0 {
 			return GLTFTextureSlot{TextureIndex: ref.TextureIndex, ImageIndex: -1, SamplerIndex: tex.Sampler, SRGB: srgb}
 		}
-		gt := set.textureByKey[gltfTextureKey{imageIndex: imgIdx, srgb: srgb}]
+		gt := set.textureByKey[gltfTextureKey{imageIndex: imgIdx, srgb: srgb, coverage: coverage}]
 		gs := set.defaultSampler
 		if tex.Sampler >= 0 {
 			gs = set.samplerByIndex[tex.Sampler]
@@ -564,35 +581,35 @@ func uploadGLTFMaterials(cx *core.Scope, dev *gpu.Device, baseDefaults *Material
 			}
 		}
 
-		bcSlot := resolveSlot(gm.BaseColorTexture, true)
+		bcSlot := resolveSlot(gm.BaseColorTexture, true, baseCoverage[i])
 		if bcSlot.Present {
 			mat.BaseColorTexture = bcSlot.Texture
 			mat.BaseColorSampler = bcSlot.Sampler
 			mat.SlotUVs.BaseColor = slotUV(bcSlot)
 		}
 
-		mrSlot := resolveSlot(gm.MetallicRoughnessTexture, false)
+		mrSlot := resolveSlot(gm.MetallicRoughnessTexture, false, 0)
 		if mrSlot.Present {
 			mat.MetallicRoughnessTexture = mrSlot.Texture
 			mat.MetallicRoughnessSampler = mrSlot.Sampler
 			mat.SlotUVs.MetallicRoughness = slotUV(mrSlot)
 		}
 
-		normSlot := resolveSlot(gm.NormalTexture, false)
+		normSlot := resolveSlot(gm.NormalTexture, false, 0)
 		if normSlot.Present {
 			mat.NormalTexture = normSlot.Texture
 			mat.NormalSampler = normSlot.Sampler
 			mat.SlotUVs.Normal = slotUV(normSlot)
 		}
 
-		occSlot := resolveSlot(gm.OcclusionTexture, false)
+		occSlot := resolveSlot(gm.OcclusionTexture, false, 0)
 		if occSlot.Present {
 			mat.OcclusionTexture = occSlot.Texture
 			mat.OcclusionSampler = occSlot.Sampler
 			mat.SlotUVs.Occlusion = slotUV(occSlot)
 		}
 
-		emisSlot := resolveSlot(gm.EmissiveTexture, true)
+		emisSlot := resolveSlot(gm.EmissiveTexture, true, 0)
 		if emisSlot.Present {
 			mat.EmissiveTexture = emisSlot.Texture
 			mat.EmissiveSampler = emisSlot.Sampler
@@ -602,24 +619,24 @@ func uploadGLTFMaterials(cx *core.Scope, dev *gpu.Device, baseDefaults *Material
 		var ccSlot, ccRoughSlot, ccNormSlot, trSlot GLTFTextureSlot
 		if extDefaults != nil {
 			if gm.Clearcoat != nil {
-				ccSlot = resolveSlot(gm.Clearcoat.Texture, false)
+				ccSlot = resolveSlot(gm.Clearcoat.Texture, false, 0)
 				if ccSlot.Present {
 					mat.ClearcoatTexture = ccSlot.Texture
 					mat.ClearcoatSampler = ccSlot.Sampler
 				}
-				ccRoughSlot = resolveSlot(gm.Clearcoat.RoughnessTexture, false)
+				ccRoughSlot = resolveSlot(gm.Clearcoat.RoughnessTexture, false, 0)
 				if ccRoughSlot.Present {
 					mat.ClearcoatRoughnessTexture = ccRoughSlot.Texture
 					mat.ClearcoatRoughnessSampler = ccRoughSlot.Sampler
 				}
-				ccNormSlot = resolveSlot(gm.Clearcoat.NormalTexture, false)
+				ccNormSlot = resolveSlot(gm.Clearcoat.NormalTexture, false, 0)
 				if ccNormSlot.Present {
 					mat.ClearcoatNormalTexture = ccNormSlot.Texture
 					mat.ClearcoatNormalSampler = ccNormSlot.Sampler
 				}
 			}
 			if gm.Transmission != nil {
-				trSlot = resolveSlot(gm.Transmission.Texture, false)
+				trSlot = resolveSlot(gm.Transmission.Texture, false, 0)
 				if trSlot.Present {
 					mat.TransmissionTexture = trSlot.Texture
 					mat.TransmissionSampler = trSlot.Sampler
@@ -848,12 +865,20 @@ func (s *GLTFMaterialSet) InfoForVariant(prim gltf.Primitive, variantName string
 	return s.Info(s.doc.MaterialForVariant(prim, variantName))
 }
 
-// Texture returns the deduplicated [*GPUTexture] uploaded for glTF imageIndex in the requested sRGB/linear color space, or nil if that pair was not uploaded.
+// Texture returns the deduplicated [*GPUTexture] uploaded for glTF imageIndex in the requested sRGB/linear color space, or nil if that pair was not uploaded. An image mipmapped only as the base color of [AlphaMask] materials, whose mip chain preserves alpha coverage at the material's cutoff, returns that upload (the first one when materials test it at different cutoffs); the [GLTFTextureSlot] of each material's [GLTFMaterialInfo] holds the exact texture it binds.
 func (s *GLTFMaterialSet) Texture(imageIndex int, srgb bool) *GPUTexture {
 	if s == nil {
 		return nil
 	}
-	return s.textureByKey[gltfTextureKey{imageIndex: imageIndex, srgb: srgb}]
+	if gt := s.textureByKey[gltfTextureKey{imageIndex: imageIndex, srgb: srgb}]; gt != nil {
+		return gt
+	}
+	for i, k := range s.textureKeys {
+		if k.imageIndex == imageIndex && k.srgb == srgb {
+			return s.textures[i]
+		}
+	}
+	return nil
 }
 
 // Sampler returns the deduplicated [*GPUSampler] created for glTF samplerIndex, or nil if that sampler was not referenced by any uploaded material.
