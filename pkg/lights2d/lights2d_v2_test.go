@@ -446,19 +446,22 @@ func TestColoredAndSoftShadows(t *testing.T) {
 // produce matching CPU and GPU normal-map illumination.
 func TestGPUNormalMapShaderCompilesAndMatchesCPU(t *testing.T) {
 	prog, err := lights2d.NormalMapShader()
-	if err != nil {
-		t.Fatalf("NormalMapShader: %v", err)
-	}
-	if prog == nil {
-		t.Fatal("NormalMapShader returned nil program")
-	}
-	sources, err := nsgotest.TranslateShader(prog)
-	if err != nil {
-		t.Fatalf("TranslateShader: %v", err)
-	}
-	if sources.MSL == "" || sources.GLSL == "" || sources.GLES == "" || sources.HLSL == "" {
-		t.Fatalf("TranslateShader produced empty backend output: msl=%d glsl=%d gles=%d hlsl=%d",
-			len(sources.MSL), len(sources.GLSL), len(sources.GLES), len(sources.HLSL))
+	shadersAvailable := !errors.Is(err, errors.ErrUnsupported)
+	if shadersAvailable {
+		if err != nil {
+			t.Fatalf("NormalMapShader: %v", err)
+		}
+		if prog == nil {
+			t.Fatal("NormalMapShader returned nil program")
+		}
+		sources, err := nsgotest.TranslateShader(prog)
+		if err != nil {
+			t.Fatalf("TranslateShader: %v", err)
+		}
+		if sources.MSL == "" || sources.GLSL == "" || sources.GLES == "" || sources.HLSL == "" {
+			t.Fatalf("TranslateShader produced empty backend output: msl=%d glsl=%d gles=%d hlsl=%d",
+				len(sources.MSL), len(sources.GLSL), len(sources.GLES), len(sources.HLSL))
+		}
 	}
 
 	diffuse, normalMap := makeHemisphereSprite(32)
@@ -485,11 +488,15 @@ func TestGPUNormalMapShaderCompilesAndMatchesCPU(t *testing.T) {
 		DirectionalLights: []*lights2d.DirectionalLight{sun},
 	}
 
-	// Verify GPU Draw marks drawing as Shaded(), while PreferCPU leaves Shaded() false.
+	// Verify GPU Draw marks drawing as Shaded() when shaders are available,
+	// while PreferCPU (or nsgo_noshader) leaves Shaded() false.
 	dGPU := core.NewDrawing(nil)
 	nsGPU.Draw(dGPU, sc)
-	if !dGPU.Shaded() {
+	if shadersAvailable && !dGPU.Shaded() {
 		t.Fatal("NormalSprite.Draw with GPU enabled did not record a shaded draw op")
+	}
+	if !shadersAvailable && dGPU.Shaded() {
+		t.Fatal("NormalSprite.Draw recorded a shader op on nsgo_noshader build")
 	}
 	dCPU := core.NewDrawing(nil)
 	nsCPU.Draw(dCPU, sc)
@@ -497,7 +504,8 @@ func TestGPUNormalMapShaderCompilesAndMatchesCPU(t *testing.T) {
 		t.Fatal("NormalSprite.Draw with PreferCPU=true unexpectedly recorded a shader op")
 	}
 
-	// The shader does not test occluders, so a shadow-casting light with occluders in the scene keeps Draw on the CPU path; a light outside the sprite's mask or DisableShadows lets it use the GPU again.
+	// With 1D shadow-distance atlas bound to image2, NormalSprite.Draw stays on
+	// the GPU Kage path even when shadow-casting lights and occluders are active.
 	shadowLight := lights2d.NewLight(10, 40, 120, core.RGB(0xffffff))
 	shadowLight.CastShadows = true
 	shadowScene := &lights2d.Scene{
@@ -507,13 +515,13 @@ func TestGPUNormalMapShaderCompilesAndMatchesCPU(t *testing.T) {
 	}
 	dShadow := core.NewDrawing(nil)
 	nsGPU.Draw(dShadow, shadowScene)
-	if dShadow.Shaded() {
-		t.Fatal("NormalSprite.Draw used the GPU shader although a shadow-casting light and occluders affect the sprite")
+	if shadersAvailable && !dShadow.Shaded() {
+		t.Fatal("NormalSprite.Draw fell back to CPU even though GPU shadow maps are supported")
 	}
 	shadowScene.DisableShadows = true
 	dNoShadow := core.NewDrawing(nil)
 	nsGPU.Draw(dNoShadow, shadowScene)
-	if !dNoShadow.Shaded() {
+	if shadersAvailable && !dNoShadow.Shaded() {
 		t.Fatal("NormalSprite.Draw with DisableShadows did not use the GPU shader")
 	}
 	shadowScene.DisableShadows = false
@@ -521,8 +529,8 @@ func TestGPUNormalMapShaderCompilesAndMatchesCPU(t *testing.T) {
 	nsGPU.LightMask = 1
 	dMasked := core.NewDrawing(nil)
 	nsGPU.Draw(dMasked, shadowScene)
-	if !dMasked.Shaded() {
-		t.Fatal("NormalSprite.Draw stayed on the CPU path for a shadow-casting light outside the sprite's LightMask")
+	if shadersAvailable && !dMasked.Shaded() {
+		t.Fatal("NormalSprite.Draw did not use GPU shader for a shadow-casting light outside the sprite's LightMask")
 	}
 	nsGPU.LightMask = 0
 
@@ -553,8 +561,11 @@ func TestGPUNormalMapShaderCompilesAndMatchesCPU(t *testing.T) {
 
 	// Also verify NormalMapPaint standalone API.
 	paint, ok := sc.NormalMapPaint(core.ImageSource{}, 24, 24, 32, 32, 32, 0)
-	if !ok || paint == (core.ShaderPaint{}) {
+	if shadersAvailable && (!ok || paint == (core.ShaderPaint{})) {
 		t.Fatal("Scene.NormalMapPaint returned empty paint when shader is available")
+	}
+	if !shadersAvailable && ok {
+		t.Fatal("Scene.NormalMapPaint succeeded on nsgo_noshader build")
 	}
 }
 
@@ -628,8 +639,11 @@ func TestNonFiniteAndZeroSizeGuards(t *testing.T) {
 	if _, ok := sc.NormalMapPaint(core.ImageSource{}, nan, 0, 8, 8, 32, 0); ok {
 		t.Fatal("NormalMapPaint(NaN spriteX) succeeded, want false")
 	}
-	if paint, ok := sc.NormalMapPaint(core.ImageSource{}, 0, 0, 8, 8, nan, 0); !ok || paint == (core.ShaderPaint{}) {
-		t.Fatal("NormalMapPaint with NaN lightZ fallback failed")
+	_, shaderErr := lights2d.NormalMapShader()
+	if !errors.Is(shaderErr, errors.ErrUnsupported) {
+		if paint, ok := sc.NormalMapPaint(core.ImageSource{}, 0, 0, 8, 8, nan, 0); !ok || paint == (core.ShaderPaint{}) {
+			t.Fatal("NormalMapPaint with NaN lightZ fallback failed")
+		}
 	}
 
 	// Textured light with Radius==0 + CastShadows + ShadowColor must still render colored shadow.
