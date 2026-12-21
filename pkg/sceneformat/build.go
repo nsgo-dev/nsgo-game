@@ -1137,7 +1137,11 @@ func (b *tilemapBuilder) external(where string, tm *TilemapDoc) (*tilemap.Tilema
 		}
 		if ldtkOpts.LoadExternalLevel == nil {
 			ldtkOpts.LoadExternalLevel = func(rel string) ([]byte, error) {
-				return b.readFile(where, path.Join(dir, rel))
+				p, perr := joinProjectRelPath(dir, rel)
+				if perr != nil {
+					return nil, perr
+				}
+				return b.readFile(where, p)
 			}
 		}
 		m, err = tilemap.LoadLDtkWith(data, tm.Level, ldtkOpts)

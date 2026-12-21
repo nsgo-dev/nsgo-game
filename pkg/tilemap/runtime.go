@@ -186,7 +186,8 @@ func (m *Tilemap) SetTile(layerIndex, col, row int, gid uint32) {
 	}
 	oldGID := l.Data[idx]
 	oldAlt := l.AltAt(col, row)
-	if oldGID == gid && oldAlt == 0 {
+	alphaChanged := idx < len(l.TileAlphas) && l.tileAlphaAtIndex(idx) != 1
+	if oldGID == gid && oldAlt == 0 && !alphaChanged {
 		return
 	}
 	l.Data[idx] = gid
@@ -303,7 +304,8 @@ func (m *Tilemap) FillRect(layerIndex, col, row, w, h int, gid uint32) {
 			}
 			prev := l.Data[idx]
 			prevAlt := l.AltAt(c, r)
-			if prev != gid || prevAlt != 0 {
+			alphaChanged := idx < len(l.TileAlphas) && l.tileAlphaAtIndex(idx) != 1
+			if prev != gid || prevAlt != 0 || alphaChanged {
 				l.Data[idx] = gid
 				if idx < len(l.TileAlphas) {
 					l.TileAlphas[idx] = 1

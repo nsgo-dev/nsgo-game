@@ -734,3 +734,81 @@ func TestLDtkExternalLevelBuildsAndReportsDependencies(t *testing.T) {
 		t.Fatalf("Dependencies = %+v, want %+v", deps, wantDeps)
 	}
 }
+
+type customLDtkDepsResolver struct {
+	sceneformat.FSAssets
+	customCalled bool
+	extData      []byte
+}
+
+func (r *customLDtkDepsResolver) LDtkOptions() tilemap.LDtkOptions {
+	return tilemap.LDtkOptions{
+		LoadExternalLevel: func(string) ([]byte, error) {
+			r.customCalled = true
+			return r.extData, nil
+		},
+	}
+}
+
+func TestLDtkExternalLevelRejectsUnsafePathsInBuildPlacementAndDeps(t *testing.T) {
+	const extLevel = `{"identifier":"Level_0","iid":"lvl-0","uid":0,"pxWid":32,"pxHei":16,"layerInstances":[]}`
+	for _, tc := range []struct {
+		name string
+		rel  string
+	}{
+		{name: "parent_traversal", rel: `../secret.ldtkl`},
+		{name: "absolute", rel: `/secret.ldtkl`},
+		{name: "backslash", rel: `caves\\Level_0.ldtkl`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proj := `{"defaultGridSize":16,"externalLevels":true,"levels":[{"identifier":"Level_0","pxWid":32,"pxHei":16,"externalRelPath":"` + tc.rel + `","layerInstances":null}]}`
+			fsys := fstest.MapFS{
+				"maps/caves.ldtk": {Data: []byte(proj)},
+				"secret.ldtkl":    {Data: []byte(extLevel)},
+			}
+			doc, err := sceneformat.Parse([]byte("version: 2\nlayers:\n  - name: world\n    tilemap:\n      source: maps/caves.ldtk\n      level: Level_0\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sceneformat.Build(doc, sceneformat.FSAssets{FS: fsys}); err == nil {
+				t.Fatalf("Build(%s) succeeded, want rejection of %q", tc.name, tc.rel)
+			}
+			if _, err := sceneformat.ExtractPlacementInput(doc, sceneformat.PlacementSceneOptions{FS: fsys}); err == nil {
+				t.Fatalf("ExtractPlacementInput(%s) succeeded, want rejection of %q", tc.name, tc.rel)
+			}
+			if _, err := sceneformat.Dependencies(doc, sceneformat.FSAssets{FS: fsys}); err == nil {
+				t.Fatalf("Dependencies(%s) succeeded, want rejection of %q", tc.name, tc.rel)
+			}
+		})
+	}
+
+	// Dependencies must still validate and record .ldtkl even when LDtkOptionsResolver supplies a custom LoadExternalLevel.
+	const extProject = `{
+		"defaultGridSize": 16,
+		"externalLevels": true,
+		"levels": [{"identifier": "Level_0", "pxWid": 32, "pxHei": 16, "externalRelPath": "caves/Level_0.ldtkl", "layerInstances": null}]
+	}`
+	fsys := fstest.MapFS{"maps/caves.ldtk": {Data: []byte(extProject)}}
+	doc, err := sceneformat.Parse([]byte("version: 2\nlayers:\n  - name: world\n    tilemap:\n      source: maps/caves.ldtk\n      level: Level_0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := &customLDtkDepsResolver{
+		FSAssets: sceneformat.FSAssets{FS: fsys},
+		extData:  []byte(extLevel),
+	}
+	deps, err := sceneformat.Dependencies(doc, res)
+	if err != nil {
+		t.Fatalf("Dependencies with custom LoadExternalLevel: %v", err)
+	}
+	if !res.customCalled {
+		t.Fatal("custom LoadExternalLevel was not delegated to")
+	}
+	wantDeps := []sceneformat.Dependency{
+		{Kind: sceneformat.DependencyTilemap, Path: "maps/caves.ldtk"},
+		{Kind: sceneformat.DependencyTilemap, Path: "maps/caves/Level_0.ldtkl"},
+	}
+	if !reflect.DeepEqual(deps, wantDeps) {
+		t.Fatalf("Dependencies = %+v, want %+v", deps, wantDeps)
+	}
+}

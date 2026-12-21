@@ -939,6 +939,12 @@ func (l *TileLayer) TileAlphaAt(col, row int) float32 {
 	if col < 0 || row < 0 || l.Width <= 0 || col >= l.Width {
 		return 1
 	}
+	if l.Height > 0 && row >= l.Height {
+		return 1
+	}
+	if row > (math.MaxInt-col)/l.Width {
+		return 1
+	}
 	return l.tileAlphaAtIndex(row*l.Width + col)
 }
 
