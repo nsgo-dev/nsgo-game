@@ -336,13 +336,13 @@ uniforms := []core.Uniforms{
 pipe.Draw(d, frameSrc, bounds, uniforms, nil)
 ```
 
-- `Pipeline.Dispose()` 具有幂等性，会释放缓存的离屏目标元数据；输出 `bounds` 尺寸变化时会自动重建中间目标。
+- `Pipeline.Dispose()` 具有幂等性，会释放缓存的离屏目标元数据；输出 `bounds` 尺寸变化时会保持目标 ID 不变并就地更新中间目标尺寸。
 - 在关闭着色器编译的构建（`nsgo_noshader`）下，`Compile` 会使 `Program()` 为 nil，`Reference` 仍可正常使用，`Pipeline.Draw` 会平滑回退而不记录着色器操作。
 
 ## 可分离高斯模糊与 Dual-Kawase 模糊
 
 - `BlurEffect()` 沿 `Direction`（默认 `[1, 0]`）执行 13 采样点一维可分离高斯模糊，半径由 `Radius`（像素，裁剪到 `[0, 64]`；`0` 或非有限值为恒等透传）控制。
-- `KawaseDownEffect()` 与 `KawaseUpEffect()` 分别执行 5 采样点降采样与 8 采样点帐篷滤波升采样 Dual-Kawase 通道，由 `Offset`（裁剪到 `[0, 64]`）控制。
+- `KawaseDownEffect()` 与 `KawaseUpEffect()` 分别执行对称降采样与 9 采样点帐篷滤波升采样 Dual-Kawase 通道，由 `Offset`（裁剪到 `[0, 64]`）控制。
 - `BlurPasses(cfg)` 与 `NewBlurPipeline(cfg)` 根据 `BlurConfig{Mode, Radius, Passes, ResolutionScale}` 构造带通道屏障的多通道高斯（`BlurGaussian`）或 Dual-Kawase 金字塔（`BlurKawase`）管线。
 
 ## 多通道 Mip 链泛光（`BloomPipeline`）
@@ -366,9 +366,9 @@ bloom.Draw(d, frameSrc, bounds)
 
 ## 读取屏幕的扭曲区域（`DistortionEffect`）
 
-`postfx.NewDistortion` 保存有界的视图空间 `DistortRegion`，支持冲击波（`DistortRing`）、热浪（`DistortNoise`）、法线贴图折射（`DistortNormal`）与水面/镜像反射带（`DistortMirror`）。`Set` 会确定性复制并限制区域数量，不会修改模拟状态。
+`postfx.NewDistortion` 保存有界的 `DistortRegion`，支持冲击波（`DistortRing`）、热浪（`DistortNoise`）、法线贴图折射（`DistortNormal`）与水面/镜像反射带（`DistortMirror`）。`Set` 会确定性复制并限制区域数量，不会修改模拟状态。
 
-`DistortionEffect(d)` 在单个 Kage 通道中消费最多 `MaxDistortionRegions`（16）个区域，带 UV 边界裁剪与 CPU `Reference` 一致性。每帧传入 `d.Uniforms(timeSec)`（若法线贴图变化，同时通过 `Textures` / `TexturesFunc` 传入 `d.Texture()`）：
+`DistortionEffect(d)` 在单个 Kage 通道中消费最多 `MaxDistortionRegions`（16）个区域，带 UV 边界裁剪与 CPU `Reference` 一致性，其 `Center`、`Radius`、`Width` 与 `Strength` 均以 `InputSize()` 画面像素为单位。每帧传入 `d.Uniforms(timeSec)`（若法线贴图变化，同时通过 `Textures` / `TexturesFunc` 传入 `d.Texture()`）：
 
 ```go
 dist := postfx.NewDistortion(4)

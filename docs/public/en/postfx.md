@@ -336,13 +336,13 @@ uniforms := []core.Uniforms{
 pipe.Draw(d, frameSrc, bounds, uniforms, nil)
 ```
 
-- `Pipeline.Dispose()` is idempotent and releases cached offscreen target metadata; resizing `bounds` recreates intermediate targets automatically.
+- `Pipeline.Dispose()` is idempotent and releases cached offscreen target metadata; resizing `bounds` updates intermediate target dimensions in place while preserving target IDs.
 - On builds without shader compilation (`nsgo_noshader`), `Compile` leaves `Program()` nil while `Reference` stays available and `Pipeline.Draw` falls back cleanly without recording shader operations.
 
 ## Separable Gaussian and Dual-Kawase blur
 
 - `BlurEffect()` runs a 13-tap 1D separable Gaussian blur along `Direction` (`[1, 0]` default) with `Radius` in pixels (clamped to `[0, 64]`; `0` or non-finite is identity).
-- `KawaseDownEffect()` and `KawaseUpEffect()` run 5-tap downsample and 8-tap tent-filter upsample Dual-Kawase passes driven by `Offset` (clamped to `[0, 64]`).
+- `KawaseDownEffect()` and `KawaseUpEffect()` run symmetric downsample and 9-tap tent-filter upsample Dual-Kawase passes driven by `Offset` (clamped to `[0, 64]`).
 - `BlurPasses(cfg)` and `NewBlurPipeline(cfg)` build barrier-separated multi-pass Gaussian (`BlurGaussian`) or Dual-Kawase pyramid (`BlurKawase`) pipelines from `BlurConfig{Mode, Radius, Passes, ResolutionScale}`.
 
 ## Multi-pass mip-chain bloom (`BloomPipeline`)
@@ -366,9 +366,9 @@ bloom.Draw(d, frameSrc, bounds)
 
 ## Screen-reading distortion regions (`DistortionEffect`)
 
-`postfx.NewDistortion` stores bounded view-space `DistortRegion` values for shockwaves (`DistortRing`), heat haze (`DistortNoise`), normal-map refraction (`DistortNormal`), and water/mirror bands (`DistortMirror`). `Set` copies and caps regions deterministically without mutating simulation state.
+`postfx.NewDistortion` stores bounded `DistortRegion` values for shockwaves (`DistortRing`), heat haze (`DistortNoise`), normal-map refraction (`DistortNormal`), and water/mirror bands (`DistortMirror`). `Set` copies and caps regions deterministically without mutating simulation state.
 
-`DistortionEffect(d)` actively consumes up to `MaxDistortionRegions` (16) regions in a single Kage pass with UV clamping and CPU `Reference` parity. Pass `d.Uniforms(timeSec)` each frame (and `d.Texture()` via `Textures` / `TexturesFunc` when normal maps change):
+`DistortionEffect(d)` actively consumes up to `MaxDistortionRegions` (16) regions in a single Kage pass with UV clamping and CPU `Reference` parity, interpreting `Center`, `Radius`, `Width`, and `Strength` in `InputSize()` frame pixels. Pass `d.Uniforms(timeSec)` each frame (and `d.Texture()` via `Textures` / `TexturesFunc` when normal maps change):
 
 ```go
 dist := postfx.NewDistortion(4)

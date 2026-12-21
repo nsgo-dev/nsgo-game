@@ -123,7 +123,7 @@ func lutTexel(r float, g float, b float, n float, haldLevel float) vec3 {
 	tx := 0.0
 	ty := 0.0
 	if haldLevel > 0.5 {
-		gSlice := floor(g / haldLevel)
+		gSlice := floor((g + 0.5) / haldLevel)
 		gCol := g - gSlice*haldLevel
 		tx = gCol*n + r
 		ty = b*haldLevel + gSlice
@@ -269,7 +269,7 @@ func colorLUTReference(in Input, u core.Uniforms, x, y float64) [4]float64 {
 	texel := func(ri, gi, bi float64) [3]float64 {
 		var tx, ty float64
 		if haldLevel > 0.5 {
-			gSlice := math.Floor(gi / haldLevel)
+			gSlice := math.Floor((gi + 0.5) / haldLevel)
 			gCol := gi - gSlice*haldLevel
 			tx = gCol*n + ri
 			ty = bi*haldLevel + gSlice

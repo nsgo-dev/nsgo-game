@@ -185,9 +185,9 @@ func Compile(effects ...Effect) (*Chain, error) {
 		})
 		for j := r.start; j < r.end; j++ {
 			c.uniforms[j] = sc.uniforms[j-r.start]
-			c.texSlots[j] = sc.texSlots[j-r.start]
-			if c.texSlots[j] > 0 {
+			if sc.texSlots[j-r.start] > 0 {
 				c.texCount++
+				c.texSlots[j] = c.texCount
 			}
 		}
 		if stageIdx > 0 {
@@ -196,14 +196,18 @@ func Compile(effects ...Effect) (*Chain, error) {
 		fmt.Fprintf(&combined, "// Pass %d (scale %.4f).\n%s", stageIdx, r.scale, sc.source)
 	}
 	c.source = combined.String()
-	if len(c.stages) == 1 {
-		c.program = c.stages[0].chain.program
-	}
 	return c, nil
 }
 
 // compileFused fuses effects into a single Kage program. indexBase offsets effect indices in error messages.
 func compileFused(effects []Effect, indexBase int) (*Chain, error) {
+	return compileFusedWithTexMask(effects, indexBase, ^uint8(0))
+}
+
+// compileFusedWithTexMask fuses effects into a single Kage program, binding auxiliary
+// texture slot k (1-based) to the next consecutive image1..image3 only when bit (k-1)
+// of boundMask is set, and routing unbound textured effects to a 0x0 transparent stub.
+func compileFusedWithTexMask(effects []Effect, indexBase int, boundMask uint8) (*Chain, error) {
 	c := &Chain{
 		effects:  slices.Clone(effects),
 		uniforms: make([]map[string]bool, len(effects)),
@@ -211,48 +215,53 @@ func compileFused(effects []Effect, indexBase int) (*Chain, error) {
 	}
 	var fused strings.Builder
 	fused.WriteString("package main\n")
+	origSlot := 0
 	for i, e := range effects {
 		errIdx := indexBase + i
 		if math.IsNaN(e.MaxSampleOffset) || math.IsInf(e.MaxSampleOffset, 0) || e.MaxSampleOffset < 0 {
 			return nil, fmt.Errorf("postfx: %s: MaxSampleOffset must be finite and non-negative, got %v", e.label(errIdx), e.MaxSampleOffset)
 		}
-		if tmpl, params := lookupBuiltinTemplate(e.Source); tmpl != nil {
-			slot := 0
-			if tmpl.usesTexture {
-				c.texCount++
-				if c.texCount > maxEffectImages {
-					return nil, fmt.Errorf("postfx: %s: a chain reads at most %d effect textures besides the frame", e.label(errIdx), maxEffectImages)
-				}
-				slot = c.texCount
-				c.texSlots[i] = slot
+		var tmpl *effectTemplate
+		var params []string
+		isBuiltin := false
+		if bt, bp := lookupBuiltinTemplate(e.Source); bt != nil {
+			tmpl, params, isBuiltin = bt, bp, true
+		} else {
+			var err error
+			tmpl, err = parseEffect(e.Source)
+			if err != nil {
+				return nil, fmt.Errorf("postfx: %s: %w", e.label(errIdx), err)
 			}
-			c.uniforms[i] = tmpl.uniformMap()
-			fmt.Fprintf(&fused, "\n// Effect %d.\n%s\n", i, tmpl.render(i, slot, params))
-			continue
-		}
-		tmpl, err := parseEffect(e.Source)
-		if err != nil {
-			return nil, fmt.Errorf("postfx: %s: %w", e.label(errIdx), err)
 		}
 		slot := 0
 		if tmpl.usesTexture {
-			c.texCount++
-			if c.texCount > maxEffectImages {
+			origSlot++
+			if origSlot > maxEffectImages {
 				return nil, fmt.Errorf("postfx: %s: a chain reads at most %d effect textures besides the frame", e.label(errIdx), maxEffectImages)
 			}
-			slot = c.texCount
-			c.texSlots[i] = slot
+			if boundMask&(1<<uint(origSlot-1)) != 0 {
+				c.texCount++
+				slot = c.texCount
+				c.texSlots[i] = slot
+			} else {
+				slot = -1
+			}
 		}
-		// The effect alone, with the frame as its input, keeps its source's lines and columns in the compiler's errors.
-		suffix := alone
-		if slot > 0 {
-			suffix = aloneWithTexture
-		}
-		if _, err := core.CompileShader(e.Source + suffix); err != nil && !errors.Is(err, errors.ErrUnsupported) {
-			return nil, fmt.Errorf("postfx: %s: %w", e.label(errIdx), err)
+		if !isBuiltin && boundMask == ^uint8(0) {
+			// The effect alone, with the frame as its input, keeps its source's lines and columns in the compiler's errors.
+			suffix := alone
+			if slot > 0 {
+				suffix = aloneWithTexture
+			}
+			if _, err := core.CompileShader(e.Source + suffix); err != nil && !errors.Is(err, errors.ErrUnsupported) {
+				return nil, fmt.Errorf("postfx: %s: %w", e.label(errIdx), err)
+			}
 		}
 		c.uniforms[i] = tmpl.uniformMap()
-		fmt.Fprintf(&fused, "\n// Effect %d.\n%s\n", i, tmpl.render(i, slot, nil))
+		if slot < 0 {
+			fmt.Fprintf(&fused, "\nfunc %semptyTexAt(pos vec2) vec4 { return vec4(0.0) }\nfunc %semptyTexSize() vec2 { return vec2(0.0, 0.0) }\n", declPrefix(i), declPrefix(i))
+		}
+		fmt.Fprintf(&fused, "\n// Effect %d.\n%s\n", i, tmpl.render(i, slot, params))
 	}
 	last := inputOf(len(effects))
 	fmt.Fprintf(&fused, `
@@ -494,9 +503,9 @@ func (c *Chain) MaxSampleOffset(perEffect []core.Uniforms) float64 {
 					off = ko
 				}
 			case kawaseUpSource:
-				if ko := sanitizeOffset(Float(u, "Offset")) * 2; ko > off {
-					if ko > blurMaxRadius*2 {
-						ko = blurMaxRadius * 2
+				if ko := sanitizeOffset(Float(u, "Offset")); ko > off {
+					if ko > blurMaxRadius {
+						ko = blurMaxRadius
 					}
 					off = ko
 				}
