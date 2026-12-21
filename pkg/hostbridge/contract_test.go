@@ -2,8 +2,10 @@ package hostbridge_test
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -498,7 +500,8 @@ func TestBridgeHoldPauseComposesWithGamePause(t *testing.T) {
 	})
 
 	t.Run("game_paused_before_hold_survives_release", func(t *testing.T) {
-		loop := &gameloop.Loop{}
+		var pauses []bool
+		loop := &gameloop.Loop{OnPause: func(p bool) { pauses = append(pauses, p) }}
 		bridge := hostbridge.Attach(nil, loop, nil)
 		loop.SetPaused(true)
 		rel := bridge.HoldPause()
@@ -506,9 +509,15 @@ func TestBridgeHoldPauseComposesWithGamePause(t *testing.T) {
 		if !loop.Paused {
 			t.Fatal("game pause set before hold did not survive release")
 		}
+		if !slices.Equal(pauses, []bool{true}) {
+			t.Fatalf("OnPause before game unpause = %v, want [true]", pauses)
+		}
 		loop.SetPaused(false)
 		if loop.Paused {
 			t.Fatal("SetPaused(false) did not resume loop")
+		}
+		if !slices.Equal(pauses, []bool{true, false}) {
+			t.Fatalf("OnPause after game unpause = %v, want [true false]", pauses)
 		}
 	})
 
@@ -575,7 +584,22 @@ func TestBridgeHoldPauseComposesWithGamePause(t *testing.T) {
 	})
 
 	t.Run("concurrent_holds_and_set_paused_under_race", func(t *testing.T) {
-		loop := &gameloop.Loop{}
+		var (
+			active atomic.Int32
+			mu     sync.Mutex
+			pauses []bool
+		)
+		loop := &gameloop.Loop{
+			OnPause: func(p bool) {
+				if active.Add(1) != 1 {
+					t.Errorf("concurrent OnPause invocation detected")
+				}
+				mu.Lock()
+				pauses = append(pauses, p)
+				mu.Unlock()
+				active.Add(-1)
+			},
+		}
 		bridge := hostbridge.Attach(nil, loop, nil)
 
 		var wg sync.WaitGroup
@@ -605,6 +629,96 @@ func TestBridgeHoldPauseComposesWithGamePause(t *testing.T) {
 		if loop.Paused {
 			t.Fatal("loop stayed paused after all concurrent holds and game pauses cleared")
 		}
+		mu.Lock()
+		got := slices.Clone(pauses)
+		mu.Unlock()
+		if len(got) == 0 {
+			t.Fatal("expected OnPause transitions during concurrent holds")
+		}
+		for i := 1; i < len(got); i++ {
+			if got[i] == got[i-1] {
+				t.Fatalf("non-alternating OnPause sequence at %d: %v", i, got)
+			}
+		}
+		if got[len(got)-1] != loop.Paused {
+			t.Fatalf("last OnPause = %v, want final loop.Paused = %v", got[len(got)-1], loop.Paused)
+		}
+	})
+
+	t.Run("concurrent_holds_against_running_loop_under_race", func(t *testing.T) {
+		var (
+			active atomic.Int32
+			mu     sync.Mutex
+			pauses []bool
+			loop   *gameloop.Loop
+			bridge *hostbridge.Bridge
+		)
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			loop = &gameloop.Loop{
+				Rate: 60,
+				OnPause: func(p bool) {
+					if active.Add(1) != 1 {
+						t.Errorf("concurrent OnPause invocation detected")
+					}
+					mu.Lock()
+					pauses = append(pauses, p)
+					mu.Unlock()
+					active.Add(-1)
+				},
+				Update: func(time.Duration) {},
+				Draw:   func(float64) {},
+			}
+			loop.Run(cx)
+			bridge = hostbridge.Attach(cx, loop, nil)
+			return core.View{}
+		})
+
+		done := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-done:
+						return
+					default:
+						rel := bridge.HoldPause()
+						loop.SetPaused(true)
+						loop.SetPaused(false)
+						rel()
+						runtime.Gosched()
+					}
+				}
+			}()
+		}
+		for range 15 {
+			app.Advance(time.Second / 60)
+		}
+		close(done)
+		wg.Wait()
+		app.Post(func() { loop.SetPaused(false) })
+		app.Settle()
+		app.Advance(time.Second / 60)
+
+		var finalPaused bool
+		app.Post(func() { finalPaused = loop.Paused })
+		app.Settle()
+		if finalPaused {
+			t.Fatal("loop stayed paused after concurrent bridge holds settled")
+		}
+		mu.Lock()
+		got := slices.Clone(pauses)
+		mu.Unlock()
+		for i := 1; i < len(got); i++ {
+			if got[i] == got[i-1] {
+				t.Fatalf("non-alternating OnPause sequence at %d: %v", i, got)
+			}
+		}
+		if len(got) > 0 && got[len(got)-1] != finalPaused {
+			t.Fatalf("last OnPause = %v, want %v", got[len(got)-1], finalPaused)
+		}
 	})
 
 	t.Run("host_events_and_scope_cleanup_preserve_game_pause", func(t *testing.T) {
@@ -612,20 +726,21 @@ func TestBridgeHoldPauseComposesWithGamePause(t *testing.T) {
 		log := &eventLog{}
 		loop := &gameloop.Loop{OnPause: log.paused}
 		var (
-			shown *core.Signal[bool]
-			mixer *sound.Mixer
+			shown  *core.Signal[bool]
+			mixer  *sound.Mixer
+			bridge *hostbridge.Bridge
 		)
 		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 			mixer = sound.NewMixer(cx, "hostbridge.cleanup")
 			shown = core.NewSignal(cx, true)
 			return core.Show{When: shown.Get, Then: func(sub *core.Scope) core.Node {
-				hostbridge.Attach(sub, loop, mixer)
+				bridge = hostbridge.Attach(sub, loop, mixer)
 				listen(sub, log, hostbridge.EventPause, hostbridge.EventResume, hostbridge.EventMute)
 				return core.View{}
 			}}
 		}, nsgotest.Host(host))
 
-		// Host pauses; game pauses during the host pause; host resumes -> stays paused.
+		// Host pauses; game pauses during the host pause; host resumes -> stays paused with [true].
 		host.Send(hostbridge.EventPause, nil)
 		app.WaitUntil(time.Second, func() bool {
 			events, _ := log.snapshot()
@@ -644,10 +759,24 @@ func TestBridgeHoldPauseComposesWithGamePause(t *testing.T) {
 		if !paused {
 			t.Fatal("host EventResume canceled game pause set during host pause")
 		}
+		if _, pauses := log.snapshot(); !slices.Equal(pauses, []bool{true}) {
+			t.Fatalf("OnPause after host resume with game pause = %v, want [true]", pauses)
+		}
 		app.Post(func() { loop.SetPaused(false) })
 		app.Settle()
+		if _, pauses := log.snapshot(); !slices.Equal(pauses, []bool{true, false}) {
+			t.Fatalf("OnPause after game unpause = %v, want [true false]", pauses)
+		}
 
-		// Disposing the bridge's scope releases active host pause and mute holds cleanly.
+		// Disposing the bridge's scope releases only host-owned pause/mute holds,
+		// preserving caller-owned HoldPause/SuspendAudio holds and game pause state.
+		var callerPause, callerMute func()
+		app.Post(func() {
+			callerPause = bridge.HoldPause()
+			callerMute = bridge.SuspendAudio()
+			loop.SetPaused(true)
+		})
+		app.Settle()
 		host.Send(hostbridge.EventPause, nil)
 		host.Send(hostbridge.EventMute, nil)
 		app.WaitUntil(time.Second, func() bool {
@@ -662,8 +791,28 @@ func TestBridgeHoldPauseComposesWithGamePause(t *testing.T) {
 			suspended = mixer.Suspended()
 		})
 		app.Settle()
-		if paused || suspended {
-			t.Fatalf("scope disposal leaked host holds: paused=%v suspended=%v, want false/false", paused, suspended)
+		if !paused || !suspended {
+			t.Fatalf("scope disposal cleared caller/game holds: paused=%v suspended=%v, want true/true", paused, suspended)
+		}
+		// Releasing caller holds leaves game pause active and clears audio suspension.
+		app.Post(func() {
+			callerPause()
+			callerMute()
+			paused = loop.Paused
+			suspended = mixer.Suspended()
+		})
+		app.Settle()
+		if !paused || suspended {
+			t.Fatalf("after releasing caller holds: paused=%v suspended=%v, want true/false", paused, suspended)
+		}
+		// Clearing game pause now resumes the loop cleanly (proving host pause was released by cleanup).
+		app.Post(func() {
+			loop.SetPaused(false)
+			paused = loop.Paused
+		})
+		app.Settle()
+		if paused {
+			t.Fatal("scope disposal leaked host pause hold after caller and game pauses cleared")
 		}
 	})
 }
