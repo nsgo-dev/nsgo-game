@@ -98,3 +98,24 @@ func ExampleManager() {
 	// 0 more-slimes discovered true
 	// 1 slime-hats disabled false
 }
+
+// DefaultModLimits configures tight per-step CPU budgets and resource caps suited to real-time game loops.
+func ExampleDefaultModLimits() {
+	fmt.Println(
+		modding.DefaultModLimits.Call,
+		modding.DefaultModLimits.CallTotal,
+		modding.DefaultModLimits.Nodes,
+		modding.DefaultModLimits.Timers,
+		modding.DefaultStepOverrunLimit,
+	)
+	// Output:
+	// 10ms 250ms 4096 256 3
+}
+
+// SandboxCapabilities reports whether preemptive interruption, memory quotas, or Web iframe isolation are available on the current platform.
+func ExampleSandboxCapabilities() {
+	caps := modding.SandboxCapabilities()
+	_ = caps.CanInterrupt
+	_ = caps.MemoryQuota
+	_ = caps.WebIsolated
+}
