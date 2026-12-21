@@ -29,6 +29,12 @@ type RagdollBoneInfo struct {
 	ParentIndex int
 	// Joint is the physics3d.SkeletonJoint definition generated for this bone.
 	Joint physics3d.SkeletonJoint
+	// Group is the optional partial-body simulation group name authored on ragdollBone3d.group.
+	Group string
+	// Mode is the resolved per-bone RagdollMode (inheriting RagdollSkeleton.Mode when ragdollBone3d.mode is omitted or "inherit").
+	Mode physics3d.RagdollMode
+	// HasModeOverride is true when ragdollBone3d.mode explicitly selected a mode other than "inherit".
+	HasModeOverride bool
 }
 
 // RagdollSkeleton is the resolved bone hierarchy and physics3d.SkeletonJoint list built from a ragdoll3d object tree.
@@ -47,6 +53,65 @@ type RagdollSkeleton struct {
 	Layer physics3d.LayerMask
 	// Mask is the resolved 3D collision mask bitmask from ragdoll3d.mask.
 	Mask physics3d.LayerMask
+	// Mode is the resolved initial RagdollMode from ragdoll3d.mode (defaults to physics3d.RagdollDynamic).
+	Mode physics3d.RagdollMode
+	// DriveStiffness is the default active-ragdoll angular PD stiffness (N*m/rad) from ragdoll3d.driveStiffness (0 uses physics3d default).
+	DriveStiffness float32
+	// DriveDamping is the default active-ragdoll angular PD damping (N*m*s/rad) from ragdoll3d.driveDamping (0 uses physics3d default).
+	DriveDamping float32
+	// DriveMaxTorque is the default active-ragdoll max drive torque (N*m) from ragdoll3d.driveMaxTorque (0 means unlimited).
+	DriveMaxTorque float32
+}
+
+// Spawn creates a physics3d.Ragdoll in world from s, applying s.Layer, s.Mask,
+// active-ragdoll drive defaults, root Mode, and any per-bone Mode overrides.
+func (s *RagdollSkeleton) Spawn(world *physics3d.World) *physics3d.Ragdoll {
+	if s == nil || world == nil {
+		return nil
+	}
+	rd := physics3d.BuildRagdoll(world, s.Joints, s.RootPos, s.RootRot)
+	if s.Layer != 0 || s.Mask != 0 {
+		for _, b := range rd.Bodies {
+			if b == nil {
+				continue
+			}
+			if s.Layer != 0 {
+				b.Layer = s.Layer
+			}
+			if s.Mask != 0 {
+				b.Mask = s.Mask
+			}
+		}
+	}
+	if s.DriveStiffness > 0 {
+		rd.DriveStiffness = s.DriveStiffness
+	}
+	if s.DriveDamping > 0 {
+		rd.DriveDamping = s.DriveDamping
+	}
+	if s.DriveMaxTorque > 0 {
+		rd.DriveMaxTorque = s.DriveMaxTorque
+	}
+	rd.SetMode(s.Mode)
+	for i, bi := range s.Bones {
+		if bi.HasModeOverride {
+			rd.SetBoneMode(i, bi.Mode)
+		}
+	}
+	return rd
+}
+
+func parseRagdollMode(s string) physics3d.RagdollMode {
+	switch s {
+	case "kinematic":
+		return physics3d.RagdollKinematic
+	case "blended":
+		return physics3d.RagdollBlended
+	case "active":
+		return physics3d.RagdollActive
+	default:
+		return physics3d.RagdollDynamic
+	}
 }
 
 // RagdollDiagnostic reports one structural or component validation problem found in a scene's ragdoll3d / ragdollBone3d declarations.
@@ -113,19 +178,29 @@ func BuildRagdollSkeleton(
 	}
 	defaultSwing := float32(ragResolved["swingLimit"].(float64))
 	defaultTwist := float32(ragResolved["twistLimit"].(float64))
+	defaultMode := parseRagdollMode(ragResolved["mode"].(string))
+	defaultDriveStiffness := float32(ragResolved["driveStiffness"].(float64))
+	defaultDriveDamping := float32(ragResolved["driveDamping"].(float64))
+	defaultDriveMaxTorque := float32(ragResolved["driveMaxTorque"].(float64))
 
 	type rawBone struct {
-		obj           *ObjectDoc
-		parentIdx     int
-		worldPos      physics3d.Vec3
-		worldRot      physics3d.Quat
-		radius        float32
-		lengthOver    float32
-		massOver      float32
-		swingLimit    float32
-		twistLimit    float32
-		hingeAxis     physics3d.Vec3
-		firstChildIdx int
+		obj             *ObjectDoc
+		parentIdx       int
+		worldPos        physics3d.Vec3
+		worldRot        physics3d.Quat
+		radius          float32
+		lengthOver      float32
+		massOver        float32
+		swingLimit      float32
+		twistLimit      float32
+		hingeAxis       physics3d.Vec3
+		driveStiffness  float32
+		driveDamping    float32
+		driveMaxTorque  float32
+		group           string
+		mode            physics3d.RagdollMode
+		hasModeOverride bool
+		firstChildIdx   int
 	}
 
 	var bones []rawBone
@@ -201,6 +276,12 @@ func BuildRagdollSkeleton(
 		radius := defaultRadius
 		swingLimit := defaultSwing
 		twistLimit := defaultTwist
+		driveStiffness := defaultDriveStiffness
+		driveDamping := defaultDriveDamping
+		driveMaxTorque := defaultDriveMaxTorque
+		mode := defaultMode
+		hasModeOverride := false
+		var group string
 		var lengthOver, massOver float32
 		var hingeAxis physics3d.Vec3
 		if boneResolved != nil {
@@ -222,6 +303,22 @@ func BuildRagdollSkeleton(
 			if ha, ok := boneResolved["hingeAxis"].([3]float64); ok {
 				hingeAxis = physics3d.Vec3{X: float32(ha[0]), Y: float32(ha[1]), Z: float32(ha[2])}
 			}
+			if ds := float32(boneResolved["driveStiffness"].(float64)); ds > 0 {
+				driveStiffness = ds
+			}
+			if dd := float32(boneResolved["driveDamping"].(float64)); dd > 0 {
+				driveDamping = dd
+			}
+			if dm := float32(boneResolved["driveMaxTorque"].(float64)); dm > 0 {
+				driveMaxTorque = dm
+			}
+			if g := boneResolved["group"].(string); g != "" {
+				group = g
+			}
+			if ms := boneResolved["mode"].(string); ms != "" && ms != "inherit" {
+				mode = parseRagdollMode(ms)
+				hasModeOverride = true
+			}
 		}
 
 		idx := len(bones)
@@ -233,17 +330,23 @@ func BuildRagdollSkeleton(
 			wRot = physics3d.QuatIdentity()
 		}
 		bones = append(bones, rawBone{
-			obj:           o,
-			parentIdx:     parentIdx,
-			worldPos:      physics3d.Vec3{X: wt.Pos.X, Y: wt.Pos.Y, Z: wt.Pos.Z},
-			worldRot:      wRot,
-			radius:        radius,
-			lengthOver:    lengthOver,
-			massOver:      massOver,
-			swingLimit:    swingLimit,
-			twistLimit:    twistLimit,
-			hingeAxis:     hingeAxis,
-			firstChildIdx: -1,
+			obj:             o,
+			parentIdx:       parentIdx,
+			worldPos:        physics3d.Vec3{X: wt.Pos.X, Y: wt.Pos.Y, Z: wt.Pos.Z},
+			worldRot:        wRot,
+			radius:          radius,
+			lengthOver:      lengthOver,
+			massOver:        massOver,
+			swingLimit:      swingLimit,
+			twistLimit:      twistLimit,
+			hingeAxis:       hingeAxis,
+			driveStiffness:  driveStiffness,
+			driveDamping:    driveDamping,
+			driveMaxTorque:  driveMaxTorque,
+			group:           group,
+			mode:            mode,
+			hasModeOverride: hasModeOverride,
+			firstChildIdx:   -1,
 		})
 
 		for ci := range o.Children {
@@ -275,14 +378,18 @@ func BuildRagdollSkeleton(
 			localRot = pInv.Mul(b.worldRot).Norm()
 		}
 		joints[i] = physics3d.SkeletonJoint{
-			Name:       b.obj.ID,
-			Parent:     b.parentIdx,
-			LocalPos:   localPos,
-			LocalRot:   localRot,
-			Radius:     b.radius,
-			SwingLimit: b.swingLimit,
-			TwistLimit: b.twistLimit,
-			HingeAxis:  b.hingeAxis,
+			Name:           b.obj.ID,
+			Parent:         b.parentIdx,
+			LocalPos:       localPos,
+			LocalRot:       localRot,
+			Radius:         b.radius,
+			SwingLimit:     b.swingLimit,
+			TwistLimit:     b.twistLimit,
+			HingeAxis:      b.hingeAxis,
+			DriveStiffness: b.driveStiffness,
+			DriveDamping:   b.driveDamping,
+			DriveMaxTorque: b.driveMaxTorque,
+			Group:          b.group,
 		}
 	}
 
@@ -331,20 +438,27 @@ func BuildRagdollSkeleton(
 	info := make([]RagdollBoneInfo, n)
 	for i := range n {
 		info[i] = RagdollBoneInfo{
-			ObjectID:    bones[i].obj.ID,
-			ParentIndex: bones[i].parentIdx,
-			Joint:       joints[i],
+			ObjectID:        bones[i].obj.ID,
+			ParentIndex:     bones[i].parentIdx,
+			Joint:           joints[i],
+			Group:           bones[i].group,
+			Mode:            bones[i].mode,
+			HasModeOverride: bones[i].hasModeOverride,
 		}
 	}
 
 	return &RagdollSkeleton{
-		RootID:  root.ID,
-		RootPos: bones[0].worldPos,
-		RootRot: bones[0].worldRot,
-		Bones:   info,
-		Joints:  joints,
-		Layer:   layerMask,
-		Mask:    maskBits,
+		RootID:         root.ID,
+		RootPos:        bones[0].worldPos,
+		RootRot:        bones[0].worldRot,
+		Bones:          info,
+		Joints:         joints,
+		Layer:          layerMask,
+		Mask:           maskBits,
+		Mode:           defaultMode,
+		DriveStiffness: defaultDriveStiffness,
+		DriveDamping:   defaultDriveDamping,
+		DriveMaxTorque: defaultDriveMaxTorque,
 	}, nil
 }
 
@@ -421,8 +535,20 @@ func CheckRagdoll3DNodes(root *yaml.Node, doc *SceneDoc, checkFields bool) []Rag
 						diags = append(diags, diagnosticFromComponentError(err, op, RagdollBone3DComponentName))
 					}
 				}
-				if res, err := resolvePhysicsComponent(o.ID, RagdollBone3DComponentName, rawBone); err == nil {
-					boneExcluded = res["exclude"].(bool)
+				if rawMap, ok := rawBone.(map[string]any); ok {
+					if res, err := physReg.Resolve(RagdollBone3DComponentName, rawMap); err == nil {
+						boneExcluded = res["exclude"].(bool)
+						if g, _ := res["group"].(string); g != "" && !ValidGroupName(g) {
+							line, col := yamlComponentFieldPos(compsNode, on, RagdollBone3DComponentName, "group")
+							diags = append(diags, RagdollDiagnostic{
+								Line:    line,
+								Column:  col,
+								Object:  o.ID,
+								Field:   loaderr.Join(op, "components", RagdollBone3DComponentName, "group"),
+								Message: fmt.Sprintf("sceneformat: object %q component %q field %q: invalid ragdoll group name %q (must start with an ASCII letter or '_' and contain only letters, digits, '_' or '-')", o.ID, RagdollBone3DComponentName, "group", g),
+							})
+						}
+					}
 				}
 				if !inRagdoll && !hasRagdoll {
 					line, col := yamlComponentKeyPos(compsNode, on, RagdollBone3DComponentName)

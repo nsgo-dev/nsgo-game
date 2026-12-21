@@ -59,6 +59,8 @@ var physicsTriggerShapes3D = []string{"box", "sphere", "capsule", "cylinder", "t
 var physicsCompoundShapes3D = []string{"box", "sphere", "capsule", "cylinder", "taperedCapsule", "taperedCylinder", "cone", "convex"}
 var physicsAreaModes = []string{"none", "combine", "replace", "add"}
 var physicsGravityFalloffs = []string{"none", "linear", "inverse", "inverseSquare"}
+var physicsRagdollModes = []string{"kinematic", "dynamic", "blended", "active"}
+var physicsRagdollBoneModes = []string{"inherit", "kinematic", "dynamic", "blended", "active"}
 
 // PhysicsComponentNames returns the names of all built-in physics component types in canonical order.
 func PhysicsComponentNames() []string {
@@ -439,10 +441,14 @@ func Ragdoll3DComponent() ComponentType {
 		Doc:  "3D ragdoll root placed on the root bone of a 3D object hierarchy whose descendants become simulated bones.",
 		Fields: []Field{
 			{Name: "version", Kind: FieldInt, Default: PhysicsComponentVersion, Min: Float64(PhysicsComponentVersion), Max: Float64(PhysicsComponentVersion), Step: 1, Doc: "Component schema version (1)."},
+			{Name: "mode", Kind: FieldString, Default: "dynamic", Enum: physicsRagdollModes, Doc: `Initial ragdoll simulation mode: "kinematic", "dynamic" (default), "blended", or "active".`},
 			{Name: "mass", Kind: FieldFloat, Default: DefaultRagdoll3DMass, Min: Float64(0), Step: 1.0, Doc: "Total ragdoll mass in kilograms, split across bones by bone length (default 60)."},
 			{Name: "radius", Kind: FieldFloat, Default: DefaultRagdoll3DRadius, Min: Float64(0), Step: 0.01, Doc: "Default capsule radius in meters for bones without a per-bone override (default 0.08)."},
 			{Name: "swingLimit", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(math.Pi), Step: 0.05, Doc: "Default symmetric joint swing limit in radians (0 or unset means unlimited)."},
 			{Name: "twistLimit", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(math.Pi), Step: 0.05, Doc: "Default symmetric joint twist half-angle limit in radians (0 or unset means unlimited)."},
+			{Name: "driveStiffness", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 5.0, Doc: "Default active-ragdoll angular PD spring stiffness in N*m/rad (0 uses physics3d.DefaultRagdollDriveStiffness)."},
+			{Name: "driveDamping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1.0, Doc: "Default active-ragdoll angular PD damping in N*m*s/rad (0 uses physics3d.DefaultRagdollDriveDamping)."},
+			{Name: "driveMaxTorque", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 5.0, Doc: "Default active-ragdoll maximum drive torque in N*m (0 means unlimited)."},
 			{Name: "layer", Kind: FieldString, Default: "", Doc: "Named collision layer declared in game.yaml physics.layers (empty matches all)."},
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this ragdoll interacts with (empty matches all)."},
 		},
@@ -453,15 +459,20 @@ func Ragdoll3DComponent() ComponentType {
 func RagdollBone3DComponent() ComponentType {
 	return ComponentType{
 		Name: RagdollBone3DComponentName,
-		Doc:  "Optional per-bone override or subtree exclusion inside a ragdoll3d hierarchy.",
+		Doc:  "Optional per-bone override, partial-simulation group/mode, angular drive profile, or subtree exclusion inside a ragdoll3d hierarchy.",
 		Fields: []Field{
 			{Name: "version", Kind: FieldInt, Default: PhysicsComponentVersion, Min: Float64(PhysicsComponentVersion), Max: Float64(PhysicsComponentVersion), Step: 1, Doc: "Component schema version (1)."},
+			{Name: "mode", Kind: FieldString, Default: "inherit", Enum: physicsRagdollBoneModes, Doc: `Optional per-bone mode override: "inherit" (default, uses ragdoll3d.mode), "kinematic", "dynamic", "blended", or "active".`},
+			{Name: "group", Kind: FieldString, Default: "", Doc: "Optional partial-body simulation group name (for example upper_body, left_arm, legs) controlled via physics3d.Ragdoll.SetGroupMode."},
 			{Name: "radius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.01, Doc: "Optional capsule radius override in meters (0 inherits ragdoll3d.radius)."},
 			{Name: "length", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.05, Doc: "Optional bone length override in meters (0 defaults to distance to first child bone, or 0.25 for a leaf)."},
 			{Name: "mass", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.5, Doc: "Optional explicit bone mass override in kilograms (0 splits the remaining ragdoll mass by length)."},
 			{Name: "swingLimit", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(math.Pi), Step: 0.05, Doc: "Optional symmetric joint swing limit override in radians (0 or unset inherits ragdoll3d unless explicitly set to 0)."},
 			{Name: "twistLimit", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(math.Pi), Step: 0.05, Doc: "Optional symmetric joint twist half-angle limit override in radians (0 or unset inherits ragdoll3d unless explicitly set to 0)."},
 			{Name: "hingeAxis", Kind: FieldVec3, Doc: "Optional local hinge axis [x, y, z]; when non-zero, connects this bone with a HingeJoint instead of a SwingTwistJoint."},
+			{Name: "driveStiffness", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 5.0, Doc: "Optional active-ragdoll angular PD spring stiffness override in N*m/rad (0 inherits ragdoll3d.driveStiffness)."},
+			{Name: "driveDamping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1.0, Doc: "Optional active-ragdoll angular PD damping override in N*m*s/rad (0 inherits ragdoll3d.driveDamping)."},
+			{Name: "driveMaxTorque", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 5.0, Doc: "Optional active-ragdoll maximum drive torque override in N*m (0 inherits ragdoll3d.driveMaxTorque)."},
 			{Name: "exclude", Kind: FieldBool, Default: false, Doc: "When true, excludes this object and its entire subtree from the ragdoll skeleton."},
 		},
 	}
@@ -1912,6 +1923,16 @@ func resolvePhysicsComponent(objID, compName string, raw any) (map[string]any, e
 	if compName == Collider3DComponentName || compName == Trigger3DComponentName {
 		if field, msg := validateShape3DFields(resolved); field != "" {
 			return nil, &ComponentError{Object: objID, Component: compName, Field: field, Msg: msg}
+		}
+	}
+	if compName == RagdollBone3DComponentName {
+		if g, _ := resolved["group"].(string); g != "" && !ValidGroupName(g) {
+			return nil, &ComponentError{
+				Object:    objID,
+				Component: compName,
+				Field:     "group",
+				Msg:       fmt.Sprintf("invalid ragdoll group name %q (must start with an ASCII letter or '_' and contain only letters, digits, '_' or '-')", g),
+			}
 		}
 	}
 	return resolved, nil
