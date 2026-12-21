@@ -167,13 +167,13 @@ fire.ReloadConfig(cfg) // frameNames 按 fire.Atlas 解析
 
 - `LoadConfigFile`、`LoadConfigFS` 和 `UnmarshalConfigYAML` 读取定义；`SaveConfigFile` 和 `MarshalConfigYAML` 写出定义。
 - 保存是确定性的：键的顺序固定，缩进为两个空格；已经是这种形式的定义，读入后再保存会逐字节一致。
-- 读取时拒绝 `version` 不等于 `FormatVersion` 或出现在子发射器的 `config` 中、未知的键、重复的键、没有值的键、第二个 YAML 文档、整数字段带小数（例如 `maxParticles: 12.7`），以及不适用于该形状类型的尺寸（例如 `circle` 上的 `width`）。
+- 读取时拒绝 `version` 不等于 `FormatVersion` 或出现在子发射器的 `config` 中、未知的键、重复的键、没有值的键、第二个 YAML 文档、整数字段带小数（例如 `maxParticles: 12.7`）、不适用于该形状类型的尺寸（例如 `circle` 上的 `width`），以及嵌套超过 4 层、永远不会触发的子发射器。
 - 时长写成 Go `time.Duration` 形式的字符串，例如 `500ms` 或 `1m30s`；不带单位的数字会被拒绝，因为单位有歧义。
 - 颜色写成带引号的 `"#rrggbb"`（不透明）或 `"#rrggbbaa"` 字符串。一定要加引号：不带引号的 `#` 会开始一段 YAML 注释，读取时会报告该键没有值。
 - `shape.kind` 取 `point`、`circle`、`ring`、`rect` 或 `line`（`circle` 与 `ring` 支持可选的 `innerRadius`，`line` 使用 `length`）；`space` 取 `world` 或 `local`；`blend` 取 `alpha`（默认）、`additive`、`multiply` 或 `screen`；`collision.mode` 取 `none`、`stop`、`bounce` 或 `kill`；子发射器的 `trigger` 取 `birth`、`death` 或 `collision`。
 - 在子发射器的 `config` 中，`space: world` 直接在触发点的世界坐标下生成子粒子；`space: local` 将每次子爆发的局部坐标系锚定在各自的触发点上，后续触发不会拖走先前存活的子粒子，并将继承的父粒子速度旋转到该局部坐标系中。
 - 运行时的 `Collider` 不写入文件，拖尾纹理按 URI 保存（`trail.textureURI`）。
-- `MarshalConfigJSON` 和 `UnmarshalConfigJSON` 以 JSON 编码同一套结构，供以 JSON 交换定义的程序使用；人编写的文件用 YAML。
+- `MarshalConfigJSON` 和 `UnmarshalConfigJSON` 以 JSON 编码同一套结构，供以 JSON 交换定义的程序使用；人编写的文件用 YAML。读取 JSON 时同样拒绝未知的键，以及对象之后的任何内容。
 - 其 JSON Schema 发布在 `https://nsgo.games/schemas/particles.v1.json`（`particles.SchemaURL`，见 [YAML 文件的 Schema](schemas.md)）。发射器文件（`*.particles.yaml` / `*.emitter.yaml`）也可以在[粒子发射器编辑器](editor.md#粒子发射器编辑器883)中带实时预览交互式编辑，并直接放置到版本 2 场景的对象上（`ObjectDoc.Particles`）。
 
 ### 热重载
@@ -435,7 +435,7 @@ gpuParticles.Draw(pass) // 单次 DrawIndexedInstanced 绘制全部存活粒子
 
 ### 用 YAML 编写 3D 发射器定义
 
-`Emitter3DConfig` 遵循与 2D `Config` 相同的版本化 YAML（及 JSON）约定，提供 `LoadConfig3DFile`、`LoadConfig3DFS`、`UnmarshalConfig3DYAML`、`SaveConfig3DFile`、`MarshalConfig3DYAML`、`UnmarshalConfig3DJSON` 与 `MarshalConfig3DJSON`。保存时按固定键序确定性输出；读取时拒绝未知字段、错误或缺失的 `version`、嵌套子发射器中的 `version` 键、超过 4 层的子发射器递归、空值、非有限浮点数、负的计数/半径/帧率以及与 `shape.kind` 不匹配的形状参数。其 JSON Schema 发布在 `https://nsgo.games/schemas/particles3d.v1.json`（`particles.Schema3DURL`，见 [YAML 文件的 Schema](schemas.md)）。
+`Emitter3DConfig` 遵循与 2D `Config` 相同的版本化 YAML（及 JSON）约定，提供 `LoadConfig3DFile`、`LoadConfig3DFS`、`UnmarshalConfig3DYAML`、`SaveConfig3DFile`、`MarshalConfig3DYAML`、`UnmarshalConfig3DJSON` 与 `MarshalConfig3DJSON`。保存时按固定键序确定性输出；读取时拒绝未知字段、错误或缺失的 `version`、嵌套子发射器中的 `version` 键、超过 4 层的子发射器递归、空值、非有限浮点数、负的计数/半径/帧率、与 `shape.kind` 不匹配的形状参数，以及碰撞体上与其类型无关的 `sdf` 或 `heightGrid`、吸引器上与其类型无关的 `vectorField`。错误会给出字段路径，例如 `subEmitters[0].config.colliders[1]`。其 JSON Schema 发布在 `https://nsgo.games/schemas/particles3d.v1.json`（`particles.Schema3DURL`，见 [YAML 文件的 Schema](schemas.md)）。
 
 ### 在过场动画时间轴中使用 3D 发射器
 

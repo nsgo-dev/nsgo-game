@@ -170,7 +170,7 @@ func MarshalEffectYAML(e Effect) ([]byte, error) {
 			if err := placeholderBindings3D(&cfg, em.Bindings); err != nil {
 				return nil, fmt.Errorf("particles: effect 3D emitter %d: %w", i, err)
 			}
-			cfgDoc, err := config3DToDoc(cfg, 0)
+			cfgDoc, err := config3DToDoc(cfg, 0, loaderr.Join(loaderr.Path("emitters3d", i), "config"))
 			if err != nil {
 				return nil, fmt.Errorf("particles: effect 3D emitter %d: %w", i, err)
 			}
@@ -366,9 +366,9 @@ func unmarshalEffectYAML(data []byte) (Effect, error) {
 			if d.Config.Version != 0 {
 				return Effect{}, loaderr.Errorf(loaderr.Join(at, "config", "version"), "remove version from the inline config; the effect's version covers it", "particles: version is not allowed in an effect's inline config")
 			}
-			cfg, err := config3DFromDoc(d.Config, 0)
+			cfg, err := config3DFromDoc(d.Config, 0, loaderr.Join(at, "config"))
 			if err != nil {
-				return Effect{}, loaderr.WithFile(err, "")
+				return Effect{}, err
 			}
 			em.Config = &cfg
 		}

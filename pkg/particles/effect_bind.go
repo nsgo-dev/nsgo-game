@@ -394,7 +394,7 @@ func bindingNode(b EffectBinding) *yaml.Node {
 	return n
 }
 
-// replaceNodeValue sets the value at path in the document tree to repl, creating no keys: the marshalled document must already carry the field.
+// replaceNodeValue sets the value at path in the document tree to repl. The marshalled document must already carry every step but the last; a missing last key, such as the innerRadius of a shape whose radius is 0, which no placeholder can make the marshaller write, is appended to its mapping.
 func replaceNodeValue(n *yaml.Node, path []any, repl *yaml.Node) error {
 	if n.Kind == yaml.DocumentNode {
 		if len(n.Content) == 0 {
@@ -418,6 +418,10 @@ func replaceNodeValue(n *yaml.Node, path []any, repl *yaml.Node) error {
 				}
 				return replaceNodeValue(n.Content[i+1], path[1:], repl)
 			}
+		}
+		if len(path) == 1 {
+			n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: step}, repl)
+			return nil
 		}
 	case int:
 		if n.Kind != yaml.SequenceNode || step < 0 || step >= len(n.Content) {
@@ -914,19 +918,41 @@ func configAtBinding2D(cfg *Config, field string) (*Config, string, bool) {
 	return cur, leaf.name, true
 }
 
-// placeholderBindingValue writes a nonzero value of the binding's kind when currently zero so the marshalled document carries the field, which replaceNodeValue then swaps for the binding.
+// placeholderBindingValue writes a nonzero value of the binding's kind when currently zero so the marshalled document carries the field, which replaceNodeValue then swaps for the binding. The value keeps the config valid: stretchMin stays at or below stretchMax, stretchMax at or above stretchMin, and innerRadius at or below radius.
 func placeholderBindingValue(cfg *Config, b EffectBinding) error {
-	if owner, leaf, ok := configAtBinding2D(cfg, b.Field); ok && leaf == "stretchMax" && owner.StretchMax == 0 && owner.StretchMin > 1 {
-		owner.StretchMax = owner.StretchMin
-		return nil
-	}
-	if sh, size, ok := shapeAtBinding2D(cfg, b.Field); ok && size == "innerRadius" && sh.innerRadius == 0 && sh.radius > 0 && sh.radius < 1 {
-		return setPathValue(reflect.ValueOf(cfg), b.Field, func(v reflect.Value) error {
-			v.SetFloat(float64(sh.radius * 0.5))
+	if owner, leaf, ok := configAtBinding2D(cfg, b.Field); ok {
+		switch {
+		case leaf == "stretchMax" && owner.StretchMax == 0 && owner.StretchMin > 1:
+			owner.StretchMax = owner.StretchMin
 			return nil
-		})
+		case leaf == "stretchMin" && owner.StretchMin == 0 && owner.StretchMax > 0 && owner.StretchMax < 1:
+			owner.StretchMin = owner.StretchMax
+			return nil
+		}
+	}
+	if sh, size, ok := shapeAtBinding2D(cfg, b.Field); ok && size == "innerRadius" && sh.innerRadius == 0 {
+		switch {
+		case sh.radius <= 0:
+			// Without a radius only an innerRadius of 0 is valid, so the field stays unwritten and replaceNodeValue appends it to the shape.
+			return nil
+		case sh.radius < 1:
+			return setPathValue(reflect.ValueOf(cfg), b.Field, func(v reflect.Value) error {
+				v.SetFloat(float64(sh.radius * 0.5))
+				return nil
+			})
+		}
 	}
 	return placeholderBindingOnRoot(reflect.ValueOf(cfg), b)
+}
+
+// boundedByOtherField reports whether a 2D binding's valid placeholder depends on another field's value: innerRadius on radius, and stretchMin and stretchMax on each other.
+func boundedByOtherField(field string) bool {
+	for _, leaf := range [...]string{"innerRadius", "stretchMin", "stretchMax"} {
+		if field == leaf || strings.HasSuffix(field, "."+leaf) {
+			return true
+		}
+	}
+	return false
 }
 
 func placeholderBindingValue3D(cfg *Emitter3DConfig, b EffectBinding) error {
@@ -964,14 +990,16 @@ func placeholderBindingOnRoot(root reflect.Value, b EffectBinding) error {
 	}
 }
 
-// placeholderBindings writes a nonzero value into every bound config field of a 2D emitter, skipping the placement offsets.
+// placeholderBindings writes a nonzero value into every bound config field of a 2D emitter, skipping the placement offsets. Fields bounded by another field go last, so they see that field's own placeholder.
 func placeholderBindings(cfg *Config, bindings []EffectBinding) error {
-	for _, b := range bindings {
-		if isOffsetField(b.Field) {
-			continue
-		}
-		if err := placeholderBindingValue(cfg, b); err != nil {
-			return err
+	for _, bounded := range [...]bool{false, true} {
+		for _, b := range bindings {
+			if isOffsetField(b.Field) || boundedByOtherField(b.Field) != bounded {
+				continue
+			}
+			if err := placeholderBindingValue(cfg, b); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
