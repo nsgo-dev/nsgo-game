@@ -778,6 +778,219 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 	return nil
 }
 
+// prepareTerrainShadows populates terrain visibleChunks and shadow-casting foliage instance buffers during view-independent frame preparation (PrepareFrame / PrepareSceneFrame / PrepareStereoFrame) so a RecordShadows call made before PrepareEye draws current frame-N terrain and foliage shadows on frame 1 and frames 2+.
+func (r *Renderer) prepareTerrainShadows(cam *scene3d.Camera, writeGPU bool) error {
+	if len(r.terrains) == 0 || !writeGPU {
+		return nil
+	}
+	if cam == nil {
+		fallback := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(60), 1, 0.1, 1000)
+		cam = fallback
+	}
+	shadowsActive := r.shading == ShadingLit && (r.dirShadowActive || r.spotShadowActive || r.ptShadowActive)
+	skyTex := r.dummyCube.Texture()
+	if r.iblCube != nil && r.iblCube.Valid() && r.built.Environment.IBLIntensity > 0 {
+		skyTex = r.iblCube.Texture()
+	}
+
+	for ti := range r.terrains {
+		gt := &r.terrains[ti]
+		t := gt.src
+		gt.visibleChunks = gt.visibleChunks[:0]
+		clearFoliageShadows := func() {
+			for fi := range gt.foliage {
+				for pi := range gt.foliage[fi].parts {
+					p := &gt.foliage[fi].parts[pi]
+					p.shadowCount = 0
+					p.shadowHasFading = false
+				}
+			}
+		}
+		if t == nil || t.Node == nil || t.LOD == nil || t.Heightmap == nil || !t.Node.EffectiveVisible() || !t.Node.EffectiveEnabled() {
+			clearFoliageShadows()
+			continue
+		}
+
+		worldMat := t.Node.WorldMatrix()
+		if !mat4Finite(worldMat) {
+			clearFoliageShadows()
+			continue
+		}
+		localCamPos := cam.Pos
+		if worldMat != math3d.Mat4Identity() {
+			inv, ok := worldMat.Inverse()
+			if !ok || !mat4Finite(inv) {
+				clearFoliageShadows()
+				continue
+			}
+			localCamPos = inv.TransformPoint(cam.Pos)
+		}
+
+		if gt.lod != t.LOD {
+			for k, ch := range gt.chunks {
+				if ch.mesh != nil {
+					_ = ch.mesh.Close()
+				}
+				delete(gt.chunks, k)
+			}
+			gt.lod = t.LOD
+		}
+		if t.splatRev != gt.splatRev {
+			if err := gt.gpuMat.UpdateSplatMaps(r.dev, t.Material.SplatMap0, t.Material.SplatMap1); err != nil {
+				mat := t.Material
+				mat.Model = worldMat
+				nextMat, nerr := render3d.NewGPUTerrainMaterial(nil, r.dev, mat, render3d.TerrainMaterialUpload{
+					Label:    fmt.Sprintf("%s.terrain.%s", r.label, t.Object),
+					Mipmaps:  true,
+					Retained: r.opts.Retained,
+				})
+				if nerr != nil {
+					return fmt.Errorf("scenemodel: terrain %q recreate material: %w", t.Object, nerr)
+				}
+				_ = gt.gpuMat.Close()
+				gt.gpuMat = nextMat
+				gt.worldMat = worldMat
+				gt.uniformRev = t.uniformRev
+			}
+			gt.splatRev = t.splatRev
+		}
+		if worldMat != gt.worldMat || t.uniformRev != gt.uniformRev {
+			mat := t.Material
+			mat.Model = worldMat
+			if err := gt.gpuMat.UpdateUniforms(r.dev, mat); err != nil {
+				return fmt.Errorf("scenemodel: terrain %q update uniforms: %w", t.Object, err)
+			}
+			gt.worldMat = worldMat
+			gt.uniformRev = t.uniformRev
+		}
+
+		localFrustum := math3d.FrustumFromMat4(cam.ViewProj().Mul(worldMat))
+		chunks := t.LOD.Update(localCamPos, &localFrustum)
+		for _, ch := range chunks {
+			if ch.Mesh == nil || len(ch.Mesh.Indices) == 0 {
+				continue
+			}
+			cached, ok := gt.chunks[ch.Coord]
+			if !ok || cached.rev != ch.Revision || cached.mesh == nil || !cached.mesh.Valid() {
+				gm, err := render3d.UploadMesh(nil, r.dev, render3d.MeshFromTerrainMesh(*ch.Mesh), render3d.MeshUpload{
+					Label:    fmt.Sprintf("%s.terrain.%s.chunk.%d.%d", r.label, t.Object, ch.Coord.X, ch.Coord.Z),
+					Retained: r.opts.Retained,
+				})
+				if err != nil {
+					return fmt.Errorf("scenemodel: terrain %q chunk (%d,%d): %w", t.Object, ch.Coord.X, ch.Coord.Z, err)
+				}
+				if cached.mesh != nil {
+					_ = cached.mesh.Close()
+				}
+				cached = gpuTerrainChunk{rev: ch.Revision, mesh: gm}
+				gt.chunks[ch.Coord] = cached
+			}
+			gt.visibleChunks = append(gt.visibleChunks, cached.mesh)
+		}
+
+		if len(gt.foliage) == 0 || !shadowsActive {
+			clearFoliageShadows()
+			continue
+		}
+		for fi := range gt.foliage {
+			gf := &gt.foliage[fi]
+			if gf.src == nil || gf.src.Field == nil || !gf.src.Field.Layer.CastsShadows() {
+				for pi := range gf.parts {
+					gf.parts[pi].shadowCount = 0
+					gf.parts[pi].shadowHasFading = false
+				}
+				continue
+			}
+			hasShadowPart := false
+			for pi := range gf.parts {
+				if gf.parts[pi].src.Material.AlphaMode != render3d.AlphaBlend && r.foliageMaterial(gf.parts[pi].matSlot) != nil {
+					hasShadowPart = true
+					break
+				}
+			}
+			if !hasShadowPart {
+				for pi := range gf.parts {
+					gf.parts[pi].shadowCount = 0
+					gf.parts[pi].shadowHasFading = false
+				}
+				continue
+			}
+			q := gf.src.Quality
+			if q == (world3d.QualityProfile{}) {
+				q = world3d.DefaultQualityProfile(world3d.QualityHigh)
+			}
+			r.foliageScratch = gf.src.Field.CollectVisible(localCamPos, localFrustum, q, r.foliageScratch[:0])
+			if len(gf.src.Field.Layer.Instances) > 0 {
+				r.foliageScratch = append(r.foliageScratch, gf.src.Field.Layer.ExplicitInstances(t.Heightmap)...)
+			}
+			r.foliageScratch = gf.src.Field.CollectOutsideFrustum(localCamPos, localFrustum, q, r.foliageScratch)
+			if len(r.foliageScratch) == 0 {
+				for pi := range gf.parts {
+					gf.parts[pi].shadowCount = 0
+					gf.parts[pi].shadowHasFading = false
+				}
+				continue
+			}
+			for pi := range gf.parts {
+				fp := &gf.parts[pi]
+				if fp.src.Material.AlphaMode == render3d.AlphaBlend || r.foliageMaterial(fp.matSlot) == nil {
+					fp.shadowCount = 0
+					fp.shadowHasFading = false
+					continue
+				}
+				r.foliageMatScratch = r.foliageMatScratch[:0]
+				r.foliageCustomScratch = r.foliageCustomScratch[:0]
+				local := fp.src.LocalMatrix
+				hasLocal := local != math3d.Mat4Identity()
+				hasWorld := worldMat != math3d.Mat4Identity()
+				shadowHasFading := false
+				for _, inst := range r.foliageScratch {
+					root := inst.Transform
+					if hasWorld {
+						root = worldMat.Mul(root)
+					}
+					m := root
+					if hasLocal {
+						m = m.Mul(local)
+					}
+					r.foliageMatScratch = append(r.foliageMatScratch, m)
+					fade := sanitizeFoliageFade(inst.Fade)
+					if fade < 1 {
+						shadowHasFading = true
+					}
+					phase := inst.Phase
+					if !isFinite32(phase) {
+						phase = 0
+					}
+					rootX, rootZ := root[12], root[14]
+					if !isFinite32(rootX) {
+						rootX = 0
+					}
+					if !isFinite32(rootZ) {
+						rootZ = 0
+					}
+					r.foliageCustomScratch = append(r.foliageCustomScratch, math3d.Vec4{X: fade, Y: phase, Z: rootX, W: rootZ})
+				}
+				if err := fp.instBuf.Upload(r.foliageMatScratch, nil, r.foliageCustomScratch); err != nil {
+					return fmt.Errorf("scenemodel: terrain %q foliage %q shadow upload: %w", t.Object, gf.src.Name, err)
+				}
+				fp.shadowCount = fp.instBuf.Count()
+				fp.shadowHasFading = shadowHasFading
+				if fp.draw.group == nil {
+					if err := r.rebindFoliagePartDraw(fp, r.dummyCube.Texture(), r.dummyCube.Texture(), skyTex); err != nil {
+						return fmt.Errorf("scenemodel: terrain %q foliage %q shadow bind: %w", t.Object, gf.src.Name, err)
+					}
+				}
+				if fp.animBuf != nil {
+					encodeFoliageAnimUniform(r.foliageAnimScratch[:], gf.src.Field.Layer, fp.layerMaxY, fp.localYRow, r.foliageWind, r.foliageInteractors)
+					r.dev.WriteBuffer(fp.animBuf, 0, r.foliageAnimScratch[:])
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (r *Renderer) prepareTerrains(cam *scene3d.Camera, probeSet render3d.ReflectionProbeSet, skyCube *render3d.GPUCubemap, skyTex *gpu.Texture, envIBL float32, writeGPU bool) error {
 	if len(r.terrains) == 0 || !writeGPU {
 		return nil

@@ -90,18 +90,18 @@ func (s *StereoCamera) UpdateFromNode(node *Node, center *Camera) {
 func worldMatrixRotation(m math3d.Mat4, fallback math3d.Quat) math3d.Quat {
 	forward := math3d.Vec3{X: -m[8], Y: -m[9], Z: -m[10]}
 	up := math3d.Vec3{X: m[4], Y: m[5], Z: m[6]}
-	if forward.LenSq() <= 1e-12 || up.LenSq() <= 1e-12 {
+	if !(forward.LenSq() > 1e-12) || !(up.LenSq() > 1e-12) {
 		return fallback.Norm()
 	}
 	forward = forward.Norm()
 	right := forward.Cross(up)
-	if right.LenSq() <= 1e-12 {
+	if !(right.LenSq() > 1e-12) {
 		return fallback.Norm()
 	}
 	right = right.Norm()
 	// Preserve chirality when an ancestor applies a negative scale along X so stereo eyes stay aligned with the node's world +X axis.
 	colX := math3d.Vec3{X: m[0], Y: m[1], Z: m[2]}
-	if colX.Dot(right) < 0 {
+	if !(colX.Dot(right) >= 0) {
 		return fallback.Norm()
 	}
 	orthoUp := right.Cross(forward)

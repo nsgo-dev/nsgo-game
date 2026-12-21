@@ -72,10 +72,10 @@ func (r *Renderer) FramePrepStats() FramePrepStats {
 
 // PrepareFrame runs view-independent per-frame preparation once with explicit lights: morph-target evaluation, CPU skinning (culled against the union of eyes when provided, or unculled when eyes is empty), cloth vertex uploads, world-transform draw-item gathering, pipeline compilation, and decal projection. Follow it with one or more [Renderer.PrepareEye] calls (one per eye or split-screen camera) without repeating skinning or morph evaluation.
 func (r *Renderer) PrepareFrame(lights render3d.LightRig, eyes ...*scene3d.Camera) error {
-	return r.prepareFrame(lights, nil, false, true, eyes)
+	return r.prepareFrame(lights, nil, false, true, true, eyes)
 }
 
-// PrepareSceneFrame runs view-independent per-frame preparation once using the built scene's lights, environment, and shadows (spot, point, directional, and union-frustum CSM fitted from eyes). Call [Renderer.RecordShadows] once after PrepareSceneFrame when shadows are active, then call [Renderer.PrepareEye] and record each eye view in turn.
+// PrepareSceneFrame runs view-independent per-frame preparation once using the built scene's lights, environment, and shadows (spot, point, directional, and union-frustum CSM fitted from eyes, plus shadow-casting terrain chunks, foliage instances, and fur ribbons). Call [Renderer.RecordShadows] once after PrepareSceneFrame when shadows are active, then call [Renderer.PrepareEye] and record each eye view in turn.
 func (r *Renderer) PrepareSceneFrame(eyes ...*scene3d.Camera) error {
 	if r == nil || r.built == nil {
 		return errors.New("scenemodel: PrepareSceneFrame on a nil renderer")
@@ -87,7 +87,7 @@ func (r *Renderer) PrepareSceneFrame(eyes ...*scene3d.Camera) error {
 	if err != nil {
 		return fmt.Errorf("scenemodel: lights: %w", err)
 	}
-	return r.prepareFrame(rig, local, true, true, eyes)
+	return r.prepareFrame(rig, local, true, true, true, eyes)
 }
 
 // PrepareStereoFrame runs [Renderer.PrepareSceneFrame] for stereo's Left and Right eye cameras.
@@ -112,7 +112,7 @@ func (r *Renderer) PrepareEye(cam *scene3d.Camera) (render3d.RenderStats, error)
 	if !r.framePrepared {
 		return render3d.RenderStats{}, errors.New("scenemodel: PrepareEye requires PrepareFrame, PrepareSceneFrame, or PrepareStereoFrame first")
 	}
-	return r.prepareView(cam, r.frameLights, r.frameLocalLights, r.frameUseSceneShadows, true)
+	return r.prepareView(cam, r.frameLights, r.frameLocalLights, true)
 }
 
 // PrepareStereo runs [Renderer.PrepareStereoFrame] once, invokes onShadows (when non-nil) once so the caller can record shared shadow maps, and then runs [Renderer.PrepareEye] followed by onEye for [StereoEyeLeft] and [StereoEyeRight] in order.
@@ -245,14 +245,28 @@ func (r *Renderer) stereoUnionCamera(eyes []*scene3d.Camera) *scene3d.Camera {
 	midPos := stereoReferencePos(eyes)
 	right := refRot.RotateVec3(math3d.Vec3Right())
 	up := refRot.RotateVec3(math3d.Vec3Up())
+	forward := refRot.RotateVec3(math3d.Vec3Forward())
+
+	// Place the union apex at or behind the rearmost eye along forward so every eye has non-negative forward offset dz >= 0.
+	minDz := float32(0)
+	for _, cam := range eyes {
+		if cam == nil {
+			continue
+		}
+		if dz := cam.Pos.Sub(midPos).Dot(forward); dz < minDz {
+			minDz = dz
+		}
+	}
+	apexPos := midPos.Add(forward.Scale(minDz))
 
 	var (
-		unionL  = float32(math.Inf(1))
-		unionR  = float32(math.Inf(-1))
-		unionB  = float32(math.Inf(1))
-		unionT  = float32(math.Inf(-1))
-		minNear = float32(math.Inf(1))
-		maxFar  = float32(0)
+		unionL       = float32(math.Inf(1))
+		unionR       = float32(math.Inf(-1))
+		unionB       = float32(math.Inf(1))
+		unionT       = float32(math.Inf(-1))
+		minNear      = float32(math.Inf(1))
+		maxFar       = float32(0)
+		maxFiniteFar = float32(0)
 	)
 	for _, cam := range eyes {
 		if cam == nil {
@@ -267,31 +281,54 @@ func (r *Renderer) stereoUnionCamera(eyes []*scene3d.Camera) *scene3d.Camera {
 		if !ok {
 			return first
 		}
-		delta := cam.Pos.Sub(midPos)
+		delta := cam.Pos.Sub(apexPos)
 		dx := delta.Dot(right)
 		dy := delta.Dot(up)
-		if dx < 0 {
-			tL += dx / near
-		} else {
-			tR += dx / near
+		dz := max(delta.Dot(forward), 0)
+		zNear := near + dz
+		if zNear <= 0 {
+			return first
 		}
-		if dy < 0 {
-			tB += dy / near
-		} else {
-			tT += dy / near
+		// An eye offset by (dx, dy, dz) has edge x(z) = dx + t*(z - dz) in apex space, so x(z)/z = t + (dx - t*dz)/z,
+		// which attains its extrema over [zNear, zFar] at the endpoints (approaching t as z -> +Inf).
+		expandEdge := func(t, d float32, takeMin bool) float32 {
+			atNear := t + (d-t*dz)/zNear
+			var atFar float32
+			if math.IsInf(float64(far), 1) {
+				atFar = t
+			} else {
+				atFar = t + (d-t*dz)/(far+dz)
+			}
+			if takeMin {
+				return min(atNear, atFar)
+			}
+			return max(atNear, atFar)
 		}
-		unionL = min(unionL, tL)
-		unionR = max(unionR, tR)
-		unionB = min(unionB, tB)
-		unionT = max(unionT, tT)
-		minNear = min(minNear, near)
-		maxFar = max(maxFar, far)
+		unionL = min(unionL, expandEdge(tL, dx, true))
+		unionR = max(unionR, expandEdge(tR, dx, false))
+		unionB = min(unionB, expandEdge(tB, dy, true))
+		unionT = max(unionT, expandEdge(tT, dy, false))
+		minNear = min(minNear, zNear)
+		if math.IsInf(float64(far), 1) {
+			maxFar = float32(math.Inf(1))
+		} else {
+			zFar := far + dz
+			maxFar = max(maxFar, zFar)
+			maxFiniteFar = max(maxFiniteFar, zFar)
+		}
+	}
+	if !first.Projection.ReversedZ && math.IsInf(float64(maxFar), 1) {
+		if maxFiniteFar > minNear {
+			maxFar = maxFiniteFar
+		} else {
+			maxFar = minNear + 1000
+		}
 	}
 	if unionL >= unionR || unionB >= unionT {
 		return first
 	}
 	r.frameUnionCam = scene3d.Camera{
-		Pos:        midPos,
+		Pos:        apexPos,
 		Rot:        refRot,
 		Projection: scene3d.AsymmetricPerspectiveProjection(unionL, unionR, unionB, unionT, minNear, maxFar).WithReversedZ(first.Projection.ReversedZ),
 	}

@@ -233,6 +233,46 @@ func (r *Renderer) releaseHandleFurs(he *handleEntry) {
 	he.furs = he.furs[:0]
 }
 
+// prepareFurShadows sets shadow flags and uploads world-space strand ribbons during view-independent frame preparation so RecordShadows called before PrepareEye draws current frame-N fur shadows on frame 1 and frames 2+.
+func (r *Renderer) prepareFurShadows(cam *scene3d.Camera, writeGPU bool) {
+	if cam == nil {
+		fallback := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(60), 1, 0.1, 1000)
+		cam = fallback
+	}
+	camPos := cam.Pos
+	camRight := cam.Right()
+	camUp := cam.Up()
+	isOrtho := cam.Projection.Kind == scene3d.ProjectionOrthographic
+	orthoToCam := cam.Forward().Neg().Scale(1e4)
+
+	for _, hSlot := range r.activeHandles {
+		he := &r.handles[hSlot]
+		for fi := range he.furs {
+			gf := &he.furs[fi]
+			gf.castShadow = false
+
+			f := gf.src
+			if f == nil || f.Node == nil || gf.gpuMesh == nil || !f.Node.EffectiveVisible() || !f.Node.EffectiveEnabled() {
+				continue
+			}
+			gf.layer = render3d.EffectiveLayer(f.Node.Layer)
+			gf.castShadow = f.Shadow.CastsShadow()
+			if !gf.castShadow {
+				continue
+			}
+			world := f.Node.WorldMatrix()
+			ribbonCamPos := camPos
+			if isOrtho {
+				ribbonCamPos = f.LocalBounds.Transform(world).Center().Add(orthoToCam)
+			}
+			r.furVertScratch = render3d.AppendTransformedStrandRibbons(r.furVertScratch[:0], f.Strands, world, ribbonCamPos, camRight, camUp)
+			if writeGPU {
+				r.dev.WriteBuffer(gf.gpuMesh.VertexBuffer(), 0, r.furVertScratch)
+			}
+		}
+	}
+}
+
 func (r *Renderer) prepareFurs(cam *scene3d.Camera, probeSet render3d.ReflectionProbeSet, skyCube *render3d.GPUCubemap, skyTex *gpu.Texture, envIBL float32, writeGPU bool) error {
 	camPos := cam.Pos
 	camRight := cam.Right()

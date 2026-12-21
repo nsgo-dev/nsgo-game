@@ -448,10 +448,28 @@ func (p *StereoCompositePass) Draw(pass *gpu.RenderPass, left, right *gpu.Textur
 	return nil
 }
 
-// Encode opens a single-attachment render pass on enc targeting dst (or the view's swapchain when dst == nil), draws the composited stereo frame from left and right, and ends the pass.
+// Encode opens a single-attachment render pass on enc targeting dst (or the view's swapchain when dst == nil), draws the composited stereo frame from left and right, and ends the pass. When dst is non-nil it must be valid, single-sampled, and match [StereoCompositePass.TargetFormat].
 func (p *StereoCompositePass) Encode(enc *gpu.Encoder, left, right, dst *gpu.Texture) error {
 	if enc == nil {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: StereoCompositePass.Encode called with nil encoder"}
+	}
+	if dst != nil {
+		if !dst.Valid() {
+			return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: StereoCompositePass destination texture is invalid or closed"}
+		}
+		td := dst.Desc()
+		if td.SampleCount > 1 {
+			return gpu.Error{
+				Code:    gpu.ErrInvalidDescriptor,
+				Message: fmt.Sprintf("render3d: StereoCompositePass requires a single-sampled destination texture (got SampleCount=%d)", td.SampleCount),
+			}
+		}
+		if td.Format != p.targetFormat {
+			return gpu.Error{
+				Code:    gpu.ErrInvalidDescriptor,
+				Message: fmt.Sprintf("render3d: StereoCompositePass destination format %s does not match pipeline TargetFormat %s", td.Format, p.targetFormat),
+			}
+		}
 	}
 	bg, err := p.prepare(left, right)
 	if err != nil {

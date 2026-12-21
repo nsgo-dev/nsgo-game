@@ -382,6 +382,12 @@ func (p Projection) FullMatrix() math3d.Mat4 {
 				bottom += dy
 				top += dy
 			}
+			if !finite32(left) || !finite32(right) || !(left < right) || !finite32(bottom) || !finite32(top) || !(bottom < top) {
+				if e.ReversedZ {
+					return math3d.PerspectiveReversedZO(e.FOVY, e.Aspect, e.Near, e.Far)
+				}
+				return math3d.Perspective(e.FOVY, e.Aspect, e.Near, e.Far)
+			}
 			if e.ReversedZ {
 				return math3d.PerspectiveOffCenterReversedZO(left, right, bottom, top, e.Near, e.Far)
 			}

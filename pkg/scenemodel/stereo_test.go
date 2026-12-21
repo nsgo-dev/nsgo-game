@@ -411,12 +411,18 @@ func TestRendererDualEyeErrorsAndClose(t *testing.T) {
 		t.Fatal("PrepareStereoFrame with nil eyes should return an error")
 	}
 
-	// PrepareFrame with invalid LightRig (NaN intensity) fails.
+	// PrepareFrame with invalid LightRig (NaN intensity) fails and clears any prior prepared frame state.
+	if err := r.PrepareSceneFrame(cam); err != nil {
+		t.Fatalf("PrepareSceneFrame before failure: %v", err)
+	}
 	badRig := render3d.LightRig{
 		Directional: []render3d.DirectionalLight{{Direction: math3d.Vec3{Y: -1}, Color: math3d.Vec3One(), Intensity: float32(math.NaN())}},
 	}
 	if err := r.PrepareFrame(badRig, cam); err == nil {
 		t.Fatal("PrepareFrame with NaN light intensity should return an error")
+	}
+	if _, err := r.PrepareEye(cam); err == nil {
+		t.Fatal("PrepareEye after failed PrepareFrame must return an error, not reuse stale frame state")
 	}
 
 	// Close is idempotent and rejects subsequent PrepareFrame/PrepareEye.
@@ -437,5 +443,187 @@ func TestRendererDualEyeErrorsAndClose(t *testing.T) {
 	var nilR *scenemodel.Renderer
 	if got := nilR.FramePrepStats(); got != (scenemodel.FramePrepStats{}) {
 		t.Fatalf("nil FramePrepStats = %+v, want zero", got)
+	}
+}
+
+func TestRendererDualEyeVisibilityNoOscillation(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "dual_eye_vis",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "left_only", X: -25, Y: 0, PosZ: 0, Mesh: sceneformat.MeshBox},
+				{ID: "right_only", X: 25, Y: 0, PosZ: 0, Mesh: sceneformat.MeshBox},
+				{ID: "right_late", X: 25, Y: 2, PosZ: 0, Mesh: sceneformat.MeshBox},
+			},
+		}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	// Hide right_late initially so it enters on frame 3.
+	built.Objects["right_late"].SetVisible(false)
+
+	sr := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	defer sr.Close()
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	leftCam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: -25, Y: 0, Z: 10}, math3d.DegToRad(45), 1, 0.1, 100)
+	rightCam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 25, Y: 0, Z: 10}, math3d.DegToRad(45), 1, 0.1, 100)
+
+	runDualFrame := func() (entered, exited []string) {
+		if err := r.PrepareSceneFrame(leftCam, rightCam); err != nil {
+			t.Fatalf("PrepareSceneFrame: %v", err)
+		}
+		if _, err := r.PrepareEye(leftCam); err != nil {
+			t.Fatalf("PrepareEye(left): %v", err)
+		}
+		if _, err := r.PrepareEye(rightCam); err != nil {
+			t.Fatalf("PrepareEye(right): %v", err)
+		}
+		return append([]string(nil), r.EnteredObjects()...), append([]string(nil), r.ExitedObjects()...)
+	}
+
+	// Frame 1: both left_only and right_only enter; nothing exits.
+	ent1, ex1 := runDualFrame()
+	if len(ent1) != 2 || len(ex1) != 0 {
+		t.Fatalf("frame 1: entered=%v exited=%v, want 2 entered and 0 exited", ent1, ex1)
+	}
+	if !r.Visible("left_only") || !r.Visible("right_only") || r.Visible("right_late") {
+		t.Fatalf("frame 1 Visible mismatch: left=%v right=%v late=%v", r.Visible("left_only"), r.Visible("right_only"), r.Visible("right_late"))
+	}
+
+	// Frame 2: identical views must report ZERO entered and ZERO exited (no per-eye oscillation).
+	ent2, ex2 := runDualFrame()
+	if len(ent2) != 0 || len(ex2) != 0 {
+		t.Fatalf("frame 2: entered=%v exited=%v, want empty (no oscillation)", ent2, ex2)
+	}
+
+	// Frame 3: left_only hides (exits), right_only stays, right_late becomes visible (enters).
+	built.Objects["left_only"].SetVisible(false)
+	built.Objects["right_late"].SetVisible(true)
+	ent3, ex3 := runDualFrame()
+	if len(ent3) != 1 || ent3[0] != "right_late" {
+		t.Fatalf("frame 3 entered=%v, want [right_late]", ent3)
+	}
+	if len(ex3) != 1 || ex3[0] != "left_only" {
+		t.Fatalf("frame 3 exited=%v, want [left_only]", ex3)
+	}
+	if r.Visible("left_only") || !r.Visible("right_only") || !r.Visible("right_late") {
+		t.Fatalf("frame 3 Visible mismatch: left=%v right=%v late=%v", r.Visible("left_only"), r.Visible("right_only"), r.Visible("right_late"))
+	}
+}
+
+func TestRendererDualEyeAutoExposureConsistent(t *testing.T) {
+	const (
+		eyeW = 48
+		eyeH = 48
+	)
+	raw := `version: 4
+name: stereo_auto_exp
+environment:
+  tonemapping: aces
+  autoExposure:
+    enabled: true
+    speed: 2.0
+    minEV: -4
+    maxEV: 4
+layers:
+  - name: world
+    objects:
+      - id: sun
+        rotX: -0.9
+        light:
+          kind: directional
+          intensity: 4
+      - id: wall
+        posZ: -4
+        scaleX: 20
+        scaleY: 20
+        scaleZ: 0.2
+        mesh: box
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sr := gpu.NewSoftwareRendererWithConfig(eyeW, eyeH, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	r.SetViewport(eyeW, eyeH)
+
+	leftTarget, err := render3d.NewMSAATarget(nil, dev, render3d.MSAATargetDesc{
+		Label: "ae.left", Width: eyeW, Height: eyeH,
+		ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus, SampleCount: 1,
+	})
+	if err != nil {
+		t.Fatalf("NewMSAATarget left: %v", err)
+	}
+	defer func() { _ = leftTarget.Close() }()
+	rightTarget, err := render3d.NewMSAATarget(nil, dev, render3d.MSAATargetDesc{
+		Label: "ae.right", Width: eyeW, Height: eyeH,
+		ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus, SampleCount: 1,
+	})
+	if err != nil {
+		t.Fatalf("NewMSAATarget right: %v", err)
+	}
+	defer func() { _ = rightTarget.Close() }()
+
+	center := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 4}, math3d.DegToRad(50), 1, 0.1, 100)
+	stereo := scene3d.NewStereoCamera()
+	stereo.EyeSeparation = 0.064
+	stereo.Focus = 8.0
+	stereo.Update(center)
+
+	// Run two dual-eye frames with finite dt adaptation; on frame 2 eye 1 must NOT snap/converge to a different brightness.
+	eyeTargets := [2]*render3d.MSAATarget{leftTarget, rightTarget}
+	for frameIdx := range 2 {
+		if frameIdx == 1 {
+			// Raise sun intensity sharply so a single dt=1/60 step adapts partway while ConvergeAutoExposure would snap far brighter/darker.
+			built.Lights[0].Doc.Intensity = sceneformat.Float32(40)
+			r.AdvanceAutoExposure(1.0 / 60.0)
+		}
+		_, err := r.PrepareStereo(stereo, nil, func(eye scenemodel.StereoEye, _ *scene3d.Camera, _ render3d.RenderStats) error {
+			desc, err := eyeTargets[eye].RenderPassDesc(core.RGB(0x000000), 1.0)
+			if err != nil {
+				return err
+			}
+			enc := dev.BeginEncoder()
+			r.RecordScene(enc, desc)
+			dev.Submit(enc.Finish())
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("frame %d PrepareStereo: %v", frameIdx, err)
+		}
+		dev.WaitIdle()
+	}
+
+	leftImg := readBackTextureRGBA(t, dev, leftTarget.OutputTexture())
+	rightImg := readBackTextureRGBA(t, dev, rightTarget.OutputTexture())
+	lc := leftImg.RGBAAt(eyeW/2, eyeH/2)
+	rc := rightImg.RGBAAt(eyeW/2, eyeH/2)
+	diff := absInt(int(lc.R)-int(rc.R)) + absInt(int(lc.G)-int(rc.G)) + absInt(int(lc.B)-int(rc.B))
+	if diff > 4 {
+		t.Fatalf("binocular auto-exposure mismatch: left=%v right=%v (total channel diff=%d)", lc, rc, diff)
 	}
 }

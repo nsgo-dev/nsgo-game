@@ -1245,18 +1245,16 @@ type Renderer struct {
 	skinCulledParts int
 
 	// Multi-eye / stereo frame preparation state shared between PrepareFrame/PrepareSceneFrame/PrepareStereoFrame and subsequent PrepareEye calls.
-	framePrepared        bool
-	frameSeq             uint64
-	frameEyeIndex        int
-	frameUseSceneShadows bool
-	frameLights          render3d.LightRig
-	frameLocalLights     []render3d.ClusterLight
-	frameUnionCam        scene3d.Camera
-	baseItemCount        int
-	skinPasses           uint64
-	morphPasses          uint64
-	morphedParts         int
-	frameVisibleObjs     []uint64
+	framePrepared    bool
+	frameSeq         uint64
+	frameEyeIndex    int
+	frameLights      render3d.LightRig
+	frameLocalLights []render3d.ClusterLight
+	frameUnionCam    scene3d.Camera
+	baseItemCount    int
+	skinPasses       uint64
+	morphPasses      uint64
+	morphedParts     int
 
 	queue            render3d.Queue
 	occ              *render3d.OcclusionBuffer
@@ -3915,14 +3913,11 @@ func (r *Renderer) updateVisibility() {
 			r.visibleObjScratch = append(r.visibleObjScratch, pr.objIdx)
 		}
 	}
-	ids := r.visibleObjScratch
 	if r.frameEyeIndex > 1 {
-		r.frameVisibleObjs = append(r.frameVisibleObjs, ids...)
-		ids = r.frameVisibleObjs
+		r.visTracker.MergeIDs(r.visibleObjScratch)
 	} else {
-		r.frameVisibleObjs = append(r.frameVisibleObjs[:0], ids...)
+		r.visTracker.UpdateIDs(r.visibleObjScratch)
 	}
-	r.visTracker.UpdateIDs(ids)
 	r.enteredNames = r.enteredNames[:0]
 	for _, id := range r.visTracker.Entered() {
 		if id > 0 && int(id) <= len(r.objNames) {
@@ -4216,19 +4211,20 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		return render3d.RenderStats{}, errors.New("scenemodel: Prepare needs a renderer and a camera")
 	}
 	eyes := [1]*scene3d.Camera{cam}
-	if err := r.prepareFrame(lights, localLights, useSceneShadows, writeGPU, eyes[:]); err != nil {
+	if err := r.prepareFrame(lights, localLights, useSceneShadows, writeGPU, false, eyes[:]); err != nil {
 		return render3d.RenderStats{}, err
 	}
-	return r.prepareView(cam, lights, localLights, useSceneShadows, writeGPU)
+	return r.prepareView(cam, lights, localLights, writeGPU)
 }
 
-func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d.ClusterLight, useSceneShadows, writeGPU bool, eyes []*scene3d.Camera) error {
+func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d.ClusterLight, useSceneShadows, writeGPU, prepShadowCasters bool, eyes []*scene3d.Camera) error {
 	if r == nil {
 		return errors.New("scenemodel: PrepareFrame on a nil renderer")
 	}
 	if r.cam == nil || r.clustered == nil || r.closed {
 		return errors.New("scenemodel: Prepare on a closed renderer")
 	}
+	r.framePrepared = false
 	if err := lights.Validate(); err != nil {
 		return fmt.Errorf("scenemodel: lights: %w", err)
 	}
@@ -4440,7 +4436,6 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	r.planSeq++
 	r.frameSeq++
 	r.frameEyeIndex = 0
-	r.frameVisibleObjs = r.frameVisibleObjs[:0]
 	r.items = r.items[:0]
 	var groups, coloredGroups uint16
 	var unlitGroups, unlitColoredGroups, normalGroups, normalColoredGroups uint16
@@ -4639,17 +4634,22 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			return err
 		}
 	}
+	if prepShadowCasters && (r.dirShadowActive || r.spotShadowActive || r.ptShadowActive) {
+		if err := r.prepareTerrainShadows(csmCam, writeGPU); err != nil {
+			return err
+		}
+		r.prepareFurShadows(csmCam, writeGPU)
+	}
 	if r.gpuTimer != nil {
 		r.gpuTimer.BeginFrame()
 	}
 	r.frameLights = lights
 	r.frameLocalLights = localLights
-	r.frameUseSceneShadows = useSceneShadows
 	r.framePrepared = true
 	return nil
 }
 
-func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, localLights []render3d.ClusterLight, useSceneShadows, writeGPU bool) (render3d.RenderStats, error) {
+func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, localLights []render3d.ClusterLight, writeGPU bool) (render3d.RenderStats, error) {
 	if r == nil || cam == nil {
 		return render3d.RenderStats{}, errors.New("scenemodel: PrepareEye needs a renderer and a camera")
 	}
@@ -5687,7 +5687,7 @@ func (r *Renderer) recordSceneWithBloom(target render3d.ShadowPassTarget, desc g
 	if err != nil {
 		return
 	}
-	if r.bloomPost.HasAutoExposure() {
+	if r.bloomPost.HasAutoExposure() && r.frameEyeIndex <= 1 {
 		dt := r.autoExpDT
 		r.autoExpDT = 0
 		if dt > 0 {
