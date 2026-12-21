@@ -248,6 +248,14 @@ rooms := mm.Match()       // []gameserver.Matchup，含 TicketIDs 与 Players
 
 不必在每次排队前手动拼装 `Ticket.Party`，只需把 `Matchmaker` 接入 [`social.PartyService`](social.md#队伍)（`PartyOptions{Matchmaker: mm, Realtime: rt}`）。队长调用 `Queue` 会为当前全部成员与 `QueueProperties` 生成一张 `Ticket`，排队期间拒绝重复排队，成员变动或断线超时时自动取消待匹配票据，并在匹配完成时通过 `DeliverMatch` 将匹配结果或签名座位预留推送给每位成员，同时保留队伍以便赛后继续一起排队。
 
+### 匹配补位
+
+调用 `Matchmaker.EnqueueBackfill(BackfillRequest{...})` 可将进行中对局的空余席位与常规排队队列一起托管，调用 `MatchBackfill()` 按补位请求等待先后把兼容的排队票据填入空位。补位严格遵守模式/地区一致、双向随时间扩大的评分窗口（`BaseWindow` + `WindowGrowthPerSecond`，受 `MaxWindow` 封顶）、双向 `Query` 过滤（`Must`、`MustNot`、`Should`）、队伍整体入房，以及配置 `BackfillRequest.Teams` 时的分队容量上限与人数/评分均衡。已匹配的票据会原子地从队列移除，避免后续补位或 `Match()` 重复分配，空位归零（`RemainingSeats == 0`）后补位请求自动移除。可通过 `CancelBackfill`、`WaitingBackfill`、`BackfillLen` 和 `ExpireBackfill` 管理待补位请求。
+
+### Elo 与 Glicko-2 评分
+
+`gameserver` 提供可与 `ResultsBackend` 搭配使用的纯 Go 评分工具：Elo 系列函数 `EloExpectedScore`、`UpdateElo`、`UpdateEloSeries`、`UpdateEloTeams` 和 `UpdateEloMultiplayer`，以及实现 Mark Glickman 规范与有界 Illinois 求根法的 `DefaultGlicko2` / `UpdateGlicko2`（`Glicko2Rating`、`Glicko2Match`、`Glicko2Config`）。非有限数值、超出 `[0, 1]` 的得分及非法参数统一返回 `ErrInvalidRating`。
+
 ## 房间
 
 `Rooms` 把 peer 分成相互独立的房间，每场比赛有独立生命周期与各自的收件箱。`JoinOrCreate(capacity, peer)` 会把 peer 加入编号最低、没有密码且有空位的公开等待房间，没有可用房间时创建新房间。并发调用会串行执行选择与入场，如果选择后房间已满则重试。它不区分房间 mode；配置了 `Rooms.Modes` 的服务器使用下文的 `QuickJoin`。`Rooms.RoomOf(peer)` 返回 peer 所在的房间（同时在多个房间时取编号最低者），它读取由加入、认领、离开和关闭维护的索引；`Host` 对每个包都用它查找房间。
@@ -274,6 +282,7 @@ rs.Tick()                                 // 关闭空置超过 EmptyTimeout 的
 - 私有房间的 `Code` 可由 `JoinCode` 使用；满员返回 `ErrRoomFull`，未知房间码返回 `ErrRoomNotFound`。
 - 空房间（无论是从未有人加入，还是最后一个成员已经离开）会在空置满 `EmptyTimeout`（或设置了单房 `RoomOptions.EmptyTimeout` 时按该值，零或负数在下次 `Tick` 时关闭）后于 `Tick` 运行时关闭，并释放其 ID 与私有房间码。
 - `Rooms.Close(id, reason)` 不等待 `EmptyTimeout` 立即关闭单个房间，按加入顺序以 `reason` 移除所有剩余成员（通知 `MatchHandler.Left` 并释放准入计数），释放其 ID 与私有房间码，唤醒 `Drain` 等状态等待者，并让 `Host` 在下一次生命周期检查时停止其对局。
+- 设置 `RoomOptions.SpectatorCapacity`（及可选全局上限 `Capacity.MaxSpectators`）后，只读观战者可通过 `Rooms.JoinSpectator`、`JoinSpectatorPassword` 或 `JoinSpectatorCode` 加入，不占用玩家 `Capacity` 或 `Capacity.MaxMembers`。通过 `Room.Spectators()`、`SpectatorCount()`、`IsSpectator(peer)` 和 `BroadcastSpectators` 管理与广播观战者；`Room.Deliver` 会以 `ErrSpectatorReadOnly` 拒绝观战者发包（计入 `SpectatorDroppedPackets()`），`SetReady`/`SetSetting`/`StartBy` 均拒绝观战者，且 `LeaveSpectator`、统一 `Leave`、`Close` 与 `Tick` 会在断线或关房时自动清理观战席位。
 
 每个房间的收件箱按成员设有上限，与传输层的收件箱一致，所以跟不上收包循环的比赛只占用固定的内存：
 

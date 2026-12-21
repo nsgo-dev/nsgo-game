@@ -248,6 +248,14 @@ Set `Rule` to replace the matching function; it receives a group of tickets with
 
 Instead of assembling `Ticket.Party` manually before each queue, wire `Matchmaker` into [`social.PartyService`](social.md#parties) (`PartyOptions{Matchmaker: mm, Realtime: rt}`). The party leader's `Queue` builds one `Ticket` with all current members and `QueueProperties`, refuses duplicate queues while one is pending, cancels the ticket automatically on any membership change or disconnect timeout, and pushes match results or signed seat reservations (`DeliverMatch`) to every member while keeping the party together between matches.
 
+### Matchmaker backfill
+
+Call `Matchmaker.EnqueueBackfill(BackfillRequest{...})` to advertise vacant seats of an in-progress match alongside the normal ticket queue, and call `MatchBackfill()` to place compatible waiting tickets into those seats oldest-request-first. Backfill enforces mode/region equality, the mutual time-expanded skill window (`BaseWindow` + `WindowGrowthPerSecond` capped by `MaxWindow`), bidirectional `Query` filters (`Must`, `MustNot`, `Should`), whole-party placement, and per-team capacity and headcount/rating balance when `BackfillRequest.Teams` is set. Matched tickets are removed from the queue atomically so neither later backfill passes nor `Match()` can assign them twice, and completed requests are removed automatically once `RemainingSeats` reaches zero. Use `CancelBackfill`, `WaitingBackfill`, `BackfillLen`, and `ExpireBackfill` to inspect and manage pending requests.
+
+### Elo and Glicko-2 ratings
+
+Pair `ResultsBackend` with the pure-Go rating helpers in `gameserver`: `EloExpectedScore`, `UpdateElo`, `UpdateEloSeries`, `UpdateEloTeams`, and `UpdateEloMultiplayer` for Elo updates, and `DefaultGlicko2` / `UpdateGlicko2` (`Glicko2Rating`, `Glicko2Match`, `Glicko2Config`) for Mark Glickman's Glicko-2 rating periods using the bounded Illinois root-finder. Non-finite inputs, scores outside `[0, 1]`, and invalid bounds return `ErrInvalidRating`.
+
 ## Rooms
 
 `Rooms` groups peers into independent rooms with a per-match lifecycle and its own packet inboxes. `JoinOrCreate(capacity, peer)` admits a peer to the lowest-numbered public waiting room without a password that has a free seat, or opens a room when none is available. The select-and-admit operation is serialized for concurrent callers, and a room that fills between selection and admission is retried. It ignores room modes; a server that configures `Rooms.Modes` uses `QuickJoin` below. `Rooms.RoomOf(peer)` returns the room a peer is seated in, the lowest ID when it holds several seats, from an index that joins, claims, leaves and closes keep current; `Host` uses it for every packet.
@@ -274,6 +282,7 @@ To bind data tables to a room match, call `room.StartWithData(set.Current())`. G
 - A private room's `Code` is accepted by `JoinCode`; a full room returns `ErrRoomFull`, an unknown code `ErrRoomNotFound`.
 - An empty room — whether nobody joined it or its last member left — closes after `EmptyTimeout` (or its per-room `RoomOptions.EmptyTimeout` when set, with zero or negative closing on the next `Tick`) when `Tick` runs, releasing its ID and private code.
 - `Rooms.Close(id, reason)` closes one room immediately without waiting for `EmptyTimeout`, removes any remaining members in join order with `reason` (notifying `MatchHandler.Left` and freeing admission counts), releases its ID and private code, wakes state watchers such as `Drain`, and lets `Host` stop its match on the next lifecycle pass.
+- Set `RoomOptions.SpectatorCapacity` (and optionally `Capacity.MaxSpectators`) to allow read-only spectators to join via `Rooms.JoinSpectator`, `JoinSpectatorPassword`, or `JoinSpectatorCode` without consuming player `Capacity` or `Capacity.MaxMembers`. Spectators are listed with `Room.Spectators()` / `SpectatorCount()` / `IsSpectator(peer)` and targeted with `Room.BroadcastSpectators`; `Room.Deliver` rejects spectator packets with `ErrSpectatorReadOnly` (counted in `SpectatorDroppedPackets()`), `SetReady`/`SetSetting`/`StartBy` refuse spectators, and `LeaveSpectator`, unified `Leave`, `Close`, and `Tick` clean up spectators on disconnect or room close.
 
 Each room's inbox is bounded per member, like the transports' inboxes, so a match that falls behind its packet loop holds a fixed amount of memory:
 

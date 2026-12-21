@@ -41,10 +41,14 @@ const (
 	HostServer
 )
 
-// RoomOptions is what CreateWith opens a room with: its seats, privacy, display name, optional password, initial settings and optional per-room empty timeout.
+// RoomOptions is what CreateWith opens a room with: its seats, spectator seats, privacy, display name, optional password, initial settings and optional per-room empty timeout.
 type RoomOptions struct {
-	// Capacity is the most peers; 0 uses four.
+	// Capacity is the most player peers; 0 uses four.
 	Capacity int
+	// SpectatorCapacity is the most read-only spectator peers allowed alongside
+	// players without consuming player Capacity. Zero or negative disables
+	// spectators for the room.
+	SpectatorCapacity int
 	// Private rooms are hidden from Find unless it asks for them, and get a join code.
 	Private bool
 	// Name is the display name a lobby shows.

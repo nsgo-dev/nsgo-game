@@ -1,0 +1,5 @@
+### Added
+
+- `online/gameserver`: add read-only room spectator slots (`RoomOptions.SpectatorCapacity`, `Rooms.JoinSpectator`, `JoinSpectatorPassword`, `JoinSpectatorCode`, `LeaveSpectator`, `SpectatorRoomOf`, `Room.Spectators`, `IsSpectator`, `SpectatorCount`, `BroadcastSpectators`) with strict `Room.Deliver` read-only gating (`ErrSpectatorReadOnly`) and automatic disconnect/close cleanup (#4414).
+- `online/netplay`: add `SnapshotBroadcaster` with bounded tick/byte ring buffer, configurable anti-ghosting spectator delay, and bounded last-K-seconds killcam replay streaming (`StartKillcam`, `StepKillcam`, `StopKillcam`, `KillcamClip`) isolated from live `ServerWorld` peer ack/sequence state (#4414).
+- `online/gameserver`: add matchmaker backfill (`Matchmaker.EnqueueBackfill`, `CancelBackfill`, `MatchBackfill`, `WaitingBackfill`, `ExpireBackfill`) preserving skill windows, team balance, and `Query` filters, plus pure-Go Elo (`EloExpectedScore`, `UpdateElo`, `UpdateEloSeries`, `UpdateEloTeams`, `UpdateEloMultiplayer`) and Glicko-2 (`Glicko2Rating`, `Glicko2Match`, `UpdateGlicko2`) rating calculators (#4414).

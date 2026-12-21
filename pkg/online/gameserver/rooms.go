@@ -24,6 +24,12 @@ var (
 	ErrRoomEnded = errors.New("gameserver: room match ended")
 	// ErrNotInRoom reports a packet from a peer that is not a room member.
 	ErrNotInRoom = errors.New("gameserver: peer is not in this room")
+	// ErrSpectatorsFull reports a spectator join when the room has no open spectator slots.
+	ErrSpectatorsFull = errors.New("gameserver: spectator slots full")
+	// ErrSpectatorReadOnly reports an inbound gameplay packet sent by a read-only spectator.
+	ErrSpectatorReadOnly = errors.New("gameserver: spectators are read-only")
+	// ErrAlreadyMember reports a spectator join by a peer already seated as a player in the room.
+	ErrAlreadyMember = errors.New("gameserver: peer is already a player in this room")
 )
 
 // RoomState is a room's match lifecycle.
@@ -51,19 +57,21 @@ func (s RoomState) String() string {
 
 // RoomInfo is a snapshot of a room for listing.
 type RoomInfo struct {
-	ID          uint64
-	Capacity    int
-	State       RoomState
-	Epoch       uint64
-	Tick        uint64
-	Members     int
-	Private     bool
-	Label       map[string]string
-	Name        string
-	Host        netplay.PeerID
-	Ready       int
-	HasPassword bool
-	Settings    map[string]string
+	ID                uint64
+	Capacity          int
+	SpectatorCapacity int
+	State             RoomState
+	Epoch             uint64
+	Tick              uint64
+	Members           int
+	Spectators        int
+	Private           bool
+	Label             map[string]string
+	Name              string
+	Host              netplay.PeerID
+	Ready             int
+	HasPassword       bool
+	Settings          map[string]string
 }
 
 // Join reports a peer's admission and, for a running match, the full snapshot
@@ -77,25 +85,29 @@ type Join struct {
 
 // Room groups peers for one match. A room owns its members and inbox: packets delivered through one room are never visible to another. The inbox is bounded per member by RoomLimits.
 type Room struct {
-	id              uint64
-	code            string
-	capacity        int
-	private         bool
-	created         time.Time
-	hasEmptyTimeout bool
-	emptyTimeout    time.Duration
+	id                uint64
+	code              string
+	capacity          int
+	spectatorCapacity int
+	private           bool
+	created           time.Time
+	hasEmptyTimeout   bool
+	emptyTimeout      time.Duration
 
-	mu           sync.Mutex
-	closed       bool
-	emptyAt      time.Time // when the room became empty (created or last member left); zero while occupied
-	state        RoomState
-	epoch        uint64
-	matchData    *datatable.Snapshot
-	tick         uint64
-	members      map[netplay.PeerID]struct{}
-	reservations map[string]time.Time
-	order        []netplay.PeerID // members in join order
-	inbox        map[netplay.PeerID][]netplay.Packet
+	mu               sync.Mutex
+	closed           bool
+	emptyAt          time.Time // when the room became empty (created or last member left); zero while occupied
+	state            RoomState
+	epoch            uint64
+	matchData        *datatable.Snapshot
+	tick             uint64
+	members          map[netplay.PeerID]struct{}
+	reservations     map[string]time.Time
+	order            []netplay.PeerID // members in join order
+	inbox            map[netplay.PeerID][]netplay.Packet
+	spectators       map[netplay.PeerID]struct{}
+	spectatorOrder   []netplay.PeerID // spectators in join order
+	spectatorDropped uint64
 
 	perPeer  int // resolved RoomLimits.PerPeer, 0 for none
 	warning  int // resolved RoomLimits.Warning, 0 for none
@@ -282,12 +294,16 @@ func (r *Room) End() {
 	owner.notifyStateChange()
 }
 
-// Deliver routes a packet from a member into this room's inbox. A peer outside the room cannot inject packets, so one room's traffic never reaches another. The member's queue is bounded by RoomLimits.PerPeer: past it an unreliable packet drops the member's oldest unreliable one, and a reliable packet that has none to evict is refused with ErrRoomInboxFull.
+// Deliver routes a packet from a member into this room's inbox. A peer outside the room cannot inject packets, and read-only spectators are refused with ErrSpectatorReadOnly, so one room's traffic never reaches another and spectators cannot inject gameplay input. The member's queue is bounded by RoomLimits.PerPeer: past it an unreliable packet drops the member's oldest unreliable one, and a reliable packet that has none to evict is refused with ErrRoomInboxFull.
 func (r *Room) Deliver(from netplay.PeerID, p netplay.Packet) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.state == RoomEnded {
 		return ErrRoomEnded
+	}
+	if _, isSpec := r.spectators[from]; isSpec {
+		r.spectatorDropped++
+		return ErrSpectatorReadOnly
 	}
 	if _, ok := r.members[from]; !ok {
 		return ErrNotInRoom
@@ -338,14 +354,16 @@ type Rooms struct {
 	lobbyEvents []LobbyEvent
 
 	// admitMu guards the process-wide admission state. It is a leaf lock: it may be taken while holding rs.mu or a room's mu, and nothing else is locked while it is held.
-	admitMu  sync.Mutex
-	capacity Capacity
-	busy     func() bool
-	members  int
+	admitMu    sync.Mutex
+	capacity   Capacity
+	busy       func() bool
+	members    int
+	spectators int
 
-	// seatMu is a leaf lock guarding seats, the index of every room each peer is a member of. It is taken while a room's mu is held, so seats changes together with that room's members.
-	seatMu sync.Mutex
-	seats  map[netplay.PeerID]map[uint64]*Room
+	// seatMu is a leaf lock guarding seats and spectatorSeats, the index of every room each peer is seated in. It is taken while a room's mu is held, so seats change together with that room's membership.
+	seatMu         sync.Mutex
+	seats          map[netplay.PeerID]map[uint64]*Room
+	spectatorSeats map[netplay.PeerID]map[uint64]*Room
 
 	// stateMu is a leaf lock guarding stateCh, which closes whenever a room ends, closes, or becomes empty so Drain.Run wakes without polling.
 	stateMu sync.Mutex
@@ -394,8 +412,10 @@ func (rs *Rooms) JoinOrCreate(capacity int, peer netplay.PeerID) (Join, error) {
 type Capacity struct {
 	// MaxRooms caps the number of open rooms; Create past it returns ErrServerBusy.
 	MaxRooms int
-	// MaxMembers caps the number of members across all rooms; a join of a new member past it returns ErrServerBusy.
+	// MaxMembers caps the number of player members across all rooms; a join of a new member past it returns ErrServerBusy. Spectators do not count against MaxMembers.
 	MaxMembers int
+	// MaxSpectators caps the number of spectators across all rooms; a spectator join past it returns ErrServerBusy. Zero leaves the process-wide spectator cap off.
+	MaxSpectators int
 	// OverrunRatio, when positive with SetLoad, also marks admission busy when
 	// Load.OverrunRatio passes it even if Load.Busy is false (for example 0.05
 	// for 5%). Zero relies on Load.Busy and Load.MailboxWarning.
@@ -473,6 +493,7 @@ func (rs *Rooms) createRoom(host netplay.PeerID, o RoomOptions) (*Room, error) {
 	if capacity <= 0 {
 		capacity = 4
 	}
+	spectatorCapacity := max(o.SpectatorCapacity, 0)
 	passwordSalt, passwordHash, err := hashPassword(o.Password)
 	if err != nil {
 		return nil, err
@@ -503,25 +524,27 @@ func (rs *Rooms) createRoom(host netplay.PeerID, o RoomOptions) (*Room, error) {
 		emptyTimeout = max(*o.EmptyTimeout, 0)
 	}
 	r := &Room{
-		id:              rs.nextID,
-		capacity:        capacity,
-		private:         o.Private,
-		created:         now,
-		hasEmptyTimeout: hasEmptyTimeout,
-		emptyTimeout:    emptyTimeout,
-		emptyAt:         now,
-		state:           RoomWaiting,
-		members:         make(map[netplay.PeerID]struct{}),
-		reservations:    make(map[string]time.Time),
-		inbox:           make(map[netplay.PeerID][]netplay.Packet),
-		ready:           make(map[netplay.PeerID]bool),
-		name:            o.Name,
-		host:            host,
-		hostPolicy:      rs.HostPolicy,
-		settings:        cloneSettings(o.Settings),
-		passwordSalt:    passwordSalt,
-		passwordHash:    passwordHash,
-		owner:           rs,
+		id:                rs.nextID,
+		capacity:          capacity,
+		spectatorCapacity: spectatorCapacity,
+		private:           o.Private,
+		created:           now,
+		hasEmptyTimeout:   hasEmptyTimeout,
+		emptyTimeout:      emptyTimeout,
+		emptyAt:           now,
+		state:             RoomWaiting,
+		members:           make(map[netplay.PeerID]struct{}),
+		reservations:      make(map[string]time.Time),
+		inbox:             make(map[netplay.PeerID][]netplay.Packet),
+		spectators:        make(map[netplay.PeerID]struct{}),
+		ready:             make(map[netplay.PeerID]bool),
+		name:              o.Name,
+		host:              host,
+		hostPolicy:        rs.HostPolicy,
+		settings:          cloneSettings(o.Settings),
+		passwordSalt:      passwordSalt,
+		passwordHash:      passwordHash,
+		owner:             rs,
 	}
 	r.applyLimits(rs.limits)
 	if r.private {
@@ -652,6 +675,17 @@ func (rs *Rooms) join(r *Room, peer netplay.PeerID, account string, meta []byte,
 		r.members[peer] = struct{}{}
 		r.order = append(r.order, peer)
 		rs.seat(peer, r)
+		// If the peer was previously spectating this room, release its spectator seat so it never holds both roles.
+		if _, wasSpec := r.spectators[peer]; wasSpec {
+			delete(r.spectators, peer)
+			if i := slices.Index(r.spectatorOrder, peer); i >= 0 {
+				r.spectatorOrder = slices.Delete(r.spectatorOrder, i, i+1)
+			}
+			rs.admitMu.Lock()
+			rs.spectators--
+			rs.admitMu.Unlock()
+			rs.unseatSpectator(peer, r.id)
+		}
 	}
 	if claim {
 		delete(r.reservations, account)
@@ -676,7 +710,7 @@ func (rs *Rooms) Leave(id uint64, peer netplay.PeerID) bool {
 	return rs.LeaveWithReason(id, peer, LeaveQuit)
 }
 
-// LeaveWithReason removes a peer and notifies the match handler.
+// LeaveWithReason removes a player or spectator peer from room id and notifies the match handler when a player member leaves.
 func (rs *Rooms) LeaveWithReason(id uint64, peer netplay.PeerID, reason LeaveReason) bool {
 	rs.mu.Lock()
 	r, ok := rs.rooms[id]
@@ -692,6 +726,17 @@ func (rs *Rooms) LeaveWithReason(id uint64, peer netplay.PeerID, reason LeaveRea
 		rs.members--
 		rs.admitMu.Unlock()
 		rs.unseat(peer, r.id)
+	}
+	_, spectator := r.spectators[peer]
+	if spectator {
+		delete(r.spectators, peer)
+		if i := slices.Index(r.spectatorOrder, peer); i >= 0 {
+			r.spectatorOrder = slices.Delete(r.spectatorOrder, i, i+1)
+		}
+		rs.admitMu.Lock()
+		rs.spectators--
+		rs.admitMu.Unlock()
+		rs.unseatSpectator(peer, r.id)
 	}
 	if i := slices.Index(r.order, peer); i >= 0 {
 		r.order = slices.Delete(r.order, i, i+1)
@@ -714,7 +759,7 @@ func (rs *Rooms) LeaveWithReason(id uint64, peer netplay.PeerID, reason LeaveRea
 	if member && h != nil {
 		h.Left(peer, reason)
 	}
-	return member
+	return member || spectator
 }
 
 // Close removes room id from the registry immediately and reports whether it was open.
@@ -747,6 +792,7 @@ func (rs *Rooms) Close(id uint64, reason LeaveReason) bool {
 	}
 	clear(r.members)
 	r.order = nil
+	r.clearSpectatorsLocked(rs)
 	clear(r.reservations)
 	clear(r.ready)
 	r.host = 0
@@ -847,8 +893,10 @@ func (rs *Rooms) List() []RoomInfo {
 			label[k] = v
 		}
 		out = append(out, RoomInfo{
-			ID: r.id, Capacity: r.capacity, State: r.state, Epoch: r.epoch,
-			Tick: r.tick, Members: len(r.members), Private: r.private, Label: label,
+			ID: r.id, Capacity: r.capacity, SpectatorCapacity: r.spectatorCapacity,
+			State: r.state, Epoch: r.epoch, Tick: r.tick,
+			Members: len(r.members), Spectators: len(r.spectators),
+			Private: r.private, Label: label,
 			Name: r.name, Host: r.hostLocked(), Ready: r.readyCountLocked(),
 			HasPassword: len(r.passwordHash) > 0, Settings: cloneSettings(r.settings),
 		})
@@ -875,6 +923,7 @@ func (rs *Rooms) Tick() []uint64 {
 		empty := len(r.members) == 0 && now.Sub(r.emptyAt) >= timeout
 		if empty {
 			r.closed = true
+			r.clearSpectatorsLocked(rs)
 			clear(r.reservations)
 			r.clearInboxLocked()
 		}
