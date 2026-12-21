@@ -1,0 +1,35 @@
+# Agent Note: Reusable zero-allocation MarchingCubes polygonizer, MetaballField, and fluid3d liquid surface meshing in `pkg/mesh3d`
+
+Status: implemented
+
+## Problem
+
+`pkg/fluid3d`'s `LiquidDomain.SurfaceSDF` (see [FLIP liquid domain with a free surface and obstacles in fluid3d](./2026-12-18-fluid3d-flip-liquid-4032.md)) writes a 3D signed-distance field on an `NX*NY*NZ` cell-center grid, and games also need real-time metaballs, smooth voxel caves, and general scalar-field isosurface extraction into a renderable `mesh3d.Mesh`. Previously no Marching Cubes or isosurface polygonizer existed anywhere in `pkg/` (#4317).
+
+## Decision
+
+Implement `MarchingCubes`, `MetaballField`, and the `fluid3d.LiquidDomain.SurfaceSDF` meshing adapter directly in `pkg/mesh3d` (building on [CPU mesh data in pkg/mesh3d, aliased by render3d](../architecture/2026-12-20-mesh3d-cpu-mesh-package-4201.md)):
+
+- **Package placement (`pkg/mesh3d`, not `pkg/world3d`)**: `internal/repocheck/headless_deps_test.go` enforces `TestHeadlessPackagesDoNotDependOnNSGo` on `./pkg/world3d`, whereas `pkg/mesh3d` imports `nsgo/core` (for `Mesh.Colors []core.Color`) and is in `cpuGeometryPackages` alongside `pkg/world3d/csg`. Placing `MarchingCubes` in `pkg/mesh3d` returns `mesh3d.Mesh` directly without breaking headless `world3d` or adding a new package, and `pkg/mesh3d` imports `pkg/fluid3d` (both Experimental; `pkg/fluid3d` depends only on `internal/detmath`, so `mesh3d` still links neither `nsgo/gpu`, `nsgo/audio`, nor `pkg/render3d`).
+- **Unambiguous manifold lookup tables (`pkg/mesh3d/marching_cubes_tables.go`)**: Rather than classic Lorensen & Cline / Paul Bourke tables (whose complementary cases disagree on saddle-face diagonals and leave topological holes), all 256 cases use Montani-Scateni-Scopigno (1994) face disambiguation (consistently separating inside corners on every saddle face) with strictly interior loop diagonals (no internal diagonal connects two edges on the same cube face). This prevents both boundary holes and 4-triangle non-manifold edges across shared faces on arbitrary scalar grids, verified exhaustively across all 256 cases and all 12,288 compatible neighbor face pairs.
+- **Layer-streaming zero-allocation extraction (`pkg/mesh3d/marching_cubes.go`)**: `MarchingCubes.ExtractInto` sweeps Z layers using 5 reusable 2D `[]uint32` edge slabs (`xCur`, `xNext`, `yCur`, `yNext`, `zCur`, storing `vertexID + 1` so `clear` resets a layer with zero allocations) instead of a full 3D `O(N^3)` edge table. Edge interpolation clamps `t` to `[1e-4, 1-1e-4]` so grid samples with exact `value == IsoLevel` never collapse distinct cube edges to one vertex or emit zero-area triangles while preserving exact shared-edge watertightness. Smooth normals compute world-space central-difference gradients (one-sided at grid boundaries, scaled by `dx/dy/dz`) on demand only for crossed edge endpoints, falling back cleanly to area-weighted incident face normals (or `+Y`) when a gradient vanishes. `FlatNormals`, `NonIndexed`, `GenerateUVs` (triplanar box projection), and per-sample linear RGBA `Colors` are all supported with zero steady-state allocations on reused buffers.
+- **Metaball / implicit field builder (`pkg/mesh3d/metaball.go`)**: `MetaballField` accumulates `AddBall`, `AddCapsule`, `AddBox`, and `AddPlane`/`AddPlaneX`/`AddPlaneY`/`AddPlaneZ` primitives in reusable slice storage and evaluates density + optional contribution-weighted linear RGBA colors in `i + nx*(j + ny*k)` order (matching `MarchingCubesOptions{IsoLevel: 1, InsideGreater: true}`) with zero steady-state allocations.
+- **Closed liquid surface adapter (`MarchingCubes.ExtractLiquidSurface` / `ExtractLiquidSurfaceInto`)**: Samples `d.SurfaceSDF` into a reusable scratch buffer and pads all 6 outer boundary faces by 1 exterior ghost layer with mirrored exterior values over `[-Size/2 - 0.5*h, +Size/2 + 0.5*h]`. Interior samples sit at exact cell centers while liquid pressing against any domain wall closes cleanly right on `±Size/2` as a watertight 2-manifold with zero steady-state allocations.
+- **Validation & DoS guards**: Rejects `nx/ny/nz < 2`, `uint64` overflow or sample counts above `MaxMarchingCubesCells` (`1<<24`), short or non-finite `values`/`Colors`, non-finite or inverted/overflowing `bounds`, non-finite `IsoLevel`, invalid `MetaballField` primitives, and meshes exceeding `MaxTriangles` (default `1<<20`, hard cap `1<<22`) with errors wrapping `ErrInvalidMesh`.
+
+## Alternatives considered
+
+- **Placing `MarchingCubes` in `pkg/world3d` with a separate headless `IsosurfaceMesh` struct**: Preserves `pkg/world3d`'s NSGo-free headless guarantee, but forces callers to convert a bespoke mesh struct into `mesh3d.Mesh` and breaks parity with `mesh3d`'s other procedural generators (`PlaneMesh`, `SphereMesh`, `ConvexMesh`). Rejected because `#4317` explicitly coordinated placement with `#4201`'s CPU mesh package (`pkg/mesh3d`).
+- **Creating a new `pkg/world3d/isosurface` subpackage (like `pkg/world3d/csg`)**: Keeps `mesh3d.Mesh` output without breaking `pkg/world3d`, but adds another package to the module catalog, stability table, and dependency checks for a single polygonizer that fits directly beside `pkg/mesh3d`'s procedural generators.
+- **Classic Paul Bourke 256-case Marching Cubes tables or full 3D `3*nx*ny*nz` edge arrays**: Classic Bourke tables leave topological holes whenever a saddle face meets a complementary cell mask, and a 3D edge array consumes ~24 MB at `128^3` vs ~320 KB for 2D layer slabs. Both rejected in favor of strictly-interior Montani-Scateni-Scopigno tables and 2D streaming slabs.
+- **Unpadded extraction of `LiquidDomain.SurfaceSDF`**: Simpler, but leaves open boundary holes wherever liquid touches any of the six solid domain walls. Padding by one mirrored exterior cell layer guarantees a closed manifold enclosing the particles while keeping interior cell-center coordinates exact.
+
+## Consequences
+
+- **Benefits**:
+  - `pkg/mesh3d` provides a pure-Go, zero-steady-state-allocation Marching Cubes polygonizer, metaball/implicit field builder, and closed `fluid3d.LiquidDomain` surface mesher returning validated `mesh3d.Mesh` directly without linking `nsgo/gpu`, `nsgo/audio`, or `pkg/render3d`.
+  - Every closed scalar field (spheres, tori, gyroids, merged metaballs, random grids, and wall-bounded liquid domains) extracts as a watertight 2-manifold with zero boundary edges, zero non-manifold edges, zero degenerate triangles, and consistent outward CCW winding.
+- **Costs and known limits**:
+  - `pkg/mesh3d` now depends on `pkg/fluid3d` (which is pure Go with zero NSGo dependencies, adding minimal code size).
+  - Clamping edge interpolation `t` to `[1e-4, 1-1e-4]` shifts vertices that would land exactly on a grid node by `0.01%` of one cell width; this trades sub-thousandth-cell position rounding for guaranteed non-degenerate triangles and manifold topology.
+  - `MarchingCubes` and `MetaballField` are single-threaded and not safe for concurrent use on the same instance; callers running parallel chunk extractions allocate one scratch instance per worker.

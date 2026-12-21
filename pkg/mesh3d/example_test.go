@@ -31,3 +31,28 @@ func ExampleIcosahedronMesh() {
 	// Output:
 	// 80 true
 }
+
+func ExampleMarchingCubes() {
+	bounds := math3d.AABB{
+		Min: math3d.Vec3{X: -1.5, Y: -1.5, Z: -1.5},
+		Max: math3d.Vec3{X: 1.5, Y: 1.5, Z: 1.5},
+	}
+	var field mesh3d.MetaballField
+	field.AddBall(math3d.Vec3{X: -0.35}, 0.4, 1)
+	field.AddBall(math3d.Vec3{X: 0.35}, 0.4, 1)
+	vals, err := field.Evaluate(16, 16, 16, bounds, nil)
+	if err != nil {
+		panic(err)
+	}
+	var mc mesh3d.MarchingCubes
+	m, err := mc.Extract(16, 16, 16, vals, bounds, mesh3d.MarchingCubesOptions{
+		IsoLevel:      1,
+		InsideGreater: true,
+	})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(m.Validate() == nil, m.Indexed(), len(m.Indices) > 0)
+	// Output:
+	// true true true
+}
