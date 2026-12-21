@@ -138,6 +138,11 @@ func WithStepBudget(budget time.Duration) Option {
 	}
 }
 
+// WithOnReloadError sets the callback invoked on the engine goroutine when a reload fails after Reload, ReloadAsset, or ReloadGroup has returned, so the failure could not be in their error: a sound's asynchronous audio.LoadSound decode. group and name identify the asset (for a scene's sound, name is the path the scene names it by), and the previous asset stays in place.
+func WithOnReloadError(fn func(group, name string, err error)) Option {
+	return func(m *Manager) { m.onReloadError = fn }
+}
+
 // Manager loads game assets asynchronously under a scope, groups them by scene
 // with reactive progress, and releases them when a group or the scope ends.
 //
@@ -177,6 +182,8 @@ type Manager struct {
 
 	// revision counts the Reload calls that replaced an asset; Revision reads it.
 	revision *core.Signal[int]
+	// onReloadError receives reload failures that happen after Reload, ReloadAsset, or ReloadGroup returned; WithOnReloadError sets it.
+	onReloadError func(group, name string, err error)
 
 	// mu protects disposed and pending across worker goroutines and the engine
 	// goroutine so late completions never leak resources if cx is disposed

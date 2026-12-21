@@ -940,3 +940,97 @@ layers:
 		t.Fatal("base level scene did not rebuild when base's sprites/hero changed")
 	}
 }
+
+// TestReloadRebuildsSceneBoundToAnotherScenesAtlas checks that a scene drawing an atlas another group's scene loaded (bindExistingSceneDep) rebuilds when that atlas's file changes, even when its group comes first in registration order and so would apply before the scene whose reload replaces the atlas.
+func TestReloadRebuildsSceneBoundToAnotherScenesAtlas(t *testing.T) {
+	sceneYAML := `version: 2
+layers:
+  - name: actors
+    objects:
+      - id: hero
+        sprite: {atlas: sprites/hero, frame: idle}
+`
+	heroV2JSON := `{
+		"frames": {
+			"idle": {"frame": {"x": 0, "y": 0, "w": 24, "h": 24}, "sourceSize": {"w": 24, "h": 24}}
+		},
+		"meta": {"image": "hero.png", "scale": "1"}
+	}`
+	files := fstest.MapFS{
+		"scenes/owner.scene.yaml":  {Data: []byte(sceneYAML)},
+		"scenes/viewer.scene.yaml": {Data: []byte(sceneYAML)},
+		"sprites/hero.json":        {Data: []byte(sceneTestAtlasJSON)},
+		"sprites/hero.png":         {Data: []byte("PNGDATA")},
+	}
+	var mgr *assets.Manager
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = assets.NewManager(cx, assets.WithFS(files))
+		mgr.Group("viewer").AddScene("viewer_level", "scenes/viewer.scene.yaml", nil)
+		mgr.Group("owner").AddScene("owner_level", "scenes/owner.scene.yaml", nil)
+		mgr.LoadGroup("owner", func(err error) {
+			if err != nil {
+				t.Errorf("LoadGroup(owner): %v", err)
+			}
+		})
+		return core.View{}
+	})
+	app.WaitUntil(2*time.Second, func() bool { return mgr.Group("owner").Done() })
+	app.Post(func() {
+		mgr.LoadGroup("viewer", func(err error) {
+			if err != nil {
+				t.Errorf("LoadGroup(viewer): %v", err)
+			}
+		})
+	})
+	app.WaitUntil(2*time.Second, func() bool { return mgr.Group("viewer").Done() })
+
+	ownerAtlas, ok := mgr.Group("owner").Atlas("sprites/hero")
+	if !ok {
+		t.Fatal("owner scene did not load sprites/hero")
+	}
+	if _, own := mgr.Group("viewer").Atlas("sprites/hero"); own {
+		t.Fatal("viewer loaded its own sprites/hero instead of binding the owner's")
+	}
+	scenes := func() (*sceneformat.BuiltScene, *sceneformat.BuiltScene) {
+		v, _ := mgr.Group("viewer").Scene("viewer_level")
+		o, _ := mgr.Group("owner").Scene("owner_level")
+		return v, o
+	}
+	viewerBefore, ownerBefore := scenes()
+
+	files["sprites/hero.json"] = &fstest.MapFile{Data: []byte(heroV2JSON)}
+	var (
+		names []string
+		err   error
+	)
+	app.Post(func() { names, err = mgr.Reload("asset:sprites/hero.json", []byte(heroV2JSON)) })
+	app.Settle()
+	if err != nil || !slices.Equal(names, []string{"viewer_level", "owner_level"}) {
+		t.Fatalf("Reload(hero.json) = (%v, %v), want [viewer_level owner_level], nil", names, err)
+	}
+	viewerAfter, ownerAfter := scenes()
+	if ownerAfter == ownerBefore {
+		t.Fatal("owner scene did not rebuild")
+	}
+	if viewerAfter == viewerBefore {
+		t.Fatal("viewer scene bound to the owner's atlas did not rebuild")
+	}
+	if obj := viewerAfter.Object("hero"); obj == nil || obj.Atlas != ownerAtlas {
+		t.Fatalf("viewer hero does not draw the owner's atlas: %+v", obj)
+	}
+	if f := ownerAtlas.Frames["idle"]; f.W != 24 {
+		t.Fatalf("owner atlas not updated in place: idle = %+v", f)
+	}
+
+	// ReloadAsset matches the same scenes by the atlas file.
+	viewerBefore, ownerBefore = viewerAfter, ownerAfter
+	var res []assets.ReloadedAsset
+	app.Post(func() { res, err = mgr.ReloadAsset(context.Background(), "", "sprites/hero.json") })
+	app.Settle()
+	if err != nil || len(res) != 2 || res[0].Name != "viewer_level" || res[1].Name != "owner_level" {
+		t.Fatalf("ReloadAsset(hero.json) = (%+v, %v), want viewer_level and owner_level", res, err)
+	}
+	if viewerAfter, ownerAfter = scenes(); viewerAfter == viewerBefore || ownerAfter == ownerBefore {
+		t.Fatalf("ReloadAsset rebuilt viewer=%v owner=%v, want both", viewerAfter != viewerBefore, ownerAfter != ownerBefore)
+	}
+}

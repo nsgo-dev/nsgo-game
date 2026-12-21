@@ -679,6 +679,110 @@ func TestReloadSoundAsyncSwapCleanupAndErrorPreservation(t *testing.T) {
 	}
 }
 
+// TestReloadSoundDecodeErrorReachesOnReloadError checks that a sound decode failing after Reload returned is reported to WithOnReloadError, and that a decode that succeeds reports nothing.
+func TestReloadSoundDecodeErrorReachesOnReloadError(t *testing.T) {
+	type reloadErr struct {
+		group, name string
+		err         error
+	}
+	var (
+		mgr    *assets.Manager
+		failed []reloadErr
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = assets.NewManager(cx, assets.WithOnReloadError(func(group, name string, err error) {
+			failed = append(failed, reloadErr{group, name, err})
+		}))
+		mgr.Group("sfx").AddSound("click", audio.Source{URI: clickURI})
+		mgr.LoadGroup("sfx", func(err error) {
+			if err != nil {
+				t.Errorf("LoadGroup: %v", err)
+			}
+		})
+		return core.View{}
+	},
+		nsgotest.Environment(playsAudio),
+		func(a *nsgotest.App) {
+			a.AudioDurations = map[string]time.Duration{clickURI: 100 * time.Millisecond, "wav-v2": 250 * time.Millisecond}
+		},
+	)
+	app.WaitUntil(time.Second, func() bool { return mgr.Group("sfx").Done() })
+
+	var err error
+	app.Post(func() { _, err = mgr.Reload(clickURI, []byte("wav-v2")) })
+	app.Settle()
+	if err != nil || len(failed) != 0 {
+		t.Fatalf("decodable Reload = %v, OnReloadError calls %+v, want none", err, failed)
+	}
+
+	app.Post(func() { _, err = mgr.Reload(clickURI, []byte("corrupt-wav-not-in-durations")) })
+	app.Settle()
+	if err != nil {
+		t.Fatalf("Reload returned %v, want the decode error to arrive later", err)
+	}
+	if len(failed) != 1 || failed[0].group != "sfx" || failed[0].name != "click" || failed[0].err == nil || !strings.Contains(failed[0].err.Error(), `sound "click"`) {
+		t.Fatalf("OnReloadError calls = %+v, want one for sfx/click", failed)
+	}
+	var snd *audio.Sound
+	app.Post(func() { snd, _ = mgr.Sound("click") })
+	app.Settle()
+	if snd == nil || snd.Duration() != 250*time.Millisecond {
+		t.Fatalf("sound after failed decode = %v, want the 250ms sound kept", snd)
+	}
+}
+
+// TestReplacingSoundSpecClosesRetiredSounds checks that registering a loaded sound's name again closes the sounds earlier reloads replaced, not only the current one.
+func TestReplacingSoundSpecClosesRetiredSounds(t *testing.T) {
+	var mgr *assets.Manager
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = assets.NewManager(cx)
+		mgr.Group("sfx").AddSound("click", audio.Source{URI: clickURI})
+		mgr.LoadGroup("sfx", func(err error) {
+			if err != nil {
+				t.Errorf("LoadGroup: %v", err)
+			}
+		})
+		return core.View{}
+	},
+		nsgotest.Environment(playsAudio),
+		func(a *nsgotest.App) {
+			a.AudioDurations = map[string]time.Duration{clickURI: 100 * time.Millisecond, "wav-v2": 250 * time.Millisecond}
+		},
+	)
+	app.WaitUntil(time.Second, func() bool { return mgr.Group("sfx").Done() })
+
+	var retired, current *audio.Sound
+	app.Post(func() { retired, _ = mgr.Sound("click") })
+	app.Settle()
+	app.Post(func() { _, _ = mgr.Reload(clickURI, []byte("wav-v2")) })
+	app.Settle()
+	app.Post(func() { current, _ = mgr.Sound("click") })
+	app.Settle()
+	if retired == nil || current == nil || current == retired {
+		t.Fatalf("sound reload did not swap: retired=%v current=%v", retired, current)
+	}
+	var looping *audio.Playback
+	app.Post(func() { looping = retired.Play(audio.Voice{Loop: true}) })
+	app.Settle()
+	if looping.Ended() {
+		t.Fatal("retired sound closed before the spec was replaced")
+	}
+
+	app.Post(func() { mgr.Group("sfx").AddSound("click", audio.Source{URI: clickURI}) })
+	app.Settle()
+	var plays []*audio.Playback
+	app.Post(func() {
+		plays = append(plays, retired.Play(audio.Voice{}), current.Play(audio.Voice{}))
+	})
+	app.Settle()
+	if !looping.Ended() || !plays[0].Ended() {
+		t.Fatalf("retired sound outlived its replaced spec: looping ended=%v, new play ended=%v", looping.Ended(), plays[0].Ended())
+	}
+	if !plays[1].Ended() {
+		t.Fatal("current sound outlived its replaced spec")
+	}
+}
+
 // TestReloadCancelMidCustomFetchReleasesUnusedValue exercises disposing a scope
 // while Manager.Reload is blocked inside an off-thread kindCustom loader, verifying
 // no data race and that the fetched value is released once the loader unblocks.
