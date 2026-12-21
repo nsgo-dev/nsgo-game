@@ -1030,3 +1030,128 @@ func TestSimplifySkinnedMeshCarriesLinearColors(t *testing.T) {
 		t.Fatalf("mismatched LinearColors err = %v, want ErrInvalidMesh", err)
 	}
 }
+
+func TestSimplifyMeshCarriesCustomAttributes(t *testing.T) {
+	plane := withCustomMask(makeSubdividedPlane(8))
+
+	// Ratio 1 returns the input's custom attributes bit for bit, in a copy.
+	same, err := render3d.SimplifyMesh(plane, render3d.SimplifyOptions{Ratio: 1})
+	if err != nil {
+		t.Fatalf("Ratio=1 SimplifyMesh: %v", err)
+	}
+	if !reflect.DeepEqual(same.Custom, plane.Custom) {
+		t.Fatal("Ratio=1 did not keep the custom attributes bit for bit")
+	}
+	same.Custom["_MASK"].Data[0] = 99
+	if plane.Custom["_MASK"].Data[0] == 99 {
+		t.Fatal("Ratio=1 aliased the input's custom attribute data")
+	}
+
+	// A linear gradient stays linear across collapses, in range, and exact at vertices that kept an input position.
+	out, err := render3d.SimplifyMesh(plane, render3d.SimplifyOptions{Ratio: 0.25})
+	if err != nil {
+		t.Fatalf("gradient SimplifyMesh: %v", err)
+	}
+	if triCount(out) >= triCount(plane)/2 {
+		t.Fatalf("expected simplification, got %d tris from %d", triCount(out), triCount(plane))
+	}
+	checkCustomCarried(t, plane, out)
+	inputAt := make(map[math3d.Vec3]int, len(plane.Positions))
+	for i, p := range plane.Positions {
+		inputAt[p] = i
+	}
+	kept := 0
+	for i, p := range out.Positions {
+		mask, wind := customMask(p)
+		got := out.Custom["_MASK"].Data[i*4 : i*4+4]
+		for c := range 4 {
+			if math.Abs(float64(got[c]-mask[c])) > 1e-5 {
+				t.Fatalf("vertex %d at %v: _MASK = %v, want %v (within 1e-5)", i, p, got, mask)
+			}
+		}
+		if w := out.Custom["_WIND"].Data[i]; math.Abs(float64(w-wind)) > 1e-5 {
+			t.Fatalf("vertex %d at %v: _WIND = %v, want %v (within 1e-5)", i, p, w, wind)
+		}
+		src, ok := inputAt[p]
+		if !ok {
+			continue
+		}
+		kept++
+		if want := plane.Custom["_MASK"].Data[src*4 : src*4+4]; !slices.Equal(got, want) {
+			t.Fatalf("vertex %d kept input position %v but _MASK = %v, want exactly %v", i, p, got, want)
+		}
+	}
+	if kept == 0 {
+		t.Fatal("no output vertex kept an input position")
+	}
+
+	// Output is deterministic.
+	sphere := makeUVSphere(24, 16, 1)
+	sphereMask := render3d.VertexAttribute{Format: render3d.VertexAttributeUnorm16, Components: 2}
+	for _, p := range sphere.Positions {
+		sphereMask.Data = append(sphereMask.Data, min(max((p.Y+1)/2, 0), 1), min(max((p.X+1)/2, 0), 1))
+	}
+	sphere.Custom = map[string]render3d.VertexAttribute{"_MASK": sphereMask}
+	a, err := render3d.SimplifyMesh(sphere, render3d.SimplifyOptions{Ratio: 0.25})
+	if err != nil {
+		t.Fatalf("sphere SimplifyMesh: %v", err)
+	}
+	b, err := render3d.SimplifyMesh(sphere, render3d.SimplifyOptions{Ratio: 0.25})
+	if err != nil {
+		t.Fatalf("sphere SimplifyMesh again: %v", err)
+	}
+	if !reflect.DeepEqual(a, b) {
+		t.Fatal("SimplifyMesh with custom attributes is not deterministic")
+	}
+	checkCustomCarried(t, sphere, a)
+
+	// A hard _MASK seam along X == 0 on a mesh with no other split attribute stays split, with no bleeding across it.
+	left := []float32{0.001111, 0.25, 1.5, 0.9}
+	right := []float32{0.75, 0.004444, -0.5, 0.35}
+	var seam render3d.Mesh
+	mask := render3d.VertexAttribute{Components: 4}
+	const divs = 6
+	addHalf := func(xStart, xEnd float32, value []float32) {
+		base := uint32(len(seam.Positions))
+		stride := divs + 1
+		for iz := 0; iz <= divs; iz++ {
+			z := -0.5 + float32(iz)/float32(divs)
+			for ix := 0; ix <= divs; ix++ {
+				x := xStart + (xEnd-xStart)*float32(ix)/float32(divs)
+				seam.Positions = append(seam.Positions, math3d.Vec3{X: x, Z: z})
+				seam.Normals = append(seam.Normals, math3d.Vec3Up())
+				mask.Data = append(mask.Data, value...)
+			}
+		}
+		for iz := range divs {
+			for ix := range divs {
+				a := base + uint32(iz*stride+ix)
+				c := a + uint32(stride)
+				seam.Indices = append(seam.Indices, a, c, a+1, a+1, c, c+1)
+			}
+		}
+	}
+	addHalf(-0.5, 0, left)
+	addHalf(0, 0.5, right)
+	seam.Custom = map[string]render3d.VertexAttribute{"_MASK": mask}
+	seamOut, err := render3d.SimplifyMesh(seam, render3d.SimplifyOptions{Ratio: 0.3})
+	if err != nil {
+		t.Fatalf("seam SimplifyMesh: %v", err)
+	}
+	if triCount(seamOut) >= triCount(seam)/2 {
+		t.Fatalf("expected seam mesh simplification, got %d from %d tris", triCount(seamOut), triCount(seam))
+	}
+	checkCustomCarried(t, seam, seamOut)
+	for ti := 0; ti < len(seamOut.Indices); ti += 3 {
+		i0, i1, i2 := seamOut.Indices[ti], seamOut.Indices[ti+1], seamOut.Indices[ti+2]
+		want := left
+		if (seamOut.Positions[i0].X+seamOut.Positions[i1].X+seamOut.Positions[i2].X)/3 > 0 {
+			want = right
+		}
+		for _, v := range [3]uint32{i0, i1, i2} {
+			if got := seamOut.Custom["_MASK"].Data[v*4 : v*4+4]; !slices.Equal(got, want) {
+				t.Fatalf("seam triangle %d vertex %d _MASK = %v, want %v (bleed across seam)", ti/3, v, got, want)
+			}
+		}
+	}
+}

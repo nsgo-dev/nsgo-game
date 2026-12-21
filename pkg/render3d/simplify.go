@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 
@@ -46,7 +47,7 @@ func (opts SimplifyOptions) Validate() error {
 
 // SimplifyMesh simplifies m using deterministic Garland-Heckbert quadric error metric edge collapse.
 //
-// Attribute seams (UV, UV2, normal, color, linear color, and tangent splits) and open mesh borders are preserved: vertices sharing a 3D position with distinct attributes remain separate wedges, seam edges collapse synchronously per seam side, and open borders preserve their outer hull. UVs, UV2s, vertex colors, and linear vertex colors (interpolated directly in linear floating-point space without 8-bit quantization) are interpolated along collapsed edges, normals are interpolated and renormalized per seam side without overwriting authored hard edges, and tangents are regenerated via [Mesh.GenerateTangents] when the source mesh carries tangents and UVs.
+// Attribute seams (UV, UV2, normal, color, linear color, tangent, and [Mesh.Custom] attribute splits) and open mesh borders are preserved: vertices sharing a 3D position with distinct attributes remain separate wedges, seam edges collapse synchronously per seam side, and open borders preserve their outer hull. UVs, UV2s, vertex colors, linear vertex colors, and every custom attribute whatever its [VertexAttributeFormat] (the last two interpolated directly in floating-point space without 8-bit quantization) are interpolated along collapsed edges, values that agree at both ends of a collapse being kept exactly, normals are interpolated and renormalized per seam side without overwriting authored hard edges, and tangents are regenerated via [Mesh.GenerateTangents] when the source mesh carries tangents and UVs.
 //
 // Collapses that would invert triangle winding or create degenerate zero-area triangles are rejected. Output is deterministic for the same input.
 func SimplifyMesh(m Mesh, opts SimplifyOptions) (Mesh, error) {
@@ -66,6 +67,7 @@ func SimplifyMesh(m Mesh, opts SimplifyOptions) (Mesh, error) {
 		colors:       m.Colors,
 		linearColors: m.LinearColors,
 		tangents:     m.Tangents,
+		custom:       m.Custom,
 		indices:      m.Indices,
 	}, opts)
 	if err != nil {
@@ -79,6 +81,7 @@ func SimplifyMesh(m Mesh, opts SimplifyOptions) (Mesh, error) {
 		Colors:       res.colors,
 		LinearColors: res.linearColors,
 		Indices:      res.indices,
+		Custom:       res.custom,
 	}
 	if hadTangents {
 		if !res.unchanged && len(out.UVs) == len(out.Positions) {
@@ -173,6 +176,7 @@ type simplifyInput struct {
 	tangents     []math3d.Vec4
 	joints       [][4]uint16
 	weights      []math3d.Vec4
+	custom       map[string]VertexAttribute
 	indices      []uint32
 }
 
@@ -186,6 +190,7 @@ type simplifyOutput struct {
 	tangents     []math3d.Vec4
 	joints       [][4]uint16
 	weights      []math3d.Vec4
+	custom       map[string]VertexAttribute
 	indices      []uint32
 	unchanged    bool
 }
@@ -338,6 +343,8 @@ type wedgeKey struct {
 	tx, ty, tz, tw     uint32
 	joints             [4]uint16
 	wx, wy, wz, ww     uint32
+	// custom is the ID simplifyCustomKeys gives the vertex's custom attribute values.
+	custom uint32
 }
 
 type simpWedge struct {
@@ -669,9 +676,82 @@ func cloneOutput(in simplifyInput) simplifyOutput {
 		tangents:     slices.Clone(in.tangents),
 		joints:       slices.Clone(in.joints),
 		weights:      slices.Clone(in.weights),
+		custom:       cloneCustom(in.custom),
 		indices:      slices.Clone(in.indices),
 		unchanged:    true,
 	}
+}
+
+// cloneCustom returns a deep copy of attrs, or nil when it is empty.
+func cloneCustom(attrs map[string]VertexAttribute) map[string]VertexAttribute {
+	if len(attrs) == 0 {
+		return nil
+	}
+	out := make(map[string]VertexAttribute, len(attrs))
+	for name, a := range attrs {
+		a.Data = slices.Clone(a.Data)
+		out[name] = a
+	}
+	return out
+}
+
+// simplifyCustom is the layout of a mesh's custom attributes inside each wedge's flat custom values: attribute names[i] has comps[i] components starting at offset offs[i] of a stride-value block.
+type simplifyCustom struct {
+	names  []string
+	comps  []int
+	offs   []int
+	stride int
+	// keys holds, per source vertex, an ID two vertices share exactly when all their custom values are equal (zero and negative zero alike).
+	keys []uint32
+}
+
+// newSimplifyCustom lays out the attributes of attrs with one entry per vertex, in name order.
+func newSimplifyCustom(attrs map[string]VertexAttribute, vertices int) simplifyCustom {
+	var c simplifyCustom
+	for _, name := range slices.Sorted(maps.Keys(attrs)) {
+		a := attrs[name]
+		if a.Components < 1 || len(a.Data) != a.Components*vertices {
+			continue
+		}
+		c.names = append(c.names, name)
+		c.comps = append(c.comps, a.Components)
+		c.offs = append(c.offs, c.stride)
+		c.stride += a.Components
+	}
+	if c.stride == 0 {
+		return c
+	}
+	c.keys = make([]uint32, vertices)
+	ids := make(map[string]uint32)
+	buf := make([]byte, 0, 4*c.stride)
+	for v := range vertices {
+		buf = buf[:0]
+		for i, name := range c.names {
+			k := c.comps[i]
+			for _, x := range attrs[name].Data[v*k : v*k+k] {
+				b := normFloat32Bits(x)
+				buf = append(buf, byte(b), byte(b>>8), byte(b>>16), byte(b>>24))
+			}
+		}
+		id, ok := ids[string(buf)]
+		if !ok {
+			id = uint32(len(ids))
+			ids[string(buf)] = id
+		}
+		c.keys[v] = id
+	}
+	return c
+}
+
+// appendValues appends source vertex v's custom values to dst as float64.
+func (c simplifyCustom) appendValues(dst []float64, attrs map[string]VertexAttribute, v int) []float64 {
+	for i, name := range c.names {
+		k := c.comps[i]
+		for _, x := range attrs[name].Data[v*k : v*k+k] {
+			dst = append(dst, float64(x))
+		}
+	}
+	return dst
 }
 
 func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error) {
@@ -682,6 +762,8 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 	hasLinearColors := len(in.linearColors) == len(in.positions) && len(in.linearColors) > 0
 	hasTangents := len(in.tangents) == len(in.positions) && len(in.tangents) > 0
 	hasSkin := len(in.joints) == len(in.positions) && len(in.joints) > 0
+	custom := newSimplifyCustom(in.custom, len(in.positions))
+	hasCustom := custom.stride > 0
 
 	rawTriCount := len(in.positions) / 3
 	if len(in.indices) > 0 {
@@ -701,6 +783,11 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 	posWedgeHead := make([]int32, 0, len(in.positions))
 	posWedgeCount := make([]int32, 0, len(in.positions))
 	wedgeNext := make([]int32, 0, len(in.positions))
+	// wedgeCustom holds custom.stride custom values per wedge, in wedge order.
+	var wedgeCustom []float64
+	if hasCustom {
+		wedgeCustom = make([]float64, 0, len(in.positions)*custom.stride)
+	}
 
 	minB := vec3d{math.Inf(1), math.Inf(1), math.Inf(1)}
 	maxB := vec3d{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
@@ -748,6 +835,9 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			w := in.weights[i]
 			wk.wx, wk.wy, wk.wz, wk.ww = normFloat32Bits(w.X), normFloat32Bits(w.Y), normFloat32Bits(w.Z), normFloat32Bits(w.W)
 		}
+		if hasCustom {
+			wk.custom = custom.keys[i]
+		}
 		wid, ok := wedgeMap[wk]
 		if !ok {
 			wid = int32(len(wedges))
@@ -777,6 +867,9 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			if hasSkin {
 				sw.joints = in.joints[i]
 				sw.weights = in.weights[i]
+			}
+			if hasCustom {
+				wedgeCustom = custom.appendValues(wedgeCustom, in.custom, i)
 			}
 			wedges = append(wedges, sw)
 			wedgeNext = append(wedgeNext, posWedgeHead[pid])
@@ -1563,6 +1656,15 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 						}
 					}
 				}
+				if hasCustom {
+					cu := wedgeCustom[int(mp.wu)*custom.stride : int(mp.wu+1)*custom.stride]
+					cv := wedgeCustom[int(mp.wv)*custom.stride : int(mp.wv+1)*custom.stride]
+					for c := range cv {
+						if cu[c] != cv[c] {
+							cv[c] = omt*cu[c] + t*cv[c]
+						}
+					}
+				}
 				if hasNormals {
 					n := su.normal.scale(omt).add(sv.normal.scale(t))
 					if nLen := math.Sqrt(n.lenSq()); nLen > 1e-12 {
@@ -1778,6 +1880,13 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 		out.joints = make([][4]uint16, 0, outVerts)
 		out.weights = make([]math3d.Vec4, 0, outVerts)
 	}
+	var customData [][]float32
+	if hasCustom {
+		customData = make([][]float32, len(custom.names))
+		for i, k := range custom.comps {
+			customData[i] = make([]float32, 0, outVerts*k)
+		}
+	}
 
 	for wi, used := range wedgeUsed {
 		if !used {
@@ -1815,6 +1924,25 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 		if hasSkin {
 			out.joints = append(out.joints, sw.joints)
 			out.weights = append(out.weights, sw.weights)
+		}
+		if hasCustom {
+			vals := wedgeCustom[wi*custom.stride : (wi+1)*custom.stride]
+			for i, name := range custom.names {
+				normalized := in.custom[name].Format != VertexAttributeFloat
+				for _, x := range vals[custom.offs[i] : custom.offs[i]+custom.comps[i]] {
+					if normalized {
+						// Interpolating values in [0, 1] stays in [0, 1] up to float rounding, which the clamp absorbs so the result still validates.
+						x = min(max(x, 0), 1)
+					}
+					customData[i] = append(customData[i], float32(x))
+				}
+			}
+		}
+	}
+	if hasCustom {
+		out.custom = make(map[string]VertexAttribute, len(custom.names))
+		for i, name := range custom.names {
+			out.custom[name] = VertexAttribute{Format: in.custom[name].Format, Components: custom.comps[i], Data: customData[i]}
 		}
 	}
 	for ti := range tris {
