@@ -68,7 +68,11 @@ func Bisect(rec *Recording, makeSim func(seed uint64, src ActionSource) (HashSim
 	probes := 0
 	hashAt := func(step int) (string, error) {
 		probes++
-		return runner.hashAt(step)
+		h, err := runner.hashAt(step)
+		if err != nil {
+			return "", fmt.Errorf("replay: step %d: %w", step, err)
+		}
+		return h, nil
 	}
 
 	lastIdx := len(cps) - 1
@@ -130,6 +134,8 @@ func Bisect(rec *Recording, makeSim func(seed uint64, src ActionSource) (HashSim
 }
 
 // BisectRuns binary-searches [0, rec.TotalSteps] between makeRef and makeCand in O(log N) probes to locate the exact first step K where the two simulations produce different state hashes.
+//
+// Like Bisect, BisectRuns assumes a divergence persists to the end of the recording (a monotonic prefix of matching states).
 func BisectRuns(rec *Recording, makeRef, makeCand func(seed uint64, src ActionSource) (HashSim, error)) (BisectResult, error) {
 	if err := rec.Validate(); err != nil {
 		return BisectResult{}, fmt.Errorf("replay: %w", err)
@@ -212,6 +218,8 @@ func BisectRuns(rec *Recording, makeRef, makeCand func(seed uint64, src ActionSo
 }
 
 // BisectRecordings binary-searches the checkpoint steps shared by expected and actual (including Result["state_hash"] at TotalSteps when present) in O(log M) probes to locate the first mismatched checkpoint.
+//
+// Like Bisect, BisectRecordings assumes a divergence persists through the last shared checkpoint (a monotonic prefix of matching checkpoints).
 func BisectRecordings(expected, actual *Recording) (BisectResult, error) {
 	if err := expected.Validate(); err != nil {
 		return BisectResult{}, fmt.Errorf("replay: expected recording: %w", err)
@@ -326,15 +334,15 @@ func (r *hashRunner) hashAt(target int) (string, error) {
 		sim, err := r.makeSim(r.rec.Seed, r.player)
 		if err != nil {
 			r.active = false
-			return "", fmt.Errorf("replay: make sim: %w", err)
+			return "", fmt.Errorf("make sim: %w", err)
 		}
 		if sim.Step == nil {
 			r.active = false
-			return "", errors.New("replay: hash sim has nil Step")
+			return "", errors.New("hash sim has nil Step")
 		}
 		if sim.Hash == nil {
 			r.active = false
-			return "", errors.New("replay: hash sim has nil Hash")
+			return "", errors.New("hash sim has nil Hash")
 		}
 		r.sim = sim
 		r.active = true
@@ -344,7 +352,7 @@ func (r *hashRunner) hashAt(target int) (string, error) {
 		r.sim.Step(r.dt)
 		if got := r.player.StepIndex(); got != want {
 			r.active = false
-			return "", fmt.Errorf("replay: sim stepped ActionSource to %d, want %d", got, want)
+			return "", fmt.Errorf("sim stepped ActionSource to %d, want %d", got, want)
 		}
 	}
 	return r.sim.Hash(), nil

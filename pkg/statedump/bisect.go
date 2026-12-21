@@ -168,6 +168,8 @@ func Bisect(rec *replay.Recording, makeRef, makeCand func(seed uint64, src repla
 }
 
 // BisectCheckpoints binary-searches rec.Checkpoints (plus Result["state_hash"] at TotalSteps when present) against makeSim using Hash of each captured Dump in O(log M) probes.
+//
+// Before hashing each captured Dump, BisectCheckpoints stamps Seed = rec.Seed, Rate = rec.Rate, and Steps = step (matching Run), so checkpoints recorded with Capture and Hash must populate those fields identically. Like Bisect, BisectCheckpoints assumes a divergence persists to the last checkpoint (a monotonic prefix of matching states).
 func BisectCheckpoints(rec *replay.Recording, makeSim func(seed uint64, src replay.ActionSource) (Sim, error)) (*BisectResult, error) {
 	if err := rec.Validate(); err != nil {
 		return nil, fmt.Errorf("statedump: %w", err)
@@ -192,7 +194,7 @@ func BisectCheckpoints(rec *replay.Recording, makeSim func(seed uint64, src repl
 		probes++
 		d, b, err := runner.captureAt(step)
 		if err != nil {
-			return nil, "", err
+			return nil, "", fmt.Errorf("statedump: step %d: %w", step, err)
 		}
 		return d, sha256Hex(b), nil
 	}

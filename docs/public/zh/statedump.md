@@ -124,7 +124,7 @@ if diff := statedump.Diff(want, got); diff != "" {
 
 ## 二分定位不同步
 
-`Hash(d)` 返回 `Encode(d)` 标准 YAML 输出的 SHA-256 十六进制摘要，可直接存入 [`replay.Recording.Checkpoints`](replay.md#周期性检查点与不同步二分定位)。
+`Hash(d)` 返回 `Encode(d)` 标准 YAML 输出的 SHA-256 十六进制摘要，可直接存入 [`replay.Recording.Checkpoints`](replay.md#周期性检查点与不同步二分定位)。由于 `BisectCheckpoints` 会在计算哈希前像 `Run` 一样填入 `Seed`、`Rate` 和 `Steps`，使用 `Capture` 与 `Hash` 录制检查点时也必须一致地填充这些字段。
 
 当同一份录像在两个模拟实现上产生分歧时，`Bisect(rec, makeRef, makeCand)` 在 `[0, rec.TotalSteps]` 上以 `O(log N)` 次探测二分定位精确的首个分歧步 `Step`、前一个一致步 `LastMatchingStep`、两边的 `Dump` 与哈希，以及 `Diff(expected, actual)`：
 
@@ -138,4 +138,4 @@ if res.Diverged {
 }
 ```
 
-若只有单个模拟以及带 `statedump.Hash` 检查点的录像，可使用 `BisectCheckpoints(rec, makeSim)` 二分搜索 `rec.Checkpoints`（及 `rec.Result["state_hash"]`），定位最早不一致的检查点并捕获当时的 `Actual`。
+若只有单个模拟以及带 `statedump.Hash` 检查点（且录制时已一致填入 `Seed`、`Rate` 和 `Steps`）的录像，可使用 `BisectCheckpoints(rec, makeSim)` 二分搜索 `rec.Checkpoints`（及 `rec.Result["state_hash"]`），定位最早不一致的检查点并捕获当时的 `Actual`。

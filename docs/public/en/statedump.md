@@ -124,7 +124,7 @@ if diff := statedump.Diff(want, got); diff != "" {
 
 ## Bisecting desyncs
 
-`Hash(d)` returns the canonical SHA-256 hex digest of `Encode(d)` for storing in [`replay.Recording.Checkpoints`](replay.md#periodic-checkpoints-and-desync-bisection).
+`Hash(d)` returns the canonical SHA-256 hex digest of `Encode(d)` for storing in [`replay.Recording.Checkpoints`](replay.md#periodic-checkpoints-and-desync-bisection). Because `BisectCheckpoints` stamps `Seed`, `Rate`, and `Steps` on each captured `Dump` before hashing (matching `Run`), populate those fields identically when recording checkpoints with `Capture` and `Hash`.
 
 When two simulation runs diverge on the same recording, `Bisect(rec, makeRef, makeCand)` binary-searches `[0, rec.TotalSteps]` in `O(log N)` probes and returns the exact first diverged step `Step`, the preceding matching step `LastMatchingStep`, both `Dump` values, their hashes, and `Diff(expected, actual)`:
 
@@ -138,4 +138,4 @@ if res.Diverged {
 }
 ```
 
-When only one simulation is available alongside a recording containing `statedump.Hash` checkpoints, `BisectCheckpoints(rec, makeSim)` binary-searches `rec.Checkpoints` (and `rec.Result["state_hash"]`) to locate the earliest mismatched checkpoint and capture `Actual`.
+When only one simulation is available alongside a recording containing `statedump.Hash` checkpoints (captured with matching `Seed`, `Rate`, and `Steps`), `BisectCheckpoints(rec, makeSim)` binary-searches `rec.Checkpoints` (and `rec.Result["state_hash"]`) to locate the earliest mismatched checkpoint and capture `Actual`.

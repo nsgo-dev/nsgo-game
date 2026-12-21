@@ -1,6 +1,7 @@
 package statedump_test
 
 import (
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -155,5 +156,55 @@ func TestBisectCheckpointsAndHash(t *testing.T) {
 	}
 	if badRes.Actual == nil || badRes.Actual.Steps != 80 {
 		t.Fatalf("Actual = %+v, want dump at step 80", badRes.Actual)
+	}
+
+	// BisectCheckpoints prefixes errors with "statedump: step <N>:" consistently with Bisect.
+	_, err = statedump.BisectCheckpoints(rec, func(_ uint64, _ replay.ActionSource) (statedump.Sim, error) {
+		return statedump.Sim{}, errors.New("boom")
+	})
+	if err == nil || !strings.Contains(err.Error(), "statedump: step 100:") {
+		t.Fatalf("BisectCheckpoints error = %v, want 'statedump: step 100:' prefix", err)
+	}
+}
+
+func TestBisectBoundaryStepsFinalAndEmptyRecording(t *testing.T) {
+	// Divergence on the very last tick (TotalSteps).
+	const totalSteps = 50
+	rec := &replay.Recording{Version: replay.FormatVersion, Seed: 13, Rate: 60, TotalSteps: totalSteps}
+	res, err := statedump.Bisect(rec, makeDivergingLevelFactory(t, 0), makeDivergingLevelFactory(t, totalSteps))
+	if err != nil {
+		t.Fatalf("Bisect final step: %v", err)
+	}
+	if !res.Diverged || res.Step != totalSteps || res.LastMatchingStep != totalSteps-1 {
+		t.Fatalf("final step = %+v, want Step=%d LastMatchingStep=%d", res, totalSteps, totalSteps-1)
+	}
+	if !strings.Contains(res.Diff, "score: ") {
+		t.Fatalf("final step diff missing score change:\n%s", res.Diff)
+	}
+
+	// Empty recording (TotalSteps == 0): matching and diverging at step 0.
+	emptyRec := &replay.Recording{Version: replay.FormatVersion, Seed: 13, Rate: 60, TotalSteps: 0}
+	okRes, err := statedump.Bisect(emptyRec, makeDivergingLevelFactory(t, 0), makeDivergingLevelFactory(t, 0))
+	if err != nil {
+		t.Fatalf("Bisect empty matching: %v", err)
+	}
+	if okRes.Diverged || okRes.Probes != 1 {
+		t.Fatalf("empty matching = %+v, want Diverged=false Probes=1", okRes)
+	}
+
+	candZero := func(seed uint64, src replay.ActionSource) (statedump.Sim, error) {
+		l := newLevel(t, seed, src, nil)
+		l.score = 9
+		return l.sim(), nil
+	}
+	diffRes, err := statedump.Bisect(emptyRec, makeDivergingLevelFactory(t, 0), candZero)
+	if err != nil {
+		t.Fatalf("Bisect empty diverging: %v", err)
+	}
+	if !diffRes.Diverged || diffRes.Step != 0 || diffRes.LastMatchingStep != -1 || diffRes.Probes != 1 {
+		t.Fatalf("empty diverging = %+v, want Diverged=true Step=0 LastMatchingStep=-1 Probes=1", diffRes)
+	}
+	if !strings.Contains(diffRes.Diff, "-  score: 0\n+  score: 9\n") {
+		t.Fatalf("empty diverging diff:\n%s", diffRes.Diff)
 	}
 }

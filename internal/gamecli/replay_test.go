@@ -309,3 +309,52 @@ func TestReplayBisectRunsTestsWithBisectEnv(t *testing.T) {
 		t.Fatalf("stdout = %q", stdout)
 	}
 }
+
+func TestReplayBisectErrors(t *testing.T) {
+	dir := t.TempDir()
+	noCP1 := writeFile(t, filepath.Join(dir, "a.replay.yaml"), "version: 2\nseed: 1\nrate: 60\ntotal_steps: 10\n")
+	noCP2 := writeFile(t, filepath.Join(dir, "b.replay.yaml"), "version: 2\nseed: 1\nrate: 60\ntotal_steps: 10\n")
+	bad := writeFile(t, filepath.Join(dir, "bad.replay.yaml"), "version: 2\nseed: 1\nrate: 60\ntotal_steps: 10\nunknown_key: 1\n")
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{
+			name: "no shared checkpoints",
+			args: []string{"replay", "-bisect", noCP1, noCP2},
+			code: 1,
+			want: "share no checkpoint steps",
+		},
+		{
+			name: "invalid recording file in two-file bisect",
+			args: []string{"replay", "-bisect", noCP1, bad},
+			code: 1,
+			want: "unknown_key",
+		},
+		{
+			name: "missing recording file in single-file bisect",
+			args: []string{"replay", "-bisect", filepath.Join(dir, "missing.replay.yaml")},
+			code: 1,
+			want: "missing.replay.yaml",
+		},
+		{
+			name: "extra argument after two recording files",
+			args: []string{"replay", "-bisect", noCP1, noCP2, dir},
+			code: 2,
+			want: "-bisect compares at most two *.replay.yaml recordings",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, stderr := newTestApp(t)
+			if code := run(tc.args, a); code != tc.code {
+				t.Fatalf("exit %d, want %d (stderr: %s)", code, tc.code, stderr)
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr = %q, want substring %q", stderr, tc.want)
+			}
+		})
+	}
+}

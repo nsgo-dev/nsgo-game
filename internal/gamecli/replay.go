@@ -31,7 +31,10 @@ func defineReplay(a *app, fs *flag.FlagSet) func() error {
 	bisect := fs.Bool("bisect", false, "bisect desyncs: compare checkpoint hashes between two .replay.yaml files, or run replay tests with "+replay.EnvBisect+"=1 (and "+replay.EnvBisectRecording+" when a single recording file is given)")
 	return func() error {
 		args := fs.Args()
-		if *bisect && len(args) == 2 && strings.HasSuffix(args[0], recordingExt) && strings.HasSuffix(args[1], recordingExt) {
+		if *bisect && len(args) >= 2 && strings.HasSuffix(args[0], recordingExt) && strings.HasSuffix(args[1], recordingExt) {
+			if len(args) > 2 {
+				return usagef("-bisect compares at most two *%s recordings, got %d arguments", recordingExt, len(args))
+			}
 			return bisectTwoRecordings(a, args[0], args[1])
 		}
 		if *pattern == "" {

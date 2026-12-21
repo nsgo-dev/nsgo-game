@@ -1,8 +1,10 @@
 package replay_test
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -325,6 +327,16 @@ func TestCheckpointValidationErrors(t *testing.T) {
 			yaml: "version: 2\nseed: 1\nrate: 60\ntotal_steps: 10\ncheckpoints:\n  - {step: 5, state_hash: abc}\n  - {step: 5, state_hash: def}\n",
 			want: "not after previous checkpoint",
 		},
+		{
+			name: "negative step",
+			yaml: "version: 2\nseed: 1\nrate: 60\ntotal_steps: 10\ncheckpoints:\n  - {step: -1, state_hash: abc}\n",
+			want: "out of range",
+		},
+		{
+			name: "decreasing step",
+			yaml: "version: 2\nseed: 1\nrate: 60\ntotal_steps: 10\ncheckpoints:\n  - {step: 5, state_hash: abc}\n  - {step: 3, state_hash: def}\n",
+			want: "not after previous checkpoint",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -522,5 +534,192 @@ func TestRecordingRemap(t *testing.T) {
 	}
 	if _, err := orig.Remap(map[string]string{"jump": ""}, nil); err == nil {
 		t.Fatal("empty target action name succeeded, want error")
+	}
+}
+
+func TestEdgeCasesCheckpointsRemapSeekAndBisect(t *testing.T) {
+	// 1. 64-char SHA-256 hex checkpoint round-trip (both digit-leading and letter-leading).
+	shaRec := &replay.Recording{
+		Version:    replay.FormatVersion,
+		Seed:       42,
+		Rate:       60,
+		TotalSteps: 100,
+		Checkpoints: []replay.Checkpoint{
+			{Step: 0, StateHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+			{Step: 100, StateHash: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"},
+		},
+	}
+	raw, err := shaRec.Encode()
+	if err != nil {
+		t.Fatalf("Encode SHA-256 checkpoints: %v", err)
+	}
+	decoded, err := replay.Decode(raw)
+	if err != nil {
+		t.Fatalf("Decode SHA-256 checkpoints: %v", err)
+	}
+	if !reflect.DeepEqual(decoded.Checkpoints, shaRec.Checkpoints) {
+		t.Fatalf("SHA-256 checkpoints = %+v, want %+v", decoded.Checkpoints, shaRec.Checkpoints)
+	}
+	raw2, err := decoded.Encode()
+	if err != nil {
+		t.Fatalf("re-Encode SHA-256 checkpoints: %v", err)
+	}
+	if string(raw) != string(raw2) {
+		t.Fatalf("SHA-256 checkpoint round-trip mismatch:\n%s\nvs\n%s", raw, raw2)
+	}
+
+	// 2. Remap with nil/empty maps preserves all metadata, checkpoints, and events.
+	full := &replay.Recording{
+		Version:    replay.FormatVersion,
+		Seed:       99,
+		Rate:       120,
+		Actions:    []string{"jump"},
+		Axes:       []string{"move_x"},
+		TotalSteps: 10,
+		Build:      "v1.2.3",
+		Ticket:     "tkt-42",
+		Result:     map[string]string{"score": "500", "state_hash": "abc123"},
+		Checkpoints: []replay.Checkpoint{
+			{Step: 0, StateHash: "h0"},
+			{Step: 10, StateHash: "abc123"},
+		},
+		Events: []replay.StepEvent{
+			{Step: 2, Press: []int{0}, Axes: []replay.AxisChange{{Index: 0, Value: 1}}},
+		},
+	}
+	clonedNil, err := full.Remap(nil, nil)
+	if err != nil {
+		t.Fatalf("Remap(nil, nil): %v", err)
+	}
+	if !reflect.DeepEqual(clonedNil, full) {
+		t.Fatalf("Remap(nil, nil) altered recording:\n got: %+v\nwant: %+v", clonedNil, full)
+	}
+	clonedEmpty, err := full.Remap(map[string]string{}, map[string]string{})
+	if err != nil {
+		t.Fatalf("Remap(empty, empty): %v", err)
+	}
+	if !reflect.DeepEqual(clonedEmpty, full) {
+		t.Fatalf("Remap(empty, empty) altered recording:\n got: %+v\nwant: %+v", clonedEmpty, full)
+	}
+
+	// 3. Bisect fallback to Result["state_hash"] and error when both Checkpoints and Result["state_hash"] are empty.
+	resultOnly := &replay.Recording{
+		Version:    replay.FormatVersion,
+		Seed:       5,
+		Rate:       60,
+		TotalSteps: 10,
+		Result:     map[string]string{"state_hash": "wrong_end_hash"},
+	}
+	res, err := replay.Bisect(resultOnly, func(seed uint64, src replay.ActionSource) (replay.HashSim, error) {
+		s := newCounterSim(seed, src, 0, 0)
+		return replay.HashSim{Step: s.Step, Hash: s.Hash}, nil
+	})
+	if err != nil {
+		t.Fatalf("Bisect Result.state_hash fallback: %v", err)
+	}
+	if !res.Diverged || res.Step != 10 || res.LastMatchingStep != -1 || res.ExpectedHash != "wrong_end_hash" {
+		t.Fatalf("Result.state_hash bisect = %+v", res)
+	}
+
+	noCheckpoints := &replay.Recording{Version: replay.FormatVersion, Seed: 5, Rate: 60, TotalSteps: 10}
+	if _, err := replay.Bisect(noCheckpoints, func(seed uint64, src replay.ActionSource) (replay.HashSim, error) {
+		s := newCounterSim(seed, src, 0, 0)
+		return replay.HashSim{Step: s.Step, Hash: s.Hash}, nil
+	}); err == nil {
+		t.Fatal("Bisect without checkpoints or Result.state_hash succeeded, want error")
+	}
+
+	// Verify no double "replay: ...: replay: ..." prefix on sim error.
+	_, err = replay.BisectRuns(noCheckpoints,
+		func(_ uint64, _ replay.ActionSource) (replay.HashSim, error) {
+			return replay.HashSim{}, errors.New("boom")
+		},
+		func(seed uint64, src replay.ActionSource) (replay.HashSim, error) {
+			s := newCounterSim(seed, src, 0, 0)
+			return replay.HashSim{Step: s.Step, Hash: s.Hash}, nil
+		},
+	)
+	if err == nil || strings.Count(err.Error(), "replay:") != 1 {
+		t.Fatalf("BisectRuns error = %v, want single 'replay:' prefix", err)
+	}
+
+	// 4. SeekablePlayer at TotalSteps == 0.
+	zeroRec := &replay.Recording{Version: replay.FormatVersion, Seed: 1, Rate: 60, TotalSteps: 0}
+	zsp, err := replay.NewSeekablePlayer(zeroRec, 10, func(seed uint64, src replay.ActionSource) (replay.SeekableSim[counterSnap], error) {
+		s := newCounterSim(seed, src, 0, 0)
+		return replay.SeekableSim[counterSnap]{Step: s.Step, Save: s.Save, Restore: s.Restore}, nil
+	})
+	if err != nil {
+		t.Fatalf("NewSeekablePlayer(TotalSteps=0): %v", err)
+	}
+	if !zsp.Done() || zsp.StepIndex() != 0 || zsp.KeyframeCount() != 1 {
+		t.Fatalf("zero SeekablePlayer state: done=%v step=%d kf=%d", zsp.Done(), zsp.StepIndex(), zsp.KeyframeCount())
+	}
+	if err := zsp.Seek(0); err != nil {
+		t.Fatalf("Seek(0) on empty recording: %v", err)
+	}
+	if err := zsp.Step(); err != nil {
+		t.Fatalf("Step() when Done: %v", err)
+	}
+	if err := zsp.Seek(1); err == nil {
+		t.Fatal("Seek(1) on empty recording succeeded, want error")
+	}
+
+	// 5. Same-interval forward Seek avoids redundant Restore, and LastSeekSteps accounts accurately on Restore/Save errors.
+	rec100 := buildLongRecording(100)
+	restoreCalls := 0
+	failRestore := false
+	failSaveAtStep := -1
+	var sim *counterSim
+	sp, err := replay.NewSeekablePlayer(rec100, 20, func(seed uint64, src replay.ActionSource) (replay.SeekableSim[counterSnap], error) {
+		sim = newCounterSim(seed, src, 0, 0)
+		return replay.SeekableSim[counterSnap]{
+			Step: sim.Step,
+			Save: func() (counterSnap, error) {
+				if failSaveAtStep > 0 && sim.step == failSaveAtStep {
+					return counterSnap{}, errors.New("save failed")
+				}
+				return sim.Save()
+			},
+			Restore: func(sn counterSnap) error {
+				restoreCalls++
+				if failRestore {
+					return errors.New("restore failed")
+				}
+				return sim.Restore(sn)
+			},
+		}, nil
+	})
+	if err != nil {
+		t.Fatalf("NewSeekablePlayer: %v", err)
+	}
+	if err := sp.Seek(5); err != nil {
+		t.Fatalf("Seek(5): %v", err)
+	}
+	restoreCalls = 0
+	if err := sp.Seek(15); err != nil {
+		t.Fatalf("Seek(15): %v", err)
+	}
+	if restoreCalls != 0 || sp.LastSeekSteps() != 10 {
+		t.Fatalf("same-interval forward Seek: restoreCalls=%d lastSeekSteps=%d, want 0 and 10", restoreCalls, sp.LastSeekSteps())
+	}
+
+	// Restore failure resets LastSeekSteps to 0.
+	failRestore = true
+	if err := sp.Seek(0); err == nil {
+		t.Fatal("Seek(0) with failing Restore succeeded, want error")
+	}
+	if sp.LastSeekSteps() != 0 {
+		t.Fatalf("LastSeekSteps after Restore error = %d, want 0", sp.LastSeekSteps())
+	}
+	failRestore = false
+
+	// Save failure at step 20 (5 steps after current step 15) records 5 executed steps.
+	failSaveAtStep = 20
+	if err := sp.Seek(25); err == nil {
+		t.Fatal("Seek(25) with failing Save at step 20 succeeded, want error")
+	}
+	if sp.LastSeekSteps() != 5 {
+		t.Fatalf("LastSeekSteps after Save error at step 20 = %d, want 5", sp.LastSeekSteps())
 	}
 }
