@@ -762,15 +762,20 @@ func (tm *TiledNavMesh) HasTile(coord world3d.ChunkCoord) bool {
 
 // TileCoords returns all installed tile coordinates in deterministic sorted order.
 func (tm *TiledNavMesh) TileCoords() []world3d.ChunkCoord {
+	return tm.AppendTileCoords(nil)
+}
+
+// AppendTileCoords appends all installed tile coordinates in deterministic sorted order to dst.
+func (tm *TiledNavMesh) AppendTileCoords(dst []world3d.ChunkCoord) []world3d.ChunkCoord {
 	if tm == nil || len(tm.tiles) == 0 {
-		return nil
+		return dst
 	}
-	out := make([]world3d.ChunkCoord, 0, len(tm.tiles))
+	start := len(dst)
 	for c := range tm.tiles {
-		out = append(out, c)
+		dst = append(dst, c)
 	}
-	slices.SortFunc(out, compareChunkCoord)
-	return out
+	slices.SortFunc(dst[start:], compareChunkCoord)
+	return dst
 }
 
 // PolygonCount returns the total number of active walkable polygons across all installed tiles.
@@ -791,6 +796,27 @@ func (tm *TiledNavMesh) TilePolygonCount(coord world3d.ChunkCoord) int {
 		return 0
 	}
 	return len(slot.polys)
+}
+
+// TilePolygonRefs returns all active polygon references currently inside tile coord in index order.
+func (tm *TiledNavMesh) TilePolygonRefs(coord world3d.ChunkCoord) []NavPolyRef {
+	return tm.AppendTilePolygonRefs(nil, coord)
+}
+
+// AppendTilePolygonRefs appends all active polygon references currently inside tile coord
+// in deterministic polygon-index order to dst.
+func (tm *TiledNavMesh) AppendTilePolygonRefs(dst []NavPolyRef, coord world3d.ChunkCoord) []NavPolyRef {
+	if tm == nil {
+		return dst
+	}
+	slot := tm.tiles[coord]
+	if slot == nil || len(slot.polys) == 0 {
+		return dst
+	}
+	for i := range slot.polys {
+		dst = append(dst, NavPolyRef{Tile: coord, Poly: int32(i), Salt: slot.salt})
+	}
+	return dst
 }
 
 // BakeTile bakes polys into a 3D NavTile for coord using tm's TileSize, Origin, and MaxSlopeRad and installs it into tm.
@@ -1778,6 +1804,94 @@ func (tm *TiledNavMesh) PolygonFlags(ref NavPolyRef) NavFlags {
 		return 0
 	}
 	return p.Flags
+}
+
+// TiledNavLink describes a traversable 3D portal edge or off-mesh link from one
+// polygon in a TiledNavMesh to another. For shared-edge portals (OffMesh == false),
+// Left and Right are the portal endpoints; for off-mesh links, Left and Right hold
+// the entry point and End holds the exit point.
+type TiledNavLink struct {
+	Neighbor NavPolyRef
+	Left     math3d.Vec3
+	Right    math3d.Vec3
+	End      math3d.Vec3
+	Flags    uint32
+	Cost     float32
+	LinkID   int
+	OffMesh  bool
+}
+
+// PolygonCenter returns the 3D centroid of ref, or false if ref is stale or invalid.
+func (tm *TiledNavMesh) PolygonCenter(ref NavPolyRef) (math3d.Vec3, bool) {
+	_, p := tm.resolveRef(ref)
+	if p == nil {
+		return math3d.Vec3{}, false
+	}
+	return p.Center, true
+}
+
+// PolygonNormal returns the upward unit normal of ref, or false if ref is stale or invalid.
+func (tm *TiledNavMesh) PolygonNormal(ref NavPolyRef) (math3d.Vec3, bool) {
+	_, p := tm.resolveRef(ref)
+	if p == nil {
+		return math3d.Vec3{}, false
+	}
+	return p.Normal, true
+}
+
+// PolygonBounds returns the world-space 3D AABB of ref, or false if ref is stale or invalid.
+func (tm *TiledNavMesh) PolygonBounds(ref NavPolyRef) (math3d.AABB, bool) {
+	_, p := tm.resolveRef(ref)
+	if p == nil {
+		return math3d.AABB{}, false
+	}
+	return p.Bounds, true
+}
+
+// PolygonHeightAt returns the supporting 3D plane height of ref at (x, z), or false if ref is stale or invalid.
+func (tm *TiledNavMesh) PolygonHeightAt(ref NavPolyRef, x, z float32) (float32, bool) {
+	_, p := tm.resolveRef(ref)
+	if p == nil {
+		return 0, false
+	}
+	return p.HeightAt(x, z), true
+}
+
+// PolygonContainsXZ reports whether (x, z) lies inside or on the XZ projection of ref.
+func (tm *TiledNavMesh) PolygonContainsXZ(ref NavPolyRef, x, z float32) bool {
+	_, p := tm.resolveRef(ref)
+	if p == nil {
+		return false
+	}
+	return p.ContainsXZ(x, z)
+}
+
+// AppendLinks appends all outgoing portal and off-mesh links of ref to dst without allocating
+// when dst has capacity.
+func (tm *TiledNavMesh) AppendLinks(dst []TiledNavLink, ref NavPolyRef) []TiledNavLink {
+	slot, _ := tm.resolveRef(ref)
+	if slot == nil {
+		return dst
+	}
+	lids := slot.polyLinks[ref.Poly]
+	for _, lid := range lids {
+		l := slot.links[lid]
+		toSlot := tm.slots[l.toSlot]
+		if toSlot == nil {
+			continue
+		}
+		dst = append(dst, TiledNavLink{
+			Neighbor: NavPolyRef{Tile: toSlot.coord, Poly: l.toPoly, Salt: toSlot.salt},
+			Left:     l.left,
+			Right:    l.right,
+			End:      l.endPos,
+			Flags:    l.flags,
+			Cost:     float32(l.cost),
+			LinkID:   l.linkID,
+			OffMesh:  l.offMesh,
+		})
+	}
+	return dst
 }
 
 // Neighbors returns the polygon references sharing a 3D edge (intra-tile or cross-tile) with ref.

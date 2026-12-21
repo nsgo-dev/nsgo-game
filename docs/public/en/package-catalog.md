@@ -59,6 +59,7 @@ Import a package as `github.com/nsgo-dev/nsgo-game/pkg/<name>`; an app links onl
 | `ai/perception3d` | `github.com/nsgo-dev/nsgo-game/pkg/ai/perception3d` | [ai](ai.md#3d) | `ai` perception for 3D agents on `math3d.Vec3`, with `physics3d` line of sight |
 | `ai/cover3d` | `github.com/nsgo-dev/nsgo-game/pkg/ai/cover3d` | [ai](ai.md#cover-points-and-generators) | `ai` cover points generated from the colliders of a `physics3d` world on the XZ plane |
 | `ai/smart3d` | `github.com/nsgo-dev/nsgo-game/pkg/ai/smart3d` | [ai](ai.md#smart-objects) | 3D smart-object slot registry on `math3d.Vec3` and `math3d.Quat` |
+| `ai/tactical3d` | `github.com/nsgo-dev/nsgo-game/pkg/ai/tactical3d` | [ai](ai.md#3d-tactical-queries-and-navmesh-influence-maps) | 3D EQS `Query`, 3D `PointReservations`, and multi-floor `NavInfluenceMap` over `pathfind3d` |
 | `pathfind` | `github.com/nsgo-dev/nsgo-game/pkg/pathfind` | [pathfind](pathfind.md) | Grid `AStar`, HPA*, JPS, graph and waypoint search, 2D `NavMesh` with `NavAgent`, tiled meshes and budgeted path queues |
 | `pathfind/navbake` | `github.com/nsgo-dev/nsgo-game/pkg/pathfind/navbake` | [navbake](navbake.md) | Bakes `pathfind.NavMesh` polygons from concave obstacles or a tilemap's solid cells for each agent radius, saved as versioned YAML, with a debug overlay |
 | `rts` | `github.com/nsgo-dev/nsgo-game/pkg/rts` | [rts](rts.md) | Flow fields, a `Crowd` of many units with separation, YAML formations, box/click selection and control groups |

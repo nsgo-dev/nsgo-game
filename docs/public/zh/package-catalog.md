@@ -59,6 +59,7 @@ order: 200
 | `ai/perception3d` | `github.com/nsgo-dev/nsgo-game/pkg/ai/perception3d` | [ai](ai.md#3d) | 面向 3D 智能体的 `ai` 感知，基于 `math3d.Vec3`，用 `physics3d` 判定视线 |
 | `ai/cover3d` | `github.com/nsgo-dev/nsgo-game/pkg/ai/cover3d` | [ai](ai.md#掩体点与自动生成) | 由 `physics3d` 世界的碰撞体在 XZ 平面上生成的 `ai` 掩体点 |
 | `ai/smart3d` | `github.com/nsgo-dev/nsgo-game/pkg/ai/smart3d` | [ai](ai.md#智能对象smart-objects) | 基于 `math3d.Vec3` 与 `math3d.Quat` 的 3D 智能对象槽位注册表 |
+| `ai/tactical3d` | `github.com/nsgo-dev/nsgo-game/pkg/ai/tactical3d` | [ai](ai.md#3d-战术查询与导航网格影响图) | 基于 `pathfind3d` 的 3D EQS `Query`、3D `PointReservations` 与多层 `NavInfluenceMap` |
 | `pathfind` | `github.com/nsgo-dev/nsgo-game/pkg/pathfind` | [pathfind](pathfind.md) | 网格 `AStar`、HPA*、JPS、图与航点搜索、带 `NavAgent` 的 2D `NavMesh`、分块网格与限额寻路队列 |
 | `pathfind/navbake` | `github.com/nsgo-dev/nsgo-game/pkg/pathfind/navbake` | [navbake](navbake.md) | 按代理半径从凹障碍物或 tilemap 的实心格烘焙 `pathfind.NavMesh` 多边形，保存为带版本的 YAML，并提供调试叠加绘制 |
 | `rts` | `github.com/nsgo-dev/nsgo-game/pkg/rts` | [rts](rts.md) | 流场、带分离的大规模单位群 `Crowd`、YAML 阵型、框选/点选与编队 |

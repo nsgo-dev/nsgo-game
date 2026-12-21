@@ -99,6 +99,7 @@ order: 204
 | `game/pkg/ai/cover3d` | 实验性 | [ai](ai.md) |
 | `game/pkg/ai/perception3d` | 实验性 | [ai](ai.md) |
 | `game/pkg/ai/smart3d` | 实验性 | [ai](ai.md) |
+| `game/pkg/ai/tactical3d` | 实验性 | [ai](ai.md) |
 | `game/pkg/anim3d` | 实验性 | [anim3d](anim3d.md) |
 | `game/pkg/animclip` | 实验性 | [animclip](animclip.md) |
 | `game/pkg/assets` | 实验性 | [assets](assets.md) |
