@@ -112,17 +112,17 @@ wheels:
 | `angularDamping` | 车身的 `physics3d.Body.AngularDamping` |
 | `wheelCast` | 可选车轮扫掠几何：`"ray"`（默认）、`"sphere"` 或 `"cylinder"` |
 | `wheels` | 1 到 32 个车轮，名称唯一，顺序固定 |
-| `anchor`、`radius`、`width`、`restLength` | 悬挂顶部位置、车轮半径、用于 `"cylinder"` 模式的胎宽（`0` 默认为 `0.6 * radius`）和无载荷时的悬挂长度 |
+| `anchor`、`radius`、`width`、`restLength` | 悬挂顶部位置、车轮半径、用于 `"cylinder"` 模式的胎宽（`0` 默认为 `0.6 * radius`，非零值须 `>= 0.001`）和无载荷时的悬挂长度 |
 | `stiffness`、`damping`、`maxForce` | 弹簧刚度（N/m）、阻尼（N·s/m）和可选的力上限（0 表示不设上限） |
 | `friction` | 轮胎摩擦系数：与地面碰撞体摩擦（或 `SurfaceResolver`）结合决定轮胎抓地力上限 |
 | `steer`、`drive`、`brake`、`handbrake` | 车轮接收哪些输入 |
-| `antiRollBars` | 可选车桥防倾杆（`leftWheel`、`rightWheel`、`stiffness`），按左右压缩差传递抗侧倾载荷，不增硬左右对称颠簸 |
-| `tireCurve` | 可选纵/横向滑移曲线轮胎模型（`longitudinalPeakSlip`、`longitudinalPeakGrip`、`longitudinalSlideSlip`、`longitudinalSlideGrip`、`lateralPeakSlipAngle`、`lateralPeakGrip`、`lateralSlideSlipAngle`、`lateralSlideGrip`），在峰值滑移与动滑动平台间平滑过渡抓地力 |
+| `antiRollBars` | 可选车桥防倾杆（`leftWheel`、`rightWheel`、`stiffness`），按左右压缩差传递抗侧倾载荷，不增硬左右对称颠簸；与 `motorcycle` 互斥 |
+| `tireCurve` | 可选纵/横向滑移曲线轮胎模型（`longitudinalPeakSlip`、`longitudinalPeakGrip`、`longitudinalSlideSlip`、`longitudinalSlideGrip`、`lateralPeakSlipAngle`、`lateralPeakGrip`、`lateralSlideSlipAngle`、`lateralSlideGrip`），在峰值滑移与动滑动平台间平滑过渡抓地力；与 `track` 互斥 |
 | `differentials` | 可选车桥/中央差速器（`leftWheel`、`rightWheel`、`torqueSplit`、`limitedSlipRatio`、`locked`）：`<= 1` 为开放式差速器，`> 1` 为对应扭矩分配比的限滑差速器（LSD），`locked` 为锁止差速器 |
 | `transmission` | 可选多挡变速箱（`mode`：`"auto"`/`"manual"`、`gearRatios`、`reverseRatio`、`finalDrive`、`minRPM`、`maxRPM`、`shiftUpRPM`、`shiftDownRPM`、`shiftUpSpeed`、`shiftDownSpeed`、`shiftTime`、`shiftCooldown`、`torqueCurve`、`peakTorque`、`efficiency`） |
 | `assists` | 可选电子驾驶辅助（`abs`、`tcs`、`esc`），基于车轮滑移和车身偏航角速度介入 |
-| `track` | 可选履带（坦克）控制器（`leftWheels`、`rightWheels`、`turnTorqueScale`、`pivotSpeedThreshold`、`trackInertia`、`lateralGripScale`），支持耦合履带速度与原地差速转向；与 `motorcycle`、`differentials` 和 `assists` 互斥 |
-| `motorcycle` | 可选两轮摩托车控制器（`maxLeanAngle`、`leanSpring`、`leanDamping`、`leanSmoothing`、`counterSteerSpeed`、`counterSteerGain`、`minSteerFactor`），要求恰好配置 2 个车轮，提供 PD 侧倾稳定与逆向转向；与 `track` 互斥 |
+| `track` | 可选履带（坦克）控制器（`leftWheels`、`rightWheels`、`turnTorqueScale`、`pivotSpeedThreshold`、`trackInertia`、`lateralGripScale`），支持耦合履带速度与原地差速转向；与 `motorcycle`、`differentials`、`assists` 和 `tireCurve` 互斥 |
+| `motorcycle` | 可选两轮摩托车控制器（`maxLeanAngle`、`leanSpring`、`leanDamping`、`leanSmoothing`、`counterSteerSpeed`、`counterSteerGain`、`minSteerFactor`），要求恰好配置 2 个车轮，提供 PD 侧倾稳定与逆向转向；与 `track` 和 `antiRollBars` 互斥 |
 
 `ReferenceConfig()` 返回参考车：一辆 1200 kg 的后驱两厢车，加速约 0.5 g，刹车约 1 g，极速 40 m/s。对应文件是 `vehicle3d/testdata/reference_car.yaml`。
 
