@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d"
 )
 
@@ -65,4 +66,48 @@ func ExampleNavCrowd() {
 	fmt.Println(a.State(), b.State())
 	// Output:
 	// arrived arrived
+}
+
+// TiledNavMesh supports off-mesh links across tiles and reusable zero-allocation queries via TiledNavMeshQuery.
+func ExampleTiledNavMeshQuery() {
+	tm := pathfind3d.BuildTiledNavMesh([][]math3d.Vec3{
+		{{X: 0, Y: 4, Z: 0}, {X: 0, Y: 4, Z: 8}, {X: 8, Y: 4, Z: 8}, {X: 8, Y: 4, Z: 0}},
+		{{X: 12, Y: 0, Z: 0}, {X: 12, Y: 0, Z: 8}, {X: 20, Y: 0, Z: 8}, {X: 20, Y: 0, Z: 0}},
+	}, math3d.DegToRad(45), 10)
+	tm.AddOffMeshLink(pathfind3d.NavOffMeshLink{
+		Start:    math3d.Vec3{X: 7, Y: 4, Z: 4},
+		End:      math3d.Vec3{X: 13, Y: 0, Z: 4},
+		ID:       1,
+		Area:     pathfind3d.NavAreaJump,
+		Flags:    uint32(pathfind3d.NavFlagJump),
+		UserData: "drop",
+	})
+
+	q := pathfind3d.NewTiledNavMeshQuery(tm)
+	res := q.FindPathWithFilterAndOptionsInto(nil, math3d.Vec3{X: 2, Y: 4, Z: 4}, math3d.Vec3{X: 18, Y: 0, Z: 4}, pathfind3d.DefaultNavFilter(), pathfind.PathOptions{})
+	fmt.Println(res.Found, len(res.Links), res.Links[0].UserData)
+	move, ok := q.MoveAlongSurface(math3d.Vec3{X: 2, Y: 4, Z: 4}, math3d.Vec3{X: 10, Y: 4, Z: 4})
+	fmt.Println(ok, move.HitBoundary, show(move.Point))
+	// Output:
+	// true 1 drop
+	// true true (8.0, 4.0, 4.0)
+}
+
+// NavMeshSet routes agents by physical profile and synchronizes dynamic obstacles across all managed tiled meshes.
+func ExampleNavMeshSet() {
+	floor := [][]math3d.Vec3{
+		{{X: 0, Z: 0}, {X: 0, Z: 6}, {X: 20, Z: 6}, {X: 20, Z: 0}},
+	}
+	set := pathfind3d.NewNavMeshSet()
+	set.AddTiled(pathfind3d.AgentType{Name: "small", Radius: 0.3, Height: 1.5, MaxSlope: 45, MaxClimb: 0.4}, pathfind3d.BuildTiledNavMesh(floor, math3d.DegToRad(45), 10))
+	set.AddTiled(pathfind3d.AgentType{Name: "large", Radius: 1.5, Height: 3.5, MaxSlope: 35, MaxClimb: 0.8}, pathfind3d.BuildTiledNavMesh(floor, math3d.DegToRad(35), 10))
+
+	nameSmall, _ := set.Match(pathfind3d.AgentType{Radius: 0.25, Height: 1.4})
+	nameLarge, _ := set.Match(pathfind3d.AgentType{Radius: 1.2, Height: 3.0})
+	set.AddObstacle(pathfind3d.NavBoxObstacle(math3d.Vec3{X: 9, Y: -1, Z: 1.4}, math3d.Vec3{X: 11, Y: 3, Z: 4.6}))
+	_, smallOK := set.FindPath(pathfind3d.AgentType{Name: "small"}, math3d.Vec3{X: 2, Z: 3}, math3d.Vec3{X: 18, Z: 3})
+	_, largeOK := set.FindPath(pathfind3d.AgentType{Name: "large"}, math3d.Vec3{X: 2, Z: 3}, math3d.Vec3{X: 18, Z: 3})
+	fmt.Println(nameSmall, nameLarge, smallOK, largeOK)
+	// Output:
+	// small large true false
 }

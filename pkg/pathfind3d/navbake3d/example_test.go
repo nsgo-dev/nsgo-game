@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d/navbake3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 )
@@ -87,4 +88,31 @@ meshes:
 	// Output:
 	// true 2
 	// climbs to 0.875
+}
+
+// AutoLinkConfig detects ledge drops during baking and preserves them when building a TiledNavMesh.
+func ExampleAutoLinkConfig() {
+	w := physics3d.NewWorld()
+	w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: 0, Y: -1, Z: 0}, physics3d.Vec3{X: 10, Y: 3, Z: 8})), physics3d.Vec3{}))
+	w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: 10, Y: -1, Z: 0}, physics3d.Vec3{X: 20, Y: 0, Z: 8})), physics3d.Vec3{}))
+
+	var g navbake3d.Geometry
+	g.AddPhysicsWorld(w, navbake3d.LayerAll)
+	settings := navbake3d.Settings{
+		CellSize:   0.25,
+		CellHeight: 0.2,
+		AutoLinks:  navbake3d.AutoLinkConfig{MaxDropHeight: 4, SampleSpacing: 2},
+	}
+	f, err := navbake3d.Bake(&g, settings, []navbake3d.AgentType{{Name: "humanoid", Radius: 0.4, Height: 1.8, MaxClimb: 0.5}})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	set := f.TiledNavMeshSet(10)
+	tm, _ := set.Tiled("humanoid")
+	down := tm.FindPathWithOptions(math3d.Vec3{X: 3, Y: 3, Z: 4}, math3d.Vec3{X: 17, Y: 0, Z: 4}, pathfind.PathOptions{})
+	up := tm.FindPathWithOptions(math3d.Vec3{X: 17, Y: 0, Z: 4}, math3d.Vec3{X: 3, Y: 3, Z: 4}, pathfind.PathOptions{})
+	fmt.Println(down.Found, len(down.Links) > 0, up.Found)
+	// Output:
+	// true true false
 }

@@ -592,12 +592,20 @@ func (tm *TiledNavMesh) makeAgentPortal(from NavPolyRef, tl tiledLink3D) (navAge
 	if dst == nil || tl.toPoly < 0 || int(tl.toPoly) >= len(dst.polys) {
 		return navAgentPortal{}, false
 	}
-	return navAgentPortal{
-		from:  from,
-		to:    NavPolyRef{Tile: dst.coord, Poly: tl.toPoly, Salt: dst.salt},
-		left:  tl.left,
-		right: tl.right,
-	}, true
+	ap := navAgentPortal{
+		from:    from,
+		to:      NavPolyRef{Tile: dst.coord, Poly: tl.toPoly, Salt: dst.salt},
+		left:    tl.left,
+		right:   tl.right,
+		endPos:  tl.endPos,
+		flags:   tl.flags,
+		linkID:  tl.linkID,
+		offMesh: tl.offMesh,
+	}
+	if tl.offMesh {
+		ap.radius, ap.area, _, ap.userData = tm.offMeshMeta(tl)
+	}
+	return ap, true
 }
 
 func (tm *TiledNavMesh) appendNeighborPortals(ref NavPolyRef, dst []navAgentPortal) []navAgentPortal {
@@ -619,7 +627,11 @@ func (tm *TiledNavMesh) portalBetween(from, to NavPolyRef) (navAgentPortal, bool
 		return navAgentPortal{}, false
 	}
 	for _, lid := range slot.polyLinks[from.Poly] {
-		if ap, ok := tm.makeAgentPortal(from, slot.links[lid]); ok && ap.to == to {
+		tl := slot.links[lid]
+		if tl.offMesh {
+			continue
+		}
+		if ap, ok := tm.makeAgentPortal(from, tl); ok && ap.to == to {
 			return ap, true
 		}
 	}
@@ -665,12 +677,16 @@ func (tm *TiledNavMesh) finalizeAgentCorridor(start, end math3d.Vec3, corridor [
 	chain := make([]tiledLink3D, len(portals))
 	for i, p := range portals {
 		chain[i] = tiledLink3D{
-			left:  p.left,
-			right: p.right,
+			left:    p.left,
+			right:   p.right,
+			endPos:  p.endPos,
+			flags:   p.flags,
+			linkID:  p.linkID,
+			offMesh: p.offMesh,
 		}
 	}
-	tight, _ := tm.tightenTiledPath3D(smoothCorridorTiled3D(polyPtrs, chain, start, end), corridor, polyPtrs, filter)
-	return tight
+	path, _, _ := tm.finalizeTiledCorridor3D(nil, nil, nil, corridor, polyPtrs, chain, start, end, filter, nil)
+	return path
 }
 
 func (tm *TiledNavMesh) watchCorridor(tiles []world3d.ChunkCoord, fn func(NavTileChange)) NavPathWatchID {
@@ -722,7 +738,7 @@ func (tm *TiledNavMesh) collectBoundarySegments(startRef NavPolyRef, center math
 			scratch.intervals = scratch.intervals[:0]
 			for _, lid := range linkIDs {
 				tl := slot.links[lid]
-				if tl.toSlot < 0 || int(tl.toSlot) >= len(tm.slots) {
+				if tl.offMesh || tl.toSlot < 0 || int(tl.toSlot) >= len(tm.slots) {
 					continue
 				}
 				dstSlot := tm.slots[tl.toSlot]
@@ -744,7 +760,7 @@ func (tm *TiledNavMesh) collectBoundarySegments(startRef NavPolyRef, center math
 				break
 			}
 			tl := slot.links[lid]
-			if tl.toSlot < 0 || int(tl.toSlot) >= len(tm.slots) {
+			if tl.offMesh || tl.toSlot < 0 || int(tl.toSlot) >= len(tm.slots) {
 				continue
 			}
 			dstSlot := tm.slots[tl.toSlot]
@@ -790,7 +806,7 @@ func (tm *TiledNavMesh) stepSurface(curRef NavPolyRef, nextPos math3d.Vec3, pref
 	if int(curRef.Poly) < len(slot.polyLinks) {
 		for _, lid := range slot.polyLinks[curRef.Poly] {
 			tl := slot.links[lid]
-			if tl.toSlot < 0 || int(tl.toSlot) >= len(tm.slots) {
+			if tl.offMesh || tl.toSlot < 0 || int(tl.toSlot) >= len(tm.slots) {
 				continue
 			}
 			dstSlot := tm.slots[tl.toSlot]
@@ -814,7 +830,7 @@ func (tm *TiledNavMesh) stepSurface(curRef NavPolyRef, nextPos math3d.Vec3, pref
 	if int(curRef.Poly) < len(slot.polyLinks) {
 		for _, lid := range slot.polyLinks[curRef.Poly] {
 			tl := slot.links[lid]
-			if tl.toSlot < 0 || int(tl.toSlot) >= len(tm.slots) {
+			if tl.offMesh || tl.toSlot < 0 || int(tl.toSlot) >= len(tm.slots) {
 				continue
 			}
 			dstSlot := tm.slots[tl.toSlot]

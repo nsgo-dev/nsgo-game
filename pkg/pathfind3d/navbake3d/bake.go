@@ -150,7 +150,7 @@ func (g *Geometry) tileBounds(settings Settings, agent AgentType, coord world3d.
 
 // bakeTileInBounds rasterizes the geometry in bounds b, from candidates when non-nil, and returns the tile at coord.
 func bakeTileInBounds(g *Geometry, settings Settings, agent AgentType, coord world3d.ChunkCoord, tileSize float32, origin math3d.Vec3, b math3d.AABB, candidates []int) (*pathfind3d.NavTile, error) {
-	m, err := bakeMeshInBounds(g, settings, agent, b, candidates)
+	m, err := bakeMeshInBounds(g, settings, agent, b, candidates, false)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +178,7 @@ func bakeMesh(g *Geometry, s Settings, a AgentType) (*Mesh, error) {
 	if n == 0 {
 		return nil, ErrNoGeometry
 	}
-	return bakeMeshInBounds(g, s, a, b, nil)
+	return bakeMeshInBounds(g, s, a, b, nil, true)
 }
 
 type bakeWorkspace struct {
@@ -207,7 +207,7 @@ func releaseBakeWorkspace(ws *bakeWorkspace) {
 }
 
 // bakeMeshInBounds runs the pipeline in the bounds b, from the candidate triangles when candidates is non-nil and from the index otherwise.
-func bakeMeshInBounds(g *Geometry, s Settings, a AgentType, b math3d.AABB, candidates []int) (*Mesh, error) {
+func bakeMeshInBounds(g *Geometry, s Settings, a AgentType, b math3d.AABB, candidates []int, genAutoLinks bool) (*Mesh, error) {
 	cs, ch := s.CellSize, s.CellHeight
 	// Sizes in cells are checked while they are still floats, since converting a float too large for an int gives a different, meaningless value on each architecture.
 	cells := func(size, cell float32) float64 { return math.Ceil(float64(size / cell)) }
@@ -295,6 +295,18 @@ func bakeMeshInBounds(g *Geometry, s Settings, a AgentType, b math3d.AABB, candi
 			l.Radius = noNegZero(l.Radius)
 			l.Cost = noNegZero(l.Cost)
 			m.Links[i] = l
+		}
+	}
+	if genAutoLinks && s.AutoLinks.enabled() {
+		nextID := 1
+		for _, l := range m.Links {
+			if l.ID >= nextID {
+				nextID = l.ID + 1
+			}
+		}
+		autoLinks := generateAutoLinks(hf, chf, contours, a, s.AutoLinks, nextID)
+		if len(autoLinks) > 0 {
+			m.Links = append(m.Links, autoLinks...)
 		}
 	}
 	return m, nil

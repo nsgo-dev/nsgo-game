@@ -142,6 +142,7 @@ type NavLink struct {
 type navOffMeshEntry struct {
 	link        NavOffMeshLink
 	filterFlags NavFlags
+	removed     bool
 }
 
 func offMeshFilterFlags(raw uint32) NavFlags {
@@ -739,14 +740,53 @@ func (nm *NavMesh) offMeshMeta(link NavLink) (radius float32, area NavArea, filt
 
 // OffMeshLinks returns a copy of all off-mesh links registered on nm in insertion order.
 func (nm *NavMesh) OffMeshLinks() []NavOffMeshLink {
-	if nm == nil || len(nm.offMeshLinks) == 0 {
+	if nm == nil || nm.offMeshCount == 0 {
 		return nil
 	}
-	out := make([]NavOffMeshLink, len(nm.offMeshLinks))
+	out := make([]NavOffMeshLink, 0, len(nm.offMeshLinks))
 	for i := range nm.offMeshLinks {
-		out[i] = nm.offMeshLinks[i].link
+		if !nm.offMeshLinks[i].removed {
+			out = append(out, nm.offMeshLinks[i].link)
+		}
 	}
 	return out
+}
+
+// RemoveOffMeshLink removes all off-mesh links with LinkID == id from nm and bumps the mesh revision
+// when any were removed.
+func (nm *NavMesh) RemoveOffMeshLink(id int) bool {
+	if nm == nil || nm.offMeshCount == 0 {
+		return false
+	}
+	removedAny := false
+	for i := range nm.offMeshLinks {
+		if !nm.offMeshLinks[i].removed && nm.offMeshLinks[i].link.ID == id {
+			nm.offMeshLinks[i].removed = true
+			removedAny = true
+		}
+	}
+	if !removedAny {
+		return false
+	}
+	for i := range nm.Polys {
+		links := nm.Polys[i].Links
+		kept := links[:0]
+		for _, l := range links {
+			if l.OffMesh && l.offMeshIdx > 0 && int(l.offMeshIdx) <= len(nm.offMeshLinks) && nm.offMeshLinks[l.offMeshIdx-1].removed {
+				nm.offMeshCount--
+				continue
+			}
+			kept = append(kept, l)
+		}
+		clear(links[len(kept):])
+		nm.Polys[i].Links = kept
+	}
+	if nm.offMeshCount <= 0 {
+		nm.offMeshCount = 0
+		nm.offMeshLinks = nil
+	}
+	nm.revision++
+	return true
 }
 
 // ClearOffMeshLinks removes all off-mesh links from nm and bumps the mesh revision when any were present.

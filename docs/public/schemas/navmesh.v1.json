@@ -71,6 +71,41 @@
       ],
       "additionalProperties": false
     },
+    "AutoLinkConfig": {
+      "description": "AutoLinkConfig configures optional bake-time detection of ledge drop-down and gap jump off-mesh links from contour borders. Leaving both MaxDropHeight and MaxJumpDistance at 0 disables automatic link generation.",
+      "type": "object",
+      "properties": {
+        "maxDropHeight": {
+          "description": "MaxDropHeight is the maximum vertical drop distance in world units for one-way ledge drop-down links. 0 disables drop-down link generation.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "maxJumpDistance": {
+          "description": "MaxJumpDistance is the maximum horizontal distance in world units for gap jump links. 0 disables gap jump link generation.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "maxJumpHeight": {
+          "description": "MaxJumpHeight is the maximum upward height difference in world units allowed on a gap jump link. 0 restricts jumps to landing at the same elevation or lower.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sampleSpacing": {
+          "description": "SampleSpacing is the spacing in world units along contour border edges between candidate probe points. 0 defaults to max(agent.Radius*2, cellSize*2).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "bidirectionalJumps": {
+          "description": "BidirectionalJumps makes generated gap jump links bidirectional when both directions satisfy MaxJumpHeight and trajectory clearance checks.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
     "Mesh": {
       "description": "Mesh is the navigation mesh baked for one agent type: convex polygons over shared vertices, each with triangles that follow the height of the ground under it, plus any point-to-point off-mesh links.",
       "type": "object",
@@ -276,6 +311,14 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 4294967295
+        },
+        "autoLinks": {
+          "description": "AutoLinks optionally enables automatic bake-time generation of ledge drop-down and gap jump off-mesh links from contour borders.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/AutoLinkConfig"
+            }
+          ]
         }
       },
       "additionalProperties": false

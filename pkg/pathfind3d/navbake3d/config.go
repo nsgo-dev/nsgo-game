@@ -82,6 +82,52 @@ func (a AgentType) withDefaults() AgentType {
 	return a
 }
 
+// AutoLinkConfig configures optional bake-time detection of ledge drop-down and gap jump off-mesh
+// links from contour borders. Leaving both MaxDropHeight and MaxJumpDistance at 0 disables
+// automatic link generation.
+type AutoLinkConfig struct {
+	// MaxDropHeight is the maximum vertical drop distance in world units for one-way ledge
+	// drop-down links. 0 disables drop-down link generation.
+	MaxDropHeight float32 `yaml:"maxDropHeight,omitempty" schema:"minimum=0"`
+	// MaxJumpDistance is the maximum horizontal distance in world units for gap jump links.
+	// 0 disables gap jump link generation.
+	MaxJumpDistance float32 `yaml:"maxJumpDistance,omitempty" schema:"minimum=0"`
+	// MaxJumpHeight is the maximum upward height difference in world units allowed on a gap jump
+	// link. 0 restricts jumps to landing at the same elevation or lower.
+	MaxJumpHeight float32 `yaml:"maxJumpHeight,omitempty" schema:"minimum=0"`
+	// SampleSpacing is the spacing in world units along contour border edges between candidate
+	// probe points. 0 defaults to max(agent.Radius*2, cellSize*2).
+	SampleSpacing float32 `yaml:"sampleSpacing,omitempty" schema:"minimum=0"`
+	// BidirectionalJumps makes generated gap jump links bidirectional when both directions
+	// satisfy MaxJumpHeight and trajectory clearance checks.
+	BidirectionalJumps bool `yaml:"bidirectionalJumps,omitempty"`
+}
+
+func (c AutoLinkConfig) enabled() bool {
+	return c.MaxDropHeight > 0 || c.MaxJumpDistance > 0
+}
+
+func nonNegative(v float32) bool {
+	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) && v >= 0
+}
+
+func (c AutoLinkConfig) validate(field string) error {
+	for _, chk := range []struct {
+		name string
+		v    float32
+	}{
+		{"maxDropHeight", c.MaxDropHeight},
+		{"maxJumpDistance", c.MaxJumpDistance},
+		{"maxJumpHeight", c.MaxJumpHeight},
+		{"sampleSpacing", c.SampleSpacing},
+	} {
+		if !nonNegative(chk.v) {
+			return fieldError(field+"."+chk.name, "navbake3d: %s %v must be a finite non-negative number", chk.name, chk.v)
+		}
+	}
+	return nil
+}
+
 // Settings are the voxel resolution and polygon building parameters of a bake, shared by every agent type. A zero field uses its default, and a baked File records every value it was baked with.
 type Settings struct {
 	// CellSize is the width and depth of one heightfield cell; smaller cells follow the level more closely and take longer to bake. 0 uses DefaultCellSize.
@@ -102,6 +148,8 @@ type Settings struct {
 	DetailSampleMaxError float32 `yaml:"detailSampleMaxError" schema:"minimum=0"`
 	// LayerMask selects the geometry baked: a triangle is baked when its layers share a bit with the mask. 0 uses LayerAll.
 	LayerMask uint32 `yaml:"layerMask"`
+	// AutoLinks optionally enables automatic bake-time generation of ledge drop-down and gap jump off-mesh links from contour borders.
+	AutoLinks AutoLinkConfig `yaml:"autoLinks,omitempty"`
 }
 
 // withDefaults returns s with each zero field replaced by its default.
@@ -169,6 +217,9 @@ func (s Settings) validate(field string) error {
 	}
 	if s.LayerMask == 0 {
 		return fieldError(field+".layerMask", "navbake3d: layerMask must select at least one layer")
+	}
+	if err := s.AutoLinks.validate(field + ".autoLinks"); err != nil {
+		return err
 	}
 	return nil
 }
