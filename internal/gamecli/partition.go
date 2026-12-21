@@ -85,7 +85,7 @@ func partitionOneScene(dir, scenePath, relScene, outDir string) (cellCount, file
 	if resolved.Partition == nil {
 		return 0, 0, fmt.Errorf("%s declares no partition section", scenePath)
 	}
-	res, err := sceneformat.PartitionScene(resolved, sceneformat.PartitionOptions{Source: relScene})
+	res, err := sceneformat.PartitionScene(resolved, partitionOptions(dir, relScene))
 	if err != nil {
 		return 0, 0, fmt.Errorf("%s: %w", scenePath, err)
 	}
@@ -94,6 +94,11 @@ func partitionOneScene(dir, scenePath, relScene, outDir string) (cellCount, file
 		return 0, 0, err
 	}
 	return len(res.Manifest.Cells), len(written), nil
+}
+
+// partitionOptions returns the options `game partition` and `game release` partition the scene at relScene, a slash-separated path from the project root dir, with: its models load from the project's files, so a model object is placed by the extent of its geometry rather than by its pivot.
+func partitionOptions(dir, relScene string) sceneformat.PartitionOptions {
+	return sceneformat.PartitionOptions{Source: relScene, Resolver: sceneformat.FSAssets{FS: os.DirFS(dir)}}
 }
 
 // partitionProjectScenes scans dir for *.scene.yaml / *.scene.yml files that
@@ -148,7 +153,7 @@ func partitionProjectScenes(dir string, stdout io.Writer) error {
 		}
 		relSlash := filepath.ToSlash(rel)
 		outDir := defaultPartitionOutputDir(dir, relSlash)
-		res, err := sceneformat.PartitionScene(resolved, sceneformat.PartitionOptions{Source: relSlash})
+		res, err := sceneformat.PartitionScene(resolved, partitionOptions(dir, relSlash))
 		if err != nil {
 			return fmt.Errorf("%s: %w", scenePath, err)
 		}

@@ -141,3 +141,84 @@ layers:
 		t.Fatal("non-partitioned title scene should not generate partition output")
 	}
 }
+
+func TestReleasePartitionSizesModelObjectsLikePartitionScene(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"game.yaml": "version: 1\nname: Test\n",
+		// A building 96 units square, three 32-unit cells wide.
+		"models/castle.obj": "o Castle\nv -48 0 -48\nv 48 0 -48\nv 48 20 48\nv -48 20 48\nf 1 2 3\nf 1 3 4\n",
+		"scenes/world.scene.yaml": `version: 4
+partition:
+  cellSize: 32
+  loadRadius: 1
+  unloadRadius: 2
+  plane: xz
+  grids:
+    - name: far
+      cellSize: 128
+      loadRadius: 1
+      unloadRadius: 2
+layers:
+  - name: world
+    objects:
+      - id: castle
+        x: 16
+        posZ: 16
+        model: models/castle.obj
+      - id: rock
+        x: 80
+        posZ: 16
+`,
+	}
+	for name, data := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := partitionProjectScenes(dir, nil); err != nil {
+		t.Fatalf("partitionProjectScenes: %v", err)
+	}
+	manifestBytes, err := os.ReadFile(filepath.Join(dir, ".game", "partition", "scenes", "world", sceneformat.DefaultPartitionManifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := sceneformat.ParsePartitionManifest(manifestBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := make(map[string]sceneformat.CellKey)
+	for _, c := range m.Cells {
+		for _, id := range c.ObjectIDs {
+			released[id] = c.Key()
+		}
+	}
+	if want := (sceneformat.CellKey{Grid: "far"}); released["castle"] != want {
+		t.Fatalf("released castle cell = %+v, want %+v", released["castle"], want)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "scenes", "world.scene.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := sceneformat.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := sceneformat.PartitionScene(doc, sceneformat.PartitionOptions{Resolver: sceneformat.FSAssets{FS: os.DirFS(dir)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Assignments) != len(released) {
+		t.Fatalf("PartitionScene assigned %d objects, release %d", len(res.Assignments), len(released))
+	}
+	for id, a := range res.Assignments {
+		if a.AlwaysLoaded || a.Key() != released[id] {
+			t.Fatalf("PartitionScene put %q in %+v, release in %+v", id, a, released[id])
+		}
+	}
+}

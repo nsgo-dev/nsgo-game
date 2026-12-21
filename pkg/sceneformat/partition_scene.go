@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -91,6 +92,8 @@ type PartitionOptions struct {
 	// units along the partition plane axes) for an object when not derivable
 	// from built-in components (for example, from sprite atlas frame sizes).
 	ObjectBounds func(o *ObjectDoc) (width, height float64, ok bool)
+	// Resolver loads the models objects name in ObjectDoc.Model, so on an "xz" partition each such object is sized by the box of the geometry its model draws (every mesh of the model's default scene, or only its ModelNode subtree or its ModelMesh, as package scenemodel draws them), carried through the object's transforms. It is used as BuildPhysics3D uses its resolver: one implementing ModelResolver (such as *scenemodel.Assets) loads models through it, otherwise one implementing FileResolver (such as FSAssets or *project.Resolver) loads them with gltf.LoadModelFS from the project's files. Each model loads once per call, and a model that does not load fails the call. With nil, or a resolver implementing neither, a model object has no size of its own and is placed by its pivot. ObjectBounds, for an object it answers, takes precedence.
+	Resolver any
 }
 
 // PartitionResult is the deterministic in-memory output of PartitionScene.
@@ -203,6 +206,12 @@ func PartitionScene(doc *SceneDoc, opts PartitionOptions) (*PartitionResult, err
 
 	assignments := make(map[string]CellAssignment)
 	keptIDs := make(map[string]struct{})
+	var models *physics3DAssetCache
+	if plane == PartitionPlaneXZ {
+		if c := newPhysics3DAssetCache(opts.Resolver); c.loadsModels() {
+			models = c
+		}
+	}
 
 	for li := range doc.Layers {
 		ld := &doc.Layers[li]
@@ -216,7 +225,10 @@ func PartitionScene(doc *SceneDoc, opts PartitionOptions) (*PartitionResult, err
 			if cleaned.AlwaysLoaded {
 				assign = CellAssignment{AlwaysLoaded: true}
 			} else {
-				minX, minY, maxX, maxY := objectSubtreeBounds(&cleaned, plane, opts.ObjectBounds)
+				minX, minY, maxX, maxY, err := objectSubtreeBounds(&cleaned, plane, opts.ObjectBounds, models)
+				if err != nil {
+					return nil, err
+				}
 				w, h := maxX-minX, maxY-minY
 				cx, cy := (minX+maxX)*0.5, (minY+maxY)*0.5
 
@@ -667,10 +679,8 @@ func applyAffine2D(m math2d.Affine, x, y float32) (float64, float64) {
 	return float64(m.A*x + m.C*y + m.Tx), float64(m.B*x + m.D*y + m.Ty)
 }
 
-// objectSubtreeBounds computes the world-space axis-aligned bounding box
-// [minX, maxX] x [minY, maxY] on the chosen partition plane ("xy" or "xz") for
-// root and all its descendants.
-func objectSubtreeBounds(root *ObjectDoc, plane string, customBounds func(*ObjectDoc) (float64, float64, bool)) (minX, minY, maxX, maxY float64) {
+// objectSubtreeBounds computes the world-space axis-aligned bounding box [minX, maxX] x [minY, maxY] on the chosen partition plane ("xy" or "xz") for root and all its descendants. On "xz", models (when non-nil) loads the models objects name, which are then sized by their geometry; a model that does not load is an error naming its object.
+func objectSubtreeBounds(root *ObjectDoc, plane string, customBounds func(*ObjectDoc) (float64, float64, bool), models *physics3DAssetCache) (minX, minY, maxX, maxY float64, err error) {
 	hasBox := false
 	expand := func(x0, y0, x1, y1 float64) {
 		if !finite(x0, y0, x1, y1) {
@@ -694,22 +704,29 @@ func objectSubtreeBounds(root *ObjectDoc, plane string, customBounds func(*Objec
 	}
 
 	if plane == PartitionPlaneXZ {
-		var walk3D func(o *ObjectDoc, parentW math3d.Transform)
-		walk3D = func(o *ObjectDoc, parentW math3d.Transform) {
+		var walk3D func(o *ObjectDoc, parentW math3d.Transform) error
+		walk3D = func(o *ObjectDoc, parentW math3d.Transform) error {
 			local := ObjectLocalTransform3D(o)
 			world := parentW.Mul(local)
-			bw, bh := localObjectSize3D(o, customBounds)
-			hw, hh := float32(bw*0.5), float32(bh*0.5)
-			corners := [4]math3d.Vec3{
-				{X: -hw, Z: -hh},
-				{X: hw, Z: -hh},
-				{X: hw, Z: hh},
-				{X: -hw, Z: hh},
+			lo, hi, err := localObjectBox3D(o, customBounds, models)
+			if err != nil {
+				return err
 			}
-			p0 := world.TransformPoint(corners[0])
+			// All 8 corners go through world so a model's height counts once rotX or rotZ tilts it; the other shapes are flat (lo.Y == hi.Y), so theirs repeat 4 corners.
+			p0 := world.TransformPoint(lo)
 			cx0, cz0 := float64(p0.X), float64(p0.Z)
 			cx1, cz1 := cx0, cz0
-			for _, c := range corners[1:] {
+			for i := 1; i < 8; i++ {
+				c := lo
+				if i&1 != 0 {
+					c.X = hi.X
+				}
+				if i&2 != 0 {
+					c.Y = hi.Y
+				}
+				if i&4 != 0 {
+					c.Z = hi.Z
+				}
 				pt := world.TransformPoint(c)
 				px, pz := float64(pt.X), float64(pt.Z)
 				cx0 = min(cx0, px)
@@ -719,11 +736,16 @@ func objectSubtreeBounds(root *ObjectDoc, plane string, customBounds func(*Objec
 			}
 			expand(cx0, cz0, cx1, cz1)
 			for i := range o.Children {
-				walk3D(&o.Children[i], world)
+				if err := walk3D(&o.Children[i], world); err != nil {
+					return err
+				}
 			}
+			return nil
 		}
-		walk3D(root, math3d.TransformIdentity())
-		return minX, minY, maxX, maxY
+		if err := walk3D(root, math3d.TransformIdentity()); err != nil {
+			return 0, 0, 0, 0, err
+		}
+		return minX, minY, maxX, maxY, nil
 	}
 
 	var walk2D func(o *ObjectDoc, parentW math2d.Affine)
@@ -756,7 +778,7 @@ func objectSubtreeBounds(root *ObjectDoc, plane string, customBounds func(*Objec
 		}
 	}
 	walk2D(root, math2d.Identity())
-	return minX, minY, maxX, maxY
+	return minX, minY, maxX, maxY, nil
 }
 
 func objectLocalBounds2D(o *ObjectDoc, customBounds func(*ObjectDoc) (float64, float64, bool)) (minX, minY, maxX, maxY float64) {
@@ -852,12 +874,67 @@ func objectLocalBounds2D(o *ObjectDoc, customBounds func(*ObjectDoc) (float64, f
 	return minX, minY, maxX, maxY
 }
 
-func localObjectSize3D(o *ObjectDoc, customBounds func(*ObjectDoc) (float64, float64, bool)) (width, depth float64) {
+// localObjectBox3D returns the box, in o's own frame before its transform, that o occupies on an "xz" partition: customBounds' width and depth when it answers for o, else the box of the geometry o's model draws when models is non-nil and the model has any, else localObjectSize3D's width and depth. Every box but a model's is flat at Y 0 and centered on o's origin.
+func localObjectBox3D(o *ObjectDoc, customBounds func(*ObjectDoc) (float64, float64, bool), models *physics3DAssetCache) (lo, hi math3d.Vec3, err error) {
+	flat := func(w, d float64) (math3d.Vec3, math3d.Vec3, error) {
+		hw, hd := float32(w*0.5), float32(d*0.5)
+		return math3d.Vec3{X: -hw, Z: -hd}, math3d.Vec3{X: hw, Z: hd}, nil
+	}
 	if customBounds != nil {
-		if w, h, ok := customBounds(o); ok && finite(w, h) && w >= 0 && h >= 0 {
-			return w, h
+		if w, d, ok := customBounds(o); ok && finite(w, d) && w >= 0 && d >= 0 {
+			return flat(w, d)
 		}
 	}
+	if models != nil && o.Model != "" {
+		box, ok, err := modelLocalBounds3D(o, models)
+		if err != nil {
+			return lo, hi, fmt.Errorf("sceneformat: partition: object %q: %w", o.ID, err)
+		}
+		if ok {
+			return box.Min, box.Max, nil
+		}
+	}
+	return flat(localObjectSize3D(o))
+}
+
+// modelLocalBounds3D returns the axis-aligned box, in o's own frame, of the geometry o's model draws: the meshes of every node of the model's default scene, or of the ModelNode subtree with that node's own transform replaced by o's, each placed by its node transforms, or the ModelMesh mesh at o's origin, as package scenemodel draws them. A skinned mesh counts in its bind pose. It reports false when that geometry has no vertices.
+func modelLocalBounds3D(o *ObjectDoc, models *physics3DAssetCache) (math3d.AABB, bool, error) {
+	doc, err := models.model(o.Model)
+	if err != nil {
+		return math3d.AABB{}, false, err
+	}
+	box := math3d.AABBEmpty()
+	addMesh := func(mi int, m math3d.Mat4) {
+		if mi < 0 || mi >= len(doc.Meshes) {
+			return
+		}
+		for pi := range doc.Meshes[mi].Primitives {
+			prim := &doc.Meshes[mi].Primitives[pi]
+			if len(prim.Positions) == 0 || prim.Bounds.Empty() || !prim.Bounds.IsFinite() {
+				continue
+			}
+			box = box.Union(prim.Bounds.Transform(m))
+		}
+	}
+	if o.ModelMesh != "" {
+		mi := slices.IndexFunc(doc.Meshes, func(m gltf.Mesh) bool { return m.Name == o.ModelMesh })
+		if mi < 0 {
+			return math3d.AABB{}, false, fmt.Errorf("model %q has no mesh %q", o.Model, o.ModelMesh)
+		}
+		addMesh(mi, math3d.Mat4Identity())
+	} else if err := walkGLTFObjectNodes(doc, o.Model, o.ModelNode, func(ni int, m math3d.Mat4) {
+		addMesh(doc.Nodes[ni].Mesh, m)
+	}); err != nil {
+		return math3d.AABB{}, false, err
+	}
+	if box.Empty() || !box.IsFinite() {
+		return math3d.AABB{}, false, nil
+	}
+	return box, true, nil
+}
+
+// localObjectSize3D returns the width and depth of the shapes o declares itself (CSG, a box occluder, probes, a decal, a built-in mesh, or width and depth properties), centered on its origin.
+func localObjectSize3D(o *ObjectDoc) (width, depth float64) {
 	if o.CSG != nil {
 		switch o.CSG.Shape {
 		case "box", "plane":
