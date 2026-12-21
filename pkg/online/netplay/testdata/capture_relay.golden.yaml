@@ -107,7 +107,7 @@
         seq: 1
     - layer: replication
       union: ReplicationMessage
-      version: 3
+      version: 4
       case: ack
       tag: 3
       message: SnapshotAck

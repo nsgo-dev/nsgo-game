@@ -356,15 +356,17 @@ func FuzzWireReplication(f *testing.F) {
 		rec.FieldsMask = genMask
 
 		// Full snapshot.
+		lastInputSeq := tick ^ baseTick
 		ents := map[EntityID]EntityState{EntityID(id): ent}
-		wantFull := encodeFullSnapshot(epoch, tick, ents)
+		wantFull := encodeFullSnapshotWithInputSeq(epoch, tick, lastInputSeq, ents)
 		gotFull := wire.AppendReplicationMessage(nil, &wire.ReplicationMessage{
 			Tag:     wire.ReplicationMessageTagFull,
 			Version: ReplicationVersion,
 			Full: wire.SnapshotFull{
-				Epoch:    epoch,
-				Tick:     tick,
-				Entities: []wire.EntityRecord{rec},
+				Epoch:        epoch,
+				Tick:         tick,
+				LastInputSeq: lastInputSeq,
+				Entities:     []wire.EntityRecord{rec},
 			},
 		})
 		if !bytes.Equal(gotFull, wantFull) {
@@ -376,7 +378,7 @@ func FuzzWireReplication(f *testing.F) {
 		if err != nil || n != len(wantFull) || decMsg.Tag != wire.ReplicationMessageTagFull || decMsg.Version != ReplicationVersion {
 			t.Fatalf("SnapshotFull decode failed: err=%v n=%d/%d", err, n, len(wantFull))
 		}
-		if decMsg.Full.Epoch != epoch || decMsg.Full.Tick != tick || len(decMsg.Full.Entities) != 1 {
+		if decMsg.Full.Epoch != epoch || decMsg.Full.Tick != tick || decMsg.Full.LastInputSeq != lastInputSeq || len(decMsg.Full.Entities) != 1 {
 			t.Fatalf("SnapshotFull header mismatch")
 		}
 		// Compare against readEntityFields.
@@ -384,10 +386,11 @@ func FuzzWireReplication(f *testing.F) {
 		if status != replCurrent {
 			t.Fatalf("readReplHeader status = %d", status)
 		}
-		// Skip tick and count varints from body to reach entity bytes.
+		// Skip tick, lastInputSeq, and count varints from body to reach entity bytes.
 		_, tn := decodeUvarintForTest(body)
-		_, cn := decodeUvarintForTest(body[tn:])
-		handID, handEnt, _, rest, ok := readEntityFields(body[tn+cn:], zeroEnt)
+		_, sn := decodeUvarintForTest(body[tn:])
+		_, cn := decodeUvarintForTest(body[tn+sn:])
+		handID, handEnt, _, rest, ok := readEntityFields(body[tn+sn+cn:], zeroEnt)
 		if !ok || len(rest) != 0 {
 			t.Fatalf("readEntityFields failed")
 		}
@@ -414,7 +417,7 @@ func FuzzWireReplication(f *testing.F) {
 			EntityID(despawnID): {ID: EntityID(despawnID)},
 			EntityID(id):        {ID: EntityID(id), Owner: PeerID(owner ^ 1), ComponentState: ComponentState{Kind: kind ^ 1, X: comp.X}},
 		}
-		wantDelta := encodeDeltaSnapshot(epoch, tick, baseTick, baseEnts, ents)
+		wantDelta := encodeDeltaSnapshotWithInputSeq(epoch, tick, baseTick, lastInputSeq, baseEnts, ents)
 		baseRec := wire.EntityRecord{ID: id, Kind: kind ^ 1, X: comp.X, Owner: owner ^ 1}
 		deltaRec := rec
 		deltaRec.FieldsMask = wire.DiffEntityRecord(&baseRec, &rec)
@@ -429,6 +432,7 @@ func FuzzWireReplication(f *testing.F) {
 				Epoch:        epoch,
 				Tick:         tick,
 				BaselineTick: baseTick,
+				LastInputSeq: lastInputSeq,
 				Despawns:     []uint32{despawnID},
 				Updates:      updates,
 			},
@@ -484,23 +488,24 @@ func FuzzWireReplication(f *testing.F) {
 		}
 
 		// SnapshotFullPart.
-		parts, err := encodeFullSnapshotParts(epoch, tick, ents, DefaultMaxSnapshotSize)
+		parts, err := encodeFullSnapshotPartsWithInputSeq(epoch, tick, lastInputSeq, ents, DefaultMaxSnapshotSize)
 		if err == nil && len(parts) == 1 {
 			gotPart := wire.AppendReplicationMessage(nil, &wire.ReplicationMessage{
 				Tag:     wire.ReplicationMessageTagFullPart,
 				Version: ReplicationVersion,
 				FullPart: wire.SnapshotFullPart{
-					Epoch:    epoch,
-					Tick:     tick,
-					Index:    0,
-					Total:    1,
-					Entities: []wire.EntityRecord{rec},
+					Epoch:        epoch,
+					Tick:         tick,
+					Index:        0,
+					Total:        1,
+					LastInputSeq: lastInputSeq,
+					Entities:     []wire.EntityRecord{rec},
 				},
 			})
 			if !bytes.Equal(gotPart, parts[0]) {
 				t.Fatalf("SnapshotFullPart encode mismatch")
 			}
-			if n, err := wire.DecodeReplicationMessage(parts[0], &decMsg); err != nil || n != len(parts[0]) || decMsg.FullPart.Total != 1 {
+			if n, err := wire.DecodeReplicationMessage(parts[0], &decMsg); err != nil || n != len(parts[0]) || decMsg.FullPart.Total != 1 || decMsg.FullPart.LastInputSeq != lastInputSeq {
 				t.Fatalf("SnapshotFullPart decode mismatch")
 			}
 		}

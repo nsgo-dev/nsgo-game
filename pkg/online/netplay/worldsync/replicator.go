@@ -33,11 +33,12 @@ const (
 type InterpolationMode = netplay.LayoutInterpolation
 
 const (
-	InterpolateNone   InterpolationMode = netplay.InterpolateNone
-	InterpolateLinear InterpolationMode = netplay.InterpolateLinear
-	InterpolateSlerp  InterpolationMode = netplay.InterpolateSlerp
-	InterpolateAngle  InterpolationMode = netplay.InterpolateAngle
-	InterpolateStep   InterpolationMode = netplay.InterpolateStep
+	InterpolateNone    InterpolationMode = netplay.InterpolateNone
+	InterpolateLinear  InterpolationMode = netplay.InterpolateLinear
+	InterpolateSlerp   InterpolationMode = netplay.InterpolateSlerp
+	InterpolateAngle   InterpolationMode = netplay.InterpolateAngle
+	InterpolateStep    InterpolationMode = netplay.InterpolateStep
+	InterpolateHermite InterpolationMode = netplay.InterpolateHermite
 )
 
 // FieldOwner controls which side may author a synced component.
@@ -209,14 +210,30 @@ type interpTrack interface {
 	decodeAndApply(slot uint8, recordSample bool, data []byte, w *entities.World, e entities.Entity) error
 	apply(w *entities.World, e entities.Entity, slot uint8)
 	blendApply(w *entities.World, e entities.Entity, slot0, slot1 uint8, alpha float32)
+	hermiteApply(w *entities.World, e entities.Entity, samples []interpSampleMeta, idx int, dtSec float64, alpha float32)
+	extrapolateApply(w *entities.World, e entities.Entity, samples []interpSampleMeta, extrapTicks, dtSec, damping float64)
+	beginConvergence()
+	applyConvergence(w *entities.World, e entities.Entity, weight float32)
+	resetConvergence()
 }
 
 type typedInterpTrack[T any] struct {
-	values    [interpSlotCount]T
-	present   [interpSlotCount]bool
-	decode    func(data []byte) (T, error)
-	decodeECS func(w *entities.World, e entities.Entity, data []byte) error
-	lerp      func(a, b T, alpha float32) T
+	values      [interpSlotCount]T
+	present     [interpSlotCount]bool
+	decode      func(data []byte) (T, error)
+	decodeECS   func(w *entities.World, e entities.Entity, data []byte) error
+	lerp        func(a, b T, alpha float32) T
+	hermite     func(a, b T, dtSec float64, alpha float32) T
+	catmull     func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T
+	extrapolate func(latest T, dtSec float64) T
+	autoExtrap  func(prev, latest T, dtTicks, effTicks float64) T
+
+	lastInterp    T
+	hasLastInterp bool
+	lastExtrap    T
+	hasExtrap     bool
+	convStart     T
+	hasConvStart  bool
 }
 
 func (tr *typedInterpTrack[T]) has(slot uint8) bool {
@@ -229,6 +246,9 @@ func (tr *typedInterpTrack[T]) clearSlot(slot uint8) {
 
 func (tr *typedInterpTrack[T]) clearAll() {
 	tr.present = [interpSlotCount]bool{}
+	tr.hasLastInterp = false
+	tr.hasExtrap = false
+	tr.hasConvStart = false
 }
 
 func (tr *typedInterpTrack[T]) copyAndApply(dstSlot, srcSlot uint8, w *entities.World, e entities.Entity) {
@@ -265,7 +285,10 @@ func (tr *typedInterpTrack[T]) decodeAndApply(slot uint8, recordSample bool, dat
 
 func (tr *typedInterpTrack[T]) apply(w *entities.World, e entities.Entity, slot uint8) {
 	if tr.present[slot] {
-		entities.Set[T](w, e, tr.values[slot])
+		v := tr.values[slot]
+		tr.lastInterp = v
+		tr.hasLastInterp = true
+		entities.Set[T](w, e, v)
 	}
 }
 
@@ -273,11 +296,124 @@ func (tr *typedInterpTrack[T]) blendApply(w *entities.World, e entities.Entity, 
 	if !tr.present[slot1] {
 		return
 	}
+	var v T
 	if !tr.present[slot0] {
-		entities.Set[T](w, e, tr.values[slot1])
+		v = tr.values[slot1]
+	} else {
+		v = tr.lerp(tr.values[slot0], tr.values[slot1], alpha)
+	}
+	tr.lastInterp = v
+	tr.hasLastInterp = true
+	entities.Set[T](w, e, v)
+}
+
+func (tr *typedInterpTrack[T]) hermiteApply(w *entities.World, e entities.Entity, samples []interpSampleMeta, idx int, dtSec float64, alpha float32) {
+	s0 := samples[idx]
+	s1 := samples[idx+1]
+	if !tr.present[s1.slot] {
 		return
 	}
-	entities.Set[T](w, e, tr.lerp(tr.values[slot0], tr.values[slot1], alpha))
+	if !tr.present[s0.slot] {
+		v := tr.values[s1.slot]
+		tr.lastInterp = v
+		tr.hasLastInterp = true
+		entities.Set[T](w, e, v)
+		return
+	}
+	var v T
+	switch {
+	case tr.hermite != nil:
+		v = tr.hermite(tr.values[s0.slot], tr.values[s1.slot], dtSec, alpha)
+	case tr.catmull != nil:
+		var prev, next T
+		var hasPrev, hasNext bool
+		var dtPrev, dtNext float64
+		if idx > 0 && tr.present[samples[idx-1].slot] && samples[idx].ext > samples[idx-1].ext {
+			hasPrev = true
+			prev = tr.values[samples[idx-1].slot]
+			dtPrev = float64(samples[idx].ext - samples[idx-1].ext)
+		}
+		if idx+2 < len(samples) && tr.present[samples[idx+2].slot] && samples[idx+2].ext > samples[idx+1].ext {
+			hasNext = true
+			next = tr.values[samples[idx+2].slot]
+			dtNext = float64(samples[idx+2].ext - samples[idx+1].ext)
+		}
+		dtMid := float64(s1.ext - s0.ext)
+		v = tr.catmull(hasPrev, prev, dtPrev, tr.values[s0.slot], tr.values[s1.slot], dtMid, hasNext, next, dtNext, alpha)
+	default:
+		v = tr.lerp(tr.values[s0.slot], tr.values[s1.slot], alpha)
+	}
+	tr.lastInterp = v
+	tr.hasLastInterp = true
+	entities.Set[T](w, e, v)
+}
+
+func (tr *typedInterpTrack[T]) extrapolateApply(w *entities.World, e entities.Entity, samples []interpSampleMeta, extrapTicks, dtSec, damping float64) {
+	n := len(samples)
+	if n == 0 {
+		return
+	}
+	last := samples[n-1]
+	if !tr.present[last.slot] {
+		return
+	}
+	latest := tr.values[last.slot]
+	var out T
+	switch {
+	case tr.extrapolate != nil:
+		effDT := dtSec
+		if damping > 0 && dtSec > 0 {
+			decay := math.Exp(-damping * dtSec)
+			if isFiniteFloat64(decay) {
+				effDT = (1 - decay) / damping
+			}
+		}
+		out = tr.extrapolate(latest, effDT)
+	case tr.autoExtrap != nil && n >= 2:
+		prevSample := samples[n-2]
+		if tr.present[prevSample.slot] && last.ext > prevSample.ext {
+			dtTicks := float64(last.ext - prevSample.ext)
+			effTicks := extrapTicks
+			if damping > 0 && dtSec > 0 {
+				decay := math.Exp(-damping * dtSec)
+				if isFiniteFloat64(decay) {
+					effTicks = extrapTicks * ((1 - decay) / (damping * dtSec))
+				}
+			}
+			out = tr.autoExtrap(tr.values[prevSample.slot], latest, dtTicks, effTicks)
+		} else {
+			out = latest
+		}
+	default:
+		out = latest
+	}
+	tr.lastExtrap = out
+	tr.hasExtrap = true
+	tr.hasConvStart = false
+	entities.Set[T](w, e, out)
+}
+
+func (tr *typedInterpTrack[T]) beginConvergence() {
+	if tr.hasExtrap {
+		tr.convStart = tr.lastExtrap
+		tr.hasConvStart = true
+		tr.hasExtrap = false
+	}
+}
+
+func (tr *typedInterpTrack[T]) applyConvergence(w *entities.World, e entities.Entity, weight float32) {
+	if !tr.hasConvStart || !tr.hasLastInterp {
+		return
+	}
+	blended := tr.lerp(tr.lastInterp, tr.convStart, weight)
+	tr.lastExtrap = blended
+	tr.hasExtrap = true
+	entities.Set[T](w, e, blended)
+}
+
+func (tr *typedInterpTrack[T]) resetConvergence() {
+	tr.hasExtrap = false
+	tr.hasConvStart = false
 }
 
 type syncedComponent struct {
@@ -313,6 +449,8 @@ type syncOptions[T any] struct {
 	interpolateMode InterpolationMode
 	hasInterpolate  bool
 	lerp            func(a, b T, alpha float32) T
+	hermite         func(a, b T, dtSec float64, alpha float32) T
+	extrapolate     func(latest T, dtSec float64) T
 }
 
 // SyncOption configures a single synced component registered with Sync[T].
@@ -359,8 +497,9 @@ func Interpolate[T any]() SyncOption[T] {
 	}
 }
 
-// WithInterpolation sets the client-side interpolation mode (InterpolateLinear, InterpolateAngle,
-// InterpolateSlerp, InterpolateStep, or InterpolateNone).
+// WithInterpolation sets the client-side interpolation mode (InterpolateLinear,
+// InterpolateHermite, InterpolateAngle, InterpolateSlerp, InterpolateStep, or
+// InterpolateNone).
 func WithInterpolation[T any](mode InterpolationMode) SyncOption[T] {
 	return func(o *syncOptions[T]) {
 		o.interpolateMode = mode
@@ -375,6 +514,27 @@ func WithLerp[T any](fn func(a, b T, alpha float32) T) SyncOption[T] {
 		o.lerp = fn
 		o.interpolateMode = InterpolateLinear
 		o.hasInterpolate = true
+	}
+}
+
+// WithHermite enables velocity-aware cubic Hermite interpolation with a custom
+// evaluator taking bracketing samples a, b, elapsed interval dtSec in seconds,
+// and normalized alpha in [0, 1].
+func WithHermite[T any](fn func(a, b T, dtSec float64, alpha float32) T) SyncOption[T] {
+	return func(o *syncOptions[T]) {
+		o.hermite = fn
+		o.interpolateMode = InterpolateHermite
+		o.hasInterpolate = true
+	}
+}
+
+// WithExtrapolate sets a custom dead-reckoning function used when
+// InterpolationConfig.MaxExtrapolationTicks > 0 and renderTick advances beyond
+// the latest buffered snapshot. If omitted, float scalars and 2D/3D/N-D float
+// structs extrapolate automatically from their recent snapshot velocity.
+func WithExtrapolate[T any](fn func(latest T, dtSec float64) T) SyncOption[T] {
+	return func(o *syncOptions[T]) {
+		o.extrapolate = fn
 	}
 }
 
@@ -479,7 +639,7 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 		return fmt.Errorf("%w: unknown owner %q", ErrInvalidConfig, owner)
 	}
 	switch cfg.interpolateMode {
-	case "", InterpolateNone, InterpolateLinear, InterpolateSlerp, InterpolateAngle, InterpolateStep:
+	case "", InterpolateNone, InterpolateLinear, InterpolateSlerp, InterpolateAngle, InterpolateStep, InterpolateHermite:
 	default:
 		return fmt.Errorf("%w: unknown interpolation mode %q", ErrInvalidConfig, cfg.interpolateMode)
 	}
@@ -508,7 +668,21 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 
 	lerpFn := cfg.lerp
 	if lerpFn == nil && cfg.hasInterpolate && cfg.interpolateMode != "" && cfg.interpolateMode != InterpolateNone {
-		lerpFn = buildDefaultInterpolator[T](cfg.interpolateMode)
+		lerpMode := cfg.interpolateMode
+		if lerpMode == InterpolateHermite {
+			lerpMode = InterpolateLinear
+		}
+		lerpFn = buildDefaultInterpolator[T](lerpMode)
+	}
+	var catmullFn func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T
+	var autoExtrapFn func(prev, latest T, dtTicks, effTicks float64) T
+	if lerpFn != nil && cfg.interpolateMode != InterpolateSlerp && cfg.interpolateMode != InterpolateStep {
+		if cfg.hermite == nil && cfg.interpolateMode != InterpolateAngle {
+			catmullFn = buildDefaultCatmullRom[T]()
+		}
+		if cfg.extrapolate == nil {
+			autoExtrapFn = buildDefaultExtrapolator[T](cfg.interpolateMode == InterpolateAngle)
+		}
 	}
 
 	spec := &syncedComponent{
@@ -631,11 +805,17 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 
 	if lerpFn != nil {
 		decECS := spec.decode
+		hermiteFn := cfg.hermite
+		extrapFn := cfg.extrapolate
 		spec.newInterpTrack = func() interpTrack {
 			return &typedInterpTrack[T]{
-				decode:    decodeTyped,
-				decodeECS: decECS,
-				lerp:      lerpFn,
+				decode:      decodeTyped,
+				decodeECS:   decECS,
+				lerp:        lerpFn,
+				hermite:     hermiteFn,
+				catmull:     catmullFn,
+				extrapolate: extrapFn,
+				autoExtrap:  autoExtrapFn,
 			}
 		}
 	}
@@ -1055,6 +1235,24 @@ func (r *WorldReplicator) SetEntityOwner(e entities.Entity, owner netplay.PeerID
 	return r.SetOwner(id, owner)
 }
 
+// SetPeerInputSeq records the latest input command sequence processed by the
+// server for peer so subsequent snapshots echo it atomically via ServerWorld.
+func (r *WorldReplicator) SetPeerInputSeq(peer netplay.PeerID, seq uint32) {
+	if r == nil || r.server == nil {
+		return
+	}
+	r.server.SetPeerInputSeq(peer, seq)
+}
+
+// PeerInputSeq returns the latest processed input sequence recorded for peer
+// on the underlying ServerWorld.
+func (r *WorldReplicator) PeerInputSeq(peer netplay.PeerID) (uint32, bool) {
+	if r == nil || r.server == nil {
+		return 0, false
+	}
+	return r.server.PeerInputSeq(peer)
+}
+
 func (r *WorldReplicator) buildPropsInto(buf []byte, rec *serverRecord) []byte {
 	compCount := 0
 	for i, spec := range r.specs {
@@ -1404,6 +1602,10 @@ type mirrorRecord struct {
 	samples           []interpSampleMeta
 	freeSlot          uint8
 	nextUnused        uint8
+	extrapActive      bool
+	convActive        bool
+	convStartAt       float64
+	prediction        *entityPrediction
 }
 
 // WorldMirror mirrors a netplay.ClientWorld into a client entities.World, spawning
@@ -1449,6 +1651,14 @@ type WorldMirror struct {
 	hasTick   bool
 	lastTick  uint32
 	lastExt   int64
+
+	reconcileCfg       ReconciliationConfig
+	interpCfg          InterpolationConfig
+	smoothSpecs        []*smoothComponentSpec
+	smoothByType       map[reflect.Type]*smoothComponentSpec
+	nextInputSeq       uint32
+	reconciliations    int
+	lastReconcileError float32
 
 	unhookDestroy func()
 }
@@ -1703,8 +1913,13 @@ func (m *WorldMirror) Poll() error {
 				m.recsDirty = true
 				continue
 			}
+			if rec.prediction != nil {
+				rec.prediction.capturePreReconcile(m.world, rec.entity)
+			}
 			if err := m.applyComponents(rec, st, &m.frameScratch, false, ownerChanged, tick, ext); err != nil {
 				recordErr(err)
+			} else if rec.prediction != nil {
+				m.reconcilePredicted(rec)
 			}
 			rec.lastOwner = st.Owner
 			if int32(m.frameScratch.correctionSeq-rec.lastCorrectionSeq) > 0 {
@@ -1802,8 +2017,13 @@ func (m *WorldMirror) Poll() error {
 			m.recsDirty = true
 			continue
 		}
+		if rec.prediction != nil {
+			rec.prediction.capturePreReconcile(m.world, rec.entity)
+		}
 		if err := m.applyComponents(rec, st, &m.frameScratch, false, ownerChanged, tick, ext); err != nil {
 			recordErr(err)
+		} else if rec.prediction != nil {
+			m.reconcilePredicted(rec)
 		}
 		rec.lastOwner = st.Owner
 		if int32(m.frameScratch.correctionSeq-rec.lastCorrectionSeq) > 0 {
@@ -1860,6 +2080,7 @@ func (m *WorldMirror) resetEpochState() {
 	m.hasTick = false
 	m.lastTick = 0
 	m.lastExt = 0
+	m.nextInputSeq = 0
 }
 
 func (m *WorldMirror) applyRaw(rec *mirrorRecord, st netplay.EntityState, isNew, ownerChanged bool, tick uint32, ext int64) error {
@@ -1872,6 +2093,7 @@ func (m *WorldMirror) applyRaw(rec *mirrorRecord, st netplay.EntityState, isNew,
 func (m *WorldMirror) applyComponents(rec *mirrorRecord, st netplay.EntityState, frame *wireFrame, isNew, ownerChanged bool, tick uint32, ext int64) error {
 	locallyOwned := m.hasClientOwnedSpec && m.client.Owns(rec.netID)
 	serverCorrected := int32(frame.correctionSeq-rec.lastCorrectionSeq) > 0
+	isPredicted := rec.prediction != nil
 
 	n := len(rec.samples)
 	staleSample := n > 0 && ext < rec.samples[n-1].ext
@@ -1920,7 +2142,7 @@ func (m *WorldMirror) applyComponents(rec *mirrorRecord, st netplay.EntityState,
 			return fmt.Errorf("%w: component %q wire format mismatch (entity %d)", ErrMalformedPayload, spec.name, rec.netID)
 		}
 
-		sameBytes := !isNew && !ownerChanged && !serverCorrected && mc.valid && mc.present && bytes.Equal(mc.data, wc.data)
+		sameBytes := !isNew && !ownerChanged && !serverCorrected && !isPredicted && mc.valid && mc.present && bytes.Equal(mc.data, wc.data)
 		if spec.interpIdx >= 0 {
 			tr := rec.interpTracks[spec.interpIdx]
 			if sameBytes && prevHasSlot && tr.has(prevSlot) {
@@ -1984,56 +2206,22 @@ func (m *WorldMirror) applyComponents(rec *mirrorRecord, st netplay.EntityState,
 
 // Interpolate blends all interpolated synced components of mirrored entities at renderTick
 // across buffered authoritative snapshots and writes the blended values into the client's
-// entities.World. Client-owned components currently owned by this client are not overwritten.
+// entities.World. Client-owned components currently owned by this client and entities
+// with active local client-side prediction are not overwritten.
+//
+// When InterpolationConfig.MaxExtrapolationTicks > 0, render ticks beyond the latest
+// snapshot perform bounded dead-reckoning and smoothly converge when new snapshots arrive.
+// Components registered with InterpolateHermite or WithHermite use cubic Hermite blending.
 func (m *WorldMirror) Interpolate(renderTick float64) {
-	if !m.hasTick || len(m.interpSpecs) == 0 || math.IsNaN(renderTick) || math.IsInf(renderTick, 0) {
-		return
-	}
-	delta := math.Remainder(renderTick-float64(m.lastTick), 1<<32)
-	if math.IsNaN(delta) || math.IsInf(delta, 0) {
-		return
-	}
-	at := float64(m.lastExt) + delta
+	m.interpolate(renderTick, m.interpCfg.Mode == netplay.SnapshotInterpolateHermite)
+}
 
-	recs := m.ensureSortedRecs()
-	checkOwner := m.hasClientOwnedInterp
-	for _, rec := range recs {
-		if !m.world.Alive(rec.entity) || len(rec.samples) == 0 {
-			continue
-		}
-		locallyOwned := checkOwner && m.client.Owns(rec.netID)
-		samples := rec.samples
-		n := len(samples)
-
-		var slot0, slot1 uint8
-		var alpha float32
-		switch {
-		case n == 1 || at <= float64(samples[0].ext):
-			slot0, slot1, alpha = samples[0].slot, samples[0].slot, 0
-		case at >= float64(samples[n-1].ext):
-			slot0, slot1, alpha = samples[n-1].slot, samples[n-1].slot, 1
-		default:
-			idx := 0
-			for idx+1 < n && float64(samples[idx+1].ext) < at {
-				idx++
-			}
-			s0 := samples[idx]
-			s1 := samples[idx+1]
-			slot0, slot1 = s0.slot, s1.slot
-			if s1.ext <= s0.ext {
-				alpha = 1
-			} else {
-				alpha = float32(clampAlpha((at - float64(s0.ext)) / float64(s1.ext-s0.ext)))
-			}
-		}
-
-		for _, spec := range m.interpSpecs {
-			if spec.owner == OwnerClient && locallyOwned {
-				continue
-			}
-			rec.interpTracks[spec.interpIdx].blendApply(m.world, rec.entity, slot0, slot1, alpha)
-		}
-	}
+// InterpolateHermite blends all interpolated synced components of mirrored entities at
+// renderTick using cubic Hermite splines (via WithHermite when supplied, or centered
+// Catmull-Rom cubic Hermite over buffered samples for float scalars and 2D/3D/N-D float
+// structs), with bounded extrapolation and smooth convergence when configured.
+func (m *WorldMirror) InterpolateHermite(renderTick float64) {
+	m.interpolate(renderTick, true)
 }
 
 // Publish encodes and sends all OwnerClient components for every mirrored entity currently

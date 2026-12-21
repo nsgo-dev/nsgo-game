@@ -719,7 +719,7 @@ func toYAMLReplicationMessage(m wire.ReplicationMessage) yaml.Node {
 		for i, e := range m.Full.Entities {
 			ents[i] = nodePtr(toYAMLEntityRecord(e))
 		}
-		return yamlMap("tag", yamlUint(uint64(m.Tag)), "version", yamlUint(uint64(m.Version)), "full", nodePtr(yamlMap("epoch", yamlUint(uint64(m.Full.Epoch)), "tick", yamlUint(uint64(m.Full.Tick)), "entities", yamlSeq(ents...))))
+		return yamlMap("tag", yamlUint(uint64(m.Tag)), "version", yamlUint(uint64(m.Version)), "full", nodePtr(yamlMap("epoch", yamlUint(uint64(m.Full.Epoch)), "tick", yamlUint(uint64(m.Full.Tick)), "lastInputSeq", yamlUint(uint64(m.Full.LastInputSeq)), "entities", yamlSeq(ents...))))
 	case wire.ReplicationMessageTagDelta:
 		desp := make([]*yaml.Node, len(m.Delta.Despawns))
 		for i, d := range m.Delta.Despawns {
@@ -729,7 +729,7 @@ func toYAMLReplicationMessage(m wire.ReplicationMessage) yaml.Node {
 		for i, e := range m.Delta.Updates {
 			upds[i] = nodePtr(toYAMLEntityRecord(e))
 		}
-		return yamlMap("tag", yamlUint(uint64(m.Tag)), "version", yamlUint(uint64(m.Version)), "delta", nodePtr(yamlMap("epoch", yamlUint(uint64(m.Delta.Epoch)), "tick", yamlUint(uint64(m.Delta.Tick)), "baselineTick", yamlUint(uint64(m.Delta.BaselineTick)), "despawns", yamlSeq(desp...), "updates", yamlSeq(upds...))))
+		return yamlMap("tag", yamlUint(uint64(m.Tag)), "version", yamlUint(uint64(m.Version)), "delta", nodePtr(yamlMap("epoch", yamlUint(uint64(m.Delta.Epoch)), "tick", yamlUint(uint64(m.Delta.Tick)), "baselineTick", yamlUint(uint64(m.Delta.BaselineTick)), "lastInputSeq", yamlUint(uint64(m.Delta.LastInputSeq)), "despawns", yamlSeq(desp...), "updates", yamlSeq(upds...))))
 	case wire.ReplicationMessageTagAck:
 		return yamlMap("tag", yamlUint(uint64(m.Tag)), "version", yamlUint(uint64(m.Version)), "ack", nodePtr(yamlMap("epoch", yamlUint(uint64(m.Ack.Epoch)), "tick", yamlUint(uint64(m.Ack.Tick)))))
 	case wire.ReplicationMessageTagResync:
@@ -739,7 +739,7 @@ func toYAMLReplicationMessage(m wire.ReplicationMessage) yaml.Node {
 		for i, e := range m.FullPart.Entities {
 			ents[i] = nodePtr(toYAMLEntityRecord(e))
 		}
-		return yamlMap("tag", yamlUint(uint64(m.Tag)), "version", yamlUint(uint64(m.Version)), "fullPart", nodePtr(yamlMap("epoch", yamlUint(uint64(m.FullPart.Epoch)), "tick", yamlUint(uint64(m.FullPart.Tick)), "index", yamlUint(uint64(m.FullPart.Index)), "total", yamlUint(uint64(m.FullPart.Total)), "entities", yamlSeq(ents...))))
+		return yamlMap("tag", yamlUint(uint64(m.Tag)), "version", yamlUint(uint64(m.Version)), "fullPart", nodePtr(yamlMap("epoch", yamlUint(uint64(m.FullPart.Epoch)), "tick", yamlUint(uint64(m.FullPart.Tick)), "index", yamlUint(uint64(m.FullPart.Index)), "total", yamlUint(uint64(m.FullPart.Total)), "lastInputSeq", yamlUint(uint64(m.FullPart.LastInputSeq)), "entities", yamlSeq(ents...))))
 	default:
 		return yamlMap("tag", yamlUint(uint64(m.Tag)), "version", yamlUint(uint64(m.Version)), "ownerUpdate", nodePtr(yamlMap("epoch", yamlUint(uint64(m.OwnerUpdate.Epoch)), "ackedTick", yamlUint(uint64(m.OwnerUpdate.AckedTick)), "seq", yamlUint(uint64(m.OwnerUpdate.Seq)), "entity", nodePtr(toYAMLEntityRecord(m.OwnerUpdate.Entity)))))
 	}
@@ -754,6 +754,7 @@ func fromYAMLReplicationMessage(t *testing.T, n *yaml.Node) wire.ReplicationMess
 		sub := f.obj(t, "full")
 		m.Full.Epoch = uint32(sub.u64(t, "epoch"))
 		m.Full.Tick = uint32(sub.u64(t, "tick"))
+		m.Full.LastInputSeq = uint32(sub.u64(t, "lastInputSeq"))
 		for _, item := range sub.seq(t, "entities") {
 			m.Full.Entities = append(m.Full.Entities, fromYAMLEntityRecord(t, item))
 		}
@@ -762,6 +763,7 @@ func fromYAMLReplicationMessage(t *testing.T, n *yaml.Node) wire.ReplicationMess
 		m.Delta.Epoch = uint32(sub.u64(t, "epoch"))
 		m.Delta.Tick = uint32(sub.u64(t, "tick"))
 		m.Delta.BaselineTick = uint32(sub.u64(t, "baselineTick"))
+		m.Delta.LastInputSeq = uint32(sub.u64(t, "lastInputSeq"))
 		for _, item := range sub.seq(t, "despawns") {
 			v, _ := strconv.ParseUint(item.Value, 10, 32)
 			m.Delta.Despawns = append(m.Delta.Despawns, uint32(v))
@@ -782,6 +784,7 @@ func fromYAMLReplicationMessage(t *testing.T, n *yaml.Node) wire.ReplicationMess
 		m.FullPart.Tick = uint32(sub.u64(t, "tick"))
 		m.FullPart.Index = uint32(sub.u64(t, "index"))
 		m.FullPart.Total = uint32(sub.u64(t, "total"))
+		m.FullPart.LastInputSeq = uint32(sub.u64(t, "lastInputSeq"))
 		for _, item := range sub.seq(t, "entities") {
 			m.FullPart.Entities = append(m.FullPart.Entities, fromYAMLEntityRecord(t, item))
 		}
@@ -1882,9 +1885,10 @@ func generateAllGoldenVectors(t *testing.T) {
 			Tag:     wire.ReplicationMessageTagFull,
 			Version: wire.ReplicationMessageVersion,
 			Full: wire.SnapshotFull{
-				Epoch:    0x89abcdef,
-				Tick:     128,
-				Entities: []wire.EntityRecord{entZeroMask, entFull},
+				Epoch:        0x89abcdef,
+				Tick:         128,
+				LastInputSeq: 77,
+				Entities:     []wire.EntityRecord{entZeroMask, entFull},
 			},
 		})),
 		makeVector(t, codecs, "msg_delta", "ReplicationMessage", toYAMLReplicationMessage(wire.ReplicationMessage{
@@ -1894,6 +1898,7 @@ func generateAllGoldenVectors(t *testing.T) {
 				Epoch:        42,
 				Tick:         200,
 				BaselineTick: 199,
+				LastInputSeq: 1234,
 				Despawns:     []uint32{3, 16384},
 				Updates:      []wire.EntityRecord{{ID: 7, FieldsMask: wire.EntityRecordFieldX | wire.EntityRecordFieldProps | wire.EntityRecordFieldOwner, X: 99.25, Props: []byte{0x42}, Owner: 4}},
 			},
@@ -1906,7 +1911,7 @@ func generateAllGoldenVectors(t *testing.T) {
 		})),
 		makeVector(t, codecs, "msg_full_part", "ReplicationMessage", toYAMLReplicationMessage(wire.ReplicationMessage{
 			Tag: wire.ReplicationMessageTagFullPart, Version: wire.ReplicationMessageVersion,
-			FullPart: wire.SnapshotFullPart{Epoch: 7, Tick: 500, Index: 1, Total: 3, Entities: []wire.EntityRecord{{ID: 9, FieldsMask: wire.EntityRecordFieldKind, Kind: 5}}},
+			FullPart: wire.SnapshotFullPart{Epoch: 7, Tick: 500, Index: 1, Total: 3, LastInputSeq: 999, Entities: []wire.EntityRecord{{ID: 9, FieldsMask: wire.EntityRecordFieldKind, Kind: 5}}},
 		})),
 		makeVector(t, codecs, "msg_owner_update", "ReplicationMessage", toYAMLReplicationMessage(wire.ReplicationMessage{
 			Tag: wire.ReplicationMessageTagOwnerUpdate, Version: wire.ReplicationMessageVersion,
@@ -1926,11 +1931,12 @@ func generateAllGoldenVectors(t *testing.T) {
 		})),
 	)
 	replVec.Invalid = []invalidVector{
-		{Name: "repl_invalid_tag", Type: "ReplicationMessage", Hex: "3701000000", Error: "invalid_tag"},
+		{Name: "repl_invalid_tag", Type: "ReplicationMessage", Hex: "4701000000", Error: "invalid_tag"},
 		{Name: "repl_wrong_version_v1", Type: "ReplicationMessage", Hex: "0101000000", Error: "invalid_version"},
 		{Name: "repl_wrong_version_v2", Type: "ReplicationMessage", Hex: "2101000000", Error: "invalid_version"},
-		{Name: "repl_wrong_version_v4", Type: "ReplicationMessage", Hex: "4101000000", Error: "invalid_version"},
-		{Name: "repl_short_buffer", Type: "ReplicationMessage", Hex: "310100", Error: "short_buffer"},
+		{Name: "repl_wrong_version_v3", Type: "ReplicationMessage", Hex: "3101000000", Error: "invalid_version"},
+		{Name: "repl_wrong_version_v5", Type: "ReplicationMessage", Hex: "5101000000", Error: "invalid_version"},
+		{Name: "repl_short_buffer", Type: "ReplicationMessage", Hex: "410100", Error: "short_buffer"},
 	}
 	writeYAMLFile(t, filepath.Join(vecDir, "replication.yaml"), replVec)
 

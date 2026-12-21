@@ -199,6 +199,63 @@ func ExampleClientWorld_Predict() {
 	// predicted x 15 pending 3
 }
 
+// ClientWorld.PredictInput pairs each local command with a sequence number echoed back by ServerWorld.SetPeerInputSeq, while ReconciliationConfig smoothly decays visual correction offsets without altering exact simulation state.
+func ExampleClientWorld_PredictInput() {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv := netplay.NewServerWorld(hub.AddPeer(1))
+	cli := netplay.NewClientWorld(hub.AddPeer(2), 1)
+	cli.SetReconciliationConfig(netplay.ReconciliationConfig{
+		SmoothingRate:     15,
+		MaxSmoothDistance: 10,
+	})
+
+	player := srv.Spawn(netplay.EntityState{})
+	_ = srv.Step(1)
+	cli.Poll()
+
+	move := func(st *netplay.EntityState, in any) { st.X += in.(float32) }
+	seq1 := cli.PredictInput(player, 0, float32(4), move)
+	_ = cli.PredictInput(player, 0, float32(4), move)
+
+	// Server processes seq1 with a small knockback (-1) and echoes seq1.
+	srv.Update(player, netplay.EntityState{ComponentState: netplay.ComponentState{X: 3}})
+	srv.SetPeerInputSeq(2, seq1)
+	_ = srv.Step(2)
+	cli.Poll()
+
+	sim, _ := cli.PredictedState(player)
+	renderBefore, _ := cli.PredictedRenderState(player)
+	cli.StepPredictionSmoothing(0.2)
+	renderAfter, _ := cli.PredictedRenderState(player)
+	acked, _ := cli.LastProcessedInputSeq()
+	fmt.Printf("acked=%d pending=%d sim=%.1f render=%.1f->%.2f\n",
+		acked, cli.PendingPredictions(player), sim.X, renderBefore.X, renderAfter.X)
+	// Output:
+	// acked=1 pending=1 sim=7.0 render=8.0->7.05
+}
+
+// ClientWorld.InterpolateHermite uses position and velocity to follow curved motion accurately and supports bounded extrapolation during brief packet loss.
+func ExampleClientWorld_InterpolateHermite() {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv := netplay.NewServerWorld(hub.AddPeer(1))
+	cli := netplay.NewClientWorld(hub.AddPeer(2), 1)
+	cli.SetTickRate(10)
+	cli.SetInterpolationConfig(netplay.InterpolationConfig{MaxExtrapolationTicks: 2})
+
+	id := srv.Spawn(netplay.EntityState{ComponentState: netplay.ComponentState{X: 0, VX: 10}})
+	_ = srv.Step(0)
+	cli.Poll()
+	srv.Update(id, netplay.EntityState{ComponentState: netplay.ComponentState{X: 10, VX: 10}})
+	_ = srv.Step(10)
+	cli.Poll()
+
+	mid := cli.InterpolateHermite(5)
+	extrap := cli.InterpolateHermite(12)
+	fmt.Printf("mid=%.1f extrap=%.1f\n", mid[0].X, extrap[0].X)
+	// Output:
+	// mid=5.0 extrap=12.0
+}
+
 // A RollbackSession steps at once with a prediction of each remote input (the peer's last one) and, when the real input arrives and differs, rolls back and re-simulates, so peers end in the same state without waiting on the network.
 func ExampleRollbackSession() {
 	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{Latency: 30 * time.Millisecond})

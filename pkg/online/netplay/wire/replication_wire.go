@@ -21,7 +21,7 @@ const (
 	EntityRecordMaskValid     uint16 = 0x1ff
 )
 
-// EntityRecord encodes one entity ID and its presence-masked ComponentState and Owner fields in replication v3.
+// EntityRecord encodes one entity ID and its presence-masked ComponentState and Owner fields in replication v4.
 type EntityRecord struct {
 	ID         uint32
 	FieldsMask uint16
@@ -298,17 +298,19 @@ func ApplyEntityRecord(dst, delta *EntityRecord) {
 	}
 }
 
-// SnapshotFull is a full replication v3 world snapshot following the nibble header byte.
+// SnapshotFull is a full replication v4 world snapshot following the nibble header byte.
 type SnapshotFull struct {
-	Epoch    uint32
-	Tick     uint32
-	Entities []EntityRecord
+	Epoch        uint32
+	Tick         uint32
+	LastInputSeq uint32
+	Entities     []EntityRecord
 }
 
 // AppendSnapshotFull encodes m onto dst in wire format without allocating when dst has capacity.
 func AppendSnapshotFull(dst []byte, m *SnapshotFull) []byte {
 	dst = binary.LittleEndian.AppendUint32(dst, uint32(m.Epoch))
 	dst = binary.AppendUvarint(dst, uint64(m.Tick))
+	dst = binary.AppendUvarint(dst, uint64(m.LastInputSeq))
 	dst = binary.AppendUvarint(dst, uint64(len(m.Entities)))
 	for i := range m.Entities {
 		dst = AppendEntityRecord(dst, &m.Entities[i])
@@ -336,6 +338,20 @@ func DecodeSnapshotFull(src []byte, m *SnapshotFull) (int, error) {
 			return 0, ErrOverflow
 		}
 		m.Tick = uint32(v)
+		off += n
+	}
+	{
+		v, n := binary.Uvarint(src[off:])
+		if n == 0 {
+			return 0, ErrShortBuffer
+		}
+		if n < 0 {
+			return 0, ErrOverflow
+		}
+		if v > math.MaxUint32 {
+			return 0, ErrOverflow
+		}
+		m.LastInputSeq = uint32(v)
 		off += n
 	}
 	{
@@ -379,11 +395,12 @@ func (m *SnapshotFull) AppendWire(dst []byte) []byte { return AppendSnapshotFull
 // DecodeWire decodes one SnapshotFull from src into m without heap allocations once slices have capacity.
 func (m *SnapshotFull) DecodeWire(src []byte) (int, error) { return DecodeSnapshotFull(src, m) }
 
-// SnapshotDelta is a delta replication v3 world snapshot relative to baseline_tick.
+// SnapshotDelta is a delta replication v4 world snapshot relative to baseline_tick.
 type SnapshotDelta struct {
 	Epoch        uint32
 	Tick         uint32
 	BaselineTick uint32
+	LastInputSeq uint32
 	Despawns     []uint32
 	Updates      []EntityRecord
 }
@@ -393,6 +410,7 @@ func AppendSnapshotDelta(dst []byte, m *SnapshotDelta) []byte {
 	dst = binary.LittleEndian.AppendUint32(dst, uint32(m.Epoch))
 	dst = binary.AppendUvarint(dst, uint64(m.Tick))
 	dst = binary.AppendUvarint(dst, uint64(m.BaselineTick))
+	dst = binary.AppendUvarint(dst, uint64(m.LastInputSeq))
 	dst = binary.AppendUvarint(dst, uint64(len(m.Despawns)))
 	for i := range m.Despawns {
 		dst = binary.AppendUvarint(dst, uint64(m.Despawns[i]))
@@ -438,6 +456,20 @@ func DecodeSnapshotDelta(src []byte, m *SnapshotDelta) (int, error) {
 			return 0, ErrOverflow
 		}
 		m.BaselineTick = uint32(v)
+		off += n
+	}
+	{
+		v, n := binary.Uvarint(src[off:])
+		if n == 0 {
+			return 0, ErrShortBuffer
+		}
+		if n < 0 {
+			return 0, ErrOverflow
+		}
+		if v > math.MaxUint32 {
+			return 0, ErrOverflow
+		}
+		m.LastInputSeq = uint32(v)
 		off += n
 	}
 	{
@@ -522,7 +554,7 @@ func (m *SnapshotDelta) AppendWire(dst []byte) []byte { return AppendSnapshotDel
 // DecodeWire decodes one SnapshotDelta from src into m without heap allocations once slices have capacity.
 func (m *SnapshotDelta) DecodeWire(src []byte) (int, error) { return DecodeSnapshotDelta(src, m) }
 
-// SnapshotAck acknowledges receipt of a replication v3 snapshot tick for epoch.
+// SnapshotAck acknowledges receipt of a replication v4 snapshot tick for epoch.
 type SnapshotAck struct {
 	Epoch uint32
 	Tick  uint32
@@ -566,7 +598,7 @@ func (m *SnapshotAck) AppendWire(dst []byte) []byte { return AppendSnapshotAck(d
 // DecodeWire decodes one SnapshotAck from src into m without heap allocations once slices have capacity.
 func (m *SnapshotAck) DecodeWire(src []byte) (int, error) { return DecodeSnapshotAck(src, m) }
 
-// ResyncRequest asks the server for a full replication v3 snapshot in epoch.
+// ResyncRequest asks the server for a full replication v4 snapshot in epoch.
 type ResyncRequest struct {
 	Epoch uint32
 }
@@ -594,13 +626,14 @@ func (m *ResyncRequest) AppendWire(dst []byte) []byte { return AppendResyncReque
 // DecodeWire decodes one ResyncRequest from src into m without heap allocations once slices have capacity.
 func (m *ResyncRequest) DecodeWire(src []byte) (int, error) { return DecodeResyncRequest(src, m) }
 
-// SnapshotFullPart carries one fragment of a split full replication v3 snapshot.
+// SnapshotFullPart carries one fragment of a split full replication v4 snapshot.
 type SnapshotFullPart struct {
-	Epoch    uint32
-	Tick     uint32
-	Index    uint32
-	Total    uint32
-	Entities []EntityRecord
+	Epoch        uint32
+	Tick         uint32
+	Index        uint32
+	Total        uint32
+	LastInputSeq uint32
+	Entities     []EntityRecord
 }
 
 // AppendSnapshotFullPart encodes m onto dst in wire format without allocating when dst has capacity.
@@ -609,6 +642,7 @@ func AppendSnapshotFullPart(dst []byte, m *SnapshotFullPart) []byte {
 	dst = binary.AppendUvarint(dst, uint64(m.Tick))
 	dst = binary.AppendUvarint(dst, uint64(m.Index))
 	dst = binary.AppendUvarint(dst, uint64(m.Total))
+	dst = binary.AppendUvarint(dst, uint64(m.LastInputSeq))
 	dst = binary.AppendUvarint(dst, uint64(len(m.Entities)))
 	for i := range m.Entities {
 		dst = AppendEntityRecord(dst, &m.Entities[i])
@@ -667,6 +701,20 @@ func DecodeSnapshotFullPart(src []byte, m *SnapshotFullPart) (int, error) {
 		off += n
 	}
 	{
+		v, n := binary.Uvarint(src[off:])
+		if n == 0 {
+			return 0, ErrShortBuffer
+		}
+		if n < 0 {
+			return 0, ErrOverflow
+		}
+		if v > math.MaxUint32 {
+			return 0, ErrOverflow
+		}
+		m.LastInputSeq = uint32(v)
+		off += n
+	}
+	{
 		var rawCount uint64
 		v, vn := binary.Uvarint(src[off:])
 		if vn == 0 {
@@ -707,7 +755,7 @@ func (m *SnapshotFullPart) AppendWire(dst []byte) []byte { return AppendSnapshot
 // DecodeWire decodes one SnapshotFullPart from src into m without heap allocations once slices have capacity.
 func (m *SnapshotFullPart) DecodeWire(src []byte) (int, error) { return DecodeSnapshotFullPart(src, m) }
 
-// OwnerUpdate sends a client-owned entity's state from its owning peer to the server in replication v3.
+// OwnerUpdate sends a client-owned entity's state from its owning peer to the server in replication v4.
 type OwnerUpdate struct {
 	Epoch     uint32
 	AckedTick uint32
@@ -777,7 +825,7 @@ func (m *OwnerUpdate) AppendWire(dst []byte) []byte { return AppendOwnerUpdate(d
 func (m *OwnerUpdate) DecodeWire(src []byte) (int, error) { return DecodeOwnerUpdate(src, m) }
 
 const (
-	ReplicationMessageVersion uint8 = 3
+	ReplicationMessageVersion uint8 = 4
 	// Full snapshot (type 1).
 	ReplicationMessageTagFull uint8 = 1
 	// Delta snapshot (type 2).
@@ -792,7 +840,7 @@ const (
 	ReplicationMessageTagOwnerUpdate uint8 = 6
 )
 
-// ReplicationMessage is a version 3 replication packet whose leading byte packs protocol version (high nibble = 3) and message type (low nibble = 1..6).
+// ReplicationMessage is a version 4 replication packet whose leading byte packs protocol version (high nibble = 4) and message type (low nibble = 1..6).
 type ReplicationMessage struct {
 	Tag         uint8
 	Version     uint8

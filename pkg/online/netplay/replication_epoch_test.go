@@ -169,12 +169,14 @@ func TestReplicationRefusesAnotherProtocolVersion(t *testing.T) {
 	v1Full := []byte{1, 7, 1, 1, 0b10, 0, 0, 0x80, 0x3f}
 	// A version 2 full snapshot, from an older build before entity ownership.
 	v2Full := append([]byte{0x21, 0, 0, 0, 0}, v1Full[1:]...)
-	// A version 4 full snapshot, from a newer build.
-	v4Full := append([]byte{0x41, 0, 0, 0, 0}, v1Full[1:]...)
+	// A version 3 full snapshot, from an older build before LastProcessedInputSeq echo.
+	v3Full := append([]byte{0x31, 0, 0, 0, 0}, v1Full[1:]...)
+	// A version 5 full snapshot, from a newer build.
+	v5Full := append([]byte{0x51, 0, 0, 0, 0}, v1Full[1:]...)
 	for _, tc := range []struct {
 		msg  []byte
 		want string
-	}{{v1Full, "version 1"}, {v2Full, "version 2"}, {v4Full, "version 4"}} {
+	}{{v1Full, "version 1"}, {v2Full, "version 2"}, {v3Full, "version 3"}, {v5Full, "version 5"}} {
 		if err := srvT.Send(2, netplay.ChannelUnreliable, tc.msg); err != nil {
 			t.Fatal(err)
 		}

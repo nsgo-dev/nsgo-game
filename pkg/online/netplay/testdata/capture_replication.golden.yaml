@@ -2,7 +2,7 @@
   t: 0
   dir: send
   peer: 2
-  size: 45
+  size: 46
   layers:
     - layer: transport
       message: TransportFrame
@@ -11,13 +11,14 @@
         seq: 1
     - layer: replication
       union: ReplicationMessage
-      version: 3
+      version: 4
       case: full
       tag: 1
       message: SnapshotFull
       fields:
         epoch: 1
         tick: 1
+        last_input_seq: 0
         entities:
           - id: 1
             fields:
@@ -48,7 +49,7 @@
         seq: 1
     - layer: replication
       union: ReplicationMessage
-      version: 3
+      version: 4
       case: ack
       tag: 3
       message: SnapshotAck
@@ -59,7 +60,7 @@
   t: 32000000
   dir: send
   peer: 2
-  size: 16
+  size: 17
   layers:
     - layer: transport
       message: TransportFrame
@@ -68,7 +69,7 @@
         seq: 2
     - layer: replication
       union: ReplicationMessage
-      version: 3
+      version: 4
       case: delta
       tag: 2
       message: SnapshotDelta
@@ -76,6 +77,7 @@
         epoch: 1
         tick: 2
         baseline_tick: 1
+        last_input_seq: 0
         despawns: []
         updates:
           - id: 1
@@ -95,7 +97,7 @@
         seq: 2
     - layer: replication
       union: ReplicationMessage
-      version: 3
+      version: 4
       case: ack
       tag: 3
       message: SnapshotAck
@@ -106,7 +108,7 @@
   t: 64000000
   dir: send
   peer: 2
-  size: 10
+  size: 11
   layers:
     - layer: transport
       message: TransportFrame
@@ -115,7 +117,7 @@
         seq: 3
     - layer: replication
       union: ReplicationMessage
-      version: 3
+      version: 4
       case: delta
       tag: 2
       message: SnapshotDelta
@@ -123,6 +125,7 @@
         epoch: 1
         tick: 3
         baseline_tick: 2
+        last_input_seq: 0
         despawns:
           - 2
         updates: []
@@ -139,7 +142,7 @@
         seq: 3
     - layer: replication
       union: ReplicationMessage
-      version: 3
+      version: 4
       case: ack
       tag: 3
       message: SnapshotAck
@@ -150,7 +153,7 @@
   t: 96000000
   dir: send
   peer: 2
-  size: 9
+  size: 10
   layers:
     - layer: transport
       message: TransportFrame
@@ -159,7 +162,7 @@
         seq: 4
     - layer: replication
       union: ReplicationMessage
-      version: 3
+      version: 4
       case: delta
       tag: 2
       message: SnapshotDelta
@@ -167,5 +170,6 @@
         epoch: 1
         tick: 4
         baseline_tick: 3
+        last_input_seq: 0
         despawns: []
         updates: []

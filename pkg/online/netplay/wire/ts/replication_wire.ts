@@ -13,7 +13,7 @@ export const EntityRecordFieldProps = 0x80;
 export const EntityRecordFieldOwner = 0x100;
 export const EntityRecordMaskValid = 0x1ff;
 
-// EntityRecord encodes one entity ID and its presence-masked ComponentState and Owner fields in replication v3.
+// EntityRecord encodes one entity ID and its presence-masked ComponentState and Owner fields in replication v4.
 export interface EntityRecord {
   id: number;
   fieldsMask: number;
@@ -199,10 +199,11 @@ export function applyEntityRecord(base: EntityRecord, delta: EntityRecord): void
   }
 }
 
-// SnapshotFull is a full replication v3 world snapshot following the nibble header byte.
+// SnapshotFull is a full replication v4 world snapshot following the nibble header byte.
 export interface SnapshotFull {
   epoch: number;
   tick: number;
+  lastInputSeq: number;
   entities: EntityRecord[];
 }
 
@@ -210,6 +211,7 @@ export function createSnapshotFull(): SnapshotFull {
   return {
     epoch: 0,
     tick: 0,
+    lastInputSeq: 0,
     entities: [],
   };
 }
@@ -217,6 +219,7 @@ export function createSnapshotFull(): SnapshotFull {
 export function encodeSnapshotFull(m: SnapshotFull, w: Writer): void {
   w.writeU32(m.epoch, true);
   w.writeUvarint(m.tick);
+  w.writeUvarint(m.lastInputSeq);
   w.writeUvarint(m.entities.length);
   for (let i = 0; i < m.entities.length; i++) {
     encodeEntityRecord(m.entities[i]!, w);
@@ -226,6 +229,7 @@ export function encodeSnapshotFull(m: SnapshotFull, w: Writer): void {
 export function decodeSnapshotFull(r: Reader, m: SnapshotFull): void {
   m.epoch = r.readU32(true);
   m.tick = r.readUvarint(32);
+  m.lastInputSeq = r.readUvarint(32);
   {
     const rawLen = r.readUvarintBig();
     if (rawLen > BigInt(Math.floor(r.remaining() / 3))) {
@@ -244,11 +248,12 @@ export function decodeSnapshotFull(r: Reader, m: SnapshotFull): void {
   }
 }
 
-// SnapshotDelta is a delta replication v3 world snapshot relative to baseline_tick.
+// SnapshotDelta is a delta replication v4 world snapshot relative to baseline_tick.
 export interface SnapshotDelta {
   epoch: number;
   tick: number;
   baselineTick: number;
+  lastInputSeq: number;
   despawns: number[];
   updates: EntityRecord[];
 }
@@ -258,6 +263,7 @@ export function createSnapshotDelta(): SnapshotDelta {
     epoch: 0,
     tick: 0,
     baselineTick: 0,
+    lastInputSeq: 0,
     despawns: [],
     updates: [],
   };
@@ -267,6 +273,7 @@ export function encodeSnapshotDelta(m: SnapshotDelta, w: Writer): void {
   w.writeU32(m.epoch, true);
   w.writeUvarint(m.tick);
   w.writeUvarint(m.baselineTick);
+  w.writeUvarint(m.lastInputSeq);
   w.writeUvarint(m.despawns.length);
   for (let i = 0; i < m.despawns.length; i++) {
     w.writeUvarint(m.despawns[i]!);
@@ -281,6 +288,7 @@ export function decodeSnapshotDelta(r: Reader, m: SnapshotDelta): void {
   m.epoch = r.readU32(true);
   m.tick = r.readUvarint(32);
   m.baselineTick = r.readUvarint(32);
+  m.lastInputSeq = r.readUvarint(32);
   {
     const rawLen = r.readUvarintBig();
     if (rawLen > BigInt(r.remaining())) {
@@ -310,7 +318,7 @@ export function decodeSnapshotDelta(r: Reader, m: SnapshotDelta): void {
   }
 }
 
-// SnapshotAck acknowledges receipt of a replication v3 snapshot tick for epoch.
+// SnapshotAck acknowledges receipt of a replication v4 snapshot tick for epoch.
 export interface SnapshotAck {
   epoch: number;
   tick: number;
@@ -333,7 +341,7 @@ export function decodeSnapshotAck(r: Reader, m: SnapshotAck): void {
   m.tick = r.readUvarint(32);
 }
 
-// ResyncRequest asks the server for a full replication v3 snapshot in epoch.
+// ResyncRequest asks the server for a full replication v4 snapshot in epoch.
 export interface ResyncRequest {
   epoch: number;
 }
@@ -352,12 +360,13 @@ export function decodeResyncRequest(r: Reader, m: ResyncRequest): void {
   m.epoch = r.readU32(true);
 }
 
-// SnapshotFullPart carries one fragment of a split full replication v3 snapshot.
+// SnapshotFullPart carries one fragment of a split full replication v4 snapshot.
 export interface SnapshotFullPart {
   epoch: number;
   tick: number;
   index: number;
   total: number;
+  lastInputSeq: number;
   entities: EntityRecord[];
 }
 
@@ -367,6 +376,7 @@ export function createSnapshotFullPart(): SnapshotFullPart {
     tick: 0,
     index: 0,
     total: 0,
+    lastInputSeq: 0,
     entities: [],
   };
 }
@@ -376,6 +386,7 @@ export function encodeSnapshotFullPart(m: SnapshotFullPart, w: Writer): void {
   w.writeUvarint(m.tick);
   w.writeUvarint(m.index);
   w.writeUvarint(m.total);
+  w.writeUvarint(m.lastInputSeq);
   w.writeUvarint(m.entities.length);
   for (let i = 0; i < m.entities.length; i++) {
     encodeEntityRecord(m.entities[i]!, w);
@@ -387,6 +398,7 @@ export function decodeSnapshotFullPart(r: Reader, m: SnapshotFullPart): void {
   m.tick = r.readUvarint(32);
   m.index = r.readUvarint(32);
   m.total = r.readUvarint(32);
+  m.lastInputSeq = r.readUvarint(32);
   {
     const rawLen = r.readUvarintBig();
     if (rawLen > BigInt(Math.floor(r.remaining() / 3))) {
@@ -405,7 +417,7 @@ export function decodeSnapshotFullPart(r: Reader, m: SnapshotFullPart): void {
   }
 }
 
-// OwnerUpdate sends a client-owned entity's state from its owning peer to the server in replication v3.
+// OwnerUpdate sends a client-owned entity's state from its owning peer to the server in replication v4.
 export interface OwnerUpdate {
   epoch: number;
   ackedTick: number;
@@ -436,7 +448,7 @@ export function decodeOwnerUpdate(r: Reader, m: OwnerUpdate): void {
   decodeEntityRecord(r, m.entity);
 }
 
-export const ReplicationMessageVersion = 3;
+export const ReplicationMessageVersion = 4;
 // Full snapshot (type 1).
 export const ReplicationMessageTagFull = 1;
 // Delta snapshot (type 2).
@@ -450,7 +462,7 @@ export const ReplicationMessageTagFullPart = 5;
 // Client-owned entity update (type 6).
 export const ReplicationMessageTagOwnerUpdate = 6;
 
-// ReplicationMessage is a version 3 replication packet whose leading byte packs protocol version (high nibble = 3) and message type (low nibble = 1..6).
+// ReplicationMessage is a version 4 replication packet whose leading byte packs protocol version (high nibble = 4) and message type (low nibble = 1..6).
 export interface ReplicationMessage {
   tag: number;
   version: number;

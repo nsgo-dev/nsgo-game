@@ -34,11 +34,12 @@ type LayoutInterpolation string
 type InterpolationMode = LayoutInterpolation
 
 const (
-	InterpolateNone   LayoutInterpolation = "none"
-	InterpolateLinear LayoutInterpolation = "linear"
-	InterpolateSlerp  LayoutInterpolation = "slerp"
-	InterpolateAngle  LayoutInterpolation = "angle"
-	InterpolateStep   LayoutInterpolation = "step"
+	InterpolateNone    LayoutInterpolation = "none"
+	InterpolateLinear  LayoutInterpolation = "linear"
+	InterpolateSlerp   LayoutInterpolation = "slerp"
+	InterpolateAngle   LayoutInterpolation = "angle"
+	InterpolateStep    LayoutInterpolation = "step"
+	InterpolateHermite LayoutInterpolation = "hermite"
 )
 
 // LayoutFieldOwner specifies which side may author a layout field: the server (default) or the entity's owning client.
@@ -138,9 +139,9 @@ func (d *LayoutDocument) Validate() error {
 				return loaderr.Errorf(loaderr.Join(fat, "sync"), "set sync to always, on_change, spawn or never", "netplay: field %q has unknown sync mode %q", field.Name, field.Sync)
 			}
 			switch field.Interpolate {
-			case "", InterpolateNone, InterpolateLinear, InterpolateSlerp, InterpolateAngle, InterpolateStep:
+			case "", InterpolateNone, InterpolateLinear, InterpolateSlerp, InterpolateAngle, InterpolateStep, InterpolateHermite:
 			default:
-				return loaderr.Errorf(loaderr.Join(fat, "interpolate"), "set interpolate to none, linear, slerp, angle or step", "netplay: field %q has unknown interpolation %q", field.Name, field.Interpolate)
+				return loaderr.Errorf(loaderr.Join(fat, "interpolate"), "set interpolate to none, linear, slerp, angle, step or hermite", "netplay: field %q has unknown interpolation %q", field.Name, field.Interpolate)
 			}
 			switch field.Owner {
 			case "", OwnerServer, OwnerClient:

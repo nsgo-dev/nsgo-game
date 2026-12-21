@@ -4,7 +4,7 @@ package: wire
 order: le
 messages:
   - name: EntityRecord
-    doc: EntityRecord encodes one entity ID and its presence-masked ComponentState and Owner fields in replication v3.
+    doc: EntityRecord encodes one entity ID and its presence-masked ComponentState and Owner fields in replication v4.
     fields:
       - name: id
         type: uvarint
@@ -37,11 +37,14 @@ messages:
               type: uvarint
               bits: 32
   - name: SnapshotFull
-    doc: SnapshotFull is a full replication v3 world snapshot following the nibble header byte.
+    doc: SnapshotFull is a full replication v4 world snapshot following the nibble header byte.
     fields:
       - name: epoch
         type: u32
       - name: tick
+        type: uvarint
+        bits: 32
+      - name: last_input_seq
         type: uvarint
         bits: 32
       - name: entities
@@ -49,7 +52,7 @@ messages:
         array:
           of: EntityRecord
   - name: SnapshotDelta
-    doc: SnapshotDelta is a delta replication v3 world snapshot relative to baseline_tick.
+    doc: SnapshotDelta is a delta replication v4 world snapshot relative to baseline_tick.
     fields:
       - name: epoch
         type: u32
@@ -57,6 +60,9 @@ messages:
         type: uvarint
         bits: 32
       - name: baseline_tick
+        type: uvarint
+        bits: 32
+      - name: last_input_seq
         type: uvarint
         bits: 32
       - name: despawns
@@ -69,7 +75,7 @@ messages:
         array:
           of: EntityRecord
   - name: SnapshotAck
-    doc: SnapshotAck acknowledges receipt of a replication v3 snapshot tick for epoch.
+    doc: SnapshotAck acknowledges receipt of a replication v4 snapshot tick for epoch.
     fields:
       - name: epoch
         type: u32
@@ -77,12 +83,12 @@ messages:
         type: uvarint
         bits: 32
   - name: ResyncRequest
-    doc: ResyncRequest asks the server for a full replication v3 snapshot in epoch.
+    doc: ResyncRequest asks the server for a full replication v4 snapshot in epoch.
     fields:
       - name: epoch
         type: u32
   - name: SnapshotFullPart
-    doc: SnapshotFullPart carries one fragment of a split full replication v3 snapshot.
+    doc: SnapshotFullPart carries one fragment of a split full replication v4 snapshot.
     fields:
       - name: epoch
         type: u32
@@ -95,12 +101,15 @@ messages:
       - name: total
         type: uvarint
         bits: 32
+      - name: last_input_seq
+        type: uvarint
+        bits: 32
       - name: entities
         type: array
         array:
           of: EntityRecord
   - name: OwnerUpdate
-    doc: OwnerUpdate sends a client-owned entity's state from its owning peer to the server in replication v3.
+    doc: OwnerUpdate sends a client-owned entity's state from its owning peer to the server in replication v4.
     fields:
       - name: epoch
         type: u32
@@ -114,12 +123,12 @@ messages:
         type: EntityRecord
 unions:
   - name: ReplicationMessage
-    doc: ReplicationMessage is a version 3 replication packet whose leading byte packs protocol version (high nibble = 3) and message type (low nibble = 1..6).
+    doc: ReplicationMessage is a version 4 replication packet whose leading byte packs protocol version (high nibble = 4) and message type (low nibble = 1..6).
     discriminator:
       type: nibble
       highBits: 4
       highName: version
-      highValue: 3
+      highValue: 4
       lowName: type
     cases:
       - name: full

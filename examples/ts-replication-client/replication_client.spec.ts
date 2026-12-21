@@ -45,7 +45,7 @@ describe("ReplicationStreamClient", () => {
 
     msg.tag = ReplicationMessageTagFull;
     msg.version = ReplicationMessageVersion;
-    msg.full = { epoch: 100, tick: 1, entities: [e1, e2] };
+    msg.full = { epoch: 100, tick: 1, lastInputSeq: 0, entities: [e1, e2] };
     w.reset();
     encodeReplicationMessage(msg, w);
 
@@ -76,7 +76,7 @@ describe("ReplicationStreamClient", () => {
     e3.y = 99;
 
     msg.tag = ReplicationMessageTagDelta;
-    msg.delta = { epoch: 100, tick: 2, baselineTick: 1, despawns: [2], updates: [e1Delta, e3] };
+    msg.delta = { epoch: 100, tick: 2, baselineTick: 1, lastInputSeq: 0, despawns: [2], updates: [e1Delta, e3] };
     w.reset();
     encodeReplicationMessage(msg, w);
 
@@ -90,7 +90,7 @@ describe("ReplicationStreamClient", () => {
     expect(client.entities.get(3)!.y).toBe(99);
 
     // Mismatched baseline requests resync.
-    msg.delta = { epoch: 100, tick: 5, baselineTick: 4, despawns: [], updates: [] };
+    msg.delta = { epoch: 100, tick: 5, baselineTick: 4, lastInputSeq: 0, despawns: [], updates: [] };
     w.reset();
     encodeReplicationMessage(msg, w);
     const rResync = client.handlePacket(w.bytes().slice());
@@ -102,12 +102,12 @@ describe("ReplicationStreamClient", () => {
 
     // Split FullPart in a new epoch (epoch 101).
     msg.tag = ReplicationMessageTagFullPart;
-    msg.fullPart = { epoch: 101, tick: 1, index: 0, total: 2, entities: [e1] };
+    msg.fullPart = { epoch: 101, tick: 1, index: 0, total: 2, lastInputSeq: 0, entities: [e1] };
     w.reset();
     encodeReplicationMessage(msg, w);
     expect(client.handlePacket(w.bytes().slice()).kind).toBe("full_part_pending");
 
-    msg.fullPart = { epoch: 101, tick: 1, index: 1, total: 2, entities: [e3] };
+    msg.fullPart = { epoch: 101, tick: 1, index: 1, total: 2, lastInputSeq: 0, entities: [e3] };
     w.reset();
     encodeReplicationMessage(msg, w);
     const rFullPart = client.handlePacket(w.bytes().slice());
