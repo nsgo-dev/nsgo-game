@@ -29,16 +29,24 @@ clips:
   - name: sting
     source: music/sting.wav
     next: combat
+  - name: hit
+    source: music/hit.wav
 transitions:
   - from: explore
     to: combat
     at: bar
+    enter: sameTime
     fadeOut: 0.5
     via: sting
   - from: '*'
     to: explore
     at: immediate
+    enter: sameBar
     fadeIn: 1
+stingers:
+  - clip: hit
+  - clip: sting
+    at: bar
 playlist:
   order: shuffle
   crossfade: 2
@@ -48,7 +56,7 @@ playlist:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Clips) != 3 || m.Playlist == nil || m.Playlist.Seed != 9 {
+	if len(m.Clips) != 4 || m.Playlist == nil || m.Playlist.Seed != 9 {
 		t.Fatalf("music not decoded: %+v", m)
 	}
 	enc1, err := resource.Encode(m)
@@ -76,11 +84,17 @@ playlist:
 	if piece.Name != "Dungeon" || piece.BPM != 120 || piece.BeatsPerBar != 4 {
 		t.Fatalf("MusicPiece header = %+v", piece)
 	}
-	if len(piece.Clips) != 3 || !slices.Equal(piece.Clips[1].Stems, []string{"music/drums.wav", "music/lead.wav"}) {
+	if len(piece.Clips) != 4 || !slices.Equal(piece.Clips[1].Stems, []string{"music/drums.wav", "music/lead.wav"}) {
 		t.Fatalf("MusicPiece clips = %+v", piece.Clips)
 	}
 	if len(piece.Transitions) != 2 || piece.Transitions[0].At != sound.TransitionBar || piece.Transitions[0].Via != "sting" || piece.Transitions[1].At != sound.TransitionImmediate {
 		t.Fatalf("MusicPiece transitions = %+v", piece.Transitions)
+	}
+	if piece.Transitions[0].Enter != sound.EnterSameTime || piece.Transitions[1].Enter != sound.EnterSameBar {
+		t.Fatalf("MusicPiece transition entries = %q, %q, want sameTime and sameBar", piece.Transitions[0].Enter, piece.Transitions[1].Enter)
+	}
+	if want := []sound.MusicStinger{{Clip: "hit"}, {Clip: "sting", At: sound.TransitionBar}}; !slices.Equal(piece.Stingers, want) {
+		t.Fatalf("MusicPiece stingers = %+v, want %+v", piece.Stingers, want)
 	}
 	if piece.Playlist == nil || piece.Playlist.Order != sound.PlaylistShuffle || piece.Playlist.Seed != 9 {
 		t.Fatalf("MusicPiece playlist = %+v", piece.Playlist)
@@ -147,6 +161,11 @@ func TestMusicRefusesInvalidPieces(t *testing.T) {
 		{"UnknownTo", head + clips + "transitions:\n  - {from: explore, to: boss, at: bar}\n", "transitions[0].to"},
 		{"UnknownVia", head + clips + "transitions:\n  - {from: explore, to: combat, at: bar, via: sting}\n", "transitions[0].via"},
 		{"BadAt", head + clips + "transitions:\n  - {from: '*', to: combat, at: soon}\n", "transitions[0].at"},
+		{"BadEnter", head + clips + "transitions:\n  - {from: explore, to: combat, at: bar, enter: sameBeat}\n", "transitions[0].enter"},
+		{"UnknownStingerClip", head + clips + "stingers:\n  - {clip: hit}\n", "stingers[0].clip"},
+		{"LoopingStinger", head + "clips:\n  - {name: explore, source: music/explore.wav, loop: true}\n  - {name: hit, source: music/hit.wav}\nstingers:\n  - {clip: hit}\n  - {clip: explore}\n", "stingers[1].clip"},
+		{"DuplicateStinger", head + clips + "stingers:\n  - {clip: combat}\n  - {clip: combat, at: bar}\n", "stingers[1].clip"},
+		{"BadStingerAt", head + clips + "stingers:\n  - {clip: combat, at: clipEnd}\n", "stingers[0].at"},
 		{"NegativeFade", head + clips + "transitions:\n  - {from: explore, to: combat, at: beat, fadeIn: -1}\n", "transitions[0].fadeIn"},
 		{"NaNFadeOut", head + clips + "transitions:\n  - {from: explore, to: combat, at: beat, fadeOut: .nan}\n", "transitions[0].fadeOut"},
 		{"BadPlaylistOrder", head + clips + "playlist: {order: random}\n", "playlist.order"},

@@ -457,7 +457,7 @@ door.SetCaption("门吱呀作响", func(label string, pan float32) {
 
 ### 自适应音乐资源
 
-`resource.Music` 文件（`*.music.yaml`）定义自适应曲目的 `bpm`、`beatsPerBar`、命名 `clips`（每个片段指定单个 `source` 或多条同步 `stems`，以及可选的 `loop` 与 `next`）、切换表 `transitions`（`from`、`to`、`at: immediate | beat | bar | clipEnd`、`fadeOut`、`fadeIn` 与可选过渡过门片段 `via`），以及可选的播放列表 `playlist`（`order: linear | sequential | shuffle`、`crossfade`、`seed`）。音频路径均为项目相对路径，由 `resource.Parse` 校验、由 `game check` 检查文件是否存在，并由 `game mv` 与 `game index` 原地跟踪改写。
+`resource.Music` 文件（`*.music.yaml`）定义自适应曲目的 `bpm`、`beatsPerBar`、命名 `clips`（每个片段指定单个 `source` 或多条同步 `stems`，以及可选的 `loop` 与 `next`）、切换表 `transitions`（`from`、`to`、`at: immediate | beat | bar | clipEnd`、`enter: start | sameTime | sameBar`、`fadeOut`、`fadeIn` 与可选过渡过门片段 `via`）、叠加在音乐之上的 `stingers`（`clip`、`at: immediate | beat | bar`），以及可选的播放列表 `playlist`（`order: linear | sequential | shuffle`、`crossfade`、`seed`）。音频路径均为项目相对路径，由 `resource.Parse` 校验、由 `game check` 检查文件是否存在，并由 `game mv` 与 `game index` 原地跟踪改写。
 
 将加载得到的 `*resource.Music`（或 `sound.MusicPiece`）直接传给 `Mixer.Interactive` 或 `Mixer.InteractiveWith`：
 
@@ -481,6 +481,10 @@ func startAdaptiveMusic(mixer *sound.Mixer, lib *resource.Library) (*sound.Inter
 ```
 
 当 `audio.CanSchedule` 为真且音频片段在引擎的 `audio.SoundLimits` 范围内时，`InteractiveMusic` 通过 `audio.Now` 与 `audio.Voice.StartAt` 调度切换、`via` 过门及同步 stem，使切换精准落在下一拍/下一小节，且各 stem 在同一采样时刻起播；当 `audio.CanSchedule` 为假（或长曲目超出 `SoundLimits`）时，自动回退到基于最近引擎帧的 `audio.Player`，同样支持 `Blocked()` / `Mixer.Unblock()`、暂停与总线闪避。可使用 `FadeStemVolume` 平滑淡入淡出单条 stem，使用 `PlayPlaylist` / `SetPlaylistSeed` 运行顺序或按种子确定性乱序的交叉淡化播放列表（跨循环无相邻重复），并通过 `SetTiming`（或 `InteractiveOptions.Timing`）接入变速/变拍的 `*rhythm.Timing`。完整示例见 [`examples/adaptivemusic`](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/adaptivemusic)。
+
+切换的 `enter`（`MusicTransition.Enter`）决定目标片段从哪里开始：`start`（默认）从头播放；`sameTime` 从离场片段已播放到的位置开始，按目标片段长度取模；`sameBar` 从同一小节开始（按目标片段的完整小节数取模），并落在该小节内已到达的整拍上。这样共享小节网格的各强度层会接着当前乐句继续，而不是从头重来。经过 `via` 时，播放位置在过门期间继续推进。`audio.Voice` 无法从中途开始播放声音，因此从非开头位置进入的目标片段改用 `audio.Player` 播放：所有 stem 定位到同一位置，并在最近的引擎帧上一起起播；恰好落在循环点上的仍按精确采样调度。
+
+`Stinger(clip, at)` 在当前音乐之上，于下一拍或下一小节（或立即）播放一次不循环的片段；`audio.CanSchedule` 为真时精确调度到该拍。音乐保持原有音量继续播放，`Beat`、`OnBeat`、`OnBar` 与排队中的切换都不受影响。`at` 为空时取该片段在 `stingers` 中的设置，否则为下一拍。叠加片段在节拍时钟暂停时一同等待，`Stop`、`Play` 与 `PlayPlaylist` 会停止它。
 
 暂停（`SetPaused`、切到后台、`Suspend` 或分组音量为 0）在两条播放路径上表现不同。通过 `audio.Player` 播放的片段会停在当前位置，其节拍时钟、排队中的切换、`next` 衔接与播放列表推进一同冻结，恢复后从停下处继续。经调度播放的片段无法暂停（`audio.Playback` 不支持暂停或定位），因此会像音效一样静音继续播放：节拍时钟、排队中的切换、过门衔接与播放列表推进都与静音中的音频保持同步，恢复后从音频实际播放到的位置继续发声，而不是从暂停处继续。分组静音期间不会触发 `OnBeat` 和 `OnBar` 回调；静音期间经过的节拍会被跳过，恢复后不会补发。
 

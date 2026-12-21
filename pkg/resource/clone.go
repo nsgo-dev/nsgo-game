@@ -407,6 +407,7 @@ func cloneMusic(m *Music) *Music {
 		}
 	}
 	out.Transitions = slices.Clone(m.Transitions)
+	out.Stingers = slices.Clone(m.Stingers)
 	out.Playlist = clonePtr(m.Playlist)
 	return &out
 }

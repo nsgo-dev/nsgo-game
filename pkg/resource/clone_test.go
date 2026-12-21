@@ -518,12 +518,15 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 				{Name: "explore", Stems: []string{"music/base.ogg", "music/strings.ogg"}, Loop: true},
 				{Name: "combat", Source: "music/combat.ogg", Loop: true},
 			},
-			Transitions: []resource.MusicTransition{{From: "explore", To: "combat", At: "bar", FadeOut: 0.5, FadeIn: 0.5}},
+			Transitions: []resource.MusicTransition{{From: "explore", To: "combat", At: "bar", Enter: "sameTime", FadeOut: 0.5, FadeIn: 0.5}},
+			Stingers:    []resource.MusicStinger{{Clip: "hit", At: "bar"}},
 			Playlist:    &resource.MusicPlaylist{Order: "shuffle", Crossfade: 1.0, Seed: 42},
 		}
+		orig.Clips = append(orig.Clips, resource.MusicClip{Name: "hit", Source: "music/hit.ogg"})
 		assertCloneEncodeAndIsolation(t, orig, func(c *resource.Music) {
 			c.Clips[0].Stems[0] = "music/changed.ogg"
 			c.Transitions[0].FadeIn = 9
+			c.Stingers[0].At = "beat"
 			c.Playlist.Seed = 99
 		})
 	})

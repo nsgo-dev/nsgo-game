@@ -17,6 +17,7 @@ type Music struct {
 	BeatsPerBar int               `yaml:"beatsPerBar"`
 	Clips       []MusicClip       `yaml:"clips"`
 	Transitions []MusicTransition `yaml:"transitions,omitempty"`
+	Stingers    []MusicStinger    `yaml:"stingers,omitempty"`
 	Playlist    *MusicPlaylist    `yaml:"playlist,omitempty"`
 }
 
@@ -29,14 +30,21 @@ type MusicClip struct {
 	Next   string   `yaml:"next,omitempty"`
 }
 
-// MusicTransition moves from clip From to clip To at the next point At names, such as a beat or a bar, fading the old clip out and the new one in over the given seconds, optionally through the clip Via.
+// MusicTransition moves from clip From to clip To at the next point At names, such as a beat or a bar, entering To where Enter says (start, the default, sameTime or sameBar), fading the old clip out and the new one in over the given seconds, optionally through the clip Via.
 type MusicTransition struct {
 	From    string  `yaml:"from"`
 	To      string  `yaml:"to"`
 	At      string  `yaml:"at"`
+	Enter   string  `yaml:"enter,omitempty"`
 	FadeOut float32 `yaml:"fadeOut,omitempty"`
 	FadeIn  float32 `yaml:"fadeIn,omitempty"`
 	Via     string  `yaml:"via,omitempty"`
+}
+
+// MusicStinger names a non-looping Clip played once over the music, and At, the point it waits for by default: immediate, beat (the default) or bar.
+type MusicStinger struct {
+	Clip string `yaml:"clip"`
+	At   string `yaml:"at,omitempty"`
 }
 
 // MusicPlaylist plays the clips in an order, cross-fading between them, with Seed fixing a shuffled order.
@@ -78,10 +86,17 @@ func (m *Music) MusicPiece() sound.MusicPiece {
 				From:    t.From,
 				To:      t.To,
 				At:      sound.TransitionAt(t.At),
+				Enter:   sound.TransitionEnter(t.Enter),
 				FadeOut: t.FadeOut,
 				FadeIn:  t.FadeIn,
 				Via:     t.Via,
 			}
+		}
+	}
+	if len(m.Stingers) > 0 {
+		piece.Stingers = make([]sound.MusicStinger, len(m.Stingers))
+		for i, st := range m.Stingers {
+			piece.Stingers[i] = sound.MusicStinger{Clip: st.Clip, At: sound.TransitionAt(st.At)}
 		}
 	}
 	if m.Playlist != nil {
@@ -94,7 +109,7 @@ func (m *Music) MusicPiece() sound.MusicPiece {
 	return piece
 }
 
-// Validate checks the header, that the tempo and bar length are positive, that clips have unique names and either a source or stems with valid paths, that every clip a clip or transition names exists, and that transition points, fades and the playlist are valid, returning a *loaderr.Error naming the field at fault.
+// Validate checks the header, that the tempo and bar length are positive, that clips have unique names and either a source or stems with valid paths, that every clip a clip, transition or stinger names exists, that transition points, entries and fades are valid, that each stinger names a distinct clip that does not loop at a valid point, and that the playlist is valid, returning a *loaderr.Error naming the field at fault.
 func (m *Music) Validate() error {
 	if m == nil {
 		return loaderr.Errorf("", "provide music", "resource: nil music")
@@ -151,11 +166,36 @@ func (m *Music) Validate() error {
 		default:
 			return loaderr.Errorf(path+".at", "set at to immediate, beat, bar or clipEnd", "resource: music transition %d at %q is invalid", i, t.At)
 		}
+		switch t.Enter {
+		case "", "start", "sameTime", "sameBar":
+		default:
+			return loaderr.Errorf(path+".enter", "set enter to start, sameTime or sameBar, or omit it", "resource: music transition %d enter %q is invalid", i, t.Enter)
+		}
 		if err := checkNonNegative(path+".fadeOut", "music transition fadeOut", t.FadeOut); err != nil {
 			return err
 		}
 		if err := checkNonNegative(path+".fadeIn", "music transition fadeIn", t.FadeIn); err != nil {
 			return err
+		}
+	}
+	stingers := make(map[string]bool, len(m.Stingers))
+	for i, st := range m.Stingers {
+		path := fmt.Sprintf("stingers[%d]", i)
+		c := slices.IndexFunc(m.Clips, func(c MusicClip) bool { return c.Name == st.Clip })
+		if c < 0 {
+			return loaderr.Errorf(path+".clip", "set clip to the name of a clip in this file", "resource: music stinger %d clip %q is not a clip", i, st.Clip)
+		}
+		if stingers[st.Clip] {
+			return loaderr.Errorf(path+".clip", "list each stinger clip once", "resource: music stinger clip %q is listed twice", st.Clip)
+		}
+		stingers[st.Clip] = true
+		if m.Clips[c].Loop {
+			return loaderr.Errorf(path+".clip", "name a clip without loop: true, since a stinger plays once over the music", "resource: music stinger clip %q loops", st.Clip)
+		}
+		switch st.At {
+		case "", "immediate", "beat", "bar":
+		default:
+			return loaderr.Errorf(path+".at", "set at to immediate, beat or bar, or omit it for beat", "resource: music stinger %d at %q is invalid", i, st.At)
 		}
 	}
 	if p := m.Playlist; p != nil {
