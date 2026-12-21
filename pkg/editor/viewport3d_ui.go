@@ -1789,13 +1789,47 @@ func viewport3DMultiPaneView(
 					pg.suppressPress = false
 					return
 				}
+				// The routing below mirrors the single-pane canvas OnPress in viewport.go, so a pane edits exactly as the one viewport does.
+				// A press with Space held ends a Space-drag that did not move, which navigates rather than edits.
+				if cb.spaceHeld() {
+					return
+				}
 				ed.SetActiveViewport3DPane(paneIdx)
+				x, y := float32(ev.Position.X), float32(ev.Position.Y)
 				pw, ph := ed.viewport3DPaneSize(paneIdx)
+				if ed.RemoteConnected() && ed.RemotePickMode() {
+					alt := ev.Modifiers.Alt || cb.altHeld()
+					px, py, space := ed.remotePickPointFromCanvas(x, y)
+					ed.dispatchRemoteAction(cx, func() error {
+						_, err := ed.remotePickAtSpace(px, py, space, alt)
+						return err
+					})
+					return
+				}
+				if cb.in3DGridMap() {
+					if _, ok := ed.GridMapStrokeActive(); ok && !ev.Keyboard {
+						return
+					}
+					// A press no pointer drew a stroke for, such as an accessibility action, paints one cell instead of selecting.
+					if !ed.PickingConnectionTarget() && !ed.HistoryPreviewActive() {
+						tool := ed.GridMapTool()
+						if ev.Modifiers.Alt {
+							tool = GridMapToolPick
+						}
+						if ed.BeginGridMapStroke(tool, x, y, pw, ph) {
+							ed.EndGridMapStroke()
+						}
+						return
+					}
+				}
+				if ed.HistoryPreviewActive() {
+					return
+				}
 				shift := ev.Modifiers.Shift || cb.shiftHeld()
 				mod := ev.Modifiers.Platform || ev.Modifiers.Control || cb.modHeld()
 				alt := ev.Modifiers.Alt || cb.altHeld()
 				ed.withSnapInvert(ev.Modifiers.Control || ev.Modifiers.Platform || cb.snapInvertHeld(), func() {
-					ed.HandleViewport3DPressWithModifiers(float32(ev.Position.X), float32(ev.Position.Y), pw, ph, shift, mod, alt)
+					ed.HandleViewport3DPressWithModifiers(x, y, pw, ph, shift, mod, alt)
 				})
 			},
 			Draw: func(d *core.Drawing, size core.Size) {
@@ -1892,6 +1926,11 @@ func viewport3DMultiPaneView(
 				}
 				if cb.onRightMove != nil {
 					cb.onRightMove(false)
+				}
+				// Remote pick mode turns the left click into a pick on the connected game, so it starts no orbit, marquee or gizmo drag.
+				if ed.RemoteConnected() && ed.RemotePickMode() && ev.Button == core.MouseButtonLeft {
+					pg.suppressPress = false
+					return
 				}
 				if ev.Button == core.MouseButtonLeft && ev.Modifiers.Control && !cb.spaceHeld() && !ed.PickingConnectionTarget() {
 					if cb.onContextMenu != nil && cb.onContextMenu(float32(ev.Position.X), float32(ev.Position.Y)) {
