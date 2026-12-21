@@ -2,9 +2,9 @@
 //
 // Package fog tracks fog of war for strategy games: which cells of an orthogonal, isometric, staggered or hexagonal tile grid each team has explored and which it can see right now.
 //
-// A Fog holds a grid of opaque cells (walls, cliffs, forests) and a set of vision sources (units and buildings), each with a team, a cell and a radius in cells. Update recomputes every changed team's visible cells by symmetric shadowcasting from its sources, limited to each source's radius, and adds them to the cells the team has explored, which stay explored when the sources move away. A cell is therefore Unseen, Explored or Visible to each team.
+// A Fog holds a grid of opaque cells (walls, cliffs, forests), optional per-cell terrain elevation, and a set of vision sources (units and buildings), each with a team, a cell, a radius in cells, an optional directional field-of-view cone (Angle and Spread), and an optional Elevation offset. Update recomputes every changed team's visible cells by symmetric shadowcasting from its sources, limited to each source's radius, cone, and elevation line of sight, and adds them to the cells the team has explored, which stay explored when the sources move away. A cell is therefore Unseen, Explored or Visible to each team.
 //
-// Draw paints the fog over a tilemap in world coordinates under a tilemap.Camera aligned to the map's orientation (rectangles for orthogonal grids, diamonds for isometric and staggered grids, hexagons for hexagonal grids), and a Fog marshals to and from versioned JSON text, so a save.Store slot keeps a team's explored map, the sources and the opaque cells through a save and load.
+// Draw paints hard-edged fog over a tilemap in world coordinates under a tilemap.Camera aligned to the map's orientation (rectangles for orthogonal grids, diamonds for isometric and staggered grids, hexagons for hexagonal grids). FogMask and DrawSoft maintain a per-team smooth alpha mask image with temporal fade transitions and optional feathered edge blur. WorldFog provides continuous world-space fog of war driven by lights2d.VisibilityPolygon against arbitrary lights2d.Occluder walls. A Fog marshals to and from versioned JSON text, so a save.Store slot keeps a team's explored map, the sources, elevation, and the opaque cells through a save and load.
 package fog
 
 import (
@@ -60,6 +60,12 @@ type Source struct {
 	Col, Row int
 	// Radius is how far the source sees, in cells: a cell dx columns and dy rows away is in range when dx*dx+dy*dy <= Radius*Radius+Radius, which rounds the disc. 0 sees only the source's own cell, and a negative radius behaves as 0.
 	Radius int
+	// Angle is the center facing direction of a directional field-of-view cone in radians (0 = +X east, pi/2 = +Y south). Ignored when Spread <= 0 or Spread >= 2*pi. When 0 < Spread < 2*pi and Angle is non-finite, the source reveals nothing.
+	Angle float32
+	// Spread is the total angular width of a directional field-of-view cone in radians. Values <= 0, >= 2*pi, or non-finite reveal a full 360-degree circle; otherwise only cells inside [Angle - Spread/2, Angle + Spread/2] (plus the source's own cell) are revealed while preserving symmetric obstacle shadowcasting inside the cone.
+	Spread float32
+	// Elevation is an optional height offset added to the terrain elevation of the cell the source stands on (effective elevation = Fog.Elevation(Col, Row) + Elevation). A zero value uses the standing cell's terrain elevation directly; positive values model tall vantage points or airborne scouts, and negative values model recessed or crouched units.
+	Elevation int
 }
 
 // Fog is the fog of war of one map for every team: opaque cells, vision sources, and each team's visible and explored cells.
@@ -83,6 +89,8 @@ type Fog struct {
 	width, height int
 	opaque        []uint64
 	opaqueCount   int
+	elevation     []int
+	nonZeroElev   int
 	sources       map[SourceID]Source
 	nextID        SourceID
 	teams         map[Team]*layer
@@ -215,6 +223,96 @@ func (f *Fog) SetOpaque(col, row int, opaque bool) {
 	}
 }
 
+// Elevation returns the terrain elevation of (col, row), or 0 if never set or outside the grid.
+func (f *Fog) Elevation(col, row int) int {
+	if !f.InBounds(col, row) || f.elevation == nil {
+		return 0
+	}
+	return f.elevation[f.index(col, row)]
+}
+
+// SetElevation sets the terrain elevation of (col, row) to h and marks every team for the next Update if the value changed. Cells outside the grid are ignored.
+//
+// During shadowcasting, a cell whose elevation is strictly greater than a source's effective elevation (Fog.Elevation(src.Col, src.Row) + src.Elevation) blocks sight beyond it: high ground sees over lower cells while low ground is blocked behind higher terrain. Like opaque walls, the blocking cliff cell itself is still seen when a source's sight reaches it so cliff faces show at the edge of vision.
+func (f *Fog) SetElevation(col, row, h int) {
+	if !f.InBounds(col, row) {
+		return
+	}
+	i := f.index(col, row)
+	old := 0
+	if f.elevation != nil {
+		old = f.elevation[i]
+	}
+	if old == h {
+		return
+	}
+	if f.elevation == nil {
+		f.elevation = make([]int, f.width*f.height)
+	}
+	f.elevation[i] = h
+	if old == 0 && h != 0 {
+		f.nonZeroElev++
+	} else if old != 0 && h == 0 {
+		f.nonZeroElev--
+	}
+	for _, l := range f.teams {
+		l.dirty = true
+	}
+}
+
+// SetElevationRect sets the terrain elevation of the cells from (col, row) spanning w columns and h rows to elev, clipped to the grid, and marks every team dirty if any cell changed.
+func (f *Fog) SetElevationRect(col, row, w, h, elev int) {
+	if col < 0 {
+		w, col = w+col, 0
+	}
+	if row < 0 {
+		h, row = h+row, 0
+	}
+	if w <= 0 || h <= 0 || col >= f.width || row >= f.height {
+		return
+	}
+	c0, r0 := col, row
+	c1, r1 := col+min(w, f.width-col), row+min(h, f.height-row)
+	changed := false
+	for r := r0; r < r1; r++ {
+		for c := c0; c < c1; c++ {
+			i := f.index(c, r)
+			old := 0
+			if f.elevation != nil {
+				old = f.elevation[i]
+			}
+			if old == elev {
+				continue
+			}
+			if f.elevation == nil {
+				f.elevation = make([]int, f.width*f.height)
+			}
+			f.elevation[i] = elev
+			if old == 0 && elev != 0 {
+				f.nonZeroElev++
+			} else if old != 0 && elev == 0 {
+				f.nonZeroElev--
+			}
+			changed = true
+		}
+	}
+	if changed {
+		for _, l := range f.teams {
+			l.dirty = true
+		}
+	}
+}
+
+func (f *Fog) blocksSight(idx, srcElev int) bool {
+	if bit(f.opaque, idx) {
+		return true
+	}
+	if f.elevation != nil {
+		return f.elevation[idx] > srcElev
+	}
+	return 0 > srcElev
+}
+
 func (f *Fog) layer(team Team) *layer {
 	l := f.teams[team]
 	if l == nil {
@@ -345,40 +443,122 @@ func (f *Fog) recompute(team Team, l *layer) bool {
 	return changed
 }
 
+func isFinite32(v float32) bool {
+	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
+}
+
+func isFinite64(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+// fovCone tests whether candidate grid cells fall inside a directional field-of-view cone.
+type fovCone struct {
+	active    bool
+	fx, fy    float64
+	cosMin    float64
+	ox, oy    int
+	projected bool
+	originWX  float64
+	originWY  float64
+	proj      tilemap.Tilemap
+}
+
+const coneAngleEps = 1e-5
+
+func (f *Fog) makeFovCone(s Source) (fovCone, bool) {
+	if !isFinite32(s.Spread) || s.Spread <= 0 || float64(s.Spread) >= 2*math.Pi {
+		return fovCone{}, true
+	}
+	if !isFinite32(s.Angle) {
+		return fovCone{}, false
+	}
+	half := float64(s.Spread) * 0.5
+	fy, fx := math.Sincos(float64(s.Angle))
+	cosMin := math.Cos(min(half+coneAngleEps, math.Pi))
+	c := fovCone{
+		active: true,
+		fx:     fx,
+		fy:     fy,
+		cosMin: cosMin,
+		ox:     s.Col,
+		oy:     s.Row,
+	}
+	if f.Orientation != tilemap.OrientationOrthogonal {
+		proj := f.projectionMap()
+		if proj.TileWidth <= 0 || proj.TileHeight <= 0 {
+			proj.TileWidth = 1
+			proj.TileHeight = 1
+			proj.HexSideLength = 0
+		}
+		orig := proj.TileToWorld(s.Col, s.Row)
+		c.projected = true
+		c.originWX = float64(orig.X)
+		c.originWY = float64(orig.Y)
+		c.proj = proj
+	}
+	return c, true
+}
+
+func (c *fovCone) contains(col, row int) bool {
+	if !c.active || (col == c.ox && row == c.oy) {
+		return true
+	}
+	var dx, dy float64
+	if !c.projected {
+		dx = float64(col - c.ox)
+		dy = float64(row - c.oy)
+	} else {
+		p := c.proj.TileToWorld(col, row)
+		dx = float64(p.X) - c.originWX
+		dy = float64(p.Y) - c.originWY
+	}
+	distSq := dx*dx + dy*dy
+	if distSq == 0 {
+		return true
+	}
+	return dx*c.fx+dy*c.fy >= c.cosMin*math.Sqrt(distSq)
+}
+
 // see sets in vis every cell s can see.
 func (f *Fog) see(s Source, vis []uint64) {
 	if !f.InBounds(s.Col, s.Row) {
 		return
 	}
+	cone, ok := f.makeFovCone(s)
+	if !ok {
+		return
+	}
 	// A radius past the grid's diagonal sees no more cells, so clamping bounds the work for huge radii.
 	r := min(max(s.Radius, 0), f.width+f.height)
+	srcElev := f.Elevation(s.Col, s.Row) + s.Elevation
+	canUseDisc := f.opaqueCount == 0 && f.nonZeroElev == 0 && srcElev >= 0
 	switch f.Orientation {
 	case tilemap.OrientationHexagonal:
-		if f.opaqueCount == 0 {
-			f.hexDisc(s.Col, s.Row, r, vis)
+		if canUseDisc {
+			f.hexDisc(s.Col, s.Row, r, &cone, vis)
 			return
 		}
-		f.hexShadowcast(s.Col, s.Row, r, vis)
+		f.hexShadowcast(s.Col, s.Row, r, srcElev, &cone, vis)
 	case tilemap.OrientationStaggered:
-		if f.opaqueCount == 0 {
-			f.staggeredDisc(s.Col, s.Row, r, vis)
+		if canUseDisc {
+			f.staggeredDisc(s.Col, s.Row, r, &cone, vis)
 			return
 		}
-		f.staggeredShadowcast(s.Col, s.Row, r, vis)
+		f.staggeredShadowcast(s.Col, s.Row, r, srcElev, &cone, vis)
 	default:
-		if f.opaqueCount == 0 {
-			f.disc(s.Col, s.Row, r, vis)
+		if canUseDisc {
+			f.disc(s.Col, s.Row, r, &cone, vis)
 			return
 		}
-		f.shadowcast(s.Col, s.Row, r, vis)
+		f.shadowcast(s.Col, s.Row, r, srcElev, &cone, vis)
 	}
 }
 
 // inRange reports whether an offset of (dx, dy) cells lies in a disc of radius r.
 func inRange(dx, dy, r int) bool { return dx*dx+dy*dy <= r*r+r }
 
-// disc sets every in-range grid cell around (ox, oy) in vis, for a grid with no opaque cells.
-func (f *Fog) disc(ox, oy, r int, vis []uint64) {
+// disc sets every in-range grid cell around (ox, oy) in vis, for a grid with no sight-blocking cells.
+func (f *Fog) disc(ox, oy, r int, cone *fovCone, vis []uint64) {
 	for dy := -r; dy <= r; dy++ {
 		row := oy + dy
 		if row < 0 || row >= f.height {
@@ -395,7 +575,9 @@ func (f *Fog) disc(ox, oy, r int, vis []uint64) {
 		}
 		lo, hi := max(ox-w, 0), min(ox+w, f.width-1)
 		for col := lo; col <= hi; col++ {
-			setBit(vis, f.index(col, row))
+			if cone.contains(col, row) {
+				setBit(vis, f.index(col, row))
+			}
 		}
 	}
 }

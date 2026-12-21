@@ -462,7 +462,7 @@ func TestSnapshotText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"version":1,"width":3,"height":2,"tileWidth":8,"tileHeight":8,"opaque":[".#.","..."],"nextSource":2,"sources":[{"id":1,"team":2,"col":2,"row":1,"radius":1},{"id":2,"team":1,"col":0,"row":0,"radius":0}],"teams":[{"team":1,"explored":["#..","..."]},{"team":2,"explored":[".##",".##"]}]}`
+	const want = `{"version":2,"width":3,"height":2,"tileWidth":8,"tileHeight":8,"opaque":[".#.","..."],"nextSource":2,"sources":[{"id":1,"team":2,"col":2,"row":1,"radius":1},{"id":2,"team":1,"col":0,"row":0,"radius":0}],"teams":[{"team":1,"explored":["#..","..."]},{"team":2,"explored":[".##",".##"]}]}`
 	if string(got) != want {
 		t.Fatalf("snapshot:\n%s\nwant:\n%s", got, want)
 	}
@@ -488,7 +488,7 @@ func TestUnmarshalRefusesBadSnapshots(t *testing.T) {
 	}{
 		"unknown field":      {strings.Replace(good, `"width"`, `"colour":1,"width"`, 1), fog.ErrInvalidSnapshot},
 		"missing version":    {strings.Replace(good, `"version":1`, `"version":0`, 1), fog.ErrInvalidSnapshot},
-		"future version":     {strings.Replace(good, `"version":1`, `"version":2`, 1), fog.ErrFutureVersion},
+		"future version":     {strings.Replace(good, `"version":1`, `"version":3`, 1), fog.ErrFutureVersion},
 		"negative width":     {strings.Replace(good, `"width":2`, `"width":-2`, 1), fog.ErrInvalidSnapshot},
 		"huge grid":          {strings.Replace(good, `"height":1`, `"height":99999999`, 1), fog.ErrInvalidSnapshot},
 		"tall empty grid":    {`{"version":1,"width":0,"height":100000000000,"tileWidth":1,"tileHeight":1,"nextSource":0}`, fog.ErrInvalidSnapshot},
@@ -532,6 +532,7 @@ func TestStateString(t *testing.T) {
 
 func FuzzUnmarshalJSON(f *testing.F) {
 	f.Add([]byte(`{"version":1,"width":3,"height":2,"tileWidth":8,"tileHeight":8,"opaque":[".#.","..."],"nextSource":2,"sources":[{"id":1,"team":2,"col":2,"row":1,"radius":1},{"id":2,"team":1,"col":0,"row":0,"radius":0}],"teams":[{"team":1,"explored":["#..","..."]},{"team":2,"explored":[".##","###"]}]}`))
+	f.Add([]byte(`{"version":2,"width":3,"height":2,"tileWidth":8,"tileHeight":8,"elevation":[[0,2,0],[-1,0,1]],"nextSource":1,"sources":[{"id":1,"team":1,"col":0,"row":0,"radius":2,"angle":0.5,"spread":1.5,"elevation":1}],"teams":[{"team":1,"explored":["#..","..."]}]}`))
 	f.Add([]byte(`{"version":1,"width":0,"height":0,"tileWidth":0,"tileHeight":0,"nextSource":0}`))
 	f.Add([]byte(`{"version":1,"width":4,"height":1,"tileWidth":1,"tileHeight":1,"nextSource":1,"sources":[{"id":1,"team":-3,"col":9,"row":-2,"radius":99999}],"teams":[{"team":-3,"explored":["...."]}]}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
