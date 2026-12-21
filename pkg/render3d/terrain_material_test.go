@@ -107,8 +107,8 @@ func TestTerrainMaterialWGSLCompilesAndHasNoForwardCalls(t *testing.T) {
 }
 
 func TestTerrainMaterialValidationAndUniformLayout(t *testing.T) {
-	if render3d.TerrainMaterialUniformSize != 544 {
-		t.Fatalf("TerrainMaterialUniformSize = %d, want 544", render3d.TerrainMaterialUniformSize)
+	if render3d.TerrainMaterialUniformSize != 704 {
+		t.Fatalf("TerrainMaterialUniformSize = %d, want 704", render3d.TerrainMaterialUniformSize)
 	}
 	if render3d.TerrainMaterialGroup != render3d.PBRDrawGroup {
 		t.Fatalf("TerrainMaterialGroup = %d, want PBRDrawGroup %d", render3d.TerrainMaterialGroup, render3d.PBRDrawGroup)
@@ -142,6 +142,17 @@ func TestTerrainMaterialValidationAndUniformLayout(t *testing.T) {
 		{Layers: []render3d.TerrainLayer{render3d.DefaultTerrainLayer("a")}, Triplanar: render3d.TerrainTriplanar{Enabled: true, SlopeThreshold: 1.5}},
 		{Layers: []render3d.TerrainLayer{render3d.DefaultTerrainLayer("a")}, Triplanar: render3d.TerrainTriplanar{Enabled: true, Sharpness: -1}},
 		{Layers: []render3d.TerrainLayer{render3d.DefaultTerrainLayer("a")}, SplatMap0: image.NewNRGBA(image.Rect(0, 0, 0, 0))},
+		{Layers: []render3d.TerrainLayer{{Name: "a", StochasticAntiTiling: true, StochasticScale: -0.5}}},
+		{Layers: []render3d.TerrainLayer{{Name: "a", StochasticAntiTiling: true, StochasticScale: float32(math.NaN())}}},
+		{Layers: []render3d.TerrainLayer{{Name: "a", MacroUVScale: math3d.Vec2{X: -1, Y: 1}}}},
+		{Layers: []render3d.TerrainLayer{render3d.DefaultTerrainLayer("a")}, Macro: render3d.TerrainMacro{Enabled: true, UVScale: -0.25}},
+		{Layers: []render3d.TerrainLayer{render3d.DefaultTerrainLayer("a")}, Macro: render3d.TerrainMacro{Enabled: true, StartDistance: -1}},
+		{Layers: []render3d.TerrainLayer{render3d.DefaultTerrainLayer("a")}, Macro: render3d.TerrainMacro{Enabled: true, StartDistance: 50, EndDistance: 40}},
+		{Layers: []render3d.TerrainLayer{render3d.DefaultTerrainLayer("a")}, Macro: render3d.TerrainMacro{Enabled: true, BlendWeight: 1.2}},
+		{Layers: []render3d.TerrainLayer{render3d.DefaultTerrainLayer("a")}, Macro: render3d.TerrainMacro{Enabled: true, VariationUVScale: math3d.Vec2{X: -2, Y: 1}}},
+		{Layers: []render3d.TerrainLayer{render3d.DefaultTerrainLayer("a")}, Macro: render3d.TerrainMacro{Enabled: true, VariationStrength: 1.5}},
+		{Layers: []render3d.TerrainLayer{render3d.DefaultTerrainLayer("a")}, Macro: render3d.TerrainMacro{Enabled: true, VariationAlbedoImage: image.NewNRGBA(image.Rect(0, 0, 0, 0))}},
+		{Layers: []render3d.TerrainLayer{render3d.DefaultTerrainLayer("a")}, Macro: render3d.TerrainMacro{Enabled: true, VariationNormalImage: image.NewNRGBA(image.Rect(0, 0, 0, 0))}},
 	}
 	for i, m := range bad {
 		if err := m.Validate(); !errors.Is(err, render3d.ErrInvalidTerrainMaterial) {
@@ -1000,5 +1011,263 @@ func TestTerrainMaterialLifecycleCSMAndFog(t *testing.T) {
 	app.Advance(100 * time.Millisecond)
 	if !drew {
 		t.Fatal("gpu.View did not draw a terrain frame")
+	}
+}
+
+// TestTerrainMaterialStochasticAntiTilingBreaksGridPeriodicityAndMatchesCPU
+// verifies that per-layer hex-grid stochastic anti-tiling breaks periodic tile
+// repetition across a large UV-tiled surface and matches CPU
+// EvaluateTerrainMaterial (including tangent-space normal un-rotation).
+func TestTerrainMaterialStochasticAntiTilingBreaksGridPeriodicityAndMatchesCPU(t *testing.T) {
+	const w, h = 96, 96
+	const tiles = 6
+
+	// Strong seamless periodic asymmetric albedo pattern + sloped normal map so
+	// tile repetition is obvious without stochastic blending and rotation/offset
+	// differences are unmistakable with stochastic blending enabled.
+	const texSize = 16
+	albTex := image.NewNRGBA(image.Rect(0, 0, texSize, texSize))
+	normTex := image.NewNRGBA(image.Rect(0, 0, texSize, texSize))
+	for y := range texSize {
+		for x := range texSize {
+			fx := float64(x) / float64(texSize) * 2 * math.Pi
+			fy := float64(y) / float64(texSize) * 2 * math.Pi
+			r := uint8(math.Round((0.52 + 0.36*math.Sin(fx) + 0.10*math.Cos(2*fy)) * 255))
+			g := uint8(math.Round((0.50 + 0.34*math.Cos(fy) + 0.12*math.Sin(fx+fy)) * 255))
+			b := uint8(math.Round((0.48 - 0.32*math.Sin(fx) + 0.12*math.Cos(fy-fx)) * 255))
+			albTex.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: 255})
+
+			// Directional normal tilted along +U/+V so rotating UV without un-rotating normal would diverge from CPU.
+			n := math3d.Vec3{X: 0.45 * float32(math.Sin(fx)), Y: 0.30 * float32(math.Cos(fy)), Z: 1}.Norm()
+			normTex.SetNRGBA(x, y, color.NRGBA{
+				R: uint8(math.Round(float64(n.X*0.5+0.5) * 255)),
+				G: uint8(math.Round(float64(n.Y*0.5+0.5) * 255)),
+				B: uint8(math.Round(float64(n.Z*0.5+0.5) * 255)),
+				A: 255,
+			})
+		}
+	}
+
+	rig := render3d.LightRig{
+		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 0.22, Y: 0.22, Z: 0.24}, Intensity: 1},
+		Directional: []render3d.DirectionalLight{
+			{Direction: math3d.Vec3{X: -0.55, Y: -0.80, Z: -0.25}.Norm(), Color: math3d.Vec3{X: 1, Y: 0.98, Z: 0.94}, Intensity: 2.3},
+		},
+	}
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Y: 6}, 4, 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3{Z: -1})
+	plane := terrainPlaneMesh(4)
+
+	baseLayer := render3d.DefaultTerrainLayer("ground")
+	baseLayer.AlbedoImage = albTex
+	baseLayer.NormalImage = normTex
+	baseLayer.NormalScale = 1.0
+	baseLayer.RoughnessFactor = 0.78
+	baseLayer.UVScale = math3d.Vec2{X: tiles, Y: tiles}
+
+	tiledMat := render3d.TerrainMaterial{Layers: []render3d.TerrainLayer{baseLayer}}
+	stochLayer := baseLayer
+	stochLayer.StochasticAntiTiling = true
+	stochLayer.StochasticScale = 1.0
+	stochMat := render3d.TerrainMaterial{Layers: []render3d.TerrainLayer{stochLayer}}
+
+	tiledImg := renderTerrainSoftware(t, w, h, plane, tiledMat, rig, cam)
+	stochImg := renderTerrainSoftware(t, w, h, plane, stochMat, rig, cam)
+
+	// Measure 1-tile-period self-similarity across the 6x6 tiled image (period = w/tiles = 16 px).
+	period := w / tiles
+	meanTileShiftDiff := func(img *image.RGBA) float64 {
+		var sum float64
+		var count int
+		for y := 8; y < h-8; y += 4 {
+			for x := 8; x < w-period-8; x += 4 {
+				c0 := img.RGBAAt(x, y)
+				c1 := img.RGBAAt(x+period, y)
+				sum += float64(absDiffU8(c0.R, c1.R)) + float64(absDiffU8(c0.G, c1.G)) + float64(absDiffU8(c0.B, c1.B))
+				count++
+			}
+		}
+		return sum / float64(count)
+	}
+
+	tiledDiff := meanTileShiftDiff(tiledImg)
+	stochDiff := meanTileShiftDiff(stochImg)
+	if tiledDiff > 2.0 {
+		t.Fatalf("expected standard tiled render to repeat identically every %d px, got mean RGB diff %.2f", period, tiledDiff)
+	}
+	if stochDiff < 12.0 {
+		t.Fatalf("expected stochastic anti-tiling to break periodic grid repetition, got mean RGB diff %.2f (tiled %.2f)", stochDiff, tiledDiff)
+	}
+
+	// Verify GPU stochastic render matches CPU EvaluateTerrainMaterial across interior sample points.
+	// On terrainPlaneMesh (size 4), U goes 0->1 along +X and V goes 0->1 along +Z, so tangent = +X and bitangent = -Z (glTF -V convention).
+	for _, pt := range [][2]int{{20, 22}, {44, 30}, {68, 52}, {33, 71}, {75, 25}} {
+		px, py := pt[0], pt[1]
+		u := (float32(px) + 0.5) / float32(w)
+		v := (float32(py) + 0.5) / float32(h)
+		worldPos := math3d.Vec3{X: -2 + u*4, Y: 0, Z: -2 + v*4}
+
+		ev := render3d.EvaluateTerrainMaterial(render3d.TerrainEvalInput{
+			Material:               stochMat,
+			Splat0:                 [4]float32{1, 0, 0, 0},
+			UV:                     math3d.Vec2{X: u, Y: v},
+			WorldPos:               worldPos,
+			Normal:                 math3d.Vec3Up(),
+			Tangent:                math3d.Vec3UnitX(),
+			Bitangent:              math3d.Vec3{Z: -1},
+			ViewDir:                math3d.Vec3Up(),
+			Rig:                    rig,
+			SampleMaterialTextures: true,
+		})
+		got := stochImg.RGBAAt(px, py)
+		wantR := uint8(math.Round(float64(ev.SRGB.X) * 255))
+		wantG := uint8(math.Round(float64(ev.SRGB.Y) * 255))
+		wantB := uint8(math.Round(float64(ev.SRGB.Z) * 255))
+		if absDiffU8(got.R, wantR) > 4 || absDiffU8(got.G, wantG) > 4 || absDiffU8(got.B, wantB) > 4 {
+			t.Fatalf("stochastic pixel (%d,%d) UV=(%.3f,%.3f): got RGBA(%d,%d,%d), want (%d,%d,%d)",
+				px, py, u, v, got.R, got.G, got.B, wantR, wantG, wantB)
+		}
+	}
+}
+
+// TestTerrainMaterialDistanceMacroBlendingAndVariationParity verifies
+// EvaluateTerrainMacroFactor, distance-blended macro/micro UV scaling, and
+// macro color + normal variation textures on GPU vs CPU EvaluateTerrainMaterial.
+func TestTerrainMaterialDistanceMacroBlendingAndVariationParity(t *testing.T) {
+	mc := render3d.TerrainMacro{
+		Enabled:       true,
+		UVScale:       0.25,
+		StartDistance: 4.0,
+		EndDistance:   12.0,
+		BlendWeight:   0.8,
+	}
+	if f := render3d.EvaluateTerrainMacroFactor(2.0, mc); f != 0 {
+		t.Fatalf("macro factor at 2m = %v, want 0", f)
+	}
+	if f := render3d.EvaluateTerrainMacroFactor(8.0, mc); !math3d.ApproxEqual(f, 0.4, 1e-5) {
+		t.Fatalf("macro factor at midpoint 8m = %v, want 0.4", f)
+	}
+	if f := render3d.EvaluateTerrainMacroFactor(20.0, mc); !math3d.ApproxEqual(f, 0.8, 1e-5) {
+		t.Fatalf("macro factor at 20m = %v, want 0.8", f)
+	}
+	if f := render3d.EvaluateTerrainMacroFactor(20.0, render3d.TerrainMacro{}); f != 0 {
+		t.Fatalf("disabled macro factor = %v, want 0", f)
+	}
+
+	const w, h = 64, 64
+	// Layer texture: left half warm orange, right half cool green (so UV scale 4 vs macro UV scale 1 gives distinct colors).
+	layerTex := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	for y := range 16 {
+		for x := range 16 {
+			if x < 8 {
+				layerTex.SetNRGBA(x, y, color.NRGBA{R: 225, G: 130, B: 55, A: 255})
+			} else {
+				layerTex.SetNRGBA(x, y, color.NRGBA{R: 55, G: 185, B: 90, A: 255})
+			}
+		}
+	}
+	// Macro variation albedo: smooth horizontal warm/cool tint.
+	macroAlb := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	macroNorm := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	tiltedN := math3d.Vec3{X: 0.35, Y: 0.15, Z: 1}.Norm()
+	tiltedRGBA := color.NRGBA{
+		R: uint8(math.Round(float64(tiltedN.X*0.5+0.5) * 255)),
+		G: uint8(math.Round(float64(tiltedN.Y*0.5+0.5) * 255)),
+		B: uint8(math.Round(float64(tiltedN.Z*0.5+0.5) * 255)),
+		A: 255,
+	}
+	for y := range 16 {
+		for x := range 16 {
+			tVal := float64(x) / 15.0
+			macroAlb.SetNRGBA(x, y, color.NRGBA{
+				R: uint8(math.Round((0.65 + 0.35*tVal) * 255)),
+				G: uint8(math.Round((0.90 - 0.25*tVal) * 255)),
+				B: uint8(math.Round((0.75 + 0.20*tVal) * 255)),
+				A: 255,
+			})
+			macroNorm.SetNRGBA(x, y, tiltedRGBA)
+		}
+	}
+
+	lyr := render3d.DefaultTerrainLayer("meadow")
+	lyr.AlbedoImage = layerTex
+	lyr.RoughnessFactor = 0.80
+	lyr.UVScale = math3d.Vec2{X: 4, Y: 4}
+	lyr.MacroUVScale = math3d.Vec2{X: 1, Y: 1}
+
+	mat := render3d.TerrainMaterial{
+		Layers: []render3d.TerrainLayer{lyr},
+		Macro: render3d.TerrainMacro{
+			Enabled:              true,
+			StartDistance:        4.0,
+			EndDistance:          12.0,
+			BlendWeight:          0.85,
+			VariationUVScale:     math3d.Vec2{X: 1, Y: 1},
+			VariationAlbedoImage: macroAlb,
+			VariationNormalImage: macroNorm,
+			VariationStrength:    0.6,
+		},
+	}
+
+	rig := render3d.LightRig{
+		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 0.20, Y: 0.20, Z: 0.22}, Intensity: 1},
+		Directional: []render3d.DirectionalLight{
+			{Direction: math3d.Vec3{X: -0.60, Y: -0.75, Z: -0.25}.Norm(), Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 2.2},
+		},
+	}
+	plane := terrainPlaneMesh(4)
+
+	// Near camera at Y=2 (< StartDistance=4 -> macroFactor=0) vs far camera at Y=16 (> EndDistance=12 -> macroFactor=0.85).
+	nearCam := scene3d.NewOrthographicCamera(math3d.Vec3{Y: 2}, 4, 1, 0.1, 40)
+	nearCam.LookAt(math3d.Vec3Zero(), math3d.Vec3{Z: -1})
+	farCam := scene3d.NewOrthographicCamera(math3d.Vec3{Y: 16}, 4, 1, 0.1, 40)
+	farCam.LookAt(math3d.Vec3Zero(), math3d.Vec3{Z: -1})
+
+	nearImg := renderTerrainSoftware(t, w, h, plane, mat, rig, nearCam)
+	farImg := renderTerrainSoftware(t, w, h, plane, mat, rig, farCam)
+
+	// Pick a point where micro UV (u*4 = 0.7 -> right half green) differs sharply from macro UV (u*1 = 0.175 -> left half orange).
+	px, py := 11, 32
+	nearC := nearImg.RGBAAt(px, py)
+	farC := farImg.RGBAAt(px, py)
+	if absDiffU8(nearC.R, farC.R) < 25 {
+		t.Fatalf("expected far macro UV blend to shift color noticeably at (%d,%d): near=%+v far=%+v", px, py, nearC, farC)
+	}
+
+	// Verify both near and far renders match CPU EvaluateTerrainMaterial.
+	for _, tc := range []struct {
+		name    string
+		img     *image.RGBA
+		camDist float32
+	}{
+		{"near", nearImg, 2.0},
+		{"far", farImg, 16.0},
+	} {
+		for _, pt := range [][2]int{{11, 32}, {26, 20}, {46, 44}} {
+			u := (float32(pt[0]) + 0.5) / float32(w)
+			v := (float32(pt[1]) + 0.5) / float32(h)
+			worldPos := math3d.Vec3{X: -2 + u*4, Y: 0, Z: -2 + v*4}
+			ev := render3d.EvaluateTerrainMaterial(render3d.TerrainEvalInput{
+				Material:               mat,
+				Splat0:                 [4]float32{1, 0, 0, 0},
+				UV:                     math3d.Vec2{X: u, Y: v},
+				CameraDistance:         tc.camDist,
+				WorldPos:               worldPos,
+				Normal:                 math3d.Vec3Up(),
+				Tangent:                math3d.Vec3UnitX(),
+				Bitangent:              math3d.Vec3{Z: -1},
+				ViewDir:                math3d.Vec3Up(),
+				Rig:                    rig,
+				SampleMaterialTextures: true,
+			})
+			got := tc.img.RGBAAt(pt[0], pt[1])
+			wantR := uint8(math.Round(float64(ev.SRGB.X) * 255))
+			wantG := uint8(math.Round(float64(ev.SRGB.Y) * 255))
+			wantB := uint8(math.Round(float64(ev.SRGB.Z) * 255))
+			if absDiffU8(got.R, wantR) > 4 || absDiffU8(got.G, wantG) > 4 || absDiffU8(got.B, wantB) > 4 {
+				t.Fatalf("%s macro pixel (%d,%d): got RGBA(%d,%d,%d), want (%d,%d,%d)",
+					tc.name, pt[0], pt[1], got.R, got.G, got.B, wantR, wantG, wantB)
+			}
+		}
 	}
 }

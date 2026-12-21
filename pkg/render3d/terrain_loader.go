@@ -54,6 +54,32 @@ func TerrainMaterialFromDoc(fsys fs.FS, doc *world3d.TerrainDoc) (TerrainMateria
 			Scale:          doc.Triplanar.Scale,
 		}
 	}
+	if doc.Macro != nil {
+		mc := TerrainMacro{
+			Enabled:           doc.Macro.Enabled,
+			UVScale:           doc.Macro.UVScale,
+			StartDistance:     doc.Macro.StartDistance,
+			EndDistance:       doc.Macro.EndDistance,
+			BlendWeight:       doc.Macro.BlendWeight,
+			VariationUVScale:  doc.Macro.EffectiveVariationScale(),
+			VariationStrength: doc.Macro.VariationStrength,
+		}
+		if doc.Macro.VariationAlbedo != "" {
+			img, err := decodeTerrainImageFS(fsys, doc.Macro.VariationAlbedo)
+			if err != nil {
+				return TerrainMaterial{}, fmt.Errorf("%w: macro.variationAlbedo %q: %v", ErrInvalidTerrainMaterial, doc.Macro.VariationAlbedo, err)
+			}
+			mc.VariationAlbedoImage = img
+		}
+		if doc.Macro.VariationNormal != "" {
+			img, err := decodeTerrainImageFS(fsys, doc.Macro.VariationNormal)
+			if err != nil {
+				return TerrainMaterial{}, fmt.Errorf("%w: macro.variationNormal %q: %v", ErrInvalidTerrainMaterial, doc.Macro.VariationNormal, err)
+			}
+			mc.VariationNormalImage = img
+		}
+		mat.Macro = mc
+	}
 
 	switch {
 	case len(doc.SplatMaps) > 0:
@@ -142,6 +168,9 @@ func TerrainMaterialFromDoc(fsys fs.FS, doc *world3d.TerrainDoc) (TerrainMateria
 		layer.NormalScale = ld.EffectiveNormalScale()
 		layer.UVScale = ld.EffectiveUVScale()
 		layer.HeightBias = ld.HeightBias
+		layer.StochasticAntiTiling = ld.Stochastic
+		layer.StochasticScale = ld.StochasticScale
+		layer.MacroUVScale = ld.EffectiveMacroUVScale()
 
 		if albedoPath != "" {
 			img, err := decodeTerrainImageFS(fsys, albedoPath)

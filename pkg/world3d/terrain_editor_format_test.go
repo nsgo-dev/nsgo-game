@@ -306,3 +306,116 @@ func TestPackLayerWeightMapsAndDensityMapPNG(t *testing.T) {
 		t.Fatalf("round-tripped density At(1,2) = %v, want ~0.75", dm2.At(1, 2))
 	}
 }
+
+func TestTerrainYAMLMacroAndStochasticRoundTripAndValidation(t *testing.T) {
+	raw := []byte(`# yaml-language-server: $schema=https://nsgo.games/schemas/terrain.v1.json
+version: 1
+name: Highlands
+size: [9, 9]
+cellSize: 2
+heightScale: 24
+macro:
+  enabled: true
+  uvScale: 0.2
+  startDistance: 20
+  endDistance: 100
+  blendWeight: 0.7
+  variationScale: [2, 2]
+  variationAlbedo: textures/macro_tint.png
+  variationNormal: textures/macro_norm.png
+  variationStrength: 0.4
+layers:
+  - name: grass
+    uvScale: [16, 16]
+    stochastic: true
+    stochasticScale: 1.25
+    macroUVScale: [3, 3]
+  - name: rock
+    uvScale: [8, 8]
+`)
+
+	doc, err := world3d.ParseTerrain(raw)
+	if err != nil {
+		t.Fatalf("ParseTerrain: %v", err)
+	}
+	if doc.Macro == nil || !doc.Macro.Enabled || doc.Macro.StartDistance != 20 || doc.Macro.EndDistance != 100 {
+		t.Fatalf("parsed Macro = %+v", doc.Macro)
+	}
+	if !doc.Layers[0].Stochastic || doc.Layers[0].EffectiveStochasticScale() != 1.25 {
+		t.Fatalf("parsed Layers[0] stochastic = (%v, %v)", doc.Layers[0].Stochastic, doc.Layers[0].EffectiveStochasticScale())
+	}
+	if doc.Layers[0].EffectiveMacroUVScale() != (math3d.Vec2{X: 3, Y: 3}) {
+		t.Fatalf("parsed Layers[0] macroUVScale = %v", doc.Layers[0].EffectiveMacroUVScale())
+	}
+	if doc.Layers[1].Stochastic || doc.Layers[1].EffectiveStochasticScale() != 1 {
+		t.Fatalf("omitted stochastic defaults mismatch: %+v", doc.Layers[1])
+	}
+
+	encoded, err := world3d.EncodeTerrain(doc)
+	if err != nil {
+		t.Fatalf("EncodeTerrain: %v", err)
+	}
+	doc2, err := world3d.ParseTerrain(encoded)
+	if err != nil {
+		t.Fatalf("ParseTerrain(encoded): %v", err)
+	}
+	encoded2, err := world3d.EncodeTerrain(doc2)
+	if err != nil {
+		t.Fatalf("EncodeTerrain(doc2): %v", err)
+	}
+	if !bytes.Equal(encoded, encoded2) {
+		t.Fatalf("terrain YAML round-trip is not deterministic:\n%s\n---\n%s", encoded, encoded2)
+	}
+
+	// Reject unknown fields and out-of-range macro/stochastic values.
+	badCases := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "unknown macro field",
+			yaml: "version: 1\nmacro:\n  enabled: true\n  bogus: 1\nlayers:\n  - name: grass\n",
+			want: "bogus",
+		},
+		{
+			name: "unknown layer field",
+			yaml: "version: 1\nlayers:\n  - name: grass\n    stochasticMode: hex\n",
+			want: "stochasticMode",
+		},
+		{
+			name: "endDistance <= startDistance",
+			yaml: "version: 1\nmacro:\n  enabled: true\n  startDistance: 60\n  endDistance: 50\nlayers:\n  - name: grass\n",
+			want: "endDistance",
+		},
+		{
+			name: "blendWeight > 1",
+			yaml: "version: 1\nmacro:\n  enabled: true\n  blendWeight: 1.5\nlayers:\n  - name: grass\n",
+			want: "blendWeight",
+		},
+		{
+			name: "negative variationStrength",
+			yaml: "version: 1\nmacro:\n  enabled: true\n  variationStrength: -0.1\nlayers:\n  - name: grass\n",
+			want: "variationStrength",
+		},
+		{
+			name: "negative stochasticScale",
+			yaml: "version: 1\nlayers:\n  - name: grass\n    stochastic: true\n    stochasticScale: -1\n",
+			want: "stochasticScale",
+		},
+		{
+			name: "non-positive macroUVScale",
+			yaml: "version: 1\nlayers:\n  - name: grass\n    macroUVScale: [2, 0]\n",
+			want: "macroUVScale",
+		},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := world3d.ParseTerrain([]byte(tc.yaml)); err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.want)
+			} else if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not contain %q", err.Error(), tc.want)
+			}
+		})
+	}
+}

@@ -61,6 +61,8 @@ type TerrainDoc struct {
 	HeightBlendContrast float32 `yaml:"heightBlendContrast,omitempty" schema:"minimum=0,maximum=1"`
 	// Triplanar configures slope-driven triplanar texture projection on steep terrain faces.
 	Triplanar *TerrainTriplanarDoc `yaml:"triplanar,omitempty"`
+	// Macro configures distance-blended macro/micro detail scaling and optional macro color and normal variation textures.
+	Macro *TerrainMacroDoc `yaml:"macro,omitempty"`
 	// Layers lists 1 to 8 PBR terrain material layers in channel order (0..3 from splatMaps[0] RGBA and 4..7 from splatMaps[1] RGBA, or each driven by its own weightMap PNG).
 	Layers []TerrainLayerDoc `yaml:"layers" schema:"required,minItems=1"`
 	// Foliage lists optional procedural foliage scatter layers attached to this terrain, each with an optional grayscale density map PNG.
@@ -79,6 +81,29 @@ type TerrainTriplanarDoc struct {
 	Sharpness float32 `yaml:"sharpness,omitempty" schema:"exclusiveMinimum=0"`
 	// Scale is the world-space triplanar repeat rate (repeats per world unit); omitted or 0 defaults to 0.25.
 	Scale float32 `yaml:"scale,omitempty" schema:"exclusiveMinimum=0"`
+}
+
+// TerrainMacroDoc configures distance-blended macro/micro detail scaling and
+// optional terrain-wide macro color and normal variation textures in a [TerrainDoc].
+type TerrainMacroDoc struct {
+	// Enabled activates distance-blended macro UV sampling and optional macro variation textures.
+	Enabled bool `yaml:"enabled,omitempty"`
+	// UVScale is the default multiplier applied to each layer's uvScale to form its macro UV scale when the layer omits macroUVScale; omitted or 0 defaults to 0.25.
+	UVScale float32 `yaml:"uvScale,omitempty" schema:"exclusiveMinimum=0"`
+	// StartDistance is the camera distance in world units where macro detail begins blending in; omitted defaults to 25 when endDistance is also omitted.
+	StartDistance float32 `yaml:"startDistance,omitempty" schema:"minimum=0"`
+	// EndDistance is the camera distance in world units where macro detail reaches full blendWeight; omitted or 0 defaults to 120.
+	EndDistance float32 `yaml:"endDistance,omitempty" schema:"exclusiveMinimum=0"`
+	// BlendWeight is the maximum macro blend strength in [0, 1] at and beyond endDistance; omitted or 0 defaults to 0.65.
+	BlendWeight float32 `yaml:"blendWeight,omitempty" schema:"minimum=0,maximum=1"`
+	// VariationScale is the UV repeat multiplier [u, v] for the optional macro albedo and normal variation textures; omitted defaults to [1, 1].
+	VariationScale *[2]float32 `yaml:"variationScale,omitempty"`
+	// VariationAlbedo is an optional asset path to an sRGB macro albedo variation texture multiplied onto the terrain surface.
+	VariationAlbedo string `yaml:"variationAlbedo,omitempty"`
+	// VariationNormal is an optional asset path to a linear tangent-space macro normal variation texture perturbed onto the terrain normal.
+	VariationNormal string `yaml:"variationNormal,omitempty"`
+	// VariationStrength controls the influence of variationAlbedo and variationNormal in [0, 1]; omitted or 0 defaults to 0.5 when a variation texture is set.
+	VariationStrength float32 `yaml:"variationStrength,omitempty" schema:"minimum=0,maximum=1"`
 }
 
 // TerrainLayerDoc describes one PBR terrain material layer in a [TerrainDoc].
@@ -109,6 +134,12 @@ type TerrainLayerDoc struct {
 	UVScale *[2]float32 `yaml:"uvScale,omitempty"`
 	// HeightBias biases this layer's height map during height-based blending in [-1, 1].
 	HeightBias float32 `yaml:"heightBias,omitempty" schema:"minimum=-1,maximum=1"`
+	// Stochastic enables per-layer hex-grid stochastic anti-tiling (3-tap hash-rotated/offset sampling) to break visible texture repetition.
+	Stochastic bool `yaml:"stochastic,omitempty"`
+	// StochasticScale scales the hex-grid cell density in tiled UV space when stochastic is enabled; omitted or 0 defaults to 1.
+	StochasticScale float32 `yaml:"stochasticScale,omitempty" schema:"exclusiveMinimum=0"`
+	// MacroUVScale overrides the distance-blended macro UV tiling multiplier [u, v] for this layer; omitted uses uvScale multiplied by macro.uvScale.
+	MacroUVScale *[2]float32 `yaml:"macroUVScale,omitempty"`
 }
 
 // HasLayerWeightMaps reports whether any layer in d specifies a per-layer WeightMap path.
@@ -510,6 +541,76 @@ func (l TerrainLayerDoc) EffectiveUVScale() math3d.Vec2 {
 	return math3d.Vec2{X: l.UVScale[0], Y: l.UVScale[1]}
 }
 
+// EffectiveStochasticScale returns l.StochasticScale, defaulting to 1.0 when zero.
+func (l TerrainLayerDoc) EffectiveStochasticScale() float32 {
+	if l.StochasticScale == 0 {
+		return 1
+	}
+	return l.StochasticScale
+}
+
+// EffectiveMacroUVScale returns l.MacroUVScale when set, or the zero vector
+// (indicating that macro.uvScale * uvScale should be used).
+func (l TerrainLayerDoc) EffectiveMacroUVScale() math3d.Vec2 {
+	if l.MacroUVScale == nil {
+		return math3d.Vec2{}
+	}
+	return math3d.Vec2{X: l.MacroUVScale[0], Y: l.MacroUVScale[1]}
+}
+
+// EffectiveUVScale returns m.UVScale, defaulting to 0.25 when zero.
+func (m *TerrainMacroDoc) EffectiveUVScale() float32 {
+	if m == nil || m.UVScale == 0 {
+		return 0.25
+	}
+	return m.UVScale
+}
+
+// EffectiveDistances returns the resolved (startDistance, endDistance) pair,
+// defaulting to (25, 120) when both are zero or endDistance to 120 when zero.
+func (m *TerrainMacroDoc) EffectiveDistances() (start, end float32) {
+	if m == nil {
+		return 25, 120
+	}
+	if m.StartDistance == 0 && m.EndDistance == 0 {
+		return 25, 120
+	}
+	start = m.StartDistance
+	end = m.EndDistance
+	if end == 0 {
+		end = 120
+	}
+	return start, end
+}
+
+// EffectiveBlendWeight returns m.BlendWeight, defaulting to 0.65 when zero.
+func (m *TerrainMacroDoc) EffectiveBlendWeight() float32 {
+	if m == nil || m.BlendWeight == 0 {
+		return 0.65
+	}
+	return m.BlendWeight
+}
+
+// EffectiveVariationScale returns m.VariationScale when set, or [1, 1] when omitted.
+func (m *TerrainMacroDoc) EffectiveVariationScale() math3d.Vec2 {
+	if m == nil || m.VariationScale == nil {
+		return math3d.Vec2{X: 1, Y: 1}
+	}
+	return math3d.Vec2{X: m.VariationScale[0], Y: m.VariationScale[1]}
+}
+
+// EffectiveVariationStrength returns m.VariationStrength, defaulting to 0.5 when
+// zero and at least one variation texture path is set.
+func (m *TerrainMacroDoc) EffectiveVariationStrength() float32 {
+	if m == nil {
+		return 0
+	}
+	if m.VariationStrength == 0 && (m.VariationAlbedo != "" || m.VariationNormal != "") {
+		return 0.5
+	}
+	return m.VariationStrength
+}
+
 // EffectiveSlopeThreshold returns t.SlopeThreshold, defaulting to 0.7 when zero.
 func (t *TerrainTriplanarDoc) EffectiveSlopeThreshold() float32 {
 	if t == nil || t.SlopeThreshold == 0 {
@@ -730,6 +831,72 @@ func ValidateTerrain(doc *TerrainDoc) error {
 			}
 		}
 	}
+	if doc.Macro != nil {
+		mc := doc.Macro
+		if mc.UVScale != 0 && (!terrainFinite(mc.UVScale) || mc.UVScale <= 0) {
+			return &loaderr.Error{
+				Field:    "macro.uvScale",
+				Problem:  fmt.Sprintf("world3d: invalid macro.uvScale %v", mc.UVScale),
+				Expected: "a finite positive number",
+				Fix:      "set macro.uvScale > 0 or omit it to use 0.25",
+			}
+		}
+		if !terrainFinite(mc.StartDistance) || mc.StartDistance < 0 {
+			return &loaderr.Error{
+				Field:    "macro.startDistance",
+				Problem:  fmt.Sprintf("world3d: invalid macro.startDistance %v", mc.StartDistance),
+				Expected: "a finite non-negative number",
+				Fix:      "set macro.startDistance >= 0",
+			}
+		}
+		if mc.EndDistance != 0 && (!terrainFinite(mc.EndDistance) || mc.EndDistance <= 0) {
+			return &loaderr.Error{
+				Field:    "macro.endDistance",
+				Problem:  fmt.Sprintf("world3d: invalid macro.endDistance %v", mc.EndDistance),
+				Expected: "a finite positive number",
+				Fix:      "set macro.endDistance > 0 or omit it to use 120",
+			}
+		}
+		if mc.StartDistance > 0 || mc.EndDistance > 0 {
+			startD, endD := mc.EffectiveDistances()
+			if endD <= startD {
+				return &loaderr.Error{
+					Field:    "macro.endDistance",
+					Problem:  fmt.Sprintf("world3d: macro.endDistance %v must be greater than macro.startDistance %v", endD, startD),
+					Expected: "endDistance > startDistance",
+					Fix:      "increase macro.endDistance above macro.startDistance",
+				}
+			}
+		}
+		if !terrainFinite(mc.BlendWeight) || mc.BlendWeight < 0 || mc.BlendWeight > 1 {
+			return &loaderr.Error{
+				Field:    "macro.blendWeight",
+				Problem:  fmt.Sprintf("world3d: invalid macro.blendWeight %v", mc.BlendWeight),
+				Expected: "a finite number in [0, 1]",
+				Fix:      "set macro.blendWeight in [0, 1]",
+			}
+		}
+		if mc.VariationScale != nil {
+			for c, val := range *mc.VariationScale {
+				if !terrainFinite(val) || val <= 0 {
+					return &loaderr.Error{
+						Field:    loaderr.Path("macro", "variationScale", c),
+						Problem:  fmt.Sprintf("world3d: macro.variationScale[%d] = %v must be positive", c, val),
+						Expected: "a finite positive number",
+						Fix:      "set both macro.variationScale components to positive numbers",
+					}
+				}
+			}
+		}
+		if !terrainFinite(mc.VariationStrength) || mc.VariationStrength < 0 || mc.VariationStrength > 1 {
+			return &loaderr.Error{
+				Field:    "macro.variationStrength",
+				Problem:  fmt.Sprintf("world3d: invalid macro.variationStrength %v", mc.VariationStrength),
+				Expected: "a finite number in [0, 1]",
+				Fix:      "set macro.variationStrength in [0, 1]",
+			}
+		}
+	}
 
 	if len(doc.Layers) == 0 || len(doc.Layers) > MaxTerrainLayers {
 		return &loaderr.Error{
@@ -828,6 +995,26 @@ func ValidateTerrain(doc *TerrainDoc) error {
 				Problem:  fmt.Sprintf("world3d: layer %q heightBias = %v out of range", l.Name, l.HeightBias),
 				Expected: "a finite number in [-1, 1]",
 				Fix:      "set heightBias between -1 and 1",
+			}
+		}
+		if l.StochasticScale != 0 && (!terrainFinite(l.StochasticScale) || l.StochasticScale <= 0) {
+			return &loaderr.Error{
+				Field:    loaderr.Path("layers", i, "stochasticScale"),
+				Problem:  fmt.Sprintf("world3d: layer %q stochasticScale = %v must be positive", l.Name, l.StochasticScale),
+				Expected: "a finite positive number",
+				Fix:      "set stochasticScale > 0 or omit it to use 1",
+			}
+		}
+		if l.MacroUVScale != nil {
+			for c, val := range *l.MacroUVScale {
+				if !terrainFinite(val) || val <= 0 {
+					return &loaderr.Error{
+						Field:    loaderr.Path("layers", i, "macroUVScale", c),
+						Problem:  fmt.Sprintf("world3d: layer %q macroUVScale[%d] = %v must be positive", l.Name, c, val),
+						Expected: "a finite positive number",
+						Fix:      "set both macroUVScale components to positive numbers",
+					}
+				}
 			}
 		}
 	}
