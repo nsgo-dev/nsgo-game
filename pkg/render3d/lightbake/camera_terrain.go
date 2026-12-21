@@ -33,25 +33,49 @@ type terrainShading struct {
 	splat0, splat1 *cameraTex
 	layers         []terrainLayerTex
 	triplanarScale float32
+	// camPos and camEye are the camera's position and homogeneous eye point (see [scene3d.Camera.Eye]), from which the macro blend distance is measured as the shader's terrain_camera_distance measures it.
+	camPos math3d.Vec3
+	camEye math3d.Vec4
+	// macroAlbedo and macroNormal are the macro variation textures, nil when absent or macro blending is off, sampled at the terrain UV times macroVarScale.
+	macroAlbedo, macroNormal *cameraTex
+	macroVarScale            math3d.Vec2
 }
 
-// terrainLayerTex holds one terrain layer's textures, each nil when the layer has none, and its UV scale.
+// terrainLayerTex holds one terrain layer's textures, each nil when the layer has none, its UV and macro UV scales, and its stochastic anti-tiling cell density (0 when off).
 type terrainLayerTex struct {
 	albedo, normal, mr, height *cameraTex
-	uvScale                    math3d.Vec2
+	uvScale, macroUVScale      math3d.Vec2
+	stochastic                 float32
 }
 
-// newTerrainShading decodes m's splat maps and layer textures, sharing decoded images through cache. Splat maps are sampled bilinearly and clamped, layer textures bilinearly and repeated, as the terrain shader's samplers do.
-func newTerrainShading(m render3d.TerrainMaterial, cache map[cameraTexKey]*rgbaTexture) *terrainShading {
+// newTerrainShading decodes m's splat maps, layer textures and macro variation textures, sharing decoded images through cache, for a view from cam. Splat maps are sampled bilinearly and clamped, layer and variation textures bilinearly and repeated, as the terrain shader's samplers do.
+func newTerrainShading(m render3d.TerrainMaterial, cam *scene3d.Camera, cache map[cameraTexKey]*rgbaTexture) *terrainShading {
 	clamp := &render3d.SamplerOptions{MagFilter: gpu.FilterLinear, AddressU: gpu.AddressClampToEdge, AddressV: gpu.AddressClampToEdge}
 	ts := &terrainShading{
 		mat:            m,
 		splat0:         newCameraTex(cachedTexture(m.SplatMap0, false, cache), clamp),
 		layers:         make([]terrainLayerTex, min(len(m.Layers), render3d.MaxTerrainLayers)),
 		triplanarScale: m.Triplanar.Scale,
+		camPos:         cam.Pos,
+		camEye:         cam.Eye(),
 	}
 	if ts.triplanarScale == 0 {
 		ts.triplanarScale = render3d.DefaultTerrainTriplanarScale
+	}
+	macroMult := m.Macro.UVScale
+	if macroMult == 0 {
+		macroMult = render3d.DefaultTerrainMacroUVScale
+	}
+	if m.Macro.Enabled {
+		ts.macroAlbedo = newCameraTex(cachedTexture(m.Macro.VariationAlbedoImage, true, cache), nil)
+		ts.macroNormal = newCameraTex(cachedTexture(m.Macro.VariationNormalImage, false, cache), nil)
+		ts.macroVarScale = m.Macro.VariationUVScale
+		if ts.macroVarScale.X == 0 {
+			ts.macroVarScale.X = 1
+		}
+		if ts.macroVarScale.Y == 0 {
+			ts.macroVarScale.Y = 1
+		}
 	}
 	// The shader reads the second splat map only when there are more than four layers.
 	if len(ts.layers) > 4 {
@@ -71,12 +95,57 @@ func newTerrainShading(m render3d.TerrainMaterial, cache map[cameraTexKey]*rgbaT
 		if lt.uvScale.Y == 0 {
 			lt.uvScale.Y = 1
 		}
+		lt.macroUVScale = l.MacroUVScale
+		if lt.macroUVScale.X == 0 {
+			lt.macroUVScale.X = lt.uvScale.X * macroMult
+		}
+		if lt.macroUVScale.Y == 0 {
+			lt.macroUVScale.Y = lt.uvScale.Y * macroMult
+		}
+		if l.StochasticAntiTiling {
+			lt.stochastic = l.StochasticScale
+			if lt.stochastic == 0 {
+				lt.stochastic = render3d.DefaultTerrainStochasticScale
+			}
+		}
 	}
 	return ts
 }
 
-// sample reads the layer's textures at uv. A missing height map reads 128/255, the value the terrain shader's packed height channel holds then; other missing maps take EvaluateTerrainMaterial's defaults, which match the shader's.
+// sample reads the layer's textures at uv, blending the three stochastic anti-tiling taps when the layer enables it, as the terrain shader's samplers do.
 func (lt *terrainLayerTex) sample(uv math3d.Vec2) render3d.TerrainEvalLayerSample {
+	if lt.stochastic <= 0 {
+		return lt.sampleAt(uv)
+	}
+	var s render3d.TerrainEvalLayerSample
+	var n math3d.Vec3
+	for _, tk := range render3d.TerrainStochasticTaps(uv, lt.stochastic) {
+		t := lt.sampleAt(tk.UV)
+		w := tk.Weight
+		for c := range 3 {
+			s.AlbedoLinear[c] += t.AlbedoLinear[c] * w
+		}
+		s.RoughnessSample += t.RoughnessSample * w
+		s.MetallicSample += t.MetallicSample * w
+		s.HeightSample += t.HeightSample * w
+		// The shader un-rotates each tap's tangent-space normal by its UV rotation before blending.
+		nx, ny := tk.UnrotateNormal(t.NormalSample[0]*2-1, t.NormalSample[1]*2-1)
+		n = n.Add(math3d.Vec3{X: nx, Y: ny, Z: t.NormalSample[2]*2 - 1}.Scale(w))
+		s.HasAlbedo, s.HasMetallicRoughness, s.HasNormal, s.HasHeight = t.HasAlbedo, t.HasMetallicRoughness, t.HasNormal, t.HasHeight
+	}
+	if s.HasNormal {
+		if n.LenSq() > 1e-12 {
+			n = n.Norm()
+		} else {
+			n = math3d.Vec3{Z: 1}
+		}
+		s.NormalSample = [3]float32{n.X*0.5 + 0.5, n.Y*0.5 + 0.5, n.Z*0.5 + 0.5}
+	}
+	return s
+}
+
+// sampleAt reads the layer's textures at uv with a single tap. A missing height map reads 128/255, the value the terrain shader's packed height channel holds then; other missing maps take EvaluateTerrainMaterial's defaults, which match the shader's.
+func (lt *terrainLayerTex) sampleAt(uv math3d.Vec2) render3d.TerrainEvalLayerSample {
 	s := render3d.TerrainEvalLayerSample{HeightSample: 128.0 / 255, HasHeight: true}
 	if lt.albedo != nil {
 		c := lt.albedo.sample(uv)
@@ -134,6 +203,30 @@ func (ts *terrainShading) shade(sp *shadingPoint, hit *Hit, tri *bvhTriangle, r 
 	if triplanar {
 		in.TriplanarX, in.TriplanarY, in.TriplanarZ = tx[:n], ty[:n], tz[:n]
 	}
+	// The shader measures the macro blend distance from the camera, not from the ray's origin: the eye's distance for a perspective camera, the view depth for an orthographic one.
+	if ts.camEye.W > 0.5 {
+		in.CameraDistance = ts.camEye.XYZ().Sub(p).Len()
+	} else {
+		in.CameraDistance = max(ts.camEye.XYZ().Dot(ts.camPos.Sub(p)), 0)
+	}
+	// Macro samples only matter where the distance blends them in; elsewhere EvaluateTerrainMaterial weights them by zero.
+	var macro [render3d.MaxTerrainLayers]render3d.TerrainEvalLayerSample
+	if render3d.EvaluateTerrainMacroFactor(in.CameraDistance, ts.mat.Macro) > 0 {
+		for i := range ts.layers {
+			lt := &ts.layers[i]
+			macro[i] = lt.sample(math3d.Vec2{X: uv.X * lt.macroUVScale.X, Y: uv.Y * lt.macroUVScale.Y})
+		}
+		in.MacroSamples = macro[:n]
+	}
+	varUV := math3d.Vec2{X: uv.X * ts.macroVarScale.X, Y: uv.Y * ts.macroVarScale.Y}
+	if ts.macroAlbedo != nil {
+		c := ts.macroAlbedo.sample(varUV)
+		in.MacroVariationAlbedo, in.HasMacroVariationAlbedo = [3]float32{c.X, c.Y, c.Z}, true
+	}
+	if ts.macroNormal != nil {
+		c := ts.macroNormal.sample(varUV)
+		in.MacroVariationNormal, in.HasMacroVariationNormal = [3]float32{c.X, c.Y, c.Z}, true
+	}
 	res := render3d.EvaluateTerrainMaterial(in)
 	sp.base = math3d.Vec3{X: max(res.BaseColor.X, 0), Y: max(res.BaseColor.Y, 0), Z: max(res.BaseColor.Z, 0)}
 	sp.metallic, sp.roughness = res.Metallic, res.Roughness
@@ -142,8 +235,8 @@ func (ts *terrainShading) shade(sp *shadingPoint, hit *Hit, tri *bvhTriangle, r 
 	}
 }
 
-// cameraTerrains appends every visible, enabled terrain of built to scene at full detail, each shaded by its terrain material, and the foliage instances each draws within its draw distance of camPos. Foliage is not culled to the view, so instances outside it still cast shadows and show in reflections.
-func cameraTerrains(scene *Scene, built *scenemodel.Built, camPos math3d.Vec3, cache map[cameraTexKey]*rgbaTexture, ktx2Cache map[*scenemodel.Texture]image.Image) error {
+// cameraTerrains appends every visible, enabled terrain of built to scene at full detail, each shaded by its terrain material, and the foliage instances each draws within its draw distance of cam. Foliage is not culled to the view, so instances outside it still cast shadows and show in reflections.
+func cameraTerrains(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera, cache map[cameraTexKey]*rgbaTexture, ktx2Cache map[*scenemodel.Texture]image.Image) error {
 	for _, t := range built.TerrainList {
 		if t == nil || t.Node == nil || t.Heightmap == nil || !t.Node.EffectiveVisible() || !t.Node.EffectiveEnabled() {
 			continue
@@ -160,12 +253,12 @@ func cameraTerrains(scene *Scene, built *scenemodel.Built, camPos math3d.Vec3, c
 				Mesh:     render3d.MeshFromTerrainMesh(tm),
 				World:    world,
 				Material: mat,
-				terrain:  newTerrainShading(t.Material, cache),
+				terrain:  newTerrainShading(t.Material, cam, cache),
 			})
 		}
-		localCam := camPos
+		localCam := cam.Pos
 		if inv, ok := world.Inverse(); ok {
-			localCam = inv.TransformPoint(camPos)
+			localCam = inv.TransformPoint(cam.Pos)
 		}
 		for _, fl := range t.Foliage {
 			if fl == nil || fl.Field == nil {
