@@ -559,6 +559,18 @@ world.Root().RemoveChild(projNode)
 - **配合 `render3d.Uploader` 非阻塞上传**：设置 `RendererOptions.Uploader` 可将新出现的网格和纹理按每帧字节预算分帧流式上传，避免生成大型预制体时卡顿。`Add` 会立即返回，待 `Uploader.Step()` 完成全部必需上传后 `Handle.Ready()` 变为 `true`（未配置上传器或所需资源已常驻时立刻为 `true`）。`Handle.Err()` 返回异步上传错误；在完成前调用 `Remove` 会取消不再被其他句柄等待的在途上传。
 - **烘焙光照贴图与 KTX2 纹理**：部件带有烘焙光照贴图的动态 `Built` 与初始场景使用同一套 PBR 光照贴图管线绘制；光照贴图网格、材质与纹理归该句柄所有，`Remove` 时一并关闭。KTX2 纹理（`Texture.KTX2`）即使设置了 `RendererOptions.Uploader` 也通过 `render3d.LoadKTX2` 同步上传，因为上传器只流式处理已解码的图像。
 - **句柄安全与实时统计**：对零值、已移除、来自其他渲染器或渲染器已关闭后的 `Handle` 调用 `Remove` 均安全且幂等。`Renderer.DrawableCount()` 与 `RenderStats`（`TotalItems`、`BufferBytes`、`TextureBytes`）实时反映存活绘制对象与常驻 GPU 内存，且在没有增删对象的稳态帧中零分配。
+### 数据层
+
+场景的[数据层](scene.md#将大型场景划分为流式网格单元与数据层)在 3D 中与 `sceneformat.Build` 的行为一致。`Build` 不构建 `unloaded` 层的对象及其子对象；`loaded` 层的对象会构建，但节点被禁用，因此不绘制、不照明、不参与拾取，`BuildPhysics` 也不为它们创建刚体。编辑器专用层（`editorOnly: true`）同样不构建，除非像编辑器视口那样给 `BuildWith` 传入 `BuildOptions{EditorOnlyLayers: true}`。
+
+```go
+if err := built.SetDataLayer("destroyed", sceneformat.DataLayerActive); err != nil {
+	return err
+}
+```
+
+`Built.SetDataLayer(name, state)` 在父节点下构建该层现在允许的对象及其碰撞体，并移除被卸载的对象及其子对象，`Built` 的各列表保持文档顺序；`Built.DataLayerState(name)` 读取层的状态。加载失败时不做任何改变，并返回与 `Build` 相同的 `ObjectError`。运行中的 `Renderer` 从下一帧起绘制新加载的对象，但不包括其贴花、反射探针、地形与烟雾域。`Physics` 保留构建时的刚体：切换后请重新构建。
+
 ### 面光源
 
 版本 4 对象的 `light` 设置 `kind: area` 时，定义一个位于对象局部 XY 平面、以对象原点为中心、沿局部 `-Z` 方向单面发光的光源：

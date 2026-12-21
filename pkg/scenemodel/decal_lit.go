@@ -204,7 +204,7 @@ type sceneDecalSlot struct {
 
 // setupLitDecals packs the textures of the base Built's lit decals into the decal atlas and sets r.litDecals when there is at least one, before the scene layout is made, since the layout binds the atlas.
 func (r *Renderer) setupLitDecals(label string, retained bool) error {
-	decals := r.built.Decals
+	decals := r.decals
 	r.decalSlots = make([]sceneDecalSlot, len(decals))
 	var imgs []image.Image
 	for i, d := range decals {
@@ -370,8 +370,8 @@ func (r *Renderer) writeSceneDecals() {
 	b := r.decalUniform[:0]
 	b = append(b, make([]byte, 16)...)
 	n := 0
-	r.decalInShader = slices.Grow(r.decalInShader[:0], len(r.built.Decals))[:len(r.built.Decals)]
-	for i, d := range r.built.Decals {
+	r.decalInShader = slices.Grow(r.decalInShader[:0], len(r.decals))[:len(r.decals)]
+	for i, d := range r.decals {
 		r.decalInShader[i] = false
 		slot := &r.decalSlots[i]
 		if !slot.lit || !r.decalKeys[i].active || n == maxSceneDecals {

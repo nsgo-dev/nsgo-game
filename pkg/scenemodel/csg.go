@@ -197,6 +197,7 @@ func (b *builder) finalizeCSGColliders() {
 		b.built.CSGColliders[p.id] = tm
 		b.built.csgColliders = append(b.built.csgColliders, csgColliderSource{id: p.id, node: p.node, mesh: p.mesh, world: world})
 	}
+	b.pendingCSGColliders = nil
 }
 
 // csgObject evaluates a root CSG object (combiner or standalone primitive) at

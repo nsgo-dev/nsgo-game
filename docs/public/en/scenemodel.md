@@ -559,6 +559,18 @@ world.Root().RemoveChild(projNode)
 - **Non-blocking uploads with `render3d.Uploader`**: set `RendererOptions.Uploader` to stream newly seen meshes and textures across frames within the uploader's byte budget so spawning a large prefab does not stall a frame. `Add` returns immediately; `Handle.Ready()` becomes `true` once all required uploads finish via `Uploader.Step()` (and is already `true` immediately when no uploader is set or every resource is already resident). `Handle.Err()` reports any asynchronous upload failure, and `Remove` before completion cancels in-flight uploads that no other handle waits on.
 - **Baked lightmaps and KTX2 textures**: an added `Built` whose parts carry baked lightmaps draws them through the same PBR lightmap pipelines as the initial scene; the handle owns its lightmap meshes, materials and textures and `Remove` closes them. KTX2 textures (`Texture.KTX2`) upload synchronously through `render3d.LoadKTX2` even when `RendererOptions.Uploader` is set, since the uploader streams decoded images only.
 - **Safe handles and live stats**: `Remove` is safe and idempotent on zero, already-removed, foreign or closed-renderer handles. `Renderer.DrawableCount()` and `RenderStats` (`TotalItems`, `BufferBytes`, `TextureBytes`) reflect live drawables and resident GPU memory on every frame, with zero allocations in steady-state frames that do not add or remove objects.
+### Data layers
+
+A scene's [data layers](scene.md#partitioning-a-large-scene-into-cells-and-data-layers) work in 3D as they do in `sceneformat.Build`. `Build` leaves out the objects of `unloaded` layers with their children, and builds those of `loaded` layers with their node disabled, so they neither draw, light nor pick, and `BuildPhysics` gives them no body. It also leaves out editor-only layers (`editorOnly: true`), unless `BuildWith` gets `BuildOptions{EditorOnlyLayers: true}`, as the editor's viewport does.
+
+```go
+if err := built.SetDataLayer("destroyed", sceneformat.DataLayerActive); err != nil {
+	return err
+}
+```
+
+`Built.SetDataLayer(name, state)` builds the objects a layer now allows under their parents, with their colliders, and removes the ones it unloads with their children, keeping `Built`'s lists in document order; `Built.DataLayerState(name)` reads a layer's state. A failed load changes nothing and returns the `ObjectError` `Build` would. A running `Renderer` draws loaded objects from its next frame, except their decals, reflection probes, terrains and smoke domains. A `Physics` keeps the bodies it was built with: build it again after a switch.
+
 ### Area lights
 
 A version 4 object `light` with `kind: area` defines a one-sided emitter centered on the object's origin in its local XY plane, emitting along local `-Z`:

@@ -311,7 +311,7 @@ func (r *Renderer) hasSpatialProbes() bool {
 	if r.opts.DisableProbes || r.built == nil {
 		return false
 	}
-	return len(r.built.ReflectionProbes) > 0 || r.built.HasBakedLightProbeGrid()
+	return len(r.reflectionProbes) > 0 || r.built.HasBakedLightProbeGrid()
 }
 
 func (r *Renderer) hasMultiInstanceBatch() bool {

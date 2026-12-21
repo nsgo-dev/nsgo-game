@@ -470,6 +470,7 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 		}
 		c.restParticles = slices.Clone(c.SoftWorld.Particles)
 	}
+	b.pendingCloths = nil
 	return nil
 }
 

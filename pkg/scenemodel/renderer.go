@@ -1039,7 +1039,14 @@ type crossFadeDraw struct {
 
 // Renderer draws a Built scene's drawables, lights, shadows, reflection probes, light probe grids and environment on a gpu.Device, culled and ordered by a render3d.Queue (frustum culling, software occlusion culling when Built has occluders, LOD selection with hysteresis, opaque surfaces front to back by pipeline, material and mesh, blended ones back to front). Each frame, call PrepareScene (or Prepare with custom lights), call RecordShadows before the main render pass when any light casts shadows, and call DrawSky and Draw inside the render pass. Its GPU resources belong to the scope given to NewRenderer, or are released by Close. Use it from the engine goroutine, like the device.
 type Renderer struct {
-	built         *Built
+	built *Built
+	// decals and reflectionProbes are the base Built's Decals and ReflectionProbes when the renderer was created, which its decal and probe resources follow by index while Built.SetDataLayer adds and removes entries of the Built's own lists.
+	decals           []*Decal
+	reflectionProbes []*ReflectionProbe
+	// dataLayerHandles maps each segment of objects Built.SetDataLayer loaded to the handle the renderer added for it, the zero Handle for one already in the Built when the renderer was created; dataLayerRevision is the Built's data-layer revision they reflect.
+	dataLayerHandles  map[*dataLayerSegment]Handle
+	dataLayerRevision uint64
+
 	dev           *gpu.Device
 	pipelineCache *gpu.PipelineCache
 	// skipSky makes DrawSky draw nothing and HasSky report false, for an ImageRenderer with RenderImageOptions.TransparentBackground.
@@ -1501,6 +1508,16 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 		opts.SampleCount = 1
 	}
 	r := &Renderer{built: b, dev: dev, cx: cx, opts: opts, callerColorFormat: opts.ColorFormat, callerSampleCount: opts.SampleCount, uploader: opts.Uploader}
+	r.decals = slices.Clone(b.Decals)
+	r.reflectionProbes = slices.Clone(b.ReflectionProbes)
+	if dl := b.dataLayers; dl != nil {
+		// The base registration already draws the segments loaded before now.
+		r.dataLayerHandles = make(map[*dataLayerSegment]Handle, len(dl.segments))
+		for _, s := range dl.segments {
+			r.dataLayerHandles[s] = Handle{}
+		}
+		r.dataLayerRevision = dl.revision
+	}
 	var initErr error
 	runInScope(cx, func() {
 		// Keep a cache the game attached (render3d.AttachPipelineCache or its own), so several renderers share one cache instead of each reloading the directory and replacing the last.
@@ -1602,7 +1619,7 @@ func (r *Renderer) setup(opts RendererOptions) error {
 	if err := r.setupSceneResources(nil, label, opts); err != nil {
 		return err
 	}
-	if len(r.built.Decals) > 0 {
+	if len(r.decals) > 0 {
 		if err := r.setupDecals(opts); err != nil {
 			return err
 		}
@@ -1693,7 +1710,7 @@ func (r *Renderer) setupDecals(opts RendererOptions) error {
 		return fmt.Errorf("scenemodel: decal renderer: %w", err)
 	}
 	r.decalRenderer = decals
-	for i, d := range r.built.Decals {
+	for i, d := range r.decals {
 		if d.Texture == nil {
 			continue
 		}
@@ -1763,7 +1780,7 @@ func (r *Renderer) prepareDecalsForMask(viewMask uint32) error {
 		return nil
 	}
 	changed := !r.decalProjected
-	decals := r.built.Decals
+	decals := r.decals
 	if len(r.decalKeys) != len(decals) {
 		r.decalKeys = slices.Grow(r.decalKeys[:0], len(decals))[:len(decals)]
 		changed = true
@@ -2597,9 +2614,9 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 			return fmt.Errorf("scenemodel: ibl cubemap: %w", err)
 		}
 	}
-	if !opts.DisableProbes && len(r.built.ReflectionProbes) > 0 {
-		r.probeCubes = make([]*render3d.GPUCubemap, len(r.built.ReflectionProbes))
-		for i, rp := range r.built.ReflectionProbes {
+	if !opts.DisableProbes && len(r.reflectionProbes) > 0 {
+		r.probeCubes = make([]*render3d.GPUCubemap, len(r.reflectionProbes))
+		for i, rp := range r.reflectionProbes {
 			if rp == nil || rp.Prefiltered == nil {
 				continue
 			}
@@ -4613,6 +4630,9 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	if err := lights.Validate(); err != nil {
 		return fmt.Errorf("scenemodel: lights: %w", err)
 	}
+	if err := r.syncDataLayers(); err != nil {
+		return err
+	}
 	r.transFrameBG = nil
 	r.syncMorphMeshes(writeGPU)
 
@@ -5128,9 +5148,9 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 	}
 
 	var probeSet render3d.ReflectionProbeSet
-	if !r.opts.DisableProbes && len(r.built.ReflectionProbes) > 0 {
+	if !r.opts.DisableProbes && len(r.reflectionProbes) > 0 {
 		r.probeScratchList = r.probeScratchList[:0]
-		for i, rp := range r.built.ReflectionProbes {
+		for i, rp := range r.reflectionProbes {
 			if rp == nil || i >= len(r.probeCubes) || r.probeCubes[i] == nil {
 				continue
 			}

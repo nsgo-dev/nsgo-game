@@ -1073,6 +1073,8 @@ type Built struct {
 	seekTime time.Duration
 	// shaderParamKinds maps the ObjectDoc of each object that draws parts to the uniform parameters their custom shader materials declare, indexed by the first SetShaderParam.
 	shaderParamKinds map[*sceneformat.ObjectDoc]map[string]shaderParamKinds
+	// dataLayers holds the data-layer states of a scene that declares SceneDoc.DataLayers, or nil.
+	dataLayers *dataLayers
 }
 
 // Build builds doc's layers and objects into a 3D node tree under parent, as sceneformat.BuildNodes3D does, and gives every object that names a look its geometry and material:
@@ -1085,6 +1087,8 @@ type Built struct {
 // A node Build makes for a glTF node is named after it, and is added after the object's child objects. A node gltf.Node.IsDrawable reports false for, such as a collision-only *-colonly or *-convcolonly node, is made but draws nothing. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A scene object with ObjectDoc.Skin (a built-in primitive, a glTF model/modelMesh/modelNode without a glTF skin, or a CSG root) is baked in world space at its rest pose, weighted automatically to its named scene joint objects (subdividing capsules and cylinders along Y), keeping all primitive materials and COLOR_0 vertex colors, and recorded in Built.Skins; moving the skinned object afterwards does not move its vertices, only its joints do. Primitives with morph targets start at their glTF default weights (or the node's weights) overridden by ObjectDoc.MorphWeights, upload as per-instance render3d.GPUMorphMesh instances (static primitives without targets keep sharing cached static geometry), and can be updated at run time with Drawable.SetMorphWeights; glTF line primitives (ModeLines, ModeLineStrip, ModeLineLoop) are recorded in Built.Lines, and point primitives (ModePoints) are recorded in Built.PointClouds. A model's KHR_lights_punctual lights are used only when the object sets ModelLights: each lit glTF node Build makes adds a Light to Built.Lights on that node, with its intensity multiplied by ModelLightIntensity, its cone angles in degrees and shadows off; with ModelNode only that node's subtree adds lights, and with ModelMesh none does. Cameras on glTF nodes are added to Built.Cameras and can be selected by their model-object/node ID. A node with a skin draws its triangle primitives skinned to the nodes Build made for the skin's joints (Drawable.Skin), as glTF 2.0 places a skinned mesh: by its joints' world transforms, ignoring the mesh node's own transform, so the model draws in its bind pose until a joint node moves (Skin.ApplyPose poses them from an anim3d pose). A skin whose joints are not all under the object's node, as with ModelNode naming a part of the skeleton, is dropped and its meshes draw rigidly at their node; a ModelNode that is a joint is built as a child of the object's node with its own transform, so posing it does not move the object. A primitive's COLOR_0 values are kept on Part.VertexColors in linear RGBA, one per vertex of the part's Mesh, and Renderer multiplies the base color (including alpha for cutout and blend modes, on both rigid and skinned primitives, and when an object's material file replaces the glTF materials) by them. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs. With BuildOptions.MaterialVariants, a primitive's KHR_materials_variants mappings are kept on Part.Variants, whose materials count in Built.Materials but are not drawn, and their variants are listed in Built.Variants.
 //
 // models may be nil when no object names a model, grid map or 3D particle emitter. It must implement sceneformat.MaterialResolver when an object names a material file, ImageResolver when such a file names a texture, GridMapResolver when an object names a grid map, and Particles3DResolver when an object names a particles3d file; Assets does all five. A material file is read when Build runs: build again to see it edited.
+//
+// A scene that declares SceneDoc.DataLayers is built as sceneformat.Build builds it: an object its data layers leave unloaded is not built, with its children, an object they leave loaded is built with its node disabled (scene3d.Node.Enabled false), so it neither draws nor lights nor picks and BuildPhysics gives it no body, and Built.SetDataLayer switches a layer at run time. The objects of editor-only layers (DataLayerDoc.EditorOnly, or under such a parent layer) are not built unless BuildWith is given BuildOptions.EditorOnlyLayers.
 //
 // Build returns an error and leaves parent unchanged when doc is invalid or still instances or inherits other scene files (pass it through sceneformat.Resolve first), when parent is nil, or when a model, node, mesh, grid map, particle emitter, material or image cannot be loaded or found.
 func Build(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelResolver) (*Built, error) {
@@ -1105,7 +1109,12 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	if err != nil {
 		return nil, err
 	}
-	b := newBuilder(&Built{Nodes3D: *nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, models: models}, models)
+	var dl *dataLayers
+	if len(doc.DataLayers) > 0 {
+		dl = newDataLayers(doc, opts)
+		dl.prune(nodes)
+	}
+	b := newBuilder(&Built{Nodes3D: *nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, models: models, dataLayers: dl}, models)
 	b.physicsLayers = opts.PhysicsLayers
 	b.materialVariants = opts.MaterialVariants
 	b.initCSGIndex(doc)
@@ -1114,6 +1123,10 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 		basePath := []string{"layers", strconv.Itoa(li), "objects"}
 		var objErr error
 		sceneformat.WalkObjects(l.Objects, func(o, parentObj *sceneformat.ObjectDoc) bool {
+			if nodes.Objects[o.ID] == nil {
+				// The data layers leave the object unloaded, or it is editor-only.
+				return true
+			}
 			b.built.objectOrder = append(b.built.objectOrder, o.ID)
 			path := objectDocPath(basePath, l.Objects, o)
 			if err := b.object(o, parentObj, nodes.Objects[o.ID], l.Name, path); err != nil {
@@ -1154,7 +1167,13 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	}
 	b.linkVisibilityParents()
 	b.finalizeCSGColliders()
-	if err := b.finalizeCloths(doc); err != nil {
+	clothDoc := doc
+	if dl != nil {
+		// A cloth collides only with the objects the data layers leave active.
+		dl.syncActive(b.built)
+		clothDoc = dl.activeDoc(b.built)
+	}
+	if err := b.finalizeCloths(clothDoc); err != nil {
 		for _, moved := range layers {
 			parent.RemoveChild(moved)
 		}
@@ -1166,6 +1185,9 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	b.built.Meshes, b.built.Materials = int(b.nextMeshID), len(b.matIDs)
 	if opts.PickColliders {
 		b.built.AttachMeshColliders()
+	}
+	if dl != nil && len(dl.blueprints) > 0 {
+		dl.builder = b
 	}
 	return b.built, nil
 }
