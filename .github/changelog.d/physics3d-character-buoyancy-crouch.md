@@ -5,7 +5,7 @@
 ### Changed
 
 - `game/pkg/physics3d`: `MoveResult` now includes `SlideCollisions []SlideCollision` (making `MoveResult` non-comparable), and `NewCharacterController` initializes `UpDirection` to `(0, 1, 0)`, `FloorSnapLength` to `0.35`, and `FloorStopOnSlope`/`FloorConstantSpeed`/`SlideOnCeiling` to `true` (#4376).
-- `game/pkg/physics3d`: `NewCharacterController` leaves `Mass` at `0`, so a default character gets no fluid buoyancy, puts no weight on dynamic `GroundBody` floors, and pushes only through `PushForce`; set `Mass` to enable buoyancy, ground weight and mass-aware pushing (#4476).
+- `game/pkg/physics3d`: `NewCharacterController` leaves `Mass` at `0`, so a default character gets no fluid buoyancy, puts no weight on dynamic `GroundBody` floors, and pushes only through `PushForce`; set `Mass` to enable buoyancy, ground weight and mass-aware pushing (#4476, #4491).
 
 ### Fixed
 
