@@ -245,3 +245,59 @@ func TestApplyDeliveriesMovesMiniProgramSubpackagesInTheReleaseCopy(t *testing.T
 		}
 	}
 }
+
+// TestFilterResourcesMatchesTheMiniGameReleasePlan predicts a mini game release's packages the way an outside tool would, with MeasureDir, the exported FilterResources and LayoutWithOptions, and checks the result against the delivery report the release plan computes for the same preset, include/exclude filter and pruned assets.
+func TestFilterResourcesMatchesTheMiniGameReleasePlan(t *testing.T) {
+	dir := writeMiniGameProject(t)
+	writeTree(t, dir, map[string]string{
+		"resources/boot/notes.txt":    "notes",
+		"resources/level1/debug.png":  "debug-only",
+		"resources/level1/unused.png": "unused",
+		"resources/icon.png":          "icon",
+		"resources/readme.txt":        "readme",
+	})
+	preset := miniGamePreset("minigame_wechat")
+	preset.Include = []string{"resources/**/*.png", "resources/**/*.tmj", "resources/**/*.ogg"}
+	preset.Exclude = []string{"resources/level1/debug.png"}
+	opts := Options{PruneUnused: true, Keep: []string{"resources/boot/**", "resources/level1/map.tmj", "resources/level1/tiles.png", "resources/level1/debug.png", "resources/music/**", "resources/*"}}
+	plan, err := Build(dir, opts, Settings{Targets: []string{"minigame_wechat"}, Presets: []project.Preset{preset}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(plan.PrunedAssets, []string{"resources/level1/unused.png"}) {
+		t.Fatalf("PrunedAssets = %v, want [resources/level1/unused.png]", plan.PrunedAssets)
+	}
+	if len(plan.Deliveries) != 1 {
+		t.Fatalf("Deliveries = %+v, want one", plan.Deliveries)
+	}
+
+	groups, loose, err := toolingassets.MeasureDir(filepath.Join(dir, "resources"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fg, fl := toolingassets.FilterResources(groups, loose, preset, plan.PrunedAssets)
+	predicted, err := toolingassets.LayoutWithOptions(toolingassets.LayoutOptions{Platform: "minigame_wechat", Delivery: preset.Delivery, Groups: fg, MainExtras: fl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(predicted, plan.Deliveries[0].Report) {
+		t.Fatalf("predicted report = %+v, release plan report = %+v", predicted, plan.Deliveries[0].Report)
+	}
+
+	var shipped []string
+	for _, f := range predicted.Main.Files {
+		shipped = append(shipped, f.Path)
+	}
+	for _, p := range predicted.Subpackages {
+		for _, f := range p.Files {
+			shipped = append(shipped, p.Name+":"+f.Path)
+		}
+	}
+	for _, f := range predicted.Remote {
+		shipped = append(shipped, "remote:"+f.Path)
+	}
+	want := []string{"boot/logo.png", "icon.png", "chapter1:level1/map.tmj", "chapter1:level1/tiles.png", "remote:music/theme.ogg"}
+	if !reflect.DeepEqual(shipped, want) {
+		t.Fatalf("shipped files = %v, want %v", shipped, want)
+	}
+}

@@ -982,7 +982,7 @@ type AssetDelivery struct {
 	Caps *AssetCaps `yaml:"caps,omitempty"`
 }
 
-// AssetCaps are the package size limits of one export preset, in bytes; 0 leaves a limit unset. In YAML each field accepts either an integer byte count or a byte-size string such as 4MiB, 30MiB, 512KiB, 4MB or 1024B.
+// AssetCaps are the package size limits of one export preset, in bytes; 0 leaves a limit unset. In YAML each field accepts either an integer byte count or a byte-size string such as 4MiB, 30MiB, 512KiB, 4MB or 1024B, as ParseByteSize parses it.
 type AssetCaps struct {
 	// Main is the largest size of the main package in bytes.
 	Main int64 `yaml:"main,omitempty" schema:"minimum=0"`
@@ -1040,27 +1040,39 @@ func (c *AssetCaps) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
+// ParseByteSize parses one delivery.caps value written as text and accepts exactly what nsgo.yaml accepts for caps.main and caps.total: a non-negative YAML integer byte count, or a non-negative decimal integer followed by B, KiB, MiB, GiB, KB, MB or GB, such as 4MiB, 512KiB or 4MB. Surrounding whitespace is ignored. An empty value or YAML null (~, null) yields 0, which leaves a cap unset, as it does in YAML. AssetCaps.UnmarshalYAML decodes each cap with the same code, so a tool that reads sizes with ParseByteSize agrees with game release.
+func ParseByteSize(s string) (int64, error) {
+	n, err := decodeCapBytes(&yaml.Node{Kind: yaml.ScalarNode, Value: strings.TrimSpace(s)})
+	if err != nil {
+		return 0, err
+	}
+	if n < 0 {
+		return 0, fmt.Errorf("byte size %q must be non-negative", s)
+	}
+	return n, nil
+}
+
+// decodeCapBytes decodes one caps scalar by its YAML tag; a node without a tag, as ParseByteSize builds, resolves it the way the YAML parser resolves a plain scalar. The caller refuses negative results.
 func decodeCapBytes(n *yaml.Node) (int64, error) {
 	if n.Kind != yaml.ScalarNode {
 		return 0, fmt.Errorf("must be an integer byte count or byte-size string such as 4MiB")
 	}
-	if n.Tag == "!!null" {
+	switch n.ShortTag() {
+	case "!!null":
 		return 0, nil
-	}
-	if n.Tag == "!!int" {
+	case "!!int":
 		var v int64
 		if err := n.Decode(&v); err != nil {
 			return 0, err
 		}
 		return v, nil
-	}
-	if n.Tag == "!!str" {
-		return parseByteSize(n.Value)
+	case "!!str":
+		return parseUnitByteSize(n.Value)
 	}
 	return 0, fmt.Errorf("invalid byte size %q; use integer bytes or a unit such as 4MiB", n.Value)
 }
 
-func parseByteSize(raw string) (int64, error) {
+func parseUnitByteSize(raw string) (int64, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return 0, fmt.Errorf("empty byte size")

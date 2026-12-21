@@ -143,3 +143,31 @@ func TestApplyLayoutLeavesNSGosMiniGameLayout(t *testing.T) {
 		t.Fatalf("remote files = %+v", got.Remote)
 	}
 }
+
+func TestFilterResourcesAppliesPresetFilterAndPruned(t *testing.T) {
+	groups := []Group{
+		{Name: "boot", Files: []File{{Path: "boot/logo.png", Bytes: 1}, {Path: "boot/notes.txt", Bytes: 2}}},
+		{Name: "debug", Files: []File{{Path: "debug/overlay.png", Bytes: 3}}},
+		{Name: "level1", Files: []File{{Path: "level1/map.tmj", Bytes: 4}, {Path: "level1/old.png", Bytes: 5}}},
+	}
+	loose := []File{{Path: "icon.png", Bytes: 6}, {Path: "readme.txt", Bytes: 7}}
+	preset := project.Preset{Include: []string{"resources/**/*.png", "resources/**/*.tmj"}, Exclude: []string{"resources/debug/**"}}
+
+	gotGroups, gotLoose := FilterResources(groups, loose, preset, []string{"resources/level1/old.png"})
+	wantGroups := []Group{
+		{Name: "boot", Files: []File{{Path: "boot/logo.png", Bytes: 1}}},
+		{Name: "level1", Files: []File{{Path: "level1/map.tmj", Bytes: 4}}},
+	}
+	wantLoose := []File{{Path: "icon.png", Bytes: 6}}
+	if !reflect.DeepEqual(gotGroups, wantGroups) || !reflect.DeepEqual(gotLoose, wantLoose) {
+		t.Fatalf("FilterResources = %+v, %+v, want %+v, %+v", gotGroups, gotLoose, wantGroups, wantLoose)
+	}
+	if len(groups[0].Files) != 2 || len(groups) != 3 || len(loose) != 2 {
+		t.Fatalf("FilterResources modified its inputs: %+v, %+v", groups, loose)
+	}
+
+	sameGroups, sameLoose := FilterResources(groups, loose, project.Preset{}, nil)
+	if !reflect.DeepEqual(sameGroups, groups) || !reflect.DeepEqual(sameLoose, loose) {
+		t.Fatalf("FilterResources without a filter = %+v, %+v, want the inputs", sameGroups, sameLoose)
+	}
+}
