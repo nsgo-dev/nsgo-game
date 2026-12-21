@@ -182,9 +182,11 @@ func TestDecodeWAVRejectsInvalidInput(t *testing.T) {
 	if _, err := audioconv.DecodeWAV(bytes.NewReader([]byte("not a wav file at all"))); err == nil {
 		t.Fatal("expected error for non-WAV input")
 	}
-	badCh := buildRawWAV(1, 6, 44100, 16, make([]byte, 12), false, nil)
-	if _, err := audioconv.DecodeWAV(bytes.NewReader(badCh)); err == nil {
-		t.Fatal("expected error for 6-channel WAV")
+	for _, channels := range []uint16{0, audioconv.MaxChannels + 1} {
+		badCh := buildRawWAV(1, channels, 44100, 16, make([]byte, 2*int(max(channels, 1))), false, nil)
+		if _, err := audioconv.DecodeWAV(bytes.NewReader(badCh)); err == nil {
+			t.Fatalf("expected error for %d-channel WAV", channels)
+		}
 	}
 }
 
