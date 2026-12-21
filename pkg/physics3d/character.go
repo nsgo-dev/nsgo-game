@@ -14,7 +14,7 @@ const (
 	defaultStepHeight      = 0.35
 	defaultFloorSnapLength = 0.35
 	defaultCharacterMass   = 70
-	ceilingNormalY         = -0.7
+	ceilingNormalDot       = -0.7
 	contactSkin            = 1e-4
 	resizeClearanceEps     = 1e-3
 	crushDepthEps          = 1e-3
@@ -33,8 +33,8 @@ const (
 	// This is the default zero value.
 	PlatformLeaveAddVelocity PlatformOnLeave = iota
 	// PlatformLeaveAddUpwardVelocity adds the ground velocity when leaving a
-	// moving ground body, clamping any downward (negative Y) component to zero
-	// so jumping or stepping off a descending platform is not pulled downward.
+	// moving ground body, clamping any downward (along -UpDirection) component to
+	// zero so jumping or stepping off a descending platform is not pulled downward.
 	PlatformLeaveAddUpwardVelocity
 	// PlatformLeaveDoNothing drops the platform's velocity upon leaving.
 	PlatformLeaveDoNothing
@@ -73,7 +73,8 @@ type CharacterController struct {
 	// Mass is the character's mass in kilograms, used for fluid buoyancy,
 	// mass-aware dynamic wall pushing, and downward weight on dynamic GroundBody
 	// floors. NewCharacterController initializes it to 70. Values <= 0 disable
-	// buoyancy acceleration and downward floor load.
+	// buoyancy acceleration, downward floor load, and MaxPushForce-only pushing
+	// (while legacy PushForce > 0 still pushes as a kinematic infinite-mass pusher).
 	Mass float32
 	// UpDirection defines the upward unit direction for capsule orientation,
 	// floor/wall/ceiling classification, jumping, and floor snapping.
@@ -155,22 +156,24 @@ type CharacterController struct {
 	//
 	// The controller is not a body in the World, so dynamic bodies do not collide with it on their own; to let them, add a kinematic body that follows Pos and set IgnoreBodyID to its ID (#546).
 	PushForce float32
-	// MaxPushForce caps the horizontal force in newtons applied to dynamic bodies walked into. When positive (with PushForce == 0), it enables mass- and velocity-aware contact-point pushing up to MaxPushForce newtons; when both PushForce and MaxPushForce are positive, min(PushForce, MaxPushForce) is used.
+	// MaxPushForce caps the horizontal force in newtons applied to dynamic bodies walked into. When positive (with PushForce == 0 and Mass > 0), it enables mass- and velocity-aware contact-point pushing up to MaxPushForce newtons; when both PushForce and MaxPushForce are positive, min(PushForce, MaxPushForce) is used.
 	MaxPushForce float32
 	// GravityScale multiplies the effective gravity applied during Move.
 	// NewCharacterController initializes it to 1; on a zero-initialized
 	// CharacterController literal it defaults to 1 unless SetGravityScale(0) is called.
 	GravityScale float32
 
-	gravityScaleSet bool
-	pushes          []characterPush
-	slideCols       []SlideCollision
-	lastWorld       *World
-	groundBodyPos   Vec3
-	groundBodyRot   Quat
-	hasGroundPose   bool
-	airCarryVel     Vec3
-	kinematicPoses  map[int]kinematicPose
+	gravityScaleSet    bool
+	pushes             []characterPush
+	slideCols          []SlideCollision
+	lastWorld          *World
+	groundBodyPos      Vec3
+	groundBodyRot      Quat
+	hasGroundPose      bool
+	lastGroundPointVel Vec3
+	hasGroundPointVel  bool
+	airCarryVel        Vec3
+	kinematicPoses     map[int]kinematicPose
 }
 
 type kinematicPose struct {
@@ -219,10 +222,18 @@ func (c *CharacterController) effectiveMask() LayerMask {
 }
 
 func (c *CharacterController) effectiveUp() Vec3 {
-	if !isFiniteVec3(c.UpDirection) || c.UpDirection.LenSq() <= 1e-12 {
+	if !isFiniteVec3(c.UpDirection) {
 		return Vec3{Y: 1}
 	}
-	return c.UpDirection.Norm()
+	lenSq := c.UpDirection.LenSq()
+	if !isFinite32(lenSq) || lenSq <= 1e-12 {
+		return Vec3{Y: 1}
+	}
+	u := c.UpDirection.Norm()
+	if !isFiniteVec3(u) || u.LenSq() <= 0.5 {
+		return Vec3{Y: 1}
+	}
+	return u
 }
 
 func (c *CharacterController) effectiveMass() float32 {
@@ -252,6 +263,9 @@ func (c *CharacterController) effectiveMaxPushForce() float32 {
 		return min(pf, mpf)
 	}
 	if mpf > 0 {
+		if c.effectiveMass() <= 0 {
+			return 0
+		}
 		return mpf
 	}
 	return pf
@@ -316,14 +330,24 @@ func (c *CharacterController) CanResize(world *World, radius, height float32) bo
 	if c == nil || !isFinite32(radius) || !isFinite32(height) || radius <= 0 || height <= 0 || !isFiniteVec3(c.Pos) {
 		return false
 	}
-	if height < 2*radius {
-		height = 2 * radius
+	minHeight := radius * 2
+	if !isFinite32(minHeight) {
+		return false
+	}
+	if height < minHeight {
+		height = minHeight
+	}
+	if !isFinite32(height) {
+		return false
+	}
+	cand := c.capsuleAtWithSize(c.Pos, radius, height, c.effectiveUp())
+	if !isFiniteVec3(cand.A) || !isFiniteVec3(cand.B) {
+		return false
 	}
 	if world == nil {
 		return true
 	}
 	world.bp.syncDynamicBodies(world, nil)
-	cand := c.capsuleAtWithSize(c.Pos, radius, height, c.effectiveUp())
 	ct, _, hit := c.deepestOverlapCapsuleIgnoring(world, cand, nil)
 	return !hit || ct.Depth <= resizeClearanceEps
 }
@@ -335,8 +359,9 @@ func (c *CharacterController) TryResize(world *World, radius, height float32) bo
 	if !c.CanResize(world, radius, height) {
 		return false
 	}
-	if height < 2*radius {
-		height = 2 * radius
+	minHeight := radius * 2
+	if height < minHeight {
+		height = minHeight
 	}
 	c.Radius = radius
 	c.Height = height
@@ -444,6 +469,8 @@ func (c *CharacterController) Move(world *World, wishMove Vec3, dt time.Duration
 	if c.lastWorld != world {
 		c.lastWorld = world
 		c.hasGroundPose = false
+		c.hasGroundPointVel = false
+		c.lastGroundPointVel = Vec3{}
 		c.kinematicPoses = nil
 	}
 
@@ -465,10 +492,15 @@ func (c *CharacterController) Move(world *World, wishMove Vec3, dt time.Duration
 	hadPrevGroundPose := c.hasGroundPose
 	prevGroundPos := c.groundBodyPos
 	prevGroundRot := c.groundBodyRot
+	hadPrevGroundPointVel := wasGrounded && c.hasGroundPointVel
+	prevGroundPointVel := c.lastGroundPointVel
 	if prevGroundBody != nil && !c.bodyInWorld(world, prevGroundBody) {
 		prevGroundBody = nil
 		hadPrevGroundPose = false
+		hadPrevGroundPointVel = false
 		c.hasGroundPose = false
+		c.hasGroundPointVel = false
+		c.lastGroundPointVel = Vec3{}
 	}
 
 	c.OnWall = false
@@ -714,7 +746,7 @@ func (c *CharacterController) Move(world *World, wishMove Vec3, dt time.Duration
 				Remainder: rem.Sub(moved),
 			}, 0)
 			hitUp := hit.normal.Dot(up)
-			if hitUp <= ceilingNormalY {
+			if hitUp <= ceilingNormalDot {
 				c.OnCeiling = true
 			} else {
 				c.OnWall = true
@@ -725,10 +757,16 @@ func (c *CharacterController) Move(world *World, wishMove Vec3, dt time.Duration
 				}
 				break
 			}
-			oldVelTan := tangential(c.Vel, up)
-			c.Vel = projectOnPlane(c.Vel, hit.normal)
-			newVelTan := tangential(c.Vel, up)
-			c.airCarryVel = c.airCarryVel.Add(newVelTan.Sub(oldVelTan))
+			curUp := c.Vel.Dot(up)
+			if c.Vel.Dot(hit.normal) < 0 {
+				c.Vel = projectOnPlane(c.Vel, hit.normal)
+			}
+			if curUp > 0 || c.airCarryVel.LenSq() > 1e-12 {
+				carryVel := c.airCarryVel.Add(up.Scale(curUp))
+				if carryVel.Dot(hit.normal) < 0 {
+					c.airCarryVel = tangential(projectOnPlane(carryVel, hit.normal), up)
+				}
+			}
 			leftover := rem.Sub(moved)
 			rem = projectOnPlane(leftover, hit.normal)
 			if rem.Dot(up) <= 1e-7 && tangential(rem, up).LenSq() <= 1e-12 {
@@ -873,9 +911,9 @@ func (c *CharacterController) Move(world *World, wishMove Vec3, dt time.Duration
 	}
 
 	// Apply mass- and velocity-aware contact-point push impulses onto dynamic
-	// bodies walked into, and downward weight onto any dynamic supporting floor.
+	// bodies walked into, and coupled downward weight onto any dynamic supporting floor.
 	c.applyWallPushes(preSlideVel, dtSec)
-	c.applyGroundWeight(netAccel, groundPoint, hasGroundPoint, dtSec)
+	c.applyGroundWeight(netAccel, groundPoint, hasGroundPoint, prevGroundBody, hadPrevGroundPointVel, prevGroundPointVel, dtSec)
 	clear(c.pushes)
 	c.pushes = c.pushes[:0]
 
@@ -964,30 +1002,61 @@ func (c *CharacterController) applyWallPushes(charVel Vec3, dtSec float32) {
 	}
 }
 
-func (c *CharacterController) applyGroundWeight(netAccel, groundPoint Vec3, hasGroundPoint bool, dtSec float32) {
+func (c *CharacterController) applyGroundWeight(netAccel, groundPoint Vec3, hasGroundPoint bool, prevGroundBody *Body, hadPrevGroundPointVel bool, prevGroundPointVel Vec3, dtSec float32) {
 	b := c.GroundBody
 	if !c.Grounded || b == nil || b.Static || b.Kinematic || !isFinite32(b.InvMass) || b.InvMass <= 0 || b.IsTrigger {
-		return
-	}
-	m := c.effectiveMass()
-	if m <= 0 {
-		return
-	}
-	if !isFiniteVec3(c.GroundNormal) || c.GroundNormal.LenSq() <= 1e-12 {
-		return
-	}
-	downMag := -netAccel.Dot(c.GroundNormal)
-	if !isFinite32(downMag) || downMag <= 0 {
+		c.hasGroundPointVel = false
+		c.lastGroundPointVel = Vec3{}
 		return
 	}
 	pt := c.Pos
 	if hasGroundPoint && isFiniteVec3(groundPoint) {
 		pt = groundPoint
 	}
-	impulse := c.GroundNormal.Neg().Scale(m * downMag * dtSec)
-	if isFiniteVec3(impulse) {
-		b.ApplyImpulseAtPoint(impulse, pt)
+	r := pt.Sub(b.WorldCenterOfMass())
+	m := c.effectiveMass()
+	if m <= 0 || !isFiniteVec3(c.GroundNormal) || c.GroundNormal.LenSq() <= 1e-12 {
+		c.lastGroundPointVel = pointVel(b, r)
+		c.hasGroundPointVel = true
+		return
 	}
+	downMag := -netAccel.Dot(c.GroundNormal)
+	if !isFinite32(downMag) || downMag <= 0 {
+		c.lastGroundPointVel = pointVel(b, r)
+		c.hasGroundPointVel = true
+		return
+	}
+	downDir := c.GroundNormal.Neg()
+	curDownVel := pointVel(b, r).Dot(downDir)
+	prevDownVel := float32(0)
+	if hadPrevGroundPointVel && prevGroundBody == b {
+		prevDownVel = prevGroundPointVel.Dot(downDir)
+	}
+	relDownVel := prevDownVel + float32(downMag*dtSec) - curDownVel
+	if isFinite32(relDownVel) && relDownVel > 0 {
+		kBody := b.InvMass
+		if !b.LockRotation {
+			rCrossN := r.Cross(downDir)
+			invI := b.WorldInvInertiaTensor()
+			angTerm := invI.MulVec(rCrossN).Cross(r).Dot(downDir)
+			if isFinite32(angTerm) && angTerm > 0 {
+				kBody += angTerm
+			}
+		}
+		kTotal := kBody + float32(c.effectiveInvMass())
+		if isFinite32(kTotal) && kTotal > 1e-12 {
+			maxWeightImpulse := float32(m*downMag) * dtSec
+			j := min(maxWeightImpulse, relDownVel/kTotal)
+			if isFinite32(j) && j > 0 {
+				impulse := downDir.Scale(j)
+				if isFiniteVec3(impulse) {
+					b.ApplyImpulseAtPoint(impulse, pt)
+				}
+			}
+		}
+	}
+	c.lastGroundPointVel = pointVel(b, r)
+	c.hasGroundPointVel = true
 }
 
 type slideResult struct {
@@ -1045,7 +1114,7 @@ func (c *CharacterController) slideHorizontal(world *World, startPos, disp, up V
 				res.pos = candPos.Add(n.Scale(contact.Depth + contactSkin))
 				res.hitGround = true
 				rem = projectOnPlane(rem, n)
-			} else if nUp <= ceilingNormalY {
+			} else if nUp <= ceilingNormalDot {
 				res.pos = candPos.Add(n.Scale(contact.Depth + contactSkin))
 				res.hitCeiling = true
 				if c.SlideOnCeiling {
@@ -1132,7 +1201,7 @@ func (c *CharacterController) tryStepUp(world *World, startPos, horizDisp Vec3, 
 	}
 
 	if _, overlap := c.deepestOverlap(world, landPos); overlap {
-		landPos = c.depenetrate(world, landPos, minGroundDot)
+		landPos = c.depenetrate(world, landPos)
 		if _, still := c.deepestOverlap(world, landPos); still {
 			return Vec3{}, Vec3{}, nil, Vec3{}, false
 		}
@@ -1289,7 +1358,7 @@ func (c *CharacterController) slideVertical(world *World, disp Vec3, dtSec float
 			}
 			return hit.point, true
 		}
-		if normUp <= ceilingNormalY {
+		if normUp <= ceilingNormalDot {
 			c.OnCeiling = true
 		} else {
 			c.OnWall = true
@@ -1740,13 +1809,12 @@ func (c *CharacterController) collectOverlaps(world *World, pos, up Vec3, skipWa
 	return out
 }
 
-func (c *CharacterController) depenetrate(world *World, pos Vec3, minGroundY float32) Vec3 {
+func (c *CharacterController) depenetrate(world *World, pos Vec3) Vec3 {
 	for iter := 0; iter < 4; iter++ {
 		ct, ok := c.deepestOverlap(world, pos)
 		if !ok || ct.Depth <= 1e-6 {
 			break
 		}
-		_ = minGroundY
 		pos = pos.Add(ct.Normal.Scale(ct.Depth + contactSkin))
 	}
 	return pos
@@ -1859,7 +1927,7 @@ func (c *CharacterController) depenetrateHorizontalIgnoring(world *World, pos, u
 		}
 		n := ct.Normal
 		nUp := n.Dot(up)
-		if nUp >= minGroundDot || nUp <= ceilingNormalY {
+		if nUp >= minGroundDot || nUp <= ceilingNormalDot {
 			pos = pos.Add(n.Scale(ct.Depth + contactSkin))
 		} else {
 			wallN := tangential(n, up).Norm()
@@ -1999,7 +2067,7 @@ func (c *CharacterController) applyCarryDisplacement(world *World, groundBody *B
 				Normal: vh.normal,
 			}, 0)
 			vUp := vh.normal.Dot(up)
-			if vUp <= ceilingNormalY {
+			if vUp <= ceilingNormalDot {
 				c.OnCeiling = true
 			} else if vUp < minGroundDot {
 				c.OnWall = true
@@ -2101,7 +2169,7 @@ func (c *CharacterController) resolveKinematicIntrusions(world *World, skipBody 
 				Depth:  ct.Depth,
 			}, 0)
 			ctUp := ct.Normal.Dot(up)
-			if ctUp <= ceilingNormalY {
+			if ctUp <= ceilingNormalDot {
 				c.OnCeiling = true
 			} else if ctUp < minGroundDot {
 				c.OnWall = true
@@ -2118,7 +2186,7 @@ func (c *CharacterController) resolveKinematicIntrusions(world *World, skipBody 
 					Normal: hit.normal,
 				}, 0)
 				hitUp := hit.normal.Dot(up)
-				if hitUp <= ceilingNormalY {
+				if hitUp <= ceilingNormalDot {
 					c.OnCeiling = true
 				} else if hitUp < minGroundDot {
 					c.OnWall = true

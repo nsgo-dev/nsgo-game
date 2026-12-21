@@ -1352,3 +1352,393 @@ func TestCharacterControllerSlopeCeilingOptionsAndSlideCollisions(t *testing.T) 
 		}
 	})
 }
+
+type singleBlockVoxelGrid struct {
+	bx, by, bz int
+}
+
+func (g singleBlockVoxelGrid) VoxelSize() float32 { return 1.0 }
+func (g singleBlockVoxelGrid) IsSolid(x, y, z int) bool {
+	return x == g.bx && y == g.by && z == g.bz
+}
+
+func TestCharacterControllerReviewRegressions(t *testing.T) {
+	t.Run("UnsupportedLightFallingBoxNoRunaway", func(t *testing.T) {
+		for _, stepFirst := range []bool{false, true} {
+			w := physics3d.NewWorld()
+			boxDef := physics3d.NewDynamicBody(
+				physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1.5, Y: 0.25, Z: 1.5}}),
+				physics3d.Vec3{Y: 10.0},
+				1.0, // very light 1 kg box, unsupported in air
+			)
+			boxDef.LinearDamping = 0
+			boxDef.AngularDamping = 0
+			box := w.AddBody(boxDef)
+
+			cc := physics3d.NewCharacterController(physics3d.Vec3{Y: 10.25}, 0.3, 1.8)
+			cc.Mass = 70
+			for range 60 {
+				if stepFirst {
+					w.Step(step60)
+					cc.Move(w, physics3d.Vec3{}, step60)
+				} else {
+					cc.Move(w, physics3d.Vec3{}, step60)
+					w.Step(step60)
+				}
+			}
+			// Under -9.81 m/s^2 for 1 s, free-fall speed is ~9.81 m/s; coupled floor weight
+			// must not pump runaway velocity into the light unsupported box.
+			if math.IsNaN(float64(box.Vel.Y)) || math.IsInf(float64(box.Vel.Y), 0) {
+				t.Fatalf("stepFirst=%v: non-finite box Vel=%v", stepFirst, box.Vel)
+			}
+			if box.Vel.Y < -12.0 || box.Vel.Y > -8.0 {
+				t.Fatalf("stepFirst=%v: 1 kg free-falling box Vel.Y=%v after 1s, want near -9.81 (no runaway)", stepFirst, box.Vel.Y)
+			}
+		}
+	})
+
+	t.Run("Light2kgSeesawNoExplosion", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		anchor := w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.2, Y: 0.2, Z: 0.2}}),
+			physics3d.Vec3{Y: 3.0},
+		))
+		plankDef := physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 2.5, Y: 0.1, Z: 0.6}}),
+			physics3d.Vec3{Y: 3.0},
+			2.0, // very light 2 kg seesaw under 70 kg character
+		)
+		plankDef.AllowSleep = false
+		plank := w.AddBody(plankDef)
+		w.IgnoreCollision(anchor, plank)
+		hinge := physics3d.NewHingeJoint(anchor, plank, physics3d.Vec3{}, physics3d.Vec3{}, physics3d.Vec3{Z: 1})
+		w.AddJoint(hinge)
+
+		cc := physics3d.NewCharacterController(physics3d.Vec3{X: 1.8, Y: 3.1, Z: 0}, 0.3, 1.8)
+		cc.Mass = 70
+		maxAbsOmega := float32(0)
+		for range 60 {
+			cc.Move(w, physics3d.Vec3{}, step60)
+			w.Step(step60)
+			if math.IsNaN(float64(plank.AngVel.Z)) || math.IsInf(float64(plank.AngVel.Z), 0) {
+				t.Fatalf("non-finite plank AngVel=%v", plank.AngVel)
+			}
+			if av := float32(math.Abs(float64(plank.AngVel.Z))); av > maxAbsOmega {
+				maxAbsOmega = av
+			}
+		}
+		if hinge.Angle() >= -0.2 {
+			t.Fatalf("expected 2 kg seesaw to tilt downward under 70 kg character, angle=%v", hinge.Angle())
+		}
+		// Maximum gravity-driven tip speed at r=1.8 m over 1 s is bounded (~g/r ~ 5.5 rad/s).
+		if maxAbsOmega > 15.0 {
+			t.Fatalf("light 2 kg seesaw exploded with max |AngVel.Z|=%v rad/s", maxAbsOmega)
+		}
+	})
+
+	t.Run("SlideOnCeilingDoesNotBakeCancelledWishIntoAirCarry", func(t *testing.T) {
+		run := func(hitTickWishX float32) float32 {
+			w := physics3d.NewWorld()
+			w.AddBody(physics3d.NewStaticBody(
+				physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -10, Y: -1, Z: -5}, physics3d.Vec3{X: 10, Y: 0, Z: 5})),
+				physics3d.Vec3{},
+			))
+			// 30-degree sloped ceiling whose underside normal is (+0.5, -0.866, 0).
+			// Place the capsule top right below it so tick 0 hits immediately in Phase 2.
+			ceil := physics3d.NewStaticBody(
+				physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 6, Y: 0.2, Z: 4}}),
+				physics3d.Vec3{X: 0, Y: 2.08, Z: 0},
+			)
+			ceil.Rot = physics3d.QuatFromAxisAngle(physics3d.Vec3{Z: 1}, float32(30*math.Pi/180))
+			w.AddBody(ceil)
+
+			cc := physics3d.NewCharacterController(physics3d.Vec3{Y: 0}, 0.3, 1.8)
+			cc.SlideOnCeiling = true
+			cc.Move(w, physics3d.Vec3{}, step60)
+
+			// Jump tick with horizontal wish into the sloped ceiling.
+			res0 := cc.Move(w, physics3d.Vec3{X: hitTickWishX, Y: 1.5}, step60)
+			if !res0.OnCeiling {
+				t.Fatalf("wishX=%v: expected ceiling contact on jump tick (Pos=%v)", hitTickWishX, res0.Pos)
+			}
+			// Release horizontal input on the next tick: Vel.X must reflect only upward-jump
+			// deflection, not cancelled wishMove.X.
+			cc.Move(w, physics3d.Vec3{}, step60)
+			return cc.Vel.X
+		}
+
+		vxFromZero := run(0)
+		vxFromNeg10 := run(-10)
+		vxFromNeg20 := run(-20)
+		if !approx(vxFromNeg10, vxFromZero, 0.05) || !approx(vxFromNeg20, vxFromZero, 0.05) {
+			t.Fatalf("cancelled horizontal wishMove leaked into airCarryVel: wish=0 -> vx=%v, wish=-10 -> vx=%v, wish=-20 -> vx=%v",
+				vxFromZero, vxFromNeg10, vxFromNeg20)
+		}
+		if vxFromNeg20 > 1.0 {
+			t.Fatalf("airborne ceiling drift too large (%v) for jump Y=1.5", vxFromNeg20)
+		}
+
+		// Moving away from the sloped ceiling plane (Vel.Dot(normal) > 0) must not be pulled back.
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -10, Y: -1, Z: -5}, physics3d.Vec3{X: 10, Y: 0, Z: 5})),
+			physics3d.Vec3{},
+		))
+		ceil := physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 6, Y: 0.2, Z: 4}}),
+			physics3d.Vec3{X: 0, Y: 2.08, Z: 0},
+		)
+		ceil.Rot = physics3d.QuatFromAxisAngle(physics3d.Vec3{Z: 1}, float32(30*math.Pi/180))
+		w.AddBody(ceil)
+		cc := physics3d.NewCharacterController(physics3d.Vec3{Y: 0}, 0.3, 1.8)
+		cc.SlideOnCeiling = true
+		cc.Move(w, physics3d.Vec3{}, step60)
+		cc.Move(w, physics3d.Vec3{X: 6.0, Y: 1.5}, step60)
+		if cc.Vel.X < 5.9 {
+			t.Fatalf("expected horizontal velocity moving away from ceiling plane not to be reduced, got Vel=%v", cc.Vel)
+		}
+	})
+
+	t.Run("OverflowGuardsForResizeAndUpDirection", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -5, Y: -1, Z: -5}, physics3d.Vec3{X: 5, Y: 0, Z: 5})),
+			physics3d.Vec3{},
+		))
+		cc := physics3d.NewCharacterController(physics3d.Vec3{Y: 0}, 0.3, 1.8)
+
+		huge := float32(math.MaxFloat32)
+		if cc.CanResize(w, huge, 1.8) || cc.TryResize(w, huge, 1.8) {
+			t.Fatal("expected MaxFloat32 radius to be rejected due to 2*radius overflow")
+		}
+		if cc.CanResize(nil, huge*0.75, 1.0) || cc.TryResize(nil, huge*0.75, 1.0) {
+			t.Fatal("expected 0.75*MaxFloat32 radius to be rejected even with nil world")
+		}
+		if cc.Radius != 0.3 || cc.Height != 1.8 {
+			t.Fatalf("overflow TryResize mutated dimensions: radius=%v height=%v", cc.Radius, cc.Height)
+		}
+
+		// Large finite UpDirection whose LenSq overflows to +Inf must fall back cleanly to (0, 1, 0).
+		cc.UpDirection = physics3d.Vec3{X: 1e30, Y: 1e30}
+		cap := cc.Capsule()
+		if !approx(cap.B.Y-cap.A.Y, 1.2, 1e-4) || cap.A.X != 0 || cap.B.X != 0 {
+			t.Fatalf("overflowing UpDirection did not fall back to +Y: cap=%+v", cap)
+		}
+		res := cc.Move(w, physics3d.Vec3{X: 1.0}, step60)
+		if math.IsNaN(float64(res.Pos.X)) || math.IsNaN(float64(res.Pos.Y)) || !res.Grounded {
+			t.Fatalf("overflowing UpDirection broke Move: res=%+v", res)
+		}
+	})
+
+	t.Run("ZeroMassDisablesMaxPushForceOnlyWhileLegacyPushForceWorks", func(t *testing.T) {
+		runPush := func(mass, maxPush, pushForce float32) float32 {
+			w := physics3d.NewWorld()
+			w.AddBody(physics3d.NewStaticBody(
+				physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -5, Y: -1, Z: -5}, physics3d.Vec3{X: 10, Y: 0, Z: 5})),
+				physics3d.Vec3{},
+			))
+			crate := w.AddBody(physics3d.NewDynamicBody(
+				physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}),
+				physics3d.Vec3{X: 1.5, Y: 0.5},
+				5,
+			))
+			cc := physics3d.NewCharacterController(physics3d.Vec3{}, 0.3, 1.8)
+			cc.StepHeight = 0.2
+			cc.Mass = mass
+			cc.MaxPushForce = maxPush
+			cc.PushForce = pushForce
+			for range 60 {
+				cc.Move(w, physics3d.Vec3{X: 2.0}, step60)
+				w.Step(step60)
+			}
+			return crate.Pos.X - 1.5
+		}
+
+		if disp := runPush(0, 200, 0); disp > 0.05 {
+			t.Fatalf("Mass=0 with MaxPushForce-only should not push crate, moved %v m", disp)
+		}
+		if disp := runPush(0, 0, 400); disp < 0.3 {
+			t.Fatalf("Mass=0 with legacy PushForce=400 should still push crate, moved %v m", disp)
+		}
+	})
+
+	t.Run("LeavingFluidResetsFluidState", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -10, Y: -1, Z: -5}, physics3d.Vec3{X: 10, Y: 0, Z: 5})),
+			physics3d.Vec3{},
+		))
+		// Water pool spanning X in [-4, 1], Y in [0, 2].
+		pool := physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -4, Y: 0, Z: -4}, physics3d.Vec3{X: 1, Y: 2, Z: 4})),
+			physics3d.Vec3{},
+		)
+		pool.IsTrigger = true
+		pool.Area = physics3d.AreaSettings{
+			FluidDensity:    1000,
+			FluidLinearDrag: 2.0,
+			FluidVelocity:   physics3d.Vec3{X: 1.5, Z: -0.5},
+		}
+		w.AddBody(pool)
+
+		cc := physics3d.NewCharacterController(physics3d.Vec3{X: 0, Y: 0}, 0.3, 1.8)
+		cc.Mass = 800 // stay grounded while wading out
+		inRes := cc.Move(w, physics3d.Vec3{}, step60)
+		if !inRes.InFluid || inRes.SubmergedFraction <= 0 || inRes.FluidVelocity.X <= 0 {
+			t.Fatalf("expected InFluid inside pool: inFluid=%v sub=%v fvel=%v", inRes.InFluid, inRes.SubmergedFraction, inRes.FluidVelocity)
+		}
+
+		var outRes physics3d.MoveResult
+		for range 60 {
+			outRes = cc.Move(w, physics3d.Vec3{X: 4.0}, step60)
+		}
+		if cc.Pos.X < 2.0 {
+			t.Fatalf("expected character to walk out of pool, Pos=%v", cc.Pos)
+		}
+		if outRes.InFluid || outRes.SubmergedFraction != 0 || outRes.FluidVelocity != (physics3d.Vec3{}) {
+			t.Fatalf("leaving fluid did not reset MoveResult fluid state: inFluid=%v sub=%v fvel=%v", outRes.InFluid, outRes.SubmergedFraction, outRes.FluidVelocity)
+		}
+		if cc.InFluid || cc.SubmergedFraction != 0 || cc.FluidVelocity != (physics3d.Vec3{}) {
+			t.Fatalf("leaving fluid did not reset CharacterController fluid state: inFluid=%v sub=%v fvel=%v", cc.InFluid, cc.SubmergedFraction, cc.FluidVelocity)
+		}
+	})
+
+	t.Run("CanResizeNonYUpAndAllColliderTypes", func(t *testing.T) {
+		// 1. Non-+Y UpDirection = (+1, 0, 0) blocked by ceiling at X = 1.4, clear once moved in Z.
+		wUp := physics3d.NewWorld()
+		wUp.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: 1.4, Y: -2, Z: -2}, physics3d.Vec3{X: 2.0, Y: 2, Z: 2})),
+			physics3d.Vec3{},
+		))
+		ccUp := physics3d.NewCharacterController(physics3d.Vec3{X: 0, Y: 0, Z: 0}, 0.3, 1.0)
+		ccUp.UpDirection = physics3d.Vec3{X: 1}
+		if ccUp.CanResize(wUp, 0.3, 1.8) || ccUp.TryResize(wUp, 0.3, 1.8) {
+			t.Fatal("CanResize/TryResize should block along UpDirection=(1,0,0) against ceiling at X=1.4")
+		}
+		ccUp.Pos.Z = 4.0
+		if !ccUp.TryResize(wUp, 0.3, 1.8) || ccUp.Height != 1.8 {
+			t.Fatalf("TryResize along UpDirection=(1,0,0) should succeed when clear: height=%v", ccUp.Height)
+		}
+
+		// 2. Dynamic body overhead blocks TryResize.
+		wDyn := physics3d.NewWorld()
+		dynCeil := wDyn.AddBody(physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 0.2, Z: 1}}),
+			physics3d.Vec3{Y: 1.6}, // bottom at 1.4
+			5,
+		))
+		ccDyn := physics3d.NewCharacterController(physics3d.Vec3{}, 0.3, 1.0)
+		if ccDyn.CanResize(wDyn, 0.3, 1.8) {
+			t.Fatal("dynamic body overhead should block CanResize")
+		}
+		dynCeil.Pos.Y = 3.0 // move dynamic body out of the way directly; CanResize must sync broadphase
+		if !ccDyn.TryResize(wDyn, 0.3, 1.8) {
+			t.Fatal("TryResize should succeed after dynamic overhead body moves clear")
+		}
+
+		// 3. TriMeshCollider overhead blocks TryResize.
+		wMesh := physics3d.NewWorld()
+		wMesh.AddTriMesh(physics3d.NewTriMeshCollider(
+			[]physics3d.Vec3{
+				{X: -2, Y: 1.4, Z: -2},
+				{X: 2, Y: 1.4, Z: -2},
+				{X: 2, Y: 1.4, Z: 2},
+				{X: -2, Y: 1.4, Z: 2},
+			},
+			[]uint32{0, 1, 2, 0, 2, 3},
+		))
+		ccMesh := physics3d.NewCharacterController(physics3d.Vec3{}, 0.3, 1.0)
+		if ccMesh.CanResize(wMesh, 0.3, 1.8) {
+			t.Fatal("TriMeshCollider overhead should block CanResize")
+		}
+		ccMesh.Pos.X = 5.0
+		if !ccMesh.TryResize(wMesh, 0.3, 1.8) {
+			t.Fatal("TryResize should succeed clear of TriMeshCollider")
+		}
+
+		// 4. HeightfieldCollider ridge blocks widening/growing into terrain.
+		wHF := physics3d.NewWorld()
+		wHF.AddHeightfield(physics3d.NewHeightfieldCollider(
+			2, 2, 4.0,
+			physics3d.Vec3{X: -2, Y: 0, Z: -2},
+			[]float32{1.4, 1.4, 1.4, 1.4},
+		))
+		ccHF := physics3d.NewCharacterController(physics3d.Vec3{Y: 0}, 0.3, 1.0)
+		if ccHF.CanResize(wHF, 0.3, 1.8) {
+			t.Fatal("HeightfieldCollider intersecting upper capsule should block CanResize")
+		}
+		ccHF.Pos.X = 10.0
+		if !ccHF.TryResize(wHF, 0.3, 1.8) {
+			t.Fatal("TryResize should succeed clear of HeightfieldCollider")
+		}
+
+		// 5. VoxelCollider solid block overhead blocks TryResize.
+		wVox := physics3d.NewWorld()
+		wVox.AddVoxelCollider(physics3d.NewVoxelCollider(singleBlockVoxelGrid{bx: 0, by: 1, bz: 0}))
+		ccVox := physics3d.NewCharacterController(physics3d.Vec3{X: 0.5, Y: 0, Z: 0.5}, 0.3, 0.9)
+		if ccVox.CanResize(wVox, 0.3, 1.8) {
+			t.Fatal("VoxelCollider overhead block should block CanResize")
+		}
+		ccVox.Pos.X = 3.5
+		if !ccVox.TryResize(wVox, 0.3, 1.8) {
+			t.Fatal("TryResize should succeed clear of VoxelCollider block")
+		}
+	})
+
+	t.Run("WakesSleepingDynamicBodiesViaWallPushAndGroundWeight", func(t *testing.T) {
+		// 1. Wall push via MaxPushForce wakes a sleeping dynamic crate.
+		w1 := physics3d.NewWorld()
+		w1.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -10, Y: -1, Z: -10}, physics3d.Vec3{X: 10, Y: 0, Z: 10})),
+			physics3d.Vec3{},
+		))
+		crate := w1.AddBody(physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}),
+			physics3d.Vec3{X: 1.5, Y: 0.5},
+			5,
+		))
+		for range 120 {
+			w1.Step(step60)
+		}
+		if !crate.Sleeping {
+			t.Fatal("expected crate to fall asleep before character push")
+		}
+		cc1 := physics3d.NewCharacterController(physics3d.Vec3{X: 0.65, Y: 0}, 0.3, 1.8)
+		cc1.StepHeight = 0.2
+		cc1.MaxPushForce = 200
+		for range 10 {
+			cc1.Move(w1, physics3d.Vec3{X: 2.0}, step60)
+			w1.Step(step60)
+		}
+		if crate.Sleeping || crate.Pos.X <= 1.52 {
+			t.Fatalf("expected wall push to wake and move sleeping crate: sleeping=%v pos=%v", crate.Sleeping, crate.Pos)
+		}
+
+		// 2. Ground weight via Mass wakes a sleeping dynamic body underfoot.
+		w2 := physics3d.NewWorld()
+		w2.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -10, Y: -1, Z: -10}, physics3d.Vec3{X: 10, Y: 0, Z: 10})),
+			physics3d.Vec3{},
+		))
+		slab := w2.AddBody(physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1.5, Y: 0.25, Z: 1.5}}),
+			physics3d.Vec3{Y: 0.25},
+			10,
+		))
+		for range 120 {
+			w2.Step(step60)
+		}
+		if !slab.Sleeping {
+			t.Fatal("expected dynamic slab to fall asleep before character stands on it")
+		}
+		cc2 := physics3d.NewCharacterController(physics3d.Vec3{Y: 0.5}, 0.3, 1.8)
+		cc2.Mass = 70
+		res := cc2.Move(w2, physics3d.Vec3{}, step60)
+		if !res.Grounded || res.GroundBody != slab {
+			t.Fatalf("expected character to stand on slab: grounded=%v body=%v", res.Grounded, res.GroundBody)
+		}
+		if slab.Sleeping {
+			t.Fatal("expected character ground weight to wake sleeping dynamic GroundBody")
+		}
+	})
+}
