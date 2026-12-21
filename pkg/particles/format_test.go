@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -235,6 +236,44 @@ func TestConfigJSONValidationErrors(t *testing.T) {
 	badCfg := particles.Config{Rate: float32(math.NaN())}
 	if _, err := particles.MarshalConfigJSON(badCfg); err == nil {
 		t.Fatal("expected error marshaling NaN Rate")
+	}
+}
+
+func TestConfigJSONStrictUnknownFieldsAndTrailingData(t *testing.T) {
+	// Unknown field refused with *loaderr.Error naming the field.
+	_, err := particles.UnmarshalConfigJSON([]byte(`{"version":1,"rate":10,"maxParticle":5}`))
+	if err == nil {
+		t.Fatal("UnmarshalConfigJSON accepted unknown field maxParticle")
+	}
+	le, ok := loaderr.As(err)
+	if !ok || le.Field != "maxParticle" {
+		t.Fatalf("err = %v (field=%q), want *loaderr.Error naming field maxParticle", err, fieldOf(le))
+	}
+
+	// Trailing data after first JSON value is refused.
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{"trailing_garbage", `{"version":1,"rate":10} garbage`},
+		{"trailing_object", `{"version":1,"rate":10}{}`},
+		{"trailing_null", `{"version":1,"rate":10} null`},
+		{"trailing_number", `{"version":1,"rate":10} 42`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := particles.UnmarshalConfigJSON([]byte(tc.data))
+			if err == nil {
+				t.Fatalf("UnmarshalConfigJSON(%s) = nil, want error", tc.data)
+			}
+			if _, ok := loaderr.As(err); !ok {
+				t.Fatalf("UnmarshalConfigJSON(%s) err %T is not *loaderr.Error", tc.data, err)
+			}
+		})
+	}
+
+	// Trailing whitespace is still accepted.
+	if _, err := particles.UnmarshalConfigJSON([]byte("{\"version\":1,\"rate\":10}  \n\t ")); err != nil {
+		t.Fatalf("UnmarshalConfigJSON with trailing whitespace failed: %v", err)
 	}
 }
 

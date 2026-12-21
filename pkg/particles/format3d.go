@@ -228,7 +228,7 @@ type config3DDoc struct {
 
 // MarshalConfig3DYAML encodes cfg as a versioned YAML 3D emitter definition (version: 1) with fixed key order and 2-space indentation, so saving the same Emitter3DConfig always yields the same bytes.
 func MarshalConfig3DYAML(cfg Emitter3DConfig) ([]byte, error) {
-	doc, err := config3DToDoc(cfg, 0)
+	doc, err := config3DToDoc(cfg, 0, "")
 	if err != nil {
 		return nil, err
 	}
@@ -293,12 +293,12 @@ func unmarshalConfig3DYAML(data []byte) (Emitter3DConfig, error) {
 	if doc.Version != FormatVersion {
 		return Emitter3DConfig{}, versionError(int(doc.Version))
 	}
-	return config3DFromDoc(&doc, 0)
+	return config3DFromDoc(&doc, 0, "")
 }
 
 // MarshalConfig3DJSON encodes cfg into the versioned JSON form of the 3D emitter definition (version: 1).
 func MarshalConfig3DJSON(cfg Emitter3DConfig) ([]byte, error) {
-	doc, err := config3DToDoc(cfg, 0)
+	doc, err := config3DToDoc(cfg, 0, "")
 	if err != nil {
 		return nil, err
 	}
@@ -324,10 +324,17 @@ func unmarshalConfig3DJSON(data []byte) (Emitter3DConfig, error) {
 	if err := dec.Decode(&doc); err != nil {
 		return Emitter3DConfig{}, fmt.Errorf("particles: decode 3D config JSON: %w", err)
 	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return Emitter3DConfig{}, errors.New("particles: unexpected trailing JSON data in 3D config")
+		}
+		return Emitter3DConfig{}, fmt.Errorf("particles: decode 3D config JSON: %w", err)
+	}
 	if doc.Version != FormatVersion {
 		return Emitter3DConfig{}, versionError(int(doc.Version))
 	}
-	return config3DFromDoc(&doc, 0)
+	return config3DFromDoc(&doc, 0, "")
 }
 
 // LoadConfig3DFile reads and decodes a versioned YAML 3D emitter definition file from disk.
@@ -368,29 +375,33 @@ func SaveConfig3DFile(path string, cfg Emitter3DConfig) error {
 	return os.WriteFile(path, data, 0o644)
 }
 
-func config3DToDoc(cfg Emitter3DConfig, depth int) (*config3DDoc, error) {
+func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, error) {
 	if depth > maxSubEmitterDepth3D {
-		return nil, loaderr.Errorf("subEmitters", "reduce sub-emitter nesting to at most 4 levels", "particles: 3D sub-emitter depth exceeds maximum (%d)", maxSubEmitterDepth3D)
+		field := at
+		if field == "" {
+			field = "subEmitters"
+		}
+		return nil, loaderr.Errorf(field, "reduce sub-emitter nesting to at most 4 levels", "particles: 3D sub-emitter depth exceeds maximum (%d)", maxSubEmitterDepth3D)
 	}
 	if cfg.Simulation != "" && cfg.Simulation != "cpu" && cfg.Simulation != "gpu" {
-		return nil, loaderr.Errorf("simulation", "set simulation to cpu or gpu", "particles: unknown simulation %q", cfg.Simulation)
+		return nil, loaderr.Errorf(loaderr.Join(at, "simulation"), "set simulation to cpu or gpu", "particles: unknown simulation %q", cfg.Simulation)
 	}
 	if cfg.FallbackMaxParticles < 0 {
-		return nil, loaderr.Errorf("fallbackMaxParticles", "set fallbackMaxParticles to a non-negative integer", "particles: fallbackMaxParticles must not be negative")
+		return nil, loaderr.Errorf(loaderr.Join(at, "fallbackMaxParticles"), "set fallbackMaxParticles to a non-negative integer", "particles: fallbackMaxParticles must not be negative")
 	}
 	if cfg.MaxParticles < 0 {
-		return nil, loaderr.Errorf("maxParticles", "set maxParticles to a non-negative integer", "particles: maxParticles must not be negative")
+		return nil, loaderr.Errorf(loaderr.Join(at, "maxParticles"), "set maxParticles to a non-negative integer", "particles: maxParticles must not be negative")
 	}
 	if cfg.MaxTotalParticles < 0 {
-		return nil, loaderr.Errorf("maxTotalParticles", "set maxTotalParticles to a non-negative integer", "particles: maxTotalParticles must not be negative")
+		return nil, loaderr.Errorf(loaderr.Join(at, "maxTotalParticles"), "set maxTotalParticles to a non-negative integer", "particles: maxTotalParticles must not be negative")
 	}
 	if cfg.CollisionRadius < 0 {
-		return nil, loaderr.Errorf("collisionRadius", "set collisionRadius to 0 or greater", "particles: collisionRadius must not be negative")
+		return nil, loaderr.Errorf(loaderr.Join(at, "collisionRadius"), "set collisionRadius to 0 or greater", "particles: collisionRadius must not be negative")
 	}
-	if err := validateFlipbook3D(cfg.Flipbook); err != nil {
+	if err := validateFlipbook3D(cfg.Flipbook, loaderr.Join(at, "flipbook")); err != nil {
 		return nil, err
 	}
-	if err := validateTurbulence3D(cfg.Turbulence); err != nil {
+	if err := validateTurbulence3D(cfg.Turbulence, loaderr.Join(at, "turbulence")); err != nil {
 		return nil, err
 	}
 	if err := validateConfig3DFloats(cfg); err != nil {
@@ -459,7 +470,7 @@ func config3DToDoc(cfg Emitter3DConfig, depth int) (*config3DDoc, error) {
 	if len(cfg.Colliders) > 0 {
 		doc.Colliders = make([]collider3DDoc, len(cfg.Colliders))
 		for i, col := range cfg.Colliders {
-			cd, err := collider3DToDoc(col)
+			cd, err := collider3DToDoc(col, loaderr.Join(at, "colliders", i))
 			if err != nil {
 				return nil, err
 			}
@@ -469,7 +480,7 @@ func config3DToDoc(cfg Emitter3DConfig, depth int) (*config3DDoc, error) {
 	if len(cfg.Attractors) > 0 {
 		doc.Attractors = make([]attractor3DDoc, len(cfg.Attractors))
 		for i, att := range cfg.Attractors {
-			ad, err := attractor3DToDoc(att)
+			ad, err := attractor3DToDoc(att, loaderr.Join(at, "attractors", i))
 			if err != nil {
 				return nil, err
 			}
@@ -485,7 +496,7 @@ func config3DToDoc(cfg Emitter3DConfig, depth int) (*config3DDoc, error) {
 		}
 	}
 	if cfg.Trail != nil {
-		td, err := trail3DToDoc(*cfg.Trail)
+		td, err := trail3DToDoc(*cfg.Trail, loaderr.Join(at, "trail"))
 		if err != nil {
 			return nil, err
 		}
@@ -494,16 +505,17 @@ func config3DToDoc(cfg Emitter3DConfig, depth int) (*config3DDoc, error) {
 	if len(cfg.SubEmitters) > 0 {
 		doc.SubEmitters = make([]subEmitter3DDoc, len(cfg.SubEmitters))
 		for i, rule := range cfg.SubEmitters {
+			subAt := loaderr.Join(at, "subEmitters", i)
 			if rule.Amount < 0 {
-				return nil, loaderr.Errorf("subEmitters", "set amount to a non-negative integer", "particles: sub-emitter amount must not be negative")
+				return nil, loaderr.Errorf(loaderr.Join(subAt, "amount"), "set amount to a non-negative integer", "particles: sub-emitter amount must not be negative")
 			}
 			if rule.Frequency < 0 || isBadFloat(rule.Frequency) {
-				return nil, loaderr.Errorf("subEmitters", "set frequency to a finite value >= 0", "particles: sub-emitter frequency must be finite and non-negative")
+				return nil, loaderr.Errorf(loaderr.Join(subAt, "frequency"), "set frequency to a finite value >= 0", "particles: sub-emitter frequency must be finite and non-negative")
 			}
 			if isBadFloat(rule.InheritVelocity) {
-				return nil, loaderr.Errorf("subEmitters", "use a finite inheritVelocity", "particles: sub-emitter inheritVelocity must be finite")
+				return nil, loaderr.Errorf(loaderr.Join(subAt, "inheritVelocity"), "use a finite inheritVelocity", "particles: sub-emitter inheritVelocity must be finite")
 			}
-			childDoc, err := config3DToDoc(rule.Config, depth+1)
+			childDoc, err := config3DToDoc(rule.Config, depth+1, loaderr.Join(subAt, "config"))
 			if err != nil {
 				return nil, err
 			}
@@ -529,49 +541,53 @@ func config3DToDoc(cfg Emitter3DConfig, depth int) (*config3DDoc, error) {
 	return doc, nil
 }
 
-func config3DFromDoc(doc *config3DDoc, depth int) (Emitter3DConfig, error) {
+func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, error) {
 	if depth > maxSubEmitterDepth3D {
-		return Emitter3DConfig{}, loaderr.Errorf("subEmitters", "reduce sub-emitter nesting to at most 4 levels", "particles: 3D sub-emitter depth exceeds maximum (%d)", maxSubEmitterDepth3D)
+		field := at
+		if field == "" {
+			field = "subEmitters"
+		}
+		return Emitter3DConfig{}, loaderr.Errorf(field, "reduce sub-emitter nesting to at most 4 levels", "particles: 3D sub-emitter depth exceeds maximum (%d)", maxSubEmitterDepth3D)
 	}
 	if depth > 0 && doc.Version != 0 {
-		return Emitter3DConfig{}, loaderr.Errorf("subEmitters", "remove version from nested sub-emitter configs", "particles: nested 3D sub-emitter config must not carry a version key")
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "version"), "remove version from nested sub-emitter configs", "particles: nested 3D sub-emitter config must not carry a version key")
 	}
 	space, err := parseSimulationSpace(doc.Space)
 	if err != nil {
-		return Emitter3DConfig{}, &loaderr.Error{Field: "space", Problem: err.Error(), Expected: `"world" or "local"`, Fix: "set space to world or local, or remove it for world", Err: err}
+		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "space"), Problem: err.Error(), Expected: `"world" or "local"`, Fix: "set space to world or local, or remove it for world", Err: err}
 	}
 	shape, err := shape3DFromDoc(doc.Shape)
 	if err != nil {
-		return Emitter3DConfig{}, &loaderr.Error{Field: "shape", Problem: err.Error(), Fix: "use one of point, sphere, hemisphere, box, cone, ring, points or mesh with only the parameters that kind accepts", Err: err}
+		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "shape"), Problem: err.Error(), Fix: "use one of point, sphere, hemisphere, box, cone, ring, points or mesh with only the parameters that kind accepts", Err: err}
 	}
 	billboard, err := parseBillboardMode3D(doc.Billboard)
 	if err != nil {
-		return Emitter3DConfig{}, &loaderr.Error{Field: "billboard", Problem: err.Error(), Expected: `"spherical", "cylindrical" or "stretched"`, Fix: "set billboard to spherical, cylindrical or stretched, or remove it for spherical", Err: err}
+		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "billboard"), Problem: err.Error(), Expected: `"spherical", "cylindrical" or "stretched"`, Fix: "set billboard to spherical, cylindrical or stretched, or remove it for spherical", Err: err}
 	}
 	blend, err := parseParticleBlendMode(doc.Blend)
 	if err != nil {
-		return Emitter3DConfig{}, &loaderr.Error{Field: "blend", Problem: err.Error(), Expected: `"alpha", "additive" or "premultiplied"`, Fix: "set blend to alpha, additive or premultiplied, or remove it for alpha", Err: err}
+		return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "blend"), Problem: err.Error(), Expected: `"alpha", "additive" or "premultiplied"`, Fix: "set blend to alpha, additive or premultiplied, or remove it for alpha", Err: err}
 	}
 	if doc.Simulation != "" && doc.Simulation != "cpu" && doc.Simulation != "gpu" {
-		return Emitter3DConfig{}, loaderr.Errorf("simulation", "set simulation to cpu or gpu", "particles: unknown simulation %q", doc.Simulation)
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "simulation"), "set simulation to cpu or gpu", "particles: unknown simulation %q", doc.Simulation)
 	}
 	if doc.FallbackMaxParticles < 0 {
-		return Emitter3DConfig{}, loaderr.Errorf("fallbackMaxParticles", "set fallbackMaxParticles to a non-negative integer", "particles: fallbackMaxParticles must not be negative")
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "fallbackMaxParticles"), "set fallbackMaxParticles to a non-negative integer", "particles: fallbackMaxParticles must not be negative")
 	}
 	if doc.MaxParticles < 0 {
-		return Emitter3DConfig{}, loaderr.Errorf("maxParticles", "set maxParticles to a non-negative integer", "particles: maxParticles must not be negative")
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "maxParticles"), "set maxParticles to a non-negative integer", "particles: maxParticles must not be negative")
 	}
 	if doc.MaxTotalParticles < 0 {
-		return Emitter3DConfig{}, loaderr.Errorf("maxTotalParticles", "set maxTotalParticles to a non-negative integer", "particles: maxTotalParticles must not be negative")
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "maxTotalParticles"), "set maxTotalParticles to a non-negative integer", "particles: maxTotalParticles must not be negative")
 	}
 	if doc.Drag < 0 {
-		return Emitter3DConfig{}, loaderr.Errorf("drag", "set drag to 0 or greater", "particles: drag must not be negative")
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "drag"), "set drag to 0 or greater", "particles: drag must not be negative")
 	}
 	if doc.Spread < 0 {
-		return Emitter3DConfig{}, loaderr.Errorf("spread", "set spread to 0 or greater (in radians)", "particles: spread must not be negative")
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "spread"), "set spread to 0 or greater (in radians)", "particles: spread must not be negative")
 	}
 	if doc.CollisionRadius < 0 {
-		return Emitter3DConfig{}, loaderr.Errorf("collisionRadius", "set collisionRadius to 0 or greater", "particles: collisionRadius must not be negative")
+		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "collisionRadius"), "set collisionRadius to 0 or greater", "particles: collisionRadius must not be negative")
 	}
 
 	var flipbook Flipbook3D
@@ -584,7 +600,7 @@ func config3DFromDoc(doc *config3DDoc, depth int) (Emitter3DConfig, error) {
 			Loop:        doc.Flipbook.Loop,
 			RandomStart: doc.Flipbook.RandomStart,
 		}
-		if err := validateFlipbook3D(flipbook); err != nil {
+		if err := validateFlipbook3D(flipbook, loaderr.Join(at, "flipbook")); err != nil {
 			return Emitter3DConfig{}, err
 		}
 	}
@@ -593,7 +609,7 @@ func config3DFromDoc(doc *config3DDoc, depth int) (Emitter3DConfig, error) {
 	if len(doc.Colliders) > 0 {
 		colliders = make([]Collider3D, len(doc.Colliders))
 		for i := range doc.Colliders {
-			c, err := collider3DFromDoc(&doc.Colliders[i])
+			c, err := collider3DFromDoc(&doc.Colliders[i], loaderr.Join(at, "colliders", i))
 			if err != nil {
 				return Emitter3DConfig{}, err
 			}
@@ -605,7 +621,7 @@ func config3DFromDoc(doc *config3DDoc, depth int) (Emitter3DConfig, error) {
 	if len(doc.Attractors) > 0 {
 		attractors = make([]Attractor3D, len(doc.Attractors))
 		for i := range doc.Attractors {
-			a, err := attractor3DFromDoc(&doc.Attractors[i])
+			a, err := attractor3DFromDoc(&doc.Attractors[i], loaderr.Join(at, "attractors", i))
 			if err != nil {
 				return Emitter3DConfig{}, err
 			}
@@ -621,14 +637,14 @@ func config3DFromDoc(doc *config3DDoc, depth int) (Emitter3DConfig, error) {
 			Speed:    doc.Turbulence.Speed,
 			Seed:     uint64(doc.Turbulence.Seed),
 		}
-		if err := validateTurbulence3D(turb); err != nil {
+		if err := validateTurbulence3D(turb, loaderr.Join(at, "turbulence")); err != nil {
 			return Emitter3DConfig{}, err
 		}
 	}
 
 	var trail *Trail3DConfig
 	if doc.Trail != nil {
-		tc, err := trail3DFromDoc(doc.Trail)
+		tc, err := trail3DFromDoc(doc.Trail, loaderr.Join(at, "trail"))
 		if err != nil {
 			return Emitter3DConfig{}, err
 		}
@@ -640,27 +656,28 @@ func config3DFromDoc(doc *config3DDoc, depth int) (Emitter3DConfig, error) {
 		subEmitters = make([]SubEmitterRule3D, len(doc.SubEmitters))
 		for i := range doc.SubEmitters {
 			sd := &doc.SubEmitters[i]
+			subAt := loaderr.Join(at, "subEmitters", i)
 			mode, err := parseSubEmitterMode3D(sd.Mode)
 			if err != nil {
-				return Emitter3DConfig{}, &loaderr.Error{Field: "subEmitters", Problem: err.Error(), Expected: `"atStart", "atEnd", "atCollision" or "constant"`, Fix: "set mode to atStart, atEnd, atCollision or constant", Err: err}
+				return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(subAt, "mode"), Problem: err.Error(), Expected: `"atStart", "atEnd", "atCollision" or "constant"`, Fix: "set mode to atStart, atEnd, atCollision or constant", Err: err}
 			}
 			if sd.Amount < 0 {
-				return Emitter3DConfig{}, loaderr.Errorf("subEmitters", "set amount to a non-negative integer", "particles: sub-emitter amount must not be negative")
+				return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(subAt, "amount"), "set amount to a non-negative integer", "particles: sub-emitter amount must not be negative")
 			}
 			if sd.Frequency < 0 || isBadFloat(sd.Frequency) {
-				return Emitter3DConfig{}, loaderr.Errorf("subEmitters", "set frequency to a finite value >= 0", "particles: sub-emitter frequency must be finite and non-negative")
+				return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(subAt, "frequency"), "set frequency to a finite value >= 0", "particles: sub-emitter frequency must be finite and non-negative")
 			}
 			if isBadFloat(sd.InheritVelocity) {
-				return Emitter3DConfig{}, loaderr.Errorf("subEmitters", "use a finite inheritVelocity", "particles: sub-emitter inheritVelocity must be finite")
+				return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(subAt, "inheritVelocity"), "use a finite inheritVelocity", "particles: sub-emitter inheritVelocity must be finite")
 			}
 			var childCfg Emitter3DConfig
 			if sd.Config != nil {
-				childCfg, err = config3DFromDoc(sd.Config, depth+1)
+				childCfg, err = config3DFromDoc(sd.Config, depth+1, loaderr.Join(subAt, "config"))
 				if err != nil {
 					return Emitter3DConfig{}, err
 				}
 			} else if depth+1 > maxSubEmitterDepth3D {
-				return Emitter3DConfig{}, loaderr.Errorf("subEmitters", "reduce sub-emitter nesting to at most 4 levels", "particles: 3D sub-emitter depth exceeds maximum (%d)", maxSubEmitterDepth3D)
+				return Emitter3DConfig{}, loaderr.Errorf(subAt, "reduce sub-emitter nesting to at most 4 levels", "particles: 3D sub-emitter depth exceeds maximum (%d)", maxSubEmitterDepth3D)
 			}
 			subEmitters[i] = SubEmitterRule3D{
 				Mode:            mode,
@@ -678,7 +695,7 @@ func config3DFromDoc(doc *config3DDoc, depth int) (Emitter3DConfig, error) {
 		for i := range doc.DrawPasses {
 			k, err := parseDrawPass3DKind(doc.DrawPasses[i].Kind)
 			if err != nil {
-				return Emitter3DConfig{}, &loaderr.Error{Field: "drawPasses", Problem: err.Error(), Expected: `"quad", "mesh" or "trail"`, Fix: "set draw pass kind to quad, mesh or trail", Err: err}
+				return Emitter3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "drawPasses", i, "kind"), Problem: err.Error(), Expected: `"quad", "mesh" or "trail"`, Fix: "set draw pass kind to quad, mesh or trail", Err: err}
 			}
 			drawPasses[i] = DrawPass3D{
 				Kind:     k,
@@ -742,53 +759,53 @@ func config3DFromDoc(doc *config3DDoc, depth int) (Emitter3DConfig, error) {
 		cfg.Color = core.Color(*doc.Color)
 	}
 	if err := validateConfig3DFloats(cfg); err != nil {
-		return Emitter3DConfig{}, loaderr.Errorf("", "use finite numbers throughout the 3D emitter definition", "%w", err)
+		return Emitter3DConfig{}, loaderr.Errorf(at, "use finite numbers throughout the 3D emitter definition", "%w", err)
 	}
 	return cfg, nil
 }
 
-func validateFlipbook3D(f Flipbook3D) error {
+func validateFlipbook3D(f Flipbook3D, at string) error {
 	if f.Columns < 0 || f.Rows < 0 {
-		return loaderr.Errorf("flipbook", "set columns and rows to non-negative integers", "particles: flipbook columns and rows must not be negative")
+		return loaderr.Errorf(at, "set columns and rows to non-negative integers", "particles: flipbook columns and rows must not be negative")
 	}
 	if f.FPS < 0 || isBadFloat(f.FPS) {
-		return loaderr.Errorf("flipbook", "set fps to a finite number >= 0", "particles: flipbook fps must be finite and non-negative")
+		return loaderr.Errorf(at, "set fps to a finite number >= 0", "particles: flipbook fps must be finite and non-negative")
 	}
 	if f.Offset < 0 || isBadFloat(f.Offset) {
-		return loaderr.Errorf("flipbook", "set offset to a finite number >= 0", "particles: flipbook offset must be finite and non-negative")
+		return loaderr.Errorf(at, "set offset to a finite number >= 0", "particles: flipbook offset must be finite and non-negative")
 	}
 	return nil
 }
 
-func validateTurbulence3D(t Turbulence3D) error {
+func validateTurbulence3D(t Turbulence3D, at string) error {
 	if t.Strength < 0 || isBadFloat(t.Strength) {
-		return loaderr.Errorf("turbulence", "set strength to a finite number >= 0", "particles: turbulence strength must be finite and non-negative")
+		return loaderr.Errorf(at, "set strength to a finite number >= 0", "particles: turbulence strength must be finite and non-negative")
 	}
 	if t.Scale < 0 || isBadFloat(t.Scale) {
-		return loaderr.Errorf("turbulence", "set scale to a finite number >= 0", "particles: turbulence scale must be finite and non-negative")
+		return loaderr.Errorf(at, "set scale to a finite number >= 0", "particles: turbulence scale must be finite and non-negative")
 	}
 	if isBadFloat(t.Speed) {
-		return loaderr.Errorf("turbulence", "set speed to a finite number", "particles: turbulence speed must be finite")
+		return loaderr.Errorf(at, "set speed to a finite number", "particles: turbulence speed must be finite")
 	}
 	return nil
 }
 
-func collider3DToDoc(c Collider3D) (collider3DDoc, error) {
+func collider3DToDoc(c Collider3D, at string) (collider3DDoc, error) {
 	if c.Bounce < 0 || isBadFloat(c.Bounce) {
-		return collider3DDoc{}, loaderr.Errorf("colliders", "set bounce to a finite number >= 0", "particles: collider bounce must be finite and non-negative")
+		return collider3DDoc{}, loaderr.Errorf(at, "set bounce to a finite number >= 0", "particles: collider bounce must be finite and non-negative")
 	}
 	if c.Friction < 0 || c.Friction > 1 || isBadFloat(c.Friction) {
-		return collider3DDoc{}, loaderr.Errorf("colliders", "set friction to a finite number in [0, 1]", "particles: collider friction must be in [0, 1]")
+		return collider3DDoc{}, loaderr.Errorf(at, "set friction to a finite number in [0, 1]", "particles: collider friction must be in [0, 1]")
 	}
 	if c.Radius < 0 || isBadFloat(c.Radius) {
-		return collider3DDoc{}, loaderr.Errorf("colliders", "set radius to a finite number >= 0", "particles: collider radius must be finite and non-negative")
+		return collider3DDoc{}, loaderr.Errorf(at, "set radius to a finite number >= 0", "particles: collider radius must be finite and non-negative")
 	}
 	if c.Size.X < 0 || c.Size.Y < 0 || c.Size.Z < 0 {
-		return collider3DDoc{}, loaderr.Errorf("colliders", "set collider size components to >= 0", "particles: collider size must not be negative")
+		return collider3DDoc{}, loaderr.Errorf(at, "set collider size components to >= 0", "particles: collider size must not be negative")
 	}
 	if !c.Position.IsFinite() || !c.Normal.IsFinite() || !c.Size.IsFinite() ||
 		isBadFloat(c.Rotation.X) || isBadFloat(c.Rotation.Y) || isBadFloat(c.Rotation.Z) || isBadFloat(c.Rotation.W) {
-		return collider3DDoc{}, loaderr.Errorf("colliders", "use finite numbers in collider definitions", "particles: collider contains NaN or Inf")
+		return collider3DDoc{}, loaderr.Errorf(at, "use finite numbers in collider definitions", "particles: collider contains NaN or Inf")
 	}
 	d := collider3DDoc{
 		Kind:     c.Kind.String(),
@@ -802,7 +819,11 @@ func collider3DToDoc(c Collider3D) (collider3DDoc, error) {
 		Kill:     c.Kill,
 	}
 	if c.SDF != nil {
-		if err := validateSDFGrid3D(c.SDF); err != nil {
+		sdfAt := loaderr.Join(at, "sdf")
+		if c.Kind != Collider3DSDF {
+			return collider3DDoc{}, loaderr.Errorf(sdfAt, "use kind: sdf or remove sdf from this collider", "particles: %s collider does not accept an sdf grid", c.Kind)
+		}
+		if err := validateSDFGrid3D(c.SDF, sdfAt); err != nil {
 			return collider3DDoc{}, err
 		}
 		d.SDF = &sdfGrid3DDoc{
@@ -815,7 +836,11 @@ func collider3DToDoc(c Collider3D) (collider3DDoc, error) {
 		}
 	}
 	if c.HeightGrid != nil {
-		if err := validateHeightGrid3D(c.HeightGrid); err != nil {
+		hgAt := loaderr.Join(at, "heightGrid")
+		if c.Kind != Collider3DHeightField {
+			return collider3DDoc{}, loaderr.Errorf(hgAt, "use kind: heightfield or remove heightGrid from this collider", "particles: %s collider does not accept a heightGrid", c.Kind)
+		}
+		if err := validateHeightGrid3D(c.HeightGrid, hgAt); err != nil {
 			return collider3DDoc{}, err
 		}
 		d.HeightGrid = &heightGrid3DDoc{
@@ -830,10 +855,10 @@ func collider3DToDoc(c Collider3D) (collider3DDoc, error) {
 	return d, nil
 }
 
-func collider3DFromDoc(d *collider3DDoc) (Collider3D, error) {
+func collider3DFromDoc(d *collider3DDoc, at string) (Collider3D, error) {
 	k, err := parseCollider3DKind(d.Kind)
 	if err != nil {
-		return Collider3D{}, &loaderr.Error{Field: "colliders", Problem: err.Error(), Expected: `"plane", "box", "sphere", "sdf", "heightfield" or "raycast"`, Fix: "set collider kind to plane, box, sphere, sdf, heightfield or raycast", Err: err}
+		return Collider3D{}, &loaderr.Error{Field: loaderr.Join(at, "kind"), Problem: err.Error(), Expected: `"plane", "box", "sphere", "sdf", "heightfield" or "raycast"`, Fix: "set collider kind to plane, box, sphere, sdf, heightfield or raycast", Err: err}
 	}
 	c := Collider3D{
 		Kind:     k,
@@ -866,69 +891,69 @@ func collider3DFromDoc(d *collider3DDoc) (Collider3D, error) {
 			Heights:     append([]float32(nil), d.HeightGrid.Heights...),
 		}
 	}
-	if _, err := collider3DToDoc(c); err != nil {
+	if _, err := collider3DToDoc(c, at); err != nil {
 		return Collider3D{}, err
 	}
 	return c, nil
 }
 
-func validateSDFGrid3D(g *SDFGrid3D) error {
+func validateSDFGrid3D(g *SDFGrid3D, at string) error {
 	if g.SizeX < 2 || g.SizeY < 2 || g.SizeZ < 2 {
-		return loaderr.Errorf("colliders", "set SDF sizeX, sizeY and sizeZ to at least 2", "particles: SDF grid dimensions must be at least 2")
+		return loaderr.Errorf(at, "set SDF sizeX, sizeY and sizeZ to at least 2", "particles: SDF grid dimensions must be at least 2")
 	}
 	if !g.Min.IsFinite() || !g.Max.IsFinite() || !(g.Max.X > g.Min.X && g.Max.Y > g.Min.Y && g.Max.Z > g.Min.Z) {
-		return loaderr.Errorf("colliders", "set finite SDF min < max bounds", "particles: SDF grid bounds must be finite with min < max")
+		return loaderr.Errorf(at, "set finite SDF min < max bounds", "particles: SDF grid bounds must be finite with min < max")
 	}
 	n := len(g.Distances)
 	if g.SizeX > n/g.SizeY || g.SizeX*g.SizeY > n/g.SizeZ || g.SizeX*g.SizeY*g.SizeZ != n {
-		return loaderr.Errorf("colliders", "provide exactly sizeX*sizeY*sizeZ distances", "particles: SDF grid distance count %d does not match %dx%dx%d", n, g.SizeX, g.SizeY, g.SizeZ)
+		return loaderr.Errorf(at, "provide exactly sizeX*sizeY*sizeZ distances", "particles: SDF grid distance count %d does not match %dx%dx%d", n, g.SizeX, g.SizeY, g.SizeZ)
 	}
 	for _, v := range g.Distances {
 		if isBadFloat(v) {
-			return loaderr.Errorf("colliders", "use finite SDF distances", "particles: SDF grid contains NaN or Inf")
+			return loaderr.Errorf(at, "use finite SDF distances", "particles: SDF grid contains NaN or Inf")
 		}
 	}
 	return nil
 }
 
-func validateHeightGrid3D(h *HeightGrid3D) error {
+func validateHeightGrid3D(h *HeightGrid3D, at string) error {
 	if h.Cols < 2 || h.Rows < 2 {
-		return loaderr.Errorf("colliders", "set heightGrid cols and rows to at least 2", "particles: heightGrid cols and rows must be at least 2")
+		return loaderr.Errorf(at, "set heightGrid cols and rows to at least 2", "particles: heightGrid cols and rows must be at least 2")
 	}
 	if !(h.CellSize > 0) || isBadFloat(h.CellSize) || isBadFloat(h.HeightScale) || !h.Origin.IsFinite() {
-		return loaderr.Errorf("colliders", "set finite heightGrid origin, heightScale and positive cellSize", "particles: invalid heightGrid parameters")
+		return loaderr.Errorf(at, "set finite heightGrid origin, heightScale and positive cellSize", "particles: invalid heightGrid parameters")
 	}
 	n := len(h.Heights)
 	if h.Rows > n/h.Cols || h.Cols*h.Rows != n {
-		return loaderr.Errorf("colliders", "provide exactly cols*rows heights", "particles: heightGrid height count %d does not match %dx%d", n, h.Cols, h.Rows)
+		return loaderr.Errorf(at, "provide exactly cols*rows heights", "particles: heightGrid height count %d does not match %dx%d", n, h.Cols, h.Rows)
 	}
 	for _, v := range h.Heights {
 		if isBadFloat(v) {
-			return loaderr.Errorf("colliders", "use finite heights", "particles: heightGrid contains NaN or Inf")
+			return loaderr.Errorf(at, "use finite heights", "particles: heightGrid contains NaN or Inf")
 		}
 	}
 	return nil
 }
 
-func attractor3DToDoc(a Attractor3D) (attractor3DDoc, error) {
+func attractor3DToDoc(a Attractor3D, at string) (attractor3DDoc, error) {
 	if a.Radius < 0 || isBadFloat(a.Radius) {
-		return attractor3DDoc{}, loaderr.Errorf("attractors", "set radius to a finite number >= 0", "particles: attractor radius must be finite and non-negative")
+		return attractor3DDoc{}, loaderr.Errorf(at, "set radius to a finite number >= 0", "particles: attractor radius must be finite and non-negative")
 	}
 	if a.Size.X < 0 || a.Size.Y < 0 || a.Size.Z < 0 {
-		return attractor3DDoc{}, loaderr.Errorf("attractors", "set attractor size components to >= 0", "particles: attractor size must not be negative")
+		return attractor3DDoc{}, loaderr.Errorf(at, "set attractor size components to >= 0", "particles: attractor size must not be negative")
 	}
 	if isBadFloat(a.Strength) {
-		return attractor3DDoc{}, loaderr.Errorf("attractors", "set strength to a finite number", "particles: attractor strength must be finite")
+		return attractor3DDoc{}, loaderr.Errorf(at, "set strength to a finite number", "particles: attractor strength must be finite")
 	}
 	if a.Attenuation < 0 || isBadFloat(a.Attenuation) {
-		return attractor3DDoc{}, loaderr.Errorf("attractors", "set attenuation to a finite number >= 0", "particles: attractor attenuation must be finite and non-negative")
+		return attractor3DDoc{}, loaderr.Errorf(at, "set attenuation to a finite number >= 0", "particles: attractor attenuation must be finite and non-negative")
 	}
 	if a.Directionality < 0 || a.Directionality > 1 || isBadFloat(a.Directionality) {
-		return attractor3DDoc{}, loaderr.Errorf("attractors", "set directionality in [0, 1]", "particles: attractor directionality must be in [0, 1]")
+		return attractor3DDoc{}, loaderr.Errorf(at, "set directionality in [0, 1]", "particles: attractor directionality must be in [0, 1]")
 	}
 	if !a.Position.IsFinite() || !a.Size.IsFinite() || !a.Direction.IsFinite() ||
 		isBadFloat(a.Rotation.X) || isBadFloat(a.Rotation.Y) || isBadFloat(a.Rotation.Z) || isBadFloat(a.Rotation.W) {
-		return attractor3DDoc{}, loaderr.Errorf("attractors", "use finite numbers in attractor definitions", "particles: attractor contains NaN or Inf")
+		return attractor3DDoc{}, loaderr.Errorf(at, "use finite numbers in attractor definitions", "particles: attractor contains NaN or Inf")
 	}
 	d := attractor3DDoc{
 		Kind:           a.Kind.String(),
@@ -942,7 +967,11 @@ func attractor3DToDoc(a Attractor3D) (attractor3DDoc, error) {
 		Direction:      vec3ToDoc(a.Direction),
 	}
 	if a.VectorField != nil {
-		if err := validateVectorField3D(a.VectorField); err != nil {
+		vfAt := loaderr.Join(at, "vectorField")
+		if a.Kind != Attractor3DVectorField {
+			return attractor3DDoc{}, loaderr.Errorf(vfAt, "use kind: vectorField or remove vectorField from this attractor", "particles: %s attractor does not accept a vectorField", a.Kind)
+		}
+		if err := validateVectorField3D(a.VectorField, vfAt); err != nil {
 			return attractor3DDoc{}, err
 		}
 		vecs := make([]vec3Doc, len(a.VectorField.Vectors))
@@ -961,10 +990,10 @@ func attractor3DToDoc(a Attractor3D) (attractor3DDoc, error) {
 	return d, nil
 }
 
-func attractor3DFromDoc(d *attractor3DDoc) (Attractor3D, error) {
+func attractor3DFromDoc(d *attractor3DDoc, at string) (Attractor3D, error) {
 	k, err := parseAttractor3DKind(d.Kind)
 	if err != nil {
-		return Attractor3D{}, &loaderr.Error{Field: "attractors", Problem: err.Error(), Expected: `"sphere", "box" or "vectorField"`, Fix: "set attractor kind to sphere, box or vectorField", Err: err}
+		return Attractor3D{}, &loaderr.Error{Field: loaderr.Join(at, "kind"), Problem: err.Error(), Expected: `"sphere", "box" or "vectorField"`, Fix: "set attractor kind to sphere, box or vectorField", Err: err}
 	}
 	a := Attractor3D{
 		Kind:           k,
@@ -991,55 +1020,55 @@ func attractor3DFromDoc(d *attractor3DDoc) (Attractor3D, error) {
 			Vectors: vecs,
 		}
 	}
-	if _, err := attractor3DToDoc(a); err != nil {
+	if _, err := attractor3DToDoc(a, at); err != nil {
 		return Attractor3D{}, err
 	}
 	return a, nil
 }
 
-func validateVectorField3D(f *VectorField3D) error {
+func validateVectorField3D(f *VectorField3D, at string) error {
 	if f.SizeX < 2 || f.SizeY < 2 || f.SizeZ < 2 {
-		return loaderr.Errorf("attractors", "set vectorField sizeX, sizeY and sizeZ to at least 2", "particles: vectorField dimensions must be at least 2")
+		return loaderr.Errorf(at, "set vectorField sizeX, sizeY and sizeZ to at least 2", "particles: vectorField dimensions must be at least 2")
 	}
 	if !f.Min.IsFinite() || !f.Max.IsFinite() || !(f.Max.X > f.Min.X && f.Max.Y > f.Min.Y && f.Max.Z > f.Min.Z) {
-		return loaderr.Errorf("attractors", "set finite vectorField min < max bounds", "particles: vectorField bounds must be finite with min < max")
+		return loaderr.Errorf(at, "set finite vectorField min < max bounds", "particles: vectorField bounds must be finite with min < max")
 	}
 	n := len(f.Vectors)
 	if f.SizeX > n/f.SizeY || f.SizeX*f.SizeY > n/f.SizeZ || f.SizeX*f.SizeY*f.SizeZ != n {
-		return loaderr.Errorf("attractors", "provide exactly sizeX*sizeY*sizeZ vectors", "particles: vectorField vector count %d does not match %dx%dx%d", n, f.SizeX, f.SizeY, f.SizeZ)
+		return loaderr.Errorf(at, "provide exactly sizeX*sizeY*sizeZ vectors", "particles: vectorField vector count %d does not match %dx%dx%d", n, f.SizeX, f.SizeY, f.SizeZ)
 	}
 	for _, v := range f.Vectors {
 		if !v.IsFinite() {
-			return loaderr.Errorf("attractors", "use finite vectors in vectorField", "particles: vectorField contains NaN or Inf")
+			return loaderr.Errorf(at, "use finite vectors in vectorField", "particles: vectorField contains NaN or Inf")
 		}
 	}
 	return nil
 }
 
-func trail3DToDoc(t Trail3DConfig) (*trail3DDoc, error) {
+func trail3DToDoc(t Trail3DConfig, at string) (*trail3DDoc, error) {
 	if t.MaxPoints < 0 {
-		return nil, loaderr.Errorf("trail", "set maxPoints to a non-negative integer", "particles: trail maxPoints must not be negative")
+		return nil, loaderr.Errorf(at, "set maxPoints to a non-negative integer", "particles: trail maxPoints must not be negative")
 	}
 	if t.Lifetime < 0 {
-		return nil, loaderr.Errorf("trail", "set lifetime to 0 or greater", "particles: trail lifetime must not be negative")
+		return nil, loaderr.Errorf(at, "set lifetime to 0 or greater", "particles: trail lifetime must not be negative")
 	}
 	if t.MinDistance < 0 || isBadFloat(t.MinDistance) {
-		return nil, loaderr.Errorf("trail", "set minDistance to a finite number >= 0", "particles: trail minDistance must be finite and non-negative")
+		return nil, loaderr.Errorf(at, "set minDistance to a finite number >= 0", "particles: trail minDistance must be finite and non-negative")
 	}
 	if t.Width < 0 || isBadFloat(t.Width) {
-		return nil, loaderr.Errorf("trail", "set width to a finite number >= 0", "particles: trail width must be finite and non-negative")
+		return nil, loaderr.Errorf(at, "set width to a finite number >= 0", "particles: trail width must be finite and non-negative")
 	}
 	if t.RadialSegments < 0 {
-		return nil, loaderr.Errorf("trail", "set radialSegments to a non-negative integer", "particles: trail radialSegments must not be negative")
+		return nil, loaderr.Errorf(at, "set radialSegments to a non-negative integer", "particles: trail radialSegments must not be negative")
 	}
 	for _, s := range t.WidthCurve {
 		if isBadFloat(s.T) || isBadFloat(s.Value) {
-			return nil, loaderr.Errorf("trail", "use finite numbers in trail widthCurve", "particles: trail widthCurve contains NaN or Inf")
+			return nil, loaderr.Errorf(at, "use finite numbers in trail widthCurve", "particles: trail widthCurve contains NaN or Inf")
 		}
 	}
 	for _, s := range t.ColorCurve {
 		if isBadFloat(s.T) {
-			return nil, loaderr.Errorf("trail", "use finite numbers in trail colorCurve", "particles: trail colorCurve contains NaN or Inf")
+			return nil, loaderr.Errorf(at, "use finite numbers in trail colorCurve", "particles: trail colorCurve contains NaN or Inf")
 		}
 	}
 	d := &trail3DDoc{
@@ -1059,10 +1088,10 @@ func trail3DToDoc(t Trail3DConfig) (*trail3DDoc, error) {
 	return d, nil
 }
 
-func trail3DFromDoc(d *trail3DDoc) (Trail3DConfig, error) {
+func trail3DFromDoc(d *trail3DDoc, at string) (Trail3DConfig, error) {
 	mode, err := parseTrail3DMode(d.Mode)
 	if err != nil {
-		return Trail3DConfig{}, &loaderr.Error{Field: "trail", Problem: err.Error(), Expected: `"ribbon" or "tube"`, Fix: "set trail mode to ribbon or tube", Err: err}
+		return Trail3DConfig{}, &loaderr.Error{Field: loaderr.Join(at, "mode"), Problem: err.Error(), Expected: `"ribbon" or "tube"`, Fix: "set trail mode to ribbon or tube", Err: err}
 	}
 	t := Trail3DConfig{
 		Mode:           mode,
@@ -1077,7 +1106,7 @@ func trail3DFromDoc(d *trail3DDoc) (Trail3DConfig, error) {
 	if d.Color != nil {
 		t.Color = core.Color(*d.Color)
 	}
-	if _, err := trail3DToDoc(t); err != nil {
+	if _, err := trail3DToDoc(t, at); err != nil {
 		return Trail3DConfig{}, err
 	}
 	return t, nil

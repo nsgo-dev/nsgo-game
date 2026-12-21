@@ -9,6 +9,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo/core"
@@ -389,5 +390,194 @@ func TestConfig3DExtendedFeaturesYAMLRoundTripAndValidation(t *testing.T) {
 	}
 	if _, err := particles.MarshalConfig3DYAML(badSubInherit); err == nil {
 		t.Fatal("MarshalConfig3DYAML(Inf sub-emitter inheritVelocity) succeeded, want error")
+	}
+}
+
+func TestConfig3DJSONStrictAndTrailingData(t *testing.T) {
+	_, err := particles.UnmarshalConfig3DJSON([]byte(`{"version":1,"rate":10,"maxParticle":5}`))
+	if err == nil {
+		t.Fatal("UnmarshalConfig3DJSON accepted unknown field")
+	}
+	if le, ok := loaderr.As(err); !ok || le.Field != "maxParticle" {
+		t.Fatalf("err = %v (field=%q), want field maxParticle", err, fieldOf(le))
+	}
+
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{"trailing_garbage", `{"version":1,"rate":10} garbage`},
+		{"trailing_object", `{"version":1,"rate":10}{}`},
+		{"trailing_null", `{"version":1,"rate":10} null`},
+		{"trailing_number", `{"version":1,"rate":10} 123`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := particles.UnmarshalConfig3DJSON([]byte(tc.data)); err == nil {
+				t.Fatalf("UnmarshalConfig3DJSON(%s) = nil, want error", tc.data)
+			}
+		})
+	}
+
+	if _, err := particles.UnmarshalConfig3DJSON([]byte("{\"version\":1,\"rate\":10} \n\t")); err != nil {
+		t.Fatalf("UnmarshalConfig3DJSON with trailing whitespace failed: %v", err)
+	}
+}
+
+func TestConfig3DErrorFieldPathsAndLines(t *testing.T) {
+	// 1) Bad box shape inside subEmitters[0].config reports subEmitters[0].config.shape on line 9.
+	subShapeYAML := "version: 1\nshape:\n  kind: sphere\n  radius: 1\nsubEmitters:\n  - mode: atEnd\n    amount: 1\n    config:\n      shape:\n        kind: box\n        radius: 2\n"
+	_, err := particles.UnmarshalConfig3DYAML([]byte(subShapeYAML))
+	le, ok := loaderr.As(err)
+	if !ok || le.Field != "subEmitters[0].config.shape" || le.Line != 9 {
+		t.Fatalf("sub-emitter shape err = %v (field=%q line=%d), want field subEmitters[0].config.shape line 9", err, fieldOf(le), lineOf(le))
+	}
+
+	// 2) Second collider bad bounce reports colliders[1] on line 4.
+	secondColliderYAML := "version: 1\ncolliders:\n  - kind: plane\n  - kind: plane\n    bounce: -1\n"
+	_, err = particles.UnmarshalConfig3DYAML([]byte(secondColliderYAML))
+	le, ok = loaderr.As(err)
+	if !ok || le.Field != "colliders[1]" || le.Line != 4 {
+		t.Fatalf("second collider err = %v (field=%q line=%d), want field colliders[1] line 4", err, fieldOf(le), lineOf(le))
+	}
+
+	// 3) Bad collider in an effect's second 3D emitter reports emitters3d[1].config.colliders[0] on line 7.
+	effectColliderYAML := "version: 1\nemitters3d:\n  - config:\n      rate: 1\n  - config:\n      colliders:\n        - kind: plane\n          bounce: -1\n"
+	_, err = particles.UnmarshalEffectYAML([]byte(effectColliderYAML))
+	le, ok = loaderr.As(err)
+	if !ok || le.Field != "emitters3d[1].config.colliders[0]" || le.Line != 7 {
+		t.Fatalf("effect 3D collider err = %v (field=%q line=%d), want field emitters3d[1].config.colliders[0] line 7", err, fieldOf(le), lineOf(le))
+	}
+
+	// Additional nested paths: drawPasses, attractors, sub-emitter version, trail mode.
+	cases := []struct {
+		name      string
+		yaml      string
+		wantField string
+		wantLine  int
+	}{
+		{
+			name:      "second_draw_pass",
+			yaml:      "version: 1\ndrawPasses:\n  - kind: quad\n  - kind: sprite\n",
+			wantField: "drawPasses[1].kind",
+			wantLine:  4,
+		},
+		{
+			name:      "second_attractor",
+			yaml:      "version: 1\nattractors:\n  - kind: sphere\n  - kind: sphere\n    radius: -2\n",
+			wantField: "attractors[1]",
+			wantLine:  4,
+		},
+		{
+			name:      "nested_subemitter_version",
+			yaml:      "version: 1\nsubEmitters:\n  - mode: atEnd\n    config:\n      version: 1\n",
+			wantField: "subEmitters[0].config.version",
+			wantLine:  5,
+		},
+		{
+			name:      "nested_trail_mode",
+			yaml:      "version: 1\nsubEmitters:\n  - mode: atEnd\n    config:\n      trail:\n        mode: mesh\n",
+			wantField: "subEmitters[0].config.trail.mode",
+			wantLine:  6,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := particles.UnmarshalConfig3DYAML([]byte(tc.yaml))
+			le, ok := loaderr.As(err)
+			if !ok || le.Field != tc.wantField || le.Line != tc.wantLine {
+				t.Fatalf("err = %v (field=%q line=%d), want field %q line %d", err, fieldOf(le), lineOf(le), tc.wantField, tc.wantLine)
+			}
+		})
+	}
+}
+
+func lineOf(e *loaderr.Error) int {
+	if e == nil {
+		return 0
+	}
+	return e.Line
+}
+
+func TestConfig3DRefusesMismatchedColliderAndAttractorPayloads(t *testing.T) {
+	planeWithSDF := "version: 1\ncolliders:\n  - kind: plane\n    sdf:\n      min: {x: 0}\n      max: {x: 1, y: 1, z: 1}\n      sizeX: 2\n      sizeY: 2\n      sizeZ: 2\n      distances: [1, 1, 1, 1, 1, 1, 1, 1]\n"
+	_, err := particles.UnmarshalConfig3DYAML([]byte(planeWithSDF))
+	le, ok := loaderr.As(err)
+	if !ok || le.Field != "colliders[0].sdf" || le.Line != 4 {
+		t.Fatalf("plane with sdf err = %v (field=%q line=%d), want field colliders[0].sdf line 4", err, fieldOf(le), lineOf(le))
+	}
+
+	sphereWithHeightGrid := "version: 1\ncolliders:\n  - kind: sphere\n    radius: 1\n    heightGrid:\n      cellSize: 1\n      cols: 2\n      rows: 2\n      heights: [0, 0, 0, 0]\n"
+	_, err = particles.UnmarshalConfig3DYAML([]byte(sphereWithHeightGrid))
+	le, ok = loaderr.As(err)
+	if !ok || le.Field != "colliders[0].heightGrid" || le.Line != 5 {
+		t.Fatalf("sphere with heightGrid err = %v (field=%q line=%d), want field colliders[0].heightGrid line 5", err, fieldOf(le), lineOf(le))
+	}
+
+	sdfWithHeightGrid := "version: 1\ncolliders:\n  - kind: sdf\n    heightGrid:\n      cellSize: 1\n      cols: 2\n      rows: 2\n      heights: [0, 0, 0, 0]\n"
+	if _, err := particles.UnmarshalConfig3DYAML([]byte(sdfWithHeightGrid)); err == nil {
+		t.Fatal("expected sdf collider with heightGrid to be refused")
+	}
+
+	heightfieldWithSDF := "version: 1\ncolliders:\n  - kind: heightfield\n    sdf:\n      min: {x: 0}\n      max: {x: 1, y: 1, z: 1}\n      sizeX: 2\n      sizeY: 2\n      sizeZ: 2\n      distances: [1, 1, 1, 1, 1, 1, 1, 1]\n"
+	if _, err := particles.UnmarshalConfig3DYAML([]byte(heightfieldWithSDF)); err == nil {
+		t.Fatal("expected heightfield collider with sdf to be refused")
+	}
+
+	sphereWithVectorField := "version: 1\nattractors:\n  - kind: sphere\n    radius: 2\n    vectorField:\n      min: {x: 0}\n      max: {x: 1, y: 1, z: 1}\n      sizeX: 2\n      sizeY: 2\n      sizeZ: 2\n      vectors: [{x: 1}, {x: 1}, {x: 1}, {x: 1}, {x: 1}, {x: 1}, {x: 1}, {x: 1}]\n"
+	_, err = particles.UnmarshalConfig3DYAML([]byte(sphereWithVectorField))
+	le, ok = loaderr.As(err)
+	if !ok || le.Field != "attractors[0].vectorField" || le.Line != 5 {
+		t.Fatalf("sphere attractor with vectorField err = %v (field=%q line=%d), want field attractors[0].vectorField line 5", err, fieldOf(le), lineOf(le))
+	}
+
+	boxWithVectorField := "version: 1\nattractors:\n  - kind: box\n    vectorField:\n      min: {x: 0}\n      max: {x: 1, y: 1, z: 1}\n      sizeX: 2\n      sizeY: 2\n      sizeZ: 2\n      vectors: [{x: 1}, {x: 1}, {x: 1}, {x: 1}, {x: 1}, {x: 1}, {x: 1}, {x: 1}]\n"
+	if _, err := particles.UnmarshalConfig3DYAML([]byte(boxWithVectorField)); err == nil {
+		t.Fatal("expected box attractor with vectorField to be refused")
+	}
+
+	// Marshal also refuses mismatched payloads.
+	badColCfg := particles.Emitter3DConfig{
+		Colliders: []particles.Collider3D{{
+			Kind: particles.Collider3DPlane,
+			SDF: &particles.SDFGrid3D{
+				Min: math3d.Vec3{}, Max: math3d.Vec3{X: 1, Y: 1, Z: 1},
+				SizeX: 2, SizeY: 2, SizeZ: 2,
+				Distances: []float32{1, 1, 1, 1, 1, 1, 1, 1},
+			},
+		}},
+	}
+	if _, err := particles.MarshalConfig3DYAML(badColCfg); err == nil {
+		t.Fatal("MarshalConfig3DYAML accepted plane collider with SDF grid")
+	}
+	badAttCfg := particles.Emitter3DConfig{
+		Attractors: []particles.Attractor3D{{
+			Kind: particles.Attractor3DSphere,
+			VectorField: &particles.VectorField3D{
+				Min: math3d.Vec3{}, Max: math3d.Vec3{X: 1, Y: 1, Z: 1},
+				SizeX: 2, SizeY: 2, SizeZ: 2,
+				Vectors: make([]math3d.Vec3, 8),
+			},
+		}},
+	}
+	if _, err := particles.MarshalConfig3DYAML(badAttCfg); err == nil {
+		t.Fatal("MarshalConfig3DYAML accepted sphere attractor with VectorField")
+	}
+
+	// Runtime-hook kinds without inline grids stay allowed and round-trip cleanly.
+	runtimeHooksYAML := "version: 1\ncolliders:\n  - kind: sdf\n  - kind: heightfield\n  - kind: raycast\nattractors:\n  - kind: vectorField\n"
+	got, err := particles.UnmarshalConfig3DYAML([]byte(runtimeHooksYAML))
+	if err != nil {
+		t.Fatalf("runtime hooks YAML refused: %v", err)
+	}
+	out, err := particles.MarshalConfig3DYAML(got)
+	if err != nil {
+		t.Fatalf("MarshalConfig3DYAML(runtime hooks): %v", err)
+	}
+	back, err := particles.UnmarshalConfig3DYAML(out)
+	if err != nil {
+		t.Fatalf("reload runtime hooks: %v", err)
+	}
+	if !reflect.DeepEqual(got, back) {
+		t.Fatalf("runtime hooks round-trip mismatch:\ngot:  %+v\nback: %+v", got, back)
 	}
 }

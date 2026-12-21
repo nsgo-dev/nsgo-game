@@ -149,12 +149,11 @@ func MarshalEffectYAML(e Effect) ([]byte, error) {
 			d.Events = &effectEventsDoc{Death: em.Events.Death, Collision: em.Events.Collision, MaxPerSecond: docInt(em.Events.MaxPerSecond)}
 		}
 		if em.Config != nil {
-			cfg := em.Config.clone()
-			if err := placeholderBindings(&cfg, em.Bindings); err != nil {
+			cfgDoc, err := configToDoc(*em.Config, false, 0)
+			if err != nil {
 				return nil, fmt.Errorf("particles: effect emitter %d: %w", i, err)
 			}
-			cfgDoc, err := configToDoc(cfg, false, 0)
-			if err != nil {
+			if err := placeholderDocBindings2D(cfgDoc, em.Config, em.Bindings); err != nil {
 				return nil, fmt.Errorf("particles: effect emitter %d: %w", i, err)
 			}
 			d.Config = cfgDoc
@@ -166,15 +165,14 @@ func MarshalEffectYAML(e Effect) ([]byte, error) {
 	for i, em := range e.Emitters3D {
 		d := effectEmitter3DDoc{File: em.File, OffsetX: em.OffsetX, OffsetY: em.OffsetY, OffsetZ: em.OffsetZ, Delay: docDuration(em.Delay), Duration: docDuration(em.Duration), MinQuality: em.MinQuality}
 		if em.Config != nil {
-			cfg := em.Config.clone()
-			if err := placeholderBindings3D(&cfg, em.Bindings); err != nil {
-				return nil, fmt.Errorf("particles: effect 3D emitter %d: %w", i, err)
-			}
-			cfgDoc, err := config3DToDoc(cfg, 0)
+			cfgDoc, err := config3DToDoc(*em.Config, 0, "")
 			if err != nil {
 				return nil, fmt.Errorf("particles: effect 3D emitter %d: %w", i, err)
 			}
 			cfgDoc.Version = 0
+			if err := placeholderDocBindings3D(cfgDoc, em.Config, em.Bindings); err != nil {
+				return nil, fmt.Errorf("particles: effect 3D emitter %d: %w", i, err)
+			}
 			d.Config = cfgDoc
 		}
 		d.OffsetX = placeholderOffset(d.OffsetX, "offsetX", em.Bindings)
@@ -366,9 +364,9 @@ func unmarshalEffectYAML(data []byte) (Effect, error) {
 			if d.Config.Version != 0 {
 				return Effect{}, loaderr.Errorf(loaderr.Join(at, "config", "version"), "remove version from the inline config; the effect's version covers it", "particles: version is not allowed in an effect's inline config")
 			}
-			cfg, err := config3DFromDoc(d.Config, 0)
+			cfg, err := config3DFromDoc(d.Config, 0, loaderr.Join(at, "config"))
 			if err != nil {
-				return Effect{}, loaderr.WithFile(err, "")
+				return Effect{}, err
 			}
 			em.Config = &cfg
 		}
