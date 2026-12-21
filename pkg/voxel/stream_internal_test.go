@@ -52,7 +52,7 @@ func TestRemoveChunksFreesAirLightAndBuffers(t *testing.T) {
 	if removed := w.RemoveChunks(ChunkCoord{X: 0, Y: 2, Z: 0}); removed != 1 {
 		t.Fatalf("RemoveChunks = %d, want 1", removed)
 	}
-	if islandCh.blocks != nil || islandCh.light != nil || islandCh.size != 0 || islandCh.nonAir != 0 {
+	if !islandCh.blocks.released() || islandCh.light != nil || islandCh.rgbLight != nil || islandCh.size != 0 || islandCh.nonAir != 0 {
 		t.Fatal("expected removed chunk's block and light slices to be released and the chunk detached")
 	}
 	if len(w.airLight) != 0 {

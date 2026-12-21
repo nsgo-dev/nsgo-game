@@ -1,9 +1,11 @@
 // Package voxel is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package voxel provides chunked 3D voxel worlds with greedy meshing,
-// cross-chunk face culling, incremental per-voxel sky and block light
-// propagation, incremental dirty-chunk remeshing, DDA voxel raycasting,
-// and deterministic versioned YAML persistence.
+// Package voxel provides chunked 3D voxel worlds with palette + bit-packed
+// chunk storage, greedy meshing, multi-LOD distant chunk meshing with boundary
+// skirts, cross-chunk face culling, incremental per-voxel sky, scalar, and
+// 12-bit colored RGB block light propagation, non-cube block shapes with
+// per-voxel state/orientation metadata, incremental dirty-chunk remeshing,
+// DDA voxel raycasting, and deterministic versioned YAML persistence.
 //
 // Coordinates follow [github.com/nsgo-dev/nsgo-game/pkg/math3d] and
 // [github.com/nsgo-dev/nsgo-game/pkg/render3d]: right-handed Y-up space

@@ -161,15 +161,33 @@ type BlockDef struct {
 	// MaterialID groups emitted faces into SubMesh ranges during meshing.
 	MaterialID uint32
 	// Emissive is the block light level (0..15) emitted by this block into the
-	// block-light channel (for example 14 for a torch or 15 for lava/glowstone).
-	// Zero means the block emits no light.
+	// scalar block-light channel (for example 14 for a torch or 15 for
+	// lava/glowstone), tinted by [LightStyle.BlockColor]. Zero means the block
+	// emits no scalar light. Ignored for scalar propagation when EmissiveRGB is
+	// non-zero.
 	Emissive uint8
+	// EmissiveRGB is the optional per-channel RGB block light (each channel
+	// 0..15) emitted into the 12-bit colored block-light channels (for example
+	// [3]uint8{15, 3, 0} for red lava or [3]uint8{0, 6, 15} for blue crystal).
+	// When all channels are zero, scalar Emissive behavior is used unchanged.
+	EmissiveRGB [3]uint8
 	// LightOpacity is the light attenuation (0..15) applied to light passing
-	// through a Transparent block (for example 1 for leaves or 2 for water).
-	// Zero lets direct sky light pass unattenuated and attenuates propagated
-	// light by 1 per voxel step. Opaque blocks (Transparent == false) always
+	// through a Transparent or non-cube block (for example 1 for leaves or 2
+	// for water). Zero lets direct sky light pass unattenuated and attenuates
+	// propagated light by 1 per voxel step. Opaque full-cube blocks always
 	// block incoming light completely (effective opacity 15).
 	LightOpacity uint8
+	// Shape selects the geometric model of the block (empty or [ShapeCube] for
+	// standard full cubes; [ShapeSlab], [ShapeStair], [ShapeCross],
+	// [ShapeFluid], or [ShapeCustom] for non-cube models). Non-cube blocks
+	// never cull adjacent opaque cube faces.
+	Shape BlockShape
+	// ShapeBoxes lists sub-voxel axis-aligned boxes in [0, 1]^3 when Shape is
+	// [ShapeCustom].
+	ShapeBoxes []ShapeBox
+	// ShapeQuads lists explicit oriented quads in [0, 1]^3 when Shape is
+	// [ShapeCustom].
+	ShapeQuads []ShapeQuad
 }
 
 // Sentinel errors returned by Registry operations.
@@ -185,13 +203,22 @@ const (
 	flagRegistered blockFlags = 1 << iota
 	flagTransparent
 	flagNonSolid
+	flagNonCube
 )
 
+type customShapeData struct {
+	boxes []ShapeBox
+	quads []ShapeQuad
+}
+
 type blockEntry struct {
-	flags        blockFlags
-	emissive     uint8
-	lightOpacity uint8
-	materialID   uint32
+	flags          blockFlags
+	emissive       uint8  // max(scalarEmissive, max(rgb))
+	scalarEmissive uint8  // non-zero only when Emissive > 0 && EmissiveRGB == 0
+	emissiveRGB    uint16 // packed 12-bit RGB (r<<8 | g<<4 | b)
+	lightOpacity   uint8
+	shape          BlockShape
+	materialID     uint32
 }
 
 // Registry maps block IDs and names to their [BlockDef] properties.
@@ -199,10 +226,11 @@ type blockEntry struct {
 // Unregistered non-zero block IDs are treated as opaque, solid, MaterialID 0
 // so worlds can also use raw block IDs without pre-registration.
 type Registry struct {
-	byID   map[BlockID]BlockDef
-	byName map[string]BlockID
-	fast   []blockEntry // indexed directly by BlockID for zero-map-lookup meshing
-	nextID BlockID
+	byID         map[BlockID]BlockDef
+	byName       map[string]BlockID
+	fast         []blockEntry // indexed directly by BlockID for zero-map-lookup meshing
+	customShapes map[BlockID]customShapeData
+	nextID       BlockID
 }
 
 // NewRegistry returns a Registry containing only [Air] (ID 0, name "air").
@@ -239,8 +267,16 @@ func (r *Registry) Register(def BlockDef) (BlockID, error) {
 	if def.Emissive > MaxLightLevel {
 		return 0, fmt.Errorf("%w: emissive light level %d exceeds max %d", ErrInvalidBlock, def.Emissive, MaxLightLevel)
 	}
+	for c, v := range def.EmissiveRGB {
+		if v > MaxLightLevel {
+			return 0, fmt.Errorf("%w: emissiveRGB[%d] light level %d exceeds max %d", ErrInvalidBlock, c, v, MaxLightLevel)
+		}
+	}
 	if def.LightOpacity > MaxLightLevel {
 		return 0, fmt.Errorf("%w: light opacity %d exceeds max %d", ErrInvalidBlock, def.LightOpacity, MaxLightLevel)
+	}
+	if err := validateBlockShapeDef(def.Shape, def.ShapeBoxes, def.ShapeQuads); err != nil {
+		return 0, fmt.Errorf("%w: %v", ErrInvalidBlock, err)
 	}
 	if _, exists := r.byName[def.Name]; exists {
 		return 0, fmt.Errorf("%w: block name %q already registered", ErrDuplicateBlock, def.Name)
@@ -256,6 +292,14 @@ func (r *Registry) Register(def BlockDef) (BlockID, error) {
 		r.nextID++
 	} else if r.hasID(def.ID) {
 		return 0, fmt.Errorf("%w: block ID %d already registered", ErrDuplicateBlock, def.ID)
+	}
+
+	// Copy slices so callers cannot mutate registered definitions after Register.
+	if len(def.ShapeBoxes) > 0 {
+		def.ShapeBoxes = slices.Clone(def.ShapeBoxes)
+	}
+	if len(def.ShapeQuads) > 0 {
+		def.ShapeQuads = slices.Clone(def.ShapeQuads)
 	}
 
 	r.byID[def.ID] = def
@@ -292,11 +336,38 @@ func (r *Registry) setFast(def BlockDef) {
 	if def.NonSolid {
 		flags |= flagNonSolid
 	}
+	effShape := def.Shape.effective()
+	if effShape != ShapeCube {
+		flags |= flagNonCube
+	}
+	rgbPacked := packRGB(def.EmissiveRGB[0], def.EmissiveRGB[1], def.EmissiveRGB[2])
+	scalarEm := def.Emissive
+	em := def.Emissive
+	if rgbPacked != 0 {
+		// Colored RGB emission overrides scalar monochrome emission so BlockColor
+		// does not wash out distinct RGB light hues.
+		scalarEm = 0
+		if m := max(def.EmissiveRGB[0], def.EmissiveRGB[1], def.EmissiveRGB[2]); m > em {
+			em = m
+		}
+	}
 	r.fast[idx] = blockEntry{
-		flags:        flags,
-		emissive:     def.Emissive,
-		lightOpacity: def.LightOpacity,
-		materialID:   def.MaterialID,
+		flags:          flags,
+		emissive:       em,
+		scalarEmissive: scalarEm,
+		emissiveRGB:    rgbPacked,
+		lightOpacity:   def.LightOpacity,
+		shape:          effShape,
+		materialID:     def.MaterialID,
+	}
+	if effShape == ShapeCustom {
+		if r.customShapes == nil {
+			r.customShapes = make(map[BlockID]customShapeData)
+		}
+		r.customShapes[def.ID] = customShapeData{
+			boxes: def.ShapeBoxes,
+			quads: def.ShapeQuads,
+		}
 	}
 }
 
@@ -322,7 +393,8 @@ func (r *Registry) ByName(name string) (BlockDef, bool) {
 }
 
 // IsOpaque reports whether id blocks visibility of adjacent faces and casts
-// ambient occlusion. Air is never opaque; unregistered non-zero IDs are opaque.
+// full-cube ambient occlusion. Air, transparent blocks, and non-cube blocks
+// are never opaque; unregistered non-zero IDs are opaque full cubes.
 func (r *Registry) IsOpaque(id BlockID) bool {
 	if id == Air {
 		return false
@@ -334,7 +406,44 @@ func (r *Registry) IsOpaque(id BlockID) bool {
 	if e.flags&flagRegistered == 0 {
 		return true
 	}
-	return e.flags&flagTransparent == 0
+	return e.flags&(flagTransparent|flagNonCube) == 0
+}
+
+// IsFullCube reports whether id uses the standard full-cube geometry ([ShapeCube]).
+// Air returns false; unregistered non-zero IDs return true.
+func (r *Registry) IsFullCube(id BlockID) bool {
+	if id == Air {
+		return false
+	}
+	if r == nil || int(id) >= len(r.fast) {
+		return true
+	}
+	e := r.fast[id]
+	if e.flags&flagRegistered == 0 {
+		return true
+	}
+	return e.flags&flagNonCube == 0
+}
+
+// Shape returns the effective [BlockShape] of id ([ShapeCube] for unregistered
+// non-zero IDs or cubes).
+func (r *Registry) Shape(id BlockID) BlockShape {
+	if id == Air || r == nil || int(id) >= len(r.fast) {
+		return ShapeCube
+	}
+	e := r.fast[id]
+	if e.flags&flagRegistered == 0 {
+		return ShapeCube
+	}
+	return e.shape
+}
+
+func (r *Registry) customShape(id BlockID) (customShapeData, bool) {
+	if r == nil || r.customShapes == nil {
+		return customShapeData{}, false
+	}
+	cs, ok := r.customShapes[id]
+	return cs, ok
 }
 
 // IsTransparent reports whether id is air or registered with Transparent=true.
@@ -366,7 +475,9 @@ func (r *Registry) MaterialID(id BlockID) uint32 {
 	return r.fast[id].materialID
 }
 
-// Emissive returns the block light emission level (0..15) of id, or 0 if Air or unregistered.
+// Emissive returns the effective block light emission level (0..15) of id
+// (the maximum of scalar Emissive and any EmissiveRGB channel), or 0 if Air or
+// unregistered.
 func (r *Registry) Emissive(id BlockID) uint8 {
 	if id == Air || r == nil || int(id) >= len(r.fast) {
 		return 0
@@ -374,9 +485,33 @@ func (r *Registry) Emissive(id BlockID) uint8 {
 	return r.fast[id].emissive
 }
 
+func (r *Registry) scalarEmissive(id BlockID) uint8 {
+	if id == Air || r == nil || int(id) >= len(r.fast) {
+		return 0
+	}
+	return r.fast[id].scalarEmissive
+}
+
+// EmissiveRGB returns the per-channel RGB block light emission (each 0..15) of
+// id, or [3]uint8{0, 0, 0} if Air, unregistered, or using scalar Emissive only.
+func (r *Registry) EmissiveRGB(id BlockID) [3]uint8 {
+	if id == Air || r == nil || int(id) >= len(r.fast) {
+		return [3]uint8{}
+	}
+	return unpackRGB(r.fast[id].emissiveRGB)
+}
+
+func (r *Registry) emissiveRGBPacked(id BlockID) uint16 {
+	if id == Air || r == nil || int(id) >= len(r.fast) {
+		return 0
+	}
+	return r.fast[id].emissiveRGB
+}
+
 // LightOpacity returns the light attenuation (0..15) of id.
-// Air returns 0; opaque blocks (including unregistered non-zero IDs) return
-// [MaxLightLevel] (15); transparent blocks return their configured LightOpacity.
+// Air returns 0; opaque full-cube blocks (including unregistered non-zero IDs)
+// return [MaxLightLevel] (15); transparent and non-cube blocks return their
+// configured LightOpacity.
 func (r *Registry) LightOpacity(id BlockID) uint8 {
 	if id == Air {
 		return 0
@@ -385,7 +520,7 @@ func (r *Registry) LightOpacity(id BlockID) uint8 {
 		return MaxLightLevel
 	}
 	e := r.fast[id]
-	if e.flags&flagRegistered == 0 || e.flags&flagTransparent == 0 {
+	if e.flags&flagRegistered == 0 || e.flags&(flagTransparent|flagNonCube) == 0 {
 		return MaxLightLevel
 	}
 	return e.lightOpacity

@@ -2,6 +2,7 @@ package voxel
 
 import (
 	"bytes"
+	"slices"
 	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -12,9 +13,13 @@ type lightEditSnap struct {
 	ch         *Chunk
 	allDefault bool
 	orig       []uint8
+	origRGB    []uint16
 }
 
-var lightSnapPool = sync.Pool{}
+var (
+	lightSnapPool = sync.Pool{}
+	rgbLightPool  = sync.Pool{}
+)
 
 func acquireLightSnap(n int) []uint8 {
 	if v := lightSnapPool.Get(); v != nil {
@@ -31,9 +36,27 @@ func releaseLightSnap(b []uint8) {
 	}
 }
 
+func acquireRGBSlice(n int) []uint16 {
+	if v := rgbLightPool.Get(); v != nil {
+		if b := *v.(*[]uint16); cap(b) >= n {
+			res := b[:n]
+			clear(res)
+			return res
+		}
+	}
+	return make([]uint16, n)
+}
+
+func releaseRGBSlice(b []uint16) {
+	if b != nil {
+		rgbLightPool.Put(&b)
+	}
+}
+
 func (w *World) resetEditSnaps() {
 	for i := range w.editSnaps {
 		releaseLightSnap(w.editSnaps[i].orig)
+		releaseRGBSlice(w.editSnaps[i].origRGB)
 		w.editSnaps[i] = lightEditSnap{}
 	}
 	w.editSnaps = w.editSnaps[:0]
@@ -87,10 +110,13 @@ func (w *World) recordChunkSnap(cc ChunkCoord, ch *Chunk, al *airLightChunk) {
 	snap.cc = cc
 	snap.ch = ch
 	var src []uint8
+	var srcRGB []uint16
 	if ch != nil {
 		src = ch.light
+		srcRGB = ch.rgbLight
 	} else if al != nil {
 		src = al.light
+		srcRGB = al.rgbLight
 	}
 	if src == nil {
 		snap.allDefault = true
@@ -98,6 +124,11 @@ func (w *World) recordChunkSnap(cc ChunkCoord, ch *Chunk, al *airLightChunk) {
 		buf := acquireLightSnap(len(src))
 		copy(buf, src)
 		snap.orig = buf
+	}
+	if srcRGB != nil {
+		rbuf := acquireRGBSlice(len(srcRGB))
+		copy(rbuf, srcRGB)
+		snap.origRGB = rbuf
 	}
 	idx := len(w.editSnaps)
 	w.editSnaps = append(w.editSnaps, snap)
@@ -127,6 +158,7 @@ type lightRemNode struct {
 
 type airLightChunk struct {
 	light      []uint8
+	rgbLight   []uint16
 	nonDefault int
 }
 
@@ -142,10 +174,18 @@ func newLightSlice(n int) []uint8 {
 	return s
 }
 
-func countNonDefaultLight(s []uint8) int {
+func countNonDefaultLightAll(s []uint8, rgb []uint16) int {
 	n := 0
-	for _, b := range s {
-		if b != defaultLightByte {
+	if rgb == nil {
+		for _, b := range s {
+			if b != defaultLightByte {
+				n++
+			}
+		}
+		return n
+	}
+	for i, b := range s {
+		if b != defaultLightByte || rgb[i] != 0 {
 			n++
 		}
 	}
@@ -158,6 +198,56 @@ func packLight(sky, block uint8) uint8 {
 
 func unpackSky(b uint8) uint8   { return b >> 4 }
 func unpackBlock(b uint8) uint8 { return b & 0x0F }
+
+func packRGB(r, g, b uint8) uint16 {
+	return (uint16(r&0x0F) << 8) | (uint16(g&0x0F) << 4) | uint16(b&0x0F)
+}
+
+func unpackRGB(v uint16) [3]uint8 {
+	return [3]uint8{
+		uint8((v >> 8) & 0x0F),
+		uint8((v >> 4) & 0x0F),
+		uint8(v & 0x0F),
+	}
+}
+
+func rgbChannel(v uint16, ch int) uint8 {
+	return uint8((v >> uint(8-ch*4)) & 0x0F)
+}
+
+func setRGBChannel(v uint16, ch int, val uint8) uint16 {
+	sh := uint(8 - ch*4)
+	return (v &^ (0x0F << sh)) | (uint16(val&0x0F) << sh)
+}
+
+func maxRGBPacked(v uint16) uint8 {
+	if v == 0 {
+		return 0
+	}
+	return max(uint8((v>>8)&0x0F), uint8((v>>4)&0x0F), uint8(v&0x0F))
+}
+
+func maxRGBPackedPair(a, b uint16) uint16 {
+	if a == 0 {
+		return b
+	}
+	if b == 0 {
+		return a
+	}
+	r := max(uint8((a>>8)&0x0F), uint8((b>>8)&0x0F))
+	g := max(uint8((a>>4)&0x0F), uint8((b>>4)&0x0F))
+	bl := max(uint8(a&0x0F), uint8(b&0x0F))
+	return packRGB(r, g, bl)
+}
+
+func hasAnyNonZeroRGB(s []uint16) bool {
+	for _, v := range s {
+		if v != 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // LightFactor converts a discrete sky or block light level (0..15) into a
 // linear-space brightness multiplier in [0, 1]. Using a quadratic curve in
@@ -206,9 +296,18 @@ func resolveLightStyle(s LightStyle) LightStyle {
 }
 
 // CombineLightColor evaluates the linear RGBA vertex color for a vertex with
-// sky light (0..15), block light (0..15), and optional ambient occlusion scale
-// (pass 1 when AO is disabled, or [AOFactor](ao) when enabled).
+// sky light (0..15), scalar block light (0..15), and optional ambient occlusion
+// scale (pass 1 when AO is disabled, or [AOFactor](ao) when enabled).
 func CombineLightColor(sky, block uint8, aoScale float32, style LightStyle) math3d.Vec4 {
+	return CombineLightColorRGB(sky, block, [3]uint8{}, aoScale, style)
+}
+
+// CombineLightColorRGB evaluates the linear RGBA vertex color combining sky
+// light (0..15), scalar block light (0..15, tinted by [LightStyle.BlockColor]),
+// per-channel colored RGB block light (each channel 0..15), and ambient
+// occlusion scale. When blockRGB is zero, the output is identical to
+// [CombineLightColor].
+func CombineLightColorRGB(sky, block uint8, blockRGB [3]uint8, aoScale float32, style LightStyle) math3d.Vec4 {
 	style = resolveLightStyle(style)
 	sf := LightFactor(sky)
 	bf := LightFactor(block)
@@ -216,9 +315,9 @@ func CombineLightColor(sky, block uint8, aoScale float32, style LightStyle) math
 	if amb < 0 {
 		amb = 0
 	}
-	r := max(sf*style.SkyColor.X, bf*style.BlockColor.X, amb) * aoScale
-	g := max(sf*style.SkyColor.Y, bf*style.BlockColor.Y, amb) * aoScale
-	b := max(sf*style.SkyColor.Z, bf*style.BlockColor.Z, amb) * aoScale
+	r := max(sf*style.SkyColor.X, bf*style.BlockColor.X, LightFactor(blockRGB[0]), amb) * aoScale
+	g := max(sf*style.SkyColor.Y, bf*style.BlockColor.Y, LightFactor(blockRGB[1]), amb) * aoScale
+	b := max(sf*style.SkyColor.Z, bf*style.BlockColor.Z, LightFactor(blockRGB[2]), amb) * aoScale
 	return math3d.Vec4{X: r, Y: g, Z: b, W: 1}
 }
 
@@ -236,25 +335,52 @@ func (w *World) SkyLight(pos BlockCoord) uint8 {
 	return unpackSky(w.lightByteRaw(pos))
 }
 
-// BlockLight returns the block light level (0..15) at world voxel coordinate pos.
+// BlockLight returns the effective block light level (0..15) at world voxel
+// coordinate pos (the maximum of scalar block light and any colored RGB channel).
 func (w *World) BlockLight(pos BlockCoord) uint8 {
 	if w == nil {
 		return 0
 	}
-	return unpackBlock(w.lightByteRaw(pos))
+	blk := unpackBlock(w.lightByteRaw(pos))
+	if w.rgbChunkCount > 0 {
+		if m := maxRGBPacked(w.rgbLightRaw(pos)); m > blk {
+			blk = m
+		}
+	}
+	return blk
 }
 
-// Light returns both the sky light and block light levels (0..15 each) at pos.
+// BlockLightRGB returns the stored 12-bit colored RGB block light (each channel
+// 0..15) at world voxel coordinate pos.
+func (w *World) BlockLightRGB(pos BlockCoord) [3]uint8 {
+	if w == nil || w.rgbChunkCount == 0 {
+		return [3]uint8{}
+	}
+	return unpackRGB(w.rgbLightRaw(pos))
+}
+
+// Light returns both the sky light and effective block light levels (0..15 each) at pos.
 func (w *World) Light(pos BlockCoord) (sky, block uint8) {
 	if w == nil {
 		return MaxLightLevel, 0
 	}
 	if !w.hasMinChunkY {
-		return MaxLightLevel, unpackBlock(w.lightByteRaw(pos))
+		blk := unpackBlock(w.lightByteRaw(pos))
+		if w.rgbChunkCount > 0 {
+			if m := maxRGBPacked(w.rgbLightRaw(pos)); m > blk {
+				blk = m
+			}
+		}
+		return MaxLightLevel, blk
 	}
 	minY := w.minChunkY << w.shift
 	raw := w.lightByteRaw(pos)
 	block = unpackBlock(raw)
+	if w.rgbChunkCount > 0 {
+		if m := maxRGBPacked(w.rgbLightRaw(pos)); m > block {
+			block = m
+		}
+	}
 	if pos.Y < minY {
 		sky = unpackSky(w.lightByteRaw(BlockCoord{X: pos.X, Y: minY, Z: pos.Z}))
 	} else {
@@ -290,6 +416,111 @@ func (w *World) blockLightRaw(pos BlockCoord) uint8 {
 	return unpackBlock(w.lightByteRaw(pos))
 }
 
+func (w *World) rgbLightRaw(pos BlockCoord) uint16 {
+	cc, lx, ly, lz := w.BlockToChunk(pos)
+	idx := (ly*w.chunkSize+lz)*w.chunkSize + lx
+	ch, al := w.lookupLightChunk(cc)
+	if ch != nil {
+		if ch.rgbLight == nil {
+			return 0
+		}
+		return ch.rgbLight[idx]
+	}
+	if al != nil && al.rgbLight != nil {
+		return al.rgbLight[idx]
+	}
+	return 0
+}
+
+func (w *World) rgbChannelRaw(pos BlockCoord, chIdx int) uint8 {
+	return rgbChannel(w.rgbLightRaw(pos), chIdx)
+}
+
+func (w *World) setRGBChannelTracked(pos BlockCoord, chIdx int, val uint8) {
+	cc, lx, ly, lz := w.BlockToChunk(pos)
+	idx := (ly*w.chunkSize+lz)*w.chunkSize + lx
+	ch, al := w.lookupLightChunk(cc)
+	var old uint16
+	if ch != nil {
+		if ch.rgbLight != nil {
+			old = ch.rgbLight[idx]
+		}
+	} else if al != nil && al.rgbLight != nil {
+		old = al.rgbLight[idx]
+	}
+	nw := setRGBChannel(old, chIdx, val)
+	if old == nw {
+		return
+	}
+	w.recordChunkSnap(cc, ch, al)
+	w.setRGBAtChunk(cc, ch, al, idx, nw)
+}
+
+func (w *World) setRGBAtChunk(cc ChunkCoord, ch *Chunk, al *airLightChunk, idx int, nw uint16) {
+	if ch != nil {
+		if ch.rgbLight == nil {
+			if nw == 0 {
+				return
+			}
+			ch.rgbLight = acquireRGBSlice(w.chunkSize * w.chunkSize * w.chunkSize)
+			w.rgbChunkCount++
+		}
+		ch.rgbLight[idx] = nw
+		return
+	}
+	if al == nil {
+		if nw == 0 {
+			return
+		}
+		al = &airLightChunk{
+			light:    newLightSlice(w.chunkSize),
+			rgbLight: acquireRGBSlice(w.chunkSize * w.chunkSize * w.chunkSize),
+		}
+		w.rgbChunkCount++
+		w.airLight[cc] = al
+		if w.lightCacheOK && w.lightCacheCC == cc {
+			w.lightCacheAl = al
+		}
+	} else if al.rgbLight == nil {
+		if nw == 0 {
+			return
+		}
+		al.rgbLight = acquireRGBSlice(w.chunkSize * w.chunkSize * w.chunkSize)
+		w.rgbChunkCount++
+	}
+	oldRGB := al.rgbLight[idx]
+	if oldRGB == nw {
+		return
+	}
+	wasDef := al.light[idx] == defaultLightByte && oldRGB == 0
+	nowDef := al.light[idx] == defaultLightByte && nw == 0
+	if wasDef && !nowDef {
+		al.nonDefault++
+	} else if !wasDef && nowDef {
+		al.nonDefault--
+	}
+	al.rgbLight[idx] = nw
+	if al.nonDefault == 0 {
+		w.deleteAirLightChunk(cc, al)
+	}
+}
+
+func (w *World) deleteAirLightChunk(cc ChunkCoord, al *airLightChunk) {
+	delete(w.airLight, cc)
+	if al.light != nil {
+		releaseLightSnap(al.light)
+		al.light = nil
+	}
+	if al.rgbLight != nil {
+		releaseRGBSlice(al.rgbLight)
+		al.rgbLight = nil
+		w.rgbChunkCount--
+	}
+	if w.lightCacheOK && w.lightCacheCC == cc {
+		w.lightCacheAl = nil
+	}
+}
+
 func (w *World) setLightByteRaw(pos BlockCoord, val uint8) {
 	cc, lx, ly, lz := w.BlockToChunk(pos)
 	idx := (ly*w.chunkSize+lz)*w.chunkSize + lx
@@ -298,36 +529,7 @@ func (w *World) setLightByteRaw(pos BlockCoord, val uint8) {
 		ch.light[idx] = val
 		return
 	}
-	if al == nil {
-		if val == defaultLightByte {
-			return
-		}
-		al = &airLightChunk{
-			light: newLightSlice(w.chunkSize),
-		}
-		w.airLight[cc] = al
-		if w.lightCacheOK && w.lightCacheCC == cc {
-			w.lightCacheAl = al
-		}
-	}
-	old := al.light[idx]
-	if old == val {
-		return
-	}
-	if old == defaultLightByte {
-		al.nonDefault++
-	} else if val == defaultLightByte {
-		al.nonDefault--
-	}
-	al.light[idx] = val
-	if al.nonDefault == 0 {
-		delete(w.airLight, cc)
-		releaseLightSnap(al.light)
-		al.light = nil
-		if w.lightCacheOK && w.lightCacheCC == cc {
-			w.lightCacheAl = nil
-		}
-	}
+	w.setAirLightByteAt(cc, al, idx, val)
 }
 
 func (w *World) setSkyTracked(pos BlockCoord, sky uint8) {
@@ -384,7 +586,7 @@ func (w *World) blockOpacityAt(pos BlockCoord) uint8 {
 	if ch == nil {
 		return 0
 	}
-	return w.registry.LightOpacity(ch.blocks[(ly*w.chunkSize+lz)*w.chunkSize+lx])
+	return w.registry.LightOpacity(ch.blocks.get((ly*w.chunkSize+lz)*w.chunkSize + lx))
 }
 
 func (w *World) blockEmissiveAt(pos BlockCoord) uint8 {
@@ -393,12 +595,36 @@ func (w *World) blockEmissiveAt(pos BlockCoord) uint8 {
 	if ch == nil {
 		return 0
 	}
-	return w.registry.Emissive(ch.blocks[(ly*w.chunkSize+lz)*w.chunkSize+lx])
+	return w.registry.scalarEmissive(ch.blocks.get((ly*w.chunkSize+lz)*w.chunkSize + lx))
 }
 
-// RecomputeLight recomputes sky light and block light across the entire world
-// from scratch and marks any existing non-empty chunks whose light (or border
-// neighbor light) changed as dirty.
+func (w *World) blockEmissiveRGBChannelAt(pos BlockCoord, chIdx int) uint8 {
+	cc, lx, ly, lz := w.BlockToChunk(pos)
+	ch, _ := w.lookupLightChunk(cc)
+	if ch == nil {
+		return 0
+	}
+	return rgbChannel(w.registry.emissiveRGBPacked(ch.blocks.get((ly*w.chunkSize+lz)*w.chunkSize+lx)), chIdx)
+}
+
+func (w *World) recomputeRGBChunkCount() {
+	count := 0
+	for _, ch := range w.chunks {
+		if ch.rgbLight != nil {
+			count++
+		}
+	}
+	for _, al := range w.airLight {
+		if al.rgbLight != nil {
+			count++
+		}
+	}
+	w.rgbChunkCount = count
+}
+
+// RecomputeLight recomputes sky light and block light (scalar and colored RGB)
+// across the entire world from scratch and marks any existing non-empty chunks
+// whose light (or border neighbor light) changed as dirty.
 func (w *World) RecomputeLight() {
 	if w == nil {
 		return
@@ -410,27 +636,46 @@ func (w *World) recomputeLightInternal(markDirty bool) {
 	// Snapshot existing light bytes if we need to mark only changed chunks dirty.
 	var prevChunkLight map[ChunkCoord][]uint8
 	var prevAirLight map[ChunkCoord][]uint8
+	var prevChunkRGB map[ChunkCoord][]uint16
+	var prevAirRGB map[ChunkCoord][]uint16
 	if markDirty {
 		prevChunkLight = make(map[ChunkCoord][]uint8, len(w.chunks))
 		for cc, ch := range w.chunks {
 			snap := make([]uint8, len(ch.light))
 			copy(snap, ch.light)
 			prevChunkLight[cc] = snap
+			if ch.rgbLight != nil {
+				if prevChunkRGB == nil {
+					prevChunkRGB = make(map[ChunkCoord][]uint16)
+				}
+				rsnap := make([]uint16, len(ch.rgbLight))
+				copy(rsnap, ch.rgbLight)
+				prevChunkRGB[cc] = rsnap
+			}
 		}
 		prevAirLight = make(map[ChunkCoord][]uint8, len(w.airLight))
 		for cc, al := range w.airLight {
 			snap := make([]uint8, len(al.light))
 			copy(snap, al.light)
 			prevAirLight[cc] = snap
+			if al.rgbLight != nil {
+				if prevAirRGB == nil {
+					prevAirRGB = make(map[ChunkCoord][]uint16)
+				}
+				rsnap := make([]uint16, len(al.rgbLight))
+				copy(rsnap, al.rgbLight)
+				prevAirRGB[cc] = rsnap
+			}
 		}
 	}
 
 	w.recomputeMinChunkY()
 	w.recomputeSkyLightCore()
 	w.recomputeBlockLightCore()
+	w.recomputeRGBLightCore()
 
 	if markDirty {
-		w.markChunksChangedFromSnapshot(prevChunkLight, prevAirLight)
+		w.markChunksChangedFromSnapshot(prevChunkLight, prevAirLight, prevChunkRGB, prevAirRGB)
 	}
 }
 
@@ -460,13 +705,13 @@ func (w *World) recomputeSkyLightCore() {
 		for i, b := range al.light {
 			nb := (MaxLightLevel << 4) | (b & 0x0F)
 			al.light[i] = nb
-			if nb != defaultLightByte {
+			if nb != defaultLightByte || (al.rgbLight != nil && al.rgbLight[i] != 0) {
 				nonDef++
 			}
 		}
 		al.nonDefault = nonDef
 		if nonDef == 0 {
-			delete(w.airLight, cc)
+			w.deleteAirLightChunk(cc, al)
 		}
 	}
 
@@ -581,13 +826,13 @@ func (w *World) recomputeBlockLightCore() {
 		for i, b := range al.light {
 			nb := b & 0xF0
 			al.light[i] = nb
-			if nb != defaultLightByte {
+			if nb != defaultLightByte || (al.rgbLight != nil && al.rgbLight[i] != 0) {
 				nonDef++
 			}
 		}
 		al.nonDefault = nonDef
 		if nonDef == 0 {
-			delete(w.airLight, cc)
+			w.deleteAirLightChunk(cc, al)
 		}
 	}
 
@@ -603,11 +848,11 @@ func (w *World) recomputeBlockLightCore() {
 			for lz := range n {
 				rowOff := (ly*n + lz) * n
 				for lx := range n {
-					id := ch.blocks[rowOff+lx]
+					id := ch.blocks.get(rowOff + lx)
 					if id == Air {
 						continue
 					}
-					em := w.registry.Emissive(id)
+					em := w.registry.scalarEmissive(id)
 					if em == 0 {
 						continue
 					}
@@ -626,9 +871,80 @@ func (w *World) recomputeBlockLightCore() {
 	w.runBlockAddBFS(false)
 }
 
-func (w *World) markChunksChangedFromSnapshot(prevChunkLight, prevAirLight map[ChunkCoord][]uint8) {
+func (w *World) recomputeRGBLightCore() {
+	// Release all existing RGB light slices first.
+	for _, ch := range w.chunks {
+		if ch.rgbLight != nil {
+			releaseRGBSlice(ch.rgbLight)
+			ch.rgbLight = nil
+		}
+	}
+	for cc, al := range w.airLight {
+		if al.rgbLight != nil {
+			releaseRGBSlice(al.rgbLight)
+			al.rgbLight = nil
+			nonDef := countNonDefaultLightAll(al.light, nil)
+			al.nonDefault = nonDef
+			if nonDef == 0 {
+				w.deleteAirLightChunk(cc, al)
+			}
+		}
+	}
+	w.rgbChunkCount = 0
+
 	n := w.chunkSize
-	checkChunk := func(cc ChunkCoord, cur, prev []uint8) {
+	vol := n * n * n
+	var seeds [3][]BlockCoord
+
+	for cc, ch := range w.chunks {
+		if ch.nonAir == 0 {
+			continue
+		}
+		origin := w.ChunkOrigin(cc)
+		for ly := range n {
+			for lz := range n {
+				rowOff := (ly*n + lz) * n
+				for lx := range n {
+					id := ch.blocks.get(rowOff + lx)
+					if id == Air {
+						continue
+					}
+					rgb := w.registry.emissiveRGBPacked(id)
+					if rgb == 0 {
+						continue
+					}
+					if ch.rgbLight == nil {
+						ch.rgbLight = acquireRGBSlice(vol)
+						w.rgbChunkCount++
+					}
+					idx := rowOff + lx
+					ch.rgbLight[idx] = rgb
+					pos := BlockCoord{X: origin.X + lx, Y: origin.Y + ly, Z: origin.Z + lz}
+					for c := range 3 {
+						if rgbChannel(rgb, c) > 0 {
+							seeds[c] = append(seeds[c], pos)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	for c := range 3 {
+		if len(seeds[c]) == 0 {
+			continue
+		}
+		w.lightAddQ = append(w.lightAddQ[:0], seeds[c]...)
+		w.runRGBAddBFS(c, false)
+	}
+}
+
+func (w *World) markChunksChangedFromSnapshot(
+	prevChunkLight, prevAirLight map[ChunkCoord][]uint8,
+	prevChunkRGB, prevAirRGB map[ChunkCoord][]uint16,
+) {
+	n := w.chunkSize
+	checkChunk := func(cc ChunkCoord, cur, prev []uint8, curRGB, prevRGB []uint16) {
 		origin := w.ChunkOrigin(cc)
 		for ly := range n {
 			for lz := range n {
@@ -642,7 +958,14 @@ func (w *World) markChunksChangedFromSnapshot(prevChunkLight, prevAirLight map[C
 					if prev != nil {
 						b = prev[idx]
 					}
-					if a != b {
+					var ra, rb uint16
+					if curRGB != nil {
+						ra = curRGB[idx]
+					}
+					if prevRGB != nil {
+						rb = prevRGB[idx]
+					}
+					if a != b || ra != rb {
 						w.markLightAffectedChunks(BlockCoord{
 							X: origin.X + lx,
 							Y: origin.Y + ly,
@@ -661,7 +984,11 @@ func (w *World) markChunksChangedFromSnapshot(prevChunkLight, prevAirLight map[C
 		if prev == nil {
 			prev = prevAirLight[cc]
 		}
-		checkChunk(cc, ch.light, prev)
+		prevR := prevChunkRGB[cc]
+		if prevR == nil {
+			prevR = prevAirRGB[cc]
+		}
+		checkChunk(cc, ch.light, prev, ch.rgbLight, prevR)
 	}
 	for cc, al := range w.airLight {
 		if _, done := visited[cc]; done {
@@ -672,44 +999,56 @@ func (w *World) markChunksChangedFromSnapshot(prevChunkLight, prevAirLight map[C
 		if prev == nil {
 			prev = prevChunkLight[cc]
 		}
-		checkChunk(cc, al.light, prev)
+		prevR := prevAirRGB[cc]
+		if prevR == nil {
+			prevR = prevChunkRGB[cc]
+		}
+		checkChunk(cc, al.light, prev, al.rgbLight, prevR)
 	}
 	for cc, prev := range prevChunkLight {
 		if _, done := visited[cc]; done {
 			continue
 		}
 		visited[cc] = struct{}{}
-		checkChunk(cc, nil, prev)
+		checkChunk(cc, nil, prev, nil, prevChunkRGB[cc])
 	}
 	for cc, prev := range prevAirLight {
 		if _, done := visited[cc]; done {
 			continue
 		}
-		checkChunk(cc, nil, prev)
+		checkChunk(cc, nil, prev, nil, prevAirRGB[cc])
 	}
 }
 
-// updateLightOnEdit incrementally updates sky and block light after pos changed
-// from oldID to newID, marking only chunks whose mesh lighting changed dirty.
+// updateLightOnEdit incrementally updates sky and block light (scalar and RGB)
+// after pos changed from oldID to newID, marking only chunks whose mesh
+// lighting changed dirty.
 func (w *World) updateLightOnEdit(pos BlockCoord, oldID, newID BlockID, skyMinChanged bool) {
 	oldOp := w.registry.LightOpacity(oldID)
 	newOp := w.registry.LightOpacity(newID)
-	oldEm := w.registry.Emissive(oldID)
-	newEm := w.registry.Emissive(newID)
+	oldEm := w.registry.scalarEmissive(oldID)
+	newEm := w.registry.scalarEmissive(newID)
+	oldRGB := w.registry.emissiveRGBPacked(oldID)
+	newRGB := w.registry.emissiveRGBPacked(newID)
 
-	if !skyMinChanged && oldOp == newOp && oldEm == newEm {
+	if !skyMinChanged && oldOp == newOp && oldEm == newEm && oldRGB == newRGB {
 		return
 	}
 
 	w.invalidateLightCache()
 	w.resetEditSnaps()
 
-	// 1. Incremental block light update.
+	// 1. Incremental scalar block light update.
 	if oldOp != newOp || oldEm != newEm {
 		w.updateBlockLightOnEdit(pos, oldOp, newOp, oldEm, newEm)
 	}
 
-	// 2. Sky light update (full sky recompute only if the world's global minChunkY shifted).
+	// 2. Incremental colored 12-bit RGB block light update.
+	if oldRGB != newRGB || (oldOp != newOp && w.rgbChunkCount > 0) {
+		w.updateRGBLightOnEdit(pos, oldOp, newOp, oldRGB, newRGB)
+	}
+
+	// 3. Sky light update (full sky recompute only if the world's global minChunkY shifted).
 	if skyMinChanged {
 		// Flush tracked block light dirties first, then recompute sky light with diffing.
 		w.flushTrackedLightDirty()
@@ -727,7 +1066,7 @@ func (w *World) updateLightOnEdit(pos BlockCoord, oldID, newID BlockID, skyMinCh
 			prevAirLight[cc] = snap
 		}
 		w.recomputeSkyLightCore()
-		w.markChunksChangedFromSnapshot(prevChunkLight, prevAirLight)
+		w.markChunksChangedFromSnapshot(prevChunkLight, prevAirLight, nil, nil)
 		return
 	}
 
@@ -747,10 +1086,13 @@ func (w *World) flushTrackedLightDirty() {
 	for i := range w.editSnaps {
 		snap := &w.editSnaps[i]
 		var cur []uint8
+		var curRGB []uint16
 		if snap.ch != nil {
 			cur = snap.ch.light
+			curRGB = snap.ch.rgbLight
 		} else if al := w.airLight[snap.cc]; al != nil {
 			cur = al.light
+			curRGB = al.rgbLight
 		}
 
 		changed := false
@@ -770,6 +1112,15 @@ func (w *World) flushTrackedLightDirty() {
 			}
 		} else {
 			changed = !bytes.Equal(snap.orig, cur)
+		}
+		if !changed {
+			if snap.origRGB == nil && curRGB != nil {
+				changed = hasAnyNonZeroRGB(curRGB)
+			} else if snap.origRGB != nil && curRGB == nil {
+				changed = hasAnyNonZeroRGB(snap.origRGB)
+			} else if snap.origRGB != nil && curRGB != nil {
+				changed = !slices.Equal(snap.origRGB, curRGB)
+			}
 		}
 		if !changed {
 			continue
@@ -794,7 +1145,14 @@ func (w *World) flushTrackedLightDirty() {
 			} else {
 				curVal = cur[idx]
 			}
-			if origVal == curVal {
+			var origR, curR uint16
+			if snap.origRGB != nil {
+				origR = snap.origRGB[idx]
+			}
+			if curRGB != nil {
+				curR = curRGB[idx]
+			}
+			if origVal == curVal && origR == curR {
 				return
 			}
 			var dx, dy, dz int
@@ -978,19 +1336,20 @@ func (w *World) setAirLightByteAt(cc ChunkCoord, al *airLightChunk, idx int, val
 	if old == val {
 		return
 	}
-	if old == defaultLightByte {
+	var rgb uint16
+	if al.rgbLight != nil {
+		rgb = al.rgbLight[idx]
+	}
+	wasDef := old == defaultLightByte && rgb == 0
+	nowDef := val == defaultLightByte && rgb == 0
+	if wasDef && !nowDef {
 		al.nonDefault++
-	} else if val == defaultLightByte {
+	} else if !wasDef && nowDef {
 		al.nonDefault--
 	}
 	al.light[idx] = val
 	if al.nonDefault == 0 {
-		delete(w.airLight, cc)
-		releaseLightSnap(al.light)
-		al.light = nil
-		if w.lightCacheOK && w.lightCacheCC == cc {
-			w.lightCacheAl = nil
-		}
+		w.deleteAirLightChunk(cc, al)
 	}
 }
 
@@ -1022,7 +1381,7 @@ func (w *World) runBlockAddBFS(tracked bool) {
 			var op uint8
 			var oldByte uint8 = defaultLightByte
 			if vch != nil {
-				id := vch.blocks[vidx]
+				id := vch.blocks.get(vidx)
 				if id != Air {
 					op = reg.LightOpacity(id)
 					if op >= MaxLightLevel {
@@ -1051,6 +1410,157 @@ func (w *World) runBlockAddBFS(tracked bool) {
 				} else {
 					w.setAirLightByteAt(vcc, val, vidx, nw)
 				}
+				w.lightAddQ = append(w.lightAddQ, v)
+			}
+		}
+	}
+	w.lightAddQ = w.lightAddQ[:0]
+}
+
+func (w *World) updateRGBLightOnEdit(pos BlockCoord, oldOp, newOp uint8, oldRGB, newRGB uint16) {
+	for chIdx := range 3 {
+		oldEm := rgbChannel(oldRGB, chIdx)
+		newEm := rgbChannel(newRGB, chIdx)
+		if oldOp == newOp && oldEm == newEm {
+			continue
+		}
+		w.updateRGBChannelOnEdit(pos, chIdx, oldOp, newOp, oldEm, newEm)
+	}
+}
+
+func (w *World) updateRGBChannelOnEdit(pos BlockCoord, chIdx int, oldOp, newOp, oldEm, newEm uint8) {
+	w.lightAddQ = w.lightAddQ[:0]
+	w.lightRemQ = w.lightRemQ[:0]
+	w.lightSeed = w.lightSeed[:0]
+
+	oldVal := w.rgbChannelRaw(pos, chIdx)
+
+	if newOp > oldOp || newEm < oldEm {
+		if oldVal > 0 {
+			w.setRGBChannelTracked(pos, chIdx, 0)
+			w.lightRemQ = append(w.lightRemQ, lightRemNode{pos: pos, val: oldVal})
+			w.runRGBRemBFS(chIdx)
+		}
+		if newEm > 0 {
+			w.lightSeed = append(w.lightSeed, pos)
+		}
+		if newOp < MaxLightLevel {
+			for _, step := range faceSteps {
+				nb := pos.Add(step)
+				if w.rgbChannelRaw(nb, chIdx) > 1 {
+					w.lightAddQ = append(w.lightAddQ, nb)
+				}
+			}
+		}
+		for _, s := range w.lightSeed {
+			em := w.blockEmissiveRGBChannelAt(s, chIdx)
+			if em > w.rgbChannelRaw(s, chIdx) {
+				w.setRGBChannelTracked(s, chIdx, em)
+				w.lightAddQ = append(w.lightAddQ, s)
+			}
+		}
+		if len(w.lightAddQ) > 0 {
+			w.runRGBAddBFS(chIdx, true)
+		}
+		return
+	}
+
+	if newEm > oldVal {
+		w.setRGBChannelTracked(pos, chIdx, newEm)
+		w.lightAddQ = append(w.lightAddQ, pos)
+	}
+	if newOp < oldOp && newOp < MaxLightLevel {
+		for _, step := range faceSteps {
+			nb := pos.Add(step)
+			if w.rgbChannelRaw(nb, chIdx) > 1 {
+				w.lightAddQ = append(w.lightAddQ, nb)
+			}
+		}
+	}
+	if len(w.lightAddQ) > 0 {
+		w.runRGBAddBFS(chIdx, true)
+	}
+}
+
+func (w *World) runRGBRemBFS(chIdx int) {
+	for head := 0; head < len(w.lightRemQ); head++ {
+		node := w.lightRemQ[head]
+		uCanReceive := w.blockOpacityAt(node.pos) < MaxLightLevel
+		for _, step := range faceSteps {
+			nb := node.pos.Add(step)
+			nbVal := w.rgbChannelRaw(nb, chIdx)
+			if nbVal == 0 {
+				continue
+			}
+			if nbVal < node.val {
+				w.setRGBChannelTracked(nb, chIdx, 0)
+				w.lightRemQ = append(w.lightRemQ, lightRemNode{pos: nb, val: nbVal})
+				if w.blockEmissiveRGBChannelAt(nb, chIdx) > 0 {
+					w.lightSeed = append(w.lightSeed, nb)
+				}
+			} else if uCanReceive {
+				w.lightAddQ = append(w.lightAddQ, nb)
+			}
+		}
+	}
+	w.lightRemQ = w.lightRemQ[:0]
+}
+
+func (w *World) runRGBAddBFS(chIdx int, tracked bool) {
+	n := w.chunkSize
+	shift := w.shift
+	mask := w.mask
+	reg := w.registry
+
+	for head := 0; head < len(w.lightAddQ); head++ {
+		u := w.lightAddQ[head]
+		ucc := ChunkCoord{X: u.X >> shift, Y: u.Y >> shift, Z: u.Z >> shift}
+		uch, ual := w.lookupLightChunk(ucc)
+		uidx := ((u.Y&mask)*n+(u.Z&mask))*n + (u.X & mask)
+		var lu uint8
+		if uch != nil && uch.rgbLight != nil {
+			lu = rgbChannel(uch.rgbLight[uidx], chIdx)
+		} else if ual != nil && ual.rgbLight != nil {
+			lu = rgbChannel(ual.rgbLight[uidx], chIdx)
+		}
+		if lu <= 1 {
+			continue
+		}
+		for _, step := range faceSteps {
+			v := u.Add(step)
+			vcc := ChunkCoord{X: v.X >> shift, Y: v.Y >> shift, Z: v.Z >> shift}
+			vch, val := w.lookupLightChunk(vcc)
+			vidx := ((v.Y&mask)*n+(v.Z&mask))*n + (v.X & mask)
+			var op uint8
+			var oldRGB uint16
+			if vch != nil {
+				id := vch.blocks.get(vidx)
+				if id != Air {
+					op = reg.LightOpacity(id)
+					if op >= MaxLightLevel {
+						continue
+					}
+				}
+				if vch.rgbLight != nil {
+					oldRGB = vch.rgbLight[vidx]
+				}
+			} else if val != nil && val.rgbLight != nil {
+				oldRGB = val.rgbLight[vidx]
+			}
+			c := op
+			if c < 1 {
+				c = 1
+			}
+			if lu <= c {
+				continue
+			}
+			cand := lu - c
+			if cand > rgbChannel(oldRGB, chIdx) {
+				nw := setRGBChannel(oldRGB, chIdx, cand)
+				if tracked {
+					w.recordChunkSnap(vcc, vch, val)
+				}
+				w.setRGBAtChunk(vcc, vch, val, vidx, nw)
 				w.lightAddQ = append(w.lightAddQ, v)
 			}
 		}
@@ -1165,7 +1675,7 @@ func (w *World) runSkyAddBFS(minY int, tracked bool) {
 			var op uint8
 			var oldByte uint8 = defaultLightByte
 			if vch != nil {
-				id := vch.blocks[vidx]
+				id := vch.blocks.get(vidx)
 				if id != Air {
 					op = reg.LightOpacity(id)
 					if op >= MaxLightLevel {
