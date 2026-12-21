@@ -366,13 +366,36 @@ type TiledNavMeshConfig struct {
 // TiledNavPathResult is the outcome of a 3D TiledNavMesh path search, including
 // the tile footprint and tile versions crossed so callers can detect invalidation.
 type TiledNavPathResult struct {
-	Path       []math3d.Vec3
-	Corridor   []NavPolyRef
-	Tiles      []NavTileVersion
+	Path     []math3d.Vec3
+	Corridor []NavPolyRef
+	Tiles    []NavTileVersion
+	// Links lists each segment of Path that traverses an off-mesh link, in path order.
+	// For each link, Path[link.StartIndex] is the 3D entry point and Path[link.EndIndex]
+	// (with EndIndex == StartIndex + 1) is the 3D exit point.
+	Links      []TiledNavPathLink
 	Found      bool
 	Partial    bool
 	Exhausted  bool
 	Expansions int
+}
+
+// HasLinks reports whether r traverses at least one off-mesh link.
+func (r TiledNavPathResult) HasLinks() bool {
+	return len(r.Links) > 0
+}
+
+// LinkAt returns the off-mesh link traversed by path segment segmentIndex (from Path[segmentIndex]
+// to Path[segmentIndex+1]), or (zero, false) when that segment is ordinary walking movement.
+func (r TiledNavPathResult) LinkAt(segmentIndex int) (TiledNavPathLink, bool) {
+	for _, l := range r.Links {
+		if l.StartIndex == segmentIndex {
+			return l, true
+		}
+		if l.StartIndex > segmentIndex {
+			break
+		}
+	}
+	return TiledNavPathLink{}, false
 }
 
 // CrossesTile reports whether r's corridor passes through coord.
@@ -417,12 +440,18 @@ var tileDir3D = [4]world3d.ChunkCoord{
 var tileOppDir3D = [4]int{1, 0, 3, 2}
 
 type tiledLink3D struct {
-	fromPoly int32
-	toSlot   int32
-	toPoly   int32
-	left     math3d.Vec3
-	right    math3d.Vec3
-	cross    bool
+	fromPoly   int32
+	toSlot     int32
+	toPoly     int32
+	left       math3d.Vec3
+	right      math3d.Vec3
+	endPos     math3d.Vec3
+	cost       float64
+	flags      uint32
+	offMeshIdx int32 // >0 ID into tm.offMeshByID (0 for shared-edge links)
+	linkID     int
+	cross      bool
+	offMesh    bool
 }
 
 type navTileSlot3D struct {
@@ -499,6 +528,14 @@ type TiledNavMesh struct {
 	obstacles      map[NavObstacleID]*obstacleEntry3D
 	tileObstacles  map[world3d.ChunkCoord][]NavObstacleID
 
+	nextOffMeshID      int32
+	offMeshLinks       []*tiledOffMeshEntry3D
+	offMeshByID        map[int32]*tiledOffMeshEntry3D
+	tileOffMeshLinks   map[world3d.ChunkCoord][]int32
+	globalOffMeshLinks []int32
+
+	defaultQuery *TiledNavMeshQuery
+
 	nextListenerID NavListenerID
 	listeners      []tileListener3D
 	nextWatchID    NavPathWatchID
@@ -540,6 +577,8 @@ func NewTiledNavMesh(cfg TiledNavMeshConfig) *TiledNavMesh {
 		tileVersions:      make(map[world3d.ChunkCoord]uint64),
 		obstacles:         make(map[NavObstacleID]*obstacleEntry3D),
 		tileObstacles:     make(map[world3d.ChunkCoord][]NavObstacleID),
+		offMeshByID:       make(map[int32]*tiledOffMeshEntry3D),
+		tileOffMeshLinks:  make(map[world3d.ChunkCoord][]int32),
 		watches:           make(map[NavPathWatchID]*pathWatch3D),
 		tileWatches:       make(map[world3d.ChunkCoord][]NavPathWatchID),
 		revision:          1,
@@ -812,12 +851,14 @@ func (tm *TiledNavMesh) RemoveTile(coord world3d.ChunkCoord) bool {
 	if !exists {
 		return false
 	}
+	affectedLinks := tm.detachOffMeshLinksForCoords([]world3d.ChunkCoord{coord})
 	tm.unlinkNeighborsOf(slot)
 	tm.polyCount -= len(slot.polys)
 	delete(tm.tiles, coord)
 	tm.slots[slot.slotID] = nil
 	tm.freeSlots = append(tm.freeSlots, slot.slotID)
 	tm.tileBVHDirty.Store(true)
+	tm.attachOffMeshLinks(affectedLinks)
 
 	tm.revision++
 	tm.tileVersions[coord]++
@@ -839,7 +880,9 @@ func (tm *TiledNavMesh) RebuildTile(coord world3d.ChunkCoord) bool {
 	if !exists {
 		return false
 	}
+	affectedLinks := tm.detachOffMeshLinksForCoords([]world3d.ChunkCoord{coord})
 	tm.rebuildSlot(slot)
+	tm.attachOffMeshLinks(affectedLinks)
 	tm.revision++
 	tm.tileVersions[coord]++
 	ver := tm.tileVersions[coord]
@@ -928,7 +971,9 @@ func (tm *TiledNavMesh) installTile(coord world3d.ChunkCoord, tile *NavTile, kin
 		tm.markDirtyBatch(coord, kind)
 		return
 	}
+	affectedLinks := tm.detachOffMeshLinksForCoords([]world3d.ChunkCoord{coord})
 	tm.rebuildSlot(slot)
+	tm.attachOffMeshLinks(affectedLinks)
 	tm.revision++
 	tm.tileVersions[coord]++
 	tm.notifyChanges([]NavTileChange{{Coord: coord, Kind: kind, Version: tm.tileVersions[coord]}})
@@ -1175,7 +1220,7 @@ func (tm *TiledNavMesh) unlinkNeighborsOf(slot *navTileSlot3D) {
 func (s *navTileSlot3D) removeLinksTo(targetSlot int32) {
 	hasAny := false
 	for _, l := range s.links {
-		if l.cross && l.toSlot == targetSlot {
+		if l.cross && !l.offMesh && l.toSlot == targetSlot {
 			hasAny = true
 			break
 		}
@@ -1188,7 +1233,7 @@ func (s *navTileSlot3D) removeLinksTo(targetSlot int32) {
 	}
 	kept := s.links[:0]
 	for _, l := range s.links {
-		if l.cross && l.toSlot == targetSlot {
+		if l.cross && !l.offMesh && l.toSlot == targetSlot {
 			continue
 		}
 		lid := len(kept)
@@ -1294,6 +1339,7 @@ func (tm *TiledNavMesh) flushBatch() {
 	}
 	slices.SortFunc(coords, compareChunkCoord)
 
+	affectedLinks := tm.detachOffMeshLinksForCoords(coords)
 	changes := make([]NavTileChange, 0, len(coords))
 	for _, c := range coords {
 		kind := tm.dirtyTiles[c]
@@ -1305,6 +1351,7 @@ func (tm *TiledNavMesh) flushBatch() {
 			changes = append(changes, NavTileChange{Coord: c, Kind: NavTileRemoved, Version: tm.tileVersions[c]})
 		}
 	}
+	tm.attachOffMeshLinks(affectedLinks)
 	clear(tm.dirtyTiles)
 	if len(changes) > 0 {
 		tm.revision++
@@ -1521,6 +1568,7 @@ func (tm *TiledNavMesh) rebuildAffectedTiles(coords []world3d.ChunkCoord) {
 		}
 		return
 	}
+	affectedLinks := tm.detachOffMeshLinksForCoords(coords)
 	var changes []NavTileChange
 	for _, c := range coords {
 		slot, exists := tm.tiles[c]
@@ -1531,6 +1579,7 @@ func (tm *TiledNavMesh) rebuildAffectedTiles(coords []world3d.ChunkCoord) {
 		tm.tileVersions[c]++
 		changes = append(changes, NavTileChange{Coord: c, Kind: NavTileUpdated, Version: tm.tileVersions[c]})
 	}
+	tm.attachOffMeshLinks(affectedLinks)
 	if len(changes) > 0 {
 		tm.revision++
 		tm.notifyChanges(changes)
@@ -2391,6 +2440,9 @@ func (tm *TiledNavMesh) raycastWithFilterInternal(start, target math3d.Vec3, fil
 		reached := false
 		for _, lid := range slot.polyLinks[curLoc.poly] {
 			tl := slot.links[lid]
+			if tl.offMesh {
+				continue
+			}
 			cand := polyLoc3D{slot: tl.toSlot, poly: tl.toPoly}
 			if visited[cand] {
 				continue
@@ -2479,6 +2531,9 @@ func (tm *TiledNavMesh) findCornerBridgeTiled3D(start polyLoc3D, ex, ez, sx, sz,
 		}
 		for _, lid := range slot.polyLinks[cur.poly] {
 			tl := slot.links[lid]
+			if tl.offMesh {
+				continue
+			}
 			nb := polyLoc3D{slot: tl.toSlot, poly: tl.toPoly}
 			if seen[nb] {
 				continue
@@ -2519,6 +2574,10 @@ type polyLoc3D struct {
 }
 
 func (tm *TiledNavMesh) findPolyLocsAt(p math3d.Vec3, filter NavFilter, requireFiniteCost bool) []polyLoc3D {
+	return tm.findPolyLocsAtInto(nil, p, filter, requireFiniteCost)
+}
+
+func (tm *TiledNavMesh) findPolyLocsAtInto(dst []polyLoc3D, p math3d.Vec3, filter NavFilter, requireFiniteCost bool) []polyLoc3D {
 	tol := tm.verticalTol()
 	const xzPad float32 = 1e-4
 	const levelEps float32 = 1e-4
@@ -2529,11 +2588,10 @@ func (tm *TiledNavMesh) findPolyLocsAt(p math3d.Vec3, filter NavFilter, requireF
 	var coordBuf [4]world3d.ChunkCoord
 	coords := tm.candidateTilesAtXZ(float64(p.X), float64(p.Z), coordBuf[:0])
 
-	type cand struct {
-		loc polyLoc3D
-		dy  float32
-	}
-	var cands []cand
+	var locBuf [16]polyLoc3D
+	var dyBuf [16]float32
+	candsLoc := locBuf[:0]
+	candsDY := dyBuf[:0]
 	bestDY := tol + 1
 
 	for _, c := range coords {
@@ -2557,7 +2615,8 @@ func (tm *TiledNavMesh) findPolyLocsAt(p math3d.Vec3, filter NavFilter, requireF
 			}
 			dy := float32(math.Abs(float64(p.Y - poly.HeightAt(p.X, p.Z))))
 			if dy <= tol {
-				cands = append(cands, cand{loc: polyLoc3D{slot: slot.slotID, poly: int32(idx)}, dy: dy})
+				candsLoc = append(candsLoc, polyLoc3D{slot: slot.slotID, poly: int32(idx)})
+				candsDY = append(candsDY, dy)
 				if dy < bestDY {
 					bestDY = dy
 				}
@@ -2595,28 +2654,30 @@ func (tm *TiledNavMesh) findPolyLocsAt(p math3d.Vec3, filter NavFilter, requireF
 		}
 	}
 
-	if len(cands) == 0 {
-		return nil
+	out := dst[:0]
+	if len(candsLoc) == 0 {
+		return out
 	}
-	out := make([]polyLoc3D, 0, len(cands))
-	for _, item := range cands {
-		if item.dy <= bestDY+levelEps {
-			out = append(out, item.loc)
+	for i, loc := range candsLoc {
+		if candsDY[i] <= bestDY+levelEps {
+			out = append(out, loc)
 		}
 	}
-	slices.SortFunc(out, func(a, b polyLoc3D) int {
-		sa, sb := tm.slots[a.slot], tm.slots[b.slot]
-		if c := compareChunkCoord(sa.coord, sb.coord); c != 0 {
-			return c
+	for i := 1; i < len(out); i++ {
+		key := out[i]
+		sk := tm.slots[key.slot]
+		j := i - 1
+		for j >= 0 {
+			sj := tm.slots[out[j].slot]
+			cmp := compareChunkCoord(sj.coord, sk.coord)
+			if cmp < 0 || (cmp == 0 && out[j].poly <= key.poly) {
+				break
+			}
+			out[j+1] = out[j]
+			j--
 		}
-		if a.poly < b.poly {
-			return -1
-		}
-		if a.poly > b.poly {
-			return 1
-		}
-		return 0
-	})
+		out[j+1] = key
+	}
 	return out
 }
 
@@ -2662,6 +2723,7 @@ type tiledAStarNode3D struct {
 	tiePoly   int32
 	tieToTile world3d.ChunkCoord
 	tieToPoly int32
+	tieLink   int32
 }
 
 func tiledAStarLess3D(a, b tiledAStarNode3D) bool {
@@ -2680,7 +2742,10 @@ func tiledAStarLess3D(a, b tiledAStarNode3D) bool {
 	if c := compareChunkCoord(a.tieToTile, b.tieToTile); c != 0 {
 		return c < 0
 	}
-	return a.tieToPoly < b.tieToPoly
+	if a.tieToPoly != b.tieToPoly {
+		return a.tieToPoly < b.tieToPoly
+	}
+	return a.tieLink < b.tieLink
 }
 
 func tiledHeapPush3D(open *[]tiledAStarNode3D, heapPos []int, n tiledAStarNode3D) {
@@ -2784,18 +2849,33 @@ var tiledSearchPool3D = sync.Pool{
 }
 
 func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, opts pathfind.PathOptions, needFinalPath bool) (TiledNavPathResult, []tiledLink3D, math3d.Vec3) {
+	return tm.findPathCore(nil, nil, nil, start, goal, filter, opts, needFinalPath)
+}
+
+func (tm *TiledNavMesh) findPathCore(q *TiledNavMeshQuery, pathDst []math3d.Vec3, corridorDst []NavPolyRef, start, goal math3d.Vec3, filter NavFilter, opts pathfind.PathOptions, needFinalPath bool) (TiledNavPathResult, []tiledLink3D, math3d.Vec3) {
 	var res TiledNavPathResult
 	if tm == nil || len(tm.tiles) == 0 || !isFiniteVec3(start) || !isFiniteVec3(goal) {
 		return res, nil, math3d.Vec3{}
 	}
 
-	startLocs := tm.findPolyLocsAt(start, filter, true)
+	var startLocs, goalLocs []polyLoc3D
+	if q != nil {
+		q.startLocs = tm.findPolyLocsAtInto(q.startLocs[:0], start, filter, true)
+		startLocs = q.startLocs
+	} else {
+		startLocs = tm.findPolyLocsAtInto(nil, start, filter, true)
+	}
 	if len(startLocs) == 0 {
 		return res, nil, math3d.Vec3{}
 	}
 	start.Y = tm.slots[startLocs[0].slot].polys[startLocs[0].poly].HeightAt(start.X, start.Z)
 
-	goalLocs := tm.findPolyLocsAt(goal, filter, true)
+	if q != nil {
+		q.goalLocs = tm.findPolyLocsAtInto(q.goalLocs[:0], goal, filter, true)
+		goalLocs = q.goalLocs
+	} else {
+		goalLocs = tm.findPolyLocsAtInto(nil, goal, filter, true)
+	}
 	hasGoal := len(goalLocs) > 0
 	if hasGoal {
 		goal.Y = tm.slots[goalLocs[0].slot].polys[goalLocs[0].poly].HeightAt(goal.X, goal.Z)
@@ -2803,17 +2883,7 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 		return res, nil, math3d.Vec3{}
 	}
 
-	var goalSet map[polyLoc3D]bool
-	if len(goalLocs) > 4 {
-		goalSet = make(map[polyLoc3D]bool, len(goalLocs))
-		for _, gl := range goalLocs {
-			goalSet[gl] = true
-		}
-	}
 	isGoalLoc := func(loc polyLoc3D) bool {
-		if goalSet != nil {
-			return goalSet[loc]
-		}
 		for _, gl := range goalLocs {
 			if gl == loc {
 				return true
@@ -2823,6 +2893,53 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 	}
 
 	minCost := minFilterCost3D(filter)
+	var shortcuts []navShortcut3D
+	var zeroH bool
+	if q != nil {
+		q.shortcuts, zeroH = tm.buildTiledNavShortcuts3D(goal, minCost, filter, q.shortcuts[:0])
+		shortcuts = q.shortcuts
+	} else {
+		shortcuts, zeroH = tm.buildTiledNavShortcuts3D(goal, minCost, filter, nil)
+	}
+
+	buildSingleResult := func(loc polyLoc3D, endPt math3d.Vec3, partial bool) TiledNavPathResult {
+		slot := tm.slots[loc.slot]
+		ref := NavPolyRef{Tile: slot.coord, Poly: loc.poly, Salt: slot.salt}
+		tv := NavTileVersion{Coord: slot.coord, Version: tm.tileVersions[slot.coord]}
+		var outPath []math3d.Vec3
+		var outCorridor []NavPolyRef
+		var outTiles []NavTileVersion
+		if q != nil {
+			if start.ApproxEqual(endPt, 1e-5) {
+				outPath = append(pathDst[:0], start)
+			} else {
+				outPath = append(pathDst[:0], start, endPt)
+			}
+			if corridorDst != nil {
+				outCorridor = append(corridorDst[:0], ref)
+			} else {
+				q.corridor = append(q.corridor[:0], ref)
+				outCorridor = q.corridor
+			}
+			q.tilesBuf = append(q.tilesBuf[:0], tv)
+			outTiles = q.tilesBuf
+		} else {
+			if start.ApproxEqual(endPt, 1e-5) {
+				outPath = []math3d.Vec3{start}
+			} else {
+				outPath = []math3d.Vec3{start, endPt}
+			}
+			outCorridor = []NavPolyRef{ref}
+			outTiles = []NavTileVersion{tv}
+		}
+		return TiledNavPathResult{
+			Path:     outPath,
+			Corridor: outCorridor,
+			Tiles:    outTiles,
+			Found:    true,
+			Partial:  partial,
+		}
+	}
 
 	directPossible := false
 	directCost := math.Inf(1)
@@ -2831,14 +2948,7 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 		for _, sl := range startLocs {
 			if isGoalLoc(sl) {
 				if start.ApproxEqual(goal, 1e-5) {
-					slot := tm.slots[sl.slot]
-					ref := NavPolyRef{Tile: slot.coord, Poly: sl.poly, Salt: slot.salt}
-					return TiledNavPathResult{
-						Path:     []math3d.Vec3{start},
-						Corridor: []NavPolyRef{ref},
-						Tiles:    []NavTileVersion{{Coord: slot.coord, Version: tm.tileVersions[slot.coord]}},
-						Found:    true,
-					}, nil, goal
+					return buildSingleResult(sl, goal, false), nil, goal
 				}
 				c := filter.AreaCost(tm.slots[sl.slot].polys[sl.poly].Area)
 				dc := dist3D(start, goal) * c
@@ -2849,19 +2959,18 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 				}
 			}
 		}
-		if directPossible && directCost <= dist3D(start, goal)*minCost+1e-9 {
-			slot := tm.slots[directLoc.slot]
-			ref := NavPolyRef{Tile: slot.coord, Poly: directLoc.poly, Salt: slot.salt}
-			return TiledNavPathResult{
-				Path:     []math3d.Vec3{start, goal},
-				Corridor: []NavPolyRef{ref},
-				Tiles:    []NavTileVersion{{Coord: slot.coord, Version: tm.tileVersions[slot.coord]}},
-				Found:    true,
-			}, nil, goal
+		if directPossible && directCost <= heuristic3D(start, goal, minCost, shortcuts, zeroH)+1e-9 {
+			return buildSingleResult(directLoc, goal, false), nil, goal
 		}
 	}
 
-	sc := tiledSearchPool3D.Get().(*tiledSearchScratch3D)
+	var sc *tiledSearchScratch3D
+	if q != nil {
+		sc = &q.search
+	} else {
+		sc = tiledSearchPool3D.Get().(*tiledSearchScratch3D)
+		defer tiledSearchPool3D.Put(sc)
+	}
 	nodes := append(sc.nodes[:0], visitedLink3D{slotID: -1, linkIdx: -1, parent: -1, gScore: math.Inf(1), fScore: math.Inf(1)})
 	heapPos := append(sc.heapPos[:0], -1)
 	linkToIdx := sc.linkToIdx
@@ -2872,7 +2981,6 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 		sc.heapPos = heapPos[:0]
 		clear(linkToIdx)
 		sc.open = open[:0]
-		tiledSearchPool3D.Put(sc)
 	}()
 
 	linkKey := func(slotID, lid int32) uint64 {
@@ -2880,7 +2988,7 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 	}
 
 	maxCoord := world3d.ChunkCoord{X: math.MaxInt32, Z: math.MaxInt32}
-	pushOrUpdate := func(slotID, lid int32, g, h float64, parent int, pt, apex, fLeft, fRight math3d.Vec3, apexG, areaCost float64, pl plane3D, tieTile world3d.ChunkCoord, tiePoly int32, tieToTile world3d.ChunkCoord, tieToPoly int32) {
+	pushOrUpdate := func(slotID, lid int32, g, h float64, parent int, pt, apex, fLeft, fRight math3d.Vec3, apexG, areaCost float64, pl plane3D, tieTile world3d.ChunkCoord, tiePoly int32, tieToTile world3d.ChunkCoord, tieToPoly, tieLink int32) {
 		f := g + h
 		var idx int
 		if slotID < 0 {
@@ -2909,13 +3017,23 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 				heapPos = append(heapPos, -1)
 				tiledHeapPush3D(&open, heapPos, tiledAStarNode3D{
 					idx: idx, f: f, h: h,
-					tieTile: tieTile, tiePoly: tiePoly, tieToTile: tieToTile, tieToPoly: tieToPoly,
+					tieTile: tieTile, tiePoly: tiePoly, tieToTile: tieToTile, tieToPoly: tieToPoly, tieLink: tieLink,
 				})
 				return
 			}
 		}
 		if f >= nodes[idx].fScore-1e-9 {
 			return
+		}
+		if nodes[idx].closed {
+			if g >= nodes[idx].gScore-1e-9 {
+				return
+			}
+			for p := parent; p != -1; p = nodes[p].parent {
+				if p == idx {
+					return
+				}
+			}
 		}
 		nodes[idx].gScore = g
 		nodes[idx].fScore = f
@@ -2937,7 +3055,7 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 		}
 		tiledHeapPush3D(&open, heapPos, tiledAStarNode3D{
 			idx: idx, f: f, h: h,
-			tieTile: tieTile, tiePoly: tiePoly, tieToTile: tieToTile, tieToPoly: tieToPoly,
+			tieTile: tieTile, tiePoly: tiePoly, tieToTile: tieToTile, tieToPoly: tieToPoly, tieLink: tieLink,
 		})
 	}
 
@@ -2964,7 +3082,7 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 	}
 
 	if directPossible {
-		pushOrUpdate(-1, -1, directCost, 0, -1, goal, start, goal, goal, 0, minCost, plane3D{}, maxCoord, math.MaxInt32, maxCoord, math.MaxInt32)
+		pushOrUpdate(-1, -1, directCost, 0, -1, goal, start, goal, goal, 0, minCost, plane3D{}, maxCoord, math.MaxInt32, maxCoord, math.MaxInt32, math.MaxInt32)
 	}
 
 	for _, sl := range startLocs {
@@ -2986,10 +3104,33 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 			if dc <= 0 || math.IsNaN(dc) || math.IsInf(dc, 0) {
 				continue
 			}
-			exitPt := bestPortalPoint3D(start, goal, tl.left, tl.right)
-			g := dist3D(start, exitPt) * spCost
-			h := dist3D(exitPt, goal) * minCost
-			pushOrUpdate(sl.slot, int32(lid), g, h, -1, exitPt, start, tl.left, tl.right, 0, spCost, spPlane, slot.coord, sl.poly, dst.coord, tl.toPoly)
+			var g, h, apexG, areaCost float64
+			var exitPt, apex, fLeft, fRight math3d.Vec3
+			var pl plane3D
+			if tl.offMesh {
+				linkCost, ok := tm.offMeshLinkCost3D(tl, filter)
+				if !ok {
+					continue
+				}
+				g = float64(dist3D(start, tl.left)*spCost) + linkCost
+				exitPt = tl.endPos
+				apex = tl.endPos
+				fLeft = tl.endPos
+				fRight = tl.endPos
+				apexG = g
+				areaCost = dc
+				pl = plane3D{normal: dp.Normal, planeD: dp.PlaneD}
+				h = heuristic3D(exitPt, goal, minCost, shortcuts, zeroH)
+			} else {
+				apex = start
+				fLeft = tl.left
+				fRight = tl.right
+				apexG = 0
+				areaCost = spCost
+				pl = spPlane
+				exitPt, g, h = bestPortalPointAndHeuristic3D(start, tl.left, tl.right, goal, tl.left, tl.right, false, 0, 0, spCost, minCost, shortcuts, zeroH)
+			}
+			pushOrUpdate(sl.slot, int32(lid), g, h, -1, exitPt, apex, fLeft, fRight, apexG, areaCost, pl, slot.coord, sl.poly, dst.coord, tl.toPoly, tl.offMeshIdx)
 		}
 	}
 
@@ -3044,12 +3185,12 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 			} else {
 				ng = vl.gScore + dist3D(vl.entryPt, goal)*toCost
 			}
-			pushOrUpdate(-1, -1, ng, 0, cur.idx, goal, vl.apex, vl.fLeft, vl.fRight, vl.apexG, toCost, toPlane, maxCoord, math.MaxInt32, maxCoord, math.MaxInt32)
+			pushOrUpdate(-1, -1, ng, 0, cur.idx, goal, vl.apex, vl.fLeft, vl.fRight, vl.apexG, toCost, toPlane, maxCoord, math.MaxInt32, maxCoord, math.MaxInt32, math.MaxInt32)
 		}
 
 		for _, nlid := range toSlot.polyLinks[tl.toPoly] {
 			ntl := toSlot.links[nlid]
-			if ntl.toSlot == vl.slotID && ntl.toPoly == tl.fromPoly {
+			if !ntl.offMesh && ntl.toSlot == vl.slotID && ntl.toPoly == tl.fromPoly {
 				continue
 			}
 			ndst := tm.slots[ntl.toSlot]
@@ -3064,22 +3205,44 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 			if ndc <= 0 || math.IsNaN(ndc) || math.IsInf(ndc, 0) {
 				continue
 			}
-			var ng, newApexG float64
+			var ng, h, newApexG, nextAreaCost float64
 			var exitPt, newApex, newLeft, newRight math3d.Vec3
-			if sameFunnel {
-				newApex, newLeft, newRight, newApexG = advanceFunnel3D(vl.apex, vl.fLeft, vl.fRight, ntl.left, ntl.right, vl.apexG, toCost)
-				exitPt = funnelPortalPoint3D(newApex, newLeft, newRight, goal, ntl.left, ntl.right)
-				ng = funnelPointDist3D(newApex, newLeft, newRight, exitPt, newApexG, toCost)
+			var nextPlane plane3D
+			if ntl.offMesh {
+				linkCost, ok := tm.offMeshLinkCost3D(ntl, filter)
+				if !ok {
+					continue
+				}
+				var walkToLink float64
+				if sameFunnel {
+					walkToLink = funnelPointDist3D(vl.apex, vl.fLeft, vl.fRight, ntl.left, vl.apexG, toCost)
+				} else {
+					walkToLink = vl.gScore + dist3D(vl.entryPt, ntl.left)*toCost
+				}
+				ng = walkToLink + linkCost
+				exitPt = ntl.endPos
+				newApex = ntl.endPos
+				newLeft = ntl.endPos
+				newRight = ntl.endPos
+				newApexG = ng
+				nextAreaCost = ndc
+				nextPlane = plane3D{normal: ndp.Normal, planeD: ndp.PlaneD}
+				h = heuristic3D(exitPt, goal, minCost, shortcuts, zeroH)
 			} else {
-				exitPt = bestPortalPoint3D(vl.entryPt, goal, ntl.left, ntl.right)
-				ng = vl.gScore + dist3D(vl.entryPt, exitPt)*toCost
-				newApex = vl.entryPt
-				newApexG = vl.gScore
-				newLeft = ntl.left
-				newRight = ntl.right
+				if sameFunnel {
+					newApex, newLeft, newRight, newApexG = advanceFunnel3D(vl.apex, vl.fLeft, vl.fRight, ntl.left, ntl.right, vl.apexG, toCost)
+					exitPt, ng, h = bestPortalPointAndHeuristic3D(newApex, newLeft, newRight, goal, ntl.left, ntl.right, true, newApexG, vl.gScore, toCost, minCost, shortcuts, zeroH)
+				} else {
+					newApex = vl.entryPt
+					newApexG = vl.gScore
+					newLeft = ntl.left
+					newRight = ntl.right
+					exitPt, ng, h = bestPortalPointAndHeuristic3D(vl.entryPt, ntl.left, ntl.right, goal, ntl.left, ntl.right, false, vl.gScore, vl.gScore, toCost, minCost, shortcuts, zeroH)
+				}
+				nextAreaCost = toCost
+				nextPlane = toPlane
 			}
-			h := dist3D(exitPt, goal) * minCost
-			pushOrUpdate(tl.toSlot, int32(nlid), ng, h, cur.idx, exitPt, newApex, newLeft, newRight, newApexG, toCost, toPlane, toSlot.coord, tl.toPoly, ndst.coord, ntl.toPoly)
+			pushOrUpdate(tl.toSlot, int32(nlid), ng, h, cur.idx, exitPt, newApex, newLeft, newRight, newApexG, nextAreaCost, nextPlane, toSlot.coord, tl.toPoly, ndst.coord, ntl.toPoly, ntl.offMeshIdx)
 		}
 	}
 
@@ -3088,6 +3251,9 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 
 	buildChainResult := func(lastIdx int, endPt math3d.Vec3) []tiledLink3D {
 		var chain []tiledLink3D
+		if q != nil {
+			chain = q.chain[:0]
+		}
 		for id := lastIdx; id != -1; id = nodes[id].parent {
 			vl := nodes[id]
 			chain = append(chain, tm.slots[vl.slotID].links[vl.linkIdx])
@@ -3098,62 +3264,103 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 			firstNode = nodes[firstNode].parent
 		}
 		firstSlot := tm.slots[nodes[firstNode].slotID]
-		corridor := make([]NavPolyRef, len(chain)+1)
-		polyPtrs := make([]*NavPoly, len(chain)+1)
-		corridor[0] = NavPolyRef{Tile: firstSlot.coord, Poly: chain[0].fromPoly, Salt: firstSlot.salt}
-		polyPtrs[0] = &firstSlot.polys[chain[0].fromPoly]
-		for i, tl := range chain {
+		var corridor []NavPolyRef
+		var polyPtrs []*NavPoly
+		if q != nil {
+			q.chain = chain
+			if corridorDst != nil {
+				corridor = corridorDst[:0]
+			} else {
+				corridor = q.corridor[:0]
+			}
+			polyPtrs = q.polyPtrs[:0]
+		} else {
+			corridor = make([]NavPolyRef, 0, len(chain)+1)
+			polyPtrs = make([]*NavPoly, 0, len(chain)+1)
+		}
+		corridor = append(corridor, NavPolyRef{Tile: firstSlot.coord, Poly: chain[0].fromPoly, Salt: firstSlot.salt})
+		polyPtrs = append(polyPtrs, &firstSlot.polys[chain[0].fromPoly])
+		for _, tl := range chain {
 			dst := tm.slots[tl.toSlot]
-			corridor[i+1] = NavPolyRef{Tile: dst.coord, Poly: tl.toPoly, Salt: dst.salt}
-			polyPtrs[i+1] = &dst.polys[tl.toPoly]
+			corridor = append(corridor, NavPolyRef{Tile: dst.coord, Poly: tl.toPoly, Salt: dst.salt})
+			polyPtrs = append(polyPtrs, &dst.polys[tl.toPoly])
+		}
+		if q != nil {
+			if corridorDst == nil {
+				q.corridor = corridor
+			}
+			q.polyPtrs = polyPtrs
 		}
 		res.Corridor = corridor
 		if needFinalPath {
-			tightPath, extraTiles := tm.tightenTiledPath3D(smoothCorridorTiled3D(polyPtrs, chain, start, endPt), corridor, polyPtrs, filter)
-			res.Path = tightPath
-			res.Tiles = tm.collectTileVersions(corridor, extraTiles)
+			var linksBuf []TiledNavPathLink
+			var extraBuf []world3d.ChunkCoord
+			if q != nil {
+				linksBuf = q.pathLinks[:0]
+				extraBuf = q.extraTilesBuf[:0]
+			}
+			finalPath, finalLinks, extraTiles := tm.finalizeTiledCorridor3D(pathDst, linksBuf, extraBuf, corridor, polyPtrs, chain, start, endPt, filter, q)
+			res.Path = finalPath
+			res.Links = finalLinks
+			if q != nil {
+				q.pathLinks = finalLinks
+				q.extraTilesBuf = extraTiles
+				res.Tiles = tm.collectTileVersionsInto(q.tilesBuf[:0], q.coordsBuf[:0], corridor, extraTiles, &q.coordsBuf)
+				q.tilesBuf = res.Tiles
+			} else {
+				res.Tiles = tm.collectTileVersions(corridor, extraTiles)
+			}
 		}
 		return chain
 	}
 
 	if foundComplete {
-		res.Found = true
 		if nodes[0].parent == -1 {
-			slot := tm.slots[directLoc.slot]
-			ref := NavPolyRef{Tile: slot.coord, Poly: directLoc.poly, Salt: slot.salt}
-			res.Corridor = []NavPolyRef{ref}
-			res.Tiles = []NavTileVersion{{Coord: slot.coord, Version: tm.tileVersions[slot.coord]}}
-			if start.ApproxEqual(goal, 1e-5) {
-				res.Path = []math3d.Vec3{start}
-			} else {
-				res.Path = []math3d.Vec3{start, goal}
-			}
-			return res, nil, goal
+			single := buildSingleResult(directLoc, goal, false)
+			single.Expansions = expansions
+			single.Exhausted = exhausted
+			return single, nil, goal
 		}
+		res.Found = true
 		chain := buildChainResult(nodes[0].parent, goal)
 		return res, chain, goal
 	}
 
 	if opts.AllowPartial && hasBest {
+		if bestNodeIdx < 0 {
+			single := buildSingleResult(bestStartLoc, bestPt, true)
+			single.Expansions = expansions
+			single.Exhausted = exhausted
+			return single, nil, bestPt
+		}
 		res.Found = true
 		res.Partial = true
-		if bestNodeIdx < 0 {
-			slot := tm.slots[bestStartLoc.slot]
-			ref := NavPolyRef{Tile: slot.coord, Poly: bestStartLoc.poly, Salt: slot.salt}
-			res.Corridor = []NavPolyRef{ref}
-			res.Tiles = []NavTileVersion{{Coord: slot.coord, Version: tm.tileVersions[slot.coord]}}
-			if start.ApproxEqual(bestPt, 1e-5) {
-				res.Path = []math3d.Vec3{start}
-			} else {
-				res.Path = []math3d.Vec3{start, bestPt}
-			}
-			return res, nil, bestPt
-		}
 		chain := buildChainResult(bestNodeIdx, bestPt)
 		return res, chain, bestPt
 	}
 
 	return res, nil, math3d.Vec3{}
+}
+
+func (tm *TiledNavMesh) collectTileVersionsInto(dst []NavTileVersion, coordsBuf []world3d.ChunkCoord, corridor []NavPolyRef, extra []world3d.ChunkCoord, coordsOut *[]world3d.ChunkCoord) []NavTileVersion {
+	if len(corridor) == 0 && len(extra) == 0 {
+		return dst[:0]
+	}
+	coords := coordsBuf[:0]
+	for _, ref := range corridor {
+		coords = append(coords, ref.Tile)
+	}
+	coords = append(coords, extra...)
+	slices.SortFunc(coords, compareChunkCoord)
+	coords = slices.Compact(coords)
+	if coordsOut != nil {
+		*coordsOut = coords
+	}
+	out := dst[:0]
+	for _, c := range coords {
+		out = append(out, NavTileVersion{Coord: c, Version: tm.tileVersions[c]})
+	}
+	return out
 }
 
 func (tm *TiledNavMesh) collectTileVersions(corridor []NavPolyRef, extra []world3d.ChunkCoord) []NavTileVersion {

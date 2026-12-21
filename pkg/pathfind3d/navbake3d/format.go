@@ -305,6 +305,24 @@ func (m *Mesh) TriangleVertices(p *Polygon, t Triangle) [3]math3d.Vec3 {
 	return out
 }
 
+func (l OffMeshLink) navOffMeshLink() pathfind3d.NavOffMeshLink {
+	var ud any
+	if l.UserData != "" {
+		ud = l.UserData
+	}
+	return pathfind3d.NavOffMeshLink{
+		Start:         l.Start.Vec3(),
+		End:           l.End.Vec3(),
+		Radius:        l.Radius,
+		Bidirectional: l.Bidirectional,
+		Flags:         l.Flags,
+		ID:            l.ID,
+		Cost:          l.Cost,
+		Area:          l.Area,
+		UserData:      ud,
+	}
+}
+
 // NavMesh builds the pathfind3d.NavMesh agents path find on from m: each detail triangle becomes one of its walkable polygons, linked to its neighbours across shared edges, so paths follow ramps, stairs and terrain at the baked heights and keep stacked floors apart. Any OffMeshLinks stored in m.Links are registered via AddOffMeshLink. The bake already decided what is walkable, so no triangle is dropped for its slope. m must be valid, as Parse and Bake return it.
 func (m *Mesh) NavMesh() *pathfind3d.NavMesh {
 	var polys [][]math3d.Vec3
@@ -318,27 +336,14 @@ func (m *Mesh) NavMesh() *pathfind3d.NavMesh {
 	nm := pathfind3d.BuildNavMesh(polys, math.Pi/2)
 	nm.VerticalTolerance = max(m.Agent.Height, m.Agent.MaxClimb)
 	for _, l := range m.Links {
-		var ud any
-		if l.UserData != "" {
-			ud = l.UserData
-		}
-		nm.AddOffMeshLink(pathfind3d.NavOffMeshLink{
-			Start:         l.Start.Vec3(),
-			End:           l.End.Vec3(),
-			Radius:        l.Radius,
-			Bidirectional: l.Bidirectional,
-			Flags:         l.Flags,
-			ID:            l.ID,
-			Cost:          l.Cost,
-			Area:          l.Area,
-			UserData:      ud,
-		})
+		nm.AddOffMeshLink(l.navOffMeshLink())
 	}
 	return nm
 }
 
 // TiledNavMesh builds a pathfind3d.TiledNavMesh partitioned into fixed square XZ tiles of size tileSize
-// from m's detail triangles, ready for runtime tile replacement, dynamic obstacle carving, and chunk streaming.
+// from m's detail triangles, registering any OffMeshLinks stored in m.Links via AddOffMeshLink, ready
+// for runtime tile replacement, dynamic obstacle carving, and chunk streaming.
 func (m *Mesh) TiledNavMesh(tileSize float32) *pathfind3d.TiledNavMesh {
 	if m == nil {
 		return pathfind3d.BuildTiledNavMesh(nil, math.Pi/2, tileSize)
@@ -354,6 +359,9 @@ func (m *Mesh) TiledNavMesh(tileSize float32) *pathfind3d.TiledNavMesh {
 	tm := pathfind3d.BuildTiledNavMesh(polys, math.Pi/2, tileSize)
 	if vtol := max(m.Agent.Height, m.Agent.MaxClimb); vtol > 0 {
 		tm.VerticalTolerance = vtol
+	}
+	for _, l := range m.Links {
+		tm.AddOffMeshLink(l.navOffMeshLink())
 	}
 	return tm
 }
