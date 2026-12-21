@@ -57,6 +57,7 @@ func TestColorVisionSimulationMatchesA11ySimulate(t *testing.T) {
 		{postfx.ColorVisionDeuteranopia, a11y.VisionDeuteranopia},
 		{postfx.ColorVisionTritanopia, a11y.VisionTritanopia},
 		{postfx.ColorVisionHighContrast, a11y.VisionHighContrast},
+		{postfx.ColorVisionAchromatopsia, a11y.VisionAchromatopsia},
 	}
 
 	for _, tc := range cases {
@@ -135,6 +136,7 @@ func TestColorVisionSeverityNeutralGrayAndAlpha(t *testing.T) {
 		postfx.ColorVisionDeuteranopia,
 		postfx.ColorVisionTritanopia,
 		postfx.ColorVisionHighContrast,
+		postfx.ColorVisionAchromatopsia,
 	} {
 		// Severity 0 or NaN is an exact identity pass-through.
 		for _, sev := range []float64{0, -0.5, math.NaN()} {
@@ -229,11 +231,51 @@ func TestColorVisionChainsWithOtherEffectsAndParsesModes(t *testing.T) {
 		{"tritanopia", postfx.ColorVisionTritanopia, true},
 		{"high-contrast", postfx.ColorVisionHighContrast, true},
 		{"high_contrast", postfx.ColorVisionHighContrast, true},
+		{"Achromatopsia", postfx.ColorVisionAchromatopsia, true},
 		{"unknown", postfx.ColorVisionNone, false},
 	} {
 		got, ok := postfx.ParseColorVisionMode(tc.in)
 		if got != tc.want || ok != tc.ok {
 			t.Errorf("ParseColorVisionMode(%q) = (%v, %v), want (%v, %v)", tc.in, got, ok, tc.want, tc.ok)
 		}
+	}
+}
+
+func TestColorVisionAchromatopsiaKeepsOnlyLuminance(t *testing.T) {
+	if got, ok := postfx.ParseColorVisionMode(postfx.ColorVisionAchromatopsia.String()); !ok || got != postfx.ColorVisionAchromatopsia {
+		t.Fatalf("ParseColorVisionMode(%q) = (%v, %v), want achromatopsia", postfx.ColorVisionAchromatopsia.String(), got, ok)
+	}
+
+	// Every row is the Rec. 709 luminance weighting at full severity, and half severity sits halfway from the identity.
+	full := postfx.ColorVisionMatrix(postfx.ColorVisionAchromatopsia, 1, false)
+	half := postfx.ColorVisionMatrix(postfx.ColorVisionAchromatopsia, 0.5, false)
+	lum := [3]float64{0.2126, 0.7152, 0.0722}
+	for r := range 3 {
+		for c := range 3 {
+			if math.Abs(full[r][c]-lum[c]) > 1e-12 {
+				t.Errorf("full[%d][%d] = %v, want %v", r, c, full[r][c], lum[c])
+			}
+			id := 0.0
+			if r == c {
+				id = 1
+			}
+			if want := (id + lum[c]) / 2; math.Abs(half[r][c]-want) > 1e-12 {
+				t.Errorf("half[%d][%d] = %v, want %v", r, c, half[r][c], want)
+			}
+		}
+	}
+
+	// No correction exists for a monochromat, so correcting is the identity.
+	if m := postfx.ColorVisionMatrix(postfx.ColorVisionAchromatopsia, 1, true); m != [3][3]float64{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}} {
+		t.Errorf("correction matrix = %v, want identity", m)
+	}
+	frame := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	frame.SetRGBA(0, 0, color.RGBA{0xCC, 0x22, 0x22, 0xff})
+	got, err := postfx.MustCompile(postfx.ColorVisionEffect(postfx.ColorVisionAchromatopsia, 1, true)).Reference(frame, 1, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if px := got.RGBAAt(0, 0); px != frame.RGBAAt(0, 0) {
+		t.Errorf("achromatopsia correction changed %v to %v", frame.RGBAAt(0, 0), px)
 	}
 }

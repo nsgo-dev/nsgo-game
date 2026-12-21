@@ -18,6 +18,8 @@ func toEffectsColorVisionMode(mode ColorVision) postfx.ColorVisionMode {
 		return postfx.ColorVisionTritanopia
 	case VisionHighContrast:
 		return postfx.ColorVisionHighContrast
+	case VisionAchromatopsia:
+		return postfx.ColorVisionAchromatopsia
 	default:
 		return postfx.ColorVisionNone
 	}
@@ -25,11 +27,12 @@ func toEffectsColorVisionMode(mode ColorVision) postfx.ColorVisionMode {
 
 // ColorVisionFilter returns the daltonization / color-vision correction frame effect
 // configured from settings.ColorBlindMode and settings.EffectiveColorBlindSeverity().
-// When ColorBlindMode is "none" (or unrecognized) or the effective severity is 0 or
-// less, it returns a zero Effect and false so callers can omit the pass.
+// When ColorBlindMode is "none" (or unrecognized), "achromatopsia" (which has no
+// correction), or the effective severity is 0 or less, it returns a zero Effect and
+// false so callers can omit the pass.
 func ColorVisionFilter(settings save.AccessibilitySettings) (postfx.Effect, bool) {
 	mode, ok := ParseColorVision(settings.ColorBlindMode)
-	if !ok || mode == VisionNormal {
+	if !ok || mode == VisionNormal || mode == VisionAchromatopsia {
 		return postfx.Effect{}, false
 	}
 	severity := settings.EffectiveColorBlindSeverity()
@@ -43,7 +46,7 @@ func ColorVisionFilter(settings save.AccessibilitySettings) (postfx.Effect, bool
 // under mode at severity in [0, 1] (clamped, with NaN treated as 0). VisionNormal,
 // VisionHighContrast, and severity <= 0 return a zero Effect and false.
 func ColorVisionSimulation(mode ColorVision, severity float64) (postfx.Effect, bool) {
-	if mode != VisionProtanopia && mode != VisionDeuteranopia && mode != VisionTritanopia {
+	if !simulatesColorVision(mode) {
 		return postfx.Effect{}, false
 	}
 	if math.IsNaN(severity) || severity <= 0 {
@@ -56,13 +59,15 @@ func ColorVisionSimulation(mode ColorVision, severity float64) (postfx.Effect, b
 }
 
 // SimulateAt approximates how c appears under color-vision mode at severity in [0, 1]
-// (clamped, NaN treated as 0). Alpha is preserved. VisionNormal, VisionHighContrast,
-// and severity <= 0 return c unchanged. SimulateAt(c, mode, 1.0) matches Simulate(c, mode).
+// (clamped, NaN treated as 0), interpolating in linear light; for VisionAchromatopsia,
+// severity blends c towards its luminance-equivalent grey. Alpha is preserved.
+// VisionNormal, VisionHighContrast, and severity <= 0 return c unchanged.
+// SimulateAt(c, mode, 1.0) matches Simulate(c, mode).
 func SimulateAt(c core.Color, mode ColorVision, severity float64) core.Color {
 	if math.IsNaN(severity) || severity <= 0 {
 		return c
 	}
-	if mode != VisionProtanopia && mode != VisionDeuteranopia && mode != VisionTritanopia {
+	if !simulatesColorVision(mode) {
 		return c
 	}
 	m := postfx.ColorVisionMatrix(toEffectsColorVisionMode(mode), severity, false)
@@ -71,8 +76,9 @@ func SimulateAt(c core.Color, mode ColorVision, severity float64) core.Color {
 
 // Daltonize transforms c to shift lost chromatic contrast into channels visible under
 // mode at severity in [0, 1] (clamped, NaN treated as 0). Alpha is preserved.
-// For VisionHighContrast, it boosts sRGB contrast around mid-gray. VisionNormal and
-// severity <= 0 return c unchanged.
+// For VisionHighContrast, it boosts sRGB contrast around mid-gray. VisionNormal,
+// VisionAchromatopsia (no channel is left to shift contrast into), and severity <= 0
+// return c unchanged.
 func Daltonize(c core.Color, mode ColorVision, severity float64) core.Color {
 	if math.IsNaN(severity) || severity <= 0 {
 		return c
@@ -95,6 +101,16 @@ func Daltonize(c core.Color, mode ColorVision, severity float64) core.Color {
 		)
 	default:
 		return c
+	}
+}
+
+// simulatesColorVision reports whether mode changes colors when simulated.
+func simulatesColorVision(mode ColorVision) bool {
+	switch mode {
+	case VisionProtanopia, VisionDeuteranopia, VisionTritanopia, VisionAchromatopsia:
+		return true
+	default:
+		return false
 	}
 }
 

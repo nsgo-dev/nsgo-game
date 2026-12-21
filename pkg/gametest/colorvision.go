@@ -21,6 +21,8 @@ func toEffectsColorVision(mode a11y.ColorVision) postfx.ColorVisionMode {
 		return postfx.ColorVisionTritanopia
 	case a11y.VisionHighContrast:
 		return postfx.ColorVisionHighContrast
+	case a11y.VisionAchromatopsia:
+		return postfx.ColorVisionAchromatopsia
 	default:
 		return postfx.ColorVisionNone
 	}
@@ -84,6 +86,21 @@ func AssertColorDistinguishable(t testing.TB, mode a11y.ColorVision, a, b core.C
 	}
 }
 
+// DefaultMinDeltaE is the CIEDE2000 separation AssertColorDistinguishableDeltaE and AssertRegionsDistinguishableDeltaE callers should start from for colors that must be told apart at a glance (team colors, rarity tiers, map legends). It sits well above the ΔE00 of about 1 to 2 at which side-by-side swatches stop looking identical, because gameplay colors are small, moving and rarely adjacent; the eight Okabe-Ito colors stay at least 11 apart under every dichromacy a11y.Simulate models, while Tableau 10's red and green fall below 1 under deuteranopia. No hue-based palette survives achromatopsia by itself: there only luminance separates colors.
+const DefaultMinDeltaE = 10.0
+
+// AssertColorDistinguishableDeltaE simulates a and b under mode and fails t if their CIEDE2000 difference (a11y.DeltaE2000) is smaller than minDeltaE. Unlike AssertColorDistinguishable, one threshold means about the same visible difference anywhere in the gamut; DefaultMinDeltaE is the suggested threshold.
+func AssertColorDistinguishableDeltaE(t testing.TB, mode a11y.ColorVision, a, b core.Color, minDeltaE float64) {
+	t.Helper()
+	sa := a11y.Simulate(a, mode)
+	sb := a11y.Simulate(b, mode)
+	de := a11y.DeltaE2000(sa, sb)
+	if de < minDeltaE {
+		t.Fatalf("colors %#08x and %#08x are too close under %s simulation: simulated %#08x vs %#08x, ΔE00 %.2f < min %.2f",
+			uint32(a), uint32(b), mode, uint32(sa), uint32(sb), de, minDeltaE)
+	}
+}
+
 // AverageRegionColor returns the mean straight sRGB color of opaque/translucent pixels
 // inside region (intersected with img's bounds). Returns core.Transparent when the
 // region is empty or fully transparent.
@@ -136,5 +153,18 @@ func AssertRegionsDistinguishable(t testing.TB, img image.Image, regionA, region
 	if dist < minDistance {
 		t.Fatalf("regions %v (%#08x) and %v (%#08x) are too close under %s simulation: distance %.1f < min %.1f",
 			regionA, uint32(ca), regionB, uint32(cb), mode, dist, minDistance)
+	}
+}
+
+// AssertRegionsDistinguishableDeltaE simulates img under mode (when mode is not VisionNormal) and fails t if the average colors of regionA and regionB have a CIEDE2000 difference (a11y.DeltaE2000) less than minDeltaE. DefaultMinDeltaE is the suggested threshold.
+func AssertRegionsDistinguishableDeltaE(t testing.TB, img image.Image, regionA, regionB image.Rectangle, mode a11y.ColorVision, minDeltaE float64) {
+	t.Helper()
+	sim := SimulateColorVision(img, mode, 1.0)
+	ca := AverageRegionColor(sim, regionA)
+	cb := AverageRegionColor(sim, regionB)
+	de := a11y.DeltaE2000(ca, cb)
+	if de < minDeltaE {
+		t.Fatalf("regions %v (%#08x) and %v (%#08x) are too close under %s simulation: ΔE00 %.2f < min %.2f",
+			regionA, uint32(ca), regionB, uint32(cb), mode, de, minDeltaE)
 	}
 }

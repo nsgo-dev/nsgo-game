@@ -279,7 +279,7 @@ return postfx.View{
 
 ## 色觉滤镜
 
-`ColorVisionEffect(mode, severity, correct)` 返回一个现成的帧后处理效果：当 `correct == false` 时按与 `a11y.Simulate` 相同的线性 RGB Viénot/Brettel/Machado 矩阵模拟色觉缺陷；当 `correct == true` 时执行达尔顿矫正（daltonization），将缺失的色度对比转移到玩家可分辨的通道。支持 `ColorVisionNone`、`ColorVisionProtanopia`、`ColorVisionDeuteranopia`、`ColorVisionTritanopia` 与 `ColorVisionHighContrast`（矫正时围绕中灰增强 sRGB 明暗对比，模拟时原样透传）。
+`ColorVisionEffect(mode, severity, correct)` 返回一个现成的帧后处理效果：当 `correct == false` 时按与 `a11y.Simulate` 相同的线性 RGB Viénot/Brettel/Machado 矩阵模拟色觉缺陷；当 `correct == true` 时执行达尔顿矫正（daltonization），将缺失的色度对比转移到玩家可分辨的通道。支持 `ColorVisionNone`、`ColorVisionProtanopia`、`ColorVisionDeuteranopia`、`ColorVisionTritanopia`、`ColorVisionHighContrast`（矫正时围绕中灰增强 sRGB 明暗对比，模拟时原样透传）与 `ColorVisionAchromatopsia`（模拟时只保留 Rec. 709 亮度，矫正时原样透传）。
 
 ```go
 // 直接从 a11y.Assist 读取玩家的色盲模式与强度：

@@ -22,6 +22,8 @@ const (
 	ColorVisionTritanopia
 	// ColorVisionHighContrast boosts tonal separation when correcting; simulation leaves the frame unchanged.
 	ColorVisionHighContrast
+	// ColorVisionAchromatopsia targets complete achromatopsia (rod monochromacy): simulation keeps only luminance; there is no correction, so correcting leaves the frame unchanged.
+	ColorVisionAchromatopsia
 )
 
 // String returns the canonical lowercase name of m.
@@ -37,6 +39,8 @@ func (m ColorVisionMode) String() string {
 		return "tritanopia"
 	case ColorVisionHighContrast:
 		return "high-contrast"
+	case ColorVisionAchromatopsia:
+		return "achromatopsia"
 	default:
 		return "none"
 	}
@@ -57,6 +61,8 @@ func ParseColorVisionMode(s string) (ColorVisionMode, bool) {
 		return ColorVisionTritanopia, true
 	case "high-contrast", "highcontrast", "high_contrast":
 		return ColorVisionHighContrast, true
+	case "achromatopsia":
+		return ColorVisionAchromatopsia, true
 	default:
 		return ColorVisionNone, false
 	}
@@ -87,6 +93,12 @@ var (
 		{-0.078411, 0.930809, 0.147602},
 		{0.004733, 0.691367, 0.303900},
 	}
+	// cvdAchromatopsiaSim replaces every channel with Rec. 709 relative luminance, so the simulated grey has the same luminance as the input.
+	cvdAchromatopsiaSim = [3][3]float64{
+		{0.2126, 0.7152, 0.0722},
+		{0.2126, 0.7152, 0.0722},
+		{0.2126, 0.7152, 0.0722},
+	}
 
 	// Fidaner-style error-redistribution matrices for daltonization:
 	// lost contrast e = c - S*c is shifted into channels the viewer can perceive.
@@ -105,10 +117,12 @@ var (
 
 // ColorVisionMatrix returns the 3x3 linear-RGB matrix for mode at severity in [0, 1]
 // (clamped, with NaN treated as 0). When correct is false, it interpolates from the
-// identity matrix to the dichromacy simulation matrix matching a11y.Simulate. When
-// correct is true, it returns the daltonization matrix I + severity * E * (I - S)
-// that shifts lost chromatic contrast into channels the viewer can distinguish.
-// ColorVisionNone, ColorVisionHighContrast, and severity <= 0 return the identity matrix.
+// identity matrix to the simulation matrix matching a11y.Simulate (a dichromacy matrix,
+// or the luminance-only matrix for ColorVisionAchromatopsia). When correct is true, it
+// returns the daltonization matrix I + severity * E * (I - S) that shifts lost chromatic
+// contrast into channels the viewer can distinguish. ColorVisionNone,
+// ColorVisionHighContrast, ColorVisionAchromatopsia with correct (a monochromat has no
+// channel to shift contrast into), and severity <= 0 return the identity matrix.
 func ColorVisionMatrix(mode ColorVisionMode, severity float64, correct bool) [3][3]float64 {
 	s := saturate(severity)
 	if s <= 0 {
@@ -122,6 +136,11 @@ func ColorVisionMatrix(mode ColorVisionMode, severity float64, correct bool) [3]
 		sim, shift = cvdDeuteranopiaSim, cvdRedGreenShift
 	case ColorVisionTritanopia:
 		sim, shift = cvdTritanopiaSim, cvdTritanShift
+	case ColorVisionAchromatopsia:
+		if correct {
+			return cvdIdentityMatrix
+		}
+		sim = cvdAchromatopsiaSim
 	default:
 		return cvdIdentityMatrix
 	}
@@ -225,20 +244,22 @@ func Effect(pos vec2) vec4 {
 `
 
 // ColorVisionEffect returns a frame effect that either simulates a color-vision
-// deficiency (correct == false, using the same linear-RGB dichromacy matrices as
-// a11y.Simulate) or applies daltonization correction (correct == true, shifting lost
-// contrast into channels the viewer can distinguish). For ColorVisionHighContrast,
-// correct == true boosts sRGB contrast around mid-gray by up to 50%, while
-// simulation passes the frame through unchanged (matching a11y.Simulate).
+// deficiency (correct == false, using the same linear-RGB matrices as a11y.Simulate)
+// or applies daltonization correction (correct == true, shifting lost contrast into
+// channels the viewer can distinguish). For ColorVisionHighContrast, correct == true
+// boosts sRGB contrast around mid-gray by up to 50%, while simulation passes the frame
+// through unchanged (matching a11y.Simulate). ColorVisionAchromatopsia simulates a
+// luminance-only greyscale frame and has no correction.
 //
 // severity is clamped to [0, 1] (NaN acts as 0). When mode is ColorVisionNone,
-// severity <= 0, or mode is ColorVisionHighContrast with correct == false, the
-// returned effect passes its input through unchanged. Colors stay premultiplied and
+// severity <= 0, mode is ColorVisionHighContrast with correct == false, or mode is
+// ColorVisionAchromatopsia with correct == true, the returned effect passes its input
+// through unchanged. Colors stay premultiplied and
 // each pixel's alpha is preserved. The effect carries a CPU Reference so a chain of
 // it draws reference pictures headless.
 func ColorVisionEffect(mode ColorVisionMode, severity float64, correct bool) Effect {
 	s := saturate(severity)
-	if s <= 0 || mode == ColorVisionNone || (mode == ColorVisionHighContrast && !correct) {
+	if s <= 0 || mode == ColorVisionNone || (mode == ColorVisionHighContrast && !correct) || (mode == ColorVisionAchromatopsia && correct) {
 		return Effect{
 			Name:   "color-vision",
 			Source: colorVisionPassThroughSource,

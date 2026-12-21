@@ -1186,6 +1186,7 @@ func TestAccessibilityFieldsNormalizeMigrateAndPlatformFallback(t *testing.T) {
 		{"high-contrast", "high-contrast"},
 		{"highcontrast", "high-contrast"},
 		{"high_contrast", "high-contrast"},
+		{" Achromatopsia ", "achromatopsia"},
 		{"custom-mode", "custom-mode"},
 	}
 	for _, tc := range normCases {

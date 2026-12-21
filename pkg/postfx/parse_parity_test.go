@@ -180,6 +180,7 @@ func TestBuiltinTemplatesMatchReferenceAndHitFastPath(t *testing.T) {
 		ColorVisionEffect(ColorVisionProtanopia, 0.8, false),
 		ColorVisionEffect(ColorVisionDeuteranopia, 1.0, true),
 		ColorVisionEffect(ColorVisionTritanopia, 0.5, false),
+		ColorVisionEffect(ColorVisionAchromatopsia, 0.6, false),
 	}
 	for _, eff := range builtins {
 		t.Run(eff.Name, func(t *testing.T) {
