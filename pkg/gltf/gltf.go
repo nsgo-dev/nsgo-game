@@ -345,6 +345,9 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 	if err := doc.loadLODs(); err != nil {
 		return nil, jsonData, err
 	}
+	if err := doc.loadNodeVisibility(); err != nil {
+		return nil, jsonData, err
+	}
 	if err := doc.loadScenes(raw.Scene, raw.Scenes); err != nil {
 		return nil, jsonData, err
 	}
@@ -371,7 +374,7 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 		switch ext {
 		case "KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_materials_ior", extMaterialsClearcoat, extMaterialsTransmission, extMaterialsSheen, extMaterialsDiffuseTransmission, extMaterialsVolume, extMaterialsSpecular, extMaterialsAnisotropy, extMaterialsIridescence, extMaterialsDispersion, ExtVRMCMaterialsMToon, extTextureBasisU, ExtTextureWebP,
 			extTextureTransform, extMaterialsVariants, "KHR_mesh_quantization",
-			extDraco, extMeshoptEXT, extMeshoptKHR, ExtMOZLightmap, ExtLightmap, extLightsPunctual, ExtMSFTLOD,
+			extDraco, extMeshoptEXT, extMeshoptKHR, ExtMOZLightmap, ExtLightmap, extLightsPunctual, ExtMSFTLOD, ExtNodeVisibility,
 			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider, ExtVRMCVRM, ExtMaterialsPBRSpecularGlossiness, ExtAnimationPointer, ExtXMPJSONLD,
 			ExtPhysicsRigidBodies, ExtImplicitShapes:
 			if (ext == ExtVRMCSpringBone || ext == ExtVRMCSpringBoneExtendedCollider) && !validatedSpringBone {

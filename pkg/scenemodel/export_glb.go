@@ -35,6 +35,10 @@ const defaultGLBGenerator = "nsgo-dev/game scenemodel"
 type ExportOptions struct {
 	// IncludeHidden includes nodes whose EffectiveVisible() or EffectiveEnabled() is false (including hidden layers). When false (the default), hidden and disabled subtrees are skipped, matching Built.AppendDrawItems.
 	IncludeHidden bool
+	// NodeVisibility exports hidden nodes as hidden glTF nodes: a node that is not visible is exported as a visible one would be, and its glTF node carries KHR_node_visibility with visible false (declared in extensionsUsed), which gltf.Load reads into gltf.Node.Hidden and Build turns back into a hidden scene node. A node under an exported parent is marked when its own Visible (or, with IncludeHidden, Enabled) is false; one written as a scene root, such as every node with Flatten, a skinned mesh node or a child of a collapsed layer, is marked when it or any ancestor is hidden or disabled. Disabled subtrees are still skipped unless IncludeHidden is set.
+	NodeVisibility bool
+	// NodeExtras writes each exported node's ExtrasAttachmentKey attachment, a json.RawMessage, as the extras of its glTF node, which gltf.Load reads into gltf.Node.Extras and Build attaches to the scene node again. A node split in two (see ExportGLB) writes them on the half that keeps its name, and coarser LOD level nodes carry none. An attachment of another type or that is not valid JSON is an error.
+	NodeExtras bool
 	// Flatten bakes each exported drawable node's world transform into a single-level list of glTF scene root nodes instead of preserving the scene3d parent-child hierarchy. Returns an error wrapping scene3d.ErrNotDecomposable if an exported node has a sheared world matrix that cannot be represented as glTF TRS.
 	Flatten bool
 	// Report, when non-nil, is populated with counts of exported entities and a deterministic list of textures, material maps, and scene features that ExportGLB intentionally did not export.
@@ -106,7 +110,7 @@ type ExportSkipped struct {
 //
 // Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), KHR_materials_ior when the effective IOR is not glTF's default 1.5, KHR_materials_specular (specularFactor, specularColorFactor and their textures) when Specular.Enabled is set, KHR_materials_anisotropy (anisotropyStrength, anisotropyRotation and anisotropyTexture, a negative Strength written as the tangent turned a quarter turn, and TANGENT derived for its primitives that have normals but no tangents) when Anisotropy.Strength is not 0 or AnisotropyTexture is set, KHR_materials_iridescence (its factor, IOR, thickness range and textures) when Iridescence or one of its textures is set, and KHR_materials_dispersion when Dispersion is above 0. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface, thickness, specular, anisotropy and iridescence textures of the extensions it writes are embedded as deduplicated PNGs (or KTX2 containers via KHR_texture_basisu when Texture.KTX2 is set) with their glTF samplers and optional KHR_texture_transform for Material.UVTransform, Material.UVRotation, and Material.UVTexCoord. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. A part's Variants are written as its primitive's KHR_materials_variants mappings, their materials exported and shared as the parts' own are, and Built.Variants as the root variants list when any exported primitive has mappings, so a file without them is unchanged. A variant Build left out of Part.Variants because its material reads other UVs than the part's mesh carries is recorded as "material_variant". Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
-// opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras, opts.Lights adds its lights, and opts.KeepNodes and opts.KeepSkeleton keep nodes that would otherwise be pruned, such as sockets and the skeleton joints a coarser skin dropped; with all of them unset the output is the same as without them.
+// opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras, opts.Lights adds its lights, and opts.KeepNodes and opts.KeepSkeleton keep nodes that would otherwise be pruned, such as sockets and the skeleton joints a coarser skin dropped; with all of them unset the output is the same as without them. opts.NodeVisibility writes hidden nodes marked hidden with KHR_node_visibility and opts.NodeExtras writes each node's ExtrasAttachmentKey attachment as its extras, so a hidden part and node metadata survive export and load; with both unset the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
 	if b == nil {
 		return errors.New("scenemodel: nil Built")
@@ -381,15 +385,16 @@ type exportGLTFSkin struct {
 }
 
 type exportGLTFNode struct {
-	Name        string         `json:"name,omitempty"`
-	Children    []int          `json:"children,omitempty"`
-	Skin        *int           `json:"skin,omitempty"`
-	Mesh        *int           `json:"mesh,omitempty"`
-	Camera      *int           `json:"camera,omitempty"`
-	Translation *[3]float32    `json:"translation,omitempty"`
-	Rotation    *[4]float32    `json:"rotation,omitempty"`
-	Scale       *[3]float32    `json:"scale,omitempty"`
-	Extensions  map[string]any `json:"extensions,omitempty"`
+	Name        string          `json:"name,omitempty"`
+	Children    []int           `json:"children,omitempty"`
+	Skin        *int            `json:"skin,omitempty"`
+	Mesh        *int            `json:"mesh,omitempty"`
+	Camera      *int            `json:"camera,omitempty"`
+	Translation *[3]float32     `json:"translation,omitempty"`
+	Rotation    *[4]float32     `json:"rotation,omitempty"`
+	Scale       *[3]float32     `json:"scale,omitempty"`
+	Extensions  map[string]any  `json:"extensions,omitempty"`
+	Extras      json.RawMessage `json:"extras,omitempty"`
 }
 
 type exportGLTFScene struct {
@@ -901,7 +906,48 @@ func (e *glbExporter) nodeIncluded(n *scene3d.Node) bool {
 	if e.opts.IncludeHidden {
 		return true
 	}
+	if e.opts.NodeVisibility {
+		return n.EffectiveEnabled()
+	}
 	return n.EffectiveVisible() && n.EffectiveEnabled()
+}
+
+// exportGLTFNodeVisibility is the KHR_node_visibility object of a node.
+type exportGLTFNodeVisibility struct {
+	Visible bool `json:"visible"`
+}
+
+// decorateNode adds to gn, the glTF node written for scene node n, the KHR_node_visibility marker ExportOptions.NodeVisibility asks for and, when named reports that gn keeps n's name, the extras ExportOptions.NodeExtras asks for. root reports that gn is a scene root, so no exported parent carries the visibility of n's ancestors.
+func (e *glbExporter) decorateNode(gn *exportGLTFNode, n *scene3d.Node, root, named bool) error {
+	if e.opts.NodeVisibility {
+		hidden := !n.Visible || !n.Enabled
+		if root {
+			hidden = !n.EffectiveVisible() || !n.EffectiveEnabled()
+		}
+		if hidden {
+			gn.Extensions = withExtension(gn.Extensions, gltf.ExtNodeVisibility, exportGLTFNodeVisibility{Visible: false})
+			e.extUsed[gltf.ExtNodeVisibility] = true
+		}
+	}
+	if !e.opts.NodeExtras || !named {
+		return nil
+	}
+	v, ok := n.Attachment(ExtrasAttachmentKey)
+	if !ok {
+		return nil
+	}
+	raw, ok := v.(json.RawMessage)
+	if !ok {
+		return fmt.Errorf("scenemodel: node %q %s attachment is %T, not json.RawMessage", n.Name, ExtrasAttachmentKey, v)
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	if !json.Valid(raw) {
+		return fmt.Errorf("scenemodel: node %q %s attachment is not valid JSON", n.Name, ExtrasAttachmentKey)
+	}
+	gn.Extras = raw
+	return nil
 }
 
 func drawableHasSkin(d *Drawable) bool {
@@ -1633,12 +1679,16 @@ func (e *glbExporter) exportGLTFSkinRoots(r *scene3d.Node) error {
 		if err != nil {
 			return err
 		}
+		gn := exportGLTFNode{Name: r.Name, Mesh: &meshIdx}
+		if err := e.decorateNode(&gn, r, true, true); err != nil {
+			return err
+		}
 		idx := len(e.nodes)
-		e.nodes = append(e.nodes, exportGLTFNode{Name: r.Name, Mesh: &meshIdx})
+		e.nodes = append(e.nodes, gn)
 		e.nodeIndex[r] = idx
 		e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: idx, skin: d.Skin})
 		e.skinnedMeshRoots = append(e.skinnedMeshRoots, idx)
-		lods, err := e.exportLODNodes(d, r.Name, math3d.TransformIdentity(), d.Skin)
+		lods, err := e.exportLODNodes(d, r.Name, math3d.TransformIdentity(), d.Skin, true)
 		if err != nil {
 			return err
 		}
@@ -1715,6 +1765,10 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 	if err != nil {
 		return -1, false, err
 	}
+	// A glTF-sourced skin's split leaves the source name to the mesh root node, so the extras go there.
+	if err := e.decorateNode(&gn, n, root, !splitMesh || drawable.Skin.WorldSpace); err != nil {
+		return -1, false, err
+	}
 	if err := e.attachCamera(&gn, n); err != nil {
 		return -1, false, err
 	}
@@ -1760,12 +1814,16 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		e.nodes[idx].Children = childIndices
 	}
 	if splitMesh {
+		meshNode := exportGLTFNode{Name: meshName, Mesh: &meshIdx}
+		if err := e.decorateNode(&meshNode, n, true, !drawable.Skin.WorldSpace); err != nil {
+			return -1, false, err
+		}
 		meshNodeIdx := len(e.nodes)
 		e.meshNodeOf[idx] = meshNodeIdx
-		e.nodes = append(e.nodes, exportGLTFNode{Name: meshName, Mesh: &meshIdx})
+		e.nodes = append(e.nodes, meshNode)
 		e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: meshNodeIdx, skin: drawable.Skin})
 		e.skinnedMeshRoots = append(e.skinnedMeshRoots, meshNodeIdx)
-		lods, err := e.exportLODNodes(drawable, meshName, math3d.TransformIdentity(), drawable.Skin)
+		lods, err := e.exportLODNodes(drawable, meshName, math3d.TransformIdentity(), drawable.Skin, true)
 		if err != nil {
 			return -1, false, err
 		}
@@ -1775,7 +1833,7 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		if hasSkin {
 			skin = drawable.Skin
 		}
-		lods, err := e.exportLODNodes(drawable, nodeName, localTransform, skin)
+		lods, err := e.exportLODNodes(drawable, nodeName, localTransform, skin, root)
 		if err != nil {
 			return -1, false, err
 		}
@@ -1827,6 +1885,9 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 		if err != nil {
 			return err
 		}
+		if err := e.decorateNode(&gn, n, true, !splitMesh || drawable.Skin.WorldSpace); err != nil {
+			return err
+		}
 		if err := e.attachCamera(&gn, n); err != nil {
 			return err
 		}
@@ -1849,8 +1910,12 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 		e.rootNodes = append(e.rootNodes, idx)
 		meshNodeIdx, meshTransform := idx, world
 		if splitMesh {
+			meshNode := exportGLTFNode{Name: meshName, Mesh: &meshIdx}
+			if err := e.decorateNode(&meshNode, n, true, !drawable.Skin.WorldSpace); err != nil {
+				return err
+			}
 			meshNodeIdx, meshTransform = len(e.nodes), math3d.TransformIdentity()
-			e.nodes = append(e.nodes, exportGLTFNode{Name: meshName, Mesh: &meshIdx})
+			e.nodes = append(e.nodes, meshNode)
 			e.rootNodes = append(e.rootNodes, meshNodeIdx)
 		}
 		if hasSkin {
@@ -1861,7 +1926,7 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 			if hasSkin {
 				skin = drawable.Skin
 			}
-			lods, err := e.exportLODNodes(drawable, meshName, meshTransform, skin)
+			lods, err := e.exportLODNodes(drawable, meshName, meshTransform, skin, true)
 			if err != nil {
 				return err
 			}
@@ -2037,8 +2102,8 @@ func drawableLODCount(d *Drawable) int {
 	return n
 }
 
-// exportLODNodes writes, with ExportOptions.LODs, a node for each coarser LOD level of d, named name (or d.Object when name is empty) with an "_LOD<n>" suffix, holding transform t, the level's mesh and, when skin is not nil, skin, and returns their indices.
-func (e *glbExporter) exportLODNodes(d *Drawable, name string, t math3d.Transform, skin *Skin) ([]int, error) {
+// exportLODNodes writes, with ExportOptions.LODs, a node for each coarser LOD level of d, named name (or d.Object when name is empty) with an "_LOD<n>" suffix, holding transform t, the level's mesh and, when skin is not nil, skin, and returns their indices. root reports that the nodes are scene roots, for the visibility marker they share with the node carrying level 0.
+func (e *glbExporter) exportLODNodes(d *Drawable, name string, t math3d.Transform, skin *Skin, root bool) ([]int, error) {
 	count := drawableLODCount(d)
 	if !e.opts.LODs || count < 2 {
 		return nil, nil
@@ -2060,6 +2125,9 @@ func (e *glbExporter) exportLODNodes(d *Drawable, name string, t math3d.Transfor
 			return nil, err
 		}
 		gn.Mesh = &meshIdx
+		if err := e.decorateNode(&gn, d.Node, root, false); err != nil {
+			return nil, err
+		}
 		idx := len(e.nodes)
 		e.nodes = append(e.nodes, gn)
 		if skin != nil {

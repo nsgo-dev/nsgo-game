@@ -43,8 +43,10 @@ type Node struct {
 	// LODScreenCoverage holds the optional per-level screen-coverage thresholds from extras.MSFT_screencoverage (LOD0, LOD1, ...).
 	LODScreenCoverage []float32
 	Weights           []float32
-	Extras            json.RawMessage
-	Extensions        map[string]json.RawMessage
+	// Hidden reports that the node's KHR_node_visibility extension sets visible to false, which hides the node and all its descendants whatever their own Hidden. scenemodel.Build hides the scene node it builds for such a node, so a game can show it again at run time.
+	Hidden     bool
+	Extras     json.RawMessage
+	Extensions map[string]json.RawMessage
 }
 
 // LightType identifies a KHR_lights_punctual light.
