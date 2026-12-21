@@ -391,6 +391,9 @@ func peekTiledMapBounds(data []byte, origin core.Point) (core.Bounds, error) {
 		}
 		return core.Bounds{}, loaderr.LocateJSON(tiledErr(line, col, field, fmt.Sprintf("map size %dx%d must be non-negative", hdr.Width, hdr.Height), "", "give the map a width and height of 0 or more tiles", nil), "", locData, fix)
 	}
+	if hdr.Width > 0 && hdr.Height > 0 && (hdr.Width > math.MaxInt/hdr.Height || hdr.Width > math.MaxInt-hdr.Height) {
+		return core.Bounds{}, loaderr.LocateJSON(tiledErr(line, col, "width", fmt.Sprintf("map size %dx%d overflows", hdr.Width, hdr.Height), "", "make the map smaller", nil), "", locData, fix)
+	}
 	if hdr.TileWidth <= 0 || hdr.TileHeight <= 0 || math.IsNaN(float64(hdr.TileWidth)) || math.IsInf(float64(hdr.TileWidth), 0) || math.IsNaN(float64(hdr.TileHeight)) || math.IsInf(float64(hdr.TileHeight), 0) {
 		field := "tilewidth"
 		if hdr.TileWidth > 0 && !math.IsNaN(float64(hdr.TileWidth)) && !math.IsInf(float64(hdr.TileWidth), 0) {
@@ -421,7 +424,16 @@ func peekTiledMapBounds(data []byte, origin core.Point) (core.Bounds, error) {
 		StaggerIndex:  idx,
 		HexSideLength: hdr.HexSideLength,
 	}
-	return m.WorldBounds(), nil
+	bounds := m.WorldBounds()
+	if !isFinitePoints(bounds.Origin.X) || !isFinitePoints(bounds.Origin.Y) || !isFinitePoints(bounds.Size.Width) || !isFinitePoints(bounds.Size.Height) {
+		return core.Bounds{}, loaderr.LocateJSON(tiledErr(line, col, "width", fmt.Sprintf("map bounds overflow for size %dx%d with tile size %gx%g", hdr.Width, hdr.Height, hdr.TileWidth, hdr.TileHeight), "", "reduce the map dimensions or tile size in Tiled", nil), "", locData, fix)
+	}
+	return bounds, nil
+}
+
+func isFinitePoints(p core.Points) bool {
+	f := float64(p)
+	return !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
 type rawTiledWorld struct {

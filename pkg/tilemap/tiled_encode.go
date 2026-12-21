@@ -218,6 +218,9 @@ func encodeTiledTileset(m *Tilemap, ts *Tileset) (tmjTileset, error) {
 	var wangTileProbs map[uint32]float64
 	for _, ws := range ts.WangSets {
 		for _, wt := range ws.WangTiles {
+			if wt.Probability < 0 || math.IsNaN(wt.Probability) || math.IsInf(wt.Probability, 0) {
+				return tmjTileset{}, fmt.Errorf("tilemap: EncodeTiled: tileset %q wang set %q tile %d has invalid probability %v", ts.Name, ws.Name, wt.TileID, wt.Probability)
+			}
 			if _, ok := ts.TileProbabilities[wt.TileID]; ok {
 				continue
 			}
@@ -230,7 +233,7 @@ func encodeTiledTileset(m *Tilemap, ts *Tileset) (tmjTileset, error) {
 				}
 				wangTileProbs[wt.TileID] = 0
 				idSet[wt.TileID] = struct{}{}
-			} else if wt.Probability > 0 && wt.Probability != 1 && !math.IsNaN(wt.Probability) && !math.IsInf(wt.Probability, 0) {
+			} else if wt.Probability > 0 && wt.Probability != 1 {
 				if wangTileProbs == nil {
 					wangTileProbs = make(map[uint32]float64)
 				}

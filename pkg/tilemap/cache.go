@@ -230,8 +230,14 @@ func (m *Tilemap) CacheStaticChunk(layerIndex int, coord ChunkCoord, images map[
 		return nil
 	}
 
-	for lr := range size {
-		for lc := range size {
+	revX, revY := false, false
+	if m.Orientation == OrientationOrthogonal {
+		revX, revY = m.orthogonalRenderDirs()
+	}
+	lrStart, lrStop, lrStep := iterRange(0, size-1, revY)
+	lcStart, lcStop, lcStep := iterRange(0, size-1, revX)
+	for lr := lrStart; lr != lrStop; lr += lrStep {
+		for lc := lcStart; lc != lcStop; lc += lcStep {
 			if err := visitLocal(lc, lr); err != nil {
 				return nil, err
 			}
@@ -494,8 +500,11 @@ func (m *Tilemap) CacheStaticLayer(layerIndex int, images map[string]image.Image
 			}
 		}
 	default:
-		for row := range lh {
-			for col := range lw {
+		revX, revY := m.orthogonalRenderDirs()
+		rowStart, rowStop, rowStep := iterRange(0, lh-1, revY)
+		colStart, colStop, colStep := iterRange(0, lw-1, revX)
+		for row := rowStart; row != rowStop; row += rowStep {
+			for col := colStart; col != colStop; col += colStep {
 				if err := visitCell(col, row); err != nil {
 					return nil, core.ImageSource{}, err
 				}

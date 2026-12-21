@@ -235,6 +235,14 @@ func collectTilemapDeps(
 				add(DependencyTileset, p)
 				return fr.ReadFile(p)
 			},
+			LoadTemplate: func(source string) ([]byte, error) {
+				p, perr := joinProjectRelPath(dir, source)
+				if perr != nil {
+					return nil, perr
+				}
+				add(DependencyTilemap, p)
+				return fr.ReadFile(p)
+			},
 			LoadImage: func(p string) (core.ImageSource, error) {
 				joined, perr := joinProjectRelPath(dir, p)
 				if perr != nil {

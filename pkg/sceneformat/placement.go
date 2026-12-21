@@ -260,7 +260,18 @@ func extractTilemapForPlacement(doc *SceneDoc, tm *TilemapDoc, fsys fs.FS) (*til
 		case ".tmj", ".tmx":
 			return tilemap.LoadTiled(data, tilemap.TilesetLoader{
 				LoadTileset: func(src string) ([]byte, error) {
-					return fs.ReadFile(fsys, path.Join(dir, src))
+					p, perr := joinProjectRelPath(dir, src)
+					if perr != nil {
+						return nil, perr
+					}
+					return fs.ReadFile(fsys, p)
+				},
+				LoadTemplate: func(src string) ([]byte, error) {
+					p, perr := joinProjectRelPath(dir, src)
+					if perr != nil {
+						return nil, perr
+					}
+					return fs.ReadFile(fsys, p)
 				},
 			})
 		case ".ldtk":

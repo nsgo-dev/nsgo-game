@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -842,5 +843,406 @@ func TestTiledBackgroundColorAndRenderOrderRoundTrip(t *testing.T) {
 	badDraw.Objects = []tilemap.ObjectLayer{{Name: "o", DrawOrder: "bottomup", Visible: true, Opacity: 1}}
 	if _, err := tilemap.EncodeTiled(badDraw); err == nil {
 		t.Fatal("EncodeTiled accepted invalid ObjectLayer.DrawOrder")
+	}
+}
+
+func TestOrthogonalRenderOrderDrawChunkedAndCached(t *testing.T) {
+	// 4x1 oversized tileset (24x24 tiles on a 16x16 grid): adjacent cells overlap by 8px horizontally and vertically.
+	red := color.RGBA{R: 220, G: 30, B: 30, A: 255}
+	green := color.RGBA{R: 30, G: 200, B: 60, A: 255}
+	blue := color.RGBA{R: 30, G: 80, B: 230, A: 255}
+	yellow := color.RGBA{R: 240, G: 210, B: 30, A: 255}
+	palette := []color.RGBA{red, green, blue, yellow}
+
+	sheet := image.NewRGBA(image.Rect(0, 0, 96, 24))
+	for i, c := range palette {
+		for y := range 24 {
+			for x := range 24 {
+				sheet.SetRGBA(i*24+x, y, c)
+			}
+		}
+	}
+	imgSrc := core.ImageSource{URI: "oversized.png"}
+	images := map[string]image.Image{"oversized.png": sheet}
+
+	// Cell (0,0)=RED, (1,0)=GREEN, (0,1)=BLUE, (1,1)=YELLOW.
+	// With Origin=(0, 8), all four 24x24 tiles overlap at pixel (20, 20):
+	//   (0,0): [0,24) x [0,24)
+	//   (1,0): [16,40) x [0,24)
+	//   (0,1): [0,24) x [16,40)
+	//   (1,1): [16,40) x [16,40)
+	cases := []struct {
+		order   string
+		wantTop color.RGBA
+	}{
+		{"right-down", yellow}, // last cell: (1,1)
+		{"right-up", green},    // last cell: (1,0)
+		{"left-down", blue},    // last cell: (0,1)
+		{"left-up", red},       // last cell: (0,0)
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.order, func(t *testing.T) {
+			for _, batching := range []bool{false, true} {
+				ts := tilemap.NewGridTileset(1, imgSrc, 24, 24, 4, 4)
+				m := tilemap.New(2, 2, 16, 16, ts)
+				m.RenderOrder = tc.order
+				m.Origin = core.Point{X: 0, Y: 8}
+				m.SetAtlasBatching(batching)
+				m.Layers = []tilemap.TileLayer{
+					tilemap.NewTileLayer("g", 2, 2, []uint32{1, 2, 3, 4}),
+				}
+				var d core.Drawing
+				m.Draw(&d, nil)
+				img := gametest.RenderOps(48, 48, &d, gametest.RenderOptions{Images: images})
+				if px := img.RGBAAt(20, 20); px != tc.wantTop {
+					t.Fatalf("dense batching=%v renderorder=%s pixel(20,20)=%+v, want %+v", batching, tc.order, px, tc.wantTop)
+				}
+				if !batching {
+					if _, _, err := m.CacheStaticLayer(0, images); err != nil {
+						t.Fatalf("CacheStaticLayer: %v", err)
+					}
+					var dc core.Drawing
+					m.Draw(&dc, nil)
+					imgC := gametest.RenderOps(48, 48, &dc, gametest.RenderOptions{Images: images})
+					if px := imgC.RGBAAt(20, 20); px != tc.wantTop {
+						t.Fatalf("cached dense renderorder=%s pixel(20,20)=%+v, want %+v", tc.order, px, tc.wantTop)
+					}
+				}
+			}
+
+			// Sparse chunked layer: test both inside a single chunk (0,0) and across 4 chunks around (7,7)..(8,8).
+			ts := tilemap.NewGridTileset(1, imgSrc, 24, 24, 4, 4)
+			cm := tilemap.NewInfinite(16, 16, ts)
+			cm.RenderOrder = tc.order
+			cm.Origin = core.Point{X: 0, Y: 8}
+			cm.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("c", tilemap.MinChunkSize)}
+			// Within chunk (0,0): (0,0)=1, (1,0)=2, (0,1)=3, (1,1)=4 -> overlap at (20, 20).
+			cm.SetTile(0, 0, 0, 1)
+			cm.SetTile(0, 1, 0, 2)
+			cm.SetTile(0, 0, 1, 3)
+			cm.SetTile(0, 1, 1, 4)
+			// Across chunk boundary (MinChunkSize=8): (7,7)=1, (8,7)=2, (7,8)=3, (8,8)=4 -> overlap at (7*16+20, 7*16+20) = (132, 132).
+			cm.SetTile(0, 7, 7, 1)
+			cm.SetTile(0, 8, 7, 2)
+			cm.SetTile(0, 7, 8, 3)
+			cm.SetTile(0, 8, 8, 4)
+
+			checkChunked := func(label string, cam *tilemap.Camera) {
+				t.Helper()
+				var d core.Drawing
+				cm.Draw(&d, cam)
+				img := gametest.RenderOps(176, 176, &d, gametest.RenderOptions{Images: images})
+				if px := img.RGBAAt(20, 20); px != tc.wantTop {
+					t.Fatalf("%s in-chunk pixel(20,20)=%+v, want %+v", label, px, tc.wantTop)
+				}
+				if px := img.RGBAAt(132, 132); px != tc.wantTop {
+					t.Fatalf("%s cross-chunk pixel(132,132)=%+v, want %+v", label, px, tc.wantTop)
+				}
+			}
+
+			cam := &tilemap.Camera{X: 88, Y: 88, Zoom: 1, Width: 176, Height: 176}
+			checkChunked("chunked-live-nocam", nil)
+			checkChunked("chunked-live-cam", cam)
+
+			if _, err := cm.CacheDirtyChunks(0, images); err != nil {
+				t.Fatalf("CacheDirtyChunks: %v", err)
+			}
+			checkChunked("chunked-cached-nocam", nil)
+			checkChunked("chunked-cached-cam", cam)
+		})
+	}
+}
+
+func TestTMXTileProbabilityCombinedAndWangColorEmptyTransparentRoundTrip(t *testing.T) {
+	// <tile id="0" probability="0.4"> combined with <image>, <properties>, <animation>, and <objectgroup>,
+	// plus WangColor with omitted color and #00000000 (core.Transparent).
+	tmj := []byte(`{
+		"width": 1, "height": 1, "tilewidth": 16, "tileheight": 16,
+		"tilesets": [{
+			"firstgid": 1, "name": "combo", "tilewidth": 16, "tileheight": 16, "tilecount": 2, "columns": 0,
+			"tiles": [
+				{
+					"id": 0,
+					"probability": 0.4,
+					"image": "tile0.png",
+					"imagewidth": 16,
+					"imageheight": 16,
+					"properties": [{"name": "kind", "type": "string", "value": "water"}],
+					"animation": [{"tileid": 0, "duration": 120}, {"tileid": 1, "duration": 180}],
+					"objectgroup": {
+						"type": "objectgroup", "draworder": "index", "opacity": 1, "visible": true,
+						"objects": [{"id": 1, "name": "box", "x": 1, "y": 2, "width": 14, "height": 12, "visible": true}]
+					}
+				},
+				{"id": 1, "image": "tile1.png", "imagewidth": 16, "imageheight": 16}
+			],
+			"wangsets": [{
+				"name": "Colors",
+				"type": "corner",
+				"colors": [
+					{"name": "NoColor"},
+					{"name": "Clear", "color": "#00000000"}
+				],
+				"wangtiles": [
+					{"tileid": 0, "wangid": [0, 1, 0, 1, 0, 2, 0, 2]}
+				]
+			}]
+		}],
+		"layers": [{"name": "g", "type": "tilelayer", "width": 1, "height": 1, "data": [1]}]
+	}`)
+
+	tmx := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.10" orientation="orthogonal" width="1" height="1" tilewidth="16" tileheight="16">
+ <tileset firstgid="1" name="combo" tilewidth="16" tileheight="16" tilecount="2" columns="0">
+  <tile id="0" probability="0.4">
+   <properties>
+    <property name="kind" value="water"/>
+   </properties>
+   <image source="tile0.png" width="16" height="16"/>
+   <objectgroup draworder="index">
+    <object id="1" name="box" x="1" y="2" width="14" height="12"/>
+   </objectgroup>
+   <animation>
+    <frame tileid="0" duration="120"/>
+    <frame tileid="1" duration="180"/>
+   </animation>
+  </tile>
+  <tile id="1">
+   <image source="tile1.png" width="16" height="16"/>
+  </tile>
+  <wangsets>
+   <wangset name="Colors" type="corner">
+    <wangcolor name="NoColor"/>
+    <wangcolor name="Clear" color="#00000000"/>
+    <wangtile tileid="0" wangid="0,1,0,1,0,2,0,2"/>
+   </wangset>
+  </wangsets>
+ </tileset>
+ <layer name="g" width="1" height="1">
+  <data encoding="csv">1</data>
+ </layer>
+</map>`)
+
+	mTMJ, err := tilemap.LoadTiled(tmj, tilemap.TilesetLoader{})
+	if err != nil {
+		t.Fatalf("LoadTiled TMJ: %v", err)
+	}
+	mTMX, err := tilemap.LoadTiled(tmx, tilemap.TilesetLoader{})
+	if err != nil {
+		t.Fatalf("LoadTiled TMX: %v", err)
+	}
+	assertEqualTilemaps(t, mTMX, mTMJ)
+
+	ws := mTMX.WangSet("Colors")
+	if ws == nil || ws.Colors[0].Color != 0 || ws.Colors[1].Color != core.Transparent {
+		t.Fatalf("WangColors = %+v, want [0, Transparent]", ws)
+	}
+	if mTMX.Tilesets[0].TileProbability(0) != 0.4 || ws.WangTiles[0].Probability != 0.4 {
+		t.Fatalf("combined tile probability = (%v, %v), want 0.4", mTMX.Tilesets[0].TileProbability(0), ws.WangTiles[0].Probability)
+	}
+
+	enc1, err := tilemap.EncodeTiled(mTMX)
+	if err != nil {
+		t.Fatalf("EncodeTiled #1: %v", err)
+	}
+	back, err := tilemap.LoadTiled(enc1, tilemap.TilesetLoader{})
+	if err != nil {
+		t.Fatalf("LoadTiled encoded: %v", err)
+	}
+	assertEqualTilemaps(t, back, mTMJ)
+	enc2, err := tilemap.EncodeTiled(back)
+	if err != nil {
+		t.Fatalf("EncodeTiled #2: %v", err)
+	}
+	if !bytes.Equal(enc1, enc2) {
+		t.Fatalf("EncodeTiled not idempotent:\n#1:\n%s\n#2:\n%s", enc1, enc2)
+	}
+}
+
+func TestLoadTiledWorldTMXProjectionsDoctypePatternPeekAndOverflow(t *testing.T) {
+	worldJSON := []byte(`{
+		"maps": [
+			{"fileName": "stag.tmx", "x": 10, "y": 20},
+			{"fileName": "hex.tmx", "x": 100, "y": 50}
+		],
+		"patterns": [
+			{
+				"regexp": "room_(-?\\d+)_(-?\\d+)\\.tmx",
+				"multiplierX": 64,
+				"multiplierY": 0,
+				"offsetX": 0,
+				"offsetY": 0
+			}
+		],
+		"type": "world"
+	}`)
+
+	stagTMX := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE map SYSTEM "http://mapeditor.org/dtd/1.0/map.dtd">
+<map orientation="staggered" staggeraxis="y" staggerindex="odd" width="4" height="6" tilewidth="32" tileheight="16"/>`)
+	hexTMX := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE map>
+<map orientation="hexagonal" staggeraxis="x" staggerindex="even" hexsidelength="12" width="5" height="4" tilewidth="24" tileheight="20"/>`)
+	roomTMX := []byte(`<?xml version="1.0"?><map orientation="orthogonal" width="4" height="3" tilewidth="16" tileheight="16"/>`)
+
+	files := map[string][]byte{
+		"stag.tmx":     stagTMX,
+		"hex.tmx":      hexTMX,
+		"room_2_0.tmx": roomTMX,
+	}
+	world, err := tilemap.LoadTiledWorld(worldJSON, tilemap.TiledWorldLoader{
+		LoadMap:   func(fn string) ([]byte, error) { return files[fn], nil },
+		ListFiles: func() ([]string, error) { return []string{"room_2_0.tmx"}, nil },
+	})
+	if err != nil {
+		t.Fatalf("LoadTiledWorld: %v", err)
+	}
+
+	stagRef := tilemap.New(4, 6, 32, 16)
+	stagRef.Orientation = tilemap.OrientationStaggered
+	stagRef.StaggerAxis = tilemap.StaggerY
+	stagRef.StaggerIndex = tilemap.StaggerOdd
+	stagRef.Origin = core.Point{X: 10, Y: 20}
+	if got := world.Level("stag.tmx").Bounds; got != stagRef.WorldBounds() {
+		t.Fatalf("stag.tmx bounds = %+v, want %+v", got, stagRef.WorldBounds())
+	}
+
+	hexRef := tilemap.New(5, 4, 24, 20)
+	hexRef.Orientation = tilemap.OrientationHexagonal
+	hexRef.StaggerAxis = tilemap.StaggerX
+	hexRef.StaggerIndex = tilemap.StaggerEven
+	hexRef.HexSideLength = 12
+	hexRef.Origin = core.Point{X: 100, Y: 50}
+	if got := world.Level("hex.tmx").Bounds; got != hexRef.WorldBounds() {
+		t.Fatalf("hex.tmx bounds = %+v, want %+v", got, hexRef.WorldBounds())
+	}
+
+	// Pattern had mapHeight=0, so room_2_0.tmx was peeked and got exact 64x48 bounds at (128, 0).
+	wantRoom := core.Bounds{Origin: core.Point{X: 128, Y: 0}, Size: core.Size{Width: 64, Height: 48}}
+	if got := world.Level("room_2_0.tmx").Bounds; got != wantRoom {
+		t.Fatalf("room_2_0.tmx bounds = %+v, want %+v", got, wantRoom)
+	}
+
+	// Overflow and +Inf bounds are rejected cleanly with located *loaderr.Error.
+	overflowCases := []struct {
+		name string
+		data []byte
+	}{
+		{name: "tmx dim overflow", data: []byte(fmt.Sprintf(`<?xml version="1.0"?><map width="%d" height="2" tilewidth="16" tileheight="16"/>`, math.MaxInt))},
+		{name: "tmj dim overflow", data: []byte(fmt.Sprintf(`{"width":%d,"height":2,"tilewidth":16,"tileheight":16}`, math.MaxInt))},
+		{name: "tmx iso sum overflow", data: []byte(fmt.Sprintf(`<?xml version="1.0"?><map orientation="isometric" width="%d" height="%d" tilewidth="16" tileheight="16"/>`, math.MaxInt/2+1, math.MaxInt/2+1))},
+		{name: "tmx inf bounds", data: []byte(`<?xml version="1.0"?><map width="1000000" height="1000000" tilewidth="1e35" tileheight="1e35"/>`)},
+		{name: "tmj inf bounds", data: []byte(`{"width":1000000,"height":1000000,"tilewidth":1e35,"tileheight":1e35}`)},
+	}
+	for _, tc := range overflowCases {
+		t.Run(tc.name, func(t *testing.T) {
+			wBytes := []byte(`{"maps":[{"fileName":"huge.tmx","x":0,"y":0}],"type":"world"}`)
+			_, err := tilemap.LoadTiledWorld(wBytes, tilemap.TiledWorldLoader{
+				LoadMap: func(string) ([]byte, error) { return tc.data, nil },
+			})
+			le, ok := loaderr.As(err)
+			if !ok || le.File != "huge.tmx" || le.Field != "width" || le.Fix == "" {
+				t.Fatalf("got err=%v (loaderr=%+v), want located width overflow error on huge.tmx", err, le)
+			}
+		})
+	}
+}
+
+func TestDrawObjectLayerHeapSpillNonFiniteAndNestedGroupDrawOrder(t *testing.T) {
+	ts := tilemap.NewGridTileset(1, core.Src("t.png"), 16, 16, 1, 1)
+	ts.ObjectAlignment = tilemap.ObjectAlignmentTopLeft
+	m := tilemap.New(10, 10, 16, 16, ts)
+
+	// > 64 tile objects (80 finite in descending Y + 3 non-finite Y interspersed) exercise stack-buffer spill and NaN/Inf filtering.
+	objs := make([]tilemap.Object, 0, 83)
+	objs = append(objs, tilemap.Object{ID: 901, Shape: tilemap.ObjectTile, X: 0, Y: float32(math.NaN()), Width: 16, Height: 16, GID: 1, Visible: true})
+	for i := 80; i >= 1; i-- {
+		objs = append(objs, tilemap.Object{ID: i, Shape: tilemap.ObjectTile, X: float32(i), Y: float32(i * 2), Width: 16, Height: 16, GID: 1, Visible: true})
+		if i == 40 {
+			objs = append(objs, tilemap.Object{ID: 902, Shape: tilemap.ObjectTile, X: 0, Y: float32(math.Inf(1)), Width: 16, Height: 16, GID: 1, Visible: true})
+			objs = append(objs, tilemap.Object{ID: 903, Shape: tilemap.ObjectTile, X: 0, Y: float32(math.Inf(-1)), Width: 16, Height: 16, GID: 1, Visible: true})
+		}
+	}
+	layer := tilemap.NewObjectLayer("crowd", objs...)
+	origFirstID, origLastID := layer.Objects[0].ID, layer.Objects[len(layer.Objects)-1].ID
+
+	var d core.Drawing
+	m.DrawObjectLayer(&d, &layer, nil)
+	if len(d.Ops) != 80 {
+		t.Fatalf("drawn ops = %d, want 80 finite tile objects", len(d.Ops))
+	}
+	for i, op := range d.Ops {
+		wantY := float32((i + 1) * 2)
+		if op.Y != wantY {
+			t.Fatalf("op[%d].Y = %g, want %g", i, op.Y, wantY)
+		}
+	}
+	if layer.Objects[0].ID != origFirstID || layer.Objects[len(layer.Objects)-1].ID != origLastID {
+		t.Fatal("DrawObjectLayer mutated layer.Objects")
+	}
+
+	// Nested <group> containing <objectgroup draworder="index"> matches TMJ identically.
+	tmj := []byte(`{
+		"width": 2, "height": 2, "tilewidth": 16, "tileheight": 16,
+		"layers": [{
+			"name": "grp", "type": "group",
+			"layers": [{"name": "nested_idx", "type": "objectgroup", "draworder": "index", "objects": []}]
+		}]
+	}`)
+	tmx := []byte(`<?xml version="1.0"?>
+<map width="2" height="2" tilewidth="16" tileheight="16">
+ <group name="grp">
+  <objectgroup name="nested_idx" draworder="index"/>
+ </group>
+</map>`)
+	mTMJ, err := tilemap.LoadTiled(tmj, tilemap.TilesetLoader{})
+	if err != nil {
+		t.Fatalf("LoadTiled TMJ: %v", err)
+	}
+	mTMX, err := tilemap.LoadTiled(tmx, tilemap.TilesetLoader{})
+	if err != nil {
+		t.Fatalf("LoadTiled TMX: %v", err)
+	}
+	assertEqualTilemaps(t, mTMX, mTMJ)
+	if ol := mTMX.ObjectLayer("nested_idx"); ol == nil || ol.DrawOrder != "index" {
+		t.Fatalf("nested objectgroup = %+v, want DrawOrder=index", ol)
+	}
+}
+
+func TestEncodeTiledRejectsInvalidTileAndWangTileProbabilities(t *testing.T) {
+	badVals := []struct {
+		name string
+		val  float64
+	}{
+		{"negative", -0.5},
+		{"NaN", math.NaN()},
+		{"posInf", math.Inf(1)},
+		{"negInf", math.Inf(-1)},
+	}
+	for _, bv := range badVals {
+		t.Run("TileProbabilities_"+bv.name, func(t *testing.T) {
+			ts := tilemap.NewGridTileset(1, core.Src("t.png"), 16, 16, 1, 1)
+			ts.TileProbabilities = map[uint32]float64{0: bv.val}
+			m := tilemap.New(1, 1, 16, 16, ts)
+			if _, err := tilemap.EncodeTiled(m); err == nil {
+				t.Fatalf("EncodeTiled accepted invalid TileProbabilities[%s]=%v", bv.name, bv.val)
+			}
+		})
+		t.Run("WangTileProbability_"+bv.name, func(t *testing.T) {
+			ts := tilemap.NewGridTileset(1, core.Src("t.png"), 16, 16, 1, 1)
+			ts.WangSets = []tilemap.WangSet{{
+				Name:   "w",
+				Type:   tilemap.WangCorner,
+				Colors: []tilemap.WangColor{{Name: "g", Probability: 1}},
+				WangTiles: []tilemap.WangTile{
+					{TileID: 0, WangID: tilemap.WangID{0, 1, 0, 1, 0, 1, 0, 1}, Probability: bv.val},
+				},
+			}}
+			m := tilemap.New(1, 1, 16, 16, ts)
+			if _, err := tilemap.EncodeTiled(m); err == nil {
+				t.Fatalf("EncodeTiled accepted invalid WangTile.Probability[%s]=%v", bv.name, bv.val)
+			}
+		})
 	}
 }
