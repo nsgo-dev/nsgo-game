@@ -8,8 +8,8 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// SnapshotVersion is the schema version stored in WorldSnapshot and RigidWorldSnapshot. Version 2 added the kinematic and sensor flags, kinematic targets, Tiles and their settings, the contact and sensor overlap state, tile entries in the contact cache and a grid's origin; version 3 added InternalID on bodies, triggers and joints so Restore matches handles strictly by identity instead of slice index; version 4 added Substeps on RigidWorldSnapshot for the substepped soft-constraint solver; version 5 added EnablePositionCleanup on RigidWorldSnapshot and Softness on distance and revolute joints. Restore still reads version 1 through 4 snapshots and refuses any other version, so an older build refuses a newer snapshot instead of dropping what it cannot read.
-const SnapshotVersion = 5
+// SnapshotVersion is the schema version stored in WorldSnapshot and RigidWorldSnapshot. Version 2 added the kinematic and sensor flags, kinematic targets, Tiles and their settings, the contact and sensor overlap state, tile entries in the contact cache and a grid's origin; version 3 added InternalID on bodies, triggers and joints so Restore matches handles strictly by identity instead of slice index; version 4 added Substeps on RigidWorldSnapshot for the substepped soft-constraint solver; version 5 added EnablePositionCleanup on RigidWorldSnapshot and Softness on distance and revolute joints; version 6 added MotorJoint, FrictionJoint, GearJoint, PulleyJoint, and position spring drives on RevoluteJoint and PrismaticJoint. Restore still reads version 1 through 5 snapshots and refuses any other version, so an older build refuses a newer snapshot instead of dropping what it cannot read.
+const SnapshotVersion = 6
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
@@ -214,100 +214,131 @@ type RigidSenseSnapshot struct {
 
 // RigidJointSnapshot captures the complete public and private solver state of one RigidWorld Joint.
 type RigidJointSnapshot struct {
-	InternalID       uint64             `json:"internalID,omitempty"`
-	Kind             string             `json:"kind"` // "distance", "spring", "revolute", "prismatic", "weld", "wheel", "mouse"
-	BodyAIndex       int                `json:"bodyAIndex"`
-	BodyBIndex       int                `json:"bodyBIndex"`
-	DetachedA        *RigidBodySnapshot `json:"detachedA,omitempty"`
-	DetachedB        *RigidBodySnapshot `json:"detachedB,omitempty"`
-	AnchorAX         float32            `json:"anchorAX"`
-	AnchorAY         float32            `json:"anchorAY"`
-	AnchorBX         float32            `json:"anchorBX"`
-	AnchorBY         float32            `json:"anchorBY"`
-	LocalAxisAX      float32            `json:"localAxisAX,omitempty"`
-	LocalAxisAY      float32            `json:"localAxisAY,omitempty"`
-	TargetX          float32            `json:"targetX,omitempty"`
-	TargetY          float32            `json:"targetY,omitempty"`
-	Length           float32            `json:"length,omitempty"`
-	MinLength        float32            `json:"minLength,omitempty"`
-	MaxLength        float32            `json:"maxLength,omitempty"`
-	MaxOnly          bool               `json:"maxOnly,omitempty"`
-	RestLength       float32            `json:"restLength,omitempty"`
-	ReferenceAngle   float32            `json:"referenceAngle,omitempty"`
-	EnableLimit      bool               `json:"enableLimit,omitempty"`
-	LowerAngle       float32            `json:"lowerAngle,omitempty"`
-	UpperAngle       float32            `json:"upperAngle,omitempty"`
-	LowerTranslation float32            `json:"lowerTranslation,omitempty"`
-	UpperTranslation float32            `json:"upperTranslation,omitempty"`
-	EnableMotor      bool               `json:"enableMotor,omitempty"`
-	MotorSpeed       float32            `json:"motorSpeed,omitempty"`
-	MaxMotorTorque   float32            `json:"maxMotorTorque,omitempty"`
-	MaxMotorForce    float32            `json:"maxMotorForce,omitempty"`
-	MaxForce         float32            `json:"maxForce,omitempty"`
-	FrequencyHz      float32            `json:"frequencyHz,omitempty"`
-	DampingRatio     float32            `json:"dampingRatio,omitempty"`
-	Stiffness        float32            `json:"stiffness,omitempty"`
-	Compliance       float32            `json:"compliance,omitempty"`
-	Softness         JointSoftness      `json:"softness,omitzero"`
-	Damping          float32            `json:"damping,omitempty"`
-	BreakForce       float32            `json:"breakForce,omitempty"`
-	BreakTorque      float32            `json:"breakTorque,omitempty"`
-	CollideConnected bool               `json:"collideConnected,omitempty"`
-	StepImpulseX     float64            `json:"stepImpulseX,omitempty"`
-	StepImpulseY     float64            `json:"stepImpulseY,omitempty"`
-	StepAngImpulse   float64            `json:"stepAngImpulse,omitempty"`
-	LastDt           float64            `json:"lastDt,omitempty"`
-	Broken           bool               `json:"broken,omitempty"`
-	Initialized      bool               `json:"initialized,omitempty"`
-	Active           bool               `json:"active,omitempty"`
-	Soft             bool               `json:"soft,omitempty"`
-	RotLocked        bool               `json:"rotLocked,omitempty"`
-	SpringActive     bool               `json:"springActive,omitempty"`
-	Dt               float64            `json:"dt,omitempty"`
-	UX               float64            `json:"ux,omitempty"`
-	UY               float64            `json:"uy,omitempty"`
-	AX               float64            `json:"ax,omitempty"`
-	AY               float64            `json:"ay,omitempty"`
-	PX               float64            `json:"px,omitempty"`
-	PY               float64            `json:"py,omitempty"`
-	RAX              float64            `json:"rAx,omitempty"`
-	RAY              float64            `json:"rAy,omitempty"`
-	RBX              float64            `json:"rBx,omitempty"`
-	RBY              float64            `json:"rBy,omitempty"`
-	S1               float64            `json:"s1,omitempty"`
-	S2               float64            `json:"s2,omitempty"`
-	A1               float64            `json:"a1,omitempty"`
-	A2               float64            `json:"a2,omitempty"`
-	EffMass          float64            `json:"effMass,omitempty"`
-	PerpMass         float64            `json:"perpMass,omitempty"`
-	AxisMass         float64            `json:"axisMass,omitempty"`
-	SpringMass       float64            `json:"springMass,omitempty"`
-	MotorMass        float64            `json:"motorMass,omitempty"`
-	M11              float64            `json:"m11,omitempty"`
-	M12              float64            `json:"m12,omitempty"`
-	M22              float64            `json:"m22,omitempty"`
-	KA               float64            `json:"kA,omitempty"`
-	KB               float64            `json:"kB,omitempty"`
-	KC               float64            `json:"kC,omitempty"`
-	KD               float64            `json:"kD,omitempty"`
-	KE               float64            `json:"kE,omitempty"`
-	KF               float64            `json:"kF,omitempty"`
-	Gamma            float64            `json:"gamma,omitempty"`
-	GammaAng         float64            `json:"gammaAng,omitempty"`
-	Bias             float64            `json:"bias,omitempty"`
-	BiasX            float64            `json:"biasX,omitempty"`
-	BiasY            float64            `json:"biasY,omitempty"`
-	BiasAng          float64            `json:"biasAng,omitempty"`
-	AccImpulse       float64            `json:"accImpulse,omitempty"`
-	ImpulseX         float64            `json:"impulseX,omitempty"`
-	ImpulseY         float64            `json:"impulseY,omitempty"`
-	AngImpulse       float64            `json:"angImpulse,omitempty"`
-	SpringImpulse    float64            `json:"springImpulse,omitempty"`
-	MotorImpulse     float64            `json:"motorImpulse,omitempty"`
-	LimitImpulse     float64            `json:"limitImpulse,omitempty"`
-	Mode             int                `json:"mode,omitempty"`
-	LimitState       int                `json:"limitState,omitempty"`
-	TargetLen        float64            `json:"targetLen,omitempty"`
+	InternalID       uint64              `json:"internalID,omitempty"`
+	Kind             string              `json:"kind"` // "distance", "spring", "revolute", "prismatic", "weld", "wheel", "mouse", "motor", "friction", "gear", "pulley"
+	BodyAIndex       int                 `json:"bodyAIndex"`
+	BodyBIndex       int                 `json:"bodyBIndex"`
+	DetachedA        *RigidBodySnapshot  `json:"detachedA,omitempty"`
+	DetachedB        *RigidBodySnapshot  `json:"detachedB,omitempty"`
+	Joint1Index      int                 `json:"joint1Index,omitempty"`
+	Joint2Index      int                 `json:"joint2Index,omitempty"`
+	DetachedJoint1   *RigidJointSnapshot `json:"detachedJoint1,omitempty"`
+	DetachedJoint2   *RigidJointSnapshot `json:"detachedJoint2,omitempty"`
+	AnchorAX         float32             `json:"anchorAX"`
+	AnchorAY         float32             `json:"anchorAY"`
+	AnchorBX         float32             `json:"anchorBX"`
+	AnchorBY         float32             `json:"anchorBY"`
+	GroundAnchorAX   float32             `json:"groundAnchorAX,omitempty"`
+	GroundAnchorAY   float32             `json:"groundAnchorAY,omitempty"`
+	GroundAnchorBX   float32             `json:"groundAnchorBX,omitempty"`
+	GroundAnchorBY   float32             `json:"groundAnchorBY,omitempty"`
+	LinearOffsetX    float32             `json:"linearOffsetX,omitempty"`
+	LinearOffsetY    float32             `json:"linearOffsetY,omitempty"`
+	AngularOffset    float32             `json:"angularOffset,omitempty"`
+	LocalAxisAX      float32             `json:"localAxisAX,omitempty"`
+	LocalAxisAY      float32             `json:"localAxisAY,omitempty"`
+	TargetX          float32             `json:"targetX,omitempty"`
+	TargetY          float32             `json:"targetY,omitempty"`
+	Length           float32             `json:"length,omitempty"`
+	LengthA          float32             `json:"lengthA,omitempty"`
+	LengthB          float32             `json:"lengthB,omitempty"`
+	Ratio            float32             `json:"ratio,omitempty"`
+	Constant         float32             `json:"constant,omitempty"`
+	MinLength        float32             `json:"minLength,omitempty"`
+	MaxLength        float32             `json:"maxLength,omitempty"`
+	MaxOnly          bool                `json:"maxOnly,omitempty"`
+	RestLength       float32             `json:"restLength,omitempty"`
+	ReferenceAngle   float32             `json:"referenceAngle,omitempty"`
+	EnableLimit      bool                `json:"enableLimit,omitempty"`
+	LowerAngle       float32             `json:"lowerAngle,omitempty"`
+	UpperAngle       float32             `json:"upperAngle,omitempty"`
+	LowerTranslation float32             `json:"lowerTranslation,omitempty"`
+	UpperTranslation float32             `json:"upperTranslation,omitempty"`
+	EnableMotor      bool                `json:"enableMotor,omitempty"`
+	MotorSpeed       float32             `json:"motorSpeed,omitempty"`
+	MaxMotorTorque   float32             `json:"maxMotorTorque,omitempty"`
+	MaxMotorForce    float32             `json:"maxMotorForce,omitempty"`
+	EnableDrive      bool                `json:"enableDrive,omitempty"`
+	DriveTarget      float32             `json:"driveTarget,omitempty"`
+	DriveStiffness   float32             `json:"driveStiffness,omitempty"`
+	DriveDamping     float32             `json:"driveDamping,omitempty"`
+	DriveMax         float32             `json:"driveMax,omitempty"`
+	MaxForce         float32             `json:"maxForce,omitempty"`
+	MaxTorque        float32             `json:"maxTorque,omitempty"`
+	CorrectionFactor float32             `json:"correctionFactor,omitempty"`
+	FrequencyHz      float32             `json:"frequencyHz,omitempty"`
+	DampingRatio     float32             `json:"dampingRatio,omitempty"`
+	Stiffness        float32             `json:"stiffness,omitempty"`
+	Compliance       float32             `json:"compliance,omitempty"`
+	Softness         JointSoftness       `json:"softness,omitzero"`
+	Damping          float32             `json:"damping,omitempty"`
+	BreakForce       float32             `json:"breakForce,omitempty"`
+	BreakTorque      float32             `json:"breakTorque,omitempty"`
+	CollideConnected bool                `json:"collideConnected,omitempty"`
+	StepImpulseX     float64             `json:"stepImpulseX,omitempty"`
+	StepImpulseY     float64             `json:"stepImpulseY,omitempty"`
+	StepAngImpulse   float64             `json:"stepAngImpulse,omitempty"`
+	LastDt           float64             `json:"lastDt,omitempty"`
+	Broken           bool                `json:"broken,omitempty"`
+	Initialized      bool                `json:"initialized,omitempty"`
+	Active           bool                `json:"active,omitempty"`
+	Soft             bool                `json:"soft,omitempty"`
+	RotLocked        bool                `json:"rotLocked,omitempty"`
+	SpringActive     bool                `json:"springActive,omitempty"`
+	DriveActive      bool                `json:"driveActive,omitempty"`
+	LinMassValid     bool                `json:"linMassValid,omitempty"`
+	Dt               float64             `json:"dt,omitempty"`
+	UX               float64             `json:"ux,omitempty"`
+	UY               float64             `json:"uy,omitempty"`
+	UBX              float64             `json:"uBx,omitempty"`
+	UBY              float64             `json:"uBy,omitempty"`
+	AX               float64             `json:"ax,omitempty"`
+	AY               float64             `json:"ay,omitempty"`
+	PX               float64             `json:"px,omitempty"`
+	PY               float64             `json:"py,omitempty"`
+	RAX              float64             `json:"rAx,omitempty"`
+	RAY              float64             `json:"rAy,omitempty"`
+	RBX              float64             `json:"rBx,omitempty"`
+	RBY              float64             `json:"rBy,omitempty"`
+	S1               float64             `json:"s1,omitempty"`
+	S2               float64             `json:"s2,omitempty"`
+	A1               float64             `json:"a1,omitempty"`
+	A2               float64             `json:"a2,omitempty"`
+	EffMass          float64             `json:"effMass,omitempty"`
+	PerpMass         float64             `json:"perpMass,omitempty"`
+	AxisMass         float64             `json:"axisMass,omitempty"`
+	SpringMass       float64             `json:"springMass,omitempty"`
+	MotorMass        float64             `json:"motorMass,omitempty"`
+	DriveMass        float64             `json:"driveMass,omitempty"`
+	DriveGamma       float64             `json:"driveGamma,omitempty"`
+	DriveBias        float64             `json:"driveBias,omitempty"`
+	DriveImpulse     float64             `json:"driveImpulse,omitempty"`
+	RatioState       float64             `json:"ratioState,omitempty"`
+	M11              float64             `json:"m11,omitempty"`
+	M12              float64             `json:"m12,omitempty"`
+	M22              float64             `json:"m22,omitempty"`
+	KA               float64             `json:"kA,omitempty"`
+	KB               float64             `json:"kB,omitempty"`
+	KC               float64             `json:"kC,omitempty"`
+	KD               float64             `json:"kD,omitempty"`
+	KE               float64             `json:"kE,omitempty"`
+	KF               float64             `json:"kF,omitempty"`
+	Gamma            float64             `json:"gamma,omitempty"`
+	GammaAng         float64             `json:"gammaAng,omitempty"`
+	Bias             float64             `json:"bias,omitempty"`
+	BiasX            float64             `json:"biasX,omitempty"`
+	BiasY            float64             `json:"biasY,omitempty"`
+	BiasAng          float64             `json:"biasAng,omitempty"`
+	AccImpulse       float64             `json:"accImpulse,omitempty"`
+	ImpulseX         float64             `json:"impulseX,omitempty"`
+	ImpulseY         float64             `json:"impulseY,omitempty"`
+	AngImpulse       float64             `json:"angImpulse,omitempty"`
+	SpringImpulse    float64             `json:"springImpulse,omitempty"`
+	MotorImpulse     float64             `json:"motorImpulse,omitempty"`
+	LimitImpulse     float64             `json:"limitImpulse,omitempty"`
+	Mode             int                 `json:"mode,omitempty"`
+	LimitState       int                 `json:"limitState,omitempty"`
+	TargetLen        float64             `json:"targetLen,omitempty"`
 }
 
 // RigidJointBreakEventSnapshot captures one JointBreakEvent from the most recent RigidWorld.Step.
@@ -907,12 +938,38 @@ func (w *RigidWorld) Save() RigidWorldSnapshot {
 		return -1, &s
 	}
 
+	jointIdx := make(map[Joint]int, len(w.Joints))
+	snapJointIndex := 0
+	for _, j := range w.Joints {
+		if j == nil || !isBuiltinSnapshotJoint(j) {
+			continue
+		}
+		jointIdx[j] = snapJointIndex
+		snapJointIndex++
+	}
+	resolveJointRef := func(j Joint) (int, *RigidJointSnapshot) {
+		if j == nil {
+			return -1, nil
+		}
+		if idx, ok := jointIdx[j]; ok {
+			return idx, nil
+		}
+		if _, isGear := j.(*GearJoint); isGear {
+			return -1, nil
+		}
+		w.ensureJointID(j)
+		if js, ok := snapshotRigidJoint(j, resolveBodyRef, nil); ok {
+			return -1, &js
+		}
+		return -1, nil
+	}
+
 	for _, j := range w.Joints {
 		if j == nil {
 			continue
 		}
 		w.ensureJointID(j)
-		if js, ok := snapshotRigidJoint(j, resolveBodyRef); ok {
+		if js, ok := snapshotRigidJoint(j, resolveBodyRef, resolveJointRef); ok {
 			snap.Joints = append(snap.Joints, js)
 		}
 	}
@@ -923,7 +980,7 @@ func (w *RigidWorld) Save() RigidWorldSnapshot {
 			var jsPtr *RigidJointSnapshot
 			if ev.Joint != nil {
 				w.ensureJointID(ev.Joint)
-				if js, ok := snapshotRigidJoint(ev.Joint, resolveBodyRef); ok {
+				if js, ok := snapshotRigidJoint(ev.Joint, resolveBodyRef, resolveJointRef); ok {
 					jsPtr = &js
 				}
 			}
@@ -1016,7 +1073,21 @@ func restoreJointReaction(js RigidJointSnapshot) jointReaction {
 	}
 }
 
-func snapshotRigidJoint(j Joint, resolveBodyRef func(*RigidBody) (int, *RigidBodySnapshot)) (RigidJointSnapshot, bool) {
+func isBuiltinSnapshotJoint(j Joint) bool {
+	switch j.(type) {
+	case *DistanceJoint, *SpringJoint, *RevoluteJoint, *PrismaticJoint, *WeldJoint, *WheelJoint, *MouseJoint,
+		*MotorJoint, *FrictionJoint, *GearJoint, *PulleyJoint:
+		return true
+	default:
+		return false
+	}
+}
+
+func snapshotRigidJoint(
+	j Joint,
+	resolveBodyRef func(*RigidBody) (int, *RigidBodySnapshot),
+	resolveJointRef func(Joint) (int, *RigidJointSnapshot),
+) (RigidJointSnapshot, bool) {
 	switch jt := j.(type) {
 	case *DistanceJoint:
 		idxA, detA := resolveBodyRef(jt.A)
@@ -1102,10 +1173,16 @@ func snapshotRigidJoint(j Joint, resolveBodyRef func(*RigidBody) (int, *RigidBod
 			EnableMotor:      jt.EnableMotor,
 			MotorSpeed:       jt.MotorSpeed,
 			MaxMotorTorque:   jt.MaxMotorTorque,
+			EnableDrive:      jt.EnableDrive,
+			DriveTarget:      jt.DriveTarget,
+			DriveStiffness:   jt.DriveStiffness,
+			DriveDamping:     jt.DriveDamping,
+			DriveMax:         jt.DriveMax,
 			BreakForce:       jt.BreakForce,
 			BreakTorque:      jt.BreakTorque,
 			CollideConnected: jt.CollideConnected,
 			Active:           jt.active,
+			DriveActive:      jt.driveActive,
 			Dt:               jt.dt,
 			RAX:              jt.rAx,
 			RAY:              jt.rAy,
@@ -1116,6 +1193,10 @@ func snapshotRigidJoint(j Joint, resolveBodyRef func(*RigidBody) (int, *RigidBod
 			M22:              jt.m22,
 			MotorMass:        jt.motorMass,
 			MotorImpulse:     jt.motorImpulse,
+			DriveMass:        jt.driveMass,
+			DriveGamma:       jt.driveGamma,
+			DriveBias:        jt.driveBias,
+			DriveImpulse:     jt.driveImpulse,
 			LimitImpulse:     jt.limitImpulse,
 			LimitState:       jt.limitState,
 		}
@@ -1143,11 +1224,17 @@ func snapshotRigidJoint(j Joint, resolveBodyRef func(*RigidBody) (int, *RigidBod
 			EnableMotor:      jt.EnableMotor,
 			MotorSpeed:       jt.MotorSpeed,
 			MaxMotorForce:    jt.MaxMotorForce,
+			EnableDrive:      jt.EnableDrive,
+			DriveTarget:      jt.DriveTarget,
+			DriveStiffness:   jt.DriveStiffness,
+			DriveDamping:     jt.DriveDamping,
+			DriveMax:         jt.DriveMax,
 			BreakForce:       jt.BreakForce,
 			BreakTorque:      jt.BreakTorque,
 			CollideConnected: jt.CollideConnected,
 			Active:           jt.active,
 			RotLocked:        jt.rotLocked,
+			DriveActive:      jt.driveActive,
 			Dt:               jt.dt,
 			AX:               jt.ax,
 			AY:               jt.ay,
@@ -1162,6 +1249,10 @@ func snapshotRigidJoint(j Joint, resolveBodyRef func(*RigidBody) (int, *RigidBod
 			M22:              jt.perpM22,
 			MotorMass:        jt.motorMass,
 			MotorImpulse:     jt.motorImpulse,
+			DriveMass:        jt.driveMass,
+			DriveGamma:       jt.driveGamma,
+			DriveBias:        jt.driveBias,
+			DriveImpulse:     jt.driveImpulse,
 			LimitImpulse:     jt.limitImpulse,
 			LimitState:       jt.limitState,
 		}
@@ -1297,14 +1388,158 @@ func snapshotRigidJoint(j Joint, resolveBodyRef func(*RigidBody) (int, *RigidBod
 		}
 		snapshotJointReaction(jt.jointReaction, &js)
 		return js, true
+	case *MotorJoint:
+		idxA, detA := resolveBodyRef(jt.A)
+		idxB, detB := resolveBodyRef(jt.B)
+		js := RigidJointSnapshot{
+			Kind:             "motor",
+			BodyAIndex:       idxA,
+			BodyBIndex:       idxB,
+			DetachedA:        detA,
+			DetachedB:        detB,
+			LinearOffsetX:    float32(jt.LinearOffset.X),
+			LinearOffsetY:    float32(jt.LinearOffset.Y),
+			AngularOffset:    jt.AngularOffset,
+			MaxForce:         jt.MaxForce,
+			MaxTorque:        jt.MaxTorque,
+			CorrectionFactor: jt.CorrectionFactor,
+			BreakForce:       jt.BreakForce,
+			BreakTorque:      jt.BreakTorque,
+			CollideConnected: jt.CollideConnected,
+			Active:           jt.active,
+			LinMassValid:     jt.linMassValid,
+			Dt:               jt.dt,
+			RAX:              jt.rAx,
+			RAY:              jt.rAy,
+			BiasX:            jt.linBiasX,
+			BiasY:            jt.linBiasY,
+			BiasAng:          jt.angBias,
+			M11:              jt.linM11,
+			M12:              jt.linM12,
+			M22:              jt.linM22,
+			MotorMass:        jt.angMass,
+			ImpulseX:         jt.linImpulseX,
+			ImpulseY:         jt.linImpulseY,
+			AngImpulse:       jt.angImpulse,
+		}
+		snapshotJointReaction(jt.jointReaction, &js)
+		return js, true
+	case *FrictionJoint:
+		idxA, detA := resolveBodyRef(jt.A)
+		idxB, detB := resolveBodyRef(jt.B)
+		js := RigidJointSnapshot{
+			Kind:             "friction",
+			BodyAIndex:       idxA,
+			BodyBIndex:       idxB,
+			DetachedA:        detA,
+			DetachedB:        detB,
+			AnchorAX:         float32(jt.AnchorA.X),
+			AnchorAY:         float32(jt.AnchorA.Y),
+			AnchorBX:         float32(jt.AnchorB.X),
+			AnchorBY:         float32(jt.AnchorB.Y),
+			MaxForce:         jt.MaxForce,
+			MaxTorque:        jt.MaxTorque,
+			BreakForce:       jt.BreakForce,
+			BreakTorque:      jt.BreakTorque,
+			CollideConnected: jt.CollideConnected,
+			Active:           jt.active,
+			LinMassValid:     jt.linMassValid,
+			Dt:               jt.dt,
+			RAX:              jt.rAx,
+			RAY:              jt.rAy,
+			RBX:              jt.rBx,
+			RBY:              jt.rBy,
+			M11:              jt.m11,
+			M12:              jt.m12,
+			M22:              jt.m22,
+			MotorMass:        jt.angMass,
+			ImpulseX:         jt.linImpulseX,
+			ImpulseY:         jt.linImpulseY,
+			AngImpulse:       jt.angImpulse,
+		}
+		snapshotJointReaction(jt.jointReaction, &js)
+		return js, true
+	case *GearJoint:
+		j1Idx, detJ1 := -1, (*RigidJointSnapshot)(nil)
+		j2Idx, detJ2 := -1, (*RigidJointSnapshot)(nil)
+		if resolveJointRef != nil {
+			j1Idx, detJ1 = resolveJointRef(jt.Joint1)
+			j2Idx, detJ2 = resolveJointRef(jt.Joint2)
+		}
+		js := RigidJointSnapshot{
+			Kind:             "gear",
+			BodyAIndex:       -1,
+			BodyBIndex:       -1,
+			Joint1Index:      j1Idx,
+			Joint2Index:      j2Idx,
+			DetachedJoint1:   detJ1,
+			DetachedJoint2:   detJ2,
+			Ratio:            jt.Ratio,
+			Constant:         jt.Constant,
+			BreakForce:       jt.BreakForce,
+			BreakTorque:      jt.BreakTorque,
+			CollideConnected: jt.CollideConnected,
+			Initialized:      jt.initialized,
+			Active:           jt.active,
+			Dt:               jt.dt,
+			EffMass:          jt.effMass,
+			AccImpulse:       jt.accImpulse,
+		}
+		snapshotJointReaction(jt.jointReaction, &js)
+		return js, true
+	case *PulleyJoint:
+		idxA, detA := resolveBodyRef(jt.A)
+		idxB, detB := resolveBodyRef(jt.B)
+		js := RigidJointSnapshot{
+			Kind:             "pulley",
+			BodyAIndex:       idxA,
+			BodyBIndex:       idxB,
+			DetachedA:        detA,
+			DetachedB:        detB,
+			AnchorAX:         float32(jt.LocalAnchorA.X),
+			AnchorAY:         float32(jt.LocalAnchorA.Y),
+			AnchorBX:         float32(jt.LocalAnchorB.X),
+			AnchorBY:         float32(jt.LocalAnchorB.Y),
+			GroundAnchorAX:   float32(jt.GroundAnchorA.X),
+			GroundAnchorAY:   float32(jt.GroundAnchorA.Y),
+			GroundAnchorBX:   float32(jt.GroundAnchorB.X),
+			GroundAnchorBY:   float32(jt.GroundAnchorB.Y),
+			LengthA:          jt.LengthA,
+			LengthB:          jt.LengthB,
+			Ratio:            jt.Ratio,
+			Constant:         jt.Constant,
+			BreakForce:       jt.BreakForce,
+			BreakTorque:      jt.BreakTorque,
+			CollideConnected: jt.CollideConnected,
+			Initialized:      jt.initialized,
+			Active:           jt.active,
+			Dt:               jt.dt,
+			UX:               jt.uAx,
+			UY:               jt.uAy,
+			UBX:              jt.uBx,
+			UBY:              jt.uBy,
+			RAX:              jt.rAx,
+			RAY:              jt.rAy,
+			RBX:              jt.rBx,
+			RBY:              jt.rBy,
+			RatioState:       jt.ratio,
+			EffMass:          jt.effMass,
+			AccImpulse:       jt.accImpulse,
+		}
+		snapshotJointReaction(jt.jointReaction, &js)
+		return js, true
 	default:
 		return RigidJointSnapshot{}, false
 	}
 }
 
-func validateRigidJointSnapshot(js RigidJointSnapshot, bodyCount int, label string) error {
+func validateRigidJointSnapshot(js RigidJointSnapshot, bodyCount, jointCount, selfIdx int, allowGear bool, label string) error {
 	switch js.Kind {
-	case "distance", "spring", "revolute", "prismatic", "weld", "wheel", "mouse":
+	case "distance", "spring", "revolute", "prismatic", "weld", "wheel", "mouse", "motor", "friction", "pulley":
+	case "gear":
+		if !allowGear {
+			return fmt.Errorf("physics: %s cannot nest a gear joint inside a detached sub-joint", label)
+		}
 	default:
 		return fmt.Errorf("physics: %s has unknown kind %q", label, js.Kind)
 	}
@@ -1313,6 +1548,63 @@ func validateRigidJointSnapshot(js RigidJointSnapshot, bodyCount int, label stri
 	}
 	if js.BodyBIndex < -1 || js.BodyBIndex >= bodyCount {
 		return fmt.Errorf("physics: %s has out-of-range bodyB index %d", label, js.BodyBIndex)
+	}
+	if js.Kind != "gear" {
+		if js.DetachedJoint1 != nil || js.DetachedJoint2 != nil {
+			return fmt.Errorf("physics: %s of kind %q cannot have detached sub-joints", label, js.Kind)
+		}
+	}
+	switch js.Kind {
+	case "revolute", "prismatic":
+		if js.EnableDrive {
+			if !isFinite32(js.DriveTarget) || !isFinite32(js.DriveStiffness) || !isFinite32(js.DriveDamping) || !isFinite32(js.DriveMax) {
+				return fmt.Errorf("physics: %s has non-finite drive parameters", label)
+			}
+			if js.DriveStiffness < 0 || js.DriveDamping < 0 {
+				return fmt.Errorf("physics: %s has negative drive stiffness or damping", label)
+			}
+		}
+	case "motor":
+		if !isFinite32(js.CorrectionFactor) || !isFinite32(js.MaxForce) || !isFinite32(js.MaxTorque) {
+			return fmt.Errorf("physics: %s has non-finite motor parameters", label)
+		}
+	case "friction":
+		if !isFinite32(js.MaxForce) || !isFinite32(js.MaxTorque) {
+			return fmt.Errorf("physics: %s has non-finite friction parameters", label)
+		}
+	case "pulley":
+		if !isFinite32(js.Ratio) || js.Ratio < 0 || !isFinite32(js.Constant) {
+			return fmt.Errorf("physics: %s has invalid pulley ratio %v or constant %v", label, js.Ratio, js.Constant)
+		}
+	case "gear":
+		if !isFinite32(js.Ratio) || !isFinite32(js.Constant) {
+			return fmt.Errorf("physics: %s has non-finite gear ratio or constant", label)
+		}
+		if js.Joint1Index < -1 || js.Joint1Index >= jointCount {
+			return fmt.Errorf("physics: %s has out-of-range joint1 index %d", label, js.Joint1Index)
+		}
+		if js.Joint2Index < -1 || js.Joint2Index >= jointCount {
+			return fmt.Errorf("physics: %s has out-of-range joint2 index %d", label, js.Joint2Index)
+		}
+		if selfIdx >= 0 && (js.Joint1Index == selfIdx || js.Joint2Index == selfIdx) {
+			return fmt.Errorf("physics: %s cannot reference itself", label)
+		}
+		if js.Joint1Index >= 0 && js.DetachedJoint1 != nil {
+			return fmt.Errorf("physics: %s specifies both joint1Index and detachedJoint1", label)
+		}
+		if js.Joint2Index >= 0 && js.DetachedJoint2 != nil {
+			return fmt.Errorf("physics: %s specifies both joint2Index and detachedJoint2", label)
+		}
+		if js.DetachedJoint1 != nil {
+			if err := validateRigidJointSnapshot(*js.DetachedJoint1, bodyCount, jointCount, -1, false, label+".detachedJoint1"); err != nil {
+				return err
+			}
+		}
+		if js.DetachedJoint2 != nil {
+			if err := validateRigidJointSnapshot(*js.DetachedJoint2, bodyCount, jointCount, -1, false, label+".detachedJoint2"); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -1400,6 +1692,11 @@ func restoreRigidJoint(js RigidJointSnapshot, existing Joint, resolveRestoredBod
 			EnableMotor:      js.EnableMotor,
 			MotorSpeed:       js.MotorSpeed,
 			MaxMotorTorque:   js.MaxMotorTorque,
+			EnableDrive:      js.EnableDrive,
+			DriveTarget:      js.DriveTarget,
+			DriveStiffness:   js.DriveStiffness,
+			DriveDamping:     js.DriveDamping,
+			DriveMax:         js.DriveMax,
 			BreakForce:       js.BreakForce,
 			BreakTorque:      js.BreakTorque,
 			CollideConnected: js.CollideConnected,
@@ -1415,6 +1712,11 @@ func restoreRigidJoint(js RigidJointSnapshot, existing Joint, resolveRestoredBod
 			m22:              js.M22,
 			motorMass:        js.MotorMass,
 			motorImpulse:     js.MotorImpulse,
+			driveActive:      js.DriveActive,
+			driveMass:        js.DriveMass,
+			driveGamma:       js.DriveGamma,
+			driveBias:        js.DriveBias,
+			driveImpulse:     js.DriveImpulse,
 			limitImpulse:     js.LimitImpulse,
 			limitState:       js.LimitState,
 		}
@@ -1437,6 +1739,11 @@ func restoreRigidJoint(js RigidJointSnapshot, existing Joint, resolveRestoredBod
 			EnableMotor:      js.EnableMotor,
 			MotorSpeed:       js.MotorSpeed,
 			MaxMotorForce:    js.MaxMotorForce,
+			EnableDrive:      js.EnableDrive,
+			DriveTarget:      js.DriveTarget,
+			DriveStiffness:   js.DriveStiffness,
+			DriveDamping:     js.DriveDamping,
+			DriveMax:         js.DriveMax,
 			BreakForce:       js.BreakForce,
 			BreakTorque:      js.BreakTorque,
 			CollideConnected: js.CollideConnected,
@@ -1457,6 +1764,11 @@ func restoreRigidJoint(js RigidJointSnapshot, existing Joint, resolveRestoredBod
 			rotLocked:        js.RotLocked,
 			motorMass:        js.MotorMass,
 			motorImpulse:     js.MotorImpulse,
+			driveActive:      js.DriveActive,
+			driveMass:        js.DriveMass,
+			driveGamma:       js.DriveGamma,
+			driveBias:        js.DriveBias,
+			driveImpulse:     js.DriveImpulse,
 			limitImpulse:     js.LimitImpulse,
 			limitState:       js.LimitState,
 		}
@@ -1580,6 +1892,127 @@ func restoreRigidJoint(js RigidJointSnapshot, existing Joint, resolveRestoredBod
 			impulseY:      js.ImpulseY,
 		}
 		return dst
+	case "motor":
+		dst, _ := existing.(*MotorJoint)
+		if dst == nil {
+			dst = new(MotorJoint)
+		}
+		*dst = MotorJoint{
+			A:                bodyA,
+			B:                bodyB,
+			LinearOffset:     core.Point{X: core.Points(js.LinearOffsetX), Y: core.Points(js.LinearOffsetY)},
+			AngularOffset:    js.AngularOffset,
+			MaxForce:         js.MaxForce,
+			MaxTorque:        js.MaxTorque,
+			CorrectionFactor: js.CorrectionFactor,
+			BreakForce:       js.BreakForce,
+			BreakTorque:      js.BreakTorque,
+			CollideConnected: js.CollideConnected,
+			jointReaction:    rxn,
+			active:           js.Active,
+			linMassValid:     js.LinMassValid,
+			dt:               js.Dt,
+			rAx:              js.RAX,
+			rAy:              js.RAY,
+			linBiasX:         js.BiasX,
+			linBiasY:         js.BiasY,
+			angBias:          js.BiasAng,
+			linM11:           js.M11,
+			linM12:           js.M12,
+			linM22:           js.M22,
+			angMass:          js.MotorMass,
+			linImpulseX:      js.ImpulseX,
+			linImpulseY:      js.ImpulseY,
+			angImpulse:       js.AngImpulse,
+		}
+		return dst
+	case "friction":
+		dst, _ := existing.(*FrictionJoint)
+		if dst == nil {
+			dst = new(FrictionJoint)
+		}
+		*dst = FrictionJoint{
+			A:                bodyA,
+			B:                bodyB,
+			AnchorA:          anchorA,
+			AnchorB:          anchorB,
+			MaxForce:         js.MaxForce,
+			MaxTorque:        js.MaxTorque,
+			BreakForce:       js.BreakForce,
+			BreakTorque:      js.BreakTorque,
+			CollideConnected: js.CollideConnected,
+			jointReaction:    rxn,
+			active:           js.Active,
+			linMassValid:     js.LinMassValid,
+			dt:               js.Dt,
+			rAx:              js.RAX,
+			rAy:              js.RAY,
+			rBx:              js.RBX,
+			rBy:              js.RBY,
+			m11:              js.M11,
+			m12:              js.M12,
+			m22:              js.M22,
+			angMass:          js.MotorMass,
+			linImpulseX:      js.ImpulseX,
+			linImpulseY:      js.ImpulseY,
+			angImpulse:       js.AngImpulse,
+		}
+		return dst
+	case "gear":
+		dst, _ := existing.(*GearJoint)
+		if dst == nil {
+			dst = new(GearJoint)
+		}
+		*dst = GearJoint{
+			Ratio:            js.Ratio,
+			Constant:         js.Constant,
+			BreakForce:       js.BreakForce,
+			BreakTorque:      js.BreakTorque,
+			CollideConnected: js.CollideConnected,
+			jointReaction:    rxn,
+			initialized:      js.Initialized,
+			active:           js.Active,
+			dt:               js.Dt,
+			effMass:          js.EffMass,
+			accImpulse:       js.AccImpulse,
+		}
+		return dst
+	case "pulley":
+		dst, _ := existing.(*PulleyJoint)
+		if dst == nil {
+			dst = new(PulleyJoint)
+		}
+		*dst = PulleyJoint{
+			A:                bodyA,
+			B:                bodyB,
+			GroundAnchorA:    core.Point{X: core.Points(js.GroundAnchorAX), Y: core.Points(js.GroundAnchorAY)},
+			GroundAnchorB:    core.Point{X: core.Points(js.GroundAnchorBX), Y: core.Points(js.GroundAnchorBY)},
+			LocalAnchorA:     anchorA,
+			LocalAnchorB:     anchorB,
+			LengthA:          js.LengthA,
+			LengthB:          js.LengthB,
+			Ratio:            js.Ratio,
+			Constant:         js.Constant,
+			BreakForce:       js.BreakForce,
+			BreakTorque:      js.BreakTorque,
+			CollideConnected: js.CollideConnected,
+			jointReaction:    rxn,
+			initialized:      js.Initialized,
+			active:           js.Active,
+			dt:               js.Dt,
+			uAx:              js.UX,
+			uAy:              js.UY,
+			uBx:              js.UBX,
+			uBy:              js.UBY,
+			rAx:              js.RAX,
+			rAy:              js.RAY,
+			rBx:              js.RBX,
+			rBy:              js.RBY,
+			ratio:            js.RatioState,
+			effMass:          js.EffMass,
+			accImpulse:       js.AccImpulse,
+		}
+		return dst
 	default:
 		return nil
 	}
@@ -1601,13 +2034,13 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 		return fmt.Errorf("physics: unsupported RigidWorldSnapshot version %d (want %d to %d)", snap.Version, oldestSnapshotVersion, SnapshotVersion)
 	}
 	for i, js := range snap.Joints {
-		if err := validateRigidJointSnapshot(js, len(snap.Bodies), fmt.Sprintf("joints[%d]", i)); err != nil {
+		if err := validateRigidJointSnapshot(js, len(snap.Bodies), len(snap.Joints), i, true, fmt.Sprintf("joints[%d]", i)); err != nil {
 			return err
 		}
 	}
 	for i, ev := range snap.JointBreakEvents {
 		if ev.Joint != nil {
-			if err := validateRigidJointSnapshot(*ev.Joint, len(snap.Bodies), fmt.Sprintf("jointBreakEvents[%d].joint", i)); err != nil {
+			if err := validateRigidJointSnapshot(*ev.Joint, len(snap.Bodies), len(snap.Joints), -1, true, fmt.Sprintf("jointBreakEvents[%d].joint", i)); err != nil {
 				return err
 			}
 		}
@@ -1731,6 +2164,25 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 		w.ensureJointID(dst)
 		restoredJoints[i] = dst
 	}
+	resolveRestoredJoint := func(idx int, det *RigidJointSnapshot) Joint {
+		if idx >= 0 {
+			return restoredJoints[idx]
+		}
+		if det != nil {
+			j := restoreRigidJoint(*det, nil, resolveRestoredBody)
+			if det.InternalID > w.nextJointID {
+				w.nextJointID = det.InternalID
+			}
+			return j
+		}
+		return nil
+	}
+	for i, js := range snap.Joints {
+		if gj, ok := restoredJoints[i].(*GearJoint); ok {
+			gj.Joint1 = resolveRestoredJoint(js.Joint1Index, js.DetachedJoint1)
+			gj.Joint2 = resolveRestoredJoint(js.Joint2Index, js.DetachedJoint2)
+		}
+	}
 
 	var restoredBreakEvents []JointBreakEvent
 	if len(snap.JointBreakEvents) > 0 {
@@ -1739,6 +2191,10 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 			var j Joint
 			if ev.Joint != nil {
 				j = restoreRigidJoint(*ev.Joint, nil, resolveRestoredBody)
+				if gj, ok := j.(*GearJoint); ok {
+					gj.Joint1 = resolveRestoredJoint(ev.Joint.Joint1Index, ev.Joint.DetachedJoint1)
+					gj.Joint2 = resolveRestoredJoint(ev.Joint.Joint2Index, ev.Joint.DetachedJoint2)
+				}
 				if ev.Joint.InternalID > w.nextJointID {
 					w.nextJointID = ev.Joint.InternalID
 				}
@@ -1892,9 +2348,11 @@ func (w *RigidWorld) Checksum() uint64 {
 		}
 	}
 
+	jointIdx := make(map[Joint]int, len(w.Joints))
 	jointCount := 0
 	for _, j := range w.Joints {
 		if j != nil {
+			jointIdx[j] = jointCount
 			jointCount++
 		}
 	}
@@ -1911,18 +2369,32 @@ func (w *RigidWorld) Checksum() uint64 {
 		h.WriteInt(-1)
 		hashRigidBody(&h, b)
 	}
+	hashJointRef := func(j Joint) {
+		if j == nil {
+			h.WriteInt(-2)
+			return
+		}
+		if idx, ok := jointIdx[j]; ok {
+			h.WriteInt(idx)
+			return
+		}
+		h.WriteInt(-1)
+		if _, isGear := j.(*GearJoint); !isGear {
+			hashRigidJoint(&h, j, hashBodyRef, nil)
+		}
+	}
 	for _, j := range w.Joints {
 		if j == nil {
 			continue
 		}
-		hashRigidJoint(&h, j, hashBodyRef)
+		hashRigidJoint(&h, j, hashBodyRef, hashJointRef)
 	}
 
 	h.WriteInt(len(w.jointBreakEvents))
 	for _, ev := range w.jointBreakEvents {
 		h.WriteBool(ev.Joint != nil)
 		if ev.Joint != nil {
-			hashRigidJoint(&h, ev.Joint, hashBodyRef)
+			hashRigidJoint(&h, ev.Joint, hashBodyRef, hashJointRef)
 		}
 		hashBodyRef(ev.BodyA)
 		hashBodyRef(ev.BodyB)
@@ -2042,7 +2514,7 @@ func hashJointReaction(h *detmath.Hasher, r jointReaction) {
 	h.WriteBool(r.broken)
 }
 
-func hashRigidJoint(h *detmath.Hasher, j Joint, hashBodyRef func(*RigidBody)) {
+func hashRigidJoint(h *detmath.Hasher, j Joint, hashBodyRef func(*RigidBody), hashJointRef func(Joint)) {
 	switch jt := j.(type) {
 	case *DistanceJoint:
 		h.WriteUint8(1)
@@ -2126,6 +2598,7 @@ func hashRigidJoint(h *detmath.Hasher, j Joint, hashBodyRef func(*RigidBody)) {
 		h.WriteFloat64(jt.motorImpulse)
 		h.WriteFloat64(jt.limitImpulse)
 		h.WriteInt(jt.limitState)
+		hashJointDrive(h, jt.EnableDrive, jt.DriveTarget, jt.DriveStiffness, jt.DriveDamping, jt.DriveMax, jt.driveActive, jt.driveMass, jt.driveGamma, jt.driveBias, jt.driveImpulse)
 	case *PrismaticJoint:
 		h.WriteUint8(4)
 		hashBodyRef(jt.A)
@@ -2165,6 +2638,7 @@ func hashRigidJoint(h *detmath.Hasher, j Joint, hashBodyRef func(*RigidBody)) {
 		h.WriteFloat64(jt.motorImpulse)
 		h.WriteFloat64(jt.limitImpulse)
 		h.WriteInt(jt.limitState)
+		hashJointDrive(h, jt.EnableDrive, jt.DriveTarget, jt.DriveStiffness, jt.DriveDamping, jt.DriveMax, jt.driveActive, jt.driveMass, jt.driveGamma, jt.driveBias, jt.driveImpulse)
 	case *WeldJoint:
 		h.WriteUint8(5)
 		hashBodyRef(jt.A)
@@ -2275,6 +2749,117 @@ func hashRigidJoint(h *detmath.Hasher, j Joint, hashBodyRef func(*RigidBody)) {
 		h.WriteFloat64(jt.biasY)
 		h.WriteFloat64(jt.impulseX)
 		h.WriteFloat64(jt.impulseY)
+	case *MotorJoint:
+		h.WriteUint8(8)
+		hashBodyRef(jt.A)
+		hashBodyRef(jt.B)
+		h.WriteFloat32(float32(jt.LinearOffset.X))
+		h.WriteFloat32(float32(jt.LinearOffset.Y))
+		h.WriteFloat32(jt.AngularOffset)
+		h.WriteFloat32(jt.MaxForce)
+		h.WriteFloat32(jt.MaxTorque)
+		h.WriteFloat32(jt.CorrectionFactor)
+		h.WriteFloat32(jt.BreakForce)
+		h.WriteFloat32(jt.BreakTorque)
+		h.WriteBool(jt.CollideConnected)
+		hashJointReaction(h, jt.jointReaction)
+		h.WriteBool(jt.active)
+		h.WriteBool(jt.linMassValid)
+		h.WriteFloat64(jt.dt)
+		h.WriteFloat64(jt.rAx)
+		h.WriteFloat64(jt.rAy)
+		h.WriteFloat64(jt.linBiasX)
+		h.WriteFloat64(jt.linBiasY)
+		h.WriteFloat64(jt.angBias)
+		h.WriteFloat64(jt.linM11)
+		h.WriteFloat64(jt.linM12)
+		h.WriteFloat64(jt.linM22)
+		h.WriteFloat64(jt.angMass)
+		h.WriteFloat64(jt.linImpulseX)
+		h.WriteFloat64(jt.linImpulseY)
+		h.WriteFloat64(jt.angImpulse)
+	case *FrictionJoint:
+		h.WriteUint8(9)
+		hashBodyRef(jt.A)
+		hashBodyRef(jt.B)
+		h.WriteFloat32(float32(jt.AnchorA.X))
+		h.WriteFloat32(float32(jt.AnchorA.Y))
+		h.WriteFloat32(float32(jt.AnchorB.X))
+		h.WriteFloat32(float32(jt.AnchorB.Y))
+		h.WriteFloat32(jt.MaxForce)
+		h.WriteFloat32(jt.MaxTorque)
+		h.WriteFloat32(jt.BreakForce)
+		h.WriteFloat32(jt.BreakTorque)
+		h.WriteBool(jt.CollideConnected)
+		hashJointReaction(h, jt.jointReaction)
+		h.WriteBool(jt.active)
+		h.WriteBool(jt.linMassValid)
+		h.WriteFloat64(jt.dt)
+		h.WriteFloat64(jt.rAx)
+		h.WriteFloat64(jt.rAy)
+		h.WriteFloat64(jt.rBx)
+		h.WriteFloat64(jt.rBy)
+		h.WriteFloat64(jt.m11)
+		h.WriteFloat64(jt.m12)
+		h.WriteFloat64(jt.m22)
+		h.WriteFloat64(jt.angMass)
+		h.WriteFloat64(jt.linImpulseX)
+		h.WriteFloat64(jt.linImpulseY)
+		h.WriteFloat64(jt.angImpulse)
+	case *GearJoint:
+		h.WriteUint8(10)
+		if hashJointRef != nil {
+			hashJointRef(jt.Joint1)
+			hashJointRef(jt.Joint2)
+		} else {
+			h.WriteInt(-2)
+			h.WriteInt(-2)
+		}
+		h.WriteFloat32(jt.Ratio)
+		h.WriteFloat32(jt.Constant)
+		h.WriteFloat32(jt.BreakForce)
+		h.WriteFloat32(jt.BreakTorque)
+		h.WriteBool(jt.CollideConnected)
+		hashJointReaction(h, jt.jointReaction)
+		h.WriteBool(jt.initialized)
+		h.WriteBool(jt.active)
+		h.WriteFloat64(jt.dt)
+		h.WriteFloat64(jt.effMass)
+		h.WriteFloat64(jt.accImpulse)
+	case *PulleyJoint:
+		h.WriteUint8(11)
+		hashBodyRef(jt.A)
+		hashBodyRef(jt.B)
+		h.WriteFloat32(float32(jt.GroundAnchorA.X))
+		h.WriteFloat32(float32(jt.GroundAnchorA.Y))
+		h.WriteFloat32(float32(jt.GroundAnchorB.X))
+		h.WriteFloat32(float32(jt.GroundAnchorB.Y))
+		h.WriteFloat32(float32(jt.LocalAnchorA.X))
+		h.WriteFloat32(float32(jt.LocalAnchorA.Y))
+		h.WriteFloat32(float32(jt.LocalAnchorB.X))
+		h.WriteFloat32(float32(jt.LocalAnchorB.Y))
+		h.WriteFloat32(jt.LengthA)
+		h.WriteFloat32(jt.LengthB)
+		h.WriteFloat32(jt.Ratio)
+		h.WriteFloat32(jt.Constant)
+		h.WriteFloat32(jt.BreakForce)
+		h.WriteFloat32(jt.BreakTorque)
+		h.WriteBool(jt.CollideConnected)
+		hashJointReaction(h, jt.jointReaction)
+		h.WriteBool(jt.initialized)
+		h.WriteBool(jt.active)
+		h.WriteFloat64(jt.dt)
+		h.WriteFloat64(jt.uAx)
+		h.WriteFloat64(jt.uAy)
+		h.WriteFloat64(jt.uBx)
+		h.WriteFloat64(jt.uBy)
+		h.WriteFloat64(jt.rAx)
+		h.WriteFloat64(jt.rAy)
+		h.WriteFloat64(jt.rBx)
+		h.WriteFloat64(jt.rBy)
+		h.WriteFloat64(jt.ratio)
+		h.WriteFloat64(jt.effMass)
+		h.WriteFloat64(jt.accImpulse)
 	}
 }
 
@@ -2476,4 +3061,29 @@ func hashJointSoftness(h *detmath.Hasher, s JointSoftness) {
 	}
 	h.WriteFloat32(s.Hertz)
 	h.WriteFloat32(s.DampingRatio)
+}
+
+// hashJointDrive adds position-drive config and solver state only when any field is set, so existing joint checksums remain unchanged.
+func hashJointDrive(
+	h *detmath.Hasher,
+	enable bool,
+	target, stiffness, damping, maxForce float32,
+	active bool,
+	mass, gamma, bias, impulse float64,
+) {
+	if !enable && target == 0 && stiffness == 0 && damping == 0 && maxForce == 0 &&
+		!active && mass == 0 && gamma == 0 && bias == 0 && impulse == 0 {
+		return
+	}
+	h.WriteString("joint.drive")
+	h.WriteBool(enable)
+	h.WriteFloat32(target)
+	h.WriteFloat32(stiffness)
+	h.WriteFloat32(damping)
+	h.WriteFloat32(maxForce)
+	h.WriteBool(active)
+	h.WriteFloat64(mass)
+	h.WriteFloat64(gamma)
+	h.WriteFloat64(bias)
+	h.WriteFloat64(impulse)
 }

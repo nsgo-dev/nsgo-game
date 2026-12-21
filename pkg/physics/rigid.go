@@ -635,9 +635,9 @@ func (w *RigidWorld) AddJoint(joints ...Joint) {
 		if j != nil {
 			w.ensureJointID(j)
 			w.Joints = append(w.Joints, j)
-			a, b := jointPair(j)
-			a.wakeIfSleeping()
-			b.wakeIfSleeping()
+			visitJointBodies(j, func(b *RigidBody) {
+				b.wakeIfSleeping()
+			})
 		}
 	}
 }
@@ -648,9 +648,19 @@ func (w *RigidWorld) RemoveJoint(j Joint) bool {
 		if existing == j {
 			w.Joints = append(w.Joints[:i], w.Joints[i+1:]...)
 			if j != nil {
-				a, b := jointPair(j)
-				a.wakeIfSleeping()
-				b.wakeIfSleeping()
+				if sj, ok := j.(stampedJoint); ok {
+					sj.setJointWorldStamp(0)
+				}
+				visitJointBodies(j, func(b *RigidBody) {
+					b.wakeIfSleeping()
+				})
+				for _, other := range w.Joints {
+					if gj, ok := other.(*GearJoint); ok && (gj.Joint1 == j || gj.Joint2 == j) {
+						visitJointBodies(gj, func(b *RigidBody) {
+							b.wakeIfSleeping()
+						})
+					}
+				}
 			}
 			return true
 		}
@@ -826,6 +836,11 @@ func (w *RigidWorld) Step(dt time.Duration) {
 		b.ensureLocal()
 		b.prepareMass()
 		b.driveKinematic(h)
+	}
+	for _, j := range w.Joints {
+		if sj, ok := j.(stampedJoint); ok {
+			sj.setJointWorldStamp(w.stamp)
+		}
 	}
 	w.prepareTiles()
 	activeAreas := collectActiveTriggers(w.Triggers)
@@ -1166,7 +1181,7 @@ func (w *RigidWorld) buildJointIgnoredPairs() map[[2]*RigidBody]struct{} {
 	}
 	hasAny := false
 	for _, j := range w.Joints {
-		if j == nil {
+		if !w.jointActiveInStep(j) {
 			continue
 		}
 		if cc, ok := j.(collideConnectedJoint); ok && cc.collideConnected() {
@@ -1204,11 +1219,17 @@ func (w *RigidWorld) evaluateBreakableJoints() bool {
 	for _, j := range w.Joints {
 		if bj, ok := j.(breakableJoint); ok {
 			if ev, broken := bj.checkBreak(); broken {
+				if sj, ok := j.(stampedJoint); ok {
+					sj.setJointWorldStamp(0)
+				}
 				w.jointBreakEvents = append(w.jointBreakEvents, ev)
 				// Removing the last support of a sleeping island must let its
 				// bodies fall instead of freezing them at the broken pose.
 				ev.BodyA.Wake()
 				ev.BodyB.Wake()
+				visitJointBodies(j, func(b *RigidBody) {
+					b.Wake()
+				})
 				brokeAny = true
 				continue
 			}

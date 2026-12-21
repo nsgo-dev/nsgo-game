@@ -246,14 +246,21 @@ func (w *RigidWorld) buildSolverIslands(manifolds []rigidManifold, pinchPairs []
 		w.union(parent, m.a, m.b)
 	}
 	for _, j := range joints {
-		a, b := jointPair(j)
-		if a.awakeDynamic() {
-			hasC[a.index] = true
-		}
-		if b.awakeDynamic() {
+		var buf [4]*RigidBody
+		n := collectJointBodies(j, &buf)
+		var firstDyn *RigidBody
+		for i := range n {
+			b := buf[i]
+			if !w.inWorld(b) || !b.awakeDynamic() {
+				continue
+			}
 			hasC[b.index] = true
+			if firstDyn == nil {
+				firstDyn = b
+			} else {
+				w.union(parent, firstDyn, b)
+			}
 		}
-		w.union(parent, a, b)
 	}
 	ps.hasConstraint = hasC
 
@@ -306,11 +313,14 @@ func (w *RigidWorld) buildSolverIslands(manifolds []rigidManifold, pinchPairs []
 		pinchCounts[rootToIsl[findRoot(parent, pp[2])]]++
 	}
 	jointOwner := func(j Joint) int {
-		a, b := jointPair(j)
-		if a.awakeDynamic() {
-			return rootToIsl[findRoot(parent, a.index)]
+		var buf [4]*RigidBody
+		n := collectJointBodies(j, &buf)
+		for i := range n {
+			if w.inWorld(buf[i]) && buf[i].awakeDynamic() {
+				return rootToIsl[findRoot(parent, buf[i].index)]
+			}
 		}
-		return rootToIsl[findRoot(parent, b.index)]
+		return 0
 	}
 	for _, j := range joints {
 		jointCounts[jointOwner(j)]++

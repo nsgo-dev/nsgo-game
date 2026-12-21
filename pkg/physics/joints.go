@@ -31,6 +31,15 @@ type identifiableJoint interface {
 	setJointInternalID(uint64)
 }
 
+type stampedJoint interface {
+	jointWorldStamp() uint64
+	setJointWorldStamp(uint64)
+}
+
+type multiBodyJoint interface {
+	jointBodiesList(buf *[4]*RigidBody) int
+}
+
 // JointSoftness configures optional harmonic spring-damper softness on a joint.
 // When Hertz <= 0 (the default), the joint acts as a rigid constraint; positive
 // Hertz softens the joint with natural frequency Hertz (in cycles per second)
@@ -117,10 +126,14 @@ type jointReaction struct {
 	broken         bool
 	// internalID is assigned by RigidWorld so Restore matches joint pointers by identity without falling back to slice index.
 	internalID uint64
+	// worldStamp tracks membership in RigidWorld.Joints during the current Step (not serialized).
+	worldStamp uint64
 }
 
-func (r *jointReaction) jointInternalID() uint64      { return r.internalID }
-func (r *jointReaction) setJointInternalID(id uint64) { r.internalID = id }
+func (r *jointReaction) jointInternalID() uint64         { return r.internalID }
+func (r *jointReaction) setJointInternalID(id uint64)    { r.internalID = id }
+func (r *jointReaction) jointWorldStamp() uint64         { return r.worldStamp }
+func (r *jointReaction) setJointWorldStamp(stamp uint64) { r.worldStamp = stamp }
 
 func (r *jointReaction) resetStepReaction(dt float64) {
 	r.stepImpulseX = 0
@@ -197,6 +210,18 @@ func clamp64(v, lo, hi float64) float64 {
 		return hi
 	}
 	return v
+}
+
+// wrapAnglePi wraps a radian angle into (-pi, pi] for shortest-path angular drives.
+func wrapAnglePi(a float64) float64 {
+	const twoPi = 2.0 * math.Pi
+	a = math.Mod(a, twoPi)
+	if a > math.Pi {
+		a -= twoPi
+	} else if a <= -math.Pi {
+		a += twoPi
+	}
+	return a
 }
 
 func normalizeAxis2D(ax, ay, defX, defY float64) (float64, float64) {
@@ -800,6 +825,11 @@ type RevoluteJoint struct {
 	EnableMotor      bool
 	MotorSpeed       float32 // target relative angular velocity (rad/s)
 	MaxMotorTorque   float32 // maximum motor torque
+	EnableDrive      bool    // enables angular position spring-damper servo toward DriveTarget
+	DriveTarget      float32 // target relative angle in radians
+	DriveStiffness   float32 // angular spring stiffness (torque per radian, >= 0)
+	DriveDamping     float32 // angular damping (torque per rad/s, >= 0)
+	DriveMax         float32 // maximum drive torque (<= 0 means unlimited)
 	BreakForce       float32 // max reaction force before breaking (<= 0 disables)
 	BreakTorque      float32 // max reaction torque before breaking (<= 0 disables)
 	CollideConnected bool
@@ -823,6 +853,11 @@ type RevoluteJoint struct {
 	impulseY       float64
 	motorMass      float64
 	motorImpulse   float64
+	driveActive    bool
+	driveMass      float64
+	driveGamma     float64
+	driveBias      float64
+	driveImpulse   float64
 	limitImpulse   float64
 	pushLimitImp   float64
 	limitState     int // 0 = inactive, -1 = lower, +1 = upper, 2 = locked
@@ -917,6 +952,11 @@ func (j *RevoluteJoint) preStep(dt float64) {
 	j.impulseX, j.impulseY = 0, 0
 	j.motorMass = 0
 	j.motorImpulse = 0
+	j.driveActive = false
+	j.driveMass = 0
+	j.driveGamma = 0
+	j.driveBias = 0
+	j.driveImpulse = 0
 	j.limitImpulse = 0
 	j.pushLimitImp = 0
 	j.limitState = 0
@@ -972,6 +1012,21 @@ func (j *RevoluteJoint) preStep(dt float64) {
 				j.limitState = 1
 			}
 		}
+		if j.EnableDrive && j.limitState != 2 && dt > 0 && (j.DriveStiffness > 0 || j.DriveDamping > 0) {
+			angle := (float64(j.B.Angle) - float64(j.A.Angle)) - float64(j.ReferenceAngle)
+			err := angle - float64(j.DriveTarget)
+			if !(j.EnableLimit && j.LowerAngle <= j.UpperAngle) {
+				err = wrapAnglePi(err)
+			}
+			if gamma, bias, ok := softSpringParams64(float64(j.DriveStiffness), float64(j.DriveDamping), err, dt); ok {
+				if denom := invISum + gamma; denom > 1e-12 {
+					j.driveGamma = gamma
+					j.driveBias = bias
+					j.driveMass = 1.0 / denom
+					j.driveActive = true
+				}
+			}
+		}
 	}
 
 	j.active = true
@@ -994,6 +1049,24 @@ func (j *RevoluteJoint) solveVelocitySubstep(skipAnchor bool) {
 		oldImp := j.motorImpulse
 		j.motorImpulse = clamp64(oldImp+dLambda, -maxImp, maxImp)
 		applied := j.motorImpulse - oldImp
+		if applied != 0 {
+			applyAngularImpulse2D(j.A, j.B, applied)
+			j.addAngularImpulse(applied)
+		}
+	}
+
+	// 1b. Angular position spring-damper drive (solved before limits so limits strictly override).
+	if j.driveActive && j.limitState != 2 && j.dt > 0 {
+		wRel := float64(j.B.AngularVel) - float64(j.A.AngularVel)
+		dLambda := float64(-(wRel + j.driveBias + float64(j.driveGamma*j.driveImpulse)) * j.driveMass)
+		oldImp := j.driveImpulse
+		newImp := oldImp + dLambda
+		if j.DriveMax > 0 {
+			maxImp := float64(j.DriveMax) * j.dt
+			newImp = clamp64(newImp, -maxImp, maxImp)
+		}
+		applied := newImp - oldImp
+		j.driveImpulse = newImp
 		if applied != 0 {
 			applyAngularImpulse2D(j.A, j.B, applied)
 			j.addAngularImpulse(applied)
@@ -1247,6 +1320,11 @@ type PrismaticJoint struct {
 	EnableMotor      bool
 	MotorSpeed       float32 // target linear speed along slide axis (units/s)
 	MaxMotorForce    float32 // max linear motor force
+	EnableDrive      bool    // enables linear position spring-damper servo toward DriveTarget
+	DriveTarget      float32 // target signed translation along LocalAxisA
+	DriveStiffness   float32 // linear spring stiffness (force per pixel, >= 0)
+	DriveDamping     float32 // linear damping (force per px/s, >= 0)
+	DriveMax         float32 // maximum drive force (<= 0 means unlimited)
 	BreakForce       float32 // max reaction force before breaking (<= 0 disables)
 	BreakTorque      float32 // max reaction torque before breaking (<= 0 disables)
 	CollideConnected bool
@@ -1264,6 +1342,11 @@ type PrismaticJoint struct {
 	rotLocked    bool
 	motorMass    float64
 	motorImpulse float64
+	driveActive  bool
+	driveMass    float64
+	driveGamma   float64
+	driveBias    float64
+	driveImpulse float64
 	limitImpulse float64
 	limitState   int // 0 = inactive, -1 = lower, +1 = upper, 2 = locked
 }
@@ -1354,6 +1437,11 @@ func (j *PrismaticJoint) preStep(dt float64) {
 	j.dt = dt
 	j.motorMass = 0
 	j.motorImpulse = 0
+	j.driveActive = false
+	j.driveMass = 0
+	j.driveGamma = 0
+	j.driveBias = 0
+	j.driveImpulse = 0
 	j.limitImpulse = 0
 	j.limitState = 0
 	if j.A == nil || j.B == nil || (j.A.Static && j.B.Static) {
@@ -1404,6 +1492,18 @@ func (j *PrismaticJoint) preStep(dt float64) {
 				j.limitState = 1
 			}
 		}
+		if j.EnableDrive && j.limitState != 2 && dt > 0 && (j.DriveStiffness > 0 || j.DriveDamping > 0) {
+			tr := float64(dx*ax) + float64(dy*ay)
+			err := tr - float64(j.DriveTarget)
+			if gamma, bias, ok := softSpringParams64(float64(j.DriveStiffness), float64(j.DriveDamping), err, dt); ok {
+				if denom := kAxis + gamma; denom > 1e-12 {
+					j.driveGamma = gamma
+					j.driveBias = bias
+					j.driveMass = 1.0 / denom
+					j.driveActive = true
+				}
+			}
+		}
 	}
 
 	j.active = true
@@ -1443,6 +1543,23 @@ func (j *PrismaticJoint) solveVelocity() {
 		oldImp := j.motorImpulse
 		j.motorImpulse = clamp64(oldImp+dLambda, -maxImp, maxImp)
 		j.applyAxisImpulse(j.motorImpulse - oldImp)
+	}
+
+	// 1b. Linear position spring-damper drive along slide axis (solved before limits).
+	if j.driveActive && j.limitState != 2 && j.dt > 0 {
+		vAxis := float64((float64(j.B.VX)-float64(j.A.VX))*j.ax) +
+			float64((float64(j.B.VY)-float64(j.A.VY))*j.ay) +
+			float64(j.a2*float64(j.B.AngularVel)) -
+			float64(j.a1*float64(j.A.AngularVel))
+		dLambda := float64(-(vAxis + j.driveBias + float64(j.driveGamma*j.driveImpulse)) * j.driveMass)
+		oldImp := j.driveImpulse
+		newImp := oldImp + dLambda
+		if j.DriveMax > 0 {
+			maxImp := float64(j.DriveMax) * j.dt
+			newImp = clamp64(newImp, -maxImp, maxImp)
+		}
+		j.driveImpulse = newImp
+		j.applyAxisImpulse(newImp - oldImp)
 	}
 
 	// 2. Coupled perpendicular + angular lock.
@@ -2301,3 +2418,988 @@ func (j *MouseJoint) solveVelocity() {
 }
 
 func (j *MouseJoint) solvePosition() {}
+
+// MotorJoint drives body B toward a target LinearOffset (in A's local space)
+// and AngularOffset relative to body A using forces and torques bounded by
+// MaxForce and MaxTorque.
+type MotorJoint struct {
+	A, B             *RigidBody
+	LinearOffset     core.Point // target position of B's center in A's local space
+	AngularOffset    float32    // target relative angle B.Angle - A.Angle in radians
+	MaxForce         float32    // maximum linear motor force (<= 0 disables linear drive)
+	MaxTorque        float32    // maximum angular motor torque (<= 0 disables angular drive)
+	CorrectionFactor float32    // position correction factor in (0, 1] (0 defaults to 0.3; < 0 disables position bias)
+	BreakForce       float32    // max reaction force before breaking (<= 0 disables)
+	BreakTorque      float32    // max reaction torque before breaking (<= 0 disables)
+	CollideConnected bool
+
+	jointReaction
+	active       bool
+	linMassValid bool
+	dt           float64
+	rAx, rAy     float64
+	linBiasX     float64
+	linBiasY     float64
+	angBias      float64
+	linM11       float64
+	linM12       float64
+	linM22       float64
+	angMass      float64
+	linImpulseX  float64
+	linImpulseY  float64
+	angImpulse   float64
+}
+
+// NewMotorJoint creates a MotorJoint initialized to the current relative offset
+// between a and b, with CorrectionFactor = 0.3 and force/torque caps maxForce
+// and maxTorque.
+func NewMotorJoint(a, b *RigidBody, maxForce, maxTorque float32) *MotorJoint {
+	j := &MotorJoint{
+		A:                a,
+		B:                b,
+		MaxForce:         maxForce,
+		MaxTorque:        maxTorque,
+		CorrectionFactor: 0.3,
+	}
+	if a != nil && b != nil {
+		j.LinearOffset = a.WorldToLocal(core.Point{X: core.Points(b.X), Y: core.Points(b.Y)})
+		j.AngularOffset = b.Angle - a.Angle
+	}
+	return j
+}
+
+func (j *MotorJoint) jointBodyPair() (*RigidBody, *RigidBody) { return j.A, j.B }
+func (j *MotorJoint) collideConnected() bool                  { return j.CollideConnected }
+func (j *MotorJoint) checkBreak() (JointBreakEvent, bool) {
+	return j.evalBreak(j, j.A, j.B, j.BreakForce, j.BreakTorque)
+}
+
+func (j *MotorJoint) effectiveCorrectionFactor() float64 {
+	if j.CorrectionFactor == 0 {
+		return 0.3
+	}
+	if j.CorrectionFactor < 0 {
+		return 0
+	}
+	if j.CorrectionFactor > 1 {
+		return 1
+	}
+	return float64(j.CorrectionFactor)
+}
+
+func (j *MotorJoint) preStep(dt float64) {
+	j.active = false
+	j.linMassValid = false
+	j.dt = dt
+	j.rAx, j.rAy = 0, 0
+	j.linBiasX, j.linBiasY, j.angBias = 0, 0, 0
+	j.linM11, j.linM12, j.linM22 = 0, 0, 0
+	j.angMass = 0
+	j.linImpulseX, j.linImpulseY = 0, 0
+	j.angImpulse = 0
+	if j.A == nil || j.B == nil || (j.A.fixed() && j.B.fixed()) || dt <= 0 {
+		return
+	}
+	if j.MaxForce <= 0 && j.MaxTorque <= 0 {
+		return
+	}
+
+	pTarget := j.A.LocalToWorld(j.LinearOffset)
+	j.rAx = float64(pTarget.X) - float64(j.A.X)
+	j.rAy = float64(pTarget.Y) - float64(j.A.Y)
+
+	cf := j.effectiveCorrectionFactor()
+	errX := float64(j.B.X) - float64(pTarget.X)
+	errY := float64(j.B.Y) - float64(pTarget.Y)
+	errAng := wrapAnglePi((float64(j.B.Angle) - float64(j.A.Angle)) - float64(j.AngularOffset))
+
+	// Scale CorrectionFactor against the full step duration when available so
+	// substepping does not multiply position-correction stiffness by Substeps.
+	biasDt := j.lastDt
+	if biasDt <= 0 {
+		biasDt = dt
+	}
+	j.linBiasX = float64(cf*errX) / biasDt
+	j.linBiasY = float64(cf*errY) / biasDt
+	j.angBias = float64(cf*errAng) / biasDt
+
+	j.linM11, j.linM12, j.linM22, j.linMassValid = revoluteEffMass(j.A, j.B, j.rAx, j.rAy, 0, 0)
+
+	invISum := float64(j.A.InvInertia) + float64(j.B.InvInertia)
+	if invISum > 1e-12 {
+		j.angMass = 1.0 / invISum
+	}
+
+	j.active = (j.MaxForce > 0 && j.linMassValid) || (j.MaxTorque > 0 && j.angMass > 0)
+}
+
+func (j *MotorJoint) solveVelocity() {
+	if !j.active {
+		return
+	}
+
+	// 1. Bounded angular offset drive.
+	if j.MaxTorque > 0 && j.angMass > 0 {
+		wRel := float64(j.B.AngularVel) - float64(j.A.AngularVel)
+		dLambda := float64(-(wRel + j.angBias) * j.angMass)
+		maxImp := float64(j.MaxTorque) * j.dt
+		oldImp := j.angImpulse
+		j.angImpulse = clamp64(oldImp+dLambda, -maxImp, maxImp)
+		applied := j.angImpulse - oldImp
+		if applied != 0 {
+			applyAngularImpulse2D(j.A, j.B, applied)
+			j.addAngularImpulse(applied)
+		}
+	}
+
+	// 2. Bounded linear offset drive.
+	if j.MaxForce > 0 && j.linMassValid {
+		vAx := float64(j.A.VX) - float64(float64(j.A.AngularVel)*j.rAy)
+		vAy := float64(j.A.VY) + float64(float64(j.A.AngularVel)*j.rAx)
+		vBx := float64(j.B.VX)
+		vBy := float64(j.B.VY)
+
+		rhsX := -((vBx - vAx) + j.linBiasX)
+		rhsY := -((vBy - vAy) + j.linBiasY)
+		dPx := float64(j.linM11*rhsX) + float64(j.linM12*rhsY)
+		dPy := float64(j.linM12*rhsX) + float64(j.linM22*rhsY)
+
+		oldX, oldY := j.linImpulseX, j.linImpulseY
+		j.linImpulseX += dPx
+		j.linImpulseY += dPy
+
+		maxImp := float64(j.MaxForce) * j.dt
+		if impLen := detmath.Hypot(j.linImpulseX, j.linImpulseY); impLen > maxImp && impLen > 0 {
+			scale := maxImp / impLen
+			j.linImpulseX *= scale
+			j.linImpulseY *= scale
+		}
+
+		appliedX := j.linImpulseX - oldX
+		appliedY := j.linImpulseY - oldY
+		if appliedX != 0 || appliedY != 0 {
+			j.A.applyImpulseRaw(-appliedX, -appliedY, j.rAx, j.rAy)
+			j.B.applyImpulseRaw(appliedX, appliedY, 0, 0)
+			j.addLinearImpulse(appliedX, appliedY)
+		}
+	}
+}
+
+func (j *MotorJoint) solvePosition() {}
+
+// FrictionJoint applies bounded 2D dry friction (linear and angular) between
+// local anchor points on bodies A and B, opposing relative motion up to
+// MaxForce and MaxTorque. Connect a dynamic body to a static ground body for
+// top-down ground friction and rotational drag.
+type FrictionJoint struct {
+	A, B             *RigidBody
+	AnchorA          core.Point
+	AnchorB          core.Point
+	MaxForce         float32 // maximum linear friction force (<= 0 disables linear friction)
+	MaxTorque        float32 // maximum angular friction torque (<= 0 disables angular friction)
+	BreakForce       float32 // max reaction force before breaking (<= 0 disables)
+	BreakTorque      float32 // max reaction torque before breaking (<= 0 disables)
+	CollideConnected bool
+
+	jointReaction
+	active       bool
+	linMassValid bool
+	dt           float64
+	rAx, rAy     float64
+	rBx, rBy     float64
+	m11, m12     float64
+	m22          float64
+	angMass      float64
+	linImpulseX  float64
+	linImpulseY  float64
+	angImpulse   float64
+}
+
+// NewFrictionJoint creates a FrictionJoint acting at worldAnchor between a and b
+// with linear and angular friction caps maxForce and maxTorque.
+func NewFrictionJoint(a, b *RigidBody, worldAnchor core.Point, maxForce, maxTorque float32) *FrictionJoint {
+	j := &FrictionJoint{
+		A:         a,
+		B:         b,
+		MaxForce:  maxForce,
+		MaxTorque: maxTorque,
+	}
+	if a != nil {
+		j.AnchorA = a.WorldToLocal(worldAnchor)
+	}
+	if b != nil {
+		j.AnchorB = b.WorldToLocal(worldAnchor)
+	}
+	return j
+}
+
+func (j *FrictionJoint) jointBodyPair() (*RigidBody, *RigidBody) { return j.A, j.B }
+func (j *FrictionJoint) collideConnected() bool                  { return j.CollideConnected }
+func (j *FrictionJoint) checkBreak() (JointBreakEvent, bool) {
+	return j.evalBreak(j, j.A, j.B, j.BreakForce, j.BreakTorque)
+}
+
+func (j *FrictionJoint) preStep(dt float64) {
+	j.active = false
+	j.linMassValid = false
+	j.dt = dt
+	j.rAx, j.rAy = 0, 0
+	j.rBx, j.rBy = 0, 0
+	j.m11, j.m12, j.m22 = 0, 0, 0
+	j.angMass = 0
+	j.linImpulseX, j.linImpulseY = 0, 0
+	j.angImpulse = 0
+	if j.A == nil || j.B == nil || (j.A.fixed() && j.B.fixed()) || dt <= 0 {
+		return
+	}
+	if j.MaxForce <= 0 && j.MaxTorque <= 0 {
+		return
+	}
+
+	pA := j.A.LocalToWorld(j.AnchorA)
+	pB := j.B.LocalToWorld(j.AnchorB)
+	j.rAx = float64(pA.X) - float64(j.A.X)
+	j.rAy = float64(pA.Y) - float64(j.A.Y)
+	j.rBx = float64(pB.X) - float64(j.B.X)
+	j.rBy = float64(pB.Y) - float64(j.B.Y)
+
+	j.m11, j.m12, j.m22, j.linMassValid = revoluteEffMass(j.A, j.B, j.rAx, j.rAy, j.rBx, j.rBy)
+
+	invISum := float64(j.A.InvInertia) + float64(j.B.InvInertia)
+	if invISum > 1e-12 {
+		j.angMass = 1.0 / invISum
+	}
+
+	j.active = (j.MaxForce > 0 && j.linMassValid) || (j.MaxTorque > 0 && j.angMass > 0)
+}
+
+func (j *FrictionJoint) solveVelocity() {
+	if !j.active {
+		return
+	}
+
+	// 1. Bounded angular dry friction.
+	if j.MaxTorque > 0 && j.angMass > 0 {
+		wRel := float64(j.B.AngularVel) - float64(j.A.AngularVel)
+		dLambda := float64(-wRel * j.angMass)
+		maxImp := float64(j.MaxTorque) * j.dt
+		oldImp := j.angImpulse
+		j.angImpulse = clamp64(oldImp+dLambda, -maxImp, maxImp)
+		applied := j.angImpulse - oldImp
+		if applied != 0 {
+			applyAngularImpulse2D(j.A, j.B, applied)
+			j.addAngularImpulse(applied)
+		}
+	}
+
+	// 2. Bounded 2D linear dry friction at anchors.
+	if j.MaxForce > 0 && j.linMassValid {
+		vAx := float64(j.A.VX) - float64(float64(j.A.AngularVel)*j.rAy)
+		vAy := float64(j.A.VY) + float64(float64(j.A.AngularVel)*j.rAx)
+		vBx := float64(j.B.VX) - float64(float64(j.B.AngularVel)*j.rBy)
+		vBy := float64(j.B.VY) + float64(float64(j.B.AngularVel)*j.rBx)
+
+		dvx := vBx - vAx
+		dvy := vBy - vAy
+		dPx := -(float64(j.m11*dvx) + float64(j.m12*dvy))
+		dPy := -(float64(j.m12*dvx) + float64(j.m22*dvy))
+
+		oldX, oldY := j.linImpulseX, j.linImpulseY
+		j.linImpulseX += dPx
+		j.linImpulseY += dPy
+
+		maxImp := float64(j.MaxForce) * j.dt
+		if impLen := detmath.Hypot(j.linImpulseX, j.linImpulseY); impLen > maxImp && impLen > 0 {
+			scale := maxImp / impLen
+			j.linImpulseX *= scale
+			j.linImpulseY *= scale
+		}
+
+		appliedX := j.linImpulseX - oldX
+		appliedY := j.linImpulseY - oldY
+		if appliedX != 0 || appliedY != 0 {
+			j.A.applyImpulseRaw(-appliedX, -appliedY, j.rAx, j.rAy)
+			j.B.applyImpulseRaw(appliedX, appliedY, j.rBx, j.rBy)
+			j.addLinearImpulse(appliedX, appliedY)
+		}
+	}
+}
+
+func (j *FrictionJoint) solvePosition() {}
+
+// PulleyJoint connects local anchors on bodies A and B to two fixed world-space
+// ground anchors via a rope of constant weighted total length:
+//
+//	lengthA + Ratio * lengthB == Constant
+//
+// Ratio > 0 models block-and-tackle mechanical advantage: under uniform gravity,
+// counterweighted masses balance when mB == Ratio * mA.
+type PulleyJoint struct {
+	A, B             *RigidBody
+	GroundAnchorA    core.Point // fixed world-space pulley anchor for body A
+	GroundAnchorB    core.Point // fixed world-space pulley anchor for body B
+	LocalAnchorA     core.Point // rope attachment in A's local space
+	LocalAnchorB     core.Point // rope attachment in B's local space
+	LengthA          float32    // initial rope segment length for body A
+	LengthB          float32    // initial rope segment length for body B
+	Ratio            float32    // pulley ratio (> 0; 0 defaults to 1)
+	Constant         float32    // target sum LengthA + Ratio*LengthB (auto-initialized when <= 0)
+	BreakForce       float32    // max reaction force before breaking (<= 0 disables)
+	BreakTorque      float32    // max reaction torque before breaking (<= 0 disables)
+	CollideConnected bool
+
+	jointReaction
+	initialized bool
+	active      bool
+	dt          float64
+	uAx, uAy    float64
+	uBx, uBy    float64
+	rAx, rAy    float64
+	rBx, rBy    float64
+	ratio       float64
+	effMass     float64
+	accImpulse  float64
+}
+
+// NewPulleyJoint creates a PulleyJoint attaching bodies a and b at worldAnchorA
+// and worldAnchorB to fixed world ground anchors groundAnchorA and groundAnchorB
+// with mechanical advantage ratio (defaulting to 1 if <= 0).
+func NewPulleyJoint(a, b *RigidBody, groundAnchorA, groundAnchorB, worldAnchorA, worldAnchorB core.Point, ratio float32) *PulleyJoint {
+	if !(ratio > 0) {
+		ratio = 1
+	}
+	j := &PulleyJoint{
+		A:             a,
+		B:             b,
+		GroundAnchorA: groundAnchorA,
+		GroundAnchorB: groundAnchorB,
+		Ratio:         ratio,
+	}
+	if a != nil {
+		j.LocalAnchorA = a.WorldToLocal(worldAnchorA)
+		j.LengthA = float32(detmath.Hypot(float64(worldAnchorA.X)-float64(groundAnchorA.X), float64(worldAnchorA.Y)-float64(groundAnchorA.Y)))
+	}
+	if b != nil {
+		j.LocalAnchorB = b.WorldToLocal(worldAnchorB)
+		j.LengthB = float32(detmath.Hypot(float64(worldAnchorB.X)-float64(groundAnchorB.X), float64(worldAnchorB.Y)-float64(groundAnchorB.Y)))
+	}
+	j.Constant = float32(float64(j.LengthA) + float64(float64(ratio)*float64(j.LengthB)))
+	j.initialized = true
+	return j
+}
+
+func (j *PulleyJoint) jointBodyPair() (*RigidBody, *RigidBody) { return j.A, j.B }
+func (j *PulleyJoint) collideConnected() bool                  { return j.CollideConnected }
+func (j *PulleyJoint) checkBreak() (JointBreakEvent, bool) {
+	return j.evalBreak(j, j.A, j.B, j.BreakForce, j.BreakTorque)
+}
+
+// CurrentLengthA returns the current distance from GroundAnchorA to A's world anchor.
+func (j *PulleyJoint) CurrentLengthA() float32 {
+	if j.A == nil {
+		return 0
+	}
+	pA := j.A.LocalToWorld(j.LocalAnchorA)
+	return float32(detmath.Hypot(float64(pA.X)-float64(j.GroundAnchorA.X), float64(pA.Y)-float64(j.GroundAnchorA.Y)))
+}
+
+// CurrentLengthB returns the current distance from GroundAnchorB to B's world anchor.
+func (j *PulleyJoint) CurrentLengthB() float32 {
+	if j.B == nil {
+		return 0
+	}
+	pB := j.B.LocalToWorld(j.LocalAnchorB)
+	return float32(detmath.Hypot(float64(pB.X)-float64(j.GroundAnchorB.X), float64(pB.Y)-float64(j.GroundAnchorB.Y)))
+}
+
+func (j *PulleyJoint) effectiveRatio() float64 {
+	if !(j.Ratio > 0) || !isFinite32(j.Ratio) {
+		return 1
+	}
+	return float64(j.Ratio)
+}
+
+func pulleyGeometry(j *PulleyJoint) (lenA, lenB, uAx, uAy, uBx, uBy, rAx, rAy, rBx, rBy, k float64) {
+	pA := j.A.LocalToWorld(j.LocalAnchorA)
+	pB := j.B.LocalToWorld(j.LocalAnchorB)
+	dAx := float64(pA.X) - float64(j.GroundAnchorA.X)
+	dAy := float64(pA.Y) - float64(j.GroundAnchorA.Y)
+	dBx := float64(pB.X) - float64(j.GroundAnchorB.X)
+	dBy := float64(pB.Y) - float64(j.GroundAnchorB.Y)
+
+	lenA = detmath.Hypot(dAx, dAy)
+	lenB = detmath.Hypot(dBx, dBy)
+	if lenA > 1e-6 {
+		uAx, uAy = dAx/lenA, dAy/lenA
+	}
+	if lenB > 1e-6 {
+		uBx, uBy = dBx/lenB, dBy/lenB
+	}
+
+	rAx = float64(pA.X) - float64(j.A.X)
+	rAy = float64(pA.Y) - float64(j.A.Y)
+	rBx = float64(pB.X) - float64(j.B.X)
+	rBy = float64(pB.Y) - float64(j.B.Y)
+
+	ruA := float64(rAx*uAy) - float64(rAy*uAx)
+	ruB := float64(rBx*uBy) - float64(rBy*uBx)
+	uASq := float64(uAx*uAx) + float64(uAy*uAy)
+	uBSq := float64(uBx*uBx) + float64(uBy*uBy)
+
+	ratio := j.effectiveRatio()
+	mA := float64(float64(j.A.InvMass)*uASq) + float64(float64(float64(j.A.InvInertia)*ruA)*ruA)
+	mB := float64(float64(j.B.InvMass)*uBSq) + float64(float64(float64(j.B.InvInertia)*ruB)*ruB)
+	k = mA + float64(float64(ratio*ratio)*mB)
+	return lenA, lenB, uAx, uAy, uBx, uBy, rAx, rAy, rBx, rBy, k
+}
+
+func (j *PulleyJoint) preStep(dt float64) {
+	j.active = false
+	j.dt = dt
+	j.uAx, j.uAy = 0, 0
+	j.uBx, j.uBy = 0, 0
+	j.rAx, j.rAy = 0, 0
+	j.rBx, j.rBy = 0, 0
+	j.ratio = j.effectiveRatio()
+	j.effMass = 0
+	j.accImpulse = 0
+	if j.A == nil || j.B == nil || (j.A.fixed() && j.B.fixed()) || dt <= 0 {
+		return
+	}
+
+	lenA, lenB, uAx, uAy, uBx, uBy, rAx, rAy, rBx, rBy, k := pulleyGeometry(j)
+	if !j.initialized {
+		if j.LengthA <= 0 {
+			j.LengthA = float32(lenA)
+		}
+		if j.LengthB <= 0 {
+			j.LengthB = float32(lenB)
+		}
+		if j.Constant <= 0 {
+			j.Constant = float32(float64(j.LengthA) + float64(j.ratio*float64(j.LengthB)))
+		}
+		j.initialized = true
+	}
+	if k <= 1e-12 {
+		return
+	}
+	j.uAx, j.uAy = uAx, uAy
+	j.uBx, j.uBy = uBx, uBy
+	j.rAx, j.rAy = rAx, rAy
+	j.rBx, j.rBy = rBx, rBy
+	j.effMass = 1.0 / k
+	j.active = true
+}
+
+func (j *PulleyJoint) solveVelocity() {
+	j.solveVelocitySubstep(false)
+}
+
+func (j *PulleyJoint) solveVelocitySubstep(_ bool) {
+	if !j.active {
+		return
+	}
+	vAx := float64(j.A.VX) - float64(float64(j.A.AngularVel)*j.rAy)
+	vAy := float64(j.A.VY) + float64(float64(j.A.AngularVel)*j.rAx)
+	vBx := float64(j.B.VX) - float64(float64(j.B.AngularVel)*j.rBy)
+	vBy := float64(j.B.VY) + float64(float64(j.B.AngularVel)*j.rBx)
+
+	cDotA := float64(j.uAx*vAx) + float64(j.uAy*vAy)
+	cDotB := float64(j.uBx*vBx) + float64(j.uBy*vBy)
+	cDot := cDotA + float64(j.ratio*cDotB)
+
+	dLambda := float64(-cDot * j.effMass)
+	if dLambda == 0 {
+		return
+	}
+	j.accImpulse += dLambda
+
+	pAx, pAy := float64(dLambda*j.uAx), float64(dLambda*j.uAy)
+	impB := float64(j.ratio * dLambda)
+	pBx, pBy := float64(impB*j.uBx), float64(impB*j.uBy)
+
+	j.A.applyImpulseRaw(pAx, pAy, j.rAx, j.rAy)
+	j.B.applyImpulseRaw(pBx, pBy, j.rBx, j.rBy)
+	j.addLinearImpulse(pBx, pBy)
+}
+
+func (j *PulleyJoint) solvePushOut(deltas []rigidBodyDelta, _ bool) {
+	if !j.active || j.dt <= 0 {
+		return
+	}
+	lenA, lenB, uAx, uAy, uBx, uBy, rAx, rAy, rBx, rBy, k := pulleyGeometry(j)
+	if k <= 1e-12 {
+		return
+	}
+	err := (lenA + float64(j.ratio*lenB)) - float64(j.Constant)
+	if math.Abs(err) <= 1e-6 {
+		return
+	}
+	pvAx, pvAy, pavA := bodyPushVel2D(j.A, deltas)
+	pvBx, pvBy, pavB := bodyPushVel2D(j.B, deltas)
+	vAx := pvAx - float64(pavA*rAy)
+	vAy := pvAy + float64(pavA*rAx)
+	vBx := pvBx - float64(pavB*rBy)
+	vBy := pvBy + float64(pavB*rBx)
+
+	cDot := (float64(uAx*vAx) + float64(uAy*vAy)) + float64(j.ratio*(float64(uBx*vBx)+float64(uBy*vBy)))
+	bias := clamp64(float64(err*(jointPushBiasFraction/j.dt)), -jointMaxPushSpeed, jointMaxPushSpeed)
+	dLambda := -(cDot + bias) / k
+	if dLambda == 0 {
+		return
+	}
+	pAx, pAy := float64(dLambda*uAx), float64(dLambda*uAy)
+	impB := float64(j.ratio * dLambda)
+	pBx, pBy := float64(impB*uBx), float64(impB*uBy)
+	applyPushImpulse2D(j.A, deltas, pAx, pAy, rAx, rAy)
+	applyPushImpulse2D(j.B, deltas, pBx, pBy, rBx, rBy)
+}
+
+func (j *PulleyJoint) solveRelax(_ bool) {
+	if !j.active {
+		return
+	}
+	j.solveVelocitySubstep(false)
+}
+
+func (j *PulleyJoint) solvePosition() {
+	if !j.active {
+		return
+	}
+	lenA, lenB, uAx, uAy, uBx, uBy, rAx, rAy, rBx, rBy, k := pulleyGeometry(j)
+	if k <= 1e-12 {
+		return
+	}
+	err := (lenA + float64(j.ratio*lenB)) - float64(j.Constant)
+	if math.Abs(err) <= 1e-6 {
+		return
+	}
+	lam := -err / k
+	pAx, pAy := float64(lam*uAx), float64(lam*uAy)
+	impB := float64(j.ratio * lam)
+	pBx, pBy := float64(impB*uBx), float64(impB*uBy)
+
+	if !j.A.Static {
+		j.A.X = float32(float64(j.A.X) + float64(pAx*float64(j.A.InvMass)))
+		j.A.Y = float32(float64(j.A.Y) + float64(pAy*float64(j.A.InvMass)))
+		crossA := float64(rAx*pAy) - float64(rAy*pAx)
+		j.A.Angle = float32(float64(j.A.Angle) + float64(crossA*float64(j.A.InvInertia)))
+	}
+	if !j.B.Static {
+		j.B.X = float32(float64(j.B.X) + float64(pBx*float64(j.B.InvMass)))
+		j.B.Y = float32(float64(j.B.Y) + float64(pBy*float64(j.B.InvMass)))
+		crossB := float64(rBx*pBy) - float64(rBy*pBx)
+		j.B.Angle = float32(float64(j.B.Angle) + float64(crossB*float64(j.B.InvInertia)))
+	}
+}
+
+type gearTerm struct {
+	body *RigidBody
+	jvx  float64
+	jvy  float64
+	jw   float64
+}
+
+// GearJoint couples two RevoluteJoint or PrismaticJoint constraints by Ratio so
+// their coordinates satisfy:
+//
+//	coord1 + Ratio * coord2 == Constant
+//
+// where coord is JointAngle() for a RevoluteJoint and JointTranslation() for a
+// PrismaticJoint. Invalid, missing, broken, removed, self-referential, or
+// static-only sub-joints cleanly deactivate the gear constraint.
+type GearJoint struct {
+	Joint1           Joint   // first coupled joint (*RevoluteJoint or *PrismaticJoint)
+	Joint2           Joint   // second coupled joint (*RevoluteJoint or *PrismaticJoint)
+	Ratio            float32 // gear ratio coupling Joint1 and Joint2
+	Constant         float32 // target sum coord1 + Ratio*coord2 (auto-initialized when not set)
+	BreakForce       float32 // max reaction force before breaking (<= 0 disables)
+	BreakTorque      float32 // max reaction torque before breaking (<= 0 disables)
+	CollideConnected bool
+
+	jointReaction
+	initialized bool
+	active      bool
+	dt          float64
+	effMass     float64
+	accImpulse  float64
+
+	// Per-substep scratch rebuilt in preStep (never serialized across steps).
+	terms        [4]gearTerm
+	termCount    int
+	bothRevolute bool
+	hasLinRxn    bool
+	linRxnX      float64
+	linRxnY      float64
+	hasAngRxn    bool
+	angRxnScale  float64
+}
+
+// NewGearJoint creates a GearJoint coupling joint1 and joint2 (each a
+// *RevoluteJoint or *PrismaticJoint) by ratio, initializing Constant to the
+// current sum coord1 + ratio*coord2 when both sub-joints are valid.
+func NewGearJoint(joint1, joint2 Joint, ratio float32) *GearJoint {
+	j := &GearJoint{
+		Joint1: joint1,
+		Joint2: joint2,
+		Ratio:  ratio,
+	}
+	if coord1, _, _, ok1 := gearSubJointCoord(joint1); ok1 {
+		if coord2, _, _, ok2 := gearSubJointCoord(joint2); ok2 && isFinite32(ratio) {
+			j.Constant = float32(coord1 + float64(float64(ratio)*coord2))
+			j.initialized = true
+		}
+	}
+	return j
+}
+
+func gearSubJointCoord(sub Joint) (coord float64, a, b *RigidBody, ok bool) {
+	switch s := sub.(type) {
+	case *RevoluteJoint:
+		if s == nil || s.Broken() || s.A == nil || s.B == nil || (s.A.Static && s.B.Static) {
+			return 0, nil, nil, false
+		}
+		return (float64(s.B.Angle) - float64(s.A.Angle)) - float64(s.ReferenceAngle), s.A, s.B, true
+	case *PrismaticJoint:
+		if s == nil || s.Broken() || s.A == nil || s.B == nil || (s.A.Static && s.B.Static) {
+			return 0, nil, nil, false
+		}
+		pA := s.A.LocalToWorld(s.AnchorA)
+		pB := s.B.LocalToWorld(s.AnchorB)
+		ax, ay := bodyWorldDir(s.A, s.LocalAxisA, 1, 0)
+		dx := float64(pB.X) - float64(pA.X)
+		dy := float64(pB.Y) - float64(pA.Y)
+		return float64(dx*ax) + float64(dy*ay), s.A, s.B, true
+	default:
+		return 0, nil, nil, false
+	}
+}
+
+func gearSubJointBodies(sub Joint) (a, b *RigidBody, ok bool) {
+	switch s := sub.(type) {
+	case *RevoluteJoint:
+		if s == nil || s.Broken() || s.A == nil || s.B == nil || (s.A.Static && s.B.Static) {
+			return nil, nil, false
+		}
+		return s.A, s.B, true
+	case *PrismaticJoint:
+		if s == nil || s.Broken() || s.A == nil || s.B == nil || (s.A.Static && s.B.Static) {
+			return nil, nil, false
+		}
+		return s.A, s.B, true
+	default:
+		return nil, nil, false
+	}
+}
+
+func gearPrimaryBody(a, b *RigidBody) *RigidBody {
+	if b != nil && !b.fixed() {
+		return b
+	}
+	if a != nil && !a.fixed() {
+		return a
+	}
+	return b
+}
+
+func (j *GearJoint) jointBodyPair() (*RigidBody, *RigidBody) {
+	if j.Joint1 == nil || j.Joint2 == nil || j.Joint1 == j.Joint2 {
+		return nil, nil
+	}
+	a1, b1, ok1 := gearSubJointBodies(j.Joint1)
+	a2, b2, ok2 := gearSubJointBodies(j.Joint2)
+	if !ok1 || !ok2 {
+		return nil, nil
+	}
+	return gearPrimaryBody(a1, b1), gearPrimaryBody(a2, b2)
+}
+
+func (j *GearJoint) jointBodiesList(buf *[4]*RigidBody) int {
+	if j.Joint1 == nil || j.Joint2 == nil || j.Joint1 == j.Joint2 {
+		return 0
+	}
+	a1, b1, ok1 := gearSubJointBodies(j.Joint1)
+	a2, b2, ok2 := gearSubJointBodies(j.Joint2)
+	if !ok1 || !ok2 {
+		return 0
+	}
+	n := 0
+	addUnique := func(b *RigidBody) {
+		if b == nil {
+			return
+		}
+		for i := range n {
+			if buf[i] == b {
+				return
+			}
+		}
+		buf[n] = b
+		n++
+	}
+	addUnique(a1)
+	addUnique(b1)
+	addUnique(a2)
+	addUnique(b2)
+	return n
+}
+
+func (j *GearJoint) collideConnected() bool { return j.CollideConnected }
+func (j *GearJoint) checkBreak() (JointBreakEvent, bool) {
+	a, b := j.jointBodyPair()
+	return j.evalBreak(j, a, b, j.BreakForce, j.BreakTorque)
+}
+
+func addGearTerm(terms *[4]gearTerm, count *int, b *RigidBody, jvx, jvy, jw float64) {
+	if b == nil {
+		return
+	}
+	for i := range *count {
+		if terms[i].body == b {
+			terms[i].jvx += jvx
+			terms[i].jvy += jvy
+			terms[i].jw += jw
+			return
+		}
+	}
+	terms[*count] = gearTerm{body: b, jvx: jvx, jvy: jvy, jw: jw}
+	*count++
+}
+
+func addGearSubJointJacobian(terms *[4]gearTerm, count *int, sub Joint, scale float64) (coord float64, isRev bool, ax, ay float64, ok bool) {
+	switch s := sub.(type) {
+	case *RevoluteJoint:
+		if s == nil || s.Broken() || s.A == nil || s.B == nil || (s.A.Static && s.B.Static) {
+			return 0, false, 0, 0, false
+		}
+		coord = (float64(s.B.Angle) - float64(s.A.Angle)) - float64(s.ReferenceAngle)
+		addGearTerm(terms, count, s.A, 0, 0, -scale)
+		addGearTerm(terms, count, s.B, 0, 0, scale)
+		return coord, true, 0, 0, true
+	case *PrismaticJoint:
+		if s == nil || s.Broken() || s.A == nil || s.B == nil || (s.A.Static && s.B.Static) {
+			return 0, false, 0, 0, false
+		}
+		pA := s.A.LocalToWorld(s.AnchorA)
+		pB := s.B.LocalToWorld(s.AnchorB)
+		ax, ay = bodyWorldDir(s.A, s.LocalAxisA, 1, 0)
+		rAx := float64(pA.X) - float64(s.A.X)
+		rAy := float64(pA.Y) - float64(s.A.Y)
+		rBx := float64(pB.X) - float64(s.B.X)
+		rBy := float64(pB.Y) - float64(s.B.Y)
+		dx := float64(pB.X) - float64(pA.X)
+		dy := float64(pB.Y) - float64(pA.Y)
+		coord = float64(dx*ax) + float64(dy*ay)
+		a1 := float64((rAx+dx)*ay) - float64((rAy+dy)*ax)
+		a2 := float64(rBx*ay) - float64(rBy*ax)
+		sax := float64(scale * ax)
+		say := float64(scale * ay)
+		addGearTerm(terms, count, s.A, -sax, -say, -float64(scale*a1))
+		addGearTerm(terms, count, s.B, sax, say, float64(scale*a2))
+		return coord, false, ax, ay, true
+	default:
+		return 0, false, 0, 0, false
+	}
+}
+
+func (j *GearJoint) buildJacobian() (terms [4]gearTerm, count int, coord1, coord2, k float64, rev1, rev2 bool, ax1, ay1, ax2, ay2 float64, ok bool) {
+	if j.Joint1 == nil || j.Joint2 == nil || j.Joint1 == j.Joint2 || !isFinite32(j.Ratio) {
+		return terms, 0, 0, 0, 0, false, false, 0, 0, 0, 0, false
+	}
+	var ok1, ok2 bool
+	coord1, rev1, ax1, ay1, ok1 = addGearSubJointJacobian(&terms, &count, j.Joint1, 1.0)
+	if !ok1 {
+		return terms, 0, 0, 0, 0, false, false, 0, 0, 0, 0, false
+	}
+	coord2, rev2, ax2, ay2, ok2 = addGearSubJointJacobian(&terms, &count, j.Joint2, float64(j.Ratio))
+	if !ok2 {
+		return terms, 0, 0, 0, 0, false, false, 0, 0, 0, 0, false
+	}
+	for i := range count {
+		t := &terms[i]
+		if t.body.fixed() {
+			continue
+		}
+		invM := float64(t.body.InvMass)
+		invI := float64(t.body.InvInertia)
+		linSq := float64(t.jvx*t.jvx) + float64(t.jvy*t.jvy)
+		k += float64(invM*linSq) + float64(float64(invI*t.jw)*t.jw)
+	}
+	return terms, count, coord1, coord2, k, rev1, rev2, ax1, ay1, ax2, ay2, k > 1e-12
+}
+
+func (j *GearJoint) preStep(dt float64) {
+	j.active = false
+	j.dt = dt
+	j.effMass = 0
+	j.accImpulse = 0
+	j.termCount = 0
+	j.bothRevolute = false
+	j.hasLinRxn = false
+	j.linRxnX, j.linRxnY = 0, 0
+	j.hasAngRxn = false
+	j.angRxnScale = 0
+	if dt <= 0 {
+		return
+	}
+
+	terms, count, coord1, coord2, k, rev1, rev2, ax1, ay1, ax2, ay2, ok := j.buildJacobian()
+	if !ok {
+		return
+	}
+	ratio := float64(j.Ratio)
+	if !j.initialized {
+		if j.Constant == 0 {
+			j.Constant = float32(coord1 + float64(ratio*coord2))
+		}
+		j.initialized = true
+	}
+
+	j.terms = terms
+	j.termCount = count
+	j.bothRevolute = rev1 && rev2
+	if !rev2 {
+		j.hasLinRxn = true
+		j.linRxnX = float64(ratio * ax2)
+		j.linRxnY = float64(ratio * ay2)
+	} else if !rev1 {
+		j.hasLinRxn = true
+		j.linRxnX = ax1
+		j.linRxnY = ay1
+	}
+	if rev2 {
+		j.hasAngRxn = true
+		j.angRxnScale = ratio
+	} else if rev1 {
+		j.hasAngRxn = true
+		j.angRxnScale = 1.0
+	}
+	j.effMass = 1.0 / k
+	j.active = true
+}
+
+func (j *GearJoint) solveVelocity() {
+	j.solveVelocitySubstep(false)
+}
+
+func (j *GearJoint) solveVelocitySubstep(_ bool) {
+	if !j.active {
+		return
+	}
+	cDot := 0.0
+	for i := range j.termCount {
+		t := &j.terms[i]
+		cDot += float64(t.jvx*float64(t.body.VX)) +
+			float64(t.jvy*float64(t.body.VY)) +
+			float64(t.jw*float64(t.body.AngularVel))
+	}
+	dLambda := float64(-cDot * j.effMass)
+	if dLambda == 0 {
+		return
+	}
+	j.accImpulse += dLambda
+	for i := range j.termCount {
+		t := &j.terms[i]
+		if t.body.fixed() {
+			continue
+		}
+		invM := float64(t.body.InvMass)
+		invI := float64(t.body.InvInertia)
+		if t.jvx != 0 || t.jvy != 0 {
+			t.body.VX = float32(float64(t.body.VX) + float64(float64(dLambda*t.jvx)*invM))
+			t.body.VY = float32(float64(t.body.VY) + float64(float64(dLambda*t.jvy)*invM))
+		}
+		if t.jw != 0 {
+			t.body.AngularVel = float32(float64(t.body.AngularVel) + float64(float64(dLambda*t.jw)*invI))
+		}
+	}
+	if j.hasLinRxn {
+		j.addLinearImpulse(float64(dLambda*j.linRxnX), float64(dLambda*j.linRxnY))
+	}
+	if j.hasAngRxn {
+		j.addAngularImpulse(float64(dLambda * j.angRxnScale))
+	}
+}
+
+func (j *GearJoint) solvePushOut(deltas []rigidBodyDelta, _ bool) {
+	if !j.active || j.dt <= 0 {
+		return
+	}
+	terms, count, coord1, coord2, k, rev1, rev2, _, _, _, _, ok := j.buildJacobian()
+	if !ok {
+		return
+	}
+	err := (coord1 + float64(float64(j.Ratio)*coord2)) - float64(j.Constant)
+	if math.Abs(err) <= 1e-6 {
+		return
+	}
+	cDotPush := 0.0
+	for i := range count {
+		t := &terms[i]
+		pvx, pvy, pav := bodyPushVel2D(t.body, deltas)
+		cDotPush += float64(t.jvx*pvx) + float64(t.jvy*pvy) + float64(t.jw*pav)
+	}
+	maxSpeed := jointMaxPushSpeed
+	if rev1 && rev2 {
+		maxSpeed = jointMaxAngPushSpeed
+	}
+	bias := clamp64(float64(err*(jointPushBiasFraction/j.dt)), -maxSpeed, maxSpeed)
+	dLambda := -(cDotPush + bias) / k
+	if dLambda == 0 {
+		return
+	}
+	for i := range count {
+		t := &terms[i]
+		b := t.body
+		if b == nil || b.fixed() || b.sleeping || b.index < 0 || b.index >= len(deltas) {
+			continue
+		}
+		d := &deltas[b.index]
+		invM := float64(b.InvMass)
+		invI := float64(b.InvInertia)
+		if t.jvx != 0 || t.jvy != 0 {
+			d.pvx += float64(float64(dLambda*t.jvx) * invM)
+			d.pvy += float64(float64(dLambda*t.jvy) * invM)
+		}
+		if t.jw != 0 {
+			d.pav += float64(float64(dLambda*t.jw) * invI)
+		}
+	}
+}
+
+func (j *GearJoint) solveRelax(_ bool) {
+	if !j.active {
+		return
+	}
+	j.solveVelocitySubstep(false)
+}
+
+func (j *GearJoint) solvePosition() {
+	if !j.active {
+		return
+	}
+	terms, count, coord1, coord2, k, _, _, _, _, _, _, ok := j.buildJacobian()
+	if !ok {
+		return
+	}
+	err := (coord1 + float64(float64(j.Ratio)*coord2)) - float64(j.Constant)
+	if math.Abs(err) <= 1e-6 {
+		return
+	}
+	lam := -err / k
+	for i := range count {
+		t := &terms[i]
+		b := t.body
+		if b == nil || b.Static {
+			continue
+		}
+		invM := float64(b.InvMass)
+		invI := float64(b.InvInertia)
+		if t.jvx != 0 || t.jvy != 0 {
+			b.X = float32(float64(b.X) + float64(float64(lam*t.jvx)*invM))
+			b.Y = float32(float64(b.Y) + float64(float64(lam*t.jvy)*invM))
+		}
+		if t.jw != 0 {
+			b.Angle = float32(float64(b.Angle) + float64(float64(lam*t.jw)*invI))
+		}
+	}
+}
