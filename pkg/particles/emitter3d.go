@@ -730,10 +730,13 @@ type Shape3D struct {
 	// Scale scales spawn positions and shape outward directions before Rotation and Offset; zero means (1, 1, 1).
 	Scale math3d.Vec3
 
-	kind                 shape3DKind
-	radius               float32
-	angle                float32
-	coneLength           float32
+	kind       shape3DKind
+	radius     float32
+	angle      float32
+	coneLength float32
+	// innerRadius is a ring's inner radius, used only when hasInnerRadius is set; a ring without it emits on its circumference.
+	innerRadius          float32
+	hasInnerRadius       bool
 	width, height, depth float32
 	thickness            float32
 	hasThickness         bool
@@ -881,6 +884,11 @@ func (s Shape3D) ThicknessValue() float32 {
 	return s.thickness
 }
 
+// RingThick3D returns a 3D ring shape that emits particles uniformly over the annulus between inner and radius in the plane perpendicular to Direction: inner 0 fills a disc, and inner equal to radius emits on the circumference as [Ring3D] does. An inner radius at or above radius emits on the circumference, and a negative one is treated as 0; a definition file refuses both.
+func RingThick3D(radius, inner float32) Shape3D {
+	return Shape3D{kind: shape3DRing, radius: radius, innerRadius: inner, hasInnerRadius: true}
+}
+
 // String returns the canonical string name of the 3D shape kind.
 func (s Shape3D) String() string {
 	switch s.kind {
@@ -1018,8 +1026,10 @@ type Emitter3DConfig struct {
 	Rate                 float32
 	RateCurve            FloatCurve
 	RateCurveDuration    time.Duration
-	MaxParticles         int
-	Overflow             OverflowPolicy
+	// Bursts schedules automatic bursts of particles at elapsed emitter times during Step, as [Emitter.Bursts] does in 2D.
+	Bursts       []Burst
+	MaxParticles int
+	Overflow     OverflowPolicy
 	// MaxTotalParticles caps total live particles across this emitter and all nested sub-emitters (0 uses a safe default hierarchy budget).
 	MaxTotalParticles  int
 	LifetimeMin        time.Duration
@@ -1073,6 +1083,9 @@ func (c Emitter3DConfig) cloneWithDepth(depth int) Emitter3DConfig {
 	out.Shape = c.Shape.clone()
 	if len(c.RateCurve) > 0 {
 		out.RateCurve = append(FloatCurve(nil), c.RateCurve...)
+	}
+	if len(c.Bursts) > 0 {
+		out.Bursts = append([]Burst(nil), c.Bursts...)
 	}
 	if len(c.OrbitVelocity) > 0 {
 		out.OrbitVelocity = append(FloatCurve(nil), c.OrbitVelocity...)
@@ -1182,6 +1195,8 @@ type Emitter3D struct {
 	RateCurve FloatCurve
 	// RateCurveDuration is the elapsed duration over which RateCurve is evaluated; values after the end hold the last stop.
 	RateCurveDuration time.Duration
+	// Bursts schedules automatic bursts during Step: each fires Count particles (or a random count up to CountMax, with chance Probability) when the emitter's elapsed time reaches Time, and again every Interval for Cycles firings in all, respecting MaxParticles and Overflow. Clear and Reset restart the schedule, and while ReduceFlashes reports true the firings share the MaxReducedBurstsPerSecond limit with Burst. Advance fires none.
+	Bursts []Burst
 	// MaxParticles caps how many particles may be live at once, 256 when 0 or less.
 	MaxParticles int
 	// Overflow controls what happens when emission reaches MaxParticles (OverflowDrop by default, or OverflowKillOldest).
@@ -1310,9 +1325,10 @@ type Emitter3D struct {
 	emitAcc float64
 	simTime float32
 
-	// Simulated time and recent burst times for ReduceFlashes burst rate limiting.
+	// Simulated time, recent burst times for ReduceFlashes burst rate limiting, and how many times each scheduled burst has fired.
 	elapsed    time.Duration
 	burstTimes []time.Duration
+	burstFired []int64
 
 	// Reusable scratch buffers for zero-allocation depth sorting (4-pass LSB radix sort).
 	sortKeys  []uint32
@@ -1350,6 +1366,7 @@ func (e *Emitter3D) Config() Emitter3DConfig {
 		Rate:                 e.Rate,
 		RateCurve:            e.RateCurve,
 		RateCurveDuration:    e.RateCurveDuration,
+		Bursts:               e.Bursts,
 		MaxParticles:         e.MaxParticles,
 		Overflow:             e.Overflow,
 		MaxTotalParticles:    e.MaxTotalParticles,
@@ -1418,6 +1435,8 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 	e.Rate = c.Rate
 	e.RateCurve = c.RateCurve
 	e.RateCurveDuration = c.RateCurveDuration
+	e.Bursts = c.Bursts
+	e.burstFired = resizeBurstFired(e.burstFired, len(e.Bursts))
 	e.MaxParticles = c.MaxParticles
 	e.Overflow = c.Overflow
 	e.MaxTotalParticles = c.MaxTotalParticles
@@ -2249,6 +2268,78 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 	} else {
 		e.elapsed += dt
 	}
+	if emit && len(e.Bursts) > 0 {
+		e.fireScheduledBursts(budget, constCount)
+	}
+}
+
+// fireScheduledBursts emits the particles of every scheduled burst firing that has come due by the emitter's elapsed time, as [Emitter] does in 2D, within MaxParticles, Overflow and the hierarchy budget.
+func (e *Emitter3D) fireScheduledBursts(budget *subEmitterBudget, constCount int) {
+	e.burstFired = resizeBurstFired(e.burstFired, len(e.Bursts))
+	reduce := e.ReduceFlashes != nil && e.ReduceFlashes()
+	for i, b := range e.Bursts {
+		due := takeDueBurstFirings(b, e.elapsed, &e.burstFired[i])
+		if due == 0 || e.burstRoom(budget) <= 0 {
+			continue
+		}
+		prob := burstProbability(b)
+		hasProb := prob > 0 && prob < 1
+		hasRange := b.CountMax > b.Count
+		if !reduce && !hasProb && !hasRange {
+			e.emitScheduledBurst(burstSpawnCount(due, b.Count, e.maxParticles()), budget, constCount)
+			continue
+		}
+		for range min(due, maxBurstDueIters) {
+			if e.burstRoom(budget) <= 0 {
+				break
+			}
+			if hasProb {
+				e.initRNG()
+				if e.rng.Float32() >= prob {
+					continue
+				}
+			}
+			n := b.Count
+			if hasRange {
+				e.initRNG()
+				n = burstRangeCount(b, e.rng)
+			}
+			if n <= 0 {
+				continue
+			}
+			if reduce && !allowReducedBurst(&e.burstTimes, e.elapsed) {
+				break
+			}
+			e.emitScheduledBurst(n, budget, constCount)
+		}
+	}
+}
+
+// emitScheduledBurst emits up to n particles of a scheduled burst firing, evicting the oldest under OverflowKillOldest.
+func (e *Emitter3D) emitScheduledBurst(n int, budget *subEmitterBudget, constCount int) {
+	n = e.prepareEmitSlots(n, constCount, budget)
+	if n <= 0 {
+		return
+	}
+	e.sorted = false
+	e.emitBatchWithParams(n, math3d.Vec3{}, false, math3d.Vec3{}, budget, EmitParams3D{})
+}
+
+// burstRoom returns how many particles e may emit now under MaxParticles and Overflow and, for a capped hierarchy or a child emitter, the shared budget.
+func (e *Emitter3D) burstRoom(budget *subEmitterBudget) int {
+	capped := budget != nil && (e.MaxTotalParticles > 0 || e.subDepth > 0)
+	if e.Overflow == OverflowKillOldest {
+		room := e.maxParticles()
+		if capped {
+			room = min(room, e.count+max(0, budget.limit-budget.total))
+		}
+		return room
+	}
+	room := e.maxParticles() - e.count
+	if capped {
+		room = min(room, budget.limit-budget.total)
+	}
+	return room
 }
 
 func (e *Emitter3D) swapRemoveAt(i, last, constCount int) {
@@ -2730,6 +2821,7 @@ func (e *Emitter3D) Clear() {
 	e.emitAcc = 0
 	e.elapsed = 0
 	e.burstTimes = e.burstTimes[:0]
+	clear(e.burstFired)
 	e.sorted = false
 	for _, ch := range e.children {
 		if ch != nil {
@@ -4270,6 +4362,11 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 		phi := s.samplePhi(rng)
 		sinPhi, cosPhi := math.Sincos(phi)
 		r := float64(s.radius)
+		if inner := float64(s.innerRadius); s.hasInnerRadius && inner < r {
+			// Uniform over the annulus area: the squared radius is uniform between inner² and radius².
+			inner = max(inner, 0)
+			r = math.Sqrt(inner*inner + rng.Float64()*(r*r-inner*inner))
+		}
 		pos := combineBasis(side, dir, fwd, float32(r*cosPhi), 0, float32(r*sinPhi))
 		radial := combineBasis(side, dir, fwd, float32(cosPhi), 0, float32(sinPhi))
 		if useShapeNormal {

@@ -340,7 +340,7 @@ cd examples/fountain && go tool nsgo test -run '^$' -bench Scene5000 .
 
 ## 3D GPU 友好粒子
 
-`Emitter3D` 与 2D 发射器共享同一套核心模型（`Rate`、`RateCurve`/`RateCurveDuration`、`MaxParticles`、`Overflow`、`LifetimeMin`/`Max`、`SpeedMin`/`Max`、`SizeCurve`/`SizeCurveMax`、`AlphaCurve`/`AlphaCurveMax`、`RotationCurve`/`RotationCurveMax`、`ColorCurve`、`StartColor`、`SimulationSpace`、`Seed`、`Burst`、`Emit`、`Clear`、`Reset`），并扩展了 3D 发射形状、用于非方形公告板与非均匀网格粒子的分轴 `SizeScaleMin`/`SizeScaleMax`、3D 重力、线性阻力、散射角、多种公告板朝向模式、从远到近深度排序，以及面向 `gpu.View` 的紧凑实例化 GPU 上传管线。
+`Emitter3D` 与 2D 发射器共享同一套核心模型（`Rate`、`RateCurve`/`RateCurveDuration`、`MaxParticles`、`Overflow`、`LifetimeMin`/`Max`、`SpeedMin`/`Max`、`SizeCurve`/`SizeCurveMax`、`AlphaCurve`/`AlphaCurveMax`、`RotationCurve`/`RotationCurveMax`、`ColorCurve`、`StartColor`、`SimulationSpace`、`Seed`、`Burst`、`Emit`、定时 `Bursts`（YAML 键 `bursts`，两种模拟器都由 `Step` 触发）、`Clear`、`Reset`），并扩展了 3D 发射形状、用于非方形公告板与非均匀网格粒子的分轴 `SizeScaleMin`/`SizeScaleMax`、3D 重力、线性阻力、散射角、多种公告板朝向模式、从远到近深度排序，以及面向 `gpu.View` 的紧凑实例化 GPU 上传管线。
 
 ```go
 sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
@@ -380,6 +380,7 @@ sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
 | `Box(width, height, depth)` | 在以 `Position` 为中心的 `width × height × depth` 长方体内均匀分布；调用 `.EmitSurface()`（`emitFrom: surface`）按面积在六个面采样，或调用 `.Edges()`（`emitFrom: edges`）按边长在十二条棱采样。 |
 | `Cone(radius, angle)` | 支持底盘（`Base`，默认）、圆台体积（`Volume()`）与侧面（`EmitSurface()`），并可配置 `.Length(l)` 与 `(0, 2π]` 的 `.Arc(radians)`。 |
 | `Ring3D(radius)` | 在垂直于 `Direction`、半径为 `radius` 的圆周上均匀分布；支持 `.Arc(radians)`。 |
+| `RingThick3D(radius, inner)` | 在 `inner` 与 `radius` 之间的圆环面上均匀分布（YAML 键 `innerRadius`）；`inner` 为 0 时铺满圆盘；支持 `.Arc(radians)`。 |
 | `Points3D(points)` / `PointsWithNormals3D(points, normals)` | 从显式局部点集（及可选发射法线）中均匀选取出生位置。 |
 | `MeshSurface(surf)` / `EmitFromTriangles(pos, idx)` / `render3d.EmitFromMesh(mesh)` | 按三角形面积加权在网格表面均匀采样并沿外法线发射；空网格或退化网格安全回退到原点。 |
 

@@ -141,6 +141,13 @@
       "description": "RateCurveDuration is the elapsed duration over which rateCurve is evaluated as a Go duration string such as \"1s\".",
       "type": "string"
     },
+    "bursts": {
+      "description": "Bursts schedules automatic bursts of particles at elapsed emitter times during Step.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/BurstDoc"
+      }
+    },
     "maxParticles": {
       "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted; at most 100000 for CPU and 1000000 for simulation: gpu).",
       "type": "integer",
@@ -511,6 +518,45 @@
       },
       "additionalProperties": false
     },
+    "BurstDoc": {
+      "description": "BurstDoc describes one scheduled particle burst in YAML.",
+      "type": "object",
+      "properties": {
+        "time": {
+          "description": "Time is the elapsed emitter time when the first burst fires, as a Go duration string such as \"250ms\".",
+          "type": "string"
+        },
+        "count": {
+          "description": "Count is the minimum number of particles emitted on each firing (at most 100000).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "countMax": {
+          "description": "CountMax, when greater than count, picks a uniform random integer count in [count, countMax] inclusive on each firing (at most 100000).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "cycles": {
+          "description": "Cycles is how many times the burst fires (0 or 1 means once; negative repeats indefinitely every interval).",
+          "type": "integer",
+          "minimum": -9223372036854776000,
+          "maximum": 9223372036854776000
+        },
+        "interval": {
+          "description": "Interval is the delay between repeated firings as a Go duration string such as \"1s\".",
+          "type": "string"
+        },
+        "probability": {
+          "description": "Probability is the chance in (0, 1] that each firing emits particles (0 and 1 always fire; skipped firings still count toward cycles).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "Collider3DDoc": {
       "description": "Collider3DDoc describes one 3D particle collider in YAML.",
       "type": "object",
@@ -786,6 +832,13 @@
         "rateCurveDuration": {
           "description": "RateCurveDuration is the elapsed duration over which rateCurve is evaluated as a Go duration string such as \"1s\".",
           "type": "string"
+        },
+        "bursts": {
+          "description": "Bursts schedules automatic bursts of particles at elapsed emitter times during Step.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BurstDoc"
+          }
         },
         "maxParticles": {
           "description": "MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted; at most 100000 for CPU and 1000000 for simulation: gpu).",
@@ -1292,6 +1345,12 @@
         },
         "radius": {
           "description": "Radius is the radius in world units for sphere, hemisphere, ring and cone shapes.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "innerRadius": {
+          "description": "InnerRadius makes a ring shape emit over the annulus between innerRadius and radius (0 fills a disc); omitted, a ring emits on its circumference.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38

@@ -68,6 +68,7 @@ type GPUEmitter3D struct {
 	emitAcc    float64
 	elapsed    time.Duration
 	burstTimes []time.Duration
+	burstFired []int64
 
 	ops          []gpuSimOp
 	spawnBytes   []byte
@@ -667,7 +668,7 @@ func (g *GPUEmitter3D) SetTransform(position math3d.Vec3, rotation math3d.Quat) 
 // Update advances live particles by dt and emits new ones at Rate; it is [GPUEmitter3D.Step].
 func (g *GPUEmitter3D) Update(dt time.Duration) { g.Step(dt) }
 
-// Step queues a simulation step of dt and the particles emitted at Rate during it; the next [GPUEmitter3D.Simulate] runs them. Non-positive dt does nothing. Each queued step holds a small uniform buffer until Simulate records it, so call Simulate every frame the emitter steps, also while it is off screen and not drawn.
+// Step queues a simulation step of dt and the particles emitted at Rate and by scheduled Bursts during it; the next [GPUEmitter3D.Simulate] runs them. Non-positive dt does nothing. Each queued step holds a small uniform buffer until Simulate records it, so call Simulate every frame the emitter steps, also while it is off screen and not drawn.
 func (g *GPUEmitter3D) Step(dt time.Duration) { g.step(dt, true) }
 
 // Advance queues a simulation step of dt that emits nothing, so a stopped effect's particles age out.
@@ -709,6 +710,61 @@ func (g *GPUEmitter3D) step(dt time.Duration, emit bool) {
 	} else {
 		g.elapsed += dt
 	}
+	if emit && len(g.cfg.Bursts) > 0 {
+		g.fireScheduledBursts()
+	}
+}
+
+// fireScheduledBursts queues the particles of every scheduled burst firing that has come due by the emitter's elapsed time into the step just queued, drawing probability and count rolls from the spawner's PRNG in the same order [Emitter3D] does.
+func (g *GPUEmitter3D) fireScheduledBursts() {
+	g.burstFired = resizeBurstFired(g.burstFired, len(g.cfg.Bursts))
+	reduce := g.ReduceFlashes != nil && g.ReduceFlashes()
+	s := g.spawner
+	for i, b := range g.cfg.Bursts {
+		due := takeDueBurstFirings(b, g.elapsed, &g.burstFired[i])
+		if due == 0 || g.burstRoom() <= 0 {
+			continue
+		}
+		prob := burstProbability(b)
+		hasProb := prob > 0 && prob < 1
+		hasRange := b.CountMax > b.Count
+		if !reduce && !hasProb && !hasRange {
+			g.emitWithParams(burstSpawnCount(due, b.Count, g.burstRoom()), EmitParams3D{})
+			continue
+		}
+		for range min(due, maxBurstDueIters) {
+			room := g.burstRoom()
+			if room <= 0 {
+				break
+			}
+			if hasProb {
+				s.initRNG()
+				if s.rng.Float32() >= prob {
+					continue
+				}
+			}
+			n := b.Count
+			if hasRange {
+				s.initRNG()
+				n = burstRangeCount(b, s.rng)
+			}
+			if n <= 0 {
+				continue
+			}
+			if reduce && !allowReducedBurst(&g.burstTimes, g.elapsed) {
+				break
+			}
+			g.emitWithParams(min(n, room), EmitParams3D{})
+		}
+	}
+}
+
+// burstRoom returns how many particles g may emit now under MaxParticles and Overflow.
+func (g *GPUEmitter3D) burstRoom() int {
+	if g.cfg.Overflow == OverflowKillOldest {
+		return g.capacity
+	}
+	return len(g.free)
 }
 
 // Burst queues up to count new particles, respecting MaxParticles and Overflow, without stepping. While ReduceFlashes reports true, bursts are rate-limited to MaxReducedBurstsPerSecond per simulated second.
@@ -883,6 +939,7 @@ func (g *GPUEmitter3D) Clear() {
 	g.emitAcc = 0
 	g.elapsed = 0
 	g.burstTimes = g.burstTimes[:0]
+	clear(g.burstFired)
 	g.ops = g.ops[:0]
 	g.spawnBytes = g.spawnBytes[:0]
 	g.clearPending = true
