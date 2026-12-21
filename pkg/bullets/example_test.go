@@ -42,3 +42,42 @@ patterns:
 	fmt.Println(boss.Shots(), field.Len(), boss.Done())
 	// Output: 3 36 true
 }
+
+func ExampleFile_NewEmitter() {
+	file, err := bullets.Parse([]byte(`version: 1
+patterns:
+  - name: shell
+    kind: ring
+    count: 1
+    speed: 120
+    angle: 90
+    shots: 1
+    lifetime: 500ms
+    then:
+      pattern: burst
+  - name: burst
+    kind: ring
+    count: 8
+    speed: 60
+    shots: 1
+    lifetime: 1s
+`))
+	if err != nil {
+		panic(err)
+	}
+	field := bullets.NewField(nil, 16)
+	mortar, err := file.NewEmitter(field, "shell", 1)
+	if err != nil {
+		panic(err)
+	}
+	mortar.X, mortar.Y = 160, 20
+
+	// The shell flies down for its 500ms lifetime, then bursts into a ring of 8 where it ends.
+	for range 40 {
+		field.Update(time.Second / 60)
+		mortar.Update(time.Second / 60)
+	}
+	b := field.Bullets()[0]
+	fmt.Println(field.Len(), b.Pattern, b.Age)
+	// Output: 8 burst 166.66664ms
+}

@@ -1,0 +1,56 @@
+version: 1
+patterns:
+  - name: sprinkler
+    kind: ring
+    frame: orb
+    count: 3
+    speed: 120
+    spin: 2
+    sweep: 45
+    sweepPeriod: 2s
+    shots: 0
+    interval: 100ms
+    lifetime: 4s
+    radius: 3
+  - name: flower
+    kind: ring
+    frame: orb
+    count: 40
+    speed: 80
+    speedCurve: [1, 1.25, 1.5, 1.6, 1.5, 1.25, 1, 0.9]
+    shots: 1
+    lifetime: 5s
+    radius: 3
+  - name: shell
+    kind: aimed
+    frame: dart
+    count: 1
+    speed: 160
+    shots: 3
+    interval: 500ms
+    lifetime: 900ms
+    radius: 4
+    faceHeading: true
+    then:
+      pattern: burst
+  - name: burst
+    kind: ring
+    frame: orb
+    count: 12
+    speed: 90
+    angleJitter: 4
+    shots: 2
+    interval: 100ms
+    lifetime: 3s
+    radius: 2
+    then:
+      pattern: spark
+      after: 600ms
+  - name: spark
+    kind: aimed
+    count: 3
+    speed: 60
+    spread: 30
+    shots: 1
+    lifetime: 1s
+    radius: 1

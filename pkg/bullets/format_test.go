@@ -3,6 +3,7 @@ package bullets_test
 import (
 	"bytes"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestParseFixture(t *testing.T) {
 		Shots: 3, Delay: time.Second, Interval: 150 * time.Millisecond, Lifetime: 3 * time.Second,
 		Radius: 2.5, FaceHeading: true, Z: 2,
 	}
-	if *volley != want {
+	if !reflect.DeepEqual(*volley, want) {
 		t.Fatalf("volley = %+v, want %+v", *volley, want)
 	}
 	if _, ok := f.Pattern("missing"); ok {
