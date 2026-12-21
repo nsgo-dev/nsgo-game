@@ -180,12 +180,14 @@ func NavPolygonObstacle(verts []math3d.Vec3, minY, maxY float32) NavObstacle {
 }
 
 type basePoly3D struct {
-	xz    []vec2XZ
-	plane plane3D
-	minY  float32
-	maxY  float32
-	area  NavArea
-	flags NavFlags
+	xz     []vec2XZ
+	verts  []math3d.Vec3 // exact 3D corner vertices when detail != nil
+	plane  plane3D
+	detail *PolyDetail
+	minY   float32
+	maxY   float32
+	area   NavArea
+	flags  NavFlags
 }
 
 // NavTile is an independently baked 3D navigation tile covering a fixed XZ square region
@@ -299,13 +301,16 @@ func BakeNavTile(coord world3d.ChunkCoord, tileSize float32, origin math3d.Vec3,
 			continue
 		}
 		normal = normal.Norm()
+		reversed := false
 		if normal.Y < 0 {
 			reverseVec3(verts)
 			normal = normal.Neg()
+			reversed = true
 		}
 		if normal.Y < minNormalY || normal.Y < 1e-5 {
 			continue
 		}
+		detail := sanitizePolyDetail(verts, reversed, in.Detail)
 		pl := plane3D{
 			normal: normal,
 			planeD: -normal.Dot(verts[0]),
@@ -318,8 +323,52 @@ func BakeNavTile(coord world3d.ChunkCoord, tileSize float32, origin math3d.Vec3,
 		if len(cleaned) < 3 {
 			continue
 		}
-		clipped := clipPolyToBoxXZ(cleaned, minX, minZ, maxX, maxZ)
-		if len(clipped) < 3 {
+		insideTile := pMinX >= minX-tiledSplitEps3D && pMaxX <= maxX+tiledSplitEps3D &&
+			pMinZ >= minZ-tiledSplitEps3D && pMaxZ <= maxZ+tiledSplitEps3D
+		var clipped []vec2XZ
+		if insideTile {
+			clipped = cleaned
+		} else {
+			clipped = clipPolyToBoxXZ(cleaned, minX, minZ, maxX, maxZ)
+			if len(clipped) < 3 {
+				continue
+			}
+		}
+		flags := in.Flags
+		if flags == 0 {
+			flags = NavFlagWalk
+		}
+		if detail != nil {
+			var subVerts []math3d.Vec3
+			var subDetail *PolyDetail
+			var subPlane plane3D
+			var yMin, yMax float32
+			if insideTile && len(clipped) == len(verts) && polyXZMatchesVerts(clipped, verts) {
+				subVerts = verts
+				subDetail = detail
+				subPlane = pl
+				yMin, yMax = verts[0].Y, verts[0].Y
+				for _, v := range verts[1:] {
+					yMin = min(yMin, v.Y)
+					yMax = max(yMax, v.Y)
+				}
+				for _, dv := range detail.Vertices {
+					yMin = min(yMin, dv.Y)
+					yMax = max(yMax, dv.Y)
+				}
+			} else {
+				subVerts, subDetail, subPlane, yMin, yMax = clipDetailToConvexXZ(verts, pl, detail, clipped)
+			}
+			tile.base = append(tile.base, basePoly3D{
+				xz:     clipped,
+				verts:  subVerts,
+				plane:  subPlane,
+				detail: subDetail,
+				minY:   yMin,
+				maxY:   yMax,
+				area:   in.Area,
+				flags:  flags,
+			})
 			continue
 		}
 		yMin, yMax := float32(math.Inf(1)), float32(math.Inf(-1))
@@ -331,10 +380,6 @@ func BakeNavTile(coord world3d.ChunkCoord, tileSize float32, origin math3d.Vec3,
 			if y > yMax {
 				yMax = y
 			}
-		}
-		flags := in.Flags
-		if flags == 0 {
-			flags = NavFlagWalk
 		}
 		tile.base = append(tile.base, basePoly3D{
 			xz:    clipped,
@@ -938,34 +983,48 @@ func (tm *TiledNavMesh) installTile(coord world3d.ChunkCoord, tile *NavTile, kin
 	baseCopy := make([]basePoly3D, 0, len(tile.base))
 	for _, bp := range tile.base {
 		xz := bp.xz
+		pl := bp.plane
 		yMin, yMax := bp.minY, bp.maxY
+		var verts []math3d.Vec3
+		var detail *PolyDetail
 		if !sameBounds {
 			xz = clipPolyToBoxXZ(xz, minX, minZ, maxX, maxZ)
 			if len(xz) < 3 {
 				continue
 			}
-			yMin, yMax = float32(math.Inf(1)), float32(math.Inf(-1))
-			for _, p := range xz {
-				y := bp.plane.heightAt(p.x, p.z)
-				if y < yMin {
-					yMin = y
-				}
-				if y > yMax {
-					yMax = y
+			if bp.detail != nil && len(bp.detail.Triangles) > 0 {
+				verts, detail, pl, yMin, yMax = clipDetailToConvexXZ(bp.verts, bp.plane, bp.detail, xz)
+			} else {
+				yMin, yMax = float32(math.Inf(1)), float32(math.Inf(-1))
+				for _, p := range xz {
+					y := bp.plane.heightAt(p.x, p.z)
+					if y < yMin {
+						yMin = y
+					}
+					if y > yMax {
+						yMax = y
+					}
 				}
 			}
 		} else {
 			cp := make([]vec2XZ, len(xz))
 			copy(cp, xz)
 			xz = cp
+			if len(bp.verts) > 0 {
+				verts = make([]math3d.Vec3, len(bp.verts))
+				copy(verts, bp.verts)
+			}
+			detail = bp.detail.Clone()
 		}
 		baseCopy = append(baseCopy, basePoly3D{
-			xz:    xz,
-			plane: bp.plane,
-			minY:  yMin,
-			maxY:  yMax,
-			area:  bp.area,
-			flags: bp.flags,
+			xz:     xz,
+			verts:  verts,
+			plane:  pl,
+			detail: detail,
+			minY:   yMin,
+			maxY:   yMax,
+			area:   bp.area,
+			flags:  bp.flags,
 		})
 	}
 
@@ -1043,25 +1102,16 @@ func (tm *TiledNavMesh) rebuildSlot(slot *navTileSlot3D) {
 					}
 					outside, inside := carveConvexPolyXZ(p.xz, cutter)
 					if !entry.unboundedY && len(inside) >= 3 {
-						// Evaluate the actual Y span of the clipped overlap region on p.plane so
+						// Evaluate the actual Y span of the clipped overlap region on p's surface so
 						// floating obstacles above the low end of a sloped ramp do not carve it.
-						inMinY, inMaxY := float32(math.Inf(1)), float32(math.Inf(-1))
-						for _, iv := range inside {
-							y := p.plane.heightAt(iv.x, iv.z)
-							if y < inMinY {
-								inMinY = y
-							}
-							if y > inMaxY {
-								inMaxY = y
-							}
-						}
+						inMinY, inMaxY := detailOverlapYRange(p, inside)
 						if inMaxY < entry.minY-sharedEdgeEps || inMinY > entry.maxY+sharedEdgeEps {
 							next = append(next, p)
 							continue
 						}
 					}
 					for _, ov := range outside {
-						next = append(next, makeBasePoly3D(ov, p.plane, p.area, p.flags))
+						next = append(next, makeSubBasePoly3D(p, ov, p.area, p.flags))
 					}
 					if entry.obs.Mode == NavObstacleMark && len(inside) >= 3 {
 						area := p.area
@@ -1072,7 +1122,7 @@ func (tm *TiledNavMesh) rebuildSlot(slot *navTileSlot3D) {
 						if markFlags != 0 {
 							flags = markFlags
 						}
-						next = append(next, makeBasePoly3D(inside, p.plane, area, flags))
+						next = append(next, makeSubBasePoly3D(p, inside, area, flags))
 					}
 				}
 				working, next = next, working
@@ -1094,7 +1144,7 @@ func (tm *TiledNavMesh) rebuildSlot(slot *navTileSlot3D) {
 	slot.hasBounds = len(working) > 0
 	slot.bounds = math3d.AABBEmpty()
 	for i, wp := range working {
-		np := liftPolyTo3D(wp.xz, wp.plane, wp.area, wp.flags)
+		np := liftBasePolyTo3D(wp)
 		slot.polys[i] = np
 		slot.bounds = slot.bounds.Union(np.Bounds)
 	}
@@ -1119,7 +1169,7 @@ func (tm *TiledNavMesh) rebuildSlot(slot *navTileSlot3D) {
 			if !bi.Intersects(pj.Bounds) {
 				continue
 			}
-			l, r, ok := findSharedPortal(pi.Vertices, pj.Vertices)
+			l, r, ok := findSharedPortalPolys(pi, pj)
 			if !ok {
 				continue
 			}
@@ -1169,6 +1219,38 @@ func (tm *TiledNavMesh) rebuildSlot(slot *navTileSlot3D) {
 	tm.tileBVHDirty.Store(true)
 }
 
+func polyXZMatchesVerts(xz []vec2XZ, verts []math3d.Vec3) bool {
+	if len(xz) != len(verts) {
+		return false
+	}
+	const eps2 = float64(tiledVertEps3D) * float64(tiledVertEps3D)
+	for i := range xz {
+		dx := xz[i].x - float64(verts[i].X)
+		dz := xz[i].z - float64(verts[i].Z)
+		if dx*dx+dz*dz > eps2 {
+			return false
+		}
+	}
+	return true
+}
+
+func makeSubBasePoly3D(parent basePoly3D, xz []vec2XZ, area NavArea, flags NavFlags) basePoly3D {
+	if parent.detail == nil || len(parent.detail.Triangles) == 0 {
+		return makeBasePoly3D(xz, parent.plane, area, flags)
+	}
+	verts, detail, pl, yMin, yMax := clipDetailToConvexXZ(parent.verts, parent.plane, parent.detail, xz)
+	return basePoly3D{
+		xz:     xz,
+		verts:  verts,
+		plane:  pl,
+		detail: detail,
+		minY:   yMin,
+		maxY:   yMax,
+		area:   area,
+		flags:  flags,
+	}
+}
+
 func makeBasePoly3D(xz []vec2XZ, pl plane3D, area NavArea, flags NavFlags) basePoly3D {
 	yMin, yMax := float32(math.Inf(1)), float32(math.Inf(-1))
 	for _, p := range xz {
@@ -1211,7 +1293,8 @@ func mergeTilePolys3D(polys []basePoly3D) []basePoly3D {
 		merged = false
 		for i := 0; i < len(polys); i++ {
 			for j := i + 1; j < len(polys); j++ {
-				if polys[i].area != polys[j].area || polys[i].flags != polys[j].flags || !samePlane3D(polys[i].plane, polys[j].plane) {
+				if polys[i].detail != nil || polys[j].detail != nil ||
+					polys[i].area != polys[j].area || polys[i].flags != polys[j].flags || !samePlane3D(polys[i].plane, polys[j].plane) {
 					continue
 				}
 				if mv, ok := tryMergeConvexXZ(polys[i].xz, polys[j].xz); ok {
@@ -1270,7 +1353,10 @@ func (s *navTileSlot3D) removeLinksTo(targetSlot int32) {
 }
 
 func (tm *TiledNavMesh) linkNeighborsOf(slot *navTileSlot3D) {
-	pad := math3d.Vec3{X: sharedEdgeEps, Y: sharedEdgeEps, Z: sharedEdgeEps}
+	detailTol := min(float32(0.25), tm.verticalTol()*0.25)
+	if detailTol < sharedEdgeEps {
+		detailTol = sharedEdgeEps
+	}
 	for d, dir := range tileDir3D {
 		nc, ok := neighborCoord3D(slot.coord, dir)
 		if !ok {
@@ -1287,13 +1373,22 @@ func (tm *TiledNavMesh) linkNeighborsOf(slot *navTileSlot3D) {
 		}
 		for _, i := range myBorder {
 			pi := &slot.polys[i]
-			bi := math3d.AABB{Min: pi.Bounds.Min.Sub(pad), Max: pi.Bounds.Max.Add(pad)}
+			padY := float32(sharedEdgeEps)
+			if pi.Detail != nil {
+				padY = detailTol
+			}
 			for _, j := range nbBorder {
 				pj := &nb.polys[j]
+				yTol := padY
+				if pj.Detail != nil {
+					yTol = detailTol
+				}
+				pad := math3d.Vec3{X: sharedEdgeEps, Y: yTol, Z: sharedEdgeEps}
+				bi := math3d.AABB{Min: pi.Bounds.Min.Sub(pad), Max: pi.Bounds.Max.Add(pad)}
 				if !bi.Intersects(pj.Bounds) {
 					continue
 				}
-				l, r, ok := findSharedPortal(pi.Vertices, pj.Vertices)
+				l, r, ok := findSharedPortalPolysWithHeightTol(pi, pj, yTol)
 				if !ok {
 					continue
 				}
@@ -2369,11 +2464,19 @@ func nearestPolyInBVH3D(polys []NavPoly, nodes []navBVHNode3D, order []int32, p,
 		if useExtent && (math.Abs(float64(cp.X-p.X)) > float64(ext.X)+float64(eps) ||
 			math.Abs(float64(cp.Y-p.Y)) > float64(ext.Y)+float64(eps) ||
 			math.Abs(float64(cp.Z-p.Z)) > float64(ext.Z)+float64(eps)) {
-			clipped := clipPolyAABB3DAny(poly.Vertices, cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ, clipA[:0], clipB[:0])
-			if len(clipped) == 0 {
-				return
+			if poly.Detail != nil && len(poly.Detail.Triangles) > 0 {
+				var ok bool
+				cp, ok = closestPointOnDetailPolyInAABB(poly, pd, cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ)
+				if !ok {
+					return
+				}
+			} else {
+				clipped := clipPolyAABB3DAny(poly.Vertices, cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ, clipA[:0], clipB[:0])
+				if len(clipped) == 0 {
+					return
+				}
+				cp = toVec3f(closestPointOnConvex3Dd(clipped, poly, pd))
 			}
-			cp = toVec3f(closestPointOnConvex3Dd(clipped, poly, pd))
 		}
 		d2 := distSq3D(p, cp)
 		if d2 < bestDistSq || (d2 == bestDistSq && (bestIdx < 0 || idx < bestIdx)) {
@@ -3042,6 +3145,10 @@ func (tm *TiledNavMesh) findPathCore(q *TiledNavMeshQuery, pathDst []math3d.Vec3
 			if needFinalPath {
 				if start.ApproxEqual(endPt, 1e-5) {
 					outPath = append(pathDst[:0], start)
+				} else if slot.polys[loc.poly].Detail != nil {
+					outPath = append(pathDst[:0], start)
+					outPath = appendDetailSegmentCrossings(outPath, &slot.polys[loc.poly], start, endPt)
+					outPath = append(outPath, endPt)
 				} else {
 					outPath = append(pathDst[:0], start, endPt)
 				}
@@ -3054,6 +3161,10 @@ func (tm *TiledNavMesh) findPathCore(q *TiledNavMeshQuery, pathDst []math3d.Vec3
 			if needFinalPath {
 				if start.ApproxEqual(endPt, 1e-5) {
 					outPath = []math3d.Vec3{start}
+				} else if slot.polys[loc.poly].Detail != nil {
+					outPath = append([]math3d.Vec3(nil), start)
+					outPath = appendDetailSegmentCrossings(outPath, &slot.polys[loc.poly], start, endPt)
+					outPath = append(outPath, endPt)
 				} else {
 					outPath = []math3d.Vec3{start, endPt}
 				}
@@ -3707,6 +3818,11 @@ func smoothCorridorTiled3D(polys []*NavPoly, portals []tiledLink3D, start, goal 
 		if start.ApproxEqual(goal, 1e-4) {
 			return []math3d.Vec3{start}
 		}
+		if len(polys) > 0 && polys[0].Detail != nil {
+			out := append([]math3d.Vec3(nil), start)
+			out = appendDetailSegmentCrossings(out, polys[0], start, goal)
+			return append(out, goal)
+		}
 		return []math3d.Vec3{start, goal}
 	}
 	m := len(portals) + 2
@@ -3773,6 +3889,7 @@ func smoothCorridorTiled3D(polys []*NavPoly, portals []tiledLink3D, start, goal 
 	for c := 1; c < len(corners); c++ {
 		prev := corners[c-1]
 		next := corners[c]
+		segFrom := prev.pos
 		for j := prev.portalIdx + 1; j < next.portalIdx; j++ {
 			pA := polys[j-1]
 			pB := polys[j]
@@ -3782,9 +3899,20 @@ func smoothCorridorTiled3D(polys []*NavPoly, portals []tiledLink3D, start, goal 
 			link := portals[j-1]
 			s := intersectXZPortalParam(prev.pos, next.pos, link.left, link.right)
 			cross := link.left.Lerp(link.right, s)
+			if pA.Detail != nil || pB.Detail != nil {
+				cross.Y = pA.HeightAt(cross.X, cross.Z)
+			}
+			if pA.Detail != nil {
+				out = appendDetailSegmentCrossings(out, pA, segFrom, cross)
+			}
 			if !out[len(out)-1].ApproxEqual(cross, 1e-4) {
 				out = append(out, cross)
 			}
+			segFrom = cross
+		}
+		lastPolyIdx := next.portalIdx - 1
+		if lastPolyIdx >= 0 && lastPolyIdx < len(polys) && polys[lastPolyIdx].Detail != nil {
+			out = appendDetailSegmentCrossings(out, polys[lastPolyIdx], segFrom, next.pos)
 		}
 		if !out[len(out)-1].ApproxEqual(next.pos, 1e-4) {
 			out = append(out, next.pos)

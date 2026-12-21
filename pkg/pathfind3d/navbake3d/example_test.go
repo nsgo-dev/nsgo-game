@@ -86,7 +86,7 @@ meshes:
 	fmt.Println(ok, len(nav.Polys))
 	fmt.Printf("climbs to %.3f\n", path[len(path)-1].Y)
 	// Output:
-	// true 2
+	// true 1
 	// climbs to 0.875
 }
 

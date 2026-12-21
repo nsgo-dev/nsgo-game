@@ -139,6 +139,8 @@ func (g *Geometry) tileBounds(settings Settings, agent AgentType, coord world3d.
 	if hits == 0 {
 		return math3d.AABB{}, 0, nil
 	}
+	// Align minY to global ch steps so adjacent tiles share identical vertical voxel layers across borders.
+	minY = float32(math.Floor(float64(minY)/float64(ch)) * float64(ch))
 	if maxY-minY < ch {
 		maxY = minY + ch
 	}
@@ -154,19 +156,7 @@ func bakeTileInBounds(g *Geometry, settings Settings, agent AgentType, coord wor
 	if err != nil {
 		return nil, err
 	}
-	var inputs []pathfind3d.NavPolygonInput
-	for pi := range m.Polygons {
-		p := &m.Polygons[pi]
-		for _, tri := range p.Triangles {
-			v := m.TriangleVertices(p, tri)
-			inputs = append(inputs, pathfind3d.NavPolygonInput{
-				Vertices: []math3d.Vec3{v[0], v[1], v[2]},
-				Area:     pathfind3d.NavAreaDefault,
-				Flags:    pathfind3d.NavFlagWalk,
-			})
-		}
-	}
-	return pathfind3d.BakeNavTile(coord, tileSize, origin, inputs, math.Pi/2), nil
+	return pathfind3d.BakeNavTile(coord, tileSize, origin, m.polygonInputs(), math.Pi/2), nil
 }
 
 // bakeMesh runs the pipeline for one agent with validated, defaulted settings.

@@ -135,6 +135,27 @@ queue.Submit(search, 0, func(_ pathfind.PathRequestID, _ pathfind.SearchStatus) 
 
 Stepping `NavMeshSearch` across any positive per-step budget returns the exact same 3D surface path as `FindPathWithOptions`, and partial paths end at the closest reachable 3D point on the explored polygons.
 
+## Per-polygon detail height meshes (`PolyDetail`) and path post-processing
+
+Coarse convex `NavPoly`s can carry an optional Detour-style `PolyDetail` triangulation (`NavPolygonInput.Detail`) so A\* searches a compact convex polygon graph while `NavPoly.HeightAt`, `DetailHeightAt`, `NavMesh.GetPolyHeight`, `TiledNavMesh.GetPolyHeight`, `NearestPoint`, `Raycast`, `MoveAlongSurface`, `RandomPoint`, and path elevation projection evaluate the exact per-triangle surface height (including across `TiledNavMesh` tile clipping and dynamic obstacle carving):
+
+```go
+h, ok := nav.GetPolyHeight(polyIdx, pos.X, pos.Z)
+_, _ = h, ok
+
+res := nav.FindPathWithPostProcess(startPos, goalPos, pathfind3d.DefaultNavFilter(), pathfind.PathOptions{}, pathfind3d.PathPostProcessOptions{
+	Mode:            pathfind3d.PathPostProcessFunnel, // or PathPostProcessEdgeCentered
+	Clearance:       0.4,                              // inset boundary portal endpoints inward
+	CornerRadius:    0.8,                              // surface-projected arc rounding
+	CornerSegments:  4,
+	SimplifyEpsilon: 0.05,                             // surface-safe 3D RDP simplification
+})
+_ = res.Path
+```
+
+- **Detail height evaluation**: `DetailHeightAt(poly, x, z)` (and `GetPolyHeight` on `NavMesh` / `TiledNavMesh`) runs XZ barycentric triangle lookup with a closest-edge boundary fallback so points on polygon edges never fail; `navbake3d.Mesh.NavMesh`, `Mesh.TiledNavMesh`, and `BakeTile` emit coarse convex `NavPoly`s with attached `PolyDetail` meshes instead of exploding every detail triangle into a separate A\* node.
+- **3D path post-processing**: `FindPathWithPostProcess` and `FindPathWithPostProcessInto` (available on `NavMesh`, `NavMeshQuery`, `TiledNavMesh`, `TiledNavMeshQuery`, `NavMeshSet`, and `NavMeshSearch.ResultWithPostProcess`) support tight `PathPostProcessFunnel` (default), `PathPostProcessEdgeCentered`, wall-aware `Clearance` portal insetting (clamped so narrow doorways smoothly center), raycast-verified `CornerRadius` rounding (shrinking or falling back before any unwalkable void), and surface-safe 3D `SimplifyEpsilon` RDP simplification while preserving off-mesh links and exact detail-mesh Y elevation. Zero options preserve default funnel output verbatim.
+
 To bake the polygons from the level's geometry instead of writing them by hand, use [navbake3d](navbake3d.md): it rasterizes glTF models, terrain, `GridMap`s and physics colliders for each agent type and `Mesh.NavMesh` returns the `NavMesh`.
 
 ## 3D navigation agents (`NavAgent`, `NavAgentGroup`)
