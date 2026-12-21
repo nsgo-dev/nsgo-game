@@ -330,31 +330,29 @@ func (m *Mixer) HeadphoneMode() bool {
 	return m != nil && m.spatialMode == SpatialModeHRTF
 }
 
-func (m *Mixer) effectiveSpatialMode(listenerMode SpatialMode) SpatialMode {
+func (m *Mixer) effectiveSpatialModeFor(listenerMode SpatialMode, model PanningModel) SpatialMode {
 	if m == nil || m.Mono() {
 		return SpatialModeStereo
 	}
-	if m.spatialMode == SpatialModeHRTF || listenerMode == SpatialModeHRTF {
-		return SpatialModeHRTF
-	}
-	return SpatialModeStereo
+	return m.requestedSpatialModeFor(listenerMode, model)
 }
 
-// requestedSpatialMode reports whether HRTF is requested by either the mixer or listenerMode
-// (ignoring Mono so rtEngine keeps BinauralVoice active for click-free live HRTF <-> mono crossfades).
-func (m *Mixer) requestedSpatialMode(listenerMode SpatialMode) SpatialMode {
-	if m != nil && (m.spatialMode == SpatialModeHRTF || listenerMode == SpatialModeHRTF) {
+// requestedSpatialModeFor reports whether HRTF is requested by the mixer, listenerMode, or
+// per-source PanningModel (ignoring Mono so rtEngine keeps BinauralVoice active for click-free
+// live HRTF <-> mono crossfades).
+func (m *Mixer) requestedSpatialModeFor(listenerMode SpatialMode, model PanningModel) SpatialMode {
+	if m != nil && (m.spatialMode == SpatialModeHRTF || listenerMode == SpatialModeHRTF || model == PanningHRTF) {
 		return SpatialModeHRTF
 	}
 	return SpatialModeStereo
 }
 
 // effectiveListener3DFor returns a copy of l whose SpatialMode is SpatialModeHRTF only when HRTF
-// will actually process the voice (software output enabled, software-backed voice, HRTF requested,
-// and mono mode off). This prevents double-attenuating rear sounds under SetHeadphoneMode(true)
-// while preserving DefaultRearGain under Mono() or hardware output.
-func (m *Mixer) effectiveListener3DFor(l Listener3D, softwareVoice bool) Listener3D {
-	if m != nil && softwareVoice && m.rt != nil && m.effectiveSpatialMode(l.SpatialMode) == SpatialModeHRTF {
+// will actually process the voice (software output enabled, software-backed voice, HRTF requested
+// by mixer/listener/source, and mono mode off). This prevents double-attenuating rear sounds under
+// HRTF while preserving DefaultRearGain under Mono() or hardware output.
+func (m *Mixer) effectiveListener3DFor(l Listener3D, model PanningModel, softwareVoice bool) Listener3D {
+	if m != nil && softwareVoice && m.rt != nil && m.effectiveSpatialModeFor(l.SpatialMode, model) == SpatialModeHRTF {
 		l.SpatialMode = SpatialModeHRTF
 	} else {
 		l.SpatialMode = SpatialModeStereo
@@ -443,24 +441,24 @@ func (m *Mixer) apply() {
 		audio.SetMonoOutput(m.cx, mono)
 		m.monoOutputSent = mono
 	}
-	reqListenerMode := m.requestedSpatialMode(m.listener3D.SpatialMode)
 	for s := range m.sounds {
 		if s.prune() == 0 {
 			delete(m.sounds, s)
 			continue
 		}
 		g := m.gain(s.Group)
-		effL := m.effectiveListener3DFor(m.listener3D, s.isSoftware())
+		sw := s.isSoftware()
 		for _, p := range s.live {
 			if p.spatial != nil {
+				effL := m.effectiveListener3DFor(m.listener3D, p.spatial.opts.PanningModel, sw)
 				if p.spatial.lastSpatialMode != effL.SpatialMode {
 					p.spatial.recompute(effL)
 					p.distance = p.spatial.spatial.Distance
 				}
-				p.playback.SetSpatialMode(reqListenerMode)
+				p.playback.SetSpatialMode(m.requestedSpatialModeFor(m.listener3D.SpatialMode, p.spatial.opts.PanningModel))
 				p.playback.SetDirection(p.spatial.spatial.AzimuthDeg, p.spatial.spatial.ElevationDeg)
 			} else if p.hasDir3D {
-				p.playback.SetSpatialMode(m.requestedSpatialMode(p.listenerMode))
+				p.playback.SetSpatialMode(m.requestedSpatialModeFor(p.listenerMode, PanningEqualPower))
 				p.playback.SetDirection(p.azimuthDeg, p.elevationDeg)
 			}
 			p.playback.SetVolume(p.effectiveVolume(g))
@@ -478,11 +476,11 @@ func (m *Mixer) apply() {
 		}
 		g := m.gain(f.effect.Group)
 		if f.spatial != nil {
-			effL := m.effectiveListener3DFor(m.listener3D, f.effect.isSoftware())
+			effL := m.effectiveListener3DFor(m.listener3D, f.spatial.opts.PanningModel, f.effect.isSoftware())
 			if f.spatial.lastSpatialMode != effL.SpatialMode {
 				f.spatial.recompute(effL)
 			}
-			f.playback.SetSpatialMode(reqListenerMode)
+			f.playback.SetSpatialMode(m.requestedSpatialModeFor(m.listener3D.SpatialMode, f.spatial.opts.PanningModel))
 			f.playback.SetDirection(f.spatial.spatial.AzimuthDeg, f.spatial.spatial.ElevationDeg)
 		}
 		f.playback.SetVolume(f.effectiveVolume(g))
@@ -914,11 +912,11 @@ func (s *Effect) playInternalWithOneShot3D(v audio.Voice, dist float32, spatial3
 		initMode := SpatialModeStereo
 		var initAz, initEl float32
 		if spatial3D != nil {
-			initMode = m.requestedSpatialMode(m.listener3D.SpatialMode)
+			initMode = m.requestedSpatialModeFor(m.listener3D.SpatialMode, spatial3D.opts.PanningModel)
 			initAz = spatial3D.spatial.AzimuthDeg
 			initEl = spatial3D.spatial.ElevationDeg
 		} else if oneShot3D != nil {
-			initMode = m.requestedSpatialMode(oneShot3D.listenerMode)
+			initMode = m.requestedSpatialModeFor(oneShot3D.listenerMode, PanningEqualPower)
 			initAz = oneShot3D.azimuthDeg
 			initEl = oneShot3D.elevationDeg
 		}

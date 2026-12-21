@@ -255,6 +255,24 @@ func (v *SoftwareVoice) SpatialMode() SpatialMode {
 	return v.spatialMode
 }
 
+// SetPanningModel selects how v spatializes 2-channel audio: PanningEqualPower (default
+// equal-power stereo panning) or PanningHRTF (pure-Go binaural HRTF with fractional-delay ITD,
+// contralateral head-shadow ILD, and elevation/front-back pinna cues).
+func (v *SoftwareVoice) SetPanningModel(model PanningModel) {
+	if v == nil {
+		return
+	}
+	v.SetSpatialMode(model.spatialMode())
+}
+
+// PanningModel returns v's active 3D panning model (PanningEqualPower or PanningHRTF).
+func (v *SoftwareVoice) PanningModel() PanningModel {
+	if v == nil || v.spatialMode != SpatialModeHRTF {
+		return PanningEqualPower
+	}
+	return PanningHRTF
+}
+
 // SetDirection updates v's listener-relative direction in degrees (azimuthDeg in (-180, 180],
 // elevationDeg in [-90, 90]) used when SpatialModeHRTF is active. Direction changes crossfade
 // smoothly without zipper noise or heap allocations.
@@ -478,6 +496,8 @@ func (v *SoftwareVoice) process(block []float32, forceMono bool) {
 	mono := v.mono || forceMono
 	if v.zeroOut || (v.gain == 0 && (v.spatialMode != SpatialModeHRTF || (v.binaural.curGain == 0 && v.binaural.gainLeft == 0))) {
 		clear(block)
+		clear(v.z1)
+		clear(v.z2)
 		v.curL = 0
 		v.curR = 0
 		v.curMonoG = 0
@@ -621,7 +641,7 @@ func (v *SoftwareVoice) process(block []float32, forceMono bool) {
 		for f := range frames {
 			base := f * v.channels
 			for ch := range v.channels {
-				x := float64(block[base+ch])
+				x := float64(sanitizeSample32(block[base+ch]))
 				y := c.b0*x + v.z1[ch]
 				v.z1[ch] = flushDenormal(c.b1*x - c.a1*y + v.z2[ch])
 				v.z2[ch] = flushDenormal(c.b2*x - c.a2*y)

@@ -131,6 +131,11 @@ type Spatial3DOptions struct {
 	DopplerScale float32
 	// FarCutoffHz is the distance low-pass cutoff frequency in hertz reached at Far; <= 0 disables distance filtering.
 	FarCutoffHz float32
+	// PanningModel selects per-source 3D panning on software-mixed 3D voices: PanningEqualPower
+	// (default, inheriting Listener3D.SpatialMode and Mixer.SpatialMode) or PanningHRTF (opt-in
+	// pure-Go binaural HRTF for this source even when the listener and mixer default to stereo).
+	// Ignored when mono accessibility mode is active or on hardware audio.Playback voices.
+	PanningModel PanningModel
 	// DisableOcclusion opts this source out of 3D acoustic occlusion, obstruction, and portal routing
 	// even when an AcousticEngine is installed on the Mixer.
 	DisableOcclusion bool
@@ -262,7 +267,7 @@ func (l Listener3D) Spatialize(pos Vec3, opts Spatial3DOptions) Spatial3D {
 		if math.IsNaN(front) {
 			front = 0
 		}
-		if distGain > 0 && front < 0 && l.SpatialMode != SpatialModeHRTF {
+		if distGain > 0 && front < 0 && l.SpatialMode != SpatialModeHRTF && opts.PanningModel != PanningHRTF {
 			rg := l.effectiveRearGain()
 			t := min(max(-front, 0), 1)
 			rearFactor = 1 - (1-rg)*t
@@ -526,7 +531,7 @@ func (s *Effect) PlayAt3DWith(l Listener3D, pos Vec3, v audio.Voice, opts PlayOp
 	if !s.playable() {
 		return false
 	}
-	effL := s.m.effectiveListener3DFor(l, s.isSoftware())
+	effL := s.m.effectiveListener3DFor(l, PanningEqualPower, s.isSoftware())
 	sp := effL.Spatialize(pos, Spatial3DOptions{})
 	v.Volume = voiceVolume(v.Volume) * sp.Gain
 	if !(v.Volume > 0) {
@@ -573,31 +578,34 @@ func (c *Cue) PlayAt3DWith(l Listener3D, pos Vec3, opts PlayOptions) (CuePick, b
 
 // SetListener3D sets the mixer's active 3D listener and refreshes every live Playback3D started
 // through Effect.Play3D or Cue.Play3D: each playback recomputes its 3D spatialization against l
-// and updates its underlying audio.Playback volume, stereo pan, Doppler playback rate (when enabled),
-// and distance low-pass cutoff immediately (respecting master/group volumes, ducking, zones,
-// mono/balance, pause, suspend, and background muting).
+// and updates its volume, stereo pan, and (when enabled) Doppler playback rate immediately,
+// respecting master/group volumes, ducking, zones, mono/balance, pause, suspend, and background
+// muting. On software-mixed voices (NewRealtimeMixer / Mixer.EnableSoftwareOutput), it also
+// updates binaural HRTF mode/direction and live distance low-pass cutoff immediately; on
+// hardware audio.Playback voices (which have no per-voice filter or binaural DSP), CutoffHz
+// is recomputed on Playback3D.CutoffHz() for optional SoftwareVoice routing.
 func (m *Mixer) SetListener3D(l Listener3D) {
 	if m == nil {
 		return
 	}
 	m.listener3D = l
-	reqMode := m.requestedSpatialMode(l.SpatialMode)
 	for s := range m.sounds {
 		if s.prune() == 0 {
 			delete(m.sounds, s)
 			continue
 		}
 		g := m.gain(s.Group)
-		effL := m.effectiveListener3DFor(l, s.isSoftware())
+		sw := s.isSoftware()
 		for _, p := range s.live {
 			if p.spatial == nil {
 				continue
 			}
+			effL := m.effectiveListener3DFor(l, p.spatial.opts.PanningModel, sw)
 			p.spatial.recompute(effL)
 			p.distance = p.spatial.spatial.Distance
 			p.playback.SetVolume(p.effectiveVolume(g))
 			setPlaybackPan(p.playback, m.effectivePan(p.spatial.spatial.Pan))
-			p.playback.SetSpatialMode(reqMode)
+			p.playback.SetSpatialMode(m.requestedSpatialModeFor(l.SpatialMode, p.spatial.opts.PanningModel))
 			p.playback.SetDirection(p.spatial.spatial.AzimuthDeg, p.spatial.spatial.ElevationDeg)
 			p.playback.SetCutoffHz(p.spatial.cutoffHz)
 			p.spatial.syncWetSend(m)
@@ -610,12 +618,12 @@ func (m *Mixer) SetListener3D(l Listener3D) {
 		if f.spatial == nil || ended(m.cx, f.playback) {
 			continue
 		}
-		effL := m.effectiveListener3DFor(l, f.effect.isSoftware())
+		effL := m.effectiveListener3DFor(l, f.spatial.opts.PanningModel, f.effect.isSoftware())
 		f.spatial.recompute(effL)
 		g := m.gain(f.effect.Group)
 		f.playback.SetVolume(f.effectiveVolume(g))
 		setPlaybackPan(f.playback, m.effectivePan(f.spatial.spatial.Pan))
-		f.playback.SetSpatialMode(reqMode)
+		f.playback.SetSpatialMode(m.requestedSpatialModeFor(l.SpatialMode, f.spatial.opts.PanningModel))
 		f.playback.SetDirection(f.spatial.spatial.AzimuthDeg, f.spatial.spatial.ElevationDeg)
 		f.playback.SetCutoffHz(f.spatial.cutoffHz)
 		f.spatial.syncWetSend(m)
@@ -629,11 +637,15 @@ func (m *Mixer) SetListener3D(l Listener3D) {
 func (m *Mixer) Listener3D() Listener3D { return m.listener3D }
 
 // Playback3D is a live 3D-positioned playback started by Effect.Play3D or Cue.Play3D.
-// Moving the source via SetPosition, updating velocity via SetVelocity, updating its directional
-// cone or options via SetOptions, or moving the listener via Mixer.SetListener3D recomputes its
-// spatialization and updates its underlying audio.Playback volume, stereo pan, and (when Doppler
-// is enabled) playback rate live while honoring the mixer's group volume, master volume, ducking,
-// zones, mono/balance, pause, suspend, and background states.
+// Moving the source via SetPosition, updating velocity via SetVelocity, updating its panning
+// model, directional cone, or options via SetOptions, or moving the listener via Mixer.SetListener3D
+// recomputes its spatialization and updates its volume, stereo pan, and (when Doppler is enabled)
+// playback rate live while honoring the mixer's group volume, master volume, ducking, zones,
+// mono/balance, pause, suspend, and background states. On software-mixed voices
+// (NewRealtimeMixer / Mixer.EnableSoftwareOutput), live distance/occlusion low-pass filtering
+// (CutoffHz) and binaural HRTF processing (SpatialModeHRTF / PanningHRTF) also update in real
+// time; on hardware audio.Playback voices, CutoffHz is exposed via CutoffHz() for optional
+// SoftwareVoice routing.
 //
 // All methods on a nil or ended Playback3D are safe no-ops.
 type Playback3D struct {
@@ -686,7 +698,7 @@ func (s *Effect) Play3DWith(pos Vec3, v audio.Voice, opts Spatial3DOptions, play
 		st, _ := s.m.acoustics.evaluateInternal(s.m.listener3D, pos, opts, s.m.zoneRouter, 0)
 		pb.acoustic.snap(st, pos)
 	}
-	pb.recompute(s.m.effectiveListener3DFor(s.m.listener3D, s.isSoftware()))
+	pb.recompute(s.m.effectiveListener3DFor(s.m.listener3D, opts.PanningModel, s.isSoftware()))
 	_, ok := s.playInternal(v, pb.spatial.Distance, pb, nil, playOpts)
 	if ok {
 		s.emitCaption(pb.spatial.Pan)
@@ -729,7 +741,8 @@ func (p *Playback3D) Position() Vec3 {
 }
 
 // SetPosition moves the playback to pos, recomputes its 3D spatialization against its mixer's
-// Listener3D, and updates the underlying audio.Playback volume immediately if still playing.
+// Listener3D, and updates volume, stereo pan, Doppler rate (when enabled), and — on software-mixed
+// voices — live HRTF direction and distance low-pass cutoff immediately if still playing.
 func (p *Playback3D) SetPosition(pos Vec3) {
 	if p == nil {
 		return
@@ -763,9 +776,10 @@ func (p *Playback3D) Options() Spatial3DOptions {
 	return p.opts
 }
 
-// SetOptions updates the playback's per-source 3D spatialization options (such as a rotating
-// directional cone, Doppler toggle, or distance low-pass cutoff), recomputes spatialization,
-// and updates the underlying audio.Playback volume, pan, and rate.
+// SetOptions updates the playback's per-source 3D spatialization options (such as per-source
+// PanningModel, a rotating directional cone, Doppler toggle, or distance low-pass cutoff),
+// recomputes spatialization, and updates volume, stereo pan, Doppler rate, and — on software-mixed
+// voices — live HRTF panning model/direction and low-pass cutoff immediately if still playing.
 func (p *Playback3D) SetOptions(opts Spatial3DOptions) {
 	if p == nil {
 		return
@@ -918,7 +932,12 @@ func (p *Playback3D) Playing() bool { return !p.Ended() }
 
 func (p *Playback3D) recompute(l Listener3D) {
 	p.lastSpatialMode = l.SpatialMode
-	p.baseSpatial = l.Spatialize(p.pos, p.opts)
+	evalOpts := p.opts
+	if l.SpatialMode != SpatialModeHRTF {
+		// Keep DefaultRearGain when HRTF is not actively processing this voice (hardware or mono).
+		evalOpts.PanningModel = PanningEqualPower
+	}
+	p.baseSpatial = l.Spatialize(p.pos, evalOpts)
 	evalPos := p.pos
 	directGain := float32(1)
 	var acousticCutoff float32
@@ -928,7 +947,7 @@ func (p *Playback3D) recompute(l Listener3D) {
 		acousticCutoff = p.acoustic.cur.CutoffHz
 	}
 	if evalPos != p.pos {
-		p.spatial = l.Spatialize(evalPos, p.opts)
+		p.spatial = l.Spatialize(evalPos, evalOpts)
 	} else {
 		p.spatial = p.baseSpatial
 	}
@@ -1024,7 +1043,7 @@ func (p *Playback3D) refresh() {
 	if p == nil || p.effect == nil || p.effect.m == nil {
 		return
 	}
-	effL := p.effect.m.effectiveListener3DFor(p.effect.m.listener3D, p.effect.isSoftware())
+	effL := p.effect.m.effectiveListener3DFor(p.effect.m.listener3D, p.opts.PanningModel, p.effect.isSoftware())
 	p.recompute(effL)
 	if p.entry != nil {
 		p.entry.distance = p.spatial.Distance
@@ -1044,7 +1063,7 @@ func (p *Playback3D) refresh() {
 	}
 	p.playback.SetVolume(vol)
 	setPlaybackPan(p.playback, p.effect.m.effectivePan(p.spatial.Pan))
-	p.playback.SetSpatialMode(p.effect.m.requestedSpatialMode(p.effect.m.listener3D.SpatialMode))
+	p.playback.SetSpatialMode(p.effect.m.requestedSpatialModeFor(p.effect.m.listener3D.SpatialMode, p.opts.PanningModel))
 	p.playback.SetDirection(p.spatial.AzimuthDeg, p.spatial.ElevationDeg)
 	p.playback.SetCutoffHz(p.cutoffHz)
 	p.syncWetSend(p.effect.m)
