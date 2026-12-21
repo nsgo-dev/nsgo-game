@@ -2076,7 +2076,7 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 		}
 		gt, ok := uploadedTex[t]
 		if !ok {
-			if gt, err = r.uploadTextureSync(label+".lm."+t.Name, t, srgb); err != nil {
+			if gt, err = r.uploadTextureSync(label+".lm."+t.Name, t, srgb, 0); err != nil {
 				return nil, nil, err
 			}
 			uploadedTex[t] = gt

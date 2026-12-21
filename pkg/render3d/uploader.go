@@ -1343,16 +1343,17 @@ func (u *Uploader) allocateGPU(job *uploadJob) error {
 			return err
 		}
 		gt := &GPUTexture{
-			tex:       tex,
-			cx:        u.scope,
-			width:     job.texDesc.Width,
-			height:    job.texDesc.Height,
-			mipLevels: job.texDesc.MipLevels,
-			layers:    max(job.texDesc.Layers, 1),
-			format:    job.texDesc.Format,
-			requested: job.texRequested,
-			label:     job.texDesc.Label,
-			retained:  job.texOpts.Retained,
+			tex:            tex,
+			cx:             u.scope,
+			width:          job.texDesc.Width,
+			height:         job.texDesc.Height,
+			mipLevels:      job.texDesc.MipLevels,
+			layers:         max(job.texDesc.Layers, 1),
+			format:         job.texDesc.Format,
+			requested:      job.texRequested,
+			label:          job.texDesc.Label,
+			retained:       job.texOpts.Retained,
+			coverageCutoff: job.texOpts.AlphaCoverageCutoff,
 		}
 		gt.trackID = trackGPUResource(u.scope, GPUResource{
 			Label:  job.texDesc.Label,
@@ -1710,14 +1711,27 @@ func packPixelTexture(ctx context.Context, dev *gpu.Device, buf PixelBuffer, opt
 	mips := make([]packedMip, 0, mipLevels)
 	cur := packPixelRows(buf.Pixels, w, h, bpp, stride)
 	curW, curH := w, h
+	var (
+		cov      *alphaCoverage
+		coverage bool
+	)
+	if mipLevels > 1 {
+		cov, coverage = newAlphaCoverage(cur, w, h, bpp, opts.AlphaCoverageCutoff)
+	}
 	for lvl := range mipLevels {
 		if err := ctx.Err(); err != nil {
 			return gpu.TextureDesc{}, 0, nil, err
 		}
+		level := cur
 		if lvl > 0 {
 			nextW, nextH := max(1, curW>>1), max(1, curH>>1)
 			cur = downsamplePixelsBox(cur, curW, curH, nextW, nextH, bpp, srgb)
 			curW, curH = nextW, nextH
+			level = cur
+			// The next level downsamples cur unscaled, as uploadTextureLevels does.
+			if coverage {
+				level = cov.remap(nil, cur, curW, curH)
+			}
 		}
 		mips = append(mips, packedMip{
 			mipLevel:     lvl,
@@ -1726,7 +1740,7 @@ func packPixelTexture(ctx context.Context, dev *gpu.Device, buf PixelBuffer, opt
 			bytesPerRow:  uint32(curW * bpp),
 			blockHeight:  1,
 			bytesPerUnit: uint32(bpp),
-			data:         cur,
+			data:         level,
 		})
 	}
 	return desc, requested, mips, nil

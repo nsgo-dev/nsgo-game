@@ -1047,3 +1047,100 @@ layers:
 		}
 	})
 }
+
+// thinLinesCardPNG builds a 128x128 texture of 1-texel-wide opaque green lines (horizontal, vertical and at several slopes) whose background has the same color at alpha 0, the shape of a foliage or fence card.
+func thinLinesCardPNG(t *testing.T) []byte {
+	t.Helper()
+	const sz = 128
+	img := image.NewNRGBA(image.Rect(0, 0, sz, sz))
+	for i := 0; i < len(img.Pix); i += 4 {
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2] = 52, 184, 68
+	}
+	lines := []struct {
+		off, num, den int
+		steep         bool
+	}{
+		{5, 0, 1, false}, {46, 0, 1, false}, {87, 0, 1, false},
+		{13, 0, 1, true}, {58, 0, 1, true}, {99, 0, 1, true},
+		{3, 1, 1, false}, {40, 2, 5, false}, {9, 3, 7, true}, {70, -1, 3, false},
+	}
+	for _, l := range lines {
+		for i := range sz {
+			j := ((l.off+i*l.num/l.den)%sz + sz) % sz
+			x, y := i, j
+			if l.steep {
+				x, y = j, i
+			}
+			img.Pix[img.PixOffset(x, y)+3] = 255
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+const distantCardSceneYAML = `version: 4
+layers:
+  - name: level
+    objects:
+      - id: backdrop
+        posZ: -1.0
+        rotX: 1.5707963
+        scaleX: 6
+        scaleZ: 6
+        mesh: plane
+        material: materials/backdrop.material.yaml
+      - id: card
+        rotX: 1.5707963
+        scaleX: 0.5
+        scaleZ: 0.5
+        mesh: plane
+        material: materials/card.material.yaml
+`
+
+// TestAlphaCutoutDistantCardKeepsThinLines renders a cutout card of thin lines small enough to sample a coarse mip level and checks that the lines stay visible: the card's mip chain preserves the share of texels passing the cutoff, where a box-filtered chain averages the lines below it.
+func TestAlphaCutoutDistantCardKeepsThinLines(t *testing.T) {
+	card := func(alpha string) fstest.MapFS {
+		return fstest.MapFS{
+			"textures/lines.png":               {Data: thinLinesCardPNG(t)},
+			"materials/backdrop.material.yaml": {Data: []byte(backdropMatYAML)},
+			"materials/card.material.yaml":     {Data: []byte("type: material\nversion: 1\ntexture: textures/lines.png\ndoubleSided: true\nalpha: " + alpha + "\n")},
+		}
+	}
+	cam := alphaBackdropCamera()
+	x0, y0 := projectPoint(cam, math3d.Vec3{X: -0.25, Y: 0.25})
+	x1, y1 := projectPoint(cam, math3d.Vec3{X: 0.25, Y: -0.25})
+	// The card covers about 27x27 pixels for its 128x128 texture, so it samples mip levels 2 and 3.
+	if w := x1 - x0; w < 20 || w > 34 {
+		t.Fatalf("card spans %d pixels, want a distant card", w)
+	}
+	backdropAt := func(img *image.RGBA) color.RGBA {
+		bx, by := projectPoint(cam, math3d.Vec3{X: 1.4})
+		return img.RGBAAt(bx, by)
+	}
+	// cardPixels counts the pixels strictly inside the card that do not show the backdrop.
+	cardPixels := func(img *image.RGBA) (int, int) {
+		backdrop := backdropAt(img)
+		kept, total := 0, 0
+		for y := y0 + 1; y < y1; y++ {
+			for x := x0 + 1; x < x1; x++ {
+				total++
+				if colorDelta(img.RGBAAt(x, y), backdrop) > 40 {
+					kept++
+				}
+			}
+		}
+		return kept, total
+	}
+	opaque, total := cardPixels(renderAlphaScene(t, distantCardSceneYAML, card("{mode: opaque}"), scenemodel.ShadingUnlit))
+	if opaque != total {
+		t.Fatalf("opaque card shows %d of its %d pixels, want all", opaque, total)
+	}
+	cutout, _ := cardPixels(renderAlphaScene(t, distantCardSceneYAML, card("{mode: cutout, cutoff: 0.5}"), scenemodel.ShadingUnlit))
+	// The lines cover about 7.6% of the texture; a box-filtered mip chain keeps almost none of them.
+	if share := float64(cutout) / float64(total); share < 0.04 || share > 0.2 {
+		t.Errorf("cutout card keeps %d of its %d pixels (%.3f), want about the 0.076 its lines cover", cutout, total, share)
+	}
+}
