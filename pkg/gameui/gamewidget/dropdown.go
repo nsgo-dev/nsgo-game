@@ -378,7 +378,7 @@ func (dd *Dropdown) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		if dd.Background == 0 {
 			box = style.box
 		}
-		if !drawStyledFrame(d, rect, state, box, theme.ButtonFrame, theme.FrameDrawer) {
+		if !drawStyledFrame(d, rect, state, theme, box, theme.ButtonFrame, theme.FrameDrawer) {
 			shape := rectPath(x, y, w, h, radius)
 			d.SetFillColor(fill).FillPath(shape, core.NonZero)
 			if border != 0 && border != core.Transparent && theme.BorderWidth > 0 {
@@ -389,7 +389,7 @@ func (dd *Dropdown) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 
 	if state.Focused && !state.Disabled {
 		if style.focusBox != nil {
-			style.focusBox.Draw(d, rect)
+			style.focusBox.drawWithState(d, rect, state, theme)
 		} else {
 			drawFocusRing(d, rect, radius, theme)
 		}
@@ -736,7 +736,7 @@ func (mb *MenuButton) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		if mb.Background == 0 {
 			box = style.box
 		}
-		if !drawStyledFrame(d, rect, state, box, theme.ButtonFrame, theme.FrameDrawer) {
+		if !drawStyledFrame(d, rect, state, theme, box, theme.ButtonFrame, theme.FrameDrawer) {
 			shape := rectPath(x, y, w, h, radius)
 			d.SetFillColor(fill).FillPath(shape, core.NonZero)
 			if border != 0 && border != core.Transparent && theme.BorderWidth > 0 {
@@ -747,7 +747,7 @@ func (mb *MenuButton) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 
 	if state.Focused && !state.Disabled {
 		if style.focusBox != nil {
-			style.focusBox.Draw(d, rect)
+			style.focusBox.drawWithState(d, rect, state, theme)
 		} else {
 			drawFocusRing(d, rect, radius, theme)
 		}

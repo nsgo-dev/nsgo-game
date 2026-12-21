@@ -461,7 +461,7 @@ func (t *Tabs) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 	if t.Background == 0 && t.Border == 0 && theme != nil {
 		if box := theme.widgetStyle(StyleTypePanel, t.Variation, state).box; box != nil {
-			box.Draw(d, t.contentBounds)
+			box.drawWithState(d, t.contentBounds, state, theme)
 			return
 		}
 	}

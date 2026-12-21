@@ -44,6 +44,8 @@ const (
 	StyleBoxImage
 	// StyleBoxLine draws a horizontal or vertical line through the middle of its bounds.
 	StyleBoxLine
+	// StyleBoxShader draws with Material via Drawing.DrawShader (or Drawing.SetShader over Image), falling back to Image or flat drawing when canvas shaders are disabled or unavailable.
+	StyleBoxShader
 )
 
 // CornerRadii holds a radius in points for each corner of a rectangle.
@@ -87,10 +89,18 @@ type StyleBox struct {
 	Color     core.Color
 	Thickness float32
 	Vertical  bool
+	// Material optionally shades this StyleBox via Drawing.DrawShader or Drawing.SetShader/Drawing.ClearShader.
+	// On StyleBoxShader it drives shader drawing with fallback to Image, flat Fill/Border, or Material.FallbackColor;
+	// on StyleBoxImage it wraps Image.Draw in SetShader/ClearShader; on StyleBoxFlat it shades the box via DrawShader.
+	Material *UIMaterial
 }
 
 // Draw draws the box into bounds grown by Expand.
 func (b *StyleBox) Draw(d *core.Drawing, bounds core.Bounds) {
+	b.drawWithState(d, bounds, WidgetState{}, nil)
+}
+
+func (b *StyleBox) drawWithState(d *core.Drawing, bounds core.Bounds, state WidgetState, theme *Theme) {
 	if d == nil || b == nil {
 		return
 	}
@@ -101,16 +111,78 @@ func (b *StyleBox) Draw(d *core.Drawing, bounds core.Bounds) {
 	if !(w > 0) || !(h > 0) {
 		return
 	}
+	expanded := core.Bounds{
+		Origin: core.Point{X: core.Points(x), Y: core.Points(y)},
+		Size:   core.Size{Width: core.Points(w), Height: core.Points(h)},
+	}
 	d.Save()
 	switch b.Kind {
 	case StyleBoxImage:
-		b.Image.Draw(d, core.Bounds{Origin: core.Point{X: core.Points(x), Y: core.Points(y)}, Size: core.Size{Width: core.Points(w), Height: core.Points(h)}})
+		if b.Material == nil || !b.Material.drawShaded(d, expanded, state, 0, false, b.Radius, b.Fill, theme, func(d *core.Drawing) {
+			b.Image.Draw(d, expanded)
+		}) {
+			b.Image.Draw(d, expanded)
+		}
 	case StyleBoxLine:
 		b.drawLine(d, x, y, w, h)
+	case StyleBoxShader:
+		b.drawShader(d, expanded, x, y, w, h, state, theme)
 	default:
+		if b.Material != nil && b.Material.shadersEnabled(theme) {
+			b.drawFlatShadow(d, x, y, w, h)
+			if b.Material.drawFill(d, expanded, state, 0, false, b.Radius, b.Fill, theme) {
+				d.Restore()
+				return
+			}
+		}
 		b.drawFlat(d, x, y, w, h)
 	}
 	d.Restore()
+}
+
+func (b *StyleBox) drawShader(d *core.Drawing, expanded core.Bounds, x, y, w, h float32, state WidgetState, theme *Theme) {
+	if b.Material != nil && b.Material.shadersEnabled(theme) {
+		hasImg := b.Image.hasImage()
+		if b.Material.Mode == UIMaterialShade || (b.Material.Mode == UIMaterialAuto && hasImg) {
+			if hasImg && b.Material.drawShaded(d, expanded, state, 0, false, b.Radius, b.Fill, theme, func(d *core.Drawing) {
+				b.Image.Draw(d, expanded)
+			}) {
+				return
+			}
+		}
+		if b.Material.Mode != UIMaterialShade {
+			b.drawFlatShadow(d, x, y, w, h)
+			if b.Material.drawFill(d, expanded, state, 0, false, b.Radius, b.Fill, theme) {
+				return
+			}
+		}
+	}
+	// Fallback when shaders are disabled or unavailable.
+	if b.Image.hasImage() {
+		b.Image.Draw(d, expanded)
+		return
+	}
+	if visibleColor(b.Fill) || visibleColor(b.BorderColor) || visibleColor(b.Shadow.Color) {
+		b.drawFlat(d, x, y, w, h)
+		return
+	}
+	if b.Material != nil && visibleColor(b.Material.FallbackColor) {
+		r := b.Material.effectiveClipRadius(b.Radius)
+		d.SetFillColor(b.Material.FallbackColor).FillPath(boxPath(new(core.Path), x, y, w, h, r), core.NonZero)
+	}
+}
+
+func (b *StyleBox) drawFlatShadow(d *core.Drawing, x, y, w, h float32) {
+	if s := b.Shadow; visibleColor(s.Color) {
+		r := b.Radius
+		g := max(0, s.Size)
+		sr := r
+		if g > 0 {
+			sr = CornerRadii{TopLeft: r.TopLeft + g, TopRight: r.TopRight + g, BottomRight: r.BottomRight + g, BottomLeft: r.BottomLeft + g}
+		}
+		ox, oy := float32(s.Offset.X), float32(s.Offset.Y)
+		d.SetFillColor(s.Color).FillPath(boxPath(new(core.Path), x-g+ox, y-g+oy, w+2*g, h+2*g, sr), core.NonZero)
+	}
 }
 
 func visibleColor(c core.Color) bool { return c != 0 && c != core.Transparent }
@@ -137,15 +209,7 @@ func (b *StyleBox) drawLine(d *core.Drawing, x, y, w, h float32) {
 
 func (b *StyleBox) drawFlat(d *core.Drawing, x, y, w, h float32) {
 	r := b.Radius
-	if s := b.Shadow; visibleColor(s.Color) {
-		g := max(0, s.Size)
-		sr := r
-		if g > 0 {
-			sr = CornerRadii{TopLeft: r.TopLeft + g, TopRight: r.TopRight + g, BottomRight: r.BottomRight + g, BottomLeft: r.BottomLeft + g}
-		}
-		ox, oy := float32(s.Offset.X), float32(s.Offset.Y)
-		d.SetFillColor(s.Color).FillPath(boxPath(new(core.Path), x-g+ox, y-g+oy, w+2*g, h+2*g, sr), core.NonZero)
-	}
+	b.drawFlatShadow(d, x, y, w, h)
 	bl, bt := max(0, float32(b.BorderWidth.Left)), max(0, float32(b.BorderWidth.Top))
 	br, bb := max(0, float32(b.BorderWidth.Right)), max(0, float32(b.BorderWidth.Bottom))
 	if !visibleColor(b.BorderColor) || bl+bt+br+bb == 0 {
@@ -384,9 +448,9 @@ func mergeFont(override, base core.Font) core.Font {
 }
 
 // drawStyledFrame draws box, or the theme's frame drawers when box is nil, into rect and reports whether either drew.
-func drawStyledFrame(d *core.Drawing, rect core.Bounds, state WidgetState, box *StyleBox, themeFrame, fallbackFrame FrameDrawer) bool {
+func drawStyledFrame(d *core.Drawing, rect core.Bounds, state WidgetState, theme *Theme, box *StyleBox, themeFrame, fallbackFrame FrameDrawer) bool {
 	if box != nil {
-		box.Draw(d, rect)
+		box.drawWithState(d, rect, state, theme)
 		return true
 	}
 	return drawCustomFrame(d, rect, state, nil, nil, nil, themeFrame, fallbackFrame)
@@ -400,6 +464,9 @@ func scopeTheme(own, parent *Theme) *Theme {
 	th := resolveTheme(own)
 	th.source = nil
 	th.TextScale = parent.TextScale
+	if parent.DisableShaders {
+		th.DisableShaders = true
+	}
 	if th.FocusRing == nil {
 		th.FocusRing = parent.FocusRing
 	}

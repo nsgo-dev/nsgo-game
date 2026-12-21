@@ -319,6 +319,8 @@ type ScreenBuildOptions struct {
 	// (called with the built screen, animation name, and project-relative animation path).
 	// Pass animclip.ScreenAnimations(clips) to load *.animation.yaml files through a resource.Library or animclip.ClipMap.
 	Animations func(screen *BuiltScreen, name, path string) (ScreenClip, error)
+	// Shaders optionally resolves custom shader names declared in ScreenMaterialDoc.Shader into compiled *core.ShaderProgram values.
+	Shaders func(name string) (*core.ShaderProgram, error)
 	// OnEvent optionally handles named cue events emitted by playing screen animations.
 	OnEvent func(name string)
 }
@@ -401,6 +403,11 @@ func (s *BuiltScreen) Widget(id string) Widget {
 		return nil
 	}
 	return s.Nodes[id]
+}
+
+// Material returns the UIMaterial attached to the built node with id, or nil if the node does not exist or has no material.
+func (s *BuiltScreen) Material(id string) *UIMaterial {
+	return WidgetMaterial(s.Widget(id))
 }
 
 // SetValue updates the value of a progress_bar, image_progress, or slider node with id,
@@ -1607,6 +1614,13 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 		}
 		if n.TooltipKey != "" {
 			setWidgetTooltipText(w, textFor(n.TooltipKey))
+		}
+		if n.Material != nil {
+			mat, err := buildScreenMaterial(n.ID, n.Material, opts)
+			if err != nil {
+				return nil, err
+			}
+			setWidgetMaterial(w, mat)
 		}
 
 		if tr := WidgetTransform(w); tr != nil {

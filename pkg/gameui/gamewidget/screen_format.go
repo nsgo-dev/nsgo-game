@@ -343,6 +343,8 @@ type ScreenNodeOverride struct {
 	Rotation *float32 `yaml:"rotation,omitempty"`
 	// Pivot overrides the normalized transform origin inside the node's bounds.
 	Pivot *Pivot `yaml:"pivot,omitempty"`
+	// Material overrides the node's GPU shader material on supported nodes.
+	Material *ScreenMaterialDoc `yaml:"material,omitempty"`
 }
 
 // IsEmpty reports whether ov sets no override fields.
@@ -394,7 +396,8 @@ func (ov ScreenNodeOverride) IsEmpty() bool {
 		ov.ScaleX == nil &&
 		ov.ScaleY == nil &&
 		ov.Rotation == nil &&
-		ov.Pivot == nil
+		ov.Pivot == nil &&
+		ov.Material == nil
 }
 
 // ScreenTabDoc defines one tab entry inside a tabs node in a *.screen.yaml document.
@@ -587,6 +590,8 @@ type ScreenNodeDoc struct {
 	Rotation float32 `yaml:"rotation,omitempty"`
 	// Pivot sets the normalized origin inside the node's bounds for scale and rotation (nil defaults to center 0.5, 0.5).
 	Pivot *Pivot `yaml:"pivot,omitempty"`
+	// Material optionally binds a GPU shader preset or custom shader to this node (container, vbox, hbox, button, progress_bar, image_progress, image, color_rect).
+	Material *ScreenMaterialDoc `yaml:"material,omitempty"`
 	// Overrides customizes nodes inside an instanced Screen fragment by their IDs in that fragment (such as "label" or nested "badge/count"). Requires Screen (version 2).
 	Overrides map[string]ScreenNodeOverride `yaml:"overrides,omitempty"`
 	// States declares named state sets on this node, each overriding fields of nodes in this node's subtree by ID.
@@ -1440,6 +1445,11 @@ func validateScreenOverrides(nodeID string, overrides map[string]ScreenNodeOverr
 				return loaderr.Errorf(ovPath("pivot", "y"), "set pivot.y to a finite number", "gameui: node %q override %q pivot.y must be finite", nodeID, targetID)
 			}
 		}
+		if ov.Material != nil {
+			if err := validateScreenMaterial(nodeID+"/"+targetID, ov.Material, ovPath); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -1468,6 +1478,7 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 			{"scaleY", n.ScaleY != nil},
 			{"rotation", n.Rotation != 0},
 			{"pivot", n.Pivot != nil},
+			{"material", n.Material != nil},
 			{"states", len(n.States) > 0},
 		} {
 			if field.set {
@@ -2106,6 +2117,14 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 			return fail(loaderr.Errorf(fieldPath("pivot", "y"), "set pivot.y to a finite number", "gameui: node %q pivot.y must be finite", n.ID))
 		}
 	}
+	if n.Material != nil {
+		if !nodeSupportsMaterial(effType) {
+			return fail(loaderr.Errorf(fieldPath("material"), "remove material; only container, vbox, hbox, button, progress_bar, image_progress, image, and color_rect nodes support material", "gameui: node %q of type %q does not support material", n.ID, effType))
+		}
+		if err := validateScreenMaterial(n.ID, n.Material, fieldPath); err != nil {
+			return fail(err)
+		}
+	}
 	return effClasses, nil
 }
 
@@ -2428,6 +2447,7 @@ func cloneScreenNode(n ScreenNodeDoc) ScreenNodeDoc {
 		p := *n.Pivot
 		out.Pivot = &p
 	}
+	out.Material = cloneScreenMaterial(n.Material)
 	if len(n.DeviceClasses) > 0 {
 		out.DeviceClasses = slices.Clone(n.DeviceClasses)
 	}
@@ -2520,6 +2540,7 @@ func cloneScreenOverride(ov ScreenNodeOverride) ScreenNodeOverride {
 		ScaleY:         clonePtrVal(ov.ScaleY),
 		Rotation:       clonePtrVal(ov.Rotation),
 		Pivot:          clonePtrVal(ov.Pivot),
+		Material:       cloneScreenMaterial(ov.Material),
 	}
 	if ov.DeviceClasses != nil {
 		dc := slices.Clone(*ov.DeviceClasses)
@@ -2550,6 +2571,7 @@ func canonicalizeScreenNode(n ScreenNodeDoc) ScreenNodeDoc {
 	if out.Shadow != nil && *out.Shadow == (ScreenOffsetDoc{}) {
 		out.Shadow = nil
 	}
+	out.Material = canonicalizeScreenMaterial(out.Material)
 	if len(out.DeviceClasses) > 1 {
 		slices.SortFunc(out.DeviceClasses, func(a, b DeviceClass) int {
 			return deviceClassRank(a) - deviceClassRank(b)
@@ -2562,6 +2584,7 @@ func canonicalizeScreenNode(n ScreenNodeDoc) ScreenNodeDoc {
 					return deviceClassRank(a) - deviceClassRank(b)
 				})
 			}
+			ov.Material = canonicalizeScreenMaterial(ov.Material)
 			out.Overrides[k] = ov
 		}
 	}

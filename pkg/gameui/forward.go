@@ -370,6 +370,12 @@ type ScreenIssueCode = gamewidget.ScreenIssueCode
 // ScreenIssueSeverity is [gamewidget.ScreenIssueSeverity].
 type ScreenIssueSeverity = gamewidget.ScreenIssueSeverity
 
+// ScreenMaterialDoc is [gamewidget.ScreenMaterialDoc].
+type ScreenMaterialDoc = gamewidget.ScreenMaterialDoc
+
+// ScreenMaterialMode is [gamewidget.ScreenMaterialMode].
+type ScreenMaterialMode = gamewidget.ScreenMaterialMode
+
 // ScreenNodeDoc is [gamewidget.ScreenNodeDoc].
 type ScreenNodeDoc = gamewidget.ScreenNodeDoc
 
@@ -537,6 +543,15 @@ type TouchStick = gamewidget.TouchStick
 
 // Transform is [gamewidget.Transform].
 type Transform = gamewidget.Transform
+
+// UIMaterial is [gamewidget.UIMaterial].
+type UIMaterial = gamewidget.UIMaterial
+
+// UIMaterialMode is [gamewidget.UIMaterialMode].
+type UIMaterialMode = gamewidget.UIMaterialMode
+
+// UIMaterialPreset is [gamewidget.UIMaterialPreset].
+type UIMaterialPreset = gamewidget.UIMaterialPreset
 
 // VBox is [gamewidget.VBox].
 type VBox = gamewidget.VBox
@@ -1141,6 +1156,21 @@ const PointerStop = gamewidget.PointerStop
 // PointerUp is [gamewidget.PointerUp].
 const PointerUp = gamewidget.PointerUp
 
+// PresetChromaticGlitch is [gamewidget.PresetChromaticGlitch].
+const PresetChromaticGlitch = gamewidget.PresetChromaticGlitch
+
+// PresetDissolve is [gamewidget.PresetDissolve].
+const PresetDissolve = gamewidget.PresetDissolve
+
+// PresetNeonGlowBorder is [gamewidget.PresetNeonGlowBorder].
+const PresetNeonGlowBorder = gamewidget.PresetNeonGlowBorder
+
+// PresetRadialCooldownGlow is [gamewidget.PresetRadialCooldownGlow].
+const PresetRadialCooldownGlow = gamewidget.PresetRadialCooldownGlow
+
+// PresetSheenSweep is [gamewidget.PresetSheenSweep].
+const PresetSheenSweep = gamewidget.PresetSheenSweep
+
 // ScaleFill is [gamewidget.ScaleFill].
 const ScaleFill = gamewidget.ScaleFill
 
@@ -1158,6 +1188,15 @@ const ScaleStretch = gamewidget.ScaleStretch
 
 // ScreenFormatVersion is [gamewidget.ScreenFormatVersion].
 const ScreenFormatVersion = gamewidget.ScreenFormatVersion
+
+// ScreenMaterialAuto is [gamewidget.ScreenMaterialAuto].
+const ScreenMaterialAuto = gamewidget.ScreenMaterialAuto
+
+// ScreenMaterialFill is [gamewidget.ScreenMaterialFill].
+const ScreenMaterialFill = gamewidget.ScreenMaterialFill
+
+// ScreenMaterialShade is [gamewidget.ScreenMaterialShade].
+const ScreenMaterialShade = gamewidget.ScreenMaterialShade
 
 // ScreenMinVersion is [gamewidget.ScreenMinVersion].
 const ScreenMinVersion = gamewidget.ScreenMinVersion
@@ -1265,6 +1304,9 @@ const StyleBoxImage = gamewidget.StyleBoxImage
 // StyleBoxLine is [gamewidget.StyleBoxLine].
 const StyleBoxLine = gamewidget.StyleBoxLine
 
+// StyleBoxShader is [gamewidget.StyleBoxShader].
+const StyleBoxShader = gamewidget.StyleBoxShader
+
 // StyleTypeButton is [gamewidget.StyleTypeButton].
 const StyleTypeButton = gamewidget.StyleTypeButton
 
@@ -1300,6 +1342,15 @@ const TooltipAnchorWidget = gamewidget.TooltipAnchorWidget
 
 // TooltipFollowPointer is [gamewidget.TooltipFollowPointer].
 const TooltipFollowPointer = gamewidget.TooltipFollowPointer
+
+// UIMaterialAuto is [gamewidget.UIMaterialAuto].
+const UIMaterialAuto = gamewidget.UIMaterialAuto
+
+// UIMaterialFill is [gamewidget.UIMaterialFill].
+const UIMaterialFill = gamewidget.UIMaterialFill
+
+// UIMaterialShade is [gamewidget.UIMaterialShade].
+const UIMaterialShade = gamewidget.UIMaterialShade
 
 // Vertical is [gamewidget.Vertical].
 const Vertical = gamewidget.Vertical
@@ -1340,6 +1391,11 @@ func BuildScreen(doc *gamewidget.ScreenDoc, opts gamewidget.ScreenBuildOptions) 
 // CheckScreen calls [gamewidget.CheckScreen].
 func CheckScreen(doc *gamewidget.ScreenDoc, opts gamewidget.ScreenCheckOptions) []gamewidget.ScreenIssue {
 	return gamewidget.CheckScreen(doc, opts)
+}
+
+// ChromaticGlitch calls [gamewidget.ChromaticGlitch].
+func ChromaticGlitch(uniforms ...core.Uniforms) *gamewidget.UIMaterial {
+	return gamewidget.ChromaticGlitch(uniforms...)
 }
 
 // ControllerReconnectPanel calls [gamewidget.ControllerReconnectPanel].
@@ -1390,6 +1446,11 @@ func DefaultTheme() gamewidget.Theme {
 // DesktopTitleBarDevicesFor calls [gamewidget.DesktopTitleBarDevicesFor].
 func DesktopTitleBarDevicesFor(designW float32, designH float32) []gamewidget.DeviceProfile {
 	return gamewidget.DesktopTitleBarDevicesFor(designW, designH)
+}
+
+// Dissolve calls [gamewidget.Dissolve].
+func Dissolve(uniforms ...core.Uniforms) *gamewidget.UIMaterial {
+	return gamewidget.Dissolve(uniforms...)
 }
 
 // DrawFocusRing calls [gamewidget.DrawFocusRing].
@@ -1517,6 +1578,11 @@ func MenuSheet() gamewidget.MenuOptions {
 	return gamewidget.MenuSheet()
 }
 
+// NeonGlowBorder calls [gamewidget.NeonGlowBorder].
+func NeonGlowBorder(uniforms ...core.Uniforms) *gamewidget.UIMaterial {
+	return gamewidget.NeonGlowBorder(uniforms...)
+}
+
 // NewAboutPanel calls [gamewidget.NewAboutPanel].
 func NewAboutPanel(cfg gamewidget.AboutPanelConfig) *gamewidget.AboutPanel {
 	return gamewidget.NewAboutPanel(cfg)
@@ -1582,6 +1648,11 @@ func NewOnScreenKeyboard(layout gamewidget.OSKLayout, theme *gamewidget.Theme) *
 	return gamewidget.NewOnScreenKeyboard(layout, theme)
 }
 
+// NewPaintMaterial calls [gamewidget.NewPaintMaterial].
+func NewPaintMaterial(paint core.ShaderPaint) *gamewidget.UIMaterial {
+	return gamewidget.NewPaintMaterial(paint)
+}
+
 // NewParentalGate calls [gamewidget.NewParentalGate].
 func NewParentalGate(cfg gamewidget.ParentalGateConfig) *gamewidget.ParentalGate {
 	return gamewidget.NewParentalGate(cfg)
@@ -1595,6 +1666,11 @@ func NewRoot(child gamewidget.Widget) *gamewidget.Root {
 // NewSettingsMenu calls [gamewidget.NewSettingsMenu].
 func NewSettingsMenu(cfg gamewidget.SettingsMenuConfig) *gamewidget.SettingsMenu {
 	return gamewidget.NewSettingsMenu(cfg)
+}
+
+// NewShaderMaterial calls [gamewidget.NewShaderMaterial].
+func NewShaderMaterial(program *core.ShaderProgram, uniforms core.Uniforms, images ...core.ImageSource) *gamewidget.UIMaterial {
+	return gamewidget.NewShaderMaterial(program, uniforms, images...)
 }
 
 // NewSpatialNavigator calls [gamewidget.NewSpatialNavigator].
@@ -1692,6 +1768,16 @@ func ParseToggleStyle(s string) (gamewidget.ToggleStyle, bool) {
 	return gamewidget.ParseToggleStyle(s)
 }
 
+// ParseUIMaterialMode calls [gamewidget.ParseUIMaterialMode].
+func ParseUIMaterialMode(s string) (gamewidget.UIMaterialMode, bool) {
+	return gamewidget.ParseUIMaterialMode(s)
+}
+
+// ParseUIMaterialPreset calls [gamewidget.ParseUIMaterialPreset].
+func ParseUIMaterialPreset(s string) (gamewidget.UIMaterialPreset, bool) {
+	return gamewidget.ParseUIMaterialPreset(s)
+}
+
 // PlaceMenu calls [gamewidget.PlaceMenu].
 func PlaceMenu(owner core.Bounds, safe core.Bounds, width core.Points, height core.Points) gamewidget.MenuPlacement {
 	return gamewidget.PlaceMenu(owner, safe, width, height)
@@ -1720,6 +1806,21 @@ func PortraitReferenceDevices() []gamewidget.DeviceProfile {
 // PortraitReferenceDevicesFor calls [gamewidget.PortraitReferenceDevicesFor].
 func PortraitReferenceDevicesFor(designW float32, designH float32) []gamewidget.DeviceProfile {
 	return gamewidget.PortraitReferenceDevicesFor(designW, designH)
+}
+
+// PresetShader calls [gamewidget.PresetShader].
+func PresetShader(preset gamewidget.UIMaterialPreset) (*core.ShaderProgram, error) {
+	return gamewidget.PresetShader(preset)
+}
+
+// PresetShaderSource calls [gamewidget.PresetShaderSource].
+func PresetShaderSource(preset gamewidget.UIMaterialPreset) (string, bool) {
+	return gamewidget.PresetShaderSource(preset)
+}
+
+// RadialCooldownGlow calls [gamewidget.RadialCooldownGlow].
+func RadialCooldownGlow(uniforms ...core.Uniforms) *gamewidget.UIMaterial {
+	return gamewidget.RadialCooldownGlow(uniforms...)
 }
 
 // ReferenceDevices calls [gamewidget.ReferenceDevices].
@@ -1786,9 +1887,19 @@ func SettingsResolutionFrom(s save.Settings) string {
 	return gamewidget.SettingsResolutionFrom(s)
 }
 
+// SheenSweep calls [gamewidget.SheenSweep].
+func SheenSweep(uniforms ...core.Uniforms) *gamewidget.UIMaterial {
+	return gamewidget.SheenSweep(uniforms...)
+}
+
 // StyleTypes calls [gamewidget.StyleTypes].
 func StyleTypes() []string {
 	return gamewidget.StyleTypes()
+}
+
+// UIMaterialPresets calls [gamewidget.UIMaterialPresets].
+func UIMaterialPresets() []gamewidget.UIMaterialPreset {
+	return gamewidget.UIMaterialPresets()
 }
 
 // UniformCorners calls [gamewidget.UniformCorners].
@@ -1804,6 +1915,11 @@ func ValidateBindings(doc *gamewidget.ScreenDoc, bindings *gamewidget.Bindings) 
 // ValidateScreen calls [gamewidget.ValidateScreen].
 func ValidateScreen(doc *gamewidget.ScreenDoc) error {
 	return gamewidget.ValidateScreen(doc)
+}
+
+// WidgetMaterial calls [gamewidget.WidgetMaterial].
+func WidgetMaterial(w gamewidget.Widget) *gamewidget.UIMaterial {
+	return gamewidget.WidgetMaterial(w)
 }
 
 // WidgetTransform calls [gamewidget.WidgetTransform].

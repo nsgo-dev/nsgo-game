@@ -707,7 +707,7 @@ func (s *Scroll) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if s.Background == 0 && s.Border == 0 {
 		if s.Variation != "" && theme != nil {
 			if box := theme.widgetStyle(StyleTypePanel, s.Variation, state).box; box != nil {
-				box.Draw(d, b)
+				box.drawWithState(d, b, state, theme)
 			}
 		}
 		return

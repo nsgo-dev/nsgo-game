@@ -43,8 +43,10 @@ func pointInCircleBounds(visual core.Bounds, hitSize float32, p core.Point) bool
 
 // ColorRect draws a solid or translucent filled rectangle (such as a modal backdrop or HUD plate).
 type ColorRect struct {
-	Color         core.Color
-	CornerRadius  float32
+	Color        core.Color
+	CornerRadius float32
+	// Material optionally shades this rectangle via Drawing.DrawShader, falling back to Color or Material.FallbackColor when shaders are disabled or unavailable.
+	Material      *UIMaterial
 	Width         float32
 	Height        float32
 	MinWidth      float32
@@ -65,6 +67,7 @@ type ColorRect struct {
 // Bounds returns the rectangle's laid-out bounds.
 func (c *ColorRect) Bounds() core.Bounds         { return c.bounds }
 func (c *ColorRect) widgetTransform() *Transform { return &c.Transform }
+func (c *ColorRect) widgetMaterial() *UIMaterial { return c.Material }
 
 func (c *ColorRect) spec() layoutSpec {
 	return layoutSpec{
@@ -87,14 +90,25 @@ func (c *ColorRect) focusable() bool                     { return false }
 func (c *ColorRect) childWidgets() []Widget              { return nil }
 func (c *ColorRect) setBounds(r core.Bounds)             { c.bounds = r }
 
-func (c *ColorRect) draw(d *core.Drawing, _ *Theme, _ WidgetState) {
+func (c *ColorRect) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	b := c.bounds
 	w, h := float32(b.Size.Width), float32(b.Size.Height)
-	if w <= 0 || h <= 0 || c.Color == 0 || c.Color == core.Transparent {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	r := max(0, c.CornerRadius)
+	if c.Material != nil && c.Material.drawFill(d, b, state, 0, false, UniformCorners(r), c.Color, theme) {
+		return
+	}
+	col := c.Color
+	if !visibleColor(col) && c.Material != nil {
+		col = c.Material.FallbackColor
+	}
+	if !visibleColor(col) {
 		return
 	}
 	x, y := float32(b.Origin.X), float32(b.Origin.Y)
-	d.SetFillColor(c.Color).FillPath(rectPath(x, y, w, h, max(0, c.CornerRadius)), core.NonZero)
+	d.SetFillColor(col).FillPath(rectPath(x, y, w, h, r), core.NonZero)
 }
 
 // SpriteRow displays a horizontal row of repeated sprite icons (such as health hearts or ammo pips).
@@ -209,15 +223,17 @@ func (s *SpriteRow) draw(d *core.Drawing, theme *Theme, _ WidgetState) {
 
 // Image displays a sprite image or atlas frame stretched (ImageScaleSimple), nine-sliced (ImageScaleNineSlice), or tiled (ImageScaleTile).
 type Image struct {
-	SpritePath    string
-	SpriteFrame   string
-	Image         core.ImageSource
-	Src           core.Bounds
-	HasImage      bool
-	Scale         ImageScale
-	Insets        NineSliceInsets
-	TileCenter    bool
-	Color         core.Color
+	SpritePath  string
+	SpriteFrame string
+	Image       core.ImageSource
+	Src         core.Bounds
+	HasImage    bool
+	Scale       ImageScale
+	Insets      NineSliceInsets
+	TileCenter  bool
+	Color       core.Color
+	// Material optionally shades this image via Drawing.SetShader/Drawing.ClearShader (or Drawing.DrawShader when Mode is UIMaterialFill or HasImage is false).
+	Material      *UIMaterial
 	Width         float32
 	Height        float32
 	MinWidth      float32
@@ -238,6 +254,7 @@ type Image struct {
 // Bounds returns the image's laid-out bounds.
 func (im *Image) Bounds() core.Bounds         { return im.bounds }
 func (im *Image) widgetTransform() *Transform { return &im.Transform }
+func (im *Image) widgetMaterial() *UIMaterial { return im.Material }
 
 func (im *Image) spec() layoutSpec {
 	return layoutSpec{
@@ -274,7 +291,7 @@ func (im *Image) focusable() bool                     { return false }
 func (im *Image) childWidgets() []Widget              { return nil }
 func (im *Image) setBounds(r core.Bounds)             { im.bounds = r }
 
-func (im *Image) draw(d *core.Drawing, _ *Theme, _ WidgetState) {
+func (im *Image) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	b := im.bounds
 	w, h := float32(b.Size.Width), float32(b.Size.Height)
 	if d == nil || w <= 0 || h <= 0 {
@@ -282,43 +299,61 @@ func (im *Image) draw(d *core.Drawing, _ *Theme, _ WidgetState) {
 	}
 	x, y := float32(b.Origin.X), float32(b.Origin.Y)
 	if !im.HasImage {
-		if im.Color != 0 && im.Color != core.Transparent {
-			d.SetFillColor(im.Color).FillPath(rectPath(x, y, w, h, 0), core.NonZero)
+		if im.Material != nil && im.Material.Mode != UIMaterialShade &&
+			im.Material.drawFill(d, b, state, 0, false, CornerRadii{}, im.Color, theme) {
+			return
+		}
+		col := im.Color
+		if !visibleColor(col) && im.Material != nil {
+			col = im.Material.FallbackColor
+		}
+		if visibleColor(col) {
+			d.SetFillColor(col).FillPath(rectPath(x, y, w, h, 0), core.NonZero)
 		}
 		return
 	}
-	sx, sy, sw, sh := im.naturalSrc()
-	switch im.Scale {
-	case ImageScaleNineSlice:
-		if sw > 0 && sh > 0 {
-			NineSlice{
-				Image: im.Image,
-				Src: core.Bounds{
-					Origin: core.Point{X: core.Points(sx), Y: core.Points(sy)},
-					Size:   core.Size{Width: core.Points(sw), Height: core.Points(sh)},
-				},
-				Left:       im.Insets.Left,
-				Top:        im.Insets.Top,
-				Right:      im.Insets.Right,
-				Bottom:     im.Insets.Bottom,
-				TileCenter: im.TileCenter,
-			}.Draw(d, b)
-		} else {
-			d.DrawImageIn(im.Image, x, y, w, h)
-		}
-	case ImageScaleTile:
-		if sw > 0 && sh > 0 {
-			tileImageRect(d, im.Image, sx, sy, sw, sh, x, y, w, h)
-		} else {
-			d.DrawImageIn(im.Image, x, y, w, h)
-		}
-	default:
-		if im.Src.Size.Width > 0 && im.Src.Size.Height > 0 {
-			d.DrawImageFrom(im.Image, sx, sy, sw, sh, x, y, w, h)
-		} else {
-			d.DrawImageIn(im.Image, x, y, w, h)
+	if im.Material != nil && im.Material.Mode == UIMaterialFill &&
+		im.Material.drawFill(d, b, state, 0, false, CornerRadii{}, im.Color, theme) {
+		return
+	}
+	drawImage := func(d *core.Drawing) {
+		sx, sy, sw, sh := im.naturalSrc()
+		switch im.Scale {
+		case ImageScaleNineSlice:
+			if sw > 0 && sh > 0 {
+				NineSlice{
+					Image: im.Image,
+					Src: core.Bounds{
+						Origin: core.Point{X: core.Points(sx), Y: core.Points(sy)},
+						Size:   core.Size{Width: core.Points(sw), Height: core.Points(sh)},
+					},
+					Left:       im.Insets.Left,
+					Top:        im.Insets.Top,
+					Right:      im.Insets.Right,
+					Bottom:     im.Insets.Bottom,
+					TileCenter: im.TileCenter,
+				}.Draw(d, b)
+			} else {
+				d.DrawImageIn(im.Image, x, y, w, h)
+			}
+		case ImageScaleTile:
+			if sw > 0 && sh > 0 {
+				tileImageRect(d, im.Image, sx, sy, sw, sh, x, y, w, h)
+			} else {
+				d.DrawImageIn(im.Image, x, y, w, h)
+			}
+		default:
+			if im.Src.Size.Width > 0 && im.Src.Size.Height > 0 {
+				d.DrawImageFrom(im.Image, sx, sy, sw, sh, x, y, w, h)
+			} else {
+				d.DrawImageIn(im.Image, x, y, w, h)
+			}
 		}
 	}
+	if im.Material != nil && im.Material.drawShaded(d, b, state, 0, false, CornerRadii{}, im.Color, theme, drawImage) {
+		return
+	}
+	drawImage(d)
 }
 
 // TouchStick is an on-screen virtual thumbstick with an optional expanded circular touch hit area.
@@ -551,6 +586,8 @@ type ScreenCanvas struct {
 	CornerRadius float32
 	// Variation names a panel variation in Theme.Styles drawn as this canvas's frame; empty leaves it transparent.
 	Variation string
+	// Material optionally shades this canvas's background via Drawing.DrawShader.
+	Material  *UIMaterial
 	Width     float32
 	Height    float32
 	MinWidth  float32
@@ -574,6 +611,7 @@ type ScreenCanvas struct {
 // Bounds returns the canvas's laid-out rectangle.
 func (c *ScreenCanvas) Bounds() core.Bounds         { return c.bounds }
 func (c *ScreenCanvas) widgetTransform() *Transform { return &c.Transform }
+func (c *ScreenCanvas) widgetMaterial() *UIMaterial { return c.Material }
 
 // Widget returns the descendant widget with id built into this canvas (for example,
 // a child inside a list item fragment instance), or nil if none has that ID.
@@ -670,14 +708,22 @@ func (c *ScreenCanvas) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	if c.Background != 0 && c.Background != core.Transparent {
+	r := max(0, c.CornerRadius)
+	if c.Material != nil && c.Material.drawFill(d, b, state, 0, false, UniformCorners(r), c.Background, theme) {
+		return
+	}
+	bg := c.Background
+	if !visibleColor(bg) && c.Material != nil {
+		bg = c.Material.FallbackColor
+	}
+	if visibleColor(bg) {
 		x, y := float32(b.Origin.X), float32(b.Origin.Y)
-		d.SetFillColor(c.Background).FillPath(rectPath(x, y, w, h, max(0, c.CornerRadius)), core.NonZero)
+		d.SetFillColor(bg).FillPath(rectPath(x, y, w, h, r), core.NonZero)
 		return
 	}
 	if c.Background == 0 && c.Variation != "" && theme != nil {
 		if box := theme.widgetStyle(StyleTypePanel, c.Variation, state).box; box != nil {
-			box.Draw(d, b)
+			box.drawWithState(d, b, state, theme)
 		}
 	}
 }

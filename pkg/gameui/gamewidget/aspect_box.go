@@ -313,7 +313,7 @@ func (a *AspectBox) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if a.Background == 0 && a.Border == 0 {
 		if a.Variation != "" && theme != nil {
 			if box := theme.widgetStyle(StyleTypePanel, a.Variation, state).box; box != nil {
-				box.Draw(d, b)
+				box.drawWithState(d, b, state, theme)
 			}
 		}
 		return

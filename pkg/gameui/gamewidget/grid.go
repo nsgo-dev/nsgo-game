@@ -391,7 +391,7 @@ func (g *Grid) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if g.Background == 0 && g.Border == 0 {
 		if g.Variation != "" && theme != nil {
 			if box := theme.widgetStyle(StyleTypePanel, g.Variation, state).box; box != nil {
-				box.Draw(d, b)
+				box.drawWithState(d, b, state, theme)
 			}
 		}
 		return

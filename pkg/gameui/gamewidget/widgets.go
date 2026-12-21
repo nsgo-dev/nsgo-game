@@ -56,8 +56,10 @@ type Panel struct {
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
-	Transform      Transform
-	OnContextMenu  func(core.Point)
+	// Material optionally shades this panel via Drawing.DrawShader (procedural fill/border) or Drawing.SetShader (over NineSlice).
+	Material      *UIMaterial
+	Transform     Transform
+	OnContextMenu func(core.Point)
 	// PointerFilter controls whether a hit claims the pointer. Zero uses the panel default (PointerStop when an explicit background or frame is set; PointerIgnore otherwise).
 	PointerFilter PointerFilter
 	// Tooltip supplies delayed hover, touch long-press, or focus help for this panel.
@@ -74,6 +76,7 @@ type Panel struct {
 // Bounds returns the panel's laid-out rectangle.
 func (p *Panel) Bounds() core.Bounds               { return p.bounds }
 func (p *Panel) widgetTransform() *Transform       { return &p.Transform }
+func (p *Panel) widgetMaterial() *UIMaterial       { return p.Material }
 func (p *Panel) contextMenuFunc() func(core.Point) { return p.OnContextMenu }
 
 // ChildWidgets returns the panel's child if non-nil.
@@ -118,13 +121,15 @@ type VBox struct {
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
-	Transform      Transform
-	OnContextMenu  func(core.Point)
-	PointerFilter  PointerFilter
-	Tooltip        *Tooltip
-	TooltipText    string
-	Drag           *DragSource
-	Drop           *DropTarget
+	// Material optionally shades this VBox's background via Drawing.DrawShader or Drawing.SetShader over NineSlice.
+	Material      *UIMaterial
+	Transform     Transform
+	OnContextMenu func(core.Point)
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 }
@@ -132,6 +137,7 @@ type VBox struct {
 // Bounds returns the VBox's laid-out rectangle.
 func (b *VBox) Bounds() core.Bounds               { return b.bounds }
 func (b *VBox) widgetTransform() *Transform       { return &b.Transform }
+func (b *VBox) widgetMaterial() *UIMaterial       { return b.Material }
 func (b *VBox) contextMenuFunc() func(core.Point) { return b.OnContextMenu }
 
 // ChildWidgets returns the VBox's direct children.
@@ -169,13 +175,15 @@ type HBox struct {
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
-	Transform      Transform
-	OnContextMenu  func(core.Point)
-	PointerFilter  PointerFilter
-	Tooltip        *Tooltip
-	TooltipText    string
-	Drag           *DragSource
-	Drop           *DropTarget
+	// Material optionally shades this HBox's background via Drawing.DrawShader or Drawing.SetShader over NineSlice.
+	Material      *UIMaterial
+	Transform     Transform
+	OnContextMenu func(core.Point)
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 }
@@ -183,6 +191,7 @@ type HBox struct {
 // Bounds returns the HBox's laid-out rectangle.
 func (b *HBox) Bounds() core.Bounds               { return b.bounds }
 func (b *HBox) widgetTransform() *Transform       { return &b.Transform }
+func (b *HBox) widgetMaterial() *UIMaterial       { return b.Material }
 func (b *HBox) contextMenuFunc() func(core.Point) { return b.OnContextMenu }
 
 // ChildWidgets returns the HBox's direct children.
@@ -294,14 +303,16 @@ type Button struct {
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
-	TextDrawer     TextDrawer
-	Transform      Transform
-	OnContextMenu  func(core.Point)
-	PointerFilter  PointerFilter
-	Tooltip        *Tooltip
-	TooltipText    string
-	Drag           *DragSource
-	Drop           *DropTarget
+	// Material optionally shades this button's frame via Drawing.DrawShader or Drawing.SetShader over NineSlice.
+	Material      *UIMaterial
+	TextDrawer    TextDrawer
+	Transform     Transform
+	OnContextMenu func(core.Point)
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 }
@@ -309,6 +320,7 @@ type Button struct {
 // Bounds returns the button's laid-out rectangle.
 func (b *Button) Bounds() core.Bounds               { return b.bounds }
 func (b *Button) widgetTransform() *Transform       { return &b.Transform }
+func (b *Button) widgetMaterial() *UIMaterial       { return b.Material }
 func (b *Button) contextMenuFunc() func(core.Point) { return b.OnContextMenu }
 
 // HitBounds returns the button's interactive hit area, expanded to TouchHitSize when larger than Bounds.
@@ -559,14 +571,16 @@ type ProgressBar struct {
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
-	TextDrawer     TextDrawer
-	Transform      Transform
-	OnContextMenu  func(core.Point)
-	PointerFilter  PointerFilter
-	Tooltip        *Tooltip
-	TooltipText    string
-	Drag           *DragSource
-	Drop           *DropTarget
+	// Material optionally shades this progress bar via Drawing.DrawShader or Drawing.SetShader over NineSlice, receiving the normalized Fraction in Progress.
+	Material      *UIMaterial
+	TextDrawer    TextDrawer
+	Transform     Transform
+	OnContextMenu func(core.Point)
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 }
@@ -574,6 +588,7 @@ type ProgressBar struct {
 // Bounds returns the progress bar's laid-out rectangle.
 func (p *ProgressBar) Bounds() core.Bounds               { return p.bounds }
 func (p *ProgressBar) widgetTransform() *Transform       { return &p.Transform }
+func (p *ProgressBar) widgetMaterial() *UIMaterial       { return p.Material }
 func (p *ProgressBar) contextMenuFunc() func(core.Point) { return p.OnContextMenu }
 
 // Fraction returns Value normalized into [0, 1].
@@ -680,17 +695,19 @@ func (m FillMode) radial() bool {
 // sweeping Span degrees (0 defaults to 360). When a layer is nil the widget falls back to a flat fill:
 // TrackColor (or Theme.Track) for Under and FillColor (or Theme.Accent) for Progress.
 type ImageProgress struct {
-	Value         float32
-	Min           float32
-	Max           float32
-	Under         *NineSlice
-	Progress      *NineSlice
-	Over          *NineSlice
-	Fill          FillMode
-	StartAngle    float32 // degrees, 0 = right, positive clockwise; radial fills only
-	Span          float32 // degrees, 0 defaults to 360; radial fills only
-	FillColor     core.Color
-	TrackColor    core.Color
+	Value      float32
+	Min        float32
+	Max        float32
+	Under      *NineSlice
+	Progress   *NineSlice
+	Over       *NineSlice
+	Fill       FillMode
+	StartAngle float32 // degrees, 0 = right, positive clockwise; radial fills only
+	Span       float32 // degrees, 0 defaults to 360; radial fills only
+	FillColor  core.Color
+	TrackColor core.Color
+	// Material optionally shades the progress layer via Drawing.SetShader (over Progress NineSlice) or Drawing.DrawShader, receiving Fraction in Progress.
+	Material      *UIMaterial
 	Width         float32
 	Height        float32
 	MinWidth      float32
@@ -712,6 +729,7 @@ type ImageProgress struct {
 // Bounds returns the image progress's laid-out rectangle.
 func (p *ImageProgress) Bounds() core.Bounds               { return p.bounds }
 func (p *ImageProgress) widgetTransform() *Transform       { return &p.Transform }
+func (p *ImageProgress) widgetMaterial() *UIMaterial       { return p.Material }
 func (p *ImageProgress) contextMenuFunc() func(core.Point) { return p.OnContextMenu }
 
 // Fraction returns Value normalized into [0, 1].

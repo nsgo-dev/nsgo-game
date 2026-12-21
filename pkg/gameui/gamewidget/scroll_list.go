@@ -1197,7 +1197,7 @@ func (s *ScrollList) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 	if s.Background == 0 && s.Border == 0 {
 		if box := theme.widgetStyle(StyleTypeList, s.Variation, state).box; box != nil {
-			box.Draw(d, rect)
+			box.drawWithState(d, rect, state, theme)
 			return
 		}
 	}
@@ -1237,7 +1237,7 @@ func (s *ScrollList) drawClippedOverlay(d *core.Drawing, theme *Theme, state Wid
 		return
 	}
 	if focusBox := theme.widgetStyle(StyleTypeList, s.Variation, state).focusBox; focusBox != nil {
-		focusBox.Draw(d, rb)
+		focusBox.drawWithState(d, rb, state, theme)
 		return
 	}
 	radius := resolveRadius(0, theme.CornerRadius)
@@ -1247,7 +1247,7 @@ func (s *ScrollList) drawClippedOverlay(d *core.Drawing, theme *Theme, state Wid
 func (s *ScrollList) drawOverlay(d *core.Drawing, theme *Theme, state WidgetState) {
 	if state.Focused && !state.Disabled && (s.ItemCount <= 0 || s.FocusedIndex() < 0) {
 		if focusBox := theme.widgetStyle(StyleTypeList, s.Variation, state).focusBox; focusBox != nil {
-			focusBox.Draw(d, s.bounds)
+			focusBox.drawWithState(d, s.bounds, state, theme)
 			return
 		}
 		radius := resolveRadius(s.CornerRadius, theme.CornerRadius)

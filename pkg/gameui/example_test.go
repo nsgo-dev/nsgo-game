@@ -237,3 +237,40 @@ func ExampleRichLabel() {
 	// link: burn
 	// link: ice
 }
+
+// A UIMaterial attaches a built-in Kage shader preset to a widget or StyleBoxShader and falls back cleanly when disabled.
+func ExampleUIMaterial() {
+	box := &gameui.StyleBox{
+		Kind:     gameui.StyleBoxShader,
+		Fill:     core.RGB(0x182436),
+		Radius:   gameui.UniformCorners(8),
+		Material: gameui.NeonGlowBorder(core.Uniforms{"Time": 0.5}),
+	}
+	d := &core.Drawing{}
+	box.Draw(d, core.Bounds{Size: core.Size{Width: 120, Height: 48}})
+	fmt.Println("shaded:", d.Shaded(), "presets:", len(gameui.UIMaterialPresets()))
+
+	box.Material.Disabled = true
+	fallback := &core.Drawing{}
+	box.Draw(fallback, core.Bounds{Size: core.Size{Width: 120, Height: 48}})
+	fmt.Println("fallback shaded:", fallback.Shaded())
+	// Output:
+	// shaded: true presets: 5
+	// fallback shaded: false
+}
+
+// SheenSweep creates an animated holographic sheen material that can be attached directly to HUD buttons or cards.
+func ExampleSheenSweep() {
+	btn := &gameui.Button{
+		Text:     "Equip",
+		Width:    120,
+		Height:   40,
+		Material: gameui.SheenSweep(core.Uniforms{"Time": 0.25, "Intensity": 0.8}),
+	}
+	root := gameui.NewRoot(btn)
+	d := &core.Drawing{}
+	root.Draw(d, core.Bounds{Size: core.Size{Width: 120, Height: 40}})
+	fmt.Println("preset:", gameui.WidgetMaterial(btn).Preset, "shaded:", d.Shaded())
+	// Output:
+	// preset: sheen_sweep shaded: true
+}
