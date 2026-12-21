@@ -3,7 +3,8 @@
 // Package netplay provides cross-target multiplayer primitives for NSGo games:
 //   - Transport abstraction with deterministic in-memory loopback, pure-Go RFC 6455
 //     WebSocket (native + browser WebAssembly), HTTP/3 QUIC WebTransport (native +
-//     browser WebAssembly), and native UDP transports.
+//     browser WebAssembly), browser WebRTC RTCDataChannel P2P, and native UDP /
+//     STUN+ICE-lite NAT hole-punching P2P transports.
 //   - Server-authoritative state replication with bitmask delta compression,
 //     snapshot interpolation, and client-side prediction/reconciliation.
 //   - Deterministic lockstep and GGPO-style rollback netcode with periodic
