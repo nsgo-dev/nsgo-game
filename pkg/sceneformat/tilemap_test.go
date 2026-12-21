@@ -516,6 +516,94 @@ func TestTiledSourceLoadsObjectTemplatesTXAndTJ(t *testing.T) {
 	if _, err := sceneformat.Build(doc, sceneformat.FSAssets{FS: brokenFS}); err == nil || !strings.Contains(err.Error(), "templates/chest.tx") {
 		t.Fatalf("broken template error = %v, want path templates/chest.tx", err)
 	}
+
+	// Dependencies discovers .tx/.tj templates (as DependencyTilemap) plus their transitive tilesets and images,
+	// and ExtractPlacementInput loads both .tmj and .tmx maps using templates cleanly.
+	for _, tc := range []struct {
+		scenePath string
+		wantDeps  []sceneformat.Dependency
+	}{
+		{
+			scenePath: "scenes/tmj.scene.yaml",
+			wantDeps: []sceneformat.Dependency{
+				{Kind: sceneformat.DependencyImage, Path: "tilesets/props.png"},
+				{Kind: sceneformat.DependencyTilemap, Path: "maps/level.tmj"},
+				{Kind: sceneformat.DependencyTilemap, Path: "templates/chest.tx"},
+				{Kind: sceneformat.DependencyTilemap, Path: "templates/crate.tj"},
+				{Kind: sceneformat.DependencyTileset, Path: "tilesets/props.tsj"},
+				{Kind: sceneformat.DependencyTileset, Path: "tilesets/props.tsx"},
+			},
+		},
+		{
+			scenePath: "scenes/tmx.scene.yaml",
+			wantDeps: []sceneformat.Dependency{
+				{Kind: sceneformat.DependencyImage, Path: "tilesets/props.png"},
+				{Kind: sceneformat.DependencyTilemap, Path: "maps/level.tmx"},
+				{Kind: sceneformat.DependencyTilemap, Path: "templates/chest.tx"},
+				{Kind: sceneformat.DependencyTilemap, Path: "templates/crate.tj"},
+				{Kind: sceneformat.DependencyTileset, Path: "tilesets/props.tsj"},
+				{Kind: sceneformat.DependencyTileset, Path: "tilesets/props.tsx"},
+			},
+		},
+	} {
+		t.Run("deps_and_placement_"+tc.scenePath, func(t *testing.T) {
+			sdoc, err := sceneformat.Parse(fsys[tc.scenePath].Data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotDeps, err := sceneformat.Dependencies(sdoc, sceneformat.FSAssets{FS: fsys})
+			if err != nil {
+				t.Fatalf("Dependencies(%s): %v", tc.scenePath, err)
+			}
+			if !slices.Equal(gotDeps, tc.wantDeps) {
+				t.Fatalf("Dependencies(%s) =\n%v\nwant\n%v", tc.scenePath, gotDeps, tc.wantDeps)
+			}
+			if _, err := sceneformat.ExtractPlacementInput(sdoc, sceneformat.PlacementSceneOptions{FS: fsys}); err != nil {
+				t.Fatalf("ExtractPlacementInput(%s): %v", tc.scenePath, err)
+			}
+		})
+	}
+
+	// Path traversal in template, tileset, and image paths is rejected across Build, Dependencies, and ExtractPlacementInput.
+	traversalCases := []struct {
+		name      string
+		mapJSON   string
+		skipPlace bool
+	}{
+		{
+			name:    "template_escape",
+			mapJSON: `{"width":1,"height":1,"tilewidth":16,"tileheight":16,"layers":[{"name":"o","type":"objectgroup","objects":[{"id":1,"template":"../../outside.tx","x":0,"y":0}]}]}`,
+		},
+		{
+			name:    "tileset_escape",
+			mapJSON: `{"width":1,"height":1,"tilewidth":16,"tileheight":16,"tilesets":[{"firstgid":1,"source":"../../outside.tsj"}],"layers":[]}`,
+		},
+		{
+			name:      "image_escape",
+			mapJSON:   `{"width":1,"height":1,"tilewidth":16,"tileheight":16,"tilesets":[{"firstgid":1,"name":"t","image":"../../outside.png","tilewidth":16,"tileheight":16,"columns":1,"tilecount":1}],"layers":[]}`,
+			skipPlace: true, // ExtractPlacementInput does not load images.
+		},
+	}
+	for _, tc := range traversalCases {
+		t.Run("traversal_"+tc.name, func(t *testing.T) {
+			badFS := fstest.MapFS{"maps/bad.tmj": {Data: []byte(tc.mapJSON)}}
+			sdoc, err := sceneformat.Parse([]byte("version: 1\nlayers:\n  - name: ground\n    tilemap:\n      source: maps/bad.tmj\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sceneformat.Build(sdoc, sceneformat.FSAssets{FS: badFS}); err == nil {
+				t.Fatalf("Build accepted traversal case %s", tc.name)
+			}
+			if _, err := sceneformat.Dependencies(sdoc, sceneformat.FSAssets{FS: badFS}); err == nil {
+				t.Fatalf("Dependencies accepted traversal case %s", tc.name)
+			}
+			if !tc.skipPlace {
+				if _, err := sceneformat.ExtractPlacementInput(sdoc, sceneformat.PlacementSceneOptions{FS: badFS}); err == nil {
+					t.Fatalf("ExtractPlacementInput accepted traversal case %s", tc.name)
+				}
+			}
+		})
+	}
 }
 
 // caveLDtk is an LDtk project of two levels, each with an IntGrid layer whose value 1 is solid.

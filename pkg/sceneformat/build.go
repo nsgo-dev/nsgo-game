@@ -1213,7 +1213,11 @@ func (b *tilemapBuilder) external(where string, tm *TilemapDoc) (*tilemap.Tilema
 				return b.readFile(where, p)
 			},
 			LoadImage: func(p string) (core.ImageSource, error) {
-				return b.image(path.Join(dir, p))
+				joined, perr := joinProjectRelPath(dir, p)
+				if perr != nil {
+					return core.ImageSource{}, perr
+				}
+				return b.image(joined)
 			},
 		})
 	}

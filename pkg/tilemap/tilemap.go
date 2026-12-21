@@ -961,7 +961,8 @@ type Tilemap struct {
 	StaggerIndex  StaggerIndex
 	HexSideLength float32
 	// RenderOrder is the Tiled tile rendering order ("right-down", "right-up", "left-down", or "left-up").
-	// Empty defaults to "right-down" when encoding.
+	// Orthogonal tile drawing (DrawLayer, chunked layers, and CacheStaticLayer/CacheStaticChunk) honors RenderOrder;
+	// empty defaults to "right-down".
 	RenderOrder string
 	Infinite    bool
 	Layers      []TileLayer
@@ -1908,6 +1909,8 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 	savedLayer := false
 	hasAlts := len(layer.alts) > 0
 	hasAlphas := len(layer.TileAlphas) > 0
+	revX, revY := m.orthogonalRenderDirs()
+	rowStartIdx, rowStopIdx, rowStep := iterRange(minRow, maxRow, revY)
 	if m.atlasBatching && !hasAlts && !hasAlphas && !isTinted(layer.TintColor, layer.Tinted) && len(m.Tilesets) == 1 {
 		ts := m.Tilesets[0]
 		if ts != nil && len(ts.TileImages) == 0 && len(ts.Frames) == 0 && ts.Animations == nil && ts.Columns > 0 && ts.TileWidth > 0 && ts.TileHeight > 0 {
@@ -1925,15 +1928,19 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 			tsOffX, tsOffY := ts.TileOffsetX, ts.TileOffsetY
 			data := layer.Data
 			dataLen := len(data)
-			for row := minRow; row <= maxRow; row++ {
+			for row := rowStartIdx; row != rowStopIdx; row += rowStep {
 				rowStart := row * lw
 				if rowStart >= dataLen {
-					break
+					continue
 				}
 				colEnd := min(maxCol, dataLen-rowStart-1)
+				if colEnd < minCol {
+					continue
+				}
 				rowData := data[rowStart : rowStart+colEnd+1]
 				dstY := offY + float32(row+1)*mapTH - th + tsOffY
-				for col := minCol; col <= colEnd; col++ {
+				colStartIdx, colStopIdx, colStep := iterRange(minCol, colEnd, revX)
+				for col := colStartIdx; col != colStopIdx; col += colStep {
 					gid := rowData[col]
 					if gid == 0 {
 						continue
@@ -1968,9 +1975,10 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 		}
 	}
 
-	for row := minRow; row <= maxRow; row++ {
+	colStartIdx, colStopIdx, colStep := iterRange(minCol, maxCol, revX)
+	for row := rowStartIdx; row != rowStopIdx; row += rowStep {
 		rowStart := row * lw
-		for col := minCol; col <= maxCol; col++ {
+		for col := colStartIdx; col != colStopIdx; col += colStep {
 			idx := rowStart + col
 			if idx >= len(layer.Data) {
 				continue
@@ -2078,6 +2086,7 @@ func (m *Tilemap) drawChunkedLayer(d *core.Drawing, layer *TileLayer, cam *Camer
 	shift := g.shift
 	m.syncDrawerStats()
 	savedLayer := false
+	revX, revY := m.orthogonalRenderDirs()
 
 	drawChunkLive := func(ch *Chunk, minCol, maxCol, minRow, maxRow int) {
 		if ch == nil || ch.nonEmpty == 0 {
@@ -2092,10 +2101,12 @@ func (m *Tilemap) drawChunkedLayer(d *core.Drawing, layer *TileLayer, cam *Camer
 		if c0 > c1 || r0 > r1 {
 			return
 		}
-		for lr := r0; lr <= r1; lr++ {
+		lrStart, lrStop, lrStep := iterRange(r0, r1, revY)
+		lcStart, lcStop, lcStep := iterRange(c0, c1, revX)
+		for lr := lrStart; lr != lrStop; lr += lrStep {
 			rowOff := lr * size
 			row := baseRow + lr
-			for lc := c0; lc <= c1; lc++ {
+			for lc := lcStart; lc != lcStop; lc += lcStep {
 				idx := rowOff + lc
 				if idx >= len(ch.Tiles) {
 					continue
@@ -2157,8 +2168,10 @@ func (m *Tilemap) drawChunkedLayer(d *core.Drawing, layer *TileLayer, cam *Camer
 		maxCX := maxCol >> shift
 		minCY := minRow >> shift
 		maxCY := maxRow >> shift
-		for cy := minCY; cy <= maxCY; cy++ {
-			for cx := minCX; cx <= maxCX; cx++ {
+		cyStart, cyStop, cyStep := iterRange(minCY, maxCY, revY)
+		cxStart, cxStop, cxStep := iterRange(minCX, maxCX, revX)
+		for cy := cyStart; cy != cyStop; cy += cyStep {
+			for cx := cxStart; cx != cxStop; cx += cxStep {
 				ch := g.chunks[ChunkCoord{X: cx, Y: cy}]
 				if ch == nil || ch.nonEmpty == 0 {
 					continue
@@ -2183,6 +2196,22 @@ func (m *Tilemap) drawChunkedLayer(d *core.Drawing, layer *TileLayer, cam *Camer
 	}
 
 	coords := layer.ChunkCoords()
+	if revX || revY {
+		slices.SortFunc(coords, func(a, b ChunkCoord) int {
+			cy := cmp.Compare(a.Y, b.Y)
+			if revY {
+				cy = -cy
+			}
+			if cy != 0 {
+				return cy
+			}
+			cx := cmp.Compare(a.X, b.X)
+			if revX {
+				cx = -cx
+			}
+			return cx
+		})
+	}
 	for _, coord := range coords {
 		ch := g.chunks[coord]
 		if ch == nil || ch.nonEmpty == 0 {
@@ -2205,6 +2234,26 @@ func (m *Tilemap) drawChunkedLayer(d *core.Drawing, layer *TileLayer, cam *Camer
 	if savedLayer {
 		d.Restore()
 	}
+}
+
+func (m *Tilemap) orthogonalRenderDirs() (reverseX, reverseY bool) {
+	switch m.RenderOrder {
+	case "right-up":
+		return false, true
+	case "left-down":
+		return true, false
+	case "left-up":
+		return true, true
+	default:
+		return false, false
+	}
+}
+
+func iterRange(lo, hi int, rev bool) (start, stop, step int) {
+	if rev {
+		return hi, lo - 1, -1
+	}
+	return lo, hi + 1, 1
 }
 
 func (m *Tilemap) layerSize(l *TileLayer) (int, int) {

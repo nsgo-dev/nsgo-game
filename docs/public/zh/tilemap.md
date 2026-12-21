@@ -104,7 +104,7 @@ d.Restore()
 
 ## 加载 Tiled 地图
 
-`LoadTiled` 会根据输入字节自动识别并解析 Tiled XML（`.tmx`）与 JSON（`.tmj`）地图到同一个 `*Tilemap`。它支持内嵌及外部 `.tsx`/`.tsj` 网格图块集与图片集合图块集（包含逐瓦片图片、可选子矩形、`tileoffset`、`objectalignment`，以及 `.tmx` 引用 `.tsj` 或 `.tmj` 引用 `.tsx` 的跨格式组合），支持有限图层与无限地图分块的 CSV、XML `<tile>` 以及 base64 瓦片数据（未压缩、`zlib` 与 `gzip`），同时支持地图 `backgroundcolor`、`renderorder` 与 `parallaxoriginx`/`parallaxoriginy`、图像层、嵌套图层组、图层着色 `tintcolor`（嵌套组间通道相乘）、Tiled Wang 地形集（`.tmj`/`.tsj` 与 `.tmx`/`.tsx` 中的 `wangsets`）与逐瓦片概率、GID 翻转位（`FlipHorizontal`、`FlipVertical`、`FlipDiagonal`）、对象层（包含遵循 `draworder` 的可绘制图块对象、作为数据加载的文本对象以及外部 `.tx`/`.tj` 对象模板）、带类型的自定义属性、动画瓦片，以及在 Tiled 碰撞编辑器中为瓦片绘制的碰撞形状。对于 `zstd` 压缩，加载器会返回带有文件、行号与修复提示的 `*loaderr.Error` 明确拒绝。
+`LoadTiled` 会根据输入字节自动识别并解析 Tiled XML（`.tmx`）与 JSON（`.tmj`）地图到同一个 `*Tilemap`。它支持内嵌及外部 `.tsx`/`.tsj` 网格图块集与图片集合图块集（包含逐瓦片图片、可选子矩形、`tileoffset`、`objectalignment`，以及 `.tmx` 引用 `.tsj` 或 `.tmj` 引用 `.tsx` 的跨格式组合），支持有限图层与无限地图分块的 CSV、XML `<tile>` 以及 base64 瓦片数据（未压缩、`zlib` 与 `gzip`），同时支持地图 `backgroundcolor`、`renderorder`（在正交稠密、稀疏分块与静态缓存瓦片层绘制中均生效）与 `parallaxoriginx`/`parallaxoriginy`、图像层、嵌套图层组、图层着色 `tintcolor`（嵌套组间通道相乘）、Tiled Wang 地形集（`.tmj`/`.tsj` 与 `.tmx`/`.tsx` 中的 `wangsets`）与逐瓦片概率、GID 翻转位（`FlipHorizontal`、`FlipVertical`、`FlipDiagonal`）、对象层（包含遵循 `draworder` 的可绘制图块对象、作为数据加载的文本对象以及外部 `.tx`/`.tj` 对象模板）、带类型的自定义属性、动画瓦片，以及在 Tiled 碰撞编辑器中为瓦片绘制的碰撞形状。对于 `zstd` 压缩，加载器会返回带有文件、行号与修复提示的 `*loaderr.Error` 明确拒绝。
 
 ```go
 //go:embed resources/maps/*.tmx resources/maps/*.tsx resources/maps/*.tx
