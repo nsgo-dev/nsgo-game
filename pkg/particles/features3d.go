@@ -21,7 +21,7 @@ const (
 	SubEmitterAtStart SubEmitterMode3D = iota
 	// SubEmitterAtEnd fires when a parent particle expires or is killed by collision ("atEnd").
 	SubEmitterAtEnd
-	// SubEmitterAtCollision fires when a parent particle collides with a [Collider3D] ("atCollision").
+	// SubEmitterAtCollision fires when a parent particle comes into contact with a [Collider3D] ("atCollision"); a particle resting on the collider does not fire again until it leaves and lands again.
 	SubEmitterAtCollision
 	// SubEmitterConstant emits continuously from live parent particles at Frequency Hz ("constant").
 	SubEmitterConstant

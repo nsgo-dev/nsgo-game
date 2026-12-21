@@ -52,6 +52,8 @@ type Particle struct {
 	anchorX         float32
 	anchorY         float32
 	hasAnchor       bool
+	// inContact is true while the particle touched the collider on its previous step, so collision events and TriggerOnCollision fire only when contact begins.
+	inContact bool
 }
 
 // Burst schedules an automatic burst of particles during Emitter.Update.
@@ -332,6 +334,8 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 		p.X += p.VX * dtSec
 		p.Y += p.VY * dtSec
 
+		wasInContact := p.inContact
+		p.inContact = false
 		if collideActive {
 			wPrevX, wPrevY := prevPX, prevPY
 			wx, wy := p.X, p.Y
@@ -341,13 +345,16 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 			}
 			hit, hitX, hitY, nx, ny := e.Collision.Collider.ResolveParticle(wPrevX, wPrevY, wx, wy, e.Collision.Radius)
 			if hit {
+				p.inContact = true
+				// A particle resting on the collider is resolved again every step; report only the step on which contact begins.
+				report := !wasInContact || e.Collision.Mode == CollideKill
 				var wvx, wvy float32
 				if hasEvents || hasSubs {
 					wvx, wvy = e.localVelToWorld(p.VX, p.VY)
-					if hasEvents {
+					if report && hasEvents {
 						events = append(events, ParticleEvent{Kind: ParticleEventCollision, X: hitX, Y: hitY, VX: wvx, VY: wvy})
 					}
-					if hasSubs {
+					if report && hasSubs {
 						e.triggerSubEmitters(TriggerOnCollision, hitX, hitY, wvx, wvy)
 					}
 				}

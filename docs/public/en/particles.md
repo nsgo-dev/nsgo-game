@@ -280,7 +280,7 @@ emitters:
       maxPerSecond: 30
 ```
 
-`EffectPlayer.OnEvent(func(particles.Event))` then receives each permitted event with its `Kind` (`EventDeath` or `EventCollision`), the emitting index in `Emitters` (`Emitter`), the world position `X`, `Y` and velocity `VX`, `VY`. `maxPerSecond` counts per emitter in one-second windows; zero reports every event. A collision under `mode: kill` reports both the collision and the death, as the two things that happened.
+`EffectPlayer.OnEvent(func(particles.Event))` then receives each permitted event with its `Kind` (`EventDeath` or `EventCollision`), the emitting index in `Emitters` (`Emitter`), the world position `X`, `Y` and velocity `VX`, `VY`. `maxPerSecond` counts per emitter in one-second windows; zero reports every event. A collision under `mode: kill` reports both the collision and the death, as the two things that happened. A particle reports a collision, and fires `collision` sub-emitters, on the step it comes into contact; it does not report again while it rests on the collider, only after it leaves and lands again. 3D `atCollision` sub-emitters follow the same rule.
 
 ### Culling
 

@@ -280,7 +280,7 @@ emitters:
       maxPerSecond: 30
 ```
 
-随后 `EffectPlayer.OnEvent(func(particles.Event))` 收到每个允许的事件，带有 `Kind`（`EventDeath` 或 `EventCollision`）、发射器在 `Emitters` 中的下标（`Emitter`）、世界位置 `X`、`Y` 和速度 `VX`、`VY`。`maxPerSecond` 按发射器在一秒窗口内计数；为零表示报告每个事件。`mode: kill` 下的碰撞会同时报告碰撞和死亡，因为两件事都发生了。
+随后 `EffectPlayer.OnEvent(func(particles.Event))` 收到每个允许的事件，带有 `Kind`（`EventDeath` 或 `EventCollision`）、发射器在 `Emitters` 中的下标（`Emitter`）、世界位置 `X`、`Y` 和速度 `VX`、`VY`。`maxPerSecond` 按发射器在一秒窗口内计数；为零表示报告每个事件。`mode: kill` 下的碰撞会同时报告碰撞和死亡，因为两件事都发生了。粒子在开始接触碰撞体的那一步报告碰撞并触发 `collision` 子发射器；停留在碰撞体上时不再重复报告，离开后再次落下才会报告新的碰撞。3D 的 `atCollision` 子发射器遵循同样的规则。
 
 ### 剔除
 

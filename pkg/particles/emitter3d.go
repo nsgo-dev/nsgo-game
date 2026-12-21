@@ -984,6 +984,10 @@ type Emitter3D struct {
 	frameStart []int32
 	frameIdx   []int32
 
+	// Per-particle collider contact from the previous step, so SubEmitterAtCollision fires only when contact begins. contactTracked is false after any step without colliders, when the flags are stale and are cleared before the next collider step.
+	contact        []bool
+	contactTracked bool
+
 	// Optional per-particle anchor for SpaceLocal sub-emitters (prevents trigger-to-trigger teleportation).
 	anchorPos []math3d.Vec3
 	hasAnchor []bool
@@ -1286,6 +1290,12 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 	hasAttractors := len(e.Attractors) > 0
 	hasTurbulence := e.Turbulence.active()
 	hasColliders := len(e.Colliders) > 0
+	if !hasColliders {
+		e.contactTracked = false
+	} else if !e.contactTracked {
+		clear(e.contact[:e.count])
+		e.contactTracked = true
+	}
 	collRadius := e.CollisionRadius
 	if isBadFloat(collRadius) || collRadius < 0 {
 		collRadius = 0
@@ -1682,6 +1692,10 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 						continue
 					}
 
+					// A particle resting on the collider is resolved again every step; fire SubEmitterAtCollision only on the step on which contact begins.
+					wasInContact := e.contact[i]
+					e.contact[i] = true
+
 					// Resolve position and velocity bounce + friction.
 					ln := bestNorm
 					if isLocal {
@@ -1706,10 +1720,12 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 						v = vTan.Add(ln.Scale(-vn * rest))
 						vel[i] = v
 					}
-					if hasSubs {
+					if hasSubs && !wasInContact {
 						wVelAfter := e.particleWorldVelAt(i, localMat, hasLocalRot)
 						e.triggerSubEmitters3D(SubEmitterAtCollision, bestPos, wVelAfter, budget)
 					}
+				} else {
+					e.contact[i] = false
 				}
 			}
 
@@ -1864,6 +1880,7 @@ func (e *Emitter3D) swapRemoveAt(i, last, constCount int) {
 	e.angVel[i] = e.angVel[last]
 	e.frameStart[i] = e.frameStart[last]
 	e.frameIdx[i] = e.frameIdx[last]
+	e.contact[i] = e.contact[last]
 	if len(e.anchorPos) > last {
 		e.anchorPos[i] = e.anchorPos[last]
 		e.hasAnchor[i] = e.hasAnchor[last]
@@ -2536,6 +2553,9 @@ func (e *Emitter3D) ensureCap(want int) {
 	e.angVel = growVec3(e.angVel)
 	e.frameStart = growI32(e.frameStart)
 	e.frameIdx = growI32(e.frameIdx)
+	nextContact := make([]bool, newCap)
+	copy(nextContact, e.contact[:min(e.count, len(e.contact))])
+	e.contact = nextContact
 
 	if e.Trail != nil || len(e.particleTrails) > 0 {
 		next := make([]*particleTrail3D, newCap)
@@ -2842,6 +2862,7 @@ func (e *Emitter3D) emitBatchWithBudget(n int, inheritWorldVel math3d.Vec3, anch
 		e.angVel[idx] = av
 		e.frameStart[idx] = fStart
 		e.frameIdx[idx] = fCur
+		e.contact[idx] = false
 
 		if len(e.anchorPos) > idx {
 			e.anchorPos[idx] = anchorOrigin

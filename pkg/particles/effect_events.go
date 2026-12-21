@@ -6,7 +6,7 @@ type ParticleEventKind uint8
 const (
 	// ParticleEventDeath fires when a particle's lifetime ends or a CollideKill impact removes it.
 	ParticleEventDeath ParticleEventKind = iota
-	// ParticleEventCollision fires when a particle hits a Collider.
+	// ParticleEventCollision fires when a particle comes into contact with a Collider; a particle resting on the collider does not report again until it leaves and lands again.
 	ParticleEventCollision
 )
 
