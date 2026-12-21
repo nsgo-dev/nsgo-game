@@ -693,8 +693,8 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 					if cfg.Seed == 0 {
 						cfg.Seed = 1
 					}
-					// Always simulate on CPU for deterministic Seek replay regardless of cfg.Simulation.
-					em := particles.NewEmitter3D(cfg)
+					// Always simulate on CPU for deterministic Seek replay regardless of cfg.Simulation, so a "gpu" definition runs at its fallback cap.
+					em := particles.NewEmitter3D(particles.CPUConfig3D(cfg))
 					p.controlParticles3D = append(p.controlParticles3D, &particle3DControlRuntime{
 						trackIdx: ti,
 						clipIdx:  ci,

@@ -372,13 +372,14 @@ func TestGPUEmitter3DRefusesFieldsOnlyTheCPURuns(t *testing.T) {
 			if !errors.As(err, &le) || le.Field != tc.field {
 				t.Fatalf("err = %v, want a loaderr naming %s", err, tc.field)
 			}
-			// Without compute the definition falls back to the CPU, which runs the field.
-			s, err := particles.NewSimulatedEmitter3D(nil, noCompute, cfg, particles.SimulatedEmitter3DOptions{})
-			if err != nil {
-				t.Fatalf("CPU fallback: %v", err)
+			// Without compute the definition is refused the same way rather than falling back, so whether it runs never depends on the device; saving refuses it too.
+			_, err = particles.NewSimulatedEmitter3D(nil, noCompute, cfg, particles.SimulatedEmitter3DOptions{})
+			if !errors.As(err, &le) || le.Field != tc.field {
+				t.Fatalf("without compute: err = %v, want a loaderr naming %s", err, tc.field)
 			}
-			if s.OnGPU() {
-				t.Fatal("CPU fallback ran on the GPU")
+			_, err = particles.MarshalConfig3DYAML(cfg)
+			if !errors.As(err, &le) || le.Field != tc.field {
+				t.Fatalf("MarshalConfig3DYAML: err = %v, want a loaderr naming %s", err, tc.field)
 			}
 		})
 	}

@@ -45,7 +45,7 @@ type Emitter3DMeshPass struct {
 	Unlit   bool
 }
 
-// Emitter3D is a scene object's CPU-simulated 3D particle emitter. The Node's world transform is sampled before each step and before drawing: it moves the emitter origin and composes the node rotation with the file's `rotation`, so world-space particles keep their existing positions while new ones spawn from the new pose, and local-space particles follow the node.
+// Emitter3D is a scene object's CPU-simulated 3D particle emitter, which runs a "gpu" definition with fallbackMaxParticles, when set, in place of maxParticles ([particles.CPUConfig3D]). The Node's world transform is sampled before each step and before drawing: it moves the emitter origin and composes the node rotation with the file's `rotation`, so world-space particles keep their existing positions while new ones spawn from the new pose, and local-space particles follow the node.
 type Emitter3D struct {
 	Object         string
 	Node           *scene3d.Node
@@ -127,7 +127,7 @@ func (b *builder) particles3D(o *sceneformat.ObjectDoc, n *scene3d.Node, docPath
 	em := &Emitter3D{
 		Object:      o.ID,
 		Node:        n,
-		Emitter:     particles.NewEmitter3D(initCfg),
+		Emitter:     particles.NewEmitter3D(particles.CPUConfig3D(initCfg)),
 		Texture:     tex,
 		HasQuadPass: hasQuad,
 		MeshPasses:  meshPasses,

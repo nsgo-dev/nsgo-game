@@ -190,11 +190,19 @@ func ValidateGPUConfig3D(dev *gpu.Device, cfg Emitter3DConfig) error {
 	if !dev.SupportsCompute() {
 		return gpu.Error{Code: gpu.ErrUnsupported, Message: "particles: GPU simulation needs compute shaders, which this device lacks"}
 	}
+	if err := refuseCPUOnlyFields3D(cfg); err != nil {
+		return err
+	}
+	return validateGPULimits3D(dev.Limits(), cfg)
+}
+
+// refuseCPUOnlyFields3D returns an error naming the first field cfg sets that only the CPU simulator runs, or nil when the compute shaders run all of cfg.
+func refuseCPUOnlyFields3D(cfg Emitter3DConfig) error {
 	if field := gpuUnsupportedField3D(cfg); field != "" {
 		return loaderr.Errorf(field, fmt.Sprintf("remove %s or set simulation: cpu", field),
 			"particles: GPU simulation does not run %s; the CPU simulator does", field)
 	}
-	return validateGPULimits3D(dev.Limits(), cfg)
+	return nil
 }
 
 // validateGPULimits3D reports whether a device with lim can hold cfg's slots, naming maxParticles when it cannot.
@@ -1188,11 +1196,15 @@ func (g *GPUEmitter3D) fillStaticParams(camPos, camForward, camRight, camUp math
 // writeParams fills op's step fields into the shared parameters and uploads them to uniform slot.
 func (g *GPUEmitter3D) writeParams(slot int, op gpuSimOp) {
 	b := g.paramData[:]
+	// Non-finite drag and gravity are ignored, as the CPU step ignores them.
 	damp := float32(1)
-	if g.cfg.Drag > 0 {
+	if g.cfg.Drag > 0 && !isBadFloat(g.cfg.Drag) {
 		damp = float32(math.Exp(float64(-g.cfg.Drag * op.dt)))
 	}
-	grav := g.cfg.Gravity
+	var grav math3d.Vec3
+	if g.cfg.Gravity.IsFinite() {
+		grav = g.cfg.Gravity
+	}
 	for i, v := range [...]float32{grav.X * op.dt, grav.Y * op.dt, grav.Z * op.dt, op.dt} {
 		binary.LittleEndian.PutUint32(b[4*i:], math.Float32bits(v))
 	}

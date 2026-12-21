@@ -1465,7 +1465,7 @@ type Bounds3D struct {
 type Emitter3DConfig struct {
 	// Simulation selects the simulator [NewSimulatedEmitter3D] runs: empty and "cpu" an [Emitter3D], "gpu" a [GPUEmitter3D] on devices with compute shaders.
 	Simulation string
-	// FallbackMaxParticles, when positive, replaces MaxParticles on the CPU emitter a "gpu" definition falls back to on devices without compute shaders.
+	// FallbackMaxParticles, when positive, replaces MaxParticles whenever a "gpu" definition simulates on the CPU: on devices without compute shaders and in scenes, effects and cutscene timelines (see [CPUConfig3D]).
 	FallbackMaxParticles int
 	Position             math3d.Vec3
 	Direction            math3d.Vec3

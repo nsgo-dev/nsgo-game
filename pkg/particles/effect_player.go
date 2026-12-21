@@ -1139,7 +1139,8 @@ func (p *EffectPlayer) applyParams(force bool) {
 		}
 		s.offsetX, s.offsetY, s.offsetZ = ox, oy, oz
 		s.resolved = cfg
-		s.emitter.ReloadConfig(cfg)
+		// Effects simulate on the CPU, so a "gpu" definition runs at its fallback cap.
+		s.emitter.ReloadConfig(CPUConfig3D(cfg))
 	}
 	p.placeEmitters()
 }

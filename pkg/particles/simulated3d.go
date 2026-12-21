@@ -1,8 +1,10 @@
 package particles
 
 import (
+	"fmt"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -14,43 +16,73 @@ type SimulatedEmitter3DOptions struct {
 	Label string
 }
 
-// SimulatedEmitter3D runs one 3D emitter definition on the simulator it asks for: a [GPUEmitter3D] when Simulation is "gpu" and the device has compute shaders, and otherwise an [Emitter3D] drawn through [GPUParticles3D], with FallbackMaxParticles, when set, in place of MaxParticles when a "gpu" definition falls back. Games switch simulators by editing the definition, not their code.
+// SimulatedEmitter3D runs one 3D emitter definition on the simulator it asks for: a [GPUEmitter3D] when Simulation is "gpu" and the device has compute shaders, and otherwise an [Emitter3D] drawn through [GPUParticles3D], running [CPUConfig3D] of the definition. Games switch simulators by editing the definition, not their code.
 type SimulatedEmitter3D struct {
 	cpu     *Emitter3D
 	cpuDraw *GPUParticles3D
 	gpuEmit *GPUEmitter3D
 }
 
-// NewSimulatedEmitter3D creates the simulator cfg selects on dev, scoped to cx. A "gpu" definition that dev cannot simulate for a reason other than missing compute, such as a maxParticles over its limits, returns that error rather than falling back.
+// CPUConfig3D returns the configuration the CPU simulator runs for cfg: cfg itself, except that a "gpu" definition with a positive FallbackMaxParticles has it in place of MaxParticles, and a MaxParticles over [MaxParticlesLimit], which only a "gpu" definition may load with, is capped at that limit. [NewSimulatedEmitter3D] without compute shaders, scenes, [EffectPlayer] and cutscene timelines, which always simulate on the CPU, run this configuration. The result shares cfg's slices.
+func CPUConfig3D(cfg Emitter3DConfig) Emitter3DConfig {
+	if cfg.Simulation == SimulationGPU && cfg.FallbackMaxParticles > 0 {
+		cfg.MaxParticles = cfg.FallbackMaxParticles
+	}
+	if cfg.MaxParticles > MaxParticlesLimit {
+		cfg.MaxParticles = MaxParticlesLimit
+	}
+	return cfg
+}
+
+// NewSimulatedEmitter3D creates the simulator cfg selects on dev, scoped to cx. A "gpu" definition that sets a field only the CPU simulator runs returns the error naming it on every device, and one that dev cannot simulate for another reason than missing compute, such as a maxParticles over its limits, returns that error rather than falling back. On the CPU it refuses trail and mesh or trail drawPasses, which the one quad draw of Draw cannot draw, naming the field.
 func NewSimulatedEmitter3D(cx *core.Scope, dev *gpu.Device, cfg Emitter3DConfig, opts SimulatedEmitter3DOptions) (*SimulatedEmitter3D, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "particles: nil device"}
 	}
-	if cfg.Simulation == SimulationGPU && dev.SupportsCompute() {
-		g, err := NewGPUEmitter3D(cx, dev, cfg, GPUEmitter3DOptions(opts))
-		if err != nil {
+	if cfg.Simulation == SimulationGPU {
+		// Refused before the device decides, so a definition valid on the web is valid on desktop too.
+		if err := refuseCPUOnlyFields3D(cfg); err != nil {
 			return nil, err
 		}
-		return &SimulatedEmitter3D{gpuEmit: g}, nil
+		if dev.SupportsCompute() {
+			g, err := NewGPUEmitter3D(cx, dev, cfg, GPUEmitter3DOptions(opts))
+			if err != nil {
+				return nil, err
+			}
+			return &SimulatedEmitter3D{gpuEmit: g}, nil
+		}
 	}
-	cpuCfg := cfg
-	if cfg.Simulation == SimulationGPU && cfg.FallbackMaxParticles > 0 {
-		cpuCfg.MaxParticles = cfg.FallbackMaxParticles
+	if field := quadDrawUnsupportedField3D(cfg); field != "" {
+		return nil, loaderr.Errorf(field, fmt.Sprintf("remove %s, or run the definition on an Emitter3D and draw it yourself", field),
+			"particles: SimulatedEmitter3D draws each particle as one quad and does not draw %s", field)
 	}
-	if cpuCfg.MaxParticles > MaxParticlesLimit {
-		cpuCfg.MaxParticles = MaxParticlesLimit
-	}
-	e := NewEmitter3D(cpuCfg)
+	e := NewEmitter3D(CPUConfig3D(cfg))
 	initCap := min(e.maxParticles(), defaultMaxParticles)
-	draw, err := NewGPUParticles3D(cx, dev, GPUParticles3DOptions{Label: opts.Label, Capacity: initCap})
+	draw, err := NewGPUParticles3D(cx, dev, GPUParticles3DOptions{Label: opts.Label, Capacity: initCap, Flipbook: cfg.Flipbook.Active()})
 	if err != nil {
 		return nil, err
 	}
 	return &SimulatedEmitter3D{cpu: e, cpuDraw: draw}, nil
 }
 
+// quadDrawUnsupportedField3D returns the definition key of the first field cfg sets that the instanced quad draw of [SimulatedEmitter3D.Draw] does not draw, or "" when it draws all of cfg.
+func quadDrawUnsupportedField3D(cfg Emitter3DConfig) string {
+	if cfg.Trail != nil {
+		return "trail"
+	}
+	for _, dp := range cfg.DrawPasses {
+		if dp.Kind != DrawPass3DQuad {
+			return "drawPasses"
+		}
+	}
+	return ""
+}
+
 // OnGPU reports whether the particles simulate in compute shaders.
 func (s *SimulatedEmitter3D) OnGPU() bool { return s.gpuEmit != nil }
+
+// Flipbook reports whether Draw draws 56-byte flipbook instances, which need a pipeline built with [ParticleFlipbookVertexLayouts], such as [NewParticlePipeline]'s with Flipbook set, rather than [ParticleVertexLayouts]. Only a CPU-simulated definition with a flipbook does.
+func (s *SimulatedEmitter3D) Flipbook() bool { return s.cpuDraw != nil && s.cpuDraw.flipbook }
 
 // CPU returns the CPU emitter, with its per-particle reads and depth sorting, or nil when the particles simulate on the GPU.
 func (s *SimulatedEmitter3D) CPU() *Emitter3D { return s.cpu }
@@ -122,13 +154,12 @@ func (s *SimulatedEmitter3D) Emit(count int, p EmitParams3D) {
 	}
 	s.cpu.Emit(count, p)
 }
-
-// Count returns the number of live particles.
+// Count returns the number of live particles, on the CPU including those of the definition's sub-emitters.
 func (s *SimulatedEmitter3D) Count() int {
 	if s.gpuEmit != nil {
 		return s.gpuEmit.Count()
 	}
-	return s.cpu.Count()
+	return s.cpu.TotalCount()
 }
 
 // DrawnInstances returns the number of instances the next Draw draws: the live particles simulated on the GPU (drawn through DrawIndexedIndirect) or the particles the last Prepare uploaded on the CPU.
@@ -139,7 +170,7 @@ func (s *SimulatedEmitter3D) DrawnInstances() int {
 	return int(s.cpuDraw.Count())
 }
 
-// Active reports whether at least one particle is live.
+// Active reports whether at least one particle, including a sub-emitter's, is live.
 func (s *SimulatedEmitter3D) Active() bool { return s.Count() > 0 }
 
 // Clear removes every particle without reseeding the PRNG.
@@ -171,7 +202,7 @@ func (s *SimulatedEmitter3D) Prepare(pass *gpu.ComputePass, camPos, camForward, 
 	return s.cpuDraw.Upload(s.cpu, camRight, camUp)
 }
 
-// Draw records one instanced draw of the particles Prepare made ready into pass, which needs a pipeline built with [ParticleVertexLayouts] and its bind groups set.
+// Draw records one instanced draw of the particles Prepare made ready into pass, which needs a pipeline built with [ParticleVertexLayouts], or [ParticleFlipbookVertexLayouts] when [SimulatedEmitter3D.Flipbook] reports true, and its bind groups set.
 func (s *SimulatedEmitter3D) Draw(pass *gpu.RenderPass) {
 	if s.gpuEmit != nil {
 		s.gpuEmit.Draw(pass)
