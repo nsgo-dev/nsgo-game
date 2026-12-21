@@ -84,16 +84,24 @@
       "maximum": 3.4028234663852886e+38
     },
     "angleMin": {
-      "description": "AngleMin is the minimum initial direction of travel in radians, clockwise from +X.",
+      "description": "AngleMin is the minimum initial direction of travel in radians, clockwise from +X (or an offset from the outward radial direction when angleMode is \"radial\").",
       "type": "number",
       "minimum": -3.4028234663852886e+38,
       "maximum": 3.4028234663852886e+38
     },
     "angleMax": {
-      "description": "AngleMax is the maximum initial direction of travel in radians, clockwise from +X.",
+      "description": "AngleMax is the maximum initial direction of travel in radians, clockwise from +X (or an offset from the outward radial direction when angleMode is \"radial\").",
       "type": "number",
       "minimum": -3.4028234663852886e+38,
       "maximum": 3.4028234663852886e+38
+    },
+    "angleMode": {
+      "description": "AngleMode selects whether initial velocity angles use angleMin/angleMax directly (\"fixed\", default) or add them to the outward radial direction at the spawn position (\"radial\").",
+      "type": "string",
+      "enum": [
+        "fixed",
+        "radial"
+      ]
     },
     "gravityX": {
       "description": "GravityX is constant horizontal acceleration in points per second squared.",
@@ -556,16 +564,24 @@
           "maximum": 3.4028234663852886e+38
         },
         "angleMin": {
-          "description": "AngleMin is the minimum initial direction of travel in radians, clockwise from +X.",
+          "description": "AngleMin is the minimum initial direction of travel in radians, clockwise from +X (or an offset from the outward radial direction when angleMode is \"radial\").",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
         "angleMax": {
-          "description": "AngleMax is the maximum initial direction of travel in radians, clockwise from +X.",
+          "description": "AngleMax is the maximum initial direction of travel in radians, clockwise from +X (or an offset from the outward radial direction when angleMode is \"radial\").",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "angleMode": {
+          "description": "AngleMode selects whether initial velocity angles use angleMin/angleMax directly (\"fixed\", default) or add them to the outward radial direction at the spawn position (\"radial\").",
+          "type": "string",
+          "enum": [
+            "fixed",
+            "radial"
+          ]
         },
         "gravityX": {
           "description": "GravityX is constant horizontal acceleration in points per second squared.",
@@ -841,14 +857,16 @@
       "type": "object",
       "properties": {
         "kind": {
-          "description": "Kind selects the shape: \"point\", \"circle\", \"ring\", \"rect\" or \"line\".",
+          "description": "Kind selects the shape: \"point\", \"circle\", \"ring\", \"rect\", \"line\", \"points\" or \"image\".",
           "type": "string",
           "enum": [
             "point",
             "circle",
             "ring",
             "rect",
-            "line"
+            "line",
+            "points",
+            "image"
           ]
         },
         "radius": {
@@ -880,6 +898,71 @@
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
+        },
+        "emitFrom": {
+          "description": "EmitFrom selects the emission region for a \"rect\" shape: \"volume\" (default) or \"outline\".",
+          "type": "string",
+          "enum": [
+            "volume",
+            "outline"
+          ]
+        },
+        "arc": {
+          "description": "Arc limits angular emission on \"circle\" and \"ring\" shapes to a sector in (0, 2π] radians measured from local +X.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "offset": {
+          "description": "Offset shifts spawn positions in emitter-local coordinates before emitter rotation and translation.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Vec2Doc"
+            }
+          ]
+        },
+        "rotation": {
+          "description": "Rotation rotates spawn positions and shape outward directions in radians (clockwise on screen) before offset and the emitter's own transform.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "scale": {
+          "description": "Scale scales spawn positions and shape outward directions before rotation and offset (omitted or zero means 1, 1).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Vec2Doc"
+            }
+          ]
+        },
+        "points": {
+          "description": "Points lists explicit local spawn positions for a \"points\" shape.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Vec2Doc"
+          }
+        },
+        "normals": {
+          "description": "Normals lists optional per-point outward directions matching points in length for a \"points\" shape.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Vec2Doc"
+          }
+        },
+        "path": {
+          "description": "Path is the project-relative image asset path (PNG, JPEG or WebP) for an \"image\" mask shape.",
+          "type": "string"
+        },
+        "alphaThreshold": {
+          "description": "AlphaThreshold is the minimum normalized pixel alpha in [0, 1] for an \"image\" mask shape (0 defaults to 0.5).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "outline": {
+          "description": "Outline restricts an \"image\" mask shape to boundary pixels instead of all opaque pixels.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false

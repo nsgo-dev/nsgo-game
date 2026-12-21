@@ -40,6 +40,26 @@
         }
       ]
     },
+    "directionMode": {
+      "description": "DirectionMode selects whether initial velocity uses direction (\"fixed\", default) or the shape's outward normal/radial direction (\"shapeNormal\").",
+      "type": "string",
+      "enum": [
+        "fixed",
+        "shapeNormal"
+      ]
+    },
+    "spherize": {
+      "description": "Spherize blends initial velocity direction toward the outward spherical direction from the shape center, in [0, 1].",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "randomizeDirection": {
+      "description": "RandomizeDirection blends initial velocity direction with a uniform random 3D unit vector, in [0, 1].",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
     "up": {
       "description": "Up is the reference up axis used to construct the emitter's local frame.",
       "allOf": [
@@ -592,6 +612,26 @@
             }
           ]
         },
+        "directionMode": {
+          "description": "DirectionMode selects whether initial velocity uses direction (\"fixed\", default) or the shape's outward normal/radial direction (\"shapeNormal\").",
+          "type": "string",
+          "enum": [
+            "fixed",
+            "shapeNormal"
+          ]
+        },
+        "spherize": {
+          "description": "Spherize blends initial velocity direction toward the outward spherical direction from the shape center, in [0, 1].",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "randomizeDirection": {
+          "description": "RandomizeDirection blends initial velocity direction with a uniform random 3D unit vector, in [0, 1].",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
         "up": {
           "description": "Up is the reference up axis used to construct the emitter's local frame.",
           "allOf": [
@@ -1114,6 +1154,12 @@
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
+        "length": {
+          "description": "Length is the frustum length in world units along Direction for a cone shape.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
         "width": {
           "description": "Width is the X extent in world units for a box shape.",
           "type": "number",
@@ -1131,6 +1177,54 @@
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
+        },
+        "emitFrom": {
+          "description": "EmitFrom selects the emission region: \"volume\" or \"shell\" on sphere/hemisphere, \"volume\", \"surface\" or \"edges\" on box, and \"base\", \"volume\" or \"surface\" on cone.",
+          "type": "string",
+          "enum": [
+            "volume",
+            "shell",
+            "surface",
+            "edges",
+            "base"
+          ]
+        },
+        "thickness": {
+          "description": "Thickness sets the radial shell thickness fraction in [0, 1] for sphere and hemisphere shapes (0 is the outer surface shell, 1 is the full volume).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "arc": {
+          "description": "Arc limits angular emission on sphere, hemisphere, cone and ring shapes to a sector in (0, 2π] radians measured from local +X.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "offset": {
+          "description": "Offset shifts spawn positions in emitter-local coordinates before emitter rotation and position.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Vec3Doc"
+            }
+          ]
+        },
+        "rotation": {
+          "description": "Rotation rotates spawn positions and shape outward directions before offset and the emitter's own transform.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/QuatDoc"
+            }
+          ]
+        },
+        "scale": {
+          "description": "Scale scales spawn positions and shape outward directions before rotation and offset (omitted or zero means 1, 1, 1).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Vec3Doc"
+            }
+          ]
         },
         "points": {
           "description": "Points lists explicit local spawn positions for a \"points\" shape.",

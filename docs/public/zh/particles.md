@@ -72,10 +72,12 @@ fire.Draw(d)
 | `Circle(radius)` | 在以 `(X, Y)` 为圆心、半径为 `radius` 的圆盘内均匀分布。 |
 | `Ring(radius)` | 在半径为 `radius` 的圆周上均匀分布。 |
 | `Annulus(innerRadius, outerRadius)` | 在 `innerRadius` 与 `outerRadius` 构成的圆环面积内均匀分布（`innerRadius <= 0` 时等价于 `Circle(outerRadius)`）。 |
-| `Rect(width, height)` | 在以 `(X, Y)` 为中心的 `width × height` 矩形内均匀分布。 |
-| `Line(length)` | 在以 `(X, Y)` 为中心、长度为 `length` 的水平线段上均匀分布（随 `Emitter.Rotation` 旋转）。 |
+| `Rect(width, height)` | 在以 `(X, Y)` 为中心的 `width × height` 矩形内均匀分布；调用 `.Outline()` 按边长加权沿四边轮廓发射。 |
+| `Line(length)` | 在以 `(X, Y)` 为中心、长度为 `length` 的水平线段上均匀分布（随 `Emitter.Rotation` 或 `Shape.Rotation` 旋转）。 |
+| `Points(points)` / `PointsWithNormals(points, normals)` | 从显式局部 2D 点集（及可选的径向外法线）中均匀选取出生位置。 |
+| `ImageMask(img, alphaThreshold)` / `ImageMaskOutline(img, alphaThreshold)` / `ImageMaskFromFS(fsys, path, alphaThreshold, outline)` | 将 PNG/JPEG/WebP 图像的不透明像素（`alpha >= alphaThreshold`，0 默认 0.5）或轮廓边界像素烘焙为居中的确定性点集。 |
 
-可通过 `Kind()`（`"point"`、`"circle"`、`"ring"`、`"rect"`、`"line"`）、`Radius()`、`InnerRadius()`、`Width()`、`Height()` 与 `Length()` 读取已有 `Shape` 的参数。
+`Circle`、`Ring` 与 `Annulus` 支持从局部 `+X` 起计量的 `.Arc(radians)`（范围 `(0, 2π]`）。所有 2D `Shape` 均支持局部 `Offset`、`Rotation`（弧度，屏幕顺时针）与 `Scale`（零值表示 `(1, 1)`），在 `Emitter.Rotation` 与 `(X, Y)` 之前仅作用于出生位置与形状外法向。将 `Emitter.AngleMode` 设为 `AngleModeRadial`（`angleMode: radial`）可将 `[AngleMin, AngleMax]` 叠加到出生位置的径向外方向上。可通过 `Kind()`（`"point"`、`"circle"`、`"ring"`、`"rect"`、`"line"`、`"points"`、`"image"`）、`Radius()`、`InnerRadius()`、`Width()`、`Height()`、`Length()`、`ArcAngle()`、`Points()`、`PointNormals()`、`ImagePath()`、`AlphaThreshold()`、`IsOutline()` 与 `MaskPoints()` 读取已有 `Shape` 的参数。
 
 ## 生命周期曲线
 
@@ -170,7 +172,7 @@ fire.ReloadConfig(cfg) // frameNames 按 fire.Atlas 解析
 - 读取时拒绝 `version` 不等于 `FormatVersion` 或出现在子发射器的 `config` 中、超过 4 层的子发射器递归、未知的键、重复的键、没有值的键、第二个 YAML 文档、整数字段带小数（例如 `maxParticles: 12.7`），以及不适用于该形状类型的尺寸（例如 `circle` 上的 `width`）。
 - 时长写成 Go `time.Duration` 形式的字符串，例如 `500ms` 或 `1m30s`；不带单位的数字会被拒绝，因为单位有歧义。
 - 颜色写成带引号的 `"#rrggbb"`（不透明）或 `"#rrggbbaa"` 字符串。一定要加引号：不带引号的 `#` 会开始一段 YAML 注释，读取时会报告该键没有值。
-- `shape.kind` 取 `point`、`circle`、`ring`、`rect` 或 `line`（`circle` 与 `ring` 支持可选的 `innerRadius`，`line` 使用 `length`）；`space` 取 `world` 或 `local`；`blend` 取 `alpha`（默认）、`additive`、`multiply` 或 `screen`；`collision.mode` 取 `none`、`stop`、`bounce` 或 `kill`；子发射器的 `trigger` 取 `birth`、`death` 或 `collision`。
+- `shape.kind` 取 `point`、`circle`、`ring`、`rect`、`line`、`points` 或 `image`（`circle` 与 `ring` 支持可选的 `innerRadius` 和 `(0, 2π]` 范围内的 `arc`，`rect` 支持 `emitFrom: volume|outline`，`line` 使用 `length`，`points` 需要非空 `points` 及可选等长 `normals`，`image` 需要相对路径 `path`、可选 `[0, 1]` 范围的 `alphaThreshold` 与 `outline`，所有形状都支持局部 `offset`、`rotation` 与 `scale`）；`angleMode` 取 `fixed`（默认）或 `radial`；`space` 取 `world` 或 `local`；`blend` 取 `alpha`（默认）、`additive`、`multiply` 或 `screen`；`collision.mode` 取 `none`、`stop`、`bounce` 或 `kill`；子发射器的 `trigger` 取 `birth`、`death` 或 `collision`。`LoadConfigFile` 与 `LoadConfigFS` 会自动解析并烘焙 `kind: image` 遮罩（经 `UnmarshalConfigYAML` 读取后可调用 `Config.ResolveImageMasks(fsys)`）。
 - 在子发射器的 `config` 中，`space: world` 直接在触发点的世界坐标下生成子粒子；`space: local` 将每次子爆发的局部坐标系锚定在各自的触发点上，后续触发不会拖走先前存活的子粒子，并将继承的父粒子速度旋转到该局部坐标系中。
 - 运行时的 `Collider` 不写入文件，拖尾纹理按 URI 保存（`trail.textureURI`）。
 - `MarshalConfigJSON` 和 `UnmarshalConfigJSON` 以 JSON 编码同一套结构，供以 JSON 交换定义的程序使用；人编写的文件用 YAML。
@@ -369,13 +371,15 @@ sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
 | 形状 | 分布方式 |
 | --- | --- |
 | `Point3D()` | 精确出生在 `Position`（`Shape3D` 的零值）。 |
-| `Sphere(radius)` | 在半径为 `radius` 的球体内部均匀分布。 |
-| `Hemisphere(radius)` | 在沿 `Direction` 方向的上半球内部均匀分布。 |
-| `Box(width, height, depth)` | 在以 `Position` 为中心的 `width × height × depth` 长方体内均匀分布。 |
-| `Cone(radius, angle)` | 在垂直于 `Direction`、半径为 `radius` 的底面圆盘上均匀出生，并在半角 `angle`（弧度）范围内向外发散。 |
-| `Ring3D(radius)` | 在垂直于 `Direction`、半径为 `radius` 的圆周上均匀分布。 |
+| `Sphere(radius)` | 在半径为 `radius` 的球体内部均匀分布；支持 `.Shell()`、`.Thickness(f)`（`f` 在 `[0, 1]`，0 为球壳、1 为满体积）与 `(0, 2π]` 的 `.Arc(radians)`。 |
+| `Hemisphere(radius)` | 在沿 `Direction` 方向的上半球内部均匀分布；支持 `.Shell()`、`.Thickness(f)` 与 `.Arc(radians)`。 |
+| `Box(width, height, depth)` | 在以 `Position` 为中心的 `width × height × depth` 长方体内均匀分布；调用 `.EmitSurface()`（`emitFrom: surface`）按面积在六个面采样，或调用 `.Edges()`（`emitFrom: edges`）按边长在十二条棱采样。 |
+| `Cone(radius, angle)` | 支持底盘（`Base`，默认）、圆台体积（`Volume()`）与侧面（`EmitSurface()`），并可配置 `.Length(l)` 与 `(0, 2π]` 的 `.Arc(radians)`。 |
+| `Ring3D(radius)` | 在垂直于 `Direction`、半径为 `radius` 的圆周上均匀分布；支持 `.Arc(radians)`。 |
 | `Points3D(points)` / `PointsWithNormals3D(points, normals)` | 从显式局部点集（及可选发射法线）中均匀选取出生位置。 |
 | `MeshSurface(surf)` / `EmitFromTriangles(pos, idx)` / `render3d.EmitFromMesh(mesh)` | 按三角形面积加权在网格表面均匀采样并沿外法线发射；空网格或退化网格安全回退到原点。 |
+
+所有 `Shape3D` 均支持局部 `Offset`、`Rotation`（四元数）与 `Scale`（零值表示 `(1, 1, 1)`），在 `Emitter3D.Rotation` 与 `Position` 之前仅作用于出生位置和形状方向，不改变 `Emitter3D.Direction`。将 `DirectionMode` 设为 `DirectionModeShapeNormal`（`directionMode: shapeNormal`）可沿形状外法线/径向发射，`Spherize`（`[0, 1]`）向球心外径向混合（`0` 与既有输出逐比特一致），`RandomizeDirection`（`[0, 1]`）向均匀随机 3D 方向混合。所有 3D 形状模式、变换、扇区角与方向模式同样适用于 `GPUEmitter3D`。
 
 ### 3D 力场、速度曲线、吸引子与湍流
 

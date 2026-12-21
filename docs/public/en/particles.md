@@ -72,10 +72,12 @@ fire.Draw(d)
 | `Circle(radius)` | Uniformly over a disk of `radius` centered on `(X, Y)`. |
 | `Ring(radius)` | Uniformly on the circumference of a circle of `radius`. |
 | `Annulus(innerRadius, outerRadius)` | Uniformly by area between `innerRadius` and `outerRadius` (`Circle(outerRadius)` when `innerRadius <= 0`). |
-| `Rect(width, height)` | Uniformly inside a `width × height` rectangle centered on `(X, Y)`. |
-| `Line(length)` | Uniformly along a horizontal segment of `length` centered on `(X, Y)` (rotated by `Emitter.Rotation`). |
+| `Rect(width, height)` | Uniformly inside a `width × height` rectangle centered on `(X, Y)`; call `.Outline()` for length-weighted perimeter emission. |
+| `Line(length)` | Uniformly along a horizontal segment of `length` centered on `(X, Y)` (rotated by `Emitter.Rotation` or `Shape.Rotation`). |
+| `Points(points)` / `PointsWithNormals(points, normals)` | Uniformly picks from explicit local 2D positions (and optional outward normals for radial angle mode). |
+| `ImageMask(img, alphaThreshold)` / `ImageMaskOutline(img, alphaThreshold)` / `ImageMaskFromFS(fsys, path, alphaThreshold, outline)` | Bakes opaque pixels (`alpha >= alphaThreshold`, 0 defaults to 0.5) or boundary pixels of a PNG/JPEG/WebP image into a deterministic centered point list. |
 
-Inspect an existing `Shape` with `Kind()` (`"point"`, `"circle"`, `"ring"`, `"rect"`, `"line"`), `Radius()`, `InnerRadius()`, `Width()`, `Height()`, and `Length()`.
+`Circle`, `Ring` and `Annulus` accept `.Arc(radians)` in `(0, 2π]` measured from local `+X`. Every 2D `Shape` also supports local `Offset`, `Rotation` (radians, clockwise on screen), and `Scale` (zero means `(1, 1)`), applied before `Emitter.Rotation` and `(X, Y)` to spawn positions and shape outward directions only. Set `Emitter.AngleMode` to `AngleModeRadial` (`angleMode: radial`) to add `[AngleMin, AngleMax]` as an offset from the shape's outward radial direction at each spawn position. Inspect a `Shape` with `Kind()` (`"point"`, `"circle"`, `"ring"`, `"rect"`, `"line"`, `"points"`, `"image"`), `Radius()`, `InnerRadius()`, `Width()`, `Height()`, `Length()`, `ArcAngle()`, `Points()`, `PointNormals()`, `ImagePath()`, `AlphaThreshold()`, `IsOutline()`, and `MaskPoints()`.
 
 ## Lifetime curves
 
@@ -170,7 +172,7 @@ fire.ReloadConfig(cfg) // frameNames resolve against fire.Atlas
 - Loading refuses a `version` other than `FormatVersion` or one inside a sub-emitter's `config`, sub-emitter nesting deeper than 4 levels, unknown keys, duplicate keys, a key with no value, a second YAML document, a fraction in an integer field such as `maxParticles: 12.7`, and a shape size that does not apply to its kind, such as `width` on a `circle`.
 - Durations are strings in Go's `time.Duration` form, such as `500ms` or `1m30s`; a bare number is refused because its unit would be ambiguous.
 - Colors are quoted `"#rrggbb"` (opaque) or `"#rrggbbaa"` strings. Quote them: an unquoted `#` starts a YAML comment, and loading reports the key as having no value.
-- `shape.kind` is `point`, `circle`, `ring`, `rect` or `line` (`circle` and `ring` accept optional `innerRadius`, and `line` takes `length`); `space` is `world` or `local`; `blend` is `alpha` (default), `additive`, `multiply` or `screen`; `collision.mode` is `none`, `stop`, `bounce` or `kill`; a sub-emitter's `trigger` is `birth`, `death` or `collision`.
+- `shape.kind` is `point`, `circle`, `ring`, `rect`, `line`, `points` or `image` (`circle` and `ring` accept optional `innerRadius` and `arc` in `(0, 2π]`, `rect` accepts `emitFrom: volume|outline`, `line` takes `length`, `points` takes non-empty `points` and optional matching `normals`, `image` takes a relative `path`, optional `alphaThreshold` in `[0, 1]` and `outline`, and every shape accepts local `offset`, `rotation` and `scale`); `angleMode` is `fixed` (default) or `radial`; `space` is `world` or `local`; `blend` is `alpha` (default), `additive`, `multiply` or `screen`; `collision.mode` is `none`, `stop`, `bounce` or `kill`; a sub-emitter's `trigger` is `birth`, `death` or `collision`. `LoadConfigFile` and `LoadConfigFS` resolve and bake `kind: image` masks automatically (or call `Config.ResolveImageMasks(fsys)` after `UnmarshalConfigYAML`).
 - In a sub-emitter's `config`, `space: world` spawns child particles directly in world coordinates at the trigger point, while `space: local` anchors each child burst's local frame at its own trigger point so later triggers never drag already-live children, and rotates inherited parent velocity into that local frame.
 - A runtime `Collider` is not part of the file, and a trail texture is saved by its URI (`trail.textureURI`).
 - `MarshalConfigJSON` and `UnmarshalConfigJSON` encode the same schema as JSON for programs that exchange definitions as JSON; files people write are YAML.
@@ -369,13 +371,15 @@ sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
 | Shape | Spawn distribution |
 | --- | --- |
 | `Point3D()` | Exactly at `Position` (the zero value of `Shape3D`). |
-| `Sphere(radius)` | Uniformly throughout a sphere of `radius`. |
-| `Hemisphere(radius)` | Uniformly throughout the upper hemisphere along `Direction`. |
-| `Box(width, height, depth)` | Uniformly inside a `width × height × depth` box centered on `Position`. |
-| `Cone(radius, angle)` | Uniformly on a base disk of `radius` perpendicular to `Direction`, firing outward up to half-angle `angle` (radians). |
-| `Ring3D(radius)` | Uniformly on a circle of `radius` perpendicular to `Direction`. |
+| `Sphere(radius)` | Uniformly throughout a sphere of `radius`; call `.Shell()`, `.Thickness(f)` (`f` in `[0, 1]`, 0 = surface shell, 1 = full volume), or `.Arc(radians)` in `(0, 2π]`. |
+| `Hemisphere(radius)` | Uniformly throughout the upper hemisphere along `Direction`; supports `.Shell()`, `.Thickness(f)`, and `.Arc(radians)`. |
+| `Box(width, height, depth)` | Uniformly inside a `width × height × depth` box centered on `Position`; call `.EmitSurface()` (`emitFrom: surface`) for area-weighted faces or `.Edges()` (`emitFrom: edges`) for length-weighted edges. |
+| `Cone(radius, angle)` | Base disk (`Base`, default), frustum `Volume()`, or lateral `EmitSurface()` with optional `.Length(l)` and `.Arc(radians)` in `(0, 2π]`. |
+| `Ring3D(radius)` | Uniformly on a circle of `radius` perpendicular to `Direction`; supports `.Arc(radians)`. |
 | `Points3D(points)` / `PointsWithNormals3D(points, normals)` | Uniformly picks from explicit local positions (and optional emission normals). |
 | `MeshSurface(surf)` / `EmitFromTriangles(pos, idx)` / `render3d.EmitFromMesh(mesh)` | Area-weighted uniform sampling across triangle surfaces along outward face normals; empty or degenerate meshes safely fall back to the origin. |
+
+Every `Shape3D` supports local `Offset`, `Rotation` (quaternion), and `Scale` (zero means `(1, 1, 1)`), applied before `Emitter3D.Rotation` and `Position` to spawn positions and shape directions without altering `Emitter3D.Direction`. Set `DirectionMode` to `DirectionModeShapeNormal` (`directionMode: shapeNormal`) to emit along the shape's outward normal/radial direction, `Spherize` (`[0, 1]`) to blend toward the outward spherical direction from the shape center (`0` reproduces legacy output bit for bit), and `RandomizeDirection` (`[0, 1]`) to blend with uniform random 3D directions. All 3D shape modes, transforms, arcs, and direction modes also work on `GPUEmitter3D`.
 
 ### 3D forces, velocity curves, attractors, and turbulence
 

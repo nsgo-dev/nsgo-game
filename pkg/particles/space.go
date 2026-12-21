@@ -98,6 +98,7 @@ type Config struct {
 	SpeedMax           float32
 	AngleMin           float32
 	AngleMax           float32
+	AngleMode          AngleMode
 	GravityX           float32
 	GravityY           float32
 	DampingMin         float32
@@ -132,6 +133,7 @@ type Config struct {
 
 func (c Config) clone() Config {
 	out := c
+	out.Shape = c.Shape.clone()
 	if len(c.Bursts) > 0 {
 		out.Bursts = append([]Burst(nil), c.Bursts...)
 	}
@@ -194,6 +196,7 @@ func (e *Emitter) Config() Config {
 		SpeedMax:           e.SpeedMax,
 		AngleMin:           e.AngleMin,
 		AngleMax:           e.AngleMax,
+		AngleMode:          e.AngleMode,
 		GravityX:           e.GravityX,
 		GravityY:           e.GravityY,
 		DampingMin:         e.DampingMin,

@@ -20,6 +20,12 @@ type Emitter3DFieldsDoc struct {
 	Position *Vec3Doc `yaml:"position,omitempty"`
 	// Direction is the primary emission axis; defaults to +Y (0, 1, 0) when omitted.
 	Direction *Vec3Doc `yaml:"direction,omitempty"`
+	// DirectionMode selects whether initial velocity uses direction ("fixed", default) or the shape's outward normal/radial direction ("shapeNormal").
+	DirectionMode string `yaml:"directionMode,omitempty" schema:"enum=fixed|shapeNormal"`
+	// Spherize blends initial velocity direction toward the outward spherical direction from the shape center, in [0, 1].
+	Spherize float32 `yaml:"spherize,omitempty" schema:"minimum=0,maximum=1"`
+	// RandomizeDirection blends initial velocity direction with a uniform random 3D unit vector, in [0, 1].
+	RandomizeDirection float32 `yaml:"randomizeDirection,omitempty" schema:"minimum=0,maximum=1"`
 	// Up is the reference up axis used to construct the emitter's local frame.
 	Up *Vec3Doc `yaml:"up,omitempty"`
 	// Rotation is the emitter's orientation quaternion (x, y, z, w).
@@ -142,12 +148,26 @@ type Shape3DDoc struct {
 	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
 	// Angle is the cone half-angle in radians for a cone shape.
 	Angle float32 `yaml:"angle,omitempty" schema:"minimum=0"`
+	// Length is the frustum length in world units along Direction for a cone shape.
+	Length float32 `yaml:"length,omitempty" schema:"minimum=0"`
 	// Width is the X extent in world units for a box shape.
 	Width float32 `yaml:"width,omitempty" schema:"minimum=0"`
 	// Height is the Y extent in world units for a box shape.
 	Height float32 `yaml:"height,omitempty" schema:"minimum=0"`
 	// Depth is the Z extent in world units for a box shape.
 	Depth float32 `yaml:"depth,omitempty" schema:"minimum=0"`
+	// EmitFrom selects the emission region: "volume" or "shell" on sphere/hemisphere, "volume", "surface" or "edges" on box, and "base", "volume" or "surface" on cone.
+	EmitFrom string `yaml:"emitFrom,omitempty" schema:"enum=volume|shell|surface|edges|base"`
+	// Thickness sets the radial shell thickness fraction in [0, 1] for sphere and hemisphere shapes (0 is the outer surface shell, 1 is the full volume).
+	Thickness *float32 `yaml:"thickness,omitempty" schema:"minimum=0,maximum=1"`
+	// Arc limits angular emission on sphere, hemisphere, cone and ring shapes to a sector in (0, 2π] radians measured from local +X.
+	Arc *float32 `yaml:"arc,omitempty" schema:"exclusiveMinimum=0"`
+	// Offset shifts spawn positions in emitter-local coordinates before emitter rotation and position.
+	Offset *Vec3Doc `yaml:"offset,omitempty"`
+	// Rotation rotates spawn positions and shape outward directions before offset and the emitter's own transform.
+	Rotation *QuatDoc `yaml:"rotation,omitempty"`
+	// Scale scales spawn positions and shape outward directions before rotation and offset (omitted or zero means 1, 1, 1).
+	Scale *Vec3Doc `yaml:"scale,omitempty"`
 	// Points lists explicit local spawn positions for a "points" shape.
 	Points []Vec3Doc `yaml:"points,omitempty"`
 	// Normals lists optional per-point emission directions matching points in length.

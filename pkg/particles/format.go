@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -229,12 +230,22 @@ type colorStopDoc struct {
 }
 
 type shapeDoc struct {
-	Kind        string  `json:"kind,omitempty" yaml:"kind,omitempty"`
-	Radius      float32 `json:"radius,omitempty" yaml:"radius,omitempty"`
-	InnerRadius float32 `json:"innerRadius,omitempty" yaml:"innerRadius,omitempty"`
-	Width       float32 `json:"width,omitempty" yaml:"width,omitempty"`
-	Height      float32 `json:"height,omitempty" yaml:"height,omitempty"`
-	Length      float32 `json:"length,omitempty" yaml:"length,omitempty"`
+	Kind           string    `json:"kind,omitempty" yaml:"kind,omitempty"`
+	Radius         float32   `json:"radius,omitempty" yaml:"radius,omitempty"`
+	InnerRadius    float32   `json:"innerRadius,omitempty" yaml:"innerRadius,omitempty"`
+	Width          float32   `json:"width,omitempty" yaml:"width,omitempty"`
+	Height         float32   `json:"height,omitempty" yaml:"height,omitempty"`
+	Length         float32   `json:"length,omitempty" yaml:"length,omitempty"`
+	EmitFrom       string    `json:"emitFrom,omitempty" yaml:"emitFrom,omitempty"`
+	Arc            *float32  `json:"arc,omitempty" yaml:"arc,omitempty"`
+	Offset         *vec2Doc  `json:"offset,omitempty" yaml:"offset,omitempty"`
+	Rotation       float32   `json:"rotation,omitempty" yaml:"rotation,omitempty"`
+	Scale          *vec2Doc  `json:"scale,omitempty" yaml:"scale,omitempty"`
+	Points         []vec2Doc `json:"points,omitempty" yaml:"points,omitempty"`
+	Normals        []vec2Doc `json:"normals,omitempty" yaml:"normals,omitempty"`
+	Path           string    `json:"path,omitempty" yaml:"path,omitempty"`
+	AlphaThreshold float32   `json:"alphaThreshold,omitempty" yaml:"alphaThreshold,omitempty"`
+	Outline        bool      `json:"outline,omitempty" yaml:"outline,omitempty"`
 }
 
 type vec2Doc struct {
@@ -334,6 +345,7 @@ type configDoc struct {
 	SpeedMax           float32          `json:"speedMax,omitempty" yaml:"speedMax,omitempty"`
 	AngleMin           float32          `json:"angleMin,omitempty" yaml:"angleMin,omitempty"`
 	AngleMax           float32          `json:"angleMax,omitempty" yaml:"angleMax,omitempty"`
+	AngleMode          string           `json:"angleMode,omitempty" yaml:"angleMode,omitempty"`
 	GravityX           float32          `json:"gravityX,omitempty" yaml:"gravityX,omitempty"`
 	GravityY           float32          `json:"gravityY,omitempty" yaml:"gravityY,omitempty"`
 	DampingMin         float32          `json:"dampingMin,omitempty" yaml:"dampingMin,omitempty"`
@@ -536,14 +548,20 @@ func unmarshalConfigJSON(data []byte) (Config, error) {
 // fixReadConfig is the fix for an emitter definition that cannot be read.
 const fixReadConfig = "check that the emitter definition exists at this path and can be read"
 
-// LoadConfigFile reads and decodes a versioned YAML emitter definition file from disk. Its errors are *loaderr.Error values that name path.
+// LoadConfigFile reads and decodes a versioned YAML emitter definition file from disk, resolving any 2D image mask paths relative to the file's directory. Its errors are *loaderr.Error values that name path.
 func LoadConfigFile(path string) (Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, loaderr.Locate(err, path, nil, fixReadConfig)
 	}
 	cfg, err := UnmarshalConfigYAML(data)
-	return cfg, loaderr.WithFile(err, path)
+	if err != nil {
+		return Config{}, loaderr.WithFile(err, path)
+	}
+	if err := cfg.ResolveImageMasks(os.DirFS(filepath.Dir(path))); err != nil {
+		return Config{}, loaderr.Locate(err, path, data, fixConfig)
+	}
+	return cfg, nil
 }
 
 // SaveConfigFile encodes cfg as a versioned YAML emitter definition and writes it to path.
@@ -555,7 +573,7 @@ func SaveConfigFile(path string, cfg Config) error {
 	return os.WriteFile(path, data, 0o644)
 }
 
-// LoadConfigFS reads and decodes a versioned YAML emitter definition file from fsys. Its errors are *loaderr.Error values that name the file.
+// LoadConfigFS reads and decodes a versioned YAML emitter definition file from fsys, resolving any 2D image mask paths against fsys. Its errors are *loaderr.Error values that name the file.
 func LoadConfigFS(fsys fs.FS, name string) (Config, error) {
 	if fsys == nil {
 		return Config{}, errors.New("particles: nil fs.FS")
@@ -565,7 +583,13 @@ func LoadConfigFS(fsys fs.FS, name string) (Config, error) {
 		return Config{}, loaderr.Locate(err, name, nil, fixReadConfig)
 	}
 	cfg, err := UnmarshalConfigYAML(data)
-	return cfg, loaderr.WithFile(err, name)
+	if err != nil {
+		return Config{}, loaderr.WithFile(err, name)
+	}
+	if err := cfg.ResolveImageMasks(fsys); err != nil {
+		return Config{}, loaderr.Locate(err, name, data, fixConfig)
+	}
+	return cfg, nil
 }
 
 func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error) {
@@ -582,6 +606,18 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 	if err != nil {
 		return nil, err
 	}
+	angleModeStr := ""
+	switch cfg.AngleMode {
+	case AngleModeFixed:
+	case AngleModeRadial:
+		angleModeStr = "radial"
+	default:
+		return nil, loaderr.Errorf("angleMode", "set angleMode to fixed or radial", "particles: unknown 2D angle mode %d", cfg.AngleMode)
+	}
+	shapeDocVal, err := shapeToDoc(cfg.Shape, "shape")
+	if err != nil {
+		return nil, err
+	}
 	bursts, err := burstsToDoc(cfg.Bursts)
 	if err != nil {
 		return nil, err
@@ -591,7 +627,7 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 		Y:                  cfg.Y,
 		Rotation:           cfg.Rotation,
 		Space:              cfg.Space.String(),
-		Shape:              shapeToDoc(cfg.Shape),
+		Shape:              shapeDocVal,
 		Rate:               cfg.Rate,
 		Bursts:             bursts,
 		MaxParticles:       docInt(cfg.MaxParticles),
@@ -601,6 +637,7 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 		SpeedMax:           cfg.SpeedMax,
 		AngleMin:           cfg.AngleMin,
 		AngleMax:           cfg.AngleMax,
+		AngleMode:          angleModeStr,
 		GravityX:           cfg.GravityX,
 		GravityY:           cfg.GravityY,
 		DampingMin:         cfg.DampingMin,
@@ -721,9 +758,13 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	if err != nil {
 		return Config{}, &loaderr.Error{Field: loaderr.Join(at, "space"), Problem: err.Error(), Expected: `"world" or "local"`, Fix: "set space to world or local, or remove it for world", Err: err}
 	}
-	shape, err := shapeFromDoc(doc.Shape)
+	shape, err := shapeFromDoc(doc.Shape, loaderr.Join(at, "shape"))
 	if err != nil {
-		return Config{}, &loaderr.Error{Field: loaderr.Join(at, "shape"), Problem: err.Error(), Fix: "use one of the shape kinds point, circle, ring, rect or line, with only the sizes that kind takes", Err: err}
+		return Config{}, err
+	}
+	angleMode, err := parseAngleMode(doc.AngleMode)
+	if err != nil {
+		return Config{}, &loaderr.Error{Field: loaderr.Join(at, "angleMode"), Problem: err.Error(), Expected: `"fixed" or "radial"`, Fix: "set angleMode to fixed or radial, or remove it for fixed", Err: err}
 	}
 	blend, err := parseBlend2D(doc.Blend)
 	if err != nil {
@@ -781,6 +822,7 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 		SpeedMax:           doc.SpeedMax,
 		AngleMin:           doc.AngleMin,
 		AngleMax:           doc.AngleMax,
+		AngleMode:          angleMode,
 		GravityX:           doc.GravityX,
 		GravityY:           doc.GravityY,
 		DampingMin:         doc.DampingMin,
@@ -1059,11 +1101,29 @@ func validateConfigFloats(cfg Config) error {
 		cfg.Flipbook.FPS, cfg.Flipbook.Offset,
 		cfg.Turbulence.Strength, cfg.Turbulence.Scale, cfg.Turbulence.Speed,
 		cfg.Shape.radius, cfg.Shape.innerRadius, cfg.Shape.width, cfg.Shape.height, cfg.Shape.length,
+		cfg.Shape.arc, cfg.Shape.Offset.X, cfg.Shape.Offset.Y, cfg.Shape.Rotation, cfg.Shape.Scale.X, cfg.Shape.Scale.Y,
 		cfg.Collision.Bounce, cfg.Collision.Friction, cfg.Collision.Radius,
 	}
 	for _, v := range floats {
 		if isBadFloat(v) {
 			return errors.New("particles: config contains NaN or Inf float value")
+		}
+	}
+	if cfg.Shape.kind == shapePoints && cfg.Shape.points != nil {
+		for _, p := range cfg.Shape.points.points {
+			if isBadFloat(p.X) || isBadFloat(p.Y) {
+				return errors.New("particles: points shape contains NaN or Inf")
+			}
+		}
+		for _, n := range cfg.Shape.points.normals {
+			if isBadFloat(n.X) || isBadFloat(n.Y) {
+				return errors.New("particles: points shape normal contains NaN or Inf")
+			}
+		}
+	}
+	if cfg.Shape.kind == shapeImage && cfg.Shape.image != nil {
+		if isBadFloat(cfg.Shape.image.alphaThreshold) {
+			return errors.New("particles: image shape alphaThreshold contains NaN or Inf")
 		}
 	}
 	for _, curve := range []FloatCurve{cfg.SizeCurve, cfg.AlphaCurve, cfg.RotationCurve} {
@@ -1103,53 +1163,268 @@ func validateConfigFloats(cfg Config) error {
 	return nil
 }
 
-func shapeToDoc(s Shape) *shapeDoc {
+func shapeToDoc(s Shape, at string) (*shapeDoc, error) {
+	if isBadFloat(s.Offset.X) || isBadFloat(s.Offset.Y) {
+		return nil, loaderr.Errorf(loaderr.Join(at, "offset"), "use finite offset coordinates", "particles: shape offset contains NaN or Inf")
+	}
+	if isBadFloat(s.Rotation) {
+		return nil, loaderr.Errorf(loaderr.Join(at, "rotation"), "use a finite rotation in radians", "particles: shape rotation contains NaN or Inf")
+	}
+	if isBadFloat(s.Scale.X) || isBadFloat(s.Scale.Y) {
+		return nil, loaderr.Errorf(loaderr.Join(at, "scale"), "use finite scale factors", "particles: shape scale contains NaN or Inf")
+	}
+
+	d := &shapeDoc{
+		Offset:   vec2ToDoc(s.Offset),
+		Rotation: s.Rotation,
+		Scale:    vec2ToDoc(s.Scale),
+	}
+
+	if s.arc != 0 {
+		if s.kind != shapeCircle && s.kind != shapeRing {
+			return nil, loaderr.Errorf(loaderr.Join(at, "arc"), "arc applies only to circle and ring shapes", "particles: a %s shape takes no arc", s.Kind())
+		}
+		if isBadFloat(s.arc) || s.arc <= 0 || s.arc > maxArcRadians {
+			return nil, loaderr.Errorf(loaderr.Join(at, "arc"), "set arc in (0, 2π] radians, or 0 for a full circle", "particles: shape arc %g must be in (0, 2π]", s.arc)
+		}
+		v := s.arc
+		d.Arc = &v
+	}
+
+	if s.EmitFrom != EmitFromDefault {
+		if s.kind != shapeRect {
+			return nil, loaderr.Errorf(loaderr.Join(at, "emitFrom"), "emitFrom applies only to rect shapes in 2D", "particles: a %s shape takes no emitFrom", s.Kind())
+		}
+		if s.EmitFrom != EmitFromVolume && s.EmitFrom != EmitFromOutline {
+			return nil, loaderr.Errorf(loaderr.Join(at, "emitFrom"), "set emitFrom to volume or outline on a 2D rect shape", "particles: unsupported 2D rect emitFrom mode %q", s.EmitFrom.String())
+		}
+		d.EmitFrom = s.EmitFrom.String()
+	}
+
 	switch s.kind {
 	case shapeCircle:
-		return &shapeDoc{Kind: "circle", Radius: s.radius, InnerRadius: s.innerRadius}
+		d.Kind = "circle"
+		d.Radius = s.radius
+		d.InnerRadius = s.innerRadius
 	case shapeRing:
-		return &shapeDoc{Kind: "ring", Radius: s.radius, InnerRadius: s.innerRadius}
+		d.Kind = "ring"
+		d.Radius = s.radius
+		d.InnerRadius = s.innerRadius
 	case shapeRect:
-		return &shapeDoc{Kind: "rect", Width: s.width, Height: s.height}
+		d.Kind = "rect"
+		d.Width = s.width
+		d.Height = s.height
 	case shapeLine:
-		return &shapeDoc{Kind: "line", Length: s.length}
+		d.Kind = "line"
+		d.Length = s.length
+	case shapePoints:
+		d.Kind = "points"
+		if s.points == nil || len(s.points.points) == 0 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "points"), "provide at least one point for a points shape", "particles: points shape requires at least one point")
+		}
+		if len(s.points.points) > maxShapePoints {
+			return nil, loaderr.Errorf(loaderr.Join(at, "points"), fmt.Sprintf("provide at most %d points", maxShapePoints), "particles: points shape exceeds max count %d", maxShapePoints)
+		}
+		if len(s.points.normals) > 0 && len(s.points.normals) != len(s.points.points) {
+			return nil, loaderr.Errorf(loaderr.Join(at, "normals"), "provide one normal per point, or omit normals", "particles: points shape has %d normals for %d points", len(s.points.normals), len(s.points.points))
+		}
+		d.Points = make([]vec2Doc, len(s.points.points))
+		for i, p := range s.points.points {
+			if isBadFloat(p.X) || isBadFloat(p.Y) {
+				return nil, loaderr.Errorf(loaderr.Join(at, "points", i), "use finite point coordinates", "particles: points shape contains NaN or Inf")
+			}
+			d.Points[i] = vec2Doc{X: p.X, Y: p.Y}
+		}
+		if len(s.points.normals) > 0 {
+			d.Normals = make([]vec2Doc, len(s.points.normals))
+			for i, n := range s.points.normals {
+				if isBadFloat(n.X) || isBadFloat(n.Y) {
+					return nil, loaderr.Errorf(loaderr.Join(at, "normals", i), "use finite normal coordinates", "particles: points shape normal contains NaN or Inf")
+				}
+				d.Normals[i] = vec2Doc{X: n.X, Y: n.Y}
+			}
+		}
+	case shapeImage:
+		d.Kind = "image"
+		if s.image == nil || !validRelativeAssetPath(s.image.path) {
+			return nil, loaderr.Errorf(loaderr.Join(at, "path"), "write a slash-separated relative image path without . or .. elements", "particles: image shape requires a valid relative path")
+		}
+		if isBadFloat(s.image.alphaThreshold) || s.image.alphaThreshold < 0 || s.image.alphaThreshold > 1 {
+			return nil, loaderr.Errorf(loaderr.Join(at, "alphaThreshold"), "set alphaThreshold to a finite number in [0, 1]", "particles: image shape alphaThreshold must be in [0, 1]")
+		}
+		d.Path = s.image.path
+		d.AlphaThreshold = s.image.alphaThreshold
+		d.Outline = s.image.outline
 	default:
-		return &shapeDoc{Kind: "point"}
+		d.Kind = "point"
 	}
+	return d, nil
 }
 
-func shapeFromDoc(js *shapeDoc) (Shape, error) {
+func shapeFromDoc(js *shapeDoc, at string) (Shape, error) {
 	if js == nil {
 		return Point(), nil
 	}
-	// A size that does not apply to the kind would be dropped on the next save, so it is refused instead.
+	offset := vec2FromDoc(js.Offset)
+	if isBadFloat(offset.X) || isBadFloat(offset.Y) {
+		return Shape{}, loaderr.Errorf(loaderr.Join(at, "offset"), "use finite offset coordinates", "particles: shape offset contains NaN or Inf")
+	}
+	if isBadFloat(js.Rotation) {
+		return Shape{}, loaderr.Errorf(loaderr.Join(at, "rotation"), "use a finite rotation in radians", "particles: shape rotation contains NaN or Inf")
+	}
+	scale := vec2FromDoc(js.Scale)
+	if isBadFloat(scale.X) || isBadFloat(scale.Y) {
+		return Shape{}, loaderr.Errorf(loaderr.Join(at, "scale"), "use finite scale factors", "particles: shape scale contains NaN or Inf")
+	}
+	emitFrom, err := parseEmitFrom2D(js.EmitFrom)
+	if err != nil {
+		return Shape{}, &loaderr.Error{Field: loaderr.Join(at, "emitFrom"), Problem: err.Error(), Expected: `"volume" or "outline"`, Fix: "set emitFrom to volume or outline (on rect shapes only)", Err: err}
+	}
+
+	hasPointsFields := len(js.Points) > 0 || len(js.Normals) > 0
+	hasImageFields := js.Path != "" || js.AlphaThreshold != 0 || js.Outline
+
+	checkNoEmitFrom := func(kind string) error {
+		if emitFrom != EmitFromDefault {
+			return loaderr.Errorf(loaderr.Join(at, "emitFrom"), "emitFrom applies only to rect shapes in 2D", "particles: a %s shape takes no emitFrom", kind)
+		}
+		return nil
+	}
+	checkNoArc := func(kind string) error {
+		if js.Arc != nil {
+			return loaderr.Errorf(loaderr.Join(at, "arc"), "arc applies only to circle and ring shapes", "particles: a %s shape takes no arc", kind)
+		}
+		return nil
+	}
+
+	var out Shape
 	switch js.Kind {
 	case "", "point":
-		if js.Radius != 0 || js.InnerRadius != 0 || js.Width != 0 || js.Height != 0 || js.Length != 0 {
-			return Shape{}, errors.New("particles: a point shape takes no radius, innerRadius, width, height or length")
+		if js.Radius != 0 || js.InnerRadius != 0 || js.Width != 0 || js.Height != 0 || js.Length != 0 || hasPointsFields || hasImageFields {
+			return Shape{}, loaderr.Errorf(at, "use one of point, circle, ring, rect, line, points or image with only the parameters that kind accepts", "particles: a point shape takes no radius, innerRadius, width, height, length, points or image fields")
 		}
-		return Point(), nil
+		if err := checkNoEmitFrom("point"); err != nil {
+			return Shape{}, err
+		}
+		if err := checkNoArc("point"); err != nil {
+			return Shape{}, err
+		}
+		out = Point()
+
 	case "circle", "ring":
-		if js.Width != 0 || js.Height != 0 || js.Length != 0 {
-			return Shape{}, fmt.Errorf("particles: a %s shape takes radius (and optional innerRadius), not width, height or length", js.Kind)
+		if js.Width != 0 || js.Height != 0 || js.Length != 0 || hasPointsFields || hasImageFields {
+			return Shape{}, loaderr.Errorf(at, "use radius (and optional innerRadius and arc) for circle and ring shapes", "particles: a %s shape takes radius (and optional innerRadius), not width, height, length, points or image fields", js.Kind)
+		}
+		if err := checkNoEmitFrom(js.Kind); err != nil {
+			return Shape{}, err
+		}
+		var arc float32
+		if js.Arc != nil {
+			arc = *js.Arc
+			if isBadFloat(arc) || arc <= 0 || arc > maxArcRadians {
+				return Shape{}, loaderr.Errorf(loaderr.Join(at, "arc"), "set arc in (0, 2π] radians, or remove it for a full circle", "particles: shape arc %g must be in (0, 2π]", arc)
+			}
 		}
 		if js.Kind == "circle" {
-			return Shape{kind: shapeCircle, radius: js.Radius, innerRadius: js.InnerRadius}, nil
+			out = Shape{kind: shapeCircle, radius: js.Radius, innerRadius: js.InnerRadius, arc: arc}
+		} else {
+			out = Shape{kind: shapeRing, radius: js.Radius, innerRadius: js.InnerRadius, arc: arc}
 		}
-		return Shape{kind: shapeRing, radius: js.Radius, innerRadius: js.InnerRadius}, nil
+
 	case "rect":
-		if js.Radius != 0 || js.InnerRadius != 0 || js.Length != 0 {
-			return Shape{}, errors.New("particles: a rect shape takes width and height, not radius, innerRadius or length")
+		if js.Radius != 0 || js.InnerRadius != 0 || js.Length != 0 || hasPointsFields || hasImageFields {
+			return Shape{}, loaderr.Errorf(at, "use width and height (and optional emitFrom) for a rect shape", "particles: a rect shape takes width and height, not radius, innerRadius, length, points or image fields")
 		}
-		return Rect(js.Width, js.Height), nil
+		if err := checkNoArc("rect"); err != nil {
+			return Shape{}, err
+		}
+		out = Rect(js.Width, js.Height)
+		out.EmitFrom = emitFrom
+
 	case "line":
-		if js.Radius != 0 || js.InnerRadius != 0 || js.Width != 0 || js.Height != 0 {
-			return Shape{}, errors.New("particles: a line shape takes length, not radius, innerRadius, width or height")
+		if js.Radius != 0 || js.InnerRadius != 0 || js.Width != 0 || js.Height != 0 || hasPointsFields || hasImageFields {
+			return Shape{}, loaderr.Errorf(at, "use length for a line shape", "particles: a line shape takes length, not radius, innerRadius, width, height, points or image fields")
 		}
-		return Line(js.Length), nil
+		if err := checkNoEmitFrom("line"); err != nil {
+			return Shape{}, err
+		}
+		if err := checkNoArc("line"); err != nil {
+			return Shape{}, err
+		}
+		out = Line(js.Length)
+
+	case "points":
+		if js.Radius != 0 || js.InnerRadius != 0 || js.Width != 0 || js.Height != 0 || js.Length != 0 || hasImageFields {
+			return Shape{}, loaderr.Errorf(at, "use points (and optional normals) for a points shape", "particles: a points shape takes only points and optional normals")
+		}
+		if err := checkNoEmitFrom("points"); err != nil {
+			return Shape{}, err
+		}
+		if err := checkNoArc("points"); err != nil {
+			return Shape{}, err
+		}
+		if len(js.Points) == 0 {
+			return Shape{}, loaderr.Errorf(loaderr.Join(at, "points"), "provide at least one point for a points shape", "particles: points shape requires at least one point")
+		}
+		if len(js.Points) > maxShapePoints {
+			return Shape{}, loaderr.Errorf(loaderr.Join(at, "points"), fmt.Sprintf("provide at most %d points", maxShapePoints), "particles: points shape exceeds max count %d", maxShapePoints)
+		}
+		if len(js.Normals) > 0 && len(js.Normals) != len(js.Points) {
+			return Shape{}, loaderr.Errorf(loaderr.Join(at, "normals"), "provide one normal per point, or omit normals", "particles: points shape has %d normals for %d points", len(js.Normals), len(js.Points))
+		}
+		pts := make([]math2d.Vec2, len(js.Points))
+		for i, p := range js.Points {
+			if isBadFloat(p.X) || isBadFloat(p.Y) {
+				return Shape{}, loaderr.Errorf(loaderr.Join(at, "points", i), "use finite point coordinates", "particles: points shape contains NaN or Inf")
+			}
+			pts[i] = math2d.Vec2{X: normalizeZero32(p.X), Y: normalizeZero32(p.Y)}
+		}
+		if len(js.Normals) > 0 {
+			norms := make([]math2d.Vec2, len(js.Normals))
+			for i, n := range js.Normals {
+				if isBadFloat(n.X) || isBadFloat(n.Y) {
+					return Shape{}, loaderr.Errorf(loaderr.Join(at, "normals", i), "use finite normal coordinates", "particles: points shape normal contains NaN or Inf")
+				}
+				norms[i] = math2d.Vec2{X: normalizeZero32(n.X), Y: normalizeZero32(n.Y)}
+			}
+			out = PointsWithNormals(pts, norms)
+		} else {
+			out = Points(pts)
+		}
+
+	case "image":
+		if js.Radius != 0 || js.InnerRadius != 0 || js.Width != 0 || js.Height != 0 || js.Length != 0 || hasPointsFields {
+			return Shape{}, loaderr.Errorf(at, "use path (and optional alphaThreshold and outline) for an image shape", "particles: an image shape takes only path, alphaThreshold and outline")
+		}
+		if err := checkNoEmitFrom("image"); err != nil {
+			return Shape{}, err
+		}
+		if err := checkNoArc("image"); err != nil {
+			return Shape{}, err
+		}
+		if !validRelativeAssetPath(js.Path) {
+			return Shape{}, loaderr.Errorf(loaderr.Join(at, "path"), "write a slash-separated relative image path without . or .. elements", "particles: invalid image shape path %q", js.Path)
+		}
+		if isBadFloat(js.AlphaThreshold) || js.AlphaThreshold < 0 || js.AlphaThreshold > 1 {
+			return Shape{}, loaderr.Errorf(loaderr.Join(at, "alphaThreshold"), "set alphaThreshold to a finite number in [0, 1]", "particles: image shape alphaThreshold %g must be in [0, 1]", js.AlphaThreshold)
+		}
+		out = ImageShape(js.Path, normalizeZero32(js.AlphaThreshold), js.Outline, nil)
+
 	default:
-		return Shape{}, fmt.Errorf("particles: unknown shape kind %q", js.Kind)
+		return Shape{}, loaderr.Errorf(at, "use one of point, circle, ring, rect, line, points or image", "particles: unknown shape kind %q", js.Kind)
 	}
+
+	out.Offset = math2d.Vec2{X: normalizeZero32(offset.X), Y: normalizeZero32(offset.Y)}
+	out.Rotation = normalizeZero32(js.Rotation)
+	out.Scale = math2d.Vec2{X: normalizeZero32(scale.X), Y: normalizeZero32(scale.Y)}
+	return out, nil
+}
+
+func normalizeZero32(v float32) float32 {
+	if v == 0 {
+		return 0
+	}
+	return v
 }
 
 func parseSimulationSpace(s string) (SimulationSpace, error) {
@@ -1311,6 +1586,7 @@ func (e *Emitter) ReloadConfig(cfg Config) {
 	e.SpeedMax = cloned.SpeedMax
 	e.AngleMin = cloned.AngleMin
 	e.AngleMax = cloned.AngleMax
+	e.AngleMode = cloned.AngleMode
 	e.GravityX = cloned.GravityX
 	e.GravityY = cloned.GravityY
 	e.DampingMin = cloned.DampingMin
@@ -1680,11 +1956,12 @@ func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent
 	if depth > maxSubEmitterDepth {
 		return nil, false, fmt.Errorf("particles: sub-emitter nesting exceeds max depth %d", maxSubEmitterDepth)
 	}
-	if cfg.Blend != core.CompositeSourceOver || cfg.AlignToVelocity || cfg.VelocityStretch != 0 ||
+	if cfg.Blend != core.CompositeSourceOver || cfg.AngleMode != AngleModeFixed || cfg.AlignToVelocity || cfg.VelocityStretch != 0 ||
 		cfg.StretchMin != 0 || cfg.StretchMax != 0 ||
 		cfg.Flipbook.Active() || cfg.Flipbook.Columns != 0 || cfg.Flipbook.Rows != 0 || cfg.Flipbook.FPS != 0 || cfg.Flipbook.Offset != 0 ||
 		len(cfg.Attractors) > 0 || cfg.Turbulence != (Turbulence2D{}) ||
-		cfg.Shape.kind == shapeLine || cfg.Shape.innerRadius != 0 {
+		cfg.Shape.kind == shapeLine || cfg.Shape.kind == shapePoints || cfg.Shape.kind == shapeImage ||
+		cfg.Shape.innerRadius != 0 || cfg.Shape.EmitFrom != EmitFromDefault || cfg.Shape.arc != 0 || cfg.Shape.hasTransform() {
 		return nil, false, nil
 	}
 	if err := validateConfigFloats(cfg); err != nil {
@@ -2809,7 +3086,7 @@ func (s *particleYAMLScanner) parseConfig(expectedIndent, depth int, requireVers
 			if !hasChild {
 				return Config{}, false
 			}
-			sh, err := shapeFromDoc(&sd)
+			sh, err := shapeFromDoc(&sd, "shape")
 			if err != nil {
 				return Config{}, false
 			}
