@@ -240,25 +240,39 @@ func TestConfigJSONValidationErrors(t *testing.T) {
 }
 
 func TestConfigJSONStrictUnknownFieldsAndTrailingData(t *testing.T) {
-	// Unknown field refused with *loaderr.Error naming the field.
-	_, err := particles.UnmarshalConfigJSON([]byte(`{"version":1,"rate":10,"maxParticle":5}`))
-	if err == nil {
-		t.Fatal("UnmarshalConfigJSON accepted unknown field maxParticle")
-	}
-	le, ok := loaderr.As(err)
-	if !ok || le.Field != "maxParticle" {
-		t.Fatalf("err = %v (field=%q), want *loaderr.Error naming field maxParticle", err, fieldOf(le))
+	// Top-level and nested unknown fields are refused with *loaderr.Error naming the field path.
+	for _, tc := range []struct {
+		name      string
+		data      string
+		wantField string
+	}{
+		{"top_level_unknown", `{"version":1,"rate":10,"maxParticle":5}`, "maxParticle"},
+		{"nested_unknown", `{"version":1,"shape":{"kind":"circle","unknownKey":1}}`, "shape.unknownKey"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := particles.UnmarshalConfigJSON([]byte(tc.data))
+			if err == nil {
+				t.Fatalf("UnmarshalConfigJSON(%s) = nil, want error", tc.data)
+			}
+			le, ok := loaderr.As(err)
+			if !ok || le.Field != tc.wantField {
+				t.Fatalf("err = %v (field=%q), want *loaderr.Error naming field %q", err, fieldOf(le), tc.wantField)
+			}
+		})
 	}
 
-	// Trailing data after first JSON value is refused.
+	// Null, empty object, and trailing data after first JSON value are refused.
 	for _, tc := range []struct {
 		name string
 		data string
 	}{
+		{"null", `null`},
+		{"empty_object", `{}`},
 		{"trailing_garbage", `{"version":1,"rate":10} garbage`},
 		{"trailing_object", `{"version":1,"rate":10}{}`},
 		{"trailing_null", `{"version":1,"rate":10} null`},
 		{"trailing_number", `{"version":1,"rate":10} 42`},
+		{"trailing_comma", `{"version":1,"rate":10},`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := particles.UnmarshalConfigJSON([]byte(tc.data))

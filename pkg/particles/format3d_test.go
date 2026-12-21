@@ -394,26 +394,44 @@ func TestConfig3DExtendedFeaturesYAMLRoundTripAndValidation(t *testing.T) {
 }
 
 func TestConfig3DJSONStrictAndTrailingData(t *testing.T) {
-	_, err := particles.UnmarshalConfig3DJSON([]byte(`{"version":1,"rate":10,"maxParticle":5}`))
-	if err == nil {
-		t.Fatal("UnmarshalConfig3DJSON accepted unknown field")
-	}
-	if le, ok := loaderr.As(err); !ok || le.Field != "maxParticle" {
-		t.Fatalf("err = %v (field=%q), want field maxParticle", err, fieldOf(le))
+	for _, tc := range []struct {
+		name      string
+		data      string
+		wantField string
+	}{
+		{"top_level_unknown", `{"version":1,"rate":10,"maxParticle":5}`, "maxParticle"},
+		{"nested_unknown", `{"version":1,"shape":{"kind":"sphere","unknownKey":1}}`, "shape.unknownKey"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := particles.UnmarshalConfig3DJSON([]byte(tc.data))
+			if err == nil {
+				t.Fatalf("UnmarshalConfig3DJSON(%s) = nil, want error", tc.data)
+			}
+			if le, ok := loaderr.As(err); !ok || le.Field != tc.wantField {
+				t.Fatalf("err = %v (field=%q), want field %q", err, fieldOf(le), tc.wantField)
+			}
+		})
 	}
 
 	for _, tc := range []struct {
 		name string
 		data string
 	}{
+		{"null", `null`},
+		{"empty_object", `{}`},
 		{"trailing_garbage", `{"version":1,"rate":10} garbage`},
 		{"trailing_object", `{"version":1,"rate":10}{}`},
 		{"trailing_null", `{"version":1,"rate":10} null`},
 		{"trailing_number", `{"version":1,"rate":10} 123`},
+		{"trailing_comma", `{"version":1,"rate":10},`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := particles.UnmarshalConfig3DJSON([]byte(tc.data)); err == nil {
+			_, err := particles.UnmarshalConfig3DJSON([]byte(tc.data))
+			if err == nil {
 				t.Fatalf("UnmarshalConfig3DJSON(%s) = nil, want error", tc.data)
+			}
+			if _, ok := loaderr.As(err); !ok {
+				t.Fatalf("UnmarshalConfig3DJSON(%s) err %T is not *loaderr.Error", tc.data, err)
 			}
 		})
 	}
@@ -432,23 +450,23 @@ func TestConfig3DErrorFieldPathsAndLines(t *testing.T) {
 		t.Fatalf("sub-emitter shape err = %v (field=%q line=%d), want field subEmitters[0].config.shape line 9", err, fieldOf(le), lineOf(le))
 	}
 
-	// 2) Second collider bad bounce reports colliders[1] on line 4.
+	// 2) Second collider bad bounce reports colliders[1].bounce on line 5.
 	secondColliderYAML := "version: 1\ncolliders:\n  - kind: plane\n  - kind: plane\n    bounce: -1\n"
 	_, err = particles.UnmarshalConfig3DYAML([]byte(secondColliderYAML))
 	le, ok = loaderr.As(err)
-	if !ok || le.Field != "colliders[1]" || le.Line != 4 {
-		t.Fatalf("second collider err = %v (field=%q line=%d), want field colliders[1] line 4", err, fieldOf(le), lineOf(le))
+	if !ok || le.Field != "colliders[1].bounce" || le.Line != 5 {
+		t.Fatalf("second collider err = %v (field=%q line=%d), want field colliders[1].bounce line 5", err, fieldOf(le), lineOf(le))
 	}
 
-	// 3) Bad collider in an effect's second 3D emitter reports emitters3d[1].config.colliders[0] on line 7.
+	// 3) Bad collider in an effect's second 3D emitter reports emitters3d[1].config.colliders[0].bounce on line 8.
 	effectColliderYAML := "version: 1\nemitters3d:\n  - config:\n      rate: 1\n  - config:\n      colliders:\n        - kind: plane\n          bounce: -1\n"
 	_, err = particles.UnmarshalEffectYAML([]byte(effectColliderYAML))
 	le, ok = loaderr.As(err)
-	if !ok || le.Field != "emitters3d[1].config.colliders[0]" || le.Line != 7 {
-		t.Fatalf("effect 3D collider err = %v (field=%q line=%d), want field emitters3d[1].config.colliders[0] line 7", err, fieldOf(le), lineOf(le))
+	if !ok || le.Field != "emitters3d[1].config.colliders[0].bounce" || le.Line != 8 {
+		t.Fatalf("effect 3D collider err = %v (field=%q line=%d), want field emitters3d[1].config.colliders[0].bounce line 8", err, fieldOf(le), lineOf(le))
 	}
 
-	// Additional nested paths: drawPasses, attractors, sub-emitter version, trail mode.
+	// Additional nested paths: drawPasses, attractors, flipbook, turbulence, sub-emitter version, trail.
 	cases := []struct {
 		name      string
 		yaml      string
@@ -464,8 +482,20 @@ func TestConfig3DErrorFieldPathsAndLines(t *testing.T) {
 		{
 			name:      "second_attractor",
 			yaml:      "version: 1\nattractors:\n  - kind: sphere\n  - kind: sphere\n    radius: -2\n",
-			wantField: "attractors[1]",
-			wantLine:  4,
+			wantField: "attractors[1].radius",
+			wantLine:  5,
+		},
+		{
+			name:      "nested_flipbook_rows",
+			yaml:      "version: 1\nsubEmitters:\n  - mode: atEnd\n    config:\n      flipbook:\n        rows: -1\n",
+			wantField: "subEmitters[0].config.flipbook.rows",
+			wantLine:  6,
+		},
+		{
+			name:      "nested_turbulence_scale",
+			yaml:      "version: 1\nsubEmitters:\n  - mode: atEnd\n    config:\n      turbulence:\n        scale: -1\n",
+			wantField: "subEmitters[0].config.turbulence.scale",
+			wantLine:  6,
 		},
 		{
 			name:      "nested_subemitter_version",
@@ -477,6 +507,12 @@ func TestConfig3DErrorFieldPathsAndLines(t *testing.T) {
 			name:      "nested_trail_mode",
 			yaml:      "version: 1\nsubEmitters:\n  - mode: atEnd\n    config:\n      trail:\n        mode: mesh\n",
 			wantField: "subEmitters[0].config.trail.mode",
+			wantLine:  6,
+		},
+		{
+			name:      "nested_trail_width",
+			yaml:      "version: 1\nsubEmitters:\n  - mode: atEnd\n    config:\n      trail:\n        width: -1\n",
+			wantField: "subEmitters[0].config.trail.width",
 			wantLine:  6,
 		},
 	}
