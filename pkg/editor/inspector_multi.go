@@ -1035,6 +1035,18 @@ func multiRegisteredFieldControl(
 			},
 			Style: core.Style{FontSize: 12},
 		}
+	case sceneformat.FieldVec3List:
+		return core.Text{
+			TestID: testID,
+			ContentFunc: func() string {
+				v, mixed := read()
+				if mixed {
+					return ed.T("inspector.mixed")
+				}
+				return formatVec3ListSummary(v)
+			},
+			Style: core.Style{FontSize: 12},
+		}
 	case sceneformat.FieldVec3:
 		sub := func(suffix, fl string, idx int) core.Node {
 			return multiNumberField(cx, ed, rev, testID+"-"+suffix, label+" "+fl, false, nil, nil, disabled,

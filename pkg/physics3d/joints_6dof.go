@@ -381,18 +381,22 @@ func (j *SwingTwistJoint) Prepare(dt float32) {
 	j.driveBias = Vec3{}
 	j.driveActive = false
 
-	if j.MotorMaxTorque > 0 && j.MotorTargetVel.LenSq() > 1e-12 {
+	if isFinite32(j.MotorMaxTorque) && j.MotorMaxTorque > 0 && isFiniteVec(j.MotorTargetVel) && j.MotorTargetVel.LenSq() > 1e-12 {
 		wakeIfDynamic(j.BodyA)
 		wakeIfDynamic(j.BodyB)
 	}
 
-	if (j.DriveStiffness > 0 || j.DriveDamping > 0) && dt > 0 {
+	if ((isFinite32(j.DriveStiffness) && j.DriveStiffness > 0) || (isFinite32(j.DriveDamping) && j.DriveDamping > 0)) && dt > 0 {
 		tA, p1A, p2A, tB, p1B, p2B := j.localFrames()
 		_, rotA, _, _, _, _ := bodyKinematics(j.BodyA)
 		_, rotB, _, _, _, _ := bodyKinematics(j.BodyB)
 		qBasisA := quatFromBasis(tA, p1A, p2A)
 		qBasisB := quatFromBasis(tB, p1B, p2B)
-		qTargetFB := rotA.Mul(normalizedQuat(j.DriveTargetRot)).Mul(qBasisA).Norm()
+		targetRot := QuatIdentity()
+		if isFiniteQuat(j.DriveTargetRot) && j.DriveTargetRot.LenSq() > 1e-12 {
+			targetRot = j.DriveTargetRot.Norm()
+		}
+		qTargetFB := rotA.Mul(targetRot).Mul(qBasisA).Norm()
 		qFB := rotB.Mul(qBasisB).Norm()
 		qToTarget := qTargetFB.Mul(qFB.Conjugate()).Norm()
 		// Canonicalize to the W >= 0 hemisphere so shortest-arc error has no antipodal sign flips.
@@ -407,20 +411,23 @@ func (j *SwingTwistJoint) Prepare(dt float32) {
 			eWorld = v.Scale(-theta / sinHalf)
 		}
 		if gamma, betaOverDt, ok := softSpringParams(j.DriveStiffness, j.DriveDamping, 1, dt); ok {
-			j.driveGamma = gamma
-			j.driveBias = eWorld.Scale(betaOverDt)
-			j.driveActive = true
-			if j.DriveStiffness > 0 && eWorld.LenSq() > 1e-8 {
-				wakeIfDynamic(j.BodyA)
-				wakeIfDynamic(j.BodyB)
+			bias := eWorld.Scale(betaOverDt)
+			if isFiniteVec(bias) {
+				j.driveGamma = gamma
+				j.driveBias = bias
+				j.driveActive = true
+				if j.DriveStiffness > 0 && eWorld.LenSq() > 1e-8 {
+					wakeIfDynamic(j.BodyA)
+					wakeIfDynamic(j.BodyB)
+				}
 			}
 		}
 	}
 
-	if j.EnableSwingLimits && (j.LimitStiffness > 0 || j.LimitRestitution > 0) && dt > 0 {
+	if j.EnableSwingLimits && (hasSoftLimit(j.LimitStiffness) || (isFinite32(j.LimitRestitution) && j.LimitRestitution > 0)) && dt > 0 {
 		s1, s2, _, _, worldP1A, worldP2A := j.decompose()
 		margin := float32(0)
-		if j.LimitStiffness <= 0 && j.LimitRestitution > 0 {
+		if !hasSoftLimit(j.LimitStiffness) && isFinite32(j.LimitRestitution) && j.LimitRestitution > 0 {
 			margin = 1e-4
 		}
 		violated, c1, c2, n1, n2, _, _ := j.evalSwingLimitWithMargin(s1, s2, margin)
@@ -474,7 +481,7 @@ func (j *SwingTwistJoint) Prepare(dt float32) {
 func (j *SwingTwistJoint) SolveVelocity(dt float32) {
 	j.addLinearImpulse(solvePointAnchorVelocity(j.BodyA, j.BodyB, j.LocalAnchorA, j.LocalAnchorB))
 
-	hasMotor := j.MotorMaxTorque > 0 && dt > 0
+	hasMotor := isFinite32(j.MotorMaxTorque) && j.MotorMaxTorque > 0 && isFiniteVec(j.MotorTargetVel) && dt > 0
 	hasDrive := j.driveActive && dt > 0
 	if !hasMotor && !hasDrive && !j.EnableSwingLimits && j.twistLimitState == 0 {
 		return
@@ -501,8 +508,8 @@ func (j *SwingTwistJoint) SolveVelocity(dt float32) {
 			newAcc = newAcc.Scale(maxImp / accLen)
 		}
 		applied := newAcc.Sub(j.motorImpulse)
-		j.motorImpulse = newAcc
-		if applied.LenSq() > 0 {
+		if isFiniteVec(applied) && applied.LenSq() > 0 {
+			j.motorImpulse = newAcc
 			applyAngularImpulsePair(j.BodyA, j.BodyB, applied)
 			j.addAngularImpulse(applied)
 		}
@@ -517,15 +524,15 @@ func (j *SwingTwistJoint) SolveVelocity(dt float32) {
 		kMat := invT.Add(SymMat3{XX: j.driveGamma, YY: j.driveGamma, ZZ: j.driveGamma})
 		dImp := kMat.Solve(rhs)
 		newAcc := j.driveImpulse.Add(dImp)
-		if j.DriveMaxTorque > 0 {
+		if isFinite32(j.DriveMaxTorque) && j.DriveMaxTorque > 0 {
 			maxImp := j.DriveMaxTorque * dt
 			if accLen := newAcc.Len(); accLen > maxImp && accLen > 0 {
 				newAcc = newAcc.Scale(maxImp / accLen)
 			}
 		}
 		applied := newAcc.Sub(j.driveImpulse)
-		j.driveImpulse = newAcc
-		if applied.LenSq() > 0 {
+		if isFiniteVec(applied) && applied.LenSq() > 0 {
+			j.driveImpulse = newAcc
 			applyAngularImpulsePair(j.BodyA, j.BodyB, applied)
 			j.addAngularImpulse(applied)
 		}
@@ -628,29 +635,42 @@ func (j *SwingTwistJoint) SolvePosition(dt float32) {
 	_ = dt
 	solvePointAnchorPosition(j.BodyA, j.BodyB, j.LocalAnchorA, j.LocalAnchorB, 0.8)
 
-	if j.LimitStiffness > 0 || (!j.EnableSwingLimits && !j.EnableTwistLimits) {
+	if !j.EnableSwingLimits && !j.EnableTwistLimits {
 		return
 	}
+	softLimit := hasSoftLimit(j.LimitStiffness)
 	_, _, _, _, _, invTA := bodyKinematics(j.BodyA)
 	_, _, _, _, _, invTB := bodyKinematics(j.BodyB)
 	if invTA.IsZero() && invTB.IsZero() {
 		return
 	}
 
-	// 1. Swing cone correction.
+	// 1. Swing cone correction. When soft limits are enabled, keep degenerate locked
+	// swing axes (SwingMin == SwingMax) rigidly corrected while letting non-locked
+	// limits deform elastically.
 	if j.EnableSwingLimits {
 		s1, s2, _, _, worldP1A, worldP2A := j.decompose()
-		violated, c1, c2, _, _, _, _ := j.evalSwingLimit(s1, s2)
+		violated, c1, c2, _, _, lock1, lock2 := j.evalSwingLimit(s1, s2)
 		if violated {
-			corrVec := worldP1A.Scale(c1 - s1).Add(worldP2A.Scale(c2 - s2))
+			var corrVec Vec3
+			if !softLimit {
+				corrVec = worldP1A.Scale(c1 - s1).Add(worldP2A.Scale(c2 - s2))
+			} else {
+				if lock1 {
+					corrVec = corrVec.Add(worldP1A.Scale(c1 - s1))
+				}
+				if lock2 {
+					corrVec = corrVec.Add(worldP2A.Scale(c2 - s2))
+				}
+			}
 			if corrLen := corrVec.Len(); corrLen > 1e-5 {
 				applyAngularPositionCorrection(j.BodyA, j.BodyB, corrVec.Scale(1/corrLen), corrLen*0.8)
 			}
 		}
 	}
 
-	// 2. Twist limit correction.
-	if j.EnableTwistLimits && j.MinTwist <= j.MaxTwist {
+	// 2. Twist limit correction (skipped when soft limits are enabled).
+	if !softLimit && j.EnableTwistLimits && j.MinTwist <= j.MaxTwist {
 		_, _, tw, worldTB, _, _ := j.decompose()
 		if tw < j.MinTwist-1e-5 {
 			applyAngularPositionCorrection(j.BodyA, j.BodyB, worldTB, (j.MinTwist-tw)*0.8)
@@ -1235,7 +1255,7 @@ func (j *SixDOFJoint) SolvePosition(dt float32) {
 				if abs32(coord) > 1e-5 {
 					err = coord
 				}
-			} else if cfg.Mode == AxisLimited && cfg.Min <= cfg.Max && cfg.LimitStiffness <= 0 {
+			} else if cfg.Mode == AxisLimited && cfg.Min <= cfg.Max && !hasSoftLimit(cfg.LimitStiffness) {
 				if coord < cfg.Min-1e-5 {
 					err = coord - cfg.Min
 				} else if coord > cfg.Max+1e-5 {
@@ -1278,7 +1298,7 @@ func (j *SixDOFJoint) SolvePosition(dt float32) {
 			applyAngularPositionCorrection(j.BodyA, j.BodyB, cross.Scale(1/sinErr), errAngle*0.8)
 		}
 		cfg := j.Angular[idx]
-		if cfg.Mode == AxisLimited && cfg.Min <= cfg.Max && cfg.LimitStiffness <= 0 {
+		if cfg.Mode == AxisLimited && cfg.Min <= cfg.Max && !hasSoftLimit(cfg.LimitStiffness) {
 			ang := vecComponent(j.AngularPosition(), idx)
 			_, _, uA, _ = j.worldFrames()
 			a1 = uA[idx]
@@ -1303,7 +1323,7 @@ func (j *SixDOFJoint) SolvePosition(dt float32) {
 			if abs32(ang) > 1e-5 {
 				delta = -ang
 			}
-		} else if cfg.Mode == AxisLimited && cfg.Min <= cfg.Max && cfg.LimitStiffness <= 0 {
+		} else if cfg.Mode == AxisLimited && cfg.Min <= cfg.Max && !hasSoftLimit(cfg.LimitStiffness) {
 			if ang < cfg.Min-1e-5 {
 				delta = cfg.Min - ang
 			} else if ang > cfg.Max+1e-5 {
