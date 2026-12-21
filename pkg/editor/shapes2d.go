@@ -163,6 +163,13 @@ type shapeDragState struct {
 	grabLocal    math2d.Vec2
 	inserted     bool
 	changed      bool
+	// Override snapshot when dragging a shape handle on an instanced or inherited object.
+	overrideInfo     ObjectOverrideInfo
+	overrideOld      sceneformat.ObjectOverride
+	overrideHadOld   bool
+	overrideWasNil   bool
+	overridePrevVer  int
+	overrideBaseComp map[string]any
 }
 
 // SetShowAllShapes toggles whether the 2D viewport draws shape component fields of all visible objects (true) or only the selected object (false).
@@ -182,16 +189,22 @@ func isEditableShapeField(compName string, f sceneformat.Field) bool {
 	return f.Kind.IsShape() || f.Kind == sceneformat.FieldBezierPoints || isEditablePointListField(compName, f)
 }
 
-func isClosedBezierComponent(obj *sceneformat.ObjectDoc, compName string) bool {
-	if obj == nil || obj.Components == nil {
-		return false
+func (e *Editor) isClosedBezierComponent(obj *sceneformat.ObjectDoc, compName string) bool {
+	if obj != nil && obj.Components != nil {
+		if m, ok := obj.Components[compName].(map[string]any); ok && m != nil {
+			if raw, exists := m["closed"]; exists {
+				closed, _ := raw.(bool)
+				return closed
+			}
+		}
 	}
-	m, ok := obj.Components[compName].(map[string]any)
-	if !ok || m == nil {
-		return false
+	if ct, ok := e.lookupComponentType(compName); ok {
+		if cf, ok := ct.Field("closed"); ok && cf.Kind == sceneformat.FieldBool {
+			def, _ := cf.Default.(bool)
+			return def
+		}
 	}
-	closed, _ := m["closed"].(bool)
-	return closed
+	return false
 }
 
 func isOpenPointListComponent(obj *sceneformat.ObjectDoc, compName string) bool {
@@ -406,7 +419,7 @@ func (e *Editor) VisibleShapes2D() []DrawnShape2D {
 				pts[i] = ent.toCanvas.TransformPoint(math2d.Vec2{X: float32(p[0]), Y: float32(p[1])})
 			}
 		case []sceneformat.PathPoint2D:
-			pts = bezierCanvasPoints(ent.toCanvas, v, isClosedBezierComponent(ent.bo.Doc, ent.component))
+			pts = bezierCanvasPoints(ent.toCanvas, v, e.isClosedBezierComponent(ent.bo.Doc, ent.component))
 		}
 		out = append(out, DrawnShape2D{
 			ObjectID:  ent.bo.ID,
@@ -699,7 +712,7 @@ func (e *Editor) ShapeHandles2D() []ShapeHandle2D {
 					}
 				}
 			case []sceneformat.PathPoint2D:
-				closed := isClosedBezierComponent(bo.Doc, compName)
+				closed := e.isClosedBezierComponent(bo.Doc, compName)
 				for i, pt := range v {
 					add(ShapeHandleBezierAnchor, i, pt.X, pt.Y)
 					draggingIn := e.shapeDrag.active &&
@@ -830,7 +843,7 @@ func (e *Editor) pickBezierCurveInsertHandle2D(x, y float32) (ShapeHandle2D, boo
 		if !ok {
 			continue
 		}
-		closed := isClosedBezierComponent(bo.Doc, compName)
+		closed := e.isClosedBezierComponent(bo.Doc, compName)
 		for _, f := range ct.Fields {
 			if f.Kind != sceneformat.FieldBezierPoints {
 				continue
@@ -910,8 +923,8 @@ func (e *Editor) BeginShapeDrag2D(x, y float32) (ShapeHandle2D, bool) {
 	if !ok {
 		return ShapeHandle2D{}, false
 	}
-	obj, li, _ := e.FindObject(h.ObjectID)
-	if obj == nil || li < 0 || e.checkAgentTouchLock(h.ObjectID) != nil {
+	obj, layerName := e.FindResolvedObject(h.ObjectID)
+	if obj == nil || layerName == "" || e.checkAgentTouchLock(h.ObjectID) != nil {
 		return ShapeHandle2D{}, false
 	}
 	ct, ok := e.lookupComponentType(h.Component)
@@ -926,7 +939,7 @@ func (e *Editor) BeginShapeDrag2D(x, y float32) (ShapeHandle2D, bool) {
 	if !ok {
 		return ShapeHandle2D{}, false
 	}
-	space, px, py := e.layerSpaceAndParallax(e.Doc.Layers[li].Name)
+	space, px, py := e.layerSpaceAndParallax(layerName)
 	inv, ok := e.objectToLocalAffine(h.ObjectID, space, px, py)
 	if !ok {
 		return ShapeHandle2D{}, false
@@ -934,6 +947,34 @@ func (e *Editor) BeginShapeDrag2D(x, y float32) (ShapeHandle2D, bool) {
 	grabLocal := inv.TransformPoint(math2d.Vec2{X: x, Y: y})
 	if !isFiniteVec(grabLocal) {
 		return ShapeHandle2D{}, false
+	}
+
+	info := e.ObjectOverrideInfo(h.ObjectID)
+	var (
+		oldOv     sceneformat.ObjectOverride
+		hadOld    bool
+		wasNilMap bool
+		prevVer   int
+		baseComp  map[string]any
+	)
+	if info.Origin != ObjectLocal {
+		if e.BuildErr != nil {
+			e.report(e.BuildErr)
+			return ShapeHandle2D{}, false
+		}
+		var okOv bool
+		oldOv, hadOld, wasNilMap, okOv = e.currentOverrideFor(e.Doc, info)
+		if !okOv {
+			return ShapeHandle2D{}, false
+		}
+		prevVer = e.Doc.Version
+		if obj.Components != nil {
+			if raw, exists := obj.Components[h.Component]; exists {
+				if m, okMap := raw.(map[string]any); okMap {
+					baseComp = cloneMap(m)
+				}
+			}
+		}
 	}
 
 	hadComps := obj.Components != nil
@@ -952,21 +993,32 @@ func (e *Editor) BeginShapeDrag2D(x, y float32) (ShapeHandle2D, bool) {
 	}
 
 	st := shapeDragState{
-		active:       true,
-		objectID:     h.ObjectID,
-		component:    h.Component,
-		field:        h.Field,
-		space:        space,
-		parallaxX:    px,
-		parallaxY:    py,
-		handle:       h,
-		hadComps:     hadComps,
-		compExisted:  compExisted,
-		fieldExisted: fieldExisted,
-		origVal:      origVal,
-		startShape:   cloneAny(startVal),
-		current:      cloneAny(startVal),
-		grabLocal:    grabLocal,
+		active:           true,
+		objectID:         h.ObjectID,
+		component:        h.Component,
+		field:            h.Field,
+		space:            space,
+		parallaxX:        px,
+		parallaxY:        py,
+		handle:           h,
+		hadComps:         hadComps,
+		compExisted:      compExisted,
+		fieldExisted:     fieldExisted,
+		origVal:          origVal,
+		startShape:       cloneAny(startVal),
+		current:          cloneAny(startVal),
+		grabLocal:        grabLocal,
+		overrideInfo:     info,
+		overrideOld:      oldOv,
+		overrideHadOld:   hadOld,
+		overrideWasNil:   wasNilMap,
+		overridePrevVer:  prevVer,
+		overrideBaseComp: baseComp,
+	}
+
+	applyLive := func(val any) {
+		e.writeShapeDragLive(obj, st, val)
+		e.Rebuild()
 	}
 
 	if h.Kind == ShapeHandlePolygonMidpoint {
@@ -989,8 +1041,7 @@ func (e *Editor) BeginShapeDrag2D(x, y float32) (ShapeHandle2D, bool) {
 				st.grabLocal = math2d.Vec2{X: float32(mid.X), Y: float32(mid.Y)}
 				st.inserted = true
 				st.changed = true
-				writeShapeFieldInPlace(obj, st.component, st.field, st.current)
-				e.Rebuild()
+				applyLive(st.current)
 			}
 		case [][2]float64:
 			pts := slices.Clone(s)
@@ -1010,13 +1061,12 @@ func (e *Editor) BeginShapeDrag2D(x, y float32) (ShapeHandle2D, bool) {
 				st.grabLocal = math2d.Vec2{X: float32(mid[0]), Y: float32(mid[1])}
 				st.inserted = true
 				st.changed = true
-				writeShapeFieldInPlace(obj, st.component, st.field, st.current)
-				e.Rebuild()
+				applyLive(st.current)
 			}
 		}
 	} else if h.Kind == ShapeHandleBezierInsert {
 		if pts, ok := startVal.([]sceneformat.PathPoint2D); ok {
-			closed := isClosedBezierComponent(obj, h.Component)
+			closed := e.isClosedBezierComponent(obj, h.Component)
 			if nextPts, insertAt, subdivided := subdivideBezierPoints(pts, closed, h.Index, h.Param); subdivided {
 				st.startShape = slices.Clone(nextPts)
 				st.current = slices.Clone(nextPts)
@@ -1032,8 +1082,7 @@ func (e *Editor) BeginShapeDrag2D(x, y float32) (ShapeHandle2D, bool) {
 					field:     h.Field,
 					index:     insertAt,
 				}
-				writeShapeFieldInPlace(obj, st.component, st.field, st.current)
-				e.Rebuild()
+				applyLive(st.current)
 			} else {
 				return ShapeHandle2D{}, false
 			}
@@ -1053,6 +1102,42 @@ func (e *Editor) BeginShapeDrag2D(x, y float32) (ShapeHandle2D, bool) {
 	return st.handle, true
 }
 
+func (e *Editor) writeShapeDragLive(obj *sceneformat.ObjectDoc, st shapeDragState, val any) {
+	if st.overrideInfo.Origin != ObjectLocal {
+		nextOv := cloneResolvedObjectOverride(st.overrideOld)
+		nextMap := cloneMap(st.overrideBaseComp)
+		if nextMap == nil {
+			nextMap = make(map[string]any)
+		}
+		nextMap[st.field] = cloneAny(val)
+		if nextOv.Components == nil {
+			nextOv.Components = make(map[string]any)
+		}
+		nextOv.Components[st.component] = nextMap
+		if e.Doc.Version < 2 {
+			e.Doc.Version = 2
+		}
+		setOverrideOnDoc(e.Doc, st.overrideInfo, nextOv, !isEmptyObjectOverride(nextOv), st.overrideWasNil)
+		return
+	}
+	if obj != nil {
+		writeShapeFieldInPlace(obj, st.component, st.field, val)
+	}
+}
+
+func (e *Editor) restoreShapeDragLive(st shapeDragState) bool {
+	if st.overrideInfo.Origin != ObjectLocal {
+		e.Doc.Version = st.overridePrevVer
+		setOverrideOnDoc(e.Doc, st.overrideInfo, st.overrideOld, st.overrideHadOld, st.overrideWasNil)
+		return true
+	}
+	if obj, _, _ := e.FindObject(st.objectID); obj != nil {
+		restoreShapeFieldInPlace(obj, st)
+		return true
+	}
+	return false
+}
+
 // UpdateShapeDrag2D updates the active shape handle drag to canvas point (x, y), applying snapping according to SnapSettings.
 func (e *Editor) UpdateShapeDrag2D(x, y float32) {
 	e.UpdateShapeDrag2DWith(x, y, false)
@@ -1065,7 +1150,7 @@ func (e *Editor) UpdateShapeDrag2DWith(x, y float32, breakTangent bool) {
 		return
 	}
 	st := &e.shapeDrag
-	obj, _, _ := e.FindObject(st.objectID)
+	obj, _ := e.FindResolvedObject(st.objectID)
 	if obj == nil || e.playing {
 		e.CancelShapeDrag2D()
 		return
@@ -1242,7 +1327,7 @@ func (e *Editor) UpdateShapeDrag2DWith(x, y float32, breakTangent bool) {
 
 	st.current = next
 	st.changed = true
-	writeShapeFieldInPlace(obj, st.component, st.field, next)
+	e.writeShapeDragLive(obj, *st, next)
 	e.Rebuild()
 	e.notify()
 }
@@ -1255,16 +1340,18 @@ func (e *Editor) EndShapeDrag2D() bool {
 	}
 	st := e.shapeDrag
 	e.shapeDrag = shapeDragState{}
-	obj, _, _ := e.FindObject(st.objectID)
-	if obj == nil {
+	if !e.restoreShapeDragLive(st) {
 		e.notify()
 		return false
 	}
-	restoreShapeFieldInPlace(obj, st)
 	if !st.changed {
 		e.Rebuild()
 		e.notify()
 		return false
+	}
+	if st.overrideInfo.Origin != ObjectLocal {
+		// Rebuild so SetComponentField sees the restored pre-drag resolved state when computing override diffs.
+		e.Rebuild()
 	}
 	beforeLen := e.History.Len()
 	if err := e.SetComponentField(st.objectID, st.component, st.field, st.current); err != nil {
@@ -1282,11 +1369,10 @@ func (e *Editor) CancelShapeDrag2D() bool {
 	}
 	st := e.shapeDrag
 	e.shapeDrag = shapeDragState{}
-	if obj, _, _ := e.FindObject(st.objectID); obj != nil {
-		restoreShapeFieldInPlace(obj, st)
+	if e.restoreShapeDragLive(st) {
 		e.Rebuild()
 	}
-	if st.inserted {
+	if st.inserted && st.handle.Kind == ShapeHandleBezierAnchor {
 		e.selectedBezierKnot = selectedBezierKnot{}
 	}
 	e.Status = "Cancelled " + st.handle.Kind.String()
@@ -1296,11 +1382,11 @@ func (e *Editor) CancelShapeDrag2D() bool {
 
 // SelectedBezierPoint2D returns the currently selected FieldBezierPoints knot on the selected 2D object, if any.
 func (e *Editor) SelectedBezierPoint2D() (objectID, component, field string, index int, ok bool) {
-	if e == nil || e.ViewMode != ViewMode2D || e.SelectionCount() != 1 || e.selectedBezierKnot.objectID == "" || e.selectedBezierKnot.objectID != e.SelectedID {
+	if e == nil || !e.shapeHandlesEnabled() || e.SelectionCount() != 1 || e.selectedBezierKnot.objectID == "" || e.selectedBezierKnot.objectID != e.SelectedID {
 		return "", "", "", -1, false
 	}
 	k := e.selectedBezierKnot
-	obj, _, _ := e.FindObject(k.objectID)
+	obj, _ := e.FindResolvedObject(k.objectID)
 	if obj == nil {
 		return "", "", "", -1, false
 	}
@@ -1330,10 +1416,10 @@ func (e *Editor) hasSelectedBezierPoint2D() bool {
 
 // SelectBezierPoint2D selects knot index on objectID's FieldBezierPoints component field in 2D mode.
 func (e *Editor) SelectBezierPoint2D(objectID, component, field string, index int) bool {
-	if e == nil || e.ViewMode != ViewMode2D || e.playing || objectID == "" || objectID != e.SelectedID || e.SelectionCount() != 1 {
+	if e == nil || !e.shapeHandlesEnabled() || objectID == "" || objectID != e.SelectedID || e.SelectionCount() != 1 {
 		return false
 	}
-	obj, _, _ := e.FindObject(objectID)
+	obj, _ := e.FindResolvedObject(objectID)
 	if obj == nil {
 		return false
 	}
@@ -1364,13 +1450,17 @@ func (e *Editor) SelectBezierPoint2D(objectID, component, field string, index in
 }
 
 // ClearBezierPointSelection2D clears any active Bézier knot selection without deselecting the object.
+// Reports true only when a valid visible Bézier point selection was active.
 func (e *Editor) ClearBezierPointSelection2D() bool {
-	if e == nil || e.selectedBezierKnot.objectID == "" {
+	if e == nil {
 		return false
 	}
-	e.selectedBezierKnot = selectedBezierKnot{}
-	e.notify()
-	return true
+	wasValid := e.hasSelectedBezierPoint2D()
+	if e.selectedBezierKnot.objectID != "" {
+		e.selectedBezierKnot = selectedBezierKnot{}
+		e.notify()
+	}
+	return wasValid
 }
 
 // InsertBezierPoint subdivides cubic Bézier segment segmentIndex at parameter t in (0, 1) using exact
@@ -1395,7 +1485,7 @@ func (e *Editor) InsertBezierPoint(objectID, component, field string, segmentInd
 		return fmt.Errorf("editor: bezier insert parameter %v must be in (0, 1)", t)
 	}
 	e.CancelShapeDrag2D()
-	obj, _, _ := e.FindObject(objectID)
+	obj, _ := e.FindResolvedObject(objectID)
 	if obj == nil {
 		return fmt.Errorf("editor: object %q not found", objectID)
 	}
@@ -1415,7 +1505,7 @@ func (e *Editor) InsertBezierPoint(objectID, component, field string, segmentInd
 	if len(pts) >= sceneformat.MaxPath2DPoints {
 		return fmt.Errorf("editor: bezier path already has maximum %d points", sceneformat.MaxPath2DPoints)
 	}
-	closed := isClosedBezierComponent(obj, component)
+	closed := e.isClosedBezierComponent(obj, component)
 	nextPts, insertAt, subdivided := subdivideBezierPoints(pts, closed, segmentIndex, t)
 	if !subdivided {
 		return fmt.Errorf("editor: bezier segment index %d out of range", segmentIndex)
@@ -1423,7 +1513,7 @@ func (e *Editor) InsertBezierPoint(objectID, component, field string, segmentInd
 	if err := e.SetComponentField(objectID, component, field, nextPts); err != nil {
 		return err
 	}
-	if e.SelectedID == objectID && e.SelectionCount() == 1 {
+	if e.shapeHandlesEnabled() && e.SelectedID == objectID && e.SelectionCount() == 1 {
 		e.selectedBezierKnot = selectedBezierKnot{
 			objectID:  objectID,
 			component: component,
@@ -1454,7 +1544,7 @@ func (e *Editor) RemoveBezierPoint(objectID, component, field string, index int)
 		return err
 	}
 	e.CancelShapeDrag2D()
-	obj, _, _ := e.FindObject(objectID)
+	obj, _ := e.FindResolvedObject(objectID)
 	if obj == nil {
 		return fmt.Errorf("editor: object %q not found", objectID)
 	}
@@ -1482,7 +1572,10 @@ func (e *Editor) RemoveBezierPoint(objectID, component, field string, index int)
 		return err
 	}
 	if e.selectedBezierKnot.objectID == objectID && e.selectedBezierKnot.component == component && e.selectedBezierKnot.field == field {
-		if index >= len(pts) {
+		switch {
+		case index < e.selectedBezierKnot.index:
+			e.selectedBezierKnot.index--
+		case index == e.selectedBezierKnot.index && e.selectedBezierKnot.index >= len(pts):
 			e.selectedBezierKnot.index = len(pts) - 1
 		}
 		if e.selectedBezierKnot.index < 0 || e.selectedBezierKnot.index >= len(pts) {
@@ -1506,7 +1599,7 @@ func (e *Editor) selectedBezierClosedComponent() (objectID, compName string, clo
 	if e == nil || e.ViewMode != ViewMode2D || e.SelectionCount() != 1 || e.SelectedID == "" || e.viewportFrozen(e.SelectedID) {
 		return "", "", false, false
 	}
-	obj, _, _ := e.FindObject(e.SelectedID)
+	obj, _ := e.FindResolvedObject(e.SelectedID)
 	if obj == nil || len(obj.Components) == 0 {
 		return "", "", false, false
 	}
@@ -1536,7 +1629,7 @@ func (e *Editor) selectedBezierClosedComponent() (objectID, compName string, clo
 			}
 		}
 		if hasBezier && hasClosed {
-			return e.SelectedID, comp, isClosedBezierComponent(obj, comp), true
+			return e.SelectedID, comp, e.isClosedBezierComponent(obj, comp), true
 		}
 	}
 	return "", "", false, false
@@ -1560,7 +1653,7 @@ func (e *Editor) SetPath2DClosed(objectID, component string, closed bool) error 
 		return err
 	}
 	e.CancelShapeDrag2D()
-	obj, _, _ := e.FindObject(objectID)
+	obj, _ := e.FindResolvedObject(objectID)
 	if obj == nil {
 		return fmt.Errorf("editor: object %q not found", objectID)
 	}
@@ -1586,11 +1679,11 @@ func (e *Editor) TogglePath2DClosed(objectID, component string) error {
 	if component == "" {
 		component = sceneformat.Path2DComponentName
 	}
-	obj, _, _ := e.FindObject(objectID)
+	obj, _ := e.FindResolvedObject(objectID)
 	if obj == nil {
 		return fmt.Errorf("editor: object %q not found", objectID)
 	}
-	return e.SetPath2DClosed(objectID, component, !isClosedBezierComponent(obj, component))
+	return e.SetPath2DClosed(objectID, component, !e.isClosedBezierComponent(obj, component))
 }
 
 // AddPolygonVertex inserts pt into the FieldPolygon component field after afterIndex (or appends when afterIndex < 0 or >= len(poly)) as one undoable SetComponentField step.
@@ -1731,7 +1824,7 @@ func (e *Editor) handleShapePress2D(x, y float32, removeVertex bool) bool {
 		return true
 	}
 	if h.Kind == ShapeHandlePolygonMidpoint {
-		obj, _, _ := e.FindObject(h.ObjectID)
+		obj, _ := e.FindResolvedObject(h.ObjectID)
 		ct, ok := e.lookupComponentType(h.Component)
 		if obj == nil || !ok {
 			return false
@@ -1917,7 +2010,7 @@ func (e *Editor) drawComponentShapes2D(d *core.Drawing, scene *sceneformat.Built
 					for _, p := range s.Points[1:] {
 						d.LineTo(p.X, p.Y)
 					}
-					if obj, _, _ := e.FindObject(s.ObjectID); !isOpenPointListComponent(obj, s.Component) {
+					if obj, _ := e.FindResolvedObject(s.ObjectID); !isOpenPointListComponent(obj, s.Component) {
 						d.ClosePath()
 					}
 					d.SetStrokeColor(stroke).Stroke()

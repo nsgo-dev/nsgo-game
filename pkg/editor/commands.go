@@ -745,7 +745,8 @@ func (e *Editor) initBuiltinCommands() {
 			Shortcut:           "delete",
 			AlternateShortcuts: []string{"backspace"},
 			Enabled: func() bool {
-				return canEdit() && (e.allSelectedObjectsAreLocal() || e.SelectedRoomID() != "")
+				return canEdit() && (e.allSelectedObjectsAreLocal() || e.SelectedRoomID() != "" ||
+					(e.ViewMode == ViewMode2D && e.SelectionCount() == 1 && e.hasSelectedBezierPoint2D()))
 			},
 			Run: func() error {
 				if e.ViewMode == ViewMode2D && e.SelectionCount() == 1 && e.hasSelectedBezierPoint2D() {
