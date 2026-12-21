@@ -122,7 +122,11 @@ func TestLoadAtlasRefusesWhatItCannotDraw(t *testing.T) {
 		field           string // the field the error names, checked with its line in the indented document
 	}{
 		{"no frames", `{"meta": {}}`, "no frames", ""},
-		{"rotated", `{"frames": {"a": {` + frame + `, "rotated": true}}}`, "rotated", "frames.a.rotated"},
+		{"mesh of two vertices", `{"frames": {"a": {` + frame + `, "vertices": [[0,0],[8,0]], "verticesUV": [[0,0],[8,0]], "triangles": [[0,1,0]]}}}`, "mesh of 2 vertices", "frames.a.vertices"},
+		{"mesh without verticesUV", `{"frames": {"a": {` + frame + `, "vertices": [[0,0],[8,0],[0,8]], "triangles": [[0,1,2]]}}}`, "0 verticesUV for 3 vertices", "frames.a.verticesUV"},
+		{"mesh without triangles", `{"frames": {"a": {` + frame + `, "vertices": [[0,0],[8,0],[0,8]], "verticesUV": [[0,0],[8,0],[0,8]]}}}`, "no triangles", "frames.a.triangles"},
+		{"mesh vertex not a pair", `{"frames": {"a": {` + frame + `, "vertices": [[0,0],[8],[0,8]], "verticesUV": [[0,0],[8,0],[0,8]], "triangles": [[0,1,2]]}}}`, "vertices 1 is not an [x, y] pair", "frames.a.vertices[1]"},
+		{"mesh triangle past the vertices", `{"frames": {"a": {` + frame + `, "vertices": [[0,0],[8,0],[0,8]], "verticesUV": [[0,0],[8,0],[0,8]], "triangles": [[0,1,3]]}}}`, "names vertex 3 of 3", "frames.a.triangles[0][2]"},
 		{"duplicate", `{"frames": [{"filename": "a", ` + frame + `}, {"filename": "a", ` + frame + `}]}`, "two frames", "frames[1]"},
 		{"nameless", `{"frames": [{` + frame + `}]}`, "no filename", "frames[0]"},
 		{"bad frame", `{"frames": {"a": {"frame": "big"}}}`, "cannot unmarshal", `frames.a`},

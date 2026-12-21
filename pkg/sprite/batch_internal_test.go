@@ -20,8 +20,9 @@ func drawEach(b *Batch, d *core.Drawing) {
 	draw := func(d *core.Drawing) {
 		b.order = append(b.order[:0], b.Sprites...)
 		slices.SortStableFunc(b.order, func(x, y *Sprite) int { return cmp.Compare(x.Z, y.Z) })
+		var verts []core.CanvasVertex
 		for _, s := range b.order {
-			s.draw(d, b.Atlas.Image)
+			s.draw(d, b.Atlas.Image, &verts)
 		}
 		clear(b.order)
 	}

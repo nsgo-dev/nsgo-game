@@ -32,6 +32,8 @@ const (
 type DrawCounter struct {
 	// AtlasCalls counts Drawing.DrawAtlas submissions, and AtlasSprites the sprites or tiles in them.
 	AtlasCalls, AtlasSprites int
+	// MeshCalls counts Drawing.DrawVertices submissions of more than one sprite whose frame has a Mesh, and MeshSprites the sprites in them.
+	MeshCalls, MeshSprites int
 	// SingleCalls counts sprites or tiles drawn on their own.
 	SingleCalls int
 	// LayerCalls counts whole-layer single draw submissions such as cached tilemap layers and image layers.

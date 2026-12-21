@@ -103,7 +103,7 @@ func (n *NineSlice) EffectiveAlpha() float32 {
 	return n.Alpha
 }
 
-// Draw draws the nine-slice into d across the rectangle x, y, width, height, skipping any slice whose source or target dimension is zero.
+// Draw draws the nine-slice into d across the rectangle x, y, width, height, skipping any slice whose source or target dimension is zero. It slices a Rotated frame upright and a Mesh frame's whole rectangle.
 //
 // When width is smaller than Left+Right or height is smaller than Top+Bottom, the margins shrink proportionally to fit and the middle spans are omitted.
 func (n *NineSlice) Draw(d *core.Drawing, x, y, width, height float32) {
@@ -183,7 +183,7 @@ func (n *NineSlice) Draw(d *core.Drawing, x, y, width, height float32) {
 					vMode = StretchModeTile
 				}
 			}
-			drawNineSliceCell(d, n.Image, n.Tint, tinted, sx[col], sy[row], sw[col], sh[row], dx[col], dy[row], dw[col], dh[row], hMode, vMode)
+			drawNineSliceCell(d, n.Image, &f, n.Tint, tinted, sx[col], sy[row], sw[col], sh[row], dx[col], dy[row], dw[col], dh[row], hMode, vMode)
 		}
 	}
 
@@ -192,7 +192,16 @@ func (n *NineSlice) Draw(d *core.Drawing, x, y, width, height float32) {
 	}
 }
 
-func drawNineSliceImage(d *core.Drawing, img core.ImageSource, tint core.Color, tinted bool, sx, sy, sw, sh, dx, dy, dw, dh float32) {
+// drawNineSliceImage draws the part sx, sy, sw, sh of a picture into the rectangle dx, dy, dw, dh, multiplied by tint when tinted. The part is given where it would be in img were f stored upright at f.X, f.Y; a Rotated f's part is stored turned a quarter turn clockwise and draws turned back. f is nil for an image that is not an atlas frame.
+func drawNineSliceImage(d *core.Drawing, img core.ImageSource, f *Frame, tint core.Color, tinted bool, sx, sy, sw, sh, dx, dy, dw, dh float32) {
+	if f != nil && f.Rotated {
+		lx, ly := sx-f.X, sy-f.Y
+		// The stored part is sh wide and sw high, its top right corner the upright part's top left.
+		d.Save().Transform(0, -dh/sh, dw/sw, 0, dx, dy+dh)
+		drawNineSliceImage(d, img, nil, tint, tinted, f.X+f.H-ly-sh, f.Y+lx, sh, sw, 0, 0, sh, sw)
+		d.Restore()
+		return
+	}
 	if tinted {
 		d.DrawTintedImageFrom(img, tint, sx, sy, sw, sh, dx, dy, dw, dh)
 	} else {
@@ -267,9 +276,9 @@ func stretchStep(src, dst float32, mode StretchMode, index, count int) (srcLen, 
 	}
 }
 
-func drawNineSliceCell(d *core.Drawing, img core.ImageSource, tint core.Color, tinted bool, sx, sy, sw, sh, dx, dy, dw, dh float32, hMode, vMode StretchMode) {
+func drawNineSliceCell(d *core.Drawing, img core.ImageSource, f *Frame, tint core.Color, tinted bool, sx, sy, sw, sh, dx, dy, dw, dh float32, hMode, vMode StretchMode) {
 	if hMode == StretchModeStretch && vMode == StretchModeStretch {
-		drawNineSliceImage(d, img, tint, tinted, sx, sy, sw, sh, dx, dy, dw, dh)
+		drawNineSliceImage(d, img, f, tint, tinted, sx, sy, sw, sh, dx, dy, dw, dh)
 		return
 	}
 	cols := stretchAxisCount(sw, dw, hMode)
@@ -286,7 +295,7 @@ func drawNineSliceCell(d *core.Drawing, img core.ImageSource, tint core.Color, t
 			if !okX {
 				break
 			}
-			drawNineSliceImage(d, img, tint, tinted, sx, sy, srcW, srcH, dx+offX, dy+offY, dstW, dstH)
+			drawNineSliceImage(d, img, f, tint, tinted, sx, sy, srcW, srcH, dx+offX, dy+offY, dstW, dstH)
 		}
 	}
 }
