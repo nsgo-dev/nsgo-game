@@ -239,9 +239,10 @@ func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetR
 	localObjs := make(map[string]*BuiltObject, 1+len(origIDs))
 	var drawables []layerDrawable
 	var emitters []*BuiltObject
+	var effects []*BuiltObject
 	var materialed []*BuiltObject
 
-	rootBO, err := buildSubtreeObject(s, s.visTable, bl, parent, &rootDoc, resolver, getters, localObjs, &drawables, &emitters, &materialed)
+	rootBO, err := buildSubtreeObject(s, s.visTable, bl, parent, &rootDoc, resolver, getters, localObjs, &drawables, &emitters, &effects, &materialed)
 	if err != nil {
 		return nil, locateObjectField(err, func(id string) []string {
 			orig, ok := strings.CutPrefix(id, prefix+"/")
@@ -576,6 +577,7 @@ func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetR
 	if len(emitters) > 0 {
 		bl.Emitters = append(bl.Emitters, emitters...)
 	}
+	s.registerEffects(bl, effects)
 	if len(materialed) > 0 {
 		s.materialed = append(s.materialed, materialed...)
 	}
@@ -1149,6 +1151,10 @@ func (l *BuiltLayer) insertDrawable(dr layerDrawable) {
 			l.drawItems = append(l.drawItems, layerDrawItem{emitter: dr.emitter})
 			return
 		}
+		if dr.effect != nil {
+			l.drawItems = append(l.drawItems, layerDrawItem{effect: dr.effect, effectSlot: dr.effectSlot})
+			return
+		}
 		if dr.skel != nil {
 			l.Skeletons = append(l.Skeletons, dr.skel)
 			l.drawItems = append(l.drawItems, layerDrawItem{skel: dr.skel})
@@ -1316,6 +1322,18 @@ func (l *BuiltLayer) rebuildDrawablesFromSlice() {
 	}
 }
 
+// registerEffects adds objects whose effect players were built after Build to bl.Effects, starting each player at the scene's particle quality.
+func (s *BuiltScene) registerEffects(bl *BuiltLayer, effects []*BuiltObject) {
+	if len(effects) == 0 {
+		return
+	}
+	level := s.particleQuality()
+	for _, bo := range effects {
+		bo.Effect.SetQuality(level)
+	}
+	bl.Effects = append(bl.Effects, effects...)
+}
+
 func (l *BuiltLayer) removeObjectDrawables(bo *BuiltObject) {
 	bo.ReleaseCache()
 	if bo.Sprite == nil && bo.Emitter == nil && bo.Effect == nil && bo.Skeleton == nil && bo.Line == nil && bo.Polygon == nil && bo.TilingSprite == nil && bo.NineSlice == nil && bo.Graphics == nil && !bo.clipActiveBuilt && bo.CanvasGroup == nil && bo.BackBufferCopy == nil && bo.customDraw == nil {
@@ -1324,7 +1342,7 @@ func (l *BuiltLayer) removeObjectDrawables(bo *BuiltObject) {
 	if len(l.drawables) > 0 {
 		kept := l.drawables[:0]
 		for _, dr := range l.drawables {
-			if dr.sprite == bo || dr.emitter == bo || dr.skel == bo || dr.line == bo || dr.poly == bo || dr.tiling == bo || dr.nineSlice == bo || dr.graphics == bo || dr.clipChildren == bo || dr.canvasGroup == bo || dr.backBuffer == bo || dr.customDraw == bo {
+			if dr.sprite == bo || dr.emitter == bo || dr.effect == bo || dr.skel == bo || dr.line == bo || dr.poly == bo || dr.tiling == bo || dr.nineSlice == bo || dr.graphics == bo || dr.clipChildren == bo || dr.canvasGroup == bo || dr.backBuffer == bo || dr.customDraw == bo {
 				continue
 			}
 			kept = append(kept, dr)
@@ -1572,10 +1590,13 @@ func buildPrefixedInstanceDoc(doc *SceneDoc, prefix string, x, y float32, origID
 }
 
 type assetGetters struct {
-	getAtlas     func(string) (*sprite.Atlas, error)
-	getMaterial  func(string) (*resource.Material, error)
-	getParticles func(string) (particles.Config, error)
-	getSkeleton  func(string) (*skeletal.SkeletonData, error)
+	getAtlas       func(string) (*sprite.Atlas, error)
+	getMaterial    func(string) (*resource.Material, error)
+	getParticles   func(string) (particles.Config, error)
+	getParticles3D func(string) (particles.Emitter3DConfig, error)
+	getMeshSurface func(string) (*particles.MeshSurface3D, error)
+	getEffect      func(string) (*particles.Effect, error)
+	getSkeleton    func(string) (*skeletal.SkeletonData, error)
 }
 
 func makeAssetGetters(resolver AssetResolver) assetGetters {
@@ -1647,11 +1668,15 @@ func makeAssetGetters(resolver AssetResolver) assetGetters {
 		return cfg, nil
 	}
 
+	getMeshSurface := makeMeshSurfaceLoader(resolver)
 	return assetGetters{
-		getAtlas:     getAtlas,
-		getMaterial:  getMaterial,
-		getParticles: getParticles,
-		getSkeleton:  makeSkeletonLoader(resolver),
+		getAtlas:       getAtlas,
+		getMaterial:    getMaterial,
+		getParticles:   getParticles,
+		getParticles3D: makeParticles3DLoader(resolver, getMeshSurface),
+		getMeshSurface: getMeshSurface,
+		getEffect:      makeEffectLoader(resolver),
+		getSkeleton:    makeSkeletonLoader(resolver),
 	}
 }
 
@@ -1666,6 +1691,7 @@ func buildSubtreeObject(
 	localObjs map[string]*BuiltObject,
 	drawables *[]layerDrawable,
 	emitters *[]*BuiltObject,
+	effects *[]*BuiltObject,
 	materialed *[]*BuiltObject,
 ) (*BuiltObject, error) {
 	bo := &BuiltObject{
@@ -1734,36 +1760,18 @@ func buildSubtreeObject(
 		bo.syncSpriteAppearance()
 		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, sprite: bo})
 	}
-	if od.Particles != nil {
-		cfg, err := g.getParticles(od.Particles.File)
-		if err != nil {
-			return nil, objectErr(bl.Name, od.ID, err)
-		}
-		em := &particles.Emitter{}
-		if od.Particles.Atlas != "" {
-			atlas, err := g.getAtlas(od.Particles.Atlas)
-			if err != nil {
-				return nil, objectFieldErr(bl.Name, od.ID, fmt.Errorf("particles atlas: %w", err), "particles", "atlas")
-			}
-			if err := checkParticleFrames(atlas, od.Particles.Atlas, cfg); err != nil {
-				return nil, objectFieldErr(bl.Name, od.ID, err, "particles", "atlas")
-			}
-			em.Atlas = atlas
-		}
-		em.ReloadConfig(cfg)
-		wx, wy, wrot := emitterWorldTransform(parent, od, bo.World)
-		em.X, em.Y = wx, wy
-		em.Rotation = wrot + cfg.Rotation
-		if z != 0 {
-			em.Z = z
-		}
-		bo.Emitter = em
-		bo.emitterBaseRot = cfg.Rotation
-		bo.emitterZ = em.Z
+	if err := buildObjectParticles(bl.Name, parent, bo, od, resolver, g.getAtlas, g.getParticles, g.getParticles3D, g.getMeshSurface, g.getEffect, false); err != nil {
+		return nil, err
+	}
+	if bo.Effect != nil || bo.Emitter != nil {
 		if err := bindOneParticleTilemapCollider(scene, bl, bo, nil); err != nil {
 			return nil, err
 		}
-		bo.syncEmitterAppearance()
+	}
+	if bo.Effect != nil {
+		*effects = append(*effects, bo)
+		*ownDrawables = appendEffectDrawables(*ownDrawables, bo)
+	} else if bo.Emitter != nil {
 		*emitters = append(*emitters, bo)
 		*ownDrawables = append(*ownDrawables, layerDrawable{z: bo.emitterZ, emitter: bo})
 	}
@@ -1805,7 +1813,7 @@ func buildSubtreeObject(
 	}
 	localObjs[od.ID] = bo
 	for i := range od.Children {
-		child, err := buildSubtreeObject(scene, visTable, bl, bo, &od.Children[i], resolver, g, localObjs, childDrawables, emitters, materialed)
+		child, err := buildSubtreeObject(scene, visTable, bl, bo, &od.Children[i], resolver, g, localObjs, childDrawables, emitters, effects, materialed)
 		if err != nil {
 			return nil, err
 		}

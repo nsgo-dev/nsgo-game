@@ -241,6 +241,9 @@ type BuiltScene struct {
 
 	// materialed are the sprite objects with a material, in build order, which SyncMaterials updates.
 	materialed []*BuiltObject
+	// particleLevel is the level SetParticleQuality last set, which effect players instantiated later start at.
+	particleLevel    quality.Level
+	hasParticleLevel bool
 	// notifierByObject indexes Notifiers by their object, for the paused lookups of Update.
 	notifierByObject map[*BuiltObject]*ScreenNotifier
 	// RemoteTransforms2D holds the live built-in "remote_transform2d" components in document order.
@@ -522,7 +525,7 @@ type BuiltObject struct {
 	Graphics *sprite.Graphics
 	// Material is the material resolved from Doc.Material, or nil when the object names none. When Doc.LocalMaterial is false it is the resolver's shared value, so an edit reloaded into it reaches every scene that uses it; when Doc.LocalMaterial is true it is an independent clone (resource.Clone) whose unmodified fields still follow hot reloads via SyncMaterials.
 	Material *resource.Material
-	// Emitter is the live 2D particle emitter built from Doc.Particles, or nil when the object has none. BuiltScene.Update steps it and BuiltScene.Draw draws it at the object's world transform.
+	// Emitter is the live 2D particle emitter built from Doc.Particles, or nil when the object has none. BuiltScene.Update steps it and BuiltScene.Draw draws it at the object's world transform, offset by the emitter file's x, y and rotation in the object's frame.
 	Emitter *particles.Emitter
 	// Effect is the live effect player built from Doc.Particles.Effect, or nil when the object has none. BuiltScene.Update steps it and BuiltScene.Draw draws it at the object's world transform, tinted by the object's and layer's modulate and alpha; BuiltObject.Sync and BuiltScene.SetParticleQuality keep its placement, tint and quality current.
 	Effect *particles.EffectPlayer
@@ -602,6 +605,8 @@ type BuiltObject struct {
 	inheritedModulate       core.Color
 	hasInheritedMod         bool
 	worldHidden             bool
+	emitterBaseX            float32
+	emitterBaseY            float32
 	emitterBaseRot          float32
 	emitterZ                int
 	tilingBaseAlpha         float32
@@ -838,75 +843,9 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 	getSkeleton := makeSkeletonLoader(resolver)
 	tiles := &tilemapBuilder{doc: doc, resolver: resolver, getAtlas: getAtlas, tilesets: make(map[string]*tilemap.TilesetDoc)}
 
-	meshSurfaces := make(map[string]*particles.MeshSurface3D)
-	getMeshSurface := func(file string) (*particles.MeshSurface3D, error) {
-		if s, ok := meshSurfaces[file]; ok {
-			return s, nil
-		}
-		var doc *gltf.Document
-		var err error
-		if mr, ok := resolver.(ModelResolver); ok {
-			doc, err = mr.Model(file)
-		} else if fr, ok := resolver.(FileResolver); ok {
-			doc, err = gltf.LoadModelFS(fileResolverFS{fr: fr}, file)
-		} else {
-			return nil, errors.New("sceneformat: loading a particle mesh requires a ModelResolver or FileResolver (such as FSAssets)")
-		}
-		if err != nil {
-			return nil, err
-		}
-		s := particles.NewMeshSurface3D(doc.DrawableTriangles())
-		meshSurfaces[file] = s
-		return s, nil
-	}
-
-	particle3DConfigs := make(map[string]particles.Emitter3DConfig)
-	getParticles3D := func(file string) (particles.Emitter3DConfig, error) {
-		if cfg, ok := particle3DConfigs[file]; ok {
-			return cfg, nil
-		}
-		fr, ok := resolver.(FileResolver)
-		if !ok {
-			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: 3D particles %q requires a FileResolver (such as FSAssets)", file)
-		}
-		data, err := fr.ReadFile(file)
-		if err != nil {
-			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: read 3D particles %q: %w", file, err)
-		}
-		cfg, err := particles.UnmarshalConfig3DYAMLWith(data, particles.Config3DOptions{ResolveMeshSurface: getMeshSurface})
-		if err != nil {
-			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: parse 3D particles %q: %w", file, loaderr.WithFile(err, file))
-		}
-		if err := particles.ResolvePointCaches3D(&cfg, fr.ReadFile); err != nil {
-			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: 3D particles %q: %w", file, loaderr.WithFile(err, file))
-		}
-		if err := particles.LoadFieldFiles3D(fileResolverFS{fr}, &cfg); err != nil {
-			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: 3D particles %q: %w", file, loaderr.WithFile(err, file))
-		}
-		particle3DConfigs[file] = cfg
-		return cfg, nil
-	}
-
-	effectFiles := make(map[string]*particles.Effect)
-	getEffect := func(file string) (*particles.Effect, error) {
-		if e, ok := effectFiles[file]; ok {
-			return e, nil
-		}
-		fr, ok := resolver.(FileResolver)
-		if !ok {
-			return nil, fmt.Errorf("sceneformat: effect %q requires a FileResolver (such as FSAssets)", file)
-		}
-		data, err := fr.ReadFile(file)
-		if err != nil {
-			return nil, fmt.Errorf("sceneformat: read effect %q: %w", file, err)
-		}
-		e, err := particles.UnmarshalEffectYAML(data)
-		if err != nil {
-			return nil, fmt.Errorf("sceneformat: parse effect %q: %w", file, loaderr.WithFile(err, file))
-		}
-		effectFiles[file] = &e
-		return &e, nil
-	}
+	getMeshSurface := makeMeshSurfaceLoader(resolver)
+	getParticles3D := makeParticles3DLoader(resolver, getMeshSurface)
+	getEffect := makeEffectLoader(resolver)
 
 	// Sort layer indices stably by Order so doc.Layers is never mutated.
 	order := make([]int, len(doc.Layers))
@@ -1256,6 +1195,85 @@ func (bo *BuiltObject) computeWorldZ() int {
 	return z
 }
 
+// makeMeshSurfaceLoader returns a caching loader of the triangle surfaces 3D particle mesh shapes emit from, read through resolver's ModelResolver or FileResolver.
+func makeMeshSurfaceLoader(resolver AssetResolver) func(string) (*particles.MeshSurface3D, error) {
+	cache := make(map[string]*particles.MeshSurface3D)
+	return func(file string) (*particles.MeshSurface3D, error) {
+		if s, ok := cache[file]; ok {
+			return s, nil
+		}
+		var doc *gltf.Document
+		var err error
+		if mr, ok := resolver.(ModelResolver); ok {
+			doc, err = mr.Model(file)
+		} else if fr, ok := resolver.(FileResolver); ok {
+			doc, err = gltf.LoadModelFS(fileResolverFS{fr: fr}, file)
+		} else {
+			return nil, errors.New("sceneformat: loading a particle mesh requires a ModelResolver or FileResolver (such as FSAssets)")
+		}
+		if err != nil {
+			return nil, err
+		}
+		s := particles.NewMeshSurface3D(doc.DrawableTriangles())
+		cache[file] = s
+		return s, nil
+	}
+}
+
+// makeParticles3DLoader returns a caching loader of 3D particle emitter files read through resolver's FileResolver, resolving their mesh shapes through getMeshSurface and their point caches through the same FileResolver.
+func makeParticles3DLoader(resolver AssetResolver, getMeshSurface func(string) (*particles.MeshSurface3D, error)) func(string) (particles.Emitter3DConfig, error) {
+	cache := make(map[string]particles.Emitter3DConfig)
+	return func(file string) (particles.Emitter3DConfig, error) {
+		if cfg, ok := cache[file]; ok {
+			return cfg, nil
+		}
+		fr, ok := resolver.(FileResolver)
+		if !ok {
+			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: 3D particles %q requires a FileResolver (such as FSAssets)", file)
+		}
+		data, err := fr.ReadFile(file)
+		if err != nil {
+			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: read 3D particles %q: %w", file, err)
+		}
+		cfg, err := particles.UnmarshalConfig3DYAMLWith(data, particles.Config3DOptions{ResolveMeshSurface: getMeshSurface})
+		if err != nil {
+			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: parse 3D particles %q: %w", file, loaderr.WithFile(err, file))
+		}
+		if err := particles.ResolvePointCaches3D(&cfg, fr.ReadFile); err != nil {
+			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: 3D particles %q: %w", file, loaderr.WithFile(err, file))
+		}
+		if err := particles.LoadFieldFiles3D(fileResolverFS{fr}, &cfg); err != nil {
+			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: 3D particles %q: %w", file, loaderr.WithFile(err, file))
+		}
+		cache[file] = cfg
+		return cfg, nil
+	}
+}
+
+// makeEffectLoader returns a caching loader of particle effect files read through resolver's FileResolver.
+func makeEffectLoader(resolver AssetResolver) func(string) (*particles.Effect, error) {
+	cache := make(map[string]*particles.Effect)
+	return func(file string) (*particles.Effect, error) {
+		if e, ok := cache[file]; ok {
+			return e, nil
+		}
+		fr, ok := resolver.(FileResolver)
+		if !ok {
+			return nil, fmt.Errorf("sceneformat: effect %q requires a FileResolver (such as FSAssets)", file)
+		}
+		data, err := fr.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("sceneformat: read effect %q: %w", file, err)
+		}
+		e, err := particles.UnmarshalEffectYAML(data)
+		if err != nil {
+			return nil, fmt.Errorf("sceneformat: parse effect %q: %w", file, loaderr.WithFile(err, file))
+		}
+		cache[file] = &e
+		return &e, nil
+	}
+}
+
 // buildObject builds od under parent (nil for a top-level object), composing its world transform, then builds its children. It records every built object in built.Objects and appends the ones with a sprite, particle emitter, or skeletal rig to drawables in depth-first order, each parent before its children.
 func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *ObjectDoc, slab *buildSlab, resolver AssetResolver, getAtlas func(string) (*sprite.Atlas, error), getMaterial func(string) (*resource.Material, error), getParticles func(string) (particles.Config, error), getParticles3D func(string) (particles.Emitter3DConfig, error), getMeshSurface func(string) (*particles.MeshSurface3D, error), getEffect func(string) (*particles.Effect, error), getSkeleton func(string) (*skeletal.SkeletonData, error), drawables *[]layerDrawable) (*BuiltObject, error) {
 	bo := slab.newObject()
@@ -1336,105 +1354,14 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		bo.syncSpriteAppearance()
 		*ownDrawables = append(*ownDrawables, layerDrawable{z: z, sprite: bo})
 	}
-	if od.Particles != nil && od.Particles.Effect != "" {
-		eff, err := getEffect(od.Particles.Effect)
-		if err != nil {
-			return nil, objectErr(bl.Name, od.ID, err)
-		}
-		// Each object gets its own parameter values; the loaded effect is shared by every object that names it.
-		objectEffect := *eff
-		objectEffect.Params = maps.Clone(eff.Params)
-		for _, name := range slices.Sorted(maps.Keys(od.Particles.Params)) {
-			if err := objectEffect.SetParamValue(name, od.Particles.Params[name]); err != nil {
-				return nil, objectErr(bl.Name, od.ID, fmt.Errorf("particles params: %w", err))
-			}
-		}
-		// ReadFile lets the effect's inline 3D emitters load the point caches their shapes name; it stays nil without a FileResolver, which NewEffectPlayer reports only when a point cache needs it.
-		files := particles.EffectFiles{Particle2D: getParticles, Particle3D: getParticles3D, MeshSurface3D: getMeshSurface}
-		if fr, ok := resolver.(FileResolver); ok {
-			files.ReadFile = fr.ReadFile
-		}
-		player, err := particles.NewEffectPlayer(&objectEffect, files)
-		if err != nil {
-			return nil, objectErr(bl.Name, od.ID, err)
-		}
-		if od.Particles.Atlas != "" {
-			atlas, err := getAtlas(od.Particles.Atlas)
-			if err != nil {
-				return nil, objectFieldErr(bl.Name, od.ID, fmt.Errorf("particles atlas: %w", err), "particles", "atlas")
-			}
-			if err := player.SetAtlas(atlas); err != nil {
-				return nil, objectFieldErr(bl.Name, od.ID, err, "particles", "atlas")
-			}
-		}
-		wx, wy, wrot := emitterWorldTransform(parent, od, bo.World)
-		onFin := od.Particles.OnFinished
-		if onFin == "" {
-			onFin = objectEffect.OnFinished
-		}
-		bo.particlesOnFinished = onFin
-		bo.particlesRunning = od.Particles.EffectiveAutostart()
-		player.SetWorldGravity2D(built.worldGravity2D.X, built.worldGravity2D.Y)
-		player.SetWorldGravity3D(built.worldGravity3D)
-		player.SetTransform(wx, wy, wrot)
-		player.OnFinished(func() { built.handleParticlesFinished(bo) })
-		if bo.particlesRunning {
-			if od.Particles.Attach != nil {
-				bo.particlesPendingPlay = true
-			} else {
-				player.Play(wx, wy)
-				player.SetTransform(wx, wy, wrot)
-			}
-		}
-		bo.Effect = player
-		bo.emitterZ = z
-		bo.syncEffectAppearance()
+	if err := buildObjectParticles(bl.Name, parent, bo, od, resolver, getAtlas, getParticles, getParticles3D, getMeshSurface, getEffect, true); err != nil {
+		return nil, err
+	}
+	if bo.Effect != nil {
+		bo.Effect.SetQuality(built.particleQuality())
 		bl.Effects = append(bl.Effects, bo)
-		for slotIdx := range player.SlotCount() {
-			*ownDrawables = append(*ownDrawables, layerDrawable{
-				z:          bo.emitterZ + player.SlotZ(slotIdx),
-				effect:     bo,
-				effectSlot: slotIdx,
-			})
-		}
-	} else if od.Particles != nil {
-		cfg, err := getParticles(od.Particles.File)
-		if err != nil {
-			return nil, objectErr(bl.Name, od.ID, err)
-		}
-		em := &particles.Emitter{}
-		if od.Particles.Atlas != "" {
-			atlas, err := getAtlas(od.Particles.Atlas)
-			if err != nil {
-				return nil, objectFieldErr(bl.Name, od.ID, fmt.Errorf("particles atlas: %w", err), "particles", "atlas")
-			}
-			if err := checkParticleFrames(atlas, od.Particles.Atlas, cfg); err != nil {
-				return nil, objectFieldErr(bl.Name, od.ID, err, "particles", "atlas")
-			}
-			em.Atlas = atlas
-		}
-		em.ReloadConfig(cfg)
-		em.WorldGravityX = built.worldGravity2D.X
-		em.WorldGravityY = built.worldGravity2D.Y
-		wx, wy, wrot := emitterWorldTransform(parent, od, bo.World)
-		em.X, em.Y = wx, wy
-		em.Rotation = wrot + cfg.Rotation
-		if z != 0 {
-			em.Z = z
-		}
-		bo.particlesRunning = od.Particles.EffectiveAutostart()
-		bo.particlesOnFinished = od.Particles.OnFinished
-		if bo.particlesRunning && cfg.Prewarm > 0 {
-			if od.Particles.Attach != nil {
-				bo.particlesPendingPrewarm = cfg.Prewarm
-			} else {
-				em.Seek(cfg.Prewarm, particles.DefaultPrewarmStep)
-			}
-		}
-		bo.Emitter = em
-		bo.emitterBaseRot = cfg.Rotation
-		bo.emitterZ = em.Z
-		bo.syncEmitterAppearance()
+		*ownDrawables = appendEffectDrawables(*ownDrawables, bo)
+	} else if bo.Emitter != nil {
 		bl.Emitters = append(bl.Emitters, bo)
 		*ownDrawables = append(*ownDrawables, layerDrawable{z: bo.emitterZ, emitter: bo})
 	}
@@ -1528,6 +1455,127 @@ func checkParticleFrames(atlas *sprite.Atlas, atlasName string, cfg particles.Co
 		}
 	}
 	return nil
+}
+
+// buildObjectParticles builds od's particles onto bo at its world transform without registering them with a layer: an effect player (bo.Effect) for an effect file, or an emitter (bo.Emitter) for an emitter file, either taking the object's world Z (bo.WorldZ), modulate, alpha and visibility, and starting only when the object's particles autostart. Build and Instantiate share it so both build the same live particles, reporting a finished effect to bo.scene and taking its world gravity. When deferAttach is set and the particles attach to a bone, an autostarting effect waits to play and an emitter file waits to prewarm until finalizeParticlesAttach places them on the bone.
+func buildObjectParticles(layer string, parent, bo *BuiltObject, od *ObjectDoc, resolver AssetResolver, getAtlas func(string) (*sprite.Atlas, error), getParticles func(string) (particles.Config, error), getParticles3D func(string) (particles.Emitter3DConfig, error), getMeshSurface func(string) (*particles.MeshSurface3D, error), getEffect func(string) (*particles.Effect, error), deferAttach bool) error {
+	if od.Particles == nil {
+		return nil
+	}
+	var atlas *sprite.Atlas
+	if od.Particles.Atlas != "" {
+		a, err := getAtlas(od.Particles.Atlas)
+		if err != nil {
+			return objectFieldErr(layer, od.ID, fmt.Errorf("particles atlas: %w", err), "particles", "atlas")
+		}
+		atlas = a
+	}
+	z := bo.WorldZ
+	wx, wy, wrot := emitterWorldTransform(parent, od, bo.World)
+	if od.Particles.Effect != "" {
+		eff, err := getEffect(od.Particles.Effect)
+		if err != nil {
+			return objectErr(layer, od.ID, err)
+		}
+		// Each object gets its own parameter values; the loaded effect is shared by every object that names it.
+		objectEffect := *eff
+		objectEffect.Params = maps.Clone(eff.Params)
+		for _, name := range slices.Sorted(maps.Keys(od.Particles.Params)) {
+			if err := objectEffect.SetParamValue(name, od.Particles.Params[name]); err != nil {
+				return objectErr(layer, od.ID, fmt.Errorf("particles params: %w", err))
+			}
+		}
+		// ReadFile lets the effect's inline 3D emitters load the point caches their shapes name; it stays nil without a FileResolver, which NewEffectPlayer reports only when a point cache needs it.
+		files := particles.EffectFiles{Particle2D: getParticles, Particle3D: getParticles3D, MeshSurface3D: getMeshSurface}
+		if fr, ok := resolver.(FileResolver); ok {
+			files.ReadFile = fr.ReadFile
+		}
+		player, err := particles.NewEffectPlayer(&objectEffect, files)
+		if err != nil {
+			return objectErr(layer, od.ID, err)
+		}
+		if atlas != nil {
+			if err := player.SetAtlas(atlas); err != nil {
+				return objectFieldErr(layer, od.ID, err, "particles", "atlas")
+			}
+		}
+		onFin := od.Particles.OnFinished
+		if onFin == "" {
+			onFin = objectEffect.OnFinished
+		}
+		bo.particlesOnFinished = onFin
+		bo.particlesRunning = od.Particles.EffectiveAutostart()
+		if bo.scene != nil {
+			player.SetWorldGravity2D(bo.scene.worldGravity2D.X, bo.scene.worldGravity2D.Y)
+			player.SetWorldGravity3D(bo.scene.worldGravity3D)
+		}
+		player.SetTransform(wx, wy, wrot)
+		player.OnFinished(func() { bo.scene.handleParticlesFinished(bo) })
+		if bo.particlesRunning {
+			if deferAttach && od.Particles.Attach != nil {
+				bo.particlesPendingPlay = true
+			} else {
+				player.Play(wx, wy)
+				player.SetTransform(wx, wy, wrot)
+			}
+		}
+		bo.Effect = player
+		bo.emitterZ = z
+		bo.syncEffectAppearance()
+		return nil
+	}
+	cfg, err := getParticles(od.Particles.File)
+	if err != nil {
+		return objectErr(layer, od.ID, err)
+	}
+	em := &particles.Emitter{}
+	if atlas != nil {
+		if err := checkParticleFrames(atlas, od.Particles.Atlas, cfg); err != nil {
+			return objectFieldErr(layer, od.ID, err, "particles", "atlas")
+		}
+		em.Atlas = atlas
+	}
+	em.ReloadConfig(cfg)
+	if bo.scene != nil {
+		em.WorldGravityX = bo.scene.worldGravity2D.X
+		em.WorldGravityY = bo.scene.worldGravity2D.Y
+	}
+	bo.emitterBaseX, bo.emitterBaseY, bo.emitterBaseRot = cfg.X, cfg.Y, cfg.Rotation
+	em.X, em.Y, em.Rotation = bo.emitterPlacement(wx, wy, wrot)
+	if z != 0 {
+		em.Z = z
+	}
+	bo.particlesRunning = od.Particles.EffectiveAutostart()
+	bo.particlesOnFinished = od.Particles.OnFinished
+	if bo.particlesRunning && cfg.Prewarm > 0 {
+		if deferAttach && od.Particles.Attach != nil {
+			bo.particlesPendingPrewarm = cfg.Prewarm
+		} else {
+			em.Seek(cfg.Prewarm, particles.DefaultPrewarmStep)
+		}
+	}
+	bo.Emitter = em
+	bo.emitterZ = em.Z
+	bo.syncEmitterAppearance()
+	return nil
+}
+
+// appendEffectDrawables appends one drawable per emitter slot of bo's effect player, each at the object's Z plus the slot's own Z, so every slot sorts among the layer's drawables by its own Z.
+func appendEffectDrawables(dst []layerDrawable, bo *BuiltObject) []layerDrawable {
+	for slotIdx := range bo.Effect.SlotCount() {
+		dst = append(dst, layerDrawable{z: bo.emitterZ + bo.Effect.SlotZ(slotIdx), effect: bo, effectSlot: slotIdx})
+	}
+	return dst
+}
+
+// emitterPlacement returns where a scene object's emitter sits when the object's world transform is (wx, wy, wrot): the emitter file's x, y and rotation are local to the object, the way an effect places its emitters, so the same file lands in the same place whether an object names it directly or through an effect.
+func (bo *BuiltObject) emitterPlacement(wx, wy, wrot float32) (x, y, rot float32) {
+	ox, oy := bo.emitterBaseX, bo.emitterBaseY
+	if ox == 0 && oy == 0 {
+		return wx, wy, wrot + bo.emitterBaseRot
+	}
+	sin, cos := math.Sincos(float64(wrot))
+	return wx + float32(cos)*ox - float32(sin)*oy, wy + float32(sin)*ox + float32(cos)*oy, wrot + bo.emitterBaseRot
 }
 
 func emitterWorldTransform(parent *BuiltObject, od *ObjectDoc, world math2d.Affine) (x, y, rot float32) {
@@ -2257,12 +2305,12 @@ func (bo *BuiltObject) syncNode(zChanged *bool) bool {
 			bo.syncParticlesAttachment(false)
 		} else {
 			wx, wy, wrot := emitterWorldTransform(bo.Parent, od, bo.World)
-			bo.Emitter.Follow(wx, wy)
-			bo.Emitter.Rotation = wrot + bo.emitterBaseRot
+			x, y, rot := bo.emitterPlacement(wx, wy, wrot)
+			bo.Emitter.Follow(x, y)
+			bo.Emitter.Rotation = rot
 		}
 		bo.Emitter.Z = newZ
 		bo.emitterZ = newZ
-		bo.syncEmitterAppearance()
 	}
 	if bo.Effect != nil {
 		if bo.particlesAttachTarget != nil {
@@ -2274,6 +2322,7 @@ func (bo *BuiltObject) syncNode(zChanged *bool) bool {
 		bo.emitterZ = newZ
 		bo.syncEffectAppearance()
 	}
+	bo.syncEmitterAppearance()
 	bo.syncSkeleton()
 	bo.syncTilingSprite()
 	bo.syncNineSlice()
@@ -2300,18 +2349,20 @@ func (bo *BuiltObject) SetSpriteFrame(frame sprite.Frame) {
 	bo.Sprite.OriginX, bo.Sprite.OriginY = bo.Doc.SpriteOrigin(frame)
 }
 
-// ReloadEmitterConfig applies a reloaded definition cfg to the live 2D emitter of bo, an object of s, the way Build places it: live particles and the emitter's position are kept, its rotation becomes the object's world rotation plus cfg.Rotation (which BuiltObject.Sync keeps applying), and a nonzero object world z still overrides cfg.Z. When the effective z changes, the emitter's layer re-sorts its draw order. It reports false when bo carries no 2D emitter.
+// ReloadEmitterConfig applies a reloaded definition cfg to the live 2D emitter of bo, an object of s, the way Build places it: live particles are kept, the emitter sits at the object's world transform (or its attachment bone's) with cfg's x, y and rotation as an offset in that frame (which BuiltObject.Sync keeps applying), and a nonzero object world z still overrides cfg.Z. When the effective z changes, the emitter's layer re-sorts its draw order. It reports false when bo carries no 2D emitter.
 func (s *BuiltScene) ReloadEmitterConfig(bo *BuiltObject, cfg particles.Config) bool {
 	if s == nil || bo == nil || bo.Emitter == nil || bo.Doc == nil {
 		return false
 	}
 	em := bo.Emitter
-	x, y := em.X, em.Y
 	em.ReloadConfig(cfg)
-	em.X, em.Y = x, y
-	_, _, wrot := emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
-	em.Rotation = wrot + cfg.Rotation
-	bo.emitterBaseRot = cfg.Rotation
+	bo.emitterBaseX, bo.emitterBaseY, bo.emitterBaseRot = cfg.X, cfg.Y, cfg.Rotation
+	if bo.particlesAttachTarget != nil {
+		bo.syncParticlesAttachment(true)
+	} else {
+		wx, wy, wrot := emitterWorldTransform(bo.Parent, bo.Doc, bo.World)
+		em.X, em.Y, em.Rotation = bo.emitterPlacement(wx, wy, wrot)
+	}
 	if bo.WorldZ != 0 {
 		em.Z = bo.WorldZ
 	}
@@ -2324,11 +2375,28 @@ func (s *BuiltScene) ReloadEmitterConfig(bo *BuiltObject, cfg particles.Config) 
 	return true
 }
 
-// SetParticleQuality sets the quality level every built effect player compares its emitters' minQuality against, such as the level quality.Selector currently picks. BuiltScene.Update steps players whose emitters are below the level without emitting, and BuiltScene.Draw skips them.
+// ReloadParticlesFile applies cfg, a fresh definition of the 2D emitter file path, to the object's live particles without clearing them: to its emitter when Doc.Particles names path as its file, and to every emitter of its effect player that names path. The emitter stays at the object's world transform and Z, with the file's x, y and rotation as an offset in the object's frame. It reports whether the object uses path; an editor calls it on every built object after saving an emitter file.
+func (bo *BuiltObject) ReloadParticlesFile(path string, cfg particles.Config) bool {
+	if bo == nil || path == "" {
+		return false
+	}
+	found := false
+	if od := bo.Doc; bo.Emitter != nil && od != nil && od.Particles != nil && od.Particles.File == path {
+		bo.scene.ReloadEmitterConfig(bo, cfg)
+		found = true
+	}
+	if bo.Effect != nil && bo.Effect.ReloadFile(path, cfg) {
+		found = true
+	}
+	return found
+}
+
+// SetParticleQuality sets the quality level every built effect player compares its emitters' minQuality against, such as the level quality.Selector currently picks. BuiltScene.Update steps players whose emitters are below the level without emitting, and BuiltScene.Draw skips them. Effect players that Instantiate or a data layer builds later start at the same level.
 func (s *BuiltScene) SetParticleQuality(level quality.Level) {
 	if s == nil {
 		return
 	}
+	s.particleLevel, s.hasParticleLevel = level, true
 	for _, l := range s.Layers {
 		for _, bo := range l.Effects {
 			if bo.Effect != nil {
@@ -2336,6 +2404,14 @@ func (s *BuiltScene) SetParticleQuality(level quality.Level) {
 			}
 		}
 	}
+}
+
+// particleQuality returns the level SetParticleQuality last set, or High, the level a new effect player starts at.
+func (s *BuiltScene) particleQuality() quality.Level {
+	if s == nil || !s.hasParticleLevel {
+		return quality.High
+	}
+	return s.particleLevel
 }
 
 // SyncMaterials merges hot-reloaded changes into any local material copies (keeping fields modified on the object's copy) and copies the current state of every object's material onto its sprite, so a material reloaded in place (resource.Library.Reload) shows on the next draw. Draw calls it first; call it directly to read the materials or sprites without drawing.
@@ -3488,12 +3564,13 @@ func (bo *BuiltObject) syncParticlesAttachment(initial bool) {
 		}
 	}
 	if bo.Emitter != nil {
+		x, y, rot := bo.emitterPlacement(wx, wy, wrot)
 		if initial {
-			bo.Emitter.X, bo.Emitter.Y = wx, wy
+			bo.Emitter.X, bo.Emitter.Y = x, y
 		} else {
-			bo.Emitter.Follow(wx, wy)
+			bo.Emitter.Follow(x, y)
 		}
-		bo.Emitter.Rotation = wrot + bo.emitterBaseRot
+		bo.Emitter.Rotation = rot
 		bo.Emitter.Scale = emScale
 	}
 	if bo.Effect != nil {

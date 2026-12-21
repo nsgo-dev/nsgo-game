@@ -2218,9 +2218,10 @@ func (e *Editor) hotReloadSceneEmitters(relPath string, cfg particles.Config) {
 	}
 	for _, l := range e.Built.Layers {
 		for _, bo := range l.Emitters {
-			if bo.Doc != nil && bo.Doc.Particles != nil && bo.Doc.Particles.File == relPath && bo.Emitter != nil {
-				e.Built.ReloadEmitterConfig(bo, cfg)
-			}
+			bo.ReloadParticlesFile(relPath, cfg)
+		}
+		for _, bo := range l.Effects {
+			bo.ReloadParticlesFile(relPath, cfg)
 		}
 	}
 }

@@ -39,6 +39,7 @@ type EffectCull struct {
 
 type effectSlot struct {
 	emitter          *Emitter
+	file             string
 	cfg              Config
 	resolved         Config
 	bindings         []EffectBinding
@@ -145,6 +146,7 @@ func NewEffectPlayer(e *Effect, files EffectFiles) (*EffectPlayer, error) {
 		}
 		s := &effectSlot{
 			emitter:  &Emitter{},
+			file:     em.File,
 			cfg:      cfg,
 			bindings: append([]EffectBinding(nil), em.Bindings...),
 			events:   em.Events,
@@ -506,6 +508,24 @@ func (p *EffectPlayer) SetCollider(c Collider) {
 	}
 }
 
+// ReloadFile applies cfg, a fresh definition of the 2D emitter file path, to every emitter of the effect that names path, without clearing their live particles, and reapplies the effect's parameter bindings on top of it. It reports whether any emitter names path.
+func (p *EffectPlayer) ReloadFile(path string, cfg Config) bool {
+	if p == nil || path == "" {
+		return false
+	}
+	found := false
+	for _, s := range p.slots {
+		if s.file == path {
+			s.cfg = cfg.clone()
+			found = true
+		}
+	}
+	if found {
+		p.applyParams(true)
+	}
+	return found
+}
+
 // Quality returns the level the player compares minQuality against.
 func (p *EffectPlayer) Quality() quality.Level {
 	if p == nil {
@@ -689,7 +709,7 @@ func finiteBounds(b core.Bounds) bool {
 	return finitePoint(b.Origin) && finite32(float32(b.Size.Width)) && finite32(float32(b.Size.Height))
 }
 
-// effectBounds returns the world-space bounds of the effect's live 2D particles (including sub-emitters), or of its emitters' origins when none are alive.
+// effectBounds returns the world-space XY bounds of what the effect draws: its emitters' origins, every live 2D particle padded by its drawn extent (size, velocity stretch, frame offset and any rotation) and every point of its 2D trails padded by the trail's half width, including sub-emitters, and every live 3D particle padded by its size and stretched length.
 func (p *EffectPlayer) effectBounds() core.Bounds {
 	var minX, minY, maxX, maxY float32
 	set := false
@@ -718,22 +738,50 @@ func (p *EffectPlayer) effectBounds() core.Bounds {
 		}
 		for _, pt := range em.Particles() {
 			px, py := em.ParticleWorldPos(pt)
-			hw, hh := float32(1), float32(1)
-			if pt.Frame.W > 0 {
-				if v := float32(math.Abs(float64(pt.Frame.W * pt.Size * 0.5))); v > hw {
-					hw = v
-				}
-			}
-			if pt.Frame.H > 0 {
-				if v := float32(math.Abs(float64(pt.Frame.H * pt.Size * 0.5))); v > hh {
-					hh = v
-				}
-			}
-			add(px-hw, py-hh, px+hw, py+hh)
+			r := particleDrawRadius(pt)
+			add(px-r, py-r, px+r, py+r)
+		}
+		for _, tr := range em.particleTrails {
+			addTrailBounds(em, tr, add)
+		}
+		for _, tr := range em.fadingTrails {
+			addTrailBounds(em, tr, add)
 		}
 		for _, ch := range em.children {
 			if ch != nil {
 				addEmitter(ch, false)
+			}
+		}
+	}
+	var addEmitter3D func(em *Emitter3D, includeOrigin bool)
+	addEmitter3D = func(em *Emitter3D, includeOrigin bool) {
+		if includeOrigin {
+			pos := em.Position
+			add(pos.X-1, pos.Y-1, pos.X+1, pos.Y+1)
+		}
+		n := min(em.count, len(em.pos), len(em.size), len(em.vel))
+		if n > 0 {
+			stretch := float32(0)
+			if em.Billboard == BillboardStretched {
+				stretch = em.StretchFactor
+				if stretch <= 0 || isBadFloat(stretch) {
+					stretch = defaultStretchFactor
+				}
+			}
+			rotM, hasRot := quatRotationMatrix(em.Rotation)
+			for i := range n {
+				pos := em.particleWorldPosAt(i, rotM, hasRot)
+				r := float32(math.Abs(float64(em.size[i])))
+				if stretch > 0 {
+					r += em.vel[i].Len() * stretch
+				}
+				r = max(r, 1)
+				add(pos.X-r, pos.Y-r, pos.X+r, pos.Y+r)
+			}
+		}
+		for _, ch := range em.children {
+			if ch != nil {
+				addEmitter3D(ch, false)
 			}
 		}
 	}
@@ -747,8 +795,7 @@ func (p *EffectPlayer) effectBounds() core.Bounds {
 		if !p.allows(s.min, s.hasMin) {
 			continue
 		}
-		pos := s.emitter.Position
-		add(pos.X-1, pos.Y-1, pos.X+1, pos.Y+1)
+		addEmitter3D(s.emitter, true)
 	}
 	if !set {
 		add(p.x-1, p.y-1, p.x+1, p.y+1)
@@ -757,6 +804,63 @@ func (p *EffectPlayer) effectBounds() core.Bounds {
 		return core.Bounds{}
 	}
 	return core.Bounds{Origin: core.Point{X: core.Points(minX), Y: core.Points(minY)}, Size: core.Size{Width: core.Points(maxX - minX), Height: core.Points(maxY - minY)}}
+}
+
+// particleDrawRadius returns the distance from a 2D particle's position to the farthest corner of the quad Emitter.Draw gives it, so a box of that half-size holds the quad at any rotation. A particle without a drawable frame counts as one point.
+func particleDrawRadius(pt Particle) float32 {
+	f := pt.Frame
+	if !(f.W > 0) || !(f.H > 0) {
+		return 1
+	}
+	stretch := pt.Stretch
+	if stretch == 0 {
+		stretch = 1
+	}
+	fw, fh := f.Width, f.Height
+	if fw == 0 {
+		fw = f.W
+	}
+	if fh == 0 {
+		fh = f.H
+	}
+	x0 := f.OffsetX - fw*0.5
+	y0 := f.OffsetY - fh*0.5
+	rx := float64(max(abs32(x0), abs32(x0+f.W)) * abs32(pt.Size*stretch))
+	ry := float64(max(abs32(y0), abs32(y0+f.H)) * abs32(pt.Size))
+	r := float32(math.Hypot(rx, ry))
+	if !finite32(r) {
+		return 1
+	}
+	return max(r, 1)
+}
+
+// addTrailBounds adds every point of tr, in world space, padded by the trail's widest half width.
+func addTrailBounds(em *Emitter, tr *Trail, add func(x0, y0, x1, y1 float32)) {
+	if tr == nil || len(tr.points) == 0 {
+		return
+	}
+	widest := float32(1)
+	for _, st := range tr.cfg.WidthCurve {
+		widest = max(widest, abs32(st.Value))
+	}
+	half := max(tr.cfg.baseWidth()*widest*0.5, 1)
+	local := em.Space == SpaceLocal
+	ax, ay := em.X, em.Y
+	if tr.anchored {
+		ax, ay = tr.anchorX, tr.anchorY
+	}
+	sin, cos := math.Sincos(float64(em.Rotation))
+	for _, pt := range tr.points {
+		x, y := pt.X, pt.Y
+		if local {
+			x, y = ax+float32(cos)*pt.X-float32(sin)*pt.Y, ay+float32(sin)*pt.X+float32(cos)*pt.Y
+		}
+		add(x-half, y-half, x+half, y+half)
+	}
+}
+
+func abs32(v float32) float32 {
+	return float32(math.Abs(float64(v)))
 }
 
 func boundsDistance(b core.Bounds, viewer core.Point) float64 {
@@ -1148,9 +1252,13 @@ func (p *EffectPlayer) applyParams(force bool) {
 	p.placeEmitters()
 }
 
-// placeEmitters writes the effect's transform and each emitter's offsets onto its live emitter.
+// placeEmitters writes the effect's transform and each emitter's offsets onto its live emitter. A 3D emitter's config position and offsets turn about Z with the effect's rotation, as 2D offsets do, and the turn composes into its orientation.
 func (p *EffectPlayer) placeEmitters() {
 	sin, cos := math.Sincos(float64(p.rotation))
+	var turn math3d.Quat
+	if p.rotation != 0 {
+		turn = math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, p.rotation)
+	}
 	for _, s := range p.slots {
 		if p.hasZOverride {
 			s.emitter.Z = p.zOverride
@@ -1178,11 +1286,22 @@ func (p *EffectPlayer) placeEmitters() {
 			s.emitter.Rotation = p.rot3D.Mul(slotRot)
 			continue
 		}
-		pos := s.resolved.Position
-		pos.X += p.x + s.offsetX
-		pos.Y += p.y + s.offsetY
-		pos.Z += s.offsetZ
-		s.emitter.Position = pos
+		ox := s.resolved.Position.X + s.offsetX
+		oy := s.resolved.Position.Y + s.offsetY
+		s.emitter.Position = math3d.Vec3{
+			X: p.x + float32(cos)*ox - float32(sin)*oy,
+			Y: p.y + float32(sin)*ox + float32(cos)*oy,
+			Z: s.resolved.Position.Z + s.offsetZ,
+		}
+		if p.rotation == 0 {
+			s.emitter.Rotation = s.resolved.Rotation
+			continue
+		}
+		base := s.resolved.Rotation
+		if base == (math3d.Quat{}) {
+			base = math3d.QuatIdentity()
+		}
+		s.emitter.Rotation = turn.Mul(base)
 	}
 }
 
