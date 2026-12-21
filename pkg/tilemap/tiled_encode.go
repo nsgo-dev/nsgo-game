@@ -204,13 +204,18 @@ func encodeTiledTileset(m *Tilemap, ts *Tileset) (tmjTileset, error) {
 		out.TileOffset = &tiledPoint{X: ts.TileOffsetX, Y: ts.TileOffsetY}
 	}
 
-	// Collect all local tile IDs that carry metadata, images, probabilities, animations, collisions, shapes, or flags.
+	// Collect all local tile IDs that carry metadata, classes, images, probabilities, animations, collisions, shapes, or flags.
 	idSet := make(map[uint32]struct{})
 	for id := range ts.TileImages {
 		idSet[id] = struct{}{}
 	}
 	for id := range ts.TileProperties {
 		idSet[id] = struct{}{}
+	}
+	for id, class := range ts.TileClasses {
+		if class != "" {
+			idSet[id] = struct{}{}
+		}
 	}
 	for id := range ts.TileProbabilities {
 		idSet[id] = struct{}{}
@@ -265,7 +270,7 @@ func encodeTiledTileset(m *Tilemap, ts *Tileset) (tmjTileset, error) {
 		slices.Sort(ids)
 		tiles := make([]tmjTile, 0, len(ids))
 		for _, id := range ids {
-			t := tmjTile{ID: id}
+			t := tmjTile{ID: id, Type: ts.TileClasses[id]}
 			if ti, ok := ts.TileImages[id]; ok {
 				t.Image = ti.Image.URI
 				if ti.X != 0 || ti.Y != 0 {
@@ -309,7 +314,7 @@ func encodeTiledTileset(m *Tilemap, ts *Tileset) (tmjTileset, error) {
 				layer := encodeTileShapesAsObjectGroup(shapes)
 				t.ObjectGroup = &layer
 			}
-			if t.Image != "" || t.Probability != nil || len(t.Properties) > 0 || len(t.Animation) > 0 || t.ObjectGroup != nil {
+			if t.Type != "" || t.Image != "" || t.Probability != nil || len(t.Properties) > 0 || len(t.Animation) > 0 || t.ObjectGroup != nil {
 				tiles = append(tiles, t)
 			}
 		}
@@ -787,7 +792,9 @@ type tmjTileset struct {
 }
 
 type tmjTile struct {
-	ID          uint32         `json:"id"`
+	ID uint32 `json:"id"`
+	// Type is the tile's class, under the key Tiled 1.10 reads and writes for tiles.
+	Type        string         `json:"type,omitempty"`
 	Image       string         `json:"image,omitempty"`
 	ImageWidth  float32        `json:"imagewidth,omitempty"`
 	ImageHeight float32        `json:"imageheight,omitempty"`

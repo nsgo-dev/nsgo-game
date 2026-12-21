@@ -155,7 +155,7 @@ m.Layers = append(m.Layers, ground)
 m.SetTile(0, 5, 19, 1) // 图层 0，第 5 列第 19 行 -> GID 1
 ```
 
-通过 `m.Layer("ground")` 和 `m.ObjectLayer("spawns")` 按名称查找图层与对象层。地图、图层、图块集、瓦片（`m.TileProperties(gid)`）和对象上的自定义属性都可通过 `Properties` 的类型化方法（`Bool`、`Int`、`Float`、`String`、`Color`、`File`、`ObjectID`、`Has`）读取。多边形与折线对象可通过 `obj.WorldPoints()` 获取叠加了 `(obj.X, obj.Y)` 的世界坐标顶点。
+通过 `m.Layer("ground")` 和 `m.ObjectLayer("spawns")` 按名称查找图层与对象层。地图、图层、图块集、瓦片（`m.TileProperties(gid)`）和对象上的自定义属性都可通过 `Properties` 的类型化方法（`Bool`、`Int`、`Float`、`String`、`Color`、`File`、`ObjectID`、`Has`）读取。`m.TileClass(gid)` 返回瓦片的 Tiled 类（`class`，或 Tiled 1.10 及 1.9 之前的 `type`），`EncodeTiled` 会把它写回；`m.TileTags(gid)` 返回瓦片的 LDtk 枚举标签（已排序），没有标签时以其 Tiled 类作为唯一标签；`m.TileRawData(gid)` 返回瓦片的 LDtk `customData` 字符串。多边形与折线对象可通过 `obj.WorldPoints()` 获取叠加了 `(obj.X, obj.Y)` 的世界坐标顶点。
 
 作为碰撞几何绘制的对象可用 `obj.PhysicsShape()` 转为 [physics](physics.md) 形状；`layer.PhysicsBodies()` 为每个对象返回一个静态 `physics.Body`，已按图层偏移移动，并以对象 ID 为 `ID`、对象类型为 `Tag`、对象本身为 `UserData`。隐藏的对象同样计入，因为碰撞图层通常是隐藏的：
 

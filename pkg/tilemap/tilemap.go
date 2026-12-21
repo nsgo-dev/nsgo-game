@@ -430,6 +430,12 @@ type Tileset struct {
 	Properties      Properties
 	// TileProperties holds custom properties keyed by 0-based local tile ID.
 	TileProperties map[uint32]Properties
+	// TileClasses holds each tile's Tiled class (`class` in Tiled 1.9, `type` before and since 1.10), keyed by 0-based local tile ID.
+	TileClasses map[uint32]string
+	// TileTags holds each tile's LDtk enum tags (the tileset's `enumTags` value IDs), sorted and without duplicates, keyed by 0-based local tile ID.
+	TileTags map[uint32][]string
+	// TileRawData holds each tile's LDtk custom data (the tileset's `customData`) as the untyped string LDtk stores, keyed by 0-based local tile ID.
+	TileRawData map[uint32]string
 	// TileProbabilities holds per-tile random selection weights keyed by 0-based local tile ID (unset defaults to 1).
 	TileProbabilities map[uint32]float64
 	// Animations holds tile animations keyed by 0-based local tile ID.
@@ -1197,6 +1203,21 @@ func (m *Tilemap) nextFirstGID() (uint32, bool) {
 				span = uint64(id) + 1
 			}
 		}
+		for id := range ts.TileClasses {
+			if uint64(id)+1 > span {
+				span = uint64(id) + 1
+			}
+		}
+		for id := range ts.TileTags {
+			if uint64(id)+1 > span {
+				span = uint64(id) + 1
+			}
+		}
+		for id := range ts.TileRawData {
+			if uint64(id)+1 > span {
+				span = uint64(id) + 1
+			}
+		}
 		for id := range ts.TileProbabilities {
 			if uint64(id)+1 > span {
 				span = uint64(id) + 1
@@ -1278,6 +1299,39 @@ func (m *Tilemap) TileProperties(gid uint32) Properties {
 		return nil
 	}
 	return ts.TileProperties[localID]
+}
+
+// TileClass returns the Tiled class of gid in its tileset (Tileset.TileClasses), or "" if it has none.
+func (m *Tilemap) TileClass(gid uint32) string {
+	ts, localID := m.TilesetForGID(gid)
+	if ts == nil {
+		return ""
+	}
+	return ts.TileClasses[localID]
+}
+
+// TileTags returns what kind of tile gid is: its LDtk enum tags (Tileset.TileTags) when it has any, otherwise its Tiled class as the only tag, otherwise nil. The returned slice is the caller's to modify.
+func (m *Tilemap) TileTags(gid uint32) []string {
+	ts, localID := m.TilesetForGID(gid)
+	if ts == nil {
+		return nil
+	}
+	if tags := ts.TileTags[localID]; len(tags) > 0 {
+		return slices.Clone(tags)
+	}
+	if class := ts.TileClasses[localID]; class != "" {
+		return []string{class}
+	}
+	return nil
+}
+
+// TileRawData returns the LDtk custom data string of gid in its tileset (Tileset.TileRawData), or "" if it has none; TileData reads typed custom data layers instead.
+func (m *Tilemap) TileRawData(gid uint32) string {
+	ts, localID := m.TilesetForGID(gid)
+	if ts == nil {
+		return ""
+	}
+	return ts.TileRawData[localID]
 }
 
 // Update advances all animated tiles in every tileset by dt.

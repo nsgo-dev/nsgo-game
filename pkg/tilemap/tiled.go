@@ -70,7 +70,7 @@ func putTiledMap(m *tiledMap) {
 
 // LoadTiled parses a Tiled map — either JSON (.tmj) or XML (.tmx) — into a Tilemap, loading any external .tsx or .tsj tilesets and .tx or .tj object templates and resolving tileset, collection-tile, and image-layer images through resolve.
 //
-// Orthogonal, isometric, staggered, and hexagonal maps, infinite chunked maps, CSV, XML, and base64 tile data (uncompressed, zlib, and gzip), image layers, nested group layers, layer tint colors, embedded and external grid and image-collection tilesets (with tileoffset, objectalignment, and cross-format TMX/TSJ and TMJ/TSX references), GID flip flags, object layers (including tile objects, text objects, and .tx/.tj templates), custom properties, tile animations and the collision shapes Tiled's collision editor draws on tiles (into Tileset.Shapes) are supported. zstd compression is refused with an actionable fix hint.
+// Orthogonal, isometric, staggered, and hexagonal maps, infinite chunked maps, CSV, XML, and base64 tile data (uncompressed, zlib, and gzip), image layers, nested group layers, layer tint colors, embedded and external grid and image-collection tilesets (with tileoffset, objectalignment, and cross-format TMX/TSJ and TMJ/TSX references), GID flip flags, object layers (including tile objects, text objects, and .tx/.tj templates), custom properties, tile classes (into Tileset.TileClasses, from `class` or the older and newer `type`), tile animations and the collision shapes Tiled's collision editor draws on tiles (into Tileset.Shapes) are supported. zstd compression is refused with an actionable fix hint.
 //
 // Its errors are *loaderr.Error values that give the line and field of the problem and how to fix it. An error in an external tileset or template names that file's source; for one in the map itself, a caller that read data from a file names it with loaderr.WithFile.
 func LoadTiled(data []byte, resolve TilesetLoader) (*Tilemap, error) {
@@ -586,6 +586,12 @@ func buildTileset(m *Tilemap, firstGID uint32, raw tiledTileset, baseDir string,
 				ts.TileProbabilities = make(map[uint32]float64)
 			}
 			ts.TileProbabilities[tile.ID] = p
+		}
+		if class := cmp.Or(tile.Class, tile.Type); class != "" {
+			if ts.TileClasses == nil {
+				ts.TileClasses = make(map[uint32]string)
+			}
+			ts.TileClasses[tile.ID] = class
 		}
 		if tile.Image != "" {
 			imgLine, imgCol := int(tile.imageLine), int(tile.imageCol)
