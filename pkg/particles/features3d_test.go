@@ -400,6 +400,287 @@ func TestEmitter3DCollisionsAllKindsAndSafety(t *testing.T) {
 	})
 }
 
+func TestEmitter3DRestingParticleCollisionContact(t *testing.T) {
+	const step = time.Second / 60
+	subCfg := particles.Emitter3DConfig{
+		MaxParticles: 256,
+		LifetimeMin:  10 * time.Second,
+		LifetimeMax:  10 * time.Second,
+	}
+
+	for _, tc := range []struct {
+		name   string
+		radius float32
+	}{
+		{name: "plane_bounce_zero", radius: 0},
+		{name: "plane_bounce_zero_with_radius", radius: 0.25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := particles.NewEmitter3D(particles.Emitter3DConfig{
+				Position:        math3d.Vec3{Y: 1},
+				Gravity:         math3d.Vec3{Y: -9.8},
+				CollisionRadius: tc.radius,
+				MaxParticles:    16,
+				LifetimeMin:     5 * time.Second,
+				LifetimeMax:     5 * time.Second,
+				Colliders: []particles.Collider3D{
+					particles.PlaneCollider3D(math3d.Vec3{}, math3d.Vec3Up(), 0, 0),
+				},
+				SubEmitters: []particles.SubEmitterRule3D{
+					{Mode: particles.SubEmitterAtCollision, Amount: 2, Config: subCfg},
+				},
+				Seed: 42,
+			})
+			e.Burst(1)
+			for range 120 {
+				e.Step(step)
+			}
+			if e.Count() != 1 {
+				t.Fatalf("Count = %d, want 1", e.Count())
+			}
+			if got := e.Children()[0].Count(); got != 2 {
+				t.Fatalf("atCollision child count over 2s = %d, want 2 (1 firing)", got)
+			}
+			if math.Abs(float64(e.Particle(0).Position.Y-tc.radius)) > 1e-3 {
+				t.Fatalf("resting Y = %v, want %v", e.Particle(0).Position.Y, tc.radius)
+			}
+		})
+	}
+
+	t.Run("plane_bounce_half_settles", func(t *testing.T) {
+		e := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Position:     math3d.Vec3{Y: 1},
+			Gravity:      math3d.Vec3{Y: -9.8},
+			MaxParticles: 16,
+			LifetimeMin:  5 * time.Second,
+			LifetimeMax:  5 * time.Second,
+			Colliders: []particles.Collider3D{
+				particles.PlaneCollider3D(math3d.Vec3{}, math3d.Vec3Up(), 0.5, 0),
+			},
+			SubEmitters: []particles.SubEmitterRule3D{
+				{Mode: particles.SubEmitterAtCollision, Amount: 1, Config: subCfg},
+			},
+			Seed: 43,
+		})
+		e.Burst(1)
+		liftedSinceHit := true
+		childCount := func() int {
+			if len(e.Children()) == 0 || e.Children()[0] == nil {
+				return 0
+			}
+			return e.Children()[0].Count()
+		}
+		for range 180 {
+			before := childCount()
+			e.Step(step)
+			after := childCount()
+			p := e.Particle(0)
+			if after > before {
+				if after-before != 1 {
+					t.Fatalf("step spawned %d collision children, want 1", after-before)
+				}
+				if !liftedSinceHit {
+					t.Fatalf("atCollision fired without lifting off since previous hit (pos=%v, vel=%v)", p.Position, p.Velocity)
+				}
+				liftedSinceHit = false
+			} else if p.Position.Y > 0 {
+				liftedSinceHit = true
+			}
+		}
+		if got := childCount(); got < 2 {
+			t.Fatalf("expected multiple bounces before settling, got %d", got)
+		}
+		settledCount := childCount()
+		for range 60 {
+			e.Step(step)
+			if math.Abs(float64(e.Particle(0).Position.Y)) > 1e-3 {
+				t.Fatalf("settled particle drifted to Y=%v, want 0", e.Particle(0).Position.Y)
+			}
+		}
+		if got := childCount(); got != settledCount {
+			t.Fatalf("settled particle spawned %d extra collision children", got-settledCount)
+		}
+	})
+
+	t.Run("lift_off_and_re_land", func(t *testing.T) {
+		e := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Position:     math3d.Vec3{Y: 1},
+			Gravity:      math3d.Vec3{Y: -9.8},
+			MaxParticles: 16,
+			LifetimeMin:  5 * time.Second,
+			LifetimeMax:  5 * time.Second,
+			Colliders: []particles.Collider3D{
+				particles.PlaneCollider3D(math3d.Vec3{}, math3d.Vec3Up(), 0, 0),
+			},
+			SubEmitters: []particles.SubEmitterRule3D{
+				{Mode: particles.SubEmitterAtCollision, Amount: 1, Config: subCfg},
+			},
+			Seed: 44,
+		})
+		e.Burst(1)
+		for range 60 {
+			e.Step(step)
+		}
+		if got := e.Children()[0].Count(); got != 1 {
+			t.Fatalf("initial landing children = %d, want 1", got)
+		}
+
+		// Lift particle off plane with an overhead sphere attractor.
+		e.Attractors = []particles.Attractor3D{
+			particles.SphereAttractor3D(math3d.Vec3{Y: 5}, 10, 40, 0),
+		}
+		for range 15 {
+			e.Step(step)
+		}
+		if e.Particle(0).Position.Y < 0.2 {
+			t.Fatalf("expected particle lifted off plane, y=%v", e.Particle(0).Position.Y)
+		}
+
+		// Remove attractor and let particle fall back and rest.
+		e.Attractors = nil
+		for range 150 {
+			e.Step(step)
+		}
+		if got := e.Children()[0].Count(); got != 2 {
+			t.Fatalf("children after lift-off and re-land = %d, want 2", got)
+		}
+		if math.Abs(float64(e.Particle(0).Position.Y)) > 1e-3 {
+			t.Fatalf("re-landed Y = %v, want 0", e.Particle(0).Position.Y)
+		}
+	})
+
+	t.Run("dt_zero_preserves_contact", func(t *testing.T) {
+		e := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Position:     math3d.Vec3{Y: 0.2},
+			Gravity:      math3d.Vec3{Y: -9.8},
+			MaxParticles: 16,
+			LifetimeMin:  5 * time.Second,
+			LifetimeMax:  5 * time.Second,
+			Colliders: []particles.Collider3D{
+				particles.PlaneCollider3D(math3d.Vec3{}, math3d.Vec3Up(), 0, 0),
+			},
+			SubEmitters: []particles.SubEmitterRule3D{
+				{Mode: particles.SubEmitterAtCollision, Amount: 1, Config: subCfg},
+			},
+			Seed: 45,
+		})
+		e.Burst(1)
+		for range 30 {
+			e.Step(step)
+		}
+		if got := e.Children()[0].Count(); got != 1 {
+			t.Fatalf("initial landing children = %d, want 1", got)
+		}
+		e.Step(0)
+		e.Step(-step)
+		for range 30 {
+			e.Step(step)
+		}
+		if got := e.Children()[0].Count(); got != 1 {
+			t.Fatalf("children after dt<=0 and resting = %d, want 1", got)
+		}
+	})
+
+	t.Run("swap_remove_expiry_and_kill_preserve_contact", func(t *testing.T) {
+		// Case 1: resting particle 0 expires while airborne particle 1 is swap-removed into slot 0.
+		e := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Position:     math3d.Vec3{Y: 0.05},
+			Gravity:      math3d.Vec3{Y: -9.8},
+			MaxParticles: 16,
+			LifetimeMin:  250 * time.Millisecond,
+			LifetimeMax:  250 * time.Millisecond,
+			Colliders: []particles.Collider3D{
+				particles.PlaneCollider3D(math3d.Vec3{}, math3d.Vec3Up(), 0, 0),
+			},
+			SubEmitters: []particles.SubEmitterRule3D{
+				{Mode: particles.SubEmitterAtCollision, Amount: 1, Config: subCfg},
+			},
+			Seed: 46,
+		})
+		e.Burst(1) // slot 0: lands quickly, short life
+		for range 10 {
+			e.Step(step)
+		}
+		if got := e.Children()[0].Count(); got != 1 {
+			t.Fatalf("slot 0 landing children = %d, want 1", got)
+		}
+		e.Position = math3d.Vec3{Y: 3}
+		e.LifetimeMin = 5 * time.Second
+		e.LifetimeMax = 5 * time.Second
+		e.Burst(1) // slot 1: airborne, long life
+		for range 90 {
+			e.Step(step)
+		}
+		if e.Count() != 1 || e.Children()[0].Count() != 2 {
+			t.Fatalf("after slot 0 expiry and slot 1 landing: count=%d children=%d, want 1 and 2", e.Count(), e.Children()[0].Count())
+		}
+
+		// Case 2: airborne particle 0 expires while resting particle 1 is swap-removed into slot 0 (must stay in contact).
+		e2 := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Position:     math3d.Vec3{Y: 10},
+			Gravity:      math3d.Vec3{Y: -9.8},
+			MaxParticles: 16,
+			LifetimeMin:  300 * time.Millisecond,
+			LifetimeMax:  300 * time.Millisecond,
+			Colliders: []particles.Collider3D{
+				particles.PlaneCollider3D(math3d.Vec3{}, math3d.Vec3Up(), 0, 0),
+			},
+			SubEmitters: []particles.SubEmitterRule3D{
+				{Mode: particles.SubEmitterAtCollision, Amount: 1, Config: subCfg},
+			},
+			Seed: 47,
+		})
+		e2.Burst(1) // slot 0: high up, expires before hitting plane
+		e2.Position = math3d.Vec3{Y: 0.05}
+		e2.LifetimeMin = 5 * time.Second
+		e2.LifetimeMax = 5 * time.Second
+		e2.Burst(1) // slot 1: lands immediately and rests
+		for range 60 {
+			e2.Step(step)
+		}
+		if e2.Count() != 1 || e2.Children()[0].Count() != 1 {
+			t.Fatalf("after airborne slot 0 expired and resting slot 1 moved to slot 0: count=%d children=%d, want 1 and 1", e2.Count(), e2.Children()[0].Count())
+		}
+
+		// Case 3: Kill collider swap-removes survivor cleanly.
+		killBox := particles.BoxCollider3D(math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3{X: 2, Y: 0.2, Z: 2}, 0, 0)
+		killBox.Kill = true
+		floorPlane := particles.PlaneCollider3D(math3d.Vec3{Y: -1}, math3d.Vec3Up(), 0, 0)
+		ek := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Position:     math3d.Vec3{X: 0, Y: 0.3, Z: 0},
+			Gravity:      math3d.Vec3{Y: -9.8},
+			MaxParticles: 16,
+			LifetimeMin:  5 * time.Second,
+			LifetimeMax:  5 * time.Second,
+			Colliders:    []particles.Collider3D{killBox, floorPlane},
+			SubEmitters: []particles.SubEmitterRule3D{
+				{Mode: particles.SubEmitterAtCollision, Amount: 1, Config: subCfg},
+			},
+			Seed: 48,
+		})
+		ek.Burst(1) // slot 0: falls onto killBox
+		ek.Position = math3d.Vec3{X: 5, Y: 0.5, Z: 0}
+		ek.Burst(1) // slot 1: misses killBox, lands on floorPlane and rests
+		for range 90 {
+			ek.Step(step)
+		}
+		if ek.Count() != 1 || ek.Children()[0].Count() != 2 {
+			t.Fatalf("Kill swap-remove survivor: count=%d children=%d, want 1 and 2", ek.Count(), ek.Children()[0].Count())
+		}
+
+		// Case 4: Clear resets contact state for recycled slots.
+		ek.Clear()
+		ek.Position = math3d.Vec3{X: 5, Y: -0.8, Z: 0}
+		ek.Burst(1)
+		for range 30 {
+			ek.Step(step)
+		}
+		if ek.Count() != 1 || ek.Children()[0].Count() != 1 {
+			t.Fatalf("after Clear and re-emit: count=%d children=%d, want 1 and 1", ek.Count(), ek.Children()[0].Count())
+		}
+	})
+}
+
 func TestEmitter3DAttractorsAndTurbulence(t *testing.T) {
 	t.Run("sphere_box_vectorfield_attractors", func(t *testing.T) {
 		// Sphere attractor at (5, 0, 0) pulls particle starting at (0, 0, 0) toward +X.

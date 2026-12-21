@@ -225,6 +225,345 @@ func TestCollisionInLocalSpace(t *testing.T) {
 	}
 }
 
+func TestRestingParticleCollisionContact2D(t *testing.T) {
+	const step = time.Second / 60
+	floor := &particles.RectCollider{X: -100, Y: 10, W: 200, H: 20}
+	subCfg := particles.Config{
+		MaxParticles: 256,
+		LifetimeMin:  10 * time.Second,
+		LifetimeMax:  10 * time.Second,
+	}
+
+	t.Run("CollideStop", func(t *testing.T) {
+		collisions := 0
+		e := &particles.Emitter{
+			X:           0,
+			Y:           0,
+			GravityY:    500,
+			LifetimeMin: 5 * time.Second,
+			LifetimeMax: 5 * time.Second,
+			Collision: particles.CollisionConfig{
+				Enabled:  true,
+				Mode:     particles.CollideStop,
+				Collider: floor,
+			},
+			SubEmitters: []particles.SubEmitterRule{
+				{Trigger: particles.TriggerOnCollision, Config: subCfg, BurstCount: 2},
+			},
+			OnParticleEvent: func(ev particles.ParticleEvent) {
+				if ev.Kind == particles.ParticleEventCollision {
+					collisions++
+				}
+			},
+		}
+		e.Burst(1)
+		for range 120 {
+			e.Update(step)
+		}
+		if collisions != 1 {
+			t.Fatalf("collision events over 2s = %d, want 1", collisions)
+		}
+		if len(e.Children()) != 1 || e.Children()[0] == nil || e.Children()[0].Count() != 2 {
+			t.Fatalf("TriggerOnCollision child count = %d, want 2 (1 firing)", e.TotalCount()-e.Count())
+		}
+		if e.Count() != 1 {
+			t.Fatalf("Count = %d, want 1", e.Count())
+		}
+		p := e.Particles()[0]
+		if !near(p.Y, 10) || p.VX != 0 || p.VY != 0 {
+			t.Fatalf("resting particle = pos(%v,%v) vel(%v,%v), want y=10 vel=(0,0)", p.X, p.Y, p.VX, p.VY)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		radius float32
+		wantY  float32
+	}{
+		{name: "CollideBounceZeroRadius0", radius: 0, wantY: 10},
+		{name: "CollideBounceZeroRadius3", radius: 3, wantY: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			collisions := 0
+			e := &particles.Emitter{
+				X:           0,
+				Y:           0,
+				GravityY:    500,
+				LifetimeMin: 5 * time.Second,
+				LifetimeMax: 5 * time.Second,
+				Collision: particles.CollisionConfig{
+					Enabled:  true,
+					Mode:     particles.CollideBounce,
+					Bounce:   0,
+					Radius:   tc.radius,
+					Collider: floor,
+				},
+				SubEmitters: []particles.SubEmitterRule{
+					{Trigger: particles.TriggerOnCollision, Config: subCfg, BurstCount: 2},
+				},
+				OnParticleEvent: func(ev particles.ParticleEvent) {
+					if ev.Kind == particles.ParticleEventCollision {
+						collisions++
+					}
+				},
+			}
+			e.Burst(1)
+			for range 120 {
+				e.Update(step)
+			}
+			if collisions != 1 {
+				t.Fatalf("collision events over 2s = %d, want 1", collisions)
+			}
+			if e.TotalCount()-e.Count() != 2 {
+				t.Fatalf("TriggerOnCollision child count = %d, want 2", e.TotalCount()-e.Count())
+			}
+			p := e.Particles()[0]
+			if !near(p.Y, tc.wantY) {
+				t.Fatalf("resting Y = %v, want %v", p.Y, tc.wantY)
+			}
+		})
+	}
+
+	t.Run("CollideBounceHalfSettles", func(t *testing.T) {
+		collisions := 0
+		e := &particles.Emitter{
+			X:           0,
+			Y:           0,
+			GravityY:    500,
+			LifetimeMin: 5 * time.Second,
+			LifetimeMax: 5 * time.Second,
+			Collision: particles.CollisionConfig{
+				Enabled:  true,
+				Mode:     particles.CollideBounce,
+				Bounce:   0.5,
+				Collider: floor,
+			},
+			SubEmitters: []particles.SubEmitterRule{
+				{Trigger: particles.TriggerOnCollision, Config: subCfg, BurstCount: 1},
+			},
+			OnParticleEvent: func(ev particles.ParticleEvent) {
+				if ev.Kind == particles.ParticleEventCollision {
+					collisions++
+				}
+			},
+		}
+		e.Burst(1)
+		// Step 2s so the particle bounces repeatedly and settles.
+		liftedSinceHit := true
+		for range 120 {
+			before := collisions
+			e.Update(step)
+			p := e.Particles()[0]
+			if collisions > before {
+				if collisions-before != 1 {
+					t.Fatalf("step reported %d collisions, want 1", collisions-before)
+				}
+				if !liftedSinceHit {
+					t.Fatalf("collision fired without lifting off since previous hit (posY=%v, velY=%v)", p.Y, p.VY)
+				}
+				liftedSinceHit = false
+			} else if p.Y < 10 {
+				liftedSinceHit = true
+			}
+		}
+		if collisions < 2 {
+			t.Fatalf("expected multiple bounces before settling, got %d collisions", collisions)
+		}
+		if e.TotalCount()-e.Count() != collisions {
+			t.Fatalf("sub-emitter children = %d, want %d", e.TotalCount()-e.Count(), collisions)
+		}
+		// Step another 1s while settled: zero new collisions and particle stays on surface.
+		settledCount := collisions
+		for range 60 {
+			e.Update(step)
+			if !near(e.Particles()[0].Y, 10) {
+				t.Fatalf("settled particle drifted to Y=%v, want 10", e.Particles()[0].Y)
+			}
+		}
+		if collisions != settledCount {
+			t.Fatalf("settled particle reported %d extra collisions", collisions-settledCount)
+		}
+	})
+
+	t.Run("LiftOffAndReLand", func(t *testing.T) {
+		collisions := 0
+		e := &particles.Emitter{
+			X:           0,
+			Y:           0,
+			GravityY:    500,
+			LifetimeMin: 5 * time.Second,
+			LifetimeMax: 5 * time.Second,
+			Collision: particles.CollisionConfig{
+				Enabled:  true,
+				Mode:     particles.CollideBounce,
+				Bounce:   0,
+				Collider: floor,
+			},
+			SubEmitters: []particles.SubEmitterRule{
+				{Trigger: particles.TriggerOnCollision, Config: subCfg, BurstCount: 1},
+			},
+			OnParticleEvent: func(ev particles.ParticleEvent) {
+				if ev.Kind == particles.ParticleEventCollision {
+					collisions++
+				}
+			},
+		}
+		e.Burst(1)
+		for range 60 {
+			e.Update(step)
+		}
+		if collisions != 1 || !near(e.Particles()[0].Y, 10) {
+			t.Fatalf("after initial landing: collisions=%d y=%v, want 1 and 10", collisions, e.Particles()[0].Y)
+		}
+
+		// Lift the resting particle off the collider with an upward wind attractor.
+		e.Attractors = []particles.Attractor2D{
+			particles.BoxWindAttractor2D(0, 0, 200, 200, 0, -1, 2000, 0),
+		}
+		for range 10 {
+			e.Update(step)
+		}
+		if e.Particles()[0].Y >= 5 {
+			t.Fatalf("expected particle lifted off floor, y=%v", e.Particles()[0].Y)
+		}
+
+		// Remove attractor and let it fall back and rest on the floor again.
+		e.Attractors = nil
+		for range 90 {
+			e.Update(step)
+		}
+		if collisions != 2 {
+			t.Fatalf("collisions after lift-off and re-land = %d, want 2", collisions)
+		}
+		if e.TotalCount()-e.Count() != 2 {
+			t.Fatalf("sub-emitter children = %d, want 2", e.TotalCount()-e.Count())
+		}
+		if !near(e.Particles()[0].Y, 10) {
+			t.Fatalf("re-landed Y = %v, want 10", e.Particles()[0].Y)
+		}
+	})
+
+	t.Run("DtZeroPreservesContact", func(t *testing.T) {
+		collisions := 0
+		e := &particles.Emitter{
+			X:           0,
+			Y:           0,
+			GravityY:    500,
+			LifetimeMin: 5 * time.Second,
+			LifetimeMax: 5 * time.Second,
+			Collision: particles.CollisionConfig{
+				Enabled:  true,
+				Mode:     particles.CollideStop,
+				Collider: floor,
+			},
+			OnParticleEvent: func(ev particles.ParticleEvent) {
+				if ev.Kind == particles.ParticleEventCollision {
+					collisions++
+				}
+			},
+		}
+		e.Burst(1)
+		for range 30 {
+			e.Update(step)
+		}
+		if collisions != 1 {
+			t.Fatalf("initial collisions = %d, want 1", collisions)
+		}
+		e.Update(0)
+		e.Update(-step)
+		for range 30 {
+			e.Update(step)
+		}
+		if collisions != 1 {
+			t.Fatalf("collisions after dt<=0 and resting = %d, want 1", collisions)
+		}
+	})
+
+	t.Run("CompactionAndKillAndReset", func(t *testing.T) {
+		collisions := 0
+		e := &particles.Emitter{
+			X:           0,
+			Y:           8,
+			GravityY:    500,
+			LifetimeMin: 200 * time.Millisecond,
+			LifetimeMax: 200 * time.Millisecond,
+			Collision: particles.CollisionConfig{
+				Enabled:  true,
+				Mode:     particles.CollideStop,
+				Collider: floor,
+			},
+			OnParticleEvent: func(ev particles.ParticleEvent) {
+				if ev.Kind == particles.ParticleEventCollision {
+					collisions++
+				}
+			},
+		}
+		// Particle 0 lands quickly and rests with short lifetime.
+		e.Burst(1)
+		for range 10 {
+			e.Update(step)
+		}
+		if collisions != 1 {
+			t.Fatalf("particle 0 landing collisions = %d, want 1", collisions)
+		}
+
+		// Spawn particle 1 high above with long lifetime; particle 0 will expire while particle 1 is still airborne.
+		e.Y = -200
+		e.LifetimeMin = 5 * time.Second
+		e.LifetimeMax = 5 * time.Second
+		e.Burst(1)
+		for range 90 {
+			e.Update(step)
+		}
+		if e.Count() != 1 || collisions != 2 {
+			t.Fatalf("after particle 0 expired and particle 1 landed: count=%d collisions=%d, want 1 and 2", e.Count(), collisions)
+		}
+
+		// Clear resets particle storage; a newly spawned particle reports its landing normally.
+		e.Clear()
+		e.Y = 0
+		e.Burst(1)
+		for range 60 {
+			e.Update(step)
+		}
+		if collisions != 3 {
+			t.Fatalf("collisions after Clear and re-emit = %d, want 3", collisions)
+		}
+
+		// CollideKill removes colliding particle cleanly without suppressing surviving airborne particle.
+		killCollisions, killDeaths := 0, 0
+		ek := &particles.Emitter{
+			X:           0,
+			Y:           8,
+			GravityY:    500,
+			LifetimeMin: 5 * time.Second,
+			LifetimeMax: 5 * time.Second,
+			Collision: particles.CollisionConfig{
+				Enabled:  true,
+				Mode:     particles.CollideKill,
+				Collider: floor,
+			},
+			OnParticleEvent: func(ev particles.ParticleEvent) {
+				switch ev.Kind {
+				case particles.ParticleEventCollision:
+					killCollisions++
+				case particles.ParticleEventDeath:
+					killDeaths++
+				}
+			},
+		}
+		ek.Burst(1)
+		ek.Y = -100
+		ek.Burst(1)
+		for range 90 {
+			ek.Update(step)
+		}
+		if ek.Count() != 0 || killCollisions != 2 || killDeaths != 2 {
+			t.Fatalf("CollideKill two particles: count=%d collisions=%d deaths=%d, want 0, 2, 2", ek.Count(), killCollisions, killDeaths)
+		}
+	})
+}
+
 func TestCollisionZeroAllocs(t *testing.T) {
 	grid := &particles.TileGridCollider{
 		TileSize: 16,
