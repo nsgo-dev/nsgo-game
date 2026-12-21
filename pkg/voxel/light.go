@@ -390,7 +390,19 @@ func (w *World) Light(pos BlockCoord) (sky, block uint8) {
 }
 
 func (w *World) lightByteAt(pos BlockCoord) uint8 {
-	sky, blk := w.Light(pos)
+	if w == nil {
+		return defaultLightByte
+	}
+	raw := w.lightByteRaw(pos)
+	blk := unpackBlock(raw)
+	if !w.hasMinChunkY {
+		return packLight(MaxLightLevel, blk)
+	}
+	minY := w.minChunkY << w.shift
+	sky := unpackSky(raw)
+	if pos.Y < minY {
+		sky = unpackSky(w.lightByteRaw(BlockCoord{X: pos.X, Y: minY, Z: pos.Z}))
+	}
 	return packLight(sky, blk)
 }
 
@@ -675,7 +687,7 @@ func (w *World) recomputeLightInternal(markDirty bool) {
 	w.recomputeRGBLightCore()
 
 	if markDirty {
-		w.markChunksChangedFromSnapshot(prevChunkLight, prevAirLight, prevChunkRGB, prevAirRGB)
+		w.markChunksChangedFromSnapshot(prevChunkLight, prevAirLight, prevChunkRGB, prevAirRGB, true)
 	}
 }
 
@@ -942,6 +954,7 @@ func (w *World) recomputeRGBLightCore() {
 func (w *World) markChunksChangedFromSnapshot(
 	prevChunkLight, prevAirLight map[ChunkCoord][]uint8,
 	prevChunkRGB, prevAirRGB map[ChunkCoord][]uint16,
+	diffRGB bool,
 ) {
 	n := w.chunkSize
 	checkChunk := func(cc ChunkCoord, cur, prev []uint8, curRGB, prevRGB []uint16) {
@@ -958,14 +971,18 @@ func (w *World) markChunksChangedFromSnapshot(
 					if prev != nil {
 						b = prev[idx]
 					}
-					var ra, rb uint16
-					if curRGB != nil {
-						ra = curRGB[idx]
+					rgbChanged := false
+					if diffRGB {
+						var ra, rb uint16
+						if curRGB != nil {
+							ra = curRGB[idx]
+						}
+						if prevRGB != nil {
+							rb = prevRGB[idx]
+						}
+						rgbChanged = ra != rb
 					}
-					if prevRGB != nil {
-						rb = prevRGB[idx]
-					}
-					if a != b || ra != rb {
+					if a != b || rgbChanged {
 						w.markLightAffectedChunks(BlockCoord{
 							X: origin.X + lx,
 							Y: origin.Y + ly,
@@ -1066,7 +1083,7 @@ func (w *World) updateLightOnEdit(pos BlockCoord, oldID, newID BlockID, skyMinCh
 			prevAirLight[cc] = snap
 		}
 		w.recomputeSkyLightCore()
-		w.markChunksChangedFromSnapshot(prevChunkLight, prevAirLight, nil, nil)
+		w.markChunksChangedFromSnapshot(prevChunkLight, prevAirLight, nil, nil, false)
 		return
 	}
 

@@ -888,7 +888,7 @@ func (w *World) applyChunkBatch(batch map[ChunkCoord]*batchEntry) {
 			prevAirLight[cc] = snap
 		}
 		w.recomputeSkyLightCore()
-		w.markChunksChangedFromSnapshot(prevChunkLight, prevAirLight, nil, nil)
+		w.markChunksChangedFromSnapshot(prevChunkLight, prevAirLight, nil, nil, false)
 	} else {
 		w.stitchSkyLightForBatch(batch, hadMinChunkY)
 		w.flushTrackedLightDirty()
@@ -1581,6 +1581,10 @@ func (w *World) markBatchGeometryNeighborsDirty(cc ChunkCoord, oldCh, newCh *Chu
 			o := getBlock(oldCh, lx, ly, lz)
 			nw := getBlock(newCh, lx, ly, lz)
 			if o == nw {
+				if o != Air && !w.registry.IsOpaque(o) && oldCh.GetState(lx, ly, lz) != newCh.GetState(lx, ly, lz) {
+					changed = true
+					return false
+				}
 				return true
 			}
 			oldOp := w.registry.IsOpaque(o)

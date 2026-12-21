@@ -10,6 +10,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/voxel"
 )
 
@@ -790,4 +791,423 @@ func TestNonCubeShapesStatesCullingAndYAMLPersistence(t *testing.T) {
 	if got := wStream.GetState(voxel.BlockCoord{X: 0, Y: 0, Z: 0}); got != states[0] {
 		t.Fatalf("streamed state = %v, want %v", got, states[0])
 	}
+}
+
+func TestReviewRegressionFixes(t *testing.T) {
+	t.Run("RGB at world bottom not washed out to white", func(t *testing.T) {
+		reg := voxel.NewRegistry()
+		stone := reg.MustRegister(voxel.BlockDef{Name: "stone"})
+		redTorch := reg.MustRegister(voxel.BlockDef{Name: "red_torch", Transparent: true, NonSolid: true, EmissiveRGB: [3]uint8{14, 0, 0}})
+
+		w, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: 8, Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Sealed roof above (y=4) so sky light is 0 at y=0 (minChunkY = 0),
+		// stone at (4, 0, 4) and red torch right beside it at (3, 0, 4).
+		w.FillBox(voxel.BlockCoord{X: 0, Y: 4, Z: 0}, voxel.BlockCoord{X: 7, Y: 4, Z: 7}, stone)
+		w.FillBox(voxel.BlockCoord{X: 0, Y: 0, Z: 0}, voxel.BlockCoord{X: 7, Y: 3, Z: 0}, stone)
+		w.FillBox(voxel.BlockCoord{X: 0, Y: 0, Z: 7}, voxel.BlockCoord{X: 7, Y: 3, Z: 7}, stone)
+		w.FillBox(voxel.BlockCoord{X: 0, Y: 0, Z: 0}, voxel.BlockCoord{X: 0, Y: 3, Z: 7}, stone)
+		w.FillBox(voxel.BlockCoord{X: 7, Y: 0, Z: 0}, voxel.BlockCoord{X: 7, Y: 3, Z: 7}, stone)
+		w.SetBlock(voxel.BlockCoord{X: 4, Y: 0, Z: 4}, stone)
+		w.SetBlock(voxel.BlockCoord{X: 3, Y: 0, Z: 4}, redTorch)
+
+		// Check LOD 0 underside (y=0, normal -Y) with smooth lighting: must be pure red (G==0, B==0).
+		cm := w.MeshChunk(voxel.ChunkCoord{}, voxel.MeshOptions{Lighting: true, SmoothLighting: true})
+		assertValidCCWMesh(t, cm)
+		sawUndersideRed := false
+		for i, p := range cm.Mesh.Positions {
+			if cm.Mesh.Normals[i] == (math3d.Vec3{Y: -1}) && math.Abs(float64(p.Y)) < 1e-4 &&
+				p.X >= 4 && p.X <= 5 && p.Z >= 4 && p.Z <= 5 {
+				c := cm.Colors[i]
+				if c.Y > 1e-4 || c.Z > 1e-4 {
+					t.Fatalf("bottom-of-world red RGB washed out to %+v at %+v", c, p)
+				}
+				if c.X > 0.1 {
+					sawUndersideRed = true
+				}
+			}
+		}
+		if !sawUndersideRed {
+			t.Fatal("expected red-lit underside vertex at y=0")
+		}
+
+		// Also verify LOD 1 at bottom preserves below-bottom RGB light instead of zeroing it.
+		cmLOD := w.MeshChunk(voxel.ChunkCoord{}, voxel.MeshOptions{LODLevel: 1, Lighting: true, SmoothLighting: true})
+		assertValidCCWMesh(t, cmLOD)
+		sawLODRed := false
+		for i, p := range cmLOD.Mesh.Positions {
+			if cmLOD.Mesh.Normals[i] == (math3d.Vec3{Y: -1}) && math.Abs(float64(p.Y)) < 1e-4 {
+				c := cmLOD.Colors[i]
+				if c.X > 0.05 && c.Y < 1e-4 && c.Z < 1e-4 {
+					sawLODRed = true
+				}
+			}
+		}
+		if !sawLODRed {
+			t.Fatal("expected LOD 1 at minChunkY to preserve below-bottom RGB light")
+		}
+	})
+
+	t.Run("NaN Inf negative SkirtDepth guarded", func(t *testing.T) {
+		reg := voxel.NewRegistry()
+		stone := reg.MustRegister(voxel.BlockDef{Name: "stone"})
+		w, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: 8, Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.FillBox(voxel.BlockCoord{X: 0, Y: 0, Z: 0}, voxel.BlockCoord{X: 7, Y: 3, Z: 7}, stone)
+
+		wantDefault := w.MeshChunk(voxel.ChunkCoord{}, voxel.MeshOptions{LODLevel: 1})
+		for _, badDepth := range []float32{
+			float32(math.NaN()),
+			float32(math.Inf(1)),
+			float32(math.Inf(-1)),
+			-2.5,
+		} {
+			cm := w.MeshChunk(voxel.ChunkCoord{}, voxel.MeshOptions{LODLevel: 1, SkirtDepth: badDepth})
+			assertValidCCWMesh(t, cm)
+			if cm.QuadCount != wantDefault.QuadCount {
+				t.Fatalf("SkirtDepth=%v QuadCount=%d, want default %d", badDepth, cm.QuadCount, wantDefault.QuadCount)
+			}
+		}
+	})
+
+	t.Run("LOD sealed cave has no sky=15 leak across chunk edges and corners", func(t *testing.T) {
+		reg := voxel.NewRegistry()
+		stone := reg.MustRegister(voxel.BlockDef{Name: "stone"})
+		w, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: 8, Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Build a 16x16x16 solid cube across 2x2x2 chunks (0..1, 0..1, 0..1) and hollow an
+		// interior sealed cave from (2,2,2) to (13,13,13) spanning all 8 chunks' shared edges/corner.
+		w.FillBox(voxel.BlockCoord{X: 0, Y: 0, Z: 0}, voxel.BlockCoord{X: 15, Y: 15, Z: 15}, stone)
+		w.FillBox(voxel.BlockCoord{X: 2, Y: 2, Z: 2}, voxel.BlockCoord{X: 13, Y: 13, Z: 13}, voxel.Air)
+
+		opts := voxel.MeshOptions{
+			LODLevel:         1,
+			Lighting:         true,
+			SmoothLighting:   true,
+			AmbientOcclusion: true,
+			DisableSkirts:    true,
+			WorldSpace:       true,
+		}
+		cm := w.MeshChunk(voxel.ChunkCoord{X: 0, Y: 0, Z: 0}, opts)
+		assertValidCCWMesh(t, cm)
+		for i, p := range cm.Mesh.Positions {
+			// Any vertex strictly inside the cave interior [2..14]^3 (e.g. floor at y=2 facing +Y) must have SkyLight == 0.
+			if p.X >= 2 && p.X <= 8 && p.Y >= 2 && p.Y <= 8 && p.Z >= 2 && p.Z <= 8 {
+				if cm.Mesh.Normals[i] == (math3d.Vec3{Y: 1}) && cm.SkyLight[i] != 0 {
+					t.Fatalf("LOD 1 sealed cave leaked SkyLight=%d at %+v", cm.SkyLight[i], p)
+				}
+			}
+		}
+	})
+
+	t.Run("degenerate or bow-tie ShapeQuad rejected and tiny VoxelSize normal accurate", func(t *testing.T) {
+		reg := voxel.NewRegistry()
+		// Second triangle (0, 2, 3) degenerate (corner 3 == corner 0).
+		if _, err := reg.Register(voxel.BlockDef{
+			Name:  "degen_tri2",
+			Shape: voxel.ShapeCustom,
+			ShapeQuads: []voxel.ShapeQuad{{
+				Corners: [4]math3d.Vec3{
+					{X: 0, Y: 0, Z: 0},
+					{X: 1, Y: 0, Z: 0},
+					{X: 1, Y: 1, Z: 0},
+					{X: 0, Y: 0, Z: 0},
+				},
+			}},
+		}); !errors.Is(err, voxel.ErrInvalidBlock) {
+			t.Fatalf("degenerate tri2 err = %v, want ErrInvalidBlock", err)
+		}
+		// Bow-tie / self-intersecting quad where second triangle has opposite winding.
+		if _, err := reg.Register(voxel.BlockDef{
+			Name:  "bowtie_quad",
+			Shape: voxel.ShapeCustom,
+			ShapeQuads: []voxel.ShapeQuad{{
+				Corners: [4]math3d.Vec3{
+					{X: 0, Y: 0, Z: 0},
+					{X: 1, Y: 0, Z: 0},
+					{X: 0, Y: 1, Z: 0},
+					{X: 1, Y: 1, Z: 0},
+				},
+			}},
+		}); !errors.Is(err, voxel.ErrInvalidBlock) {
+			t.Fatalf("bow-tie quad err = %v, want ErrInvalidBlock", err)
+		}
+
+		// Tiny VoxelSize (1e-4) custom quad normal remains exact unit length.
+		qBlock := reg.MustRegister(voxel.BlockDef{
+			Name:  "banner",
+			Shape: voxel.ShapeCustom,
+			ShapeQuads: []voxel.ShapeQuad{{
+				Corners: [4]math3d.Vec3{
+					{X: 0, Y: 0, Z: 0.5},
+					{X: 1, Y: 0, Z: 0.5},
+					{X: 1, Y: 1, Z: 0.5},
+					{X: 0, Y: 1, Z: 0.5},
+				},
+			}},
+		})
+		wTiny, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: 4, VoxelSize: 1e-4, Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wTiny.SetBlock(voxel.BlockCoord{X: 1, Y: 1, Z: 1}, qBlock)
+		cm := wTiny.MeshChunk(voxel.ChunkCoord{}, voxel.MeshOptions{})
+		if err := cm.Mesh.Validate(); err != nil {
+			t.Fatalf("tiny VoxelSize custom quad Validate failed: %v", err)
+		}
+		for i, n := range cm.Mesh.Normals {
+			if !math3d.ApproxEqual(n.Len(), 1.0, 1e-5) {
+				t.Fatalf("tiny VoxelSize normal[%d]=%+v len=%v, want 1", i, n, n.Len())
+			}
+		}
+	})
+
+	t.Run("combined Emissive and EmissiveRGB consistency", func(t *testing.T) {
+		reg := voxel.NewRegistry()
+		lamp := reg.MustRegister(voxel.BlockDef{
+			Name:        "dim_green_lamp",
+			Transparent: true,
+			Emissive:    15,
+			EmissiveRGB: [3]uint8{0, 6, 0},
+		})
+		if got := reg.Emissive(lamp); got != 6 {
+			t.Fatalf("reg.Emissive(lamp) = %d, want 6 (max RGB channel)", got)
+		}
+		w, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: 4, Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pos := voxel.BlockCoord{X: 2, Y: 2, Z: 2}
+		w.SetBlock(pos, lamp)
+		if got := w.BlockLight(pos); got != 6 {
+			t.Fatalf("World.BlockLight(lamp) = %d, want 6", got)
+		}
+	})
+
+	t.Run("SetChunks boundary state-only change dirties external neighbor", func(t *testing.T) {
+		reg := voxel.NewRegistry()
+		slab := reg.MustRegister(voxel.BlockDef{Name: "slab", Shape: voxel.ShapeSlab})
+		w, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: 8, Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetBlockWithState(voxel.BlockCoord{X: 7, Y: 1, Z: 2}, slab, voxel.MakeBlockState(voxel.FacingNorth, voxel.HalfBottom, 0))
+		w.SetBlockWithState(voxel.BlockCoord{X: 8, Y: 1, Z: 2}, slab, voxel.MakeBlockState(voxel.FacingNorth, voxel.HalfBottom, 0))
+		w.RemeshDirty(voxel.MeshOptions{})
+		if w.DirtyCount() != 0 {
+			t.Fatalf("DirtyCount = %d, want 0", w.DirtyCount())
+		}
+
+		// Replace chunk (0,0,0) via SetChunks keeping the exact same BlockID (slab) at (7,1,2)
+		// but flipping its BlockState to HalfTop. Neighbor chunk (1,0,0) must be marked dirty!
+		vol := 8 * 8 * 8
+		blocks := make([]voxel.BlockID, vol)
+		states := make([]voxel.BlockState, vol)
+		idx := (1*8+2)*8 + 7
+		blocks[idx] = slab
+		states[idx] = voxel.MakeBlockState(voxel.FacingNorth, voxel.HalfTop, 0)
+		if err := w.SetChunks(voxel.ChunkData{Coord: voxel.ChunkCoord{X: 0}, Blocks: blocks, States: states}); err != nil {
+			t.Fatal(err)
+		}
+		if !w.IsDirty(voxel.ChunkCoord{X: 1}) {
+			t.Fatalf("neighbor chunk (1,0,0) not marked dirty after boundary state-only SetChunks; dirty=%v", w.DirtyChunks())
+		}
+	})
+
+	t.Run("emitFluid at ly==n-1 culls identically without AO or SmoothLighting", func(t *testing.T) {
+		reg := voxel.NewRegistry()
+		fluid := reg.MustRegister(voxel.BlockDef{Name: "water", Shape: voxel.ShapeFluid, Transparent: true, NonSolid: true})
+		w, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: 8, Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Fluid at top boundary of chunk (0,0,0): (7, 7, 2) full height (level 0).
+		// Adjacent fluid in chunk (1,0,0): (8, 7, 2) at level 4, WITH same fluid directly above
+		// in chunk (1,1,0): (8, 8, 2), making (8,7,2)'s effective height 1.0 so (7,7,2)'s +X face culls!
+		w.SetBlockWithState(voxel.BlockCoord{X: 7, Y: 7, Z: 2}, fluid, voxel.MakeBlockState(voxel.FacingNorth, voxel.HalfBottom, 0))
+		w.SetBlockWithState(voxel.BlockCoord{X: 8, Y: 7, Z: 2}, fluid, voxel.MakeBlockState(voxel.FacingNorth, voxel.HalfBottom, 4))
+		w.SetBlockWithState(voxel.BlockCoord{X: 8, Y: 8, Z: 2}, fluid, voxel.MakeBlockState(voxel.FacingNorth, voxel.HalfBottom, 0))
+
+		cmPlain := w.MeshChunk(voxel.ChunkCoord{X: 0}, voxel.MeshOptions{})
+		cmAO := w.MeshChunk(voxel.ChunkCoord{X: 0}, voxel.MeshOptions{AmbientOcclusion: true})
+		assertValidCCWMesh(t, cmPlain)
+		assertValidCCWMesh(t, cmAO)
+		if cmPlain.QuadCount != cmAO.QuadCount || cmPlain.QuadCount != 5 {
+			t.Fatalf("fluid culling at ly==n-1 mismatch: plain=%d ao=%d, want both 5", cmPlain.QuadCount, cmAO.QuadCount)
+		}
+	})
+
+	t.Run("skyMinChanged does not falsely dirty unaffected RGB-lit chunks", func(t *testing.T) {
+		reg := voxel.NewRegistry()
+		stone := reg.MustRegister(voxel.BlockDef{Name: "stone"})
+		redTorch := reg.MustRegister(voxel.BlockDef{Name: "red_torch", Transparent: true, NonSolid: true, EmissiveRGB: [3]uint8{14, 0, 0}})
+		w, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: 8, Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Place an RGB-lit chunk at (5, 0, 5) with a red torch under open sky (sky=15 everywhere).
+		w.SetBlock(voxel.BlockCoord{X: 5*8 + 4, Y: 2, Z: 5*8 + 4}, redTorch)
+		w.RemeshDirty(voxel.MeshOptions{Lighting: true})
+		if w.DirtyCount() != 0 {
+			t.Fatalf("DirtyCount = %d, want 0", w.DirtyCount())
+		}
+
+		// Trigger skyMinChanged far away at (0, -1, 0): sky light in (5, 0, 5) is unchanged,
+		// so (5, 0, 5) must NOT be falsely dirtied!
+		w.SetBlock(voxel.BlockCoord{X: 0, Y: -4, Z: 0}, stone)
+		if w.IsDirty(voxel.ChunkCoord{X: 5, Y: 0, Z: 5}) {
+			t.Fatalf("unaffected RGB chunk (5,0,5) was falsely dirtied on skyMinChanged; dirty=%v", w.DirtyChunks())
+		}
+	})
+
+	t.Run("YAML rejects empty emissiveRGB and short shape coordinate arrays", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			yaml      string
+			wantField string
+		}{
+			{
+				name:      "empty emissiveRGB",
+				yaml:      "version: 1\nchunkSize: 4\npalette:\n  - id: 1\n    name: bad\n    emissiveRGB: []\n",
+				wantField: "palette[0].emissiveRGB",
+			},
+			{
+				name:      "short shapeBox min",
+				yaml:      "version: 1\nchunkSize: 4\npalette:\n  - id: 1\n    name: bad\n    shape: custom\n    shapeBoxes:\n      - min: [0.1, 0.2]\n        max: [1, 1, 1]\n",
+				wantField: "palette[0].shapeBoxes[0].min",
+			},
+			{
+				name:      "short shapeBox max",
+				yaml:      "version: 1\nchunkSize: 4\npalette:\n  - id: 1\n    name: bad\n    shape: custom\n    shapeBoxes:\n      - min: [0, 0, 0]\n        max: [1, 1]\n",
+				wantField: "palette[0].shapeBoxes[0].max",
+			},
+			{
+				name:      "short shapeQuad corners count",
+				yaml:      "version: 1\nchunkSize: 4\npalette:\n  - id: 1\n    name: bad\n    shape: custom\n    shapeQuads:\n      - corners: [[0,0,0],[1,0,0],[1,1,0]]\n",
+				wantField: "palette[0].shapeQuads[0].corners",
+			},
+			{
+				name:      "short shapeQuad corner coords",
+				yaml:      "version: 1\nchunkSize: 4\npalette:\n  - id: 1\n    name: bad\n    shape: custom\n    shapeQuads:\n      - corners: [[0,0],[1,0,0],[1,1,0],[0,1,0]]\n",
+				wantField: "palette[0].shapeQuads[0].corners[0]",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := voxel.ParseWith([]byte(tc.yaml), "bad.voxel.yaml")
+				le, ok := loaderr.As(err)
+				if !ok || le.Field != tc.wantField {
+					t.Fatalf("err = %v, want *loaderr.Error with Field=%q", err, tc.wantField)
+				}
+			})
+		}
+	})
+
+	t.Run("palette edge cases zero chunk high IDs state reset and VoxelCollider", func(t *testing.T) {
+		// 1. Zero-value Chunk safety.
+		var z voxel.Chunk
+		if !z.Empty() || z.Get(0, 0, 0) != voxel.Air || z.GetState(0, 0, 0) != 0 ||
+			z.SkyLight(0, 0, 0) != 0 || z.BlockLight(0, 0, 0) != 0 ||
+			z.BlockLightRGB(0, 0, 0) != ([3]uint8{}) || z.Blocks() != nil ||
+			z.MemoryBytes() != 0 || z.PaletteLen() != 0 || z.BitsPerBlock() != 0 {
+			t.Fatal("zero-value Chunk accessor mismatch")
+		}
+		z.Compact()
+
+		// 2. Repeated same-ID SetBlock count stability + collapse to 0-bit.
+		reg := voxel.NewRegistry()
+		stone := reg.MustRegister(voxel.BlockDef{Name: "stone"})
+		slab := reg.MustRegister(voxel.BlockDef{Name: "slab", Shape: voxel.ShapeSlab})
+		flower := reg.MustRegister(voxel.BlockDef{Name: "flower", Shape: voxel.ShapeCross, Transparent: true, NonSolid: true})
+		w, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: 16, Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := voxel.BlockCoord{X: 1, Y: 1, Z: 1}
+		w.SetBlock(p, stone)
+		for range 10 {
+			if w.SetBlock(p, stone) {
+				t.Fatal("redundant same-ID SetBlock returned true")
+			}
+		}
+		w.SetBlock(p, voxel.Air)
+		if ch := w.Chunk(voxel.ChunkCoord{}); ch.BitsPerBlock() != 0 || ch.PaletteLen() != 1 {
+			t.Fatalf("after same-ID edits + clear: bits=%d palLen=%d, want (0, 1)", ch.BitsPerBlock(), ch.PaletteLen())
+		}
+
+		// 3. High BlockIDs (> 512 up to 65535) through 16-bit direct mode and Compact().
+		wHigh, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: 16})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 270 {
+			id := voxel.BlockID(65535 - i)
+			wHigh.SetBlock(voxel.BlockCoord{X: i & 15, Y: i >> 8, Z: (i >> 4) & 15}, id)
+		}
+		chHigh := wHigh.Chunk(voxel.ChunkCoord{})
+		if chHigh.BitsPerBlock() != 16 {
+			t.Fatalf("high IDs BitsPerBlock = %d, want 16", chHigh.BitsPerBlock())
+		}
+		if chHigh.Get(0, 0, 0) != 65535 || chHigh.Get(1, 0, 0) != 65534 {
+			t.Fatalf("high IDs mismatch: (0,0,0)=%d (1,0,0)=%d", chHigh.Get(0, 0, 0), chHigh.Get(1, 0, 0))
+		}
+		for i := 2; i < 270; i++ {
+			wHigh.SetBlock(voxel.BlockCoord{X: i & 15, Y: i >> 8, Z: (i >> 4) & 15}, voxel.Air)
+		}
+		chHigh.Compact()
+		if chHigh.BitsPerBlock() != 2 || chHigh.PaletteLen() != 3 {
+			t.Fatalf("compacted high IDs: bits=%d palLen=%d, want (2, 3)", chHigh.BitsPerBlock(), chHigh.PaletteLen())
+		}
+		if chHigh.Get(0, 0, 0) != 65535 || chHigh.Get(1, 0, 0) != 65534 || chHigh.Get(2, 0, 0) != voxel.Air {
+			t.Fatal("compacted high IDs values corrupted")
+		}
+
+		// 4. SetBlock changing block ID clears BlockState; SetBlock to Air clears BlockState.
+		w.SetBlockWithState(p, slab, voxel.MakeBlockState(voxel.FacingSouth, voxel.HalfTop, 0))
+		if w.GetState(p) == 0 {
+			t.Fatal("expected non-zero state on slab")
+		}
+		w.SetBlock(p, stone)
+		if w.GetState(p) != 0 {
+			t.Fatalf("SetBlock changing ID did not clear state: got %v", w.GetState(p))
+		}
+		w.SetBlockWithState(p, slab, voxel.MakeBlockState(voxel.FacingEast, voxel.HalfTop, 0))
+		w.SetBlock(p, voxel.Air)
+		if w.GetState(p) != 0 {
+			t.Fatalf("SetBlock to Air did not clear state: got %v", w.GetState(p))
+		}
+
+		// 5. VoxelCollider with palette storage + solid non-cube slab + non-solid foliage.
+		wCol, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: 64, Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wCol.SetBlockWithState(voxel.BlockCoord{X: 5, Y: 1, Z: 5}, slab, voxel.MakeBlockState(voxel.FacingNorth, voxel.HalfBottom, 0))
+		wCol.SetBlock(voxel.BlockCoord{X: 3, Y: 1, Z: 5}, flower)
+		vc := wCol.Collider()
+		if !wCol.IsSolid(voxel.BlockCoord{X: 5, Y: 1, Z: 5}) || wCol.IsSolid(voxel.BlockCoord{X: 3, Y: 1, Z: 5}) {
+			t.Fatal("IsSolid mismatch for solid slab vs non-solid flower")
+		}
+		rh, ok := vc.Raycast(physics3d.Ray{
+			Origin:  physics3d.Vec3{X: 0.5, Y: 1.5, Z: 5.5},
+			Dir:     physics3d.Vec3{X: 1},
+			MaxDist: 20,
+		})
+		if !ok || math.Abs(float64(rh.Point.X-5.0)) > 1e-4 {
+			t.Fatalf("VoxelCollider raycast through flower to slab failed: ok=%v hit=%+v", ok, rh)
+		}
+		probeFlower := physics3d.BoxShape(physics3d.Box{
+			Center:      physics3d.Vec3{X: 3.5, Y: 1.5, Z: 5.5},
+			HalfExtents: physics3d.Vec3{X: 0.3, Y: 0.3, Z: 0.3},
+		})
+		if c := vc.TestShape(probeFlower); c.Hit {
+			t.Fatalf("VoxelCollider hit non-solid flower: %+v", c)
+		}
+	})
 }

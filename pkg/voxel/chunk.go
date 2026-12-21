@@ -278,14 +278,14 @@ type solidWatcher struct {
 // sky and block light propagation, and provides raycasting, direct collision,
 // and YAML persistence.
 type World struct {
-	chunks       map[ChunkCoord]*Chunk
-	airLight     map[ChunkCoord]*airLightChunk
-	dirty        map[ChunkCoord]struct{}
-	chunkSize    int
-	shift        uint
-	mask         int
-	voxelSize    float32
-	registry     *Registry
+	chunks        map[ChunkCoord]*Chunk
+	airLight      map[ChunkCoord]*airLightChunk
+	dirty         map[ChunkCoord]struct{}
+	chunkSize     int
+	shift         uint
+	mask          int
+	voxelSize     float32
+	registry      *Registry
 	hasMinChunkY  bool
 	minChunkY     int
 	rgbChunkCount int

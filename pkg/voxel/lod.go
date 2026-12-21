@@ -1,6 +1,8 @@
 package voxel
 
 import (
+	"math"
+
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
@@ -399,11 +401,59 @@ func (m *Mesher) fillPaddedLOD(w *World, ch *Chunk, gn, step int, opts MeshOptio
 	}
 
 	if opts.Lighting {
-		m.fillPaddedLightNeighborsLOD(w, cc, gn, step)
+		m.fillPaddedLightNeighborsLOD(w, cc, gn, step, opts.SmoothLighting)
+	}
+
+	if !opts.AmbientOcclusion && !(opts.Lighting && opts.SmoothLighting) {
+		return
+	}
+
+	// Copy the 12 edge strips and 8 corners for seamless cross-chunk AO and smooth lighting.
+	for _, dx := range [2]int{-1, 1} {
+		px, nlx := padSide(dx, gn)
+		for _, dy := range [2]int{-1, 1} {
+			py, nly := padSide(dy, gn)
+			if nb := w.chunks[cc.Add(ChunkCoord{X: dx, Y: dy})]; nb != nil && nb.nonAir > 0 {
+				for gz := range gn {
+					m.setPad(px, py, gz+1, downsampleCell(nb, reg, nlx*step, nly*step, gz*step, step), reg)
+				}
+			}
+		}
+		for _, dz := range [2]int{-1, 1} {
+			pz, nlz := padSide(dz, gn)
+			if nb := w.chunks[cc.Add(ChunkCoord{X: dx, Z: dz})]; nb != nil && nb.nonAir > 0 {
+				for gy := range gn {
+					m.setPad(px, gy+1, pz, downsampleCell(nb, reg, nlx*step, gy*step, nlz*step, step), reg)
+				}
+			}
+		}
+	}
+	for _, dy := range [2]int{-1, 1} {
+		py, nly := padSide(dy, gn)
+		for _, dz := range [2]int{-1, 1} {
+			pz, nlz := padSide(dz, gn)
+			if nb := w.chunks[cc.Add(ChunkCoord{Y: dy, Z: dz})]; nb != nil && nb.nonAir > 0 {
+				for gx := range gn {
+					m.setPad(gx+1, py, pz, downsampleCell(nb, reg, gx*step, nly*step, nlz*step, step), reg)
+				}
+			}
+		}
+	}
+	for _, dx := range [2]int{-1, 1} {
+		px, nlx := padSide(dx, gn)
+		for _, dy := range [2]int{-1, 1} {
+			py, nly := padSide(dy, gn)
+			for _, dz := range [2]int{-1, 1} {
+				pz, nlz := padSide(dz, gn)
+				if nb := w.chunks[cc.Add(ChunkCoord{X: dx, Y: dy, Z: dz})]; nb != nil && nb.nonAir > 0 {
+					m.setPad(px, py, pz, downsampleCell(nb, reg, nlx*step, nly*step, nlz*step, step), reg)
+				}
+			}
+		}
 	}
 }
 
-func (m *Mesher) fillPaddedLightNeighborsLOD(w *World, cc ChunkCoord, gn, step int) {
+func (m *Mesher) fillPaddedLightNeighborsLOD(w *World, cc ChunkCoord, gn, step int, smooth bool) {
 	n := w.chunkSize
 	reg := w.registry
 	atBottom := w.hasMinChunkY && cc.Y == w.minChunkY
@@ -450,9 +500,10 @@ func (m *Mesher) fillPaddedLightNeighborsLOD(w *World, cc ChunkCoord, gn, step i
 				lb, rv := sampleNb(cc.Add(ChunkCoord{Y: -1}), gx*step, lastOff, gz*step)
 				put(gx+1, 0, gz+1, lb, rv)
 			} else {
-				// Clamp below world bottom to bottom layer sky light.
-				idx := m.padIdx(gx+1, 1, gz+1)
-				put(gx+1, 0, gz+1, packLight(unpackSky(m.paddedLight[idx]), 0), 0)
+				// Clamp sky light to bottom layer while preserving below-bottom scalar and RGB light.
+				belowLB, belowRV := sampleNb(cc.Add(ChunkCoord{Y: -1}), gx*step, lastOff, gz*step)
+				sky := unpackSky(m.paddedLight[m.padIdx(gx+1, 1, gz+1)])
+				put(gx+1, 0, gz+1, packLight(sky, unpackBlock(belowLB)), belowRV)
 			}
 			lb, rv := sampleNb(cc.Add(ChunkCoord{Y: 1}), gx*step, 0, gz*step)
 			put(gx+1, gn+1, gz+1, lb, rv)
@@ -464,6 +515,68 @@ func (m *Mesher) fillPaddedLightNeighborsLOD(w *World, cc ChunkCoord, gn, step i
 			put(gx+1, gy+1, 0, lb, rv)
 			lb, rv = sampleNb(cc.Add(ChunkCoord{Z: 1}), gx*step, gy*step, 0)
 			put(gx+1, gy+1, gn+1, lb, rv)
+		}
+	}
+
+	if !smooth {
+		return
+	}
+
+	// 12 edge strips and 8 corners for seamless cross-chunk smooth lighting and cave isolation.
+	for _, dx := range [2]int{-1, 1} {
+		px, nlx := padSide(dx, gn)
+		for _, dy := range [2]int{-1, 1} {
+			py, nly := padSide(dy, gn)
+			for gz := range gn {
+				if dy < 0 && atBottom {
+					belowLB, belowRV := sampleNb(cc.Add(ChunkCoord{X: dx, Y: -1}), nlx*step, lastOff, gz*step)
+					sky := unpackSky(m.paddedLight[m.padIdx(px, 1, gz+1)])
+					put(px, py, gz+1, packLight(sky, unpackBlock(belowLB)), belowRV)
+				} else {
+					lb, rv := sampleNb(cc.Add(ChunkCoord{X: dx, Y: dy}), nlx*step, nly*step, gz*step)
+					put(px, py, gz+1, lb, rv)
+				}
+			}
+		}
+		for _, dz := range [2]int{-1, 1} {
+			pz, nlz := padSide(dz, gn)
+			for gy := range gn {
+				lb, rv := sampleNb(cc.Add(ChunkCoord{X: dx, Z: dz}), nlx*step, gy*step, nlz*step)
+				put(px, gy+1, pz, lb, rv)
+			}
+		}
+	}
+	for _, dy := range [2]int{-1, 1} {
+		py, nly := padSide(dy, gn)
+		for _, dz := range [2]int{-1, 1} {
+			pz, nlz := padSide(dz, gn)
+			for gx := range gn {
+				if dy < 0 && atBottom {
+					belowLB, belowRV := sampleNb(cc.Add(ChunkCoord{Y: -1, Z: dz}), gx*step, lastOff, nlz*step)
+					sky := unpackSky(m.paddedLight[m.padIdx(gx+1, 1, pz)])
+					put(gx+1, py, pz, packLight(sky, unpackBlock(belowLB)), belowRV)
+				} else {
+					lb, rv := sampleNb(cc.Add(ChunkCoord{Y: dy, Z: dz}), gx*step, nly*step, nlz*step)
+					put(gx+1, py, pz, lb, rv)
+				}
+			}
+		}
+	}
+	for _, dx := range [2]int{-1, 1} {
+		px, nlx := padSide(dx, gn)
+		for _, dy := range [2]int{-1, 1} {
+			py, nly := padSide(dy, gn)
+			for _, dz := range [2]int{-1, 1} {
+				pz, nlz := padSide(dz, gn)
+				if dy < 0 && atBottom {
+					belowLB, belowRV := sampleNb(cc.Add(ChunkCoord{X: dx, Y: -1, Z: dz}), nlx*step, lastOff, nlz*step)
+					sky := unpackSky(m.paddedLight[m.padIdx(px, 1, pz)])
+					put(px, py, pz, packLight(sky, unpackBlock(belowLB)), belowRV)
+				} else {
+					lb, rv := sampleNb(cc.Add(ChunkCoord{X: dx, Y: dy, Z: dz}), nlx*step, nly*step, nlz*step)
+					put(px, py, pz, lb, rv)
+				}
+			}
 		}
 	}
 }
@@ -483,7 +596,7 @@ func (m *Mesher) emitLODSkirts(
 	if face != FacePosY && face != FaceNegY {
 		return
 	}
-	if skirtDepth <= 0 {
+	if !(skirtDepth > 0) || math.IsInf(float64(skirtDepth), 0) {
 		return
 	}
 

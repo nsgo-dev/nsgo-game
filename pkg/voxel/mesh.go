@@ -1,6 +1,7 @@
 package voxel
 
 import (
+	"math"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -297,7 +298,7 @@ func (m *Mesher) MeshChunk(w *World, cc ChunkCoord, opts MeshOptions) ChunkMesh 
 
 	emitSkirts := effLOD > 0 && !opts.DisableSkirts
 	skirtDepth := opts.SkirtDepth
-	if emitSkirts && skirtDepth <= 0 {
+	if emitSkirts && (math.IsNaN(float64(skirtDepth)) || math.IsInf(float64(skirtDepth), 0) || skirtDepth <= 0) {
 		skirtDepth = cellVS
 	}
 
@@ -544,7 +545,7 @@ func (m *Mesher) fillPadded(w *World, ch *Chunk, opts MeshOptions) {
 		m.fillPaddedLightNeighbors(w, cc, n, opts.SmoothLighting)
 	}
 
-	if !opts.AmbientOcclusion && !(opts.Lighting && opts.SmoothLighting) {
+	if !opts.AmbientOcclusion && !(opts.Lighting && opts.SmoothLighting) && !m.hasNonCube {
 		return
 	}
 
