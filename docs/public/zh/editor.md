@@ -799,7 +799,7 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
   - **像素吸附**（`SnapToPixel`、`SetSnapToPixel`、`CmdToggleSnapPixel`）：关闭网格吸附时将位置吸附到整点（1 单位步长）。
   - **旋转吸附**（`SnapRotation`、`SetSnapRotation`、`CmdToggleSnapRotation`）：将 2D 与 3D 旋转拖动吸附到 `RotationSnapDeg` 度对应的弧度倍数（`SetRotationSnapDeg`，默认 `15°`）。
   - **缩放吸附**（`SnapScale`、`SetSnapScale`、`CmdToggleSnapScale`）：将 2D 与 3D 缩放拖动吸附到 `ScaleSnapStep` 的倍数（`SetScaleSnapStep`，默认 `0.25`），并防止缩放塌缩为零。
-  - **顶点吸附**（`SnapVertex`、`SetSnapVertex`、`CmdToggleSnapVertex`、`alt+v`、`snap-vertex-toggle`）：在 3D 平移拖动（或按住 `V` 键发起的 3D 拖动，`SetVertexSnapHold`）时，将选中对象最近的网格顶点（无网格时回退为包围盒角点）吸附到屏幕空间最近的目标顶点。
+  - **顶点吸附**（`SnapVertex`、`SetSnapVertex`、`CmdToggleSnapVertex`、`alt+v`、`snap-vertex-toggle`）：在 3D 平移操纵杆拖拽时，沿当前激活的轴或平面将选中锚点对齐到屏幕空间最近的目标网格顶点（无网格时回退为包围盒角点）；拖拽时按住 `V` 键（`SetVertexSnapHold`）或调用 `BeginVertexSnapDrag3D` 会抓取选中对象最近的源顶点，直接吸附到目标顶点或表面。
   - **修饰键反转**：拖动或放置点击时按住 `Ctrl` 或 `Cmd` 可临时反转吸附——吸附开启时临时关闭以进行自由精调，吸附关闭时临时开启（`SetSnapInvert`）。
 - **可选 2D 网格叠加层**（`ShowGrid`、`SetShowGrid`、`CmdToggleShowGrid`）：即使在瓦片工具之外，也在可见 2D 画布上按当前吸附步长绘制细线网格，跟随 `View2D` 平移、缩放、旋转及当前图层的空间/视差；缩放到很小时会自动倍增绘制间距以免网格遮挡画面。
 - **多选对象整体移动吸附**：通过 `SelectObjects`、`ToggleSelectObject` 或在 2D `ToolSelect` 中按住 Shift 点击可选中多个对象（`SelectedIDs`）。拖动其中任一选中对象（或使用 Move 工具与 3D 平移操纵杆）时，主锚点按步长吸附，其余所有非子级选中对象按完全相同的已吸附位移同步平移，保持彼此相对偏移不变，并作为单个可撤销步骤提交（按 Escape 取消并全部恢复）。
@@ -865,7 +865,7 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
 - **多视口双分屏与四视图布局（`Viewport3DLayout`、`SetViewport3DLayout`、`CycleViewport3DLayout`、`view3d-layout`、`ctrl+alt+q`）**：在**单视图**（`Viewport3DLayoutSingle`）、**双视图分屏**（`Viewport3DLayoutSplit`：透视 + 顶视正交）和**四视图**（`Viewport3DLayoutQuad`：透视 + 顶视 / 前视 / 右视正交）间切换。每个窗格持有独立相机（`Viewport3DPaneCamera`、`OrbitViewport3DPane`、`PanViewport3DPane`、`ZoomViewport3DPane`），点击或拖拽即激活对应窗格（`ActiveViewport3DPane`、`SetActiveViewport3DPane`），所有窗格实时同步场景修改，并在切换布局或卸载时干净释放每个窗格的 GPU 渲染器资源。
 - **落地对齐与顶点/表面吸附**：
   - **落到地面**（`DropSelectedToGround3D(alignNormal)`、`end` / `shift+end`、`CmdDropToGround3D`、`CmdDropToGroundAlign3D`）：从每个顶层选中 3D 对象向下发射射线检测可见场景网格、地形高度图或 `PlaceHeight3D` 地平面（自动排除选中对象及其后代），将对象底部边界精准贴合到命中表面，可选按表面法线对齐 `+Y` 轴，并作为单个可撤销 `History` 步骤提交。
-  - **顶点吸附**（`BeginVertexSnapDrag3D`、`UpdateVertexSnapDrag3D`、`EndVertexSnapDrag3D`、`CancelVertexSnapDrag3D`、`ObjectWorldVertices3D`）：拖拽时按住 `V` 键（`SetVertexSnapHold`）或开启顶点吸附（`SetSnapVertex`、`alt+v`），将拖拽选中对象最近的源顶点吸附到最近的目标网格顶点（无网格对象自动回退为世界空间包围盒 8 个角点），松手后提交为单个可撤销步骤。
+  - **顶点吸附**（`BeginVertexSnapDrag3D`、`UpdateVertexSnapDrag3D`、`EndVertexSnapDrag3D`、`CancelVertexSnapDrag3D`、`ObjectWorldVertices3D`）：拖拽时按住 `V` 键（`SetVertexSnapHold`）会抓取选中对象最近的源网格顶点（无网格对象自动回退为世界空间包围盒 8 个角点）并吸附到最近的目标顶点或表面，松手后提交为单个可撤销步骤；开启顶点吸附（`SetSnapVertex`、`alt+v`）则会在 3D 平移操纵杆拖拽时沿激活轴/平面将选中锚点对齐到屏幕空间最近的目标顶点。
 - **多对象枢轴模式（`GizmoPivot3D`、`SetGizmoPivot3D`、`CycleGizmoPivot3D`、`view3d-pivot`、`alt+.`）**：在**中位点**（`GizmoPivotMedian`，组合包围盒中心，默认）、**各自原点**（`GizmoPivotIndividual`，多选旋转与缩放时每个对象绕自身原点原地变换）和**活动元素**（`GizmoPivotActive`，操纵杆与枢轴定位在主选中对象原点）之间切换。
 - **持久化 3D 相机书签（`SaveCameraBookmark3D`、`RecallCameraBookmark3D`、`ClearCameraBookmark3D`、`CameraBookmark3D`、`CameraBookmarks3D`、`view3d-bookmarks`）**：每个场景支持最多 9 个相机书签槽位（`ctrl+shift+1..9` 保存、`alt+shift+1..9` 恢复，亦可从左上角书签菜单管理），经严格校验后持久化保存于 `.game/editor.yaml`（`ViewStateFile`）并支持无损 YAML 往返。
 

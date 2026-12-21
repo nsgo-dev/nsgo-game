@@ -34,7 +34,7 @@ Extend `pkg/editor` cleanly in `pkg/editor/viewport3d_ergonomics.go` alongside t
 - **Persisted 3D camera bookmarks (`1..9`)**:
   - `SaveCameraBookmark3D`, `RecallCameraBookmark3D`, `ClearCameraBookmark3D`, `CameraBookmark3D`, and `CameraBookmarks3D` store up to 9 `OrbitCamera3D` snapshots per scene tab (`tabs.go`) and persist them under optional `bookmarks` in `.game/editor.yaml` (`ViewStateFile`, schema version 1, backwards-compatible when omitted).
   - `parseViewState` refuses out-of-range (`< 1` or `> 9`), duplicate, or non-finite bookmark entries; `encodeViewState` sorts slots ascending for deterministic YAML output.
-  - Because `1`, `ctrl+1`, `3`, `ctrl+3`, `7`, `ctrl+7`, `5`, `0` are already bound to axis/ortho/camera commands in `ScopeViewport3D`, bookmarks bind `ctrl+shift+1..9` (save) and `alt+shift+1..9` (recall) in `ScopeViewport3D` alongside the compact `view3d-bookmarks` HUD menu and `View > 3D Camera Bookmarks` menu bar entries.
+  - Because `1`, `ctrl+1`, `3`, `ctrl+3`, `7`, `ctrl+7`, `5`, `0` are already bound to axis/ortho/camera commands in `ScopeViewport3D`, bookmarks bind `ctrl+shift+1..9` (save) and `alt+shift+1..9` (recall) in `ScopeViewport3D` alongside the compact `view3d-bookmarks` HUD menu and Command Palette entries.
 
 ## Alternatives considered
 

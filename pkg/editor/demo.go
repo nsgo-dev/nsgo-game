@@ -325,6 +325,9 @@ func (e *Editor) OpenDemo() error {
 	e.inspectLayer = false
 	e.connPick = nil
 	e.marquee = marqueeState{}
+	e.cancelActive3DInteractions()
+	e.resetPanes3D()
+	e.cameraBookmarks3D = nil
 	e.hidden, e.locked, e.layerLocked = nil, nil, nil
 	e.ActiveLayer = "actors"
 	e.setSelectionQuiet([]string{"hero"}, "hero")

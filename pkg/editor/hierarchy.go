@@ -347,7 +347,7 @@ func (e *Editor) relocate(id string, to objectSlot, label string) error {
 	if err := sceneformat.Validate(candidate); err != nil {
 		return err
 	}
-	e.CancelGizmoDrag3D()
+	e.cancelActive3DInteractions()
 	e.CancelComponentGizmoDrag3D()
 	e.History.Execute(&relocateCmd{ed: e, id: id, label: label, from: from, to: to, before: before, after: after})
 	return nil
@@ -713,7 +713,7 @@ func (e *Editor) SetObjectID(oldID, newID string) error {
 			}
 		}
 	}
-	e.CancelGizmoDrag3D()
+	e.cancelActive3DInteractions()
 	e.CancelComponentGizmoDrag3D()
 	e.History.Execute(cmd)
 	return nil

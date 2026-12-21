@@ -300,7 +300,7 @@ func (e *Editor) startPlaySession(cx *core.Scope, playback *replay.Recording, st
 	e.assetDrawer.previewPlaying = false
 	e.stopAssetAudioPreview()
 	e.ClearPluginHover2D()
-	e.CancelGizmoDrag3D()
+	e.cancelActive3DInteractions()
 	e.CancelComponentGizmoDrag3D()
 	e.CancelPluginDrag3D()
 	e.ClearPluginHover3D()

@@ -2332,7 +2332,32 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 											}, viewport3DOverlay(cx, ed, rev)...),
 										})
 									}
-									return viewport3DMultiPaneView(cx, ed, rev, tileAnimRev, agentPulseRev, overlayAnimRev, layout, shiftHeld, modHeld, altHeld, vHeld, snapInvertHeld)
+									return viewport3DMultiPaneView(cx, ed, rev, tileAnimRev, agentPulseRev, overlayAnimRev, layout, multiPane3DCallbacks{
+										shiftHeld:      shiftHeld,
+										modHeld:        modHeld,
+										altHeld:        altHeld,
+										spaceHeld:      spaceHeld,
+										vHeld:          vHeld,
+										snapInvertHeld: snapInvertHeld,
+										in3DGridMap:    in3DGridMap,
+										onPointer: func(_ int, pos core.Point) {
+											lastPointer, lastPointerMode, hasPointer = pos, ViewMode3D, true
+										},
+										onRightMove: func(moved bool) {
+											g3.rightDollyMoved = moved
+										},
+										onContextMenu: func(x, y float32) bool {
+											hasPointer = false
+											return openViewportContextMenu(x, y)
+										},
+										onMouseLeave: func() {
+											hasPointer = false
+											ed.ClearViewportPointer()
+											ed.ClearGridMapHover()
+											ed.ClearPluginHover3D()
+											ed.ClearTerrainHover()
+										},
+									})
 								})
 							},
 							Else: func(cx *core.Scope) core.Node {

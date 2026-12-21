@@ -1429,7 +1429,7 @@ func (e *Editor) UpdateGizmoDrag3D(sx, sy float32) {
 	next := st.startTransform
 	switch st.mode {
 	case Gizmo3DTranslate:
-		worldDelta, displayDelta, ok := e.computeTranslateDelta3D(st, st.startPos, r0, r1)
+		worldDelta, displayDelta, ok := e.computeTranslateDelta3D(st, st.startPos, r0, r1, sx, sy)
 		if !ok {
 			return
 		}
@@ -1640,7 +1640,7 @@ func (e *Editor) updateMultiGizmoDrag3D(sx, sy float32) {
 				break
 			}
 		}
-		worldDelta, displayDelta, ok := e.computeTranslateDelta3D(st, anchorPos, r0, r1)
+		worldDelta, displayDelta, ok := e.computeTranslateDelta3D(st, anchorPos, r0, r1, sx, sy)
 		if !ok {
 			return
 		}
@@ -2202,7 +2202,7 @@ func (e *Editor) UpdateViewport3DDrag(sx, sy float32) {
 		e.UpdateVertexSnapDrag3D(sx, sy)
 	case drag3DMarquee:
 		mode := MarqueeEnclose
-		if sx < e.marquee3D.startX {
+		if e.marquee3D.altTouch || sx < e.marquee3D.startX {
 			mode = MarqueeTouch
 		}
 		e.UpdateMarquee3D(sx, sy, mode)
@@ -3316,7 +3316,7 @@ func clampMinScale3D(v float64) float64 {
 	return v
 }
 
-func (e *Editor) computeTranslateDelta3D(st *drag3DState, anchorPos [3]float64, r0, r1 math3d.Ray) (worldDelta, displayDelta [3]float64, ok bool) {
+func (e *Editor) computeTranslateDelta3D(st *drag3DState, anchorPos [3]float64, r0, r1 math3d.Ray, sx, sy float32) (worldDelta, displayDelta [3]float64, ok bool) {
 	o0 := vec3To64(r0.Origin)
 	d0 := normalize64(vec3To64(r0.Dir))
 	o1 := vec3To64(r1.Origin)
@@ -3371,7 +3371,7 @@ func (e *Editor) computeTranslateDelta3D(st *drag3DState, anchorPos [3]float64, 
 		for _, id := range e.selectedIDs {
 			exclude[id] = true
 		}
-		if targetPt, isSurface, hit := e.nearestTargetSnap3D(exclude, st.lastSX, st.lastSY, st.vpW, st.vpH); hit && !isSurface {
+		if targetPt, isSurface, hit := e.nearestTargetSnap3D(exclude, sx, sy, st.vpW, st.vpH); hit && !isSurface {
 			rawDelta := sub64(targetPt, anchorPos)
 			localSnap := st.orient.conj().rotate(rawDelta)
 			active := gizmoActiveComponents3D(st.axis)

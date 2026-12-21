@@ -265,7 +265,7 @@ func (e *Editor) cancelActiveObjectDrags() {
 	e.CancelCameraDrag()
 	e.CancelCameraBoundsDrag()
 	e.CancelRoomDrag()
-	e.CancelGizmoDrag3D()
+	e.cancelActive3DInteractions()
 }
 
 func (e *Editor) writeClipboard(text string) {

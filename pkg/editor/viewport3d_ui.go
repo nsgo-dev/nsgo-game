@@ -48,6 +48,15 @@ type viewport3DGestures struct {
 	snapInvert    func() bool
 	modHeld       func() bool
 	vHeld         func() bool
+	usePane       bool
+	pane          int
+}
+
+func (g *viewport3DGestures) size(ed *Editor) (float32, float32) {
+	if g.usePane {
+		return ed.viewport3DPaneSize(g.pane)
+	}
+	return ed.CanvasSize()
 }
 
 // mouseEventModifiers combines the modifiers carried on a mouse button event with live held keys from cx.
@@ -88,7 +97,7 @@ func (g *viewport3DGestures) wheel(ed *Editor, ev core.WheelEvent) {
 	}
 	if ev.Touchpad {
 		if !ev.Modifiers.Control && !ev.Modifiers.Platform {
-			_, ch := ed.CanvasSize()
+			_, ch := g.size(ed)
 			ed.PanView3D(float32(ev.Delta.X), float32(ev.Delta.Y), ch)
 			return
 		}
@@ -99,7 +108,7 @@ func (g *viewport3DGestures) wheel(ed *Editor, ev core.WheelEvent) {
 	case Navigation3DActionDolly:
 		ed.HandleViewport3DWheel(float32(ev.Delta.Y))
 	case Navigation3DActionPan:
-		_, ch := ed.CanvasSize()
+		_, ch := g.size(ed)
 		ed.PanView3D(float32(ev.Delta.X), float32(ev.Delta.Y), ch)
 	}
 }
@@ -137,7 +146,7 @@ func (g *viewport3DGestures) mouseDown(cx *core.Scope, ed *Editor, frame *core.R
 		action := ed.Navigation3D().Resolve(Navigation3DInputMiddleDrag, mods)
 		switch action {
 		case Navigation3DActionOrbit, Navigation3DActionPan, Navigation3DActionDolly:
-			cw, ch := ed.CanvasSize()
+			cw, ch := g.size(ed)
 			if ed.beginViewport3DDragAction(float32(ev.Position.X), float32(ev.Position.Y), cw, ch, action, false) {
 				g.middle, g.middleLast = true, ev.Position
 			}
@@ -165,7 +174,7 @@ func (g *viewport3DGestures) mouseDown(cx *core.Scope, ed *Editor, frame *core.R
 			if ed.PickingConnectionTarget() {
 				return
 			}
-			cw, ch := ed.CanvasSize()
+			cw, ch := g.size(ed)
 			if ed.beginViewport3DDragAction(float32(ev.Position.X), float32(ev.Position.Y), cw, ch, action, false) {
 				g.rightDolly, g.rightLast = true, ev.Position
 			}
@@ -327,7 +336,7 @@ func (g *viewport3DGestures) touch(ed *Editor, ev core.TouchEvent) {
 		Y: (ev.Touches[0].Position.Y + ev.Touches[1].Position.Y) / 2,
 	}
 	if g.touchPan {
-		_, ch := ed.CanvasSize()
+		_, ch := g.size(ed)
 		ed.PanView3D(float32(c.X-g.touchLast.X), float32(c.Y-g.touchLast.Y), ch)
 	}
 	g.touchPan = true
@@ -339,7 +348,7 @@ func (g *viewport3DGestures) touch(ed *Editor, ev core.TouchEvent) {
 // 3D plugin tool, light/camera handle, or gizmo handle drags that target; otherwise it runs the
 // resolved camera action (or does nothing for Navigation3DActionNone).
 func (g *viewport3DGestures) pan(ed *Editor, ev core.PanEvent, shiftHeld, altHeld func() bool) {
-	cw, ch := ed.CanvasSize()
+	cw, ch := g.size(ed)
 	switch ev.Phase {
 	case core.GestureBegan:
 		g.lastPan = ev.Translation
@@ -382,8 +391,18 @@ func (g *viewport3DGestures) pan(ed *Editor, ev core.PanEvent, shiftHeld, altHel
 		}
 		if g.began && g.hasPress {
 			invert := g.snapInvert != nil && g.snapInvert()
+			curX := float32(g.pressPos.X) + float32(ev.Translation.X)
+			curY := float32(g.pressPos.Y) + float32(ev.Translation.Y)
 			ed.withSnapInvert(invert, func() {
-				ed.UpdateViewport3DDrag(float32(g.pressPos.X)+float32(ev.Translation.X), float32(g.pressPos.Y)+float32(ev.Translation.Y))
+				if ed.drag3D.kind == drag3DMarquee {
+					mode := MarqueeEnclose
+					if ed.marquee3D.altTouch || (altHeld != nil && altHeld()) || curX < ed.marquee3D.startX {
+						mode = MarqueeTouch
+					}
+					ed.UpdateMarquee3D(curX, curY, mode)
+					return
+				}
+				ed.UpdateViewport3DDrag(curX, curY)
 			})
 			return
 		}
@@ -1715,6 +1734,20 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 	}
 }
 
+type multiPane3DCallbacks struct {
+	shiftHeld      func() bool
+	modHeld        func() bool
+	altHeld        func() bool
+	spaceHeld      func() bool
+	vHeld          func() bool
+	snapInvertHeld func() bool
+	in3DGridMap    func() bool
+	onPointer      func(pane int, pos core.Point)
+	onRightMove    func(moved bool)
+	onContextMenu  func(x, y float32) bool
+	onMouseLeave   func()
+}
+
 // viewport3DMultiPaneView renders a 2-pane (Split) or 4-pane (Quad) 3D viewport grid where each
 // pane owns its own GPU view, overlay canvas, independent camera, and gesture controller, sharing
 // the live 3D scene build so edits in any pane synchronize across all panes immediately.
@@ -1723,38 +1756,45 @@ func viewport3DMultiPaneView(
 	ed *Editor,
 	rev, tileAnimRev, agentPulseRev, overlayAnimRev *core.Signal[uint64],
 	layout Viewport3DLayout,
-	shiftHeld, modHeld, altHeld, vHeld, snapInvertHeld func() bool,
+	cb multiPane3DCallbacks,
 ) core.Node {
 	p := ed.Palette(cx)
 	makePane := func(paneIdx int) core.Node {
 		var pg viewport3DGestures
 		var paneRef core.Ref
+		var strokeTookPress bool
 		pg.scope = cx
-		pg.snapInvert = snapInvertHeld
-		pg.modHeld = modHeld
-		pg.vHeld = vHeld
+		pg.snapInvert = cb.snapInvertHeld
+		pg.modHeld = cb.modHeld
+		pg.vHeld = cb.vHeld
+		pg.usePane = true
+		pg.pane = paneIdx
 		gpuTestID := "editor-viewport-3d"
 		if paneIdx > 0 {
 			gpuTestID = fmt.Sprintf("editor-viewport-3d-pane-%d", paneIdx)
 		}
 		paneCanvas := core.Canvas{
 			TestID: fmt.Sprintf("editor-viewport-pane-%d", paneIdx),
-			Label:  fmt.Sprintf("3D Viewport Pane %d", paneIdx+1),
+			Label:  ed.T("viewport3d.paneLabel", l10n.Param("index", paneIdx+1)),
 			Style:  core.Style{FlexGrow: 1},
 			OnLayout: func(b core.Bounds) {
 				ed.setViewport3DPaneSize(paneIdx, float32(b.Size.Width), float32(b.Size.Height))
 			},
 			OnPress: func(ev core.PressEvent) {
+				if strokeTookPress {
+					strokeTookPress = false
+					return
+				}
 				if pg.suppressPress {
 					pg.suppressPress = false
 					return
 				}
 				ed.SetActiveViewport3DPane(paneIdx)
 				pw, ph := ed.viewport3DPaneSize(paneIdx)
-				shift := ev.Modifiers.Shift || shiftHeld()
-				mod := ev.Modifiers.Platform || ev.Modifiers.Control || modHeld()
-				alt := ev.Modifiers.Alt || altHeld()
-				ed.withSnapInvert(ev.Modifiers.Control || ev.Modifiers.Platform || snapInvertHeld(), func() {
+				shift := ev.Modifiers.Shift || cb.shiftHeld()
+				mod := ev.Modifiers.Platform || ev.Modifiers.Control || cb.modHeld()
+				alt := ev.Modifiers.Alt || cb.altHeld()
+				ed.withSnapInvert(ev.Modifiers.Control || ev.Modifiers.Platform || cb.snapInvertHeld(), func() {
 					ed.HandleViewport3DPressWithModifiers(float32(ev.Position.X), float32(ev.Position.Y), pw, ph, shift, mod, alt)
 				})
 			},
@@ -1766,6 +1806,31 @@ func viewport3DMultiPaneView(
 				ed.DrawViewport3DPane(paneIdx, d, size)
 			},
 		}
+		labelStyle := core.Style{
+			Position:     core.Absolute,
+			Padding:      core.Symmetric(2, 6),
+			CornerRadius: 5,
+			Background:   p.PillBg,
+			BorderWidth:  1,
+			BorderColor:  p.LineRaised,
+		}
+		// Place pane labels clear of view3d-bar (top-left), the orientation widget (top-right),
+		// and view3d-bottom-bar (bottom-center): in Quad view hug the horizontal center divider
+		// (top row at bottom, bottom row at top); in Split view sit above the bottom bar.
+		if layout == Viewport3DLayoutQuad {
+			if paneIdx < 2 {
+				labelStyle.Bottom = core.Pt(8)
+			} else {
+				labelStyle.Top = core.Pt(8)
+			}
+		} else {
+			labelStyle.Bottom = core.Pt(60)
+		}
+		if paneIdx%2 == 1 {
+			labelStyle.Right = core.Pt(8)
+		} else {
+			labelStyle.Left = core.Pt(8)
+		}
 		paneOverlay := core.View{
 			Style: core.Style{FlexGrow: 1},
 			Children: []core.Node{
@@ -1773,21 +1838,16 @@ func viewport3DMultiPaneView(
 				core.View{
 					TestID:        fmt.Sprintf("view3d-pane-%d-label", paneIdx),
 					PointerEvents: core.PointerEventsNone,
-					Style: core.Style{
-						Position:     core.Absolute,
-						Left:         core.Pt(8),
-						Bottom:       core.Pt(8),
-						Padding:      core.Symmetric(2, 6),
-						CornerRadius: 5,
-						Background:   p.PillBg,
-						BorderWidth:  1,
-						BorderColor:  p.LineRaised,
-					},
+					Style:         labelStyle,
 					Children: []core.Node{
 						core.Text{
 							ContentFunc: func() string {
 								_ = rev.Get()
-								return ed.Viewport3DPaneViewName(paneIdx)
+								var name string
+								ed.withPaneCamera3D(paneIdx, func() {
+									name = localizedViewName3D(ed)
+								})
+								return name
 							},
 							StyleFunc: func() core.Style {
 								_ = rev.Get()
@@ -1806,9 +1866,123 @@ func viewport3DMultiPaneView(
 				},
 			},
 		}
+		// Place interactive pointer/gesture handlers on the inner content view inside the 1.5 pt
+		// border so pointer coordinates align 1:1 with the rendered canvas pixels.
+		paneInteractive := core.View{
+			Ref:   &paneRef,
+			Style: core.Style{FlexGrow: 1},
+			OnWheel: func(ev core.WheelEvent) {
+				ed.SetActiveViewport3DPane(paneIdx)
+				pg.wheel(ed, ev)
+			},
+			OnPinch: func(ev core.GestureEvent) {
+				ed.SetActiveViewport3DPane(paneIdx)
+				pg.pinch(ed, ev)
+			},
+			OnPointerDelta: func(dx, dy float64) {
+				pg.pointerDelta(ed, dx, dy)
+			},
+			OnMouseDown: func(ev core.MouseButtonEvent) {
+				if !isFiniteFloat32(float32(ev.Position.X)) || !isFiniteFloat32(float32(ev.Position.Y)) {
+					return
+				}
+				ed.SetActiveViewport3DPane(paneIdx)
+				if cb.onPointer != nil {
+					cb.onPointer(paneIdx, ev.Position)
+				}
+				if cb.onRightMove != nil {
+					cb.onRightMove(false)
+				}
+				if ev.Button == core.MouseButtonLeft && ev.Modifiers.Control && !cb.spaceHeld() && !ed.PickingConnectionTarget() {
+					if cb.onContextMenu != nil && cb.onContextMenu(float32(ev.Position.X), float32(ev.Position.Y)) {
+						pg.suppressPress = true
+						return
+					}
+				}
+				if cb.in3DGridMap() && ev.Button == core.MouseButtonLeft && !cb.spaceHeld() {
+					strokeTookPress = false
+					pw, ph := ed.viewport3DPaneSize(paneIdx)
+					x, y := float32(ev.Position.X), float32(ev.Position.Y)
+					tool := ed.GridMapTool()
+					if ev.Modifiers.Alt || cb.altHeld() {
+						tool = GridMapToolPick
+					}
+					ed.BeginGridMapStroke(tool, x, y, pw, ph)
+					return
+				}
+				pg.mouseDown(cx, ed, &paneRef, ev)
+			},
+			OnMouseMove: func(ev core.MouseEvent) {
+				if cb.onPointer != nil {
+					cb.onPointer(paneIdx, ev.Position)
+				}
+				pw, ph := ed.viewport3DPaneSize(paneIdx)
+				x, y := float32(ev.Position.X), float32(ev.Position.Y)
+				ed.SetViewportPointer3D(x, y)
+				if cb.in3DGridMap() {
+					ed.withPaneCamera3D(paneIdx, func() {
+						ed.SetGridMapHover(x, y, pw, ph, ev.Modifiers.Alt)
+					})
+				}
+				if _, ok := ed.GridMapStrokeActive(); ok {
+					if ev.PressedButton == core.MouseButtonNone {
+						ed.ContinueGridMapStroke(x, y)
+						ed.EndGridMapStroke()
+					} else {
+						ed.ContinueGridMapStroke(x, y)
+					}
+					return
+				}
+				if ed.TerrainOpen() {
+					ed.withPaneCamera3D(paneIdx, func() {
+						ed.SetTerrainHoverAt(x, y, pw, ph)
+					})
+				}
+				ed.withPaneCamera3D(paneIdx, func() {
+					ed.SetPluginHover3D(x, y, pw, ph)
+				})
+				pg.mouseMove(ed, ev)
+				if pg.rightDollyMoved && cb.onRightMove != nil {
+					cb.onRightMove(true)
+				}
+			},
+			OnMouseUp: func(ev core.MouseButtonEvent) {
+				pg.mouseUp(ed, ev)
+				if _, ok := ed.GridMapStrokeActive(); ok {
+					ed.ContinueGridMapStroke(float32(ev.Position.X), float32(ev.Position.Y))
+					ed.EndGridMapStroke()
+					strokeTookPress = ev.Button == core.MouseButtonLeft
+				}
+			},
+			OnMouseLeave: func(core.MouseEvent) {
+				if cb.onMouseLeave != nil {
+					cb.onMouseLeave()
+				}
+			},
+			OnTouch: func(ev core.TouchEvent) {
+				if ev.Phase == core.TouchStart {
+					ed.SetActiveViewport3DPane(paneIdx)
+				}
+				pg.touch(ed, ev)
+			},
+			OnPan: func(ev core.PanEvent) {
+				if _, active := ed.GridMapStrokeActive(); active {
+					return
+				}
+				if cb.in3DGridMap() && !cb.spaceHeld() {
+					return
+				}
+				if ev.Phase == core.GestureBegan {
+					ed.SetActiveViewport3DPane(paneIdx)
+				}
+				pg.pan(ed, ev, cb.shiftHeld, cb.altHeld)
+			},
+			Children: []core.Node{
+				viewport3DPaneGPUView(cx, ed, paneIdx, gpuTestID, paneOverlay),
+			},
+		}
 		return core.View{
 			TestID: fmt.Sprintf("view3d-pane-%d", paneIdx),
-			Ref:    &paneRef,
 			StyleFunc: func() core.Style {
 				_ = rev.Get()
 				borderCol := p.LineRaised
@@ -1824,42 +1998,7 @@ func viewport3DMultiPaneView(
 					Overflow:    core.Hidden,
 				}
 			},
-			OnWheel: func(ev core.WheelEvent) {
-				ed.SetActiveViewport3DPane(paneIdx)
-				pg.wheel(ed, ev)
-			},
-			OnPinch: func(ev core.GestureEvent) {
-				ed.SetActiveViewport3DPane(paneIdx)
-				pg.pinch(ed, ev)
-			},
-			OnPointerDelta: func(dx, dy float64) {
-				pg.pointerDelta(ed, dx, dy)
-			},
-			OnMouseDown: func(ev core.MouseButtonEvent) {
-				ed.SetActiveViewport3DPane(paneIdx)
-				pg.mouseDown(cx, ed, &paneRef, ev)
-			},
-			OnMouseMove: func(ev core.MouseEvent) {
-				pg.mouseMove(ed, ev)
-			},
-			OnMouseUp: func(ev core.MouseButtonEvent) {
-				pg.mouseUp(ed, ev)
-			},
-			OnTouch: func(ev core.TouchEvent) {
-				if ev.Phase == core.TouchStart {
-					ed.SetActiveViewport3DPane(paneIdx)
-				}
-				pg.touch(ed, ev)
-			},
-			OnPan: func(ev core.PanEvent) {
-				if ev.Phase == core.GestureBegan {
-					ed.SetActiveViewport3DPane(paneIdx)
-				}
-				pg.pan(ed, ev, shiftHeld, altHeld)
-			},
-			Children: []core.Node{
-				viewport3DPaneGPUView(cx, ed, paneIdx, gpuTestID, paneOverlay),
-			},
+			Children: []core.Node{paneInteractive},
 		}
 	}
 

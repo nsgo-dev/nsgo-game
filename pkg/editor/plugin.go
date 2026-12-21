@@ -1282,7 +1282,7 @@ func (e *Editor) SetPluginTool(plugin, id string) error {
 	e.CancelShapeDrag2D()
 	e.CancelPluginDrag2D()
 	e.ClearPluginHover2D()
-	e.CancelGizmoDrag3D()
+	e.cancelActive3DInteractions()
 	e.CancelComponentGizmoDrag3D()
 	e.CancelPluginDrag3D()
 	e.ClearPluginHover3D()

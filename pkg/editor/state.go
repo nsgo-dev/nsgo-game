@@ -1571,9 +1571,7 @@ func (e *Editor) SetViewMode(mode ViewMode) {
 		e.resetViewport3DAgentPrompt(false)
 	}
 	e.endTerrainStrokeForChange()
-	e.CancelGizmoDrag3D()
-	e.CancelVertexSnapDrag3D()
-	e.CancelMarquee3D()
+	e.cancelActive3DInteractions()
 	e.CancelComponentGizmoDrag3D()
 	e.CancelPluginDrag3D()
 	e.ClearPluginHover3D()
@@ -1633,9 +1631,7 @@ func (e *Editor) SetGizmoMode3D(mode GizmoMode3D) {
 		return
 	}
 	e.endGridMapStrokeForChange()
-	e.CancelGizmoDrag3D()
-	e.CancelVertexSnapDrag3D()
-	e.CancelMarquee3D()
+	e.cancelActive3DInteractions()
 	e.CancelComponentGizmoDrag3D()
 	e.CancelPluginDrag3D()
 	e.gridMap.tool = GridMapToolNone
