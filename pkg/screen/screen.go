@@ -89,8 +89,8 @@ func (v Viewport) Layout(window core.Size) Placement {
 		scale := min(sx, sy)
 		fits := scale >= 1
 		if ratio > 0 {
-			// The tolerance keeps a ratio such as 1.1, which float32 holds a little off, from losing a device pixel on a window the scale fits exactly; the rectangle is clamped to the window below.
-			devicePixels := math.Floor(scale*ratio + 1e-9)
+			// The relative tolerance keeps a ratio that float32 holds a little low, such as 0.9 (browser zoom at 90%), from losing a device pixel on a window the scale fits exactly; the rectangle is clamped to the window below.
+			devicePixels := math.Floor(scale * ratio * (1 + 1e-6))
 			fits = devicePixels >= 1
 			if fits {
 				scale = devicePixels / ratio

@@ -754,6 +754,10 @@ func TestIntegerScaleAndPixelSnapAlignToDevicePixels(t *testing.T) {
 	p = screen.Viewport{Width: 320, Height: 180, IntegerScale: true, PixelRatio: 2}.Layout(core.Size{Width: 200, Height: 90})
 	assertNear(t, "ratio 2 sub-point scale", p.ScaleX, 0.5)
 
+	// float32 holds 0.9 as 0.89999998, so 3200 points at 0.9 is 10 points per virtual pixel and exactly 9 device pixels; the scale must not drop to 8.
+	p = screen.Viewport{Width: 320, Height: 180, IntegerScale: true, PixelRatio: 0.9}.Layout(core.Size{Width: 3200, Height: 1800})
+	assertNear(t, "0.9 device pixels", p.ScaleX*0.9, 9)
+
 	// An unset or invalid ratio keeps the point-based layout.
 	for _, ratio := range []float32{0, -1.5, float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1))} {
 		for _, win := range windows {
