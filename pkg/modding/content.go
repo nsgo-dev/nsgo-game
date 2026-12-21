@@ -1,10 +1,13 @@
 package modding
 
 import (
+	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -22,25 +25,74 @@ type indexedEntry struct {
 	isDir  bool
 }
 
+// ContentConflict describes a content-override conflict between two or more mods
+// contributing the same path (or the same YAML key or row inside an additively merged
+// l10n or datatables file) in [Manager.ContentFS].
+type ContentConflict struct {
+	// Path is the ContentFS-relative path, such as "assets/sprites/hero.png",
+	// "l10n/en.yaml", or "datatables/items.yaml".
+	Path string
+	// Category is the top-level content category ("assets", "datatables", "l10n", or "scenes").
+	Category string
+	// Key, when non-empty, names the colliding key or row inside an additively merged YAML
+	// file (for example "strings.title", "plurals.coins", or "rows.sword"). Empty for whole-file overrides.
+	Key string
+	// Mods lists the IDs of the mods contributing the conflicting file or key/row, in load order.
+	Mods []string
+	// Winner is the ID of the highest-priority mod whose content wins in [Manager.ContentFS].
+	Winner string
+}
+
+type contentOverlayInput struct {
+	modID       string
+	fsys        fs.FS
+	contributes ModContributes
+}
+
+type mergedContentFile struct {
+	name    string
+	data    []byte
+	modTime time.Time
+}
+
+func (f *mergedContentFile) info() virtualFileInfo {
+	return virtualFileInfo{
+		name:    f.name,
+		size:    int64(len(f.data)),
+		modTime: f.modTime,
+	}
+}
+
+func (f *mergedContentFile) open() fs.File {
+	return &mergedBytesFile{
+		info:   f.info(),
+		reader: bytes.NewReader(f.data),
+	}
+}
+
 type contentLayer struct {
 	modID      string
 	modFS      fs.FS
 	rlfs       fs.ReadLinkFS // non-nil when modFS implements fs.ReadLinkFS
 	contribDir string        // cleaned relative directory inside modFS
+	mergeMode  ContentMergeMode
 	indexed    bool
 	entries    map[string]indexedEntry // relative path under contribDir -> precomputed modRel & isDir
 	dirs       map[string]struct{}     // relative dir paths under contribDir ("" for contribDir itself)
 }
 
 type categorySnapshot struct {
-	layers       []contentLayer      // layers in load order (later mods win)
-	winner       map[string]int      // relative path under category -> highest-priority indexed layer index
-	readLinkDirs map[string]struct{} // union of indexed dirs across ReadLinkFS layers
+	layers       []contentLayer                // layers in load order (later mods win)
+	winner       map[string]int                // relative path under category -> highest-priority indexed layer index
+	providers    map[string][]int              // relative path under category -> indexed layer indices in load order
+	merged       map[string]*mergedContentFile // relative path under category -> additively merged YAML content
+	readLinkDirs map[string]struct{}           // union of indexed dirs across ReadLinkFS layers
 	hasUnindexed bool
 }
 
 type contentSnapshot struct {
 	byCategory map[string]*categorySnapshot
+	conflicts  []ContentConflict
 }
 
 func joinModRel(contribDir, rest string) string {
@@ -144,30 +196,91 @@ func walkIndexLayer(modFS fs.FS, rlfs fs.ReadLinkFS, contribDir, dirRel, dirDisk
 // returned FS directly to [assets.WithFS] or take a category subtree with [io/fs.Sub]
 // (for example, fs.Sub(mgr.ContentFS(), "assets") or fs.Sub(mgr.ContentFS(), "l10n")).
 //
-// The returned FS reflects load, unload, reload, and discovery updates safely across
+// When additive YAML merging is enabled (via [ManagerOptions.MergeYAML] or a mod's
+// [ModContributes.L10nMerge] / [ModContributes.DataTablesMerge] set to [MergeAdditive]),
+// overlapping YAML files under "l10n/" and "datatables/" merge their keys and rows in load
+// order instead of clobbering the whole file.
+//
+// The returned FS reflects load, unload, reload, load-order, and discovery updates safely across
 // goroutines. Paths are strictly confined to each mod's directory; path traversal and
 // symlinks escaping a mod's directory are refused.
 func (m *Manager) ContentFS() fs.FS {
 	return &contentOverlayFS{mgr: m}
 }
 
+// ContentConflicts returns all content-override conflicts across currently loaded mods
+// in [Manager.ContentFS], sorted by Path then Key. Disjoint additive merges under "l10n/"
+// and "datatables/" are not reported; colliding keys/rows inside merged YAML files and
+// whole-file overrides are reported with all contributing mods in load order and the winner.
+func (m *Manager) ContentConflicts() []ContentConflict {
+	snap := m.contentSnap.Load()
+	if snap == nil || len(snap.conflicts) == 0 {
+		return nil
+	}
+	out := make([]ContentConflict, len(snap.conflicts))
+	for i, c := range snap.conflicts {
+		c.Mods = slices.Clone(c.Mods)
+		out[i] = c
+	}
+	return out
+}
+
+// ContentOwner reports the ID of the highest-priority currently loaded mod owning relPath
+// in [Manager.ContentFS] (such as "assets/sprites/hero.png" or "l10n/en.yaml"). It returns
+// ("", false) when relPath is invalid, missing, or a directory.
+func (m *Manager) ContentOwner(relPath string) (string, bool) {
+	if !validOverlayPath(relPath) || relPath == "." {
+		return "", false
+	}
+	cat, rest, hasSlash := strings.Cut(relPath, "/")
+	if !hasSlash {
+		return "", false
+	}
+	snap := m.contentSnap.Load()
+	if snap == nil {
+		return "", false
+	}
+	catSnap := snap.byCategory[cat]
+	if catSnap == nil || len(catSnap.layers) == 0 {
+		return "", false
+	}
+	layerIdx, _, fi, err := resolveLayerEntry(catSnap, rest)
+	if err != nil || fi.IsDir() {
+		return "", false
+	}
+	return catSnap.layers[layerIdx].modID, true
+}
+
 func (m *Manager) refreshContentOverlay() {
-	byCat := make(map[string]*categorySnapshot)
+	inputs := make([]contentOverlayInput, 0, len(m.order))
 	for _, id := range m.order {
 		mod := m.mods[id]
 		if mod == nil || mod.state != StateLoaded || mod.fsys == nil {
 			continue
 		}
-		rlfs, _ := mod.fsys.(fs.ReadLinkFS)
-		c := mod.manifest.Contributes
+		inputs = append(inputs, contentOverlayInput{
+			modID:       id,
+			fsys:        mod.fsys,
+			contributes: mod.manifest.Contributes,
+		})
+	}
+	m.contentSnap.Store(buildContentSnapshot(inputs, m.opts.MergeYAML, m.opts.DataTableKeys))
+}
+
+func buildContentSnapshot(inputs []contentOverlayInput, defaultMergeYAML bool, dataTableKeys map[string]string) *contentSnapshot {
+	byCat := make(map[string]*categorySnapshot)
+	for _, in := range inputs {
+		rlfs, _ := in.fsys.(fs.ReadLinkFS)
+		c := in.contributes
 		for _, item := range []struct {
-			cat string
-			dir string
+			cat       string
+			dir       string
+			mergeMode ContentMergeMode
 		}{
-			{"assets", c.Assets},
-			{"datatables", c.DataTables},
-			{"l10n", c.L10n},
-			{"scenes", c.Scenes},
+			{"assets", c.Assets, MergeReplace},
+			{"datatables", c.DataTables, c.DataTablesMerge},
+			{"l10n", c.L10n, c.L10nMerge},
+			{"scenes", c.Scenes, MergeReplace},
 		} {
 			if item.dir == "" {
 				continue
@@ -176,21 +289,24 @@ func (m *Manager) refreshContentOverlay() {
 			if catSnap == nil {
 				catSnap = &categorySnapshot{
 					winner:       make(map[string]int),
+					providers:    make(map[string][]int),
 					readLinkDirs: make(map[string]struct{}),
 				}
 				byCat[item.cat] = catSnap
 			}
 			layer := contentLayer{
-				modID:      id,
-				modFS:      mod.fsys,
+				modID:      in.modID,
+				modFS:      in.fsys,
 				rlfs:       rlfs,
 				contribDir: path.Clean(item.dir),
+				mergeMode:  item.mergeMode,
 			}
 			indexContentLayer(&layer)
 			layerIdx := len(catSnap.layers)
 			if layer.indexed {
 				for rel := range layer.entries {
 					catSnap.winner[rel] = layerIdx
+					catSnap.providers[rel] = append(catSnap.providers[rel], layerIdx)
 				}
 				if layer.rlfs != nil {
 					for d := range layer.dirs {
@@ -203,7 +319,178 @@ func (m *Manager) refreshContentOverlay() {
 			catSnap.layers = append(catSnap.layers, layer)
 		}
 	}
-	m.contentSnap.Store(&contentSnapshot{byCategory: byCat})
+
+	var conflicts []ContentConflict
+	for _, cat := range contentCategories {
+		catSnap := byCat[cat]
+		if catSnap == nil {
+			continue
+		}
+		for _, rel := range slices.Sorted(maps.Keys(catSnap.providers)) {
+			provs := catSnap.providers[rel]
+			if len(provs) <= 1 {
+				continue
+			}
+			allDirs := true
+			anyDir := false
+			for _, idx := range provs {
+				if catSnap.layers[idx].entries[rel].isDir {
+					anyDir = true
+				} else {
+					allDirs = false
+				}
+			}
+			if allDirs {
+				// Directories merge automatically across layers.
+				continue
+			}
+			fullPath := cat + "/" + rel
+			if anyDir {
+				mods := providerModIDs(catSnap.layers, provs)
+				conflicts = append(conflicts, ContentConflict{
+					Path:     fullPath,
+					Category: cat,
+					Mods:     mods,
+					Winner:   mods[len(mods)-1],
+				})
+				continue
+			}
+
+			if (cat == "l10n" || cat == "datatables") && isYAMLPath(rel) {
+				start := additiveMergeStart(catSnap.layers, provs, defaultMergeYAML)
+				if start < len(provs)-1 {
+					mergedFile, yamlConflicts, ok := tryMergeCategoryYAML(cat, rel, catSnap.layers, provs[start:], dataTableKeys)
+					if ok {
+						if catSnap.merged == nil {
+							catSnap.merged = make(map[string]*mergedContentFile)
+						}
+						catSnap.merged[rel] = mergedFile
+						// If an intermediate replace-mode layer clobbered earlier layers, record that whole-file override.
+						if start > 0 {
+							replacedMods := providerModIDs(catSnap.layers, provs[:start+1])
+							conflicts = append(conflicts, ContentConflict{
+								Path:     fullPath,
+								Category: cat,
+								Mods:     replacedMods,
+								Winner:   replacedMods[len(replacedMods)-1],
+							})
+						}
+						for _, yc := range yamlConflicts {
+							conflicts = append(conflicts, ContentConflict{
+								Path:     fullPath,
+								Category: cat,
+								Key:      yc.key,
+								Mods:     yc.mods,
+								Winner:   yc.winner,
+							})
+						}
+						continue
+					}
+				}
+			}
+
+			mods := providerModIDs(catSnap.layers, provs)
+			conflicts = append(conflicts, ContentConflict{
+				Path:     fullPath,
+				Category: cat,
+				Mods:     mods,
+				Winner:   mods[len(mods)-1],
+			})
+		}
+	}
+
+	slices.SortFunc(conflicts, func(a, b ContentConflict) int {
+		if c := cmp.Compare(a.Path, b.Path); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Key, b.Key)
+	})
+	return &contentSnapshot{
+		byCategory: byCat,
+		conflicts:  conflicts,
+	}
+}
+
+func providerModIDs(layers []contentLayer, provs []int) []string {
+	mods := make([]string, len(provs))
+	for i, idx := range provs {
+		mods[i] = layers[idx].modID
+	}
+	return mods
+}
+
+func effectiveLayerMergeMode(mode ContentMergeMode, defaultMergeYAML bool) ContentMergeMode {
+	if mode != "" {
+		return mode
+	}
+	if defaultMergeYAML {
+		return MergeAdditive
+	}
+	return MergeReplace
+}
+
+// additiveMergeStart returns the index inside provs of the base layer for an additive merge
+// ending at provs[len(provs)-1]. When the top layer is replace mode, it returns len(provs)-1.
+func additiveMergeStart(layers []contentLayer, provs []int, defaultMergeYAML bool) int {
+	start := len(provs) - 1
+	for start > 0 {
+		if effectiveLayerMergeMode(layers[provs[start]].mergeMode, defaultMergeYAML) != MergeAdditive {
+			break
+		}
+		start--
+	}
+	return start
+}
+
+func tryMergeCategoryYAML(cat, rel string, layers []contentLayer, provs []int, dataTableKeys map[string]string) (*mergedContentFile, []yamlConflict, bool) {
+	named := make([]namedYAML, 0, len(provs))
+	var latest time.Time
+	for _, idx := range provs {
+		layer := &layers[idx]
+		entry := layer.entries[rel]
+		fi, err := statConfined(layer.modFS, layer.rlfs, entry.modRel)
+		if err != nil || fi.IsDir() {
+			return nil, nil, false
+		}
+		data, err := fs.ReadFile(layer.modFS, entry.modRel)
+		if err != nil {
+			return nil, nil, false
+		}
+		if fi.ModTime().After(latest) {
+			latest = fi.ModTime()
+		}
+		named = append(named, namedYAML{
+			modID:   layer.modID,
+			data:    data,
+			modTime: fi.ModTime(),
+		})
+	}
+
+	var (
+		mergedData []byte
+		conflicts  []yamlConflict
+		err        error
+	)
+	switch cat {
+	case "l10n":
+		mergedData, conflicts, err = mergeL10nYAML(named)
+	case "datatables":
+		keyCol := ""
+		if len(dataTableKeys) > 0 {
+			keyCol = dataTableKeys[rel]
+		}
+		mergedData, conflicts, err = mergeDataTableYAML(named, keyCol)
+	default:
+		return nil, nil, false
+	}
+	if err != nil {
+		return nil, nil, false
+	}
+	return &mergedContentFile{
+		name:    path.Base(rel),
+		data:    mergedData,
+		modTime: latest,
+	}, conflicts, true
 }
 
 type contentOverlayFS struct {
@@ -246,7 +533,7 @@ func (o *contentOverlayFS) Open(name string) (fs.File, error) {
 	}
 	layers := catSnap.layers
 	if !hasSlash {
-		entries, err := mergeDirEntries(layers, "", name)
+		entries, err := mergeDirEntries(catSnap, layers, "", name)
 		if err != nil {
 			return nil, &fs.PathError{Op: "open", Path: name, Err: err}
 		}
@@ -261,6 +548,11 @@ func (o *contentOverlayFS) Open(name string) (fs.File, error) {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
 	}
 	if !fi.IsDir() {
+		if merged := catSnap.merged[rest]; merged != nil {
+			if winIdx, ok := catSnap.winner[rest]; ok && layerIdx == winIdx {
+				return merged.open(), nil
+			}
+		}
 		f, err := layers[layerIdx].modFS.Open(modRel)
 		if err != nil {
 			return nil, &fs.PathError{Op: "open", Path: name, Err: err}
@@ -268,7 +560,7 @@ func (o *contentOverlayFS) Open(name string) (fs.File, error) {
 		return f, nil
 	}
 	// Highest-priority matching entry is a directory: merge all directory layers at rest.
-	entries, err := mergeDirEntries(layers[:layerIdx+1], rest, name)
+	entries, err := mergeDirEntries(catSnap, layers[:layerIdx+1], rest, name)
 	if err != nil {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
 	}
@@ -294,9 +586,16 @@ func (o *contentOverlayFS) Stat(name string) (fs.FileInfo, error) {
 	if !hasSlash {
 		return virtualDirInfo{name: cat}, nil
 	}
-	_, _, fi, err := resolveLayerEntry(catSnap, rest)
+	layerIdx, _, fi, err := resolveLayerEntry(catSnap, rest)
 	if err != nil {
 		return nil, &fs.PathError{Op: "stat", Path: name, Err: err}
+	}
+	if !fi.IsDir() {
+		if merged := catSnap.merged[rest]; merged != nil {
+			if winIdx, ok := catSnap.winner[rest]; ok && layerIdx == winIdx {
+				return merged.info(), nil
+			}
+		}
 	}
 	return fi, nil
 }
@@ -316,7 +615,7 @@ func (o *contentOverlayFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	}
 	layers := catSnap.layers
 	if !hasSlash {
-		entries, err := mergeDirEntries(layers, "", name)
+		entries, err := mergeDirEntries(catSnap, layers, "", name)
 		if err != nil {
 			return nil, &fs.PathError{Op: "readdir", Path: name, Err: err}
 		}
@@ -330,7 +629,7 @@ func (o *contentOverlayFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	if !fi.IsDir() {
 		return nil, &fs.PathError{Op: "readdir", Path: name, Err: errors.New("not a directory")}
 	}
-	entries, err := mergeDirEntries(layers[:topDirIdx+1], rest, name)
+	entries, err := mergeDirEntries(catSnap, layers[:topDirIdx+1], rest, name)
 	if err != nil {
 		return nil, &fs.PathError{Op: "readdir", Path: name, Err: err}
 	}
@@ -486,9 +785,10 @@ func (o *contentOverlayFS) rootEntries(snap *contentSnapshot) []fs.DirEntry {
 }
 
 // mergeDirEntries merges directory entries across layers in load order (later layers win on name collisions).
-func mergeDirEntries(layers []contentLayer, rest, displayPath string) ([]fs.DirEntry, error) {
+func mergeDirEntries(catSnap *categorySnapshot, layers []contentLayer, rest, displayPath string) ([]fs.DirEntry, error) {
 	byName := make(map[string]fs.DirEntry)
-	for _, layer := range layers {
+	ownerLayer := make(map[string]int)
+	for layerIdx, layer := range layers {
 		modRel := layer.contribDir
 		if rest != "" {
 			modRel = path.Join(layer.contribDir, rest)
@@ -516,6 +816,23 @@ func mergeDirEntries(layers []contentLayer, rest, displayPath string) ([]fs.DirE
 				return nil, fmt.Errorf("%s/%s: %w", displayPath, entry.Name(), err)
 			}
 			byName[entry.Name()] = entry
+			ownerLayer[entry.Name()] = layerIdx
+		}
+	}
+	if len(catSnap.merged) > 0 {
+		for name, entry := range byName {
+			if entry.IsDir() {
+				continue
+			}
+			childRel := name
+			if rest != "" {
+				childRel = rest + "/" + name
+			}
+			if merged := catSnap.merged[childRel]; merged != nil {
+				if winIdx, ok := catSnap.winner[childRel]; ok && ownerLayer[name] == winIdx {
+					byName[name] = fs.FileInfoToDirEntry(merged.info())
+				}
+			}
 		}
 	}
 	out := make([]fs.DirEntry, 0, len(byName))
@@ -527,6 +844,34 @@ func mergeDirEntries(layers []contentLayer, rest, displayPath string) ([]fs.DirE
 	})
 	return out, nil
 }
+
+type virtualFileInfo struct {
+	name    string
+	size    int64
+	modTime time.Time
+}
+
+func (f virtualFileInfo) Name() string       { return f.name }
+func (f virtualFileInfo) Size() int64        { return f.size }
+func (f virtualFileInfo) Mode() fs.FileMode  { return 0o444 }
+func (f virtualFileInfo) ModTime() time.Time { return f.modTime }
+func (f virtualFileInfo) IsDir() bool        { return false }
+func (f virtualFileInfo) Sys() any           { return nil }
+
+type mergedBytesFile struct {
+	info   virtualFileInfo
+	reader *bytes.Reader
+}
+
+func (f *mergedBytesFile) Stat() (fs.FileInfo, error) { return f.info, nil }
+func (f *mergedBytesFile) Read(p []byte) (int, error) { return f.reader.Read(p) }
+func (f *mergedBytesFile) ReadAt(p []byte, off int64) (int, error) {
+	return f.reader.ReadAt(p, off)
+}
+func (f *mergedBytesFile) Seek(offset int64, whence int) (int64, error) {
+	return f.reader.Seek(offset, whence)
+}
+func (f *mergedBytesFile) Close() error { return nil }
 
 type virtualDirInfo struct {
 	name    string

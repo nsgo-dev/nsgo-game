@@ -2,6 +2,7 @@ package modding
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -282,7 +283,30 @@ func (t Target) Valid() bool {
 	return t == "" || t == TargetGame || t == TargetEditor
 }
 
-// ModContributes declares read-only content directories that a manifestVersion 2 mod overlays onto the host game via [Manager.ContentFS]. Each non-empty field is a slash-separated directory path relative to the mod's directory.
+// ContentMergeMode controls how a mod's contributed YAML files combine with lower-priority layers in [Manager.ContentFS].
+type ContentMergeMode string
+
+const (
+	// MergeReplace replaces the entire file from lower-priority mods (the default).
+	MergeReplace ContentMergeMode = "replace"
+	// MergeAdditive merges YAML l10n keys or datatable rows on top of lower-priority layers.
+	MergeAdditive ContentMergeMode = "additive"
+)
+
+// Effective returns m, or [MergeReplace] when m is empty.
+func (m ContentMergeMode) Effective() ContentMergeMode {
+	if m == "" {
+		return MergeReplace
+	}
+	return m
+}
+
+// Valid reports whether m is empty, [MergeReplace], or [MergeAdditive].
+func (m ContentMergeMode) Valid() bool {
+	return m == "" || m == MergeReplace || m == MergeAdditive
+}
+
+// ModContributes declares read-only content directories that a manifestVersion 2 mod overlays onto the host game via [Manager.ContentFS]. Each non-empty directory field is a slash-separated path relative to the mod's directory.
 type ModContributes struct {
 	// Assets is the mod-relative directory of asset files (images, audio, fonts, models) overlaid under "assets/" in ContentFS.
 	Assets string `yaml:"assets,omitempty" json:"assets,omitempty"`
@@ -292,11 +316,19 @@ type ModContributes struct {
 	L10n string `yaml:"l10n,omitempty" json:"l10n,omitempty"`
 	// DataTables is the mod-relative directory of data tables overlaid under "datatables/" in ContentFS.
 	DataTables string `yaml:"datatables,omitempty" json:"datatables,omitempty"`
+	// L10nMerge selects how YAML files under l10n combine with lower-priority layers: "replace" (default) or "additive".
+	L10nMerge ContentMergeMode `yaml:"l10nMerge,omitempty" json:"l10nMerge,omitempty" schema:"enum=replace|additive"`
+	// DataTablesMerge selects how YAML files under datatables combine with lower-priority layers: "replace" (default) or "additive".
+	DataTablesMerge ContentMergeMode `yaml:"datatablesMerge,omitempty" json:"datatablesMerge,omitempty" schema:"enum=replace|additive"`
 }
 
 // IsEmpty reports whether c declares no content directories.
 func (c ModContributes) IsEmpty() bool {
 	return c.Assets == "" && c.Scenes == "" && c.L10n == "" && c.DataTables == ""
+}
+
+func (c ModContributes) hasAnyField() bool {
+	return !c.IsEmpty() || c.L10nMerge != "" || c.DataTablesMerge != ""
 }
 
 // ModManifest describes a mod. Mod authors write it as YAML in a [ManifestFile] (mod.yaml) in the mod's directory; [ParseManifest] reads it and [EncodeManifest] writes it.
@@ -614,7 +646,7 @@ func (m ModManifest) Validate() error {
 		if len(m.Platforms) > 0 {
 			return loaderr.Errorf("platforms", fixManifestV2, "%w: platforms requires manifestVersion %d", ErrInvalidManifest, ManifestVersion)
 		}
-		if !m.Contributes.IsEmpty() {
+		if m.Contributes.hasAnyField() {
 			return loaderr.Errorf("contributes", fixManifestV2, "%w: contributes requires manifestVersion %d", ErrInvalidManifest, ManifestVersion)
 		}
 		if m.Target != "" {
@@ -648,7 +680,7 @@ func (m ModManifest) Validate() error {
 		if m.Entry == "" {
 			return loaderr.Errorf("entry", "name the plugin's script, such as \"plugin.ts\"; an editor plugin is a script", "%w: mod %q targets the editor without an entry", ErrInvalidManifest, m.ID)
 		}
-		if !m.Contributes.IsEmpty() {
+		if m.Contributes.hasAnyField() {
 			return loaderr.Errorf("contributes", "remove contributes; content overlays belong to game mods, not editor plugins", "%w: mod %q targets the editor and contributes content", ErrInvalidManifest, m.ID)
 		}
 	}
@@ -741,6 +773,18 @@ func (m ModManifest) Validate() error {
 			return loaderr.Errorf(loaderr.Path("contributes", item.key), fixContributesDir, "%w: mod %q contributes.%s %q: %v", ErrInvalidManifest, m.ID, item.key, item.dir, err)
 		}
 	}
+	if !m.Contributes.L10nMerge.Valid() {
+		return loaderr.Errorf(loaderr.Path("contributes", "l10nMerge"), "set l10nMerge to \"replace\" or \"additive\"", "%w: mod %q contributes.l10nMerge %q is invalid", ErrInvalidManifest, m.ID, m.Contributes.L10nMerge)
+	}
+	if m.Contributes.L10nMerge != "" && m.Contributes.L10n == "" {
+		return loaderr.Errorf(loaderr.Path("contributes", "l10nMerge"), "set contributes.l10n or remove contributes.l10nMerge", "%w: mod %q sets contributes.l10nMerge without contributes.l10n", ErrInvalidManifest, m.ID)
+	}
+	if !m.Contributes.DataTablesMerge.Valid() {
+		return loaderr.Errorf(loaderr.Path("contributes", "datatablesMerge"), "set datatablesMerge to \"replace\" or \"additive\"", "%w: mod %q contributes.datatablesMerge %q is invalid", ErrInvalidManifest, m.ID, m.Contributes.DataTablesMerge)
+	}
+	if m.Contributes.DataTablesMerge != "" && m.Contributes.DataTables == "" {
+		return loaderr.Errorf(loaderr.Path("contributes", "datatablesMerge"), "set contributes.datatables or remove contributes.datatablesMerge", "%w: mod %q sets contributes.datatablesMerge without contributes.datatables", ErrInvalidManifest, m.ID)
+	}
 	return nil
 }
 
@@ -823,6 +867,57 @@ func CheckConstraint(version, constraint string) (bool, error) {
 // It rejects duplicate IDs, conflicting pairs ([ErrConflictingMods]), missing required
 // dependencies, version mismatches (on required or present optional dependencies), and cycles.
 func ResolveOrder(manifests []ModManifest) ([]ModManifest, error) {
+	return resolveOrderWithPreference(manifests, nil)
+}
+
+func buildLoadOrderRank(preferred []string) map[string]int {
+	if len(preferred) == 0 {
+		return nil
+	}
+	rank := make(map[string]int, len(preferred))
+	for _, raw := range preferred {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, exists := rank[id]; !exists {
+			rank[id] = len(rank)
+		}
+	}
+	if len(rank) == 0 {
+		return nil
+	}
+	return rank
+}
+
+func compareLoadPriority(rank map[string]int, a, b string) int {
+	if len(rank) > 0 {
+		ra, okA := rank[a]
+		rb, okB := rank[b]
+		if okA && okB {
+			if ra != rb {
+				return cmp.Compare(ra, rb)
+			}
+			return strings.Compare(a, b)
+		}
+		if okA {
+			return -1
+		}
+		if okB {
+			return 1
+		}
+	}
+	return strings.Compare(a, b)
+}
+
+func insertReadyOrdered(ready []string, id string, rank map[string]int) []string {
+	idx, _ := slices.BinarySearchFunc(ready, id, func(elem, target string) int {
+		return compareLoadPriority(rank, elem, target)
+	})
+	return slices.Insert(ready, idx, id)
+}
+
+func resolveOrderWithPreference(manifests []ModManifest, preferred []string) ([]ModManifest, error) {
 	byID := make(map[string]ModManifest, len(manifests))
 	ids := make([]string, 0, len(manifests))
 	for _, m := range manifests {
@@ -894,25 +989,24 @@ func ResolveOrder(manifests []ModManifest) ([]ModManifest, error) {
 		}
 	}
 
+	rank := buildLoadOrderRank(preferred)
 	var ready []string
 	for _, id := range ids {
 		if inDegree[id] == 0 {
-			ready = append(ready, id)
+			ready = insertReadyOrdered(ready, id, rank)
 		}
 	}
 
 	ordered := make([]ModManifest, 0, len(manifests))
 	for len(ready) > 0 {
-		// Always pop the lexicographically smallest ready ID for deterministic order.
+		// Always pop the highest-priority ready ID (user load-order preference, then lexicographical ID).
 		curr := ready[0]
 		ready = ready[1:]
 		ordered = append(ordered, byID[curr])
 		for _, next := range dependents[curr] {
 			inDegree[next]--
 			if inDegree[next] == 0 {
-				// Keep ready sorted.
-				idx, _ := slices.BinarySearch(ready, next)
-				ready = slices.Insert(ready, idx, next)
+				ready = insertReadyOrdered(ready, next, rank)
 			}
 		}
 	}

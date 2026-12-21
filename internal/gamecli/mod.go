@@ -40,6 +40,7 @@ var modCommand = &command{
 		"kit":      filePaths,
 		"surface":  filePaths,
 		"mods-dir": filePaths,
+		"sign":     filePaths,
 		"platform": oneOf(modding.SupportedPlatforms()...),
 		"":         oneOf(modVerbs...),
 	},
@@ -74,6 +75,7 @@ type modFlags struct {
 	contentOnly bool
 	modsDir     string
 	platform    string
+	sign        string
 	watch       bool
 	noCheck     bool
 }
@@ -86,8 +88,9 @@ func defineMod(a *app, fs *flag.FlagSet) func() error {
 	modName := fs.String("name", "", "human-readable mod name for new")
 	modAuthor := fs.String("author", "Mod Author", "author name written into mod.yaml for new")
 	contentOnly := fs.Bool("content-only", false, "scaffold a version 2 content-only mod without an entry script (for new)")
-	modsDir := fs.String("mods-dir", "", "directory of sibling mods to check dependencies and conflicts against (for check)")
+	modsDir := fs.String("mods-dir", "", "directory of sibling mods to check dependencies, conflicts, and content overrides against (for check)")
 	platform := fs.String("platform", "", "target platform to check against manifest platforms (for check)")
+	signKey := fs.String("sign", "", "Ed25519 private key `file` to sign the packed .zip archive (for pack)")
 	watch := fs.Bool("watch", true, "hot-reload the mod from disk on file changes while the game runs (for run)")
 	noCheck := fs.Bool("no-check", false, "skip running mod check before launching the game (for run)")
 
@@ -113,6 +116,7 @@ func defineMod(a *app, fs *flag.FlagSet) func() error {
 			contentOnly: *contentOnly,
 			modsDir:     *modsDir,
 			platform:    *platform,
+			sign:        *signKey,
 			watch:       *watch,
 			noCheck:     *noCheck,
 		}
@@ -125,6 +129,7 @@ func defineMod(a *app, fs *flag.FlagSet) func() error {
 		sub.BoolVar(&f.contentOnly, "content-only", f.contentOnly, "")
 		sub.StringVar(&f.modsDir, "mods-dir", f.modsDir, "")
 		sub.StringVar(&f.platform, "platform", f.platform, "")
+		sub.StringVar(&f.sign, "sign", f.sign, "")
 		sub.BoolVar(&f.watch, "watch", f.watch, "")
 		sub.BoolVar(&f.noCheck, "no-check", f.noCheck, "")
 		if err := sub.Parse(rest); err != nil {
@@ -578,10 +583,26 @@ func runModPack(a *app, f modFlags, args []string) error {
 	if outPath == "" {
 		outPath = sanitizeSlug(rep.Manifest.ID) + "-" + rep.Manifest.Version + ".zip"
 	}
-	if err := modding.PackDir(modDir, outPath); err != nil {
+	var packOpts modding.PackOptions
+	if keyPath := strings.TrimSpace(f.sign); keyPath != "" {
+		keyData, err := os.ReadFile(keyPath)
+		if err != nil {
+			return fmt.Errorf("read signing key %s: %w", keyPath, err)
+		}
+		priv, err := modding.ParsePrivateKey(keyData)
+		if err != nil {
+			return fmt.Errorf("parse signing key %s: %w", keyPath, err)
+		}
+		packOpts.PrivateKey = priv
+	}
+	if err := modding.PackDirWithOptions(modDir, outPath, packOpts); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.stdout, "packed %s (%s %s)\n", outPath, rep.Manifest.ID, rep.Manifest.Version)
+	if len(packOpts.PrivateKey) != 0 {
+		fmt.Fprintf(a.stdout, "packed and signed %s (%s %s)\n", outPath, rep.Manifest.ID, rep.Manifest.Version)
+	} else {
+		fmt.Fprintf(a.stdout, "packed %s (%s %s)\n", outPath, rep.Manifest.ID, rep.Manifest.Version)
+	}
 	return nil
 }
 

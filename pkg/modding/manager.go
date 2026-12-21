@@ -2,6 +2,7 @@ package modding
 
 import (
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -129,8 +130,8 @@ type ManagerOptions struct {
 	// Bridge connects mod API calls to the host game.
 	Bridge GameBridge
 	// StorageKey, when non-empty, persists mod enabled/disabled state in cx.Storage()
-	// under "<StorageKey>.enabled.<id>" and isolates per-mod CapStorage keys under
-	// "<StorageKey>.mod.<id>.<key>".
+	// under "<StorageKey>.enabled.<id>", user load-order preferences under "<StorageKey>.loadOrder",
+	// and isolates per-mod CapStorage keys under "<StorageKey>.mod.<id>.<key>".
 	StorageKey string
 	// GameVersion, when non-empty, checks each discovered mod's manifest.GameVersion constraint.
 	GameVersion string
@@ -166,6 +167,13 @@ type ManagerOptions struct {
 	Target Target
 	// WebUnisolated opts into running mods in the page's origin on web targets instead of an opaque-origin sandboxed iframe: a mod there can use the page's own APIs (XMLHttpRequest, WebSocket, localStorage) whatever its capabilities say. Without it, web builds run mods in an opaque-origin sandboxed iframe when supported, and fail with ErrWebUnisolated only when iframe isolation is unavailable. Other targets isolate mods in native VMs and ignore it. It is forwarded as tsx.Sandbox.WebUnisolated.
 	WebUnisolated bool
+	// MergeYAML, when true, enables opt-in additive YAML key/row merging for l10n and datatables
+	// layers in [Manager.ContentFS] unless a mod's manifest explicitly sets l10nMerge: replace
+	// or datatablesMerge: replace.
+	MergeYAML bool
+	// DataTableKeys optionally maps a datatables-relative file path (such as "items.yaml") to the
+	// column name used to match and replace rows during additive YAML merging (defaults to "id").
+	DataTableKeys map[string]string
 }
 
 // loadTSXPlugin and monotonicNow are seams for internal unit tests.
@@ -216,6 +224,7 @@ type Manager struct {
 	opts             ManagerOptions
 	mods             map[string]*managedMod
 	order            []string
+	loadOrderPref    []string
 	failed           []*managedMod
 	contentSnap      atomic.Pointer[contentSnapshot]
 	state            map[string]any
@@ -267,6 +276,9 @@ func NewManager(cx *core.Scope, opts ManagerOptions) *Manager {
 	if opts.GrantHost != nil {
 		opts.GrantHost = slices.Clone(opts.GrantHost)
 	}
+	if opts.DataTableKeys != nil {
+		opts.DataTableKeys = maps.Clone(opts.DataTableKeys)
+	}
 	m := &Manager{
 		cx:               cx,
 		opts:             opts,
@@ -281,6 +293,7 @@ func NewManager(cx *core.Scope, opts ManagerOptions) *Manager {
 		knownIDs:         map[string]struct{}{},
 		activePlugins:    map[string]*tsx.Plugin{},
 	}
+	m.loadOrderPref = m.loadLoadOrderPref()
 	m.stepRun = m.execStepHook
 	m.contentSnap.Store(&contentSnapshot{})
 	cx.Cleanup(m.Close)
@@ -607,10 +620,11 @@ func (m *Manager) DiscoverFS(fsys fs.FS) ([]ModManifest, error) {
 		}
 	}
 
+	rank := buildLoadOrderRank(m.loadOrderPref)
 	var ready []string
 	for _, id := range candIDs {
 		if inDegree[id] == 0 {
-			ready = append(ready, id)
+			ready = insertReadyOrdered(ready, id, rank)
 		}
 	}
 	ordered := make([]ModManifest, 0, len(candIDs))
@@ -621,8 +635,7 @@ func (m *Manager) DiscoverFS(fsys fs.FS) ([]ModManifest, error) {
 		for _, next := range dependents[curr] {
 			inDegree[next]--
 			if inDegree[next] == 0 {
-				idx, _ := slices.BinarySearch(ready, next)
-				ready = slices.Insert(ready, idx, next)
+				ready = insertReadyOrdered(ready, next, rank)
 			}
 		}
 	}
@@ -816,7 +829,7 @@ func (m *Manager) installValidated(incoming []validatedMod) error {
 		manifests = append(manifests, item.manifest)
 	}
 
-	ordered, err := ResolveOrder(manifests)
+	ordered, err := resolveOrderWithPreference(manifests, m.loadOrderPref)
 	if err != nil {
 		return err
 	}
@@ -947,6 +960,82 @@ func (m *Manager) Disable(id string) error {
 	}
 	m.refreshContentOverlay()
 	return m.saveEnabledPref(id, false)
+}
+
+// SetLoadOrder sets the user-defined mod load-order preference used as the topological
+// tie-breaker for independent mods. Earlier IDs load first; later IDs load later and win
+// content overrides in [Manager.ContentFS]. Hard required dependencies and present optional
+// dependencies remain authoritative even if ids requests the reverse order.
+//
+// Duplicate and blank IDs are ignored while preserving first-seen order; unknown IDs are
+// retained so reinstalling a mod restores its position. Passing an empty slice resets the
+// preference to default lexicographical tie-breaking. When [ManagerOptions.StorageKey] is
+// configured, the preference is persisted in cx.Storage() under "<StorageKey>.loadOrder".
+func (m *Manager) SetLoadOrder(ids []string) error {
+	if m.closed {
+		return errors.New("modding: manager is closed")
+	}
+	norm := normalizeLoadOrderIDs(ids)
+
+	// Re-resolve current healthy mods under the new preference before mutating state.
+	manifests := make([]ModManifest, 0, len(m.order))
+	for _, id := range m.order {
+		if mod := m.mods[id]; mod != nil && mod.discoveryErr == nil {
+			manifests = append(manifests, mod.manifest)
+		}
+	}
+	ordered, err := resolveOrderWithPreference(manifests, norm)
+	if err != nil {
+		return err
+	}
+	if err := m.saveLoadOrderPref(norm); err != nil {
+		return err
+	}
+	m.loadOrderPref = norm
+	m.order = m.order[:0]
+	hasPanels := false
+	for i, manifest := range ordered {
+		if mod := m.mods[manifest.ID]; mod != nil {
+			mod.order = i
+			if mod.state == StateLoaded && mod.api != nil && len(mod.api.panels) > 0 {
+				hasPanels = true
+			}
+		}
+		m.order = append(m.order, manifest.ID)
+	}
+	m.refreshContentOverlay()
+	if hasPanels {
+		m.notifyPanelsChanged()
+	}
+	return nil
+}
+
+// LoadOrder returns the current effective load order of all registered healthy mods.
+func (m *Manager) LoadOrder() []string {
+	return slices.Clone(m.order)
+}
+
+func normalizeLoadOrderIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // LoadAll loads all enabled discovered mods in deterministic topological order.
@@ -1342,7 +1431,7 @@ func (m *Manager) Reload(id string) error {
 			manifests = append(manifests, other.manifest)
 		}
 		manifests = append(manifests, manifest)
-		resolved, err := ResolveOrder(manifests)
+		resolved, err := resolveOrderWithPreference(manifests, m.loadOrderPref)
 		if err != nil {
 			return err
 		}
@@ -2044,6 +2133,40 @@ func (m *Manager) sandboxStoragePartition(modID string) string {
 
 func (m *Manager) enabledStorageKey(id string) string {
 	return m.opts.StorageKey + ".enabled." + id
+}
+
+func (m *Manager) loadOrderStorageKey() string {
+	return m.opts.StorageKey + ".loadOrder"
+}
+
+func (m *Manager) loadLoadOrderPref() []string {
+	if m.opts.StorageKey == "" {
+		return nil
+	}
+	raw, ok := m.cx.Storage().GetItem(m.loadOrderStorageKey())
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		return nil
+	}
+	return normalizeLoadOrderIDs(ids)
+}
+
+func (m *Manager) saveLoadOrderPref(ids []string) error {
+	if m.opts.StorageKey == "" {
+		return nil
+	}
+	if len(ids) == 0 {
+		m.cx.Storage().RemoveItem(m.loadOrderStorageKey())
+		return nil
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	return m.cx.Storage().SetItem(m.loadOrderStorageKey(), string(raw))
 }
 
 func (m *Manager) loadEnabledPref(id string) bool {

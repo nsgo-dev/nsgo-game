@@ -407,6 +407,14 @@ func ModManifestSchemaV2(s Surface) ([]byte, error) {
 					"scenes":     map[string]any{"type": "string"},
 					"l10n":       map[string]any{"type": "string"},
 					"datatables": map[string]any{"type": "string"},
+					"l10nMerge": map[string]any{
+						"type": "string",
+						"enum": []string{string(MergeReplace), string(MergeAdditive)},
+					},
+					"datatablesMerge": map[string]any{
+						"type": "string",
+						"enum": []string{string(MergeReplace), string(MergeAdditive)},
+					},
 				},
 			},
 		},
@@ -814,8 +822,9 @@ type CheckOptions struct {
 
 // CheckReport is the result of [CheckModDir].
 type CheckReport struct {
-	Manifest    ModManifest
-	Diagnostics []CheckDiagnostic
+	Manifest         ModManifest
+	Diagnostics      []CheckDiagnostic
+	ContentConflicts []ContentConflict
 }
 
 // OK reports whether the check produced zero errors (warnings are allowed).
@@ -1060,6 +1069,7 @@ func checkSiblingDependencies(modDir string, manifest ModManifest, modsDir strin
 	}
 	absModDir, _ := filepath.Abs(modDir)
 	manifests := []ModManifest{manifest}
+	dirByID := map[string]string{manifest.ID: modDir}
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -1081,13 +1091,54 @@ func checkSiblingDependencies(modDir string, manifest ModManifest, modsDir strin
 			continue
 		}
 		manifests = append(manifests, m)
+		dirByID[m.ID] = subDir
 	}
-	if _, err := ResolveOrder(manifests); err != nil {
+	ordered, err := ResolveOrder(manifests)
+	if err != nil {
 		report.Diagnostics = append(report.Diagnostics, CheckDiagnostic{
 			Severity: CheckError,
 			File:     ManifestFile,
 			Field:    "dependencies",
 			Message:  err.Error(),
+		})
+		return
+	}
+	inputs := make([]contentOverlayInput, 0, len(ordered))
+	for _, m := range ordered {
+		if m.Contributes.IsEmpty() {
+			continue
+		}
+		d := dirByID[m.ID]
+		if d == "" {
+			continue
+		}
+		inputs = append(inputs, contentOverlayInput{
+			modID:       m.ID,
+			fsys:        os.DirFS(d),
+			contributes: m.Contributes,
+		})
+	}
+	if len(inputs) <= 1 {
+		return
+	}
+	snap := buildContentSnapshot(inputs, false, nil)
+	for _, c := range snap.conflicts {
+		if !slices.Contains(c.Mods, manifest.ID) {
+			continue
+		}
+		report.ContentConflicts = append(report.ContentConflicts, c)
+		field := "contributes." + c.Category
+		msg := fmt.Sprintf("content conflict on %q: winner is %q (mods: %s)", c.Path, c.Winner, strings.Join(c.Mods, ", "))
+		if c.Key != "" {
+			field = c.Key
+			msg = fmt.Sprintf("content conflict on %q (%s): winner is %q (mods: %s)", c.Path, c.Key, c.Winner, strings.Join(c.Mods, ", "))
+		}
+		report.Diagnostics = append(report.Diagnostics, CheckDiagnostic{
+			Severity: CheckWarning,
+			File:     c.Path,
+			Field:    field,
+			Message:  msg,
+			Fix:      "adjust load order, use additive merging for l10n/datatables, or avoid overlapping paths/keys",
 		})
 	}
 }

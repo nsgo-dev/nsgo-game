@@ -46,10 +46,12 @@ func TestModSchemasAcceptEncodedManifests(t *testing.T) {
 			Conflicts:            map[string]string{"com.example.old-boss": "*"},
 			Platforms:            []string{"windows", "macos", "linux"},
 			Contributes: modding.ModContributes{
-				Assets:     "assets",
-				Scenes:     "scenes",
-				L10n:       "locales",
-				DataTables: "tables",
+				Assets:          "assets",
+				Scenes:          "scenes",
+				L10n:            "locales",
+				DataTables:      "tables",
+				L10nMerge:       modding.MergeAdditive,
+				DataTablesMerge: modding.MergeAdditive,
 			},
 		},
 		{
@@ -107,6 +109,7 @@ func TestModSchemasRefuseInvalidFields(t *testing.T) {
 		"bad platform":    {"manifestVersion: 2\nid: a\nname: A\nversion: 1.0.0\nentry: mod.js\nplatforms: [freebsd]\n", `"freebsd" is not one of`},
 		"unknown field":   {"manifestVersion: 2\nid: a\nname: A\nversion: 1.0.0\nentry: mod.js\nextra: 1\n", `unknown key "extra"`},
 		"bad contributes": {"manifestVersion: 2\nid: a\nname: A\nversion: 1.0.0\ncontributes:\n  music: bgm\n", `unknown key "music"`},
+		"bad l10nMerge":   {"manifestVersion: 2\nid: a\nname: A\nversion: 1.0.0\ncontributes:\n  l10n: locales\n  l10nMerge: overwrite\n", `"overwrite" is not one of`},
 	}
 	for name, tc := range v2Cases {
 		t.Run("v2/"+name, func(t *testing.T) {
