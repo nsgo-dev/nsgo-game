@@ -202,3 +202,30 @@ _ = initialMeshes
 ```
 
 保存出的文件以 `# yaml-language-server: $schema=https://nsgo.games/schemas/voxel.v1.json` 开头；参见 [YAML 文件的 Schema](schemas.md)。
+
+## 加载 MagicaVoxel (.vox)
+
+使用 `ParseVox`、`LoadVox`、`LoadVoxFS`、`LoadVoxWorld` 或 `LoadVoxWorldFS` 以纯 Go 直接加载标准 MagicaVoxel `.vox` 文件（`150` 与 `200` 版本）。解析器支持 `PACK`、`SIZE`、`XYZI`、自定义 `RGBA` 调色板（缺失时自动回退至 MagicaVoxel 官方默认 256 色调色板）、`MATL` 材质（`_diffuse`、`_metal`、`_glass`、`_emit`、`_blend`、`_media`）以及多模型场景图块（`nTRN`、`nGRP`、`nSHP`、`LAYR`），完整处理整数旋转（`_r`）、平移（`_t`）、隐藏节点/图层与动画帧（`_f`）。
+
+MagicaVoxel 的右手 Z-up 坐标会自动转换为引擎右手 Y-up 空间（`(x, y, z) -> (x, z, -y)`），并为每个用到的调色板索引（`1..255`）注册 `BlockID == colorIndex`、`MaterialID == uint32(colorIndex)` 的 `BlockDef`，同时映射玻璃透明属性与彩色 RGB 自发光方块光：
+
+```go
+scene, err := voxel.ParseVox(voxData)
+if err != nil {
+	return err
+}
+
+voxWorld, err := scene.World()
+if err != nil {
+	return err
+}
+_ = voxWorld
+
+// 生成合并后的世界空间贪婪网格，保留逐顶点 sRGB 与线性 RGBA 调色板颜色
+// 以及按调色板索引划分的 SubMeshes，可直接用于渲染或导出 glTF：
+voxMesh, err := scene.GreedyMesh(voxel.MeshOptions{AmbientOcclusion: true})
+if err != nil {
+	return err
+}
+_ = voxMesh
+```

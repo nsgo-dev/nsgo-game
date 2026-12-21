@@ -204,3 +204,30 @@ _ = initialMeshes
 ```
 
 Saved files start with the schema comment `# yaml-language-server: $schema=https://nsgo.games/schemas/voxel.v1.json`; see [Schemas for YAML files](schemas.md).
+
+## Loading MagicaVoxel (.vox)
+
+Load standard MagicaVoxel `.vox` files (versions `150` and `200`) directly in pure Go with `ParseVox`, `LoadVox`, `LoadVoxFS`, `LoadVoxWorld`, or `LoadVoxWorldFS`. The parser supports `PACK`, `SIZE`, `XYZI`, custom `RGBA` palettes (falling back to the official default MagicaVoxel 256-color palette when omitted), `MATL` materials (`_diffuse`, `_metal`, `_glass`, `_emit`, `_blend`, `_media`), and multi-model scene graph chunks (`nTRN`, `nGRP`, `nSHP`, `LAYR`) with integer rotations (`_r`), translations (`_t`), hidden nodes/layers, and animation frames (`_f`).
+
+MagicaVoxel's right-handed Z-up coordinates convert automatically to engine right-handed Y-up space (`(x, y, z) -> (x, z, -y)`), registering one `BlockDef` per used palette index (`1..255`) with `BlockID == colorIndex`, `MaterialID == uint32(colorIndex)`, glass transparency, and emissive RGB block light:
+
+```go
+scene, err := voxel.ParseVox(voxData)
+if err != nil {
+	return err
+}
+
+voxWorld, err := scene.World()
+if err != nil {
+	return err
+}
+_ = voxWorld
+
+// Build a single combined world-space greedy mesh with per-vertex sRGB and linear
+// RGBA palette colors plus per-palette-index SubMeshes for rendering or glTF export:
+voxMesh, err := scene.GreedyMesh(voxel.MeshOptions{AmbientOcclusion: true})
+if err != nil {
+	return err
+}
+_ = voxMesh
+```
