@@ -21,6 +21,8 @@ var errEmptyDir = errors.New("save: file backend requires a non-empty directory"
 
 // Backend stores and retrieves raw save payloads and their backup copies by validated slot name.
 //
+// The built-in backends (StorageBackend and FileBackend) expect the save envelopes a Store writes. A valid payload is one that parses as such an envelope: a JSON object with a positive "version", object or array "data", and no fields other than "version", "header", "data" and "seal". Write keeps only a valid previous primary as the backup; any other previous primary, including raw bytes a caller wrote directly, is treated as damaged and, when the backup is missing or also invalid, quarantined as a damaged copy that Damaged reports, on every Write. To keep other data in a built-in backend, write it through NewStore so the payloads are envelopes.
+//
 // A Backend that wraps another, such as one that records each write, can expose it with an Unwrap() Backend method. A SettingsStore built on the wrapper then keeps settings exactly where it would on the wrapped backend, without passing them through the wrapper.
 //
 // A Backend can provide ReadBackupWithTime(string) ([]byte, time.Time, error)
@@ -32,7 +34,7 @@ type Backend interface {
 	Read(slot string) ([]byte, error)
 	// ReadBackup returns the previous valid payload kept as a backup for slot, or an error wrapping ErrNotFound if absent.
 	ReadBackup(slot string) ([]byte, error)
-	// Write saves data as the primary payload for slot, preserving any existing valid primary as the backup first.
+	// Write saves data as the primary payload for slot, preserving any existing valid primary as the backup first. What counts as valid is up to the backend; for the built-in backends it is a save envelope, as described above.
 	Write(slot string, data []byte) error
 	// Delete removes both primary and backup payloads for slot, the backup first so an interrupted Delete never leaves a backup that resurrects the slot. Deleting an absent slot returns nil.
 	Delete(slot string) error
@@ -62,6 +64,8 @@ type storageBackend struct {
 // StorageBackend returns a Backend that keeps saves in store under keys starting with prefix.
 //
 // Each slot uses a primary key (<prefix>.slot.<slot>) and a backup key (<prefix>.bak.<slot>), so backup keys never collide with slot names and a failed SetItem (such as *core.StorageFullError) leaves the previous save intact.
+//
+// Payloads must be save envelopes (see Backend): a previous primary that is not one is kept under <prefix>.damaged.<slot> when there is no valid backup, so raw payloads written directly collect a damaged copy on each Write.
 func StorageBackend(store core.Storage, prefix string) Backend {
 	return &storageBackend{store: store, prefix: prefix}
 }
@@ -245,6 +249,8 @@ type fileBackend struct {
 }
 
 // FileBackend returns a Backend that keeps each slot as <slot>.json and its backup as <slot>.json.bak inside dir (such as cx.DataDir()).
+//
+// Payloads must be save envelopes (see Backend): a previous primary that is not one is kept as <slot>.json.damaged when there is no valid backup, so raw payloads written directly collect a damaged copy on each Write.
 //
 // Writes stage data into a synced temporary file in dir, preserve any existing valid primary in <slot>.json.bak, atomically rename the temporary file into place and sync the directory, reporting a failed directory sync as a write error. The first Write removes .save-*.tmp files that an interrupted write left more than an hour ago. On the web, where Scope.DataDir is empty, use StorageBackend instead.
 func FileBackend(dir string) Backend {

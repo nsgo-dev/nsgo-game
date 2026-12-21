@@ -239,3 +239,47 @@ func TestPayloadValidatorPreservesDamagedProgress(t *testing.T) {
 		})
 	}
 }
+
+// TestBackendWriteTreatsRawPayloadsAsDamaged pins the documented contract of the built-in backends (#4638): Backend.Write expects save envelopes, so a raw previous primary is never kept as the backup and, with no valid backup, is quarantined on every write, while the same data written through a Store on the backend is backed up and leaves no damaged copy.
+func TestBackendWriteTreatsRawPayloadsAsDamaged(t *testing.T) {
+	const slot = "device"
+	check := func(t *testing.T, backend save.Backend) {
+		t.Helper()
+		for _, raw := range []string{`{"volume":1}`, `{"volume":2}`, `{"volume":3}`} {
+			if err := backend.Write(slot, []byte(raw)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := backend.ReadBackup(slot); !errors.Is(err, save.ErrNotFound) {
+			t.Fatalf("ReadBackup after raw writes = %v, want ErrNotFound", err)
+		}
+		store := save.NewStore(backend)
+		if slots, err := store.Damaged(); err != nil || !slices.Equal(slots, []string{slot}) {
+			t.Fatalf("Damaged after raw writes = (%v, %v), want [%s]", slots, err, slot)
+		}
+		if err := store.DiscardDamaged(slot); err != nil {
+			t.Fatal(err)
+		}
+		if err := backend.Delete(slot); err != nil {
+			t.Fatal(err)
+		}
+		for volume := range 3 {
+			if err := store.Save(slot, map[string]int{"volume": volume}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := backend.ReadBackup(slot); err != nil {
+			t.Fatalf("ReadBackup after Store saves = %v, want the previous save", err)
+		}
+		if slots, err := store.Damaged(); err != nil || len(slots) != 0 {
+			t.Fatalf("Damaged after Store saves = (%v, %v), want empty", slots, err)
+		}
+	}
+	t.Run("File", func(t *testing.T) {
+		check(t, save.FileBackend(t.TempDir()))
+	})
+	t.Run("Storage", func(t *testing.T) {
+		app, _, _ := startStorageApp(t)
+		check(t, save.StorageBackend(app.Storage(), "raw"))
+	})
+}
