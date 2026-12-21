@@ -40,7 +40,7 @@ func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera
 		if s == nil || s.Node == nil || !s.Node.EffectiveVisible() || !s.Node.EffectiveEnabled() {
 			continue
 		}
-		spr, ok := s.Value()
+		spr, ok := s.ValueFor(cam)
 		if !ok {
 			continue
 		}

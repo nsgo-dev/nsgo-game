@@ -60,24 +60,152 @@ type Sprite3D struct {
 	Doc sceneformat.Sprite3DDoc
 	// Texture is the sprite sheet Doc.Texture names.
 	Texture *Texture
-	// Time is the sprite's animation time: with Doc.FPS above 0 and a frame grid, Renderer draws frame floor(Time*FPS) modulo the grid's cell count. Built.SeekTime sets it.
+	// Time is the sprite's animation time: with Doc.FPS above 0 and a frame grid, Renderer draws the clip's frame floor(Time*FPS), wrapped or held on its last cell as the clip loops or not, counting from the Time of the last Play call (0 before any). Built.SeekTime sets it.
 	Time time.Duration
+
+	// clip is the clip the last Play call chose; nil plays Doc.Range and Doc.Loop from Time 0.
+	clip *sprite3DClip
 }
 
-// Frame returns the zero-based cell of the sprite's frame grid that Renderer draws at s.Time.
+// sprite3DClip is a clip Sprite3D.Play started: count cells from first, looping or not, from animation time start.
+type sprite3DClip struct {
+	first, count int
+	loop         bool
+	start        time.Duration
+}
+
+// Play switches the animation to count cells from cell first, numbered in reading order within each view direction's part of the sheet as Doc.Range numbers them, and restarts it at the current Time; with loop false it holds the last of those cells once reached. first is clamped into the cells of one direction, and a count of 0 or less, or one that runs past the last cell, plays through the last cell. Doc is left unchanged.
+func (s *Sprite3D) Play(first, count int, loop bool) {
+	if s == nil {
+		return
+	}
+	first, count = clampSpriteClip(first, count, s.directionCells())
+	s.clip = &sprite3DClip{first: first, count: count, loop: loop, start: s.Time}
+}
+
+// directionCells returns the number of cells in each stored view direction's band of the sheet: the whole grid without directions, and at least 1.
+func (s *Sprite3D) directionCells() int {
+	w, h := s.bandSize()
+	return w * h
+}
+
+// bandSize returns the columns and rows of each stored view direction's band of the sheet, each at least 1.
+func (s *Sprite3D) bandSize() (w, h int) {
+	cols, rows := max(s.Doc.Frames[0], 1), max(s.Doc.Frames[1], 1)
+	bands := s.Doc.StoredDirections()
+	if s.Doc.DirectionAxis == "columns" {
+		return max(cols/bands, 1), rows
+	}
+	return cols, max(rows/bands, 1)
+}
+
+// clampSpriteClip clamps first into [0, cells) and count into [1, cells-first], with count 0 or less meaning through the last cell.
+func clampSpriteClip(first, count, cells int) (int, int) {
+	first = min(max(first, 0), cells-1)
+	if count <= 0 || count > cells-first {
+		count = cells - first
+	}
+	return first, count
+}
+
+// step returns the cell, counted in reading order within one view direction's band, that the clip shows at s.Time: Doc.Range and Doc.Loop from Time 0, or the clip the last Play call started.
+func (s *Sprite3D) step() int {
+	cells := s.directionCells()
+	first, count := 0, cells
+	loop, start := s.Doc.Loop == nil || *s.Doc.Loop, time.Duration(0)
+	if r := s.Doc.Range; r != nil {
+		first, count = clampSpriteClip(r[0], r[1], cells)
+	}
+	if c := s.clip; c != nil {
+		first, count = clampSpriteClip(c.first, c.count, cells)
+		loop, start = c.loop, c.start
+	}
+	t := s.Time - start
+	if count <= 1 || !(s.Doc.FPS > 0) || t <= 0 {
+		return first
+	}
+	n := math.Floor(t.Seconds() * float64(s.Doc.FPS))
+	if math.IsInf(n, 0) || math.IsNaN(n) {
+		return first
+	}
+	if !loop {
+		return first + int(min(n, float64(count-1)))
+	}
+	return first + int(math.Mod(n, float64(count)))
+}
+
+// Frame returns the zero-based cell of the sprite's frame grid, in reading order, that Renderer draws at s.Time for view direction 0, the only direction of a sheet without Doc.Directions.
 func (s *Sprite3D) Frame() int {
 	if s == nil {
 		return 0
 	}
-	cells := max(s.Doc.Frames[0], 1) * max(s.Doc.Frames[1], 1)
-	if cells <= 1 || !(s.Doc.FPS > 0) || s.Time <= 0 {
+	return s.Cell(0)
+}
+
+// Cell returns the zero-based cell of the sprite's frame grid, in reading order, that Renderer draws at s.Time for view direction dir (taken modulo Doc.Directions): the clip's current cell within the band of rows or columns that holds dir, or with Doc.Mirror the band of the direction it mirrors. A sheet without directions ignores dir.
+func (s *Sprite3D) Cell(dir int) int {
+	if s == nil {
 		return 0
 	}
-	n := math.Floor(s.Time.Seconds() * float64(s.Doc.FPS))
-	if math.IsInf(n, 0) || math.IsNaN(n) {
+	band, _ := s.band(dir)
+	f := s.step()
+	cols, rows := max(s.Doc.Frames[0], 1), max(s.Doc.Frames[1], 1)
+	w, h := s.bandSize()
+	if s.Doc.DirectionAxis == "columns" {
+		return (f/w)*cols + min(band*w, cols-w) + f%w
+	}
+	return min(band*h, rows-h)*cols + f
+}
+
+// band returns the band of the sheet that holds view direction dir, and whether Doc.Mirror draws it flipped horizontally.
+func (s *Sprite3D) band(dir int) (int, bool) {
+	n := s.Doc.Directions
+	if n < 2 {
+		return 0, false
+	}
+	dir %= n
+	if dir < 0 {
+		dir += n
+	}
+	if s.Doc.Mirror && dir > n/2 {
+		return n - dir, true
+	}
+	return dir, false
+}
+
+// Direction returns the view direction, from 0 to Doc.Directions-1, in which cam sees the sprite: the camera's yaw around the node's own Y axis, measured from the node's local +Z side toward its local +X side, less Doc.DirectionOffset, rounded to the nearest of Doc.Directions equal steps. A perspective camera's yaw is that of its position relative to the node, and an orthographic camera's that of its view direction reversed; seen from straight above or below, the camera's up vector reversed decides. It returns 0 when the sheet has no directions or cam is nil.
+func (s *Sprite3D) Direction(cam *scene3d.Camera) int {
+	if s == nil || cam == nil || s.Doc.Directions < 2 {
 		return 0
 	}
-	return int(math.Mod(n, float64(cells)))
+	world := math3d.TransformIdentity()
+	if s.Node != nil {
+		world = s.Node.WorldTransform()
+	}
+	toCam := cam.Forward().Neg()
+	if cam.Projection.Kind != scene3d.ProjectionOrthographic {
+		toCam = cam.Pos.Sub(world.Pos)
+	}
+	inv := world.Rot
+	if inv.LenSq() > 1e-12 {
+		inv = inv.Norm().Conj()
+	} else {
+		inv = math3d.QuatIdentity()
+	}
+	v := inv.RotateVec3(toCam)
+	if v.X*v.X+v.Z*v.Z <= 1e-12*max(v.LenSq(), 1e-12) {
+		v = inv.RotateVec3(cam.Up().Neg())
+		if v.X*v.X+v.Z*v.Z <= 1e-12 {
+			return 0
+		}
+	}
+	n := s.Doc.Directions
+	yaw := math.Atan2(float64(v.X), float64(v.Z)) - float64(s.Doc.DirectionOffset)
+	d := int(math.Floor(yaw/(2*math.Pi/float64(n)) + 0.5))
+	if d %= n; d < 0 {
+		d += n
+	}
+	return d
 }
 
 // Value returns the render3d label Renderer lays out for l now: at its node's world transform, its size scaled by the node's Y scale, in its object's tint, selfModulate, modulate and alpha. It reports false when l has no font or that color leaves it fully transparent.
@@ -121,8 +249,13 @@ func (l *Label3D) Value() (render3d.Label3D, bool) {
 	return lab, true
 }
 
-// Value returns the render3d sprite Renderer draws for s now: at its node's world transform, showing the frame for s.Time, flipped by its object's flipX and flipY, in its object's tint, selfModulate, modulate and alpha. Texture is left nil, with TextureWidth and TextureHeight set from s.Texture instead. It reports false when s has no texture or that color leaves it fully transparent.
+// Value returns the render3d sprite Renderer draws for s now as seen from view direction 0, as ValueFor does with a nil camera.
 func (s *Sprite3D) Value() (render3d.Sprite3D, bool) {
+	return s.ValueFor(nil)
+}
+
+// ValueFor returns the render3d sprite Renderer draws for s now as cam sees it: at its node's world transform, showing the cell Cell gives for the view direction Direction picks for cam, flipped by its object's flipX and flipY and, for a direction Doc.Mirror reuses, flipped horizontally once more, in its object's tint, selfModulate, modulate and alpha. Texture is left nil, with TextureWidth and TextureHeight set from s.Texture instead. It reports false when s has no texture or that color leaves it fully transparent.
+func (s *Sprite3D) ValueFor(cam *scene3d.Camera) (render3d.Sprite3D, bool) {
 	if s == nil || s.Texture == nil {
 		return render3d.Sprite3D{}, false
 	}
@@ -138,10 +271,14 @@ func (s *Sprite3D) Value() (render3d.Sprite3D, bool) {
 			flipH, flipV = o.FlipX, o.FlipY
 		}
 	}
+	dir := s.Direction(cam)
+	if _, mirrored := s.band(dir); mirrored {
+		flipH = !flipH
+	}
 	spr := render3d.Sprite3D{
 		HFrames:     s.Doc.Frames[0],
 		VFrames:     s.Doc.Frames[1],
-		FrameIndex:  s.Frame(),
+		FrameIndex:  s.Cell(dir),
 		Position:    world.Pos,
 		Orientation: world.Rot,
 		Scale:       math3d.Vec2{X: world.Scale.X, Y: world.Scale.Y},

@@ -1305,12 +1305,35 @@ type Sprite3DDoc struct {
 	Texture string `yaml:"texture" schema:"required,minLength=1"`
 	// Frames is the sheet's grid as columns and rows; both are 0 for a single image, or both positive.
 	Frames [2]int `yaml:"frames,omitempty"`
-	// FPS is the animation rate in frames per second through the grid's cells, left to right and top to bottom, looping; 0 shows the first cell. Must be finite and non-negative.
+	// FPS is the animation rate in frames per second through the cells Range selects, in reading order (left to right and top to bottom), looping unless Loop is false; 0 shows the first of them. Must be finite and non-negative.
 	FPS float32 `yaml:"fps,omitempty" schema:"minimum=0"`
+	// Range is [first, count]: the animation plays count cells from cell first, numbered in reading order within each view direction's part of the grid (the whole grid without Directions). Nil, the default, plays every cell; otherwise it requires Frames, first must be non-negative, count positive, and first+count at most the cells of one direction.
+	Range *[2]int `yaml:"range,omitempty,flow"`
+	// Loop set to false plays Range once and holds its last cell; nil or true wraps back to its first.
+	Loop *bool `yaml:"loop,omitempty"`
+	// Directions is the number of view directions the sheet holds, for a sprite drawn as the camera sees the object from around its local Y axis (an 8-direction character, or the yaw views of an impostor). Each frame the renderer picks direction round(yaw / (2π/Directions)) modulo Directions, with yaw the camera's angle around the object's Y axis, measured from the object's local +Z side (direction 0, the side a fixed sprite and a glTF model face) toward its local +X side, minus DirectionOffset; rotating the camera counterclockwise seen from above visits the directions in increasing order. 0 or 1 is a sheet without directions; at least 2 requires Frames, whose rows (or columns, per DirectionAxis) split evenly into one band per stored direction.
+	Directions int `yaml:"directions,omitempty" schema:"minimum=0"`
+	// DirectionAxis selects how the sheet lays out the directions: "rows" (the default) gives each direction an equal band of rows, the first at the top, and "columns" an equal band of columns, the first at the left. It requires Directions of at least 2.
+	DirectionAxis string `yaml:"directionAxis,omitempty" schema:"enum=rows|columns"`
+	// DirectionOffset is the yaw, in radians, at which direction 0 is centered; it requires Directions of at least 2 and must be finite.
+	DirectionOffset float32 `yaml:"directionOffset,omitempty"`
+	// Mirror stores only directions 0 through Directions/2 in the sheet and draws each direction d past Directions/2 as direction Directions-d flipped horizontally, so 8 directions need 5 bands. It requires an even Directions of at least 2.
+	Mirror bool `yaml:"mirror,omitempty"`
 	// PixelSize is the world size of one texture pixel; must be finite and non-negative, and 0 uses 0.01.
 	PixelSize float32 `yaml:"pixelSize,omitempty" schema:"minimum=0"`
 	// Billboard selects "enabled" (faces the camera), "axial" (turns about its Y axis) or "fixed" (keeps the object's rotation); empty is "enabled".
 	Billboard string `yaml:"billboard,omitempty" schema:"enum=enabled|axial|fixed"`
+}
+
+// StoredDirections returns how many view directions the sheet holds, each in its own band of rows or columns: 1 when Directions is below 2, Directions/2+1 with Mirror, and Directions otherwise.
+func (s *Sprite3DDoc) StoredDirections() int {
+	switch {
+	case s == nil || s.Directions < 2:
+		return 1
+	case s.Mirror:
+		return s.Directions/2 + 1
+	}
+	return s.Directions
 }
 
 // Path3DDoc describes a deterministic 3D curve path (ObjectDoc.Path3D).
@@ -3751,6 +3774,59 @@ func validateSkins(doc *SceneDoc, ids map[string]struct{}) error {
 	return nil
 }
 
+// validateSprite3DClip checks the range, loop and view direction fields of s, the sprite3d record of the object at path.
+func validateSprite3DClip(path []string, where string, s *Sprite3DDoc) error {
+	if s.Directions < 0 {
+		return fieldErr(at(path, "sprite3d", "directions"), "sceneformat: %s sprite3d directions %d must be non-negative", where, s.Directions)
+	}
+	directional := s.Directions >= 2
+	switch s.DirectionAxis {
+	case "", "rows", "columns":
+	default:
+		return fieldErr(at(path, "sprite3d", "directionAxis"), "sceneformat: %s sprite3d directionAxis %q must be rows or columns", where, s.DirectionAxis)
+	}
+	if !isFinite(s.DirectionOffset) {
+		return fieldErr(at(path, "sprite3d", "directionOffset"), "sceneformat: %s sprite3d directionOffset must be finite", where)
+	}
+	if !directional {
+		switch {
+		case s.DirectionAxis != "":
+			return fieldErr(at(path, "sprite3d", "directionAxis"), "sceneformat: %s sprite3d directionAxis requires directions of at least 2", where)
+		case s.DirectionOffset != 0:
+			return fieldErr(at(path, "sprite3d", "directionOffset"), "sceneformat: %s sprite3d directionOffset requires directions of at least 2", where)
+		case s.Mirror:
+			return fieldErr(at(path, "sprite3d", "mirror"), "sceneformat: %s sprite3d mirror requires directions of at least 2", where)
+		}
+	}
+	if s.Mirror && s.Directions%2 != 0 {
+		return fieldErr(at(path, "sprite3d", "mirror"), "sceneformat: %s sprite3d mirror requires an even number of directions, not %d", where, s.Directions)
+	}
+	cols, rows := s.Frames[0], s.Frames[1]
+	if directional {
+		if cols == 0 {
+			return fieldErr(at(path, "sprite3d", "directions"), "sceneformat: %s sprite3d directions require frames", where)
+		}
+		bands, lines, axis := s.StoredDirections(), rows, "rows"
+		if s.DirectionAxis == "columns" {
+			lines, axis = cols, "columns"
+		}
+		if lines%bands != 0 {
+			return fieldErr(at(path, "sprite3d", "directions"), "sceneformat: %s sprite3d frames hold %d %s, which do not split evenly into the %d stored directions", where, lines, axis, bands)
+		}
+	}
+	if r := s.Range; r != nil {
+		if cols == 0 {
+			return fieldErr(at(path, "sprite3d", "range"), "sceneformat: %s sprite3d range requires frames", where)
+		}
+		cells := cols * rows / s.StoredDirections()
+		first, count := r[0], r[1]
+		if first < 0 || count < 1 || first > cells-count {
+			return fieldErr(at(path, "sprite3d", "range"), "sceneformat: %s sprite3d range [%d, %d] must have a non-negative first cell and a positive count within the %d cells of a direction", where, first, count, cells)
+		}
+	}
+	return nil
+}
+
 // validateFur checks the fields of f at path p.
 func validateFur(p []string, where string, f *FurDoc) error {
 	if f.Count < 1 || f.Count > MaxFurCount {
@@ -3849,6 +3925,9 @@ func validateScene3DAttachments(path []string, where string, o *ObjectDoc) error
 		case "", "enabled", "axial", "fixed":
 		default:
 			return fieldErr(at(path, "sprite3d", "billboard"), "sceneformat: %s sprite3d billboard %q must be enabled, axial or fixed", where, s.Billboard)
+		}
+		if err := validateSprite3DClip(path, where, s); err != nil {
+			return err
 		}
 	}
 	if p := o.Path3D; p != nil {
