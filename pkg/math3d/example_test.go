@@ -222,3 +222,59 @@ func ExampleCurvePath3D() {
 	// Output:
 	// segs=3 len=5.57 end=(3.00, 3.00, 0.00) up=(-1.00, 0.00, 0.00)
 }
+
+// OBB tests oriented box containment, 15-axis SAT intersections, and rotated ray hits.
+func ExampleOBB() {
+	box := math3d.OBB{
+		Center:   math3d.Vec3Zero(),
+		HalfSize: math3d.Vec3{X: 1, Y: 1, Z: 1},
+		Rotation: math3d.QuatFromAxisAngle(math3d.Vec3Up(), math3d.DegToRad(45)),
+	}
+	r := math3d.Ray{Origin: math3d.Vec3{X: 5}, Dir: math3d.Vec3{X: -1}}
+	tMin, tMax, hit := box.IntersectRay(r)
+	fmt.Printf("hit=%v tMin=%.2f tMax=%.2f contains=%v\n", hit, tMin, tMax, box.ContainsPoint(math3d.Vec3Zero()))
+	// Output:
+	// hit=true tMin=3.59 tMax=6.41 contains=true
+}
+
+// Capsule tests swept-sphere containment, capsule-capsule overlap, and ray intersections.
+func ExampleCapsule() {
+	cap := math3d.Capsule{Start: math3d.Vec3{Y: -1}, End: math3d.Vec3{Y: 1}, Radius: 0.5}
+	tMin, tMax, hit := cap.IntersectRay(math3d.Ray{Origin: math3d.Vec3{X: -3}, Dir: math3d.Vec3UnitX()})
+	fmt.Printf("hit=%v tMin=%.2f tMax=%.2f contains=%v\n", hit, tMin, tMax, cap.ContainsPoint(math3d.Vec3{Y: 1.4}))
+	// Output:
+	// hit=true tMin=2.50 tMax=3.50 contains=true
+}
+
+// NURBSCurve represents exact rational conic sections (such as circular arcs) while implementing Curve3D.
+func ExampleNURBSCurve() {
+	w := float32(math.Sqrt2 * 0.5)
+	arc, _ := math3d.NewNURBSCurve(
+		2,
+		[]float32{0, 0, 0, 1, 1, 1},
+		[]math3d.Vec3{{X: 2}, {X: 2, Y: 2}, {Y: 2}},
+		[]float32{1, w, 1},
+	)
+	fmt.Printf("mid=%s len=%.2f\n", v(arc.Point(0.5)), arc.Length())
+	// Output:
+	// mid=(1.41, 1.41, 0.00) len=3.14
+}
+
+// NURBSSurface evaluates rational tensor-product positions, tangents, and outward unit normals.
+func ExampleNURBSSurface() {
+	w := float32(math.Sqrt2 * 0.5)
+	cyl, _ := math3d.NewNURBSSurface(
+		2, 1,
+		[]float32{0, 0, 0, 1, 1, 1},
+		[]float32{0, 0, 1, 1},
+		[][]math3d.Vec3{
+			{{X: 2, Y: 0, Z: 0}, {X: 2, Y: 4, Z: 0}},
+			{{X: 2, Y: 0, Z: -2}, {X: 2, Y: 4, Z: -2}},
+			{{X: 0, Y: 0, Z: -2}, {X: 0, Y: 4, Z: -2}},
+		},
+		[][]float32{{1, 1}, {w, w}, {1, 1}},
+	)
+	fmt.Printf("pos=%s normal=%s\n", v(cyl.Point(0, 0.5)), v(cyl.Normal(0, 0.5)))
+	// Output:
+	// pos=(2.00, 2.00, 0.00) normal=(1.00, 0.00, 0.00)
+}
