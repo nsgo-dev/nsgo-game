@@ -20,8 +20,9 @@ import (
 // Version 8 added BodySnapshot.AllowedDOFs, SurfaceVel, SurfaceAngularVel, Force, and Torque, plus TriMeshSnapshot.SurfaceVel and SurfaceAngularVel.
 // Version 9 added HeightfieldSnapshot.Diagonal and Holes for configurable quad diagonals and per-cell carved terrain holes.
 // Version 10 added BodySnapshot.ChildMaterialIndices for per-child CompoundChild.Material.
-// Restore still reads version 1 through 9 snapshots and refuses any other version.
-const SnapshotVersion = 10
+// Version 11 added NormalImpulse and TangentImpulse to ActiveContactSnapshot and ContactEventSnapshot.
+// Restore still reads version 1 through 10 snapshots and refuses any other version.
+const SnapshotVersion = 11
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
@@ -124,18 +125,20 @@ func (c *CachedImpulseSnapshot) UnmarshalJSON(data []byte) error {
 
 // ActiveContactSnapshot captures one active contact or trigger overlap record.
 type ActiveContactSnapshot struct {
-	KeyA        int     `json:"keyA"`
-	KeyB        int     `json:"keyB"`
-	KeyChildA   int     `json:"keyChildA"`
-	KeyChildB   int     `json:"keyChildB"`
-	BodyAID     int     `json:"bodyAID"`
-	BodyBID     int     `json:"bodyBID"`
-	ChildIndexA int     `json:"childIndexA"`
-	ChildIndexB int     `json:"childIndexB"`
-	Point       Vec3    `json:"point"`
-	Normal      Vec3    `json:"normal"`
-	Depth       float32 `json:"depth"`
-	IsTrigger   bool    `json:"isTrigger,omitempty"`
+	KeyA           int     `json:"keyA"`
+	KeyB           int     `json:"keyB"`
+	KeyChildA      int     `json:"keyChildA"`
+	KeyChildB      int     `json:"keyChildB"`
+	BodyAID        int     `json:"bodyAID"`
+	BodyBID        int     `json:"bodyBID"`
+	ChildIndexA    int     `json:"childIndexA"`
+	ChildIndexB    int     `json:"childIndexB"`
+	Point          Vec3    `json:"point"`
+	Normal         Vec3    `json:"normal"`
+	Depth          float32 `json:"depth"`
+	NormalImpulse  float32 `json:"normalImpulse,omitzero"`
+	TangentImpulse Vec3    `json:"tangentImpulse,omitzero"`
+	IsTrigger      bool    `json:"isTrigger,omitempty"`
 }
 
 // UnmarshalJSON defaults child indices to -1 when omitted in pre-compound v1 snapshots.
@@ -156,15 +159,17 @@ func (a *ActiveContactSnapshot) UnmarshalJSON(data []byte) error {
 
 // ContactEventSnapshot captures one ContactEvent produced by the last Step.
 type ContactEventSnapshot struct {
-	Kind        ContactEventKind `json:"kind"`
-	BodyAID     int              `json:"bodyAID"`
-	BodyBID     int              `json:"bodyBID"`
-	ChildIndexA int              `json:"childIndexA"`
-	ChildIndexB int              `json:"childIndexB"`
-	Point       Vec3             `json:"point"`
-	Normal      Vec3             `json:"normal"`
-	Depth       float32          `json:"depth"`
-	IsTrigger   bool             `json:"isTrigger,omitempty"`
+	Kind           ContactEventKind `json:"kind"`
+	BodyAID        int              `json:"bodyAID"`
+	BodyBID        int              `json:"bodyBID"`
+	ChildIndexA    int              `json:"childIndexA"`
+	ChildIndexB    int              `json:"childIndexB"`
+	Point          Vec3             `json:"point"`
+	Normal         Vec3             `json:"normal"`
+	Depth          float32          `json:"depth"`
+	NormalImpulse  float32          `json:"normalImpulse,omitzero"`
+	TangentImpulse Vec3             `json:"tangentImpulse,omitzero"`
+	IsTrigger      bool             `json:"isTrigger,omitempty"`
 }
 
 // UnmarshalJSON defaults ChildIndexA and ChildIndexB to -1 when omitted in pre-compound v1 snapshots.
@@ -1388,18 +1393,20 @@ func (w *World) Save() WorldSnapshot {
 		for i, k := range keys {
 			rec := w.activeContacts[k]
 			snap.ActiveContacts[i] = ActiveContactSnapshot{
-				KeyA:        k.a,
-				KeyB:        k.b,
-				KeyChildA:   k.childA,
-				KeyChildB:   k.childB,
-				BodyAID:     bodyIDOrZero(rec.a),
-				BodyBID:     bodyIDOrZero(rec.b),
-				ChildIndexA: rec.childA,
-				ChildIndexB: rec.childB,
-				Point:       rec.point,
-				Normal:      rec.normal,
-				Depth:       rec.depth,
-				IsTrigger:   rec.isTrigger,
+				KeyA:           k.a,
+				KeyB:           k.b,
+				KeyChildA:      k.childA,
+				KeyChildB:      k.childB,
+				BodyAID:        bodyIDOrZero(rec.a),
+				BodyBID:        bodyIDOrZero(rec.b),
+				ChildIndexA:    rec.childA,
+				ChildIndexB:    rec.childB,
+				Point:          rec.point,
+				Normal:         rec.normal,
+				Depth:          rec.depth,
+				NormalImpulse:  rec.normalImpulse,
+				TangentImpulse: rec.tangentImpulse,
+				IsTrigger:      rec.isTrigger,
 			}
 		}
 	}
@@ -1408,15 +1415,17 @@ func (w *World) Save() WorldSnapshot {
 		snap.ContactEvents = make([]ContactEventSnapshot, len(w.contactEvents))
 		for i, ev := range w.contactEvents {
 			snap.ContactEvents[i] = ContactEventSnapshot{
-				Kind:        ev.Kind,
-				BodyAID:     bodyIDOrZero(ev.BodyA),
-				BodyBID:     bodyIDOrZero(ev.BodyB),
-				ChildIndexA: ev.ChildIndexA,
-				ChildIndexB: ev.ChildIndexB,
-				Point:       ev.Point,
-				Normal:      ev.Normal,
-				Depth:       ev.Depth,
-				IsTrigger:   ev.IsTrigger,
+				Kind:           ev.Kind,
+				BodyAID:        bodyIDOrZero(ev.BodyA),
+				BodyBID:        bodyIDOrZero(ev.BodyB),
+				ChildIndexA:    ev.ChildIndexA,
+				ChildIndexB:    ev.ChildIndexB,
+				Point:          ev.Point,
+				Normal:         ev.Normal,
+				Depth:          ev.Depth,
+				NormalImpulse:  ev.NormalImpulse,
+				TangentImpulse: ev.TangentImpulse,
+				IsTrigger:      ev.IsTrigger,
 			}
 		}
 	}
@@ -1977,14 +1986,16 @@ func (w *World) Restore(snap WorldSnapshot) error {
 	restoredActive := make(map[contactKey]activeContactRecord, len(snap.ActiveContacts))
 	for _, ac := range snap.ActiveContacts {
 		restoredActive[contactKey{a: ac.KeyA, b: ac.KeyB, childA: ac.KeyChildA, childB: ac.KeyChildB}] = activeContactRecord{
-			a:         lookupBody(ac.BodyAID),
-			b:         lookupBody(ac.BodyBID),
-			childA:    ac.ChildIndexA,
-			childB:    ac.ChildIndexB,
-			point:     ac.Point,
-			normal:    ac.Normal,
-			depth:     ac.Depth,
-			isTrigger: ac.IsTrigger,
+			a:              lookupBody(ac.BodyAID),
+			b:              lookupBody(ac.BodyBID),
+			childA:         ac.ChildIndexA,
+			childB:         ac.ChildIndexB,
+			point:          ac.Point,
+			normal:         ac.Normal,
+			depth:          ac.Depth,
+			normalImpulse:  ac.NormalImpulse,
+			tangentImpulse: ac.TangentImpulse,
+			isTrigger:      ac.IsTrigger,
 		}
 	}
 
@@ -1993,15 +2004,17 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		restoredContactEvents = make([]ContactEvent, len(snap.ContactEvents))
 		for i, ev := range snap.ContactEvents {
 			restoredContactEvents[i] = ContactEvent{
-				Kind:        ev.Kind,
-				BodyA:       lookupBody(ev.BodyAID),
-				BodyB:       lookupBody(ev.BodyBID),
-				ChildIndexA: ev.ChildIndexA,
-				ChildIndexB: ev.ChildIndexB,
-				Point:       ev.Point,
-				Normal:      ev.Normal,
-				Depth:       ev.Depth,
-				IsTrigger:   ev.IsTrigger,
+				Kind:           ev.Kind,
+				BodyA:          lookupBody(ev.BodyAID),
+				BodyB:          lookupBody(ev.BodyBID),
+				ChildIndexA:    ev.ChildIndexA,
+				ChildIndexB:    ev.ChildIndexB,
+				Point:          ev.Point,
+				Normal:         ev.Normal,
+				Depth:          ev.Depth,
+				NormalImpulse:  ev.NormalImpulse,
+				TangentImpulse: ev.TangentImpulse,
+				IsTrigger:      ev.IsTrigger,
 			}
 		}
 	}
@@ -2257,9 +2270,7 @@ func (w *World) Restore(snap WorldSnapshot) error {
 	return nil
 }
 
-// Checksum returns a deterministic 64-bit FNV-1a hash of w's complete state,
-// including private solver caches, sleep timers, previous poses, active
-// contacts, joints, and colliders.
+// Checksum returns a deterministic 64-bit FNV-1a hash of w's complete state, including private solver caches, sleep timers, previous poses, active contacts, joints, and colliders. The contact impulses reported on ContactEvent and ActiveContacts are excluded: they are outputs of a Step that never feed back into the simulation.
 func (w *World) Checksum() uint64 {
 	h := detmath.NewHasher()
 	h.WriteString("physics3d.World.v1")

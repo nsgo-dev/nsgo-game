@@ -916,13 +916,17 @@ func (w *World) sweepFastBody(
 	}
 
 	// Remove approach velocity along the impact normal(s) with restitution.
-	w.resolveImpact3D(b, &best, targetSep, overrideRest, hasOverrideRest)
+	impulse := w.resolveImpact3D(b, &best, targetSep, overrideRest, hasOverrideRest)
 
-	// Record body-body CCD impacts so OnContact emits ContactEnter even if
-	// restitution rebounds the body clear on the same step.
+	// Record body-body CCD impacts so OnContact emits ContactEnter even if restitution rebounds the body clear on the same step, and add the impact impulse to the pair's contact event.
 	if best.body != nil && currentPairs != nil {
 		key, swapped := canonicalContactKey(b.ID, best.childA, best.body.ID, best.childB)
-		if _, exists := currentPairs[key]; !exists {
+		if rec, exists := currentPairs[key]; exists {
+			if !rec.isTrigger {
+				rec.normalImpulse += impulse
+				currentPairs[key] = rec
+			}
+		} else {
 			evA, evB, evChildA, evChildB := b, best.body, best.childA, best.childB
 			// ContactEvent.Normal points from BodyB toward BodyA; best.n points from b toward best.body.
 			evNorm := best.n.neg().vec3().Norm()
@@ -931,13 +935,14 @@ func (w *World) sweepFastBody(
 				evNorm = evNorm.Neg()
 			}
 			currentPairs[key] = activeContactRecord{
-				a:      evA,
-				b:      evB,
-				childA: evChildA,
-				childB: evChildB,
-				point:  best.point.vec3(),
-				normal: evNorm,
-				depth:  0,
+				a:             evA,
+				b:             evB,
+				childA:        evChildA,
+				childB:        evChildB,
+				point:         best.point.vec3(),
+				normal:        evNorm,
+				depth:         0,
+				normalImpulse: impulse,
 			}
 		}
 	}
@@ -1536,11 +1541,8 @@ func sweepVoxelCCD(
 	}
 }
 
-// resolveImpact3D removes b's approach velocity into the surface it struck
-// (transferring momentum to a dynamic target), applying restitution above
-// restitutionVelThreshold and using a multi-point block LCP when a flat face
-// meets a planar surface so flat landings stay flat.
-func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64, overrideRest float32, hasOverrideRest bool) {
+// resolveImpact3D removes b's approach velocity into the surface it struck (transferring momentum to a dynamic target), applying restitution above restitutionVelThreshold and using a multi-point block LCP when a flat face meets a planar surface so flat landings stay flat. It returns the total normal impulse applied (N*s), zero when nothing was applied.
+func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64, overrideRest float32, hasOverrideRest bool) float32 {
 	o := hit.body
 	var e float32
 	if hasOverrideRest {
@@ -1566,7 +1568,7 @@ func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64, overr
 
 	outN := hit.n.neg().vec3().Norm()
 	if outN.LenSq() == 0 {
-		return
+		return 0
 	}
 	invA := activeInvMass(b)
 	invTA := activeWorldInvInertiaMatrix(b)
@@ -1577,7 +1579,7 @@ func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64, overr
 		invTB = activeWorldInvInertiaMatrix(o)
 	}
 	if invA+invB == 0 && invTA.IsZero() && invTB.IsZero() {
-		return
+		return 0
 	}
 
 	// Gather a contact manifold by shifting b slightly along hit.n so flat faces
@@ -1665,16 +1667,18 @@ func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64, overr
 		count = 1
 	}
 	if !approaching {
-		return
+		return 0
 	}
 
 	if count >= 2 && solveBlockLCPMasked(count, invA, b.AllowedDOFs, invTA, invB, locksOf(o), invTB, normals[:count], rAs[:count], rBs[:count], rhs[:count], nil, lam[:count]) {
 		var totalLin, totalAngA, totalAngB Vec3
+		var applied float32
 		for k := range count {
 			if !(lam[k] > 0) || math.IsNaN(lam[k]) || math.IsInf(lam[k], 0) {
 				continue
 			}
 			imp := normals[k].Scale(float32(lam[k]))
+			applied += float32(lam[k])
 			totalLin = totalLin.Add(imp)
 			totalAngA = totalAngA.Add(rAs[k].Cross(imp))
 			if o != nil {
@@ -1695,10 +1699,11 @@ func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64, overr
 				o.AngVel = o.AngVel.Sub(invTB.MulVec(totalAngB))
 			}
 		}
-		return
+		return applied
 	}
 
 	// Single-point (or block-LCP fallback) sequential normal impulse.
+	var applied float32
 	for k := range count {
 		if !(rhs[k] > 0) {
 			continue
@@ -1735,5 +1740,7 @@ func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64, overr
 		if o != nil {
 			applyContactImpulse(o, rB, imp.Neg())
 		}
+		applied += j
 	}
+	return applied
 }

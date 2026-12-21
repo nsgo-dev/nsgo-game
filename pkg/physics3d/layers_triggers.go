@@ -58,22 +58,23 @@ const (
 	ContactExit
 )
 
-// ContactEvent describes a deterministic contact or trigger transition between
-// BodyA and BodyB (canonicalized so BodyA.ID <= BodyB.ID).
+// ContactEvent describes a deterministic contact or trigger transition between BodyA and BodyB (canonicalized so BodyA.ID <= BodyB.ID).
 //
-// Normal points from BodyB toward BodyA (matching TestShapes(BodyA, BodyB)).
-// ChildIndexA and ChildIndexB report the zero-based compound child indices on
-// BodyA and BodyB, or -1 for non-compound bodies.
+// Normal points from BodyB toward BodyA (matching TestShapes(BodyA, BodyB)). ChildIndexA and ChildIndexB report the zero-based compound child indices on BodyA and BodyB, or -1 for non-compound bodies.
+//
+// NormalImpulse (N*s) is the normal impulse the solver applied to the pair over the whole Step: the sum over every manifold point and every substep, including restitution and continuous-collision impacts. BodyA received Normal*NormalImpulse and BodyB its negation. TangentImpulse (N*s) is the friction impulse BodyA received over the same Step; BodyB received its negation. Both are set on solid ContactEnter and ContactStay events and are zero on ContactExit, on trigger events, and when the solver did not run for the pair during the Step (both bodies static, kinematic or sleeping).
 type ContactEvent struct {
-	Kind        ContactEventKind
-	BodyA       *Body
-	BodyB       *Body
-	ChildIndexA int
-	ChildIndexB int
-	Point       Vec3
-	Normal      Vec3
-	Depth       float32
-	IsTrigger   bool
+	Kind           ContactEventKind
+	BodyA          *Body
+	BodyB          *Body
+	ChildIndexA    int
+	ChildIndexB    int
+	Point          Vec3
+	Normal         Vec3
+	Depth          float32
+	NormalImpulse  float32
+	TangentImpulse Vec3
+	IsTrigger      bool
 }
 
 type activeContactRecord struct {
@@ -82,6 +83,9 @@ type activeContactRecord struct {
 	point          Vec3
 	normal         Vec3
 	depth          float32
+	// normalImpulse and tangentImpulse accumulate the solver impulses of the current Step in event orientation (tangentImpulse is the impulse on a).
+	normalImpulse  float32
+	tangentImpulse Vec3
 	isTrigger      bool
 }
 
@@ -577,9 +581,7 @@ func (w *World) ContactEvents() []ContactEvent {
 	return w.contactEvents
 }
 
-// ActiveContacts returns a deterministic snapshot of every currently active
-// solid and trigger contact pair tracked by w, ordered by body and compound
-// child IDs. Each entry carries Kind ContactStay.
+// ActiveContacts returns a deterministic snapshot of every currently active solid and trigger contact pair tracked by w, ordered by body and compound child IDs. Each entry carries Kind ContactStay and the impulses the solver applied to the pair during the most recent Step.
 func (w *World) ActiveContacts() []ContactEvent {
 	if w == nil || len(w.activeContacts) == 0 {
 		return nil
@@ -593,15 +595,17 @@ func (w *World) ActiveContacts() []ContactEvent {
 	for _, k := range keys {
 		rec := w.activeContacts[k]
 		out = append(out, ContactEvent{
-			Kind:        ContactStay,
-			BodyA:       rec.a,
-			BodyB:       rec.b,
-			ChildIndexA: rec.childA,
-			ChildIndexB: rec.childB,
-			Point:       rec.point,
-			Normal:      rec.normal,
-			Depth:       rec.depth,
-			IsTrigger:   rec.isTrigger,
+			Kind:           ContactStay,
+			BodyA:          rec.a,
+			BodyB:          rec.b,
+			ChildIndexA:    rec.childA,
+			ChildIndexB:    rec.childB,
+			Point:          rec.point,
+			Normal:         rec.normal,
+			Depth:          rec.depth,
+			NormalImpulse:  rec.normalImpulse,
+			TangentImpulse: rec.tangentImpulse,
+			IsTrigger:      rec.isTrigger,
 		})
 	}
 	return out
@@ -711,15 +715,17 @@ func (w *World) reconcileContactEvents(current map[contactKey]activeContactRecor
 					key: k,
 					rec: cur,
 					ev: ContactEvent{
-						Kind:        ContactEnter,
-						BodyA:       cur.a,
-						BodyB:       cur.b,
-						ChildIndexA: cur.childA,
-						ChildIndexB: cur.childB,
-						Point:       cur.point,
-						Normal:      cur.normal,
-						Depth:       cur.depth,
-						IsTrigger:   cur.isTrigger,
+						Kind:           ContactEnter,
+						BodyA:          cur.a,
+						BodyB:          cur.b,
+						ChildIndexA:    cur.childA,
+						ChildIndexB:    cur.childB,
+						Point:          cur.point,
+						Normal:         cur.normal,
+						Depth:          cur.depth,
+						NormalImpulse:  cur.normalImpulse,
+						TangentImpulse: cur.tangentImpulse,
+						IsTrigger:      cur.isTrigger,
 					},
 				})
 			} else {
@@ -727,15 +733,17 @@ func (w *World) reconcileContactEvents(current map[contactKey]activeContactRecor
 					key: k,
 					rec: cur,
 					ev: ContactEvent{
-						Kind:        ContactStay,
-						BodyA:       cur.a,
-						BodyB:       cur.b,
-						ChildIndexA: cur.childA,
-						ChildIndexB: cur.childB,
-						Point:       cur.point,
-						Normal:      cur.normal,
-						Depth:       cur.depth,
-						IsTrigger:   cur.isTrigger,
+						Kind:           ContactStay,
+						BodyA:          cur.a,
+						BodyB:          cur.b,
+						ChildIndexA:    cur.childA,
+						ChildIndexB:    cur.childB,
+						Point:          cur.point,
+						Normal:         cur.normal,
+						Depth:          cur.depth,
+						NormalImpulse:  cur.normalImpulse,
+						TangentImpulse: cur.tangentImpulse,
+						IsTrigger:      cur.isTrigger,
 					},
 				})
 			}
@@ -744,15 +752,17 @@ func (w *World) reconcileContactEvents(current map[contactKey]activeContactRecor
 				key: k,
 				rec: cur,
 				ev: ContactEvent{
-					Kind:        ContactEnter,
-					BodyA:       cur.a,
-					BodyB:       cur.b,
-					ChildIndexA: cur.childA,
-					ChildIndexB: cur.childB,
-					Point:       cur.point,
-					Normal:      cur.normal,
-					Depth:       cur.depth,
-					IsTrigger:   cur.isTrigger,
+					Kind:           ContactEnter,
+					BodyA:          cur.a,
+					BodyB:          cur.b,
+					ChildIndexA:    cur.childA,
+					ChildIndexB:    cur.childB,
+					Point:          cur.point,
+					Normal:         cur.normal,
+					Depth:          cur.depth,
+					NormalImpulse:  cur.normalImpulse,
+					TangentImpulse: cur.tangentImpulse,
+					IsTrigger:      cur.isTrigger,
 				},
 			})
 		}

@@ -892,6 +892,7 @@ func (w *World) trySkipSleepingStep() bool {
 		}
 	}
 	w.jointBreakEvents = w.jointBreakEvents[:0]
+	w.clearSkippedStepImpulses()
 	if w.OnContact != nil || w.OnTrigger != nil {
 		w.dispatchingContacts = true
 		if len(w.removedDuringDispatch) > 0 {
@@ -914,6 +915,25 @@ func (w *World) trySkipSleepingStep() bool {
 		}
 	}
 	return true
+}
+
+// clearSkippedStepImpulses zeroes the impulses of the replayed ContactStay events and of their active pairs, because the solver does not run on a skipped step. The step before the first skipped one was all ContactStay, so its events cover every active pair and only that first skipped step finds anything to clear.
+func (w *World) clearSkippedStepImpulses() {
+	for i := range w.contactEvents {
+		ev := &w.contactEvents[i]
+		if ev.NormalImpulse == 0 && ev.TangentImpulse == (Vec3{}) {
+			continue
+		}
+		ev.NormalImpulse, ev.TangentImpulse = 0, Vec3{}
+		if ev.BodyA == nil || ev.BodyB == nil {
+			continue
+		}
+		k, _ := canonicalContactKey(ev.BodyA.ID, ev.ChildIndexA, ev.BodyB.ID, ev.ChildIndexB)
+		if rec, ok := w.activeContacts[k]; ok {
+			rec.normalImpulse, rec.tangentImpulse = 0, Vec3{}
+			w.activeContacts[k] = rec
+		}
+	}
 }
 
 func (w *World) updateAllSleepingStable() {
@@ -1172,15 +1192,19 @@ func (w *World) stepSubstep(dt time.Duration) {
 			if swapped {
 				evA, evB, evChildA, evChildB, evNorm = b, a, cj, ci, c.Normal.Neg()
 			}
+			// Within a substepped Step the record already holds the impulses of earlier substeps.
+			prev := currentPairs[key]
 			currentPairs[key] = activeContactRecord{
-				a:         evA,
-				b:         evB,
-				childA:    evChildA,
-				childB:    evChildB,
-				point:     c.Point,
-				normal:    evNorm,
-				depth:     c.Depth,
-				isTrigger: isTrig,
+				a:              evA,
+				b:              evB,
+				childA:         evChildA,
+				childB:         evChildB,
+				point:          c.Point,
+				normal:         evNorm,
+				depth:          c.Depth,
+				normalImpulse:  prev.normalImpulse,
+				tangentImpulse: prev.tangentImpulse,
+				isTrigger:      isTrig,
 			}
 		}
 
@@ -1407,6 +1431,8 @@ func (w *World) stepSubstep(dt time.Duration) {
 			if !w.shouldCollidePair(a, b) {
 				return
 			}
+			// The solver does not run for a resting pair, so it reports no impulse this Step.
+			rec.normalImpulse, rec.tangentImpulse = 0, Vec3{}
 			currentPairs[k] = rec
 		}
 		if w.ShouldCollide != nil {
@@ -1757,6 +1783,9 @@ func (w *World) stepSubstep(dt time.Duration) {
 			propagateShockVelocity(contacts, shock, shockMask, up)
 		}
 	}
+
+	// Report the impulses the velocity solver applied this substep on the pair's contact event.
+	accumulateContactImpulses(contacts, spans, currentPairs)
 
 	// Refresh per-point warm-start cache with active body-body contacts, keeping
 	// cached impulses for sleeping/fixed pairs that remain in contact so a
@@ -2331,6 +2360,33 @@ func manifoldGroupEnd(contacts []solverContact, start int) int {
 		end++
 	}
 	return end
+}
+
+// accumulateContactImpulses adds each body-body manifold's accumulated normal and friction impulses to the pair's contact record, summing the manifold points in span order so the result is deterministic. The tangent impulse is stored as the impulse on the record's body a, so it is negated when the solver's body order is the reverse of the event order.
+func accumulateContactImpulses(contacts []solverContact, spans []manifoldSpan3D, currentPairs map[contactKey]activeContactRecord) {
+	for _, sp := range spans {
+		c0 := &contacts[sp.start]
+		if c0.isStaticTri || c0.isVoxel || c0.b == nil {
+			continue
+		}
+		key, swapped := canonicalContactKey(c0.a.ID, c0.childA, c0.b.ID, c0.childB)
+		rec, ok := currentPairs[key]
+		if !ok {
+			continue
+		}
+		var normal float32
+		var tangent Vec3
+		for i := sp.start; i < sp.end; i++ {
+			normal += contacts[i].normalImpulse
+			tangent = tangent.Add(contacts[i].tangentImpulse)
+		}
+		if swapped {
+			tangent = tangent.Neg()
+		}
+		rec.normalImpulse += normal
+		rec.tangentImpulse = rec.tangentImpulse.Add(tangent)
+		currentPairs[key] = rec
+	}
 }
 
 // computeShockMask identifies which contacts belong to vertical support columns

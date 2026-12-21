@@ -15,7 +15,7 @@ func ground() physics3d.Body {
 	)
 }
 
-// A World steps dynamic bodies under gravity and resolves their contacts with static ones; OnContact hears when they start touching.
+// A World steps dynamic bodies under gravity and resolves their contacts with static ones; OnContact hears when they start touching and how hard they hit.
 func ExampleWorld() {
 	w := physics3d.NewWorld()
 	w.Gravity = physics3d.Vec3{Y: -9.8}
@@ -26,7 +26,7 @@ func ExampleWorld() {
 	w.OnContact = func(e physics3d.ContactEvent) {
 		if e.Kind == physics3d.ContactEnter && !touched {
 			touched = true
-			fmt.Println("ball landed")
+			fmt.Printf("ball landed with a %.0f N*s impulse\n", e.NormalImpulse)
 		}
 	}
 	for range 180 {
@@ -34,7 +34,7 @@ func ExampleWorld() {
 	}
 	fmt.Printf("resting at y=%.1f\n", ball.Pos.Y)
 	// Output:
-	// ball landed
+	// ball landed with a 7 N*s impulse
 	// resting at y=0.5
 }
 
