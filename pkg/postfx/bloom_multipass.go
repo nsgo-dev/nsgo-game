@@ -83,7 +83,8 @@ func sanitizeBloomConfig(cfg BloomConfig) BloomConfig {
 }
 
 // bloomExtractSource extracts bright highlights above Threshold (with optional SoftKnee)
-// using a 5-tap pre-filter so half-resolution extraction stays flicker-free.
+// using a symmetric 4-tap ±0.5 box pre-filter so half-resolution extraction lands on exact
+// source pixel centers (avoiding integer-boundary rounding drift on 1-2px highlights).
 const bloomExtractSource = `package main
 
 var Threshold float
@@ -125,19 +126,18 @@ func Effect(pos vec2) vec4 {
 	}
 	lo := vec2(0.5, 0.5)
 	hi := max(size-vec2(0.5, 0.5), lo)
-	sum := extractBright(Input(clamp(pos, lo, hi)), t, knee) * 4.0
-	sum += extractBright(Input(clamp(pos+vec2(-0.5, -0.5), lo, hi)), t, knee)
+	sum := extractBright(Input(clamp(pos+vec2(-0.5, -0.5), lo, hi)), t, knee)
 	sum += extractBright(Input(clamp(pos+vec2(0.5, -0.5), lo, hi)), t, knee)
 	sum += extractBright(Input(clamp(pos+vec2(-0.5, 0.5), lo, hi)), t, knee)
 	sum += extractBright(Input(clamp(pos+vec2(0.5, 0.5), lo, hi)), t, knee)
-	out := sum * 0.125
+	out := sum * 0.25
 	alpha := clamp(out.a, 0.0, 1.0)
 	return vec4(clamp(out.rgb, vec3(0.0), vec3(alpha)), alpha)
 }
 `
 
-// bloomUpsampleSource upsamples the lower mip (Input) with an 8-tap Dual-Kawase tent
-// filter and accumulates it into the sibling higher-res mip (Texture).
+// bloomUpsampleSource upsamples the lower mip (Input) with a 9-tap [1,2,1]x[1,2,1]/16
+// tent filter and accumulates it into the sibling higher-res mip (Texture).
 const bloomUpsampleSource = `package main
 
 var Offset float
@@ -164,15 +164,16 @@ func Effect(pos vec2) vec4 {
 	}
 	lo := vec2(0.5, 0.5)
 	hi := max(size-vec2(0.5, 0.5), lo)
-	sum := Input(clamp(pos+vec2(-off*2.0, 0.0), lo, hi))
-	sum += Input(clamp(pos+vec2(off*2.0, 0.0), lo, hi))
-	sum += Input(clamp(pos+vec2(0.0, -off*2.0), lo, hi))
-	sum += Input(clamp(pos+vec2(0.0, off*2.0), lo, hi))
-	sum += Input(clamp(pos+vec2(-off, -off), lo, hi)) * 2.0
-	sum += Input(clamp(pos+vec2(off, -off), lo, hi)) * 2.0
-	sum += Input(clamp(pos+vec2(-off, off), lo, hi)) * 2.0
-	sum += Input(clamp(pos+vec2(off, off), lo, hi)) * 2.0
-	up := sum / 12.0
+	sum := Input(clamp(pos, lo, hi)) * 4.0
+	sum += Input(clamp(pos+vec2(-off, 0.0), lo, hi)) * 2.0
+	sum += Input(clamp(pos+vec2(off, 0.0), lo, hi)) * 2.0
+	sum += Input(clamp(pos+vec2(0.0, -off), lo, hi)) * 2.0
+	sum += Input(clamp(pos+vec2(0.0, off), lo, hi)) * 2.0
+	sum += Input(clamp(pos+vec2(-off, -off), lo, hi))
+	sum += Input(clamp(pos+vec2(off, -off), lo, hi))
+	sum += Input(clamp(pos+vec2(-off, off), lo, hi))
+	sum += Input(clamp(pos+vec2(off, off), lo, hi))
+	up := sum * 0.0625
 
 	tsize := TextureSize()
 	base := vec4(0.0)
@@ -385,8 +386,22 @@ func (b *BloomPipeline) SetConfig(cfg BloomConfig) {
 }
 
 // Draw renders src through the multi-pass bloom pyramid into d within bounds.
+// When Intensity is 0 (disabled), Draw draws src directly without scheduling
+// intermediate mip passes.
 func (b *BloomPipeline) Draw(d *core.Drawing, src core.ImageSource, bounds core.Bounds) {
-	if b == nil || b.pipeline == nil {
+	if b == nil || b.pipeline == nil || b.pipeline.disposed || d == nil || isZeroImageSource(src) {
+		return
+	}
+	bw := float64(bounds.Size.Width)
+	bh := float64(bounds.Size.Height)
+	bx := float64(bounds.Origin.X)
+	by := float64(bounds.Origin.Y)
+	if !(bw > 0) || !(bh > 0) || math.IsInf(bw, 0) || math.IsInf(bh, 0) ||
+		math.IsNaN(bx) || math.IsInf(bx, 0) || math.IsNaN(by) || math.IsInf(by, 0) {
+		return
+	}
+	if !(b.config.Intensity > 0) {
+		d.DrawImageIn(src, float32(bx), float32(by), float32(bw), float32(bh))
 		return
 	}
 	b.pipeline.Draw(d, src, bounds, b.uniforms, nil)
@@ -395,7 +410,7 @@ func (b *BloomPipeline) Draw(d *core.Drawing, src core.ImageSource, bounds core.
 // Reference executes the full multi-pass bloom pyramid on the CPU into a width by height
 // RGBA picture, matching GPU Draw output.
 func (b *BloomPipeline) Reference(frame *image.RGBA, width, height int) (*image.RGBA, error) {
-	if b == nil || b.pipeline == nil {
+	if b == nil || b.pipeline == nil || !(b.config.Intensity > 0) {
 		return plain().Reference(frame, width, height, nil)
 	}
 	return b.pipeline.Reference(frame, width, height, b.uniforms)
@@ -440,14 +455,13 @@ func bloomExtractReference(in Input, u core.Uniforms, x, y float64) [4]float64 {
 	at := func(px, py float64) [4]float64 {
 		return extractBrightCPU(in.At(clampRange(px, 0.5, maxX), clampRange(py, 0.5, maxY)), t, knee)
 	}
-	s0 := at(x, y)
 	s1 := at(x-0.5, y-0.5)
 	s2 := at(x+0.5, y-0.5)
 	s3 := at(x-0.5, y+0.5)
 	s4 := at(x+0.5, y+0.5)
 	var out [4]float64
 	for ch := range 4 {
-		out[ch] = (s0[ch]*4 + s1[ch] + s2[ch] + s3[ch] + s4[ch]) * 0.125
+		out[ch] = (s1[ch] + s2[ch] + s3[ch] + s4[ch]) * 0.25
 	}
 	alpha := clamp01(out[3])
 	return [4]float64{
@@ -481,17 +495,18 @@ func bloomUpsampleReference(in Input, u core.Uniforms, x, y float64) [4]float64 
 	at := func(px, py float64) [4]float64 {
 		return in.At(clampRange(px, 0.5, maxX), clampRange(py, 0.5, maxY))
 	}
-	t0 := at(x-off*2, y)
-	t1 := at(x+off*2, y)
-	t2 := at(x, y-off*2)
-	t3 := at(x, y+off*2)
+	c0 := at(x, y)
+	a0 := at(x-off, y)
+	a1 := at(x+off, y)
+	a2 := at(x, y-off)
+	a3 := at(x, y+off)
 	d0 := at(x-off, y-off)
 	d1 := at(x+off, y-off)
 	d2 := at(x-off, y+off)
 	d3 := at(x+off, y+off)
 	var up [4]float64
 	for ch := range 4 {
-		up[ch] = (t0[ch] + t1[ch] + t2[ch] + t3[ch] + (d0[ch]+d1[ch]+d2[ch]+d3[ch])*2) / 12.0
+		up[ch] = (c0[ch]*4 + (a0[ch]+a1[ch]+a2[ch]+a3[ch])*2 + d0[ch] + d1[ch] + d2[ch] + d3[ch]) * 0.0625
 	}
 
 	tw, th := in.TextureSize()

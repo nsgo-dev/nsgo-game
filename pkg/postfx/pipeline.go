@@ -34,27 +34,33 @@ type pipelineStage struct {
 	auxStage   int
 }
 
+type maskedProgramKey struct {
+	stage int
+	mask  uint8
+}
+
 // Pipeline executes a single-pass or multi-pass sequence of post-processing stages
 // using reusable core.OffscreenCanvas intermediate targets and Drawing.DrawShader,
 // with exact CPU parity via Reference and ReferenceWithTextures.
 //
 // Each intermediate stage keeps a persistent offscreen target ID reused across frames
-// by incrementing Version, avoiding per-frame ID growth and preventing cycle conflicts
-// in platforms that guard recursive OffscreenCanvas evaluation by ID. Call Dispose when
-// the pipeline is no longer needed.
+// and across resizes by incrementing Version, preventing platform offscreenCache leaks
+// and avoiding cycle conflicts in platforms that guard recursive OffscreenCanvas
+// evaluation by ID. Call Dispose when the pipeline is no longer needed.
 type Pipeline struct {
-	effects     []Effect
-	stages      []pipelineStage
-	uniforms    []map[string]bool
-	hasTex      []bool
-	slotIDs     []uint64
-	version     uint64
-	lastW       int
-	lastH       int
-	resizeCount int
-	cpuFallback *image.RGBA
-	cpuVersion  uint64
-	disposed    bool
+	effects        []Effect
+	stages         []pipelineStage
+	uniforms       []map[string]bool
+	hasTex         []bool
+	slotIDs        []uint64
+	maskedPrograms map[maskedProgramKey]*core.ShaderProgram
+	version        uint64
+	lastW          int
+	lastH          int
+	resizeCount    int
+	cpuFallback    *image.RGBA
+	cpuVersion     uint64
+	disposed       bool
 }
 
 // CompilePipeline compiles effects into a reusable multi-pass Pipeline.
@@ -239,6 +245,7 @@ func (p *Pipeline) Dispose() {
 	}
 	p.disposed = true
 	p.slotIDs = nil
+	p.maskedPrograms = nil
 	p.cpuFallback = nil
 	p.lastW = 0
 	p.lastH = 0
@@ -261,12 +268,16 @@ func stageDims(targetW, targetH int, scale float32) (int, int) {
 }
 
 func (p *Pipeline) ensureSlots(w, h int) {
+	if len(p.stages) == 1 && p.stages[0].scale == 1 {
+		return
+	}
 	resized := p.lastW != 0 && p.lastH != 0 && (p.lastW != w || p.lastH != h)
 	if resized {
 		p.resizeCount++
-		p.slotIDs = nil
 	}
 	p.lastW, p.lastH = w, h
+	// Keep existing slotIDs across resizes: bumping Version replaces the cached
+	// offscreen bitmap in place without leaking orphaned IDs in offscreenCache.
 	if len(p.slotIDs) != len(p.stages) {
 		p.slotIDs = make([]uint64, len(p.stages))
 		for i := range p.slotIDs {
@@ -320,6 +331,12 @@ func (p *Pipeline) Draw(d *core.Drawing, src core.ImageSource, bounds core.Bound
 	if w <= 0 || h <= 0 {
 		return
 	}
+	if len(perEffect) > len(p.effects) {
+		panic(fmt.Sprintf("postfx: uniforms for %d effects, but the chain has %d", len(perEffect), len(p.effects)))
+	}
+	if len(textures) > len(p.effects) {
+		panic(fmt.Sprintf("postfx: textures for %d effects, but the chain has %d", len(textures), len(p.effects)))
+	}
 
 	if len(p.stages) == 0 || (len(p.stages) == 1 && len(p.effects) == 0) {
 		d.DrawImageIn(src, float32(bx), float32(by), float32(bw), float32(bh))
@@ -355,8 +372,8 @@ func (p *Pipeline) Draw(d *core.Drawing, src core.ImageSource, bounds core.Bound
 			stex = bindStageAuxTexture(st.chain, stex, auxSrc)
 		}
 		u := st.chain.Uniforms(su)
-		imgs := trimTrailingZeroImages(st.chain.Images(inSrc, stex))
-		paint := st.chain.program.Paint(u, imgs...)
+		prog, imgs := p.resolveStagePaintInputs(i, st, st.chain.Images(inSrc, stex))
+		paint := prog.Paint(u, imgs...)
 
 		if i == lastIdx && st.scale == 1 {
 			d.DrawShader(paint, float32(bx), float32(by), float32(bw), float32(bh))
@@ -420,29 +437,53 @@ func bindStageAuxTexture(sc *Chain, existing []core.ImageSource, aux core.ImageS
 	return out
 }
 
-var emptyAuxPixel = image.NewRGBA(image.Rect(0, 0, 1, 1))
-
-// trimTrailingZeroImages removes trailing zero auxiliary ImageSource entries so
-// platforms that treat blank shader image slots as 0x0 blank textures do not
-// attempt to decode an empty source. Any interior zero slot before a non-zero
-// slot is replaced with a 1x1 transparent sentinel pixel.
-func trimTrailingZeroImages(imgs []core.ImageSource) []core.ImageSource {
+// resolveStagePaintInputs avoids passing zero ImageSource entries in pass.Images.
+// Trailing zero auxiliary slots are trimmed so platforms bind a 0x0 blank texture.
+// When an interior auxiliary slot is zero while a later slot is bound (workaround for
+// https://github.com/nsgo-dev/nsgo/issues/5276, where windowless RenderDrawing fails
+// with "imageload: empty source" on interior zero slots), the stage is compiled once
+// with a bound-slot mask that compacts active textures into image1..imageK and routes
+// unbound Texture/TextureSize calls to exact 0x0 transparent stubs.
+func (p *Pipeline) resolveStagePaintInputs(stageIdx int, st pipelineStage, imgs []core.ImageSource) (*core.ShaderProgram, []core.ImageSource) {
 	end := len(imgs)
 	for end > 1 && isZeroImageSource(imgs[end-1]) {
 		end--
 	}
-	imgs = imgs[:end]
-	for i := 1; i < len(imgs); i++ {
-		if isZeroImageSource(imgs[i]) {
-			imgs[i] = core.ImageSource{
-				Pixels:  emptyAuxPixel,
-				Size:    core.Size{Width: 1, Height: 1},
-				Version: 1,
-				Frozen:  true,
-			}
+	trimmed := imgs[:end]
+	hasInteriorZero := false
+	for i := 1; i < len(trimmed); i++ {
+		if isZeroImageSource(trimmed[i]) {
+			hasInteriorZero = true
+			break
 		}
 	}
-	return imgs
+	if !hasInteriorZero {
+		return st.chain.program, trimmed
+	}
+
+	var mask uint8
+	compact := make([]core.ImageSource, 1, len(trimmed))
+	compact[0] = trimmed[0]
+	for i := 1; i < len(trimmed); i++ {
+		if !isZeroImageSource(trimmed[i]) {
+			mask |= 1 << uint(i-1)
+			compact = append(compact, trimmed[i])
+		}
+	}
+	key := maskedProgramKey{stage: stageIdx, mask: mask}
+	if p.maskedPrograms == nil {
+		p.maskedPrograms = map[maskedProgramKey]*core.ShaderProgram{}
+	}
+	prog, ok := p.maskedPrograms[key]
+	if !ok {
+		if mc, err := compileFusedWithTexMask(st.chain.effects, st.start, mask); err == nil && mc.program != nil {
+			prog = mc.program
+			p.maskedPrograms[key] = prog
+		} else {
+			return st.chain.program, trimmed
+		}
+	}
+	return prog, compact
 }
 
 // Reference executes the pipeline on the CPU into a width by height RGBA picture,

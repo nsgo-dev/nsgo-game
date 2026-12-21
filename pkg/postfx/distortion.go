@@ -21,8 +21,9 @@ const (
 	DistortMirror
 )
 
-// DistortRegion describes one view-space region. Regions are evaluated in
-// insertion order and copied by Distortion.Set for deterministic frame setup.
+// DistortRegion describes one region in InputSize() frame pixels (Center, Radius, Width,
+// and Strength are all measured in frame pixels when consumed by DistortionEffect).
+// Regions are evaluated in insertion order and copied by Distortion.Set for deterministic frame setup.
 type DistortRegion struct {
 	Kind     DistortKind
 	Center   core.Point
@@ -68,13 +69,14 @@ func (d *Distortion) Regions() []DistortRegion {
 	return slices.Clone(d.regions)
 }
 
-// Texture returns the first non-zero normal-map Texture attached to a DistortNormal
-// region in d, or a zero ImageSource when none is set.
+// Texture returns the first non-zero normal-map Texture attached to an active
+// DistortNormal region in d (within MaxDistortionRegions), or a zero ImageSource when none is set.
 func (d *Distortion) Texture() core.ImageSource {
 	if d == nil {
 		return core.ImageSource{}
 	}
-	for _, r := range d.regions {
+	n := min(len(d.regions), MaxDistortionRegions)
+	for _, r := range d.regions[:n] {
 		if r.Kind == DistortNormal && !isZeroImageSource(r.Texture) {
 			return r.Texture
 		}
@@ -82,17 +84,28 @@ func (d *Distortion) Texture() core.ImageSource {
 	return core.ImageSource{}
 }
 
-// MaxSampleOffset returns the peak finite displacement magnitude across d's regions,
-// for sizing Over / OverScreen capture margins.
+// MaxSampleOffset returns the peak finite displacement magnitude across d's active
+// regions (within MaxDistortionRegions), including DistortMirror reflection reach
+// (2*band + |Strength|), for sizing Over / OverScreen capture margins.
 func (d *Distortion) MaxSampleOffset() float64 {
 	if d == nil {
 		return 0
 	}
+	n := min(len(d.regions), MaxDistortionRegions)
 	var peak float64
-	for _, r := range d.regions {
-		s := math.Abs(float64(r.Strength))
-		if !math.IsNaN(s) && !math.IsInf(s, 0) && s > peak {
-			peak = s
+	for _, r := range d.regions[:n] {
+		s := math.Abs(float64(finiteFloat32(r.Strength)))
+		reach := s
+		if r.Kind == DistortMirror {
+			band := float64(finiteFloat32(r.Width))
+			if !(band > 0) {
+				rad := float64(finiteFloat32(r.Radius))
+				band = math.Max(rad, 16)
+			}
+			reach = 2*band + s
+		}
+		if !math.IsNaN(reach) && !math.IsInf(reach, 0) && reach > peak {
+			peak = reach
 		}
 	}
 	return peak
@@ -332,7 +345,8 @@ func Effect(pos vec2) vec4 {
 `
 
 // DistortionEffect returns a screen-reading distortion shader pass consuming a Distortion
-// collection across all four DistortKind modes:
+// collection across all four DistortKind modes. All region coordinates (Center, Radius,
+// Width, and Strength) are interpreted in InputSize() frame pixels:
 //
 //   - DistortRing: radial shockwave ring centered at Center with Radius and band Width.
 //   - DistortNoise: animated heat-haze turbulence inside Radius.

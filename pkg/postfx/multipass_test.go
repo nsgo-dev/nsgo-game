@@ -15,42 +15,30 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-// warmPipelineShaders compiles every stage's Metal pipeline synchronously on the
-// outer windowless host before running nested OffscreenCanvas DrawShader passes.
-// Workaround for an NSGo v0.7.0 apple backend limitation where shadeImage invokes
-// offscreenImage (which drops host.image) before checking p.host.image != nil, so
-// uncompiled shaders inside a nested OffscreenCanvas would otherwise return early
-// without waiting for async Metal pipeline compilation during nsgotest.Render.
-func warmPipelineShaders(t *testing.T, p *postfx.Pipeline) {
-	t.Helper()
-	if !hasShaderCompiler || p == nil {
-		return
-	}
-	dummy := image.NewRGBA(image.Rect(0, 0, 4, 4))
-	dummySrc := core.ImageSource{Pixels: dummy, Size: core.Size{Width: 4, Height: 4}, Version: 1}
-	for i := range p.PassCount() {
-		prog := p.PassProgram(i)
-		if prog == nil {
-			continue
-		}
-		d := &core.Drawing{}
-		d.DrawShader(prog.Paint(nil, dummySrc, dummySrc), 0, 0, 4, 4)
-		if _, err := nsgotest.Render(d, core.Size{Width: 4, Height: 4}, 1); err != nil {
-			t.Fatalf("warm stage %d shader: %v", i, err)
-		}
-	}
-}
-
+// renderPipelineGPU executes p's compiled Kage shader stages on the real Metal GPU
+// via nsgotest.Render. For single-pass scale==1 pipelines it renders Pipeline.Draw
+// directly; for multi-pass / sub-resolution pipelines it delegates to
+// postfx.RenderPipelineStagesForTest (workaround for
+// https://github.com/nsgo-dev/nsgo/issues/5272, where nested OffscreenCanvas
+// DrawShader inputs drop host.image and race with OnMain(endCanvasPass) under -race).
 func renderPipelineGPU(t *testing.T, p *postfx.Pipeline, frame *image.RGBA, w, h int, uniforms []core.Uniforms, textures []core.ImageSource) *image.RGBA {
 	t.Helper()
-	warmPipelineShaders(t, p)
-	size := core.Size{Width: core.Points(w), Height: core.Points(h)}
-	src := core.ImageSource{Pixels: frame, Size: size, Version: 1}
-	d := &core.Drawing{}
-	p.Draw(d, src, core.Bounds{Size: size}, uniforms, textures)
-	out, err := nsgotest.Render(d, size, 1)
+	out, err := postfx.RenderPipelineStagesForTest(p, frame, w, h, uniforms, textures, func(d *core.Drawing, sw, sh int) (*image.RGBA, error) {
+		return nsgotest.Render(d, core.Size{Width: core.Points(sw), Height: core.Points(sh)}, 1)
+	})
 	if err != nil {
 		t.Fatalf("nsgotest.Render pipeline: %v", err)
+	}
+	return out
+}
+
+func renderBloomGPU(t *testing.T, bp *postfx.BloomPipeline, frame *image.RGBA, w, h int) *image.RGBA {
+	t.Helper()
+	out, err := postfx.RenderBloomStagesForTest(bp, frame, w, h, func(d *core.Drawing, sw, sh int) (*image.RGBA, error) {
+		return nsgotest.Render(d, core.Size{Width: core.Points(sw), Height: core.Points(sh)}, 1)
+	})
+	if err != nil {
+		t.Fatalf("nsgotest.Render bloom pipeline: %v", err)
 	}
 	return out
 }
@@ -416,12 +404,12 @@ func TestBlurGaussianAndKawase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !(luma(gk.RGBAAt(18, 12)) > luma(gk.RGBAAt(19, 12)) &&
-		luma(gk.RGBAAt(19, 12)) > luma(frame.RGBAAt(19, 12))+3 &&
+	if !(luma(gk.RGBAAt(18, 12)) > luma(gk.RGBAAt(22, 12)) &&
+		luma(gk.RGBAAt(22, 12)) > luma(frame.RGBAAt(22, 12))+3 &&
 		math.Abs(luma(gk.RGBAAt(18, 12))-luma(gk.RGBAAt(16, 14))) < 0.5 &&
-		math.Abs(luma(gk.RGBAAt(19, 12))-luma(gk.RGBAAt(16, 15))) < 0.5) {
+		math.Abs(luma(gk.RGBAAt(22, 12))-luma(gk.RGBAAt(16, 18))) < 0.5) {
 		t.Fatalf("Kawase blur did not spread smoothly and symmetrically: nearRight=%.1f nearDown=%.1f farRight=%.1f farDown=%.1f",
-			luma(gk.RGBAAt(18, 12)), luma(gk.RGBAAt(16, 14)), luma(gk.RGBAAt(19, 12)), luma(gk.RGBAAt(16, 15)))
+			luma(gk.RGBAAt(18, 12)), luma(gk.RGBAAt(16, 14)), luma(gk.RGBAAt(22, 12)), luma(gk.RGBAAt(16, 18)))
 	}
 
 	if hasShaderCompiler && supportsWindowlessCanvasShaders(t) {
@@ -490,14 +478,7 @@ func TestMultiPassBloomPipeline(t *testing.T) {
 
 	// GPU multi-pass render must match CPU Reference!
 	if hasShaderCompiler && supportsWindowlessCanvasShaders(t) {
-		warmPipelineShaders(t, bp.Pipeline())
-		size := core.Size{Width: w, Height: h}
-		d := &core.Drawing{}
-		bp.Draw(d, core.ImageSource{Pixels: frame, Size: size, Version: 1}, core.Bounds{Size: size})
-		gpu, err := nsgotest.Render(d, size, 1)
-		if err != nil {
-			t.Fatalf("BloomPipeline GPU render: %v", err)
-		}
+		gpu := renderBloomGPU(t, bp, frame, w, h)
 		assertImageNear(t, "BloomPipeline GPU vs Reference", gpu, ref, 3)
 	}
 
@@ -935,6 +916,373 @@ func TestNewBuiltinShadersTranslateToAllBackends(t *testing.T) {
 			if sources.MSL == "" || sources.HLSL == "" || sources.GLSL == "" || sources.GLES == "" {
 				t.Errorf("%s produced empty backend output: msl=%d hlsl=%d glsl=%d gles=%d",
 					tc.name, len(sources.MSL), len(sources.HLSL), len(sources.GLSL), len(sources.GLES))
+			}
+		})
+	}
+}
+
+// --- 8. Review regression tests ---
+
+func TestMultiPassChainProgramNilAndEffectImagesAndResizeSlotReuse(t *testing.T) {
+	// Single-stage ResolutionScale < 1 is MultiPass and must have Program() == nil.
+	scaled := postfx.FlashEffect()
+	scaled.ResolutionScale = 0.5
+	cScaled := postfx.MustCompile(scaled)
+	if !cScaled.MultiPass() {
+		t.Fatal("ResolutionScale=0.5 chain should report MultiPass() == true")
+	}
+	if cScaled.Program() != nil {
+		t.Fatalf("MultiPass single-stage scaled chain Program() = %v, want nil", cScaled.Program())
+	}
+
+	// Multi-pass chain with textured effects in separate stages: EffectImages must keep both in order.
+	lutA := core.ImageSource{Pixels: postfx.IdentityStripLUT(4), Version: 11}
+	lutB := core.ImageSource{Pixels: postfx.IdentityHaldLUT(2), Version: 22}
+	e0 := postfx.ColorLUTEffect(lutA)
+	e1 := postfx.ColorLUTEffect(lutB)
+	e1.Barrier = true
+	multiTex := postfx.MustCompile(e0, e1)
+	if !multiTex.MultiPass() || multiTex.PassCount() != 2 {
+		t.Fatalf("multiTex MultiPass=%v PassCount=%d, want true / 2", multiTex.MultiPass(), multiTex.PassCount())
+	}
+	effImgs := multiTex.EffectImages(nil)
+	if len(effImgs) != 2 || effImgs[0].Version != 11 || effImgs[1].Version != 22 {
+		t.Fatalf("EffectImages(nil) = %+v, want [v11, v22]", effImgs)
+	}
+	frame := makeRichScene(16, 12)
+	frameSrc := core.ImageSource{Pixels: frame, Version: 1}
+	allImgs := multiTex.Images(frameSrc, nil)
+	if len(allImgs) != 3 || allImgs[0].Version != 1 || allImgs[1].Version != 11 || allImgs[2].Version != 22 {
+		t.Fatalf("Images(frame, nil) = %+v, want [v1, v11, v22]", allImgs)
+	}
+
+	// Resize reuses the exact same OffscreenCanvas slot ID (no offscreenCache ID leak) while bumping Version & ResizeCount.
+	pipe := postfx.NewPipeline(multiTex)
+	defer pipe.Dispose()
+	u := []core.Uniforms{{"Intensity": 1.0}, {"Intensity": 1.0}}
+	if hasShaderCompiler {
+		d1 := &core.Drawing{}
+		pipe.Draw(d1, frameSrc, core.Bounds{Size: core.Size{Width: 16, Height: 12}}, u, nil)
+		d2 := &core.Drawing{}
+		pipe.Draw(d2, frameSrc, core.Bounds{Size: core.Size{Width: 24, Height: 18}}, u, nil)
+		if pipe.ResizeCount() != 1 {
+			t.Fatalf("ResizeCount = %d, want 1", pipe.ResizeCount())
+		}
+		if !d1.Shaded() || !d2.Shaded() {
+			t.Fatal("expected shaded drawings before and after resize")
+		}
+		// Verify GPU parity after resize too!
+		ref24, err := pipe.Reference(frame, 24, 18, u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if supportsWindowlessCanvasShaders(t) {
+			gpu24 := renderPipelineGPU(t, pipe, frame, 24, 18, u, nil)
+			assertImageNear(t, "multi-tex resized GPU vs Reference", gpu24, ref24, 2)
+		}
+	}
+
+	// Excess uniforms / textures panic consistently with Chain.Uniforms / Chain.EffectImages.
+	for name, fn := range map[string]func(){
+		"excess-uniforms": func() {
+			pipe.Draw(&core.Drawing{}, frameSrc, core.Bounds{Size: core.Size{Width: 16, Height: 12}}, make([]core.Uniforms, 3), nil)
+		},
+		"excess-textures": func() {
+			pipe.Draw(&core.Drawing{}, frameSrc, core.Bounds{Size: core.Size{Width: 16, Height: 12}}, nil, make([]core.ImageSource, 3))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("%s did not panic", name)
+				}
+			}()
+			fn()
+		})
+	}
+}
+
+func TestInteriorUnboundAuxTextureMatchesCPUAndGPU(t *testing.T) {
+	// Fused stage with an interior unbound textured effect (PaletteRamp with zero ImageSource)
+	// before a bound textured effect (ColorLUTEffect with a swap LUT).
+	strip := postfx.IdentityStripLUT(8)
+	swapStrip := image.NewRGBA(strip.Rect)
+	for y := range strip.Rect.Dy() {
+		for x := range strip.Rect.Dx() {
+			c := strip.RGBAAt(x, y)
+			swapStrip.SetRGBA(x, y, color.RGBA{R: c.B, G: c.G, B: c.R, A: 255})
+		}
+	}
+	pipe := postfx.MustCompilePipeline(
+		postfx.PaletteRamp(core.ImageSource{}),
+		postfx.ColorLUTEffect(core.ImageSource{Pixels: swapStrip, Version: 1}),
+	)
+	defer pipe.Dispose()
+
+	frame := makeRichScene(16, 12)
+	u := []core.Uniforms{{"Amount": 1.0, "Row": 0.0}, {"Intensity": 1.0}}
+	ref, err := pipe.Reference(frame, 16, 12, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ensure frame was NOT erased to transparent black and R<->B swap actually applied.
+	if ref.RGBAAt(4, 4).A != 255 {
+		t.Fatalf("interior unbound PaletteRamp corrupted alpha: %v", ref.RGBAAt(4, 4))
+	}
+	if hasShaderCompiler && supportsWindowlessCanvasShaders(t) {
+		gpu := renderPipelineGPU(t, pipe, frame, 16, 12, u, nil)
+		assertImageNear(t, "interior-unbound PaletteRamp + ColorLUT GPU vs Reference", gpu, ref, 1)
+	}
+}
+
+func TestBlurGaussianResolutionScaleIsotropicAndHugeDirection(t *testing.T) {
+	const w, h = 48, 48
+	frame := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(frame, frame.Rect, image.NewUniform(color.RGBA{10, 10, 10, 255}), image.Point{}, draw.Src)
+	draw.Draw(frame, image.Rect(20, 20, 28, 28), image.NewUniform(color.RGBA{255, 255, 255, 255}), image.Point{}, draw.Src)
+
+	p, u, err := postfx.NewBlurPipeline(postfx.BlurConfig{
+		Mode:            postfx.BlurGaussian,
+		Radius:          6,
+		Passes:          1,
+		ResolutionScale: 0.5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Dispose()
+	got, err := p.Reference(frame, w, h, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Horizontal and vertical reach around the symmetric centered square [20..27]x[20..27]
+	// (symmetric pairs 23-dist / 24+dist cancel half-pixel 2x grid quantization).
+	for _, dist := range []int{2, 5, 8} {
+		hPx := 0.5 * (luma(got.RGBAAt(23-dist, 24)) + luma(got.RGBAAt(24+dist, 24)))
+		vPx := 0.5 * (luma(got.RGBAAt(24, 23-dist)) + luma(got.RGBAAt(24, 24+dist)))
+		if math.Abs(hPx-vPx) > 4.0 {
+			t.Fatalf("anisotropic Gaussian blur at ResolutionScale=0.5 dist=%d: horiz=%.1f vert=%.1f", dist, hPx, vPx)
+		}
+	}
+
+	// Huge Direction vector {1e25, 1e25} must not overflow float32 sqrt on GPU and must match CPU Reference.
+	single := postfx.MustCompilePipeline(postfx.BlurEffect())
+	defer single.Dispose()
+	hugeU := []core.Uniforms{{"Radius": float32(3), "Direction": []float32{1e25, 1e25}}}
+	refHuge, err := single.Reference(frame, w, h, hugeU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasShaderCompiler && supportsWindowlessCanvasShaders(t) {
+		gpuHuge := renderPipelineGPU(t, single, frame, w, h, hugeU, nil)
+		assertImageNear(t, "Blur huge Direction GPU vs Reference", gpuHuge, refHuge, 2)
+	}
+}
+
+func TestBloomDefaultConfigSharpDotAndMipEdgesAndShortCircuit(t *testing.T) {
+	// 1-2px sharp bright dot under DefaultBloomConfig() (Radius: 1.0) must match GPU vs CPU tightly.
+	const w, h = 48, 32
+	dotFrame := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(dotFrame, dotFrame.Rect, image.NewUniform(color.RGBA{8, 12, 20, 255}), image.Point{}, draw.Src)
+	draw.Draw(dotFrame, image.Rect(23, 15, 25, 17), image.NewUniform(color.RGBA{255, 255, 255, 255}), image.Point{}, draw.Src)
+
+	defCfg := postfx.DefaultBloomConfig()
+	bp := postfx.MustNewBloomPipeline(defCfg)
+	defer bp.Dispose()
+
+	refDot, err := bp.Reference(dotFrame, w, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasShaderCompiler && supportsWindowlessCanvasShaders(t) {
+		gpuDot := renderBloomGPU(t, bp, dotFrame, w, h)
+		assertImageNear(t, "DefaultBloomConfig 2px dot GPU vs Reference", gpuDot, refDot, 2)
+	}
+
+	// Intensity == 0 short-circuits Draw without scheduling any shader passes.
+	zeroCfg := defCfg
+	zeroCfg.Intensity = 0
+	bp.SetConfig(zeroCfg)
+	dOff := &core.Drawing{}
+	size := core.Size{Width: w, Height: h}
+	bp.Draw(dOff, core.ImageSource{Pixels: dotFrame, Size: size, Version: 1}, core.Bounds{Size: size})
+	if dOff.Shaded() {
+		t.Fatal("BloomPipeline.Draw with Intensity=0 scheduled shader passes instead of short-circuiting")
+	}
+	if len(dOff.Ops) == 0 {
+		t.Fatal("BloomPipeline.Draw with Intensity=0 recorded no draw op")
+	}
+
+	// MipLevels 1 and 6 compile, render, resize, and dispose cleanly.
+	for _, levels := range []int{1, 6} {
+		c := defCfg
+		c.MipLevels = levels
+		p := postfx.MustNewBloomPipeline(c)
+		if p.Config().MipLevels != levels {
+			t.Fatalf("MipLevels=%d got %d", levels, p.Config().MipLevels)
+		}
+		if _, err := p.Reference(dotFrame, w, h); err != nil {
+			t.Fatalf("MipLevels=%d Reference: %v", levels, err)
+		}
+		if hasShaderCompiler {
+			d1 := &core.Drawing{}
+			p.Draw(d1, core.ImageSource{Pixels: dotFrame, Size: size, Version: 1}, core.Bounds{Size: size})
+			d2 := &core.Drawing{}
+			p.Draw(d2, core.ImageSource{Pixels: dotFrame, Size: size, Version: 1}, core.Bounds{Size: core.Size{Width: 64, Height: 48}})
+			if p.Pipeline().ResizeCount() != 1 {
+				t.Fatalf("MipLevels=%d ResizeCount = %d, want 1", levels, p.Pipeline().ResizeCount())
+			}
+		}
+		p.Dispose()
+		p.Dispose()
+		if !p.Disposed() {
+			t.Fatalf("MipLevels=%d not Disposed after Dispose()", levels)
+		}
+	}
+}
+
+func TestColorMatrixNaNInfActiveAmountAndRawUniforms(t *testing.T) {
+	frame := makeRichScene(8, 6)
+	chain := postfx.MustCompile(postfx.ColorMatrixEffect())
+	pipe := postfx.NewPipeline(chain)
+	defer pipe.Dispose()
+
+	// Matrix with NaN/Inf entries applied at Amount=1.0 via Uniforms() and via raw core.Uniforms.
+	rawU := []core.Uniforms{{
+		"Row0":   []float32{float32(math.NaN()), 0, 0, 0},
+		"Row1":   []float32{0, 1, 0, 0},
+		"Row2":   []float32{0, 0, float32(math.Inf(1)), 0},
+		"Row3":   []float32{0, 0, 0, 1},
+		"Offset": []float32{float32(math.Inf(-1)), 0, 0, 0},
+		"Amount": float32(1.0),
+	}}
+	ref, err := chain.Reference(frame, 8, 6, rawU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Row0/Row2 sanitized to 0, Row1 kept green, Row3 kept alpha.
+	if px := ref.RGBAAt(4, 3); px.R != 0 || px.B != 0 || px.G != frame.RGBAAt(4, 3).G || px.A != frame.RGBAAt(4, 3).A {
+		t.Fatalf("raw NaN/Inf ColorMatrix at (4,3) = %v, want (0, %d, 0, %d)", px, frame.RGBAAt(4, 3).G, frame.RGBAAt(4, 3).A)
+	}
+	if hasShaderCompiler && supportsWindowlessCanvasShaders(t) {
+		gpu := renderPipelineGPU(t, pipe, frame, 8, 6, rawU, nil)
+		assertImageNear(t, "ColorMatrix raw NaN/Inf Amount=1 GPU vs Reference", gpu, ref, 1)
+	}
+}
+
+func TestColorLUTNonPowerOfTwoHaldAndValidationBoundaries(t *testing.T) {
+	// Boundary validation cases.
+	for name, dims := range map[string][2]int{
+		"0x0":   {0, 0},
+		"1x1":   {1, 1},
+		"16x16": {16, 16},
+		"16x4":  {16, 4}, // valid 4-cube strip!
+	} {
+		img := image.NewRGBA(image.Rect(0, 0, dims[0], dims[1]))
+		layout, n, err := postfx.ValidateColorLUT(img)
+		if name == "16x4" {
+			if err != nil || layout != postfx.ColorLUTStrip || n != 4 {
+				t.Fatalf("ValidateColorLUT(16x4) = (%v, %d, %v), want Strip/4/nil", layout, n, err)
+			}
+		} else if err == nil {
+			t.Fatalf("ValidateColorLUT(%s) succeeded (%v, %d), want error", name, layout, n)
+		}
+	}
+
+	// Non-power-of-two Hald CLUT level 3 (27x27, cube N=9) must match identity within 2 LSB on BOTH CPU and GPU
+	// (guards against GPU fast-math floor(g/3) under-rounding into out-of-bounds tx >= 27).
+	hald3 := postfx.IdentityHaldLUT(3)
+	if layout, n, err := postfx.ValidateColorLUT(hald3); err != nil || layout != postfx.ColorLUTHald || n != 9 {
+		t.Fatalf("ValidateColorLUT(27x27) = (%v, %d, %v), want Hald/9/nil", layout, n, err)
+	}
+	frame := makeRichScene(24, 16)
+	pipe := postfx.MustCompilePipeline(postfx.ColorLUTEffect(core.ImageSource{Pixels: hald3, Version: 1}))
+	defer pipe.Dispose()
+	u := []core.Uniforms{{"Intensity": 1.0}}
+	ref, err := pipe.Reference(frame, 24, 16, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertImageNear(t, "Hald3 identity CPU vs frame", ref, frame, 2)
+	if hasShaderCompiler && supportsWindowlessCanvasShaders(t) {
+		gpu := renderPipelineGPU(t, pipe, frame, 24, 16, u, nil)
+		assertImageNear(t, "Hald3 identity GPU vs Reference", gpu, ref, 1)
+	}
+}
+
+func TestDistortionCapFallbackMirrorWaveAndRingEdgeCases(t *testing.T) {
+	// Cap > MaxDistortionRegions (20 regions): Uniforms, Texture, and MaxSampleOffset all cap at 16.
+	d := postfx.NewDistortion(20)
+	regions := make([]postfx.DistortRegion, 20)
+	for i := range 20 {
+		regions[i] = postfx.DistortRegion{
+			Kind:     postfx.DistortRing,
+			Center:   core.Point{X: 10, Y: 10},
+			Radius:   4,
+			Width:    2,
+			Strength: 2,
+		}
+	}
+	// Put a huge strength and normal texture ONLY past MaxDistortionRegions (index 18): must be ignored!
+	regions[18] = postfx.DistortRegion{
+		Kind:     postfx.DistortNormal,
+		Strength: 999,
+		Texture:  core.ImageSource{Pixels: image.NewRGBA(image.Rect(0, 0, 4, 4)), Version: 99},
+	}
+	d.Set(regions)
+	if got := postfx.Float(d.Uniforms(0), "RegionCount"); got != postfx.MaxDistortionRegions {
+		t.Fatalf("RegionCount = %v, want %d", got, postfx.MaxDistortionRegions)
+	}
+	if d.Texture().Version != 0 {
+		t.Fatalf("Texture() picked region past MaxDistortionRegions: %+v", d.Texture())
+	}
+	if d.MaxSampleOffset() != 2 {
+		t.Fatalf("MaxSampleOffset() = %v, want 2 (ignoring index 18)", d.MaxSampleOffset())
+	}
+
+	// DistortMirror MaxSampleOffset includes 2*Width + |Strength|.
+	dm := postfx.NewDistortion(2)
+	dm.Set([]postfx.DistortRegion{{
+		Kind:     postfx.DistortMirror,
+		Center:   core.Point{X: 16, Y: 16},
+		Width:    12,
+		Strength: 3,
+	}})
+	if got := dm.MaxSampleOffset(); got != 27 {
+		t.Fatalf("DistortMirror MaxSampleOffset() = %v, want 27 (2*12 + 3)", got)
+	}
+
+	// Exercise: DistortNormal nil-texture analytical fallback, DistortMirror wave Strength > 0,
+	// DistortRing Flip=true and zero Width/Radius edge cases.
+	frame := makeRichScene(32, 24)
+	cases := []struct {
+		name      string
+		r         postfx.DistortRegion
+		wantDelta bool
+	}{
+		{"normal-nil-tex", postfx.DistortRegion{Kind: postfx.DistortNormal, Center: core.Point{X: 16, Y: 12}, Radius: 8, Strength: 5}, true},
+		{"mirror-wave", postfx.DistortRegion{Kind: postfx.DistortMirror, Center: core.Point{X: 16, Y: 12}, Width: 10, Strength: 3}, true},
+		{"ring-flip", postfx.DistortRegion{Kind: postfx.DistortRing, Center: core.Point{X: 16, Y: 12}, Radius: 6, Width: 0, Strength: 4, Flip: true}, true},
+		{"ring-zero-radius", postfx.DistortRegion{Kind: postfx.DistortRing, Center: core.Point{X: 16, Y: 12}, Radius: 0, Width: 4, Strength: 5}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dd := postfx.NewDistortion(1)
+			dd.Set([]postfx.DistortRegion{tc.r})
+			pipe := postfx.MustCompilePipeline(postfx.DistortionEffect(dd))
+			defer pipe.Dispose()
+			u := []core.Uniforms{dd.Uniforms(0.75)}
+			ref, err := pipe.Reference(frame, 32, 24, u)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := !slices.Equal(ref.Pix, frame.Pix)
+			if changed != tc.wantDelta {
+				t.Fatalf("%s changed=%v, want %v", tc.name, changed, tc.wantDelta)
+			}
+			if hasShaderCompiler && supportsWindowlessCanvasShaders(t) {
+				gpu := renderPipelineGPU(t, pipe, frame, 32, 24, u, nil)
+				assertImageNear(t, "DistortionEdge/"+tc.name+" GPU vs Reference", gpu, ref, 2)
 			}
 		})
 	}

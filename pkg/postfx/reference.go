@@ -108,6 +108,17 @@ func (c *Chain) ReferenceWithTextures(frame *image.RGBA, width, height int, perE
 			}
 		}
 	}
+	if len(c.stages) > 0 {
+		for i, e := range c.effects {
+			if i < len(textures) && !isZeroImageSource(textures[i]) && c.texSlots[i] == 0 {
+				return nil, fmt.Errorf("postfx: %s reads no texture", e.label(i))
+			}
+		}
+		if width <= 0 || height <= 0 {
+			return image.NewRGBA(image.Rect(0, 0, max(width, 0), max(height, 0))), nil
+		}
+		return c.referenceMultiPass(frame, width, height, perEffect, textures)
+	}
 	var resolvedTex []*image.RGBA
 	if c.texCount > 0 || len(textures) > 0 {
 		resolvedTex = make([]*image.RGBA, len(c.effects))
@@ -136,9 +147,6 @@ func (c *Chain) ReferenceWithTextures(frame *image.RGBA, width, height int, perE
 	out := image.NewRGBA(image.Rect(0, 0, max(width, 0), max(height, 0)))
 	if width <= 0 || height <= 0 {
 		return out, nil
-	}
-	if len(c.stages) > 0 {
-		return c.referenceMultiPass(frame, width, height, perEffect, textures)
 	}
 	var fw, fh float64
 	if frame != nil {

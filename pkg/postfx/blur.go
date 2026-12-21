@@ -62,11 +62,14 @@ func Effect(pos vec2) vec4 {
 		dx = 1.0
 		dy = 0.0
 	}
-	dLen := sqrt(dx*dx + dy*dy)
-	if !(dLen > 0.00001) {
+	maxD := max(abs(dx), abs(dy))
+	if !(maxD > 0.00001) {
 		dx = 1.0
 		dy = 0.0
 	} else {
+		dx /= maxD
+		dy /= maxD
+		dLen := sqrt(dx*dx + dy*dy)
 		dx /= dLen
 		dy /= dLen
 	}
@@ -97,10 +100,13 @@ func Effect(pos vec2) vec4 {
 }
 `
 
-// kawaseDownSource is KawaseDownEffect's 5-tap Dual-Kawase downsample Kage program.
+// kawaseDownSource is KawaseDownEffect's symmetric 16-tap [1,3,3,1]x[1,3,3,1]/64
+// Dual-Kawase downsample Kage program. Sampling at ±0.5 and ±(Offset+0.5) hits exact
+// pixel centers during 2x downsampling (where pos = 2*px + 1.0) with strictly
+// monotonic falloff and zero integer-boundary rounding drift.
 const kawaseDownSource = `package main
 
-// Offset is the diagonal tap distance in input pixels; 0 or less, NaN, or Inf passes the input through unchanged. Clamped to 64.
+// Offset is the outer tap distance in input pixels; 0 or less, NaN, or Inf passes the input through unchanged. Clamped to 64.
 var Offset float
 
 func Effect(pos vec2) vec4 {
@@ -118,18 +124,33 @@ func Effect(pos vec2) vec4 {
 	}
 	lo := vec2(0.5, 0.5)
 	hi := max(size-vec2(0.5, 0.5), lo)
-	sum := Input(clamp(pos, lo, hi)) * 4.0
-	sum += Input(clamp(pos+vec2(-off, -off), lo, hi))
-	sum += Input(clamp(pos+vec2(off, -off), lo, hi))
-	sum += Input(clamp(pos+vec2(-off, off), lo, hi))
-	sum += Input(clamp(pos+vec2(off, off), lo, hi))
-	out := sum * 0.125
+	b := off + 0.5
+	inner := Input(clamp(pos+vec2(-0.5, -0.5), lo, hi))
+	inner += Input(clamp(pos+vec2(0.5, -0.5), lo, hi))
+	inner += Input(clamp(pos+vec2(-0.5, 0.5), lo, hi))
+	inner += Input(clamp(pos+vec2(0.5, 0.5), lo, hi))
+
+	side := Input(clamp(pos+vec2(-b, -0.5), lo, hi))
+	side += Input(clamp(pos+vec2(b, -0.5), lo, hi))
+	side += Input(clamp(pos+vec2(-b, 0.5), lo, hi))
+	side += Input(clamp(pos+vec2(b, 0.5), lo, hi))
+	side += Input(clamp(pos+vec2(-0.5, -b), lo, hi))
+	side += Input(clamp(pos+vec2(0.5, -b), lo, hi))
+	side += Input(clamp(pos+vec2(-0.5, b), lo, hi))
+	side += Input(clamp(pos+vec2(0.5, b), lo, hi))
+
+	corner := Input(clamp(pos+vec2(-b, -b), lo, hi))
+	corner += Input(clamp(pos+vec2(b, -b), lo, hi))
+	corner += Input(clamp(pos+vec2(-b, b), lo, hi))
+	corner += Input(clamp(pos+vec2(b, b), lo, hi))
+
+	out := (inner*9.0 + side*3.0 + corner) * 0.015625
 	alpha := clamp(out.a, 0.0, 1.0)
 	return vec4(clamp(out.rgb, vec3(0.0), vec3(alpha)), alpha)
 }
 `
 
-// kawaseUpSource is KawaseUpEffect's 8-tap Dual-Kawase upsample tent-filter Kage program.
+// kawaseUpSource is KawaseUpEffect's 9-tap [1,2,1]x[1,2,1]/16 tent-filter upsample Kage program.
 const kawaseUpSource = `package main
 
 // Offset is the tent-filter tap distance in input pixels; 0 or less, NaN, or Inf passes the input through unchanged. Clamped to 64.
@@ -150,15 +171,16 @@ func Effect(pos vec2) vec4 {
 	}
 	lo := vec2(0.5, 0.5)
 	hi := max(size-vec2(0.5, 0.5), lo)
-	sum := Input(clamp(pos+vec2(-off*2.0, 0.0), lo, hi))
-	sum += Input(clamp(pos+vec2(off*2.0, 0.0), lo, hi))
-	sum += Input(clamp(pos+vec2(0.0, -off*2.0), lo, hi))
-	sum += Input(clamp(pos+vec2(0.0, off*2.0), lo, hi))
-	sum += Input(clamp(pos+vec2(-off, -off), lo, hi)) * 2.0
-	sum += Input(clamp(pos+vec2(off, -off), lo, hi)) * 2.0
-	sum += Input(clamp(pos+vec2(-off, off), lo, hi)) * 2.0
-	sum += Input(clamp(pos+vec2(off, off), lo, hi)) * 2.0
-	out := sum / 12.0
+	sum := Input(clamp(pos, lo, hi)) * 4.0
+	sum += Input(clamp(pos+vec2(-off, 0.0), lo, hi)) * 2.0
+	sum += Input(clamp(pos+vec2(off, 0.0), lo, hi)) * 2.0
+	sum += Input(clamp(pos+vec2(0.0, -off), lo, hi)) * 2.0
+	sum += Input(clamp(pos+vec2(0.0, off), lo, hi)) * 2.0
+	sum += Input(clamp(pos+vec2(-off, -off), lo, hi))
+	sum += Input(clamp(pos+vec2(off, -off), lo, hi))
+	sum += Input(clamp(pos+vec2(-off, off), lo, hi))
+	sum += Input(clamp(pos+vec2(off, off), lo, hi))
+	out := sum * 0.0625
 	alpha := clamp(out.a, 0.0, 1.0)
 	return vec4(clamp(out.rgb, vec3(0.0), vec3(alpha)), alpha)
 }
@@ -179,7 +201,7 @@ func BlurEffect() Effect {
 	}
 }
 
-// KawaseDownEffect returns a 5-tap Dual-Kawase downsample blur effect with uniform Offset (clamped to [0, 64]).
+// KawaseDownEffect returns a symmetric Dual-Kawase downsample blur effect with uniform Offset (clamped to [0, 64]).
 func KawaseDownEffect() Effect {
 	return Effect{
 		Name:      "kawase-down",
@@ -188,7 +210,7 @@ func KawaseDownEffect() Effect {
 	}
 }
 
-// KawaseUpEffect returns an 8-tap Dual-Kawase upsample tent-filter blur effect with uniform Offset (clamped to [0, 64]).
+// KawaseUpEffect returns a 9-tap Dual-Kawase upsample tent-filter blur effect with uniform Offset (clamped to [0, 64]).
 func KawaseUpEffect() Effect {
 	return Effect{
 		Name:      "kawase-up",
@@ -264,7 +286,7 @@ func BlurPasses(cfg BlurConfig) ([]Effect, []core.Uniforms) {
 			eff := KawaseUpEffect()
 			eff.Barrier = true
 			eff.ResolutionScale = scale
-			eff.MaxSampleOffset = float64(offset * 2)
+			eff.MaxSampleOffset = float64(offset)
 			effects = append(effects, eff)
 			uniforms = append(uniforms, core.Uniforms{"Offset": offset})
 		}
@@ -272,29 +294,39 @@ func BlurPasses(cfg BlurConfig) ([]Effect, []core.Uniforms) {
 	}
 
 	// Default: separable Gaussian horizontal + vertical pairs separated by pass barriers.
+	// Pass 0's horizontal blur reads full-resolution input (Radius = radius), while pass 0's
+	// vertical blur and all subsequent passes read the scale-resolution intermediate
+	// (Radius = radius * scale) so horizontal and vertical blur reach stay isotropic.
 	scale := sanitizeResolutionScale(cfg.ResolutionScale)
 	if radius == 0 {
 		scale = 1
 	}
+	scaledRadius := radius * scale
 	effects := make([]Effect, 0, passes*2)
 	uniforms := make([]core.Uniforms, 0, passes*2)
 	for i := range passes {
+		hRadius := scaledRadius
+		if i == 0 {
+			hRadius = radius
+		}
+		vRadius := scaledRadius
+
 		h := BlurEffect()
 		h.Name = "blur-h"
 		h.Barrier = i > 0
 		h.ResolutionScale = scale
-		h.MaxSampleOffset = float64(radius)
+		h.MaxSampleOffset = float64(hRadius)
 
 		v := BlurEffect()
 		v.Name = "blur-v"
 		v.Barrier = true
 		v.ResolutionScale = scale
-		v.MaxSampleOffset = float64(radius)
+		v.MaxSampleOffset = float64(vRadius)
 
 		effects = append(effects, h, v)
 		uniforms = append(uniforms,
-			core.Uniforms{"Radius": radius, "Direction": []float32{1, 0}},
-			core.Uniforms{"Radius": radius, "Direction": []float32{0, 1}},
+			core.Uniforms{"Radius": hRadius, "Direction": []float32{1, 0}},
+			core.Uniforms{"Radius": vRadius, "Direction": []float32{0, 1}},
 		)
 	}
 	return effects, uniforms
@@ -329,10 +361,13 @@ func gaussianBlurReference(in Input, u core.Uniforms, x, y float64) [4]float64 {
 	if !(math.Abs(dx) < 1e30 && math.Abs(dy) < 1e30) || (dx == 0 && dy == 0) {
 		dx, dy = 1, 0
 	}
-	dLen := math.Hypot(dx, dy)
-	if !(dLen > 0.00001) {
+	maxD := math.Max(math.Abs(dx), math.Abs(dy))
+	if !(maxD > 0.00001) {
 		dx, dy = 1, 0
 	} else {
+		dx /= maxD
+		dy /= maxD
+		dLen := math.Sqrt(dx*dx + dy*dy)
 		dx /= dLen
 		dy /= dLen
 	}
@@ -386,14 +421,28 @@ func kawaseDownReference(in Input, u core.Uniforms, x, y float64) [4]float64 {
 	at := func(px, py float64) [4]float64 {
 		return in.At(clampRange(px, 0.5, maxX), clampRange(py, 0.5, maxY))
 	}
-	s0 := at(x, y)
-	s1 := at(x-off, y-off)
-	s2 := at(x+off, y-off)
-	s3 := at(x-off, y+off)
-	s4 := at(x+off, y+off)
+	b := off + 0.5
+	inners := [4][4]float64{
+		at(x-0.5, y-0.5), at(x+0.5, y-0.5), at(x-0.5, y+0.5), at(x+0.5, y+0.5),
+	}
+	sides := [8][4]float64{
+		at(x-b, y-0.5), at(x+b, y-0.5), at(x-b, y+0.5), at(x+b, y+0.5),
+		at(x-0.5, y-b), at(x+0.5, y-b), at(x-0.5, y+b), at(x+0.5, y+b),
+	}
+	corners := [4][4]float64{
+		at(x-b, y-b), at(x+b, y-b), at(x-b, y+b), at(x+b, y+b),
+	}
 	var out [4]float64
 	for ch := range 4 {
-		out[ch] = (s0[ch]*4 + s1[ch] + s2[ch] + s3[ch] + s4[ch]) * 0.125
+		var sIn, sSide, sCorner float64
+		for i := range 4 {
+			sIn += inners[i][ch]
+			sCorner += corners[i][ch]
+		}
+		for i := range 8 {
+			sSide += sides[i][ch]
+		}
+		out[ch] = (sIn*9 + sSide*3 + sCorner) * 0.015625
 	}
 	alpha := clamp01(out[3])
 	return [4]float64{
@@ -421,17 +470,18 @@ func kawaseUpReference(in Input, u core.Uniforms, x, y float64) [4]float64 {
 	at := func(px, py float64) [4]float64 {
 		return in.At(clampRange(px, 0.5, maxX), clampRange(py, 0.5, maxY))
 	}
-	t0 := at(x-off*2, y)
-	t1 := at(x+off*2, y)
-	t2 := at(x, y-off*2)
-	t3 := at(x, y+off*2)
+	c0 := at(x, y)
+	a0 := at(x-off, y)
+	a1 := at(x+off, y)
+	a2 := at(x, y-off)
+	a3 := at(x, y+off)
 	d0 := at(x-off, y-off)
 	d1 := at(x+off, y-off)
 	d2 := at(x-off, y+off)
 	d3 := at(x+off, y+off)
 	var out [4]float64
 	for ch := range 4 {
-		out[ch] = (t0[ch] + t1[ch] + t2[ch] + t3[ch] + (d0[ch]+d1[ch]+d2[ch]+d3[ch])*2) / 12.0
+		out[ch] = (c0[ch]*4 + (a0[ch]+a1[ch]+a2[ch]+a3[ch])*2 + d0[ch] + d1[ch] + d2[ch] + d3[ch]) * 0.0625
 	}
 	alpha := clamp01(out[3])
 	return [4]float64{
