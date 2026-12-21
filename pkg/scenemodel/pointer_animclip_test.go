@@ -1,0 +1,482 @@
+package scenemodel_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/anim3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
+)
+
+type pointerDocResolver map[string]*gltf.Document
+
+func (r pointerDocResolver) Model(path string) (*gltf.Document, error) {
+	return r[path], nil
+}
+
+func encodePointerTestPNG(t *testing.T, c color.NRGBA) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	for y := range 2 {
+		for x := range 2 {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func makeRichPointerModelDoc(t *testing.T) *gltf.Document {
+	t.Helper()
+	texBytes := encodePointerTestPNG(t, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+	emissiveExt, _ := json.Marshal(map[string]float32{"emissiveStrength": 2.0})
+	return &gltf.Document{
+		Scene:       0,
+		Scenes:      []gltf.Scene{{Roots: []int{0, 1, 2, 3}}},
+		Buffers:     []gltf.Buffer{{Data: texBytes}},
+		BufferViews: []gltf.BufferView{{Buffer: 0, ByteOffset: 0, ByteLength: len(texBytes)}},
+		Images:      []gltf.Image{{Name: "white", BufferView: 0, MimeType: "image/png"}},
+		Textures:    []gltf.Texture{{Source: 0, Sampler: -1, BasisSource: -1, WebPSource: -1}},
+		Materials: []gltf.Material{{
+			Name:            "HeroMat",
+			BaseColorFactor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+			MetallicFactor:  0.1,
+			RoughnessFactor: 0.9,
+			EmissiveFactor:  math3d.Vec3{X: 0.25, Y: 0.5, Z: 0},
+			AlphaMode:       "MASK",
+			AlphaCutoff:     0.5,
+			BaseColorTexture: &gltf.TextureRef{
+				TextureIndex: 0,
+				Transform:    &gltf.TextureTransform{Offset: [2]float32{0, 0}, Scale: [2]float32{1, 1}, Rotation: 0},
+			},
+			NormalTexture:    &gltf.TextureRef{TextureIndex: 0, Scale: 1.0},
+			OcclusionTexture: &gltf.TextureRef{TextureIndex: 0, Strength: 1.0},
+			Extensions:       map[string]json.RawMessage{"KHR_materials_emissive_strength": emissiveExt},
+		}},
+		Meshes: []gltf.Mesh{{
+			Name:    "Tri",
+			Extras:  json.RawMessage(`{"targetNames":["blink","smile"]}`),
+			Weights: []float32{0, 0},
+			Primitives: []gltf.Primitive{{
+				Mode:       gltf.ModeTriangles,
+				Material:   0,
+				Positions:  []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+				Normals:    []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+				TexCoords0: []math3d.Vec2{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 0, Y: 1}},
+				Indices:    []uint32{0, 1, 2},
+				Targets: []gltf.MorphTarget{
+					{Positions: []math3d.Vec3{{Y: 0.2}, {Y: 0.2}, {Y: 0.2}}},
+					{Positions: []math3d.Vec3{{X: 0.3}, {X: 0.3}, {X: 0.3}}},
+				},
+			}},
+		}},
+		Lights: []gltf.Light{{
+			Name:      "Spot0",
+			Type:      gltf.LightSpot,
+			Color:     [3]float32{1, 1, 1},
+			Intensity: 4,
+			Range:     12,
+			InnerCone: math3d.DegToRad(10),
+			OuterCone: math3d.DegToRad(30),
+		}},
+		Cameras: []gltf.Camera{
+			{Name: "PerspCam", Type: gltf.CameraPerspective, YFOV: math3d.DegToRad(60), ZNear: 0.1, ZFar: 100},
+			{Name: "OrthoCam", Type: gltf.CameraOrthographic, XMag: 4, YMag: 2, ZNear: 0.5, ZFar: 50},
+		},
+		Nodes: []gltf.Node{
+			{Name: "Body", Parent: -1, Mesh: 0, Light: -1, Camera: -1, Skin: -1, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One()},
+			{Name: "LampNode", Parent: -1, Mesh: -1, Light: 0, Camera: -1, Skin: -1, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One()},
+			{Name: "PerspNode", Parent: -1, Mesh: -1, Light: -1, Camera: 0, Skin: -1, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One()},
+			{Name: "OrthoNode", Parent: -1, Mesh: -1, Light: -1, Camera: 1, Skin: -1, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One()},
+		},
+		Animations: []gltf.Animation{
+			{
+				Name:     "Pulse",
+				Duration: 2,
+				Pointers: []gltf.PointerChannel{
+					{Pointer: "/materials/0/pbrMetallicRoughness/baseColorFactor", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{1, 1, 1, 1, 0.2, 0.4, 0.8, 0.5}, Stride: 4},
+					{Pointer: "/materials/0/pbrMetallicRoughness/metallicFactor", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{0.1, 0.9}, Stride: 1},
+					{Pointer: "/materials/0/pbrMetallicRoughness/roughnessFactor", Interpolation: gltf.InterpolationStep, Times: []float32{0, 1, 2}, Values: []float32{0.9, 0.2, 0.5}, Stride: 1},
+					{Pointer: "/materials/0/emissiveFactor", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{0, 0, 0, 1, 0.5, 0}, Stride: 3},
+					{Pointer: "/materials/0/extensions/KHR_materials_emissive_strength/emissiveStrength", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{2, 6}, Stride: 1},
+					{Pointer: "/materials/0/alphaCutoff", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{0.5, 0.9}, Stride: 1},
+					{Pointer: "/materials/0/normalTexture/scale", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{1, 2}, Stride: 1},
+					{Pointer: "/materials/0/occlusionTexture/strength", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{1, 0.2}, Stride: 1},
+					{Pointer: "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{0, 0, 0.5, -0.25}, Stride: 2},
+					{Pointer: "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/scale", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{1, 1, 3, 2}, Stride: 2},
+					{Pointer: "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/rotation", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{0, 1.5}, Stride: 1},
+					{Pointer: "/extensions/KHR_lights_punctual/lights/0/color", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{1, 1, 1, 1, 0, 0}, Stride: 3},
+					{Pointer: "/extensions/KHR_lights_punctual/lights/0/intensity", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{4, 12}, Stride: 1},
+					{Pointer: "/extensions/KHR_lights_punctual/lights/0/range", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{12, 30}, Stride: 1},
+					{Pointer: "/extensions/KHR_lights_punctual/lights/0/spot/innerConeAngle", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{math3d.DegToRad(10), math3d.DegToRad(20)}, Stride: 1},
+					{Pointer: "/extensions/KHR_lights_punctual/lights/0/spot/outerConeAngle", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{math3d.DegToRad(30), math3d.DegToRad(50)}, Stride: 1},
+					{Pointer: "/cameras/0/perspective/yfov", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{math3d.DegToRad(60), math3d.DegToRad(30)}, Stride: 1},
+					{Pointer: "/cameras/0/perspective/znear", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{0.1, 0.5}, Stride: 1},
+					{Pointer: "/cameras/0/perspective/zfar", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{100, 300}, Stride: 1},
+					{Pointer: "/cameras/1/orthographic/ymag", Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{2, 5}, Stride: 1},
+				},
+			},
+		},
+	}
+}
+
+func TestModelAndBuiltApplyPointersLiveWithoutMutatingGLTFDoc(t *testing.T) {
+	doc := makeRichPointerModelDoc(t)
+	origMat := doc.Materials[0]
+	origLight := doc.Lights[0]
+	origCam0 := doc.Cameras[0]
+	origCam1 := doc.Cameras[1]
+
+	sceneDoc := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "main",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:          "hero",
+				Model:       "hero.glb",
+				ModelLights: true,
+			}},
+		}},
+	}
+	root := scene3d.NewNode("root")
+	built, err := scenemodel.Build(sceneDoc, root, pointerDocResolver{"hero.glb": doc})
+	if err != nil {
+		t.Fatalf("scenemodel.Build: %v", err)
+	}
+
+	model := built.Models["hero"]
+	if model == nil {
+		t.Fatal("built.Models[hero] is nil")
+	}
+	player, err := anim3d.NewPlayer(model.Doc)
+	if err != nil {
+		t.Fatalf("anim3d.NewPlayer: %v", err)
+	}
+	if err := player.PlayByName("Pulse"); err != nil {
+		t.Fatalf("PlayByName: %v", err)
+	}
+	player.Seek(time.Second) // midpoint t=1.0s
+
+	applied := built.ApplyPointers("hero", player.PointerPose())
+	if applied != 20 {
+		t.Fatalf("ApplyPointers applied = %d, want 20", applied)
+	}
+
+	part := built.Drawables[0].Parts[0]
+	wantBase := math3d.Vec4{X: 0.6, Y: 0.7, Z: 0.9, W: 0.75}
+	if !part.Material.BaseColor.ApproxEqual(wantBase, 1e-5) {
+		t.Fatalf("BaseColor = %v, want %v", part.Material.BaseColor, wantBase)
+	}
+	if math.Abs(float64(part.Material.Metallic-0.5)) > 1e-5 {
+		t.Fatalf("Metallic = %v, want 0.5", part.Material.Metallic)
+	}
+	if math.Abs(float64(part.Material.Roughness-0.2)) > 1e-5 {
+		t.Fatalf("Roughness (STEP @1s) = %v, want 0.2", part.Material.Roughness)
+	}
+	// emissiveFactor @1s = (0.5, 0.25, 0), emissiveStrength @1s = 4 => Emissive = (2, 1, 0)
+	wantEm := math3d.Vec3{X: 2, Y: 1, Z: 0}
+	if !part.Material.Emissive.ApproxEqual(wantEm, 1e-5) {
+		t.Fatalf("Emissive = %v, want %v", part.Material.Emissive, wantEm)
+	}
+	if math.Abs(float64(part.Material.AlphaCutoff-0.7)) > 1e-5 {
+		t.Fatalf("AlphaCutoff = %v, want 0.7", part.Material.AlphaCutoff)
+	}
+	if math.Abs(float64(part.Material.NormalScale-1.5)) > 1e-5 {
+		t.Fatalf("NormalScale = %v, want 1.5", part.Material.NormalScale)
+	}
+	if math.Abs(float64(part.Material.OcclusionStrength-0.6)) > 1e-5 {
+		t.Fatalf("OcclusionStrength = %v, want 0.6", part.Material.OcclusionStrength)
+	}
+	if part.Material.UVTransform.Offset != [2]float32{0.25, -0.125} || part.Material.UVTransform.Scale != [2]float32{2, 1.5} {
+		t.Fatalf("UVTransform = %+v, want Offset=[0.25 -0.125] Scale=[2 1.5]", part.Material.UVTransform)
+	}
+	if math.Abs(float64(part.Material.UVRotation-0.75)) > 1e-5 {
+		t.Fatalf("UVRotation = %v, want 0.75", part.Material.UVRotation)
+	}
+
+	// Verify live light updates & LightRig reflection.
+	if len(built.Lights) != 1 {
+		t.Fatalf("len(built.Lights) = %d, want 1", len(built.Lights))
+	}
+	l := built.Lights[0]
+	if math.Abs(float64(l.Doc.EffectiveIntensity()-8)) > 1e-4 {
+		t.Fatalf("light intensity = %v, want 8", l.Doc.EffectiveIntensity())
+	}
+	if math.Abs(float64(l.Doc.Range-21)) > 1e-4 {
+		t.Fatalf("light range = %v, want 21", l.Doc.Range)
+	}
+	if math.Abs(float64(l.Doc.InnerCone-15)) > 1e-4 || math.Abs(float64(l.Doc.EffectiveOuterCone()-40)) > 1e-4 {
+		t.Fatalf("light cones = (%v, %v), want (15, 40)", l.Doc.InnerCone, l.Doc.EffectiveOuterCone())
+	}
+	rig := built.LightRig()
+	if len(rig.Spot) != 1 || math.Abs(float64(rig.Spot[0].Intensity-8)) > 1e-4 {
+		t.Fatalf("LightRig spot = %+v, want intensity 8", rig.Spot)
+	}
+
+	// Verify live camera updates (perspective & orthographic).
+	var perspCam, orthoCam *scenemodel.Camera
+	for _, c := range built.Cameras {
+		switch c.ModelNode {
+		case "PerspNode":
+			perspCam = c
+		case "OrthoNode":
+			orthoCam = c
+		}
+	}
+	if perspCam == nil || orthoCam == nil {
+		t.Fatalf("expected both model cameras, got %+v", built.Cameras)
+	}
+	if math.Abs(float64(perspCam.Doc.EffectiveFOV()-45)) > 1e-4 {
+		t.Fatalf("persp FOV = %v, want 45", perspCam.Doc.EffectiveFOV())
+	}
+	if math.Abs(float64(perspCam.Doc.EffectiveNear()-0.3)) > 1e-4 || math.Abs(float64(perspCam.Doc.EffectiveFar()-200)) > 1e-4 {
+		t.Fatalf("persp planes = (%v, %v), want (0.3, 200)", perspCam.Doc.EffectiveNear(), perspCam.Doc.EffectiveFar())
+	}
+	// ymag @1s = 3.5 => OrthoHeight = 7.0
+	if math.Abs(float64(orthoCam.Doc.EffectiveOrthoHeight()-7)) > 1e-4 {
+		t.Fatalf("ortho height = %v, want 7", orthoCam.Doc.EffectiveOrthoHeight())
+	}
+
+	// Verify *gltf.Document was never mutated.
+	if doc.Materials[0].BaseColorFactor != origMat.BaseColorFactor ||
+		doc.Materials[0].MetallicFactor != origMat.MetallicFactor ||
+		doc.Materials[0].EmissiveFactor != origMat.EmissiveFactor ||
+		doc.Lights[0] != origLight ||
+		doc.Cameras[0].YFOV != origCam0.YFOV ||
+		doc.Cameras[0].ZNear != origCam0.ZNear ||
+		doc.Cameras[0].ZFar != origCam0.ZFar ||
+		doc.Cameras[1].YMag != origCam1.YMag ||
+		doc.Cameras[1].XMag != origCam1.XMag {
+		t.Fatal("ApplyPointers mutated *gltf.Document")
+	}
+
+	// Stop + ApplyPointers restores rest values.
+	player.Stop()
+	built.ApplyPointers("hero", player.PointerPose())
+	if !built.Drawables[0].Parts[0].Material.BaseColor.ApproxEqual(math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, 1e-5) {
+		t.Fatalf("post-Stop BaseColor = %v, want white", built.Drawables[0].Parts[0].Material.BaseColor)
+	}
+	if math.Abs(float64(perspCam.Doc.EffectiveFOV()-60)) > 1e-4 {
+		t.Fatalf("post-Stop persp FOV = %v, want 60", perspCam.Doc.EffectiveFOV())
+	}
+}
+
+func TestBindAnimClipDrives3DTransformsMaterialsUVsMorphsLightsAndCameras(t *testing.T) {
+	doc := makeRichPointerModelDoc(t)
+	fov := float32(60)
+	orthoH := float32(10)
+	outer := float32(30)
+	sceneDoc := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "main",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "hero", Model: "hero.glb"},
+				{ID: "box", Mesh: "box"},
+				{ID: "lamp", Light: &sceneformat.LightDoc{Kind: sceneformat.LightSpot, InnerCone: 5, OuterCone: &outer, Range: 10}},
+				{ID: "sun", Light: &sceneformat.LightDoc{Kind: sceneformat.LightDirectional}},
+				{ID: "cam", Camera: &sceneformat.Camera3DDoc{Projection: sceneformat.ProjectionPerspective, FOV: &fov, Current: true}},
+				{ID: "ocam", Camera: &sceneformat.Camera3DDoc{Projection: sceneformat.ProjectionOrthographic, OrthoHeight: &orthoH}},
+			},
+		}},
+	}
+	root := scene3d.NewNode("root")
+	built, err := scenemodel.Build(sceneDoc, root, pointerDocResolver{"hero.glb": doc})
+	if err != nil {
+		t.Fatalf("scenemodel.Build: %v", err)
+	}
+
+	reg := sceneformat.NewComponentRegistry()
+	if err := reg.Register(sceneformat.ComponentType{
+		Name:   "stats",
+		Fields: []sceneformat.Field{{Name: "charge", Kind: sceneformat.FieldFloat}},
+	}); err != nil {
+		t.Fatalf("Register component: %v", err)
+	}
+
+	clip := &resource.Animation{
+		Header: resource.NewHeader(resource.KindAnimation),
+		Length: 2,
+		Tracks: []resource.Track{
+			// 3D transforms & visibility on self ("box")
+			{Property: "x", Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 4}}},
+			{Property: "y", Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 6}}},
+			{Property: "posZ", Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: -8}}},
+			{Property: "rotX", Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 1}}},
+			{Property: "rotY", Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 2}}},
+			{Property: "rotZ", Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 0.5}}},
+			{Property: "scaleX", Keys: []resource.Key{{Time: 0, Value: 1}, {Time: 2, Value: 3}}},
+			{Property: "scaleY", Keys: []resource.Key{{Time: 0, Value: 1}, {Time: 2, Value: 2}}},
+			{Property: "scaleZ", Keys: []resource.Key{{Time: 0, Value: 1}, {Time: 2, Value: 5}}},
+			{Property: animclip.PropertyVisible, Keys: []resource.Key{{Time: 0, Value: 1}, {Time: 1, Value: 0}}},
+			{Property: animclip.PropertyTint, Colors: []resource.ColorKey{{Time: 0, Color: "#ffffff"}, {Time: 2, Color: "#ff0000"}}},
+			// Material + UV transforms on "box"
+			{Property: animclip.PropertyMaterialBaseColor, Colors: []resource.ColorKey{{Time: 0, Color: "#ffffff"}, {Time: 2, Color: "#ff000080"}}},
+			{Property: animclip.PropertyMaterialOpacity, Keys: []resource.Key{{Time: 0, Value: 1}, {Time: 2, Value: 0.5}}},
+			{Property: animclip.PropertyMaterialMetallic, Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 1}}},
+			{Property: animclip.PropertyMaterialRoughness, Keys: []resource.Key{{Time: 0, Value: 1}, {Time: 2, Value: 0.2}}},
+			{Property: animclip.PropertyMaterialEmissive, Colors: []resource.ColorKey{{Time: 0, Color: "#000000"}, {Time: 2, Color: "#ffffff"}}},
+			{Property: animclip.PropertyMaterialEmissiveStrength, Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 4}}},
+			{Property: animclip.PropertyMaterialUVOffsetX, Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 0.5}}},
+			{Property: animclip.PropertyMaterialUVOffsetY, Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: -0.25}}},
+			{Property: animclip.PropertyMaterialUVScaleX, Keys: []resource.Key{{Time: 0, Value: 1}, {Time: 2, Value: 3}}},
+			{Property: animclip.PropertyMaterialUVScaleY, Keys: []resource.Key{{Time: 0, Value: 1}, {Time: 2, Value: 2}}},
+			{Property: animclip.PropertyMaterialUVRotation, Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 1.2}}},
+			// Component field on "box"
+			{Property: "stats.charge", Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 100}}},
+			// Morph target on "hero"
+			{Target: "hero", Property: "morph.blink", Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 0.8}}},
+			{Target: "hero", Property: "morph.1", Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 0.4}}},
+			// Light properties on "lamp"
+			{Target: "lamp", Property: animclip.PropertyLightColor, Colors: []resource.ColorKey{{Time: 0, Color: "#ffffff"}, {Time: 2, Color: "#00ff00"}}},
+			{Target: "lamp", Property: animclip.PropertyLightIntensity, Keys: []resource.Key{{Time: 0, Value: 1}, {Time: 2, Value: 9}}},
+			{Target: "lamp", Property: animclip.PropertyLightRange, Keys: []resource.Key{{Time: 0, Value: 10}, {Time: 2, Value: 30}}},
+			{Target: "lamp", Property: animclip.PropertyLightInnerCone, Keys: []resource.Key{{Time: 0, Value: 5}, {Time: 2, Value: 25}}},
+			{Target: "lamp", Property: animclip.PropertyLightOuterCone, Keys: []resource.Key{{Time: 0, Value: 30}, {Time: 2, Value: 60}}},
+			// Perspective camera on "cam"
+			{Target: "cam", Property: animclip.PropertyCameraFOV, Keys: []resource.Key{{Time: 0, Value: 60}, {Time: 2, Value: 30}}},
+			{Target: "cam", Property: animclip.PropertyCameraNear, Keys: []resource.Key{{Time: 0, Value: 0.1}, {Time: 2, Value: 0.5}}},
+			{Target: "cam", Property: animclip.PropertyCameraFar, Keys: []resource.Key{{Time: 0, Value: 100}, {Time: 2, Value: 500}}},
+			// Orthographic camera on "ocam"
+			{Target: "ocam", Property: animclip.PropertyCameraOrthoHeight, Keys: []resource.Key{{Time: 0, Value: 10}, {Time: 2, Value: 4}}},
+		},
+	}
+
+	player, err := animclip.NewPlayer(clip, reg, scenemodel.BindAnimClip(built, "box"))
+	if err != nil {
+		t.Fatalf("animclip.NewPlayer(BindAnimClip): %v", err)
+	}
+	player.Play()
+	player.Update(time.Second) // t=1.0s (midpoint)
+
+	boxNode := built.Objects["box"]
+	if !boxNode.Local.Pos.ApproxEqual(math3d.Vec3{X: 2, Y: 3, Z: -4}, 1e-4) {
+		t.Fatalf("box Pos @1s = %v, want (2, 3, -4)", boxNode.Local.Pos)
+	}
+	if !boxNode.Local.Scale.ApproxEqual(math3d.Vec3{X: 2, Y: 1.5, Z: 3}, 1e-4) {
+		t.Fatalf("box Scale @1s = %v, want (2, 1.5, 3)", boxNode.Local.Scale)
+	}
+	wantRot := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 0.25).
+		Mul(math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 1.0)).
+		Mul(math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, 0.5)).Norm()
+	if !boxNode.Local.Rot.ApproxEqual(wantRot, 1e-4) {
+		t.Fatalf("box Rot @1s = %v, want %v", boxNode.Local.Rot, wantRot)
+	}
+	if boxNode.Visible {
+		t.Fatal("box Visible @1s = true, want false")
+	}
+
+	var boxPart *scenemodel.Part
+	var heroDrawable *scenemodel.Drawable
+	for _, d := range built.Drawables {
+		if d.Object == "box" {
+			boxPart = &d.Parts[0]
+		}
+		if d.Object == "hero" {
+			heroDrawable = d
+		}
+	}
+	if boxPart == nil || heroDrawable == nil {
+		t.Fatal("missing box part or hero drawable")
+	}
+	if math.Abs(float64(boxPart.Material.Metallic-0.5)) > 1e-4 || math.Abs(float64(boxPart.Material.Roughness-0.6)) > 1e-4 {
+		t.Fatalf("box mat metallic/roughness @1s = (%v, %v), want (0.5, 0.6)", boxPart.Material.Metallic, boxPart.Material.Roughness)
+	}
+	if boxPart.Material.AlphaMode != render3d.AlphaBlend || boxPart.Material.BaseColor.W >= 1 {
+		t.Fatalf("box alpha @1s = (%v, %v), want AlphaBlend < 1", boxPart.Material.AlphaMode, boxPart.Material.BaseColor.W)
+	}
+	if boxPart.Material.UVTransform.Offset != [2]float32{0.25, -0.125} || boxPart.Material.UVTransform.Scale != [2]float32{2, 1.5} {
+		t.Fatalf("box UVTransform @1s = %+v, want Offset=[0.25 -0.125] Scale=[2 1.5]", boxPart.Material.UVTransform)
+	}
+	if math.Abs(float64(boxPart.Material.UVRotation-0.6)) > 1e-4 {
+		t.Fatalf("box UVRotation @1s = %v, want 0.6", boxPart.Material.UVRotation)
+	}
+
+	// Check end state (t=2s) for emissive, morphs, light, cameras, component.
+	player.Update(time.Second)
+	if !boxPart.Material.Emissive.ApproxEqual(math3d.Vec3{X: 4, Y: 4, Z: 4}, 1e-4) {
+		t.Fatalf("box Emissive @2s = %v, want (4,4,4)", boxPart.Material.Emissive)
+	}
+	mw := heroDrawable.MorphWeights()
+	if len(mw) != 2 || math.Abs(float64(mw[0]-0.8)) > 1e-4 || math.Abs(float64(mw[1]-0.4)) > 1e-4 {
+		t.Fatalf("hero morph weights @2s = %v, want [0.8 0.4]", mw)
+	}
+	var lampLight *scenemodel.Light
+	for _, l := range built.Lights {
+		if l.Object == "lamp" {
+			lampLight = l
+		}
+	}
+	if lampLight == nil || lampLight.Doc.Color != "#00ff00" ||
+		math.Abs(float64(lampLight.Doc.EffectiveIntensity()-9)) > 1e-4 ||
+		math.Abs(float64(lampLight.Doc.Range-30)) > 1e-4 ||
+		math.Abs(float64(lampLight.Doc.InnerCone-25)) > 1e-4 ||
+		math.Abs(float64(lampLight.Doc.EffectiveOuterCone()-60)) > 1e-4 {
+		t.Fatalf("lamp @2s = %+v", lampLight.Doc)
+	}
+	var persp, ortho *scenemodel.Camera
+	for _, c := range built.Cameras {
+		if c.Object == "cam" {
+			persp = c
+		}
+		if c.Object == "ocam" {
+			ortho = c
+		}
+	}
+	if math.Abs(float64(persp.Doc.EffectiveFOV()-30)) > 1e-4 ||
+		math.Abs(float64(persp.Doc.EffectiveNear()-0.5)) > 1e-4 ||
+		math.Abs(float64(persp.Doc.EffectiveFar()-500)) > 1e-4 {
+		t.Fatalf("persp cam @2s = %+v", persp.Doc)
+	}
+	if math.Abs(float64(ortho.Doc.EffectiveOrthoHeight()-4)) > 1e-4 {
+		t.Fatalf("ortho cam @2s = %v, want 4", ortho.Doc.EffectiveOrthoHeight())
+	}
+	boxDoc := boxNode.UserData.(*sceneformat.ObjectDoc)
+	if boxDoc.Tint != "#ff0000" {
+		t.Fatalf("box tint @2s = %q, want #ff0000", boxDoc.Tint)
+	}
+	if got := boxDoc.Components["stats"].(map[string]any)["charge"]; got != 100.0 {
+		t.Fatalf("box stats.charge @2s = %v, want 100", got)
+	}
+
+	// Verify validation errors on incompatible targets.
+	errCases := []struct {
+		name  string
+		track resource.Track
+		want  string
+	}{
+		{"missing target", resource.Track{Target: "nope", Property: "x", Keys: []resource.Key{{Time: 0, Value: 1}}}, "no object"},
+		{"material on light", resource.Track{Target: "lamp", Property: animclip.PropertyMaterialMetallic, Keys: []resource.Key{{Time: 0, Value: 0.5}}}, "no mesh parts"},
+		{"light on box", resource.Track{Target: "box", Property: animclip.PropertyLightIntensity, Keys: []resource.Key{{Time: 0, Value: 1}}}, "no 3D light"},
+		{"range on directional", resource.Track{Target: "sun", Property: animclip.PropertyLightRange, Keys: []resource.Key{{Time: 0, Value: 5}}}, "no range"},
+		{"cone on directional", resource.Track{Target: "sun", Property: animclip.PropertyLightOuterCone, Keys: []resource.Key{{Time: 0, Value: 20}}}, "cone"},
+		{"fov on ortho", resource.Track{Target: "ocam", Property: animclip.PropertyCameraFOV, Keys: []resource.Key{{Time: 0, Value: 45}}}, "orthographic"},
+		{"orthoHeight on persp", resource.Track{Target: "cam", Property: animclip.PropertyCameraOrthoHeight, Keys: []resource.Key{{Time: 0, Value: 5}}}, "perspective"},
+		{"missing morph target", resource.Track{Target: "hero", Property: "morph.unknown", Keys: []resource.Key{{Time: 0, Value: 1}}}, "no morph target"},
+		{"sprite.frame unsupported", resource.Track{Target: "box", Property: animclip.PropertySpriteFrame, Frames: []resource.FrameKey{{Time: 0, Frame: "a"}}}, "not supported"},
+	}
+	for _, tc := range errCases {
+		bad := &resource.Animation{Header: resource.NewHeader(resource.KindAnimation), Length: 1, Tracks: []resource.Track{tc.track}}
+		_, err := animclip.NewPlayer(bad, reg, scenemodel.BindAnimClip(built, "box"))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: NewPlayer err = %v, want substring %q", tc.name, err, tc.want)
+		}
+	}
+}

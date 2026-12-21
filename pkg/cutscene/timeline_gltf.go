@@ -23,6 +23,17 @@ type gltfRestNode struct {
 	rest math3d.Transform
 }
 
+type gltfModelPointerRest struct {
+	model     *scenemodel.Model
+	restByPtr map[string][]float32
+	restOrder []string
+}
+
+type gltfPointerSample struct {
+	values []float32
+	weight float64
+}
+
 type gltfClipRuntime struct {
 	trackIdx int
 	clipIdx  int
@@ -34,6 +45,7 @@ type gltfClipRuntime struct {
 	retargeted   *anim3d.Clip
 	touchedNodes []int
 	morphs       []gltfMorphBinding
+	pointerNames []string
 }
 
 type gltfMorphBinding struct {
@@ -133,6 +145,23 @@ func (p *TimelinePlayer) initGLTFAnimClip(ti, ci int, target string, cl Clip) (g
 	}
 	slices.Sort(touched)
 
+	var pointerNames []string
+	if len(anim.Pointers) > 0 {
+		seenPtr := make(map[string]bool, len(anim.Pointers))
+		for _, pch := range anim.Pointers {
+			if pch.Pointer == "" || pch.Stride <= 0 || len(pch.Times) == 0 || seenPtr[pch.Pointer] {
+				continue
+			}
+			seenPtr[pch.Pointer] = true
+			pointerNames = append(pointerNames, pch.Pointer)
+			if strings.HasPrefix(pch.Pointer, "/cameras/") && p.baseCam3DID != "" && strings.HasPrefix(p.baseCam3DID, target+"/") {
+				p.baseCam3DAnimated = true
+			}
+		}
+		slices.Sort(pointerNames)
+		p.saveGLTFPointerRest(model, player, pointerNames)
+	}
+
 	p.saveGLTFRest(model, touched)
 	return gltfClipRuntime{
 		trackIdx:     ti,
@@ -143,6 +172,7 @@ func (p *TimelinePlayer) initGLTFAnimClip(ti, ci int, target string, cl Clip) (g
 		player:       player,
 		touchedNodes: touched,
 		morphs:       morphs,
+		pointerNames: pointerNames,
 	}, nil
 }
 
@@ -303,9 +333,50 @@ func retargetTimes(doc *gltf.Document, animIdx int, src *anim3d.Clip) *anim3d.Cl
 	return &out
 }
 
+func (p *TimelinePlayer) saveGLTFPointerRest(model *scenemodel.Model, player *anim3d.Player, pointerNames []string) {
+	if model == nil || player == nil || len(pointerNames) == 0 {
+		return
+	}
+	if p.gltfPointerRestByModel == nil {
+		p.gltfPointerRestByModel = make(map[*scenemodel.Model]*gltfModelPointerRest)
+	}
+	entry := p.gltfPointerRestByModel[model]
+	if entry == nil {
+		entry = &gltfModelPointerRest{
+			model:     model,
+			restByPtr: make(map[string][]float32, len(pointerNames)),
+		}
+		p.gltfPointerRestByModel[model] = entry
+		p.gltfPointerRest = append(p.gltfPointerRest, entry)
+	}
+	restByKey := make(map[string][]float32)
+	for _, s := range player.RestPointerPose() {
+		restByKey[s.Pointer] = s.Values
+	}
+	for _, ptr := range pointerNames {
+		if _, saved := entry.restByPtr[ptr]; saved {
+			continue
+		}
+		if vals, ok := restByKey[ptr]; ok && len(vals) > 0 {
+			entry.restByPtr[ptr] = slices.Clone(vals)
+			entry.restOrder = append(entry.restOrder, ptr)
+		}
+	}
+}
+
 func (p *TimelinePlayer) restoreGLTFNodes() {
 	for _, rn := range p.gltfRestNodes {
 		rn.node.SetLocal(rn.rest)
+	}
+	for _, pr := range p.gltfPointerRest {
+		if len(pr.restOrder) == 0 {
+			continue
+		}
+		samples := make([]gltf.PointerSample, len(pr.restOrder))
+		for i, ptr := range pr.restOrder {
+			samples[i] = gltf.PointerSample{Pointer: ptr, Values: pr.restByPtr[ptr]}
+		}
+		pr.model.ApplyPointers(samples)
 	}
 }
 
@@ -365,6 +436,13 @@ func (p *TimelinePlayer) evalGLTFAnimations(at time.Duration) {
 	var nodeOrder []*scene3d.Node
 	samples := make(map[*scene3d.Node][]gltfNodeSample)
 
+	type modelPtrKey struct {
+		model *scenemodel.Model
+		ptr   string
+	}
+	var ptrOrder []modelPtrKey
+	ptrSamples := make(map[modelPtrKey][]gltfPointerSample)
+
 	for ti := range p.gltfTracks {
 		tr := &p.gltfTracks[ti]
 		gc, local, weight := p.selectGLTFTrackClip(tr, at)
@@ -384,6 +462,17 @@ func (p *TimelinePlayer) evalGLTFAnimations(at time.Duration) {
 					ms.gltfSum[i] += weight * float64(v)
 				}
 				ms.gltfWeight += weight
+			}
+			for _, ptr := range gc.pointerNames {
+				vals, ok := gc.player.PointerValue(ptr)
+				if !ok || len(vals) == 0 {
+					continue
+				}
+				key := modelPtrKey{model: gc.model, ptr: ptr}
+				if _, exists := ptrSamples[key]; !exists {
+					ptrOrder = append(ptrOrder, key)
+				}
+				ptrSamples[key] = append(ptrSamples[key], gltfPointerSample{values: vals, weight: weight})
 			}
 		}
 		for _, ni := range gc.touchedNodes {
@@ -407,6 +496,108 @@ func (p *TimelinePlayer) evalGLTFAnimations(at time.Duration) {
 	for _, n := range nodeOrder {
 		n.SetLocal(blendGLTFTransforms(p.gltfRestByNode[n], samples[n]))
 	}
+
+	if len(ptrOrder) > 0 {
+		var modelOrder []*scenemodel.Model
+		byModel := make(map[*scenemodel.Model][]gltf.PointerSample)
+		for _, key := range ptrOrder {
+			var rest []float32
+			if entry := p.gltfPointerRestByModel[key.model]; entry != nil {
+				rest = entry.restByPtr[key.ptr]
+			}
+			blended := blendGLTFPointers(key.ptr, rest, ptrSamples[key])
+			if len(blended) == 0 {
+				continue
+			}
+			if _, exists := byModel[key.model]; !exists {
+				modelOrder = append(modelOrder, key.model)
+			}
+			byModel[key.model] = append(byModel[key.model], gltf.PointerSample{Pointer: key.ptr, Values: blended})
+		}
+		for _, m := range modelOrder {
+			m.ApplyPointers(byModel[m])
+		}
+	}
+}
+
+func isGLTFNodeRotationPointer(ptr string) bool {
+	if !strings.HasPrefix(ptr, "/nodes/") || !strings.HasSuffix(ptr, "/rotation") {
+		return false
+	}
+	return strings.Count(ptr, "/") == 3
+}
+
+func blendGLTFPointers(ptr string, rest []float32, samples []gltfPointerSample) []float32 {
+	if len(samples) == 0 {
+		return rest
+	}
+	stride := len(samples[0].values)
+	if stride == 0 {
+		return rest
+	}
+	isQuat := stride == 4 && isGLTFNodeRotationPointer(ptr)
+
+	var totalW float64
+	for _, s := range samples {
+		if len(s.values) == stride && s.weight > 0 {
+			totalW += s.weight
+		}
+	}
+	if totalW <= 0 {
+		return rest
+	}
+
+	if isQuat {
+		refQ := math3d.QuatIdentity()
+		if len(rest) == 4 {
+			refQ = math3d.Quat{X: rest[0], Y: rest[1], Z: rest[2], W: rest[3]}.Norm()
+		}
+		var combined math3d.Quat
+		if len(samples) == 1 {
+			v := samples[0].values
+			combined = math3d.Quat{X: v[0], Y: v[1], Z: v[2], W: v[3]}.Norm()
+		} else {
+			invTotal := 1 / totalW
+			for _, s := range samples {
+				if len(s.values) != 4 || s.weight <= 0 {
+					continue
+				}
+				nw := float32(s.weight * invTotal)
+				q := math3d.Quat{X: s.values[0], Y: s.values[1], Z: s.values[2], W: s.values[3]}.Norm()
+				if q.Dot(refQ) < 0 {
+					q = math3d.Quat{X: -q.X, Y: -q.Y, Z: -q.Z, W: -q.W}
+				}
+				combined.X += q.X * nw
+				combined.Y += q.Y * nw
+				combined.Z += q.Z * nw
+				combined.W += q.W * nw
+			}
+			combined = combined.Norm()
+		}
+		if totalW < 1 {
+			combined = refQ.Slerp(combined, float32(totalW))
+		}
+		return []float32{combined.X, combined.Y, combined.Z, combined.W}
+	}
+
+	combined := make([]float32, stride)
+	invTotal := 1 / totalW
+	for _, s := range samples {
+		if len(s.values) != stride || s.weight <= 0 {
+			continue
+		}
+		nw := s.weight * invTotal
+		for k := range stride {
+			combined[k] += float32(float64(s.values[k]) * nw)
+		}
+	}
+	if totalW < 1 && len(rest) == stride {
+		w := float32(totalW)
+		for k := range stride {
+			combined[k] = math3d.Lerp(rest[k], combined[k], w)
+		}
+	}
+	return combined
 }
 
 func blendGLTFTransforms(rest math3d.Transform, samples []gltfNodeSample) math3d.Transform {

@@ -33,7 +33,9 @@ joints, err := player.SkinMatrices(0) // joint matrices for skinned rendering
 _ = joints
 ```
 
-`Player` evaluates `STEP`, `LINEAR` (with shortest-path quaternion Slerp), and `CUBICSPLINE` (Hermite spline with normalized rotations) interpolation modes directly from the glTF channels, preserving matrix-authored non-animated nodes (such as COLLADA `Z_UP` roots). It provides `Play`, `PlayByName`, `Crossfade`, `CrossfadeByName`, `Pause`, `Stop`, `Seek`, `SetLoop`, `SetSpeed` (including negative values for reverse playback; with `Loop` false, `Play` and `Crossfade` start a reversed clip at its `Duration` and play back to `0`, and flipping `Speed`'s sign while playing at a clamped end jumps to the opposite end), `Time`, `Duration`, `Playing`, `LocalTransforms`, `WorldTransforms`, `MorphWeights`, `SkinMatrices`, `SkinMatricesForNode`, `ApplyToScene`, and `ApplyToNodes`. `Player` also implements `PoseSampler` via `Update` and `Pose`.
+`Player` evaluates `STEP`, `LINEAR` (with shortest-path quaternion Slerp), and `CUBICSPLINE` (Hermite spline with normalized rotations) interpolation modes directly from the glTF channels, preserving matrix-authored non-animated nodes (such as COLLADA `Z_UP` roots). It provides `Play`, `PlayByName`, `Crossfade`, `CrossfadeByName`, `Pause`, `Stop`, `Seek`, `SetLoop`, `SetLoopMode`, `LoopMode`, `SetSpeed` (including negative values for reverse playback; with `Loop` false, `Play` and `Crossfade` start a reversed clip at its `Duration` and play back to `0`, and flipping `Speed`'s sign while playing at a clamped end jumps to the opposite end), `Time`, `Duration`, `Playing`, `LocalTransforms`, `WorldTransforms`, `MorphWeights`, `PointerPose`, `RestPointerPose`, `PointerValue`, `SkinMatrices`, `SkinMatricesForNode`, `ApplyToScene`, and `ApplyToNodes`. `Player` also implements `PoseSampler` via `Update` and `Pose`.
+
+`KHR_animation_pointer` channels (`gltf.Animation.Pointers`) are evaluated alongside TRS and morph channels without mutating the shared `*gltf.Document`: `Player.PointerPose()` returns the current evaluated `[]gltf.PointerSample` values (crossfading missing tracks smoothly against the document's rest values and restoring rest values on `Stop`), `Player.PointerValue(pointer)` reads a single JSON pointer, and `ClipFromGLTF` preserves pointer tracks on `Clip.Pointers` so `StateMachine`, `BlendSpace1D`/`2D`, `LayerStack`, and `ModifierStack` carry `Pose.Pointers` (`Pose.PointerSamples()`). Apply evaluated samples to live materials, UV transforms, lights, cameras, and nodes with `(*scenemodel.Model).ApplyPointers` or `(*scenemodel.Built).ApplyPointers`.
 
 `SkinMatrices(skinIndex)` computes glTF 2.0 joint matrices normalized by the skinned mesh node's inverse world transform (`inverse(worldMatrix[meshNode]) * worldMatrix[joint] * inverseBindMatrix[i]`), so bind-pose joints evaluate to identity matrices even under rotated root nodes.
 
@@ -102,6 +104,12 @@ _ = finalPose
 When a layer plays a `Clip`, only the joints the clip has a track for take part: an override layer leaves the other joints at the pose below it and an additive layer adds nothing to them. `BlendPosesMasked` likewise keeps base joints the overlay pose does not have, and `MakeAdditivePose` gives them the identity delta.
 
 For manual composition, use `BlendPoses`, `BlendPosesWeighted`, `BlendPosesMasked`, `MakeAdditivePose`, and `ApplyAdditivePose`.
+
+### Clip utilities and ping-pong looping
+
+- **`LoopMode` (`LoopOnce`, `LoopRepeat`, `LoopPingPong`)**: set `Clip.LoopMode` or call `Player.SetLoopMode` to play once, repeat, or oscillate forward and backward (`0 -> Duration -> 0`) without breaking `Loop bool` compatibility (`Clip.EffectiveLoopMode` resolves `LoopMode` first and falls back to `Loop`). `CollectClipEventsWithMode` and `EventDispatcher` fire events in playback direction across ping-pong reversals without double-firing at `0` or `Duration`.
+- **`Subclip(clip, name, startSec, endSec)`**: slices TRS, morph, `KHR_animation_pointer` channels (including exact Hermite `CUBICSPLINE` tangent subdivision), and clip events into `[0, endSec - startSec]` with interpolated boundary keyframes at `startSec` and `endSec`.
+- **`MakeClipAdditive(clip, refTime, refClip...)`**: converts a clip into additive deltas relative to `refTime` (using `refClip[0]` when provided, or `clip` itself), computing `q_delta = q(t) * q_ref^-1` so applying the result through `ApplyAdditivePose` or `LayerAdditive` reproduces the original pose.
 
 ## Clip events
 

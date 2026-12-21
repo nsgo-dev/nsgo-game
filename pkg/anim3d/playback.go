@@ -183,13 +183,45 @@ func clipFromGLTF(doc *gltf.Document, animIndex int, preserveCurves bool) (*Clip
 		tracks[i] = *tr
 	}
 
+	var pointers []gltf.PointerChannel
+	var pointerRest map[string][]float32
+	for pi := range anim.Pointers {
+		pch := &anim.Pointers[pi]
+		n := len(pch.Times)
+		if n == 0 || pch.Stride <= 0 || pch.Pointer == "" {
+			continue
+		}
+		keyMult := 1
+		if pch.Interpolation == gltf.InterpolationCubicSpline {
+			keyMult = 3
+		}
+		if len(pch.Values) < n*keyMult*pch.Stride {
+			continue
+		}
+		if last := pch.Times[n-1]; last > maxSec {
+			maxSec = last
+		}
+		cp := *pch
+		cp.Times = slices.Clone(pch.Times)
+		cp.Values = slices.Clone(pch.Values)
+		pointers = append(pointers, cp)
+		if pointerRest == nil {
+			pointerRest = make(map[string][]float32)
+		}
+		if _, exists := pointerRest[pch.Pointer]; !exists {
+			pointerRest[pch.Pointer] = readDocumentPointer(doc, pch.Pointer, pch.Stride)
+		}
+	}
+
 	clip := &Clip{
-		Name:       anim.Name,
-		Duration:   durationFromSeconds(maxSec),
-		JointCount: len(doc.Nodes),
-		Tracks:     tracks,
-		morphs:     morphs,
-		curves:     curves,
+		Name:        anim.Name,
+		Duration:    durationFromSeconds(maxSec),
+		JointCount:  len(doc.Nodes),
+		Tracks:      tracks,
+		Pointers:    pointers,
+		morphs:      morphs,
+		curves:      curves,
+		pointerRest: pointerRest,
 	}
 
 	if len(anim.Extras) > 0 {
@@ -227,15 +259,21 @@ type sceneNodeBinding struct {
 	parentBoundPrev bool // true when parent was already verified earlier in boundNodes (or is root)
 }
 
-// Player drives glTF 2.0 node animation playback on fixed time.Duration steps
-// matching gameloop.Loop.Update.
+type pointerNodeTarget struct {
+	nodeIdx int
+	path    gltf.TargetPath
+}
+
+// Player drives glTF 2.0 node and KHR_animation_pointer animation playback on
+// fixed time.Duration steps matching gameloop.Loop.Update.
 //
 // Player evaluates translation, rotation (shortest-path quaternion Slerp for
-// LINEAR and Hermite spline normalization for CUBICSPLINE), scale, and morph
-// target weight channels across STEP, LINEAR, and CUBICSPLINE interpolation
-// modes. It maintains its own per-instance node transforms and world matrices
-// without mutating the underlying *gltf.Document, allowing multiple Players to
-// animate the same loaded asset independently.
+// LINEAR and Hermite spline normalization for CUBICSPLINE), scale, morph target
+// weight, and KHR_animation_pointer channels across STEP, LINEAR, and
+// CUBICSPLINE interpolation modes. It maintains its own per-instance node
+// transforms, world matrices, morph weights, and pointer values without
+// mutating the underlying *gltf.Document, allowing multiple Players to animate
+// the same loaded asset independently.
 //
 // Player also implements PoseSampler via Update and Pose.
 type Player struct {
@@ -247,11 +285,17 @@ type Player struct {
 
 	hasMatrices bool
 	hasWeights  bool
+	hasPointers bool
 
 	restLocal     []math3d.Transform
 	restHasMatrix []bool
 	restMatrix    []math3d.Mat4
 	restWeights   [][]float32
+
+	pointerKeys      []string
+	pointerNodeLinks []pointerNodeTarget
+	restPointers     [][]float32
+	animPointerSlots [][]int
 
 	animDurations []time.Duration
 
@@ -260,19 +304,23 @@ type Player struct {
 	localMatrix    []math3d.Mat4
 	world          []math3d.Mat4
 	weights        [][]float32
+	pointers       [][]float32
 
 	// Lazily allocated only when Crossfade / snapshot is used.
 	blendLocal        []math3d.Transform
 	blendHasMatrix    []bool
 	blendMatrix       []math3d.Mat4
 	blendWeights      [][]float32
+	blendPointers     [][]float32
 	snapshotLocal     []math3d.Transform
 	snapshotHasMatrix []bool
 	snapshotMatrix    []math3d.Mat4
 	snapshotWeights   [][]float32
+	snapshotPointers  [][]float32
 
 	// Lazily allocated per-animation keyframe index cursors for O(1) sequential sampling.
 	channelCursors [][]int
+	pointerCursors [][]int
 
 	// Cached scene node bindings for allocation-free ApplyToScene.
 	boundScene *scene3d.Scene
@@ -281,8 +329,10 @@ type Player struct {
 
 	animIndex int
 	time      time.Duration
+	phase     time.Duration
 	playing   bool
 	loop      bool
+	loopMode  LoopMode
 	speed     float32
 
 	blending      bool
@@ -290,6 +340,7 @@ type Player struct {
 	blendDuration time.Duration
 	prevAnim      int
 	prevTime      time.Duration
+	prevPhase     time.Duration
 	hasSnapshot   bool
 }
 
@@ -331,9 +382,83 @@ func NewPlayer(doc *gltf.Document) (*Player, error) {
 					break
 				}
 			}
+			for pi := range doc.Animations[ai].Pointers {
+				if _, prop, ok := parseNodePointer(doc.Animations[ai].Pointers[pi].Pointer); ok && prop == "weights" {
+					hasWeights = true
+					break
+				}
+			}
 			if hasWeights {
 				break
 			}
+		}
+	}
+
+	// Collect all KHR_animation_pointer tracks across doc.Animations into a sorted
+	// table so evaluation, crossfading, and Stop run allocation-free with rest
+	// defaults taken directly from doc without mutating doc.
+	pointerStrides := make(map[string]int)
+	for ai := range doc.Animations {
+		for pi := range doc.Animations[ai].Pointers {
+			pch := &doc.Animations[ai].Pointers[pi]
+			if pch.Pointer == "" || pch.Stride <= 0 || len(pch.Times) == 0 {
+				continue
+			}
+			if _, exists := pointerStrides[pch.Pointer]; !exists {
+				pointerStrides[pch.Pointer] = pch.Stride
+			}
+		}
+	}
+	hasPointers := len(pointerStrides) > 0
+	var (
+		pointerKeys      []string
+		pointerNodeLinks []pointerNodeTarget
+		restPointers     [][]float32
+		animPointerSlots [][]int
+		pointers         [][]float32
+	)
+	if hasPointers {
+		pointerKeys = make([]string, 0, len(pointerStrides))
+		for k := range pointerStrides {
+			pointerKeys = append(pointerKeys, k)
+		}
+		sort.Strings(pointerKeys)
+		keyToSlot := make(map[string]int, len(pointerKeys))
+		pointerNodeLinks = make([]pointerNodeTarget, len(pointerKeys))
+		restPointers = make([][]float32, len(pointerKeys))
+		pointers = make([][]float32, len(pointerKeys))
+		for i, k := range pointerKeys {
+			keyToSlot[k] = i
+			restPointers[i] = readDocumentPointer(doc, k, pointerStrides[k])
+			pointerNodeLinks[i] = pointerNodeTarget{nodeIdx: -1}
+			if ni, prop, ok := parseNodePointer(k); ok && ni >= 0 && ni < n {
+				switch prop {
+				case "translation":
+					pointerNodeLinks[i] = pointerNodeTarget{nodeIdx: ni, path: gltf.PathTranslation}
+				case "rotation":
+					pointerNodeLinks[i] = pointerNodeTarget{nodeIdx: ni, path: gltf.PathRotation}
+				case "scale":
+					pointerNodeLinks[i] = pointerNodeTarget{nodeIdx: ni, path: gltf.PathScale}
+				case "weights":
+					pointerNodeLinks[i] = pointerNodeTarget{nodeIdx: ni, path: gltf.PathWeights}
+				}
+			}
+		}
+		animPointerSlots = make([][]int, len(doc.Animations))
+		for ai := range doc.Animations {
+			pts := doc.Animations[ai].Pointers
+			if len(pts) == 0 {
+				continue
+			}
+			slots := make([]int, len(pts))
+			for pi := range pts {
+				if slot, ok := keyToSlot[pts[pi].Pointer]; ok {
+					slots[pi] = slot
+				} else {
+					slots[pi] = -1
+				}
+			}
+			animPointerSlots[ai] = slots
 		}
 	}
 
@@ -412,32 +537,39 @@ func NewPlayer(doc *gltf.Document) (*Player, error) {
 	}
 
 	p := &Player{
-		doc:            doc,
-		parents:        parents,
-		evalOrder:      evalOrder,
-		skinMeshNodes:  skinMeshNodes,
-		hasMatrices:    hasMatrices,
-		hasWeights:     hasWeights,
-		restLocal:      restLocal,
-		restHasMatrix:  restHasMatrix,
-		restMatrix:     restMatrix,
-		restWeights:    restWeights,
-		animDurations:  animDurations,
-		local:          make([]math3d.Transform, n),
-		localHasMatrix: localHasMatrix,
-		localMatrix:    localMatrix,
-		world:          make([]math3d.Mat4, n),
-		weights:        weights,
-		animIndex:      -1,
-		loop:           true,
-		speed:          1,
-		prevAnim:       -1,
+		doc:              doc,
+		parents:          parents,
+		evalOrder:        evalOrder,
+		skinMeshNodes:    skinMeshNodes,
+		hasMatrices:      hasMatrices,
+		hasWeights:       hasWeights,
+		hasPointers:      hasPointers,
+		restLocal:        restLocal,
+		restHasMatrix:    restHasMatrix,
+		restMatrix:       restMatrix,
+		restWeights:      restWeights,
+		pointerKeys:      pointerKeys,
+		pointerNodeLinks: pointerNodeLinks,
+		restPointers:     restPointers,
+		animPointerSlots: animPointerSlots,
+		animDurations:    animDurations,
+		local:            make([]math3d.Transform, n),
+		localHasMatrix:   localHasMatrix,
+		localMatrix:      localMatrix,
+		world:            make([]math3d.Mat4, n),
+		weights:          weights,
+		pointers:         pointers,
+		animIndex:        -1,
+		loop:             true,
+		loopMode:         LoopRepeat,
+		speed:            1,
+		prevAnim:         -1,
 	}
 	if len(doc.Animations) > 0 {
 		p.animIndex = 0
 	}
 
-	p.resetState(p.local, p.localHasMatrix, p.localMatrix, p.weights)
+	p.resetState(p.local, p.localHasMatrix, p.localMatrix, p.weights, p.pointers)
 	p.computeWorldMatrices()
 	return p, nil
 }
@@ -461,13 +593,16 @@ func (p *Player) Play(animIndex int) error {
 	if animIndex != p.animIndex {
 		p.animIndex = animIndex
 		p.time = p.startTime(animIndex)
+		p.phase = p.time
 		p.clearCrossfade()
-	} else if !p.playing && !p.loop {
+	} else if !p.playing && p.loopMode == LoopOnce {
 		dur := p.animDurations[animIndex]
 		if p.speed >= 0 && dur > 0 && p.time >= dur {
 			p.time = 0
+			p.phase = 0
 		} else if p.speed < 0 && p.time <= 0 {
 			p.time = dur
+			p.phase = dur
 		}
 	}
 
@@ -505,6 +640,7 @@ func (p *Player) Crossfade(animIndex int, duration time.Duration) error {
 	if duration <= 0 || p.animIndex < 0 || (animIndex == p.animIndex && p.playing) {
 		p.animIndex = animIndex
 		p.time = p.startTime(animIndex)
+		p.phase = p.time
 		p.clearCrossfade()
 		p.playing = true
 		p.evaluate()
@@ -521,6 +657,9 @@ func (p *Player) Crossfade(animIndex int, duration time.Duration) error {
 		if p.hasWeights {
 			copyWeightSlices(p.snapshotWeights, p.weights)
 		}
+		if p.hasPointers {
+			copyWeightSlices(p.snapshotPointers, p.pointers)
+		}
 		p.hasSnapshot = true
 	} else {
 		p.hasSnapshot = false
@@ -528,8 +667,10 @@ func (p *Player) Crossfade(animIndex int, duration time.Duration) error {
 
 	p.prevAnim = p.animIndex
 	p.prevTime = p.time
+	p.prevPhase = p.phase
 	p.animIndex = animIndex
 	p.time = p.startTime(animIndex)
+	p.phase = p.time
 	p.blending = true
 	p.blendElapsed = 0
 	p.blendDuration = duration
@@ -565,14 +706,16 @@ func (p *Player) Stop() {
 	}
 	p.playing = false
 	p.time = 0
+	p.phase = 0
 	p.clearCrossfade()
-	p.resetState(p.local, p.localHasMatrix, p.localMatrix, p.weights)
+	p.resetState(p.local, p.localHasMatrix, p.localMatrix, p.weights, p.pointers)
 	p.computeWorldMatrices()
 }
 
-// Seek moves playback to t (wrapped into [0, Duration) when Loop is true, or
-// clamped to [0, Duration] otherwise) and immediately re-evaluates node
-// transforms and world matrices without changing Playing.
+// Seek moves playback to t (wrapped into [0, Duration) for LoopRepeat, folded
+// along the triangle wave for LoopPingPong, or clamped to [0, Duration] for
+// LoopOnce) and immediately re-evaluates node transforms, world matrices, morph
+// weights, and pointer tracks without changing Playing.
 func (p *Player) Seek(t time.Duration) {
 	if p == nil || p.animIndex < 0 || p.animIndex >= len(p.animDurations) {
 		return
@@ -580,21 +723,31 @@ func (p *Player) Seek(t time.Duration) {
 	dur := p.animDurations[p.animIndex]
 	if dur <= 0 {
 		p.time = 0
-	} else if p.loop {
-		p.time = modDuration(t, dur)
+		p.phase = 0
 	} else {
-		if t < 0 {
-			t = 0
-		} else if t > dur {
-			t = dur
+		switch p.loopMode {
+		case LoopRepeat:
+			p.time = modDuration(t, dur)
+			p.phase = p.time
+		case LoopPingPong:
+			p.phase = wrapPingPongPhase(t, dur)
+			p.time = pingPongDuration(p.phase, dur)
+		default:
+			if t < 0 {
+				t = 0
+			} else if t > dur {
+				t = dur
+			}
+			p.time = t
+			p.phase = t
 		}
-		p.time = t
 	}
 	p.evaluate()
 }
 
 // Step advances playback and any active crossfade by dt (matching
-// gameloop.Loop.Update) and recomputes local node transforms and world matrices.
+// gameloop.Loop.Update) and recomputes local node transforms, world matrices,
+// morph weights, and pointer tracks.
 //
 // When paused, stopped, or given dt <= 0, Step is a no-op.
 func (p *Player) Step(dt time.Duration) {
@@ -607,13 +760,14 @@ func (p *Player) Step(dt time.Duration) {
 
 	delta := scalePlayerDuration(dt, p.speed)
 	dur := p.animDurations[p.animIndex]
-	nextTime, finished := advancePlayerTime(p.time, delta, dur, p.loop)
+	nextTime, nextPhase, finished := advancePlayerTimeMode(p.time, p.phase, delta, dur, p.loopMode)
 	p.time = nextTime
+	p.phase = nextPhase
 
 	if p.blending {
 		if !p.hasSnapshot && p.prevAnim >= 0 && p.prevAnim < len(p.doc.Animations) {
 			prevDur := p.animDurations[p.prevAnim]
-			p.prevTime, _ = advancePlayerTime(p.prevTime, delta, prevDur, p.loop)
+			p.prevTime, p.prevPhase, _ = advancePlayerTimeMode(p.prevTime, p.prevPhase, delta, prevDur, p.loopMode)
 		}
 		p.blendElapsed += dt
 		if p.blendElapsed >= p.blendDuration {
@@ -634,37 +788,133 @@ func (p *Player) Update(dt time.Duration) Pose {
 	return p.Pose()
 }
 
-// Pose returns a snapshot of local transforms and morph weights.
+// Pose returns a snapshot of local transforms, morph weights, and evaluated
+// KHR_animation_pointer values.
 func (p *Player) Pose() Pose {
-	if p == nil || len(p.local) == 0 {
+	if p == nil || (len(p.local) == 0 && !p.hasPointers) {
 		return Pose{}
 	}
-	joints := make([]math3d.Transform, len(p.local))
-	copy(joints, p.local)
+	var joints []math3d.Transform
+	if len(p.local) > 0 {
+		joints = make([]math3d.Transform, len(p.local))
+		copy(joints, p.local)
+	}
 	pose := Pose{Joints: joints}
 	for node, w := range p.weights {
 		if len(w) > 0 {
 			pose.setMorph(node, slices.Clone(w), p.restWeights[node])
 		}
 	}
+	if p.hasPointers {
+		for i, k := range p.pointerKeys {
+			if len(p.pointers[i]) > 0 {
+				pose.setPointer(k, slices.Clone(p.pointers[i]), p.restPointers[i])
+			}
+		}
+	}
 	return pose
 }
 
-// SetLoop controls whether playback wraps at animation boundaries (true) or
-// clamps and stops at the end (false).
+// PointerPose returns a copy of all currently evaluated KHR_animation_pointer
+// samples in deterministic sorted pointer order, or nil when the glTF document
+// contains no pointer animation tracks. Pass the result to
+// scenemodel.Model.ApplyPointers or scenemodel.Built.ApplyPointers.
+func (p *Player) PointerPose() []gltf.PointerSample {
+	if p == nil || !p.hasPointers || len(p.pointerKeys) == 0 {
+		return nil
+	}
+	out := make([]gltf.PointerSample, len(p.pointerKeys))
+	for i, k := range p.pointerKeys {
+		out[i] = gltf.PointerSample{
+			Pointer: k,
+			Values:  slices.Clone(p.pointers[i]),
+		}
+	}
+	return out
+}
+
+// RestPointerPose returns the document's initial (rest) values for all
+// KHR_animation_pointer paths targeted by any animation in doc, in sorted
+// pointer order, without mutating doc.
+func (p *Player) RestPointerPose() []gltf.PointerSample {
+	if p == nil || !p.hasPointers || len(p.pointerKeys) == 0 {
+		return nil
+	}
+	out := make([]gltf.PointerSample, len(p.pointerKeys))
+	for i, k := range p.pointerKeys {
+		out[i] = gltf.PointerSample{
+			Pointer: k,
+			Values:  slices.Clone(p.restPointers[i]),
+		}
+	}
+	return out
+}
+
+// PointerValue returns a copy of the current evaluated value for pointer (e.g.
+// "/materials/0/emissiveFactor") and true, or (nil, false) if doc has no
+// animation targeting pointer.
+func (p *Player) PointerValue(pointer string) ([]float32, bool) {
+	if p == nil || !p.hasPointers {
+		return nil, false
+	}
+	idx, ok := slices.BinarySearch(p.pointerKeys, pointer)
+	if !ok {
+		return nil, false
+	}
+	return slices.Clone(p.pointers[idx]), true
+}
+
+// SetLoop controls whether playback repeats at animation boundaries (true,
+// equivalent to SetLoopMode(LoopRepeat)) or clamps and stops at the end (false,
+// equivalent to SetLoopMode(LoopOnce)).
 func (p *Player) SetLoop(loop bool) {
 	if p == nil {
 		return
 	}
-	p.loop = loop
+	if loop {
+		p.SetLoopMode(LoopRepeat)
+	} else {
+		p.SetLoopMode(LoopOnce)
+	}
 }
 
-// Loop reports whether playback wraps at animation boundaries.
+// Loop reports whether playback loops continuously (LoopRepeat or LoopPingPong).
 func (p *Player) Loop() bool {
 	if p == nil {
 		return false
 	}
-	return p.loop
+	return p.loopMode != LoopOnce
+}
+
+// SetLoopMode sets the playback loop mode (LoopOnce, LoopRepeat, or
+// LoopPingPong). Invalid values default to LoopOnce.
+func (p *Player) SetLoopMode(mode LoopMode) {
+	if p == nil {
+		return
+	}
+	switch mode {
+	case LoopOnce, LoopRepeat, LoopPingPong:
+	default:
+		mode = LoopOnce
+	}
+	prevMode := p.loopMode
+	p.loopMode = mode
+	p.loop = mode != LoopOnce
+	if mode == LoopPingPong && prevMode != LoopPingPong {
+		p.phase = p.time
+		p.prevPhase = p.prevTime
+	} else if mode != LoopPingPong && prevMode == LoopPingPong {
+		p.phase = p.time
+		p.prevPhase = p.prevTime
+	}
+}
+
+// LoopMode returns the active playback loop mode.
+func (p *Player) LoopMode() LoopMode {
+	if p == nil {
+		return LoopOnce
+	}
+	return p.loopMode
 }
 
 // SetSpeed sets the playback speed multiplier. Negative values play in reverse;
@@ -678,14 +928,16 @@ func (p *Player) SetSpeed(speed float32) {
 	}
 	prev := p.speed
 	p.speed = speed
-	if p.playing && !p.loop && p.animIndex >= 0 && p.animIndex < len(p.animDurations) {
+	if p.playing && p.loopMode == LoopOnce && p.animIndex >= 0 && p.animIndex < len(p.animDurations) {
 		dur := p.animDurations[p.animIndex]
 		if dur > 0 {
 			if prev >= 0 && speed < 0 && p.time <= 0 {
 				p.time = dur
+				p.phase = dur
 				p.evaluate()
 			} else if prev <= 0 && speed > 0 && p.time >= dur {
 				p.time = 0
+				p.phase = 0
 				p.evaluate()
 			}
 		}
@@ -695,7 +947,7 @@ func (p *Player) SetSpeed(speed float32) {
 // startTime returns the starting playback timestamp for animIndex: Duration
 // when playing a non-looping animation in reverse, and 0 otherwise.
 func (p *Player) startTime(animIndex int) time.Duration {
-	if !p.loop && p.speed < 0 && animIndex >= 0 && animIndex < len(p.animDurations) {
+	if p.loopMode == LoopOnce && p.speed < 0 && animIndex >= 0 && animIndex < len(p.animDurations) {
 		return p.animDurations[animIndex]
 	}
 	return 0
@@ -1008,6 +1260,7 @@ func (p *Player) clearCrossfade() {
 	p.blendDuration = 0
 	p.prevAnim = -1
 	p.prevTime = 0
+	p.prevPhase = 0
 	p.hasSnapshot = false
 }
 
@@ -1023,6 +1276,9 @@ func (p *Player) ensureBlendBuffers() {
 	if p.hasWeights && p.blendWeights == nil {
 		p.blendWeights = make([][]float32, n)
 	}
+	if p.hasPointers && p.blendPointers == nil {
+		p.blendPointers = make([][]float32, len(p.pointerKeys))
+	}
 }
 
 func (p *Player) ensureSnapshotBuffers() {
@@ -1037,6 +1293,9 @@ func (p *Player) ensureSnapshotBuffers() {
 	if p.hasWeights && p.snapshotWeights == nil {
 		p.snapshotWeights = make([][]float32, n)
 	}
+	if p.hasPointers && p.snapshotPointers == nil {
+		p.snapshotPointers = make([][]float32, len(p.pointerKeys))
+	}
 }
 
 func (p *Player) channelCursorsFor(animIndex int) []int {
@@ -1049,43 +1308,57 @@ func (p *Player) channelCursorsFor(animIndex int) []int {
 	return p.channelCursors[animIndex]
 }
 
+func (p *Player) pointerCursorsFor(animIndex int) []int {
+	if p.pointerCursors == nil {
+		p.pointerCursors = make([][]int, len(p.doc.Animations))
+	}
+	if p.pointerCursors[animIndex] == nil {
+		p.pointerCursors[animIndex] = make([]int, len(p.doc.Animations[animIndex].Pointers))
+	}
+	return p.pointerCursors[animIndex]
+}
+
 func (p *Player) evaluate() {
 	if p.animIndex < 0 || p.animIndex >= len(p.doc.Animations) {
-		p.resetState(p.local, p.localHasMatrix, p.localMatrix, p.weights)
+		p.resetState(p.local, p.localHasMatrix, p.localMatrix, p.weights, p.pointers)
 		p.computeWorldMatrices()
 		return
 	}
 
 	if !p.blending {
-		p.sampleAnimationInto(p.animIndex, p.time, p.local, p.localHasMatrix, p.localMatrix, p.weights)
+		p.sampleAnimationInto(p.animIndex, p.time, p.local, p.localHasMatrix, p.localMatrix, p.weights, p.pointers)
 		p.computeWorldMatrices()
 		return
 	}
 
 	p.ensureBlendBuffers()
 	alpha := p.CrossfadeProgress()
-	p.sampleAnimationInto(p.animIndex, p.time, p.blendLocal, p.blendHasMatrix, p.blendMatrix, p.blendWeights)
+	p.sampleAnimationInto(p.animIndex, p.time, p.blendLocal, p.blendHasMatrix, p.blendMatrix, p.blendWeights, p.blendPointers)
 
 	var prevLocal []math3d.Transform
 	var prevHasMatrix []bool
 	var prevMatrix []math3d.Mat4
 	var prevWeights [][]float32
+	var prevPointers [][]float32
 	if p.hasSnapshot {
 		prevLocal = p.snapshotLocal
 		prevHasMatrix = p.snapshotHasMatrix
 		prevMatrix = p.snapshotMatrix
 		prevWeights = p.snapshotWeights
+		prevPointers = p.snapshotPointers
 	} else if p.prevAnim >= 0 && p.prevAnim < len(p.doc.Animations) {
-		p.sampleAnimationInto(p.prevAnim, p.prevTime, p.local, p.localHasMatrix, p.localMatrix, p.weights)
+		p.sampleAnimationInto(p.prevAnim, p.prevTime, p.local, p.localHasMatrix, p.localMatrix, p.weights, p.pointers)
 		prevLocal = p.local
 		prevHasMatrix = p.localHasMatrix
 		prevMatrix = p.localMatrix
 		prevWeights = p.weights
+		prevPointers = p.pointers
 	} else {
 		prevLocal = p.restLocal
 		prevHasMatrix = p.restHasMatrix
 		prevMatrix = p.restMatrix
 		prevWeights = p.restWeights
+		prevPointers = p.restPointers
 	}
 
 	for i := range p.local {
@@ -1123,6 +1396,12 @@ func (p *Player) evaluate() {
 		}
 	}
 
+	if p.hasPointers {
+		for i, k := range p.pointerKeys {
+			blendPointerSlices(k, prevPointers[i], p.blendPointers[i], alpha, &p.pointers[i])
+		}
+	}
+
 	p.computeWorldMatrices()
 }
 
@@ -1131,6 +1410,7 @@ func (p *Player) resetState(
 	dstHasMatrix []bool,
 	dstMatrix []math3d.Mat4,
 	dstWeights [][]float32,
+	dstPointers [][]float32,
 ) {
 	copy(dstLocal, p.restLocal)
 	if p.hasMatrices {
@@ -1139,6 +1419,9 @@ func (p *Player) resetState(
 	}
 	if p.hasWeights {
 		copyWeightSlices(dstWeights, p.restWeights)
+	}
+	if p.hasPointers {
+		copyWeightSlices(dstPointers, p.restPointers)
 	}
 }
 
@@ -1149,8 +1432,9 @@ func (p *Player) sampleAnimationInto(
 	dstHasMatrix []bool,
 	dstMatrix []math3d.Mat4,
 	dstWeights [][]float32,
+	dstPointers [][]float32,
 ) {
-	p.resetState(dstLocal, dstHasMatrix, dstMatrix, dstWeights)
+	p.resetState(dstLocal, dstHasMatrix, dstMatrix, dstWeights, dstPointers)
 
 	anim := &p.doc.Animations[animIndex]
 	cursors := p.channelCursorsFor(animIndex)
@@ -1172,6 +1456,32 @@ func (p *Player) sampleAnimationInto(
 			w = &dstWeights[nodeIdx]
 		}
 		applyChannelSample(ch, tSec, &cursors[ci], &dstLocal[nodeIdx], hm, w)
+	}
+	if p.hasPointers && len(anim.Pointers) > 0 {
+		slots := p.animPointerSlots[animIndex]
+		pCursors := p.pointerCursorsFor(animIndex)
+		for pi := range anim.Pointers {
+			slot := slots[pi]
+			if slot < 0 {
+				continue
+			}
+			pch := &anim.Pointers[pi]
+			if !samplePointerChannelInto(pch, tSec, &pCursors[pi], &dstPointers[slot]) {
+				continue
+			}
+			link := p.pointerNodeLinks[slot]
+			if link.nodeIdx >= 0 && link.nodeIdx < len(dstLocal) {
+				var hm *bool
+				if hasMatrices {
+					hm = &dstHasMatrix[link.nodeIdx]
+				}
+				var w *[]float32
+				if hasWeights {
+					w = &dstWeights[link.nodeIdx]
+				}
+				applyRawValues(link.path, dstPointers[slot], &dstLocal[link.nodeIdx], hm, w)
+			}
+		}
 	}
 }
 
@@ -1536,6 +1846,12 @@ func animationDuration(anim *gltf.Animation) time.Duration {
 			maxSec = times[len(times)-1]
 		}
 	}
+	for i := range anim.Pointers {
+		times := anim.Pointers[i].Times
+		if len(times) > 0 && times[len(times)-1] > maxSec {
+			maxSec = times[len(times)-1]
+		}
+	}
 	return durationFromSeconds(maxSec)
 }
 
@@ -1569,30 +1885,36 @@ func scalePlayerDuration(dt time.Duration, speed float32) time.Duration {
 	return time.Duration(math.Round(scaled))
 }
 
-func advancePlayerTime(curr, delta, dur time.Duration, loop bool) (time.Duration, bool) {
+func advancePlayerTimeMode(curr, phase, delta, dur time.Duration, mode LoopMode) (nextTime, nextPhase time.Duration, finished bool) {
 	if dur <= 0 {
-		if loop {
-			return 0, false
+		if mode != LoopOnce {
+			return 0, 0, false
 		}
-		return 0, delta != 0
+		return 0, 0, delta != 0
 	}
-	next := curr + delta
-	if loop {
-		return modDuration(next, dur), false
+	switch mode {
+	case LoopRepeat:
+		t := modDuration(curr+delta, dur)
+		return t, t, false
+	case LoopPingPong:
+		p := wrapPingPongPhase(phase+delta, dur)
+		return pingPongDuration(p, dur), p, false
+	default:
+		next := curr + delta
+		if delta > 0 && next >= dur {
+			return dur, dur, true
+		}
+		if delta < 0 && next <= 0 {
+			return 0, 0, true
+		}
+		if next < 0 {
+			return 0, 0, false
+		}
+		if next > dur {
+			return dur, dur, false
+		}
+		return next, next, false
 	}
-	if delta > 0 && next >= dur {
-		return dur, true
-	}
-	if delta < 0 && next <= 0 {
-		return 0, true
-	}
-	if next < 0 {
-		return 0, false
-	}
-	if next > dur {
-		return dur, false
-	}
-	return next, false
 }
 
 func copyWeightSlices(dst, src [][]float32) {

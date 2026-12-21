@@ -33,7 +33,9 @@ joints, err := player.SkinMatrices(0) // 计算蒙皮渲染用的关节矩阵
 _ = joints
 ```
 
-`Player` 直接按 glTF 轨道求值 `STEP`、`LINEAR`（四元数最短路径球面线性插值）与 `CUBICSPLINE`（带归一化旋转的 Hermite 样条）三种插值模式，并保留未被动画驱动的矩阵节点（例如 COLLADA 导出的 `Z_UP` 根节点）。支持 `Play`、`PlayByName`、`Crossfade`、`CrossfadeByName`、`Pause`、`Stop`、`Seek`、`SetLoop`、`SetSpeed`（支持负值倒放；当 `Loop` 为 `false` 且速度为负时，`Play` 与 `Crossfade` 从片段的 `Duration` 起倒放至 `0`，播放中在被钳制的端点处翻转速度正负号时会跳到另一端）、`Time`、`Duration`、`Playing`、`LocalTransforms`、`WorldTransforms`、`MorphWeights`、`SkinMatrices`、`SkinMatricesForNode`、`ApplyToScene` 与 `ApplyToNodes`，并通过 `Update` 和 `Pose` 实现 `PoseSampler`。
+`Player` 直接按 glTF 轨道求值 `STEP`、`LINEAR`（四元数最短路径球面线性插值）与 `CUBICSPLINE`（带归一化旋转的 Hermite 样条）三种插值模式，并保留未被动画驱动的矩阵节点（例如 COLLADA 导出的 `Z_UP` 根节点）。支持 `Play`、`PlayByName`、`Crossfade`、`CrossfadeByName`、`Pause`、`Stop`、`Seek`、`SetLoop`、`SetLoopMode`、`LoopMode`、`SetSpeed`（支持负值倒放；当 `Loop` 为 `false` 且速度为负时，`Play` 与 `Crossfade` 从片段的 `Duration` 起倒放至 `0`，播放中在被钳制的端点处翻转速度正负号时会跳到另一端）、`Time`、`Duration`、`Playing`、`LocalTransforms`、`WorldTransforms`、`MorphWeights`、`PointerPose`、`RestPointerPose`、`PointerValue`、`SkinMatrices`、`SkinMatricesForNode`、`ApplyToScene` 与 `ApplyToNodes`，并通过 `Update` 和 `Pose` 实现 `PoseSampler`。
+
+`KHR_animation_pointer` 轨道（`gltf.Animation.Pointers`）会与 TRS 和变形目标轨道一并求值，且不修改共享的 `*gltf.Document`：`Player.PointerPose()` 返回当前求值出的 `[]gltf.PointerSample`（交叉淡化时缺失轨道平滑过渡到文档静息值，`Stop` 时恢复静息值），`Player.PointerValue(pointer)` 读取单个 JSON Pointer，`ClipFromGLTF` 会在 `Clip.Pointers` 中保留指针轨道，使 `StateMachine`、`BlendSpace1D`/`2D`、`LayerStack` 和 `ModifierStack` 全程传递 `Pose.Pointers`（`Pose.PointerSamples()`）。通过 `(*scenemodel.Model).ApplyPointers` 或 `(*scenemodel.Built).ApplyPointers` 即可将采样结果应用到实时材质、UV 变换、光源、相机与节点。
 
 `SkinMatrices(skinIndex)` 按 glTF 2.0 规范以蒙皮网格节点的世界变换逆矩阵归一化关节矩阵（`inverse(worldMatrix[meshNode]) * worldMatrix[joint] * inverseBindMatrix[i]`），因此即使骨架位于带旋转的根节点之下，绑定姿态下的关节矩阵也严格为单位矩阵。
 
@@ -102,6 +104,12 @@ _ = finalPose
 层播放 `Clip` 时，只有片段有轨道的关节参与混合：覆盖层不改动其余关节，保持下层的姿态；叠加层对其余关节不叠加任何增量。同样，`BlendPosesMasked` 会保留覆盖姿态中缺少的基础关节，`MakeAdditivePose` 对这些关节给出单位增量。
 
 需要手动混合姿态时，可直接调用 `BlendPoses`、`BlendPosesWeighted`、`BlendPosesMasked`、`MakeAdditivePose` 与 `ApplyAdditivePose`。
+
+### 片段工具与往返循环
+
+- **`LoopMode`（`LoopOnce`、`LoopRepeat`、`LoopPingPong`）**：设置 `Clip.LoopMode` 或调用 `Player.SetLoopMode` 可单次播放、循环或往返播放（`0 -> Duration -> 0`），同时保持与 `Loop bool` 的向后兼容（`Clip.EffectiveLoopMode` 优先取 `LoopMode`，未设置时回退到 `Loop`）。`CollectClipEventsWithMode` 与 `EventDispatcher` 在往返折返处按当前播放方向触发事件，且不会在 `0` 或 `Duration` 重复触发。
+- **`Subclip(clip, name, startSec, endSec)`**：将 TRS、变形目标、`KHR_animation_pointer` 轨道（含精确的 Hermite `CUBICSPLINE` 切线细分）以及片段事件裁剪到 `[0, endSec - startSec]`，并在 `startSec` 与 `endSec` 处插入精确插值的边界关键帧。
+- **`MakeClipAdditive(clip, refTime, refClip...)`**：相对 `refTime` 处的参考姿态（提供 `refClip[0]` 时取其采样，否则取 `clip` 自身）将片段转换为叠加增量，旋转按 `q_delta = q(t) * q_ref^-1` 计算，经 `ApplyAdditivePose` 或 `LayerAdditive` 叠加后可精确还原原始姿态。
 
 ## 动画帧事件
 

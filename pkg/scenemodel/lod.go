@@ -768,7 +768,7 @@ func (g *gltfObject) buildExplicitSidecarLODs(o *sceneformat.ObjectDoc, n *scene
 		if err != nil {
 			return err
 		}
-		g.attach(o.ID, n, parts)
+		g.attachDrawable(o.ID, n, parts)
 		fallbackBase = g.doc.Meshes[mi].Name
 	case o.ModelNode != "":
 		ni := FindNode(g.doc, o.ModelNode)
@@ -788,7 +788,7 @@ func (g *gltfObject) buildExplicitSidecarLODs(o *sceneformat.ObjectDoc, n *scene
 		for i := range parts {
 			parts[i].Skin = nil
 		}
-		g.attach(o.ID, n, parts)
+		g.attachDrawable(o.ID, n, parts)
 		if lod0.Node != "" {
 			fallbackBase = lod0.Node
 		} else if lod0.Mesh != "" {

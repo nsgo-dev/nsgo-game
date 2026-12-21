@@ -1271,6 +1271,9 @@ type partMatAnim struct {
 	roughness        float32
 	emissiveRGB      math3d.Vec3
 	emissiveStrength float32
+	uvScale          [2]float32
+	uvOffset         [2]float32
+	uvRotation       float32
 	baseColorSet     bool
 	opacitySet       bool
 	alphaSet         bool
@@ -1278,6 +1281,8 @@ type partMatAnim struct {
 	roughnessSet     bool
 	emissiveSet      bool
 	emissiveStrSet   bool
+	uvTransformSet   bool
+	uvRotationSet    bool
 }
 
 func (p *TimelinePlayer) ensureMatAnim(matAnims map[string][]partMatAnim, id string) []partMatAnim {
@@ -1290,6 +1295,7 @@ func (p *TimelinePlayer) ensureMatAnim(matAnims map[string][]partMatAnim, id str
 	}
 	states := make([]partMatAnim, len(snaps))
 	for i, init := range snaps {
+		uvt := init.UVTransform.Normalized()
 		states[i] = partMatAnim{
 			init:             init,
 			baseRGB:          init.BaseColor.XYZ(),
@@ -1300,6 +1306,9 @@ func (p *TimelinePlayer) ensureMatAnim(matAnims map[string][]partMatAnim, id str
 			roughness:        init.Roughness,
 			emissiveRGB:      init.Emissive,
 			emissiveStrength: 1,
+			uvScale:          uvt.Scale,
+			uvOffset:         uvt.Offset,
+			uvRotation:       init.UVRotation,
 		}
 	}
 	matAnims[id] = states
@@ -1343,6 +1352,31 @@ func (p *TimelinePlayer) applyAnimMaterialNumeric(matAnims map[string][]partMatA
 		for i := range states {
 			states[i].emissiveStrength = apply(states[i].emissiveStrength)
 			states[i].emissiveStrSet = true
+		}
+	case animclip.PropertyMaterialUVOffsetX:
+		for i := range states {
+			states[i].uvOffset[0] = apply(states[i].uvOffset[0])
+			states[i].uvTransformSet = true
+		}
+	case animclip.PropertyMaterialUVOffsetY:
+		for i := range states {
+			states[i].uvOffset[1] = apply(states[i].uvOffset[1])
+			states[i].uvTransformSet = true
+		}
+	case animclip.PropertyMaterialUVScaleX:
+		for i := range states {
+			states[i].uvScale[0] = apply(states[i].uvScale[0])
+			states[i].uvTransformSet = true
+		}
+	case animclip.PropertyMaterialUVScaleY:
+		for i := range states {
+			states[i].uvScale[1] = apply(states[i].uvScale[1])
+			states[i].uvTransformSet = true
+		}
+	case animclip.PropertyMaterialUVRotation:
+		for i := range states {
+			states[i].uvRotation = apply(states[i].uvRotation)
+			states[i].uvRotationSet = true
 		}
 	}
 }
@@ -1401,6 +1435,12 @@ func (p *TimelinePlayer) flushMatAnims(matAnims map[string][]partMatAnim) {
 					Y: clampNonNeg32(st.emissiveRGB.Y) * str,
 					Z: clampNonNeg32(st.emissiveRGB.Z) * str,
 				}
+			}
+			if st.uvTransformSet {
+				m.UVTransform = render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+			}
+			if st.uvRotationSet {
+				m.UVRotation = st.uvRotation
 			}
 			parts[i].Material = m
 		}

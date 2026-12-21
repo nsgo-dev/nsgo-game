@@ -137,7 +137,16 @@ func TestConvertAndCheckValue(t *testing.T) {
 
 func TestGetAndSetEveryProperty(t *testing.T) {
 	reg := bodyRegistry(t)
-	o := &sceneformat.ObjectDoc{ID: "hero", Sprite: &sceneformat.SpriteRef{Atlas: "actors", Frame: "hero"}}
+	o := &sceneformat.ObjectDoc{
+		ID:     "hero",
+		Sprite: &sceneformat.SpriteRef{Atlas: "actors", Frame: "hero"},
+		Light:  &sceneformat.LightDoc{Kind: sceneformat.LightSpot},
+		Camera: &sceneformat.Camera3DDoc{Projection: sceneformat.ProjectionPerspective},
+	}
+	orthoObj := &sceneformat.ObjectDoc{
+		ID:     "ortho",
+		Camera: &sceneformat.Camera3DDoc{Projection: sceneformat.ProjectionOrthographic},
+	}
 	for _, p := range animclip.Properties(reg) {
 		if p.IsMaterial() {
 			if p.Kind == animclip.KindColor {
@@ -151,17 +160,21 @@ func TestGetAndSetEveryProperty(t *testing.T) {
 			}
 			continue
 		}
+		targetObj := o
+		if p.Name == animclip.PropertyCameraOrthoHeight {
+			targetObj = orthoObj
+		}
 		if p.Kind == animclip.KindFrame {
-			p.SetFrame(o, "hero_1")
-			got, err := p.GetFrame(o)
+			p.SetFrame(targetObj, "hero_1")
+			got, err := p.GetFrame(targetObj)
 			if err != nil || got != "hero_1" {
 				t.Fatalf("%s: GetFrame after SetFrame = %q, %v", p.Name, got, err)
 			}
 			continue
 		}
 		if p.Kind == animclip.KindColor {
-			p.SetColor(o, core.RGB(0xff4040))
-			got, err := p.GetColor(o, reg)
+			p.SetColor(targetObj, core.RGB(0xff4040))
+			got, err := p.GetColor(targetObj, reg)
 			if err != nil || got != "#ff4040" {
 				t.Fatalf("%s: GetColor after SetColor = %q, %v", p.Name, got, err)
 			}
@@ -171,8 +184,11 @@ func TestGetAndSetEveryProperty(t *testing.T) {
 		if p.Kind != animclip.KindFloat {
 			want = 1
 		}
-		p.Set(o, want)
-		got, err := p.Get(o, reg)
+		if p.Name == animclip.PropertyCameraFar {
+			want = 50
+		}
+		p.Set(targetObj, want)
+		got, err := p.Get(targetObj, reg)
 		if err != nil || got != want {
 			t.Fatalf("%s: Get after Set(%v) = %v, %v", p.Name, want, got, err)
 		}

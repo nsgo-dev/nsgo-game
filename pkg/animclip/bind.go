@@ -20,6 +20,9 @@ func BindDoc(doc *sceneformat.SceneDoc, self string) Binder {
 		if o == nil {
 			return nil, fmt.Errorf("scene has no object %q", id)
 		}
+		if err := checkObjectLightCameraProp(o, p); err != nil {
+			return nil, err
+		}
 		if p.Kind == KindFrame {
 			if o.Sprite == nil {
 				return nil, fmt.Errorf("object %q has no sprite", id)
@@ -66,6 +69,12 @@ func BindScene(scene *sceneformat.BuiltScene, self string) Binder {
 	return func(target string, p Property) (func(float64), error) {
 		if p.IsMaterial() {
 			return nil, fmt.Errorf("property %q drives a 3D material and cannot be bound to a 2D scene", p.Name)
+		}
+		if p.IsLight() {
+			return nil, fmt.Errorf("property %q drives a 3D light and cannot be bound to a 2D scene", p.Name)
+		}
+		if p.IsCamera() {
+			return nil, fmt.Errorf("property %q drives a 3D camera and cannot be bound to a 2D scene", p.Name)
 		}
 		id := targetID(target, self)
 		bo := scene.Object(id)
@@ -139,6 +148,38 @@ func BindScene(scene *sceneformat.BuiltScene, self string) Binder {
 			}
 		}, nil
 	}
+}
+
+func checkObjectLightCameraProp(o *sceneformat.ObjectDoc, p Property) error {
+	if p.IsLight() {
+		if o.Light == nil {
+			return fmt.Errorf("object %q has no 3D light", o.ID)
+		}
+		switch p.Name {
+		case PropertyLightRange:
+			if o.Light.Kind == sceneformat.LightDirectional {
+				return fmt.Errorf("directional light %q has no range", o.ID)
+			}
+		case PropertyLightInnerCone, PropertyLightOuterCone:
+			if o.Light.Kind != sceneformat.LightSpot {
+				return fmt.Errorf("%s light %q has no cone angles", o.Light.Kind, o.ID)
+			}
+		}
+		return nil
+	}
+	if p.IsCamera() {
+		if o.Camera == nil {
+			return fmt.Errorf("object %q has no 3D camera", o.ID)
+		}
+		ortho := o.Camera.EffectiveProjection() == sceneformat.ProjectionOrthographic
+		if p.Name == PropertyCameraFOV && ortho {
+			return fmt.Errorf("orthographic camera %q has no fov", o.ID)
+		}
+		if p.Name == PropertyCameraOrthoHeight && !ortho {
+			return fmt.Errorf("perspective camera %q has no orthoHeight", o.ID)
+		}
+	}
+	return nil
 }
 
 func targetID(target, self string) string {
@@ -216,6 +257,8 @@ func makeObjectSnapshot(o *sceneformat.ObjectDoc, prop Property, reg *sceneforma
 					m[prop.Field] = origStr
 				} else if prop.Name == PropertyTint {
 					o.Tint = origStr
+				} else if prop.Name == PropertyLightColor && o.Light != nil {
+					o.Light.Color = origStr
 				}
 				if afterSet != nil {
 					afterSet()

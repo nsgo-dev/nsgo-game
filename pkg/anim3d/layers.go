@@ -108,40 +108,47 @@ const (
 // A joint that target does not have (past len(target.Joints)) gets the identity delta, so it leaves the base pose unchanged instead of applying the negated reference.
 func MakeAdditivePose(target Pose, reference Pose) Pose {
 	n := max(len(target.Joints), len(reference.Joints))
-	if n == 0 {
+	if n == 0 && len(target.Morphs) == 0 && len(target.Pointers) == 0 {
 		return Pose{}
 	}
-	id := math3d.TransformIdentity()
-	out := make([]math3d.Transform, n)
-	for i := range n {
-		if i >= len(target.Joints) {
-			out[i] = id
-			continue
-		}
-		tj := target.Joints[i]
-		rj := id
-		if i < len(reference.Joints) {
-			rj = reference.Joints[i]
-		}
+	var out []math3d.Transform
+	if n > 0 {
+		id := math3d.TransformIdentity()
+		out = make([]math3d.Transform, n)
+		for i := range n {
+			if i >= len(target.Joints) {
+				out[i] = id
+				continue
+			}
+			tj := target.Joints[i]
+			rj := id
+			if i < len(reference.Joints) {
+				rj = reference.Joints[i]
+			}
 
-		tRot := tj.Rot.Norm()
-		rRot := rj.Rot.Norm()
-		deltaRot := tRot.Mul(rRot.Conj()).Norm()
-		if deltaRot.W < 0 {
-			deltaRot = math3d.Quat{X: -deltaRot.X, Y: -deltaRot.Y, Z: -deltaRot.Z, W: -deltaRot.W}
-		}
+			tRot := tj.Rot.Norm()
+			rRot := rj.Rot.Norm()
+			deltaRot := tRot.Mul(rRot.Conj()).Norm()
+			if deltaRot.W < 0 {
+				deltaRot = math3d.Quat{X: -deltaRot.X, Y: -deltaRot.Y, Z: -deltaRot.Z, W: -deltaRot.W}
+			}
 
-		out[i] = math3d.Transform{
-			Pos: tj.Pos.Sub(rj.Pos),
-			Rot: deltaRot,
-			Scale: math3d.Vec3{
-				X: safeDivOne(tj.Scale.X, rj.Scale.X),
-				Y: safeDivOne(tj.Scale.Y, rj.Scale.Y),
-				Z: safeDivOne(tj.Scale.Z, rj.Scale.Z),
-			},
+			out[i] = math3d.Transform{
+				Pos: tj.Pos.Sub(rj.Pos),
+				Rot: deltaRot,
+				Scale: math3d.Vec3{
+					X: safeDivOne(tj.Scale.X, rj.Scale.X),
+					Y: safeDivOne(tj.Scale.Y, rj.Scale.Y),
+					Z: safeDivOne(tj.Scale.Z, rj.Scale.Z),
+				},
+			}
 		}
 	}
-	return Pose{Joints: out, Morphs: morphDelta(target, reference)}
+	return Pose{
+		Joints:   out,
+		Morphs:   morphDelta(target, reference),
+		Pointers: pointerDelta(target, reference),
+	}
 }
 
 // ApplyAdditivePose applies an additive delta pose onto base, scaled by strength
@@ -151,74 +158,88 @@ func MakeAdditivePose(target Pose, reference Pose) Pose {
 //   - Scale: base.Scale * Lerp(Vec3One, additive.Scale, w)
 func ApplyAdditivePose(base Pose, additive Pose, strength float32, mask *BoneMask) Pose {
 	n := max(len(base.Joints), len(additive.Joints))
-	if n == 0 {
+	if n == 0 && len(base.Morphs) == 0 && len(additive.Morphs) == 0 && len(base.Pointers) == 0 && len(additive.Pointers) == 0 {
 		return Pose{}
 	}
 	s := math3d.Clamp(strength, 0, 1)
-	id := math3d.TransformIdentity()
-	qId := math3d.QuatIdentity()
-	one := math3d.Vec3One()
-	out := make([]math3d.Transform, n)
+	var out []math3d.Transform
+	if n > 0 {
+		id := math3d.TransformIdentity()
+		qId := math3d.QuatIdentity()
+		one := math3d.Vec3One()
+		out = make([]math3d.Transform, n)
 
-	for i := range n {
-		bj := id
-		if i < len(base.Joints) {
-			bj = base.Joints[i]
-		}
-		w := s
-		if mask != nil {
-			w *= mask.Weight(i)
-		}
-		if w <= 0 || i >= len(additive.Joints) {
-			out[i] = bj
-			continue
-		}
-		aj := additive.Joints[i]
-		scaledRot := qId.Slerp(aj.Rot.Norm(), w)
-		scaledScale := one.Lerp(aj.Scale, w)
-		out[i] = math3d.Transform{
-			Pos:   bj.Pos.Add(aj.Pos.Scale(w)),
-			Rot:   scaledRot.Mul(bj.Rot.Norm()).Norm(),
-			Scale: bj.Scale.Mul(scaledScale),
+		for i := range n {
+			bj := id
+			if i < len(base.Joints) {
+				bj = base.Joints[i]
+			}
+			w := s
+			if mask != nil {
+				w *= mask.Weight(i)
+			}
+			if w <= 0 || i >= len(additive.Joints) {
+				out[i] = bj
+				continue
+			}
+			aj := additive.Joints[i]
+			scaledRot := qId.Slerp(aj.Rot.Norm(), w)
+			scaledScale := one.Lerp(aj.Scale, w)
+			out[i] = math3d.Transform{
+				Pos:   bj.Pos.Add(aj.Pos.Scale(w)),
+				Rot:   scaledRot.Mul(bj.Rot.Norm()).Norm(),
+				Scale: bj.Scale.Mul(scaledScale),
+			}
 		}
 	}
-	return Pose{Joints: out, Morphs: layerMorphs(base, additive, s, mask, true)}
+	return Pose{
+		Joints:   out,
+		Morphs:   layerMorphs(base, additive, s, mask, true),
+		Pointers: layerPointers(base, additive, s, mask, true),
+	}
 }
 
 // BlendPosesMasked blends overlay over base by weight (clamped to [0, 1])
 // multiplied per joint by mask (if non-nil). A joint that overlay does not have (past len(overlay.Joints)) keeps the base transform rather than blending toward identity.
 func BlendPosesMasked(base, overlay Pose, weight float32, mask *BoneMask) Pose {
 	n := max(len(base.Joints), len(overlay.Joints))
-	if n == 0 {
+	if n == 0 && len(base.Morphs) == 0 && len(overlay.Morphs) == 0 && len(base.Pointers) == 0 && len(overlay.Pointers) == 0 {
 		return Pose{}
 	}
 	baseW := math3d.Clamp(weight, 0, 1)
-	id := math3d.TransformIdentity()
-	out := make([]math3d.Transform, n)
-	for i := range n {
-		bj := id
-		if i < len(base.Joints) {
-			bj = base.Joints[i]
-		}
-		if i >= len(overlay.Joints) {
-			out[i] = bj
-			continue
-		}
-		oj := overlay.Joints[i]
-		w := baseW
-		if mask != nil {
-			w *= mask.Weight(i)
-		}
-		switch {
-		case w <= 0:
-			out[i] = bj
-		case w >= 1:
-			out[i] = oj
-		default:
-			out[i] = bj.Lerp(oj, w)
+	var out []math3d.Transform
+	if n > 0 {
+		id := math3d.TransformIdentity()
+		out = make([]math3d.Transform, n)
+		for i := range n {
+			bj := id
+			if i < len(base.Joints) {
+				bj = base.Joints[i]
+			}
+			if i >= len(overlay.Joints) {
+				out[i] = bj
+				continue
+			}
+			oj := overlay.Joints[i]
+			w := baseW
+			if mask != nil {
+				w *= mask.Weight(i)
+			}
+			switch {
+			case w <= 0:
+				out[i] = bj
+			case w >= 1:
+				out[i] = oj
+			default:
+				out[i] = bj.Lerp(oj, w)
+			}
 		}
 	}
-	return Pose{Joints: out, Morphs: layerMorphs(base, overlay, baseW, mask, false)}
+	return Pose{
+		Joints:   out,
+		Morphs:   layerMorphs(base, overlay, baseW, mask, false),
+		Pointers: layerPointers(base, overlay, baseW, mask, false),
+	}
 }
 
 // AnimLayer configures a single layer inside a LayerStack.
@@ -240,7 +261,21 @@ type AnimLayer struct {
 	Sampler       PoseSampler
 	Time          float32 // playback time in seconds when using Clip
 	Loop          bool
+	LoopMode      LoopMode
 	Speed         float32 // playback speed multiplier; 0 defaults to 1.0
+}
+
+func (l *AnimLayer) effectiveLoopMode() LoopMode {
+	if l.LoopMode != LoopOnce {
+		return l.LoopMode
+	}
+	if l.Loop {
+		return LoopRepeat
+	}
+	if l.Clip != nil && l.Clip.LoopMode == LoopPingPong {
+		return LoopPingPong
+	}
+	return LoopOnce
 }
 
 // LayerStack composes multiple ordered AnimLayers (base locomotion, masked
@@ -334,12 +369,15 @@ func (ls *LayerStack) Update(dt time.Duration) Pose {
 		if layer.Clip != nil && layer.Clip.Duration > 0 {
 			dur := layer.Clip.Duration.Seconds()
 			next := float64(layer.Time) + scaled.Seconds()
-			if layer.Loop {
+			switch layer.effectiveLoopMode() {
+			case LoopRepeat:
 				next = math.Mod(next, dur)
 				if next < 0 {
 					next += dur
 				}
-			} else {
+			case LoopPingPong:
+				next = modFloat64(next, 2*dur)
+			default:
 				if next < 0 {
 					next = 0
 				}
@@ -380,7 +418,7 @@ func (ls *LayerStack) Evaluate() Pose {
 			layerPose = layer.Sampler.Pose()
 		case layer.Clip != nil:
 			clip = layer.Clip
-			layerPose = sampleLayerClip(layer.Clip, layer.Time, layer.Loop)
+			layerPose = sampleLayerClip(layer.Clip, layer.Time, layer.effectiveLoopMode())
 		default:
 			continue
 		}
@@ -424,7 +462,7 @@ func (ls *LayerStack) Pose() Pose {
 	return ls.Evaluate()
 }
 
-func sampleLayerClip(clip *Clip, tSec float32, loop bool) Pose {
+func sampleLayerClip(clip *Clip, tSec float32, mode LoopMode) Pose {
 	if clip == nil {
 		return Pose{}
 	}
@@ -433,12 +471,19 @@ func sampleLayerClip(clip *Clip, tSec float32, loop bool) Pose {
 	}
 	dur := clip.Duration.Seconds()
 	t := float64(tSec)
-	if loop {
+	switch mode {
+	case LoopRepeat:
 		t = math.Mod(t, dur)
 		if t < 0 {
 			t += dur
 		}
-	} else {
+	case LoopPingPong:
+		period := 2 * dur
+		t = modFloat64(t, period)
+		if t > dur {
+			t = period - t
+		}
+	default:
 		if t < 0 {
 			t = 0
 		}

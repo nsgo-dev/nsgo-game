@@ -57,6 +57,25 @@ func SortClipEvents(events []ClipEvent) {
 //   - Events at 0 < Time <= duration fire on (prev, next] (i.e. on the step
 //     that reaches or crosses Time, including Time == duration at loop end).
 func CollectClipEvents(events []ClipEvent, prevTime, nextTime, duration float32, loop bool) []ClipEvent {
+	mode := LoopOnce
+	if loop {
+		mode = LoopRepeat
+	}
+	return CollectClipEventsWithMode(events, prevTime, nextTime, duration, mode)
+}
+
+// CollectClipEventsWithMode returns all events from events that trigger while
+// advancing clip playback from prevTime to nextTime (both in seconds) for a
+// clip of length duration (in seconds) under mode (LoopOnce, LoopRepeat, or
+// LoopPingPong).
+//
+// For LoopPingPong, prevTime and nextTime are phase timestamps over the 2*duration
+// ping-pong cycle ([0, duration] forward, [duration, 2*duration] reverse). An
+// event at Time == 0 fires once per cycle at the forward boundary on [prev, next),
+// an event at Time == duration fires once per cycle at the reversal peak on
+// (prev, next], and interior events (0 < Time < duration) fire on both the
+// forward pass (ascending order) and reverse pass (descending order).
+func CollectClipEventsWithMode(events []ClipEvent, prevTime, nextTime, duration float32, mode LoopMode) []ClipEvent {
 	if len(events) == 0 || duration <= 0 {
 		return nil
 	}
@@ -78,7 +97,8 @@ func CollectClipEvents(events []ClipEvent, prevTime, nextTime, duration float32,
 	}
 	SortClipEvents(sorted)
 
-	if !loop {
+	switch mode {
+	case LoopOnce:
 		if p0 < 0 {
 			p0 = 0
 		} else if p0 > dur {
@@ -105,56 +125,137 @@ func CollectClipEvents(events []ClipEvent, prevTime, nextTime, duration float32,
 			}
 		}
 		return fired
-	}
 
-	// Looping playback.
-	if p1 < p0 {
-		// Caller passed wrapped timestamps across a loop boundary (e.g. 0.9 -> 0.05).
-		p0 = modFloat64(p0, dur)
-		p1 = modFloat64(p1, dur)
-		if p1 <= p0 {
-			p1 += dur
+	case LoopPingPong:
+		period := 2 * dur
+		if p1 < p0 {
+			p0 = modFloat64(p0, period)
+			p1 = modFloat64(p1, period)
+			if p1 <= p0 {
+				p1 += period
+			}
+		} else {
+			if p1 == p0 {
+				return nil
+			}
+			base := math.Floor(p0/period) * period
+			p0 -= base
+			p1 -= base
 		}
-	} else {
-		if p1 == p0 {
+		if p1 <= p0 {
 			return nil
 		}
-		// Shift interval so p0 lies in [0, dur) while preserving exact span.
-		base := math.Floor(p0/dur) * dur
-		p0 -= base
-		p1 -= base
-	}
 
-	if p1 <= p0 {
-		return nil
-	}
-
-	maxLoop := int(math.Floor(p1 / dur))
-	var fired []ClipEvent
-	for k := 0; k <= maxLoop; k++ {
-		loopStart := float64(k) * dur
-		for _, ev := range sorted {
-			et := float64(ev.Time)
-			occ := loopStart + et
-			if et == 0 {
-				if occ >= p0 && occ < p1 {
-					fired = append(fired, ev)
+		type pending struct {
+			occ float64
+			ev  ClipEvent
+		}
+		maxCycle := int(math.Floor(p1 / period))
+		var hits []pending
+		for k := 0; k <= maxCycle; k++ {
+			cycleStart := float64(k) * period
+			for _, ev := range sorted {
+				et := float64(ev.Time)
+				switch {
+				case et == 0:
+					occ := cycleStart
+					if occ >= p0 && occ < p1 {
+						hits = append(hits, pending{occ: occ, ev: ev})
+					}
+				case et == dur:
+					occ := cycleStart + dur
+					if occ > p0 && occ <= p1 {
+						hits = append(hits, pending{occ: occ, ev: ev})
+					}
+				default:
+					occFwd := cycleStart + et
+					if occFwd > p0 && occFwd <= p1 {
+						hits = append(hits, pending{occ: occFwd, ev: ev})
+					}
+					occRev := cycleStart + period - et
+					if occRev > p0 && occRev <= p1 {
+						hits = append(hits, pending{occ: occRev, ev: ev})
+					}
 				}
-			} else if occ > p0 && occ <= p1 {
-				fired = append(fired, ev)
 			}
 		}
+		if len(hits) == 0 {
+			return nil
+		}
+		sort.SliceStable(hits, func(i, j int) bool {
+			return hits[i].occ < hits[j].occ
+		})
+		fired := make([]ClipEvent, len(hits))
+		for i := range hits {
+			fired[i] = hits[i].ev
+		}
+		return fired
+
+	default: // LoopRepeat
+		if p1 < p0 {
+			// Caller passed wrapped timestamps across a loop boundary (e.g. 0.9 -> 0.05).
+			p0 = modFloat64(p0, dur)
+			p1 = modFloat64(p1, dur)
+			if p1 <= p0 {
+				p1 += dur
+			}
+		} else {
+			if p1 == p0 {
+				return nil
+			}
+			// Shift interval so p0 lies in [0, dur) while preserving exact span.
+			base := math.Floor(p0/dur) * dur
+			p0 -= base
+			p1 -= base
+		}
+
+		if p1 <= p0 {
+			return nil
+		}
+
+		maxLoop := int(math.Floor(p1 / dur))
+		var fired []ClipEvent
+		for k := 0; k <= maxLoop; k++ {
+			loopStart := float64(k) * dur
+			for _, ev := range sorted {
+				et := float64(ev.Time)
+				occ := loopStart + et
+				if et == 0 {
+					if occ >= p0 && occ < p1 {
+						fired = append(fired, ev)
+					}
+				} else if occ > p0 && occ <= p1 {
+					fired = append(fired, ev)
+				}
+			}
+		}
+		return fired
 	}
-	return fired
 }
 
 // collectDirected collects events between two unwrapped playback times in either direction. A forward step (next > prev) is CollectClipEvents; a backward step mirrors time (t -> duration - t) so reverse playback fires each event it crosses exactly once, in the order it crosses them, with the same seam rules as forward playback (#546).
 func collectDirected(events []ClipEvent, prev, next, duration float64, loop bool) []ClipEvent {
+	mode := LoopOnce
+	if loop {
+		mode = LoopRepeat
+	}
+	return collectDirectedWithMode(events, prev, next, duration, mode)
+}
+
+func collectDirectedWithMode(events []ClipEvent, prev, next, duration float64, mode LoopMode) []ClipEvent {
 	if next >= prev {
-		return CollectClipEvents(events, float32(prev), float32(next), float32(duration), loop)
+		return CollectClipEventsWithMode(events, float32(prev), float32(next), float32(duration), mode)
 	}
 	if len(events) == 0 || duration <= 0 {
 		return nil
+	}
+	if mode == LoopPingPong {
+		// Because the ping-pong triangle wave is symmetric about 2*duration
+		// (f(2D - p) == f(p)), reversing phase from prev -> next (next < prev)
+		// visits the exact same clip times in the exact same order as advancing
+		// forward from 2D - prev -> 2D - next.
+		period := 2 * duration
+		return CollectClipEventsWithMode(events, float32(period-prev), float32(period-next), float32(duration), LoopPingPong)
 	}
 	mirrored := make([]ClipEvent, 0, len(events))
 	for _, ev := range events {
@@ -165,7 +266,7 @@ func collectDirected(events []ClipEvent, prev, next, duration float64, loop bool
 		m.Time = float32(duration - float64(ev.Time))
 		mirrored = append(mirrored, m)
 	}
-	fired := CollectClipEvents(mirrored, float32(duration-prev), float32(duration-next), float32(duration), loop)
+	fired := CollectClipEventsWithMode(mirrored, float32(duration-prev), float32(duration-next), float32(duration), mode)
 	for i := range fired {
 		fired[i].Time = float32(duration - float64(fired[i].Time))
 	}
@@ -228,7 +329,7 @@ func (d *EventDispatcher) DispatchClip(clip *Clip, stateName string, prevTime, n
 	if clip == nil || clip.Duration <= 0 || len(clip.Events) == 0 {
 		return nil
 	}
-	events := CollectClipEvents(clip.Events, prevTime, nextTime, float32(clip.Duration.Seconds()), clip.Loop)
+	events := CollectClipEventsWithMode(clip.Events, prevTime, nextTime, float32(clip.Duration.Seconds()), clip.EffectiveLoopMode())
 	if len(events) == 0 {
 		return nil
 	}

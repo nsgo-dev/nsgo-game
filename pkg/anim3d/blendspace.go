@@ -27,6 +27,7 @@ func BlendPosesWeighted(poses []Pose, weights []float32) Pose {
 
 	var totalWeight float32
 	jointCount := 0
+	hasExtra := false
 	activeCount := 0
 	lastActive := -1
 	for i := range count {
@@ -39,8 +40,11 @@ func BlendPosesWeighted(poses []Pose, weights []float32) Pose {
 		if len(poses[i].Joints) > jointCount {
 			jointCount = len(poses[i].Joints)
 		}
+		if len(poses[i].Morphs) > 0 || len(poses[i].Pointers) > 0 {
+			hasExtra = true
+		}
 	}
-	if activeCount == 0 || totalWeight <= 0 || jointCount == 0 {
+	if activeCount == 0 || totalWeight <= 0 || (jointCount == 0 && !hasExtra) {
 		return Pose{}
 	}
 	if activeCount == 1 {
@@ -48,53 +52,60 @@ func BlendPosesWeighted(poses []Pose, weights []float32) Pose {
 	}
 
 	invTotal := 1 / totalWeight
-	id := math3d.TransformIdentity()
-	out := make([]math3d.Transform, jointCount)
+	var out []math3d.Transform
+	if jointCount > 0 {
+		id := math3d.TransformIdentity()
+		out = make([]math3d.Transform, jointCount)
 
-	for j := range jointCount {
-		var pos math3d.Vec3
-		var scale math3d.Vec3
-		var rot math3d.Quat
-		// The hemisphere reference is pose 0's joint, independent of that
-		// pose's weight: taking the first active pose made the reference flip
-		// when a weight crossed zero, popping the blend up to 180° (#546).
-		refRot := id.Rot.Norm()
-		if len(poses[0].Joints) > j {
-			refRot = poses[0].Joints[j].Rot.Norm()
-		}
-
-		for i := range count {
-			w := weights[i]
-			if w <= 0 {
-				continue
+		for j := range jointCount {
+			var pos math3d.Vec3
+			var scale math3d.Vec3
+			var rot math3d.Quat
+			// The hemisphere reference is pose 0's joint, independent of that
+			// pose's weight: taking the first active pose made the reference flip
+			// when a weight crossed zero, popping the blend up to 180° (#546).
+			refRot := id.Rot.Norm()
+			if len(poses[0].Joints) > j {
+				refRot = poses[0].Joints[j].Rot.Norm()
 			}
-			nw := w * invTotal
 
-			jt := id
-			if j < len(poses[i].Joints) {
-				jt = poses[i].Joints[j]
+			for i := range count {
+				w := weights[i]
+				if w <= 0 {
+					continue
+				}
+				nw := w * invTotal
+
+				jt := id
+				if j < len(poses[i].Joints) {
+					jt = poses[i].Joints[j]
+				}
+				pos = pos.Add(jt.Pos.Scale(nw))
+				scale = scale.Add(jt.Scale.Scale(nw))
+
+				q := jt.Rot.Norm()
+				if q.Dot(refRot) < 0 {
+					q = math3d.Quat{X: -q.X, Y: -q.Y, Z: -q.Z, W: -q.W}
+				}
+				rot.X += q.X * nw
+				rot.Y += q.Y * nw
+				rot.Z += q.Z * nw
+				rot.W += q.W * nw
 			}
-			pos = pos.Add(jt.Pos.Scale(nw))
-			scale = scale.Add(jt.Scale.Scale(nw))
 
-			q := jt.Rot.Norm()
-			if q.Dot(refRot) < 0 {
-				q = math3d.Quat{X: -q.X, Y: -q.Y, Z: -q.Z, W: -q.W}
+			out[j] = math3d.Transform{
+				Pos:   pos,
+				Rot:   rot.Norm(),
+				Scale: scale,
 			}
-			rot.X += q.X * nw
-			rot.Y += q.Y * nw
-			rot.Z += q.Z * nw
-			rot.W += q.W * nw
-		}
-
-		out[j] = math3d.Transform{
-			Pos:   pos,
-			Rot:   rot.Norm(),
-			Scale: scale,
 		}
 	}
 
-	return Pose{Joints: out, Morphs: blendMorphs(poses[:count], weights[:count], invTotal)}
+	return Pose{
+		Joints:   out,
+		Morphs:   blendMorphs(poses[:count], weights[:count], invTotal),
+		Pointers: blendPointers(poses[:count], weights[:count], invTotal),
+	}
 }
 
 // BlendSample1D binds a clip and normalized foot-phase offset to a scalar
@@ -647,9 +658,17 @@ func sampleClipAtPhase(c *Clip, phase float32, played float64, footPhaseOffset f
 		return c.sampleClamped(0)
 	}
 	var cp float64
-	if c.Loop {
+	switch c.EffectiveLoopMode() {
+	case LoopRepeat:
 		cp = float64(wrapPhase(phase + footPhaseOffset))
-	} else {
+	case LoopPingPong:
+		u := modFloat64(float64(phase+footPhaseOffset), 2.0)
+		if u > 1.0 {
+			cp = 2.0 - u
+		} else {
+			cp = u
+		}
+	default:
 		cp = math.Min(math.Max(played+float64(footPhaseOffset), 0), 1)
 	}
 	t := time.Duration(cp * float64(c.Duration))
@@ -673,16 +692,22 @@ func wrapPhase64(p float64) float32 {
 
 func collectPhaseEvents(clip *Clip, footPhaseOffset float32, prevPhase, prevPlayed, nextPlayed, deltaPhase float64, stateName string, weight float32, emit func(FiredEvent)) {
 	durSec := clip.Duration.Seconds()
+	mode := clip.EffectiveLoopMode()
 	var prevSec, nextSec float64
-	if clip.Loop {
+	switch mode {
+	case LoopRepeat:
 		startPhase := float64(wrapPhase64(prevPhase + float64(footPhaseOffset)))
 		prevSec = startPhase * durSec
 		nextSec = (startPhase + deltaPhase) * durSec
-	} else {
+	case LoopPingPong:
+		startPhase := modFloat64(prevPhase+float64(footPhaseOffset), 2.0)
+		prevSec = startPhase * durSec
+		nextSec = (startPhase + deltaPhase) * durSec
+	default:
 		prevSec = (prevPlayed + float64(footPhaseOffset)) * durSec
 		nextSec = (nextPlayed + float64(footPhaseOffset)) * durSec
 	}
-	fired := collectDirected(clip.Events, prevSec, nextSec, durSec, clip.Loop)
+	fired := collectDirectedWithMode(clip.Events, prevSec, nextSec, durSec, mode)
 	for _, ev := range fired {
 		emit(FiredEvent{
 			Event:  ev,
