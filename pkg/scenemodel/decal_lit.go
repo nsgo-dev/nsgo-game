@@ -388,8 +388,10 @@ func (r *Renderer) writeSceneDecals() {
 		for row := range 3 {
 			b = appendF32s(b, box[row], box[4+row], box[8+row], box[12+row])
 		}
-		b = appendF32s(b, slot.albedo[:]...)
-		b = appendF32s(b, slot.normal[:]...)
+		region := v.EffectiveRegion()
+		albedo, normal := regionRect(slot.albedo, region), regionRect(slot.normal, region)
+		b = appendF32s(b, albedo[:]...)
+		b = appendF32s(b, normal[:]...)
 		col := v.Albedo
 		if col == 0 {
 			col = core.RGB(0xffffff)
@@ -414,6 +416,14 @@ func (r *Renderer) writeSceneDecals() {
 	r.decalUniformPrev = append(r.decalUniformPrev[:0], b...)
 	r.decalUploaded = true
 	r.dev.WriteBuffer(r.envBuf, sceneEnvUniformSize, b)
+}
+
+// regionRect returns the part region, in a texture's own coordinates, of the atlas rectangle rect that holds the texture, so scene_decal_fetch's half-texel clamp keeps linear filtering inside the region; an empty rect, a decal without that texture, stays empty.
+func regionRect(rect, region [4]float32) [4]float32 {
+	if rect[2] == 0 {
+		return rect
+	}
+	return [4]float32{rect[0] + region[0]*rect[2], rect[1] + region[1]*rect[3], region[2] * rect[2], region[3] * rect[3]}
 }
 
 func appendF32s(b []byte, vs ...float32) []byte {

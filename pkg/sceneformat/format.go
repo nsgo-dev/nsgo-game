@@ -1260,6 +1260,14 @@ type DecalDoc struct {
 	Far float32 `yaml:"far,omitempty" schema:"minimum=0"`
 	// Layers is the bit mask of render layers whose geometry receives the decal; 0 means every layer.
 	Layers int `yaml:"layers,omitempty" schema:"minimum=0"`
+	// AngleFade is the [start, end] angle in degrees, with 0 <= start <= end, 0 < end <= 90, between a receiving surface's normal and the direction back up the projection: the decal is full within start, fades out between them, and leaves surfaces at or past end, such as the second face of a corner, bare. Omitted, it fades from 60 to 85 degrees.
+	AngleFade *[2]float32 `yaml:"angleFade,omitempty,flow"`
+	// Opacity, from 0 to 1, scales the decal's contribution; omitted means 1.
+	Opacity *float32 `yaml:"opacity,omitempty" schema:"minimum=0,maximum=1"`
+	// Tint is an optional CSS color string parsed with core.ParseColor (such as "#ff4040" or "rgba(255, 64, 64, 0.5)") multiplied into the texture's color, its alpha into the opacity; empty leaves the texture's color.
+	Tint string `yaml:"tint,omitempty"`
+	// Region is the [u, v, width, height] part of the texture and normal map the box maps onto, in texture coordinates from 0 to 1 with a top-left origin, so each decal of an atlas or sheet projects its own cell; width and height are positive and the region lies inside the texture. Omitted, the box maps the whole texture.
+	Region *[4]float32 `yaml:"region,omitempty,flow"`
 }
 
 // FurDoc scatters static fur or hair strands over the surface of the object's mesh or model (ObjectDoc.Fur), seeded so the same file always gives the same strands, which package scenemodel builds once and draws as camera-facing ribbons. Version 2.
@@ -4100,6 +4108,32 @@ func validateFur(version int, p []string, where string, f *FurDoc) error {
 	return nil
 }
 
+// validateDecalLook checks the decal record d at path's angle fade, opacity, tint and texture region.
+func validateDecalLook(path []string, where string, d *DecalDoc) error {
+	if f := d.AngleFade; f != nil {
+		start, end := f[0], f[1]
+		if !isFinite(start) || !isFinite(end) || start < 0 || !(end > 0) || end > 90 || start > end {
+			return fieldErr(at(path, "angleFade"), "sceneformat: %s decal angleFade [%g, %g] must be finite degrees with 0 <= start <= end and 0 < end <= 90", where, start, end)
+		}
+	}
+	if d.Opacity != nil && (!isFinite(*d.Opacity) || *d.Opacity < 0 || *d.Opacity > 1) {
+		return fieldErr(at(path, "opacity"), "sceneformat: %s decal opacity %g must be in [0, 1]", where, *d.Opacity)
+	}
+	if d.Tint != "" {
+		if _, err := core.ParseColor(d.Tint); err != nil {
+			return fieldErr(at(path, "tint"), "sceneformat: %s decal tint: %w", where, err)
+		}
+	}
+	if r := d.Region; r != nil {
+		// The tolerance accepts a region whose decimal edges, such as 0.3 + 0.7, round just past 1.
+		const eps = 1e-5
+		if !isFinite(r[0]) || !isFinite(r[1]) || !isFinite(r[2]) || !isFinite(r[3]) || r[0] < 0 || r[1] < 0 || !(r[2] > 0) || !(r[3] > 0) || r[0]+r[2] > 1+eps || r[1]+r[3] > 1+eps {
+			return fieldErr(at(path, "region"), "sceneformat: %s decal region %v must have a positive width and height and lie inside [0, 1]", where, *r)
+		}
+	}
+	return nil
+}
+
 // validateFurMask checks the fur mask m, named name, at path p.
 func validateFurMask(p []string, where, name string, m FurMaskDoc) error {
 	if !m.IsSet() {
@@ -4144,6 +4178,9 @@ func validateScene3DAttachments(version int, path []string, where string, o *Obj
 		}
 		if d.Layers < 0 {
 			return fieldErr(at(path, "decal", "layers"), "sceneformat: %s decal layers %d must be a non-negative bit mask", where, d.Layers)
+		}
+		if err := validateDecalLook(at(path, "decal"), where, d); err != nil {
+			return err
 		}
 	}
 	if f := o.Fur; f != nil {

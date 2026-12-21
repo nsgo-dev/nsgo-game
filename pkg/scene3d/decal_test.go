@@ -1225,3 +1225,131 @@ func TestGPUDecalNormalMapShadesRelief(t *testing.T) {
 	// Outside the decal the wall is untouched.
 	expectColorNear(t, lit, 2, y, color.RGBA{R: 51, G: 51, B: 51, A: 255}, 2)
 }
+
+// TestDecalRegionMapsUVsIntoTheCell checks that Decal.Region maps the box onto one cell of a sheet (#4219), and that EffectiveRegion falls back to the whole texture for a region it cannot use.
+func TestDecalRegionMapsUVsIntoTheCell(t *testing.T) {
+	wall := scene3d.NewNode("wall")
+	wall.SetCollider(&scene3d.MeshCollider{Triangles: wallQuadTriangles(5, 5)})
+	sc := scene3d.NewScene()
+	if err := sc.Add(wall); err != nil {
+		t.Fatal(err)
+	}
+	sc.UpdateTransforms()
+	d := scene3d.NewDecalOnSurface(math3d.Vec3{}, math3d.Vec3{Z: 1}, math3d.Vec3Up(), math3d.Vec3{X: 1, Y: 1, Z: 0.5})
+	d.Region = [4]float32{0.5, 0, 0.5, 0.5}
+	var geom scene3d.DecalGeometry
+	if scene3d.ProjectDecal(sc, d, &geom) == 0 {
+		t.Fatal("no projected triangles")
+	}
+	var minU, maxU, minV, maxV float32 = 2, -1, 2, -1
+	for i, v := range geom.Vertices {
+		wantU := 0.5 + (v.Pos.X+1)/2*0.5
+		wantV := (1 - v.Pos.Y) / 2 * 0.5
+		if !math3d.ApproxEqual(v.UV.X, wantU, 1e-4) || !math3d.ApproxEqual(v.UV.Y, wantV, 1e-4) {
+			t.Errorf("v[%d].UV = %+v at %+v, want (%f, %f)", i, v.UV, v.Pos, wantU, wantV)
+		}
+		if v.Region != d.Region {
+			t.Errorf("v[%d].Region = %v, want %v", i, v.Region, d.Region)
+		}
+		minU, maxU = min(minU, v.UV.X), max(maxU, v.UV.X)
+		minV, maxV = min(minV, v.UV.Y), max(maxV, v.UV.Y)
+	}
+	if !math3d.ApproxEqual(minU, 0.5, 1e-4) || !math3d.ApproxEqual(maxU, 1, 1e-4) || !math3d.ApproxEqual(minV, 0, 1e-4) || !math3d.ApproxEqual(maxV, 0.5, 1e-4) {
+		t.Errorf("UV span [%f..%f] x [%f..%f], want [0.5..1] x [0..0.5]", minU, maxU, minV, maxV)
+	}
+
+	full := [4]float32{0, 0, 1, 1}
+	nan := float32(math.NaN())
+	for _, r := range [][4]float32{{}, {0.5, 0, 0, 0.5}, {0.6, 0, 0.5, 0.5}, {-0.1, 0, 0.5, 0.5}, {nan, 0, 0.5, 0.5}, {0, 0, float32(math.Inf(1)), 1}} {
+		if got := (scene3d.Decal{Region: r}).EffectiveRegion(); got != full {
+			t.Errorf("EffectiveRegion(%v) = %v, want the whole texture", r, got)
+		}
+	}
+	if got := (scene3d.Decal{Region: [4]float32{0.3, 0.3, 0.7, 0.7}}).EffectiveRegion(); got != [4]float32{0.3, 0.3, 0.7, 0.7} {
+		t.Errorf("EffectiveRegion rejected a region ending at 1 after rounding: %v", got)
+	}
+}
+
+// TestGPUDecalRegionSamplesOnlyItsCell draws #4219's acceptance case on the forward path: a decal whose region is the top-right cell of a 2x2 sheet of one-texel cells draws that cell's color across its whole box, with no linear filtering blend from the neighbouring cells.
+func TestGPUDecalRegionSamplesOnlyItsCell(t *testing.T) {
+	const size = 64
+	sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = camBuf.Close() })
+	decalRen, err := scene3d.NewGPUDecalRenderer(nil, dev, scene3d.GPUDecalOptions{DepthFormat: gpu.FormatDepth24Plus, CameraLayout: camBuf.Layout()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = decalRen.Close() })
+	solidPipe := newSolidPipeline(t, nil, dev, camBuf.Layout(), gpu.FormatDepth24Plus)
+	t.Cleanup(func() { _ = solidPipe.Close() })
+
+	// Top-left red, top-right green, bottom-left blue, bottom-right white.
+	sheet := []byte{
+		255, 0, 0, 255, 0, 255, 0, 255,
+		0, 0, 255, 255, 255, 255, 255, 255,
+	}
+	if err := decalRen.UploadTextureRGBA(1, 2, 2, sheet); err != nil {
+		t.Fatal(err)
+	}
+
+	wallTris := wallQuadTriangles(3, 3)
+	wall := scene3d.NewNode("wall")
+	wall.SetCollider(&scene3d.MeshCollider{Triangles: wallTris})
+	sc := scene3d.NewScene()
+	if err := sc.Add(wall); err != nil {
+		t.Fatal(err)
+	}
+	sc.UpdateTransforms()
+	wallVB, err := dev.CreateBuffer(nil, gpu.BufferDesc{Label: "wall", Usage: gpu.UsageVertex, Data: packSolidQuad(wallTris, math3d.Vec3{Z: 1}, [4]float32{0.5, 0.5, 0.5, 1})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = wallVB.Close() })
+
+	d := scene3d.NewDecalOnSurface(math3d.Vec3{}, math3d.Vec3{Z: 1}, math3d.Vec3Up(), math3d.Vec3{X: 1.5, Y: 1.5, Z: 0.5})
+	d.TextureID = 1
+	d.DepthFade = 0
+	d.Region = [4]float32{0.5, 0, 0.5, 0.5}
+	var geom scene3d.DecalGeometry
+	if scene3d.ProjectDecal(sc, d, &geom) == 0 {
+		t.Fatal("no projected triangles")
+	}
+	if err := decalRen.Upload(&geom); err != nil {
+		t.Fatal(err)
+	}
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 4}, 6, 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	camBuf.WriteCamera(cam)
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x10141c)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1},
+	})
+	pass.SetPipeline(solidPipe)
+	pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+	pass.SetVertexBuffer(0, wallVB, 0)
+	pass.Draw(uint32(len(wallTris)), 0)
+	decalRen.DrawWithCamera(pass, camBuf.BindGroup())
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatal(err)
+	}
+	img := sr.Image()
+	// The box spans x, y in [-1.5, 1.5], pixels 16 to 48; skip one pixel at its edge, which the rasterizer may cover partly.
+	for y := 17; y < 47; y++ {
+		for x := 17; x < 47; x++ {
+			if c := img.RGBAAt(x, y); c.G < 250 || c.R > 4 || c.B > 4 {
+				t.Fatalf("pixel (%d, %d) = %v, want the top-right cell's pure green", x, y, c)
+			}
+		}
+	}
+	expectColorNear(t, img, 8, 32, color.RGBA{R: 128, G: 128, B: 128, A: 255}, 5)
+}

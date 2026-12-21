@@ -871,7 +871,7 @@ func (r *GPUDecalRenderer) releaseTexEntry(id uint32) {
 }
 
 // Upload copies geom's vertices, indices, and batch ranges to GPU buffers,
-// reusing previously allocated buffers whenever they are large enough.
+// reusing previously allocated buffers whenever they are large enough. A vertex whose [DecalVertex.Region] is part of its batch's texture is uploaded with its UV moved half a texel inside that region, so bind textures and normal maps before Upload.
 func (r *GPUDecalRenderer) Upload(geom *DecalGeometry) error {
 	if r == nil || r.dev == nil {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "scene3d: nil decal renderer"}
@@ -883,6 +883,7 @@ func (r *GPUDecalRenderer) Upload(geom *DecalGeometry) error {
 	}
 
 	r.vertBytes = geom.AppendVertexData(r.vertBytes[:0])
+	r.insetRegionUVs(geom)
 	r.idxBytes = geom.AppendIndexData(r.idxBytes[:0])
 	r.idxFormat = geom.IndexFormat()
 
@@ -966,6 +967,63 @@ func (r *GPUDecalRenderer) Upload(geom *DecalGeometry) error {
 		})
 	}
 	return nil
+}
+
+// insetRegionUVs rewrites, in r.vertBytes, the UV of every vertex of geom's batches whose Region is part of the texture: it maps the region onto the same region shrunk by half a texel on each side, so linear filtering at the region's edge reads only the region's own texels rather than a neighbouring atlas cell's. The texel is the larger of the batch's albedo texture's and normal map's; a region at most one texel across samples its center. Batches without a bound texture keep their UVs.
+func (r *GPUDecalRenderer) insetRegionUVs(geom *DecalGeometry) {
+	for _, b := range geom.Batches {
+		hx, hy, ok := r.halfTexel(b.TextureID)
+		if !ok {
+			continue
+		}
+		first := min(int(b.FirstIndex), len(geom.Indices))
+		end := min(first+int(b.IndexCount), len(geom.Indices))
+		for _, idx := range geom.Indices[first:end] {
+			if int(idx) >= len(geom.Vertices) {
+				continue
+			}
+			v := &geom.Vertices[idx]
+			rg := v.Region
+			if rg == ([4]float32{}) || rg == ([4]float32{0, 0, 1, 1}) {
+				continue
+			}
+			off := int(idx)*DecalVertexStride + DecalUVOffset
+			putF32(r.vertBytes[off:], insetRegionCoord(v.UV.X, rg[0], rg[2], hx))
+			putF32(r.vertBytes[off+4:], insetRegionCoord(v.UV.Y, rg[1], rg[3], hy))
+		}
+	}
+}
+
+// halfTexel returns half a texel, in texture coordinates, of the larger texel of the albedo texture and normal map bound to id, and false when id has no albedo texture.
+func (r *GPUDecalRenderer) halfTexel(id uint32) (hx, hy float32, ok bool) {
+	entry, found := r.textures[id]
+	if !found || entry.tex == nil {
+		return 0, 0, false
+	}
+	desc := entry.tex.Desc()
+	if desc.Width == 0 || desc.Height == 0 {
+		return 0, 0, false
+	}
+	hx, hy = 0.5/float32(desc.Width), 0.5/float32(desc.Height)
+	if n, has := r.normals[id]; has && n.owned != nil {
+		if nd := n.owned.Desc(); nd.Width > 0 && nd.Height > 0 {
+			hx = max(hx, 0.5/float32(nd.Width))
+			hy = max(hy, 0.5/float32(nd.Height))
+		}
+	}
+	return hx, hy, true
+}
+
+// insetRegionCoord maps c, a coordinate in the span [origin, origin+size], onto the same span shrunk by half on each side, or onto its center when the span is at most 2*half wide.
+func insetRegionCoord(c, origin, size, half float32) float32 {
+	inner := size - 2*half
+	if !(size > 0) {
+		return c
+	}
+	if inner <= 0 {
+		return origin + size*0.5
+	}
+	return origin + half + (c-origin)/size*inner
 }
 
 // Draw records the uploaded decal draws into pass using the renderer's internal

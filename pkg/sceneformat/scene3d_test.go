@@ -2188,3 +2188,94 @@ func TestSoftBody3DRoundTripValidationAndMerge(t *testing.T) {
 		})
 	}
 }
+
+// TestDecalLookFieldsRoundTripAndValidate checks #4219's decal angle fade, opacity, tint and texture region: they decode, encode back to the same text, deep-copy through Resolve, and refuse values outside their ranges at the field at fault.
+func TestDecalLookFieldsRoundTripAndValidate(t *testing.T) {
+	const src = "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: grime\n        decal:\n          texture: fx/sheet.png\n          angleFade: [60, 80]\n          opacity: 0.5\n          tint: '#ff0000'\n          region: [0.5, 0, 0.5, 0.5]\n"
+	doc, err := sceneformat.Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := doc.Layers[0].Objects[0].Decal
+	if d.AngleFade == nil || *d.AngleFade != [2]float32{60, 80} || d.Opacity == nil || *d.Opacity != 0.5 || d.Tint != "#ff0000" || d.Region == nil || *d.Region != [4]float32{0.5, 0, 0.5, 0.5} {
+		t.Fatalf("decal decoded as %+v", d)
+	}
+	out, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := sceneformat.Parse(out)
+	if err != nil {
+		t.Fatalf("Parse(Encode): %v", err)
+	}
+	if out2, err := sceneformat.Encode(again); err != nil || !bytes.Equal(out, out2) {
+		t.Fatalf("second encode differs (err %v):\n%s\n---\n%s", err, out, out2)
+	}
+	for _, key := range []string{"angleFade: [60, 80]", "opacity: 0.5", "tint: '#ff0000'", "region: [0.5, 0, 0.5, 0.5]"} {
+		if !bytes.Contains(out, []byte(key)) {
+			t.Errorf("encoded scene lacks %s:\n%s", key, out)
+		}
+	}
+	// A record without them encodes none of them, and opacity 0 is kept apart from an omitted opacity.
+	plain, err := sceneformat.Parse([]byte("version: 4\nlayers: [{name: world, objects: [{id: o, decal: {texture: fx/a.png}}, {id: hidden, decal: {texture: fx/a.png, opacity: 0}}]}]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := plain.Layers[0].Objects[1].Decal.Opacity; o == nil || *o != 0 {
+		t.Errorf("opacity 0 decoded as %v, want a pointer to 0", o)
+	}
+	enc, err := sceneformat.Encode(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"angleFade", "tint", "region"} {
+		if bytes.Contains(enc, []byte(key)) {
+			t.Errorf("plain decal encodes %s:\n%s", key, enc)
+		}
+	}
+	if !bytes.Contains(enc, []byte("opacity: 0")) {
+		t.Errorf("opacity 0 was dropped:\n%s", enc)
+	}
+
+	resolved, err := sceneformat.Resolve(doc, nil)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	rd := resolved.Layers[0].Objects[0].Decal
+	*rd.Opacity, rd.AngleFade[0], rd.Region[0] = 0.25, 10, 0.25
+	if *d.Opacity != 0.5 || d.AngleFade[0] != 60 || d.Region[0] != 0.5 {
+		t.Error("the resolved scene's decal opacity, angle fade or region aliases the source document's")
+	}
+
+	for _, tc := range []struct{ field, body string }{
+		{"angleFade", "angleFade: [80, 60]"},
+		{"angleFade", "angleFade: [-1, 60]"},
+		{"angleFade", "angleFade: [60, 91]"},
+		{"angleFade", "angleFade: [0, 0]"},
+		{"opacity", "opacity: 1.5"},
+		{"opacity", "opacity: -0.1"},
+		{"tint", "tint: notacolor"},
+		{"region", "region: [0.5, 0, 0, 0.5]"},
+		{"region", "region: [0.6, 0, 0.5, 0.5]"},
+		{"region", "region: [-0.1, 0, 0.5, 0.5]"},
+		{"region", "region: [0, 0.75, 0.5, 0.5]"},
+		{"region", "region: [0, 0, 0, 0]"},
+	} {
+		data := "version: 4\nlayers: [{name: world, objects: [{id: o, decal: {texture: fx/a.png, " + tc.body + "}}]}]\n"
+		_, err := sceneformat.Parse([]byte(data))
+		var fe *sceneformat.FieldError
+		if !errors.As(err, &fe) {
+			t.Errorf("Parse(%s) = %v, want a *sceneformat.FieldError", tc.body, err)
+			continue
+		}
+		if got := strings.Join(fe.Path, "."); !strings.HasSuffix(got, "decal."+tc.field) {
+			t.Errorf("Parse(%s) error path %q, want it to end in decal.%s", tc.body, got, tc.field)
+		}
+	}
+	for _, body := range []string{"angleFade: [0, 90]", "angleFade: [0, 1]", "angleFade: [70, 70]", "opacity: 1", "tint: 'rgba(255, 64, 64, 0.5)'", "region: [0, 0, 1, 1]", "region: [0.3, 0.3, 0.7, 0.7]"} {
+		data := "version: 4\nlayers: [{name: world, objects: [{id: o, decal: {texture: fx/a.png, " + body + "}}]}]\n"
+		if _, err := sceneformat.Parse([]byte(data)); err != nil {
+			t.Errorf("Parse(%s): %v", body, err)
+		}
+	}
+}

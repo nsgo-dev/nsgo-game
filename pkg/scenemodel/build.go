@@ -43,7 +43,7 @@ type Decal struct {
 	Object string
 	// Doc is the decal record as the scene file wrote it.
 	Doc sceneformat.DecalDoc
-	// Value is the scene3d projection: its box is DecalDoc.Size (a zero component counts as 1) trimmed to DecalDoc.Near and DecalDoc.Far, and its LayerMask is DecalDoc.Layers, or scene3d.LayerAll when that is 0. Renderer overwrites Value.Transform and Value.TextureID.
+	// Value is the scene3d projection: its box is DecalDoc.Size (a zero component counts as 1) trimmed to DecalDoc.Near and DecalDoc.Far, its LayerMask is DecalDoc.Layers, or scene3d.LayerAll when that is 0, its AngleFadeStart and AngleFadeEnd are DecalDoc.AngleFade in radians, its Opacity DecalDoc.Opacity, its Albedo DecalDoc.Tint and its Region DecalDoc.Region, each left at scene3d.NewDecal's default when omitted. Renderer overwrites Value.Transform and Value.TextureID.
 	Value scene3d.Decal
 	// Texture is the resolved DecalDoc.Texture image.
 	Texture image.Image
@@ -1687,6 +1687,29 @@ func (b *builder) buildDecal(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	d.Value.HalfExtents = math3d.Vec3{X: size[0] * 0.5, Y: size[1] * 0.5, Z: (far - doc.Near) * 0.5}
 	if doc.Layers != 0 {
 		d.Value.LayerMask = uint32(doc.Layers)
+	}
+	if f := doc.AngleFade; f != nil {
+		const toRad = math.Pi / 180
+		d.Value.AngleFadeStart = f[0] * toRad
+		d.Value.AngleFadeEnd = f[1] * toRad
+	}
+	if doc.Opacity != nil {
+		d.Value.Opacity = *doc.Opacity
+	}
+	if doc.Tint != "" {
+		tint, err := core.ParseColor(doc.Tint)
+		if err != nil {
+			return &objectFieldError{field: "decal.tint", err: err}
+		}
+		if tint == 0 {
+			// A zero Albedo means opaque white to scene3d, so a fully transparent black tint hides the decal through its opacity instead.
+			d.Value.Opacity = 0
+		} else {
+			d.Value.Albedo = tint
+		}
+	}
+	if doc.Region != nil {
+		d.Value.Region = *doc.Region
 	}
 	d.Value.Transform = d.WorldTransform()
 	b.built.Decals = append(b.built.Decals, d)
