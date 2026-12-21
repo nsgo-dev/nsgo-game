@@ -236,7 +236,7 @@ func TestCollider3DParseWithValidatesFieldsWithFileAndLine(t *testing.T) {
 			name:     "invalid collider3d shape enum",
 			yaml:     "version: 3\nlayers:\n  - name: main\n    objects:\n      - id: crate\n        components:\n          collider3d:\n            shape: pyramid\n",
 			wantLine: 8,
-			wantSub:  "must be one of box, sphere, capsule, cylinder, convex, trimesh, heightfield",
+			wantSub:  "must be one of box, sphere, capsule, cylinder, taperedCapsule, taperedCylinder, cone, convex, trimesh, heightfield",
 		},
 		{
 			name:     "invalid body3d kind enum",
@@ -613,5 +613,176 @@ func TestPhysics3DMeshCollidersFromOBJAndSTL(t *testing.T) {
 	}
 	if tm := ps.TriMeshes3D["ramp"]; tm == nil || len(tm.Triangles) != 1 {
 		t.Fatalf("ramp = %+v, want a one-triangle TriMeshCollider", tm)
+	}
+}
+
+func TestBuildPhysics3DTaperedShapesAndDecomposeYAML(t *testing.T) {
+	// L-bracket OBJ mesh: horizontal arm [0,2]x[0,0.5]x[0,1] + vertical arm [0,0.5]x[0.5,2]x[0,1].
+	var obj strings.Builder
+	writeBoxOBJ := func(x0, y0, z0, x1, y1, z1 float64, base int) {
+		pts := [8][3]float64{
+			{x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
+			{x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1},
+		}
+		for _, p := range pts {
+			fmt.Fprintf(&obj, "v %g %g %g\n", p[0], p[1], p[2])
+		}
+		quads := [][6]int{
+			{4, 5, 6, 4, 6, 7}, {1, 0, 3, 1, 3, 2}, {5, 1, 2, 5, 2, 6},
+			{0, 4, 7, 0, 7, 3}, {7, 6, 2, 7, 2, 3}, {0, 1, 5, 0, 5, 4},
+		}
+		for _, q := range quads {
+			fmt.Fprintf(&obj, "f %d %d %d\nf %d %d %d\n", base+q[0], base+q[1], base+q[2], base+q[3], base+q[4], base+q[5])
+		}
+	}
+	writeBoxOBJ(0, 0, 0, 2, 0.5, 1, 1)
+	writeBoxOBJ(0, 0.5, 0, 0.5, 2, 1, 9)
+
+	sceneYAML := `version: 4
+name: TaperedAndDecompose
+layers:
+  - name: world
+    objects:
+      - id: limb
+        x: -4
+        "y": 0
+        posZ: 0
+        components:
+          body3d:
+            version: 1
+            kind: static
+          collider3d:
+            version: 1
+            shape: taperedCapsule
+            radius: 0.6
+            topRadius: 0.25
+            height: 2.4
+      - id: funnel
+        x: 0
+        "y": 0
+        posZ: 0
+        components:
+          body3d:
+            version: 1
+            kind: static
+          collider3d:
+            version: 1
+            shape: taperedCylinder
+            radius: 0.8
+            topRadius: 0.3
+            height: 2.0
+      - id: traffic_cone
+        x: 4
+        "y": 0
+        posZ: 0
+        components:
+          body3d:
+            version: 1
+            kind: static
+          collider3d:
+            version: 1
+            shape: cone
+            radius: 0.7
+            height: 1.8
+      - id: bracket
+        x: 10
+        "y": 0
+        posZ: 0
+        model: models/lbracket.obj
+        components:
+          body3d:
+            version: 1
+            kind: static
+          collider3d:
+            version: 1
+            shape: convex
+            decompose: true
+            maxHulls: 8
+            maxVertices: 32
+            resolution: 24
+            concavity: 0.01
+      - id: probe_ball
+        x: 11.3
+        "y": 1.6
+        posZ: 0.5
+        components:
+          body3d:
+            version: 1
+            kind: dynamic
+            mass: 1.0
+          collider3d:
+            version: 1
+            shape: sphere
+            radius: 0.25
+`
+
+	// Validate against the published built-in scene JSON schema.
+	schema, err := sceneformat.SceneSchema(nil)
+	if err != nil {
+		t.Fatalf("SceneSchema(nil): %v", err)
+	}
+	if err := schema.ValidateYAML([]byte(sceneYAML)); err != nil {
+		t.Fatalf("SceneSchema ValidateYAML failed: %v", err)
+	}
+
+	// Lossless YAML Parse -> Save -> Parse round-trip.
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	saved, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := schema.ValidateYAML(saved); err != nil {
+		t.Fatalf("round-tripped YAML failed schema validation: %v", err)
+	}
+	doc2, err := sceneformat.Parse(saved)
+	if err != nil {
+		t.Fatalf("re-Parse: %v", err)
+	}
+
+	resolver := sceneformat.FSAssets{FS: fstest.MapFS{
+		"models/lbracket.obj": &fstest.MapFile{Data: []byte(obj.String())},
+	}}
+	built, err := sceneformat.Build(doc2, resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, resolver)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+
+	if b := ps.Bodies3D["limb"]; b == nil || b.Shape.Kind != physics3d.ShapeTaperedCapsule || b.Shape.TaperedCapsule.RadiusA != 0.6 || b.Shape.TaperedCapsule.RadiusB != 0.25 {
+		t.Fatalf("limb body = %+v, want ShapeTaperedCapsule(0.6, 0.25)", b)
+	}
+	if b := ps.Bodies3D["funnel"]; b == nil || b.Shape.Kind != physics3d.ShapeTaperedCylinder || b.Shape.TaperedCylinder.RadiusA != 0.8 || b.Shape.TaperedCylinder.RadiusB != 0.3 {
+		t.Fatalf("funnel body = %+v, want ShapeTaperedCylinder(0.8, 0.3)", b)
+	}
+	if b := ps.Bodies3D["traffic_cone"]; b == nil || b.Shape.Kind != physics3d.ShapeTaperedCylinder || b.Shape.TaperedCylinder.RadiusA != 0.7 || b.Shape.TaperedCylinder.RadiusB != 0 {
+		t.Fatalf("traffic_cone body = %+v, want ShapeTaperedCylinder cone(0.7, 0)", b)
+	}
+	bracket := ps.Bodies3D["bracket"]
+	if bracket == nil || bracket.Shape.Kind != physics3d.ShapeCompound || len(bracket.Shape.Children) < 2 {
+		t.Fatalf("decomposed bracket = %+v, want ShapeCompound with >= 2 hulls", bracket)
+	}
+
+	// Step simulation: probe_ball falls into the decomposed L-bracket's concave corner and rests on the lower arm.
+	for range 90 {
+		ps.Step(time.Second / 60)
+	}
+	if y := built.Object("probe_ball").Doc.Y; y < 0.65 || y > 0.90 {
+		t.Fatalf("probe_ball Y = %v, want ~0.75 inside L-bracket cavity", y)
+	}
+
+	// Schema rejects unknown fields and negative topRadius.
+	badYAML := strings.Replace(sceneYAML, "topRadius: 0.25", "topRadius: -0.25", 1)
+	if err := schema.ValidateYAML([]byte(badYAML)); err == nil {
+		t.Fatal("negative topRadius passed SceneSchema validation")
+	}
+	unknownYAML := strings.Replace(sceneYAML, "decompose: true", "decompose: true\n            bogusFlag: 1", 1)
+	if err := schema.ValidateYAML([]byte(unknownYAML)); err == nil {
+		t.Fatal("unknown field passed SceneSchema validation")
 	}
 }

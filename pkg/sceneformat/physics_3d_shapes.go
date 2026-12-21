@@ -621,12 +621,34 @@ func buildConvexHull3D(o *ObjectDoc, compName string, resolved map[string]any, s
 		scaled[i] = math3d.Vec3{X: v.X * sx, Y: v.Y * sy, Z: v.Z * sz}
 	}
 	maxVerts, _ := resolved["maxVertices"].(int)
+	if decompose, _ := resolved["decompose"].(bool); decompose {
+		compound, err := physics3d.CompoundFromMesh(scaled, rawIndices, decomposeOptionsFromResolved(resolved, maxVerts))
+		if err != nil {
+			return physics3d.Shape{}, fmt.Errorf("sceneformat: object %q component %q: convex collider: %w", o.ID, compName, err)
+		}
+		if center != (physics3d.Vec3{}) || !qLocal.IsIdentity() {
+			compound = compound.Transformed(center, qLocal)
+		}
+		return compound, nil
+	}
 	hull, err := physics3d.ConvexHullFromMesh(scaled, rawIndices, maxVerts)
 	if err != nil {
 		return physics3d.Shape{}, fmt.Errorf("sceneformat: object %q component %q: convex collider: %w", o.ID, compName, err)
 	}
 	hull.Center = center
 	return physics3d.Shape{Kind: physics3d.ShapeConvexHull, Hull: hull, Rot: qLocal}, nil
+}
+
+func decomposeOptionsFromResolved(resolved map[string]any, maxVerts int) physics3d.DecomposeOptions {
+	maxHulls, _ := resolved["maxHulls"].(int)
+	concavity, _ := resolved["concavity"].(float64)
+	resolution, _ := resolved["resolution"].(int)
+	return physics3d.DecomposeOptions{
+		MaxHulls:           maxHulls,
+		MaxVerticesPerHull: maxVerts,
+		Resolution:         resolution,
+		Concavity:          float32(concavity),
+	}
 }
 
 // buildConvexNodeHull3D builds a convex hull of the mesh of the glTF node named node in o's model, placed where the model places it in o's frame, scaled by sx, sy and sz, then offset by center and turned by qLocal.
@@ -673,6 +695,16 @@ func buildConvexNodeHull3D(o *ObjectDoc, compName, node string, resolved map[str
 		return fail(fmt.Errorf("model %q shows no node %q with a mesh", o.Model, node))
 	}
 	maxVerts, _ := resolved["maxVertices"].(int)
+	if decompose, _ := resolved["decompose"].(bool); decompose {
+		compound, err := physics3d.CompoundFromMesh(rawVerts, rawIndices, decomposeOptionsFromResolved(resolved, maxVerts))
+		if err != nil {
+			return fail(fmt.Errorf("node %q: %w", node, err))
+		}
+		if center != (physics3d.Vec3{}) || !qLocal.IsIdentity() {
+			compound = compound.Transformed(center, qLocal)
+		}
+		return compound, nil
+	}
 	hull, err := physics3d.ConvexHullFromMesh(rawVerts, rawIndices, maxVerts)
 	if err != nil {
 		return fail(fmt.Errorf("node %q: %w", node, err))

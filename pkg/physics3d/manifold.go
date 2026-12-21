@@ -47,11 +47,11 @@ func buildShapeManifold(a, b Shape, c Contact, dst []manifoldPoint) []manifoldPo
 		if out := boxBoxManifold(a, b, c, dst); len(out) > 0 {
 			return out
 		}
-	case a.Kind == ShapeCapsule && (b.Kind == ShapeBox || b.Kind == ShapeConvexHull || b.Kind == ShapeCylinder):
+	case a.Kind == ShapeCapsule && (b.Kind == ShapeBox || b.Kind == ShapeConvexHull || b.Kind == ShapeCylinder || b.Kind == ShapeTaperedCylinder):
 		if out := capsuleFaceManifold(a.Capsule, b, c, false, dst); len(out) > 0 {
 			return out
 		}
-	case b.Kind == ShapeCapsule && (a.Kind == ShapeBox || a.Kind == ShapeConvexHull || a.Kind == ShapeCylinder):
+	case b.Kind == ShapeCapsule && (a.Kind == ShapeBox || a.Kind == ShapeConvexHull || a.Kind == ShapeCylinder || a.Kind == ShapeTaperedCylinder):
 		if out := capsuleFaceManifold(b.Capsule, a, c, true, dst); len(out) > 0 {
 			return out
 		}
@@ -80,7 +80,7 @@ func buildTriangleManifold(s Shape, tri Triangle, c Contact, heightfieldFlipped 
 		if out := capsuleTriangleManifold(s.Capsule, tri, c, dst); len(out) > 0 {
 			return out
 		}
-	case ShapeBox, ShapeConvexHull, ShapeCylinder:
+	case ShapeBox, ShapeConvexHull, ShapeCylinder, ShapeTaperedCapsule, ShapeTaperedCylinder:
 		if out := shapeOnTriangleManifold(s, tri, c, dst); len(out) > 0 {
 			return out
 		}

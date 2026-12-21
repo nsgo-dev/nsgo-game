@@ -576,3 +576,45 @@ func TestBuildBodyShapeGathersNodesOntoOneBody(t *testing.T) {
 		t.Fatalf("compound body rests at y = %v, want -0.5", body.Pos.Y)
 	}
 }
+
+func TestBuildBodyShapeDecomposeConcave(t *testing.T) {
+	// L-bracket mesh made of two box primitives on one -colonly node.
+	primA := buildBoxPrimitive(math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3{X: 2.0, Y: 0.5, Z: 1.0}, true)
+	primB := buildBoxPrimitive(math3d.Vec3{X: 0, Y: 0.5, Z: 0}, math3d.Vec3{X: 0.5, Y: 2.0, Z: 1.0}, true)
+	doc := &gltf.Document{
+		Scene:  0,
+		Scenes: []gltf.Scene{{Name: "Main", Roots: []int{0}}},
+		Nodes: []gltf.Node{{
+			Name:        "Bracket-colonly",
+			Mesh:        0,
+			Parent:      -1,
+			Scale:       math3d.Vec3{X: 1, Y: 1, Z: 1},
+			Rotation:    math3d.QuatIdentity(),
+			WorldMatrix: math3d.Mat4Identity(),
+		}},
+		Meshes: []gltf.Mesh{{
+			Name:       "LBracket",
+			Primitives: []gltf.Primitive{primA, primB},
+		}},
+	}
+	ncs, err := doc.ColliderNodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	decomposed := physics3dgltf.BuildBodyShape(doc, ncs, physics3dgltf.BodyShapeOptions{
+		DecomposeConcave: true,
+		DecomposeOptions: physics3d.DecomposeOptions{MaxHulls: 8, Resolution: 24},
+	})
+	if len(decomposed.Children) < 2 {
+		t.Fatalf("decomposed children = %d, want >= 2", len(decomposed.Children))
+	}
+	sh, ok := decomposed.Shape()
+	if !ok || sh.Kind != physics3d.ShapeCompound {
+		t.Fatalf("decomposed Shape() = (%+v, %v), want ShapeCompound", sh, ok)
+	}
+	cavity := physics3d.SphereShape(physics3d.Sphere{Center: physics3d.Vec3{X: 1.25, Y: 1.25, Z: 0.5}, Radius: 0.35})
+	if c := physics3d.TestShapes(sh, cavity); c.Hit {
+		t.Fatalf("decomposed glTF L-bracket sealed concave corner: %+v", c)
+	}
+}

@@ -33,9 +33,9 @@ const (
 	Trigger2DComponentName = "trigger2d"
 	// Body3DComponentName is the built-in 3D physics body component (static, kinematic, dynamic, or trigger).
 	Body3DComponentName = "body3d"
-	// Collider3DComponentName is the built-in 3D collision shape component (box, sphere, capsule, cylinder, convex, trimesh, or heightfield).
+	// Collider3DComponentName is the built-in 3D collision shape component (box, sphere, capsule, cylinder, taperedCapsule, taperedCylinder, cone, convex, trimesh, or heightfield).
 	Collider3DComponentName = "collider3d"
-	// Trigger3DComponentName is the built-in 3D non-solid trigger sensor component (box, sphere, capsule, cylinder, or convex).
+	// Trigger3DComponentName is the built-in 3D non-solid trigger sensor component (box, sphere, capsule, cylinder, taperedCapsule, taperedCylinder, cone, or convex).
 	Trigger3DComponentName = "trigger3d"
 	// Joint3DComponentName is the built-in 3D physics joint component (hinge, ball, slider, fixed, distance, swingTwist, or sixDof).
 	Joint3DComponentName = "joint3d"
@@ -54,9 +54,9 @@ type PhysicsMaterialResolver interface {
 var physicsBodyKinds = []string{"static", "kinematic", "dynamic"}
 var physicsBody3DKinds = []string{"static", "kinematic", "dynamic", "trigger"}
 var physicsShapes2D = []string{"box", "circle", "sprite", "capsule", "segment"}
-var physicsShapes3D = []string{"box", "sphere", "capsule", "cylinder", "convex", "trimesh", "heightfield"}
-var physicsTriggerShapes3D = []string{"box", "sphere", "capsule", "cylinder", "convex"}
-var physicsCompoundShapes3D = []string{"box", "sphere", "capsule", "cylinder", "convex"}
+var physicsShapes3D = []string{"box", "sphere", "capsule", "cylinder", "taperedCapsule", "taperedCylinder", "cone", "convex", "trimesh", "heightfield"}
+var physicsTriggerShapes3D = []string{"box", "sphere", "capsule", "cylinder", "taperedCapsule", "taperedCylinder", "cone", "convex"}
+var physicsCompoundShapes3D = []string{"box", "sphere", "capsule", "cylinder", "taperedCapsule", "taperedCylinder", "cone", "convex"}
 var physicsAreaModes = []string{"none", "combine", "replace", "add"}
 var physicsGravityFalloffs = []string{"none", "linear", "inverse", "inverseSquare"}
 
@@ -214,14 +214,15 @@ func Body3DComponent() ComponentType {
 func Collider3DComponent() ComponentType {
 	return ComponentType{
 		Name: Collider3DComponentName,
-		Doc:  "3D collision shape (box, sphere, capsule, cylinder, convex, trimesh, or heightfield) with local offset, rotation, layer, and mask.",
+		Doc:  "3D collision shape (box, sphere, capsule, cylinder, taperedCapsule, taperedCylinder, cone, convex, trimesh, or heightfield) with local offset, rotation, layer, and mask.",
 		Fields: []Field{
 			{Name: "version", Kind: FieldInt, Default: PhysicsComponentVersion, Min: Float64(PhysicsComponentVersion), Max: Float64(PhysicsComponentVersion), Step: 1, Doc: "Component schema version (1)."},
-			{Name: "shape", Kind: FieldString, Default: "box", Enum: physicsShapes3D, Doc: `Collider shape: "box", "sphere", "capsule", "cylinder", "convex", "trimesh", or "heightfield".`},
+			{Name: "shape", Kind: FieldString, Default: "box", Enum: physicsShapes3D, Doc: `Collider shape: "box", "sphere", "capsule", "cylinder", "taperedCapsule", "taperedCylinder", "cone", "convex", "trimesh", or "heightfield".`},
 			{Name: "width", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along X."},
-			{Name: "height", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along Y, or total capsule or cylinder height."},
+			{Name: "height", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along Y, or total capsule, cylinder, taperedCapsule, taperedCylinder, or cone height."},
 			{Name: "depth", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along Z."},
-			{Name: "radius", Kind: FieldFloat, Default: 0.5, Min: Float64(0), Step: 0.1, Doc: "Sphere, capsule, or cylinder radius."},
+			{Name: "radius", Kind: FieldFloat, Default: 0.5, Min: Float64(0), Step: 0.1, Doc: "Sphere, capsule, cylinder, or cone base radius, or bottom (-Y) radius for taperedCapsule and taperedCylinder."},
+			{Name: "topRadius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.1, Doc: "Top (+Y) radius for taperedCapsule and taperedCylinder (0 produces a pointed apex)."},
 			{Name: "offsetX", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Local X center offset."},
 			{Name: "offsetY", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Local Y center offset."},
 			{Name: "offsetZ", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Local Z center offset."},
@@ -230,10 +231,14 @@ func Collider3DComponent() ComponentType {
 			{Name: "rotZ", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local Z rotation in radians."},
 			{Name: "terrain", Kind: FieldString, Default: "", Doc: "Project-relative path to a *.terrain.yaml file for heightfield colliders."},
 			{Name: "maxVertices", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(physics3d.MaxHullVertices), Step: 8, Doc: "Maximum vertex count for convex hull colliders (0 uses physics3d.DefaultHullVertices)."},
+			{Name: "decompose", Kind: FieldBool, Default: false, Doc: "When true on a convex collider, automatically decomposes concave mesh geometry into a compound of convex hulls."},
+			{Name: "maxHulls", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(physics3d.MaxDecomposeHulls), Step: 4, Doc: "Maximum convex hull count when decompose is true (0 uses physics3d.DefaultDecomposeMaxHulls)."},
+			{Name: "concavity", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(1), Step: 0.005, Doc: "Normalized concavity threshold when decompose is true (0 uses physics3d.DefaultDecomposeConcavity)."},
+			{Name: "resolution", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(physics3d.MaxDecomposeResolution), Step: 4, Doc: "Voxel grid resolution along the mesh's longest axis when decompose is true (0 uses physics3d.DefaultDecomposeResolution)."},
 			{Name: "layer", Kind: FieldString, Default: "", Doc: "Named collision layer declared in game.yaml physics.layers (empty matches all)."},
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this collider interacts with (empty matches all)."},
 			{Name: "isTrigger", Kind: FieldBool, Default: false, Doc: "When true, acts as a non-solid trigger sensor instead of blocking movement."},
-			{Name: "shapes", Kind: FieldColliderShapes3D, Doc: "Several box, sphere, capsule, cylinder or convex shapes making one compound collider; when set, shape and its size fields are ignored, and offset and rotation place the whole compound."},
+			{Name: "shapes", Kind: FieldColliderShapes3D, Doc: "Several box, sphere, capsule, cylinder, taperedCapsule, taperedCylinder, cone, or convex shapes making one compound collider; when set, shape and its size fields are ignored, and offset and rotation place the whole compound."},
 		},
 		Events: []Event{
 			{Name: "enter", Doc: "Emitted when a matching body starts overlapping this trigger."},
@@ -247,13 +252,14 @@ func Collider3DComponent() ComponentType {
 func colliderShape3DType() ComponentType {
 	return ComponentType{
 		Name: "collider3d shape",
-		Doc:  "One shape of a compound 3D collider: box, sphere, capsule, cylinder or convex, with a local offset and rotation.",
+		Doc:  "One shape of a compound 3D collider: box, sphere, capsule, cylinder, taperedCapsule, taperedCylinder, cone, or convex, with a local offset and rotation.",
 		Fields: []Field{
-			{Name: "shape", Kind: FieldString, Default: "box", Enum: physicsCompoundShapes3D, Doc: `Shape: "box", "sphere", "capsule", "cylinder", or "convex".`},
+			{Name: "shape", Kind: FieldString, Default: "box", Enum: physicsCompoundShapes3D, Doc: `Shape: "box", "sphere", "capsule", "cylinder", "taperedCapsule", "taperedCylinder", "cone", or "convex".`},
 			{Name: "width", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along X."},
-			{Name: "height", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along Y, or total capsule or cylinder height."},
+			{Name: "height", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along Y, or total capsule, cylinder, taperedCapsule, taperedCylinder, or cone height."},
 			{Name: "depth", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along Z."},
-			{Name: "radius", Kind: FieldFloat, Default: 0.5, Min: Float64(0), Step: 0.1, Doc: "Sphere, capsule, or cylinder radius."},
+			{Name: "radius", Kind: FieldFloat, Default: 0.5, Min: Float64(0), Step: 0.1, Doc: "Sphere, capsule, cylinder, or cone base radius, or bottom (-Y) radius for taperedCapsule and taperedCylinder."},
+			{Name: "topRadius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.1, Doc: "Top (+Y) radius for taperedCapsule and taperedCylinder (0 produces a pointed apex)."},
 			{Name: "offsetX", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Local X center offset."},
 			{Name: "offsetY", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Local Y center offset."},
 			{Name: "offsetZ", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Local Z center offset."},
@@ -262,6 +268,10 @@ func colliderShape3DType() ComponentType {
 			{Name: "rotZ", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local Z rotation in radians."},
 			{Name: "node", Kind: FieldString, Default: "", Doc: "For a convex shape, the glTF node of the object's model whose mesh is hulled, where the model places it; empty hulls the whole model or mesh."},
 			{Name: "maxVertices", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(physics3d.MaxHullVertices), Step: 8, Doc: "Maximum vertex count for a convex hull (0 uses physics3d.DefaultHullVertices)."},
+			{Name: "decompose", Kind: FieldBool, Default: false, Doc: "When true on a convex shape, automatically decomposes concave mesh geometry into a compound of convex hulls."},
+			{Name: "maxHulls", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(physics3d.MaxDecomposeHulls), Step: 4, Doc: "Maximum convex hull count when decompose is true (0 uses physics3d.DefaultDecomposeMaxHulls)."},
+			{Name: "concavity", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(1), Step: 0.005, Doc: "Normalized concavity threshold when decompose is true (0 uses physics3d.DefaultDecomposeConcavity)."},
+			{Name: "resolution", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(physics3d.MaxDecomposeResolution), Step: 4, Doc: "Voxel grid resolution along the mesh's longest axis when decompose is true (0 uses physics3d.DefaultDecomposeResolution)."},
 			{Name: "isTrigger", Kind: FieldBool, Default: false, Doc: "When true, this shape is a non-solid sensor that adds no mass."},
 		},
 	}
@@ -333,14 +343,15 @@ func checkColliderShapes3D(v any) ([]map[string]any, string) {
 func Trigger3DComponent() ComponentType {
 	return ComponentType{
 		Name: Trigger3DComponentName,
-		Doc:  "3D non-solid trigger sensor (box, sphere, capsule, cylinder, or convex) that fires enter, stay, and exit events.",
+		Doc:  "3D non-solid trigger sensor (box, sphere, capsule, cylinder, taperedCapsule, taperedCylinder, cone, or convex) that fires enter, stay, and exit events.",
 		Fields: []Field{
 			{Name: "version", Kind: FieldInt, Default: PhysicsComponentVersion, Min: Float64(PhysicsComponentVersion), Max: Float64(PhysicsComponentVersion), Step: 1, Doc: "Component schema version (1)."},
-			{Name: "shape", Kind: FieldString, Default: "box", Enum: physicsTriggerShapes3D, Doc: `Trigger shape: "box", "sphere", "capsule", "cylinder", or "convex".`},
+			{Name: "shape", Kind: FieldString, Default: "box", Enum: physicsTriggerShapes3D, Doc: `Trigger shape: "box", "sphere", "capsule", "cylinder", "taperedCapsule", "taperedCylinder", "cone", or "convex".`},
 			{Name: "width", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along X."},
-			{Name: "height", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along Y, or total capsule or cylinder height."},
+			{Name: "height", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along Y, or total capsule, cylinder, taperedCapsule, taperedCylinder, or cone height."},
 			{Name: "depth", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along Z."},
-			{Name: "radius", Kind: FieldFloat, Default: 0.5, Min: Float64(0), Step: 0.1, Doc: "Sphere, capsule, or cylinder radius."},
+			{Name: "radius", Kind: FieldFloat, Default: 0.5, Min: Float64(0), Step: 0.1, Doc: "Sphere, capsule, cylinder, or cone base radius, or bottom (-Y) radius for taperedCapsule and taperedCylinder."},
+			{Name: "topRadius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.1, Doc: "Top (+Y) radius for taperedCapsule and taperedCylinder (0 produces a pointed apex)."},
 			{Name: "offsetX", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Local X center offset."},
 			{Name: "offsetY", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Local Y center offset."},
 			{Name: "offsetZ", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Local Z center offset."},
@@ -348,6 +359,10 @@ func Trigger3DComponent() ComponentType {
 			{Name: "rotY", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local Y rotation in radians."},
 			{Name: "rotZ", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local Z rotation in radians."},
 			{Name: "maxVertices", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(physics3d.MaxHullVertices), Step: 8, Doc: "Maximum vertex count for convex hull triggers (0 uses physics3d.DefaultHullVertices)."},
+			{Name: "decompose", Kind: FieldBool, Default: false, Doc: "When true on a convex trigger, automatically decomposes concave mesh geometry into a compound of convex hulls."},
+			{Name: "maxHulls", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(physics3d.MaxDecomposeHulls), Step: 4, Doc: "Maximum convex hull count when decompose is true (0 uses physics3d.DefaultDecomposeMaxHulls)."},
+			{Name: "concavity", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(1), Step: 0.005, Doc: "Normalized concavity threshold when decompose is true (0 uses physics3d.DefaultDecomposeConcavity)."},
+			{Name: "resolution", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(physics3d.MaxDecomposeResolution), Step: 4, Doc: "Voxel grid resolution along the mesh's longest axis when decompose is true (0 uses physics3d.DefaultDecomposeResolution)."},
 			{Name: "layer", Kind: FieldString, Default: "", Doc: "Named collision layer declared in game.yaml physics.layers (empty matches all)."},
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this trigger detects (empty matches all)."},
 			{Name: "areaPriority", Kind: FieldInt, Default: 0, Doc: "Priority of this area volume over overlapping trigger areas."},
@@ -1948,6 +1963,46 @@ func buildShape3D(o *ObjectDoc, compName string, resolved map[string]any, sx, sy
 		cyl.A = rotateLocalVec3D(qLocal, cyl.A).Add(center)
 		cyl.B = rotateLocalVec3D(qLocal, cyl.B).Add(center)
 		return physics3d.CylinderShape(cyl), nil
+	case "taperedCapsule":
+		rScale := max(sx, sz)
+		rA := float32(resolved["radius"].(float64)) * rScale
+		rB := float32(resolved["topRadius"].(float64)) * rScale
+		h := float32(resolved["height"].(float64)) * sy
+		if rA < 0 || rB < 0 || max(rA, rB) <= 0 {
+			return physics3d.Shape{}, &ComponentError{Object: objID, Component: compName, Field: "radius", Msg: "radius or topRadius must be positive for taperedCapsule shape"}
+		}
+		tc := physics3d.VerticalTaperedCapsule(physics3d.Vec3{}, rA, rB, h)
+		tc.A = rotateLocalVec3D(qLocal, tc.A).Add(center)
+		tc.B = rotateLocalVec3D(qLocal, tc.B).Add(center)
+		return physics3d.TaperedCapsuleShape(tc), nil
+	case "taperedCylinder":
+		rScale := max(sx, sz)
+		rA := float32(resolved["radius"].(float64)) * rScale
+		rB := float32(resolved["topRadius"].(float64)) * rScale
+		h := float32(resolved["height"].(float64)) * sy
+		if rA < 0 || rB < 0 || max(rA, rB) <= 0 {
+			return physics3d.Shape{}, &ComponentError{Object: objID, Component: compName, Field: "radius", Msg: "radius or topRadius must be positive for taperedCylinder shape"}
+		}
+		if h <= 0 {
+			return physics3d.Shape{}, &ComponentError{Object: objID, Component: compName, Field: "height", Msg: "height must be positive for taperedCylinder shape"}
+		}
+		tc := physics3d.VerticalTaperedCylinder(physics3d.Vec3{}, rA, rB, h)
+		tc.A = rotateLocalVec3D(qLocal, tc.A).Add(center)
+		tc.B = rotateLocalVec3D(qLocal, tc.B).Add(center)
+		return physics3d.TaperedCylinderShape(tc), nil
+	case "cone":
+		r := float32(resolved["radius"].(float64)) * max(sx, sz)
+		h := float32(resolved["height"].(float64)) * sy
+		if r <= 0 {
+			return physics3d.Shape{}, &ComponentError{Object: objID, Component: compName, Field: "radius", Msg: "radius must be positive for cone shape"}
+		}
+		if h <= 0 {
+			return physics3d.Shape{}, &ComponentError{Object: objID, Component: compName, Field: "height", Msg: "height must be positive for cone shape"}
+		}
+		tc := physics3d.VerticalCone(physics3d.Vec3{}, r, h)
+		tc.A = rotateLocalVec3D(qLocal, tc.A).Add(center)
+		tc.B = rotateLocalVec3D(qLocal, tc.B).Add(center)
+		return physics3d.TaperedCylinderShape(tc), nil
 	case "convex":
 		return buildConvexHull3D(o, compName, resolved, sx, sy, sz, center, qLocal, cache)
 	default: // "box"

@@ -94,6 +94,15 @@ func shapeValid(s Shape) bool {
 			isFiniteQuat(s.Rot)
 	case ShapeCapsule:
 		return isFiniteVec(s.Capsule.A) && isFiniteVec(s.Capsule.B) && isFinite32(s.Capsule.Radius) && s.Capsule.Radius > 0
+	case ShapeConvexHull:
+		return isFiniteVec(s.Hull.Center) && isFiniteQuat(s.Rot) && s.Hull.geom != nil && len(s.Hull.geom.v) > 0
+	case ShapeCylinder:
+		return isFiniteVec(s.Cylinder.A) && isFiniteVec(s.Cylinder.B) && isFinite32(s.Cylinder.Radius) &&
+			s.Cylinder.Radius > 0 && s.Cylinder.B.Sub(s.Cylinder.A).LenSq() > 1e-12
+	case ShapeTaperedCapsule:
+		return analyzeTaperedCapsule(s.TaperedCapsule).valid
+	case ShapeTaperedCylinder:
+		return analyzeTaperedCylinder(s.TaperedCylinder).valid
 	case ShapeCompound:
 		if len(s.Children) == 0 {
 			return false
@@ -599,6 +608,11 @@ func sweepPrimitiveVsPrimitive3D(moving Shape, delta Vec3, target Shape) (Raycas
 	dist := delta.Len()
 	if dist <= 1e-12 {
 		return RaycastHit{}, false
+	}
+
+	if isConvexKind(moving) || isConvexKind(target) {
+		tc := toCvx(target)
+		return sweepCvxVsCvx3D(moving, delta, dist, &tc)
 	}
 
 	rotM, orientM := moving.orientedBox()
@@ -1328,9 +1342,121 @@ func sweepShapeVsTriangleDisjoint3D(s Shape, delta Vec3, dist float32, tri Trian
 		return sweepAABBVsTriangle3D(s.Box, delta, dist, tri)
 	case ShapeCapsule:
 		return sweepCapsuleVsTriangle3D(s.Capsule, delta, dist, tri)
+	case ShapeConvexHull, ShapeCylinder, ShapeTaperedCapsule, ShapeTaperedCylinder:
+		tc := triCvx(tri)
+		return sweepCvxVsCvx3D(s, delta, dist, &tc)
 	default:
 		return RaycastHit{}, false
 	}
+}
+
+func sweepCvxVsCvx3D(moving Shape, delta Vec3, dist float32, target *cvx) (RaycastHit, bool) {
+	if !target.valid() {
+		return RaycastHit{}, false
+	}
+	dVec := toDV(delta)
+	dLen := float64(dist)
+	c0 := toCvx(moving)
+	if !c0.valid() {
+		return RaycastHit{}, false
+	}
+	tol := convexTol(&c0, target)
+	hitTol := max(1e-5*(1+c0.extent()+target.extent()), 1e-6)
+	t := 0.0
+	tPrev := 0.0
+	var lastN, lastPt dv
+	havePrev := false
+
+	for range 64 {
+		ca := toCvx(moving.Translated(delta.Scale(float32(t))))
+		_, pa, pb, overlap := gjk(&ca, target, tol)
+		var sep float64
+		var n, pt dv
+		ok := false
+		if !overlap {
+			diff := pa.sub(pb)
+			coreDist := diff.length()
+			if coreDist > tol {
+				n = diff.scale(1.0 / coreDist)
+				sep = (coreDist - ca.margin) - target.margin
+				pt = pb.add(n.scale(target.margin))
+				ok = true
+			}
+		}
+		if !ok {
+			if !havePrev {
+				return RaycastHit{}, false
+			}
+			lo, hi := tPrev, t
+			bn, bpt := lastN, lastPt
+			for range 12 {
+				mid := float64((lo + hi) * 0.5)
+				cm := toCvx(moving.Translated(delta.Scale(float32(mid))))
+				_, mpa, mpb, mov := gjk(&cm, target, tol)
+				if !mov {
+					md := mpa.sub(mpb)
+					ml := md.length()
+					if ml > tol && (ml-cm.margin)-target.margin > 0 {
+						lo = mid
+						bn = md.scale(1.0 / ml)
+						bpt = mpb.add(bn.scale(target.margin))
+						continue
+					}
+				}
+				hi = mid
+			}
+			tf := clamp32(float32(lo), 0, 1)
+			return RaycastHit{
+				T:        tf,
+				Distance: tf * dist,
+				Point:    bpt.vec3(),
+				Normal:   bn.vec3().Norm(),
+			}, true
+		}
+		approach := -dVec.dot(n)
+		if sep <= hitTol {
+			if approach <= 1e-6*dLen {
+				return RaycastHit{}, false
+			}
+			tf := clamp32(float32(t), 0, 1)
+			return RaycastHit{
+				T:        tf,
+				Distance: tf * dist,
+				Point:    pt.vec3(),
+				Normal:   n.vec3().Norm(),
+			}, true
+		}
+		if approach <= 1e-7*dLen {
+			return RaycastHit{}, false
+		}
+		tPrev = t
+		lastN = n
+		lastPt = pt
+		havePrev = true
+		t += sep / approach
+		if t > 1 {
+			return RaycastHit{}, false
+		}
+	}
+	ca := toCvx(moving.Translated(delta.Scale(float32(t))))
+	_, pa, pb, overlap := gjk(&ca, target, tol)
+	if !overlap {
+		diff := pa.sub(pb)
+		if coreDist := diff.length(); coreDist > tol {
+			n := diff.scale(1.0 / coreDist)
+			sep := (coreDist - ca.margin) - target.margin
+			if sep <= max(1e-4*(1+c0.extent()+target.extent()), 1e-4) && -dVec.dot(n) > 1e-6*dLen && t <= 1 {
+				tf := clamp32(float32(t), 0, 1)
+				return RaycastHit{
+					T:        tf,
+					Distance: tf * dist,
+					Point:    pb.add(n.scale(target.margin)).vec3(),
+					Normal:   n.vec3().Norm(),
+				}, true
+			}
+		}
+	}
+	return RaycastHit{}, false
 }
 
 func sweepSphereVsTriangle3D(s Sphere, delta Vec3, dist float32, tri Triangle) (RaycastHit, bool) {

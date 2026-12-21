@@ -58,6 +58,10 @@ func RaycastShape(ray Ray, s Shape) (RaycastHit, bool) {
 		return RaycastConvexHull(ray, s.Hull, s.Rot)
 	case ShapeCylinder:
 		return RaycastCylinder(ray, s.Cylinder)
+	case ShapeTaperedCapsule:
+		return RaycastTaperedCapsule(ray, s.TaperedCapsule)
+	case ShapeTaperedCylinder:
+		return RaycastTaperedCylinder(ray, s.TaperedCylinder)
 	case ShapeCompound:
 		return raycastCompound(ray, s.Children)
 	default:

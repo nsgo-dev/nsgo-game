@@ -340,6 +340,10 @@ func (vc *VoxelCollider) testVoxelWithMask(s Shape, vb Box, occluded voxelFaceMa
 		deepInside = c.valid() && pointInsideBox(c.centroid().vec3(), bMin, bMax)
 	case ShapeCylinder:
 		deepInside = pointInsideBox(s.Cylinder.Center(), bMin, bMax)
+	case ShapeTaperedCapsule:
+		deepInside = pointInsideBox(s.TaperedCapsule.Centroid(), bMin, bMax)
+	case ShapeTaperedCylinder:
+		deepInside = pointInsideBox(s.TaperedCylinder.Centroid(), bMin, bMax)
 	}
 
 	if exposed, ok := bestExposedFaceContact(s, vb, bMin, bMax, occluded, deepInside, raw.Point); ok {

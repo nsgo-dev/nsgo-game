@@ -674,6 +674,10 @@ type BodyShapeOptions struct {
 	MaxHullVertices int
 	// ConcaveAsHull builds triangle-mesh nodes (-col, -colonly) as convex hulls of their meshes, as a dynamic, kinematic or trigger body needs, instead of returning their triangles in ConcaveVertices and ConcaveIndices.
 	ConcaveAsHull bool
+	// DecomposeConcave splits triangle-mesh nodes (-col, -colonly) into multiple convex hulls via physics3d.DecomposeMesh instead of collapsing each node into a single convex hull. Implies concave-to-hull conversion for triangle-mesh nodes.
+	DecomposeConcave bool
+	// DecomposeOptions configures physics3d.DecomposeMesh when DecomposeConcave is true. When MaxVerticesPerHull <= 0, MaxHullVertices is used.
+	DecomposeOptions physics3d.DecomposeOptions
 }
 
 // BodyShape is the collision of a set of glTF collider nodes gathered onto one body, in the body's frame.
@@ -747,6 +751,23 @@ func BuildBodyShape(doc *gltf.Document, nodes []gltf.NodeCollider, opts BodyShap
 		ok := false
 		switch nc.Kind {
 		case gltf.ColliderTriMesh:
+			if opts.DecomposeConcave {
+				if mesh != nil {
+					if decomposed := decomposeGLTFMesh(*mesh, world, opts); len(decomposed) > 0 {
+						for _, h := range decomposed {
+							ch := child
+							off := h.Center
+							h.Center = physics3d.Vec3{}
+							ch.Shape = physics3d.ConvexHullShape(h)
+							ch.Offset = off
+							out.Children = append(out.Children, ch)
+						}
+						break
+					}
+					ok = hullChild()
+				}
+				break
+			}
 			if opts.ConcaveAsHull {
 				ok = hullChild()
 				break
@@ -796,4 +817,29 @@ func clamp32(x, lo, hi float32) float32 {
 		return hi
 	}
 	return x
+}
+
+func decomposeGLTFMesh(mesh gltf.Mesh, m math3d.Mat4, opts BodyShapeOptions) []physics3d.ConvexHull {
+	flip := mat4Det3x3(m) < 0
+	var verts []physics3d.Vec3
+	var indices []uint32
+	for _, prim := range mesh.Primitives {
+		verts, indices = appendGLTFPrimitiveTriangles(prim, m, flip, verts, indices)
+	}
+	if len(verts) == 0 || len(indices) < 3 {
+		return nil
+	}
+	pos := make([]math3d.Vec3, len(verts))
+	for i, v := range verts {
+		pos[i] = math3d.Vec3{X: v.X, Y: v.Y, Z: v.Z}
+	}
+	dopts := opts.DecomposeOptions
+	if dopts.MaxVerticesPerHull <= 0 && opts.MaxHullVertices > 0 {
+		dopts.MaxVerticesPerHull = opts.MaxHullVertices
+	}
+	hulls, err := physics3d.DecomposeMesh(pos, indices, dopts)
+	if err != nil {
+		return nil
+	}
+	return hulls
 }

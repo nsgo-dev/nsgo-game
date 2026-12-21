@@ -56,23 +56,29 @@ const (
 	cvxBox
 	cvxHull
 	cvxCylinder
+	cvxTaperedCapsule
+	cvxTaperedCylinder
 )
 
 // cvx is a convex shape in world space as the convex narrow phase sees it: a core plus a margin (the radius of a sphere or capsule, 0 otherwise).
 type cvx struct {
 	kind   cvxKind
 	margin float64
-	// p holds a point's position, a segment's ends or a triangle's corners.
+	// p holds a point's position, a segment's or tapered shape's ends, or a triangle's corners.
 	p [3]dv
 	// center is a box's, hull's or cylinder's frame origin; axes are its rotated X, Y and Z axes.
 	center dv
 	axes   [3]dv
 	ext    dv
 	hull   *hullGeom
-	// axis is a cylinder's unit axis from its A cap to its B cap; half is its half height and radius its radius.
-	axis   dv
-	half   float64
-	radius float64
+	// axis is a cylinder's or tapered shape's unit axis from A to B; half is its half height and radius/radiusA/radiusB its radii.
+	axis    dv
+	half    float64
+	radius  float64
+	radiusA float64
+	radiusB float64
+	sinA    float64
+	cosA    float64
 }
 
 // toCvx converts a shape to its convex narrow-phase form.
@@ -95,6 +101,46 @@ func toCvx(s Shape) cvx {
 			axis, half = d.scale(1/l), l/2
 		}
 		return cvx{kind: cvxCylinder, center: a.lerp(b, 0.5), axis: axis, half: half, radius: float64(max(s.Cylinder.Radius, 0))}
+	case ShapeTaperedCapsule:
+		g := analyzeTaperedCapsule(s.TaperedCapsule)
+		if !g.valid {
+			return cvx{kind: cvxTaperedCapsule}
+		}
+		if g.sphere {
+			return cvx{kind: cvxPoint, p: [3]dv{g.sphC}, margin: g.sphR}
+		}
+		if g.rA == g.rB {
+			return cvx{kind: cvxSegment, p: [3]dv{g.a, g.b}, margin: g.rA}
+		}
+		rMin := min(g.rA, g.rB)
+		return cvx{
+			kind:    cvxTaperedCapsule,
+			margin:  rMin,
+			p:       [3]dv{g.a, g.b},
+			center:  g.a.lerp(g.b, 0.5),
+			axis:    g.u,
+			half:    g.h * 0.5,
+			radiusA: g.rA - rMin,
+			radiusB: g.rB - rMin,
+			sinA:    g.sinA,
+			cosA:    g.cosA,
+		}
+	case ShapeTaperedCylinder:
+		g := analyzeTaperedCylinder(s.TaperedCylinder)
+		if !g.valid {
+			return cvx{kind: cvxTaperedCylinder}
+		}
+		return cvx{
+			kind:    cvxTaperedCylinder,
+			p:       [3]dv{g.a, g.b},
+			center:  g.a.lerp(g.b, 0.5),
+			axis:    g.u,
+			half:    g.h * 0.5,
+			radiusA: g.rA,
+			radiusB: g.rB,
+			sinA:    g.sinBeta,
+			cosA:    g.cosBeta,
+		}
 	default:
 		return cvx{kind: cvxPoint}
 	}
@@ -112,6 +158,10 @@ func (c *cvx) valid() bool {
 	case cvxCylinder:
 		// A cylinder with no length or no radius has no volume and, like a raycast or an area, collisions ignore it.
 		return c.radius > 0 && c.half > 0
+	case cvxTaperedCapsule:
+		return c.radiusA > 0 || c.radiusB > 0 || c.margin > 0
+	case cvxTaperedCylinder:
+		return c.half > 0 && (c.radiusA > 0 || c.radiusB > 0)
 	default:
 		return true
 	}
@@ -159,6 +209,43 @@ func (c *cvx) support(d dv) dv {
 			p = p.add(radial.scale(c.radius / rl))
 		}
 		return p
+	case cvxTaperedCapsule:
+		dl := d.length()
+		if dl <= 1e-300 {
+			return c.p[0]
+		}
+		dn := d.scale(1 / dl)
+		vA := c.p[0].dot(d) + float64(c.radiusA*dl)
+		vB := c.p[1].dot(d) + float64(c.radiusB*dl)
+		if vB > vA {
+			if c.radiusB > 0 {
+				return c.p[1].add(dn.scale(c.radiusB))
+			}
+			return c.p[1]
+		}
+		if c.radiusA > 0 {
+			return c.p[0].add(dn.scale(c.radiusA))
+		}
+		return c.p[0]
+	case cvxTaperedCylinder:
+		du := d.dot(c.axis)
+		radial := d.sub(c.axis.scale(du))
+		var rDir dv
+		if rl := radial.length(); rl > 1e-12*(1+d.length()) {
+			rDir = radial.scale(1 / rl)
+		}
+		pA := c.p[0]
+		if c.radiusA > 0 {
+			pA = pA.add(rDir.scale(c.radiusA))
+		}
+		pB := c.p[1]
+		if c.radiusB > 0 {
+			pB = pB.add(rDir.scale(c.radiusB))
+		}
+		if pB.dot(d) > pA.dot(d) {
+			return pB
+		}
+		return pA
 	}
 	return dv{}
 }
@@ -193,6 +280,10 @@ func (c *cvx) extent() float64 {
 		e = c.hull.radius
 	case cvxCylinder:
 		e = max(c.half, c.radius)
+	case cvxTaperedCapsule:
+		e = c.half + max(c.radiusA, c.radiusB)
+	case cvxTaperedCylinder:
+		e = max(c.half, max(c.radiusA, c.radiusB))
 	}
 	return e + c.margin
 }
@@ -254,6 +345,36 @@ func (c *cvx) feature(dst []dv, n dv) []dv {
 		for i := range cylinderDiscSides {
 			s, co := detmath.Sincos(2 * math.Pi * float64(i) / cylinderDiscSides)
 			dst = append(dst, capC.add(u.scale(co*c.radius)).add(v.scale(s*c.radius)))
+		}
+		return dst
+	case cvxTaperedCapsule:
+		du := n.dot(c.axis)
+		radial := n.sub(c.axis.scale(du))
+		if math.Abs(du-c.sinA) < 0.05 && radial.lenSq() > 1e-12 {
+			rA := c.radiusA + c.margin
+			rB := c.radiusB + c.margin
+			nCone := c.axis.scale(c.sinA).add(radial.norm().scale(c.cosA))
+			return append(dst, c.p[0].add(nCone.scale(rA)), c.p[1].add(nCone.scale(rB)))
+		}
+		return append(dst, c.support(n).add(off))
+	case cvxTaperedCylinder:
+		du := n.dot(c.axis)
+		radial := n.sub(c.axis.scale(du))
+		if math.Abs(du-c.sinA) < 0.05 && radial.lenSq() > 1e-12 {
+			rDir := radial.norm()
+			return append(dst, c.p[0].add(rDir.scale(c.radiusA)), c.p[1].add(rDir.scale(c.radiusB)))
+		}
+		capC, r := c.p[0], c.radiusA
+		if du > c.sinA {
+			capC, r = c.p[1], c.radiusB
+		}
+		if r <= 1e-12 {
+			return append(dst, capC)
+		}
+		u, v := perpBasis(c.axis)
+		for i := range cylinderDiscSides {
+			s, co := detmath.Sincos(2 * math.Pi * float64(i) / cylinderDiscSides)
+			dst = append(dst, capC.add(u.scale(co*r)).add(v.scale(s*r)))
 		}
 		return dst
 	}

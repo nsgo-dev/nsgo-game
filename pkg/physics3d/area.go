@@ -309,6 +309,10 @@ func shapeContainsPoint(s Shape, p Vec3) bool {
 		}
 		r := float64(c.Radius)
 		return d.sub(u.scale(t)).lenSq() <= r*r
+	case ShapeTaperedCapsule:
+		return taperedCapsuleContainsPoint(s.TaperedCapsule, p)
+	case ShapeTaperedCylinder:
+		return taperedCylinderContainsPoint(s.TaperedCylinder, p)
 	case ShapeCompound:
 		for _, child := range s.Children {
 			if shapeContainsPoint(child.LocalShape(), p) {
@@ -339,6 +343,23 @@ func shapeOuterRadius3D(s Shape) float64 {
 	case ShapeCylinder:
 		h := 0.5 * float64(s.Cylinder.Height())
 		r := float64(s.Cylinder.Radius)
+		return math.Sqrt(float64(h*h) + float64(r*r))
+	case ShapeTaperedCapsule:
+		g := analyzeTaperedCapsule(s.TaperedCapsule)
+		if !g.valid {
+			return 0
+		}
+		if g.sphere {
+			return g.sphR
+		}
+		return float64(0.5*g.h) + max(g.rA, g.rB)
+	case ShapeTaperedCylinder:
+		g := analyzeTaperedCylinder(s.TaperedCylinder)
+		if !g.valid {
+			return 0
+		}
+		h := 0.5 * g.h
+		r := max(g.rA, g.rB)
 		return math.Sqrt(float64(h*h) + float64(r*r))
 	case ShapeCompound:
 		he := s.Bounds().HalfExtents
@@ -377,6 +398,12 @@ func shapeVolume3D(s Shape) float64 {
 			return 0
 		}
 		return math.Pi * r * r * float64(s.Cylinder.Height())
+	case ShapeTaperedCapsule:
+		vol, _, _, _ := s.TaperedCapsule.massProperties()
+		return vol
+	case ShapeTaperedCylinder:
+		vol, _, _, _ := s.TaperedCylinder.massProperties()
+		return vol
 	case ShapeCompound:
 		var total float64
 		for _, child := range s.Children {

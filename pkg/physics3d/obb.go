@@ -41,6 +41,10 @@ func (f boxFrame) localShape(s Shape) Shape {
 		return Shape{Kind: ShapeConvexHull, Hull: h, Rot: f.inv.Mul(normalizedQuat(s.Rot)).Norm()}
 	case ShapeCylinder:
 		return CylinderShape(Cylinder{A: f.toLocal(s.Cylinder.A), B: f.toLocal(s.Cylinder.B), Radius: s.Cylinder.Radius})
+	case ShapeTaperedCapsule:
+		return TaperedCapsuleShape(TaperedCapsule{A: f.toLocal(s.TaperedCapsule.A), B: f.toLocal(s.TaperedCapsule.B), RadiusA: s.TaperedCapsule.RadiusA, RadiusB: s.TaperedCapsule.RadiusB})
+	case ShapeTaperedCylinder:
+		return TaperedCylinderShape(TaperedCylinder{A: f.toLocal(s.TaperedCylinder.A), B: f.toLocal(s.TaperedCylinder.B), RadiusA: s.TaperedCylinder.RadiusA, RadiusB: s.TaperedCylinder.RadiusB})
 	case ShapeCompound:
 		if len(s.Children) == 0 {
 			return Shape{Kind: ShapeCompound}
