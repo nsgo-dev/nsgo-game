@@ -27,7 +27,8 @@
 //
 // RigidWorld and RigidBody implement lightweight, pure-Go deterministic 2D rigid-body
 // dynamics and constraints (DistanceJoint with rope/range mode, SpringJoint, RevoluteJoint
-// with limits and motor, PrismaticJoint, WeldJoint, WheelJoint and MouseJoint, all with
+// and PrismaticJoint with limits, velocity motors, and position spring drives, WeldJoint,
+// WheelJoint, MouseJoint, MotorJoint, FrictionJoint, GearJoint, and PulleyJoint, all with
 // reaction force/torque readouts and optional break thresholds) directly inside
 // this package rather than binding a C/C++ library such as Box2D or Chipmunk. Keeping the
 // solver pure Go eliminates cgo and external dependencies, guarantees uniform builds across

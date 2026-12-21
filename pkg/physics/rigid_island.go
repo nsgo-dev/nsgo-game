@@ -121,11 +121,18 @@ func (w *RigidWorld) wakePartners(b *RigidBody) {
 		if j == nil {
 			continue
 		}
-		a, c := jointPair(j)
-		if a == b {
-			c.wakeIfSleeping()
-		} else if c == b {
-			a.wakeIfSleeping()
+		matched := false
+		visitJointBodies(j, func(c *RigidBody) {
+			if c == b {
+				matched = true
+			}
+		})
+		if matched {
+			visitJointBodies(j, func(c *RigidBody) {
+				if c != b {
+					c.wakeIfSleeping()
+				}
+			})
 		}
 	}
 }
@@ -229,29 +236,32 @@ func (w *RigidWorld) wakeDisturbed(areas []activeAreaEntry) {
 		}
 	}
 	for _, j := range w.Joints {
-		if j == nil {
+		if !w.jointActiveInStep(j) {
 			continue
 		}
-		a, b := jointPair(j)
-		if a == nil || b == nil {
+		var bodies [4]*RigidBody
+		n := collectJointBodies(j, &bodies)
+		if n < 2 {
 			continue
 		}
-		inA, inB := w.inWorld(a), w.inWorld(b)
-		switch {
-		case !inA && inB:
-			if a.restValid {
-				b.wakeIfSleeping()
+		disturbed := false
+		for i := range n {
+			b := bodies[i]
+			if !w.inWorld(b) {
+				if b.restValid {
+					disturbed = true
+					break
+				}
+			} else if b.fixed() && (b.movedSinceStep() || b.movingKinematic()) {
+				disturbed = true
+				break
 			}
-		case inA && !inB:
-			if b.restValid {
-				a.wakeIfSleeping()
-			}
-		case inA && inB:
-			if a.fixed() && (a.movedSinceStep() || a.movingKinematic()) {
-				b.wakeIfSleeping()
-			}
-			if b.fixed() && (b.movedSinceStep() || b.movingKinematic()) {
-				a.wakeIfSleeping()
+		}
+		if disturbed {
+			for i := range n {
+				if w.inWorld(bodies[i]) {
+					bodies[i].wakeIfSleeping()
+				}
 			}
 		}
 	}
@@ -261,13 +271,10 @@ func (w *RigidWorld) wakeDisturbed(areas []activeAreaEntry) {
 // wakeIslands wakes the bodies of every joint that drives them (drivenJoint) and every sleeping body linked to an awake dynamic body through last step's contacts or a joint. Those links are the islands the bodies fell asleep in, so waking one body wakes its whole island.
 func (w *RigidWorld) wakeIslands() {
 	for _, j := range w.Joints {
-		if drivenJoint(j) {
-			a, b := jointPair(j)
-			for _, d := range [2]*RigidBody{a, b} {
-				if d != nil {
-					d.wakeIfSleeping()
-				}
-			}
+		if w.jointActiveInStep(j) && drivenJoint(j) {
+			visitJointBodies(j, func(d *RigidBody) {
+				d.wakeIfSleeping()
+			})
 		}
 	}
 	parent := w.unionFind()
@@ -278,9 +285,8 @@ func (w *RigidWorld) wakeIslands() {
 		w.union(parent, w.touching[i].a, w.touching[i].b)
 	}
 	for _, j := range w.Joints {
-		if j != nil {
-			a, b := jointPair(j)
-			w.union(parent, a, b)
+		if w.jointActiveInStep(j) {
+			w.unionJointBodies(parent, j)
 		}
 	}
 	awake := w.scratch.islandRest[:0]
@@ -346,15 +352,102 @@ func jointPair(j Joint) (a, b *RigidBody) {
 	return nil, nil
 }
 
-// drivenJoint reports whether j drives its bodies however still they are: a MouseJoint that pulls with force, or a RevoluteJoint, PrismaticJoint or WheelJoint whose motor is on. Their targets are fields a game may change on any step without telling the world, so the bodies they drive stay awake while the drive is on.
+// collectJointBodies fills buf with the distinct non-nil bodies connected by j and returns the count (0..4).
+func collectJointBodies(j Joint, buf *[4]*RigidBody) int {
+	if mj, ok := j.(multiBodyJoint); ok {
+		return mj.jointBodiesList(buf)
+	}
+	a, b := jointPair(j)
+	n := 0
+	if a != nil {
+		buf[n] = a
+		n++
+	}
+	if b != nil && b != a {
+		buf[n] = b
+		n++
+	}
+	return n
+}
+
+// visitJointBodies calls fn for each distinct non-nil body connected by j.
+func visitJointBodies(j Joint, fn func(*RigidBody)) {
+	var buf [4]*RigidBody
+	n := collectJointBodies(j, &buf)
+	for i := range n {
+		fn(buf[i])
+	}
+}
+
+// unionJointBodies joins the islands of all dynamic bodies connected by j.
+func (w *RigidWorld) unionJointBodies(parent []int, j Joint) {
+	var buf [4]*RigidBody
+	n := collectJointBodies(j, &buf)
+	var firstDyn *RigidBody
+	for i := range n {
+		b := buf[i]
+		if !w.inWorld(b) || b.fixed() {
+			continue
+		}
+		if firstDyn == nil {
+			firstDyn = b
+		} else {
+			w.union(parent, firstDyn, b)
+		}
+	}
+}
+
+// jointInWorld reports whether j is in w.Joints during the current Step.
+func (w *RigidWorld) jointInWorld(j Joint) bool {
+	if sj, ok := j.(stampedJoint); ok {
+		return sj.jointWorldStamp() == w.stamp && w.stamp != 0
+	}
+	return false
+}
+
+// gearJointValid reports whether a GearJoint's two sub-joints are distinct, active
+// in w.Joints, unbroken, non-static-only, and have all bodies present in w.Bodies.
+func (w *RigidWorld) gearJointValid(g *GearJoint) bool {
+	if g == nil || g.Joint1 == nil || g.Joint2 == nil || g.Joint1 == g.Joint2 || !isFinite32(g.Ratio) {
+		return false
+	}
+	if !w.jointInWorld(g.Joint1) || !w.jointInWorld(g.Joint2) {
+		return false
+	}
+	a1, b1, ok1 := gearSubJointBodies(g.Joint1)
+	a2, b2, ok2 := gearSubJointBodies(g.Joint2)
+	if !ok1 || !ok2 {
+		return false
+	}
+	if !w.inWorld(a1) || !w.inWorld(b1) || !w.inWorld(a2) || !w.inWorld(b2) {
+		return false
+	}
+	return !a1.fixed() || !b1.fixed() || !a2.fixed() || !b2.fixed()
+}
+
+// jointActiveInStep reports whether j is non-nil and, for composite joints like GearJoint,
+// has valid live sub-joints and bodies in w during the current Step.
+func (w *RigidWorld) jointActiveInStep(j Joint) bool {
+	if j == nil {
+		return false
+	}
+	if g, ok := j.(*GearJoint); ok {
+		return w.gearJointValid(g)
+	}
+	return true
+}
+
+// drivenJoint reports whether j drives its bodies however still they are: a MouseJoint or MotorJoint that pulls with force/torque, or a RevoluteJoint, PrismaticJoint or WheelJoint whose motor or position drive is on. Their targets are fields a game may change on any step without telling the world, so the bodies they drive stay awake while the drive is on.
 func drivenJoint(j Joint) bool {
 	switch j := j.(type) {
 	case *MouseJoint:
 		return j != nil && j.MaxForce > 0
+	case *MotorJoint:
+		return j != nil && (j.MaxForce > 0 || j.MaxTorque > 0)
 	case *RevoluteJoint:
-		return j != nil && j.EnableMotor && j.MaxMotorTorque > 0
+		return j != nil && ((j.EnableMotor && j.MaxMotorTorque > 0) || (j.EnableDrive && (j.DriveStiffness > 0 || j.DriveDamping > 0)))
 	case *PrismaticJoint:
-		return j != nil && j.EnableMotor && j.MaxMotorForce > 0
+		return j != nil && ((j.EnableMotor && j.MaxMotorForce > 0) || (j.EnableDrive && (j.DriveStiffness > 0 || j.DriveDamping > 0)))
 	case *WheelJoint:
 		return j != nil && j.EnableMotor && j.MaxMotorTorque > 0
 	}
@@ -365,11 +458,19 @@ func drivenJoint(j Joint) bool {
 func (w *RigidWorld) awakeJoints() []Joint {
 	joints := w.scratch.joints[:0]
 	for _, j := range w.Joints {
-		if j == nil {
+		if !w.jointActiveInStep(j) {
 			continue
 		}
-		a, b := jointPair(j)
-		if a.awakeDynamic() || b.awakeDynamic() {
+		var buf [4]*RigidBody
+		n := collectJointBodies(j, &buf)
+		awake := false
+		for i := range n {
+			if buf[i].awakeDynamic() {
+				awake = true
+				break
+			}
+		}
+		if awake {
 			joints = append(joints, j)
 		}
 	}
@@ -574,12 +675,11 @@ func (w *RigidWorld) updateSleep(manifolds []rigidManifold, joints []Joint, area
 	// A body a joint drives never counts as resting: the drive's target can change at any time.
 	for _, j := range joints {
 		if drivenJoint(j) {
-			a, b := jointPair(j)
-			for _, d := range [2]*RigidBody{a, b} {
+			visitJointBodies(j, func(d *RigidBody) {
 				if d.awakeDynamic() {
 					d.sleepTime = 0
 				}
-			}
+			})
 		}
 	}
 	// A body touching a moving kinematic body or a conveyor surface never counts as resting either: it rides or is pushed.
@@ -604,8 +704,7 @@ func (w *RigidWorld) updateSleep(manifolds []rigidManifold, joints []Joint, area
 		w.union(parent, w.touching[i].a, w.touching[i].b)
 	}
 	for _, j := range joints {
-		a, b := jointPair(j)
-		w.union(parent, a, b)
+		w.unionJointBodies(parent, j)
 	}
 	// islandRest[root] is the shortest rest time in the island, the time the whole island has rested.
 	islandRest := w.scratch.islandRest[:0]
