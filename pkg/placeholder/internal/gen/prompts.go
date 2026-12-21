@@ -66,30 +66,43 @@ func addPrompts(files map[string][]byte) error {
 		add("mouse", m.token, "mouse_"+m.token, m.text, m.mark, blue2, true)
 	}
 	add("touch", "tap", "touch_tap", "Tap", "+", green1, true)
-
-	for _, b := range []struct{ token, text, mark string }{
-		{"south", "South", "↓"}, {"east", "East", "→"}, {"west", "West", "←"}, {"north", "North", "↑"},
-		{"leftShoulder", "L1", "L1"}, {"rightShoulder", "R1", "R1"},
-		{"leftTrigger", "L2", "L2"}, {"rightTrigger", "R2", "R2"},
-		{"leftStick", "L3", "L3"}, {"rightStick", "R3", "R3"},
-		{"dpadUp", "D-pad Up", "↑"}, {"dpadDown", "D-pad Down", "↓"},
-		{"dpadLeft", "D-pad Left", "←"}, {"dpadRight", "D-pad Right", "→"},
-		{"back", "Back", "-"}, {"start", "Start", "+"}, {"home", "Home", "^"},
+	// input.DefaultPromptTable names these touch icons for gestures that no binding token produces, so they are drawn without glyph-set entries.
+	for _, t := range []struct{ icon, mark string }{
+		{"touch_back", "←"}, {"touch_attack", "!"}, {"touch_double_tap", "2x"}, {"touch_pause", "||"},
 	} {
-		add("gamepad", b.token, "gamepad_"+b.token, b.text, b.mark, grey2, true)
+		art[t.icon] = promptArt{mark: t.mark, fill: green1, round: true}
+	}
+
+	// Tokens are the gamepad button names bindings resolve to (input's gamepadButtonNames); icons follow input.DefaultPromptTable's naming.
+	for _, b := range []struct{ token, icon, text, mark string }{
+		{"south", "south", "South", "↓"}, {"east", "east", "East", "→"}, {"west", "west", "West", "←"}, {"north", "north", "North", "↑"},
+		{"left_shoulder", "l1", "L1", "L1"}, {"right_shoulder", "r1", "R1", "R1"},
+		{"left_trigger", "l2", "L2", "L2"}, {"right_trigger", "r2", "R2", "R2"},
+		{"left_stick", "l3", "L3", "L3"}, {"right_stick", "r3", "R3", "R3"},
+		{"dpad_up", "dpad_up", "D-pad Up", "↑"}, {"dpad_down", "dpad_down", "D-pad Down", "↓"},
+		{"dpad_left", "dpad_left", "D-pad Left", "←"}, {"dpad_right", "dpad_right", "D-pad Right", "→"},
+		{"back", "back", "Back", "-"}, {"start", "start", "Start", "+"}, {"home", "home", "Home", "^"},
+	} {
+		add("gamepad", b.token, "gamepad_"+b.icon, b.text, b.mark, grey2, true)
 	}
 	faceButtons := []string{"south", "east", "west", "north"}
+	shoulderButtons := []string{"left_shoulder", "right_shoulder", "left_trigger", "right_trigger"}
 	for _, family := range []struct {
 		device, prefix       string
 		icons, labels, marks [4]string
 		colors               [4]color.NRGBA
+		shoulders            [4]string
 	}{
-		{"xbox", "xbox", [4]string{"a", "b", "x", "y"}, [4]string{"A", "B", "X", "Y"}, [4]string{"A", "B", "X", "Y"}, [4]color.NRGBA{green1, red, blue2, brown2}},
-		{"playstation", "ps", [4]string{"cross", "circle", "square", "triangle"}, [4]string{"Cross", "Circle", "Square", "Triangle"}, [4]string{"×", "○", "□", "△"}, [4]color.NRGBA{blue2, red, purple, green1}},
-		{"nintendo", "nintendo", [4]string{"b", "a", "y", "x"}, [4]string{"B", "A", "Y", "X"}, [4]string{"B", "A", "Y", "X"}, [4]color.NRGBA{purple, purple, purple, purple}},
+		{"xbox", "xbox", [4]string{"a", "b", "x", "y"}, [4]string{"A", "B", "X", "Y"}, [4]string{"A", "B", "X", "Y"}, [4]color.NRGBA{green1, red, blue2, brown2}, [4]string{"LB", "RB", "LT", "RT"}},
+		{"playstation", "ps", [4]string{"cross", "circle", "square", "triangle"}, [4]string{"Cross", "Circle", "Square", "Triangle"}, [4]string{"×", "○", "□", "△"}, [4]color.NRGBA{blue2, red, purple, green1}, [4]string{"L1", "R1", "L2", "R2"}},
+		{"nintendo", "nintendo", [4]string{"b", "a", "y", "x"}, [4]string{"B", "A", "Y", "X"}, [4]string{"B", "A", "Y", "X"}, [4]color.NRGBA{purple, purple, purple, purple}, [4]string{"L", "R", "ZL", "ZR"}},
 	} {
 		for i, token := range faceButtons {
 			add(family.device, token, "gamepad_"+family.prefix+"_"+family.icons[i], family.labels[i], family.marks[i], family.colors[i], true)
+		}
+		for i, token := range shoulderButtons {
+			name := family.shoulders[i]
+			add(family.device, token, "gamepad_"+family.prefix+"_"+strings.ToLower(name), name, name, grey2, true)
 		}
 	}
 	add("xbox", "start", "gamepad_xbox_menu", "Menu", "≡", green1, true)

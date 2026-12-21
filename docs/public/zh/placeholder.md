@@ -77,7 +77,7 @@ jump, err := placeholder.Sound("jump")       // core.AudioSource，可交给 aud
 
 只有导入了这个包的游戏才会把素材包嵌入二进制文件，增加约 430 KB，其中三分之二是音乐。
 
-`placeholder.PromptGlyphs()` 一次加载默认的 `*input.GlyphSet` 及其 `*sprite.Atlas`。用 `PromptTable.SetGlyphSet` 安装字形集。提示的 `Icon` 是 `atlas.Frames` 中的帧名。在 `ScreenBuildOptions.PromptSprites` 中返回 `atlas.Image` 和 `frame.Rect().Bounds()`，即可在[屏幕文件](gameui.md#输入绑定提示)中绘制该图标。
+`placeholder.PromptGlyphs()` 一次加载默认的 `*input.GlyphSet` 及其 `*sprite.Atlas`。用 `PromptTable.SetGlyphSet` 安装字形集。提示的 `Icon` 是 `atlas.Frames` 中的帧名，`input.DefaultPromptTable` 用到的每个图标也都在其中。在 `ScreenBuildOptions.PromptSprites` 中返回 `atlas.Image` 和 `frame.Rect().Bounds()`，即可在[屏幕文件](gameui.md#输入绑定提示)中绘制该图标。
 
 ## 复制到项目中
 

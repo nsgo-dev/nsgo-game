@@ -5,21 +5,21 @@ devices:
       label: '[Back]'
       icon: gamepad_back
       glyph: Back
-    dpadDown:
+    dpad_down:
       label: '[D-pad Down]'
-      icon: gamepad_dpadDown
+      icon: gamepad_dpad_down
       glyph: D-pad Down
-    dpadLeft:
+    dpad_left:
       label: '[D-pad Left]'
-      icon: gamepad_dpadLeft
+      icon: gamepad_dpad_left
       glyph: D-pad Left
-    dpadRight:
+    dpad_right:
       label: '[D-pad Right]'
-      icon: gamepad_dpadRight
+      icon: gamepad_dpad_right
       glyph: D-pad Right
-    dpadUp:
+    dpad_up:
       label: '[D-pad Up]'
-      icon: gamepad_dpadUp
+      icon: gamepad_dpad_up
       glyph: D-pad Up
     east:
       label: '[East]'
@@ -29,33 +29,33 @@ devices:
       label: '[Home]'
       icon: gamepad_home
       glyph: Home
-    leftShoulder:
+    left_shoulder:
       label: '[L1]'
-      icon: gamepad_leftShoulder
+      icon: gamepad_l1
       glyph: L1
-    leftStick:
+    left_stick:
       label: '[L3]'
-      icon: gamepad_leftStick
+      icon: gamepad_l3
       glyph: L3
-    leftTrigger:
+    left_trigger:
       label: '[L2]'
-      icon: gamepad_leftTrigger
+      icon: gamepad_l2
       glyph: L2
     north:
       label: '[North]'
       icon: gamepad_north
       glyph: North
-    rightShoulder:
+    right_shoulder:
       label: '[R1]'
-      icon: gamepad_rightShoulder
+      icon: gamepad_r1
       glyph: R1
-    rightStick:
+    right_stick:
       label: '[R3]'
-      icon: gamepad_rightStick
+      icon: gamepad_r3
       glyph: R3
-    rightTrigger:
+    right_trigger:
       label: '[R2]'
-      icon: gamepad_rightTrigger
+      icon: gamepad_r2
       glyph: R2
     south:
       label: '[South]'
@@ -496,10 +496,26 @@ devices:
       label: '[A]'
       icon: gamepad_nintendo_a
       glyph: A
+    left_shoulder:
+      label: '[L]'
+      icon: gamepad_nintendo_l
+      glyph: L
+    left_trigger:
+      label: '[ZL]'
+      icon: gamepad_nintendo_zl
+      glyph: ZL
     north:
       label: '[X]'
       icon: gamepad_nintendo_x
       glyph: X
+    right_shoulder:
+      label: '[R]'
+      icon: gamepad_nintendo_r
+      glyph: R
+    right_trigger:
+      label: '[ZR]'
+      icon: gamepad_nintendo_zr
+      glyph: ZR
     south:
       label: '[B]'
       icon: gamepad_nintendo_b
@@ -517,10 +533,26 @@ devices:
       label: '[Circle]'
       icon: gamepad_ps_circle
       glyph: Circle
+    left_shoulder:
+      label: '[L1]'
+      icon: gamepad_ps_l1
+      glyph: L1
+    left_trigger:
+      label: '[L2]'
+      icon: gamepad_ps_l2
+      glyph: L2
     north:
       label: '[Triangle]'
       icon: gamepad_ps_triangle
       glyph: Triangle
+    right_shoulder:
+      label: '[R1]'
+      icon: gamepad_ps_r1
+      glyph: R1
+    right_trigger:
+      label: '[R2]'
+      icon: gamepad_ps_r2
+      glyph: R2
     south:
       label: '[Cross]'
       icon: gamepad_ps_cross
@@ -543,10 +575,26 @@ devices:
       label: '[B]'
       icon: gamepad_xbox_b
       glyph: B
+    left_shoulder:
+      label: '[LB]'
+      icon: gamepad_xbox_lb
+      glyph: LB
+    left_trigger:
+      label: '[LT]'
+      icon: gamepad_xbox_lt
+      glyph: LT
     north:
       label: '[Y]'
       icon: gamepad_xbox_y
       glyph: "Y"
+    right_shoulder:
+      label: '[RB]'
+      icon: gamepad_xbox_rb
+      glyph: RB
+    right_trigger:
+      label: '[RT]'
+      icon: gamepad_xbox_rt
+      glyph: RT
     south:
       label: '[A]'
       icon: gamepad_xbox_a
