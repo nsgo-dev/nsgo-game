@@ -94,6 +94,14 @@ func sanitizePostProcess(o PathPostProcessOptions) PathPostProcessOptions {
 
 // edgeCoveredNearVertexNavMesh reports whether poly's edge a->b has an allowed shared-edge
 // link covering the neighborhood of endpoint anchor (which lies on a->b).
+func filterAllowsPolyWithCost(filter NavFilter, area NavArea, flags NavFlags) bool {
+	if !filter.Allows(area, flags) {
+		return false
+	}
+	c := filter.AreaCost(area)
+	return c > 0 && !math.IsNaN(c) && !math.IsInf(c, 0)
+}
+
 func (nm *NavMesh) edgeCoveredNearVertex(poly *NavPoly, a, b, anchor math3d.Vec3, filter NavFilter) bool {
 	dx, dz := float64(b.X-a.X), float64(b.Z-a.Z)
 	edgeLen := math.Hypot(dx, dz)
@@ -118,7 +126,7 @@ func (nm *NavMesh) edgeCoveredNearVertex(poly *NavPoly, a, b, anchor math3d.Vec3
 			continue
 		}
 		np := &nm.Polys[link.Neighbor]
-		if !filter.Allows(np.Area, np.Flags) {
+		if !filterAllowsPolyWithCost(filter, np.Area, np.Flags) {
 			continue
 		}
 		if pointOnSegmentXZ(px, pz, link.Left, link.Right, sharedEdgeEps*2) {
@@ -216,7 +224,7 @@ func (tm *TiledNavMesh) edgeCoveredNearVertex(slot *navTileSlot3D, polyIdx int32
 			continue
 		}
 		np := &ns.polys[tl.toPoly]
-		if !filter.Allows(np.Area, np.Flags) {
+		if !filterAllowsPolyWithCost(filter, np.Area, np.Flags) {
 			continue
 		}
 		if pointOnSegmentXZ(px, pz, tl.left, tl.right, sharedEdgeEps*2) {
@@ -299,15 +307,22 @@ func (tm *TiledNavMesh) isBoundaryVertex(startRef NavPolyRef, v math3d.Vec3, fil
 
 // --- Shared Surface-Aware 3D Post-Processing Engine ---
 
+type postProcessRayTrace struct {
+	hitPt     math3d.Vec3
+	hitPoly   *NavPoly
+	blocked   bool
+	crossings []math3d.Vec3
+}
+
 type postProcessSurface struct {
-	polyCount   int
-	portalCount int
-	polyAt      func(i int) *NavPoly
-	portalAt    func(i int) (left, right math3d.Vec3)
-	isBoundary  func(polyIdx int, v math3d.Vec3) bool
-	raycast     func(a, b math3d.Vec3, maxAreaCost float64) (hitPt math3d.Vec3, hitPoly *NavPoly, blocked bool)
-	filter      NavFilter
-	post        PathPostProcessOptions
+	polyCount    int
+	portalCount  int
+	polyAt       func(i int) *NavPoly
+	portalAt     func(i int) (left, right math3d.Vec3)
+	isBoundary   func(polyIdx int, v math3d.Vec3) bool
+	raycastTrace func(a, b math3d.Vec3, maxAreaCost float64, needCrossings bool) postProcessRayTrace
+	filter       NavFilter
+	post         PathPostProcessOptions
 }
 
 func insetPortalEndpoints(left, right math3d.Vec3, poly *NavPoly, clearance float32, leftBoundary, rightBoundary bool) (math3d.Vec3, math3d.Vec3) {
@@ -553,8 +568,8 @@ func (s *postProcessSurface) roundCorners3D(pts []math3d.Vec3, maxCost float64) 
 		ux, uz := inX/lenIn, inZ/lenIn
 		vx, vz := outX/lenOut, outZ/lenOut
 		cosTheta := ux*vx + uz*vz
-		// Do not round collinear XZ segments (e.g. pure vertical slope bends on ramps/hills).
-		if cosTheta <= -0.999 {
+		// Do not round collinear XZ segments (pure vertical slope bends) or near-180° hairpins/switchbacks.
+		if cosTheta <= -0.999 || cosTheta >= 0.999 {
 			if !out[len(out)-1].ApproxEqual(b, 1e-4) {
 				out = append(out, b)
 			}
@@ -572,19 +587,29 @@ func (s *postProcessSurface) roundCorners3D(pts []math3d.Vec3, maxCost float64) 
 			t0XZ := math3d.Vec3{X: float32(float64(b.X) + ux*d), Y: b.Y, Z: float32(float64(b.Z) + uz*d)}
 			t1XZ := math3d.Vec3{X: float32(float64(b.X) + vx*d), Y: b.Y, Z: float32(float64(b.Z) + vz*d)}
 
-			t0, _, blocked0 := s.raycast(b, t0XZ, maxCost)
-			if blocked0 {
+			tr0 := s.raycastTrace(b, t0XZ, maxCost, false)
+			if tr0.blocked {
 				continue
 			}
-			if _, _, blockedPrev := s.raycast(prevOut, t0, maxCost); blockedPrev {
+			t0 := tr0.hitPt
+			trPrev := s.raycastTrace(prevOut, t0, maxCost, true)
+			if trPrev.blocked || math.Abs(float64(trPrev.hitPt.Y-t0.Y)) > float64(sharedEdgeEps) {
 				continue
 			}
-			t1, _, blocked1 := s.raycast(b, t1XZ, maxCost)
-			if blocked1 {
+			tr1 := s.raycastTrace(b, t1XZ, maxCost, false)
+			if tr1.blocked {
+				continue
+			}
+			t1 := tr1.hitPt
+			trC := s.raycastTrace(t1, c, maxCost, false)
+			if trC.blocked || math.Abs(float64(trC.hitPt.Y-c.Y)) > float64(sharedEdgeEps) {
 				continue
 			}
 
-			arc := append(arcBuf[:0], t0)
+			arc := append(arcBuf[:0], trPrev.crossings...)
+			if len(arc) == 0 || !arc[len(arc)-1].ApproxEqual(t0, 1e-4) {
+				arc = append(arc, t0)
+			}
 			cur := t0
 			arcValid := true
 			for k := 1; k <= segs; k++ {
@@ -596,18 +621,24 @@ func (s *postProcessSurface) roundCorners3D(pts []math3d.Vec3, maxCost float64) 
 				if k == segs {
 					qTarget = t1
 				}
-				hitPt, hitPoly, blocked := s.raycast(cur, qTarget, maxCost)
-				if blocked {
+				tr := s.raycastTrace(cur, qTarget, maxCost, true)
+				if tr.blocked {
 					arcValid = false
 					break
 				}
-				if hitPoly != nil && hitPoly.Detail != nil && hitPoly.ContainsXZ(cur.X, cur.Z) {
-					arc = appendDetailSegmentCrossings(arc, hitPoly, cur, hitPt)
+				if k == segs && math.Abs(float64(tr.hitPt.Y-t1.Y)) > float64(sharedEdgeEps) {
+					arcValid = false
+					break
 				}
-				if !arc[len(arc)-1].ApproxEqual(hitPt, 1e-4) {
-					arc = append(arc, hitPt)
+				for _, cp := range tr.crossings {
+					if !arc[len(arc)-1].ApproxEqual(cp, 1e-4) {
+						arc = append(arc, cp)
+					}
 				}
-				cur = hitPt
+				if !arc[len(arc)-1].ApproxEqual(tr.hitPt, 1e-4) {
+					arc = append(arc, tr.hitPt)
+				}
+				cur = tr.hitPt
 			}
 			if !arcValid {
 				continue
@@ -673,8 +704,18 @@ func (s *postProcessSurface) simplifyRDP3D(pts []math3d.Vec3, maxCost float64) [
 			}
 		}
 		if maxDist <= eps {
-			if _, _, blocked := s.raycast(a, b, maxCost); !blocked {
-				return
+			tr := s.raycastTrace(a, b, maxCost, true)
+			if !tr.blocked && math.Abs(float64(tr.hitPt.Y-b.Y)) <= float64(sharedEdgeEps) {
+				surfaceOK := true
+				for _, cp := range tr.crossings {
+					if pointToSegmentDist3D(cp, a, b) > eps {
+						surfaceOK = false
+						break
+					}
+				}
+				if surfaceOK {
+					return
+				}
 			}
 		}
 		split := maxIdx
@@ -696,11 +737,11 @@ func (s *postProcessSurface) simplifyRDP3D(pts []math3d.Vec3, maxCost float64) [
 	return out
 }
 
-// --- NavMesh Raycast with Max Area Cost ---
+// --- NavMesh & TiledNavMesh Surface-Tracing Raycasts with Max Area Cost ---
 
-func (nm *NavMesh) raycastWithCost(start, target math3d.Vec3, filter NavFilter, maxAreaCost float64) (math3d.Vec3, *NavPoly, bool) {
+func (nm *NavMesh) raycastWithCostTrace(start, target math3d.Vec3, filter NavFilter, maxAreaCost float64, needCrossings bool) postProcessRayTrace {
 	if nm == nil || len(nm.Polys) == 0 || !isFiniteVec3(start) || !isFiniteVec3(target) {
-		return start, nil, true
+		return postProcessRayTrace{hitPt: start, blocked: true}
 	}
 	allowPoly := func(p *NavPoly) bool {
 		if !filter.Allows(p.Area, p.Flags) {
@@ -720,25 +761,50 @@ func (nm *NavMesh) raycastWithCost(start, target math3d.Vec3, filter NavFilter, 
 	}
 	var startBuf [16]int
 	rawStarts := nm.bvhFindPolysAt(start, tol, filter, maxAreaCost > 0, startBuf[:0])
+	// Restrict start candidates to the vertical level matching start.Y so stacked floors never jump.
+	minDY := math.Inf(1)
 	starts := startBuf[:0]
 	for _, idx := range rawStarts {
-		if allowPoly(&nm.Polys[idx]) {
-			starts = append(starts, idx)
+		p := &nm.Polys[idx]
+		if !allowPoly(p) {
+			continue
 		}
+		dy := math.Abs(float64(p.HeightAt(start.X, start.Z) - start.Y))
+		if dy < minDY {
+			minDY = dy
+		}
+		starts = append(starts, idx)
 	}
 	if len(starts) == 0 {
-		return start, nil, true
+		return postProcessRayTrace{hitPt: start, blocked: true}
+	}
+	if len(starts) > 1 {
+		vertCutoff := minDY + float64(sharedEdgeEps)*2
+		n := 0
+		for _, idx := range starts {
+			if math.Abs(float64(nm.Polys[idx].HeightAt(start.X, start.Z)-start.Y)) <= vertCutoff {
+				starts[n] = idx
+				n++
+			}
+		}
+		starts = starts[:n]
 	}
 	startPoly := nm.pickBestRayStartPoly(starts, start, target)
 
-	// Walk shared-edge links checking allowPoly (filter + maxAreaCost).
 	sx, sz := float64(start.X), float64(start.Z)
 	tx, tz := float64(target.X), float64(target.Z)
 	dx, dz := tx-sx, tz-sz
 	tfX, tfZ := target.X, target.Z
-	if dx*dx+dz*dz < 1e-12 || nm.Polys[startPoly].ContainsXZ(tfX, tfZ) {
-		p := &nm.Polys[startPoly]
-		return math3d.Vec3{X: tfX, Y: p.HeightAt(tfX, tfZ), Z: tfZ}, p, false
+	var crossings []math3d.Vec3
+
+	sp := &nm.Polys[startPoly]
+	segFrom := math3d.Vec3{X: start.X, Y: sp.HeightAt(start.X, start.Z), Z: start.Z}
+	if dx*dx+dz*dz < 1e-12 || sp.ContainsXZ(tfX, tfZ) {
+		endPt := math3d.Vec3{X: tfX, Y: sp.HeightAt(tfX, tfZ), Z: tfZ}
+		if needCrossings && sp.Detail != nil {
+			crossings = appendDetailSegmentCrossings(crossings, sp, segFrom, endPt)
+		}
+		return postProcessRayTrace{hitPt: endPt, hitPoly: sp, blocked: false, crossings: crossings}
 	}
 
 	curPoly := startPoly
@@ -754,23 +820,47 @@ func (nm *NavMesh) raycastWithCost(start, target math3d.Vec3, filter NavFilter, 
 		return false
 	}
 
+	recordTransition := func(fromPoly, toPoly *NavPoly, ex, ez float64) {
+		exitX, exitZ := float32(ex), float32(ez)
+		exitPt := math3d.Vec3{X: exitX, Y: fromPoly.HeightAt(exitX, exitZ), Z: exitZ}
+		if needCrossings {
+			if fromPoly.Detail != nil {
+				crossings = appendDetailSegmentCrossings(crossings, fromPoly, segFrom, exitPt)
+			}
+			if !samePlane(fromPoly, toPoly) || fromPoly.Detail != nil || toPoly.Detail != nil {
+				if len(crossings) == 0 || !crossings[len(crossings)-1].ApproxEqual(exitPt, 1e-4) {
+					crossings = append(crossings, exitPt)
+				}
+			}
+		}
+		segFrom = math3d.Vec3{X: exitX, Y: toPoly.HeightAt(exitX, exitZ), Z: exitZ}
+	}
+
 	maxSteps := len(nm.Polys) + 2
 	for range maxSteps {
 		poly := &nm.Polys[curPoly]
 		if poly.ContainsXZ(tfX, tfZ) {
-			return math3d.Vec3{X: tfX, Y: poly.HeightAt(tfX, tfZ), Z: tfZ}, poly, false
+			endPt := math3d.Vec3{X: tfX, Y: poly.HeightAt(tfX, tfZ), Z: tfZ}
+			if needCrossings && poly.Detail != nil {
+				crossings = appendDetailSegmentCrossings(crossings, poly, segFrom, endPt)
+			}
+			return postProcessRayTrace{hitPt: endPt, hitPoly: poly, blocked: false, crossings: crossings}
 		}
 		tExit, _, _, ok := polyRayExitXZ(poly, sx, sz, dx, dz)
 		if !ok {
 			ex, ez := float32(sx+dx*curT), float32(sz+dz*curT)
-			return math3d.Vec3{X: ex, Y: poly.HeightAt(ex, ez), Z: ez}, poly, true
+			return postProcessRayTrace{hitPt: math3d.Vec3{X: ex, Y: poly.HeightAt(ex, ez), Z: ez}, hitPoly: poly, blocked: true}
 		}
 		if tExit < curT {
 			tExit = curT
 		}
 		if tExit >= 1.0-1e-9 {
 			if poly.ContainsXZ(tfX, tfZ) {
-				return math3d.Vec3{X: tfX, Y: poly.HeightAt(tfX, tfZ), Z: tfZ}, poly, false
+				endPt := math3d.Vec3{X: tfX, Y: poly.HeightAt(tfX, tfZ), Z: tfZ}
+				if needCrossings && poly.Detail != nil {
+					crossings = appendDetailSegmentCrossings(crossings, poly, segFrom, endPt)
+				}
+				return postProcessRayTrace{hitPt: endPt, hitPoly: poly, blocked: false, crossings: crossings}
 			}
 			tExit = 1.0
 		}
@@ -802,12 +892,17 @@ func (nm *NavMesh) raycastWithCost(start, target math3d.Vec3, filter NavFilter, 
 			}
 		}
 		if reachedTarget || nextPoly >= 0 {
+			np := &nm.Polys[nextPoly]
+			recordTransition(poly, np, ex, ez)
 			curPoly = nextPoly
 			curT = tExit
 			visited = append(visited, curPoly)
 			if reachedTarget {
-				np := &nm.Polys[curPoly]
-				return math3d.Vec3{X: tfX, Y: np.HeightAt(tfX, tfZ), Z: tfZ}, np, false
+				endPt := math3d.Vec3{X: tfX, Y: np.HeightAt(tfX, tfZ), Z: tfZ}
+				if needCrossings && np.Detail != nil {
+					crossings = appendDetailSegmentCrossings(crossings, np, segFrom, endPt)
+				}
+				return postProcessRayTrace{hitPt: endPt, hitPoly: np, blocked: false, crossings: crossings}
 			}
 			continue
 		}
@@ -815,6 +910,8 @@ func (nm *NavMesh) raycastWithCost(start, target math3d.Vec3, filter NavFilter, 
 		// Corner bridge across shared vertices (e.g. 4-quad grid corners).
 		bridgePoly := nm.findCornerBridgeCost3D(curPoly, ex, ez, sx, sz, dx, dz, tfX, tfZ, tExit, allowPoly, hasVisited)
 		if bridgePoly >= 0 {
+			np := &nm.Polys[bridgePoly]
+			recordTransition(poly, np, ex, ez)
 			curPoly = bridgePoly
 			curT = tExit
 			visited = append(visited, curPoly)
@@ -822,12 +919,231 @@ func (nm *NavMesh) raycastWithCost(start, target math3d.Vec3, filter NavFilter, 
 		}
 
 		hx, hz := float32(ex), float32(ez)
-		return math3d.Vec3{X: hx, Y: poly.HeightAt(hx, hz), Z: hz}, poly, true
+		return postProcessRayTrace{hitPt: math3d.Vec3{X: hx, Y: poly.HeightAt(hx, hz), Z: hz}, hitPoly: poly, blocked: true}
 	}
 
 	ex, ez := float32(sx+dx*curT), float32(sz+dz*curT)
 	poly := &nm.Polys[curPoly]
-	return math3d.Vec3{X: ex, Y: poly.HeightAt(ex, ez), Z: ez}, poly, true
+	return postProcessRayTrace{hitPt: math3d.Vec3{X: ex, Y: poly.HeightAt(ex, ez), Z: ez}, hitPoly: poly, blocked: true}
+}
+
+func (tm *TiledNavMesh) raycastWithCostTrace(
+	start, target math3d.Vec3,
+	filter NavFilter,
+	maxAreaCost float64,
+	needCrossings bool,
+	extraTiles *[]world3d.ChunkCoord,
+) postProcessRayTrace {
+	if tm == nil || len(tm.tiles) == 0 || !isFiniteVec3(start) || !isFiniteVec3(target) {
+		return postProcessRayTrace{hitPt: start, blocked: true}
+	}
+	allowPoly := func(p *NavPoly) bool {
+		if !filter.Allows(p.Area, p.Flags) {
+			return false
+		}
+		if maxAreaCost > 0 {
+			c := filter.AreaCost(p.Area)
+			if c <= 0 || math.IsNaN(c) || math.IsInf(c, 0) || c > maxAreaCost {
+				return false
+			}
+		}
+		return true
+	}
+	rawStarts := tm.findPolyLocsAt(start, filter, maxAreaCost > 0)
+	// Restrict start candidates to the vertical level matching start.Y so stacked floors never jump.
+	minDY := math.Inf(1)
+	starts := make([]polyLoc3D, 0, len(rawStarts))
+	for _, loc := range rawStarts {
+		p := &tm.slots[loc.slot].polys[loc.poly]
+		if !allowPoly(p) {
+			continue
+		}
+		dy := math.Abs(float64(p.HeightAt(start.X, start.Z) - start.Y))
+		if dy < minDY {
+			minDY = dy
+		}
+		starts = append(starts, loc)
+	}
+	if len(starts) == 0 {
+		return postProcessRayTrace{hitPt: start, blocked: true}
+	}
+	if len(starts) > 1 {
+		vertCutoff := minDY + float64(sharedEdgeEps)*2
+		n := 0
+		for _, loc := range starts {
+			p := &tm.slots[loc.slot].polys[loc.poly]
+			if math.Abs(float64(p.HeightAt(start.X, start.Z)-start.Y)) <= vertCutoff {
+				starts[n] = loc
+				n++
+			}
+		}
+		starts = starts[:n]
+	}
+
+	curLoc := starts[0]
+	sx, sz := float64(start.X), float64(start.Z)
+	tx, tz := float64(target.X), float64(target.Z)
+	dx, dz := tx-sx, tz-sz
+	tfX, tfZ := target.X, target.Z
+	if len(starts) > 1 && dx*dx+dz*dz >= 1e-12 {
+		bestT := -1.0
+		for _, loc := range starts {
+			poly := &tm.slots[loc.slot].polys[loc.poly]
+			if poly.ContainsXZ(tfX, tfZ) {
+				curLoc = loc
+				break
+			}
+			tExit, _, _, ok := polyRayExitXZ(poly, sx, sz, dx, dz)
+			if ok && tExit > bestT {
+				bestT = tExit
+				curLoc = loc
+			}
+		}
+	}
+
+	curSlot := tm.slots[curLoc.slot]
+	if extraTiles != nil {
+		*extraTiles = append(*extraTiles, curSlot.coord)
+	}
+	var crossings []math3d.Vec3
+	sp := &curSlot.polys[curLoc.poly]
+	segFrom := math3d.Vec3{X: start.X, Y: sp.HeightAt(start.X, start.Z), Z: start.Z}
+	if dx*dx+dz*dz < 1e-12 || sp.ContainsXZ(tfX, tfZ) {
+		endPt := math3d.Vec3{X: tfX, Y: sp.HeightAt(tfX, tfZ), Z: tfZ}
+		if needCrossings && sp.Detail != nil {
+			crossings = appendDetailSegmentCrossings(crossings, sp, segFrom, endPt)
+		}
+		return postProcessRayTrace{hitPt: endPt, hitPoly: sp, blocked: false, crossings: crossings}
+	}
+
+	curT := 0.0
+	visited := make(map[polyLoc3D]bool, 16)
+	visited[curLoc] = true
+
+	recordTransition := func(fromPoly, toPoly *NavPoly, ex, ez float64) {
+		exitX, exitZ := float32(ex), float32(ez)
+		exitPt := math3d.Vec3{X: exitX, Y: fromPoly.HeightAt(exitX, exitZ), Z: exitZ}
+		if needCrossings {
+			if fromPoly.Detail != nil {
+				crossings = appendDetailSegmentCrossings(crossings, fromPoly, segFrom, exitPt)
+			}
+			if !samePlane(fromPoly, toPoly) || fromPoly.Detail != nil || toPoly.Detail != nil {
+				if len(crossings) == 0 || !crossings[len(crossings)-1].ApproxEqual(exitPt, 1e-4) {
+					crossings = append(crossings, exitPt)
+				}
+			}
+		}
+		segFrom = math3d.Vec3{X: exitX, Y: toPoly.HeightAt(exitX, exitZ), Z: exitZ}
+	}
+
+	maxSteps := tm.polyCount + 4
+	for range maxSteps {
+		slot := tm.slots[curLoc.slot]
+		if extraTiles != nil {
+			*extraTiles = append(*extraTiles, slot.coord)
+		}
+		poly := &slot.polys[curLoc.poly]
+		if poly.ContainsXZ(tfX, tfZ) {
+			endPt := math3d.Vec3{X: tfX, Y: poly.HeightAt(tfX, tfZ), Z: tfZ}
+			if needCrossings && poly.Detail != nil {
+				crossings = appendDetailSegmentCrossings(crossings, poly, segFrom, endPt)
+			}
+			return postProcessRayTrace{hitPt: endPt, hitPoly: poly, blocked: false, crossings: crossings}
+		}
+		tExit, _, _, ok := polyRayExitXZ(poly, sx, sz, dx, dz)
+		if !ok {
+			ex, ez := float32(sx+dx*curT), float32(sz+dz*curT)
+			return postProcessRayTrace{hitPt: math3d.Vec3{X: ex, Y: poly.HeightAt(ex, ez), Z: ez}, hitPoly: poly, blocked: true}
+		}
+		if tExit < curT {
+			tExit = curT
+		}
+		if tExit >= 1.0-1e-9 {
+			if poly.ContainsXZ(tfX, tfZ) {
+				endPt := math3d.Vec3{X: tfX, Y: poly.HeightAt(tfX, tfZ), Z: tfZ}
+				if needCrossings && poly.Detail != nil {
+					crossings = appendDetailSegmentCrossings(crossings, poly, segFrom, endPt)
+				}
+				return postProcessRayTrace{hitPt: endPt, hitPoly: poly, blocked: false, crossings: crossings}
+			}
+			tExit = 1.0
+		}
+		ex, ez := sx+dx*tExit, sz+dz*tExit
+
+		nextLoc := polyLoc3D{slot: -1, poly: -1}
+		bestNextT := tExit + 1e-9
+		reached := false
+		for _, lid := range slot.polyLinks[curLoc.poly] {
+			tl := slot.links[lid]
+			if tl.offMesh {
+				continue
+			}
+			cand := polyLoc3D{slot: tl.toSlot, poly: tl.toPoly}
+			if visited[cand] {
+				continue
+			}
+			ns := tm.slots[tl.toSlot]
+			if ns == nil {
+				continue
+			}
+			np := &ns.polys[tl.toPoly]
+			if !allowPoly(np) {
+				continue
+			}
+			if !pointOnSegmentXZ(ex, ez, tl.left, tl.right, sharedEdgeEps) {
+				continue
+			}
+			if np.ContainsXZ(tfX, tfZ) {
+				nextLoc = cand
+				reached = true
+				break
+			}
+			nt, _, _, nok := polyRayExitXZ(np, sx, sz, dx, dz)
+			if nok && nt > bestNextT {
+				bestNextT = nt
+				nextLoc = cand
+			}
+		}
+		if reached || nextLoc.slot >= 0 {
+			ns := tm.slots[nextLoc.slot]
+			np := &ns.polys[nextLoc.poly]
+			recordTransition(poly, np, ex, ez)
+			curLoc = nextLoc
+			curT = tExit
+			visited[curLoc] = true
+			if extraTiles != nil {
+				*extraTiles = append(*extraTiles, ns.coord)
+			}
+			if reached {
+				endPt := math3d.Vec3{X: tfX, Y: np.HeightAt(tfX, tfZ), Z: tfZ}
+				if needCrossings && np.Detail != nil {
+					crossings = appendDetailSegmentCrossings(crossings, np, segFrom, endPt)
+				}
+				return postProcessRayTrace{hitPt: endPt, hitPoly: np, blocked: false, crossings: crossings}
+			}
+			continue
+		}
+
+		if bridge, ok := tm.findCornerBridgeTiled3D(curLoc, ex, ez, sx, sz, dx, dz, tExit, target, allowPoly, visited); ok {
+			ns := tm.slots[bridge.slot]
+			np := &ns.polys[bridge.poly]
+			recordTransition(poly, np, ex, ez)
+			curLoc = bridge
+			curT = tExit
+			visited[curLoc] = true
+			if extraTiles != nil {
+				*extraTiles = append(*extraTiles, ns.coord)
+			}
+			continue
+		}
+
+		hx, hz := float32(ex), float32(ez)
+		return postProcessRayTrace{hitPt: math3d.Vec3{X: hx, Y: poly.HeightAt(hx, hz), Z: hz}, hitPoly: poly, blocked: true}
+	}
+
+	ex, ez := float32(sx+dx*curT), float32(sz+dz*curT)
+	poly := &tm.slots[curLoc.slot].polys[curLoc.poly]
+	return postProcessRayTrace{hitPt: math3d.Vec3{X: ex, Y: poly.HeightAt(ex, ez), Z: ez}, hitPoly: poly, blocked: true}
 }
 
 func (nm *NavMesh) findCornerBridgeCost3D(
@@ -895,8 +1211,8 @@ func (nm *NavMesh) postProcessCorridorWithLinks(corridor []int, portals []NavLin
 			polyAt:      func(i int) *NavPoly { return &nm.Polys[segCorridor[i]] },
 			portalAt:    func(i int) (math3d.Vec3, math3d.Vec3) { return segPortals[i].Left, segPortals[i].Right },
 			isBoundary:  func(polyIdx int, v math3d.Vec3) bool { return nm.isBoundaryVertex(segCorridor[polyIdx], v, filter) },
-			raycast: func(a, b math3d.Vec3, maxCost float64) (math3d.Vec3, *NavPoly, bool) {
-				return nm.raycastWithCost(a, b, filter, maxCost)
+			raycastTrace: func(a, b math3d.Vec3, maxCost float64, needCrossings bool) postProcessRayTrace {
+				return nm.raycastWithCostTrace(a, b, filter, maxCost, needCrossings)
 			},
 			filter: filter,
 			post:   post,
@@ -1097,7 +1413,10 @@ func (nm *NavMesh) FindPathWithPostProcessInto(dst []math3d.Vec3, start, goal ma
 
 // --- TiledNavMesh Post-Processing Entry Points ---
 
-func (tm *TiledNavMesh) postProcessTiledCorridor3D(
+func (tm *TiledNavMesh) postProcessTiledCorridor3DInto(
+	pathDst []math3d.Vec3,
+	linksDst []TiledNavPathLink,
+	extraDst []world3d.ChunkCoord,
 	corridor []NavPolyRef,
 	polys []*NavPoly,
 	chain []tiledLink3D,
@@ -1106,7 +1425,22 @@ func (tm *TiledNavMesh) postProcessTiledCorridor3D(
 	post PathPostProcessOptions,
 ) ([]math3d.Vec3, []TiledNavPathLink, []world3d.ChunkCoord) {
 	post = sanitizePostProcess(post)
-	visitedTiles := make(map[world3d.ChunkCoord]bool, len(corridor))
+	extraTiles := extraDst[:0]
+
+	makeSurface := func(segCorridor []NavPolyRef, segPolys []*NavPoly, segPortals []tiledLink3D) postProcessSurface {
+		return postProcessSurface{
+			polyCount:   len(segPolys),
+			portalCount: len(segPortals),
+			polyAt:      func(i int) *NavPoly { return segPolys[i] },
+			portalAt:    func(i int) (math3d.Vec3, math3d.Vec3) { return segPortals[i].left, segPortals[i].right },
+			isBoundary:  func(polyIdx int, v math3d.Vec3) bool { return tm.isBoundaryVertex(segCorridor[polyIdx], v, filter) },
+			raycastTrace: func(a, b math3d.Vec3, maxCost float64, needCrossings bool) postProcessRayTrace {
+				return tm.raycastWithCostTrace(a, b, filter, maxCost, needCrossings, &extraTiles)
+			},
+			filter: filter,
+			post:   post,
+		}
+	}
 
 	buildSeg := func(segCorridor []NavPolyRef, segPolys []*NavPoly, segPortals []tiledLink3D, segStart, segGoal math3d.Vec3) []math3d.Vec3 {
 		// Standard tight funnel (no clearance, no edge-centering) still runs tightenTiledPath3D
@@ -1114,23 +1448,8 @@ func (tm *TiledNavMesh) postProcessTiledCorridor3D(
 		if post.Mode == PathPostProcessFunnel && post.Clearance == 0 {
 			smoothed := smoothCorridorTiled3D(segPolys, segPortals, segStart, segGoal)
 			pts, extra := tm.tightenTiledPath3D(smoothed, segCorridor, segPolys, filter)
-			for _, c := range extra {
-				visitedTiles[c] = true
-			}
-			surf := postProcessSurface{
-				polyCount:   len(segPolys),
-				portalCount: len(segPortals),
-				polyAt:      func(i int) *NavPoly { return segPolys[i] },
-				portalAt:    func(i int) (math3d.Vec3, math3d.Vec3) { return segPortals[i].left, segPortals[i].right },
-				isBoundary:  func(polyIdx int, v math3d.Vec3) bool { return tm.isBoundaryVertex(segCorridor[polyIdx], v, filter) },
-				raycast: func(a, b math3d.Vec3, maxCost float64) (math3d.Vec3, *NavPoly, bool) {
-					hit, blocked := tm.raycastWithFilterInternal(a, b, filter, maxCost, nil, visitedTiles)
-					_, hp := tm.resolveRef(hit.Poly)
-					return hit.Point, hp, blocked
-				},
-				filter: filter,
-				post:   post,
-			}
+			extraTiles = append(extraTiles, extra...)
+			surf := makeSurface(segCorridor, segPolys, segPortals)
 			maxCost := surf.maxCorridorAreaCost()
 			if post.CornerRadius > 0 && len(pts) >= 3 {
 				pts = surf.roundCorners3D(pts, maxCost)
@@ -1141,20 +1460,7 @@ func (tm *TiledNavMesh) postProcessTiledCorridor3D(
 			return pts
 		}
 
-		surf := postProcessSurface{
-			polyCount:   len(segPolys),
-			portalCount: len(segPortals),
-			polyAt:      func(i int) *NavPoly { return segPolys[i] },
-			portalAt:    func(i int) (math3d.Vec3, math3d.Vec3) { return segPortals[i].left, segPortals[i].right },
-			isBoundary:  func(polyIdx int, v math3d.Vec3) bool { return tm.isBoundaryVertex(segCorridor[polyIdx], v, filter) },
-			raycast: func(a, b math3d.Vec3, maxCost float64) (math3d.Vec3, *NavPoly, bool) {
-				hit, blocked := tm.raycastWithFilterInternal(a, b, filter, maxCost, nil, visitedTiles)
-				_, hp := tm.resolveRef(hit.Poly)
-				return hit.Point, hp, blocked
-			},
-			filter: filter,
-			post:   post,
-		}
+		surf := makeSurface(segCorridor, segPolys, segPortals)
 		return surf.buildSegment(segStart, segGoal)
 	}
 
@@ -1166,11 +1472,13 @@ func (tm *TiledNavMesh) postProcessTiledCorridor3D(
 		}
 	}
 
-	var out []math3d.Vec3
+	out := pathDst[:0]
 	var links []TiledNavPathLink
 	if !hasOffMesh {
-		out = buildSeg(corridor, polys, chain, start, goal)
+		segPts := buildSeg(corridor, polys, chain, start, goal)
+		out = append(out, segPts...)
 	} else {
+		links = linksDst[:0]
 		segStart := start
 		segBegin := 0
 		for i, tl := range chain {
@@ -1215,14 +1523,6 @@ func (tm *TiledNavMesh) postProcessTiledCorridor3D(
 			}
 		}
 	}
-
-	var extraTiles []world3d.ChunkCoord
-	if len(visitedTiles) > 0 {
-		extraTiles = make([]world3d.ChunkCoord, 0, len(visitedTiles))
-		for c := range visitedTiles {
-			extraTiles = append(extraTiles, c)
-		}
-	}
 	return out, links, extraTiles
 }
 
@@ -1249,7 +1549,7 @@ func (tm *TiledNavMesh) FindPathWithPostProcess(start, goal math3d.Vec3, filter 
 	}
 	startSnapped := start
 	startSnapped.Y = polys[0].HeightAt(start.X, start.Z)
-	pts, links, extraTiles := tm.postProcessTiledCorridor3D(res.Corridor, polys, chain, startSnapped, endPt, filter, post)
+	pts, links, extraTiles := tm.postProcessTiledCorridor3DInto(nil, nil, nil, res.Corridor, polys, chain, startSnapped, endPt, filter, post)
 	res.Path = pts
 	res.Links = links
 	res.Tiles = tm.collectTileVersions(res.Corridor, extraTiles)
@@ -1257,7 +1557,8 @@ func (tm *TiledNavMesh) FindPathWithPostProcess(start, goal math3d.Vec3, filter 
 }
 
 // FindPathWithPostProcessInto finds a minimum-cost 3D path across q's TiledNavMesh restricted to
-// filter and opts, applies post-processing configured by post, and writes waypoints into dst[:0].
+// filter and opts, applies post-processing configured by post, and writes waypoints into dst[:0],
+// reusing q's internal search and corridor scratch buffers.
 func (q *TiledNavMeshQuery) FindPathWithPostProcessInto(dst []math3d.Vec3, start, goal math3d.Vec3, filter NavFilter, opts pathfind.PathOptions, post PathPostProcessOptions) TiledNavPathResult {
 	post = sanitizePostProcess(post)
 	if post.IsZero() {
@@ -1266,10 +1567,43 @@ func (q *TiledNavMeshQuery) FindPathWithPostProcessInto(dst []math3d.Vec3, start
 	if q == nil || q.mesh == nil {
 		return TiledNavPathResult{}
 	}
-	res := q.mesh.FindPathWithPostProcess(start, goal, filter, opts, post)
-	if res.Found {
-		res.Path = append(dst[:0], res.Path...)
+	q.ensureSearchInit()
+	res, chain, endPt := q.mesh.findPathCore(q, nil, nil, start, goal, filter, opts, false)
+	if !res.Found || len(res.Corridor) == 0 {
+		return res
 	}
+	// buildChainResult populates q.polyPtrs; buildSingleResult does not.
+	if len(chain) == 0 {
+		_, p := q.mesh.resolveRef(res.Corridor[0])
+		if p == nil {
+			return TiledNavPathResult{Exhausted: res.Exhausted, Expansions: res.Expansions}
+		}
+		q.polyPtrs = append(q.polyPtrs[:0], p)
+	}
+	startSnapped := start
+	startSnapped.Y = q.polyPtrs[0].HeightAt(start.X, start.Z)
+	pts, links, extraTiles := q.mesh.postProcessTiledCorridor3DInto(
+		dst,
+		q.pathLinks[:0],
+		q.extraTilesBuf[:0],
+		res.Corridor,
+		q.polyPtrs,
+		chain,
+		startSnapped,
+		endPt,
+		filter,
+		post,
+	)
+	res.Path = pts
+	res.Links = links
+	if links != nil {
+		q.pathLinks = links
+	}
+	if extraTiles != nil {
+		q.extraTilesBuf = extraTiles
+	}
+	res.Tiles = q.mesh.collectTileVersionsInto(q.tilesBuf[:0], q.coordsBuf[:0], res.Corridor, extraTiles, &q.coordsBuf)
+	q.tilesBuf = res.Tiles
 	return res
 }
 

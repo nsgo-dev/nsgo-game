@@ -1518,8 +1518,10 @@ func (nm *NavMesh) randomPointAround(center math3d.Vec3, radius float32, rng *ra
 		}
 	}
 
+	lp := &nm.Polys[lastPoly]
+	hasDetail := lp.Detail != nil && len(lp.Detail.Triangles) > 0
 	var anchor vec3d
-	if lp := &nm.Polys[lastPoly]; lp.Detail != nil && len(lp.Detail.Triangles) > 0 {
+	if hasDetail {
 		anchor = toVec3d(closestPointOnDetailPoly(lp, snapped))
 	} else {
 		var lastVerts [24]vec3d
@@ -1532,25 +1534,24 @@ func (nm *NavMesh) randomPointAround(center math3d.Vec3, radius float32, rng *ra
 	if distSq3Dd(anchor, cVec) <= rSq {
 		dx, dy, dz := lastPt.x-anchor.x, lastPt.y-anchor.y, lastPt.z-anchor.z
 		lo, hi := 0.0, 1.0
+		best := anchor
 		for range 24 {
 			mid := 0.5 * (lo + hi)
-			cand := vec3d{
-				x: anchor.x + float64(mid*dx),
-				y: anchor.y + float64(mid*dy),
-				z: anchor.z + float64(mid*dz),
+			cx := anchor.x + float64(mid*dx)
+			cz := anchor.z + float64(mid*dz)
+			cy := anchor.y + float64(mid*dy)
+			if hasDetail {
+				cy = float64(lp.HeightAt(float32(cx), float32(cz)))
 			}
+			cand := vec3d{x: cx, y: cy, z: cz}
 			if distSq3Dd(cand, cVec) <= rSq {
 				lo = mid
+				best = cand
 			} else {
 				hi = mid
 			}
 		}
-		res := vec3d{
-			x: anchor.x + float64(lo*dx),
-			y: anchor.y + float64(lo*dy),
-			z: anchor.z + float64(lo*dz),
-		}
-		return toVec3f(res), lastPoly, true
+		return toVec3f(best), lastPoly, true
 	}
 	return snapped, startPoly, true
 }

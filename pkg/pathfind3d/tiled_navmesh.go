@@ -1101,7 +1101,11 @@ func (tm *TiledNavMesh) rebuildSlot(slot *navTileSlot3D) {
 						continue
 					}
 					outside, inside := carveConvexPolyXZ(p.xz, cutter)
-					if !entry.unboundedY && len(inside) >= 3 {
+					if len(inside) < 3 {
+						next = append(next, p)
+						continue
+					}
+					if !entry.unboundedY {
 						// Evaluate the actual Y span of the clipped overlap region on p's surface so
 						// floating obstacles above the low end of a sloped ramp do not carve it.
 						inMinY, inMaxY := detailOverlapYRange(p, inside)
@@ -1113,7 +1117,7 @@ func (tm *TiledNavMesh) rebuildSlot(slot *navTileSlot3D) {
 					for _, ov := range outside {
 						next = append(next, makeSubBasePoly3D(p, ov, p.area, p.flags))
 					}
-					if entry.obs.Mode == NavObstacleMark && len(inside) >= 3 {
+					if entry.obs.Mode == NavObstacleMark {
 						area := p.area
 						if setArea && entry.obs.Area != 0 {
 							area = markArea
