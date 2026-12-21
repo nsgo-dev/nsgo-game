@@ -26,7 +26,7 @@ type platformRun struct {
 	// rtl is true at an odd bidirectional level: the logical start of the run is its right edge.
 	rtl bool
 	// marked wraps the drawn text in direction marks, on lines that mix directions.
-	marked   bool
+	marked bool
 	// rotated draws a single vertical-mode punctuation/bracket glyph rotated 90 degrees clockwise around (x, baselineY).
 	rotated  bool
 	clusters []platformCluster

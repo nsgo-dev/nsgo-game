@@ -66,8 +66,12 @@ func nextTabStop(pen float32, tc tabConfig, spaceAdv float32) float32 {
 			interval = 16
 		}
 	}
-	step := float32(math.Floor(float64(threshold/interval)) + 1)
-	return step * interval
+	step := math.Floor(float64(threshold)/float64(interval)) + 1
+	next := step * float64(interval)
+	if math.IsNaN(next) || math.IsInf(next, 0) || next > math.MaxFloat32 {
+		return pen
+	}
+	return float32(next)
 }
 
 // sanitizeNonNegFinite32 returns v when finite and > 0, otherwise 0.
@@ -248,6 +252,86 @@ func buildRuneJustifyPlan(runes []rune, lineW, targetWidth float32) justifyPlan 
 	mask := make([]bool, len(runes))
 	for i := firstNonSpace; i < lastNonSpace; i++ {
 		if isCJKJustifyRune(runes[i]) || isCJKJustifyRune(runes[i+1]) {
+			mask[i] = true
+		}
+	}
+	return justifyPlan{
+		active:   true,
+		perGap:   extra / float32(cjkGaps),
+		useSpace: false,
+		gapMask:  mask,
+	}
+}
+
+// buildClusterJustifyPlan computes extra spacing gaps for a grapheme-cluster
+// sequence (used by vertical platform layout where each cluster may span
+// multiple runes, such as combining marks or emoji sequences).
+func buildClusterJustifyPlan(clusters []string, lineW, targetWidth float32) justifyPlan {
+	extra := targetWidth - lineW
+	if !finite32(extra) || extra <= 1e-4 || len(clusters) < 2 {
+		return justifyPlan{}
+	}
+	startIdx := 0
+	for i, cl := range clusters {
+		if cl == "\t" {
+			startIdx = i + 1
+		}
+	}
+	if startIdx >= len(clusters)-1 {
+		return justifyPlan{}
+	}
+	firstNonSpace, lastNonSpace := -1, -1
+	for i := startIdx; i < len(clusters); i++ {
+		if clusters[i] != " " && clusters[i] != "\t" {
+			if firstNonSpace < 0 {
+				firstNonSpace = i
+			}
+			lastNonSpace = i
+		}
+	}
+	if firstNonSpace < 0 || lastNonSpace <= firstNonSpace {
+		return justifyPlan{}
+	}
+	spaceCount := 0
+	for i := firstNonSpace + 1; i < lastNonSpace; i++ {
+		if clusters[i] == " " {
+			spaceCount++
+		}
+	}
+	if spaceCount > 0 {
+		mask := make([]bool, len(clusters))
+		for i := firstNonSpace + 1; i < lastNonSpace; i++ {
+			if clusters[i] == " " {
+				mask[i] = true
+			}
+		}
+		return justifyPlan{
+			active:   true,
+			perGap:   extra / float32(spaceCount),
+			useSpace: true,
+			gapMask:  mask,
+		}
+	}
+	clusterCJK := func(cl string) bool {
+		for _, r := range cl {
+			if isCJKJustifyRune(r) {
+				return true
+			}
+		}
+		return false
+	}
+	cjkGaps := 0
+	for i := firstNonSpace; i < lastNonSpace; i++ {
+		if clusterCJK(clusters[i]) || clusterCJK(clusters[i+1]) {
+			cjkGaps++
+		}
+	}
+	if cjkGaps == 0 {
+		return justifyPlan{}
+	}
+	mask := make([]bool, len(clusters))
+	for i := firstNonSpace; i < lastNonSpace; i++ {
+		if clusterCJK(clusters[i]) || clusterCJK(clusters[i+1]) {
 			mask[i] = true
 		}
 	}

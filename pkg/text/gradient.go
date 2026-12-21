@@ -139,8 +139,11 @@ func (g *TextGradient) Sample(t float32) core.Color {
 	if !g.Active() {
 		return 0
 	}
-	ng := normalizeGradient(g)
-	r, gr, b, a := ng.samplePremul(float64(t))
+	return normalizeGradient(g).sampleColor(float64(t))
+}
+
+func (ng normalizedGradient) sampleColor(t float64) core.Color {
+	r, gr, b, a := ng.samplePremul(t)
 	if a <= 0 {
 		return 0
 	}
@@ -231,6 +234,20 @@ func (b gradientBox) toCanvasLinear(ng normalizedGradient) *core.CanvasGradient 
 		stops[i] = core.GradientStop{Offset: s.Offset, Color: s.Color}
 	}
 	return core.CanvasLinear(x0, y0, x1, y1, stops...)
+}
+
+// toCanvasLinearRotated maps the layout-space gradient endpoints into the local
+// coordinate space of a glyph drawn under Translate(cx, cy).Rotate(math.Pi/2).
+func (b gradientBox) toCanvasLinearRotated(ng normalizedGradient, cx, cy float32) *core.CanvasGradient {
+	x0, y0, x1, y1 := b.endpoints(ng)
+	// Forward transform: px = cx - ly, py = cy + lx => inverse: lx = py - cy, ly = -(px - cx).
+	lx0, ly0 := y0-cy, -(x0 - cx)
+	lx1, ly1 := y1-cy, -(x1 - cx)
+	stops := make([]core.GradientStop, len(ng.stops))
+	for i, s := range ng.stops {
+		stops[i] = core.GradientStop{Offset: s.Offset, Color: s.Color}
+	}
+	return core.CanvasLinear(lx0, ly0, lx1, ly1, stops...)
 }
 
 func placementsGradientBoxes(placements []GlyphPlacement, perLine bool) (globalBox gradientBox, lineBoxes map[int]gradientBox) {
@@ -386,7 +403,9 @@ func (f *Font) cachedGradientGlyph(atlas *sprite.Atlas, g Glyph, dstX, dstY, sca
 		return core.ImageSource{}, 0, 0, false
 	}
 	c := f.ensureDrawCache()
-	srcRGBA, dk, ok := atlasPageRGBA(c, atlas)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	srcRGBA, dk, ok := atlasPageRGBALocked(c, atlas)
 	if !ok {
 		return core.ImageSource{}, 0, 0, false
 	}

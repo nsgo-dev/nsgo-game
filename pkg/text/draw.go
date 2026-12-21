@@ -282,12 +282,12 @@ func (f *Font) Layout(s string, x, y float32, opts Options) []GlyphPlacement {
 		return nil
 	}
 	scale, lineSpacing, tc, maxW, maxH := f.resolveFontLayoutOptions(s, opts)
-	c := &bitmapDrawCache{}
-	f.layoutIntoCacheResolved(c, s, x, y, opts, scale, lineSpacing, tc, maxW, maxH)
-	if len(c.placements) == 0 {
+	sc := &bitmapDrawScratch{}
+	f.layoutIntoCacheResolved(sc, s, x, y, opts, scale, lineSpacing, tc, maxW, maxH)
+	if len(sc.placements) == 0 {
 		return nil
 	}
-	return c.placements
+	return sc.placements
 }
 
 // Draw draws s at (x, y) into d through sprite.Batch (one batch per texture
@@ -303,7 +303,9 @@ func (f *Font) Draw(d *core.Drawing, s string, x, y float32, opts Options) {
 	scale, lineSpacing, tc, maxW, maxH := f.resolveFontLayoutOptions(s, opts)
 	alpha := resolveAlpha(opts.Alpha)
 
-	c := f.ensureDrawCache()
+	cache := f.ensureDrawCache()
+	c, ownedScratch := cache.acquireScratch()
+	defer cache.releaseScratch(ownedScratch)
 	f.layoutIntoCacheResolved(c, s, x, y, opts, scale, lineSpacing, tc, maxW, maxH)
 	placements := c.placements
 	fx := opts.Effects
@@ -473,7 +475,7 @@ func (f *Font) drawBitmapGradientPass(d *core.Drawing, placements []GlyphPlaceme
 		// Fallback for URI-only page images without in-memory pixels: tint by gradient at glyph center.
 		cx := float64(p.X) + float64(p.W)*0.5
 		cy := float64(p.Y) + float64(p.H)*0.5
-		col := grad.Sample(float32(box.projectT(ng, cx, cy)))
+		col := ng.sampleColor(box.projectT(ng, cx, cy))
 		frame := p.Glyph.Frame
 		if !p.Rotated {
 			d.DrawTintedImageFrom(atlas.Image, col, frame.X, frame.Y, frame.W, frame.H, p.X, p.Y, p.W, p.H)
@@ -488,7 +490,7 @@ func (f *Font) drawBitmapGradientPass(d *core.Drawing, placements []GlyphPlaceme
 	}
 }
 
-func (f *Font) layoutIntoCacheResolved(c *bitmapDrawCache, s string, x, y float32, opts Options, scale, lineSpacing float32, tc tabConfig, maxW, maxH float32) {
+func (f *Font) layoutIntoCacheResolved(c *bitmapDrawScratch, s string, x, y float32, opts Options, scale, lineSpacing float32, tc tabConfig, maxW, maxH float32) {
 	c.lines = c.lines[:0]
 	c.lineDirs = c.lineDirs[:0]
 	c.lineSoftBreaks = c.lineSoftBreaks[:0]
@@ -607,7 +609,7 @@ func (f *Font) layoutIntoCacheResolved(c *bitmapDrawCache, s string, x, y float3
 	}
 }
 
-func (f *Font) layoutVerticalIntoCache(c *bitmapDrawCache, s string, x, y float32, opts Options, scale, lineSpacing float32, tc tabConfig, maxW, maxH float32) {
+func (f *Font) layoutVerticalIntoCache(c *bitmapDrawScratch, s string, x, y float32, opts Options, scale, lineSpacing float32, tc tabConfig, maxW, maxH float32) {
 	colW := f.verticalColumnWidth(scale)
 	lo := LineLayoutOptions{
 		MaxWidth:  maxH,
@@ -634,11 +636,7 @@ func (f *Font) layoutVerticalIntoCache(c *bitmapDrawCache, s string, x, y float3
 			if maxH > 0 && res.lineCanJustify(colIdx) && colH < maxH {
 				plan = buildRuneJustifyPlan([]rune(col), colH, maxH)
 			}
-			if plan.active {
-				align = AlignLeft
-			} else {
-				align = AlignLeft
-			}
+			align = AlignLeft
 		}
 		spanH := colH
 		if plan.active {
@@ -796,6 +794,15 @@ func (f *Font) drawBitmapDecorations(d *core.Drawing, spans []bitmapLineSpan, sc
 	} else {
 		d.SetFillColor(col)
 	}
+	fillDeco := func(rx, ry, rw, rh float32) {
+		if useGrad {
+			if rw > 0 && rh > 0 {
+				d.FillRect(rx, ry, rw, rh)
+			}
+			return
+		}
+		fillRectNoAlloc(d, rx, ry, rw, rh)
+	}
 	for _, sp := range spans {
 		if useGrad && grad.PerLine {
 			h := f.LineHeight * scale
@@ -807,18 +814,18 @@ func (f *Font) drawBitmapDecorations(d *core.Drawing, spans []bitmapLineSpan, sc
 		m := bitmapDecorationMetrics(sp.topY, f.LineHeight, f.Base, scale)
 		if sp.vertical {
 			if underline {
-				fillRectNoAlloc(d, sp.startX+sp.width+dx-pad, sp.topY+dy-pad, m.thickness+2*pad, sp.height+2*pad)
+				fillDeco(sp.startX+sp.width+dx-pad, sp.topY+dy-pad, m.thickness+2*pad, sp.height+2*pad)
 			}
 			if strike {
-				fillRectNoAlloc(d, sp.startX+sp.width*0.5-m.thickness*0.5+dx-pad, sp.topY+dy-pad, m.thickness+2*pad, sp.height+2*pad)
+				fillDeco(sp.startX+sp.width*0.5-m.thickness*0.5+dx-pad, sp.topY+dy-pad, m.thickness+2*pad, sp.height+2*pad)
 			}
 			continue
 		}
 		if underline {
-			fillRectNoAlloc(d, sp.startX+dx-pad, m.underlineY+dy-pad, sp.width+2*pad, m.thickness+2*pad)
+			fillDeco(sp.startX+dx-pad, m.underlineY+dy-pad, sp.width+2*pad, m.thickness+2*pad)
 		}
 		if strike {
-			fillRectNoAlloc(d, sp.startX+dx-pad, m.strikeY+dy-pad, sp.width+2*pad, m.thickness+2*pad)
+			fillDeco(sp.startX+dx-pad, m.strikeY+dy-pad, sp.width+2*pad, m.thickness+2*pad)
 		}
 	}
 	d.Restore()

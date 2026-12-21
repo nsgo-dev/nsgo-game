@@ -96,4 +96,42 @@ func TestLabelAndButtonFitToBoxAutoShrinkAndOverrun(t *testing.T) {
 			t.Fatalf("expected RichLabel FitToBox to shrink below 16pt, got %v", maxFont)
 		}
 	})
+
+	t.Run("FitToBox clamps explicit MaxHeight against smaller innerH and measures newline strings with WrapNone", func(t *testing.T) {
+		d := &core.Drawing{}
+		// Explicit MaxHeight=200 exceeds widget Height=24; FitToBox must clamp to innerH=24.
+		lbl := &gamewidget.Label{
+			Text:      "Line1\nLine2\nLine3",
+			Font:      core.Font{Size: 16},
+			Width:     160,
+			Height:    24,
+			MaxHeight: 200,
+			FitToBox:  true,
+			MinScale:  0.2,
+		}
+		root := gamewidget.NewRoot(&gamewidget.Panel{Width: 160, Height: 24, Child: lbl})
+		root.Draw(d, core.Bounds{Size: core.Size{Width: 160, Height: 24}})
+		var drawnSize core.Points
+		for _, op := range d.Ops {
+			if op.Kind == core.DrawFillText {
+				drawnSize = op.Font.Size
+				break
+			}
+		}
+		// 3 lines at 16pt would be ~57.6pt > 24pt, so font size must shrink well below 10pt!
+		if drawnSize <= 0 || drawnSize >= 10 {
+			t.Fatalf("expected clamped FitToBox on 3-line label to shrink below 10pt, got %v", drawnSize)
+		}
+
+		// Measure multi-line label with explicit '\n' and WrapNone must reflect 3 lines of height.
+		ml := &gamewidget.Label{
+			Text: "A\nB\nC",
+			Font: core.Font{Size: 16},
+		}
+		mlRoot := gamewidget.NewRoot(&gamewidget.VBox{Children: []gamewidget.Widget{ml}})
+		mlRoot.Layout(core.Bounds{Size: core.Size{Width: 200, Height: 200}})
+		if ml.Bounds().Size.Height < 40 {
+			t.Fatalf("3-line explicit-newline label measured height = %v, want >= 40", ml.Bounds().Size.Height)
+		}
+	})
 }

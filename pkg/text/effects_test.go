@@ -490,7 +490,8 @@ func TestTextEffectsEdgeCasesAndCacheBounds(t *testing.T) {
 			OutlineColor: core.RGB(0x000000),
 		},
 	})
-	if f.drawCache == nil || f.drawCache.glyphBytes <= 0 || f.drawCache.glyphBytes > maxBitmapEffectCacheBytes {
-		t.Fatalf("unexpected bitmap effect cache byte usage: %+v", f.drawCache)
+	dc := f.drawCache.Load()
+	if dc == nil || dc.glyphBytes <= 0 || dc.glyphBytes > maxBitmapEffectCacheBytes {
+		t.Fatalf("unexpected bitmap effect cache byte usage: %+v", dc)
 	}
 }

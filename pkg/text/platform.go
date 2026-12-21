@@ -298,61 +298,163 @@ func buildPlatformJustifiedSegments(d *core.Drawing, line string, font core.Font
 		return nil, false
 	}
 
-	// Build visual-order tokens for the tail so BiDi/RTL lines justify cleanly left-to-right.
-	orderedTail := tail
-	if baseDir == l10n.DirRTL {
-		orderedTail = l10n.VisualOrder(tail, baseDir)
+	// Build logical-order segments annotated with UAX #9 BiDi levels so platform
+	// shapers shape each word once in logical order (never double-reversing RTL
+	// words or breaking Arabic cursive joining), while visual left-to-right order
+	// comes from l10n.ReorderLevels.
+	trimmedTail := strings.Trim(tail, " ")
+	if trimmedTail == "" {
+		return nil, false
 	}
-	// Primary: split on interior spaces.
-	trimmed := strings.Trim(orderedTail, " ")
-	if strings.ContainsRune(trimmed, ' ') {
-		// Split into non-empty runs separated by spaces while preserving multiple spaces cleanly.
-		var words []string
-		var cur strings.Builder
-		for _, r := range trimmed {
-			if r == ' ' {
-				if cur.Len() > 0 {
-					words = append(words, cur.String())
-					cur.Reset()
+	levels := l10n.BidiLevels(trimmedTail, baseDir)
+	mixed := false
+	for _, lvl := range levels {
+		if lvl != 0 {
+			mixed = true
+			break
+		}
+	}
+	wrapDirMark := func(s string, lvl uint8) string {
+		if !mixed {
+			return s
+		}
+		if lvl%2 == 1 {
+			return rightToLeftMark + s + rightToLeftMark
+		}
+		return leftToRightMark + s + leftToRightMark
+	}
+
+	type bidiCluster struct {
+		text  string
+		level uint8
+	}
+	rawClusters := GraphemeClusters(trimmedTail)
+	clusters := make([]bidiCluster, 0, len(rawClusters))
+	runePos := 0
+	hasInteriorSpace := false
+	for _, cl := range rawClusters {
+		lvl := uint8(0)
+		if runePos < len(levels) {
+			lvl = levels[runePos]
+		}
+		clusters = append(clusters, bidiCluster{text: cl, level: lvl})
+		if cl == " " {
+			hasInteriorSpace = true
+		}
+		runePos += utf8.RuneCountInString(cl)
+	}
+
+	// Primary: split on interior spaces while keeping each logical run intact.
+	if hasInteriorSpace {
+		type wordItem struct {
+			text    string
+			level   uint8
+			isSpace bool
+		}
+		var items []wordItem
+		var buf strings.Builder
+		var curLvl uint8
+		inWord := false
+		flushWord := func() {
+			if !inWord {
+				return
+			}
+			items = append(items, wordItem{text: buf.String(), level: curLvl})
+			buf.Reset()
+			inWord = false
+		}
+		for _, cl := range clusters {
+			if cl.text == " " {
+				flushWord()
+				items = append(items, wordItem{text: " ", level: cl.level, isSpace: true})
+				continue
+			}
+			if inWord && cl.level != curLvl {
+				flushWord()
+			}
+			if !inWord {
+				curLvl = cl.level
+				inWord = true
+			}
+			buf.WriteString(cl.text)
+		}
+		flushWord()
+
+		itemLevels := make([]uint8, len(items))
+		for i, it := range items {
+			itemLevels[i] = it.level
+		}
+		order := l10n.ReorderLevels(itemLevels)
+		visual := make([]wordItem, len(items))
+		for p, idx := range order {
+			visual[p] = items[idx]
+		}
+		// Count visual interior spaces between non-space items.
+		firstNS, lastNS := -1, -1
+		for i, it := range visual {
+			if !it.isSpace {
+				if firstNS < 0 {
+					firstNS = i
 				}
-			} else {
-				cur.WriteRune(r)
+				lastNS = i
 			}
 		}
-		if cur.Len() > 0 {
-			words = append(words, cur.String())
+		spaceCount := 0
+		if firstNS >= 0 && lastNS > firstNS {
+			for i := firstNS + 1; i < lastNS; i++ {
+				if visual[i].isSpace {
+					spaceCount++
+				}
+			}
 		}
-		if len(words) >= 2 {
+		if spaceCount > 0 {
+			widths := make([]float32, len(visual))
 			var sumW float32
-			widths := make([]float32, len(words))
-			for i, w := range words {
-				widths[i] = d.MeasureText(w, font)
+			for i, it := range visual {
+				if it.isSpace {
+					continue
+				}
+				widths[i] = d.MeasureText(it.text, font)
 				sumW += widths[i]
 			}
 			if sumW < tailTargetW {
-				gap := (tailTargetW - sumW) / float32(len(words)-1)
-				segs := make([]platformDrawSegment, 0, len(prefixSegs)+len(words))
+				gap := (tailTargetW - sumW) / float32(spaceCount)
+				segs := make([]platformDrawSegment, 0, len(prefixSegs)+len(visual))
 				segs = append(segs, prefixSegs...)
 				penX := startPenX
-				for i, w := range words {
-					segs = append(segs, platformDrawSegment{text: w, x: penX})
-					penX += widths[i] + gap
+				for i, it := range visual {
+					if it.isSpace {
+						if i > firstNS && i < lastNS {
+							penX += gap
+						}
+						continue
+					}
+					segs = append(segs, platformDrawSegment{text: wrapDirMark(it.text, it.level), x: penX})
+					penX += widths[i]
 				}
 				return segs, true
 			}
 		}
 	}
 
-	// Secondary: spaceless CJK inter-character justification.
-	clusters := GraphemeClusters(orderedTail)
+	// Secondary: spaceless CJK inter-character justification in visual order.
 	if len(clusters) < 2 {
 		return nil, false
 	}
-	gapAfter := make([]bool, len(clusters))
+	clLevels := make([]uint8, len(clusters))
+	for i, cl := range clusters {
+		clLevels[i] = cl.level
+	}
+	order := l10n.ReorderLevels(clLevels)
+	visClusters := make([]bidiCluster, len(clusters))
+	for p, idx := range order {
+		visClusters[p] = clusters[idx]
+	}
+	gapAfter := make([]bool, len(visClusters))
 	cjkGaps := 0
-	for i := 0; i < len(clusters)-1; i++ {
-		r0, _ := utf8.DecodeRuneInString(clusters[i])
-		r1, _ := utf8.DecodeRuneInString(clusters[i+1])
+	for i := 0; i < len(visClusters)-1; i++ {
+		r0, _ := utf8.DecodeRuneInString(visClusters[i].text)
+		r1, _ := utf8.DecodeRuneInString(visClusters[i+1].text)
 		if isCJKJustifyRune(r0) || isCJKJustifyRune(r1) {
 			gapAfter[i] = true
 			cjkGaps++
@@ -361,21 +463,21 @@ func buildPlatformJustifiedSegments(d *core.Drawing, line string, font core.Font
 	if cjkGaps == 0 {
 		return nil, false
 	}
-	widths := make([]float32, len(clusters))
+	widths := make([]float32, len(visClusters))
 	var sumW float32
-	for i, cl := range clusters {
-		widths[i] = d.MeasureText(cl, font)
+	for i, cl := range visClusters {
+		widths[i] = d.MeasureText(cl.text, font)
 		sumW += widths[i]
 	}
 	if sumW >= tailTargetW {
 		return nil, false
 	}
 	perGap := (tailTargetW - sumW) / float32(cjkGaps)
-	segs := make([]platformDrawSegment, 0, len(prefixSegs)+len(clusters))
+	segs := make([]platformDrawSegment, 0, len(prefixSegs)+len(visClusters))
 	segs = append(segs, prefixSegs...)
 	penX := startPenX
-	for i, cl := range clusters {
-		segs = append(segs, platformDrawSegment{text: cl, x: penX})
+	for i, cl := range visClusters {
+		segs = append(segs, platformDrawSegment{text: wrapDirMark(cl.text, cl.level), x: penX})
 		penX += widths[i]
 		if gapAfter[i] {
 			penX += perGap
@@ -714,11 +816,12 @@ func drawPlatformVertical(d *core.Drawing, text string, x, y float32, style Plat
 
 	for colIdx, col := range res.Lines {
 		colH := measurePlatformVerticalColumn(d, col, font, colW, cfg.tc)
+		clusters := GraphemeClusters(col)
 		var plan justifyPlan
 		align := resolveAlign(style.Align, l10n.DirLTR)
 		if align == AlignJustify {
 			if cfg.maxH > 0 && res.lineCanJustify(colIdx) && colH < cfg.maxH {
-				plan = buildRuneJustifyPlan([]rune(col), colH, cfg.maxH)
+				plan = buildClusterJustifyPlan(clusters, colH, cfg.maxH)
 			}
 			align = AlignLeft
 		}
@@ -737,12 +840,9 @@ func drawPlatformVertical(d *core.Drawing, text string, x, y float32, style Plat
 		}
 
 		var penY float32
-		runeIdx := 0
-		for _, cl := range GraphemeClusters(col) {
-			clRunes := utf8.RuneCountInString(cl)
+		for clIdx, cl := range clusters {
 			if cl == "\t" {
 				penY = nextTabStop(penY, cfg.tc, spaceAdv)
-				runeIdx += clRunes
 				continue
 			}
 			adv := platformVerticalClusterAdvance(d, cl, font, colW, spaceAdv)
@@ -757,13 +857,9 @@ func drawPlatformVertical(d *core.Drawing, text string, x, y float32, style Plat
 				})
 			}
 			penY += adv
-			if plan.active {
-				endRune := runeIdx + clRunes - 1
-				if endRune >= 0 && endRune < len(plan.gapMask) && plan.gapMask[endRune] {
-					penY += plan.perGap
-				}
+			if plan.active && clIdx < len(plan.gapMask) && plan.gapMask[clIdx] {
+				penY += plan.perGap
 			}
-			runeIdx += clRunes
 		}
 	}
 
@@ -831,9 +927,12 @@ func drawPlatformVertical(d *core.Drawing, text string, x, y float32, style Plat
 		d.SetShadow(fx.ShadowColor, float32(fx.Shadow.X), float32(fx.Shadow.Y), blur)
 	}
 
-	drawVertGlyph := func(g vertGlyph, stroke bool) {
+	drawVertGlyph := func(g vertGlyph, stroke bool, gradBox gradientBox, applyGrad bool) {
 		if g.rotated {
 			d.Save().Translate(g.cx, g.cy).Rotate(math.Pi / 2)
+			if applyGrad && gradBox.valid() {
+				d.SetFillGradient(gradBox.toCanvasLinearRotated(ng, g.cx, g.cy))
+			}
 			if stroke {
 				d.StrokeText(g.text, 0, 0, font)
 			} else {
@@ -854,7 +953,7 @@ func drawPlatformVertical(d *core.Drawing, text string, x, y float32, style Plat
 			SetLineWidth(fx.Outline * 2).
 			SetLineJoin(core.JoinRound)
 		for _, g := range glyphs {
-			drawVertGlyph(g, true)
+			drawVertGlyph(g, true, gradientBox{}, false)
 		}
 		if hasLines {
 			drawVertDecorations(fx.Outline, fx.OutlineColor, false)
@@ -869,14 +968,16 @@ func drawPlatformVertical(d *core.Drawing, text string, x, y float32, style Plat
 	}
 	lastCol := -1
 	for _, g := range glyphs {
-		if useGrad && style.Gradient.PerLine && g.colIdx != lastCol {
+		activeBox := globalBox
+		if useGrad && style.Gradient.PerLine {
 			sp := colSpans[g.colIdx]
-			if sp.h > 0 {
-				d.SetFillGradient(gradientBox(sp).toCanvasLinear(ng))
+			activeBox = gradientBox(sp)
+			if g.colIdx != lastCol && sp.h > 0 {
+				d.SetFillGradient(activeBox.toCanvasLinear(ng))
 			}
 			lastCol = g.colIdx
 		}
-		drawVertGlyph(g, false)
+		drawVertGlyph(g, false, activeBox, useGrad)
 	}
 	if hasLines {
 		drawVertDecorations(0, 0, true)

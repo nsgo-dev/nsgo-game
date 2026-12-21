@@ -5,9 +5,11 @@ import (
 	"image/color"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -844,4 +846,343 @@ func TestVerticalCJKLineBreakKinsoku(t *testing.T) {
 	if strings.HasPrefix(col1.String(), "。") {
 		t.Fatalf("column 1 started with prohibited kinsoku '。': %q", col1.String())
 	}
+}
+
+func TestReviewRegressionFixes(t *testing.T) {
+	t.Run("concurrent Font.Draw and DrawRich with gradient and effects is race-free", func(t *testing.T) {
+		f := buildTypoBitmapFont(false)
+		grad := VerticalGradient(core.RGB(0xff0000), core.RGB(0x0000ff))
+		fx := TextEffects{Outline: 1, OutlineColor: core.RGB(0x000000), Shadow: core.Point{X: 1, Y: 1}, ShadowColor: core.RGBA(0x000000, 0.5)}
+		rt := ParseRich("ABCD [b]EFGH[/b]")
+
+		var wg sync.WaitGroup
+		for g := range 6 {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				for i := range 15 {
+					d := &core.Drawing{}
+					if (id+i)%2 == 0 {
+						f.Draw(d, "ABCD EFGH", float32(id), float32(i), Options{
+							Gradient: grad,
+							Effects:  fx,
+						})
+					} else {
+						DrawRich(d, f, rt, core.Point{X: core.Points(id), Y: core.Points(i)}, RichOptions{
+							Options: Options{
+								Gradient: grad,
+								Effects:  fx,
+							},
+						})
+					}
+				}
+			}(g)
+		}
+		wg.Wait()
+	})
+
+	t.Run("DrawPlatform AlignJustify keeps RTL words in logical order without double reversal", func(t *testing.T) {
+		d := newHeadlessPlatformDrawing()
+		style := PlatformStyle{
+			Font:      core.Font{Size: 10},
+			MaxWidth:  80,
+			Align:     AlignJustify,
+			Direction: DirectionRTL,
+		}
+		// Arabic words: logical order "مرحبا بالعالم اليوم" (5+1+7+1+5 = 19 chars -> wraps "اليوم").
+		// Line 0 in logical order has "مرحبا" then "بالعالم" (5+1+7=13 chars * 6 = 78 <= 80 -> wait, use 2 shorter words so extra > 0).
+		// "مرحبا بكم اليوم غدا" -> "مرحبا بكم" = 9*6 = 54 <= 80; "اليوم" wraps.
+		DrawPlatform(d, "مرحبا بكم اليوم", 0, 10, style)
+		var line0 []core.DrawOp
+		for _, op := range d.Ops {
+			if op.Kind == core.DrawFillText && math.Abs(float64(op.Y-10)) < 1e-3 {
+				line0 = append(line0, op)
+			}
+		}
+		if len(line0) != 2 {
+			t.Fatalf("expected 2 justified RTL words on line 0, got %d (%+v)", len(line0), line0)
+		}
+		// Visually left-to-right: "بكم" on the left, "مرحبا" on the right — each in LOGICAL order (not reversed)!
+		leftText := strings.Trim(line0[0].Text, "\u200E\u200F")
+		rightText := strings.Trim(line0[1].Text, "\u200E\u200F")
+		if leftText != "بكم" || rightText != "مرحبا" {
+			t.Fatalf("RTL justified visual segments = [%q, %q], want logical [\"بكم\", \"مرحبا\"]", leftText, rightText)
+		}
+		if line0[0].X >= line0[1].X {
+			t.Fatalf("expected left segment X (%v) < right segment X (%v)", line0[0].X, line0[1].X)
+		}
+		// Mixed-direction segments must be wrapped in direction marks.
+		if !strings.HasPrefix(line0[0].Text, "\u200F") || !strings.HasSuffix(line0[0].Text, "\u200F") {
+			t.Fatalf("expected RLM marks around RTL justified segment, got %q", line0[0].Text)
+		}
+	})
+
+	t.Run("TextGradient duplicate stops, single stop, and non-finite angle", func(t *testing.T) {
+		red := core.RGB(0xff0000)
+		green := core.RGB(0x00ff00)
+		blue := core.RGB(0x0000ff)
+		// Duplicate offset at 0.5 produces a hard step without NaN/division by zero.
+		step := &TextGradient{
+			Stops: []GradientStop{
+				{Offset: 0, Color: red},
+				{Offset: 0.5, Color: red},
+				{Offset: 0.5, Color: blue},
+				{Offset: 1, Color: blue},
+			},
+			Angle: float32(math.NaN()),
+		}
+		if got := step.Sample(0.49); got != red {
+			t.Fatalf("Sample(0.49) = %#x, want red %#x", got, red)
+		}
+		if got := step.Sample(0.5); got != red {
+			t.Fatalf("Sample(0.5) = %#x, want first stop at 0.5 (%#x)", got, red)
+		}
+		if got := step.Sample(0.51); got != blue {
+			t.Fatalf("Sample(0.51) = %#x, want blue %#x", got, blue)
+		}
+		// Single stop returns that color everywhere.
+		single := VerticalGradient(green)
+		for _, tv := range []float32{-1, 0, 0.5, 1, 2} {
+			if got := single.Sample(tv); got != green {
+				t.Fatalf("single-stop Sample(%v) = %#x, want green %#x", tv, got, green)
+			}
+		}
+		// Non-finite angle does not produce NaN endpoints.
+		ng := normalizeGradient(step)
+		x0, y0, x1, y1 := (gradientBox{x: 0, y: 0, w: 40, h: 20}).endpoints(ng)
+		if !finite32(x0) || !finite32(y0) || !finite32(x1) || !finite32(y1) {
+			t.Fatalf("non-finite gradient endpoints: (%v,%v)->(%v,%v)", x0, y0, x1, y1)
+		}
+	})
+
+	t.Run("TabStops ignores negative/NaN/Inf/duplicate stops and advances past last stop", func(t *testing.T) {
+		f := buildTypoBitmapFont(false)
+		opts := Options{
+			TabStops: []float32{-10, float32(math.NaN()), float32(math.Inf(1)), 40, 40},
+			TabWidth: 30,
+		}
+		// 'A' at 0 (adv 10) -> first '\t' jumps to 40 -> 'B' at 40 (adv 10, pen 50) -> second '\t' past last stop 40 uses TabWidth 30 -> next multiple 60!
+		pls := f.Layout("A\tB\tC", 0, 0, opts)
+		if len(pls) != 3 {
+			t.Fatalf("placements = %d, want 3", len(pls))
+		}
+		if pls[0].X != 0 || pls[1].X != 40 || pls[2].X != 60 {
+			t.Fatalf("tab positions = [%v %v %v], want [0 40 60]", pls[0].X, pls[1].X, pls[2].X)
+		}
+	})
+
+	t.Run("WritingVerticalRL with FitToBox and FitToBox with MaxLines", func(t *testing.T) {
+		f := buildTypoBitmapFont(false)
+		// 6 CJK chars vertically: at scale 1, colW=18, each char=18 -> 6*18=108 tall.
+		// Box 40x50 with FitToBox should shrink so totalW <= 40 and totalH <= 50.
+		vOpts := Options{
+			WritingMode: WritingVerticalRL,
+			MaxWidth:    40,
+			MaxHeight:   50,
+			FitToBox:    true,
+			MinScale:    0.2,
+		}
+		vSz := f.Measure("日本語縦書き", vOpts)
+		if float32(vSz.Width) > 40+1e-2 || float32(vSz.Height) > 50+1e-2 {
+			t.Fatalf("vertical FitToBox size = %+v, want <= (40, 50)", vSz)
+		}
+
+		// FitToBox + MaxLines: "AA BB CC DD EE FF" in MaxWidth 60, MaxLines 2.
+		// At scale 1 it wraps to 3 lines (> MaxLines 2), so FitToBox must shrink it to <= 2 lines!
+		mlOpts := Options{
+			MaxWidth: 60,
+			MaxLines: 2,
+			FitToBox: true,
+			MinScale: 0.25,
+		}
+		pls := f.Layout("AA BB CC DD EE FF", 0, 0, mlOpts)
+		maxLine := 0
+		for _, p := range pls {
+			if p.Line > maxLine {
+				maxLine = p.Line
+			}
+		}
+		if maxLine > 1 {
+			t.Fatalf("FitToBox + MaxLines=2 produced line %d, want <= 1", maxLine)
+		}
+		if len(pls) != 12 {
+			t.Fatalf("expected all 12 letters to fit after shrinking, got %d", len(pls))
+		}
+	})
+
+	t.Run("Vertical SelectionBounds and LinkBounds merge within a column and never merge across columns at LineSpacing 0", func(t *testing.T) {
+		f := buildTypoBitmapFont(false)
+		// Two columns separated by '\n' with LineSpacing: 0 so columns touch horizontally.
+		rt := ParseRich("[link=all]日本\n縦書[/link]")
+		rl := LayoutRich(f, rt, RichOptions{Options: Options{WritingMode: WritingVerticalRL, LineSpacing: 0}})
+		if len(rl.Lines) != 2 {
+			t.Fatalf("vertical columns = %d, want 2", len(rl.Lines))
+		}
+		lbs := rl.LinkBounds(0)
+		if len(lbs) != 2 {
+			t.Fatalf("vertical LinkBounds across 2 touching columns = %d rects (%+v), want 2 (1 merged rect per column)", len(lbs), lbs)
+		}
+		// Each column has 2 characters of height 18 -> merged rect height must be 36 and width 18!
+		for i, lb := range lbs {
+			if math.Abs(float64(lb.Size.Width-18)) > 1e-3 || math.Abs(float64(lb.Size.Height-36)) > 1e-3 {
+				t.Fatalf("vertical LinkBounds[%d] size = %+v, want {18 36}", i, lb.Size)
+			}
+		}
+		sbs := rl.SelectionBounds(0, len([]rune(rt.PlainText())))
+		if len(sbs) != 2 {
+			t.Fatalf("vertical SelectionBounds across 2 touching columns = %d rects (%+v), want 2", len(sbs), sbs)
+		}
+		for i, sb := range sbs {
+			if math.Abs(float64(sb.Size.Width-18)) > 1e-3 || math.Abs(float64(sb.Size.Height-36)) > 1e-3 {
+				t.Fatalf("vertical SelectionBounds[%d] size = %+v, want {18 36}", i, sb.Size)
+			}
+		}
+	})
+
+	t.Run("Bitmap gradient underline uses layout-space FillRect and rotated platform glyphs transform gradient", func(t *testing.T) {
+		f := buildTypoBitmapFont(false)
+		d := &core.Drawing{}
+		f.Draw(d, "ABCD", 10, 10, Options{
+			Gradient: VerticalGradient(core.RGB(0xff0000), core.RGB(0x0000ff)),
+			Effects:  TextEffects{Underline: true},
+		})
+		// Must emit DrawFillGradient followed by a direct FillRect path (no Scale transform between them).
+		sawGrad := false
+		sawScaleAfterGrad := false
+		sawFillAfterGrad := false
+		for _, op := range d.Ops {
+			if op.Kind == core.DrawFillGradient {
+				sawGrad = true
+				continue
+			}
+			if sawGrad {
+				if op.Kind == core.DrawScale {
+					sawScaleAfterGrad = true
+				}
+				if op.Kind == core.DrawFill {
+					sawFillAfterGrad = true
+					break
+				}
+			}
+		}
+		if !sawGrad || !sawFillAfterGrad || sawScaleAfterGrad {
+			t.Fatalf("bitmap gradient underline ops invalid: sawGrad=%v sawFill=%v sawScale=%v", sawGrad, sawFillAfterGrad, sawScaleAfterGrad)
+		}
+
+		// Rotated platform vertical glyph with gradient emits a rotated CanvasGradient inside DrawRotate.
+		dp := newHeadlessPlatformDrawing()
+		DrawPlatform(dp, "「日」", 10, 10, PlatformStyle{
+			Font:        core.Font{Size: 16},
+			WritingMode: WritingVerticalRL,
+			Gradient:    VerticalGradient(core.RGB(0xff0000), core.RGB(0x0000ff)),
+		})
+		sawRotatedGrad := false
+		inRotate := false
+		for _, op := range dp.Ops {
+			if op.Kind == core.DrawRotate {
+				inRotate = true
+			} else if op.Kind == core.DrawRestore && inRotate {
+				inRotate = false
+			} else if inRotate && op.Kind == core.DrawFillGradient && op.Gradient != nil {
+				// For a vertical layout gradient (y0 != y1, x0 == x1), after inverse 90° CW rotation
+				// lx = py - cy, ly = -(px - cx), the rotated gradient runs along local X (X1 != X2, Y1 == Y2)!
+				g := op.Gradient
+				if math.Abs(float64(g.X2-g.X1)) > 1 && math.Abs(float64(g.Y2-g.Y1)) < 1e-3 {
+					sawRotatedGrad = true
+				}
+			}
+		}
+		if !sawRotatedGrad {
+			t.Fatal("expected DrawPlatform vertical rotated glyph to set inverse-rotated CanvasGradient")
+		}
+
+		// Rich vertical bitmap & platform decorations with gradient.
+		rt := ParseRich("[u]「日」[/u]")
+		dRich := &core.Drawing{}
+		DrawRich(dRich, f, rt, core.Point{X: 4, Y: 4}, RichOptions{
+			Options: Options{
+				WritingMode: WritingVerticalRL,
+				Gradient:    VerticalGradient(core.RGB(0xff0000), core.RGB(0x0000ff)),
+			},
+		})
+		sawRichGradDeco := false
+		for _, op := range dRich.Ops {
+			if op.Kind == core.DrawFillGradient {
+				sawRichGradDeco = true
+				break
+			}
+		}
+		if !sawRichGradDeco {
+			t.Fatal("expected DrawRich vertical underline to use DrawFillGradient")
+		}
+	})
+
+	t.Run("WrapArbitrary AlignJustify flushes right margin and trailing whitespace does not soft-justify final line", func(t *testing.T) {
+		f := buildTypoBitmapFont(false)
+		// "AA BB CC": A/B/C=10, space=6. "AA BB" = 46, "AA BB " = 52 <= 55, "AA BB C" = 62 > 55.
+		// WrapArbitrary trims the trailing space on line 0 ("AA BB") so AlignJustify flushes "BB" right edge to 55!
+		pls := f.Layout("AA BB CC", 0, 0, Options{MaxWidth: 55, Wrap: WrapArbitrary, Align: AlignJustify})
+		var l0 []GlyphPlacement
+		for _, p := range pls {
+			if p.Line == 0 {
+				l0 = append(l0, p)
+			}
+		}
+		if len(l0) != 4 {
+			t.Fatalf("WrapArbitrary line 0 glyphs = %d, want 4", len(l0))
+		}
+		l0Right := l0[len(l0)-1].X + l0[len(l0)-1].Glyph.XAdvance
+		if math.Abs(float64(l0Right-55)) > 1e-3 {
+			t.Fatalf("WrapArbitrary justified line 0 right edge = %v, want 55", l0Right)
+		}
+
+		// Paragraph ending with trailing whitespace that overflows MaxWidth must NOT mark the final visible line justifiable.
+		res := LayoutLines("AA BB    ", LineLayoutOptions{MaxWidth: 50, Wrap: WrapWordSmart}, func(s string) float32 {
+			return f.measureLogicalLine(s, 1)
+		})
+		if len(res.Lines) == 0 || res.lineCanJustify(len(res.Lines)-1) {
+			t.Fatalf("final line of paragraph with trailing spaces must not be justifiable: lines=%q soft=%v", res.Lines, res.lineSoftBreak)
+		}
+	})
+
+	t.Run("Rich table FitToBox propagates overflow and AlignJustify on RTL table aligns right", func(t *testing.T) {
+		f := buildTypoBitmapFont(false)
+		rt := ParseRich("[table=2][cell]AAAAA[/cell][cell]BBBBB[/cell][cell]CCCCC[/cell][cell]DDDDD[/cell][/table]")
+		// At scale 1, table is > 100px wide and 2 rows tall (~40px). Fit into 60x24.
+		rl := LayoutRich(f, rt, RichOptions{Options: Options{MaxWidth: 60, MaxHeight: 24, FitToBox: true, MinScale: 0.2}})
+		if float32(rl.Size.Width) > 60+1e-2 || float32(rl.Size.Height) > 24+1e-2 {
+			t.Fatalf("Rich table FitToBox size = %+v, want <= (60, 24)", rl.Size)
+		}
+
+		rtRTL := ParseRich("[table=1][cell]אב[/cell][/table]")
+		rlRTL := LayoutRich(f, rtRTL, RichOptions{
+			Options:   Options{MaxWidth: 100, Align: AlignJustify},
+			Direction: DirectionRTL,
+		})
+		if len(rlRTL.Placements) == 0 || rlRTL.Placements[0].X < 70 {
+			t.Fatalf("RTL table with AlignJustify should align right (AlignStart), got placements=%+v", rlRTL.Placements)
+		}
+	})
+
+	t.Run("SDFFont LayoutWorld and AppendWorldQuads handle vertical rotated glyphs and world units", func(t *testing.T) {
+		sf := buildTypoSDFFont()
+		quads := sf.AppendWorldQuads(nil, WorldView{}, WorldText{
+			Text:   "「日」",
+			Pos:    math3d.Vec3{X: 0, Y: 0, Z: 0},
+			Size:   1.0,
+			Facing: FacingFixed,
+			Options: SDFOptions{
+				WritingMode: WritingVerticalRL,
+				MaxHeight:   5.0,
+				TabWidth:    2.0,
+			},
+		})
+		if len(quads) != 3 {
+			t.Fatalf("AppendWorldQuads vertical count = %d, want 3", len(quads))
+		}
+		// Bracket '「' (quad 0) should be rotated differently from upright '日' (quad 1).
+		if quads[0].Rot == quads[1].Rot {
+			t.Fatalf("expected rotated bracket quad rotation (%+v) to differ from upright glyph (%+v)", quads[0].Rot, quads[1].Rot)
+		}
+	})
 }

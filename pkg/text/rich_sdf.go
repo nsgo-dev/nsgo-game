@@ -138,6 +138,7 @@ func drawSDFRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, opts 
 
 			var col core.Color
 			var offX, offY, pad float32
+			applyGrad := false
 			switch mode {
 			case 0:
 				if !fx.hasShadow() {
@@ -153,9 +154,47 @@ func drawSDFRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, opts 
 				col = st.outlineColor
 				pad = outlinePts
 			default:
-				col = st.color
+				if useGrad && p.Style.Color == 0 && colOverride == nil {
+					applyGrad = true
+				} else {
+					col = st.color
+				}
 			}
-			if col == 0 || col == core.Transparent || col&0xff == 0 {
+			if !applyGrad && (col == 0 || col == core.Transparent || col&0xff == 0) {
+				continue
+			}
+			d.Save()
+			if applyGrad {
+				box := globalGradBox
+				if opts.Gradient.PerLine {
+					if lb, ok := lineGradBoxes[p.Line]; ok && lb.valid() {
+						box = lb
+					}
+				}
+				if box.valid() {
+					d.SetFillGradient(box.toCanvasLinear(ng))
+				} else {
+					d.SetFillColor(st.color)
+				}
+			} else {
+				d.SetFillColor(col)
+			}
+			if layout.vertical {
+				dm := bitmapDecorationMetrics(oy+p.Y+dy, f.LineHeight, f.Base, p.Scale)
+				colX, colW := ox+p.X+dx, p.W
+				if p.Line >= 0 && p.Line < len(layout.Lines) {
+					colX = ox + layout.Lines[p.Line].X + dx
+					colW = layout.Lines[p.Line].Width
+				}
+				slotH := max(p.H, f.LineHeight*p.Scale)
+				slotY := oy + p.BaselineY - slotH*0.5 + dy
+				if fx.Underline {
+					d.FillRect(colX+colW+offX-pad, slotY+offY-pad, dm.thickness+2*pad, slotH+2*pad)
+				}
+				if fx.Strike {
+					d.FillRect(colX+colW*0.5-dm.thickness*0.5+offX-pad, slotY+offY-pad, dm.thickness+2*pad, slotH+2*pad)
+				}
+				d.Restore()
 				continue
 			}
 			lineTop := oy + p.BaselineY - f.Base*p.Scale + dy
@@ -168,7 +207,6 @@ func drawSDFRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, opts 
 				spanW = p.W
 			}
 			spanX := ox + p.X - p.Glyph.XOffset*p.Scale + dx
-			d.Save().SetFillColor(col)
 			if fx.Underline {
 				d.FillRect(spanX+offX-pad, dm.underlineY+offY-pad, spanW+2*pad, dm.thickness+2*pad)
 			}

@@ -14,6 +14,7 @@ type richBgRect struct {
 
 type richLinkRect struct {
 	linkIndex int
+	line      int
 	bounds    core.Bounds
 }
 
@@ -43,34 +44,43 @@ func appendRichBgRect(dst *[]richBgRect, x, y, w, h float32, color core.Color, u
 	})
 }
 
-func appendRichLinkRect(dst *[]richLinkRect, linkIdx int, x, y, w, h float32) {
+func appendRichLinkRect(dst *[]richLinkRect, linkIdx, line int, vertical bool, x, y, w, h float32) {
 	if linkIdx < 0 || w <= 0 || h <= 0 {
 		return
 	}
 	if n := len(*dst); n > 0 {
 		last := &(*dst)[n-1]
-		ly := float32(last.bounds.Origin.Y)
-		lh := float32(last.bounds.Size.Height)
-		if last.linkIndex == linkIdx && nearCoord32(ly, y) && nearCoord32(lh, h) {
+		if last.linkIndex == linkIdx && last.line == line {
 			lx := float32(last.bounds.Origin.X)
-			lr := lx + float32(last.bounds.Size.Width)
-			if x <= lr+1.0 && x+w >= lx-1.0 {
-				minX := lx
-				if x < minX {
-					minX = x
+			ly := float32(last.bounds.Origin.Y)
+			lw := float32(last.bounds.Size.Width)
+			lh := float32(last.bounds.Size.Height)
+			if vertical {
+				if nearCoord32(lx, x) && nearCoord32(lw, w) {
+					lb := ly + lh
+					if y <= lb+1.0 && y+h >= ly-1.0 {
+						minY := min(ly, y)
+						maxY := max(lb, y+h)
+						last.bounds.Origin.Y = core.Points(minY)
+						last.bounds.Size.Height = core.Points(maxY - minY)
+						return
+					}
 				}
-				maxX := lr
-				if x+w > maxX {
-					maxX = x + w
+			} else if nearCoord32(ly, y) && nearCoord32(lh, h) {
+				lr := lx + lw
+				if x <= lr+1.0 && x+w >= lx-1.0 {
+					minX := min(lx, x)
+					maxX := max(lr, x+w)
+					last.bounds.Origin.X = core.Points(minX)
+					last.bounds.Size.Width = core.Points(maxX - minX)
+					return
 				}
-				last.bounds.Origin.X = core.Points(minX)
-				last.bounds.Size.Width = core.Points(maxX - minX)
-				return
 			}
 		}
 	}
 	*dst = append(*dst, richLinkRect{
 		linkIndex: linkIdx,
+		line:      line,
 		bounds: core.Bounds{
 			Origin: core.Point{X: core.Points(x), Y: core.Points(y)},
 			Size:   core.Size{Width: core.Points(w), Height: core.Points(h)},
@@ -370,6 +380,7 @@ func (l RichLayout) SelectionBounds(start, end int) []core.Bounds {
 		return nil
 	}
 	var out []core.Bounds
+	var outLines []int
 	for _, c := range l.glyphCells {
 		if c.runeEnd <= start || c.runeStart >= end {
 			continue
@@ -378,31 +389,42 @@ func (l RichLayout) SelectionBounds(start, end int) []core.Bounds {
 		if b.Size.Width <= 0 || b.Size.Height <= 0 {
 			continue
 		}
-		if n := len(out); n > 0 {
+		if n := len(out); n > 0 && outLines[n-1] == c.line {
 			last := &out[n-1]
+			lx := float32(last.Origin.X)
 			ly := float32(last.Origin.Y)
+			lw := float32(last.Size.Width)
 			lh := float32(last.Size.Height)
+			cx := float32(b.Origin.X)
 			cy := float32(b.Origin.Y)
+			cw := float32(b.Size.Width)
 			ch := float32(b.Size.Height)
-			if nearCoord32(ly, cy) && nearCoord32(lh, ch) {
-				lx := float32(last.Origin.X)
-				lr := lx + float32(last.Size.Width)
-				cx := float32(b.Origin.X)
-				cr := cx + float32(b.Size.Width)
+			if l.vertical {
+				if nearCoord32(lx, cx) && nearCoord32(lw, cw) {
+					lb := ly + lh
+					cb := cy + ch
+					if cy <= lb+1.0 && cb >= ly-1.0 {
+						minY := min(ly, cy)
+						maxY := max(lb, cb)
+						last.Origin.Y = core.Points(minY)
+						last.Size.Height = core.Points(maxY - minY)
+						continue
+					}
+				}
+			} else if nearCoord32(ly, cy) && nearCoord32(lh, ch) {
+				lr := lx + lw
+				cr := cx + cw
 				if cx <= lr+1.0 && cr >= lx-1.0 {
-					if cx < lx {
-						lx = cx
-					}
-					if cr > lr {
-						lr = cr
-					}
-					last.Origin.X = core.Points(lx)
-					last.Size.Width = core.Points(lr - lx)
+					minX := min(lx, cx)
+					maxX := max(lr, cr)
+					last.Origin.X = core.Points(minX)
+					last.Size.Width = core.Points(maxX - minX)
 					continue
 				}
 			}
 		}
 		out = append(out, b)
+		outLines = append(outLines, c.line)
 	}
 	return out
 }

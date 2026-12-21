@@ -359,8 +359,10 @@ func (l *Label) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		tx = x + innerW
 	}
 	maxH := l.MaxHeight
-	if maxH <= 0 && l.FitToBox {
-		maxH = innerH
+	if l.FitToBox && innerH > 0 {
+		if maxH <= 0 || innerH < maxH {
+			maxH = innerH
+		}
 	}
 	drawText(d, l.TextDrawer, theme, TextDrawParams{
 		Text:      l.Text,
@@ -488,8 +490,10 @@ func (b *Button) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 			centerX = x + w/2
 		}
 		maxH := b.MaxHeight
-		if maxH <= 0 && b.FitToBox {
-			maxH = innerH
+		if b.FitToBox && innerH > 0 {
+			if maxH <= 0 || innerH < maxH {
+				maxH = innerH
+			}
 		}
 		drawText(d, b.TextDrawer, theme, TextDrawParams{
 			Text:      b.Text,

@@ -1,6 +1,8 @@
 package text
 
 import (
+	"math"
+
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -104,8 +106,7 @@ func (f *SDFFont) LayoutWorld(view WorldView, viewport core.Bounds, t WorldText)
 	out.emSize = em
 	// unit is the world units (or, screen sized, points) an atlas pixel spans.
 	unit := em / f.Size
-	opts := t.Options
-	opts.MaxWidth = t.Options.MaxWidth / unit
+	opts := scaleWorldSDFOptions(t.Options, unit)
 	lo := f.layoutOptions(opts, 1)
 	lf := f.layoutFont()
 	size := lf.Measure(t.Text, lo)
@@ -164,6 +165,11 @@ func (f *SDFFont) LayoutWorld(view WorldView, viewport core.Bounds, t WorldText)
 			}
 			jx := r1.Sub(r0).Scale(1 / w)
 			jy := d1.Sub(d0).Scale(1 / h)
+			if p.Rotated {
+				// 90° clockwise rotation around glyph center in screen space:
+				// local +x maps to screen +jy, local +y maps to screen -jx.
+				jx, jy = jy, jx.Scale(-1)
+			}
 			m := math2d.Affine{
 				A: jx.X, B: jx.Y, C: jy.X, D: jy.Y,
 				Tx: cs.X - jx.X*w/2 - jy.X*h/2,
@@ -188,7 +194,14 @@ func (f *SDFFont) LayoutWorld(view WorldView, viewport core.Bounds, t WorldText)
 			k = unit * view.Proj[5] * 0.5 * screen.h / anchor.W
 		}
 		for _, p := range placements {
-			m := math2d.Affine{A: k, D: k, Tx: s.X + k*p.X, Ty: s.Y + k*p.Y}
+			var m math2d.Affine
+			if p.Rotated {
+				cx := s.X + k*(p.X+p.W*0.5)
+				cy := s.Y + k*(p.Y+p.H*0.5)
+				m = math2d.Affine{A: 0, B: k, C: -k, D: 0, Tx: cx + k*p.H*0.5, Ty: cy - k*p.W*0.5}
+			} else {
+				m = math2d.Affine{A: k, D: k, Tx: s.X + k*p.X, Ty: s.Y + k*p.Y}
+			}
 			if screen.overlaps(m, p.Glyph) {
 				out.Glyphs = append(out.Glyphs, WorldGlyph{Glyph: p.Glyph, Transform: m})
 			}
@@ -300,8 +313,7 @@ func (f *SDFFont) AppendWorldQuads(dst []WorldQuad, view WorldView, t WorldText)
 	}
 
 	unit := em / f.Size
-	opts := t.Options
-	opts.MaxWidth = t.Options.MaxWidth / unit
+	opts := scaleWorldSDFOptions(t.Options, unit)
 	lo := f.layoutOptions(opts, 1)
 	lf := f.layoutFont()
 	size := lf.Measure(t.Text, lo)
@@ -351,12 +363,20 @@ func (f *SDFFont) AppendWorldQuads(dst []WorldQuad, view WorldView, t WorldText)
 			// Layout coordinates have +Y downward; world quad axes have +Y upward.
 			cx := (p.X+p.W*0.5)*unit + dxUnits
 			cy := -(p.Y+p.H*0.5)*unit - dyUnits
+			quadRot := rot
+			quadPivot := math2d.Vec2{X: -cx / gw, Y: -cy / gh}
+			if p.Rotated {
+				// 90° clockwise around +Z (looking from +Z toward origin) is -π/2.
+				quadRot = rot.Mul(math3d.QuatFromAxisAngle(math3d.Vec3UnitZ(), -math.Pi/2))
+				// Pivot is in the quad's rotated local frame: rotated +X is world -Y, rotated +Y is world +X.
+				quadPivot = math2d.Vec2{X: cy / gw, Y: -cx / gh}
+			}
 			invW := 1 / float32(fp.w)
 			invH := 1 / float32(fp.h)
 			dst = append(dst, WorldQuad{
 				Center: t.Pos,
 				Size:   math2d.Vec2{X: gw, Y: gh},
-				Pivot:  math2d.Vec2{X: -cx / gw, Y: -cy / gh},
+				Pivot:  quadPivot,
 				UVRect: [4]float32{
 					p.Glyph.Frame.X * invW,
 					p.Glyph.Frame.Y * invH,
@@ -365,7 +385,7 @@ func (f *SDFFont) AppendWorldQuads(dst []WorldQuad, view WorldView, t WorldText)
 				},
 				Page:         p.Glyph.Page,
 				Facing:       t.Facing,
-				Rot:          rot,
+				Rot:          quadRot,
 				Color:        col,
 				OutlineColor: olCol,
 				Outline:      ol,
@@ -393,6 +413,21 @@ func (f *SDFFont) AppendWorldQuads(dst []WorldQuad, view WorldView, t WorldText)
 	}
 	appendPass(0, 0, fillCol, outlineCol, outlineField)
 	return dst
+}
+
+func scaleWorldSDFOptions(o SDFOptions, unit float32) SDFOptions {
+	out := o
+	out.MaxWidth = o.MaxWidth / unit
+	out.MaxHeight = o.MaxHeight / unit
+	out.TabWidth = o.TabWidth / unit
+	if len(o.TabStops) > 0 {
+		stops := make([]float32, len(o.TabStops))
+		for i, s := range o.TabStops {
+			stops[i] = s / unit
+		}
+		out.TabStops = stops
+	}
+	return out
 }
 
 func scaleColorAlpha(c core.Color, alpha float32) core.Color {
