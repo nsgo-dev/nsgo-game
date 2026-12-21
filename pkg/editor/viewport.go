@@ -368,7 +368,7 @@ func (e *Editor) HandleCanvasPressWithModifiers(x, y float32, shift, mod, alt bo
 				return
 			}
 		}
-		if shift || mod {
+		if shift || mod || e.pivotMode2D {
 			return
 		}
 		draggable := e.draggableSelectedIDs()
@@ -1311,13 +1311,13 @@ func (g *viewportGestures) pan(ed *Editor, ev core.PanEvent, spaceHeld, shiftHel
 		if ed.SelectionCount() <= 1 {
 			if _, ok := ed.BeginShapeDrag2D(downX, downY); ok {
 				x, y := at()
-				ed.withSnapInvert(invert(), func() { ed.UpdateShapeDrag2D(x, y) })
+				ed.withSnapInvert(invert(), func() { ed.UpdateShapeDrag2DWith(x, y, altHeld()) })
 				return
 			}
 		}
 		if ed.BeginDrag2D(downX, downY) != Handle2DNone {
 			x, y := at()
-			ed.withSnapInvert(invert(), func() { ed.UpdateDrag2D(x, y, shiftHeld()) })
+			ed.withSnapInvert(invert(), func() { ed.UpdateDrag2DWith(x, y, shiftHeld(), altHeld()) })
 			return
 		}
 		if g.hasTouchCam {
@@ -1386,10 +1386,10 @@ func (g *viewportGestures) pan(ed *Editor, ev core.PanEvent, spaceHeld, shiftHel
 			ed.UpdatePluginDrag2D(x, y)
 		} else if ed.DraggingShape2D() {
 			x, y := at()
-			ed.withSnapInvert(invert(), func() { ed.UpdateShapeDrag2D(x, y) })
+			ed.withSnapInvert(invert(), func() { ed.UpdateShapeDrag2DWith(x, y, altHeld()) })
 		} else if ed.Dragging2D() != Handle2DNone {
 			x, y := at()
-			ed.withSnapInvert(invert(), func() { ed.UpdateDrag2D(x, y, shiftHeld()) })
+			ed.withSnapInvert(invert(), func() { ed.UpdateDrag2DWith(x, y, shiftHeld(), altHeld()) })
 		} else if ed.MarqueeActive() {
 			x, y := at()
 			ed.UpdateMarquee2D(x, y, marqueeMode())
@@ -1427,13 +1427,13 @@ func (g *viewportGestures) pan(ed *Editor, ev core.PanEvent, spaceHeld, shiftHel
 			g.suppressPress = true
 		} else if !g.spacePan && ed.DraggingShape2D() {
 			x, y := at()
-			ed.withSnapInvert(invert(), func() { ed.UpdateShapeDrag2D(x, y) })
+			ed.withSnapInvert(invert(), func() { ed.UpdateShapeDrag2DWith(x, y, altHeld()) })
 			if ed.EndShapeDrag2D() {
 				g.suppressPress = true
 			}
 		} else if !g.spacePan && ed.Dragging2D() != Handle2DNone {
 			x, y := at()
-			ed.withSnapInvert(invert(), func() { ed.UpdateDrag2D(x, y, shiftHeld()) })
+			ed.withSnapInvert(invert(), func() { ed.UpdateDrag2DWith(x, y, shiftHeld(), altHeld()) })
 			ed.EndDrag2D()
 		} else if !g.spacePan && ed.MarqueeActive() {
 			x, y := at()
@@ -1917,7 +1917,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 					selVisible := ed.ViewMode == ViewMode2D && isTileTool(ed.Tool) && ed.hasTileSel
 					navPreview := ed.Tool == ToolNavTestPath && (ed.nav2D.preview.HasStart || ed.nav2D.preview.HasEnd)
 					activeOp := ed.Dragging2D() != Handle2DNone || ed.GuideDragging2D() || ed.MarqueeActive() || ed.Marquee3DActive() || ed.VertexSnapDragging3D() || ed.AssetDragActive() || ed.DraggingGizmo3D() || ed.DraggingHandle3D() || ed.DraggingComponentGizmo3D() || ed.PluginDragging3D() || ed.DraggingShape2D() || ed.PluginDragging2D() || ed.cameraDrag.active || ed.cameraBoundsDrag.active || ed.roomDrag.active || ed.SketchDragging() || gmActive || (ed.terrain != nil && ed.terrain.stroke != nil) || strokeActive || selVisible || navPreview
-					return activeOp || ed.SketchActive() || (!ed.Playing() && ed.SelectionCount() > 0)
+					return activeOp || ed.SketchActive() || ed.PivotEditMode2D() || ed.hasSelectedBezierPoint2D() || (!ed.Playing() && ed.SelectionCount() > 0)
 				},
 				Then: func(cx *core.Scope) core.Node {
 					cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyNotEditing}, func() {
@@ -1973,6 +1973,13 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 						}
 						if navPreview {
 							ed.ClearNavPathPreview2D()
+							return
+						}
+						if ed.ClearBezierPointSelection2D() {
+							return
+						}
+						if ed.PivotEditMode2D() {
+							ed.SetPivotEditMode2D(false)
 							return
 						}
 						if !ed.Playing() && ed.SelectionCount() > 0 {

@@ -59,6 +59,9 @@ const (
 	CmdCutTileRegion          = "tile.cut"
 	CmdPasteTileRegion        = "tile.paste"
 	CmdToolNavTestPath        = "tool.navTestPath"
+	CmdTogglePivotMode2D      = "gizmo.2d.pivotMode"
+	CmdTogglePath2DClosed     = "path2d.toggleClosed"
+	CmdDeleteBezierPoint      = "path2d.deletePoint"
 	CmdGridMapPaint           = "gridmap.paint"
 	CmdGridMapErase           = "gridmap.erase"
 	CmdGridMapPick            = "gridmap.pick"
@@ -745,6 +748,9 @@ func (e *Editor) initBuiltinCommands() {
 				return canEdit() && (e.allSelectedObjectsAreLocal() || e.SelectedRoomID() != "")
 			},
 			Run: func() error {
+				if e.ViewMode == ViewMode2D && e.SelectionCount() == 1 && e.hasSelectedBezierPoint2D() {
+					return e.DeleteSelectedBezierPoint2D()
+				}
 				if e.allSelectedObjectsAreLocal() {
 					return e.DeleteSelected()
 				}
@@ -1086,6 +1092,61 @@ func (e *Editor) initBuiltinCommands() {
 				e.SetViewMode(ViewMode2D)
 				e.SetTool(ToolNavTestPath)
 				return nil
+			},
+		},
+		{
+			ID:          CmdTogglePivotMode2D,
+			Label:       "Edit 2D Pivot",
+			Description: "Toggle interactive on-canvas 2D pivot-point editing (keeps sprite visually stationary; hold Alt to skip position compensation)",
+			Category:    "Tools",
+			Keywords:    []string{"pivot", "origin", "anchor", "gizmo", "sprite", "2d"},
+			Scope:       ScopeViewport2D,
+			Shortcut:    "shift+p",
+			Enabled:     func() bool { return canEdit() && e.ViewMode == ViewMode2D },
+			Checked:     func() bool { return e.ViewMode == ViewMode2D && e.PivotEditMode2D() },
+			Run: func() error {
+				e.SetPivotEditMode2D(!e.PivotEditMode2D())
+				return nil
+			},
+		},
+		{
+			ID:          CmdTogglePath2DClosed,
+			Label:       "Path2D: Toggle Closed Loop",
+			Description: "Toggle whether the selected object's 2D Bézier path connects its last anchor back to the first",
+			Category:    "Edit",
+			Keywords:    []string{"path2d", "bezier", "spline", "curve", "closed", "loop", "2d"},
+			Scope:       ScopeViewport2D,
+			Enabled: func() bool {
+				if !canEdit() {
+					return false
+				}
+				_, _, _, ok := e.selectedBezierClosedComponent()
+				return ok
+			},
+			Checked: func() bool {
+				_, _, closed, ok := e.selectedBezierClosedComponent()
+				return ok && closed
+			},
+			Run: func() error {
+				objID, comp, closed, ok := e.selectedBezierClosedComponent()
+				if !ok {
+					return nil
+				}
+				return e.SetPath2DClosed(objID, comp, !closed)
+			},
+		},
+		{
+			ID:          CmdDeleteBezierPoint,
+			Label:       "Path2D: Delete Selected Point",
+			Description: "Remove the selected Bézier anchor point from the selected object's 2D path (minimum 2 points)",
+			Category:    "Edit",
+			Keywords:    []string{"path2d", "bezier", "spline", "curve", "delete", "remove", "knot", "point", "2d"},
+			Scope:       ScopeViewport2D,
+			Enabled: func() bool {
+				return canEdit() && e.ViewMode == ViewMode2D && e.hasSelectedBezierPoint2D()
+			},
+			Run: func() error {
+				return e.DeleteSelectedBezierPoint2D()
 			},
 		},
 		gridMapToolCommand(e, CmdGridMapPaint, "GridMap: Paint", "Toggle the 3D GridMap Paint tool to paint mesh tiles on the active floor", GridMapToolPaint, notPlaying, "paint", "brush"),
@@ -3447,6 +3508,9 @@ var builtinCommandKeys = map[string][3]string{
 	CmdToolStampTile:             {"cmd.toolStampTile.label", "cmd.toolStampTile.desc", "cmd.category.tools"},
 	CmdToolRandomTile:            {"cmd.toolRandomTile.label", "cmd.toolRandomTile.desc", "cmd.category.tools"},
 	CmdToolNavTestPath:           {"cmd.toolNavTestPath.label", "cmd.toolNavTestPath.desc", "cmd.category.tools"},
+	CmdTogglePivotMode2D:         {"cmd.togglePivotMode2d.label", "cmd.togglePivotMode2d.desc", "cmd.category.tools"},
+	CmdTogglePath2DClosed:        {"cmd.togglePath2dClosed.label", "cmd.togglePath2dClosed.desc", "cmd.category.edit"},
+	CmdDeleteBezierPoint:         {"cmd.deleteBezierPoint.label", "cmd.deleteBezierPoint.desc", "cmd.category.edit"},
 	CmdGridMapPaint:              {"cmd.gridMapPaint.label", "cmd.gridMapPaint.desc", "cmd.category.tools"},
 	CmdGridMapErase:              {"cmd.gridMapErase.label", "cmd.gridMapErase.desc", "cmd.category.tools"},
 	CmdGridMapPick:               {"cmd.gridMapPick.label", "cmd.gridMapPick.desc", "cmd.category.tools"},
