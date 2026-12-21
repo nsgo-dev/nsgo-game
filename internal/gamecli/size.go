@@ -39,7 +39,7 @@ func defineSize(a *app, fs *flag.FlagSet) func() error {
 	budgetPath := fs.String("budget", "", "path to the budget JSON `file` (for wasm defaults to benchmarks/web-budget.json; for mobile and minigame packages defaults to the platform's built-in budget)")
 	baselinePath := fs.String("baseline", "", "optional path to a previous game size -json report `file` to show size deltas against")
 	wasmPath := fs.String("wasm", "", "optional path to an already built .wasm `file`; if empty in wasm mode, builds the budget's target with GOOS=js GOARCH=wasm")
-	budgetMB := fs.Float64("budget-mb", 0, "override the total package size budget in `MiB` (> 0)")
+	budgetMB := fs.Float64("budget-mb", 0, "override the size budget in `MiB` (> 0): raw bytes for wasm, main-package bytes for minigame, or total archive bytes for mobile packages")
 	abiBudgetMB := fs.Float64("abi-budget-mb", 0, "override the per-ABI native library budget in `MiB` for Android packages (> 0)")
 	asJSON := fs.Bool("json", false, "output the report as JSON")
 	asMarkdown := fs.Bool("markdown", false, "output the report as a Markdown summary")
@@ -79,6 +79,9 @@ func defineSize(a *app, fs *flag.FlagSet) func() error {
 		}
 
 		if kind == sizecheck.PackageKindMiniGame {
+			if *baselinePath != "" {
+				return usagef("-baseline is not supported with -kind minigame")
+			}
 			return sizeMiniGame(a, sizeMiniGameOptions{
 				dirPath:    pkgPath,
 				budgetPath: *budgetPath,
@@ -110,7 +113,7 @@ func sizeResolveKind(kindFlag, pkgPath string) (sizecheck.PackageKind, error) {
 		if detected, ok := sizecheck.DetectPackageKind(pkgPath); ok {
 			return detected, nil
 		}
-		return "", fmt.Errorf("cannot infer package kind from %q; pass -kind aab|apk|ipa|wasm", pkgPath)
+		return "", fmt.Errorf("cannot infer package kind from %q; pass -kind aab|apk|ipa|minigame|wasm", pkgPath)
 	}
 	return sizecheck.PackageKindWasm, nil
 }

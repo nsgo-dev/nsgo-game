@@ -52,6 +52,66 @@ func TestGCPausePercentilesUs(t *testing.T) {
 	if count != 0 || p99 != 0 || maxUs != 0 {
 		t.Fatalf("zero delta: p99=%v max=%v count=%d, want 0", p99, maxUs, count)
 	}
+
+	// Nil after or malformed bucket lengths return (0, 0, 0).
+	if p, m, c := bench.GCPausePercentilesUs(nil, nil); p != 0 || m != 0 || c != 0 {
+		t.Fatalf("nil histograms = (%v, %v, %d), want (0, 0, 0)", p, m, c)
+	}
+	extraBucket := &metrics.Float64Histogram{
+		Buckets: []float64{0, 0.001, 0.002, 0.003},
+		Counts:  []uint64{1, 2},
+	}
+	if p, m, c := bench.GCPausePercentilesUs(nil, extraBucket); p != 0 || m != 0 || c != 0 {
+		t.Fatalf("extra bucket = (%v, %v, %d), want (0, 0, 0)", p, m, c)
+	}
+
+	// Nil before treats all counts in after as newly observed.
+	if p, m, c := bench.GCPausePercentilesUs(nil, before); c != 18 || p != 5000 || m != 5000 {
+		t.Fatalf("nil before = (%v, %v, %d), want (5000, 5000, 18)", p, m, c)
+	}
+
+	// Mismatched before/after bucket counts or boundaries return (0, 0, 0) instead of falling back to cumulative after.
+	mismatchedLen := &metrics.Float64Histogram{
+		Buckets: []float64{0, 0.001, math.Inf(1)},
+		Counts:  []uint64{1, 1},
+	}
+	if p, m, c := bench.GCPausePercentilesUs(mismatchedLen, after); p != 0 || m != 0 || c != 0 {
+		t.Fatalf("mismatched bucket count = (%v, %v, %d), want (0, 0, 0)", p, m, c)
+	}
+	mismatchedBounds := &metrics.Float64Histogram{
+		Buckets: []float64{0, 0.0002, 0.0005, 0.001, 0.005, math.Inf(1)},
+		Counts:  []uint64{10, 5, 2, 1, 0},
+	}
+	if p, m, c := bench.GCPausePercentilesUs(mismatchedBounds, after); p != 0 || m != 0 || c != 0 {
+		t.Fatalf("mismatched bucket bounds = (%v, %v, %d), want (0, 0, 0)", p, m, c)
+	}
+
+	// -Inf underflow bucket ([-Inf, 0)) maps cleanly to 0 us.
+	underflowBefore := &metrics.Float64Histogram{
+		Buckets: []float64{math.Inf(-1), 0, 0.001, math.Inf(1)},
+		Counts:  []uint64{1, 2, 0},
+	}
+	underflowAfter := &metrics.Float64Histogram{
+		Buckets: []float64{math.Inf(-1), 0, 0.001, math.Inf(1)},
+		Counts:  []uint64{5, 2, 0},
+	}
+	if p, m, c := bench.GCPausePercentilesUs(underflowBefore, underflowAfter); c != 4 || p != 0 || m != 0 {
+		t.Fatalf("underflow bucket = (%v, %v, %d), want (0, 0, 4)", p, m, c)
+	}
+
+	// Non-monotonic counts (after < before) are ignored safely.
+	if p, m, c := bench.GCPausePercentilesUs(after, before); p != 0 || m != 0 || c != 0 {
+		t.Fatalf("non-monotonic counts = (%v, %v, %d), want (0, 0, 0)", p, m, c)
+	}
+
+	// Huge uint64 deltas saturate without wrapping to 0.
+	overflowAfter := &metrics.Float64Histogram{
+		Buckets: []float64{0, 0.001, 0.002, math.Inf(1)},
+		Counts:  []uint64{math.MaxUint64 - 5, 100, 0},
+	}
+	if p, m, c := bench.GCPausePercentilesUs(nil, overflowAfter); c != math.MaxUint64 || p != 1000 || m != 2000 {
+		t.Fatalf("overflowing counts = (%v, %v, %d), want (1000, 2000, MaxUint64)", p, m, c)
+	}
 }
 
 func TestMeasureFrameLoopAndCheckFrameBudget(t *testing.T) {
@@ -177,20 +237,62 @@ benchmarks:
 		t.Fatalf("expected missing GC metric failure, got:\n%s", missingRep)
 	}
 
-	// Update preserves explicit per-benchmark ceilings while updating ns/op.
-	b.Update(run)
-	if b.Benchmarks["BenchmarkFrameB"].P99GCPauseUs == nil || *b.Benchmarks["BenchmarkFrameB"].P99GCPauseUs != 1500 {
-		t.Fatalf("Update overwrote per-benchmark ceiling: %+v", b.Benchmarks["BenchmarkFrameB"])
+	// Update preserves explicit per-benchmark ceilings, keeps nil ceilings nil so top-level
+	// frame_budget is not overridden by measured 0s, and leaves new entries' ceilings nil.
+	runWithNew := bench.Run{
+		CPU: "Test CPU",
+		Benchmarks: map[string]bench.Metrics{
+			"BenchmarkFrameA": {NsPerOp: 48000, BytesPerOp: 0, AllocsPerOp: 0, P99GCPauseUs: floatPtr(0), MaxGCPauseUs: floatPtr(0), MaxAllocsPerFrame: floatPtr(0)},
+			"BenchmarkFrameB": {NsPerOp: 99000, BytesPerOp: 128, AllocsPerOp: 2, P99GCPauseUs: floatPtr(0), MaxGCPauseUs: floatPtr(0), MaxAllocsPerFrame: floatPtr(0)},
+			"BenchmarkFrameC": {NsPerOp: 12000, BytesPerOp: 0, AllocsPerOp: 0, P99GCPauseUs: floatPtr(0), MaxGCPauseUs: floatPtr(0), MaxAllocsPerFrame: floatPtr(0)},
+		},
+	}
+	b.Update(runWithNew)
+	if a := b.Benchmarks["BenchmarkFrameA"]; a.P99GCPauseUs != nil || a.MaxGCPauseUs != nil || a.MaxAllocsPerFrame != nil {
+		t.Fatalf("Update overrode nil per-benchmark ceilings on BenchmarkFrameA: %+v", a)
+	}
+	if bb := b.Benchmarks["BenchmarkFrameB"]; bb.P99GCPauseUs == nil || *bb.P99GCPauseUs != 1500 || bb.MaxGCPauseUs == nil || *bb.MaxGCPauseUs != 3000 || bb.MaxAllocsPerFrame == nil || *bb.MaxAllocsPerFrame != 2 {
+		t.Fatalf("Update altered explicit per-benchmark ceilings on BenchmarkFrameB: %+v", bb)
+	}
+	if c := b.Benchmarks["BenchmarkFrameC"]; c.P99GCPauseUs != nil || c.MaxGCPauseUs != nil || c.MaxAllocsPerFrame != nil {
+		t.Fatalf("Update copied measured GC/frame values into new benchmark ceilings on BenchmarkFrameC: %+v", c)
+	}
+}
+
+func TestReportStringShowsFallbackAllocsPerOpForAllocsPerFrame(t *testing.T) {
+	b, err := bench.Decode([]byte(`version: 1
+max_regression_pct: {ns_per_op: 25, bytes_per_op: 25, allocs_per_op: 25}
+frame_budget: {max_allocs_per_frame: 0}
+benchmarks:
+  BenchmarkNoMetric: {ns_per_op: 1000, bytes_per_op: 0, allocs_per_op: 0}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := bench.ParseOutput(strings.NewReader("BenchmarkNoMetric-8 100 1000 ns/op 64 B/op 3 allocs/op\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := bench.Evaluate(b, run)
+	if rep.Passed() {
+		t.Fatalf("expected failure on allocs/frame fallback, got:\n%s", rep)
+	}
+	out := rep.String()
+	if !strings.Contains(out, "allocs/frame: 3.0 (max 0)") || !strings.Contains(out, "allocs/frame exceeded budget (got 3, max 0)") {
+		t.Fatalf("Report.String should render evaluated AllocsPerOp fallback, got:\n%s", out)
 	}
 }
 
 func TestDecodeRefusesInvalidFrameBudget(t *testing.T) {
 	limits := "max_regression_pct: {ns_per_op: 25, bytes_per_op: 25, allocs_per_op: 25}\n"
 	for name, tc := range map[string]struct{ text, want string }{
-		"empty frame_budget":     {"version: 1\n" + limits + "frame_budget: {}\nbenchmarks: {}\n", "at least one ceiling"},
-		"negative p99":           {"version: 1\n" + limits + "frame_budget: {p99_gc_pause_us: -1}\nbenchmarks: {}\n", "finite number of at least 0"},
-		"unknown in limits":      {"version: 1\nmax_regression_pct: {ns_per_op: 25, bytes_per_op: 25, allocs_per_op: 25, max_gc_pause_us: 100}\nbenchmarks: {}\n", `unknown field "max_gc_pause_us"`},
-		"negative per-bench cap": {"version: 1\n" + limits + "benchmarks:\n  BenchmarkA: {ns_per_op: 1, bytes_per_op: 0, allocs_per_op: 0, max_gc_pause_us: -5}\n", "finite number of at least 0"},
+		"empty frame_budget":      {"version: 1\n" + limits + "frame_budget: {}\nbenchmarks: {}\n", "at least one ceiling"},
+		"negative p99":            {"version: 1\n" + limits + "frame_budget: {p99_gc_pause_us: -1}\nbenchmarks: {}\n", "finite number of at least 0"},
+		"nan in frame_budget":     {"version: 1\n" + limits + "frame_budget: {p99_gc_pause_us: .nan}\nbenchmarks: {}\n", "finite number of at least 0"},
+		"inf in frame_budget":     {"version: 1\n" + limits + "frame_budget: {max_gc_pause_us: .inf}\nbenchmarks: {}\n", "finite number of at least 0"},
+		"unknown in frame_budget": {"version: 1\n" + limits + "frame_budget: {p99_gc_pause_us: 100, extra: 1}\nbenchmarks: {}\n", `unknown field "extra"`},
+		"unknown in limits":       {"version: 1\nmax_regression_pct: {ns_per_op: 25, bytes_per_op: 25, allocs_per_op: 25, max_gc_pause_us: 100}\nbenchmarks: {}\n", `unknown field "max_gc_pause_us"`},
+		"negative per-bench cap":  {"version: 1\n" + limits + "benchmarks:\n  BenchmarkA: {ns_per_op: 1, bytes_per_op: 0, allocs_per_op: 0, max_gc_pause_us: -5}\n", "finite number of at least 0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := bench.Decode([]byte(tc.text)); err == nil || !strings.Contains(err.Error(), tc.want) {

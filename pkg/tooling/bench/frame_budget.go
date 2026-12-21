@@ -35,13 +35,26 @@ type FrameStats struct {
 
 // GCPausePercentilesUs computes the 99th-percentile and maximum GC pause (in microseconds)
 // plus the total pause count observed between two cumulative /gc/pauses:seconds histograms.
-// A nil before histogram treats all counts in after as newly observed.
+//
+// Each bucket i spans [Buckets[i], Buckets[i+1]). Finite upper bounds are used as a conservative
+// ceiling; for the unbounded top bucket ([lo, +Inf)), the finite lower bound lo is reported.
+// A nil before histogram treats all counts in after as newly observed. If before is non-nil and
+// its bucket count or boundaries do not match after, or either histogram has malformed lengths,
+// GCPausePercentilesUs returns (0, 0, 0).
 func GCPausePercentilesUs(before, after *metrics.Float64Histogram) (p99Us, maxUs float64, count uint64) {
-	if after == nil || len(after.Counts) == 0 || len(after.Buckets) < len(after.Counts)+1 {
+	if after == nil || len(after.Counts) == 0 || len(after.Buckets) != len(after.Counts)+1 {
 		return 0, 0, 0
 	}
 	var beforeCounts []uint64
-	if before != nil && len(before.Counts) == len(after.Counts) {
+	if before != nil {
+		if len(before.Counts) != len(after.Counts) || len(before.Buckets) != len(after.Buckets) {
+			return 0, 0, 0
+		}
+		for i := range after.Buckets {
+			if !sameHistogramBoundary(before.Buckets[i], after.Buckets[i]) {
+				return 0, 0, 0
+			}
+		}
 		beforeCounts = before.Counts
 	}
 	deltas := make([]uint64, len(after.Counts))
@@ -57,7 +70,11 @@ func GCPausePercentilesUs(before, after *metrics.Float64Histogram) (p99Us, maxUs
 		}
 		d := c - prev
 		deltas[i] = d
-		total += d
+		if d > math.MaxUint64-total {
+			total = math.MaxUint64
+		} else {
+			total += d
+		}
 		maxBucket = i
 	}
 	if total == 0 || maxBucket < 0 {
@@ -65,17 +82,18 @@ func GCPausePercentilesUs(before, after *metrics.Float64Histogram) (p99Us, maxUs
 	}
 
 	bucketUs := func(i int) float64 {
-		// Each bucket i covers [Buckets[i], Buckets[i+1]). Use the upper bound as a conservative
-		// ceiling, falling back to the finite lower bound for the unbounded top bucket (+Inf).
+		// Each bucket i covers [Buckets[i], Buckets[i+1]). Use the finite upper bound as a
+		// conservative ceiling, and fall back to the finite lower bound for the unbounded +Inf
+		// top bucket. Negative or -Inf bounds (such as Go's [-Inf, 0) underflow bucket) map to 0.
 		hi := after.Buckets[i+1]
-		if math.IsInf(hi, 0) || math.IsNaN(hi) {
+		if math.IsInf(hi, 1) {
 			lo := after.Buckets[i]
-			if math.IsInf(lo, 0) || math.IsNaN(lo) || lo < 0 {
+			if math.IsInf(lo, 0) || math.IsNaN(lo) || lo <= 0 {
 				return 0
 			}
 			return lo * 1e6
 		}
-		if hi < 0 {
+		if math.IsInf(hi, -1) || math.IsNaN(hi) || hi <= 0 {
 			return 0
 		}
 		return hi * 1e6
@@ -91,13 +109,30 @@ func GCPausePercentilesUs(before, after *metrics.Float64Histogram) (p99Us, maxUs
 		if d == 0 {
 			continue
 		}
-		seen += d
+		if d > math.MaxUint64-seen {
+			seen = math.MaxUint64
+		} else {
+			seen += d
+		}
 		if seen >= target {
 			p99Us = bucketUs(i)
 			break
 		}
 	}
 	return p99Us, maxUs, total
+}
+
+func sameHistogramBoundary(a, b float64) bool {
+	if math.IsNaN(a) || math.IsNaN(b) {
+		return false
+	}
+	if math.IsInf(a, 1) && math.IsInf(b, 1) {
+		return true
+	}
+	if math.IsInf(a, -1) && math.IsInf(b, -1) {
+		return true
+	}
+	return a == b
 }
 
 func cloneHistogram(h *metrics.Float64Histogram) *metrics.Float64Histogram {

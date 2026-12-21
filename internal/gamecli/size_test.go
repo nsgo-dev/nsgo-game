@@ -324,4 +324,16 @@ func TestSizeWasmBrotliAndMiniGameKind(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &mgJSON); err != nil || mgJSON.Passed || len(mgJSON.Violations) == 0 {
 		t.Fatalf("unexpected minigame fail json: err=%v rep=%+v raw=%s", err, mgJSON, stdout)
 	}
+
+	// -baseline is rejected with -kind minigame (exit 2).
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"size", "-kind", "minigame", "-baseline", filepath.Join(dir, "base.json"), mgDir}, a); code != 2 || !strings.Contains(stderr.String(), "-baseline is not supported with -kind minigame") {
+		t.Fatalf("minigame with -baseline: code=%d stderr=%q, want 2", code, stderr)
+	}
+
+	// Unknown extension hint includes minigame.
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"size", filepath.Join(dir, "bundle.unknown")}, a); code != 2 || !strings.Contains(stderr.String(), "minigame") {
+		t.Fatalf("unknown ext: code=%d stderr=%q, want 2 naming minigame", code, stderr)
+	}
 }

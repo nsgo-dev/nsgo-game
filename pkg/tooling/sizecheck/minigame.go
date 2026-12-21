@@ -2,9 +2,11 @@ package sizecheck
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -110,7 +112,10 @@ func InspectMiniGameDir(dir string) (MiniGameReport, error) {
 		return MiniGameReport{}, fmt.Errorf("sizecheck: mini-game path %q is not a directory", dir)
 	}
 
-	subRoots := discoverMiniGameSubpackages(dir)
+	subRoots, err := discoverMiniGameSubpackages(dir)
+	if err != nil {
+		return MiniGameReport{}, err
+	}
 	// Sort longest root prefix first so nested roots match the most specific subpackage.
 	slices.SortFunc(subRoots, func(a, b miniGameSubpackageDecl) int {
 		if len(a.Root) != len(b.Root) {
@@ -208,42 +213,52 @@ func InspectMiniGameDir(dir string) (MiniGameReport, error) {
 	return rep, nil
 }
 
-func discoverMiniGameSubpackages(dir string) []miniGameSubpackageDecl {
+func discoverMiniGameSubpackages(dir string) ([]miniGameSubpackageDecl, error) {
 	seen := make(map[string]miniGameSubpackageDecl)
 	add := func(name, root string) {
-		root = strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(root)), "./")
-		root = strings.TrimPrefix(root, "/")
-		if root == "" {
+		r := strings.ReplaceAll(strings.TrimSpace(root), "\\", "/")
+		r = strings.TrimLeft(r, "/")
+		if r == "" {
 			return
 		}
-		if !strings.HasSuffix(root, "/") {
-			root += "/"
+		r = path.Clean(r)
+		if r == "" || r == "." || r == ".." || strings.HasPrefix(r, "../") {
+			return
 		}
+		r += "/"
+		name = strings.TrimSpace(name)
 		if name == "" {
-			name = strings.TrimSuffix(root, "/")
+			name = strings.TrimSuffix(r, "/")
 		}
-		if _, ok := seen[root]; !ok {
-			seen[root] = miniGameSubpackageDecl{Name: name, Root: root}
+		if _, ok := seen[r]; !ok {
+			seen[r] = miniGameSubpackageDecl{Name: name, Root: r}
 		}
 	}
 
-	if data, err := os.ReadFile(filepath.Join(dir, "game.json")); err == nil {
-		var m miniGameManifest
-		if json.Unmarshal(data, &m) == nil {
-			for _, s := range m.Subpackages {
-				add(s.Name, s.Root)
-			}
-			for _, s := range m.SubPackagesCamel {
-				add(s.Name, s.Root)
-			}
+	manifestPath := filepath.Join(dir, "game.json")
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
 		}
+		return nil, loaderr.Locate(err, manifestPath, nil, "check permissions on game.json")
+	}
+	var m miniGameManifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, loaderr.Locate(err, manifestPath, data, "correct the JSON syntax in game.json")
+	}
+	for _, s := range m.Subpackages {
+		add(s.Name, s.Root)
+	}
+	for _, s := range m.SubPackagesCamel {
+		add(s.Name, s.Root)
 	}
 
 	out := make([]miniGameSubpackageDecl, 0, len(seen))
 	for _, s := range seen {
 		out = append(out, s)
 	}
-	return out
+	return out, nil
 }
 
 // EvaluateMiniGameBudget checks rep against budget's main-package, per-subpackage, and total caps.
