@@ -22,7 +22,7 @@ hand := &cards.Slot{ID: "hand", Rect: math2d.Rect{X: 40, Y: 400, W: 560, H: 120}
 	Layout: cards.Fan{Arc: 24, Sag: 14}}
 play := &cards.Slot{ID: "play", Rect: math2d.Rect{X: 40, Y: 160, W: 560, H: 200},
 	Layout: cards.Grid{Gap: math2d.V2(8, 8)}, Accepts: []string{"spell"}, Capacity: 5}
-deck := &cards.Slot{ID: "deck", Rect: math2d.Rect{X: 620, Y: 400, W: 63, H: 88},
+deck := &cards.Slot{ID: "deck", Rect: math2d.Rect{X: 620, Y: 400, W: 63, H: 92},
 	Layout: cards.Stack{Offset: math2d.V2(0, -0.5), Depth: 8}, Grab: cards.GrabTop}
 for _, s := range []*cards.Slot{hand, play, deck} {
 	board.AddSlot(s)
@@ -42,10 +42,10 @@ for _, c := range opening {
 | Layout | Arranges | Fields |
 | --- | --- | --- |
 | `Fan` | A hand in a row centered in the slot, tilting and dropping toward its ends | `Spacing` between centers (0 is 60% of the card's width), `Arc` in degrees for a full-width hand, `Sag` in points at its ends |
-| `Stack` | A deck or a pile from the slot's top-left corner | `Offset` from each card to the next, `Depth` capping how many offsets show |
+| `Stack` | A deck or a pile from the slot's corner opposite its offset (top-left for a positive one) | `Offset` from each card to the next, `Depth` capping how many offsets show |
 | `Grid` | Rows of cards from the slot's top-left corner | `Columns` (0 fits the slot's width), `Gap` between cards |
 
-A fan closes up when the hand would not fit the slot, and its cards tilt by how far they sit from the middle, so a short hand stays nearly flat and a full one reaches `±Arc/2`. A layout also decides where a dropped card goes: a fan inserts it at the place nearest its center, so dragging within a hand reorders it, a grid at the cell under it and a stack on top. A game can write its own `Layout` with `Arrange` and `InsertIndex`.
+A fan closes up when the hand would not fit the slot, and its cards tilt by how far they sit from the middle, so a short hand stays nearly flat and a full one reaches `±Arc/2`. A fan keeps its tilted cards' corners inside the slot, cutting `Sag` to the height a tilted card leaves; a stack stays inside while its first `Depth` offsets fit, which is why the deck above is 92 points tall (88 for the card and 7 × 0.5 for the offsets). `cards.Bounds(layout, rect, cardSize, n)` returns the footprint of `n` arranged cards, rotation included, for sizing a slot. A layout also decides where a dropped card goes: a fan inserts it at the place nearest its center, so dragging within a hand reorders it, a grid at the cell under it and a stack on top. A game can write its own `Layout` with `Arrange` and `InsertIndex`.
 
 After changing a slot's `Rect` or `Layout`, `board.Relayout(slot)` tweens its cards to their new places.
 

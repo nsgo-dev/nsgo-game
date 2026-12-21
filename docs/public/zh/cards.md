@@ -22,7 +22,7 @@ hand := &cards.Slot{ID: "hand", Rect: math2d.Rect{X: 40, Y: 400, W: 560, H: 120}
 	Layout: cards.Fan{Arc: 24, Sag: 14}}
 play := &cards.Slot{ID: "play", Rect: math2d.Rect{X: 40, Y: 160, W: 560, H: 200},
 	Layout: cards.Grid{Gap: math2d.V2(8, 8)}, Accepts: []string{"spell"}, Capacity: 5}
-deck := &cards.Slot{ID: "deck", Rect: math2d.Rect{X: 620, Y: 400, W: 63, H: 88},
+deck := &cards.Slot{ID: "deck", Rect: math2d.Rect{X: 620, Y: 400, W: 63, H: 92},
 	Layout: cards.Stack{Offset: math2d.V2(0, -0.5), Depth: 8}, Grab: cards.GrabTop}
 for _, s := range []*cards.Slot{hand, play, deck} {
 	board.AddSlot(s)
@@ -42,10 +42,10 @@ for _, c := range opening {
 | 布局 | 摆放方式 | 字段 |
 | --- | --- | --- |
 | `Fan` | 手牌在槽位中居中排成一行，越往两端越倾斜、越低 | 中心间距 `Spacing`（0 为卡牌宽度的 60%），满宽手牌的总角度 `Arc`（度），两端下沉的 `Sag`（点） |
-| `Stack` | 从槽位左上角叠放的牌库或牌列 | 每张相对前一张的 `Offset`，限制可见层数的 `Depth` |
+| `Stack` | 从槽位中与偏移方向相对的角开始叠放的牌库或牌列（偏移为正时是左上角） | 每张相对前一张的 `Offset`，限制可见层数的 `Depth` |
 | `Grid` | 从槽位左上角开始逐行排列 | 列数 `Columns`（0 按槽位宽度自动适配），卡牌间距 `Gap` |
 
-手牌放不下时扇形会收拢间距；每张牌按离中间的距离倾斜，所以牌少时几乎是平的，满宽时两端达到 `±Arc/2`。布局还决定放下的卡牌插到哪里：扇形插到离卡牌中心最近的位置，因此在手牌内拖动就是重新排序；网格插到卡牌下方的格子；叠放总是放到最上面。游戏也可以实现自己的 `Layout`（`Arrange` 和 `InsertIndex`）。
+手牌放不下时扇形会收拢间距；每张牌按离中间的距离倾斜，所以牌少时几乎是平的，满宽时两端达到 `±Arc/2`。扇形让倾斜后卡牌的四个角都留在槽位内，并把 `Sag` 缩到倾斜卡牌之外剩余的高度；叠放在前 `Depth` 层偏移放得下时留在槽位内，所以上例的牌库高 92 点（卡牌 88 点，加上 7 × 0.5 点偏移）。`cards.Bounds(layout, rect, cardSize, n)` 返回排好的 `n` 张卡牌（含旋转）所占的范围，可用来确定槽位大小。布局还决定放下的卡牌插到哪里：扇形插到离卡牌中心最近的位置，因此在手牌内拖动就是重新排序；网格插到卡牌下方的格子；叠放总是放到最上面。游戏也可以实现自己的 `Layout`（`Arrange` 和 `InsertIndex`）。
 
 修改槽位的 `Rect` 或 `Layout` 后，调用 `board.Relayout(slot)` 把其中的卡牌补间到新位置。
 
