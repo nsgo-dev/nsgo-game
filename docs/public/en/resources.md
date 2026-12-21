@@ -251,7 +251,7 @@ buses:
 
 ### music
 
-An adaptive music piece (`*.music.yaml`) with tempo (`bpm`), meter (`beatsPerBar`), named `clips` (single `source` or synchronized `stems`, optional `loop` and `next`), `transitions` (`from` clip name or `"*"`, `to`, `at: immediate | beat | bar | clipEnd`, `fadeOut`, `fadeIn`, optional `via` stinger), and an optional `playlist` (`order: linear | sequential | shuffle`, `crossfade`, `seed`).
+An adaptive music piece (`*.music.yaml`) with tempo (`bpm`), meter (`beatsPerBar`), named `clips` (single `source` or synchronized `stems`, optional `loop` and `next`), `transitions` (`from` clip name or `"*"`, `to`, `at: immediate | beat | bar | clipEnd`, `enter: start | sameTime | sameBar`, `fadeOut`, `fadeIn`, optional `via` stinger), `stingers` played over the music (`clip` naming a clip without `loop`, default `at: immediate | beat | bar`), and an optional `playlist` (`order: linear | sequential | shuffle`, `crossfade`, `seed`).
 
 ```yaml
 type: music
@@ -275,12 +275,16 @@ transitions:
   - from: explore
     to: combat
     at: bar
+    enter: sameBar
     fadeOut: 0.5
     via: sting
   - from: '*'
     to: explore
     at: clipEnd
     fadeIn: 1
+stingers:
+  - clip: sting
+    at: beat
 ```
 
 `Library.Music(path)` loads and shares one `*Music` per path. `*Music` implements `sound.MusicPieceSource` via `Music.MusicPiece()`, so it can be passed directly to `sound.Mixer.Interactive`. Every `source` and `stems` entry is checked by `game check` and rewritten automatically by `game mv` and `game index`.

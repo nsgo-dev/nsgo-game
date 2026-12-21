@@ -251,7 +251,7 @@ buses:
 
 ### music
 
-自适应音乐曲目（`*.music.yaml`），包含速度（`bpm`）、拍号（`beatsPerBar`）、命名片段 `clips`（单个 `source` 或多条同步 `stems`，可选 `loop` 与 `next`）、切换表 `transitions`（`from` 片段名或 `"*"`、`to`、`at: immediate | beat | bar | clipEnd`、`fadeOut`、`fadeIn` 与可选过门 `via`）以及可选播放列表 `playlist`（`order: linear | sequential | shuffle`、`crossfade`、`seed`）。
+自适应音乐曲目（`*.music.yaml`），包含速度（`bpm`）、拍号（`beatsPerBar`）、命名片段 `clips`（单个 `source` 或多条同步 `stems`，可选 `loop` 与 `next`）、切换表 `transitions`（`from` 片段名或 `"*"`、`to`、`at: immediate | beat | bar | clipEnd`、`enter: start | sameTime | sameBar`、`fadeOut`、`fadeIn` 与可选过门 `via`）、叠加在音乐之上的 `stingers`（`clip` 须为不循环的片段，默认时机 `at: immediate | beat | bar`）以及可选播放列表 `playlist`（`order: linear | sequential | shuffle`、`crossfade`、`seed`）。
 
 ```yaml
 type: music
@@ -275,12 +275,16 @@ transitions:
   - from: explore
     to: combat
     at: bar
+    enter: sameBar
     fadeOut: 0.5
     via: sting
   - from: '*'
     to: explore
     at: clipEnd
     fadeIn: 1
+stingers:
+  - clip: sting
+    at: beat
 ```
 
 `Library.Music(path)` 按路径加载并共享单个 `*Music`。`*Music` 通过 `Music.MusicPiece()` 实现 `sound.MusicPieceSource`，可直接传给 `sound.Mixer.Interactive`。所有 `source` 与 `stems` 路径都会由 `game check` 检查，并在 `game mv` 和 `game index` 移动音频文件时自动改写。

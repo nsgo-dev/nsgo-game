@@ -35,6 +35,18 @@ const (
 	TransitionClipEnd TransitionAt = "clipEnd"
 )
 
+// TransitionEnter selects where in the destination clip an adaptive music transition starts playing.
+type TransitionEnter string
+
+const (
+	// EnterStart starts the destination clip from its beginning. An empty TransitionEnter means EnterStart.
+	EnterStart TransitionEnter = "start"
+	// EnterSameTime starts the destination clip at the playback position the outgoing clip has reached, modulo the destination's length, so clips that share a tempo and bar grid continue the phrase instead of restarting it.
+	EnterSameTime TransitionEnter = "sameTime"
+	// EnterSameBar starts the destination clip at the bar the outgoing clip has reached, modulo the destination's length in whole bars, on the whole beat the outgoing clip has reached within that bar.
+	EnterSameBar TransitionEnter = "sameBar"
+)
+
 // PlaylistOrder selects how a MusicPlaylist walks through a piece's clips.
 type PlaylistOrder string
 
@@ -59,6 +71,8 @@ type MusicPiece struct {
 	Clips []MusicClip
 	// Transitions lists the rules governing SwitchTo between clips.
 	Transitions []MusicTransition
+	// Stingers lists the clips meant to play over the music with InteractiveMusic.Stinger, and when each plays by default.
+	Stingers []MusicStinger
 	// Playlist configures automatic playback through the piece's clips.
 	Playlist *MusicPlaylist
 }
@@ -81,14 +95,23 @@ type MusicClip struct {
 	Next   string
 }
 
-// MusicTransition describes how InteractiveMusic switches from From ("*" matches any clip) to To at At, fading the outgoing clip out over FadeOut seconds and the incoming clip in over FadeIn seconds, optionally playing Via once in between.
+// MusicTransition describes how InteractiveMusic switches from From ("*" matches any clip) to To at At, entering To where Enter says, fading the outgoing clip out over FadeOut seconds and the incoming clip in over FadeIn seconds, optionally playing Via once in between.
+//
+// With Via, Enter places To where the outgoing clip would have reached had it kept playing under Via.
 type MusicTransition struct {
 	From    string
 	To      string
 	At      TransitionAt
+	Enter   TransitionEnter
 	FadeOut float32
 	FadeIn  float32
 	Via     string
+}
+
+// MusicStinger names a non-looping Clip that InteractiveMusic.Stinger plays over the current music, and At, the point it waits for when Stinger is given no point: TransitionImmediate, TransitionBeat or TransitionBar, with empty meaning TransitionBeat.
+type MusicStinger struct {
+	Clip string
+	At   TransitionAt
 }
 
 // MusicPlaylist configures automatic sequential or seeded-shuffle playback across a piece's clips with an optional crossfade in seconds.
@@ -165,7 +188,7 @@ type InteractiveOptions struct {
 	UseSeed bool
 }
 
-// InteractiveMusic plays an adaptive MusicPiece through a Mixer: bar-synced and beat-synced transitions, optional stinger (via) clips, lockstep layered stems with per-stem volume fades, deterministic playlists, and beat/bar callbacks.
+// InteractiveMusic plays an adaptive MusicPiece through a Mixer: bar-synced and beat-synced transitions that can keep the playback position, optional stinger (via) clips between clips and stingers over the music, lockstep layered stems with per-stem volume fades, deterministic playlists, and beat/bar callbacks.
 //
 // Where audio.CanSchedule is true and clip sources fit within the engine's SoundLimits, clips and stems are scheduled on audio.Now with audio.Voice.StartAt so transitions land on the exact beat/bar and stems start on the same sample time. Where audio.CanSchedule is false (or a long source exceeds SoundLimits), playback falls back cleanly to audio.Player on the nearest engine frame.
 //
@@ -197,6 +220,8 @@ type InteractiveMusic struct {
 	out     []*activeClip
 	// pending is a scheduled transition waiting for its target beat, bar, or clipEnd.
 	pending *pendingTransition
+	// stingers are one-shot clips Stinger plays over the music, waiting for their beat or bar or playing.
+	stingers []*activeStinger
 
 	// queuedStart / queuedSwitch hold Play/SwitchTo requests issued before initial async sound loading finishes.
 	queuedStart    string
@@ -261,6 +286,8 @@ type musicAsset struct {
 	state musicAssetState
 	sound *audio.Sound
 	err   error
+	// duration is the length an audio.Player reported for the path, for paths that play through one.
+	duration time.Duration
 }
 
 type activeStem struct {
@@ -277,6 +304,8 @@ type activeStem struct {
 type activeClip struct {
 	name string
 	loop bool
+	// offset is where in its sources the clip started playing; the musical clock counts the clip's position from it.
+	offset time.Duration
 	// scheduled marks a clip whose stems play as *audio.Sound playbacks scheduled on audio.Now; audio.Playback cannot pause, so these keep running in silence while the group is silenced.
 	scheduled    bool
 	startTime    time.Time
@@ -293,6 +322,7 @@ type activeClip struct {
 	nextTarget   string
 	nextFadeIn   time.Duration
 	nextVia      bool
+	nextEntry    musicEntry
 	// nextClip holds a pre-scheduled continuation (e.g. destination after a via stinger) when CanSchedule is true.
 	nextClip *activeClip
 }
@@ -303,6 +333,7 @@ type pendingTransition struct {
 	to           string
 	via          string
 	at           TransitionAt
+	enter        TransitionEnter
 	fadeOut      time.Duration
 	fadeIn       time.Duration
 	switchTime   time.Time
@@ -321,6 +352,24 @@ type clipContinuation struct {
 	target   string
 	fadeIn   time.Duration
 	via      bool
+	entry    musicEntry
+}
+
+// musicEntry is where a clip that a via clip hands off to enters: mode, and pos, the position the music it continues had reached when the via clip started.
+type musicEntry struct {
+	mode TransitionEnter
+	pos  time.Duration
+}
+
+// activeStinger is a one-shot clip playing over the music: ac is nil until it starts at startTime, and while the musical clock is paused before that, remaining holds the time left.
+type activeStinger struct {
+	clip      *MusicClip
+	startTime time.Time
+	ac        *activeClip
+	timer     func() bool
+	end       func() bool
+	paused    bool
+	remaining time.Duration
 }
 
 type queuedSwitchReq struct {
@@ -403,6 +452,9 @@ func cloneMusicPiece(in MusicPiece) MusicPiece {
 	}
 	if len(in.Transitions) > 0 {
 		out.Transitions = slices.Clone(in.Transitions)
+	}
+	if len(in.Stingers) > 0 {
+		out.Stingers = slices.Clone(in.Stingers)
 	}
 	if in.Playlist != nil {
 		pl := *in.Playlist
@@ -733,7 +785,7 @@ func (im *InteractiveMusic) startClipNow(clipName string, playlist bool) {
 	if playlist {
 		loop = false
 	}
-	ac := im.launchClip(c, loop, now, 0)
+	ac := im.launchClip(c, loop, now, 0, 0)
 	im.current = ac
 	im.playlistActive = playlist
 	im.clockAnchor = now
@@ -745,7 +797,7 @@ func (im *InteractiveMusic) startClipNow(clipName string, playlist bool) {
 	if playlist {
 		im.armPlaylistAdvance(ac)
 	} else if !loop && c.Next != "" {
-		im.armClipContinuation(ac, c.Next, 0, false)
+		im.armClipContinuation(ac, c.Next, 0, false, musicEntry{})
 	}
 
 	im.syncBlocked()
@@ -791,6 +843,14 @@ func (im *InteractiveMusic) SwitchToWith(clipName string, tr MusicTransition) er
 			return fmt.Errorf("sound: invalid via clip: %w", err)
 		}
 	}
+	enter := tr.Enter
+	switch enter {
+	case "":
+		enter = EnterStart
+	case EnterStart, EnterSameTime, EnterSameBar:
+	default:
+		return fmt.Errorf("sound: unknown transition enter %q", tr.Enter)
+	}
 	if im.current == nil {
 		if im.queuedStart != "" {
 			im.queuedSwitch = &queuedSwitchReq{target: clipName, custom: true, tr: tr}
@@ -819,11 +879,11 @@ func (im *InteractiveMusic) SwitchToWith(clipName string, tr MusicTransition) er
 
 	// Already queued to the same destination with the same rule: keep it.
 	if im.pending != nil && im.pending.to == clipName && im.pending.via == tr.Via &&
-		im.pending.at == at && im.pending.fadeOut == fadeOut && im.pending.fadeIn == fadeIn {
+		im.pending.at == at && im.pending.enter == enter && im.pending.fadeOut == fadeOut && im.pending.fadeIn == fadeIn {
 		return nil
 	}
 
-	resume := clipContinuation{playlist: im.playlistActive, target: im.current.nextTarget, fadeIn: im.current.nextFadeIn, via: im.current.nextVia}
+	resume := clipContinuation{playlist: im.playlistActive, target: im.current.nextTarget, fadeIn: im.current.nextFadeIn, via: im.current.nextVia, entry: im.current.nextEntry}
 	if im.pending != nil {
 		// Retargeting a queued switch: the continuation was already dropped by the first one.
 		resume = im.pending.resume
@@ -845,6 +905,7 @@ func (im *InteractiveMusic) SwitchToWith(clipName string, tr MusicTransition) er
 	}
 	im.current.nextTarget = ""
 	im.current.nextVia = false
+	im.current.nextEntry = musicEntry{}
 
 	now := audio.Now(im.m.cx)
 	switchTime, beatDelta, waitForEnd := im.computeSwitchTime(now, at)
@@ -856,6 +917,7 @@ func (im *InteractiveMusic) SwitchToWith(clipName string, tr MusicTransition) er
 		to:         clipName,
 		via:        tr.Via,
 		at:         at,
+		enter:      enter,
 		fadeOut:    fadeOut,
 		fadeIn:     fadeIn,
 		switchTime: switchTime,
@@ -919,6 +981,154 @@ func (im *InteractiveMusic) lookupTransition(from, to string) MusicTransition {
 		return *wildcard
 	}
 	return MusicTransition{From: from, To: to, At: TransitionBar}
+}
+
+// Stinger plays clipName once over the current music at the next point at names: TransitionImmediate, TransitionBeat or TransitionBar, with empty meaning the At of the piece's MusicStinger for clipName, or TransitionBeat. The stinger plays on the music's group at its clip's stem volumes, while the current clip keeps playing at its level and Beat, Bar, OnBeat, OnBar and any pending transition carry on as if it were not there; the clip's Next is not followed.
+//
+// Where audio.CanSchedule is true and the clip's sources are loaded as sounds, the stinger is scheduled with audio.Voice.StartAt on the exact beat or bar; otherwise it starts through audio.Player on the nearest engine frame. It waits while the musical clock is paused and is stopped by Stop, Play and PlayPlaylist. Stinger returns an error for an unknown or looping clip, another point, or when no clip is playing.
+func (im *InteractiveMusic) Stinger(clipName string, at TransitionAt) error {
+	if im == nil || im.closed {
+		return errors.New("sound: interactive music is closed")
+	}
+	c, err := im.lookupValidClip(clipName)
+	if err != nil {
+		return err
+	}
+	if c.Loop {
+		return fmt.Errorf("sound: stinger clip %q loops", clipName)
+	}
+	if at == "" {
+		at = TransitionBeat
+		for _, st := range im.piece.Stingers {
+			if st.Clip == clipName && st.At != "" {
+				at = st.At
+				break
+			}
+		}
+	}
+	switch at {
+	case TransitionImmediate, TransitionBeat, TransitionBar:
+	default:
+		return fmt.Errorf("sound: stinger point %q is not immediate, beat or bar", at)
+	}
+	if im.current == nil {
+		return errors.New("sound: no music clip is playing to play the stinger over")
+	}
+	now := audio.Now(im.m.cx)
+	startTime, _, _ := im.computeSwitchTime(now, at)
+	s := &activeStinger{clip: c, startTime: startTime}
+	im.stingers = append(im.stingers, s)
+	if !im.clockRunning {
+		s.paused = true
+		s.remaining = max(0, startTime.Sub(now))
+		return nil
+	}
+	im.armStinger(s, now)
+	im.apply()
+	return nil
+}
+
+// armStinger schedules s on its start time when its clip's sounds are loaded, or arms a timer that starts it through audio.Player then.
+func (im *InteractiveMusic) armStinger(s *activeStinger, now time.Time) {
+	s.paused = false
+	s.remaining = 0
+	if _, useSounds := im.clipAssetsReady(s.clip.Name); useSounds {
+		im.startStinger(s, s.startTime, now)
+		return
+	}
+	delay := s.startTime.Sub(now)
+	if delay <= 0 {
+		im.startStinger(s, now, now)
+		return
+	}
+	im.m.cx.Run(func() {
+		s.timer = im.m.cx.AfterFunc(delay, func() {
+			s.timer = nil
+			if im.closed || !slices.Contains(im.stingers, s) {
+				return
+			}
+			now := audio.Now(im.m.cx)
+			im.startStinger(s, now, now)
+			im.apply()
+		})
+	})
+}
+
+// startStinger launches s's clip at at and, for a scheduled clip, arms the timer that lets it go when its sound has played.
+func (im *InteractiveMusic) startStinger(s *activeStinger, at, now time.Time) {
+	s.ac = im.launchClip(s.clip, false, at, 0, 0)
+	dur := s.ac.duration()
+	if !s.ac.scheduled || dur <= 0 {
+		return
+	}
+	if at.Before(now) {
+		at = now
+	}
+	end := at.Add(dur).Sub(now)
+	im.m.cx.Run(func() {
+		s.end = im.m.cx.AfterFunc(end, func() {
+			s.end = nil
+			im.finishStinger(s)
+		})
+	})
+}
+
+// freezeStinger holds s, when it has not started yet, for the time left while the musical clock is paused.
+func (im *InteractiveMusic) freezeStinger(s *activeStinger, now time.Time) {
+	if s.paused || !s.startTime.After(now) {
+		return
+	}
+	s.cancelTimers()
+	if s.ac != nil {
+		s.ac.stopAndClose()
+		s.ac = nil
+	}
+	s.paused = true
+	s.remaining = s.startTime.Sub(now)
+}
+
+// finishStinger stops s and forgets it.
+func (im *InteractiveMusic) finishStinger(s *activeStinger) {
+	if !slices.Contains(im.stingers, s) {
+		return
+	}
+	im.stingers = slices.DeleteFunc(im.stingers, func(x *activeStinger) bool { return x == s })
+	s.cancelTimers()
+	s.ac.stopAndClose()
+	if im.m != nil {
+		im.m.syncBusDucking()
+	}
+}
+
+// stopStingers stops every stinger: one already playing fades out over fade, and one still waiting is dropped.
+func (im *InteractiveMusic) stopStingers(fade time.Duration) {
+	if len(im.stingers) == 0 {
+		return
+	}
+	now := audio.Now(im.m.cx)
+	for _, s := range im.stingers {
+		s.cancelTimers()
+		if s.ac == nil {
+			continue
+		}
+		if s.startTime.After(now) {
+			s.ac.stopAndClose()
+			continue
+		}
+		im.fadeOutClip(s.ac, fade)
+	}
+	im.stingers = nil
+}
+
+func (s *activeStinger) cancelTimers() {
+	if s.timer != nil {
+		s.timer()
+		s.timer = nil
+	}
+	if s.end != nil {
+		s.end()
+		s.end = nil
+	}
 }
 
 func (im *InteractiveMusic) safeBeat(d time.Duration) float64 {
@@ -996,19 +1206,30 @@ func (im *InteractiveMusic) tryPreSchedulePending() {
 		if !ready || !useSounds {
 			return
 		}
+		var entry musicEntry
+		if p.enter != EnterStart {
+			entry = musicEntry{mode: p.enter, pos: im.clipPosition(im.current, p.switchTime)}
+			// A Sound cannot start partway through, so a destination entered partway launches at the switch through audio.Player instead.
+			if p.via == "" && im.entryOffset(im.clips[p.to], p.enter, entry.pos) > 0 {
+				return
+			}
+		}
 		ac := im.launchSoundClip(im.clips[firstClipName], firstLoop, p.switchTime, firstFadeIn)
 		if p.via != "" {
 			ac.nextTarget = p.to
 			ac.nextFadeIn = p.fadeIn
 			ac.nextVia = true
+			ac.nextEntry = entry
 		}
 		p.preScheduled = ac
 	}
 	if p.via != "" && p.preScheduled != nil && p.preScheduled.nextClip == nil {
 		if viaDur := p.preScheduled.duration(); viaDur > 0 {
 			if destReady, destSounds := im.clipAssetsReady(p.to); destReady && destSounds {
-				destStart := p.switchTime.Add(viaDur)
-				p.preScheduled.nextClip = im.launchSoundClip(im.clips[p.to], im.clips[p.to].Loop, destStart, p.fadeIn)
+				if e := p.preScheduled.nextEntry; e.mode == "" || e.mode == EnterStart || im.entryOffset(im.clips[p.to], e.mode, e.pos+viaDur) == 0 {
+					destStart := p.switchTime.Add(viaDur)
+					p.preScheduled.nextClip = im.launchSoundClip(im.clips[p.to], im.clips[p.to].Loop, destStart, p.fadeIn)
+				}
 			}
 		}
 	}
@@ -1027,6 +1248,30 @@ func (im *InteractiveMusic) commitPending(gen uint64) {
 
 	now := audio.Now(im.m.cx)
 	old := im.current
+	anchor := p.switchTime
+	if anchor.IsZero() || !audio.CanSchedule(im.m.cx) {
+		anchor = now
+	}
+
+	// Read where the music has reached from the outgoing clip's clock before it resets, for a destination that keeps the playback position.
+	var entry musicEntry
+	var offset time.Duration
+	beatDelta := p.beatDelta
+	if p.enter != EnterStart && old != nil {
+		entry = musicEntry{mode: p.enter, pos: im.clipPosition(old, anchor)}
+		if p.via == "" && p.preScheduled == nil {
+			dest := im.clips[p.to]
+			offset = im.entryOffset(dest, p.enter, entry.pos)
+			if offset > 0 && anchor.Before(now) {
+				// A clip entered partway plays through audio.Player from now, so it enters where the music has reached now.
+				anchor = now
+				offset = im.entryOffset(dest, p.enter, im.clipPosition(old, now))
+			}
+			if offset > 0 {
+				beatDelta = int(math.Round(im.safeBeat(im.trackPos(anchor)) - im.safeBeat(offset)))
+			}
+		}
+	}
 
 	// Move old clip to fading-out list.
 	if old != nil {
@@ -1035,25 +1280,24 @@ func (im *InteractiveMusic) commitPending(gen uint64) {
 
 	// Determine the incoming clip: via stinger if set, else destination.
 	var next *activeClip
-	if p.preScheduled != nil {
+	switch {
+	case p.preScheduled != nil:
 		next = p.preScheduled
-	} else if p.via != "" {
-		next = im.launchClip(im.clips[p.via], false, p.switchTime, 0)
+	case p.via != "":
+		next = im.launchClip(im.clips[p.via], false, p.switchTime, 0, 0)
 		next.nextTarget = p.to
 		next.nextFadeIn = p.fadeIn
 		next.nextVia = true
-	} else {
-		next = im.launchClip(im.clips[p.to], im.clips[p.to].Loop, p.switchTime, p.fadeIn)
+	case offset > 0:
+		next = im.launchClip(im.clips[p.to], im.clips[p.to].Loop, anchor, p.fadeIn, offset)
+	default:
+		next = im.launchClip(im.clips[p.to], im.clips[p.to].Loop, p.switchTime, p.fadeIn, 0)
 	}
 
 	im.current = next
-	im.beatOffset += p.beatDelta
-	anchor := p.switchTime
-	if anchor.IsZero() || !audio.CanSchedule(im.m.cx) {
-		anchor = now
-	}
+	im.beatOffset += beatDelta
 	im.clockAnchor = anchor
-	im.clockBase = 0
+	im.clockBase = offset
 	im.clockRunning = im.clockLive(next)
 
 	// Start fade-in on incoming clip (when not a via stinger; via stinger plays at full level and destination receives fadeIn).
@@ -1063,9 +1307,9 @@ func (im *InteractiveMusic) commitPending(gen uint64) {
 
 	// Arm continuation: either via -> destination, or clip's own Next.
 	if p.via != "" {
-		im.armClipContinuation(next, p.to, p.fadeIn, true)
+		im.armClipContinuation(next, p.to, p.fadeIn, true, entry)
 	} else if !next.loop && im.clips[next.name].Next != "" {
-		im.armClipContinuation(next, im.clips[next.name].Next, 0, false)
+		im.armClipContinuation(next, im.clips[next.name].Next, 0, false, musicEntry{})
 	}
 
 	im.syncBlocked()
@@ -1074,23 +1318,24 @@ func (im *InteractiveMusic) commitPending(gen uint64) {
 	im.armBeatTimer()
 }
 
-func (im *InteractiveMusic) armClipContinuation(ac *activeClip, target string, fadeIn time.Duration, isVia bool) {
+func (im *InteractiveMusic) armClipContinuation(ac *activeClip, target string, fadeIn time.Duration, isVia bool, entry musicEntry) {
 	if dest := im.clips[target]; dest == nil || len(clipPaths(dest)) == 0 {
 		return
 	}
 	ac.nextTarget = target
 	ac.nextFadeIn = fadeIn
 	ac.nextVia = isVia
+	ac.nextEntry = entry
 	ac.endPlaylist = false
-	dur := ac.duration()
-	if dur <= 0 {
+	if ac.duration() <= 0 {
 		// Wait for Player OnLoad or OnEnd.
 		return
 	}
+	rest := ac.firstPass()
 	now := audio.Now(im.m.cx)
-	endTime := ac.startTime.Add(dur)
+	endTime := ac.startTime.Add(rest)
 	if ac.startTime.IsZero() {
-		endTime = now.Add(dur)
+		endTime = now.Add(rest)
 	}
 	delay := max(0, endTime.Sub(now))
 	im.scheduleClipEnd(ac, delay, endTime)
@@ -1118,8 +1363,9 @@ func (im *InteractiveMusic) scheduleClipEnd(ac *activeClip, delay time.Duration,
 	// If CanSchedule and nextClip wasn't pre-scheduled yet, pre-schedule it now for sample-exact handoff!
 	if !ac.endPlaylist && ac.nextTarget != "" && ac.nextClip == nil && audio.CanSchedule(im.m.cx) && deadline.After(now) {
 		if ready, useSounds := im.clipAssetsReady(ac.nextTarget); ready && useSounds {
-			dest := im.clips[ac.nextTarget]
-			ac.nextClip = im.launchSoundClip(dest, dest.Loop, deadline, ac.nextFadeIn)
+			if dest := im.clips[ac.nextTarget]; im.handoffOffset(ac.nextEntry, ac, dest, deadline) == 0 {
+				ac.nextClip = im.launchSoundClip(dest, dest.Loop, deadline, ac.nextFadeIn)
+			}
 		}
 	}
 	gen := im.gen
@@ -1148,8 +1394,14 @@ func (im *InteractiveMusic) handoffToNext(ac *activeClip) {
 	fadeIn := ac.nextFadeIn
 	pre := ac.nextClip
 	deadline := ac.endDeadline
+	entry := ac.nextEntry
+	var offset time.Duration
+	if dest := im.clips[target]; pre == nil && dest != nil {
+		offset = im.handoffOffset(entry, ac, dest, im.handoffTime(ac, deadline))
+	}
 	ac.nextClip = nil
 	ac.nextTarget = ""
+	ac.nextEntry = musicEntry{}
 	ac.endDeadline = time.Time{}
 	ac.endPaused = false
 	ac.endRemaining = 0
@@ -1169,39 +1421,43 @@ func (im *InteractiveMusic) handoffToNext(ac *activeClip) {
 	}
 
 	now := audio.Now(im.m.cx)
-	endTime := now
-	if !deadline.IsZero() {
-		endTime = deadline
-	} else if dur := ac.duration(); dur > 0 && !ac.startTime.IsZero() {
-		endTime = ac.startTime.Add(dur)
-	}
-
-	// Beat delta elapsed during ac.
-	deltaBeats := max(0, int(math.Round(im.safeBeat(im.trackPos(endTime)))))
-
-	ac.stopAndClose()
-
-	var next *activeClip
-	if pre != nil {
-		next = pre
-	} else {
-		next = im.launchClip(dest, dest.Loop, endTime, fadeIn)
-	}
-	im.current = next
-	im.beatOffset += deltaBeats
+	endTime := im.handoffTime(ac, deadline)
 	anchor := endTime
 	if !audio.CanSchedule(im.m.cx) {
 		anchor = now
 	}
+
+	// Beat delta elapsed during ac.
+	deltaBeats := max(0, int(math.Round(im.safeBeat(im.trackPos(endTime)))))
+	if offset > 0 {
+		// A clip entered partway plays through audio.Player from now, so it enters where the music has reached now, and the beat count carries over to its position.
+		anchor = now
+		offset = im.handoffOffset(entry, ac, dest, now)
+		deltaBeats = int(math.Round(im.safeBeat(im.trackPos(now)) - im.safeBeat(offset)))
+	}
+
+	ac.stopAndClose()
+
+	var next *activeClip
+	switch {
+	case pre != nil:
+		next = pre
+	case offset > 0:
+		next = im.launchClip(dest, dest.Loop, anchor, fadeIn, offset)
+	default:
+		next = im.launchClip(dest, dest.Loop, endTime, fadeIn, 0)
+	}
+	im.current = next
+	im.beatOffset += deltaBeats
 	im.clockAnchor = anchor
-	im.clockBase = 0
+	im.clockBase = offset
 	im.clockRunning = im.clockLive(next)
 
 	if fadeIn > 0 {
 		im.startFadeIn(next, fadeIn)
 	}
 	if !next.loop && dest.Next != "" {
-		im.armClipContinuation(next, dest.Next, 0, false)
+		im.armClipContinuation(next, dest.Next, 0, false, musicEntry{})
 	}
 
 	im.syncBlocked()
@@ -1210,15 +1466,87 @@ func (im *InteractiveMusic) handoffToNext(ac *activeClip) {
 	im.armBeatTimer()
 }
 
+// handoffTime returns when ac, the current clip, reaches the end its continuation waits for: deadline when one is armed, else the end of its first pass, else now.
+func (im *InteractiveMusic) handoffTime(ac *activeClip, deadline time.Time) time.Time {
+	if !deadline.IsZero() {
+		return deadline
+	}
+	if ac.duration() > 0 && !ac.startTime.IsZero() {
+		return ac.startTime.Add(ac.firstPass())
+	}
+	return audio.Now(im.m.cx)
+}
+
+// clipPosition returns where ac, the current clip, has reached in its sources at t: the musical clock's position, wrapped to the clip's length when it loops.
+func (im *InteractiveMusic) clipPosition(ac *activeClip, t time.Time) time.Duration {
+	pos := im.trackPos(t)
+	if dur := ac.duration(); ac.loop && dur > 0 {
+		pos %= dur
+	}
+	return pos
+}
+
+// clipLength returns the length of c's longest source, or 0 while no source's length is known.
+func (im *InteractiveMusic) clipLength(c *MusicClip) time.Duration {
+	var dur time.Duration
+	for _, p := range clipPaths(c) {
+		a := im.assets[p]
+		if a == nil {
+			continue
+		}
+		d := a.duration
+		if a.sound != nil {
+			d = a.sound.Duration()
+		}
+		dur = max(dur, d)
+	}
+	return dur
+}
+
+// entryOffset returns where clip c starts playing when it continues music that has reached pos, as mode says: 0 for EnterStart, pos for EnterSameTime, and pos's bar and whole beat for EnterSameBar, each modulo c's length when it is known.
+func (im *InteractiveMusic) entryOffset(c *MusicClip, mode TransitionEnter, pos time.Duration) time.Duration {
+	if pos <= 0 || c == nil {
+		return 0
+	}
+	dur := im.clipLength(c)
+	switch mode {
+	case EnterSameTime:
+	case EnterSameBar:
+		beat := math.Floor(im.safeBeat(pos) + beatEpsilon)
+		if dur > 0 {
+			end := im.safeBeat(dur) + beatEpsilon
+			_, inBar := im.timing.Bar(end)
+			if bars := math.Round(end - inBar); bars >= 1 {
+				beat = math.Mod(beat, bars)
+			}
+		}
+		pos = im.timing.Time(beat)
+	default:
+		return 0
+	}
+	if dur > 0 {
+		pos %= dur
+	}
+	return max(0, pos)
+}
+
+// handoffOffset returns where dest enters at t when ac, the current clip, hands off to it carrying entry: the music entry continues has gone on under ac since ac started.
+func (im *InteractiveMusic) handoffOffset(entry musicEntry, ac *activeClip, dest *MusicClip, t time.Time) time.Duration {
+	if entry.mode == "" || entry.mode == EnterStart {
+		return 0
+	}
+	return im.entryOffset(dest, entry.mode, entry.pos+max(0, im.trackPos(t)-ac.offset))
+}
+
 func (im *InteractiveMusic) armPlaylistAdvance(ac *activeClip) {
 	if !im.playlistActive || len(im.playlistOrder) == 0 {
 		return
 	}
-	dur := ac.duration()
-	if dur <= 0 {
+	if ac.duration() <= 0 {
 		// Will be armed on OnLoad or triggered on OnEnd.
 		return
 	}
+	dur := ac.firstPass()
 	var cf time.Duration
 	if im.piece.Playlist != nil {
 		cf = secondsToDuration(im.piece.Playlist.Crossfade)
@@ -1267,7 +1595,7 @@ func (im *InteractiveMusic) advancePlaylist(crossfade time.Duration, startAt tim
 		deltaBeats = max(0, int(math.Round(im.safeBeat(im.trackPos(startAt)))))
 		im.fadeOutClip(old, crossfade)
 	}
-	next := im.launchClip(dest, false, startAt, crossfade)
+	next := im.launchClip(dest, false, startAt, crossfade, 0)
 	im.current = next
 	im.beatOffset += deltaBeats
 	im.clockAnchor = startAt
@@ -1283,12 +1611,13 @@ func (im *InteractiveMusic) advancePlaylist(crossfade time.Duration, startAt tim
 	im.armBeatTimer()
 }
 
-func (im *InteractiveMusic) launchClip(c *MusicClip, loop bool, startTime time.Time, fadeIn time.Duration) *activeClip {
+// launchClip starts c at startTime, offset into its sources. A Sound can only play from its start, so a clip entered partway plays through audio.Player, seeking each stem to offset.
+func (im *InteractiveMusic) launchClip(c *MusicClip, loop bool, startTime time.Time, fadeIn, offset time.Duration) *activeClip {
 	_, useSounds := im.clipAssetsReady(c.Name)
-	if useSounds {
+	if useSounds && offset <= 0 {
 		return im.launchSoundClip(c, loop, startTime, fadeIn)
 	}
-	return im.launchPlayerClip(c, loop, startTime, fadeIn)
+	return im.launchPlayerClip(c, loop, startTime, fadeIn, max(0, offset))
 }
 
 func (im *InteractiveMusic) launchSoundClip(c *MusicClip, loop bool, startTime time.Time, fadeIn time.Duration) *activeClip {
@@ -1333,7 +1662,7 @@ func (im *InteractiveMusic) launchSoundClip(c *MusicClip, loop bool, startTime t
 	return ac
 }
 
-func (im *InteractiveMusic) launchPlayerClip(c *MusicClip, loop bool, startTime time.Time, fadeIn time.Duration) *activeClip {
+func (im *InteractiveMusic) launchPlayerClip(c *MusicClip, loop bool, startTime time.Time, fadeIn, offset time.Duration) *activeClip {
 	paths := clipPaths(c)
 	level := float32(1)
 	if fadeIn > 0 {
@@ -1342,6 +1671,7 @@ func (im *InteractiveMusic) launchPlayerClip(c *MusicClip, loop bool, startTime 
 	ac := &activeClip{
 		name:      c.Name,
 		loop:      loop,
+		offset:    offset,
 		startTime: startTime,
 		level:     level,
 		stems:     make([]*activeStem, len(paths)),
@@ -1360,6 +1690,13 @@ func (im *InteractiveMusic) launchPlayerClip(c *MusicClip, loop bool, startTime 
 			st.player = audio.NewPlayer(im.m.cx, src, audio.PlayerOptions{
 				OnLoad: func(dur time.Duration) {
 					stem.duration = dur
+					if a := im.assets[stem.path]; a != nil && dur > 0 {
+						a.duration = dur
+					}
+					if dur > 0 && ac.offset >= dur && stem.player != nil {
+						// The clip entered past this stem's end because its length was not known yet; wrap into it as a loop does.
+						stem.player.Seek(ac.offset % dur)
+					}
 					if im.closed || im.current != ac {
 						return
 					}
@@ -1367,7 +1704,7 @@ func (im *InteractiveMusic) launchPlayerClip(c *MusicClip, loop bool, startTime 
 						if im.playlistActive {
 							im.armPlaylistAdvance(ac)
 						} else if ac.nextTarget != "" {
-							im.armClipContinuation(ac, ac.nextTarget, ac.nextFadeIn, ac.nextVia)
+							im.armClipContinuation(ac, ac.nextTarget, ac.nextFadeIn, ac.nextVia, ac.nextEntry)
 						}
 					}
 				},
@@ -1377,7 +1714,16 @@ func (im *InteractiveMusic) launchPlayerClip(c *MusicClip, loop bool, startTime 
 					stem.done = true
 					im.syncBlocked()
 					im.m.syncBusDucking()
-					if im.closed || im.current != ac || stemIdx != 0 {
+					if im.closed {
+						return
+					}
+					if i := slices.IndexFunc(im.stingers, func(s *activeStinger) bool { return s.ac == ac }); i >= 0 {
+						if ac.finished() {
+							im.finishStinger(im.stingers[i])
+						}
+						return
+					}
+					if im.current != ac || stemIdx != 0 {
 						return
 					}
 					if im.pending != nil && im.pending.waitForEnd {
@@ -1401,6 +1747,9 @@ func (im *InteractiveMusic) launchPlayerClip(c *MusicClip, loop bool, startTime 
 				},
 			})
 			st.player.SetLoop(loop)
+			if offset > 0 {
+				st.player.Seek(offset)
+			}
 			ac.stems[i] = st
 		}
 	})
@@ -1522,7 +1871,7 @@ func (im *InteractiveMusic) resumeContinuation(ac *activeClip, c clipContinuatio
 		im.playlistActive = true
 		im.armPlaylistAdvance(ac)
 	case c.target != "":
-		im.armClipContinuation(ac, c.target, c.fadeIn, c.via)
+		im.armClipContinuation(ac, c.target, c.fadeIn, c.via, c.entry)
 	}
 }
 
@@ -1535,6 +1884,7 @@ func (im *InteractiveMusic) stopAllImmediate() {
 		im.current.stopAndClose()
 		im.current = nil
 	}
+	im.stopStingers(0)
 	for _, o := range im.out {
 		o.stopAndClose()
 	}
@@ -1551,6 +1901,21 @@ func (ac *activeClip) duration() time.Duration {
 		}
 	}
 	return dur
+}
+
+// firstPass returns how long ac plays before it first reaches the end of its sources, from the offset it started at.
+func (ac *activeClip) firstPass() time.Duration {
+	return max(0, ac.duration()-ac.offset)
+}
+
+// finished reports whether every stem of ac has stopped.
+func (ac *activeClip) finished() bool {
+	for _, st := range ac.stems {
+		if !st.done {
+			return false
+		}
+	}
+	return true
 }
 
 func (ac *activeClip) stopAndClose() {
@@ -1616,6 +1981,7 @@ func (im *InteractiveMusic) Stop(fade time.Duration) {
 		im.current = nil
 		im.fadeOutClip(old, fade)
 	}
+	im.stopStingers(fade)
 	// Also fade any clips already in out over the new fade duration.
 	for _, o := range existingOut {
 		if o.stopFade != nil {
@@ -1864,6 +2230,9 @@ func (im *InteractiveMusic) unblock() bool {
 	for _, o := range im.out {
 		clearClip(o)
 	}
+	for _, s := range im.stingers {
+		clearClip(s.ac)
+	}
 	return any
 }
 
@@ -1887,6 +2256,11 @@ func (im *InteractiveMusic) activeForDucking() bool {
 	}
 	for _, o := range im.out {
 		if hasLive(o) {
+			return true
+		}
+	}
+	for _, s := range im.stingers {
+		if hasLive(s.ac) {
 			return true
 		}
 	}
@@ -1935,6 +2309,9 @@ func (im *InteractiveMusic) apply() {
 					cur.nextClip = nil
 				}
 			}
+			for _, s := range im.stingers {
+				im.freezeStinger(s, now)
+			}
 		} else if live && !im.clockRunning {
 			im.clockAnchor = now
 			im.clockRunning = true
@@ -1969,6 +2346,12 @@ func (im *InteractiveMusic) apply() {
 					im.scheduleClipEnd(cur, rem, now.Add(rem))
 				}
 			}
+			for _, s := range slices.Clone(im.stingers) {
+				if s.paused && slices.Contains(im.stingers, s) {
+					s.startTime = now.Add(s.remaining)
+					im.armStinger(s, now)
+				}
+			}
 		}
 	}
 
@@ -1985,6 +2368,17 @@ func (im *InteractiveMusic) apply() {
 	if im.current != nil && im.current.nextClip != nil {
 		im.applyClip(im.current.nextClip, baseGain, duck)
 	}
+	for _, s := range im.stingers {
+		im.applyClip(s.ac, baseGain, duck)
+	}
+	im.stingers = slices.DeleteFunc(im.stingers, func(s *activeStinger) bool {
+		if s.ac == nil || !s.ac.finished() {
+			return false
+		}
+		s.cancelTimers()
+		s.ac.stopAndClose()
+		return true
+	})
 	im.m.syncBusDucking()
 	if resumedClock && !im.closed && im.current != nil && im.clockRunning {
 		im.fireDueBeats(now)

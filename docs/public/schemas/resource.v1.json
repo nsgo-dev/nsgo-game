@@ -3443,6 +3443,12 @@
             "$ref": "#/definitions/MusicTransition"
           }
         },
+        "stingers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/MusicStinger"
+          }
+        },
         "playlist": {
           "$ref": "#/definitions/MusicPlaylist"
         }
@@ -3498,8 +3504,21 @@
           },
           "additionalProperties": false
         },
+        "MusicStinger": {
+          "description": "MusicStinger names a non-looping Clip played once over the music, and At, the point it waits for by default: immediate, beat (the default) or bar.",
+          "type": "object",
+          "properties": {
+            "clip": {
+              "type": "string"
+            },
+            "at": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
         "MusicTransition": {
-          "description": "MusicTransition moves from clip From to clip To at the next point At names, such as a beat or a bar, fading the old clip out and the new one in over the given seconds, optionally through the clip Via.",
+          "description": "MusicTransition moves from clip From to clip To at the next point At names, such as a beat or a bar, entering To where Enter says (start, the default, sameTime or sameBar), fading the old clip out and the new one in over the given seconds, optionally through the clip Via.",
           "type": "object",
           "properties": {
             "from": {
@@ -3509,6 +3528,9 @@
               "type": "string"
             },
             "at": {
+              "type": "string"
+            },
+            "enter": {
               "type": "string"
             },
             "fadeOut": {
@@ -5208,8 +5230,21 @@
       },
       "additionalProperties": false
     },
+    "MusicStinger": {
+      "description": "MusicStinger names a non-looping Clip played once over the music, and At, the point it waits for by default: immediate, beat (the default) or bar.",
+      "type": "object",
+      "properties": {
+        "clip": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "MusicTransition": {
-      "description": "MusicTransition moves from clip From to clip To at the next point At names, such as a beat or a bar, fading the old clip out and the new one in over the given seconds, optionally through the clip Via.",
+      "description": "MusicTransition moves from clip From to clip To at the next point At names, such as a beat or a bar, entering To where Enter says (start, the default, sameTime or sameBar), fading the old clip out and the new one in over the given seconds, optionally through the clip Via.",
       "type": "object",
       "properties": {
         "from": {
@@ -5219,6 +5254,9 @@
           "type": "string"
         },
         "at": {
+          "type": "string"
+        },
+        "enter": {
           "type": "string"
         },
         "fadeOut": {
