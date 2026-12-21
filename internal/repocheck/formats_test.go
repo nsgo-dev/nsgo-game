@@ -231,6 +231,7 @@ var formatVersions = map[string]string{
 	"flow.VarsSnapshotVersion":                      "",
 	"fog.FormatVersion":                             "fog",
 	"fighting.FormatVersion":                        "fighting",
+	"farming.CropsFormatVersion":                    "farming",
 	"framedata.CurrentVersion":                      "framedata",
 	"gametime.CalendarFormatVersion":                "gametime",
 	"gametime.DayNightFormatVersion":                "gametime#daynight",

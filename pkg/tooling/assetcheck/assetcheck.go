@@ -14,6 +14,7 @@
 //   - LDtk projects (.ldtk), whose tileset images, level backgrounds and external level files (.ldtkl) must exist, and which must load with tilemap.LoadLDtkAllWith;
 //   - sprite atlases, JSON files with top-level frames and meta objects as TexturePacker and Aseprite write them, whose meta.image must exist, whose frames must lie inside it, and which must load with sprite.LoadAtlas;
 //   - liveops schedules, files named schedule.yaml, schedule.yml, *.schedule.yaml or *.schedule.yml, parsed and validated by pkg/online/liveops/schedule, rejecting unknown time zones, invalid wall-clock times, event windows whose end is not after start, and overlapping event IDs within or across schedule files in the same project;
+//   - farming crops documents, files named *.crops.yaml or *.crops.yml and any other YAML file whose leading comment is the yaml-language-server modeline naming farming.CropsSchemaURL (as farming.EncodeCrops writes it), parsed and validated by farming.ParseCrops, rejecting, among others, a crop whose frames list does not have one frame per stage and crop IDs repeated within the file;
 //   - wire schemas, files named *.wire.yaml or *.wire.yml, parsed and validated by pkg/online/netplay/wire, rejecting reserved, duplicate, out-of-range, or retired message IDs and overlapping module ID ranges within or across wire schema files in the same project;
 //   - every other reference refs.Scan finds, which must name a file that exists, or a folder for game.yaml's asset inputs and installed packs that are folders: the scene a scene inherits or an object instances, references in scenes not named *.scene.yaml that a reference names as a scene, a material's texture, the paths game.yaml autoloads, builds assets from and installs packs into, and the rest; what a tool writes, such as an asset target's out, need not exist yet. game.yaml must parse, and so must the project indexes refs reads, with no uid shared by two files of one project.
 //
@@ -118,6 +119,8 @@ type Report struct {
 	Cues int
 	// Schedules counts the liveops schedule files (schedule.yaml / *.schedule.yaml) that were checked.
 	Schedules int
+	// Crops counts the farming crops documents (*.crops.yaml, or YAML naming the crops schema) that were checked.
+	Crops int
 	// WireSchemas counts the netplay wire schema files (*.wire.yaml / *.wire.yml) that were checked.
 	WireSchemas int
 	// Spawns counts the spawn schedule files (*.spawn.yaml / *.spawn.yml) that were checked.
@@ -184,7 +187,7 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 		schedulesByRoot: make(map[string]*projectSchedules),
 		subLevelFiles:   make(map[string]bool),
 	}
-	var scenes, cutscenes, screens, goFiles, nonTestGoFiles, statesFiles, animGraphFiles, animFiles, particleFiles, particle3DFiles, effectFiles, soundFiles, musicFiles, labelStyleFiles, soundBlendFiles, varsFiles, eventFiles, tagsFiles, cuesFiles, scheduleFiles, wireFiles, spawnFiles, yarnFiles, gridMaps, terrains, foliages, voxelWorlds, lightmapFiles, tiledMaps, tilesets, yamlTilesets, ldtks, jsons, otherYAMLs, gameYAMLs []string
+	var scenes, cutscenes, screens, goFiles, nonTestGoFiles, statesFiles, animGraphFiles, animFiles, particleFiles, particle3DFiles, effectFiles, soundFiles, musicFiles, labelStyleFiles, soundBlendFiles, varsFiles, eventFiles, tagsFiles, cuesFiles, scheduleFiles, cropsFiles, wireFiles, spawnFiles, yarnFiles, gridMaps, terrains, foliages, voxelWorlds, lightmapFiles, tiledMaps, tilesets, yamlTilesets, ldtks, jsons, otherYAMLs, gameYAMLs []string
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p == "." {
@@ -239,6 +242,8 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 			cuesFiles = append(cuesFiles, p)
 		case name == "schedule.yaml", name == "schedule.yml", strings.HasSuffix(name, ".schedule.yaml"), strings.HasSuffix(name, ".schedule.yml"):
 			scheduleFiles = append(scheduleFiles, p)
+		case strings.HasSuffix(name, ".crops.yaml"), strings.HasSuffix(name, ".crops.yml"):
+			cropsFiles = append(cropsFiles, p)
 		case strings.HasSuffix(name, ".wire.yaml"), strings.HasSuffix(name, ".wire.yml"):
 			wireFiles = append(wireFiles, p)
 		case strings.HasSuffix(name, ".spawn.yaml"), strings.HasSuffix(name, ".spawn.yml"):
@@ -379,6 +384,7 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 	for _, p := range scheduleFiles {
 		c.checkSchedule(p)
 	}
+	c.checkCropsFiles(cropsFiles, otherYAMLs)
 	if len(wireFiles) > 0 {
 		c.checkWireFiles(wireFiles)
 	}
@@ -838,6 +844,9 @@ func (r *Report) Summary() string {
 	}
 	if r.Schedules > 0 {
 		counts += ", " + plural(r.Schedules, "schedule", "schedules")
+	}
+	if r.Crops > 0 {
+		counts += ", " + plural(r.Crops, "crops file", "crops files")
 	}
 	if r.WireSchemas > 0 {
 		counts += ", " + plural(r.WireSchemas, "wire schema", "wire schemas")
