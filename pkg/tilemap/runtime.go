@@ -67,7 +67,7 @@ func (m *Tilemap) recordBulkTileEdit() {
 	m.edits.minCellRev = m.edits.rev
 }
 
-// TileRevision returns a counter incremented whenever SetTile, SetTileAlt, SetTileCell, FillRect, PutChunk or RemoveChunk changes a tile cell, or SetFlags, SetCellFlags or ClearCellFlags changes collision flags.
+// TileRevision returns a counter incremented whenever SetTile, SetTileAlt, SetTileCell, SetPattern, FillRect, PutChunk or RemoveChunk changes a tile cell, or SetFlags, SetCellFlags or ClearCellFlags changes collision flags.
 func (m *Tilemap) TileRevision() uint64 {
 	if m == nil || m.edits == nil {
 		return 0
@@ -75,7 +75,7 @@ func (m *Tilemap) TileRevision() uint64 {
 	return m.edits.rev
 }
 
-// TileChangesSince calls fn for each cell (col, row) whose tile or per-cell flags changed (through SetTile, SetTileAlt, SetTileCell, FillRect, SetCellFlags or ClearCellFlags) since rev, and returns the current revision and whether every change since rev fit in the log.
+// TileChangesSince calls fn for each cell (col, row) whose tile or per-cell flags changed (through SetTile, SetTileAlt, SetTileCell, SetPattern, FillRect, SetCellFlags or ClearCellFlags) since rev, and returns the current revision and whether every change since rev fit in the log.
 //
 // When ok is false (for example after a bulk FillRect, a PutChunk or RemoveChunk, a SetFlags call, which can change every cell showing the tile, or more edits than the log holds), callers should rebuild from the full map.
 func (m *Tilemap) TileChangesSince(rev uint64, fn func(col, row int)) (current uint64, ok bool) {
@@ -99,7 +99,7 @@ func (m *Tilemap) TileChangesSince(rev uint64, fn func(col, row int)) (current u
 }
 
 // TileRectChangesSince calls fn for each changed tile rectangle [col, col+w) x [row, row+h) recorded since rev
-// (through SetTile, SetTileAlt, SetTileCell, FillRect, SetCellFlags, ClearCellFlags, PutChunk or RemoveChunk),
+// (through SetTile, SetTileAlt, SetTileCell, SetPattern, FillRect, SetCellFlags, ClearCellFlags, PutChunk or RemoveChunk),
 // and returns the current revision and whether every change since rev fit in the log.
 //
 // Unlike TileChangesSince, PutChunk, RemoveChunk and large FillRect calls are reported incrementally as their

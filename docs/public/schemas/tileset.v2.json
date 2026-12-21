@@ -270,6 +270,11 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "weight": {
+          "description": "Weight is the alternative's optional relative selection weight for weighted alternative picking (>= 0; omitted defaults to 1, 0 excludes it from weighted picks).",
+          "type": "number",
+          "minimum": 0
+        },
         "data": {
           "description": "Data optionally overrides declared customData layer values for this alternative; omitted keys inherit from the base tile and then the layer's Default.",
           "type": "object",
@@ -377,6 +382,19 @@
           "items": {
             "$ref": "#/definitions/TileFrameDoc"
           }
+        },
+        "animationSpeed": {
+          "description": "AnimationSpeed optionally scales the tile's animation playback speed (version 2; >= 0, omitted defaults to 1.0, 0 starts paused). Requires Animation.",
+          "type": "number",
+          "minimum": 0
+        },
+        "animationMode": {
+          "description": "AnimationMode optionally selects how grid cells phase this tile's animation (version 2; \"default\" or \"random_start\"). Requires Animation.",
+          "type": "string",
+          "enum": [
+            "default",
+            "random_start"
+          ]
         },
         "terrain": {
           "description": "Terrain names the entry of TilesetDoc.Terrains the tile belongs to.",

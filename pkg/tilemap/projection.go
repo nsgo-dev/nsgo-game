@@ -464,7 +464,7 @@ func (m *Tilemap) drawProjectedLayer(d *core.Drawing, layer *TileLayer, cam *Cam
 		if ts == nil {
 			return
 		}
-		img, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSource(localID)
+		frameLocalID, img, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSourceWithFrameAt(localID, col, row)
 		if !ok {
 			return
 		}
@@ -486,7 +486,7 @@ func (m *Tilemap) drawProjectedLayer(d *core.Drawing, layer *TileLayer, cam *Cam
 			if hasAlphas {
 				m.ysortDrawer.Push(d, &YSortTile{
 					ts:           ts,
-					frameLocalID: tileFrameLocalID(ts, localID),
+					frameLocalID: frameLocalID,
 					sx:           sx,
 					sy:           sy,
 					sw:           sw,
@@ -508,7 +508,7 @@ func (m *Tilemap) drawProjectedLayer(d *core.Drawing, layer *TileLayer, cam *Cam
 				d.Save().SetAlpha(layer.Opacity)
 				savedLayer = true
 			}
-			m.queueLayerTile(d, tint, tinted, ts, localID, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
+			m.queueLayerTile(d, tint, tinted, ts, frameLocalID, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
 			return
 		}
 		if tileAlpha < 1 {

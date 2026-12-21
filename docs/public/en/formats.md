@@ -1516,7 +1516,7 @@ objects:
 
 | Files | Version | Read and written by | Fields |
 | --- | --- | --- | --- |
-| `*.tileset.yaml`, such as `tilesets/cave.tileset.yaml`, named by a scene's inline or layered tilemap (`tilesetFile`) | `version: 1`, or `version: 2` (physics layers with collision layers, masks, materials and surface velocity; navigation layers and per-tile navigation polygons; typed `customData` layers; `scenes` scene tiles; per-tile `data`, `ySortOriginY`, and `alternatives` with flip, `tint`, `z`, `ySortOriginY`, and texture origin) | `tilemap.ParseTileset`, `tilemap.EncodeTileset`, `tilemap.LoadTilesetFS`; `Tilemap.AddTilesetDoc` builds it | [tilemap](tilemap.md#yaml-tilesets); schemas `https://nsgo.games/schemas/tileset.v1.json` and `tileset.v2.json` |
+| `*.tileset.yaml`, such as `tilesets/cave.tileset.yaml`, named by a scene's inline or layered tilemap (`tilesetFile`) | `version: 1`, or `version: 2` (physics layers with collision layers, masks, materials and surface velocity; navigation layers and per-tile navigation polygons; typed `customData` layers; `scenes` scene tiles; per-tile `data`, `ySortOriginY`, `animationSpeed`, `animationMode`, and `alternatives` with flip, `tint`, `z`, `ySortOriginY`, texture origin, and `weight`) | `tilemap.ParseTileset`, `tilemap.EncodeTileset`, `tilemap.LoadTilesetFS`; `Tilemap.AddTilesetDoc` builds it | [tilemap](tilemap.md#yaml-tilesets); schemas `https://nsgo.games/schemas/tileset.v1.json` and `tileset.v2.json` |
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/tileset.v1.json
@@ -5253,6 +5253,34 @@ runs:
   - "2147483650"
   - 3*4
   - 0*5
+```
+
+<!-- format: tilemap#pattern -->
+### Tile pattern
+
+| Files | Version | Read and written by | Fields |
+| --- | --- | --- | --- |
+| `*.pattern.yaml`, reusable sparse multi-cell tile stamps | `version: 1` | `tilemap.DecodePatternYAML`, `tilemap.EncodePatternYAML` | [tilemap](tilemap.md#tile-patterns); schema `https://nsgo.games/schemas/tilepattern.v1.json` |
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/tilepattern.v1.json
+version: 1
+name: arch_door
+width: 2
+height: 2
+cells:
+  - x: 0
+    "y": 0
+    gid: 5
+    flipH: true
+    alt: 1
+  - x: 1
+    "y": 0
+    gid: 5
+  - x: 0
+    "y": 1
+    gid: 6
+    flipD: true
 ```
 
 ## JSON files

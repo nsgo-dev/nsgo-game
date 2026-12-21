@@ -1,0 +1,93 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nsgo.games/schemas/tilepattern.v1.json",
+  "title": "NSGo game tile pattern (version 1)",
+  "description": "TilePatternDoc is the versioned YAML document representation of a TilePattern (*.pattern.yaml).",
+  "type": "object",
+  "properties": {
+    "version": {
+      "description": "Version is the schema version; must be PatternFormatVersion (1).",
+      "type": "integer",
+      "const": 1
+    },
+    "name": {
+      "description": "Name is an optional human-readable pattern name.",
+      "type": "string"
+    },
+    "width": {
+      "description": "Width is the pattern width in cells (>= 0).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854776000
+    },
+    "height": {
+      "description": "Height is the pattern height in cells (>= 0).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854776000
+    },
+    "cells": {
+      "description": "Cells lists the non-empty tile placements in ascending row-major (y, x) order, each (x, y) at most once.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/TilePatternCellDoc"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "width",
+    "height"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "TilePatternCellDoc": {
+      "description": "TilePatternCellDoc is one non-empty tile placement in a TilePatternDoc.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "description": "X is the 0-based column offset within [0, Width).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "y": {
+          "description": "Y is the 0-based row offset within [0, Height).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "gid": {
+          "description": "GID is the positive global tile ID with flip bits stripped (at most TileIDMask).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "flipH": {
+          "description": "FlipH mirrors the tile horizontally.",
+          "type": "boolean"
+        },
+        "flipV": {
+          "description": "FlipV mirrors the tile vertically.",
+          "type": "boolean"
+        },
+        "flipD": {
+          "description": "FlipD transposes the tile across its diagonal before FlipH and FlipV.",
+          "type": "boolean"
+        },
+        "alt": {
+          "description": "Alt is the optional alternative tile ID (0 for the base tile, >= 1 for an alternative).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "gid"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

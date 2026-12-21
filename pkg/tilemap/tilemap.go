@@ -194,50 +194,174 @@ type TileAnimFrame struct {
 // TileAnimation advances one animated tile through its frames in a loop on Tilemap.Update.
 type TileAnimation struct {
 	Frames []TileAnimFrame
+	// SpeedScale multiplies dt in Update. Zero is treated as 1.0 so struct literals without SpeedScale play at normal speed;
+	// negative, NaN, or infinite values halt playback without advancing.
+	SpeedScale float64
+	// Paused halts playback in Update without resetting the current playback position.
+	Paused bool
+	// RandomStart staggers each grid cell's animation phase deterministically from its (col, row) coordinates in [0, Duration()).
+	RandomStart bool
 
 	index   int
 	elapsed time.Duration
 }
 
-// Update moves the animation forward by dt, wrapping cleanly across full cycles.
-func (a *TileAnimation) Update(dt time.Duration) {
-	if dt <= 0 || len(a.Frames) == 0 {
-		return
+// Duration returns the total duration of one animation cycle (the sum of positive frame durations),
+// or 0 if the animation is nil, has no frames, or has no positive frame durations.
+func (a *TileAnimation) Duration() time.Duration {
+	if a == nil || len(a.Frames) == 0 {
+		return 0
 	}
-	var round time.Duration
+	var total time.Duration
 	for _, f := range a.Frames {
 		if f.Duration > 0 {
-			round += f.Duration
+			if total > math.MaxInt64-f.Duration {
+				return math.MaxInt64
+			}
+			total += f.Duration
 		}
 	}
+	return total
+}
+
+func wrapDuration(t, round time.Duration) time.Duration {
+	r := t % round
+	if r < 0 {
+		r += round
+	}
+	return r
+}
+
+func (a *TileAnimation) frameIndexAt(pos time.Duration) int {
+	for i, f := range a.Frames {
+		if f.Duration <= 0 {
+			continue
+		}
+		if pos < f.Duration {
+			return i
+		}
+		pos -= f.Duration
+	}
+	return 0
+}
+
+// Update moves the animation forward by dt scaled by SpeedScale, wrapping cleanly across full cycles.
+// Update is a no-op when a is nil, Paused is true, dt <= 0, SpeedScale is negative/NaN/Inf, or Duration() <= 0.
+func (a *TileAnimation) Update(dt time.Duration) {
+	if a == nil || a.Paused || dt <= 0 || len(a.Frames) == 0 {
+		return
+	}
+	scale := a.SpeedScale
+	if scale == 0 {
+		scale = 1
+	} else if scale < 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+		return
+	}
+	round := a.Duration()
 	if round <= 0 {
 		return
 	}
-	a.elapsed += dt % round
-	for {
-		dur := max(0, a.Frames[a.index].Duration)
-		if a.elapsed < dur {
-			break
-		}
-		a.elapsed -= dur
-		a.index = (a.index + 1) % len(a.Frames)
+	if a.elapsed < 0 || a.elapsed >= round {
+		a.elapsed = wrapDuration(a.elapsed, round)
 	}
+	var step time.Duration
+	if scale == 1 {
+		step = dt % round
+	} else {
+		scaled := math.Mod(float64(dt)*scale, float64(round))
+		if math.IsNaN(scaled) || math.IsInf(scaled, 0) || scaled < 0 {
+			return
+		}
+		step = time.Duration(scaled)
+		if step >= round {
+			step %= round
+		}
+	}
+	if a.elapsed >= round-step {
+		a.elapsed -= round - step
+	} else {
+		a.elapsed += step
+	}
+	a.index = a.frameIndexAt(a.elapsed)
 }
 
-// CurrentTileID returns the local tile ID showing now, or 0 for an empty animation.
-func (a *TileAnimation) CurrentTileID() uint32 {
-	if len(a.Frames) == 0 {
+// Seek sets the animation's playback position to t, wrapping across full cycles (including negative t and t >= Duration()).
+// Seek takes effect even while Paused is true.
+func (a *TileAnimation) Seek(t time.Duration) {
+	if a == nil || len(a.Frames) == 0 {
+		return
+	}
+	round := a.Duration()
+	if round <= 0 {
+		a.index, a.elapsed = 0, 0
+		return
+	}
+	a.elapsed = wrapDuration(t, round)
+	a.index = a.frameIndexAt(a.elapsed)
+}
+
+// TileIDAt returns the local tile ID at the animation's current playback position shifted by offset (wrapping across Duration()),
+// or 0 for a nil or empty animation. TileIDAt(0) matches CurrentTileID.
+func (a *TileAnimation) TileIDAt(offset time.Duration) uint32 {
+	if a == nil || len(a.Frames) == 0 {
 		return 0
+	}
+	round := a.Duration()
+	if round <= 0 {
+		return a.CurrentTileID()
+	}
+	cur := a.elapsed
+	if cur < 0 || cur >= round {
+		cur = wrapDuration(cur, round)
+	}
+	off := wrapDuration(offset, round)
+	var pos time.Duration
+	if cur >= round-off {
+		pos = cur - (round - off)
+	} else {
+		pos = cur + off
+	}
+	return a.Frames[a.frameIndexAt(pos)].TileID
+}
+
+// CurrentTileID returns the local tile ID showing now, or 0 for a nil or empty animation.
+func (a *TileAnimation) CurrentTileID() uint32 {
+	if a == nil || len(a.Frames) == 0 {
+		return 0
+	}
+	if a.index < 0 || a.index >= len(a.Frames) {
+		return a.Frames[0].TileID
 	}
 	return a.Frames[a.index].TileID
 }
 
 // Index returns the index in Frames of the frame showing now.
-func (a *TileAnimation) Index() int { return a.index }
+func (a *TileAnimation) Index() int {
+	if a == nil {
+		return 0
+	}
+	return a.index
+}
 
 // Reset restarts the animation from its first frame.
 func (a *TileAnimation) Reset() {
+	if a == nil {
+		return
+	}
 	a.index, a.elapsed = 0, 0
+}
+
+// cellAnimPhase returns a deterministic phase offset in [0, dur) for grid cell (col, row).
+func cellAnimPhase(col, row int, dur time.Duration) time.Duration {
+	if dur <= 0 {
+		return 0
+	}
+	// SplitMix64 avalanche over 64-bit signed coordinates so adjacent cells disperse evenly and identically on 32- and 64-bit targets.
+	h := uint64(int64(col))*0x9e3779b97f4a7c15 ^ uint64(int64(row))*0xbf58476d1ce4e5b9 ^ 0x94d049bb133111eb
+	h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9
+	h = (h ^ (h >> 27)) * 0x94d049bb133111eb
+	h ^= h >> 31
+	return time.Duration(h % uint64(dur))
 }
 
 // ObjectAlignment controls which point of a tile object sits at its (X, Y) position and acts as its rotation pivot.
@@ -436,12 +560,25 @@ func tileFrameLocalID(ts *Tileset, localID uint32) uint32 {
 	return localID
 }
 
-func (ts *Tileset) tileSourceRect(localID uint32) (frameLocalID uint32, sx, sy, sw, sh, ox, oy, tw, th float32, ok bool) {
-	frameLocalID = tileFrameLocalID(ts, localID)
+func tileFrameLocalIDAt(ts *Tileset, localID uint32, col, row int) uint32 {
+	if ts.Animations != nil {
+		if anim, found := ts.Animations[localID]; found && anim != nil && len(anim.Frames) > 0 {
+			if anim.RandomStart {
+				if dur := anim.Duration(); dur > 0 {
+					return anim.TileIDAt(cellAnimPhase(col, row, dur))
+				}
+			}
+			return anim.CurrentTileID()
+		}
+	}
+	return localID
+}
+
+func (ts *Tileset) tileSourceRectForFrame(frameLocalID uint32) (sx, sy, sw, sh, ox, oy, tw, th float32, ok bool) {
 	if len(ts.TileImages) > 0 {
 		ti, found := ts.TileImages[frameLocalID]
 		if !found {
-			return frameLocalID, 0, 0, 0, 0, 0, 0, 0, 0, false
+			return 0, 0, 0, 0, 0, 0, 0, 0, false
 		}
 		w, h := ti.Width, ti.Height
 		if w <= 0 || h <= 0 {
@@ -454,17 +591,17 @@ func (ts *Tileset) tileSourceRect(localID uint32) (frameLocalID uint32, sx, sy, 
 			}
 		}
 		if w <= 0 || h <= 0 {
-			return frameLocalID, 0, 0, 0, 0, 0, 0, 0, 0, false
+			return 0, 0, 0, 0, 0, 0, 0, 0, false
 		}
-		return frameLocalID, ti.X, ti.Y, w, h, 0, 0, w, h, true
+		return ti.X, ti.Y, w, h, 0, 0, w, h, true
 	}
 	if len(ts.Frames) > 0 {
 		if int(frameLocalID) >= len(ts.Frames) {
-			return frameLocalID, 0, 0, 0, 0, 0, 0, 0, 0, false
+			return 0, 0, 0, 0, 0, 0, 0, 0, false
 		}
 		f := ts.Frames[frameLocalID]
 		if f.W <= 0 || f.H <= 0 {
-			return frameLocalID, 0, 0, 0, 0, 0, 0, 0, 0, false
+			return 0, 0, 0, 0, 0, 0, 0, 0, false
 		}
 		tw, th = f.Width, f.Height
 		if tw <= 0 {
@@ -473,25 +610,36 @@ func (ts *Tileset) tileSourceRect(localID uint32) (frameLocalID uint32, sx, sy, 
 		if th <= 0 {
 			th = f.H
 		}
-		return frameLocalID, f.X, f.Y, f.W, f.H, f.OffsetX, f.OffsetY, tw, th, true
+		return f.X, f.Y, f.W, f.H, f.OffsetX, f.OffsetY, tw, th, true
 	}
 	if ts.Columns <= 0 || ts.TileWidth <= 0 || ts.TileHeight <= 0 {
-		return frameLocalID, 0, 0, 0, 0, 0, 0, 0, 0, false
+		return 0, 0, 0, 0, 0, 0, 0, 0, false
 	}
 	if ts.TileCount > 0 && int(frameLocalID) >= ts.TileCount {
-		return frameLocalID, 0, 0, 0, 0, 0, 0, 0, 0, false
+		return 0, 0, 0, 0, 0, 0, 0, 0, false
 	}
 	col := int(frameLocalID) % ts.Columns
 	row := int(frameLocalID) / ts.Columns
 	sx = ts.Margin + float32(col)*(ts.TileWidth+ts.Spacing)
 	sy = ts.Margin + float32(row)*(ts.TileHeight+ts.Spacing)
-	return frameLocalID, sx, sy, ts.TileWidth, ts.TileHeight, 0, 0, ts.TileWidth, ts.TileHeight, true
+	return sx, sy, ts.TileWidth, ts.TileHeight, 0, 0, ts.TileWidth, ts.TileHeight, true
 }
 
-func (ts *Tileset) tileSource(localID uint32) (img core.ImageSource, sx, sy, sw, sh, ox, oy, tw, th float32, ok bool) {
-	localID = tileFrameLocalID(ts, localID)
+func (ts *Tileset) tileSourceRect(localID uint32) (frameLocalID uint32, sx, sy, sw, sh, ox, oy, tw, th float32, ok bool) {
+	frameLocalID = tileFrameLocalID(ts, localID)
+	sx, sy, sw, sh, ox, oy, tw, th, ok = ts.tileSourceRectForFrame(frameLocalID)
+	return
+}
+
+func (ts *Tileset) tileSourceRectAt(localID uint32, col, row int) (frameLocalID uint32, sx, sy, sw, sh, ox, oy, tw, th float32, ok bool) {
+	frameLocalID = tileFrameLocalIDAt(ts, localID, col, row)
+	sx, sy, sw, sh, ox, oy, tw, th, ok = ts.tileSourceRectForFrame(frameLocalID)
+	return
+}
+
+func (ts *Tileset) tileSourceForFrame(frameLocalID uint32) (img core.ImageSource, sx, sy, sw, sh, ox, oy, tw, th float32, ok bool) {
 	if len(ts.TileImages) > 0 {
-		ti, found := ts.TileImages[localID]
+		ti, found := ts.TileImages[frameLocalID]
 		if !found {
 			return core.ImageSource{}, 0, 0, 0, 0, 0, 0, 0, 0, false
 		}
@@ -511,10 +659,10 @@ func (ts *Tileset) tileSource(localID uint32) (img core.ImageSource, sx, sy, sw,
 		return ti.Image, ti.X, ti.Y, w, h, 0, 0, w, h, true
 	}
 	if len(ts.Frames) > 0 {
-		if int(localID) >= len(ts.Frames) {
+		if int(frameLocalID) >= len(ts.Frames) {
 			return core.ImageSource{}, 0, 0, 0, 0, 0, 0, 0, 0, false
 		}
-		f := ts.Frames[localID]
+		f := ts.Frames[frameLocalID]
 		if f.W <= 0 || f.H <= 0 {
 			return core.ImageSource{}, 0, 0, 0, 0, 0, 0, 0, 0, false
 		}
@@ -534,14 +682,28 @@ func (ts *Tileset) tileSource(localID uint32) (img core.ImageSource, sx, sy, sw,
 	if ts.Columns <= 0 || ts.TileWidth <= 0 || ts.TileHeight <= 0 {
 		return core.ImageSource{}, 0, 0, 0, 0, 0, 0, 0, 0, false
 	}
-	if ts.TileCount > 0 && int(localID) >= ts.TileCount {
+	if ts.TileCount > 0 && int(frameLocalID) >= ts.TileCount {
 		return core.ImageSource{}, 0, 0, 0, 0, 0, 0, 0, 0, false
 	}
-	col := int(localID) % ts.Columns
-	row := int(localID) / ts.Columns
+	col := int(frameLocalID) % ts.Columns
+	row := int(frameLocalID) / ts.Columns
 	sx = ts.Margin + float32(col)*(ts.TileWidth+ts.Spacing)
 	sy = ts.Margin + float32(row)*(ts.TileHeight+ts.Spacing)
 	return ts.Image, sx, sy, ts.TileWidth, ts.TileHeight, 0, 0, ts.TileWidth, ts.TileHeight, true
+}
+
+func (ts *Tileset) tileSource(localID uint32) (img core.ImageSource, sx, sy, sw, sh, ox, oy, tw, th float32, ok bool) {
+	return ts.tileSourceForFrame(tileFrameLocalID(ts, localID))
+}
+
+func (ts *Tileset) tileSourceAt(localID uint32, col, row int) (img core.ImageSource, sx, sy, sw, sh, ox, oy, tw, th float32, ok bool) {
+	return ts.tileSourceForFrame(tileFrameLocalIDAt(ts, localID, col, row))
+}
+
+func (ts *Tileset) tileSourceWithFrameAt(localID uint32, col, row int) (frameLocalID uint32, img core.ImageSource, sx, sy, sw, sh, ox, oy, tw, th float32, ok bool) {
+	frameLocalID = tileFrameLocalIDAt(ts, localID, col, row)
+	img, sx, sy, sw, sh, ox, oy, tw, th, ok = ts.tileSourceForFrame(frameLocalID)
+	return
 }
 
 // TileLayer is one row-major grid of tile GIDs drawn in map order, or a sparse chunked layer when ChunkSize > 0.
@@ -1157,10 +1319,10 @@ func drawPlacedTile(d *core.Drawing, img core.ImageSource, tint core.Color, tint
 	d.Restore()
 }
 
-func (m *Tilemap) queueLayerTile(d *core.Drawing, tint core.Color, tinted bool, ts *Tileset, localID uint32, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th float32, flags uint32) {
+func (m *Tilemap) queueLayerTile(d *core.Drawing, tint core.Color, tinted bool, ts *Tileset, frameLocalID uint32, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th float32, flags uint32) {
 	m.ysortDrawer.Push(d, &YSortTile{
 		ts:           ts,
-		frameLocalID: tileFrameLocalID(ts, localID),
+		frameLocalID: frameLocalID,
 		sx:           sx,
 		sy:           sy,
 		sw:           sw,
@@ -1774,7 +1936,7 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 				}
 			}
 			if m.atlasBatching {
-				frameLocalID, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSourceRect(localID)
+				frameLocalID, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSourceRectAt(localID, col, row)
 				if !ok {
 					continue
 				}
@@ -1807,7 +1969,7 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 				})
 				continue
 			}
-			img, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSource(localID)
+			img, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSourceAt(localID, col, row)
 			if !ok {
 				continue
 			}
@@ -1883,11 +2045,11 @@ func (m *Tilemap) drawChunkedLayer(d *core.Drawing, layer *TileLayer, cam *Camer
 				if ts == nil {
 					continue
 				}
-				img, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSource(localID)
+				col := baseCol + lc
+				frameLocalID, img, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSourceWithFrameAt(localID, col, row)
 				if !ok {
 					continue
 				}
-				col := baseCol + lc
 				flags, tint, tinted, _, texOX, texOY, vis := m.resolveCellRender(layer, ts, localID, gid, layer.AltAt(col, row))
 				if !vis {
 					continue
@@ -1899,7 +2061,7 @@ func (m *Tilemap) drawChunkedLayer(d *core.Drawing, layer *TileLayer, cam *Camer
 				dstX := offX + float32(col)*m.TileWidth + ts.TileOffsetX + texOX
 				dstY := offY + float32(row+1)*m.TileHeight - th + ts.TileOffsetY + texOY
 				if m.atlasBatching {
-					m.queueLayerTile(d, tint, tinted, ts, localID, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
+					m.queueLayerTile(d, tint, tinted, ts, frameLocalID, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
 				} else {
 					m.recordPlacedTile(tint, tinted, flags)
 					drawPlacedTile(d, img, tint, tinted, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
