@@ -3633,6 +3633,7 @@
 		"fileRestoreState": "fileRestoreState captures a project file's exact on-disk state plus any open-editor in-memory state.",
 		"firstRunState.agentConnected": "Connected agent state (survives returning to Start Screen in the same session).",
 		"firstRunState.agentOptions": "Connect in place state.",
+		"firstRunState.agentProbeNext": "the latest pass asked for while one was running, started when that one ends",
 		"firstRunState.agentProbing": "a background pass is asking the local agents for their versions",
 		"firstRunState.buildOutcome": "Building state.",
 		"firstRunState.createdByFlow": "Folder ownership safety guard: ONLY set when this flow created a brand-new folder after Approve.",
