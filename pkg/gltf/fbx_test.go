@@ -1250,7 +1250,558 @@ func TestLoadFBX_SecurityAndMalformedInputs(t *testing.T) {
 	}
 }
 
-// --- 7. FuzzLoadFBX ---
+// --- 7. Regression Tests (Adversarial Review Fixes) ---
+
+func TestLoadFBX_Regression_MorphNormalsUnitScaleAndZUp(t *testing.T) {
+	// Default cm (UnitScaleFactor=1.0 -> meterScale=0.01) + Z-up (Up=+Z, Front=-Y, Coord=+X)
+	// + uniform GeometricScaling=(2,2,2). Shape normal delta (0, 0, 0.5) in Z-up must map to
+	// unit-scaled (0, 0.5, 0) in glTF Y-up (NOT 50.0 from 1/meterScale amplification!).
+	ascii := `GlobalSettings: {
+		Properties70: {
+			P: "UpAxis", "int", "Integer", "",2
+			P: "UpAxisSign", "int", "Integer", "",1
+			P: "FrontAxis", "int", "Integer", "",1
+			P: "FrontAxisSign", "int", "Integer", "",-1
+			P: "CoordAxis", "int", "Integer", "",0
+			P: "CoordAxisSign", "int", "Integer", "",1
+			P: "UnitScaleFactor", "double", "Number", "",1.0
+		}
+	}
+	Objects: {
+		Model: 1, "Model::M", "Mesh" {
+			Properties70: {
+				P: "GeometricScaling", "Vector3D", "Vector", "",2,2,2
+			}
+		}
+		Geometry: 2, "Geometry::G", "Mesh" {
+			Vertices: *9 { a: 0,0,0, 100,0,0, 0,0,100 }
+			PolygonVertexIndex: *3 { a: 0,1,-3 }
+			LayerElementNormal: 0 {
+				MappingInformationType: "ByVertice"
+				ReferenceInformationType: "Direct"
+				Normals: *9 { a: 0,-1,0, 0,-1,0, 0,-1,0 }
+			}
+		}
+		Deformer: 3, "Deformer::BS", "BlendShape" {}
+		Deformer: 4, "SubDeformer::Ch", "BlendShapeChannel" {}
+		Geometry: 5, "Geometry::Sh", "Shape" {
+			Indexes: *1 { a: 2 }
+			Vertices: *3 { a: 0,0,50 }
+			Normals: *3 { a: 0,0,0.5 }
+		}
+	}
+	Connections: {
+		C: "OO",1,0  C: "OO",2,1
+		C: "OO",3,2  C: "OO",4,3  C: "OO",5,4
+	}`
+	doc, err := gltf.LoadFBXBytes([]byte(ascii))
+	if err != nil {
+		t.Fatalf("LoadFBXBytes(morph normal scale): %v", err)
+	}
+	prim := doc.Meshes[0].Primitives[0]
+	// Base normal (0, -1, 0) in Z-up -> (0, 0, +1) in glTF.
+	if !approxVec3(prim.Normals[2], math3d.Vec3{X: 0, Y: 0, Z: 1}, 1e-5) {
+		t.Fatalf("base normal = %+v, want (0, 0, 1)", prim.Normals[2])
+	}
+	// Morph normal delta (0, 0, 0.5) in Z-up -> (0, 0.5, 0) in glTF (unit-scaled, NOT 50!).
+	if !approxVec3(prim.Targets[0].Normals[2], math3d.Vec3{X: 0, Y: 0.5, Z: 0}, 1e-5) {
+		t.Fatalf("morph normal delta = %+v, want (0, 0.5, 0)", prim.Targets[0].Normals[2])
+	}
+	// Morph position delta (0, 0, 50) cm * geomScale(2) * 0.01 = (0, 1.0, 0) m.
+	if !approxVec3(prim.Targets[0].Positions[2], math3d.Vec3{X: 0, Y: 1.0, Z: 0}, 1e-5) {
+		t.Fatalf("morph pos delta = %+v, want (0, 1, 0)", prim.Targets[0].Positions[2])
+	}
+
+	// Also verify singular GeometricScaling=(0,0,0) still rotates base normals via basis B.
+	singular := strings.Replace(ascii, "2,2,2", "0,0,0", 1)
+	sdoc, err := gltf.LoadFBXBytes([]byte(singular))
+	if err != nil {
+		t.Fatalf("LoadFBXBytes(singular geom scale): %v", err)
+	}
+	if !approxVec3(sdoc.Meshes[0].Primitives[0].Normals[0], math3d.Vec3{X: 0, Y: 0, Z: 1}, 1e-5) {
+		t.Fatalf("singular geom normal = %+v, want (0, 0, 1)", sdoc.Meshes[0].Primitives[0].Normals[0])
+	}
+}
+
+func TestLoadFBX_Regression_SharedGeomMorphDuplicateJointsAndUVSeam(t *testing.T) {
+	// Two Model nodes (100, 101) share one Geometry (200) that has:
+	// - 2 materials, UV seam splitting vertex 0 across triangles
+	// - Skin with 2 Clusters targeting the SAME joint node (10) -> must deduplicate joint in Skin.Joints and sum weights!
+	// - BlendShape with duplicate OO edge to BlendShapeChannel (401) -> must deduplicate target and animate BOTH Models!
+	ascii := `GlobalSettings: {
+		Properties70: { P: "UnitScaleFactor", "double", "Number", "",100.0 }
+	}
+	Objects: {
+		Model: 10, "Model::JointA", "LimbNode" {}
+		Model: 11, "Model::JointB", "LimbNode" {}
+		Model: 100, "Model::MeshA", "Mesh" {}
+		Model: 101, "Model::MeshB", "Mesh" {}
+		Material: 50, "Material::M0", "" {}
+		Material: 51, "Material::M1", "" {}
+		Geometry: 200, "Geometry::Shared", "Mesh" {
+			Vertices: *12 { a: 0,0,0, 1,0,0, 0,1,0, 1,1,0 }
+			PolygonVertexIndex: *6 { a: 0,1,-3, 0,2,-4 }
+			LayerElementUV: 0 {
+				MappingInformationType: "ByPolygonVertex"
+				ReferenceInformationType: "Direct"
+				UV: *12 { a: 0,0, 1,0, 0,1,  0.5,0.5, 0,1, 1,1 }
+			}
+			LayerElementMaterial: 0 {
+				MappingInformationType: "ByPolygon"
+				ReferenceInformationType: "IndexToDirect"
+				Materials: *2 { a: 0, 1 }
+			}
+		}
+		Deformer: 300, "Deformer::Skin", "Skin" {}
+		Deformer: 301, "SubDeformer::ClA1", "Cluster" {
+			Indexes: *2 { a: 0, 0 }
+			Weights: *2 { a: 0.2, 0.3 }
+		}
+		Deformer: 302, "SubDeformer::ClA2", "Cluster" {
+			Indexes: *1 { a: 0 }
+			Weights: *1 { a: 0.25 }
+		}
+		Deformer: 303, "SubDeformer::ClB", "Cluster" {
+			Indexes: *1 { a: 0 }
+			Weights: *1 { a: 0.25 }
+		}
+		Deformer: 400, "Deformer::BS", "BlendShape" {}
+		Deformer: 401, "SubDeformer::Grow", "BlendShapeChannel" {}
+		Geometry: 402, "Geometry::GrowShape", "Shape" {
+			Indexes: *1 { a: 0 }
+			Vertices: *3 { a: 0,0,1 }
+		}
+		AnimationStack: 500, "AnimStack::Pulse", "" {}
+		AnimationLayer: 501, "AnimLayer::Base", "" {}
+		AnimationCurveNode: 502, "AnimCurveNode::DeformPercent", "" {}
+		AnimationCurve: 503, "AnimCurve::", "" {
+			KeyTime: *2 { a: 0, 46186158000 }
+			KeyValueFloat: *2 { a: 0.0, 100.0 }
+		}
+	}
+	Connections: {
+		C: "OO",10,0  C: "OO",11,10
+		C: "OO",100,0  C: "OO",101,0
+		C: "OO",200,100  C: "OO",200,101
+		C: "OO",50,100  C: "OO",51,100
+		C: "OO",50,101  C: "OO",51,101
+		C: "OO",300,200
+		C: "OO",301,300  C: "OO",10,301
+		C: "OO",302,300  C: "OO",10,302
+		C: "OO",303,300  C: "OO",11,303
+		C: "OO",400,200
+		C: "OO",401,400  C: "OO",401,400
+		C: "OO",402,401
+		C: "OO",501,500  C: "OO",502,501
+		C: "OP",502,401,"DeformPercent"
+		C: "OP",503,502,"d|DeformPercent"
+	}`
+	doc, err := gltf.LoadFBXBytes([]byte(ascii))
+	if err != nil {
+		t.Fatalf("LoadFBXBytes(shared): %v", err)
+	}
+	// JointA must appear only once in Skin.Joints (2 joints total: JointA, JointB).
+	if len(doc.Skins) != 2 {
+		t.Fatalf("skins = %d, want 2 (one per skinned mesh node)", len(doc.Skins))
+	}
+	if len(doc.Skins[0].Joints) != 2 {
+		t.Fatalf("skin 0 joints = %d, want 2 (deduplicated JointA + JointB)", len(doc.Skins[0].Joints))
+	}
+	// Vertex 0 accumulated 0.2 + 0.3 + 0.25 = 0.75 on JointA and 0.25 on JointB across BOTH primitives!
+	for pi, prim := range doc.Meshes[0].Primitives {
+		if len(prim.Targets) != 1 {
+			t.Fatalf("prim %d targets = %d, want 1 (deduplicated BlendShapeChannel)", pi, len(prim.Targets))
+		}
+		if !approxVec3(prim.Targets[0].Positions[0], math3d.Vec3{X: 0, Y: 0, Z: 1}, 1e-5) {
+			t.Fatalf("prim %d target pos delta[0] = %+v, want (0,0,1)", pi, prim.Targets[0].Positions[0])
+		}
+		if prim.Joints0[0] != [4]uint16{0, 1, 0, 0} || !approxF32(prim.Weights0[0].X, 0.75, 1e-5) || !approxF32(prim.Weights0[0].Y, 0.25, 1e-5) {
+			t.Fatalf("prim %d v0 skin = joints %v weights %+v, want [0 1 0 0] / (0.75, 0.25, 0, 0)", pi, prim.Joints0[0], prim.Weights0[0])
+		}
+	}
+	// Both MeshA (node 2) and MeshB (node 3) must receive the animated morph weights channel!
+	if len(doc.Animations) != 1 || len(doc.Animations[0].Channels) != 2 {
+		t.Fatalf("animation channels = %d, want 2 (one for each Model sharing the Geometry)", len(doc.Animations[0].Channels))
+	}
+	for _, nodeIdx := range []int{2, 3} {
+		w, ok := gltf.SampleMorphWeights(doc.Animations[0], nodeIdx, 1.0, nil)
+		if !ok || len(w) != 1 || !approxF32(w[0], 1.0, 1e-5) {
+			t.Fatalf("node %d morph weights at t=1 = %v (ok=%v), want [1.0]", nodeIdx, w, ok)
+		}
+	}
+}
+
+func TestLoadFBX_Regression_PivotedAnimatedZeroNegativeScaleAndStep(t *testing.T) {
+	// Pivoted node animated with STEP (KeyAttrFlags=2) through zero scale (0,0,0) and negative scale (-1, 2, 1)
+	// while rotated +90 deg Z around RotationPivot (1, 0, 0) and ScalingPivot (2, 0, 0).
+	ascii := `GlobalSettings: {
+		Properties70: { P: "UnitScaleFactor", "double", "Number", "",100.0 }
+	}
+	Objects: {
+		Model: 1, "Model::Piv", "Null" {
+			Properties70: {
+				P: "RotationPivot", "Vector3D", "Vector", "",1,0,0
+				P: "ScalingPivot", "Vector3D", "Vector", "",2,0,0
+				P: "Lcl Rotation", "Lcl Rotation", "", "A",0,0,90
+				P: "Lcl Scaling", "Lcl Scaling", "", "A",0,0,0
+			}
+		}
+		AnimationStack: 10, "AnimStack::ScaleFlip", "" {}
+		AnimationLayer: 11, "AnimLayer::Base", "" {}
+		AnimationCurveNode: 12, "AnimCurveNode::S", "" {}
+		AnimationCurve: 13, "AnimCurve::SX", "" {
+			KeyTime: *2 { a: 0, 46186158000 }
+			KeyValueFloat: *2 { a: 0.0, -1.0 }
+			KeyAttrFlags: *2 { a: 2, 2 }
+		}
+		AnimationCurve: 14, "AnimCurve::SY", "" {
+			KeyTime: *2 { a: 0, 46186158000 }
+			KeyValueFloat: *2 { a: 0.0, 2.0 }
+			KeyAttrFlags: *2 { a: 2, 2 }
+		}
+		AnimationCurve: 15, "AnimCurve::SZ", "" {
+			KeyTime: *2 { a: 0, 46186158000 }
+			KeyValueFloat: *2 { a: 0.0, 1.0 }
+			KeyAttrFlags: *2 { a: 2, 2 }
+		}
+	}
+	Connections: {
+		C: "OO",1,0
+		C: "OO",11,10  C: "OO",12,11
+		C: "OP",12,1,"Lcl Scaling"
+		C: "OP",13,12,"d|X"  C: "OP",14,12,"d|Y"  C: "OP",15,12,"d|Z"
+	}`
+	doc, err := gltf.LoadFBXBytes([]byte(ascii))
+	if err != nil {
+		t.Fatalf("LoadFBXBytes(pivoted zero/neg scale): %v", err)
+	}
+	wantQ := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, float32(math.Pi/2))
+	// Static rest pose has zero scale, yet rotation MUST remain +90 deg Z!
+	if !approxQuat(doc.Nodes[0].Rotation, wantQ, 1e-5) {
+		t.Fatalf("static zero-scale pivoted rotation = %+v, want +90deg Z (%+v)", doc.Nodes[0].Rotation, wantQ)
+	}
+	if !approxVec3(doc.Nodes[0].Scale, math3d.Vec3Zero(), 1e-5) {
+		t.Fatalf("static scale = %+v, want (0,0,0)", doc.Nodes[0].Scale)
+	}
+	// Animation channels must preserve InterpolationStep.
+	anim := &doc.Animations[0]
+	for _, ch := range anim.Channels {
+		if ch.Interpolation != gltf.InterpolationStep {
+			t.Fatalf("channel %s interpolation = %s, want STEP", ch.Path, ch.Interpolation)
+		}
+	}
+	// At t=1.0s (negative scale (-1, 2, 1)), rotation stays +90 deg Z and scale stays (-1, 2, 1).
+	anim.Apply(doc, 1.0)
+	if err := doc.ComputeWorldMatrices(); err != nil {
+		t.Fatalf("ComputeWorldMatrices: %v", err)
+	}
+	if !approxQuat(doc.Nodes[0].Rotation, wantQ, 1e-5) {
+		t.Fatalf("animated neg-scale rotation = %+v, want +90deg Z", doc.Nodes[0].Rotation)
+	}
+	if !approxVec3(doc.Nodes[0].Scale, math3d.Vec3{X: -1, Y: 2, Z: 1}, 1e-5) {
+		t.Fatalf("animated neg-scale = %+v, want (-1, 2, 1)", doc.Nodes[0].Scale)
+	}
+	// Verify WorldMatrix applied to (2, 0, 0) (ScalingPivot): S leaves Sp fixed -> Rz(90) around Rp(1,0,0) maps (2,0,0) -> (1, 1, 0)!
+	got := doc.Nodes[0].WorldMatrix.TransformPoint(math3d.Vec3{X: 2, Y: 0, Z: 0})
+	if !approxVec3(got, math3d.Vec3{X: 1, Y: 1, Z: 0}, 1e-4) {
+		t.Fatalf("WorldMatrix * (2,0,0) = %+v, want (1, 1, 0)", got)
+	}
+}
+
+func TestLoadFBX_Regression_UnmappedMinusOneIndices(t *testing.T) {
+	ascii := `GlobalSettings: {
+		Properties70: { P: "UnitScaleFactor", "double", "Number", "",100.0 }
+	}
+	Objects: {
+		Model: 1, "Model::M", "Mesh" {}
+		Material: 3, "Material::Red", "" {
+			Properties70: { P: "DiffuseColor", "Color", "", "A",1,0,0 }
+		}
+		Geometry: 2, "Geometry::G", "Mesh" {
+			Vertices: *12 { a: 0,0,0, 1,0,0, 0,1,0, 1,1,0 }
+			PolygonVertexIndex: *6 { a: 0,1,-3, 1,3,-3 }
+			LayerElementNormal: 0 {
+				MappingInformationType: "ByPolygonVertex"
+				ReferenceInformationType: "IndexToDirect"
+				Normals: *3 { a: 0,0,1 }
+				NormalsIndex: *6 { a: 0,0,0, -1,-1,-1 }
+			}
+			LayerElementUV: 0 {
+				MappingInformationType: "ByPolygonVertex"
+				ReferenceInformationType: "IndexToDirect"
+				UV: *6 { a: 0,0, 1,0, 0,1 }
+				UVIndex: *6 { a: 0,1,2, -1,-1,-1 }
+			}
+			LayerElementColor: 0 {
+				MappingInformationType: "ByPolygonVertex"
+				ReferenceInformationType: "IndexToDirect"
+				Colors: *4 { a: 0.2,0.4,0.6,0.8 }
+				ColorIndex: *6 { a: 0,0,0, -1,-1,-1 }
+			}
+			LayerElementMaterial: 0 {
+				MappingInformationType: "ByPolygon"
+				ReferenceInformationType: "IndexToDirect"
+				Materials: *2 { a: 0, -1 }
+			}
+		}
+	}
+	Connections: { C: "OO",1,0  C: "OO",2,1  C: "OO",3,1 }`
+	doc, err := gltf.LoadFBXBytes([]byte(ascii))
+	if err != nil {
+		t.Fatalf("LoadFBXBytes(-1 unmapped): %v", err)
+	}
+	prims := doc.Meshes[0].Primitives
+	if len(prims) != 2 {
+		t.Fatalf("primitives = %d, want 2 (mat 0 and unmapped -1)", len(prims))
+	}
+	if prims[0].Material != 0 || prims[1].Material != -1 {
+		t.Fatalf("primitive materials = [%d, %d], want [0, -1]", prims[0].Material, prims[1].Material)
+	}
+	// Unmapped color on prim 1 must default to opaque white (1,1,1,1), not transparent black!
+	if !approxF32(prims[1].Colors0[0].X, 1, 1e-5) || !approxF32(prims[1].Colors0[0].W, 1, 1e-5) {
+		t.Fatalf("unmapped color = %+v, want (1,1,1,1)", prims[1].Colors0[0])
+	}
+	// Index -2 must still be rejected.
+	bad := strings.Replace(ascii, "UVIndex: *6 { a: 0,1,2, -1,-1,-1 }", "UVIndex: *6 { a: 0,1,2, -2,-1,-1 }", 1)
+	if _, err := gltf.LoadFBXBytes([]byte(bad)); err == nil {
+		t.Fatal("expected error for UVIndex -2, got nil")
+	}
+}
+
+func TestLoadFBX_Regression_ASCIIDoSLargePolyAndOverflowGuards(t *testing.T) {
+	// 1. 33-byte ASCII *N pre-allocation DoS must fail immediately.
+	if _, err := gltf.LoadFBXBytes([]byte(`Objects: { V: *8388608 { a: 1.0 } }`)); err == nil {
+		t.Fatal("expected truncated error for huge ASCII *N array")
+	}
+
+	// 2. Large 600-vertex polygon exercises >512 ear-clipping budget cap cleanly.
+	const nVerts = 600
+	verts := make([]float64, nVerts*3)
+	polyIdx := make([]int32, nVerts)
+	for i := range nVerts {
+		ang := 2 * math.Pi * float64(i) / float64(nVerts)
+		r := 100.0
+		if i%2 == 1 {
+			r = 80.0
+		}
+		verts[i*3] = r * math.Cos(ang)
+		verts[i*3+1] = r * math.Sin(ang)
+		if i == nVerts-1 {
+			polyIdx[i] = ^int32(i)
+		} else {
+			polyIdx[i] = int32(i)
+		}
+	}
+	bigPoly := buildBinaryFBX(7400,
+		fbxNodeDef("Objects", nil,
+			fbxNodeDef("Model", []testFBXProp{fbxI64(1), fbxStr("Big"), fbxStr("Mesh")}),
+			fbxNodeDef("Geometry", []testFBXProp{fbxI64(2), fbxStr("BigG"), fbxStr("Mesh")},
+				fbxNodeDef("Vertices", []testFBXProp{fbxF64s(verts, true)}),
+				fbxNodeDef("PolygonVertexIndex", []testFBXProp{fbxI32s(polyIdx, true)}),
+			),
+		),
+		fbxNodeDef("Connections", nil, fbxOO(1, 0), fbxOO(2, 1)),
+	)
+	doc, err := gltf.LoadFBXBytes(bigPoly)
+	if err != nil {
+		t.Fatalf("LoadFBXBytes(600-gon): %v", err)
+	}
+	if got := len(doc.Meshes[0].Primitives[0].Indices); got != (nVerts-2)*3 {
+		t.Fatalf("600-gon indices = %d, want %d", got, (nVerts-2)*3)
+	}
+
+	// 3. Out-of-range float-to-int and float32 overflow guards on material/texture/morph properties.
+	overflowCases := []struct {
+		name string
+		data []byte
+	}{
+		{"bump_overflow", []byte(`Objects: { Model: 1, "M", "Null" {} Material: 2, "Mat", "" { Properties70: { P: "BumpFactor", "Number", "", "A",1e300 } } } Connections: { C: "OO",1,0 }`)},
+		{"tex_scale_overflow", []byte(`Objects: { Model: 1, "M", "Null" {} Texture: 2, "T", "" { Properties70: { P: "Scaling", "Vector", "", "A",1e300,1,1 } } } Connections: { C: "OO",1,0 }`)},
+		{"deform_percent_overflow", []byte(`Objects: { Model: 1, "M", "Null" {} Deformer: 2, "Ch", "BlendShapeChannel" { Properties70: { P: "DeformPercent", "Number", "", "A",1e300 } } } Connections: { C: "OO",1,0 }`)},
+		{"float_to_int32_overflow", buildBinaryFBX(7400,
+			fbxNodeDef("Objects", nil,
+				fbxNodeDef("Model", []testFBXProp{fbxI64(1), fbxStr("M"), fbxStr("Mesh")}),
+				fbxNodeDef("Geometry", []testFBXProp{fbxI64(2), fbxStr("G"), fbxStr("Mesh")},
+					fbxNodeDef("Vertices", []testFBXProp{fbxF64s([]float64{0, 0, 0, 1, 0, 0, 0, 1, 0}, false)}),
+					fbxNodeDef("PolygonVertexIndex", []testFBXProp{fbxF32s([]float32{0, 1, 1e20}, false)}),
+				),
+			),
+			fbxNodeDef("Connections", nil, fbxOO(1, 0), fbxOO(2, 1)),
+		)},
+	}
+	for _, tc := range overflowCases {
+		if _, err := gltf.LoadFBXBytes(tc.data); err == nil {
+			t.Fatalf("expected error for %s, got nil", tc.name)
+		}
+	}
+}
+
+func TestLoadFBX_Regression_RotationOrdersPostRotNegTimeVideoAndTransparency(t *testing.T) {
+	// 1. Verify all 6 FBX RotationOrders + PostRotation^-1.
+	qx := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, float32(30*math.Pi/180))
+	qy := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, float32(45*math.Pi/180))
+	qz := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, float32(60*math.Pi/180))
+	qPostInv := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, float32(-15*math.Pi/180))
+	wantByOrder := []math3d.Quat{
+		qz.Mul(qy).Mul(qx).Mul(qPostInv), // 0: XYZ -> Rz*Ry*Rx * Rpost^-1
+		qy.Mul(qz).Mul(qx).Mul(qPostInv), // 1: XZY -> Ry*Rz*Rx * Rpost^-1
+		qx.Mul(qz).Mul(qy).Mul(qPostInv), // 2: YZX -> Rx*Rz*Ry * Rpost^-1
+		qz.Mul(qx).Mul(qy).Mul(qPostInv), // 3: YXZ -> Rz*Rx*Ry * Rpost^-1
+		qy.Mul(qx).Mul(qz).Mul(qPostInv), // 4: ZXY -> Ry*Rx*Rz * Rpost^-1
+		qx.Mul(qy).Mul(qz).Mul(qPostInv), // 5: ZYX -> Rx*Ry*Rz * Rpost^-1
+	}
+	for order, wantQ := range wantByOrder {
+		fbx := buildBinaryFBX(7400,
+			fbxNodeDef("Objects", nil,
+				fbxNodeDef("Model", []testFBXProp{fbxI64(1), fbxStr("R"), fbxStr("Null")},
+					fbxNodeDef("Properties70", nil,
+						fbxP70("Lcl Rotation", "Lcl Rotation", "", "A", fbxF64(30), fbxF64(45), fbxF64(60)),
+						fbxP70("PostRotation", "Vector3D", "Vector", "", fbxF64(15), fbxF64(0), fbxF64(0)),
+						fbxP70("RotationOrder", "enum", "", "", fbxI32(int32(order))),
+					),
+				),
+			),
+			fbxNodeDef("Connections", nil, fbxOO(1, 0)),
+		)
+		doc, err := gltf.LoadFBXBytes(fbx)
+		if err != nil {
+			t.Fatalf("order %d: %v", order, err)
+		}
+		if !approxQuat(doc.Nodes[0].Rotation, wantQ.Norm(), 1e-4) {
+			t.Fatalf("order %d rotation = %+v, want %+v", order, doc.Nodes[0].Rotation, wantQ.Norm())
+		}
+	}
+
+	// 2. Negative KeyTime shift + disjoint X/Y curve merging.
+	const tick = int64(46186158000)
+	negAnim := buildBinaryFBX(7400,
+		fbxNodeDef("GlobalSettings", nil,
+			fbxNodeDef("Properties70", nil, fbxP70("UnitScaleFactor", "double", "Number", "", fbxF64(100.0))),
+		),
+		fbxNodeDef("Objects", nil,
+			fbxNodeDef("Model", []testFBXProp{fbxI64(1), fbxStr("Mover"), fbxStr("Null")}),
+			fbxNodeDef("AnimationStack", []testFBXProp{fbxI64(2), fbxStr("Shift"), fbxStr("")}),
+			fbxNodeDef("AnimationLayer", []testFBXProp{fbxI64(3), fbxStr("L"), fbxStr("")}),
+			fbxNodeDef("AnimationCurveNode", []testFBXProp{fbxI64(4), fbxStr("T"), fbxStr("")}),
+			// X keyed at [-1s, 1s] -> shifted to [0s, 2s]
+			fbxNodeDef("AnimationCurve", []testFBXProp{fbxI64(5), fbxStr(""), fbxStr("")},
+				fbxNodeDef("KeyTime", []testFBXProp{fbxI64s([]int64{-tick, tick}, false)}),
+				fbxNodeDef("KeyValueFloat", []testFBXProp{fbxF32s([]float32{0, 10}, false)}),
+			),
+			// Y keyed at [0s] -> shifted to [1s], where X should interpolate to 5.0
+			fbxNodeDef("AnimationCurve", []testFBXProp{fbxI64(6), fbxStr(""), fbxStr("")},
+				fbxNodeDef("KeyTime", []testFBXProp{fbxI64s([]int64{0}, false)}),
+				fbxNodeDef("KeyValueFloat", []testFBXProp{fbxF32s([]float32{4}, false)}),
+			),
+		),
+		fbxNodeDef("Connections", nil,
+			fbxOO(1, 0), fbxOO(3, 2), fbxOO(4, 3),
+			fbxOP(4, 1, "Lcl Translation"), fbxOP(5, 4, "d|X"), fbxOP(6, 4, "d|Y"),
+		),
+	)
+	ndoc, err := gltf.LoadFBXBytes(negAnim)
+	if err != nil {
+		t.Fatalf("LoadFBXBytes(neg KeyTime): %v", err)
+	}
+	if !approxF32(ndoc.Animations[0].Duration, 2.0, 1e-4) {
+		t.Fatalf("shifted duration = %v, want 2.0", ndoc.Animations[0].Duration)
+	}
+	s := ndoc.Animations[0].Sample(1.0)
+	if len(s) != 1 || !approxVec3(s[0].Translation, math3d.Vec3{X: 5, Y: 4, Z: 0}, 1e-4) {
+		t.Fatalf("sample at t=1.0 = %+v, want (5, 4, 0)", s)
+	}
+
+	// 3. Multi-chunk ASCII Video.Content + TransparencyFactor map inversion (255 - a) + mismatched UV transform error.
+	diffPNG := makeTestPNG(2, 2, color.NRGBA{R: 100, G: 150, B: 200, A: 255})
+	// Transparency map with Y=200 (mostly transparent -> alpha should become 255 - 200 = 55!).
+	transpPNG := makeTestPNG(2, 2, color.NRGBA{R: 200, G: 200, B: 200, A: 255})
+	b64Diff := encodeBase64Chunks(diffPNG)
+	b64Transp := encodeBase64Chunks(transpPNG)
+
+	asciiVideo := `Objects: {
+		Model: 1, "Model::Q", "Mesh" {}
+		Geometry: 2, "Geometry::QG", "Mesh" {
+			Vertices: *9 { a: 0,0,0, 100,0,0, 0,100,0 }
+			PolygonVertexIndex: *3 { a: 0,1,-3 }
+		}
+		Material: 3, "Material::TMat", "" {}
+		Texture: 4, "Texture::DiffTex", "" {}
+		Video: 5, "Video::DiffVid", "Clip" {
+			Content: ` + b64Diff + `
+		}
+		Texture: 6, "Texture::TranspTex", "" {}
+		Video: 7, "Video::TranspVid", "Clip" {
+			Content: ` + b64Transp + `
+		}
+	}
+	Connections: {
+		C: "OO",1,0  C: "OO",2,1  C: "OO",3,1
+		C: "OO",5,4  C: "OO",7,6
+		C: "OP",4,3,"DiffuseColor"
+		C: "OP",6,3,"TransparencyFactor"
+	}`
+	vdoc, err := gltf.LoadFBXBytes([]byte(asciiVideo))
+	if err != nil {
+		t.Fatalf("LoadFBXBytes(multi-chunk ASCII video + TransparencyFactor): %v", err)
+	}
+	mat := vdoc.Materials[0]
+	if mat.AlphaMode != gltf.AlphaBlend || mat.BaseColorTexture == nil {
+		t.Fatalf("expected BLEND material with packed baseColorTexture, got %+v", mat)
+	}
+	packedImg, err := vdoc.DecodeImage(vdoc.Textures[mat.BaseColorTexture.TextureIndex].ImageIndex())
+	if err != nil {
+		t.Fatalf("DecodeImage(packed): %v", err)
+	}
+	px := color.NRGBAModel.Convert(packedImg.At(0, 0)).(color.NRGBA)
+	if px.R != 100 || px.G != 150 || px.B != 200 || px.A != 55 {
+		t.Fatalf("packed pixel = %+v, want {100, 150, 200, 55} (inverted TransparencyFactor)", px)
+	}
+
+	// Mismatched UV transforms on packed diffuse + transparency textures must return an error.
+	mismatchUV := strings.Replace(asciiVideo,
+		`Texture: 4, "Texture::DiffTex", "" {}`,
+		`Texture: 4, "Texture::DiffTex", "" { Properties70: { P: "Scaling", "Vector", "", "A",2,2,1 } }`,
+		1,
+	)
+	if _, err := gltf.LoadFBXBytes([]byte(mismatchUV)); err == nil {
+		t.Fatal("expected error for mismatched UV transforms on packed diffuse+transparency textures")
+	}
+}
+
+func encodeBase64Chunks(raw []byte) string {
+	// Split standard base64 across 3 quoted ASCII FBX string properties.
+	const tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	var b bytes.Buffer
+	for i := 0; i < len(raw); i += 3 {
+		var n uint32
+		rem := len(raw) - i
+		n |= uint32(raw[i]) << 16
+		if rem > 1 {
+			n |= uint32(raw[i+1]) << 8
+		}
+		if rem > 2 {
+			n |= uint32(raw[i+2])
+		}
+		b.WriteByte(tbl[(n>>18)&63])
+		b.WriteByte(tbl[(n>>12)&63])
+		if rem > 1 {
+			b.WriteByte(tbl[(n>>6)&63])
+		} else {
+			b.WriteByte('=')
+		}
+		if rem > 2 {
+			b.WriteByte(tbl[n&63])
+		} else {
+			b.WriteByte('=')
+		}
+	}
+	s := b.String()
+	n1 := len(s) / 3
+	n2 := (2 * len(s)) / 3
+	return `"` + s[:n1] + `", "` + s[n1:n2] + `", "` + s[n2:] + `"`
+}
+
+// --- 8. FuzzLoadFBX ---
 
 func FuzzLoadFBX(f *testing.F) {
 	pngBytes := makeTestPNG(2, 2, color.NRGBA{R: 128, G: 64, B: 32, A: 255})

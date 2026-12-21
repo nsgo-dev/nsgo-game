@@ -251,7 +251,6 @@ type fbxConverter struct {
 	geoms      map[int64]*fbxGeometry
 	shapes     map[int64]*fbxShape
 	materials  map[int64]*fbxMaterial
-	matOrder   []int64
 	textures   map[int64]*fbxTexture
 	videos     map[int64]*fbxVideo
 	skins      map[int64]*fbxSkin
@@ -593,9 +592,6 @@ func (c *fbxConverter) extractObject(n *fbxNode) error {
 		mat, err := extractFBXMaterial(id, name, n)
 		if err != nil {
 			return err
-		}
-		if _, dup := c.materials[id]; !dup {
-			c.matOrder = append(c.matOrder, id)
 		}
 		c.materials[id] = mat
 	case "Texture":
@@ -962,6 +958,9 @@ func extractFBXMaterial(id int64, name string, n *fbxNode) (*fbxMaterial, error)
 	if err := readFloatFirst(&m.bumpFactor, &m.hasBumpFactor, "BumpFactor"); err != nil {
 		return nil, err
 	}
+	if m.hasBumpFactor && !finite32(float32(m.bumpFactor)) {
+		return nil, fmt.Errorf("material %q BumpFactor %v overflows float32", name, m.bumpFactor)
+	}
 	return m, nil
 }
 
@@ -987,14 +986,23 @@ func extractFBXTexture(id int64, name string, n *fbxNode) (*fbxTexture, error) {
 	if v, ok, err := fbxPropVec3(props, "Scaling"); err != nil {
 		return nil, fmt.Errorf("Texture %q %w", name, err)
 	} else if ok {
+		if !finite32(float32(v[0])) || !finite32(float32(v[1])) {
+			return nil, fmt.Errorf("texture %q Scaling overflows float32", name)
+		}
 		t.uvScale = [2]float64{v[0], v[1]}
 		t.hasUVXfm = true
 	}
 	if v, ok, err := fbxPropVec3(props, "Translation"); err != nil {
 		return nil, fmt.Errorf("Texture %q %w", name, err)
 	} else if ok {
+		if !finite32(float32(v[0])) || !finite32(float32(v[1])) {
+			return nil, fmt.Errorf("texture %q Translation overflows float32", name)
+		}
 		t.uvOffset = [2]float64{v[0], v[1]}
 		t.hasUVXfm = true
+	}
+	if t.hasUVXfm && !finite32(float32(1-t.uvScale[1]-t.uvOffset[1])) {
+		return nil, fmt.Errorf("texture %q UV transform overflows float32", name)
 	}
 	if t.fileName == "" {
 		if ps, ok := props["FileName"]; ok && len(ps) > 0 {
@@ -1025,12 +1033,27 @@ func extractFBXVideo(id int64, name string, n *fbxNode, budget *fbxBudget) (*fbx
 		case 'R':
 			v.content = p.raw
 		case 'S':
-			if s := strings.TrimSpace(p.str); s != "" {
-				// ASCII FBX may store embedded video content as base64.
+			// ASCII FBX may split embedded base64 video content across multiple comma-separated string chunks.
+			var sb strings.Builder
+			for _, prop := range cn.properties {
+				if prop.kind != 'S' {
+					break
+				}
+				sb.WriteString(prop.str)
+			}
+			// Strip whitespace (ASCII base64 chunks may include spaces/newlines).
+			s := strings.Map(func(r rune) rune {
+				if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+					return -1
+				}
+				return r
+			}, sb.String())
+			if s != "" {
+				maxDec := uint64(base64.StdEncoding.DecodedLen(len(s)))
+				if err := budget.chargeBytes(maxDec); err != nil {
+					return nil, err
+				}
 				if dec, err := base64.StdEncoding.DecodeString(s); err == nil && len(dec) > 0 {
-					if err := budget.chargeBytes(uint64(len(dec))); err != nil {
-						return nil, err
-					}
 					v.content = dec
 				}
 			}
@@ -1104,6 +1127,9 @@ func extractFBXBlendShapeChannel(id int64, name string, n *fbxNode) (*fbxBlendSh
 		return nil, fmt.Errorf("BlendShapeChannel %q %w", name, err)
 	} else if ok {
 		ch.deformPercent = v
+	}
+	if !finite32(float32(ch.deformPercent)) || !finite32(float32(ch.deformPercent/100.0)) {
+		return nil, fmt.Errorf("blendShapeChannel %q DeformPercent %v overflows float32", name, ch.deformPercent)
 	}
 	return ch, nil
 }
@@ -1282,12 +1308,10 @@ type fbxGLBBuilder struct {
 	usesTextureWebP  bool
 	usesTexTransform bool
 
-	// morphChannelMap maps BlendShapeChannel ID -> (gltfMeshNodeIdx, targetIdx, totalTargets).
-	morphChannelMap map[int64]fbxMorphTargetRef
+	// morphChannelMap maps BlendShapeChannel ID -> target refs across all mesh nodes sharing that geometry.
+	morphChannelMap map[int64][]fbxMorphTargetRef
 	// meshDefaultWeights maps gltfMeshNodeIdx -> default morph target weights.
 	meshDefaultWeights map[int][]float64
-	// animatedModels records which Model IDs have TRS animation curves.
-	animatedModels map[int64]bool
 }
 
 type fbxMorphTargetRef struct {
@@ -1380,23 +1404,11 @@ func (c *fbxConverter) buildGLB() ([]byte, error) {
 		samplerMap:         map[[2]int]int{},
 		texCache:           map[string]int{},
 		matCache:           map[int64]int{},
-		morphChannelMap:    map[int64]fbxMorphTargetRef{},
+		morphChannelMap:    map[int64][]fbxMorphTargetRef{},
 		meshDefaultWeights: map[int][]float64{},
-		animatedModels:     map[int64]bool{},
 	}
 
-	// Pre-scan which models have animation curves so pivoted animated nodes emit TRS instead of matrix.
-	for _, cn := range c.curveNodes {
-		for _, op := range c.opBySrc[cn.id] {
-			if _, ok := c.models[op.dst]; ok {
-				if op.prop == "Lcl Translation" || op.prop == "Lcl Rotation" || op.prop == "Lcl Scaling" {
-					b.animatedModels[op.dst] = true
-				}
-			}
-		}
-	}
-
-	// 1. Allocate glTF nodes for every FBX Model (or one synthetic root node if FBX had geometry without Model).
+	// 1. Allocate glTF nodes for every FBX Model.
 	var sceneRoots []int
 	for _, id := range c.modelOrder {
 		m := c.models[id]
@@ -1543,31 +1555,8 @@ func packGLB(jsonBytes, binBytes []byte) []byte {
 }
 
 func (b *fbxGLBBuilder) fillNodeTransform(nodeObj map[string]any, m *fbxModel) error {
-	cs := b.conv.cs
-	if !m.hasPivots {
-		t := cs.transformPoint(m.lclT)
-		q := cs.transformQuat(composeFBXRotation(m.preRot, m.lclR, m.postRot, m.rotOrder))
-		s := cs.transformScale(m.lclS)
-		return setNodeTRS(nodeObj, t, q, s)
-	}
-	gltfMat64 := cs.conjugateMatrix(m.fbxLocal)
-	mat32, err := gltfMat64.toMat4()
-	if err != nil {
-		return err
-	}
-	pos, rot, scale, ok := mat32.Decompose()
-	if ok || b.animatedModels[m.id] {
-		return setNodeTRS(
-			nodeObj,
-			[3]float64{float64(pos.X), float64(pos.Y), float64(pos.Z)},
-			quatf64{float64(rot.X), float64(rot.Y), float64(rot.Z), float64(rot.W)}.norm(),
-			[3]float64{float64(scale.X), float64(scale.Y), float64(scale.Z)},
-		)
-	}
-	vals := make([]float32, 16)
-	copy(vals, mat32[:])
-	nodeObj["matrix"] = vals
-	return nil
+	t, q, s := extractFBXLocalTRS(b.conv.cs, m.lclT, m.rotOff, m.rotPivot, m.preRot, m.lclR, m.postRot, m.scaleOff, m.scalePivot, m.lclS, m.rotOrder)
+	return setNodeTRS(nodeObj, t, q, s)
 }
 
 func setNodeTRS(nodeObj map[string]any, t [3]float64, q quatf64, s [3]float64) error {
@@ -1758,6 +1747,7 @@ func (b *fbxGLBBuilder) convertMaterial(matID int64) (int, error) {
 	// Collect OP-connected textures by FBX material property name.
 	var diffTex, alphaTex, normTex, emisTex, roughTex, metalTex, occTex *fbxTexture
 	roughIsShininess := false
+	alphaIsTransparency := false
 	for _, op := range b.conv.opByDst[matID] {
 		tex, isTex := b.conv.textures[op.src]
 		if !isTex {
@@ -1768,9 +1758,15 @@ func (b *fbxGLBBuilder) convertMaterial(matID int64) (int, error) {
 			if diffTex == nil {
 				diffTex = tex
 			}
-		case "TransparencyFactor", "TransparentColor", "Opacity":
+		case "Opacity":
 			if alphaTex == nil {
 				alphaTex = tex
+				alphaIsTransparency = false
+			}
+		case "TransparencyFactor", "TransparentColor":
+			if alphaTex == nil {
+				alphaTex = tex
+				alphaIsTransparency = true
 			}
 		case "NormalMap", "Bump", "Maya|normalCamera", "3dsMax|Parameters|bump_map":
 			if normTex == nil {
@@ -1876,9 +1872,9 @@ func (b *fbxGLBBuilder) convertMaterial(matID int64) (int, error) {
 		return 0, err
 	}
 	if rtAlpha != nil {
-		packedIdx, activeRT, err := b.packBaseColorAlpha(rtDiff, rtAlpha)
+		packedIdx, activeRT, err := b.packBaseColorAlpha(rtDiff, rtAlpha, alphaIsTransparency)
 		if err != nil {
-			return 0, fmt.Errorf("Material %q: %w", m.name, err)
+			return 0, fmt.Errorf("material %q: %w", m.name, err)
 		}
 		pbr["baseColorTexture"] = b.makeTextureInfo(packedIdx, activeRT)
 		out["alphaMode"] = string(AlphaBlend)
@@ -1957,15 +1953,46 @@ func (b *fbxGLBBuilder) convertMaterial(matID int64) (int, error) {
 	return idx, nil
 }
 
-func (b *fbxGLBBuilder) packBaseColorAlpha(rtDiff, rtAlpha *fbxResolvedTex) (int, *fbxResolvedTex, error) {
+func effectiveFBXTexTransform(rt *fbxResolvedTex) ([2]float64, [2]float64) {
+	if rt == nil || !rt.hasUVXfm {
+		return [2]float64{1, 1}, [2]float64{0, 0}
+	}
+	return rt.uvScale, rt.uvOffset
+}
+
+func mergeFBXTexTransforms(a, b *fbxResolvedTex, labelA, labelB string) (*fbxResolvedTex, error) {
+	switch {
+	case a != nil && b == nil:
+		return a, nil
+	case a == nil && b != nil:
+		return b, nil
+	case a != nil && b != nil:
+		aScale, aOff := effectiveFBXTexTransform(a)
+		bScale, bOff := effectiveFBXTexTransform(b)
+		if aScale != bScale || aOff != bOff {
+			return nil, fmt.Errorf("%s and %s have different UV transforms; glTF packs both into one texture, so their transforms must match", labelA, labelB)
+		}
+		if a.hasUVXfm {
+			return a, nil
+		}
+		return b, nil
+	default:
+		return nil, nil
+	}
+}
+
+func (b *fbxGLBBuilder) packBaseColorAlpha(rtDiff, rtAlpha *fbxResolvedTex, invertAlpha bool) (int, *fbxResolvedTex, error) {
+	active, err := mergeFBXTexTransforms(rtDiff, rtAlpha, "diffuse texture", "opacity/transparency texture")
+	if err != nil {
+		return 0, nil, err
+	}
 	key := "\x00fbxBaseAlpha\x00"
 	if rtDiff != nil {
 		key += rtDiff.cacheKey
 	}
 	key += "\x00" + rtAlpha.cacheKey
-	active := rtAlpha
-	if rtDiff != nil && rtDiff.hasUVXfm {
-		active = rtDiff
+	if invertAlpha {
+		key += "\x00inv"
 	}
 	if idx, ok := b.texCache[key]; ok {
 		return idx, active, nil
@@ -1989,6 +2016,9 @@ func (b *fbxGLBBuilder) packBaseColorAlpha(rtDiff, rtAlpha *fbxResolvedTex) (int
 	for y := range bounds.Dy() {
 		for x := range bounds.Dx() {
 			a := color.GrayModel.Convert(alphaImg.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.Gray).Y
+			if invertAlpha {
+				a = 255 - a
+			}
 			if diffImg == nil {
 				out.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: a})
 			} else {
@@ -2012,6 +2042,10 @@ func (b *fbxGLBBuilder) packBaseColorAlpha(rtDiff, rtAlpha *fbxResolvedTex) (int
 }
 
 func (b *fbxGLBBuilder) packMetallicRoughness(rtRough, rtMetal *fbxResolvedTex, invertRough bool) (int, *fbxResolvedTex, error) {
+	active, err := mergeFBXTexTransforms(rtRough, rtMetal, "roughness texture", "metallic texture")
+	if err != nil {
+		return 0, nil, err
+	}
 	key := "\x00fbxMetalRough\x00"
 	if rtRough != nil {
 		key += rtRough.cacheKey
@@ -2022,10 +2056,6 @@ func (b *fbxGLBBuilder) packMetallicRoughness(rtRough, rtMetal *fbxResolvedTex, 
 	}
 	if invertRough {
 		key += "\x00inv"
-	}
-	active := rtRough
-	if active == nil {
-		active = rtMetal
 	}
 	if idx, ok := b.texCache[key]; ok {
 		return idx, active, nil
@@ -2108,6 +2138,9 @@ func fbxLayerLookupIdx(le *fbxLayerElement, ctrlPt, polyVert, poly int, elemCoun
 			return -1, fmt.Errorf("layer index %d out of range [0, %d)", rawIdx, len(le.indices))
 		}
 		idx = int(le.indices[rawIdx])
+		if idx == -1 {
+			return -1, nil
+		}
 	default:
 		return -1, nil
 	}
@@ -2142,7 +2175,23 @@ func (b *fbxGLBBuilder) convertModelMesh(m *fbxModel, g *fbxGeometry) error {
 	mGeom := composeFBXGeometricMatrix(m.geoT, m.geoR, m.geoS)
 	mVert := c.cs.matrixG().mul(mGeom)
 	flipWinding := mVert.det3() < 0
-	normMat, hasNormMat := mVert.normalMat3()
+	// Use unit-scale basis B * M_geom (without meterScale) for normals and morph normal deltas,
+	// falling back to B when M_geom is singular.
+	mNormBasis := c.cs.matrixB().mul(mGeom)
+	normMat, hasNormMat := mNormBasis.normalMat3()
+	morphNormMat := normMat
+	if !hasNormMat {
+		normMat = c.cs.basisMat3ColMajor()
+		morphNormMat = normMat
+	} else {
+		// Remove uniform geometric scale factor so unnormalized morph normal deltas stay unit-scaled.
+		geomScale := math.Cbrt(math.Abs(mGeom.det3()))
+		if geomScale > 0 && !math.IsNaN(geomScale) && !math.IsInf(geomScale, 0) {
+			for i := range morphNormMat {
+				morphNormMat[i] *= geomScale
+			}
+		}
+	}
 
 	ctrlPos := make([][3]float64, numCtrlPts)
 	for i := range numCtrlPts {
@@ -2223,16 +2272,21 @@ func (b *fbxGLBBuilder) convertModelMesh(m *fbxModel, g *fbxGeometry) error {
 	// Collect BlendShape morph targets if attached to Geometry.
 	var morphShapes []fbxMorphShapeData
 	anyMorphNormals := false
+	seenBlendCh := map[int64]bool{}
 	for _, cid := range c.ooChildren[g.id] {
 		bs, ok := c.blends[cid]
 		if !ok {
 			continue
 		}
 		for _, chID := range c.ooChildren[bs.id] {
+			if seenBlendCh[chID] {
+				continue
+			}
 			ch, ok := c.blendChs[chID]
 			if !ok {
 				continue
 			}
+			seenBlendCh[chID] = true
 			var shape *fbxShape
 			for _, shID := range c.ooChildren[ch.id] {
 				if sh, ok := c.shapes[shID]; ok {
@@ -2273,10 +2327,7 @@ func (b *fbxGLBBuilder) convertModelMesh(m *fbxModel, g *fbxGeometry) error {
 				}
 				ms.posDeltas[cp] = dp32
 				if ms.hasNormals {
-					dn := [3]float64{shape.normals[k*3], shape.normals[k*3+1], shape.normals[k*3+2]}
-					if hasNormMat {
-						dn = mulMat3f64Vec(normMat, dn)
-					}
+					dn := mulMat3f64Vec(morphNormMat, [3]float64{shape.normals[k*3], shape.normals[k*3+1], shape.normals[k*3+2]})
 					dn32 := [3]float32{float32(dn[0]), float32(dn[1]), float32(dn[2])}
 					if !finite32(dn32[0]) || !finite32(dn32[1]) || !finite32(dn32[2]) {
 						return fmt.Errorf("BlendShape %q normal delta %d overflows float32", ms.name, k)
@@ -2312,10 +2363,9 @@ func (b *fbxGLBBuilder) convertModelMesh(m *fbxModel, g *fbxGeometry) error {
 			return fmt.Errorf("triangulated polygon count exceeds limit %d", maxFBXTriangles)
 		}
 
-		// Resolve polygon material index.
+		// Resolve polygon material index (-1 means unmapped / default material).
 		matSlot := -1
 		if len(modelMatGLTF) > 0 {
-			matSlot = 0
 			if g.material != nil && len(g.material.i32s) > 0 {
 				idx, err := fbxLayerLookupIdx(g.material, poly.ctrlPts[0], poly.polyVerts[0], polyIdx, len(g.material.i32s))
 				if err != nil {
@@ -2327,6 +2377,8 @@ func (b *fbxGLBBuilder) convertModelMesh(m *fbxModel, g *fbxGeometry) error {
 						matSlot = slot
 					}
 				}
+			} else {
+				matSlot = 0
 			}
 		}
 
@@ -2460,10 +2512,7 @@ func (b *fbxGLBBuilder) convertModelMesh(m *fbxModel, g *fbxGeometry) error {
 						return fmt.Errorf("LayerElementNormal: %w", err)
 					}
 					if idx >= 0 {
-						nv := [3]float64{g.normal.f64s[idx*3], g.normal.f64s[idx*3+1], g.normal.f64s[idx*3+2]}
-						if hasNormMat {
-							nv = mulMat3f64Vec(normMat, nv)
-						}
+						nv := mulMat3f64Vec(normMat, [3]float64{g.normal.f64s[idx*3], g.normal.f64s[idx*3+1], g.normal.f64s[idx*3+2]})
 						nrm = normVec3(nv)
 					} else {
 						nrm = flatNrm
@@ -2517,6 +2566,8 @@ func (b *fbxGLBBuilder) convertModelMesh(m *fbxModel, g *fbxGeometry) error {
 							clamp01(float32(g.color.f64s[idx*4+2])),
 							clamp01(float32(g.color.f64s[idx*4+3])),
 						}
+					} else {
+						col = [4]float32{1, 1, 1, 1}
 					}
 				}
 
@@ -2714,11 +2765,11 @@ func (b *fbxGLBBuilder) convertModelMesh(m *fbxModel, g *fbxGeometry) error {
 			weights[ti] = float32(ms.defaultWeight)
 			weights64[ti] = ms.defaultWeight
 			targetNames[ti] = ms.name
-			b.morphChannelMap[ms.channelID] = fbxMorphTargetRef{
+			b.morphChannelMap[ms.channelID] = append(b.morphChannelMap[ms.channelID], fbxMorphTargetRef{
 				nodeIdx:      m.gltfNode,
 				targetIdx:    ti,
 				totalTargets: len(morphShapes),
-			}
+			})
 		}
 		meshObj["weights"] = weights
 		meshObj["extras"] = map[string]any{"targetNames": targetNames}
@@ -2747,12 +2798,18 @@ func (b *fbxGLBBuilder) convertSkin(meshModel *fbxModel, sk *fbxSkin, numCtrlPts
 	perVert := make([][]infl, numCtrlPts)
 	var joints []jointEntry
 	jointNodeSet := map[int]bool{}
+	jointSlotByNode := map[int]uint16{}
+	seenClusters := map[int64]bool{}
 
 	for _, cid := range c.ooChildren[sk.id] {
+		if seenClusters[cid] {
+			continue
+		}
 		cl, ok := c.clusters[cid]
 		if !ok {
 			continue
 		}
+		seenClusters[cid] = true
 		var jointModel *fbxModel
 		for _, jid := range c.ooChildren[cl.id] {
 			if jm, ok := c.models[jid]; ok {
@@ -2763,33 +2820,38 @@ func (b *fbxGLBBuilder) convertSkin(meshModel *fbxModel, sk *fbxSkin, numCtrlPts
 		if jointModel == nil || jointModel.gltfNode < 0 {
 			continue
 		}
-		if len(joints) >= 65535 {
-			return -1, nil, errors.New("skin joint count exceeds uint16 limit")
-		}
 
-		// IBM in FBX space = TransformLink^-1 * Transform.
-		tMesh := meshModel.fbxWorld
-		if cl.hasTransform {
-			tMesh = cl.transform
-		}
-		tLink := jointModel.fbxWorld
-		if cl.hasTransLink {
-			tLink = cl.transformLink
-		}
-		invLink, ok := tLink.inverse()
-		if !ok {
-			return -1, nil, fmt.Errorf("cluster %q TransformLink matrix is singular", cl.name)
-		}
-		ibmFBX := invLink.mul(tMesh)
-		ibmGLTF64 := c.cs.conjugateMatrix(ibmFBX)
-		ibm32, err := ibmGLTF64.toMat4()
-		if err != nil {
-			return -1, nil, fmt.Errorf("cluster %q inverse bind matrix: %w", cl.name, err)
-		}
+		jointSlot, exists := jointSlotByNode[jointModel.gltfNode]
+		if !exists {
+			if len(joints) >= 65535 {
+				return -1, nil, errors.New("skin joint count exceeds uint16 limit")
+			}
 
-		jointSlot := uint16(len(joints))
-		joints = append(joints, jointEntry{nodeIdx: jointModel.gltfNode, ibm: ibm32})
-		jointNodeSet[jointModel.gltfNode] = true
+			// IBM in FBX space = TransformLink^-1 * Transform.
+			tMesh := meshModel.fbxWorld
+			if cl.hasTransform {
+				tMesh = cl.transform
+			}
+			tLink := jointModel.fbxWorld
+			if cl.hasTransLink {
+				tLink = cl.transformLink
+			}
+			invLink, ok := tLink.inverse()
+			if !ok {
+				return -1, nil, fmt.Errorf("cluster %q TransformLink matrix is singular", cl.name)
+			}
+			ibmFBX := invLink.mul(tMesh)
+			ibmGLTF64 := c.cs.conjugateMatrix(ibmFBX)
+			ibm32, err := ibmGLTF64.toMat4()
+			if err != nil {
+				return -1, nil, fmt.Errorf("cluster %q inverse bind matrix: %w", cl.name, err)
+			}
+
+			jointSlot = uint16(len(joints))
+			joints = append(joints, jointEntry{nodeIdx: jointModel.gltfNode, ibm: ibm32})
+			jointNodeSet[jointModel.gltfNode] = true
+			jointSlotByNode[jointModel.gltfNode] = jointSlot
+		}
 
 		for k, rawIdx := range cl.indexes {
 			cp := int(rawIdx)
@@ -2800,12 +2862,27 @@ func (b *fbxGLBBuilder) convertSkin(meshModel *fbxModel, sk *fbxSkin, numCtrlPts
 			if w <= 0 {
 				continue
 			}
-			perVert[cp] = append(perVert[cp], infl{joint: jointSlot, weight: w})
+			// Merge duplicate weights for the same joint slot on this control point.
+			merged := false
+			for j := range perVert[cp] {
+				if perVert[cp][j].joint == jointSlot {
+					perVert[cp][j].weight += w
+					merged = true
+					break
+				}
+			}
+			if !merged {
+				perVert[cp] = append(perVert[cp], infl{joint: jointSlot, weight: w})
+			}
 		}
 	}
 
 	if len(joints) == 0 {
 		return -1, nil, nil
+	}
+
+	if err := c.budget.chargeBytes(uint64(len(joints)) * 64); err != nil {
+		return -1, nil, err
 	}
 
 	skinVerts := make([]fbxSkinVert, numCtrlPts)
@@ -2931,15 +3008,24 @@ func sampleFBXCurve(cv *fbxAnimCurve, t, fallback float64) float64 {
 	return cv.values[i] + (cv.values[i+1]-cv.values[i])*s
 }
 
-func mergeFBXTimes(curves ...*fbxAnimCurve) []float64 {
-	var all []float64
+func mergeFBXTimes(budget *fbxBudget, curves ...*fbxAnimCurve) ([]float64, error) {
+	total := 0
+	for _, cv := range curves {
+		if cv != nil {
+			total += len(cv.times)
+		}
+	}
+	if total == 0 {
+		return nil, nil
+	}
+	if uint64(total)*8 > budget.limit {
+		return nil, fmt.Errorf("merged animation key count %d exceeds memory limit", total)
+	}
+	all := make([]float64, 0, total)
 	for _, cv := range curves {
 		if cv != nil {
 			all = append(all, cv.times...)
 		}
-	}
-	if len(all) == 0 {
-		return nil
 	}
 	slices.Sort(all)
 	out := all[:0]
@@ -2948,7 +3034,10 @@ func mergeFBXTimes(curves ...*fbxAnimCurve) []float64 {
 			out = append(out, t)
 		}
 	}
-	return out
+	if len(out) > maxFBXAnimKeys {
+		return nil, fmt.Errorf("merged animation key count %d exceeds limit %d", len(out), maxFBXAnimKeys)
+	}
+	return out, nil
 }
 
 func (b *fbxGLBBuilder) convertAnimations() error {
@@ -3064,7 +3153,7 @@ func (b *fbxGLBBuilder) convertAnimations() error {
 								ts.s = ac
 							}
 						}
-					} else if ref, isMorph := b.morphChannelMap[op.dst]; isMorph && op.prop == "DeformPercent" {
+					} else if refs, isMorph := b.morphChannelMap[op.dst]; isMorph && op.prop == "DeformPercent" {
 						cv := cDeform
 						if cv == nil {
 							// Some exporters connect a single curve via "d|X" or unnamed OP.
@@ -3079,14 +3168,16 @@ func (b *fbxGLBBuilder) convertAnimations() error {
 							continue
 						}
 						recordCurveMin(cv)
-						mt, exists := morphTracks[ref.nodeIdx]
-						if !exists {
-							mt = map[int]*fbxAnimCurve{}
-							morphTracks[ref.nodeIdx] = mt
-							morphNodeOrder = append(morphNodeOrder, ref.nodeIdx)
-						}
-						if mt[ref.targetIdx] == nil {
-							mt[ref.targetIdx] = cv
+						for _, ref := range refs {
+							mt, exists := morphTracks[ref.nodeIdx]
+							if !exists {
+								mt = map[int]*fbxAnimCurve{}
+								morphTracks[ref.nodeIdx] = mt
+								morphNodeOrder = append(morphNodeOrder, ref.nodeIdx)
+							}
+							if mt[ref.targetIdx] == nil {
+								mt[ref.targetIdx] = cv
+							}
 						}
 					}
 				}
@@ -3101,9 +3192,20 @@ func (b *fbxGLBBuilder) convertAnimations() error {
 		var channels []map[string]any
 		var samplers []map[string]any
 		addChannel := func(nodeIdx int, path TargetPath, interp Interpolation, rawTimes []float64, stride int, eval func(t float64) []float32, outType string) error {
+			if len(rawTimes) == 0 {
+				return nil
+			}
+			// Charge decoded channel budget BEFORE allocating sample and output slices.
+			bytesPerKey := uint64(4) + uint64(stride)*4
+			if uint64(len(rawTimes)) > c.budget.limit/bytesPerKey {
+				return fmt.Errorf("decoded FBX data exceeds %d byte limit", c.budget.limit)
+			}
+			if err := c.budget.chargeBytes(uint64(len(rawTimes)) * bytesPerKey); err != nil {
+				return err
+			}
 			// Deduplicate times that collapse to the same float32 timestamp so glTF's strict increasing time check always holds.
-			var f32Times []float32
-			var outVals []float32
+			f32Times := make([]float32, 0, len(rawTimes))
+			outVals := make([]float32, 0, len(rawTimes)*stride)
 			for _, t := range rawTimes {
 				tf := float32(t + timeShift)
 				if !finite32(tf) || tf < 0 {
@@ -3125,9 +3227,6 @@ func (b *fbxGLBBuilder) convertAnimations() error {
 			}
 			if len(f32Times) == 0 {
 				return nil
-			}
-			if err := c.budget.chargeBytes(uint64(len(f32Times))*4 + uint64(len(outVals))*4); err != nil {
-				return err
 			}
 
 			tBytes := make([]byte, 0, len(f32Times)*4)
@@ -3169,12 +3268,15 @@ func (b *fbxGLBBuilder) convertAnimations() error {
 			ts := modelTracks[mid]
 			if !m.hasPivots {
 				if ts.t != nil {
-					times := mergeFBXTimes(ts.t.x, ts.t.y, ts.t.z)
+					times, err := mergeFBXTimes(c.budget, ts.t.x, ts.t.y, ts.t.z)
+					if err != nil {
+						return err
+					}
 					interp := InterpolationLinear
 					if ts.t.isConstant() {
 						interp = InterpolationStep
 					}
-					err := addChannel(m.gltfNode, PathTranslation, interp, times, 3, func(t float64) []float32 {
+					err = addChannel(m.gltfNode, PathTranslation, interp, times, 3, func(t float64) []float32 {
 						v := [3]float64{
 							sampleFBXCurve(ts.t.x, t, ts.t.def[0]),
 							sampleFBXCurve(ts.t.y, t, ts.t.def[1]),
@@ -3188,14 +3290,17 @@ func (b *fbxGLBBuilder) convertAnimations() error {
 					}
 				}
 				if ts.r != nil {
-					times := mergeFBXTimes(ts.r.x, ts.r.y, ts.r.z)
+					times, err := mergeFBXTimes(c.budget, ts.r.x, ts.r.y, ts.r.z)
+					if err != nil {
+						return err
+					}
 					interp := InterpolationLinear
 					if ts.r.isConstant() {
 						interp = InterpolationStep
 					}
 					var prevQ quatf64
 					hasPrev := false
-					err := addChannel(m.gltfNode, PathRotation, interp, times, 4, func(t float64) []float32 {
+					err = addChannel(m.gltfNode, PathRotation, interp, times, 4, func(t float64) []float32 {
 						deg := [3]float64{
 							sampleFBXCurve(ts.r.x, t, ts.r.def[0]),
 							sampleFBXCurve(ts.r.y, t, ts.r.def[1]),
@@ -3213,12 +3318,15 @@ func (b *fbxGLBBuilder) convertAnimations() error {
 					}
 				}
 				if ts.s != nil {
-					times := mergeFBXTimes(ts.s.x, ts.s.y, ts.s.z)
+					times, err := mergeFBXTimes(c.budget, ts.s.x, ts.s.y, ts.s.z)
+					if err != nil {
+						return err
+					}
 					interp := InterpolationLinear
 					if ts.s.isConstant() {
 						interp = InterpolationStep
 					}
-					err := addChannel(m.gltfNode, PathScale, interp, times, 3, func(t float64) []float32 {
+					err = addChannel(m.gltfNode, PathScale, interp, times, 3, func(t float64) []float32 {
 						v := [3]float64{
 							sampleFBXCurve(ts.s.x, t, ts.s.def[0]),
 							sampleFBXCurve(ts.s.y, t, ts.s.def[1]),
@@ -3232,22 +3340,30 @@ func (b *fbxGLBBuilder) convertAnimations() error {
 					}
 				}
 			} else {
-				// Pivoted node: evaluate full local matrix at union of TRS times and decompose cleanly.
+				// Pivoted node: extract exact float64 TRS directly (handles zero/negative scale without
+				// Mat4.Decompose artifacts and preserves STEP interpolation when active curves are constant).
 				var allCurves []*fbxAnimCurve
+				allActiveConst := true
 				for _, ac := range []*fbxAxisCurves{ts.t, ts.r, ts.s} {
 					if ac != nil {
 						allCurves = append(allCurves, ac.x, ac.y, ac.z)
+						if !ac.isConstant() {
+							allActiveConst = false
+						}
 					}
 				}
-				times := mergeFBXTimes(allCurves...)
+				times, err := mergeFBXTimes(c.budget, allCurves...)
+				if err != nil {
+					return err
+				}
 				if len(times) == 0 {
 					continue
 				}
-				posSamples := make([][3]float32, len(times))
-				rotSamples := make([][4]float32, len(times))
-				sclSamples := make([][3]float32, len(times))
-				var prevQ quatf64
-				for ki, t := range times {
+				posInterp := InterpolationLinear
+				if allActiveConst {
+					posInterp = InterpolationStep
+				}
+				err = addChannel(m.gltfNode, PathTranslation, posInterp, times, 3, func(t float64) []float32 {
 					tv := m.lclT
 					if ts.t != nil {
 						tv = [3]float64{
@@ -3272,44 +3388,61 @@ func (b *fbxGLBBuilder) convertAnimations() error {
 							sampleFBXCurve(ts.s.z, t, ts.s.def[2]),
 						}
 					}
-					lm := c.cs.conjugateMatrix(composeFBXLocalMatrix(tv, m.rotOff, m.rotPivot, m.preRot, rv, m.postRot, m.scaleOff, m.scalePivot, sv, m.rotOrder))
-					m32, err := lm.toMat4()
+					pos, _, _ := extractFBXLocalTRS(c.cs, tv, m.rotOff, m.rotPivot, m.preRot, rv, m.postRot, m.scaleOff, m.scalePivot, sv, m.rotOrder)
+					return []float32{float32(pos[0]), float32(pos[1]), float32(pos[2])}
+				}, "VEC3")
+				if err != nil {
+					return err
+				}
+				if ts.r != nil {
+					rTimes, err := mergeFBXTimes(c.budget, ts.r.x, ts.r.y, ts.r.z)
 					if err != nil {
 						return err
 					}
-					pos, rot, scale, _ := m32.Decompose()
-					q := quatf64{float64(rot.X), float64(rot.Y), float64(rot.Z), float64(rot.W)}.norm()
-					if ki > 0 && (prevQ.x*q.x+prevQ.y*q.y+prevQ.z*q.z+prevQ.w*q.w) < 0 {
-						q = quatf64{-q.x, -q.y, -q.z, -q.w}
+					rInterp := InterpolationLinear
+					if ts.r.isConstant() {
+						rInterp = InterpolationStep
 					}
-					prevQ = q
-					posSamples[ki] = [3]float32{pos.X, pos.Y, pos.Z}
-					rotSamples[ki] = [4]float32{float32(q.x), float32(q.y), float32(q.z), float32(q.w)}
-					sclSamples[ki] = [3]float32{scale.X, scale.Y, scale.Z}
+					var prevQ quatf64
+					hasPrev := false
+					err = addChannel(m.gltfNode, PathRotation, rInterp, rTimes, 4, func(t float64) []float32 {
+						rv := [3]float64{
+							sampleFBXCurve(ts.r.x, t, ts.r.def[0]),
+							sampleFBXCurve(ts.r.y, t, ts.r.def[1]),
+							sampleFBXCurve(ts.r.z, t, ts.r.def[2]),
+						}
+						q := c.cs.transformQuat(composeFBXRotation(m.preRot, rv, m.postRot, m.rotOrder))
+						if hasPrev && (prevQ.x*q.x+prevQ.y*q.y+prevQ.z*q.z+prevQ.w*q.w) < 0 {
+							q = quatf64{-q.x, -q.y, -q.z, -q.w}
+						}
+						prevQ, hasPrev = q, true
+						return []float32{float32(q.x), float32(q.y), float32(q.z), float32(q.w)}
+					}, "VEC4")
+					if err != nil {
+						return err
+					}
 				}
-				timeIdx := 0
-				if err := addChannel(m.gltfNode, PathTranslation, InterpolationLinear, times, 3, func(float64) []float32 {
-					p := posSamples[timeIdx]
-					timeIdx++
-					return p[:]
-				}, "VEC3"); err != nil {
-					return err
-				}
-				timeIdx = 0
-				if err := addChannel(m.gltfNode, PathRotation, InterpolationLinear, times, 4, func(float64) []float32 {
-					r := rotSamples[timeIdx]
-					timeIdx++
-					return r[:]
-				}, "VEC4"); err != nil {
-					return err
-				}
-				timeIdx = 0
-				if err := addChannel(m.gltfNode, PathScale, InterpolationLinear, times, 3, func(float64) []float32 {
-					s := sclSamples[timeIdx]
-					timeIdx++
-					return s[:]
-				}, "VEC3"); err != nil {
-					return err
+				if ts.s != nil {
+					sTimes, err := mergeFBXTimes(c.budget, ts.s.x, ts.s.y, ts.s.z)
+					if err != nil {
+						return err
+					}
+					sInterp := InterpolationLinear
+					if ts.s.isConstant() {
+						sInterp = InterpolationStep
+					}
+					err = addChannel(m.gltfNode, PathScale, sInterp, sTimes, 3, func(t float64) []float32 {
+						sv := [3]float64{
+							sampleFBXCurve(ts.s.x, t, ts.s.def[0]),
+							sampleFBXCurve(ts.s.y, t, ts.s.def[1]),
+							sampleFBXCurve(ts.s.z, t, ts.s.def[2]),
+						}
+						s := c.cs.transformScale(sv)
+						return []float32{float32(s[0]), float32(s[1]), float32(s[2])}
+					}, "VEC3")
+					if err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -3332,7 +3465,10 @@ func (b *fbxGLBBuilder) convertAnimations() error {
 					}
 				}
 			}
-			times := mergeFBXTimes(curves...)
+			times, err := mergeFBXTimes(c.budget, curves...)
+			if err != nil {
+				return err
+			}
 			if len(times) == 0 {
 				continue
 			}
@@ -3340,7 +3476,7 @@ func (b *fbxGLBBuilder) convertAnimations() error {
 			if allConst {
 				interp = InterpolationStep
 			}
-			err := addChannel(nodeIdx, PathWeights, interp, times, numTargets, func(t float64) []float32 {
+			err = addChannel(nodeIdx, PathWeights, interp, times, numTargets, func(t float64) []float32 {
 				w := make([]float32, numTargets)
 				for k := range numTargets {
 					if cv := mt[k]; cv != nil {
