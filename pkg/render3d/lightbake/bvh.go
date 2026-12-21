@@ -486,16 +486,45 @@ func (b *BVH) intersect(ray Ray, tMin, tMax float32, shadowView bool) (Hit, bool
 	return b.leafTris[bestTri].surfaceHit(ray, bestT, bestU, bestV), true
 }
 
+// intersectTriangleDoubleSided intersects ray with t regardless of t.doubleSided and returns
+// the Möller-Trumbore determinant det (det > 0 is a front-face hit, det < 0 is a back-face hit).
+func intersectTriangleDoubleSided(t *bvhTriangle, ray Ray, tMin, tMax float32) (dist, u, v, det float32, hit bool) {
+	pvec := ray.Dir.Cross(t.e2)
+	det = t.e1.Dot(pvec)
+	if !isFinite32(det) || !(det >= 1e-8 || det <= -1e-8) {
+		return 0, 0, 0, 0, false
+	}
+	invDet := 1 / det
+	tvec := ray.Origin.Sub(t.v0)
+	u = tvec.Dot(pvec) * invDet
+	if !(u >= 0 && u <= 1) {
+		return 0, 0, 0, 0, false
+	}
+	qvec := tvec.Cross(t.e1)
+	v = ray.Dir.Dot(qvec) * invDet
+	if !(v >= 0 && u+v <= 1) {
+		return 0, 0, 0, 0, false
+	}
+	dist = t.e2.Dot(qvec) * invDet
+	if !(dist >= tMin && dist <= tMax) || !isFinite32(dist) {
+		return 0, 0, 0, 0, false
+	}
+	return dist, u, v, det, true
+}
+
 // intersectMat finds the closest non-effect, non-shadowOnly triangle belonging to matIdx
-// within [tMin, tMax], optionally skipping triangle origIdx == skipTriOrigIdx (pass -1 to skip none).
-// Used by volumetric random-walk subsurface scattering so internal walks stay within their own mesh.
-func (b *BVH) intersectMat(ray Ray, tMin, tMax float32, matIdx, skipTriOrigIdx int) (Hit, bool) {
+// within [tMin, tMax], testing both faces regardless of tri.doubleSided, optionally skipping
+// triangle origIdx == skipTriOrigIdx (pass -1 to skip none) and front-face hits within
+// frontSkipEps. The returned Hit always carries the triangle's true outward Normal and
+// FaceNormal (never flipped by surfaceHit), and backFace reports whether the ray hit from
+// the inside (det < 0, ray.Dir . faceNormal > 0).
+func (b *BVH) intersectMat(ray Ray, tMin, tMax float32, matIdx, skipTriOrigIdx int, frontSkipEps float32) (hit Hit, backFace, ok bool) {
 	if b == nil || len(b.nodes) == 0 {
-		return Hit{}, false
+		return Hit{}, false, false
 	}
 	invDir := invRayDir(ray.Dir)
-	if _, ok := intersectAABB(b.nodes[0].bounds, ray.Origin, invDir, tMin, tMax); !ok {
-		return Hit{}, false
+	if _, hitBox := intersectAABB(b.nodes[0].bounds, ray.Origin, invDir, tMin, tMax); !hitBox {
+		return Hit{}, false, false
 	}
 	var stack [64]int
 	sp := 1
@@ -503,6 +532,7 @@ func (b *BVH) intersectMat(ray Ray, tMin, tMax float32, matIdx, skipTriOrigIdx i
 	bestT := tMax
 	bestTri := -1
 	var bestU, bestV float32
+	bestBack := false
 
 	for sp > 0 {
 		sp--
@@ -514,7 +544,10 @@ func (b *BVH) intersectMat(ray Ray, tMin, tMax float32, matIdx, skipTriOrigIdx i
 				if lt.matIdx != matIdx || lt.origIdx == skipTriOrigIdx || lt.effect || lt.shadowOnly {
 					continue
 				}
-				if d, u, v, ok := intersectTriangle(lt, ray, tMin, bestT); ok {
+				if d, u, v, det, hitTri := intersectTriangleDoubleSided(lt, ray, tMin, bestT); hitTri {
+					if det > 0 && d <= frontSkipEps {
+						continue
+					}
 					if lt.alphaTested && b.alpha != nil && b.alpha.passes(lt, ray, u, v) {
 						continue
 					}
@@ -522,6 +555,7 @@ func (b *BVH) intersectMat(ray Ray, tMin, tMax float32, matIdx, skipTriOrigIdx i
 					bestTri = int(i)
 					bestU = u
 					bestV = v
+					bestBack = det < 0
 				}
 			}
 			continue
@@ -551,9 +585,31 @@ func (b *BVH) intersectMat(ray Ray, tMin, tMax float32, matIdx, skipTriOrigIdx i
 		}
 	}
 	if bestTri < 0 {
-		return Hit{}, false
+		return Hit{}, false, false
 	}
-	return b.leafTris[bestTri].surfaceHit(ray, bestT, bestU, bestV), true
+	lt := &b.leafTris[bestTri]
+	w := 1 - bestU - bestV
+	n := lt.n0.Scale(w).Add(lt.n1.Scale(bestU)).Add(lt.n2.Scale(bestV))
+	if nl := n.Len(); nl > 1e-8 {
+		n = n.Scale(1 / nl)
+	} else {
+		n = lt.faceNormal
+	}
+	uv0 := math3d.Vec2{
+		X: lt.uv0.X*w + lt.uv1.X*bestU + lt.uv2.X*bestV,
+		Y: lt.uv0.Y*w + lt.uv1.Y*bestU + lt.uv2.Y*bestV,
+	}
+	return Hit{
+		T:          bestT,
+		TriIdx:     lt.origIdx,
+		U:          bestU,
+		V:          bestV,
+		Pos:        ray.Origin.Add(ray.Dir.Scale(bestT)),
+		Normal:     n,
+		FaceNormal: lt.faceNormal,
+		UV0:        uv0,
+		MatIdx:     lt.matIdx,
+	}, bestBack, true
 }
 
 func (t *bvhTriangle) surfaceHit(ray Ray, bestT, bestU, bestV float32) Hit {
