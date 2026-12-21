@@ -44,13 +44,16 @@ type LineOfSightContext func(q LOSQuery) bool
 type PhysicsLOSOptions struct {
 	// Layers selects which physics3d layers block sight; zero selects physics3d.LayerAll.
 	Layers physics3d.LayerMask
-	// SampleOffsets are optional world-space offsets probed relative to the target point.
-	// If any probe has a clear line of sight, the check returns true. When empty, only the
-	// target point itself is probed.
+	// SampleOffsets are optional world-space offsets probed relative to the target point inside
+	// the LOS callback itself. Unlike Target.SampleOffsets / System.SampleOffsets, these offsets
+	// do not expand FOV, range, or spatial-grid candidate checks, and they stack with
+	// Target.SampleOffsets / System.SampleOffsets if both are configured. If any probe has a clear
+	// line of sight, the check returns true. When empty, only the target point itself is probed.
 	SampleOffsets []math3d.Vec3
 	// ExcludeBodies lists physics3d body IDs ignored by every raycast; zero entries are ignored.
 	ExcludeBodies []int
-	// IgnoreTriggers ignores hits on bodies with Body.IsTrigger == true.
+	// IgnoreTriggers ignores hits on trigger bodies (Body.IsTrigger == true) and trigger children
+	// of compound shapes (CompoundChild.Trigger == true).
 	IgnoreTriggers bool
 }
 
@@ -74,22 +77,27 @@ type SoundOcclusionConfig struct {
 	HitTransmission func(hit physics3d.RaycastHit) float32
 	// ExcludeBodies lists physics3d body IDs ignored by acoustic occlusion raycasts; zero entries are ignored.
 	ExcludeBodies []int
-	// IgnoreTriggers ignores hits on bodies with Body.IsTrigger == true.
+	// IgnoreTriggers ignores hits on trigger bodies (Body.IsTrigger == true) and trigger children
+	// of compound shapes (CompoundChild.Trigger == true).
 	IgnoreTriggers bool
 }
 
 // PhysicsLineOfSight returns a LineOfSight that is blocked by the first hit of w.RaycastFirstLayer with layers; zero selects every layer.
-// If w is nil, it returns a LineOfSight that always reports clear sight.
+// If w is nil, it returns a LineOfSight that always reports clear sight for finite endpoints.
+// Non-finite endpoints return false.
 //
 // A ray starting inside a body hits it, and a ray to a target hits the target's own body, so either keep agents' and targets' bodies off the layers that block sight or use PhysicsLineOfSightContext / PhysicsLineOfSightWithOptions to exclude observer and target bodies.
 func PhysicsLineOfSight(w *physics3d.World, layers physics3d.LayerMask) LineOfSight {
 	if w == nil {
-		return func(_, _ math3d.Vec3) bool { return true }
+		return func(from, to math3d.Vec3) bool { return isFiniteVec3(from) && isFiniteVec3(to) }
 	}
 	if layers == 0 {
 		layers = physics3d.LayerAll
 	}
 	return func(from, to math3d.Vec3) bool {
+		if !isFiniteVec3(from) || !isFiniteVec3(to) {
+			return false
+		}
 		_, hit := w.RaycastFirstLayer(physics3d.Vec3{X: from.X, Y: from.Y, Z: from.Z}, physics3d.Vec3{X: to.X, Y: to.Y, Z: to.Z}, layers)
 		return !hit
 	}
@@ -97,10 +105,11 @@ func PhysicsLineOfSight(w *physics3d.World, layers physics3d.LayerMask) LineOfSi
 
 // PhysicsLineOfSightWithOptions returns a LineOfSight backed by w.RaycastFirstLayerFilter using opts.
 // If opts.SampleOffsets is non-empty, it tests from -> to + offset for each offset in order and
-// returns true on the first unobstructed ray. If w is nil, every probe reports clear sight.
+// returns true on the first unobstructed ray. If w is nil, every finite probe reports clear sight;
+// non-finite endpoints return false.
 func PhysicsLineOfSightWithOptions(w *physics3d.World, opts PhysicsLOSOptions) LineOfSight {
 	if w == nil {
-		return func(_, _ math3d.Vec3) bool { return true }
+		return func(from, to math3d.Vec3) bool { return isFiniteVec3(from) && isFiniteVec3(to) }
 	}
 	layers := opts.Layers
 	if layers == 0 {
@@ -111,6 +120,9 @@ func PhysicsLineOfSightWithOptions(w *physics3d.World, opts PhysicsLOSOptions) L
 	ignoreTriggers := opts.IgnoreTriggers
 	accept := makeBodyAccept(excluded, ignoreTriggers, 0, 0)
 	return func(from, to math3d.Vec3) bool {
+		if !isFiniteVec3(from) || !isFiniteVec3(to) {
+			return false
+		}
 		pFrom := physics3d.Vec3{X: from.X, Y: from.Y, Z: from.Z}
 		if len(offsets) == 0 {
 			_, hit := w.RaycastFirstLayerFilter(pFrom, physics3d.Vec3{X: to.X, Y: to.Y, Z: to.Z}, layers, accept)
@@ -133,10 +145,11 @@ func PhysicsLineOfSightWithOptions(w *physics3d.World, opts PhysicsLOSOptions) L
 // PhysicsLineOfSightContext returns a LineOfSightContext backed by w.RaycastFirstLayerFilter that
 // automatically excludes each query's ObserverBodyID and TargetBodyID (when non-zero) in addition
 // to opts.ExcludeBodies and opts.IgnoreTriggers. If opts.SampleOffsets is non-empty, each probe
-// tests q.To + offset and returns true on the first unobstructed ray. If w is nil, every probe reports clear sight.
+// tests q.To + offset and returns true on the first unobstructed ray. If w is nil, every finite probe
+// reports clear sight; non-finite endpoints return false.
 func PhysicsLineOfSightContext(w *physics3d.World, opts PhysicsLOSOptions) LineOfSightContext {
 	if w == nil {
-		return func(_ LOSQuery) bool { return true }
+		return func(q LOSQuery) bool { return isFiniteVec3(q.From) && isFiniteVec3(q.To) }
 	}
 	layers := opts.Layers
 	if layers == 0 {
@@ -146,6 +159,9 @@ func PhysicsLineOfSightContext(w *physics3d.World, opts PhysicsLOSOptions) LineO
 	excluded := nonZeroInts(opts.ExcludeBodies)
 	ignoreTriggers := opts.IgnoreTriggers
 	return func(q LOSQuery) bool {
+		if !isFiniteVec3(q.From) || !isFiniteVec3(q.To) {
+			return false
+		}
 		pFrom := physics3d.Vec3{X: q.From.X, Y: q.From.Y, Z: q.From.Z}
 		accept := makeBodyAccept(excluded, ignoreTriggers, q.ObserverBodyID, q.TargetBodyID)
 		if len(offsets) == 0 {
@@ -166,9 +182,13 @@ func PhysicsLineOfSightContext(w *physics3d.World, opts PhysicsLOSOptions) LineO
 	}
 }
 
-// PhysicsSoundOcclusion returns a SoundOcclusion that casts a ray through w on layers (zero selects
-// physics3d.LayerAll), ignores trigger bodies, and multiplies transmission by perHitTransmission
-// (clamped to [0, 1]) for each hit along the segment. If w is nil, it always returns 1.
+// PhysicsSoundOcclusion returns a SoundOcclusion that casts a ray through w.RaycastLayer on layers
+// (zero selects physics3d.LayerAll), ignores trigger bodies and trigger compound children, and
+// multiplies transmission by perHitTransmission (clamped to [0, 1]) for each hit along the segment.
+// RaycastLayer reports at most one closest hit per non-compound body or static collider (and one per
+// matching compound child). When layers is zero (LayerAll), rays can also hit listener or source bodies
+// unless kept off the queried layers or excluded via PhysicsSoundOcclusionWithConfig.ExcludeBodies.
+// If w is nil, it returns 1 for finite endpoints; non-finite endpoints return 0.
 func PhysicsSoundOcclusion(w *physics3d.World, layers physics3d.LayerMask, perHitTransmission float32) SoundOcclusion {
 	return PhysicsSoundOcclusionWithConfig(w, SoundOcclusionConfig{
 		Layers:             layers,
@@ -177,11 +197,19 @@ func PhysicsSoundOcclusion(w *physics3d.World, layers physics3d.LayerMask, perHi
 	})
 }
 
-// PhysicsSoundOcclusionWithConfig returns a SoundOcclusion configured by cfg.
-// If w is nil, it always returns 1.
+// PhysicsSoundOcclusionWithConfig returns a SoundOcclusion configured by cfg using w.RaycastLayer
+// (which reports at most one closest hit per non-compound body or static collider and one per matching
+// compound child). When cfg.Layers is zero (LayerAll), listener or source bodies on matching layers
+// also attenuate unless excluded via cfg.ExcludeBodies or separated onto non-occluding layers.
+// If w is nil, it returns 1 for finite endpoints; non-finite endpoints return 0.
 func PhysicsSoundOcclusionWithConfig(w *physics3d.World, cfg SoundOcclusionConfig) SoundOcclusion {
 	if w == nil {
-		return func(_, _ math3d.Vec3) float32 { return 1 }
+		return func(from, to math3d.Vec3) float32 {
+			if !isFiniteVec3(from) || !isFiniteVec3(to) {
+				return 0
+			}
+			return 1
+		}
 	}
 	layers := cfg.Layers
 	if layers == 0 {
@@ -192,6 +220,9 @@ func PhysicsSoundOcclusionWithConfig(w *physics3d.World, cfg SoundOcclusionConfi
 	excluded := nonZeroInts(cfg.ExcludeBodies)
 	ignoreTriggers := cfg.IgnoreTriggers
 	return func(from, to math3d.Vec3) float32 {
+		if !isFiniteVec3(from) || !isFiniteVec3(to) {
+			return 0
+		}
 		hits := w.RaycastLayer(physics3d.Vec3{X: from.X, Y: from.Y, Z: from.Z}, physics3d.Vec3{X: to.X, Y: to.Y, Z: to.Z}, layers)
 		if len(hits) == 0 {
 			return 1
@@ -199,7 +230,7 @@ func PhysicsSoundOcclusionWithConfig(w *physics3d.World, cfg SoundOcclusionConfi
 		trans := float64(1)
 		for _, h := range hits {
 			if h.Body != nil {
-				if ignoreTriggers && h.Body.IsTrigger {
+				if ignoreTriggers && isTriggerHit(h) {
 					continue
 				}
 				if slices.Contains(excluded, h.Body.ID) {
@@ -245,6 +276,18 @@ func nonZeroInts(src []int) []int {
 	return out
 }
 
+func isTriggerHit(h physics3d.RaycastHit) bool {
+	if h.Body == nil {
+		return false
+	}
+	if h.Body.IsTrigger {
+		return true
+	}
+	return h.Body.Shape.Kind == physics3d.ShapeCompound &&
+		h.ChildIndex >= 0 && h.ChildIndex < len(h.Body.Shape.Children) &&
+		h.Body.Shape.Children[h.ChildIndex].Trigger
+}
+
 func makeBodyAccept(excluded []int, ignoreTriggers bool, obsBodyID, tgtBodyID int) func(physics3d.RaycastHit) bool {
 	if len(excluded) == 0 && !ignoreTriggers && obsBodyID == 0 && tgtBodyID == 0 {
 		return nil
@@ -253,7 +296,7 @@ func makeBodyAccept(excluded []int, ignoreTriggers bool, obsBodyID, tgtBodyID in
 		if h.Body == nil {
 			return true
 		}
-		if ignoreTriggers && h.Body.IsTrigger {
+		if ignoreTriggers && isTriggerHit(h) {
 			return false
 		}
 		id := h.Body.ID
@@ -341,11 +384,11 @@ type Memory struct {
 	Sense ai.Sense
 	// Pos is the last known position.
 	Pos math3d.Vec3
-	// Vel is the last known velocity: the target's velocity when seen, zero when heard.
+	// Vel is the last known velocity: the target's velocity when seen (or preserved when shared), and zero when refreshed by hearing, damage, or touch.
 	Vel math3d.Vec3
 	// Age is the time since the stimulus was last sensed; zero while it is in sight.
 	Age time.Duration
-	// Strength is 1 when seen, and hearing raises it to at least 1 - distance/reach (1 for an infinite reach); it falls linearly to 0 over ForgetAfter.
+	// Strength is 1 when seen or touched, scaled by ReferenceAmount when damaged, raised to at least 1 - distance/reach when heard (1 for an infinite reach), and scaled by StrengthScale when shared; it falls linearly to 0 over ForgetAfter.
 	Strength float32
 	// Visible reports whether the stimulus is in sight now.
 	Visible bool
@@ -515,11 +558,11 @@ type System struct {
 	SampleOffsets []math3d.Vec3
 	// Attitude decides how agents regard targets and noises; nil means ai.DefaultAttitude.
 	Attitude ai.AttitudeFunc
-	// Budget caps the LineOfSight calls of one step; zero or less checks every pair in view, and a nil LineOfSight makes no calls, so the budget does not apply and every pair in view is seen at once. When the cap is reached, the remaining pairs are checked first on the next step, round-robin, and keep their previous result until then.
+	// Budget caps the candidate line-of-sight checks of one step (one budget unit per agent-target pair, even when SampleOffsets probes multiple points); zero or less checks every pair in view, and when both LineOfSight and LineOfSightContext are nil no checks are made so every pair in view is seen at once. When the cap is reached, the remaining pairs are checked first on the next step, round-robin, and keep their previous result until then.
 	Budget int
 
-	agents    []*Perception
-	eng       sense.Engine
+	agents     []*Perception
+	eng        sense.Engine
 	offScratch []sense.Vec
 }
 

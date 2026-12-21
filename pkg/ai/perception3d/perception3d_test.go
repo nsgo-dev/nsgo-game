@@ -261,16 +261,16 @@ func TestSeparateVerticalFOV(t *testing.T) {
 
 	deg := func(d float64) float64 { return d * math.Pi / 180 }
 	targets := []perception3d.Target{
-		{ID: 10, Team: teamIntrude, Pos: math3d.Vec3{Z: -10}},                                                               // straight ahead
-		{ID: 11, Team: teamIntrude, Pos: math3d.Vec3{X: float32(10 * math.Sin(deg(50))), Z: float32(-10 * math.Cos(deg(50)))}}, // 50° yaw, 0° pitch -> in
-		{ID: 12, Team: teamIntrude, Pos: math3d.Vec3{X: float32(10 * math.Sin(deg(70))), Z: float32(-10 * math.Cos(deg(70)))}}, // 70° yaw, 0° pitch -> out
-		{ID: 13, Team: teamIntrude, Pos: math3d.Vec3{Y: float32(10 * math.Sin(deg(25))), Z: float32(-10 * math.Cos(deg(25)))}}, // 0° yaw, +25° pitch -> in
+		{ID: 10, Team: teamIntrude, Pos: math3d.Vec3{Z: -10}},                                                                   // straight ahead
+		{ID: 11, Team: teamIntrude, Pos: math3d.Vec3{X: float32(10 * math.Sin(deg(50))), Z: float32(-10 * math.Cos(deg(50)))}},  // 50° yaw, 0° pitch -> in
+		{ID: 12, Team: teamIntrude, Pos: math3d.Vec3{X: float32(10 * math.Sin(deg(70))), Z: float32(-10 * math.Cos(deg(70)))}},  // 70° yaw, 0° pitch -> out
+		{ID: 13, Team: teamIntrude, Pos: math3d.Vec3{Y: float32(10 * math.Sin(deg(25))), Z: float32(-10 * math.Cos(deg(25)))}},  // 0° yaw, +25° pitch -> in
 		{ID: 14, Team: teamIntrude, Pos: math3d.Vec3{Y: float32(-10 * math.Sin(deg(25))), Z: float32(-10 * math.Cos(deg(25)))}}, // 0° yaw, -25° pitch -> in
-		{ID: 15, Team: teamIntrude, Pos: math3d.Vec3{Y: 10, Z: -10}},                                                       // 0° yaw, +45° pitch -> out (would be in symmetric 60° cone!)
-		{ID: 16, Team: teamIntrude, Pos: math3d.Vec3{Y: -10, Z: -10}},                                                      // 0° yaw, -45° pitch -> out
-		{ID: 17, Team: teamIntrude, Pos: math3d.Vec3{Y: 10}},                                                               // directly overhead -> out
-		{ID: 18, Team: teamIntrude, Pos: math3d.Vec3{Y: -10}},                                                              // directly below -> out
-		{ID: 19, Team: teamIntrude, Pos: math3d.Vec3{Z: 10}},                                                               // directly behind -> out
+		{ID: 15, Team: teamIntrude, Pos: math3d.Vec3{Y: 10, Z: -10}},                                                            // 0° yaw, +45° pitch -> out (would be in symmetric 60° cone!)
+		{ID: 16, Team: teamIntrude, Pos: math3d.Vec3{Y: -10, Z: -10}},                                                           // 0° yaw, -45° pitch -> out
+		{ID: 17, Team: teamIntrude, Pos: math3d.Vec3{Y: 10}},                                                                    // directly overhead -> out
+		{ID: 18, Team: teamIntrude, Pos: math3d.Vec3{Y: -10}},                                                                   // directly below -> out
+		{ID: 19, Team: teamIntrude, Pos: math3d.Vec3{Z: 10}},                                                                    // directly behind -> out
 	}
 	sys.Step(step, targets)
 	var seen []ai.StimulusID
@@ -301,8 +301,8 @@ func TestSeparateVerticalFOV(t *testing.T) {
 	g.Sight.HalfAngle = float32(2 * math.Pi / 3)
 	g.Sight.VerticalHalfAngle = float32(math.Pi / 6)
 	wideTargets := []perception3d.Target{
-		{ID: 20, Team: teamIntrude, Pos: math3d.Vec3{X: float32(10 * math.Sin(deg(105))), Z: float32(-10 * math.Cos(deg(105)))}}, // 105° yaw, 0° pitch -> in
-		{ID: 21, Team: teamIntrude, Pos: math3d.Vec3{X: float32(10 * math.Sin(deg(150))), Z: float32(-10 * math.Cos(deg(150)))}}, // 150° yaw -> out
+		{ID: 20, Team: teamIntrude, Pos: math3d.Vec3{X: float32(10 * math.Sin(deg(105))), Z: float32(-10 * math.Cos(deg(105)))}},        // 105° yaw, 0° pitch -> in
+		{ID: 21, Team: teamIntrude, Pos: math3d.Vec3{X: float32(10 * math.Sin(deg(150))), Z: float32(-10 * math.Cos(deg(150)))}},        // 150° yaw -> out
 		{ID: 22, Team: teamIntrude, Pos: math3d.Vec3{X: float32(10 * math.Sin(deg(105))), Y: 10, Z: float32(-10 * math.Cos(deg(105)))}}, // 105° yaw, 45° pitch -> out
 	}
 	sys.Step(step, wideTargets)
@@ -410,8 +410,8 @@ func TestAcousticOcclusionAndAttenuation(t *testing.T) {
 		{float32(math.NaN()), false, 0},
 		{-0.5, false, 0},
 		{0, false, 0},
-		{2.5, true, 0.5},                    // clamped to 1.0 -> dist=10 / reach=20 => 0.5
-		{float32(math.Inf(1)), true, 0.5},   // clamped to 1.0
+		{2.5, true, 0.5},                  // clamped to 1.0 -> dist=10 / reach=20 => 0.5
+		{float32(math.Inf(1)), true, 0.5}, // clamped to 1.0
 		{float32(math.Inf(-1)), false, 0},
 	}
 	for i, tc := range cases {
@@ -741,13 +741,38 @@ func TestShareStimuliImmediateDelayedAndSquad(t *testing.T) {
 		t.Fatal("ShareStimuli must not share with hostile agents")
 	}
 
-	// Repeated ShareStimuli after target leaves must not refresh stale memories forever.
-	for range 65 {
+	// Repeated ShareStimuli after target leaves must not refresh stale memories, inflate base, or spam EventUpdated.
+	// On i == 0, gB forwards 1 hop to gC (dist 10); for every subsequent step (i >= 1), delivered must be 0 across all agents.
+	prevStrB := mB.Strength
+	for i := range 65 {
 		sys.Step(step, nil)
-		sys.ShareStimuli(ai.ShareConfig{Radius: 12, StrengthScale: 0.8})
+		gotDelivered := sys.ShareStimuli(ai.ShareConfig{Radius: 12, StrengthScale: 0.8})
+		if i == 0 {
+			if gotDelivered != 1 {
+				t.Fatalf("step 0: expected 1 hop gB->gC, got delivered=%d", gotDelivered)
+			}
+			if _, ok := gC.Memory(50); !ok {
+				t.Fatal("step 0: gC did not receive 2nd-hop share from gB")
+			}
+		} else if gotDelivered != 0 {
+			t.Fatalf("step %d: repeated ShareStimuli delivered %d, want 0", i, gotDelivered)
+		}
+		for _, p := range []*perception3d.Perception{gA, gB, gC} {
+			for _, ev := range p.Events() {
+				if ev.Kind == ai.EventUpdated {
+					t.Fatalf("step %d: unexpected EventUpdated on agent %d from repeated ShareStimuli: %+v", i, p.Self, ev)
+				}
+			}
+		}
+		if cur, ok := gB.Memory(50); ok {
+			if cur.Strength > prevStrB+1e-6 {
+				t.Fatalf("step %d: gB strength inflated from %v to %v", i, prevStrB, cur.Strength)
+			}
+			prevStrB = cur.Strength
+		}
 	}
-	if len(gA.Memories()) != 0 || len(gB.Memories()) != 0 {
-		t.Fatalf("memories failed to expire under repeated ShareStimuli: A=%+v B=%+v", gA.Memories(), gB.Memories())
+	if len(gA.Memories()) != 0 || len(gB.Memories()) != 0 || len(gC.Memories()) != 0 {
+		t.Fatalf("memories failed to expire under repeated ShareStimuli: A=%+v B=%+v C=%+v", gA.Memories(), gB.Memories(), gC.Memories())
 	}
 
 	// Delayed propagation (Delay=250ms) and Squad filtering.
@@ -852,4 +877,372 @@ func TestParityFeaturesDeterminism(t *testing.T) {
 	if len(a) < 5 || !reflect.DeepEqual(a, b) {
 		t.Fatalf("parity determinism mismatch:\n%v\n%v", a, b)
 	}
+}
+
+func TestShareStimuliDelayedEchoLoopMovingTargetAndOrder(t *testing.T) {
+	makeAgent := func(id ai.StimulusID, x float32, canSee bool) *perception3d.Perception {
+		p := &perception3d.Perception{
+			Self:        id,
+			Team:        teamGuards,
+			Pos:         math3d.Vec3{X: x},
+			Forward:     math3d.Vec3{Z: -1},
+			ForgetAfter: time.Second,
+		}
+		if canSee {
+			p.Sight = ai.SightConfig{Range: 30, HalfAngle: math.Pi / 2}
+		}
+		return p
+	}
+
+	// 1. Repeated delayed ShareStimuli between A and B must not create an echo loop and must expire cleanly.
+	t.Run("delayed no echo loop", func(t *testing.T) {
+		gA := makeAgent(1, 0, true)
+		gB := makeAgent(2, 5, false)
+		var sys perception3d.System
+		sys.Add(gA)
+		sys.Add(gB)
+
+		sys.Step(50*time.Millisecond, []perception3d.Target{{ID: 10, Team: teamIntrude, Pos: math3d.Vec3{Z: -10}}})
+		cfg := ai.ShareConfig{Radius: 20, Delay: 100 * time.Millisecond, StrengthScale: 0.8}
+		sys.ShareStimuli(cfg)
+
+		gainedB := 0
+		updatedCount := 0
+		for range 30 {
+			sys.Step(50*time.Millisecond, nil)
+			for _, ev := range gA.Events() {
+				if ev.Kind == ai.EventUpdated {
+					updatedCount++
+				}
+			}
+			for _, ev := range gB.Events() {
+				if ev.Kind == ai.EventGained {
+					gainedB++
+				}
+				if ev.Kind == ai.EventUpdated {
+					updatedCount++
+				}
+			}
+			sys.ShareStimuli(cfg)
+		}
+		if gainedB != 1 || updatedCount != 0 {
+			t.Fatalf("gainedB=%d updatedCount=%d, want 1 and 0", gainedB, updatedCount)
+		}
+		if len(gA.Memories()) != 0 || len(gB.Memories()) != 0 {
+			t.Fatalf("delayed memories failed to expire: A=%+v B=%+v", gA.Memories(), gB.Memories())
+		}
+	})
+
+	// 2. Consecutive delayed updates for a moving target arriving within the Delay window both apply and preserve transit age for PredictedPos.
+	t.Run("consecutive delayed moving target", func(t *testing.T) {
+		gA := makeAgent(1, 0, true)
+		gB := makeAgent(2, 5, false)
+		var sys perception3d.System
+		sys.Add(gA)
+		sys.Add(gB)
+
+		cfg := ai.ShareConfig{Radius: 20, Delay: 200 * time.Millisecond, StrengthScale: 0.8}
+		vel := math3d.Vec3{X: 10}
+		sys.Step(50*time.Millisecond, []perception3d.Target{{ID: 10, Team: teamIntrude, Pos: math3d.Vec3{X: 0, Z: -10}, Vel: vel}})
+		sys.ShareStimuliFrom(gA, cfg)
+
+		sys.Step(50*time.Millisecond, []perception3d.Target{{ID: 10, Team: teamIntrude, Pos: math3d.Vec3{X: 0.5, Z: -10}, Vel: vel}})
+		sys.ShareStimuliFrom(gA, cfg)
+
+		// Advance 150ms -> t=200ms after first share: first update arrives with Age=200ms.
+		sys.Step(150*time.Millisecond, nil)
+		m1, ok := gB.Memory(10)
+		if !ok || m1.Pos.X != 0 || m1.Age != 200*time.Millisecond {
+			t.Fatalf("first delayed arrival = %+v %v", m1, ok)
+		}
+		// PredictedPos(0) must account for the 200ms transit age: 0 + 10*0.2 = 2.0.
+		if pred := m1.PredictedPos(0); math.Abs(float64(pred.X)-2.0) > 1e-5 {
+			t.Fatalf("first arrival PredictedPos(0) = %v, want X=2", pred)
+		}
+
+		// Advance 50ms -> t=200ms after second share: second update arrives and updates Pos to 0.5!
+		sys.Step(50*time.Millisecond, nil)
+		m2, ok := gB.Memory(10)
+		if !ok || m2.Pos.X != 0.5 || m2.Age != 200*time.Millisecond {
+			t.Fatalf("second delayed arrival = %+v %v, want Pos.X=0.5 Age=200ms", m2, ok)
+		}
+		if len(gB.Events()) != 1 || gB.Events()[0].Kind != ai.EventUpdated {
+			t.Fatalf("second arrival events = %+v, want single EventUpdated", gB.Events())
+		}
+	})
+
+	// 3. Stale-then-fresh and fresh-then-stale same-step delayed shares converge identically to the fresher memory.
+	t.Run("same-step stale vs fresh order independence", func(t *testing.T) {
+		runOrder := func(freshFirst bool) perception3d.Memory {
+			gStale := makeAgent(1, 0, true)
+			gFresh := makeAgent(2, 2, true)
+			gRecv := makeAgent(3, 4, false)
+			var sys perception3d.System
+			if freshFirst {
+				sys.Add(gFresh)
+				sys.Add(gStale)
+			} else {
+				sys.Add(gStale)
+				sys.Add(gFresh)
+			}
+			sys.Add(gRecv)
+
+			// Step 1: only gStale sees target at X=1.
+			gFresh.Sight = ai.SightConfig{}
+			sys.Step(50*time.Millisecond, []perception3d.Target{{ID: 10, Team: teamIntrude, Pos: math3d.Vec3{X: 1, Z: -10}}})
+			// Wait 300ms so gStale's memory ages to 300ms, then gFresh sees target at X=9 (Age=0).
+			sys.Step(300*time.Millisecond, nil)
+			gStale.Sight = ai.SightConfig{}
+			gFresh.Sight = ai.SightConfig{Range: 30, HalfAngle: math.Pi / 2}
+			sys.Step(50*time.Millisecond, []perception3d.Target{{ID: 10, Team: teamIntrude, Pos: math3d.Vec3{X: 9, Z: -10}}})
+
+			// Both share with the same Delay so both arrive on the same step.
+			sys.ShareStimuli(ai.ShareConfig{Radius: 20, Delay: 100 * time.Millisecond})
+			sys.Step(100*time.Millisecond, nil)
+			m, ok := gRecv.Memory(10)
+			if !ok {
+				t.Fatal("receiver missing memory")
+			}
+			return m
+		}
+		a := runOrder(false)
+		b := runOrder(true)
+		if a.Pos.X != 9 || b.Pos.X != 9 || a.Age != 100*time.Millisecond || b.Age != 100*time.Millisecond {
+			t.Fatalf("order mismatch: staleFirst=%+v freshFirst=%+v", a, b)
+		}
+	})
+
+	// 4. Delayed share whose srcAge >= ForgetAfter on arrival is rejected (no resurrection of expired intel).
+	t.Run("expired in-flight share rejected", func(t *testing.T) {
+		gA := makeAgent(1, 0, true)
+		gB := makeAgent(2, 5, false)
+		gB.ForgetAfter = 300 * time.Millisecond
+		var sys perception3d.System
+		sys.Add(gA)
+		sys.Add(gB)
+
+		sys.Step(50*time.Millisecond, []perception3d.Target{{ID: 10, Team: teamIntrude, Pos: math3d.Vec3{Z: -10}}})
+		sys.Step(200*time.Millisecond, nil) // gA.Age == 200ms
+		sys.ShareStimuliFrom(gA, ai.ShareConfig{Radius: 20, Delay: 150 * time.Millisecond})
+		// On arrival, srcAge = 200ms + 150ms = 350ms >= gB.ForgetAfter (300ms).
+		sys.Step(150*time.Millisecond, nil)
+		if _, ok := gB.Memory(10); ok {
+			t.Fatal("expired in-flight delayed share should have been rejected")
+		}
+	})
+
+	// 5. Immediate ShareStimuli precedence: visible memory and fresher memory on receiver are never overwritten.
+	t.Run("visible and fresher precedence", func(t *testing.T) {
+		gStale := makeAgent(1, 0, true)
+		gFresh := makeAgent(2, 5, true)
+		var sys perception3d.System
+		sys.Add(gStale)
+		sys.Add(gFresh)
+
+		// gStale sees target 10 at X=1, then loses sight for 200ms.
+		gFresh.Sight = ai.SightConfig{}
+		sys.Step(50*time.Millisecond, []perception3d.Target{{ID: 10, Team: teamIntrude, Pos: math3d.Vec3{X: 1, Z: -10}}})
+		sys.Step(200*time.Millisecond, nil)
+
+		// gFresh now actively sees target 10 at X=5 (Visible=true, Age=0).
+		gStale.Sight = ai.SightConfig{}
+		gFresh.Sight = ai.SightConfig{Range: 30, HalfAngle: math.Pi / 2}
+		sys.Step(50*time.Millisecond, []perception3d.Target{{ID: 10, Team: teamIntrude, Pos: math3d.Vec3{X: 5, Z: -10}}})
+		if d := sys.ShareStimuliFrom(gStale, ai.ShareConfig{Radius: 20}); d != 0 {
+			t.Fatalf("stale share should not overwrite visible memory, delivered=%d", d)
+		}
+		if m, _ := gFresh.Memory(10); !m.Visible || m.Pos.X != 5 {
+			t.Fatalf("visible memory altered: %+v", m)
+		}
+
+		// gFresh loses sight (Age=50ms < gStale.Age=300ms): stale share still must not overwrite fresher memory.
+		sys.Step(50*time.Millisecond, nil)
+		if d := sys.ShareStimuliFrom(gStale, ai.ShareConfig{Radius: 20}); d != 0 {
+			t.Fatalf("stale share should not overwrite fresher memory, delivered=%d", d)
+		}
+		if m, _ := gFresh.Memory(10); m.Pos.X != 5 || m.Age != 50*time.Millisecond {
+			t.Fatalf("fresher memory altered: %+v", m)
+		}
+	})
+}
+
+func TestReviewRegressionEdgeCases(t *testing.T) {
+	// 1. dist == 0 (target at eye) with VerticalHalfAngle > 0, and pitched Forward with target directly along +orthoUp when VerticalHalfAngle >= π/2.
+	t.Run("at-eye and pitched pole tolerance", func(t *testing.T) {
+		g := &perception3d.Perception{
+			Self:      1,
+			Team:      teamGuards,
+			EyeOffset: math3d.Vec3{Y: 1.5},
+			Forward:   math3d.Vec3{Y: 0.6, Z: -0.8}, // pitched up
+			Up:        math3d.Vec3{Y: 1},
+			Sight: ai.SightConfig{
+				Range:             30,
+				HalfAngle:         float32(math.Pi / 6),
+				VerticalHalfAngle: float32(math.Pi / 2),
+			},
+			ForgetAfter: time.Second,
+		}
+		var sys perception3d.System
+		sys.Add(g)
+		// orthoUp for Forward=(0, 0.6, -0.8), Up=(0, 1, 0) is (0, 0.8, 0.6).
+		pole := math3d.Vec3{Y: 1.5 + 8, Z: 6}
+		sys.Step(step, []perception3d.Target{
+			{ID: 10, Team: teamIntrude, Pos: math3d.Vec3{Y: 1.5}}, // dist == 0 at eye
+			{ID: 11, Team: teamIntrude, Pos: pole},                // directly along +orthoUp
+		})
+		if !g.Sees(10) || !g.Sees(11) {
+			t.Fatalf("at-eye=%v pitched-pole=%v, want true true", g.Sees(10), g.Sees(11))
+		}
+	})
+
+	// 2. DamageConfig.Disabled, TouchConfig.Disabled, and TouchConfig.Range == 0 (targeted accepted, broadcast ignored).
+	t.Run("damage and touch config flags", func(t *testing.T) {
+		gDis := &perception3d.Perception{
+			Self:        1,
+			Team:        teamGuards,
+			Damage:      ai.DamageConfig{Disabled: true},
+			Touch:       ai.TouchConfig{Disabled: true, Range: 10},
+			ForgetAfter: time.Second,
+		}
+		gZeroTouch := &perception3d.Perception{
+			Self:        2,
+			Team:        teamGuards,
+			Touch:       ai.TouchConfig{Range: 0},
+			ForgetAfter: time.Second,
+		}
+		var sys perception3d.System
+		sys.Add(gDis)
+		sys.Add(gZeroTouch)
+
+		sys.PostDamage(perception3d.Damage{Victim: 1, Attacker: 10, Team: teamIntrude, Pos: math3d.Vec3{Z: -3}, Amount: 50})
+		sys.PostTouch(perception3d.Touch{Observer: 1, Source: 11, Team: teamIntrude, Pos: math3d.Vec3{Z: -1}})
+		sys.PostTouch(perception3d.Touch{Observer: 2, Source: 12, Team: teamIntrude, Pos: math3d.Vec3{Z: -1}}) // targeted: accepted
+		sys.PostTouch(perception3d.Touch{Observer: 0, Source: 13, Team: teamIntrude, Pos: math3d.Vec3{}})      // broadcast: ignored when Range==0
+		sys.Step(step, nil)
+
+		if len(gDis.Memories()) != 0 {
+			t.Fatalf("disabled damage/touch still recorded memories: %+v", gDis.Memories())
+		}
+		if _, ok := gZeroTouch.Memory(12); !ok {
+			t.Fatal("targeted touch should succeed with TouchConfig.Range == 0")
+		}
+		if _, ok := gZeroTouch.Memory(13); ok {
+			t.Fatal("broadcast touch should be ignored with TouchConfig.Range == 0")
+		}
+	})
+
+	// 3. SampleOffsets combined with positive Budget preserves round-robin and Candidates == Checks + Deferred.
+	t.Run("SampleOffsets with budget", func(t *testing.T) {
+		var probes int
+		sys := perception3d.System{
+			Budget:        2,
+			SampleOffsets: []math3d.Vec3{{Y: 0.2}, {Y: 1.7}},
+			LineOfSight: func(_, to math3d.Vec3) bool {
+				probes++
+				return to.Y > 1.0
+			},
+		}
+		g := &perception3d.Perception{
+			Self:        1,
+			Team:        teamGuards,
+			Forward:     math3d.Vec3{Z: -1},
+			Sight:       ai.SightConfig{Range: 30, HalfAngle: math.Pi / 2},
+			ForgetAfter: time.Second,
+		}
+		sys.Add(g)
+		targets := []perception3d.Target{
+			{ID: 10, Team: teamIntrude, Pos: math3d.Vec3{X: -2, Z: -10}},
+			{ID: 11, Team: teamIntrude, Pos: math3d.Vec3{X: 0, Z: -10}},
+			{ID: 12, Team: teamIntrude, Pos: math3d.Vec3{X: 2, Z: -10}},
+			{ID: 13, Team: teamIntrude, Pos: math3d.Vec3{X: 4, Z: -10}},
+		}
+		sys.Step(step, targets)
+		st := sys.Stats()
+		if st.Candidates != 4 || st.Checks != 2 || st.Deferred != 2 || probes != 4 {
+			t.Fatalf("step 1 stats=%+v probes=%d", st, probes)
+		}
+		sys.Step(step, targets)
+		st = sys.Stats()
+		if st.Candidates != 4 || st.Checks != 2 || st.Deferred != 2 {
+			t.Fatalf("step 2 stats=%+v", st)
+		}
+		for _, tg := range targets {
+			if !g.Sees(tg.ID) {
+				t.Fatalf("target %d not seen after full budgeted round", tg.ID)
+			}
+		}
+	})
+
+	// 4. Compound trigger child handling, from == to, and non-finite guards on standalone LOS/SoundOcclusion closures.
+	t.Run("compound trigger child and non-finite endpoints", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		compound := physics3d.NewStaticBody(physics3d.CompoundShape(
+			physics3d.CompoundChild{
+				Shape:   physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 2, Z: 0.25}}),
+				Offset:  physics3d.Vec3{X: 0, Y: 0, Z: 0},
+				Trigger: true,
+			},
+			physics3d.CompoundChild{
+				Shape:  physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 2, Z: 0.25}}),
+				Offset: physics3d.Vec3{X: 5, Y: 0, Z: 0},
+			},
+		), physics3d.Vec3{Z: -5})
+		w.AddBody(compound)
+
+		trigFrom, trigTo := math3d.Vec3{X: 0, Z: 0}, math3d.Vec3{X: 0, Z: -10}
+		solidFrom, solidTo := math3d.Vec3{X: 5, Z: 0}, math3d.Vec3{X: 5, Z: -10}
+
+		losIgnore := perception3d.PhysicsLineOfSightWithOptions(w, perception3d.PhysicsLOSOptions{IgnoreTriggers: true})
+		losKeep := perception3d.PhysicsLineOfSightWithOptions(w, perception3d.PhysicsLOSOptions{IgnoreTriggers: false})
+		if !losIgnore(trigFrom, trigTo) || losIgnore(solidFrom, solidTo) {
+			t.Fatalf("compound LOS IgnoreTriggers=true: trig=%v solid=%v", losIgnore(trigFrom, trigTo), losIgnore(solidFrom, solidTo))
+		}
+		if losKeep(trigFrom, trigTo) {
+			t.Fatal("compound LOS IgnoreTriggers=false should be blocked by trigger child")
+		}
+
+		ctxIgnore := perception3d.PhysicsLineOfSightContext(w, perception3d.PhysicsLOSOptions{IgnoreTriggers: true})
+		if !ctxIgnore(perception3d.LOSQuery{From: trigFrom, To: trigTo}) || ctxIgnore(perception3d.LOSQuery{From: solidFrom, To: solidTo}) {
+			t.Fatal("compound LOSContext IgnoreTriggers=true mismatch")
+		}
+
+		occIgnore := perception3d.PhysicsSoundOcclusion(w, 0, 0.5)
+		occKeep := perception3d.PhysicsSoundOcclusionWithConfig(w, perception3d.SoundOcclusionConfig{PerHitTransmission: 0.5, IgnoreTriggers: false})
+		if got := occIgnore(trigFrom, trigTo); got != 1 {
+			t.Fatalf("sound occlusion across compound trigger child = %v, want 1", got)
+		}
+		if got := occIgnore(solidFrom, solidTo); math.Abs(float64(got)-0.5) > 1e-5 {
+			t.Fatalf("sound occlusion across compound solid child = %v, want 0.5", got)
+		}
+		if got := occKeep(trigFrom, trigTo); math.Abs(float64(got)-0.5) > 1e-5 {
+			t.Fatalf("sound occlusion IgnoreTriggers=false across trigger child = %v, want 0.5", got)
+		}
+		if got := occIgnore(trigFrom, trigFrom); got != 1 {
+			t.Fatalf("sound occlusion from == to = %v, want 1", got)
+		}
+
+		// Non-finite endpoints return false for LOS and 0 for SoundOcclusion (both real and nil worlds).
+		nanVec := math3d.Vec3{X: float32(math.NaN())}
+		infVec := math3d.Vec3{Z: float32(math.Inf(1))}
+		for _, bad := range []math3d.Vec3{nanVec, infVec} {
+			if perception3d.PhysicsLineOfSight(w, 0)(bad, trigTo) || perception3d.PhysicsLineOfSight(w, 0)(trigFrom, bad) {
+				t.Fatalf("PhysicsLineOfSight accepted non-finite endpoint %v", bad)
+			}
+			if perception3d.PhysicsLineOfSight(nil, 0)(bad, trigTo) {
+				t.Fatalf("PhysicsLineOfSight(nil) accepted non-finite endpoint %v", bad)
+			}
+			if losIgnore(bad, trigTo) || losIgnore(trigFrom, bad) {
+				t.Fatalf("PhysicsLineOfSightWithOptions accepted non-finite endpoint %v", bad)
+			}
+			if ctxIgnore(perception3d.LOSQuery{From: bad, To: trigTo}) || ctxIgnore(perception3d.LOSQuery{From: trigFrom, To: bad}) {
+				t.Fatalf("PhysicsLineOfSightContext accepted non-finite endpoint %v", bad)
+			}
+			if occIgnore(bad, trigTo) != 0 || occIgnore(trigFrom, bad) != 0 {
+				t.Fatalf("PhysicsSoundOcclusion accepted non-finite endpoint %v", bad)
+			}
+			if perception3d.PhysicsSoundOcclusion(nil, 0, 0.5)(bad, trigTo) != 0 {
+				t.Fatalf("PhysicsSoundOcclusion(nil) accepted non-finite endpoint %v", bad)
+			}
+		}
+	})
 }

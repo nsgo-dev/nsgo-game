@@ -109,7 +109,7 @@ type EventKind uint8
 const (
 	// EventGained reports a stimulus sensed with no memory of it before.
 	EventGained EventKind = iota + 1
-	// EventUpdated reports a remembered stimulus sensed again with something new: seen again after being out of sight, seen moving, or heard.
+	// EventUpdated reports a remembered stimulus sensed again with something new: seen again after being out of sight, seen moving, heard, damaged, touched, or updated by squad sharing.
 	EventUpdated
 	// EventLost reports a stimulus that was in sight and no longer is. Its memory stays until it is forgotten.
 	EventLost
