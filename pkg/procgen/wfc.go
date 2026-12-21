@@ -1,9 +1,12 @@
 package procgen
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"math/bits"
+	"slices"
 	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/random"
@@ -25,6 +28,10 @@ type WFCConfig struct {
 	Attempts int
 	// AllowDisconnected turns off the connectivity constraint, so walkable tiles may form several regions or none. By default, whenever Rules has a walkable tile, every level WFC returns has at least one walkable cell and all of its walkable cells form one 4-connected region.
 	AllowDisconnected bool
+	// Fixed pins cells before solving: each key is a cell inside the level, and its value names the tiles of Rules that cell may take, so a single name places that tile there. The solve starts from these restrictions and propagates them to the rest of the level before the first collapse, so every level WFC returns has one of the listed tiles in each pinned cell and follows the rules around it. A pinned walkable tile is joined to the other walkable cells by the connectivity constraint. Pins that no level can satisfy make WFC return ErrNoSolution.
+	Fixed map[Point][]string
+	// Border names the tiles every cell on the level's edge may take, such as a wall or empty tile that closes the level. A border cell that is also in Fixed may take only the tiles both lists name. Empty means no border constraint.
+	Border []string
 }
 
 // Directions in the order cells are visited around a cell.
@@ -125,6 +132,8 @@ type wfcState struct {
 	m       *wfcModel
 	w, h    int
 	connect bool
+	// initial is the wave every attempt starts from when WFCConfig.Fixed or Border restricts some cells, and nil when every cell starts with every tile.
+	initial []uint64
 	wave    []uint64
 	count   []int
 	stack   []int
@@ -261,6 +270,7 @@ func acquireWFCState(m *wfcModel, w, h int, connect bool) *wfcState {
 
 func releaseWFCState(st *wfcState) {
 	st.m = nil
+	st.initial = nil
 	wfcStatePool.Put(st)
 }
 
@@ -349,6 +359,10 @@ func WFC(s *random.Stream, cfg WFCConfig) (*Grid, error) {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	m := compileRules(cfg.Rules)
+	initial, err := initialWave(cfg, m)
+	if err != nil {
+		return nil, err
+	}
 	connect := false
 	if !cfg.AllowDisconnected {
 		for _, w := range m.walk {
@@ -357,12 +371,80 @@ func WFC(s *random.Stream, cfg WFCConfig) (*Grid, error) {
 	}
 	st := acquireWFCState(m, cfg.Width, cfg.Height, connect)
 	defer releaseWFCState(st)
+	st.initial = initial
 	for range cfg.Attempts {
 		if g := st.solve(s); g != nil {
 			return g, nil
 		}
 	}
 	return nil, fmt.Errorf("%w after %d attempts", ErrNoSolution, cfg.Attempts)
+}
+
+// initialWave compiles cfg.Fixed and cfg.Border into the wave every attempt starts from, or returns nil when neither restricts a cell. It returns an error wrapping ErrInvalidConfig for a pin outside the level, a pin with no tile or an unknown tile name, and one wrapping ErrNoSolution when the two leave a cell with no tile, which no attempt could solve.
+func initialWave(cfg WFCConfig, m *wfcModel) ([]uint64, error) {
+	if len(cfg.Fixed) == 0 && len(cfg.Border) == 0 {
+		return nil, nil
+	}
+	index := make(map[string]int, len(cfg.Rules.Tiles))
+	for i, t := range cfg.Rules.Tiles {
+		index[t.Name] = i
+	}
+	tileSet := func(field string, names []string) ([]uint64, error) {
+		set := make([]uint64, m.words)
+		for _, name := range names {
+			t, ok := index[name]
+			if !ok {
+				return nil, fmt.Errorf("%w: WFC %s names unknown tile %q", ErrInvalidConfig, field, name)
+			}
+			set[t/64] |= 1 << (t % 64)
+		}
+		return set, nil
+	}
+	w, h, words := cfg.Width, cfg.Height, m.words
+	wave := make([]uint64, w*h*words)
+	for c := range w * h {
+		copy(wave[c*words:(c+1)*words], m.full)
+	}
+	restrict := func(c int, keep []uint64) {
+		for i, k := range keep {
+			wave[c*words+i] &= k
+		}
+	}
+	if len(cfg.Border) > 0 {
+		border, err := tileSet("Border", cfg.Border)
+		if err != nil {
+			return nil, err
+		}
+		for c := range w * h {
+			if x, y := c%w, c/w; x == 0 || y == 0 || x == w-1 || y == h-1 {
+				restrict(c, border)
+			}
+		}
+	}
+	// Check pins in row-major order so the same config always reports the same error.
+	pins := slices.SortedFunc(maps.Keys(cfg.Fixed), func(a, b Point) int {
+		return cmp.Or(cmp.Compare(a.Y, b.Y), cmp.Compare(a.X, b.X))
+	})
+	for _, p := range pins {
+		if p.X < 0 || p.Y < 0 || p.X >= w || p.Y >= h {
+			return nil, fmt.Errorf("%w: WFC Fixed cell (%d, %d) is outside the %dx%d level", ErrInvalidConfig, p.X, p.Y, w, h)
+		}
+		names := cfg.Fixed[p]
+		if len(names) == 0 {
+			return nil, fmt.Errorf("%w: WFC Fixed cell (%d, %d) names no tile", ErrInvalidConfig, p.X, p.Y)
+		}
+		set, err := tileSet(fmt.Sprintf("Fixed cell (%d, %d)", p.X, p.Y), names)
+		if err != nil {
+			return nil, err
+		}
+		restrict(p.Y*w+p.X, set)
+	}
+	for c := range w * h {
+		if !slices.ContainsFunc(wave[c*words:(c+1)*words], func(word uint64) bool { return word != 0 }) {
+			return nil, fmt.Errorf("%w: Fixed and Border leave cell (%d, %d) no tile", ErrNoSolution, c%w, c/w)
+		}
+	}
+	return wave, nil
 }
 
 func (st *wfcState) cell(c int) []uint64 {
@@ -373,57 +455,63 @@ func (st *wfcState) cell(c int) []uint64 {
 func (st *wfcState) solve(s *random.Stream) *Grid {
 	m := st.m
 	cells := st.w * st.h
-	if m.words == 1 {
-		full := m.full[0]
-		for c := range cells {
-			st.wave[c] = full
-			st.count[c] = m.tiles
-			st.queued[c] = true
-		}
-	} else {
-		for c := range cells {
-			copy(st.cell(c), m.full)
-			st.count[c] = m.tiles
-			st.queued[c] = true
-		}
-	}
 	clear(st.bucketBits)
 	clear(st.bucketSummary)
 	clear(st.bucketPop)
-	if m.tiles >= 2 {
-		bw := st.bucketWords
-		base := m.tiles * bw
-		fullWords := cells / 64
-		for i := range fullWords {
-			st.bucketBits[base+i] = ^uint64(0)
-		}
-		if remBits := cells & 63; remBits != 0 {
-			st.bucketBits[base+fullWords] = (uint64(1) << uint(remBits)) - 1
-		}
-		if bw == 64 {
-			st.bucketSummary[m.tiles] = ^uint64(0)
+	if st.initial != nil {
+		st.resetFromInitial()
+	} else {
+		if m.words == 1 {
+			full := m.full[0]
+			for c := range cells {
+				st.wave[c] = full
+				st.count[c] = m.tiles
+				st.queued[c] = true
+			}
 		} else {
-			st.bucketSummary[m.tiles] = (uint64(1) << uint(bw)) - 1
+			for c := range cells {
+				copy(st.cell(c), m.full)
+				st.count[c] = m.tiles
+				st.queued[c] = true
+			}
 		}
-		st.bucketPop[m.tiles] = cells
+		if m.tiles >= 2 {
+			bw := st.bucketWords
+			base := m.tiles * bw
+			fullWords := cells / 64
+			for i := range fullWords {
+				st.bucketBits[base+i] = ^uint64(0)
+			}
+			if remBits := cells & 63; remBits != 0 {
+				st.bucketBits[base+fullWords] = (uint64(1) << uint(remBits)) - 1
+			}
+			if bw == 64 {
+				st.bucketSummary[m.tiles] = ^uint64(0)
+			} else {
+				st.bucketSummary[m.tiles] = (uint64(1) << uint(bw)) - 1
+			}
+			st.bucketPop[m.tiles] = cells
+		}
+		if st.connect {
+			f := m.walkFlags(m.full)
+			for c := range st.walk {
+				st.walk[c] = f
+			}
+			if f&mayWalkFlag != 0 {
+				st.mayWalkCount = int32(cells)
+			} else {
+				st.mayWalkCount = 0
+			}
+			if f&mustWalkFlag != 0 {
+				st.mustWalkCount = int32(cells)
+				st.firstMustWalk = 0
+			} else {
+				st.mustWalkCount = 0
+				st.firstMustWalk = -1
+			}
+		}
 	}
 	if st.connect {
-		f := m.walkFlags(m.full)
-		for c := range st.walk {
-			st.walk[c] = f
-		}
-		if f&mayWalkFlag != 0 {
-			st.mayWalkCount = int32(cells)
-		} else {
-			st.mayWalkCount = 0
-		}
-		if f&mustWalkFlag != 0 {
-			st.mustWalkCount = int32(cells)
-			st.firstMustWalk = 0
-		} else {
-			st.mustWalkCount = 0
-			st.firstMustWalk = -1
-		}
 		st.dirty = true
 		st.pathValid = false
 		st.artTriggered = false
@@ -520,6 +608,41 @@ func (st *wfcState) solve(s *random.Stream) *Grid {
 		return nil
 	}
 	return g
+}
+
+// resetFromInitial starts an attempt from st.initial, the wave WFCConfig.Fixed and Border restrict, filling the tile counts, the min-count buckets and, with the connectivity constraint, the walk flags cell by cell. The caller has cleared the buckets.
+func (st *wfcState) resetFromInitial() {
+	m := st.m
+	copy(st.wave, st.initial)
+	if st.connect {
+		st.mayWalkCount = 0
+		st.mustWalkCount = 0
+		st.firstMustWalk = -1
+	}
+	for c := range st.w * st.h {
+		cw := st.cell(c)
+		n := 0
+		for _, word := range cw {
+			n += bits.OnesCount64(word)
+		}
+		st.count[c] = n
+		st.queued[c] = true
+		st.moveBucket(c, 0, n)
+		if !st.connect {
+			continue
+		}
+		f := m.walkFlags(cw)
+		st.walk[c] = f
+		if f&mayWalkFlag != 0 {
+			st.mayWalkCount++
+		}
+		if f&mustWalkFlag != 0 {
+			st.mustWalkCount++
+			if st.firstMustWalk < 0 {
+				st.firstMustWalk = c
+			}
+		}
+	}
 }
 
 // settle propagates the adjacency rules and, when enabled, the connectivity constraint until neither removes another tile, and reports false on a contradiction.

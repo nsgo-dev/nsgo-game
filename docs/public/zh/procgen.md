@@ -120,6 +120,12 @@ g, err := procgen.WFC(random.New(seed), procgen.WFCConfig{Width: 32, Height: 24,
 
 坍缩过程中，路径约束保持可行走瓦片连通：已无法到达可行走区域的格子会去掉其可行走瓦片，而一旦失去就会把可行走区域分开的格子会去掉其他瓦片。因此 WFC 返回的关卡至少有一个可行走格子，并能通过 `Connected(rules.Walkable)`。设置 `AllowDisconnected` 可关闭该约束。
 
+`Fixed` 在求解前固定格子：每个格子列出它可取的瓦片，所以 `{X: 0, Y: 5}: {"door"}` 会在左边缘放一个入口。`Border` 以同样方式限制所有边缘格子，所以 `Border: []string{"wall"}` 会把关卡封闭起来；被固定的边缘格子只取两者都列出的瓦片。这些限制在第一次坍缩前就沿规则传播，所以 WFC 返回的每个关卡都满足它们，周围也符合规则；没有关卡能满足的限制返回 `ErrNoSolution`。不设置时，同一种子生成的关卡与以前相同。
+
+```go
+cfg := procgen.WFCConfig{Width: 32, Height: 24, Rules: rules, Border: []string{"wall"}, Fixed: map[procgen.Point][]string{{X: 16, Y: 0}: {"door"}}}
+```
+
 每次坍缩都会重新扫描网格，开启约束时还要重新搜索可行走区域，所以一次求解的开销大约是格子数的平方：32 × 24 需要几十毫秒，64 × 64 约一秒，128 × 128 则超过十秒。因此 `WFC` 至多接受 `procgen.MaxWFCCells`（64 × 64）个格子；更大的地图请用较小的块拼成，或改用 BSP 或 Cave。
 
 `EncodeRules` 以固定的字段顺序把规则集写回 YAML，瓦片与 neighbors 保持原有顺序，所以解析再编码它写出的文件会逐字节还原。

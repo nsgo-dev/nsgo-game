@@ -120,6 +120,12 @@ g, err := procgen.WFC(random.New(seed), procgen.WFCConfig{Width: 32, Height: 24,
 
 While the wave collapses, a path constraint keeps the walkable tiles connected: cells that can no longer reach the walkable area lose their walkable tiles, and a cell whose loss would split the walkable area loses its other tiles. A level WFC returns therefore has at least one walkable cell and passes `Connected(rules.Walkable)`. Set `AllowDisconnected` to turn the constraint off.
 
+`Fixed` pins cells before the solve: each cell lists the tiles it may take, so `{X: 0, Y: 5}: {"door"}` puts an entrance on the left edge. `Border` restricts every edge cell the same way, so `Border: []string{"wall"}` closes the level; a pinned edge cell takes only tiles both name. The pins propagate through the rules before the first collapse, so every level WFC returns honours them and follows the rules around them, and pins no level can satisfy return `ErrNoSolution`. Without them a seed gives the same level as before.
+
+```go
+cfg := procgen.WFCConfig{Width: 32, Height: 24, Rules: rules, Border: []string{"wall"}, Fixed: map[procgen.Point][]string{{X: 16, Y: 0}: {"door"}}}
+```
+
 Each collapse rescans the grid and, with the constraint on, searches the walkable area again, so a solve costs roughly the square of the cell count: tens of milliseconds for 32 by 24, about a second for 64 by 64, and more than ten for 128 by 128. `WFC` therefore accepts at most `procgen.MaxWFCCells` (64 by 64) cells; build a larger map from smaller pieces or use BSP or Cave for it.
 
 `EncodeRules` writes a rule set back as YAML with a fixed field order and the tiles and neighbors in their given order, so parsing and encoding a file it wrote reproduces it byte for byte.
