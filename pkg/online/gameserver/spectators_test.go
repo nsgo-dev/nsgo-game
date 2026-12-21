@@ -388,3 +388,66 @@ func TestSpectatorsConcurrentRaceSafe(t *testing.T) {
 		t.Fatalf("leaked spectators: room=%d total=%d", room.SpectatorCount(), rs.SpectatorCount())
 	}
 }
+
+func TestSpectatorNamedCreatorStrippedOfHostPrivileges(t *testing.T) {
+	rs := gameserver.NewRooms()
+	const creator netplay.PeerID = 42
+	room, err := rs.CreateWith(creator, gameserver.RoomOptions{
+		Capacity:          2,
+		SpectatorCapacity: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.Host() != creator {
+		t.Fatalf("initial Host() = %d, want %d", room.Host(), creator)
+	}
+	if _, err := rs.Join(room.ID(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rs.Join(room.ID(), 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := room.SetReady(1, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := room.SetReady(2, true); err != nil {
+		t.Fatal(err)
+	}
+	_ = rs.LobbyEvents()
+
+	// Named creator joining as a spectator must lose host privileges immediately.
+	if _, err := rs.JoinSpectator(room.ID(), creator); err != nil {
+		t.Fatalf("creator JoinSpectator = %v", err)
+	}
+	if room.Host() == creator {
+		t.Fatalf("spectator %d still reported as Host()", creator)
+	}
+	if room.Host() != 1 {
+		t.Fatalf("Host() after creator spectated = %d, want oldest player 1", room.Host())
+	}
+	if err := room.SetSetting(creator, "mode", "hacked"); !errors.Is(err, gameserver.ErrNotHost) {
+		t.Fatalf("spectator creator SetSetting = %v, want ErrNotHost", err)
+	}
+	if err := room.StartBy(creator); !errors.Is(err, gameserver.ErrNotHost) {
+		t.Fatalf("spectator creator StartBy = %v, want ErrNotHost", err)
+	}
+	events := rs.LobbyEvents()
+	foundHostChange := false
+	for _, ev := range events {
+		if ev.Kind == gameserver.LobbyHostChanged && ev.Room == room.ID() && ev.Host == 1 {
+			foundHostChange = true
+		}
+	}
+	if !foundHostChange {
+		t.Fatalf("expected LobbyHostChanged to player 1, got %+v", events)
+	}
+
+	// Leaving spectator must not restore creator as host.
+	if !rs.LeaveSpectator(room.ID(), creator) {
+		t.Fatal("LeaveSpectator(creator) = false")
+	}
+	if room.Host() != 1 {
+		t.Fatalf("Host() after LeaveSpectator = %d, want 1", room.Host())
+	}
+}

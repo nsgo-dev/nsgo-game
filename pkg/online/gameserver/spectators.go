@@ -171,6 +171,10 @@ func (rs *Rooms) LeaveSpectator(id uint64, peer netplay.PeerID) bool {
 		if i := slices.Index(r.spectatorOrder, peer); i >= 0 {
 			r.spectatorOrder = slices.Delete(r.spectatorOrder, i, i+1)
 		}
+		if r.host == peer {
+			r.host = 0
+			r.emitLocked(LobbyEvent{Kind: LobbyHostChanged, Room: r.id, Host: r.hostLocked()})
+		}
 		rs.admitMu.Lock()
 		rs.spectators--
 		rs.admitMu.Unlock()
@@ -223,6 +227,10 @@ func (rs *Rooms) joinSpectator(r *Room, peer netplay.PeerID) (Join, error) {
 		}
 		r.spectators[peer] = struct{}{}
 		r.spectatorOrder = append(r.spectatorOrder, peer)
+		if r.host == peer {
+			r.host = 0
+			r.emitLocked(LobbyEvent{Kind: LobbyHostChanged, Room: r.id, Host: r.hostLocked()})
+		}
 		rs.seatSpectator(peer, r)
 	}
 	state, epoch, tick := r.state, r.epoch, r.tick

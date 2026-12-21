@@ -330,3 +330,98 @@ func TestMatchmakerBackfillMutualTicketConflictAndOpenSeatsCap(t *testing.T) {
 	}
 }
 
+func TestMatchmakerBackfillReviewRegressions(t *testing.T) {
+	now := time.Unix(6000, 0)
+
+	// 1. 2-player party must NOT be split across two teams with 1 open seat each (OpenSeats=2).
+	mmTeam := gameserver.NewMatchmaker(4)
+	mmTeam.Teams = 2
+	mmTeam.BaseWindow = 200
+	mmTeam.Now = func() time.Time { return now }
+	if err := mmTeam.EnqueueBackfill(gameserver.BackfillRequest{
+		ID:     1,
+		Mode:   "2v2",
+		Region: "na",
+		Rating: 1500,
+		Teams: []gameserver.BackfillTeam{
+			{Players: []string{"a1"}, Rating: 1500},
+			{Players: []string{"b1"}, Rating: 1500},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mmTeam.Enqueue(gameserver.Ticket{ID: 1, Mode: "2v2", Region: "na", Rating: 1500, Party: []string{"duo1", "duo2"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := mmTeam.MatchBackfill(); len(got) != 0 {
+		t.Fatalf("2-player party was split across 1-seat teams: %+v", got)
+	}
+	if mmTeam.Len() != 1 || mmTeam.BackfillLen() != 1 {
+		t.Fatalf("party/backfill unexpectedly consumed: tickets=%d backfills=%d", mmTeam.Len(), mmTeam.BackfillLen())
+	}
+
+	// 2. MatchBackfill expires stale backfill requests even when m.queue is empty.
+	mmExp := gameserver.NewMatchmaker(4)
+	mmExp.TicketTTL = 5 * time.Second
+	mmExp.Now = func() time.Time { return now }
+	if err := mmExp.EnqueueBackfill(gameserver.BackfillRequest{ID: 1, Mode: "ffa", Region: "na", Rating: 1500, OpenSeats: 1}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(6 * time.Second)
+	if got := mmExp.MatchBackfill(); len(got) != 0 {
+		t.Fatalf("expected no assignments, got %+v", got)
+	}
+	if mmExp.BackfillLen() != 0 {
+		t.Fatalf("expired backfill was not pruned when ticket queue was empty: BackfillLen=%d", mmExp.BackfillLen())
+	}
+
+	// 3. Query Term.In and Term.Range deep-copy isolation.
+	mmQuery := gameserver.NewMatchmaker(4)
+	mmQuery.BaseWindow = 100
+	mmQuery.Now = func() time.Time { return now }
+	inVals := []string{"pc"}
+	pingRange := &gameserver.NumericRange{Min: 0, Max: 50}
+	if err := mmQuery.EnqueueBackfill(gameserver.BackfillRequest{
+		ID:        1,
+		Mode:      "ffa",
+		Region:    "eu",
+		Rating:    1500,
+		OpenSeats: 1,
+		Query: gameserver.Query{
+			{Kind: gameserver.Must, Field: "platform", In: inVals},
+			{Kind: gameserver.Must, Field: "ping", Range: pingRange},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Mutate caller's Term.In and Term.Range after EnqueueBackfill.
+	inVals[0] = "console"
+	pingRange.Max = 1
+	_ = mmQuery.Enqueue(gameserver.Ticket{
+		ID: 10, Mode: "ffa", Region: "eu", Rating: 1500, Party: []string{"p1"},
+		Strings: map[string]string{"platform": "pc"},
+		Numbers: map[string]float64{"ping": 25},
+	})
+	gotQ := mmQuery.MatchBackfill()
+	if len(gotQ) != 1 || !slices.Equal(gotQ[0].TicketIDs, []uint64{10}) {
+		t.Fatalf("Query mutation leaked into backfill request: got %+v", gotQ)
+	}
+
+	// 4. Deterministic tie-breaking across multiple backfill requests with equal EnqueuedAt (ascending ID).
+	mmTie := gameserver.NewMatchmaker(4)
+	mmTie.BaseWindow = 100
+	mmTie.Now = func() time.Time { return now }
+	for _, id := range []uint64{30, 10, 20} {
+		if err := mmTie.EnqueueBackfill(gameserver.BackfillRequest{
+			ID: id, Mode: "ffa", Region: "eu", Rating: 1500, OpenSeats: 1, EnqueuedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = mmTie.Enqueue(gameserver.Ticket{ID: 1, Mode: "ffa", Region: "eu", Rating: 1500, Party: []string{"first"}, EnqueuedAt: now})
+	_ = mmTie.Enqueue(gameserver.Ticket{ID: 2, Mode: "ffa", Region: "eu", Rating: 1500, Party: []string{"second"}, EnqueuedAt: now})
+	gotTie := mmTie.MatchBackfill()
+	if len(gotTie) != 2 || gotTie[0].BackfillID != 10 || gotTie[1].BackfillID != 20 {
+		t.Fatalf("backfill tie-breaking order = %+v, want BackfillIDs [10, 20]", gotTie)
+	}
+}

@@ -186,7 +186,9 @@ func (r *Room) hostLocked() netplay.PeerID {
 		return 0
 	}
 	if r.host != 0 {
-		return r.host
+		if _, isSpec := r.spectators[r.host]; !isSpec {
+			return r.host
+		}
 	}
 	if len(r.order) > 0 {
 		return r.order[0]
@@ -277,6 +279,9 @@ func (r *Room) SetSetting(by netplay.PeerID, key, value string) error {
 	if r.closed {
 		return ErrRoomNotFound
 	}
+	if _, isSpec := r.spectators[by]; isSpec {
+		return ErrNotHost
+	}
 	if by != r.hostLocked() {
 		return ErrNotHost
 	}
@@ -302,6 +307,9 @@ func (r *Room) StartBy(peer netplay.PeerID) error {
 	defer r.mu.Unlock()
 	if r.closed || len(r.members) == 0 {
 		return ErrRoomNotFound
+	}
+	if _, isSpec := r.spectators[peer]; isSpec {
+		return ErrNotHost
 	}
 	if peer != r.hostLocked() {
 		return ErrNotHost

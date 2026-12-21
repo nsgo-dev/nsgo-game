@@ -29,6 +29,12 @@ const (
 	DefaultBroadcasterMaxBytes = 16 << 20
 	// DefaultKillcamDuration is the default replay window when KillcamOptions specifies neither Duration nor Ticks.
 	DefaultKillcamDuration = 5 * time.Second
+
+	// maxBroadcasterTicks caps ring buffer allocation against extreme BufferDuration/DelayTicks values.
+	maxBroadcasterTicks = 1 << 20
+	// maxSpectatorCatchupFrames caps how many sequential snapshots StepSpectator
+	// sends in one call before fast-forwarding directly to the latest due full snapshot.
+	maxSpectatorCatchupFrames = 8
 )
 
 // SnapshotBroadcasterConfig configures a SnapshotBroadcaster's ring buffer,
@@ -166,6 +172,25 @@ func (c *KillcamClip) Frame(i int) (SnapshotFrame, bool) {
 	return c.Frames[i].Clone(), true
 }
 
+// Clone returns a deep copy of KillcamClip that shares no slice or payload backing arrays.
+func (c *KillcamClip) Clone() *KillcamClip {
+	if c == nil {
+		return nil
+	}
+	cp := &KillcamClip{
+		Epoch:     c.Epoch,
+		StartTick: c.StartTick,
+		EndTick:   c.EndTick,
+	}
+	if len(c.Frames) > 0 {
+		cp.Frames = make([]SnapshotFrame, len(c.Frames))
+		for i, f := range c.Frames {
+			cp.Frames[i] = f.Clone()
+		}
+	}
+	return cp
+}
+
 // KillcamFrame describes one frame emitted by StepKillcam.
 type KillcamFrame struct {
 	Peer        PeerID
@@ -179,6 +204,7 @@ type KillcamFrame struct {
 }
 
 type spectatorStream struct {
+	sendMu       sync.Mutex // serializes per-peer StepSpectator sends (lock order: sendMu -> b.mu)
 	peer         PeerID
 	delayTicks   uint32
 	hasDelivered bool
@@ -254,23 +280,36 @@ func NewSnapshotBroadcaster(cfg SnapshotBroadcasterConfig) *SnapshotBroadcaster 
 	maxTicks := cfg.MaxTicks
 	if maxTicks <= 0 {
 		if cfg.BufferDuration > 0 {
-			maxTicks = int(math.Ceil(cfg.BufferDuration.Seconds()*tickRate)) + 1
+			needed := math.Ceil(cfg.BufferDuration.Seconds()*tickRate) + 1
+			if math.IsNaN(needed) || math.IsInf(needed, 0) || needed >= float64(maxBroadcasterTicks) {
+				maxTicks = maxBroadcasterTicks
+			} else {
+				maxTicks = int(needed)
+			}
 		} else {
 			maxTicks = DefaultBroadcasterMaxTicks
-			if int(delayTicks)+int(math.Ceil(tickRate)) > maxTicks {
-				maxTicks = int(delayTicks) + int(math.Ceil(tickRate))
+			needed := float64(delayTicks) + math.Ceil(tickRate)
+			if needed > float64(maxTicks) {
+				if needed >= float64(maxBroadcasterTicks) {
+					maxTicks = maxBroadcasterTicks
+				} else {
+					maxTicks = int(needed)
+				}
 			}
 		}
 	}
 	if maxTicks < 1 {
 		maxTicks = 1
 	}
+	if maxTicks > maxBroadcasterTicks {
+		maxTicks = maxBroadcasterTicks
+	}
 	maxBytes := cfg.MaxBytes
 	if maxBytes <= 0 {
 		maxBytes = DefaultBroadcasterMaxBytes
 	}
 	maxSnapSize := cfg.MaxSnapshotSize
-	if maxSnapSize == 0 {
+	if maxSnapSize <= 0 {
 		maxSnapSize = DefaultMaxSnapshotSize
 	} else {
 		maxSnapSize = max(maxSnapSize, minSnapshotSize)
@@ -591,10 +630,11 @@ func (b *SnapshotBroadcaster) IsSpectator(peer PeerID) bool {
 }
 
 // StepSpectator delivers the next due snapshot(s) to peer in strictly ascending
-// tick order up to headTick - delayTicks. It returns the last tick delivered,
-// whether any snapshot was sent, and the first transport send error (if any).
-// Before delayTicks have elapsed since the first recorded tick of the epoch,
-// nothing is sent so live state is never leaked.
+// tick order up to headTick - delayTicks. If a spectator falls far behind, it
+// fast-forwards to the latest due full snapshot rather than bursting an
+// unbounded backlog. Concurrent calls for the same peer are serialized so ticks
+// are never duplicated or regressed. Before delayTicks have elapsed since the
+// first recorded tick of the epoch, nothing is sent so live state is never leaked.
 func (b *SnapshotBroadcaster) StepSpectator(peer PeerID, transport Transport) (uint32, bool, error) {
 	if b == nil || transport == nil {
 		return 0, false, nil
@@ -605,7 +645,16 @@ func (b *SnapshotBroadcaster) StepSpectator(peer PeerID, transport Transport) (u
 	}
 	b.mu.Lock()
 	s := b.spectators[peer]
-	if s == nil || b.count == 0 || !b.hasFirstTick {
+	b.mu.Unlock()
+	if s == nil {
+		return 0, false, nil
+	}
+
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+
+	b.mu.Lock()
+	if b.spectators[peer] != s || b.count == 0 || !b.hasFirstTick {
 		b.mu.Unlock()
 		return 0, false, nil
 	}
@@ -622,29 +671,33 @@ func (b *SnapshotBroadcaster) StepSpectator(peer PeerID, transport Transport) (u
 		return 0, false, nil
 	}
 	cutoffTick := newest.Tick - s.delayTicks
+	cutoffIdx := b.findLatestAtOrBeforeLocked(cutoffTick)
+	if cutoffIdx < 0 {
+		b.specUnderruns++
+		b.mu.Unlock()
+		return 0, false, nil
+	}
 
 	var toSend []delivery
 	if !s.hasDelivered {
 		// Newly joined spectator starts at the latest frame at or before cutoffTick
 		// so it begins at live-minus-delay without replaying ancient history or leaking live ticks.
-		idx := b.findLatestAtOrBeforeLocked(cutoffTick)
-		if idx < 0 {
-			b.specUnderruns++
-			b.mu.Unlock()
-			return 0, false, nil
-		}
-		f := b.frameAtLocked(idx)
+		f := b.frameAtLocked(cutoffIdx)
 		toSend = append(toSend, delivery{tick: f.Tick, payloads: f.Payloads})
 	} else {
-		// Deliver all buffered frames strictly after s.lastTick and <= cutoffTick in ascending order.
 		startIdx := b.findFirstAfterLocked(s.lastTick)
-		if startIdx >= 0 {
-			for i := startIdx; i < b.count; i++ {
-				f := b.frameAtLocked(i)
-				if tickAfter(f.Tick, cutoffTick) {
-					break
-				}
+		if startIdx >= 0 && startIdx <= cutoffIdx {
+			due := cutoffIdx - startIdx + 1
+			if due > maxSpectatorCatchupFrames {
+				// Every buffered entry is a self-contained full snapshot; fast-forward
+				// directly to the latest due frame instead of bursting a huge backlog.
+				f := b.frameAtLocked(cutoffIdx)
 				toSend = append(toSend, delivery{tick: f.Tick, payloads: f.Payloads})
+			} else {
+				for i := startIdx; i <= cutoffIdx; i++ {
+					f := b.frameAtLocked(i)
+					toSend = append(toSend, delivery{tick: f.Tick, payloads: f.Payloads})
+				}
 			}
 		}
 	}
@@ -686,9 +739,11 @@ func (b *SnapshotBroadcaster) StepSpectator(peer PeerID, transport Transport) (u
 
 	if sentAny {
 		b.mu.Lock()
-		if cur := b.spectators[peer]; cur != nil && cur.epoch == epoch {
-			cur.hasDelivered = true
-			cur.lastTick = lastSent
+		if cur := b.spectators[peer]; cur == s && cur.epoch == epoch {
+			if !cur.hasDelivered || tickAfter(lastSent, cur.lastTick) {
+				cur.hasDelivered = true
+				cur.lastTick = lastSent
+			}
 		}
 		b.specFramesSent += framesOK
 		b.specBytesSent += bytesOK
@@ -750,12 +805,14 @@ func (b *SnapshotBroadcaster) CaptureKillcam(opts KillcamOptions) (*KillcamClip,
 		}
 	}
 	endFrame := b.frameAtLocked(endIdx)
-	// Include frames with tick in [endTick - (windowTicks-1), endTick] in RFC 1982 order.
-	minTick := endFrame.Tick - uint32(windowTicks-1)
+	// Include frames whose tick distance from endFrame.Tick is at most windowTicks-1
+	// in RFC 1982 serial order, capping at math.MaxUint32/2 so large opts.Ticks never wrap.
+	maxSpan := uint32(min(windowTicks-1, math.MaxUint32/2))
 	startIdx := endIdx
 	for startIdx > 0 {
 		prev := b.frameAtLocked(startIdx - 1)
-		if tickBefore(prev.Tick, minTick) {
+		span := tickDelta(endFrame.Tick, prev.Tick)
+		if span < 0 || uint32(span) > maxSpan {
 			break
 		}
 		startIdx--
@@ -825,7 +882,7 @@ func (b *SnapshotBroadcaster) StartKillcam(peer PeerID, opts KillcamOptions) (*K
 	}
 	b.mu.Unlock()
 
-	return clip, nil
+	return clip.Clone(), nil
 }
 
 // StopKillcam cancels peer's active killcam stream and reports whether one was active.
@@ -929,8 +986,13 @@ func (b *SnapshotBroadcaster) StepKillcam(peer PeerID, transport Transport) (Kil
 	}
 
 	total := len(s.clip.Frames)
+	if math.IsNaN(s.cursor) || math.IsInf(s.cursor, 0) || s.cursor < 0 || s.cursor >= float64(total) {
+		b.stopKillcamLocked(peer)
+		b.mu.Unlock()
+		return KillcamFrame{}, false, nil
+	}
 	idx := int(math.Floor(s.cursor))
-	if idx >= total {
+	if idx < 0 || idx >= total {
 		b.stopKillcamLocked(peer)
 		b.mu.Unlock()
 		return KillcamFrame{}, false, nil
@@ -939,7 +1001,7 @@ func (b *SnapshotBroadcaster) StepKillcam(peer PeerID, transport Transport) (Kil
 	// Slow-motion (< 1.0): advance cursor and wait until cursor reaches a new frame.
 	if idx == s.emitted {
 		s.cursor += s.speed
-		if int(math.Floor(s.cursor)) >= total {
+		if math.IsNaN(s.cursor) || math.IsInf(s.cursor, 0) || s.cursor >= float64(total) {
 			b.stopKillcamLocked(peer)
 		}
 		b.mu.Unlock()
@@ -951,7 +1013,7 @@ func (b *SnapshotBroadcaster) StepKillcam(peer PeerID, transport Transport) (Kil
 	ch := s.channel
 	s.emitted = idx
 	s.cursor += s.speed
-	done := idx == total-1 || int(math.Floor(s.cursor)) >= total
+	done := idx == total-1 || math.IsNaN(s.cursor) || math.IsInf(s.cursor, 0) || s.cursor >= float64(total)
 	if done {
 		b.stopKillcamLocked(peer)
 	}
