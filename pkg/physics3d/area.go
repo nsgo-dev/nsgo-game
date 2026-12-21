@@ -535,6 +535,22 @@ func (w *World) evaluateBodyAreas(b *Body, entries []activeAreaEntry) AreaEffect
 			continue
 		}
 		if b.Shape.Kind == ShapeCompound {
+			if w.ShouldCollide != nil {
+				canAny := false
+				for ci, child := range ws.Children {
+					if child.Trigger {
+						continue
+					}
+					layerB, maskB, _ := b.childEffective(ci)
+					if canCollideMasks(e.body.Layer, e.body.Mask, layerB, maskB) {
+						canAny = true
+						break
+					}
+				}
+				if !canAny || !w.shouldCollidePair(e.body, b) {
+					continue
+				}
+			}
 			hit := false
 			for ci, child := range ws.Children {
 				if child.Trigger {
@@ -556,6 +572,9 @@ func (w *World) evaluateBodyAreas(b *Body, entries []activeAreaEntry) AreaEffect
 			continue
 		}
 		if !CanCollide(e.body, b) {
+			continue
+		}
+		if !w.shouldCollidePair(e.body, b) {
 			continue
 		}
 		if TestShapes(e.worldShape, ws).Hit {

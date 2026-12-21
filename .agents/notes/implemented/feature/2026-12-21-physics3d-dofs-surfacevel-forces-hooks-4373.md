@@ -44,7 +44,7 @@ This extends [physics3d manifolds and inertia](2026-11-25-physics3d-manifolds-an
 ### Snapshot v8 persistence and `sceneformat` `body3d` schema
 
 - `SnapshotVersion` bumps from `7` to `8` (still restoring v1–v7), persisting `BodySnapshot.AllowedDOFs`, `SurfaceVel`, `SurfaceAngularVel`, `Force`, `Torque`, and `TriMeshSnapshot.SurfaceVel`, `SurfaceAngularVel` with validation of unknown DOF bits and non-finite vectors in `Restore`. `World.Checksum()` hashes these fields under optional tags (`6`–`10` on bodies, `2` on triangle meshes) only when non-zero so existing golden hashes stay unchanged.
-- `sceneformat.Body3DComponent()` exposes `angVx`/`angVy`/`angVz`, `bullet`, `allowSleep`, `lockLinearX`/`Y`/`Z`, `lockAngularX`/`Y`/`Z`, `surfaceVelX`/`Y`/`Z`, and `surfaceAngVx`/`Y`/`Z`, wired through `BuildPhysics`, `BuildPhysics3D`, `cloth3d`, and `ragdoll` static colliders, with regenerated draft-07 JSON schemas.
+- `sceneformat.Body3DComponent()` exposes `angVx`/`angVy`/`angVz`, `bullet`, `allowSleep`, `lockLinearX`/`Y`/`Z`, `lockAngularX`/`Y`/`Z`, `surfaceVelX`/`Y`/`Z`, and `surfaceAngVx`/`Y`/`Z`, wired through `BuildPhysics`, `BuildPhysics3D`, `cloth3d`, and `ragdoll` static colliders. `SceneSchema` builds component schemas dynamically from `PhysicsComponentRegistry()` so no static schema JSON files changed; updating the `body3d` reference table in `docs/public/{en,zh}/editor.md` is deferred out of this PR to keep edits disjoint from parallel editor work.
 
 ## Alternatives considered
 

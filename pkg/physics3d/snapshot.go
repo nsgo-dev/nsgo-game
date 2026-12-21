@@ -65,12 +65,13 @@ type BodySnapshot struct {
 	Bullet             bool             `json:"bullet,omitempty"`
 	Area               AreaSettings     `json:"area"`
 
-	SleepTimer     float32 `json:"sleepTimer,omitempty"`
-	ResidualDepth  float32 `json:"residualDepth,omitempty"`
-	LastPos        Vec3    `json:"lastPos"`
-	LastRot        Quat    `json:"lastRot"`
-	HavePose       bool    `json:"havePose,omitempty"`
-	RestingOnVoxel bool    `json:"restingOnVoxel,omitempty"`
+	SleepTimer        float32     `json:"sleepTimer,omitempty"`
+	ResidualDepth     float32     `json:"residualDepth,omitempty"`
+	LastPos           Vec3        `json:"lastPos"`
+	LastRot           Quat        `json:"lastRot"`
+	LastEffectiveDOFs AllowedDOFs `json:"lastEffectiveDOFs,omitempty"`
+	HavePose          bool        `json:"havePose,omitempty"`
+	RestingOnVoxel    bool        `json:"restingOnVoxel,omitempty"`
 }
 
 // PairKeySnapshot is a JSON-serializable body ID pair.
@@ -456,6 +457,7 @@ func snapshotBody3D(b *Body, matIdx *int) BodySnapshot {
 		ResidualDepth:      b.residualDepth,
 		LastPos:            b.lastPos,
 		LastRot:            b.lastRot,
+		LastEffectiveDOFs:  b.lastEffectiveDOFs,
 		HavePose:           b.havePose,
 		RestingOnVoxel:     b.restingOnVoxel,
 	}
@@ -468,6 +470,13 @@ func applyBody3DSnapshot(dst *Body, src BodySnapshot, mat *PhysicsMaterial, snap
 	if snapVersion < 3 || (!allowSleep && !allowSleepSet) {
 		allowSleep = true
 		allowSleepSet = true
+	}
+	lastDOFs := src.LastEffectiveDOFs
+	if snapVersion < 8 {
+		lastDOFs = src.AllowedDOFs & LockAll
+		if src.LockRotation {
+			lastDOFs |= LockAngularAll
+		}
 	}
 	*dst = Body{
 		ID:                 src.ID,
@@ -510,6 +519,7 @@ func applyBody3DSnapshot(dst *Body, src BodySnapshot, mat *PhysicsMaterial, snap
 		residualDepth:      src.ResidualDepth,
 		lastPos:            src.LastPos,
 		lastRot:            src.LastRot,
+		lastEffectiveDOFs:  lastDOFs,
 		havePose:           src.HavePose,
 		restingOnVoxel:     src.RestingOnVoxel,
 		force:              src.Force,
@@ -1706,8 +1716,8 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		if bs.MaterialIndex != nil && (*bs.MaterialIndex < 0 || *bs.MaterialIndex >= len(snap.Materials)) {
 			return fmt.Errorf("physics3d: bodies[%d] has out-of-range materialIndex %d (materials len %d)", i, *bs.MaterialIndex, len(snap.Materials))
 		}
-		if bs.AllowedDOFs&^LockAll != 0 {
-			return fmt.Errorf("physics3d: bodies[%d] has invalid allowedDOFs bitmask %#x", i, uint8(bs.AllowedDOFs))
+		if bs.AllowedDOFs&^LockAll != 0 || bs.LastEffectiveDOFs&^LockAll != 0 {
+			return fmt.Errorf("physics3d: bodies[%d] has invalid allowedDOFs bitmask %#x", i, uint8(bs.AllowedDOFs|bs.LastEffectiveDOFs))
 		}
 		if !isFiniteVec(bs.SurfaceVel) || !isFiniteVec(bs.SurfaceAngularVel) {
 			return fmt.Errorf("physics3d: bodies[%d] has non-finite surface velocity", i)
@@ -2583,6 +2593,10 @@ func hashBody3D(h *detmath.Hasher, b *Body) {
 	if b.torque != (Vec3{}) {
 		h.WriteUint8(10)
 		hashVec3(h, b.torque)
+	}
+	if b.havePose && b.lastEffectiveDOFs != b.effectiveDOFLocks() {
+		h.WriteUint8(11)
+		h.WriteUint8(uint8(b.lastEffectiveDOFs))
 	}
 }
 

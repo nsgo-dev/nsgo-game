@@ -148,20 +148,21 @@ type Body struct {
 	sleepTimer         float32
 	// residualDepth is the deepest contact b was left in by the last Step's final position pass.
 	residualDepth float32
-	// lastPos and lastRot are the pose at the end of the previous Step, so a kinematic body moved by setting Pos or Rot directly still wakes what it touches.
-	lastPos        Vec3
-	lastRot        Quat
-	havePose       bool
-	restingOnVoxel bool
-	islandStamp    uint64
-	islandIdx      int
-	invICacheRot   Quat
-	invICacheLocal SymMat3
-	invICacheWorld SymMat3
-	invICacheDOFs  AllowedDOFs
-	invICacheValid bool
-	force          Vec3
-	torque         Vec3
+	// lastPos, lastRot, and lastEffectiveDOFs are the pose and effective DOF lock state at the end of the previous Step, so external edits wake sleeping bodies and what they touch.
+	lastPos           Vec3
+	lastRot           Quat
+	lastEffectiveDOFs AllowedDOFs
+	havePose          bool
+	restingOnVoxel    bool
+	islandStamp       uint64
+	islandIdx         int
+	invICacheRot      Quat
+	invICacheLocal    SymMat3
+	invICacheWorld    SymMat3
+	invICacheDOFs     AllowedDOFs
+	invICacheValid    bool
+	force             Vec3
+	torque            Vec3
 }
 
 // NewStaticBody returns a static Body placed at pos with default friction.
@@ -281,8 +282,13 @@ func (b *Body) ApplyImpulse(impulse Vec3) {
 	if imp == (Vec3{}) {
 		return
 	}
+	dv := imp.Scale(b.InvMass)
+	nextVel := b.Vel.Add(dv)
+	if !isFiniteVec(dv) || !isFiniteVec(nextVel) {
+		return
+	}
 	b.Wake()
-	b.Vel = b.Vel.Add(imp.Scale(b.InvMass))
+	b.Vel = nextVel
 }
 
 // ApplyAngularImpulse adds the angular velocity delta produced by impulse to a
@@ -296,8 +302,17 @@ func (b *Body) ApplyAngularImpulse(impulse Vec3) {
 	if imp == (Vec3{}) {
 		return
 	}
+	invT := b.WorldInvInertiaTensor()
+	if invT.IsZero() {
+		return
+	}
+	dw := invT.MulVec(imp)
+	nextAng := b.AngVel.Add(dw)
+	if !isFiniteVec(dw) || !isFiniteVec(nextAng) {
+		return
+	}
 	b.Wake()
-	b.applyAngularImpulseWorld(imp)
+	b.AngVel = nextAng
 }
 
 // ApplyImpulseAtPoint applies linear impulse at worldPoint, imparting both
@@ -309,18 +324,42 @@ func (b *Body) ApplyImpulseAtPoint(impulse, worldPoint Vec3) {
 	}
 	linImp := maskLinearVec(impulse, b.AllowedDOFs)
 	r := worldPoint.Sub(b.WorldCenterOfMass())
-	angImp := maskAngularVec(r.Cross(impulse), b.effectiveDOFLocks())
-	hasLin := b.InvMass > 0 && linImp != (Vec3{})
-	hasAng := !b.allAngularLocked() && (b.InvInertia > 0 || !b.InvInertiaTensor.IsZero()) && angImp != (Vec3{})
+	rawAng := r.Cross(impulse)
+	var angImp Vec3
+	if isFiniteVec(rawAng) {
+		angImp = maskAngularVec(rawAng, b.effectiveDOFLocks())
+	}
+	var nextVel Vec3
+	hasLin := false
+	if b.InvMass > 0 && linImp != (Vec3{}) {
+		dv := linImp.Scale(b.InvMass)
+		cand := b.Vel.Add(dv)
+		if isFiniteVec(dv) && isFiniteVec(cand) {
+			nextVel = cand
+			hasLin = true
+		}
+	}
+	var nextAng Vec3
+	hasAng := false
+	if !b.allAngularLocked() && angImp != (Vec3{}) {
+		if invT := b.WorldInvInertiaTensor(); !invT.IsZero() {
+			dw := invT.MulVec(angImp)
+			cand := b.AngVel.Add(dw)
+			if isFiniteVec(dw) && isFiniteVec(cand) {
+				nextAng = cand
+				hasAng = true
+			}
+		}
+	}
 	if !hasLin && !hasAng {
 		return
 	}
 	b.Wake()
 	if hasLin {
-		b.Vel = b.Vel.Add(linImp.Scale(b.InvMass))
+		b.Vel = nextVel
 	}
 	if hasAng {
-		b.applyAngularImpulseWorld(angImp)
+		b.AngVel = nextAng
 	}
 }
 
@@ -842,6 +881,7 @@ func (w *World) trySkipSleepingStep() bool {
 		if b.Pos != p.cachedPos || b.Rot != p.cachedRot ||
 			b.Vel != (Vec3{}) || b.AngVel != (Vec3{}) ||
 			b.force != (Vec3{}) || b.torque != (Vec3{}) || b.hasSurfaceMotion() ||
+			b.dofsChangedSinceStep() ||
 			(!b.Static && !b.Kinematic && (!b.Sleeping || !b.allowsSleep())) ||
 			b.IsTrigger || p.hasTriggerChild ||
 			b.Layer != p.cachedLayer || b.Mask != p.cachedMask ||
@@ -1878,8 +1918,9 @@ func (w *World) stepSubstep(dt time.Duration) {
 		w.wakeIslands()
 	}
 	for _, b := range w.bodies {
-		if !b.havePose || b.lastPos != b.Pos || b.lastRot != b.Rot {
-			b.lastPos, b.lastRot, b.havePose = b.Pos, b.Rot, true
+		effDOFs := b.effectiveDOFLocks()
+		if !b.havePose || b.lastPos != b.Pos || b.lastRot != b.Rot || b.lastEffectiveDOFs != effDOFs {
+			b.lastPos, b.lastRot, b.lastEffectiveDOFs, b.havePose = b.Pos, b.Rot, effDOFs, true
 		}
 	}
 

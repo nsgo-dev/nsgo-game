@@ -1,6 +1,9 @@
 package physics3d
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // Sleep defaults for World, in meters, radians, and seconds.
 const (
@@ -43,6 +46,10 @@ func (b *Body) allowsSleep() bool {
 
 func (b *Body) movedSinceStep() bool {
 	return b != nil && b.havePose && (b.Pos != b.lastPos || b.Rot != b.lastRot)
+}
+
+func (b *Body) dofsChangedSinceStep() bool {
+	return b != nil && b.havePose && b.effectiveDOFLocks() != b.lastEffectiveDOFs
 }
 
 func (b *Body) movingKinematic() bool {
@@ -260,7 +267,7 @@ func (w *World) wakeDisturbed(dtSec float32) {
 		if b == nil || b.Static || b.Kinematic || !b.Sleeping {
 			continue
 		}
-		if w.DisableSleep || !b.allowsSleep() || b.Vel != (Vec3{}) || b.AngVel != (Vec3{}) || b.force != (Vec3{}) || b.torque != (Vec3{}) || b.movedSinceStep() {
+		if w.DisableSleep || !b.allowsSleep() || b.Vel != (Vec3{}) || b.AngVel != (Vec3{}) || b.force != (Vec3{}) || b.torque != (Vec3{}) || b.movedSinceStep() || b.dofsChangedSinceStep() {
 			b.Wake()
 			continue
 		}
@@ -268,19 +275,21 @@ func (w *World) wakeDisturbed(dtSec float32) {
 	}
 
 	if anySleeping {
-		for _, rec := range w.activeContacts {
+		processContact := func(rec activeContactRecord) {
 			a, b := rec.a, rec.b
 			inA, inB := w.inWorld(a), w.inWorld(b)
 			if rec.isTrigger {
 				if inA && inB {
-					if a.IsTrigger && a.Area.Active() && (a.movedSinceStep() || a.Vel != (Vec3{}) || a.AngVel != (Vec3{})) {
+					if a.IsTrigger && a.Area.Active() && !b.Static && !b.Kinematic && b.Sleeping &&
+						(a.movedSinceStep() || a.Vel != (Vec3{}) || a.AngVel != (Vec3{}) || w.isPairIgnored(a.ID, b.ID) || !w.shouldCollidePair(a, b)) {
 						b.wakeIfSleeping()
 					}
-					if b.IsTrigger && b.Area.Active() && (b.movedSinceStep() || b.Vel != (Vec3{}) || b.AngVel != (Vec3{})) {
+					if b.IsTrigger && b.Area.Active() && !a.Static && !a.Kinematic && a.Sleeping &&
+						(b.movedSinceStep() || b.Vel != (Vec3{}) || b.AngVel != (Vec3{}) || w.isPairIgnored(a.ID, b.ID) || !w.shouldCollidePair(a, b)) {
 						a.wakeIfSleeping()
 					}
 				}
-				continue
+				return
 			}
 			switch {
 			case !inA && inB:
@@ -288,12 +297,33 @@ func (w *World) wakeDisturbed(dtSec float32) {
 			case inA && !inB:
 				a.wakeIfSleeping()
 			case inA && inB:
+				aSleeping := !a.Static && !a.Kinematic && a.Sleeping
+				bSleeping := !b.Static && !b.Kinematic && b.Sleeping
+				if (aSleeping || bSleeping) && (w.isPairIgnored(a.ID, b.ID) || !w.shouldCollidePair(a, b)) {
+					a.wakeIfSleeping()
+					b.wakeIfSleeping()
+					return
+				}
 				if a.hasSurfaceMotion() || (a.isFixed() && (a.movedSinceStep() || a.movingKinematic())) {
 					b.wakeIfSleeping()
 				}
 				if b.hasSurfaceMotion() || (b.isFixed() && (b.movedSinceStep() || b.movingKinematic())) {
 					a.wakeIfSleeping()
 				}
+			}
+		}
+		if w.ShouldCollide != nil && len(w.activeContacts) > 0 {
+			keys := make([]contactKey, 0, len(w.activeContacts))
+			for k := range w.activeContacts {
+				keys = append(keys, k)
+			}
+			slices.SortFunc(keys, compareContactKeys)
+			for _, k := range keys {
+				processContact(w.activeContacts[k])
+			}
+		} else {
+			for _, rec := range w.activeContacts {
+				processContact(rec)
 			}
 		}
 		for _, j := range w.joints {

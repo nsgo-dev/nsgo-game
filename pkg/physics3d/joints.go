@@ -590,16 +590,31 @@ func solvePerpAngularLockVelocity(a, b *Body, t1, t2 Vec3) Vec3 {
 	k11 := invT.QuadForm(t1)
 	k22 := invT.QuadForm(t2)
 	k12 := t1.Dot(invT.MulVec(t2))
-	det := float32(k11*k22) - float32(k12*k12)
-	if abs32(det) <= 1e-12 {
-		return Vec3{}
-	}
 	r1 := -wRel.Dot(t1)
 	r2 := -wRel.Dot(t2)
-	invDet := 1 / det
-	l1 := (float32(k22*r1) - float32(k12*r2)) * invDet
-	l2 := (float32(k11*r2) - float32(k12*r1)) * invDet
-	imp := t1.Scale(l1).Add(t2.Scale(l2))
+	det := float32(k11*k22) - float32(k12*k12)
+	var imp Vec3
+	if abs32(det) > 1e-12 {
+		invDet := 1 / det
+		l1 := (float32(k22*r1) - float32(k12*r2)) * invDet
+		l2 := (float32(k11*r2) - float32(k12*r1)) * invDet
+		imp = t1.Scale(l1).Add(t2.Scale(l2))
+	} else if k11 > 1e-12 && k22 > 1e-12 {
+		tr := k11 + k22
+		invTr2 := 1 / float32(tr*tr)
+		l1 := (float32(k11*r1) + float32(k12*r2)) * invTr2
+		l2 := (float32(k12*r1) + float32(k22*r2)) * invTr2
+		imp = t1.Scale(l1).Add(t2.Scale(l2))
+	} else if k11 > 1e-12 {
+		imp = t1.Scale(r1 / k11)
+	} else if k22 > 1e-12 {
+		imp = t2.Scale(r2 / k22)
+	} else {
+		return Vec3{}
+	}
+	if !isFiniteVec(imp) {
+		return Vec3{}
+	}
 	applyAngularImpulsePair(a, b, imp)
 	return imp
 }
