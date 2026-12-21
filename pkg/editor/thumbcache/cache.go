@@ -156,19 +156,21 @@ type Service struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu       sync.Mutex
-	cond     *sync.Cond
-	closed   bool
-	gen      uint64
-	mem      map[string]*memEntry
-	queued   map[string]bool
-	queue    []queuedJob
-	inFlight int
-	idleCond *sync.Cond
+	mu        sync.Mutex
+	cond      *sync.Cond
+	closed    bool
+	gen       uint64
+	mem       map[string]*memEntry
+	queuedGen map[string]uint64
+	queue     []queuedJob
+	inFlight  int
+	idleCond  *sync.Cond
 
 	diskMu        sync.Mutex
 	diskEntries   map[string]diskManifestEntry // keyed by entry.Path
 	manifestDirty bool
+	closeFlush    sync.Once
+	closeFlushErr error
 
 	wg sync.WaitGroup
 
@@ -212,8 +214,9 @@ func New(cfg Config) *Service {
 		onReady:      cfg.OnReady,
 		ctx:          ctx,
 		cancel:       cancel,
+		gen:          1,
 		mem:          make(map[string]*memEntry),
-		queued:       make(map[string]bool),
+		queuedGen:    make(map[string]uint64),
 		diskEntries:  make(map[string]diskManifestEntry),
 	}
 	s.cond = sync.NewCond(&s.mu)
@@ -276,16 +279,16 @@ func (s *Service) Lookup(req Request) (Result, bool) {
 			s.memHits.Add(1)
 			return ent.res, true
 		}
-		// Revalidate in background; keep showing the previous image until the fresh hash check completes.
-		if !s.queued[key] {
-			s.queued[key] = true
+		// Revalidate in background at the current generation; keep showing the previous image until ready.
+		if s.queuedGen[key] < s.gen {
+			s.queuedGen[key] = s.gen
 			s.queue = append(s.queue, queuedJob{req: req, key: key, gen: s.gen})
 			s.cond.Signal()
 		}
 		return ent.res, ent.res.Image != nil || ent.res.Err != nil
 	}
-	if !s.queued[key] {
-		s.queued[key] = true
+	if s.queuedGen[key] < s.gen {
+		s.queuedGen[key] = s.gen
 		s.queue = append(s.queue, queuedJob{req: req, key: key, gen: s.gen})
 		s.cond.Signal()
 	}
@@ -294,12 +297,14 @@ func (s *Service) Lookup(req Request) (Result, bool) {
 
 // MarkAllStale marks every in-memory entry for background content-hash revalidation on the
 // next Lookup without discarding the disk cache. Unchanged files hit the disk cache with
-// zero software-GPU re-renders.
+// zero software-GPU re-renders. Bumping generation ensures in-flight renders from an earlier
+// generation cannot overwrite invalidated entries.
 func (s *Service) MarkAllStale() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
+	s.gen++
 	for _, ent := range s.mem {
 		ent.stale = true
 	}
@@ -312,8 +317,10 @@ func (s *Service) EvictPaths(keys []string) {
 		return
 	}
 	s.mu.Lock()
+	s.gen++
 	for _, k := range keys {
 		delete(s.mem, k)
+		delete(s.queuedGen, k)
 	}
 	s.mu.Unlock()
 }
@@ -324,13 +331,19 @@ func (s *Service) RetainPaths(keep map[string]bool) {
 		return
 	}
 	s.mu.Lock()
+	evicted := false
 	for k := range s.mem {
 		if strings.HasPrefix(k, "mesh:") {
 			continue
 		}
 		if !keep[k] {
 			delete(s.mem, k)
+			delete(s.queuedGen, k)
+			evicted = true
 		}
+	}
+	if evicted {
+		s.gen++
 	}
 	s.mu.Unlock()
 }
@@ -351,27 +364,29 @@ func (s *Service) Wait() {
 }
 
 // Close cancels pending work, waits for all workers to release their software GPU renderers
-// and exit, and flushes the persistent disk manifest. Safe to call multiple times.
+// and exit, and flushes the persistent disk manifest. Safe to call multiple times or concurrently:
+// every caller waits until all workers have exited.
 func (s *Service) Close() error {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil
+	if !s.closed {
+		s.closed = true
+		s.queue = nil
+		s.queuedGen = make(map[string]uint64)
+		s.cancel()
+		s.cond.Broadcast()
+		s.idleCond.Broadcast()
 	}
-	s.closed = true
-	s.queue = nil
-	s.queued = make(map[string]bool)
-	s.cancel()
-	s.cond.Broadcast()
-	s.idleCond.Broadcast()
 	s.mu.Unlock()
 
 	s.wg.Wait()
 	if s.cacheDir != "" {
-		return s.flushDiskManifest()
+		s.closeFlush.Do(func() {
+			s.closeFlushErr = s.flushDiskManifest()
+		})
+		return s.closeFlushErr
 	}
 	return nil
 }
@@ -410,7 +425,9 @@ func (s *Service) workerLoop() {
 
 		var notifyKey string
 		s.mu.Lock()
-		delete(s.queued, job.key)
+		if s.queuedGen[job.key] == job.gen {
+			delete(s.queuedGen, job.key)
+		}
 		s.inFlight--
 		if !s.closed && job.gen == s.gen {
 			prev := s.mem[job.key]
@@ -545,20 +562,42 @@ func (s *Service) processJob(job queuedJob, ensureSR func() *gpu.SoftwareRendere
 func (s *Service) loadDiskManifest() {
 	s.diskMu.Lock()
 	defer s.diskMu.Unlock()
-	raw, err := os.ReadFile(filepath.Join(s.cacheDir, manifestFileName))
+	manifestPath := filepath.Join(s.cacheDir, manifestFileName)
+	raw, err := readFileBounded(manifestPath, maxDiskManifestBytes)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			s.purgeOrphanedDiskCacheLocked()
+		}
 		return
 	}
 	var m diskManifest
 	if err := json.Unmarshal(raw, &m); err != nil {
+		s.purgeOrphanedDiskCacheLocked()
 		return
 	}
 	if m.Version != 1 || m.RendererVersion != RendererVersion {
+		s.purgeOrphanedDiskCacheLocked()
 		return
 	}
 	for _, e := range m.Entries {
-		if e.Path != "" && e.Hash != "" && e.File != "" {
+		if e.Path != "" && e.Hash != "" && e.File != "" && filepath.Base(e.File) == e.File && !strings.ContainsAny(e.File, "/\\") {
 			s.diskEntries[e.Path] = e
+		}
+	}
+}
+
+func (s *Service) purgeOrphanedDiskCacheLocked() {
+	entries, err := os.ReadDir(s.cacheDir)
+	if err != nil {
+		return
+	}
+	for _, de := range entries {
+		if de.IsDir() {
+			continue
+		}
+		name := de.Name()
+		if strings.HasSuffix(strings.ToLower(name), ".png") || name == manifestFileName {
+			_ = os.Remove(filepath.Join(s.cacheDir, name))
 		}
 	}
 }
@@ -575,8 +614,14 @@ func (s *Service) readDiskCache(key, hashHex string) (Result, bool) {
 		return Result{}, false
 	}
 	pngPath := filepath.Join(s.cacheDir, ent.File)
-	raw, err := os.ReadFile(pngPath)
+	raw, err := readFileBounded(pngPath, maxDiskPNGBytes)
 	if err != nil {
+		return Result{}, false
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 ||
+		cfg.Width > maxDiskPNGDim || cfg.Height > maxDiskPNGDim ||
+		int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
 		return Result{}, false
 	}
 	decoded, err := png.Decode(bytes.NewReader(raw))
@@ -584,7 +629,7 @@ func (s *Service) readDiskCache(key, hashHex string) (Result, bool) {
 		return Result{}, false
 	}
 	b := decoded.Bounds()
-	if b.Dx() <= 0 || b.Dy() <= 0 {
+	if b.Dx() <= 0 || b.Dy() <= 0 || b.Dx() > maxDiskPNGDim || b.Dy() > maxDiskPNGDim {
 		return Result{}, false
 	}
 	rgba, ok := decoded.(*image.RGBA)
@@ -621,16 +666,21 @@ func (s *Service) writeDiskCache(key string, kind Kind, res Result) {
 	if err := png.Encode(&buf, res.Image); err != nil {
 		return
 	}
+	fileName := res.Hash + ".png"
+
+	// Serialize all disk cache PNG writes, manifest writes, and LRU removals under diskMu
+	// so concurrent workers never overwrite a newer manifest or remove a freshly written PNG.
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
+
 	if err := os.MkdirAll(s.cacheDir, 0o755); err != nil {
 		return
 	}
-	fileName := res.Hash + ".png"
 	pngPath := filepath.Join(s.cacheDir, fileName)
 	if err := atomicfile.Write(pngPath, buf.Bytes(), 0o644); err != nil {
 		return
 	}
 
-	s.diskMu.Lock()
 	oldFile := ""
 	if prev, ok := s.diskEntries[key]; ok && prev.File != fileName {
 		oldFile = prev.File
@@ -650,19 +700,15 @@ func (s *Service) writeDiskCache(key string, kind Kind, res Result) {
 	if oldFile != "" && !s.isFileReferencedLocked(oldFile) {
 		toDelete = append(toDelete, oldFile)
 	}
-	manifestBytes, merr := s.marshalManifestLocked()
-	if merr == nil {
-		s.manifestDirty = false
-	}
-	s.diskMu.Unlock()
-
 	for _, f := range toDelete {
 		if filepath.Base(f) == f && !strings.ContainsAny(f, "/\\") {
 			_ = os.Remove(filepath.Join(s.cacheDir, f))
 		}
 	}
-	if merr == nil {
-		_ = atomicfile.Write(filepath.Join(s.cacheDir, manifestFileName), manifestBytes, 0o644)
+	if manifestBytes, merr := s.marshalManifestLocked(); merr == nil {
+		if werr := atomicfile.Write(filepath.Join(s.cacheDir, manifestFileName), manifestBytes, 0o644); werr == nil {
+			s.manifestDirty = false
+		}
 	}
 }
 
@@ -729,20 +775,20 @@ func (s *Service) marshalManifestLocked() ([]byte, error) {
 
 func (s *Service) flushDiskManifest() error {
 	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
 	if !s.manifestDirty {
-		s.diskMu.Unlock()
 		return nil
 	}
 	data, err := s.marshalManifestLocked()
-	if err == nil {
-		s.manifestDirty = false
-	}
-	s.diskMu.Unlock()
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(s.cacheDir, 0o755); err != nil {
 		return err
 	}
-	return atomicfile.Write(filepath.Join(s.cacheDir, manifestFileName), data, 0o644)
+	if err := atomicfile.Write(filepath.Join(s.cacheDir, manifestFileName), data, 0o644); err != nil {
+		return err
+	}
+	s.manifestDirty = false
+	return nil
 }

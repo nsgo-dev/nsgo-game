@@ -60,11 +60,28 @@ func modelDropTarget(cx *core.Scope, ed *Editor, frame core.View) core.Node {
 			if ed.Playing() {
 				return false
 			}
-			switch data.(type) {
+			switch d := data.(type) {
 			case ModelEntry:
 				return ed.ViewMode == ViewMode3D
 			case AssetDrawerDrag:
-				return ed.ViewMode == ViewMode2D || ed.ViewMode == ViewMode3D
+				if ed.ViewMode == ViewMode3D {
+					switch d.Kind {
+					case AssetKindModels, AssetKindMaterials, AssetKindParticles, AssetKindPrefabs:
+						return true
+					default:
+						return false
+					}
+				}
+				if ed.ViewMode == ViewMode2D {
+					if d.Kind == AssetKindModels {
+						return false
+					}
+					if d.Kind == AssetKindParticles && isParticles3DFilePath(d.Path) {
+						return false
+					}
+					return true
+				}
+				return false
 			case sceneFileDrag, prefabDrag:
 				return true
 			default:

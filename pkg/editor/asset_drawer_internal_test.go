@@ -215,3 +215,52 @@ func TestDecodeWAVPreviewRejectsOverflowChunkSize(t *testing.T) {
 		t.Fatalf("default activePreviewFrameInterval = %v, want 120ms", got)
 	}
 }
+
+func TestAssetDrawerThumbCompletionPatchesWithoutRescan(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel string, data []byte) {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("game.yaml", []byte("version: 2\nname: PatchTest\nid: dev.nsgo.patchtest\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\n"))
+	write("art/a.png", makeInternalTestPNG(t, 16, 16))
+	write("art/b.png", makeInternalTestPNG(t, 24, 24))
+	write("art/c.png", makeInternalTestPNG(t, 32, 32))
+
+	ed, err := New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ed.Close() })
+	ed.ProjectAssets = true
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	// First snapshot triggers 1 catalog scan and queues off-thread thumbnails.
+	_ = ed.AssetDrawerSnapshot()
+	scansAfterFirst := ed.assetDrawer.catalogScans
+	if scansAfterFirst != 1 {
+		t.Fatalf("catalogScans after initial snapshot = %d, want 1", scansAfterFirst)
+	}
+
+	// Wait for all thumbnails to complete and take another snapshot: must patch in-memory with ZERO extra scans!
+	ed.WaitAssetThumbnails()
+	snap := ed.AssetDrawerSnapshot()
+	if ed.assetDrawer.catalogScans != scansAfterFirst {
+		t.Fatalf("thumbnail completions triggered %d extra refs.Scan/WalkDir scans, want 0", ed.assetDrawer.catalogScans-scansAfterFirst)
+	}
+	if len(snap.AllItems) != 3 {
+		t.Fatalf("AllItems = %d, want 3", len(snap.AllItems))
+	}
+	for _, it := range snap.AllItems {
+		if it.Image.Pixels == nil || it.ImageWidth <= 0 {
+			t.Errorf("%s not patched with thumbnail pixels/dims after WaitAssetThumbnails", it.Path)
+		}
+	}
+}

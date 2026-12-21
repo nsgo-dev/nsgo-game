@@ -196,6 +196,7 @@ func collectModelDeps(rootDir, rel string, data []byte, add func(string)) {
 		}
 	case ".obj":
 		sc := bufio.NewScanner(bytes.NewReader(data))
+		sc.Buffer(make([]byte, 0, 64*1024), int(maxModelFileBytes)+1)
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
 			if strings.HasPrefix(line, "mtllib ") {
@@ -214,6 +215,7 @@ func collectModelDeps(rootDir, rel string, data []byte, add func(string)) {
 						mtlDir = ""
 					}
 					msc := bufio.NewScanner(bytes.NewReader(mtlData))
+					msc.Buffer(make([]byte, 0, 64*1024), int(maxYAMLFileBytes)+1)
 					for msc.Scan() {
 						ml := strings.TrimSpace(msc.Text())
 						fields := strings.Fields(ml)
@@ -236,6 +238,7 @@ func collectModelDeps(rootDir, rel string, data []byte, add func(string)) {
 func scanYAMLFieldValues(data []byte, keys map[string]bool) []string {
 	var out []string
 	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 0, 64*1024), int(maxYAMLFileBytes)+1)
 	for sc.Scan() {
 		line := sc.Text()
 		if idx := strings.IndexByte(line, '#'); idx >= 0 {

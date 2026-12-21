@@ -231,14 +231,16 @@ type assetDrawerState struct {
 	drag AssetDragState
 
 	// Catalog, view, preview, and metadata caches.
-	drawerRev  uint64
-	viewRev    uint64
-	previewRev uint64
-	cacheKey   string
-	cachedAll  []AssetDrawerItem
-	cachedDir  []string
-	thumbMap   map[string]decodedThumb
-	audioCache map[string]decodedAudioMeta
+	drawerRev      uint64
+	viewRev        uint64
+	previewRev     uint64
+	cacheKey       string
+	cachedThumbRev uint64
+	catalogScans   uint64
+	cachedAll      []AssetDrawerItem
+	cachedDir      []string
+	thumbMap       map[string]decodedThumb
+	audioCache     map[string]decodedAudioMeta
 
 	// Cached InspectAssetImport summary for AssetInspectorView (avoids per-rev disk I/O).
 	importCacheKey  string
@@ -287,6 +289,7 @@ type assetDrawerInspectorKey struct {
 type assetDrawerPreviewKey struct {
 	rail             assetDrawerRailKey
 	previewRev       uint64
+	livePreviewRev   uint64
 	audioPlayingPath string
 }
 
@@ -324,6 +327,7 @@ func (e *Editor) assetDrawerPreviewKey() assetDrawerPreviewKey {
 	return assetDrawerPreviewKey{
 		rail:             e.assetDrawerRailKey(),
 		previewRev:       e.assetDrawer.previewRev,
+		livePreviewRev:   e.assetDrawer.live.readyRev.Load(),
 		audioPlayingPath: e.assetDrawer.audioPlayingPath,
 	}
 }
@@ -365,6 +369,7 @@ func (e *Editor) resetAssetDrawerState() {
 	e.assetDrawer.previewFrame = 0
 	e.assetDrawer.previewAccum = 0
 	e.assetDrawer.cacheKey = ""
+	e.assetDrawer.cachedThumbRev = 0
 	e.assetDrawer.cachedAll = nil
 	e.assetDrawer.cachedDir = nil
 	e.assetDrawer.thumbMap = nil
@@ -866,14 +871,20 @@ func (e *Editor) AssetDrawerSnapshot() AssetDrawerSnapshot {
 }
 
 func (e *Editor) ensureAssetDrawerCatalog() ([]AssetDrawerItem, []string) {
-	key := fmt.Sprintf("%s\x00%d\x00%d\x00%d\x00%d\x00%d\x00%s\x00%s", e.ProjectPath, e.filesRev, e.assetsRev, e.assetDrawer.drawerRev, e.thumbReadyRev.Load(), e.scenesRev, e.ResolvedLanguage(), strings.Join(e.enabledPlugins, ","))
+	key := fmt.Sprintf("%s\x00%d\x00%d\x00%d\x00%d\x00%s\x00%s", e.ProjectPath, e.filesRev, e.assetsRev, e.assetDrawer.drawerRev, e.scenesRev, e.ResolvedLanguage(), strings.Join(e.enabledPlugins, ","))
 	if e.Project == nil || e.ProjectPath == "" {
 		// Standalone mode without a project directory: list resolver atlas frames.
 		return e.buildResolverOnlyAssets(), nil
 	}
+	curThumbRev := e.thumbReadyRev.Load()
 	if e.assetDrawer.cacheKey == key && e.assetDrawer.cachedAll != nil {
+		if e.assetDrawer.cachedThumbRev != curThumbRev {
+			e.patchCachedCatalogThumbnails()
+			e.assetDrawer.cachedThumbRev = curThumbRev
+		}
 		return e.assetDrawer.cachedAll, e.assetDrawer.cachedDir
 	}
+	e.assetDrawer.catalogScans++
 
 	root := filepath.Dir(e.ProjectPath)
 	fsys := os.DirFS(root)
@@ -1134,9 +1145,58 @@ func (e *Editor) ensureAssetDrawerCatalog() ([]AssetDrawerItem, []string) {
 	}
 
 	e.assetDrawer.cacheKey = key
+	e.assetDrawer.cachedThumbRev = curThumbRev
 	e.assetDrawer.cachedAll = items
 	e.assetDrawer.cachedDir = dirs
 	return items, dirs
+}
+
+// patchCachedCatalogThumbnails refreshes decoded/rendered thumbnail pixels and image dimensions
+// on cachedAll in memory when background thumbnails complete, avoiding a full refs.Scan + WalkDir.
+func (e *Editor) patchCachedCatalogThumbnails() {
+	for i := range e.assetDrawer.cachedAll {
+		it := &e.assetDrawer.cachedAll[i]
+		if it.Missing {
+			continue
+		}
+		var tcKind thumbcache.Kind
+		switch it.Kind {
+		case AssetKindSprites, AssetKindTiles:
+			if it.Atlas != "" && hasImageSource(it.Image) {
+				continue
+			}
+			tcKind = thumbcache.KindImage
+		case AssetKindModels:
+			tcKind = thumbcache.KindModel
+		case AssetKindMaterials:
+			tcKind = thumbcache.KindMaterial
+		case AssetKindParticles:
+			if isParticles3DFilePath(it.Path) {
+				tcKind = thumbcache.KindParticles3D
+			} else {
+				tcKind = thumbcache.KindParticles2D
+			}
+		case AssetKindPrefabs:
+			tcKind = thumbcache.KindPrefab
+		default:
+			continue
+		}
+		thumb, ok := e.lookupCachedThumb(it.Path, tcKind, nil)
+		if !ok || thumb.img.Pixels == nil {
+			continue
+		}
+		if it.Image.Pixels == thumb.img.Pixels && it.ImageWidth == thumb.w && it.ImageHeight == thumb.h {
+			continue
+		}
+		it.Image = thumb.img
+		tb := thumb.img.Pixels.Bounds()
+		it.Rect = sprite.Frame{W: float32(tb.Dx()), H: float32(tb.Dy())}
+		it.ImageWidth = thumb.w
+		it.ImageHeight = thumb.h
+		if it.Kind == AssetKindSprites || it.Kind == AssetKindTiles {
+			e.populateImageSliceAndMeta(it)
+		}
+	}
 }
 
 func (e *Editor) buildResolverOnlyAssets() []AssetDrawerItem {
@@ -1250,6 +1310,11 @@ func (e *Editor) populateImageAssetItem(
 		}
 	}
 
+	e.populateImageSliceAndMeta(item)
+}
+
+func (e *Editor) populateImageSliceAndMeta(item *AssetDrawerItem) {
+	stem := strings.TrimSuffix(item.Name, path.Ext(item.Name))
 	// If the asset has an import sidecar slice grid and no atlas clips yet, build playable slice frames.
 	if len(item.Clips) == 0 && item.Image.Pixels != nil && item.ImageWidth > 0 && item.ImageHeight > 0 {
 		if impInfo, err := e.InspectAssetImport(item.Path); err == nil {
@@ -1936,6 +2001,9 @@ func (e *Editor) cleanupAssetDrawerScope(cx *core.Scope) {
 	}
 	e.stopAssetPreviewLoop()
 	e.stopAssetAudioPreview()
+	if e.scope == cx || e.scope == nil {
+		e.setThumbPost(nil)
+	}
 	e.closeAssetLivePreview()
 	e.closeThumbCache()
 	if e.assetDrawer.audioMixerScope == cx {
@@ -2146,6 +2214,8 @@ func (e *Editor) dropAssetDragAt(drag AssetDrawerDrag, canvasX, canvasY float32)
 	}
 
 	switch drag.Kind {
+	case AssetKindModels:
+		return "", false, errors.New("editor: switch to 3D view to drop 3D models")
 	case AssetKindMaterials:
 		if hitID := e.HitTest(canvasX, canvasY); hitID != "" {
 			if err := e.SetObjectMaterial(hitID, drag.Path); err != nil {
@@ -2159,6 +2229,9 @@ func (e *Editor) dropAssetDragAt(drag AssetDrawerDrag, canvasX, canvasY float32)
 		}
 		return "", false, errors.New("editor: drop a material onto an object to assign it")
 	case AssetKindParticles:
+		if isParticles3DFilePath(drag.Path) {
+			return "", false, errors.New("editor: switch to 3D view to drop 3D particle emitters")
+		}
 		if err := e.lockedLayerErr(); err != nil {
 			return "", false, err
 		}
@@ -2180,7 +2253,7 @@ func (e *Editor) dropAssetDragAt(drag AssetDrawerDrag, canvasX, canvasY float32)
 		step := e.AssetSnapStep()
 		lx, ly := e.layerCoordsForActive(canvasX, canvasY)
 		sx, sy := snapAssetCoord(lx, step), snapAssetCoord(ly, step)
-		id, err := e.placeDrawerPrefab(drag.Path, [3]float32{sx, sy, 0}, false)
+		id, err := e.placeDrawerPrefab(e.ActiveLayer, drag.Path, [3]float32{sx, sy, 0}, false)
 		if err != nil {
 			return "", false, err
 		}
@@ -2253,6 +2326,14 @@ func (e *Editor) DropAssetAt3D(assetPath string, sx, sy, w, h float32) (objectID
 	if e == nil {
 		return "", false, errors.New("editor: nil editor")
 	}
+	wasDragging := e.assetDrawer.drag.Active || e.assetDrawer.drag.HoveringViewport
+	notified := false
+	defer func() {
+		e.assetDrawer.drag = AssetDragState{}
+		if wasDragging && !notified {
+			e.notify()
+		}
+	}()
 	if e.playing {
 		return "", false, ErrPlaying
 	}
@@ -2281,6 +2362,7 @@ func (e *Editor) DropAssetAt3D(assetPath string, sx, sy, w, h float32) (objectID
 			return "", false, err
 		}
 		e.assetDrawer.viewRev++
+		notified = true
 		e.notify()
 		return id, false, nil
 	case AssetKindMaterials:
@@ -2294,11 +2376,18 @@ func (e *Editor) DropAssetAt3D(assetPath string, sx, sy, w, h float32) (objectID
 		}
 		e.SelectObject(hitID)
 		e.assetDrawer.viewRev++
+		notified = true
 		e.notify()
 		return hitID, true, nil
 	case AssetKindParticles:
-		if err := e.lockedLayerErr(); err != nil {
+		layerName, err := e.resolve3DDropLayer()
+		if err != nil {
 			return "", false, err
+		}
+		if e.ProjectPath != "" {
+			if _, err := thumbcache.VerifyWithinRoot(filepath.Dir(e.ProjectPath), clean); err != nil {
+				return "", false, err
+			}
 		}
 		p, ok := e.PlacementAt3D(sx, sy, w, h)
 		if !ok {
@@ -2322,26 +2411,34 @@ func (e *Editor) DropAssetAt3D(assetPath string, sx, sy, w, h float32) (objectID
 		} else {
 			obj.Particles = &sceneformat.ParticlesRef{File: clean}
 		}
-		id, err := e.PlaceObject(e.ActiveLayer, obj)
+		id, err := e.PlaceObject(layerName, obj)
 		if err != nil {
 			return "", false, err
 		}
 		e.assetDrawer.viewRev++
+		notified = true
 		e.notify()
 		return id, false, nil
 	case AssetKindPrefabs:
-		if err := e.lockedLayerErr(); err != nil {
+		layerName, err := e.resolve3DDropLayer()
+		if err != nil {
 			return "", false, err
+		}
+		if e.ProjectPath != "" {
+			if _, err := thumbcache.VerifyWithinRoot(filepath.Dir(e.ProjectPath), clean); err != nil {
+				return "", false, err
+			}
 		}
 		p, ok := e.PlacementAt3D(sx, sy, w, h)
 		if !ok {
 			return "", false, errors.New("editor: no 3D placement point under drop")
 		}
-		id, err := e.placeDrawerPrefab(clean, p.Point, true)
+		id, err := e.placeDrawerPrefab(layerName, clean, p.Point, true)
 		if err != nil {
 			return "", false, err
 		}
 		e.assetDrawer.viewRev++
+		notified = true
 		e.notify()
 		return id, false, nil
 	default:
@@ -2349,7 +2446,22 @@ func (e *Editor) DropAssetAt3D(assetPath string, sx, sy, w, h float32) (objectID
 	}
 }
 
-func (e *Editor) placeDrawerPrefab(cleanPath string, pos [3]float32, is3D bool) (string, error) {
+func (e *Editor) resolve3DDropLayer() (string, error) {
+	li, err := e.resolveLayerIndex("")
+	if err != nil {
+		return "", err
+	}
+	layer := &e.Doc.Layers[li]
+	if e.layerLocked[layer.Name] {
+		return "", fmt.Errorf("editor: layer %q is locked", layer.Name)
+	}
+	if layer.Space == sceneformat.SpaceScreen {
+		return "", fmt.Errorf("editor: cannot place 3D asset on screen-space layer %q", layer.Name)
+	}
+	return layer.Name, nil
+}
+
+func (e *Editor) placeDrawerPrefab(layerName, cleanPath string, pos [3]float32, is3D bool) (string, error) {
 	stem := path.Base(cleanPath)
 	for _, suf := range []string{".prefab.yaml", ".prefab.yml", ".yaml", ".yml"} {
 		if strings.HasSuffix(strings.ToLower(stem), suf) {
@@ -2357,22 +2469,29 @@ func (e *Editor) placeDrawerPrefab(cleanPath string, pos [3]float32, is3D bool) 
 			break
 		}
 	}
-	if _, ok := e.Prefabs[cleanPath]; ok {
-		return e.PlacePrefab(e.ActiveLayer, cleanPath, pos[0], pos[1])
-	}
-	if _, ok := e.Prefabs[stem]; ok {
-		return e.PlacePrefab(e.ActiveLayer, stem, pos[0], pos[1])
+	prefabKey := cleanPath
+	name := stem
+	if pf, ok := e.Prefabs[cleanPath]; ok {
+		prefabKey = cleanPath
+		if pf.Name != "" {
+			name = pf.Name
+		}
+	} else if pf, ok := e.Prefabs[stem]; ok {
+		prefabKey = stem
+		if pf.Name != "" {
+			name = pf.Name
+		}
 	}
 	obj := sceneformat.ObjectDoc{
-		Name:   stem,
-		Prefab: cleanPath,
+		Name:   name,
+		Prefab: prefabKey,
 		X:      pos[0],
 		Y:      pos[1],
 	}
 	if is3D {
 		obj.PosZ = pos[2]
 	}
-	return e.PlaceObject(e.ActiveLayer, obj)
+	return e.PlaceObject(layerName, obj)
 }
 
 func (e *Editor) resolveAssetDrag(assetPath string) (AssetDrawerDrag, error) {

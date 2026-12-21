@@ -342,6 +342,7 @@ func (e *Editor) Close() error {
 	e.stopStatesLoop()
 	e.stopCutsceneLoop()
 	e.closeModelPreview()
+	e.setThumbPost(nil)
 	e.closeAssetLivePreview()
 	e.closeThumbCache()
 	e.stopAudioAudition()

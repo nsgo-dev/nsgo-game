@@ -22,6 +22,51 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
+// decodeBoundedImage decodes a raster image, KTX2 texture, or Aseprite first frame
+// after enforcing header dimension and pixel-count caps before full decompression.
+func decodeBoundedImage(rel string, data []byte) (image.Image, error) {
+	ext := strings.ToLower(path.Ext(rel))
+	switch ext {
+	case ".ktx2":
+		h, levels, herr := ktx2.DecodeHeader(data)
+		if herr != nil {
+			return nil, fmt.Errorf("thumbcache: ktx2 header %q: %w", rel, herr)
+		}
+		if len(levels) == 0 || h.PixelWidth == 0 || h.PixelHeight == 0 {
+			return nil, fmt.Errorf("thumbcache: invalid ktx2 dimensions in %q", rel)
+		}
+		if int64(h.PixelWidth)*int64(h.PixelHeight) > maxImagePixels {
+			return nil, fmt.Errorf("thumbcache: ktx2 %q exceeds pixel limit", rel)
+		}
+		nrgba, derr := ktx2.DecodeRGBA(data, 0)
+		if derr != nil {
+			return nil, fmt.Errorf("thumbcache: decode ktx2 %q: %w", rel, derr)
+		}
+		return nrgba, nil
+	case ".aseprite", ".ase":
+		aseImg, aerr := decodeAsepriteFirstFrame(data)
+		if aerr != nil {
+			return nil, fmt.Errorf("thumbcache: decode aseprite %q: %w", rel, aerr)
+		}
+		return aseImg, nil
+	case ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp":
+		cfg, _, cerr := image.DecodeConfig(bytes.NewReader(data))
+		if cerr != nil {
+			return nil, fmt.Errorf("thumbcache: decode config %q: %w", rel, cerr)
+		}
+		if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+			return nil, fmt.Errorf("thumbcache: image %q dimensions %dx%d out of bounds", rel, cfg.Width, cfg.Height)
+		}
+		decoded, _, derr := image.Decode(bytes.NewReader(data))
+		if derr != nil {
+			return nil, fmt.Errorf("thumbcache: decode image %q: %w", rel, derr)
+		}
+		return decoded, nil
+	default:
+		return nil, fmt.Errorf("thumbcache: unsupported image format %q", ext)
+	}
+}
+
 // decodeImageThumbnail decodes a raster image, KTX2 texture, or Aseprite first frame
 // into a bounded RGBA thumbnail of at most size x size pixels, returning the original
 // source dimensions alongside the downsampled thumbnail.
@@ -29,48 +74,10 @@ func decodeImageThumbnail(rel string, data []byte, size int) (thumb *image.RGBA,
 	if size <= 0 {
 		size = DefaultSize
 	}
-	ext := strings.ToLower(path.Ext(rel))
-	var img image.Image
-	switch ext {
-	case ".ktx2":
-		h, levels, herr := ktx2.DecodeHeader(data)
-		if herr != nil {
-			return nil, 0, 0, fmt.Errorf("thumbcache: ktx2 header %q: %w", rel, herr)
-		}
-		if len(levels) == 0 || h.PixelWidth == 0 || h.PixelHeight == 0 {
-			return nil, 0, 0, fmt.Errorf("thumbcache: invalid ktx2 dimensions in %q", rel)
-		}
-		if int64(h.PixelWidth)*int64(h.PixelHeight) > maxImagePixels {
-			return nil, 0, 0, fmt.Errorf("thumbcache: ktx2 %q exceeds pixel limit", rel)
-		}
-		nrgba, derr := ktx2.DecodeRGBA(data, 0)
-		if derr != nil {
-			return nil, 0, 0, fmt.Errorf("thumbcache: decode ktx2 %q: %w", rel, derr)
-		}
-		img = nrgba
-	case ".aseprite", ".ase":
-		aseImg, aerr := decodeAsepriteFirstFrame(data)
-		if aerr != nil {
-			return nil, 0, 0, fmt.Errorf("thumbcache: decode aseprite %q: %w", rel, aerr)
-		}
-		img = aseImg
-	case ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp":
-		cfg, _, cerr := image.DecodeConfig(bytes.NewReader(data))
-		if cerr != nil {
-			return nil, 0, 0, fmt.Errorf("thumbcache: decode config %q: %w", rel, cerr)
-		}
-		if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
-			return nil, 0, 0, fmt.Errorf("thumbcache: image %q dimensions %dx%d out of bounds", rel, cfg.Width, cfg.Height)
-		}
-		decoded, _, derr := image.Decode(bytes.NewReader(data))
-		if derr != nil {
-			return nil, 0, 0, fmt.Errorf("thumbcache: decode image %q: %w", rel, derr)
-		}
-		img = decoded
-	default:
-		return nil, 0, 0, fmt.Errorf("thumbcache: unsupported image format %q", ext)
+	img, err := decodeBoundedImage(rel, data)
+	if err != nil {
+		return nil, 0, 0, err
 	}
-
 	b := img.Bounds()
 	srcW, srcH = b.Dx(), b.Dy()
 	if srcW <= 0 || srcH <= 0 || int64(srcW)*int64(srcH) > maxImagePixels {
@@ -270,6 +277,7 @@ func decodeAsepriteFirstFrame(data []byte) (*image.RGBA, error) {
 
 	var layers []aseLayer
 	var cels []aseCel
+	var totalCelBytes int64
 	palette := make([]color.NRGBA, 256)
 	for i := range palette {
 		palette[i] = color.NRGBA{R: uint8(i), G: uint8(i), B: uint8(i), A: 255}
@@ -372,6 +380,9 @@ func decodeAsepriteFirstFrame(data []byte) (*image.RGBA, error) {
 
 			switch celType {
 			case 0, 2: // Raw or compressed image cel
+				if len(cels) >= maxAsepriteCels {
+					return nil, fmt.Errorf("aseprite frame exceeds cel limit (%d)", maxAsepriteCels)
+				}
 				if len(payload) < 4 {
 					continue
 				}
@@ -381,9 +392,10 @@ func decodeAsepriteFirstFrame(data []byte) (*image.RGBA, error) {
 					return nil, fmt.Errorf("invalid aseprite cel dimensions %dx%d", cw, ch)
 				}
 				wantBytes := int64(cw) * int64(ch) * int64(bytesPerPixel)
-				if wantBytes > maxAsepriteRawBytes {
-					return nil, errors.New("aseprite cel exceeds decoded byte limit")
+				if wantBytes > maxAsepriteRawBytes || totalCelBytes+wantBytes > maxAsepriteRawBytes {
+					return nil, errors.New("aseprite cels exceed cumulative decoded byte limit")
 				}
+				totalCelBytes += wantBytes
 				var raw []byte
 				if celType == 0 {
 					if int64(len(payload)-4) < wantBytes {
