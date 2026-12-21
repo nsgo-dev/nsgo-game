@@ -38,6 +38,8 @@ type SkeletonData struct {
 	Skins map[string]Skin
 	// Animations maps each animation's name to its timelines.
 	Animations map[string]*Animation
+	// Constraints are optional post-animation IK, aim, transform, path and spring constraints evaluated in declaration order.
+	Constraints []ConstraintData
 
 	boneIndex         map[string]int
 	slotIndex         map[string]int
@@ -316,6 +318,17 @@ func load(data []byte) (*SkeletonData, error) {
 		}
 	}
 
+	if len(raw.Constraints) > 0 {
+		sd.Constraints = make([]ConstraintData, len(raw.Constraints))
+		for i, rc := range raw.Constraints {
+			c, err := decodeConstraint(i, rc)
+			if err != nil {
+				return nil, err
+			}
+			sd.Constraints[i] = c
+		}
+	}
+
 	if err := sd.compile(); err != nil {
 		return nil, err
 	}
@@ -549,6 +562,10 @@ func (sd *SkeletonData) compile() error {
 		}
 	}
 
+	if err := sd.compileConstraints(); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -589,6 +606,168 @@ type rawSkeleton struct {
 	Skins sortedMap[sortedMap[rawAttach]] `yaml:"skins,omitempty"`
 	// Animations maps each animation's name to its timelines.
 	Animations sortedMap[rawAnimation] `yaml:"animations,omitempty"`
+	// Constraints are optional post-animation IK, aim, transform, path and spring constraints evaluated in declaration order.
+	Constraints []rawConstraint `yaml:"constraints,omitempty"`
+}
+
+// rawConstraint defines one post-animation constraint entry; exactly one payload matching Kind must be set.
+type rawConstraint struct {
+	// Name uniquely identifies the constraint in the rig for runtime target and mix control.
+	Name string `yaml:"name" schema:"required"`
+	// Kind selects the constraint type: two_bone_ik, chain_ik, aim, transform, path or spring.
+	Kind string `yaml:"kind" schema:"required"`
+	// Mix blends the constraint's effect from 0 (off) to 1 (full); nil is 1.
+	Mix *float32 `yaml:"mix,omitempty"`
+	// TwoBoneIK configures an analytic two-bone IK solver when kind is two_bone_ik.
+	TwoBoneIK *rawTwoBoneIK `yaml:"twoBoneIK,omitempty"`
+	// ChainIK configures a FABRIK or CCD multi-bone IK solver when kind is chain_ik.
+	ChainIK *rawChainIK `yaml:"chainIK,omitempty"`
+	// Aim configures a LookAt aim constraint when kind is aim.
+	Aim *rawAimConstraint `yaml:"aim,omitempty"`
+	// Transform configures a world-space transform blend constraint when kind is transform.
+	Transform *rawTransformConstraint `yaml:"transform,omitempty"`
+	// Path configures a bone-chain path constraint when kind is path.
+	Path *rawPathConstraint `yaml:"path,omitempty"`
+	// Spring configures a damped 2D angular spring secondary-motion bone when kind is spring.
+	Spring *rawSpringBone `yaml:"spring,omitempty"`
+}
+
+// rawTwoBoneIK configures an analytic two-bone inverse kinematics chain (root -> mid -> tip).
+type rawTwoBoneIK struct {
+	// Root is the upper bone of the two-bone chain.
+	Root string `yaml:"root" schema:"required"`
+	// Mid is the hinge bone, a descendant of Root.
+	Mid string `yaml:"mid" schema:"required"`
+	// Tip is the optional end-effector bone, a descendant of Mid; may be omitted when Mid has positive length.
+	Tip string `yaml:"tip,omitempty"`
+	// TargetBone is an optional bone whose world position drives the IK target.
+	TargetBone string `yaml:"targetBone,omitempty"`
+	// Bend chooses the hinge bend direction: clockwise (default) or counterclockwise.
+	Bend string `yaml:"bend,omitempty"`
+	// Stretch elongates the chain toward targets farther than the sum of bone lengths.
+	Stretch bool `yaml:"stretch,omitempty"`
+	// MaxStretch caps the stretch multiplier when Stretch is true (>= 1, or 0 for uncapped).
+	MaxStretch float32 `yaml:"maxStretch,omitempty"`
+	// Softness eases extension smoothly over this distance before reaching full length (>= 0).
+	Softness float32 `yaml:"softness,omitempty"`
+}
+
+// rawChainIK configures an iterative multi-bone IK chain (root .. tip).
+type rawChainIK struct {
+	// Root is the fixed ancestor bone at the base of the chain.
+	Root string `yaml:"root" schema:"required"`
+	// Tip is the descendant end-effector bone pulled toward the target.
+	Tip string `yaml:"tip" schema:"required"`
+	// TargetBone is an optional bone whose world position drives the IK target.
+	TargetBone string `yaml:"targetBone,omitempty"`
+	// Solver selects fabrik (default) or ccd.
+	Solver string `yaml:"solver,omitempty"`
+	// Iterations is the maximum number of solver sweeps per step (0 defaults to 10).
+	Iterations int `yaml:"iterations,omitempty"`
+	// Tolerance stops early once the tip is within this world distance of the target (0 defaults to 0.0001).
+	Tolerance float32 `yaml:"tolerance,omitempty"`
+	// Limits restricts local rotation relative to bind pose on individual chain bones.
+	Limits []rawBoneAngleLimit `yaml:"limits,omitempty"`
+}
+
+// rawBoneAngleLimit restricts one bone's local rotation relative to its bind pose to [minAngle, maxAngle] radians.
+type rawBoneAngleLimit struct {
+	// Bone names the constrained bone in the chain.
+	Bone string `yaml:"bone" schema:"required"`
+	// MinAngle is the minimum local rotation offset in radians relative to bind pose.
+	MinAngle float32 `yaml:"minAngle"`
+	// MaxAngle is the maximum local rotation offset in radians relative to bind pose.
+	MaxAngle float32 `yaml:"maxAngle"`
+}
+
+// rawAimConstraint rotates one bone so its local aim axis points toward a target.
+type rawAimConstraint struct {
+	// Bone names the bone to aim.
+	Bone string `yaml:"bone" schema:"required"`
+	// TargetBone is an optional bone whose world position the bone aims toward.
+	TargetBone string `yaml:"targetBone,omitempty"`
+	// AxisX is the first component of the bone's local aim axis; (0, 0) defaults to (1, 0).
+	AxisX float32 `yaml:"axisX,omitempty"`
+	// AxisY is the second component of the bone's local aim axis; AxisX is the first.
+	AxisY float32 `yaml:"axisY,omitempty"`
+	// MinAngle is the minimum local rotation offset in radians relative to bind pose; both 0 means unconstrained.
+	MinAngle float32 `yaml:"minAngle,omitempty"`
+	// MaxAngle is the maximum local rotation offset in radians relative to bind pose; both 0 means unconstrained.
+	MaxAngle float32 `yaml:"maxAngle,omitempty"`
+}
+
+// rawTransformConstraint blends a bone's world translation, rotation and scale toward a target.
+type rawTransformConstraint struct {
+	// Bone names the constrained bone.
+	Bone string `yaml:"bone" schema:"required"`
+	// TargetBone is an optional bone whose world transform drives the constraint.
+	TargetBone string `yaml:"targetBone,omitempty"`
+	// OffsetX adds a translation offset on the first axis in target space.
+	OffsetX float32 `yaml:"offsetX,omitempty"`
+	// OffsetY adds a translation offset on the second axis in target space.
+	OffsetY float32 `yaml:"offsetY,omitempty"`
+	// OffsetRotation adds a rotation offset in radians.
+	OffsetRotation float32 `yaml:"offsetRotation,omitempty"`
+	// OffsetScaleX adds a scale offset on the first axis.
+	OffsetScaleX float32 `yaml:"offsetScaleX,omitempty"`
+	// OffsetScaleY adds a scale offset on the second axis.
+	OffsetScaleY float32 `yaml:"offsetScaleY,omitempty"`
+	// TranslateMix blends translation from 0 to 1; nil is 1.
+	TranslateMix *float32 `yaml:"translateMix,omitempty"`
+	// RotateMix blends rotation from 0 to 1; nil is 1.
+	RotateMix *float32 `yaml:"rotateMix,omitempty"`
+	// ScaleMix blends scale from 0 to 1; nil is 1.
+	ScaleMix *float32 `yaml:"scaleMix,omitempty"`
+}
+
+// rawPathConstraint places and orients an ordered list of bones along a path curve.
+type rawPathConstraint struct {
+	// Bones lists the bones to place along the path in order.
+	Bones []string `yaml:"bones,flow" schema:"required"`
+	// Points holds flat x/y coordinates [x0, y0, x1, y1, ...] defining the path; omit when supplying a runtime tween.Curve.
+	Points []float32 `yaml:"points,flow,omitempty"`
+	// Closed closes the path into a loop.
+	Closed bool `yaml:"closed,omitempty"`
+	// Smooth interpolates Points with a Catmull-Rom spline instead of straight polyline segments.
+	Smooth bool `yaml:"smooth,omitempty"`
+	// WorldSpace interprets path points in drawing world coordinates instead of skeleton local space.
+	WorldSpace bool `yaml:"worldSpace,omitempty"`
+	// Position is the starting arc-length offset along the path in points.
+	Position float32 `yaml:"position,omitempty"`
+	// Spacing is a fixed arc-length distance between consecutive bones (0 uses natural bone lengths).
+	Spacing float32 `yaml:"spacing,omitempty"`
+	// OffsetRotation adds a rotation offset in radians to the curve direction.
+	OffsetRotation float32 `yaml:"offsetRotation,omitempty"`
+	// TranslateMix blends position onto the path from 0 to 1; nil is 1.
+	TranslateMix *float32 `yaml:"translateMix,omitempty"`
+	// RotateMix blends orientation along the path from 0 to 1; nil is 1.
+	RotateMix *float32 `yaml:"rotateMix,omitempty"`
+}
+
+// rawSpringBone simulates a fixed-step damped 2D angular spring on one bone.
+type rawSpringBone struct {
+	// Bone names the bone driven by the angular spring.
+	Bone string `yaml:"bone" schema:"required"`
+	// AxisX is the first component of the bone's local tip direction; (0, 0) defaults to (1, 0).
+	AxisX float32 `yaml:"axisX,omitempty"`
+	// AxisY is the second component of the bone's local tip direction; AxisX is the first.
+	AxisY float32 `yaml:"axisY,omitempty"`
+	// Length is the effective lever arm in points; 0 falls back to the bone's length or child distance.
+	Length float32 `yaml:"length,omitempty"`
+	// Stiffness is the angular restoring stiffness in 1/s^2 (>= 0); nil is 120.
+	Stiffness *float32 `yaml:"stiffness,omitempty"`
+	// Damping is the angular velocity damping in 1/s (>= 0); nil is 10.
+	Damping *float32 `yaml:"damping,omitempty"`
+	// GravityX is the world-space gravity acceleration on the first axis in pts/s^2.
+	GravityX float32 `yaml:"gravityX,omitempty"`
+	// GravityY is the world-space gravity acceleration on the second axis in pts/s^2.
+	GravityY float32 `yaml:"gravityY,omitempty"`
+	// Inertia scales how strongly parent linear acceleration drives the spring (>= 0); nil is 1.
+	Inertia *float32 `yaml:"inertia,omitempty"`
+	// MinAngle is the minimum angular displacement in radians; both 0 means unconstrained.
+	MinAngle float32 `yaml:"minAngle,omitempty"`
+	// MaxAngle is the maximum angular displacement in radians; both 0 means unconstrained.
+	MaxAngle float32 `yaml:"maxAngle,omitempty"`
 }
 
 // rawBone is one bone's bind pose relative to its parent.
@@ -1007,4 +1186,442 @@ func defaultFloat32(p *float32, fallback float32) float32 {
 		return fallback
 	}
 	return *p
+}
+
+const (
+	fixMix            = "use a mix weight from 0 to 1"
+	fixConstraintKind = `use kind "two_bone_ik", "chain_ik", "aim", "transform", "path" or "spring" with its matching block`
+	fixAngleLimits    = "provide finite minAngle and maxAngle with minAngle <= maxAngle"
+)
+
+func decodeConstraint(idx int, rc rawConstraint) (ConstraintData, error) {
+	at := loaderr.Path("constraints", idx)
+	if rc.Name == "" {
+		return ConstraintData{}, loaderr.Errorf(loaderr.Join(at, "name"), `give the constraint a unique "name"`, "constraint %d has no name", idx)
+	}
+	mix := defaultFloat32(rc.Mix, 1)
+	if !(mix >= 0 && mix <= 1) {
+		return ConstraintData{}, loaderr.Errorf(loaderr.Join(at, "mix"), fixMix, "constraint %q mix %v out of range [0, 1]", rc.Name, mix)
+	}
+
+	present := 0
+	if rc.TwoBoneIK != nil {
+		present++
+	}
+	if rc.ChainIK != nil {
+		present++
+	}
+	if rc.Aim != nil {
+		present++
+	}
+	if rc.Transform != nil {
+		present++
+	}
+	if rc.Path != nil {
+		present++
+	}
+	if rc.Spring != nil {
+		present++
+	}
+	if present != 1 {
+		return ConstraintData{}, loaderr.Errorf(at, fixConstraintKind, "constraint %q must define exactly one constraint payload block", rc.Name)
+	}
+
+	switch ConstraintKind(rc.Kind) {
+	case ConstraintTwoBoneIK:
+		if rc.TwoBoneIK == nil {
+			return ConstraintData{}, loaderr.Errorf(loaderr.Join(at, "kind"), fixConstraintKind, "constraint %q kind %q requires a twoBoneIK block", rc.Name, rc.Kind)
+		}
+		r := rc.TwoBoneIK
+		bend, err := decodeBendDirection(r.Bend)
+		if err != nil {
+			return ConstraintData{}, loaderr.Errorf(loaderr.Join(at, "twoBoneIK", "bend"), `use bend "clockwise" or "counterclockwise"`, "constraint %q: %w", rc.Name, err)
+		}
+		return ConstraintData{
+			TwoBoneIK: &TwoBoneIK{
+				Name:       rc.Name,
+				Root:       r.Root,
+				Mid:        r.Mid,
+				Tip:        r.Tip,
+				TargetBone: r.TargetBone,
+				Bend:       bend,
+				Mix:        mix,
+				Stretch:    r.Stretch,
+				MaxStretch: r.MaxStretch,
+				Softness:   r.Softness,
+			},
+		}, nil
+
+	case ConstraintChainIK:
+		if rc.ChainIK == nil {
+			return ConstraintData{}, loaderr.Errorf(loaderr.Join(at, "kind"), fixConstraintKind, "constraint %q kind %q requires a chainIK block", rc.Name, rc.Kind)
+		}
+		r := rc.ChainIK
+		solver, err := decodeIKSolver(r.Solver)
+		if err != nil {
+			return ConstraintData{}, loaderr.Errorf(loaderr.Join(at, "chainIK", "solver"), `use solver "fabrik" or "ccd"`, "constraint %q: %w", rc.Name, err)
+		}
+		var limits []BoneAngleLimit
+		if len(r.Limits) > 0 {
+			limits = make([]BoneAngleLimit, len(r.Limits))
+			for j, rl := range r.Limits {
+				limits[j] = BoneAngleLimit(rl)
+			}
+		}
+		return ConstraintData{
+			ChainIK: &ChainIK{
+				Name:       rc.Name,
+				Root:       r.Root,
+				Tip:        r.Tip,
+				TargetBone: r.TargetBone,
+				Solver:     solver,
+				Iterations: r.Iterations,
+				Tolerance:  r.Tolerance,
+				Mix:        mix,
+				Limits:     limits,
+			},
+		}, nil
+
+	case ConstraintAim:
+		if rc.Aim == nil {
+			return ConstraintData{}, loaderr.Errorf(loaderr.Join(at, "kind"), fixConstraintKind, "constraint %q kind %q requires an aim block", rc.Name, rc.Kind)
+		}
+		r := rc.Aim
+		return ConstraintData{
+			Aim: &AimConstraint{
+				Name:       rc.Name,
+				Bone:       r.Bone,
+				TargetBone: r.TargetBone,
+				AxisX:      r.AxisX,
+				AxisY:      r.AxisY,
+				MinAngle:   r.MinAngle,
+				MaxAngle:   r.MaxAngle,
+				Mix:        mix,
+			},
+		}, nil
+
+	case ConstraintTransform:
+		if rc.Transform == nil {
+			return ConstraintData{}, loaderr.Errorf(loaderr.Join(at, "kind"), fixConstraintKind, "constraint %q kind %q requires a transform block", rc.Name, rc.Kind)
+		}
+		r := rc.Transform
+		return ConstraintData{
+			Transform: &TransformConstraint{
+				Name:           rc.Name,
+				Bone:           r.Bone,
+				TargetBone:     r.TargetBone,
+				OffsetX:        r.OffsetX,
+				OffsetY:        r.OffsetY,
+				OffsetRotation: r.OffsetRotation,
+				OffsetScaleX:   r.OffsetScaleX,
+				OffsetScaleY:   r.OffsetScaleY,
+				TranslateMix:   defaultFloat32(r.TranslateMix, 1),
+				RotateMix:      defaultFloat32(r.RotateMix, 1),
+				ScaleMix:       defaultFloat32(r.ScaleMix, 1),
+				Mix:            mix,
+			},
+		}, nil
+
+	case ConstraintPath:
+		if rc.Path == nil {
+			return ConstraintData{}, loaderr.Errorf(loaderr.Join(at, "kind"), fixConstraintKind, "constraint %q kind %q requires a path block", rc.Name, rc.Kind)
+		}
+		r := rc.Path
+		var bones []string
+		if len(r.Bones) > 0 {
+			bones = slices.Clone(r.Bones)
+		}
+		var pts []float32
+		if len(r.Points) > 0 {
+			pts = slices.Clone(r.Points)
+		}
+		return ConstraintData{
+			Path: &PathConstraint{
+				Name:           rc.Name,
+				Bones:          bones,
+				Points:         pts,
+				Closed:         r.Closed,
+				Smooth:         r.Smooth,
+				WorldSpace:     r.WorldSpace,
+				Position:       r.Position,
+				Spacing:        r.Spacing,
+				OffsetRotation: r.OffsetRotation,
+				TranslateMix:   defaultFloat32(r.TranslateMix, 1),
+				RotateMix:      defaultFloat32(r.RotateMix, 1),
+				Mix:            mix,
+			},
+		}, nil
+
+	case ConstraintSpring:
+		if rc.Spring == nil {
+			return ConstraintData{}, loaderr.Errorf(loaderr.Join(at, "kind"), fixConstraintKind, "constraint %q kind %q requires a spring block", rc.Name, rc.Kind)
+		}
+		r := rc.Spring
+		return ConstraintData{
+			Spring: &SpringBone{
+				Name:      rc.Name,
+				Bone:      r.Bone,
+				AxisX:     r.AxisX,
+				AxisY:     r.AxisY,
+				Length:    r.Length,
+				Stiffness: defaultFloat32(r.Stiffness, defaultSpringStiffness),
+				Damping:   defaultFloat32(r.Damping, defaultSpringDamping),
+				GravityX:  r.GravityX,
+				GravityY:  r.GravityY,
+				Inertia:   defaultFloat32(r.Inertia, defaultSpringInertia),
+				MinAngle:  r.MinAngle,
+				MaxAngle:  r.MaxAngle,
+				Mix:       mix,
+			},
+		}, nil
+
+	default:
+		return ConstraintData{}, loaderr.Errorf(loaderr.Join(at, "kind"), fixConstraintKind, "constraint %q has unknown kind %q", rc.Name, rc.Kind)
+	}
+}
+
+func decodeBendDirection(s string) (BendDirection, error) {
+	switch s {
+	case "", "clockwise":
+		return Clockwise, nil
+	case "counterclockwise":
+		return CounterClockwise, nil
+	default:
+		return 0, fmt.Errorf("unknown bend direction %q", s)
+	}
+}
+
+func decodeIKSolver(s string) (IKSolver, error) {
+	switch s {
+	case "", "fabrik":
+		return FABRIK, nil
+	case "ccd":
+		return CCD, nil
+	default:
+		return 0, fmt.Errorf("unknown IK solver %q", s)
+	}
+}
+
+func (sd *SkeletonData) compileConstraints() error {
+	if len(sd.Constraints) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(sd.Constraints))
+	for i, c := range sd.Constraints {
+		at := loaderr.Path("constraints", i)
+		kind := c.Kind()
+		if kind == "" {
+			return loaderr.Errorf(at, fixConstraintKind, "constraint %d must set exactly one constraint type", i)
+		}
+		name := c.Name()
+		if name == "" {
+			return loaderr.Errorf(loaderr.Join(at, "name"), `give the constraint a unique "name"`, "constraint %d has no name", i)
+		}
+		if _, dup := seen[name]; dup {
+			return loaderr.Errorf(loaderr.Join(at, "name"), "rename one of the constraints; constraint names are unique in a rig", "duplicate constraint %q", name)
+		}
+		seen[name] = struct{}{}
+
+		mix := c.Mix()
+		if !(mix >= 0 && mix <= 1) {
+			return loaderr.Errorf(loaderr.Join(at, "mix"), fixMix, "constraint %q mix %v out of range [0, 1]", name, mix)
+		}
+
+		switch kind {
+		case ConstraintTwoBoneIK:
+			ik := c.TwoBoneIK
+			sub := loaderr.Join(at, "twoBoneIK")
+			rIdx, ok := sd.boneIndex[ik.Root]
+			if !ok {
+				return loaderr.Errorf(loaderr.Join(sub, "root"), "name a bone defined in bones", "constraint %q references unknown root bone %q", name, ik.Root)
+			}
+			mIdx, ok := sd.boneIndex[ik.Mid]
+			if !ok {
+				return loaderr.Errorf(loaderr.Join(sub, "mid"), "name a bone defined in bones", "constraint %q references unknown mid bone %q", name, ik.Mid)
+			}
+			if _, ok := boneChain(sd, rIdx, mIdx); !ok {
+				return loaderr.Errorf(loaderr.Join(sub, "mid"), "choose a mid bone that is a descendant of root", "constraint %q mid bone %q is not a descendant of %q", name, ik.Mid, ik.Root)
+			}
+			if ik.Tip != "" {
+				tIdx, ok := sd.boneIndex[ik.Tip]
+				if !ok {
+					return loaderr.Errorf(loaderr.Join(sub, "tip"), "name a bone defined in bones", "constraint %q references unknown tip bone %q", name, ik.Tip)
+				}
+				if _, ok := boneChain(sd, mIdx, tIdx); !ok {
+					return loaderr.Errorf(loaderr.Join(sub, "tip"), "choose a tip bone that is a descendant of mid", "constraint %q tip bone %q is not a descendant of %q", name, ik.Tip, ik.Mid)
+				}
+			} else if sd.Bones[mIdx].Length <= 0 {
+				return loaderr.Errorf(loaderr.Join(sub, "tip"), "specify a tip bone or give the mid bone a positive length", "constraint %q has no tip bone and mid bone %q has non-positive length", name, ik.Mid)
+			}
+			if ik.TargetBone != "" {
+				if _, ok := sd.boneIndex[ik.TargetBone]; !ok {
+					return loaderr.Errorf(loaderr.Join(sub, "targetBone"), "name a bone defined in bones", "constraint %q references unknown targetBone %q", name, ik.TargetBone)
+				}
+			}
+			if ik.Bend != Clockwise && ik.Bend != CounterClockwise {
+				return loaderr.Errorf(loaderr.Join(sub, "bend"), `use bend "clockwise" or "counterclockwise"`, "constraint %q has invalid bend direction %d", name, ik.Bend)
+			}
+			if !finite(ik.Softness) || ik.Softness < 0 {
+				return loaderr.Errorf(loaderr.Join(sub, "softness"), "use a finite non-negative softness", "constraint %q softness %v must be finite and >= 0", name, ik.Softness)
+			}
+			if !finite(ik.MaxStretch) || ik.MaxStretch < 0 || (ik.MaxStretch > 0 && ik.MaxStretch < 1) {
+				return loaderr.Errorf(loaderr.Join(sub, "maxStretch"), "use 0 (uncapped) or a finite value >= 1", "constraint %q maxStretch %v must be 0 or >= 1", name, ik.MaxStretch)
+			}
+
+		case ConstraintChainIK:
+			ch := c.ChainIK
+			sub := loaderr.Join(at, "chainIK")
+			rIdx, ok := sd.boneIndex[ch.Root]
+			if !ok {
+				return loaderr.Errorf(loaderr.Join(sub, "root"), "name a bone defined in bones", "constraint %q references unknown root bone %q", name, ch.Root)
+			}
+			tIdx, ok := sd.boneIndex[ch.Tip]
+			if !ok {
+				return loaderr.Errorf(loaderr.Join(sub, "tip"), "name a bone defined in bones", "constraint %q references unknown tip bone %q", name, ch.Tip)
+			}
+			chain, ok := boneChain(sd, rIdx, tIdx)
+			if !ok {
+				return loaderr.Errorf(loaderr.Join(sub, "tip"), "choose a tip bone that is a descendant of root", "constraint %q tip bone %q is not a descendant of %q", name, ch.Tip, ch.Root)
+			}
+			if ch.TargetBone != "" {
+				if _, ok := sd.boneIndex[ch.TargetBone]; !ok {
+					return loaderr.Errorf(loaderr.Join(sub, "targetBone"), "name a bone defined in bones", "constraint %q references unknown targetBone %q", name, ch.TargetBone)
+				}
+			}
+			if ch.Solver != FABRIK && ch.Solver != CCD {
+				return loaderr.Errorf(loaderr.Join(sub, "solver"), `use solver "fabrik" or "ccd"`, "constraint %q has invalid solver %d", name, ch.Solver)
+			}
+			if ch.Iterations < 0 {
+				return loaderr.Errorf(loaderr.Join(sub, "iterations"), "use 0 (default) or a positive iteration count", "constraint %q iterations %d must be >= 0", name, ch.Iterations)
+			}
+			if !finite(ch.Tolerance) || ch.Tolerance < 0 {
+				return loaderr.Errorf(loaderr.Join(sub, "tolerance"), "use 0 (default) or a finite positive tolerance", "constraint %q tolerance %v must be finite and >= 0", name, ch.Tolerance)
+			}
+			inChain := make(map[int]bool, len(chain))
+			for _, ci := range chain {
+				inChain[ci] = true
+			}
+			seenLim := make(map[string]bool, len(ch.Limits))
+			for j, lim := range ch.Limits {
+				lat := loaderr.Join(sub, "limits", j)
+				bi, ok := sd.boneIndex[lim.Bone]
+				if !ok {
+					return loaderr.Errorf(loaderr.Join(lat, "bone"), "name a bone in the chain", "constraint %q limit %d references unknown bone %q", name, j, lim.Bone)
+				}
+				if !inChain[bi] {
+					return loaderr.Errorf(loaderr.Join(lat, "bone"), "name a bone on the root-to-tip chain", "constraint %q limit bone %q is not in chain %q..%q", name, lim.Bone, ch.Root, ch.Tip)
+				}
+				if seenLim[lim.Bone] {
+					return loaderr.Errorf(loaderr.Join(lat, "bone"), "give each bone in limits at most one entry", "constraint %q has duplicate limit for bone %q", name, lim.Bone)
+				}
+				seenLim[lim.Bone] = true
+				if !finite(lim.MinAngle) || !finite(lim.MaxAngle) || lim.MinAngle > lim.MaxAngle {
+					return loaderr.Errorf(lat, fixAngleLimits, "constraint %q limit for %q has invalid angle range [%v, %v]", name, lim.Bone, lim.MinAngle, lim.MaxAngle)
+				}
+			}
+
+		case ConstraintAim:
+			a := c.Aim
+			sub := loaderr.Join(at, "aim")
+			if _, ok := sd.boneIndex[a.Bone]; !ok {
+				return loaderr.Errorf(loaderr.Join(sub, "bone"), "name a bone defined in bones", "constraint %q references unknown bone %q", name, a.Bone)
+			}
+			if a.TargetBone != "" {
+				if _, ok := sd.boneIndex[a.TargetBone]; !ok {
+					return loaderr.Errorf(loaderr.Join(sub, "targetBone"), "name a bone defined in bones", "constraint %q references unknown targetBone %q", name, a.TargetBone)
+				}
+			}
+			if err := checkFinite(a.AxisX, a.AxisY); err != nil {
+				return loaderr.Errorf(sub, fixFinite, "constraint %q aim axis: %w", name, err)
+			}
+			if !finite(a.MinAngle) || !finite(a.MaxAngle) || a.MinAngle > a.MaxAngle {
+				return loaderr.Errorf(sub, fixAngleLimits, "constraint %q aim angle range [%v, %v] is invalid", name, a.MinAngle, a.MaxAngle)
+			}
+
+		case ConstraintTransform:
+			tc := c.Transform
+			sub := loaderr.Join(at, "transform")
+			if _, ok := sd.boneIndex[tc.Bone]; !ok {
+				return loaderr.Errorf(loaderr.Join(sub, "bone"), "name a bone defined in bones", "constraint %q references unknown bone %q", name, tc.Bone)
+			}
+			if tc.TargetBone != "" {
+				if _, ok := sd.boneIndex[tc.TargetBone]; !ok {
+					return loaderr.Errorf(loaderr.Join(sub, "targetBone"), "name a bone defined in bones", "constraint %q references unknown targetBone %q", name, tc.TargetBone)
+				}
+			}
+			if err := checkFinite(tc.OffsetX, tc.OffsetY, tc.OffsetRotation, tc.OffsetScaleX, tc.OffsetScaleY); err != nil {
+				return loaderr.Errorf(sub, fixFinite, "constraint %q transform offset: %w", name, err)
+			}
+			if !(tc.TranslateMix >= 0 && tc.TranslateMix <= 1) {
+				return loaderr.Errorf(loaderr.Join(sub, "translateMix"), fixMix, "constraint %q translateMix %v out of range [0, 1]", name, tc.TranslateMix)
+			}
+			if !(tc.RotateMix >= 0 && tc.RotateMix <= 1) {
+				return loaderr.Errorf(loaderr.Join(sub, "rotateMix"), fixMix, "constraint %q rotateMix %v out of range [0, 1]", name, tc.RotateMix)
+			}
+			if !(tc.ScaleMix >= 0 && tc.ScaleMix <= 1) {
+				return loaderr.Errorf(loaderr.Join(sub, "scaleMix"), fixMix, "constraint %q scaleMix %v out of range [0, 1]", name, tc.ScaleMix)
+			}
+
+		case ConstraintPath:
+			pc := c.Path
+			sub := loaderr.Join(at, "path")
+			if len(pc.Bones) == 0 {
+				return loaderr.Errorf(loaderr.Join(sub, "bones"), "list at least one bone defined in bones", "constraint %q path has no bones", name)
+			}
+			seenBone := make(map[string]bool, len(pc.Bones))
+			for _, bName := range pc.Bones {
+				if _, ok := sd.boneIndex[bName]; !ok {
+					return loaderr.Errorf(loaderr.Join(sub, "bones"), "name bones defined in bones", "constraint %q path references unknown bone %q", name, bName)
+				}
+				if seenBone[bName] {
+					return loaderr.Errorf(loaderr.Join(sub, "bones"), "list each bone at most once in a path constraint", "constraint %q path lists duplicate bone %q", name, bName)
+				}
+				seenBone[bName] = true
+			}
+			if len(pc.Points) != 0 && (len(pc.Points) < 4 || len(pc.Points)%2 != 0) {
+				return loaderr.Errorf(loaderr.Join(sub, "points"), "provide at least two x/y point pairs (4 or more even floats) or omit points for a runtime curve", "constraint %q path has invalid points length %d", name, len(pc.Points))
+			}
+			if err := checkFinite(pc.Points...); err != nil {
+				return loaderr.Errorf(loaderr.Join(sub, "points"), fixFinite, "constraint %q path points: %w", name, err)
+			}
+			if err := checkFinite(pc.Position, pc.OffsetRotation); err != nil {
+				return loaderr.Errorf(sub, fixFinite, "constraint %q path: %w", name, err)
+			}
+			if !finite(pc.Spacing) || pc.Spacing < 0 {
+				return loaderr.Errorf(loaderr.Join(sub, "spacing"), "use 0 (bone lengths) or a finite positive spacing", "constraint %q path spacing %v must be finite and >= 0", name, pc.Spacing)
+			}
+			if !(pc.TranslateMix >= 0 && pc.TranslateMix <= 1) {
+				return loaderr.Errorf(loaderr.Join(sub, "translateMix"), fixMix, "constraint %q translateMix %v out of range [0, 1]", name, pc.TranslateMix)
+			}
+			if !(pc.RotateMix >= 0 && pc.RotateMix <= 1) {
+				return loaderr.Errorf(loaderr.Join(sub, "rotateMix"), fixMix, "constraint %q rotateMix %v out of range [0, 1]", name, pc.RotateMix)
+			}
+
+		case ConstraintSpring:
+			sb := c.Spring
+			sub := loaderr.Join(at, "spring")
+			if _, ok := sd.boneIndex[sb.Bone]; !ok {
+				return loaderr.Errorf(loaderr.Join(sub, "bone"), "name a bone defined in bones", "constraint %q references unknown bone %q", name, sb.Bone)
+			}
+			if err := checkFinite(sb.AxisX, sb.AxisY, sb.GravityX, sb.GravityY); err != nil {
+				return loaderr.Errorf(sub, fixFinite, "constraint %q spring: %w", name, err)
+			}
+			if !finite(sb.Length) || sb.Length < 0 {
+				return loaderr.Errorf(loaderr.Join(sub, "length"), "use 0 (auto) or a finite positive lever length", "constraint %q spring length %v must be finite and >= 0", name, sb.Length)
+			}
+			if !finite(sb.Stiffness) || sb.Stiffness < 0 {
+				return loaderr.Errorf(loaderr.Join(sub, "stiffness"), "use a finite stiffness >= 0", "constraint %q spring stiffness %v must be finite and >= 0", name, sb.Stiffness)
+			}
+			if !finite(sb.Damping) || sb.Damping < 0 {
+				return loaderr.Errorf(loaderr.Join(sub, "damping"), "use a finite damping >= 0", "constraint %q spring damping %v must be finite and >= 0", name, sb.Damping)
+			}
+			if !finite(sb.Inertia) || sb.Inertia < 0 {
+				return loaderr.Errorf(loaderr.Join(sub, "inertia"), "use a finite inertia >= 0", "constraint %q spring inertia %v must be finite and >= 0", name, sb.Inertia)
+			}
+			if !finite(sb.MinAngle) || !finite(sb.MaxAngle) || sb.MinAngle > sb.MaxAngle {
+				return loaderr.Errorf(sub, fixAngleLimits, "constraint %q spring angle range [%v, %v] is invalid", name, sb.MinAngle, sb.MaxAngle)
+			}
+		}
+	}
+	return nil
 }

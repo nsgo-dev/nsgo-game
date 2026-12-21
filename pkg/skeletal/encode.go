@@ -133,6 +133,16 @@ func encodeRaw(sd *SkeletonData) (*rawSkeleton, error) {
 			raw.Animations[animName] = ra
 		}
 	}
+	if len(sd.Constraints) > 0 {
+		raw.Constraints = make([]rawConstraint, len(sd.Constraints))
+		for i, c := range sd.Constraints {
+			rc, err := encodeConstraint(i, c)
+			if err != nil {
+				return nil, err
+			}
+			raw.Constraints[i] = rc
+		}
+	}
 	return raw, nil
 }
 
@@ -439,4 +449,164 @@ func (k rawAlphaKeyframe) MarshalYAML() (any, error) {
 func (k rawDeformKeyframe) MarshalYAML() (any, error) {
 	type plain rawDeformKeyframe
 	return flowNode(plain(k))
+}
+
+// MarshalYAML writes a bone angle limit as a one-line flow mapping.
+func (l rawBoneAngleLimit) MarshalYAML() (any, error) {
+	type plain rawBoneAngleLimit
+	return flowNode(plain(l))
+}
+
+// MarshalYAML writes a two-bone IK config as a one-line flow mapping.
+func (c rawTwoBoneIK) MarshalYAML() (any, error) {
+	type plain rawTwoBoneIK
+	return flowNode(plain(c))
+}
+
+// MarshalYAML writes an aim constraint config as a one-line flow mapping.
+func (c rawAimConstraint) MarshalYAML() (any, error) {
+	type plain rawAimConstraint
+	return flowNode(plain(c))
+}
+
+// MarshalYAML writes a transform constraint config as a one-line flow mapping.
+func (c rawTransformConstraint) MarshalYAML() (any, error) {
+	type plain rawTransformConstraint
+	return flowNode(plain(c))
+}
+
+// MarshalYAML writes a spring bone config as a one-line flow mapping.
+func (c rawSpringBone) MarshalYAML() (any, error) {
+	type plain rawSpringBone
+	return flowNode(plain(c))
+}
+
+func encodeConstraint(idx int, c ConstraintData) (rawConstraint, error) {
+	kind := c.Kind()
+	if kind == "" {
+		return rawConstraint{}, fmt.Errorf("skeletal: constraint %d must set exactly one constraint type", idx)
+	}
+	rc := rawConstraint{
+		Name: c.Name(),
+		Kind: string(kind),
+		Mix:  omitDefault(c.Mix(), 1),
+	}
+	switch kind {
+	case ConstraintTwoBoneIK:
+		ik := c.TwoBoneIK
+		bend, err := encodeBendDirection(ik.Bend)
+		if err != nil {
+			return rawConstraint{}, fmt.Errorf("skeletal: constraint %q: %w", ik.Name, err)
+		}
+		rc.TwoBoneIK = &rawTwoBoneIK{
+			Root:       ik.Root,
+			Mid:        ik.Mid,
+			Tip:        ik.Tip,
+			TargetBone: ik.TargetBone,
+			Bend:       bend,
+			Stretch:    ik.Stretch,
+			MaxStretch: ik.MaxStretch,
+			Softness:   ik.Softness,
+		}
+	case ConstraintChainIK:
+		ch := c.ChainIK
+		solver, err := encodeIKSolver(ch.Solver)
+		if err != nil {
+			return rawConstraint{}, fmt.Errorf("skeletal: constraint %q: %w", ch.Name, err)
+		}
+		rawCh := &rawChainIK{
+			Root:       ch.Root,
+			Tip:        ch.Tip,
+			TargetBone: ch.TargetBone,
+			Solver:     solver,
+			Iterations: ch.Iterations,
+			Tolerance:  ch.Tolerance,
+		}
+		if len(ch.Limits) > 0 {
+			rawCh.Limits = make([]rawBoneAngleLimit, len(ch.Limits))
+			for j, lim := range ch.Limits {
+				rawCh.Limits[j] = rawBoneAngleLimit(lim)
+			}
+		}
+		rc.ChainIK = rawCh
+	case ConstraintAim:
+		a := c.Aim
+		rc.Aim = &rawAimConstraint{
+			Bone:       a.Bone,
+			TargetBone: a.TargetBone,
+			AxisX:      a.AxisX,
+			AxisY:      a.AxisY,
+			MinAngle:   a.MinAngle,
+			MaxAngle:   a.MaxAngle,
+		}
+	case ConstraintTransform:
+		tc := c.Transform
+		rc.Transform = &rawTransformConstraint{
+			Bone:           tc.Bone,
+			TargetBone:     tc.TargetBone,
+			OffsetX:        tc.OffsetX,
+			OffsetY:        tc.OffsetY,
+			OffsetRotation: tc.OffsetRotation,
+			OffsetScaleX:   tc.OffsetScaleX,
+			OffsetScaleY:   tc.OffsetScaleY,
+			TranslateMix:   omitDefault(tc.TranslateMix, 1),
+			RotateMix:      omitDefault(tc.RotateMix, 1),
+			ScaleMix:       omitDefault(tc.ScaleMix, 1),
+		}
+	case ConstraintPath:
+		pc := c.Path
+		if pc.Curve != nil {
+			return rawConstraint{}, fmt.Errorf("skeletal: constraint %q cannot encode a runtime Curve; serialize Points instead", pc.Name)
+		}
+		rc.Path = &rawPathConstraint{
+			Bones:          pc.Bones,
+			Points:         pc.Points,
+			Closed:         pc.Closed,
+			Smooth:         pc.Smooth,
+			WorldSpace:     pc.WorldSpace,
+			Position:       pc.Position,
+			Spacing:        pc.Spacing,
+			OffsetRotation: pc.OffsetRotation,
+			TranslateMix:   omitDefault(pc.TranslateMix, 1),
+			RotateMix:      omitDefault(pc.RotateMix, 1),
+		}
+	case ConstraintSpring:
+		sb := c.Spring
+		rc.Spring = &rawSpringBone{
+			Bone:      sb.Bone,
+			AxisX:     sb.AxisX,
+			AxisY:     sb.AxisY,
+			Length:    sb.Length,
+			Stiffness: omitDefault(sb.Stiffness, defaultSpringStiffness),
+			Damping:   omitDefault(sb.Damping, defaultSpringDamping),
+			GravityX:  sb.GravityX,
+			GravityY:  sb.GravityY,
+			Inertia:   omitDefault(sb.Inertia, defaultSpringInertia),
+			MinAngle:  sb.MinAngle,
+			MaxAngle:  sb.MaxAngle,
+		}
+	}
+	return rc, nil
+}
+
+func encodeBendDirection(b BendDirection) (string, error) {
+	switch b {
+	case Clockwise:
+		return "", nil
+	case CounterClockwise:
+		return "counterclockwise", nil
+	default:
+		return "", fmt.Errorf("unknown bend direction %d", b)
+	}
+}
+
+func encodeIKSolver(s IKSolver) (string, error) {
+	switch s {
+	case FABRIK:
+		return "", nil
+	case CCD:
+		return "ccd", nil
+	default:
+		return "", fmt.Errorf("unknown IK solver %d", s)
+	}
 }

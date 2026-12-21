@@ -40,6 +40,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 | `slots` | `[]Slot` | 按绘制顺序（从后到前）排列的插槽，每个插槽绑定到一个骨骼。 |
 | `skins` | `map[string]map[string]Attachment` | 皮肤名（默认 `"default"`）到“插槽名 -> 附件”的映射。 |
 | `animations` | `map[string]Animation` | 动画名到骨骼和插槽时间轴的映射。 |
+| `constraints` | `[]Constraint` | 可选的动画后 IK、瞄准、变换、路径与弹簧约束列表，按声明顺序求值。 |
 
 ### Bone（骨骼）
 
@@ -95,6 +96,19 @@ import "github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 - `"linear"`（默认）：线性匀速插值。
 - `"stepped"`：保持当前关键帧值，直到下一关键帧时间点跳变。
 - `"bezier"`：三次贝塞尔曲线，配合 `bezier: [cx1, cy1, cx2, cy2]`，其中 `cx1`、`cx2` 必须在 `[0, 1]` 内（`cy1`、`cy2` 允许超调）。其他曲线上给出控制点会被拒绝。
+
+### Constraints（可选 `constraints` 约束列表）
+
+动画后约束在动画采样之后、蒙皮矩阵计算之前按声明顺序求值，因此加权网格会随约束后的姿态一起变形。每项包含唯一 `name`、`kind`、位于 `[0, 1]` 的可选 `mix`（默认 `1`）以及对应的配置块：
+
+| `kind` | 配置块 | 主要字段 |
+| --- | --- | --- |
+| `"two_bone_ik"` | `twoBoneIK` | `root`、`mid`、可选 `tip`（或 `mid.length > 0`）、可选 `targetBone`、`bend`（`"clockwise"` / `"counterclockwise"`）、`stretch`、`maxStretch`、`softness`。 |
+| `"chain_ik"` | `chainIK` | `root`、`tip`、可选 `targetBone`、`solver`（`"fabrik"` / `"ccd"`）、`iterations`（默认 `10`）、`tolerance`（默认 `0.0001`）、可选 `limits: [{bone, minAngle, maxAngle}]`。 |
+| `"aim"` | `aim` | `bone`、可选 `targetBone`、局部 `axisX`/`axisY`（默认 `(1, 0)`）、相对绑定姿势的可选 `minAngle`/`maxAngle`。 |
+| `"transform"` | `transform` | `bone`、可选 `targetBone`、`offsetX`/`offsetY`/`offsetRotation`/`offsetScaleX`/`offsetScaleY`、`translateMix`/`rotateMix`/`scaleMix`（默认 `1`）。 |
+| `"path"` | `path` | `bones`、可选 `points`（扁平 x/y 坐标对）、`closed`、`smooth`（Catmull-Rom 样条或折线）、`worldSpace`、`position`、`spacing`、`offsetRotation`、`translateMix`/`rotateMix`（默认 `1`）。 |
+| `"spring"` | `spring` | `bone`、`axisX`/`axisY`、`length`、`stiffness`（默认 `120`）、`damping`（默认 `10`）、`gravityX`/`gravityY`、`inertia`（默认 `1`）、可选 `minAngle`/`maxAngle`。 |
 
 ### 示例角色
 
@@ -166,6 +180,13 @@ animations:
 - `Crossfade(anim string, duration time.Duration, loop bool) error` 在 `duration` 时长内从当前姿态平滑过渡到 `anim`：旋转采用最短角混合，平移、缩放、透明度与网格变形偏移采用线性混合。如果在混合中途再次调用 `Crossfade`，会先快照当前混合姿态，避免跳帧。
 - `Update(dt time.Duration)` 确定性地推进动画与混合，并自动刷新世界变换。
 - `Animation() string`、`Done() bool` 和 `Blending() bool` 用于查询当前播放状态。
+
+### 动画后 IK、约束与弹簧次级运动
+
+- `Modifiers() *ModifierStack` 与 `SetModifiers(stack *ModifierStack)` 用于查看或替换动画后修改器栈（`NewSkeleton` 会自动根据 `SkeletonData.Constraints` 构建）。内置修改器包括 `*TwoBoneIK`、`*ChainIK`（`FABRIK` / `CCD`）、`*AimConstraint`、`*TransformConstraint`、`*PathConstraint`（支持任意 `tween.Curve` 或 YAML `points`）、`*SpringBone` 以及自定义 `ModifierFunc`。
+- `SetConstraintTarget(name string, x, y float32) error`、`ClearConstraintTarget(name string)`、`SetConstraintMix(name string, weight float32) error` 与 `SetConstraintCurve(name string, curve tween.Curve) error` 在运行时驱动具名约束，并校验名称、有限值与范围。
+- `LocalBone(name string) (BoneTransform, bool)` 与 `SetLocalBone(name string, tr BoneTransform) error` 读取或覆盖骨骼在约束前的局部变换。
+- `SpringBone` 在 `Update(dt)` 中使用固定步长隐式欧拉子步确定性推进，重复调用 `UpdateWorldTransforms()` / `Draw()` 不会重复步进，并在 `ResetToBindPose()` 时完整复位。
 
 ```go
 data, err := skeletal.Load(runnerYAML) // runner.skel.yaml 的字节
