@@ -326,6 +326,10 @@ func TestJoint3DAllSevenKindsMatchGoConstruction(t *testing.T) {
 				want.BreakTorque = 70.0
 				want.CollideConnected = true
 				assertVec3Near(t, "TwistAxisA", got.TwistAxisA, want.TwistAxisA, 1e-5)
+				// Without planeX/Y/Z the swing frame is the one NewSwingTwistJoint derives from the twist axis.
+				if got.PlaneAxisA != want.PlaneAxisA || got.TwistAxisB != want.TwistAxisB || got.PlaneAxisB != want.PlaneAxisB {
+					t.Fatalf("swingTwist frame = (%+v, %+v, %+v), want (%+v, %+v, %+v)", got.PlaneAxisA, got.TwistAxisB, got.PlaneAxisB, want.PlaneAxisA, want.TwistAxisB, want.PlaneAxisB)
+				}
 				if got.EnableSwingLimits != want.EnableSwingLimits || got.EnableTwistLimits != want.EnableTwistLimits ||
 					got.SwingMin1 != want.SwingMin1 || got.SwingMax1 != want.SwingMax1 ||
 					got.SwingMin2 != want.SwingMin2 || got.SwingMax2 != want.SwingMax2 ||
@@ -1186,6 +1190,81 @@ layers:
 			wantObject: "j",
 			wantField:  "bodyB",
 			wantSubstr: "trigger",
+		},
+		{
+			name: "swingTwist zero plane axis",
+			yaml: `version: 2
+name: Zero plane
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: a
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: box }
+      - id: b
+        x: 1
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box }
+      - id: j
+        components:
+          joint3d: { version: 1, kind: swingTwist, bodyA: a, bodyB: b, planeX: 0 }
+`,
+			wantObject: "j",
+			wantField:  "planeX",
+			wantSubstr: "non-zero length",
+		},
+		{
+			name: "swingTwist plane axis parallel to twist axis",
+			yaml: `version: 2
+name: Parallel plane
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: a
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: box }
+      - id: b
+        x: 1
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box }
+      - id: j
+        components:
+          joint3d: { version: 1, kind: swingTwist, bodyA: a, bodyB: b, axisZ: 2, planeZ: -1 }
+`,
+			wantObject: "j",
+			wantField:  "planeX",
+			wantSubstr: "parallel to the twist axis",
+		},
+		{
+			name: "plane axis on sixDof",
+			yaml: `version: 2
+name: Plane on sixDof
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: a
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: box }
+      - id: b
+        x: 1
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box }
+      - id: j
+        components:
+          joint3d: { version: 1, kind: sixDof, bodyA: a, bodyB: b, planeX: 1 }
+`,
+			wantObject: "j",
+			wantField:  "planeX",
+			wantSubstr: "only to swingTwist",
 		},
 	}
 
@@ -2311,4 +2390,131 @@ layers:
 			}
 		})
 	}
+}
+
+// swingTwistPlaneSceneYAML joins a static body a and a dynamic body b at their shared centre with a swingTwist joint whose twist axis is the default +Y, swing1 limited to +-0.2 and swing2 to +-1, followed by planeFields.
+func swingTwistPlaneSceneYAML(planeFields string) string {
+	return `version: 2
+name: Swing plane
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: a
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: box, width: 0.2, height: 0.2, depth: 0.2 }
+      - id: b
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box, width: 0.4, height: 0.4, depth: 0.4 }
+      - id: j
+        components:
+          joint3d:
+            version: 1
+            kind: swingTwist
+            bodyA: a
+            bodyB: b
+            swingMin1: -0.2
+            swingMax1: 0.2
+            swingMin2: -1
+            swingMax2: 1
+` + planeFields
+}
+
+func TestJoint3DSwingTwistAuthoredPlaneAxisOrientsSwingAngles(t *testing.T) {
+	// planeX/Y/Z (1, 0.5, 1) is orthogonalised against the +Y twist axis to (1, 0, 1)/sqrt2, which is not the (0, 0, -1) NewSwingTwistJoint derives for +Y.
+	_, ps := buildPhysicsFromYAML(t, swingTwistPlaneSceneYAML("            planeX: 1\n            planeY: 0.5\n            planeZ: 1\n"), nil)
+	j := ps.Joints3D["j"].(*physics3d.SwingTwistJoint)
+	inv := float32(1 / math.Sqrt2)
+	plane := physics3d.Vec3{X: inv, Z: inv}
+	swing2Axis := physics3d.Vec3{Y: 1}.Cross(plane)
+	assertVec3Near(t, "TwistAxisA", j.TwistAxisA, physics3d.Vec3{Y: 1}, 1e-6)
+	assertVec3Near(t, "PlaneAxisA", j.PlaneAxisA, plane, 1e-6)
+	assertVec3Near(t, "PlaneAxisB", j.PlaneAxisB, plane, 1e-6)
+	if s1, s2 := j.SwingAngles(); s1 != 0 || s2 != 0 {
+		t.Fatalf("initial SwingAngles = (%v, %v), want (0, 0)", s1, s2)
+	}
+
+	b := ps.Bodies3D["b"]
+	b.Rot = physics3d.QuatFromAxisAngle(plane, 0.3)
+	s1, s2 := j.SwingAngles()
+	assertFloat32Near(t, "swing1 after rotating around the plane axis", s1, 0.3, 1e-4)
+	assertFloat32Near(t, "swing2 after rotating around the plane axis", s2, 0, 1e-4)
+
+	b.Rot = physics3d.QuatFromAxisAngle(swing2Axis, 0.3)
+	s1, s2 = j.SwingAngles()
+	assertFloat32Near(t, "swing1 after rotating around twist x plane", s1, 0, 1e-4)
+	assertFloat32Near(t, "swing2 after rotating around twist x plane", s2, 0.3, 1e-4)
+}
+
+func TestJoint3DSwingTwistAuthoredPlaneAxisSelectsEngagedLimit(t *testing.T) {
+	// With the +Y twist axis, planeX: 1 makes +X the swing1 axis and +Y x +X = -Z the swing2 axis; the derived frame NewSwingTwistJoint picks instead has swing1 around -Z and swing2 around -X.
+	tests := []struct {
+		name        string
+		planeFields string
+		axis        physics3d.Vec3
+		wantSwing1  float32
+		wantSwing2  float32
+	}{
+		// 0.6 rad around the authored plane axis is swing1, so the +-0.2 swing1 limit engages and pulls it back.
+		{name: "around plane axis", planeFields: "            planeX: 1\n", axis: physics3d.Vec3{X: 1}, wantSwing1: 0.2, wantSwing2: 0},
+		// 0.6 rad around twist x plane is swing2, which the +-1 swing2 limit leaves alone.
+		{name: "around twist x plane", planeFields: "            planeX: 1\n", axis: physics3d.Vec3{Z: -1}, wantSwing1: 0, wantSwing2: 0.6},
+		// Without planeX/Y/Z the same rotation around +X is swing2 of the derived frame, so no limit engages.
+		{name: "derived plane axis", planeFields: "", axis: physics3d.Vec3{X: 1}, wantSwing1: 0, wantSwing2: -0.6},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, ps := buildPhysicsFromYAML(t, swingTwistPlaneSceneYAML(tc.planeFields), nil)
+			j := ps.Joints3D["j"].(*physics3d.SwingTwistJoint)
+			b := ps.Bodies3D["b"]
+			b.Rot = physics3d.QuatFromAxisAngle(tc.axis, 0.6)
+			b.Wake()
+			for range 120 {
+				ps.Step(time.Second / 60)
+			}
+			s1, s2 := j.SwingAngles()
+			assertFloat32Near(t, "swing1", s1, tc.wantSwing1, 0.03)
+			assertFloat32Near(t, "swing2", s2, tc.wantSwing2, 0.03)
+		})
+	}
+}
+
+func TestJoint3DSwingTwistPlaneAxisFollowsJointRotation(t *testing.T) {
+	// The joint object is rotated +90 deg around Y (local +X -> world -Z, local +Z -> world +X) and body a +90 deg around Z (a-local -Y -> world +X, a-local -Z -> world -Z).
+	// axisZ: 1 is world +X, a-local (0, -1, 0); planeX: 1 is world -Z, a-local (0, 0, -1); body b is unrotated, so its frame is the world one.
+	const raw = `version: 2
+name: Rotated swing plane
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: a
+        rotZ: 1.57079632679
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: box }
+      - id: b
+        x: 1
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box }
+      - id: j
+        rotY: 1.57079632679
+        components:
+          joint3d:
+            version: 1
+            kind: swingTwist
+            bodyA: a
+            bodyB: b
+            axisZ: 1
+            planeX: 1
+`
+	_, ps := buildPhysicsFromYAML(t, raw, nil)
+	j := ps.Joints3D["j"].(*physics3d.SwingTwistJoint)
+	assertVec3Near(t, "TwistAxisA", j.TwistAxisA, physics3d.Vec3{Y: -1}, 1e-4)
+	assertVec3Near(t, "PlaneAxisA", j.PlaneAxisA, physics3d.Vec3{Z: -1}, 1e-4)
+	assertVec3Near(t, "TwistAxisB", j.TwistAxisB, physics3d.Vec3{X: 1}, 1e-4)
+	assertVec3Near(t, "PlaneAxisB", j.PlaneAxisB, physics3d.Vec3{Z: -1}, 1e-4)
 }
