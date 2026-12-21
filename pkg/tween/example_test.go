@@ -91,3 +91,15 @@ func ExampleGroup() {
 	// Output:
 	// 1
 }
+
+// A Spring moves toward a live target using an analytical damped harmonic oscillator,
+// preserving momentum when retargeted mid-flight.
+func ExampleSpring() {
+	var scale float64
+	s := tween.NewSpring(1, tween.SpringByFreq(4, 1), func(v float64) { scale = v })
+	s.SetTarget(1.5)
+	s.Update(2 * time.Second)
+	fmt.Printf("%.1f %v\n", scale, s.Done())
+	// Output:
+	// 1.5 true
+}

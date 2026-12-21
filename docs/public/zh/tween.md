@@ -13,7 +13,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/tween"
 
 ## 创建与推进 Tween
 
-使用 `Float32`、`Float64`、`Point`、`Color` 或泛型 `New[T]` 创建 `*Tween`，可链式配置 `Delay`、`Repeat` 和 `OnComplete`，再通过 `Update(dt)` 或 `Group` 推进：
+使用 `Float32`、`Float64`、`Point`、`Color`、`Angle` 或泛型 `New[T]` 创建 `*Tween`，可链式配置 `Delay`、`Repeat` 和 `OnComplete`，再通过 `Update(dt)` 或 `Group` 推进：
 
 ```go
 var group tween.Group
@@ -36,6 +36,7 @@ group.Update(dt) // 完成的补间会自动移除
 - **缓动曲线**：零值 `core.Curve` 默认为 `core.Linear`。
 - **`Repeat(count, yoyo)`**：在首轮之后额外重复 `count` 次（`0` 表示只播一次；`tween.RepeatForever` 或任意负数表示无限重复）。`yoyo` 为 `true` 时，奇数轮反向从 `to` 插值回 `from`。
 - **跳转与重置**：`tw.Seek(at)` 跳转到指定时间点并立即应用该时刻的值（不触发 `OnComplete`）；`tw.Reset()` 倒回起点并清除延迟捕获的起始状态（使 `To`、`By`、`FromCurrent` 与相机补间在下一次运行时重新读取当前值，而 `Seek(0)` 会保留已捕获的起始值以保证拖拽回放的确定性）。可通过 `tw.Done()` 与 `tw.Duration()` 查询状态。
+- **角度补间**：`tween.Angle(from, to, d, curve, set)` 沿跨越 `±π` 的最短弧对弧度角插值。
 - **自定义类型**：用 `tween.New[T](from, to, d, curve, lerp, set)` 对任意结构体或向量做补间。
 
 ## 具名缓动与延迟读取起始值
@@ -127,11 +128,37 @@ intro.Play()
 | --- | --- |
 | `CameraPan(cam, toX, toY, d, curve)` | 将 `cam.X`、`cam.Y` 从起始位置平移至 `(toX, toY)`。 |
 | `CameraZoom(cam, toZoom, d, curve)` | 将 `cam.Zoom`（`<= 0` 视为 `1`）缩放至 `toZoom`。 |
-| `CameraRotate(cam, toRot, d, curve)` | 将 `cam.Rotation`（弧度）旋转至 `toRot`。 |
-| `CameraMove(cam, toX, toY, toZoom, toRot, d, curve)` | 同时驱动位置、缩放与旋转。 |
+| `CameraRotate(cam, toRot, d, curve)` | 将 `cam.Rotation`（弧度）沿跨越 `±π` 的最短弧旋转至 `toRot`。 |
+| `CameraMove(cam, toX, toY, toZoom, toRot, d, curve)` | 同时驱动位置、缩放与最短弧旋转。 |
 | `CameraFollowTransition(cam, targetFn, d, curve)` | 从相机起始位置平滑过渡到持续移动的 `targetFn()`，结束时精确落在该目标上。 |
 
 每个相机补间在首次运行时捕获相机当前的位置、缩放或旋转。调用 `Reset()` 会清除已捕获的起始状态，使重播时从相机当前状态出发；而 `Seek(0)` 会保留已捕获的起始状态，使拖拽与时间轴重启保持确定性。
+
+## 基于物理的弹簧动画
+
+对于需要随时改目标的动态过渡（悬停缩放、武器后坐力、相机前瞻、光标跟随），`Spring`、`Spring2D` 与 `SpringAngle` 使用解析闭式阻尼谐振子推进。轨迹在欠阻尼（`ζ < 1`）、临界阻尼（`ζ = 1`）与过阻尼（`ζ > 1`）区间均无条件稳定且步长无关，运动中途调用 `SetTarget` 会完整保留瞬时速度，无 C1 跳变：
+
+```go
+cfg := tween.SpringByFreq(3.0, 0.8) // 3 Hz 固有频率，轻微欠阻尼
+scale := tween.NewSpring32(1, cfg, func(v float32) { button.Scale = v })
+pos := tween.NewSpring2D(core.Point{}, cfg, func(p core.Point) { cursor.Pos = p })
+aim := tween.NewSpringAngle32(0, cfg, func(rad float32) { turret.Angle = rad })
+
+var group tween.Group
+group.AddSpring(scale, pos, aim)
+
+// 随时改目标或施加瞬时速度冲量，保留原有动量：
+scale.SetTarget(1.15)
+scale.Impulse(2.0)
+aim.SetTarget(-math.Pi + 0.1) // 沿 ±π 最短弧旋转
+
+// 在 gameloop.Loop.Update 中：
+group.Update(dt) // 遵循 SetPaused 与 SetSpeed
+```
+
+- **参数配置**：直接传入 `SpringConfig{Stiffness, Damping, Mass, RestEpsilon, VelEpsilon}` 或用 `SpringByFreq(freqHz, dampingRatio)` 按频率与阻尼比构造。零值 `SpringConfig{}` 采用临界阻尼默认参数（`Stiffness: 144`、`Damping: 24`、`Mass: 1`、容差 `1e-4`）；显式指定正 `Stiffness` 且 `Damping: 0` 时作为无阻尼振子运行，振荡期间不会误判为静止。
+- **生命周期**：`NewSpring` / `NewSpring32`（标量）、`NewSpring2D`（`core.Point`）与 `NewSpringAngle` / `NewSpringAngle32`（跨越 `±π` 的最短弧弧度角）初始即静止于起始值。`SetTarget` 与 `Impulse` 会唤醒静止弹簧并重新布防 `OnSettle`；`Snap` 立即跳转到静止状态并调用 setter，但不触发 `OnSettle`。
+- **补间组托管**：与一次性补间和时间轴不同，通过 `Group.AddSpring` 注册的弹簧静止后仍保留在组内，以便后续 `SetTarget` 或 `Impulse` 自动唤醒；不再需要时通过 `Group.RemoveSpring`、`Group.Clear` 或 `Group.Bind(cx)` 移除。
 
 ## 曲线、贝塞尔路径与路径跟随器
 

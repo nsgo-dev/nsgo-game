@@ -13,7 +13,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/tween"
 
 ## Creating and stepping a Tween
 
-Construct a `*Tween` with `Float32`, `Float64`, `Point`, `Color`, or generic `New[T]`, optionally chain `Delay`, `Repeat`, and `OnComplete`, and step it via `Update(dt)` (or a `Group`):
+Construct a `*Tween` with `Float32`, `Float64`, `Point`, `Color`, `Angle`, or generic `New[T]`, optionally chain `Delay`, `Repeat`, and `OnComplete`, and step it via `Update(dt)` (or a `Group`):
 
 ```go
 var group tween.Group
@@ -36,6 +36,7 @@ group.Update(dt) // finished tweens are removed automatically
 - **Easing**: a zero `core.Curve` defaults to `core.Linear`.
 - **`Repeat(count, yoyo)`**: runs `count` extra passes after the first (`0` plays once; `tween.RepeatForever` or any negative value repeats forever). When `yoyo` is `true`, alternating passes run back from `to` to `from`.
 - **Seeking and resetting**: `tw.Seek(at)` jumps to timestamp `at` and applies that exact value without firing `OnComplete`; `tw.Reset()` rewinds to `0` and clears lazily captured start state (so `To`, `By`, `FromCurrent`, and camera tweens re-read their current starting value on the next run, whereas `Seek(0)` keeps the captured start for deterministic scrubbing). Inspect `tw.Done()` and `tw.Duration()`.
+- **Angles**: `tween.Angle(from, to, d, curve, set)` interpolates radian angles along the shortest arc across `±π`.
 - **Custom types**: use `tween.New[T](from, to, d, curve, lerp, set)` for vectors, transforms, or domain structs.
 
 ## Named eases, and reading the start value late
@@ -127,11 +128,37 @@ Available camera tweens:
 | --- | --- |
 | `CameraPan(cam, toX, toY, d, curve)` | `cam.X`, `cam.Y` from start position to `(toX, toY)`. |
 | `CameraZoom(cam, toZoom, d, curve)` | `cam.Zoom` (treating `<= 0` as `1`) to `toZoom`. |
-| `CameraRotate(cam, toRot, d, curve)` | `cam.Rotation` (in radians) to `toRot`. |
-| `CameraMove(cam, toX, toY, toZoom, toRot, d, curve)` | Position, zoom, and rotation simultaneously. |
+| `CameraRotate(cam, toRot, d, curve)` | `cam.Rotation` (in radians) along the shortest arc across `±π` to `toRot`. |
+| `CameraMove(cam, toX, toY, toZoom, toRot, d, curve)` | Position, zoom, and shortest-arc rotation simultaneously. |
 | `CameraFollowTransition(cam, targetFn, d, curve)` | Blends smoothly from the camera's starting position onto a live moving `targetFn()`, ending directly on `targetFn()`. |
 
 Each camera tween captures the camera's starting position, zoom, or rotation when it first runs. Calling `Reset()` clears that captured start so replaying the tween starts from the camera's current state, whereas `Seek(0)` keeps the captured start so scrubbing and timeline restarts stay deterministic.
+
+## Physics-based springs
+
+For live-retargetable motion (hover scales, weapon recoil, camera lead, cursor followers), `Spring`, `Spring2D`, and `SpringAngle` integrate a closed-form analytical damped harmonic oscillator. Trajectories are unconditionally stable and step-rate independent across underdamped (`ζ < 1`), critically damped (`ζ = 1`), and overdamped (`ζ > 1`) regimes, and calling `SetTarget` mid-flight preserves instantaneous velocity with no C1 discontinuity:
+
+```go
+cfg := tween.SpringByFreq(3.0, 0.8) // 3 Hz natural frequency, slightly underdamped
+scale := tween.NewSpring32(1, cfg, func(v float32) { button.Scale = v })
+pos := tween.NewSpring2D(core.Point{}, cfg, func(p core.Point) { cursor.Pos = p })
+aim := tween.NewSpringAngle32(0, cfg, func(rad float32) { turret.Angle = rad })
+
+var group tween.Group
+group.AddSpring(scale, pos, aim)
+
+// Retarget or kick at any time without resetting velocity:
+scale.SetTarget(1.15)
+scale.Impulse(2.0)
+aim.SetTarget(-math.Pi + 0.1) // shortest arc across ±π
+
+// Inside gameloop.Loop.Update:
+group.Update(dt) // honors SetPaused and SetSpeed
+```
+
+- **Configuration**: pass `SpringConfig{Stiffness, Damping, Mass, RestEpsilon, VelEpsilon}` directly or derive it via `SpringByFreq(freqHz, dampingRatio)`. A zero `SpringConfig{}` uses critically damped defaults (`Stiffness: 144`, `Damping: 24`, `Mass: 1`, epsilons `1e-4`); explicit positive `Stiffness` with `Damping: 0` runs as an undamped oscillator without claiming settled while oscillating.
+- **Lifecycle**: `NewSpring` / `NewSpring32` (scalar), `NewSpring2D` (`core.Point`), and `NewSpringAngle` / `NewSpringAngle32` (shortest-arc radians across `±π`) start settled at their initial value. `SetTarget` and `Impulse` wake a settled spring and re-arm `OnSettle`; `Snap` teleports to rest immediately and invokes the setter without firing `OnSettle`.
+- **Group membership**: unlike one-shot tweens and timelines, springs registered via `Group.AddSpring` stay in the group after settling so future `SetTarget` or `Impulse` calls wake them automatically. Remove them explicitly with `Group.RemoveSpring`, `Group.Clear`, or `Group.Bind(cx)`.
 
 ## Curves, Bézier paths, and followers
 
