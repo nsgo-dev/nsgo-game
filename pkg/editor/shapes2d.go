@@ -967,11 +967,18 @@ func (e *Editor) RemovePolygonVertex(objectID, component, field string, index in
 
 // HandleCanvasSecondaryPress handles a secondary (right-button) press at canvas coordinates (x, y) in 2D edit mode.
 // When the press hits a polygon vertex handle on the selected object with the Select or Move tool, it removes that vertex as one undoable step and reports true.
+// Otherwise, when the press hits a 2D viewport guide line, it removes that guide line and reports true.
 func (e *Editor) HandleCanvasSecondaryPress(x, y float32) bool {
-	if !e.shapeHandlesEnabled() {
+	if e == nil || e.playing || e.HistoryPreviewActive() || e.ViewMode != ViewMode2D {
 		return false
 	}
-	return e.handleShapePress2D(x, y, true)
+	if e.shapeHandlesEnabled() && e.handleShapePress2D(x, y, true) {
+		return true
+	}
+	if axis, idx := e.PickGuide2D(x, y); axis != GuideAxisNone {
+		return e.RemoveGuide2D(axis, idx)
+	}
+	return false
 }
 
 func (e *Editor) handleShapePress2D(x, y float32, removeVertex bool) bool {

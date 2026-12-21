@@ -428,8 +428,12 @@ type Editor struct {
 	ScaleSnapStep float32
 	// SnapVertex snaps 3D translate and vertex-snap drags onto target mesh vertices or AABB corners.
 	SnapVertex bool
+	// SmartSnap magnetically snaps dragged 2D object bounds edges and centers to visible sibling objects on the active layer.
+	SmartSnap bool
 	// ShowGrid draws an optional 2D grid overlay at the active snap step in the 2D edit viewport.
 	ShowGrid bool
+	// ShowRulers draws optional top (X) and left (Y) world-coordinate rulers along the 2D edit viewport edges.
+	ShowRulers bool
 	// HideGrid3D hides the 3D XZ ground grid overlay when true (visible by default).
 	HideGrid3D bool
 	// PlayRate is the fixed update rate in Hz during Play mode and clip playback (defaults to 60 when <= 0).
@@ -916,6 +920,12 @@ type Editor struct {
 	selectedIDs []string
 	// drag2D is the 2D viewport's drag of an object or a gizmo handle in progress (BeginDrag2D).
 	drag2D drag2DState
+	// guides2D holds per-scene 2D horizontal/vertical world-coordinate guide lines (persisted in ViewStateFile).
+	guides2D Guides2D
+	// guideDrag tracks an interactive guide creation/move drag from the 2D rulers or guide lines.
+	guideDrag guideDrag2DState
+	// smartSnapLines holds the active temporary visual alignment lines during a 2D move/scale drag.
+	smartSnapLines []SnapGuideLine2D
 	// marquee is the 2D viewport's marquee box selection drag in progress (BeginMarquee2D).
 	marquee marqueeState
 	// marquee3D is the 3D viewport's frustum marquee box selection drag in progress (BeginMarquee3D).
@@ -1527,6 +1537,7 @@ func (e *Editor) SetTool(t Tool) {
 		return
 	}
 	e.CancelDrag2D()
+	e.CancelGuideDrag2D()
 	e.CancelMarquee2D()
 	e.CancelMarquee3D()
 	e.CancelVertexSnapDrag3D()
@@ -1578,6 +1589,7 @@ func (e *Editor) SetViewMode(mode ViewMode) {
 	e.EndViewport3DDrag()
 	e.endFly3D()
 	e.CancelDrag2D()
+	e.CancelGuideDrag2D()
 	e.CancelMarquee2D()
 	e.CancelInspectorScrub()
 	e.CancelShapeDrag2D()
@@ -1862,6 +1874,9 @@ func (e *Editor) openYAMLWithLayers(data []byte, file string, layers *sceneforma
 	// The scene being replaced keeps its view for when it opens again.
 	e.saveViewStateQuietly()
 	e.drag2D = drag2DState{}
+	e.guides2D = Guides2D{}
+	e.guideDrag = guideDrag2DState{}
+	e.smartSnapLines = nil
 	e.marquee = marqueeState{}
 	e.shapeDrag = shapeDragState{}
 	e.CancelPluginDrag2D()
@@ -2021,6 +2036,7 @@ func (e *Editor) openFileWithLayers(path string, layers *sceneformat.PhysicsLaye
 // SaveFile encodes the scene to YAML and writes it to path, then rebuilds any other open tabs that instance or inherit scenes.
 func (e *Editor) SaveFile(path string) error {
 	if !e.playing {
+		e.CancelGuideDrag2D()
 		e.CancelShapeDrag2D()
 		e.CancelPluginDrag2D()
 		e.CancelComponentGizmoDrag3D()
@@ -2096,6 +2112,7 @@ func (e *Editor) Undo() bool {
 	}
 	// A drag in progress is put back first, so the step undone is the one before it and not the half-dragged object.
 	e.CancelDrag2D()
+	e.CancelGuideDrag2D()
 	e.CancelMarquee2D()
 	e.CancelMarquee3D()
 	e.CancelVertexSnapDrag3D()
@@ -2149,6 +2166,7 @@ func (e *Editor) Redo() bool {
 		return true
 	}
 	e.CancelDrag2D()
+	e.CancelGuideDrag2D()
 	e.CancelMarquee2D()
 	e.CancelMarquee3D()
 	e.CancelVertexSnapDrag3D()
@@ -2604,6 +2622,7 @@ func (e *Editor) DeleteObject(id string) error {
 	}
 	// A drag in progress is put back first, so Undo of the delete restores the object as it was before the drag.
 	e.CancelDrag2D()
+	e.CancelGuideDrag2D()
 	e.CancelMarquee2D()
 	e.CancelMarquee3D()
 	e.CancelVertexSnapDrag3D()

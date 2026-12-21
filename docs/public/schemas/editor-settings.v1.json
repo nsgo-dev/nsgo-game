@@ -446,8 +446,16 @@
           "description": "Vertex snaps 3D translate and vertex-snap drags onto target mesh vertices or AABB corners.",
           "type": "boolean"
         },
+        "smartSnap": {
+          "description": "SmartSnap magnetically snaps dragged 2D object bounds edges and centers to visible sibling objects on the active layer.",
+          "type": "boolean"
+        },
         "showGrid": {
           "description": "ShowGrid draws a 2D grid overlay at the active snap step in the 2D edit viewport, following View2D.",
+          "type": "boolean"
+        },
+        "showRulers": {
+          "description": "ShowRulers draws top (X) and left (Y) world-coordinate rulers along the 2D edit viewport edges.",
           "type": "boolean"
         }
       },

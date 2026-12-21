@@ -87,10 +87,21 @@ const (
 	CmdToggleSnapGrid         = "view.snap"
 	CmdSnapSettings           = "view.snap.settings"
 	CmdToggleShowGrid         = "view.grid"
+	CmdToggleShowRulers       = "view.rulers"
 	CmdToggleSnapPixel        = "view.snap.pixel"
 	CmdToggleSnapRotation     = "view.snap.rotation"
 	CmdToggleSnapScale        = "view.snap.scale"
 	CmdToggleSnapVertex       = "view.snap.vertex"
+	CmdToggleSmartSnap        = "view.snap.smart"
+	CmdClearGuides2D          = "view.guides.clear"
+	CmdAlignLeft2D            = "edit.align.left"
+	CmdAlignCenterX2D         = "edit.align.centerX"
+	CmdAlignRight2D           = "edit.align.right"
+	CmdAlignTop2D             = "edit.align.top"
+	CmdAlignCenterY2D         = "edit.align.centerY"
+	CmdAlignBottom2D          = "edit.align.bottom"
+	CmdDistributeHorizontal2D = "edit.distribute.horizontal"
+	CmdDistributeVertical2D   = "edit.distribute.vertical"
 	CmdToggleNavMesh2D        = "view.navmesh2d"
 	CmdViewportOverlays       = "view.overlays"
 	CmdAskAgent               = "agent.askInPlace"
@@ -1576,6 +1587,137 @@ func (e *Editor) initBuiltinCommands() {
 				e.SetShowGrid(!e.ShowGrid)
 				return nil
 			},
+		},
+		{
+			ID:          CmdToggleShowRulers,
+			Label:       "Show 2D Rulers",
+			Description: "Toggle top and left world-coordinate rulers in the 2D viewport",
+			Category:    "View",
+			Keywords:    []string{"rulers", "ticks", "guides", "measure", "2d"},
+			Scope:       ScopeViewport2D,
+			Shortcut:    "shift+r",
+			Enabled:     func() bool { return notPlaying() && e.ViewMode == ViewMode2D },
+			Checked:     func() bool { return e.ShowRulers },
+			Run: func() error {
+				e.SetShowRulers(!e.ShowRulers)
+				return nil
+			},
+		},
+		{
+			ID:          CmdToggleSmartSnap,
+			Label:       "Smart Snap (2D)",
+			Description: "Toggle magnetic snapping to visible sibling object edges and centers in 2D drags",
+			Category:    "View",
+			Keywords:    []string{"snap", "smart", "sibling", "align", "edges", "center", "2d"},
+			Scope:       ScopeViewport2D,
+			Shortcut:    "shift+s",
+			Enabled:     func() bool { return notPlaying() && e.ViewMode == ViewMode2D },
+			Checked:     func() bool { return e.SmartSnap },
+			Run: func() error {
+				e.SetSmartSnap(!e.SmartSnap)
+				return nil
+			},
+		},
+		{
+			ID:          CmdClearGuides2D,
+			Label:       "Clear 2D Guides",
+			Description: "Remove all horizontal and vertical guide lines from the active 2D scene",
+			Category:    "View",
+			Keywords:    []string{"guides", "rulers", "clear", "remove", "delete", "2d"},
+			Scope:       ScopeViewport2D,
+			Enabled:     func() bool { return notPlaying() && e.ViewMode == ViewMode2D && e.hasGuides2D() },
+			Run: func() error {
+				e.ClearGuides2D()
+				return nil
+			},
+		},
+		{
+			ID:          CmdAlignLeft2D,
+			Label:       "Align Left",
+			Description: "Align the left edges of selected 2D objects",
+			Category:    "Edit",
+			Keywords:    []string{"align", "left", "layout", "2d"},
+			Scope:       ScopeViewport2D,
+			Shortcut:    "alt+shift+left",
+			Enabled:     e.canAlign2D,
+			Run:         func() error { return e.AlignObjects2D(AlignLeft) },
+		},
+		{
+			ID:          CmdAlignCenterX2D,
+			Label:       "Align Center Horizontal",
+			Description: "Align the horizontal centers of selected 2D objects",
+			Category:    "Edit",
+			Keywords:    []string{"align", "center", "horizontal", "x", "layout", "2d"},
+			Scope:       ScopeViewport2D,
+			Shortcut:    "alt+shift+h",
+			Enabled:     e.canAlign2D,
+			Run:         func() error { return e.AlignObjects2D(AlignCenterX) },
+		},
+		{
+			ID:          CmdAlignRight2D,
+			Label:       "Align Right",
+			Description: "Align the right edges of selected 2D objects",
+			Category:    "Edit",
+			Keywords:    []string{"align", "right", "layout", "2d"},
+			Scope:       ScopeViewport2D,
+			Shortcut:    "alt+shift+right",
+			Enabled:     e.canAlign2D,
+			Run:         func() error { return e.AlignObjects2D(AlignRight) },
+		},
+		{
+			ID:          CmdAlignTop2D,
+			Label:       "Align Top",
+			Description: "Align the top edges of selected 2D objects",
+			Category:    "Edit",
+			Keywords:    []string{"align", "top", "layout", "2d"},
+			Scope:       ScopeViewport2D,
+			Shortcut:    "alt+shift+up",
+			Enabled:     e.canAlign2D,
+			Run:         func() error { return e.AlignObjects2D(AlignTop) },
+		},
+		{
+			ID:          CmdAlignCenterY2D,
+			Label:       "Align Center Vertical",
+			Description: "Align the vertical centers of selected 2D objects",
+			Category:    "Edit",
+			Keywords:    []string{"align", "center", "vertical", "y", "middle", "layout", "2d"},
+			Scope:       ScopeViewport2D,
+			Shortcut:    "alt+shift+v",
+			Enabled:     e.canAlign2D,
+			Run:         func() error { return e.AlignObjects2D(AlignCenterY) },
+		},
+		{
+			ID:          CmdAlignBottom2D,
+			Label:       "Align Bottom",
+			Description: "Align the bottom edges of selected 2D objects",
+			Category:    "Edit",
+			Keywords:    []string{"align", "bottom", "layout", "2d"},
+			Scope:       ScopeViewport2D,
+			Shortcut:    "alt+shift+down",
+			Enabled:     e.canAlign2D,
+			Run:         func() error { return e.AlignObjects2D(AlignBottom) },
+		},
+		{
+			ID:          CmdDistributeHorizontal2D,
+			Label:       "Distribute Horizontally",
+			Description: "Distribute three or more selected 2D objects evenly horizontally",
+			Category:    "Edit",
+			Keywords:    []string{"distribute", "space", "horizontal", "even", "layout", "2d"},
+			Scope:       ScopeViewport2D,
+			Shortcut:    "ctrl+alt+h",
+			Enabled:     e.canDistribute2D,
+			Run:         func() error { return e.DistributeObjects2D(DistributeHorizontal) },
+		},
+		{
+			ID:          CmdDistributeVertical2D,
+			Label:       "Distribute Vertically",
+			Description: "Distribute three or more selected 2D objects evenly vertically",
+			Category:    "Edit",
+			Keywords:    []string{"distribute", "space", "vertical", "even", "layout", "2d"},
+			Scope:       ScopeViewport2D,
+			Shortcut:    "ctrl+alt+v",
+			Enabled:     e.canDistribute2D,
+			Run:         func() error { return e.DistributeObjects2D(DistributeVertical) },
 		},
 		{
 			ID:          CmdToggleSnapPixel,
@@ -3429,10 +3571,21 @@ var builtinCommandKeys = map[string][3]string{
 	CmdToggleAllShapes:           {"cmd.toggleAllShapes.label", "cmd.toggleAllShapes.desc", "cmd.category.view"},
 	CmdToggleSnapGrid:            {"cmd.toggleSnapGrid.label", "cmd.toggleSnapGrid.desc", "cmd.category.view"},
 	CmdToggleShowGrid:            {"cmd.toggleShowGrid.label", "cmd.toggleShowGrid.desc", "cmd.category.view"},
+	CmdToggleShowRulers:          {"cmd.toggleShowRulers.label", "cmd.toggleShowRulers.desc", "cmd.category.view"},
 	CmdToggleSnapPixel:           {"cmd.toggleSnapPixel.label", "cmd.toggleSnapPixel.desc", "cmd.category.view"},
 	CmdToggleSnapRotation:        {"cmd.toggleSnapRotation.label", "cmd.toggleSnapRotation.desc", "cmd.category.view"},
 	CmdToggleSnapScale:           {"cmd.toggleSnapScale.label", "cmd.toggleSnapScale.desc", "cmd.category.view"},
 	CmdToggleSnapVertex:          {"cmd.toggleSnapVertex.label", "cmd.toggleSnapVertex.desc", "cmd.category.view"},
+	CmdToggleSmartSnap:           {"cmd.toggleSmartSnap.label", "cmd.toggleSmartSnap.desc", "cmd.category.view"},
+	CmdClearGuides2D:             {"cmd.clearGuides2d.label", "cmd.clearGuides2d.desc", "cmd.category.view"},
+	CmdAlignLeft2D:               {"cmd.alignLeft2d.label", "cmd.alignLeft2d.desc", "cmd.category.edit"},
+	CmdAlignCenterX2D:            {"cmd.alignCenterX2d.label", "cmd.alignCenterX2d.desc", "cmd.category.edit"},
+	CmdAlignRight2D:              {"cmd.alignRight2d.label", "cmd.alignRight2d.desc", "cmd.category.edit"},
+	CmdAlignTop2D:                {"cmd.alignTop2d.label", "cmd.alignTop2d.desc", "cmd.category.edit"},
+	CmdAlignCenterY2D:            {"cmd.alignCenterY2d.label", "cmd.alignCenterY2d.desc", "cmd.category.edit"},
+	CmdAlignBottom2D:             {"cmd.alignBottom2d.label", "cmd.alignBottom2d.desc", "cmd.category.edit"},
+	CmdDistributeHorizontal2D:    {"cmd.distributeHorizontal2d.label", "cmd.distributeHorizontal2d.desc", "cmd.category.edit"},
+	CmdDistributeVertical2D:      {"cmd.distributeVertical2d.label", "cmd.distributeVertical2d.desc", "cmd.category.edit"},
 	CmdEnvironmentPanel:          {"cmd.environmentPanel.label", "cmd.environmentPanel.desc", "cmd.category.view"},
 	CmdBakeExport3D:              {"cmd.bakeExport3d.label", "cmd.bakeExport3d.desc", "cmd.category.view"},
 	CmdViewportOverlays:          {"cmd.viewportOverlays.label", "cmd.viewportOverlays.desc", "cmd.category.view"},

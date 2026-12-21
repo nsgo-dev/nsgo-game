@@ -290,6 +290,8 @@ func (e *Editor) startPlaySession(cx *core.Scope, playback *replay.Recording, st
 
 	// A 2D drag or particle curve drag in progress is put back, so Play and the scene Stop restores start from the last recorded state.
 	e.CancelDrag2D()
+	e.CancelGuideDrag2D()
+	e.clearSmartSnapLines2D()
 	e.CancelMarquee2D()
 	e.CancelInspectorScrub()
 	e.CancelShapeDrag2D()

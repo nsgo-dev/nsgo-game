@@ -41,8 +41,12 @@ type SnapSettings struct {
 	ScaleStep float32 `yaml:"scaleStep,omitempty"`
 	// Vertex snaps 3D translate and vertex-snap drags onto target mesh vertices or AABB corners.
 	Vertex bool `yaml:"vertex,omitempty"`
+	// SmartSnap magnetically snaps dragged 2D object bounds edges and centers to visible sibling objects on the active layer.
+	SmartSnap bool `yaml:"smartSnap,omitempty"`
 	// ShowGrid draws a 2D grid overlay at the active snap step in the 2D edit viewport, following View2D.
 	ShowGrid bool `yaml:"showGrid,omitempty"`
+	// ShowRulers draws top (X) and left (Y) world-coordinate rulers along the 2D edit viewport edges.
+	ShowRulers bool `yaml:"showRulers,omitempty"`
 }
 
 // DefaultSnapSettings returns the default snapping preferences (all snaps and grid overlay off, auto grid size, 15° rotation step, 0.25 scale step).
@@ -71,12 +75,14 @@ func (s SnapSettings) valid() error {
 // returning nil when all settings match DefaultSnapSettings so untouched projects omit the snap section.
 func (s SnapSettings) normalizedForViewState() *SnapSettings {
 	out := SnapSettings{
-		Grid:     s.Grid,
-		Pixel:    s.Pixel,
-		Rotation: s.Rotation,
-		Scale:    s.Scale,
-		Vertex:   s.Vertex,
-		ShowGrid: s.ShowGrid,
+		Grid:       s.Grid,
+		Pixel:      s.Pixel,
+		Rotation:   s.Rotation,
+		Scale:      s.Scale,
+		Vertex:     s.Vertex,
+		SmartSnap:  s.SmartSnap,
+		ShowGrid:   s.ShowGrid,
+		ShowRulers: s.ShowRulers,
 	}
 	if isFiniteFloat32(s.GridSize) && s.GridSize > 0 {
 		out.GridSize = s.GridSize
@@ -107,7 +113,9 @@ func (e *Editor) SnapSettings() SnapSettings {
 		Scale:           e.SnapScale,
 		ScaleStep:       e.EffectiveScaleSnapStep(),
 		Vertex:          e.SnapVertex,
+		SmartSnap:       e.SmartSnap,
 		ShowGrid:        e.ShowGrid,
+		ShowRulers:      e.ShowRulers,
 	}
 }
 
@@ -134,7 +142,9 @@ func (e *Editor) SetSnapSettings(s SnapSettings) bool {
 		e.SnapScale == s.Scale &&
 		e.ScaleSnapStep == scaleStep &&
 		e.SnapVertex == s.Vertex &&
-		e.ShowGrid == s.ShowGrid {
+		e.SmartSnap == s.SmartSnap &&
+		e.ShowGrid == s.ShowGrid &&
+		e.ShowRulers == s.ShowRulers {
 		return true
 	}
 	e.SnapToGrid = s.Grid
@@ -145,7 +155,12 @@ func (e *Editor) SetSnapSettings(s SnapSettings) bool {
 	e.SnapScale = s.Scale
 	e.ScaleSnapStep = scaleStep
 	e.SnapVertex = s.Vertex
+	e.SmartSnap = s.SmartSnap
 	e.ShowGrid = s.ShowGrid
+	e.ShowRulers = s.ShowRulers
+	if !e.ShowRulers && e.guideDrag.active && e.guideDrag.creating {
+		e.guideDrag = guideDrag2DState{}
+	}
 	e.persistSnapToSettings()
 	e.notify()
 	return true
@@ -162,7 +177,9 @@ func (e *Editor) applyViewStateSnap(s *SnapSettings) {
 		e.SnapScale = def.Scale
 		e.ScaleSnapStep = def.ScaleStep
 		e.SnapVertex = def.Vertex
+		e.SmartSnap = def.SmartSnap
 		e.ShowGrid = def.ShowGrid
+		e.ShowRulers = def.ShowRulers
 		return
 	}
 	e.SnapToGrid = s.Grid
@@ -181,7 +198,9 @@ func (e *Editor) applyViewStateSnap(s *SnapSettings) {
 		e.ScaleSnapStep = defaultScaleStep
 	}
 	e.SnapVertex = s.Vertex
+	e.SmartSnap = s.SmartSnap
 	e.ShowGrid = s.ShowGrid
+	e.ShowRulers = s.ShowRulers
 }
 
 // SetSnapToGrid toggles grid snapping for object placement, drags, 2D handles, and 3D translate gizmos.
@@ -283,6 +302,32 @@ func (e *Editor) SetShowGrid(show bool) {
 		return
 	}
 	e.ShowGrid = show
+	e.persistSnapToSettings()
+	e.notify()
+}
+
+// SetShowRulers toggles the optional top (X) and left (Y) world-coordinate rulers in the 2D edit viewport.
+func (e *Editor) SetShowRulers(show bool) {
+	if e == nil || e.ShowRulers == show {
+		return
+	}
+	e.ShowRulers = show
+	if !show && e.guideDrag.active && e.guideDrag.creating {
+		e.guideDrag = guideDrag2DState{}
+	}
+	e.persistSnapToSettings()
+	e.notify()
+}
+
+// SetSmartSnap toggles magnetic smart sibling edge/center snapping during 2D move and scale drags.
+func (e *Editor) SetSmartSnap(on bool) {
+	if e == nil || e.SmartSnap == on {
+		return
+	}
+	e.SmartSnap = on
+	if !on {
+		e.clearSmartSnapLines2D()
+	}
 	e.persistSnapToSettings()
 	e.notify()
 }
@@ -728,6 +773,17 @@ func snapSettingsPopover(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], t
 				},
 				OnChange: ed.SetShowGrid,
 			},
+			ui.Checkbox{
+				TestID:   "snap-show-rulers",
+				Text:     ed.T("snap.showRulers"),
+				Label:    ed.T("snap.showRulers"),
+				Disabled: disabled,
+				Checked: func() bool {
+					_ = rev.Get()
+					return ed.ShowRulers
+				},
+				OnChange: ed.SetShowRulers,
+			},
 			core.View{
 				Style: rowStyle,
 				Children: []core.Node{
@@ -789,6 +845,17 @@ func snapSettingsPopover(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], t
 					return ed.SnapToPixel
 				},
 				OnChange: ed.SetSnapToPixel,
+			},
+			ui.Checkbox{
+				TestID:   "snap-smart-toggle",
+				Text:     ed.T("snap.smart"),
+				Label:    ed.T("snap.smart"),
+				Disabled: disabled,
+				Checked: func() bool {
+					_ = rev.Get()
+					return ed.SmartSnap
+				},
+				OnChange: ed.SetSmartSnap,
 			},
 			core.View{
 				Style: rowStyle,

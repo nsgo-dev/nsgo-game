@@ -568,6 +568,7 @@ func (e *Editor) DrawViewport(d *core.Drawing, size core.Size) {
 	e.drawNavMesh2DOverlay(d, scene)
 	e.drawPlacementOverlay2D(d, scene)
 	e.drawSnapGridOverlay(d)
+	e.drawGuides2D(d)
 	e.drawCameraFrameOverlay(d)
 	e.drawTileGridOverlay(d)
 	e.drawTileReviewOverlay(d)
@@ -585,6 +586,7 @@ func (e *Editor) DrawViewport(d *core.Drawing, size core.Size) {
 	e.drawProblemOverlays2D(d, scene)
 	e.drawSketchOverlay(d)
 	e.drawGizmo2D(d)
+	e.drawSmartSnapLines2D(d)
 	e.drawComponentShapeHandles2D(d)
 	e.drawMarqueeOverlay(d)
 	e.drawAssetDragOverlay(d, scene)
@@ -594,6 +596,7 @@ func (e *Editor) DrawViewport(d *core.Drawing, size core.Size) {
 		t.Draw(e, d)
 		d.Restore()
 	}
+	e.drawRulers2D(d)
 }
 
 // drawViewportDotGrid draws the Spec 16x16 neutral dot-grid surround matching docs/design/editor/Main.dc.html
@@ -1170,11 +1173,13 @@ type viewportGestures struct {
 	boundsDrag    bool
 	roomDrag      bool
 	sketchDrag    bool
+	guideDrag     bool
 	touchCamPos   core.Point
 	hasTouchCam   bool
 	panCamDrag    bool
 	panBoundsDrag bool
 	panRoomDrag   bool
+	panGuideDrag  bool
 	suppressPress bool
 	snapInvert    func() bool
 }
@@ -1232,7 +1237,8 @@ func (g *viewportGestures) pan(ed *Editor, ev core.PanEvent, spaceHeld, shiftHel
 		g.panCamDrag = false
 		g.panBoundsDrag = false
 		g.panRoomDrag = false
-		if g.spacePan || g.middle || g.touchPan || g.cameraDrag || g.boundsDrag || g.roomDrag || g.sketchDrag || ed.SketchActive() || ed.PickingConnectionTarget() {
+		g.panGuideDrag = false
+		if g.spacePan || g.middle || g.touchPan || g.cameraDrag || g.boundsDrag || g.roomDrag || g.sketchDrag || g.guideDrag || ed.SketchActive() || ed.PickingConnectionTarget() {
 			return
 		}
 		if g.hasTouchCam {
@@ -1251,6 +1257,24 @@ func (g *viewportGestures) pan(ed *Editor, ev core.PanEvent, spaceHeld, shiftHel
 		}
 		// The pan begins once the pointer passes the platform's slop, so the drag starts where it went down: its position less how far it has come.
 		downX, downY := float32(ev.Position.X-ev.Translation.X), float32(ev.Position.Y-ev.Translation.Y)
+		if ed.PickRuler2D(downX, downY) != GuideAxisNone {
+			if ed.BeginGuideDrag2D(downX, downY) {
+				g.panGuideDrag = true
+				x, y := at()
+				ed.withSnapInvert(invert(), func() { ed.UpdateGuideDrag2D(x, y) })
+				return
+			}
+		}
+		if ed.PickGizmo2D(downX, downY) == Handle2DNone {
+			if axis, _ := ed.PickGuide2D(downX, downY); axis != GuideAxisNone {
+				if ed.BeginGuideDrag2D(downX, downY) {
+					g.panGuideDrag = true
+					x, y := at()
+					ed.withSnapInvert(invert(), func() { ed.UpdateGuideDrag2D(x, y) })
+					return
+				}
+			}
+		}
 		if ed.Tool == ToolPlugin {
 			if ed.BeginPluginDrag2D(downX, downY) {
 				x, y := at()
@@ -1295,7 +1319,14 @@ func (g *viewportGestures) pan(ed *Editor, ev core.PanEvent, spaceHeld, shiftHel
 			return
 		}
 	case core.GestureChanged:
-		if g.panCamDrag {
+		if g.panGuideDrag {
+			if !ed.GuideDragging2D() {
+				g.panGuideDrag = false
+			} else {
+				x, y := at()
+				ed.withSnapInvert(invert(), func() { ed.UpdateGuideDrag2D(x, y) })
+			}
+		} else if g.panCamDrag {
 			if !ed.cameraDrag.active {
 				g.panCamDrag = false
 			} else {
@@ -1339,7 +1370,13 @@ func (g *viewportGestures) pan(ed *Editor, ev core.PanEvent, spaceHeld, shiftHel
 		}
 		g.panLast = ev.Translation
 	case core.GestureEnded:
-		if g.panCamDrag {
+		if g.panGuideDrag {
+			g.panGuideDrag = false
+			x, y := at()
+			ed.withSnapInvert(invert(), func() { ed.UpdateGuideDrag2D(x, y) })
+			ed.EndGuideDrag2D()
+			g.suppressPress = true
+		} else if g.panCamDrag {
 			g.panCamDrag = false
 			if ed.EndCameraDrag() {
 				g.suppressPress = true
@@ -1381,6 +1418,10 @@ func (g *viewportGestures) pan(ed *Editor, ev core.PanEvent, spaceHeld, shiftHel
 		g.spacePan = false
 		g.panLast = core.Point{}
 	default:
+		if g.panGuideDrag {
+			g.panGuideDrag = false
+			ed.CancelGuideDrag2D()
+		}
 		if g.panCamDrag {
 			g.panCamDrag = false
 			ed.CancelCameraDrag()
@@ -1426,6 +1467,7 @@ func (g *viewportGestures) touch(ed *Editor, ev core.TouchEvent) {
 		ed.CancelPluginDrag2D()
 		ed.CancelShapeDrag2D()
 		ed.CancelDrag2D()
+		ed.CancelGuideDrag2D()
 		ed.CancelMarquee2D()
 		ed.CancelCameraDrag()
 		ed.CancelCameraBoundsDrag()
@@ -1438,6 +1480,8 @@ func (g *viewportGestures) touch(ed *Editor, ev core.TouchEvent) {
 		g.panRoomDrag = false
 		g.roomDrag = false
 		g.sketchDrag = false
+		g.guideDrag = false
+		g.panGuideDrag = false
 	}
 	if ev.Phase == core.TouchCancel {
 		// The system took the touches: a drag of an object or handle they made is put back, whether or not the pan reports its own cancel. nsgotest's Finger.Cancel (nsgo v0.3.0 nsgotest/pointer.go:259) reports only the touch cancel and no GestureCancelled to an active OnPan, so the touch cancel is the one this drag can rely on in tests.
@@ -1498,6 +1542,11 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 		agentPulseRev.Set(ed.AgentPulseRevision())
 	})
 	cx.Cleanup(unsubAgentPulse)
+	pointerRev := core.NewSignal(cx, ed.PointerRevision())
+	unsubPointer := ed.SubscribePointer(func() {
+		pointerRev.Set(ed.PointerRevision())
+	})
+	cx.Cleanup(unsubPointer)
 
 	// Animate active Agent working pulses (1.6 s) and change overlay fade-ins (240 ms).
 	// Disabled completely when ReduceMotion is enabled so nothing fades or pulses.
@@ -1684,6 +1733,9 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 				}
 			}
 			x, y := float32(ev.Position.X), float32(ev.Position.Y)
+			if ed.pointInRulerChrome2D(x, y) {
+				return
+			}
 			if ed.SketchActive() {
 				if ed.SketchTool() == SketchToolText {
 					if hit := ed.HitTestSketchMark(x, y); hit > 0 {
@@ -1732,6 +1784,9 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 			_ = tileAnimRev.Get()
 			_ = agentPulseRev.Get()
 			_ = overlayAnimRev.Get()
+			if ed.ShowRulers && ed.ViewMode == ViewMode2D && !ed.Playing() {
+				_ = pointerRev.Get()
+			}
 			ed.DrawViewport(d, size)
 		},
 	}
@@ -1835,7 +1890,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 					_, strokeActive := ed.TileStrokeActive()
 					selVisible := ed.ViewMode == ViewMode2D && isTileTool(ed.Tool) && ed.hasTileSel
 					navPreview := ed.Tool == ToolNavTestPath && (ed.nav2D.preview.HasStart || ed.nav2D.preview.HasEnd)
-					activeOp := ed.Dragging2D() != Handle2DNone || ed.MarqueeActive() || ed.Marquee3DActive() || ed.VertexSnapDragging3D() || ed.AssetDragActive() || ed.DraggingGizmo3D() || ed.DraggingHandle3D() || ed.DraggingComponentGizmo3D() || ed.PluginDragging3D() || ed.DraggingShape2D() || ed.PluginDragging2D() || ed.cameraDrag.active || ed.cameraBoundsDrag.active || ed.roomDrag.active || ed.SketchDragging() || gmActive || (ed.terrain != nil && ed.terrain.stroke != nil) || strokeActive || selVisible || navPreview
+					activeOp := ed.Dragging2D() != Handle2DNone || ed.GuideDragging2D() || ed.MarqueeActive() || ed.Marquee3DActive() || ed.VertexSnapDragging3D() || ed.AssetDragActive() || ed.DraggingGizmo3D() || ed.DraggingHandle3D() || ed.DraggingComponentGizmo3D() || ed.PluginDragging3D() || ed.DraggingShape2D() || ed.PluginDragging2D() || ed.cameraDrag.active || ed.cameraBoundsDrag.active || ed.roomDrag.active || ed.SketchDragging() || gmActive || (ed.terrain != nil && ed.terrain.stroke != nil) || strokeActive || selVisible || navPreview
 					return activeOp || ed.SketchActive() || (!ed.Playing() && ed.SelectionCount() > 0)
 				},
 				Then: func(cx *core.Scope) core.Node {
@@ -1856,7 +1911,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 						_, strokeActive := ed.TileStrokeActive()
 						selVisible := ed.ViewMode == ViewMode2D && isTileTool(ed.Tool) && ed.hasTileSel
 						navPreview := ed.Tool == ToolNavTestPath && (ed.nav2D.preview.HasStart || ed.nav2D.preview.HasEnd)
-						activeOp := ed.Dragging2D() != Handle2DNone || ed.MarqueeActive() || ed.Marquee3DActive() || ed.VertexSnapDragging3D() || ed.AssetDragActive() || ed.DraggingGizmo3D() || ed.DraggingHandle3D() || ed.DraggingComponentGizmo3D() || ed.PluginDragging3D() || ed.DraggingShape2D() || ed.PluginDragging2D() || ed.cameraDrag.active || ed.cameraBoundsDrag.active || ed.roomDrag.active || gmActive || (ed.terrain != nil && ed.terrain.stroke != nil) || strokeActive || selVisible
+						activeOp := ed.Dragging2D() != Handle2DNone || ed.GuideDragging2D() || ed.MarqueeActive() || ed.Marquee3DActive() || ed.VertexSnapDragging3D() || ed.AssetDragActive() || ed.DraggingGizmo3D() || ed.DraggingHandle3D() || ed.DraggingComponentGizmo3D() || ed.PluginDragging3D() || ed.DraggingShape2D() || ed.PluginDragging2D() || ed.cameraDrag.active || ed.cameraBoundsDrag.active || ed.roomDrag.active || gmActive || (ed.terrain != nil && ed.terrain.stroke != nil) || strokeActive || selVisible
 						if activeOp {
 							ed.CancelPluginDrag2D()
 							ed.CancelShapeDrag2D()
@@ -1870,6 +1925,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 								ed.ClearTileSelection()
 							}
 							ed.CancelDrag2D()
+							ed.CancelGuideDrag2D()
 							ed.CancelMarquee2D()
 							ed.CancelMarquee3D()
 							ed.CancelVertexSnapDrag3D()
@@ -1885,6 +1941,8 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 							g.panBoundsDrag = false
 							g.roomDrag = false
 							g.panRoomDrag = false
+							g.guideDrag = false
+							g.panGuideDrag = false
 							return
 						}
 						if navPreview {
@@ -2048,6 +2106,22 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 							}
 							px, py := float32(ev.Position.X), float32(ev.Position.Y)
 							if !spaceHeld() && !ed.PickingConnectionTarget() && !ed.AgentPointingActive() {
+								if ed.PickRuler2D(px, py) != GuideAxisNone && ed.BeginGuideDrag2D(px, py) {
+									g.guideDrag = true
+									g.suppressPress = true
+									return
+								}
+								if ed.pointInRulerChrome2D(px, py) {
+									g.suppressPress = true
+									return
+								}
+								if !ed.SketchActive() && !ed.RoomCreateMode() && ed.PickGizmo2D(px, py) == Handle2DNone {
+									if axis, _ := ed.PickGuide2D(px, py); axis != GuideAxisNone && ed.BeginGuideDrag2D(px, py) {
+										g.guideDrag = true
+										g.suppressPress = true
+										return
+									}
+								}
 								if ed.SketchActive() && ed.BeginSketchDrag(px, py) {
 									g.sketchDrag = true
 									g.suppressPress = true
@@ -2099,6 +2173,22 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 						if g3.fly && ed.RemoteFlying3D() {
 							g3.mouseMove(ed, ev)
 							return
+						}
+						if g.guideDrag {
+							if !ed.GuideDragging2D() {
+								g.guideDrag = false
+							} else if ev.PressedButton != core.MouseButtonLeft || ed.ViewMode != ViewMode2D {
+								g.guideDrag = false
+								ed.EndGuideDrag2D()
+								g.suppressPress = true
+								return
+							} else {
+								ed.SetViewportPointer2D(float32(ev.Position.X), float32(ev.Position.Y))
+								ed.withSnapInvert(ev.Modifiers.Control || ev.Modifiers.Platform || snapInvertHeld(), func() {
+									ed.UpdateGuideDrag2D(float32(ev.Position.X), float32(ev.Position.Y))
+								})
+								return
+							}
 						}
 						if g.sketchDrag {
 							if !ed.SketchDragging() {
@@ -2221,6 +2311,15 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 						case core.MouseButtonMiddle:
 							g.middle = false
 						case core.MouseButtonLeft:
+							if g.guideDrag {
+								g.guideDrag = false
+								ed.withSnapInvert(ev.Modifiers.Control || ev.Modifiers.Platform || snapInvertHeld(), func() {
+									ed.UpdateGuideDrag2D(float32(ev.Position.X), float32(ev.Position.Y))
+								})
+								ed.EndGuideDrag2D()
+								g.suppressPress = true
+								return
+							}
 							if g.sketchDrag {
 								g.sketchDrag = false
 								ed.EndSketchDrag()

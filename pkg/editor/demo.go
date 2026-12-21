@@ -226,6 +226,9 @@ func (e *Editor) OpenDemo() error {
 	e.resetInspectorSessionState()
 	e.resetFirstRunFlow()
 	e.drag2D = drag2DState{}
+	e.guides2D = Guides2D{}
+	e.guideDrag = guideDrag2DState{}
+	e.smartSnapLines = nil
 	e.stroke = nil
 	e.clearTileBrushTransient()
 	e.stopClipLoop()
@@ -328,6 +331,7 @@ func (e *Editor) OpenDemo() error {
 	e.cancelActive3DInteractions()
 	e.resetPanes3D()
 	e.cameraBookmarks3D = nil
+	e.guides2D = Guides2D{}
 	e.hidden, e.locked, e.layerLocked = nil, nil, nil
 	e.ActiveLayer = "actors"
 	e.setSelectionQuiet([]string{"hero"}, "hero")

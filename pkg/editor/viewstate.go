@@ -40,6 +40,8 @@ type sceneViewState struct {
 	Camera3D camera3DState `yaml:"camera3D"`
 	// Bookmarks holds optional user-saved 3D camera bookmark slots (1..9), sorted by ascending slot.
 	Bookmarks []cameraBookmark3DState `yaml:"bookmarks,omitempty"`
+	// Guides2D holds optional user-placed 2D horizontal (Y) and vertical (X) world-coordinate guide lines.
+	Guides2D *Guides2D `yaml:"guides2D,omitempty"`
 }
 
 // cameraBookmark3DState is one saved 3D camera bookmark slot in ViewStateFile.
@@ -133,6 +135,18 @@ func parseViewState(data []byte) (*viewState, error) {
 				return nil, loaderr.Locate(loaderr.Errorf(bPath+".camera3D", "replace NaN or Inf camera values with finite numbers", "editor: view state: scenes[%d].bookmarks[%d].camera3D holds a value that is not finite", i, bi), "", data, "")
 			}
 		}
+		if sc.Guides2D != nil {
+			for gi, gy := range sc.Guides2D.Horizontal {
+				if !isFiniteFloat32(gy) {
+					return nil, loaderr.Locate(loaderr.Errorf(fmt.Sprintf("%s.guides2D.horizontal[%d]", sPath, gi), "replace NaN or Inf guide coordinates with finite numbers", "editor: view state: scenes[%d].guides2D.horizontal[%d] holds a value that is not finite", i, gi), "", data, "")
+				}
+			}
+			for gi, gx := range sc.Guides2D.Vertical {
+				if !isFiniteFloat32(gx) {
+					return nil, loaderr.Locate(loaderr.Errorf(fmt.Sprintf("%s.guides2D.vertical[%d]", sPath, gi), "replace NaN or Inf guide coordinates with finite numbers", "editor: view state: scenes[%d].guides2D.vertical[%d] holds a value that is not finite", i, gi), "", data, "")
+				}
+			}
+		}
 	}
 	if v.Snap != nil {
 		if err := v.Snap.valid(); err != nil {
@@ -158,6 +172,9 @@ func encodeViewState(v *viewState) ([]byte, error) {
 			sorted.Scenes[i].Bookmarks = bms
 		} else {
 			sorted.Scenes[i].Bookmarks = nil
+		}
+		if sorted.Scenes[i].Guides2D != nil {
+			sorted.Scenes[i].Guides2D = sorted.Scenes[i].Guides2D.canonical()
 		}
 	}
 	slices.SortFunc(sorted.Scenes, func(a, b sceneViewState) int { return strings.Compare(a.Path, b.Path) })
@@ -216,6 +233,7 @@ func (e *Editor) SaveViewState() error {
 	root := filepath.Dir(e.ProjectPath)
 	cams := make(map[string]camera3DState, len(e.tabs))
 	bmsByScene := make(map[string][]cameraBookmark3DState, len(e.tabs))
+	guidesByScene := make(map[string]*Guides2D, len(e.tabs))
 	for i, t := range e.tabs {
 		if t.scenePath == "" {
 			continue
@@ -244,6 +262,7 @@ func (e *Editor) SaveViewState() error {
 		} else {
 			bmsByScene[t.scenePath] = nil
 		}
+		guidesByScene[t.scenePath] = t.guides2D.canonical()
 	}
 	snap := e.SnapSettings().normalizedForViewState()
 	// A damaged file is replaced when there is new view state to write, as a lost one would be:
@@ -268,6 +287,7 @@ func (e *Editor) SaveViewState() error {
 		if cam, ok := cams[sc.Path]; ok {
 			sc.Camera3D = cam
 			sc.Bookmarks = bmsByScene[sc.Path]
+			sc.Guides2D = guidesByScene[sc.Path]
 			seen[sc.Path] = true
 		} else if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(sc.Path))); errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -276,7 +296,7 @@ func (e *Editor) SaveViewState() error {
 	}
 	for sp, cam := range cams {
 		if !seen[sp] {
-			kept = append(kept, sceneViewState{Path: sp, Camera3D: cam, Bookmarks: bmsByScene[sp]})
+			kept = append(kept, sceneViewState{Path: sp, Camera3D: cam, Bookmarks: bmsByScene[sp], Guides2D: guidesByScene[sp]})
 		}
 	}
 	v.Scenes = kept
@@ -312,10 +332,12 @@ func (e *Editor) restoreViewState() {
 	}
 	e.endFly3D()
 	e.cancelActive3DInteractions()
+	e.CancelGuideDrag2D()
 	e.drag3D = drag3DState{}
 	e.resetPanes3D()
 	e.Camera3D = DefaultOrbitCamera3D()
 	e.cameraBookmarks3D = nil
+	e.guides2D = Guides2D{}
 	v, err := e.loadViewState()
 	if err != nil {
 		e.Status = "Could not restore the view: " + err.Error()
@@ -329,6 +351,9 @@ func (e *Editor) restoreViewState() {
 				for _, bm := range sc.Bookmarks {
 					e.cameraBookmarks3D[bm.Slot] = bm.Camera3D.camera()
 				}
+			}
+			if sc.Guides2D != nil {
+				e.guides2D = sc.Guides2D.clone()
 			}
 			return
 		}
