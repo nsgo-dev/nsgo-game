@@ -302,6 +302,8 @@ _ = hashAtSave
 
 场景 `collider2d` 与 `trigger2d` 组件现在接受 `capsule` 和 `segment`，通过 `x1`、`y1`、`x2`、`y2` 指定端点，保留现有 box 与 circle。端点相对于对象原点加上 `offsetX` 与 `offsetY`，并随对象缩放；胶囊半径由 `radius` 指定。`BuildPhysics` 会拒绝半径不为正的胶囊、两端点重合的线段，以及挂在 `dynamic` `body2d` 上的线段（线段没有面积，无法得到质量）。胶囊或线段刚体与盒子、圆形一样跟随其对象移动。
 
+`polygon` 的轮廓来自 `points`，即一组 `[x, y]` 坐标，位置与缩放规则同端点：至少 3 个点，顺时针或逆时针均可，相邻点不能重合，任意两条边不能相接或相交。不超过 `MaxPolygonVertices` 个点的凸轮廓是一个形状；其他轮廓拆成每块最多这么多顶点的凸块，作为一个整体碰撞：无论物体与几块重叠，触发器对它只触发一次，各块随对象一起移动，在刚体世界中绕轮廓质心整体旋转。刚体只能容纳一个凸形状，因此 `BuildPhysics` 拒绝挂在 `dynamic` 刚体或 `platform` 控制器上、需要拆分的多边形，`InstancePool` 也同样拒绝。在 `collider2d` 上，`chain` 依次穿过 `points`（至少 2 个点，相邻点不能重合），`loop` 为 true 时回到第一个点闭合，此时至少需要 3 个点；它对应 `physics.ChainShape`，物体沿它滑动或滚动时不会卡在顶点上。与线段一样，链不能挂在 `dynamic` 刚体上，也不能作为触发器。
+
 ### 地面滑动
 
 `physics.MoveOptions.FloorSnapLength` 让行走的物体在走下斜坡或小台阶时保持贴地：调用前物体处于 `Grounded`、没有向上运动，而这一步结束时没有地面接触，`World.MoveAndSlideWith` 就从这一步结束的位置沿 `UpX`/`UpY` 的反方向向下扫掠至多这个距离，让物体停在落到的地面上。配合 `FloorStopOnSlope`、`FloorConstantSpeed`、`FloorBlockOnWall`、`SafeMargin`、`PlatformOnLeave`、`CollideKinematicRigid` 与 `PushDynamicRigid`，可完整覆盖 2D 平台跳跃与动作角色控制；跳跃不会被吸回地面，超出该距离的地面不受影响，`MotionFloating` 会忽略仅适用于地面的选项。`SlideResult.RealVelocity`、`LastMotion` 与 `PlatformVelocity` 给出碰撞解析后的速度、整步位移（含吸附）与承载地面速度，无需读取物体本身。

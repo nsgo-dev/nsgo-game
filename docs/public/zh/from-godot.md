@@ -153,7 +153,7 @@ Godot 的输入映射在这里是一个 `input.Actions` 值：把名字绑定到
 - **`RigidBody2D` 与关节**：`physics.RigidWorld` 加上盒形和圆形的 `RigidBody`；`RevoluteJoint` 对应 `PinJoint2D`，`SpringJoint` 对应 `DampedSpringJoint2D`，`DistanceJoint` 是定长杆。见 [2D 刚体](physics2d-rigid.md)。
 - **3D**：`physics3d.CharacterController` 像 `CharacterBody3D` 一样让胶囊体走过斜坡和台阶，`physics3d.World` 推进盒体、球体和胶囊体刚体。见 [physics3d](physics3d.md)。
 
-2D 形状有盒形、圆形、凸多边形（最多 8 个顶点，可加圆角）、胶囊、线段和链（见 [physics](physics.md#多边形胶囊体线段与链)）；凹轮廓由多个凸多边形拼成，静态的关卡边缘也可以用链。场景文件目前只能放盒形和圆形碰撞体（#1379）。3D 中物体是盒体、球体和胶囊体，静态的关卡几何可以用三角网格或高度场参与碰撞：`ConcavePolygonShape3D` 对应用 `World.AddTriMesh` 加入的 `physics3d.TriMeshCollider`，`HeightMapShape3D` 对应用 `World.AddHeightfield` 加入的 `physics3d.HeightfieldCollider`。
+2D 形状有盒形、圆形、凸多边形（最多 8 个顶点，可加圆角）、胶囊、线段和链（见 [physics](physics.md#多边形胶囊体线段与链)）；凹轮廓由多个凸多边形拼成，静态的关卡边缘也可以用链。场景中的 `collider2d` 与 `trigger2d` 组件可以写出与 `CollisionShape2D`、`CollisionPolygon2D` 相同的形状：任意简单轮廓的 `polygon`，由 `BuildPhysics` 拆成多个凸块；`collider2d` 还可以用 `chain` 写开放或闭合的关卡边缘（#4116）。3D 中物体是盒体、球体和胶囊体，静态的关卡几何可以用三角网格或高度场参与碰撞：`ConcavePolygonShape3D` 对应用 `World.AddTriMesh` 加入的 `physics3d.TriMeshCollider`，`HeightMapShape3D` 对应用 `World.AddHeightfield` 加入的 `physics3d.HeightfieldCollider`。
 
 ## 调试
 

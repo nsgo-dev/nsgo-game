@@ -805,6 +805,12 @@ func objectLocalBounds2D(o *ObjectDoc, customBounds func(*ObjectDoc) (float64, f
 						hh := max(r, h*0.5)
 						expand(ox-hw, oy-hh, ox+hw, oy+hh)
 					}
+				case "polygon", "chain":
+					if pts, msg := checkPointList(m["points"]); msg == "" {
+						for _, p := range pts {
+							expand(ox+p[0], oy+p[1], ox+p[0], oy+p[1])
+						}
+					}
 				}
 			}
 		}
