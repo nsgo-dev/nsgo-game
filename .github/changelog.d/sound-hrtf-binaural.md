@@ -1,0 +1,3 @@
+### Added
+
+- `sound`, `resource`, `save`: pure-Go real-time HRTF binaural 3D spatializer (`BinauralVoice`, `HRTFDataset`, `DefaultHRTFDataset`, `NewHRTFDataset`, `SpatialMode` / `SpatialModeHRTF`, `Binaural` bus effect, headphone toggles on `Listener3D`, `SoftwareVoice`, `SoftwareMixer`, `Mixer`, `BusLayout.SpatialMode`, `BusEffect.Binaural`, and `AudioSettings.HeadphoneMode`) with Woodworth-Schlosberg fractional-delay ITD, frequency-dependent head-shadow ILD, front/back and elevation pinna spectral cues, bilinear spherical interpolation with click-free filter crossfading, zero per-block allocations, and clean mono accessibility bypass (#4425).

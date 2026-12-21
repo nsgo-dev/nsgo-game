@@ -47,9 +47,12 @@ type Mixer struct {
 	// zoneRouter is the optional ZoneRouter installed via SetZones.
 	zoneRouter *ZoneRouter
 	// mono holds an explicit SetMono override when monoSet is true; otherwise systemMono applies.
-	mono       bool
-	monoSet    bool
-	systemMono bool
+	mono           bool
+	monoSet        bool
+	systemMono     bool
+	monoOutputSent bool
+	// spatialMode holds the mixer-wide headphone/HRTF spatialization mode (SpatialModeStereo by default).
+	spatialMode SpatialMode
 	// balance offsets stereo voice panning in [-1, 1] when mono is off.
 	balance float32
 	// maxVoices is the global concurrent voice budget; <= 0 uses DefaultMaxVoices.
@@ -284,6 +287,57 @@ func (m *Mixer) Balance() float32 {
 	return m.balance
 }
 
+// SetSpatialMode sets the mixer-wide 3D spatialization mode (SpatialModeStereo or SpatialModeHRTF).
+// When SpatialModeHRTF is set on either the mixer or its Listener3D, software-mixed 3D voices use
+// binaural HRTF rendering unless mono accessibility mode (Mixer.Mono) is active.
+func (m *Mixer) SetSpatialMode(mode SpatialMode) {
+	if m == nil {
+		return
+	}
+	if mode != SpatialModeHRTF {
+		mode = SpatialModeStereo
+	}
+	if m.spatialMode == mode {
+		return
+	}
+	m.spatialMode = mode
+	m.apply()
+}
+
+// SpatialMode returns the mixer's configured 3D spatialization mode (SpatialModeStereo by default).
+func (m *Mixer) SpatialMode() SpatialMode {
+	if m == nil {
+		return SpatialModeStereo
+	}
+	return m.spatialMode
+}
+
+// SetHeadphoneMode toggles headphone binaural HRTF spatialization on the mixer (true selects
+// SpatialModeHRTF; false restores SpatialModeStereo). Mono mode always takes precedence and
+// cleanly bypasses HRTF processing.
+func (m *Mixer) SetHeadphoneMode(enabled bool) {
+	if enabled {
+		m.SetSpatialMode(SpatialModeHRTF)
+	} else {
+		m.SetSpatialMode(SpatialModeStereo)
+	}
+}
+
+// HeadphoneMode reports whether headphone binaural HRTF mode is enabled on m.
+func (m *Mixer) HeadphoneMode() bool {
+	return m != nil && m.spatialMode == SpatialModeHRTF
+}
+
+func (m *Mixer) effectiveSpatialMode(listenerMode SpatialMode) SpatialMode {
+	if m == nil || m.Mono() {
+		return SpatialModeStereo
+	}
+	if m.spatialMode == SpatialModeHRTF || listenerMode == SpatialModeHRTF {
+		return SpatialModeHRTF
+	}
+	return SpatialModeStereo
+}
+
 func clampPan(v float32) float32 {
 	if v != v {
 		return 0
@@ -355,8 +409,14 @@ func (m *Mixer) gain(group string) float32 {
 	return g * m.busDuckGain(group) * m.busZoneGain(group)
 }
 
-// apply sets the effects and the music playing to the volumes and updates pan where supported.
+// apply sets the effects and the music playing to the volumes and updates pan and spatial mode where supported.
 func (m *Mixer) apply() {
+	mono := m.Mono()
+	if m.cx != nil && (mono || m.monoOutputSent) && mono != m.monoOutputSent {
+		audio.SetMonoOutput(m.cx, mono)
+		m.monoOutputSent = mono
+	}
+	effListenerMode := m.effectiveSpatialMode(m.listener3D.SpatialMode)
 	for s := range m.sounds {
 		if s.prune() == 0 {
 			delete(m.sounds, s)
@@ -366,6 +426,13 @@ func (m *Mixer) apply() {
 		for _, p := range s.live {
 			p.playback.SetVolume(p.effectiveVolume(g))
 			setPlaybackPan(p.playback, m.effectivePan(p.basePan()))
+			if p.spatial != nil {
+				p.playback.SetSpatialMode(effListenerMode)
+				p.playback.SetDirection(p.spatial.spatial.AzimuthDeg, p.spatial.spatial.ElevationDeg)
+			} else if p.hasDir3D {
+				p.playback.SetSpatialMode(m.effectiveSpatialMode(p.listenerMode))
+				p.playback.SetDirection(p.azimuthDeg, p.elevationDeg)
+			}
 		}
 	}
 	n := 0
@@ -377,6 +444,10 @@ func (m *Mixer) apply() {
 		g := m.gain(f.effect.Group)
 		f.playback.SetVolume(f.effectiveVolume(g))
 		setPlaybackPan(f.playback, m.effectivePan(f.basePan()))
+		if f.spatial != nil {
+			f.playback.SetSpatialMode(effListenerMode)
+			f.playback.SetDirection(f.spatial.spatial.AzimuthDeg, f.spatial.spatial.ElevationDeg)
+		}
 		m.fading[n] = f
 		n++
 	}
@@ -450,20 +521,24 @@ func (s *Effect) emitCaption(pan float32) {
 // playback is a playback of an effect and its voice's own volume, base pan, concurrency metadata, and duck envelope.
 // When spatial or spatial2D is non-nil, the playback is tracked live and supplies its live Gain, Distance, and base Pan.
 type playback struct {
-	playback    voicePlayback
-	volume      float32
-	pan         float32
-	distance    float32
-	spatial     *Playback3D
-	spatial2D   *Playback2D
-	seq         uint64
-	concurrency string
-	owner       any
-	priority    int
-	duckLevel   float32
-	duckTarget  float32
-	stopDuck    func()
-	stopWatch   func()
+	playback     voicePlayback
+	volume       float32
+	pan          float32
+	distance     float32
+	hasDir3D     bool
+	listenerMode SpatialMode
+	azimuthDeg   float32
+	elevationDeg float32
+	spatial      *Playback3D
+	spatial2D    *Playback2D
+	seq          uint64
+	concurrency  string
+	owner        any
+	priority     int
+	duckLevel    float32
+	duckTarget   float32
+	stopDuck     func()
+	stopWatch    func()
 }
 
 func (p *playback) effectiveVolume(groupGain float32) float32 {
@@ -552,9 +627,21 @@ func (s *Effect) PlayWith(v audio.Voice, opts PlayOptions) bool {
 	return ok
 }
 
+// oneShotSpatial3D carries initial 3D spatialization direction and listener mode for PlayAt3D
+// voices so startVoiceSpatial publishes HRTF state atomically before enqueuing rtCmdStartVoice.
+type oneShotSpatial3D struct {
+	listenerMode SpatialMode
+	azimuthDeg   float32
+	elevationDeg float32
+}
+
 // playInternal runs the full concurrency, retrigger, per-effect Limit, global voice budget, ducking, and playback pipeline.
 // When spatial3D or spatial2D is non-nil, it supplies distance, gain, base pan, and (when Doppler is enabled) effective rate.
 func (s *Effect) playInternal(v audio.Voice, dist float32, spatial3D *Playback3D, spatial2D *Playback2D, opts PlayOptions) (*playback, bool) {
+	return s.playInternalWithOneShot3D(v, dist, spatial3D, spatial2D, nil, opts)
+}
+
+func (s *Effect) playInternalWithOneShot3D(v audio.Voice, dist float32, spatial3D *Playback3D, spatial2D *Playback2D, oneShot3D *oneShotSpatial3D, opts PlayOptions) (*playback, bool) {
 	baseVol := voiceVolume(v.Volume)
 	if v.Muted {
 		baseVol = 0
@@ -714,7 +801,18 @@ func (s *Effect) playInternal(v audio.Voice, dist float32, spatial3D *Playback3D
 	}
 	var p voicePlayback
 	if useSoftware {
-		rp := m.rt.startVoice(s.pcm, s.Group, v.Volume, v.Pan, v.Rate, cutoffHz, v.Loop, 0)
+		initMode := SpatialModeStereo
+		var initAz, initEl float32
+		if spatial3D != nil {
+			initMode = m.effectiveSpatialMode(m.listener3D.SpatialMode)
+			initAz = spatial3D.spatial.AzimuthDeg
+			initEl = spatial3D.spatial.ElevationDeg
+		} else if oneShot3D != nil {
+			initMode = m.effectiveSpatialMode(oneShot3D.listenerMode)
+			initAz = oneShot3D.azimuthDeg
+			initEl = oneShot3D.elevationDeg
+		}
+		rp := m.rt.startVoiceSpatial(s.pcm, s.Group, v.Volume, v.Pan, v.Rate, cutoffHz, initMode, initAz, initEl, v.Loop, 0)
 		if rp == nil {
 			if spatial3D != nil {
 				spatial3D.playback = nil
@@ -787,6 +885,12 @@ func (s *Effect) playInternal(v audio.Voice, dist float32, spatial3D *Playback3D
 		priority:    priority,
 		duckLevel:   1,
 		duckTarget:  1,
+	}
+	if oneShot3D != nil {
+		entry.hasDir3D = true
+		entry.listenerMode = oneShot3D.listenerMode
+		entry.azimuthDeg = oneShot3D.azimuthDeg
+		entry.elevationDeg = oneShot3D.elevationDeg
 	}
 	if spatial3D != nil {
 		spatial3D.entry = entry

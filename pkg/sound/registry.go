@@ -40,6 +40,7 @@ var builtinEffectNames = map[string]struct{}{
 	"pitchShift":  {},
 	"panner":      {},
 	"stereoWidth": {},
+	"binaural":    {},
 	"custom":      {},
 }
 

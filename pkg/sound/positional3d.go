@@ -63,6 +63,11 @@ type Listener3D struct {
 	// DopplerScale scales Doppler pitch shift on Play3D sources that opt into Doppler;
 	// <= 0 or non-finite defaults to 1.
 	DopplerScale float32
+	// SpatialMode selects 3D spatialization for this listener: SpatialModeStereo (default)
+	// uses equal-power stereo panning with rear attenuation, while SpatialModeHRTF enables
+	// pure-Go binaural HRTF rendering (ITD, frequency-dependent ILD, and elevation/pinna cues)
+	// on software-mixed 3D playbacks unless mono accessibility mode is active.
+	SpatialMode SpatialMode
 }
 
 // SetPose updates l's Position, Forward, and Up without changing its attenuation or pan settings.
@@ -139,6 +144,12 @@ type Spatial3D struct {
 	Front float32
 	// Distance is the Euclidean distance from the listener to the source in world units (0 when NaN).
 	Distance float32
+	// AzimuthDeg is the listener-relative horizontal angle in degrees in (-180, 180]
+	// (0 directly ahead, +90 directly right, -90 directly left, ±180 directly behind).
+	AzimuthDeg float32
+	// ElevationDeg is the listener-relative vertical angle in degrees in [-90, 90]
+	// (+90 directly above, 0 horizontal plane, -90 directly below).
+	ElevationDeg float32
 }
 
 // Spatialize3D computes 3D spatialization for a source at pos relative to l with opts.
@@ -160,8 +171,27 @@ func (l Listener3D) Gain(pos Vec3) float32 {
 	return l.Spatialize(pos, Spatial3DOptions{}).Gain
 }
 
+// Direction returns the listener-relative spherical angles (azimuthDeg in (-180, 180],
+// elevationDeg in [-90, 90]) toward pos in l's orthonormal frame: azimuth 0 is straight ahead,
+// +90 is directly right, -90 is directly left, ±180 is directly behind; elevation +90 is directly
+// above and -90 is directly below. Returns ok=false when pos is at l.Position or contains NaN.
+func (l Listener3D) Direction(pos Vec3) (azimuthDeg, elevationDeg float32, ok bool) {
+	dx := float64(pos.X) - float64(l.Position.X)
+	dy := float64(pos.Y) - float64(l.Position.Y)
+	dz := float64(pos.Z) - float64(l.Position.Z)
+	if math.IsNaN(dx) || math.IsNaN(dy) || math.IsNaN(dz) {
+		return 0, 0, false
+	}
+	_, dir, hasDir, _ := offset3(dx, dy, dz)
+	if !hasDir {
+		return 0, 0, false
+	}
+	right, up, fwd := l.basis()
+	return directionAnglesFromLocal(dir.dot(right), dir.dot(up), dir.dot(fwd))
+}
+
 // Spatialize computes distance attenuation, rear head-shadow attenuation, optional directional
-// source cone attenuation, and stereo pan for a source at pos relative to l.
+// source cone attenuation, stereo pan, and spherical azimuth/elevation angles for a source at pos relative to l.
 func (l Listener3D) Spatialize(pos Vec3, opts Spatial3DOptions) Spatial3D {
 	dx := float64(pos.X) - float64(l.Position.X)
 	dy := float64(pos.Y) - float64(l.Position.Y)
@@ -171,11 +201,13 @@ func (l Listener3D) Spatialize(pos Vec3, opts Spatial3DOptions) Spatial3D {
 	}
 
 	d, dir, hasDir, isInf := offset3(dx, dy, dz)
-	right, _, fwd := l.basis()
+	right, up, fwd := l.basis()
 
-	// Stereo pan in [-1, 1].
+	// Stereo pan in [-1, 1] and spherical direction angles in degrees.
 	var pan float64
+	var azimuthDeg, elevationDeg float32
 	if hasDir {
+		azimuthDeg, elevationDeg, _ = directionAnglesFromLocal(dir.dot(right), dir.dot(up), dir.dot(fwd))
 		pw := float64(l.PanWidth)
 		if pw > 0 && !math.IsInf(pw, 1) {
 			if isInf {
@@ -213,7 +245,8 @@ func (l Listener3D) Spatialize(pos Vec3, opts Spatial3DOptions) Spatial3D {
 		}
 	}
 
-	// Rear head-shadow attenuation when behind the listener.
+	// Rear head-shadow attenuation when behind the listener (skipped in SpatialModeHRTF because
+	// the HRIR transfer function models rear pinna and head-shadow attenuation directly).
 	var front float64
 	rearFactor := 1.0
 	if hasDir {
@@ -221,7 +254,7 @@ func (l Listener3D) Spatialize(pos Vec3, opts Spatial3DOptions) Spatial3D {
 		if math.IsNaN(front) {
 			front = 0
 		}
-		if distGain > 0 && front < 0 {
+		if distGain > 0 && front < 0 && l.SpatialMode != SpatialModeHRTF {
 			rg := l.effectiveRearGain()
 			t := min(max(-front, 0), 1)
 			rearFactor = 1 - (1-rg)*t
@@ -242,10 +275,12 @@ func (l Listener3D) Spatialize(pos Vec3, opts Spatial3DOptions) Spatial3D {
 	}
 
 	return Spatial3D{
-		Gain:     float32(gain),
-		Pan:      float32(pan),
-		Front:    float32(front),
-		Distance: float32(d),
+		Gain:         float32(gain),
+		Pan:          float32(pan),
+		Front:        float32(front),
+		Distance:     float32(d),
+		AzimuthDeg:   azimuthDeg,
+		ElevationDeg: elevationDeg,
 	}
 }
 
@@ -489,7 +524,11 @@ func (s *Effect) PlayAt3DWith(l Listener3D, pos Vec3, v audio.Voice, opts PlayOp
 		return false
 	}
 	v.Pan = sp.Pan
-	_, ok := s.playInternal(v, sp.Distance, nil, nil, opts)
+	_, ok := s.playInternalWithOneShot3D(v, sp.Distance, nil, nil, &oneShotSpatial3D{
+		listenerMode: l.SpatialMode,
+		azimuthDeg:   sp.AzimuthDeg,
+		elevationDeg: sp.ElevationDeg,
+	}, opts)
 	if ok {
 		s.emitCaption(sp.Pan)
 		angle, hasAngle := l.captionAngle(pos)
@@ -533,6 +572,7 @@ func (m *Mixer) SetListener3D(l Listener3D) {
 		return
 	}
 	m.listener3D = l
+	effMode := m.effectiveSpatialMode(l.SpatialMode)
 	for s := range m.sounds {
 		if s.prune() == 0 {
 			delete(m.sounds, s)
@@ -547,6 +587,8 @@ func (m *Mixer) SetListener3D(l Listener3D) {
 			p.distance = p.spatial.spatial.Distance
 			p.playback.SetVolume(p.effectiveVolume(g))
 			setPlaybackPan(p.playback, m.effectivePan(p.spatial.spatial.Pan))
+			p.playback.SetSpatialMode(effMode)
+			p.playback.SetDirection(p.spatial.spatial.AzimuthDeg, p.spatial.spatial.ElevationDeg)
 			p.playback.SetCutoffHz(p.spatial.cutoffHz)
 			if p.spatial.opts.Doppler {
 				p.playback.SetRate(p.spatial.effectiveRate())
@@ -561,6 +603,8 @@ func (m *Mixer) SetListener3D(l Listener3D) {
 		g := m.gain(f.effect.Group)
 		f.playback.SetVolume(f.effectiveVolume(g))
 		setPlaybackPan(f.playback, m.effectivePan(f.spatial.spatial.Pan))
+		f.playback.SetSpatialMode(effMode)
+		f.playback.SetDirection(f.spatial.spatial.AzimuthDeg, f.spatial.spatial.ElevationDeg)
 		f.playback.SetCutoffHz(f.spatial.cutoffHz)
 		if f.spatial.opts.Doppler {
 			f.playback.SetRate(f.spatial.effectiveRate())
@@ -836,6 +880,8 @@ func (p *Playback3D) refresh() {
 	}
 	p.playback.SetVolume(vol)
 	setPlaybackPan(p.playback, p.effect.m.effectivePan(p.spatial.Pan))
+	p.playback.SetSpatialMode(p.effect.m.effectiveSpatialMode(p.effect.m.listener3D.SpatialMode))
+	p.playback.SetDirection(p.spatial.AzimuthDeg, p.spatial.ElevationDeg)
 	p.playback.SetCutoffHz(p.cutoffHz)
 	if p.opts.Doppler {
 		p.playback.SetRate(p.effectiveRate())

@@ -28,6 +28,8 @@ type busSend struct {
 // SoftwareMixer mixes interleaved float32 voices through named effect chains on the engine goroutine.
 type SoftwareMixer struct {
 	sampleRate, channels int
+	spatialMode          SpatialMode
+	mono                 bool
 	buses                map[string][]EffectInstance
 	sends                map[string][]busSend
 	scratch              []float32
@@ -112,18 +114,71 @@ func (m *SoftwareMixer) BusSend(bus, sendBus string) float32 {
 	return 0
 }
 
-// SoftwareVoice applies per-playback gain, equal-power stereo panning, and a live stateful
-// distance low-pass filter to interleaved float32 PCM blocks with zero per-block heap allocations.
+// SetSpatialMode sets the default 3D spatialization mode (SpatialModeStereo or SpatialModeHRTF)
+// inherited by voices created via NewVoice.
+func (m *SoftwareMixer) SetSpatialMode(mode SpatialMode) {
+	if m == nil {
+		return
+	}
+	if mode != SpatialModeHRTF {
+		mode = SpatialModeStereo
+	}
+	m.spatialMode = mode
+}
+
+// SpatialMode returns m's configured 3D spatialization mode (SpatialModeStereo by default).
+func (m *SoftwareMixer) SpatialMode() SpatialMode {
+	if m == nil {
+		return SpatialModeStereo
+	}
+	return m.spatialMode
+}
+
+// SetHeadphoneMode toggles headphone binaural HRTF spatialization on m (true selects
+// SpatialModeHRTF; false restores SpatialModeStereo).
+func (m *SoftwareMixer) SetHeadphoneMode(enabled bool) {
+	if enabled {
+		m.SetSpatialMode(SpatialModeHRTF)
+	} else {
+		m.SetSpatialMode(SpatialModeStereo)
+	}
+}
+
+// HeadphoneMode reports whether m is configured for headphone HRTF spatialization.
+func (m *SoftwareMixer) HeadphoneMode() bool {
+	return m != nil && m.spatialMode == SpatialModeHRTF
+}
+
+// SetMono enables or disables mono accessibility mode on m. When mono is true, MixVoice and
+// binaural bus effects cleanly bypass HRTF processing and stereo output is summed to mono.
+func (m *SoftwareMixer) SetMono(mono bool) {
+	if m == nil {
+		return
+	}
+	m.mono = mono
+}
+
+// Mono reports whether mono accessibility mode is enabled on m.
+func (m *SoftwareMixer) Mono() bool {
+	return m != nil && m.mono
+}
+
+// SoftwareVoice applies per-playback gain, equal-power stereo panning or pure-Go binaural HRTF
+// spatialization, and a live stateful distance low-pass filter to interleaved float32 PCM blocks
+// with zero per-block heap allocations.
 type SoftwareVoice struct {
-	sampleRate int
-	channels   int
-	gain       float32
-	pan        float32
-	cutoffHz   float32
-	filterOn   bool
-	zeroOut    bool
-	coeffs     biquadCoeffs
-	z1, z2     []float64
+	sampleRate  int
+	channels    int
+	spatialMode SpatialMode
+	mono        bool
+	gain        float32
+	pan         float32
+	cutoffHz    float32
+	filterOn    bool
+	zeroOut     bool
+	coeffs      biquadCoeffs
+	z1, z2      []float64
+	binaural    BinauralVoice
 }
 
 // NewSoftwareVoice creates a stateful per-playback voice processor for sampleRate and channels.
@@ -137,21 +192,91 @@ func NewSoftwareVoice(sampleRate, channels int) *SoftwareVoice {
 	if channels > maxAudioChannels {
 		channels = maxAudioChannels
 	}
-	return &SoftwareVoice{
+	v := &SoftwareVoice{
 		sampleRate: sampleRate,
 		channels:   channels,
 		gain:       1,
 		z1:         make([]float64, channels),
 		z2:         make([]float64, channels),
 	}
+	if channels == 2 {
+		v.binaural.init(DefaultHRTFDataset(sampleRate))
+	}
+	return v
 }
 
-// NewVoice creates a SoftwareVoice matching m's sample rate and channel count.
+// NewVoice creates a SoftwareVoice matching m's sample rate, channel count, spatial mode, and mono setting.
 func (m *SoftwareMixer) NewVoice() *SoftwareVoice {
 	if m == nil {
 		return NewSoftwareVoice(48000, 2)
 	}
-	return NewSoftwareVoice(m.sampleRate, m.channels)
+	v := NewSoftwareVoice(m.sampleRate, m.channels)
+	v.SetSpatialMode(m.spatialMode)
+	v.SetMono(m.mono)
+	return v
+}
+
+// SetSpatialMode selects how v spatializes 2-channel audio: SpatialModeStereo (default equal-power
+// panning) or SpatialModeHRTF (pure-Go binaural HRTF with ITD and elevation/pinna cues).
+func (v *SoftwareVoice) SetSpatialMode(mode SpatialMode) {
+	if v == nil {
+		return
+	}
+	if mode != SpatialModeHRTF {
+		mode = SpatialModeStereo
+	}
+	if v.spatialMode == mode {
+		return
+	}
+	v.spatialMode = mode
+	if mode == SpatialModeHRTF && v.channels == 2 {
+		v.binaural.Reset()
+		v.binaural.SetGain(v.gain)
+		v.binaural.SetMono(v.mono)
+	}
+}
+
+// SpatialMode returns v's active spatialization mode.
+func (v *SoftwareVoice) SpatialMode() SpatialMode {
+	if v == nil {
+		return SpatialModeStereo
+	}
+	return v.spatialMode
+}
+
+// SetDirection updates v's listener-relative direction in degrees (azimuthDeg in (-180, 180],
+// elevationDeg in [-90, 90]) used when SpatialModeHRTF is active. Direction changes crossfade
+// smoothly without zipper noise or heap allocations.
+func (v *SoftwareVoice) SetDirection(azimuthDeg, elevationDeg float32) {
+	if v == nil {
+		return
+	}
+	v.binaural.SetDirection(azimuthDeg, elevationDeg)
+}
+
+// Direction returns v's current HRTF target (azimuthDeg, elevationDeg) in degrees.
+func (v *SoftwareVoice) Direction() (azimuthDeg, elevationDeg float32) {
+	if v == nil {
+		return 0, 0
+	}
+	return v.binaural.Direction()
+}
+
+// SetMono enables or disables mono accessibility bypass on v. When mono is true, HRTF processing
+// and stereo panning are cleanly bypassed so both stereo channels carry identical uncolored mono.
+func (v *SoftwareVoice) SetMono(mono bool) {
+	if v == nil {
+		return
+	}
+	v.mono = mono
+	if v.channels == 2 {
+		v.binaural.SetMono(mono)
+	}
+}
+
+// Mono reports whether mono accessibility bypass is active on v.
+func (v *SoftwareVoice) Mono() bool {
+	return v != nil && v.mono
 }
 
 // SetGain sets the voice's linear gain multiplier (>= 0; NaN or negative clamps to 0).
@@ -161,9 +286,15 @@ func (v *SoftwareVoice) SetGain(gain float32) {
 	}
 	if gain != gain || gain < 0 || math.IsInf(float64(gain), 0) {
 		v.gain = 0
+		if v.channels == 2 {
+			v.binaural.SetGain(0)
+		}
 		return
 	}
 	v.gain = gain
+	if v.channels == 2 {
+		v.binaural.SetGain(gain)
+	}
 }
 
 // Gain returns the voice's current gain multiplier.
@@ -243,26 +374,52 @@ func (v *SoftwareVoice) CutoffHz() float32 {
 	return v.cutoffHz
 }
 
-// Reset clears the voice's internal filter memory.
+// Reset clears the voice's internal filter and binaural delay memory.
 func (v *SoftwareVoice) Reset() {
 	if v == nil {
 		return
 	}
 	clear(v.z1)
 	clear(v.z2)
+	if v.channels == 2 {
+		v.binaural.Reset()
+	}
 }
 
-// Process applies the voice's gain, stereo pan (for 2-channel blocks), and low-pass filter in place.
+// Process applies the voice's gain, stereo pan or HRTF binaural spatialization (for 2-channel blocks),
+// and low-pass filter in place with zero per-block heap allocations.
 func (v *SoftwareVoice) Process(block []float32) {
+	v.process(block, false)
+}
+
+func (v *SoftwareVoice) process(block []float32, forceMono bool) {
 	if v == nil || len(block) == 0 || v.channels <= 0 || len(block)%v.channels != 0 {
 		return
 	}
-	if v.zeroOut || v.gain == 0 {
+	mono := v.mono || forceMono
+	if v.zeroOut || (v.gain == 0 && (v.spatialMode != SpatialModeHRTF || (v.binaural.curGain == 0 && v.binaural.gainLeft == 0))) {
 		clear(block)
 		return
 	}
 	frames := len(block) / v.channels
-	if v.channels == 2 && v.pan != 0 {
+	if v.channels == 2 && v.spatialMode == SpatialModeHRTF {
+		prevMono := v.binaural.Mono()
+		if mono != prevMono {
+			v.binaural.SetMono(mono)
+		}
+		v.binaural.Process(block)
+		if forceMono && !v.mono {
+			v.binaural.SetMono(prevMono)
+		}
+	} else if v.channels == 2 && mono {
+		g := 0.5 * v.gain
+		for f := range frames {
+			i := f * 2
+			m := (block[i] + block[i+1]) * g
+			block[i] = m
+			block[i+1] = m
+		}
+	} else if v.channels == 2 && v.pan != 0 {
 		// Equal-power stereo panning with center-unity normalization (sqrt(2) * cos/sin at pan=0 => 1).
 		angle := (float64(v.pan) + 1) * (math.Pi * 0.25)
 		leftG := float32(math.Cos(angle)*math.Sqrt2) * v.gain
@@ -294,8 +451,9 @@ func (v *SoftwareVoice) Process(block []float32) {
 	}
 }
 
-// MixVoice processes src through voice (applying per-playback gain, stereo pan, and distance low-pass)
-// and then mixes the result through bus (and any configured bus sends) into dst without modifying src.
+// MixVoice processes src through voice (applying per-playback gain, stereo pan or HRTF binaural
+// spatialization, and distance low-pass) and then mixes the result through bus (and any configured
+// bus sends) into dst without modifying src. When m.Mono() is true, HRTF processing is cleanly bypassed.
 func (m *SoftwareMixer) MixVoice(dst, src []float32, bus string, voice *SoftwareVoice) {
 	if m == nil || len(dst) < len(src) || len(src) == 0 || len(src)%m.channels != 0 {
 		return
@@ -305,7 +463,7 @@ func (m *SoftwareMixer) MixVoice(dst, src []float32, bus string, voice *Software
 		return
 	}
 	m.voiceScratch = append(m.voiceScratch[:0], src...)
-	voice.Process(m.voiceScratch)
+	voice.process(m.voiceScratch, m.mono)
 	m.Mix(dst, m.voiceScratch, bus)
 }
 
@@ -344,6 +502,9 @@ func (m *SoftwareMixer) Mix(dst, src []float32, bus string) {
 		if fx == nil {
 			continue
 		}
+		if bv, ok := fx.(*BinauralVoice); ok {
+			bv.SetMono(m.mono)
+		}
 		if sc, ok := fx.(SidechainEffectInstance); ok {
 			if keyBus := sc.SidechainBus(); keyBus != "" {
 				key := m.taps[keyBus]
@@ -355,6 +516,13 @@ func (m *SoftwareMixer) Mix(dst, src []float32, bus string) {
 			}
 		}
 		fx.Process(m.scratch)
+	}
+	if m.mono && m.channels == 2 {
+		for i := 0; i+1 < len(m.scratch); i += 2 {
+			avg := 0.5 * (m.scratch[i] + m.scratch[i+1])
+			m.scratch[i] = avg
+			m.scratch[i+1] = avg
+		}
 	}
 	if m.taps == nil {
 		m.taps = map[string][]float32{}
@@ -376,6 +544,9 @@ func (m *SoftwareMixer) Mix(dst, src []float32, bus string) {
 				if fx == nil {
 					continue
 				}
+				if bv, ok := fx.(*BinauralVoice); ok {
+					bv.SetMono(m.mono)
+				}
 				if sc, ok := fx.(SidechainEffectInstance); ok {
 					if keyBus := sc.SidechainBus(); keyBus != "" {
 						key := m.taps[keyBus]
@@ -387,6 +558,13 @@ func (m *SoftwareMixer) Mix(dst, src []float32, bus string) {
 					}
 				}
 				fx.Process(m.sendScratch)
+			}
+			if m.mono && m.channels == 2 {
+				for i := 0; i+1 < len(m.sendScratch); i += 2 {
+					avg := 0.5 * (m.sendScratch[i] + m.sendScratch[i+1])
+					m.sendScratch[i] = avg
+					m.sendScratch[i+1] = avg
+				}
 			}
 			for i, v := range m.sendScratch {
 				dst[i] += v

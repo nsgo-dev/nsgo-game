@@ -352,8 +352,9 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 		h := resource.NewHeader(resource.KindBusLayout)
 		h.UID = testCloneUID
 		orig := &resource.BusLayout{
-			Header: h,
-			Name:   "Master",
+			Header:      h,
+			Name:        "Master",
+			SpatialMode: "hrtf",
 			Buses: []resource.Bus{{
 				Name: "sfx",
 				Effects: []resource.BusEffect{
@@ -377,6 +378,7 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 					{PitchShift: &resource.PitchShiftEffect{Semitones: 2}},
 					{Panner: &resource.PannerEffect{Pan: -0.25}},
 					{StereoWidth: &resource.StereoWidthEffect{Width: 1.2}},
+					{Binaural: &resource.BinauralEffect{AzimuthDeg: 45, ElevationDeg: 15}},
 					{Custom: &resource.CustomEffect{Type: customEffectName, Params: map[string]any{
 						"nested": map[string]any{"level": 2},
 						"list":   []any{"a", "b"},
@@ -406,8 +408,10 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 			fx[17].PitchShift.Semitones = -5
 			fx[18].Panner.Pan = 0.9
 			fx[19].StereoWidth.Width = 0.1
-			fx[20].Custom.Params["nested"].(map[string]any)["level"] = 99
-			fx[20].Custom.Params["list"].([]any)[0] = "z"
+			fx[20].Binaural.AzimuthDeg = -90
+			fx[20].Binaural.ElevationDeg = -30
+			fx[21].Custom.Params["nested"].(map[string]any)["level"] = 99
+			fx[21].Custom.Params["list"].([]any)[0] = "z"
 		})
 	})
 

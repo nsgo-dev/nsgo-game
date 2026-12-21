@@ -29,6 +29,7 @@ func TestBusEffectAcceptsEveryNewEffect(t *testing.T) {
 		"pitchShift":  "pitchShift: {semitones: 5}",
 		"panner":      "panner: {pan: -0.5}",
 		"stereoWidth": "stereoWidth: {width: 1.6}",
+		"binaural":    "binaural: {azimuthDeg: 90, elevationDeg: 15}",
 	} {
 		doc := busesHeader + "buses:\n  - name: sfx\n    effects:\n      - {" + effect + "}\n"
 		res, err := resource.Parse([]byte(doc))
@@ -88,6 +89,8 @@ func TestBusEffectRefusesBadNewEffects(t *testing.T) {
 		"notch without hz":  "notch: {q: 2}",
 		"neg limiter rel":   "limiter: {ceilingDb: -0.3, releaseMs: -5}",
 		"bad eq band kind":  "eq: {bands: [{hz: 200, gainDb: 3, kind: bell}]}",
+		"bad binaural az":   "binaural: {azimuthDeg: 200}",
+		"bad binaural el":   "binaural: {elevationDeg: -95}",
 	} {
 		doc := busesHeader + "buses:\n  - name: sfx\n    effects:\n      - {" + effect + "}\n"
 		_, err := resource.Parse([]byte(doc))
@@ -252,5 +255,56 @@ func TestBusLayoutRefusesUnknownEffectFields(t *testing.T) {
 		if _, err := resource.Parse([]byte(doc)); err == nil {
 			t.Errorf("%s: Parse accepted unknown field", name)
 		}
+	}
+}
+
+func TestBusLayoutSpatialModeAndBinauralApply(t *testing.T) {
+	doc := busesHeader + `spatialMode: hrtf
+buses:
+  - name: sfx
+    effects:
+      - binaural:
+          azimuthDeg: 90
+          elevationDeg: 15
+`
+	res, err := resource.Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("Parse HRTF busLayout: %v", err)
+	}
+	layout := res.(*resource.BusLayout)
+	if layout.SpatialMode != "hrtf" {
+		t.Fatalf("SpatialMode = %q, want hrtf", layout.SpatialMode)
+	}
+	enc1, err := resource.Encode(layout)
+	if err != nil {
+		t.Fatalf("Encode 1: %v", err)
+	}
+	res2, err := resource.Parse(enc1)
+	if err != nil {
+		t.Fatalf("Parse round-trip: %v", err)
+	}
+	enc2, err := resource.Encode(res2)
+	if err != nil {
+		t.Fatalf("Encode 2: %v", err)
+	}
+	if !bytes.Equal(enc1, enc2) {
+		t.Fatalf("round-trip mismatch:\n--- enc1 ---\n%s\n--- enc2 ---\n%s", enc1, enc2)
+	}
+
+	sm := sound.NewSoftwareMixer(sound.SoftwareOptions{SampleRate: 48000, Channels: 2})
+	layout.ApplySoftware(sm)
+	if !sm.HeadphoneMode() || sm.SpatialMode() != sound.SpatialModeHRTF {
+		t.Fatalf("ApplySoftware did not set SpatialModeHRTF: headphone=%v mode=%v", sm.HeadphoneMode(), sm.SpatialMode())
+	}
+
+	// Invalid spatialMode is rejected with field path "spatialMode".
+	badDoc := busesHeader + "spatialMode: quad\n"
+	_, err = resource.Parse([]byte(badDoc))
+	if err == nil {
+		t.Fatal("Parse accepted invalid spatialMode")
+	}
+	le, ok := loaderr.As(err)
+	if !ok || le.Field != "spatialMode" {
+		t.Fatalf("invalid spatialMode err = %v, want loaderr on spatialMode", err)
 	}
 }

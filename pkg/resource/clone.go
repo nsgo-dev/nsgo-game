@@ -286,6 +286,7 @@ func cloneBusEffect(e BusEffect) BusEffect {
 		PitchShift:  clonePtr(e.PitchShift),
 		Panner:      clonePtr(e.Panner),
 		StereoWidth: clonePtr(e.StereoWidth),
+		Binaural:    clonePtr(e.Binaural),
 		Custom:      custom,
 	}
 }
