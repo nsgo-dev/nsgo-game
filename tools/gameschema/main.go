@@ -1234,6 +1234,22 @@ func generate(root string) ([]schemaFile, error) {
 							AllOf:       []*jsonschema.Schema{{Ref: "#/definitions/Polygon2DComponent"}},
 						},
 					})
+					s.Definitions["TilingSpriteComponent"] = sceneformat.ComponentTypeSchema(sceneformat.TilingSpriteComponent())
+					comps.Properties = append(comps.Properties, jsonschema.Property{
+						Name: sceneformat.TilingSpriteComponentName,
+						Schema: &jsonschema.Schema{
+							Description: sceneformat.TilingSpriteComponent().Doc,
+							AllOf:       []*jsonschema.Schema{{Ref: "#/definitions/TilingSpriteComponent"}},
+						},
+					})
+					s.Definitions["NineSliceComponent"] = sceneformat.ComponentTypeSchema(sceneformat.NineSliceComponent())
+					comps.Properties = append(comps.Properties, jsonschema.Property{
+						Name: sceneformat.NineSliceComponentName,
+						Schema: &jsonschema.Schema{
+							Description: sceneformat.NineSliceComponent().Doc,
+							AllOf:       []*jsonschema.Schema{{Ref: "#/definitions/NineSliceComponent"}},
+						},
+					})
 					s.Definitions["TimerComponent"] = sceneformat.ComponentTypeSchema(sceneformat.TimerComponent())
 					comps.Properties = append(comps.Properties, jsonschema.Property{
 						Name: sceneformat.TimerComponentName,

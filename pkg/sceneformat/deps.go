@@ -382,6 +382,30 @@ func collectObjectDeps(
 			add(DependencyImage, tex)
 		}
 	}
+	if raw, has := o.Components[TilingSpriteComponentName]; has {
+		res, _, err := resolveSpriteComponent(o.ID, TilingSpriteComponentName, raw)
+		if err != nil {
+			return err
+		}
+		if img := res["image"].(string); img != "" {
+			add(DependencyImage, img)
+		}
+		if atl := res["atlas"].(string); atl != "" {
+			add(DependencyAtlas, atl)
+		}
+	}
+	if raw, has := o.Components[NineSliceComponentName]; has {
+		res, _, err := resolveSpriteComponent(o.ID, NineSliceComponentName, raw)
+		if err != nil {
+			return err
+		}
+		if img := res["image"].(string); img != "" {
+			add(DependencyImage, img)
+		}
+		if atl := res["atlas"].(string); atl != "" {
+			add(DependencyAtlas, atl)
+		}
+	}
 	if raw, has := o.Components[Light2DComponentName]; has {
 		res, err := resolveLights2DComponent(o.ID, Light2DComponentName, raw)
 		if err != nil {

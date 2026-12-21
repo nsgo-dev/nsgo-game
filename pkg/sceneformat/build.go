@@ -308,10 +308,14 @@ type BuiltLayer struct {
 	Lines []*BuiltObject
 	// Polygons are the layer's built objects that carry a live 2D polygon mesh (BuiltObject.Polygon), in Z order.
 	Polygons []*BuiltObject
+	// TilingSprites are the layer's built objects that carry a live bounded repeating sprite (BuiltObject.TilingSprite), in Z order.
+	TilingSprites []*BuiltObject
+	// NineSlices are the layer's built objects that carry a live nine-slice panel (BuiltObject.NineSlice), in Z order.
+	NineSlices []*BuiltObject
 	// Objects are the layer's top-level built objects in document order; each one's descendants hang from BuiltObject.Children.
 	Objects []*BuiltObject
 
-	// drawItems interleaves sprite batches, particle emitters, skeletal rigs, polylines, and polygons in exact ascending Z order.
+	// drawItems interleaves sprite batches, particle emitters, skeletal rigs, polylines, polygons, tiling sprites, and nine-slices in exact ascending Z order.
 	drawItems []layerDrawItem
 	// drawables keeps every live drawable in exact ascending Z order so runtime inserts/removals maintain Z order and batch splitting.
 	drawables []layerDrawable
@@ -320,12 +324,14 @@ type BuiltLayer struct {
 }
 
 type layerDrawItem struct {
-	batch   *sprite.Batch
-	emitter *BuiltObject
-	effect  *BuiltObject
-	skel    *BuiltObject
-	line    *BuiltObject
-	poly    *BuiltObject
+	batch     *sprite.Batch
+	emitter   *BuiltObject
+	effect    *BuiltObject
+	skel      *BuiltObject
+	line      *BuiltObject
+	poly      *BuiltObject
+	tiling    *BuiltObject
+	nineSlice *BuiltObject
 }
 
 // BuiltObject is one object instantiated from an ObjectDoc.
@@ -346,6 +352,13 @@ type BuiltObject struct {
 	Line *sprite.Line
 	// Polygon is the live 2D polygon mesh built from the object's "polygon2d" component, or nil when none is configured.
 	Polygon *sprite.Polygon
+	// TilingSprite is the live bounded repeating sprite built from the object's "tiling_sprite" component, or nil when none is configured.
+	TilingSprite *sprite.TilingSprite
+	// NineSlice is the live nine-slice panel built from the object's "nineslice" component, or nil when none is configured.
+	NineSlice *sprite.NineSlice
+	// NineSliceWidth and NineSliceHeight are the local destination dimensions of NineSlice from the "nineslice" component.
+	NineSliceWidth  float32
+	NineSliceHeight float32
 	// Material is the material resolved from Doc.Material, or nil when the object names none. When Doc.LocalMaterial is false it is the resolver's shared value, so an edit reloaded into it reaches every scene that uses it; when Doc.LocalMaterial is true it is an independent clone (resource.Clone) whose unmodified fields still follow hot reloads via SyncMaterials.
 	Material *resource.Material
 	// Emitter is the live 2D particle emitter built from Doc.Particles, or nil when the object has none. BuiltScene.Update steps it and BuiltScene.Draw draws it at the object's world transform.
@@ -373,20 +386,24 @@ type BuiltObject struct {
 	// LightMask is the 32-bit 2D light mask bitmask resolved from Doc.LightMask (inheriting parent or layer LightMask when unset); 0 marks an unlit object drawn right after its layer's light pass, above the layer's lit content.
 	LightMask uint32
 
-	syncLocalMat      func()
-	inheritedModulate core.Color
-	hasInheritedMod   bool
-	worldHidden       bool
-	emitterBaseRot    float32
-	emitterZ          int
-	freed             bool
-	pendingFree       bool
-	freeing           bool
-	inactive          bool
-	world             *entities.World
-	entity            entities.Entity
-	signals           *Signals
-	poolSlot          *instancePoolSlot
+	syncLocalMat       func()
+	inheritedModulate  core.Color
+	hasInheritedMod    bool
+	worldHidden        bool
+	emitterBaseRot     float32
+	emitterZ           int
+	tilingBaseAlpha    float32
+	tilingBaseTint     core.Color
+	nineSliceBaseAlpha float32
+	nineSliceBaseTint  core.Color
+	freed              bool
+	pendingFree        bool
+	freeing            bool
+	inactive           bool
+	world              *entities.World
+	entity             entities.Entity
+	signals            *Signals
+	poolSlot           *instancePoolSlot
 }
 
 func (bo *BuiltObject) isDead() bool {
@@ -673,7 +690,7 @@ func Build(doc *SceneDoc, resolver AssetResolver) (*BuiltScene, error) {
 			}
 		}
 
-		bl.Batches, bl.Skeletons, bl.Lines, bl.Polygons, bl.drawItems = groupLayerDrawables(drawables)
+		bl.Batches, bl.Skeletons, bl.Lines, bl.Polygons, bl.TilingSprites, bl.NineSlices, bl.drawItems = groupLayerDrawables(drawables)
 		bl.drawables = drawables
 		built.Layers = append(built.Layers, bl)
 	}
@@ -751,13 +768,15 @@ func Build(doc *SceneDoc, resolver AssetResolver) (*BuiltScene, error) {
 }
 
 type layerDrawable struct {
-	z       int
-	sprite  *BuiltObject
-	emitter *BuiltObject
-	effect  *BuiltObject
-	skel    *BuiltObject
-	line    *BuiltObject
-	poly    *BuiltObject
+	z         int
+	sprite    *BuiltObject
+	emitter   *BuiltObject
+	effect    *BuiltObject
+	skel      *BuiltObject
+	line      *BuiltObject
+	poly      *BuiltObject
+	tiling    *BuiltObject
+	nineSlice *BuiltObject
 }
 
 type buildSlab struct {
@@ -944,6 +963,15 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 	}
 	if bo.Line != nil {
 		*drawables = append(*drawables, layerDrawable{z: od.Z, line: bo})
+	}
+	if err := buildObjectTilingAndNineSlice(bl, bo, resolver, getAtlas); err != nil {
+		return nil, err
+	}
+	if bo.TilingSprite != nil {
+		*drawables = append(*drawables, layerDrawable{z: od.Z, tiling: bo})
+	}
+	if bo.NineSlice != nil {
+		*drawables = append(*drawables, layerDrawable{z: od.Z, nineSlice: bo})
 	}
 	built.Objects[od.ID] = bo
 	built.addObjectGroups(bo)
@@ -1316,10 +1344,10 @@ func (l tilemapLoc) err(err error, steps ...string) error {
 	return &FieldError{Path: at(l.path, steps...), Err: err}
 }
 
-// groupLayerDrawables sorts drawables stably by Z, groups consecutive sprites sharing an atlas into sprite.Batch values, and returns the sprite batches list, the layer's skeleton, line, and polygon lists, and the interleaved draw items preserving exact Z order.
-func groupLayerDrawables(drawables []layerDrawable) ([]*sprite.Batch, []*BuiltObject, []*BuiltObject, []*BuiltObject, []layerDrawItem) {
+// groupLayerDrawables sorts drawables stably by Z, groups consecutive sprites sharing an atlas into sprite.Batch values, and returns the sprite batches list, the layer's skeleton, line, polygon, tiling sprite, and nine-slice lists, and the interleaved draw items preserving exact Z order.
+func groupLayerDrawables(drawables []layerDrawable) ([]*sprite.Batch, []*BuiltObject, []*BuiltObject, []*BuiltObject, []*BuiltObject, []*BuiltObject, []layerDrawItem) {
 	if len(drawables) == 0 {
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil
 	}
 	slices.SortStableFunc(drawables, func(a, b layerDrawable) int {
 		return cmp.Compare(a.z, b.z)
@@ -1328,6 +1356,8 @@ func groupLayerDrawables(drawables []layerDrawable) ([]*sprite.Batch, []*BuiltOb
 	var skeletons []*BuiltObject
 	var lines []*BuiltObject
 	var polygons []*BuiltObject
+	var tilingSprites []*BuiltObject
+	var nineSlices []*BuiltObject
 	var items []layerDrawItem
 	for _, dr := range drawables {
 		if owner := dr.owner(); !owner.Active() {
@@ -1356,6 +1386,16 @@ func groupLayerDrawables(drawables []layerDrawable) ([]*sprite.Batch, []*BuiltOb
 			items = append(items, layerDrawItem{line: dr.line})
 			continue
 		}
+		if dr.tiling != nil {
+			tilingSprites = append(tilingSprites, dr.tiling)
+			items = append(items, layerDrawItem{tiling: dr.tiling})
+			continue
+		}
+		if dr.nineSlice != nil {
+			nineSlices = append(nineSlices, dr.nineSlice)
+			items = append(items, layerDrawItem{nineSlice: dr.nineSlice})
+			continue
+		}
 		bo := dr.sprite
 		if n := len(items); n > 0 && items[n-1].batch != nil && items[n-1].batch.Atlas == bo.Atlas {
 			items[n-1].batch.Sprites = append(items[n-1].batch.Sprites, bo.Sprite)
@@ -1368,7 +1408,7 @@ func groupLayerDrawables(drawables []layerDrawable) ([]*sprite.Batch, []*BuiltOb
 		batches = append(batches, b)
 		items = append(items, layerDrawItem{batch: b})
 	}
-	return batches, skeletons, lines, polygons, items
+	return batches, skeletons, lines, polygons, tilingSprites, nineSlices, items
 }
 
 func (bo *BuiltObject) computeAppearance(parent *BuiltObject, od *ObjectDoc, visTable *VisibilityLayerTable) error {
@@ -1567,6 +1607,10 @@ func (bo *BuiltObject) Sync() bool {
 	if !bo.syncSkeleton() {
 		ok = false
 	}
+	if !bo.syncTilingSprite() {
+		ok = false
+	}
+	bo.syncNineSlice()
 	for _, c := range bo.Children {
 		if !c.Sync() {
 			ok = false
@@ -1662,7 +1706,7 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 		if !isFinite(scale) || scale == 0 || !isFinite(layer.Rotation) {
 			return
 		}
-		if layer.Tilemap == nil && layer.Map == nil && len(layer.Batches) == 0 && len(layer.Emitters) == 0 && len(layer.Skeletons) == 0 && len(layer.Lines) == 0 && len(layer.Polygons) == 0 {
+		if layer.Tilemap == nil && layer.Map == nil && len(layer.Batches) == 0 && len(layer.Emitters) == 0 && len(layer.Skeletons) == 0 && len(layer.Lines) == 0 && len(layer.Polygons) == 0 && len(layer.TilingSprites) == 0 && len(layer.NineSlices) == 0 {
 			return
 		}
 		view := s.tileView(layer.Space, vw, vh)

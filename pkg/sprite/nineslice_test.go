@@ -1,8 +1,13 @@
 package sprite_test
 
 import (
+	"image"
+	"image/color"
+	"math"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
+	"github.com/nsgo-dev/nsgo-game/pkg/softraster"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -141,4 +146,185 @@ func TestNineSliceTilesCenterWithCroppedTrailingTiles(t *testing.T) {
 		}}
 	})
 	sameOps(t, app.Find("slice").Drawing, app.Find("hand").Drawing)
+}
+
+func TestNineSliceIndependentAxisStretchModesAndTileFit(t *testing.T) {
+	img := sheet.Image
+	// 20x20 frame with 5pt margins -> 10x10 middle spans.
+	frame := sprite.Frame{Name: "box", X: 0, Y: 0, W: 20, H: 20, Width: 20, Height: 20}
+	// Destination: 34x26 -> inner span is 24 wide x 16 high.
+	// Horizontal TileFit: round(24 / 10) = 2 tiles of 12pt each (full 10pt source width, no mid-tile clipping).
+	// Vertical Tile: ceil(16 / 10) = 2 tiles (10pt full + 6pt cropped).
+	ns := sprite.NineSlice{
+		Image:             img,
+		Frame:             frame,
+		Insets:            sprite.Insets{Left: 5, Top: 5, Right: 5, Bottom: 5},
+		HorizontalStretch: sprite.StretchModeTileFit,
+		VerticalStretch:   sprite.StretchModeTile,
+	}
+
+	if sprite.StretchModeStretch.String() != "stretch" || sprite.StretchModeTile.String() != "tile" || sprite.StretchModeTileFit.String() != "tile_fit" {
+		t.Fatalf("unexpected StretchMode.String() values")
+	}
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.View{Children: []core.Node{
+			core.Canvas{TestID: "slice", Style: core.Style{Width: core.Pt(100), Height: core.Pt(100)}, Draw: func(d *core.Drawing, _ core.Size) {
+				ns.Draw(d, 0, 0, 34, 26)
+			}},
+			core.Canvas{TestID: "hand", Style: core.Style{Width: core.Pt(100), Height: core.Pt(100)}, Draw: func(d *core.Drawing, _ core.Size) {
+				// Top row: TL corner, 2 TileFit top edge tiles (12pt each), TR corner.
+				d.DrawImageFrom(img, 0, 0, 5, 5, 0, 0, 5, 5)
+				d.DrawImageFrom(img, 5, 0, 10, 5, 5, 0, 12, 5)
+				d.DrawImageFrom(img, 5, 0, 10, 5, 17, 0, 12, 5)
+				d.DrawImageFrom(img, 15, 0, 5, 5, 29, 0, 5, 5)
+
+				// Middle row: Left edge (Tile: 10 + 6), Center (TileFit H x Tile V: 2x2), Right edge (Tile: 10 + 6).
+				d.DrawImageFrom(img, 0, 5, 5, 10, 0, 5, 5, 10)
+				d.DrawImageFrom(img, 0, 5, 5, 6, 0, 15, 5, 6)
+
+				d.DrawImageFrom(img, 5, 5, 10, 10, 5, 5, 12, 10)
+				d.DrawImageFrom(img, 5, 5, 10, 10, 17, 5, 12, 10)
+				d.DrawImageFrom(img, 5, 5, 10, 6, 5, 15, 12, 6)
+				d.DrawImageFrom(img, 5, 5, 10, 6, 17, 15, 12, 6)
+
+				d.DrawImageFrom(img, 15, 5, 5, 10, 29, 5, 5, 10)
+				d.DrawImageFrom(img, 15, 5, 5, 6, 29, 15, 5, 6)
+
+				// Bottom row: BL corner, 2 TileFit bottom edge tiles (12pt each), BR corner.
+				d.DrawImageFrom(img, 0, 15, 5, 5, 0, 21, 5, 5)
+				d.DrawImageFrom(img, 5, 15, 10, 5, 5, 21, 12, 5)
+				d.DrawImageFrom(img, 5, 15, 10, 5, 17, 21, 12, 5)
+				d.DrawImageFrom(img, 15, 15, 5, 5, 29, 21, 5, 5)
+			}},
+		}}
+	})
+	sameOps(t, app.Find("slice").Drawing, app.Find("hand").Drawing)
+}
+
+func TestNineSliceHideCenterAlphaTintBlendAndGuards(t *testing.T) {
+	// 12x12 image: red border (3px) and green center (6x6).
+	raw := image.NewRGBA(image.Rect(0, 0, 12, 12))
+	border := color.RGBA{R: 220, G: 40, B: 40, A: 255}
+	center := color.RGBA{R: 40, G: 220, B: 40, A: 255}
+	for y := range 12 {
+		for x := range 12 {
+			if x >= 3 && x < 9 && y >= 3 && y < 9 {
+				raw.SetRGBA(x, y, center)
+			} else {
+				raw.SetRGBA(x, y, border)
+			}
+		}
+	}
+	img := core.ImageSource{Pixels: raw, Size: core.Size{Width: 12, Height: 12}}
+	frame := sprite.Frame{Name: "frame", X: 0, Y: 0, W: 12, H: 12, Width: 12, Height: 12}
+
+	// HideCenter leaves the interior untouched background.
+	nsHide := sprite.NineSlice{
+		Image:      img,
+		Frame:      frame,
+		Insets:     sprite.Insets{Left: 3, Top: 3, Right: 3, Bottom: 3},
+		HideCenter: true,
+	}
+	var dHide core.Drawing
+	nsHide.Draw(&dHide, 0, 0, 24, 24)
+	if len(gametest.ImageDraws(&dHide)) != 8 {
+		t.Fatalf("HideCenter emitted %d draws, want 8", len(gametest.ImageDraws(&dHide)))
+	}
+	bg := core.RGB(0x0f1419)
+	bgRGBA := color.RGBA{R: 0x0f, G: 0x14, B: 0x19, A: 255}
+	out, err := softraster.RenderRGBA(&dHide, 24, 24, bg)
+	if err != nil {
+		t.Fatalf("RenderRGBA: %v", err)
+	}
+	if got := out.RGBAAt(12, 12); got != bgRGBA {
+		t.Fatalf("hidden center pixel (12,12) = %v, want bg %v", got, bgRGBA)
+	}
+	if got := out.RGBAAt(1, 1); got != border {
+		t.Fatalf("corner pixel (1,1) = %v, want border %v", got, border)
+	}
+
+	// Alpha, Tint, and Blend propagate to every drawn cell.
+	nsStyled := sprite.NineSlice{
+		Image:  img,
+		Frame:  frame,
+		Insets: sprite.Insets{Left: 3, Top: 3, Right: 3, Bottom: 3},
+		Alpha:  0.5,
+		Tint:   core.RGB(0x80ff80),
+		Blend:  core.CompositeMultiply,
+	}
+	var dStyled core.Drawing
+	nsStyled.Draw(&dStyled, 0, 0, 20, 20)
+	draws := gametest.ImageDraws(&dStyled)
+	if len(draws) != 9 {
+		t.Fatalf("styled nine-slice emitted %d draws, want 9", len(draws))
+	}
+	for i, dr := range draws {
+		if dr.Tint != nsStyled.Tint || dr.Composite != core.CompositeMultiply || math.Abs(float64(dr.Alpha-0.5)) > 1e-4 {
+			t.Fatalf("cell %d state = (alpha=%v, tint=%#x, blend=%v), want (0.5, %#x, multiply)", i, dr.Alpha, dr.Tint, dr.Composite, nsStyled.Tint)
+		}
+	}
+
+	// Explicit SetAlpha(0) hides the nine-slice, whereas unset zero Alpha draws at 1.0.
+	nsZero := sprite.NineSlice{Image: img, Frame: frame}
+	if nsZero.EffectiveAlpha() != 1 {
+		t.Fatalf("zero-value EffectiveAlpha = %v, want 1", nsZero.EffectiveAlpha())
+	}
+	nsZero.SetAlpha(0)
+	if nsZero.EffectiveAlpha() != 0 {
+		t.Fatalf("SetAlpha(0) EffectiveAlpha = %v, want 0", nsZero.EffectiveAlpha())
+	}
+	var dZero core.Drawing
+	nsZero.Draw(&dZero, 0, 0, 20, 20)
+	if len(dZero.Ops) != 0 {
+		t.Fatalf("SetAlpha(0) emitted %d ops, want 0", len(dZero.Ops))
+	}
+
+	// NaN/Inf/transparent tint/nil/huge tile count guards never hang or draw garbage.
+	nan := float32(math.NaN())
+	for _, tc := range []struct {
+		name string
+		fn   func(*core.Drawing)
+	}{
+		{"nan_x", func(d *core.Drawing) { nsHide.Draw(d, nan, 0, 20, 20) }},
+		{"nan_insets", func(d *core.Drawing) {
+			bad := nsHide
+			bad.Insets.Left = nan
+			bad.Draw(d, 0, 0, 20, 20)
+		}},
+		{"nan_alpha", func(d *core.Drawing) {
+			bad := nsHide
+			bad.Alpha = nan
+			bad.Draw(d, 0, 0, 20, 20)
+		}},
+		{"transparent_tint", func(d *core.Drawing) {
+			bad := nsHide
+			bad.Tint = core.RGBA(0xff0000, 0)
+			bad.Draw(d, 0, 0, 20, 20)
+		}},
+		{"nil_receiver", func(d *core.Drawing) {
+			var nilNS *sprite.NineSlice
+			nilNS.Draw(d, 0, 0, 20, 20)
+		}},
+	} {
+		var dg core.Drawing
+		tc.fn(&dg)
+		if len(dg.Ops) != 0 {
+			t.Errorf("%s emitted %d ops, want 0", tc.name, len(dg.Ops))
+		}
+	}
+
+	// Huge tile count stays capped cleanly.
+	nsHuge := sprite.NineSlice{
+		Image:             img,
+		Frame:             sprite.Frame{X: 0, Y: 0, W: 3, H: 3, Width: 3, Height: 3},
+		Insets:            sprite.Insets{Left: 1, Top: 1, Right: 1, Bottom: 1},
+		HorizontalStretch: sprite.StretchModeTile,
+		VerticalStretch:   sprite.StretchModeTile,
+	}
+	var dHuge core.Drawing
+	nsHuge.Draw(&dHuge, 0, 0, 1e6, 1e6)
+	if n := len(gametest.ImageDraws(&dHuge)); n > 4+5*4096 {
+		t.Fatalf("huge nine-slice emitted %d draws, expected <= %d", n, 4+5*4096)
+	}
 }

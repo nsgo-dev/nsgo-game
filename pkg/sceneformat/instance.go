@@ -1085,6 +1085,16 @@ func (l *BuiltLayer) insertDrawable(dr layerDrawable) {
 			l.drawItems = append(l.drawItems, layerDrawItem{line: dr.line})
 			return
 		}
+		if dr.tiling != nil {
+			l.TilingSprites = append(l.TilingSprites, dr.tiling)
+			l.drawItems = append(l.drawItems, layerDrawItem{tiling: dr.tiling})
+			return
+		}
+		if dr.nineSlice != nil {
+			l.NineSlices = append(l.NineSlices, dr.nineSlice)
+			l.drawItems = append(l.drawItems, layerDrawItem{nineSlice: dr.nineSlice})
+			return
+		}
 		bo := dr.sprite
 		if m := len(l.drawItems); m > 0 && l.drawItems[m-1].batch != nil && l.drawItems[m-1].batch.Atlas == bo.Atlas {
 			l.drawItems[m-1].batch.Sprites = append(l.drawItems[m-1].batch.Sprites, bo.Sprite)
@@ -1125,6 +1135,10 @@ func (l *BuiltLayer) rebuildDrawablesFromSlice() {
 	l.Lines = l.Lines[:0]
 	clear(l.Polygons)
 	l.Polygons = l.Polygons[:0]
+	clear(l.TilingSprites)
+	l.TilingSprites = l.TilingSprites[:0]
+	clear(l.NineSlices)
+	l.NineSlices = l.NineSlices[:0]
 	clear(l.drawItems)
 	l.drawItems = l.drawItems[:0]
 
@@ -1155,6 +1169,16 @@ func (l *BuiltLayer) rebuildDrawablesFromSlice() {
 			l.drawItems = append(l.drawItems, layerDrawItem{line: dr.line})
 			continue
 		}
+		if dr.tiling != nil {
+			l.TilingSprites = append(l.TilingSprites, dr.tiling)
+			l.drawItems = append(l.drawItems, layerDrawItem{tiling: dr.tiling})
+			continue
+		}
+		if dr.nineSlice != nil {
+			l.NineSlices = append(l.NineSlices, dr.nineSlice)
+			l.drawItems = append(l.drawItems, layerDrawItem{nineSlice: dr.nineSlice})
+			continue
+		}
 		bo := dr.sprite
 		if m := len(l.drawItems); m > 0 && l.drawItems[m-1].batch != nil && l.drawItems[m-1].batch.Atlas == bo.Atlas {
 			l.drawItems[m-1].batch.Sprites = append(l.drawItems[m-1].batch.Sprites, bo.Sprite)
@@ -1168,13 +1192,13 @@ func (l *BuiltLayer) rebuildDrawablesFromSlice() {
 }
 
 func (l *BuiltLayer) removeObjectDrawables(bo *BuiltObject) {
-	if bo.Sprite == nil && bo.Emitter == nil && bo.Skeleton == nil && bo.Line == nil && bo.Polygon == nil {
+	if bo.Sprite == nil && bo.Emitter == nil && bo.Skeleton == nil && bo.Line == nil && bo.Polygon == nil && bo.TilingSprite == nil && bo.NineSlice == nil {
 		return
 	}
 	if len(l.drawables) > 0 {
 		kept := l.drawables[:0]
 		for _, dr := range l.drawables {
-			if dr.sprite == bo || dr.emitter == bo || dr.skel == bo || dr.line == bo || dr.poly == bo {
+			if dr.sprite == bo || dr.emitter == bo || dr.skel == bo || dr.line == bo || dr.poly == bo || dr.tiling == bo || dr.nineSlice == bo {
 				continue
 			}
 			kept = append(kept, dr)
@@ -1227,10 +1251,16 @@ func (l *BuiltLayer) removeObjectDrawables(bo *BuiltObject) {
 	if bo.Polygon != nil {
 		l.Polygons = removeBuiltObjectCompact(l.Polygons, bo)
 	}
-	if bo.Emitter != nil || bo.Effect != nil || bo.Skeleton != nil || bo.Line != nil || bo.Polygon != nil {
+	if bo.TilingSprite != nil {
+		l.TilingSprites = removeBuiltObjectCompact(l.TilingSprites, bo)
+	}
+	if bo.NineSlice != nil {
+		l.NineSlices = removeBuiltObjectCompact(l.NineSlices, bo)
+	}
+	if bo.Emitter != nil || bo.Effect != nil || bo.Skeleton != nil || bo.Line != nil || bo.Polygon != nil || bo.TilingSprite != nil || bo.NineSlice != nil {
 		kept := l.drawItems[:0]
 		for _, it := range l.drawItems {
-			if it.emitter == bo || it.effect == bo || it.skel == bo || it.line == bo || it.poly == bo {
+			if it.emitter == bo || it.effect == bo || it.skel == bo || it.line == bo || it.poly == bo || it.tiling == bo || it.nineSlice == bo {
 				continue
 			}
 			kept = append(kept, it)
@@ -1592,6 +1622,15 @@ func buildSubtreeObject(
 	}
 	if bo.Line != nil {
 		*drawables = append(*drawables, layerDrawable{z: od.Z, line: bo})
+	}
+	if err := buildObjectTilingAndNineSlice(bl, bo, resolver, g.getAtlas); err != nil {
+		return nil, err
+	}
+	if bo.TilingSprite != nil {
+		*drawables = append(*drawables, layerDrawable{z: od.Z, tiling: bo})
+	}
+	if bo.NineSlice != nil {
+		*drawables = append(*drawables, layerDrawable{z: od.Z, nineSlice: bo})
 	}
 	localObjs[od.ID] = bo
 	for i := range od.Children {

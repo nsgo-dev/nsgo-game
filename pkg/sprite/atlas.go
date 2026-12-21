@@ -94,6 +94,75 @@ func (f Frame) Size() math2d.Vec2 {
 	return math2d.Vec2{X: f.Width, Y: f.Height}
 }
 
+// SubRect returns a sub-frame cropped to the rectangle (x, y, w, h) in f's untrimmed coordinate space
+// ([0, Width] × [0, Height], or [0, W] × [0, H] when Width and Height are both 0).
+//
+// The requested rectangle is clamped to the untrimmed bounds and intersected with f's trimmed pixel
+// rectangle ([OffsetX, OffsetX+W] × [OffsetY, OffsetY+H]), adjusting X, Y, W, H, OffsetX, OffsetY,
+// Width, and Height accordingly while preserving Name, FlipX, and FlipY. Non-finite inputs, non-positive
+// dimensions, or sub-rectangles completely outside the untrimmed bounds return an empty frame (W=0, H=0,
+// Width=0, Height=0). A clamped sub-rectangle that lies wholly within the transparent trimmed margin
+// returns W=0, H=0 with the clamped Width and Height.
+func (f Frame) SubRect(x, y, w, h float32) Frame {
+	if !finite(x) || !finite(y) || !finite(w) || !finite(h) || !(w > 0) || !(h > 0) {
+		return Frame{}
+	}
+	if !finite(f.X) || !finite(f.Y) || !finite(f.W) || !finite(f.H) || !finite(f.OffsetX) || !finite(f.OffsetY) || !finite(f.Width) || !finite(f.Height) {
+		return Frame{}
+	}
+	origW, origH := f.Width, f.Height
+	if origW == 0 && origH == 0 {
+		origW, origH = f.W, f.H
+	}
+	if !(origW > 0) || !(origH > 0) {
+		return Frame{}
+	}
+
+	rx0 := math.Max(0, float64(x))
+	ry0 := math.Max(0, float64(y))
+	rx1 := math.Min(float64(origW), float64(x)+float64(w))
+	ry1 := math.Min(float64(origH), float64(y)+float64(h))
+	rw := float32(rx1 - rx0)
+	rh := float32(ry1 - ry0)
+	if !(rw > 0) || !(rh > 0) {
+		return Frame{Name: f.Name, FlipX: f.FlipX, FlipY: f.FlipY}
+	}
+
+	out := Frame{
+		Name:   f.Name,
+		Width:  rw,
+		Height: rh,
+		FlipX:  f.FlipX,
+		FlipY:  f.FlipY,
+	}
+	if !(f.W > 0) || !(f.H > 0) {
+		return out
+	}
+
+	trimX0 := float64(f.OffsetX)
+	trimY0 := float64(f.OffsetY)
+	trimX1 := trimX0 + float64(f.W)
+	trimY1 := trimY0 + float64(f.H)
+
+	px0 := math.Max(rx0, trimX0)
+	py0 := math.Max(ry0, trimY0)
+	px1 := math.Min(rx1, trimX1)
+	py1 := math.Min(ry1, trimY1)
+	pw := float32(px1 - px0)
+	ph := float32(py1 - py0)
+	if !(pw > 0) || !(ph > 0) {
+		return out
+	}
+
+	out.X = float32(float64(f.X) + (px0 - trimX0))
+	out.Y = float32(float64(f.Y) + (py0 - trimY0))
+	out.W = pw
+	out.H = ph
+	out.OffsetX = float32(px0 - rx0)
+	out.OffsetY = float32(py0 - ry0)
+	return out
+}
+
 // LoadAtlas reads the JSON atlas data that TexturePacker ("JSON (Hash)" and "JSON (Array)") or Aseprite (json-hash and json-array) exports for img, the image it packed.
 //
 // Its rectangles are in the image's pixels, which it divides by the export's meta.scale, so img measures its points as a 1x image does. TexturePacker's per-frame pivot becomes the frame's PivotX and PivotY, in points of the untrimmed picture, and a frame's flipX and flipY become its FlipX and FlipY. Aseprite's frame tags become Animations, each frame for the duration the export gives it, in the tag's direction, looping unless the tag has a repeat count; nine-slice entries in meta.slices become Slices. Frames a packer rotated are refused: export with rotation off.

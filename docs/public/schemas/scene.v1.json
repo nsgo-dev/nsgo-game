@@ -2721,6 +2721,150 @@
       },
       "additionalProperties": false
     },
+    "NineSliceComponent": {
+      "description": "2D nine-slice panel with independent horizontal/vertical stretch, tile, or tile_fit modes rendered by sprite.NineSlice.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "Component schema version (1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        },
+        "image": {
+          "description": "Project-relative path to a standalone image to slice (mutually exclusive with atlas and frame). (Project-relative path to a image resource file.)",
+          "type": "string"
+        },
+        "atlas": {
+          "description": "Name of the sprite.Atlas supplying frame to slice (requires frame; mutually exclusive with image).",
+          "type": "string",
+          "default": ""
+        },
+        "frame": {
+          "description": "Name of the frame in atlas to slice (requires atlas).",
+          "type": "string",
+          "default": ""
+        },
+        "slice": {
+          "description": "Optional named nine-slice entry in Atlas.Slices supplying insets (requires atlas; mutually exclusive with inline left/top/right/bottom).",
+          "type": "string",
+          "default": ""
+        },
+        "width": {
+          "description": "Destination width of the nine-slice panel in local points (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "height": {
+          "description": "Destination height of the nine-slice panel in local points (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "left": {
+          "description": "Left unscaled margin inset in frame points (>= 0; mutually exclusive with slice).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "top": {
+          "description": "Top unscaled margin inset in frame points (>= 0; mutually exclusive with slice).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "right": {
+          "description": "Right unscaled margin inset in frame points (>= 0; mutually exclusive with slice).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "bottom": {
+          "description": "Bottom unscaled margin inset in frame points (>= 0; mutually exclusive with slice).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "horizontalStretch": {
+          "description": "Horizontal edge and center fill mode: \"stretch\", \"tile\", or \"tile_fit\".",
+          "type": "string",
+          "default": "stretch",
+          "enum": [
+            "stretch",
+            "tile",
+            "tile_fit"
+          ]
+        },
+        "verticalStretch": {
+          "description": "Vertical edge and center fill mode: \"stretch\", \"tile\", or \"tile_fit\".",
+          "type": "string",
+          "default": "stretch",
+          "enum": [
+            "stretch",
+            "tile",
+            "tile_fit"
+          ]
+        },
+        "tileCenter": {
+          "description": "Repeats the center cell at its natural size when horizontalStretch or verticalStretch is stretch.",
+          "type": "boolean",
+          "default": false
+        },
+        "hideCenter": {
+          "description": "Omits the center cell when true, drawing only the border corners and edges.",
+          "type": "boolean",
+          "default": false
+        },
+        "alpha": {
+          "description": "Component opacity in [0, 1], multiplied with the object's composed world alpha.",
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 1
+        },
+        "tint": {
+          "description": "Optional CSS color multiplying the nine-slice pixels. (CSS color, such as #rrggbb, #rrggbbaa or rgba(r, g, b, a).)",
+          "type": "string",
+          "default": ""
+        },
+        "blend": {
+          "description": "Canvas composite blend mode (default \"sourceOver\").",
+          "type": "string",
+          "default": "sourceOver",
+          "enum": [
+            "color",
+            "colorBurn",
+            "colorDodge",
+            "copy",
+            "darken",
+            "destinationAtop",
+            "destinationIn",
+            "destinationOut",
+            "destinationOver",
+            "difference",
+            "exclusion",
+            "hardLight",
+            "hue",
+            "lighten",
+            "lighter",
+            "luminosity",
+            "multiply",
+            "overlay",
+            "saturation",
+            "screen",
+            "softLight",
+            "sourceAtop",
+            "sourceIn",
+            "sourceOut",
+            "sourceOver",
+            "xor"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "ObjectDoc": {
       "description": "ObjectDoc is one entity or visual object placed on a layer.",
       "type": "object",
@@ -3115,6 +3259,22 @@
               "allOf": [
                 {
                   "$ref": "#/definitions/Polygon2DComponent"
+                }
+              ]
+            },
+            "tiling_sprite": {
+              "description": "Bounded repeating 2D sprite tiling a standalone image or packed atlas frame with scroll offset, scale, and rotation rendered by sprite.TilingSprite.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TilingSpriteComponent"
+                }
+              ]
+            },
+            "nineslice": {
+              "description": "2D nine-slice panel with independent horizontal/vertical stretch, tile, or tile_fit modes rendered by sprite.NineSlice.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/NineSliceComponent"
                 }
               ]
             },
@@ -4659,6 +4819,118 @@
             "minimum": -9223372036854776000,
             "maximum": 9223372036854776000
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "TilingSpriteComponent": {
+      "description": "Bounded repeating 2D sprite tiling a standalone image or packed atlas frame with scroll offset, scale, and rotation rendered by sprite.TilingSprite.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "Component schema version (1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        },
+        "image": {
+          "description": "Project-relative path to a standalone image to tile (mutually exclusive with atlas and frame). (Project-relative path to a image resource file.)",
+          "type": "string"
+        },
+        "atlas": {
+          "description": "Name of the sprite.Atlas supplying frame to tile (requires frame; mutually exclusive with image).",
+          "type": "string",
+          "default": ""
+        },
+        "frame": {
+          "description": "Name of the frame in atlas to tile (requires atlas).",
+          "type": "string",
+          "default": ""
+        },
+        "width": {
+          "description": "Width of the bounded tiled region in local points (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "height": {
+          "description": "Height of the bounded tiled region in local points (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "tileOffsetX": {
+          "description": "Horizontal tile scroll offset in local points.",
+          "type": "number",
+          "default": 0
+        },
+        "tileOffsetY": {
+          "description": "Vertical tile scroll offset in local points.",
+          "type": "number",
+          "default": 0
+        },
+        "tileScaleX": {
+          "description": "Horizontal tile scale multiplier (> 0).",
+          "type": "number",
+          "default": 1,
+          "exclusiveMinimum": 0
+        },
+        "tileScaleY": {
+          "description": "Vertical tile scale multiplier (> 0).",
+          "type": "number",
+          "default": 1,
+          "exclusiveMinimum": 0
+        },
+        "tileRotation": {
+          "description": "Clockwise rotation of the tiled pattern inside the bounded box, in radians.",
+          "type": "number",
+          "default": 0
+        },
+        "alpha": {
+          "description": "Component opacity in [0, 1], multiplied with the object's composed world alpha.",
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 1
+        },
+        "tint": {
+          "description": "Optional CSS color multiplying the tiled pixels. (CSS color, such as #rrggbb, #rrggbbaa or rgba(r, g, b, a).)",
+          "type": "string",
+          "default": ""
+        },
+        "blend": {
+          "description": "Canvas composite blend mode (default \"sourceOver\").",
+          "type": "string",
+          "default": "sourceOver",
+          "enum": [
+            "color",
+            "colorBurn",
+            "colorDodge",
+            "copy",
+            "darken",
+            "destinationAtop",
+            "destinationIn",
+            "destinationOut",
+            "destinationOver",
+            "difference",
+            "exclusion",
+            "hardLight",
+            "hue",
+            "lighten",
+            "lighter",
+            "luminosity",
+            "multiply",
+            "overlay",
+            "saturation",
+            "screen",
+            "softLight",
+            "sourceAtop",
+            "sourceIn",
+            "sourceOut",
+            "sourceOver",
+            "xor"
+          ]
         }
       },
       "additionalProperties": false
