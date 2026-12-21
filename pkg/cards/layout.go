@@ -28,26 +28,30 @@ type Layout interface {
 // Fan lays a hand out in a row centered in the slot, tilting and dropping the cards toward its ends as a hand held in a fan.
 //
 // Cards sit Spacing apart, closer when the row would not fit the slot's width. A card's tilt and drop grow with its distance from the middle relative to half the room the slot has, so a full-width hand reaches ±Arc/2 at its ends and a short hand stays nearly flat.
+//
+// The hand keeps its cards' rotated corners inside the slot: the room for the cards' centers leaves space for a card's bounding box at any tilt up to Arc/2, the drop is cut to the height the slot has left over the tallest tilted card, and the row is centered vertically on what it actually drops. A slot narrower or shorter than a tilted card cannot hold one, so there the cards sit upright at the slot's center or keep no drop.
 type Fan struct {
 	// Spacing is the distance in points between neighboring cards' centers; 0 uses 60% of the card's width.
 	Spacing float32
 	// Arc is the rotation in degrees from the leftmost to the rightmost card of a full-width hand; 0 keeps every card upright.
 	Arc float32
-	// Sag is how many points the end cards of a full-width hand sit below the middle one (negative raises them).
+	// Sag is how many points the end cards of a full-width hand sit below the middle one (negative raises them), cut to the height the slot leaves over a tilted card.
 	Sag float32
 }
 
-// fanGeometry returns the center-to-center step and the half width the cards' centers can use.
-func (f Fan) fanGeometry(area math2d.Rect, card math2d.Vec2, n int) (step, half float32) {
+// fanGeometry returns the center-to-center step, the half width the cards' centers can use and the end cards' tilt in radians. The half width leaves room on each side for a card's bounding box at any tilt up to the end cards' one.
+func (f Fan) fanGeometry(area math2d.Rect, card math2d.Vec2, n int) (step, half, tilt float32) {
+	tilt = f.Arc / 2 * math.Pi / 180
 	step = f.Spacing
 	if step <= 0 {
 		step = card.X * 0.6
 	}
-	half = max((area.W-card.X)/2, 0)
+	hx, _ := tiltedHalfExtents(card, tilt)
+	half = max(area.W/2-hx, 0)
 	if n > 1 && step*float32(n-1)/2 > half {
 		step = 2 * half / float32(n-1)
 	}
-	return step, half
+	return step, half, tilt
 }
 
 // Arrange implements Layout.
@@ -55,16 +59,25 @@ func (f Fan) Arrange(area math2d.Rect, card math2d.Vec2, n int, dst []Pose) []Po
 	if n <= 0 {
 		return dst
 	}
-	step, half := f.fanGeometry(area, card, n)
+	step, half, tilt := f.fanGeometry(area, card, n)
+	// The drop is capped by what the slot's height leaves over the tallest tilted card, keeping its sign.
+	_, hy := tiltedHalfExtents(card, tilt)
+	room := max(area.H-2*hy, 0)
+	sag := max(min(f.Sag, room), -room)
+	// end is how far, relative to half, the end cards sit from the middle; centering the row on the drop it reaches keeps both the middle and the end cards inside.
+	var end float32
+	if half > 0 {
+		end = min(step*float32(n-1)/2/half, 1)
+	}
 	c := area.Center()
-	tilt := f.Arc / 2 * math.Pi / 180
+	y0 := c.Y - sag*end*end/2
 	for i := range n {
 		off := (float32(i) - float32(n-1)/2) * step
 		var u float32
 		if half > 0 {
 			u = off / half
 		}
-		dst = append(dst, Pose{Pos: math2d.Vec2{X: c.X + off, Y: c.Y + f.Sag*u*u}, Rot: u * tilt})
+		dst = append(dst, Pose{Pos: math2d.Vec2{X: c.X + off, Y: y0 + sag*u*u}, Rot: u * tilt})
 	}
 	return dst
 }
@@ -74,7 +87,7 @@ func (f Fan) InsertIndex(area math2d.Rect, card math2d.Vec2, n int, p math2d.Vec
 	if n <= 0 {
 		return 0
 	}
-	step, _ := f.fanGeometry(area, card, n+1)
+	step, _, _ := f.fanGeometry(area, card, n+1)
 	if step <= 0 {
 		return n
 	}
@@ -82,7 +95,9 @@ func (f Fan) InsertIndex(area math2d.Rect, card math2d.Vec2, n int, p math2d.Vec
 	return clampIndex(roundHalfUp(pos), n)
 }
 
-// Stack piles cards from the slot's top-left corner, each Offset from the one below it: a small offset makes a deck, a card-height fraction makes a pile whose cards all show, as a solitaire column.
+// Stack piles cards from a corner of the slot, each Offset from the one below it: a small offset makes a deck, a card-height fraction makes a pile whose cards all show, as a solitaire column.
+//
+// The first card sits against the slot's left edge, or its right edge when Offset.X is negative, and against its top edge, or its bottom edge when Offset.Y is negative, so the pile grows into the slot whichever way it points and stays inside it while it fits.
 type Stack struct {
 	// Offset moves each card from the one before it, in points.
 	Offset math2d.Vec2
@@ -93,6 +108,12 @@ type Stack struct {
 // Arrange implements Layout.
 func (s Stack) Arrange(area math2d.Rect, card math2d.Vec2, n int, dst []Pose) []Pose {
 	base := math2d.Vec2{X: area.X + card.X/2, Y: area.Y + card.Y/2}
+	if s.Offset.X < 0 {
+		base.X = area.X + area.W - card.X/2
+	}
+	if s.Offset.Y < 0 {
+		base.Y = area.Y + area.H - card.Y/2
+	}
 	for i := range max(n, 0) {
 		k := i
 		if s.Depth > 0 {
@@ -157,6 +178,44 @@ func (g Grid) InsertIndex(area math2d.Rect, card math2d.Vec2, n int, p math2d.Ve
 		return n
 	}
 	return clampIndex(row*cols+col, n)
+}
+
+// Bounds returns the smallest rectangle holding every card l lays out when n cards of size card are arranged in area, each card's rotation included, or the zero Rect for n <= 0. A tool can use it to size a slot or to check that a layout keeps its cards inside the slot.
+func Bounds(l Layout, area math2d.Rect, card math2d.Vec2, n int) math2d.Rect {
+	poses := l.Arrange(area, card, n, nil)
+	if len(poses) == 0 {
+		return math2d.Rect{}
+	}
+	lo := math2d.Vec2{X: float32(math.Inf(1)), Y: float32(math.Inf(1))}
+	hi := math2d.Vec2{X: float32(math.Inf(-1)), Y: float32(math.Inf(-1))}
+	for _, p := range poses {
+		hx, hy := rotatedHalfExtents(card, p.Rot)
+		lo = math2d.Vec2{X: min(lo.X, p.Pos.X-hx), Y: min(lo.Y, p.Pos.Y-hy)}
+		hi = math2d.Vec2{X: max(hi.X, p.Pos.X+hx), Y: max(hi.Y, p.Pos.Y+hy)}
+	}
+	return math2d.Rect{X: lo.X, Y: lo.Y, W: hi.X - lo.X, H: hi.Y - lo.Y}
+}
+
+// rotatedHalfExtents returns the half width and half height of the bounding box of a card of size card turned by rot radians around its center.
+func rotatedHalfExtents(card math2d.Vec2, rot float32) (hx, hy float32) {
+	w, h := math.Abs(float64(card.X)), math.Abs(float64(card.Y))
+	c, s := math.Abs(math.Cos(float64(rot))), math.Abs(math.Sin(float64(rot)))
+	return float32((w*c + h*s) / 2), float32((w*s + h*c) / 2)
+}
+
+// tiltedHalfExtents returns the largest half width and half height the bounding box of a card of size card reaches at any rotation within ±tilt radians. Each grows with the rotation until the card's diagonal lies along its axis, so past that angle it is half the diagonal.
+func tiltedHalfExtents(card math2d.Vec2, tilt float32) (hx, hy float32) {
+	w, h := math.Abs(float64(card.X)), math.Abs(float64(card.Y))
+	t := math.Abs(float64(tilt))
+	diag := float32(math.Hypot(w, h) / 2)
+	hx, hy = diag, diag
+	if t < math.Atan2(h, w) {
+		hx = float32((w*math.Cos(t) + h*math.Sin(t)) / 2)
+	}
+	if t < math.Atan2(w, h) {
+		hy = float32((w*math.Sin(t) + h*math.Cos(t)) / 2)
+	}
+	return hx, hy
 }
 
 func roundHalfUp(v float32) int {

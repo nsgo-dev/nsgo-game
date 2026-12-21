@@ -45,26 +45,124 @@ func TestFanCentersSpacesAndTilts(t *testing.T) {
 }
 
 func TestFanCompressesToFitAndReachesArcAtFullWidth(t *testing.T) {
-	area := math2d.Rect{X: 0, Y: 0, W: 300, H: 100}
+	area := math2d.Rect{X: 0, Y: 0, W: 300, H: 200}
 	f := cards.Fan{Spacing: 100, Arc: 40, Sag: 12}
 	poses := f.Arrange(area, cardSize, 9, nil)
-	// Half the room for centers is (300-60)/2 = 120, so the row spans 30..270.
-	if !near32(poses[0].Pos.X, 30) || !near32(poses[8].Pos.X, 270) {
-		t.Fatalf("ends at %g and %g, want 30 and 270", poses[0].Pos.X, poses[8].Pos.X)
+	// A card tilted 20° is (60cos20° + 80sin20°)/2 points wide on each side of its center, so the centers keep that far from the slot's sides.
+	tilt := 20 * math.Pi / 180
+	hx := float32((60*math.Cos(tilt) + 80*math.Sin(tilt)) / 2)
+	if !near32(poses[0].Pos.X, hx) || !near32(poses[8].Pos.X, 300-hx) {
+		t.Fatalf("ends at %g and %g, want %g and %g", poses[0].Pos.X, poses[8].Pos.X, hx, 300-hx)
 	}
-	wantRot := float32(20 * math.Pi / 180)
+	wantRot := float32(tilt)
 	if !near32(poses[8].Rot, wantRot) || !near32(poses[0].Rot, -wantRot) {
 		t.Fatalf("end rotations %g %g, want ±%g", poses[0].Rot, poses[8].Rot, wantRot)
 	}
 	if !near32(poses[0].Pos.Y-poses[4].Pos.Y, 12) {
 		t.Fatalf("end sag = %g, want 12", poses[0].Pos.Y-poses[4].Pos.Y)
 	}
+	// The row is centered on its drop: the middle card sits half the sag above the slot's center.
+	if !near32(poses[4].Pos.Y, 100-6) {
+		t.Fatalf("middle card y = %g, want 94", poses[4].Pos.Y)
+	}
+	// A slot only a little taller than a tilted card cuts the sag to the height left over.
+	hy := float32((60*math.Sin(tilt) + 80*math.Cos(tilt)) / 2)
+	short := f.Arrange(math2d.Rect{W: 300, H: 2*hy + 5}, cardSize, 9, nil)
+	if got := short[0].Pos.Y - short[4].Pos.Y; !near32(got, 5) {
+		t.Fatalf("clipped sag = %g, want 5", got)
+	}
 	// A slot narrower than a card keeps every card at its center.
 	narrow := f.Arrange(math2d.Rect{W: 40, H: 100}, cardSize, 3, nil)
 	for _, p := range narrow {
-		if !near32(p.Pos.X, 20) || p.Rot != 0 {
-			t.Fatalf("narrow pose %+v, want x 20 upright", p)
+		if !near32(p.Pos.X, 20) || !near32(p.Pos.Y, 50) || p.Rot != 0 {
+			t.Fatalf("narrow pose %+v, want (20, 50) upright", p)
 		}
+	}
+}
+
+// cardCorners returns the four corners of a card of size cardSize placed at p.
+func cardCorners(p cards.Pose, card math2d.Vec2) [4]math2d.Vec2 {
+	var out [4]math2d.Vec2
+	for i, c := range [4]math2d.Vec2{{X: -1, Y: -1}, {X: 1, Y: -1}, {X: 1, Y: 1}, {X: -1, Y: 1}} {
+		out[i] = p.Pos.Add(math2d.Vec2{X: c.X * card.X / 2, Y: c.Y * card.Y / 2}.Rotate(p.Rot))
+	}
+	return out
+}
+
+func insideRect(r math2d.Rect, p math2d.Vec2) bool {
+	const eps = 1e-3
+	return p.X >= r.X-eps && p.X <= r.X+r.W+eps && p.Y >= r.Y-eps && p.Y <= r.Y+r.H+eps
+}
+
+func TestLayoutsKeepRotatedCornersInsideTheSlot(t *testing.T) {
+	poker := math2d.Vec2{X: 63, Y: 88}
+	cases := []struct {
+		name   string
+		layout cards.Layout
+		area   math2d.Rect
+		card   math2d.Vec2
+		max    int
+	}{
+		{"stack down-right", cards.Stack{Offset: math2d.Vec2{X: 2, Y: 24}}, math2d.Rect{X: 10, Y: 20, W: 60 + 9*2, H: 80 + 9*24}, cardSize, 10},
+		{"stack up", cards.Stack{Offset: math2d.Vec2{Y: -1}, Depth: 6}, math2d.Rect{X: 10, Y: 20, W: 60, H: 85}, cardSize, 20},
+		{"stack up-left", cards.Stack{Offset: math2d.Vec2{X: -3, Y: -2}, Depth: 5}, math2d.Rect{X: -40, Y: 5, W: 100, H: 120}, cardSize, 12},
+		{"stack left-down", cards.Stack{Offset: math2d.Vec2{X: -20, Y: 0.5}}, math2d.Rect{X: 0, Y: 0, W: 60 + 7*20, H: 90}, cardSize, 8},
+		{"docs deck", cards.Stack{Offset: math2d.Vec2{Y: -0.5}, Depth: 8}, math2d.Rect{X: 620, Y: 400, W: 63, H: 92}, poker, 52},
+		{"docs hand", cards.Fan{Arc: 24, Sag: 14}, math2d.Rect{X: 40, Y: 400, W: 560, H: 120}, poker, 12},
+		{"fan arc and sag", cards.Fan{Spacing: 100, Arc: 40, Sag: 12}, math2d.Rect{W: 300, H: 120}, cardSize, 12},
+		{"fan raised ends", cards.Fan{Arc: 30, Sag: -25}, math2d.Rect{X: 5, Y: 5, W: 400, H: 140}, cardSize, 15},
+		{"fan wide arc", cards.Fan{Arc: 150, Sag: 30}, math2d.Rect{W: 500, H: 200}, cardSize, 10},
+		{"fan sag past the slot", cards.Fan{Arc: 20, Sag: 400}, math2d.Rect{W: 360, H: 110}, cardSize, 9},
+	}
+	for _, c := range cases {
+		for n := 1; n <= c.max; n++ {
+			for i, p := range c.layout.Arrange(c.area, c.card, n, nil) {
+				for _, corner := range cardCorners(p, c.card) {
+					if !insideRect(c.area, corner) {
+						t.Fatalf("%s, %d cards: card %d at %+v has corner %v outside %v", c.name, n, i, p, corner, c.area)
+					}
+				}
+			}
+			if b := cards.Bounds(c.layout, c.area, c.card, n); !c.area.Expand(1e-3).ContainsRect(b) {
+				t.Fatalf("%s, %d cards: Bounds %v outside %v", c.name, n, b, c.area)
+			}
+		}
+	}
+}
+
+func TestStackStartsAtTheCornerOppositeItsOffset(t *testing.T) {
+	area := math2d.Rect{X: 10, Y: 20, W: 100, H: 200}
+	cases := []struct {
+		offset math2d.Vec2
+		first  math2d.Vec2
+	}{
+		{math2d.Vec2{X: 1, Y: 1}, math2d.Vec2{X: 40, Y: 60}},
+		{math2d.Vec2{}, math2d.Vec2{X: 40, Y: 60}},
+		{math2d.Vec2{X: 0, Y: -1}, math2d.Vec2{X: 40, Y: 180}},
+		{math2d.Vec2{X: -1, Y: 0}, math2d.Vec2{X: 80, Y: 60}},
+		{math2d.Vec2{X: -1, Y: -1}, math2d.Vec2{X: 80, Y: 180}},
+	}
+	for _, c := range cases {
+		poses := cards.Stack{Offset: c.offset}.Arrange(area, cardSize, 2, nil)
+		if !nearVec(poses[0].Pos, c.first) || !nearVec(poses[1].Pos, c.first.Add(c.offset)) {
+			t.Errorf("offset %v: cards at %v and %v, want %v first", c.offset, poses[0].Pos, poses[1].Pos, c.first)
+		}
+	}
+}
+
+func TestBoundsCoversRotatedCards(t *testing.T) {
+	if got := cards.Bounds(cards.Fan{}, math2d.Rect{W: 100, H: 100}, cardSize, 0); got != (math2d.Rect{}) {
+		t.Fatalf("empty bounds = %v, want zero", got)
+	}
+	pile := cards.Bounds(cards.Stack{Offset: math2d.Vec2{X: 2, Y: 24}}, math2d.Rect{X: 10, Y: 20, W: 60, H: 80}, cardSize, 4)
+	if !pile.ApproxEqual(math2d.Rect{X: 10, Y: 20, W: 66, H: 152}, 1e-4) {
+		t.Fatalf("pile bounds = %v, want {10 20 66 152}", pile)
+	}
+	// A full hand's end cards touch the slot's sides with their tilted corners.
+	area := math2d.Rect{X: 0, Y: 0, W: 300, H: 200}
+	hand := cards.Bounds(cards.Fan{Spacing: 100, Arc: 40, Sag: 12}, area, cardSize, 9)
+	if !near32(hand.X, 0) || !near32(hand.X+hand.W, 300) || !area.Expand(1e-3).ContainsRect(hand) {
+		t.Fatalf("hand bounds = %v, want the slot's full width inside %v", hand, area)
 	}
 }
 
