@@ -771,6 +771,7 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
 - 按 Escape、系统取消手势或放下第二根手指，都会把对象恢复到拖动前的样子且不记录任何步骤；该手势剩下的部分不再起作用。拖动过程中执行撤销、重做、Play、保存、删除、复制，或切换工具、视图模式，都会先取消拖动。
 - 会使缩放为零或接近零（小于 0.001）的缩放，以及会让对象所在树中的精灵产生切变（包括祖先的影响）的缩放或旋转（非均匀缩放的父对象下有旋转的子对象，`ScaleObject` 和 `RotateObject` 同样拒绝），不会被采用：对象保持上一次有效的变换，状态栏说明原因。
 - 嵌套的子对象同样带有控件，并在其父对象的空间中拖动，因此在旋转或缩放过的父对象下也会跟随指针。在场景树中隐藏或锁定的对象，或位于这类对象之下的对象，即使被选中也没有控件，也不会被拖动。
+- **画布内 2D 枢轴编辑（#4363）**：切换 **View > Tools > 编辑 2D 枢轴**（`CmdTogglePivotMode2D`、`shift+p`、`SetPivotEditMode2D`、`PivotEditMode2D`）后，单选 2D 对象的变换控件会切换为原点十字准星（`Handle2DPivot`）。拖动该准星可直接在画布上调整 `OriginX`/`OriginY`（遵循 `SnapSettings`，完整支持旋转、非均匀/负缩放、父子层级链与 `SpaceScreen` 图层），同时自动补偿 `X`/`Y` 使精灵在屏幕上保持视觉静止（按住 `Alt` 或调用 `UpdateDrag2DWith(..., true)` 可关闭位置补偿），整次拖动记为单个可撤销 `History` 步骤；按 `Escape` 可取消拖动或退出枢轴编辑模式。
 
 拖动经由对象所在的图层换算：世界空间图层中的对象按指针移动的世界距离移动，与 2D 视图或场景相机的缩放和旋转无关；屏幕空间图层中的对象按虚拟屏幕上的距离移动。单击仍然用于选择，使用 Move 工具时单击仍会把选中的对象放到按下的位置。按住 Space 拖动或用鼠标中键拖动则平移视图。
 
@@ -778,7 +779,7 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
 
 ### 2D 组件形状手柄（#882）
 
-在 2D 编辑模式下，视口会在对象的局部坐标系中绘制选中对象的每一个已注册形状字段（`FieldPoint`、`FieldRect`、`FieldCircle` 和 `FieldPolygon`，自动计入父对象变换、旋转、缩放、图层空间与视差）。切换 **View > Show All Component Shapes**（或命令面板、`SetShowAllShapes`、`CmdToggleAllShapes`、`Editor.ShowAllShapes`）可同时绘制场景中所有可见对象的形状字段，并保持选中对象高亮显示在最上层。
+在 2D 编辑模式下，视口会在对象的局部坐标系中绘制选中对象的每一个已注册形状字段（`FieldPoint`、`FieldRect`、`FieldCircle`、`FieldPolygon`、`FieldBezierPoints` 以及可编辑的 `line2d`/`polygon2d` 点列表，自动计入父对象变换、旋转、缩放、图层空间与视差）。切换 **View > Show All Component Shapes**（或命令面板、`SetShowAllShapes`、`CmdToggleAllShapes`、`Editor.ShowAllShapes`）可同时绘制场景中所有可见对象的形状字段，并保持选中对象高亮显示在最上层。
 
 使用 Select 或 Move 工具时，选中对象的形状字段会显示可交互手柄：
 
@@ -786,6 +787,7 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
 - **矩形（Rect）**：拖动 4 个角手柄或 4 个边中点手柄缩放尺寸（拖过对边时平滑翻转并保持 `width >= 0`、`height >= 0`）；当中心手柄不与对象原点移动方块重叠时，拖动中心手柄可整体平移矩形。
 - **圆（Circle）**：拖动 4 个正交圆周手柄调整 `radius`（限制 `>= 0`）；当圆心偏离对象原点时，拖动圆心手柄可平移圆。
 - **多边形（Polygon）**：拖动任意顶点手柄移动顶点；点击或拖动边中点手柄插入新顶点（`AddPolygonVertex`）；右键点击或 Alt+点击顶点手柄删除顶点（`RemovePolygonVertex`，至少保留 3 个顶点）。
+- **2D 贝塞尔路径（`path2d` / `FieldBezierPoints`，#4363）**：在 2D 视口中绘制细分后的三次贝塞尔曲线（支持开放路径与闭合回路）、菱形锚点手柄（`ShapeHandleBezierAnchor`）以及切线连线与手柄（`ShapeHandleBezierIn`、`ShapeHandleBezierOut`）。拖动锚点可平移 `(x, y)` 并保持相对切线偏移；拖动 `in`/`out` 手柄默认对称镜像另一侧切线，按住 `Alt`（或 `UpdateShapeDrag2DWith(..., true)`）可断开切线独立调整；点击或拖动曲线段任意位置（`ShapeHandleBezierInsert`、`InsertBezierPoint`）通过精确德卡斯特里奥（De Casteljau）细分插入控制点并严格保持曲线几何不变；右键点击、Alt+点击或在选中锚点时按 `Delete`/`Backspace` 可删除锚点（`RemoveBezierPoint`、`DeleteSelectedBezierPoint2D`、`CmdDeleteBezierPoint`，至少保留 2 个点）；通过 `SetPath2DClosed`/`TogglePath2DClosed`（**Edit > 切换 Path2D 闭合回路**、`CmdTogglePath2DClosed`）切换首尾闭合状态。
 - **网格吸附**：切换 2D 视口栏中的 **Snap** 开关（`viewport-bar-snap`、**View > Snap to Grid**、`SetSnapToGrid`、`CmdToggleSnapGrid`、`Editor.SnapToGrid`）或在吸附设置弹出面板（`view-snap-settings`、**View > Snap Settings...**、`CmdSnapSettings`）中配置，可将手柄拖动与插入顶点吸附到 `EffectiveGridStep`（开启像素吸附时吸附到整点；拖动期间按住 `Ctrl` / `Cmd` 可临时反转吸附）。
 
 每次拖动、添加顶点和删除顶点均通过 `SetComponentField` 提交为一个可撤销步骤；按 Escape、手势取消、双指介入、撤销/重做、Play、保存或切换工具会取消进行中的拖动并无损恢复字段原值。在 Go 中，可通过 `VisibleShapes2D`、`ShapeHandles2D`、`PickShapeHandle2D`、`BeginShapeDrag2D`、`UpdateShapeDrag2D`、`EndShapeDrag2D`、`CancelShapeDrag2D`、`DraggingShape2D`、`ActiveShapeHandle2D`、`AddPolygonVertex`、`RemovePolygonVertex` 和 `HandleCanvasSecondaryPress` 驱动同一流程，检查器也为每种形状字段提供对应的可编辑控件。
@@ -1405,7 +1407,7 @@ registerContextAction("object", "home", "Move home", (ref) => moveObject(ref.obj
   <!-- BEGIN GENERATED EDITOR SHORTCUTS (EDITOR_UPDATE_SHORTCUT_DOCS=1 go tool nsgo test ./pkg/editor -run TestShortcutDocsMatchRegistry) -->
   - **全局**：`mod+n`（新建项目…）、`mod+o`（打开项目…）、`mod+s`（保存）、`mod+w`（关闭场景标签页）、`mod+z`（撤销）、`mod+shift+z`（重做）、`mod+c`（拷贝）、`mod+x`（剪切）、`mod+v`（粘贴）、`mod+shift+v`（粘贴为子级）、`alt+2`（切换至 2D 视图）、`alt+3`（切换至 3D 视图）、`mod+l`（向智能体询问选中内容）、`mod+1`（智能体面板）、`mod+2`（检查器面板）、`mod+k`（命令面板）、`mod+/`（键盘快捷键）、`mod+shift+t`（后台任务）、`mod+y`（历史）、`mod+shift+,`（项目设置）、`mod+shift+f`（项目搜索与引用）、`mod+shift+u`（HUD 与菜单布局）、`mod+shift+e`（导出与发布）、`mod+shift+r`（构建与发布界面）、`mod+shift+m`（性能分析器）、`mod+shift+b`（检查问题）、`shift+f12`（查找用法）、`mod+,`（编辑器设置）、`mod+shift+y`（试玩报告）、`mod+enter`（保留智能体回合）、`mod+backspace`（还原智能体回合）、`mod+.`（停止智能体）。
   - **视口**：`delete` / `backspace`（删除选中对象）、`mod+d`（复制选中对象）、`mod+g`（编组选中对象）、`mod+shift+g`（取消编组）、`v`（工具：选择）、`w` / `m`（工具：移动）、`e`（工具：旋转）、`r`（工具：缩放）、`space`（工具：平移）、`p`（工具：放置）、`f`（聚焦选中）。
-  - **2D 视口**：`shift+r`（显示 2D 标尺）、`shift+s`（智能吸附（2D））、`alt+shift+left`（左对齐）、`alt+shift+h`（水平居中对齐）、`alt+shift+right`（右对齐）、`alt+shift+up`（顶对齐）、`alt+shift+v`（垂直居中对齐）、`alt+shift+down`（底对齐）、`ctrl+alt+h`（水平均匀分布）、`ctrl+alt+v`（垂直均匀分布）、`d`（在视口上绘制草图）、`mod+enter`（草图：继续执行）、`shift+m`（草图：修正标记）、`o`（审查：切换草图叠加层）、`mod+shift+enter`（审查：保留修改并清空草图）、`mod+backspace`（审查：撤销修改并保留草图）。
+  - **2D 视口**：`shift+p`（编辑 2D 枢轴）、`shift+r`（显示 2D 标尺）、`shift+s`（智能吸附（2D））、`alt+shift+left`（左对齐）、`alt+shift+h`（水平居中对齐）、`alt+shift+right`（右对齐）、`alt+shift+up`（顶对齐）、`alt+shift+v`（垂直居中对齐）、`alt+shift+down`（底对齐）、`ctrl+alt+h`（水平均匀分布）、`ctrl+alt+v`（垂直均匀分布）、`d`（在视口上绘制草图）、`mod+enter`（草图：继续执行）、`shift+m`（草图：修正标记）、`o`（审查：切换草图叠加层）、`mod+shift+enter`（审查：保留修改并清空草图）、`mod+backspace`（审查：撤销修改并保留草图）。
   - **3D 视口**：`w`（3D 操纵杆：平移）、`e`（3D 操纵杆：旋转）、`r`（3D 操纵杆：缩放）、`shift+c`（3D 操纵杆：碰撞体）、`1`（3D 视图：前视）、`ctrl+1`（3D 视图：后视）、`3`（3D 视图：右视）、`ctrl+3`（3D 视图：左视）、`7`（3D 视图：顶视）、`ctrl+7`（3D 视图：底视）、`5`（3D 视图：正交投影）、`t`（3D 操纵杆：局部 / 全局空间）、`alt+.`（3D 操纵杆：切换枢轴模式）、`ctrl+alt+q`（3D 布局：循环切换单 / 双 / 四视图）、`end`（落到地面）、`shift+end`（落到地面（对齐法线））、`alt+v`（顶点吸附（3D））、`0`（3D 视图：场景相机）、`ctrl+shift+1`（3D 相机：保存书签 1）、`ctrl+shift+2`（3D 相机：保存书签 2）、`ctrl+shift+3`（3D 相机：保存书签 3）、`ctrl+shift+4`（3D 相机：保存书签 4）、`ctrl+shift+5`（3D 相机：保存书签 5）、`ctrl+shift+6`（3D 相机：保存书签 6）、`ctrl+shift+7`（3D 相机：保存书签 7）、`ctrl+shift+8`（3D 相机：保存书签 8）、`ctrl+shift+9`（3D 相机：保存书签 9）、`alt+shift+1`（3D 相机：恢复书签 1）、`alt+shift+2`（3D 相机：恢复书签 2）、`alt+shift+3`（3D 相机：恢复书签 3）、`alt+shift+4`（3D 相机：恢复书签 4）、`alt+shift+5`（3D 相机：恢复书签 5）、`alt+shift+6`（3D 相机：恢复书签 6）、`alt+shift+7`（3D 相机：恢复书签 7）、`alt+shift+8`（3D 相机：恢复书签 8）、`alt+shift+9`（3D 相机：恢复书签 9）。
   - **瓦片**：`b`（工具：绘制瓦片）、`e`（工具：擦除瓦片）、`g`（工具：填充瓦片）、`t`（工具：地形）、`u`（工具：矩形瓦片）、`l`（工具：直线瓦片）、`c`（工具：图章瓦片）、`n`（工具：随机瓦片）。
   - **草图**：`p`（草图工具：画笔）、`a`（草图工具：箭头）、`b`（草图工具：方框）、`t`（草图工具：文本）、`i`（草图：在光标处添加标记）、`mod+z`（草图：撤销上一个标记）、`h`（草图：隐藏 / 显示标记）、`mod+shift+backspace`（草图：清空标记）、`shift+d`（草图：完成草图模式）、`mod+enter`（草图：发送给智能体）。

@@ -920,6 +920,10 @@ type Editor struct {
 	selectedIDs []string
 	// drag2D is the 2D viewport's drag of an object or a gizmo handle in progress (BeginDrag2D).
 	drag2D drag2DState
+	// pivotMode2D toggles interactive 2D pivot-point editing (Handle2DPivot) in the 2D viewport.
+	pivotMode2D bool
+	// selectedBezierKnot tracks the active knot on a selected object's FieldBezierPoints component.
+	selectedBezierKnot selectedBezierKnot
 	// guides2D holds per-scene 2D horizontal/vertical world-coordinate guide lines (persisted in ViewStateFile).
 	guides2D Guides2D
 	// guideDrag tracks an interactive guide creation/move drag from the 2D rulers or guide lines.

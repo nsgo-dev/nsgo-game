@@ -1431,6 +1431,8 @@ strings:
   cmd.debugGame.label: Debug Game
   cmd.delete.desc: Remove the currently selected object from the scene
   cmd.delete.label: Delete Selected Object
+  cmd.deleteBezierPoint.desc: Remove the selected Bézier anchor point from the selected object's 2D path (minimum 2 points)
+  cmd.deleteBezierPoint.label: 'Path2D: Delete Selected Point'
   cmd.distributeHorizontal2d.desc: Distribute three or more selected 2D objects evenly horizontally
   cmd.distributeHorizontal2d.label: Distribute Horizontally
   cmd.distributeVertical2d.desc: Distribute three or more selected 2D objects evenly vertically
@@ -1661,6 +1663,10 @@ strings:
   cmd.terrainEditor.label: 3D Terrain Editor
   cmd.toggleAllShapes.desc: Toggle drawing component shape fields for all visible objects in the 2D viewport
   cmd.toggleAllShapes.label: Show All Component Shapes
+  cmd.togglePath2dClosed.desc: Toggle whether the selected object's 2D Bézier path connects its last anchor back to the first
+  cmd.togglePath2dClosed.label: 'Path2D: Toggle Closed Loop'
+  cmd.togglePivotMode2d.desc: Toggle interactive on-canvas 2D pivot-point editing (keeps sprite visually stationary; hold Alt to skip position compensation)
+  cmd.togglePivotMode2d.label: Edit 2D Pivot
   cmd.toggleShowGrid.desc: Toggle the 2D snap grid overlay in the 2D viewport
   cmd.toggleShowGrid.label: Show Snap Grid
   cmd.toggleShowRulers.desc: Toggle top and left world-coordinate rulers in the 2D viewport
@@ -3331,6 +3337,7 @@ strings:
   menu.cutTileRegion: Cut Tile Region
   menu.debugGame: Debug Game
   menu.delete: Delete
+  menu.deleteBezierPoint: Delete Path2D Point
   menu.duplicate: Duplicate
   menu.edit: Edit
   menu.editorSettings: Editor Settings...
@@ -3421,6 +3428,8 @@ strings:
   menu.terrain: Terrain
   menu.terrainEditor: 3D Terrain Editor
   menu.toggleAllShapes: Show All Component Shapes
+  menu.togglePath2dClosed: Toggle Path2D Closed Loop
+  menu.togglePivotMode2d: Edit 2D Pivot
   menu.toggleShowGrid: Show Snap Grid
   menu.toggleShowRulers: Show 2D Rulers
   menu.toggleSmartSnap: Smart Snap (2D)

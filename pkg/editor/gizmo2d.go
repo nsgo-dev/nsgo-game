@@ -69,6 +69,8 @@ const (
 	Handle2DSmartSlot
 	// Handle2DSmartSlotFacing is a slot facing handle on a selected smart_object: a drag rotates that slot's local facing angle.
 	Handle2DSmartSlotFacing
+	// Handle2DPivot is the origin crosshair on a single selected 2D object in Pivot Edit Mode: a drag moves OriginX/OriginY with world position compensation (hold Alt to move without compensation).
+	Handle2DPivot
 )
 
 // String returns a human-readable label for the handle.
@@ -126,6 +128,8 @@ func (h GizmoHandle2D) String() string {
 		return "Smart Slot"
 	case Handle2DSmartSlotFacing:
 		return "Smart Slot Facing"
+	case Handle2DPivot:
+		return "Pivot"
 	default:
 		return "None"
 	}
@@ -181,25 +185,43 @@ const (
 	gizmoScaleMinReach float32 = 2 * gizmoCenterHalf
 	// minScale2D is the smallest scale magnitude a scale handle sets: below it the object would collapse to a point and its handles would vanish, leaving nothing to drag it back with.
 	minScale2D = 1e-3
+	// gizmoPivotRadius is the radius of the 2D pivot crosshair ring in canvas points.
+	gizmoPivotRadius float32 = 6
+	// gizmoPivotPick is the pick radius around the 2D pivot crosshair in canvas points.
+	gizmoPivotPick float32 = 8
+	// gizmoPivotArm is the half-length of the 2D pivot crosshair ticks in canvas points.
+	gizmoPivotArm float32 = 11
 )
 
 // transform2D is an object's 2D transform fields, its scale pointers kept nil where unset so Undo restores the file byte for byte.
 type transform2D struct {
-	X, Y, Rotation float32
-	ScaleX, ScaleY *float32
+	X, Y, Rotation   float32
+	OriginX, OriginY float32
+	ScaleX, ScaleY   *float32
 }
 
 func captureTransform2D(o *sceneformat.ObjectDoc) transform2D {
-	return transform2D{X: o.X, Y: o.Y, Rotation: o.Rotation, ScaleX: cloneFloat32Ptr(o.ScaleX), ScaleY: cloneFloat32Ptr(o.ScaleY)}
+	return transform2D{
+		X:        o.X,
+		Y:        o.Y,
+		Rotation: o.Rotation,
+		OriginX:  o.OriginX,
+		OriginY:  o.OriginY,
+		ScaleX:   cloneFloat32Ptr(o.ScaleX),
+		ScaleY:   cloneFloat32Ptr(o.ScaleY),
+	}
 }
 
 func applyTransform2D(o *sceneformat.ObjectDoc, t transform2D) {
 	o.X, o.Y, o.Rotation = t.X, t.Y, t.Rotation
+	o.OriginX, o.OriginY = t.OriginX, t.OriginY
 	o.ScaleX, o.ScaleY = cloneFloat32Ptr(t.ScaleX), cloneFloat32Ptr(t.ScaleY)
 }
 
 func equalTransform2D(a, b transform2D) bool {
-	return a.X == b.X && a.Y == b.Y && a.Rotation == b.Rotation && equalFloat32Ptr(a.ScaleX, b.ScaleX) && equalFloat32Ptr(a.ScaleY, b.ScaleY)
+	return a.X == b.X && a.Y == b.Y && a.Rotation == b.Rotation &&
+		a.OriginX == b.OriginX && a.OriginY == b.OriginY &&
+		equalFloat32Ptr(a.ScaleX, b.ScaleX) && equalFloat32Ptr(a.ScaleY, b.ScaleY)
 }
 
 // drag2DTarget snapshots one object in a multi-object 2D viewport drag.
@@ -230,8 +252,10 @@ type drag2DState struct {
 	hasStartBounds bool
 	// outline caches objectOutline(bo) [rx, ry, rw, rh] for exact scale-edge smart/guide snapping.
 	outline [4]float32
-	// grab is where the drag started, in the object's parent's space.
+	// grab is where the drag started, in the object's parent's space (or object-local space for Handle2DPivot).
 	grab math2d.Vec2
+	// toStartLocal maps canvas points to the object's pre-drag local space for Handle2DPivot drags.
+	toStartLocal math2d.Affine
 	// prevAngle is the pointer's angle about the origin at the last update, and angle how far it has turned in all, unwrapped, for the rotation ring.
 	prevAngle, angle float64
 	// Multi-selection drag state (populated when dragging >1 selected objects).
@@ -273,10 +297,50 @@ func isTransformTool2D(t Tool) bool {
 	return t == ToolSelect || t == ToolMove || t == ToolRotate || t == ToolScale
 }
 
+// PivotEditMode2D reports whether interactive 2D pivot-point editing mode is enabled.
+func (e *Editor) PivotEditMode2D() bool {
+	return e != nil && e.pivotMode2D
+}
+
+// SetPivotEditMode2D enables or disables interactive 2D pivot-point editing mode (Handle2DPivot).
+// Cancels any active 2D gizmo or shape drag before switching modes.
+func (e *Editor) SetPivotEditMode2D(on bool) {
+	if e == nil || e.pivotMode2D == on {
+		return
+	}
+	e.CancelDrag2D()
+	e.CancelShapeDrag2D()
+	e.pivotMode2D = on
+	if on {
+		e.Status = "Pivot edit mode (2D)"
+	} else {
+		e.Status = "Tool: " + e.Tool.String()
+	}
+	e.notify()
+}
+
+func (e *Editor) pivotGizmo2DActive() bool {
+	if e == nil || !e.pivotMode2D || e.playing || e.HistoryPreviewActive() || e.ViewMode != ViewMode2D || !isTransformTool2D(e.Tool) {
+		return false
+	}
+	if e.SelectionCount() != 1 {
+		return false
+	}
+	draggable := e.draggableSelectedIDs()
+	if len(draggable) != 1 {
+		return false
+	}
+	_, ok := e.gizmo2D()
+	return ok
+}
+
 // Gizmo2DShown reports whether the 2D viewport shows the transform gizmo: on the selected object(s), nested children included, in 2D, with the Select, Move, Rotate, or Scale tool, outside Play. Objects hidden or locked in the editor (SetObjectHidden, SetObjectLocked), or under one that is, have no gizmo.
 func (e *Editor) Gizmo2DShown() bool {
-	if e == nil || e.playing || e.ViewMode != ViewMode2D || !isTransformTool2D(e.Tool) {
+	if e == nil || e.playing || e.HistoryPreviewActive() || e.ViewMode != ViewMode2D || !isTransformTool2D(e.Tool) {
 		return false
+	}
+	if e.pivotMode2D {
+		return e.pivotGizmo2DActive()
 	}
 	if len(e.draggableSelectedIDs()) == 0 {
 		return false
@@ -516,6 +580,15 @@ func (e *Editor) pickGizmo2DWithIndex(x, y float32) (GizmoHandle2D, int) {
 	}
 	g, _ := e.gizmo2D()
 	p := math2d.Vec2{X: x, Y: y}
+	if e.pivotMode2D {
+		if !e.pivotGizmo2DActive() {
+			return Handle2DNone, -1
+		}
+		if vecLen(p.Sub(g.origin)) <= gizmoPivotPick {
+			return Handle2DPivot, -1
+		}
+		return Handle2DNone, -1
+	}
 	if abs32(p.X-g.origin.X) <= gizmoCenterHalf && abs32(p.Y-g.origin.Y) <= gizmoCenterHalf {
 		return Handle2DMove, -1
 	}
@@ -575,7 +648,11 @@ func (e *Editor) BeginDrag2D(x, y float32) GizmoHandle2D {
 		return e.beginLightingDrag2D(h, idx, x, y)
 	}
 	anchorID := ""
-	if h == Handle2DBody {
+	if e.pivotMode2D {
+		if h != Handle2DPivot {
+			return Handle2DNone
+		}
+	} else if h == Handle2DBody {
 		if hit := e.HitTest(x, y); hit != "" && e.IsSelected(hit) {
 			anchorID = hit
 		}
@@ -656,8 +733,35 @@ func (e *Editor) BeginDrag2D(x, y float32) GizmoHandle2D {
 		}
 	}
 	space, px, py := e.layerSpaceAndParallax(layerName)
-	lx, ly := e.canvasToLayerFor(space, px, py, x, y)
-	gx, gy := toParent.apply(float64(lx), float64(ly))
+	var (
+		grab         math2d.Vec2
+		toStartLocal math2d.Affine
+		prevAngle    float64
+	)
+	if h == Handle2DPivot {
+		scene := e.ActiveScene()
+		if scene == nil {
+			return Handle2DNone
+		}
+		bo := scene.Object(targetID)
+		if bo == nil {
+			return Handle2DNone
+		}
+		inv, ok := e.layerAffineFor(space, px, py).Mul(bo.World).Invert()
+		if !ok {
+			return Handle2DNone
+		}
+		toStartLocal = inv
+		grab = toStartLocal.TransformPoint(math2d.Vec2{X: x, Y: y})
+		if !isFiniteVec(grab) {
+			return Handle2DNone
+		}
+	} else {
+		lx, ly := e.canvasToLayerFor(space, px, py, x, y)
+		gx, gy := toParent.apply(float64(lx), float64(ly))
+		grab = math2d.Vec2{X: float32(gx), Y: float32(gy)}
+		prevAngle = math.Atan2(gy-float64(obj.Y), gx-float64(obj.X))
+	}
 	st := drag2DState{
 		handle:          h,
 		objectID:        targetID,
@@ -671,14 +775,15 @@ func (e *Editor) BeginDrag2D(x, y float32) GizmoHandle2D {
 		startBounds:     startBounds,
 		hasStartBounds:  hasStartBounds,
 		outline:         outline,
-		grab:            math2d.Vec2{X: float32(gx), Y: float32(gy)},
+		grab:            grab,
+		toStartLocal:    toStartLocal,
+		prevAngle:       prevAngle,
 		overrideInfo:    info,
 		overrideOld:     oldOv,
 		overrideHadOld:  hadOld,
 		overrideWasNil:  wasNilMap,
 		overridePrevVer: prevVer,
 	}
-	st.prevAngle = math.Atan2(gy-float64(obj.Y), gx-float64(obj.X))
 	e.clearSmartSnapLines2D()
 	e.drag2D = st
 	e.Status = h.String() + " " + st.objectID
@@ -799,6 +904,12 @@ func (e *Editor) beginMultiDrag2D(h GizmoHandle2D, ids []string, anchorID string
 //
 // A scale that would be zero or close to it, or a scale or rotation that would shear a sprite in the object's tree, its ancestors taken into account (as ScaleObject and RotateObject refuse), is not taken: the object keeps its last valid transform and the status bar says why. It does nothing without a drag.
 func (e *Editor) UpdateDrag2D(x, y float32, keepAspect bool) {
+	e.UpdateDrag2DWith(x, y, keepAspect, false)
+}
+
+// UpdateDrag2DWith moves the active 2D drag to canvas point (x, y) with optional Shift (keepAspect) and Alt
+// (for Handle2DPivot, move OriginX/OriginY without compensating X/Y; by default X/Y compensate so the sprite stays visually stationary).
+func (e *Editor) UpdateDrag2DWith(x, y float32, keepAspect, alt bool) {
 	if e == nil || e.drag2D.handle == Handle2DNone || !isFiniteFloat32(x) || !isFiniteFloat32(y) {
 		return
 	}
@@ -1136,8 +1247,36 @@ func (e *Editor) UpdateDrag2D(x, y float32, keepAspect bool) {
 			e.notify()
 			return
 		}
+	case h == Handle2DPivot:
+		curLocal := st.toStartLocal.TransformPoint(math2d.Vec2{X: x, Y: y})
+		if !isFiniteVec(curLocal) {
+			return
+		}
+		rawOX := float64(s.OriginX) + float64(curLocal.X-st.grab.X)
+		rawOY := float64(s.OriginY) + float64(curLocal.Y-st.grab.Y)
+		newOX := normZero(e.SnapAxis2D(rawOX, 0))
+		newOY := normZero(e.SnapAxis2D(rawOY, 1))
+		dox := newOX - float64(s.OriginX)
+		doy := newOY - float64(s.OriginY)
+		next.OriginX = float32(newOX)
+		next.OriginY = float32(newOY)
+		if !alt {
+			// Compensate local position by M * [dox, doy]^T where M = R(rot) * S(sx, sy) is the
+			// linear part of LocalTransform, keeping every world corner of the sprite stationary
+			// across arbitrary rotation, non-uniform/negative scale, and parent transform chains.
+			sxVal, syVal := float64(1), float64(1)
+			if s.ScaleX != nil {
+				sxVal = float64(*s.ScaleX)
+			}
+			if s.ScaleY != nil {
+				syVal = float64(*s.ScaleY)
+			}
+			next.X = float32(normZero(float64(s.X) + (cos*sxVal*dox - sin*syVal*doy)))
+			next.Y = float32(normZero(float64(s.Y) + (sin*sxVal*dox + cos*syVal*doy)))
+		}
 	}
-	if !isFiniteFloat32(next.X) || !isFiniteFloat32(next.Y) || !isFiniteFloat32(next.Rotation) {
+	if !isFiniteFloat32(next.X) || !isFiniteFloat32(next.Y) || !isFiniteFloat32(next.Rotation) ||
+		!isFiniteFloat32(next.OriginX) || !isFiniteFloat32(next.OriginY) {
 		e.clearSmartSnapLines2D()
 		return
 	}
@@ -1148,6 +1287,15 @@ func (e *Editor) UpdateDrag2D(x, y float32, keepAspect bool) {
 		case h == Handle2DBody || h == Handle2DMove || h == Handle2DMoveX || h == Handle2DMoveY:
 			nextOv.X = sceneformat.Float32(next.X)
 			nextOv.Y = sceneformat.Float32(next.Y)
+		case h == Handle2DPivot:
+			nextOv.OriginX = sceneformat.Float32(next.OriginX)
+			nextOv.OriginY = sceneformat.Float32(next.OriginY)
+			if next.X != st.start.X {
+				nextOv.X = sceneformat.Float32(next.X)
+			}
+			if next.Y != st.start.Y {
+				nextOv.Y = sceneformat.Float32(next.Y)
+			}
 		case h == Handle2DRotate:
 			nextOv.Rotation = sceneformat.Float32(next.Rotation)
 		case h.IsScale():
@@ -1661,6 +1809,8 @@ func (e *Editor) EndDrag2D() bool {
 			verb = "Rotate "
 		case st.handle.IsScale():
 			verb = "Scale "
+		case st.handle == Handle2DPivot:
+			verb = "Move Pivot "
 		}
 		nextVer := st.overridePrevVer
 		if hasAfter && nextVer < 2 {
@@ -1707,6 +1857,8 @@ func (e *Editor) EndDrag2D() bool {
 		verb = "Rotate "
 	case st.handle.IsScale():
 		verb = "Scale "
+	case st.handle == Handle2DPivot:
+		verb = "Move Pivot "
 	}
 	e.History.Execute(&transform2DCmd{ed: e, id: st.objectID, label: verb + st.objectID, before: st.start, after: after})
 	return true
@@ -1799,6 +1951,21 @@ func (e *Editor) drawGizmo2D(d *core.Drawing) {
 		return c
 	}
 	d.Save()
+	if e.pivotMode2D {
+		c := pick(Handle2DPivot, spec.Accent.Fg)
+		d.SetFillColor(ui.Alpha(spec.Bg, 0.55))
+		d.SetStrokeColor(c)
+		d.SetLineWidth(1.75)
+		d.BeginPath().Arc(g.origin.X, g.origin.Y, gizmoPivotRadius, 0, 2*math.Pi, false).Fill().Stroke()
+		d.BeginPath().
+			MoveTo(g.origin.X-gizmoPivotArm, g.origin.Y).LineTo(g.origin.X+gizmoPivotArm, g.origin.Y).
+			MoveTo(g.origin.X, g.origin.Y-gizmoPivotArm).LineTo(g.origin.X, g.origin.Y+gizmoPivotArm).
+			Stroke()
+		d.SetFillColor(c)
+		d.BeginPath().Arc(g.origin.X, g.origin.Y, 2, 0, 2*math.Pi, false).Fill()
+		d.Restore()
+		return
+	}
 	d.SetLineWidth(1.5)
 	d.SetStrokeColor(pick(Handle2DRotate, colRing))
 	d.BeginPath().Arc(g.origin.X, g.origin.Y, g.ring, 0, 2*math.Pi, false).Stroke()

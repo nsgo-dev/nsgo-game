@@ -1431,6 +1431,8 @@ strings:
   cmd.debugGame.label: 调试游戏
   cmd.delete.desc: 从场景中移除当前选中的对象
   cmd.delete.label: 删除选中对象
+  cmd.deleteBezierPoint.desc: 从当前选中对象的 2D 路径中移除所选贝塞尔锚点（至少保留 2 个点）
+  cmd.deleteBezierPoint.label: Path2D：删除选中锚点
   cmd.distributeHorizontal2d.desc: 在水平方向上等距分布三个或更多选中的 2D 对象
   cmd.distributeHorizontal2d.label: 水平均匀分布
   cmd.distributeVertical2d.desc: 在垂直方向上等距分布三个或更多选中的 2D 对象
@@ -1661,6 +1663,10 @@ strings:
   cmd.terrainEditor.label: 3D 地形编辑器
   cmd.toggleAllShapes.desc: 切换是否在 2D 视口中绘制所有可见对象的组件形状字段
   cmd.toggleAllShapes.label: 显示全部组件形状
+  cmd.togglePath2dClosed.desc: 切换当前选中对象的 2D 贝塞尔路径是否首尾闭合
+  cmd.togglePath2dClosed.label: Path2D：切换闭合回路
+  cmd.togglePivotMode2d.desc: 切换 2D 画布交互式枢轴编辑模式（默认保持精灵视觉位置不变，按住 Alt 可关闭位置补偿）
+  cmd.togglePivotMode2d.label: 编辑 2D 枢轴
   cmd.toggleShowGrid.desc: 切换 2D 视口中的吸附网格叠加层
   cmd.toggleShowGrid.label: 显示吸附网格
   cmd.toggleShowRulers.desc: 切换 2D 视口顶部与左侧的世界坐标标尺
@@ -3331,6 +3337,7 @@ strings:
   menu.cutTileRegion: 剪切瓦片区域
   menu.debugGame: 调试游戏
   menu.delete: 删除
+  menu.deleteBezierPoint: 删除 Path2D 锚点
   menu.duplicate: 复制
   menu.edit: 编辑
   menu.editorSettings: 编辑器设置…
@@ -3421,6 +3428,8 @@ strings:
   menu.terrain: 地形
   menu.terrainEditor: 3D 地形编辑器
   menu.toggleAllShapes: 显示全部组件形状
+  menu.togglePath2dClosed: 切换 Path2D 闭合回路
+  menu.togglePivotMode2d: 编辑 2D 枢轴
   menu.toggleShowGrid: 显示吸附网格
   menu.toggleShowRulers: 显示 2D 标尺
   menu.toggleSmartSnap: 智能吸附（2D）

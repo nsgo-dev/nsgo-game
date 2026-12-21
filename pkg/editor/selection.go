@@ -170,10 +170,14 @@ func (e *Editor) setSelectionQuiet(ids []string, primary string) {
 		if primary != "" {
 			e.SelectedID = primary
 			e.selectedIDs = []string{primary}
+			if e.selectedBezierKnot.objectID != primary {
+				e.selectedBezierKnot = selectedBezierKnot{}
+			}
 			return
 		}
 		e.SelectedID = ""
 		e.selectedIDs = nil
+		e.selectedBezierKnot = selectedBezierKnot{}
 		return
 	}
 	clean := make([]string, 0, len(ids))
@@ -185,6 +189,7 @@ func (e *Editor) setSelectionQuiet(ids []string, primary string) {
 	if len(clean) == 0 {
 		e.SelectedID = ""
 		e.selectedIDs = nil
+		e.selectedBezierKnot = selectedBezierKnot{}
 		return
 	}
 	if primary == "" || !slices.Contains(clean, primary) {
@@ -192,11 +197,15 @@ func (e *Editor) setSelectionQuiet(ids []string, primary string) {
 	}
 	e.SelectedID = primary
 	e.selectedIDs = clean
+	if len(clean) != 1 || e.selectedBezierKnot.objectID != primary {
+		e.selectedBezierKnot = selectedBezierKnot{}
+	}
 }
 
 func (e *Editor) clearSelectionFields() {
 	e.SelectedID = ""
 	e.selectedIDs = nil
+	e.selectedBezierKnot = selectedBezierKnot{}
 }
 
 func (e *Editor) pruneSelection() {
