@@ -27,7 +27,7 @@ type SectionedTrack struct {
 //
 // Playback always loops regardless of mu.Loop, without changing mu.Loop for subsequent Play calls. A loopStart <= 0 (or >= the track's duration) loops the full track from the start. If src is empty, PlayLooped stops the music over fade.
 //
-// As with Play, a src holding in-memory 16-bit PCM WAV data is processed through the music's group bus effect chain (SetGroupEffects) before playing.
+// As with Play, when real-time software output is enabled on the mixer, decodable sources (WAV or SoftwareOutputOptions.DecodeSource) route live through the group's stateful DSP chain without offline baking; otherwise a src holding in-memory 16-bit PCM WAV data is processed through the music's group bus effect chain (SetGroupEffects) before playing.
 func (mu *Music) PlayLooped(src audio.Source, loopStart, fade time.Duration) {
 	if sourceEmpty(src) {
 		mu.Stop(fade)
@@ -49,8 +49,6 @@ func (mu *Music) PlayWithIntro(track SectionedTrack, fade time.Duration) {
 //
 // Each source is processed through the music's group bus effect chain (SetGroupEffects) before playing, as Play does.
 func (mu *Music) PlaySections(intro, loop audio.Source, fade time.Duration) {
-	intro = mu.m.process(mu.Group, intro)
-	loop = mu.m.process(mu.Group, loop)
 	hasIntro := !sourceEmpty(intro)
 	hasLoop := !sourceEmpty(loop)
 	if !hasIntro && !hasLoop {
@@ -65,6 +63,8 @@ func (mu *Music) PlaySections(intro, loop audio.Source, fade time.Duration) {
 		mu.playSingle(intro, false, 0, fade)
 		return
 	}
+	intro = mu.m.process(mu.Group, intro)
+	loop = mu.m.process(mu.Group, loop)
 
 	var introTrack, loopTrack *track
 	mu.m.cx.Run(func() {

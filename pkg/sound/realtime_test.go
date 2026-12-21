@@ -692,3 +692,223 @@ func TestRealtimeMixerRenderZeroAllocsAndRaceSafety(t *testing.T) {
 		t.Fatalf("audio Render callback after engine mutations allocated %v times/run, want 0", allocsDrain)
 	}
 }
+
+func TestPlaySectionsSingleSectionAppliesBusDSPOnce(t *testing.T) {
+	const sr = 48000
+	rawPCM := makeSinePCM(440, 0.8, 2048, sr, 2)
+	rawWAV := mustEncodeWAV(t, rawPCM)
+
+	// 1. Hardware mixer path: PlaySections with only loop or only intro must bake Gain(0.5) ONCE (peak ~0.4, not 0.2).
+	var hwMixer *sound.Mixer
+	var hwMusic *sound.Music
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		hwMixer = sound.NewMixer(cx, "hw_sections_dsp")
+		hwMixer.SetGroupEffects("music", sound.Gain(0.5))
+		hwMusic = hwMixer.Music("music")
+		return core.View{}
+	}, nsgotest.Environment(playsAudio), func(a *nsgotest.App) {
+		bakedOnce, err := sound.ProcessWAV(rawWAV, sound.Gain(0.5))
+		if err != nil {
+			t.Errorf("ProcessWAV: %v", err)
+			return
+		}
+		a.AudioDurations = map[string]time.Duration{string(bakedOnce): time.Second}
+	})
+
+	hwMusic.PlaySections(audio.Source{}, audio.Source{Data: rawWAV}, 0)
+	app.Settle()
+	if len(app.Players) != 1 {
+		t.Fatalf("hardware single-loop PlaySections players = %d, want 1", len(app.Players))
+	}
+	gotSamples, _, _, err := sound.DecodeWAV(app.Players[0].Source.Data)
+	if err != nil {
+		t.Fatalf("DecodeWAV baked player source: %v", err)
+	}
+	if p := peak(gotSamples); math.Abs(p-0.4) > 0.02 {
+		t.Fatalf("hardware PlaySections single-loop peak = %v, want ~0.4 (single Gain(0.5), not double-baked 0.2)", p)
+	}
+
+	// 2. Realtime software mixer path: PlaySections with only loop or only intro must apply Gain(0.5) ONCE live (~0.4, not 0.2).
+	_, rtMixer, rtOut := startRealtimeMixer(t, sound.SoftwareOutputOptions{
+		SampleRate: sr,
+		Channels:   2,
+	})
+	rtMixer.SetGroupEffects("music", sound.Gain(0.5))
+	rtMusic := rtMixer.Music("music")
+	rtMusic.PlaySections(audio.Source{}, audio.Source{Data: rawWAV}, 0)
+	rendered := renderBlocks(rtOut, 4, 256, 2)
+	if p := peakFloat32(rendered); math.Abs(p-0.4) > 0.02 {
+		t.Fatalf("realtime PlaySections single-loop peak = %v, want ~0.4 (single live Gain(0.5), not double-processed 0.2)", p)
+	}
+	rtMusic.PlaySections(audio.Source{Data: rawWAV}, audio.Source{}, 0)
+	renderedIntro := renderBlocks(rtOut, 4, 256, 2)
+	if p := peakFloat32(renderedIntro); math.Abs(p-0.4) > 0.02 {
+		t.Fatalf("realtime PlaySections single-intro peak = %v, want ~0.4", p)
+	}
+}
+
+func TestRealtimeMixerBusAndConcurrencyDuckingReleaseOnNaturalEnd(t *testing.T) {
+	const sr = 48000
+	app, mixer, out := startRealtimeMixer(t, sound.SoftwareOutputOptions{
+		SampleRate: sr,
+		Channels:   2,
+	})
+
+	// 1. Bus ducking triggered by a short one-shot software Effect must release once the voice finishes naturally.
+	mixer.SetBusDucking(sound.BusDuckRule{
+		Bus:    "music",
+		By:     "dialogue",
+		Amount: 0.5,
+	})
+	musicFX := mixer.PCMEffect(makeSinePCM(220, 0.8, 2048, sr, 2), "music", 4)
+	dlgFX := mixer.PCMEffect(makeSinePCM(660, 0.5, 128, sr, 2), "dialogue", 4)
+
+	if !musicFX.Play(audio.Voice{Loop: true, Volume: 1}) {
+		t.Fatal("musicFX did not start")
+	}
+	if !dlgFX.Play(audio.Voice{Volume: 1}) {
+		t.Fatal("dlgFX did not start")
+	}
+	// While dialogue is active, music bus DuckGain is 0.5.
+	duckGainFor := func(bus string) float32 {
+		for _, b := range mixer.DebugSnapshot().Buses {
+			if b.Name == bus {
+				return b.DuckGain
+			}
+		}
+		return 1
+	}
+	if g := duckGainFor("music"); !near(g, 0.5) {
+		t.Fatalf("while dialogue active, music DuckGain = %v, want 0.5", g)
+	}
+
+	// Render 256 frames (> 128) so dialogue ends naturally on the audio thread, then advance one frame.
+	renderBlocks(out, 1, 256, 2)
+	app.Advance(16 * time.Millisecond)
+	if g := duckGainFor("music"); !near(g, 1.0) {
+		t.Fatalf("after dialogue ended naturally, music DuckGain = %v, want 1.0", g)
+	}
+
+	// 2. ConcurrencyGroup.Duck recovers older software voice when newer short voice finishes naturally.
+	mixer.SetConcurrencyGroup("shots", sound.ConcurrencyGroup{
+		Max:  4,
+		Duck: sound.DuckEnvelope{Amount: 0.5},
+	})
+	longShot := mixer.PCMEffect(makeSinePCM(330, 0.8, 4096, sr, 2), "shots", 4)
+	longShot.Concurrency = "shots"
+	shortShot := mixer.PCMEffect(makeSinePCM(880, 0.8, 128, sr, 2), "shots", 4)
+	shortShot.Concurrency = "shots"
+
+	musicFX.Stop()
+	renderBlocks(out, 1, 256, 2) // drain stop
+
+	if !longShot.Play(audio.Voice{Loop: true, Volume: 1}) {
+		t.Fatal("longShot did not start")
+	}
+	baseLongRMS := rmsFloat32(renderBlocks(out, 4, 256, 2))
+
+	if !shortShot.Play(audio.Voice{Volume: 1}) {
+		t.Fatal("shortShot did not start")
+	}
+	// Render 256 frames so shortShot finishes naturally on the audio thread, then advance app frame.
+	renderBlocks(out, 1, 256, 2)
+	app.Advance(16 * time.Millisecond)
+	recoveredRMS := rmsFloat32(renderBlocks(out, 4, 256, 2))
+	if !(recoveredRMS > baseLongRMS*0.9) {
+		t.Fatalf("concurrency-ducked software voice did not recover after newer voice ended naturally: base=%v recovered=%v", baseLongRMS, recoveredRMS)
+	}
+	longShot.Stop()
+
+	// 3. Bus ducking triggered by a non-looping software Music track releases when the track finishes naturally.
+	mixer.SetBusDucking(sound.BusDuckRule{
+		Bus:    "sfx",
+		By:     "stinger",
+		Amount: 0.6,
+	})
+	stinger := mixer.Music("stinger")
+	stinger.Loop = false
+	stingerWAV := mustEncodeWAV(t, makeSinePCM(520, 0.6, 128, sr, 2))
+	stinger.Play(audio.Source{Data: stingerWAV}, 0)
+	if g := duckGainFor("sfx"); !near(g, 0.4) {
+		t.Fatalf("while one-shot software Music plays, sfx DuckGain = %v, want 0.4", g)
+	}
+	renderBlocks(out, 1, 256, 2)
+	app.Advance(16 * time.Millisecond)
+	if g := duckGainFor("sfx"); !near(g, 1.0) {
+		t.Fatalf("after one-shot software Music ended naturally, sfx DuckGain = %v, want 1.0", g)
+	}
+}
+
+func TestRealtimeMixerSetMaxVoicesPoolCapReenableAndNaNSanitization(t *testing.T) {
+	const sr = 48000
+	var openCount int
+	var outputs []*fakePCMOutput
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.View{}
+	}, nsgotest.Environment(playsAudio))
+
+	var mixer *sound.Mixer
+	app.PostTest(func() {})
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+
+	mixer = sound.NewMixer(root, "pool_cap")
+	openFn := func(_ *core.Scope, cfg audio.OutputConfig) (sound.PCMOutput, error) {
+		openCount++
+		o := &fakePCMOutput{cfg: cfg}
+		outputs = append(outputs, o)
+		return o, nil
+	}
+	if err := mixer.EnableSoftwareOutput(sound.SoftwareOutputOptions{
+		SampleRate: sr,
+		Channels:   2,
+		OpenOutput: openFn,
+	}); err != nil {
+		t.Fatalf("EnableSoftwareOutput 1: %v", err)
+	}
+
+	// SetMaxVoices clamps above default 256-slot pool capacity and resets <= 0 to DefaultSoftwareMaxVoices (64).
+	mixer.SetMaxVoices(1000)
+	if got := mixer.MaxVoices(); got != 256 {
+		t.Fatalf("SetMaxVoices(1000) = %d, want clamped to 256 pool capacity", got)
+	}
+	mixer.SetMaxVoices(0)
+	if got := mixer.MaxVoices(); got != sound.DefaultSoftwareMaxVoices {
+		t.Fatalf("SetMaxVoices(0) in realtime mode = %d, want %d", got, sound.DefaultSoftwareMaxVoices)
+	}
+
+	// Repeated EnableSoftwareOutput/DisableSoftwareOutput closes old outputs cleanly.
+	mixer.DisableSoftwareOutput()
+	if !outputs[0].closed.Load() {
+		t.Fatal("first output was not closed on DisableSoftwareOutput")
+	}
+	if err := mixer.EnableSoftwareOutput(sound.SoftwareOutputOptions{
+		SampleRate: sr,
+		Channels:   2,
+		OpenOutput: openFn,
+	}); err != nil {
+		t.Fatalf("EnableSoftwareOutput 2: %v", err)
+	}
+	if openCount != 2 {
+		t.Fatalf("openCount = %d, want 2", openCount)
+	}
+
+	// Non-finite (NaN / ±Inf) samples in PCMEffect must be sanitized to 0 so LowPass + Reverb never produce NaN.
+	mixer.SetGroupEffects("sfx", sound.LowPass(1000, 0.707), sound.Reverb(0.7, 0.3, 0.5))
+	dirty := sound.PCM{
+		Samples:    []float64{math.NaN(), math.Inf(1), math.Inf(-1), 0.5, 0.5, 0.5, 0.5, 0.5},
+		SampleRate: sr,
+		Channels:   2,
+	}
+	fx := mixer.PCMEffect(dirty, "sfx", 4)
+	if !fx.Play(audio.Voice{Loop: true, Volume: 1}) {
+		t.Fatal("dirty PCM effect did not play")
+	}
+	rendered := renderBlocks(outputs[1], 4, 256, 2)
+	for i, s := range rendered {
+		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+			t.Fatalf("rendered sample[%d] = %v after NaN/Inf input sanitization", i, s)
+		}
+	}
+}
