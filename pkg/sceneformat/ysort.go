@@ -1072,11 +1072,11 @@ func drawSingleDrawable(dr layerDrawable, d *core.Drawing, sceneScope *core.Scop
 		drawSkeletonWithModulate(dr.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 	case dr.poly != nil:
 		if dr.poly.Polygon != nil && dr.poly.WorldVisible && visibilityMatches(dr.poly.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.poly, lightFilter) {
-			drawMesh2DObjectWithAlpha(d, dr.poly, alpha, dr.poly.Polygon.Draw)
+			drawMesh2DObject(d, dr.poly, &dr.poly.Polygon.Tint, dr.poly.Polygon.Draw, tintRGB, alpha, tinted)
 		}
 	case dr.line != nil:
 		if dr.line.Line != nil && dr.line.WorldVisible && visibilityMatches(dr.line.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.line, lightFilter) {
-			drawMesh2DObjectWithAlpha(d, dr.line, alpha, dr.line.Line.Draw)
+			drawMesh2DObject(d, dr.line, &dr.line.Line.Tint, dr.line.Line.Draw, tintRGB, alpha, tinted)
 		}
 	case dr.tiling != nil:
 		drawTilingSpriteWithModulate(dr.tiling, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)

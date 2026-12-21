@@ -449,7 +449,7 @@ In `*.scene.yaml` files, attach the built-in `line2d` and `polygon2d` components
       endCap: round
 ```
 
-`sceneformat.Build` resolves `texture` through `ImageResolver` (or as a URI), constructs `BuiltObject.Line` and `BuiltObject.Polygon`, interleaves them in exact layer Z order inside `BuiltScene.Draw` under the object's composed `World` transform and `WorldAlpha`, and reports texture paths as `image` dependencies in `sceneformat.Dependencies`.
+`sceneformat.Build` resolves `texture` through `ImageResolver` (or as a URI), constructs `BuiltObject.Line` and `BuiltObject.Polygon`, interleaves them in exact layer Z order inside `BuiltScene.Draw` under the object's composed `World` transform, `WorldAlpha` and `WorldModulate` and its layer's opacity and tint (through `Line.Tint` and `Polygon.Tint`, which tint without rebuilding the mesh), and reports texture paths as `image` dependencies in `sceneformat.Dependencies`. An explicit `#00000000` color or gradient stop stays transparent, and a list longer than a mesh draws (`sprite.MaxMeshPoints` entries, `sprite.MaxLineStops` stops) fails component validation and `Build` with a `*ComponentError` naming the field.
 
 ## Tiling sprites and nine-slice panels
 

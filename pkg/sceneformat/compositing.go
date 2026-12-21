@@ -2510,11 +2510,11 @@ func (s *BuiltScene) drawBuiltLayerSegmentedBackBuffer(
 				drawSkeletonWithModulate(dr.skel, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 			case dr.poly != nil:
 				if dr.poly.Polygon != nil && dr.poly.WorldVisible && visibilityMatches(dr.poly.VisibilityLayers, s.CullMask) && objectMatchesLightFilter(dr.poly, lightFilter) {
-					drawMesh2DObjectWithAlpha(dst, dr.poly, alpha, dr.poly.Polygon.Draw)
+					drawMesh2DObject(dst, dr.poly, &dr.poly.Polygon.Tint, dr.poly.Polygon.Draw, tintRGB, alpha, tinted)
 				}
 			case dr.line != nil:
 				if dr.line.Line != nil && dr.line.WorldVisible && visibilityMatches(dr.line.VisibilityLayers, s.CullMask) && objectMatchesLightFilter(dr.line, lightFilter) {
-					drawMesh2DObjectWithAlpha(dst, dr.line, alpha, dr.line.Line.Draw)
+					drawMesh2DObject(dst, dr.line, &dr.line.Line.Tint, dr.line.Line.Draw, tintRGB, alpha, tinted)
 				}
 			case dr.tiling != nil:
 				drawTilingSpriteWithModulate(dr.tiling, dst, s.CullMask, lightFilter, tintRGB, alpha, tinted, modActive)

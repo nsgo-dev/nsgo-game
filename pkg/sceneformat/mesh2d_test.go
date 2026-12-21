@@ -1,6 +1,8 @@
 package sceneformat_test
 
 import (
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"testing"
@@ -593,5 +595,269 @@ func TestMesh2DDocCloneDeepCopiesHolesAndDash(t *testing.T) {
 	origDash := doc.Layers[0].Objects[1].Components[sceneformat.Line2DComponentName].(map[string]any)["dash"].([]float64)
 	if origDash[0] != 12 {
 		t.Fatalf("Clone aliased line2d.dash: orig=%v", origDash)
+	}
+}
+
+func buildMeshScene(t *testing.T, src string) *sceneformat.BuiltScene {
+	t.Helper()
+	doc, err := sceneformat.ParseWith([]byte(src), sceneformat.ParseOptions{Components: sceneformat.Mesh2DComponentRegistry()})
+	if err != nil {
+		t.Fatalf("ParseWith: %v", err)
+	}
+	built, err := sceneformat.Build(doc, meshImageResolver{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	return built
+}
+
+func renderMeshScene(built *sceneformat.BuiltScene, w, h int) *image.RGBA {
+	d := core.NewDrawing(nil)
+	built.Draw(d)
+	return gametest.RenderOps(w, h, d)
+}
+
+func nearByte(got, want, tol uint8) bool {
+	if got > want {
+		return got-want <= tol
+	}
+	return want-got <= tol
+}
+
+func TestMesh2DHonorsLayerOpacityTintAndObjectModulate(t *testing.T) {
+	built := buildMeshScene(t, `version: 4
+name: Modulated
+virtualWidth: 100
+virtualHeight: 100
+layers:
+  - name: faded
+    opacity: 0.5
+    objects:
+      - id: fadedPoly
+        components:
+          polygon2d:
+            version: 1
+            points: [[0, 0], [20, 0], [20, 20], [0, 20]]
+      - id: fadedLine
+        components:
+          line2d:
+            version: 1
+            points: [[30, 10], [60, 10]]
+            width: 12
+  - name: tinted
+    tint: "#ff0000"
+    objects:
+      - id: tintedPoly
+        components:
+          polygon2d:
+            version: 1
+            points: [[0, 30], [20, 30], [20, 50], [0, 50]]
+      - id: tintedLine
+        components:
+          line2d:
+            version: 1
+            points: [[30, 40], [60, 40]]
+            width: 12
+  - name: plain
+    objects:
+      - id: modPoly
+        modulate: "#00ff0080"
+        components:
+          polygon2d:
+            version: 1
+            points: [[0, 70], [20, 70], [20, 90], [0, 90]]
+      - id: modLine
+        selfModulate: "#0000ff"
+        components:
+          line2d:
+            version: 1
+            points: [[30, 80], [60, 80]]
+            width: 12
+`)
+	img := renderMeshScene(built, 100, 100)
+	for _, tc := range []struct {
+		name       string
+		x, y       int
+		r, g, b, a uint8
+	}{
+		{"faded polygon2d", 10, 10, 255, 255, 255, 128},
+		{"faded line2d", 45, 10, 255, 255, 255, 128},
+		{"tinted polygon2d", 10, 40, 255, 0, 0, 255},
+		{"tinted line2d", 45, 40, 255, 0, 0, 255},
+		{"modulated polygon2d", 10, 80, 0, 255, 0, 128},
+		{"self-modulated line2d", 45, 80, 0, 0, 255, 255},
+	} {
+		got := img.RGBAAt(tc.x, tc.y)
+		// RGBAAt is premultiplied, so a half-transparent white reads about 128 on every channel.
+		r, g, b := tc.r, tc.g, tc.b
+		if tc.a < 255 {
+			r, g, b = uint8(uint16(r)*uint16(tc.a)/255), uint8(uint16(g)*uint16(tc.a)/255), uint8(uint16(b)*uint16(tc.a)/255)
+		}
+		if !nearByte(got.R, r, 3) || !nearByte(got.G, g, 3) || !nearByte(got.B, b, 3) || !nearByte(got.A, tc.a, 3) {
+			t.Errorf("%s at (%d, %d) = %v, want about {%d %d %d %d}", tc.name, tc.x, tc.y, got, r, g, b, tc.a)
+		}
+	}
+
+	// The layer and object modulate apply only while drawing; the meshes keep their own Tint.
+	for _, id := range []string{"fadedLine", "tintedLine", "modLine"} {
+		if tint := built.Object(id).Line.Tint; tint != 0 {
+			t.Errorf("%s Line.Tint = %#x after Draw, want 0", id, uint32(tint))
+		}
+	}
+	for _, id := range []string{"fadedPoly", "tintedPoly", "modPoly"} {
+		if tint := built.Object(id).Polygon.Tint; tint != 0 {
+			t.Errorf("%s Polygon.Tint = %#x after Draw, want 0", id, uint32(tint))
+		}
+	}
+}
+
+func TestMesh2DTransparentBlackStaysTransparent(t *testing.T) {
+	built := buildMeshScene(t, `version: 4
+name: Transparent
+virtualWidth: 100
+virtualHeight: 60
+layers:
+  - name: world
+    objects:
+      - id: clearLine
+        components:
+          line2d:
+            version: 1
+            points: [[0, 10], [100, 10]]
+            width: 12
+            color: "#00000000"
+      - id: fadeLine
+        components:
+          line2d:
+            version: 1
+            points: [[0, 30], [100, 30]]
+            width: 12
+            gradient: ["0:#ffffff", "1:#00000000"]
+      - id: clearPoly
+        components:
+          polygon2d:
+            version: 1
+            points: [[0, 40], [20, 40], [20, 60], [0, 60]]
+            color: "#00000000"
+      - id: clearVertexPoly
+        components:
+          polygon2d:
+            version: 1
+            points: [[40, 40], [60, 40], [60, 60], [40, 60]]
+            vertexColors: ["#00000000"]
+`)
+	img := renderMeshScene(built, 100, 60)
+	for _, p := range []struct {
+		name string
+		x, y int
+	}{
+		{"line2d color #00000000", 50, 10},
+		{"line2d gradient end #00000000", 99, 30},
+		{"polygon2d color #00000000", 10, 50},
+		{"polygon2d vertexColors #00000000", 50, 50},
+	} {
+		if got := img.RGBAAt(p.x, p.y); got.A > 8 {
+			t.Errorf("%s at (%d, %d) = %v, want transparent", p.name, p.x, p.y, got)
+		}
+	}
+	if got := img.RGBAAt(1, 30); got.A < 240 {
+		t.Errorf("gradient start at (1, 30) = %v, want opaque white", got)
+	}
+	if got := img.RGBAAt(50, 30); !nearByte(got.A, 128, 6) {
+		t.Errorf("gradient middle at (50, 30) = %v, want about half alpha", got)
+	}
+}
+
+func meshLineDoc(field string, value any) *sceneformat.SceneDoc {
+	line := map[string]any{
+		"version": 1,
+		"points":  [][2]float64{{0, 10}, {100, 10}},
+		"width":   10.0,
+	}
+	line[field] = value
+	return &sceneformat.SceneDoc{
+		Version:       1,
+		Name:          "Stops",
+		VirtualWidth:  100,
+		VirtualHeight: 20,
+		Layers: []sceneformat.LayerDoc{{
+			Name:    "world",
+			Objects: []sceneformat.ObjectDoc{{ID: "line", Components: map[string]any{sceneformat.Line2DComponentName: line}}},
+		}},
+	}
+}
+
+func gradientStops(n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("%g:#ff0000", float64(i)/float64(n-1))
+	}
+	return out
+}
+
+func TestMesh2DLongStopListsDrawOrFailWithFieldError(t *testing.T) {
+	built, err := sceneformat.Build(meshLineDoc("gradient", gradientStops(2000)), nil)
+	if err != nil {
+		t.Fatalf("Build with 2000 gradient stops: %v", err)
+	}
+	if got := renderMeshScene(built, 100, 20).RGBAAt(50, 10); got.R < 240 || got.A < 240 {
+		t.Fatalf("2000-stop gradient line at (50, 10) = %v, want opaque red", got)
+	}
+
+	curve := make([][2]float64, sprite.MaxLineStops+1)
+	for i := range curve {
+		curve[i] = [2]float64{float64(i) / float64(len(curve)-1), 1}
+	}
+	points := make([][2]float64, sprite.MaxMeshPoints+1)
+	for i := range points {
+		points[i] = [2]float64{float64(i), 0}
+	}
+	polyColors := make([]string, sprite.MaxMeshPoints+1)
+	for i := range polyColors {
+		polyColors[i] = "#ffffff"
+	}
+	polyDoc := func(field string, value any) *sceneformat.SceneDoc {
+		poly := map[string]any{"version": 1, "points": [][2]float64{{0, 0}, {10, 0}, {10, 10}}}
+		poly[field] = value
+		return &sceneformat.SceneDoc{
+			Version: 1,
+			Name:    "Poly",
+			Layers: []sceneformat.LayerDoc{{
+				Name:    "world",
+				Objects: []sceneformat.ObjectDoc{{ID: "poly", Components: map[string]any{sceneformat.Polygon2DComponentName: poly}}},
+			}},
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		doc       *sceneformat.SceneDoc
+		component string
+		field     string
+	}{
+		{"line gradient", meshLineDoc("gradient", gradientStops(sprite.MaxLineStops+1)), sceneformat.Line2DComponentName, "gradient"},
+		{"line widthCurve", meshLineDoc("widthCurve", curve), sceneformat.Line2DComponentName, "widthCurve"},
+		{"line points", meshLineDoc("points", points), sceneformat.Line2DComponentName, "points"},
+		{"polygon points", polyDoc("points", points), sceneformat.Polygon2DComponentName, "points"},
+		{"polygon uv", polyDoc("uv", points), sceneformat.Polygon2DComponentName, "uv"},
+		{"polygon vertexColors", polyDoc("vertexColors", polyColors), sceneformat.Polygon2DComponentName, "vertexColors"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, check := range []struct {
+				name string
+				run  func() error
+			}{
+				{"Build", func() error { _, err := sceneformat.Build(tc.doc, nil); return err }},
+				{"ValidateComponents", func() error { return sceneformat.ValidateComponents(tc.doc, sceneformat.Mesh2DComponentRegistry()) }},
+			} {
+				err := check.run()
+				var ce *sceneformat.ComponentError
+				if !errors.As(err, &ce) {
+					t.Fatalf("%s error = %v, want a *ComponentError", check.name, err)
+				}
+				if ce.Component != tc.component || ce.Field != tc.field {
+					t.Fatalf("%s ComponentError component %q field %q, want %q and %q (%v)", check.name, ce.Component, ce.Field, tc.component, tc.field, err)
+				}
+			}
+		})
 	}
 }

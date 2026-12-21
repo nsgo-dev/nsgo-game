@@ -28,10 +28,10 @@ type Polygon struct {
 	// and bridged cleanly before ear clipping.
 	Holes [][]math2d.Vec2
 	// Color fills the polygon (when Texture is empty) or tints Texture and VertexColors.
-	// Zero draws opaque white.
+	// Zero draws opaque white; use core.Transparent for transparent black.
 	Color core.Color
 	// VertexColors optionally sets a per-vertex color matching Points order.
-	// When shorter than Points, the last entry repeats for remaining vertices.
+	// When shorter than Points, the last entry repeats for remaining vertices. A zero entry draws opaque white; use core.Transparent for transparent black.
 	VertexColors []core.Color
 	// Texture is an optional image mapped onto the polygon.
 	Texture core.ImageSource
@@ -56,6 +56,8 @@ type Polygon struct {
 	Blend core.CompositeOp
 	// Mask, if set, clips or alpha-masks the polygon in drawing coordinates before drawing it.
 	Mask *Mask
+	// Tint multiplies each vertex color's channels, alpha included, when the polygon draws, without rebuilding the mesh, so it can change every frame; Vertices returns the colors untinted. The zero value, like opaque white, leaves the colors as they are, and any other tint with alpha 0 draws nothing.
+	Tint core.Color
 
 	cache polygonMeshCache
 }
@@ -81,10 +83,13 @@ type polygonMeshCache struct {
 	drawImg  core.ImageSource
 	vertices []core.CanvasVertex
 	bounds   core.Bounds
+
+	// tinted holds vertices with Tint applied for Draw.
+	tinted []core.CanvasVertex
 }
 
 // Draw draws the polygon into d using Drawing.DrawVertices.
-// A nil receiver, nil drawing, fewer than three points, empty mask, or non-finite inputs draw nothing.
+// A nil receiver, nil drawing, fewer than three points, empty mask, more than MaxMeshPoints Points, VertexColors or UV entries, or non-finite inputs draw nothing.
 func (p *Polygon) Draw(d *core.Drawing) {
 	if p == nil || d == nil {
 		return
@@ -93,13 +98,14 @@ func (p *Polygon) Draw(d *core.Drawing) {
 		return
 	}
 	p.ensureMesh()
-	if len(p.cache.vertices) < 3 {
+	verts := tintMeshVertices(&p.cache.tinted, p.cache.vertices, p.Tint)
+	if len(verts) < 3 {
 		return
 	}
 	masked := p.Mask != nil && p.Mask.state() == maskActive
 	blended := p.Blend != core.CompositeSourceOver
 	if !masked && !blended {
-		d.DrawVertices(p.cache.drawImg, p.cache.vertices)
+		d.DrawVertices(p.cache.drawImg, verts)
 		return
 	}
 	if masked && p.Mask.needsOffscreen() {
@@ -108,7 +114,7 @@ func (p *Polygon) Draw(d *core.Drawing) {
 			d.SetComposite(p.Blend)
 		}
 		p.Mask.drawOffscreen(d, func(md *core.Drawing) {
-			md.DrawVertices(p.cache.drawImg, p.cache.vertices)
+			md.DrawVertices(p.cache.drawImg, verts)
 		})
 		if blended {
 			d.Restore()
@@ -122,7 +128,7 @@ func (p *Polygon) Draw(d *core.Drawing) {
 	if blended {
 		d.SetComposite(p.Blend)
 	}
-	d.DrawVertices(p.cache.drawImg, p.cache.vertices)
+	d.DrawVertices(p.cache.drawImg, verts)
 	d.Restore()
 }
 

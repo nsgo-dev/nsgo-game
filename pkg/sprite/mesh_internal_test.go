@@ -369,3 +369,121 @@ func TestTiledLineAndPolygonAdversarialCoordinatesTerminate(t *testing.T) {
 		t.Fatal("expected over-cap WidthCurve to emit 0 vertices")
 	}
 }
+
+func TestMeshTintMultipliesVertexColorsWithoutRebuilding(t *testing.T) {
+	line := &Line{Points: []math2d.Vec2{{X: 0, Y: 0}, {X: 100, Y: 0}}, Width: 10, Color: core.Color(0x808080ff)}
+	poly := &Polygon{Points: []math2d.Vec2{{X: 0, Y: 0}, {X: 10, Y: 0}, {X: 10, Y: 10}}}
+	meshes := []struct {
+		name     string
+		draw     func(*core.Drawing)
+		vertices func() []core.CanvasVertex
+		setTint  func(core.Color)
+		rebuilds func() int
+		want     core.Color
+	}{
+		{"line", line.Draw, line.Vertices, func(c core.Color) { line.Tint = c }, func() int { return line.cache.rebuilds }, core.Color(0x80000080)},
+		{"polygon", poly.Draw, poly.Vertices, func(c core.Color) { poly.Tint = c }, func() int { return poly.cache.rebuilds }, core.Color(0xff000080)},
+	}
+	for _, m := range meshes {
+		t.Run(m.name, func(t *testing.T) {
+			m.draw(core.NewDrawing(nil))
+			before := m.rebuilds()
+
+			m.setTint(core.Color(0xff000080))
+			d := core.NewDrawing(nil)
+			m.draw(d)
+			if len(d.Vertices) == 0 {
+				t.Fatal("tinted mesh drew no vertices")
+			}
+			for i, v := range d.Vertices {
+				if v.Color != m.want {
+					t.Fatalf("tinted vertex %d color = %#x, want %#x", i, uint32(v.Color), uint32(m.want))
+				}
+			}
+			for i, v := range m.vertices() {
+				if v.Color == m.want {
+					t.Fatalf("Vertices()[%d] carries the tint, want the untinted mesh", i)
+				}
+			}
+			if got := m.rebuilds(); got != before {
+				t.Fatalf("rebuilds = %d after changing Tint, want %d", got, before)
+			}
+
+			m.setTint(core.Transparent)
+			d = core.NewDrawing(nil)
+			m.draw(d)
+			if len(d.Vertices) != 0 {
+				t.Fatalf("Tint with alpha 0 drew %d vertices, want none", len(d.Vertices))
+			}
+
+			for _, untinted := range []core.Color{0, core.RGB(0xffffff)} {
+				m.setTint(untinted)
+				d = core.NewDrawing(nil)
+				m.draw(d)
+				if len(d.Vertices) == 0 {
+					t.Fatalf("Tint %#x drew no vertices", uint32(untinted))
+				}
+				for i, v := range d.Vertices {
+					if v.Color != m.vertices()[0].Color {
+						t.Fatalf("Tint %#x drew vertex %d color %#x, want the untinted %#x", uint32(untinted), i, uint32(v.Color), uint32(m.vertices()[0].Color))
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMeshTransparentColorStaysTransparent(t *testing.T) {
+	pts := []math2d.Vec2{{X: 0, Y: 0}, {X: 100, Y: 0}}
+	line := &Line{Points: pts, Width: 10, Color: core.Transparent}
+	for i, v := range line.Vertices() {
+		if v.Color&0xff != 0 {
+			t.Fatalf("core.Transparent line vertex %d color = %#x, want alpha 0", i, uint32(v.Color))
+		}
+	}
+	fade := &Line{Points: pts, Width: 10, Gradient: []ColorStop{{T: 0, Color: core.RGB(0xffffff)}, {T: 1, Color: core.Transparent}}}
+	for i, v := range fade.Vertices() {
+		if v.Position.X == 100 && v.Color&0xff != 0 {
+			t.Fatalf("gradient end vertex %d color = %#x, want alpha 0", i, uint32(v.Color))
+		}
+	}
+	poly := &Polygon{Points: []math2d.Vec2{{X: 0, Y: 0}, {X: 10, Y: 0}, {X: 10, Y: 10}}, VertexColors: []core.Color{core.Transparent}}
+	for i, v := range poly.Vertices() {
+		if v.Color&0xff != 0 {
+			t.Fatalf("core.Transparent polygon vertex %d color = %#x, want alpha 0", i, uint32(v.Color))
+		}
+	}
+}
+
+func TestLineDrawsOneStopPerPointUpToMaxLineStops(t *testing.T) {
+	grad := make([]ColorStop, 2000)
+	for i := range grad {
+		grad[i] = ColorStop{T: float32(i) / float32(len(grad)-1), Color: core.RGB(0xff0000)}
+	}
+	line := &Line{Points: []math2d.Vec2{{X: 0, Y: 0}, {X: 100, Y: 0}}, Width: 10, Gradient: grad}
+	if len(line.Vertices()) == 0 {
+		t.Fatal("a 2000-stop gradient line drew nothing")
+	}
+	line.Gradient = make([]ColorStop, MaxLineStops+1)
+	if len(line.Vertices()) != 0 {
+		t.Fatal("a gradient over MaxLineStops drew vertices")
+	}
+}
+
+func TestMeshTintAppliesOnTheBlendPath(t *testing.T) {
+	tint := core.Color(0xff000080)
+	line := &Line{Points: []math2d.Vec2{{X: 0, Y: 0}, {X: 100, Y: 0}}, Width: 10, Blend: core.CompositeMultiply, Tint: tint}
+	poly := &Polygon{Points: []math2d.Vec2{{X: 0, Y: 0}, {X: 10, Y: 0}, {X: 10, Y: 10}}, Blend: core.CompositeMultiply, Tint: tint}
+	for name, draw := range map[string]func(*core.Drawing){"line": line.Draw, "polygon": poly.Draw} {
+		d := core.NewDrawing(nil)
+		draw(d)
+		if len(d.Vertices) == 0 {
+			t.Fatalf("%s with Blend drew no vertices", name)
+		}
+		for i, v := range d.Vertices {
+			if v.Color != tint {
+				t.Fatalf("%s with Blend drew vertex %d color %#x, want the tint %#x", name, i, uint32(v.Color), uint32(tint))
+			}
+		}
+	}
+}

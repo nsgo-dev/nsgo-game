@@ -191,6 +191,18 @@ func checkMesh2DCrossFields(objID, compName string, raw any) error {
 func validateMesh2DResolvedFields(objID, compName string, res map[string]any) error {
 	switch compName {
 	case Line2DComponentName:
+		ptsRaw, _ := res["points"].([][2]float64)
+		curveRaw, _ := res["widthCurve"].([][2]float64)
+		gradRaw, _ := res["gradient"].([]string)
+		if err := meshListLimitErr(objID, compName, "points", len(ptsRaw), sprite.MaxMeshPoints); err != nil {
+			return err
+		}
+		if err := meshListLimitErr(objID, compName, "widthCurve", len(curveRaw), sprite.MaxLineStops); err != nil {
+			return err
+		}
+		if err := meshListLimitErr(objID, compName, "gradient", len(gradRaw), sprite.MaxLineStops); err != nil {
+			return err
+		}
 		dashRaw, _ := res["dash"].([]float64)
 		if len(dashRaw) > maxLine2DDashEntries {
 			return &ComponentError{
@@ -232,6 +244,17 @@ func validateMesh2DResolvedFields(objID, compName string, res map[string]any) er
 		}
 	case Polygon2DComponentName:
 		ptsRaw, _ := res["points"].([][2]float64)
+		uvRaw, _ := res["uv"].([][2]float64)
+		vColsRaw, _ := res["vertexColors"].([]string)
+		if err := meshListLimitErr(objID, compName, "points", len(ptsRaw), sprite.MaxMeshPoints); err != nil {
+			return err
+		}
+		if err := meshListLimitErr(objID, compName, "uv", len(uvRaw), sprite.MaxMeshPoints); err != nil {
+			return err
+		}
+		if err := meshListLimitErr(objID, compName, "vertexColors", len(vColsRaw), sprite.MaxMeshPoints); err != nil {
+			return err
+		}
 		holesRaw, _ := res["holes"].([][][2]float64)
 		total := len(ptsRaw)
 		for i, ring := range holesRaw {
@@ -290,6 +313,23 @@ func parseLineCap(s string) sprite.LineCap {
 	}
 }
 
+// meshListLimitErr reports a line2d or polygon2d list field holding more than limit entries, which sprite.Line and sprite.Polygon would silently not draw, or nil.
+func meshListLimitErr(objID, compName, field string, n, limit int) error {
+	if n <= limit {
+		return nil
+	}
+	return &ComponentError{Object: objID, Component: compName, Field: field, Msg: fmt.Sprintf("has %d entries, more than the %d it can draw", n, limit)}
+}
+
+// parseMeshColor parses a line2d or polygon2d color, keeping an explicit transparent black such as "#00000000" transparent: sprite.Line and sprite.Polygon draw the zero color as opaque white, so it becomes core.Transparent.
+func parseMeshColor(s string) (core.Color, error) {
+	c, err := csscolor.Parse(s)
+	if err != nil {
+		return 0, err
+	}
+	return core.SetColor(c), nil
+}
+
 func parseGradientStops(objID string, raw []string) ([]sprite.ColorStop, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -304,7 +344,7 @@ func parseGradientStops(objID string, raw []string) ([]sprite.ColorStop, error) 
 		if err != nil || !isFinite64(tVal) || tVal < 0 || tVal > 1 {
 			return nil, fmt.Errorf("sceneformat: object %q component %q field \"gradient\"[%d] %q: stop t must be a finite number in [0, 1]", objID, Line2DComponentName, i, entry)
 		}
-		col, err := csscolor.Parse(strings.TrimSpace(colStr))
+		col, err := parseMeshColor(strings.TrimSpace(colStr))
 		if err != nil {
 			return nil, fmt.Errorf("sceneformat: object %q component %q field \"gradient\"[%d] %q: %w", objID, Line2DComponentName, i, entry, err)
 		}
@@ -381,7 +421,7 @@ func ExtractLine2D(o *ObjectDoc, resolver ImageResolver) (*sprite.Line, bool, er
 		return nil, false, err
 	}
 	colorStr := res["color"].(string)
-	col, err := csscolor.Parse(colorStr)
+	col, err := parseMeshColor(colorStr)
 	if err != nil {
 		return nil, false, fmt.Errorf("sceneformat: object %q component %q field \"color\" %q: %w", o.ID, Line2DComponentName, colorStr, err)
 	}
@@ -466,7 +506,7 @@ func ExtractPolygon2D(o *ObjectDoc, resolver ImageResolver) (*sprite.Polygon, bo
 		}
 	}
 	colorStr := res["color"].(string)
-	col, err := csscolor.Parse(colorStr)
+	col, err := parseMeshColor(colorStr)
 	if err != nil {
 		return nil, false, fmt.Errorf("sceneformat: object %q component %q field \"color\" %q: %w", o.ID, Polygon2DComponentName, colorStr, err)
 	}
@@ -475,7 +515,7 @@ func ExtractPolygon2D(o *ObjectDoc, resolver ImageResolver) (*sprite.Polygon, bo
 	if len(vColsRaw) > 0 {
 		vCols = make([]core.Color, len(vColsRaw))
 		for i, cs := range vColsRaw {
-			vc, err := csscolor.Parse(strings.TrimSpace(cs))
+			vc, err := parseMeshColor(strings.TrimSpace(cs))
 			if err != nil {
 				return nil, false, fmt.Errorf("sceneformat: object %q component %q field \"vertexColors\"[%d] %q: %w", o.ID, Polygon2DComponentName, i, cs, err)
 			}
@@ -571,24 +611,54 @@ func (bo *BuiltObject) syncMesh2DMaterial() {
 	}
 }
 
-func drawMesh2DObject(d *core.Drawing, bo *BuiltObject, drawFn func(*core.Drawing)) {
-	drawMesh2DObjectWithAlpha(d, bo, 1, drawFn)
+// meshModulate composes the alpha and vertex tint a line2d or polygon2d object draws with, as sprites compose theirs: the object's world alpha and modulate, its material opacity, the layer's alpha and, when tinted, its RGB tint, on top of the mesh's own Tint. An alpha of 0 draws nothing.
+func meshModulate(bo *BuiltObject, own, tintRGB core.Color, layerAlpha float32, tinted bool) (alpha float32, tint core.Color) {
+	if own != 0 && own&0xff == 0 {
+		return 0, own
+	}
+	alpha = bo.WorldAlpha * layerAlpha * float32(bo.WorldModulate&0xff) / 255
+	if bo.Material != nil {
+		alpha *= bo.Material.EffectiveOpacity()
+	}
+	if !(alpha > 0) {
+		return 0, own
+	}
+	tint = own
+	mul := func(rgb core.Color) {
+		if rgb == opaqueWhite {
+			return
+		}
+		if tint == 0 {
+			tint = rgb
+		} else {
+			tint = multiplyColor(tint, rgb)
+		}
+	}
+	mul(bo.WorldModulate | 0xff)
+	if tinted {
+		mul(tintRGB | 0xff)
+	}
+	if tint == opaqueWhite {
+		tint = 0
+	}
+	return alpha, tint
 }
 
-func drawMesh2DObjectWithAlpha(d *core.Drawing, bo *BuiltObject, outerAlpha float32, drawFn func(*core.Drawing)) {
+// drawMesh2DObject draws a line2d or polygon2d object's mesh with drawFn under its world transform, setting *meshTint, the mesh's Tint, for the draw to the composed tint from meshModulate and restoring it afterwards.
+func drawMesh2DObject(d *core.Drawing, bo *BuiltObject, meshTint *core.Color, drawFn func(*core.Drawing), tintRGB core.Color, layerAlpha float32, tinted bool) {
 	if d == nil || bo == nil || drawFn == nil {
 		return
 	}
-	effAlpha := bo.WorldAlpha * outerAlpha
-	if bo.Material != nil {
-		effAlpha *= bo.Material.EffectiveOpacity()
-	}
-	if effAlpha <= 0 {
+	own := *meshTint
+	alpha, tint := meshModulate(bo, own, tintRGB, layerAlpha, tinted)
+	if !(alpha > 0) {
 		return
 	}
+	*meshTint = tint
+	defer func() { *meshTint = own }()
 	m := bo.World
 	identity := m.A == 1 && m.B == 0 && m.C == 0 && m.D == 1 && m.Tx == 0 && m.Ty == 0
-	if identity && effAlpha >= 1 {
+	if identity && alpha >= 1 {
 		drawFn(d)
 		return
 	}
@@ -596,8 +666,8 @@ func drawMesh2DObjectWithAlpha(d *core.Drawing, bo *BuiltObject, outerAlpha floa
 	if !identity {
 		d.Transform(m.A, m.B, m.C, m.D, m.Tx, m.Ty)
 	}
-	if effAlpha < 1 {
-		d.SetAlpha(effAlpha)
+	if alpha < 1 {
+		d.SetAlpha(alpha)
 	}
 	drawFn(d)
 	d.Restore()
