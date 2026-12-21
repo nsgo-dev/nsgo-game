@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/internal/fuzztest"
 	"github.com/nsgo-dev/nsgo-game/pkg/anim3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
@@ -416,21 +419,32 @@ Frame Time: 0.1
 		t.Fatalf("broken file loaderr = %+v, ok=%v, want file mocap/broken.bvh line 5", le, ok)
 	}
 
-	// Nil fs.FS.
+	// Nil fs.FS and empty path.
 	if _, _, err := anim3d.LoadBVHFS(nil, "a.bvh"); !errors.Is(err, anim3d.ErrBVH) {
 		t.Fatalf("nil fs err = %v, want ErrBVH", err)
+	}
+	if _, _, err := anim3d.LoadBVHFS(fsys, ""); !errors.Is(err, anim3d.ErrBVH) {
+		t.Fatalf("empty path err = %v, want ErrBVH", err)
+	} else if _, ok := loaderr.As(err); !ok {
+		t.Fatalf("empty path err %T is not *loaderr.Error", err)
 	}
 }
 
 // buildHumanoidBVH constructs a centimeter-authored Mixamo/CMU-style humanoid
 // T-pose BVH with 9 keyframes (1 second at 8 fps) exercising hip travel, spine
-// twist, head nod, arm swing, and leg stride.
-func buildHumanoidBVH() string {
+// twist, head nod, arm swing, and leg stride. When zeroRootOffset is true,
+// ROOT Hips uses OFFSET 0 0 0 and MOTION stores absolute floor-space hip Y
+// (the standard CMU, Mixamo, and Blender BVH convention).
+func buildHumanoidBVH(zeroRootOffset bool) string {
 	var b strings.Builder
-	b.WriteString(`HIERARCHY
+	rootOffsetY := "100"
+	if zeroRootOffset {
+		rootOffsetY = "0"
+	}
+	fmt.Fprintf(&b, `HIERARCHY
 ROOT Hips
 {
-	OFFSET 0 100 0
+	OFFSET 0 %s 0
 	CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation
 	JOINT Spine
 	{
@@ -536,12 +550,15 @@ ROOT Hips
 MOTION
 Frames: 9
 Frame Time: 0.125
-`)
+`, rootOffsetY)
 	// 17 joints: Hips (6) + 16 child joints (3 each) = 54 channels.
 	for i := 0; i <= 8; i++ {
 		ph := float64(i) / 8.0 * 2.0 * math.Pi
 		hx := 2.0 * math.Sin(ph)
 		hy := -4.0 * math.Cos(2*ph)
+		if zeroRootOffset {
+			hy += 100.0
+		}
 		hz := 60.0 * float64(i) / 8.0
 		hipsYaw := 10.0 * math.Sin(ph)
 		spineYaw := -12.0 * math.Sin(ph)
@@ -596,75 +613,255 @@ Frame Time: 0.125
 func TestLoadBVHRetargetToHumanoidGLTF(t *testing.T) {
 	const k = 1.25
 
-	bvhRig, bvhClip, err := anim3d.LoadBVHWithOptions(strings.NewReader(buildHumanoidBVH()), anim3d.BVHOptions{
-		Scale:    0.01,
-		ClipName: "mocap_walk",
-	})
-	if err != nil {
-		t.Fatalf("LoadBVHWithOptions: %v", err)
-	}
-	if bvhRig.JointCount() != 17 {
-		t.Fatalf("bvhRig.JointCount = %d, want 17", bvhRig.JointCount())
-	}
-
-	bvhMap, bvhMissing := anim3d.GuessBoneMap(bvhRig.BoneNames())
-	if len(bvhMissing) != 0 {
-		t.Fatalf("GuessBoneMap(BVH) missing roles: %v", bvhMissing)
-	}
-
-	// Build a distinct humanoid glTF target document (A-pose, rolled bones, extra
-	// root/clavicles, renamed bones, 1.25x taller) and construct its Rig via NewRig.
-	gltfDoc := docFromModelSpace(t, mannequinBones(k))
-	dstRig, err := anim3d.NewRig(gltfDoc, 0)
-	if err != nil {
-		t.Fatalf("NewRig(gltfDoc): %v", err)
-	}
-	dstMap, dstMissing := anim3d.GuessBoneMap(dstRig.BoneNames())
-	if len(dstMissing) != 0 {
-		t.Fatalf("GuessBoneMap(glTF) missing roles: %v", dstMissing)
-	}
-
-	retargeted, rep, err := anim3d.RetargetWithReport(bvhClip, bvhRig, dstRig, &bvhMap, &dstMap, anim3d.RetargetOptions{})
-	if err != nil {
-		t.Fatalf("RetargetWithReport: %v", err)
-	}
-	if len(rep.Roles) != 17 || !rep.RootMotion || math.Abs(float64(rep.RootScale-k)) > 1e-4 {
-		t.Fatalf("report = %+v, want 17 roles, RootMotion=true, RootScale=%.2f", rep, k)
-	}
-	if retargeted.Name != "mocap_walk" || retargeted.Duration != time.Second || retargeted.JointCount != dstRig.JointCount() {
-		t.Fatalf("retargeted = name %q dur %v joints %d", retargeted.Name, retargeted.Duration, retargeted.JointCount)
-	}
-
-	// Verify end effectors match the scaled BVH positions at every keyframe and midpoint.
-	ends := []string{"LeftHand", "RightHand", "LeftFoot", "RightFoot", "Head", "LeftLowerArm", "RightLowerLeg"}
-	for i := 0; i <= 16; i++ {
-		at := time.Duration(i) * 62500 * time.Microsecond
-		sp := modelSpacePositions(bvhRig, bvhClip, at)
-		dp := modelSpacePositions(dstRig, retargeted, at)
-		for _, role := range ends {
-			sj, _ := bvhRig.BoneIndex(bvhMap.Bones[role])
-			dj, _ := dstRig.BoneIndex(dstMap.Bones[role])
-			want := sp[sj].Scale(k)
-			if d := dp[dj].Sub(want).Len(); d > 2e-3 {
-				t.Errorf("%v: %s at %v, want %v (off by %v)", at, role, dp[dj], want, d)
+	for _, tc := range []struct {
+		name           string
+		zeroRootOffset bool
+	}{
+		{"rest-relative non-zero root offset", false},
+		{"standard CMU Mixamo zero root offset with floor-space motion", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bvhRig, bvhClip, err := anim3d.LoadBVHWithOptions(strings.NewReader(buildHumanoidBVH(tc.zeroRootOffset)), anim3d.BVHOptions{
+				Scale:    0.01,
+				ClipName: "mocap_walk",
+			})
+			if err != nil {
+				t.Fatalf("LoadBVHWithOptions: %v", err)
 			}
-		}
+			if bvhRig.JointCount() != 17 {
+				t.Fatalf("bvhRig.JointCount = %d, want 17", bvhRig.JointCount())
+			}
+			if gotY := bvhRig.RestTransform(0).Pos.Y; math.Abs(float64(gotY-1.0)) > 1e-5 {
+				t.Fatalf("Hips rest Y = %v, want grounded 1.0", gotY)
+			}
+
+			bvhMap, bvhMissing := anim3d.GuessBoneMap(bvhRig.BoneNames())
+			if len(bvhMissing) != 0 {
+				t.Fatalf("GuessBoneMap(BVH) missing roles: %v", bvhMissing)
+			}
+
+			// Build a distinct humanoid glTF target document (A-pose, rolled bones, extra
+			// root/clavicles, renamed bones, 1.25x taller) and construct its Rig via NewRig.
+			gltfDoc := docFromModelSpace(t, mannequinBones(k))
+			dstRig, err := anim3d.NewRig(gltfDoc, 0)
+			if err != nil {
+				t.Fatalf("NewRig(gltfDoc): %v", err)
+			}
+			dstMap, dstMissing := anim3d.GuessBoneMap(dstRig.BoneNames())
+			if len(dstMissing) != 0 {
+				t.Fatalf("GuessBoneMap(glTF) missing roles: %v", dstMissing)
+			}
+
+			retargeted, rep, err := anim3d.RetargetWithReport(bvhClip, bvhRig, dstRig, &bvhMap, &dstMap, anim3d.RetargetOptions{})
+			if err != nil {
+				t.Fatalf("RetargetWithReport: %v", err)
+			}
+			if len(rep.Roles) != 17 || !rep.RootMotion || math.Abs(float64(rep.RootScale-k)) > 1e-4 {
+				t.Fatalf("report = %+v, want 17 roles, RootMotion=true, RootScale=%.2f", rep, k)
+			}
+			if retargeted.Name != "mocap_walk" || retargeted.Duration != time.Second || retargeted.JointCount != dstRig.JointCount() {
+				t.Fatalf("retargeted = name %q dur %v joints %d", retargeted.Name, retargeted.Duration, retargeted.JointCount)
+			}
+
+			// Verify hips and end effectors match the scaled BVH positions (grounded, no double height).
+			ends := []string{"Hips", "LeftHand", "RightHand", "LeftFoot", "RightFoot", "Head", "LeftLowerArm", "RightLowerLeg"}
+			for i := 0; i <= 16; i++ {
+				at := time.Duration(i) * 62500 * time.Microsecond
+				sp := modelSpacePositions(bvhRig, bvhClip, at)
+				dp := modelSpacePositions(dstRig, retargeted, at)
+				for _, role := range ends {
+					sj, _ := bvhRig.BoneIndex(bvhMap.Bones[role])
+					dj, _ := dstRig.BoneIndex(dstMap.Bones[role])
+					want := sp[sj].Scale(k)
+					if d := dp[dj].Sub(want).Len(); d > 2e-3 {
+						t.Errorf("%v: %s at %v, want %v (off by %v)", at, role, dp[dj], want, d)
+					}
+				}
+			}
+
+			// Verify the retargeted clip works cleanly inside anim3d.Library and StateMachine.
+			var lib anim3d.Library
+			if err := lib.Add(retargeted); err != nil {
+				t.Fatalf("Library.Add: %v", err)
+			}
+			gotClip, ok := lib.Clip("mocap_walk")
+			if !ok || gotClip != retargeted {
+				t.Fatalf("Library.Clip(%q) = (%v, %v)", "mocap_walk", gotClip, ok)
+			}
+			sm := anim3d.NewStateMachine("walk")
+			sm.AddState(anim3d.State{Name: "walk", Clip: gotClip})
+			pose := sm.Update(250 * time.Millisecond)
+			if len(pose.Joints) != dstRig.JointCount() {
+				t.Fatalf("StateMachine pose joints = %d, want %d", len(pose.Joints), dstRig.JointCount())
+			}
+		})
 	}
 
-	// Verify the retargeted clip works cleanly inside anim3d.Library and StateMachine.
-	var lib anim3d.Library
-	if err := lib.Add(retargeted); err != nil {
-		t.Fatalf("Library.Add: %v", err)
+	// Grounded root without a Yposition channel (XZ-only or rotation-only) keeps
+	// its grounded rest Y during sampling instead of dropping to 0.
+	const xzOnly = `HIERARCHY
+ROOT Hips
+{
+	OFFSET 0 0 0
+	CHANNELS 5 Xposition Zposition Zrotation Xrotation Yrotation
+	JOINT LeftLeg
+	{
+		OFFSET 0 -100 0
+		CHANNELS 3 Zrotation Xrotation Yrotation
 	}
-	gotClip, ok := lib.Clip("mocap_walk")
-	if !ok || gotClip != retargeted {
-		t.Fatalf("Library.Clip(%q) = (%v, %v)", "mocap_walk", gotClip, ok)
+}
+MOTION
+Frames: 2
+Frame Time: 0.1
+0 0 0 0 0 0 0 0
+50 25 0 0 0 0 0 0
+`
+	xzRig, xzClip, err := anim3d.LoadBVHWithOptions(strings.NewReader(xzOnly), anim3d.BVHOptions{Scale: 0.01})
+	if err != nil {
+		t.Fatalf("xz-only LoadBVH: %v", err)
 	}
-	sm := anim3d.NewStateMachine("walk")
-	sm.AddState(anim3d.State{Name: "walk", Clip: gotClip})
-	pose := sm.Update(250 * time.Millisecond)
-	if len(pose.Joints) != dstRig.JointCount() {
-		t.Fatalf("StateMachine pose joints = %d, want %d", len(pose.Joints), dstRig.JointCount())
+	if got := xzRig.RestTransform(0).Pos; got != v3(0, 1, 0) {
+		t.Fatalf("xz-only rest pos = %v, want (0, 1, 0)", got)
+	}
+	if got := xzClip.Sample(100 * time.Millisecond).Joints[0].Pos; got != v3(0.5, 1, 0.25) {
+		t.Fatalf("xz-only frame 1 pos = %v, want (0.5, 1, 0.25)", got)
+	}
+}
+
+func TestRigBoneNamesFiltersNonSkinUnnamedAndDuplicates(t *testing.T) {
+	// (a) Skinned glTF with a non-skin mesh node named "Head" at index 0 and an
+	// unnamed node alongside skin joints "Hips" and "Head_Bone".
+	doc := &gltf.Document{
+		Scene: -1,
+		Nodes: []gltf.Node{
+			{Name: "Head", Mesh: 0, Skin: 0, Parent: -1, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One(), Camera: -1, Light: -1},
+			{Name: "", Mesh: -1, Skin: -1, Parent: -1, Children: []int{2}, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One(), Camera: -1, Light: -1},
+			{Name: "Hips", Mesh: -1, Skin: -1, Parent: 1, Children: []int{3}, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One(), Camera: -1, Light: -1},
+			{Name: "Head_Bone", Mesh: -1, Skin: -1, Parent: 2, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One(), Camera: -1, Light: -1},
+		},
+		Skins: []gltf.Skin{{Joints: []int{2, 3}, Skeleton: -1}},
+	}
+	rig, err := anim3d.NewRig(doc, 0)
+	if err != nil {
+		t.Fatalf("NewRig: %v", err)
+	}
+	wantSkinNames := []string{"Hips", "Head_Bone"}
+	if got := rig.BoneNames(); !slices.Equal(got, wantSkinNames) {
+		t.Fatalf("skinned Rig.BoneNames() = %v, want %v", got, wantSkinNames)
+	}
+	if _, ok := rig.BoneIndex("Head"); ok {
+		t.Fatalf("non-skin mesh node Head must not be addressable in Rig")
+	}
+
+	// (b) Multi-root BVH with duplicate joint names ("Spine1" on both actors).
+	const multiRootDup = `HIERARCHY
+ROOT ActorA
+{
+	OFFSET 0 0 0
+	CHANNELS 3 Zrotation Xrotation Yrotation
+	JOINT Spine1
+	{
+		OFFSET 0 1 0
+		CHANNELS 3 Zrotation Xrotation Yrotation
+	}
+}
+ROOT ActorB
+{
+	OFFSET 2 0 0
+	CHANNELS 3 Zrotation Xrotation Yrotation
+	JOINT Spine1
+	{
+		OFFSET 0 1 0
+		CHANNELS 3 Zrotation Xrotation Yrotation
+	}
+}
+MOTION
+Frames: 1
+Frame Time: 0.04
+0 0 0 10 0 0 0 0 0 20 0 0
+`
+	bvhRig, bvhClip, err := anim3d.LoadBVH(strings.NewReader(multiRootDup))
+	if err != nil {
+		t.Fatalf("LoadBVH(multiRootDup): %v", err)
+	}
+	wantBVHNames := []string{"ActorA", "Spine1", "ActorB"}
+	if got := bvhRig.BoneNames(); !slices.Equal(got, wantBVHNames) {
+		t.Fatalf("multi-root Rig.BoneNames() = %v, want %v", got, wantBVHNames)
+	}
+	// Both Spine1 tracks are still driven independently by JointIndex 1 and 3.
+	if len(bvhClip.Tracks) != 4 {
+		t.Fatalf("len(Tracks) = %d, want 4", len(bvhClip.Tracks))
+	}
+	p := bvhClip.Sample(0)
+	if p.Joints[1].Rot == p.Joints[3].Rot {
+		t.Fatalf("duplicate-named joints 1 and 3 should have distinct rotations")
+	}
+}
+
+func TestLoadBVHDegreeReductionPartialPosAndEdgeSyntax(t *testing.T) {
+	// Tests: colon-namespaced joint names, partial position channel preserving
+	// non-zero unkeyed OFFSET axes, space before ':' in "Frame Time :",
+	// missing trailing newline on last frame row, and extreme degree reduction.
+	const bvh = "HIERARCHY\n" +
+		"ROOT mixamorig:Hips\n" +
+		"{\n" +
+		"\tOFFSET 10 20 30\n" +
+		"\tCHANNELS 2 Yposition Yrotation\n" +
+		"}\n" +
+		"MOTION\n" +
+		"Frames : 2\n" +
+		"Frame Time : 0.033\n" +
+		"5 3600000000000\n" +
+		"-2.5 3600000000090"
+
+	rig, clip, err := anim3d.LoadBVH(strings.NewReader(bvh))
+	if err != nil {
+		t.Fatalf("LoadBVH: %v", err)
+	}
+	if idx, ok := rig.BoneIndex("mixamorig:Hips"); !ok || idx != 0 {
+		t.Fatalf("mixamorig:Hips = (%d, %v)", idx, ok)
+	}
+	// Frame 0: Yposition=5 adds to OFFSET (10,20,30) -> (10,25,30); 3.6e12° == 0° (identity).
+	p0 := clip.Sample(0)
+	if d := p0.Joints[0].Pos.Sub(v3(10, 25, 30)).Len(); d > 1e-5 {
+		t.Errorf("frame 0 pos = %v, want (10, 25, 30)", p0.Joints[0].Pos)
+	}
+	if d := p0.Joints[0].Rot.RotateVec3(v3(1, 0, 0)).Sub(v3(1, 0, 0)).Len(); d > 1e-5 {
+		t.Errorf("frame 0 extreme 3.6e12° rot moved +X to %v, want (1, 0, 0)", p0.Joints[0].Rot.RotateVec3(v3(1, 0, 0)))
+	}
+	// Frame 1: Yposition=-2.5 -> (10, 17.5, 30); 3.6e12+90° == +90° around +Y (+X -> -Z).
+	p1 := clip.Sample(clip.Duration)
+	if d := p1.Joints[0].Pos.Sub(v3(10, 17.5, 30)).Len(); d > 1e-5 {
+		t.Errorf("frame 1 pos = %v, want (10, 17.5, 30)", p1.Joints[0].Pos)
+	}
+	if d := p1.Joints[0].Rot.RotateVec3(v3(1, 0, 0)).Sub(v3(0, 0, -1)).Len(); d > 1e-5 {
+		t.Errorf("frame 1 extreme 3.6e12+90° rot moved +X to %v, want (0, 0, -1)", p1.Joints[0].Rot.RotateVec3(v3(1, 0, 0)))
+	}
+}
+
+func TestLoadBVHLineNumbersOnTruncatedMotionAndMissingFrameTime(t *testing.T) {
+	// Missing Frame Time: reports the Frames: line (line 8).
+	const missingFT = "HIERARCHY\nROOT Hips\n{\n\tOFFSET 0 0 0\n\tCHANNELS 1 Xrotation\n}\nMOTION\nFrames: 2\n"
+	_, _, err := anim3d.LoadBVH(strings.NewReader(missingFT))
+	le, ok := loaderr.As(err)
+	if !ok || !errors.Is(err, anim3d.ErrBVH) || le.Line != 8 {
+		t.Fatalf("missing Frame Time err = %v (loaderr %+v), want Line 8", err, le)
+	}
+
+	// Truncated motion at frame 0 (0 frame lines): reports Frame Time: line (line 9), never 0.
+	const frame0EOF = "HIERARCHY\nROOT Hips\n{\n\tOFFSET 0 0 0\n\tCHANNELS 1 Xrotation\n}\nMOTION\nFrames: 2\nFrame Time: 0.04\n"
+	_, _, err = anim3d.LoadBVH(strings.NewReader(frame0EOF))
+	le, ok = loaderr.As(err)
+	if !ok || !errors.Is(err, anim3d.ErrBVH) || le.Line != 9 {
+		t.Fatalf("frame-0 EOF err = %v (loaderr %+v), want Line 9", err, le)
+	}
+
+	// Truncated motion after frame 0 (line 10): reports line 10.
+	const frame1EOF = frame0EOF + "15.0\n"
+	_, _, err = anim3d.LoadBVH(strings.NewReader(frame1EOF))
+	le, ok = loaderr.As(err)
+	if !ok || !errors.Is(err, anim3d.ErrBVH) || le.Line != 10 {
+		t.Fatalf("frame-1 EOF err = %v (loaderr %+v), want Line 10", err, le)
 	}
 }
 
@@ -708,6 +905,38 @@ func TestGuessBoneMapBVHAliases(t *testing.T) {
 	if err := m.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
+
+	// Side isolation: "Hip" never fills LeftUpperLeg, "LeftHip" never fills Hips,
+	// and LeftUpLeg / LeftThigh take priority over LeftHip.
+	if m, _ := anim3d.GuessBoneMap([]string{"Hip"}); m.Bones["Hips"] != "Hip" || m.Bones["LeftUpperLeg"] != "" {
+		t.Fatalf("Hip isolation = %v", m.Bones)
+	}
+	if m, _ := anim3d.GuessBoneMap([]string{"LeftHip"}); m.Bones["Hips"] != "" || m.Bones["LeftUpperLeg"] != "LeftHip" {
+		t.Fatalf("LeftHip isolation = %v", m.Bones)
+	}
+	if m, _ := anim3d.GuessBoneMap([]string{"Hips", "LeftHip", "LeftUpLeg"}); m.Bones["Hips"] != "Hips" || m.Bones["LeftUpperLeg"] != "LeftUpLeg" {
+		t.Fatalf("LeftUpLeg priority over LeftHip = %v", m.Bones)
+	}
+	if m, _ := anim3d.GuessBoneMap([]string{"Hips", "LeftHip", "LeftThigh"}); m.Bones["Hips"] != "Hips" || m.Bones["LeftUpperLeg"] != "LeftThigh" {
+		t.Fatalf("LeftThigh priority over LeftHip = %v", m.Bones)
+	}
+}
+
+type repeatByteReader struct {
+	b   byte
+	rem int
+}
+
+func (r *repeatByteReader) Read(p []byte) (int, error) {
+	if r.rem <= 0 {
+		return 0, io.EOF
+	}
+	n := min(len(p), r.rem)
+	for i := range n {
+		p[i] = r.b
+	}
+	r.rem -= n
+	return n, nil
 }
 
 func TestLoadBVHMalformedInputs(t *testing.T) {
@@ -721,6 +950,14 @@ func TestLoadBVHMalformedInputs(t *testing.T) {
 		deep.WriteString("}\n")
 	}
 	deep.WriteString("MOTION\nFrames: 0\nFrame Time: 0.033\n")
+
+	// Build a flat BVH exceeding maxBVHJoints (4096).
+	var tooManyJoints strings.Builder
+	tooManyJoints.WriteString("HIERARCHY\nROOT R0\n{\nOFFSET 0 0 0\nCHANNELS 0\n")
+	for i := 1; i <= 4100; i++ {
+		fmt.Fprintf(&tooManyJoints, "JOINT J%d\n{\nOFFSET 0 0 0\nCHANNELS 0\n}\n", i)
+	}
+	tooManyJoints.WriteString("}\nMOTION\nFrames: 0\nFrame Time: 0.033\n")
 
 	cases := []struct {
 		name  string
@@ -736,11 +973,13 @@ func TestLoadBVHMalformedInputs(t *testing.T) {
 		{"unclosed brace", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 0\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
 		{"extra closing brace", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 0\n}\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
 		{"deep nesting DoS", deep.String()},
+		{"too many joints DoS", tooManyJoints.String()},
 		{"missing offset", "HIERARCHY\nROOT Hips\n{\nCHANNELS 0\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
 		{"duplicate offset", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nOFFSET 0 1 0\nCHANNELS 0\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
 		{"short offset", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 1\nCHANNELS 0\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
 		{"nan offset", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 NaN 0\nCHANNELS 0\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
 		{"inf offset", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 Inf 0\nCHANNELS 0\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
+		{"float32 overflow offset", "HIERARCHY\nROOT Hips\n{\nOFFSET 1e40 0 0\nCHANNELS 0\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
 		{"missing channels", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
 		{"duplicate channels line", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 0\nCHANNELS 0\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
 		{"negative channel count", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS -1\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
@@ -750,6 +989,8 @@ func TestLoadBVHMalformedInputs(t *testing.T) {
 		{"duplicate channel", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 2 Xrotation Xrotation\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
 		{"end site missing offset", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 0\nEnd Site\n{\n}\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
 		{"end site with channels", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 0\nEnd Site\n{\nOFFSET 0 1 0\nCHANNELS 0\n}\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
+		{"nested joint inside end site", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 0\nEnd Site\n{\nOFFSET 0 1 0\nJOINT Bad\n{\nOFFSET 0 1 0\nCHANNELS 0\n}\n}\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
+		{"nested end site inside end site", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 0\nEnd Site\n{\nOFFSET 0 1 0\nEnd Site\n{\nOFFSET 0 1 0\n}\n}\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
 		{"offset after child", "HIERARCHY\nROOT Hips\n{\nCHANNELS 0\nEnd Site\n{\nOFFSET 0 1 0\n}\nOFFSET 0 0 0\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"},
 		{"negative frames", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 1 Xrotation\n}\nMOTION\nFrames: -5\nFrame Time: 0.03\n"},
 		{"huge frames DoS", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 1 Xrotation\n}\nMOTION\nFrames: 2000000\nFrame Time: 0.03\n"},
@@ -766,6 +1007,7 @@ func TestLoadBVHMalformedInputs(t *testing.T) {
 		{"inf sample", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 1 Xrotation\n}\nMOTION\nFrames: 1\nFrame Time: 0.03\n-Inf\n"},
 		{"non-numeric sample", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 1 Xrotation\n}\nMOTION\nFrames: 1\nFrame Time: 0.03\nabc\n"},
 		{"float32 overflow sample", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 1 Xposition\n}\nMOTION\nFrames: 1\nFrame Time: 0.03\n1e40\n"},
+		{"float32 overflow offset plus channel", "HIERARCHY\nROOT Hips\n{\nOFFSET 3e38 0 0\nCHANNELS 1 Xposition\n}\nMOTION\nFrames: 1\nFrame Time: 0.03\n3e38\n"},
 		{"allocation bomb huge frames no data", "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 3 Zrotation Xrotation Yrotation\n}\nMOTION\nFrames: 999999\nFrame Time: 0.01\n"},
 	}
 
@@ -784,6 +1026,20 @@ func TestLoadBVHMalformedInputs(t *testing.T) {
 		})
 	}
 
+	// Scaled OFFSET float32 overflow (1e30 * Scale 1e10).
+	const scaledOverflow = "HIERARCHY\nROOT Hips\n{\nOFFSET 1e30 0 0\nCHANNELS 0\n}\nMOTION\nFrames: 0\nFrame Time: 0.03\n"
+	if _, _, err := anim3d.LoadBVHWithOptions(strings.NewReader(scaledOverflow), anim3d.BVHOptions{Scale: 1e10}); !errors.Is(err, anim3d.ErrBVH) {
+		t.Fatalf("scaled offset overflow err = %v, want ErrBVH", err)
+	}
+
+	// Over-limit stream (>64 MiB) rejected cleanly without silent truncation.
+	oversize := &repeatByteReader{b: ' ', rem: (64 << 20) + 1}
+	if _, _, err := anim3d.LoadBVH(oversize); !errors.Is(err, anim3d.ErrBVH) {
+		t.Fatalf("oversize stream err = %v, want ErrBVH", err)
+	} else if !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversize stream err = %q, want size-limit error", err.Error())
+	}
+
 	// Nil reader and invalid Scale options.
 	if _, _, err := anim3d.LoadBVH(nil); !errors.Is(err, anim3d.ErrBVH) {
 		t.Fatalf("nil reader err = %v, want ErrBVH", err)
@@ -797,7 +1053,8 @@ func TestLoadBVHMalformedInputs(t *testing.T) {
 }
 
 func FuzzLoadBVH(f *testing.F) {
-	f.Add([]byte(buildHumanoidBVH()))
+	f.Add([]byte(buildHumanoidBVH(false)))
+	f.Add([]byte(buildHumanoidBVH(true)))
 	f.Add([]byte("HIERARCHY\nROOT Hips\n{\nOFFSET 0 1 0\nCHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation\nEnd Site\n{\nOFFSET 0 1 0\n}\n}\nMOTION\nFrames: 2\nFrame Time: 0.033\n0 0 0 0 0 0\n1 2 3 45 90 180\n"))
 	f.Add([]byte("HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 0\n}\nMOTION\nFrames: 0\nFrame Time: 0.01\n"))
 	f.Add([]byte("HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 3 Xrotation Yrotation Zrotation\n}\nMOTION\nFrames: 999999\nFrame Time: 0.01\n"))
