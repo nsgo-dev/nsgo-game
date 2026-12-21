@@ -61,7 +61,7 @@ func TestDeterminism30HzVs60HzWavesAndCurves(t *testing.T) {
 	if len(got30) == 0 {
 		t.Fatal("expected spawns over 10 seconds")
 	}
-	if !slices.Equal(got30, got60) {
+	if !slices.EqualFunc(got30, got60, sameSpawn) {
 		t.Fatalf("30 Hz (%d spawns) and 60 Hz (%d spawns) diverged:\n30Hz[0..5]=%+v\n60Hz[0..5]=%+v",
 			len(got30), len(got60), got30[:min(5, len(got30))], got60[:min(5, len(got60))])
 	}
@@ -371,7 +371,7 @@ func TestStateRoundTripCurvesAndCalledWaves(t *testing.T) {
 	for range 10 {
 		sa := a.Step(0.25, view, Vec2{})
 		sb := b.Step(0.25, view, Vec2{})
-		if !slices.Equal(sa, sb) {
+		if !slices.EqualFunc(sa, sb, sameSpawn) {
 			t.Fatalf("diverged after restore:\na=%+v\nb=%+v", sa, sb)
 		}
 	}

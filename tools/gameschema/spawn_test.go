@@ -31,6 +31,7 @@ func TestSpawnSchemaValidatesFixturesAndRejectsInvalid(t *testing.T) {
 		{"unknown key", "version: 1\nmaxLive: 10\nbonus: 5\n", "bonus"},
 		{"bad clear mode", "version: 1\nmaxLive: 10\nwaves:\n  - clear: invalid\n", "clear"},
 		{"bad spawnAt kind", "version: 1\nmaxLive: 10\nwaves:\n  - groups:\n      - enemy: bat\n        count: 1\n        spawnAt:\n          kind: triangle\n", "kind"},
+		{"bad spawnAt pick", "version: 1\nmaxLive: 10\nwaves:\n  - groups:\n      - enemy: bat\n        count: 1\n        spawnAt:\n          kind: point\n          names: [a, b]\n          pick: shuffle\n", "pick"},
 		{"zero count", "version: 1\nmaxLive: 10\nwaves:\n  - groups:\n      - enemy: bat\n        count: 0\n", "count"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

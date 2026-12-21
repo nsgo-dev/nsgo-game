@@ -75,12 +75,22 @@ type SpawnShape string
 const (
 	// ShapeRing places spawns on a circle around the target outside the view rectangle by Margin.
 	ShapeRing SpawnShape = "ring"
-	// ShapePoint places spawns at a named point from Document.Points or an inline Point, optionally shifted by Step per spawn in a group.
+	// ShapePoint places spawns at a named point from Document.Points (or one of several via Names) or an inline Point, optionally shifted by Step per spawn in a group.
 	ShapePoint SpawnShape = "point"
-	// ShapePath places spawns at the start (first point) of a named path from Document.Paths.
+	// ShapePath places spawns at the start (first point) of a named path from Document.Paths (or one of several via Names) and reports the path's waypoints in Spawn.Path.
 	ShapePath SpawnShape = "path"
 	// ShapeRectEdge places spawns along the edge of Rect (or the view rectangle passed to Step when Rect is omitted) expanded by Margin.
 	ShapeRectEdge SpawnShape = "rectEdge"
+)
+
+// SpawnPick selects how a SpawnAt with several Names chooses the location of each spawn.
+type SpawnPick string
+
+const (
+	// PickCycle (the default when Pick is empty) places the k-th spawn of a group or curve at Names[k % len(Names)], so the locations take turns.
+	PickCycle SpawnPick = "cycle"
+	// PickRandom places each spawn at a uniformly chosen entry of Names, drawn from the director's random stream so the same seed repeats the same choices.
+	PickRandom SpawnPick = "random"
 )
 
 // SpawnAt describes where a wave group or curve places spawned enemies.
@@ -89,9 +99,13 @@ type SpawnAt struct {
 	Kind SpawnShape `yaml:"kind" schema:"required,enum=ring|point|path|rectEdge"`
 	// Name references an entry in Document.Points (for kind "point") or Document.Paths (for kind "path").
 	Name string `yaml:"name,omitempty"`
-	// Point is an inline position for kind "point" when Name is omitted.
+	// Names references several entries in Document.Points (for kind "point") or Document.Paths (for kind "path") instead of Name, chosen per spawn by Pick; a name may repeat to weight a random pick.
+	Names []string `yaml:"names,omitempty" schema:"minItems=1"`
+	// Pick selects how Names chooses each spawn's location: "cycle" (default) or "random"; it applies only with Names.
+	Pick SpawnPick `yaml:"pick,omitempty" schema:"enum=cycle|random"`
+	// Point is an inline position for kind "point" when Name and Names are omitted.
 	Point *Vec2 `yaml:"point,omitempty"`
-	// Step optionally shifts the k-th spawn of a group by (k * Step.X, k * Step.Y) for kind "point".
+	// Step optionally shifts the k-th spawn of a group by (k * Step.X, k * Step.Y) for kind "point" with Name or Point (not Names).
 	Step *Vec2 `yaml:"step,omitempty"`
 	// Rect is an explicit rectangle for kind "rectEdge"; when omitted, the view rectangle passed to Step is used.
 	Rect *Rect `yaml:"rect,omitempty"`
@@ -109,7 +123,7 @@ type Document struct {
 	MaxLive int `yaml:"maxLive" schema:"required,minimum=1"`
 	// Points declares named 2D spawn points referenced by SpawnAt specs with kind "point".
 	Points map[string]Vec2 `yaml:"points,omitempty"`
-	// Paths declares named waypoint lists whose first point is used by SpawnAt specs with kind "path".
+	// Paths declares named waypoint lists referenced by SpawnAt specs with kind "path": spawns start at the first point and carry the whole list in Spawn.Path.
 	Paths map[string][]Vec2 `yaml:"paths,omitempty"`
 	// Waves are timed, sequential (allDead), or player-called enemy waves.
 	Waves []Wave `yaml:"waves,omitempty"`
@@ -196,8 +210,10 @@ type Spawn struct {
 	Wave int
 	// Curve is the index of the curve in Document.Curves as written, or -1 for spawns emitted by a Wave.
 	Curve int
-	// SpawnPoint is the SpawnAt.Name (named point or path) when one was used, or empty otherwise.
+	// SpawnPoint is the named point or path the spawn was placed at (SpawnAt.Name, or the entry Pick chose from SpawnAt.Names), or empty otherwise.
 	SpawnPoint string
+	// Path holds the waypoints of the path a kind "path" spawn starts on (Position is Path[0]), or nil for other placements. It shares storage with the director's copy of the document, so treat it as read-only.
+	Path []Vec2
 }
 
 // WaveReward is emitted once when a wave with a non-empty Reward clears.
@@ -405,18 +421,48 @@ func validateSpawnAt(d *Document, at *SpawnAt, path string) error {
 	if !nonNegative(at.Margin) {
 		return loaderr.Errorf(path+".margin", "set margin to a finite non-negative distance", "spawn: %s margin %v must be finite and non-negative", path, at.Margin)
 	}
+	switch at.Pick {
+	case "", PickCycle, PickRandom:
+	default:
+		return loaderr.Errorf(path+".pick", "set pick to cycle or random", "spawn: %s has unknown pick %q", path, at.Pick)
+	}
+	if at.Pick != "" && at.Names == nil {
+		return loaderr.Errorf(path+".pick", "remove pick or list the locations under names", "spawn: %s pick applies only with names", path)
+	}
+	if at.Names != nil {
+		if at.Kind == ShapeRing || at.Kind == ShapeRectEdge {
+			return loaderr.Errorf(path+".names", "use names only with kind point or path", "spawn: %s kind %q does not accept names", path, at.Kind)
+		}
+		if len(at.Names) == 0 {
+			return loaderr.Errorf(path+".names", "list at least one location under names, or remove names", "spawn: %s names must not be empty", path)
+		}
+		if at.Name != "" {
+			return loaderr.Errorf(path+".name", "set either name or names, not both", "spawn: %s sets both name and names", path)
+		}
+	}
 	switch at.Kind {
 	case ShapeRing:
 		if at.Name != "" || at.Point != nil || at.Step != nil || at.Rect != nil || at.Edge != "" {
 			return loaderr.Errorf(path, "only kind and margin apply to ring spawnAt", "spawn: %s kind ring does not accept name, point, step, rect, or edge", path)
 		}
 	case ShapePoint:
-		if (at.Name == "") == (at.Point == nil) {
-			return loaderr.Errorf(path, "set either name (referencing points) or an inline point, not both", "spawn: %s kind point requires either name or point", path)
-		}
-		if at.Name != "" {
-			if _, ok := d.Points[at.Name]; !ok {
-				return loaderr.Errorf(path+".name", "define the point under top-level points or fix the name", "spawn: %s references unknown point %q", path, at.Name)
+		if at.Names != nil {
+			if at.Point != nil || at.Step != nil {
+				return loaderr.Errorf(path, "remove point and step when names lists the spawn points", "spawn: %s kind point with names does not accept point or step", path)
+			}
+			for i, name := range at.Names {
+				if _, ok := d.Points[name]; !ok {
+					return loaderr.Errorf(fmt.Sprintf("%s.names[%d]", path, i), "define the point under top-level points or fix the name", "spawn: %s references unknown point %q", path, name)
+				}
+			}
+		} else {
+			if (at.Name == "") == (at.Point == nil) {
+				return loaderr.Errorf(path, "set either name (referencing points) or an inline point, not both", "spawn: %s kind point requires either name or point", path)
+			}
+			if at.Name != "" {
+				if _, ok := d.Points[at.Name]; !ok {
+					return loaderr.Errorf(path+".name", "define the point under top-level points or fix the name", "spawn: %s references unknown point %q", path, at.Name)
+				}
 			}
 		}
 		if at.Point != nil && (!finite(at.Point.X) || !finite(at.Point.Y)) {
@@ -429,14 +475,22 @@ func validateSpawnAt(d *Document, at *SpawnAt, path string) error {
 			return loaderr.Errorf(path, "remove rect, edge, and margin from point spawnAt", "spawn: %s kind point does not accept rect, edge, or margin", path)
 		}
 	case ShapePath:
-		if at.Name == "" {
-			return loaderr.Errorf(path+".name", "name a path declared under top-level paths", "spawn: %s kind path requires name", path)
-		}
-		if len(d.Paths[at.Name]) == 0 {
-			return loaderr.Errorf(path+".name", "define the path under top-level paths or fix the name", "spawn: %s references unknown path %q", path, at.Name)
+		if at.Names != nil {
+			for i, name := range at.Names {
+				if len(d.Paths[name]) == 0 {
+					return loaderr.Errorf(fmt.Sprintf("%s.names[%d]", path, i), "define the path under top-level paths or fix the name", "spawn: %s references unknown path %q", path, name)
+				}
+			}
+		} else {
+			if at.Name == "" {
+				return loaderr.Errorf(path+".name", "name a path declared under top-level paths", "spawn: %s kind path requires name or names", path)
+			}
+			if len(d.Paths[at.Name]) == 0 {
+				return loaderr.Errorf(path+".name", "define the path under top-level paths or fix the name", "spawn: %s references unknown path %q", path, at.Name)
+			}
 		}
 		if at.Point != nil || at.Step != nil || at.Rect != nil || at.Edge != "" || at.Margin != 0 {
-			return loaderr.Errorf(path, "only kind and name apply to path spawnAt", "spawn: %s kind path does not accept point, step, rect, edge, or margin", path)
+			return loaderr.Errorf(path, "only kind and name or names apply to path spawnAt", "spawn: %s kind path does not accept point, step, rect, edge, or margin", path)
 		}
 	case ShapeRectEdge:
 		if at.Name != "" || at.Point != nil || at.Step != nil {
@@ -649,6 +703,9 @@ func cloneSpawnAt(at *SpawnAt) *SpawnAt {
 	if at.Rect != nil {
 		r := *at.Rect
 		cp.Rect = &r
+	}
+	if at.Names != nil {
+		cp.Names = slices.Clone(at.Names)
 	}
 	return &cp
 }
@@ -921,13 +978,14 @@ func (d *Director) AppendStep(dst []Spawn, dt float64, view Rect, target Vec2) [
 			k := d.next[idx]
 			due := d.dueCount(g, wStart)
 			for k < due && emitted < waveLimit {
-				pos, pointName := d.resolvePosition(g.SpawnAt, g.RingRadius, k, view, target)
+				pos, pointName, waypoints := d.resolvePosition(g.SpawnAt, g.RingRadius, k, view, target)
 				dst = append(dst, Spawn{
 					Enemy:      g.Enemy,
 					Position:   pos,
 					Wave:       wi,
 					Curve:      -1,
 					SpawnPoint: pointName,
+					Path:       waypoints,
 				})
 				k++
 				emitted++
@@ -955,13 +1013,14 @@ func (d *Director) AppendStep(dst []Spawn, dt float64, view Rect, target Vec2) [
 			if !ok {
 				break
 			}
-			pos, pointName := d.resolvePosition(cs.curve.SpawnAt, cs.curve.RingRadius, d.curveEmitted[ci], view, target)
+			pos, pointName, waypoints := d.resolvePosition(cs.curve.SpawnAt, cs.curve.RingRadius, d.curveEmitted[ci], view, target)
 			dst = append(dst, Spawn{
 				Enemy:      enemy,
 				Position:   pos,
 				Wave:       -1,
 				Curve:      ci,
 				SpawnPoint: pointName,
+				Path:       waypoints,
 			})
 			d.curveEmitted[ci]++
 			emitted++

@@ -19,8 +19,15 @@ points:
     x: 40
     "y": -16
 paths:
+  lane:
+    - x: 16
+      "y": 96
+    - x: 160
+      "y": 96
   road:
     - x: 16
+      "y": 48
+    - x: 160
       "y": 48
 waves:
   - name: opening
@@ -46,7 +53,10 @@ waves:
         interval: 0.8
         spawnAt:
           kind: path
-          name: road
+          names:
+            - road
+            - lane
+          pick: random
 curves:
   - name: endless
     budgets:
@@ -74,7 +84,7 @@ curves:
 - `version`：必须为 `1`（`spawn.CurrentVersion`）。
 - `maxLive`：默认允许同时存活的最大敌人数，至少为 1。
 - `points`：可选的具名 2D 生成点映射（`x`、`y`），供 `spawnAt.kind: point` 引用。
-- `paths`：可选的具名路径点列表映射，`spawnAt.kind: path` 取其第一个点作为起点。
+- `paths`：可选的具名路径点列表映射，供 `spawnAt.kind: path` 引用；敌人从第一个点出发，完整路径点列表随 `Spawn.Path` 一并给出。
 - `waves`：可选的波次列表，支持定时、顺序全灭（`allDead`）或玩家呼叫（`called`）。
 - `curves`：可选的关键帧时间曲线列表，用于无尽和幸存者模式。
 
@@ -98,8 +108,10 @@ curves:
 
 - `kind: ring`：围绕 `target` 位于 `view` 之外 `margin` 距离的圆环（`RingPosition`）。
 - `kind: point`：引用顶层 `points` 中的具名点（`name`）或内联 `point: {x, y}`，可选 `step: {x, y}` 让同组第 `k` 个敌人偏移 `(k * step.x, k * step.y)`。
-- `kind: path`：引用顶层 `paths` 中具名路径（`name`）的起点。
+- `kind: path`：引用顶层 `paths` 中具名路径（`name`）的起点；该事件的 `Path` 包含这条路径的全部路径点。
 - `kind: rectEdge`：在 `rect`（省略时使用传入 `Step` 的 `view`）向外扩展 `margin` 后的矩形边上生成，可选 `edge: top | bottom | left | right | any`（`RectEdgePosition`）。
+
+要让同一分组或曲线从多个入口生成，`kind: point` 与 `kind: path` 可以用 `names: [a, b, c]` 代替 `name`。`pick: cycle`（默认）把第 `k` 个敌人放在 `names[k % len(names)]`；`pick: random` 从导演的带种子随机流中抽取每个位置，相同种子会重复相同的选择。重复写同一个名字可以提高它的权重。`names` 不能与 `name`、内联 `point` 或 `step` 同时使用。
 
 ### 无尽曲线（`curves`）
 
@@ -117,7 +129,7 @@ curves:
 
 ## 运行导演
 
-`Director.Step(dt, view, target)` 推进 `dt` 秒并返回到期的 `Spawn` 事件（包含 `Enemy`、`Position`、`Wave`（曲线事件为 `-1`）、`Curve`（波次事件为 `-1`）与 `SpawnPoint`）。每帧步进的游戏应复用切片调用 `Director.AppendStep(dst, dt, view, target)` 以实现零分配固定步进。
+`Director.Step(dt, view, target)` 推进 `dt` 秒并返回到期的 `Spawn` 事件（包含 `Enemy`、`Position`、`Wave`（曲线事件为 `-1`）、`Curve`（波次事件为 `-1`）、`SpawnPoint`（所用的具名点或路径）与 `Path`（路径生成的路径点，与导演共享，只读））。每帧步进的游戏应复用切片调用 `Director.AppendStep(dst, dt, view, target)` 以实现零分配固定步进。
 
 - **存活计数与上限**：每次输出事件都会递增 `Director.Live()`（以及对应波次的 `WaveLive` 与受预算约束种类的 `LiveKind`）。敌人死亡后调用 `SetLive(n)`、`SetWaveLive(wave, n)` 和 `SetLiveKind(enemy, n)` 报告数量（`SetLive(0)` 会同时清零按波次与按种类计数并结算已清空波次）。
 - **运行时覆盖**：`SetMaxLive(n)` 在运行时覆盖文档和曲线的存活上限（`0` 恢复计划表上限；`CurveMaxLive(i)` 查询第 `i` 条曲线当前生效的上限）。`SetMaxPerStep(n)` 限制单步最大生成量，让上限释放后的补位分散到多帧。`SkipDue()` 丢弃波次和曲线中当前已到期的全部积压并返回丢弃数量。`MaxLive` 覆盖值与 `MaxPerStep` 属于运行期配置，不包含在 `Director.State` 中。

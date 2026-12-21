@@ -229,7 +229,7 @@ func TestStateRoundTripContinuesTheSameSpawns(t *testing.T) {
 			t.Fatalf("restored director emitted %d spawns, the original %d", len(y), len(x))
 		}
 		for i := range x {
-			if x[i] != y[i] {
+			if !sameSpawn(x[i], y[i]) {
 				t.Fatalf("restored spawn %d = %+v, want %+v", i, y[i], x[i])
 			}
 		}
