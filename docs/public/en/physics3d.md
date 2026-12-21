@@ -247,7 +247,7 @@ Any trigger body (`Body.IsTrigger = true`) can configure `Body.Area` (`AreaSetti
 - **Damping overrides**: `LinearDampingMode` / `LinearDamping` and `AngularDampingMode` / `AngularDamping` override body damping using the same priority and combine/replace/add rules.
 - **Buoyancy and fluid drag**: set `FluidDensity` (kg/m³) to apply Archimedes buoyancy from the submerged fraction of each body's bounds so a body with density `Mass / Volume` settles at submerged fraction `(Mass / Volume) / FluidDensity`, alongside `FluidLinearDrag`, `FluidAngularDrag`, and optional `FluidVelocity` current.
 - **Area shapes**: an area can be any shape. A point is inside a convex hull or a cylinder area by its exact shape, not its bounds, and a hull's or cylinder's buoyant volume is its own (`ConvexHull.Volume`, or πr²h).
-- **Queries & characters**: call `world.GravityAt(point)` or `world.AreaEffectAtShape(shape, layer, mask)` to inspect the resolved field. `CharacterController.Move` automatically applies overlapping area gravity (scaled by `CharacterController.GravityScale`), fluid drag, and linear damping, and `CharacterController.EffectiveGravity(world)` reports the active gravity vector.
+- **Queries & characters**: call `world.GravityAt(point)` or `world.AreaEffectAtShape(shape, layer, mask)` to inspect the resolved field. `CharacterController.Move` automatically applies overlapping area gravity and Archimedes buoyancy (from `CharacterController.Mass`, scaled by `CharacterController.GravityScale`), fluid drag, and linear damping, reporting `SubmergedFraction`, `InFluid`, and `FluidVelocity` on both the controller and `MoveResult`; `CharacterController.EffectiveGravity(world)` reports the active gravity vector.
 
 ```go
 water := physics3d.NewStaticBody(
@@ -278,11 +278,13 @@ world.AddBody(water)
 
 `CharacterController` moves a kinematic capsule (`Pos` at the feet, `Radius`, `Height`) through a `World` via `Move(world, wishMove, dt)`:
 
-- Walks across flat ground and glides smoothly up and down slopes up to `MaxSlopeAngle` (default 45°), staying grounded on descents.
+- Walks across flat ground and glides smoothly up and down slopes up to `MaxSlopeAngle` (default 45°), with configurable `UpDirection` (default `(0, 1, 0)`, supporting spherical `PointGravity` worlds), independent `FloorSnapLength` (default `0.35`, decoupled from `StepHeight`), `FloorStopOnSlope`, `FloorConstantSpeed`, and `SlideOnCeiling`.
 - Prevents climbing slopes steeper than `MaxSlopeAngle` and slides down them under gravity.
 - Automatically steps up stairs up to `StepHeight` after verifying headroom clearance, forward progress, and a walkable landing tread.
-- Stops cleanly and slides tangentially along vertical walls without penetration.
-- Pushes dynamic bodies it walks into with `PushForce` newtons; with the default 0 they block it like walls.
+- Checks overhead and wall clearance before resizing (such as standing up from a crouch) with `CanResize(world, radius, height)` and `TryResize(world, radius, height)`.
+- Stops cleanly and slides tangentially along vertical walls without penetration, reporting encountered contacts in `MoveResult.SlideCollisions` (`SlideCollision`).
+- Applies mass- and approach-velocity-aware contact-point impulses (`ApplyImpulseAtPoint`) to dynamic bodies walked into up to `PushForce` / `MaxPushForce` newtons (when both are 0 they block like static walls), and applies downward weight from `Mass` onto dynamic `GroundBody` floors (such as seesaws and buoyant rafts).
+- Tracks fluid immersion (`SubmergedFraction`, `InFluid`, `FluidVelocity`) and applies Archimedes buoyancy from `Mass` inside overlapping fluid `AreaSettings` triggers.
 - Tracks the supporting body (`GroundBody`), its velocity at the contact point (`GroundVelocity`), and its per-step yaw rotation (`GroundYawDelta`) in both `CharacterController` and `MoveResult`.
 - Carries the character by the exact linear and angular motion of kinematic or dynamic ground bodies each step — rotating the capsule around the platform pivot without drift and adding `GroundYawDelta` to `Yaw` when `ApplyPlatformYaw` is enabled (the default in `NewCharacterController`).
 - Configures velocity inheritance on jump or walk-off via `PlatformOnLeave`: `PlatformLeaveAddVelocity` (default, inherits full ground velocity), `PlatformLeaveAddUpwardVelocity` (inherits horizontal and upward velocity while ignoring downward motion), or `PlatformLeaveDoNothing` (drops platform velocity).

@@ -483,15 +483,40 @@ func TestBroadphaseQueriesBitIdenticalToBruteForce(t *testing.T) {
 		}
 		rBP := ccBP.Move(wBP, wish, dt)
 		rBF := ccBF.Move(wBF, wish, dt)
-		if bodyIDOrZero(rBP.GroundBody) != bodyIDOrZero(rBF.GroundBody) {
-			t.Fatalf("char move %d GroundBody ID mismatch: BP=%d BF=%d", i, bodyIDOrZero(rBP.GroundBody), bodyIDOrZero(rBF.GroundBody))
-		}
-		rBP.GroundBody = nil
-		rBF.GroundBody = nil
-		if rBP != rBF {
+		if !equalMoveResult(rBP, rBF) {
 			t.Fatalf("char move %d mismatch:\nBP=%+v\nBF=%+v", i, rBP, rBF)
 		}
 	}
+}
+
+func equalMoveResult(a, b MoveResult) bool {
+	if a.Pos != b.Pos ||
+		a.Grounded != b.Grounded ||
+		a.GroundNormal != b.GroundNormal ||
+		bodyIDOrZero(a.GroundBody) != bodyIDOrZero(b.GroundBody) ||
+		a.GroundVelocity != b.GroundVelocity ||
+		a.GroundYawDelta != b.GroundYawDelta ||
+		a.OnWall != b.OnWall ||
+		a.OnCeiling != b.OnCeiling ||
+		a.SteppedUp != b.SteppedUp ||
+		a.Crushed != b.Crushed ||
+		a.SubmergedFraction != b.SubmergedFraction ||
+		a.InFluid != b.InFluid ||
+		a.FluidVelocity != b.FluidVelocity ||
+		len(a.SlideCollisions) != len(b.SlideCollisions) {
+		return false
+	}
+	for i := range a.SlideCollisions {
+		ca, cb := a.SlideCollisions[i], b.SlideCollisions[i]
+		if bodyIDOrZero(ca.Body) != bodyIDOrZero(cb.Body) ||
+			ca.Point != cb.Point ||
+			ca.Normal != cb.Normal ||
+			ca.Depth != cb.Depth ||
+			ca.Remainder != cb.Remainder {
+			return false
+		}
+	}
+	return true
 }
 
 func TestBroadphaseSaveRestoreBitIdentical(t *testing.T) {

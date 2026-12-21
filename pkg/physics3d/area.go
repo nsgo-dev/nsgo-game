@@ -546,13 +546,23 @@ func (w *World) evaluateBodyAreas(b *Body, entries []activeAreaEntry) AreaEffect
 	)
 }
 
-func (w *World) evaluateShapeAreasForCharacter(shape Shape, ignoreBodyID int, mask LayerMask) AreaEffect {
+func (w *World) evaluateShapeAreasForCharacter(shape Shape, ignoreBodyID int, mask LayerMask, invMass float64) AreaEffect {
 	if w == nil {
 		return AreaEffect{}
 	}
 	entries := w.collectActiveAreaTriggers()
+	return w.evaluateShapeAreasForCharacterWithEntries(entries, shape, ignoreBodyID, mask, invMass)
+}
+
+func (w *World) evaluateShapeAreasForCharacterWithEntries(entries []activeAreaEntry, shape Shape, ignoreBodyID int, mask LayerMask, invMass float64) AreaEffect {
+	if w == nil {
+		return AreaEffect{}
+	}
 	if len(entries) == 0 {
 		return AreaEffect{Gravity: w.Gravity}
+	}
+	if math.IsNaN(invMass) || math.IsInf(invMass, 0) || invMass < 0 {
+		invMass = 0
 	}
 	wb := shape.Bounds()
 	var matching []activeAreaEntry
@@ -570,7 +580,7 @@ func (w *World) evaluateShapeAreasForCharacter(shape Shape, ignoreBodyID int, ma
 			matching = append(matching, e)
 		}
 	}
-	return resolveMatchedAreas3D(matching, w.Gravity, 0, 0, wb.Center, wb, true, shapeVolume3D(shape), 0)
+	return resolveMatchedAreas3D(matching, w.Gravity, 0, 0, wb.Center, wb, true, shapeVolume3D(shape), invMass)
 }
 
 func resolveScalarOverride3D(areas []activeAreaEntry, base float64, getMode func(*Body) AreaOverrideMode, getVal func(*Body) float64) (val float64, overridden bool) {
@@ -706,6 +716,8 @@ doneGravity:
 	totalAngDrag := 0.0
 	velWeightSum := 0.0
 	fluidVelXSum, fluidVelYSum, fluidVelZSum := 0.0, 0.0, 0.0
+	subVelWeightSum := 0.0
+	subVelXSum, subVelYSum, subVelZSum := 0.0, 0.0, 0.0
 
 	for _, e := range areas {
 		if remFrac <= 0 {
@@ -728,6 +740,10 @@ doneGravity:
 		used := min(frac, remFrac)
 		remFrac -= used
 		totalSubFrac += used
+		subVelWeightSum += used
+		subVelXSum += float64(sanitize32f64(a.FluidVelocity.X) * used)
+		subVelYSum += float64(sanitize32f64(a.FluidVelocity.Y) * used)
+		subVelZSum += float64(sanitize32f64(a.FluidVelocity.Z) * used)
 		if fd > 0 && bodyVol > 0 {
 			buoyancyMass += float64(fd * float64(used*bodyVol))
 		}
@@ -745,17 +761,23 @@ doneGravity:
 	}
 
 	var buoyX, buoyY, buoyZ float64
-	if buoyancyMass > 0 && invMass > 0 {
+	if buoyancyMass > 0 && invMass > 0 && !math.IsNaN(invMass) && !math.IsInf(invMass, 0) {
 		buoyScale := buoyancyMass * invMass
-		buoyX = -gxAcc * buoyScale
-		buoyY = -gyAcc * buoyScale
-		buoyZ = -gzAcc * buoyScale
+		if !math.IsNaN(buoyScale) && !math.IsInf(buoyScale, 0) {
+			buoyX = -gxAcc * buoyScale
+			buoyY = -gyAcc * buoyScale
+			buoyZ = -gzAcc * buoyScale
+		}
 	}
 	var fvx, fvy, fvz float64
 	if velWeightSum > 0 {
 		fvx = fluidVelXSum / velWeightSum
 		fvy = fluidVelYSum / velWeightSum
 		fvz = fluidVelZSum / velWeightSum
+	} else if subVelWeightSum > 0 {
+		fvx = subVelXSum / subVelWeightSum
+		fvy = subVelYSum / subVelWeightSum
+		fvz = subVelZSum / subVelWeightSum
 	}
 
 	return AreaEffect{
