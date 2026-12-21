@@ -1074,6 +1074,7 @@ func (p *Player) loadSoundEntry(soundPath string) *loadedSound {
 		VolumeMin:   float64(res.Volume[0]),
 		VolumeMax:   float64(res.Volume[1]),
 		AllowRepeat: res.Mode == "random",
+		Caption:     res.Caption.SoundCaption(),
 	}
 	if hasWeight {
 		opts.Weights = weights
@@ -1166,6 +1167,8 @@ func (p *Player) playSoundEntry(entry *loadedSound, key resource.SoundKey) {
 			ef.Close()
 			return
 		}
+		// The player owns this effect, so the sound resource's caption becomes its caption and every play of it reaches the mixer's caption handler.
+		ef.Caption = entry.cue.Caption()
 		entry.effects[slot] = ef
 		for _, v := range voices {
 			ef.Play(v)

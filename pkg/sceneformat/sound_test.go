@@ -2088,3 +2088,117 @@ layers:
 		t.Fatalf("unblocked looping emitter: playing=%v gain=%v, want true and 1.0", loopEm.Playing(), loopEm.Playback().Gain())
 	}
 }
+
+// Scene emitters caption each play with the played effect's own caption, else the cue's, else the sound resource's, in 2D and 3D, and stay silent when none has a caption.
+func TestSoundEmitterCaptionsFromResourceCueAndEffect(t *testing.T) {
+	app, mixer, fx := startTestSoundMixer(t)
+	var events []sound.CaptionEvent
+	mixer.SetCaptionHandler(func(ev sound.CaptionEvent) { events = append(events, ev) })
+
+	resCaption := sound.Caption{Key: "caption.waterfall", Kind: sound.CaptionSFX, MinInterval: time.Second}
+	captioned := &resource.Sound{
+		Header:   resource.Header{Type: resource.KindSound, Version: 1},
+		Variants: []resource.SoundVariant{{Source: "sounds/waterfall.wav"}},
+		Caption:  &resource.SoundCaption{Key: "caption.waterfall", MinInterval: time.Second},
+	}
+	plain := &resource.Sound{
+		Header:   resource.Header{Type: resource.KindSound, Version: 1},
+		Variants: []resource.SoundVariant{{Source: "sounds/waterfall.wav"}},
+	}
+	effectCaption := sound.Caption{Key: "caption.effect", Kind: sound.CaptionImportant}
+	cueCaption := sound.Caption{Key: "caption.cue", Kind: sound.CaptionMusic}
+	newCue := func(caption sound.Caption) *sound.Cue {
+		return sound.NewCue(1, sound.CueOptions{Clips: []sound.Clip{{Name: "waterfall", Effect: fx}}, Caption: caption})
+	}
+
+	cases := []struct {
+		name          string
+		asset         sceneformat.SoundAsset
+		effectCaption sound.Caption
+		want          sound.Caption
+	}{
+		{name: "resource caption on effect", asset: sceneformat.SoundAsset{Effect: fx, Resource: captioned}, want: resCaption},
+		{name: "resource caption on cue", asset: sceneformat.SoundAsset{Cue: newCue(sound.Caption{}), Resource: captioned}, want: resCaption},
+		{name: "effect caption wins", asset: sceneformat.SoundAsset{Effect: fx, Resource: captioned}, effectCaption: effectCaption, want: effectCaption},
+		{name: "cue caption wins", asset: sceneformat.SoundAsset{Cue: newCue(cueCaption), Resource: captioned}, want: cueCaption},
+		{name: "cue effect caption wins", asset: sceneformat.SoundAsset{Cue: newCue(cueCaption), Resource: captioned}, effectCaption: effectCaption, want: effectCaption},
+		{name: "no caption", asset: sceneformat.SoundAsset{Effect: fx, Resource: plain}},
+		{name: "no resource", asset: sceneformat.SoundAsset{Effect: fx}},
+	}
+	// The app runs on the test goroutine, so cases run in a loop rather than as subtests.
+	check := func(name string, want sound.Caption) {
+		t.Helper()
+		if want.Key == "" {
+			if len(events) != 0 {
+				t.Errorf("%s: caption events = %+v, want none", name, events)
+			}
+			return
+		}
+		if len(events) != 1 || events[0].Caption != want {
+			t.Errorf("%s: caption events = %+v, want one with %+v", name, events, want)
+		}
+	}
+
+	raw := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: waterfall
+        x: 50
+        y: 0
+        posZ: 0
+        components:
+          sound: {sound: sounds/waterfall.sound.yaml, far: 300}
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	for _, tc := range cases {
+		fx.Caption = tc.effectCaption
+		{
+			name := "2D/" + tc.name
+			events = nil
+			built, err := sceneformat.Build(doc, soundAtlasResolver{
+				AtlasMap: sceneformat.AtlasMap{},
+				SoundMap: sceneformat.SoundMap{"sounds/waterfall.sound.yaml": tc.asset},
+			})
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			built.SoundMixer = mixer
+			listener := sound.Listener2D{Near: 20, Far: 300, PanWidth: 200}
+			built.UpdateSounds(listener, 16*time.Millisecond)
+			app.Settle()
+			if len(events) != 0 {
+				t.Errorf("%s: emitter without autoplay captioned before Play: %+v", name, events)
+			}
+			built.Objects["waterfall"].SoundEmitter.Play()
+			built.UpdateSounds(listener, 16*time.Millisecond)
+			app.Settle()
+			check(name, tc.want)
+			built.StopSounds()
+			app.Settle()
+		}
+		{
+			name := "3D/" + tc.name
+			events = nil
+			nodes, err := sceneformat.BuildNodes3D(doc, scene3d.NewScene().Root())
+			if err != nil {
+				t.Fatalf("BuildNodes3D: %v", err)
+			}
+			soundScene, err := sceneformat.BuildSoundEmitters3D(doc, nodes, sceneformat.SoundMap{"sounds/waterfall.sound.yaml": tc.asset})
+			if err != nil {
+				t.Fatalf("BuildSoundEmitters3D: %v", err)
+			}
+			soundScene.Mixer = mixer
+			soundScene.Emitters[0].Play()
+			soundScene.Update(sound.Listener3D{Forward: sound.V3(0, 0, -1), Up: sound.V3(0, 1, 0), Near: 2, Far: 300}, 16*time.Millisecond)
+			app.Settle()
+			check(name, tc.want)
+			soundScene.StopAll()
+			app.Settle()
+		}
+	}
+	fx.Caption = sound.Caption{}
+}
