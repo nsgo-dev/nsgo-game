@@ -58,6 +58,8 @@ type NavMeshSet struct {
 	nextObstacle  NavObstacleID
 	obstacles     map[NavObstacleID]*navMeshSetObstacle
 	obstacleOrder []NavObstacleID
+	// filter is the default query filter SetFilter installed; nil means DefaultNavFilter.
+	filter *NavFilter
 }
 
 // NewNavMeshSet creates an empty multi-agent NavMeshSet.
@@ -66,6 +68,23 @@ func NewNavMeshSet() *NavMeshSet {
 		byName:    make(map[string]int),
 		obstacles: make(map[NavObstacleID]*navMeshSetObstacle),
 	}
+}
+
+// SetFilter makes a copy of filter the set's default: FindPath searches with it, and NewAgent gives it to an agent whose NavAgentConfig.Filter is nil. A navigation mesh file's area costs reach agents this way.
+func (s *NavMeshSet) SetFilter(filter NavFilter) {
+	if s == nil {
+		return
+	}
+	f := filter.Clone()
+	s.filter = &f
+}
+
+// Filter returns a copy of the set's default filter: the one SetFilter set, or DefaultNavFilter.
+func (s *NavMeshSet) Filter() NavFilter {
+	if s == nil || s.filter == nil {
+		return DefaultNavFilter()
+	}
+	return s.filter.Clone()
 }
 
 func (s *NavMeshSet) ensureInit() {
@@ -302,7 +321,8 @@ func (s *NavMeshSet) matchEntry(req AgentType, kind navMeshSetKind) (int, bool) 
 			score += float64(max(req.MaxSlope-p.MaxSlope, 0)) / float64(req.MaxSlope)
 		}
 		if req.MaxClimb > 0 {
-			if p.MaxClimb <= 0 || p.MaxClimb-eps > req.MaxClimb {
+			// A profile that climbs nothing, such as a mesh baked without step-up, only holds steps every agent takes.
+			if p.MaxClimb-eps > req.MaxClimb {
 				continue
 			}
 			score += float64(max(req.MaxClimb-p.MaxClimb, 0)) / float64(req.MaxClimb)
@@ -364,10 +384,15 @@ func (s *NavMeshSet) MatchTiled(req AgentType) (string, *TiledNavMesh, bool) {
 	return e.agent.Name, e.tiled, true
 }
 
-// FindPath routes req to its best-fit navmesh (static or tiled) and computes a path from start to goal
-// under DefaultNavFilter.
+// FindPath routes req to its best-fit navmesh (static or tiled) and computes a path from start to goal under the set's Filter.
 func (s *NavMeshSet) FindPath(req AgentType, start, goal math3d.Vec3) ([]math3d.Vec3, bool) {
-	return s.FindPathWithFilter(req, start, goal, DefaultNavFilter())
+	if s == nil {
+		return nil, false
+	}
+	if s.filter == nil {
+		return s.FindPathWithFilter(req, start, goal, DefaultNavFilter())
+	}
+	return s.FindPathWithFilter(req, start, goal, *s.filter)
 }
 
 // FindPathWithFilter routes req to its best-fit navmesh (static or tiled) and computes a path
@@ -384,11 +409,15 @@ func (s *NavMeshSet) FindPathWithFilter(req AgentType, start, goal math3d.Vec3, 
 	return e.static.FindPathWithFilter(start, goal, filter)
 }
 
-// NewAgent constructs a NavAgent attached to the best-fit static or tiled navmesh matching req.
+// NewAgent constructs a NavAgent attached to the best-fit static or tiled navmesh matching req. An agent whose cfg.Filter is nil gets its own copy of the set's Filter.
 func (s *NavMeshSet) NewAgent(req AgentType, pos math3d.Vec3, cfg NavAgentConfig) (*NavAgent, bool) {
 	idx, ok := s.matchEntry(req, navMeshSetAny)
 	if !ok {
 		return nil, false
+	}
+	if cfg.Filter == nil && s.filter != nil {
+		f := s.filter.Clone()
+		cfg.Filter = &f
 	}
 	e := &s.entries[idx]
 	if e.tiled != nil {

@@ -187,3 +187,93 @@ func TestNavMeshSetOffMeshLinksAndRebakeFanOut(t *testing.T) {
 		t.Fatal("path should fail after RemoveOffMeshLink")
 	}
 }
+
+func TestNavMeshSetFilterReachesPathsAndAgents(t *testing.T) {
+	// A straight mud strip from start to goal, and a longer road detour round it.
+	mesh := pathfind3d.BuildNavMeshWithAreas([]pathfind3d.NavPolygonInput{
+		{Vertices: quadXZ(0, 0, 2, 2, 0)},
+		{Vertices: quadXZ(2, 0, 10, 2, 0), Area: pathfind3d.NavAreaMud},
+		{Vertices: quadXZ(10, 0, 12, 2, 0)},
+		{Vertices: quadXZ(0, 2, 2, 8, 0), Area: pathfind3d.NavAreaRoad},
+		{Vertices: quadXZ(0, 8, 2, 10, 0), Area: pathfind3d.NavAreaRoad},
+		{Vertices: quadXZ(2, 8, 10, 10, 0), Area: pathfind3d.NavAreaRoad},
+		{Vertices: quadXZ(10, 8, 12, 10, 0), Area: pathfind3d.NavAreaRoad},
+		{Vertices: quadXZ(10, 2, 12, 8, 0), Area: pathfind3d.NavAreaRoad},
+	}, math3d.DegToRad(45))
+	set := pathfind3d.NewNavMeshSet()
+	req := pathfind3d.AgentType{Name: "walker"}
+	if !set.AddStatic(pathfind3d.AgentType{Name: "walker", Height: 2, MaxSlope: 45}, mesh) {
+		t.Fatal("AddStatic failed")
+	}
+	start, goal := math3d.Vec3{X: 1, Z: 1}, math3d.Vec3{X: 11, Z: 1}
+	farthestZ := func(path []math3d.Vec3) float32 {
+		var z float32
+		for _, p := range path {
+			z = max(z, p.Z)
+		}
+		return z
+	}
+
+	if f := set.Filter(); f.IncludeFlags != pathfind3d.NavFlagAll || f.ExcludeFlags != pathfind3d.NavFlagDisabled || len(f.AreaCosts) != 0 {
+		t.Fatalf("default Filter = %+v, want DefaultNavFilter", f)
+	}
+	if path, ok := set.FindPath(req, start, goal); !ok || farthestZ(path) > 2 {
+		t.Fatalf("FindPath under the default filter = %v, %v; want the mud strip", path, ok)
+	}
+
+	filter := pathfind3d.DefaultNavFilter()
+	filter.SetAreaCost(pathfind3d.NavAreaMud, 5)
+	set.SetFilter(filter)
+	filter.SetAreaCost(pathfind3d.NavAreaMud, 1) // SetFilter keeps its own copy.
+	if got := set.Filter().AreaCost(pathfind3d.NavAreaMud); got != 5 {
+		t.Fatalf("Filter().AreaCost(mud) = %v, want 5", got)
+	}
+	copied := set.Filter()
+	copied.SetAreaCost(pathfind3d.NavAreaMud, 1) // Filter returns a copy.
+	if path, ok := set.FindPath(req, start, goal); !ok || farthestZ(path) < 8 {
+		t.Fatalf("FindPath with costly mud = %v, %v; want the road detour", path, ok)
+	}
+
+	agent, ok := set.NewAgent(req, start, pathfind3d.NavAgentConfig{MaxSpeed: 5})
+	if !ok {
+		t.Fatal("NewAgent failed")
+	}
+	agent.SetTarget(goal)
+	if path := agent.Path(); farthestZ(path) < 8 {
+		t.Fatalf("agent path with costly mud = %v, want the road detour", path)
+	}
+	own := pathfind3d.DefaultNavFilter()
+	agent, ok = set.NewAgent(req, start, pathfind3d.NavAgentConfig{MaxSpeed: 5, Filter: &own})
+	if !ok {
+		t.Fatal("NewAgent failed")
+	}
+	agent.SetTarget(goal)
+	if path := agent.Path(); len(path) == 0 || farthestZ(path) > 2 {
+		t.Fatalf("agent path with its own filter = %v, want the mud strip", path)
+	}
+
+	var nilSet *pathfind3d.NavMeshSet
+	nilSet.SetFilter(filter)
+	if _, ok := nilSet.FindPath(req, start, goal); ok {
+		t.Fatal("a nil set found a path")
+	}
+	if f := nilSet.Filter(); f.IncludeFlags != pathfind3d.NavFlagAll {
+		t.Fatalf("nil set Filter = %+v", f)
+	}
+}
+
+func TestNavMeshSetMatchesClimblessProfile(t *testing.T) {
+	set := pathfind3d.NewNavMeshSet()
+	mesh := pathfind3d.BuildNavMesh([][]math3d.Vec3{quadXZ(0, 0, 10, 10, 0)}, math3d.DegToRad(45))
+	if !set.AddStatic(pathfind3d.AgentType{Name: "flat", Radius: 0, Height: 2, MaxSlope: 45, MaxClimb: 0}, mesh) {
+		t.Fatal("AddStatic of a profile with radius and climb 0 failed")
+	}
+	// A mesh that holds no steps suits an agent that climbs some.
+	if name, ok := set.Match(pathfind3d.AgentType{Height: 1.8, MaxSlope: 45, MaxClimb: 0.4}); !ok || name != "flat" {
+		t.Fatalf("Match = %q, %v; want flat", name, ok)
+	}
+	// It does not suit an agent with any radius, which the mesh was not eroded for.
+	if name, ok := set.Match(pathfind3d.AgentType{Radius: 0.3, Height: 1.8}); ok {
+		t.Fatalf("Match of a wide agent = %q, want none", name)
+	}
+}
