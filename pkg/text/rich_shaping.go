@@ -32,9 +32,13 @@ type platformRun struct {
 
 // platformCluster is one grapheme cluster of a platformRun, in logical order.
 type platformCluster struct {
-	text  string
-	index int
-	style RichStyle
+	text       string
+	index      int
+	runeStart  int
+	runeEnd    int
+	linkIndex  int
+	isEllipsis bool
+	style      RichStyle
 	// start and end are the advances of the run's logical prefixes before and through this cluster.
 	start, end float32
 	// placement is the cluster's index in RichLayout.Placements, or -1 for white space, which has none.
@@ -93,7 +97,21 @@ func shapePlatformLine(d *core.Drawing, line []indexedRichToken, base l10n.Direc
 		for _, it := range cl {
 			buf.WriteRune(it.token.Rune)
 		}
-		cur.clusters = append(cur.clusters, platformCluster{text: buf.String(), index: cl[0].index, style: tok.Style, placement: -1})
+		runeStart := cl[0].runeStart
+		runeEnd := runeStart
+		if runeStart >= 0 {
+			runeEnd = runeStart + len(cl)
+		}
+		cur.clusters = append(cur.clusters, platformCluster{
+			text:       buf.String(),
+			index:      cl[0].index,
+			runeStart:  runeStart,
+			runeEnd:    runeEnd,
+			linkIndex:  cl[0].linkIndex,
+			isEllipsis: cl[0].isEllipsis,
+			style:      tok.Style,
+			placement:  -1,
+		})
 	}
 
 	for i := range items {

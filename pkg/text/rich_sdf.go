@@ -1,0 +1,150 @@
+package text
+
+import (
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo/core"
+)
+
+// LayoutRichSDF lays out rt using signed-distance-field font metrics and opts.
+//
+// Scale defaults to 1 (drawing at font.Size); set opts.Scale to size / font.Size
+// to target a specific em size in points. The returned RichLayout can be drawn
+// with DrawRichLayout and queried with LinkBounds, LinkAt, GlyphAt, CaretAt,
+// and SelectionBounds.
+func LayoutRichSDF(font *SDFFont, rt RichText, opts RichOptions) RichLayout {
+	if font == nil || len(rt.Tokens) == 0 || opts.Scale < 0 {
+		return RichLayout{}
+	}
+	layout := LayoutRich(font.layoutFont(), rt, opts)
+	layout.sdfFont = font
+	layout.sdfPixelScale = 1
+	return layout
+}
+
+// DrawRichSDF lays out and draws rt at pos into d using a signed-distance-field font.
+func DrawRichSDF(d *core.Drawing, font *SDFFont, rt RichText, pos core.Point, opts RichOptions) {
+	if d == nil || font == nil || len(rt.Tokens) == 0 || opts.Scale < 0 || opts.Alpha < 0 {
+		return
+	}
+	layout := LayoutRichSDF(font, rt, opts)
+	DrawRichLayout(d, layout, pos, opts)
+}
+
+func drawSDFRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, opts RichOptions, visibleLimit int) {
+	f := layout.sdfFont
+	if f == nil || d == nil {
+		return
+	}
+	ox, oy := float32(pos.X), float32(pos.Y)
+	baseAlpha := resolveAlpha(opts.Alpha)
+	if baseAlpha <= 0 {
+		return
+	}
+	ps := layout.sdfPixelScale
+	if ps <= 0 {
+		ps = 1
+	}
+
+	drawRichBgRects(d, layout.bgRects, ox, oy, baseAlpha, visibleLimit)
+
+	f.beginAlpha(d, baseAlpha)
+
+	sdfStyleFor := func(p RichPlacement, effColor core.Color, fx TextEffects) sdfStyle {
+		emSize := f.Size * p.Scale
+		if emSize <= 0 {
+			emSize = f.Size
+		}
+		st := sdfStyle{color: effColor}
+		if st.color == 0 {
+			st.color = 0xffffffff
+		}
+		if fx.hasOutline() && emSize > 0 {
+			st.outline = fx.Outline / emSize
+			st.outlineColor = fx.OutlineColor
+		}
+		return st
+	}
+
+	drawGlyphAffine := func(p RichPlacement, dx, dy float32, st sdfStyle) {
+		m := math2d.Affine{A: p.Scale, D: p.Scale, Tx: ox + p.X + dx, Ty: oy + p.Y + dy}
+		if p.FauxItalic {
+			m.C = -fauxItalicShear * p.Scale
+			m.Tx += fauxItalicShear * (p.BaselineY - p.Y)
+		}
+		f.drawGlyph(d, p.Glyph, m, ps, st)
+		if p.FauxBold {
+			mBold := m
+			mBold.Tx += p.Scale
+			f.drawGlyph(d, p.Glyph, mBold, ps, st)
+		}
+	}
+
+	// Pass 1: Shadows.
+	for _, p := range layout.Placements {
+		if visibleLimit >= 0 && p.Index >= visibleLimit {
+			continue
+		}
+		if p.Kind != TokenGlyph {
+			continue
+		}
+		fx := mergeTextEffects(opts.Effects, p.Style.Effects)
+		if !fx.hasShadow() {
+			continue
+		}
+		dx, dy, colOverride := evalPlacementEffect(p, opts.Elapsed)
+		effColor := resolvePlacementColor(p, opts.Color, colOverride)
+		st := sdfStyleFor(p, effColor, fx)
+		shadowSt := sdfStyle{color: fx.ShadowColor}
+		if st.outline > 0 {
+			shadowSt.outline = st.outline
+			shadowSt.outlineColor = fx.ShadowColor
+		}
+		drawGlyphAffine(p, dx+float32(fx.Shadow.X), dy+float32(fx.Shadow.Y), shadowSt)
+	}
+
+	// Pass 2: Main glyphs and inline icons.
+	for _, p := range layout.Placements {
+		if visibleLimit >= 0 && p.Index >= visibleLimit {
+			continue
+		}
+		dx, dy, colOverride := evalPlacementEffect(p, opts.Elapsed)
+		if p.Kind == TokenIcon {
+			drawInlineIconDirect(d, p.Icon, ox+p.X+dx, oy+p.Y+dy, p.W, p.H)
+			continue
+		}
+		if p.Kind != TokenGlyph {
+			continue
+		}
+		fx := mergeTextEffects(opts.Effects, p.Style.Effects)
+		effColor := resolvePlacementColor(p, opts.Color, colOverride)
+		st := sdfStyleFor(p, effColor, fx)
+		drawGlyphAffine(p, dx, dy, st)
+
+		if fx.Underline || fx.Strike {
+			col := st.color
+			if col&0xff == 0 {
+				continue
+			}
+			lineTop := oy + p.BaselineY - f.Base*p.Scale + dy
+			if f.Base <= 0 {
+				lineTop = oy + p.Y + dy
+			}
+			dm := bitmapDecorationMetrics(lineTop, f.LineHeight, f.Base, p.Scale)
+			spanW := p.Glyph.XAdvance * p.Scale
+			if spanW <= 0 {
+				spanW = p.W
+			}
+			spanX := ox + p.X - p.Glyph.XOffset*p.Scale + dx
+			d.Save().SetFillColor(col)
+			if fx.Underline {
+				d.FillRect(spanX, dm.underlineY, spanW, dm.thickness)
+			}
+			if fx.Strike {
+				d.FillRect(spanX, dm.strikeY, spanW, dm.thickness)
+			}
+			d.Restore()
+		}
+	}
+
+	f.endAlpha(d, baseAlpha)
+}

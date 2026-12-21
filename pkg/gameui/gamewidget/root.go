@@ -54,6 +54,7 @@ type Root struct {
 	hovered         Widget
 	pressed         Widget
 	dragging        *Slider
+	selectingRich   *RichLabel
 	scrollDrag      *ScrollList
 	scrollBoxDrag   *Scroll
 	capturedCustom  *Custom
@@ -210,6 +211,7 @@ func (r *Root) layoutWithDrawing(bounds core.Bounds, d *core.Drawing) {
 		r.hovered = nil
 		r.pressed = nil
 		r.dragging = nil
+		r.selectingRich = nil
 		if r.scrollDrag != nil {
 			r.scrollDrag.cancelDrag()
 			r.scrollDrag = nil
@@ -1061,6 +1063,10 @@ func (r *Root) syncFocusables() {
 	if r.dragging != nil && !r.isInFocusables(r.dragging) {
 		r.dragging = nil
 	}
+	if r.selectingRich != nil && !r.isInteractiveWidget(r.selectingRich) {
+		r.selectingRich.selecting = false
+		r.selectingRich = nil
+	}
 }
 
 func (r *Root) isInteractiveWidget(target Widget) bool {
@@ -1191,9 +1197,21 @@ func (r *Root) FocusNext() bool {
 		r.ClearFocus()
 		return false
 	}
+	if r.hasFocus && r.focused != nil {
+		if rl, ok := r.focused.(*RichLabel); ok && len(rl.Links) > 1 {
+			cur := rl.focusedLinkIndex()
+			if cur+1 < len(rl.Links) {
+				rl.FocusedLink = cur + 1
+				return true
+			}
+		}
+	}
 	next := 0
 	if r.hasFocus && r.focusIdx >= 0 {
 		next = (r.focusIdx + 1) % len(r.focusables)
+	}
+	if rl, ok := r.focusables[next].(*RichLabel); ok && len(rl.Links) > 0 {
+		rl.FocusedLink = 0
 	}
 	return r.SetFocusIndex(next)
 }
@@ -1205,9 +1223,21 @@ func (r *Root) FocusPrev() bool {
 		r.ClearFocus()
 		return false
 	}
+	if r.hasFocus && r.focused != nil {
+		if rl, ok := r.focused.(*RichLabel); ok && len(rl.Links) > 1 {
+			cur := rl.focusedLinkIndex()
+			if cur > 0 {
+				rl.FocusedLink = cur - 1
+				return true
+			}
+		}
+	}
 	prev := len(r.focusables) - 1
 	if r.hasFocus && r.focusIdx >= 0 {
 		prev = (r.focusIdx - 1 + len(r.focusables)) % len(r.focusables)
+	}
+	if rl, ok := r.focusables[prev].(*RichLabel); ok && len(rl.Links) > 0 {
+		rl.FocusedLink = len(rl.Links) - 1
 	}
 	return r.SetFocusIndex(prev)
 }
@@ -1243,6 +1273,17 @@ func (r *Root) MoveFocus(dx, dy int) bool {
 	}
 	if sc, ok := cur.(*Scroll); ok {
 		if sc.stepFocus(dx, dy) {
+			return true
+		}
+	}
+	if rl, ok := cur.(*RichLabel); ok && len(rl.Links) > 1 {
+		curLink := rl.focusedLinkIndex()
+		if (dx > 0 || (dx == 0 && dy > 0)) && curLink+1 < len(rl.Links) {
+			rl.FocusedLink = curLink + 1
+			return true
+		}
+		if (dx < 0 || (dx == 0 && dy < 0)) && curLink > 0 {
+			rl.FocusedLink = curLink - 1
 			return true
 		}
 	}
@@ -1328,7 +1369,9 @@ func activateWidget(w Widget) bool {
 		if len(v.Links) == 0 {
 			return false
 		}
-		v.Activate(0)
+		idx := v.focusedLinkIndex()
+		v.FocusedLink = idx
+		v.Activate(idx)
 		return true
 	case *TouchButton:
 		if v.Disabled {
@@ -1505,6 +1548,22 @@ func (r *Root) OnKeyDown(ev core.KeyEvent) bool {
 		}
 	}
 	if r.hasFocus {
+		if rl, ok := r.focused.(*RichLabel); ok && rl.Selectable {
+			mod := ev.Modifiers.Control || ev.Modifiers.Platform
+			if mod {
+				switch key {
+				case "c":
+					return rl.Copy(r.inputScope())
+				case "a":
+					rl.SelectAll()
+					return true
+				}
+			}
+			if (key == "escape" || key == "esc") && rl.hasSel {
+				rl.ClearSelection()
+				return true
+			}
+		}
 		if tf, ok := r.focused.(textInputWidget); ok && !tf.isDisabled() {
 			switch key {
 			case "tab":
@@ -1615,11 +1674,17 @@ func clearListHover(w Widget) {
 	if l, ok := w.(*List); ok {
 		l.hoveredOne = 0
 	}
+	if rl, ok := w.(*RichLabel); ok {
+		rl.setHoveredLink(-1)
+	}
 }
 
 func clearListPress(w Widget) {
 	if l, ok := w.(*List); ok {
 		l.pressedOne = 0
+	}
+	if rl, ok := w.(*RichLabel); ok {
+		rl.pressedLinkOne = 0
 	}
 }
 
@@ -1667,6 +1732,10 @@ func (r *Root) clearPointerState() {
 	r.hovered = nil
 	r.pressed = nil
 	r.dragging = nil
+	if r.selectingRich != nil {
+		r.selectingRich.selecting = false
+		r.selectingRich = nil
+	}
 	if r.scrollDrag != nil {
 		r.scrollDrag.cancelDrag()
 		r.scrollDrag = nil
@@ -1691,7 +1760,7 @@ func (r *Root) OnPointerCancel() bool {
 		return false
 	}
 	hadDrag := r.dragState.Active() || r.dragState.Pending()
-	had := r.pressed != nil || r.dragging != nil || r.scrollDrag != nil || r.scrollBoxDrag != nil || r.capturedCustom != nil || r.hasActiveTouch || hadDrag
+	had := r.pressed != nil || r.dragging != nil || r.selectingRich != nil || r.scrollDrag != nil || r.scrollBoxDrag != nil || r.capturedCustom != nil || r.hasActiveTouch || hadDrag
 	r.hasActiveTouch = false
 	r.touchLongPressed = false
 	r.touchLongPressChecked = false
@@ -1860,6 +1929,13 @@ func (r *Root) OnPointerMove(p core.Point) bool {
 		}
 		return true
 	}
+	if r.selectingRich != nil {
+		r.hovered = r.selectingRich
+		if pt, mapped := mapPointToWidget(r.Child, r.selectingRich, vp); mapped {
+			r.selectingRich.updateSelectionDrag(pt)
+		}
+		return true
+	}
 	if r.capturedCustom != nil {
 		r.hovered = r.capturedCustom
 		if pt, mapped := mapPointToWidget(r.Child, r.capturedCustom, vp); mapped {
@@ -1917,6 +1993,9 @@ func (r *Root) OnPointerMove(p core.Point) bool {
 		} else {
 			l.hoveredOne = 0
 		}
+	}
+	if rl, isRich := hit.(*RichLabel); isRich {
+		rl.setHoveredLink(rl.LinkAt(localPt))
 	}
 	if c, isCustom := hit.(*Custom); isCustom && !c.Disabled && c.Impl != nil {
 		if ph, ok := c.Impl.(PointerHandler); ok {
@@ -2074,6 +2153,25 @@ func (r *Root) OnPointerDown(p core.Point) bool {
 			w.hoveredOne = idx + 1
 			w.pressedOne = idx + 1
 		}
+	case *RichLabel:
+		linkIdx := w.LinkAt(localPt)
+		w.setHoveredLink(linkIdx)
+		w.pressedLinkOne = linkIdx + 1
+		if linkIdx >= 0 {
+			w.FocusedLink = linkIdx
+		}
+		if w.Selectable {
+			w.beginSelectionDrag(localPt)
+			r.selectingRich = w
+			if r.scrollDrag != nil {
+				r.scrollDrag.cancelDrag()
+				r.scrollDrag = nil
+			}
+			if r.scrollBoxDrag != nil {
+				r.scrollBoxDrag.cancelDrag()
+				r.scrollBoxDrag = nil
+			}
+		}
 	case textInputWidget:
 		th := r.themeFor(hit)
 		w.placeCaretAt(localPt, &th)
@@ -2118,6 +2216,7 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 	}
 	wasPressed := r.pressed
 	wasDragging := r.dragging
+	wasSelectingRich := r.selectingRich
 	wasScrollDrag := r.scrollDrag
 	wasScrollBoxDrag := r.scrollBoxDrag
 	wasCapturedCustom := r.capturedCustom
@@ -2126,11 +2225,48 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 		pressedListIdx = l.pressedOne - 1
 		l.pressedOne = 0
 	}
+	pressedRichLink := -1
+	if rl, isRich := wasPressed.(*RichLabel); isRich {
+		pressedRichLink = rl.pressedLinkOne - 1
+		rl.pressedLinkOne = 0
+	}
 	r.pressed = nil
 	r.dragging = nil
+	r.selectingRich = nil
 	r.scrollDrag = nil
 	r.scrollBoxDrag = nil
 	r.capturedCustom = nil
+
+	if wasSelectingRich != nil {
+		selPt := vp
+		if pt, mapped := mapPointToWidget(r.Child, wasSelectingRich, vp); mapped {
+			selPt = pt
+		}
+		dragged := wasSelectingRich.endSelectionDrag(selPt)
+		if !ok {
+			clearListHover(r.hovered)
+			r.hovered = nil
+		} else {
+			hit, localPt, pass := r.hitTestWithPass(vp)
+			hovered := hit
+			if hovered == nil && len(pass) > 0 {
+				hovered = pass[0].widget
+			}
+			if r.hovered != hovered {
+				clearListHover(r.hovered)
+			}
+			r.hovered = hovered
+			if rl, isRich := hit.(*RichLabel); isRich {
+				linkIdx := rl.LinkAt(localPt)
+				rl.setHoveredLink(linkIdx)
+				if !dragged && wasPressed == hit && linkIdx >= 0 && linkIdx == pressedRichLink {
+					rl.FocusedLink = linkIdx
+					rl.Activate(linkIdx)
+				}
+			}
+		}
+		return true
+	}
 
 	if wasCapturedCustom != nil {
 		if !ok {
@@ -2187,6 +2323,11 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 						local := c.localPoint(hitLocal)
 						r.lastCustomLocal = local
 						ph.OnPointer(PointerEvent{Kind: PointerUp, Position: local})
+					}
+				} else if rl, isRich := wasPressed.(*RichLabel); isRich {
+					if idx := rl.LinkAt(hitLocal); idx >= 0 && idx == pressedRichLink {
+						rl.FocusedLink = idx
+						rl.Activate(idx)
 					}
 				} else {
 					activateWidget(wasPressed)
@@ -2269,6 +2410,9 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 			l.hoveredOne = 0
 		}
 	}
+	if rl, isRich := hit.(*RichLabel); isRich {
+		rl.setHoveredLink(rl.LinkAt(localPt))
+	}
 
 	if wasDragging != nil {
 		if pt, mapped := mapPointToWidget(r.Child, wasDragging, vp); mapped {
@@ -2281,6 +2425,13 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 			if idx := l.ItemAt(localPt); idx >= 0 && (pressedListIdx < 0 || pressedListIdx == idx) {
 				l.Select(idx)
 				return true
+			}
+			return true
+		}
+		if rl, isRich := wasPressed.(*RichLabel); isRich {
+			if idx := rl.LinkAt(localPt); idx >= 0 && idx == pressedRichLink {
+				rl.FocusedLink = idx
+				rl.Activate(idx)
 			}
 			return true
 		}
@@ -2384,6 +2535,13 @@ func (r *Root) OnPress(ev core.PressEvent) bool {
 			return w.Select(idx)
 		}
 		return activateWidget(w)
+	case *RichLabel:
+		if idx := w.LinkAt(localPt); idx >= 0 {
+			w.FocusedLink = idx
+			w.Activate(idx)
+			return true
+		}
+		return w.Selectable || EffectivePointerFilter(w) == PointerStop
 	case *ScrollList:
 		if idx := w.ItemAt(localPt); idx >= 0 {
 			w.focusedIndex = idx
