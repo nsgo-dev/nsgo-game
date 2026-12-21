@@ -709,6 +709,43 @@ func TestSparseInfiniteAndChunkedMaps(t *testing.T) {
 		}
 	})
 
+	t.Run("sparse GridSize upper bound across negative, positive, and pruned chunks", func(t *testing.T) {
+		m := tilemap.NewInfinite(16, 16)
+		m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", 16)}
+		m.SetFlags(1, tilemap.TileSolid)
+		v := tileshape.New(m, tileshape.Options{})
+
+		if c, r := v.GridSize(); c != 0 || r != 0 {
+			t.Fatalf("empty infinite GridSize = (%d, %d), want (0, 0)", c, r)
+		}
+
+		// Negative-only chunk keeps positive GridSize at (0, 0) while TileFlagsAt and Boxes cover it.
+		m.SetTile(0, -1, -1, 1)
+		if c, r := v.GridSize(); c != 0 || r != 0 {
+			t.Fatalf("negative-only GridSize = (%d, %d), want (0, 0)", c, r)
+		}
+		if v.TileFlagsAt(-1, -1) != physics.TileSolid || len(v.Boxes()) != 1 {
+			t.Fatal("negative-only chunk missing TileFlagsAt or Boxes")
+		}
+
+		// Positive chunk at (2, 1) expands GridSize to (48, 32).
+		ch := tilemap.NewChunk(tilemap.ChunkCoord{X: 2, Y: 1}, 16)
+		ch.SetTile(0, 0, 1)
+		if err := m.PutChunk(0, ch); err != nil {
+			t.Fatalf("PutChunk(2,1): %v", err)
+		}
+		if c, r := v.GridSize(); c != 48 || r != 32 {
+			t.Fatalf("after PutChunk(2,1) GridSize = (%d, %d), want (48, 32)", c, r)
+		}
+
+		// After RemoveChunk and rebuilding geometry, the unloaded chunk is pruned and GridSize shrinks back to (0, 0).
+		m.RemoveChunk(0, tilemap.ChunkCoord{X: 2, Y: 1})
+		_ = v.Outline()
+		if c, r := v.GridSize(); c != 0 || r != 0 {
+			t.Fatalf("after RemoveChunk + rebuild GridSize = (%d, %d), want (0, 0)", c, r)
+		}
+	})
+
 	t.Run("isometric and hexagonal sparse chunked maps at negative coordinates", func(t *testing.T) {
 		m := tilemap.NewInfinite(32, 16)
 		m.Orientation = tilemap.OrientationIsometric
@@ -719,12 +756,10 @@ func TestSparseInfiniteAndChunkedMaps(t *testing.T) {
 		m.SetTile(0, -1, 0, 1)
 		m.SetTile(0, 0, 0, 1)
 		v := tileshape.New(m, tileshape.Options{})
-		// 2x2 isometric diamond block across (-1..0, -1..0) removes all 4 interior shared edges.
-		if got := v.Outline(); len(got) != 4 {
-			// Each chunk merges collinear edges within itself; across 4 chunks each outer side is split at the chunk seam -> 8 outer edges, zero interior edges!
-			if len(got) != 8 {
-				t.Fatalf("sparse iso 2x2 across 4 chunks Outline = %d segments, want 8: %+v", len(got), got)
-			}
+		// 2x2 isometric diamond block across (-1..0, -1..0) spans 4 chunks: all 4 interior shared edges cancel,
+		// and each of the 4 outer edges is split across one chunk seam -> exactly 8 outer segments.
+		if got := v.Outline(); len(got) != 8 {
+			t.Fatalf("sparse iso 2x2 across 4 chunks Outline = %d segments, want 8: %+v", len(got), got)
 		}
 		if len(v.StaticShapes()) == 0 || len(v.StaticRigidBodies()) == 0 || len(v.Occluders()) == 0 {
 			t.Fatal("sparse iso expected StaticShapes, StaticRigidBodies, and Occluders")
@@ -736,6 +771,39 @@ func TestSparseInfiniteAndChunkedMaps(t *testing.T) {
 		})
 		if len(near) == 0 {
 			t.Fatal("sparse iso AppendStaticShapesIn around (-1,-1) returned empty")
+		}
+
+		// Hexagonal sparse chunked map at negative coordinates: two adjacent hexes share 1 edge -> 6 + 6 - 2 = 10 outline segments.
+		hm := tilemap.NewInfinite(32, 32)
+		hm.Orientation = tilemap.OrientationHexagonal
+		hm.StaggerAxis = tilemap.StaggerY
+		hm.StaggerIndex = tilemap.StaggerOdd
+		hm.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("hex", 16)}
+		hm.SetFlags(1, tilemap.TileSolid)
+		hm.SetTile(0, -2, -2, 1)
+		nbrs := hm.HexNeighbors(-2, -2)
+		hm.SetTile(0, nbrs[0][0], nbrs[0][1], 1)
+
+		hv := tileshape.New(hm, tileshape.Options{})
+		if got := hv.Outline(); len(got) != 10 {
+			t.Fatalf("sparse hex pair at negative coords Outline = %d segments, want 10: %+v", len(got), got)
+		}
+		if occ := hv.Occluders(); len(occ) != 1 || len(occ[0].Segments) != 10 {
+			t.Fatalf("sparse hex pair Occluders = %+v, want 1 occluder with 10 segments", occ)
+		}
+		if shapes := hv.StaticShapes(); len(shapes) != 2 || shapes[0].Kind != physics.ShapePolygon || shapes[0].Polygon.Count != 6 {
+			t.Fatalf("sparse hex pair StaticShapes = %+v, want 2 6-vertex polygons", shapes)
+		}
+		if bodies := hv.StaticRigidBodies(); len(bodies) != 2 {
+			t.Fatalf("sparse hex pair StaticRigidBodies = %d, want 2", len(bodies))
+		}
+		hCenter := hm.TileToWorld(-2, -2)
+		hNear := hv.AppendStaticShapesIn(nil, core.Bounds{
+			Origin: core.Point{X: hCenter.X - 32, Y: hCenter.Y - 32},
+			Size:   core.Size{Width: 64, Height: 64},
+		})
+		if len(hNear) == 0 {
+			t.Fatal("sparse hex AppendStaticShapesIn around (-2,-2) returned empty")
 		}
 	})
 }

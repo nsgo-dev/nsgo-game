@@ -165,3 +165,48 @@ func TestSparseRandomizedOperationsMatchFreshView(t *testing.T) {
 		}
 	}
 }
+
+func TestSparseSyncFallbackAfterSetFlagsAndRingOverflow(t *testing.T) {
+	m := tilemap.NewInfinite(16, 16)
+	m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", 16)}
+	m.SetFlags(1, tilemap.TileSolid)
+	m.SetTile(0, -1, -1, 1)
+	m.SetTile(0, 20, 20, 2) // initially non-solid
+
+	v := New(m, Options{})
+	if len(v.Boxes()) != 1 {
+		t.Fatalf("initial Boxes = %v, want 1", v.Boxes())
+	}
+
+	// 1. SetFlags forces TileRectChangesSince ok=false -> seedSparseChunks() fallback.
+	m.SetFlags(2, tilemap.TileSolid)
+	fresh := New(m, Options{})
+	if !slices.Equal(v.Outline(), fresh.Outline()) || !slices.Equal(v.Boxes(), fresh.Boxes()) {
+		t.Fatal("after SetFlags fallback incremental View differs from fresh View")
+	}
+	if v.TileFlagsAt(20, 20) != fresh.TileFlagsAt(20, 20) || v.TileFlagsAt(-1, -1) != fresh.TileFlagsAt(-1, -1) {
+		t.Fatal("after SetFlags fallback TileFlagsAt differs from fresh View")
+	}
+
+	// 2. >1024 SetTile edits overflow tileEditLog -> TileRectChangesSince ok=false -> seedSparseChunks() fallback.
+	for i := range 1100 {
+		col := -40 + (i % 80)
+		row := -40 + (i / 80)
+		gid := uint32(1)
+		if i%3 == 0 {
+			gid = 0
+		}
+		m.SetTile(0, col, row, gid)
+	}
+	fresh = New(m, Options{})
+	if !slices.Equal(v.Outline(), fresh.Outline()) || !slices.Equal(v.Boxes(), fresh.Boxes()) {
+		t.Fatal("after ring-overflow fallback incremental View differs from fresh View")
+	}
+	for row := -40; row < -24; row++ {
+		for col := -40; col < 40; col++ {
+			if v.TileFlagsAt(col, row) != fresh.TileFlagsAt(col, row) {
+				t.Fatalf("after ring-overflow fallback TileFlagsAt(%d,%d) differs", col, row)
+			}
+		}
+	}
+}

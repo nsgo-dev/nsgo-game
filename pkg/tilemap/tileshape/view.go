@@ -240,9 +240,10 @@ func (v *View) GridOrigin() (x, y float32) {
 	return float32(v.m.Origin.X), float32(v.m.Origin.Y)
 }
 
-// GridSize returns the map's size in cells. For sparse/infinite maps, it returns the positive cell span
-// covering loaded chunks (at least the map's Width and Height), while TileFlagsAt, TileSurfaceAt and
-// geometry export methods cover all loaded chunks including negative coordinates.
+// GridSize returns the map's size in cells. For sparse/infinite maps, it returns a conservative upper bound
+// over currently tracked non-negative chunks (without forcing a buildCells pass, so recently unloaded chunks
+// remain included until rebuilt and pruned) and at least the map's Width and Height, while TileFlagsAt,
+// TileSurfaceAt, and geometry export methods cover all loaded chunks including negative coordinates.
 func (v *View) GridSize() (cols, rows int) {
 	if v.m == nil {
 		return 0, 0
