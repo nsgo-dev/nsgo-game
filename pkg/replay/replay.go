@@ -309,6 +309,130 @@ func (r *Recording) Clone() *Recording {
 	return out
 }
 
+// Tail returns a deep copy of r restricted to its final maxSteps ticks, with
+// step indices and checkpoints rebased to start at 0. Any actions still pressed
+// or axes still non-zero entering the tail window are synthesized at step 0 so
+// playback reproduces the held state accurately. When maxSteps <= 0 or
+// r.TotalSteps <= maxSteps, Tail returns r.Clone().
+func (r *Recording) Tail(maxSteps int) *Recording {
+	if r == nil {
+		return nil
+	}
+	if maxSteps <= 0 || r.TotalSteps <= maxSteps {
+		return r.Clone()
+	}
+	return tailRecording(r.Version, r.Seed, r.Rate, r.Actions, r.Axes, r.TotalSteps, maxSteps, r.Build, r.Ticket, r.Result, r.Checkpoints, r.Events)
+}
+
+func tailRecording(
+	version int,
+	seed uint64,
+	rate int,
+	actions, axes []string,
+	totalSteps, maxSteps int,
+	build, ticket string,
+	result map[string]string,
+	checkpoints []Checkpoint,
+	events []StepEvent,
+) *Recording {
+	startStep := totalSteps - maxSteps
+	if startStep < 0 {
+		startStep = 0
+	}
+	out := &Recording{
+		Version:    version,
+		Seed:       seed,
+		Rate:       rate,
+		Actions:    slices.Clone(actions),
+		Axes:       slices.Clone(axes),
+		TotalSteps: totalSteps - startStep,
+		Build:      build,
+		Ticket:     ticket,
+		Result:     maps.Clone(result),
+	}
+
+	for _, cp := range checkpoints {
+		if cp.Step >= startStep {
+			out.Checkpoints = append(out.Checkpoints, Checkpoint{
+				Step:      cp.Step - startStep,
+				StateHash: cp.StateHash,
+			})
+		}
+	}
+
+	if out.TotalSteps == 0 {
+		return out
+	}
+
+	baseAction := make([]bool, len(actions))
+	baseAxis := make([]float64, len(axes))
+	idx := 0
+	for idx < len(events) && events[idx].Step < startStep {
+		applyStepEvent(baseAction, baseAxis, events[idx])
+		idx++
+	}
+
+	// Merge any event right on startStep into the rebased step 0 state so
+	// step 0 carries only actions pressed on startStep and non-zero axes.
+	if idx < len(events) && events[idx].Step == startStep {
+		applyStepEvent(baseAction, baseAxis, events[idx])
+		idx++
+	}
+
+	var step0Press []int
+	for i, pressed := range baseAction {
+		if pressed {
+			step0Press = append(step0Press, i)
+		}
+	}
+	var step0Axes []AxisChange
+	for i, v := range baseAxis {
+		if v != 0 {
+			step0Axes = append(step0Axes, AxisChange{Index: i, Value: v})
+		}
+	}
+	if len(step0Press) > 0 || len(step0Axes) > 0 {
+		out.Events = append(out.Events, StepEvent{
+			Step:  0,
+			Press: step0Press,
+			Axes:  step0Axes,
+		})
+	}
+
+	for ; idx < len(events); idx++ {
+		ev := events[idx]
+		out.Events = append(out.Events, StepEvent{
+			Step:    ev.Step - startStep,
+			Press:   slices.Clone(ev.Press),
+			Release: slices.Clone(ev.Release),
+			Axes:    slices.Clone(ev.Axes),
+		})
+	}
+	return out
+}
+
+func applyStepEvent(actionState []bool, axisState []float64, ev StepEvent) {
+	for _, i := range ev.Press {
+		if i >= 0 && i < len(actionState) {
+			actionState[i] = true
+		}
+	}
+	for _, i := range ev.Release {
+		if i >= 0 && i < len(actionState) {
+			actionState[i] = false
+		}
+	}
+	for _, ch := range ev.Axes {
+		if ch.Index >= 0 && ch.Index < len(axisState) {
+			v := ch.Value
+			if v == 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+				v = 0
+			}
+			axisState[ch.Index] = v
+		}
+	}
+}
+
 // Remap returns a deep copy of r with watched action and axis names translated according to actions and axes.
 //
 // Each mapping maps an old name to a new name and is applied simultaneously across the header, so swaps (such as left <-> right) and shifts (a -> b, b -> c) succeed without spurious conflicts. Mapping entries whose keys do not appear in r are ignored. Remap returns an error if r is invalid, if any matched name maps to an empty string, or if two names would collide on the same target name.

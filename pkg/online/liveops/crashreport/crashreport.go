@@ -1,9 +1,10 @@
 // Package crashreport is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package crashreport holds the JSON schema of a crash report, shared by the
+// Package crashreport holds the JSON/YAML schema, built-in PII scrubber,
+// release-safe diagnostic collectors and offline bundle exporter shared by the
 // client-side liveops.CrashReporter and the server-side gameserver.Panic report.
-// It imports no NSGo or game package, so a headless dedicated server links it
-// without pulling in the windowing layer.
+// It imports no NSGo package, so a headless dedicated server links it without
+// pulling in the windowing layer.
 package crashreport
 
 import (
@@ -12,40 +13,130 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
 )
 
 // StepRecord describes one recorded step in a CrashReporter's fixed-size ring buffer.
 type StepRecord struct {
 	// Step is the 1-based monotonic step counter assigned when the step was recorded.
-	Step uint64 `json:"step"`
+	Step uint64 `json:"step" yaml:"step"`
 	// DT is the fixed simulation step duration passed to RecordStep or Loop.Update.
-	DT time.Duration `json:"dt"`
+	DT time.Duration `json:"dt" yaml:"dt"`
 	// Summary is an optional short label describing what ran in the step.
-	Summary string `json:"summary,omitempty"`
+	Summary string `json:"summary,omitempty" yaml:"summary,omitempty"`
 	// Data holds optional structured context attached to the step.
-	Data any `json:"data,omitempty"`
+	Data any `json:"data,omitempty" yaml:"data,omitempty"`
+}
+
+// LogLine is one release-safe diagnostic log entry captured before a crash.
+type LogLine struct {
+	// Time is when the log entry was recorded, or zero when omitted.
+	Time time.Time `json:"time,omitempty" yaml:"time,omitempty"`
+	// Level is an optional short severity label such as "info", "warn" or "error".
+	Level string `json:"level,omitempty" yaml:"level,omitempty"`
+	// Category is an optional subsystem label such as "render", "audio" or "net".
+	Category string `json:"category,omitempty" yaml:"category,omitempty"`
+	// Message is the log message text.
+	Message string `json:"message" yaml:"message"`
+}
+
+// GPUAdapter identifies the active graphics API and GPU adapter reported at runtime.
+type GPUAdapter struct {
+	// API is the graphics API name (for example "metal", "vulkan", "d3d12", "opengl", "webgpu", "software").
+	API string `json:"api,omitempty" yaml:"api,omitempty"`
+	// Vendor is the GPU vendor string when exposed by the backend.
+	Vendor string `json:"vendor,omitempty" yaml:"vendor,omitempty"`
+	// Architecture is the GPU architecture string when exposed by the backend.
+	Architecture string `json:"architecture,omitempty" yaml:"architecture,omitempty"`
+	// Description is the adapter model or driver description when exposed by the backend.
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+}
+
+// IsZero reports whether all GPUAdapter fields are empty.
+func (g GPUAdapter) IsZero() bool {
+	return g.API == "" && g.Vendor == "" && g.Architecture == "" && g.Description == ""
+}
+
+// Environment describes the OS, CPU, Go runtime, build info and GPU adapter at crash time.
+type Environment struct {
+	// OS is runtime.GOOS.
+	OS string `json:"os,omitempty" yaml:"os,omitempty"`
+	// Arch is runtime.GOARCH.
+	Arch string `json:"arch,omitempty" yaml:"arch,omitempty"`
+	// NumCPU is runtime.NumCPU().
+	NumCPU int `json:"num_cpu,omitempty" yaml:"num_cpu,omitempty"`
+	// GoVersion is runtime.Version().
+	GoVersion string `json:"go_version,omitempty" yaml:"go_version,omitempty"`
+	// MainPath is the Go main module path from runtime/debug.ReadBuildInfo.
+	MainPath string `json:"main_path,omitempty" yaml:"main_path,omitempty"`
+	// MainVersion is the Go main module version from runtime/debug.ReadBuildInfo.
+	MainVersion string `json:"main_version,omitempty" yaml:"main_version,omitempty"`
+	// VCSRevision is the VCS commit revision embedded by the Go toolchain, when available.
+	VCSRevision string `json:"vcs_revision,omitempty" yaml:"vcs_revision,omitempty"`
+	// VCSTime is the VCS commit timestamp embedded by the Go toolchain, when available.
+	VCSTime string `json:"vcs_time,omitempty" yaml:"vcs_time,omitempty"`
+	// VCSModified reports whether the binary was built with uncommitted changes.
+	VCSModified bool `json:"vcs_modified,omitempty" yaml:"vcs_modified,omitempty"`
+	// BuildTags records build tags embedded in build info (for example "release").
+	BuildTags string `json:"build_tags,omitempty" yaml:"build_tags,omitempty"`
+	// GPU holds the active GPU adapter metadata when provided by the caller.
+	GPU *GPUAdapter `json:"gpu,omitempty" yaml:"gpu,omitempty"`
+}
+
+// Clone returns a deep copy of e, or nil when e is nil.
+func (e *Environment) Clone() *Environment {
+	if e == nil {
+		return nil
+	}
+	cp := *e
+	if e.GPU != nil {
+		g := *e.GPU
+		cp.GPU = &g
+	}
+	return &cp
 }
 
 // CrashReport is a JSON-marshalable snapshot built when a guarded callback panics.
 type CrashReport struct {
 	// Timestamp is when the panic was caught, from CrashOptions.Now or time.Now.
-	Timestamp time.Time `json:"timestamp"`
+	Timestamp time.Time `json:"timestamp" yaml:"timestamp,omitempty"`
 	// Panic is the raw value returned by recover. When marshaled to JSON, an error that does not implement json.Marshaler or encoding.TextMarshaler, or any non-JSON-marshalable value, is encoded as its string message.
-	Panic any `json:"panic,omitempty"`
+	Panic any `json:"panic,omitempty" yaml:"panic,omitempty"`
 	// Message is fmt.Sprint(Panic).
-	Message string `json:"message"`
+	Message string `json:"message" yaml:"message"`
 	// Stack is the goroutine stack trace captured at recovery via runtime/debug.Stack.
-	Stack string `json:"stack"`
+	Stack string `json:"stack" yaml:"stack,omitempty"`
 	// Step is the reporter's monotonic step counter at the time of the crash.
-	Step uint64 `json:"step"`
+	Step uint64 `json:"step" yaml:"step"`
 	// LastSteps holds the buffered steps in chronological order, oldest to newest.
-	LastSteps []StepRecord `json:"last_steps,omitempty"`
+	LastSteps []StepRecord `json:"last_steps,omitempty" yaml:"last_steps,omitempty"`
 	// State is the optional snapshot returned by CrashOptions.CaptureState.
-	State any `json:"state,omitempty"`
+	State any `json:"state,omitempty" yaml:"state,omitempty"`
 	// Metadata holds a copy of the reporter's metadata key-value pairs (such as app version, target OS or scene name).
-	Metadata map[string]string `json:"metadata,omitempty"`
+	Metadata map[string]string `json:"metadata,omitempty" yaml:"metadata,omitempty"`
+	// Logs holds recent release-safe diagnostic log lines in chronological order, oldest to newest.
+	Logs []LogLine `json:"logs,omitempty" yaml:"logs,omitempty"`
+	// Environment holds OS, CPU, build-info and GPU adapter diagnostics captured at crash time.
+	Environment *Environment `json:"environment,omitempty" yaml:"environment,omitempty"`
+	// ReplayTail holds an optional rolling last-N-ticks replay recording for deterministic crash reproduction.
+	ReplayTail *replay.Recording `json:"replay_tail,omitempty" yaml:"-"`
+}
+
+// Clone returns a deep copy of r's maps, slices and pointer fields so scrubbing
+// or exporting does not mutate the caller's CrashReport.
+func (r CrashReport) Clone() CrashReport {
+	out := r
+	out.LastSteps = slices.Clone(r.LastSteps)
+	out.Metadata = maps.Clone(r.Metadata)
+	out.Logs = slices.Clone(r.Logs)
+	out.Environment = r.Environment.Clone()
+	out.ReplayTail = r.ReplayTail.Clone()
+	return out
 }
 
 // MarshalJSON encodes r as JSON, ensuring Panic values that are plain errors or non-JSON types serialize cleanly as strings rather than empty objects or marshal errors.
