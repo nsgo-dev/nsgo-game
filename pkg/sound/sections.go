@@ -2,6 +2,7 @@ package sound
 
 import (
 	"errors"
+	"math"
 	"slices"
 	"time"
 
@@ -25,7 +26,7 @@ type SectionedTrack struct {
 
 // PlayLooped plays src from the beginning on the first pass and loops back to loopStart each time it reaches its end, fading in over fade as any previous music fades out. It opens one audio.Player with audio.PlayerOptions.LoopStart so the loop point runs inside the native player with no two-player handoff seam.
 //
-// Playback always loops regardless of mu.Loop, without changing mu.Loop for subsequent Play calls. A loopStart <= 0 (or >= the track's duration) loops the full track from the start. If src is empty, PlayLooped stops the music over fade.
+// Playback always loops regardless of mu.Loop, without changing mu.Loop for subsequent Play calls. A loopStart <= 0 (or >= the track's duration) loops the full track from the start. If src is empty, PlayLooped stops the music over fade. PlayAuthoredLoop takes the loop from a WAV file's smpl chunk instead.
 //
 // As with Play, when real-time software output is enabled on the mixer, decodable sources (WAV or SoftwareOutputOptions.DecodeSource) route live through the group's stateful DSP chain without offline baking; otherwise a src holding in-memory 16-bit PCM WAV data is processed through the music's group bus effect chain (SetGroupEffects) before playing.
 func (mu *Music) PlayLooped(src audio.Source, loopStart, fade time.Duration) {
@@ -124,7 +125,8 @@ func (mu *Music) playSingle(src audio.Source, loop bool, loopStart, fade time.Du
 		if err == nil {
 			loopFrame := 0
 			if loopStart > 0 {
-				loopFrame = int(loopStart.Seconds() * float64(pcm.sampleRate))
+				// Rounding, not truncating, keeps a loop start computed from a frame (WAVLoop's, or frame*time.Second/rate) on that frame despite floating-point error.
+				loopFrame = int(math.Round(loopStart.Seconds() * float64(pcm.sampleRate)))
 				if loopFrame < 0 || loopFrame >= pcm.frames {
 					loopFrame = 0
 				}

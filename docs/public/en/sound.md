@@ -272,6 +272,12 @@ music.PlayLooped(
 
 `PlayLooped` creates a single `audio.Player` with `audio.PlayerOptions.LoopStart`, so the loop return runs inside the native player with no handoff gap or click across platforms. It always loops regardless of `music.Loop` (without changing `music.Loop` for later `Play` calls), crossfades and pauses like `Play`, processes in-memory 16-bit PCM WAV sources through the group's bus effect chain, loops the full track when `loopStart <= 0` (or `>= duration`), and stops the music over `fade` if `src` is empty.
 
+When the loop is authored into the file, such as the `loop` of a sound's import settings, which `game assets` writes into the WAV's `smpl` chunk, play it with `PlayAuthoredLoop(src, fade)` and keep the loop point out of code. It reads the first forward loop of the in-memory WAV's `smpl` chunk (`sound.WAVLoop` returns it as times), plays without the frames after a loop end that comes before the end of the file, and loops the whole track when `src` has no such loop or is given by URI:
+
+```go
+music.PlayAuthoredLoop(audio.Source{Data: bossWAV}, time.Second)
+```
+
 **Split files with `PlaySections` / `PlayWithIntro`**
 
 When intro and loop arrive as two separate files that cannot be combined into one asset, use `PlaySections(intro, loop, fade)` or `PlayWithIntro(sound.SectionedTrack{Intro, Loop}, fade)`:

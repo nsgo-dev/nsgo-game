@@ -8,6 +8,8 @@ import (
 	"io"
 	"math"
 	"os"
+
+	"github.com/nsgo-dev/nsgo-game/internal/wavsmpl"
 )
 
 // maxWAVChunkSize caps a single WAVE chunk the decoder will buffer, so a malformed
@@ -77,7 +79,7 @@ func DecodeWAV(r io.Reader) (*Buffer, error) {
 		hasData bool
 		rawData []byte
 
-		loop    Loop
+		loop    wavsmpl.Loop
 		hasLoop bool
 	)
 
@@ -144,8 +146,8 @@ func DecodeWAV(r io.Reader) (*Buffer, error) {
 			hasData = true
 
 		case "smpl":
-			// Loop points are optional metadata: a chunk too large to be a sampler chunk with a few loops is skipped, as an unknown chunk is.
-			if size > smplHeaderSize+64*smplLoopSize || hasLoop {
+			// Loop points are optional metadata: a chunk too large to be a sampler chunk with a few loops (wavsmpl.MaxSize) is skipped, as an unknown chunk is.
+			if size > wavsmpl.MaxSize || hasLoop {
 				if _, err := io.CopyN(io.Discard, r, int64(size)); err != nil {
 					return nil, fmt.Errorf("audioconv: skip chunk %q: %w", id, err)
 				}
@@ -155,7 +157,7 @@ func DecodeWAV(r io.Reader) (*Buffer, error) {
 			if _, err := io.ReadFull(r, chunk); err != nil {
 				return nil, fmt.Errorf("audioconv: smpl chunk: %w", err)
 			}
-			loop, hasLoop = parseSmplLoop(chunk)
+			loop, hasLoop = wavsmpl.Parse(chunk)
 
 		default:
 			if _, err := io.CopyN(io.Discard, r, int64(size)); err != nil {
@@ -194,9 +196,8 @@ func DecodeWAV(r io.Reader) (*Buffer, error) {
 		Channels:   int(channels),
 		Samples:    samples,
 	}
-	// A loop outside the audio, which another tool may have written, is dropped rather than refusing audio that plays.
-	if hasLoop && loop.Start >= 0 && loop.Start < loop.End && loop.End <= out.Frames() {
-		out.Loop = &loop
+	if hasLoop && loop.Within(out.Frames()) {
+		out.Loop = &Loop{Start: loop.Start, End: loop.End}
 	}
 	return out, nil
 }
@@ -300,7 +301,7 @@ func EncodeWAV(w io.Writer, buf *Buffer) error {
 
 	var smpl []byte
 	if buf.Loop != nil {
-		smpl = smplChunk(buf.SampleRate, *buf.Loop)
+		smpl = wavsmpl.Chunk(buf.SampleRate, wavsmpl.Loop{Start: buf.Loop.Start, End: buf.Loop.End})
 	}
 	dataSize64 := uint64(len(buf.Samples)) * bytesPerSample
 	if dataSize64 > math.MaxUint32-36-uint64(len(smpl)) {
@@ -352,54 +353,6 @@ func EncodeWAV(w io.Writer, buf *Buffer) error {
 		}
 	}
 	return nil
-}
-
-// smplHeaderSize and smplLoopSize are the sizes of a smpl chunk's fixed fields and of each loop record in it.
-const (
-	smplHeaderSize = 36
-	smplLoopSize   = 24
-)
-
-// smplChunk returns a sampler chunk, header included, holding loop as its one forward loop that repeats forever. A smpl chunk's loop end is the last frame played, so it is loop.End-1.
-func smplChunk(sampleRate int, loop Loop) []byte {
-	chunk := make([]byte, 8+smplHeaderSize+smplLoopSize)
-	copy(chunk[0:4], "smpl")
-	binary.LittleEndian.PutUint32(chunk[4:8], smplHeaderSize+smplLoopSize)
-	b := chunk[8:]
-	// Manufacturer and product are 0: no particular sampler.
-	binary.LittleEndian.PutUint32(b[8:12], uint32(1_000_000_000/sampleRate)) // sample period in nanoseconds
-	binary.LittleEndian.PutUint32(b[12:16], 60)                              // MIDI unity note: middle C, played at the recorded pitch
-	binary.LittleEndian.PutUint32(b[28:32], 1)                               // one loop
-	l := b[smplHeaderSize:]
-	// Cue point ID 0, type 0 (forward), fraction 0 and play count 0 (forever) stay zero.
-	binary.LittleEndian.PutUint32(l[8:12], uint32(loop.Start))
-	binary.LittleEndian.PutUint32(l[12:16], uint32(loop.End-1))
-	return chunk
-}
-
-// parseSmplLoop returns the first forward loop of a smpl chunk's body, with its end made exclusive, or false when it holds none.
-func parseSmplLoop(chunk []byte) (Loop, bool) {
-	if len(chunk) < smplHeaderSize {
-		return Loop{}, false
-	}
-	n := binary.LittleEndian.Uint32(chunk[28:32])
-	for i := uint64(0); i < uint64(n); i++ {
-		off := smplHeaderSize + i*smplLoopSize
-		if off+smplLoopSize > uint64(len(chunk)) {
-			break
-		}
-		l := chunk[off : off+smplLoopSize]
-		if binary.LittleEndian.Uint32(l[4:8]) != 0 {
-			continue
-		}
-		start := int64(binary.LittleEndian.Uint32(l[8:12]))
-		end := int64(binary.LittleEndian.Uint32(l[12:16])) + 1
-		if start > math.MaxInt32 || end > math.MaxInt32 {
-			return Loop{}, false
-		}
-		return Loop{Start: int(start), End: int(end)}, true
-	}
-	return Loop{}, false
 }
 
 func quantizeInt16(s float64) int16 {
