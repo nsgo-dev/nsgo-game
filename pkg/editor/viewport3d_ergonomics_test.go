@@ -13,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestMarquee3DFrustumPerspectiveAndOrthographic(t *testing.T) {
@@ -1398,4 +1399,46 @@ func TestMultiPaneViewStateTabSwitchingOpenProjectDemoAndSettings(t *testing.T) 
 	if parsed.Snap == nil || !parsed.Snap.Vertex {
 		t.Fatalf("EditorSettings snap.vertex did not round-trip: %+v", parsed.Snap)
 	}
+}
+
+// A press on a Split or Quad pane routes like a press on the single viewport: with Space held it navigates and edits nothing, and with a GridMap tool a press no pointer stroke drew (such as an accessibility action) paints one cell instead of selecting.
+func TestMultiPanePressRoutesLikeSingleViewport(t *testing.T) {
+	t.Run("space held", func(t *testing.T) {
+		ed := newTest3DEditor(t, sceneformat.ObjectDoc{ID: "cube", Mesh: "box", ScaleX: sceneformat.Float32(2), ScaleY: sceneformat.Float32(2), ScaleZ: sceneformat.Float32(2)})
+		// The cube sits low in pane 0, clear of the toolbar and legend overlays that cover the top of the viewport frame.
+		ed.Camera3D = editor.OrbitCamera3D{Target: [3]float32{0, 6, 0}, Pitch: 0.3, Distance: 20, FOV: float32(math.Pi / 3), Near: 0.5, Far: 1000}
+		ed.SetViewport3DLayout(editor.Viewport3DLayoutQuad)
+		app := start3DViewport(t, ed)
+		ed.ClearSelection()
+		cw, ch := ed.CanvasSize()
+		sx, sy, _, vis := ed.Camera3D.Project([3]float32{0, 0, 0}, cw, ch)
+		if !vis || sy < ch*0.7 || sy > ch*0.9 {
+			t.Fatalf("cube origin projects to (%v, %v) visible %v in a %vx%v pane, want its lower part", sx, sy, vis, cw, ch)
+		}
+		app.KeyDown("space")
+		app.PressAt("id:editor-viewport-pane-0", pt(sx, sy))
+		app.KeyUp("space")
+		if ed.SelectedID != "" {
+			t.Fatalf("a pane press with Space held selected %q, want nothing", ed.SelectedID)
+		}
+		app.PressAt("id:editor-viewport-pane-0", pt(sx, sy))
+		if ed.SelectedID != "cube" {
+			t.Fatalf("a pane press without Space selected %q, want cube", ed.SelectedID)
+		}
+	})
+	t.Run("gridmap tool", func(t *testing.T) {
+		_, ed := setupGridMapProject(t)
+		ed.Camera3D = editor.OrbitCamera3D{Target: [3]float32{2, 0, 2}, Pitch: 1.2, Distance: 20, FOV: float32(math.Pi / 3), Near: 0.5, Far: 1000}
+		ed.SetViewport3DLayout(editor.Viewport3DLayoutQuad)
+		// The GridMap palette narrows the viewport, so a larger window leaves pane 0 room below the toolbar and legend overlays.
+		app := start3DViewport(t, ed, nsgotest.Size(1600, 1000))
+		cw, ch := ed.CanvasSize()
+		app.PressAt("id:editor-viewport-pane-0", pt(cw/2, ch*0.85))
+		if got := ed.GridMap().Count(); got != 1 {
+			t.Fatalf("a pane press with the Paint tool left %d cells, want 1", got)
+		}
+		if ed.SelectedID != "keep_grid" {
+			t.Fatalf("a pane press with the Paint tool changed the selection to %q, want keep_grid", ed.SelectedID)
+		}
+	})
 }
