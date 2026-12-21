@@ -1713,6 +1713,10 @@
           "description": "Name is an optional human-readable name.",
           "type": "string"
         },
+        "spatialMode": {
+          "description": "SpatialMode optionally selects the default 3D spatialization mode: stereo or hrtf.",
+          "type": "string"
+        },
         "buses": {
           "description": "Buses are the layout's buses, each name once.",
           "type": "array",
@@ -1737,6 +1741,21 @@
             },
             "q": {
               "description": "Q is the filter's resonance; 0 is Butterworth (1/sqrt(2)).",
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        },
+        "BinauralEffect": {
+          "description": "BinauralEffect spatializes a stereo signal with HRTF binaural filtering at a fixed azimuth and elevation.",
+          "type": "object",
+          "properties": {
+            "azimuthDeg": {
+              "description": "AzimuthDeg is the horizontal angle in degrees in [-180, 180] (0 front, +90 right, -90 left, ±180 behind).",
+              "type": "number"
+            },
+            "elevationDeg": {
+              "description": "ElevationDeg is the vertical angle in degrees in [-90, 90] (+90 above, 0 horizon, -90 below).",
               "type": "number"
             }
           },
@@ -1940,6 +1959,14 @@
               "allOf": [
                 {
                   "$ref": "#/definitions/StereoWidthEffect"
+                }
+              ]
+            },
+            "binaural": {
+              "description": "Binaural spatializes a stereo signal with HRTF binaural cues (sound.Binaural).",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/BinauralEffect"
                 }
               ]
             },
@@ -4472,6 +4499,21 @@
       },
       "additionalProperties": false
     },
+    "BinauralEffect": {
+      "description": "BinauralEffect spatializes a stereo signal with HRTF binaural filtering at a fixed azimuth and elevation.",
+      "type": "object",
+      "properties": {
+        "azimuthDeg": {
+          "description": "AzimuthDeg is the horizontal angle in degrees in [-180, 180] (0 front, +90 right, -90 left, ±180 behind).",
+          "type": "number"
+        },
+        "elevationDeg": {
+          "description": "ElevationDeg is the vertical angle in degrees in [-90, 90] (+90 above, 0 horizon, -90 below).",
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
     "BitcrushEffect": {
       "description": "BitcrushEffect quantizes samples and holds frames for a lo-fi sound.",
       "type": "object",
@@ -4670,6 +4712,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/StereoWidthEffect"
+            }
+          ]
+        },
+        "binaural": {
+          "description": "Binaural spatializes a stereo signal with HRTF binaural cues (sound.Binaural).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BinauralEffect"
             }
           ]
         },

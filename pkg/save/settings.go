@@ -71,6 +71,9 @@ type AudioSettings struct {
 	// Balance shifts stereo voice panning in [-1, 1] (-1 full left, 0 centered, +1 full right)
 	// when mono audio is off.
 	Balance float64 `json:"balance,omitempty"`
+	// HeadphoneMode enables binaural HRTF 3D spatialization on sound.Mixer for headphone playback.
+	// Mono audio mode always takes precedence and cleanly bypasses HRTF.
+	HeadphoneMode bool `json:"headphone_mode,omitempty"`
 }
 
 // ResolveMono returns the effective mono setting given the platform's mono audio switch:
@@ -86,11 +89,12 @@ func (a AudioSettings) ResolveMono(systemMono bool) bool {
 // and replacing Groups cleanly when "groups" is explicitly present in JSON.
 func (a *AudioSettings) UnmarshalJSON(data []byte) error {
 	type rawAudio struct {
-		Master  *float64        `json:"master"`
-		Groups  json.RawMessage `json:"groups"`
-		Muted   *bool           `json:"muted"`
-		Mono    json.RawMessage `json:"mono"`
-		Balance *float64        `json:"balance"`
+		Master        *float64        `json:"master"`
+		Groups        json.RawMessage `json:"groups"`
+		Muted         *bool           `json:"muted"`
+		Mono          json.RawMessage `json:"mono"`
+		Balance       *float64        `json:"balance"`
+		HeadphoneMode *bool           `json:"headphone_mode"`
 	}
 	var raw rawAudio
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -116,6 +120,9 @@ func (a *AudioSettings) UnmarshalJSON(data []byte) error {
 	}
 	if raw.Balance != nil {
 		a.Balance = *raw.Balance
+	}
+	if raw.HeadphoneMode != nil {
+		a.HeadphoneMode = *raw.HeadphoneMode
 	}
 	if len(raw.Groups) > 0 {
 		trimmed := bytes.TrimSpace(raw.Groups)
@@ -1511,6 +1518,7 @@ func Apply(s Settings, targets SettingsTargets) error {
 			targets.Sound.FollowSystemMono()
 		}
 		targets.Sound.SetBalance(float32(s.Audio.Balance))
+		targets.Sound.SetHeadphoneMode(s.Audio.HeadphoneMode)
 	}
 	if targets.SetMasterVolume != nil {
 		targets.SetMasterVolume(effectiveMaster)

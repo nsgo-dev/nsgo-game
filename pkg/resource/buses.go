@@ -17,6 +17,8 @@ type BusLayout struct {
 	Header `yaml:",inline"`
 	// Name is an optional human-readable name.
 	Name string `yaml:"name,omitempty"`
+	// SpatialMode optionally selects the default 3D spatialization mode: stereo or hrtf.
+	SpatialMode string `yaml:"spatialMode,omitempty"`
 	// Buses are the layout's buses, each name once.
 	Buses []Bus `yaml:"buses,omitempty"`
 }
@@ -71,6 +73,8 @@ type BusEffect struct {
 	Panner *PannerEffect `yaml:"panner,omitempty"`
 	// StereoWidth narrows or widens a stereo signal (sound.StereoWidth).
 	StereoWidth *StereoWidthEffect `yaml:"stereoWidth,omitempty"`
+	// Binaural spatializes a stereo signal with HRTF binaural cues (sound.Binaural).
+	Binaural *BinauralEffect `yaml:"binaural,omitempty"`
 	// Custom is a plugin-registered bus effect built through sound.RegisterEffect.
 	Custom *CustomEffect `yaml:"custom,omitempty"`
 }
@@ -284,6 +288,14 @@ type StereoWidthEffect struct {
 	Width float64 `yaml:"width"`
 }
 
+// BinauralEffect spatializes a stereo signal with HRTF binaural filtering at a fixed azimuth and elevation.
+type BinauralEffect struct {
+	// AzimuthDeg is the horizontal angle in degrees in [-180, 180] (0 front, +90 right, -90 left, ±180 behind).
+	AzimuthDeg float64 `yaml:"azimuthDeg,omitempty"`
+	// ElevationDeg is the vertical angle in degrees in [-90, 90] (+90 above, 0 horizon, -90 below).
+	ElevationDeg float64 `yaml:"elevationDeg,omitempty"`
+}
+
 // FilterEffect is a low-pass or high-pass biquad filter.
 type FilterEffect struct {
 	// CutoffHz is the cutoff frequency in hertz; it must be positive.
@@ -334,6 +346,9 @@ func (b *BusLayout) Validate() error {
 	}
 	if err := b.Header.validate(KindBusLayout); err != nil {
 		return err
+	}
+	if b.SpatialMode != "" && b.SpatialMode != "stereo" && b.SpatialMode != "hrtf" {
+		return loaderr.Errorf("spatialMode", "set spatialMode to stereo or hrtf, or omit it", "resource: bus layout spatialMode %q must be stereo or hrtf", b.SpatialMode)
 	}
 	seen := make(map[string]struct{}, len(b.Buses))
 	for i := range b.Buses {
@@ -426,13 +441,13 @@ func (e *BusEffect) validateAt(ePath, busName string, idx int) error {
 	for _, p := range []bool{e.LowPass != nil, e.HighPass != nil, e.Delay != nil, e.Reverb != nil, e.Gain != nil, e.Bitcrush != nil,
 		e.BandPass != nil, e.Notch != nil, e.PeakingEQ != nil, e.LowShelf != nil, e.HighShelf != nil, e.EQ != nil,
 		e.Compressor != nil, e.Limiter != nil, e.Distortion != nil, e.Chorus != nil, e.Phaser != nil, e.PitchShift != nil,
-		e.Panner != nil, e.StereoWidth != nil, e.Custom != nil} {
+		e.Panner != nil, e.StereoWidth != nil, e.Binaural != nil, e.Custom != nil} {
 		if p {
 			set++
 		}
 	}
 	if set != 1 {
-		return loaderr.Errorf(ePath, "set exactly one effect on each entry: lowPass, highPass, delay, reverb, gain, bitcrush, bandPass, notch, peakingEq, lowShelf, highShelf, eq, compressor, limiter, distortion, chorus, phaser, pitchShift, panner, stereoWidth or custom", "resource: bus %q effect %d: exactly one effect must be set, got %d", busName, idx, set)
+		return loaderr.Errorf(ePath, "set exactly one effect on each entry: lowPass, highPass, delay, reverb, gain, bitcrush, bandPass, notch, peakingEq, lowShelf, highShelf, eq, compressor, limiter, distortion, chorus, phaser, pitchShift, panner, stereoWidth, binaural or custom", "resource: bus %q effect %d: exactly one effect must be set, got %d", busName, idx, set)
 	}
 	switch {
 	case e.LowPass != nil:
@@ -537,6 +552,13 @@ func (e *BusEffect) validateAt(ePath, busName string, idx int) error {
 	case e.StereoWidth != nil:
 		if !finite64(e.StereoWidth.Width) || e.StereoWidth.Width < 0 || e.StereoWidth.Width > 4 {
 			return loaderr.Errorf(ePath+".stereoWidth.width", "set stereoWidth.width from 0 to 4", "resource: bus %q effect %d: stereoWidth width %v must be in [0, 4]", busName, idx, e.StereoWidth.Width)
+		}
+	case e.Binaural != nil:
+		if !finite64(e.Binaural.AzimuthDeg) || e.Binaural.AzimuthDeg < -180 || e.Binaural.AzimuthDeg > 180 {
+			return loaderr.Errorf(ePath+".binaural.azimuthDeg", "set binaural.azimuthDeg from -180 to 180", "resource: bus %q effect %d: binaural azimuthDeg %v must be in [-180, 180]", busName, idx, e.Binaural.AzimuthDeg)
+		}
+		if !finite64(e.Binaural.ElevationDeg) || e.Binaural.ElevationDeg < -90 || e.Binaural.ElevationDeg > 90 {
+			return loaderr.Errorf(ePath+".binaural.elevationDeg", "set binaural.elevationDeg from -90 to 90", "resource: bus %q effect %d: binaural elevationDeg %v must be in [-90, 90]", busName, idx, e.Binaural.ElevationDeg)
 		}
 	case e.Custom != nil:
 		if err := e.Custom.validateAt(ePath+".custom", busName, idx); err != nil {
@@ -704,6 +726,8 @@ func (e *BusEffect) Effect() sound.BusEffect {
 		return sound.Panner(e.Panner.Pan)
 	case e.StereoWidth != nil:
 		return sound.StereoWidth(e.StereoWidth.Width)
+	case e.Binaural != nil:
+		return sound.Binaural(e.Binaural.AzimuthDeg, e.Binaural.ElevationDeg)
 	case e.Custom != nil:
 		fx, err := sound.BuildEffect(e.Custom.Type, e.Custom.Params)
 		if err != nil {
@@ -728,10 +752,16 @@ func (bus *Bus) Chain() sound.EffectChain {
 	return chain
 }
 
-// Apply sets each bus's effect chain on m with sound.Mixer.SetGroupEffects; a bus with no effects clears its group's chain. Groups the layout does not name keep their chains, and volumes are left to the player's settings.
+// Apply sets each bus's effect chain on m with sound.Mixer.SetGroupEffects and applies SpatialMode when set; a bus with no effects clears its group's chain. Groups the layout does not name keep their chains, and volumes are left to the player's settings.
 func (b *BusLayout) Apply(m *sound.Mixer) {
 	if b == nil || m == nil {
 		return
+	}
+	switch b.SpatialMode {
+	case "hrtf":
+		m.SetSpatialMode(sound.SpatialModeHRTF)
+	case "stereo":
+		m.SetSpatialMode(sound.SpatialModeStereo)
 	}
 	for i := range b.Buses {
 		bus := &b.Buses[i]
@@ -739,10 +769,16 @@ func (b *BusLayout) Apply(m *sound.Mixer) {
 	}
 }
 
-// ApplySoftware sets each bus's stateful effect chain (including sidechain compressors and lookahead limiters) on m with sound.SoftwareMixer.SetBusEffects.
+// ApplySoftware sets each bus's stateful effect chain (including sidechain compressors, lookahead limiters, and binaural effects) on m with sound.SoftwareMixer.SetBusEffects and applies SpatialMode when set.
 func (b *BusLayout) ApplySoftware(m *sound.SoftwareMixer) {
 	if b == nil || m == nil {
 		return
+	}
+	switch b.SpatialMode {
+	case "hrtf":
+		m.SetSpatialMode(sound.SpatialModeHRTF)
+	case "stereo":
+		m.SetSpatialMode(sound.SpatialModeStereo)
 	}
 	for i := range b.Buses {
 		bus := &b.Buses[i]

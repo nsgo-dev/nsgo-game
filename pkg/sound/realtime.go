@@ -492,6 +492,8 @@ type voicePlayback interface {
 	SetPan(float32)
 	SetRate(float32)
 	SetCutoffHz(float32)
+	SetSpatialMode(SpatialMode)
+	SetDirection(azimuthDeg, elevationDeg float32)
 	Stop()
 	endedUntracked(cx *core.Scope) bool
 	audioPlayback() *audio.Playback
@@ -512,6 +514,8 @@ func (h hwPlayback) SetVolume(v float32)            { h.p.SetVolume(v) }
 func (h hwPlayback) SetPan(pan float32)             { h.p.SetPan(pan) }
 func (h hwPlayback) SetRate(rate float32)           { h.p.SetRate(rate) }
 func (h hwPlayback) SetCutoffHz(float32)            {}
+func (h hwPlayback) SetSpatialMode(SpatialMode)     {}
+func (h hwPlayback) SetDirection(float32, float32)  {}
 func (h hwPlayback) Stop()                          { h.p.Stop() }
 func (h hwPlayback) audioPlayback() *audio.Playback { return h.p }
 func (h hwPlayback) endedUntracked(cx *core.Scope) bool {
@@ -554,6 +558,24 @@ func (r *rtPlayback) SetCutoffHz(hz float32) {
 		return
 	}
 	r.slot.cutoffHz.Store(math.Float32bits(sanitizeCutoff32(hz)))
+}
+
+func (r *rtPlayback) SetSpatialMode(mode SpatialMode) {
+	if !r.ownsSlot() {
+		return
+	}
+	if mode != SpatialModeHRTF {
+		mode = SpatialModeStereo
+	}
+	r.slot.spatialMode.Store(uint32(mode))
+}
+
+func (r *rtPlayback) SetDirection(azimuthDeg, elevationDeg float32) {
+	if !r.ownsSlot() {
+		return
+	}
+	r.slot.azimuthDeg.Store(math.Float32bits(sanitizeAzimuthDeg(azimuthDeg)))
+	r.slot.elevationDeg.Store(math.Float32bits(sanitizeElevationDeg(elevationDeg)))
 }
 
 func (r *rtPlayback) SetPaused(paused bool) {
@@ -875,13 +897,16 @@ type rtVoiceSlot struct {
 	engineGen uint64
 
 	// Lock-free atomic live voice controls (written by engine goroutine, read by audio thread).
-	gain     atomic.Uint32
-	pan      atomic.Uint32
-	rate     atomic.Uint32
-	cutoffHz atomic.Uint32
-	paused   atomic.Bool
-	stopReq  atomic.Uint64
-	doneGen  atomic.Uint64
+	gain         atomic.Uint32
+	pan          atomic.Uint32
+	rate         atomic.Uint32
+	cutoffHz     atomic.Uint32
+	spatialMode  atomic.Uint32
+	azimuthDeg   atomic.Uint32
+	elevationDeg atomic.Uint32
+	paused       atomic.Bool
+	stopReq      atomic.Uint64
+	doneGen      atomic.Uint64
 
 	// Audio-thread-only playback and filter state.
 	audio rtVoiceAudioState
@@ -1239,6 +1264,10 @@ func (rt *rtEngine) publishOrder() {
 }
 
 func (rt *rtEngine) startVoice(pcm *rtPCM, bus string, gain, pan, rate, cutoffHz float32, loop bool, loopStartFrame int) *rtPlayback {
+	return rt.startVoiceSpatial(pcm, bus, gain, pan, rate, cutoffHz, SpatialModeStereo, 0, 0, loop, loopStartFrame)
+}
+
+func (rt *rtEngine) startVoiceSpatial(pcm *rtPCM, bus string, gain, pan, rate, cutoffHz float32, mode SpatialMode, azimuthDeg, elevationDeg float32, loop bool, loopStartFrame int) *rtPlayback {
 	if rt == nil || pcm == nil || pcm.frames <= 0 {
 		return nil
 	}
@@ -1246,6 +1275,10 @@ func (rt *rtEngine) startVoice(pcm *rtPCM, bus string, gain, pan, rate, cutoffHz
 	slotIdx := rt.findFreeSlot()
 	if slotIdx < 0 {
 		return nil
+	}
+
+	if mode != SpatialModeHRTF {
+		mode = SpatialModeStereo
 	}
 
 	rt.nextGen++
@@ -1256,6 +1289,9 @@ func (rt *rtEngine) startVoice(pcm *rtPCM, bus string, gain, pan, rate, cutoffHz
 	slot.pan.Store(math.Float32bits(clampPan(pan)))
 	slot.rate.Store(math.Float32bits(voiceRate(rate)))
 	slot.cutoffHz.Store(math.Float32bits(sanitizeCutoff32(cutoffHz)))
+	slot.spatialMode.Store(uint32(mode))
+	slot.azimuthDeg.Store(math.Float32bits(sanitizeAzimuthDeg(azimuthDeg)))
+	slot.elevationDeg.Store(math.Float32bits(sanitizeElevationDeg(elevationDeg)))
 	slot.paused.Store(false)
 
 	if loopStartFrame < 0 || loopStartFrame >= pcm.frames {
@@ -1414,13 +1450,23 @@ func (rt *rtEngine) render(buf []float32) int {
 			pan := math.Float32frombits(slot.pan.Load())
 			rate := math.Float32frombits(slot.rate.Load())
 			cutoff := math.Float32frombits(slot.cutoffHz.Load())
+			mode := SpatialMode(slot.spatialMode.Load())
+			az := math.Float32frombits(slot.azimuthDeg.Load())
+			el := math.Float32frombits(slot.elevationDeg.Load())
 
 			voiceBuf := rt.voiceScratch[:nSamples]
 			finished := rt.resampleVoice(&slot.audio, voiceBuf, nFrames, rate)
 
 			sv := slot.audio.sv
+			sv.SetMono(mono)
+			if !mono && mode == SpatialModeHRTF {
+				sv.SetSpatialMode(SpatialModeHRTF)
+				sv.SetDirection(az, el)
+			} else {
+				sv.SetSpatialMode(SpatialModeStereo)
+				sv.SetPan(pan)
+			}
 			sv.SetGain(gain)
-			sv.SetPan(pan)
 			sv.SetCutoffHz(cutoff)
 			sv.Process(voiceBuf)
 
@@ -1450,12 +1496,12 @@ func (rt *rtEngine) render(buf []float32) int {
 				continue
 			}
 			rt.visited[id] = true
-			rt.processBus(id, busCount, nSamples, outBlock, defSends)
+			rt.processBus(id, busCount, nSamples, outBlock, defSends, mono)
 		}
 		for id := range busCount {
 			if !rt.visited[id] {
 				rt.visited[id] = true
-				rt.processBus(id, busCount, nSamples, outBlock, defSends)
+				rt.processBus(id, busCount, nSamples, outBlock, defSends, mono)
 			}
 		}
 
@@ -1592,7 +1638,7 @@ func (rt *rtEngine) resampleVoice(v *rtVoiceAudioState, dst []float32, nFrames i
 	return false
 }
 
-func (rt *rtEngine) processBus(id, busCount, nSamples int, outBlock []float32, defSends *rtBusSendList) {
+func (rt *rtEngine) processBus(id, busCount, nSamples int, outBlock []float32, defSends *rtBusSendList, mono bool) {
 	b := rt.buses[id].Load()
 	if b == nil {
 		return
@@ -1606,6 +1652,9 @@ func (rt *rtEngine) processBus(id, busCount, nSamples int, outBlock []float32, d
 	for _, entry := range b.effects {
 		if entry.fx == nil {
 			continue
+		}
+		if bv, ok := entry.fx.(*BinauralVoice); ok {
+			bv.SetMono(mono)
 		}
 		if entry.sc != nil && entry.keyBusID >= 0 && entry.keyBusID < busCount {
 			var key []float32

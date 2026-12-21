@@ -212,7 +212,8 @@ func TestStartupLoadAndApplyAllTargets(t *testing.T) {
 				"sfx":   0.75,
 				"ui":    0.3,
 			},
-			Muted: false,
+			Muted:         false,
+			HeadphoneMode: true,
 		}
 		want.Bindings = map[string][]string{
 			"jump":   {"Space", "GamepadA"},
@@ -299,8 +300,8 @@ func TestStartupLoadAndApplyAllTargets(t *testing.T) {
 			t.Fatalf("LoadAndApply: %v", err)
 		}
 
-		if !near32(mixer.Master(), 0.8) || !near32(mixer.Volume("music"), 0.45) || !near32(mixer.Volume("sfx"), 0.75) || !near32(mixer.Volume("ui"), 0.3) {
-			t.Fatalf("mixer volumes = master:%v music:%v sfx:%v ui:%v", mixer.Master(), mixer.Volume("music"), mixer.Volume("sfx"), mixer.Volume("ui"))
+		if !near32(mixer.Master(), 0.8) || !near32(mixer.Volume("music"), 0.45) || !near32(mixer.Volume("sfx"), 0.75) || !near32(mixer.Volume("ui"), 0.3) || !mixer.HeadphoneMode() {
+			t.Fatalf("mixer volumes/headphone = master:%v music:%v sfx:%v ui:%v headphone:%v", mixer.Master(), mixer.Volume("music"), mixer.Volume("sfx"), mixer.Volume("ui"), mixer.HeadphoneMode())
 		}
 		if !near64(gotMaster, 0.8) || !maps.Equal(gotGroups, want.Audio.Groups) {
 			t.Fatalf("audio callbacks = master:%v groups:%+v", gotMaster, gotGroups)

@@ -176,3 +176,30 @@ func ExampleNewRealtimeMixer() {
 	// Output:
 	// enabled=true maxVoices=64 frames=256 send=0.25 peak=0.25
 }
+
+// BinauralVoice spatializes mono or stereo audio with pure-Go HRTF filtering (ITD,
+// frequency-dependent ILD, and elevation/pinna cues), cleanly bypassing HRTF in mono mode.
+func ExampleBinauralVoice() {
+	const sr = 48000
+	voice := sound.NewBinauralVoice(sr)
+	voice.SetDirection(90, 0) // directly right on the horizontal plane
+	voice.Reset()
+
+	// Feed a 3 kHz tone and compare ipsilateral (right) vs contralateral (left) RMS.
+	src := make([]float32, 1024)
+	for i := range src {
+		src[i] = float32(math.Sin(2 * math.Pi * 3000 * float64(i) / sr))
+	}
+	stereo := make([]float32, len(src)*2)
+	voice.ProcessMono(stereo, src)
+
+	var lEnergy, rEnergy float64
+	for i := 256; i < len(src); i++ {
+		lEnergy += float64(stereo[i*2]) * float64(stereo[i*2])
+		rEnergy += float64(stereo[i*2+1]) * float64(stereo[i*2+1])
+	}
+	itdMs := sound.DefaultHRTFDataset(sr).ITDSeconds(90, 0) * 1000
+	fmt.Printf("itd=%.2fms rightLouder=%v\n", itdMs, rEnergy > lEnergy)
+	// Output:
+	// itd=0.66ms rightLouder=true
+}
