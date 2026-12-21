@@ -269,16 +269,16 @@ type decodedAudioMeta struct {
 	prefix   string
 }
 
+// assetDrawerRailKey versions the catalog's structure: the assets listed, their filters, folders and counts. It leaves out thumbnails finishing off the UI goroutine (thumbReadyRev), which only fill in an item's picture and the text derived from it: views rebuilt on every finished thumbnail would replace their buttons while the user presses them. Views follow thumbnails through newAssetThumbRevMemo instead.
 type assetDrawerRailKey struct {
-	projectPath   string
-	filesRev      uint64
-	assetsRev     uint64
-	drawerRev     uint64
-	thumbReadyRev uint64
-	scenesRev     uint64
-	viewRev       uint64
-	hasProject    bool
-	lang          string
+	projectPath string
+	filesRev    uint64
+	assetsRev   uint64
+	drawerRev   uint64
+	scenesRev   uint64
+	viewRev     uint64
+	hasProject  bool
+	lang        string
 }
 
 type assetDrawerInspectorKey struct {
@@ -298,15 +298,14 @@ func (e *Editor) assetDrawerRailKey() assetDrawerRailKey {
 		return assetDrawerRailKey{}
 	}
 	return assetDrawerRailKey{
-		projectPath:   e.ProjectPath,
-		filesRev:      e.filesRev,
-		assetsRev:     e.assetsRev,
-		drawerRev:     e.assetDrawer.drawerRev,
-		thumbReadyRev: e.thumbReadyRev.Load(),
-		scenesRev:     e.scenesRev,
-		viewRev:       e.assetDrawer.viewRev,
-		hasProject:    e.Project != nil,
-		lang:          e.ResolvedLanguage(),
+		projectPath: e.ProjectPath,
+		filesRev:    e.filesRev,
+		assetsRev:   e.assetsRev,
+		drawerRev:   e.assetDrawer.drawerRev,
+		scenesRev:   e.scenesRev,
+		viewRev:     e.assetDrawer.viewRev,
+		hasProject:  e.Project != nil,
+		lang:        e.ResolvedLanguage(),
 	}
 }
 
@@ -1197,6 +1196,32 @@ func (e *Editor) patchCachedCatalogThumbnails() {
 			e.populateImageSliceAndMeta(it)
 		}
 	}
+}
+
+// assetDrawerItem returns the project catalog's entry for relPath with the thumbnails finished since the catalog was built patched in, or false when no project catalog lists it.
+func (e *Editor) assetDrawerItem(relPath string) (AssetDrawerItem, bool) {
+	if e == nil || e.Project == nil || e.ProjectPath == "" {
+		return AssetDrawerItem{}, false
+	}
+	all, _ := e.ensureAssetDrawerCatalog()
+	// ensureAssetDrawerCatalog builds the catalog in path order.
+	i, ok := slices.BinarySearchFunc(all, relPath, func(it AssetDrawerItem, p string) int {
+		return strings.Compare(it.Path, p)
+	})
+	if !ok {
+		return AssetDrawerItem{}, false
+	}
+	return all[i], true
+}
+
+// sameAssetDrawerThumb reports whether a and b are the same asset showing the same thumbnail and the text derived from it: the fields patchCachedCatalogThumbnails fills in when a thumbnail finishes.
+func sameAssetDrawerThumb(a, b AssetDrawerItem) bool {
+	return a.Path == b.Path &&
+		a.Image.Pixels == b.Image.Pixels &&
+		a.Rect.X == b.Rect.X && a.Rect.Y == b.Rect.Y && a.Rect.W == b.Rect.W && a.Rect.H == b.Rect.H &&
+		a.ImageWidth == b.ImageWidth && a.ImageHeight == b.ImageHeight &&
+		a.Dims == b.Dims && a.Meta == b.Meta &&
+		len(a.Clips) == len(b.Clips)
 }
 
 func (e *Editor) buildResolverOnlyAssets() []AssetDrawerItem {

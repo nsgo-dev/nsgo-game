@@ -264,3 +264,67 @@ func TestAssetDrawerThumbCompletionPatchesWithoutRescan(t *testing.T) {
 		}
 	}
 }
+
+// TestAssetDrawerThumbnailsKeepControlsMounted guards presses against thumbnails finishing off the UI goroutine: each event of a press settles what the workers posted, so controls rebuilt in between lose the press.
+func TestAssetDrawerThumbnailsKeepControlsMounted(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel string, data []byte) {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("game.yaml", []byte("version: 2\nname: ThumbMount\nid: dev.nsgo.thumbmount\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\n"))
+	write("art/a.png", makeInternalTestPNG(t, 16, 16))
+	write("art/b.png", makeInternalTestPNG(t, 24, 24))
+
+	ed, err := New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ed.Close() })
+	ed.ProjectAssets = true
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	ed.SetLeftRailMode(LeftRailAssets)
+	ed.SelectAssetPath("art/b.png")
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return EditorView(cx, ed)
+	}, nsgotest.Size(1280, 720))
+	app.Settle()
+
+	// Other assets' thumbnails leave the rail and the cards in place.
+	selectors := []string{"id:asset-folder-all", "id:asset-filter-unused", "id:asset-card-art-a-png", "id:asset-card-art-b-png"}
+	ids := make(map[string]any, len(selectors)+1)
+	for _, sel := range selectors {
+		ids[sel] = app.Find(sel).ID
+	}
+	ed.WaitAssetThumbnails()
+	app.Settle()
+
+	// The inspector rebuilds for the selected asset's own thumbnail only; report one more finishing as the thumbnail service does, so this runs whether or not the real ones finished during the first Settle.
+	selectors = append(selectors, "id:asset-preview-box")
+	ids["id:asset-preview-box"] = app.Find("id:asset-preview-box").ID
+	app.Post(func() {
+		ed.thumbReadyRev.Add(1)
+		ed.notify()
+	})
+	app.Settle()
+
+	for _, sel := range selectors {
+		if got := app.Find(sel).ID; got != ids[sel] {
+			t.Errorf("%s was rebuilt when thumbnails finished: view %v, was %v", sel, got, ids[sel])
+		}
+	}
+	if got, want := app.Find("id:asset-card-art-a-png").Props.Label, "a.png, 16 × 16"; got != want {
+		t.Errorf("card label after its thumbnail finished = %q, want %q", got, want)
+	}
+	if got, want := app.Find("id:asset-preview-dims").Text, "24 × 24"; got != want {
+		t.Errorf("inspector dims after the selected thumbnail finished = %q, want %q", got, want)
+	}
+}
