@@ -4,4 +4,4 @@
 
 ### Added
 
-- `editor`: local agent discovery probes every agent table binary's version, keeps it in `agents-cache.yaml` beside `agents.yaml` for a day, and shows it beside Claude Code and Codex in the Connect step and Settings (#4200).
+- `editor`: local agent discovery probes every agent table binary's version in the background, keeps it in `agents-cache.yaml` beside `agents.yaml` for a day, and shows it beside Claude Code and Codex in the Connect step and Settings (#4200).

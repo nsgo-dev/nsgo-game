@@ -85,6 +85,24 @@ func TestProbeReportsVersionButNotSignIn(t *testing.T) {
 	}
 }
 
+func TestProbeEnvRunsTheBinaryInTheGivenEnvironment(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := ProbeEnv(context.Background(), "fake", exe, append(os.Environ(), "AGENTDIR_FAKE_AGENT=1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Version != "9.9.9 (fake agent)" {
+		t.Errorf("Version = %q", info.Version)
+	}
+	t.Setenv("AGENTDIR_FAKE_AGENT", "1")
+	if _, err := ProbeEnv(context.Background(), "fake", exe, []string{"AGENTDIR_FAKE_AGENT=0"}); err == nil {
+		t.Fatal("ProbeEnv ran the binary in the caller's environment instead of env")
+	}
+}
+
 func TestValidateModelIDRefusesFlagShapedValues(t *testing.T) {
 	for _, v := range []string{"gpt-5", "claude-opus-4", "vendor/model@2025+beta", "o3:high", "a", strings.Repeat("x", 128), "x-"} {
 		if err := ValidateModelID(v); err != nil {
