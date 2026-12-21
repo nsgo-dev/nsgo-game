@@ -25,7 +25,7 @@ type compressFixture struct {
 }
 
 // meshoptFixtureGLB returns an uncompressed GLB with a triangle primitive (POSITION, NORMAL, TANGENT, TEXCOORD_0, uint16 indices), a line primitive sharing its vertices, and an animation with LINEAR rotation and translation channels.
-func meshoptFixtureGLB(t *testing.T) ([]byte, compressFixture) {
+func meshoptFixtureGLB(t testing.TB) ([]byte, compressFixture) {
 	t.Helper()
 	const w, h = 9, 7
 	var f compressFixture
