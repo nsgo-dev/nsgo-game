@@ -30,6 +30,32 @@ func QuatFromAxisAngle(axis Vec3, rad float32) Quat {
 	}
 }
 
+// QuatFromUnitVectors returns a unit quaternion representing the shortest-arc
+// rotation that maps direction from onto direction to. Both vectors are
+// normalized internally; if either has zero length, QuatIdentity is returned.
+// Antiparallel vectors produce a 180-degree rotation around a deterministic
+// orthogonal axis.
+func QuatFromUnitVectors(from, to Vec3) Quat {
+	a := from.Norm()
+	b := to.Norm()
+	if a == (Vec3{}) || b == (Vec3{}) {
+		return QuatIdentity()
+	}
+	r := a.Dot(b) + 1
+	if r < 1e-6 {
+		// Antiparallel: pick a deterministic axis orthogonal to a.
+		var axis Vec3
+		if absf(a.X) > absf(a.Z) {
+			axis = Vec3{-a.Y, a.X, 0}
+		} else {
+			axis = Vec3{0, -a.Z, a.Y}
+		}
+		return Quat{X: axis.X, Y: axis.Y, Z: axis.Z, W: 0}.Norm()
+	}
+	c := a.Cross(b)
+	return Quat{X: c.X, Y: c.Y, Z: c.Z, W: r}.Norm()
+}
+
 // QuatFromEuler builds a unit quaternion from intrinsic YXZ Euler angles
 // (yaw around +Y, then pitch around local +X, then roll around local +Z),
 // equivalent to Ry(yaw) * Rx(pitch) * Rz(roll). All angles are in radians.
@@ -289,6 +315,31 @@ func (q Quat) Nlerp(b Quat, t float32) Quat {
 		Z: Lerp(a.Z, c.Z, t),
 		W: Lerp(a.W, c.W, t),
 	}.Norm()
+}
+
+// AngleTo returns the unsigned shortest-arc rotation angle in radians [0, pi]
+// between q and b, accounting for the double-cover equivalence q == -q.
+func (q Quat) AngleTo(b Quat) float32 {
+	a := q.Norm()
+	c := b.Norm()
+	rel := a.Conj().Mul(c)
+	rx, ry, rz, rw := float64(rel.X), float64(rel.Y), float64(rel.Z), float64(rel.W)
+	vLen := math.Sqrt(rx*rx + ry*ry + rz*rz)
+	return float32(2 * math.Atan2(vLen, math.Abs(rw)))
+}
+
+// RotateTowards rotates q toward target along the shortest arc by at most
+// maxAngle radians. If maxAngle <= 0, q.Norm() is returned; if target is
+// within maxAngle, target.Norm() is returned.
+func (q Quat) RotateTowards(target Quat, maxAngle float32) Quat {
+	if maxAngle <= 0 {
+		return q.Norm()
+	}
+	angle := q.AngleTo(target)
+	if angle == 0 || angle <= maxAngle {
+		return target.Norm()
+	}
+	return q.Slerp(target, maxAngle/angle)
 }
 
 // ApproxEqual reports whether q and b represent approximately the same rotation

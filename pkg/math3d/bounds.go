@@ -94,6 +94,47 @@ func (b AABB) Intersects(other AABB) bool {
 		b.Min.Z <= other.Max.Z && b.Max.Z >= other.Min.Z
 }
 
+// Intersect returns the overlapping AABB of b and other, or AABBEmpty if they
+// do not overlap or either is empty.
+func (b AABB) Intersect(other AABB) AABB {
+	if b.Empty() || other.Empty() {
+		return AABBEmpty()
+	}
+	out := AABB{
+		Min: b.Min.Max(other.Min),
+		Max: b.Max.Min(other.Max),
+	}
+	if out.Empty() {
+		return AABBEmpty()
+	}
+	return out
+}
+
+// ClampPoint restricts p to the closed box b. If b is empty, p is returned unchanged.
+func (b AABB) ClampPoint(p Vec3) Vec3 {
+	if b.Empty() {
+		return p
+	}
+	return p.Clamp(b.Min, b.Max)
+}
+
+// ClosestPoint returns the point in or on b closest to p (equivalent to ClampPoint).
+func (b AABB) ClosestPoint(p Vec3) Vec3 {
+	return b.ClampPoint(p)
+}
+
+// BoundingSphere returns the smallest sphere centered at b.Center() enclosing b.
+// If b is empty, a sphere with Radius -1 is returned.
+func (b AABB) BoundingSphere() Sphere {
+	if b.Empty() {
+		return Sphere{Radius: -1}
+	}
+	return Sphere{
+		Center: b.Center(),
+		Radius: b.HalfExtents().Len(),
+	}
+}
+
 // Transform returns the tight axis-aligned bounding box enclosing b after
 // transforming by m. For affine matrices this uses Arvo's exact O(1) method;
 // for projective matrices all 8 corners are transformed.
@@ -174,6 +215,68 @@ func (s Sphere) IntersectsAABB(b AABB) bool {
 	return s.Center.DistSq(closest) <= s.Radius*s.Radius
 }
 
+// ExpandPoint returns the smallest sphere containing both s and point p.
+// If s has negative radius (empty), a zero-radius sphere at p is returned.
+func (s Sphere) ExpandPoint(p Vec3) Sphere {
+	if s.Radius < 0 {
+		return Sphere{Center: p, Radius: 0}
+	}
+	diff := p.Sub(s.Center)
+	distSq := diff.LenSq()
+	if distSq <= s.Radius*s.Radius {
+		return s
+	}
+	dist := sqrtf(distSq)
+	newRadius := (s.Radius + dist) * 0.5
+	k := (newRadius - s.Radius) / dist
+	return Sphere{
+		Center: s.Center.Add(diff.Scale(k)),
+		Radius: newRadius,
+	}
+}
+
+// Union returns the smallest sphere enclosing both s and other.
+// If either sphere has negative radius (empty), the other is returned.
+func (s Sphere) Union(other Sphere) Sphere {
+	if s.Radius < 0 {
+		return other
+	}
+	if other.Radius < 0 {
+		return s
+	}
+	diff := other.Center.Sub(s.Center)
+	dist := diff.Len()
+	if dist+other.Radius <= s.Radius {
+		return s
+	}
+	if dist+s.Radius <= other.Radius {
+		return other
+	}
+	newRadius := (dist + s.Radius + other.Radius) * 0.5
+	k := (newRadius - s.Radius) / dist
+	return Sphere{
+		Center: s.Center.Add(diff.Scale(k)),
+		Radius: newRadius,
+	}
+}
+
+// Transform returns a bounding sphere enclosing s transformed by m.
+// The radius is scaled by the maximum column length of m's upper-left 3x3.
+// If s has negative radius, s is returned unchanged.
+func (s Sphere) Transform(m Mat4) Sphere {
+	if s.Radius < 0 {
+		return s
+	}
+	sx := Vec3{m[0], m[1], m[2]}.LenSq()
+	sy := Vec3{m[4], m[5], m[6]}.LenSq()
+	sz := Vec3{m[8], m[9], m[10]}.LenSq()
+	maxScale := sqrtf(max(sx, max(sy, sz)))
+	return Sphere{
+		Center: m.TransformPoint(s.Center),
+		Radius: s.Radius * maxScale,
+	}
+}
+
 // Plane is an infinite plane satisfying Normal · p + D = 0.
 // When Normal is unit-length, SignedDist returns the signed Euclidean distance
 // from the plane (positive on the side Normal points toward).
@@ -189,9 +292,66 @@ func PlaneFromPointNormal(point, normal Vec3) Plane {
 	return Plane{Normal: n, D: -n.Dot(point)}
 }
 
+// PlaneFromCoplanarPoints builds a normalized plane passing through points a,
+// b, and c with outward normal in the right-handed CCW direction (b - a) × (c - a).
+// If the points are collinear, the zero Plane is returned.
+func PlaneFromCoplanarPoints(a, b, c Vec3) Plane {
+	return PlaneFromPointNormal(a, b.Sub(a).Cross(c.Sub(a)))
+}
+
 // SignedDist returns Normal · point + D (signed Euclidean distance when Normal is normalized).
 func (p Plane) SignedDist(point Vec3) float32 {
 	return p.Normal.Dot(point) + p.D
+}
+
+// ProjectPoint returns the orthogonal projection of point onto plane p.
+// If p.Normal has zero length, point is returned unchanged.
+func (p Plane) ProjectPoint(point Vec3) Vec3 {
+	lenSq := p.Normal.LenSq()
+	if lenSq == 0 {
+		return point
+	}
+	t := (p.Normal.Dot(point) + p.D) / lenSq
+	return point.Sub(p.Normal.Scale(t))
+}
+
+// IntersectLine tests finite segment line against plane p, returning the
+// intersection point and true if they intersect. If line is coplanar with p,
+// line.Start and true are returned.
+func (p Plane) IntersectLine(line Line3) (Vec3, bool) {
+	nLen := p.Normal.Len()
+	if nLen == 0 {
+		return Vec3{}, false
+	}
+	dir := line.Delta()
+	denom := p.Normal.Dot(dir)
+	if absf(denom) <= 1e-7*nLen*dir.Len() || denom == 0 {
+		if absf(p.SignedDist(line.Start)) <= 1e-6*nLen {
+			return line.Start, true
+		}
+		return Vec3{}, false
+	}
+	t := -(p.Normal.Dot(line.Start) + p.D) / denom
+	if t < 0 || t > 1 {
+		return Vec3{}, false
+	}
+	return line.At(t), true
+}
+
+// Transform transforms plane p by affine matrix m and returns the normalized
+// transformed plane. Returns the zero Plane if m's upper-left 3x3 is singular,
+// or p unchanged if p.Normal has zero length.
+func (p Plane) Transform(m Mat4) Plane {
+	if p.Normal.LenSq() == 0 {
+		return p
+	}
+	nm, ok := NormalMatrix(m)
+	if !ok {
+		return Plane{}
+	}
+	newNormal := nm.MulVec3(p.Normal)
+	newPoint := m.TransformPoint(p.ProjectPoint(Vec3Zero()))
+	return PlaneFromPointNormal(newPoint, newNormal)
 }
 
 // Normalized returns an equivalent plane with a unit-length Normal.
@@ -216,6 +376,154 @@ type Ray struct {
 // At returns the point along the ray at parameter t: Origin + t * Dir.
 func (r Ray) At(t float32) Vec3 {
 	return r.Origin.Add(r.Dir.Scale(t))
+}
+
+// ClosestPointToPoint returns the point on ray r (t >= 0) closest to p.
+func (r Ray) ClosestPointToPoint(p Vec3) Vec3 {
+	lenSq := r.Dir.LenSq()
+	if lenSq == 0 {
+		return r.Origin
+	}
+	t := p.Sub(r.Origin).Dot(r.Dir) / lenSq
+	if t < 0 {
+		return r.Origin
+	}
+	return r.At(t)
+}
+
+// Transform transforms r.Origin as a point and r.Dir as a direction (without
+// normalizing), preserving the ray parameter t under affine transforms so that
+// r.Transform(m).At(t) == m.TransformPoint(r.At(t)).
+func (r Ray) Transform(m Mat4) Ray {
+	return Ray{
+		Origin: m.TransformPoint(r.Origin),
+		Dir:    m.TransformDir(r.Dir),
+	}
+}
+
+// DistanceSqToSegment returns the squared Euclidean distance between ray r
+// (t >= 0) and closed line segment [v0, v1], together with the closest point on
+// the ray and the closest point on the segment. Works whether or not r.Dir is
+// unit-length.
+func (r Ray) DistanceSqToSegment(v0, v1 Vec3) (distSq float32, pointOnRay, pointOnSegment Vec3) {
+	dx, dy, dz := float64(r.Dir.X), float64(r.Dir.Y), float64(r.Dir.Z)
+	dLen := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if dLen == 0 {
+		pSeg := (Line3{Start: v0, End: v1}).ClosestPointToPoint(r.Origin, true)
+		return r.Origin.DistSq(pSeg), r.Origin, pSeg
+	}
+	dx /= dLen
+	dy /= dLen
+	dz /= dLen
+
+	cx := 0.5 * (float64(v0.X) + float64(v1.X))
+	cy := 0.5 * (float64(v0.Y) + float64(v1.Y))
+	cz := 0.5 * (float64(v0.Z) + float64(v1.Z))
+
+	sx := float64(v1.X) - float64(v0.X)
+	sy := float64(v1.Y) - float64(v0.Y)
+	sz := float64(v1.Z) - float64(v0.Z)
+	segLen := math.Sqrt(sx*sx + sy*sy + sz*sz)
+	if segLen == 0 {
+		pRay := r.ClosestPointToPoint(v0)
+		return pRay.DistSq(v0), pRay, v0
+	}
+	segExtent := 0.5 * segLen
+	sx /= segLen
+	sy /= segLen
+	sz /= segLen
+
+	diffX := float64(r.Origin.X) - cx
+	diffY := float64(r.Origin.Y) - cy
+	diffZ := float64(r.Origin.Z) - cz
+
+	a01 := -(dx*sx + dy*sy + dz*sz)
+	b0 := diffX*dx + diffY*dy + diffZ*dz
+	b1 := -(diffX*sx + diffY*sy + diffZ*sz)
+	det := math.Abs(1 - a01*a01)
+
+	var s0, s1 float64
+	if det > 1e-12 {
+		s0 = a01*b1 - b0
+		s1 = a01*b0 - b1
+		extDet := segExtent * det
+
+		if s0 >= 0 {
+			if s1 >= -extDet {
+				if s1 <= extDet {
+					// Region 0: interior of ray and segment.
+					invDet := 1 / det
+					s0 *= invDet
+					s1 *= invDet
+				} else {
+					// Region 1: segment endpoint +segExtent.
+					s1 = segExtent
+					s0 = max(0, -(a01*s1 + b0))
+				}
+			} else {
+				// Region 5: segment endpoint -segExtent.
+				s1 = -segExtent
+				s0 = max(0, -(a01*s1 + b0))
+			}
+		} else {
+			if s1 <= -extDet {
+				// Region 4: corner s0 = 0, s1 = -segExtent.
+				tmpS0 := -(-a01*segExtent + b0)
+				if tmpS0 > 0 {
+					s0 = tmpS0
+					s1 = -segExtent
+				} else {
+					s0 = 0
+					s1 = clamp64(-b1, -segExtent, segExtent)
+				}
+			} else if s1 <= extDet {
+				// Region 3: ray origin s0 = 0.
+				s0 = 0
+				s1 = clamp64(-b1, -segExtent, segExtent)
+			} else {
+				// Region 2: corner s0 = 0, s1 = +segExtent.
+				tmpS0 := -(a01*segExtent + b0)
+				if tmpS0 > 0 {
+					s0 = tmpS0
+					s1 = segExtent
+				} else {
+					s0 = 0
+					s1 = clamp64(-b1, -segExtent, segExtent)
+				}
+			}
+		}
+	} else {
+		// Ray and segment are parallel.
+		if a01 > 0 {
+			s1 = -segExtent
+		} else {
+			s1 = segExtent
+		}
+		s0 = max(0, -(a01*s1 + b0))
+	}
+
+	rx := float64(r.Origin.X) + s0*dx
+	ry := float64(r.Origin.Y) + s0*dy
+	rz := float64(r.Origin.Z) + s0*dz
+
+	px := cx + s1*sx
+	py := cy + s1*sy
+	pz := cz + s1*sz
+
+	ex, ey, ez := rx-px, ry-py, rz-pz
+	return float32(ex*ex + ey*ey + ez*ez),
+		Vec3{float32(rx), float32(ry), float32(rz)},
+		Vec3{float32(px), float32(py), float32(pz)}
+}
+
+func clamp64(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }
 
 // IntersectAABB tests r against b using the slab method.

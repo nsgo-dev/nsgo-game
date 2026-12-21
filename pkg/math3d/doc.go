@@ -44,7 +44,9 @@
 //     (q1.Mul(q2)).RotateVec3(v) == q1.RotateVec3(q2.RotateVec3(v)).
 //     QuatFromEuler and ToEuler use intrinsic YXZ (yaw-pitch-roll:
 //     Ry(yaw) * Rx(pitch) * Rz(roll)); QuatFromEulerXYZ and ToEulerXYZ use
-//     intrinsic XYZ (Rx(x) * Ry(y) * Rz(z)).
+//     intrinsic XYZ (Rx(x) * Ry(y) * Rz(z)). All six intrinsic orders (XYZ,
+//     YXZ, ZXY, ZYX, YZX, XZY) are available via EulerOrder, Euler,
+//     QuatFromEulerOrder, ToEulerOrder, and Mat4FromEulerOrder.
 //
 //   - Frustums and planes: Plane represents {p | Normal·p + D = 0}.
 //     FrustumFromMat4 (and FrustumFromMat4ZO) extracts six inward-pointing
