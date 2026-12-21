@@ -1813,7 +1813,7 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 		})
 		return
 	}
-	s.DrawLayersLitRange(d, visible, vw, vh, true, hasZRange, drawOneLayerZ, func(dst *core.Drawing, mask uint32, rf lights2d.RangeFilter) {
+	s.DrawLayersLitRange(d, visible, vw, vh, hasLayerRange, hasZRange, drawOneLayerZ, func(dst *core.Drawing, mask uint32, rf lights2d.RangeFilter) {
 		effMask := ^uint32(0)
 		if hasMasks {
 			effMask = mask
@@ -1987,8 +1987,10 @@ func (s *BuiltScene) drawIsolatedLitRun(d *core.Drawing, w, h float32, runIdx in
 		s.litOffBase = builtSceneLitOffscreenBase | nextBuiltSceneLitOffID.Add(1)
 	}
 	ver := nextBuiltSceneLitOffVer.Add(1)
-	layerID := s.litOffBase ^ (uint64(runIdx)*0x9e3779b97f4a7c15 + 1)
-	litID := s.litOffBase ^ (uint64(runIdx)*0x9e3779b97f4a7c15 + 2)
+	const litOffIDMask = (uint64(1) << 60) - 1
+	prefix := s.litOffBase &^ litOffIDMask
+	layerID := prefix | ((s.litOffBase ^ (uint64(runIdx)*0x9e3779b97f4a7c15 + 1)) & litOffIDMask)
+	litID := prefix | ((s.litOffBase ^ (uint64(runIdx)*0x9e3779b97f4a7c15 + 2)) & litOffIDMask)
 
 	layerDraw := core.NewDrawing(nil)
 	drawGroup(layerDraw)

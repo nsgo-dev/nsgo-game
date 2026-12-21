@@ -119,9 +119,18 @@ func (s *Scene) BuildOccluderSDF(bounds core.Bounds, resolution int) *OccluderSD
 	var segs []seg64
 	var polys []closedPoly64
 	for _, occ := range occs {
-		// Sanitize polygon vertices: filter finite points and detect non-degenerate
-		// closed polygons (>= 3 finite vertices with non-zero signed area).
-		if len(occ.Vertices) == 2 {
+		// Sanitize polygon vertices: for open polylines skip only segments with
+		// non-finite endpoints so invalid middle vertices never bridge across;
+		// for closed polygons filter finite points and detect non-degenerate
+		// polygons (>= 3 finite vertices with non-zero signed area).
+		if occ.Open {
+			for i := 0; i+1 < len(occ.Vertices); i++ {
+				a, b := occ.Vertices[i], occ.Vertices[i+1]
+				if sg, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y), CullDisabled); ok {
+					segs = append(segs, sg)
+				}
+			}
+		} else if len(occ.Vertices) == 2 {
 			a, b := occ.Vertices[0], occ.Vertices[1]
 			if sg, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y), CullDisabled); ok {
 				segs = append(segs, sg)
@@ -138,14 +147,6 @@ func (s *Scene) BuildOccluderSDF(bounds core.Bounds, resolution int) *OccluderSD
 			if n == 2 {
 				if sg, ok := makeSeg64(verts[0][0], verts[0][1], verts[1][0], verts[1][1], CullDisabled); ok {
 					segs = append(segs, sg)
-				}
-			} else if n >= 3 && occ.Open {
-				for i := range n - 1 {
-					a := verts[i]
-					b := verts[i+1]
-					if sg, ok := makeSeg64(a[0], a[1], b[0], b[1], CullDisabled); ok {
-						segs = append(segs, sg)
-					}
 				}
 			} else if n >= 3 {
 				minX, maxX := math.Inf(1), math.Inf(-1)

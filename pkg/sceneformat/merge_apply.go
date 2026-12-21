@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// sceneConflictRoots lists the first segment of every scene-scope field path Merge reports. Paths below camera, environment and parameterValues follow the YAML field names of CameraDoc, EnvironmentDoc and the nested parameter value maps; dataLayers.<name> is handled by name.
+// sceneConflictRoots lists the first segment of every scene-scope field path Merge reports. Paths below camera, environment, lighting2d and parameterValues follow the YAML field names of CameraDoc, EnvironmentDoc, Lighting2DDoc and the nested parameter value maps; dataLayers.<name> is handled by name.
 var sceneConflictRoots = map[string]bool{
 	"version":         true,
 	"uid":             true,
@@ -20,6 +20,7 @@ var sceneConflictRoots = map[string]bool{
 	"virtualHeight":   true,
 	"backgroundColor": true,
 	"ambientColor":    true,
+	"lighting2d":      true,
 	"modulate":        true,
 	"camera":          true,
 	"environment":     true,

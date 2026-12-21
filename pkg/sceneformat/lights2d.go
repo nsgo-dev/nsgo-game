@@ -453,7 +453,14 @@ func checkLights2DCrossFields(objID, compName string, raw any) error {
 	return validateLights2DCrossFields(objID, compName, m, res)
 }
 
-func optionalIntField(res map[string]any, name string) *int {
+func optionalIntField(raw, res map[string]any, name string) *int {
+	if raw == nil {
+		return nil
+	}
+	rv, present := raw[name]
+	if !present || rv == nil {
+		return nil
+	}
 	v, ok := res[name]
 	if !ok || v == nil {
 		return nil
@@ -478,10 +485,10 @@ func validateLights2DCrossFields(objID, compName string, raw map[string]any, res
 				}
 			}
 		}
-		if lo, hi := optionalIntField(res, "rangeLayerMin"), optionalIntField(res, "rangeLayerMax"); lo != nil && hi != nil && *lo > *hi {
+		if lo, hi := optionalIntField(raw, res, "rangeLayerMin"), optionalIntField(raw, res, "rangeLayerMax"); lo != nil && hi != nil && *lo > *hi {
 			return fmt.Errorf("sceneformat: object %q component %q rangeLayerMin (%d) must be <= rangeLayerMax (%d)", objID, compName, *lo, *hi)
 		}
-		if lo, hi := optionalIntField(res, "rangeZMin"), optionalIntField(res, "rangeZMax"); lo != nil && hi != nil && *lo > *hi {
+		if lo, hi := optionalIntField(raw, res, "rangeZMin"), optionalIntField(raw, res, "rangeZMax"); lo != nil && hi != nil && *lo > *hi {
 			return fmt.Errorf("sceneformat: object %q component %q rangeZMin (%d) must be <= rangeZMax (%d)", objID, compName, *lo, *hi)
 		}
 		return nil
@@ -530,6 +537,17 @@ func parseOccluderCullMode(s string) lights2d.CullMode {
 		return lights2d.CullCounterClockwise
 	default:
 		return lights2d.CullDisabled
+	}
+}
+
+func flipOccluderCullMode(c lights2d.CullMode) lights2d.CullMode {
+	switch c {
+	case lights2d.CullClockwise:
+		return lights2d.CullCounterClockwise
+	case lights2d.CullCounterClockwise:
+		return lights2d.CullClockwise
+	default:
+		return c
 	}
 }
 
@@ -599,6 +617,9 @@ type Occluder2DDebug struct {
 	Enabled    bool
 	// WorldVertices are the transformed polygon or polyline vertices in world space (for rect, polygon, and polyline shapes).
 	WorldVertices []core.Point
+	// mirrored records whether the world transform had negative determinant so
+	// occludersFromDebug flips one-sided CullMode to keep the authored lit face.
+	mirrored bool
 }
 
 // ExtractLight2D resolves a light2d component from o at world (or o's local transform when world is nil), returning the built *lights2d.Light (nil for kind: "directional") and debug metadata.
@@ -659,10 +680,11 @@ func ExtractLight2DWithResolver(o *ObjectDoc, world *math2d.Affine, resolver Ima
 	height := float32(res["height"].(float64))
 	itemMask := uint32(res["itemMask"].(int))
 	shadowMask := uint32(res["shadowMask"].(int))
-	rangeLayerMin := optionalIntField(res, "rangeLayerMin")
-	rangeLayerMax := optionalIntField(res, "rangeLayerMax")
-	rangeZMin := optionalIntField(res, "rangeZMin")
-	rangeZMax := optionalIntField(res, "rangeZMax")
+	rawMap, _ := raw.(map[string]any)
+	rangeLayerMin := optionalIntField(rawMap, res, "rangeLayerMin")
+	rangeLayerMax := optionalIntField(rawMap, res, "rangeLayerMax")
+	rangeZMin := optionalIntField(rawMap, res, "rangeZMin")
+	rangeZMax := optionalIntField(rawMap, res, "rangeZMax")
 	enabled := res["enabled"].(bool)
 
 	pos := m.TransformPoint(math2d.Vec2{X: ox, Y: oy})
@@ -835,6 +857,7 @@ func ExtractOccluder2D(o *ObjectDoc, world *math2d.Affine) (Occluder2DDebug, boo
 		TileLayers: slices.Clone(tileLayers),
 		LightMask:  lightMask,
 		Enabled:    enabled,
+		mirrored:   shape != "tilemap" && (m.A*m.D-m.B*m.C < 0),
 	}
 	switch shape {
 	case "rect":
@@ -877,7 +900,11 @@ func occludersFromDebug(occ Occluder2DDebug, scene *BuiltScene, layer *BuiltLaye
 			po = lights2d.PolygonOccluder(occ.WorldVertices...)
 		}
 		po.LightMask = occ.LightMask
-		po.CullMode = occ.CullMode
+		if occ.mirrored {
+			po.CullMode = flipOccluderCullMode(occ.CullMode)
+		} else {
+			po.CullMode = occ.CullMode
+		}
 		return []lights2d.Occluder{po}
 	case "tilemap":
 		return appendTilemapOccluders(nil, scene, layer, occ.Layer, occ.TileLayers, occ.LightMask, occ.CullMode)
@@ -886,8 +913,8 @@ func occludersFromDebug(occ Occluder2DDebug, scene *BuiltScene, layer *BuiltLaye
 	}
 }
 
-// BuildLights2D constructs a *lights2d.Scene from a BuiltScene's AmbientColor, built-in light2d and occluder2d components on visible world-space layers, and any tilemap collision occluders referenced by occluder2d (shape: "tilemap").
-// It returns (nil, nil) when the scene declares no ambientColor, no light2d components, and no occluder2d components.
+// BuildLights2D constructs a *lights2d.Scene from a BuiltScene's AmbientColor, lighting2d configuration, built-in light2d and occluder2d components on visible world-space layers, and any tilemap collision occluders referenced by occluder2d (shape: "tilemap").
+// It returns (nil, nil) when the scene declares no ambientColor, no lighting2d, no light2d components, and no occluder2d components.
 func BuildLights2D(scene *BuiltScene) (*lights2d.Scene, error) {
 	ls, _, _, _, err := buildLights2DTracked(scene, nil)
 	return ls, err
@@ -993,23 +1020,23 @@ func (s *BuiltScene) ensureLights2D() *lights2d.Scene {
 	if s.lights2DSpare != nil {
 		ls := s.lights2DSpare
 		s.lights2DSpare = nil
+		lights := ls.Lights[:0]
+		dirs := ls.DirectionalLights[:0]
+		occs := ls.Occluders[:0]
+		*ls = lights2d.Scene{
+			Lights:            lights,
+			DirectionalLights: dirs,
+			Occluders:         occs,
+		}
 		if s.HasAmbient {
 			ls.Ambient = s.AmbientColor
-		} else {
-			ls.Ambient = 0
 		}
-		ls.Mode = lights2d.Overlay
-		ls.BufferScale = 0
-		ls.LightComposite = 0
 		if s.Doc != nil && s.Doc.Lighting2D != nil {
 			applyLighting2DDoc(ls, s.Doc.Lighting2D)
 			s.appliedLighting2D = s.Doc.Lighting2D.Clone()
 		} else {
 			s.appliedLighting2D = nil
 		}
-		ls.Lights = ls.Lights[:0]
-		ls.DirectionalLights = ls.DirectionalLights[:0]
-		ls.Occluders = ls.Occluders[:0]
 		s.Lights2D = ls
 		return ls
 	}

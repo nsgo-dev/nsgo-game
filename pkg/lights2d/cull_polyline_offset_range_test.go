@@ -289,6 +289,26 @@ func TestOccluderCullModePointAndDirectional(t *testing.T) {
 	if rDisabled > 10 || rCulled < 35 {
 		t.Fatalf("expected NormalSprite to brighten after CullMode switch: disabled=%d culled=%d", rDisabled, rCulled)
 	}
+
+	// Interior point light inside a closed CW polygon:
+	// - CullDisabled: trapped inside (cannot see outside).
+	// - CullClockwise: CW edges relative to interior point are culled -> shines out!
+	// - CullCounterClockwise: CW edges block interior light -> trapped inside!
+	insideOrigin := core.Point{X: 120, Y: 110}
+	outsidePt := core.Point{X: 180, Y: 110}
+	if lights2d.Visible(insideOrigin, outsidePt, []lights2d.Occluder{cwWall}) {
+		t.Fatal("interior light + CullDisabled: expected light trapped inside wall")
+	}
+	cwCullCW := cwWall
+	cwCullCW.CullMode = lights2d.CullClockwise
+	if !lights2d.Visible(insideOrigin, outsidePt, []lights2d.Occluder{cwCullCW}) {
+		t.Fatal("interior light + CW rect + CullClockwise: expected light to shine out")
+	}
+	cwCullCCW := cwWall
+	cwCullCCW.CullMode = lights2d.CullCounterClockwise
+	if lights2d.Visible(insideOrigin, outsidePt, []lights2d.Occluder{cwCullCCW}) {
+		t.Fatal("interior light + CW rect + CullCounterClockwise: expected light trapped inside wall")
+	}
 }
 
 func TestOpenPolylineOccluder(t *testing.T) {
@@ -347,13 +367,68 @@ func TestOpenPolylineOccluder(t *testing.T) {
 		t.Fatalf("directional open vs closed mismatch: closed=%v open=%v", cR, oR)
 	}
 
-	// BuildOccluderSDF treats open polyline as unsigned (non-negative inside triangle).
+	// BuildOccluderSDF treats open polyline as unsigned (non-negative inside triangle)
+	// and never bridges across a non-finite middle vertex [A, NaN, B].
 	sdf := scOpen.BuildOccluderSDF(core.Bounds{Size: core.Size{Width: 200, Height: 200}}, 64)
 	if sdf == nil {
 		t.Fatal("BuildOccluderSDF returned nil")
 	}
 	if d := sdf.SampleSDF(120, 120); d < 0 {
 		t.Fatalf("open polyline SDF inside triangle = %v, want >= 0", d)
+	}
+	nanOpen := lights2d.PolylineOccluder(
+		core.Point{X: 20, Y: 100},
+		core.Point{X: core.Points(math.NaN()), Y: 100},
+		core.Point{X: 180, Y: 100},
+	)
+	scNaN := &lights2d.Scene{Occluders: []lights2d.Occluder{nanOpen}}
+	sdfNaN := scNaN.BuildOccluderSDF(core.Bounds{Size: core.Size{Width: 200, Height: 200}}, 64)
+	if sdfNaN != nil {
+		// If A->B were falsely bridged, SampleSDF(100, 100) would be ~0; with no valid segments it is large/positive.
+		if d := sdfNaN.SampleSDF(100, 100); d < 50 {
+			t.Fatalf("open polyline [A, NaN, B] falsely bridged A->B in SDF: dist=%v", d)
+		}
+	}
+
+	// One-sided CullMode on an open polyline: vertical edge (100,60)->(100,140)
+	// blocks from one side and lets light pass from the opposite side.
+	oneWayWall := lights2d.PolylineOccluder(
+		core.Point{X: 100, Y: 60},
+		core.Point{X: 100, Y: 140},
+	)
+	leftPt := core.Point{X: 50, Y: 100}
+	rightPt := core.Point{X: 150, Y: 100}
+
+	oneWayCW := oneWayWall
+	oneWayCW.CullMode = lights2d.CullClockwise
+	// From left (50,100), (L, (100,60), (100,140)) has cross = 50*40 - (-40)*50 = +4000 > 0 (CW -> culled!).
+	if !lights2d.Visible(leftPt, rightPt, []lights2d.Occluder{oneWayCW}) {
+		t.Fatal("open polyline CullClockwise: expected light from left to pass through")
+	}
+	// From right (150,100), cross = -4000 < 0 (CCW -> blocks!).
+	if lights2d.Visible(rightPt, leftPt, []lights2d.Occluder{oneWayCW}) {
+		t.Fatal("open polyline CullClockwise: expected light from right to be blocked")
+	}
+
+	oneWayCCW := oneWayWall
+	oneWayCCW.CullMode = lights2d.CullCounterClockwise
+	if lights2d.Visible(leftPt, rightPt, []lights2d.Occluder{oneWayCCW}) {
+		t.Fatal("open polyline CullCounterClockwise: expected light from left to be blocked")
+	}
+	if !lights2d.Visible(rightPt, leftPt, []lights2d.Occluder{oneWayCCW}) {
+		t.Fatal("open polyline CullCounterClockwise: expected light from right to pass through")
+	}
+
+	// Directional light matches open polyline one-sided CullMode from both directions.
+	dlRight := lights2d.NewDirectionalLight(0, core.RGB(0xffffff), 1.0)      // +X (from left)
+	dlLeft := lights2d.NewDirectionalLight(math.Pi, core.RGB(0xffffff), 1.0) // -X (from right)
+	scFromLeft := &lights2d.Scene{DirectionalLights: []*lights2d.DirectionalLight{dlRight}, Occluders: []lights2d.Occluder{oneWayCW}}
+	scFromRight := &lights2d.Scene{DirectionalLights: []*lights2d.DirectionalLight{dlLeft}, Occluders: []lights2d.Occluder{oneWayCW}}
+	if r, _, _ := scFromLeft.EvaluateAt(150, 100); r < 0.95 {
+		t.Fatalf("open polyline CullClockwise directional +X: got r=%v, want >= 0.95", r)
+	}
+	if r, _, _ := scFromRight.EvaluateAt(50, 100); r > 0.05 {
+		t.Fatalf("open polyline CullClockwise directional -X: got r=%v, want <= 0.05", r)
 	}
 
 	// Degenerate vertex counts (0, 1, 2) never panic.
@@ -434,7 +509,36 @@ func TestLightTextureOffsetAndRotation(t *testing.T) {
 		t.Fatalf("old unrotated center (100,100) R=%d, want <= 15", px.R)
 	}
 
+	// Non-blocking occluder off to the side under ShadowFilterPCF5 exercises the
+	// filtered GPU/CPU CookieOffset path and verifies the lit cookie actually shifts
+	// both unrotated (+40, 0 -> (100,100)) and rotated by +90° (0, +40 -> (60,140)).
+	sideWall := lights2d.SegmentOccluder(lights2d.Segment{
+		A: core.Point{X: 10, Y: 10},
+		B: core.Point{X: 30, Y: 10},
+	})
+	sc.Occluders = []lights2d.Occluder{sideWall}
+	l.ShadowFilter = lights2d.ShadowFilterPCF5
+	l.ConeAngle = 0
+	l.TextureOffset = core.Point{X: 40, Y: 0}
+	imgPCF := render(sc)
+	if px := imgPCF.RGBAAt(100, 100); px.R < 200 {
+		t.Fatalf("PCF5 offset cookie center (100,100) R=%d, want >= 200", px.R)
+	}
+	if px := imgPCF.RGBAAt(60, 100); px.R > 15 {
+		t.Fatalf("PCF5 shadow origin (60,100) outside offset cookie R=%d, want <= 15", px.R)
+	}
+	l.ConeAngle = math.Pi / 2
+	imgPCFRot := render(sc)
+	if px := imgPCFRot.RGBAAt(60, 140); px.R < 200 {
+		t.Fatalf("PCF5 rotated offset cookie (60,140) R=%d, want >= 200", px.R)
+	}
+	if px := imgPCFRot.RGBAAt(100, 100); px.R > 15 {
+		t.Fatalf("PCF5 old unrotated center (100,100) R=%d, want <= 15", px.R)
+	}
+
 	// Non-finite TextureOffset safely falls back to (0, 0) centered at (60, 100).
+	sc.Occluders = nil
+	l.ShadowFilter = lights2d.ShadowFilterNone
 	l.ConeAngle = 0
 	l.TextureOffset = core.Point{X: core.Points(math.NaN()), Y: core.Points(math.Inf(1))}
 	imgNaN := render(sc)
@@ -508,5 +612,50 @@ func TestLightAndDirectionalLightRangeBounds(t *testing.T) {
 	}
 	if pxDirect != pxScoped {
 		t.Fatalf("WithRange pixel %+v != DrawMaskRange pixel %+v", pxScoped, pxDirect)
+	}
+
+	// Verify NormalSprite CPU (ImageSource + cache invalidation) and GPU (Draw) respect WithRange.
+	nsCPU := makeFlatNormalSprite(8, 8, 46, 46)
+	nsCPU.PreferCPU = true
+	rfLayer0ZNeg := lights2d.RangeFilter{HasLayer: true, Layer: 0, HasZ: true, Z: -3} // red pt + blue unbounded
+	rfLayer0ZZero := lights2d.RangeFilter{HasLayer: true, Layer: 0, HasZ: true, Z: 0} // green dl + blue unbounded
+	var srcA, srcB core.ImageSource
+	var pxA, pxB color.NRGBA
+	sc.WithRange(rfLayer0ZNeg, func() {
+		srcA = nsCPU.ImageSource(sc)
+		pxA = nsCPU.Shaded().NRGBAAt(4, 4)
+	})
+	sc.WithRange(rfLayer0ZZero, func() {
+		srcB = nsCPU.ImageSource(sc)
+		pxB = nsCPU.Shaded().NRGBAAt(4, 4)
+	})
+	if srcA.Version == srcB.Version {
+		t.Fatalf("NormalSprite CPU cache version did not change across WithRange scopes (%d == %d)", srcA.Version, srcB.Version)
+	}
+	if pxA.R < 100 || pxA.G > 10 || pxA.B < 100 {
+		t.Fatalf("NormalSprite CPU layer=0 z=-3 = %+v, want R>=100 G<=10 B>=100", pxA)
+	}
+	if pxB.R > 10 || pxB.G < 100 || pxB.B < 100 {
+		t.Fatalf("NormalSprite CPU layer=0 z=0 = %+v, want R<=10 G>=100 B>=100", pxB)
+	}
+
+	// NormalSprite GPU Draw under WithRange.
+	nsGPU := makeFlatNormalSprite(8, 8, 46, 46)
+	renderNS := func(rf lights2d.RangeFilter) color.RGBA {
+		d := core.NewDrawing(nil)
+		d.SetFillColor(core.RGB(0x000000))
+		d.FillRect(0, 0, 100, 100)
+		sc.WithRange(rf, func() {
+			nsGPU.Draw(d, sc)
+		})
+		return renderDrawing(t, d, 100, 100).RGBAAt(50, 50)
+	}
+	gA := renderNS(rfLayer0ZNeg)
+	gB := renderNS(rfLayer0ZZero)
+	if gA.R < 100 || gA.G > 10 || gA.B < 100 {
+		t.Fatalf("NormalSprite GPU layer=0 z=-3 = %+v, want R>=100 G<=10 B>=100", gA)
+	}
+	if gB.R > 10 || gB.G < 100 || gB.B < 100 {
+		t.Fatalf("NormalSprite GPU layer=0 z=0 = %+v, want R<=10 G>=100 B>=100", gB)
 	}
 }

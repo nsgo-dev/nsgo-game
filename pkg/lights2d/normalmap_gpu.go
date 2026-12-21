@@ -490,6 +490,7 @@ func (s *Scene) normalMapPaintInto(bufs *normalShaderUniformBufs, cache *gpuNorm
 	if s != nil {
 		ambient = s.Ambient
 		allOccs = s.shadowOccluders()
+		rf := s.currentRange()
 
 		for _, l := range s.Lights {
 			if lightCount >= MaxGPUNormalLights {
@@ -499,7 +500,7 @@ func (s *Scene) normalMapPaintInto(bufs *normalShaderUniformBufs, cache *gpuNorm
 				!isFinite32(l.Radius) || !isFinite32(l.Intensity) || l.Radius <= 0 || l.Intensity <= 0 {
 				continue
 			}
-			if !itemMatchesMask(itemMask, l.ItemMask) {
+			if !itemMatchesMask(itemMask, l.ItemMask) || !l.MatchesRange(rf) {
 				continue
 			}
 			lr, lg, lb, la := l.Color.Components()
@@ -572,7 +573,7 @@ func (s *Scene) normalMapPaintInto(bufs *normalShaderUniformBufs, cache *gpuNorm
 			if dl == nil || dl.Disabled || !isFinite32(dl.Energy) || dl.Energy <= 0 || !isFinite32(dl.Angle) {
 				continue
 			}
-			if !itemMatchesMask(itemMask, dl.ItemMask) {
+			if !itemMatchesMask(itemMask, dl.ItemMask) || !dl.MatchesRange(rf) {
 				continue
 			}
 			lr, lg, lb, la := dl.Color.Components()
