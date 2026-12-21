@@ -81,8 +81,17 @@ func rayBounds(i int, tMin, tMax []float32) (float32, float32) {
 	return rMin, rMax
 }
 
+func isValidBatchRay(r Ray, rMin, rMax float32) bool {
+	return rMin <= rMax &&
+		!math.IsInf(float64(rMin), 1) &&
+		!math.IsInf(float64(rMax), -1) &&
+		isFiniteVec3(r.Origin) &&
+		isFiniteVec3(r.Dir) &&
+		r.Dir != (math3d.Vec3{})
+}
+
 func (b *BVH) traceOneCPU(r Ray, rMin, rMax float32, anyHit bool) Hit {
-	if !(rMin <= rMax) || r.Dir == (math3d.Vec3{}) {
+	if !isValidBatchRay(r, rMin, rMax) {
 		return Hit{TriIdx: -1}
 	}
 	if anyHit {
@@ -139,12 +148,12 @@ func (b *BVH) traceBatchGPUWithMaxDim(hw *gpu.HardwareRenderer, rays []Ray, tMin
 		return fmt.Errorf("lightbake: GPU tree size %d exceeds device storage buffer limit %d", len(tree), maxStorage)
 	}
 
-	if lim := int(limits.MaxTextureDimension2D); lim > 0 {
-		if lim < maxW {
-			maxW = lim
+	if lim := uint64(limits.MaxTextureDimension2D); lim > 0 {
+		if lim < uint64(maxW) {
+			maxW = int(lim)
 		}
-		if lim < maxH {
-			maxH = lim
+		if lim < uint64(maxH) {
+			maxH = int(lim)
 		}
 	}
 	if maxW < 1 || maxH < 1 {
@@ -155,8 +164,8 @@ func (b *BVH) traceBatchGPUWithMaxDim(hw *gpu.HardwareRenderer, rays []Ray, tMin
 		if maxStorage < 48 {
 			return fmt.Errorf("lightbake: device storage buffer limit %d too small for GPU ray batch", maxStorage)
 		}
-		if byBuf := int((maxStorage - 16) / 32); byBuf < maxRays {
-			maxRays = byBuf
+		if byBuf := (maxStorage - 16) / 32; byBuf < uint64(maxRays) {
+			maxRays = int(byBuf)
 		}
 	}
 	if maxRays < 1 {
@@ -244,15 +253,9 @@ func (b *BVH) traceBatchGPUWithMaxDim(hw *gpu.HardwareRenderer, rays []Ray, tMin
 			rMin, rMax := rayBounds(idx, tMin, tMax)
 			base := 16 + i*32
 
-			if !(rMin <= rMax) || math.IsInf(float64(rMin), 1) || math.IsInf(float64(rMax), -1) || r.Dir == (math3d.Vec3{}) {
+			if !isValidBatchRay(r, rMin, rMax) {
 				skipGPU[i] = true
 				out[idx] = Hit{TriIdx: -1}
-				packInactiveRay(input[base:])
-				continue
-			}
-			if !isFiniteVec3(r.Origin) || !isFiniteVec3(r.Dir) {
-				skipGPU[i] = true
-				out[idx] = b.traceOneCPU(r, rMin, rMax, anyHit)
 				packInactiveRay(input[base:])
 				continue
 			}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/gpu"
 	_ "github.com/nsgo-dev/nsgo/gpu/headless"
 )
@@ -52,6 +53,7 @@ func TestNewBVHValidationAndIndexing(t *testing.T) {
 			{"indices not multiple of 3", validPos, []uint32{0, 1}},
 			{"unindexed positions not multiple of 3", validPos[:2], nil},
 			{"index out of range", validPos, []uint32{0, 1, 3}},
+			{"max uint32 index", validPos, []uint32{0, 1, math.MaxUint32}},
 			{"nan vertex indexed", []math3d.Vec3{{X: nan}, {X: 1}, {Y: 1}}, []uint32{0, 1, 2}},
 			{"inf vertex indexed", []math3d.Vec3{{X: 0}, {Y: inf}, {Z: 1}}, []uint32{0, 1, 2}},
 			{"neg inf vertex unindexed", []math3d.Vec3{{X: 0}, {X: 1}, {Z: ninf}}, nil},
@@ -191,9 +193,10 @@ func TestTraceBatchValidationAndEdgeCases(t *testing.T) {
 		{Origin: math3d.Vec3{Z: 0}, Dir: math3d.Vec3{Z: 1}},   // [-Inf, -Inf] -> miss
 		{Origin: math3d.Vec3{X: pinf}, Dir: math3d.Vec3{Z: 1}},
 		{Origin: math3d.Vec3{Z: 0}, Dir: math3d.Vec3{Z: pinf}},
+		{Origin: math3d.Vec3{Z: 0}, Dir: math3d.Vec3{Z: 1e38}}, // finite overflow ray (det overflows float32) -> miss
 	}
-	edgeTMin := []float32{0, 5, 0, -5, 0, 0, 0, 0, nan, 0, ninf, pinf, ninf, 0, 0}
-	edgeTMax := []float32{10, 2, -1, -1, 0, 10, 10, 10, 10, nan, pinf, pinf, ninf, 10, 10}
+	edgeTMin := []float32{0, 5, 0, -5, 0, 0, 0, 0, nan, 0, ninf, pinf, ninf, 0, 0, 0}
+	edgeTMax := []float32{10, 2, -1, -1, 0, 10, 10, 10, 10, nan, pinf, pinf, ninf, 10, 10, 10}
 
 	for _, anyHit := range []bool{false, true} {
 		cpuOut := make([]Hit, len(edgeRays))
@@ -208,10 +211,10 @@ func TestTraceBatchValidationAndEdgeCases(t *testing.T) {
 		if cpuOut[0].TriIdx < 0 {
 			t.Fatalf("anyHit=%v ray 0 expected hit", anyHit)
 		}
-		if cpuOut[1].TriIdx != -1 || cpuOut[2].TriIdx != -1 || cpuOut[5].TriIdx != -1 ||
-			cpuOut[6].TriIdx != -1 || cpuOut[7].TriIdx != -1 || cpuOut[8].TriIdx != -1 ||
-			cpuOut[9].TriIdx != -1 || cpuOut[11].TriIdx != -1 || cpuOut[12].TriIdx != -1 {
-			t.Fatalf("anyHit=%v invalid/out-of-range ray unexpectedly hit: %+v", anyHit, cpuOut)
+		for _, missIdx := range []int{1, 2, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15} {
+			if cpuOut[missIdx].TriIdx != -1 {
+				t.Fatalf("anyHit=%v ray %d expected miss, got %+v", anyHit, missIdx, cpuOut[missIdx])
+			}
 		}
 		if !anyHit {
 			// Negative range [-5, -1] from z=6 along +Z: tri 0 is at t=-4, tri 1 is at t=-2 -> closest is t=-4 (TriIdx=0)
@@ -255,6 +258,23 @@ func TestTraceBatchValidationAndEdgeCases(t *testing.T) {
 				t.Fatalf("GPU TraceBatch(anyHit=%v): %v", anyHit, err)
 			}
 			assertHitsMatch(t, cpuOut, gpuOut, anyHit)
+		}
+		// All-inactive GPU chunk exercises the !anyActive fast skip and stale-output overwrite.
+		inactiveRays := []Ray{
+			{Origin: math3d.Vec3{}, Dir: math3d.Vec3{}},
+			{Origin: math3d.Vec3{X: nan}, Dir: math3d.Vec3{Z: 1}},
+			{Origin: math3d.Vec3{Z: 0}, Dir: math3d.Vec3{Z: 1}},
+		}
+		inactiveMin := []float32{0, 0, 5}
+		inactiveMax := []float32{10, 10, 1}
+		inactiveOut := []Hit{{TriIdx: 3, T: 1}, {TriIdx: 4, T: 2}, {TriIdx: 5, T: 3}}
+		if err := bvh.TraceBatch(hw, inactiveRays, inactiveMin, inactiveMax, false, inactiveOut); err != nil {
+			t.Fatalf("GPU all-inactive TraceBatch: %v", err)
+		}
+		for i, h := range inactiveOut {
+			if h.TriIdx != -1 || h.T != 0 {
+				t.Fatalf("all-inactive out[%d] = %+v, want Hit{TriIdx:-1}", i, h)
+			}
 		}
 	})
 }
@@ -324,6 +344,16 @@ func makeRandomRays(seed uint64, n int) ([]Ray, []float32, []float32) {
 	return rays, tMin, tMax
 }
 
+func approxEqual32(a, b, tol float64) bool {
+	return math.Abs(float64(a-b)) <= tol
+}
+
+func approxEqualVec3(a, b math3d.Vec3, tol float64) bool {
+	return approxEqual32(float64(a.X), float64(b.X), tol) &&
+		approxEqual32(float64(a.Y), float64(b.Y), tol) &&
+		approxEqual32(float64(a.Z), float64(b.Z), tol)
+}
+
 func assertHitsMatch(t *testing.T, want, got []Hit, anyHit bool) {
 	t.Helper()
 	if len(want) != len(got) {
@@ -338,14 +368,17 @@ func assertHitsMatch(t *testing.T, want, got []Hit, anyHit bool) {
 		if w.TriIdx < 0 {
 			continue
 		}
-		if w.TriIdx != g.TriIdx {
-			t.Fatalf("ray %d TriIdx mismatch (anyHit=%v): want %d (T=%v), got %d (T=%v)", i, anyHit, w.TriIdx, w.T, g.TriIdx, g.T)
+		if w.TriIdx != g.TriIdx || w.MatIdx != g.MatIdx {
+			t.Fatalf("ray %d TriIdx/MatIdx mismatch (anyHit=%v): want (%d,%d) T=%v, got (%d,%d) T=%v",
+				i, anyHit, w.TriIdx, w.MatIdx, w.T, g.TriIdx, g.MatIdx, g.T)
 		}
-		if math.Abs(float64(w.T-g.T)) > tol ||
-			math.Abs(float64(w.U-g.U)) > tol ||
-			math.Abs(float64(w.V-g.V)) > tol {
-			t.Fatalf("ray %d (TriIdx=%d) T/U/V mismatch: want (%v,%v,%v), got (%v,%v,%v)",
-				i, w.TriIdx, w.T, w.U, w.V, g.T, g.U, g.V)
+		if !(math.Abs(float64(w.T-g.T)) <= tol) ||
+			!(math.Abs(float64(w.U-g.U)) <= tol) ||
+			!(math.Abs(float64(w.V-g.V)) <= tol) ||
+			!approxEqualVec3(w.Pos, g.Pos, tol) ||
+			!approxEqualVec3(w.Normal, g.Normal, tol) ||
+			!approxEqualVec3(w.FaceNormal, g.FaceNormal, tol) {
+			t.Fatalf("ray %d (TriIdx=%d) attribute mismatch:\nwant %+v\ngot  %+v", i, w.TriIdx, w, g)
 		}
 	}
 }
@@ -459,6 +492,20 @@ func TestTraceBatchMultiChunkTiling(t *testing.T) {
 		assertHitsMatch(t, cpuOut, gpuOut, anyHit)
 	}
 
+	// Odd-width multi-row tiling (7x5 = 35 rays/chunk across 50 rays) exercises non-256-aligned row readback.
+	oddRays, oddMin, oddMax := makeRandomRays(445307, 50)
+	for _, anyHit := range []bool{false, true} {
+		cpuOdd := make([]Hit, len(oddRays))
+		gpuOdd := make([]Hit, len(oddRays))
+		if err := bvh.TraceBatch(nil, oddRays, oddMin, oddMax, anyHit, cpuOdd); err != nil {
+			t.Fatal(err)
+		}
+		if err := bvh.traceBatchGPUWithMaxDim(hw, oddRays, oddMin, oddMax, anyHit, gpuOdd, 7, 5); err != nil {
+			t.Fatalf("odd-width tiled GPU TraceBatch(anyHit=%v): %v", anyHit, err)
+		}
+		assertHitsMatch(t, cpuOdd, gpuOdd, anyHit)
+	}
+
 	// Larger batch (5,000 rays) spanning multiple rows in default tile configuration.
 	bigRays, bigMin, bigMax := makeRandomRays(445304, 5000)
 	cpuBig := make([]Hit, len(bigRays))
@@ -474,56 +521,97 @@ func TestTraceBatchMultiChunkTiling(t *testing.T) {
 
 func TestTraceBatchSceneBVHFlagsAndAlpha(t *testing.T) {
 	hw := openTestGPU(t)
-	// Build a scene BVH with normal, shadowOnly, noShadow, and alpha-masked triangles.
+	// Build a scene BVH exercising:
+	// - cutout in front (Z=2.5) so GPU->CPU alpha pass-through retry runs on BOTH anyHit=false and anyHit=true
+	// - effect quad (Z=2.2) tested with seeThroughEffects=false and seeThroughEffects=true
+	// - noShadow quad (Z=2.0), shadowOnly quad (Z=1.0), opaque receiver (Z=0.0)
+	// - single-sided quad (Z=3.0, X centered at 3.5) tested from front and back
 	receiver := StaticMesh{Object: "receiver", Mesh: cameraQuad(5), Material: Material{BaseColor: math3d.Vec3One(), Roughness: 1, DoubleSided: true}}
 	shadowOnly := StaticMesh{Object: "shadowOnly", Mesh: cameraQuad(3), World: math3d.Translate(math3d.Vec3{Z: 1}), Material: Material{DoubleSided: true, shadow: render3d.ShadowOnly}}
 	noShadow := StaticMesh{Object: "noShadow", Mesh: cameraQuad(3), World: math3d.Translate(math3d.Vec3{Z: 2}), Material: Material{DoubleSided: true, shadow: render3d.ShadowOff}}
-	cutout := StaticMesh{Object: "cutout", Mesh: cameraQuad(3), World: math3d.Translate(math3d.Vec3{Z: 1.5}), Material: Material{DoubleSided: true, AlphaMode: render3d.AlphaMask, AlphaCutoff: 0.5, Alpha: 0.1}}
-	scene := &Scene{Meshes: []StaticMesh{receiver, shadowOnly, noShadow, cutout}}
+	effectMesh := StaticMesh{Object: "effect", Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{Z: 2.2}), Material: Material{DoubleSided: true, AlphaMode: render3d.AlphaBlend, Blend: scenemodel.MaterialBlendAdd}}
+	cutout := StaticMesh{Object: "cutout", Mesh: cameraQuad(3), World: math3d.Translate(math3d.Vec3{Z: 2.5}), Material: Material{DoubleSided: true, AlphaMode: render3d.AlphaMask, AlphaCutoff: 0.5, Alpha: 0.1}}
+	oneSided := StaticMesh{Object: "oneSided", Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{X: 7, Z: 3}), Material: Material{DoubleSided: false}}
+	scene := &Scene{Meshes: []StaticMesh{receiver, shadowOnly, noShadow, effectMesh, cutout, oneSided}}
 
-	var tris []bvhTriangle
-	mats := make([]Material, len(scene.Meshes))
-	for i, sm := range scene.Meshes {
-		mats[i] = sm.Material
-		world := sm.World
-		if world == (math3d.Mat4{}) {
-			world = math3d.Mat4Identity()
+	buildSceneBVH := func(seeThroughEffects bool) *BVH {
+		var tris []bvhTriangle
+		mats := make([]Material, len(scene.Meshes))
+		for i, sm := range scene.Meshes {
+			mats[i] = sm.Material
+			world := sm.World
+			if world == (math3d.Mat4{}) {
+				world = math3d.Mat4Identity()
+			}
+			forEachWorldTriangle(sm.Mesh, world, false, func(_ int, _ [3]uint32, tri bvhTriangle) {
+				tri.matIdx = i
+				tri.doubleSided = sm.Material.DoubleSided
+				tri.alphaTested = sm.Material.AlphaMode == render3d.AlphaMask
+				tri.effect = sm.Material.isEffect()
+				tri.noShadow = sm.Material.shadow == render3d.ShadowOff
+				tri.shadowOnly = sm.Material.shadow == render3d.ShadowOnly
+				tri.origIdx = len(tris)
+				tris = append(tris, tri)
+			})
 		}
-		forEachWorldTriangle(sm.Mesh, world, false, func(_ int, _ [3]uint32, tri bvhTriangle) {
-			tri.matIdx = i
-			tri.doubleSided = sm.Material.DoubleSided
-			tri.alphaTested = sm.Material.AlphaMode == render3d.AlphaMask
-			tri.noShadow = sm.Material.shadow == render3d.ShadowOff
-			tri.shadowOnly = sm.Material.shadow == render3d.ShadowOnly
-			tri.origIdx = len(tris)
-			tris = append(tris, tri)
-		})
-	}
-	bvh := buildBVH(tris)
-	sm := &surfaceMaps{maps: make([]*cameraMaps, len(mats))}
-	for i, m := range mats {
-		if m.AlphaMode == render3d.AlphaMask {
-			sm.maps[i] = &cameraMaps{alphaMode: m.AlphaMode, alphaCutoff: m.AlphaCutoff, alpha: m.Alpha}
+		bvh := buildBVH(tris)
+		bvh.seeThroughEffects = seeThroughEffects
+		sm := &surfaceMaps{maps: make([]*cameraMaps, len(mats)), anyMaps: true, anyAlpha: true}
+		for i, m := range mats {
+			if m.AlphaMode == render3d.AlphaMask {
+				sm.maps[i] = &cameraMaps{hasAlpha: true, alphaMode: m.AlphaMode, alphaCutoff: m.AlphaCutoff, alpha: m.Alpha}
+			}
 		}
+		sm.attach(bvh)
+		if bvh.alpha == nil {
+			t.Fatal("expected alpha tester attached to scene BVH")
+		}
+		return bvh
 	}
-	sm.attach(bvh)
 
 	rays := []Ray{
-		{Origin: math3d.Vec3{Z: 4}, Dir: math3d.Vec3{Z: -1}},
-		{Origin: math3d.Vec3{X: 0.5, Y: 0.5, Z: 4}, Dir: math3d.Vec3{Z: -1}},
-		{Origin: math3d.Vec3{X: 2.1, Y: 0, Z: 4}, Dir: math3d.Vec3{Z: -1}},
-		{Origin: math3d.Vec3{X: 10, Y: 10, Z: 4}, Dir: math3d.Vec3{Z: -1}},
+		{Origin: math3d.Vec3{Z: 4}, Dir: math3d.Vec3{Z: -1}},               // passes cutout(2.5), hits effect(2.2) or noShadow(2.0) / shadowOnly(1.0)
+		{Origin: math3d.Vec3{X: 1.2, Y: 0, Z: 4}, Dir: math3d.Vec3{Z: -1}}, // outside effect(2), passes cutout(2.5), hits noShadow(2.0) / shadowOnly(1.0)
+		{Origin: math3d.Vec3{X: 3.5, Y: 0, Z: 4}, Dir: math3d.Vec3{Z: -1}}, // hits receiver(0) only
+		{Origin: math3d.Vec3{X: 7, Y: 0, Z: 4}, Dir: math3d.Vec3{Z: -1}},   // front of single-sided quad (Z=3) -> hit
+		{Origin: math3d.Vec3{X: 7, Y: 0, Z: 2}, Dir: math3d.Vec3{Z: 1}},    // back of single-sided quad (Z=3) -> miss
+		{Origin: math3d.Vec3{X: 10, Y: 10, Z: 4}, Dir: math3d.Vec3{Z: -1}}, // miss
 	}
-	for _, anyHit := range []bool{false, true} {
-		cpuOut := make([]Hit, len(rays))
-		gpuOut := make([]Hit, len(rays))
-		if err := bvh.TraceBatch(nil, rays, nil, nil, anyHit, cpuOut); err != nil {
-			t.Fatal(err)
+	for _, seeThrough := range []bool{false, true} {
+		bvh := buildSceneBVH(seeThrough)
+		for _, anyHit := range []bool{false, true} {
+			cpuOut := make([]Hit, len(rays))
+			gpuOut := make([]Hit, len(rays))
+			if err := bvh.TraceBatch(nil, rays, nil, nil, anyHit, cpuOut); err != nil {
+				t.Fatal(err)
+			}
+			if err := bvh.TraceBatch(hw, rays, nil, nil, anyHit, gpuOut); err != nil {
+				t.Fatalf("scene BVH GPU TraceBatch(seeThrough=%v, anyHit=%v): %v", seeThrough, anyHit, err)
+			}
+			assertHitsMatch(t, cpuOut, gpuOut, anyHit)
+			// Verify expected material hits on key rays:
+			// Ray 1 hits cutout(4) first on GPU and must retry to noShadow(2) on closest-hit or shadowOnly(1) on any-hit.
+			if !anyHit {
+				if cpuOut[1].MatIdx != 2 {
+					t.Fatalf("seeThrough=%v closest ray 1 MatIdx=%d, want 2 (noShadow behind transparent cutout)", seeThrough, cpuOut[1].MatIdx)
+				}
+				wantRay0Mat := 3 // effect
+				if seeThrough {
+					wantRay0Mat = 2 // noShadow
+				}
+				if cpuOut[0].MatIdx != wantRay0Mat {
+					t.Fatalf("seeThrough=%v closest ray 0 MatIdx=%d, want %d", seeThrough, cpuOut[0].MatIdx, wantRay0Mat)
+				}
+			} else {
+				if cpuOut[1].MatIdx != 0 && cpuOut[1].MatIdx != 1 {
+					t.Fatalf("seeThrough=%v anyHit ray 1 MatIdx=%d, want 0 or 1 (behind cutout and noShadow)", seeThrough, cpuOut[1].MatIdx)
+				}
+			}
+			// Ray 3 (front of single-sided) hits mat 5; ray 4 (back of single-sided) misses.
+			if cpuOut[3].MatIdx != 5 || cpuOut[4].TriIdx != -1 {
+				t.Fatalf("seeThrough=%v anyHit=%v single-sided rays = (%+v, %+v)", seeThrough, anyHit, cpuOut[3], cpuOut[4])
+			}
 		}
-		if err := bvh.TraceBatch(hw, rays, nil, nil, anyHit, gpuOut); err != nil {
-			t.Fatalf("scene BVH GPU TraceBatch(anyHit=%v): %v", anyHit, err)
-		}
-		assertHitsMatch(t, cpuOut, gpuOut, anyHit)
 	}
 }
 

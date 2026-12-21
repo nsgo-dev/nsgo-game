@@ -377,26 +377,29 @@ func intersectAABB(box math3d.AABB, orig, invDir math3d.Vec3, tMin, tMax float32
 func intersectTriangle(t *bvhTriangle, ray Ray, tMin, tMax float32) (dist, u, v float32, hit bool) {
 	pvec := ray.Dir.Cross(t.e2)
 	det := t.e1.Dot(pvec)
+	if !isFinite32(det) {
+		return 0, 0, 0, false
+	}
 	if !t.doubleSided {
-		if det < 1e-8 {
+		if !(det >= 1e-8) {
 			return 0, 0, 0, false
 		}
-	} else if det > -1e-8 && det < 1e-8 {
+	} else if !(det >= 1e-8 || det <= -1e-8) {
 		return 0, 0, 0, false
 	}
 	invDet := 1 / det
 	tvec := ray.Origin.Sub(t.v0)
 	u = tvec.Dot(pvec) * invDet
-	if u < 0 || u > 1 {
+	if !(u >= 0 && u <= 1) {
 		return 0, 0, 0, false
 	}
 	qvec := tvec.Cross(t.e1)
 	v = ray.Dir.Dot(qvec) * invDet
-	if v < 0 || u+v > 1 {
+	if !(v >= 0 && u+v <= 1) {
 		return 0, 0, 0, false
 	}
 	dist = t.e2.Dot(qvec) * invDet
-	if dist < tMin || dist > tMax {
+	if !(dist >= tMin && dist <= tMax) || !isFinite32(dist) {
 		return 0, 0, 0, false
 	}
 	return dist, u, v, true
