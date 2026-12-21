@@ -95,6 +95,10 @@ tp.Update(cam, heroPos, heroForward, dt)
 
 `ProjMatrix`、`ViewProj` 和 `Frustum` 同时跟随 `Jitter` 与 `Region`，因此剔除只去掉渲染区域之外的物体，`ScreenRay` 和 `WorldToScreen` 与渲染像素保持一致（设置 `Region` 时为区域图像的像素）。`FullProjMatrix` 和 `FullViewProj` 同时忽略 `Region` 与 `Jitter`，所有依赖完整画面的决策都用它们：`render3d.Queue.BuildWithLODViewProj`（`scenemodel.Renderer` 传入 `FullViewProj`）按完整画面中的占比选择 LOD 级别，`render3d.FitCascadesFromCamera` 按 `FullProjMatrix` 拟合阴影级联，因此区域裁剪和逐采样抗锯齿抖动都不会改变 LOD 级别和阴影贴图。屏幕空间后处理（SSAO、SSR、泛光、景深、运动模糊）会读取相邻像素，这些像素可能在区域之外，所以在区域边缘附近，这些效果可能与完整画面不同。
 
+面向 VR/AR 头显、离轴投影墙与立体显示，`Projection` 还支持显式非对称视锥正切边界（`Asymmetric: true` 与 `TanLeft`、`TanRight`、`TanBottom`、`TanTop`，或使用 `AsymmetricPerspectiveProjection`、`AsymmetricPerspectiveReversedProjection`、`AsymmetricPerspectiveFromAngles` / `SetAsymmetricAngles` 直接转换 OpenXR `XrFovf` 弧度）以及显式投影矩阵覆盖（`CustomProjection`、`HasCustomMatrix`、`CustomMatrix`，用于外部 WebXR 投影矩阵）。标准 `[0, 1]` 深度与 `ReversedZ`（含无穷远平面）均与 `math3d.PerspectiveOffCenter`、`math3d.PerspectiveOffCenterReversedZO` 精确一致，并与 `ShiftX`/`ShiftY`、`Region`、`Jitter`、`Frustum()`、`ScreenRay()`、`WorldToScreen()` 和 `Lerp()` 正常组合；非法或非有限参数会自动安全回退至默认对称透视投影。
+
+`StereoCamera`（`NewStereoCamera()`）通过 `Update(center)`（或针对带父级/缩放场景节点的 `UpdateFromNode(node, center)`）从中心相机派生离轴汇聚的左右眼 `*Camera`：双眼保持平行光轴并沿世界右轴偏移 `±EyeSeparation/2`（默认 `0.064`），同时按 `±(EyeSeparation/2)/Focus`（默认 `10.0`）平移水平视锥正切，使零视差平面精确落在距离 `Focus` 处。可与 `render3d.StereoCompositePass` 以及 `scenemodel.Renderer` 的 `PrepareStereoFrame` / `PrepareEye` / `PrepareStereo` 配合完成双目渲染。
+
 在 `gameloop.Loop.Update` 中推进相机，在 `Draw` 中绘制插值后的相机：保留上一次更新时的相机，绘制 `prev.Lerp(cam, alpha)`。`Lerp` 对 `Pos` 线性插值，对 `Rot` 做最短路径球面插值，对投影的各字段在 `Matrix` 实际使用的值之间线性插值，因此留为零的字段从其默认值开始插值，而不是从零开始，`Region` 插值时把零值当作完整画面；类型不同的投影不混合，`t` 到达 1 之前保持第一个。
 
 ```go

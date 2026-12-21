@@ -287,6 +287,7 @@ type skinRun struct {
 
 // poseSkinnedParts poses, before anything reads their bounds, every visible skinned part that c says the frame can see, so the directional shadow fit, culling and probe sampling all see the pose. Parts of one drawable are posed or culled together, and a culled part keeps its last pose and reports its skinReach box as its bounds. A WorldSpace skin (ObjectDoc.Skin) is never culled: the renderer keeps its node's LocalBounds and any attached *scene3d.MeshCollider at the pose every frame wherever the camera looks, so gameplay raycasts against it follow the pose. The parts whose joints or morph weights moved are skinned, and their vertices encoded for the GPU, in parallel, each writing only its own partSkinState; the GPU writes and, for WorldSpace skins, the refresh of the skinned node's LocalBounds and collider when the pose or node transform changed stay on the calling goroutine.
 func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
+	r.skinPasses++
 	r.skinnedParts, r.skinCulledParts = 0, 0
 	jobs, runs := r.skinJobs[:0], r.skinRuns[:0]
 	for _, hSlot := range r.activeHandles {
@@ -544,9 +545,12 @@ func morphTargetReach(dst []math3d.Vec3, targets []render3d.MorphTarget) []math3
 	return dst
 }
 
-// skinCuller tells poseSkinnedParts which skinned parts a frame can see: those whose box can be in the camera's view, as render3d.Queue culls it, or can cast a shadow that one of the frame's shadow maps draws into that view.
+// skinCuller tells poseSkinnedParts which skinned parts a frame can see: those whose box can be in any of the frame's camera views, as render3d.Queue culls it, or can cast a shadow that one of the frame's shadow maps draws into one of those views.
 type skinCuller struct {
-	frustum math3d.Frustum
+	frustums   []math3d.Frustum
+	frustumBuf [2]math3d.Frustum
+	// anyView is true when reset received no cameras, so no skinned part is frustum-culled.
+	anyView bool
 	// dir is the direction the shadowed directional light travels, when hasDir, and dirReach how far past a caster's geometric edge its shadow can darken a receiver, in world units (csmShadowReach, dirShadowMapReach.reach).
 	dir      math3d.Vec3
 	hasDir   bool
@@ -561,9 +565,25 @@ type skinCuller struct {
 // localShadowReachPad widens a local light's range, as a share of it, before the shadow test. A caster darkens a receiver only from between it and the light, so within the light's range; the pad covers the normal bias and filter taps that sample along rays next to the receiver's.
 const localShadowReachPad = 0.1
 
-// reset aims c at cam with no shadowed light.
-func (c *skinCuller) reset(cam *scene3d.Camera) {
-	*c = skinCuller{frustum: math3d.FrustumFromMat4NO(cam.ViewProj()), lights: c.lights[:0]}
+// reset aims c at cams with no shadowed light. Passing no non-nil cameras disables view frustum culling so every visible skinned part is posed.
+func (c *skinCuller) reset(cams []*scene3d.Camera) {
+	c.frustums = c.frustumBuf[:0]
+	c.anyView = false
+	c.dir = math3d.Vec3{}
+	c.hasDir = false
+	c.dirReach = 0
+	c.dirMap = nil
+	c.lights = c.lights[:0]
+	c.anyCaster = false
+	for _, cam := range cams {
+		if cam == nil {
+			continue
+		}
+		c.frustums = append(c.frustums, math3d.FrustumFromMat4NO(cam.ViewProj()))
+	}
+	if len(c.frustums) == 0 {
+		c.anyView = true
+	}
 }
 
 // addLocal adds the shadow of a light at pos reaching lightRange (0 for no limit), at least just past the shadow map's near plane near as prepare draws it, and extent further for an area light's half diagonal.
@@ -621,8 +641,14 @@ func (c *skinCuller) sees(b math3d.AABB, d *Drawable) bool {
 	if b.Empty() {
 		return false
 	}
-	if c.frustum.IntersectsAABB(cullMarginBounds(b, d.ExtraCullMargin)) {
+	if c.anyView {
 		return true
+	}
+	padded := cullMarginBounds(b, d.ExtraCullMargin)
+	for i := range c.frustums {
+		if c.frustums[i].IntersectsAABB(padded) {
+			return true
+		}
 	}
 	if !d.Shadow.CastsShadow() || (!c.hasDir && len(c.lights) == 0 && !c.anyCaster) {
 		return false
@@ -641,24 +667,31 @@ func (c *skinCuller) sees(b math3d.AABB, d *Drawable) bool {
 	return false
 }
 
-// sweepMeets reports whether b, swept without end along c.dir, can meet c.frustum: it misses only when b lies wholly outside some plane and the light carries it no closer to that plane.
+// sweepMeets reports whether b, swept without end along c.dir, can meet any frustum in c.frustums: it misses a frustum only when b lies wholly outside some plane and the light carries it no closer to that plane.
 func (c *skinCuller) sweepMeets(b math3d.AABB) bool {
-	for _, pl := range c.frustum.Planes {
-		pv := b.Min
-		if pl.Normal.X >= 0 {
-			pv.X = b.Max.X
+	for i := range c.frustums {
+		hit := true
+		for _, pl := range c.frustums[i].Planes {
+			pv := b.Min
+			if pl.Normal.X >= 0 {
+				pv.X = b.Max.X
+			}
+			if pl.Normal.Y >= 0 {
+				pv.Y = b.Max.Y
+			}
+			if pl.Normal.Z >= 0 {
+				pv.Z = b.Max.Z
+			}
+			if pl.SignedDist(pv) < 0 && pl.Normal.Dot(c.dir) <= 0 {
+				hit = false
+				break
+			}
 		}
-		if pl.Normal.Y >= 0 {
-			pv.Y = b.Max.Y
-		}
-		if pl.Normal.Z >= 0 {
-			pv.Z = b.Max.Z
-		}
-		if pl.SignedDist(pv) < 0 && pl.Normal.Dot(c.dir) <= 0 {
-			return false
+		if hit {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // cullMarginBounds widens b by margin on every side, as render3d.Queue does with DrawItem.ExtraCullMargin before culling.

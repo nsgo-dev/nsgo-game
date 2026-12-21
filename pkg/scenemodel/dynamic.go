@@ -2625,6 +2625,8 @@ func (r *Renderer) updateMorphAuxBuffers(sm *sharedMesh, mm *render3d.MorphMesh,
 }
 
 func (r *Renderer) syncMorphMeshes(writeGPU bool) {
+	r.morphPasses++
+	r.morphedParts = 0
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
 		for pi := range he.parts {
@@ -2638,6 +2640,7 @@ func (r *Renderer) syncMorphMeshes(writeGPU bool) {
 			}
 			d := pr.drawable
 			if d != nil && pr.morphGen != d.morphGen {
+				r.morphedParts++
 				_ = sm.morph.SetWeights(d.morphWeights)
 				hasAux := sm.colored != nil || sm.outlineGPU != nil || sm.tangents != nil
 				for _, ls := range pr.lodSlots {

@@ -194,7 +194,7 @@ func TestSkinCullShadowReachFollowsShadowMap(t *testing.T) {
 			const y, z, size = 0.1, 0, 0.2
 			edge := float32(0)
 			for x := float32(0); x < 50; x += 0.01 {
-				if p := (math3d.Vec3{X: x, Y: y, Z: z}); !c.frustum.IntersectsAABB(math3d.AABB{Min: p, Max: p}) {
+				if p := (math3d.Vec3{X: x, Y: y, Z: z}); !c.frustums[0].IntersectsAABB(math3d.AABB{Min: p, Max: p}) {
 					edge = x
 					break
 				}

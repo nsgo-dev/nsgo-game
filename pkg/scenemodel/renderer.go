@@ -1244,6 +1244,20 @@ type Renderer struct {
 	skinnedParts    int
 	skinCulledParts int
 
+	// Multi-eye / stereo frame preparation state shared between PrepareFrame/PrepareSceneFrame/PrepareStereoFrame and subsequent PrepareEye calls.
+	framePrepared        bool
+	frameSeq             uint64
+	frameEyeIndex        int
+	frameUseSceneShadows bool
+	frameLights          render3d.LightRig
+	frameLocalLights     []render3d.ClusterLight
+	frameUnionCam        scene3d.Camera
+	baseItemCount        int
+	skinPasses           uint64
+	morphPasses          uint64
+	morphedParts         int
+	frameVisibleObjs     []uint64
+
 	queue            render3d.Queue
 	occ              *render3d.OcclusionBuffer
 	occluders        []render3d.Occluder
@@ -3901,7 +3915,14 @@ func (r *Renderer) updateVisibility() {
 			r.visibleObjScratch = append(r.visibleObjScratch, pr.objIdx)
 		}
 	}
-	r.visTracker.UpdateIDs(r.visibleObjScratch)
+	ids := r.visibleObjScratch
+	if r.frameEyeIndex > 1 {
+		r.frameVisibleObjs = append(r.frameVisibleObjs, ids...)
+		ids = r.frameVisibleObjs
+	} else {
+		r.frameVisibleObjs = append(r.frameVisibleObjs[:0], ids...)
+	}
+	r.visTracker.UpdateIDs(ids)
 	r.enteredNames = r.enteredNames[:0]
 	for _, id := range r.visTracker.Entered() {
 		if id > 0 && int(id) <= len(r.objNames) {
@@ -4194,11 +4215,29 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	if r == nil || cam == nil {
 		return render3d.RenderStats{}, errors.New("scenemodel: Prepare needs a renderer and a camera")
 	}
-	if r.cam == nil || r.clustered == nil {
-		return render3d.RenderStats{}, errors.New("scenemodel: Prepare on a closed renderer")
+	eyes := [1]*scene3d.Camera{cam}
+	if err := r.prepareFrame(lights, localLights, useSceneShadows, writeGPU, eyes[:]); err != nil {
+		return render3d.RenderStats{}, err
+	}
+	return r.prepareView(cam, lights, localLights, useSceneShadows, writeGPU)
+}
+
+func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d.ClusterLight, useSceneShadows, writeGPU bool, eyes []*scene3d.Camera) error {
+	if r == nil {
+		return errors.New("scenemodel: PrepareFrame on a nil renderer")
+	}
+	if r.cam == nil || r.clustered == nil || r.closed {
+		return errors.New("scenemodel: Prepare on a closed renderer")
+	}
+	if err := lights.Validate(); err != nil {
+		return fmt.Errorf("scenemodel: lights: %w", err)
 	}
 	r.transFrameBG = nil
 	r.syncMorphMeshes(writeGPU)
+
+	refPos := stereoReferencePos(eyes)
+	csmCam := r.stereoUnionCamera(eyes)
+
 	sceneShadows := useSceneShadows && r.shading == ShadingLit
 	var (
 		dirL           render3d.DirectionalLight
@@ -4209,19 +4248,19 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		shadowSettings shadowLightSettings
 	)
 	if sceneShadows {
-		dirL, hasDir, ptL, hasPt, spotLs, spotCount, shadowSettings = r.built.shadowLights(cam.Pos)
+		dirL, hasDir, ptL, hasPt, spotLs, spotCount, shadowSettings = r.built.shadowLights(refPos)
 	}
 	c := &r.skinCull
-	c.reset(cam)
+	c.reset(eyes)
 	if hasDir && (r.csm != nil || r.dirShadow != nil) {
 		c.dir, c.hasDir = dirL.Direction, true
-		if r.csm != nil {
+		if r.csm != nil && csmCam != nil {
 			// The cascades follow the camera alone; the caster box only moves their near planes, so they are fitted here without it.
-			frame := fitSceneCascades(cam, dirL.Direction, r.csm.Config(), shadowSettings.dir, math3d.AABBEmpty())
+			frame := fitSceneCascades(csmCam, dirL.Direction, r.csm.Config(), shadowSettings.dir, math3d.AABBEmpty())
 			c.dirReach = csmShadowReach(&frame, shadowPCFSpacing(shadowSettings.dir))
 		}
 		if r.dirShadow != nil {
-			r.skinDirMap = dirShadowMapReach{dir: dirL.Direction, eye: cam.Pos, settings: shadowSettings.dir, res: r.dirShadow.Resolution()}
+			r.skinDirMap = dirShadowMapReach{dir: dirL.Direction, eye: refPos, settings: shadowSettings.dir, res: r.dirShadow.Resolution()}
 			c.dirMap = &r.skinDirMap
 		}
 	}
@@ -4239,49 +4278,20 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		}
 	}
 	r.poseSkinnedParts(c, writeGPU)
-	// Reset to the 1x1 white fallback AO texture each frame so a caller that skips RecordDepthPrepass sees unoccluded lighting.
-	r.sceneGroup = r.sceneGroupWhite
-	if r.built != nil && r.built.Environment.HasSSAO {
-		camSSAO := render3d.SSAOConfigFromCamera(cam)
-		r.ssaoCamProj = camSSAO.ProjMatrix
-		r.ssaoCamNear = camSSAO.Near
-		r.ssaoCamFar = camSSAO.Far
-	}
-	vpW, vpH := r.effectiveViewport()
-	camSSR := render3d.SSRConfigFromCamera(cam)
-	r.ssrCamProj = camSSR.ProjMatrix
-	if inv, ok := r.ssrCamProj.Inverse(); ok {
-		r.ssrCamInvProj = inv
-	} else {
-		r.ssrCamInvProj = math3d.Mat4{}
-	}
-	r.ssrCamNear = camSSR.Near
-	r.ssrCamFar = camSSR.Far
+
 	var writeDev *gpu.Device
 	if writeGPU {
 		writeDev = r.dev
-	}
-	if _, err := r.clustered.UpdateCamera(writeDev, cam, vpW, vpH, lights, localLights); err != nil {
-		return render3d.RenderStats{}, fmt.Errorf("scenemodel: lights: %w", err)
-	}
-	if writeGPU && r.clustered.CookieAtlasEpoch() != r.cookieAtlasEpoch {
-		if err := r.rebuildSceneGroup(nil, r.label); err != nil {
-			return render3d.RenderStats{}, fmt.Errorf("scenemodel: scene bind group: %w", err)
-		}
-	}
-	if writeGPU {
 		if r.lmLightBuf != nil {
 			lmRig := lights
 			if useSceneShadows {
-				lmRig = r.built.lightRigNear(cam.Pos, true, r.projectorTextures)
+				lmRig = r.built.lightRigNear(refPos, true, r.projectorTextures)
 			}
 			lmRig.Ambient = render3d.AmbientLight{}
 			if err := r.lmLightBuf.Update(r.dev, lmRig); err != nil {
-				return render3d.RenderStats{}, fmt.Errorf("scenemodel: lightmap lights: %w", err)
+				return fmt.Errorf("scenemodel: lightmap lights: %w", err)
 			}
 		}
-		r.cam.WriteCamera(cam)
-		r.writeSkyUniform(cam)
 		r.writeDecalLights(lights, localLights)
 	}
 
@@ -4296,9 +4306,9 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		r.dirShadowDropped = shadowSettings.dirDropped
 		r.ptShadowDropped = shadowSettings.pointDropped
 		r.spotShadowDropped = shadowSettings.spotDropped
-		if hasDir && r.csm != nil {
+		if hasDir && r.csm != nil && csmCam != nil {
 			if bounds, ok := r.worldBounds(); ok {
-				frame := fitSceneCascades(cam, dirL.Direction, r.csm.Config(), shadowSettings.dir, bounds)
+				frame := fitSceneCascades(csmCam, dirL.Direction, r.csm.Config(), shadowSettings.dir, bounds)
 				uploaded := true
 				if writeGPU {
 					uploaded = r.csm.Update(r.dev, frame) == nil
@@ -4316,7 +4326,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			}
 		}
 		if hasDir && r.dirShadow != nil {
-			if bounds, padding, ok := r.dirShadowRegion(cam.Pos, shadowSettings.dir.MaxDistance); ok {
+			if bounds, padding, ok := r.dirShadowRegion(refPos, shadowSettings.dir.MaxDistance); ok {
 				cfg := render3d.DefaultDirectionalShadowConfig()
 				applyDirShadowSettings(&cfg, shadowSettings.dir)
 				cfg.CasterPadding = padding
@@ -4425,34 +4435,12 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			r.dev.WriteBuffer(r.fogBuf, 0, r.fogScratch)
 			r.fogUploaded = fog
 		}
-		near, far := r.depthRange(cam)
-		r.writeEnvUniform(r.dirShadowActive, r.ptShadowActive, r.spotShadowActive, near, far, vpW, vpH)
-		r.writeOutlineViewport()
-	}
-
-	var probeSet render3d.ReflectionProbeSet
-	if !r.opts.DisableProbes && len(r.built.ReflectionProbes) > 0 {
-		r.probeScratchList = r.probeScratchList[:0]
-		for i, rp := range r.built.ReflectionProbes {
-			if rp == nil || i >= len(r.probeCubes) || r.probeCubes[i] == nil {
-				continue
-			}
-			r.probeScratchList = append(r.probeScratchList, rp.RuntimeProbe(r.probeCubes[i]))
-		}
-		probeSet.Probes = r.probeScratchList
-	}
-
-	envIBL := r.built.Environment.IBLIntensity
-	skyCube := r.iblCube
-	if envIBL <= 0 {
-		skyCube = nil
-	}
-	skyTex := r.dummyCube.Texture()
-	if skyCube != nil && skyCube.Valid() {
-		skyTex = skyCube.Texture()
 	}
 
 	r.planSeq++
+	r.frameSeq++
+	r.frameEyeIndex = 0
+	r.frameVisibleObjs = r.frameVisibleObjs[:0]
 	r.items = r.items[:0]
 	var groups, coloredGroups uint16
 	var unlitGroups, unlitColoredGroups, normalGroups, normalColoredGroups uint16
@@ -4474,7 +4462,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 					if sm := r.meshes[pr.meshSlot]; sm != nil && sm.gpu != nil && sm.gpu.Valid() {
 						scratch, err := sm.gpu.UpdateVertices(r.dev, p.Mesh, r.clothVertexScratch)
 						if err != nil {
-							return render3d.RenderStats{}, fmt.Errorf("scenemodel: cloth %q vertices: %w", d.Object, err)
+							return fmt.Errorf("scenemodel: cloth %q vertices: %w", d.Object, err)
 						}
 						r.clothVertexScratch = scratch
 						if sm.outlineGPU != nil && sm.outlineGPU.Valid() {
@@ -4484,7 +4472,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 							}
 							scratch, err = sm.outlineGPU.UpdateVertices(r.dev, outlineMesh, r.clothVertexScratch)
 							if err != nil {
-								return render3d.RenderStats{}, fmt.Errorf("scenemodel: cloth %q outline vertices: %w", d.Object, err)
+								return fmt.Errorf("scenemodel: cloth %q outline vertices: %w", d.Object, err)
 							}
 							r.clothVertexScratch = scratch
 						}
@@ -4503,7 +4491,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			if writeGPU && int(pr.matSlot) < len(r.materials) {
 				if sm := r.materials[pr.matSlot]; sm != nil && sm.custom != nil {
 					if _, err := r.customMaterialFor(sm, pipeline&mirroredPipeline != 0, true); err != nil {
-						return render3d.RenderStats{}, fmt.Errorf("scenemodel: custom material variant: %w", err)
+						return fmt.Errorf("scenemodel: custom material variant: %w", err)
 					}
 				}
 			}
@@ -4568,41 +4556,42 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			})
 		}
 	}
+	r.baseItemCount = len(r.items)
 	if groups&^1 != 0 {
 		if err := r.ensurePipelineGroups(r.shading, groups); err != nil {
-			return render3d.RenderStats{}, fmt.Errorf("scenemodel: pipeline groups: %w", err)
+			return fmt.Errorf("scenemodel: pipeline groups: %w", err)
 		}
 		r.pipeGroups |= groups
 	}
 	if coloredGroups != 0 {
 		if err := r.ensureColoredPipelineGroups(r.shading, coloredGroups); err != nil {
-			return render3d.RenderStats{}, fmt.Errorf("scenemodel: vertex-colored pipeline groups: %w", err)
+			return fmt.Errorf("scenemodel: vertex-colored pipeline groups: %w", err)
 		}
 		r.coloredPipeGroups |= coloredGroups
 	}
 	if r.shading == ShadingLit {
 		if unlitGroups != 0 {
 			if err := r.ensureUnlitPipelineGroups(unlitGroups, false); err != nil {
-				return render3d.RenderStats{}, fmt.Errorf("scenemodel: unlit pipeline groups: %w", err)
+				return fmt.Errorf("scenemodel: unlit pipeline groups: %w", err)
 			}
 		}
 		if unlitColoredGroups != 0 {
 			if err := r.ensureUnlitPipelineGroups(unlitColoredGroups, true); err != nil {
-				return render3d.RenderStats{}, fmt.Errorf("scenemodel: vertex-colored unlit pipeline groups: %w", err)
+				return fmt.Errorf("scenemodel: vertex-colored unlit pipeline groups: %w", err)
 			}
 		}
 		if normalGroups != 0 {
 			if err := r.ensureNormalPipelineGroups(normalGroups, false); err != nil {
-				return render3d.RenderStats{}, fmt.Errorf("scenemodel: normal-mapped pipeline groups: %w", err)
+				return fmt.Errorf("scenemodel: normal-mapped pipeline groups: %w", err)
 			}
 		}
 		if normalColoredGroups != 0 {
 			if err := r.ensureNormalPipelineGroups(normalColoredGroups, true); err != nil {
-				return render3d.RenderStats{}, fmt.Errorf("scenemodel: vertex-colored normal-mapped pipeline groups: %w", err)
+				return fmt.Errorf("scenemodel: vertex-colored normal-mapped pipeline groups: %w", err)
 			}
 		}
 		if err := r.ensureToonPipelines(); err != nil {
-			return render3d.RenderStats{}, fmt.Errorf("scenemodel: toon pipeline groups: %w", err)
+			return fmt.Errorf("scenemodel: toon pipeline groups: %w", err)
 		}
 	}
 	r.unlitPipeGroups |= unlitGroups
@@ -4611,22 +4600,22 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	r.normalColoredPipeGroups |= normalColoredGroups
 	if featureGroups != 0 {
 		if err := r.ensureFeaturePipelineGroups(featureGroups, false, false, false); err != nil {
-			return render3d.RenderStats{}, fmt.Errorf("scenemodel: feature pipelines: %w", err)
+			return fmt.Errorf("scenemodel: feature pipelines: %w", err)
 		}
 	}
 	if featureColoredGroups != 0 {
 		if err := r.ensureFeaturePipelineGroups(featureColoredGroups, true, false, false); err != nil {
-			return render3d.RenderStats{}, fmt.Errorf("scenemodel: colored feature pipelines: %w", err)
+			return fmt.Errorf("scenemodel: colored feature pipelines: %w", err)
 		}
 	}
 	if featureNormalGroups != 0 {
 		if err := r.ensureFeaturePipelineGroups(featureNormalGroups, false, true, false); err != nil {
-			return render3d.RenderStats{}, fmt.Errorf("scenemodel: normal-mapped feature pipelines: %w", err)
+			return fmt.Errorf("scenemodel: normal-mapped feature pipelines: %w", err)
 		}
 	}
 	if featureNormalColoredGroups != 0 {
 		if err := r.ensureFeaturePipelineGroups(featureNormalColoredGroups, true, true, false); err != nil {
-			return render3d.RenderStats{}, fmt.Errorf("scenemodel: colored normal-mapped feature pipelines: %w", err)
+			return fmt.Errorf("scenemodel: colored normal-mapped feature pipelines: %w", err)
 		}
 	}
 	for v, g := range featureLobeGroups {
@@ -4634,7 +4623,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			continue
 		}
 		if err := r.ensureFeaturePipelineGroups(g, v&1 != 0, v&2 != 0, true); err != nil {
-			return render3d.RenderStats{}, fmt.Errorf("scenemodel: lobe-mapped feature pipelines: %w", err)
+			return fmt.Errorf("scenemodel: lobe-mapped feature pipelines: %w", err)
 		}
 	}
 	for v, g := range clearcoatMapGroups {
@@ -4642,9 +4631,92 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			continue
 		}
 		if err := r.ensureClearcoatPipelineGroups(g, v&1 != 0, v&2 != 0); err != nil {
-			return render3d.RenderStats{}, fmt.Errorf("scenemodel: clearcoat-mapped pipelines: %w", err)
+			return fmt.Errorf("scenemodel: clearcoat-mapped pipelines: %w", err)
 		}
 	}
+	if writeGPU {
+		if err := r.prepareDecals(); err != nil {
+			return err
+		}
+	}
+	if r.gpuTimer != nil {
+		r.gpuTimer.BeginFrame()
+	}
+	r.frameLights = lights
+	r.frameLocalLights = localLights
+	r.frameUseSceneShadows = useSceneShadows
+	r.framePrepared = true
+	return nil
+}
+
+func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, localLights []render3d.ClusterLight, useSceneShadows, writeGPU bool) (render3d.RenderStats, error) {
+	if r == nil || cam == nil {
+		return render3d.RenderStats{}, errors.New("scenemodel: PrepareEye needs a renderer and a camera")
+	}
+	if r.cam == nil || r.clustered == nil || r.closed {
+		return render3d.RenderStats{}, errors.New("scenemodel: PrepareEye on a closed renderer")
+	}
+	r.transFrameBG = nil
+	// Reset to the 1x1 white fallback AO texture each eye so a caller that skips RecordDepthPrepass sees unoccluded lighting.
+	r.sceneGroup = r.sceneGroupWhite
+	if r.built != nil && r.built.Environment.HasSSAO {
+		camSSAO := render3d.SSAOConfigFromCamera(cam)
+		r.ssaoCamProj = camSSAO.ProjMatrix
+		r.ssaoCamNear = camSSAO.Near
+		r.ssaoCamFar = camSSAO.Far
+	}
+	vpW, vpH := r.effectiveViewport()
+	camSSR := render3d.SSRConfigFromCamera(cam)
+	r.ssrCamProj = camSSR.ProjMatrix
+	if inv, ok := r.ssrCamProj.Inverse(); ok {
+		r.ssrCamInvProj = inv
+	} else {
+		r.ssrCamInvProj = math3d.Mat4{}
+	}
+	r.ssrCamNear = camSSR.Near
+	r.ssrCamFar = camSSR.Far
+	var writeDev *gpu.Device
+	if writeGPU {
+		writeDev = r.dev
+	}
+	if _, err := r.clustered.UpdateCamera(writeDev, cam, vpW, vpH, lights, localLights); err != nil {
+		return render3d.RenderStats{}, fmt.Errorf("scenemodel: lights: %w", err)
+	}
+	if writeGPU && r.clustered.CookieAtlasEpoch() != r.cookieAtlasEpoch {
+		if err := r.rebuildSceneGroup(nil, r.label); err != nil {
+			return render3d.RenderStats{}, fmt.Errorf("scenemodel: scene bind group: %w", err)
+		}
+	}
+	if writeGPU {
+		r.cam.WriteCamera(cam)
+		r.writeSkyUniform(cam)
+		near, far := r.depthRange(cam)
+		r.writeEnvUniform(r.dirShadowActive, r.ptShadowActive, r.spotShadowActive, near, far, vpW, vpH)
+		r.writeOutlineViewport()
+	}
+
+	var probeSet render3d.ReflectionProbeSet
+	if !r.opts.DisableProbes && len(r.built.ReflectionProbes) > 0 {
+		r.probeScratchList = r.probeScratchList[:0]
+		for i, rp := range r.built.ReflectionProbes {
+			if rp == nil || i >= len(r.probeCubes) || r.probeCubes[i] == nil {
+				continue
+			}
+			r.probeScratchList = append(r.probeScratchList, rp.RuntimeProbe(r.probeCubes[i]))
+		}
+		probeSet.Probes = r.probeScratchList
+	}
+
+	envIBL := r.built.Environment.IBLIntensity
+	skyCube := r.iblCube
+	if envIBL <= 0 {
+		skyCube = nil
+	}
+	skyTex := r.dummyCube.Texture()
+	if skyCube != nil && skyCube.Valid() {
+		skyTex = skyCube.Texture()
+	}
+
 	if err := r.prepareTerrains(cam, probeSet, skyCube, skyTex, envIBL, writeGPU); err != nil {
 		return render3d.RenderStats{}, err
 	}
@@ -4669,11 +4741,17 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			occ = r.occ
 		}
 	}
+	r.items = r.items[:r.baseItemCount]
 	r.appendFogVolumeItems()
 	// LOD levels are picked by coverage of the full frame, so a projection region draws the same levels as the full frame it is cut from.
 	r.plan = r.queue.BuildWithLODViewProj(viewProj, cam.FullViewProj(), cam.Pos, r.items, occ)
 	r.poseSkinnedLODs(writeGPU)
-	r.plan.Stats.SkinnedParts, r.plan.Stats.SkinCulledParts = r.skinnedParts, r.skinCulledParts
+	if r.frameEyeIndex == 0 {
+		r.plan.Stats.SkinnedParts, r.plan.Stats.SkinCulledParts = r.skinnedParts, r.skinCulledParts
+	} else {
+		r.plan.Stats.SkinnedParts, r.plan.Stats.SkinCulledParts = 0, r.skinCulledParts
+	}
+	r.frameEyeIndex++
 	if err := r.prepareFurs(cam, probeSet, skyCube, skyTex, envIBL, writeGPU); err != nil {
 		return render3d.RenderStats{}, err
 	}
@@ -4789,11 +4867,6 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			return render3d.RenderStats{}, err
 		}
 	}
-	if writeGPU {
-		if err := r.prepareDecals(); err != nil {
-			return render3d.RenderStats{}, err
-		}
-	}
 	var particleSyncErr error
 	if writeGPU {
 		particleSyncErr, r.particleSyncErr = r.particleSyncErr, nil
@@ -4805,7 +4878,6 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		return render3d.RenderStats{}, errors.Join(particleSyncErr, err)
 	}
 	if r.gpuTimer != nil {
-		r.gpuTimer.BeginFrame()
 		if last := r.gpuTimer.Last(); len(last) > 0 {
 			r.plan.Stats.Passes = slices.Clone(last)
 		}
@@ -5972,6 +6044,7 @@ func (r *Renderer) Close() error {
 		return nil
 	}
 	r.closed = true
+	r.framePrepared = false
 	var err error
 	err = errors.Join(err, r.closeTerrains())
 	for slot := range r.handles {
