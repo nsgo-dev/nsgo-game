@@ -260,11 +260,15 @@ func (h *HeightGrid3D) NormalAt(x, z float32) math3d.Vec3 {
 // Negative values lie inside solid geometry, positive values outside.
 // Samples are laid out in X-major order: index = (z*SizeY + y)*SizeX + x.
 type SDFGrid3D struct {
-	Min       math3d.Vec3
-	Max       math3d.Vec3
-	SizeX     int
-	SizeY     int
-	SizeZ     int
+	Min   math3d.Vec3
+	Max   math3d.Vec3
+	SizeX int
+	SizeY int
+	SizeZ int
+	// File, when set, is the slash-separated path from the project root of a binary file holding Distances in Encoding (see [SDFGrid3D.UnmarshalBinary]); the YAML then names the file instead of listing the distances, and [LoadFieldFiles3D] fills Distances from it.
+	File string
+	// Encoding is the number format of File's samples.
+	Encoding  FieldEncoding3D
 	Distances []float32
 }
 
@@ -364,6 +368,7 @@ func (g *SDFGrid3D) Normal(p math3d.Vec3) math3d.Vec3 {
 }
 
 // Collider3D describes one 3D obstacle that particles collide against during [Emitter3D.Step].
+// For Collider3DSDF, Position, Rotation and Scale place the SDF's own space in the world: a world point p is looked up at Rotation⁻¹·(p - Position)/Scale and the distance read there is multiplied by Scale, so a mesh SDF baked in object space follows its object.
 type Collider3D struct {
 	Kind     Collider3DKind
 	Position math3d.Vec3
@@ -371,6 +376,8 @@ type Collider3D struct {
 	Size     math3d.Vec3
 	Radius   float32
 	Rotation math3d.Quat
+	// Scale is the uniform scale of a Collider3DSDF's grid or function; 0 means 1. Other kinds ignore it.
+	Scale    float32
 	Bounce   float32
 	Friction float32
 	Kill     bool
@@ -759,7 +766,49 @@ func pushOutAABB3D(ex, ey, ez float32, p math3d.Vec3) (bool, math3d.Vec3, math3d
 	return true, hp, hn
 }
 
+// resolveSDF moves prev and cur into the SDF's own space (see [Collider3D]), resolves the contact there and maps the result back to world space.
 func (c *Collider3D) resolveSDF(prev, cur math3d.Vec3, radius float32) (bool, math3d.Vec3, math3d.Vec3) {
+	if !c.Position.IsFinite() || c.Scale < 0 || isBadFloat(c.Scale) {
+		return false, cur, math3d.Vec3{}
+	}
+	scale := c.Scale
+	if scale == 0 {
+		scale = 1
+	}
+	rotM, hasRot := quatRotationMatrix(c.Rotation)
+	if !hasRot && scale == 1 && c.Position == (math3d.Vec3{}) {
+		return c.resolveSDFLocal(prev, cur, radius)
+	}
+	invScale := 1 / scale
+	toLocal := func(p math3d.Vec3) math3d.Vec3 {
+		rel := p.Sub(c.Position)
+		if hasRot {
+			rel = rotM.Transpose().MulVec3(rel)
+		}
+		return rel.Scale(invScale)
+	}
+	hit, lHit, lNorm := c.resolveSDFLocal(toLocal(prev), toLocal(cur), radius*invScale)
+	if !hit {
+		return false, cur, math3d.Vec3{}
+	}
+	wHit := lHit.Scale(scale)
+	if hasRot {
+		wHit = rotM.MulVec3(wHit)
+		lNorm = rotM.MulVec3(lNorm)
+	}
+	wHit = c.Position.Add(wHit)
+	n, ok := unitVec3(lNorm)
+	if !ok {
+		n = math3d.Vec3Up()
+	}
+	if !wHit.IsFinite() {
+		return false, cur, math3d.Vec3{}
+	}
+	return true, wHit, n
+}
+
+// resolveSDFLocal resolves a contact against the SDF grid or function with prev, cur and radius already in the SDF's own space.
+func (c *Collider3D) resolveSDFLocal(prev, cur math3d.Vec3, radius float32) (bool, math3d.Vec3, math3d.Vec3) {
 	if c.SDFFunc != nil {
 		dCur := c.SDFFunc(cur)
 		if isBadFloat(dCur) {
@@ -911,12 +960,16 @@ func (k Attractor3DKind) String() string {
 // VectorField3D is a serializable regular 3D vector grid sampled trilinearly over [Min, Max].
 // Vectors are laid out in X-major order: index = (z*SizeY + y)*SizeX + x.
 type VectorField3D struct {
-	Min     math3d.Vec3
-	Max     math3d.Vec3
-	SizeX   int
-	SizeY   int
-	SizeZ   int
-	Vectors []math3d.Vec3
+	Min   math3d.Vec3
+	Max   math3d.Vec3
+	SizeX int
+	SizeY int
+	SizeZ int
+	// File, when set, is the slash-separated path from the project root of a binary file holding Vectors in Encoding (see [VectorField3D.UnmarshalBinary]); the YAML then names the file instead of listing the vectors, and [LoadFieldFiles3D] fills Vectors from it.
+	File string
+	// Encoding is the number format of File's samples.
+	Encoding FieldEncoding3D
+	Vectors  []math3d.Vec3
 }
 
 func (f *VectorField3D) clone() *VectorField3D {
@@ -994,8 +1047,10 @@ type Attractor3D struct {
 	Attenuation    float32
 	Directionality float32
 	Direction      math3d.Vec3
-	VectorField    *VectorField3D
-	// VectorFieldFn is an optional runtime vector field callback for Attractor3DVectorField. Not serialized.
+	// Tightness, in [0, 1], makes an Attractor3DVectorField set velocity instead of adding acceleration: each particle inside the field closes this fraction of the gap between its velocity and the field velocity (the sample times Strength, in world units per second) every 1/60 s, so 1 locks particles to the field in one step and 0 keeps the acceleration behavior. Other kinds ignore it.
+	Tightness   float32
+	VectorField *VectorField3D
+	// VectorFieldFn is an optional runtime vector field callback for Attractor3DVectorField, called with the sample position in the field's unrotated frame; its result is rotated by Rotation like a grid sample. Not serialized.
 	VectorFieldFn func(p math3d.Vec3) math3d.Vec3
 }
 
@@ -1059,16 +1114,7 @@ func (a *Attractor3D) accel(worldPos math3d.Vec3) math3d.Vec3 {
 		dirAxis = rotM.MulVec3(dirAxis)
 	}
 
-	attFactor := func(normDist float32) float32 {
-		rem := clamp01(1 - normDist)
-		if attExp == 0 {
-			return 1
-		}
-		if attExp == 1 {
-			return rem
-		}
-		return float32(math.Pow(float64(rem), float64(attExp)))
-	}
+	attFactor := func(normDist float32) float32 { return attractorFalloff(normDist, attExp) }
 
 	switch a.Kind {
 	case Attractor3DSphere:
@@ -1118,40 +1164,12 @@ func (a *Attractor3D) accel(worldPos math3d.Vec3) math3d.Vec3 {
 		return fDir.Scale(s)
 
 	case Attractor3DVectorField:
-		// Optional bounding box attenuation when Size has positive extents.
-		att := float32(1)
-		local := worldPos
-		if a.Size.IsFinite() && a.Size.X > 0 && a.Size.Y > 0 && a.Size.Z > 0 {
-			hx, hy, hz := a.Size.X*0.5, a.Size.Y*0.5, a.Size.Z*0.5
-			rel := worldPos.Sub(a.Position)
-			if hasRot {
-				rel = rotM.Transpose().MulVec3(rel)
-			}
-			ax := float32(math.Abs(float64(rel.X)))
-			ay := float32(math.Abs(float64(rel.Y)))
-			az := float32(math.Abs(float64(rel.Z)))
-			if ax > hx || ay > hy || az > hz {
-				return math3d.Vec3{}
-			}
-			att = attFactor(max(ax/hx, max(ay/hy, az/hz)))
-			local = rel.Add(a.Position)
+		if a.tight() {
+			// A tight field sets velocity in Emitter3D.Step through fieldVelocity instead of accelerating.
+			return math3d.Vec3{}
 		}
-		var fv math3d.Vec3
-		if a.VectorFieldFn != nil {
-			fv = a.VectorFieldFn(worldPos)
-			if !fv.IsFinite() {
-				return math3d.Vec3{}
-			}
-		} else if a.VectorField != nil {
-			v, ok := a.VectorField.Sample(local)
-			if !ok {
-				return math3d.Vec3{}
-			}
-			fv = v
-			if hasRot {
-				fv = rotM.MulVec3(fv)
-			}
-		} else {
+		fv, att, ok := a.sampleField(worldPos, rotM, hasRot, attExp)
+		if !ok {
 			return math3d.Vec3{}
 		}
 		return fv.Scale(a.Strength * att)
@@ -1159,6 +1177,98 @@ func (a *Attractor3D) accel(worldPos math3d.Vec3) math3d.Vec3 {
 	default:
 		return math3d.Vec3{}
 	}
+}
+
+// attractorFalloff returns the attenuation weight at normDist (0 at the center, 1 at the boundary) for falloff exponent attExp; 0 means no falloff.
+func attractorFalloff(normDist, attExp float32) float32 {
+	rem := clamp01(1 - normDist)
+	if attExp == 0 {
+		return 1
+	}
+	if attExp == 1 {
+		return rem
+	}
+	return float32(math.Pow(float64(rem), float64(attExp)))
+}
+
+// tight reports whether a is a vector-field attractor that blends velocity toward the field instead of accelerating.
+func (a *Attractor3D) tight() bool {
+	return a.Kind == Attractor3DVectorField && a.Tightness > 0 && !isBadFloat(a.Tightness)
+}
+
+// tightBlend returns the fraction of the gap to the field velocity that a tight attractor closes over dtSec: 1-(1-Tightness)^(dtSec*60), so the result does not depend on the step size and Tightness 1 always gives 1.
+func (a *Attractor3D) tightBlend(dtSec float32) float32 {
+	if !a.tight() || a.Strength == 0 || isBadFloat(a.Strength) || !(dtSec > 0) {
+		return 0
+	}
+	t := clamp01(a.Tightness)
+	if t >= 1 {
+		return 1
+	}
+	return clamp01(1 - float32(math.Pow(float64(1-t), float64(dtSec)*60)))
+}
+
+// fieldVelocity returns the world-space velocity a tight vector-field attractor pulls a particle at worldPos toward, and the weight of that pull (the attenuation toward the field's sized bounds). ok is false outside the field.
+func (a *Attractor3D) fieldVelocity(worldPos math3d.Vec3) (target math3d.Vec3, weight float32, ok bool) {
+	if !worldPos.IsFinite() || !a.Position.IsFinite() {
+		return math3d.Vec3{}, 0, false
+	}
+	attExp := a.Attenuation
+	if isBadFloat(attExp) || attExp < 0 {
+		attExp = 0
+	}
+	rotM, hasRot := quatRotationMatrix(a.Rotation)
+	fv, att, ok := a.sampleField(worldPos, rotM, hasRot, attExp)
+	if !ok {
+		return math3d.Vec3{}, 0, false
+	}
+	target = fv.Scale(a.Strength)
+	if !target.IsFinite() {
+		return math3d.Vec3{}, 0, false
+	}
+	return target, att, true
+}
+
+// sampleField samples a vector-field attractor at worldPos and returns the world-space field vector and the attenuation weight.
+// The sample position is always moved into the attractor's frame, Position + Rotation⁻¹·(worldPos - Position), so a rotated field reads the cell that lies under worldPos; the sampled vector is then rotated back into world space. A positive Size only adds oriented bounds centered at Position and the Attenuation falloff toward them.
+func (a *Attractor3D) sampleField(worldPos math3d.Vec3, rotM math3d.Mat3, hasRot bool, attExp float32) (math3d.Vec3, float32, bool) {
+	if a.VectorFieldFn == nil && a.VectorField == nil {
+		return math3d.Vec3{}, 0, false
+	}
+	local := worldPos
+	rel := worldPos.Sub(a.Position)
+	if hasRot {
+		rel = rotM.Transpose().MulVec3(rel)
+		local = rel.Add(a.Position)
+	}
+	att := float32(1)
+	if a.Size.IsFinite() && a.Size.X > 0 && a.Size.Y > 0 && a.Size.Z > 0 {
+		hx, hy, hz := a.Size.X*0.5, a.Size.Y*0.5, a.Size.Z*0.5
+		ax := float32(math.Abs(float64(rel.X)))
+		ay := float32(math.Abs(float64(rel.Y)))
+		az := float32(math.Abs(float64(rel.Z)))
+		if ax > hx || ay > hy || az > hz {
+			return math3d.Vec3{}, 0, false
+		}
+		att = attractorFalloff(max(ax/hx, max(ay/hy, az/hz)), attExp)
+	}
+	var fv math3d.Vec3
+	if a.VectorFieldFn != nil {
+		fv = a.VectorFieldFn(local)
+		if !fv.IsFinite() {
+			return math3d.Vec3{}, 0, false
+		}
+	} else {
+		v, ok := a.VectorField.Sample(local)
+		if !ok {
+			return math3d.Vec3{}, 0, false
+		}
+		fv = v
+	}
+	if hasRot {
+		fv = rotM.MulVec3(fv)
+	}
+	return fv, att, true
 }
 
 // Turbulence3D applies deterministic seeded 3D curl-of-value-noise turbulence to live particles.

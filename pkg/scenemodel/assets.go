@@ -185,7 +185,7 @@ func (a *Assets) Model(path string) (*gltf.Document, error) {
 	return doc, nil
 }
 
-// Particles3D loads the particles3d YAML definition at path, loading the surface of a "mesh" emission shape from the model its meshPath names through Model.
+// Particles3D loads the particles3d YAML definition at path, loading the surface of a "mesh" emission shape from the model its meshPath names through Model, and the binary vector-field and SDF files it names.
 func (a *Assets) Particles3D(path string) (particles.Emitter3DConfig, error) {
 	if err := a.check(path); err != nil {
 		return particles.Emitter3DConfig{}, err
@@ -200,6 +200,9 @@ func (a *Assets) Particles3D(path string) (particles.Emitter3DConfig, error) {
 	}
 	readAsset := func(name string) ([]byte, error) { return fs.ReadFile(a.fsys, name) }
 	if err := particles.ResolvePointCaches3D(&cfg, readAsset); err != nil {
+		return particles.Emitter3DConfig{}, fmt.Errorf("scenemodel: 3D particles %s: %w", path, err)
+	}
+	if err := particles.LoadFieldFiles3D(a.fsys, &cfg); err != nil {
 		return particles.Emitter3DConfig{}, fmt.Errorf("scenemodel: 3D particles %s: %w", path, err)
 	}
 	return cfg, nil

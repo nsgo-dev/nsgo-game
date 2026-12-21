@@ -230,9 +230,9 @@ type Flipbook3DDoc struct {
 
 // SDFGrid3DDoc describes a regular 3D signed distance grid collider in YAML.
 type SDFGrid3DDoc struct {
-	// Min is the minimum world corner of the SDF grid bounds.
+	// Min is the minimum corner of the SDF grid bounds in the collider's grid space, which position, rotation and scale place in the world.
 	Min *Vec3Doc `yaml:"min,omitempty"`
-	// Max is the maximum world corner of the SDF grid bounds.
+	// Max is the maximum corner of the SDF grid bounds in the collider's grid space.
 	Max *Vec3Doc `yaml:"max,omitempty"`
 	// SizeX is the number of grid samples along X (at least 2).
 	SizeX int `yaml:"sizeX,omitempty" schema:"minimum=2"`
@@ -240,6 +240,10 @@ type SDFGrid3DDoc struct {
 	SizeY int `yaml:"sizeY,omitempty" schema:"minimum=2"`
 	// SizeZ is the number of grid samples along Z (at least 2).
 	SizeZ int `yaml:"sizeZ,omitempty" schema:"minimum=2"`
+	// File is the slash-separated path from the project root of a headerless binary file holding the SizeX*SizeY*SizeZ distances in X-major order as little-endian numbers in Encoding, used instead of Distances.
+	File string `yaml:"file,omitempty"`
+	// Encoding is the number format of File: "float32" (the default) or "float16".
+	Encoding string `yaml:"encoding,omitempty" schema:"enum=float32|float16"`
 	// Distances holds SizeX*SizeY*SizeZ signed distance samples in X-major order.
 	Distances []float32 `yaml:"distances,omitempty"`
 }
@@ -264,7 +268,7 @@ type HeightGrid3DDoc struct {
 type Collider3DDoc struct {
 	// Kind selects the obstacle shape: "plane", "box", "sphere", "sdf", "heightfield" or "raycast".
 	Kind string `yaml:"kind,omitempty" schema:"enum=plane|box|sphere|sdf|heightfield|raycast"`
-	// Position is a point on the plane or the center of a box or sphere collider.
+	// Position is a point on the plane, the center of a box or sphere collider, or where an sdf collider's grid origin sits in the world.
 	Position *Vec3Doc `yaml:"position,omitempty"`
 	// Normal is the outward surface normal for a plane collider (defaults to +Y).
 	Normal *Vec3Doc `yaml:"normal,omitempty"`
@@ -272,15 +276,17 @@ type Collider3DDoc struct {
 	Size *Vec3Doc `yaml:"size,omitempty"`
 	// Radius is the radius of a sphere collider.
 	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
-	// Rotation is the optional orientation quaternion of a box collider.
+	// Rotation is the optional orientation quaternion of a box or sdf collider.
 	Rotation *QuatDoc `yaml:"rotation,omitempty"`
+	// Scale is the uniform scale of an sdf collider's grid (defaults to 1).
+	Scale float32 `yaml:"scale,omitempty" schema:"minimum=0"`
 	// Bounce is the restitution factor applied to normal impact velocity (>= 0).
 	Bounce float32 `yaml:"bounce,omitempty" schema:"minimum=0"`
 	// Friction damps tangential velocity on impact, in [0, 1].
 	Friction float32 `yaml:"friction,omitempty" schema:"minimum=0"`
 	// Kill immediately expires particles upon impact.
 	Kill bool `yaml:"kill,omitempty"`
-	// SDF is an optional inline 3D signed distance grid for kind "sdf".
+	// SDF is an optional 3D signed distance grid for kind "sdf", inline or in a binary file.
 	SDF *SDFGrid3DDoc `yaml:"sdf,omitempty"`
 	// HeightGrid is an optional inline height field grid for kind "heightfield".
 	HeightGrid *HeightGrid3DDoc `yaml:"heightGrid,omitempty"`
@@ -298,6 +304,10 @@ type VectorField3DDoc struct {
 	SizeY int `yaml:"sizeY,omitempty" schema:"minimum=2"`
 	// SizeZ is the number of samples along Z (at least 2).
 	SizeZ int `yaml:"sizeZ,omitempty" schema:"minimum=2"`
+	// File is the slash-separated path from the project root of a headerless binary file holding the SizeX*SizeY*SizeZ vectors in X-major order as little-endian X, Y, Z numbers in Encoding, used instead of Vectors.
+	File string `yaml:"file,omitempty"`
+	// Encoding is the number format of File: "float32" (the default) or "float16".
+	Encoding string `yaml:"encoding,omitempty" schema:"enum=float32|float16"`
 	// Vectors holds SizeX*SizeY*SizeZ acceleration direction vectors in X-major order.
 	Vectors []Vec3Doc `yaml:"vectors,omitempty"`
 }
@@ -322,7 +332,9 @@ type Attractor3DDoc struct {
 	Directionality float32 `yaml:"directionality,omitempty" schema:"minimum=0"`
 	// Direction is the optional directional axis used when directionality > 0 (defaults to -Z).
 	Direction *Vec3Doc `yaml:"direction,omitempty"`
-	// VectorField is an optional inline 3D vector grid for kind "vectorField".
+	// Tightness, in [0, 1], makes a vectorField attractor pull particle velocity toward the field velocity (the sample times strength) instead of accelerating: the fraction of the gap closed every 1/60 s, so 1 locks particles to the field.
+	Tightness float32 `yaml:"tightness,omitempty" schema:"minimum=0,maximum=1"`
+	// VectorField is an optional 3D vector grid for kind "vectorField", inline or in a binary file.
 	VectorField *VectorField3DDoc `yaml:"vectorField,omitempty"`
 }
 
