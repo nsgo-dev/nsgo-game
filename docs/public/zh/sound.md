@@ -499,9 +499,11 @@ effects:
 
 `resource.Parse` 与 `project.Parse` 都会在校验阶段调用 `sound.BuildEffect`（执行已注册的 `EffectFactory`），因此缺少插件时会指出插件前缀，参数不合法时会在加载阶段带字段路径报错；编码阶段会按字节序排序写出 `params` 键以保证确定性往返。
 
-### 实时频谱、响度与口型分析器
+### 实时频谱、波形、响度与口型分析
 
-`sound.NewAnalyzer(opts)` 创建一个零堆分配、无损透传的音频分析抽头，同时实现 `BusEffect`、`StatefulBusEffect` 与 `EffectInstance`（也可通过 `SoftwareVoice.SetAnalyzer` 挂载到单个声部）。音频采样原样透传，分析结果无等待写入预分配三缓冲，供引擎协程通过 `Analyzer.Snapshot` 或零分配的 `Analyzer.SnapshotInto` 无竞态读取：
+`sound.NewAnalyser(opts)`（配合 `DefaultAnalyserOptions()`）提供类似 Web Audio `AnalyserNode` 的轻量纯 Go 基 2 FFT 分析抽头（`FFTSize` 支持 32–16384，默认 2048；可选 `WindowHann`、`WindowBlackman` 或 `WindowRect`；`Smoothing` 范围 `[0, 1)`；可配置 `MinDB`/`MaxDB` 范围）。它同时实现 `BusEffect`、`StatefulBusEffect` 与 `EffectInstance`，可作为逐位无损透传抽头挂载到任意 `SoftwareMixer` 总线或 `SoftwareVoice`（`SoftwareVoice.SetAnalyser`），也支持每块零堆分配的直接 `Push` / `PushMono` 写入。引擎或 UI 协程可通过 `FrequencyData(dst)`（归一化 `[0, 1]`）、`FrequencyDataDB(dst)`（以 `MinDB` 为有限下限的 dBFS）、`TimeDomainData(dst)`（按时间顺序排列的单声道波形）、`AverageFrequency()`、`BandEnergy(minHz, maxHz)`、`RMS()` 与 `Peak()` 无竞态、零分配地读取快照。
+
+若需集成广播响度、起音检测与口型同步，`sound.NewAnalyzer(opts)` 创建一个零堆分配、无损透传的音频分析抽头，同时实现 `BusEffect`、`StatefulBusEffect` 与 `EffectInstance`（也可通过 `SoftwareVoice.SetAnalyzer` 挂载到单个声部）。音频采样原样透传，分析结果无等待写入预分配三缓冲，供引擎协程通过 `Analyzer.Snapshot` 或零分配的 `Analyzer.SnapshotInto` 无竞态读取：
 
 - **频谱与起音检测**：加 Hann 窗的纯 Go 基 2 FFT（`FFTSize` 256–4096）、Parseval 归一化的对数频段能量（`Bands`、`BandEdgesHz`），以及自适应半波整流谱通量起音检测（`Onset`、`OnsetFlux`、`OnsetCount`）。
 - **响度与真峰值计量**：每声道滑动窗口 RMS（`ChannelRMSDB`、`RMSDB`）、4 倍过采样 Lanczos-4 真峰值（`ChannelPeakDB`、`TruePeakDB`），以及适配任意采样率的 ITU-R BS.1770 K 加权瞬时（400 ms）与短期（3 s）LUFS（`MomentaryLUFS`、`ShortTermLUFS`）。
