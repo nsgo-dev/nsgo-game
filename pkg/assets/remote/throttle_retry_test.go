@@ -320,3 +320,181 @@ func TestBandwidthThrottlingDLCAndRemote(t *testing.T) {
 		}
 	})
 }
+
+type closeNotifyReader struct {
+	io.Reader
+	onClose func()
+}
+
+func (c *closeNotifyReader) Close() error {
+	if c.onClose != nil {
+		c.onClose()
+	}
+	return nil
+}
+
+func TestCancelDuringRetryBackoffAndSlowThrottle(t *testing.T) {
+	packBytes := buildDeterministicTestZip(t, map[string]struct {
+		data   []byte
+		method uint16
+	}{
+		"blob.bin": {data: makePseudoRandomBytes(16*1024, 5), method: zip.Store},
+	})
+	sum := sha256.Sum256(packBytes)
+	packSHA := hex.EncodeToString(sum[:])
+
+	t.Run("dlc_cancel_during_retry_after_sleep", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Retry-After", "999999999")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer srv.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		defer cancel()
+
+		mgr := remote.NewDLCManager(remote.DLCOptions{
+			AllowUnsigned: true,
+			HTTPClient:    srv.Client(),
+			Retries:       3,
+			RetryBackoff:  5 * time.Second,
+		})
+		start := time.Now()
+		_, err := mgr.Fetch(ctx, remote.PackSpec{
+			ID:      "cancel-retry",
+			URL:     srv.URL + "/pack.zip",
+			Version: "1.0.0",
+			Size:    int64(len(packBytes)),
+			SHA256:  packSHA,
+		}, nil)
+		elapsed := time.Since(start)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Fetch err = %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("Fetch did not abort Retry-After sleep promptly: %v", elapsed)
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("calls = %d, want 1", calls.Load())
+		}
+	})
+
+	t.Run("catalog_cancel_during_retry_after_sleep", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "999999999")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		defer cancel()
+
+		mgr := remote.NewDLCManager(remote.DLCOptions{
+			AllowUnsigned: true,
+			HTTPClient:    srv.Client(),
+			Retries:       3,
+			RetryBackoff:  5 * time.Second,
+		})
+		start := time.Now()
+		_, err := mgr.FetchCatalog(ctx, srv.URL+"/catalog.json")
+		elapsed := time.Since(start)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("FetchCatalog err = %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("FetchCatalog did not abort Retry-After sleep promptly: %v", elapsed)
+		}
+	})
+
+	t.Run("dlc_cancel_during_slow_throttle", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.ServeContent(w, r, "pack.zip", time.Unix(0, 0), bytes.NewReader(packBytes))
+		}))
+		defer srv.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+		defer cancel()
+
+		mgr := remote.NewDLCManager(remote.DLCOptions{
+			AllowUnsigned:  true,
+			HTTPClient:     srv.Client(),
+			BytesPerSecond: 1024, // 1 KiB/s -> 16 KiB would take ~16s
+		})
+		start := time.Now()
+		_, err := mgr.Fetch(ctx, remote.PackSpec{
+			ID:      "cancel-throttle",
+			URL:     srv.URL + "/pack.zip",
+			Version: "1.0.0",
+			Size:    int64(len(packBytes)),
+			SHA256:  packSHA,
+		}, nil)
+		elapsed := time.Since(start)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Fetch err = %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("throttled Fetch did not cancel promptly: %v", elapsed)
+		}
+	})
+
+	t.Run("remote_cancel_during_slow_throttle", func(t *testing.T) {
+		payload := makePseudoRandomBytes(16*1024, 7)
+		pSum := sha256.Sum256(payload)
+		started := make(chan struct{}, 1)
+		closed := make(chan struct{}, 1)
+
+		manifest := &remote.Manifest{
+			Version: remote.ManifestVersion,
+			Base:    "https://cdn.example.test/",
+			Files: []remote.Entry{{
+				URI:    "asset:slow.bin",
+				Path:   "slow.bin",
+				Size:   int64(len(payload)),
+				SHA256: hex.EncodeToString(pSum[:]),
+			}},
+		}
+		var mgr *assets.Manager
+		nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			mgr = assets.NewManager(cx, remote.With(remote.Options{
+				Manifest:       manifest,
+				BytesPerSecond: 1024, // 1 KiB/s -> 16 KiB would take ~16s
+				Fetch: func(_ context.Context, _ string) (io.ReadCloser, int64, error) {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+					return &closeNotifyReader{
+						Reader: bytes.NewReader(payload),
+						onClose: func() {
+							select {
+							case closed <- struct{}{}:
+							default:
+							}
+						},
+					}, int64(len(payload)), nil
+				},
+			}))
+			mgr.Group("slow").AddBytes("blob", "asset:slow.bin")
+			return core.View{}
+		})
+
+		mgr.LoadGroup("slow", nil)
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("throttled remote fetch did not start")
+		}
+		start := time.Now()
+		mgr.ReleaseGroup("slow")
+		select {
+		case <-closed:
+		case <-time.After(time.Second):
+			t.Fatal("throttled remote fetch did not cancel promptly after ReleaseGroup")
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("throttled remote cancel took too long: %v", elapsed)
+		}
+	})
+}

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -357,4 +358,334 @@ func TestDLCDeltaPatchEndToEndAndFallback(t *testing.T) {
 			})
 		}
 	})
+}
+
+func makeRawTestZip(t *testing.T, entries []struct {
+	name string
+	data []byte
+}) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		w, err := zw.CreateHeader(&zip.FileHeader{
+			Name:     e.name,
+			Method:   zip.Store,
+			Modified: time.Unix(0, 0).UTC(),
+		})
+		if err != nil {
+			t.Fatalf("CreateHeader(%s): %v", e.name, err)
+		}
+		if len(e.data) > 0 {
+			if _, err := w.Write(e.data); err != nil {
+				t.Fatalf("Write(%s): %v", e.name, err)
+			}
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("Close zip: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func makeCraftedDeltaZip(t *testing.T, manifest map[string]any, rawEntries []struct {
+	name string
+	data []byte
+}) []byte {
+	t.Helper()
+	mBytes, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatalf("marshal delta manifest: %v", err)
+	}
+	all := make([]struct {
+		name string
+		data []byte
+	}, 0, len(rawEntries)+1)
+	all = append(all, struct {
+		name string
+		data []byte
+	}{name: "delta.json", data: mBytes})
+	all = append(all, rawEntries...)
+	return makeRawTestZip(t, all)
+}
+
+func TestDLCDeltaSecurityLimitsAndValidation(t *testing.T) {
+	baseBytes := buildDeterministicTestZip(t, map[string]struct {
+		data   []byte
+		method uint16
+	}{
+		"a.txt": {data: bytes.Repeat([]byte("a"), 256), method: zip.Store},
+		"b.txt": {data: bytes.Repeat([]byte("b"), 256), method: zip.Store},
+	})
+	baseSum := sha256.Sum256(baseBytes)
+	baseSHA := hex.EncodeToString(baseSum[:])
+
+	targetBytes := buildDeterministicTestZip(t, map[string]struct {
+		data   []byte
+		method uint16
+	}{
+		"a.txt": {data: bytes.Repeat([]byte("a"), 256), method: zip.Store},
+		"b.txt": {data: bytes.Repeat([]byte("B"), 256), method: zip.Store},
+	})
+	targetSum := sha256.Sum256(targetBytes)
+	targetSHA := hex.EncodeToString(targetSum[:])
+
+	var validDelta bytes.Buffer
+	if _, err := remote.BuildPackDelta(bytes.NewReader(baseBytes), int64(len(baseBytes)), bytes.NewReader(targetBytes), int64(len(targetBytes)), &validDelta); err != nil {
+		t.Fatalf("BuildPackDelta: %v", err)
+	}
+
+	// 1. ZIP slip names rejected by BuildPackDelta, InspectPackDelta, and ApplyPackDelta.
+	for _, badName := range []string{"../escape.txt", "/abs.txt", `sub\win.txt`} {
+		t.Run("zip_slip_"+badName, func(t *testing.T) {
+			badTarget := makeRawTestZip(t, []struct {
+				name string
+				data []byte
+			}{{name: badName, data: []byte("x")}})
+			var out bytes.Buffer
+			if _, err := remote.BuildPackDelta(bytes.NewReader(baseBytes), int64(len(baseBytes)), bytes.NewReader(badTarget), int64(len(badTarget)), &out); err == nil {
+				t.Fatalf("BuildPackDelta accepted unsafe name %q", badName)
+			}
+
+			crafted := makeCraftedDeltaZip(t, map[string]any{
+				"version":       1,
+				"base_sha256":   baseSHA,
+				"target_sha256": targetSHA,
+				"target_size":   len(targetBytes),
+				"entries":       []map[string]string{{"op": "put", "name": badName}},
+			}, []struct {
+				name string
+				data []byte
+			}{{name: "entries/" + badName, data: []byte("x")}})
+			if _, err := remote.InspectPackDelta(bytes.NewReader(crafted), int64(len(crafted)), remote.DefaultPackLimits()); !errors.Is(err, remote.ErrCorruptPack) {
+				t.Fatalf("InspectPackDelta(%q) = %v, want ErrCorruptPack", badName, err)
+			}
+			var rebuilt bytes.Buffer
+			if err := remote.ApplyPackDelta(bytes.NewReader(baseBytes), int64(len(baseBytes)), bytes.NewReader(crafted), int64(len(crafted)), &rebuilt, remote.DefaultPackLimits()); !errors.Is(err, remote.ErrCorruptPack) {
+				t.Fatalf("ApplyPackDelta(%q) = %v, want ErrCorruptPack", badName, err)
+			}
+		})
+	}
+
+	// 2. Duplicate target entry names rejected across Build, Inspect, and Apply.
+	t.Run("duplicate_entries", func(t *testing.T) {
+		dupTarget := makeRawTestZip(t, []struct {
+			name string
+			data []byte
+		}{
+			{name: "dup.txt", data: []byte("1")},
+			{name: "dup.txt", data: []byte("2")},
+		})
+		var out bytes.Buffer
+		if _, err := remote.BuildPackDelta(bytes.NewReader(baseBytes), int64(len(baseBytes)), bytes.NewReader(dupTarget), int64(len(dupTarget)), &out); err == nil {
+			t.Fatal("BuildPackDelta accepted duplicate target entry")
+		}
+
+		dupManifestDelta := makeCraftedDeltaZip(t, map[string]any{
+			"version":       1,
+			"base_sha256":   baseSHA,
+			"target_sha256": targetSHA,
+			"target_size":   len(targetBytes),
+			"entries": []map[string]string{
+				{"op": "copy", "name": "a.txt"},
+				{"op": "copy", "name": "a.txt"},
+			},
+		}, nil)
+		if _, err := remote.InspectPackDelta(bytes.NewReader(dupManifestDelta), int64(len(dupManifestDelta)), remote.DefaultPackLimits()); !errors.Is(err, remote.ErrCorruptPack) {
+			t.Fatalf("InspectPackDelta duplicate op = %v, want ErrCorruptPack", err)
+		}
+		var rebuilt bytes.Buffer
+		if err := remote.ApplyPackDelta(bytes.NewReader(baseBytes), int64(len(baseBytes)), bytes.NewReader(dupManifestDelta), int64(len(dupManifestDelta)), &rebuilt, remote.DefaultPackLimits()); !errors.Is(err, remote.ErrCorruptPack) {
+			t.Fatalf("ApplyPackDelta duplicate op = %v, want ErrCorruptPack", err)
+		}
+
+		dupZipDelta := makeCraftedDeltaZip(t, map[string]any{
+			"version":       1,
+			"base_sha256":   baseSHA,
+			"target_sha256": targetSHA,
+			"target_size":   len(targetBytes),
+			"entries":       []map[string]string{{"op": "put", "name": "b.txt"}},
+		}, []struct {
+			name string
+			data []byte
+		}{
+			{name: "entries/b.txt", data: []byte("1")},
+			{name: "entries/b.txt", data: []byte("2")},
+		})
+		if _, err := remote.InspectPackDelta(bytes.NewReader(dupZipDelta), int64(len(dupZipDelta)), remote.DefaultPackLimits()); !errors.Is(err, remote.ErrCorruptPack) {
+			t.Fatalf("InspectPackDelta duplicate zip entry = %v, want ErrCorruptPack", err)
+		}
+	})
+
+	// 3. Unexpected entries outside entries/ rejected.
+	t.Run("unexpected_entry_outside_entries_prefix", func(t *testing.T) {
+		stray := makeCraftedDeltaZip(t, map[string]any{
+			"version":       1,
+			"base_sha256":   baseSHA,
+			"target_sha256": targetSHA,
+			"target_size":   len(targetBytes),
+			"entries":       []map[string]string{{"op": "copy", "name": "a.txt"}},
+		}, []struct {
+			name string
+			data []byte
+		}{{name: "rogue.txt", data: []byte("nope")}})
+		if _, err := remote.InspectPackDelta(bytes.NewReader(stray), int64(len(stray)), remote.DefaultPackLimits()); !errors.Is(err, remote.ErrCorruptPack) {
+			t.Fatalf("InspectPackDelta stray entry = %v, want ErrCorruptPack", err)
+		}
+		var rebuilt bytes.Buffer
+		if err := remote.ApplyPackDelta(bytes.NewReader(baseBytes), int64(len(baseBytes)), bytes.NewReader(stray), int64(len(stray)), &rebuilt, remote.DefaultPackLimits()); !errors.Is(err, remote.ErrCorruptPack) {
+			t.Fatalf("ApplyPackDelta stray entry = %v, want ErrCorruptPack", err)
+		}
+	})
+
+	// 4. Directory entry claiming non-zero payload rejected with ErrCorruptPack.
+	t.Run("directory_with_payload_rejected", func(t *testing.T) {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		mBytes, _ := json.Marshal(map[string]any{
+			"version":       1,
+			"base_sha256":   baseSHA,
+			"target_sha256": targetSHA,
+			"target_size":   len(targetBytes),
+			"entries":       []map[string]string{{"op": "put", "name": "dir/"}},
+		})
+		mw, _ := zw.Create("delta.json")
+		_, _ = mw.Write(mBytes)
+		// Craft a raw header for "entries/dir/" with non-zero UncompressedSize64.
+		fh := &zip.FileHeader{
+			Name:               "entries/dir/",
+			Method:             zip.Store,
+			CompressedSize64:   4,
+			UncompressedSize64: 4,
+		}
+		dw, _ := zw.CreateRaw(fh)
+		_, _ = dw.Write([]byte("boom"))
+		_ = zw.Close()
+
+		if _, err := remote.InspectPackDelta(bytes.NewReader(buf.Bytes()), int64(buf.Len()), remote.DefaultPackLimits()); !errors.Is(err, remote.ErrCorruptPack) {
+			t.Fatalf("InspectPackDelta dir payload = %v, want ErrCorruptPack", err)
+		}
+		var rebuilt bytes.Buffer
+		if err := remote.ApplyPackDelta(bytes.NewReader(baseBytes), int64(len(baseBytes)), bytes.NewReader(buf.Bytes()), int64(buf.Len()), &rebuilt, remote.DefaultPackLimits()); !errors.Is(err, remote.ErrCorruptPack) {
+			t.Fatalf("ApplyPackDelta dir payload = %v, want ErrCorruptPack", err)
+		}
+	})
+
+	// 5. PackLimits enforced across MaxEntries, MaxFileBytes, MaxTotalBytes, MaxPackBytes.
+	t.Run("pack_limits", func(t *testing.T) {
+		limitCases := []struct {
+			name   string
+			limits remote.PackLimits
+			want   error
+		}{
+			{"MaxEntries", remote.PackLimits{MaxEntries: 1}, remote.ErrCorruptPack},
+			{"MaxFileBytes", remote.PackLimits{MaxFileBytes: 128}, remote.ErrPackTooLarge},
+			{"MaxTotalBytes", remote.PackLimits{MaxTotalBytes: 300}, remote.ErrPackTooLarge},
+			{"MaxPackBytes", remote.PackLimits{MaxPackBytes: int64(len(targetBytes) - 1)}, remote.ErrPackTooLarge},
+		}
+		for _, tc := range limitCases {
+			t.Run(tc.name, func(t *testing.T) {
+				var rebuilt bytes.Buffer
+				err := remote.ApplyPackDelta(bytes.NewReader(baseBytes), int64(len(baseBytes)), bytes.NewReader(validDelta.Bytes()), int64(validDelta.Len()), &rebuilt, tc.limits)
+				if err == nil {
+					t.Fatalf("ApplyPackDelta exceeded %s without error", tc.name)
+				}
+				if tc.name == "MaxEntries" {
+					if _, iErr := remote.InspectPackDelta(bytes.NewReader(validDelta.Bytes()), int64(validDelta.Len()), tc.limits); !errors.Is(iErr, remote.ErrCorruptPack) {
+						t.Fatalf("InspectPackDelta MaxEntries = %v, want ErrCorruptPack", iErr)
+					}
+				}
+				if tc.name == "MaxPackBytes" && !errors.Is(err, remote.ErrPackTooLarge) {
+					t.Fatalf("ApplyPackDelta MaxPackBytes = %v, want ErrPackTooLarge", err)
+				}
+			})
+		}
+	})
+}
+
+func TestDLCRemoveCleansDeltaPartAndUpdatesMatchesFetchWhenSizeZero(t *testing.T) {
+	v1Bytes := buildDeterministicTestZip(t, map[string]struct {
+		data   []byte
+		method uint16
+	}{
+		"a.txt": {data: bytes.Repeat([]byte("a"), 1024), method: zip.Store},
+		"b.txt": {data: []byte("v1"), method: zip.Deflate},
+	})
+	v2Bytes := buildDeterministicTestZip(t, map[string]struct {
+		data   []byte
+		method uint16
+	}{
+		"a.txt": {data: bytes.Repeat([]byte("a"), 1024), method: zip.Store},
+		"b.txt": {data: []byte("v2"), method: zip.Deflate},
+	})
+	v1Sum := sha256.Sum256(v1Bytes)
+	v2Sum := sha256.Sum256(v2Bytes)
+	v1SHA := hex.EncodeToString(v1Sum[:])
+	v2SHA := hex.EncodeToString(v2Sum[:])
+
+	var deltaBuf bytes.Buffer
+	if _, err := remote.BuildPackDelta(bytes.NewReader(v1Bytes), int64(len(v1Bytes)), bytes.NewReader(v2Bytes), int64(len(v2Bytes)), &deltaBuf); err != nil {
+		t.Fatal(err)
+	}
+	deltaSum := sha256.Sum256(deltaBuf.Bytes())
+	deltaSHA := hex.EncodeToString(deltaSum[:])
+
+	cache := remote.NewMemoryPackCache()
+	w, _ := cache.OpenPartWriter("forest@1.0.0", false)
+	_, _ = w.Write(v1Bytes)
+	_ = w.Close()
+	_ = cache.CommitPart("forest@1.0.0")
+
+	specV2 := remote.PackSpec{
+		ID:      "forest",
+		URL:     "https://cdn.example.test/forest-2.0.0.zip",
+		Version: "2.0.0",
+		Size:    0, // unspecified size
+		SHA256:  v2SHA,
+		Deltas: []remote.PackDelta{{
+			BaseVersion: "1.0.0",
+			BaseSHA256:  v1SHA,
+			URL:         "https://cdn.example.test/forest-1.0.0-to-2.0.0.delta.zip",
+			Size:        int64(deltaBuf.Len()),
+			SHA256:      deltaSHA,
+		}},
+	}
+
+	mgr := remote.NewDLCManager(remote.DLCOptions{
+		AllowUnsigned: true,
+		Cache:         cache,
+	})
+
+	// Seed an orphaned delta .part and verify Remove deletes it.
+	dKey := specV2.CacheKey() + ".delta." + deltaSHA[:16]
+	dw, _ := cache.OpenPartWriter(dKey, false)
+	_, _ = dw.Write([]byte("partial-delta"))
+	_ = dw.Close()
+	if !cache.HasPart(dKey) {
+		t.Fatal("expected delta .part to exist")
+	}
+	if err := mgr.Remove(specV2); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if cache.HasPart(dKey) {
+		t.Fatal("Remove left orphaned delta .part in cache")
+	}
+
+	// When spec.Size == 0 and a target .part exists, Updates must align with Fetch
+	// (no delta selected, PartialBytes reports existing target .part).
+	pw, _ := cache.OpenPartWriter(specV2.CacheKey(), false)
+	_, _ = pw.Write([]byte("partial-full-pack"))
+	_ = pw.Close()
+
+	cat := &remote.Catalog{Version: remote.CatalogVersion, Serial: 1, Packs: []remote.PackSpec{specV2}}
+	updates := mgr.Updates(cat)
+	if len(updates) != 1 {
+		t.Fatalf("Updates len = %d, want 1", len(updates))
+	}
+	if updates[0].Delta != nil {
+		t.Fatalf("Updates selected Delta despite existing target .part: %+v", updates[0].Delta)
+	}
+	if updates[0].PartialBytes != int64(len("partial-full-pack")) {
+		t.Fatalf("Updates PartialBytes = %d, want %d", updates[0].PartialBytes, len("partial-full-pack"))
+	}
 }
