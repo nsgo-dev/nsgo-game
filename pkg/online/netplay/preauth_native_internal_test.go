@@ -241,9 +241,9 @@ func TestWebSocketPreAuthMaxActivePerIPAndDynamicBanlist(t *testing.T) {
 	defer func() { _ = c4.Close() }()
 }
 
-func TestWebSocketPreAuthReplaceOldSameIPWithMaxActiveOne(t *testing.T) {
+func TestWebSocketPreAuthReplaceOldSameIP(t *testing.T) {
 	srv, err := ListenWebSocket("127.0.0.1:0", 1, Auth{
-		PreAuth:        PreAuthLimits{MaxActivePerIP: 1},
+		PreAuth:        PreAuthLimits{MaxActivePerIP: 2},
 		DuplicateLogin: ReplaceOld,
 		Identify: func(_ PeerID, token []byte) (string, error) {
 			return string(token), nil
@@ -256,13 +256,62 @@ func TestWebSocketPreAuthReplaceOldSameIPWithMaxActiveOne(t *testing.T) {
 
 	c1, err := DialWebSocket("ws://"+srv.Addr().String(), []byte("alice"))
 	if err != nil {
-		t.Fatalf("c1: %v", err)
+		t.Fatalf("alice 1: %v", err)
 	}
 	defer func() { _ = c1.Close() }()
 
-	// Second connection from same IP is rejected at pre-auth because MaxActivePerIP == 1.
-	if _, err := DialWebSocket("ws://"+srv.Addr().String(), []byte("bob")); err == nil {
-		t.Fatal("bob succeeded past MaxActivePerIP == 1")
+	// Second login for "alice" from the same IP replaces alice 1 without leaking an active-IP slot.
+	c2, err := DialWebSocket("ws://"+srv.Addr().String(), []byte("alice"))
+	if err != nil {
+		t.Fatalf("alice 2 (ReplaceOld): %v", err)
+	}
+	defer func() { _ = c2.Close() }()
+
+	// "bob" from the same IP still fits in the 2nd slot (proving active count stayed 1 after ReplaceOld).
+	c3, err := DialWebSocket("ws://"+srv.Addr().String(), []byte("bob"))
+	if err != nil {
+		t.Fatalf("bob after ReplaceOld: %v", err)
+	}
+	defer func() { _ = c3.Close() }()
+
+	// "carol" exceeds MaxActivePerIP == 2 and is rejected.
+	if _, err := DialWebSocket("ws://"+srv.Addr().String(), []byte("carol")); err == nil {
+		t.Fatal("carol succeeded past MaxActivePerIP == 2")
+	}
+	if srv.PreAuthStats().ActivePerIPLimited == 0 {
+		t.Fatal("ActivePerIPLimited = 0, want > 0")
+	}
+}
+
+func TestPreAuthSetLimitsTrimsExcessBucketsAndLRU(t *testing.T) {
+	now := time.Unix(1000, 0)
+	lim := newPreAuthLimiter(PreAuthLimits{
+		HandshakesPerSecondPerIP: 1,
+		BurstHandshakesPerIP:     1,
+		MaxTrackedIPs:            20,
+	}, func() time.Time { return now })
+
+	for i := range 20 {
+		addr := netip.AddrFrom4([4]byte{198, 51, 100, byte(i + 1)})
+		if lim.tryBeginHandshake(addr) != preAuthAllow {
+			t.Fatalf("initial IP %s rejected", addr)
+		}
+		lim.releaseSlot()
+	}
+	if got := len(lim.buckets); got != 20 {
+		t.Fatalf("bucket count = %d, want 20", got)
+	}
+
+	// Lowering MaxTrackedIPs via setLimits immediately trims excess buckets.
+	if err := lim.setLimits(PreAuthLimits{
+		HandshakesPerSecondPerIP: 1,
+		BurstHandshakesPerIP:     1,
+		MaxTrackedIPs:            5,
+	}); err != nil {
+		t.Fatalf("setLimits: %v", err)
+	}
+	if got := len(lim.buckets); got != 5 {
+		t.Fatalf("trimmed bucket count = %d, want 5", got)
 	}
 }
 

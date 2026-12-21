@@ -2,6 +2,7 @@ package netplay
 
 import (
 	"errors"
+	"math"
 	"sync"
 	"time"
 )
@@ -14,11 +15,11 @@ var ErrRateLimited = errors.New("net: rate limited")
 // token-bucket rate limiting for RateLimitMiddleware.
 type RateLimitConfig struct {
 	// PacketsPerSecond is the sustained packet rate allowed per peer (or per
-	// (peer, MessageID) pair when PerMessageID is true). Non-positive disables
-	// rate limiting.
+	// (peer, MessageID) pair when PerMessageID is true). Non-positive or
+	// non-finite values disable rate limiting.
 	PacketsPerSecond float64
 	// Burst is the maximum token-bucket burst; defaults to max(1, PacketsPerSecond)
-	// when zero or negative and PacketsPerSecond > 0.
+	// when zero, negative, or non-finite and PacketsPerSecond > 0.
 	Burst float64
 	// PerMessageID, when true, tracks an independent bucket per (PeerID, MessageID)
 	// instead of one shared bucket per PeerID.
@@ -26,6 +27,9 @@ type RateLimitConfig struct {
 	// MessageIDs, when non-empty, restricts rate limiting to packets carrying one
 	// of the listed MessageIDs; all other IDs pass through untouched.
 	MessageIDs []MessageID
+	// MaxTrackedKeys caps the number of active buckets retained in memory;
+	// zero or negative defaults to 65536.
+	MaxTrackedKeys int
 	// Now is the token-bucket clock; nil uses time.Now.
 	Now func() time.Time
 	// OnLimit, when set, is called whenever a packet is rejected by the limiter.
@@ -38,27 +42,65 @@ type peerMsgKey struct {
 }
 
 type tokenBucket struct {
+	key    peerMsgKey
 	tokens float64
+	rate   float64
+	burst  float64
 	last   time.Time
+	prev   *tokenBucket
+	next   *tokenBucket
 }
 
-const maxMiddlewareBuckets = 65536
+const (
+	defaultMaxMiddlewareBuckets = 65536
+	middlewareEvictSample       = 16
+)
 
-func consumeTokenBucket(buckets map[peerMsgKey]*tokenBucket, key peerMsgKey, rate, burst float64, now time.Time) bool {
-	if rate <= 0 {
+type tokenBucketTable struct {
+	maxKeys int
+	buckets map[peerMsgKey]*tokenBucket
+	head    *tokenBucket // oldest / LRU
+	tail    *tokenBucket // newest / MRU
+}
+
+func newTokenBucketTable(maxKeys int) *tokenBucketTable {
+	if maxKeys <= 0 {
+		maxKeys = defaultMaxMiddlewareBuckets
+	}
+	return &tokenBucketTable{
+		maxKeys: maxKeys,
+		buckets: make(map[peerMsgKey]*tokenBucket),
+	}
+}
+
+func validPositiveFinite(v float64) bool {
+	return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func (t *tokenBucketTable) consume(key peerMsgKey, rate, burst float64, now time.Time) bool {
+	if !validPositiveFinite(rate) {
 		return true
 	}
-	if burst <= 0 {
+	if !validPositiveFinite(burst) {
 		burst = max(1.0, rate)
 	}
-	b, ok := buckets[key]
+	b, ok := t.buckets[key]
 	if !ok {
-		if len(buckets) >= maxMiddlewareBuckets {
-			evictTokenBucket(buckets, now, rate, burst)
+		if len(t.buckets) >= t.maxKeys {
+			t.evictOne(now)
 		}
-		b = &tokenBucket{tokens: burst, last: now}
-		buckets[key] = b
+		b = &tokenBucket{
+			key:    key,
+			tokens: burst,
+			rate:   rate,
+			burst:  burst,
+			last:   now,
+		}
+		t.buckets[key] = b
+		t.appendNode(b)
 	} else {
+		b.rate = rate
+		b.burst = burst
 		elapsed := now.Sub(b.last).Seconds()
 		if elapsed > 0 {
 			b.tokens += rate * elapsed
@@ -67,6 +109,7 @@ func consumeTokenBucket(buckets map[peerMsgKey]*tokenBucket, key peerMsgKey, rat
 			}
 			b.last = now
 		}
+		t.moveToTail(b)
 	}
 	if b.tokens < 1 {
 		return false
@@ -75,24 +118,75 @@ func consumeTokenBucket(buckets map[peerMsgKey]*tokenBucket, key peerMsgKey, rat
 	return true
 }
 
-func evictTokenBucket(buckets map[peerMsgKey]*tokenBucket, now time.Time, rate, burst float64) {
-	var oldestKey peerMsgKey
-	var oldestTime time.Time
-	hasOldest := false
-	for k, b := range buckets {
-		if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 && b.tokens+rate*elapsed >= burst {
-			delete(buckets, k)
+func (t *tokenBucketTable) appendNode(b *tokenBucket) {
+	b.prev = t.tail
+	b.next = nil
+	if t.tail != nil {
+		t.tail.next = b
+	} else {
+		t.head = b
+	}
+	t.tail = b
+}
+
+func (t *tokenBucketTable) moveToTail(b *tokenBucket) {
+	if b == t.tail {
+		return
+	}
+	if b.prev != nil {
+		b.prev.next = b.next
+	} else {
+		t.head = b.next
+	}
+	if b.next != nil {
+		b.next.prev = b.prev
+	}
+	b.prev = t.tail
+	b.next = nil
+	if t.tail != nil {
+		t.tail.next = b
+	} else {
+		t.head = b
+	}
+	t.tail = b
+}
+
+func (t *tokenBucketTable) removeNode(b *tokenBucket) {
+	if b == nil {
+		return
+	}
+	if b.prev != nil {
+		b.prev.next = b.next
+	} else {
+		t.head = b.next
+	}
+	if b.next != nil {
+		b.next.prev = b.prev
+	} else {
+		t.tail = b.prev
+	}
+	b.prev = nil
+	b.next = nil
+	delete(t.buckets, b.key)
+}
+
+// evictOne inspects up to middlewareEvictSample oldest buckets from the LRU
+// head using each bucket's OWN rate and burst so a high-rate RPC cannot
+// falsely classify an exhausted low-rate RPC bucket as full and evict it.
+func (t *tokenBucketTable) evictOne(now time.Time) {
+	if t.head == nil {
+		return
+	}
+	cur := t.head
+	for checked := 0; cur != nil && checked < middlewareEvictSample; checked++ {
+		elapsed := now.Sub(cur.last).Seconds()
+		if elapsed > 0 && cur.tokens+cur.rate*elapsed >= cur.burst {
+			t.removeNode(cur)
 			return
 		}
-		if !hasOldest || b.last.Before(oldestTime) {
-			oldestKey = k
-			oldestTime = b.last
-			hasOldest = true
-		}
+		cur = cur.next
 	}
-	if hasOldest {
-		delete(buckets, oldestKey)
-	}
+	t.removeNode(t.head)
 }
 
 // RateLimitMiddleware returns a Router Middleware that enforces per-peer
@@ -109,8 +203,8 @@ func RateLimitMiddleware(cfg RateLimitConfig) Middleware {
 		}
 	}
 	var (
-		mu      sync.Mutex
-		buckets = make(map[peerMsgKey]*tokenBucket)
+		mu    sync.Mutex
+		table = newTokenBucketTable(cfg.MaxTrackedKeys)
 	)
 	nowFn := cfg.Now
 	if nowFn == nil {
@@ -123,7 +217,7 @@ func RateLimitMiddleware(cfg RateLimitConfig) Middleware {
 
 	return func(next Handler) Handler {
 		return func(id MessageID, pkt Packet) error {
-			if rate <= 0 {
+			if !validPositiveFinite(rate) {
 				return next(id, pkt)
 			}
 			if filter != nil {
@@ -135,8 +229,9 @@ func RateLimitMiddleware(cfg RateLimitConfig) Middleware {
 			if perID {
 				key.id = id
 			}
+			now := nowFn()
 			mu.Lock()
-			allowed := consumeTokenBucket(buckets, key, rate, burst, nowFn())
+			allowed := table.consume(key, rate, burst, now)
 			mu.Unlock()
 			if !allowed {
 				if onLimit != nil {
@@ -158,7 +253,7 @@ type RPCRateLimit struct {
 	// RequestsPerSecond is the sustained RPC rate allowed per peer for this method.
 	RequestsPerSecond float64
 	// Burst is the maximum token-bucket burst; defaults to max(1, RequestsPerSecond)
-	// when zero or negative and RequestsPerSecond > 0.
+	// when zero, negative, or non-finite and RequestsPerSecond > 0.
 	Burst float64
 }
 
@@ -167,10 +262,10 @@ type RPCRateLimit struct {
 type RPCRateLimitConfig struct {
 	// RequestsPerSecond is the default sustained RPC request rate per peer (or
 	// per (peer, method) when PerMethod is true) for methods not overridden in
-	// Methods. Non-positive disables the default bucket.
+	// Methods. Non-positive or non-finite values disable the default bucket.
 	RequestsPerSecond float64
 	// Burst is the default token-bucket burst; defaults to max(1, RequestsPerSecond)
-	// when zero or negative and RequestsPerSecond > 0.
+	// when zero, negative, or non-finite and RequestsPerSecond > 0.
 	Burst float64
 	// PerMethod, when true, tracks an independent default bucket per
 	// (PeerID, method) instead of one shared bucket per PeerID.
@@ -178,6 +273,9 @@ type RPCRateLimitConfig struct {
 	// Methods configures per-RPC-method limits overriding the default bucket
 	// for those method IDs.
 	Methods map[MessageID]RPCRateLimit
+	// MaxTrackedKeys caps the number of active buckets retained in memory;
+	// zero or negative defaults to 65536.
+	MaxTrackedKeys int
 	// Now is the token-bucket clock; nil uses time.Now.
 	Now func() time.Time
 	// OnLimit, when set, is called whenever an RPC request is rejected.
@@ -199,8 +297,8 @@ func RPCRateLimitMiddleware(cfg RPCRateLimitConfig) Middleware {
 		}
 	}
 	var (
-		mu      sync.Mutex
-		buckets = make(map[peerMsgKey]*tokenBucket)
+		mu    sync.Mutex
+		table = newTokenBucketTable(cfg.MaxTrackedKeys)
 	)
 	nowFn := cfg.Now
 	if nowFn == nil {
@@ -231,11 +329,12 @@ func RPCRateLimitMiddleware(cfg RPCRateLimitConfig) Middleware {
 			} else if perMethod {
 				key.id = method
 			}
-			if rate <= 0 {
+			if !validPositiveFinite(rate) {
 				return next(id, pkt)
 			}
+			now := nowFn()
 			mu.Lock()
-			allowed := consumeTokenBucket(buckets, key, rate, burst, nowFn())
+			allowed := table.consume(key, rate, burst, now)
 			mu.Unlock()
 			if !allowed {
 				if onLimit != nil {

@@ -3,6 +3,7 @@ package gameserver_test
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -238,6 +239,79 @@ func TestGuardOnViolationEmitsBeforeHostDrainResetAndAuditsJSONL(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"action":"guard.disconnect"`) || !strings.Contains(string(raw), `"subject":"acct-bad-peer"`) {
 		t.Fatalf("audit log missing guard.disconnect record:\n%s", raw)
+	}
+}
+
+func TestGuardValidateReentrancyAndPanicSafety(t *testing.T) {
+	now := time.Unix(1000, 0)
+	g := gameserver.NewGuard(gameserver.Limits{
+		MaxViolationScore: 5,
+		ViolationDecay:    1,
+	}, gameserver.LimitDisconnect)
+	g.Now = func() time.Time { return now }
+
+	var seenScore float64
+	g.Validate = func(peer netplay.PeerID, p netplay.Packet) error {
+		// Re-entering Guard methods from Validate must not deadlock.
+		seenScore = g.Score(peer)
+		_ = g.Stats(peer)
+		switch string(p.Payload) {
+		case "strike":
+			return gameserver.Strike(2, "minor")
+		case "panic":
+			panic("boom inside validate")
+		}
+		return nil
+	}
+
+	if action, _ := g.Check(1, netplay.Packet{Payload: []byte("strike")}); action != gameserver.GuardThrottle {
+		t.Fatalf("strike = %v, want GuardThrottle", action)
+	}
+	if action, err := g.Check(1, netplay.Packet{Payload: []byte("ok")}); action != gameserver.GuardAllow || err != nil {
+		t.Fatalf("ok = %v, %v", action, err)
+	}
+	if seenScore != 2 {
+		t.Fatalf("reentrant Score inside Validate = %v, want 2", seenScore)
+	}
+
+	// A panic inside Validate must not leave Guard's mutex permanently locked.
+	didPanic := false
+	func() {
+		defer func() {
+			if recover() != nil {
+				didPanic = true
+			}
+		}()
+		_, _ = g.Check(1, netplay.Packet{Payload: []byte("panic")})
+	}()
+	if !didPanic {
+		t.Fatal("expected panic from Validate")
+	}
+	if action, err := g.Check(1, netplay.Packet{Payload: []byte("ok")}); action != gameserver.GuardAllow || err != nil {
+		t.Fatalf("Check after Validate panic = %v, %v; want GuardAllow", action, err)
+	}
+}
+
+func TestGuardNaNAndInfThresholdsCannotBypassDisconnect(t *testing.T) {
+	now := time.Unix(1000, 0)
+	for name, lim := range map[string]gameserver.Limits{
+		"nan max score":   {MaxViolationScore: math.NaN(), MaxMessageSize: 4},
+		"inf max score":   {MaxViolationScore: math.Inf(1), MaxMessageSize: 4},
+		"nan decay":       {MaxViolationScore: 2, ViolationDecay: math.NaN(), MaxMessageSize: 4},
+		"inf decay":       {MaxViolationScore: 2, ViolationDecay: math.Inf(1), MaxMessageSize: 4},
+		"nan packet rate": {PacketsPerSecond: math.NaN(), BurstPackets: math.NaN(), MaxMessageSize: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := gameserver.NewGuard(lim, gameserver.LimitDisconnect)
+			g.Now = func() time.Time { return now }
+			action, err := g.Check(1, netplay.Packet{Payload: make([]byte, 16)})
+			if action != gameserver.GuardDisconnect || !errors.Is(err, gameserver.ErrMessageTooLarge) {
+				t.Fatalf("action=%v err=%v, want GuardDisconnect + ErrMessageTooLarge", action, err)
+			}
+			if score := g.Score(1); math.IsNaN(score) || math.IsInf(score, 0) || score <= 0 {
+				t.Fatalf("score = %v, want finite positive score", score)
+			}
+		})
 	}
 }
 

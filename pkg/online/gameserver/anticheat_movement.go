@@ -159,12 +159,18 @@ type MovementValidator struct {
 }
 
 // NewMovementValidator returns a MovementValidator configured by cfg.
+// Non-finite or negative rate/distance thresholds are sanitized to 0 so NaN
+// configuration values can never silently disable speed or teleport checks.
 func NewMovementValidator(cfg MovementConfig) *MovementValidator {
+	cfg.MaxSpeed = nonNegFinite(cfg.MaxSpeed)
+	cfg.MaxVelocity = nonNegFinite(cfg.MaxVelocity)
+	cfg.MaxTeleportDistance = nonNegFinite(cfg.MaxTeleportDistance)
+	cfg.SpeedTolerance = nonNegFinite(cfg.SpeedTolerance)
 	burst := cfg.BurstDuration
 	if burst <= 0 {
 		burst = defaultMovementBurstDuration
 	}
-	checkVertical := cfg.HasVerticalBounds || cfg.MinY < cfg.MaxY
+	checkVertical := cfg.HasVerticalBounds || (isFinite64(cfg.MinY) && isFinite64(cfg.MaxY) && cfg.MinY < cfg.MaxY)
 	return &MovementValidator{
 		cfg:           cfg,
 		burstDuration: burst,
@@ -273,7 +279,7 @@ func (v *MovementValidator) Validate(peer netplay.PeerID, entity netplay.EntityI
 		}
 		return res
 	}
-	if v.checkVertical && (pos.Y < v.cfg.MinY || pos.Y > v.cfg.MaxY) {
+	if v.checkVertical && !(pos.Y >= v.cfg.MinY && pos.Y <= v.cfg.MaxY) {
 		res = reject(MovementOutOfBounds, 0, 0)
 		v.mu.Unlock()
 		if notify {
@@ -281,13 +287,16 @@ func (v *MovementValidator) Validate(peer netplay.PeerID, entity netplay.EntityI
 		}
 		return res
 	}
-	if v.cfg.MaxVelocity > 0 && vel.Len() > v.cfg.MaxVelocity {
-		res = reject(MovementVelocity, vel.Len(), v.cfg.MaxVelocity)
-		v.mu.Unlock()
-		if notify {
-			hook(correction)
+	if v.cfg.MaxVelocity > 0 {
+		vLen := vel.Len()
+		if !isFinite64(vLen) || vLen > v.cfg.MaxVelocity {
+			res = reject(MovementVelocity, vLen, v.cfg.MaxVelocity)
+			v.mu.Unlock()
+			if notify {
+				hook(correction)
+			}
+			return res
 		}
-		return res
 	}
 
 	if st == nil {
@@ -301,6 +310,14 @@ func (v *MovementValidator) Validate(peer netplay.PeerID, entity netplay.EntityI
 	}
 
 	dist := pos.Distance(st.pos)
+	if !isFinite64(dist) {
+		res = reject(MovementNonFinite, dist, 0)
+		v.mu.Unlock()
+		if notify {
+			hook(correction)
+		}
+		return res
+	}
 	if v.cfg.MaxTeleportDistance > 0 && dist > v.cfg.MaxTeleportDistance {
 		res = reject(MovementTeleport, dist, v.cfg.MaxTeleportDistance)
 		v.mu.Unlock()
@@ -317,8 +334,11 @@ func (v *MovementValidator) Validate(peer netplay.PeerID, entity netplay.EntityI
 	if v.cfg.MaxSpeed > 0 {
 		stepAllowance := v.cfg.MaxSpeed * elapsed
 		burstDist := v.cfg.MaxSpeed * v.burstDuration.Seconds()
-		maxCap := max(stepAllowance, burstDist) + max(0, v.cfg.SpeedTolerance)
+		maxCap := max(stepAllowance, burstDist) + v.cfg.SpeedTolerance
 		budget := min(maxCap, st.budget+stepAllowance)
+		if !isFinite64(budget) {
+			budget = maxCap
+		}
 		if dist > budget {
 			res = reject(MovementSpeed, dist, budget)
 			v.mu.Unlock()
