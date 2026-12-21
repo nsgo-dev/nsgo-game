@@ -194,6 +194,7 @@ order: 204
 | `game/pkg/online/eos` | 实验性 | [eos](epic.md) |
 | `game/pkg/online/gameserver` | 实验性 | [gameserver](gameserver.md) |
 | `game/pkg/online/gameserver/loadtest` | 实验性 | [gameserver](gameserver.md) |
+| `game/pkg/online/httpfetch` | 实验性 | [httpfetch](httpfetch.md) |
 | `game/pkg/online/lan` | 实验性 | [lan](lan.md) |
 | `game/pkg/online/leaderboard` | 实验性 | [leaderboard](leaderboard.md) |
 | `game/pkg/online/leaderboard/selfhost` | 实验性 | [leaderboard/selfhost](leaderboard-selfhost.md) |

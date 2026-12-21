@@ -40,6 +40,7 @@ The services are Go code you run yourself. [backend](backend.md) serves them fro
 | [LAN discovery (lan)](lan.md) | Find and join games on the same network without typing an address. |
 | [Port mapping (portmap)](portmap.md) | Open a port on the player's router to host a game. |
 | [wsclient](wsclient.md) | Connect to a WebSocket server this engine did not write. |
+| [httpfetch](httpfetch.md) | Call your server's HTTP API without shipping `net/http` in web builds. |
 | [gameserver](gameserver.md) | Run the game's simulation on a server with no window, with rooms and matchmaking. |
 | [backend](backend.md) | Serve accounts, saves, leaderboards and your own calls from one handler. |
 | [Deploying backend services](backend-deploy.md) | Put the services into production with Postgres, backups and monitoring. |

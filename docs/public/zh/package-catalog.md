@@ -90,6 +90,7 @@ order: 200
 | `idle` | `github.com/nsgo-dev/nsgo-game/pkg/idle` | [idle](idle.md) | 超出 float64 范围的 `Number`、带上限的离线收益，以及大数字的缩写、科学计数法与本地化格式 |
 | `netplay` | `github.com/nsgo-dev/nsgo-game/pkg/online/netplay` | [netplay](netplay.md) | 跨平台 WebSocket/UDP/回环传输、服务端权威增量复制与锁步/回滚同步 |
 | `wsclient` | `github.com/nsgo-dev/nsgo-game/pkg/online/wsclient` | [wsclient](wsclient.md) | 连接第三方服务器的朴素 WebSocket 客户端，原生与 Web 平台同一套 API |
+| `httpfetch` | `github.com/nsgo-dev/nsgo-game/pkg/online/httpfetch` | [httpfetch](httpfetch.md) | 请求游戏自己的服务器，Web 构建经浏览器 `fetch` 发出，不链接 `net/http` 与 TLS |
 | `gameserver` | `github.com/nsgo-dev/nsgo-game/pkg/online/gameserver` | [gameserver](gameserver.md) | 专用服务器无头固定步长 `Runner`：多场比赛独立速率、超时报告与有界信号停止 |
 | `audit` | `github.com/nsgo-dev/nsgo-game/pkg/online/audit` | [gameserver](gameserver.md) | 服务器管理事件的只追加 JSON Lines 审计日志：每个 UTC 日一个文件、不阻塞的队列与丢弃计数、按天保留 |
 | `servicehealth` | `github.com/nsgo-dev/nsgo-game/pkg/online/servicehealth` | [backend-deploy](backend-deploy.md) | 在线服务的部署端点：`/healthz`、带数据库 ping 的 `/readyz` 和 Prometheus `/metrics`，按路由和状态码统计请求与耗时 |

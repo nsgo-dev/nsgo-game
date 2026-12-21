@@ -40,6 +40,7 @@ go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template coop2d mygame
 | [局域网发现（lan）](lan.md) | 不用输入地址，就能发现并加入同一网络中的游戏。 |
 | [端口映射 (portmap)](portmap.md) | 在玩家的路由器上打开端口，以便开房。 |
 | [wsclient](wsclient.md) | 连接并非由本引擎编写的 WebSocket 服务器。 |
+| [httpfetch](httpfetch.md) | 调用服务器的 HTTP API，Web 构建不带 `net/http`。 |
 | [gameserver](gameserver.md) | 在无窗口的服务器上运行游戏模拟，支持房间和匹配。 |
 | [backend](backend.md) | 用一个处理器提供账号、存档、排行榜和你自己的接口。 |
 | [部署后端服务](backend-deploy.md) | 用 Postgres、备份和监控把服务部署到生产环境。 |
