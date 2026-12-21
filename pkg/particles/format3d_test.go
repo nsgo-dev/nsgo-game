@@ -236,6 +236,13 @@ func TestSimulationMode3D(t *testing.T) {
 }
 
 func TestConfig3DExtendedFeaturesYAMLRoundTripAndValidation(t *testing.T) {
+	debris := particles.NewMeshSurface3D([]math3d.Vec3{{}, {X: 1}, {Z: 1}}, nil)
+	opts := particles.Config3DOptions{ResolveMeshSurface: func(path string) (*particles.MeshSurface3D, error) {
+		if path != "models/debris.glb" {
+			t.Fatalf("resolved mesh %q, want models/debris.glb", path)
+		}
+		return debris, nil
+	}}
 	cfg := sampleConfig3D()
 	cfg.MaxTotalParticles = 20000
 	cfg.OrbitVelocity = particles.FloatCurve{{T: 0, Value: 1.5}, {T: 1, Value: 0}}
@@ -299,7 +306,7 @@ func TestConfig3DExtendedFeaturesYAMLRoundTripAndValidation(t *testing.T) {
 			Amount:    2,
 			Frequency: 10,
 			Config: particles.Emitter3DConfig{
-				Shape:        particles.MeshShape3D("models/debris.glb", nil),
+				Shape:        particles.MeshShape3D("models/debris.glb", debris),
 				MaxParticles: 64,
 			},
 		},
@@ -313,9 +320,9 @@ func TestConfig3DExtendedFeaturesYAMLRoundTripAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MarshalConfig3DYAML extended: %v", err)
 	}
-	got, err := particles.UnmarshalConfig3DYAML(y1)
+	got, err := particles.UnmarshalConfig3DYAMLWith(y1, opts)
 	if err != nil {
-		t.Fatalf("UnmarshalConfig3DYAML extended: %v\n%s", err, y1)
+		t.Fatalf("UnmarshalConfig3DYAMLWith extended: %v\n%s", err, y1)
 	}
 	if !reflect.DeepEqual(got, cfg) {
 		t.Fatalf("extended YAML round-trip mismatch:\ngot:  %+v\nwant: %+v", got, cfg)
@@ -332,9 +339,9 @@ func TestConfig3DExtendedFeaturesYAMLRoundTripAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MarshalConfig3DJSON extended: %v", err)
 	}
-	gotJ, err := particles.UnmarshalConfig3DJSON(j1)
+	gotJ, err := particles.UnmarshalConfig3DJSONWith(j1, opts)
 	if err != nil {
-		t.Fatalf("UnmarshalConfig3DJSON extended: %v", err)
+		t.Fatalf("UnmarshalConfig3DJSONWith extended: %v", err)
 	}
 	if !reflect.DeepEqual(gotJ, cfg) {
 		t.Fatal("extended JSON round-trip mismatch")

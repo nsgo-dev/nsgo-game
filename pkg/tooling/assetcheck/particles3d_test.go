@@ -106,3 +106,40 @@ func TestCheckReportsMissingParticles3DPointCache(t *testing.T) {
 		t.Fatalf("problem = %+v, want the pointCache line naming the missing cache", p)
 	}
 }
+
+// TestCheckParticles3DMeshShapeModel checks that a mesh emission shape's meshPath must name a model in the project that loads (#4135).
+func TestCheckParticles3DMeshShapeModel(t *testing.T) {
+	const scene = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: smoke
+        particles3d:
+          file: fx/smoke.particles3d.yaml
+`
+	fsys := fstest.MapFS{
+		"scenes/fx.scene.yaml":      &fstest.MapFile{Data: []byte(scene)},
+		"fx/smoke.particles3d.yaml": &fstest.MapFile{Data: []byte("version: 1\nshape:\n  kind: mesh\n  meshPath: models/robot.gltf\nrate: 5\n")},
+		"models/robot.gltf":         &fstest.MapFile{Data: []byte(triangleGLTF())},
+	}
+	report, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.OK() {
+		t.Fatalf("mesh shape naming a model reported problems: %s", problems(report))
+	}
+
+	delete(fsys, "models/robot.gltf")
+	report, err = assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Problems) != 1 {
+		t.Fatalf("got %d problems, want one: %s", len(report.Problems), problems(report))
+	}
+	p := report.Problems[0]
+	if p.File != "scenes/fx.scene.yaml" || p.Line != 7 || !strings.Contains(p.Message, `"models/robot.gltf"`) || !strings.Contains(p.Message, "not found") {
+		t.Fatalf("problem = %+v, want the missing model named at the scene's particles3d field", p)
+	}
+}

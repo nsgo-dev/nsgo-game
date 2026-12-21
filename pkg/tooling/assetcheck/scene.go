@@ -2245,7 +2245,7 @@ type particles3DCacheEntry struct {
 	err error
 }
 
-// particles3DRef checks that an object's 3D particle emitter file exists and parses with [checker.parseParticles3D], reporting errors at the scene's particles3d.file field.
+// particles3DRef checks that an object's 3D particle emitter file exists and loads with [checker.parseParticles3D], its mesh shapes and point caches included, reporting errors at the scene's particles3d.file field.
 func (s *sceneCheck) particles3DRef(ref *sceneformat.Particles3DRef, steps ...string) {
 	if ref == nil || ref.File == "" {
 		return
@@ -2270,7 +2270,7 @@ func (c *checker) loadParticles3D(p string) error {
 		c.particles3D[p] = particles3DCacheEntry{}
 		return nil
 	}
-	err := c.parseParticles3D(data)
+	err := c.parseParticles3D(p, data)
 	if err != nil {
 		err = loaderr.WithFile(err, p)
 	}
@@ -2278,9 +2278,9 @@ func (c *checker) loadParticles3D(p string) error {
 	return err
 }
 
-// parseParticles3D decodes a 3D emitter definition and loads the point caches its points shapes name from the project, as the game's loaders do, so a missing or malformed .pcache is reported at the definition's shape.pointCache line.
-func (c *checker) parseParticles3D(data []byte) error {
-	cfg, err := particles.UnmarshalConfig3DYAML(data)
+// parseParticles3D decodes the 3D emitter definition at p, loading the models its mesh shapes name and the point caches its points shapes name from the project, as the game's loaders do, so a missing or malformed model or .pcache is reported at the definition's shape line.
+func (c *checker) parseParticles3D(p string, data []byte) error {
+	cfg, err := particles.UnmarshalConfig3DYAMLWith(data, c.particles3DOptions(p))
 	if err != nil {
 		return err
 	}
@@ -2297,11 +2297,30 @@ func (c *checker) checkParticles3DFile(p string) {
 		c.particles3D[p] = particles3DCacheEntry{}
 		return
 	}
-	err := c.parseParticles3D(data)
+	err := c.parseParticles3D(p, data)
 	c.particles3D[p] = particles3DCacheEntry{err: err}
 	if err != nil {
 		c.yamlError(p, data, err)
 	}
+}
+
+// particles3DOptions returns the options that load the 3D emitter definition at p, whose mesh shapes name a model by its path from p's project root: the model must exist, load, and hold triangles.
+func (c *checker) particles3DOptions(p string) particles.Config3DOptions {
+	root := c.projectRoot(path.Dir(p))
+	return particles.Config3DOptions{ResolveMeshSurface: func(meshPath string) (*particles.MeshSurface3D, error) {
+		q, err := resolve(root, meshPath)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.fileMissing(q); err != nil {
+			return nil, err
+		}
+		doc := c.loadModel(q)
+		if doc == nil {
+			return nil, errors.New("the model does not load")
+		}
+		return particles.NewMeshSurface3D(doc.DrawableTriangles()), nil
+	}}
 }
 
 // particlesRef checks that an object's particle emitter or effect file exists and parses, that an atlas named for it exists and contains every frame its emitter definitions name, and that an effect's per-object params name declared parameters of the right type.
@@ -2458,7 +2477,7 @@ func (c *checker) loadEffect(p string) *particles.Effect {
 		if ok {
 			c.checked[q] = true
 			if data3D, ok := c.readFile(q); ok {
-				if err := c.parseParticles3D(data3D); err != nil {
+				if err := c.parseParticles3D(q, data3D); err != nil {
 					c.yamlError(q, data3D, err)
 				}
 			}

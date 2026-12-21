@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/quality"
 	"github.com/nsgo-dev/nsgo-game/pkg/spatial"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -19,6 +20,8 @@ type EffectFiles struct {
 	Particle3D func(path string) (Emitter3DConfig, error)
 	// ReadFile reads an asset by its slash-separated path from the asset root, required when a 3D emitter's points shape names a point cache that Particle3D did not already load ([ResolvePointCaches3D]).
 	ReadFile func(path string) ([]byte, error)
+	// MeshSurface3D loads the surface of a mesh asset by its project-relative path, required when an inline 3D emitter config has a "mesh" shape that names a meshPath without a surface, as UnmarshalEffectYAML leaves it.
+	MeshSurface3D func(path string) (*MeshSurface3D, error)
 }
 
 // EffectCull controls distance and off-screen culling of an EffectPlayer.
@@ -86,7 +89,7 @@ type EffectPlayer struct {
 	err             error
 }
 
-// NewEffectPlayer builds a player for e, loading each file-backed emitter through files. It fails when e is invalid or a file-backed emitter has no loader or its definition fails to load, and leaves e unchanged. The player reports events only after OnEvent is called, and starts at the High quality level so every emitter plays until SetQuality says otherwise.
+// NewEffectPlayer builds a player for e, loading each file-backed emitter through files. It fails when e is invalid, a file-backed emitter has no loader or its definition fails to load, or the mesh shape of an inline 3D emitter config cannot load its surface through files.MeshSurface3D, and leaves e unchanged. The player reports events only after OnEvent is called, and starts at the High quality level so every emitter plays until SetQuality says otherwise.
 func NewEffectPlayer(e *Effect, files EffectFiles) (*EffectPlayer, error) {
 	if e == nil {
 		return nil, fmt.Errorf("particles: nil effect")
@@ -150,6 +153,9 @@ func NewEffectPlayer(e *Effect, files EffectFiles) (*EffectPlayer, error) {
 			}
 		case em.Config != nil:
 			cfg = em.Config.clone()
+			if err := resolveMeshShapes3D(&cfg, files.MeshSurface3D, loaderr.Path("emitters3d", i, "config")); err != nil {
+				return nil, fmt.Errorf("particles: effect 3D emitter %d: %w", i, err)
+			}
 		}
 		if err := ResolvePointCaches3D(&cfg, files.ReadFile); err != nil {
 			return nil, fmt.Errorf("particles: effect 3D emitter %d: %w", i, err)

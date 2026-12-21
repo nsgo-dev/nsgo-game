@@ -179,3 +179,62 @@ func computeAABB(positions []math3d.Vec3) math3d.AABB {
 	}
 	return box
 }
+
+// DrawableTriangles returns the geometry of the default scene's drawable nodes (see [Document.DrawableNodes]) as one indexed triangle list in world space, with triangle strips and fans expanded and the winding of mirrored nodes reversed so every triangle keeps its outward front face. Points and lines are left out, and a document without triangles returns nil slices.
+func (d *Document) DrawableTriangles() (positions []math3d.Vec3, indices []uint32) {
+	for _, ni := range d.DrawableNodes() {
+		node := &d.Nodes[ni]
+		world := node.WorldMatrix
+		flip := world.Det() < 0
+		for _, prim := range d.Meshes[node.Mesh].Primitives {
+			count := len(prim.Positions)
+			if prim.Indices != nil {
+				count = len(prim.Indices)
+			}
+			at := func(i int) uint32 {
+				if prim.Indices != nil {
+					return prim.Indices[i]
+				}
+				return uint32(i)
+			}
+			base := uint32(len(positions))
+			n := uint32(len(prim.Positions))
+			added := false
+			emit := func(a, b, c uint32) {
+				if a >= n || b >= n || c >= n {
+					return
+				}
+				if flip {
+					b, c = c, b
+				}
+				indices = append(indices, base+a, base+b, base+c)
+				added = true
+			}
+			switch prim.Mode {
+			case ModeTriangles:
+				for i := 0; i+2 < count; i += 3 {
+					emit(at(i), at(i+1), at(i+2))
+				}
+			case ModeTriangleStrip:
+				for i := 0; i+2 < count; i++ {
+					if i%2 == 0 {
+						emit(at(i), at(i+1), at(i+2))
+					} else {
+						emit(at(i+1), at(i), at(i+2))
+					}
+				}
+			case ModeTriangleFan:
+				for i := 1; i+1 < count; i++ {
+					emit(at(0), at(i), at(i+1))
+				}
+			}
+			if !added {
+				continue
+			}
+			for _, p := range prim.Positions {
+				positions = append(positions, world.TransformPoint(p))
+			}
+		}
+	}
+	return positions, indices
+}
