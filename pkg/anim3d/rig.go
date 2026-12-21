@@ -2,7 +2,6 @@ package anim3d
 
 import (
 	"fmt"
-	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -274,13 +273,21 @@ func (r *Rig) BoneName(index int) string {
 	return r.names[index]
 }
 
-// BoneNames returns a copy of every joint's name in joint-index order, ready
-// to pass to GuessBoneMap or GuessProfileBoneMap.
+// BoneNames returns the names of every addressable bone in the rig (registered
+// in its bone-name index) in joint-index order, omitting unnamed nodes,
+// non-skin nodes, and duplicate names shadowed by an earlier joint. The
+// returned slice can be passed directly to GuessBoneMap or GuessProfileBoneMap.
 func (r *Rig) BoneNames() []string {
-	if r == nil {
+	if r == nil || len(r.nameToIndex) == 0 {
 		return nil
 	}
-	return slices.Clone(r.names)
+	out := make([]string, 0, len(r.nameToIndex))
+	for i, name := range r.names {
+		if idx, ok := r.nameToIndex[name]; ok && idx == i {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // Parent returns the parent joint index of index, or -1 for roots or out-of-range indices.

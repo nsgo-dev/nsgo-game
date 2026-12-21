@@ -171,7 +171,7 @@ bvhMap, _ := anim3d.GuessBoneMap(bvhRig.BoneNames())
 heroClip, err := anim3d.Retarget(bvhClip, bvhRig, heroRig, &bvhMap, &heroMap, anim3d.RetargetOptions{})
 ```
 
-每个 `ROOT` 与 `JOINT` 按深度优先顺序生成带 `OFFSET` 静息变换（按 `Scale` 缩放，默认 `1`）的 `Rig` 骨骼，`End Site` 末端仅做语法校验而不生成空关节或空轨道。任意 `CHANNELS` 顺序（`ZXY`、`ZYX`、`XYZ`、`YXZ`、`YZX`、`XZY`、部分通道及 6 通道子骨骼）均严格按声明顺序以局部内旋合成 `math3d.Quat` 关键帧，并在相邻帧之间保持最短弧半球连续性；位移通道叠加到关节的 `OFFSET` 上。`LoadBVHFS` 默认使用去掉扩展名的文件名作为 `Clip.Name`，可直接接入 `Library`、`StateMachine` 与 `Retarget`。格式错误、截断或超限输入会返回包装 `ErrBVH` 的 `*loaderr.Error`。
+每个 `ROOT` 与 `JOINT` 按深度优先顺序生成带 `OFFSET` 静息变换（按 `Scale` 缩放，默认 `1`）的 `Rig` 骨骼，`End Site` 末端仅做语法校验而不生成空关节或空轨道。当某个 `ROOT` 的 `OFFSET.Y == 0` 且其静息后代（含 `End Site`）延伸到 `Y = 0` 以下时——即 CMU、Mixamo 与 Blender BVH 中 `MOTION` 存储地面空间骨盆高度的通用约定——`LoadBVH` 会将该根骨骼的静息高度落到 `Y = 0` 地面上（`RestTransform(root).Pos.Y = -minY`），同时仍把 `MOTION` 位移通道叠加到文件原始 `OFFSET` 上，使 `Retarget` 计算出准确的站立 `RootScale` 并保持双脚贴地。任意 `CHANNELS` 顺序（`ZXY`、`ZYX`、`XYZ`、`YXZ`、`YZX`、`XZY`、部分通道及 6 通道子骨骼）均严格按声明顺序以局部内旋合成 `math3d.Quat` 关键帧，并在相邻帧之间保持最短弧半球连续性。`LoadBVHFS` 默认使用去掉扩展名的文件名作为 `Clip.Name`，可直接接入 `Library`、`StateMachine` 与 `Retarget`。格式错误、截断或超限输入会返回包装 `ErrBVH` 的 `*loaderr.Error`。
 
 ### 弹簧骨骼
 
