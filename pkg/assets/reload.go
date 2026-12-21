@@ -45,14 +45,14 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 		entries          []reloadEntry
 		offThreadJobs    []*reloadJob
 		errs             []error
-		replacedExplicit = map[string]bool{}
+		replacedExplicit = map[explicitAssetKey]bool{}
 		syncReplaced     bool
 	)
 
 	// Pass 1: handle direct non-scene assets (atlases, images, bytes, custom, sounds).
 	for gi, groupName := range m.groupOrder {
 		g, ok := m.groups[groupName]
-		if !ok {
+		if !ok || g.state != stateLoaded {
 			continue
 		}
 		for si, rawSpec := range g.specs {
@@ -90,7 +90,7 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 					continue
 				}
 				g.m.trackReloadedMemory(g, spec)
-				replacedExplicit[spec.name] = true
+				replacedExplicit[explicitAssetKey{group: g.name, name: spec.name}] = true
 				syncReplaced = true
 				entries = append(entries, reloadEntry{groupIdx: gi, specIdx: si, name: spec.name, done: true})
 
@@ -108,7 +108,7 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 				}
 				g.rawBytes[spec.name] = int64(len(data))
 				g.m.trackReloadedMemory(g, spec)
-				replacedExplicit[spec.name] = true
+				replacedExplicit[explicitAssetKey{group: g.name, name: spec.name}] = true
 				syncReplaced = true
 				entries = append(entries, reloadEntry{groupIdx: gi, specIdx: si, name: spec.name, done: true})
 
@@ -118,7 +118,7 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 				}
 				g.bytes[spec.name] = data
 				g.m.trackReloadedMemory(g, spec)
-				replacedExplicit[spec.name] = true
+				replacedExplicit[explicitAssetKey{group: g.name, name: spec.name}] = true
 				syncReplaced = true
 				entries = append(entries, reloadEntry{groupIdx: gi, specIdx: si, name: spec.name, done: true})
 
@@ -151,7 +151,7 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 					errs = append(errs, fmt.Errorf("assets: sound %q: file is empty", spec.name))
 					continue
 				}
-				g.startSoundReload(spec.name, data)
+				g.startSoundReload(spec.name, data, "")
 				entries = append(entries, reloadEntry{groupIdx: gi, specIdx: si, name: spec.name, done: true})
 			}
 		}
@@ -160,7 +160,7 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 	// Pass 2: match loaded scenes whose file, sub-scenes, or transitive dependencies changed.
 	for gi, groupName := range m.groupOrder {
 		g, ok := m.groups[groupName]
-		if !ok || g.scene == nil {
+		if !ok || g.state != stateLoaded || g.scene == nil {
 			continue
 		}
 		matchKey := uri
@@ -202,25 +202,26 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 	// Run any off-thread custom loaders and scene resolution/dep fetches.
 	if len(offThreadJobs) > 0 {
 		ctx := m.ctx
+		jobs := offThreadJobs
 		done := make(chan struct{})
-		go func() {
+		go func(jobs []*reloadJob) {
 			defer close(done)
-			for _, j := range offThreadJobs {
+			for _, j := range jobs {
 				if ctx.Err() != nil {
 					return
 				}
 				j.fetch(ctx)
 			}
-		}()
+		}(jobs)
 		select {
 		case <-done:
 		case <-ctx.Done():
-			go func() {
+			go func(jobs []*reloadJob) {
 				<-done
-				for _, j := range offThreadJobs {
+				for _, j := range jobs {
 					j.releaseUnused(m)
 				}
-			}()
+			}(jobs)
 			errs = append(errs, ctx.Err())
 			offThreadJobs = nil
 		}
@@ -239,7 +240,7 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 			}
 			if j.apply(ctx, m, replacedExplicit) {
 				syncReplaced = true
-				replacedExplicit[j.spec.name] = true
+				replacedExplicit[explicitAssetKey{group: j.g.name, name: j.spec.name}] = true
 			}
 			if j.res.Err != nil {
 				errs = append(errs, j.res.Err)
@@ -283,9 +284,10 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 
 // startSoundReload decodes data asynchronously through audio.LoadSound on the
 // engine goroutine, atomically swaps g.sounds[name], closes the previous
-// *audio.Sound, updates memory accounting, and increments Revision on success.
-// Decode errors preserve the previous working sound and leave Revision unchanged.
-func (g *Group) startSoundReload(name string, data []byte) {
+// *audio.Sound, updates memory accounting (and optional extraRawKey in g.rawBytes),
+// and increments Revision on success. Decode errors preserve the previous working
+// sound and leave Revision unchanged.
+func (g *Group) startSoundReload(name string, data []byte, extraRawKey string) {
 	m := g.m
 	gen := g.gen
 	if g.soundReloadGen == nil {
@@ -315,6 +317,9 @@ func (g *Group) startSoundReload(name string, data []byte) {
 				g.rawBytes = map[string]int64{}
 			}
 			g.rawBytes[name] = dataLen
+			if extraRawKey != "" {
+				g.rawBytes[extraRawKey] = dataLen
+			}
 			if old != nil && old != next {
 				old.Close()
 			}
@@ -412,11 +417,14 @@ func (m *Manager) ReloadAsset(ctx context.Context, groupName, key string) ([]Rel
 
 	var (
 		planned           []orderedJob
-		candidateExplicit = map[string]bool{}
+		candidateExplicit = map[explicitAssetKey]bool{}
 	)
 
 	// Pass 1: non-scene, non-generated specs.
 	for gi, g := range groups {
+		if g.state != stateLoaded {
+			continue
+		}
 		for si, rawSpec := range g.specs {
 			if rawSpec.generated || rawSpec.kind == kindScene {
 				continue
@@ -434,13 +442,13 @@ func (m *Manager) ReloadAsset(ctx context.Context, groupName, key string) ([]Rel
 			}
 			j := g.planReload(spec, matchMode, matchedURI, ratio, atlasScale, false)
 			planned = append(planned, orderedJob{groupIdx: gi, specIdx: si, job: j})
-			candidateExplicit[spec.name] = true
+			candidateExplicit[explicitAssetKey{group: g.name, name: spec.name}] = true
 		}
 	}
 
 	// Pass 2: scenes (direct match, sub-scene/dep match, or explicit-dep trigger).
 	for gi, g := range groups {
-		if g.scene == nil {
+		if g.state != stateLoaded || g.scene == nil {
 			continue
 		}
 		for si, rawSpec := range g.specs {
@@ -454,7 +462,7 @@ func (m *Manager) ReloadAsset(ctx context.Context, groupName, key string) ([]Rel
 			directScene := spec.name == key || matchURI(spec.uri, key) || rawSpec.name == key || matchURI(rawSpec.uri, key)
 			var (
 				directDep        bool
-				explicitTriggers []string
+				explicitTriggers []explicitAssetKey
 			)
 			if !directScene {
 				directDep, explicitTriggers = g.scene.matchSceneReload(spec, key, candidateExplicit)
@@ -880,7 +888,7 @@ func (m *Manager) runReloads(ctx context.Context, jobs []*reloadJob) ([]Reloaded
 	var (
 		errs             []error
 		replaced         bool
-		replacedExplicit = map[string]bool{}
+		replacedExplicit = map[explicitAssetKey]bool{}
 	)
 	// Apply non-scene jobs first so dependent scenes see freshly updated atlases, images, and bytes.
 	for _, j := range jobs {
@@ -889,7 +897,7 @@ func (m *Manager) runReloads(ctx context.Context, jobs []*reloadJob) ([]Reloaded
 		}
 		if j.apply(ctx, m, replacedExplicit) {
 			replaced = true
-			replacedExplicit[j.spec.name] = true
+			replacedExplicit[explicitAssetKey{group: j.g.name, name: j.spec.name}] = true
 		}
 	}
 	for _, j := range jobs {
@@ -918,6 +926,9 @@ func (m *Manager) runReloads(ctx context.Context, jobs []*reloadJob) ([]Reloaded
 }
 
 func (m *Manager) runSteppedReload(ctx context.Context, spec assetSpec, data []byte) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("assets: custom %q: %w", spec.name, err)
+	}
 	s, err := spec.steppedLoader(ctx, data)
 	if err != nil {
 		return nil, fmt.Errorf("assets: custom %q: %w", spec.name, err)
@@ -945,7 +956,7 @@ func (m *Manager) runSteppedReload(ctx context.Context, spec assetSpec, data []b
 }
 
 // apply swaps the fetched result in on the engine goroutine and reports whether it replaced the asset synchronously.
-func (j *reloadJob) apply(ctx context.Context, m *Manager, replacedExplicit map[string]bool) bool {
+func (j *reloadJob) apply(ctx context.Context, m *Manager, replacedExplicit map[explicitAssetKey]bool) bool {
 	g, spec := j.g, j.spec
 	defer func() {
 		if !j.ignored {
@@ -996,7 +1007,7 @@ func (j *reloadJob) apply(ctx context.Context, m *Manager, replacedExplicit map[
 	case kindBytes:
 		g.bytes[spec.name] = j.data
 	case kindSound:
-		g.startSoundReload(spec.name, j.data)
+		g.startSoundReload(spec.name, j.data, "")
 		j.asyncSound = true
 		return false
 	case kindCustom:
@@ -1008,14 +1019,24 @@ func (j *reloadJob) apply(ctx context.Context, m *Manager, replacedExplicit map[
 				j.res.Err = err
 				return false
 			}
+			if m.isDisposed() || g.gen != j.gen || g.state != stateLoaded || !g.isSpecLoaded(spec) {
+				if spec.release != nil && val != nil {
+					spec.release(val)
+				}
+				j.res.Err = fmt.Errorf("assets: %s %q: group %q changed during the reload", j.res.Kind, spec.name, g.name)
+				return false
+			}
 		}
 		old := g.custom[spec.name]
-		if old.release != nil && old.value != nil {
-			old.release(old.value)
-		}
 		g.custom[spec.name] = customEntry{value: val, release: spec.release}
 		g.rawBytes[spec.name] = int64(len(j.data))
 		j.custom = nil
+		m.trackCustomMemory(g, spec, val, int64(len(j.data)), j.customBytes, spec.sizedLoader != nil)
+		if old.release != nil && old.value != nil {
+			old.release(old.value)
+		}
+		j.replaced = true
+		return true
 	case kindScene:
 		if j.sceneTask == nil {
 			return false
@@ -1032,11 +1053,7 @@ func (j *reloadJob) apply(ctx context.Context, m *Manager, replacedExplicit map[
 	default:
 		return false
 	}
-	if spec.kind == kindCustom {
-		m.trackCustomMemory(g, spec, g.custom[spec.name].value, int64(len(j.data)), j.customBytes, spec.sizedLoader != nil)
-	} else {
-		m.trackReloadedMemory(g, spec)
-	}
+	m.trackReloadedMemory(g, spec)
 	j.replaced = true
 	return true
 }

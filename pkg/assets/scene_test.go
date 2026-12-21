@@ -670,7 +670,7 @@ layers:
 		t.Fatalf("after material reload: mat=%+v rev=%d, want opacity 0.25, rev 5", sc.Object("hero").Material, rev)
 	}
 
-	// 6. Scene sound dependency edit decodes asynchronously and preserves previous sound on decode error.
+	// 6. Scene sound dependency edit decodes asynchronously, updates generated dep rawBytes, and preserves previous sound on decode error.
 	var oldHit *audio.Sound
 	app.Post(func() { oldHit, _ = group.Sound("sounds/hit.wav") })
 	app.Settle()
@@ -683,14 +683,25 @@ layers:
 	if err != nil || !slices.Equal(names, []string{"level1"}) {
 		t.Fatalf("Reload(scene sound dep) = (%v, %v)", names, err)
 	}
-	var newHit *audio.Sound
+	var (
+		newHit   *audio.Sound
+		depBytes int64
+	)
 	app.Post(func() {
 		newHit, _ = group.Sound("sounds/hit.wav")
 		rev = mgr.Revision()
+		for _, as := range group.Stats().Assets {
+			if as.Name == "scene_dep:sound:sounds/hit.wav" {
+				depBytes = as.Bytes
+			}
+		}
 	})
 	app.Settle()
 	if newHit == nil || newHit == oldHit || newHit.Duration() != 300*time.Millisecond || rev != 6 {
 		t.Fatalf("after sound dep reload: sound=%v dur=%v rev=%d, want new 300ms rev=6", newHit, newHit.Duration(), rev)
+	}
+	if depBytes != int64(len("hit-v2")) {
+		t.Fatalf("scene_dep:sound rawBytes = %d, want %d", depBytes, len("hit-v2"))
 	}
 	// Corrupt sound dep preserves working sound and does not bump Revision.
 	app.Post(func() { _, err = mgr.Reload("asset:sounds/hit.wav", []byte("undecodable")) })
@@ -741,5 +752,191 @@ layers:
 	sc, _ = getScene()
 	if sc.Object("hero").Material == nil || sc.Object("hero").Material.Opacity == nil || *sc.Object("hero").Material.Opacity != 0.5 {
 		t.Fatalf("after ReloadGroup: mat=%+v, want opacity 0.5", sc.Object("hero").Material)
+	}
+}
+
+// TestReloadSceneBuildFailureRollsBackInPlaceAtlasSwap verifies that when a
+// scene-owned atlas JSON parses validly (removing a frame the scene still uses)
+// and sceneformat.Build fails, the in-place *sprite.Atlas pointer is rolled back
+// to its previous frames and Revision does not increment.
+func TestReloadSceneBuildFailureRollsBackInPlaceAtlasSwap(t *testing.T) {
+	files := sceneTestFiles()
+	var (
+		mgr   *assets.Manager
+		group *assets.Group
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = assets.NewManager(cx, assets.WithFS(files))
+		group = mgr.Group("level1").AddScene("level1", "scenes/level1.scene.yaml", nil)
+		group.Load(func(err error) {
+			if err != nil {
+				t.Errorf("Load: %v", err)
+			}
+		})
+		return core.View{}
+	})
+	app.WaitUntil(2*time.Second, func() bool { return group.Done() })
+
+	var (
+		beforeAtlas, afterAtlas *sceneformat.BuiltScene
+		heldAtlas               any
+		rev                     int
+		names                   []string
+		err                     error
+	)
+	app.Post(func() {
+		beforeAtlas, _ = group.Scene("level1")
+		heldAtlas, _ = group.Atlas("sprites/hero")
+	})
+	app.Settle()
+
+	// Valid atlas JSON that removes frame "idle", so sprite.LoadAtlas succeeds but sceneformat.Build fails.
+	atlasWithoutIdle := `{
+		"frames": {
+			"other": {"frame": {"x": 0, "y": 0, "w": 16, "h": 16}, "sourceSize": {"w": 16, "h": 16}}
+		},
+		"meta": {"image": "hero.png", "scale": "1"}
+	}`
+	app.Post(func() {
+		names, err = mgr.Reload("asset:sprites/hero.json", []byte(atlasWithoutIdle))
+		afterAtlas, _ = group.Scene("level1")
+		rev = mgr.Revision()
+	})
+	app.Settle()
+	if err == nil || len(names) != 0 || rev != 0 {
+		t.Fatalf("Reload with missing frame = (%v, %v) rev=%d, want Build error and rev=0", names, err, rev)
+	}
+	if afterAtlas != beforeAtlas {
+		t.Fatal("failed Build replaced BuiltScene")
+	}
+	atlas, ok := group.Atlas("sprites/hero")
+	if !ok || atlas != heldAtlas {
+		t.Fatalf("atlas pointer changed on failed Build")
+	}
+	if _, hasIdle := atlas.Frames["idle"]; !hasIdle {
+		t.Fatalf("in-place atlas was not rolled back after Build failure: frames=%+v", atlas.Frames)
+	}
+}
+
+// TestReloadSceneNewlyReferencedExplicitAssetAndScopedGroups verifies:
+//  1. Editing a scene to reference an already-loaded explicit atlas on g or another group
+//     binds the explicit atlas without attempting to read a nonexistent path or clobbering it.
+//  2. Reloading an explicit asset in group A does not spuriously rebuild a scene in group B
+//     whose own pack-backed explicit asset shares the same name.
+func TestReloadSceneNewlyReferencedExplicitAssetAndScopedGroups(t *testing.T) {
+	extraAtlasJSON := `{
+		"frames": {
+			"gem": {"frame": {"x": 0, "y": 0, "w": 16, "h": 16}, "sourceSize": {"w": 16, "h": 16}}
+		},
+		"meta": {"scale": "1"}
+	}`
+	sharedAtlasJSON := `{
+		"frames": {
+			"star": {"frame": {"x": 0, "y": 0, "w": 16, "h": 16}, "sourceSize": {"w": 16, "h": 16}}
+		},
+		"meta": {"scale": "1"}
+	}`
+	heroV2JSON := `{
+		"frames": {
+			"idle": {"frame": {"x": 0, "y": 0, "w": 24, "h": 24}, "sourceSize": {"w": 24, "h": 24}}
+		},
+		"meta": {"scale": "1"}
+	}`
+	minimalSceneV1 := `version: 2
+layers:
+  - name: actors
+    objects:
+      - id: hero
+        sprite: {atlas: sprites/hero, frame: idle}
+`
+	minimalSceneV2 := `version: 2
+layers:
+  - name: actors
+    objects:
+      - id: hero
+        sprite: {atlas: sprites/hero, frame: idle}
+      - id: pickup
+        sprite: {atlas: sprites/extra, frame: gem}
+      - id: badge
+        sprite: {atlas: sprites/shared, frame: star}
+`
+	baseFS := fstest.MapFS{
+		"scenes/level.scene.yaml": {Data: []byte(minimalSceneV1)},
+		"sprites/hero.json":       {Data: []byte(sceneTestAtlasJSON)},
+		"sprites/hero.png":        {Data: []byte("PNGDATA")},
+		"custom/extra_only.json":  {Data: []byte(extraAtlasJSON)},
+		"custom/shared_only.json": {Data: []byte(sharedAtlasJSON)},
+	}
+	packFS := fstest.MapFS{
+		"scenes/dlc.scene.yaml": {Data: []byte(minimalSceneV1)},
+		"sprites/hero.json":     {Data: []byte(sceneTestAtlasJSON)},
+	}
+
+	var mgr *assets.Manager
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = assets.NewManager(cx, assets.WithFS(baseFS))
+		mgr.Group("shared").
+			AddAtlas("sprites/shared", "asset:custom/shared_only.json", core.ImageSource{Data: []byte("S")})
+		mgr.Group("base").
+			AddAtlas("sprites/hero", "asset:sprites/hero.json", core.ImageSource{Data: []byte("H")}).
+			AddAtlas("sprites/extra", "asset:custom/extra_only.json", core.ImageSource{Data: []byte("E")}).
+			AddScene("level", "scenes/level.scene.yaml", nil)
+		mgr.Group("dlc").SetFS(packFS).
+			AddAtlas("sprites/hero", "asset:sprites/hero.json", core.ImageSource{Data: []byte("PACK-H")}).
+			AddScene("dlc_level", "scenes/dlc.scene.yaml", nil)
+		for _, g := range []string{"shared", "base", "dlc"} {
+			mgr.LoadGroup(g, func(err error) {
+				if err != nil {
+					t.Errorf("LoadGroup(%s): %v", g, err)
+				}
+			})
+		}
+		return core.View{}
+	})
+	app.WaitUntil(2*time.Second, func() bool {
+		return mgr.Group("shared").Done() && mgr.Group("base").Done() && mgr.Group("dlc").Done()
+	})
+
+	// 1. Edit base's scene to newly reference both same-group explicit "sprites/extra"
+	//    and cross-group explicit "sprites/shared" (neither exists at sprites/*.json in baseFS).
+	extraAtlas, _ := mgr.Group("base").Atlas("sprites/extra")
+	sharedAtlas, _ := mgr.Group("shared").Atlas("sprites/shared")
+	baseFS["scenes/level.scene.yaml"] = &fstest.MapFile{Data: []byte(minimalSceneV2)}
+	var (
+		names []string
+		err   error
+	)
+	app.Post(func() { names, err = mgr.Reload("asset:scenes/level.scene.yaml", []byte(minimalSceneV2)) })
+	app.Settle()
+	if err != nil || !slices.Equal(names, []string{"level"}) {
+		t.Fatalf("Reload scene with newly referenced explicit atlases = (%v, %v), want [level], nil", names, err)
+	}
+	sc, _ := mgr.Group("base").Scene("level")
+	if sc.Object("pickup") == nil || sc.Object("pickup").Atlas != extraAtlas {
+		t.Fatalf("pickup did not bind existing explicit atlas on same group: %+v", sc.Object("pickup"))
+	}
+	if sc.Object("badge") == nil || sc.Object("badge").Atlas != sharedAtlas {
+		t.Fatalf("badge did not bind existing explicit atlas on shared group: %+v", sc.Object("badge"))
+	}
+
+	// 2. Reload base's sprites/hero.json: base's explicit atlas and base's scene rebuild,
+	//    while dlc's scene (which owns its own pack-backed sprites/hero) must NOT rebuild.
+	dlcSceneBefore, _ := mgr.Group("dlc").Scene("dlc_level")
+	baseSceneBefore, _ := mgr.Group("base").Scene("level")
+	app.Post(func() { names, err = mgr.Reload("asset:sprites/hero.json", []byte(heroV2JSON)) })
+	app.Settle()
+	if err != nil {
+		t.Fatalf("Reload(base hero.json): %v", err)
+	}
+	if !slices.Equal(names, []string{"sprites/hero", "level"}) {
+		t.Fatalf("Reload(base hero.json) names = %v, want [sprites/hero level] (not dlc_level)", names)
+	}
+	dlcSceneAfter, _ := mgr.Group("dlc").Scene("dlc_level")
+	baseSceneAfter, _ := mgr.Group("base").Scene("level")
+	if dlcSceneAfter != dlcSceneBefore {
+		t.Fatal("dlc_level was spuriously rebuilt when base's sprites/hero changed")
+	}
+	if baseSceneAfter == baseSceneBefore {
+		t.Fatal("base level scene did not rebuild when base's sprites/hero changed")
 	}
 }

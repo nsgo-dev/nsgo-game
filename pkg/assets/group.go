@@ -65,9 +65,14 @@ type resourceHook interface {
 	releaseAll()
 }
 
+type explicitAssetKey struct {
+	group string
+	name  string
+}
+
 type sceneReloadTask interface {
 	fetch(ctx context.Context)
-	apply(m *Manager, replacedExplicit map[string]bool) (replaced bool, asyncSound bool, ignored bool, err error)
+	apply(m *Manager, replacedExplicit map[explicitAssetKey]bool) (replaced bool, asyncSound bool, ignored bool, err error)
 	releaseUnused(m *Manager)
 }
 
@@ -83,8 +88,8 @@ type sceneHook interface {
 	resetOnLoad(retrying bool)
 	releaseSpec(name string)
 	releaseAll()
-	matchSceneReload(spec assetSpec, key string, changedExplicit map[string]bool) (directMatch bool, matchedExplicit []string)
-	planSceneReload(spec assetSpec, readFn func(context.Context, string) ([]byte, error), atlasScale float32, overrideURI string, overrideData []byte, matchKey string, reloadAllDeps, bulk, directMatch bool, triggerExplicit []string) sceneReloadTask
+	matchSceneReload(spec assetSpec, key string, changedExplicit map[explicitAssetKey]bool) (directMatch bool, matchedExplicit []explicitAssetKey)
+	planSceneReload(spec assetSpec, readFn func(context.Context, string) ([]byte, error), atlasScale float32, overrideURI string, overrideData []byte, matchKey string, reloadAllDeps, bulk, directMatch bool, triggerExplicit []explicitAssetKey) sceneReloadTask
 }
 
 type customEntry struct {
@@ -371,6 +376,9 @@ func (g *Group) releaseSpecValue(name string) {
 			s.Close()
 		}
 		delete(g.sounds, name)
+	}
+	if g.soundReloadGen != nil {
+		g.soundReloadGen[name]++
 	}
 	if c, ok := g.custom[name]; ok {
 		if c.release != nil && c.value != nil {

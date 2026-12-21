@@ -941,7 +941,7 @@ func depMatchesKey(dep sceneformat.Dependency, key, sceneURI string, atlasMeta m
 	return matchURI(dep.Path, key) || matchURI(sceneAssetURI(sceneURI, dep.Path), key)
 }
 
-func (s *groupSceneState) matchSceneReload(spec assetSpec, key string, changedExplicit map[string]bool) (bool, []string) {
+func (s *groupSceneState) matchSceneReload(spec assetSpec, key string, changedExplicit map[explicitAssetKey]bool) (bool, []explicitAssetKey) {
 	plan, ok := s.plans[spec.name]
 	if !ok || plan == nil {
 		return false, nil
@@ -959,7 +959,7 @@ func (s *groupSceneState) matchSceneReload(spec assetSpec, key string, changedEx
 			if depMatchesKey(dep, key, spec.uri, s.atlasMeta) {
 				// If this dependency is supplied by an explicit user spec, let the explicit spec reload first
 				// and trigger a rebuild via changedExplicit rather than shadowing it as a scene-owned dep.
-				if s.g.isExplicitSceneDep(dep) {
+				if _, explicit := s.g.explicitDepOwner(dep); explicit {
 					continue
 				}
 				return true, nil
@@ -967,10 +967,15 @@ func (s *groupSceneState) matchSceneReload(spec assetSpec, key string, changedEx
 		}
 	}
 	if len(changedExplicit) > 0 {
-		var matched []string
+		var matched []explicitAssetKey
 		for _, dep := range plan.deps {
-			if changedExplicit[dep.Path] {
-				matched = append(matched, dep.Path)
+			owner, explicit := s.g.explicitDepOwner(dep)
+			if !explicit {
+				continue
+			}
+			k := explicitAssetKey{group: owner, name: dep.Path}
+			if changedExplicit[k] {
+				matched = append(matched, k)
 			}
 		}
 		if len(matched) > 0 {
@@ -980,50 +985,52 @@ func (s *groupSceneState) matchSceneReload(spec assetSpec, key string, changedEx
 	return false, nil
 }
 
-// isExplicitSceneDep reports whether dep is supplied by a non-generated user spec on g or another group on g.m.
-func (g *Group) isExplicitSceneDep(dep sceneformat.Dependency) bool {
+// explicitDepOwner returns the owning group name if dep is supplied by a non-generated
+// explicit spec on g or by the most recently registered loaded group on g.m (matching
+// memSceneResolver and Manager lookup precedence).
+func (g *Group) explicitDepOwner(dep sceneformat.Dependency) (string, bool) {
 	switch dep.Kind {
 	case sceneformat.DependencyAtlas:
 		if idx, ok := g.index[dep.Path]; ok && !g.specs[idx].generated && g.specs[idx].kind == kindAtlas {
-			return true
+			return g.name, true
 		}
-		for _, name := range g.m.groupOrder {
-			other := g.m.groups[name]
-			if other == nil || other == g {
+		for i := len(g.m.groupOrder) - 1; i >= 0; i-- {
+			other := g.m.groups[g.m.groupOrder[i]]
+			if other == nil || other == g || other.state != stateLoaded {
 				continue
 			}
-			if _, ok := other.atlases[dep.Path]; ok {
-				return true
+			if a, ok := other.atlases[dep.Path]; ok && a != nil {
+				return other.name, true
 			}
 		}
 	case sceneformat.DependencySound:
 		if idx, ok := g.index[dep.Path]; ok && !g.specs[idx].generated && g.specs[idx].kind == kindSound {
-			return true
+			return g.name, true
 		}
-		for _, name := range g.m.groupOrder {
-			other := g.m.groups[name]
-			if other == nil || other == g {
+		for i := len(g.m.groupOrder) - 1; i >= 0; i-- {
+			other := g.m.groups[g.m.groupOrder[i]]
+			if other == nil || other == g || other.state != stateLoaded {
 				continue
 			}
-			if _, ok := other.sounds[dep.Path]; ok {
-				return true
+			if snd, ok := other.sounds[dep.Path]; ok && snd != nil {
+				return other.name, true
 			}
 		}
 	case sceneformat.DependencyImage:
 		if idx, ok := g.index[dep.Path]; ok && !g.specs[idx].generated && g.specs[idx].kind == kindImage {
-			return true
+			return g.name, true
 		}
-		for _, name := range g.m.groupOrder {
-			other := g.m.groups[name]
-			if other == nil || other == g {
+		for i := len(g.m.groupOrder) - 1; i >= 0; i-- {
+			other := g.m.groups[g.m.groupOrder[i]]
+			if other == nil || other == g || other.state != stateLoaded {
 				continue
 			}
 			if _, ok := other.images[dep.Path]; ok {
-				return true
+				return other.name, true
 			}
 		}
 	}
-	return false
+	return "", false
 }
 
 func (s *groupSceneState) isDepLoaded(dep sceneformat.Dependency) bool {
@@ -1080,7 +1087,7 @@ type sceneReloadJob struct {
 	reloadAllDeps   bool
 	bulk            bool
 	directMatch     bool
-	triggerExplicit []string
+	triggerExplicit []explicitAssetKey
 
 	// Captured immutable snapshots from the engine goroutine.
 	existingPlan   *scenePlan
@@ -1116,7 +1123,7 @@ func (s *groupSceneState) planSceneReload(
 	overrideData []byte,
 	matchKey string,
 	reloadAllDeps, bulk, directMatch bool,
-	triggerExplicit []string,
+	triggerExplicit []explicitAssetKey,
 ) sceneReloadTask {
 	g := s.g
 	sd, _ := spec.sceneData.(sceneSpecData)
@@ -1129,9 +1136,47 @@ func (s *groupSceneState) planSceneReload(
 			if s.isDepLoaded(dep) {
 				existingLoaded[dep] = true
 			}
-			if g.isExplicitSceneDep(dep) {
-				explicitBound[dep] = true
+		}
+	}
+	// Snapshot all explicit non-generated atlas/image/sound specs on g and loaded
+	// atlases/images/sounds on other loaded groups in g.m (mirroring bindExistingSceneDep)
+	// so newly referenced explicit assets in an edited scene are never shadowed or re-fetched.
+	for _, sp := range g.specs {
+		if sp.generated {
+			continue
+		}
+		switch sp.kind {
+		case kindAtlas:
+			if a, ok := g.atlases[sp.name]; ok && a != nil {
+				explicitBound[sceneformat.Dependency{Kind: sceneformat.DependencyAtlas, Path: sp.name}] = true
 			}
+		case kindSound:
+			if snd, ok := g.sounds[sp.name]; ok && snd != nil {
+				explicitBound[sceneformat.Dependency{Kind: sceneformat.DependencySound, Path: sp.name}] = true
+			}
+		case kindImage:
+			if _, ok := g.images[sp.name]; ok {
+				explicitBound[sceneformat.Dependency{Kind: sceneformat.DependencyImage, Path: sp.name}] = true
+			}
+		}
+	}
+	for _, groupName := range g.m.groupOrder {
+		other := g.m.groups[groupName]
+		if other == nil || other == g || other.state != stateLoaded {
+			continue
+		}
+		for name, a := range other.atlases {
+			if a != nil {
+				explicitBound[sceneformat.Dependency{Kind: sceneformat.DependencyAtlas, Path: name}] = true
+			}
+		}
+		for name, snd := range other.sounds {
+			if snd != nil {
+				explicitBound[sceneformat.Dependency{Kind: sceneformat.DependencySound, Path: name}] = true
+			}
+		}
+		for name := range other.images {
+			explicitBound[sceneformat.Dependency{Kind: sceneformat.DependencyImage, Path: name}] = true
 		}
 	}
 	atlasMetaSnap := make(map[string]sceneAtlasPaths, len(s.atlasMeta))
@@ -1561,11 +1606,11 @@ func (j *sceneReloadJob) fetch(ctx context.Context) {
 
 func (j *sceneReloadJob) releaseUnused(_ *Manager) {}
 
-func (j *sceneReloadJob) apply(m *Manager, replacedExplicit map[string]bool) (bool, bool, bool, error) {
+func (j *sceneReloadJob) apply(m *Manager, replacedExplicit map[explicitAssetKey]bool) (bool, bool, bool, error) {
 	if !j.directMatch {
 		triggered := false
-		for _, name := range j.triggerExplicit {
-			if replacedExplicit[name] {
+		for _, key := range j.triggerExplicit {
+			if replacedExplicit[key] {
 				triggered = true
 				break
 			}
@@ -1591,7 +1636,7 @@ func (j *sceneReloadJob) apply(m *Manager, replacedExplicit map[string]bool) (bo
 	g, s := j.g, j.s
 	if j.soundOnly {
 		for depPath, data := range j.stagedSounds {
-			g.startSoundReload(depPath, data)
+			g.startSoundReload(depPath, data, depSpecName(sceneformat.DependencySound, depPath))
 		}
 		return false, true, false, nil
 	}
@@ -1726,7 +1771,7 @@ func (j *sceneReloadJob) apply(m *Manager, replacedExplicit map[string]bool) (bo
 	g.rawBytes[j.spec.name] = j.rawBytes
 
 	for depPath, data := range j.stagedSounds {
-		g.startSoundReload(depPath, data)
+		g.startSoundReload(depPath, data, depSpecName(sceneformat.DependencySound, depPath))
 	}
 	return true, len(j.stagedSounds) > 0, false, nil
 }
