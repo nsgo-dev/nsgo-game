@@ -26,6 +26,10 @@ type surface struct {
 
 // newSurface builds the vertex material from m with base color base (texture applied) for n.v = ndotv. Each lobe is sampled in proportion to the luminance of the energy it carries at that view angle.
 func newSurface(m *Material, base math3d.Vec3, ndotv float32) surface {
+	ior := m.IOR
+	if !(ior > 0) || !isFinite32(ior) {
+		ior = 0
+	}
 	s := surface{pbr: render3d.PBRMaterial{
 		BaseColor:          base,
 		Metallic:           math3d.Clamp(m.Metallic, 0, 1),
@@ -33,7 +37,7 @@ func newSurface(m *Material, base math3d.Vec3, ndotv float32) surface {
 		Clearcoat:          math3d.Clamp(m.Clearcoat, 0, 1),
 		ClearcoatRoughness: m.ClearcoatRoughness,
 		Transmission:       math3d.Clamp(m.Transmission, 0, 1),
-		IOR:                m.IOR,
+		IOR:                ior,
 		Sheen:              m.Sheen,
 		Anisotropy:         m.Anisotropy, Tangent: m.tangent,
 		Subsurface: m.Subsurface,
@@ -232,21 +236,43 @@ func ggxAlpha(r float32) float32 {
 	return r * r
 }
 
-// dielectricF0 returns the normal-incidence reflectance of a dielectric with index of refraction ior against air, 0.04 for ior <= 0 as render3d does.
+// dielectricF0 returns the normal-incidence reflectance of a dielectric with index of refraction ior against air, 0.04 for ior <= 0 or non-finite as render3d does.
 func dielectricF0(ior float32) float32 {
-	if ior <= 0 {
+	if !(ior > 0) || !isFinite32(ior) {
 		return 0.04
 	}
 	r := (ior - 1) / (ior + 1)
 	return r * r
 }
 
-// effectiveIOR returns ior, or render3d.DefaultMaterialIOR when it is 0 or below, as render3d reads an unset IOR.
+// effectiveIOR returns ior, or render3d.DefaultMaterialIOR when it is 0, negative or non-finite, as render3d reads an unset IOR.
 func effectiveIOR(ior float32) float32 {
-	if ior <= 0 {
+	if !(ior > 0) || !isFinite32(ior) {
 		return render3d.DefaultMaterialIOR
 	}
 	return ior
+}
+
+// volumeAbsorption returns the Beer-Lambert transmittance across distance dist inside a transmissive solid with m's AttenuationDistance and AttenuationColor. Zero or non-finite AttenuationDistance, zero AttenuationColor, or non-positive dist returns white (no absorption).
+func volumeAbsorption(m *Material, dist float32) math3d.Vec3 {
+	if !(dist > 0) || !isFinite32(dist) || !(m.AttenuationDistance > 0) || !isFinite32(m.AttenuationDistance) {
+		return math3d.Vec3One()
+	}
+	c := m.AttenuationColor
+	if c == (math3d.Vec3{}) {
+		return math3d.Vec3One()
+	}
+	expScale := float64(dist) / float64(m.AttenuationDistance)
+	atten := func(ch float32) float32 {
+		if !isFinite32(ch) || ch >= 1 {
+			return 1
+		}
+		if ch <= 0 {
+			return 0
+		}
+		return float32(math.Pow(float64(max(ch, 1e-6)), expScale))
+	}
+	return math3d.Vec3{X: atten(c.X), Y: atten(c.Y), Z: atten(c.Z)}
 }
 
 func schlickScalar(f0, cosTheta float32) float32 {
