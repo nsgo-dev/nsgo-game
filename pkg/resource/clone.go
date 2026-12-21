@@ -257,6 +257,7 @@ func cloneWidgetStyle(ws WidgetStyle) WidgetStyle {
 		Disabled: state(ws.Disabled),
 		Focus:    state(ws.Focus),
 		Font:     cloneThemeFont(ws.Font),
+		Parts:    maps.Clone(ws.Parts),
 	}
 }
 

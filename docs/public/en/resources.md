@@ -169,7 +169,7 @@ font:
 
 `colors` has one key per `gameui.Theme` color (`panelBackground`, `panelBorder`, `background`, `hover`, `active`, `focusedBorder`, `disabled`, `border`, `text`, `disabledText`, `mutedText`, `accent`, `accentHover`, `accentActive`, `track`). The sizes are `padding`, `cornerRadius`, `borderWidth` and `focusWidth`, and `font.weight` is `light`, `normal`, `medium`, `semibold` or `bold`. Optional default text effects are `outline`, `outlineColor`, `shadow` (`x`, `y`), `shadowColor`, `shadowBlur`, `underline` and `strike`, which `Theme.Apply` writes onto `gameui.Theme.TextEffects`.
 
-`styleBoxes` names frames, `types` gives the `button`, `label`, `panel`, `toggle`, `slider`, `list`, `progress_bar` and `text_field` types a look per state (`normal`, `hover`, `pressed`, `disabled`, and `focus`, which takes only `box`), and `variations` names styles that extend a type or another variation through `base`. They become `gameui.Theme.Styles`, resolved as [gameui](gameui.md#theme-styles) describes.
+`styleBoxes` names frames, `types` gives the `button`, `label`, `panel`, `toggle`, `slider`, `list`, `progress_bar`, `text_field` and `scrollbar` types a look per state (`normal`, `hover`, `pressed`, `disabled`, and `focus`, which takes only `box`), and `variations` names styles that extend a type or another variation through `base`. They become `gameui.Theme.Styles`, resolved as [gameui](gameui.md#theme-styles) describes.
 
 ```yaml
 styleBoxes:
@@ -178,6 +178,10 @@ styleBoxes:
   button_danger: {kind: flat, fill: '#7a2b2b', radius: 6, corners: {bottomLeft: 0}}
   dialog: {kind: image, image: ui/dialog.png, expand: {top: 4, bottom: 4}}
   rule: {kind: line, color: '#5d7a52', thickness: 2}
+  bar: {kind: image, image: ui/bar.png}
+  bar_fill: {kind: image, image: ui/bar_fill.png}
+  grabber: {kind: image, image: ui/grabber.png}
+  grabber_hover: {kind: image, image: ui/grabber_hover.png}
 types:
   button:
     normal: {box: button_normal, textColor: '#e8f0e0'}
@@ -186,12 +190,22 @@ types:
     disabled: {textColor: '#7a857a'}
     font: {family: Forest Sans, size: 18}
   panel: {normal: {box: dialog}}
+  slider:
+    parts:
+      track: {normal: bar}
+      fill: {normal: bar_fill}
+      thumb: {normal: grabber, hover: grabber_hover}
+  scrollbar: {parts: {track: {normal: bar}, thumb: {normal: grabber}}}
 variations:
   danger_button: {base: button, normal: {box: button_danger}}
   title: {base: label, font: {size: 32, weight: bold}}
 ```
 
-A `flat` box takes `fill`, `border` (`width` and `color`, with `top`, `right`, `bottom` or `left` overriding the width of one side), `radius`, `corners` (`topLeft`, `topRight`, `bottomRight`, `bottomLeft` overriding the radius of one corner) and `shadow` (`color`, `size`, `offset`); an `image` box takes `image`, a project-relative path whose import sidecar gives the nine-slice insets; a `line` box takes `color`, `thickness` and `vertical`. Every kind takes `expand` (`top`, `right`, `bottom`, `left`). Loading refuses a field another kind takes, a `box` that names no style box, a type outside `gameui.StyleTypes()`, a variation named after a type, and a variation whose bases do not end at a type. `Theme.ApplyWithImages(base, images)` loads image boxes through `images`, which returns the image's `gameui.NineSlice`; `Theme.Apply` leaves them out. Each type and variation replaces the `base` theme's `Styles` entry of the same name.
+A `flat` box takes `fill`, `border` (`width` and `color`, with `top`, `right`, `bottom` or `left` overriding the width of one side), `radius`, `corners` (`topLeft`, `topRight`, `bottomRight`, `bottomLeft` overriding the radius of one corner) and `shadow` (`color`, `size`, `offset`); an `image` box takes `image`, a project-relative path whose import sidecar gives the nine-slice insets; a `line` box takes `color`, `thickness` and `vertical`. Every kind takes `expand` (`top`, `right`, `bottom`, `left`).
+
+`parts` gives each piece a widget draws besides its frame a style box per state (`normal`, `hover`, `pressed`, `disabled`): `track`, `fill` and `thumb` for `slider`; `track` (the switch track or checkbox square), `knob` (the switch knob) and `check` (drawn over the track while checked) for `toggle`; `fill` for `progress_bar`; `track` and `thumb` for `scrollbar`, which takes only `parts`. Parts resolve and inherit like states, and a part left out keeps the theme's colors.
+
+Loading refuses a field another kind takes, a `box` that names no style box, a type outside `gameui.StyleTypes()`, a variation named after a type, and a variation whose bases do not end at a type, and a part its type does not draw. `Theme.ApplyWithImages(base, images)` loads image boxes through `images`, which returns the image's `gameui.NineSlice`; `Theme.Apply` leaves them out. Each type and variation replaces the `base` theme's `Styles` entry of the same name.
 
 A screen file names its theme in `theme` and a node's variation in `variation` ([gameui](gameui.md#themes-and-variations)). `Library.Theme(path)` loads a theme, and `resource.ScreenThemes(lib, base, images)` returns the `gameui.ScreenBuildOptions.Themes` loader that applies it over `base` (or over the screens' default theme when `base` is nil) and watches `lib.Revision()` through `Theme.WithReload`, so already built screens and `Panel.Theme` subtrees restyle automatically on hot reload.
 

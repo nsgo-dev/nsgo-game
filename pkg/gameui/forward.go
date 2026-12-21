@@ -333,6 +333,9 @@ type ParentalGateConfig = gamewidget.ParentalGateConfig
 // ParentalGateText is [gamewidget.ParentalGateText].
 type ParentalGateText = gamewidget.ParentalGateText
 
+// PartStyle is [gamewidget.PartStyle].
+type PartStyle = gamewidget.PartStyle
+
 // Pivot is [gamewidget.Pivot].
 type Pivot = gamewidget.Pivot
 
@@ -1435,6 +1438,21 @@ const StyleBoxLine = gamewidget.StyleBoxLine
 // StyleBoxShader is [gamewidget.StyleBoxShader].
 const StyleBoxShader = gamewidget.StyleBoxShader
 
+// StylePartCheck is [gamewidget.StylePartCheck].
+const StylePartCheck = gamewidget.StylePartCheck
+
+// StylePartFill is [gamewidget.StylePartFill].
+const StylePartFill = gamewidget.StylePartFill
+
+// StylePartKnob is [gamewidget.StylePartKnob].
+const StylePartKnob = gamewidget.StylePartKnob
+
+// StylePartThumb is [gamewidget.StylePartThumb].
+const StylePartThumb = gamewidget.StylePartThumb
+
+// StylePartTrack is [gamewidget.StylePartTrack].
+const StylePartTrack = gamewidget.StylePartTrack
+
 // StyleTypeButton is [gamewidget.StyleTypeButton].
 const StyleTypeButton = gamewidget.StyleTypeButton
 
@@ -1449,6 +1467,9 @@ const StyleTypePanel = gamewidget.StyleTypePanel
 
 // StyleTypeProgressBar is [gamewidget.StyleTypeProgressBar].
 const StyleTypeProgressBar = gamewidget.StyleTypeProgressBar
+
+// StyleTypeScrollbar is [gamewidget.StyleTypeScrollbar].
+const StyleTypeScrollbar = gamewidget.StyleTypeScrollbar
 
 // StyleTypeSlider is [gamewidget.StyleTypeSlider].
 const StyleTypeSlider = gamewidget.StyleTypeSlider
@@ -2149,6 +2170,11 @@ func SettingsResolutionFrom(s save.Settings) string {
 // SheenSweep calls [gamewidget.SheenSweep].
 func SheenSweep(uniforms ...core.Uniforms) *gamewidget.UIMaterial {
 	return gamewidget.SheenSweep(uniforms...)
+}
+
+// StyleParts calls [gamewidget.StyleParts].
+func StyleParts(typeName string) []string {
+	return gamewidget.StyleParts(typeName)
 }
 
 // StyleTypes calls [gamewidget.StyleTypes].

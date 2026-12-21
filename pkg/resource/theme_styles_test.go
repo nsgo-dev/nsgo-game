@@ -213,6 +213,13 @@ func TestThemeStylesRefuseInvalidStyles(t *testing.T) {
 		{"VariationCycle", "variations:\n  a: {base: b}\n  b: {base: a}\n", "variations.a.base"},
 		{"VariationNamedAsType", "variations:\n  label: {base: button}\n", "variations.label"},
 		{"VariationUnknownBox", "variations:\n  danger: {base: button, pressed: {box: missing}}\n", "variations.danger.pressed.box"},
+		{"UnknownPart", box + "types:\n  slider: {parts: {knob: {normal: b}}}\n", "types.slider.parts.knob"},
+		{"PartsOnPartlessType", box + "types:\n  button: {parts: {fill: {normal: b}}}\n", "types.button.parts"},
+		{"PartUnknownBox", box + "types:\n  slider: {parts: {thumb: {normal: b, hover: missing}}}\n", "types.slider.parts.thumb.hover"},
+		{"VariationPartOfItsType", box + "variations:\n  v: {base: toggle, parts: {fill: {normal: b}}}\n", "variations.v.parts.fill"},
+		{"VariationOfVariationPart", box + "variations:\n  a: {base: progress_bar}\n  b: {base: a, parts: {thumb: {normal: b}}}\n", "variations.b.parts.thumb"},
+		{"ScrollbarState", box + "types:\n  scrollbar: {normal: {box: b}}\n", "types.scrollbar.normal"},
+		{"ScrollbarVariationFont", "variations:\n  thin: {base: scrollbar, font: {size: 12}}\n", "variations.thin.font"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := resource.Parse([]byte(head + tc.body))
@@ -230,6 +237,8 @@ func TestThemeStylesRefuseUnknownFields(t *testing.T) {
 		"types:\n  button: {normal: {fill: '#fff'}}\n",
 		"types:\n  button: {active: {textColor: '#fff'}}\n",
 		"styleBoxes:\n  b: {kind: flat, shadow: {color: '#000', blur: 3}}\n",
+		"styleBoxes:\n  b: {kind: flat}\ntypes:\n  slider: {parts: {thumb: {focus: b}}}\n",
+		"styleBoxes:\n  b: {kind: flat}\ntypes:\n  slider: {parts: {thumb: {normal: {box: b}}}}\n",
 	} {
 		if _, err := resource.Parse([]byte("type: theme\nversion: 1\n" + body)); err == nil {
 			t.Errorf("Parse accepted an unknown field:\n%s", body)
@@ -253,6 +262,7 @@ types:
   list: {normal: {box: box, textColor: "#e2e8f0"}, focus: {box: focus_ring}}
   progress_bar: {normal: {box: box, textColor: "#ffffff"}}
   text_field: {normal: {box: box, textColor: "#ffffff"}, focus: {box: focus_ring}}
+  scrollbar: {parts: {track: {normal: box}, thumb: {normal: focus_ring}}}
 variations:
   compact_toggle: {base: toggle, font: {size: 13}}
   volume_slider: {base: slider, normal: {textColor: "#fde68a"}}
@@ -260,6 +270,7 @@ variations:
   health_bar: {base: progress_bar, normal: {textColor: "#fef08a"}}
   search_input: {base: text_field, font: {size: 15}}
   dialog_panel: {base: panel, normal: {box: box}}
+  thin_scrollbar: {base: scrollbar, parts: {thumb: {normal: box}}}
 `
 	th, err := resource.ParseAs[*resource.Theme]([]byte(raw))
 	if err != nil {
@@ -286,7 +297,7 @@ variations:
 			t.Errorf("Apply missing style type %q", typ)
 		}
 	}
-	for _, v := range []string{"compact_toggle", "volume_slider", "inventory_list", "health_bar", "search_input", "dialog_panel"} {
+	for _, v := range []string{"compact_toggle", "volume_slider", "inventory_list", "health_bar", "search_input", "dialog_panel", "thin_scrollbar"} {
 		if _, ok := applied.Styles[v]; !ok {
 			t.Errorf("Apply missing variation %q", v)
 		}

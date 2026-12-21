@@ -18,6 +18,22 @@ const (
 	StyleTypeList        = "list"
 	StyleTypeProgressBar = "progress_bar"
 	StyleTypeTextField   = "text_field"
+	// StyleTypeScrollbar styles the scrollbars a Scroll draws; only its Parts draw.
+	StyleTypeScrollbar = "scrollbar"
+)
+
+// Style part names key WidgetStyle.Parts with the look of a part a widget draws besides its frame; StyleParts lists the ones each type draws.
+const (
+	// StylePartTrack is the bar a slider's fill and thumb or a scrollbar's thumb move along, or a toggle's switch track or checkbox square.
+	StylePartTrack = "track"
+	// StylePartFill is the part of a slider's track or a progress bar up to its value.
+	StylePartFill = "fill"
+	// StylePartThumb is a slider's draggable handle or a scrollbar's thumb, drawn at the value.
+	StylePartThumb = "thumb"
+	// StylePartKnob is a switch toggle's knob, drawn at the checked or unchecked end of the track.
+	StylePartKnob = "knob"
+	// StylePartCheck is drawn over a toggle's track while the toggle is checked: the checkbox's mark, or the switch's on track.
+	StylePartCheck = "check"
 )
 
 // StyleTypes returns the widget type names Theme.Styles styles, in a fixed order.
@@ -31,7 +47,23 @@ func StyleTypes() []string {
 		StyleTypeList,
 		StyleTypeProgressBar,
 		StyleTypeTextField,
+		StyleTypeScrollbar,
 	}
+}
+
+// StyleParts returns the part names WidgetStyle.Parts takes for widgets of typeName, in a fixed order, or nil for a type that draws no parts.
+func StyleParts(typeName string) []string {
+	switch typeName {
+	case StyleTypeSlider:
+		return []string{StylePartTrack, StylePartFill, StylePartThumb}
+	case StyleTypeToggle:
+		return []string{StylePartTrack, StylePartKnob, StylePartCheck}
+	case StyleTypeProgressBar:
+		return []string{StylePartFill}
+	case StyleTypeScrollbar:
+		return []string{StylePartTrack, StylePartThumb}
+	}
+	return nil
 }
 
 // StyleBoxKind selects how a StyleBox draws.
@@ -308,6 +340,14 @@ type StateStyle struct {
 	Offset core.Point
 }
 
+// PartStyle is the box of one part of a widget, such as a slider's thumb, in each state. A nil box is unset and resolves as a StateStyle's Box does; a part with no box in any state keeps the theme's colors.
+type PartStyle struct {
+	Normal   *StyleBox
+	Hover    *StyleBox
+	Pressed  *StyleBox
+	Disabled *StyleBox
+}
+
 // WidgetStyle is the look of a widget type, or of a named variation of one, in each state.
 //
 // A property resolves state by state: a pressed widget looks for it in Pressed, then Hover, then Normal; a hovered one in Hover, then Normal; a disabled one in Disabled, then Normal. Within each state the variation is searched before its Base, so a variation that sets only Normal still takes its base type's Hover and Pressed. Focus takes only a Box, drawn over the focused widget in place of the focus ring.
@@ -322,6 +362,8 @@ type WidgetStyle struct {
 	Focus    StateStyle
 	// Font overrides the theme's Font field by field, the variation's over its base's; a widget's own Font overrides the result.
 	Font core.Font
+	// Parts styles the parts the widget draws besides its frame, keyed by the part names StyleParts lists for its type; a part resolves state by state and variation before base, like Box.
+	Parts map[string]PartStyle
 }
 
 // resolvedStyle is a widget's look in one state after variation, base and state fallback.
@@ -371,6 +413,30 @@ walk:
 	return chain
 }
 
+// styleState indexes the states a WidgetStyle or PartStyle holds.
+type styleState uint8
+
+const (
+	styleNormal styleState = iota
+	styleHover
+	stylePressed
+	styleDisabled
+)
+
+// styleStates returns, in buf, the states a widget in state searches, most specific first.
+func styleStates(state WidgetState, buf *[3]styleState) []styleState {
+	states := buf[:0]
+	switch {
+	case state.Disabled:
+		return append(states, styleDisabled, styleNormal)
+	case state.Pressed:
+		return append(states, stylePressed, styleHover, styleNormal)
+	case state.Hovered:
+		return append(states, styleHover, styleNormal)
+	}
+	return append(states, styleNormal)
+}
+
 // widgetStyle resolves the look of a widget of typeName with variation in state.
 func (t *Theme) widgetStyle(typeName, variation string, state WidgetState) resolvedStyle {
 	var buf [maxStyleDepth + 1]WidgetStyle
@@ -379,34 +445,18 @@ func (t *Theme) widgetStyle(typeName, variation string, state WidgetState) resol
 	if len(chain) == 0 {
 		return out
 	}
-	var order [3]int
-	states := order[:0]
-	const (
-		normal = iota
-		hover
-		pressed
-		disabled
-	)
-	switch {
-	case state.Disabled:
-		states = append(states, disabled, normal)
-	case state.Pressed:
-		states = append(states, pressed, hover, normal)
-	case state.Hovered:
-		states = append(states, hover, normal)
-	default:
-		states = append(states, normal)
-	}
+	var order [3]styleState
+	states := styleStates(state, &order)
 	var haveBox, haveText, haveOffset bool
 	for _, k := range states {
 		for i := range chain {
 			st := &chain[i].Normal
 			switch k {
-			case hover:
+			case styleHover:
 				st = &chain[i].Hover
-			case pressed:
+			case stylePressed:
 				st = &chain[i].Pressed
-			case disabled:
+			case styleDisabled:
 				st = &chain[i].Disabled
 			}
 			if !haveBox && st.Box != nil {
@@ -429,6 +479,43 @@ func (t *Theme) widgetStyle(typeName, variation string, state WidgetState) resol
 		}
 	}
 	return out
+}
+
+// partBox resolves the box of part of a widget of typeName with variation in state, or nil when no style sets one.
+func (t *Theme) partBox(typeName, variation, part string, state WidgetState) *StyleBox {
+	var buf [maxStyleDepth + 1]WidgetStyle
+	chain := t.styleChain(typeName, variation, &buf)
+	var order [3]styleState
+	for _, k := range styleStates(state, &order) {
+		for i := range chain {
+			p, ok := chain[i].Parts[part]
+			if !ok {
+				continue
+			}
+			box := p.Normal
+			switch k {
+			case styleHover:
+				box = p.Hover
+			case stylePressed:
+				box = p.Pressed
+			case styleDisabled:
+				box = p.Disabled
+			}
+			if box != nil {
+				return box
+			}
+		}
+	}
+	return nil
+}
+
+// drawPart draws box into the rectangle at x, y of size w by h and reports whether it drew, so the caller draws the part's colors otherwise.
+func drawPart(d *core.Drawing, box *StyleBox, x, y, w, h float32) bool {
+	if box == nil {
+		return false
+	}
+	box.Draw(d, core.Bounds{Origin: core.Point{X: core.Points(x), Y: core.Points(y)}, Size: core.Size{Width: core.Points(w), Height: core.Points(h)}})
+	return true
 }
 
 // styleFont returns the theme's Font with the fonts of a widget of typeName with variation applied, base first.
