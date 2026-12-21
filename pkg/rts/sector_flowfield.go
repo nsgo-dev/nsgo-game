@@ -142,6 +142,7 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 	f.vec = f.vec[:totalSlots]
 
 	// Read grid walkability and costs ONLY for cells inside active sectors.
+	eg, hasEdge := g.(pathfind.EdgeCostGrid)
 	cg, hasCost := g.(pathfind.CostGrid)
 	for si, s := range active {
 		base := si * area
@@ -159,7 +160,7 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 				switch {
 				case !g.Walkable(c, r):
 					f.enter[slot] = Unreachable
-				case hasCost:
+				case hasCost && !hasEdge:
 					f.enter[slot] = moveCost(cg, c, r)
 				default:
 					f.enter[slot] = 1
@@ -203,6 +204,25 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 		si := f.sectorIndex[sr*f.sectorCols+sc]
 		curSlot := int(si)*area + lr*sSize + lc
 		if curCost > cost[curSlot] {
+			continue
+		}
+		if hasEdge {
+			for i := range n {
+				st := fieldSteps[i]
+				nslot, ok := f.canStepSlot(c, r, st)
+				if !ok {
+					continue
+				}
+				nc, nr := c+st.dc, r+st.dr
+				ec, ok := edgeCost(eg, nc, nr, c, r)
+				if !ok {
+					continue
+				}
+				if next := curCost + float32(st.dist*ec); next < cost[nslot] {
+					cost[nslot] = next
+					f.radix.push(int32(nr*cols+nc), next)
+				}
+			}
 			continue
 		}
 		step := enter[curSlot]
@@ -279,8 +299,62 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 		}
 	}
 
+	if hasEdge {
+		f.buildDirectionsEdge(n, eg)
+		return true
+	}
 	f.buildDirections(n)
 	return true
+}
+
+func (f *SectorFlowField) buildDirectionsEdge(n int, eg pathfind.EdgeCostGrid) {
+	sSize := f.sectorSize
+	area := sSize * sSize
+	cost := f.cost
+	vec := f.vec
+	unreach := Unreachable
+	for si, s := range f.activeSectors {
+		base := si * area
+		minC := s.Col * sSize
+		maxC := min(minC+sSize, f.cols)
+		minR := s.Row * sSize
+		maxR := min(minR+sSize, f.rows)
+		for r := minR; r < maxR; r++ {
+			lr := r - minR
+			rowOff := base + lr*sSize
+			for c := minC; c < maxC; c++ {
+				slot := rowOff + (c - minC)
+				curCost := cost[slot]
+				if curCost == 0 || curCost == unreach {
+					continue
+				}
+				best := unreach
+				bestStep := -1
+				for i := range n {
+					st := fieldSteps[i]
+					nslot, ok := f.canStepSlot(c, r, st)
+					if !ok {
+						continue
+					}
+					v := cost[nslot]
+					if v == unreach || v >= curCost {
+						continue
+					}
+					ec, ok := edgeCost(eg, c, r, c+st.dc, r+st.dr)
+					if !ok {
+						continue
+					}
+					if tv := v + float32(st.dist*ec); tv < best {
+						best = tv
+						bestStep = i
+					}
+				}
+				if bestStep >= 0 {
+					vec[slot] = fieldDirs[bestStep]
+				}
+			}
+		}
+	}
 }
 
 func (f *SectorFlowField) clearActive() {

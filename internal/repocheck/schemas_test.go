@@ -61,6 +61,7 @@ var schemaDocs = map[string][]string{
 	"match3":                      {"https://nsgo.games/schemas/match3.v1.json"},
 	"cards/deck":                  {"https://nsgo.games/schemas/cardset.v1.json"},
 	"rhythm":                      {"https://nsgo.games/schemas/beatmap.v1.json"},
+	"rts#map":                     {"https://nsgo.games/schemas/rts-map.v1.json"},
 	"tooling/playtest":            {"https://nsgo.games/schemas/playtest.v1.json"},
 	"online/liveops#ads":          {"https://nsgo.games/schemas/ads.v1.json"},
 	"online/liveops#reminders":    {"https://nsgo.games/schemas/reminders.v1.json"},

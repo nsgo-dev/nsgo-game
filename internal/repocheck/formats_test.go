@@ -339,6 +339,7 @@ var formatVersions = map[string]string{
 	"rhythm.CalibrationsVersion":                    "rhythm#calibrations",
 	"rooms.FormatVersion":                           "rooms",
 	"rts.FormationsVersion":                         "rts",
+	"rts.MapVersion":                                "rts#map",
 	"sceneformat.BehaviorComponentVersion":          "sceneformat",
 	"sceneformat.ConflictVersion":                   "sceneformat#conflict",
 	"sceneformat.ControllerComponentVersion":        "sceneformat",

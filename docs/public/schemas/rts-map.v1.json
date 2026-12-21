@@ -1,0 +1,159 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nsgo.games/schemas/rts-map.v1.json",
+  "title": "NSGo game RTS map (version 1)",
+  "description": "MapDoc is the versioned plain-text YAML document form of an RTS Map, storing per-cell flags and optional cliff levels as compact run-length encoded tokens in row-major order.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "description": "Version is the schema version; it must equal MapVersion (1).",
+      "type": "integer",
+      "const": 1
+    },
+    "name": {
+      "description": "Name is an optional human-readable name for the map.",
+      "type": "string"
+    },
+    "width": {
+      "description": "Width is the map width in grid columns (at least 1, with Width*Height <= MaxMapCells).",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854776000
+    },
+    "height": {
+      "description": "Height is the map height in grid rows (at least 1, with Width*Height <= MaxMapCells).",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854776000
+    },
+    "cellSize": {
+      "description": "CellSize is the width and height of one grid cell in world units (must be positive and finite).",
+      "type": "number",
+      "minimum": -3.4028234663852886e+38,
+      "exclusiveMinimum": 0,
+      "maximum": 3.4028234663852886e+38
+    },
+    "origin": {
+      "description": "Origin is the optional world-space [x, y] top-left corner of cell (0, 0); omitted defaults to [0, 0].",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "number",
+        "minimum": -3.4028234663852886e+38,
+        "maximum": 3.4028234663852886e+38
+      }
+    },
+    "flagRuns": {
+      "description": "FlagRuns holds run-length encoded cell flag tokens in row-major order whose counts sum to Width*Height. Each token is \"<flags>\" or \"<flags>*<count>\", where <flags> is \".\" for no flags or any non-duplicate combination of w (walkable), b (buildable), v (vision blocker), c (cliff), and r (ramp).",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      }
+    },
+    "cliffRuns": {
+      "description": "CliffRuns optionally holds run-length encoded integer cliff levels (\"<level>\" or \"<level>*<count>\", level in -128..127) in row-major order whose counts sum to Width*Height; omitted when every cell is at cliff level 0.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "startLocations": {
+      "description": "StartLocations lists named spawn locations in world coordinates.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/StartLocation"
+      }
+    },
+    "resources": {
+      "description": "Resources lists named resource sites in world coordinates.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ResourceSite"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "width",
+    "height",
+    "cellSize",
+    "flagRuns"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "ResourceSite": {
+      "description": "ResourceSite is a named resource deposit on an RTS Map, positioned in world coordinates.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Name uniquely identifies the resource site within the map.",
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "description": "Kind is the game-defined resource type, such as \"gold\", \"minerals\", or \"vespene\".",
+          "type": "string",
+          "minLength": 1
+        },
+        "amount": {
+          "description": "Amount is the starting resource quantity at this site (must be non-negative).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "x": {
+          "description": "X is the world-space X coordinate inside the map bounds.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "y": {
+          "description": "Y is the world-space Y coordinate inside the map bounds.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "StartLocation": {
+      "description": "StartLocation is a named spawn point on an RTS Map, positioned in world coordinates.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Name uniquely identifies the start location within the map.",
+          "type": "string",
+          "minLength": 1
+        },
+        "team": {
+          "description": "Team is the optional default team index (0 when unassigned; must be non-negative).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "x": {
+          "description": "X is the world-space X coordinate inside the map bounds.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "y": {
+          "description": "Y is the world-space Y coordinate inside the map bounds.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

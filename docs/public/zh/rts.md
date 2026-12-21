@@ -104,6 +104,26 @@ formations:
 
 `ParseFormations` 拒绝未知字段、第二个 YAML 文档、非 1 的版本、空名或重名、未知形状、非正有限数的间距以及负宽度。`Encode` 以固定字段顺序和两空格缩进输出，已是这种格式的文件读入再保存会逐字节不变；注释、其他键顺序、带引号的值以及取零值的字段（如 `width: 0`）会被规范化掉。`Get` 按名字查找阵型。
 
+## 地图
+
+`Map` 是带版本号（`version: 1`）的纯文本 YAML RTS 关卡文档，保存网格尺寸（`Width`、`Height`）、`CellSize`、世界原点 `Origin`、逐格 `CellFlags`（`CellWalkable`、`CellBuildable`、`CellVisionBlocker`、`CellCliff`、`CellRamp`）、整数高差层级 `CliffLevel`（`-128..127`）、具名出生点 `StartLocations` 与资源点 `Resources`。逐格数据按行优先游程编码为可读字符串（`flagRuns` 使用 `.` 或 `wbvcr` 字母组合，`cliffRuns` 仅在存在非零高差时输出），使大地图在 YAML 中保持紧凑，并可通过 `Encode` 与 `ParseMap`（或 `LoadMap` / `LoadMapFS`）逐字节无损往返。
+
+```go
+m, err := rts.ParseMap(yamlBytes)
+if err != nil {
+	return err
+}
+field := rts.NewFlowField(m.Origin, m.CellSize)
+field.Build(m.Grid(), goalCell) // 遵循 Walkable、CellCliff 与 CliffLevel 斜坡规则
+
+fow := m.Fog()                  // 由 CellVisionBlocker 构建的 fog.Fog
+terrain := m.PlacementTerrain() // 带 buildable/cliff 标签的 placement.Terrain
+```
+
+- `Map.Grid()` 同时实现 `pathfind.Grid` 与 `pathfind.EdgeCostGrid`：不可通行格与 `CellCliff` 峭壁禁止进入，同层级移动畅通，跨越 1 级高差要求至少一侧带有 `CellRamp`（`FlowField`、`SectorFlowField`、`Crowd` 与 `pathfind.AStar` 均一致遵循该规则）。
+- `Map.CanBuildRect(col, row, w, h)` 校验建筑占地全部位于地图内、可建造且处于同一 `CliffLevel`；`Map.BuildableGrid()` 导出 `pathfind.BoolGrid` 快照，`Map.PlacementTerrain()` 直接接入 `pkg/placement`。
+- `NewTilemapGrid(tm, blockedMask)` 将任意 `*tilemap.Tilemap` 适配为 `pathfind.Grid`（`blockedMask` 为 0 时默认使用 `tilemap.TileSolid`）。
+
 ## 选择
 
 `Selection` 是按选中顺序排列的已选单位集合，提供 `Set`、`Add`、`Remove`、`Toggle` 与 `Retain`（用于剔除阵亡单位）。`BoxSelector` 把世界坐标下的指针输入变成选择：

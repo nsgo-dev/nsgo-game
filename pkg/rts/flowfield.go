@@ -155,8 +155,9 @@ func (f *FlowField) Build(g pathfind.Grid, goals ...pathfind.Cell) bool {
 	clear(f.dir)
 
 	// Read the grid once: enter holds each cell's step cost, or Unreachable when blocked, so the search below makes no interface calls.
+	eg, hasEdge := g.(pathfind.EdgeCostGrid)
 	cg, hasCost := g.(pathfind.CostGrid)
-	if hasCost {
+	if hasCost && !hasEdge {
 		for r := range rows {
 			rowOff := r * cols
 			for c := range cols {
@@ -185,7 +186,7 @@ func (f *FlowField) Build(g pathfind.Grid, goals ...pathfind.Cell) bool {
 	}
 
 	diag := f.Diagonal
-	if !diag && !hasCost {
+	if !diag && !hasCost && !hasEdge {
 		// 4-way uniform-cost BFS fast path: O(V) FIFO queue without priority queue overhead.
 		q := sc.bfsQ[:0]
 		for _, c := range goals {
@@ -298,6 +299,25 @@ func (f *FlowField) Build(g pathfind.Grid, goals ...pathfind.Cell) bool {
 			c = id - r*cols
 		}
 		// A unit steps from the neighbor into this cell, so this cell's cost prices the step.
+		if hasEdge {
+			for i := range n {
+				st := fieldSteps[i]
+				if !f.canStepWithEnter(enter, c, r, st) {
+					continue
+				}
+				nc, nr := c+st.dc, r+st.dr
+				ec, ok := edgeCost(eg, nc, nr, c, r)
+				if !ok {
+					continue
+				}
+				nid := nr*cols + nc
+				if next := curCost + float32(st.dist*ec); next < cost[nid] {
+					cost[nid] = next
+					radix.push(int32(nid), next)
+				}
+			}
+			continue
+		}
 		step := enter[id]
 		cardNext := curCost + step
 		if c > 0 && c < maxC && r > 0 && r < maxR {
@@ -372,8 +392,65 @@ func (f *FlowField) Build(g pathfind.Grid, goals ...pathfind.Cell) bool {
 			}
 		}
 	}
+	if hasEdge {
+		f.buildDirectionsEdge(n, enter, eg)
+		return true
+	}
 	f.buildDirections(n, enter)
 	return true
+}
+
+func (f *FlowField) buildDirectionsEdge(n int, enter []float32, eg pathfind.EdgeCostGrid) {
+	cols, rows := f.cols, f.rows
+	cost := f.cost
+	dir := f.dir
+	unreach := Unreachable
+	for row := range rows {
+		rowOff := row * cols
+		for col := range cols {
+			id := rowOff + col
+			c := cost[id]
+			if c == 0 || c == unreach {
+				continue
+			}
+			best := unreach
+			bestStep := -1
+			for i := range n {
+				st := fieldSteps[i]
+				if !f.canStepWithEnter(enter, col, row, st) {
+					continue
+				}
+				nc, nr := col+st.dc, row+st.dr
+				nid := nr*cols + nc
+				v := cost[nid]
+				if v == unreach || v >= c {
+					continue
+				}
+				ec, ok := edgeCost(eg, col, row, nc, nr)
+				if !ok {
+					continue
+				}
+				if tv := v + float32(st.dist*ec); tv < best {
+					best = tv
+					bestStep = i
+				}
+			}
+			if bestStep >= 0 {
+				dir[id] = uint8(bestStep + 1)
+			}
+		}
+	}
+}
+
+func edgeCost(eg pathfind.EdgeCostGrid, fromCol, fromRow, toCol, toRow int) (float32, bool) {
+	c := eg.EdgeCost(fromCol, fromRow, toCol, toRow)
+	if c < 0 || math.IsInf(c, 0) || math.IsNaN(c) {
+		return 0, false
+	}
+	if c < 1 {
+		return 1, true
+	}
+	return float32(c), true
 }
 
 // canStepWithEnter reports whether a unit can move between (c, r) and its neighbor in direction st: the neighbor is in the grid and walkable, and a diagonal move does not cut the corner of a blocked cell.
