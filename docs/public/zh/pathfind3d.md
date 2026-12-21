@@ -267,3 +267,27 @@ agent.Step(16 * time.Millisecond)
 ```
 
 智能体离开世界时调用 `Close` 释放瓦片监听器。
+
+## 三维体积导航（`NavVolume`）
+
+针对在三维空间自由移动（飞行、水下或零重力）而非贴地行走的智能体，`pathfind3d.NavVolume` 在有界三维空间内构建确定性稀疏体素八叉树（Sparse Voxel Octree, SVO）。大块开阔空间自动合并为单个粗粒度空闲叶节点，障碍物边界附近则细分到 `VoxelSize` 精度，并按 `AgentRadius` 膨胀安全净空：
+
+```go
+vol, err := pathfind3d.BuildNavVolumeFromBoxes(pathfind3d.NavVolumeConfig{
+	Bounds:      math3d.AABB{Min: math3d.Vec3{X: 0, Y: 0, Z: 0}, Max: math3d.Vec3{X: 32, Y: 32, Z: 32}},
+	VoxelSize:   0.5,
+	AgentRadius: 0.5,
+}, obstacles)
+if err != nil {
+	return err
+}
+
+path := vol.FindPath(startPos, goalPos)
+// 可直接提交到共享的 pathfind.PathQueue 分步调度：
+search := pathfind3d.NewNavVolumeSearch(vol, startPos, goalPos, pathfind.PathOptions{MaxExpansions: 512, AllowPartial: true})
+_, _ = path, search
+```
+
+- **构建与物理世界烘焙**：支持从 AABB（`BuildNavVolumeFromBoxes`）、索引或非索引三角形网格（`BuildNavVolumeFromTriangles`）、自定义体素占用谓词（`BuildNavVolume`）构建，也可通过 `navbake3d.BakeNavVolume` 与 `navbake3d.BakeNavVolumeFromPhysicsWorld`（见 [navbake3d](navbake3d.md)）直接从关卡几何或 `physics3d.World` 静态碰撞体烘焙。`MaxDepth`（上限 `MaxNavVolumeDepth`）与 `MaxNodes`（超限时返回 `ErrNavVolumeNodeLimit`）确定性限制内存上限。
+- **查询与 Lazy Theta\* 寻路**：`IsFree`、`NearestFreePoint` 与零堆分配的自顶向下射线检测 `Raycast` 直接查询八叉树；`FindPath`、`FindPathWithOptions` 与实现 `pathfind.IncrementalSearch` 的 `NewNavVolumeSearch` 执行确定性三维 Lazy Theta\*，并对结果执行经射线校验的三维拉直（string-pulling）。
+- **增量脏区域更新**：`UpdateRegion`、`UpdateRegionBoxes`、`UpdateRegionTriangles` 与 `SetBlockedBox` 仅重建与脏包围盒相交的八叉树子树，回收释放的 8 子节点槽位，自动合并一致子树并递增 `Revision()`。

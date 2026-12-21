@@ -123,10 +123,10 @@ for i := range agents {
 solver.Step(agents, walls, dt)
 ```
 
-- **共享 2D 与 3D XZ 平面**：2D 场景使用 `ORCAAgent` / `ORCAObstacle`（`math2d.Vec2`）配合 `Solve`、`SolveAgent` 与 `Step`；3D 地面导航网格智能体使用 `ORCAAgent3D` / `ORCAObstacle3D`（`ai.Vec3`）配合 `SolveXZ`、`SolveAgentXZ` 与 `StepXZ`，复用同一套核心求解器并保留 `Pos.Y`（`Vel.Y` 置零）。
-- **静态障碍线段**：`ORCAObstacle` 线段按双面处理（与端点顺序无关），并在 LP3 不可行回退时作为硬约束保留，使拥挤人群在窄门与墙角处也不会穿墙。
+- **2D、3D XZ 平面与完整三维体积 ORCA**：2D 场景使用 `ORCAAgent` / `ORCAObstacle`（`math2d.Vec2`）配合 `Solve`、`SolveAgent` 与 `Step`；3D 地面导航网格智能体使用 `ORCAAgent3D` / `ORCAObstacle3D`（`ai.Vec3`）配合 `SolveXZ`、`SolveAgentXZ` 与 `StepXZ`（保留 `Pos.Y` 并将 `Vel.Y` 置零）；飞行、水下或零重力三维群体可使用 `Solve3D`、`SolveAgent3D`、`Step3D` 与 `Prepare3D` / `SolveIndex3D` 配合 `ORCAAgent3D` 和 `ORCAObstacle3DVolume`（`NewORCASphereObstacle`、`NewORCACapsuleObstacle`、`NewORCAAABBObstacle`），通过 RVO2-3D 三维半空间线性规划（`LP1`–`LP3` 及 `LP4` 最小穿透回退）在 X、Y、Z 全三轴协同避障。
+- **静态障碍物**：2D `ORCAObstacle` 线段按双面处理（与端点顺序无关），3D `ORCAObstacle3DVolume` 原生支持球体、胶囊体与 AABB；两者在不可行回退阶段均作为硬约束保留，使拥挤群体在窄门、墙角与三维障碍物旁也不会穿模。
 - **避障层级、掩码与优先级**：通过 `Layer`（`0` 默认 `ORCALayerDefault`，第 0 位）与 `Mask`（`0` 默认 `ORCAMaskAll`；障碍物 `Layer` 为 `0` 时同样默认 `ORCAMaskAll`）隔离地面与空中等移动层级。当智能体避让不互惠的邻居（对方 `Mask` 忽略自己）或 `Stationary` / `MaxSpeed <= 0` 的静止邻居时，会自动承担 `1.0` 的全部避让责任；互惠邻居之间按 `pB / (pA + pB)` 平滑分配责任，使高优先级或固守位置的单位少让路甚至原地不动，低优先级单位主动绕行。
-- **确定性与零堆分配**：内部空间哈希邻居查询会在进入线性规划前按距离与智能体固有属性对邻居和障碍物做规范排序，无论邻居或障碍切片如何打乱顺序，输出速度都按位一致，回放每一步的位置完全相同。复用 `ORCASolver` 与输出缓冲区在预热后每步 `0 B/op`、`0 allocs/op`。对于每个智能体持有各自局部障碍列表的调用方，`Prepare` / `SolveIndex` 与 `PrepareXZ` / `SolveIndexXZ` 每步仅构建一次空间哈希且保持零分配；`ORCAConfig.MaxVerticalDist` 可在 3D XZ 避障中自动过滤位于不同楼层高度的邻居。
+- **确定性与零堆分配**：内部 2D/3D 空间哈希邻居查询会在进入线性规划前按距离与智能体固有属性对邻居和障碍物做规范排序，无论邻居或障碍切片如何打乱顺序，输出速度都按位一致，回放每一步的位置完全相同。复用 `ORCASolver` 与输出缓冲区在预热后 2D、XZ 与三维体积模式均保持每步 `0 B/op`、`0 allocs/op`。对于每个智能体持有各自局部障碍列表的调用方，`Prepare` / `SolveIndex`、`PrepareXZ` / `SolveIndexXZ` 与 `Prepare3D` / `SolveIndex3D` 每步仅构建一次空间哈希且保持零分配；`ORCAConfig.MaxVerticalDist` 可在 3D XZ 避障中自动过滤位于不同楼层高度的邻居。
 
 ### 导航网格群体控制（`NavCrowd`）
 

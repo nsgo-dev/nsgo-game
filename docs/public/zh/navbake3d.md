@@ -187,3 +187,7 @@ rebaker.MarkDirty(tiles...)
 ## 重烘焙的瓦片查询
 
 `Geometry.TriangleIndicesInBounds` 暴露 `BakeTile` 使用的确定性排序候选查询。重烘焙调度器可以只检查与瓦片扩展边界相交的几何体，加入受影响的瓦片队列，并且返回的索引不会被后续查询修改。索引在三角形加入时按 32 单位的 XZ 网格单元建立，因此在一百万个无关三角形的关卡里烘焙一个 32 米瓦片，开销与单独烘焙该瓦片相近；瓦片自身的三角形在关卡之后才加入（重烘焙就是这种情况）、以及关卡是一百万个实心碰撞体三角形时同样如此。基准门禁用 `BenchmarkBakeTileIndexed` 对“瓦片三角形在无关几何体之前和之后加入”这两种情况守住这一点。
+
+## 烘焙三维导航体积（`NavVolume`）
+
+对于需要三维稀疏体素八叉树而非可行走地面的飞行或水下导航，`BakeNavVolume` 从 `Geometry` 中匹配 `layerMask` 的三角形构建 `*pathfind3d.NavVolume`，`BakeNavVolumeFromPhysicsWorld` 则直接从 `physics3d.World` 的静态盒体（含旋转 OBB）、球体、胶囊体、三角形网格、高度场与有界体素碰撞体构建，并将静态碰撞体内部填充为实心阻塞区域而非空壳。当 `cfg.Bounds` 为空时，包围盒会根据选中几何体自动推导并按 `AgentRadius + VoxelSize` 向外留白。
