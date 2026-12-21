@@ -911,6 +911,94 @@ func TestParseVoxMalformedInputs(t *testing.T) {
 				return b.build()
 			}(),
 		},
+		{
+			name: "reverse-numbered deep chain exceeds depth",
+			data: func() []byte {
+				b := newVoxBuilder(150)
+				b.addSize(1, 1, 1)
+				b.addXYZI([][4]uint8{{0, 0, 0, 1}})
+				for i := int32(70); i >= 1; i-- {
+					b.addTRN(i, nil, i-1, -1, [][][2]string{nil})
+				}
+				b.addSHP(0, nil, []struct {
+					ID    int32
+					Attrs [][2]string
+				}{{ID: 0}})
+				return b.build()
+			}(),
+		},
+		{
+			name: "MATL id zero",
+			data: func() []byte {
+				b := newVoxBuilder(150)
+				b.addSize(1, 1, 1)
+				b.addXYZI([][4]uint8{{0, 0, 0, 1}})
+				b.addMATL(0, [][2]string{{"_type", "_diffuse"}})
+				return b.build()
+			}(),
+		},
+		{
+			name: "MATL +Inf float",
+			data: func() []byte {
+				b := newVoxBuilder(150)
+				b.addSize(1, 1, 1)
+				b.addXYZI([][4]uint8{{0, 0, 0, 1}})
+				b.addMATL(1, [][2]string{{"_rough", "+Inf"}})
+				return b.build()
+			}(),
+		},
+		{
+			name: "MATL -Inf float",
+			data: func() []byte {
+				b := newVoxBuilder(150)
+				b.addSize(1, 1, 1)
+				b.addXYZI([][4]uint8{{0, 0, 0, 1}})
+				b.addMATL(1, [][2]string{{"_emit", "-Inf"}})
+				return b.build()
+			}(),
+		},
+		{
+			name: "invalid _t two components",
+			data: func() []byte {
+				b := newVoxBuilder(150)
+				b.addSize(1, 1, 1)
+				b.addXYZI([][4]uint8{{0, 0, 0, 1}})
+				b.addTRN(0, nil, 1, -1, [][][2]string{{{"_t", "1 2"}}})
+				b.addSHP(1, nil, []struct {
+					ID    int32
+					Attrs [][2]string
+				}{{ID: 0}})
+				return b.build()
+			}(),
+		},
+		{
+			name: "invalid _t float component",
+			data: func() []byte {
+				b := newVoxBuilder(150)
+				b.addSize(1, 1, 1)
+				b.addXYZI([][4]uint8{{0, 0, 0, 1}})
+				b.addTRN(0, nil, 1, -1, [][][2]string{{{"_t", "1 2 3.5"}}})
+				b.addSHP(1, nil, []struct {
+					ID    int32
+					Attrs [][2]string
+				}{{ID: 0}})
+				return b.build()
+			}(),
+		},
+		{
+			name: "invalid _t int32 overflow",
+			data: func() []byte {
+				b := newVoxBuilder(150)
+				b.addSize(1, 1, 1)
+				b.addXYZI([][4]uint8{{0, 0, 0, 1}})
+				b.addTRN(0, nil, 1, -1, [][][2]string{{{"_t", "2147483648 0 0"}}})
+				b.addSHP(1, nil, []struct {
+					ID    int32
+					Attrs [][2]string
+				}{{ID: 0}})
+				return b.build()
+			}(),
+		},
 	}
 
 	for _, tc := range tests {
@@ -948,6 +1036,408 @@ func TestVoxDAGInstancingBombRejected(t *testing.T) {
 	_, err = scene.World()
 	if !errors.Is(err, voxel.ErrInvalidVox) {
 		t.Fatalf("World() on exponential DAG = %v, want ErrInvalidVox", err)
+	}
+}
+
+func TestVoxDAGVisitCapEmptyAndHiddenLeaves(t *testing.T) {
+	// 50-level binary nGRP DAG has 2^50 paths; even when the leaf is empty or
+	// hidden (so shape instances stay 0), total node visits must abort rapidly.
+	variants := []struct {
+		name      string
+		buildLeaf func(b *voxBuilder, leafID int32)
+	}{
+		{
+			name: "empty_nGRP_leaf",
+			buildLeaf: func(b *voxBuilder, leafID int32) {
+				b.addGRP(leafID, nil, nil)
+			},
+		},
+		{
+			name: "hidden_nTRN_leaf",
+			buildLeaf: func(b *voxBuilder, leafID int32) {
+				b.addTRN(leafID, [][2]string{{"_hidden", "1"}}, leafID+1, -1, [][][2]string{nil})
+				b.addSHP(leafID+1, nil, []struct {
+					ID    int32
+					Attrs [][2]string
+				}{{ID: 0}})
+			},
+		},
+		{
+			name: "hidden_LAYR_leaf",
+			buildLeaf: func(b *voxBuilder, leafID int32) {
+				b.addLAYR(7, [][2]string{{"_name", "hidden"}, {"_hidden", "1"}})
+				b.addTRN(leafID, nil, leafID+1, 7, [][][2]string{nil})
+				b.addSHP(leafID+1, nil, []struct {
+					ID    int32
+					Attrs [][2]string
+				}{{ID: 0}})
+			},
+		},
+	}
+
+	for _, tc := range variants {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newVoxBuilder(150)
+			b.addSize(1, 1, 1)
+			b.addXYZI([][4]uint8{{0, 0, 0, 1}})
+			b.addTRN(0, nil, 1, -1, [][][2]string{nil})
+			for i := int32(1); i <= 50; i++ {
+				b.addGRP(i, nil, []int32{i + 1, i + 1})
+			}
+			tc.buildLeaf(b, 51)
+
+			scene, err := voxel.ParseVox(b.build())
+			if err != nil {
+				t.Fatalf("ParseVox failed: %v", err)
+			}
+			_, err = scene.World()
+			if !errors.Is(err, voxel.ErrInvalidVox) {
+				t.Fatalf("World() on 50-level %s DAG = %v, want ErrInvalidVox", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestVoxVerticalSpanLightingDoSRejected(t *testing.T) {
+	b := newVoxBuilder(150)
+	b.addSize(1, 1, 1)
+	b.addXYZI([][4]uint8{{0, 0, 0, 1}})
+	b.addTRN(0, nil, 1, -1, [][][2]string{nil})
+	b.addGRP(1, nil, []int32{2, 4})
+	b.addTRN(2, nil, 3, -1, [][][2]string{{{"_t", "0 0 -10000000"}}})
+	b.addSHP(3, nil, []struct {
+		ID    int32
+		Attrs [][2]string
+	}{{ID: 0}})
+	b.addTRN(4, nil, 5, -1, [][][2]string{{{"_t", "0 0 10000000"}}})
+	b.addSHP(5, nil, []struct {
+		ID    int32
+		Attrs [][2]string
+	}{{ID: 0}})
+
+	scene, err := voxel.ParseVox(b.build())
+	if err != nil {
+		t.Fatalf("ParseVox failed: %v", err)
+	}
+	if _, err := scene.World(); !errors.Is(err, voxel.ErrInvalidVox) {
+		t.Fatalf("World() on ±10M vertical span = %v, want ErrInvalidVox", err)
+	}
+}
+
+func TestVoxLargeChunkSizeAllocationCap(t *testing.T) {
+	// 200 distinct chunks spaced by 64 along X exceeds the volume-scaled cap
+	// (128 chunks at ChunkSize 64 -> <= 64 MiB dense scratch).
+	b := newVoxBuilder(150)
+	b.addSize(1, 1, 1)
+	b.addXYZI([][4]uint8{{0, 0, 0, 1}})
+	b.addTRN(0, nil, 1, -1, [][][2]string{nil})
+	const numChunks = 200
+	children := make([]int32, numChunks)
+	for i := range numChunks {
+		trnID := int32(2 + i*2)
+		shpID := trnID + 1
+		children[i] = trnID
+		b.addTRN(trnID, nil, shpID, -1, [][][2]string{{{"_t", fmt.Sprintf("%d 0 0", i*64)}}})
+		b.addSHP(shpID, nil, []struct {
+			ID    int32
+			Attrs [][2]string
+		}{{ID: 0}})
+	}
+	b.addGRP(1, nil, children)
+
+	scene, err := voxel.ParseVox(b.build())
+	if err != nil {
+		t.Fatalf("ParseVox failed: %v", err)
+	}
+	if _, err := scene.WorldWithOptions(voxel.VoxWorldOptions{ChunkSize: 64, SkipLighting: true}); !errors.Is(err, voxel.ErrInvalidVox) {
+		t.Fatalf("WorldWithOptions(ChunkSize=64, 200 chunks) = %v, want ErrInvalidVox", err)
+	}
+}
+
+func TestVoxSkipLightingInitializesMinChunkY(t *testing.T) {
+	b := newVoxBuilder(150)
+	b.addSize(1, 1, 1)
+	b.addXYZI([][4]uint8{{0, 0, 0, 1}})
+	// Place a voxel at MagicaVoxel Z=-20 -> engine Y=-20 (chunk Y=-2).
+	b.addTRN(0, nil, 1, -1, [][][2]string{{{"_t", "0 0 -20"}}})
+	b.addSHP(1, nil, []struct {
+		ID    int32
+		Attrs [][2]string
+	}{{ID: 0}})
+
+	scene, err := voxel.ParseVox(b.build())
+	if err != nil {
+		t.Fatalf("ParseVox failed: %v", err)
+	}
+	wSkip, err := scene.WorldWithOptions(voxel.VoxWorldOptions{SkipLighting: true})
+	if err != nil {
+		t.Fatalf("WorldWithOptions(SkipLighting: true) failed: %v", err)
+	}
+	wLit, err := scene.World()
+	if err != nil {
+		t.Fatalf("World() failed: %v", err)
+	}
+
+	// Place an opaque roof directly above (0, -20, 0) at (0, 2, 0) in both worlds
+	// and verify SkyLight below matches full recomputation (minChunkY initialized).
+	roof := voxel.BlockCoord{X: 0, Y: 2, Z: 0}
+	wSkip.SetBlock(roof, 1)
+	wLit.SetBlock(roof, 1)
+
+	if got, want := wSkip.SkyLight(voxel.BlockCoord{X: 0, Y: -19, Z: 0}), wLit.SkyLight(voxel.BlockCoord{X: 0, Y: -19, Z: 0}); got != want {
+		t.Errorf("SkipLighting SkyLight(0,-19,0) after SetBlock = %d, want %d", got, want)
+	}
+	// Removing the negative-Y voxel should keep sky light consistent with RecomputeLight.
+	wSkip.SetBlock(voxel.BlockCoord{X: 0, Y: -20, Z: 0}, voxel.Air)
+	gotAfter := wSkip.SkyLight(voxel.BlockCoord{X: 0, Y: -20, Z: 0})
+	wSkip.RecomputeLight()
+	wantAfter := wSkip.SkyLight(voxel.BlockCoord{X: 0, Y: -20, Z: 0})
+	if gotAfter != wantAfter {
+		t.Errorf("SkyLight(0,-20,0) after removing lowest block = %d, want %d", gotAfter, wantAfter)
+	}
+}
+
+func TestVoxChildNodeZeroSelectsUnreferencedRoot(t *testing.T) {
+	b := newVoxBuilder(150)
+	b.addSize(1, 1, 1)
+	b.addXYZI([][4]uint8{{0, 0, 0, 12}})
+	// Node 1 is the root nTRN pointing to nSHP with ID 0.
+	b.addTRN(1, [][2]string{{"_name", "real_root"}}, 0, -1, [][][2]string{
+		{{"_t", "5 -2 3"}},
+	})
+	b.addSHP(0, nil, []struct {
+		ID    int32
+		Attrs [][2]string
+	}{{ID: 0}})
+
+	scene, err := voxel.ParseVox(b.build())
+	if err != nil {
+		t.Fatalf("ParseVox failed: %v", err)
+	}
+	if scene.RootNodeID != 1 {
+		t.Fatalf("RootNodeID = %d, want 1 (node 0 is referenced as child)", scene.RootNodeID)
+	}
+	w, err := scene.World()
+	if err != nil {
+		t.Fatalf("World() failed: %v", err)
+	}
+	// MV (5, -2, 3) -> engine (5, 3, 2).
+	if got := w.Block(voxel.BlockCoord{X: 5, Y: 3, Z: 2}); got != 12 {
+		t.Errorf("Block(5,3,2) = %d, want 12", got)
+	}
+	if got := w.Block(voxel.BlockCoord{X: 0, Y: 0, Z: 0}); got != voxel.Air {
+		t.Errorf("untransformed origin Block(0,0,0) = %d, want Air", got)
+	}
+}
+
+func TestVoxPivotRotationsAndReflectionEvenOdd(t *testing.T) {
+	rotZ90 := byte((1 << 0) | (0 << 2) | (1 << 4) | (0 << 5) | (0 << 6))
+	rotZ180 := byte((0 << 0) | (1 << 2) | (1 << 4) | (1 << 5) | (0 << 6))
+	// Reflection across YZ plane (X -> -X, Y -> Y, Z -> Z), det = -1.
+	reflectX := byte((0 << 0) | (1 << 2) | (1 << 4) | (0 << 5) | (0 << 6))
+
+	dims := [][3]int{
+		{2, 2, 2},
+		{3, 3, 3},
+		{2, 4, 3},
+	}
+	rots := []struct {
+		name string
+		r    byte
+	}{
+		{"identity", 4},
+		{"rotZ90", rotZ90},
+		{"rotZ180", rotZ180},
+		{"reflectX", reflectX},
+	}
+
+	for _, d := range dims {
+		for _, rot := range rots {
+			t.Run(fmt.Sprintf("%dx%dx%d_%s", d[0], d[1], d[2], rot.name), func(t *testing.T) {
+				b := newVoxBuilder(150)
+				b.addSize(int32(d[0]), int32(d[1]), int32(d[2]))
+				var voxels [][4]uint8
+				ci := uint8(1)
+				for x := range d[0] {
+					for y := range d[1] {
+						for z := range d[2] {
+							voxels = append(voxels, [4]uint8{uint8(x), uint8(y), uint8(z), ci})
+							ci++
+						}
+					}
+				}
+				b.addXYZI(voxels)
+				b.addTRN(0, nil, 1, -1, [][][2]string{{{"_r", strconv.Itoa(int(rot.r))}, {"_t", "-3 2 1"}}})
+				b.addSHP(1, nil, []struct {
+					ID    int32
+					Attrs [][2]string
+				}{{ID: 0}})
+
+				scene, err := voxel.ParseVox(b.build())
+				if err != nil {
+					t.Fatalf("ParseVox failed: %v", err)
+				}
+				w, err := scene.WorldWithOptions(voxel.VoxWorldOptions{SkipLighting: true})
+				if err != nil {
+					t.Fatalf("WorldWithOptions failed: %v", err)
+				}
+
+				// Count unique non-air voxels placed across all chunks: bijective
+				// pivot mapping must preserve exact total volume with zero overlap.
+				totalPlaced := 0
+				for _, cc := range w.ChunkCoords() {
+					totalPlaced += w.Chunk(cc).NonAirCount()
+				}
+				wantTotal := d[0] * d[1] * d[2]
+				if totalPlaced != wantTotal {
+					t.Fatalf("placed voxels = %d, want %d (pivot drift/overlap detected)", totalPlaced, wantTotal)
+				}
+			})
+		}
+	}
+}
+
+func TestVoxTransparentGlassCullingAndAlphaColors(t *testing.T) {
+	b := newVoxBuilder(150)
+	// Row along X: [0]=opaque(1), [1]=glassA(2), [2]=glassA(2), [3]=glassB(3), [4]=palAlpha(4).
+	b.addSize(5, 1, 1)
+	b.addXYZI([][4]uint8{
+		{0, 0, 0, 1},
+		{1, 0, 0, 2},
+		{2, 0, 0, 2},
+		{3, 0, 0, 3},
+		{4, 0, 0, 4},
+	})
+	var rgba [256][4]uint8
+	rgba[0] = [4]uint8{200, 200, 200, 255} // index 1 opaque
+	rgba[1] = [4]uint8{100, 200, 255, 255} // index 2 glass via _alpha=0.5 -> alpha 128
+	rgba[2] = [4]uint8{255, 100, 200, 255} // index 3 glass via _trans=0.75 -> alpha 64
+	rgba[3] = [4]uint8{120, 255, 120, 128} // index 4 diffuse with palette alpha=128
+	b.addRGBA(rgba)
+	b.addMATL(1, [][2]string{{"_type", "_diffuse"}})
+	b.addMATL(2, [][2]string{{"_type", "_glass"}, {"_alpha", "0.5"}})
+	b.addMATL(3, [][2]string{{"_type", "_glass"}, {"_trans", "0.75"}})
+	b.addMATL(4, [][2]string{{"_type", "_diffuse"}})
+
+	scene, err := voxel.ParseVox(b.build())
+	if err != nil {
+		t.Fatalf("ParseVox failed: %v", err)
+	}
+	// Verify _trans fallback preserved raw Properties and populated Alpha.
+	m3 := scene.Materials[3]
+	if !m3.HasAlpha || math.Abs(float64(m3.EffectiveTransparency()-0.75)) > 1e-5 || m3.Properties["_trans"] != "0.75" {
+		t.Fatalf("_trans fallback mismatch: %+v", m3)
+	}
+
+	vm, err := scene.GreedyMesh(voxel.MeshOptions{})
+	if err != nil {
+		t.Fatalf("GreedyMesh failed: %v", err)
+	}
+	if err := vm.Mesh.Validate(); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+
+	subByMat := make(map[uint32]voxel.SubMesh)
+	for _, sm := range vm.SubMeshes {
+		subByMat[sm.MaterialID] = sm
+	}
+	// Block 1 (opaque) touches transparent glassA on +X -> all 6 faces visible (36 indices).
+	if got := subByMat[1].IndexCount; got != 36 {
+		t.Errorf("opaque block next to glass IndexCount = %d, want 36 (6 faces)", got)
+	}
+	// Two identical glassA blocks at x=1,2: shared face culled, face against opaque x=0 culled,
+	// 4 merged side strips (+Y,-Y,+Z,-Z) + 1 face toward glassB (+X) = 5 quads (30 indices).
+	if got := subByMat[2].IndexCount; got != 30 {
+		t.Errorf("paired glassA IndexCount = %d, want 30 (5 greedy quads)", got)
+	}
+	// GlassB at x=3 touches different transparent glassA (-X) and palAlpha (+X) -> all 6 faces (36 indices).
+	if got := subByMat[3].IndexCount; got != 36 {
+		t.Errorf("glassB between different transparent neighbors IndexCount = %d, want 36", got)
+	}
+	// Verify alpha channels in Mesh.Colors and Mesh.LinearColors.
+	checkAlpha := func(matID uint32, wantByte uint8) {
+		sm := subByMat[matID]
+		idx := vm.Mesh.Indices[sm.FirstIndex]
+		gotByte := uint8(vm.Mesh.Colors[idx] & 0xff)
+		if gotByte != wantByte {
+			t.Errorf("mat %d sRGB alpha = %d, want %d", matID, gotByte, wantByte)
+		}
+		wantLin := float32(wantByte) / 255.0
+		if math.Abs(float64(vm.Mesh.LinearColors[idx].W-wantLin)) > 1e-4 {
+			t.Errorf("mat %d LinearColors.W = %v, want %v", matID, vm.Mesh.LinearColors[idx].W, wantLin)
+		}
+	}
+	checkAlpha(1, 255)
+	checkAlpha(2, 128)
+	checkAlpha(3, 64)
+	checkAlpha(4, 128)
+}
+
+func TestVoxBlendMediaMaterialsAndOffsetBounds(t *testing.T) {
+	b := newVoxBuilder(200)
+	b.addSize(2, 1, 1)
+	b.addXYZI([][4]uint8{
+		{0, 0, 0, 1},
+		{1, 0, 0, 2},
+	})
+	b.addMATL(1, [][2]string{
+		{"_type", "_blend"},
+		{"_metal", "0.6"},
+		{"_emit", "0.5"},
+		{"_flux", "1.0"},
+		{"_trans", "0.4"},
+		{"_rough", "0.3"},
+	})
+	b.addMATL(2, [][2]string{
+		{"_type", "_media"},
+		{"_weight", "0.7"},
+		{"_att", "0.25"},
+	})
+	b.addTRN(0, nil, 1, -1, [][][2]string{{{"_t", "-3 -4 -5"}}})
+	b.addSHP(1, nil, []struct {
+		ID    int32
+		Attrs [][2]string
+	}{{ID: 0}})
+
+	scene, err := voxel.ParseVox(b.build())
+	if err != nil {
+		t.Fatalf("ParseVox failed: %v", err)
+	}
+	m1 := scene.Materials[1]
+	if m1.Kind != voxel.VoxBlend ||
+		math.Abs(float64(m1.EffectiveMetallic()-0.6)) > 1e-5 ||
+		math.Abs(float64(m1.EffectiveEmission()-1.0)) > 1e-5 ||
+		math.Abs(float64(m1.EffectiveTransparency()-0.4)) > 1e-5 ||
+		!m1.IsTransparent(255) {
+		t.Errorf("unexpected _blend material: %+v", m1)
+	}
+	m2 := scene.Materials[2]
+	if m2.Kind != voxel.VoxMedia ||
+		math.Abs(float64(m2.EffectiveTransparency()-0.7)) > 1e-5 ||
+		!m2.IsTransparent(255) {
+		t.Errorf("unexpected _media material: %+v", m2)
+	}
+
+	// Verify negative _t works cleanly.
+	w, err := scene.World()
+	if err != nil {
+		t.Fatalf("World() with negative _t failed: %v", err)
+	}
+	// Size (2,1,1), pivot (1,0,0), T=(-3,-4,-5):
+	// voxel (0,0,0) -> MV (-4,-4,-5) -> engine (-4,-5,4).
+	if got := w.Block(voxel.BlockCoord{X: -4, Y: -5, Z: 4}); got != 1 {
+		t.Errorf("negative _t block at (-4,-5,4) = %d, want 1", got)
+	}
+
+	// Verify extreme Offset values (including math.MinInt / math.MaxInt) fail safely.
+	for _, off := range []voxel.BlockCoord{
+		{X: math.MaxInt},
+		{Y: math.MinInt},
+		{Z: 1 << 25},
+	} {
+		if _, err := scene.WorldWithOptions(voxel.VoxWorldOptions{Offset: off}); !errors.Is(err, voxel.ErrInvalidVox) {
+			t.Errorf("WorldWithOptions(Offset=%v) = %v, want ErrInvalidVox", off, err)
+		}
 	}
 }
 

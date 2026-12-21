@@ -30,10 +30,13 @@ const (
 	voxMaxSceneNodes     = 65536     // total scene graph nodes / frames / children cap
 	voxMaxSceneDepth     = 64        // maximum scene graph recursion depth
 	voxMaxSceneInstances = 65536     // maximum expanded shape instances (guards DAG bombs)
+	voxMaxSceneVisits    = voxMaxSceneInstances * 4
 	voxMaxWorldVoxels    = 16_000_000
 	voxMaxWorldChunks    = 16384
-	voxMaxCoordAbs       = 1 << 24 // prevents chunk shift overflow from extreme _t translations
-	voxIdentityRotByte   = 4       // row0=0 (+), row1=1 (+), row2=2 (+)
+	voxMaxAllocatedSlots = 32 << 20 // 32M BlockID slots (~64 MiB) caps dense chunk scratch across all ChunkSize values
+	voxMaxVerticalSpan   = 8192     // maximum world Y span in voxels (prevents sky-light column OOM)
+	voxMaxCoordAbs       = 1 << 24  // prevents chunk shift overflow from extreme _t translations
+	voxIdentityRotByte   = 4        // row0=0 (+), row1=1 (+), row2=2 (+)
 	voxVersion150        = 150
 	voxVersion200        = 200
 )
@@ -800,6 +803,9 @@ func (s *VoxScene) WorldWithOptions(opts VoxWorldOptions) (*World, error) {
 	if math.IsNaN(float64(voxelSize)) || math.IsInf(float64(voxelSize), 0) || voxelSize <= 0 {
 		return nil, fmt.Errorf("voxel: voxel size %v must be finite and positive", voxelSize)
 	}
+	if exceedsCoordAbs(int64(opts.Offset.X)) || exceedsCoordAbs(int64(opts.Offset.Y)) || exceedsCoordAbs(int64(opts.Offset.Z)) {
+		return nil, fmt.Errorf("%w: world offset (%d, %d, %d) exceeds bounds", ErrInvalidVox, opts.Offset.X, opts.Offset.Y, opts.Offset.Z)
+	}
 
 	shift := uint(0)
 	for tmp := chunkSize; tmp > 1; tmp >>= 1 {
@@ -807,19 +813,36 @@ func (s *VoxScene) WorldWithOptions(opts VoxWorldOptions) (*World, error) {
 	}
 	mask := chunkSize - 1
 	vol := chunkSize * chunkSize * chunkSize
+	maxChunks := min(voxMaxWorldChunks, max(1, voxMaxAllocatedSlots/vol))
 
 	chunkGrids := make(map[ChunkCoord][]BlockID)
 	var usedColors [256]bool
 	placedVoxels := 0
+	var (
+		hasYBounds bool
+		minY, maxY int64
+	)
 
 	placeVoxel := func(ex, ey, ez int64, ci uint8) error {
 		ex += int64(opts.Offset.X)
 		ey += int64(opts.Offset.Y)
 		ez += int64(opts.Offset.Z)
-		if ex < -voxMaxCoordAbs || ex > voxMaxCoordAbs ||
-			ey < -voxMaxCoordAbs || ey > voxMaxCoordAbs ||
-			ez < -voxMaxCoordAbs || ez > voxMaxCoordAbs {
+		if exceedsCoordAbs(ex) || exceedsCoordAbs(ey) || exceedsCoordAbs(ez) {
 			return fmt.Errorf("%w: transformed voxel coordinate (%d, %d, %d) exceeds bounds", ErrInvalidVox, ex, ey, ez)
+		}
+		if !hasYBounds {
+			hasYBounds = true
+			minY, maxY = ey, ey
+		} else {
+			if ey < minY {
+				minY = ey
+			}
+			if ey > maxY {
+				maxY = ey
+			}
+			if maxY-minY > voxMaxVerticalSpan {
+				return fmt.Errorf("%w: vertical voxel span %d exceeds maximum %d", ErrInvalidVox, maxY-minY, voxMaxVerticalSpan)
+			}
 		}
 		placedVoxels++
 		if placedVoxels > voxMaxWorldVoxels {
@@ -829,8 +852,8 @@ func (s *VoxScene) WorldWithOptions(opts VoxWorldOptions) (*World, error) {
 		cc := ChunkCoord{X: x >> shift, Y: y >> shift, Z: z >> shift}
 		grid := chunkGrids[cc]
 		if grid == nil {
-			if len(chunkGrids) >= voxMaxWorldChunks {
-				return fmt.Errorf("%w: placed chunk count exceeds maximum %d", ErrInvalidVox, voxMaxWorldChunks)
+			if len(chunkGrids) >= maxChunks {
+				return fmt.Errorf("%w: placed chunk count exceeds maximum %d for chunk size %d", ErrInvalidVox, maxChunks, chunkSize)
 			}
 			grid = make([]BlockID, vol)
 			chunkGrids[cc] = grid
@@ -864,10 +887,15 @@ func (s *VoxScene) WorldWithOptions(opts VoxWorldOptions) (*World, error) {
 			}
 		}
 		visiting := make(map[int]bool)
+		visits := 0
 		instances := 0
 
 		var walk func(nodeID int, rot VoxRotation, trans [3]int64, depth int) error
 		walk = func(nodeID int, rot VoxRotation, trans [3]int64, depth int) error {
+			visits++
+			if visits > voxMaxSceneVisits {
+				return fmt.Errorf("%w: scene graph traversal exceeds maximum %d node visits", ErrInvalidVox, voxMaxSceneVisits)
+			}
 			if depth > voxMaxSceneDepth {
 				return fmt.Errorf("%w: scene graph depth exceeds maximum %d", ErrInvalidVox, voxMaxSceneDepth)
 			}
@@ -898,7 +926,7 @@ func (s *VoxScene) WorldWithOptions(opts VoxWorldOptions) (*World, error) {
 					int64(frame.Translation[2]),
 				)
 				nextTrans := [3]int64{trans[0] + lx, trans[1] + ly, trans[2] + lz}
-				if abs64(nextTrans[0]) > voxMaxCoordAbs || abs64(nextTrans[1]) > voxMaxCoordAbs || abs64(nextTrans[2]) > voxMaxCoordAbs {
+				if exceedsCoordAbs(nextTrans[0]) || exceedsCoordAbs(nextTrans[1]) || exceedsCoordAbs(nextTrans[2]) {
 					return fmt.Errorf("%w: composed translation (%d, %d, %d) exceeds bounds", ErrInvalidVox, nextTrans[0], nextTrans[1], nextTrans[2])
 				}
 				nextRot := rot.Mul(frame.Rotation)
@@ -1016,6 +1044,10 @@ func (s *VoxScene) WorldWithOptions(opts VoxWorldOptions) (*World, error) {
 			nonAir: nonAir,
 		}
 		w.chunks[cc] = ch
+		if !w.hasMinChunkY || cc.Y < w.minChunkY {
+			w.hasMinChunkY = true
+			w.minChunkY = cc.Y
+		}
 		w.invalidateLightCache()
 		w.markDirtyChunk(ch)
 	}
@@ -1328,6 +1360,11 @@ func parseVoxMaterial(content []byte) (VoxMaterial, bool, error) {
 	}
 	if mat.Alpha, mat.HasAlpha, err = parseFloat("_alpha"); err != nil {
 		return VoxMaterial{}, false, err
+	}
+	if !mat.HasAlpha {
+		if mat.Alpha, mat.HasAlpha, err = parseFloat("_trans"); err != nil {
+			return VoxMaterial{}, false, err
+		}
 	}
 	if mat.LDR, _, err = parseFloat("_ldr"); err != nil {
 		return VoxMaterial{}, false, err
@@ -1663,44 +1700,60 @@ func validateVoxSceneGraph(s *VoxScene) (int, error) {
 	slices.Sort(allNodes)
 
 	// Detect cycles and excessive depth across the entire graph (0=unvisited,
-	// 1=visiting, 2=visited).
+	// 1=visiting, 2=visited), memoizing each node's maximum subtree height so
+	// reverse-numbered node IDs cannot bypass the depth limit.
 	state := make(map[int]uint8, len(allNodes))
-	var dfs func(id, depth int) error
-	dfs = func(id, depth int) error {
+	maxHeight := make(map[int]int, len(allNodes))
+	var dfs func(id, depth int) (int, error)
+	dfs = func(id, depth int) (int, error) {
 		if depth > voxMaxSceneDepth {
-			return fmt.Errorf("%w: scene graph depth exceeds maximum %d", ErrInvalidVox, voxMaxSceneDepth)
+			return 0, fmt.Errorf("%w: scene graph depth exceeds maximum %d", ErrInvalidVox, voxMaxSceneDepth)
 		}
 		switch state[id] {
 		case 1:
-			return fmt.Errorf("%w: scene graph cycle detected at node %d", ErrInvalidVox, id)
+			return 0, fmt.Errorf("%w: scene graph cycle detected at node %d", ErrInvalidVox, id)
 		case 2:
-			return nil
+			if depth+maxHeight[id] > voxMaxSceneDepth {
+				return 0, fmt.Errorf("%w: scene graph depth %d exceeds maximum %d", ErrInvalidVox, depth+maxHeight[id], voxMaxSceneDepth)
+			}
+			return maxHeight[id], nil
 		}
 		state[id] = 1
+		best := 0
 		if trn, ok := s.Transforms[id]; ok {
-			if err := dfs(trn.ChildID, depth+1); err != nil {
-				return err
+			h, err := dfs(trn.ChildID, depth+1)
+			if err != nil {
+				return 0, err
 			}
+			best = h + 1
 		} else if grp, ok := s.Groups[id]; ok {
 			for _, cid := range grp.Children {
-				if err := dfs(cid, depth+1); err != nil {
-					return err
+				h, err := dfs(cid, depth+1)
+				if err != nil {
+					return 0, err
+				}
+				if h+1 > best {
+					best = h + 1
 				}
 			}
 		}
+		if best > voxMaxSceneDepth {
+			return 0, fmt.Errorf("%w: scene graph depth %d exceeds maximum %d", ErrInvalidVox, best, voxMaxSceneDepth)
+		}
+		maxHeight[id] = best
 		state[id] = 2
-		return nil
+		return best, nil
 	}
 
 	for _, id := range allNodes {
 		if state[id] == 0 {
-			if err := dfs(id, 0); err != nil {
+			if _, err := dfs(id, 0); err != nil {
 				return -1, err
 			}
 		}
 	}
 
-	if hasNode(0) {
+	if hasNode(0) && !referenced[0] {
 		return 0, nil
 	}
 	for _, id := range allNodes {
@@ -1774,11 +1827,8 @@ func clamp01(v float32) float32 {
 	return v
 }
 
-func abs64(v int64) int64 {
-	if v < 0 {
-		return -v
-	}
-	return v
+func exceedsCoordAbs(v int64) bool {
+	return v < -voxMaxCoordAbs || v > voxMaxCoordAbs
 }
 
 var srgbToLinearLUT = func() [256]float32 {
