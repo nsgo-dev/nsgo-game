@@ -186,6 +186,9 @@ func bindHostModuleFuncs(mod ModModule) (*boundHostModule, error) {
 		if ft == nil || ft.Kind() != reflect.Func {
 			return nil, fmt.Errorf("modding: host module %q export %q is not a function", mod.Name, fnName)
 		}
+		if reflect.ValueOf(fn).IsNil() {
+			return nil, fmt.Errorf("modding: host module %q export %q is a nil function", mod.Name, fnName)
+		}
 		async := ft.NumIn() > 0 && ft.In(0) == contextType
 		scopeIdx := 0
 		if async {
