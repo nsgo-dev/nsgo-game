@@ -163,3 +163,110 @@ func ExampleNavCrowd() {
 	// Output:
 	// arrived arrived
 }
+
+// BuildStateTree compiles a YAML state tree document against BTBindings and steps its states, tasks, and transitions deterministically.
+func ExampleBuildStateTree() {
+	const src = `version: 1
+name: guard
+parameters:
+  alert_hp: 50
+blackboard:
+  - key: hp
+    type: int
+    default: 100
+  - key: enemy_seen
+    type: bool
+    default: false
+states:
+  - id: patrol
+    tasks:
+      - action: walk
+    transitions:
+      - trigger: condition
+        conditions:
+          - key: enemy_seen
+            op: eq
+            value: true
+        to: combat
+  - id: combat
+    transitions:
+      - trigger: condition
+        conditions:
+          - key: hp
+            op: lte
+            value: ${alert_hp}
+        to: retreat
+        priority: 10
+      - trigger: event
+        event: enemy_lost
+        to: patrol
+    children:
+      - id: attack
+        tasks:
+          - action: strike
+        transitions:
+          - trigger: completed
+            to: next
+      - id: recover
+        tasks:
+          - action: hold
+        transitions:
+          - trigger: completed
+            to: combat/attack
+            restart: true
+  - id: retreat
+    tasks:
+      - action: flee
+    transitions:
+      - trigger: succeeded
+        to: succeed
+`
+	doc, err := ai.ParseStateTree([]byte(src))
+	if err != nil {
+		panic(err)
+	}
+	bb := ai.NewBlackboard()
+	st, err := ai.BuildStateTree(doc, ai.BTBindings{
+		Blackboard: bb,
+		Actions: map[string]func(ai.BTNodeContext) (ai.Node, error){
+			"walk": func(ai.BTNodeContext) (ai.Node, error) {
+				return ai.Action(func(time.Duration) ai.Status { return ai.StatusRunning }), nil
+			},
+			"strike": func(ai.BTNodeContext) (ai.Node, error) {
+				return ai.Action(func(time.Duration) ai.Status { return ai.StatusSuccess }), nil
+			},
+			"hold": func(ai.BTNodeContext) (ai.Node, error) {
+				return ai.Action(func(time.Duration) ai.Status { return ai.StatusRunning }), nil
+			},
+			"flee": func(ai.BTNodeContext) (ai.Node, error) {
+				return ai.Action(func(time.Duration) ai.Status { return ai.StatusSuccess }), nil
+			},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	st.Tick(time.Second / 60)
+	fmt.Println(st.ActiveStates())
+
+	bb.SetBool("enemy_seen", true)
+	st.Tick(time.Second / 60)
+	fmt.Println(st.ActiveStates())
+
+	st.Tick(time.Second / 60)
+	fmt.Println(st.ActiveStates())
+
+	bb.SetInt("hp", 40)
+	st.SendEvent("enemy_lost")
+	st.Tick(time.Second / 60)
+	fmt.Println(st.ActiveStates())
+
+	fmt.Println(st.Tick(time.Second/60), st.Status())
+	// Output:
+	// [patrol]
+	// [combat attack]
+	// [combat recover]
+	// [retreat]
+	// Success Success
+}

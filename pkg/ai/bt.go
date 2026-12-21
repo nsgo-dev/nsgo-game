@@ -218,6 +218,14 @@ func visitBTChildren(n Node, fn func(Node)) {
 		if v.root != nil {
 			fn(v.root)
 		}
+	case *StateTree:
+		for i := range v.states {
+			for j := range v.states[i].tasks {
+				if ch := v.states[i].tasks[j].node; ch != nil {
+					fn(ch)
+				}
+			}
+		}
 	case btUtilityNode:
 		for _, ch := range v.btUtilityChildren() {
 			if ch != nil {
