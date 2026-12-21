@@ -173,3 +173,51 @@ layers:
 		t.Fatal("changing the subdivision levels of a static mesh did not change the hash")
 	}
 }
+
+func TestLightmapSceneHashCoversSpotProjector(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: box
+        lightmap:
+          static: true
+      - id: spot
+        y: 3
+        rotX: -1.5707963
+        light:
+          kind: spot
+          color: "#ffffff"
+          intensity: 12
+          outerCone: 45
+          bake: static
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	plain := sceneformat.LightmapSceneHash(doc)
+
+	empty := doc.Clone()
+	empty.Layers[0].Objects[1].Light.Projector = ""
+	if got := sceneformat.LightmapSceneHash(empty); got != plain {
+		t.Fatalf("explicit empty projector changed hash: %q vs %q", got, plain)
+	}
+
+	withWindow := doc.Clone()
+	withWindow.Layers[0].Objects[1].Light.Projector = "textures/window.png"
+	h1 := sceneformat.LightmapSceneHash(withWindow)
+	if h1 == plain {
+		t.Fatal("setting spot projector did not change LightmapSceneHash")
+	}
+	if got := sceneformat.LightmapSceneHash(withWindow.Clone()); got != h1 {
+		t.Fatalf("hash with spot projector not deterministic: %q vs %q", got, h1)
+	}
+
+	withGobo := withWindow.Clone()
+	withGobo.Layers[0].Objects[1].Light.Projector = "textures/gobo.png"
+	h2 := sceneformat.LightmapSceneHash(withGobo)
+	if h2 == h1 || h2 == plain {
+		t.Fatalf("changing spot projector did not change LightmapSceneHash: plain=%q h1=%q h2=%q", plain, h1, h2)
+	}
+}
