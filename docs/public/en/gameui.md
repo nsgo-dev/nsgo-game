@@ -119,22 +119,26 @@ glassRoot.Draw(d, bounds)
 
 ### Embedded 3D viewports (`SubViewport3D`, `SubViewport3DOverlay`)
 
-`gameui.SubViewport3D` (and the `viewport3d` node in `*.screen.yaml`) embeds a live, bounded 3D view inside normal `Panel`, `HBox`, `VBox`, `Grid`, `Scroll`, and `Tabs` layouts with focus, clipping, `Transform`, `TransparentBackground` alpha compositing, MSAA, and DPR-aware resizing. Attach a `SubViewport3DRenderer` (such as `scenemodel.NewSubViewport3DRenderer` or `scenemodel.ScreenViewports3D`) behind one widget API supporting two rendering modes:
+`gameui.SubViewport3D` (and the `viewport3d` node in `*.screen.yaml`) embeds a live, bounded 3D view inside normal `Panel`, `HBox`, `VBox`, `Grid`, `Scroll`, and `Tabs` layouts with focus, clipping, `Transform`, `TransparentBackground` alpha compositing, MSAA (`1` or `4`; `2` promotes to `4`), and DPR-aware resizing. Attach a `SubViewport3DRenderer` (such as `scenemodel.NewSubViewport3DRenderer` or `scenemodel.ScreenViewports3D`) behind one widget API supporting two rendering modes:
 
-- **Hardware GPU mode** (`SubViewport3DGPU`, or `SubViewport3DAuto` when `Root.SubViewport3DOverlay` / `Layers.SubViewport3DOverlay` is mounted): syncs bounded `PointerEventsNone` `gpu.View` surfaces aligned to `Viewport`-mapped window bounds with zero steady-state allocations, suspending automatically when `Hidden`, clipped away, or zero-sized.
-- **Offscreen / software fallback** (`SubViewport3DSoftware`, or `SubViewport3DAuto` without GPU): renders into a cached `core.ImageSource` on demand (`SubViewport3DUpdateOnDemand`) or at a fixed `RefreshRate` Hz (`SubViewport3DUpdateAlways`), ideal for headless tests, single-canvas UIs, and non-GPU targets.
+- **Hardware GPU mode** (`SubViewport3DGPU`, or `SubViewport3DAuto` when `Root.SubViewport3DOverlay` / `Layers.SubViewport3DOverlay` is mounted): syncs bounded `PointerEventsNone` `gpu.View` surfaces aligned to `Viewport`-mapped window bounds with zero steady-state allocations, suspending automatically when `Hidden`, clipped away, or zero-sized. Mount `SubViewport3DOverlay.Node(cx)` in your view tree beside the UI `core.Canvas`—mount it above the canvas when the canvas draws opaque backgrounds behind the viewport, or below a canvas with transparent cutouts when borders, tooltips, or modal layers need to paint on top of the 3D surface.
+- **Offscreen / software fallback** (`SubViewport3DSoftware`, or `SubViewport3DAuto` without GPU): renders into a cached `core.ImageSource` on demand (`SubViewport3DUpdateOnDemand`) or at a fixed `RefreshRate` Hz (`SubViewport3DUpdateAlways`), compositing directly inside the UI canvas in normal widget Z-order for headless tests, single-canvas UIs, and non-GPU targets. Advance `RefreshRate > 0` timers and `AutoRotateSpeed` by calling `Root.Update(dt)`, `Layers.Update(dt)`, or `vp.Update(dt)` from the fixed loop.
 
 Set `Interaction` to `SubViewport3DInteractionTurntable` or `SubViewport3DInteractionOrbit` for built-in pointer drag, wheel zoom, and gamepad orbit/zoom controls (`PointerHandler` / `NavHandler`) that consume handled events without leaking to outer `Scroll` or `Tabs` widgets, or call `UseMinimapPreset` (`NewMinimapCamera`) for orthographic top-down 3D minimaps.
 
 ```go
+vp3dRenderer, _ := scenemodel.NewSubViewport3DRenderer(builtScene, scenemodel.SubViewport3DOptions{})
 vp3dOverlay := gameui.NewSubViewport3DOverlay(cx)
-preview := gameui.NewSubViewport3D(nil)
+preview := gameui.NewSubViewport3D(vp3dRenderer)
 preview.Width, preview.Height = 240, 240
 preview.TransparentBackground = true
 preview.MSAA = 4
 preview.Interaction = gameui.SubViewport3DInteractionTurntable
 previewRoot := gameui.NewRoot(preview)
 previewRoot.SubViewport3DOverlay = vp3dOverlay
+// Mount vp3dOverlay.Node(cx) beside your UI Canvas and call previewRoot.Update(dt) in your loop.
+_ = vp3dOverlay.Node(cx)
+previewRoot.Update(dt)
 previewRoot.Draw(d, bounds)
 ```
 

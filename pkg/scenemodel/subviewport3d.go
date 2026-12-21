@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"io/fs"
+	"slices"
 	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget"
@@ -62,6 +63,7 @@ type subViewport3DSWKey struct {
 	width, height int
 	msaa          int
 	transparent   bool
+	clearColor    core.Color
 	shading       Shading
 	hdr           bool
 	hasLights     bool
@@ -101,9 +103,22 @@ type SubViewport3DRenderer struct {
 }
 
 var (
-	_ gamewidget.SubViewport3DRenderer    = (*SubViewport3DRenderer)(nil)
-	_ gamewidget.SubViewport3DGPURenderer = (*SubViewport3DRenderer)(nil)
+	_ gamewidget.SubViewport3DRenderer      = (*SubViewport3DRenderer)(nil)
+	_ gamewidget.SubViewport3DGPURenderer   = (*SubViewport3DRenderer)(nil)
+	_ gamewidget.SubViewport3DSampleLimiter = (*SubViewport3DRenderer)(nil)
 )
+
+func cloneLightRig(src *render3d.LightRig) *render3d.LightRig {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Directional = slices.Clone(src.Directional)
+	cp.Point = slices.Clone(src.Point)
+	cp.Spot = slices.Clone(src.Spot)
+	cp.SpotShadowTiles = slices.Clone(src.SpotShadowTiles)
+	return &cp
+}
 
 // NewSubViewport3DRenderer returns a reusable SubViewport3DRenderer for built and opts.
 // Call Close (or SubViewport3D.Close) when finished to release software and GPU resources.
@@ -111,12 +126,7 @@ func NewSubViewport3DRenderer(built *Built, opts SubViewport3DOptions) (*SubView
 	if built == nil {
 		return nil, errors.New("scenemodel: nil built scene")
 	}
-	var lightsCopy *render3d.LightRig
-	if opts.Lights != nil {
-		cp := *opts.Lights
-		lightsCopy = &cp
-	}
-	opts.Lights = lightsCopy
+	opts.Lights = cloneLightRig(opts.Lights)
 	return &SubViewport3DRenderer{
 		built:    built,
 		builtGen: 1,
@@ -146,7 +156,7 @@ func NewSceneSubViewport3DRenderer(scene *scene3d.Scene, drawables []*Drawable, 
 		Nodes3D: sceneformat.Nodes3D{
 			Objects: objects,
 		},
-		Drawables: drawables,
+		Drawables: slices.Clone(drawables),
 	}
 	return NewSubViewport3DRenderer(built, opts)
 }
@@ -171,6 +181,9 @@ func (r *SubViewport3DRenderer) SetBuilt(built *Built) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed {
+		return errors.New("scenemodel: SubViewport3DRenderer is closed")
+	}
 	r.built = built
 	r.builtGen++
 	if r.sw != nil {
@@ -188,12 +201,7 @@ func (r *SubViewport3DRenderer) SetLights(lights *render3d.LightRig) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if lights == nil {
-		r.opts.Lights = nil
-	} else {
-		cp := *lights
-		r.opts.Lights = &cp
-	}
+	r.opts.Lights = cloneLightRig(lights)
 	r.lightsGen++
 	if r.sw != nil {
 		r.sw.Close()
@@ -222,14 +230,39 @@ func (r *SubViewport3DRenderer) effectiveLightsLocked() (lights *render3d.LightR
 	return &def, false
 }
 
+// ClampSampleCount returns the effective swapchain and pipeline sample count (1 or 4)
+// supported by this renderer for the requested MSAA level. Scenes using SSR, fog volumes,
+// smoke domains, or depth of field require a single-sampled target and clamp to 1.
+func (r *SubViewport3DRenderer) ClampSampleCount(requested int) int {
+	if r == nil {
+		return 1
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.clampSampleCountLocked(requested)
+}
+
+func (r *SubViewport3DRenderer) clampSampleCountLocked(requested int) int {
+	if requested < 2 {
+		return 1
+	}
+	if r.built != nil && (r.built.Environment.HasSSR || len(r.built.FogVolumes) > 0 || len(r.built.SmokeDomains) > 0 || anyCameraHasDOF(r.built)) {
+		return 1
+	}
+	return 4
+}
+
 // RenderRGBA renders one software RGBA frame using a reusable ImageRenderer, recreating it only
-// when target dimensions, MSAA, transparency, lighting, or the built scene change.
+// when target dimensions, MSAA, transparency, clear color, lighting, or the built scene change.
 func (r *SubViewport3DRenderer) RenderRGBA(cfg gamewidget.SubViewport3DRenderConfig) (*image.RGBA, error) {
 	if r == nil {
 		return nil, errors.New("scenemodel: nil SubViewport3DRenderer")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed {
+		return nil, errors.New("scenemodel: SubViewport3DRenderer is closed")
+	}
 	if r.built == nil {
 		return nil, errors.New("scenemodel: nil built scene")
 	}
@@ -237,20 +270,18 @@ func (r *SubViewport3DRenderer) RenderRGBA(cfg gamewidget.SubViewport3DRenderCon
 	if w <= 0 || h <= 0 {
 		return nil, fmt.Errorf("scenemodel: invalid subviewport3d size %dx%d", w, h)
 	}
-	msaa := cfg.MSAA
-	if msaa <= 0 {
-		msaa = 1
-	}
-	// Software SSR, fog volumes, and smoke domains require a single-sampled target; fall back cleanly.
-	if msaa > 1 && (r.built.Environment.HasSSR || len(r.built.FogVolumes) > 0 || len(r.built.SmokeDomains) > 0) {
-		msaa = 1
-	}
+	msaa := r.clampSampleCountLocked(cfg.MSAA)
 	lights, _ := r.effectiveLightsLocked()
+	clearColor := cfg.ClearColor
+	if cfg.TransparentBackground {
+		clearColor = 0
+	}
 	key := subViewport3DSWKey{
 		width:       w,
 		height:      h,
 		msaa:        msaa,
 		transparent: cfg.TransparentBackground,
+		clearColor:  clearColor,
 		shading:     r.opts.Shading,
 		hdr:         r.opts.HDR,
 		hasLights:   lights != nil,
@@ -272,6 +303,7 @@ func (r *SubViewport3DRenderer) RenderRGBA(cfg gamewidget.SubViewport3DRenderCon
 			TransparentBackground: cfg.TransparentBackground,
 			Antialiasing:          r.opts.Antialiasing,
 			Lights:                lights,
+			ClearColor:            clearColor,
 		})
 		if err != nil {
 			return nil, err
@@ -303,6 +335,9 @@ func (r *SubViewport3DRenderer) RenderGPU(dev *gpu.Device, frame *gpu.Frame, cfg
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed {
+		return errors.New("scenemodel: SubViewport3DRenderer is closed")
+	}
 	if r.built == nil {
 		return errors.New("scenemodel: nil built scene")
 	}
@@ -318,11 +353,8 @@ func (r *SubViewport3DRenderer) RenderGPU(dev *gpu.Device, frame *gpu.Frame, cfg
 		colorFmt = gpu.FormatRGBA8Unorm
 	}
 	depthFmt := gpu.FormatDepth32Float
-	msaa := cfg.MSAA
-	if msaa <= 0 {
-		msaa = 1
-	}
-	if msaa > 1 && (r.built.Environment.HasSSR || len(r.built.FogVolumes) > 0 || len(r.built.SmokeDomains) > 0) {
+	msaa := r.clampSampleCountLocked(cfg.MSAA)
+	if msaa > 1 && !dev.Features().MSAA4x {
 		msaa = 1
 	}
 	key := subViewport3DGPUKey{

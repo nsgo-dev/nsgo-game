@@ -82,6 +82,7 @@ func (s *stubViewport3DRenderer) config() gamewidget.SubViewport3DRenderConfig {
 
 type stubGPUViewport3DRenderer struct {
 	stubViewport3DRenderer
+	sampleLimit int
 }
 
 func (s *stubGPUViewport3DRenderer) RenderGPU(_ *gpu.Device, _ *gpu.Frame, cfg gamewidget.SubViewport3DRenderConfig) error {
@@ -96,6 +97,34 @@ func (s *stubGPUViewport3DRenderer) CloseGPU() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gpuClosed = true
+}
+
+func (s *stubGPUViewport3DRenderer) ClampSampleCount(requested int) int {
+	if s.sampleLimit > 0 {
+		if requested > s.sampleLimit {
+			return s.sampleLimit
+		}
+		if requested < 1 {
+			return 1
+		}
+		return requested
+	}
+	if requested >= 2 {
+		return 4
+	}
+	return 1
+}
+
+func (s *stubGPUViewport3DRenderer) gpuCallCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gpuCalls
+}
+
+func (s *stubGPUViewport3DRenderer) isClosed() (bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed, s.gpuClosed
 }
 
 func TestSubViewport3DLayoutDPRResizeAndContainers(t *testing.T) {
@@ -829,6 +858,51 @@ nodes:
 			yaml: "version: 1\ndesignWidth: 640\ndesignHeight: 360\nnodes:\n  - id: v\n    type: viewport3d\n    scene: ../escape.scene.yaml\n",
 			want: "scene",
 		},
+		{
+			name: "unknown_field_in_camera",
+			yaml: "version: 1\ndesignWidth: 640\ndesignHeight: 360\nnodes:\n  - id: v\n    type: viewport3d\n    camera:\n      bogusCamField: 1\n",
+			want: "bogusCamField",
+		},
+		{
+			name: "unknown_field_in_override_camera",
+			yaml: "version: 2\ndesignWidth: 640\ndesignHeight: 360\nnodes:\n  - id: card\n    screen: screens/part.screen.yaml\n    overrides:\n      preview:\n        camera:\n          bogusOverrideCam: 2\n",
+			want: "bogusOverrideCam",
+		},
+		{
+			name: "camera_target_too_short",
+			yaml: "version: 1\ndesignWidth: 640\ndesignHeight: 360\nnodes:\n  - id: v\n    type: viewport3d\n    camera:\n      target: [1, 2]\n",
+			want: "want 3 elements",
+		},
+		{
+			name: "camera_target_too_long",
+			yaml: "version: 1\ndesignWidth: 640\ndesignHeight: 360\nnodes:\n  - id: v\n    type: viewport3d\n    camera:\n      target: [1, 2, 3, 4]\n",
+			want: "want 3 elements",
+		},
+		{
+			name: "camera_distance_subnormal_underflow",
+			yaml: "version: 1\ndesignWidth: 640\ndesignHeight: 360\nnodes:\n  - id: v\n    type: viewport3d\n    camera:\n      distance: 1e-46\n",
+			want: "distance",
+		},
+		{
+			name: "camera_distance_float64_underflow",
+			yaml: "version: 1\ndesignWidth: 640\ndesignHeight: 360\nnodes:\n  - id: v\n    type: viewport3d\n    camera:\n      distance: 1e-400\n",
+			want: "distance",
+		},
+		{
+			name: "override_empty_renderMode",
+			yaml: "version: 2\ndesignWidth: 640\ndesignHeight: 360\nnodes:\n  - id: card\n    screen: screens/part.screen.yaml\n    overrides:\n      preview:\n        renderMode: \"\"\n",
+			want: "renderMode",
+		},
+		{
+			name: "override_empty_updateMode",
+			yaml: "version: 2\ndesignWidth: 640\ndesignHeight: 360\nnodes:\n  - id: card\n    screen: screens/part.screen.yaml\n    overrides:\n      preview:\n        updateMode: \"\"\n",
+			want: "updateMode",
+		},
+		{
+			name: "override_empty_interaction",
+			yaml: "version: 2\ndesignWidth: 640\ndesignHeight: 360\nnodes:\n  - id: card\n    screen: screens/part.screen.yaml\n    overrides:\n      preview:\n        interaction: \"\"\n",
+			want: "interaction",
+		},
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -838,5 +912,454 @@ nodes:
 				t.Fatalf("error for %s = %q, want substring %q", tc.name, err.Error(), tc.want)
 			}
 		})
+	}
+
+	// Authored distance > default MaxDistance (50) and orthoHeight > default MaxOrthoHeight (500)
+	// must NOT be silently clamped when bounds are omitted.
+	wideDistDoc, err := gamewidget.ParseScreen([]byte(`version: 1
+designWidth: 640
+designHeight: 360
+nodes:
+  - id: far_view
+    type: viewport3d
+    width: 100
+    height: 100
+    camera:
+      distance: 120
+      orthoHeight: 800
+`))
+	if err != nil {
+		t.Fatalf("ParseScreen wide distance/orthoHeight failed: %v", err)
+	}
+	builtWide, err := gamewidget.BuildScreen(wideDistDoc, gamewidget.ScreenBuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildScreen wide distance/orthoHeight failed: %v", err)
+	}
+	wideVP := builtWide.Widget("far_view").(*gamewidget.SubViewport3D)
+	if wideVP.Orbit.Distance != 120 {
+		t.Fatalf("authored Distance = %v, want 120 (must not clamp to default MaxDistance)", wideVP.Orbit.Distance)
+	}
+	if wideVP.Orbit.OrthoHeight != 800 {
+		t.Fatalf("authored OrthoHeight = %v, want 800 (must not clamp to default MaxOrthoHeight)", wideVP.Orbit.OrthoHeight)
+	}
+	if cam := wideVP.EffectiveCamera(1); cam.Pos.Len() < 110 {
+		t.Fatalf("EffectiveCamera distance = %v, want ~120", cam.Pos.Len())
+	}
+}
+
+func TestSubViewport3DMSAANormalizationRemountCloseAndSampleLimiter(t *testing.T) {
+	// 1. MSAA=2 normalizes to 4 in software mode; SubViewport3D.Close releases renderer & GPU resources.
+	swStub := &stubGPUViewport3DRenderer{}
+	vp := gamewidget.NewSubViewport3D(swStub)
+	vp.Mode = gamewidget.SubViewport3DSoftware
+	vp.MSAA = 2
+	vp.Width = 64
+	vp.Height = 64
+	root := gamewidget.NewRoot(vp)
+	root.Draw(core.NewDrawing(nil), core.Bounds{Size: core.Size{Width: 64, Height: 64}})
+	if got := swStub.config().MSAA; got != 4 {
+		t.Fatalf("MSAA=2 software config MSAA = %d, want 4", got)
+	}
+
+	// 2. SubViewport3DSampleLimiter clamps MSAA=4 down to 1 (e.g. SSR/fog/DOF scenes).
+	limitedStub := &stubGPUViewport3DRenderer{sampleLimit: 1}
+	vp.SetRenderer(limitedStub)
+	vp.MSAA = 4
+	root.Draw(core.NewDrawing(nil), core.Bounds{Size: core.Size{Width: 64, Height: 64}})
+	if got := limitedStub.config().MSAA; got != 1 {
+		t.Fatalf("sample-limited MSAA = %d, want 1", got)
+	}
+
+	// 3. SubViewport3D.Close closes both software and GPU paths on its active renderer.
+	vp.Close()
+	closed, gpuClosed := limitedStub.isClosed()
+	if !closed || !gpuClosed {
+		t.Fatalf("after Close(): closed=%v gpuClosed=%v, want true, true", closed, gpuClosed)
+	}
+
+	// 4. Runtime MSAA change remounts gpu.View with updated sample count, and SetRenderer closes old GPU renderer.
+	firstGR := &stubGPUViewport3DRenderer{}
+	secondGR := &stubGPUViewport3DRenderer{}
+	gpuVP := gamewidget.NewSubViewport3D(firstGR)
+	gpuVP.Mode = gamewidget.SubViewport3DAuto
+	gpuVP.Width = 80
+	gpuVP.Height = 60
+	gpuVP.MSAA = 1
+	gpuRoot := gamewidget.NewRoot(gpuVP)
+	winBounds := core.Bounds{Size: core.Size{Width: 160, Height: 120}}
+
+	var ov *gamewidget.SubViewport3DOverlay
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ov = gamewidget.NewSubViewport3DOverlay(cx)
+		ov.TestID = "msaa-remount-overlay"
+		gpuRoot.SubViewport3DOverlay = ov
+		gpuRoot.Draw(core.NewDrawing(nil), winBounds)
+		return ov.Node(cx)
+	}, nsgotest.Size(160, 120))
+
+	if regs := ov.Regions(); len(regs) != 1 || regs[0].MSAA != 1 {
+		t.Fatalf("initial GPU overlay regions = %+v, want 1 region with MSAA=1", regs)
+	}
+	// Trigger MSAA change from 1 -> 2 (promoted to 4): overlay remounts and closes previous GPU resources.
+	gpuVP.MSAA = 2
+	gpuRoot.Draw(core.NewDrawing(nil), winBounds)
+	if regs := ov.Regions(); len(regs) != 1 || regs[0].MSAA != 4 {
+		t.Fatalf("after MSAA=2 GPU overlay regions = %+v, want 1 region with MSAA=4", regs)
+	}
+	// Swap renderer while mounted; next draw / unmount closes firstGR's GPU state without data races.
+	gpuVP.SetRenderer(secondGR)
+	gpuRoot.Draw(core.NewDrawing(nil), winBounds)
+	app.Find("id:msaa-remount-overlay")
+	_, firstGPUClosed := firstGR.isClosed()
+	if !firstGPUClosed {
+		t.Fatal("expected first GPU renderer to have CloseGPU called on remount/swap")
+	}
+}
+
+func TestSubViewport3DDragCancellationNeverSticks(t *testing.T) {
+	newScene := func() (*gamewidget.Root, *gamewidget.SubViewport3D, core.Point) {
+		vp := gamewidget.NewSubViewport3D(&stubViewport3DRenderer{})
+		vp.Width = 120
+		vp.Height = 120
+		vp.Interaction = gamewidget.SubViewport3DInteractionOrbit
+		vp.Orbit.DragSensitivity = 0.05
+		root := gamewidget.NewRoot(vp)
+		root.Layout(core.Bounds{Size: core.Size{Width: 200, Height: 200}})
+		b := vp.Bounds()
+		center := core.Point{X: b.Origin.X + b.Size.Width/2, Y: b.Origin.Y + b.Size.Height/2}
+		return root, vp, center
+	}
+
+	t.Run("hide_mid_drag", func(t *testing.T) {
+		root, vp, c := newScene()
+		root.OnPointerDown(c)
+		vp.Hidden = true
+		root.OnPointerMove(core.Point{X: c.X + 20, Y: c.Y})
+		vp.Hidden = false
+		yaw := vp.Orbit.Yaw
+		root.OnPointerMove(core.Point{X: c.X + 40, Y: c.Y})
+		if vp.Orbit.Yaw != yaw {
+			t.Fatalf("drag stuck after hide/unhide: yaw changed %v -> %v", yaw, vp.Orbit.Yaw)
+		}
+	})
+
+	t.Run("disable_mid_drag", func(t *testing.T) {
+		root, vp, c := newScene()
+		root.OnPointerDown(c)
+		vp.Disabled = true
+		root.OnPointerUp(core.Point{X: c.X + 10, Y: c.Y})
+		vp.Disabled = false
+		yaw := vp.Orbit.Yaw
+		root.OnPointerMove(core.Point{X: c.X + 40, Y: c.Y})
+		if vp.Orbit.Yaw != yaw {
+			t.Fatalf("drag stuck after disable+up+reenable: yaw changed %v -> %v", yaw, vp.Orbit.Yaw)
+		}
+	})
+
+	t.Run("clear_interaction_mid_drag", func(t *testing.T) {
+		root, vp, c := newScene()
+		root.OnPointerDown(c)
+		vp.Interaction = gamewidget.SubViewport3DInteractionNone
+		root.OnPointerUp(core.Point{X: c.X + 10, Y: c.Y})
+		vp.Interaction = gamewidget.SubViewport3DInteractionOrbit
+		yaw := vp.Orbit.Yaw
+		root.OnPointerMove(core.Point{X: c.X + 40, Y: c.Y})
+		if vp.Orbit.Yaw != yaw {
+			t.Fatalf("drag stuck after clearing Interaction: yaw changed %v -> %v", yaw, vp.Orbit.Yaw)
+		}
+	})
+
+	t.Run("pointer_up_outside_bounds", func(t *testing.T) {
+		root, vp, c := newScene()
+		root.OnPointerDown(c)
+		root.OnPointerMove(core.Point{X: 190, Y: 190})
+		root.OnPointerUp(core.Point{X: 190, Y: 190})
+		yaw := vp.Orbit.Yaw
+		root.OnPointerMove(core.Point{X: c.X + 30, Y: c.Y})
+		if vp.Orbit.Yaw != yaw {
+			t.Fatalf("drag stuck after pointer-up outside bounds: yaw changed %v -> %v", yaw, vp.Orbit.Yaw)
+		}
+	})
+
+	t.Run("drag_and_drop_finishes_mid_drag", func(t *testing.T) {
+		vp := gamewidget.NewSubViewport3D(&stubViewport3DRenderer{})
+		vp.Width = 100
+		vp.Height = 100
+		vp.Interaction = gamewidget.SubViewport3DInteractionOrbit
+		vp.Orbit.DragSensitivity = 0.05
+		vp.Drag = &gamewidget.DragSource{Data: "item", Slop: 4}
+		drop := &gamewidget.Panel{
+			Width:  100,
+			Height: 100,
+			Drop: &gamewidget.DropTarget{
+				Accept: func(any) bool { return true },
+				OnDrop: func(any) {},
+			},
+		}
+		root := gamewidget.NewRoot(&gamewidget.HBox{Children: []gamewidget.Widget{vp, drop}})
+		root.Layout(core.Bounds{Size: core.Size{Width: 220, Height: 120}})
+		vpC := core.Point{X: 50, Y: 50}
+		dropC := core.Point{X: 150, Y: 50}
+		root.OnPointerDown(vpC)
+		root.OnPointerMove(dropC)
+		root.OnPointerUp(dropC)
+		yaw := vp.Orbit.Yaw
+		root.OnPointerMove(core.Point{X: 75, Y: 50})
+		if vp.Orbit.Yaw != yaw {
+			t.Fatalf("drag stuck after drag-and-drop up: yaw changed %v -> %v", yaw, vp.Orbit.Yaw)
+		}
+	})
+}
+
+func TestSubViewport3DLayersUpdateAndPointerDragRouting(t *testing.T) {
+	stub := &stubViewport3DRenderer{}
+	vp := gamewidget.NewSubViewport3D(stub)
+	vp.Width = 140
+	vp.Height = 140
+	vp.UpdateMode = gamewidget.SubViewport3DUpdateAlways
+	vp.RefreshRate = 10 // 100ms period
+	vp.Interaction = gamewidget.SubViewport3DInteractionOrbit
+	vp.Orbit.AutoRotateSpeed = 1.0
+	vp.Orbit.DragSensitivity = 0.05
+
+	baseRoot := gamewidget.NewRoot(vp)
+	layers := gamewidget.NewLayers(baseRoot)
+
+	// Push a non-modal HUD overlay layer above the base layer.
+	toast := &gamewidget.Label{Text: "HUD", Width: 60, Height: 20}
+	layers.Push(gamewidget.NewRoot(toast), gamewidget.LayerOptions{Modal: false})
+
+	bounds := core.Bounds{Size: core.Size{Width: 200, Height: 200}}
+	layers.Draw(core.NewDrawing(nil), bounds)
+	if stub.callCount() != 1 {
+		t.Fatalf("initial Layers.Draw calls = %d, want 1", stub.callCount())
+	}
+
+	// Layers.Update(dt) must advance AutoRotateSpeed and RefreshRate!
+	yawBefore := vp.Orbit.Yaw
+	layers.Update(120 * time.Millisecond)
+	if vp.Orbit.Yaw <= yawBefore {
+		t.Fatalf("Layers.Update did not advance AutoRotateSpeed: yaw %v -> %v", yawBefore, vp.Orbit.Yaw)
+	}
+	layers.Draw(core.NewDrawing(nil), bounds)
+	if stub.callCount() != 2 {
+		t.Fatalf("Layers.Update did not trigger RefreshRate redraw: calls=%d, want 2", stub.callCount())
+	}
+
+	// Pointer drag started on vp in base layer must continue routing via Layers even over top non-modal layer.
+	start := core.Point{X: 70, Y: 70}
+	if !layers.OnPointerDown(start) {
+		t.Fatal("Layers.OnPointerDown on SubViewport3D should return true")
+	}
+	yawDragStart := vp.Orbit.Yaw
+	if !layers.OnPointerMove(core.Point{X: 10, Y: 10}) {
+		t.Fatal("Layers.OnPointerMove during captured viewport drag should return true")
+	}
+	if vp.Orbit.Yaw == yawDragStart {
+		t.Fatal("Layers.OnPointerMove did not rotate captured SubViewport3D")
+	}
+	if !layers.OnPointerUp(core.Point{X: 10, Y: 10}) {
+		t.Fatal("Layers.OnPointerUp after captured viewport drag should return true")
+	}
+	// After release, moving pointer must no longer rotate vp.
+	yawAfterUp := vp.Orbit.Yaw
+	layers.OnPointerMove(core.Point{X: 90, Y: 90})
+	if vp.Orbit.Yaw != yawAfterUp {
+		t.Fatalf("Layers drag stuck after OnPointerUp: yaw %v -> %v", yawAfterUp, vp.Orbit.Yaw)
+	}
+}
+
+func TestSubViewport3DOverlayPartialClipNilRendererAndNoGPUFallback(t *testing.T) {
+	// 1. SubViewport3DAuto with Renderer == nil must NOT emit an empty native GPU overlay region.
+	nilVP := gamewidget.NewSubViewport3D(nil)
+	nilVP.Width = 100
+	nilVP.Height = 100
+	nilRoot := gamewidget.NewRoot(nilVP)
+	nilOv := gamewidget.NewSubViewport3DOverlay(nil)
+	nilRoot.SubViewport3DOverlay = nilOv
+	nilRoot.Draw(core.NewDrawing(nil), core.Bounds{Size: core.Size{Width: 160, Height: 160}})
+	if got := len(nilOv.Regions()); got != 0 {
+		t.Fatalf("Auto mode with nil Renderer emitted %d overlay regions, want 0", got)
+	}
+
+	// 2. Partial clipping inside Scroll emits HasClip == true with intersected Clip rect < Bounds.
+	gpuStub := &stubGPUViewport3DRenderer{}
+	vp := gamewidget.NewSubViewport3D(gpuStub)
+	vp.Width = 100
+	vp.Height = 100
+	scroll := &gamewidget.Scroll{
+		Width:    100,
+		Height:   80,
+		Vertical: true,
+		Child: &gamewidget.VBox{
+			Children: []gamewidget.Widget{
+				&gamewidget.Spacer{Height: 40},
+				vp,
+			},
+		},
+	}
+	clipRoot := gamewidget.NewRoot(&gamewidget.VBox{Children: []gamewidget.Widget{scroll}})
+	clipOv := gamewidget.NewSubViewport3DOverlay(nil)
+	clipRoot.SubViewport3DOverlay = clipOv
+	clipRoot.Draw(core.NewDrawing(nil), core.Bounds{Size: core.Size{Width: 120, Height: 120}})
+	regs := clipOv.Regions()
+	if len(regs) != 1 {
+		t.Fatalf("partially clipped overlay regions = %d, want 1", len(regs))
+	}
+	if !regs[0].HasClip {
+		t.Fatal("expected HasClip == true for partially clipped SubViewport3D")
+	}
+	if regs[0].Clip.Size.Height >= regs[0].Bounds.Size.Height {
+		t.Fatalf("expected Clip height (%v) < Bounds height (%v)", regs[0].Clip.Size.Height, regs[0].Bounds.Size.Height)
+	}
+	if !almostEq32(float32(regs[0].Clip.Origin.Y), 0, 1e-2) || !almostEq32(float32(regs[0].Clip.Size.Height), 80, 1e-2) {
+		t.Fatalf("unexpected partial Clip rect = %+v, want Y=0 H=80", regs[0].Clip)
+	}
+	if !almostEq32(float32(regs[0].Bounds.Origin.Y), 40, 1e-2) || !almostEq32(float32(regs[0].Bounds.Size.Height), 100, 1e-2) {
+		t.Fatalf("unexpected unclipped Bounds rect = %+v, want Y=40 H=100", regs[0].Bounds)
+	}
+
+	// 3. Under nsgotest.NoGPU(), gpu.View reports gpu.ErrUnsupported:
+	//    - Auto mode falls back to software cleanly and unmounts from GPU overlay.
+	//    - Explicit SubViewport3DGPU mode records gpu.ErrUnsupported in LastError without calling software.
+	fbStub := &stubGPUViewport3DRenderer{}
+	fbVP := gamewidget.NewSubViewport3D(fbStub)
+	fbVP.Mode = gamewidget.SubViewport3DAuto
+	fbVP.Width = 80
+	fbVP.Height = 60
+	strictStub := &stubGPUViewport3DRenderer{}
+	strictVP := gamewidget.NewSubViewport3D(strictStub)
+	strictVP.Mode = gamewidget.SubViewport3DGPU
+	strictVP.Width = 80
+	strictVP.Height = 60
+	fbRoot := gamewidget.NewRoot(&gamewidget.HBox{Children: []gamewidget.Widget{fbVP, strictVP}})
+	winBounds := core.Bounds{Size: core.Size{Width: 160, Height: 100}}
+
+	var noGPUOv *gamewidget.SubViewport3DOverlay
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		noGPUOv = gamewidget.NewSubViewport3DOverlay(cx)
+		fbRoot.SubViewport3DOverlay = noGPUOv
+		fbRoot.Draw(core.NewDrawing(nil), winBounds)
+		return noGPUOv.Node(cx)
+	}, nsgotest.Size(160, 100), nsgotest.NoGPU())
+
+	if fbVP.GPUActive() {
+		t.Fatal("Auto viewport should not report GPUActive after gpu.ErrUnsupported")
+	}
+	if !errors.Is(strictVP.LastError(), gpu.ErrUnsupported) {
+		t.Fatalf("explicit SubViewport3DGPU NoGPU LastError = %v, want gpu.ErrUnsupported", strictVP.LastError())
+	}
+	// Next Draw should automatically fall back fbVP to software and leave strictVP without software calls.
+	fbRoot.Draw(core.NewDrawing(nil), winBounds)
+	if fbStub.callCount() != 1 {
+		t.Fatalf("NoGPU software fallback RenderRGBA calls = %d, want 1", fbStub.callCount())
+	}
+	if strictStub.callCount() != 0 {
+		t.Fatalf("explicit SubViewport3DGPU called software RenderRGBA %d times, want 0", strictStub.callCount())
+	}
+	for _, r := range noGPUOv.Regions() {
+		if r.Viewport == fbVP {
+			t.Fatal("Auto viewport should have unmounted from GPU overlay after gpu.ErrUnsupported")
+		}
+	}
+}
+
+func TestSubViewport3DInteractionNoneAndContinuousWheelZoom(t *testing.T) {
+	// 1. SubViewport3DInteractionNone does not steal focus, nav, or wheel events from outer Scroll.
+	vpNone := gamewidget.NewSubViewport3D(&stubViewport3DRenderer{})
+	vpNone.Width = 120
+	vpNone.Height = 120
+	vpNone.Interaction = gamewidget.SubViewport3DInteractionNone
+	scroll := &gamewidget.Scroll{
+		Width:    140,
+		Height:   120,
+		Vertical: true,
+		Child: &gamewidget.VBox{
+			Children: []gamewidget.Widget{
+				vpNone,
+				&gamewidget.Spacer{Height: 300},
+			},
+		},
+	}
+	root := gamewidget.NewRoot(scroll)
+	root.Layout(core.Bounds{Size: core.Size{Width: 160, Height: 160}})
+	root.SetFocus(vpNone)
+	if root.Focused() == vpNone {
+		t.Fatal("SubViewport3DInteractionNone should not accept focus")
+	}
+	if vpNone.OnNav(gamewidget.NavRight) {
+		t.Fatal("SubViewport3DInteractionNone should not consume OnNav")
+	}
+	if !root.OnWheel(core.WheelEvent{Position: core.Point{X: 40, Y: 40}, Delta: core.Point{Y: -60}}) {
+		t.Fatal("OnWheel over non-interactive SubViewport3D should fall through to outer Scroll")
+	}
+	if scroll.ScrollOffsetY() <= 0 {
+		t.Fatalf("outer Scroll did not receive wheel event: OffsetY=%v", scroll.ScrollOffsetY())
+	}
+
+	// 2. Continuous wheel zoom scaling has no discontinuity jump around |Delta.Y| == 12.
+	zoomDelta := func(dy float32) float32 {
+		vp := gamewidget.NewSubViewport3D(nil)
+		vp.Interaction = gamewidget.SubViewport3DInteractionOrbit
+		vp.Orbit.Distance = 5
+		vp.Orbit.MinDistance = 1
+		vp.Orbit.MaxDistance = 20
+		vp.OnWheel(core.WheelEvent{Delta: core.Point{Y: core.Points(dy)}})
+		return 5 - vp.Orbit.Distance
+	}
+	d10, d12, d14 := zoomDelta(-10), zoomDelta(-12), zoomDelta(-14)
+	if !(d10 > 0 && d10 < d12 && d12 < d14) {
+		t.Fatalf("wheel zoom deltas not strictly monotonic across 10/12/14: d10=%v d12=%v d14=%v", d10, d12, d14)
+	}
+	// Ratio between 12 and 10 must be close to 1.2, nowhere near a 20x discontinuity.
+	if ratio := d12 / d10; ratio < 1.1 || ratio > 1.35 {
+		t.Fatalf("wheel zoom discontinuity at |Delta.Y|=12: d12/d10 = %v, want ~1.2", ratio)
+	}
+}
+
+func TestSubViewport3DPitchBoundsAndUpdateOverflow(t *testing.T) {
+	// 1. Out-of-range pitch bounds [pi/2, 2.0] and [-2.0, -pi/2] must clamp safely inside +/-84.8 deg.
+	for _, pair := range [][2]float32{
+		{math.Pi / 2, 2.0},
+		{-2.0, -math.Pi / 2},
+		{2.0, math.Pi / 2},
+	} {
+		vp := gamewidget.NewSubViewport3D(nil)
+		vp.Orbit.MinPitch = pair[0]
+		vp.Orbit.MaxPitch = pair[1]
+		vp.Orbit.Pitch = pair[0]
+		cam := vp.EffectiveCamera(1)
+		// Camera eye must not sit directly on the +/-Y pole (would cause gimbal singularity).
+		horiz := math.Hypot(float64(cam.Pos.X), float64(cam.Pos.Z))
+		if horiz < 0.05 {
+			t.Fatalf("pitch bounds %v collapsed to gimbal pole: pos=%+v", pair, cam.Pos)
+		}
+		for i, v := range cam.ViewProj() {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				t.Fatalf("pitch bounds %v produced non-finite ViewProj[%d]=%v", pair, i, v)
+			}
+		}
+	}
+
+	// 2. Huge dt and tiny RefreshRate must never overflow int64 time.Duration or panic.
+	vpTiny := gamewidget.NewSubViewport3D(&stubViewport3DRenderer{})
+	vpTiny.UpdateMode = gamewidget.SubViewport3DUpdateAlways
+	vpTiny.RefreshRate = 1e-30
+	_ = vpTiny.Update(time.Duration(math.MaxInt64 / 2))
+
+	stub := &stubViewport3DRenderer{}
+	vpHuge := gamewidget.NewSubViewport3D(stub)
+	vpHuge.Width = 40
+	vpHuge.Height = 40
+	vpHuge.UpdateMode = gamewidget.SubViewport3DUpdateAlways
+	vpHuge.RefreshRate = 10
+	root := gamewidget.NewRoot(vpHuge)
+	root.Draw(core.NewDrawing(nil), core.Bounds{Size: core.Size{Width: 40, Height: 40}})
+	if !vpHuge.Update(time.Duration(math.MaxInt64 / 2)) {
+		t.Fatal("huge dt with RefreshRate=10 should mark refresh due")
+	}
+	root.Draw(core.NewDrawing(nil), core.Bounds{Size: core.Size{Width: 40, Height: 40}})
+	if stub.callCount() != 2 {
+		t.Fatalf("huge dt RefreshRate redraw calls = %d, want 2", stub.callCount())
 	}
 }

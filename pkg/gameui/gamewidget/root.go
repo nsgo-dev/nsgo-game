@@ -2396,13 +2396,12 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 	r.syncFocusables()
 	vp, ok := r.mapPoint(p)
 	if r.handlePointerDragUp(vp, ok) {
+		r.cancelCustomPointer()
 		r.pressed = nil
 		r.dragging = nil
 		r.clearSelectingRich()
 		r.scrollDrag = nil
 		r.scrollBoxDrag = nil
-		r.capturedCustom = nil
-		r.capturedViewport = nil
 		if !ok {
 			clearListHover(r.hovered)
 			r.hovered = nil
@@ -2511,7 +2510,9 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 		if pt, mapped := mapPointToWidget(r.Child, wasCapturedViewport, vp); mapped {
 			local = wasCapturedViewport.localPoint(pt)
 		}
-		if !wasCapturedViewport.Disabled {
+		if wasCapturedViewport.Disabled {
+			wasCapturedViewport.OnPointer(PointerEvent{Kind: PointerCancel, Position: local})
+		} else {
 			wasCapturedViewport.OnPointer(PointerEvent{Kind: PointerUp, Position: local})
 		}
 		return true

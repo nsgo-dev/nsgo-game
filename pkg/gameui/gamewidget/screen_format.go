@@ -364,7 +364,7 @@ type ScreenNodeOverride struct {
 	// TransparentBackground overrides whether a viewport3d clears to transparent alpha for compositing over UI frames.
 	TransparentBackground *bool `yaml:"transparentBackground,omitempty"`
 	// MSAA overrides the multi-sample antialiasing sample count on viewport3d nodes (0, 1, 2, or 4).
-	MSAA *int `yaml:"msaa,omitempty" schema:"minimum=0,maximum=4"`
+	MSAA *int `yaml:"msaa,omitempty" schema:"enum=0|1|2|4"`
 }
 
 // IsEmpty reports whether ov sets no override fields.
@@ -638,7 +638,7 @@ type ScreenNodeDoc struct {
 	// TransparentBackground clears a viewport3d node to transparent alpha so 3D geometry composites over UI panels and frames.
 	TransparentBackground bool `yaml:"transparentBackground,omitempty"`
 	// MSAA sets the multi-sample antialiasing sample count on a viewport3d node (0 or 1 for off, 2 or 4 for MSAA).
-	MSAA int `yaml:"msaa,omitempty" schema:"minimum=0,maximum=4"`
+	MSAA int `yaml:"msaa,omitempty" schema:"enum=0|1|2|4"`
 	// Overrides customizes nodes inside an instanced Screen fragment by their IDs in that fragment (such as "label" or nested "badge/count"). Requires Screen (version 2).
 	Overrides map[string]ScreenNodeOverride `yaml:"overrides,omitempty"`
 	// States declares named state sets on this node, each overriding fields of nodes in this node's subtree by ID.
@@ -1531,21 +1531,21 @@ func validateScreenOverrides(nodeID string, overrides map[string]ScreenNodeOverr
 				return err
 			}
 		}
-		if ov.RenderMode != nil && *ov.RenderMode != "" {
-			if _, ok := ParseSubViewport3DMode(*ov.RenderMode); !ok {
+		if ov.RenderMode != nil {
+			if _, ok := ParseSubViewport3DMode(*ov.RenderMode); *ov.RenderMode == "" || !ok {
 				return loaderr.Errorf(ovPath("renderMode"), "use one of auto, gpu, or software", "gameui: node %q override %q has unknown renderMode %q", nodeID, targetID, *ov.RenderMode)
 			}
 		}
-		if ov.UpdateMode != nil && *ov.UpdateMode != "" {
-			if _, ok := ParseSubViewport3DUpdateMode(*ov.UpdateMode); !ok {
+		if ov.UpdateMode != nil {
+			if _, ok := ParseSubViewport3DUpdateMode(*ov.UpdateMode); *ov.UpdateMode == "" || !ok {
 				return loaderr.Errorf(ovPath("updateMode"), "use on_demand or always", "gameui: node %q override %q has unknown updateMode %q", nodeID, targetID, *ov.UpdateMode)
 			}
 		}
 		if ov.RefreshRate != nil && !isNonNegFinite32(*ov.RefreshRate) {
 			return loaderr.Errorf(ovPath("refreshRate"), "set refreshRate to a non-negative finite rate in Hz", "gameui: node %q override %q refreshRate must be non-negative, got %v", nodeID, targetID, *ov.RefreshRate)
 		}
-		if ov.Interaction != nil && *ov.Interaction != "" {
-			if _, ok := ParseSubViewport3DInteraction(*ov.Interaction); !ok {
+		if ov.Interaction != nil {
+			if _, ok := ParseSubViewport3DInteraction(*ov.Interaction); *ov.Interaction == "" || !ok {
 				return loaderr.Errorf(ovPath("interaction"), "use one of none, turntable, or orbit", "gameui: node %q override %q has unknown interaction %q", nodeID, targetID, *ov.Interaction)
 			}
 		}

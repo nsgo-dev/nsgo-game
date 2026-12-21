@@ -33,6 +33,8 @@ type RenderImageOptions struct {
 	Antialiasing *render3d.AAMode
 	// Lights optionally overrides the scene's authored 3D lights with an explicit LightRig (using Renderer.Prepare instead of Renderer.PrepareScene). When nil, the scene's own lights and environment apply.
 	Lights *render3d.LightRig
+	// ClearColor optionally sets the fallback background clear color when TransparentBackground is false and the scene does not define a solid sky color. Zero defaults to opaque black.
+	ClearColor core.Color
 }
 
 // LinearImage is a frame of linear RGBA values, as ImageRenderer.RenderLinear reads it back: scene-referred radiance before the tone map, which can exceed 1.
@@ -165,12 +167,16 @@ func NewImageRenderer(built *Built, opts RenderImageOptions) (*ImageRenderer, er
 	return ir, nil
 }
 
-// clearColor is the color every scene pass clears to: transparent black with TransparentBackground, otherwise the scene's sky color (Renderer.ClearColor) or black.
+// clearColor is the color every scene pass clears to: transparent black with TransparentBackground, otherwise the scene's sky color (Renderer.ClearColor), opts.ClearColor, or black.
 func (ir *ImageRenderer) clearColor() core.Color {
 	if ir.opts.TransparentBackground {
 		return core.RGBA(0x000000, 0)
 	}
-	return ir.r.ClearColor(core.RGB(0x000000))
+	fallback := ir.opts.ClearColor
+	if fallback == 0 {
+		fallback = core.RGB(0x000000)
+	}
+	return ir.r.ClearColor(fallback)
 }
 
 // LastStats returns the render3d.RenderStats of the frame the last Render, RenderSceneCamera, RenderLinear or RenderSceneCameraLinear call prepared, as Renderer.PrepareScene returns them for its camera (with Region applied) plus the draws of the SSAO depth prepass: culled and visible items, draw calls, triangles and vertices. It is zero before the first frame.
@@ -429,8 +435,14 @@ func (ir *ImageRenderer) meterFullFrame(cam *scene3d.Camera, dof render3d.DepthO
 		ir.meter = meter
 	}
 	m := ir.meter
-	if _, err := m.r.PrepareScene(cam); err != nil {
-		return 0, err
+	var prepErr error
+	if m.opts.Lights != nil {
+		_, prepErr = m.r.Prepare(cam, *m.opts.Lights)
+	} else {
+		_, prepErr = m.r.PrepareScene(cam)
+	}
+	if prepErr != nil {
+		return 0, prepErr
 	}
 	dev := m.sr.Device()
 	enc := dev.BeginEncoder()
