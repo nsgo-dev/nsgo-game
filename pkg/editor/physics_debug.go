@@ -181,6 +181,10 @@ func (e *Editor) drawPhysicsShape3D(d *core.Drawing, item sceneformat.PhysicsDeb
 			edges = physics3d.CapsuleEdges(item.Shape.Capsule, 16)
 		case physics3d.ShapeCylinder:
 			edges = physics3d.CylinderEdges(item.Shape.Cylinder, 16)
+		case physics3d.ShapeTaperedCapsule:
+			edges = physics3d.TaperedCapsuleEdges(item.Shape.TaperedCapsule, 16)
+		case physics3d.ShapeTaperedCylinder:
+			edges = physics3d.TaperedCylinderEdges(item.Shape.TaperedCylinder, 16)
 		case physics3d.ShapeConvexHull:
 			edges = physics3d.ConvexHullEdges(item.Shape.Hull, item.Shape.Rot)
 		}

@@ -1379,8 +1379,10 @@ func sweepCvxVsCvx3D(moving Shape, delta Vec3, dist float32, target *cvx) (Rayca
 			if coreDist > tol {
 				n = diff.scale(1.0 / coreDist)
 				sep = (coreDist - ca.margin) - target.margin
-				pt = pb.add(n.scale(target.margin))
-				ok = true
+				if sep >= -hitTol {
+					pt = pb.add(n.scale(target.margin))
+					ok = true
+				}
 			}
 		}
 		if !ok {

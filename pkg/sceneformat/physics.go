@@ -334,9 +334,45 @@ func checkColliderShapes3D(v any) ([]map[string]any, string) {
 		if resolved["node"].(string) != "" && resolved["shape"].(string) != "convex" {
 			return nil, fmt.Sprintf("shape %d field \"node\": only a convex shape hulls a model node", i)
 		}
+		if field, msg := validateShape3DFields(resolved); field != "" {
+			return nil, fmt.Sprintf("shape %d field %q: %s", i, field, msg)
+		}
 		out[i] = resolved
 	}
 	return out, ""
+}
+
+// validateShape3DFields rejects shape-specific collider3d / trigger3d field
+// combinations (such as topRadius on non-tapered shapes or decomposition
+// parameters on non-convex shapes).
+func validateShape3DFields(resolved map[string]any) (field, msg string) {
+	if entries, _ := resolved["shapes"].([]map[string]any); len(entries) > 0 {
+		return "", ""
+	}
+	shape, _ := resolved["shape"].(string)
+	if topRadius, _ := resolved["topRadius"].(float64); topRadius != 0 {
+		if shape == "cone" {
+			return "topRadius", "topRadius is not valid on cone shape; use taperedCylinder for a frustum with a non-zero top radius"
+		}
+		if shape != "taperedCapsule" && shape != "taperedCylinder" {
+			return "topRadius", fmt.Sprintf("topRadius is only valid on taperedCapsule and taperedCylinder shapes, not %q", shape)
+		}
+	}
+	if shape != "convex" {
+		if decompose, _ := resolved["decompose"].(bool); decompose {
+			return "decompose", fmt.Sprintf("decompose is only valid on convex shape, not %q", shape)
+		}
+		if maxHulls, _ := resolved["maxHulls"].(int); maxHulls > 0 {
+			return "maxHulls", fmt.Sprintf("maxHulls is only valid on convex shape, not %q", shape)
+		}
+		if concavity, _ := resolved["concavity"].(float64); concavity > 0 {
+			return "concavity", fmt.Sprintf("concavity is only valid on convex shape, not %q", shape)
+		}
+		if resolution, _ := resolved["resolution"].(int); resolution > 0 {
+			return "resolution", fmt.Sprintf("resolution is only valid on convex shape, not %q", shape)
+		}
+	}
+	return "", ""
 }
 
 // Trigger3DComponent returns the ComponentType schema for the built-in "trigger3d" component.
@@ -1873,6 +1909,11 @@ func resolvePhysicsComponent(objID, compName string, raw any) (map[string]any, e
 		}
 		return nil, err
 	}
+	if compName == Collider3DComponentName || compName == Trigger3DComponentName {
+		if field, msg := validateShape3DFields(resolved); field != "" {
+			return nil, &ComponentError{Object: objID, Component: compName, Field: field, Msg: msg}
+		}
+	}
 	return resolved, nil
 }
 
@@ -1932,6 +1973,9 @@ func buildShape3D(o *ObjectDoc, compName string, resolved map[string]any, sx, sy
 	qLocal := colliderLocalRot3D(resolved)
 	if entries, _ := resolved["shapes"].([]map[string]any); len(entries) > 0 {
 		return buildCompoundShape3D(o, compName, entries, sx, sy, sz, center, qLocal, cache)
+	}
+	if field, msg := validateShape3DFields(resolved); field != "" {
+		return physics3d.Shape{}, &ComponentError{Object: objID, Component: compName, Field: field, Msg: msg}
 	}
 	switch shapeKind {
 	case "sphere":
