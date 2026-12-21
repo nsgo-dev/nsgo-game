@@ -419,6 +419,14 @@ func (r *sceneResolver) expandObject(o *ObjectDoc, objPath []string, conns *[]Co
 					}
 				}
 			}
+			if c.SoundPortal != nil {
+				if _, ok := instIDs[c.SoundPortal.ZoneA]; ok {
+					c.SoundPortal.ZoneA = o.ID + "/" + c.SoundPortal.ZoneA
+				}
+				if _, ok := instIDs[c.SoundPortal.ZoneB]; ok {
+					c.SoundPortal.ZoneB = o.ID + "/" + c.SoundPortal.ZoneB
+				}
+			}
 			return true
 		})
 		_, hasGameObj := instIDs[GameTargetID]

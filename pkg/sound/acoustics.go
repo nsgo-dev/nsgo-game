@@ -158,9 +158,6 @@ type AcousticPortal struct {
 	Height float32
 	// Openness controls how open the portal is in [0, 1] (0 = closed, 1 = fully open).
 	Openness float32
-	// ClosedMaterial is the optional acoustic material of the door/shutter when Openness < 1
-	// (zero value defaults to AcousticMaterialWood).
-	ClosedMaterial AcousticMaterial
 }
 
 func sanitizePortal(p AcousticPortal) AcousticPortal {
@@ -177,11 +174,6 @@ func sanitizePortal(p AcousticPortal) AcousticPortal {
 		p.Openness = 0
 	} else {
 		p.Openness = min(max(p.Openness, 0), 1)
-	}
-	if p.ClosedMaterial == (AcousticMaterial{}) {
-		p.ClosedMaterial = AcousticMaterialWood
-	} else {
-		p.ClosedMaterial = sanitizeAcousticMaterial(p.ClosedMaterial)
 	}
 	return p
 }
@@ -584,10 +576,14 @@ func (e *AcousticEngine) hasAnyZones(fallback *ZoneRouter) bool {
 // per-step RaycastBudget.
 func (e *AcousticEngine) Evaluate(listener Listener3D, sourcePos Vec3, opts Spatial3DOptions) AcousticState {
 	if e == nil || opts.DisableOcclusion || !finiteVec3(listener.Position) || !finiteVec3(sourcePos) {
+		appPos := sourcePos
+		if !finiteVec3(appPos) {
+			appPos = Vec3{}
+		}
 		return AcousticState{
 			DirectGain:       1,
 			WetSendGain:      1,
-			ApparentPosition: sourcePos,
+			ApparentPosition: appPos,
 		}
 	}
 	st, _ := e.evaluateInternal(listener, sourcePos, opts, nil, 0)
@@ -657,6 +653,17 @@ func (e *AcousticEngine) stepEarlyReflections(listener Listener3D, dt time.Durat
 }
 
 func (e *AcousticEngine) evaluateInternal(listener Listener3D, sourcePos Vec3, opts Spatial3DOptions, fallbackZones *ZoneRouter, maxRays int) (AcousticState, int) {
+	if !finiteVec3(listener.Position) || !finiteVec3(sourcePos) {
+		appPos := sourcePos
+		if !finiteVec3(appPos) {
+			appPos = Vec3{}
+		}
+		return AcousticState{
+			DirectGain:       1,
+			WetSendGain:      1,
+			ApparentPosition: appPos,
+		}, 0
+	}
 	base := AcousticState{
 		DirectGain:       1,
 		WetSendGain:      1,
@@ -813,27 +820,36 @@ func (e *AcousticEngine) evaluateInternal(listener Listener3D, sourcePos Vec3, o
 		Material:         primaryMat,
 	}
 
-	// 3. AcousticPortal shortest-path routing when blocked or separated across zones.
-	if len(e.portals) > 0 && (blockedRays > 0 || !sameRoom) {
+	// 3. AcousticPortal shortest-path routing when the direct path is blocked.
+	if len(e.portals) > 0 && blockedRays > 0 {
 		if path, ok := e.findShortestPortalPath(sZoneName, lZoneName, sourcePos, listener.Position); ok {
-			portalGain := path.openness * path.diffractionGain
-			if portalGain > 0 {
-				// Combine direct wall transmission with open portal transmission monotonically in [0, 1].
-				combinedDirect := directTrans + portalGain*(1-directTrans)
-				combinedDirect = min(max(combinedDirect, 0), 1)
-
-				// Portal weight shifts apparent pan/azimuth and cutoff toward the doorway as Openness grows.
+			near, far, rolloff, factor, attenOn := listener.effectiveAttenuation(opts)
+			directDistGain := 1.0
+			portalDistGain := 1.0
+			if attenOn {
+				directDistGain = acousticDistanceGain(directDist, near, far, rolloff, factor)
+				portalDistGain = acousticDistanceGain(path.totalLen, near, far, rolloff, factor)
+			} else if path.totalLen > directDist && directDist > 0 {
+				portalDistGain = directDist / path.totalLen
+			}
+			var distRatio float64
+			if directDistGain > 0 && portalDistGain > 0 {
+				distRatio = clampRange(portalDistGain/directDistGain, 0, 1)
+			}
+			portalRelGain := float64(path.openness) * float64(path.diffractionGain) * distRatio
+			if portalRelGain > 0 {
+				// Portal weight shifts apparent pan/azimuth and cutoff toward the doorway as
+				// distance-attenuated portal energy outweighs direct wall transmission.
 				var portalWeight float64
-				if blockedRays > 0 || !sameRoom {
-					denom := float64(portalGain) + float64(directTrans)
-					if denom > 1e-5 {
-						portalWeight = float64(portalGain) / denom
-					}
-					// Scale portal directional pull by path openness so cracked doors bend smoothly and
-					// fully open doors behind opaque walls pull apparent pan cleanly to the doorway.
-					portalWeight = clampRange(portalWeight*math.Sqrt(float64(path.openness)), 0, 1)
+				denom := portalRelGain + float64(directTrans)
+				if denom > 1e-5 {
+					portalWeight = portalRelGain / denom
 				}
+				// Scale portal directional pull by path openness so cracked doors bend smoothly and
+				// fully open doors behind opaque walls pull apparent pan cleanly to the doorway.
+				portalWeight = clampRange(portalWeight*math.Sqrt(float64(path.openness)), 0, 1)
 
+				appDist := directDist
 				if portalWeight > 0 {
 					// Direction from listener to the doorway closest to the listener.
 					px := float64(path.listenerPortalPt.X) - float64(listener.Position.X)
@@ -847,7 +863,7 @@ func (e *AcousticEngine) evaluateInternal(listener Listener3D, sourcePos Vec3, o
 						if !okDir {
 							appDir = pDir
 						}
-						appDist := directDist*(1-portalWeight) + path.totalLen*portalWeight
+						appDist = directDist*(1-portalWeight) + path.totalLen*portalWeight
 						st.ApparentPosition = Vec3{
 							X: float32(float64(listener.Position.X) + appDir.x*appDist),
 							Y: float32(float64(listener.Position.Y) + appDir.y*appDist),
@@ -855,6 +871,18 @@ func (e *AcousticEngine) evaluateInternal(listener Listener3D, sourcePos Vec3, o
 						}
 					}
 				}
+
+				// Combine direct wall transmission with distance-weighted portal transmission so
+				// opening a distant door never drops total audible gain below direct transmission.
+				combinedDirect := float64(directTrans) + portalRelGain*(1-float64(directTrans))
+				if attenOn {
+					appDistGain := acousticDistanceGain(appDist, near, far, rolloff, factor)
+					wantAudible := directDistGain * combinedDirect
+					if appDistGain > 1e-6 {
+						combinedDirect = wantAudible / appDistGain
+					}
+				}
+				combinedDirect32 := float32(clampRange(combinedDirect, 0, 1))
 
 				// Blend cutoff in log-frequency space between wall low-pass and doorway diffraction cutoff.
 				wallHz := float64(directCutoff)
@@ -872,12 +900,12 @@ func (e *AcousticEngine) evaluateInternal(listener Listener3D, sourcePos Vec3, o
 					st.CutoffHz = float32(clampRange(blendedHz, minAcousticCutoffHz, fullBandwidthHz))
 				}
 
-				st.DirectGain = combinedDirect
-				if st.WetSendGain < combinedDirect {
-					st.WetSendGain = combinedDirect
+				st.DirectGain = combinedDirect32
+				if st.WetSendGain < combinedDirect32 {
+					st.WetSendGain = combinedDirect32
 				}
 				if occlusion > 0 {
-					st.Occlusion = 1 - combinedDirect
+					st.Occlusion = 1 - combinedDirect32
 				}
 				st.ViaPortal = true
 				st.PortalPathLen = float32(path.totalLen)
@@ -887,6 +915,17 @@ func (e *AcousticEngine) evaluateInternal(listener Listener3D, sourcePos Vec3, o
 	}
 
 	return st, raysCast
+}
+
+func acousticDistanceGain(d, near, far float64, rolloff Rolloff, factor float64) float64 {
+	switch {
+	case d <= near:
+		return 1
+	case d >= far:
+		return 0
+	default:
+		return rolloffGain(d, near, far, rolloff, factor)
+	}
 }
 
 func buildSampleTargets(sourcePos Vec3, dirToSource vec3f64, radius float64, count int) [MaxAcousticSampleRays]Vec3 {
@@ -1372,9 +1411,10 @@ func (m *Mixer) StepAcoustics(dt time.Duration) {
 		if start < 0 {
 			start = 0
 		}
-		tracedVoices := 0
+		lastTracedIdx := -1
 		for offset := range n {
-			pb := voices[(start+offset)%n].pb
+			idx := (start + offset) % n
+			pb := voices[idx].pb
 			if pb.opts.DisableOcclusion {
 				if pb.acoustic.initialized {
 					pb.acoustic.reset()
@@ -1397,13 +1437,13 @@ func (m *Mixer) StepAcoustics(dt time.Duration) {
 				} else {
 					pb.acoustic.setTarget(st, pb.pos)
 				}
-				tracedVoices++
+				lastTracedIdx = idx
 			}
 			pb.acoustic.advanceSmooth(pb.pos, dt, smoothTime)
 			pb.refresh()
 		}
-		if tracedVoices > 0 {
-			eng.voiceCursor = (start + tracedVoices) % n
+		if lastTracedIdx >= 0 {
+			eng.voiceCursor = (lastTracedIdx + 1) % n
 		}
 	}
 

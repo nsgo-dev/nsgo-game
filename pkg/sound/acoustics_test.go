@@ -647,3 +647,353 @@ func TestEarlyReflectionsDistanceAbsorptionImpulseAndZeroAllocs(t *testing.T) {
 		t.Fatalf("Mixer.RenderSoftware with live EarlyReflectionBank allocated %v times/run, want 0", allocs)
 	}
 }
+
+func TestWetSendSyncOnPauseMuteAndBusSendChanges(t *testing.T) {
+	const sr = 48000
+	_, mixer, out := startRealtimeMixer(t, sound.SoftwareOutputOptions{SampleRate: sr, Channels: 2})
+	// Use a zero-latency pass-through effect on the reverb send bus so any wet-send leak is
+	// immediately visible on the very next rendered audio block without a multi-second tail.
+	mixer.SetGroupEffects("reverb", sound.Gain(1.0))
+	mixer.SetBusSend("sfx", "reverb", 0.8)
+
+	occ := &boxWorldOccluder{}
+	// Opaque same-room pillar: DirectGain == 0 (silent dry path) while WetSendGain == 1,
+	// so every non-zero output sample comes strictly from the pre-occlusion wet reverb send.
+	opaqueMat := sound.AcousticMaterial{Transmission: 0, LowPassHz: 400, Absorption: 0.9}
+	occ.addBox(sound.V3(0, 0, -4), sound.V3(2, 3, 0.25), opaqueMat)
+	sameRoom := sound.Zone{Name: "hall", Shape: sound.BoxZone{Min: sound.V3(-20, -5, -20), Max: sound.V3(20, 5, 20)}, Bus: "hall"}
+	mixer.SetZones("outdoor", sameRoom)
+	eng := sound.NewAcousticEngine(sound.AcousticConfig{Occluder: occ, SmoothTime: -1})
+	mixer.SetAcoustics(eng)
+	mixer.SetListener3D(sound.Listener3D{Position: sound.V3(0, 0, 0), Forward: sound.V3(0, 0, -1), Up: sound.V3(0, 1, 0), Near: 1, Far: 40})
+
+	fx := mixer.PCMEffect(makeSinePCM(1000, 0.8, 4096, sr, 1), "sfx", 4)
+	pb := fx.Play3D(sound.V3(0, 0, -8), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+	if !pb.Playing() {
+		t.Fatal("obstructed Playback3D did not start")
+	}
+	mixer.StepAcoustics(16 * time.Millisecond)
+
+	// Confirm wet send is audible initially.
+	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); !(rms > 0.05) {
+		t.Fatalf("initial obstructed wet send RMS = %v, want > 0.05", rms)
+	}
+
+	// 1. SetPaused(true) must immediately silence wet send (no full-volume reverb leak).
+	mixer.SetPaused(true)
+	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); rms > 1e-6 {
+		t.Fatalf("SetPaused(true) leaked wet reverb audio: RMS = %v, want 0", rms)
+	}
+	mixer.SetPaused(false)
+	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); !(rms > 0.05) {
+		t.Fatalf("after unpausing, wet send RMS = %v, want > 0.05", rms)
+	}
+
+	// 2. SetMaster(0) must immediately silence wet send.
+	mixer.SetMaster(0)
+	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); rms > 1e-6 {
+		t.Fatalf("SetMaster(0) leaked wet reverb audio: RMS = %v, want 0", rms)
+	}
+	mixer.SetMaster(1)
+	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); !(rms > 0.05) {
+		t.Fatalf("after restoring master, wet send RMS = %v, want > 0.05", rms)
+	}
+
+	// 3. SetVolume("sfx", 0) must immediately silence wet send.
+	mixer.SetVolume("sfx", 0)
+	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); rms > 1e-6 {
+		t.Fatalf("SetVolume(sfx, 0) leaked wet reverb audio: RMS = %v, want 0", rms)
+	}
+	mixer.SetVolume("sfx", 1)
+	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); !(rms > 0.05) {
+		t.Fatalf("after restoring group volume, wet send RMS = %v, want > 0.05", rms)
+	}
+
+	// 4. Clearing bus send via SetBusSend("sfx", "reverb", 0) while still playing must immediately silence wet send.
+	mixer.SetBusSend("sfx", "reverb", 0)
+	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); rms > 1e-6 {
+		t.Fatalf("SetBusSend(sfx, reverb, 0) leaked wet reverb audio while playing: RMS = %v, want 0", rms)
+	}
+	mixer.SetBusSend("sfx", "reverb", 0.8)
+	if rms := rmsFloat32(renderBlocks(out, 4, 256, 2)); !(rms > 0.05) {
+		t.Fatalf("after restoring bus send, wet send RMS = %v, want > 0.05", rms)
+	}
+	pb.Stop()
+}
+
+func TestEarlyReflectionFadeOutStaleRingAndNaNRecovery(t *testing.T) {
+	const sr = 48000
+	// 1. Live rtEngine fade-out when disabling early reflections + zero stale old-room replay on re-enable.
+	_, mixer, out := startRealtimeMixer(t, sound.SoftwareOutputOptions{SampleRate: sr, Channels: 2})
+	tap := []sound.EarlyReflectionTap{{Delay: 10 * time.Millisecond, Gain: 0.9, Pan: 0, CutoffHz: 8000}}
+	mixer.SetEarlyReflections(0.9, tap...)
+
+	// Feed a steady tone long enough to fill the 10ms delay line.
+	dcSamples := make([]float64, 4096)
+	for i := range dcSamples {
+		dcSamples[i] = 0.5
+	}
+	fx := mixer.PCMEffect(sound.PCM{Samples: dcSamples, SampleRate: sr, Channels: 1}, "sfx", 2)
+	pb := fx.Play3D(sound.V3(0, 0, -2), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+	renderBlocks(out, 6, 256, 2) // 32ms rendered; 10ms delay ring is full of 0.5
+
+	// Stop the voice so only the 10ms early reflection tail remains, then disable early reflections.
+	pb.Stop()
+	mixer.SetEarlyReflections(0)
+	// First block after disabling (256 frames ~= 5.3ms, covering the 5ms crossfade-out) must fade out
+	// smoothly rather than cutting immediately to 0 on sample 0.
+	fadeBlock := renderBlocks(out, 1, 256, 2)
+	if math.Abs(float64(fadeBlock[0])) < 0.05 {
+		t.Fatalf("expected smooth crossfade-out on disable (first sample should carry fading reflection), got %v", fadeBlock[0])
+	}
+	// After fade completes (~240 frames at 48kHz), tail samples must be silent.
+	if math.Abs(float64(fadeBlock[len(fadeBlock)-2])) > 1e-4 {
+		t.Fatalf("expected fade-out to reach silence by end of 5.3ms block, got %v", fadeBlock[len(fadeBlock)-2])
+	}
+
+	// Now re-enable early reflections with silence input: stale old-room samples MUST NOT replay!
+	mixer.SetEarlyReflections(0.9, tap...)
+	reEnabled := renderBlocks(out, 4, 256, 2)
+	if rms := rmsFloat32(reEnabled); rms > 1e-6 {
+		t.Fatalf("re-enabling early reflections replayed stale old-room samples: RMS = %v, want 0", rms)
+	}
+
+	// 2. NaN / Inf input sample sanitization in EarlyReflectionBank (must not poison dst or latch LP filters).
+	bank := sound.NewEarlyReflectionBank(sr, 2)
+	bank.Configure(0.8, []sound.EarlyReflectionTap{{Delay: 5 * time.Millisecond, Gain: 0.7, Pan: 0.2, CutoffHz: 2500}})
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	ninf := float32(math.Inf(-1))
+
+	badSrc := make([]float32, 256*2)
+	badDst := make([]float32, 256*2)
+	badSrc[0], badSrc[1] = nan, inf
+	badSrc[2], badSrc[3] = ninf, nan
+	badSrc[4], badSrc[5] = 0.8, 0.8
+	bank.ProcessWetAdd(badDst, badSrc)
+	for i, s := range badDst {
+		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+			t.Fatalf("ProcessWetAdd produced non-finite dst[%d] = %v", i, s)
+		}
+	}
+
+	// Subsequent finite impulse must produce clean finite reflections (LP filter not latched to NaN).
+	cleanSrc := make([]float32, 512*2)
+	cleanDst := make([]float32, 512*2)
+	cleanSrc[0], cleanSrc[1] = 1.0, 1.0
+	bank.ProcessWetAdd(cleanDst, cleanSrc)
+	peak := float32(0)
+	for i, s := range cleanDst {
+		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+			t.Fatalf("LP filter latched non-finite sample at cleanDst[%d] = %v", i, s)
+		}
+		if a := float32(math.Abs(float64(s))); a > peak {
+			peak = a
+		}
+	}
+	if peak < 0.05 {
+		t.Fatalf("expected finite reflection recovery after NaN input, got peak %v", peak)
+	}
+
+	// 3. EarlyReflections BusEffect with channels > 2 returns safe no-op instance.
+	fxER := sound.EarlyReflections(0.5, tap...)
+	sbe, ok := fxER.(sound.StatefulBusEffect)
+	if !ok {
+		t.Fatal("EarlyReflections should implement StatefulBusEffect")
+	}
+	inst4 := sbe.Instance(sr, 4)
+	quad := []float32{0.5, -0.5, 0.25, -0.25, 0.1, 0.2, 0.3, 0.4}
+	wantQuad := append([]float32(nil), quad...)
+	inst4.Process(quad)
+	for i := range quad {
+		if quad[i] != wantQuad[i] {
+			t.Fatalf("4-channel EarlyReflections instance modified sample[%d]: got %v, want %v", i, quad[i], wantQuad[i])
+		}
+	}
+}
+
+func TestAcousticsNonFiniteInputsGuard(t *testing.T) {
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+
+	occ := &countingOccluder{inner: &boxWorldOccluder{}}
+	eng := sound.NewAcousticEngine(sound.AcousticConfig{Occluder: occ, SmoothTime: -1})
+	finiteL := sound.Listener3D{Position: sound.V3(0, 0, 0), Forward: sound.V3(0, 0, -1), Up: sound.V3(0, 1, 0)}
+	nanL := sound.Listener3D{Position: sound.V3(nan, 0, 0), Forward: sound.V3(0, 0, -1), Up: sound.V3(0, 1, 0)}
+
+	st1 := eng.Evaluate(nanL, sound.V3(1, 2, -3), sound.Spatial3DOptions{})
+	st2 := eng.Evaluate(finiteL, sound.V3(inf, nan, -3), sound.Spatial3DOptions{})
+	if occ.count != 0 {
+		t.Fatalf("Evaluate with non-finite coordinates called occluder %d times, want 0", occ.count)
+	}
+	for _, p := range []sound.Vec3{st1.ApparentPosition, st2.ApparentPosition} {
+		if math.IsNaN(float64(p.X)) || math.IsNaN(float64(p.Y)) || math.IsNaN(float64(p.Z)) ||
+			math.IsInf(float64(p.X), 0) || math.IsInf(float64(p.Y), 0) || math.IsInf(float64(p.Z), 0) {
+			t.Fatalf("non-finite ApparentPosition from Evaluate: %+v", p)
+		}
+	}
+
+	_, mixer, _ := startRealtimeMixer(t, sound.SoftwareOutputOptions{SampleRate: 8000, Channels: 2})
+	mixer.SetAcoustics(eng)
+	mixer.SetListener3D(nanL)
+	fx := mixer.PCMEffect(makeSinePCM(440, 0.5, 4096, 8000, 1), "sfx", 4)
+	pb := fx.Play3D(sound.V3(nan, 0, -5), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+	mixer.StepAcoustics(16 * time.Millisecond)
+	if occ.count != 0 {
+		t.Fatalf("Play3D/StepAcoustics with non-finite coordinates called occluder %d times, want 0", occ.count)
+	}
+	app := pb.ApparentPosition()
+	if math.IsNaN(float64(app.X)) || math.IsNaN(float64(app.Y)) || math.IsNaN(float64(app.Z)) {
+		t.Fatalf("Playback3D.ApparentPosition propagated NaN: %+v", app)
+	}
+}
+
+func TestPortalRoutingUnobstructedCrossZoneAndDistantDoor(t *testing.T) {
+	roomA := sound.Zone{Name: "roomA", Shape: sound.BoxZone{Min: sound.V3(-100, -5, -5), Max: sound.V3(100, 5, 5)}, Bus: "roomA"}
+	roomB := sound.Zone{Name: "roomB", Shape: sound.BoxZone{Min: sound.V3(-100, -5, -15), Max: sound.V3(100, 5, -5)}, Bus: "roomB"}
+	zr := sound.NewZoneRouter("outdoor", roomA, roomB)
+
+	listener := sound.Listener3D{
+		Position: sound.V3(0, 0, 0),
+		Forward:  sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Near:     1,
+		Far:      20,
+	}
+
+	// 1. Unobstructed cross-zone LOS must NOT detour through a doorway or apply portal muffling.
+	emptyOcc := &boxWorldOccluder{}
+	engOpen := sound.NewAcousticEngine(sound.AcousticConfig{Occluder: emptyOcc, SmoothTime: -1})
+	engOpen.SetZoneRouter(zr)
+	engOpen.AddPortal(sound.AcousticPortal{
+		ID:       "side_door",
+		ZoneA:    "roomA",
+		ZoneB:    "roomB",
+		Position: sound.V3(8, 0, -5),
+		Normal:   sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Width:    2,
+		Height:   3,
+		Openness: 1,
+	})
+	src := sound.V3(-2, 0, -8)
+	stOpen := engOpen.Evaluate(listener, src, sound.Spatial3DOptions{})
+	if stOpen.ViaPortal {
+		t.Fatalf("unobstructed cross-zone LOS should not route via portal: %+v", stOpen)
+	}
+	if stOpen.ApparentPosition != src || stOpen.DirectGain != 1 || stOpen.CutoffHz != 0 {
+		t.Fatalf("unobstructed cross-zone LOS altered direct audio: %+v", stOpen)
+	}
+
+	// 2. Distant door beyond Far must NOT silence a closer behind-wall source.
+	wallOcc := &boxWorldOccluder{}
+	wallOcc.addBox(sound.V3(0, 0, -5), sound.V3(100, 4, 0.25), sound.AcousticMaterialWood)
+	engWall := sound.NewAcousticEngine(sound.AcousticConfig{Occluder: wallOcc, SmoothTime: -1})
+	engWall.SetZoneRouter(zr)
+	engWall.AddPortal(sound.AcousticPortal{
+		ID:       "far_door",
+		ZoneA:    "roomA",
+		ZoneB:    "roomB",
+		Position: sound.V3(40, 0, -5), // path len > 80 >> Far(20)
+		Normal:   sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Width:    2,
+		Height:   3,
+		Openness: 0,
+	})
+	srcClose := sound.V3(0, 0, -7) // directDist = 7 < Far(20)
+	closedSt := engWall.Evaluate(listener, srcClose, sound.Spatial3DOptions{})
+	closedAudible := listener.Spatialize(closedSt.ApparentPosition, sound.Spatial3DOptions{}).Gain * closedSt.DirectGain
+
+	engWall.SetPortalOpenness("far_door", 1)
+	farOpenSt := engWall.Evaluate(listener, srcClose, sound.Spatial3DOptions{})
+	farOpenAudible := listener.Spatialize(farOpenSt.ApparentPosition, sound.Spatial3DOptions{}).Gain * farOpenSt.DirectGain
+	if farOpenSt.ViaPortal {
+		t.Fatalf("door beyond Far should not route audio: %+v", farOpenSt)
+	}
+	if !(farOpenAudible >= closedAudible-1e-4 && farOpenAudible > 0.1) {
+		t.Fatalf("opening distant door beyond Far silenced source: closed=%v open=%v", closedAudible, farOpenAudible)
+	}
+
+	// 3. Moderately distant door inside Far must never drop total audible gain below direct wall transmission.
+	engMid := sound.NewAcousticEngine(sound.AcousticConfig{Occluder: wallOcc, SmoothTime: -1})
+	engMid.SetZoneRouter(zr)
+	engMid.AddPortal(sound.AcousticPortal{
+		ID:       "mid_door",
+		ZoneA:    "roomA",
+		ZoneB:    "roomB",
+		Position: sound.V3(8, 0, -5), // totalLen ~= 9.4 + 8.2 = 17.6 < Far(20)
+		Normal:   sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Width:    2,
+		Height:   3,
+		Openness: 1,
+	})
+	midSt := engMid.Evaluate(listener, srcClose, sound.Spatial3DOptions{})
+	midAudible := listener.Spatialize(midSt.ApparentPosition, sound.Spatial3DOptions{}).Gain * midSt.DirectGain
+	if !(midAudible >= closedAudible-1e-4) {
+		t.Fatalf("opening moderately distant door reduced audible gain: closed=%v open=%v", closedAudible, midAudible)
+	}
+}
+
+func TestStepAcousticsRoundRobinCursorFairness(t *testing.T) {
+	occ := &boxWorldOccluder{}
+	occ.addBox(sound.V3(0, 0, -4), sound.V3(20, 4, 0.25), sound.AcousticMaterialConcrete)
+
+	_, mixer, _ := startRealtimeMixer(t, sound.SoftwareOutputOptions{SampleRate: 8000, Channels: 2})
+	eng := sound.NewAcousticEngine(sound.AcousticConfig{
+		Occluder:       occ,
+		UpdateInterval: 50 * time.Millisecond,
+		RaycastBudget:  1,
+		SampleRays:     1,
+		SmoothTime:     -1,
+	})
+	mixer.SetAcoustics(eng)
+	mixer.SetListener3D(sound.Listener3D{Position: sound.V3(0, 0, 0), Forward: sound.V3(0, 0, -1), Up: sound.V3(0, 1, 0)})
+
+	fx := mixer.PCMEffect(makeSinePCM(440, 0.5, 4096, 8000, 1), "sfx", 8)
+	// Voice 0 skips occlusion; voices 1..3 start unoccluded then move behind the wall.
+	_ = fx.Play3D(sound.V3(0, 0, -2), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{DisableOcclusion: true})
+	v1 := fx.Play3D(sound.V3(0, 0, -2), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+	v2 := fx.Play3D(sound.V3(0, 0, -2), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+	v3 := fx.Play3D(sound.V3(0, 0, -2), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+
+	v1.SetPosition(sound.V3(0, 0, -8))
+	v2.SetPosition(sound.V3(0, 0, -8))
+	v3.SetPosition(sound.V3(0, 0, -8))
+
+	// With budget=1 and voice 0 disabled, 3 steps must update v1, v2, AND v3 (without starving v3!).
+	mixer.StepAcoustics(50 * time.Millisecond)
+	mixer.StepAcoustics(16 * time.Millisecond)
+	mixer.StepAcoustics(16 * time.Millisecond)
+	if !(v1.Occlusion() > 0.5 && v2.Occlusion() > 0.5 && v3.Occlusion() > 0.5) {
+		t.Fatalf("round-robin cursor starved voice: occ = (%v, %v, %v), want all > 0.5",
+			v1.Occlusion(), v2.Occlusion(), v3.Occlusion())
+	}
+}
+
+func TestPlayback3DSetPositionUpdatesApparentPositionImmediately(t *testing.T) {
+	_, mixer, _ := startRealtimeMixer(t, sound.SoftwareOutputOptions{SampleRate: 8000, Channels: 2})
+	eng := sound.NewAcousticEngine(sound.AcousticConfig{Occluder: &boxWorldOccluder{}, SmoothTime: -1})
+	mixer.SetAcoustics(eng)
+	mixer.SetListener3D(sound.Listener3D{Position: sound.V3(0, 0, 0), Forward: sound.V3(0, 0, -1), Up: sound.V3(0, 1, 0)})
+
+	fx := mixer.PCMEffect(makeSinePCM(440, 0.5, 4096, 8000, 1), "sfx", 4)
+	pb := fx.Play3D(sound.V3(-5, 0, -5), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+	if !(pb.Pan() < -0.5) {
+		t.Fatalf("initial pan = %v, want < -0.5", pb.Pan())
+	}
+
+	// Move playback to the right WITHOUT calling StepAcoustics yet: ApparentPosition and Pan must update immediately!
+	nextPos := sound.V3(5, 0, -5)
+	pb.SetPosition(nextPos)
+	if got := pb.ApparentPosition(); got != nextPos {
+		t.Fatalf("ApparentPosition after SetPosition = %+v, want %+v", got, nextPos)
+	}
+	if got := pb.AcousticState().ApparentPosition; got != nextPos {
+		t.Fatalf("AcousticState().ApparentPosition after SetPosition = %+v, want %+v", got, nextPos)
+	}
+	if !(pb.Pan() > 0.5) {
+		t.Fatalf("Pan after SetPosition = %v, want > 0.5", pb.Pan())
+	}
+}

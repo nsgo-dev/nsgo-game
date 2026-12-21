@@ -955,8 +955,6 @@ type SoundPortalDoc struct {
 	Size [2]float32 `yaml:"size,omitempty"`
 	// Openness is the initial aperture openness in [0, 1] (0 closed, 1 fully open); omitted defaults to 1.
 	Openness *float32 `yaml:"openness,omitempty" schema:"minimum=0,maximum=1"`
-	// ClosedMaterial optionally names the built-in acoustic material applied when closed ("concrete", "brick", "wood", "glass", "metal", "drywall", "fabric", "foliage").
-	ClosedMaterial string `yaml:"closedMaterial,omitempty" schema:"enum=concrete|brick|wood|glass|metal|drywall|fabric|foliage"`
 }
 
 // EffectiveOpenness returns p's openness in [0, 1], defaulting to 1 when p is nil or Openness is omitted.
@@ -2954,9 +2952,6 @@ func validateSound(p []string, where string, o *ObjectDoc) error {
 			if !isFinite(v) || v < 0 || v > 1 {
 				return fieldErr(at(p, "soundPortal", "openness"), "sceneformat: %s soundPortal openness %v must be in [0, 1]", where, v)
 			}
-		}
-		if sp.ClosedMaterial != "" && !validAcousticMaterialPreset(sp.ClosedMaterial) {
-			return fieldErr(at(p, "soundPortal", "closedMaterial"), "sceneformat: %s soundPortal closedMaterial %q must be concrete, brick, wood, glass, metal, drywall, fabric, or foliage", where, sp.ClosedMaterial)
 		}
 	}
 	if am := o.AcousticMaterial; am != nil {

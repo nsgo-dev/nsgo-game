@@ -742,7 +742,6 @@ layers:
           zoneB: roomB
           size: [2, 3]
           openness: 0
-          closedMaterial: wood
       - id: alarm
         x: -4
         y: 0
@@ -800,11 +799,6 @@ layers:
 			name:    "soundPortal openness > 1",
 			yaml:    "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: p\n        soundPortal:\n          zoneA: a\n          zoneB: b\n          openness: 1.5\n",
 			wantErr: "openness",
-		},
-		{
-			name:    "soundPortal invalid closedMaterial",
-			yaml:    "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: p\n        soundPortal:\n          zoneA: a\n          zoneB: b\n          closedMaterial: lava\n",
-			wantErr: "closedMaterial",
 		},
 		{
 			name:    "acousticMaterial invalid preset",
@@ -925,5 +919,75 @@ layers:
 	if !em.Playback().AcousticState().ViaPortal {
 		t.Fatal("expected ViaPortal=true after opening door")
 	}
+	// Non-finite +Inf / -Inf / NaN openness must clamp to 0 matching AcousticEngine.SetPortalOpenness.
+	for _, bad := range []float32{float32(math.Inf(1)), float32(math.Inf(-1)), float32(math.NaN())} {
+		if !soundScene.SetPortalOpenness("door", bad) {
+			t.Fatalf("SetPortalOpenness(%v) returned false", bad)
+		}
+		if got := soundScene.PortalsByID["door"].Portal.Openness; got != 0 {
+			t.Fatalf("SetPortalOpenness(%v) stored Openness = %v, want 0", bad, got)
+		}
+	}
 	soundScene.StopAll()
+}
+
+func TestPrefabInstancingRewritesSoundPortalZones(t *testing.T) {
+	scenes := newMemScenes(map[string]string{
+		"prefabs/rooms.scene.yaml": `version: 4
+layers:
+  - name: world
+    objects:
+      - id: roomA
+        soundZone:
+          bus: roomA
+          size: [10, 4, 10]
+      - id: roomB
+        soundZone:
+          bus: roomB
+          size: [10, 4, 10]
+      - id: inner_door
+        soundPortal:
+          zoneA: roomA
+          zoneB: roomB
+      - id: exit_door
+        soundPortal:
+          zoneA: roomA
+          zoneB: outdoor_zone
+`,
+	})
+	levelRaw := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: outdoor_zone
+        soundZone:
+          bus: outdoor
+          size: [50, 10, 50]
+      - id: wing1
+        scene: prefabs/rooms.scene.yaml
+`
+	doc, err := sceneformat.Parse([]byte(levelRaw))
+	if err != nil {
+		t.Fatalf("Parse level: %v", err)
+	}
+	resolved, err := sceneformat.Resolve(doc, scenes)
+	if err != nil {
+		t.Fatalf("Resolve level: %v", err)
+	}
+	portals := sceneformat.ExtractSoundPortals3D(resolved)
+	if len(portals) != 2 {
+		t.Fatalf("expected 2 portals, got %+v", portals)
+	}
+	byID := map[string]sound.AcousticPortal{}
+	for _, p := range portals {
+		byID[p.ID] = p
+	}
+	inner, ok := byID["wing1/inner_door"]
+	if !ok || inner.ZoneA != "wing1/roomA" || inner.ZoneB != "wing1/roomB" {
+		t.Fatalf("inner_door portal zones not prefixed: %+v (ok=%v)", inner, ok)
+	}
+	exit, ok := byID["wing1/exit_door"]
+	if !ok || exit.ZoneA != "wing1/roomA" || exit.ZoneB != "outdoor_zone" {
+		t.Fatalf("exit_door portal zones unexpected (want wing1/roomA -> outdoor_zone): %+v (ok=%v)", exit, ok)
+	}
 }
