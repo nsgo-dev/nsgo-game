@@ -176,6 +176,7 @@ var formatVersions = map[string]string{
 	"ai.BTFormatVersion":                            "ai#bt",
 	"ai.BTSnapshotVersion":                          "",
 	"ai.StateTreeFormatVersion":                     "ai#statetree",
+	"ai.StateTreeSnapshotVersion":                   "",
 	"ai.GOAPVersion":                                "ai#goap",
 	"ai.UtilityVersion":                             "ai",
 	"anim3d.EventsSidecarVersion":                   "anim3d",
@@ -400,6 +401,7 @@ var formatVersions = map[string]string{
 var notFormatVersions = map[string]string{
 	"online/accounts/sqlstore.SchemaVersion":        "the version of a PostgreSQL schema, which lives in the database",
 	"ai.BTSnapshotVersion":                          "the version of in-memory/JSON behavior tree snapshots saved inside game save slots rather than a standalone file format; docs/public/en/ai.md documents it",
+	"ai.StateTreeSnapshotVersion":                   "the version of in-memory/JSON state tree snapshots saved inside game save slots or embedded in behavior tree snapshots rather than a standalone file format; docs/public/en/ai.md documents it",
 	"battle.SnapshotVersion":                        "the version of in-memory/JSON battle snapshots saved inside game save slots rather than a standalone file format; docs/public/en/battle.md documents it",
 	"online/cloudsave/sqlstore.SchemaVersion":       "the version of a PostgreSQL schema, which lives in the database",
 	"online/economy/sqlstore.SchemaVersion":         "the version of the economy SQLite or PostgreSQL schema, which lives in the database",
