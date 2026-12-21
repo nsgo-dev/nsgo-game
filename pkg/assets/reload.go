@@ -20,7 +20,7 @@ import (
 
 // Reload replaces the loaded assets that were read from uri with data, the file's new contents, and returns the names of the assets it replaced (or scheduled for async audio decode), in the order of their groups and of the assets in each; hot reload (tooling/hotreload's Watcher.WatchAssets) calls it when a file changes on disk. It runs on the engine goroutine, as the Manager's other methods do.
 //
-// An atlas whose JSON is uri is parsed again with sprite.LoadAtlas, and one whose image is uri draws data from then on, its frames unchanged; either way the *sprite.Atlas the group holds is updated in place, so code that kept the pointer sees the edit. An image whose source is uri shows data, and raw bytes read from uri become data. A custom asset (AddCustom, AddCustomSized, AddCustomLoader, or AddStepped) re-runs its loader (off the engine goroutine for custom and sized loaders, on the engine goroutine for stepped loaders), releases the replaced value via its release hook, and preserves the previous value on error. A sound whose URI is uri decodes data asynchronously through audio.LoadSound, swaps the *audio.Sound atomically and closes the previous one, and increments Revision once decoding succeeds; decode errors preserve the previous sound. A scene (AddScene) re-resolves and rebuilds its *sceneformat.BuiltScene whenever uri matches the scene file, an inherited or instanced sub-scene, or any transitive dependency (tilemap, tileset, material, particles, skeleton, model, atlas, image, or sound), preserving the previous scene on parse or build errors.
+// An atlas whose JSON is uri is parsed again with sprite.LoadAtlas, and one whose image is uri draws data from then on, its frames unchanged; either way the *sprite.Atlas the group holds is updated in place, so code that kept the pointer sees the edit. An image whose source is uri shows data, and raw bytes read from uri become data. A custom asset (AddCustom, AddCustomSized, AddCustomLoader, or AddStepped) re-runs its loader (off the engine goroutine for custom and sized loaders, on the engine goroutine for stepped loaders), releases the replaced value via its release hook, and preserves the previous value on error. A sound whose URI is uri decodes data asynchronously through audio.LoadSound, swaps the *audio.Sound atomically, and increments Revision once decoding succeeds; the previous *audio.Sound stays open, still playing and playable, until the group is released, so a game that kept it should fetch the sound again after Revision changes to hear the edit; decode errors preserve the previous sound. A scene (AddScene) re-resolves and rebuilds its *sceneformat.BuiltScene whenever uri matches the scene file, an inherited or instanced sub-scene, or any transitive dependency (tilemap, tileset, material, particles, skeleton, model, atlas, image, or sound), preserving the previous scene on parse or build errors.
 //
 // For an image, an atlas's too, that ships in several densities (core.ImageSource.Scales), uri is the file the screen's pixel ratio picks, such as "asset:hero@2x.png" on a 2x screen, and the image keeps that file's name and so its density; saving a density the screen does not show changes nothing. Assets a group has not loaded are skipped, as are files that a group reads from the file system SetFS mounted on it, such as a DLC pack overriding the base file at uri.
 //
@@ -282,11 +282,9 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 	return names, errors.Join(errs...)
 }
 
-// startSoundReload decodes data asynchronously through audio.LoadSound on the
-// engine goroutine, atomically swaps g.sounds[name], closes the previous
-// *audio.Sound, updates memory accounting (and optional extraRawKey in g.rawBytes),
-// and increments Revision on success. Decode errors preserve the previous working
-// sound and leave Revision unchanged.
+// startSoundReload decodes data asynchronously through audio.LoadSound on the engine goroutine, atomically swaps g.sounds[name], updates memory accounting (and optional extraRawKey in g.rawBytes), and increments Revision on success. Decode errors preserve the previous working sound and leave Revision unchanged.
+//
+// The replaced *audio.Sound is retired rather than closed: the game may hold it from Group.Sound or Manager.Sound (for a sound.Mixer effect, say) or be playing it, and NSGo's audio.Sound has no way to swap its data in place, so closing it would end those playbacks and make every later Play on it silent. Retired sounds close when the group releases the name or its values.
 func (g *Group) startSoundReload(name string, data []byte, extraRawKey string) {
 	m := g.m
 	gen := g.gen
@@ -321,7 +319,10 @@ func (g *Group) startSoundReload(name string, data []byte, extraRawKey string) {
 				g.rawBytes[extraRawKey] = dataLen
 			}
 			if old != nil && old != next {
-				old.Close()
+				if g.retiredSounds == nil {
+					g.retiredSounds = map[string][]*audio.Sound{}
+				}
+				g.retiredSounds[name] = append(g.retiredSounds[name], old)
 			}
 			m.trackSoundMemory(g, assetSpec{name: name})
 			m.revision.Set(m.revision.GetUntracked() + 1)
@@ -380,7 +381,7 @@ const (
 
 // ReloadAsset reloads the loaded assets that match key by asset name, URI, relative path, or (for scenes) inherited/instanced sub-scene or transitive dependency path, reading fresh bytes through each group's reader (the group's FS, Manager.ReadAsset, or the Manager's FS). When groupName is non-empty, only that group is searched. It returns an empty slice and a nil error when no loaded asset matches key, and an error when groupName names no group.
 //
-// The reads, atlas parses, custom loaders, and scene resolution/dependency fetches run off the engine goroutine, as they do in Group.Load, while ReloadAsset waits for them, so a reader or loader must not wait on the engine goroutine. When ctx is done first, ReloadAsset returns ctx's error and changes nothing. The results are applied on the engine goroutine: an atlas is updated in place (*cur = *next), so the *sprite.Atlas pointers the game holds stay valid; custom assets release their replaced values; scenes rebuild their *sceneformat.BuiltScene; file-backed sounds decode asynchronously through audio.LoadSound, closing the replaced *audio.Sound and incrementing Revision once decoding completes. A failed read, parse, or build leaves the previous asset in place and is reported both in the item's Err and in the joined error. Images or sounds with no file behind them and image files at a density the screen does not show are reported in Skipped and left unchanged. Revision goes up by one when at least one asset was replaced synchronously.
+// The reads, atlas parses, custom loaders, and scene resolution/dependency fetches run off the engine goroutine, as they do in Group.Load, while ReloadAsset waits for them, so a reader or loader must not wait on the engine goroutine. When ctx is done first, ReloadAsset returns ctx's error and changes nothing. The results are applied on the engine goroutine: an atlas is updated in place (*cur = *next), so the *sprite.Atlas pointers the game holds stay valid; custom assets release their replaced values; scenes rebuild their *sceneformat.BuiltScene; file-backed sounds decode asynchronously through audio.LoadSound and increment Revision once decoding completes, keeping the replaced *audio.Sound open until the group is released. A failed read, parse, or build leaves the previous asset in place and is reported both in the item's Err and in the joined error. Images or sounds with no file behind them and image files at a density the screen does not show are reported in Skipped and left unchanged. Revision goes up by one when at least one asset was replaced synchronously.
 //
 // Call ReloadAsset on the engine goroutine.
 func (m *Manager) ReloadAsset(ctx context.Context, groupName, key string) ([]ReloadedAsset, error) {

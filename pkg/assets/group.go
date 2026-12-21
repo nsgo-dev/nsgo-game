@@ -125,6 +125,7 @@ type Group struct {
 	atlasURIs      map[string]string
 	sounds         map[string]*audio.Sound
 	soundReloadGen map[string]uint64
+	retiredSounds  map[string][]*audio.Sound
 	images         map[string]core.ImageSource
 	bytes          map[string][]byte
 	custom         map[string]customEntry
@@ -380,6 +381,10 @@ func (g *Group) releaseSpecValue(name string) {
 	if g.soundReloadGen != nil {
 		g.soundReloadGen[name]++
 	}
+	for _, s := range g.retiredSounds[name] {
+		s.Close()
+	}
+	delete(g.retiredSounds, name)
 	if c, ok := g.custom[name]; ok {
 		if c.release != nil && c.value != nil {
 			c.release(c.value)
@@ -1720,6 +1725,12 @@ func (g *Group) releaseLoadedValues() {
 			s.Close()
 		}
 	}
+	for _, retired := range g.retiredSounds {
+		for _, s := range retired {
+			s.Close()
+		}
+	}
+	g.retiredSounds = nil
 	for _, c := range g.custom {
 		if c.release != nil && c.value != nil {
 			c.release(c.value)
