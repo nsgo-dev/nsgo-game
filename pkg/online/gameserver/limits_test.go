@@ -1,10 +1,16 @@
 package gameserver_test
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/online/audit"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
@@ -43,24 +49,195 @@ func TestGuardRejectsOversizedBeforeBuffering(t *testing.T) {
 }
 
 func TestGuardValidatorRejectsAndCountsPerPeer(t *testing.T) {
-	g := gameserver.NewGuard(gameserver.Limits{}, gameserver.LimitDisconnect)
-	g.Validate = func(_ netplay.PeerID, p netplay.Packet) error {
+	// Under LimitThrottle, a Validate error rejects the bad packet while keeping the peer connected.
+	gt := gameserver.NewGuard(gameserver.Limits{}, gameserver.LimitThrottle)
+	gt.Validate = func(_ netplay.PeerID, p netplay.Packet) error {
 		if string(p.Payload) == "bad" {
 			return errors.New("speed hack")
 		}
 		return nil
 	}
-	if _, err := g.Check(1, netplay.Packet{Payload: []byte("bad")}); !errors.Is(err, gameserver.ErrInvalidInput) {
-		t.Fatalf("bad input = %v", err)
+	if action, err := gt.Check(1, netplay.Packet{Payload: []byte("bad")}); action != gameserver.GuardThrottle || !errors.Is(err, gameserver.ErrInvalidInput) {
+		t.Fatalf("throttle bad input = %v, %v", action, err)
 	}
-	if action, err := g.Check(1, netplay.Packet{Payload: []byte("good")}); action != gameserver.GuardAllow || err != nil {
-		t.Fatalf("good input = %v, %v", action, err)
+	if action, err := gt.Check(1, netplay.Packet{Payload: []byte("good")}); action != gameserver.GuardAllow || err != nil {
+		t.Fatalf("throttle good input = %v, %v", action, err)
 	}
-	if g.Stats(1).Violations != 1 {
-		t.Fatalf("violations = %d, want 1", g.Stats(1).Violations)
+	if gt.Stats(1).Violations != 1 {
+		t.Fatalf("violations = %d, want 1", gt.Stats(1).Violations)
 	}
-	if g.Stats(2).Violations != 0 {
+	if gt.Stats(2).Violations != 0 {
 		t.Fatal("violation leaked to another peer")
+	}
+
+	// Under LimitDisconnect (with MaxViolationScore == 0), Validate errors honor LimitDisconnect immediately.
+	gd := gameserver.NewGuard(gameserver.Limits{}, gameserver.LimitDisconnect)
+	gd.Validate = gt.Validate
+	if action, err := gd.Check(1, netplay.Packet{Payload: []byte("bad")}); action != gameserver.GuardDisconnect || !errors.Is(err, gameserver.ErrInvalidInput) {
+		t.Fatalf("disconnect bad input = %v, %v; want GuardDisconnect + ErrInvalidInput", action, err)
+	}
+	if action, err := gd.Check(1, netplay.Packet{Payload: []byte("good")}); action != gameserver.GuardDisconnect || !errors.Is(err, gameserver.ErrPeerDisconnected) {
+		t.Fatalf("after disconnect = %v, %v; want GuardDisconnect + ErrPeerDisconnected", action, err)
+	}
+}
+
+func TestGuardProgressiveStrikesAndDecay(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var events []gameserver.ViolationEvent
+	g := gameserver.NewGuard(gameserver.Limits{
+		MaxViolationScore: 5,
+		ViolationDecay:    1, // 1 point per second
+	}, gameserver.LimitDisconnect)
+	g.Now = func() time.Time { return now }
+	g.OnViolation = func(ev gameserver.ViolationEvent) {
+		events = append(events, ev)
+	}
+	g.Validate = func(_ netplay.PeerID, p netplay.Packet) error {
+		switch string(p.Payload) {
+		case "minor":
+			return gameserver.Strike(2, "minor anomaly")
+		case "major":
+			return gameserver.Strike(4, "major cheat")
+		}
+		return nil
+	}
+
+	// Strike 1: +2 -> score 2 < 5 => throttle, stays connected.
+	if action, err := g.Check(7, netplay.Packet{Payload: []byte("minor")}); action != gameserver.GuardThrottle || !errors.Is(err, gameserver.ErrInvalidInput) {
+		t.Fatalf("first strike = %v, %v; want GuardThrottle", action, err)
+	}
+	if got := g.Score(7); got != 2 {
+		t.Fatalf("score after strike 1 = %v, want 2", got)
+	}
+
+	// Advance 1.5s => score decays to 0.5.
+	now = now.Add(1500 * time.Millisecond)
+	if got := g.Score(7); got != 0.5 {
+		t.Fatalf("decayed score = %v, want 0.5", got)
+	}
+
+	// Strike 2: +4 -> score 4.5 < 5 => still throttle.
+	if action, _ := g.Check(7, netplay.Packet{Payload: []byte("major")}); action != gameserver.GuardThrottle {
+		t.Fatalf("second strike = %v, want GuardThrottle (score 4.5 < 5)", action)
+	}
+
+	// External RecordViolation: +1 -> score 5.5 >= 5 => escalates to GuardDisconnect!
+	if action := g.RecordViolation(7, gameserver.ViolationClockSkew, 1, "clock +15%"); action != gameserver.GuardDisconnect {
+		t.Fatalf("third strike via RecordViolation = %v, want GuardDisconnect", action)
+	}
+	if len(events) != 3 {
+		t.Fatalf("OnViolation emitted %d events, want 3", len(events))
+	}
+	if events[2].Action != gameserver.GuardDisconnect || events[2].Kind != gameserver.ViolationClockSkew || events[2].Score < 5 {
+		t.Fatalf("final ViolationEvent = %+v", events[2])
+	}
+}
+
+func TestGuardOnViolationEmitsBeforeHostDrainResetAndAuditsJSONL(t *testing.T) {
+	dir := t.TempDir()
+	aw, err := audit.Open(audit.Options{Dir: dir})
+	if err != nil {
+		t.Fatalf("audit.Open: %v", err)
+	}
+
+	var mu sync.Mutex
+	var events []gameserver.ViolationEvent
+	var statsDuringCallback gameserver.PeerStats
+
+	g := gameserver.NewGuard(gameserver.Limits{
+		MaxMessageSize: 8,
+	}, gameserver.LimitDisconnect)
+	auditHook := gameserver.ViolationAuditLogger(aw, func(p netplay.PeerID) string {
+		return "acct-bad-peer"
+	})
+	g.OnViolation = func(ev gameserver.ViolationEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		statsDuringCallback = g.Stats(ev.Peer)
+		mu.Unlock()
+		auditHook(ev)
+	}
+
+	srv, err := netplay.ListenWebSocket("127.0.0.1:0", 1, netplay.Auth{})
+	if err != nil {
+		t.Fatalf("ListenWebSocket: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	rooms := gameserver.NewRooms()
+	runner := &gameserver.Runner{}
+	host := &gameserver.Host{
+		Transport: srv,
+		Guard:     g,
+		Rooms:     rooms,
+		Runner:    runner,
+		Step:      5 * time.Millisecond,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	hostDone := make(chan error, 1)
+	go func() { hostDone <- host.Run(ctx) }()
+
+	cli, err := netplay.DialWebSocket("ws://"+srv.Addr().String(), nil)
+	if err != nil {
+		cancel()
+		t.Fatalf("DialWebSocket: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+	peerID := cli.LocalID()
+
+	// Send an oversized packet so Guard triggers GuardDisconnect and Host.drain kicks + resets the peer.
+	if err := cli.Send(1, netplay.ChannelReliableOrdered, make([]byte, 32)); err != nil {
+		cancel()
+		t.Fatalf("Send: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(events)
+		mu.Unlock()
+		if n > 0 && g.Stats(peerID).Violations == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-hostDone
+	if err := aw.Close(); err != nil {
+		t.Fatalf("audit.Close: %v", err)
+	}
+
+	mu.Lock()
+	gotEvents := append([]gameserver.ViolationEvent(nil), events...)
+	cbStats := statsDuringCallback
+	mu.Unlock()
+
+	if len(gotEvents) == 0 {
+		t.Fatal("OnViolation never fired before Host.drain reset peer")
+	}
+	ev := gotEvents[0]
+	if ev.Peer != peerID || ev.Action != gameserver.GuardDisconnect || ev.Kind != gameserver.ViolationMessageTooLarge {
+		t.Fatalf("ViolationEvent = %+v", ev)
+	}
+	if ev.Stats.Violations != 1 || cbStats.Violations != 1 {
+		t.Fatalf("OnViolation saw wiped stats: ev.Stats=%+v cbStats=%+v", ev.Stats, cbStats)
+	}
+	if after := g.Stats(peerID); after.Violations != 0 {
+		t.Fatalf("Host.drain did not reset peer stats after disconnect: %+v", after)
+	}
+
+	// Verify the JSONL audit file recorded the disconnect violation.
+	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("audit files = %v, err=%v", files, err)
+	}
+	raw, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	if !strings.Contains(string(raw), `"action":"guard.disconnect"`) || !strings.Contains(string(raw), `"subject":"acct-bad-peer"`) {
+		t.Fatalf("audit log missing guard.disconnect record:\n%s", raw)
 	}
 }
 

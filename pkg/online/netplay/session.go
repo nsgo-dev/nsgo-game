@@ -75,6 +75,8 @@ type Auth struct {
 	Congestion CongestionConfig
 	// TrustedProxies lists reverse-proxy IP addresses or CIDR ranges (such as "127.0.0.1", "10.0.0.0/8", or "fc00::/7") whose Forwarded and X-Forwarded-For upgrade headers WebSocketServer and WebTransportServer trust when resolving a client's RemoteAddr. When empty (the default), forwarded headers are always ignored and the immediate socket peer address is used. When both headers are present, RFC 7239 Forwarded takes precedence over X-Forwarded-For, so proxies that only emit one should strip client-supplied values of the other. Invalid IPs, invalid CIDRs, or zoned IPv6 addresses make the server constructor return an error. Ignored by UDPServer.
 	TrustedProxies []string
+	// PreAuth configures pre-authentication handshake rate limits, concurrent handshake caps, per-IP active connection caps, and initial IP/CIDR bans enforced before Auth.Verify or expensive cryptographic work runs on WebSocketServer, UDPServer, and WebTransportServer.
+	PreAuth PreAuthLimits
 }
 
 // DialOptions is what a client presents in the connection handshake: its credential, the build string the server may gate on, an optional resume token, channel configuration, and optional compression configuration.
@@ -135,6 +137,9 @@ func validateAuth(auth Auth) error {
 		return err
 	}
 	if _, err := parseTrustedProxies(auth.TrustedProxies); err != nil {
+		return err
+	}
+	if err := auth.PreAuth.Validate(); err != nil {
 		return err
 	}
 	return nil
@@ -620,6 +625,7 @@ type sessionTable struct {
 	draining        bool
 	drainReason     string
 	drainRetryAfter time.Duration
+	onUnlink        func(link any)
 }
 
 func newSessionTable(auth Auth, serverID PeerID, udp bool) *sessionTable {
@@ -654,6 +660,18 @@ func (t *sessionTable) now() time.Time {
 // rotate gives s a fresh resume secret, so a resume token seen on an old connection is useless afterwards.
 func (s *session) rotate() {
 	_, _ = rand.Read(s.secret[:])
+}
+
+// peekResume returns the session h would resume without mutating it, or nil.
+func (t *sessionTable) peekResume(h hello) *session {
+	if h.resumePeer == 0 {
+		return nil
+	}
+	s := t.sessions[h.resumePeer]
+	if s == nil || s.pending || subtle.ConstantTimeCompare(s.secret[:], h.resumeSecret[:]) != 1 {
+		return nil
+	}
+	return s
 }
 
 // resume returns the live or dropped session that h proves it owns, marked connected with fresh secrets, or nil.
@@ -762,8 +780,12 @@ func (t *sessionTable) drop(s *session, at time.Time) {
 	if !s.connected {
 		return
 	}
+	oldLink := s.link
 	s.connected = false
 	s.link = nil
+	if oldLink != nil && t.onUnlink != nil {
+		t.onUnlink(oldLink)
+	}
 	if t.graceFor(s) <= 0 {
 		t.leave(s)
 		return
@@ -805,12 +827,16 @@ func (t *sessionTable) leaveReason(s *session, reason string) {
 	if t.sessions[s.id] != s {
 		return
 	}
+	oldLink := s.link
 	delete(t.sessions, s.id)
 	if s.account != "" && t.byAccount[s.account] == s {
 		delete(t.byAccount, s.account)
 	}
 	s.connected = false
 	s.link = nil
+	if oldLink != nil && t.onUnlink != nil {
+		t.onUnlink(oldLink)
+	}
 	t.events.push(PeerEvent{Kind: PeerLeft, Peer: s.id, Account: s.account, Reason: reason})
 }
 

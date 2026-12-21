@@ -255,3 +255,40 @@ func ExampleNewCaptureTransport() {
 	// v=1 t=0ms dir=send peer=2 ch=reliable-ordered payload=ping
 	// v=1 t=16ms dir=recv peer=2 ch=unreliable payload=pong
 }
+
+// RPCRateLimitMiddleware and MaxPayloadMiddleware guard Router RPC handlers
+// before they run, answering over-quota RPC calls with CodeRateLimited.
+func ExampleRPCRateLimitMiddleware() {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv := netplay.NewRouter(hub.AddPeer(1))
+	cli := netplay.NewRouter(hub.AddPeer(2))
+	defer func() {
+		_ = srv.Close()
+		_ = cli.Close()
+	}()
+
+	const methodShoot netplay.MessageID = 16
+	srv.Use(
+		netplay.MaxPayloadMiddleware(64),
+		netplay.RPCRateLimitMiddleware(netplay.RPCRateLimitConfig{
+			Methods: map[netplay.MessageID]netplay.RPCRateLimit{
+				methodShoot: {RequestsPerSecond: 1, Burst: 1},
+			},
+			Now: srv.Now,
+		}),
+	)
+	srv.ServeRaw(methodShoot, func(_ netplay.PeerID, body []byte) ([]byte, error) {
+		return body, nil
+	})
+
+	for i := range 2 {
+		cli.CallRaw(1, methodShoot, []byte("shot"), netplay.CallOptions{}, func(resp []byte, err error) {
+			fmt.Printf("call %d: code=%s body=%q\n", i+1, netplay.StatusCode(err), string(resp))
+		})
+	}
+	srv.Poll()
+	cli.Poll()
+	// Output:
+	// call 1: code=ok body="shot"
+	// call 2: code=rate limited body=""
+}

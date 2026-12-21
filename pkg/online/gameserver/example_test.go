@@ -99,3 +99,85 @@ func ExampleRunner() {
 	// stopped after 3 ticks
 	// <nil>
 }
+
+// ClockSkewMonitor flags accelerated client tick streams (speedhacks or tick
+// injection) while tolerating jitter within JitterAllowance.
+func ExampleClockSkewMonitor() {
+	base := time.Unix(0, 0)
+	mon := gameserver.NewClockSkewMonitor(gameserver.ClockSkewConfig{
+		TickRate:        60,
+		MaxSkewRatio:    0.05,
+		JitterAllowance: 200 * time.Millisecond,
+	})
+	mon.ObserveAt(1, 1, base)
+	normal := mon.ObserveAt(1, 2, base.Add(16*time.Millisecond))
+	jump := mon.ObserveAt(1, 62, base.Add(32*time.Millisecond))
+	fmt.Println("normal:", normal.Flagged, "jump:", jump.Flagged)
+	// Output:
+	// normal: false jump: true
+}
+
+// MovementValidator rejects teleports, speedhacks, out-of-bounds Y values, and
+// non-finite coordinates, snapping rejected updates back to the last valid pose.
+func ExampleMovementValidator() {
+	now := time.Unix(0, 0)
+	v := gameserver.NewMovementValidator(gameserver.MovementConfig{
+		MaxSpeed:            10,
+		MaxTeleportDistance: 5,
+		Now:                 func() time.Time { return now },
+	})
+	v.SetPosition(1, gameserver.Vec3{X: 0, Y: 0, Z: 0}, now)
+	now = now.Add(100 * time.Millisecond)
+	ok := v.Check(7, 1, gameserver.Vec3{X: 1}, gameserver.Vec3{})
+	now = now.Add(100 * time.Millisecond)
+	bad := v.Check(7, 1, gameserver.Vec3{X: 50}, gameserver.Vec3{})
+	fmt.Println(ok.Allowed, bad.Allowed, bad.Violation, bad.Corrected.X)
+	// Output:
+	// true false teleport 1
+}
+
+// CooldownValidator enforces weapon fire rates and ability cooldowns while
+// absorbing network arrival jitter via GCRA virtual scheduling.
+func ExampleCooldownValidator() {
+	base := time.Unix(0, 0)
+	cv := gameserver.NewCooldownValidator(nil)
+	cv.Register("fire", gameserver.CooldownRule{
+		Interval:        100 * time.Millisecond,
+		JitterTolerance: 15 * time.Millisecond,
+	})
+	first := cv.AllowAt(1, "fire", base)
+	earlyOK := cv.AllowAt(1, "fire", base.Add(90*time.Millisecond))
+	tooFast := cv.AllowAt(1, "fire", base.Add(110*time.Millisecond))
+	fmt.Println(first.Allowed, earlyOK.Allowed, tooFast.Allowed)
+	// Output:
+	// true true false
+}
+
+// LagCompensator verifies shots against RTT-clamped historical hitboxes while
+// rejecting shots blocked by world occluders.
+func ExampleLagCompensator() {
+	base := time.Unix(0, 0)
+	lc := gameserver.NewLagCompensator(gameserver.LagCompensatorConfig{
+		MaxRewind:    250 * time.Millisecond,
+		JitterMargin: 20 * time.Millisecond,
+	})
+	lc.Record(base, 1, []gameserver.Hitbox{
+		{Entity: 2, Center: gameserver.Vec3{X: 0, Y: 0, Z: 10}, Radius: 1},
+	})
+	lc.Record(base.Add(100*time.Millisecond), 2, []gameserver.Hitbox{
+		{Entity: 2, Center: gameserver.Vec3{X: 10, Y: 0, Z: 10}, Radius: 1},
+	})
+	lc.SetPeerRTT(1, 100*time.Millisecond)
+	now := base.Add(100 * time.Millisecond)
+
+	hit := lc.VerifyHitAt(gameserver.HitQuery{
+		Peer: 1, Origin: gameserver.Vec3{}, Direction: gameserver.Vec3{Z: 1}, MaxDistance: 30, ShotTime: base,
+	}, now)
+	lc.AddOccluder(gameserver.Occluder{Min: gameserver.Vec3{X: -2, Y: -2, Z: 4}, Max: gameserver.Vec3{X: 2, Y: 2, Z: 6}})
+	blocked := lc.VerifyHitAt(gameserver.HitQuery{
+		Peer: 1, Origin: gameserver.Vec3{}, Direction: gameserver.Vec3{Z: 1}, MaxDistance: 30, ShotTime: base,
+	}, now)
+	fmt.Println("open:", hit.Hit, hit.Entity, "walled:", blocked.Hit, blocked.Occluded)
+	// Output:
+	// open: true 2 walled: false true
+}

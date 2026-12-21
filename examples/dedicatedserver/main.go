@@ -540,17 +540,9 @@ func drainRoom(room *gameserver.Room) {
 
 // guardFor builds the per-peer guard the limits section describes.
 func guardFor(cfg *gameserver.Config, policy gameserver.LimitPolicy) *gameserver.Guard {
-	l := cfg.Limits
 	return &gameserver.Guard{
 		Policy: policy,
-		Limits: gameserver.Limits{
-			PacketsPerSecond:   l.PacketsPerSecond,
-			BytesPerSecond:     l.BytesPerSecond,
-			BurstPackets:       l.BurstPackets,
-			BurstBytes:         l.BurstBytes,
-			MaxMessageSize:     l.MaxMessageSize,
-			MaxPendingReliable: l.MaxPendingReliable,
-		},
+		Limits: cfg.Limits.GuardLimits(),
 	}
 }
 

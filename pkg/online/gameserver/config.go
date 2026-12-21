@@ -88,15 +88,35 @@ type AuthConfig struct {
 	MaxPeers    int           `yaml:"maxPeers,omitempty"`
 }
 
-// LimitsConfig is the per-peer traffic guard: what it does past a limit, the sustained and burst rates, and the largest single message.
+// LimitsConfig is the per-peer traffic guard: what it does past a limit, the sustained and burst rates, owner-update bounds, the largest single message, and progressive violation strike thresholds.
 type LimitsConfig struct {
-	Policy             Policy  `yaml:"policy,omitempty"`
-	PacketsPerSecond   float64 `yaml:"packetsPerSecond,omitempty"`
-	BytesPerSecond     float64 `yaml:"bytesPerSecond,omitempty"`
-	BurstPackets       float64 `yaml:"burstPackets,omitempty"`
-	BurstBytes         float64 `yaml:"burstBytes,omitempty"`
-	MaxMessageSize     int     `yaml:"maxMessageSize,omitempty"`
-	MaxPendingReliable int     `yaml:"maxPendingReliable,omitempty"`
+	Policy                Policy  `yaml:"policy,omitempty"`
+	PacketsPerSecond      float64 `yaml:"packetsPerSecond,omitempty"`
+	BytesPerSecond        float64 `yaml:"bytesPerSecond,omitempty"`
+	BurstPackets          float64 `yaml:"burstPackets,omitempty"`
+	BurstBytes            float64 `yaml:"burstBytes,omitempty"`
+	OwnerUpdatesPerSecond float64 `yaml:"ownerUpdatesPerSecond,omitempty"`
+	BurstOwnerUpdates     float64 `yaml:"burstOwnerUpdates,omitempty"`
+	MaxMessageSize        int     `yaml:"maxMessageSize,omitempty"`
+	MaxPendingReliable    int     `yaml:"maxPendingReliable,omitempty"`
+	MaxViolationScore     float64 `yaml:"maxViolationScore,omitempty"`
+	ViolationDecay        float64 `yaml:"violationDecay,omitempty"`
+}
+
+// GuardLimits converts l into a runtime Limits struct for NewGuard.
+func (l LimitsConfig) GuardLimits() Limits {
+	return Limits{
+		PacketsPerSecond:      l.PacketsPerSecond,
+		BytesPerSecond:        l.BytesPerSecond,
+		BurstPackets:          l.BurstPackets,
+		BurstBytes:            l.BurstBytes,
+		OwnerUpdatesPerSecond: l.OwnerUpdatesPerSecond,
+		BurstOwnerUpdates:     l.BurstOwnerUpdates,
+		MaxMessageSize:        l.MaxMessageSize,
+		MaxPendingReliable:    l.MaxPendingReliable,
+		MaxViolationScore:     l.MaxViolationScore,
+		ViolationDecay:        l.ViolationDecay,
+	}
 }
 
 // RoomsConfig is the room manager's settings: the seats a new room gets, how long an empty room stays open, and the process-wide room and member caps.
@@ -227,7 +247,16 @@ func (c *Config) Validate() error {
 	if _, ok := c.Limits.Policy.GuardPolicy(); !ok {
 		return loaderr.Errorf("limits.policy", "set policy to throttle, drop or disconnect", "gameserver: unknown limits.policy %q", c.Limits.Policy)
 	}
-	for path, v := range map[string]float64{"limits.packetsPerSecond": c.Limits.PacketsPerSecond, "limits.bytesPerSecond": c.Limits.BytesPerSecond, "limits.burstPackets": c.Limits.BurstPackets, "limits.burstBytes": c.Limits.BurstBytes} {
+	for path, v := range map[string]float64{
+		"limits.packetsPerSecond":      c.Limits.PacketsPerSecond,
+		"limits.bytesPerSecond":        c.Limits.BytesPerSecond,
+		"limits.burstPackets":          c.Limits.BurstPackets,
+		"limits.burstBytes":            c.Limits.BurstBytes,
+		"limits.ownerUpdatesPerSecond": c.Limits.OwnerUpdatesPerSecond,
+		"limits.burstOwnerUpdates":     c.Limits.BurstOwnerUpdates,
+		"limits.maxViolationScore":     c.Limits.MaxViolationScore,
+		"limits.violationDecay":        c.Limits.ViolationDecay,
+	} {
 		if !nonNegativeFinite(v) {
 			return loaderr.Errorf(path, "set a rate, 0 or more and finite", "gameserver: %s %v must be non-negative and finite", path, v)
 		}

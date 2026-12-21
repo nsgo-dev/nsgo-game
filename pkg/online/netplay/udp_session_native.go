@@ -88,6 +88,7 @@ type udpLink struct {
 	recv         replayWindow
 	state        *udpPeerState
 	metrics      udpLinkMetrics
+	ipTracked    bool
 }
 
 // UDPServer is a native UDP Transport for a server whose clients connect with DialUDP. Each client first echoes a stateless cookie the server sent to its address, proving it receives there, and then runs a Noise NK key exchange (handshake version 3) against the server's static X25519 key before its packets reach Recv; a hello without a valid cookie gets only the cookie, smaller than the hello, and takes no session slot and no Auth.Verify call. Then the token and resume secret travel encrypted, Auth.Verify checks the token, and the server assigns the client's ID in an encrypted welcome.
@@ -104,6 +105,7 @@ type UDPServer struct {
 	// cookieKey is the random key of the HMAC that makes hello cookies, so the server can check a cookie without remembering it.
 	cookieKey [32]byte
 	stop      chan struct{}
+	preAuth   *preAuthLimiter
 
 	mu           sync.Mutex
 	table        *sessionTable
@@ -177,12 +179,21 @@ func newUDPServerWithKey(conn stdnet.PacketConn, serverID PeerID, auth Auth, sta
 	if serverID == 0 {
 		serverID = 1
 	}
+	preAuth := newPreAuthLimiter(auth.PreAuth, auth.Now)
+	table := newSessionTable(auth, serverID, true)
+	table.onUnlink = func(link any) {
+		if l, ok := link.(*udpLink); ok && l != nil && l.ipTracked {
+			l.ipTracked = false
+			preAuth.removeActive(l.remoteAddr.Addr())
+		}
+	}
 	s := &UDPServer{
 		conn:         conn,
 		serverID:     serverID,
 		staticKey:    staticKey,
 		stop:         make(chan struct{}),
-		table:        newSessionTable(auth, serverID, true),
+		preAuth:      preAuth,
+		table:        table,
 		customClock:  auth.Now != nil,
 		pingInterval: udpKeepAlive,
 		channels:     auth.Channels,
@@ -197,6 +208,31 @@ func newUDPServerWithKey(conn stdnet.PacketConn, serverID PeerID, auth Auth, sta
 	go s.readLoop()
 	go s.retransmitLoop()
 	return s
+}
+
+// Ban adds an IP address or CIDR prefix to the server's pre-auth denylist so future hellos from matching addresses are dropped before cookie generation, Noise DH, or Auth.Verify.
+func (s *UDPServer) Ban(ipOrCIDR string) error {
+	return s.preAuth.ban(ipOrCIDR)
+}
+
+// Unban removes a previously banned IP address or CIDR prefix from the server's pre-auth denylist.
+func (s *UDPServer) Unban(ipOrCIDR string) error {
+	return s.preAuth.unban(ipOrCIDR)
+}
+
+// IsBanned reports whether addr matches the server's pre-auth denylist.
+func (s *UDPServer) IsBanned(addr netip.Addr) bool {
+	return s.preAuth.isBanned(addr)
+}
+
+// SetPreAuthLimits updates the server's pre-auth rate, concurrency, and active-per-IP limits and merges any BannedIPs entries into the denylist.
+func (s *UDPServer) SetPreAuthLimits(limits PreAuthLimits) error {
+	return s.preAuth.setLimits(limits)
+}
+
+// PreAuthStats returns the server's pre-auth throttling and ban counters.
+func (s *UDPServer) PreAuthStats() PreAuthStats {
+	return s.preAuth.stats()
 }
 
 // SetChannelConfig updates the server's reliable lane count, UDP MTU, and per-peer reassembly cap.
@@ -379,6 +415,10 @@ func (s *UDPServer) handleHello(b []byte, from stdnet.Addr) {
 	if len(b) < udpMinHello {
 		return
 	}
+	fromIP := addrPortFromNetAddr(from).Addr()
+	if s.preAuth.checkBanned(fromIP) {
+		return
+	}
 	if b[1] != udpHandshakeVersion {
 		var nonce [hsNonceSize]byte
 		copy(nonce[:], b[2:udpHelloPrefixSize])
@@ -414,6 +454,21 @@ func (s *UDPServer) handleHello(b []byte, from stdnet.Addr) {
 		_, _ = s.conn.WriteTo(encodeUDPCookie(nonce, s.cookie(nonce, from, cookieWindow(now))), from)
 		return
 	}
+
+	// Expire idle sessions before enforcing per-IP active caps so timed-out peers do not block their own IP from reconnecting.
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.table.expire(now)
+	s.mu.Unlock()
+
+	// Source IP is proven by the valid cookie: enforce per-IP handshake rate, concurrency, and active caps before X25519 Noise DH and Auth.Verify.
+	if s.preAuth.tryBeginHandshake(fromIP) != preAuthAllow {
+		return
+	}
+	defer s.preAuth.releaseSlot()
 
 	resp, h, err := decodeUDPHelloV2(s.staticKey, b)
 	if err != nil {
@@ -512,7 +567,16 @@ func (s *UDPServer) admit(resp *noiseNKResponder, h hello, helloHash [sha256.Siz
 		return nil
 	}
 
-	if sess := s.table.resume(h, now); sess != nil {
+	if cand := s.table.peekResume(h); cand != nil {
+		fromIP := addrPortFromNetAddr(from).Addr()
+		old, _ := cand.link.(*udpLink)
+		sameIP := old != nil && old.ipTracked && canonicalPreAuthIP(old.remoteAddr.Addr()) == canonicalPreAuthIP(fromIP)
+		if !sameIP && !s.preAuth.canAdmitActive(fromIP) {
+			s.mu.Unlock()
+			reply, _ := encodeUDPRejectV2(resp, h.nonce, RejectServerFull, reasonTooManyConns, 0, limit)
+			return reply
+		}
+		sess := s.table.resume(h, now)
 		reply := s.bindLocked(resp, sess, h.nonce, helloHash, window, body, from, true)
 		s.mu.Unlock()
 		s.notify()
@@ -551,6 +615,22 @@ func (s *UDPServer) admit(resp *noiseNKResponder, h hello, helloHash [sha256.Siz
 		}
 		return nil
 	}
+	fromIP := addrPortFromNetAddr(from).Addr()
+	replacingSameIP := false
+	if account != "" && s.table.auth.DuplicateLogin == ReplaceOld {
+		if existing := s.table.byAccount[account]; existing != nil {
+			if old, ok := existing.link.(*udpLink); ok && old != nil && old.ipTracked &&
+				canonicalPreAuthIP(old.remoteAddr.Addr()) == canonicalPreAuthIP(fromIP) {
+				replacingSameIP = true
+			}
+		}
+	}
+	if !replacingSameIP && !s.preAuth.canAdmitActive(fromIP) {
+		s.table.release(id)
+		s.mu.Unlock()
+		reply, _ := encodeUDPRejectV2(resp, h.nonce, RejectServerFull, reasonTooManyConns, 0, limit)
+		return reply
+	}
 	sess, replaced, replacedLink, ok := s.table.commit(id, account, s.table.now())
 	if !ok {
 		s.mu.Unlock()
@@ -575,6 +655,10 @@ func (s *UDPServer) admit(resp *noiseNKResponder, h hello, helloHash [sha256.Siz
 func (s *UDPServer) bindLocked(resp *noiseNKResponder, sess *session, nonce [hsNonceSize]byte, helloHash [sha256.Size]byte, window int64, body [sha256.Size]byte, from stdnet.Addr, resumed bool) []byte {
 	if old, ok := sess.link.(*udpLink); ok {
 		delete(s.byNonce, old.nonce)
+		if old.ipTracked {
+			old.ipTracked = false
+			s.preAuth.removeActive(old.remoteAddr.Addr())
+		}
 	}
 	reply, c2sKey, s2cKey, err := encodeUDPWelcomeV2(resp, s.table.welcomeFor(sess, nonce, resumed))
 	if err != nil {
@@ -586,9 +670,11 @@ func (s *UDPServer) bindLocked(resp *noiseNKResponder, sess *session, nonce [hsN
 	clear(s2cKey[:])
 	st := &udpPeerState{}
 	st.initPacer(s.congestion, s.channels)
+	remoteAddr := addrPortFromNetAddr(from)
+	s.preAuth.addActive(remoteAddr.Addr())
 	sess.link = &udpLink{
 		addr:         from,
-		remoteAddr:   addrPortFromNetAddr(from),
+		remoteAddr:   remoteAddr,
 		nonce:        nonce,
 		helloHash:    helloHash,
 		cookieWindow: window,
@@ -599,6 +685,7 @@ func (s *UDPServer) bindLocked(resp *noiseNKResponder, sess *session, nonce [hsN
 		recvCipher:   recvCipher,
 		state:        st,
 		metrics:      udpLinkMetrics{lastPing: time.Now()},
+		ipTracked:    true,
 	}
 	s.byNonce[nonce] = sess.id
 	s.pruneNoncesLocked()

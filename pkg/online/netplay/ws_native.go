@@ -780,6 +780,8 @@ type wsClientConn struct {
 	deflate bool
 	// compression is the server's compression config snapshot captured when this connection upgraded.
 	compression CompressionConfig
+	// ipTracked reports whether this link is currently counted in WebSocketServer.preAuth.activeByIP (guarded by s.mu).
+	ipTracked bool
 }
 
 // shutdown ends the connection without waiting for it: the writer flushes the frames already queued, writes a close frame carrying closePayload, half-closes the write side, and waits for the read loop to drain until the client's close frame or EOF arrives before closing the connection. Whatever has not finished by flushBy, because the client reads too slowly or never answers the close frame, is cut off then: any pending write breaks and the connection closes. shutdown never touches the connection on the caller's goroutine, since even closing a TLS connection writes an alert to a client that may not be reading.
@@ -819,6 +821,7 @@ type WebSocketServer struct {
 	origins        []string
 	trustedProxies []netip.Prefix
 	ka             wsKeepAlive
+	preAuth        *preAuthLimiter
 
 	mu           sync.Mutex
 	table        *sessionTable
@@ -910,13 +913,22 @@ func newWebSocketServer(ln stdnet.Listener, serverID PeerID, auth Auth, origins 
 		serverID = 1
 	}
 	trustedProxies, _ := parseTrustedProxies(auth.TrustedProxies)
+	preAuth := newPreAuthLimiter(auth.PreAuth, auth.Now)
+	table := newSessionTable(auth, serverID, false)
+	table.onUnlink = func(link any) {
+		if c, ok := link.(*wsClientConn); ok && c != nil && c.ipTracked {
+			c.ipTracked = false
+			preAuth.removeActive(c.remoteAddr.Addr())
+		}
+	}
 	s := &WebSocketServer{
 		ln:             ln,
 		serverID:       serverID,
 		origins:        origins,
 		trustedProxies: trustedProxies,
 		ka:             ka,
-		table:          newSessionTable(auth, serverID, false),
+		preAuth:        preAuth,
+		table:          table,
 		channels:       auth.Channels,
 		compression:    auth.Compression,
 		writeTimeout:   wsWriteTimeout,
@@ -924,6 +936,31 @@ func newWebSocketServer(ln stdnet.Listener, serverID PeerID, auth Auth, origins 
 	}
 	go s.acceptLoop()
 	return s
+}
+
+// Ban adds an IP address or CIDR prefix to the server's pre-auth denylist so future handshakes from matching addresses are refused before authentication.
+func (s *WebSocketServer) Ban(ipOrCIDR string) error {
+	return s.preAuth.ban(ipOrCIDR)
+}
+
+// Unban removes a previously banned IP address or CIDR prefix from the server's pre-auth denylist.
+func (s *WebSocketServer) Unban(ipOrCIDR string) error {
+	return s.preAuth.unban(ipOrCIDR)
+}
+
+// IsBanned reports whether addr matches the server's pre-auth denylist.
+func (s *WebSocketServer) IsBanned(addr netip.Addr) bool {
+	return s.preAuth.isBanned(addr)
+}
+
+// SetPreAuthLimits updates the server's pre-auth rate, concurrency, and active-per-IP limits and merges any BannedIPs entries into the denylist.
+func (s *WebSocketServer) SetPreAuthLimits(limits PreAuthLimits) error {
+	return s.preAuth.setLimits(limits)
+}
+
+// PreAuthStats returns the server's pre-auth throttling and ban counters.
+func (s *WebSocketServer) PreAuthStats() PreAuthStats {
+	return s.preAuth.stats()
 }
 
 // SetChannelConfig updates the extra reliable lanes accepted by this server.
@@ -1029,7 +1066,20 @@ func (s *WebSocketServer) acceptLoop() {
 		if err != nil {
 			return
 		}
-		go s.handleConn(conn)
+		peerIP := addrPortFromNetAddr(conn.RemoteAddr()).Addr()
+		if isTrustedProxy(s.trustedProxies, peerIP) {
+			if !s.preAuth.tryAcquireSlot() {
+				_ = conn.Close()
+				continue
+			}
+			go s.handleConn(conn, true)
+			continue
+		}
+		if s.preAuth.tryBeginHandshake(peerIP) != preAuthAllow {
+			_ = conn.Close()
+			continue
+		}
+		go s.handleConn(conn, false)
 	}
 }
 
@@ -1058,7 +1108,16 @@ func (h *handshakeReader) Read(p []byte) (int, error) {
 
 func (h *handshakeReader) unlimited() { h.n = -1 }
 
-func (s *WebSocketServer) handleConn(conn stdnet.Conn) {
+func (s *WebSocketServer) handleConn(conn stdnet.Conn, checkResolvedIP bool) {
+	slotHeld := true
+	releaseSlot := func() {
+		if slotHeld {
+			slotHeld = false
+			s.preAuth.releaseSlot()
+		}
+	}
+	defer releaseSlot()
+
 	// Bound the upgrade and the connection handshake so a client that connects and sends nothing cannot occupy a goroutine and socket forever, and cap the upgrade request's headers so it cannot stream an unbounded request into http.ReadRequest, which enforces no limit of its own.
 	_ = conn.SetDeadline(time.Now().Add(wsHandshakeTimeout))
 	ir := &wsIdleReader{conn: conn}
@@ -1070,6 +1129,20 @@ func (s *WebSocketServer) handleConn(conn stdnet.Conn) {
 		return
 	}
 	hr.unlimited()
+	remoteAddr := resolveForwardedAddr(addrPortFromNetAddr(conn.RemoteAddr()), s.trustedProxies, req.Header.Values("Forwarded"), req.Header.Values("X-Forwarded-For"))
+	if checkResolvedIP {
+		switch s.preAuth.checkResolvedClient(remoteAddr.Addr()) {
+		case preAuthAllow:
+		case preAuthBanned:
+			_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+			_ = conn.Close()
+			return
+		default:
+			_, _ = io.WriteString(conn, "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n")
+			_ = conn.Close()
+			return
+		}
+	}
 	if !s.originAllowed(req.Header.Get("Origin")) {
 		_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
 		_ = conn.Close()
@@ -1127,7 +1200,6 @@ func (s *WebSocketServer) handleConn(conn stdnet.Conn) {
 		return
 	}
 
-	remoteAddr := resolveForwardedAddr(addrPortFromNetAddr(conn.RemoteAddr()), s.trustedProxies, req.Header.Values("Forwarded"), req.Header.Values("X-Forwarded-For"))
 	client := &wsClientConn{conn: conn, br: br, remoteAddr: remoteAddr, metrics: &wsLinkMetrics{}, out: newOutbox(&s.outCounters), readDone: make(chan struct{}), writerDone: make(chan struct{}), deflate: deflate, compression: compCfg}
 	defer client.out.close()
 	// Hold the client's write lock until the welcome is out, so no close frame from Kick or Close overtakes it once the session is visible. Send only queues frames, and the writer that writes them starts after the welcome.
@@ -1143,6 +1215,7 @@ func (s *WebSocketServer) handleConn(conn stdnet.Conn) {
 		return
 	}
 	client.writeMu.Unlock()
+	releaseSlot()
 	if err != nil {
 		s.mu.Lock()
 		client.writerExited = true
@@ -1233,8 +1306,24 @@ func (s *WebSocketServer) admit(h hello, c *wsClientConn) ([]byte, bool) {
 	}
 	now := s.table.now()
 	s.table.expire(now)
-	if sess := s.table.resume(h, now); sess != nil {
-		old, _ := sess.link.(*wsClientConn)
+	if cand := s.table.peekResume(h); cand != nil {
+		old, _ := cand.link.(*wsClientConn)
+		sameIP := old != nil && old.ipTracked && canonicalPreAuthIP(old.remoteAddr.Addr()) == canonicalPreAuthIP(c.remoteAddr.Addr())
+		if !sameIP && !s.preAuth.canAdmitActive(c.remoteAddr.Addr()) {
+			s.mu.Unlock()
+			return encodeReject(h.nonce, RejectServerFull, reasonTooManyConns, 0, 0), false
+		}
+		sess := s.table.resume(h, now)
+		if old != nil && old.ipTracked {
+			old.ipTracked = false
+			if !sameIP {
+				s.preAuth.removeActive(old.remoteAddr.Addr())
+			}
+		}
+		if !sameIP {
+			s.preAuth.addActive(c.remoteAddr.Addr())
+		}
+		c.ipTracked = true
 		sess.link = c
 		c.id = sess.id
 		c.writeTimeout = s.writeTimeout
@@ -1276,11 +1365,27 @@ func (s *WebSocketServer) admit(h hello, c *wsClientConn) ([]byte, bool) {
 		}
 		return encodeReject(h.nonce, code, reason, retryAfter, 0), false
 	}
+	replacingSameIP := false
+	if account != "" && s.table.auth.DuplicateLogin == ReplaceOld {
+		if existing := s.table.byAccount[account]; existing != nil {
+			if old, ok := existing.link.(*wsClientConn); ok && old != nil && old.ipTracked &&
+				canonicalPreAuthIP(old.remoteAddr.Addr()) == canonicalPreAuthIP(c.remoteAddr.Addr()) {
+				replacingSameIP = true
+			}
+		}
+	}
+	if !replacingSameIP && !s.preAuth.canAdmitActive(c.remoteAddr.Addr()) {
+		s.table.release(id)
+		s.mu.Unlock()
+		return encodeReject(h.nonce, RejectServerFull, reasonTooManyConns, 0, 0), false
+	}
 	sess, _, replacedLink, ok := s.table.commit(id, account, s.table.now())
 	if !ok {
 		s.mu.Unlock()
 		return encodeReject(h.nonce, RejectAlreadySignedIn, reasonAlreadySignedIn, 0, 0), false
 	}
+	s.preAuth.addActive(c.remoteAddr.Addr())
+	c.ipTracked = true
 	sess.link = c
 	c.id = id
 	c.writeTimeout = s.writeTimeout

@@ -165,3 +165,45 @@ func TestParseConfigAdminBlockRoundTrips(t *testing.T) {
 		t.Fatalf("admin config round-trip drifted:\n%s\nvs\n%s", out, again)
 	}
 }
+
+func TestParseConfigNewLimitsFieldsRoundTripAndValidate(t *testing.T) {
+	src := "version: 1\nlisten:\n  websocket:\n    addr: \":8443\"\nlimits:\n  policy: disconnect\n  packetsPerSecond: 120\n  ownerUpdatesPerSecond: 30\n  burstOwnerUpdates: 60\n  maxViolationScore: 10\n  violationDecay: 0.5\n"
+	cfg, err := gameserver.ParseConfig([]byte(src))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if cfg.Limits.OwnerUpdatesPerSecond != 30 || cfg.Limits.BurstOwnerUpdates != 60 || cfg.Limits.MaxViolationScore != 10 || cfg.Limits.ViolationDecay != 0.5 {
+		t.Fatalf("parsed limits = %+v", cfg.Limits)
+	}
+	gl := cfg.Limits.GuardLimits()
+	if gl.OwnerUpdatesPerSecond != 30 || gl.BurstOwnerUpdates != 60 || gl.MaxViolationScore != 10 || gl.ViolationDecay != 0.5 {
+		t.Fatalf("GuardLimits() = %+v", gl)
+	}
+	out, err := cfg.Marshal()
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	back, err := gameserver.ParseConfig(out)
+	if err != nil {
+		t.Fatalf("re-parse: %v", err)
+	}
+	again, err := back.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out, again) {
+		t.Fatalf("limits round-trip drifted:\n%s\nvs\n%s", out, again)
+	}
+
+	good := "version: 1\nlisten:\n  websocket:\n    addr: \":8443\"\nlimits:\n"
+	for name, bad := range map[string]string{
+		"negative owner updates": good + "  ownerUpdatesPerSecond: -1\n",
+		"nan burst owner":        good + "  burstOwnerUpdates: .nan\n",
+		"negative max score":     good + "  maxViolationScore: -5\n",
+		"inf decay":              good + "  violationDecay: .inf\n",
+	} {
+		if _, err := gameserver.ParseConfig([]byte(bad)); err == nil {
+			t.Errorf("%s: ParseConfig accepted invalid config:\n%s", name, bad)
+		}
+	}
+}
