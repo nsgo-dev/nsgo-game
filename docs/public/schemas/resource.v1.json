@@ -92,6 +92,12 @@
           "description": "Emissive is an optional CSS color the surface gives off; empty is none.",
           "type": "string"
         },
+        "emissiveStrength": {
+          "description": "EmissiveStrength multiplies Emissive and the emission map's output, 0 or more, as glTF's KHR_materials_emissive_strength does, so a surface can glow brighter than 1 per channel without a texture; nil is 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
         "doubleSided": {
           "description": "DoubleSided draws a 3D surface's back faces too.",
           "type": "boolean"
@@ -101,7 +107,7 @@
           "type": "boolean"
         },
         "shader": {
-          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).",
+          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).",
           "type": "string"
         },
         "params": {

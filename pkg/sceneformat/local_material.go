@@ -34,6 +34,7 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.Transmission, b.Transmission, src.Transmission)
 	mergeLocalScalar(&local.IOR, b.IOR, src.IOR)
 	mergeLocalScalar(&local.Emissive, b.Emissive, src.Emissive)
+	mergeLocalPtr(&local.EmissiveStrength, b.EmissiveStrength, src.EmissiveStrength)
 	mergeLocalScalar(&local.DoubleSided, b.DoubleSided, src.DoubleSided)
 	mergeLocalScalar(&local.Unlit, b.Unlit, src.Unlit)
 	mergeLocalScalar(&local.Shader, b.Shader, src.Shader)
@@ -90,6 +91,7 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 	out := *m
 	out.Opacity = clonePtr(m.Opacity)
 	out.Roughness = clonePtr(m.Roughness)
+	out.EmissiveStrength = clonePtr(m.EmissiveStrength)
 	out.Params = resource.ShaderParams{
 		Scalars:          maps.Clone(m.Params.Scalars),
 		Vec2:             maps.Clone(m.Params.Vec2),
@@ -513,6 +515,7 @@ func materialsEqual(a, b *resource.Material) bool {
 		a.Transmission == b.Transmission &&
 		a.IOR == b.IOR &&
 		a.Emissive == b.Emissive &&
+		ptrEqual(a.EmissiveStrength, b.EmissiveStrength) &&
 		a.DoubleSided == b.DoubleSided &&
 		a.Unlit == b.Unlit &&
 		a.Shader == b.Shader &&

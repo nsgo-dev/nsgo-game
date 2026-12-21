@@ -2,6 +2,7 @@ package resource_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -124,6 +125,9 @@ func TestMaterialMapsRefuseNonFiniteControls(t *testing.T) {
 		{"infinite ior", "ior: .inf\n", "ior"},
 		{"NaN normal scale", "normalMap:\n  texture: textures/n.png\n  scale: .nan\n", "normalMap.scale"},
 		{"negative emission strength", "emissiveMap:\n  texture: textures/e.png\n  strength: -1\n", "emissiveMap.strength"},
+		{"negative emissive strength", "emissive: '#ffd28a'\nemissiveStrength: -0.5\n", "emissiveStrength"},
+		{"NaN emissive strength", "emissive: '#ffd28a'\nemissiveStrength: .nan\n", "emissiveStrength"},
+		{"infinite emissive strength", "emissive: '#ffd28a'\nemissiveStrength: .inf\n", "emissiveStrength"},
 		{"NaN toon bands", "toon:\n  bands: .nan\n", "toon.bands"},
 		{"toon rim above 1", "toon:\n  rim: 2\n", "toon.rim"},
 		{"NaN toon smoothness", "toon:\n  smoothness: .nan\n", "toon.smoothness"},
@@ -168,5 +172,42 @@ func TestMaterialMapsRefuseORMWithSeparateMaps(t *testing.T) {
 	}
 	if _, err := resource.Parse([]byte("type: material\nversion: 1\nmetallicMap: textures/m.png\nroughnessMap: textures/r.png\n")); err != nil {
 		t.Errorf("metallicMap with roughnessMap: %v", err)
+	}
+}
+
+// TestMaterialEmissiveStrengthRoundTripAndDefault checks that emissiveStrength decodes, survives an encode and parse unchanged, accepts 0, and defaults to 1 when omitted.
+func TestMaterialEmissiveStrengthRoundTripAndDefault(t *testing.T) {
+	data := []byte("type: material\nversion: 1\nemissive: '#ffd28a'\nemissiveStrength: 2.5\n")
+	m, err := resource.ParseAs[*resource.Material](data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.EmissiveStrength == nil || *m.EmissiveStrength != 2.5 || m.EffectiveEmissiveStrength() != 2.5 {
+		t.Fatalf("EmissiveStrength = %v, want 2.5", m.EmissiveStrength)
+	}
+	encoded, err := resource.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := resource.ParseAs[*resource.Material](encoded)
+	if err != nil {
+		t.Fatalf("parse encoded: %v\n%s", err, encoded)
+	}
+	if !strings.Contains(string(encoded), "emissive: '#ffd28a'\nemissiveStrength: 2.5\n") || again.EmissiveStrength == nil || *again.EmissiveStrength != 2.5 {
+		t.Fatalf("round trip lost emissiveStrength:\n%s", encoded)
+	}
+	zero, err := resource.ParseAs[*resource.Material]([]byte("type: material\nversion: 1\nemissive: '#ffd28a'\nemissiveStrength: 0\n"))
+	if err != nil {
+		t.Fatalf("emissiveStrength 0: %v", err)
+	}
+	if zero.EmissiveStrength == nil || zero.EffectiveEmissiveStrength() != 0 {
+		t.Fatalf("emissiveStrength 0 decoded as %v, want an explicit 0", zero.EmissiveStrength)
+	}
+	plain, err := resource.ParseAs[*resource.Material]([]byte("type: material\nversion: 1\nemissive: '#ffd28a'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.EmissiveStrength != nil || plain.EffectiveEmissiveStrength() != 1 {
+		t.Fatalf("omitted emissiveStrength = %v (effective %v), want nil and 1", plain.EmissiveStrength, plain.EffectiveEmissiveStrength())
 	}
 }

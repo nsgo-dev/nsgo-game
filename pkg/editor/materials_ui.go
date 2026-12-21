@@ -1265,6 +1265,7 @@ func clearBuiltinShading(m *resource.Material) {
 	m.Transmission = 0
 	m.IOR = 0
 	m.Emissive = ""
+	m.EmissiveStrength = nil
 	m.Unlit = false
 	m.NormalMap = nil
 	m.ORMMap = ""

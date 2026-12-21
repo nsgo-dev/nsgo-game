@@ -2660,7 +2660,7 @@
       "additionalProperties": false
     },
     "GlowDoc": {
-      "description": "GlowDoc configures bloom/glow extraction and compositing (EnvironmentDoc.Glow). Omitted intensity, threshold and softKnee take render3d.DefaultBloomConfig's values, while an explicit 0 is kept; omitted radius (0) uses the default radius. A material file's emissive color is at most 1.0 per channel, so a plain emissive surface needs threshold <= 1; HDR emission above 1.0 comes from emissiveMap.strength > 1 or glTF KHR_materials_emissive_strength.",
+      "description": "GlowDoc configures bloom/glow extraction and compositing (EnvironmentDoc.Glow). Omitted intensity, threshold and softKnee take render3d.DefaultBloomConfig's values, while an explicit 0 is kept; omitted radius (0) uses the default radius. A material file's emissive color is at most 1.0 per channel, so a plain emissive surface needs threshold <= 1; HDR emission above 1.0 comes from emissiveStrength > 1, emissiveMap.strength > 1 or glTF KHR_materials_emissive_strength.",
       "type": "object",
       "properties": {
         "intensity": {

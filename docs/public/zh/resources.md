@@ -61,6 +61,7 @@ roughness: 0.9
 | `bevel` | | [路径追踪渲染](render3d.md#路径追踪摄像机渲染)（`lightbake.RenderCamera`）中的圆角边缘：`radius`（场景单位，默认 `0`，即关闭）是着色法线从距对象边缘多远处开始转向相邻面，使锐利的边缘产生高光，而几何体与轮廓保持不变。`samples`（`1` 到 `128`，默认 `4`）是每个着色点的探测光线数。光栅化器忽略它。 |
 | `ambientOcclusion` | | 路径追踪渲染中变暗的缝隙：`radius`（场景单位，默认 `0`，即关闭）是几何体在多近的距离内会遮蔽一个点，`strength`（`0` 到 `1`，默认 `1`）是完全被遮蔽的点有多少基础色换成 `color`（CSS 颜色，默认黑色；换用其他颜色可为缝隙蒙上污垢或苔藓）。`samples`（`1` 到 `128`，默认 `4`）是每个着色点的光线数。光栅化器忽略它。 |
 | `emissive` | | 表面自发光的 CSS 颜色。 |
+| `emissiveStrength` | `1` | 自发光倍率，乘到 `emissive` 与 `emissiveMap` 的输出上，取值 `0` 或以上，与 glTF 的 `KHR_materials_emissive_strength` 相同，使表面无需贴图即可亮于 `1` 并参与泛光（Blender Principled BSDF 的 *Emission Strength*）。 |
 | `doubleSided`、`unlit` | `false` | 绘制背面；不受光照影响（在 `scenemodel` 中等价于 `shading: unlit`：以带纹理的基础色加自发光色绘制，保留雾效、曝光与色调映射，并仍按 `castShadow` 投射阴影）。 |
 
 ### curve
@@ -485,7 +486,7 @@ w.WatchResources(lib, func(path string, err error) {
 
 ### 着色器材质
 
-将 `shader` 设置为项目相对的 `.wgsl` 或 `.kage` 文件，并使用 `params.float`、`params.vec2`、`params.vec3`、`params.vec4`、`params.color` 与 `params.texture` 提供类型化 uniform 值。着色器材质不能设置内置表面字段（`texture`、`procedural`、`metallic`、`clearcoat`、`clearcoatRoughness`、`roughness`、`transmission`、`ior`、`emissive`、`unlit`、各类贴图、`vertexColors`、`shading`、`toon`、`outline`、`rim`、`backlight`、`anisotropy`、`sheen`、`subsurface`、`bevel` 与 `ambientOcclusion`），`params` 也必须与 `shader` 一起使用。每个参数名（即 uniform 名）只能出现在一个映射中，数值必须是有限数，映射按键名排序写出。贴图默认按每通道 8 位上传；`params.texturePrecision` 将其设为 `half`（所有后端均为 16 位浮点）或 `float`（设备支持时为 32 位浮点，否则为 half）后，16 位 PNG 或 OpenEXR 数据贴图（包括负值和大于 1 的值）会不经量化地送达着色器。`scenemodel` 会加载、编译检查并通过 `render3d.CustomMaterial` 绘制着色器材质（见 [scenemodel](scenemodel.md#自定义着色器材质)）。
+将 `shader` 设置为项目相对的 `.wgsl` 或 `.kage` 文件，并使用 `params.float`、`params.vec2`、`params.vec3`、`params.vec4`、`params.color` 与 `params.texture` 提供类型化 uniform 值。着色器材质不能设置内置表面字段（`texture`、`procedural`、`metallic`、`clearcoat`、`clearcoatRoughness`、`roughness`、`transmission`、`ior`、`emissive`、`emissiveStrength`、`unlit`、各类贴图、`vertexColors`、`shading`、`toon`、`outline`、`rim`、`backlight`、`anisotropy`、`sheen`、`subsurface`、`bevel` 与 `ambientOcclusion`），`params` 也必须与 `shader` 一起使用。每个参数名（即 uniform 名）只能出现在一个映射中，数值必须是有限数，映射按键名排序写出。贴图默认按每通道 8 位上传；`params.texturePrecision` 将其设为 `half`（所有后端均为 16 位浮点）或 `float`（设备支持时为 32 位浮点，否则为 half）后，16 位 PNG 或 OpenEXR 数据贴图（包括负值和大于 1 的值）会不经量化地送达着色器。`scenemodel` 会加载、编译检查并通过 `render3d.CustomMaterial` 绘制着色器材质（见 [scenemodel](scenemodel.md#自定义着色器材质)）。
 
 ### 程序化纹理
 

@@ -565,11 +565,13 @@ type Material struct {
 	IOR float32 `yaml:"ior,omitempty"`
 	// Emissive is an optional CSS color the surface gives off; empty is none.
 	Emissive string `yaml:"emissive,omitempty"`
+	// EmissiveStrength multiplies Emissive and the emission map's output, 0 or more, as glTF's KHR_materials_emissive_strength does, so a surface can glow brighter than 1 per channel without a texture; nil is 1.
+	EmissiveStrength *float32 `yaml:"emissiveStrength,omitempty"`
 	// DoubleSided draws a 3D surface's back faces too.
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).
 	Shader string `yaml:"shader,omitempty"`
 	// Params contains typed values for Shader uniforms; it requires Shader.
 	Params ShaderParams `yaml:"params,omitempty"`
@@ -699,7 +701,7 @@ func (m *Material) Validate() error {
 			name string
 			set  bool
 		}{
-			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"clearcoat", m.Clearcoat != 0}, {"clearcoatRoughness", m.ClearcoatRoughness != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
+			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"clearcoat", m.Clearcoat != 0}, {"clearcoatRoughness", m.ClearcoatRoughness != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"emissiveStrength", m.EmissiveStrength != nil}, {"unlit", m.Unlit},
 			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil}, {"heightMap", m.HeightMap != nil}, {"displacement", m.Displacement != nil}, {"tintMask", m.TintMask != nil},
 			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", !m.Toon.isZero()}, {"outline", m.Outline != nil},
 			{"rim", m.Rim != nil}, {"backlight", m.Backlight != nil}, {"anisotropy", m.Anisotropy != nil}, {"sheen", m.Sheen != nil}, {"subsurface", m.Subsurface != nil},
@@ -720,6 +722,11 @@ func (m *Material) Validate() error {
 	if m.Emissive != "" {
 		if _, err := csscolor.Parse(m.Emissive); err != nil {
 			return loaderr.Errorf("emissive", "set emissive to a valid CSS color such as #ff4400", "resource: material emissive %q: %w", m.Emissive, err)
+		}
+	}
+	if m.EmissiveStrength != nil {
+		if err := checkNonNegative("emissiveStrength", "material emissive strength", *m.EmissiveStrength); err != nil {
+			return err
 		}
 	}
 	if m.Texture != "" && (!fs.ValidPath(m.Texture) || m.Texture == ".") {
@@ -1047,6 +1054,14 @@ func (m *Material) EmissiveColor() (core.Color, bool) {
 		return 0, false
 	}
 	return c, true
+}
+
+// EffectiveEmissiveStrength returns EmissiveStrength, 1 when it is nil.
+func (m *Material) EffectiveEmissiveStrength() float32 {
+	if m == nil || m.EmissiveStrength == nil {
+		return 1
+	}
+	return *m.EmissiveStrength
 }
 
 // EffectiveOpacity returns Opacity, 1 when it is nil.

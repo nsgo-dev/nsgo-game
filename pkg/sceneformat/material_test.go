@@ -366,8 +366,8 @@ func TestLocalMaterialBuildIsolationAndHotReload(t *testing.T) {
 }
 
 func TestLocalMaterialHotReloadMergesPBRFactors(t *testing.T) {
-	matV1 := "type: material\nversion: 1\ntransmission: 0.2\nior: 1.33\nclearcoat: 0.1\nclearcoatRoughness: 0.1\n"
-	matV2 := "type: material\nversion: 1\ntransmission: 0.6\nior: 1.5\nclearcoat: 0.7\nclearcoatRoughness: 0.4\n"
+	matV1 := "type: material\nversion: 1\ntransmission: 0.2\nior: 1.33\nclearcoat: 0.1\nclearcoatRoughness: 0.1\nemissive: '#ffd28a'\nemissiveStrength: 1.5\n"
+	matV2 := "type: material\nversion: 1\ntransmission: 0.6\nior: 1.5\nclearcoat: 0.7\nclearcoatRoughness: 0.4\nemissive: '#ffd28a'\nemissiveStrength: 3\n"
 
 	lib := resource.NewLibrary(fstest.MapFS{
 		"materials/glass.material.yaml": &fstest.MapFile{Data: []byte(matV1)},
@@ -403,6 +403,9 @@ func TestLocalMaterialHotReloadMergesPBRFactors(t *testing.T) {
 	}
 	if !near(m.ClearcoatRoughness, 0.9) {
 		t.Errorf("clearcoatRoughness = %v, want 0.9 (locally modified)", m.ClearcoatRoughness)
+	}
+	if m.EmissiveStrength == nil || !near(*m.EmissiveStrength, 3) {
+		t.Errorf("reloaded emissiveStrength = %v, want 3", m.EmissiveStrength)
 	}
 }
 
