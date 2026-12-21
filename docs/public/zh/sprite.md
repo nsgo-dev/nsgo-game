@@ -182,7 +182,10 @@ hero.X, hero.Y = 120, 200
 | `FlipX`、`FlipY` | 在摆放前将画面在未裁剪画框内左右/上下翻转，原点位置保持不变，叠加在帧自身的翻转之上。 |
 | `Alpha` | 不透明度，范围 `[0, 1]`；`<= 0` 不绘制。绘制该精灵时会替换当前绘图的透明度。 |
 | `Tint` | 一个 `core.Color`，在合成前与帧的红、绿、蓝和透明度通道相乘；零值和不透明白色按原样绘制，其他透明度为 `0` 的着色不绘制任何内容。要让精灵淡出，请降低 `Alpha`：着色渐变到透明黑色时就等于零值，会按原样绘制帧。 |
-| `Effect` | 可选的 `*Effect`，只对当前精灵自身的像素应用纯色闪白/剪影、透明度描边、溶解、调色板替换或自定义像素钩子。为 `nil` 或未激活时仍走 `DrawAtlas` 快速路径。 |
+| `Effect` | 可选的 `*Effect`，只对当前精灵自身的像素应用纯色闪白/剪影、透明度描边、溶解、调色板替换或自定义像素钩子。着色器可用且 `Custom == nil`、`len(PaletteSwap.Entries) <= MaxShaderPaletteEntries` 时经 `Drawing.SetShader` 在 GPU 上运行，否则自动降级到 CPU 缓冲区。 |
+| `Shader` | 可选的 `core.ShaderPaint`，经 `Drawing.SetShader` 对该精灵着色（`image0` 为图集，`image1..image3` 为画笔附带的辅助纹理）。优先级高于 `Effect`、`ColorMatrix` 与 `Batch.Shader`。相邻且共享同一画笔的精灵合并进同一次 `DrawAtlas`。 |
+| `ColorMatrix` | 可选的 `*ColorMatrix`，应用 4×5 非预乘 RGBA 颜色变换（在 `Batch.ColorMatrix` 之前生效）。通过 `Drawing.SetShader` 运行（相同矩阵可合并进 `DrawAtlas`），在 `-tags nsgo_noshader` 下自动降级到 CPU 路径。 |
+| `Filters` | 可选的 `*FilterStack`，将精灵渲染到可复用的带溢出边距 `core.OffscreenCanvas` 并按序执行可组合 2D 滤镜（`DropShadowFilter`、`GlowFilter`、`BlurFilter`、`ColorMatrixFilter`、`ChainFilter`）。 |
 | `Z` | 批次中的前后顺序；`Z` 越大越靠前绘制。 |
 
 着色只改变精灵自身的像素：它通过 NSGo 的 `DrawTintedImageFrom` 绘制，先把图像各通道与着色相乘，再以默认的 source-over 模式合成，因此透明像素不会改变精灵下方已有的内容。`Tint` 可以与 `Alpha`、`Blend` 和 `Mask` 在同一次绘制中组合使用：
@@ -253,22 +256,35 @@ sh.Uniforms["FlashStrength"] = flashNode // 跟随平台帧时钟动画，无需
 
 ### 各目标平台行为与降级方案
 
-只要图集提供可读像素（`Atlas.Image.Pixels != nil`，或提供 `Atlas.Image.Data` 并由应用导入如 `_ "image/png"` 等解码器供 `image.Decode` 延迟解码），`Batch.Draw` 就会输出完全一致的逐像素特效。若图集仅通过 URI 指定（`core.Src("asset:...")`，既无 `Pixels` 也无 `Data`），`Batch.Draw` 会安全降级且绝不修改画布混合模式或影响邻居：完全溶解（`Threshold >= 1`）跳过绘制；`Flash` 降级为 NSGo 逐次绘制乘法着色（`DrawTintedImageFrom`，对变暗闪光和黑色剪影完全精确，但无法将深色像素提亮为白色）；`Outline`、部分 `Dissolve`、`PaletteSwap` 和 `Custom` 则按原样绘制精灵。
+当 GPU 着色器可用时，`Batch.Draw` 通过 `EffectProgram()` 与 `Drawing.SetShader` 直接在 GPU 上运行 `Sprite.Effect`（`Flash`、`Outline`、`Dissolve`、最多 `MaxShaderPaletteEntries` = 8 项的 `PaletteSwap`，并可与 `ColorMatrix` 组合）——对像素缓冲区、编码 `Data` 以及仅 URI（`core.Src("asset:...")`）图集全部生效，且每帧零 CPU 像素缓冲区上传。
 
-| 目标平台 | `Batch.Draw`（`Pixels` 或 `Data` 图集） | `Batch.Draw`（仅 URI 图集） | `EffectShader`（`core.Shader` GPU） |
-| --- | --- | --- | --- |
-| macOS、iOS | 经 `CGImage` 像素缓冲区精确渲染全部特效 | `DrawTintedImageFrom` 闪光降级；完全溶解跳过 | 完整 GPU 着色器（Metal） |
-| Windows | 经 Direct2D 预乘 BGRA 位图精确渲染全部特效 | `DrawTintedImageFrom` 闪光降级；完全溶解跳过 | 完整 GPU 着色器（Direct3D 11） |
-| Linux | 经 Cairo ARGB32 表面精确渲染全部特效 | `DrawTintedImageFrom` 闪光降级；完全溶解跳过 | 完整 GPU 着色器（OpenGL 3.3 / ES 3.0） |
-| Android | 经管道 `Bitmap` 传输精确渲染全部特效 | `DrawTintedImageFrom` 闪光降级；完全溶解跳过 | 完整 GPU 着色器（GLES 3.0） |
-| Web（Wasm） | 经缓存离屏 `<canvas>` 精确渲染全部特效 | `DrawTintedImageFrom` 闪光降级（跨域需 CORS）；完全溶解跳过 | 完整 GPU 着色器（WebGL 2） |
-| HarmonyOS | 经 `PixelMap` 像素缓冲区精确渲染全部特效（`Tint` 合并进像素） | `DrawTintedImageFrom` 闪光降级（尚未真机验证）；完全溶解跳过 | 不可用（着色器视图空白；请使用 `Batch.Draw`） |
-| 小程序 | 经离屏 2D 画布 `putImageData` 精确渲染全部特效 | `DrawTintedImageFrom` 闪光降级；完全溶解跳过 | 不可用（`nsgo_noshader`；请使用 `Batch.Draw`） |
-| 无头测试（`gametest.RenderOps`） | 完整逐像素输出，可直接做像素比对测试 | 记录 `DrawTintedImageFrom` / `DrawImageFrom` 指令 | 在 `nsgotest` 中建模 uniform 通道与绑定 |
+在 `-tags nsgo_noshader`、设置了 `Effect.Custom != nil` 或 `len(PaletteSwap.Entries) > MaxShaderPaletteEntries` 时，`Batch.Draw` 会自动降级到复用的 CPU `effectSlot` 像素缓冲区（只要图集提供 `Pixels` 或 `Data`）。无 GPU 着色器的仅 URI 图集上，完全溶解会跳过绘制，`Flash` 降级为 `DrawTintedImageFrom`，其余阶段按原样绘制。
 
-### 颜色矩阵
+### 自定义 GPU 着色器与颜色矩阵
 
-`sprite.ColorMatrix` 是作用于直通（未预乘）RGBA 的行优先 4x5 矩阵：每个输出通道等于某一行前四个元素与输入的点积再加上该行第五个元素。`IdentityColorMatrix`、`Grayscale`（Rec. 709 亮度）、`Brightness`、`Invert` 和 `HueRotate` 用于构造矩阵，`Apply` 变换单个颜色且不做截断。目前还没有绘制路径使用它：`Batch.Draw`、`Effect` 和帧效果都不接受颜色矩阵，请把它用于自己计算的颜色，例如 `Tint`。
+可将自定义 `core.ShaderPaint`（支持 `image1..image3` 辅助纹理及 `core.AnimatedNode` 动画 uniform）挂到 `Sprite.Shader` 或 `Batch.Shader`，或将 4×5 非预乘 `*sprite.ColorMatrix`（`IdentityColorMatrix`、`Grayscale`、`Brightness`、`Invert`、`HueRotate`、`Mul`、`Paint`、`ColorMatrixProgram`）挂到 `Sprite.ColorMatrix` 或 `Batch.ColorMatrix`：
+
+```go
+gray := sprite.Grayscale()
+batch.ColorMatrix = &gray // 所有可合批精灵合并进同一次带着色器的 DrawAtlas
+hero.Shader = customProg.Paint(core.Uniforms{"Time": clock}, noiseTex)
+```
+
+- **优先级**：`Sprite.Shader` > `Sprite.Effect`（可与 `ColorMatrix` 组合）> `Sprite.ColorMatrix`（先于 `Batch.ColorMatrix` 生效）> `Batch.Shader` > `Batch.ColorMatrix`。
+- **合批与隔离**：相邻且满足 `DrawAtlas` 条件、共享相同有效 `ShaderPaint`（包括 `Batch.Shader` 或相同 `ColorMatrix`）的精灵保持在同一次 `DrawAtlas` 调用中；每次着色均通过 `Save`/`ClearShader`/`Restore` 清理并恢复状态，绝不泄漏到后续精灵或调用方。
+- **预乘透明度与降级**：`ColorMatrix` 先解预乘再执行 4×5 矩阵并重新预乘，保证透明像素保持透明；在 `-tags nsgo_noshader` 下自动降级到 CPU 像素路径。
+
+### 可组合 2D 滤镜栈（`FilterStack`）
+
+将 `*sprite.FilterStack`（`NewFilterStack(...)`）挂到 `Sprite.Filters`、`Batch.Filters` 或 `scene.Layer.Filters`，即可先把目标绘制到可复用的 `core.OffscreenCanvas`（按各激活滤镜的溢出范围自动扩展透明边距，防止阴影、外发光或模糊在边缘被截断），再按序执行内置滤镜：
+
+- **`DropShadowFilter`**：偏移（`OffsetX`、`OffsetY`）、高斯 `Blur`、`Color` 与 `Alpha`，按偏移加模糊自动做非对称扩边。
+- **`GlowFilter`**：柔和外发光（`Inner: false`，四周扩边 `ceil(Radius)`）或内边缘发光（`Inner: true`，零外部扩边），支持 `Radius`、`Color` 与 `Intensity`。
+- **`BlurFilter`**：基于可复用离屏画布的多遍可分离 1D 高斯模糊（`Radius`、`Passes`），四周扩边 `ceil(Radius * Passes)`。
+- **`ColorMatrixFilter`**：4×5 `ColorMatrix` 滤镜（零扩边）。
+- **`ChainFilter`**：通过 `NewChainFilter(chain, uniforms, textures)` 包装任意 `FilterChain`（如 `*postfx.Chain`）或通过 `NewPipelineFilter` 包装多遍 `FilterPipeline`（如 `*postfx.Pipeline`），按 `MaxSampleOffset` 与可选 `ExtraPadding` 自动扩边。
+
+离屏槽位 ID 在跨帧与尺寸变化时原地复用（仅递增 `Version`）；不再使用时调用 `Dispose()` 释放。在 `-tags nsgo_noshader` 下安全降级且不发出着色器指令。
 
 ## Batch 与 Z 排序
 
@@ -497,4 +513,4 @@ if len(ops) == 0 {
 
 `Batch.Stats` 可以接收开发诊断用的 `*sprite.DrawCounter`（在 `gamedebug` 中同时提供别名 `gamedebug.DrawCounter`）。同一个计数器也可以挂载到 `tilemap.Tilemap.Stats`、`particles.Emitter.Stats`、`scene.Scene.Stats` 以及 [`gamedebug.Options.DrawCounter`](gamedebug.md#绘制统计)，无需游戏代码手工统计即可在调试浮层和 MCP `game_perf_readout` 中实时查看绘制调用数与合批中断原因。
 
-它会记录 `DrawAtlas` 提交（`AtlasCalls`、`AtlasSprites`）、单精灵/单瓦片绘制（`SingleCalls`）、整层绘制如静态缓存瓦片层或图片层（`LayerCalls`）以及中断原因（`Reasons`，键为 `Break*` 常量：`tint`、`blend`、`mask`、`effect`、`mirror`、`unevenScale`、`alphaChange`、`lone` 和 `imageChange`）。`DrawCalls()`、`Sprites()`、`Batches()` 返回汇总值，`Atlas(n)`、`Single(reason)`、`Layer()` 与 `Break(reason)` 可供自定义绘制汇入同一计数器。`Draw` 只会累加计数，每帧绘制前调用一次 `Reset()` 即可获得每帧读数；稳态下每帧零分配，未设置时不改变渲染，在 `-tags release` 下编译为空操作。
+它会记录 `DrawAtlas` 提交（`AtlasCalls`、`AtlasSprites`）、单精灵/单瓦片绘制（`SingleCalls`）、整层绘制如静态缓存瓦片层或图片层（`LayerCalls`）以及中断原因（`Reasons`，键为 `Break*` 常量：`tint`、`blend`、`mask`、`effect`、`filter`、`mirror`、`unevenScale`、`alphaChange`、`shaderChange`、`lone` 和 `imageChange`）。`DrawCalls()`、`Sprites()`、`Batches()` 返回汇总值，`Atlas(n)`、`Single(reason)`、`Layer()` 与 `Break(reason)` 可供自定义绘制汇入同一计数器。`Draw` 只会累加计数，每帧绘制前调用一次 `Reset()` 即可获得每帧读数；稳态下每帧零分配，未设置时不改变渲染，在 `-tags release` 下编译为空操作。

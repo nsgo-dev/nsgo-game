@@ -75,11 +75,34 @@ var Tint vec4
 // Alpha multiplies the final output opacity in [0, 1].
 var Alpha float
 
-func sampleFrame(p vec2) vec4 {
-	if p.x < 0 || p.y < 0 || p.x >= FrameRect.z || p.y >= FrameRect.w {
+// UseAtlasCoords is > 0.5 when invoked via Drawing.SetShader (where dst.xy is in
+// atlas pixels and FrameRect is in atlas points). When <= 0.5 (Drawing.DrawShader
+// or core.Shader), pos is in [0, rectSize] and FrameRect is already in atlas pixels.
+var UseAtlasCoords float
+
+// HasColorMatrix is > 0.5 when CMRow0..CMRow3 and CMOffset apply a 4x5
+// straight-alpha color transform after Effect stages.
+var HasColorMatrix float
+
+var CMRow0 vec4
+var CMRow1 vec4
+var CMRow2 vec4
+var CMRow3 vec4
+var CMOffset vec4
+
+func frameRectPx() vec4 {
+	if UseAtlasCoords > 0.5 {
+		ts := image0Size() / max(rectSize(), vec2(1))
+		return vec4(FrameRect.xy*ts, FrameRect.zw*ts)
+	}
+	return FrameRect
+}
+
+func sampleFrame(p vec2, fr vec4) vec4 {
+	if p.x < 0 || p.y < 0 || p.x >= fr.z || p.y >= fr.w {
 		return vec4(0)
 	}
-	return image0At(FrameRect.xy + p)
+	return image0At(fr.xy + p)
 }
 
 func hash2(cell vec2) float {
@@ -87,9 +110,9 @@ func hash2(cell vec2) float {
 	return fract(sin(v) * 43758.5453)
 }
 
-func noiseAt(p vec2) float {
+func noiseAt(p vec2, fr vec4) float {
 	if HasNoiseMap > 0.5 {
-		uv := clamp(p/max(FrameRect.zw, vec2(1)), vec2(0), vec2(0.999999))
+		uv := clamp(p/max(fr.zw, vec2(1)), vec2(0), vec2(0.999999))
 		nc := image1At(uv * image1Size())
 		return dot(nc.rgb, vec3(0.2126, 0.7152, 0.0722))
 	}
@@ -108,8 +131,8 @@ func noiseAt(p vec2) float {
 	return mix(mix(n00, n10, u.x), mix(n01, n11, u.x), u.y)
 }
 
-func evalSprite(p vec2) vec4 {
-	c := sampleFrame(p)
+func evalSprite(p vec2, fr vec4) vec4 {
+	c := sampleFrame(p, fr)
 	if c.a <= 0 {
 		return vec4(0)
 	}
@@ -120,7 +143,7 @@ func evalSprite(p vec2) vec4 {
 				break
 			}
 			diff := abs(rgb - SwapFrom[i].rgb)
-			if max(diff.x, max(diff.y, diff.z)) <= SwapTolerance {
+			if max(diff.x, max(diff.y, diff.z)) <= SwapTolerance+0.5/255.0 {
 				na := c.a * SwapTo[i].a
 				c = vec4(SwapTo[i].rgb*na, na)
 				break
@@ -138,7 +161,7 @@ func evalSprite(p vec2) vec4 {
 		if DissolveThreshold >= 1 {
 			return vec4(0)
 		}
-		n := noiseAt(p)
+		n := noiseAt(p, fr)
 		if n < DissolveThreshold {
 			return vec4(0)
 		}
@@ -154,12 +177,18 @@ func evalSprite(p vec2) vec4 {
 }
 
 func Fragment(dst vec4, pos vec2) vec4 {
-	size := max(rectSize(), vec2(1))
-	uv := pos / size
-	total := FrameRect.zw + vec2(Pad*2)
-	p := uv*total - vec2(Pad)
+	fr := frameRectPx()
+	var p vec2
+	if UseAtlasCoords > 0.5 {
+		p = dst.xy - fr.xy
+	} else {
+		size := max(rectSize(), vec2(1))
+		uv := pos / size
+		total := fr.zw + vec2(Pad*2)
+		p = uv*total - vec2(Pad)
+	}
 
-	c := evalSprite(p)
+	c := evalSprite(p, fr)
 	if OutlineThickness > 0 && OutlineColor.a > 0 && c.a < 1 {
 		r := max(OutlineThickness, 1.0)
 		thresh := OutlineThreshold
@@ -170,11 +199,15 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		for i := 0; i < 16; i++ {
 			ang := float(i) * 0.39269908169872414
 			dir := vec2(cos(ang), sin(ang))
-			if evalSprite(p+dir*r).a >= thresh {
+			if evalSprite(p+dir*r, fr).a >= thresh {
 				hit = true
 				break
 			}
-			if r > 1.5 && evalSprite(p+dir*(r*0.5)).a >= thresh {
+			if r > 1.5 && evalSprite(p+dir*(r*0.5), fr).a >= thresh {
+				hit = true
+				break
+			}
+			if r > 2.5 && (evalSprite(p+dir*(r*0.25), fr).a >= thresh || evalSprite(p+dir*(r*0.75), fr).a >= thresh) {
 				hit = true
 				break
 			}
@@ -184,6 +217,19 @@ func Fragment(dst vec4, pos vec2) vec4 {
 			outC := vec4(OutlineColor.rgb*oa, oa)
 			c = c + outC*(1.0-c.a)
 		}
+	}
+	if HasColorMatrix > 0.5 {
+		a := clamp(c.a, 0.0, 1.0)
+		rgb := vec3(0.0)
+		if a > 0.00001 {
+			rgb = clamp(c.rgb/a, 0.0, 1.0)
+		}
+		src := vec4(rgb, a)
+		outR := clamp(dot(CMRow0, src)+CMOffset.x, 0.0, 1.0)
+		outG := clamp(dot(CMRow1, src)+CMOffset.y, 0.0, 1.0)
+		outB := clamp(dot(CMRow2, src)+CMOffset.z, 0.0, 1.0)
+		outA := clamp(dot(CMRow3, src)+CMOffset.w, 0.0, 1.0)
+		c = vec4(outR*outA, outG*outA, outB*outA, outA)
 	}
 	return c * clamp(Alpha, 0, 1)
 }
@@ -216,13 +262,17 @@ func EffectProgram() (*core.ShaderProgram, error) {
 // "DissolveThreshold" with a core.AnimatedNode to animate on the platform's
 // frame clock with no commit per frame.
 func (e Effect) Uniforms(frame Frame, atlasPixelScale float32, tint core.Color, alpha float32) core.Uniforms {
+	return e.uniformsWithOptions(frame, atlasPixelScale, tint, alpha, e.ReduceFlashes != nil && e.ReduceFlashes(), false, nil)
+}
+
+func (e Effect) uniformsWithOptions(frame Frame, atlasPixelScale float32, tint core.Color, alpha float32, reduceFlashes bool, useAtlasCoords bool, cm *ColorMatrix) core.Uniforms {
 	scale := float64(atlasPixelScale)
 	if !(scale > 0) || math.IsNaN(scale) || math.IsInf(scale, 0) {
 		scale = 1
 	}
 	pad := float64(e.Outline.padding())
 
-	_, flashColor, flashStrength := effectiveFlash(&e, e.ReduceFlashes != nil && e.ReduceFlashes())
+	_, flashColor, flashStrength := effectiveFlash(&e, reduceFlashes)
 	fr, fg, fb, _ := flashColor.Components()
 	or, og, ob, oa := e.Outline.Color.Components()
 	er, eg, eb, ea := e.Dissolve.EdgeColor.Components()
@@ -255,8 +305,16 @@ func (e Effect) Uniforms(frame Frame, atlasPixelScale float32, tint core.Color, 
 		hasNoise = 1.0
 	}
 
-	return core.Uniforms{
-		"FrameRect":         []float64{float64(frame.X) * scale, float64(frame.Y) * scale, float64(frame.W) * scale, float64(frame.H) * scale},
+	frameRect := []float64{float64(frame.X) * scale, float64(frame.Y) * scale, float64(frame.W) * scale, float64(frame.H) * scale}
+	useAtlas := 0.0
+	if useAtlasCoords {
+		useAtlas = 1.0
+		// Under Drawing.SetShader, FrameRect is in atlas points and the shader scales it by image0Size()/rectSize().
+		frameRect = []float64{float64(frame.X), float64(frame.Y), float64(frame.W), float64(frame.H)}
+	}
+
+	u := core.Uniforms{
+		"FrameRect":         frameRect,
 		"Pad":               pad,
 		"FlashColor":        []float64{fr, fg, fb},
 		"FlashStrength":     flashStrength,
@@ -275,7 +333,111 @@ func (e Effect) Uniforms(frame Frame, atlasPixelScale float32, tint core.Color, 
 		"SwapTo":            swapTo,
 		"Tint":              []float64{tr, tg, tb, ta},
 		"Alpha":             effAlpha,
+		"UseAtlasCoords":    useAtlas,
 	}
+	if cm != nil {
+		s := sanitizeColorMatrix(*cm)
+		u["HasColorMatrix"] = 1.0
+		u["CMRow0"] = []float64{float64(s[0]), float64(s[1]), float64(s[2]), float64(s[3])}
+		u["CMRow1"] = []float64{float64(s[5]), float64(s[6]), float64(s[7]), float64(s[8])}
+		u["CMRow2"] = []float64{float64(s[10]), float64(s[11]), float64(s[12]), float64(s[13])}
+		u["CMRow3"] = []float64{float64(s[15]), float64(s[16]), float64(s[17]), float64(s[18])}
+		u["CMOffset"] = []float64{float64(s[4]), float64(s[9]), float64(s[14]), float64(s[19])}
+	}
+	return u
+}
+
+// canRunEffectOnGPU reports whether fx can execute via EffectProgram on the GPU
+// inside Batch.Draw (no CPU Custom hook, palette entries within shader limit,
+// and shader compiler available).
+func canRunEffectOnGPU(fx *Effect) (*core.ShaderProgram, bool) {
+	if fx == nil || fx.Custom != nil || len(fx.PaletteSwap.Entries) > MaxShaderPaletteEntries {
+		return nil, false
+	}
+	prog, err := EffectProgram()
+	if err != nil || prog == nil {
+		return nil, false
+	}
+	return prog, true
+}
+
+// atlasPixelScaleForDraw estimates pixels per point for atlas without requiring
+// CPU pixels (using Pixels, or PageWidth/Size.Width when available, else 1).
+func atlasPixelScaleForDraw(atlas *Atlas, img core.ImageSource) (pxPerPtX, pxPerPtY float64) {
+	if img.Pixels != nil {
+		return atlasPixelScale(img, img.Pixels)
+	}
+	if atlas != nil && img.Size.Width > 0 && img.Size.Height > 0 && atlas.PageWidth > 0 && atlas.PageHeight > 0 {
+		return float64(atlas.PageWidth) / float64(img.Size.Width), float64(atlas.PageHeight) / float64(img.Size.Height)
+	}
+	return 1, 1
+}
+
+// drawEffectGPU renders s with its active Effect (and optional composed ColorMatrix)
+// via Drawing.SetShader and EffectProgram, working on both pixel-buffer and URI-only
+// atlases without per-frame CPU pixel buffer allocation.
+func (s *Sprite) drawEffectGPU(d *core.Drawing, atlas *Atlas, img core.ImageSource, prog *core.ShaderProgram, batchReduceFlashes bool, cm *ColorMatrix, noiseSlot *effectNoiseCache) {
+	fx := s.Effect
+	reduceFlashes := batchReduceFlashes
+	if fx.ReduceFlashes != nil {
+		reduceFlashes = fx.ReduceFlashes()
+	}
+
+	var tint core.Color
+	if s.tinted() {
+		tint = s.Tint
+	}
+	u := fx.uniformsWithOptions(s.Frame, 1, tint, 1, reduceFlashes, true, cm)
+
+	var paint core.ShaderPaint
+	if fx.Dissolve.Noise != nil && !fx.Dissolve.Noise.Bounds().Empty() {
+		if noiseSrc, ok := noiseSlot.resolve(fx.Dissolve.Noise); ok {
+			paint = prog.Paint(u, noiseSrc)
+		} else {
+			u["HasNoiseMap"] = 0.0
+			paint = prog.Paint(u)
+		}
+	} else {
+		paint = prog.Paint(u)
+	}
+
+	f := s.Frame
+	pad := fx.Outline.padding()
+	pxPerPtX, pxPerPtY := atlasPixelScaleForDraw(atlas, img)
+	padPtX := float32(float64(pad) / pxPerPtX)
+	padPtY := float32(float64(pad) / pxPerPtY)
+
+	sx := f.X - padPtX
+	sy := f.Y - padPtY
+	sw := f.W + 2*padPtX
+	sh := f.H + 2*padPtY
+	lx := f.OffsetX - padPtX
+	ly := f.OffsetY - padPtY
+
+	masked := s.Mask != nil && s.Mask.state() == maskActive
+	m := s.transform()
+	plain := m.B == 0 && m.C == 0 && m.A > 0 && m.D > 0
+	blended := s.Blend != core.CompositeSourceOver
+
+	d.Save()
+	if masked {
+		s.Mask.clip(d)
+	}
+	if blended {
+		d.SetComposite(s.Blend)
+	}
+	if s.Alpha < 1 {
+		d.SetAlpha(s.Alpha)
+	}
+	d.SetShader(paint)
+	if plain {
+		d.DrawImageFrom(img, sx, sy, sw, sh, m.Tx+m.A*lx, m.Ty+m.D*ly, m.A*sw, m.D*sh)
+	} else {
+		d.Transform(m.A, m.B, m.C, m.D, m.Tx, m.Ty)
+		d.DrawImageFrom(img, sx, sy, sw, sh, lx, ly, sw, sh)
+	}
+	d.ClearShader()
+	d.Restore()
 }
 
 // EffectShader returns a core.Shader node that renders s through EffectProgram

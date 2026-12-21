@@ -127,6 +127,8 @@ type Layer struct {
 	SpriteSortKey func(*sprite.Sprite) float32
 	// SortFunc supplies a custom item comparator when DepthSort is SortCustom.
 	SortFunc func(a, b Item) int
+	// Filters, if non-nil and active, composites the entire layer into a reusable padded offscreen canvas and runs the 2D filter stack once before drawing into the target drawing. Overlapping sprites and items are isolated as one group so effects such as drop shadow or outer glow apply to the combined silhouette without double-shadowing.
+	Filters *sprite.FilterStack
 
 	parallaxSet       bool
 	opacitySet        bool
@@ -219,9 +221,33 @@ func (l *Layer) draw(d *core.Drawing, cam *tilemap.Camera) {
 	l.drawWithStatsAndTint(d, cam, nil, 0)
 }
 
+// DisposeFilters disposes l.Filters if set, releasing its offscreen target metadata
+// and any owned child filter pipelines. Safe to call on a nil Layer or nil Filters.
+func (l *Layer) DisposeFilters() {
+	if l == nil || l.Filters == nil {
+		return
+	}
+	l.Filters.Dispose()
+}
+
 func (l *Layer) drawWithStatsAndTint(d *core.Drawing, cam *tilemap.Camera, stats *sprite.DrawCounter, sceneTint core.Color) {
 	if l == nil || !l.Visible || len(l.Items) == 0 {
 		return
+	}
+	if l.Filters != nil && l.Filters.Active() {
+		scale := l.EffectiveScale()
+		if !isFinite32(scale) || scale == 0 || !isFinite32(l.Rotation) {
+			return
+		}
+		if _, _, _, hidden := combineTintOpacity(sceneTint, l.Tint, l.EffectiveOpacity()); hidden {
+			return
+		}
+		if bounds, ok := l.filterCaptureBounds(cam); ok {
+			l.Filters.Draw(d, bounds, func(off *core.Drawing) {
+				l.drawWithParallax(off, cam, stats, sceneTint)
+			})
+			return
+		}
 	}
 	l.drawWithParallax(d, cam, stats, sceneTint)
 }

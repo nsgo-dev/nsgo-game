@@ -182,7 +182,10 @@ Fields on `Sprite`:
 | `FlipX`, `FlipY` | Mirrors the frame inside its untrimmed box before placement, keeping the origin in place, on top of the frame's own flip. |
 | `Alpha` | Opacity in `[0, 1]`; `<= 0` draws nothing. Replaces the drawing's alpha for this sprite. |
 | `Tint` | A `core.Color` that multiplies the frame's red, green, blue and alpha before the sprite is composited; the zero value and opaque white draw the frame unchanged, and any other tint with alpha `0` draws nothing. To fade a sprite out, lower `Alpha`: a tint that reaches transparent black is the zero value and draws the frame unchanged. |
-| `Effect` | Optional `*Effect` applying per-sprite solid-color flash or silhouette, alpha outline, dissolve, palette swap, or a custom pixel hook to this sprite's pixels alone. A `nil` or inactive `Effect` keeps the sprite on `DrawAtlas`. |
+| `Effect` | Optional `*Effect` applying per-sprite solid-color flash or silhouette, alpha outline, dissolve, palette swap, or a custom pixel hook to this sprite's pixels alone. Runs on the GPU via `Drawing.SetShader` when shaders are available (`Custom == nil` and `<= MaxShaderPaletteEntries`), falling back to CPU buffers otherwise. |
+| `Shader` | Optional `core.ShaderPaint` shading this sprite via `Drawing.SetShader` (`image0` is the atlas, `image1..image3` are the paint's auxiliary images). Overrides `Effect`, `ColorMatrix`, and `Batch.Shader`. Consecutive sprites sharing the identical paint batch in one `DrawAtlas`. |
+| `ColorMatrix` | Optional `*ColorMatrix` applying a 4×5 straight-alpha RGBA color transform (composed before `Batch.ColorMatrix`). Runs via `Drawing.SetShader` (`DrawAtlas`-batched across identical matrices) with automatic CPU fallback under `-tags nsgo_noshader`. |
+| `Filters` | Optional `*FilterStack` rendering the sprite into a reusable padded `core.OffscreenCanvas` and running composable 2D filters (`DropShadowFilter`, `GlowFilter`, `BlurFilter`, `ColorMatrixFilter`, `ChainFilter`). |
 | `Z` | Draw order inside a `Batch`; higher `Z` draws on top of lower `Z`. |
 
 A tinted sprite recolors only its own pixels: it draws with NSGo's `DrawTintedImageFrom`, which multiplies the image's channels by the tint before compositing with the default source-over mode, so transparent pixels leave what is under the sprite unchanged. `Tint` combines with `Alpha`, `Blend` and `Mask` in the same draw:
@@ -253,22 +256,35 @@ sh.Uniforms["FlashStrength"] = flashNode // animates on the frame clock with no 
 
 ### Per-target behavior and fallbacks
 
-`Batch.Draw` applies exact CPU pixel effects whenever the atlas exposes pixels (`Atlas.Image.Pixels != nil`, or `Atlas.Image.Data` decoded lazily via `image.Decode` using any decoder the app imports such as `_ "image/png"`). If an atlas is URI-only (`core.Src("asset:...")` with neither `Pixels` nor `Data`), `Batch.Draw` falls back without touching neighbors or canvas composite state: full dissolve (`Threshold >= 1`) skips drawing, `Flash` falls back to NSGo's per-draw multiply tint (`DrawTintedImageFrom`, exact for darkening flashes and black silhouettes, unable to brighten dark texels toward white), and `Outline`, partial `Dissolve`, `PaletteSwap` and `Custom` draw the sprite unmodified.
+When GPU shaders are available, `Batch.Draw` executes `Sprite.Effect` (`Flash`, `Outline`, `Dissolve`, `PaletteSwap` up to `MaxShaderPaletteEntries` = 8 entries, composed with any `ColorMatrix`) directly on the GPU via `EffectProgram()` and `Drawing.SetShader` — working identically on pixel buffers, encoded `Data`, and URI-only (`core.Src("asset:...")`) atlases with zero per-frame CPU pixel buffer uploads.
 
-| Target | `Batch.Draw` (`Pixels` or `Data` atlas) | `Batch.Draw` (URI-only atlas) | `EffectShader` (`core.Shader` GPU) |
-| --- | --- | --- | --- |
-| macOS, iOS | Full exact effects via `CGImage` pixel buffer | `DrawTintedImageFrom` flash fallback; full dissolve skipped | Full GPU shader (Metal) |
-| Windows | Full exact effects via Direct2D premultiplied BGRA bitmap | `DrawTintedImageFrom` flash fallback; full dissolve skipped | Full GPU shader (Direct3D 11) |
-| Linux | Full exact effects via Cairo ARGB32 surface | `DrawTintedImageFrom` flash fallback; full dissolve skipped | Full GPU shader (OpenGL 3.3 / ES 3.0) |
-| Android | Full exact effects via `Bitmap` pipe transfer | `DrawTintedImageFrom` flash fallback; full dissolve skipped | Full GPU shader (GLES 3.0) |
-| Web (Wasm) | Full exact effects via cached offscreen `<canvas>` | `DrawTintedImageFrom` flash fallback (CORS required cross-origin); full dissolve skipped | Full GPU shader (WebGL 2) |
-| HarmonyOS | Full exact effects via `PixelMap` pixel buffer (`Tint` folded into pixels) | `DrawTintedImageFrom` flash fallback (not yet device-verified); full dissolve skipped | Unavailable (shader view draws empty; use `Batch.Draw`) |
-| Mini programs | Full exact effects via offscreen 2D canvas `putImageData` | `DrawTintedImageFrom` flash fallback; full dissolve skipped | Unavailable (`nsgo_noshader`; use `Batch.Draw`) |
-| Headless (`gametest.RenderOps`) | Full exact pixel output for pixel-comparison tests | Records `DrawTintedImageFrom` / `DrawImageFrom` ops | Models lanes and uniforms in `nsgotest` |
+Under `-tags nsgo_noshader`, when `Effect.Custom != nil`, or when `len(PaletteSwap.Entries) > MaxShaderPaletteEntries`, `Batch.Draw` automatically falls back to its reusable CPU `effectSlot` pixel buffer whenever the atlas exposes pixels (`Pixels` or `Data`). On URI-only atlases without GPU shaders, full dissolve skips drawing, `Flash` falls back to `DrawTintedImageFrom`, and other stages draw unmodified.
 
-### Color matrices
+### Custom GPU shaders and color matrices
 
-`sprite.ColorMatrix` is a row-major 4x5 matrix over straight (unpremultiplied) RGBA: each output channel is a row's first four entries dotted with the input plus the row's fifth entry. `IdentityColorMatrix`, `Grayscale` (Rec. 709 luminance), `Brightness`, `Invert` and `HueRotate` build one, and `Apply` transforms one color without clamping. Nothing draws with it yet: `Batch.Draw`, `Effect` and the frame effects do not take a color matrix, so apply it to colors you compute, such as a `Tint`.
+Attach a custom `core.ShaderPaint` (with optional `image1..image3` auxiliary textures and `core.AnimatedNode` uniforms) to `Sprite.Shader` or `Batch.Shader`, or a 4×5 straight-alpha `*sprite.ColorMatrix` (`IdentityColorMatrix`, `Grayscale`, `Brightness`, `Invert`, `HueRotate`, `Mul`, `Paint`, `ColorMatrixProgram`) to `Sprite.ColorMatrix` or `Batch.ColorMatrix`:
+
+```go
+gray := sprite.Grayscale()
+batch.ColorMatrix = &gray // batches all eligible sprites in one shaded DrawAtlas
+hero.Shader = customProg.Paint(core.Uniforms{"Time": clock}, noiseTex)
+```
+
+- **Precedence**: `Sprite.Shader` > `Sprite.Effect` (composed with `ColorMatrix`) > `Sprite.ColorMatrix` (composed before `Batch.ColorMatrix`) > `Batch.Shader` > `Batch.ColorMatrix`.
+- **Batching and isolation**: consecutive `DrawAtlas`-eligible sprites sharing the identical effective `ShaderPaint` (including `Batch.Shader` or identical `ColorMatrix`) remain in one `DrawAtlas` call; shader state is always cleared and restored via `Save`/`ClearShader`/`Restore` so it never leaks to subsequent sprites or callers.
+- **Premultiplied alpha and fallback**: `ColorMatrix` unpremultiplies before applying the 4×5 matrix and re-premultiplies afterward so transparent pixels stay transparent; under `-tags nsgo_noshader`, `ColorMatrix` falls back automatically to the CPU pixel path.
+
+### Composable 2D filters (`FilterStack`)
+
+Attach a `*sprite.FilterStack` (`NewFilterStack(...)`) to `Sprite.Filters`, `Batch.Filters`, or `scene.Layer.Filters` to capture the target into a reusable `core.OffscreenCanvas` (automatically padded by the sum of active filter reaches so shadows, outer glows, and blurs never clip) and run built-in filters in order:
+
+- **`DropShadowFilter`**: offset (`OffsetX`, `OffsetY`), Gaussian `Blur`, `Color`, and `Alpha`; pads asymmetrically by offset + blur.
+- **`GlowFilter`**: soft outer halo (`Inner: false`, padded by `ceil(Radius)`) or inward edge glow (`Inner: true`, zero outer padding) with `Radius`, `Color`, and `Intensity`.
+- **`BlurFilter`**: multi-pass separable 1D Gaussian blur (`Radius`, `Passes`) using reusable offscreen canvases, padded by `ceil(Radius * Passes)`.
+- **`ColorMatrixFilter`**: 4×5 `ColorMatrix` pass (zero padding).
+- **`ChainFilter`**: wraps any `FilterChain` (such as `*postfx.Chain` via `NewChainFilter(chain, uniforms, textures)`) or multi-pass `FilterPipeline` (such as `*postfx.Pipeline` via `NewPipelineFilter`) with automatic padding from `MaxSampleOffset` plus optional `ExtraPadding`.
+
+Offscreen slot IDs are reused across frames and resizes (bumping `Version` in place); call `Dispose()` when tearing down a stack. Under `-tags nsgo_noshader`, filters degrade gracefully without emitting shader ops.
 
 ## Batch and Z ordering
 
@@ -497,4 +513,4 @@ A batch records its sprites in `DrawAtlas` operations as well as `DrawImageFrom`
 
 `Batch.Stats` accepts an optional `*sprite.DrawCounter` (also aliased as `gamedebug.DrawCounter`) for development diagnostics. The same counter can also be attached to `tilemap.Tilemap.Stats`, `particles.Emitter.Stats`, `scene.Scene.Stats`, and [`gamedebug.Options.DrawCounter`](gamedebug.md#draw-statistics) so the debug overlay and MCP `game_perf_readout` display live draw calls and batch breaks automatically without game-side counting code.
 
-It records `DrawAtlas` submissions (`AtlasCalls`, `AtlasSprites`), standalone draws (`SingleCalls`), whole-layer draws such as cached tilemap layers or image layers (`LayerCalls`), and break reasons (`Reasons`, keyed by the `Break*` constants: `tint`, `blend`, `mask`, `effect`, `mirror`, `unevenScale`, `alphaChange`, `lone`, and `imageChange`). `DrawCalls()`, `Sprites()`, and `Batches()` return totals, and `Atlas(n)`, `Single(reason)`, `Layer()`, and `Break(reason)` let custom draw paths contribute to the same counter. `Draw` only adds to the counts, so call `Reset()` once per frame before drawing; steady-state counting performs zero allocations per frame, leaves rendering unchanged when nil, and compiles to no-ops under `-tags release`.
+It records `DrawAtlas` submissions (`AtlasCalls`, `AtlasSprites`), standalone draws (`SingleCalls`), whole-layer draws such as cached tilemap layers or image layers (`LayerCalls`), and break reasons (`Reasons`, keyed by the `Break*` constants: `tint`, `blend`, `mask`, `effect`, `filter`, `mirror`, `unevenScale`, `alphaChange`, `shaderChange`, `lone`, and `imageChange`). `DrawCalls()`, `Sprites()`, and `Batches()` return totals, and `Atlas(n)`, `Single(reason)`, `Layer()`, and `Break(reason)` let custom draw paths contribute to the same counter. `Draw` only adds to the counts, so call `Reset()` once per frame before drawing; steady-state counting performs zero allocations per frame, leaves rendering unchanged when nil, and compiles to no-ops under `-tags release`.

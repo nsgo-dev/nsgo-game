@@ -35,8 +35,14 @@ type Sprite struct {
 	Blend core.CompositeOp
 	// Mask, if set, clips the sprite to a shape in the drawing's coordinates before drawing it.
 	Mask *Mask
-	// Effect, if set, applies per-sprite visual effects (solid-color flash or silhouette, alpha outline, dissolve, palette swap, or a custom pixel hook) to this sprite's pixels alone, leaving neighboring sprites and anything drawn under the sprite unchanged. A nil or inactive Effect keeps the sprite on Batch's DrawAtlas fast path.
+	// Effect, if set, applies per-sprite visual effects (solid-color flash or silhouette, alpha outline, dissolve, palette swap, or a custom pixel hook) to this sprite's pixels alone, leaving neighboring sprites and anything drawn under the sprite unchanged. A nil or inactive Effect keeps the sprite on Batch's DrawAtlas fast path. When GPU shaders are available and Custom is nil (with at most MaxShaderPaletteEntries palette entries), Batch.Draw runs Effect on the GPU via Drawing.SetShader (including on URI-only atlases), falling back to the CPU effect buffer otherwise.
 	Effect *Effect
+	// Shader, if non-zero, shades this sprite via Drawing.SetShader (binding the atlas image as image0 and the paint's own auxiliary images as image1..image3). When set, it takes precedence over Sprite.Effect, ColorMatrix, and Batch.Shader. Consecutive DrawAtlas-eligible sprites sharing the identical ShaderPaint stay batched in one DrawAtlas call.
+	Shader core.ShaderPaint
+	// ColorMatrix, if non-nil, applies a row-major 4x5 straight-alpha RGBA color transform to this sprite's pixels (unpremultiplying before applying the matrix and re-premultiplying afterward so transparent pixels stay transparent). When Batch.ColorMatrix is also set, Sprite.ColorMatrix applies first followed by Batch.ColorMatrix. Runs via Drawing.SetShader (preserving DrawAtlas batching across identical matrices) with automatic CPU fallback under -tags nsgo_noshader.
+	ColorMatrix *ColorMatrix
+	// Filters, if non-nil and active, captures this sprite into a reusable padded core.OffscreenCanvas and applies the composable 2D filter stack (DropShadow, Glow, Blur, ColorMatrix, or postfx.Chain) before compositing into the drawing.
+	Filters *FilterStack
 	// Z orders the sprites of a batch: a higher Z draws over a lower one, and sprites with the same Z draw in the batch's order.
 	Z int
 }
@@ -180,6 +186,37 @@ func (s Sprite) Bounds() math2d.Rect {
 	return s.Transform().TransformRect(math2d.Rect{W: w, H: h})
 }
 
+// paddedBounds returns Bounds expanded by any active Outline padding (scaled by
+// the sprite's scale magnitude) and optionally by s.Filters padding.
+func (s *Sprite) paddedBounds(includeFilters bool) math2d.Rect {
+	b := s.Bounds()
+	if b.Empty() {
+		return b
+	}
+	if s.Effect != nil {
+		if pad := s.Effect.OutlinePadding(); pad > 0 {
+			sx := float32(math.Abs(float64(s.ScaleX)))
+			sy := float32(math.Abs(float64(s.ScaleY)))
+			sc := max(sx, sy)
+			if finite(sc) && sc > 0 {
+				p := float32(pad) * sc
+				b.X -= p
+				b.Y -= p
+				b.W += 2 * p
+				b.H += 2 * p
+			}
+		}
+	}
+	if includeFilters && s.Filters != nil && s.Filters.Active() {
+		fp := s.Filters.Padding()
+		b.X -= fp.Left
+		b.Y -= fp.Top
+		b.W += fp.Left + fp.Right
+		b.H += fp.Top + fp.Bottom
+	}
+	return b
+}
+
 // Batch draws sprites of one atlas into a drawing, in Z order. A batch with no Atlas draws nothing.
 type Batch struct {
 	// Stats, when not nil, counts the batch's draw submissions and why sprites drew on their own. Draw adds to it and never resets it.
@@ -190,64 +227,206 @@ type Batch struct {
 	Sprites []*Sprite
 	// Mask, if set, clips the whole batch to a shape in the drawing's coordinates.
 	Mask *Mask
+	// Shader, if non-zero, shades sprites in the batch via Drawing.SetShader unless overridden by a sprite's own Shader, Effect, or ColorMatrix. Consecutive DrawAtlas-eligible sprites sharing the batch's Shader stay batched in one DrawAtlas call. Shader state is always cleared and restored before Batch.Draw returns.
+	Shader core.ShaderPaint
+	// ColorMatrix, if non-nil, applies a 4x5 straight-alpha RGBA color transform to every sprite in the batch (composed after any per-sprite ColorMatrix). Ignored for sprites that use a custom Sprite.Shader or when Batch.Shader is set without a per-sprite ColorMatrix/Effect.
+	ColorMatrix *ColorMatrix
+	// Filters, if non-nil and active, captures the entire batch into a reusable padded core.OffscreenCanvas and applies the composable 2D filter stack once over the composited batch before drawing into the target drawing.
+	Filters *FilterStack
 	// ReduceFlashes, when set, is asked once per Draw and applies to every sprite in the batch whose Effect has an active Flash and no per-effect ReduceFlashes callback of its own: Flash.Strength is capped at ReducedFlashStrength (0.2) and saturated-red flash colors are desaturated. Pass an a11y.Assist's ReduceFlashes.
 	ReduceFlashes func() bool
 
 	order []*Sprite
-	// sprites is the run of DrawAtlas sprites that Draw is collecting, lone is its first sprite and faded whether its sprites have an Alpha below 1.
-	sprites []core.AtlasSprite
-	lone    *Sprite
-	faded   bool
-	// fxPool holds reusable per-slot pixel buffers for sprites drawn with an active Effect.
-	fxPool []effectSlot
+	// sprites is the run of DrawAtlas sprites that Draw is collecting, lone is its first sprite, faded whether its sprites have an Alpha below 1, and runShader the shared ShaderPaint for the run.
+	sprites   []core.AtlasSprite
+	lone      *Sprite
+	faded     bool
+	runShader core.ShaderPaint
+	// fxPool holds reusable per-slot pixel buffers for CPU Effect / ColorMatrix fallback.
+	fxPool     []effectSlot
+	noiseCache effectNoiseCache
+	// cmCache caches the last GPU ColorMatrix ShaderPaint so consecutive sprites with identical ColorMatrix values share one DrawAtlas run.
+	cmCacheValid bool
+	cmCacheMat   ColorMatrix
+	cmCachePaint core.ShaderPaint
 }
 
-// Draw draws the batch's sprites into d, lowest Z first, and leaves d's state as it found it.
+func (b *Batch) colorMatrixPaint(m ColorMatrix) (core.ShaderPaint, bool) {
+	scm := sanitizeColorMatrix(m)
+	if b.cmCacheValid && b.cmCacheMat == scm {
+		return b.cmCachePaint, true
+	}
+	paint, err := scm.Paint()
+	if err != nil || paint == (core.ShaderPaint{}) {
+		return core.ShaderPaint{}, false
+	}
+	b.cmCacheValid = true
+	b.cmCacheMat = scm
+	b.cmCachePaint = paint
+	return paint, true
+}
+
+func (b *Batch) effectiveColorMatrix(s *Sprite) *ColorMatrix {
+	if s.ColorMatrix == nil && b.ColorMatrix == nil {
+		return nil
+	}
+	var m ColorMatrix
+	switch {
+	case s.ColorMatrix != nil && b.ColorMatrix != nil:
+		m = sanitizeColorMatrix(*b.ColorMatrix).Mul(sanitizeColorMatrix(*s.ColorMatrix))
+	case s.ColorMatrix != nil:
+		m = sanitizeColorMatrix(*s.ColorMatrix)
+	default:
+		m = sanitizeColorMatrix(*b.ColorMatrix)
+	}
+	if isIdentityColorMatrix(m) {
+		return nil
+	}
+	return &m
+}
+
+// resolveSpriteShading determines how s is shaded inside Batch.Draw with
+// deterministic precedence:
+//  1. Sprite.Shader (custom per-sprite GPU shader)
+//  2. Sprite.Effect (GPU EffectProgram when eligible, CPU fallback otherwise; composes with ColorMatrix)
+//  3. Sprite.ColorMatrix (composed with Batch.ColorMatrix)
+//  4. Batch.Shader (custom per-batch GPU shader)
+//  5. Batch.ColorMatrix
+func (b *Batch) resolveSpriteShading(s *Sprite) (paint core.ShaderPaint, effCM *ColorMatrix, useEffect bool, cpuCM bool) {
+	if s.Shader != (core.ShaderPaint{}) {
+		return s.Shader, nil, false, false
+	}
+	effCM = b.effectiveColorMatrix(s)
+	if s.effectActive() {
+		return core.ShaderPaint{}, effCM, true, false
+	}
+	if s.ColorMatrix != nil && effCM != nil {
+		if cmPaint, ok := b.colorMatrixPaint(*effCM); ok {
+			return cmPaint, nil, false, false
+		}
+		return core.ShaderPaint{}, effCM, false, true
+	}
+	if b.Shader != (core.ShaderPaint{}) {
+		return b.Shader, nil, false, false
+	}
+	if effCM != nil {
+		if cmPaint, ok := b.colorMatrixPaint(*effCM); ok {
+			return cmPaint, nil, false, false
+		}
+		return core.ShaderPaint{}, effCM, false, true
+	}
+	return core.ShaderPaint{}, nil, false, false
+}
+
+// ContentBounds returns the union bounding rectangle of all visible sprites in
+// b, including any active per-sprite Outline or FilterStack overflow padding.
+// Returns the zero Rect when b has no visible sprites.
+func (b *Batch) ContentBounds() math2d.Rect {
+	if b == nil || b.Atlas == nil {
+		return math2d.Rect{}
+	}
+	var union math2d.Rect
+	has := false
+	for _, s := range b.Sprites {
+		if s == nil || s.hidden() {
+			continue
+		}
+		r := s.paddedBounds(true)
+		if r.Empty() {
+			continue
+		}
+		if !has {
+			union = r
+			has = true
+		} else {
+			union = union.Union(r)
+		}
+	}
+	return union
+}
+
+// Draw draws the batch's sprites into d, lowest Z first, and leaves d's state (including any active shader) as it found it.
 //
-// Consecutive sprites (in Z order) that are only moved, turned and scaled evenly, with the default blend, no tint, no mask and no active effect of their own, draw with one Drawing.DrawAtlas. A run of sprites at full opacity keeps the drawing's alpha, as a lone such sprite does; a run of faded sprites draws between Save and Restore with the alpha set to 1, so that each sprite's Alpha replaces the drawing's, as Sprite.Alpha says. A sprite that is mirrored, scaled unevenly, tinted, blended, masked or has an active effect, and a run of one, draws on its own, between Save and Restore when it turns, mirrors, fades, blends or clips.
+// Consecutive sprites (in Z order) that are only moved, turned and scaled evenly, with the default blend, no tint, no mask, no active effect, no active per-sprite filter, and the same effective ShaderPaint (including identical ColorMatrix or Batch.Shader), draw with one Drawing.DrawAtlas. A run of sprites at full opacity keeps the drawing's alpha, as a lone such sprite does; a run of faded sprites draws between Save and Restore with the alpha set to 1, so that each sprite's Alpha replaces the drawing's, as Sprite.Alpha says. A sprite that is mirrored, scaled unevenly, tinted, blended, masked, has an active effect or filter, and a run of one, draws on its own, between Save and Restore when it turns, mirrors, fades, blends, clips or shades.
 func (b *Batch) Draw(d *core.Drawing) {
-	if b.Atlas == nil {
+	if b == nil || b.Atlas == nil || d == nil {
 		return
 	}
-	draw := func(d *core.Drawing) {
+	drawSprites := func(d *core.Drawing) {
 		sprites := b.Sprites
 		sorted := true
-		for i := 1; i < len(sprites); i++ {
-			if sprites[i].Z < sprites[i-1].Z {
+		var prevZ int
+		havePrev := false
+		for _, sp := range sprites {
+			if sp == nil {
+				continue
+			}
+			if havePrev && sp.Z < prevZ {
 				sorted = false
 				break
 			}
+			prevZ = sp.Z
+			havePrev = true
 		}
 		if !sorted {
 			b.order = append(b.order[:0], sprites...)
-			slices.SortStableFunc(b.order, func(x, y *Sprite) int { return cmp.Compare(x.Z, y.Z) })
+			slices.SortStableFunc(b.order, func(x, y *Sprite) int {
+				var xz, yz int
+				if x != nil {
+					xz = x.Z
+				}
+				if y != nil {
+					yz = y.Z
+				}
+				return cmp.Compare(xz, yz)
+			})
 			sprites = b.order
 		}
 		img := b.Atlas.imageSource()
 		batchReduceFlashes := b.ReduceFlashes != nil && b.ReduceFlashes()
 		fxIdx := 0
 		for _, s := range sprites {
-			if s.hidden() {
+			if s == nil || s.hidden() {
+				continue
+			}
+			if s.Filters != nil && s.Filters.Active() {
+				b.flush(d, img)
+				b.recordSingleReason(BreakFilter)
+				b.drawFilteredSprite(d, img, s, &fxIdx, batchReduceFlashes)
+				continue
+			}
+			paint, effCM, useEffect, cpuCM := b.resolveSpriteShading(s)
+			if useEffect {
+				b.flush(d, img)
+				b.recordSingleBreak(s)
+				s.drawEffect(d, b.Atlas, img, b.nextEffectSlot(&fxIdx), &b.noiseCache, batchReduceFlashes, effCM)
+				continue
+			}
+			if cpuCM {
+				b.flush(d, img)
+				b.recordSingleReason(BreakEffect)
+				s.drawEffectCPU(d, b.Atlas, b.nextEffectSlot(&fxIdx), batchReduceFlashes, effCM)
 				continue
 			}
 			t, ok := s.atlasForm()
 			if !ok {
 				b.flush(d, img)
 				b.recordSingleBreak(s)
-				if s.effectActive() {
-					s.drawEffect(d, b.Atlas, b.nextEffectSlot(&fxIdx), batchReduceFlashes)
-				} else {
-					s.drawVisible(d, img)
-				}
+				s.drawVisibleShaded(d, img, paint)
 				continue
 			}
 			faded := s.Alpha < 1
-			if len(b.sprites) > 0 && faded != b.faded {
-				b.recordAlphaChange()
-				b.flush(d, img)
+			if len(b.sprites) > 0 {
+				if paint != b.runShader {
+					b.recordShaderChange()
+					b.flush(d, img)
+				} else if faded != b.faded {
+					b.recordAlphaChange()
+					b.flush(d, img)
+				}
 			}
 			if len(b.sprites) == 0 {
-				b.lone, b.faded = s, faded
+				b.lone, b.faded, b.runShader = s, faded, paint
 			}
 			f := &s.Frame
 			// The zero Color is opaque white, which leaves a sprite at full opacity; a faded run carries each sprite's Alpha in its Color's alpha.
@@ -270,6 +449,17 @@ func (b *Batch) Draw(d *core.Drawing) {
 			clear(b.order)
 		}
 	}
+
+	draw := drawSprites
+	if b.Filters != nil && b.Filters.Active() {
+		draw = func(d *core.Drawing) {
+			bounds := b.ContentBounds()
+			if bounds.Empty() {
+				return
+			}
+			b.Filters.Draw(d, bounds, drawSprites)
+		}
+	}
 	if b.Mask != nil {
 		DrawMasked(d, *b.Mask, draw)
 		return
@@ -277,15 +467,68 @@ func (b *Batch) Draw(d *core.Drawing) {
 	draw(d)
 }
 
+func (b *Batch) drawFilteredSprite(d *core.Drawing, img core.ImageSource, s *Sprite, fxIdx *int, batchReduceFlashes bool) {
+	bounds := s.paddedBounds(false)
+	if bounds.Empty() {
+		return
+	}
+	inner := *s
+	inner.Filters = nil
+	inner.Mask = nil
+	inner.Blend = core.CompositeSourceOver
+	inner.Alpha = 1
+
+	masked := s.Mask != nil && s.Mask.state() == maskActive
+	blended := s.Blend != core.CompositeSourceOver
+	saved := masked || blended || s.Alpha < 1
+	if saved {
+		d.Save()
+	}
+	if masked {
+		s.Mask.clip(d)
+	}
+	if blended {
+		d.SetComposite(s.Blend)
+	}
+	if s.Alpha < 1 {
+		d.SetAlpha(s.Alpha)
+	}
+	s.Filters.Draw(d, bounds, func(off *core.Drawing) {
+		paint, effCM, useEffect, cpuCM := b.resolveSpriteShading(&inner)
+		switch {
+		case useEffect:
+			inner.drawEffect(off, b.Atlas, img, b.nextEffectSlot(fxIdx), &b.noiseCache, batchReduceFlashes, effCM)
+		case cpuCM:
+			inner.drawEffectCPU(off, b.Atlas, b.nextEffectSlot(fxIdx), batchReduceFlashes, effCM)
+		default:
+			inner.drawVisibleShaded(off, img, paint)
+		}
+	})
+	if saved {
+		d.Restore()
+	}
+}
+
 // untinted is opaque white, the tint that leaves a picture as it is.
 var untinted = core.RGB(0xffffff)
 
 // flush draws the run Draw has collected and empties it.
 func (b *Batch) flush(d *core.Drawing, img core.ImageSource) {
+	shaded := b.runShader != (core.ShaderPaint{})
 	switch {
 	case len(b.sprites) == 1:
 		b.recordLone()
-		b.lone.drawVisible(d, img)
+		b.lone.drawVisibleShaded(d, img, b.runShader)
+	case len(b.sprites) > 1 && shaded:
+		b.recordAtlas(len(b.sprites))
+		d.Save()
+		if b.faded {
+			d.SetAlpha(1)
+		}
+		d.SetShader(b.runShader)
+		d.DrawAtlas(img, b.sprites)
+		d.ClearShader()
+		d.Restore()
 	case len(b.sprites) > 1 && b.faded:
 		b.recordAtlas(len(b.sprites))
 		d.Save().SetAlpha(1).DrawAtlas(img, b.sprites).Restore()
@@ -293,7 +536,7 @@ func (b *Batch) flush(d *core.Drawing, img core.ImageSource) {
 		b.recordAtlas(len(b.sprites))
 		d.DrawAtlas(img, b.sprites)
 	}
-	b.sprites, b.lone = b.sprites[:0], nil
+	b.sprites, b.lone, b.runShader = b.sprites[:0], nil, core.ShaderPaint{}
 }
 
 // tinted reports whether the sprite's Tint changes its picture: the zero color and opaque white leave it unchanged, so they draw untinted, and the zero color, though transparent black, is the one alpha-0 tint that still draws.
@@ -369,6 +612,10 @@ func (s *Sprite) draw(d *core.Drawing, img core.ImageSource) {
 }
 
 func (s *Sprite) drawVisible(d *core.Drawing, img core.ImageSource) {
+	s.drawVisibleShaded(d, img, core.ShaderPaint{})
+}
+
+func (s *Sprite) drawVisibleShaded(d *core.Drawing, img core.ImageSource, paint core.ShaderPaint) {
 	f := &s.Frame
 	tinted := s.tinted()
 	masked := s.Mask != nil && s.Mask.state() == maskActive
@@ -377,7 +624,8 @@ func (s *Sprite) drawVisible(d *core.Drawing, img core.ImageSource) {
 	// Unturned and unmirrored, the frame's rectangle is only moved and scaled, and draws with no transform.
 	plain := m.B == 0 && m.C == 0 && m.A > 0 && m.D > 0
 	blended := s.Blend != core.CompositeSourceOver
-	saved := !plain || s.Alpha < 1 || blended || masked
+	shaded := paint != (core.ShaderPaint{})
+	saved := !plain || s.Alpha < 1 || blended || masked || shaded
 
 	if saved {
 		d.Save()
@@ -391,6 +639,9 @@ func (s *Sprite) drawVisible(d *core.Drawing, img core.ImageSource) {
 	if s.Alpha < 1 {
 		d.SetAlpha(s.Alpha)
 	}
+	if shaded {
+		d.SetShader(paint)
+	}
 	x, y, w, h := f.OffsetX, f.OffsetY, f.W, f.H
 	if plain {
 		x, y, w, h = m.Tx+m.A*f.OffsetX, m.Ty+m.D*f.OffsetY, m.A*f.W, m.D*f.H
@@ -401,6 +652,9 @@ func (s *Sprite) drawVisible(d *core.Drawing, img core.ImageSource) {
 		d.DrawTintedImageFrom(img, s.Tint, f.X, f.Y, f.W, f.H, x, y, w, h)
 	} else {
 		d.DrawImageFrom(img, f.X, f.Y, f.W, f.H, x, y, w, h)
+	}
+	if shaded {
+		d.ClearShader()
 	}
 	if saved {
 		d.Restore()

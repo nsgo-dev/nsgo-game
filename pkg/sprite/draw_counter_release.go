@@ -27,6 +27,8 @@ func (*DrawCounter) Sprites() int { return 0 }
 func (*DrawCounter) Batches() int { return 0 }
 
 func (*Batch) recordSingleBreak(*Sprite) {}
+func (*Batch) recordSingleReason(string) {}
 func (*Batch) recordAlphaChange()        {}
+func (*Batch) recordShaderChange()       {}
 func (*Batch) recordLone()               {}
 func (*Batch) recordAtlas(int)           {}
