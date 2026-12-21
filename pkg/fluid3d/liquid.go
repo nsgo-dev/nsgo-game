@@ -68,8 +68,8 @@ type LiquidConfig struct {
 	Obstacles []Obstacle
 	// Workers controls deterministic parallel CPU execution (3-color Z-slice P2G bucketed scatter,
 	// parallel grid forces/pressure/extrapolation, parallel G2P/advection, and parallel SurfaceSDF).
-	// Values <= 1 run single-threaded; values > 1 use up to Workers goroutines. Results and Hash()
-	// are bit-identical for any value of Workers.
+	// Values <= 1 run single-threaded; values > 1 use up to min(Workers, max(64, 2*GOMAXPROCS))
+	// goroutines. Results and Hash() are bit-identical for any value of Workers.
 	Workers int
 }
 

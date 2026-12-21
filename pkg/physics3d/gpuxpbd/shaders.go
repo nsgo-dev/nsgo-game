@@ -1,9 +1,10 @@
 package gpuxpbd
 
-// Each compute entry point is compiled in its own module (xpbdCommonWGSL + entry)
-// because NSGo's WGSL compiler lowers only the first @compute entry point per module.
+// Each compute pass is compiled with only the bind group declarations required
+// by its stage (sim, constraint, or mesh) so every compute pipeline binds at
+// most 8 storage buffers (matching WebGPU, D3D11 cs_5_0, and OpenGL 4.3 limits).
 
-const xpbdCommonWGSL = `struct SimParams {
+const xpbdTypesWGSL = `struct SimParams {
 	gravity_h: vec4<f32>,       // xyz = gravity + wind, w = substep dt (h)
 	damping_inv: vec4<f32>,     // x = dampFactor, y = invH, z = invHSq, w = 0
 	counts: vec4<u32>,          // x = nParticles, y = nDist, z = nBend, w = nTris
@@ -42,24 +43,39 @@ struct VertexOut {
 	pos_u: vec4<f32>,
 	norm_v: vec4<f32>,
 }
+`
 
+// Stage 1 bindings (predict, collide, update_vel): 1 storage buffer.
+const xpbdSimBindingsWGSL = xpbdTypesWGSL + `
+@group(0) @binding(0) var<uniform> sim: SimParams;
+@group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
+@group(0) @binding(2) var<uniform> col: ColliderData;
+`
+
+// Stage 2 bindings (zero_lambda, solve_distance, solve_bending): 5 storage buffers (3 rw, 2 ro).
+const xpbdConstraintBindingsWGSL = xpbdTypesWGSL + `
 @group(0) @binding(0) var<uniform> sim: SimParams;
 @group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read> dists: array<DistConstraint>;
 @group(0) @binding(3) var<storage, read_write> dist_lambda: array<f32>;
 @group(0) @binding(4) var<storage, read> bends: array<BendConstraint>;
 @group(0) @binding(5) var<storage, read_write> bend_lambda: array<f32>;
-@group(0) @binding(6) var<uniform> col: ColliderData;
-@group(0) @binding(7) var<storage, read_write> vertices: array<VertexOut>;
-@group(0) @binding(8) var<storage, read> tris: array<vec4<u32>>;
-@group(0) @binding(9) var<storage, read_write> face_normals: array<vec4<f32>>;
-@group(0) @binding(10) var<storage, read> vert_off: array<u32>;
-@group(0) @binding(11) var<storage, read> vert_tris: array<u32>;
+`
+
+// Stage 3 bindings (face_normals_pass, pack_vertices): 6 storage buffers (2 rw, 4 ro).
+const xpbdMeshBindingsWGSL = xpbdTypesWGSL + `
+@group(0) @binding(0) var<uniform> sim: SimParams;
+@group(0) @binding(1) var<storage, read> particles: array<Particle>;
+@group(0) @binding(2) var<storage, read_write> vertices: array<VertexOut>;
+@group(0) @binding(3) var<storage, read> tris: array<vec4<u32>>;
+@group(0) @binding(4) var<storage, read_write> face_normals: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> vert_off: array<u32>;
+@group(0) @binding(6) var<storage, read> vert_tris: array<u32>;
 `
 
 const xpbdPredictWGSL = `@compute @workgroup_size(64)
-fn predict(@builtin(global_invocation_id) gid: vec3<u32>) {
-	let i = gid.x;
+fn predict(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+	let i = gid.y * (nwg.x * 64u) + gid.x;
 	if (i >= sim.counts.x) {
 		return;
 	}
@@ -82,8 +98,8 @@ fn predict(@builtin(global_invocation_id) gid: vec3<u32>) {
 `
 
 const xpbdZeroLambdaWGSL = `@compute @workgroup_size(64)
-fn zero_lambda(@builtin(global_invocation_id) gid: vec3<u32>) {
-	let i = gid.x;
+fn zero_lambda(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+	let i = gid.y * (nwg.x * 64u) + gid.x;
 	if (i < sim.counts.y) {
 		dist_lambda[i] = 0.0;
 	}
@@ -96,11 +112,12 @@ fn zero_lambda(@builtin(global_invocation_id) gid: vec3<u32>) {
 const xpbdSolveDistWGSL = `@group(1) @binding(0) var<uniform> batch: BatchParams;
 
 @compute @workgroup_size(64)
-fn solve_distance(@builtin(global_invocation_id) gid: vec3<u32>) {
-	if (gid.x >= batch.range.y) {
+fn solve_distance(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+	let k = gid.y * (nwg.x * 64u) + gid.x;
+	if (k >= batch.range.y) {
 		return;
 	}
-	let ci = batch.range.x + gid.x;
+	let ci = batch.range.x + k;
 	let c = dists[ci];
 	let a = c.idx.x;
 	let b = c.idx.y;
@@ -148,11 +165,12 @@ fn solve_distance(@builtin(global_invocation_id) gid: vec3<u32>) {
 const xpbdSolveBendWGSL = `@group(1) @binding(0) var<uniform> batch: BatchParams;
 
 @compute @workgroup_size(64)
-fn solve_bending(@builtin(global_invocation_id) gid: vec3<u32>) {
-	if (gid.x >= batch.range.y) {
+fn solve_bending(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+	let k = gid.y * (nwg.x * 64u) + gid.x;
+	if (k >= batch.range.y) {
 		return;
 	}
-	let ci = batch.range.x + gid.x;
+	let ci = batch.range.x + k;
 	let c = bends[ci];
 	let ia = c.idx.x;
 	let ib = c.idx.y;
@@ -234,8 +252,8 @@ fn solve_bending(@builtin(global_invocation_id) gid: vec3<u32>) {
 `
 
 const xpbdCollideWGSL = `@compute @workgroup_size(64)
-fn collide(@builtin(global_invocation_id) gid: vec3<u32>) {
-	let i = gid.x;
+fn collide(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+	let i = gid.y * (nwg.x * 64u) + gid.x;
 	if (i >= sim.counts.x) {
 		return;
 	}
@@ -308,8 +326,8 @@ fn collide(@builtin(global_invocation_id) gid: vec3<u32>) {
 `
 
 const xpbdUpdateVelWGSL = `@compute @workgroup_size(64)
-fn update_vel(@builtin(global_invocation_id) gid: vec3<u32>) {
-	let i = gid.x;
+fn update_vel(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+	let i = gid.y * (nwg.x * 64u) + gid.x;
 	if (i >= sim.counts.x) {
 		return;
 	}
@@ -326,8 +344,8 @@ fn update_vel(@builtin(global_invocation_id) gid: vec3<u32>) {
 `
 
 const xpbdFaceNormalsWGSL = `@compute @workgroup_size(64)
-fn face_normals_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
-	let t = gid.x;
+fn face_normals_pass(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+	let t = gid.y * (nwg.x * 64u) + gid.x;
 	if (t >= sim.counts.w) {
 		return;
 	}
@@ -341,8 +359,8 @@ fn face_normals_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
 `
 
 const xpbdPackVerticesWGSL = `@compute @workgroup_size(64)
-fn pack_vertices(@builtin(global_invocation_id) gid: vec3<u32>) {
-	let v = gid.x;
+fn pack_vertices(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+	let v = gid.y * (nwg.x * 64u) + gid.x;
 	if (v >= sim.counts.x) {
 		return;
 	}

@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	gpuFluidMaxSources = 16
-	gpuFluidSourceSize = 96  // 6 * vec4<f32>
-	gpuFluidParamsSize = 112 // 7 * vec4
-	gpuFluidWG         = 4
+	gpuFluidMaxSources     = 16
+	gpuFluidSourceSize     = 96  // 6 * vec4<f32>
+	gpuFluidParamsSize     = 112 // 7 * vec4
+	gpuFluidWG             = 4
+	defaultMaxWorkgroupDim = 65535
 )
 
 // GPUDomainOptions configures NewGPUDomain.
@@ -26,6 +27,7 @@ type GPUDomainOptions struct {
 	// Zero disables self-shadowing (transmittance = 1).
 	LightDir [3]float32
 	// Extinction scales Beer-Lambert self-shadowing attenuation (default 0 = no attenuation).
+	// Negative, NaN, or infinite values are sanitized to 0.
 	Extinction float32
 }
 
@@ -33,6 +35,13 @@ type GPUDomainOptions struct {
 // shaders and updates a gpu.Dim3D FormatRGBA16Float texture directly
 // (R = density, G = temperature, B = directional transmittance, A = 1) via
 // CopyBufferToTexture with zero per-frame CPU readbacks.
+//
+// GPU compute scope vs CPU fluid3d.Domain: the GPU path supports up to 16
+// SourceSphere/SourceBox sources per Step (additional sources and SourceMask
+// emitters are skipped), solves advection, buoyancy, Jacobi pressure projection,
+// scalar decay, and fire combustion, and marches directional Beer-Lambert
+// transmittance up to min(max(NX, NY, NZ), 64) steps. Vorticity confinement and
+// SourceMask emitters are evaluated on the CPU fluid3d.Domain path only.
 //
 // When dev is nil or lacks compute shader or 3D texture support, GPUDomain
 // falls back seamlessly to a CPU fluid3d.Domain (uploading the 3D texture when
@@ -61,7 +70,8 @@ type GPUDomain struct {
 	packBytesPerR uint32
 	packRowU32    uint32
 
-	layout       *gpu.BindGroupLayout
+	simLayout    *gpu.BindGroupLayout
+	packLayout   *gpu.BindGroupLayout
 	pipeClear    *gpu.ComputePipeline
 	pipeAdvVel   *gpu.ComputePipeline
 	pipeDiv      *gpu.ComputePipeline
@@ -82,12 +92,41 @@ type GPUDomain struct {
 	sourcesBuf *gpu.Buffer
 	packBuf    *gpu.Buffer
 
-	// groupA binds (pressA -> press_in, pressB -> press_out);
-	// groupB swaps them for zero-copy Jacobi ping-pong.
-	groupA *gpu.BindGroup
-	groupB *gpu.BindGroup
+	// simGroupA binds (pressA -> press_in, pressB -> press_out);
+	// simGroupB swaps them for zero-copy Jacobi ping-pong.
+	simGroupA *gpu.BindGroup
+	simGroupB *gpu.BindGroup
+	packGroup *gpu.BindGroup
 
 	closed bool
+}
+
+func domainSimLayoutDesc(label string) gpu.BindGroupLayoutDesc {
+	return gpu.BindGroupLayoutDesc{
+		Label: label + " sim layout",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 7, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 8, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+		},
+	}
+}
+
+func domainPackLayoutDesc(label string) gpu.BindGroupLayoutDesc {
+	return gpu.BindGroupLayoutDesc{
+		Label: label + " pack layout",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+		},
+	}
 }
 
 // NewGPUDomain validates cfg and allocates a GPUDomain on dev scoped to cx.
@@ -104,6 +143,10 @@ func NewGPUDomain(cx *core.Scope, dev *gpu.Device, cfg fluid3d.Config, opts GPUD
 	}
 	subDt := 1 / float32(norm.StepRate*float32(norm.Substeps))
 	packBPR := alignUp256(uint32(norm.NX * 8))
+	ext := opts.Extinction
+	if !isFinite32(ext) || ext < 0 {
+		ext = 0
+	}
 
 	g := &GPUDomain{
 		cx:            cx,
@@ -115,7 +158,7 @@ func NewGPUDomain(cx *core.Scope, dev *gpu.Device, cfg fluid3d.Config, opts GPUD
 		nz:            norm.NZ,
 		subDt:         subDt,
 		lightDir:      normalizeLightDir(opts.LightDir),
-		extinction:    max(opts.Extinction, 0),
+		extinction:    ext,
 		packBytesPerR: packBPR,
 		packRowU32:    packBPR / 4,
 	}
@@ -174,8 +217,8 @@ func (g *GPUDomain) StepCount() int {
 	return g.stepCount
 }
 
-// Texture returns the gpu.Dim3D FormatRGBA16Float volume texture updated by Step,
-// or nil when running without a 3D-texture-capable device or after Close.
+// Texture returns the gpu.Dim3D FormatRGBA16Float volume texture updated by Step
+// and Reset, or nil when running without a 3D-texture-capable device or after Close.
 func (g *GPUDomain) Texture() *gpu.Texture {
 	if g == nil || g.closed {
 		return nil
@@ -222,38 +265,28 @@ func (g *GPUDomain) initGPU() error {
 		return err
 	}
 
-	if g.layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-		Label: g.label + " layout",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
-			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 7, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 8, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-			{Binding: 9, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-		},
-	}); err != nil {
+	if g.simLayout, err = dev.CreateBindGroupLayoutDesc(cx, domainSimLayoutDesc(g.label)); err != nil {
+		return err
+	}
+	if g.packLayout, err = dev.CreateBindGroupLayoutDesc(cx, domainPackLayoutDesc(g.label)); err != nil {
 		return err
 	}
 
 	type pipeSpec struct {
-		dst   **gpu.ComputePipeline
-		entry string
-		src   string
+		dst    **gpu.ComputePipeline
+		entry  string
+		src    string
+		layout *gpu.BindGroupLayout
 	}
 	specs := []pipeSpec{
-		{&g.pipeClear, "clear_domain", gpuDomainCommonWGSL + "\n" + gpuDomainClearWGSL},
-		{&g.pipeAdvVel, "advect_vel_sources", gpuDomainCommonWGSL + "\n" + gpuDomainAdvectVelSourcesWGSL},
-		{&g.pipeDiv, "divergence_pass", gpuDomainCommonWGSL + "\n" + gpuDomainDivergenceWGSL},
-		{&g.pipeJacobi, "jacobi_pressure", gpuDomainCommonWGSL + "\n" + gpuDomainJacobiWGSL},
-		{&g.pipeProj, "project_velocity", gpuDomainCommonWGSL + "\n" + gpuDomainProjectWGSL},
-		{&g.pipeAdvScal, "advect_scalars", gpuDomainCommonWGSL + "\n" + gpuDomainAdvectScalarsWGSL},
-		{&g.pipeCopyScal, "copy_scalars", gpuDomainCommonWGSL + "\n" + gpuDomainCopyScalarsWGSL},
-		{&g.pipePack, "pack_volume", gpuDomainCommonWGSL + "\n" + gpuDomainPackVolumeWGSL},
+		{&g.pipeClear, "clear_domain", gpuDomainSimBindingsWGSL + "\n" + gpuDomainClearWGSL, g.simLayout},
+		{&g.pipeAdvVel, "advect_vel_sources", gpuDomainSimBindingsWGSL + "\n" + gpuDomainAdvectVelSourcesWGSL, g.simLayout},
+		{&g.pipeDiv, "divergence_pass", gpuDomainSimBindingsWGSL + "\n" + gpuDomainDivergenceWGSL, g.simLayout},
+		{&g.pipeJacobi, "jacobi_pressure", gpuDomainSimBindingsWGSL + "\n" + gpuDomainJacobiWGSL, g.simLayout},
+		{&g.pipeProj, "project_velocity", gpuDomainSimBindingsWGSL + "\n" + gpuDomainProjectWGSL, g.simLayout},
+		{&g.pipeAdvScal, "advect_scalars", gpuDomainSimBindingsWGSL + "\n" + gpuDomainAdvectScalarsWGSL, g.simLayout},
+		{&g.pipeCopyScal, "copy_scalars", gpuDomainSimBindingsWGSL + "\n" + gpuDomainCopyScalarsWGSL, g.simLayout},
+		{&g.pipePack, "pack_volume", gpuDomainPackBindingsWGSL + "\n" + gpuDomainPackVolumeWGSL, g.packLayout},
 	}
 	for _, sp := range specs {
 		mod, err := gpu.CompileWGSL(sp.src)
@@ -263,7 +296,7 @@ func (g *GPUDomain) initGPU() error {
 		if *sp.dst, err = dev.CreateComputePipeline(cx, gpu.ComputePipelineDesc{
 			Label:   g.label + " " + sp.entry,
 			Compute: gpu.ShaderStage{Module: mod, EntryPoint: sp.entry},
-			Layouts: []*gpu.BindGroupLayout{g.layout},
+			Layouts: []*gpu.BindGroupLayout{sp.layout},
 		}); err != nil {
 			return err
 		}
@@ -272,6 +305,13 @@ func (g *GPUDomain) initGPU() error {
 	if g.paramsBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label: g.label + " params",
 		Size:  gpuFluidParamsSize,
+		Usage: gpu.UsageUniform | gpu.UsageCopyDst,
+	}); err != nil {
+		return err
+	}
+	if g.sourcesBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " sources",
+		Size:  gpuFluidMaxSources * gpuFluidSourceSize,
 		Usage: gpu.UsageUniform | gpu.UsageCopyDst,
 	}); err != nil {
 		return err
@@ -325,13 +365,6 @@ func (g *GPUDomain) initGPU() error {
 	}); err != nil {
 		return err
 	}
-	if g.sourcesBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
-		Label: g.label + " sources",
-		Size:  gpuFluidMaxSources * gpuFluidSourceSize,
-		Usage: gpu.UsageStorage | gpu.UsageCopyDst,
-	}); err != nil {
-		return err
-	}
 	packBytes := uint64(g.packBytesPerR) * uint64(g.ny) * uint64(g.nz)
 	if g.packBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label: g.label + " pack",
@@ -341,35 +374,45 @@ func (g *GPUDomain) initGPU() error {
 		return err
 	}
 
-	makeGroup := func(label string, pIn, pOut *gpu.Buffer) (*gpu.BindGroup, error) {
+	makeSimGroup := func(label string, pIn, pOut *gpu.Buffer) (*gpu.BindGroup, error) {
 		return dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
 			Label:  label,
-			Layout: g.layout,
+			Layout: g.simLayout,
 			Entries: []gpu.BindGroupEntry{
 				{Binding: 0, Buffer: g.paramsBuf, Size: gpuFluidParamsSize},
-				{Binding: 1, Buffer: g.velA},
-				{Binding: 2, Buffer: g.velB},
-				{Binding: 3, Buffer: g.scalarA},
-				{Binding: 4, Buffer: g.scalarB},
-				{Binding: 5, Buffer: g.divBuf},
-				{Binding: 6, Buffer: pIn},
-				{Binding: 7, Buffer: pOut},
-				{Binding: 8, Buffer: g.sourcesBuf},
-				{Binding: 9, Buffer: g.packBuf},
+				{Binding: 1, Buffer: g.sourcesBuf, Size: gpuFluidMaxSources * gpuFluidSourceSize},
+				{Binding: 2, Buffer: g.velA},
+				{Binding: 3, Buffer: g.velB},
+				{Binding: 4, Buffer: g.scalarA},
+				{Binding: 5, Buffer: g.scalarB},
+				{Binding: 6, Buffer: g.divBuf},
+				{Binding: 7, Buffer: pIn},
+				{Binding: 8, Buffer: pOut},
 			},
 		})
 	}
-	if g.groupA, err = makeGroup(g.label+" groupA", g.pressA, g.pressB); err != nil {
+	if g.simGroupA, err = makeSimGroup(g.label+" simGroupA", g.pressA, g.pressB); err != nil {
 		return err
 	}
-	if g.groupB, err = makeGroup(g.label+" groupB", g.pressB, g.pressA); err != nil {
+	if g.simGroupB, err = makeSimGroup(g.label+" simGroupB", g.pressB, g.pressA); err != nil {
+		return err
+	}
+	if g.packGroup, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+		Label:  g.label + " packGroup",
+		Layout: g.packLayout,
+		Entries: []gpu.BindGroupEntry{
+			{Binding: 0, Buffer: g.paramsBuf, Size: gpuFluidParamsSize},
+			{Binding: 1, Buffer: g.scalarA},
+			{Binding: 2, Buffer: g.packBuf},
+		},
+	}); err != nil {
 		return err
 	}
 	return nil
 }
 
-// Reset clears all simulation fields and resets StepCount to zero.
-// On the GPU path enc must be non-nil to record the GPU clear pass.
+// Reset clears all simulation fields, updates Texture(), and resets StepCount
+// to zero. On the GPU path enc must be non-nil to record the GPU clear pass.
 func (g *GPUDomain) Reset(enc *gpu.Encoder) error {
 	if g == nil || g.closed {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "gpufluid: GPUDomain is closed"}
@@ -379,6 +422,9 @@ func (g *GPUDomain) Reset(enc *gpu.Encoder) error {
 		if g.cpuDomain != nil {
 			g.cpuDomain.Reset()
 		}
+		if g.tex != nil && g.dev != nil {
+			g.uploadCPUTexture()
+		}
 		return nil
 	}
 	if enc == nil {
@@ -387,13 +433,19 @@ func (g *GPUDomain) Reset(enc *gpu.Encoder) error {
 	g.dev.WriteBuffer(g.paramsBuf, 0, g.encodeParams(0))
 	wx, wy, wz := g.dispatchDims()
 	pass := enc.BeginComputePass()
+	var err error
 	pass.SetPipeline(g.pipeClear)
-	pass.SetBindGroup(0, g.groupA)
-	pass.Dispatch(wx, wy, wz)
-	pass.SetPipeline(g.pipePack)
-	pass.SetBindGroup(0, g.groupA)
-	pass.Dispatch(wx, wy, wz)
+	pass.SetBindGroup(0, g.simGroupA)
+	err = pass.Dispatch(wx, wy, wz)
+	if err == nil {
+		pass.SetPipeline(g.pipePack)
+		pass.SetBindGroup(0, g.packGroup)
+		err = pass.Dispatch(wx, wy, wz)
+	}
 	pass.End()
+	if err != nil {
+		return err
+	}
 	g.copyPackedToTexture(enc)
 	return nil
 }
@@ -425,16 +477,21 @@ func (g *GPUDomain) Step(enc *gpu.Encoder, sources ...fluid3d.Source) error {
 
 	wx, wy, wz := g.dispatchDims()
 	pass := enc.BeginComputePass()
+	var err error
 	for range g.cfg.Substeps {
 		pass.SetPipeline(g.pipeAdvVel)
-		pass.SetBindGroup(0, g.groupA)
-		pass.Dispatch(wx, wy, wz)
+		pass.SetBindGroup(0, g.simGroupA)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
 
 		pass.SetPipeline(g.pipeDiv)
-		pass.SetBindGroup(0, g.groupA)
-		pass.Dispatch(wx, wy, wz)
+		pass.SetBindGroup(0, g.simGroupA)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
 
-		// Even iteration count guarantees final pressure lands in pressA (bound as press_in in groupA).
+		// Even iteration count guarantees final pressure lands in pressA (bound as press_in in simGroupA).
 		iters := g.cfg.PressureIterations
 		if iters&1 == 1 {
 			iters++
@@ -442,36 +499,56 @@ func (g *GPUDomain) Step(enc *gpu.Encoder, sources ...fluid3d.Source) error {
 		pass.SetPipeline(g.pipeJacobi)
 		for it := range iters {
 			if it&1 == 0 {
-				pass.SetBindGroup(0, g.groupA)
+				pass.SetBindGroup(0, g.simGroupA)
 			} else {
-				pass.SetBindGroup(0, g.groupB)
+				pass.SetBindGroup(0, g.simGroupB)
 			}
-			pass.Dispatch(wx, wy, wz)
+			if err = pass.Dispatch(wx, wy, wz); err != nil {
+				break
+			}
+		}
+		if err != nil {
+			break
 		}
 
 		pass.SetPipeline(g.pipeProj)
-		pass.SetBindGroup(0, g.groupA)
-		pass.Dispatch(wx, wy, wz)
+		pass.SetBindGroup(0, g.simGroupA)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
 
 		pass.SetPipeline(g.pipeAdvScal)
-		pass.SetBindGroup(0, g.groupA)
-		pass.Dispatch(wx, wy, wz)
+		pass.SetBindGroup(0, g.simGroupA)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
 
 		pass.SetPipeline(g.pipeCopyScal)
-		pass.SetBindGroup(0, g.groupA)
-		pass.Dispatch(wx, wy, wz)
+		pass.SetBindGroup(0, g.simGroupA)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
 	}
 
-	pass.SetPipeline(g.pipePack)
-	pass.SetBindGroup(0, g.groupA)
-	pass.Dispatch(wx, wy, wz)
+	if err == nil {
+		pass.SetPipeline(g.pipePack)
+		pass.SetBindGroup(0, g.packGroup)
+		err = pass.Dispatch(wx, wy, wz)
+	}
 	pass.End()
+	if err != nil {
+		return err
+	}
 
 	g.copyPackedToTexture(enc)
 	g.stepCount++
 	return nil
 }
 
+// copyPackedToTexture copies the 256-byte-row-aligned packed RGBA16F storage
+// buffer into the 3D texture on the GPU. NSGo currently rejects TextureStorageBinding
+// on Dim3D textures (https://github.com/nsgo-dev/nsgo/issues/5317); once upstream
+// adds 3D storage texture support, pack_volume can write to g.tex directly.
 func (g *GPUDomain) copyPackedToTexture(enc *gpu.Encoder) {
 	enc.CopyBufferToTexture(
 		gpu.BufferCopy{
@@ -562,13 +639,11 @@ func (g *GPUDomain) Close() error {
 		return nil
 	}
 	g.closed = true
-	if g.groupA != nil {
-		_ = g.groupA.Close()
-		g.groupA = nil
-	}
-	if g.groupB != nil {
-		_ = g.groupB.Close()
-		g.groupB = nil
+	for _, bg := range []**gpu.BindGroup{&g.packGroup, &g.simGroupB, &g.simGroupA} {
+		if *bg != nil {
+			_ = (*bg).Close()
+			*bg = nil
+		}
 	}
 	for _, b := range []**gpu.Buffer{
 		&g.packBuf, &g.sourcesBuf, &g.pressB, &g.pressA, &g.divBuf,
@@ -588,9 +663,11 @@ func (g *GPUDomain) Close() error {
 			*p = nil
 		}
 	}
-	if g.layout != nil {
-		_ = g.layout.Close()
-		g.layout = nil
+	for _, l := range []**gpu.BindGroupLayout{&g.packLayout, &g.simLayout} {
+		if *l != nil {
+			_ = (*l).Close()
+			*l = nil
+		}
 	}
 	if g.tex != nil {
 		_ = g.tex.Close()

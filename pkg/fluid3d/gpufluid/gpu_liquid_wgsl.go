@@ -1,10 +1,11 @@
 package gpufluid
 
 // WGSL compute shaders for GPULiquidDomain (3D FLIP/PIC liquid solver).
-// Each entry point is compiled in its own module (gpuLiquidCommonWGSL + entry)
-// because NSGo's WGSL compiler lowers only the first @compute entry point per module.
+// Each compute pass is compiled with only the bind group declarations required
+// by its stage (p2g, extrapolate, pressure, or advect/pack) so every pipeline
+// binds at most 8 storage buffers (matching WebGPU, D3D11 cs_5_0, and OpenGL 4.3 limits).
 
-const gpuLiquidCommonWGSL = `struct LiquidParams {
+const gpuLiquidTypesWGSL = `struct LiquidParams {
 	dims: vec4<u32>,            // x = nx, y = ny, z = nz, w = particleCount
 	size_dt: vec4<f32>,         // xyz = size, w = dt
 	inv_h: vec4<f32>,           // xyz = invHx, invHy, invHz, w = minH
@@ -18,33 +19,75 @@ struct LiquidParticle {
 	vel_pad: vec4<f32>,         // xyz = vel in m/s, w = 0
 }
 
+// Fixed-point P2G accumulation envelope:
+// FIXED_SCALE = 256 and per-axis speed clamp = 64 m/s yield a maximum per-particle
+// contribution of +/-16,384, allowing >131,000 full-speed particles in one voxel
+// without signed i32 wraparound while keeping ~0.004 m/s quantization resolution.
+const FIXED_SCALE: f32 = 256.0;
+const INV_FIXED_SCALE: f32 = 1.0 / 256.0;
+const MAX_P2G_SPEED: f32 = 64.0;
+
+fn cell_idx(x: u32, y: u32, z: u32) -> u32 {
+	return x + params.dims.x * (y + params.dims.y * z);
+}
+
+fn grid_coord(p: vec3<f32>) -> vec3<f32> {
+	return (p + params.half_pic.xyz) * params.inv_h.xyz;
+}
+`
+
+// Stage 1 bindings (clear_grid, p2g_splat, norm_and_forces): 7 storage buffers (5 rw, 2 ro).
+const gpuLiquidP2GBindingsWGSL = gpuLiquidTypesWGSL + `
 @group(0) @binding(0) var<uniform> params: LiquidParams;
-@group(0) @binding(1) var<storage, read_write> particles: array<LiquidParticle>;
+@group(0) @binding(1) var<storage, read> particles: array<LiquidParticle>;
 @group(0) @binding(2) var<storage, read_write> accum_vel: array<atomic<i32>>;
 @group(0) @binding(3) var<storage, read_write> accum_w: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> vel_grid: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> saved_vel: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> liquid_mask: array<f32>;
 @group(0) @binding(7) var<storage, read> solid_phi: array<f32>;
-@group(0) @binding(8) var<storage, read_write> div_buf: array<f32>;
-@group(0) @binding(9) var<storage, read_write> press_in: array<f32>;
-@group(0) @binding(10) var<storage, read_write> press_out: array<f32>;
-@group(0) @binding(11) var<storage, read_write> pack_out: array<u32>;
-
-const FIXED_SCALE: f32 = 1024.0;
-const INV_FIXED_SCALE: f32 = 1.0 / 1024.0;
-
-fn cell_idx(x: u32, y: u32, z: u32) -> u32 {
-	return x + params.dims.x * (y + params.dims.y * z);
-}
 
 fn is_solid_cell(x: u32, y: u32, z: u32) -> bool {
 	return solid_phi[cell_idx(x, y, z)] < 0.0;
 }
+`
 
-fn grid_coord(p: vec3<f32>) -> vec3<f32> {
-	return (p + params.half_pic.xyz) * params.inv_h.xyz;
+// Stage 2 bindings (extrapolate_vel): 3 storage buffers (1 rw, 2 ro).
+const gpuLiquidExtrapolateBindingsWGSL = gpuLiquidTypesWGSL + `
+@group(0) @binding(0) var<uniform> params: LiquidParams;
+@group(0) @binding(1) var<storage, read> vel_in: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> vel_out: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> solid_phi: array<f32>;
+
+fn is_solid_cell(x: u32, y: u32, z: u32) -> bool {
+	return solid_phi[cell_idx(x, y, z)] < 0.0;
 }
+`
+
+// Stage 3 bindings (liquid_divergence, liquid_jacobi, liquid_project): 6 storage buffers (4 rw, 2 ro).
+const gpuLiquidPressureBindingsWGSL = gpuLiquidTypesWGSL + `
+@group(0) @binding(0) var<uniform> params: LiquidParams;
+@group(0) @binding(1) var<storage, read_write> vel_grid: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> liquid_mask: array<f32>;
+@group(0) @binding(3) var<storage, read> solid_phi: array<f32>;
+@group(0) @binding(4) var<storage, read_write> div_buf: array<f32>;
+@group(0) @binding(5) var<storage, read_write> press_in: array<f32>;
+@group(0) @binding(6) var<storage, read_write> press_out: array<f32>;
+
+fn is_solid_cell(x: u32, y: u32, z: u32) -> bool {
+	return solid_phi[cell_idx(x, y, z)] < 0.0;
+}
+`
+
+// Stage 4 bindings (g2p_advect, pack_liquid_sdf): 6 storage buffers (2 rw, 4 ro).
+const gpuLiquidAdvectPackBindingsWGSL = gpuLiquidTypesWGSL + `
+@group(0) @binding(0) var<uniform> params: LiquidParams;
+@group(0) @binding(1) var<storage, read_write> particles: array<LiquidParticle>;
+@group(0) @binding(2) var<storage, read> vel_grid: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> saved_vel: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> liquid_mask: array<f32>;
+@group(0) @binding(5) var<storage, read> solid_phi: array<f32>;
+@group(0) @binding(6) var<storage, read_write> pack_out: array<u32>;
 
 fn sample_vel_grid(g: vec3<f32>) -> vec3<f32> {
 	let nx = params.dims.x;
@@ -171,15 +214,12 @@ fn clear_grid(@builtin(global_invocation_id) gid: vec3<u32>) {
 	vel_grid[idx] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 	saved_vel[idx] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 	liquid_mask[idx] = 0.0;
-	div_buf[idx] = 0.0;
-	press_in[idx] = 0.0;
-	press_out[idx] = 0.0;
 }
 `
 
 const gpuLiquidP2GWGSL = `@compute @workgroup_size(64)
-fn p2g_splat(@builtin(global_invocation_id) gid: vec3<u32>) {
-	let i = gid.x;
+fn p2g_splat(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+	let i = gid.y * (nwg.x * 64u) + gid.x;
 	if (i >= params.dims.w) {
 		return;
 	}
@@ -197,7 +237,7 @@ fn p2g_splat(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let tx = gx - f32(i0);
 	let ty = gy - f32(j0);
 	let tz = gz - f32(k0);
-	let vel = p.vel_pad.xyz;
+	let vel = clamp(p.vel_pad.xyz, vec3<f32>(-MAX_P2G_SPEED), vec3<f32>(MAX_P2G_SPEED));
 
 	for (var dk = 0; dk < 2; dk = dk + 1) {
 		let k = clamp(k0 + dk, 0, nz - 1);
@@ -215,11 +255,14 @@ fn p2g_splat(@builtin(global_invocation_id) gid: vec3<u32>) {
 				if (w <= 0.0) {
 					continue;
 				}
+				let qw = u32(round(w * FIXED_SCALE));
+				if (qw == 0u) {
+					continue;
+				}
 				let c = cell_idx(u32(ix), u32(j), u32(k));
-				let qw = u32(clamp(w * FIXED_SCALE + 0.5, 1.0, 65536.0));
-				let qx = i32(clamp(vel.x * w * FIXED_SCALE, -1048576.0, 1048576.0));
-				let qy = i32(clamp(vel.y * w * FIXED_SCALE, -1048576.0, 1048576.0));
-				let qz = i32(clamp(vel.z * w * FIXED_SCALE, -1048576.0, 1048576.0));
+				let qx = i32(round(vel.x * w * FIXED_SCALE));
+				let qy = i32(round(vel.y * w * FIXED_SCALE));
+				let qz = i32(round(vel.z * w * FIXED_SCALE));
 				atomicAdd(&accum_w[c], qw);
 				atomicAdd(&accum_vel[c * 3u + 0u], qx);
 				atomicAdd(&accum_vel[c * 3u + 1u], qy);
@@ -252,7 +295,7 @@ fn norm_and_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let vy = f32(atomicLoad(&accum_vel[idx * 3u + 1u])) * INV_FIXED_SCALE / wf;
 	let vz = f32(atomicLoad(&accum_vel[idx * 3u + 2u])) * INV_FIXED_SCALE / wf;
 	let v_old = vec3<f32>(vx, vy, vz);
-	saved_vel[idx] = vec4<f32>(v_old, wf);
+	saved_vel[idx] = vec4<f32>(v_old, 1.0);
 
 	var v = v_old + params.gravity_rest.xyz * params.size_dt.w;
 	if (gid.x == 0u && v.x < 0.0) { v.x = 0.0; }
@@ -264,6 +307,58 @@ fn norm_and_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 	vel_grid[idx] = vec4<f32>(v, 1.0);
 	liquid_mask[idx] = wf;
+}
+`
+
+const gpuLiquidExtrapolateWGSL = `@compute @workgroup_size(4, 4, 4)
+fn extrapolate_vel(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let nx = params.dims.x;
+	let ny = params.dims.y;
+	let nz = params.dims.z;
+	if (gid.x >= nx || gid.y >= ny || gid.z >= nz) {
+		return;
+	}
+	let idx = cell_idx(gid.x, gid.y, gid.z);
+	if (is_solid_cell(gid.x, gid.y, gid.z)) {
+		vel_out[idx] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+		return;
+	}
+	let cur = vel_in[idx];
+	if (cur.w > 0.5) {
+		vel_out[idx] = cur;
+		return;
+	}
+	var sum = vec3<f32>(0.0, 0.0, 0.0);
+	var cnt = 0.0;
+	if (gid.x > 0u && !is_solid_cell(gid.x - 1u, gid.y, gid.z)) {
+		let nb = vel_in[cell_idx(gid.x - 1u, gid.y, gid.z)];
+		if (nb.w > 0.5) { sum = sum + nb.xyz; cnt = cnt + 1.0; }
+	}
+	if (gid.x + 1u < nx && !is_solid_cell(gid.x + 1u, gid.y, gid.z)) {
+		let nb = vel_in[cell_idx(gid.x + 1u, gid.y, gid.z)];
+		if (nb.w > 0.5) { sum = sum + nb.xyz; cnt = cnt + 1.0; }
+	}
+	if (gid.y > 0u && !is_solid_cell(gid.x, gid.y - 1u, gid.z)) {
+		let nb = vel_in[cell_idx(gid.x, gid.y - 1u, gid.z)];
+		if (nb.w > 0.5) { sum = sum + nb.xyz; cnt = cnt + 1.0; }
+	}
+	if (gid.y + 1u < ny && !is_solid_cell(gid.x, gid.y + 1u, gid.z)) {
+		let nb = vel_in[cell_idx(gid.x, gid.y + 1u, gid.z)];
+		if (nb.w > 0.5) { sum = sum + nb.xyz; cnt = cnt + 1.0; }
+	}
+	if (gid.z > 0u && !is_solid_cell(gid.x, gid.y, gid.z - 1u)) {
+		let nb = vel_in[cell_idx(gid.x, gid.y, gid.z - 1u)];
+		if (nb.w > 0.5) { sum = sum + nb.xyz; cnt = cnt + 1.0; }
+	}
+	if (gid.z + 1u < nz && !is_solid_cell(gid.x, gid.y, gid.z + 1u)) {
+		let nb = vel_in[cell_idx(gid.x, gid.y, gid.z + 1u)];
+		if (nb.w > 0.5) { sum = sum + nb.xyz; cnt = cnt + 1.0; }
+	}
+	if (cnt > 0.0) {
+		vel_out[idx] = vec4<f32>(sum / cnt, 1.0);
+	} else {
+		vel_out[idx] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+	}
 }
 `
 
@@ -283,6 +378,8 @@ fn liquid_divergence(@builtin(global_invocation_id) gid: vec3<u32>) {
 		div_buf[idx] = 0.0;
 		return;
 	}
+	// Adjacent air cells hold extrapolated free-surface velocities (from extrapolate_vel);
+	// only solid obstacles and outer domain walls enforce zero normal velocity.
 	var vx_l = 0.0;
 	if (gid.x > 0u && !is_solid_cell(gid.x - 1u, gid.y, gid.z)) { vx_l = vel_grid[cell_idx(gid.x - 1u, gid.y, gid.z)].x; }
 	var vx_r = 0.0;
@@ -378,6 +475,9 @@ fn liquid_project(@builtin(global_invocation_id) gid: vec3<u32>) {
 	}
 	let idx = cell_idx(gid.x, gid.y, gid.z);
 	if (liquid_mask[idx] <= 0.0) {
+		// Clear valid flag on air/solid cells so post-projection extrapolate_vel
+		// propagates only the newly projected liquid velocities into air.
+		vel_grid[idx] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 		return;
 	}
 	let p_c = press_in[idx];
@@ -411,8 +511,8 @@ fn liquid_project(@builtin(global_invocation_id) gid: vec3<u32>) {
 `
 
 const gpuLiquidG2PAdvectWGSL = `@compute @workgroup_size(64)
-fn g2p_advect(@builtin(global_invocation_id) gid: vec3<u32>) {
-	let i = gid.x;
+fn g2p_advect(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+	let i = gid.y * (nwg.x * 64u) + gid.x;
 	if (i >= params.dims.w) {
 		return;
 	}

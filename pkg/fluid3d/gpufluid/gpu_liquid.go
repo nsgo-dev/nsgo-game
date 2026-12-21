@@ -29,6 +29,14 @@ type GPULiquidOptions struct {
 // B = 0, A = 1) directly into a gpu.Dim3D FormatRGBA16Float texture via
 // CopyBufferToTexture with zero per-frame CPU readbacks.
 //
+// GPU compute scope vs CPU fluid3d.LiquidDomain: particles are seeded via Fill,
+// and Step rejects non-empty per-step LiquidSource inflows with gpu.ErrUnsupported
+// on the GPU path. The GPU solver runs fixed-point P2G splatting (clamped to
+// [-64, 64] m/s per axis to prevent i32 accumulation overflow), gravity,
+// two-layer free-surface velocity extrapolation, Jacobi pressure projection,
+// RK2 particle advection with obstacle SDF push-out, and SDF packing; implicit
+// viscosity and adaptive CFL substep splitting run on CPU fluid3d.LiquidDomain only.
+//
 // When dev is nil or lacks compute shader or 3D texture support, GPULiquidDomain
 // falls back seamlessly to a CPU fluid3d.LiquidDomain.
 type GPULiquidDomain struct {
@@ -36,13 +44,14 @@ type GPULiquidDomain struct {
 	dev   *gpu.Device
 	label string
 
-	cfg           fluid3d.LiquidConfig
-	nx, ny, nz    int
-	subDt         float32
-	minH          float32
-	jacobiIters   int
-	stepCount     int
-	particleCount int
+	cfg                 fluid3d.LiquidConfig
+	nx, ny, nz          int
+	subDt               float32
+	minH                float32
+	jacobiIters         int
+	stepCount           int
+	particleCount       int
+	maxWorkgroupsPerDim uint32
 
 	gpuActive bool
 	cpuLiquid *fluid3d.LiquidDomain
@@ -56,21 +65,26 @@ type GPULiquidDomain struct {
 	packBytesPerR uint32
 	packRowU32    uint32
 
-	layout         *gpu.BindGroupLayout
-	pipeClear      *gpu.ComputePipeline
-	pipeP2G        *gpu.ComputePipeline
-	pipeNormForces *gpu.ComputePipeline
-	pipeDiv        *gpu.ComputePipeline
-	pipeJacobi     *gpu.ComputePipeline
-	pipeProj       *gpu.ComputePipeline
-	pipeG2P        *gpu.ComputePipeline
-	pipePack       *gpu.ComputePipeline
+	p2gLayout        *gpu.BindGroupLayout
+	extrapLayout     *gpu.BindGroupLayout
+	pressureLayout   *gpu.BindGroupLayout
+	advectPackLayout *gpu.BindGroupLayout
+	pipeClear        *gpu.ComputePipeline
+	pipeP2G          *gpu.ComputePipeline
+	pipeNormForces   *gpu.ComputePipeline
+	pipeExtrap       *gpu.ComputePipeline
+	pipeDiv          *gpu.ComputePipeline
+	pipeJacobi       *gpu.ComputePipeline
+	pipeProj         *gpu.ComputePipeline
+	pipeG2P          *gpu.ComputePipeline
+	pipePack         *gpu.ComputePipeline
 
 	paramsBuf   *gpu.Buffer
 	particleBuf *gpu.Buffer
 	accumVelBuf *gpu.Buffer
 	accumWBuf   *gpu.Buffer
 	velGridBuf  *gpu.Buffer
+	velTmpBuf   *gpu.Buffer
 	savedVelBuf *gpu.Buffer
 	liquidMask  *gpu.Buffer
 	solidPhiBuf *gpu.Buffer
@@ -79,10 +93,74 @@ type GPULiquidDomain struct {
 	pressB      *gpu.Buffer
 	packBuf     *gpu.Buffer
 
-	groupA *gpu.BindGroup
-	groupB *gpu.BindGroup
+	p2gGroup          *gpu.BindGroup
+	extrapVelGroupA   *gpu.BindGroup
+	extrapVelGroupB   *gpu.BindGroup
+	extrapSavedGroupA *gpu.BindGroup
+	extrapSavedGroupB *gpu.BindGroup
+	pressGroupA       *gpu.BindGroup
+	pressGroupB       *gpu.BindGroup
+	advectPackGroup   *gpu.BindGroup
 
 	closed bool
+}
+
+func liquidP2GLayoutDesc(label string) gpu.BindGroupLayoutDesc {
+	return gpu.BindGroupLayoutDesc{
+		Label: label + " p2g layout",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 7, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+		},
+	}
+}
+
+func liquidExtrapolateLayoutDesc(label string) gpu.BindGroupLayoutDesc {
+	return gpu.BindGroupLayoutDesc{
+		Label: label + " extrapolate layout",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+		},
+	}
+}
+
+func liquidPressureLayoutDesc(label string) gpu.BindGroupLayoutDesc {
+	return gpu.BindGroupLayoutDesc{
+		Label: label + " pressure layout",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+		},
+	}
+}
+
+func liquidAdvectPackLayoutDesc(label string) gpu.BindGroupLayoutDesc {
+	return gpu.BindGroupLayoutDesc{
+		Label: label + " advect/pack layout",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
+			{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+		},
+	}
 }
 
 // NewGPULiquidDomain validates cfg and allocates a GPULiquidDomain on dev
@@ -113,21 +191,25 @@ func NewGPULiquidDomain(cx *core.Scope, dev *gpu.Device, cfg fluid3d.LiquidConfi
 	packBPR := alignUp256(uint32(norm.NX * 8))
 
 	g := &GPULiquidDomain{
-		cx:            cx,
-		dev:           dev,
-		label:         label,
-		cfg:           norm,
-		nx:            norm.NX,
-		ny:            norm.NY,
-		nz:            norm.NZ,
-		subDt:         subDt,
-		minH:          minH,
-		jacobiIters:   iters,
-		packBytesPerR: packBPR,
-		packRowU32:    packBPR / 4,
+		cx:                  cx,
+		dev:                 dev,
+		label:               label,
+		cfg:                 norm,
+		nx:                  norm.NX,
+		ny:                  norm.NY,
+		nz:                  norm.NZ,
+		subDt:               subDt,
+		minH:                minH,
+		jacobiIters:         iters,
+		maxWorkgroupsPerDim: defaultMaxWorkgroupDim,
+		packBytesPerR:       packBPR,
+		packRowU32:          packBPR / 4,
 	}
 
 	if dev != nil && dev.SupportsCompute() && dev.SupportsTexture3D() {
+		if lim := dev.Limits().MaxComputeWorkgroupsPerDim; lim > 0 {
+			g.maxWorkgroupsPerDim = lim
+		}
 		g.gpuActive = true
 		g.seeder = seeder
 		if err := g.initGPU(); err != nil {
@@ -190,7 +272,7 @@ func (g *GPULiquidDomain) StepCount() int {
 }
 
 // Texture returns the gpu.Dim3D FormatRGBA16Float SDF/occupancy texture updated
-// by Step, or nil when running without a 3D-texture-capable device or after Close.
+// by Step and Reset, or nil when running without a 3D-texture-capable device or after Close.
 func (g *GPULiquidDomain) Texture() *gpu.Texture {
 	if g == nil || g.closed {
 		return nil
@@ -250,19 +332,48 @@ func (g *GPULiquidDomain) Fill(src fluid3d.LiquidSource) (int, error) {
 	return added, nil
 }
 
-// Reset removes all particles and resets StepCount to zero.
-func (g *GPULiquidDomain) Reset() {
-	if g == nil {
-		return
+// Reset removes all particles, clears Texture() back to empty air SDF, and
+// resets StepCount to zero. On the GPU path enc must be non-nil to record the
+// clear/pack compute passes; on CPU fallback enc may be nil.
+func (g *GPULiquidDomain) Reset(enc *gpu.Encoder) error {
+	if g == nil || g.closed {
+		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "gpufluid: GPULiquidDomain is closed"}
 	}
 	g.stepCount = 0
 	g.particleCount = 0
-	if g.cpuLiquid != nil {
-		g.cpuLiquid.Reset()
+	if !g.gpuActive {
+		if g.cpuLiquid != nil {
+			g.cpuLiquid.Reset()
+		}
+		if g.tex != nil && g.dev != nil {
+			g.uploadCPUSDFTexture()
+		}
+		return nil
+	}
+	if enc == nil {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "gpufluid: nil encoder on GPU liquid reset"}
 	}
 	if g.seeder != nil {
 		g.seeder.Reset()
 	}
+	g.dev.WriteBuffer(g.paramsBuf, 0, g.encodeParams())
+	wx, wy, wz := g.dispatchGridDims()
+	pass := enc.BeginComputePass()
+	var err error
+	pass.SetPipeline(g.pipeClear)
+	pass.SetBindGroup(0, g.p2gGroup)
+	err = pass.Dispatch(wx, wy, wz)
+	if err == nil {
+		pass.SetPipeline(g.pipePack)
+		pass.SetBindGroup(0, g.advectPackGroup)
+		err = pass.Dispatch(wx, wy, wz)
+	}
+	pass.End()
+	if err != nil {
+		return err
+	}
+	g.copyPackedToTexture(enc)
+	return nil
 }
 
 func (g *GPULiquidDomain) initGPU() error {
@@ -283,40 +394,35 @@ func (g *GPULiquidDomain) initGPU() error {
 		return err
 	}
 
-	if g.layout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-		Label: g.label + " layout",
-		Entries: []gpu.BindGroupLayoutEntry{
-			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
-			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 2, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 7, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
-			{Binding: 8, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 9, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 10, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			{Binding: 11, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-		},
-	}); err != nil {
+	if g.p2gLayout, err = dev.CreateBindGroupLayoutDesc(cx, liquidP2GLayoutDesc(g.label)); err != nil {
+		return err
+	}
+	if g.extrapLayout, err = dev.CreateBindGroupLayoutDesc(cx, liquidExtrapolateLayoutDesc(g.label)); err != nil {
+		return err
+	}
+	if g.pressureLayout, err = dev.CreateBindGroupLayoutDesc(cx, liquidPressureLayoutDesc(g.label)); err != nil {
+		return err
+	}
+	if g.advectPackLayout, err = dev.CreateBindGroupLayoutDesc(cx, liquidAdvectPackLayoutDesc(g.label)); err != nil {
 		return err
 	}
 
 	type pipeSpec struct {
-		dst   **gpu.ComputePipeline
-		entry string
-		src   string
+		dst    **gpu.ComputePipeline
+		entry  string
+		src    string
+		layout *gpu.BindGroupLayout
 	}
 	specs := []pipeSpec{
-		{&g.pipeClear, "clear_grid", gpuLiquidCommonWGSL + "\n" + gpuLiquidClearWGSL},
-		{&g.pipeP2G, "p2g_splat", gpuLiquidCommonWGSL + "\n" + gpuLiquidP2GWGSL},
-		{&g.pipeNormForces, "norm_and_forces", gpuLiquidCommonWGSL + "\n" + gpuLiquidNormForcesWGSL},
-		{&g.pipeDiv, "liquid_divergence", gpuLiquidCommonWGSL + "\n" + gpuLiquidDivWGSL},
-		{&g.pipeJacobi, "liquid_jacobi", gpuLiquidCommonWGSL + "\n" + gpuLiquidJacobiWGSL},
-		{&g.pipeProj, "liquid_project", gpuLiquidCommonWGSL + "\n" + gpuLiquidProjectWGSL},
-		{&g.pipeG2P, "g2p_advect", gpuLiquidCommonWGSL + "\n" + gpuLiquidG2PAdvectWGSL},
-		{&g.pipePack, "pack_liquid_sdf", gpuLiquidCommonWGSL + "\n" + gpuLiquidPackSDFWGSL},
+		{&g.pipeClear, "clear_grid", gpuLiquidP2GBindingsWGSL + "\n" + gpuLiquidClearWGSL, g.p2gLayout},
+		{&g.pipeP2G, "p2g_splat", gpuLiquidP2GBindingsWGSL + "\n" + gpuLiquidP2GWGSL, g.p2gLayout},
+		{&g.pipeNormForces, "norm_and_forces", gpuLiquidP2GBindingsWGSL + "\n" + gpuLiquidNormForcesWGSL, g.p2gLayout},
+		{&g.pipeExtrap, "extrapolate_vel", gpuLiquidExtrapolateBindingsWGSL + "\n" + gpuLiquidExtrapolateWGSL, g.extrapLayout},
+		{&g.pipeDiv, "liquid_divergence", gpuLiquidPressureBindingsWGSL + "\n" + gpuLiquidDivWGSL, g.pressureLayout},
+		{&g.pipeJacobi, "liquid_jacobi", gpuLiquidPressureBindingsWGSL + "\n" + gpuLiquidJacobiWGSL, g.pressureLayout},
+		{&g.pipeProj, "liquid_project", gpuLiquidPressureBindingsWGSL + "\n" + gpuLiquidProjectWGSL, g.pressureLayout},
+		{&g.pipeG2P, "g2p_advect", gpuLiquidAdvectPackBindingsWGSL + "\n" + gpuLiquidG2PAdvectWGSL, g.advectPackLayout},
+		{&g.pipePack, "pack_liquid_sdf", gpuLiquidAdvectPackBindingsWGSL + "\n" + gpuLiquidPackSDFWGSL, g.advectPackLayout},
 	}
 	for _, sp := range specs {
 		mod, err := gpu.CompileWGSL(sp.src)
@@ -326,7 +432,7 @@ func (g *GPULiquidDomain) initGPU() error {
 		if *sp.dst, err = dev.CreateComputePipeline(cx, gpu.ComputePipelineDesc{
 			Label:   g.label + " " + sp.entry,
 			Compute: gpu.ShaderStage{Module: mod, EntryPoint: sp.entry},
-			Layouts: []*gpu.BindGroupLayout{g.layout},
+			Layouts: []*gpu.BindGroupLayout{sp.layout},
 		}); err != nil {
 			return err
 		}
@@ -362,6 +468,13 @@ func (g *GPULiquidDomain) initGPU() error {
 	}
 	if g.velGridBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label: g.label + " velGrid",
+		Size:  n * 16,
+		Usage: gpu.UsageStorage,
+	}); err != nil {
+		return err
+	}
+	if g.velTmpBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " velTmp",
 		Size:  n * 16,
 		Usage: gpu.UsageStorage,
 	}); err != nil {
@@ -438,30 +551,83 @@ func (g *GPULiquidDomain) initGPU() error {
 		return err
 	}
 
-	makeGroup := func(label string, pIn, pOut *gpu.Buffer) (*gpu.BindGroup, error) {
+	if g.p2gGroup, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+		Label:  g.label + " p2g group",
+		Layout: g.p2gLayout,
+		Entries: []gpu.BindGroupEntry{
+			{Binding: 0, Buffer: g.paramsBuf, Size: gpuLiquidParamsSize},
+			{Binding: 1, Buffer: g.particleBuf},
+			{Binding: 2, Buffer: g.accumVelBuf},
+			{Binding: 3, Buffer: g.accumWBuf},
+			{Binding: 4, Buffer: g.velGridBuf},
+			{Binding: 5, Buffer: g.savedVelBuf},
+			{Binding: 6, Buffer: g.liquidMask},
+			{Binding: 7, Buffer: g.solidPhiBuf},
+		},
+	}); err != nil {
+		return err
+	}
+
+	makeExtrapGroup := func(label string, vIn, vOut *gpu.Buffer) (*gpu.BindGroup, error) {
 		return dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
 			Label:  label,
-			Layout: g.layout,
+			Layout: g.extrapLayout,
 			Entries: []gpu.BindGroupEntry{
 				{Binding: 0, Buffer: g.paramsBuf, Size: gpuLiquidParamsSize},
-				{Binding: 1, Buffer: g.particleBuf},
-				{Binding: 2, Buffer: g.accumVelBuf},
-				{Binding: 3, Buffer: g.accumWBuf},
-				{Binding: 4, Buffer: g.velGridBuf},
-				{Binding: 5, Buffer: g.savedVelBuf},
-				{Binding: 6, Buffer: g.liquidMask},
-				{Binding: 7, Buffer: g.solidPhiBuf},
-				{Binding: 8, Buffer: g.divBuf},
-				{Binding: 9, Buffer: pIn},
-				{Binding: 10, Buffer: pOut},
-				{Binding: 11, Buffer: g.packBuf},
+				{Binding: 1, Buffer: vIn},
+				{Binding: 2, Buffer: vOut},
+				{Binding: 3, Buffer: g.solidPhiBuf},
 			},
 		})
 	}
-	if g.groupA, err = makeGroup(g.label+" groupA", g.pressA, g.pressB); err != nil {
+	if g.extrapVelGroupA, err = makeExtrapGroup(g.label+" extrapVelA", g.velGridBuf, g.velTmpBuf); err != nil {
 		return err
 	}
-	if g.groupB, err = makeGroup(g.label+" groupB", g.pressB, g.pressA); err != nil {
+	if g.extrapVelGroupB, err = makeExtrapGroup(g.label+" extrapVelB", g.velTmpBuf, g.velGridBuf); err != nil {
+		return err
+	}
+	if g.extrapSavedGroupA, err = makeExtrapGroup(g.label+" extrapSavedA", g.savedVelBuf, g.velTmpBuf); err != nil {
+		return err
+	}
+	if g.extrapSavedGroupB, err = makeExtrapGroup(g.label+" extrapSavedB", g.velTmpBuf, g.savedVelBuf); err != nil {
+		return err
+	}
+
+	makePressGroup := func(label string, pIn, pOut *gpu.Buffer) (*gpu.BindGroup, error) {
+		return dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+			Label:  label,
+			Layout: g.pressureLayout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: g.paramsBuf, Size: gpuLiquidParamsSize},
+				{Binding: 1, Buffer: g.velGridBuf},
+				{Binding: 2, Buffer: g.liquidMask},
+				{Binding: 3, Buffer: g.solidPhiBuf},
+				{Binding: 4, Buffer: g.divBuf},
+				{Binding: 5, Buffer: pIn},
+				{Binding: 6, Buffer: pOut},
+			},
+		})
+	}
+	if g.pressGroupA, err = makePressGroup(g.label+" pressGroupA", g.pressA, g.pressB); err != nil {
+		return err
+	}
+	if g.pressGroupB, err = makePressGroup(g.label+" pressGroupB", g.pressB, g.pressA); err != nil {
+		return err
+	}
+
+	if g.advectPackGroup, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+		Label:  g.label + " advect/pack group",
+		Layout: g.advectPackLayout,
+		Entries: []gpu.BindGroupEntry{
+			{Binding: 0, Buffer: g.paramsBuf, Size: gpuLiquidParamsSize},
+			{Binding: 1, Buffer: g.particleBuf},
+			{Binding: 2, Buffer: g.velGridBuf},
+			{Binding: 3, Buffer: g.savedVelBuf},
+			{Binding: 4, Buffer: g.liquidMask},
+			{Binding: 5, Buffer: g.solidPhiBuf},
+			{Binding: 6, Buffer: g.packBuf},
+		},
+	}); err != nil {
 		return err
 	}
 	return nil
@@ -469,7 +635,10 @@ func (g *GPULiquidDomain) initGPU() error {
 
 // Step advances the liquid simulation by one fixed step and updates Texture()
 // directly on the GPU via CopyBufferToTexture with zero CPU readbacks.
-// On CPU fallback (UsesGPU() == false), enc may be nil.
+// On the GPU path, passing non-empty sources returns gpu.ErrUnsupported (seed
+// particles with Fill instead, or use CPU fluid3d.LiquidDomain for dynamic inflows).
+// On CPU fallback (UsesGPU() == false), enc may be nil and sources are forwarded
+// to fluid3d.LiquidDomain.Step.
 func (g *GPULiquidDomain) Step(enc *gpu.Encoder, sources ...fluid3d.LiquidSource) error {
 	if g == nil || g.closed {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "gpufluid: GPULiquidDomain is closed"}
@@ -482,62 +651,131 @@ func (g *GPULiquidDomain) Step(enc *gpu.Encoder, sources ...fluid3d.LiquidSource
 		}
 		return nil
 	}
+	if len(sources) > 0 {
+		return gpu.Error{
+			Code:    gpu.ErrUnsupported,
+			Message: "gpufluid: per-step LiquidSource inflows are unsupported on the GPU compute path; seed with Fill or use CPU fluid3d.LiquidDomain",
+		}
+	}
 	if enc == nil {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "gpufluid: nil encoder on GPU compute path"}
 	}
 	g.dev.WriteBuffer(g.paramsBuf, 0, g.encodeParams())
 
-	wx := uint32((g.nx + gpuFluidWG - 1) / gpuFluidWG)
-	wy := uint32((g.ny + gpuFluidWG - 1) / gpuFluidWG)
-	wz := uint32((g.nz + gpuFluidWG - 1) / gpuFluidWG)
-	pGroups := uint32((max(g.particleCount, 1) + gpuLiquidPartWG - 1) / gpuLiquidPartWG)
+	wx, wy, wz := g.dispatchGridDims()
+	pWX, pWY := dispatch1DShape(g.particleCount, g.maxWorkgroupsPerDim)
 
 	pass := enc.BeginComputePass()
+	var err error
 	for range g.cfg.Substeps {
 		pass.SetPipeline(g.pipeClear)
-		pass.SetBindGroup(0, g.groupA)
-		pass.Dispatch(wx, wy, wz)
+		pass.SetBindGroup(0, g.p2gGroup)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
 
 		if g.particleCount > 0 {
 			pass.SetPipeline(g.pipeP2G)
-			pass.SetBindGroup(0, g.groupA)
-			pass.Dispatch(pGroups, 1, 1)
+			pass.SetBindGroup(0, g.p2gGroup)
+			if err = pass.Dispatch(pWX, pWY, 1); err != nil {
+				break
+			}
 		}
 
 		pass.SetPipeline(g.pipeNormForces)
-		pass.SetBindGroup(0, g.groupA)
-		pass.Dispatch(wx, wy, wz)
+		pass.SetBindGroup(0, g.p2gGroup)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
+
+		// Extrapolate both saved_vel and vel_grid two cell layers into air so
+		// divergence sees free-surface motion instead of stationary air walls
+		// and FLIP (v_new - v_old) stays consistent at the free surface.
+		pass.SetPipeline(g.pipeExtrap)
+		pass.SetBindGroup(0, g.extrapSavedGroupA)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
+		pass.SetBindGroup(0, g.extrapSavedGroupB)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
+		pass.SetBindGroup(0, g.extrapVelGroupA)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
+		pass.SetBindGroup(0, g.extrapVelGroupB)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
 
 		pass.SetPipeline(g.pipeDiv)
-		pass.SetBindGroup(0, g.groupA)
-		pass.Dispatch(wx, wy, wz)
+		pass.SetBindGroup(0, g.pressGroupA)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
 
 		pass.SetPipeline(g.pipeJacobi)
 		for it := range g.jacobiIters {
 			if it&1 == 0 {
-				pass.SetBindGroup(0, g.groupA)
+				pass.SetBindGroup(0, g.pressGroupA)
 			} else {
-				pass.SetBindGroup(0, g.groupB)
+				pass.SetBindGroup(0, g.pressGroupB)
 			}
-			pass.Dispatch(wx, wy, wz)
+			if err = pass.Dispatch(wx, wy, wz); err != nil {
+				break
+			}
+		}
+		if err != nil {
+			break
 		}
 
 		pass.SetPipeline(g.pipeProj)
-		pass.SetBindGroup(0, g.groupA)
-		pass.Dispatch(wx, wy, wz)
+		pass.SetBindGroup(0, g.pressGroupA)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
+
+		// Extrapolate projected liquid velocities two layers into air before G2P/RK2 advection.
+		pass.SetPipeline(g.pipeExtrap)
+		pass.SetBindGroup(0, g.extrapVelGroupA)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
+		pass.SetBindGroup(0, g.extrapVelGroupB)
+		if err = pass.Dispatch(wx, wy, wz); err != nil {
+			break
+		}
 
 		if g.particleCount > 0 {
 			pass.SetPipeline(g.pipeG2P)
-			pass.SetBindGroup(0, g.groupA)
-			pass.Dispatch(pGroups, 1, 1)
+			pass.SetBindGroup(0, g.advectPackGroup)
+			if err = pass.Dispatch(pWX, pWY, 1); err != nil {
+				break
+			}
 		}
 	}
 
-	pass.SetPipeline(g.pipePack)
-	pass.SetBindGroup(0, g.groupA)
-	pass.Dispatch(wx, wy, wz)
+	if err == nil {
+		pass.SetPipeline(g.pipePack)
+		pass.SetBindGroup(0, g.advectPackGroup)
+		err = pass.Dispatch(wx, wy, wz)
+	}
 	pass.End()
+	if err != nil {
+		return err
+	}
 
+	g.copyPackedToTexture(enc)
+	g.stepCount++
+	return nil
+}
+
+// copyPackedToTexture copies the 256-byte-row-aligned packed RGBA16F storage
+// buffer into the 3D SDF texture on the GPU. NSGo currently rejects
+// TextureStorageBinding on Dim3D textures (https://github.com/nsgo-dev/nsgo/issues/5317);
+// once upstream adds 3D storage texture support, pack_liquid_sdf can write directly to g.tex.
+func (g *GPULiquidDomain) copyPackedToTexture(enc *gpu.Encoder) {
 	enc.CopyBufferToTexture(
 		gpu.BufferCopy{
 			Buffer: g.packBuf,
@@ -549,8 +787,30 @@ func (g *GPULiquidDomain) Step(enc *gpu.Encoder, sources ...fluid3d.LiquidSource
 		gpu.TextureCopy{Texture: g.tex},
 		uint32(g.nx), uint32(g.ny), uint32(g.nz),
 	)
-	g.stepCount++
-	return nil
+}
+
+func (g *GPULiquidDomain) dispatchGridDims() (uint32, uint32, uint32) {
+	return uint32((g.nx + gpuFluidWG - 1) / gpuFluidWG),
+		uint32((g.ny + gpuFluidWG - 1) / gpuFluidWG),
+		uint32((g.nz + gpuFluidWG - 1) / gpuFluidWG)
+}
+
+// dispatch1DShape maps a 1D work item count into a 2D (wx, wy) workgroup grid
+// whose X and Y dimensions never exceed maxDim (e.g. MaxComputeWorkgroupsPerDim).
+func dispatch1DShape(count int, maxDim uint32) (uint32, uint32) {
+	if count <= 0 {
+		return 1, 1
+	}
+	if maxDim == 0 {
+		maxDim = defaultMaxWorkgroupDim
+	}
+	groups := uint64(count+gpuLiquidPartWG-1) / gpuLiquidPartWG
+	if groups <= uint64(maxDim) {
+		return uint32(groups), 1
+	}
+	wx := uint64(maxDim)
+	wy := (groups + wx - 1) / wx
+	return uint32(wx), uint32(wy)
 }
 
 func (g *GPULiquidDomain) uploadCPUSDFTexture() {
@@ -620,18 +880,20 @@ func (g *GPULiquidDomain) Close() error {
 		return nil
 	}
 	g.closed = true
-	if g.groupA != nil {
-		_ = g.groupA.Close()
-		g.groupA = nil
-	}
-	if g.groupB != nil {
-		_ = g.groupB.Close()
-		g.groupB = nil
+	for _, bg := range []**gpu.BindGroup{
+		&g.advectPackGroup, &g.pressGroupB, &g.pressGroupA,
+		&g.extrapSavedGroupB, &g.extrapSavedGroupA,
+		&g.extrapVelGroupB, &g.extrapVelGroupA, &g.p2gGroup,
+	} {
+		if *bg != nil {
+			_ = (*bg).Close()
+			*bg = nil
+		}
 	}
 	for _, b := range []**gpu.Buffer{
 		&g.packBuf, &g.pressB, &g.pressA, &g.divBuf, &g.solidPhiBuf,
-		&g.liquidMask, &g.savedVelBuf, &g.velGridBuf, &g.accumWBuf,
-		&g.accumVelBuf, &g.particleBuf, &g.paramsBuf,
+		&g.liquidMask, &g.savedVelBuf, &g.velTmpBuf, &g.velGridBuf,
+		&g.accumWBuf, &g.accumVelBuf, &g.particleBuf, &g.paramsBuf,
 	} {
 		if *b != nil {
 			_ = (*b).Close()
@@ -640,16 +902,20 @@ func (g *GPULiquidDomain) Close() error {
 	}
 	for _, p := range []**gpu.ComputePipeline{
 		&g.pipePack, &g.pipeG2P, &g.pipeProj, &g.pipeJacobi,
-		&g.pipeDiv, &g.pipeNormForces, &g.pipeP2G, &g.pipeClear,
+		&g.pipeDiv, &g.pipeExtrap, &g.pipeNormForces, &g.pipeP2G, &g.pipeClear,
 	} {
 		if *p != nil {
 			_ = (*p).Close()
 			*p = nil
 		}
 	}
-	if g.layout != nil {
-		_ = g.layout.Close()
-		g.layout = nil
+	for _, l := range []**gpu.BindGroupLayout{
+		&g.advectPackLayout, &g.pressureLayout, &g.extrapLayout, &g.p2gLayout,
+	} {
+		if *l != nil {
+			_ = (*l).Close()
+			*l = nil
+		}
 	}
 	if g.tex != nil {
 		_ = g.tex.Close()
