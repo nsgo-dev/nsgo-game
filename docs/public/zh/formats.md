@@ -4299,6 +4299,27 @@ meters:
     beatsPerBar: 4
 ```
 
+<!-- format: rhythm#chart -->
+### 谱面
+
+| 文件 | 版本 | 读写函数 | 字段 |
+| --- | --- | --- | --- |
+| 所引用节拍图旁边的 `.yaml` 文件，如 `opening-hard.chart.yaml` | `version: 1` | `rhythm.ParseChart`、`rhythm.EncodeChart` | [rhythm](rhythm.md#谱面)；Schema `https://nsgo.games/schemas/chart.v1.json` |
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/chart.v1.json
+version: 1
+beatMap: opening.beatmap.yaml
+id: hard
+name: Hard
+level: 7
+notes:
+  - {beat: 0, lane: 0}
+  - {beat: 0, lane: 3}
+  - {beat: 1.5, lane: 1, length: 2}
+  - {beat: 3.5, lane: 1}
+```
+
 <!-- format: idle -->
 ### 数字区域设置
 

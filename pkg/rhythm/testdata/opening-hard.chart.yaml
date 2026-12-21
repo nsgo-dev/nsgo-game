@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/chart.v1.json
+version: 1
+beatMap: opening.beatmap.yaml
+id: hard
+name: Hard
+level: 7
+notes:
+  - {beat: 0, lane: 0}
+  - {beat: 0, lane: 3}
+  - {beat: 1.5, lane: 1, length: 2}
+  - {beat: 2, lane: 2}
+  - {beat: 3.5, lane: 1}
+  - {beat: 62.5, lane: 0, length: 1.25}
+  - {beat: 64, lane: 2}

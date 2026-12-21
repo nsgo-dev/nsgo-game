@@ -401,7 +401,7 @@ func (g *rhythmGame) startChart(si, ci int) {
 	song := &g.lib.Songs[si]
 	g.song, g.chart = si, ci
 	g.track = g.lib.Tracks[si]
-	g.run = NewRun(g.lib.SongFile, song, g.track, &song.Charts[ci])
+	g.run = NewRun(g.lib.SongFile, song, g.track, &g.track.Charts[ci])
 	g.clock = rhythm.NewClock(g.track.Timing)
 	g.clock.SetOffsets(g.offsets)
 	g.clock.Start(audio.Now(g.cx), -leadIn)
@@ -551,7 +551,7 @@ func (g *rhythmGame) finish() {
 	res := resultState{Status: r.Status, Score: r.Score(), MaxCombo: r.MaxCombo, Counts: r.Counts}
 	if r.Status == Cleared {
 		song := &g.lib.Songs[g.song]
-		if g.records.Record(chartKey(song, &song.Charts[g.chart]), res.Score, res.MaxCombo) {
+		if g.records.Record(chartKey(song, &g.lib.Tracks[g.song].Charts[g.chart]), res.Score, res.MaxCombo) {
 			res.NewBest = true
 			g.saveRecords()
 			g.saved.Update(func(n int) int { return n + 1 })

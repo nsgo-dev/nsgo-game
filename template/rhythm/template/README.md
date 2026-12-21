@@ -6,7 +6,7 @@ Notes fall down four lanes to the beat of the song; hit each lane as its note re
 
 It demonstrates:
 
-- A song list and its charts in a versioned YAML file, `songs.yaml`, read strictly (unknown fields refused) and kept in the canonical form its encoder writes, with each song's tempo map in a `rhythm` beat map file beside it.
+- A song list in a versioned YAML file, `songs.yaml`, read strictly (unknown fields refused) and kept in the canonical form its encoder writes, with each song's tempo map in a `rhythm` beat map file and each of its charts in a `rhythm` chart file beside it.
 - A music clock, `rhythm.Clock`, that keeps the notes in time with the music on every platform, from the engine's clock and the music player's reports, looping the track when it is shorter than the song.
 - Hits judged by when the input went down, not by the game step that reads it: keys and touches by the time of their event, a controller by the step that reads it.
 - Latency calibration with `rhythm.CalibrationScreen`, kept for each device with `rhythm.OffsetStore`, and played through the same input as the charts.
@@ -95,11 +95,11 @@ GOFLAGS=-tags=release go tool nsgo build -target ios,android_arm64
 | `energy` | `start`, the energy a chart starts with, 1 to 100; `perfect`, `great` and `good`, what those hits add; `miss`, what a miss takes, a negative number. Energy stays from 0 to 100, and a chart fails as it reaches 0. |
 | `songs` | The songs, in the order the menu lists them. |
 
-Each song has an `id`, which the records are kept by, so keep it when renaming or moving the song; a `title`; its `music`, a file in `songs/` such as `my-song.m4a` (WAV, AAC or MP3) or `placeholder:<name>` for a sound of the placeholder pack; `loop: true` when the music is shorter than the song and repeats; `beatMap`, its tempo map, a file in `songs/` ending in `.beatmap.yaml`; `lengthBeats`, where it ends; and its `charts`, easiest first.
+Each song has an `id`, which the records are kept by, so keep it when renaming or moving the song; a `title`; its `music`, a file in `songs/` such as `my-song.m4a` (WAV, AAC or MP3) or `placeholder:<name>` for a sound of the placeholder pack; `loop: true` when the music is shorter than the song and repeats; `beatMap`, its tempo map, a file in `songs/` ending in `.beatmap.yaml`; `lengthBeats`, where it ends; and its `charts`, easiest first: files in `songs/` ending in `.chart.yaml`.
 
-Each chart has an `id` within its song, a difficulty `name`, a `level` from 1 to 20 and its `notes`, each `{beat: 4, lane: 0}`: when to hit it, in beats of the beat map, and the lane, 0 to 3 from the left. Notes are listed in time order, and in lane order at one beat; a beat may be a fraction, such as 7.5 for an eighth note.
+A chart is the `rhythm` package's chart format: the song's beat map as `beatMap`, an `id` within its song, a difficulty `name`, a `level` from 1 to 99 and its `notes`, each `{beat: 4, lane: 0}`: when to hit it, in beats of the beat map, and the lane, 0 to 3 from the left. Notes are listed in time order, and in lane order at one beat; a beat may be a fraction, such as 7.5 for an eighth note. This game plays tap notes, so it refuses a chart with a hold note (`length`), and a chart that names another beat map, a lane past 3 or a note at or after `lengthBeats`, with the chart file and line at fault. A chart a tool writes in this format, such as one generated from the track's onsets, plays once its file is in `songs/` and listed under the song's `charts`.
 
-The beat map is the `rhythm` package's format (see the game layer's File Formats page): where beat 0 falls in the audio (`offsetMs`), the tempo from each beat on and the meter from each bar on. To chart a new song, measure where its first beat falls and its tempo, write them into its beat map, and place notes on its beats. `TestSongsFileIsCanonical` prints the canonical form of `songs.yaml` when it is not in it, and `TestChartsAreFair` fails when two notes of a lane are too close to hit apart.
+The beat map is the `rhythm` package's format (see the game layer's File Formats page): where beat 0 falls in the audio (`offsetMs`), the tempo from each beat on and the meter from each bar on. To chart a new song, measure where its first beat falls and its tempo, write them into its beat map, and place notes on its beats in a chart file. `TestSongsFileIsCanonical` and `TestChartsAreCanonical` print the canonical form of `songs.yaml` and of each chart when they are not in it, and `TestChartsAreFair` fails when two notes of a lane are too close to hit apart.
 
 ## Calibration
 
@@ -108,8 +108,8 @@ Every device delays sound and picture by its own amount, and Bluetooth headphone
 ## Layout
 
 - `game.yaml`: the project file, with the game's name, id and version, its window, the input map and the export presets.
-- `songs.yaml`: the songs and the rules. `songs.go` defines its format: `ParseSongs`, `EncodeSongs`, the checks a song and a chart must pass, and `LoadSongs`, which reads each song's beat map and music.
-- `songs/`: each song's beat map, and the music of songs that bring their own.
+- `songs.yaml`: the songs and the rules. `songs.go` defines its format: `ParseSongs`, `EncodeSongs`, the checks a song must pass, and `LoadSongs`, which reads each song's beat map, music and charts and checks the game can play each chart.
+- `songs/`: each song's beat map and charts, and the music of songs that bring their own.
 - `run.go`: the rules. `Run` is a chart being played: it judges hits, misses the notes gone past, and keeps the score, the combo and the energy.
 - `game.go`: the game: the loop, the input and when it went down, the music and its clock, the pause, the result and the calibrations.
 - `draw.go`: how the playfield is laid out and drawn on the Canvas.

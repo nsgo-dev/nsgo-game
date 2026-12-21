@@ -5,7 +5,7 @@ group: 界面与玩法
 order: 87
 ---
 
-`game/rhythm` 让节奏游戏与音乐保持同步：从 YAML 读取的节拍图、在任意引擎时间给出曲目位置和节拍的音乐时钟，以及按设备校准音频和画面延迟。
+`game/rhythm` 让节奏游戏与音乐保持同步：从 YAML 读取的节拍图和谱面、在任意引擎时间给出曲目位置和节拍的音乐时钟，以及按设备校准音频和画面延迟。
 
 ```go
 import (
@@ -63,6 +63,33 @@ bar, inBar := timing.Bar(65) // 第 16 小节，进入 1 拍
 ```
 
 每一拍的时间都从它所在速度变化的起点开始用 `float64` 计算，因此误差不会随曲目长度累积：数小时、上千次速度变化的音乐也与节拍图相差不到一微秒，远在节奏游戏所需的一毫秒之内。第 0 拍之前或最后一次变化之后的拍子沿用最近的速度。`Timing` 不会改变，可以在多个 goroutine 间共享。
+
+## 谱面
+
+谱面是曲目的一个难度：玩家要敲击的音符，保存为所引用节拍图旁边的 YAML 文件，如 `opening-hard.chart.yaml`：
+
+```yaml
+version: 1
+beatMap: opening.beatmap.yaml
+id: hard
+name: Hard
+level: 7
+notes:
+  - {beat: 0, lane: 0}
+  - {beat: 0, lane: 3}
+  - {beat: 1.5, lane: 1, length: 2}
+  - {beat: 3.5, lane: 1}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `version` | Schema 版本，`1` |
+| `beatMap` | 曲目的节拍图，从谱面所在目录出发、以斜杠分隔且不含 `..` 的路径 |
+| `id` | 谱面在曲目各谱面中的名字，如存档记录所用：小写字母、数字和 `-` |
+| `name`、`level` | 游戏显示的难度名称，以及 1 到 99 的等级 |
+| `notes` | 最多 10,000 个音符，按时间排序，同一拍按轨道排序：`beat` 是节拍图中的拍数，`lane` 从左边的 0 数起，长按音符用 `length` 给出持续的拍数 |
+
+`ParseChart` 拒绝 `ParseBeatMap` 拒绝的内容，以及在同一轨道上一个长按结束之前就开始的音符。`EncodeChart` 先写 Schema 注释，再每行写一个音符，因此工具生成的谱面（例如按节拍图网格量化的起音点）与手写的谱面读起来一样。谱面不知道游戏有几条轨道、歌曲在哪里结束；这些由 `Chart.ValidatePlay(lanes, endBeat)` 检查，它的错误指明音符的字段，`loaderr.Locate` 可据此定位到行。游戏按谱面引用的节拍图给每个音符计时：`timing.Time(note.Beat)`，长按的结束时间是 `timing.Time(note.End())`。
 
 ## 音乐时钟
 

@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/chart.v1.json
+version: 1
+beatMap: night-drive.beatmap.yaml
+id: easy
+name: Easy
+level: 2
+notes:
+  - {beat: 4, lane: 0}
+  - {beat: 6, lane: 1}
+  - {beat: 8, lane: 2}
+  - {beat: 10, lane: 3}
+  - {beat: 12, lane: 3}
+  - {beat: 14, lane: 2}
+  - {beat: 16, lane: 1}
+  - {beat: 18, lane: 0}
+  - {beat: 20, lane: 0}
+  - {beat: 22, lane: 1}
+  - {beat: 24, lane: 2}
+  - {beat: 26, lane: 3}
+  - {beat: 28, lane: 3}
+  - {beat: 30, lane: 2}
+  - {beat: 32, lane: 1}
+  - {beat: 34, lane: 0}
+  - {beat: 36, lane: 0}
+  - {beat: 38, lane: 1}
+  - {beat: 40, lane: 2}
+  - {beat: 42, lane: 3}
+  - {beat: 44, lane: 3}
+  - {beat: 46, lane: 2}
+  - {beat: 48, lane: 1}
+  - {beat: 50, lane: 0}
+  - {beat: 52, lane: 0}
+  - {beat: 54, lane: 1}
+  - {beat: 56, lane: 2}
+  - {beat: 58, lane: 3}

@@ -20,6 +20,18 @@ func TestParseLoadErrors(t *testing.T) {
 		loaderrtest.ExpectField(t, err, "", data, "version")
 	})
 
+	t.Run("chart unknown field", func(t *testing.T) {
+		data := []byte("version: 1\nbeatMap: a.beatmap.yaml\nid: a\nname: A\nlevel: 1\nnotes:\n  - {beat: 0, lane: 0}\nextra: 1\n")
+		_, err := rhythm.ParseChart(data)
+		loaderrtest.Expect(t, err, "", 8)
+	})
+
+	t.Run("chart unsupported version", func(t *testing.T) {
+		data := []byte("version: 2\nbeatMap: a.beatmap.yaml\nid: a\nname: A\nlevel: 1\nnotes:\n  - {beat: 0, lane: 0}\n")
+		_, err := rhythm.ParseChart(data)
+		loaderrtest.ExpectField(t, err, "", data, "version")
+	})
+
 	t.Run("calibrations unsupported version", func(t *testing.T) {
 		data := []byte("version: 2\ndevices: {}\n")
 		_, err := rhythm.ParseCalibrations(data)

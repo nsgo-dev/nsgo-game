@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/placeholder"
 	"github.com/nsgo-dev/nsgo-game/pkg/rhythm"
 	"github.com/nsgo-dev/nsgo/audio"
@@ -31,10 +32,6 @@ const (
 	MaxEnergy = 100
 	// MaxWindowMs is the widest judgement window a file may set, either side of a note.
 	MaxWindowMs = 500
-	// MaxLevel is the highest difficulty level a chart may show.
-	MaxLevel = 20
-	// MaxNotes is the most notes one chart may hold.
-	MaxNotes = 10_000
 	// placeholderScheme starts a song's music when it names a sound of the placeholder pack rather than a file in songs/.
 	placeholderScheme = "placeholder:"
 )
@@ -44,7 +41,7 @@ const (
 //go:embed songs.yaml
 var songsYAML []byte
 
-// songFiles holds what a song names besides songs.yaml: its beat map and, for music of its own, the audio file.
+// songFiles holds what a song names besides songs.yaml: its beat map, its charts and, for music of its own, the audio file.
 //
 //go:embed songs
 var songFiles embed.FS
@@ -52,7 +49,7 @@ var songFiles embed.FS
 // Songs are the game's songs, read from songs.yaml and the files under songs/ it names.
 var Songs = MustLoadSongs(songsYAML, mustSub(songFiles, "songs"))
 
-// SongFile is songs.yaml: the judgement windows, how energy moves, and the songs with their charts.
+// SongFile is songs.yaml: the judgement windows, how energy moves, and the songs with the files of their charts.
 type SongFile struct {
 	// Version is the format version, SongsVersion.
 	Version int `yaml:"version"`
@@ -100,41 +97,8 @@ type Song struct {
 	BeatMap string `yaml:"beatMap"`
 	// LengthBeats is where the song ends, in beats of its beat map; every note comes before it.
 	LengthBeats float64 `yaml:"lengthBeats"`
-	// Charts are the song's difficulties, easiest first.
-	Charts []Chart `yaml:"charts"`
-}
-
-// Chart is one difficulty of a song: the notes to hit.
-type Chart struct {
-	// ID names the chart within its song in the saved records; lower-case letters, digits and -.
-	ID string `yaml:"id"`
-	// Name is the difficulty's name the game shows, such as Easy.
-	Name string `yaml:"name"`
-	// Level is how hard the chart is, 1 to MaxLevel, for the menu.
-	Level int `yaml:"level"`
-	// Notes are the notes in time order, and in lane order at one beat.
-	Notes []Note `yaml:"notes"`
-}
-
-// Note is a note to hit: in Lane, at Beat of the song's beat map.
-type Note struct {
-	// Beat is when the note is hit, in beats, 0 or later and before the song's LengthBeats.
-	Beat float64 `yaml:"beat"`
-	// Lane is the lane it falls in, 0 to Lanes-1.
-	Lane int `yaml:"lane"`
-}
-
-// noteFields is Note without its MarshalYAML, which encodes through it.
-type noteFields Note
-
-// MarshalYAML writes a note on one line, {beat: 4, lane: 1}, so a chart reads as a list of hits.
-func (n Note) MarshalYAML() (any, error) {
-	var node yaml.Node
-	if err := node.Encode(noteFields(n)); err != nil {
-		return nil, err
-	}
-	node.Style = yaml.FlowStyle
-	return &node, nil
+	// Charts are the song's difficulties, easiest first: rhythm chart files in songs/ whose names end in .chart.yaml and which name the song's beat map.
+	Charts []string `yaml:"charts"`
 }
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
@@ -171,10 +135,9 @@ func ParseSongs(data []byte) (*SongFile, error) {
 var intKeys = map[string]bool{
 	"version": true, "perfectMs": true, "greatMs": true, "goodMs": true,
 	"start": true, "perfect": true, "great": true, "good": true, "miss": true,
-	"level": true, "lane": true,
 }
 
-// checkNodes reports the first anchor or alias in n or below it, which EncodeSongs never writes and which would let one note stand for many, and the first whole-number field holding something else, such as lane: 1.5, which yaml.v3 would cut to 1 so that the file would neither mean what it says nor round-trip.
+// checkNodes reports the first anchor or alias in n or below it, which EncodeSongs never writes and which would let one value stand for many, and the first whole-number field holding something else, such as goodMs: 1.5, which yaml.v3 would cut to 1 so that the file would neither mean what it says nor round-trip.
 func checkNodes(n *yaml.Node) error {
 	if n.Kind == yaml.AliasNode || n.Anchor != "" {
 		return fmt.Errorf("songs: line %d: anchors and aliases are not allowed", n.Line)
@@ -195,7 +158,7 @@ func checkNodes(n *yaml.Node) error {
 	return nil
 }
 
-// EncodeSongs writes f in the canonical form songs.yaml is kept in: fields in declaration order, two-space indents, a note to a line and no comments. ParseSongs of the result gives f back.
+// EncodeSongs writes f in the canonical form songs.yaml is kept in: fields in declaration order, two-space indents and no comments. ParseSongs of the result gives f back.
 func EncodeSongs(f *SongFile) ([]byte, error) {
 	if err := f.Validate(); err != nil {
 		return nil, err
@@ -250,7 +213,7 @@ func (f *SongFile) Validate() error {
 	return nil
 }
 
-// Validate reports the first problem with s: an ID, title, music or beat map missing or malformed, a length out of range, no charts, two charts with one ID, or a chart Chart.Validate refuses.
+// Validate reports the first problem with s: an ID, title, music or beat map missing or malformed, a length out of range, no charts, or a chart file name malformed or named twice. LoadSongs checks the charts themselves.
 func (s *Song) Validate() error {
 	switch {
 	case !idPattern.MatchString(s.ID):
@@ -267,49 +230,16 @@ func (s *Song) Validate() error {
 		return fmt.Errorf("%s: no charts", s.ID)
 	}
 	seen := map[string]bool{}
-	for i := range s.Charts {
-		c := &s.Charts[i]
-		if err := c.Validate(s.LengthBeats); err != nil {
-			return fmt.Errorf("%s: chart %d: %w", s.ID, i+1, err)
+	for _, name := range s.Charts {
+		if !validFileName(name) || !strings.HasSuffix(name, ".chart.yaml") {
+			return fmt.Errorf("%s: chart %q is not a file name ending in .chart.yaml", s.ID, name)
 		}
-		if seen[c.ID] {
-			return fmt.Errorf("%s: two charts have the id %q", s.ID, c.ID)
+		if seen[name] {
+			return fmt.Errorf("%s: the chart %s is listed twice", s.ID, name)
 		}
-		seen[c.ID] = true
+		seen[name] = true
 	}
 	return nil
-}
-
-// Validate reports the first problem with c in a song lengthBeats long: an ID or name missing or malformed, a level out of range, no notes or too many, or a note out of range or out of order.
-func (c *Chart) Validate(lengthBeats float64) error {
-	switch {
-	case !idPattern.MatchString(c.ID):
-		return fmt.Errorf("id %q is not lower-case letters, digits and -, starting with a letter", c.ID)
-	case strings.TrimSpace(c.Name) == "":
-		return fmt.Errorf("%s: no name", c.ID)
-	case c.Level < 1 || c.Level > MaxLevel:
-		return fmt.Errorf("%s: level %d is not within 1 to %d", c.ID, c.Level, MaxLevel)
-	case len(c.Notes) == 0:
-		return fmt.Errorf("%s: no notes", c.ID)
-	case len(c.Notes) > MaxNotes:
-		return fmt.Errorf("%s: %d notes, at most %d", c.ID, len(c.Notes), MaxNotes)
-	}
-	for i, n := range c.Notes {
-		switch {
-		case math.IsNaN(n.Beat) || n.Beat < 0 || n.Beat >= lengthBeats:
-			return fmt.Errorf("%s: note %d: beat %v is not from 0 to before the song's end at %v", c.ID, i+1, n.Beat, lengthBeats)
-		case n.Lane < 0 || n.Lane >= Lanes:
-			return fmt.Errorf("%s: note %d: lane %d is not within 0 to %d", c.ID, i+1, n.Lane, Lanes-1)
-		case i > 0 && !noteBefore(c.Notes[i-1], n):
-			return fmt.Errorf("%s: note %d at beat %v in lane %d does not come after the note before it", c.ID, i+1, n.Beat, n.Lane)
-		}
-	}
-	return nil
-}
-
-// noteBefore reports whether a comes before b: at an earlier beat, or at the same beat in a lane to its left.
-func noteBefore(a, b Note) bool {
-	return a.Beat < b.Beat || a.Beat == b.Beat && a.Lane < b.Lane
 }
 
 // validMusic reports whether music names a file in songs/ or a placeholder sound.
@@ -332,15 +262,17 @@ type Library struct {
 	Tracks []Track
 }
 
-// Track is what a song plays by: its beat map's timing and its music.
+// Track is what a song plays by: its beat map's timing, its music and its charts.
 type Track struct {
 	// Timing converts between the song's time and its beats.
 	Timing *rhythm.Timing
 	// Music is the audio the song plays.
 	Music audio.Source
+	// Charts are the song's charts, in the order Song.Charts names their files.
+	Charts []rhythm.Chart
 }
 
-// LoadSongs parses a songs file and reads the beat map and music each song names from fsys, the songs/ directory.
+// LoadSongs parses a songs file and reads the beat map, music and charts each song names from fsys, the songs/ directory.
 func LoadSongs(data []byte, fsys fs.FS) (*Library, error) {
 	f, err := ParseSongs(data)
 	if err != nil {
@@ -364,9 +296,54 @@ func LoadSongs(data []byte, fsys fs.FS) (*Library, error) {
 		if err != nil {
 			return nil, fmt.Errorf("songs: %s: %w", s.ID, err)
 		}
-		lib.Tracks[i] = Track{Timing: timing, Music: src}
+		charts, err := loadCharts(fsys, &s)
+		if err != nil {
+			return nil, fmt.Errorf("songs: %s: %w", s.ID, err)
+		}
+		lib.Tracks[i] = Track{Timing: timing, Music: src, Charts: charts}
 	}
 	return lib, nil
+}
+
+// loadCharts reads the charts s names from fsys and checks each one is played by the song: to its beat map, on the game's Lanes before its end, with tap notes only, and under an ID no other chart of the song has. A chart's errors name its file and the line of the note at fault.
+func loadCharts(fsys fs.FS, s *Song) ([]rhythm.Chart, error) {
+	charts := make([]rhythm.Chart, len(s.Charts))
+	ids := map[string]string{}
+	for i, name := range s.Charts {
+		text, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return nil, err
+		}
+		c, err := rhythm.ParseChart(text)
+		if err == nil {
+			err = checkChart(c, s)
+		}
+		if err != nil {
+			return nil, loaderr.Locate(err, path.Join("songs", name), text, "")
+		}
+		if other, ok := ids[c.ID]; ok {
+			return nil, fmt.Errorf("%s and %s both have the id %q", other, name, c.ID)
+		}
+		ids[c.ID] = name
+		charts[i] = *c
+	}
+	return charts, nil
+}
+
+// checkChart reports the first way c does not fit s and this game.
+func checkChart(c *rhythm.Chart, s *Song) error {
+	if c.BeatMap != s.BeatMap {
+		return loaderr.Errorf("beatMap", fmt.Sprintf("set beatMap to %s, the song's beat map", s.BeatMap), "the chart is timed by %s, but the song plays by %s", c.BeatMap, s.BeatMap)
+	}
+	if err := c.ValidatePlay(Lanes, s.LengthBeats); err != nil {
+		return err
+	}
+	for i, n := range c.Notes {
+		if n.Length != 0 {
+			return loaderr.Errorf(loaderr.Path("notes", i, "length"), "remove length; this game plays tap notes only", "notes[%d] is a hold note, which this game does not play", i)
+		}
+	}
+	return nil
 }
 
 // loadMusic returns the audio music names: a placeholder pack sound or the bytes of a file in fsys.

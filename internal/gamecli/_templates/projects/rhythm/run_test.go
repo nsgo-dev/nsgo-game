@@ -8,10 +8,10 @@ import (
 // testRun starts the first song's chart named id.
 func testRun(t testing.TB, id string) *Run {
 	t.Helper()
-	song := &Songs.Songs[0]
-	for i := range song.Charts {
-		if song.Charts[i].ID == id {
-			return NewRun(Songs.SongFile, song, Songs.Tracks[0], &song.Charts[i])
+	song, track := &Songs.Songs[0], Songs.Tracks[0]
+	for i := range track.Charts {
+		if track.Charts[i].ID == id {
+			return NewRun(Songs.SongFile, song, track, &track.Charts[i])
 		}
 	}
 	t.Fatalf("no chart %q", id)

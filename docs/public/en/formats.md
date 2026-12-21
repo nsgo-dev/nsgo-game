@@ -4299,6 +4299,27 @@ meters:
     beatsPerBar: 4
 ```
 
+<!-- format: rhythm#chart -->
+### Note chart
+
+| Files | Version | Read and written by | Fields |
+| --- | --- | --- | --- |
+| A `.yaml` file beside the beat map it names, such as `opening-hard.chart.yaml` | `version: 1` | `rhythm.ParseChart`, `rhythm.EncodeChart` | [rhythm](rhythm.md#charts); schema `https://nsgo.games/schemas/chart.v1.json` |
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/chart.v1.json
+version: 1
+beatMap: opening.beatmap.yaml
+id: hard
+name: Hard
+level: 7
+notes:
+  - {beat: 0, lane: 0}
+  - {beat: 0, lane: 3}
+  - {beat: 1.5, lane: 1, length: 2}
+  - {beat: 3.5, lane: 1}
+```
+
 <!-- format: idle -->
 ### Number locale
 

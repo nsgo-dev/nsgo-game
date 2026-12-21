@@ -1,0 +1,83 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nsgo.games/schemas/chart.v1.json",
+  "title": "NSGo game note chart (version 1)",
+  "description": "Chart is one difficulty of a track: the notes a player hits, as written in a versioned YAML file beside the track's beat map, such as night-drive-easy.chart.yaml.\n\nversion: 1 beatMap: night-drive.beatmap.yaml id: easy name: Easy level: 2 notes: - {beat: 4, lane: 0} - {beat: 6, lane: 1, length: 2}\n\nA note's beat counts in the beats of the beat map, so a chart stays on the music through every tempo change. ParseChart and EncodeChart keep the fields in this order, a note to a line, and round-trip a valid chart unchanged; ValidatePlay checks a chart against the lanes and the end of the song a game plays it in.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "description": "Version is the schema version; it must be ChartVersion.",
+      "type": "integer",
+      "const": 1
+    },
+    "beatMap": {
+      "description": "BeatMap is the track's beat map: a slash-separated path relative to the chart file's directory, such as night-drive.beatmap.yaml, with no .. element.",
+      "type": "string",
+      "minLength": 1
+    },
+    "id": {
+      "description": "ID names the chart among the track's charts, such as in saved records; lower-case letters, digits and -, starting with a letter.",
+      "type": "string",
+      "minLength": 1
+    },
+    "name": {
+      "description": "Name is the difficulty's name a game shows, such as Easy.",
+      "type": "string",
+      "minLength": 1
+    },
+    "level": {
+      "description": "Level is how hard the chart is, 1 to MaxLevel.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 99
+    },
+    "notes": {
+      "description": "Notes are the notes in time order, and in lane order at one beat; 1 to MaxNotes of them.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10000,
+      "items": {
+        "$ref": "#/definitions/Note"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "beatMap",
+    "id",
+    "name",
+    "level",
+    "notes"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "Note": {
+      "description": "Note is a note to hit: in Lane, at Beat of the beat map, and held for Length beats when it is a hold note.",
+      "type": "object",
+      "properties": {
+        "beat": {
+          "description": "Beat is when the note is hit, in beats, from 0 to MaxBeat.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "lane": {
+          "description": "Lane is the lane it falls in, 0 to MaxLanes-1, counted from the left.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 127
+        },
+        "length": {
+          "description": "Length is how many beats a hold note is held after Beat; 0, or none, for a tap. No other note of its lane starts before it ends.",
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "beat",
+        "lane"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
