@@ -118,6 +118,15 @@ func TestMarchingCubesTablesExhaustiveManifold(t *testing.T) {
 		if used != mcEdgeTable[mask] {
 			t.Fatalf("mask %d: mcEdgeTable=0x%03x, used=0x%03x", mask, mcEdgeTable[mask], used)
 		}
+		var wantEdgeMask uint16
+		for e, ep := range mcEdgeEndpoints {
+			if ((mask >> ep[0]) & 1) != ((mask >> ep[1]) & 1) {
+				wantEdgeMask |= 1 << e
+			}
+		}
+		if mcEdgeTable[mask] != wantEdgeMask {
+			t.Fatalf("mask %d: mcEdgeTable=0x%03x, sign-change mask=0x%03x", mask, mcEdgeTable[mask], wantEdgeMask)
+		}
 		for de, cnt := range edges {
 			if cnt != 1 {
 				t.Fatalf("mask %d: non-simple boundary edge %v count=%d", mask, de, cnt)

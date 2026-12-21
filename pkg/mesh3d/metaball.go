@@ -239,7 +239,6 @@ func (f *MetaballField) evaluate(nx, ny, nz int, bounds math3d.AABB, dstValues [
 	dz := (float64(bounds.Max.Z) - minZ) / float64(nz-1)
 	strideZ := nx * ny
 
-	// Normalize plane normals in place on a small value copy per prim during evaluation (zero allocations).
 	const eps = 1e-6
 	const invPlaneScale = 1.0 / metaballPlaneFalloffScale
 	white := math3d.Vec4One()
@@ -259,12 +258,12 @@ func (f *MetaballField) evaluate(nx, ny, nz int, bounds math3d.AABB, dstValues [
 					var contrib float64
 					switch p.kind {
 					case metaballBall:
-						ox := px - float64(p.a.X)
-						oy := py - float64(p.a.Y)
-						oz := pz - float64(p.a.Z)
-						d2 := ox*ox + oy*oy + oz*oz
-						r := float64(p.radius)
-						contrib = float64(p.strength) * (r * r) / (d2 + eps)
+						invR := 1.0 / float64(p.radius)
+						ox := (px - float64(p.a.X)) * invR
+						oy := (py - float64(p.a.Y)) * invR
+						oz := (pz - float64(p.a.Z)) * invR
+						d2Norm := ox*ox + oy*oy + oz*oz
+						contrib = float64(p.strength) / (d2Norm + eps)
 					case metaballCapsule:
 						ax, ay, az := float64(p.a.X), float64(p.a.Y), float64(p.a.Z)
 						abx := float64(p.b.X) - ax
@@ -275,7 +274,7 @@ func (f *MetaballField) evaluate(nx, ny, nz int, bounds math3d.AABB, dstValues [
 						apz := pz - az
 						abLen2 := abx*abx + aby*aby + abz*abz
 						var t float64
-						if abLen2 > 1e-18 {
+						if abLen2 > 1e-30 {
 							t = (apx*abx + apy*aby + apz*abz) / abLen2
 							if t < 0 {
 								t = 0
@@ -283,12 +282,12 @@ func (f *MetaballField) evaluate(nx, ny, nz int, bounds math3d.AABB, dstValues [
 								t = 1
 							}
 						}
-						dxp := apx - abx*t
-						dyp := apy - aby*t
-						dzp := apz - abz*t
-						d2 := dxp*dxp + dyp*dyp + dzp*dzp
-						r := float64(p.radius)
-						contrib = float64(p.strength) * (r * r) / (d2 + eps)
+						invR := 1.0 / float64(p.radius)
+						dxp := (apx - abx*t) * invR
+						dyp := (apy - aby*t) * invR
+						dzp := (apz - abz*t) * invR
+						d2Norm := dxp*dxp + dyp*dyp + dzp*dzp
+						contrib = float64(p.strength) / (d2Norm + eps)
 					case metaballBox:
 						hx, hy, hz := float64(p.b.X), float64(p.b.Y), float64(p.b.Z)
 						qx := math.Abs(px-float64(p.a.X)) - hx
@@ -322,16 +321,16 @@ func (f *MetaballField) evaluate(nx, ny, nz int, bounds math3d.AABB, dstValues [
 					}
 				}
 				outIdx := jBase + i
-				dstValues[outIdx] = cleanMeshFloat32(float32(sum))
+				dstValues[outIdx] = clampFloat32(sum)
 				if withColors {
 					if sumW > 0 {
 						invW := 1.0 / sumW
-						dstColors[outIdx] = cleanMeshVec4(math3d.Vec4{
-							X: float32(cr * invW),
-							Y: float32(cg * invW),
-							Z: float32(cb * invW),
-							W: float32(ca * invW),
-						})
+						dstColors[outIdx] = math3d.Vec4{
+							X: clampFloat32(cr * invW),
+							Y: clampFloat32(cg * invW),
+							Z: clampFloat32(cb * invW),
+							W: clampFloat32(ca * invW),
+						}
 					} else {
 						dstColors[outIdx] = white
 					}
