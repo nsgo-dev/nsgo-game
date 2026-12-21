@@ -1468,12 +1468,6 @@ func (w *World) Save() WorldSnapshot {
 	return snap
 }
 
-// Restore replaces w's state from snap. Existing *Body, Joint3D, and collider
-// pointers are reused in place by ID/slot when possible so external handles
-// (such as vehicle chassis pointers), Body.UserData, shared *PhysicsMaterial
-// pointers whose values still match snap, and World callbacks stay valid across
-// rollback restores. Shared materials snapshotted in snap.Materials also remain
-// shared when restoring into a fresh World.
 func validateJointSnapshot(where string, js JointSnapshot) error {
 	switch js.Kind {
 	case "distance", "ball", "hinge", "slider", "fixed", "swingtwist", "sixdof", "gear", "rackandpinion", "pulley", "path":
@@ -1636,6 +1630,7 @@ func validateJointSnapshot(where string, js JointSnapshot) error {
 	return nil
 }
 
+// Restore replaces w's state from snap. Existing *Body, Joint3D, and collider pointers are reused in place by ID/slot when possible so external handles (such as vehicle chassis pointers), Body.UserData, shared *PhysicsMaterial pointers whose values still match snap, and World callbacks stay valid across rollback restores. Shared materials snapshotted in snap.Materials also remain shared when restoring into a fresh World.
 func (w *World) Restore(snap WorldSnapshot) error {
 	if w == nil {
 		return errors.New("physics3d: cannot restore nil World")
