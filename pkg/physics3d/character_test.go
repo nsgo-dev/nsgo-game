@@ -1068,6 +1068,16 @@ func TestCharacterControllerFluidBuoyancyAndSwimmingState(t *testing.T) {
 		if !res.Grounded || !approx(res.Pos.Y, 0, 0.02) {
 			t.Fatalf("expected default character to stand on the floor in 0.6 m of water, got Pos=%v Grounded=%v", res.Pos, res.Grounded)
 		}
+
+		// The same water floats a capsule that opts in with Mass = 70, so the standing result above comes from the Mass gate rather than from shallow water.
+		buoyant := physics3d.NewCharacterController(physics3d.Vec3{}, 0.3, 1.8)
+		buoyant.Mass = 70
+		for range 300 {
+			res = buoyant.Move(w, physics3d.Vec3{}, step60)
+		}
+		if !res.InFluid || res.Grounded || res.Pos.Y < 0.15 {
+			t.Fatalf("expected a 70 kg character to float in 0.6 m of water, got Pos=%v Grounded=%v InFluid=%v", res.Pos, res.Grounded, res.InFluid)
+		}
 	})
 }
 
@@ -1771,6 +1781,65 @@ func TestCharacterControllerReviewRegressions(t *testing.T) {
 		}
 		if slab.Sleeping {
 			t.Fatal("expected character ground weight to wake sleeping dynamic GroundBody")
+		}
+	})
+
+	t.Run("ZeroHeightMovesAsSphere", func(t *testing.T) {
+		// Height is clamped to 2*Radius, so a controller literal that leaves Height at 0 moves as a sphere instead of freezing in place.
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -10, Y: -1, Z: -10}, physics3d.Vec3{X: 10, Y: 0, Z: 10})),
+			physics3d.Vec3{},
+		))
+		cc := &physics3d.CharacterController{Pos: physics3d.Vec3{Y: 5}, Radius: 0.5, StepHeight: 0.35}
+		res := cc.Move(w, physics3d.Vec3{X: 1}, step60)
+		if res.Pos.X <= 0 || res.Pos.Y >= 5 {
+			t.Fatalf("expected a zero-Height controller to move and fall, got Pos=%v", res.Pos)
+		}
+		for range 240 {
+			res = cc.Move(w, physics3d.Vec3{}, step60)
+		}
+		if !res.Grounded || !approx(res.Pos.Y, 0, 0.02) {
+			t.Fatalf("expected a zero-Height controller to land on the floor, got Pos=%v Grounded=%v", res.Pos, res.Grounded)
+		}
+	})
+
+	t.Run("DynamicGroundBodySleepsUnderStandingCharacter", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.BoxFromMinMax(physics3d.Vec3{X: -10, Y: -1, Z: -10}, physics3d.Vec3{X: 10, Y: 0, Z: 10})),
+			physics3d.Vec3{},
+		))
+		slab := w.AddBody(physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1.5, Y: 0.25, Z: 1.5}}),
+			physics3d.Vec3{Y: 0.25},
+			10,
+		))
+		cc := physics3d.NewCharacterController(physics3d.Vec3{Y: 0.5}, 0.3, 1.8)
+		cc.Mass = 70
+		slept := false
+		for range 300 {
+			cc.Move(w, physics3d.Vec3{}, step60)
+			w.Step(step60)
+			if slab.Sleeping {
+				slept = true
+				break
+			}
+		}
+		if !slept {
+			t.Fatalf("expected the slab to fall asleep under a standing character: vel=%v angVel=%v", slab.Vel, slab.AngVel)
+		}
+		for i := range 60 {
+			res := cc.Move(w, physics3d.Vec3{}, step60)
+			w.Step(step60)
+			if !res.Grounded || res.GroundBody != slab || !slab.Sleeping {
+				t.Fatalf("frame %d: expected the slab to stay asleep under an unchanged load: grounded=%v sleeping=%v", i, res.Grounded, slab.Sleeping)
+			}
+		}
+		// Walking moves the load point, which wakes the slab again.
+		cc.Move(w, physics3d.Vec3{X: 2}, step60)
+		if slab.Sleeping {
+			t.Fatal("expected walking across the slab to wake it")
 		}
 	})
 }
