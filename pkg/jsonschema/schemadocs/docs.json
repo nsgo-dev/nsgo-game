@@ -4191,6 +4191,21 @@
 		"viewportGestures": "viewportGestures is the 2D viewport's navigation and handle drags in progress: a middle-button drag, a Space-drag, a pinch, a two-finger touch pan, and dragging the scene camera handle, camera.bounds handles, or room-map handles.",
 		"yarnCmd": "yarnCmd applies and undoes Yarn dialogue edits."
 	},
+	"farming": {
+		"Crop": "Crop is the persistent state of one planted crop.",
+		"CropBook": "CropBook is the root of a versioned crops YAML document, such as crops.yaml: the crop kinds a game can plant.",
+		"CropBook.Crops": "Crops lists at least one crop kind, each with an ID unique within the document.",
+		"CropBook.Version": "Version is the schema version; it must equal CropsFormatVersion (1).",
+		"CropKind": "CropKind describes growth stages and how a game draws and harvests them. A crop advances once for each watered day, and is ripe at the final stage.",
+		"CropKind.DaysPerStage": "DaysPerStage is how many watered days the crop takes to reach its next stage; at least 1.",
+		"CropKind.Frames": "Frames optionally names one sprite frame per stage, in stage order, so frames[i] draws stage i; when present it has exactly Stages entries, each non-empty without surrounding spaces. Crop.Frame looks a crop's frame up.",
+		"CropKind.ID": "ID is the crop kind's non-empty identifier without surrounding spaces, which Crop.Kind names.",
+		"CropKind.Regrows": "Regrows is how many watered days a harvested crop takes to ripen again; 0 means harvesting removes it. The game's harvest rule reads it; WateredDay does not.",
+		"CropKind.Seasons": "Seasons optionally lists the names of the gametime calendar seasons the crop grows in, each non-empty, without surrounding spaces and listed once; empty means every season. GrowsIn reads it.",
+		"CropKind.Stages": "Stages is how many growth stages the crop has, from the planted seed (stage 0) to ripe (the last stage); at least 1.",
+		"CropKind.WitheredFrame": "WitheredFrame optionally names the sprite frame a game draws for a crop that withered, such as one left in the ground when its season ends; non-empty without surrounding spaces when present.",
+		"CropKind.Yield": "Yield is how many produce items one harvest gives; 0 leaves the amount to the game."
+	},
 	"flow": {
 		"Bus": "Bus is a typed, zero-global-state event bus for communication between objects in a scene or world.\n\nThe zero value is ready to use. Handlers run in subscription order; unsubscribing or subscribing inside a handler never skips subsequent subscribers for the event in flight.",
 		"CallCommand": "CallCommand invokes a game-registered command with typed scalar arguments checked against a [CommandRegistry].",

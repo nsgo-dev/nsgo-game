@@ -19,6 +19,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/cutscene"
 	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/farming"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
 	"github.com/nsgo-dev/nsgo-game/pkg/input"
 	"github.com/nsgo-dev/nsgo-game/pkg/inventory"
@@ -1927,6 +1928,32 @@ func TestMergegameSchemasAcceptTestdataAndRefuseBadValues(t *testing.T) {
 			if err := s.ValidateYAML([]byte(bad)); err == nil {
 				t.Errorf("%s schema accepted invalid YAML:\n%s", c.file, bad)
 			}
+		}
+	}
+}
+
+func TestCropsSchemaAcceptsTestdataAndRefusesBadValues(t *testing.T) {
+	s := schemaAt(t, farming.CropsSchemaURL)
+	if version := s.Property("version"); version == nil || version.Const != int64(farming.CropsFormatVersion) {
+		t.Fatalf("version property = %+v", version)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "pkg", "farming", "testdata", "crops", "farm.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ValidateYAML(data); err != nil {
+		t.Fatalf("crops schema refused testdata/crops/farm.yaml: %v", err)
+	}
+	for _, bad := range []string{
+		"version: 1\ncrops: []\n",
+		"version: 2\ncrops:\n  - {id: a, stages: 1, daysPerStage: 1}\n",
+		"version: 1\ncrops:\n  - {id: a, stages: 0, daysPerStage: 1}\n",
+		"version: 1\ncrops:\n  - {id: a, stages: 1}\n",
+		"version: 1\ncrops:\n  - {id: a, stages: 1, daysPerStage: 1, yield: -1}\n",
+		"version: 1\ncrops:\n  - {id: a, stages: 1, daysPerStage: 1, produce: red}\n",
+	} {
+		if err := s.ValidateYAML([]byte(bad)); err == nil {
+			t.Errorf("crops schema accepted invalid YAML:\n%s", bad)
 		}
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/cutscene"
 	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/farming"
 	"github.com/nsgo-dev/nsgo-game/pkg/flow"
 	pluginmanifest "github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
 	"github.com/nsgo-dev/nsgo-game/pkg/gametime"
@@ -1039,6 +1040,13 @@ var formats = []format{
 		typ:     reflect.TypeFor[gametime.DayNight](),
 		pkg:     "gametime",
 		version: gametime.DayNightFormatVersion,
+	},
+	{
+		url:     farming.CropsSchemaURL,
+		title:   "NSGo game crops (version 1)",
+		typ:     reflect.TypeFor[farming.CropBook](),
+		pkg:     "farming",
+		version: farming.CropsFormatVersion,
 	},
 	{
 		url:     inventory.RecipeSchemaURL,
