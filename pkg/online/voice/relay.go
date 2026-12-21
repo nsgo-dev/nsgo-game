@@ -41,7 +41,9 @@ type serverPeerState struct {
 	channel         ChannelKind
 	teamID          uint32
 	partyID         uint32
+	hasPos2D        bool
 	pos2D           math2d.Vec2
+	hasPos3D        bool
 	pos3D           sound.Vec3
 	proximityRadius float32
 	muted           bool
@@ -176,7 +178,9 @@ func (s *Server) SetPeerPosition2D(peer netplay.PeerID, pos math2d.Vec2) {
 	if s == nil || peer == 0 {
 		return
 	}
-	s.ensurePeer(peer).pos2D = pos
+	p := s.ensurePeer(peer)
+	p.pos2D = pos
+	p.hasPos2D = true
 }
 
 // SetPeerPosition3D updates peer's authoritative 3D world position used for ChannelProximity3D culling.
@@ -184,7 +188,9 @@ func (s *Server) SetPeerPosition3D(peer netplay.PeerID, pos sound.Vec3) {
 	if s == nil || peer == 0 {
 		return
 	}
-	s.ensurePeer(peer).pos3D = pos
+	p := s.ensurePeer(peer)
+	p.pos3D = pos
+	p.hasPos3D = true
 }
 
 // SetPeerProximityRadius sets a per-peer proximity culling radius override (<= 0 falls back
@@ -350,6 +356,16 @@ func (s *Server) handlePacket(raw netplay.Packet) {
 	if radius <= 0 {
 		radius = s.proximityRadius
 	}
+	if radius > 0 {
+		if ch == ChannelProximity2D && !sender.hasPos2D {
+			s.stats.CulledProximity++
+			return
+		}
+		if ch == ChannelProximity3D && !sender.hasPos3D {
+			s.stats.CulledProximity++
+			return
+		}
+	}
 	radiusSq := float64(radius) * float64(radius)
 
 	s.targets = s.targets[:0]
@@ -383,6 +399,10 @@ func (s *Server) handlePacket(raw netplay.Packet) {
 			}
 		case ChannelProximity2D:
 			if radius > 0 {
+				if !dst.hasPos2D {
+					s.stats.CulledProximity++
+					continue
+				}
 				dx := float64(dst.pos2D.X) - float64(sender.pos2D.X)
 				dy := float64(dst.pos2D.Y) - float64(sender.pos2D.Y)
 				if math.IsNaN(dx) || math.IsNaN(dy) || dx*dx+dy*dy > radiusSq {
@@ -392,6 +412,10 @@ func (s *Server) handlePacket(raw netplay.Packet) {
 			}
 		case ChannelProximity3D:
 			if radius > 0 {
+				if !dst.hasPos3D {
+					s.stats.CulledProximity++
+					continue
+				}
 				dx := float64(dst.pos3D.X) - float64(sender.pos3D.X)
 				dy := float64(dst.pos3D.Y) - float64(sender.pos3D.Y)
 				dz := float64(dst.pos3D.Z) - float64(sender.pos3D.Z)

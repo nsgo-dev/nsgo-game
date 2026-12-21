@@ -42,7 +42,7 @@ Datagrams are framed by `EncodePacket` / `DecodePacket` with a fixed 20-byte big
 
 ## Adaptive jitter buffer and packet-loss concealment
 
-Each remote peer owns a bounded `JitterBuffer` with wrap-safe `uint32` sequence ordering, duplicate/late/too-future rejection, RFC 3550 inter-arrival jitter tracking, and pitch-synchronous packet-loss concealment (PLC) that decays smoothly across consecutive lost frames up to `MaxPLCFrames` and crossfades when real audio returns.
+Each remote peer owns a bounded `JitterBuffer` (capped at `ClientConfig.MaxPeers`, default `128`) with wrap-safe `uint32` sequence ordering, duplicate/late/too-future rejection, RFC 3550 inter-arrival jitter tracking, explicit `MarkEndOfTalk` talkspurt resync, and pitch-synchronous packet-loss concealment (PLC) that decays smoothly across consecutive lost frames up to `MaxPLCFrames` and crossfades when real audio returns.
 
 Speaking-state transitions fire `EventSpeakingStart` and `EventSpeakingStop` through both `ClientConfig.OnEvent` and `Client.NextEvent()`, and can be polled with `Client.IsSpeaking(peer)`.
 

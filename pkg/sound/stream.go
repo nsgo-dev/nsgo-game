@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 )
 
+const maxPCMStreamCapacityFrames = 1 << 20
+
 // PCMStream is a lock-free single-producer, single-consumer (SPSC) float32 PCM ring buffer
 // for live audio sources such as real-time VoIP voice chat or procedural audio streams.
 //
@@ -23,14 +25,15 @@ type PCMStream struct {
 	writePos atomic.Uint64
 	_        [56]byte
 
+	ownerID    atomic.Uint64
 	closed     atomic.Bool
 	overflows  atomic.Uint64
 	underflows atomic.Uint64
 }
 
 // NewPCMStream creates a live PCM ring buffer at sampleRate and channels (1 or 2) holding at least
-// capacityFrames frames (rounded up to a power of two, minimum 64). Zero or negative values use
-// defaults (48000 Hz, 1 channel, 0.5 seconds of capacity).
+// capacityFrames frames (rounded up to a power of two, clamped to [64, 1<<20]). Zero or negative
+// values use defaults (48000 Hz, 1 channel, 0.5 seconds of capacity).
 func NewPCMStream(sampleRate, channels, capacityFrames int) *PCMStream {
 	if sampleRate <= 0 {
 		sampleRate = defaultSoftwareSampleRate
@@ -43,6 +46,9 @@ func NewPCMStream(sampleRate, channels, capacityFrames int) *PCMStream {
 	}
 	if capacityFrames <= 0 {
 		capacityFrames = sampleRate / 2
+	}
+	if capacityFrames > maxPCMStreamCapacityFrames {
+		capacityFrames = maxPCMStreamCapacityFrames
 	}
 	capPow2 := 64
 	for capPow2 < capacityFrames {

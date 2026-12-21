@@ -53,6 +53,11 @@ type JitterConfig struct {
 	CrossfadeSamples int
 }
 
+const (
+	maxJitterDelayFrames = 2048
+	maxJitterCapacity    = 4096
+)
+
 func resolveJitterConfig(cfg JitterConfig) JitterConfig {
 	if cfg.SampleRate <= 0 {
 		cfg.SampleRate = DefaultSampleRate
@@ -66,8 +71,14 @@ func resolveJitterConfig(cfg JitterConfig) JitterConfig {
 	if cfg.MinDelayFrames <= 0 {
 		cfg.MinDelayFrames = 2
 	}
+	if cfg.MinDelayFrames > maxJitterDelayFrames {
+		cfg.MinDelayFrames = maxJitterDelayFrames
+	}
 	if cfg.MaxDelayFrames <= 0 {
 		cfg.MaxDelayFrames = 12
+	}
+	if cfg.MaxDelayFrames > maxJitterDelayFrames {
+		cfg.MaxDelayFrames = maxJitterDelayFrames
 	}
 	if cfg.MaxDelayFrames < cfg.MinDelayFrames {
 		cfg.MaxDelayFrames = cfg.MinDelayFrames
@@ -89,8 +100,11 @@ func resolveJitterConfig(cfg JitterConfig) JitterConfig {
 	if wantCap < minCap {
 		wantCap = minCap
 	}
+	if wantCap > maxJitterCapacity {
+		wantCap = maxJitterCapacity
+	}
 	capPow2 := 16
-	for capPow2 < wantCap {
+	for capPow2 < wantCap && capPow2 < maxJitterCapacity {
 		capPow2 <<= 1
 	}
 	cfg.Capacity = capPow2
@@ -141,12 +155,15 @@ type JitterBuffer struct {
 	slots []jitterSlot
 
 	// Sequence and playout tracking.
-	initialized bool
-	priming     bool
-	playoutSeq  uint32
-	buffered    int
-	targetDelay int
-	stableRuns  int
+	initialized    bool
+	priming        bool
+	playoutSeq     uint32
+	maxBufferedSeq uint32
+	buffered       int
+	targetDelay    int
+	stableRuns     int
+	hasEOT         bool
+	eotSeq         uint32
 
 	// RFC 3550 inter-arrival jitter state (in sample units).
 	hasArrival         bool
@@ -208,9 +225,12 @@ func (jb *JitterBuffer) Reset() {
 	jb.initialized = false
 	jb.priming = true
 	jb.playoutSeq = 0
+	jb.maxBufferedSeq = 0
 	jb.buffered = 0
 	jb.targetDelay = jb.cfg.InitialDelayFrames
 	jb.stableRuns = 0
+	jb.hasEOT = false
+	jb.eotSeq = 0
 	jb.hasArrival = false
 	jb.prevArrivalSamples = 0
 	jb.prevTimestamp = 0
@@ -252,43 +272,65 @@ func (jb *JitterBuffer) TargetDelayFrames() int {
 	return jb.targetDelay
 }
 
+// MarkEndOfTalk records an end-of-talkspurt marker at sequence number seq so that when
+// playout reaches seq, Pop skips packet-loss concealment, emits clean silence immediately,
+// and advances to seq+1 for the next talkspurt. Out-of-window markers are ignored.
+func (jb *JitterBuffer) MarkEndOfTalk(seq uint32) {
+	if jb == nil || !jb.initialized {
+		return
+	}
+	diff := int64(int32(seq - jb.playoutSeq))
+	if diff < 0 || diff >= int64(jb.cfg.Capacity) {
+		return
+	}
+	jb.hasEOT = true
+	jb.eotSeq = seq
+}
+
 // Push inserts one decoded mono PCM frame tagged with sequence number seq, sample clock
-// timestamp, and monotonic arrival time into jb. It performs zero heap allocations.
+// timestamp, and monotonic arrival time into jb. Non-finite samples are sanitized to 0.
+// It performs zero heap allocations.
 func (jb *JitterBuffer) Push(seq uint32, timestamp uint32, arrival time.Duration, pcm []float32) PushResult {
 	if jb == nil || len(pcm) != jb.cfg.FrameSamples {
 		return PushInvalid
 	}
 
 	jb.stats.Received++
-	jb.updateJitter(timestamp, arrival)
 
-	if !jb.initialized {
-		jb.initialized = true
-		jb.priming = true
-		jb.playoutSeq = seq
+	capI64 := int64(jb.cfg.Capacity)
+	nextPlayout := jb.playoutSeq
+	willInit := !jb.initialized
+	if willInit {
+		nextPlayout = seq
 	}
 
-	diff := int32(seq - jb.playoutSeq)
+	diff := int64(int32(seq - nextPlayout))
 	if diff < 0 {
-		// While still priming the initial talkspurt, allow earlier out-of-order packets
-		// within the lookahead window to pull playoutSeq backward.
-		if jb.priming && -diff < int32(jb.cfg.Capacity) && jb.buffered < jb.cfg.Capacity {
-			jb.playoutSeq = seq
+		if jb.priming && jb.buffered == 0 {
+			nextPlayout = seq
 			diff = 0
-		} else if jb.buffered == 0 && jb.priming {
-			jb.playoutSeq = seq
-			diff = 0
+		} else if jb.priming && jb.buffered > 0 {
+			// Verify pulling playoutSeq back to seq keeps all existing buffered packets inside Capacity.
+			span := int64(int32(jb.maxBufferedSeq - seq))
+			pullback := int64(int32(nextPlayout - seq))
+			if span >= 0 && span < capI64 && pullback > 0 && pullback < capI64 {
+				nextPlayout = seq
+				diff = 0
+			} else {
+				jb.stats.DroppedLate++
+				return PushDroppedLate
+			}
 		} else {
 			jb.stats.DroppedLate++
 			return PushDroppedLate
 		}
 	}
 
-	if int(diff) >= jb.cfg.Capacity {
-		// If the buffer is empty and priming (idle after a long pause or massive outage),
+	if diff >= capI64 {
+		// If the buffer is empty and priming (idle after a long pause or outage),
 		// resynchronize cleanly to the new talkspurt sequence.
 		if jb.buffered == 0 && jb.priming {
-			jb.playoutSeq = seq
+			nextPlayout = seq
 		} else {
 			jb.stats.DroppedTooFuture++
 			return PushDroppedTooFuture
@@ -301,14 +343,24 @@ func (jb *JitterBuffer) Push(seq uint32, timestamp uint32, arrival time.Duration
 			jb.stats.DroppedDuplicate++
 			return PushDroppedDuplicate
 		}
-		// Should not happen because diff < Capacity guarantees unique slot modulo Capacity.
 		jb.stats.DroppedTooFuture++
 		return PushDroppedTooFuture
 	}
 
-	copy(slot.pcm, pcm)
+	// Commit only after all validation, bounds, and slot checks pass.
+	if willInit {
+		jb.initialized = true
+		jb.priming = true
+	}
+	jb.playoutSeq = nextPlayout
+	jb.updateJitter(timestamp, arrival)
+
+	copySanitized32(slot.pcm, pcm)
 	slot.seq = seq
 	slot.occupied = true
+	if jb.buffered == 0 || int64(int32(seq-jb.maxBufferedSeq)) > 0 {
+		jb.maxBufferedSeq = seq
+	}
 	jb.buffered++
 	return PushAccepted
 }
@@ -331,9 +383,16 @@ func (jb *JitterBuffer) updateJitter(timestamp uint32, arrival time.Duration) {
 		return
 	}
 	d := math.Abs(dArrival - dTS)
+	if d < 1e-6 {
+		d = 0
+	}
 	jb.jitterSamples += (d - jb.jitterSamples) / 16.0
 
-	desired := jb.cfg.MinDelayFrames + int(math.Ceil(2.0*jb.jitterSamples/float64(jb.cfg.FrameSamples)))
+	extra := 2.0 * jb.jitterSamples / float64(jb.cfg.FrameSamples)
+	desired := jb.cfg.MinDelayFrames
+	if extra > 1e-3 {
+		desired += int(math.Ceil(extra))
+	}
 	if desired < jb.cfg.MinDelayFrames {
 		desired = jb.cfg.MinDelayFrames
 	}
@@ -369,13 +428,35 @@ func (jb *JitterBuffer) Pop(dst []float32) PopKind {
 	}
 
 	if jb.priming {
-		if jb.buffered < jb.targetDelay {
+		if jb.buffered < jb.targetDelay && !(jb.hasEOT && jb.buffered > 0) {
+			// If an EOT sits right at playoutSeq with no buffered audio ahead of it, advance cleanly.
+			if jb.hasEOT && jb.buffered == 0 && jb.playoutSeq == jb.eotSeq {
+				jb.hasEOT = false
+				jb.playoutSeq++
+				jb.hasLastGood = false
+				jb.consecutivePLC = 0
+			}
 			clear(out)
 			jb.stats.Silence++
 			return PopSilence
 		}
 		jb.priming = false
 		jb.advanceToOldestIfBehind()
+	}
+
+	// If playout reached an explicit end-of-talk marker, skip PLC, emit silence immediately,
+	// and advance playoutSeq to eotSeq+1 so resumed speech is accepted without late drops.
+	if jb.hasEOT && jb.playoutSeq == jb.eotSeq {
+		jb.hasEOT = false
+		jb.playoutSeq++
+		jb.hasLastGood = false
+		jb.consecutivePLC = 0
+		if jb.buffered == 0 {
+			jb.priming = true
+		}
+		clear(out)
+		jb.stats.Silence++
+		return PopSilence
 	}
 
 	slot := &jb.slots[jb.playoutSeq&jb.mask]

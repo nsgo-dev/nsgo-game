@@ -347,14 +347,16 @@ func (m *Mixer) PCMEffect(pcm PCM, group string, limit int) *Effect {
 }
 
 // StreamEffect returns an Effect backed by a live PCMStream played through m's real-time software
-// output in group, at most limit at once (0 for no per-effect limit). Playing the effect with
-// Effect.Play, Effect.Play2D, or Effect.Play3D streams live samples through the mixer's spatializer,
-// distance/occlusion low-pass filters, bus DSP chains, and auxiliary sends with zero steady-state
-// heap allocations on the audio render thread.
+// output in group. Because PCMStream is single-consumer (SPSC), the effect enforces Limit = 1 and
+// starting a new playback hard-stops any prior playback attached to the same stream so two voices
+// never read one PCMStream concurrently. Playing the effect with Effect.Play, Effect.Play2D, or
+// Effect.Play3D streams live samples through the mixer's spatializer, distance/occlusion low-pass
+// filters, bus DSP chains, and auxiliary sends with zero steady-state heap allocations on the
+// audio render thread.
 func (m *Mixer) StreamEffect(stream *PCMStream, group string, limit int) *Effect {
 	return &Effect{
 		Group:  group,
-		Limit:  limit,
+		Limit:  1,
 		m:      m,
 		stream: stream,
 	}
@@ -837,12 +839,15 @@ const (
 	rtCmdStartVoice
 )
 
+var nextStreamOwnerID atomic.Uint64
+
 type rtCommand struct {
 	kind           rtCommandKind
 	slot           int
 	gen            uint64
 	pcm            *rtPCM
 	stream         *PCMStream
+	streamOwnerID  uint64
 	busID          int
 	loop           bool
 	loopStartFrame int
@@ -925,6 +930,7 @@ type rtVoiceAudioState struct {
 	gen           uint64
 	pcm           *rtPCM
 	stream        *PCMStream
+	streamOwnerID uint64
 	busID         int
 	pos           float64
 	loop          bool
@@ -1396,12 +1402,16 @@ func (rt *rtEngine) startStreamSpatial(stream *PCMStream, bus string, gain, pan,
 	slot.wetSendBusID.Store(-1)
 	slot.paused.Store(false)
 
+	ownerID := nextStreamOwnerID.Add(1)
+	stream.ownerID.Store(ownerID)
+
 	if !rt.ring.push(rtCommand{
-		kind:   rtCmdStartVoice,
-		slot:   slotIdx,
-		gen:    gen,
-		stream: stream,
-		busID:  busID,
+		kind:          rtCmdStartVoice,
+		slot:          slotIdx,
+		gen:           gen,
+		stream:        stream,
+		streamOwnerID: ownerID,
+		busID:         busID,
 	}) {
 		slot.engineGen = slot.doneGen.Load()
 		return nil
@@ -1661,6 +1671,7 @@ func (rt *rtEngine) drainCommands() {
 			slot.audio.gen = cmd.gen
 			slot.audio.pcm = cmd.pcm
 			slot.audio.stream = cmd.stream
+			slot.audio.streamOwnerID = cmd.streamOwnerID
 			slot.audio.busID = cmd.busID
 			slot.audio.pos = 0
 			slot.audio.loop = cmd.loop
@@ -1679,6 +1690,7 @@ func (rt *rtEngine) finishSlotAudio(slot *rtVoiceSlot, gen uint64) {
 	slot.audio.gen = 0
 	slot.audio.pcm = nil
 	slot.audio.stream = nil
+	slot.audio.streamOwnerID = 0
 	slot.doneGen.Store(gen)
 }
 
@@ -1777,6 +1789,12 @@ func (rt *rtEngine) resampleStreamVoice(v *rtVoiceAudioState, dst []float32, nFr
 		clear(dst)
 		return true
 	}
+	// Enforce strict single-consumer ownership: if a newer playback claimed this PCMStream,
+	// stop reading immediately so two slots never consume from the same SPSC ring.
+	if st.ownerID.Load() != v.streamOwnerID {
+		clear(dst)
+		return true
+	}
 	if !(rate > 0) || rate != rate || math.IsInf(float64(rate), 0) {
 		rate = 1
 	}
@@ -1784,13 +1802,23 @@ func (rt *rtEngine) resampleStreamVoice(v *rtVoiceAudioState, dst []float32, nFr
 	if !(step > 0) || math.IsNaN(step) || math.IsInf(step, 0) {
 		step = 1
 	}
+	recordUnderflow := func(remOutFrames int) {
+		if remOutFrames <= 0 {
+			return
+		}
+		streamFrames := int(math.Round(float64(remOutFrames) * step))
+		if streamFrames < 1 {
+			streamFrames = 1
+		}
+		st.underflows.Add(uint64(streamFrames))
+	}
 	outCh := rt.channels
 	if !v.streamHasPrev {
 		l, r, ok := st.readOne()
 		if !ok {
 			clear(dst)
-			st.underflows.Add(uint64(nFrames))
-			return st.Closed()
+			recordUnderflow(nFrames)
+			return st.Closed() && st.BufferedFrames() == 0
 		}
 		v.streamPrev[0], v.streamPrev[1] = l, r
 		v.streamHasPrev = true
@@ -1808,7 +1836,7 @@ func (rt *rtEngine) resampleStreamVoice(v *rtVoiceAudioState, dst []float32, nFr
 			l, r, ok := st.readOne()
 			if !ok {
 				clear(dst[f*outCh:])
-				st.underflows.Add(uint64(nFrames - f))
+				recordUnderflow(nFrames - f)
 				v.streamHasPrev = false
 				v.streamPhase = 0
 				return st.Closed() && st.BufferedFrames() == 0
@@ -1826,9 +1854,10 @@ func (rt *rtEngine) resampleStreamVoice(v *rtVoiceAudioState, dst []float32, nFr
 
 		l, r := v.streamPrev[0], v.streamPrev[1]
 		if v.streamHasNext && v.streamPhase > 0 {
-			frac := float32(v.streamPhase)
-			l += (v.streamNext[0] - l) * frac
-			r += (v.streamNext[1] - r) * frac
+			frac := v.streamPhase
+			invFrac := 1.0 - frac
+			l = float32(float64(l)*invFrac + float64(v.streamNext[0])*frac)
+			r = float32(float64(r)*invFrac + float64(v.streamNext[1])*frac)
 		}
 
 		outOff := f * outCh
@@ -1836,7 +1865,7 @@ func (rt *rtEngine) resampleStreamVoice(v *rtVoiceAudioState, dst []float32, nFr
 			dst[outOff] = l
 			dst[outOff+1] = r
 		} else {
-			dst[outOff] = 0.5 * (l + r)
+			dst[outOff] = float32(0.5 * (float64(l) + float64(r)))
 		}
 		v.streamPhase += step
 	}
