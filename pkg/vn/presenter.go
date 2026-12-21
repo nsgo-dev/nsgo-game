@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/dialogue"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo-game/pkg/text"
 )
 
@@ -48,6 +49,10 @@ type Options struct {
 	Dialogue dialogue.Options
 	// Voices plays voice lines; nil plays none.
 	Voices VoicePlayer
+	// VoiceAnalyzer optionally supplies live viseme weights (for example a *sound.Analyzer attached to the voice mixer bus) when the active voice line has no precomputed VisemeTrack.
+	VoiceAnalyzer *sound.Analyzer
+	// VisemeTracks optionally supplies precomputed VisemeTracks by voice id when Voices does not implement VisemeVoicePlayer.
+	VisemeTracks map[string]sound.VisemeTrack
 	// VoiceFromLineID plays a line's #line: id as its voice line when it has no #voice: tag.
 	VoiceFromLineID bool
 	// CharsPerSecond is how fast a line's text appears; 0 uses DefaultCharsPerSecond and a negative rate shows the whole line at once.
@@ -70,8 +75,14 @@ type Portrait struct {
 	Character string
 	// Expression is the expression shown.
 	Expression string
-	// Frame is the expression's atlas frame.
+	// Frame is the active atlas frame drawn for this portrait (including lip-sync overrides when configured).
 	Frame string
+	// BaseFrame is the expression's base atlas frame without lip-sync overrides.
+	BaseFrame string
+	// Viseme is the active lip-sync viseme for this portrait (sound.VisemeSil when idle or silent).
+	Viseme sound.Viseme
+	// JawOpen is the portrait's active mouth openness in [0, 1].
+	JawOpen float32
 	// Slot is the slot the portrait stands in.
 	Slot string
 	// X is the slot's X, the portrait's center as a fraction of the stage's width.
@@ -133,10 +144,14 @@ type Presenter struct {
 	backlog   []BacklogEntry
 	read      map[string]bool
 
-	auto, skip bool
-	autoWait   time.Duration
-	skipWait   time.Duration
-	voiceLeft  time.Duration
+	auto, skip     bool
+	autoWait       time.Duration
+	skipWait       time.Duration
+	voiceLeft      time.Duration
+	voiceElapsed   time.Duration
+	activeVisemes  sound.VisemeTrack
+	hasVisemeTrack bool
+	analyzerSnap   sound.AnalyzerSnapshot
 	// cmdErr is the first error a stage command raised during the runner call in progress.
 	cmdErr error
 }
@@ -203,6 +218,10 @@ func (p *Presenter) Update(dt time.Duration) error {
 		after = max(dt-p.voiceLeft, 0)
 		p.voiceLeft = max(p.voiceLeft-dt, 0)
 	}
+	if p.hasLine && (p.hasVisemeTrack || p.voiceLeft > 0) {
+		p.voiceElapsed += dt
+	}
+	p.updatePortraitLipSync()
 	if p.skip {
 		return p.skipStep(dt)
 	}
@@ -316,6 +335,16 @@ func (p *Presenter) ReplayVoice(i int) bool {
 	}
 	_, ok := p.opts.Voices.PlayVoice(p.backlog[i].Voice)
 	return ok
+}
+
+// SeekVoice positions the active voice line's lip-sync clock at timestamp at and immediately
+// refreshes the speaking portrait's Viseme, JawOpen, and Frame from its precomputed VisemeTrack.
+func (p *Presenter) SeekVoice(at time.Duration) {
+	if at < 0 {
+		at = 0
+	}
+	p.voiceElapsed = at
+	p.updatePortraitLipSync()
 }
 
 // ReadKeys returns the keys of the lines the player has read, sorted, for a save to keep and MarkRead to restore. A line's key is its #line: id, or for an untagged line its node, speaker and text as shown, after string table lookup and {$var} interpolation; give lines #line: ids so that skip mode knows them across languages and changing variables.
@@ -457,6 +486,16 @@ func (p *Presenter) showLine(dl dialogue.Line) error {
 			p.voiceLeft = length
 		}
 	}
+	p.voiceElapsed = 0
+	p.activeVisemes = sound.VisemeTrack{}
+	p.hasVisemeTrack = false
+	if !fast && voice != "" {
+		if tr, ok := p.lookupVisemeTrack(voice); ok {
+			p.activeVisemes = tr
+			p.hasVisemeTrack = true
+		}
+	}
+	p.updatePortraitLipSync()
 	return err
 }
 
@@ -484,8 +523,84 @@ func (p *Presenter) addBacklog(e BacklogEntry) {
 
 func (p *Presenter) stopVoice() {
 	p.voiceLeft = 0
+	p.voiceElapsed = 0
+	p.activeVisemes = sound.VisemeTrack{}
+	p.hasVisemeTrack = false
 	if p.opts.Voices != nil {
 		p.opts.Voices.StopVoice()
+	}
+	p.resetPortraitLipSync()
+}
+
+func (p *Presenter) lookupVisemeTrack(voice string) (sound.VisemeTrack, bool) {
+	if tr, ok := p.opts.VisemeTracks[voice]; ok && len(tr.Frames) > 0 {
+		return tr, true
+	}
+	if vp, ok := p.opts.Voices.(VisemeVoicePlayer); ok {
+		if tr, ok := vp.VoiceVisemes(voice); ok && len(tr.Frames) > 0 {
+			return tr, true
+		}
+	}
+	return sound.VisemeTrack{}, false
+}
+
+func (p *Presenter) resetPortraitLipSync() {
+	for i := range p.portraits {
+		pt := &p.portraits[i]
+		pt.Viseme = sound.VisemeSil
+		pt.JawOpen = 0
+		if pt.BaseFrame != "" {
+			pt.Frame = pt.BaseFrame
+		}
+	}
+}
+
+func (p *Presenter) updatePortraitLipSync() {
+	if len(p.portraits) == 0 {
+		return
+	}
+	hasLive := p.opts.VoiceAnalyzer != nil
+	if !p.hasVisemeTrack && !hasLive {
+		p.resetPortraitLipSync()
+		return
+	}
+
+	var w sound.VisemeWeights
+	active := false
+	if p.hasVisemeTrack {
+		if p.activeVisemes.Duration <= 0 || p.voiceElapsed <= p.activeVisemes.Duration {
+			w = p.activeVisemes.Sample(p.voiceElapsed)
+			active = true
+		} else {
+			w = sound.SilenceVisemeWeights()
+		}
+	} else if hasLive && p.hasLine && p.line.Character != "" {
+		p.opts.VoiceAnalyzer.SnapshotInto(&p.analyzerSnap)
+		w = p.analyzerSnap.Visemes
+		active = true
+	}
+
+	for i := range p.portraits {
+		pt := &p.portraits[i]
+		if !pt.Speaking || !active {
+			pt.Viseme = sound.VisemeSil
+			pt.JawOpen = 0
+			if pt.BaseFrame != "" {
+				pt.Frame = pt.BaseFrame
+			}
+			continue
+		}
+		pt.Viseme = w.Dominant
+		pt.JawOpen = w.JawOpen
+		ch, ok := p.cast.Character(pt.Character)
+		if !ok {
+			continue
+		}
+		expr, ok := ch.Expression(pt.Expression)
+		if !ok {
+			continue
+		}
+		pt.Frame = resolveLipSyncFrame(ch, expr, w)
 	}
 }
 
@@ -528,7 +643,7 @@ func (p *Presenter) place(ch *Character, slot, expr string) error {
 	if !ok {
 		return fmt.Errorf("vn: character %q: unknown expression %q", ch.ID, expr)
 	}
-	pt := Portrait{Character: ch.ID, Expression: e.Name, Frame: e.Frame, Slot: s.Name, X: s.X}
+	pt := Portrait{Character: ch.ID, Expression: e.Name, Frame: e.Frame, BaseFrame: e.Frame, Viseme: sound.VisemeSil, Slot: s.Name, X: s.X}
 	if i >= 0 {
 		pt.Speaking = p.portraits[i].Speaking
 		p.portraits[i] = pt

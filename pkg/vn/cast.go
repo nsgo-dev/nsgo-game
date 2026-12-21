@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
@@ -51,6 +54,10 @@ type Character struct {
 	Slot string `yaml:"slot,omitempty"`
 	// DefaultExpression is the expression the portrait enters with; empty uses the first expression.
 	DefaultExpression string `yaml:"defaultExpression,omitempty"`
+	// VisemeFrames optionally maps canonical viseme names ("sil", "PP", ..., "aa", ..., "ou") to portrait atlas frames used as defaults when the active expression does not override that viseme.
+	VisemeFrames map[string]string `yaml:"visemeFrames,omitempty"`
+	// MouthFrames optionally lists portrait atlas frames ordered from closed to wide open mouth, driven by JawOpen when VisemeFrames has no match and the active expression omits MouthFrames.
+	MouthFrames []string `yaml:"mouthFrames,omitempty"`
 	// Expressions are the character's portraits, each a frame of the portrait atlas.
 	Expressions []Expression `yaml:"expressions"`
 }
@@ -61,6 +68,10 @@ type Expression struct {
 	Name string `yaml:"name"`
 	// Frame names the portrait's frame in the atlas a Style draws portraits from.
 	Frame string `yaml:"frame"`
+	// VisemeFrames optionally maps canonical viseme names ("sil", "PP", ..., "aa", ..., "ou") to portrait atlas frames for lip-sync animation while this expression is shown.
+	VisemeFrames map[string]string `yaml:"visemeFrames,omitempty"`
+	// MouthFrames optionally lists portrait atlas frames ordered from closed to wide open mouth, driven by JawOpen when VisemeFrames has no match for the current viseme.
+	MouthFrames []string `yaml:"mouthFrames,omitempty"`
 }
 
 // DefaultSlots returns the slots a cast without any uses: left at 0.2, center at 0.5 and right at 0.8 of the stage's width.
@@ -250,6 +261,9 @@ func (c *Cast) Validate() error {
 				return loaderr.Errorf(loaderr.Join(cPath, "slot"), "set slot to a declared slot name (or left, center, right for defaults)", "vn: character %q: unknown slot %q", ch.ID, ch.Slot)
 			}
 		}
+		if err := validateLipSyncFrames(cPath, fmt.Sprintf("vn: character %q", ch.ID), ch.VisemeFrames, ch.MouthFrames); err != nil {
+			return err
+		}
 		if len(ch.Expressions) == 0 {
 			return loaderr.Errorf(loaderr.Join(cPath, "expressions"), "add at least one expression to the character", "vn: character %q has no expressions", ch.ID)
 		}
@@ -269,6 +283,9 @@ func (c *Cast) Validate() error {
 			if strings.TrimSpace(e.Frame) == "" {
 				return loaderr.Errorf(loaderr.Join(ePath, "frame"), "set frame to the portrait atlas frame name", "vn: character %q: expression %q has no frame", ch.ID, e.Name)
 			}
+			if err := validateLipSyncFrames(ePath, fmt.Sprintf("vn: character %q: expression %q", ch.ID, e.Name), e.VisemeFrames, e.MouthFrames); err != nil {
+				return err
+			}
 		}
 		if ch.DefaultExpression != "" && !exprs[ch.DefaultExpression] {
 			return loaderr.Errorf(loaderr.Join(cPath, "defaultExpression"), "set defaultExpression to one of this character's expression names", "vn: character %q: unknown default expression %q", ch.ID, ch.DefaultExpression)
@@ -286,13 +303,83 @@ func (c *Cast) CheckFrames(atlas *sprite.Atlas) error {
 		return errors.New("vn: nil portrait atlas")
 	}
 	for _, ch := range c.Characters {
+		for _, k := range slices.Sorted(maps.Keys(ch.VisemeFrames)) {
+			frame := ch.VisemeFrames[k]
+			if _, ok := atlas.Frames[frame]; !ok {
+				return fmt.Errorf("vn: character %q: viseme %q: atlas has no frame %q", ch.ID, k, frame)
+			}
+		}
+		for i, frame := range ch.MouthFrames {
+			if _, ok := atlas.Frames[frame]; !ok {
+				return fmt.Errorf("vn: character %q: mouthFrames[%d]: atlas has no frame %q", ch.ID, i, frame)
+			}
+		}
 		for _, e := range ch.Expressions {
 			if _, ok := atlas.Frames[e.Frame]; !ok {
 				return fmt.Errorf("vn: character %q: expression %q: atlas has no frame %q", ch.ID, e.Name, e.Frame)
 			}
+			for _, k := range slices.Sorted(maps.Keys(e.VisemeFrames)) {
+				frame := e.VisemeFrames[k]
+				if _, ok := atlas.Frames[frame]; !ok {
+					return fmt.Errorf("vn: character %q: expression %q: viseme %q: atlas has no frame %q", ch.ID, e.Name, k, frame)
+				}
+			}
+			for i, frame := range e.MouthFrames {
+				if _, ok := atlas.Frames[frame]; !ok {
+					return fmt.Errorf("vn: character %q: expression %q: mouthFrames[%d]: atlas has no frame %q", ch.ID, e.Name, i, frame)
+				}
+			}
 		}
 	}
 	return nil
+}
+
+func validateLipSyncFrames(basePath, prefix string, visemeFrames map[string]string, mouthFrames []string) error {
+	for _, k := range slices.Sorted(maps.Keys(visemeFrames)) {
+		if _, ok := sound.ParseViseme(k); !ok {
+			return loaderr.Errorf(loaderr.Join(basePath, "visemeFrames", k), `use a canonical viseme name ("sil", "PP", "FF", "TH", "DD", "kk", "CH", "SS", "nn", "RR", "aa", "E", "ih", "oh", "ou")`, "%s: unknown viseme %q", prefix, k)
+		}
+		if strings.TrimSpace(visemeFrames[k]) == "" {
+			return loaderr.Errorf(loaderr.Join(basePath, "visemeFrames", k), "set the viseme value to a non-empty portrait atlas frame name", "%s: viseme %q has no frame", prefix, k)
+		}
+	}
+	for i, frame := range mouthFrames {
+		if strings.TrimSpace(frame) == "" {
+			return loaderr.Errorf(loaderr.Join(basePath, "mouthFrames", i), "set each mouthFrames entry to a non-empty portrait atlas frame name", "%s: mouthFrames[%d] has no frame", prefix, i)
+		}
+	}
+	return nil
+}
+
+// resolveLipSyncFrame selects the portrait atlas frame for ch/expr given w, falling back to expr.Frame when no lip-sync mapping applies.
+func resolveLipSyncFrame(ch *Character, expr Expression, w sound.VisemeWeights) string {
+	vName := w.Dominant.String()
+	if f := expr.VisemeFrames[vName]; f != "" {
+		return f
+	}
+	if ch != nil {
+		if f := ch.VisemeFrames[vName]; f != "" {
+			return f
+		}
+	}
+	mf := expr.MouthFrames
+	if len(mf) == 0 && ch != nil {
+		mf = ch.MouthFrames
+	}
+	if len(mf) > 0 {
+		if len(mf) == 1 || w.JawOpen <= 0.05 || w.Dominant == sound.VisemeSil {
+			return mf[0]
+		}
+		idx := int(math.Round(float64(w.JawOpen) * float64(len(mf)-1)))
+		if idx < 1 {
+			idx = 1
+		}
+		if idx >= len(mf) {
+			idx = len(mf) - 1
+		}
+		return mf[idx]
+	}
+	return expr.Frame
 }
 
 // isToken reports whether s is non-empty and holds no whitespace, so it reads as one word in a tag or command.

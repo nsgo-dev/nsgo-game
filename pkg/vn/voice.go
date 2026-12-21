@@ -15,12 +15,22 @@ type VoicePlayer interface {
 	StopVoice()
 }
 
+// VisemeVoicePlayer is optionally implemented by a VoicePlayer to supply deterministic
+// precomputed viseme tracks for voice lines.
+type VisemeVoicePlayer interface {
+	VoicePlayer
+	// VoiceVisemes returns the precomputed VisemeTrack for voice id, if available.
+	VoiceVisemes(id string) (sound.VisemeTrack, bool)
+}
+
 // VoiceClip is one voice line played through a sound.Mixer.
 type VoiceClip struct {
 	// Effect plays the line, in the mixer's voice group, such as mixer.Effect(snd, "voice", 1).
 	Effect *sound.Effect
 	// Length is how long the line plays, such as the loaded audio.Sound's Duration; auto mode waits this long before it counts its delay.
 	Length time.Duration
+	// Visemes optionally holds a precomputed deterministic viseme track (from sound.AnalyzeVisemes) used to lip-sync portraits while this line plays.
+	Visemes sound.VisemeTrack
 }
 
 // EffectVoices is a VoicePlayer of mixer effects by voice id. It plays one line at a time, stopping the line before it.
@@ -50,4 +60,16 @@ func (v *EffectVoices) StopVoice() {
 		v.playing.Stop()
 		v.playing = nil
 	}
+}
+
+// VoiceVisemes returns the precomputed VisemeTrack configured on clip id, if any.
+func (v *EffectVoices) VoiceVisemes(id string) (sound.VisemeTrack, bool) {
+	if v == nil {
+		return sound.VisemeTrack{}, false
+	}
+	clip, ok := v.Clips[id]
+	if !ok || len(clip.Visemes.Frames) == 0 {
+		return sound.VisemeTrack{}, false
+	}
+	return clip.Visemes, true
 }

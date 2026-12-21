@@ -497,3 +497,11 @@ effects:
 ```
 
 Both `resource.Parse` and `project.Parse` validate `custom` entries by calling `sound.BuildEffect` (which invokes the registered `EffectFactory`), so missing plugins name the plugin prefix and invalid parameters fail at load time with their field path. Encoding writes `params` keys in sorted byte order for deterministic round-trips.
+
+### Real-time spectrum, loudness, and viseme analyzer
+
+`sound.NewAnalyzer(opts)` creates a zero-allocation, non-destructive audio tap that implements `BusEffect`, `StatefulBusEffect`, and `EffectInstance` (and can also be attached per voice with `SoftwareVoice.SetAnalyzer`). Audio samples pass through unmodified while analysis snapshots publish wait-free into a pre-allocated triple buffer for race-free reads via `Analyzer.Snapshot` or zero-allocation `Analyzer.SnapshotInto`:
+
+- **Spectrum and onset detection**: Hann-windowed pure-Go radix-2 FFT (`FFTSize` 256–4096), Parseval-normalized logarithmic band energies (`Bands`, `BandEdgesHz`), and adaptive half-wave spectral-flux onset detection (`Onset`, `OnsetFlux`, `OnsetCount`).
+- **Loudness and peak metering**: per-channel sliding-window RMS (`ChannelRMSDB`, `RMSDB`), 4x oversampled Lanczos-4 true peak (`ChannelPeakDB`, `TruePeakDB`), and arbitrary-sample-rate ITU-R BS.1770 K-weighted momentary (400 ms) and short-term (3 s) LUFS (`MomentaryLUFS`, `ShortTermLUFS`).
+- **Viseme estimation and offline precomputation**: `AnalyzerSnapshot.Visemes` exposes smoothed weights for the 15 standard visemes (`sil`, `PP`, `FF`, `TH`, `DD`, `kk`, `CH`, `SS`, `nn`, `RR`, `aa`, `E`, `ih`, `oh`, `ou`), continuous `JawOpen`, speech `Envelope`, and `Dominant`. `sound.AnalyzeVisemes(pcm, sampleRate, channels, fps)` (plus `AnalyzePCMVisemes` and `AnalyzeWAVVisemes`) deterministically precomputes a random-access `VisemeTrack` whose `Sample(at)` drives cutscene seeking and visual novel portraits.

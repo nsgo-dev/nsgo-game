@@ -796,3 +796,7 @@ err = scenemodel.ExportGLB(built3D, &buf, scenemodel.ExportOptions{
 ## 对话字幕
 
 `cutscene.NewCaptionBridge(player, captions)` 把时间线当前的对话行同步到 `a11y.CaptionTrack`，过场对话因此会在 `CaptionsView` 中套用玩家的字幕设置。在每次固定步长更新中，于 `Player.Step` 之后调用它的 `Update`。每条对话只显示一次并带上说话人，在对话片段结束或被下一行替换时撤下字幕，因此字幕持续时间与片段一致，重播时会再次显示。视觉小说与分支对话也有对应的桥接器 `vn.NewCaptionBridge`（[vn](vn.md#对话字幕)）与 `a11y.NewDialogueCaptionBridge`（[dialogue](dialogue.md#对话字幕)）。
+
+## 自动语音口型同步
+
+`sound` 轨道或单个 `sound` 片段可设置可选的 `target` 指向场景对象。当 `TimelineTarget` 提供预计算的 `VisemeTracks`、`LoadVisemes` 回调或 `FS` 中可读的 WAV 音频时，`TimelinePlayer` 会在实时 `Update` 与确定性 `Seek` 中自动通过 [`scenemodel.LipSyncBinder`](scenemodel.md#口型变形绑定器)（或 `TimelineTarget.LipSync` 中显式绑定的实例及 `LipSyncOptions`）驱动 3D 变形目标，同时通过 `TimelineTarget.OnVisemes` 通知 2D 立绘或自定义骨骼绑定；当活动语音片段没有预计算曲线时，`TimelineTarget.VoiceAnalyzer` 会在 `Update` 期间输入实时口型权重。

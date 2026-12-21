@@ -694,3 +694,7 @@ if err := phys.SeekTo(frameTime); err != nil {
 ### 场景屏幕效果
 
 版本 4 场景可以在 `environment.screenEffects` 中列出屏幕效果。目前支持 `vignette`，它在 `RenderImage` 和 `ImageRenderer` 复制经过色调映射和 sRGB 编码的帧后运行（深度、法线与对象 ID 等辅助通道除外），LDR 路径和设置了 `environment.adjustments` 或 `RenderImageOptions.HDR` 时走的 HDR 路径都是如此。`uniforms` 使用 `strength`、`radius`、`softness` 和 CSS `color`。自己驱动 `Renderer` 的游戏对读回的帧调用 `Renderer.ApplyScreenEffects`（或 `Built.ApplyScreenEffects`）。这一帧必须是显示参考的：渲染器绘制的 sRGB 目标，或 `PostTarget.Resolve` 写入的目标；`LinearOutput` 渲染器输出的线性颜色不行。场景同时配置 `environment.lens`（`Environment.LensChain`）时，两者可正常组合使用。
+
+### 口型变形绑定器
+
+`scenemodel.NewLipSyncBinder`、`NewLipSyncBinderDrawables` 与 `NewLipSyncBinderMorphMesh` 将 `sound.VisemeWeights` 映射到 `*scenemodel.Drawable` 或 `*render3d.GPUMorphMesh` 上的具名变形目标，同时保留眨眼等无关变形目标的权重。`LipSyncOptions` 内置 `LipSyncPresetAuto`、`LipSyncPresetOculus`（`viseme_*`）、`LipSyncPresetVRM`（`aa`/`ih`/`ou`/`ee`/`oh` 及 VRM 0.x 别名）与 `LipSyncPresetARKit`（`jawOpen`、`mouthFunnel`、`mouthPucker` 等）命名预设，支持 `Custom` 自定义映射与可配置的 `AttackMs`/`ReleaseMs` 起音/释放平滑；可通过 `ApplyAnalyzer` 实时驱动、`ApplyTrack` 按预计算曲线驱动，或在时间轴定位时通过 `ApplyImmediate` 确定性瞬时应用。

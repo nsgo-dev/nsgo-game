@@ -948,9 +948,9 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 		if strings.TrimSpace(tr.Target) == "" {
 			return loaderr.Errorf(loaderr.Join(tPath, "target"), "set target to the scene object id this animation track drives", "cutscene: track %d: animation track requires target", ti)
 		}
-	case TrackControl:
+	case TrackControl, TrackSound:
 		if tr.Target != "" && strings.TrimSpace(tr.Target) == "" {
-			return loaderr.Errorf(loaderr.Join(tPath, "target"), "set target to a non-blank scene object id or omit it", "cutscene: track %d (control): target cannot be blank", ti)
+			return loaderr.Errorf(loaderr.Join(tPath, "target"), "set target to a non-blank scene object id or omit it", "cutscene: track %d (%s): target cannot be blank", ti, tr.Kind)
 		}
 	case TrackRagdoll:
 		if err := checkRagdollTrack(ti, tr, ragdollTargets, seen2D, seen3D); err != nil {
@@ -2012,7 +2012,7 @@ func checkDialogueClip(cPath, prefix string, cl *Clip) error {
 }
 
 func checkSoundClip(cPath, prefix string, cl *Clip) error {
-	if cl.Easing != "" || cl.Action != "" || cl.Target != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || hasExtendedClipFields(cl) {
+	if cl.Easing != "" || cl.Action != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || hasExtendedClipFields(cl) {
 		return loaderr.Errorf(cPath, "remove fields that do not belong on a sound clip", "%s (sound): uses fields belonging to another track kind", prefix)
 	}
 	if strings.TrimSpace(cl.Source) == "" {
