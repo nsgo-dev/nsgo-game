@@ -581,6 +581,72 @@ func TestLDtkExternalLevelLoads(t *testing.T) {
 	}
 }
 
+// A malformed external level file is reported once, at its own line, rather than against the .ldtk project.
+func TestLDtkMalformedExternalLevelReportedInItsFile(t *testing.T) {
+	fsys := tilesetProject(t)
+	text := string(fsys["world.ldtk"].Data)
+	fsys["world.ldtk"].Data = []byte(strings.Replace(text, `"layerInstances": []`, `"externalRelPath": "world/Level_0.ldtkl",`+"\n"+`      "layerInstances": null`, 1))
+	fsys["world/Level_0.ldtkl"] = &fstest.MapFile{Data: []byte("{\n\"identifier\": \"Level_0\",,\n}")}
+	r := mustCheck(t, fsys)
+	if len(r.Problems) != 1 || r.Problems[0].File != "world/Level_0.ldtkl" || r.Problems[0].Line != 2 {
+		t.Fatalf("want one problem at world/Level_0.ldtkl:2:\n%s", problems(r))
+	}
+}
+
+// The levels of a multi-world LDtk project (worlds[*].levels) have their external level files and backgrounds checked at their own lines.
+func TestLDtkMultiWorldLevelReferences(t *testing.T) {
+	const multiWorld = `{
+  "defaultGridSize": 16,
+  "defs": {"tilesets": [], "layers": []},
+  "levels": [],
+  "worlds": [
+    {
+      "identifier": "Overworld",
+      "levels": [
+        {
+          "identifier": "Level_0",
+          "pxWid": 32,
+          "pxHei": 16,
+          "externalRelPath": "world/Level_0.ldtkl",
+          "layerInstances": null
+        }
+      ]
+    },
+    {
+      "identifier": "Caves",
+      "levels": [
+        {
+          "identifier": "Cave_0",
+          "pxWid": 32,
+          "pxHei": 16,
+          "bgRelPath": "art/cave_bg.png",
+          "layerInstances": []
+        }
+      ]
+    }
+  ]
+}`
+	for _, tc := range []struct{ name, marker, msg string }{
+		{"external level", `"externalRelPath"`, `external level "world/Level_0.ldtkl": not found`},
+		{"background", `"bgRelPath"`, `level background "art/cave_bg.png": not found`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := project(t)
+			fsys["world.ldtk"] = &fstest.MapFile{Data: []byte(multiWorld)}
+			if tc.name == "background" {
+				fsys["world/Level_0.ldtkl"] = &fstest.MapFile{Data: []byte(`{"identifier": "Level_0", "pxWid": 32, "pxHei": 16, "layerInstances": []}`)}
+			} else {
+				fsys["art/cave_bg.png"] = &fstest.MapFile{Data: pngBytes(t, 32, 16)}
+			}
+			r := mustCheck(t, fsys)
+			want := lineOf(t, multiWorld, tc.marker)
+			if len(r.Problems) != 1 || r.Problems[0].File != "world.ldtk" || r.Problems[0].Line != want || !strings.Contains(r.Problems[0].Message, tc.msg) {
+				t.Fatalf("want one problem at world.ldtk:%d with %q:\n%s", want, tc.msg, problems(r))
+			}
+		})
+	}
+}
+
 func TestSkipsDirectoriesTheGoCommandSkips(t *testing.T) {
 	fsys := project(t)
 	for _, dir := range []string{"testdata", ".cache", "_old", "maps/testdata"} {

@@ -5,6 +5,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -157,7 +158,11 @@ func (c *checker) checkLDtk(p string) {
 			c.imageRef(p, line, dir, rel, "tileset image")
 		}
 	}
-	for _, lvl := range tree.field("levels").list() {
+	levels := tree.field("levels").list()
+	for _, w := range tree.field("worlds").list() {
+		levels = append(levels, w.field("levels").list()...)
+	}
+	for _, lvl := range levels {
 		if rel, line := lvl.str("bgRelPath"); rel != "" {
 			c.imageRef(p, line, dir, rel, "level background")
 		}
@@ -169,8 +174,20 @@ func (c *checker) checkLDtk(p string) {
 		return
 	}
 	if _, err := tilemap.LoadLDtkAllWith(data, c.ldtkOptions(dir)); err != nil {
-		c.problem(p, 0, "%v", err)
+		c.ldtkLoadProblem(p, dir, err)
 	}
+}
+
+// ldtkLoadProblem records err from loading the LDtk project at p in dir: at the file and line inside an external level file (.ldtkl) when err names one, marking the project broken too, or at p otherwise.
+func (c *checker) ldtkLoadProblem(p, dir string, err error) {
+	if le, ok := err.(*loaderr.Error); ok && le.File != "" {
+		at := *le
+		at.File, at.Line, at.Column = "", 0, 0
+		c.problemAt(path.Join(dir, le.File), le.Line, le.Column, "%v", &at)
+		c.broken[p] = true
+		return
+	}
+	c.problem(p, 0, "%v", err)
 }
 
 // ldtkOptions returns the options to load an LDtk project in dir with: images resolve to their relative paths, and external level files (.ldtkl) are read relative to dir, as LDtk writes them.

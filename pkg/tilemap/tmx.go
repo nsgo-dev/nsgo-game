@@ -291,6 +291,10 @@ func parseXMLMap(r *xmlReader, start xmlStartElement, line, col int) (tiledMap, 
 			m.HexSideLength, err = parseXMLFloat32(a.Value, line, col, "hexsidelength", fixTiledXML)
 		case "infinite":
 			m.Infinite, err = parseXMLBoolAttr(a.Value, line, col, "infinite", fixTiledXML)
+		case "parallaxoriginx":
+			m.ParallaxOrgX, err = parseXMLFloat32(a.Value, line, col, "parallaxoriginx", fixTiledXML)
+		case "parallaxoriginy":
+			m.ParallaxOrgY, err = parseXMLFloat32(a.Value, line, col, "parallaxoriginy", fixTiledXML)
 		}
 		if err != nil {
 			return tiledMap{}, err

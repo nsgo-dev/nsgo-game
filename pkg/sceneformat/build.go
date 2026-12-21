@@ -1159,13 +1159,23 @@ func (b *tilemapBuilder) external(where string, tm *TilemapDoc) (*tilemap.Tilema
 		})
 	}
 	if err != nil {
-		return nil, fmt.Errorf("sceneformat: %s: %w", where, loaderr.WithFile(err, tm.Source))
+		return nil, fmt.Errorf("sceneformat: %s: %w", where, withMapFile(err, tm.Source))
 	}
 	if tm.OffsetX != 0 || tm.OffsetY != 0 {
 		m.Origin.X += core.Points(tm.OffsetX)
 		m.Origin.Y += core.Points(tm.OffsetY)
 	}
 	return m, nil
+}
+
+// withMapFile names the file of a *loaderr.Error from loading the Tiled map or LDtk project at the project path source: source itself for an error in the map, or the project path of the external tileset, template or level file (.ldtkl) an error already names relative to source's directory.
+func withMapFile(err error, source string) error {
+	if e, ok := err.(*loaderr.Error); ok && e != nil && e.File != "" {
+		c := *e
+		c.File = path.Join(path.Dir(source), e.File)
+		return &c
+	}
+	return loaderr.WithFile(err, source)
 }
 
 // tileset returns the YAML tileset at the project path p, reading and parsing it on first use.

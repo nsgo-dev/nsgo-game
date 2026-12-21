@@ -219,7 +219,7 @@ func collectTilemapDeps(
 				return fr.ReadFile(p)
 			}
 			if _, err := tilemap.LoadLDtkWith(data, tm.Level, opts); err != nil {
-				return loaderr.WithFile(err, tm.Source)
+				return withMapFile(err, tm.Source)
 			}
 			if pathErr != nil {
 				return loaderr.WithFile(pathErr, tm.Source)
@@ -245,7 +245,7 @@ func collectTilemapDeps(
 			},
 		})
 		if err != nil {
-			return loaderr.WithFile(err, tm.Source)
+			return withMapFile(err, tm.Source)
 		}
 		return nil
 	}

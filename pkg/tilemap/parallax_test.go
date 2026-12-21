@@ -416,3 +416,49 @@ func TestEncodeTiledPreservesParallaxZeroRoundTrip(t *testing.T) {
 		t.Fatalf("EncodeTiled wrote parallax on unset struct literal layers:\n%s", progEnc)
 	}
 }
+
+// A Tiled map's parallaxoriginx and parallaxoriginy load into Tilemap.ParallaxOrigin from both TMJ and TMX, and EncodeTiled writes them back.
+func TestTiledParallaxOriginLoadsAndRoundTrips(t *testing.T) {
+	tmj := []byte(`{"width": 2, "height": 1, "tilewidth": 16, "tileheight": 16, "orientation": "orthogonal", "parallaxoriginx": 12.5, "parallaxoriginy": -4, "tilesets": [], "layers": []}`)
+	tmx := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.10" orientation="orthogonal" width="2" height="1" tilewidth="16" tileheight="16" parallaxoriginx="12.5" parallaxoriginy="-4">
+</map>`)
+	want := core.Point{X: 12.5, Y: -4}
+	for name, data := range map[string][]byte{"tmj": tmj, "tmx": tmx} {
+		m, err := tilemap.LoadTiled(data, tilemap.TilesetLoader{})
+		if err != nil {
+			t.Fatalf("LoadTiled %s: %v", name, err)
+		}
+		if m.ParallaxOrigin == nil || *m.ParallaxOrigin != want {
+			t.Fatalf("%s ParallaxOrigin = %v, want %v", name, m.ParallaxOrigin, want)
+		}
+	}
+
+	m, err := tilemap.LoadTiled(tmj, tilemap.TilesetLoader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := tilemap.EncodeTiled(m)
+	if err != nil {
+		t.Fatalf("EncodeTiled: %v", err)
+	}
+	back, err := tilemap.LoadTiled(enc, tilemap.TilesetLoader{})
+	if err != nil {
+		t.Fatalf("LoadTiled encoded: %v", err)
+	}
+	if back.ParallaxOrigin == nil || *back.ParallaxOrigin != want {
+		t.Fatalf("round-tripped ParallaxOrigin = %v, want %v\n%s", back.ParallaxOrigin, want, enc)
+	}
+
+	// A map without a parallax origin keeps nil and writes none.
+	plain, err := tilemap.LoadTiled([]byte(`{"width": 1, "height": 1, "tilewidth": 16, "tileheight": 16, "orientation": "orthogonal", "tilesets": [], "layers": []}`), tilemap.TilesetLoader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.ParallaxOrigin != nil {
+		t.Fatalf("ParallaxOrigin = %v, want nil", plain.ParallaxOrigin)
+	}
+	if enc, err := tilemap.EncodeTiled(plain); err != nil || bytes.Contains(enc, []byte("parallaxorigin")) {
+		t.Fatalf("EncodeTiled wrote a parallax origin for a map without one (err %v):\n%s", err, enc)
+	}
+}
