@@ -173,9 +173,9 @@ func (m *Map) ensureCliffs() {
 	m.cliffs = make([]int8, n)
 }
 
-// InBounds reports whether (col, row) lies within m's grid dimensions.
+// InBounds reports whether (col, row) lies within m's valid grid dimensions.
 func (m *Map) InBounds(col, row int) bool {
-	return m != nil && m.Width > 0 && m.Height > 0 && col >= 0 && col < m.Width && row >= 0 && row < m.Height
+	return m != nil && validMapSize(m.Width, m.Height) && col >= 0 && col < m.Width && row >= 0 && row < m.Height
 }
 
 // Flags returns the CellFlags stored at (col, row), or 0 when out of bounds.
@@ -256,7 +256,9 @@ func (m *Map) setFlagBit(col, row int, bit CellFlags, on bool) {
 }
 
 // SetWalkable sets or clears CellWalkable on (col, row).
-func (m *Map) SetWalkable(col, row int, walkable bool) { m.setFlagBit(col, row, CellWalkable, walkable) }
+func (m *Map) SetWalkable(col, row int, walkable bool) {
+	m.setFlagBit(col, row, CellWalkable, walkable)
+}
 
 // SetBuildable sets or clears CellBuildable on (col, row).
 func (m *Map) SetBuildable(col, row int, buildable bool) {
@@ -348,7 +350,7 @@ func (m *Map) CanBuildRect(col, row, width, height int) bool {
 
 // CellAt returns the cell holding world position p and whether it lies inside m.
 func (m *Map) CellAt(p math2d.Vec2) (pathfind.Cell, bool) {
-	if m == nil || m.Width <= 0 || m.Height <= 0 {
+	if m == nil || !validMapSize(m.Width, m.Height) {
 		return pathfind.Cell{}, false
 	}
 	return cellAt(p, m.Origin, validCellSize(m.CellSize), m.Width, m.Height)
@@ -364,7 +366,7 @@ func (m *Map) CellCenter(c pathfind.Cell) math2d.Vec2 {
 
 // WorldBounds returns the world-space rectangle covered by m's grid.
 func (m *Map) WorldBounds() math2d.Rect {
-	if m == nil || m.Width <= 0 || m.Height <= 0 {
+	if m == nil || !validMapSize(m.Width, m.Height) {
 		return math2d.Rect{}
 	}
 	cs := validCellSize(m.CellSize)

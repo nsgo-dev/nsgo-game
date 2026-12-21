@@ -395,13 +395,14 @@ func (c *Crowd) Step(dt time.Duration) {
 	}
 	for i := range c.units {
 		u := &c.units[i]
+		prevPos := u.Pos
 		v := u.Vel.Add(c.accel[i].Scale(secs)).ClampLen(u.speedCap)
 		if u.State != Moving && v.LenSq() < 1e-8 {
 			v = math2d.Vec2{}
 		}
 		u.Vel = v
 		u.Pos = u.Pos.Add(v.Scale(secs))
-		c.slide(u)
+		c.slideFrom(u, prevPos)
 		c.settle(u)
 	}
 }
@@ -447,6 +448,7 @@ func (c *Crowd) stepORCA(dt time.Duration, secs float32) {
 	invSecs := 1 / secs
 	for i := range c.units {
 		u := &c.units[i]
+		prevPos := u.Pos
 		acc := c.orcaVels[i].Sub(u.Vel).Scale(invSecs).ClampLen(u.MaxAccel)
 		v := u.Vel.Add(acc.Scale(secs)).ClampLen(u.speedCap)
 		if u.State != Moving && v.LenSq() < 1e-8 {
@@ -454,7 +456,7 @@ func (c *Crowd) stepORCA(dt time.Duration, secs float32) {
 		}
 		u.Vel = v
 		u.Pos = u.Pos.Add(v.Scale(secs))
-		c.slide(u)
+		c.slideFrom(u, prevPos)
 		c.settle(u)
 	}
 }
@@ -651,12 +653,114 @@ func (c *Crowd) walkable(col, row int) bool {
 	return col < cols && row < rows && c.grid.Walkable(col, row)
 }
 
-// slide pushes u's body out of blocked cells and back inside the grid, dropping the part of its velocity that points into a wall so it slides along it.
-func (c *Crowd) slide(u *Unit) {
+// slideFrom pushes u's body out of blocked cells and back inside the grid, blocking transitions across forbidden pathfind.EdgeCostGrid seams from prevPos and dropping velocity pointing into any wall it touches.
+func (c *Crowd) slideFrom(u *Unit, prevPos math2d.Vec2) {
+	eg, hasEdge := c.grid.(pathfind.EdgeCostGrid)
+	if !hasEdge {
+		u.Pos = c.pushOut(u.Pos, u.Radius, &u.Vel)
+		return
+	}
+	prevCell, prevIn := c.cellAt(prevPos)
+	prevWalkable := prevIn && c.walkable(prevCell.Col, prevCell.Row)
+	if prevWalkable {
+		u.Pos = c.clampEdgeTransition(eg, prevPos, prevCell, u.Pos, &u.Vel)
+	}
 	u.Pos = c.pushOut(u.Pos, u.Radius, &u.Vel)
+	if prevWalkable {
+		if afterCell, afterIn := c.cellAt(u.Pos); afterIn && afterCell != prevCell && !c.edgeTransitionAllowed(eg, prevPos, prevCell, u.Pos, afterCell) {
+			u.Pos = c.clampInsideCell(prevCell, u.Pos, &u.Vel)
+		}
+	}
 }
 
-// pushOut returns p moved so that a body of radius r there stays inside the grid and out of blocked cells. When vel is not nil, the part of *vel pointing into a wall it touched is removed.
+func (c *Crowd) edgeTransitionAllowed(eg pathfind.EdgeCostGrid, prevPos math2d.Vec2, prevCell pathfind.Cell, nextPos math2d.Vec2, nextCell pathfind.Cell) bool {
+	if nextCell == prevCell {
+		return true
+	}
+	if !c.walkable(nextCell.Col, nextCell.Row) {
+		return false
+	}
+	if abs(nextCell.Col-prevCell.Col) <= 1 && abs(nextCell.Row-prevCell.Row) <= 1 {
+		_, ok := edgeCost(eg, prevCell.Col, prevCell.Row, nextCell.Col, nextCell.Row)
+		return ok
+	}
+	return c.clearLine(prevPos, nextPos)
+}
+
+func (c *Crowd) clampEdgeTransition(eg pathfind.EdgeCostGrid, prevPos math2d.Vec2, prevCell pathfind.Cell, nextPos math2d.Vec2, vel *math2d.Vec2) math2d.Vec2 {
+	nextCell, nextIn := c.cellAt(nextPos)
+	if !nextIn || nextCell == prevCell {
+		return nextPos
+	}
+	if c.edgeTransitionAllowed(eg, prevPos, prevCell, nextPos, nextCell) {
+		return nextPos
+	}
+	// If moving diagonally into a forbidden cell, allow sliding along a single passable cardinal axis so units glide smoothly along sheer cliff seams.
+	dc := nextCell.Col - prevCell.Col
+	dr := nextCell.Row - prevCell.Row
+	if abs(dc) == 1 && abs(dr) == 1 {
+		slideY := c.walkable(prevCell.Col, nextCell.Row)
+		if slideY {
+			_, slideY = edgeCost(eg, prevCell.Col, prevCell.Row, prevCell.Col, nextCell.Row)
+		}
+		slideX := c.walkable(nextCell.Col, prevCell.Row)
+		if slideX {
+			_, slideX = edgeCost(eg, prevCell.Col, prevCell.Row, nextCell.Col, prevCell.Row)
+		}
+		if slideY && !slideX {
+			return c.clampCellX(prevCell, nextPos, vel)
+		}
+		if slideX && !slideY {
+			return c.clampCellY(prevCell, nextPos, vel)
+		}
+	}
+	return c.clampInsideCell(prevCell, nextPos, vel)
+}
+
+func (c *Crowd) clampCellX(cell pathfind.Cell, p math2d.Vec2, vel *math2d.Vec2) math2d.Vec2 {
+	cs := c.opts.CellSize
+	o := c.opts.Origin
+	minX := o.X + float32(float32(cell.Col)*cs)
+	maxX := o.X + float32(float32(cell.Col+1)*cs)
+	if p.X >= maxX {
+		p.X = math.Nextafter32(maxX, minX)
+		if vel != nil && vel.X > 0 {
+			vel.X = 0
+		}
+	} else if p.X < minX {
+		p.X = minX
+		if vel != nil && vel.X < 0 {
+			vel.X = 0
+		}
+	}
+	return p
+}
+
+func (c *Crowd) clampCellY(cell pathfind.Cell, p math2d.Vec2, vel *math2d.Vec2) math2d.Vec2 {
+	cs := c.opts.CellSize
+	o := c.opts.Origin
+	minY := o.Y + float32(float32(cell.Row)*cs)
+	maxY := o.Y + float32(float32(cell.Row+1)*cs)
+	if p.Y >= maxY {
+		p.Y = math.Nextafter32(maxY, minY)
+		if vel != nil && vel.Y > 0 {
+			vel.Y = 0
+		}
+	} else if p.Y < minY {
+		p.Y = minY
+		if vel != nil && vel.Y < 0 {
+			vel.Y = 0
+		}
+	}
+	return p
+}
+
+func (c *Crowd) clampInsideCell(cell pathfind.Cell, p math2d.Vec2, vel *math2d.Vec2) math2d.Vec2 {
+	p = c.clampCellX(cell, p, vel)
+	return c.clampCellY(cell, p, vel)
+}
+
+// pushOut returns p moved so that a body of radius r there stays inside the grid and out of blocked cells (and forbidden pathfind.EdgeCostGrid neighbors). When vel is not nil, the part of *vel pointing into a wall it touched is removed.
 func (c *Crowd) pushOut(p math2d.Vec2, r float32, vel *math2d.Vec2) math2d.Vec2 {
 	cols, rows := c.gridSize()
 	if cols <= 0 || rows <= 0 {
@@ -676,12 +780,19 @@ func (c *Crowd) pushOut(p math2d.Vec2, r float32, vel *math2d.Vec2) math2d.Vec2 
 			cell, _ = c.cellAt(p)
 		}
 	}
+	eg, hasEdge := c.grid.(pathfind.EdgeCostGrid)
+	cellWalkable := c.walkable(cell.Col, cell.Row)
 	// The cells a body can touch, clamped to the grid so a body wider than the map costs no more than the map.
 	span := int(min(math.Ceil(float64(r/cs)), float64(max(cols, rows)))) + 1
 	for row := max(cell.Row-span, 0); row <= min(cell.Row+span, rows-1); row++ {
 		for col := max(cell.Col-span, 0); col <= min(cell.Col+span, cols-1); col++ {
 			if c.walkable(col, row) {
-				continue
+				if !hasEdge || !cellWalkable || (col == cell.Col && row == cell.Row) || abs(col-cell.Col) > 1 || abs(row-cell.Row) > 1 {
+					continue
+				}
+				if _, ok := edgeCost(eg, cell.Col, cell.Row, col, row); ok {
+					continue
+				}
 			}
 			box := math2d.Rect{X: o.X + float32(float32(col)*cs), Y: o.Y + float32(float32(row)*cs), W: cs, H: cs}
 			d := p.Sub(box.ClampPoint(p))

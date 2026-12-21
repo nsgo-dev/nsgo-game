@@ -29,6 +29,8 @@ type FlowField struct {
 	cost       []float32
 	// dir holds 0 for zero vector or 1..8 indexing fieldDirs[0..7] (1 byte/cell instead of 8 bytes/cell Vec2).
 	dir []uint8
+	// edgeMask holds an 8-bit outgoing passability mask per cell (bit i for fieldSteps[i]) when built over a pathfind.EdgeCostGrid; nil otherwise.
+	edgeMask []uint8
 }
 
 // flowBuildScratch holds transient Dijkstra buffers pooled across FlowField.Build
@@ -131,7 +133,7 @@ func NewFlowField(origin math2d.Vec2, cellSize float32) *FlowField {
 
 // Build integrates g toward goals, replacing whatever the field held, and reports whether at least one goal is an in-bounds walkable cell. Goals that are out of bounds or blocked are ignored.
 //
-// Stepping into a cell costs the step's length (1, or sqrt(2) diagonally) times the cell's cost, which comes from g's MoveCost when g is a pathfind.CostGrid (values of 0 or less, and non-finite ones, count as 1, as pathfind.AStar treats them) and is 1 otherwise, so a cell's integration cost equals the cost pathfind.AStar finds from it to the nearest goal. Build reuses the field's buffers, so rebuilding a field of the same size allocates nothing.
+// Stepping into a cell costs the step's length (1, or sqrt(2) diagonally) times the transition's cost. When g implements pathfind.EdgeCostGrid (which takes precedence over pathfind.CostGrid, matching pathfind.AStar), EdgeCost(fromCol, fromRow, toCol, toRow) prices each transition: negative, NaN or infinite values forbid that edge, and positive values below 1 clamp to 1; Sample also skips stencil neighbors across forbidden edges. Otherwise, when g implements pathfind.CostGrid, MoveCost prices entering a cell (values of 0 or less, and non-finite ones, count as 1), and plain grids cost 1 per cell. Thus a cell's integration cost equals the cost pathfind.AStar finds from it to the nearest goal. Build reuses the field's buffers, so rebuilding a field of the same size allocates nothing.
 func (f *FlowField) Build(g pathfind.Grid, goals ...pathfind.Cell) bool {
 	f.goals = f.goals[:0]
 	f.request = append(f.request[:0], goals...)
@@ -187,6 +189,7 @@ func (f *FlowField) Build(g pathfind.Grid, goals ...pathfind.Cell) bool {
 
 	diag := f.Diagonal
 	if !diag && !hasCost && !hasEdge {
+		f.edgeMask = nil
 		// 4-way uniform-cost BFS fast path: O(V) FIFO queue without priority queue overhead.
 		q := sc.bfsQ[:0]
 		for _, c := range goals {
@@ -270,6 +273,7 @@ func (f *FlowField) Build(g pathfind.Grid, goals ...pathfind.Cell) bool {
 		radix.push(id, 0)
 	}
 	if len(f.goals) == 0 {
+		f.edgeMask = nil
 		return false
 	}
 
@@ -396,38 +400,52 @@ func (f *FlowField) Build(g pathfind.Grid, goals ...pathfind.Cell) bool {
 		f.buildDirectionsEdge(n, enter, eg)
 		return true
 	}
+	f.edgeMask = nil
 	f.buildDirections(n, enter)
 	return true
 }
 
 func (f *FlowField) buildDirectionsEdge(n int, enter []float32, eg pathfind.EdgeCostGrid) {
 	cols, rows := f.cols, f.rows
+	total := cols * rows
+	if cap(f.edgeMask) < total {
+		f.edgeMask = make([]uint8, total)
+	}
+	f.edgeMask = f.edgeMask[:total]
+	clear(f.edgeMask)
+
 	cost := f.cost
 	dir := f.dir
+	edgeMask := f.edgeMask
 	unreach := Unreachable
 	for row := range rows {
 		rowOff := row * cols
 		for col := range cols {
 			id := rowOff + col
 			c := cost[id]
-			if c == 0 || c == unreach {
+			if c == unreach {
 				continue
 			}
+			var mask uint8
 			best := unreach
 			bestStep := -1
-			for i := range n {
+			for i := range 8 {
 				st := fieldSteps[i]
 				if !f.canStepWithEnter(enter, col, row, st) {
 					continue
 				}
 				nc, nr := col+st.dc, row+st.dr
+				ec, ok := edgeCost(eg, col, row, nc, nr)
+				if !ok {
+					continue
+				}
+				mask |= 1 << uint(i)
+				if c == 0 || i >= n {
+					continue
+				}
 				nid := nr*cols + nc
 				v := cost[nid]
 				if v == unreach || v >= c {
-					continue
-				}
-				ec, ok := edgeCost(eg, col, row, nc, nr)
-				if !ok {
 					continue
 				}
 				if tv := v + float32(st.dist*ec); tv < best {
@@ -435,11 +453,43 @@ func (f *FlowField) buildDirectionsEdge(n int, enter []float32, eg pathfind.Edge
 					bestStep = i
 				}
 			}
+			edgeMask[id] = mask
 			if bestStep >= 0 {
 				dir[id] = uint8(bestStep + 1)
 			}
 		}
 	}
+}
+
+func stepBitForOffset(dc, dr int) uint8 {
+	switch dc {
+	case 0:
+		if dr == -1 {
+			return 1 << 0
+		}
+		if dr == 1 {
+			return 1 << 2
+		}
+	case 1:
+		switch dr {
+		case 0:
+			return 1 << 1
+		case -1:
+			return 1 << 4
+		case 1:
+			return 1 << 5
+		}
+	case -1:
+		switch dr {
+		case 0:
+			return 1 << 3
+		case 1:
+			return 1 << 6
+		case -1:
+			return 1 << 7
+		}
+	}
+	return 0
 }
 
 func edgeCost(eg pathfind.EdgeCostGrid, fromCol, fromRow, toCol, toRow int) (float32, bool) {
@@ -766,6 +816,11 @@ func (f *FlowField) Sample(p math2d.Vec2) (dir math2d.Vec2, ok bool) {
 	y0 := int(math.Floor(float64(gy)))
 	tx := gx - float32(x0)
 	ty := gy - float32(y0)
+	var mask uint8
+	hasMask := len(f.edgeMask) == f.cols*f.rows
+	if hasMask {
+		mask = f.edgeMask[c.Row*f.cols+c.Col]
+	}
 	var sum math2d.Vec2
 	var weight float32
 	for _, s := range [4]struct {
@@ -779,6 +834,9 @@ func (f *FlowField) Sample(p math2d.Vec2) (dir math2d.Vec2, ok bool) {
 	} {
 		col, row := x0+s.dc, y0+s.dr
 		if s.w <= 0 || !f.inBounds(col, row) {
+			continue
+		}
+		if hasMask && (col != c.Col || row != c.Row) && mask&stepBitForOffset(col-c.Col, row-c.Row) == 0 {
 			continue
 		}
 		id := row*f.cols + col

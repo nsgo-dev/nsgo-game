@@ -35,6 +35,7 @@ type SectorFlowField struct {
 	cost            []float32
 	enter           []float32
 	vec             []math2d.Vec2
+	edgeMask        []uint8
 	radix           fieldRadixHeap
 	clusterScratch  []pathfind.ClusterID
 	expandedScratch []pathfind.ClusterID
@@ -83,8 +84,7 @@ func (f *SectorFlowField) BuildAlongHPA(hpa *pathfind.HPA, start, goal pathfind.
 
 // BuildSectors integrates g toward goals restricting the search to cells inside the given sectorSize-by-sectorSize sectors.
 //
-// Duplicate and out-of-bounds sectors are ignored. Goals that are out of bounds, blocked, or outside active sectors are ignored.
-// It reports whether at least one valid goal was seeded inside an active sector.
+// When g implements pathfind.EdgeCostGrid (taking precedence over pathfind.CostGrid, matching pathfind.AStar), EdgeCost prices each step and forbids transitions with negative, NaN, or infinite costs, and Sample skips stencil neighbors across forbidden edges. Duplicate and out-of-bounds sectors are ignored. Goals that are out of bounds, blocked, or outside active sectors are ignored. It reports whether at least one valid goal was seeded inside an active sector.
 func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors []pathfind.ClusterID, goals ...pathfind.Cell) bool {
 	f.clearActive()
 	f.goals = f.goals[:0]
@@ -180,6 +180,7 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 		f.radix.push(int32(c.Row*cols+c.Col), 0)
 	}
 	if len(f.goals) == 0 {
+		f.edgeMask = nil
 		return false
 	}
 
@@ -303,6 +304,7 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 		f.buildDirectionsEdge(n, eg)
 		return true
 	}
+	f.edgeMask = nil
 	f.buildDirections(n)
 	return true
 }
@@ -312,6 +314,12 @@ func (f *SectorFlowField) buildDirectionsEdge(n int, eg pathfind.EdgeCostGrid) {
 	area := sSize * sSize
 	cost := f.cost
 	vec := f.vec
+	if cap(f.edgeMask) < len(cost) {
+		f.edgeMask = make([]uint8, len(cost))
+	}
+	f.edgeMask = f.edgeMask[:len(cost)]
+	clear(f.edgeMask)
+	edgeMask := f.edgeMask
 	unreach := Unreachable
 	for si, s := range f.activeSectors {
 		base := si * area
@@ -325,23 +333,28 @@ func (f *SectorFlowField) buildDirectionsEdge(n int, eg pathfind.EdgeCostGrid) {
 			for c := minC; c < maxC; c++ {
 				slot := rowOff + (c - minC)
 				curCost := cost[slot]
-				if curCost == 0 || curCost == unreach {
+				if curCost == unreach {
 					continue
 				}
+				var mask uint8
 				best := unreach
 				bestStep := -1
-				for i := range n {
+				for i := range 8 {
 					st := fieldSteps[i]
 					nslot, ok := f.canStepSlot(c, r, st)
 					if !ok {
 						continue
 					}
-					v := cost[nslot]
-					if v == unreach || v >= curCost {
-						continue
-					}
 					ec, ok := edgeCost(eg, c, r, c+st.dc, r+st.dr)
 					if !ok {
+						continue
+					}
+					mask |= 1 << uint(i)
+					if curCost == 0 || i >= n {
+						continue
+					}
+					v := cost[nslot]
+					if v == unreach || v >= curCost {
 						continue
 					}
 					if tv := v + float32(st.dist*ec); tv < best {
@@ -349,6 +362,7 @@ func (f *SectorFlowField) buildDirectionsEdge(n int, eg pathfind.EdgeCostGrid) {
 						bestStep = i
 					}
 				}
+				edgeMask[slot] = mask
 				if bestStep >= 0 {
 					vec[slot] = fieldDirs[bestStep]
 				}
@@ -619,6 +633,11 @@ func (f *SectorFlowField) Sample(p math2d.Vec2) (dir math2d.Vec2, ok bool) {
 	y0 := int(math.Floor(float64(gy)))
 	tx := gx - float32(x0)
 	ty := gy - float32(y0)
+	var mask uint8
+	hasMask := len(f.edgeMask) == len(f.cost)
+	if hasMask {
+		mask = f.edgeMask[curSlot]
+	}
 	var sum math2d.Vec2
 	var weight float32
 	for _, s := range [4]struct {
@@ -633,7 +652,11 @@ func (f *SectorFlowField) Sample(p math2d.Vec2) (dir math2d.Vec2, ok bool) {
 		if s.w <= 0 {
 			continue
 		}
-		slot, ok := f.cellSlot(x0+s.dc, y0+s.dr)
+		nc, nr := x0+s.dc, y0+s.dr
+		if hasMask && (nc != c.Col || nr != c.Row) && mask&stepBitForOffset(nc-c.Col, nr-c.Row) == 0 {
+			continue
+		}
+		slot, ok := f.cellSlot(nc, nr)
 		if !ok || f.cost[slot] == Unreachable || f.cost[slot] == 0 {
 			continue
 		}
