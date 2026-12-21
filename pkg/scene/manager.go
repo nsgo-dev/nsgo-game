@@ -127,7 +127,7 @@ func (at *activeTransition) dispose() {
 }
 
 func (at *activeTransition) captureOffscreen(size core.Size, drawOld, drawNew func(*core.Drawing)) (oldSrc, newSrc core.ImageSource) {
-	if at == nil || at.scope == nil || at.scope.Disposed() || size.Width <= 0 || size.Height <= 0 {
+	if at == nil || at.scope == nil || at.scope.Disposed() || !validTransitionSize(size) {
 		return core.ImageSource{}, core.ImageSource{}
 	}
 	at.curOldDraw = drawOld
@@ -239,7 +239,7 @@ func (m *Manager) cancelPendingLoad() {
 func (m *Manager) disposeAll() {
 	m.nextOpGen()
 	m.cancelPendingLoad()
-	if m.trans != nil {
+	for m.trans != nil {
 		t := m.trans
 		m.trans = nil
 		t.dispose()
@@ -247,10 +247,12 @@ func (m *Manager) disposeAll() {
 			m.exitScene(t.toExit[i])
 		}
 	}
-	stack := m.stack
-	m.stack = nil
-	for i := len(stack) - 1; i >= 0; i-- {
-		m.exitScene(stack[i])
+	for len(m.stack) > 0 {
+		stack := m.stack
+		m.stack = nil
+		for i := len(stack) - 1; i >= 0; i-- {
+			m.exitScene(stack[i])
+		}
 	}
 }
 
@@ -330,6 +332,13 @@ func (m *Manager) finishTransition() {
 		m.resumeScene(t.toResume)
 	}
 	m.bumpEntries()
+	m.bump()
+}
+
+func (m *Manager) interruptTransitions() {
+	for m.trans != nil && m.cx != nil && !m.cx.Disposed() {
+		m.finishTransition()
+	}
 }
 
 func (m *Manager) startTransition(at *activeTransition) {
@@ -346,7 +355,6 @@ func (m *Manager) startTransition(at *activeTransition) {
 			}
 			if raw >= 1 {
 				m.finishTransition()
-				m.bump()
 				return
 			}
 			at.progress = clamp01(at.tr.Curve.At(raw))
@@ -398,7 +406,7 @@ func (m *Manager) Switch(next *Controller, transition *Transition) {
 		return
 	}
 	m.cancelPendingLoad()
-	m.finishTransition()
+	m.interruptTransitions()
 	if m.cx.Disposed() {
 		return
 	}
@@ -529,7 +537,7 @@ func (m *Manager) Reload(transition *Transition) {
 		return
 	}
 	m.cancelPendingLoad()
-	m.finishTransition()
+	m.interruptTransitions()
 	if m.cx.Disposed() || len(m.stack) == 0 {
 		return
 	}
@@ -624,7 +632,7 @@ func (m *Manager) PushWithTransition(next *Controller, tr *Transition) {
 		return
 	}
 	m.cancelPendingLoad()
-	m.finishTransition()
+	m.interruptTransitions()
 	if m.cx.Disposed() {
 		return
 	}
@@ -668,7 +676,7 @@ func (m *Manager) Pop() *Controller {
 		return nil
 	}
 	m.cancelPendingLoad()
-	m.finishTransition()
+	m.interruptTransitions()
 	if m.cx.Disposed() || len(m.stack) == 0 {
 		return nil
 	}
@@ -700,11 +708,11 @@ func (m *Manager) PopWithTransition(tr *Transition) *Controller {
 	if m == nil || m.cx == nil || m.cx.Disposed() {
 		return nil
 	}
-	if m.trans == nil && len(m.stack) <= 1 {
+	if len(m.stack) <= 1 && (m.trans == nil || !m.trans.isPop) {
 		return nil
 	}
 	m.cancelPendingLoad()
-	m.finishTransition()
+	m.interruptTransitions()
 	if m.cx.Disposed() || len(m.stack) <= 1 {
 		return nil
 	}
@@ -854,11 +862,13 @@ func (m *Manager) drawTransitionFrame(d *core.Drawing, size core.Size, alpha flo
 	if kind == transitionCrossfade || kind == transitionSlide || kind == transitionPush {
 		shared, oldRem, newRem := sharedVisiblePrefix(at.old, m.stack)
 		if len(shared) > 0 {
+			d.Save()
 			if vp != nil {
 				drawManagedScenesWithViewport(shared, d, size, alpha, vp.vp)
 			} else {
 				drawManagedScenes(shared, d, alpha)
 			}
+			d.Restore()
 			drawOld := drawSlice(oldRem)
 			drawNew := drawSlice(newRem)
 			switch kind {
@@ -884,6 +894,10 @@ func (m *Manager) drawTransitionFrame(d *core.Drawing, size core.Size, alpha flo
 	} else {
 		drawOld = func(dst *core.Drawing) { drawSceneStack(at.old, dst, alpha) }
 		drawNew = func(dst *core.Drawing) { drawSceneStack(m.stack, dst, alpha) }
+	}
+	if at.isPop && kind == transitionSlide {
+		drawSlidePopFrame(d, size, p, tr.wipeDir, drawOld, drawNew)
+		return
 	}
 	if tr.needsOffscreen() && at.scope != nil && !at.scope.Disposed() {
 		tr.drawWithCapture(d, size, p, drawOld, drawNew, at.captureOffscreen)
@@ -929,9 +943,20 @@ func drawSceneStack(stack []*managedScene, d *core.Drawing, alpha float64) {
 	drawManagedScenes(visibleSlice(stack), d, alpha)
 }
 
+func (m *Manager) activeTopController() *Controller {
+	if m == nil || len(m.stack) == 0 {
+		return nil
+	}
+	top := m.stack[len(m.stack)-1]
+	if top == nil || top.ctrl == nil || top.paused || (top.scope != nil && top.scope.Disposed()) {
+		return nil
+	}
+	return top.ctrl
+}
+
 // DispatchPress forwards ev to the active scene's Scene.DispatchPress when present.
 func (m *Manager) DispatchPress(ev core.PressEvent) bool {
-	cur := m.Current()
+	cur := m.activeTopController()
 	if cur == nil || cur.Scene == nil {
 		return false
 	}
@@ -940,7 +965,7 @@ func (m *Manager) DispatchPress(ev core.PressEvent) bool {
 
 // DispatchTouch forwards ev to the active scene's Scene.DispatchTouch when present.
 func (m *Manager) DispatchTouch(ev core.TouchEvent) bool {
-	cur := m.Current()
+	cur := m.activeTopController()
 	if cur == nil || cur.Scene == nil {
 		return false
 	}

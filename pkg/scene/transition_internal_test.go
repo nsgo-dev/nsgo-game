@@ -142,4 +142,160 @@ func Fragment(dst vec4, pos vec2) vec4 {
 				oldOff.Released(), newOff.Released(), scope.Disposed())
 		}
 	})
+
+	t.Run("mid_transition_canvas_resize_reuses_and_releases_offscreens", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			tr   func() *Transition
+		}{
+			{"Dissolve", func() *Transition { return Dissolve(200*time.Millisecond, nil, 0.2) }},
+			{"ShaderTransition", func() *Transition { return ShaderTransition(200*time.Millisecond, prog, nil) }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var (
+					mgr  *Manager
+					size *core.Signal[core.Size]
+				)
+				app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+					size = core.NewSignal(cx, core.Size{Width: 32, Height: 16})
+					mgr = NewManager(cx)
+					mgr.Switch(sceneA, nil)
+					return core.Canvas{
+						TestID: "stage",
+						StyleFunc: func() core.Style {
+							sz := size.Get()
+							return core.Style{Width: core.Pt(sz.Width), Height: core.Pt(sz.Height)}
+						},
+						Draw: func(d *core.Drawing, sz core.Size) { mgr.Draw(d, sz, 0) },
+					}
+				})
+
+				app.Post(func() {
+					mgr.Switch(sceneB, tc.tr())
+				})
+				app.Settle()
+				app.Advance(50 * time.Millisecond)
+
+				oldOff, newOff, scope := mgr.trans.oldOff, mgr.trans.newOff, mgr.trans.scope
+				if oldOff == nil || newOff == nil || scope == nil {
+					t.Fatal("offscreens not allocated before resize")
+				}
+				oldID, newID := oldOff.ID(), newOff.ID()
+
+				// Resize canvas mid-transition: must reuse the exact same offscreen IDs and update their logical size.
+				app.Post(func() { size.Set(core.Size{Width: 64, Height: 48}) })
+				app.Settle()
+				app.Advance(50 * time.Millisecond)
+
+				if mgr.trans.oldOff != oldOff || mgr.trans.newOff != newOff || oldOff.ID() != oldID || newOff.ID() != newID {
+					t.Fatal("offscreens recreated on resize instead of resized in place")
+				}
+				if got := oldOff.Size(); got != (core.Size{Width: 64, Height: 48}) {
+					t.Fatalf("resized offscreen size = %+v, want 64x48", got)
+				}
+
+				app.Advance(120 * time.Millisecond)
+				if !oldOff.Released() || !newOff.Released() || !scope.Disposed() {
+					t.Fatalf("after completion: oldRel=%v newRel=%v scopeDisp=%v",
+						oldOff.Released(), newOff.Released(), scope.Disposed())
+				}
+			})
+		}
+	})
+
+	t.Run("reentrant_transition_in_exit_or_resume_drains_cleanly_on_interrupt_and_chains_on_timer", func(t *testing.T) {
+		var (
+			mgr    *Manager
+			scopes = map[string]*core.Scope{}
+			trRefs []*activeTransition
+		)
+		var sceneC, sceneD *Controller
+		sceneC = &Controller{
+			Enter: func(cx *core.Scope) { scopes["C"] = cx },
+			Draw:  func(d *core.Drawing, _ float64) { d.SetFillColor(core.RGB(0x00ff00)).FillRect(0, 0, 32, 16) },
+		}
+		sceneD = &Controller{
+			Enter: func(cx *core.Scope) { scopes["D"] = cx },
+			Draw:  func(d *core.Drawing, _ float64) { d.SetFillColor(core.RGB(0xffff00)).FillRect(0, 0, 32, 16) },
+		}
+		chainOnExit := &Controller{
+			Enter: func(cx *core.Scope) { scopes["chainExit"] = cx },
+			Exit: func() {
+				// Re-entrantly starts a ShaderTransition during Exit!
+				mgr.Switch(sceneC, ShaderTransition(200*time.Millisecond, prog, nil))
+				if mgr.trans != nil {
+					trRefs = append(trRefs, mgr.trans)
+				}
+			},
+			Draw: func(d *core.Drawing, _ float64) { d.SetFillColor(core.RGB(0xff0000)).FillRect(0, 0, 32, 16) },
+		}
+
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			mgr = NewManager(cx)
+			mgr.Switch(chainOnExit, nil)
+			return core.Canvas{
+				TestID: "stage",
+				Style:  core.Style{Width: core.Pt(32), Height: core.Pt(16)},
+				Draw:   func(d *core.Drawing, size core.Size) { mgr.Draw(d, size, 0) },
+			}
+		})
+
+		// 1. Interrupting Switch drains the re-entrant transition started inside chainOnExit.Exit cleanly!
+		app.Post(func() { mgr.Switch(sceneB, ShaderTransition(200*time.Millisecond, prog, nil)) })
+		app.Settle()
+		app.Advance(50 * time.Millisecond)
+		firstTrans := mgr.trans
+
+		app.Post(func() { mgr.Switch(sceneD, nil) })
+		app.Settle()
+
+		if mgr.Transitioning() || mgr.Current() != sceneD {
+			t.Fatalf("after interrupting Switch with re-entrant Exit transition: trans=%v cur==D:%v",
+				mgr.Transitioning(), mgr.Current() == sceneD)
+		}
+		if !scopes["chainExit"].Disposed() || !scopes["C"].Disposed() || scopes["D"].Disposed() {
+			t.Fatalf("scopes after drained interrupt: chainExit=%v C=%v D=%v",
+				scopes["chainExit"].Disposed(), scopes["C"].Disposed(), scopes["D"].Disposed())
+		}
+		if firstTrans.scope != nil && !firstTrans.scope.Disposed() {
+			t.Fatal("first transition scope leaked on interrupt")
+		}
+		for i, tr := range trRefs {
+			if tr.scope != nil && !tr.scope.Disposed() {
+				t.Fatalf("re-entrant transition %d scope leaked on interrupt", i)
+			}
+		}
+
+		// 2. Natural timer completion preserves a chained transition started in Resume!
+		var resumeChained bool
+		baseChain := &Controller{
+			Enter: func(cx *core.Scope) { scopes["baseChain"] = cx },
+			Resume: func() {
+				resumeChained = true
+				mgr.Switch(sceneD, Crossfade(200*time.Millisecond))
+			},
+			Draw: func(d *core.Drawing, _ float64) { d.SetFillColor(core.RGB(0x112233)).FillRect(0, 0, 32, 16) },
+		}
+		ov := &Controller{
+			Transparent: true,
+			Enter:       func(cx *core.Scope) { scopes["ov"] = cx },
+		}
+		app.Post(func() {
+			mgr.Switch(baseChain, nil)
+			mgr.Push(ov)
+			mgr.PopWithTransition(Crossfade(100 * time.Millisecond))
+		})
+		app.Settle()
+		app.Advance(120 * time.Millisecond) // natural timer completion triggers baseChain.Resume -> Switch(sceneD, Crossfade(200ms))
+
+		if !resumeChained || !mgr.Transitioning() || mgr.Current() != sceneD || !scopes["ov"].Disposed() {
+			t.Fatalf("natural completion chained transition: chained=%v trans=%v cur==D:%v ovDisp=%v",
+				resumeChained, mgr.Transitioning(), mgr.Current() == sceneD, scopes["ov"].Disposed())
+		}
+		app.Advance(220 * time.Millisecond)
+		if mgr.Transitioning() || !scopes["baseChain"].Disposed() {
+			t.Fatalf("chained transition did not complete cleanly: trans=%v baseDisp=%v",
+				mgr.Transitioning(), scopes["baseChain"].Disposed())
+		}
+	})
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-const sceneTransOffscreenIDBase uint64 = (1 << 62) | (1 << 61)
+const sceneTransOffscreenIDBase uint64 = (1 << 62) | (1 << 61) | (1 << 60)
 
 var (
 	nextSceneTransOffscreenID  atomic.Uint64
@@ -107,8 +107,25 @@ func (t *Transition) needsOffscreen() bool {
 	}
 }
 
+func validTransitionSize(size core.Size) bool {
+	w, h := float64(size.Width), float64(size.Height)
+	return w > 0 && h > 0 && !math.IsInf(w, 0) && !math.IsInf(h, 0)
+}
+
+func isNilImage(img image.Image) bool {
+	if img == nil {
+		return true
+	}
+	v := reflect.ValueOf(img)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	}
+	return false
+}
+
 func (t *Transition) standaloneCapture(size core.Size, drawOld, drawNew func(*core.Drawing)) (oldSrc, newSrc core.ImageSource) {
-	if size.Width <= 0 || size.Height <= 0 {
+	if !validTransitionSize(size) {
 		return core.ImageSource{}, core.ImageSource{}
 	}
 	t.standaloneMu.Lock()
@@ -187,7 +204,7 @@ func Fade(duration time.Duration, color core.Color) *Transition {
 				}
 				overlayAlpha = float32((1 - p) * 2)
 			}
-			if overlayAlpha > 0 && size.Width > 0 && size.Height > 0 {
+			if overlayAlpha > 0 && validTransitionSize(size) {
 				d.Save()
 				d.SetAlpha(overlayAlpha)
 				d.SetFillColor(color)
@@ -241,6 +258,9 @@ func Wipe(duration time.Duration, dir Direction) *Transition {
 					drawNew(d)
 					d.Restore()
 				}
+				return
+			}
+			if !validTransitionSize(size) {
 				return
 			}
 			w, h := float32(size.Width), float32(size.Height)
@@ -312,10 +332,10 @@ func drawSlideFrame(d *core.Drawing, size core.Size, progress float64, dir Direc
 		}
 		return
 	}
-	w, h := float32(size.Width), float32(size.Height)
-	if w <= 0 || h <= 0 {
+	if !validTransitionSize(size) {
 		return
 	}
+	w, h := float32(size.Width), float32(size.Height)
 	if drawOld != nil {
 		d.Save()
 		d.BeginPath().Rect(0, 0, w, h).Clip().BeginPath()
@@ -326,6 +346,37 @@ func drawSlideFrame(d *core.Drawing, size core.Size, progress float64, dir Direc
 		dx, dy := slideInOffset(dir, w, h, p)
 		drawTranslatedClipped(d, w, h, dx, dy, drawNew)
 	}
+}
+
+func drawSlidePopFrame(d *core.Drawing, size core.Size, progress float64, dir Direction, drawOld, drawNew func(*core.Drawing)) {
+	p := clamp01(progress)
+	if p <= 0 {
+		if drawOld != nil {
+			d.Save()
+			drawOld(d)
+			d.Restore()
+		}
+		return
+	}
+	if p >= 1 {
+		if drawNew != nil {
+			d.Save()
+			drawNew(d)
+			d.Restore()
+		}
+		return
+	}
+	if !validTransitionSize(size) {
+		return
+	}
+	w, h := float32(size.Width), float32(size.Height)
+	if drawNew != nil {
+		d.Save()
+		d.BeginPath().Rect(0, 0, w, h).Clip().BeginPath()
+		drawNew(d)
+		d.Restore()
+	}
+	drawSlideOutFrame(d, size, p, dir, drawOld)
 }
 
 func drawSlideOutFrame(d *core.Drawing, size core.Size, progress float64, dir Direction, drawOld func(*core.Drawing)) {
@@ -339,10 +390,10 @@ func drawSlideOutFrame(d *core.Drawing, size core.Size, progress float64, dir Di
 		d.Restore()
 		return
 	}
-	w, h := float32(size.Width), float32(size.Height)
-	if w <= 0 || h <= 0 {
+	if !validTransitionSize(size) {
 		return
 	}
+	w, h := float32(size.Width), float32(size.Height)
 	dx, dy := slideOutOffset(dir, w, h, p)
 	drawTranslatedClipped(d, w, h, dx, dy, drawOld)
 }
@@ -377,10 +428,10 @@ func drawPushFrame(d *core.Drawing, size core.Size, progress float64, dir Direct
 		}
 		return
 	}
-	w, h := float32(size.Width), float32(size.Height)
-	if w <= 0 || h <= 0 {
+	if !validTransitionSize(size) {
 		return
 	}
+	w, h := float32(size.Width), float32(size.Height)
 	if drawOld != nil {
 		oldDX, oldDY := slideOutOffset(dir, w, h, p)
 		drawTranslatedClipped(d, w, h, oldDX, oldDY, drawOld)
@@ -465,10 +516,10 @@ func Iris(duration time.Duration, center core.Point, out bool) *Transition {
 				}
 				return
 			}
-			w, h := float64(size.Width), float64(size.Height)
-			if w <= 0 || h <= 0 {
+			if !validTransitionSize(size) {
 				return
 			}
+			w, h := float64(size.Width), float64(size.Height)
 			cx, cy := resolveIrisCenter(center, w, h)
 			maxDX := max(math.Abs(cx), math.Abs(w-cx))
 			maxDY := max(math.Abs(cy), math.Abs(h-cy))
@@ -517,6 +568,8 @@ func ClockWipe(duration time.Duration, startAngle float64) *Transition {
 	start := startAngle
 	if math.IsNaN(start) || math.IsInf(start, 0) {
 		start = 0
+	} else {
+		start = math.Mod(start, 2*math.Pi)
 	}
 	return builtinTransition(&Transition{
 		Duration:   duration,
@@ -540,10 +593,10 @@ func ClockWipe(duration time.Duration, startAngle float64) *Transition {
 				}
 				return
 			}
-			w, h := float64(size.Width), float64(size.Height)
-			if w <= 0 || h <= 0 {
+			if !validTransitionSize(size) {
 				return
 			}
+			w, h := float64(size.Width), float64(size.Height)
 			cx, cy := float32(w*0.5), float32(h*0.5)
 			r := float32(math.Hypot(w*0.5, h*0.5) + 2)
 			if drawOld != nil {
@@ -573,7 +626,7 @@ func ClockWipe(duration time.Duration, startAngle float64) *Transition {
 func Dissolve(duration time.Duration, maskImage image.Image, feather float64) *Transition {
 	f := sanitizeFeather(feather)
 	var mask *image.RGBA
-	if maskImage != nil && !maskImage.Bounds().Empty() {
+	if !isNilImage(maskImage) && !maskImage.Bounds().Empty() {
 		mask = normalizeMaskImage(maskImage)
 	}
 	tr := &Transition{
@@ -616,7 +669,7 @@ func (t *Transition) drawDissolve(d *core.Drawing, size core.Size, progress floa
 		}
 		return
 	}
-	if size.Width <= 0 || size.Height <= 0 {
+	if !validTransitionSize(size) {
 		return
 	}
 	prog, err := dissolveProgram()
@@ -662,7 +715,7 @@ func ShaderTransition(duration time.Duration, program *core.ShaderProgram, unifo
 
 func (t *Transition) drawShader(d *core.Drawing, size core.Size, progress float64, drawOld, drawNew func(*core.Drawing), capture offscreenCapture) {
 	p := clamp01(progress)
-	if size.Width <= 0 || size.Height <= 0 {
+	if !validTransitionSize(size) {
 		return
 	}
 	if t.shaderProg == nil {
