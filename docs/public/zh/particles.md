@@ -485,7 +485,7 @@ go tool nsgo test ./pkg/particles -- -run '^$' -bench BenchmarkEmitter3D10k
 
 ### 大型 3D 特效的 GPU 模拟
 
-写有 `simulation: gpu` 的 3D 定义在计算着色器中步进并打包粒子，因此数十万粒子的特效在引擎 goroutine 上几乎只剩发射新粒子的开销。在没有计算着色器的设备上（WebGL 2、OpenGL ES 3.0），同一文件改在 CPU 上运行，设置了 `fallbackMaxParticles` 时以它代替 `maxParticles`：
+写有 `simulation: gpu` 的 3D 定义在计算着色器中步进并打包粒子，因此数十万粒子的特效在引擎 goroutine 上几乎只剩发射新粒子的开销。在没有计算着色器的设备上（WebGL 2、OpenGL ES 3.0），以及始终在 CPU 上模拟的场景、特效与过场动画时间轴中，同一文件改在 CPU 上运行，设置了 `fallbackMaxParticles` 时以它代替 `maxParticles`（即 `CPUConfig3D` 返回的配置）：
 
 ```yaml
 version: 1
@@ -528,7 +528,7 @@ pass.SetBindGroup(0, camBuf.BindGroup())
 rain.Draw(pass)
 ```
 
-`Step`、`Advance`、`Burst`、`Emit`、`Count`、`Active`、`Clear` 与 `Reset` 在两种模拟器上的行为都与 `Emitter3D` 相同。GPU 路径 `GPUEmitter3D`：
+`Step`、`Advance`、`Burst`、`Emit`、`Count`、`Active`、`Clear` 与 `Reset` 在两种模拟器上的行为都与 `Emitter3D` 相同；在 CPU 上，`Count` 与 `Active` 包含子发射器的粒子。在 CPU 上，`Draw` 记录一次实例化四边形绘制：带 `flipbook` 的定义绘制序列帧实例，此时 `Flipbook()` 返回 true，管线需要设置 `ParticlePipelineOptions.Flipbook`；`trail` 以及 `mesh`、`trail` 类型的 `drawPasses` 会被拒绝并指出该字段。GPU 路径 `GPUEmitter3D`：
 
 - 在 CPU 上用与 `Emitter3D` 相同的带种子 PCG 序列发射，粒子的出生位置、速度、寿命、尺寸、分轴 `SizeScale`、`StartColor`、曲线插值因子与旋转都与 CPU 路径一致，且只上传新粒子；GPU 负责每个槽位的老化、积分、过期与打包，CPU 从不回读粒子数据。
 - 支持 3D 定义中发射（`RateCurve`、`OverflowKillOldest`、`Emit`）、运动、大小、分轴缩放、颜色、`StartColor`、透明度与旋转的字段及其上下限曲线与逐控制点缓动，以及 `space: local`、所有公告板模式与 `ReduceFlashes`。
@@ -537,7 +537,7 @@ rain.Draw(pass)
 - 在 GPU 上把存活实例压缩到实例缓冲头部并写入 20 字节的 `DrawIndexedIndirect` 参数缓冲，随后用单次 `DrawIndexedIndirect` 调用只绘制存活粒子，CPU 无需回读。
 - 每次 `Step` 都排入队列，直到 `Prepare` 把它录制下来，因此发射器步进的每一帧都要调用 `Prepare`，即使它在屏幕外、跳过了 `Draw`。
 - 仅用于视觉：不同厂商的 GPU 结果末几位不同，不要把它纳入回放状态校验。过场动画时间轴中的 `particles3d:` 片段无论是否设置了 `simulation: gpu`，都始终在 CPU 版 `Emitter3D` 上模拟，以保证 `Seek` 的确定性回放。
-- 以下情况会被拒绝并指出该字段（`ValidateGPUConfig3D`），而不是回退：设备容纳不下（或对需排序的特效而言排不下）的 `maxParticles`，以及只有 CPU 模拟器支持的字段 `maxTotalParticles`、`gravityScale`、`gravityScaleCurve`、`velocityOverLifetime`、`speedModifier`、`limitVelocity`、`dragQuadratic`、`dragMultipliedBySize`、`orbitVelocity`、`radialAccel`、`tangentialAccel`、`damping`、`angularVelocityMin`、`angularVelocityMax`、`alignToVelocity`、`flipbook`、`colliders`、`attractors`、`turbulence`、`trail`、`subEmitters` 与 `drawPasses`；用到这些字段的效果请设 `simulation: cpu`。
+- 以下情况会被拒绝并指出该字段（`ValidateGPUConfig3D`），而不是回退：设备容纳不下（或对需排序的特效而言排不下）的 `maxParticles`，以及只有 CPU 模拟器支持的字段 `maxTotalParticles`、`gravityScale`、`gravityScaleCurve`、`velocityOverLifetime`、`speedModifier`、`limitVelocity`、`dragQuadratic`、`dragMultipliedBySize`、`orbitVelocity`、`radialAccel`、`tangentialAccel`、`damping`、`angularVelocityMin`、`angularVelocityMax`、`alignToVelocity`、`flipbook`、`colliders`、`attractors`、`turbulence`、`trail`、`subEmitters` 与 `drawPasses`；用到这些字段的效果请设 `simulation: cpu`。加载与保存（`UnmarshalConfig3DYAML`、`MarshalConfig3DYAML`）以及任何设备上的 `NewSimulatedEmitter3D` 同样拒绝 `gpu` 定义中的这些字段，因此文件能否加载与设备无关。
 
 ```sh
 go tool nsgo test ./pkg/particles -- -run '^$' -bench 200k

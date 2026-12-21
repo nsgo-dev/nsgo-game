@@ -2051,7 +2051,7 @@ frameNames:
   - spark_0
 ```
 
-3D 发射器定义（`particles.UnmarshalConfig3DYAML`、`MarshalConfig3DYAML`）同样使用 `version: 1` 并增加 3D 字段；`simulation` 取 `cpu`（默认）或 `gpu`，后者在设备支持时于计算着色器中运行特效，`fallbackMaxParticles` 在 `gpu` 定义回退到 CPU 时代替 `maxParticles`（[GPU 模拟](particles.md#大型-3d-特效的-gpu-模拟)）。
+3D 发射器定义（`particles.UnmarshalConfig3DYAML`、`MarshalConfig3DYAML`）同样使用 `version: 1` 并增加 3D 字段；`simulation` 取 `cpu`（默认）或 `gpu`，后者在设备支持时于计算着色器中运行特效，`gpu` 定义在 CPU 上运行时（没有计算着色器时，以及在场景、特效与过场动画中）以 `fallbackMaxParticles` 代替 `maxParticles`，且 `gpu` 定义不能设置只有 CPU 模拟器支持的字段（[GPU 模拟](particles.md#大型-3d-特效的-gpu-模拟)）。
 
 <!-- format: particles#effect -->
 ### 粒子效果

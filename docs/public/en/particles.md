@@ -485,7 +485,7 @@ Every 10k feature path fits well within a 16.6 ms (60 fps) desktop frame budget 
 
 ### GPU simulation for large 3D effects
 
-A 3D definition with `simulation: gpu` steps and packs its particles in compute shaders, so an effect of hundreds of thousands of particles costs the engine goroutine little more than emitting the new ones. On a device without compute (WebGL 2, OpenGL ES 3.0) the same file runs on the CPU, with `fallbackMaxParticles`, when set, in place of `maxParticles`:
+A 3D definition with `simulation: gpu` steps and packs its particles in compute shaders, so an effect of hundreds of thousands of particles costs the engine goroutine little more than emitting the new ones. On a device without compute (WebGL 2, OpenGL ES 3.0), and in scenes, effects and cutscene timelines, which always simulate on the CPU, the same file runs on the CPU with `fallbackMaxParticles`, when set, in place of `maxParticles` (the configuration `CPUConfig3D` returns):
 
 ```yaml
 version: 1
@@ -528,7 +528,7 @@ pass.SetBindGroup(0, camBuf.BindGroup())
 rain.Draw(pass)
 ```
 
-`Step`, `Advance`, `Burst`, `Emit`, `Count`, `Active`, `Clear` and `Reset` behave on both simulators as on `Emitter3D`. The GPU path, `GPUEmitter3D`:
+`Step`, `Advance`, `Burst`, `Emit`, `Count`, `Active`, `Clear` and `Reset` behave on both simulators as on `Emitter3D`; on the CPU, `Count` and `Active` include sub-emitter particles. On the CPU, `Draw` records one instanced quad draw: a `flipbook` definition draws flipbook instances, for which `Flipbook()` reports true and the pipeline needs `ParticlePipelineOptions.Flipbook`, and `trail` or `mesh` and `trail` `drawPasses` are refused, naming the field. The GPU path, `GPUEmitter3D`:
 
 - Emits on the CPU from the same seeded PCG stream as `Emitter3D`, so a particle's spawn position, velocity, lifetime, size, per-axis `SizeScale`, `StartColor`, curve interpolation factor and rotation match the CPU path, and uploads only the new particles; the GPU ages, integrates, expires and packs every slot, and the CPU never reads particle data back.
 - Runs the 3D definition's emission (`RateCurve`, `OverflowKillOldest`, `Emit`), motion, size, per-axis scale, color, `StartColor`, alpha and rotation fields, their min/max curves and per-stop easing, `space: local`, all billboard modes and `ReduceFlashes`.
@@ -537,7 +537,7 @@ rain.Draw(pass)
 - Compacts live instances to the front of the instance buffer and writes the 20-byte `DrawIndexedIndirect` argument buffer on the GPU, then draws only live particles in one `DrawIndexedIndirect` call with no CPU readback.
 - Queues each `Step` until `Prepare` records it, so call `Prepare` every frame the emitter steps, also while it is off screen and `Draw` is skipped.
 - Is visual only: GPU results differ in the last bits between vendors, so keep it out of replay state checks. Cutscene timeline `particles3d:` clips always simulate on the CPU `Emitter3D` regardless of `simulation: gpu` so `Seek` replays deterministically.
-- Refuses, naming the field (`ValidateGPUConfig3D`), instead of falling back: a `maxParticles` the device cannot hold or, for a sorted effect, sort, and the fields only the CPU simulator runs, `maxTotalParticles`, `gravityScale`, `gravityScaleCurve`, `velocityOverLifetime`, `speedModifier`, `limitVelocity`, `dragQuadratic`, `dragMultipliedBySize`, `orbitVelocity`, `radialAccel`, `tangentialAccel`, `damping`, `angularVelocityMin`, `angularVelocityMax`, `alignToVelocity`, `flipbook`, `colliders`, `attractors`, `turbulence`, `trail`, `subEmitters` and `drawPasses`; set `simulation: cpu` for effects that use them.
+- Refuses, naming the field (`ValidateGPUConfig3D`), instead of falling back: a `maxParticles` the device cannot hold or, for a sorted effect, sort, and the fields only the CPU simulator runs, `maxTotalParticles`, `gravityScale`, `gravityScaleCurve`, `velocityOverLifetime`, `speedModifier`, `limitVelocity`, `dragQuadratic`, `dragMultipliedBySize`, `orbitVelocity`, `radialAccel`, `tangentialAccel`, `damping`, `angularVelocityMin`, `angularVelocityMax`, `alignToVelocity`, `flipbook`, `colliders`, `attractors`, `turbulence`, `trail`, `subEmitters` and `drawPasses`; set `simulation: cpu` for effects that use them. Loading and saving (`UnmarshalConfig3DYAML`, `MarshalConfig3DYAML`) and `NewSimulatedEmitter3D` on every device refuse those fields in a `gpu` definition too, so whether a file loads never depends on the device.
 
 ```sh
 go tool nsgo test ./pkg/particles -- -run '^$' -bench 200k
