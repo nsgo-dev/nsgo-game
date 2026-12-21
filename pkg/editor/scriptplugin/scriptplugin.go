@@ -81,10 +81,15 @@ func New(cx *core.Scope, ed *editor.Editor, opts Options) *Host {
 		byName:         map[string]*scriptPlugin{},
 		byMod:          map[string]*scriptPlugin{},
 	}
+	limits := opts.Limits
+	if limits == nil {
+		d := tsx.DefaultLimits
+		limits = &d
+	}
 	h.mgr = modding.NewManager(cx, modding.ManagerOptions{
 		Target:       modding.TargetEditor,
 		GameVersion:  opts.GameVersion,
-		Limits:       opts.Limits,
+		Limits:       limits,
 		Modules:      []modding.ModModule{module(h)},
 		Capabilities: Capabilities(),
 	})
