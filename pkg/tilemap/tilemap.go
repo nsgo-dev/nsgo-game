@@ -1,7 +1,9 @@
 package tilemap
 
 import (
+	"cmp"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -908,9 +910,12 @@ func (o Object) WorldPoints() []core.Point {
 
 // ObjectLayer is a Tiled objectgroup layer.
 //
-// Its zero value is hidden and transparent with unset parallax defaulting to (1, 1); NewObjectLayer returns a visible layer at full opacity with parallax (1, 1) and HasParallax set.
+// Its zero value is hidden and transparent with unset parallax defaulting to (1, 1); NewObjectLayer returns a visible layer at full opacity with parallax (1, 1), HasParallax set, and DrawOrder "topdown".
 type ObjectLayer struct {
-	Name        string
+	Name string
+	// DrawOrder controls tile-object drawing order in DrawObjectLayer: "topdown" (the default when empty)
+	// stable-sorts drawn objects by ascending Y coordinate, and "index" preserves slice order.
+	DrawOrder   string
 	OffsetX     float32
 	OffsetY     float32
 	ParallaxX   float32
@@ -924,10 +929,11 @@ type ObjectLayer struct {
 	Properties  Properties
 }
 
-// NewObjectLayer returns a visible ObjectLayer at full opacity with parallax (1, 1).
+// NewObjectLayer returns a visible ObjectLayer at full opacity with parallax (1, 1) and DrawOrder "topdown".
 func NewObjectLayer(name string, objects ...Object) ObjectLayer {
 	return ObjectLayer{
 		Name:        name,
+		DrawOrder:   "topdown",
 		ParallaxX:   1,
 		ParallaxY:   1,
 		HasParallax: true,
@@ -954,13 +960,16 @@ type Tilemap struct {
 	StaggerAxis   StaggerAxis
 	StaggerIndex  StaggerIndex
 	HexSideLength float32
-	Infinite      bool
-	Layers        []TileLayer
-	ImageLayers   []ImageLayer
-	Tilesets      []*Tileset
-	Objects       []ObjectLayer
-	Properties    Properties
-	// BackgroundColor is the optional map or level background color (such as an LDtk level bgColor / __bgColor).
+	// RenderOrder is the Tiled tile rendering order ("right-down", "right-up", "left-down", or "left-up").
+	// Empty defaults to "right-down" when encoding.
+	RenderOrder string
+	Infinite    bool
+	Layers      []TileLayer
+	ImageLayers []ImageLayer
+	Tilesets    []*Tileset
+	Objects     []ObjectLayer
+	Properties  Properties
+	// BackgroundColor is the optional map or level background color (such as a Tiled map backgroundcolor or an LDtk level bgColor / __bgColor).
 	BackgroundColor core.Color
 	// Neighbours lists adjacent or overlapping levels in a multi-level world (populated by LDtk loaders).
 	Neighbours []LevelNeighbour
@@ -1396,7 +1405,7 @@ func (m *Tilemap) objectAlignmentOffset(align ObjectAlignment, w, h float32) (fl
 	}
 }
 
-// DrawObjectLayer draws every visible tile object in layer into d in object order, applying layer visibility, opacity, tint, offset, parallax, object size, rotation, flip flags, tileset tileoffset, and tileset objectalignment, culling to cam.VisibleBounds() when cam is non-nil.
+// DrawObjectLayer draws every visible tile object in layer into d, applying layer visibility, opacity, tint, offset, parallax, DrawOrder ("topdown" stable-sorted by ascending Y when empty or "topdown", slice order when "index"), object size, rotation, flip flags, tileset tileoffset, and tileset objectalignment, culling to cam.VisibleBounds() when cam is non-nil.
 func (m *Tilemap) DrawObjectLayer(d *core.Drawing, layer *ObjectLayer, cam *Camera) {
 	if layer == nil || !layer.Visible || layer.Opacity <= 0 || isInvisibleTint(layer.TintColor, layer.Tinted) || len(layer.Objects) == 0 {
 		return
@@ -1416,8 +1425,51 @@ func (m *Tilemap) DrawObjectLayer(d *core.Drawing, layer *ObjectLayer, cam *Came
 		vbMaxY = vbMinY + float64(vb.Size.Height)
 	}
 
+	var idxBuf [64]int
+	var order []int
+	useOrder := false
+	if layer.DrawOrder != "index" && len(layer.Objects) > 1 {
+		order = idxBuf[:0]
+		sorted := true
+		var prevY float32
+		hasPrev := false
+		for i := range layer.Objects {
+			o := &layer.Objects[i]
+			if o.Shape != ObjectTile || !o.Visible || o.GID == 0 {
+				continue
+			}
+			if math.IsNaN(float64(o.X)) || math.IsInf(float64(o.X), 0) || math.IsNaN(float64(o.Y)) || math.IsInf(float64(o.Y), 0) {
+				continue
+			}
+			if hasPrev && o.Y < prevY {
+				sorted = false
+			}
+			prevY = o.Y
+			hasPrev = true
+			order = append(order, i)
+		}
+		if len(order) == 0 {
+			return
+		}
+		if !sorted {
+			slices.SortStableFunc(order, func(a, b int) int {
+				return cmp.Compare(layer.Objects[a].Y, layer.Objects[b].Y)
+			})
+		}
+		useOrder = true
+	}
+
+	count := len(layer.Objects)
+	if useOrder {
+		count = len(order)
+	}
+
 	savedLayer := false
-	for i := range layer.Objects {
+	for pos := range count {
+		i := pos
+		if useOrder {
+			i = order[pos]
+		}
 		o := &layer.Objects[i]
 		if o.Shape != ObjectTile || !o.Visible || o.GID == 0 {
 			continue

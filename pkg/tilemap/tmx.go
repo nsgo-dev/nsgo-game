@@ -108,6 +108,14 @@ func parseXMLFloat32(val string, line, col int, field, fix string) (float32, err
 	return float32(f), nil
 }
 
+func parseXMLFloat64(val string, line, col int, field, fix string) (float64, error) {
+	f, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, xmlAttrErr(line, col, field, "a finite number", fix, "invalid number "+strconv.Quote(val), err)
+	}
+	return f, nil
+}
+
 func parseXMLBoolAttr(val string, line, col int, field, fix string) (bool, error) {
 	switch strings.TrimSpace(val) {
 	case "1", "true":
@@ -289,6 +297,10 @@ func parseXMLMap(r *xmlReader, start xmlStartElement, line, col int) (tiledMap, 
 			m.StaggerIndex = a.Value
 		case "hexsidelength":
 			m.HexSideLength, err = parseXMLFloat32(a.Value, line, col, "hexsidelength", fixTiledXML)
+		case "renderorder":
+			m.RenderOrder = a.Value
+		case "backgroundcolor":
+			m.BackgroundColor = a.Value
 		case "infinite":
 			m.Infinite, err = parseXMLBoolAttr(a.Value, line, col, "infinite", fixTiledXML)
 		case "parallaxoriginx":
@@ -390,6 +402,11 @@ func parseXMLTileset(r *xmlReader, start xmlStartElement, line, col int, embedde
 			}
 			ref.Tiles = append(ref.Tiles, tile)
 			return true, nil
+		case "wangsets":
+			if err := parseXMLWangSets(r, cl, cc, fix, &ref.WangSets); err != nil {
+				return true, nest(err, "wangsets")
+			}
+			return true, nil
 		}
 		return false, nil
 	})
@@ -417,6 +434,10 @@ func parseXMLTile(r *xmlReader, start xmlStartElement, line, col int, fix string
 			tile.Width, err = parseXMLFloat32(a.Value, line, col, "width", fix)
 		case "height":
 			tile.Height, err = parseXMLFloat32(a.Value, line, col, "height", fix)
+		case "probability":
+			var v float64
+			v, err = parseXMLFloat64(a.Value, line, col, "probability", fix)
+			tile.Probability = &v
 		}
 		if err != nil {
 			return tiledTile{}, err
@@ -482,6 +503,146 @@ func parseXMLAnimation(r *xmlReader, line, col int, fix string) ([]tiledAnimFram
 		return true, nil
 	})
 	return frames, err
+}
+
+func parseXMLWangSets(r *xmlReader, line, col int, fix string, dst *[]tiledWangSet) error {
+	return r.walkChildren(line, col, "", "wangsets", nil, func(t xmlStartElement, cl, cc int) (bool, error) {
+		if t.Name.Local != "wangset" {
+			return false, nil
+		}
+		wi := len(*dst)
+		ws, err := parseXMLWangSet(r, t, cl, cc, fix)
+		if err != nil {
+			return true, nest(err, idxPath("", wi, ""))
+		}
+		*dst = append(*dst, ws)
+		return true, nil
+	})
+}
+
+func parseXMLWangSet(r *xmlReader, start xmlStartElement, line, col int, fix string) (tiledWangSet, error) {
+	ws := tiledWangSet{line: int32(line), col: int32(col)}
+	for _, a := range start.Attr {
+		var err error
+		switch a.Name.Local {
+		case "name":
+			ws.Name = a.Value
+		case "type":
+			ws.Type = a.Value
+		case "class":
+			ws.Class = a.Value
+		case "tile":
+			var v int
+			v, err = parseXMLInt(a.Value, line, col, "tile", fix)
+			ws.Tile = &v
+		}
+		if err != nil {
+			return tiledWangSet{}, err
+		}
+	}
+
+	err := r.walkChildren(line, col, "", "wangset", nil, func(t xmlStartElement, cl, cc int) (bool, error) {
+		switch t.Name.Local {
+		case "properties":
+			return true, parseXMLPropsChild(r, cl, cc, &ws.Properties)
+		case "wangcolor":
+			if len(ws.Colors) >= 255 {
+				return true, tiledErr(cl, cc, "colors", "wang set exceeds 255 colors", "", "keep a Wang set to at most 255 colors in Tiled", nil)
+			}
+			ci := len(ws.Colors)
+			wc, err := parseXMLWangColor(r, t, cl, cc, fix)
+			if err != nil {
+				return true, nest(err, idxPath("colors", ci, ""))
+			}
+			ws.Colors = append(ws.Colors, wc)
+			return true, nil
+		case "wangtile":
+			wti := len(ws.WangTiles)
+			wt, err := parseXMLWangTile(r, t, cl, cc, fix)
+			if err != nil {
+				return true, nest(err, idxPath("wangtiles", wti, ""))
+			}
+			ws.WangTiles = append(ws.WangTiles, wt)
+			return true, nil
+		}
+		return false, nil
+	})
+	return ws, err
+}
+
+func parseXMLWangColor(r *xmlReader, start xmlStartElement, line, col int, fix string) (tiledWangColor, error) {
+	wc := tiledWangColor{line: int32(line), col: int32(col)}
+	for _, a := range start.Attr {
+		var err error
+		switch a.Name.Local {
+		case "name":
+			wc.Name = a.Value
+		case "color":
+			wc.Color = a.Value
+		case "class":
+			wc.Class = a.Value
+		case "tile":
+			var v int
+			v, err = parseXMLInt(a.Value, line, col, "tile", fix)
+			wc.Tile = &v
+		case "probability":
+			var v float64
+			v, err = parseXMLFloat64(a.Value, line, col, "probability", fix)
+			wc.Probability = &v
+		}
+		if err != nil {
+			return tiledWangColor{}, err
+		}
+	}
+
+	err := r.walkChildren(line, col, "", "wangcolor", nil, func(t xmlStartElement, cl, cc int) (bool, error) {
+		if t.Name.Local == "properties" {
+			return true, parseXMLPropsChild(r, cl, cc, &wc.Properties)
+		}
+		return false, nil
+	})
+	return wc, err
+}
+
+func parseXMLWangTile(r *xmlReader, start xmlStartElement, line, col int, fix string) (tiledWangTile, error) {
+	wt := tiledWangTile{line: int32(line), col: int32(col)}
+	for _, a := range start.Attr {
+		var err error
+		switch a.Name.Local {
+		case "tileid":
+			wt.TileID, err = parseXMLUint32(a.Value, line, col, "tileid", fix)
+		case "wangid":
+			wt.WangID, err = parseXMLWangID(a.Value, line, col, "wangid", fix)
+		}
+		if err != nil {
+			return tiledWangTile{}, err
+		}
+	}
+	return wt, r.skip()
+}
+
+func parseXMLWangID(val string, line, col int, field, fix string) ([]int, error) {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" || strings.Count(trimmed, ",") != 7 {
+		return nil, tiledErr(line, col, field, "wangid must have 8 entries", "8 entries [Top, TopRight, Right, BottomRight, Bottom, BottomLeft, Left, TopLeft]", fix, nil)
+	}
+	out := make([]int, 8)
+	rem := trimmed
+	for i := range 8 {
+		var tok string
+		if i < 7 {
+			tok, rem, _ = strings.Cut(rem, ",")
+		} else {
+			tok = rem
+		}
+		tok = strings.TrimSpace(tok)
+		v, err := strconv.Atoi(tok)
+		if err != nil {
+			return nil, xmlAttrErr(line, col, field, "8 comma-separated integers in 0..255", fix, "invalid wangid entry "+strconv.Quote(tok), err)
+		}
+		out[i] = v
+	}
+	return out, nil
 }
 
 func parseXMLProperties(r *xmlReader, line, col int) ([]tiledProperty, error) {
@@ -553,6 +714,8 @@ func parseXMLLayerCommon(attrs []xmlAttr, line, col int, l *tiledLayer) error {
 			l.Opacity = &v
 		case "tintcolor":
 			l.TintColor = a.Value
+		case "draworder":
+			l.DrawOrder = a.Value
 		case "visible":
 			var b bool
 			b, err = parseXMLBoolAttr(a.Value, line, col, "visible", fixTiledXML)

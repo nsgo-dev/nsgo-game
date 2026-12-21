@@ -31,6 +31,11 @@ func EncodeTiled(m *Tilemap) ([]byte, error) {
 		return nil, fmt.Errorf("tilemap: EncodeTiled: tile size %gx%g must be finite and positive", m.TileWidth, m.TileHeight)
 	}
 
+	renderOrder, err := parseTiledRenderOrder(m.RenderOrder)
+	if err != nil {
+		return nil, fmt.Errorf("tilemap: EncodeTiled: %w", err)
+	}
+
 	layers, err := encodeTiledLayers(m)
 	if err != nil {
 		return nil, err
@@ -47,9 +52,12 @@ func EncodeTiled(m *Tilemap) ([]byte, error) {
 		Tilesets:      make([]tmjTileset, 0, len(m.Tilesets)),
 		Layers:        layers,
 		Type:          "map",
-		RenderOrder:   "right-down",
+		RenderOrder:   renderOrder,
 		TiledVersion:  "1.10",
 		FormatVersion: "1.10",
+	}
+	if m.BackgroundColor != 0 {
+		out.BackgroundColor = formatTiledColor(m.BackgroundColor)
 	}
 	if m.Orientation == OrientationStaggered || m.Orientation == OrientationHexagonal {
 		out.StaggerAxis = formatTiledStaggerAxis(m.StaggerAxis)
@@ -67,7 +75,11 @@ func EncodeTiled(m *Tilemap) ([]byte, error) {
 		if ts == nil {
 			continue
 		}
-		out.Tilesets = append(out.Tilesets, encodeTiledTileset(m, ts))
+		encTS, err := encodeTiledTileset(m, ts)
+		if err != nil {
+			return nil, err
+		}
+		out.Tilesets = append(out.Tilesets, encTS)
 	}
 
 	var buf bytes.Buffer
@@ -133,6 +145,9 @@ func formatObjectAlignment(a ObjectAlignment) string {
 }
 
 func formatTiledColor(c core.Color) string {
+	if c == core.Transparent {
+		return "#00000000"
+	}
 	r := uint32(c>>24) & 0xff
 	g := uint32(c>>16) & 0xff
 	b := uint32(c>>8) & 0xff
@@ -171,7 +186,7 @@ func encodeTiledProperties(props Properties) []tmjProperty {
 	return out
 }
 
-func encodeTiledTileset(m *Tilemap, ts *Tileset) tmjTileset {
+func encodeTiledTileset(m *Tilemap, ts *Tileset) (tmjTileset, error) {
 	out := tmjTileset{
 		FirstGID:        ts.FirstGID,
 		Name:            ts.Name,
@@ -199,6 +214,30 @@ func encodeTiledTileset(m *Tilemap, ts *Tileset) tmjTileset {
 	}
 	for id := range ts.TileProbabilities {
 		idSet[id] = struct{}{}
+	}
+	var wangTileProbs map[uint32]float64
+	for _, ws := range ts.WangSets {
+		for _, wt := range ws.WangTiles {
+			if _, ok := ts.TileProbabilities[wt.TileID]; ok {
+				continue
+			}
+			if _, ok := wangTileProbs[wt.TileID]; ok {
+				continue
+			}
+			if wt.zeroProbability {
+				if wangTileProbs == nil {
+					wangTileProbs = make(map[uint32]float64)
+				}
+				wangTileProbs[wt.TileID] = 0
+				idSet[wt.TileID] = struct{}{}
+			} else if wt.Probability > 0 && wt.Probability != 1 && !math.IsNaN(wt.Probability) && !math.IsInf(wt.Probability, 0) {
+				if wangTileProbs == nil {
+					wangTileProbs = make(map[uint32]float64)
+				}
+				wangTileProbs[wt.TileID] = wt.Probability
+				idSet[wt.TileID] = struct{}{}
+			}
+		}
 	}
 	for id := range ts.Animations {
 		idSet[id] = struct{}{}
@@ -237,6 +276,12 @@ func encodeTiledTileset(m *Tilemap, ts *Tileset) tmjTileset {
 				}
 			}
 			if prob, ok := ts.TileProbabilities[id]; ok {
+				if prob < 0 || math.IsNaN(prob) || math.IsInf(prob, 0) {
+					return tmjTileset{}, fmt.Errorf("tilemap: EncodeTiled: tileset %q tile %d has invalid probability %v", ts.Name, id, prob)
+				}
+				p := prob
+				t.Probability = &p
+			} else if prob, ok := wangTileProbs[id]; ok {
 				p := prob
 				t.Probability = &p
 			}
@@ -252,7 +297,10 @@ func encodeTiledTileset(m *Tilemap, ts *Tileset) tmjTileset {
 				t.Animation = frames
 			}
 			if cg := ts.TileCollisions[id]; cg != nil {
-				layer := encodeTiledObjectLayer(*cg)
+				layer, err := encodeTiledObjectLayer(*cg, "index")
+				if err != nil {
+					return tmjTileset{}, err
+				}
 				t.ObjectGroup = &layer
 			} else if shapes := ts.Shapes[id]; len(shapes) > 0 {
 				layer := encodeTileShapesAsObjectGroup(shapes)
@@ -270,7 +318,7 @@ func encodeTiledTileset(m *Tilemap, ts *Tileset) tmjTileset {
 	if len(ts.WangSets) > 0 {
 		out.WangSets = encodeTiledWangSets(ts.WangSets)
 	}
-	return out
+	return out, nil
 }
 
 func encodeTilePropertiesWithFlags(m *Tilemap, ts *Tileset, localID uint32) []tmjProperty {
@@ -350,10 +398,11 @@ func encodeTileShapesAsObjectGroup(shapes []TileShape) tmjLayer {
 		objs = append(objs, o)
 	}
 	return tmjLayer{
-		Type:    "objectgroup",
-		Opacity: &op,
-		Visible: &vis,
-		Objects: objs,
+		Type:      "objectgroup",
+		DrawOrder: "index",
+		Opacity:   &op,
+		Visible:   &vis,
+		Objects:   objs,
 	}
 }
 
@@ -408,11 +457,12 @@ func encodeTiledWangSets(sets []WangSet) []tmjWangSet {
 		colors := make([]tmjWangColor, len(ws.Colors))
 		for ci, c := range ws.Colors {
 			ct := c.Tile
-			prob := c.Probability
+			prob := c.weight()
 			wc := tmjWangColor{
 				Name:        c.Name,
 				Tile:        &ct,
 				Probability: &prob,
+				Class:       c.Class,
 				Properties:  encodeTiledProperties(c.Properties),
 			}
 			if c.Color != 0 {
@@ -434,6 +484,7 @@ func encodeTiledWangSets(sets []WangSet) []tmjWangSet {
 		out[i] = tmjWangSet{
 			Name:       ws.Name,
 			Type:       typ,
+			Class:      ws.Class,
 			Tile:       &tile,
 			Colors:     colors,
 			WangTiles:  tiles,
@@ -467,7 +518,11 @@ func encodeTiledLayers(m *Tilemap) ([]tmjLayer, error) {
 		case layerKindObject:
 			if ref.index >= 0 && ref.index < len(m.Objects) && !seenObject[ref.index] {
 				seenObject[ref.index] = true
-				out = append(out, encodeTiledObjectLayer(m.Objects[ref.index]))
+				ol, err := encodeTiledObjectLayer(m.Objects[ref.index], "topdown")
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, ol)
 			}
 		}
 	}
@@ -487,7 +542,11 @@ func encodeTiledLayers(m *Tilemap) ([]tmjLayer, error) {
 	}
 	for i := range m.Objects {
 		if !seenObject[i] {
-			out = append(out, encodeTiledObjectLayer(m.Objects[i]))
+			ol, err := encodeTiledObjectLayer(m.Objects[i], "topdown")
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, ol)
 		}
 	}
 	return out, nil
@@ -591,9 +650,13 @@ func encodeTiledImageLayer(l *ImageLayer) tmjLayer {
 	return out
 }
 
-func encodeTiledObjectLayer(l ObjectLayer) tmjLayer {
+func encodeTiledObjectLayer(l ObjectLayer, defaultDrawOrder string) (tmjLayer, error) {
 	op := l.Opacity
 	vis := l.Visible
+	drawOrder, err := parseTiledDrawOrder(l.DrawOrder, defaultDrawOrder)
+	if err != nil {
+		return tmjLayer{}, fmt.Errorf("tilemap: EncodeTiled: object layer %q: %w", l.Name, err)
+	}
 	objs := make([]tmjObject, len(l.Objects))
 	for i, o := range l.Objects {
 		objs[i] = encodeTiledObject(o)
@@ -601,6 +664,7 @@ func encodeTiledObjectLayer(l ObjectLayer) tmjLayer {
 	out := tmjLayer{
 		Name:       l.Name,
 		Type:       "objectgroup",
+		DrawOrder:  drawOrder,
 		OffsetX:    l.OffsetX,
 		OffsetY:    l.OffsetY,
 		Opacity:    &op,
@@ -612,7 +676,7 @@ func encodeTiledObjectLayer(l ObjectLayer) tmjLayer {
 	if l.Tinted || l.TintColor != 0 {
 		out.TintColor = formatTiledColor(l.TintColor)
 	}
-	return out
+	return out, nil
 }
 
 func encodeTiledObject(o Object) tmjObject {
@@ -681,24 +745,25 @@ func encodeTiledObject(o Object) tmjObject {
 }
 
 type tmjMap struct {
-	Type          string        `json:"type"`
-	FormatVersion string        `json:"version"`
-	TiledVersion  string        `json:"tiledversion"`
-	Orientation   string        `json:"orientation"`
-	RenderOrder   string        `json:"renderorder"`
-	Width         int           `json:"width"`
-	Height        int           `json:"height"`
-	TileWidth     float32       `json:"tilewidth"`
-	TileHeight    float32       `json:"tileheight"`
-	StaggerAxis   string        `json:"staggeraxis,omitempty"`
-	StaggerIndex  string        `json:"staggerindex,omitempty"`
-	HexSideLength float32       `json:"hexsidelength,omitempty"`
-	Infinite      bool          `json:"infinite"`
-	ParallaxOrgX  float32       `json:"parallaxoriginx,omitempty"`
-	ParallaxOrgY  float32       `json:"parallaxoriginy,omitempty"`
-	Properties    []tmjProperty `json:"properties,omitempty"`
-	Tilesets      []tmjTileset  `json:"tilesets"`
-	Layers        []tmjLayer    `json:"layers"`
+	Type            string        `json:"type"`
+	FormatVersion   string        `json:"version"`
+	TiledVersion    string        `json:"tiledversion"`
+	Orientation     string        `json:"orientation"`
+	RenderOrder     string        `json:"renderorder"`
+	BackgroundColor string        `json:"backgroundcolor,omitempty"`
+	Width           int           `json:"width"`
+	Height          int           `json:"height"`
+	TileWidth       float32       `json:"tilewidth"`
+	TileHeight      float32       `json:"tileheight"`
+	StaggerAxis     string        `json:"staggeraxis,omitempty"`
+	StaggerIndex    string        `json:"staggerindex,omitempty"`
+	HexSideLength   float32       `json:"hexsidelength,omitempty"`
+	Infinite        bool          `json:"infinite"`
+	ParallaxOrgX    float32       `json:"parallaxoriginx,omitempty"`
+	ParallaxOrgY    float32       `json:"parallaxoriginy,omitempty"`
+	Properties      []tmjProperty `json:"properties,omitempty"`
+	Tilesets        []tmjTileset  `json:"tilesets"`
+	Layers          []tmjLayer    `json:"layers"`
 }
 
 type tmjTileset struct {
@@ -741,6 +806,7 @@ type tmjAnimFrame struct {
 type tmjWangSet struct {
 	Name       string         `json:"name"`
 	Type       string         `json:"type"`
+	Class      string         `json:"class,omitempty"`
 	Tile       *int           `json:"tile,omitempty"`
 	Colors     []tmjWangColor `json:"colors"`
 	WangTiles  []tmjWangTile  `json:"wangtiles"`
@@ -752,6 +818,7 @@ type tmjWangColor struct {
 	Color       string        `json:"color,omitempty"`
 	Tile        *int          `json:"tile,omitempty"`
 	Probability *float64      `json:"probability,omitempty"`
+	Class       string        `json:"class,omitempty"`
 	Properties  []tmjProperty `json:"properties,omitempty"`
 }
 
@@ -763,6 +830,7 @@ type tmjWangTile struct {
 type tmjLayer struct {
 	Name        string        `json:"name"`
 	Type        string        `json:"type"`
+	DrawOrder   string        `json:"draworder,omitempty"`
 	Width       int           `json:"width,omitempty"`
 	Height      int           `json:"height,omitempty"`
 	StartX      int           `json:"startx,omitempty"`
