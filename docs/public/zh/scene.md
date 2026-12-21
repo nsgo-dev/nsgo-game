@@ -333,7 +333,7 @@ objects:
         rate: 120
 ```
 
-`sceneformat.Build` 在 `BuiltObject.Effect` 上构建活动的 `particles.EffectPlayer`，按名称顺序应用参数，并在对象的世界位置启动；`BuiltScene.Update` 步进它，`BuiltScene.Draw` 通过 `EffectPlayer.Tint` 按 Z 顺序绘制它，对象与图层的 modulate 和透明度会像作用于单个发射器那样淡化其粒子与拖尾，`BuiltObject.Sync` 跟随移动或调整了 modulate 的对象。`BuiltScene.SetParticleQuality` 把游戏当前的画质等级传给每个已构建的播放器，由每个发射器的 `minQuality` 决定是否播放。场景设置了效果未声明的参数、缺失的以文件引用的发射器，以及图集缺少帧，都会被 `game check` 报告。
+`sceneformat.Build` 和 `BuiltScene.Instantiate` 在 `BuiltObject.Effect` 上构建活动的 `particles.EffectPlayer`，按名称顺序应用参数，并在对象的世界位置启动；`BuiltScene.Update` 步进它，`BuiltScene.Draw` 通过 `EffectPlayer.Tint` 按 Z 顺序绘制它，对象与图层的 modulate 和透明度会像作用于单个发射器那样淡化其粒子与拖尾，`BuiltObject.Sync` 跟随移动或调整了 modulate 的对象。2D 发射器文件的 `x`、`y` 和 `rotation` 是对象坐标系中的偏移，无论对象直接引用该文件还是通过效果引用。`BuiltScene.SetParticleQuality` 把游戏当前的画质等级传给每个已构建的播放器（包括之后实例化的），由每个发射器的 `minQuality` 决定是否播放。场景设置了效果未声明的参数、缺失的以文件引用的发射器，以及图集缺少帧，都会被 `game check` 报告。
 
 ## 场景文件中的声音发射器与声音区域
 

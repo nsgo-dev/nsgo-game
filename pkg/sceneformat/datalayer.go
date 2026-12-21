@@ -957,6 +957,7 @@ type stagedObject struct {
 	localObjs        map[string]*BuiltObject
 	drawables        []layerDrawable
 	emitters         []*BuiltObject
+	effects          []*BuiltObject
 	materialed       []*BuiltObject
 	stagedLights     []stagedLightEntry
 	stagedOccs       []stagedOccEntry
@@ -1012,9 +1013,10 @@ func (s *BuiltScene) stageUnprefixedObject(
 	localObjs := make(map[string]*BuiltObject)
 	var drawables []layerDrawable
 	var emitters []*BuiltObject
+	var effects []*BuiltObject
 	var materialed []*BuiltObject
 
-	rootBO, err := buildSubtreeObject(s, s.visTable, bl, parent, &od, resolver, *getters, localObjs, &drawables, &emitters, &materialed)
+	rootBO, err := buildSubtreeObject(s, s.visTable, bl, parent, &od, resolver, *getters, localObjs, &drawables, &emitters, &effects, &materialed)
 	if err != nil {
 		// objectPath locates a data-layer object in the scene Build was given; a Streamer cell's object has no document path to report.
 		if objectPath == nil {
@@ -1163,6 +1165,7 @@ func (s *BuiltScene) stageUnprefixedObject(
 		localObjs:        localObjs,
 		drawables:        drawables,
 		emitters:         emitters,
+		effects:          effects,
 		materialed:       materialed,
 		stagedLights:     stagedLights,
 		stagedOccs:       stagedOccs,
@@ -1397,6 +1400,7 @@ func (s *BuiltScene) commitStagedObjects(
 		if len(st.emitters) > 0 {
 			bl.Emitters = append(bl.Emitters, st.emitters...)
 		}
+		s.registerEffects(bl, st.effects)
 		if len(st.materialed) > 0 {
 			s.materialed = append(s.materialed, st.materialed...)
 		}

@@ -865,6 +865,7 @@ func (e *Editor) drawEditScene(d *core.Drawing, scene *sceneformat.BuiltScene, s
 	type hiddenEmitter struct {
 		bo *sceneformat.BuiltObject
 		em *particles.Emitter
+		fx *particles.EffectPlayer
 	}
 	var restore []faded
 	var restoreEmitters []hiddenEmitter
@@ -878,9 +879,9 @@ func (e *Editor) drawEditScene(d *core.Drawing, scene *sceneformat.BuiltScene, s
 						restore = append(restore, faded{bo: bo, alpha: bo.Sprite.Alpha})
 						bo.Sprite.Alpha = 0
 					}
-					if h && bo.Emitter != nil {
-						restoreEmitters = append(restoreEmitters, hiddenEmitter{bo, bo.Emitter})
-						bo.Emitter = nil
+					if h && (bo.Emitter != nil || bo.Effect != nil) {
+						restoreEmitters = append(restoreEmitters, hiddenEmitter{bo, bo.Emitter, bo.Effect})
+						bo.Emitter, bo.Effect = nil, nil
 					}
 					if h && bo.Skeleton != nil {
 						restore = append(restore, faded{bo: bo, alpha: bo.Skeleton.Alpha, isSkel: true})
@@ -900,7 +901,7 @@ func (e *Editor) drawEditScene(d *core.Drawing, scene *sceneformat.BuiltScene, s
 		if !isFiniteFloat32(scale) || scale == 0 || !isFiniteFloat32(layer.Rotation) {
 			return
 		}
-		if layer.Tilemap != nil || layer.Map != nil || len(layer.Batches) > 0 || len(layer.Emitters) > 0 || len(layer.Skeletons) > 0 {
+		if layer.Tilemap != nil || layer.Map != nil || len(layer.Batches) > 0 || len(layer.Emitters) > 0 || len(layer.Effects) > 0 || len(layer.Skeletons) > 0 {
 			m := e.layerAffineFor(layer.Space, layer.ParallaxX, layer.ParallaxY)
 			dst.Save()
 			applyAffine(dst, m)
@@ -994,7 +995,7 @@ func (e *Editor) drawEditScene(d *core.Drawing, scene *sceneformat.BuiltScene, s
 		}
 	}
 	for _, he := range restoreEmitters {
-		he.bo.Emitter = he.em
+		he.bo.Emitter, he.bo.Effect = he.em, he.fx
 	}
 }
 
