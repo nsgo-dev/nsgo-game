@@ -7,7 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// RigidWorld queries. They see each body at its current pose, a box turned by its Angle included, and all but QueryPoint see its Tiles, sharing the hit types and QueryMask of World's queries: QueryBodies selects bodies that are not sensors, QuerySensors sensors, and QueryTiles and QueryOneWay the tiles. A zero QueryMask means QueryAll and a zero LayerMask means LayerAll; a body matches when its effective Layer shares a bit with the LayerMask, which leaves the tiles alone (TileLayer and TileMask filter only what the tiles collide with).
+// RigidWorld queries. They see each body at its current pose, a box turned by its Angle included, and all but QueryPoint see its Tiles and TileLayers, sharing the hit types and QueryMask of World's queries: QueryBodies selects bodies that are not sensors, QuerySensors sensors, and QueryTiles and QueryOneWay the tiles. A zero QueryMask means QueryAll and a zero LayerMask means LayerAll; bodies match when their effective Layer shares a bit with LayerMask, and tile grids match via TileLayer, TileGridLayers, and per-cell TileGridCellLayers (defaulting to LayerAll when unset).
 
 // WorldShape returns b's shape at its current pose in world coordinates: a Box or Circle where (X, Y) puts it, a Box turned by a non-zero Angle as a Polygon, and a Polygon, Capsule, Segment or Chain as Step last placed it, or where its current pose puts it if it was moved since.
 func (b *RigidBody) WorldShape() Shape {
@@ -77,12 +77,15 @@ func (w *RigidWorld) QueryPoint(x, y float32, mask QueryMask, layerMask LayerMas
 
 // QueryPointWith returns the bodies of w matching opts whose shape contains (x, y), in RigidWorld.Bodies order.
 func (w *RigidWorld) QueryPointWith(x, y float32, opts QueryOptions) []*RigidBody {
-	if w == nil {
+	if w == nil || !isFinite32(x) || !isFinite32(y) {
 		return nil
 	}
 	mask := opts.QueryMask
 	if mask == 0 {
 		mask = QueryAll
+	}
+	if mask&(QueryBodies|QuerySensors) == 0 {
+		return nil
 	}
 	layerMask := effectiveLayer(opts.LayerMask)
 	var hits []*RigidBody
@@ -158,13 +161,11 @@ func (w *RigidWorld) QueryOverlapWith(shape Shape, opts QueryOptions) []OverlapH
 			hits = append(hits, OverlapHit{RigidBody: b, Contact: c})
 		}
 	}
-	hits = appendTileOverlapsFiltered(hits, w.Tiles, layerMask, shape, mask)
+	if tileGridMatchesLayer(w.Tiles, w.TileLayer, layerMask) {
+		hits = appendTileOverlapsFiltered(hits, w.Tiles, layerMask, shape, mask)
+	}
 	for _, g := range w.TileLayers {
-		if g == nil {
-			continue
-		}
-		gl, _ := tileGridLayers(g, 0, 0)
-		if (effectiveLayer(gl) & layerMask) == 0 {
+		if !tileGridMatchesLayer(g, 0, layerMask) {
 			continue
 		}
 		hits = appendTileOverlapsFiltered(hits, g, layerMask, shape, mask)
@@ -232,15 +233,11 @@ func (w *RigidWorld) RaycastWith(from, to core.Point, opts RaycastOptions) []Ray
 		}
 	}
 	if mask&(QueryTiles|QueryOneWay) != 0 {
-		if w.Tiles != nil {
+		if tileGridMatchesLayer(w.Tiles, w.TileLayer, layerMask) {
 			hits = append(hits, raycastTilesOpt(fx, fy, dx, dy, w.Tiles, layerMask, mask, 1, false, opts.HitFromInside)...)
 		}
 		for _, g := range w.TileLayers {
-			if g == nil {
-				continue
-			}
-			gl, _ := tileGridLayers(g, 0, 0)
-			if (effectiveLayer(gl) & layerMask) == 0 {
+			if !tileGridMatchesLayer(g, 0, layerMask) {
 				continue
 			}
 			hits = append(hits, raycastTilesOpt(fx, fy, dx, dy, g, layerMask, mask, 1, false, opts.HitFromInside)...)
@@ -293,15 +290,11 @@ func (w *RigidWorld) RaycastFirstWith(from, to core.Point, opts RaycastOptions) 
 				maxT = float64(tiles[0].T)
 			}
 		}
-		if w.Tiles != nil {
+		if tileGridMatchesLayer(w.Tiles, w.TileLayer, layerMask) {
 			checkGrid(w.Tiles)
 		}
 		for _, g := range w.TileLayers {
-			if g == nil {
-				continue
-			}
-			gl, _ := tileGridLayers(g, 0, 0)
-			if (effectiveLayer(gl) & layerMask) == 0 {
+			if !tileGridMatchesLayer(g, 0, layerMask) {
 				continue
 			}
 			checkGrid(g)

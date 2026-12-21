@@ -83,11 +83,22 @@ func raycastHull(fx, fy, dx, dy float64, h *hull) (RaycastHit, bool) {
 }
 
 func raycastHullOpt(fx, fy, dx, dy float64, h *hull, hitFromInside bool) (RaycastHit, bool) {
-	if h.r > 0 && h.coreDistance(vec2{fx, fy}) < h.r {
-		if !hitFromInside {
-			return RaycastHit{}, false
+	if h.r > 0 {
+		d := h.coreDistance(vec2{fx, fy})
+		if d < h.r {
+			if !hitFromInside {
+				return RaycastHit{}, false
+			}
+			return rayStartHit(fx, fy), true
 		}
-		return rayStartHit(fx, fy), true
+		if d == h.r {
+			if !hitFromInside {
+				return RaycastHit{}, false
+			}
+			if dx == 0 && dy == 0 {
+				return rayStartHit(fx, fy), true
+			}
+		}
 	}
 	var best rayPiece
 	switch {
@@ -119,7 +130,7 @@ func raycastHullOpt(fx, fy, dx, dy float64, h *hull, hitFromInside bool) (Raycas
 			}
 		}
 	}
-	if !best.ok {
+	if !best.ok || (!hitFromInside && best.t == 0) {
 		return RaycastHit{}, false
 	}
 	return rayHitAt(fx, fy, dx, dy, best), true
@@ -156,6 +167,9 @@ func raycastCorePolygonOpt(fx, fy, dx, dy float64, h *hull, hitFromInside bool) 
 			return RaycastHit{}, false
 		}
 		return rayStartHit(fx, fy), true
+	}
+	if tNear == 0 && !hitFromInside {
+		return RaycastHit{}, false
 	}
 	return rayHitAt(fx, fy, dx, dy, rayPiece{t: tNear, nx: nx, ny: ny}), true
 }

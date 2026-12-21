@@ -158,9 +158,7 @@ func (w *World) testMotionCore(body *Body, dx, dy float32, opt MoveOptions) (res
 			recovered = true
 		}
 		push := ov.pushDepth
-		if safeMargin > 0 {
-			push += safeMargin
-		} else if ov.nx != 0 && ov.ny != 0 {
+		if ov.nx != 0 && ov.ny != 0 {
 			push += slideDepenNudge
 		}
 		recX += float64(ov.nx * push)
@@ -190,54 +188,118 @@ func (w *World) testMotionCore(body *Body, dx, dy float32, opt MoveOptions) (res
 	}
 
 	// 4. Single-hit sweep from recovered pose along (dx, dy).
-	var firstHit sweepHit
+	var exactHit sweepHit
 	for i := range movers {
 		cur := translateHull(&movers[i].h, recX, recY)
 		cand := w.sweepAll(body, movers[i].layer, movers[i].mask, &cur, fx, fy, cfg, grid, opt.RigidBodies, opt.Exclude)
-		if cand.hit && (!firstHit.hit || cand.t < firstHit.t) {
-			firstHit = cand
+		if cand.hit && (!exactHit.hit || cand.t < exactHit.t) {
+			exactHit = cand
 		}
 	}
 
-	if !firstHit.hit {
-		if recovered && opt.RecoveryAsCollision {
-			out := testMotionResultFromHit(firstRecHit, 1, 1, fx, fy, 0, 0, recX, recY, true, firstRecHit.pushDepth)
-			return out, recX + fx, recY + fy, true
+	var hitInfo sweepHit
+	var safeFrac, unsafeFrac, hitDepth float64
+	if safeMargin == 0 {
+		if !exactHit.hit {
+			if recovered && opt.RecoveryAsCollision {
+				out := testMotionResultFromHit(firstRecHit, 1, 1, fx, fy, 0, 0, recX, recY, true, firstRecHit.pushDepth)
+				return out, recX + fx, recY + fy, true
+			}
+			return TestMotionResult{
+				Hit:            false,
+				SafeFraction:   1,
+				UnsafeFraction: 1,
+				Travel:         core.Point{X: core.Points(fx), Y: core.Points(fy)},
+				Recovery:       core.Point{X: core.Points(recX), Y: core.Points(recY)},
+				Recovered:      recovered,
+			}, recX + fx, recY + fy, false
 		}
-		return TestMotionResult{
-			Hit:            false,
-			SafeFraction:   1,
-			UnsafeFraction: 1,
-			Travel:         core.Point{X: core.Points(fx), Y: core.Points(fy)},
-			Recovery:       core.Point{X: core.Points(recX), Y: core.Points(recY)},
-			Recovered:      recovered,
-		}, recX + fx, recY + fy, false
+		hitInfo = exactHit
+		if exactHit.pushDepth > 0 {
+			recX += float64(exactHit.nx * exactHit.pushDepth)
+			recY += float64(exactHit.ny * exactHit.pushDepth)
+			recovered = true
+			hitDepth = exactHit.pushDepth
+		}
+		unsafeFrac = min(max(exactHit.t, 0.0), 1.0)
+		safeFrac = unsafeFrac
+	} else {
+		safeCfg := cfg
+		safeCfg.oneWayPad = safeMargin
+		var safeHit sweepHit
+		for i := range movers {
+			inflated := translateHull(&movers[i].h, recX, recY)
+			inflated.r += safeMargin
+			cand := w.sweepAll(body, movers[i].layer, movers[i].mask, &inflated, fx, fy, safeCfg, grid, opt.RigidBodies, opt.Exclude)
+			if cand.hit && (!safeHit.hit || cand.t < safeHit.t) {
+				safeHit = cand
+			}
+		}
+		if !safeHit.hit && !exactHit.hit {
+			if recovered && opt.RecoveryAsCollision {
+				out := testMotionResultFromHit(firstRecHit, 1, 1, fx, fy, 0, 0, recX, recY, true, firstRecHit.pushDepth)
+				return out, recX + fx, recY + fy, true
+			}
+			return TestMotionResult{
+				Hit:            false,
+				SafeFraction:   1,
+				UnsafeFraction: 1,
+				Travel:         core.Point{X: core.Points(fx), Y: core.Points(fy)},
+				Recovery:       core.Point{X: core.Points(recX), Y: core.Points(recY)},
+				Recovered:      recovered,
+			}, recX + fx, recY + fy, false
+		}
+		switch {
+		case safeHit.hit && exactHit.hit:
+			safeFrac = min(max(safeHit.t, 0.0), 1.0)
+			unsafeFrac = min(max(exactHit.t, 0.0), 1.0)
+			if safeFrac > unsafeFrac {
+				safeFrac = unsafeFrac
+			}
+			if sameSweepCollider(safeHit, exactHit) {
+				hitInfo = exactHit
+				if exactHit.pushDepth > 0 {
+					recX += float64(exactHit.nx * exactHit.pushDepth)
+					recY += float64(exactHit.ny * exactHit.pushDepth)
+					recovered = true
+					hitDepth = exactHit.pushDepth
+				}
+			} else {
+				hitInfo = safeHit
+			}
+		case safeHit.hit:
+			safeFrac = min(max(safeHit.t, 0.0), 1.0)
+			unsafeFrac = 1.0
+			hitInfo = safeHit
+		default:
+			unsafeFrac = min(max(exactHit.t, 0.0), 1.0)
+			safeFrac = unsafeFrac
+			hitInfo = exactHit
+			if exactHit.pushDepth > 0 {
+				recX += float64(exactHit.nx * exactHit.pushDepth)
+				recY += float64(exactHit.ny * exactHit.pushDepth)
+				recovered = true
+				hitDepth = exactHit.pushDepth
+			}
+		}
 	}
 
-	if firstHit.pushDepth > 0 {
-		recX += float64(firstHit.nx * firstHit.pushDepth)
-		recY += float64(firstHit.ny * firstHit.pushDepth)
-		recovered = true
-	}
-
-	unsafeFrac := min(max(firstHit.t, 0.0), 1.0)
-	safeFrac := unsafeFrac
-	if safeMargin > 0 {
-		approach := -(float64(fx*firstHit.nx) + float64(fy*firstHit.ny))
-		var dtBack float64
-		if approach > 1e-6 {
-			dtBack = safeMargin / approach
-		} else {
-			dtBack = safeMargin / dLen
-		}
-		safeFrac = max(0.0, unsafeFrac-dtBack)
-	}
 	travelX := float64(fx * safeFrac)
 	travelY := float64(fy * safeFrac)
 	remX := fx - travelX
 	remY := fy - travelY
-	out := testMotionResultFromHit(firstHit, safeFrac, unsafeFrac, travelX, travelY, remX, remY, recX, recY, recovered, 0)
+	out := testMotionResultFromHit(hitInfo, safeFrac, unsafeFrac, travelX, travelY, remX, remY, recX, recY, recovered, hitDepth)
 	return out, recX + travelX, recY + travelY, true
+}
+
+func sameSweepCollider(a, b sweepHit) bool {
+	if a.body != nil || b.body != nil {
+		return a.body == b.body
+	}
+	if a.rigid != nil || b.rigid != nil {
+		return a.rigid == b.rigid
+	}
+	return a.tile && b.tile && a.col == b.col && a.row == b.row && a.tileFlags == b.tileFlags
 }
 
 func testMotionResultFromHit(
@@ -527,16 +589,18 @@ func (w *World) deepestSolidOverlapHit(
 			if g == nil {
 				return
 			}
-			gl, gm := tileGridLayers(g, fbLayer, fbMask)
-			if !layersInteract(moverLayer, moverMask, gl, gm) {
-				return
+			cellLayers, hasCellLayers := g.(TileGridCellLayers)
+			if !hasCellLayers {
+				gl, gm := tileGridLayers(g, fbLayer, fbMask)
+				if !layersInteract(moverLayer, moverMask, gl, gm) {
+					return
+				}
 			}
 			tileW, tileH := g.TileSize()
 			cols, rows := g.GridSize()
 			if tileW <= 0 || tileH <= 0 || cols <= 0 || rows <= 0 {
 				return
 			}
-			cellLayers, hasCellLayers := g.(TileGridCellLayers)
 			surfaceGrid, hasSurface := g.(TileGridSurface)
 			tw, th := float64(tileW), float64(tileH)
 			ox, oy := tileGridOrigin(g)

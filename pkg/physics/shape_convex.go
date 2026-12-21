@@ -157,7 +157,7 @@ func (p Polygon) Bounds() Box {
 
 // Contains reports whether (x, y) lies inside or on the boundary of p, including its rounding.
 func (p Polygon) Contains(x, y float32) bool {
-	if p.Empty() {
+	if p.Empty() || !isFinite32(x) || !isFinite32(y) {
 		return false
 	}
 	h := polygonHull(p)
