@@ -75,6 +75,7 @@ func FuzzLoadLDtk(f *testing.F) {
 	f.Add([]byte(`{"defaultGridSize":16,"levels":[{"identifier":"L","pxWid":64,"pxHei":64,"layerInstances":[{"__identifier":"T","__type":"Tiles","__cWid":20000,"__cHei":20000,"__gridSize":16}]}]}`))
 	f.Add([]byte(`{"defaultGridSize":16,"levels":[{"identifier":"L","pxWid":64,"pxHei":64,"layerInstances":[{"__identifier":"T","__type":"Tiles","__cWid":4294967296,"__cHei":4294967297,"__gridSize":16}]}]}`))
 	f.Add([]byte(`{"defaultGridSize":16,"levels":[{"identifier":"L","pxWid":32,"pxHei":16,"layerInstances":[{"__identifier":"G","__type":"IntGrid","__cWid":2,"__cHei":1,"__gridSize":16,"intGridCsv":[1,0,1]}]}]}`))
+	f.Add([]byte(`{"defaultGridSize":16,"levels":[{"identifier":"L","pxWid":32,"pxHei":16,"layerInstances":[{"__identifier":"C","__type":"IntGrid","__cWid":4,"__cHei":2,"__gridSize":8,"__pxTotalOffsetX":4,"intGridCsv":[1,0,0,1,0,1,1,0]},{"__identifier":"B","__type":"IntGrid","__cWid":1,"__cHei":1,"__gridSize":32,"intGridCsv":[1]},{"__identifier":"T","__type":"Tiles","__cWid":2,"__cHei":1,"__gridSize":16}]}]}`))
 	f.Add([]byte(`{}`))
 	f.Add([]byte(`{"levels":[]}`))
 
