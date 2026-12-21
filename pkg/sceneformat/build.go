@@ -803,6 +803,9 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 		if err := particles.ResolvePointCaches3D(&cfg, fr.ReadFile); err != nil {
 			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: 3D particles %q: %w", file, loaderr.WithFile(err, file))
 		}
+		if err := particles.LoadFieldFiles3D(fileResolverFS{fr}, &cfg); err != nil {
+			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: 3D particles %q: %w", file, loaderr.WithFile(err, file))
+		}
 		particle3DConfigs[file] = cfg
 		return cfg, nil
 	}

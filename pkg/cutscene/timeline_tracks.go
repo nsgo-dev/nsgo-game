@@ -414,6 +414,9 @@ func (p *TimelinePlayer) loadParticle3DConfig(relPath string) (particles.Emitter
 		if err := particles.ResolvePointCaches3D(&cfg, readAsset); err != nil {
 			return particles.Emitter3DConfig{}, fmt.Errorf("load 3D particles %q: %w", relPath, err)
 		}
+		if err := particles.LoadFieldFiles3D(p.target.FS, &cfg); err != nil {
+			return particles.Emitter3DConfig{}, fmt.Errorf("load 3D particles %q: %w", relPath, err)
+		}
 		return cfg, nil
 	}
 	return particles.Emitter3DConfig{}, fmt.Errorf("load 3D particles %q: configure TimelineTarget.LoadParticles3D or FS", relPath)

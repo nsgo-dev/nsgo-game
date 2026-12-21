@@ -507,8 +507,14 @@
             }
           ]
         },
+        "tightness": {
+          "description": "Tightness, in [0, 1], makes a vectorField attractor pull particle velocity toward the field velocity (the sample times strength) instead of accelerating: the fraction of the gap closed every 1/60 s, so 1 locks particles to the field.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
         "vectorField": {
-          "description": "VectorField is an optional inline 3D vector grid for kind \"vectorField\".",
+          "description": "VectorField is an optional 3D vector grid for kind \"vectorField\", inline or in a binary file.",
           "allOf": [
             {
               "$ref": "#/definitions/VectorField3DDoc"
@@ -574,7 +580,7 @@
           ]
         },
         "position": {
-          "description": "Position is a point on the plane or the center of a box or sphere collider.",
+          "description": "Position is a point on the plane, the center of a box or sphere collider, or where an sdf collider's grid origin sits in the world.",
           "allOf": [
             {
               "$ref": "#/definitions/Vec3Doc"
@@ -604,12 +610,18 @@
           "maximum": 3.4028234663852886e+38
         },
         "rotation": {
-          "description": "Rotation is the optional orientation quaternion of a box collider.",
+          "description": "Rotation is the optional orientation quaternion of a box or sdf collider.",
           "allOf": [
             {
               "$ref": "#/definitions/QuatDoc"
             }
           ]
+        },
+        "scale": {
+          "description": "Scale is the uniform scale of an sdf collider's grid (defaults to 1).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
         },
         "bounce": {
           "description": "Bounce is the restitution factor applied to normal impact velocity (>= 0).",
@@ -628,7 +640,7 @@
           "type": "boolean"
         },
         "sdf": {
-          "description": "SDF is an optional inline 3D signed distance grid for kind \"sdf\".",
+          "description": "SDF is an optional 3D signed distance grid for kind \"sdf\", inline or in a binary file.",
           "allOf": [
             {
               "$ref": "#/definitions/SDFGrid3DDoc"
@@ -1280,7 +1292,7 @@
       "type": "object",
       "properties": {
         "min": {
-          "description": "Min is the minimum world corner of the SDF grid bounds.",
+          "description": "Min is the minimum corner of the SDF grid bounds in the collider's grid space, which position, rotation and scale place in the world.",
           "allOf": [
             {
               "$ref": "#/definitions/Vec3Doc"
@@ -1288,7 +1300,7 @@
           ]
         },
         "max": {
-          "description": "Max is the maximum world corner of the SDF grid bounds.",
+          "description": "Max is the maximum corner of the SDF grid bounds in the collider's grid space.",
           "allOf": [
             {
               "$ref": "#/definitions/Vec3Doc"
@@ -1312,6 +1324,18 @@
           "type": "integer",
           "minimum": 2,
           "maximum": 9223372036854776000
+        },
+        "file": {
+          "description": "File is the slash-separated path from the project root of a headerless binary file holding the SizeX*SizeY*SizeZ distances in X-major order as little-endian numbers in Encoding, used instead of Distances.",
+          "type": "string"
+        },
+        "encoding": {
+          "description": "Encoding is the number format of File: \"float32\" (the default) or \"float16\".",
+          "type": "string",
+          "enum": [
+            "float32",
+            "float16"
+          ]
         },
         "distances": {
           "description": "Distances holds SizeX*SizeY*SizeZ signed distance samples in X-major order.",
@@ -1688,6 +1712,18 @@
           "type": "integer",
           "minimum": 2,
           "maximum": 9223372036854776000
+        },
+        "file": {
+          "description": "File is the slash-separated path from the project root of a headerless binary file holding the SizeX*SizeY*SizeZ vectors in X-major order as little-endian X, Y, Z numbers in Encoding, used instead of Vectors.",
+          "type": "string"
+        },
+        "encoding": {
+          "description": "Encoding is the number format of File: \"float32\" (the default) or \"float16\".",
+          "type": "string",
+          "enum": [
+            "float32",
+            "float16"
+          ]
         },
         "vectors": {
           "description": "Vectors holds SizeX*SizeY*SizeZ acceleration direction vectors in X-major order.",

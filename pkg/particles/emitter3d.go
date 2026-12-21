@@ -126,6 +126,7 @@ type step3DParams struct {
 	hasDamping          bool
 	hasOrbit            bool
 	hasAttractors       bool
+	hasTightFields      bool
 	hasTurbulence       bool
 	hasSizeCurve        bool
 	hasSizeCurveMax     bool
@@ -294,8 +295,9 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) {
 			}
 		}
 
+		var wp math3d.Vec3
 		if sp.hasAttractors || sp.hasTurbulence {
-			wp := p
+			wp = p
 			if sp.isLocal {
 				wp = e.particleWorldPosAt(i, sp.localMat, sp.hasLocalRot)
 			}
@@ -341,6 +343,10 @@ func (e *Emitter3D) stepGeneralRange(start, end int, sp *step3DParams) {
 					}
 				}
 			}
+		}
+
+		if sp.hasTightFields {
+			v = e.applyFieldTightness(v, wp, sp.invLocalMat, sp.isLocal && sp.hasLocalRot)
 		}
 
 		p.X += v.X * dtSec
@@ -1306,6 +1312,9 @@ type Emitter3D struct {
 	// pointUV is the UV of the shape point each particle spawned at, allocated once a points shape with UVs spawns.
 	pointUV [][2]float32
 
+	// Per-attractor velocity blend of tight vector fields for the current step (0 for every other attractor), refilled by Step.
+	fieldBlend []float32
+
 	// Optional per-particle anchor for SpaceLocal sub-emitters (prevents trigger-to-trigger teleportation).
 	anchorPos []math3d.Vec3
 	hasAnchor []bool
@@ -1645,6 +1654,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 	hasVelCurves := hasOrbit || hasRadial || hasTangential || hasDamping
 
 	hasAttractors := len(e.Attractors) > 0
+	hasTightFields := e.prepareFieldBlend(dtSec)
 	hasTurbulence := e.Turbulence.active()
 	hasColliders := len(e.Colliders) > 0
 	collRadius := e.CollisionRadius
@@ -1824,6 +1834,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 				hasDamping:          hasDamping,
 				hasOrbit:            hasOrbit,
 				hasAttractors:       hasAttractors,
+				hasTightFields:      hasTightFields,
 				hasTurbulence:       hasTurbulence,
 				hasSizeCurve:        hasSizeCurve,
 				hasSizeCurveMax:     hasSizeCurveMax,
@@ -1951,8 +1962,9 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 				}
 			}
 
+			var wp math3d.Vec3
 			if hasAttractors || hasTurbulence {
-				wp := p
+				wp = p
 				if isLocal {
 					wp = e.particleWorldPosAt(i, localMat, hasLocalRot)
 				}
@@ -1998,6 +2010,10 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 						}
 					}
 				}
+			}
+
+			if hasTightFields {
+				v = e.applyFieldTightness(v, wp, invLocalMat, isLocal && hasLocalRot)
 			}
 
 			p.X += v.X * dtSec
@@ -4551,6 +4567,45 @@ func emitterBasis(direction, up math3d.Vec3) (side, dir, fwd math3d.Vec3) {
 	side, _ = unitVec3(dir.Cross(ref))
 	fwd = side.Cross(dir)
 	return side, dir, fwd
+}
+
+// prepareFieldBlend fills e.fieldBlend with each attractor's tight vector-field blend over dtSec and reports whether any is positive.
+func (e *Emitter3D) prepareFieldBlend(dtSec float32) bool {
+	e.fieldBlend = e.fieldBlend[:0]
+	tight := false
+	for ai := range e.Attractors {
+		b := e.Attractors[ai].tightBlend(dtSec)
+		if b > 0 {
+			tight = true
+		}
+		e.fieldBlend = append(e.fieldBlend, b)
+	}
+	if !tight {
+		e.fieldBlend = e.fieldBlend[:0]
+	}
+	return tight
+}
+
+// applyFieldTightness blends velocity v of the particle at world position wp toward the field velocity of every tight vector-field attractor that contains it, in attractor order. toLocal rotates the world-space field velocity into a SpaceLocal emitter's frame with invLocalMat.
+func (e *Emitter3D) applyFieldTightness(v, wp math3d.Vec3, invLocalMat math3d.Mat3, toLocal bool) math3d.Vec3 {
+	for ai, blend := range e.fieldBlend {
+		if blend == 0 {
+			continue
+		}
+		target, weight, ok := e.Attractors[ai].fieldVelocity(wp)
+		if !ok || weight <= 0 {
+			continue
+		}
+		if toLocal {
+			target = invLocalMat.MulVec3(target)
+		}
+		if k := blend * weight; k >= 1 {
+			v = target
+		} else {
+			v = v.Add(target.Sub(v).Scale(k))
+		}
+	}
+	return v
 }
 
 func quatRotationMatrix(q math3d.Quat) (math3d.Mat3, bool) {

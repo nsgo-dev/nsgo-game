@@ -111,6 +111,8 @@ type sdfGrid3DDoc struct {
 	SizeX     docInt    `json:"sizeX,omitempty" yaml:"sizeX,omitempty"`
 	SizeY     docInt    `json:"sizeY,omitempty" yaml:"sizeY,omitempty"`
 	SizeZ     docInt    `json:"sizeZ,omitempty" yaml:"sizeZ,omitempty"`
+	File      string    `json:"file,omitempty" yaml:"file,omitempty"`
+	Encoding  string    `json:"encoding,omitempty" yaml:"encoding,omitempty"`
 	Distances []float32 `json:"distances,omitempty" yaml:"distances,omitempty"`
 }
 
@@ -130,6 +132,7 @@ type collider3DDoc struct {
 	Size       *vec3Doc         `json:"size,omitempty" yaml:"size,omitempty"`
 	Radius     float32          `json:"radius,omitempty" yaml:"radius,omitempty"`
 	Rotation   *quatDoc         `json:"rotation,omitempty" yaml:"rotation,omitempty"`
+	Scale      float32          `json:"scale,omitempty" yaml:"scale,omitempty"`
 	Bounce     float32          `json:"bounce,omitempty" yaml:"bounce,omitempty"`
 	Friction   float32          `json:"friction,omitempty" yaml:"friction,omitempty"`
 	Kill       bool             `json:"kill,omitempty" yaml:"kill,omitempty"`
@@ -138,12 +141,14 @@ type collider3DDoc struct {
 }
 
 type vectorField3DDoc struct {
-	Min     *vec3Doc  `json:"min,omitempty" yaml:"min,omitempty"`
-	Max     *vec3Doc  `json:"max,omitempty" yaml:"max,omitempty"`
-	SizeX   docInt    `json:"sizeX,omitempty" yaml:"sizeX,omitempty"`
-	SizeY   docInt    `json:"sizeY,omitempty" yaml:"sizeY,omitempty"`
-	SizeZ   docInt    `json:"sizeZ,omitempty" yaml:"sizeZ,omitempty"`
-	Vectors []vec3Doc `json:"vectors,omitempty" yaml:"vectors,omitempty"`
+	Min      *vec3Doc  `json:"min,omitempty" yaml:"min,omitempty"`
+	Max      *vec3Doc  `json:"max,omitempty" yaml:"max,omitempty"`
+	SizeX    docInt    `json:"sizeX,omitempty" yaml:"sizeX,omitempty"`
+	SizeY    docInt    `json:"sizeY,omitempty" yaml:"sizeY,omitempty"`
+	SizeZ    docInt    `json:"sizeZ,omitempty" yaml:"sizeZ,omitempty"`
+	File     string    `json:"file,omitempty" yaml:"file,omitempty"`
+	Encoding string    `json:"encoding,omitempty" yaml:"encoding,omitempty"`
+	Vectors  []vec3Doc `json:"vectors,omitempty" yaml:"vectors,omitempty"`
 }
 
 type attractor3DDoc struct {
@@ -156,6 +161,7 @@ type attractor3DDoc struct {
 	Attenuation    float32           `json:"attenuation,omitempty" yaml:"attenuation,omitempty"`
 	Directionality float32           `json:"directionality,omitempty" yaml:"directionality,omitempty"`
 	Direction      *vec3Doc          `json:"direction,omitempty" yaml:"direction,omitempty"`
+	Tightness      float32           `json:"tightness,omitempty" yaml:"tightness,omitempty"`
 	VectorField    *vectorField3DDoc `json:"vectorField,omitempty" yaml:"vectorField,omitempty"`
 }
 
@@ -393,7 +399,7 @@ func unmarshalConfig3DJSON(data []byte) (Emitter3DConfig, error) {
 	return config3DFromDoc(&doc, 0, "")
 }
 
-// LoadConfig3DFile reads and decodes a versioned YAML 3D emitter definition file from disk, loading the point caches its points shapes name relative to the working directory, the asset root of a game run from its project directory.
+// LoadConfig3DFile reads and decodes a versioned YAML 3D emitter definition file from disk, loading the point caches its points shapes name and the binary field files its vector fields and SDF grids name relative to the working directory, the asset root of a game run from its project directory.
 // Like [UnmarshalConfig3DYAML], it refuses a "mesh" shape; use [LoadConfig3DFileWith] for those.
 func LoadConfig3DFile(path string) (Emitter3DConfig, error) {
 	return LoadConfig3DFileWith(path, Config3DOptions{})
@@ -413,10 +419,15 @@ func LoadConfig3DFileWith(path string, opts Config3DOptions) (Emitter3DConfig, e
 	if err := ResolvePointCaches3D(&cfg, readAsset); err != nil {
 		return Emitter3DConfig{}, loaderr.Locate(err, path, data, "")
 	}
+	if hasFieldFiles3D(cfg) {
+		if err := LoadFieldFiles3D(os.DirFS("."), &cfg); err != nil {
+			return Emitter3DConfig{}, loaderr.Locate(err, path, data, "")
+		}
+	}
 	return cfg, nil
 }
 
-// LoadConfig3DFS reads and decodes a versioned YAML 3D emitter definition file from fsys, loading the point caches its points shapes name from fsys too.
+// LoadConfig3DFS reads and decodes a versioned YAML 3D emitter definition file from fsys, loading the point caches its points shapes name and the binary field files its vector fields and SDF grids name from fsys too.
 // Like [UnmarshalConfig3DYAML], it refuses a "mesh" shape; use [LoadConfig3DFSWith] for those.
 func LoadConfig3DFS(fsys fs.FS, name string) (Emitter3DConfig, error) {
 	return LoadConfig3DFSWith(fsys, name, Config3DOptions{})
@@ -436,6 +447,9 @@ func LoadConfig3DFSWith(fsys fs.FS, name string, opts Config3DOptions) (Emitter3
 		return Emitter3DConfig{}, loaderr.WithFile(err, name)
 	}
 	if err := ResolvePointCaches3D(&cfg, func(p string) ([]byte, error) { return fs.ReadFile(fsys, p) }); err != nil {
+		return Emitter3DConfig{}, loaderr.Locate(err, name, data, "")
+	}
+	if err := LoadFieldFiles3D(fsys, &cfg); err != nil {
 		return Emitter3DConfig{}, loaderr.Locate(err, name, data, "")
 	}
 	return cfg, nil
@@ -1137,6 +1151,12 @@ func collider3DToDoc(c Collider3D, at string) (collider3DDoc, error) {
 		isBadFloat(c.Rotation.X) || isBadFloat(c.Rotation.Y) || isBadFloat(c.Rotation.Z) || isBadFloat(c.Rotation.W) {
 		return collider3DDoc{}, loaderr.Errorf(at, "use finite numbers in collider definitions", "particles: collider contains NaN or Inf")
 	}
+	if c.Scale < 0 || isBadFloat(c.Scale) {
+		return collider3DDoc{}, loaderr.Errorf(loaderr.Join(at, "scale"), "set scale to a finite number > 0, or remove it for 1", "particles: collider scale must be finite and non-negative")
+	}
+	if c.Scale != 0 && c.Kind != Collider3DSDF {
+		return collider3DDoc{}, loaderr.Errorf(loaderr.Join(at, "scale"), "remove scale; only an sdf collider takes it", "particles: %s collider has a scale", c.Kind)
+	}
 	d := collider3DDoc{
 		Kind:     c.Kind.String(),
 		Position: vec3ToDoc(c.Position),
@@ -1144,6 +1164,7 @@ func collider3DToDoc(c Collider3D, at string) (collider3DDoc, error) {
 		Size:     vec3ToDoc(c.Size),
 		Radius:   c.Radius,
 		Rotation: quatToDoc(c.Rotation),
+		Scale:    c.Scale,
 		Bounce:   c.Bounce,
 		Friction: c.Friction,
 		Kill:     c.Kill,
@@ -1157,12 +1178,17 @@ func collider3DToDoc(c Collider3D, at string) (collider3DDoc, error) {
 			return collider3DDoc{}, err
 		}
 		d.SDF = &sdfGrid3DDoc{
-			Min:       vec3ToDoc(c.SDF.Min),
-			Max:       vec3ToDoc(c.SDF.Max),
-			SizeX:     docInt(c.SDF.SizeX),
-			SizeY:     docInt(c.SDF.SizeY),
-			SizeZ:     docInt(c.SDF.SizeZ),
-			Distances: append([]float32(nil), c.SDF.Distances...),
+			Min:   vec3ToDoc(c.SDF.Min),
+			Max:   vec3ToDoc(c.SDF.Max),
+			SizeX: docInt(c.SDF.SizeX),
+			SizeY: docInt(c.SDF.SizeY),
+			SizeZ: docInt(c.SDF.SizeZ),
+		}
+		if c.SDF.File != "" {
+			d.SDF.File = c.SDF.File
+			d.SDF.Encoding = fieldEncodingToDoc(c.SDF.Encoding)
+		} else {
+			d.SDF.Distances = append([]float32(nil), c.SDF.Distances...)
 		}
 	}
 	if c.HeightGrid != nil {
@@ -1197,17 +1223,24 @@ func collider3DFromDoc(d *collider3DDoc, at string) (Collider3D, error) {
 		Size:     vec3FromDoc(d.Size),
 		Radius:   d.Radius,
 		Rotation: quatFromDoc(d.Rotation),
+		Scale:    d.Scale,
 		Bounce:   d.Bounce,
 		Friction: d.Friction,
 		Kill:     d.Kill,
 	}
 	if d.SDF != nil {
+		enc, err := fieldEncodingFromDoc(d.SDF.File, d.SDF.Encoding, len(d.SDF.Distances) > 0, loaderr.Join(at, "sdf"), "distances")
+		if err != nil {
+			return Collider3D{}, err
+		}
 		c.SDF = &SDFGrid3D{
 			Min:       vec3FromDoc(d.SDF.Min),
 			Max:       vec3FromDoc(d.SDF.Max),
 			SizeX:     int(d.SDF.SizeX),
 			SizeY:     int(d.SDF.SizeY),
 			SizeZ:     int(d.SDF.SizeZ),
+			File:      d.SDF.File,
+			Encoding:  enc,
 			Distances: append([]float32(nil), d.SDF.Distances...),
 		}
 	}
@@ -1234,7 +1267,14 @@ func validateSDFGrid3D(g *SDFGrid3D, at string) error {
 	if !g.Min.IsFinite() || !g.Max.IsFinite() || !(g.Max.X > g.Min.X && g.Max.Y > g.Min.Y && g.Max.Z > g.Min.Z) {
 		return loaderr.Errorf(at, "set finite SDF min < max bounds", "particles: SDF grid bounds must be finite with min < max")
 	}
+	if err := validateFieldFile(g.File, g.Encoding, g.SizeX, g.SizeY, g.SizeZ, 1, at, "SDF"); err != nil {
+		return err
+	}
 	n := len(g.Distances)
+	if g.File != "" && n == 0 {
+		// The distances live in File and are not loaded yet.
+		return nil
+	}
 	if g.SizeX > n/g.SizeY || g.SizeX*g.SizeY > n/g.SizeZ || g.SizeX*g.SizeY*g.SizeZ != n {
 		return loaderr.Errorf(at, "provide exactly sizeX*sizeY*sizeZ distances", "particles: SDF grid distance count %d does not match %dx%dx%d", n, g.SizeX, g.SizeY, g.SizeZ)
 	}
@@ -1285,6 +1325,12 @@ func attractor3DToDoc(a Attractor3D, at string) (attractor3DDoc, error) {
 		isBadFloat(a.Rotation.X) || isBadFloat(a.Rotation.Y) || isBadFloat(a.Rotation.Z) || isBadFloat(a.Rotation.W) {
 		return attractor3DDoc{}, loaderr.Errorf(at, "use finite numbers in attractor definitions", "particles: attractor contains NaN or Inf")
 	}
+	if a.Tightness < 0 || a.Tightness > 1 || isBadFloat(a.Tightness) {
+		return attractor3DDoc{}, loaderr.Errorf(loaderr.Join(at, "tightness"), "set tightness in [0, 1]", "particles: attractor tightness must be in [0, 1]")
+	}
+	if a.Tightness != 0 && a.Kind != Attractor3DVectorField {
+		return attractor3DDoc{}, loaderr.Errorf(loaderr.Join(at, "tightness"), "remove tightness; only a vectorField attractor takes it", "particles: %s attractor has a tightness", a.Kind)
+	}
 	d := attractor3DDoc{
 		Kind:           a.Kind.String(),
 		Position:       vec3ToDoc(a.Position),
@@ -1295,6 +1341,7 @@ func attractor3DToDoc(a Attractor3D, at string) (attractor3DDoc, error) {
 		Attenuation:    a.Attenuation,
 		Directionality: a.Directionality,
 		Direction:      vec3ToDoc(a.Direction),
+		Tightness:      a.Tightness,
 	}
 	if a.VectorField != nil {
 		vfAt := loaderr.Join(at, "vectorField")
@@ -1304,17 +1351,22 @@ func attractor3DToDoc(a Attractor3D, at string) (attractor3DDoc, error) {
 		if err := validateVectorField3D(a.VectorField, vfAt); err != nil {
 			return attractor3DDoc{}, err
 		}
-		vecs := make([]vec3Doc, len(a.VectorField.Vectors))
-		for i, v := range a.VectorField.Vectors {
-			vecs[i] = vec3ToDocAlways(v)
-		}
 		d.VectorField = &vectorField3DDoc{
-			Min:     vec3ToDoc(a.VectorField.Min),
-			Max:     vec3ToDoc(a.VectorField.Max),
-			SizeX:   docInt(a.VectorField.SizeX),
-			SizeY:   docInt(a.VectorField.SizeY),
-			SizeZ:   docInt(a.VectorField.SizeZ),
-			Vectors: vecs,
+			Min:   vec3ToDoc(a.VectorField.Min),
+			Max:   vec3ToDoc(a.VectorField.Max),
+			SizeX: docInt(a.VectorField.SizeX),
+			SizeY: docInt(a.VectorField.SizeY),
+			SizeZ: docInt(a.VectorField.SizeZ),
+		}
+		if a.VectorField.File != "" {
+			d.VectorField.File = a.VectorField.File
+			d.VectorField.Encoding = fieldEncodingToDoc(a.VectorField.Encoding)
+		} else {
+			vecs := make([]vec3Doc, len(a.VectorField.Vectors))
+			for i, v := range a.VectorField.Vectors {
+				vecs[i] = vec3ToDocAlways(v)
+			}
+			d.VectorField.Vectors = vecs
 		}
 	}
 	return d, nil
@@ -1335,19 +1387,29 @@ func attractor3DFromDoc(d *attractor3DDoc, at string) (Attractor3D, error) {
 		Attenuation:    d.Attenuation,
 		Directionality: d.Directionality,
 		Direction:      vec3FromDoc(d.Direction),
+		Tightness:      d.Tightness,
 	}
 	if d.VectorField != nil {
-		vecs := make([]math3d.Vec3, len(d.VectorField.Vectors))
-		for i, vd := range d.VectorField.Vectors {
-			vecs[i] = math3d.Vec3{X: vd.X, Y: vd.Y, Z: vd.Z}
+		enc, err := fieldEncodingFromDoc(d.VectorField.File, d.VectorField.Encoding, len(d.VectorField.Vectors) > 0, loaderr.Join(at, "vectorField"), "vectors")
+		if err != nil {
+			return Attractor3D{}, err
+		}
+		var vecs []math3d.Vec3
+		if len(d.VectorField.Vectors) > 0 {
+			vecs = make([]math3d.Vec3, len(d.VectorField.Vectors))
+			for i, vd := range d.VectorField.Vectors {
+				vecs[i] = math3d.Vec3{X: vd.X, Y: vd.Y, Z: vd.Z}
+			}
 		}
 		a.VectorField = &VectorField3D{
-			Min:     vec3FromDoc(d.VectorField.Min),
-			Max:     vec3FromDoc(d.VectorField.Max),
-			SizeX:   int(d.VectorField.SizeX),
-			SizeY:   int(d.VectorField.SizeY),
-			SizeZ:   int(d.VectorField.SizeZ),
-			Vectors: vecs,
+			Min:      vec3FromDoc(d.VectorField.Min),
+			Max:      vec3FromDoc(d.VectorField.Max),
+			SizeX:    int(d.VectorField.SizeX),
+			SizeY:    int(d.VectorField.SizeY),
+			SizeZ:    int(d.VectorField.SizeZ),
+			File:     d.VectorField.File,
+			Encoding: enc,
+			Vectors:  vecs,
 		}
 	}
 	if _, err := attractor3DToDoc(a, at); err != nil {
@@ -1363,7 +1425,14 @@ func validateVectorField3D(f *VectorField3D, at string) error {
 	if !f.Min.IsFinite() || !f.Max.IsFinite() || !(f.Max.X > f.Min.X && f.Max.Y > f.Min.Y && f.Max.Z > f.Min.Z) {
 		return loaderr.Errorf(at, "set finite vectorField min < max bounds", "particles: vectorField bounds must be finite with min < max")
 	}
+	if err := validateFieldFile(f.File, f.Encoding, f.SizeX, f.SizeY, f.SizeZ, 3, at, "vectorField"); err != nil {
+		return err
+	}
 	n := len(f.Vectors)
+	if f.File != "" && n == 0 {
+		// The vectors live in File and are not loaded yet.
+		return nil
+	}
 	if f.SizeX > n/f.SizeY || f.SizeX*f.SizeY > n/f.SizeZ || f.SizeX*f.SizeY*f.SizeZ != n {
 		return loaderr.Errorf(at, "provide exactly sizeX*sizeY*sizeZ vectors", "particles: vectorField vector count %d does not match %dx%dx%d", n, f.SizeX, f.SizeY, f.SizeZ)
 	}
@@ -1373,6 +1442,49 @@ func validateVectorField3D(f *VectorField3D, at string) error {
 		}
 	}
 	return nil
+}
+
+// validateFieldFile checks a field's File and Encoding: File, when set, is a slash-separated project path and the grid's byte size fits an int; without File, Encoding stays float32, as only a file has an encoding.
+func validateFieldFile(file string, enc FieldEncoding3D, sx, sy, sz, comps int, field, what string) error {
+	if !enc.valid() {
+		return loaderr.Errorf(loaderr.Join(field, "encoding"), "set encoding to float32 or float16", "particles: %s encoding %d is unknown", what, enc)
+	}
+	if file == "" {
+		if enc != FieldFloat32 {
+			return loaderr.Errorf(loaderr.Join(field, "encoding"), "remove encoding, or set file to the binary file it describes", "particles: %s has an encoding but no file", what)
+		}
+		return nil
+	}
+	if !validFieldFile(file) {
+		return loaderr.Errorf(loaderr.Join(field, "file"), "write the field file's path from the project root with slashes, such as fields/wind.vf.bin", "particles: %s file %q must be a slash-separated path relative to the project root", what, file)
+	}
+	if _, ok := fieldByteLen(sx, sy, sz, comps, enc); !ok {
+		return loaderr.Errorf(loaderr.Join(field, "file"), "use a smaller grid", "particles: %s grid %dx%dx%d is too large for a field file", what, sx, sy, sz)
+	}
+	return nil
+}
+
+// fieldEncodingToDoc returns enc's YAML name, or "" for the float32 default.
+func fieldEncodingToDoc(enc FieldEncoding3D) string {
+	if enc == FieldFloat32 {
+		return ""
+	}
+	return enc.String()
+}
+
+// fieldEncodingFromDoc parses a field document's encoding and refuses a document that sets both file and its inline samples (named inline).
+func fieldEncodingFromDoc(file, enc string, hasInline bool, field, inline string) (FieldEncoding3D, error) {
+	if file != "" && hasInline {
+		return 0, loaderr.Errorf(loaderr.Join(field, "file"), "remove "+inline+" or file; a field holds its samples in one of them", "particles: field sets both file and %s", inline)
+	}
+	if file == "" && enc != "" {
+		return 0, loaderr.Errorf(loaderr.Join(field, "encoding"), "remove encoding, or set file to the binary file it describes", "particles: field has an encoding but no file")
+	}
+	e, err := parseFieldEncoding3D(enc)
+	if err != nil {
+		return 0, &loaderr.Error{Field: loaderr.Join(field, "encoding"), Problem: err.Error(), Expected: `"float32" or "float16"`, Fix: "set encoding to float32 or float16, or remove it for float32", Err: err}
+	}
+	return e, nil
 }
 
 func trail3DToDoc(t Trail3DConfig, at string) (*trail3DDoc, error) {
