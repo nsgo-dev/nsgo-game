@@ -528,7 +528,7 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 						if problem == "" && hasScene && !p.mode3D {
 							problem = "material properties drive a 3D material and cannot be keyed in a 2D scene"
 						}
-						if problem == "" && p.mode3D && p.target.Scene3D != nil && p.target.Scene3D.Built != nil && len(p.parts3D[objID]) == 0 {
+						if problem == "" && p.mode3D && p.target.Scene3D != nil && p.target.Scene3D.Built != nil && len(p.materials3D[objID]) == 0 {
 							problem = "the object has no built mesh parts whose material the track could animate"
 						}
 						if problem != "" {
@@ -897,7 +897,7 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 	alphaWritten := make(map[string]bool)
 	dirty := make(map[string]bool)
 	lightsWritten := make(map[string]bool)
-	// In 3D mode the transform properties written to an object are also copied onto its scene3d.Node after every clip has blended, and material/alpha tracks blend into each part's Material.
+	// In 3D mode the transform properties written to an object are also copied onto its scene3d.Node after every clip has blended, and material/alpha tracks blend into each part's Material and each of its LOD levels' own Material.
 	var (
 		nodeChannels map[string]uint8
 		matAnims     map[string][]partMatAnim
@@ -1404,8 +1404,8 @@ func (p *TimelinePlayer) applyAnimMaterialColor(matAnims map[string][]partMatAni
 
 func (p *TimelinePlayer) flushMatAnims(matAnims map[string][]partMatAnim) {
 	for id, states := range matAnims {
-		parts := p.parts3D[id]
-		for i := range min(len(parts), len(states)) {
+		mats := p.materials3D[id]
+		for i := range min(len(mats), len(states)) {
 			st := states[i]
 			m := st.init
 			if st.baseColorSet {
@@ -1442,7 +1442,7 @@ func (p *TimelinePlayer) flushMatAnims(matAnims map[string][]partMatAnim) {
 			if st.uvRotationSet {
 				m.UVRotation = st.uvRotation
 			}
-			parts[i].Material = m
+			*mats[i] = m
 		}
 	}
 }

@@ -31,7 +31,7 @@ type PartLOD struct {
 	Vertices  uint32
 	// Skin holds the level's joint influences, indexing the drawable's Skin.Joints like the base part's, when the part is skinned; a skinned part has only skinned levels.
 	Skin *PartSkin
-	// Material, when not nil, is the surface a coarser level draws with instead of the part's Material: Build sets it to the coarser glTF part's own material when that differs from the part's, such as the alpha-cutout material of a billboard card or the atlas material of a level that merges materials. Renderer and AppendDrawItems draw such a level as an item of its own, hidden at the part's other levels, and ExportGLB with ExportOptions.LODs writes it as the level's material. Level 0 always draws with the part's Material.
+	// Material, when not nil, is the surface a coarser level draws with instead of the part's Material: Build sets it to the coarser glTF part's own material when that differs from the part's, such as the alpha-cutout material of a billboard card or the atlas material of a level that merges materials. Renderer and AppendDrawItems draw such a level as an item of its own, hidden at the part's other levels, and pick up edits to *Material each frame as they do Part.Material's (cutscene material tracks animate both), and ExportGLB with ExportOptions.LODs writes it as the level's material. Level 0 always draws with the part's Material.
 	Material *Material
 	// MaterialID identifies Material among the materials of one Built, as Part.MaterialID does; it is unused when Material is nil.
 	MaterialID uint32

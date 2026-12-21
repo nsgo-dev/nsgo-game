@@ -360,6 +360,9 @@ type partRecord struct {
 	faceName string
 	// lodSync reports that a part of the record's drawable is hidden at some LOD level, because a coarser level has fewer parts or draws with its own material as a record of its own: every record of the drawable then takes the box around all of them as its draw item's WorldBounds, so render3d.Queue culls them together and selects the same level for all of them.
 	lodSync bool
+	// lodSrc, for the record of coarser level lodLevel of a part with a material of its own (lodItemPart), is that part: Prepare copies the level's Material into the record's part each frame, so edits to PartLOD.Material, such as cutscene material tracks, reach it as edits to Part.Material reach a part's record.
+	lodSrc   *Part
+	lodLevel int
 }
 
 type handleEntry struct {
@@ -614,8 +617,9 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 		for _, pl := range partRecordLevels(d) {
 			pi, level := pl[0], pl[1]
 			p := &d.Parts[pi]
+			var lodSrc *Part
 			if level > 0 {
-				p = lodItemPart(p, level)
+				lodSrc, p = p, lodItemPart(p, level)
 			}
 			// draws reports whether the record draws LOD level li of p.
 			draws := func(li int) bool {
@@ -866,6 +870,8 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				trans:      trans,
 				faceNode:   faceNode,
 				faceName:   p.Material.Toon.FaceShadow.Node,
+				lodSrc:     lodSrc,
+				lodLevel:   level,
 			})
 		}
 		// The records of a drawable with a part hidden at some level switch level together (lodSync).

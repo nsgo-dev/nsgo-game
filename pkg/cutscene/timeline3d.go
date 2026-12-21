@@ -335,7 +335,7 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 	p.paths3D = make(map[string]*path3DCurve)
 	p.cameras3D = make(map[string]*scenemodel.Camera)
 	p.lights3D = make(map[string]*scenemodel.Light)
-	p.parts3D = make(map[string][]*scenemodel.Part)
+	p.materials3D = make(map[string][]*scenemodel.Material)
 	p.initMaterials3D = make(map[string][]scenemodel.Material)
 	p.drawables3D = make(map[string][]*scenemodel.Drawable)
 	p.docParents = make(map[string]*sceneformat.ObjectDoc)
@@ -382,7 +382,14 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 			}
 			p.drawables3D[d.Object] = append(p.drawables3D[d.Object], d)
 			for pi := range d.Parts {
-				p.parts3D[d.Object] = append(p.parts3D[d.Object], &d.Parts[pi])
+				part := &d.Parts[pi]
+				p.materials3D[d.Object] = append(p.materials3D[d.Object], &part.Material)
+				// A coarser level drawn with its own material, such as a billboard card, fades and tints with the part it stands in for.
+				for k := 1; k < len(part.LODs); k++ {
+					if m := part.LODs[k].Material; m != nil {
+						p.materials3D[d.Object] = append(p.materials3D[d.Object], m)
+					}
+				}
 			}
 		}
 	}
@@ -1496,31 +1503,31 @@ const (
 	animNodeScaleZ
 )
 
-// snapshotMaterials3D captures the built Material of every 3D part belonging to id on first touch, so Seek, Reset and non-held clips restore the scene's original surface exactly.
+// snapshotMaterials3D captures the built Material of every 3D part belonging to id, and of each of its coarser LOD levels with a material of its own, on first touch, so Seek, Reset and non-held clips restore the scene's original surface exactly.
 func (p *TimelinePlayer) snapshotMaterials3D(id string) []scenemodel.Material {
 	if snaps, ok := p.initMaterials3D[id]; ok {
 		return snaps
 	}
-	parts := p.parts3D[id]
-	if len(parts) == 0 {
+	mats := p.materials3D[id]
+	if len(mats) == 0 {
 		return nil
 	}
-	snaps := make([]scenemodel.Material, len(parts))
-	for i, part := range parts {
-		snaps[i] = part.Material
+	snaps := make([]scenemodel.Material, len(mats))
+	for i, m := range mats {
+		snaps[i] = *m
 	}
 	p.initMaterials3D[id] = snaps
 	p.materialTouchOrder = append(p.materialTouchOrder, id)
 	return snaps
 }
 
-// restoreMaterials3D restores every snapshotted 3D object's Part.Material values to their built state in deterministic first-touch order.
+// restoreMaterials3D restores every snapshotted 3D object's materials (materials3D) to their built state in deterministic first-touch order.
 func (p *TimelinePlayer) restoreMaterials3D() {
 	for _, id := range p.materialTouchOrder {
-		parts := p.parts3D[id]
+		mats := p.materials3D[id]
 		snaps := p.initMaterials3D[id]
-		for i := range min(len(parts), len(snaps)) {
-			parts[i].Material = snaps[i]
+		for i := range min(len(mats), len(snaps)) {
+			*mats[i] = snaps[i]
 		}
 	}
 }

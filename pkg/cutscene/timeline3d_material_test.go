@@ -779,6 +779,54 @@ func TestTimeline3DMaterialTracksRefusedWithoutParts(t *testing.T) {
 	})
 }
 
+// TestTimeline3DMaterialAnimatesLODLevelMaterials checks that a material track blends into a coarser LOD level's own material (scenemodel.PartLOD.Material), such as a billboard card's, as it does into the part's, and that seeking back restores it (#4076).
+func TestTimeline3DMaterialAnimatesLODLevelMaterials(t *testing.T) {
+	files := fstest.MapFS{"materials/grey.material.yaml": {Data: []byte(greyMaterialYAML)}}
+	doc, err := sceneformat.Parse([]byte(materialReproSceneYAML))
+	if err != nil {
+		t.Fatalf("parse scene: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), scenemodel.NewAssets(files))
+	if err != nil {
+		t.Fatalf("build scene: %v", err)
+	}
+	parts := materialTestFixture{built: built}.parts("box")
+	if len(parts) != 1 {
+		t.Fatalf("box has %d parts, want 1", len(parts))
+	}
+	part := parts[0]
+	card := part.Material
+	card.BaseColor = math3d.Vec4{X: 0.1, Y: 0.2, Z: 0.9, W: 1}
+	initialCard := card
+	part.LODs = []scenemodel.PartLOD{
+		{Mesh: part.Mesh, MeshID: part.MeshID, MaxDistance: 10},
+		{Mesh: part.Mesh, MeshID: part.MeshID, Material: &card, MaterialID: part.MaterialID + 1},
+	}
+	anim := parseAnimYAML(t, materialReproAnimYAML)
+	tl, err := cutscene.NewTimelinePlayer(parseCutscene(t, materialReproCutsceneYAML), cutscene.TimelineTarget{
+		Scene3D:       &cutscene.Scene3DTarget{Built: built, Doc: doc},
+		LoadAnimation: func(string) (*resource.Animation, error) { return anim, nil },
+	})
+	if err != nil {
+		t.Fatalf("NewTimelinePlayer: %v", err)
+	}
+
+	tl.Seek(2 * time.Second)
+	assertVec3Near(t, "card Emissive @2s", card.Emissive, srgbVec3(0xff, 0x60, 0x20), 1e-4)
+	if !near32(card.Metallic, 1, 1e-4) || !near32(card.BaseColor.W, 0.3, 1e-4) || card.AlphaMode != render3d.AlphaBlend {
+		t.Fatalf("card @2s: Metallic %v, BaseColor.W %v, AlphaMode %v; want 1, 0.3 and AlphaBlend", card.Metallic, card.BaseColor.W, card.AlphaMode)
+	}
+	assertVec3Near(t, "card BaseColor @2s", card.BaseColor.XYZ(), initialCard.BaseColor.XYZ(), 1e-6)
+	if !near32(part.Material.BaseColor.W, 0.3, 1e-4) {
+		t.Fatalf("part BaseColor.W @2s = %v, want 0.3", part.Material.BaseColor.W)
+	}
+
+	tl.Seek(0)
+	if card != initialCard {
+		t.Fatalf("card @0s = %+v, want exact initial %+v", card, initialCard)
+	}
+}
+
 // TestTimeline3DMaterialAdditiveOffsets checks that an additive clip adds its numeric material and alpha keys to the built values, accepts offsets outside the replace range, clamps the sums, and restores the built material.
 func TestTimeline3DMaterialAdditiveOffsets(t *testing.T) {
 	files := fstest.MapFS{"materials/grey.material.yaml": {Data: []byte(greyMaterialYAML)}}
