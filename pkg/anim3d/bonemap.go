@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -18,8 +19,36 @@ import (
 // fixBoneMap is the fix a bone map load error gets when no more specific one applies.
 const fixBoneMap = "write the bone map as YAML with type: boneMap, version: 1, a profile and bones mapping roles to the model's bone names"
 
-// HumanoidBones names the roles of the built-in humanoid profile, each after its parent.
-var HumanoidBones = []string{"Hips", "Spine", "Chest", "Neck", "Head", "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot"}
+// HumanoidBones names the roles of the built-in humanoid profile, each after its parent, with Unity Humanoid's and VRM's names: the body from Hips to Head with an optional UpperChest between Chest and Neck, each arm from the shoulder (clavicle, hanging from UpperChest) to the hand, each leg from the upper leg to the toes, the jaw and eyes under Head, and three bones per finger, proximal to distal, under each hand. The roles in HumanoidOptionalBones are ones many rigs lack.
+var HumanoidBones = []string{"Hips", "Spine", "Chest", "UpperChest", "Neck", "Head",
+	"LeftShoulder", "LeftUpperArm", "LeftLowerArm", "LeftHand",
+	"RightShoulder", "RightUpperArm", "RightLowerArm", "RightHand",
+	"LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "LeftToes",
+	"RightUpperLeg", "RightLowerLeg", "RightFoot", "RightToes",
+	"Jaw", "LeftEye", "RightEye",
+	"LeftThumbProximal", "LeftThumbIntermediate", "LeftThumbDistal",
+	"LeftIndexProximal", "LeftIndexIntermediate", "LeftIndexDistal",
+	"LeftMiddleProximal", "LeftMiddleIntermediate", "LeftMiddleDistal",
+	"LeftRingProximal", "LeftRingIntermediate", "LeftRingDistal",
+	"LeftLittleProximal", "LeftLittleIntermediate", "LeftLittleDistal",
+	"RightThumbProximal", "RightThumbIntermediate", "RightThumbDistal",
+	"RightIndexProximal", "RightIndexIntermediate", "RightIndexDistal",
+	"RightMiddleProximal", "RightMiddleIntermediate", "RightMiddleDistal",
+	"RightRingProximal", "RightRingIntermediate", "RightRingDistal",
+	"RightLittleProximal", "RightLittleIntermediate", "RightLittleDistal"}
+
+// HumanoidOptionalBones names the humanoid roles many rigs lack: UpperChest, the shoulders, toes, jaw, eyes and fingers. GuessBoneMap leaves them out of the roles it reports missing.
+var HumanoidOptionalBones = slices.DeleteFunc(slices.Clone(HumanoidBones), func(r string) bool { return slices.Contains(humanoidCoreBones, r) })
+
+// humanoidCoreBones are the humanoid roles nearly every rig has, which GuessBoneMap reports when it cannot map them.
+var humanoidCoreBones = []string{"Hips", "Spine", "Chest", "Neck", "Head", "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot"}
+
+// humanoidBranchRoles are the humanoid roles that branch off their parent's line rather than continue it, so Retarget never aims the parent at them: the jaw and eyes under Head, and every finger but the middle one under each hand, which aims along the middle finger.
+var humanoidBranchRoles = map[string]bool{
+	"Jaw": true, "LeftEye": true, "RightEye": true,
+	"LeftThumbProximal": true, "LeftIndexProximal": true, "LeftRingProximal": true, "LeftLittleProximal": true,
+	"RightThumbProximal": true, "RightIndexProximal": true, "RightRingProximal": true, "RightLittleProximal": true,
+}
 
 // QuadrupedBones names the roles of the built-in quadruped profile, each after its parent: the spine from Hips to Head, then each front leg from the shoulder blade (hanging from Chest) to the toe and each hind leg from the upper leg (hanging from Hips) to the toe. Left and right are the animal's own; its tail is the profile's Tail chain.
 var QuadrupedBones = []string{"Hips", "Spine", "Chest", "Neck", "Head",
@@ -48,13 +77,7 @@ type BoneProfile struct {
 }
 
 var (
-	humanoidParent = map[string]string{
-		"Spine": "Hips", "Chest": "Spine", "Neck": "Chest", "Head": "Neck",
-		"LeftUpperArm": "Chest", "LeftLowerArm": "LeftUpperArm", "LeftHand": "LeftLowerArm",
-		"RightUpperArm": "Chest", "RightLowerArm": "RightUpperArm", "RightHand": "RightLowerArm",
-		"LeftUpperLeg": "Hips", "LeftLowerLeg": "LeftUpperLeg", "LeftFoot": "LeftLowerLeg",
-		"RightUpperLeg": "Hips", "RightLowerLeg": "RightUpperLeg", "RightFoot": "RightLowerLeg",
-	}
+	humanoidParent  = humanoidParents()
 	quadrupedParent = map[string]string{
 		"Spine": "Hips", "Chest": "Spine", "Neck": "Chest", "Head": "Neck",
 		"FrontLeftShoulder": "Chest", "FrontLeftUpperLeg": "FrontLeftShoulder", "FrontLeftLowerLeg": "FrontLeftUpperLeg", "FrontLeftFoot": "FrontLeftLowerLeg", "FrontLeftToe": "FrontLeftFoot",
@@ -63,6 +86,32 @@ var (
 		"HindRightUpperLeg": "Hips", "HindRightLowerLeg": "HindRightUpperLeg", "HindRightFoot": "HindRightLowerLeg", "HindRightToe": "HindRightFoot",
 	}
 )
+
+// humanoidParents returns the parent of every humanoid role but Hips.
+func humanoidParents() map[string]string {
+	p := map[string]string{
+		"Spine": "Hips", "Chest": "Spine", "UpperChest": "Chest", "Neck": "UpperChest", "Head": "Neck",
+		"Jaw": "Head", "LeftEye": "Head", "RightEye": "Head",
+	}
+	for _, side := range []string{"Left", "Right"} {
+		p[side+"Shoulder"] = "UpperChest"
+		p[side+"UpperArm"] = side + "Shoulder"
+		p[side+"LowerArm"] = side + "UpperArm"
+		p[side+"Hand"] = side + "LowerArm"
+		p[side+"UpperLeg"] = "Hips"
+		p[side+"LowerLeg"] = side + "UpperLeg"
+		p[side+"Foot"] = side + "LowerLeg"
+		p[side+"Toes"] = side + "Foot"
+		for _, finger := range []string{"Thumb", "Index", "Middle", "Ring", "Little"} {
+			parent := side + "Hand"
+			for _, seg := range []string{"Proximal", "Intermediate", "Distal"} {
+				p[side+finger+seg] = parent
+				parent = side + finger + seg
+			}
+		}
+	}
+	return p
+}
 
 // BuiltinBoneProfile returns the built-in profile named name, ProfileHumanoid or ProfileQuadruped. Each call returns a fresh copy.
 func BuiltinBoneProfile(name string) (BoneProfile, bool) {
@@ -216,13 +265,13 @@ func decodeBoneMap(data []byte) (BoneMap, error) {
 	return m, m.Validate()
 }
 
-// GuessBoneMap proposes a humanoid map from bone names such as Mixamo's ("mixamorig:LeftHand", "mixamorig:LeftUpLeg"), game-style ones ("pelvis", "thigh_l", "calf_r", "forearm_l") or side-suffixed ones ("hand_l", "Hand.R"), and reports the profile's roles it could not map, sorted. A role is mapped only to a bone on the same side and never to a bone an earlier role in HumanoidBones took. A bone whose name equals the role is preferred, then the first bone whose name contains it, then the first alias in boneRoleAliases that a bone's name equals.
+// GuessBoneMap proposes a humanoid map from bone names such as Mixamo's ("mixamorig:LeftHand", "mixamorig:LeftUpLeg", "mixamorig:LeftHandThumb1"), Unreal's ("pelvis", "thigh_l", "clavicle_l", "ball_l", "index_01_l"), Rigify's deform bones ("DEF-shoulder.L", "DEF-f_index.01.L"), VRoid's VRM bones ("J_Bip_L_UpperArm", "J_Adj_L_FaceEye") or side-suffixed ones ("hand_l", "Hand.R"), and reports the profile's roles it could not map, sorted, leaving out HumanoidOptionalBones. A role is mapped only to a bone on the same side and never to a bone an earlier role in HumanoidBones took. A bone whose name equals the role is preferred, then the first bone whose name contains it, then the first alias in boneRoleAliases that a bone's name equals.
 func GuessBoneMap(names []string) (BoneMap, []string) {
 	p, _ := BuiltinBoneProfile(ProfileHumanoid)
 	return GuessProfileBoneMap(p, names)
 }
 
-// GuessProfileBoneMap proposes a map for profile p from bone names as GuessBoneMap does for the humanoid profile, and reports the roles and chains it could not map, sorted. Outside the humanoid profile a side may also sit inside a name ("FrontLeftFoot", "front_left_foot"), and the quadruped profile knows aliases from humanoid-style names (a front leg's "upperarm", "forearm" and "hand", a hind leg's "thigh", "calf" and "foot"). Each of p's chains takes, in names order, the unmapped bones on the chain's side whose name starts with the chain's ("Tail" takes "tail_01", "tail_02"). A profile that is not built in is written into the map's Roles.
+// GuessProfileBoneMap proposes a map for profile p from bone names as GuessBoneMap does for the humanoid profile, and reports the roles and chains it could not map, sorted, except the humanoid profile's optional roles. Outside the humanoid profile a side may also sit inside a name ("FrontLeftFoot", "front_left_foot"), and the quadruped profile knows aliases from humanoid-style names (a front leg's "upperarm", "forearm" and "hand", a hind leg's "thigh", "calf" and "foot"). Each of p's chains takes, in names order, the unmapped bones on the chain's side whose name starts with the chain's ("Tail" takes "tail_01", "tail_02"). A profile that is not built in is written into the map's Roles.
 func GuessProfileBoneMap(p BoneProfile, names []string) (BoneMap, []string) {
 	m := BoneMap{Type: "boneMap", Version: 1, Profile: p.Name, Bones: map[string]string{}}
 	_, builtin := BuiltinBoneProfile(p.Name)
@@ -270,10 +319,11 @@ func GuessProfileBoneMap(p BoneProfile, names []string) (BoneMap, []string) {
 				}
 			}
 		}
-		if match >= 0 {
+		switch {
+		case match >= 0:
 			m.Bones[r.Name] = names[match]
 			used[match] = true
-		} else {
+		case p.Name != ProfileHumanoid || slices.Contains(humanoidCoreBones, r.Name):
 			missing = append(missing, r.Name)
 		}
 	}
@@ -299,17 +349,38 @@ func GuessProfileBoneMap(p BoneProfile, names []string) (BoneMap, []string) {
 	return m, missing
 }
 
-// boneRoleAliases lists, per role base (the role without its side, lower case), the bone bases other rig conventions use for it, most specific first. An alias matches only a bone base equal to it, so "leg" names Mixamo's LeftLeg but never LeftUpLeg, and "arm" names LeftArm but never LeftForeArm. Chest prefers the topmost spine bone, the one the neck and shoulders hang from.
-var boneRoleAliases = map[string][]string{
+// boneRoleAliases lists, per role base (the role without its side, lower case), the bone bases other rig conventions use for it, most specific first. An alias matches only a bone base equal to it, so "leg" names Mixamo's LeftLeg but never LeftUpLeg, and "arm" names LeftArm but never LeftForeArm. Chest prefers the topmost spine bone, the one the neck and shoulders hang from. The finger aliases are fingerRoleAliases'.
+var boneRoleAliases = withFingerRoleAliases(map[string][]string{
 	"hips":     {"pelvis", "hip"},
 	"spine":    {"lowerback", "abdomen", "waist"},
 	"chest":    {"upperchest", "spine2", "spine03", "spine02", "spine1", "upperback", "thorax", "torso"},
+	"shoulder": {"clavicle", "collar", "collarbone"},
 	"upperarm": {"arm", "humerus"},
 	"lowerarm": {"forearm", "elbow", "radius"},
 	"hand":     {"wrist"},
 	"upperleg": {"upleg", "thigh", "femur", "hip"},
 	"lowerleg": {"leg", "shin", "calf", "knee", "tibia"},
 	"foot":     {"ankle"},
+	"toes":     {"toebase", "toe", "ball", "toe0", "toe01"},
+})
+
+// withFingerRoleAliases adds to aliases the names of each finger bone, numbered from 1 at the proximal bone: Mixamo's "handindex1", VRoid's "index1", Unreal's and Rigify's "index01" and Rigify's "findex01", with "pinky" for the little finger.
+func withFingerRoleAliases(aliases map[string][]string) map[string][]string {
+	fingers := []struct {
+		role  string
+		names []string
+	}{{"thumb", []string{"thumb"}}, {"index", []string{"index"}}, {"middle", []string{"middle"}}, {"ring", []string{"ring"}}, {"little", []string{"little", "pinky"}}}
+	for _, f := range fingers {
+		for k, seg := range []string{"proximal", "intermediate", "distal"} {
+			n := strconv.Itoa(k + 1)
+			var a []string
+			for _, name := range f.names {
+				a = append(a, "hand"+name+n, name+n, name+"0"+n, "f"+name+"0"+n)
+			}
+			aliases[f.role+seg] = a
+		}
+	}
+	return aliases
 }
 
 // quadrupedRoleAliases is boneRoleAliases for the quadruped profile, keyed by role base without its side ("frontupperleg"): humanoid-style names of the legs, paws and shoulder blades.
@@ -332,12 +403,21 @@ type boneName struct {
 	side, base string
 }
 
-// parseBoneName splits name into its side and base: "mixamorig:LeftUpLeg" is left "upleg", "hand_r" and "Hand.R" are right "hand", and "Spine1" is "spine1" with no side.
+// parseBoneName splits name into its side and base: "mixamorig:LeftUpLeg" is left "upleg", "hand_r" and "Hand.R" are right "hand", "Spine1" is "spine1" with no side, and a prefix in rigBonePrefixes is dropped, so "DEF-toe.L" and "J_Bip_L_ToeBase" are left "toe" and "toebase".
 func parseBoneName(name string) boneName {
 	if i := strings.LastIndexByte(name, ':'); i >= 0 {
 		name = name[i+1:]
 	}
 	n := strings.ToLower(name)
+	for _, p := range rigBonePrefixes {
+		if strings.HasPrefix(n, p.prefix) && len(n) > len(p.prefix) {
+			n = n[len(p.prefix):]
+			if p.sided {
+				n = strings.TrimPrefix(n, "c_")
+			}
+			break
+		}
+	}
 	var b boneName
 	for _, sep := range []string{"_", ".", "-", " "} {
 		switch {
@@ -369,6 +449,12 @@ func parseBoneName(name string) boneName {
 	b.base = n
 	return b
 }
+
+// rigBonePrefixes are the lower-case bone name prefixes of rig conventions that parseBoneName drops: Rigify's deform bones (DEF-), VRoid's VRM body and adjustment bones (J_Bip_, J_Adj_) and MetaHuman's face bones (FACIAL_). A sided prefix is followed by L_ or R_ for a side, or C_ for the centre, which is dropped too.
+var rigBonePrefixes = []struct {
+	prefix string
+	sided  bool
+}{{"def-", false}, {"j_bip_", true}, {"j_adj_", true}, {"facial_", true}}
 
 var boneNameSepReplacer = strings.NewReplacer("_", "", "-", "", " ", "", ".", "")
 

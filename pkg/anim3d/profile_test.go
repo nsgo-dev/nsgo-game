@@ -229,6 +229,8 @@ func TestRetargetTailChainAcrossBoneCounts(t *testing.T) {
 		{name: "fewer bones", count: 2, reach: v3(0, -0.2, -0.9), tol: 0.05},
 		{name: "one destination bone", count: 2, reach: v3(0, -0.2, -0.4), dstMapped: 1, srcTip: "mixamorig:Tail2"},
 		{name: "one source bone", count: 4, reach: v3(0, -0.2, -0.4), srcBones: 1, srcTip: "mixamorig:Tail2"},
+		{name: "one destination bone at another angle", count: 2, reach: v3(0, -0.5, -0.3), dstMapped: 1, srcTip: "mixamorig:Tail2", tol: 1e-3},
+		{name: "one source bone at another angle", count: 4, reach: v3(0.1, -0.5, -0.3), srcBones: 1, srcTip: "mixamorig:Tail2", tol: 1e-3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dstBones := append(mannequinBones(k), tailBones("pelvis", "tail_", v3(0, 0.95, -0.1).Scale(k), tc.reach.Scale(k), tc.count)...)
