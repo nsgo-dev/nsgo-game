@@ -200,12 +200,26 @@ func (c *Crowd) nearestToUnits(idx []int, p math2d.Vec2) (pathfind.Cell, bool) {
 			goals = append(goals, cell)
 		}
 	}
-	// Walkability is symmetric, so the cells reachable from the units are those a field toward them reaches. The field is one-off and stays out of the cache.
+	// FlowField integrates backward (neighbor -> goal). For symmetric grids that matches forward reachability from the units; for an asymmetric EdgeCostGrid we reverse EdgeCost so Build explores cells reachable forward from the units. The field is one-off and stays out of the cache.
+	g := c.grid
+	if eg, ok := g.(pathfind.EdgeCostGrid); ok {
+		g = reversedEdgeGrid{eg: eg}
+	}
 	f := NewFlowField(c.opts.Origin, c.opts.CellSize)
-	if !f.Build(c.grid, goals...) {
+	if !f.Build(g, goals...) {
 		return pathfind.Cell{}, false
 	}
 	return c.nearestReachable(f, p, nil, 0)
+}
+
+type reversedEdgeGrid struct {
+	eg pathfind.EdgeCostGrid
+}
+
+func (r reversedEdgeGrid) GridSize() (cols, rows int) { return r.eg.GridSize() }
+func (r reversedEdgeGrid) Walkable(col, row int) bool { return r.eg.Walkable(col, row) }
+func (r reversedEdgeGrid) EdgeCost(fromCol, fromRow, toCol, toRow int) float64 {
+	return r.eg.EdgeCost(toCol, toRow, fromCol, fromRow)
 }
 
 // nearestWalkable returns the walkable cell nearest c, searching outward ring by ring.

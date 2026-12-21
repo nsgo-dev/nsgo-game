@@ -11999,6 +11999,7 @@
 		"FlowField.Diagonal": "Diagonal allows 8-way movement, with diagonal steps costing sqrt(2) and never cutting the corner of a blocked cell; false restricts movement to the 4 cardinal directions. NewFlowField enables it.",
 		"FlowField.Origin": "Origin is the world position of the top-left corner of cell (0, 0).",
 		"FlowField.dir": "dir holds 0 for zero vector or 1..8 indexing fieldDirs[0..7] (1 byte/cell instead of 8 bytes/cell Vec2).",
+		"FlowField.edgeMask": "edgeMask holds an 8-bit outgoing passability mask per cell (bit i for fieldSteps[i]) when built over a pathfind.EdgeCostGrid; nil otherwise.",
 		"FlowField.request": "the goals the last Build was given, valid or not, so the field can be built again from them",
 		"Formation": "Formation is a named layout that units ordered together take up around their target.",
 		"Formation.Name": "Name identifies the formation in its set.",

@@ -95,7 +95,11 @@ func parseMap(data []byte) (*Map, error) {
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
 		if err == nil {
-			return nil, loaderr.Errorf("", "keep one YAML document in the map file; remove the trailing --- document", "rts: unexpected trailing YAML document in map file")
+			return nil, &loaderr.Error{
+				Line:    trailingDocumentLine(data),
+				Problem: "rts: unexpected trailing YAML document in map file",
+				Fix:     "keep one YAML document in the map file; remove the trailing --- document",
+			}
 		}
 		return nil, fmt.Errorf("rts: decode map: %w", err)
 	}
@@ -263,7 +267,7 @@ func validateMapDoc(doc *MapDoc) error {
 		return err
 	}
 	var origin math2d.Vec2
-	if len(doc.Origin) != 0 {
+	if doc.Origin != nil {
 		if len(doc.Origin) != 2 {
 			return loaderr.Errorf("origin", "provide exactly 2 finite numbers [x, y] for origin or omit it", "rts: map origin has %d values, want 2", len(doc.Origin))
 		}
@@ -337,8 +341,16 @@ func validateMapHeader(version, width, height int, cellSize float32) error {
 func validateMapSites(width, height int, cellSize float32, origin math2d.Vec2, starts []StartLocation, resources []ResourceSite) error {
 	minX := origin.X
 	minY := origin.Y
-	maxX := origin.X + float32(float32(width)*cellSize)
-	maxY := origin.Y + float32(float32(height)*cellSize)
+	spanX := float32(float32(width) * cellSize)
+	spanY := float32(float32(height) * cellSize)
+	maxX := origin.X + spanX
+	maxY := origin.Y + spanY
+	if !finite(spanX) || !finite(maxX) || !(maxX > minX) {
+		return loaderr.Errorf("cellSize", "use smaller width, origin, or cellSize so the map X extent stays finite in float32", "rts: map world X extent [%v, %v) is not representable in float32", minX, maxX)
+	}
+	if !finite(spanY) || !finite(maxY) || !(maxY > minY) {
+		return loaderr.Errorf("cellSize", "use smaller height, origin, or cellSize so the map Y extent stays finite in float32", "rts: map world Y extent [%v, %v) is not representable in float32", minY, maxY)
+	}
 
 	seenStarts := make(map[string]bool, len(starts))
 	for i, s := range starts {
@@ -532,4 +544,20 @@ func parseRunCount(countStr string, hasStar bool) (int, error) {
 		return 0, fmt.Errorf("invalid run count %q", countStr)
 	}
 	return count, nil
+}
+
+func trailingDocumentLine(data []byte) int {
+	sawContent := false
+	for i, line := range bytes.Split(data, []byte("\n")) {
+		if rest, ok := bytes.CutPrefix(line, []byte("---")); ok && (len(rest) == 0 || rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\r') {
+			if sawContent {
+				return i + 1
+			}
+			continue
+		}
+		if t := bytes.TrimSpace(line); len(t) > 0 && t[0] != '#' {
+			sawContent = true
+		}
+	}
+	return 0
 }

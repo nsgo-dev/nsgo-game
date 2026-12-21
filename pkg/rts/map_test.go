@@ -409,3 +409,262 @@ func TestMapValidationErrorsCarryFieldPaths(t *testing.T) {
 		t.Fatalf("Validate NaN origin = %v, want origin[0]", err)
 	}
 }
+
+func TestMapSampleDoesNotPullAcrossCliffSeam(t *testing.T) {
+	// 10x7 map: cols 0..4 are cliff level 0, cols 5..9 are cliff level 1, single ramp at (5, 6).
+	m := rts.NewMap(10, 7, 16)
+	for r := range 7 {
+		for c := 5; c < 10; c++ {
+			m.SetCliffLevel(c, r, 1)
+		}
+	}
+	m.SetRamp(5, 6, true)
+	goal := pathfind.Cell{Col: 8, Row: 0}
+
+	// Sample right beside the sheer cliff seam at (4, 0) (X = 5*16 - 0.5, Y = 8).
+	// On the other side of the seam, (5, 0) points east (+X) toward (8, 0), whereas (4, 0) points south (+Y) toward the ramp.
+	// Bilinear blending must NOT pull east across the sheer cliff seam.
+	probe := math2d.V2(5*16-0.5, 8)
+
+	ff := rts.NewFlowField(m.Origin, m.CellSize)
+	if !ff.Build(m.Grid(), goal) {
+		t.Fatal("FlowField.Build failed")
+	}
+	if dir, ok := ff.Sample(probe); !ok || dir.X > 1e-6 || dir.Y <= 0 {
+		t.Fatalf("FlowField.Sample beside cliff seam = (%v, %v), want dir.X <= 0 and dir.Y > 0", dir, ok)
+	}
+
+	sf := rts.NewSectorFlowField(m.Origin, m.CellSize)
+	sectors := []pathfind.ClusterID{{Col: 0, Row: 0}, {Col: 1, Row: 0}, {Col: 0, Row: 1}, {Col: 1, Row: 1}}
+	if !sf.BuildSectors(m.Grid(), 5, sectors, goal) {
+		t.Fatal("SectorFlowField.BuildSectors failed")
+	}
+	if dir, ok := sf.Sample(probe); !ok || dir.X > 1e-6 || dir.Y <= 0 {
+		t.Fatalf("SectorFlowField.Sample beside cliff seam = (%v, %v), want dir.X <= 0 and dir.Y > 0", dir, ok)
+	}
+}
+
+func TestCrowdNeverCrossesSheerCliffSeam(t *testing.T) {
+	// 10x7 map: cols 0..4 level 0, cols 5..9 level 1, single ramp at (5, 6).
+	// Units start right against the sheer cliff at col 4, rows 0..2 and move to (8, 0).
+	m := rts.NewMap(10, 7, 16)
+	for r := range 7 {
+		for c := 5; c < 10; c++ {
+			m.SetCliffLevel(c, r, 1)
+		}
+	}
+	m.SetRamp(5, 6, true)
+	goal := m.CellCenter(pathfind.Cell{Col: 8, Row: 0})
+
+	for _, mode := range []rts.AvoidanceMode{rts.AvoidancePush, rts.AvoidanceORCA} {
+		for _, count := range []int{1, 4} {
+			t.Run(mode.String(), func(t *testing.T) {
+				crowd := rts.NewCrowd(m.Grid(), rts.CrowdOptions{
+					Origin:    m.Origin,
+					CellSize:  m.CellSize,
+					Avoidance: mode,
+				})
+				ids := make([]rts.UnitID, 0, count)
+				prevCells := make(map[rts.UnitID]pathfind.Cell, count)
+				for i := range count {
+					startCell := pathfind.Cell{Col: 4, Row: i % 3}
+					// Place close to the cliff edge (east side of col 4) to stress seam enforcement.
+					pos := math2d.V2(float32(5*16-4.5), m.CellCenter(startCell).Y)
+					if i == 3 {
+						startCell = pathfind.Cell{Col: 3, Row: 0}
+						pos = m.CellCenter(startCell)
+					}
+					id := crowd.Add(rts.UnitSpec{Pos: pos, Radius: 4, MaxSpeed: 80})
+					ids = append(ids, id)
+					c, ok := m.CellAt(pos)
+					if !ok {
+						t.Fatalf("start pos %v out of bounds", pos)
+					}
+					prevCells[id] = c
+				}
+				if n := crowd.Move(ids, rts.MoveOrder{Target: goal}); n != count {
+					t.Fatalf("Move ordered %d, want %d", n, count)
+				}
+				for step := range 450 {
+					crowd.Step(time.Second / 30)
+					for _, id := range ids {
+						u, _ := crowd.Unit(id)
+						cur, ok := m.CellAt(u.Pos)
+						if !ok {
+							t.Fatalf("step %d unit %d left map at %v", step, id, u.Pos)
+						}
+						prev := prevCells[id]
+						if cur != prev && !m.CanStep(prev.Col, prev.Row, cur.Col, cur.Row) {
+							t.Fatalf("step %d unit %d illegally crossed cliff seam %v -> %v (pos=%v)", step, id, prev, cur, u.Pos)
+						}
+						prevCells[id] = cur
+					}
+				}
+				for _, id := range ids {
+					u, _ := crowd.Unit(id)
+					if u.State != rts.Arrived {
+						t.Fatalf("mode=%v count=%d unit %d state=%v pos=%v, want Arrived near %v", mode, count, id, u.State, u.Pos, goal)
+					}
+				}
+			})
+		}
+	}
+}
+
+// asymmetricTestGrid is a one-way ledge + directional cost EdgeCostGrid:
+// cols 0..3 are a high ledge (moving east 3->4 drops down at cost 1; moving west 4->3 is forbidden).
+// Moving south costs 1; moving north costs 3.
+type asymmetricTestGrid struct {
+	cols, rows int
+}
+
+func (g asymmetricTestGrid) GridSize() (int, int) { return g.cols, g.rows }
+func (g asymmetricTestGrid) Walkable(col, row int) bool {
+	return col >= 0 && col < g.cols && row >= 0 && row < g.rows
+}
+func (g asymmetricTestGrid) EdgeCost(fromCol, fromRow, toCol, toRow int) float64 {
+	if !g.Walkable(fromCol, fromRow) || !g.Walkable(toCol, toRow) {
+		return -1
+	}
+	// One-way ledge between col 3 (high) and col 4 (low): cannot climb west from col >= 4 to col <= 3.
+	if fromCol >= 4 && toCol <= 3 {
+		return -1
+	}
+	if toRow < fromRow {
+		return 3 // uphill north
+	}
+	return 1
+}
+
+func TestAsymmetricEdgeCostGridFlowFieldAndCrowd(t *testing.T) {
+	g := asymmetricTestGrid{cols: 8, rows: 5}
+	goal := pathfind.Cell{Col: 6, Row: 1}
+
+	ff := rts.NewFlowField(math2d.Vec2{}, 16)
+	ff.Diagonal = false
+	if !ff.Build(g, goal) {
+		t.Fatal("FlowField.Build failed")
+	}
+
+	sf := rts.NewSectorFlowField(math2d.Vec2{}, 16)
+	sf.Diagonal = false
+	sectors := []pathfind.ClusterID{{Col: 0, Row: 0}, {Col: 1, Row: 0}, {Col: 0, Row: 1}, {Col: 1, Row: 1}}
+	if !sf.BuildSectors(g, 4, sectors, goal) {
+		t.Fatal("SectorFlowField.BuildSectors failed")
+	}
+
+	astar := pathfind.NewAStar()
+	astar.Diagonal = false
+	for r := range g.rows {
+		for c := range g.cols {
+			_, aCost, ok := astar.Find(g, pathfind.Cell{Col: c, Row: r}, goal)
+			fc := ff.Cost(c, r)
+			sc := sf.Cost(c, r)
+			if !ok {
+				if fc != rts.Unreachable || sc != rts.Unreachable {
+					t.Fatalf("(%d,%d) ff=%v sf=%v, want Unreachable", c, r, fc, sc)
+				}
+				continue
+			}
+			if !near(fc, float32(aCost)) || !near(sc, float32(aCost)) {
+				t.Fatalf("(%d,%d) ff=%v sf=%v, A*=%v", c, r, fc, sc, aCost)
+			}
+		}
+	}
+
+	// Goal on upper ledge (col 1): lower cells (col >= 4) must be unreachable.
+	upperGoal := pathfind.Cell{Col: 1, Row: 2}
+	if !ff.Build(g, upperGoal) {
+		t.Fatal("FlowField.Build upper goal failed")
+	}
+	if ff.Reachable(5, 2) {
+		t.Fatal("lower ground should not reach one-way upper ledge")
+	}
+
+	// Crowd unit on lower ground (col 6) ordered to unreachable upper ledge (col 1):
+	// nearestToUnits must pick a forward-reachable cell on the lower side (col >= 4), NOT a cell on the upper ledge.
+	crowd := rts.NewCrowd(g, rts.CrowdOptions{CellSize: 16})
+	uid := crowd.Add(rts.UnitSpec{Pos: math2d.V2(6*16+8, 2*16+8), Radius: 4, MaxSpeed: 64})
+	if n := crowd.Move([]rts.UnitID{uid}, rts.MoveOrder{Target: math2d.V2(1*16+8, 2*16+8)}); n != 1 {
+		t.Fatalf("Move ordered %d, want 1", n)
+	}
+	u, _ := crowd.Unit(uid)
+	targetCol := int(math.Floor(float64(u.Target.X / 16)))
+	if targetCol < 4 {
+		t.Fatalf("fallback target cell col = %d (pos=%v), want >= 4 (forward-reachable)", targetCol, u.Target)
+	}
+}
+
+func TestMapCellAtJustBelowOrigin(t *testing.T) {
+	m := rts.NewMap(4, 4, 16)
+	m.Origin = math2d.V2(100, 200)
+	c, ok := m.CellAt(math2d.V2(99.9, 200))
+	if ok || c.Col != -1 {
+		t.Fatalf("CellAt(99.9, 200) = (%v, %v), want Col=-1, ok=false", c, ok)
+	}
+	c, ok = m.CellAt(math2d.V2(100, 199.9))
+	if ok || c.Row != -1 {
+		t.Fatalf("CellAt(100, 199.9) = (%v, %v), want Row=-1, ok=false", c, ok)
+	}
+}
+
+func TestMapNegativeZeroRoundTripAndEdgeCases(t *testing.T) {
+	negZero := float32(math.Copysign(0, -1))
+	m := rts.NewMap(2, 2, 16)
+	m.Origin = math2d.V2(negZero, negZero)
+	m.StartLocations = []rts.StartLocation{{Name: "s", X: negZero, Y: negZero}}
+	m.Resources = []rts.ResourceSite{{Name: "r", Kind: "gold", Amount: 0, X: negZero, Y: negZero}}
+
+	enc1, err := m.Encode()
+	if err != nil {
+		t.Fatalf("Encode with -0.0: %v", err)
+	}
+	if bytes.Contains(enc1, []byte("-0")) {
+		t.Fatalf("encoded YAML retained negative zero:\n%s", enc1)
+	}
+	parsed, err := rts.ParseMap(enc1)
+	if err != nil {
+		t.Fatalf("ParseMap: %v", err)
+	}
+	enc2, err := parsed.Encode()
+	if err != nil || !bytes.Equal(enc1, enc2) {
+		t.Fatalf("-0.0 round-trip mismatch: err=%v", err)
+	}
+
+	// CanBuildRect edge cases: zero, negative, and out-of-bounds.
+	if m.CanBuildRect(0, 0, 0, 1) || m.CanBuildRect(0, 0, 1, -1) || m.CanBuildRect(-1, 0, 1, 1) || m.CanBuildRect(1, 1, 2, 1) {
+		t.Fatal("CanBuildRect accepted invalid dimensions or out-of-bounds rect")
+	}
+
+	// Nil and overflow-sized struct-literal *Map must never panic or OOM.
+	for _, bad := range []*rts.Map{
+		nil,
+		{Width: 1 << 30, Height: 1 << 30, CellSize: 16},
+		{Width: 100000, Height: 100000, CellSize: 16},
+		{Width: -5, Height: 5, CellSize: 16},
+	} {
+		if bad.InBounds(0, 0) || bad.Walkable(0, 0) || bad.Buildable(0, 0) || bad.BlocksVision(0, 0) || bad.Flags(0, 0) != 0 || bad.CliffLevel(0, 0) != 0 {
+			t.Fatalf("bad map %+v reported in-bounds/non-zero cell", bad)
+		}
+		bad.SetWalkable(0, 0, false)
+		bad.SetCliffLevel(0, 0, 1)
+		if _, ok := bad.CellAt(math2d.V2(8, 8)); ok {
+			t.Fatalf("bad map %+v CellAt reported in bounds", bad)
+		}
+		if wb := bad.WorldBounds(); wb != (math2d.Rect{}) {
+			t.Fatalf("bad map %+v WorldBounds = %+v, want zero", bad, wb)
+		}
+		if cols, rows := bad.Grid().GridSize(); cols != 0 || rows != 0 {
+			t.Fatalf("bad map %+v GridSize = %dx%d, want 0x0", bad, cols, rows)
+		}
+		if bad.Fog() != nil {
+			t.Fatalf("bad map %+v Fog() != nil", bad)
+		}
+		if cols, rows := bad.BuildableGrid().GridSize(); cols != 0 || rows != 0 {
+			t.Fatalf("bad map %+v BuildableGrid size = %dx%d, want 0x0", bad, cols, rows)
+		}
+		if bad.PlacementTerrain().Contains(placement.Cell{X: 0, Y: 0}) {
+			t.Fatalf("bad map %+v PlacementTerrain.Contains(0,0) = true", bad)
+		}
+	}
+}

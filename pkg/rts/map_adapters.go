@@ -20,9 +20,9 @@ type MapGrid struct {
 // Grid returns a pathfind.Grid (and pathfind.EdgeCostGrid) view of m for FlowField, SectorFlowField, Crowd, and pathfind.AStar.
 func (m *Map) Grid() *MapGrid { return &MapGrid{m: m} }
 
-// GridSize returns m's columns and rows, or (0, 0) when m is nil.
+// GridSize returns m's columns and rows, or (0, 0) when m is nil or has invalid dimensions.
 func (g *MapGrid) GridSize() (cols, rows int) {
-	if g == nil || g.m == nil || g.m.Width <= 0 || g.m.Height <= 0 {
+	if g == nil || g.m == nil || !validMapSize(g.m.Width, g.m.Height) {
 		return 0, 0
 	}
 	return g.m.Width, g.m.Height
