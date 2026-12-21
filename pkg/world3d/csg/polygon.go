@@ -547,27 +547,16 @@ func extrudeDepthBeveled(outline []v2, holes [][]v2, depth float32, spec bevelSp
 	if !isFinite32(depth) || depth <= 0 {
 		return nil, fmt.Errorf("%w: polygon depth %v must be finite and positive", ErrInvalidInput, depth)
 	}
-	rings, err := buildBevelRings(outline, holes, spec, 1e-7, "polygon")
+	rings, err := buildBevelRings(outline, holes, spec, 1e-6, "polygon")
 	if err != nil {
 		return nil, err
 	}
 	capOuter := rings[0][0]
 	capHoles := rings[0][1:]
-	var (
-		capPts  []v2
-		capTris [][3]int
-	)
-	if len(capHoles) == 0 {
-		capTris, err = triangulate2D(capOuter)
-		if err != nil {
-			return nil, err
-		}
-		capPts = capOuter
-	} else {
-		capPts, capTris, err = triangulateWithHoles(capOuter, capHoles)
-		if err != nil {
-			return nil, err
-		}
+	// Triangulate in exact float64 so cap vertices match rings[0] bit-for-bit even far off-origin.
+	capPts, capTris, err := triangulateRegion64(capOuter, capHoles)
+	if err != nil {
+		return nil, err
 	}
 
 	minX, minY, invW, invH := polygonUVBounds(rings[spec.segments][0])
@@ -577,6 +566,42 @@ func extrudeDepthBeveled(outline []v2, holes [][]v2, depth float32, spec bevelSp
 		return nil, err
 	}
 	return &Solid{polys: polys}, nil
+}
+
+// triangulateRegion64 bridges holes into outer and ear-clips the combined ring entirely in float64,
+// returning capPts = [outer..., holes[0]..., ...] with exact float64 coordinates matching the input loops.
+func triangulateRegion64(outer []v2, holes [][]v2) ([]v2, [][3]int, error) {
+	pts := slices.Clone(outer)
+	ring := make([]int, len(outer))
+	for i := range ring {
+		ring[i] = i
+	}
+	if len(holes) > 0 {
+		holeRings := make([][]int, len(holes))
+		for k, h := range holes {
+			base := len(pts)
+			pts = append(pts, h...)
+			holeRings[k] = make([]int, len(h))
+			for i := range h {
+				holeRings[k][i] = base + i
+			}
+		}
+		slices.SortStableFunc(holeRings, func(a, b []int) int {
+			return compareLeftmost(pts, a, b)
+		})
+		for _, h := range holeRings {
+			var err error
+			ring, err = bridgeHole(pts, ring, h)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	tris, err := triangulateRing(pts, ring, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pts, tris, nil
 }
 
 func extrudeSpin(pts []v2, loops [][]v2, tris [][3]int, spinDegrees float32, spinSides int) (*Solid, error) {

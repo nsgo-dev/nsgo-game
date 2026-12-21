@@ -105,8 +105,9 @@ func buildPolyhedron(rawVerts []vec3d, baseTris [][3]int, radius float32, detail
 		return Mesh{}, fmt.Errorf("%w: %s detail %d must be in [0, %d]", ErrInvalidMesh, name, detail, maxPolyhedronDetail)
 	}
 	cols := detail + 1
-	totalTris := int64(len(baseTris)) * int64(cols) * int64(cols)
-	if err := checkTriangleBudget(totalTris, name); err != nil {
+	colsSq, ok1 := checkedMulU64(uint64(cols), uint64(cols))
+	totalTris, ok2 := checkedMulU64(uint64(len(baseTris)), colsSq)
+	if err := checkTriangleBudgetU64(totalTris, ok1 && ok2, name); err != nil {
 		return Mesh{}, err
 	}
 
@@ -207,42 +208,53 @@ func sphericalUV(u vec3d) (float64, float64) {
 }
 
 func sphericalTriangleUVs(a, b, c vec3d) (math3d.Vec2, math3d.Vec2, math3d.Vec2) {
-	u0, v0 := sphericalUV(a)
-	u1, v1 := sphericalUV(b)
-	u2, v2 := sphericalUV(c)
-
-	// Fix pole U coordinate to average of the other two vertices.
+	u := [3]float64{}
+	v := [3]float64{}
+	vecs := [3]vec3d{a, b, c}
 	const poleEps = 1 - 1e-6
-	if math.Abs(a.y) > poleEps {
-		u0 = 0.5 * (u1 + u2)
-	}
-	if math.Abs(b.y) > poleEps {
-		u1 = 0.5 * (u0 + u2)
-	}
-	if math.Abs(c.y) > poleEps {
-		u2 = 0.5 * (u0 + u1)
+	var isPole [3]bool
+	for i, pt := range vecs {
+		u[i], v[i] = sphericalUV(pt)
+		isPole[i] = math.Abs(pt.y) > poleEps
 	}
 
-	// Unwrap seam-straddling triangles so U does not jump backwards across [0, 1].
-	if math.Abs(u0-u1) > 0.5 || math.Abs(u1-u2) > 0.5 || math.Abs(u2-u0) > 0.5 {
-		if u0 < 0.25 {
-			u0 += 1
-		}
-		if u1 < 0.25 {
-			u1 += 1
-		}
-		if u2 < 0.25 {
-			u2 += 1
+	// Unwrap seam-straddling non-pole vertices FIRST so pole U averages unwrapped coordinates.
+	minU, maxU := math.Inf(1), math.Inf(-1)
+	for i := range 3 {
+		if !isPole[i] {
+			minU = min(minU, u[i])
+			maxU = max(maxU, u[i])
 		}
 	}
-	return math3d.Vec2{X: float32(u0), Y: float32(v0)},
-		math3d.Vec2{X: float32(u1), Y: float32(v1)},
-		math3d.Vec2{X: float32(u2), Y: float32(v2)}
+	if maxU-minU > 0.5 {
+		for i := range 3 {
+			if !isPole[i] && u[i] < 0.5 {
+				u[i] += 1
+			}
+		}
+	}
+
+	// Set any pole vertex U to the average of the other two vertices' unwrapped U coordinates.
+	for i := range 3 {
+		if isPole[i] {
+			u[i] = 0.5 * (u[(i+1)%3] + u[(i+2)%3])
+		}
+	}
+	return math3d.Vec2{X: float32(u[0]), Y: float32(v[0])},
+		math3d.Vec2{X: float32(u[1]), Y: float32(v[1])},
+		math3d.Vec2{X: float32(u[2]), Y: float32(v[2])}
+}
+
+func gcdInt(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
 }
 
 // TorusKnotMesh returns a closed (p, q) torus knot centered at the origin with major radius, tube radius,
 // tubularSegs segments along the knot curve, radialSegs segments around the tube cross-section, and positive
-// integer winding parameters p (around the axis of rotational symmetry) and q (around a circle in the interior).
+// coprime integers p (winding around the axis of rotational symmetry) and q (winding around the interior circle).
 func TorusKnotMesh(radius, tube float32, tubularSegs, radialSegs, p, q int) (Mesh, error) {
 	rad, err := checkPositive32(radius, "torus knot radius")
 	if err != nil {
@@ -258,13 +270,18 @@ func TorusKnotMesh(radius, tube float32, tubularSegs, radialSegs, p, q int) (Mes
 	if err := checkMinInt(radialSegs, 3, "torus knot radialSegs"); err != nil {
 		return Mesh{}, err
 	}
-	if err := checkMinInt(p, 1, "torus knot p"); err != nil {
-		return Mesh{}, err
+	if p < 1 {
+		return Mesh{}, fmt.Errorf("%w: torus knot p %d must be at least 1", ErrInvalidMesh, p)
 	}
-	if err := checkMinInt(q, 1, "torus knot q"); err != nil {
-		return Mesh{}, err
+	if q < 1 {
+		return Mesh{}, fmt.Errorf("%w: torus knot q %d must be at least 1", ErrInvalidMesh, q)
 	}
-	if err := checkTriangleBudget(int64(tubularSegs)*int64(radialSegs)*2, "torus knot"); err != nil {
+	if gcdInt(p, q) != 1 {
+		return Mesh{}, fmt.Errorf("%w: torus knot p=%d and q=%d must be coprime (gcd == 1)", ErrInvalidMesh, p, q)
+	}
+	p1, ok1 := checkedMulU64(uint64(tubularSegs), uint64(radialSegs))
+	tris, ok2 := checkedMulU64(p1, 2)
+	if err := checkTriangleBudgetU64(tris, ok1 && ok2, "torus knot"); err != nil {
 		return Mesh{}, err
 	}
 
@@ -272,23 +289,24 @@ func TorusKnotMesh(radius, tube float32, tubularSegs, radialSegs, p, q int) (Mes
 	k := qf / pf
 	halfR := rad * 0.5
 
-	evalCurve := func(t float64) (pos, tan vec3d) {
+	// Evaluate unit-scale position and tangent so the frame (T, B, N) stays O(1) even for tiny positive radii.
+	evalUnitCurve := func(t float64) (posUnit, tanUnit vec3d) {
 		kt := k * t
 		st, ct := math.Sin(t), math.Cos(t)
 		skt, ckt := math.Sin(kt), math.Cos(kt)
 		rho := 2 + ckt
 		drho := -k * skt
-		pos = vec3d{
-			x: halfR * rho * ct,
-			y: halfR * rho * st,
-			z: halfR * skt,
+		posUnit = vec3d{
+			x: rho * ct,
+			y: rho * st,
+			z: skt,
 		}
-		tan = vec3d{
-			x: halfR * (drho*ct - rho*st),
-			y: halfR * (drho*st + rho*ct),
-			z: halfR * k * ckt,
+		tanUnit = vec3d{
+			x: drho*ct - rho*st,
+			y: drho*st + rho*ct,
+			z: k * ckt,
 		}
-		return pos, tan
+		return posUnit, tanUnit
 	}
 
 	b := newMeshBuilder((tubularSegs+1)*(radialSegs+1), tubularSegs*radialSegs*6)
@@ -298,11 +316,12 @@ func TorusKnotMesh(radius, tube float32, tubularSegs, radialSegs, p, q int) (Mes
 			ii = 0 // close tubular seam bit-identically
 		}
 		t := float64(ii) / float64(tubularSegs) * pf * twoPi
-		pos, rawTan := evalCurve(t)
-		T, _ := unitVec3d(rawTan)
-		// B = normalize(T x P(t)), N = B x T forms a smooth, periodic right-handed frame (N, B, T).
-		B, _ := unitVec3d(T.cross(pos))
+		posUnit, tanUnit := evalUnitCurve(t)
+		T, _ := unitVec3d(tanUnit)
+		// B = normalize(T x P_unit(t)), N = B x T forms a smooth, periodic right-handed frame (N, B, T).
+		B, _ := unitVec3d(T.cross(posUnit))
 		N, _ := unitVec3d(B.cross(T))
+		pos := vec3d{x: posUnit.x * halfR, y: posUnit.y * halfR, z: posUnit.z * halfR}
 		u := float32(float64(i) / float64(tubularSegs))
 
 		for j := 0; j <= radialSegs; j++ {

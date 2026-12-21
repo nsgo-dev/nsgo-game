@@ -17,19 +17,15 @@ func ConvexMesh(points []math3d.Vec3) (Mesh, error) {
 	if len(points) < 4 {
 		return Mesh{}, fmt.Errorf("%w: convex hull requires at least 4 points, got %d", ErrInvalidMesh, len(points))
 	}
-	pts := make([]vec3d, len(points))
 	lo := vec3d{math.Inf(1), math.Inf(1), math.Inf(1)}
 	hi := vec3d{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
-	maxAbs := 0.0
 	for i, p := range points {
 		if !finite3(p) {
 			return Mesh{}, fmt.Errorf("%w: convex hull point %d is not finite", ErrInvalidMesh, i)
 		}
 		d := vec3ToD(p)
-		pts[i] = d
 		lo = vec3d{min(lo.x, d.x), min(lo.y, d.y), min(lo.z, d.z)}
 		hi = vec3d{max(hi.x, d.x), max(hi.y, d.y), max(hi.z, d.z)}
-		maxAbs = max(maxAbs, math.Abs(d.x), math.Abs(d.y), math.Abs(d.z))
 	}
 
 	ext := hi.sub(lo)
@@ -37,7 +33,18 @@ func ConvexMesh(points []math3d.Vec3) (Mesh, error) {
 	if scale <= 0 {
 		return Mesh{}, fmt.Errorf("%w: convex hull points all coincide", ErrInvalidMesh)
 	}
-	tol := 1e-6 * (scale + maxAbs)
+	// Translate coordinates to the bounding-box center in float64 so quickhull predicates and
+	// tolerance scale purely with hull extent rather than absolute world offset.
+	origin := vec3d{
+		x: (lo.x + hi.x) * 0.5,
+		y: (lo.y + hi.y) * 0.5,
+		z: (lo.z + hi.z) * 0.5,
+	}
+	pts := make([]vec3d, len(points))
+	for i, p := range points {
+		pts[i] = vec3ToD(p).sub(origin)
+	}
+	tol := 1e-6 * scale
 
 	// Pick initial tetrahedron from the 6 axis extremes.
 	var ext6 [6]int
@@ -96,14 +103,18 @@ func ConvexMesh(points []math3d.Vec3) (Mesh, error) {
 		return Mesh{}, fmt.Errorf("%w: convex hull points are coplanar", ErrInvalidMesh)
 	}
 
-	qh := newMeshQuickhull(pts, tol)
+	interior := vec3d{
+		x: (pts[i0].x + pts[i1].x + pts[i2].x + pts[i3].x) * 0.25,
+		y: (pts[i0].y + pts[i1].y + pts[i2].y + pts[i3].y) * 0.25,
+		z: (pts[i0].z + pts[i1].z + pts[i2].z + pts[i3].z) * 0.25,
+	}
+	qh := newMeshQuickhull(pts, points, interior, tol)
 	if dotNoFMA(pn, pts[i3].sub(pts[i0])) > 0 {
 		i1, i2 = i2, i1
 	}
-	qh.addFace(i0, i1, i2)
-	qh.addFace(i0, i3, i1)
-	qh.addFace(i1, i3, i2)
-	qh.addFace(i2, i3, i0)
+	if !qh.addFace(i0, i1, i2) || !qh.addFace(i0, i3, i1) || !qh.addFace(i1, i3, i2) || !qh.addFace(i2, i3, i0) {
+		return Mesh{}, fmt.Errorf("%w: initial tetrahedron is degenerate", ErrInvalidMesh)
+	}
 	qh.isVert[i0] = true
 	qh.isVert[i1] = true
 	qh.isVert[i2] = true
@@ -117,28 +128,40 @@ func ConvexMesh(points []math3d.Vec3) (Mesh, error) {
 	}
 	qh.assign(free, 0)
 
-	// Run unbounded quickhull, with rescan passes for knife-edge points.
-	for range 8 {
+	// Run unbounded quickhull with knife-edge rescan passes. Before each rescan, clear every
+	// alive face's outside list so ptNext never forms self-cycles, and retire any point whose
+	// horizon cannot be added cleanly.
+	knifePasses := 0
+	for {
+		retiredAny := false
 		for {
 			fi, eye := qh.furthest()
 			if eye < 0 {
 				break
 			}
 			if !qh.addPoint(fi, eye) {
+				qh.retired[eye] = true
+				retiredAny = true
 				break
 			}
 			qh.isVert[eye] = true
 		}
+		if !retiredAny {
+			knifePasses++
+			if knifePasses > 8 {
+				break
+			}
+		}
+		qh.resetOutsideLists()
 		missed := qh.orphans[:0]
 		for i := range pts {
-			if !qh.isVert[i] {
+			if !qh.isVert[i] && !qh.retired[i] {
 				missed = append(missed, i)
 			}
 		}
 		qh.orphans = missed
-		before := qh.outsideCount
 		qh.assign(missed, 0)
-		if qh.outsideCount == before {
+		if qh.outsideCount == 0 {
 			break
 		}
 	}
@@ -172,11 +195,14 @@ type qhFace struct {
 
 type meshQuickhull struct {
 	pts          []vec3d
+	origPts      []math3d.Vec3
+	interior     vec3d
 	tol          float64
 	faces        []qhFace
 	aliveFaces   []int
 	edge         map[[2]int]int
 	isVert       []bool
+	retired      []bool
 	ptNext       []int
 	outsideCount int
 
@@ -187,15 +213,18 @@ type meshQuickhull struct {
 	orphans  []int
 }
 
-func newMeshQuickhull(pts []vec3d, tol float64) *meshQuickhull {
+func newMeshQuickhull(pts []vec3d, origPts []math3d.Vec3, interior vec3d, tol float64) *meshQuickhull {
 	n := len(pts)
 	return &meshQuickhull{
 		pts:        pts,
+		origPts:    origPts,
+		interior:   interior,
 		tol:        tol,
 		faces:      make([]qhFace, 0, max(n*2, 16)),
 		aliveFaces: make([]int, 0, max(n, 16)),
 		edge:       make(map[[2]int]int, max(n*4, 32)),
 		isVert:     make([]bool, n),
+		retired:    make([]bool, n),
 		ptNext:     make([]int, n),
 		visible:    make([]int, 0, 64),
 		horizon:    make([][2]int, 0, 64),
@@ -203,9 +232,35 @@ func newMeshQuickhull(pts []vec3d, tol float64) *meshQuickhull {
 	}
 }
 
-func (q *meshQuickhull) addFace(a, b, c int) int {
+func (q *meshQuickhull) resetOutsideLists() {
+	for _, fi := range q.aliveFaces {
+		f := &q.faces[fi]
+		f.head = -1
+		f.tail = -1
+		f.maxPt = -1
+		f.maxDist = 0
+	}
+	q.outsideCount = 0
+}
+
+func (q *meshQuickhull) faceNormal(a, b, c int) (vec3d, bool) {
 	cr := crossNoFMA(q.pts[b].sub(q.pts[a]), q.pts[c].sub(q.pts[a]))
-	n, _ := unitVec3d(cr)
+	n, ok := unitVec3d(cr)
+	if !ok {
+		return vec3d{}, false
+	}
+	// Every valid convex hull face must orient strictly outward from the interior point.
+	if dotNoFMA(n, q.pts[a].sub(q.interior)) <= 0 {
+		return vec3d{}, false
+	}
+	return n, true
+}
+
+func (q *meshQuickhull) addFace(a, b, c int) bool {
+	n, ok := q.faceNormal(a, b, c)
+	if !ok {
+		return false
+	}
 	fi := len(q.faces)
 	q.faces = append(q.faces, qhFace{
 		v:     [3]int{a, b, c},
@@ -220,7 +275,7 @@ func (q *meshQuickhull) addFace(a, b, c int) int {
 	q.edge[[2]int{a, b}] = fi
 	q.edge[[2]int{b, c}] = fi
 	q.edge[[2]int{c, a}] = fi
-	return fi
+	return true
 }
 
 func (q *meshQuickhull) assign(points []int, from int) {
@@ -340,13 +395,18 @@ func (q *meshQuickhull) addPoint(fi, eye int) bool {
 		}
 	}
 
-	// Collect horizon edges strictly after the visible set is complete so no internal edge leaks into horizon.
-	// Also guard against pinched horizon vertices (where a vertex appears more than once on the boundary)
-	// by absorbing the unvisited face causing the pinch so the hull stays strictly manifold.
+	// Iteratively extract the horizon boundary and validate that:
+	// (1) no vertex has out-degree > 1 (no pinches),
+	// (2) every candidate cone face (a, b, eye) is non-degenerate and strictly outward from interior,
+	// (3) walking the directed edges visits all horizon edges in one single closed cycle.
+	// If (1) or (2) fails on an edge, absorb the adjacent kept face into visible and retry.
+	// No hull state is mutated until all checks pass.
 	horizon := q.horizon[:0]
+	var ordered [][2]int
 	for {
 		horizon = horizon[:0]
 		outDeg := make(map[int]int, len(visible)*2)
+		nextMap := make(map[int]int, len(visible)*2)
 		pinched := false
 		for _, vi := range visible {
 			f := q.faces[vi]
@@ -360,34 +420,79 @@ func (q *meshQuickhull) addPoint(fi, eye int) bool {
 				outDeg[a]++
 				if outDeg[a] > 1 {
 					pinched = true
+				} else {
+					nextMap[a] = b
 				}
 			}
 		}
-		if !pinched {
-			break
+		if len(horizon) < 3 {
+			return false
 		}
-		// Absorb any non-visible face incident to a pinched vertex that shares an edge with the visible patch.
+
 		expanded := false
-		for _, h := range horizon {
-			if outDeg[h[0]] <= 1 && outDeg[h[1]] <= 1 {
-				continue
+		if pinched {
+			for _, h := range horizon {
+				if outDeg[h[0]] <= 1 && outDeg[h[1]] <= 1 {
+					continue
+				}
+				if nb, ok := q.edge[[2]int{h[1], h[0]}]; ok && faceSeen[nb] != gen && q.faces[nb].alive {
+					faceSeen[nb] = gen
+					visible = append(visible, nb)
+					expanded = true
+				}
 			}
-			if nb, ok := q.edge[[2]int{h[1], h[0]}]; ok && faceSeen[nb] != gen && q.faces[nb].alive {
-				faceSeen[nb] = gen
-				visible = append(visible, nb)
-				expanded = true
+			if !expanded {
+				return false
+			}
+			continue
+		}
+
+		// Check single connected closed cycle starting from horizon[0][0].
+		ordered = ordered[:0]
+		cur := horizon[0][0]
+		start := cur
+		validCycle := true
+		for step := range len(horizon) {
+			if step > 0 && cur == start {
+				validCycle = false
+				break
+			}
+			nxt, ok := nextMap[cur]
+			if !ok {
+				validCycle = false
+				break
+			}
+			ordered = append(ordered, [2]int{cur, nxt})
+			cur = nxt
+		}
+		if !validCycle || cur != start || len(ordered) != len(horizon) {
+			// Disconnected island horizon: refuse to corrupt hull topology.
+			return false
+		}
+
+		// Verify every cone face (a, b, eye) has a valid unit outward normal.
+		badFace := false
+		for _, h := range ordered {
+			if _, ok := q.faceNormal(h[0], h[1], eye); !ok {
+				badFace = true
+				if nb, ok := q.edge[[2]int{h[1], h[0]}]; ok && faceSeen[nb] != gen && q.faces[nb].alive {
+					faceSeen[nb] = gen
+					visible = append(visible, nb)
+					expanded = true
+				}
 			}
 		}
-		if !expanded || len(horizon) == 0 {
-			break
+		if badFace {
+			if !expanded {
+				return false
+			}
+			continue
 		}
+		break
 	}
 
-	if len(horizon) < 3 {
-		return false
-	}
 	q.visible = visible
-	q.horizon = horizon
+	q.horizon = append(q.horizon[:0], ordered...)
 
 	orphans := q.orphans[:0]
 	ptNext := q.ptNext
@@ -414,7 +519,7 @@ func (q *meshQuickhull) addPoint(fi, eye int) bool {
 	q.orphans = orphans
 
 	first := len(q.faces)
-	for _, e := range horizon {
+	for _, e := range q.horizon {
 		q.addFace(e[0], e[1], eye)
 	}
 	q.assign(orphans, first)
@@ -444,25 +549,25 @@ func (q *meshQuickhull) buildMesh(lo, ext vec3d) (Mesh, error) {
 	}
 
 	// Box-project UVs along the dominant axis of each face's outward normal, normalized to [0, 1].
-	projectUV := func(p, n vec3d) math3d.Vec2 {
+	projectUV := func(p math3d.Vec3, n vec3d) math3d.Vec2 {
 		ax, ay, az := math.Abs(n.x), math.Abs(n.y), math.Abs(n.z)
 		var u, v float64
 		switch {
 		case ax >= ay && ax >= az:
-			u = (p.z - lo.z) * invZ
-			v = 1 - (p.y-lo.y)*invY
+			u = (float64(p.Z) - lo.z) * invZ
+			v = 1 - (float64(p.Y)-lo.y)*invY
 			if n.x > 0 {
 				u = 1 - u
 			}
 		case ay >= az:
-			u = (p.x - lo.x) * invX
-			v = (p.z - lo.z) * invZ
+			u = (float64(p.X) - lo.x) * invX
+			v = (float64(p.Z) - lo.z) * invZ
 			if n.y < 0 {
 				v = 1 - v
 			}
 		default:
-			u = (p.x - lo.x) * invX
-			v = 1 - (p.y-lo.y)*invY
+			u = (float64(p.X) - lo.x) * invX
+			v = 1 - (float64(p.Y)-lo.y)*invY
 			if n.z < 0 {
 				u = 1 - u
 			}
@@ -477,10 +582,10 @@ func (q *meshQuickhull) buildMesh(lo, ext vec3d) (Mesh, error) {
 			continue
 		}
 		n32 := f.n.toCleanVec3()
-		pa, pb, pc := q.pts[f.v[0]], q.pts[f.v[1]], q.pts[f.v[2]]
-		ia := b.vertex(pa.toCleanVec3(), n32, projectUV(pa, f.n))
-		ib := b.vertex(pb.toCleanVec3(), n32, projectUV(pb, f.n))
-		ic := b.vertex(pc.toCleanVec3(), n32, projectUV(pc, f.n))
+		pa, pb, pc := q.origPts[f.v[0]], q.origPts[f.v[1]], q.origPts[f.v[2]]
+		ia := b.vertex(pa, n32, projectUV(pa, f.n))
+		ib := b.vertex(pb, n32, projectUV(pb, f.n))
+		ic := b.vertex(pc, n32, projectUV(pc, f.n))
 		b.tri(ia, ib, ic)
 	}
 	return b.m, nil
