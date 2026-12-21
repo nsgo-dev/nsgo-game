@@ -717,6 +717,7 @@ func (bs *blendSpaceRuntime) enterSynced(phase float64, getFloat func(string) fl
 			bs.phase = ph
 			bs.played = ph
 			t := time.Duration(math.Round(ph * float64(p.Length())))
+			p.captureTracks()
 			p.Seek(t)
 			p.Play()
 		}
@@ -736,6 +737,9 @@ func (bs *blendSpaceRuntime) enterSynced(phase float64, getFloat func(string) fl
 	} else {
 		bs.phase = clampUnit(phase)
 		bs.played = bs.phase
+	}
+	for _, s := range bs.samples {
+		s.player.captureTracks()
 	}
 	bs.sampleBlendedPose()
 }
@@ -771,6 +775,7 @@ func (bs *blendSpaceRuntime) update(dt time.Duration, getFloat func(string) floa
 				targetPhase = clampUnit(curPhase)
 			}
 			t := time.Duration(math.Round(targetPhase * float64(nextPlayer.Length())))
+			nextPlayer.captureTracks()
 			nextPlayer.Seek(t)
 			if bs.playing {
 				nextPlayer.Play()
@@ -786,8 +791,8 @@ func (bs *blendSpaceRuntime) update(dt time.Duration, getFloat func(string) floa
 				loopWrapped = true
 			}
 			p.Update(dt)
-			dx, dy, dRot := p.ConsumeRootMotion()
-			rm = rootMotionDelta{dx: dx, dy: dy, dRot: dRot}
+			rm = p.consumeRootMotionDelta()
+			rm.driven |= p.rootMotionMask(p.active)
 		}
 		if length > 0 {
 			if p.Loop() {
@@ -842,6 +847,7 @@ func (bs *blendSpaceRuntime) update(dt time.Duration, getFloat func(string) floa
 				rm.dx += w * d.dx
 				rm.dy += w * d.dy
 				rm.dRot += w * d.dRot
+				rm.driven |= d.driven
 				sumW += w
 			}
 			if sumW > 0 {
