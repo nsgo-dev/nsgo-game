@@ -681,8 +681,8 @@ func (e *Editor) Select3DAtWithModifiers(sx, sy, w, h float32, shift, mod, alt b
 }
 
 // gizmo3DOrigin returns the world-space origin of the 3D gizmo: the selected object's position
-// for a single selection, or the bounding-box center of all draggable selected objects for a
-// multi-selection.
+// for a single selection, the active (primary) selected object's position when GizmoPivotActive
+// is selected, or the bounding-box center of all draggable selected objects otherwise.
 func (e *Editor) gizmo3DOrigin() ([3]float32, bool) {
 	draggable := e.draggableSelectedIDs()
 	if len(draggable) == 0 {
@@ -694,6 +694,15 @@ func (e *Editor) gizmo3DOrigin() ([3]float32, bool) {
 			return [3]float32{}, false
 		}
 		return e.worldPosition3D(obj), true
+	}
+	if e.GizmoPivot3D == GizmoPivotActive {
+		activeID := draggable[0]
+		if slices.Contains(draggable, e.SelectedID) {
+			activeID = e.SelectedID
+		}
+		if obj, _ := e.FindResolvedObject(activeID); obj != nil {
+			return e.worldPosition3D(obj), true
+		}
 	}
 	hasAny := false
 	var bmin, bmax [3]float32
@@ -1045,6 +1054,8 @@ const (
 	drag3DPan
 	drag3DDolly
 	drag3DTerrain
+	drag3DMarquee
+	drag3DVertexSnap
 )
 
 type drag3DTarget struct {
@@ -1053,6 +1064,7 @@ type drag3DTarget struct {
 	startPos        [3]float64
 	parentInv       aff3
 	parentRot       mat3
+	selfWorldRot    mat3
 	overrideInfo    ObjectOverrideInfo
 	overrideOld     sceneformat.ObjectOverride
 	overrideHadOld  bool
@@ -1067,6 +1079,7 @@ type drag3DState struct {
 	targets              []drag3DTarget // non-empty when dragging >1 selected objects
 	mode                 GizmoMode3D
 	space                GizmoSpace3D
+	pivot                GizmoPivot3D
 	axis                 GizmoAxis3D
 	orient               quat64
 	startRay             math3d.Ray
@@ -1127,6 +1140,12 @@ type drag3DState struct {
 	overrideHadOld  bool
 	overrideWasNil  bool
 	overridePrevVer int
+
+	// Vertex/surface snap drag state (active when kind == drag3DVertexSnap).
+	vertexSourceWorld     [3]float64
+	vertexTargetWorld     [3]float64
+	vertexHasTarget       bool
+	vertexTargetIsSurface bool
 }
 
 // ActiveGizmoAxis3D returns the currently dragged 3D gizmo axis, or Axis3DNone.
@@ -1317,12 +1336,14 @@ func (e *Editor) BeginGizmoDragAxis3D(axis GizmoAxis3D, sx, sy, w, h float32) bo
 			}
 			startTr := captureTransform3D(obj)
 			parentRot := e.parentRotation3D(id, parentWorld)
+			selfWorldRot := mat3Mul(parentRot, mat3FromEulerXYZ(float64(startTr.RotX), float64(startTr.RotY), float64(startTr.RotZ)))
 			targets = append(targets, drag3DTarget{
 				id:              id,
 				startTransform:  startTr,
 				startPos:        vec64(e.worldPosition3D(obj)),
 				parentInv:       parentInv,
 				parentRot:       parentRot,
+				selfWorldRot:    selfWorldRot,
 				overrideInfo:    info,
 				overrideOld:     oldOv,
 				overrideHadOld:  hadOld,
@@ -1339,6 +1360,7 @@ func (e *Editor) BeginGizmoDragAxis3D(axis GizmoAxis3D, sx, sy, w, h float32) bo
 			targets:  targets,
 			mode:     e.GizmoMode,
 			space:    e.GizmoSpace3D,
+			pivot:    e.GizmoPivot3D,
 			axis:     axis,
 			orient:   orient,
 			startRay: startRay,
@@ -1642,19 +1664,29 @@ func (e *Editor) updateMultiGizmoDrag3D(sx, sy float32) {
 		uWorld := st.orient.rotate(uLocal)
 		qDeltaWorld := quat64FromAxisAngle(uWorld, angle)
 		for i, t := range st.targets {
-			rel := sub64(t.startPos, startPos)
-			rotRel := qDeltaWorld.rotate(rel)
-			worldDelta := sub64(rotRel, rel)
-			local := t.parentInv.vector(worldDelta)
-			nexts[i].X = t.startTransform.X + float32(local[0])
-			nexts[i].Y = t.startTransform.Y + float32(local[1])
-			nexts[i].PosZ = t.startTransform.PosZ + float32(local[2])
+			rotAxis := uWorld
+			if st.pivot == GizmoPivotIndividual {
+				if st.space == GizmoSpaceLocal {
+					rotAxis = normalize64(mat3MulVec(t.selfWorldRot, uLocal))
+					if len64(rotAxis) < 1e-9 {
+						rotAxis = uWorld
+					}
+				}
+			} else {
+				rel := sub64(t.startPos, startPos)
+				rotRel := qDeltaWorld.rotate(rel)
+				worldDelta := sub64(rotRel, rel)
+				local := t.parentInv.vector(worldDelta)
+				nexts[i].X = t.startTransform.X + float32(local[0])
+				nexts[i].Y = t.startTransform.Y + float32(local[1])
+				nexts[i].PosZ = t.startTransform.PosZ + float32(local[2])
+			}
 			rx, ry, rz, ok := composeEulerRotation3D(
 				float64(t.startTransform.RotX),
 				float64(t.startTransform.RotY),
 				float64(t.startTransform.RotZ),
 				t.parentRot,
-				uWorld,
+				rotAxis,
 				angle,
 			)
 			if !ok {
@@ -1678,19 +1710,21 @@ func (e *Editor) updateMultiGizmoDrag3D(sx, sy float32) {
 			return
 		}
 		for i, t := range st.targets {
-			rel := sub64(t.startPos, startPos)
-			var worldDelta [3]float64
-			if st.axis == Axis3DAll {
-				worldDelta = scale64(rel, factor-1)
-			} else {
-				uWorld := st.orient.rotate(axisVector64(st.axis))
-				projLen := dot64(rel, uWorld)
-				worldDelta = scale64(uWorld, projLen*(factor-1))
+			if st.pivot != GizmoPivotIndividual {
+				rel := sub64(t.startPos, startPos)
+				var worldDelta [3]float64
+				if st.axis == Axis3DAll {
+					worldDelta = scale64(rel, factor-1)
+				} else {
+					uWorld := st.orient.rotate(axisVector64(st.axis))
+					projLen := dot64(rel, uWorld)
+					worldDelta = scale64(uWorld, projLen*(factor-1))
+				}
+				local := t.parentInv.vector(worldDelta)
+				nexts[i].X = t.startTransform.X + float32(local[0])
+				nexts[i].Y = t.startTransform.Y + float32(local[1])
+				nexts[i].PosZ = t.startTransform.PosZ + float32(local[2])
 			}
-			local := t.parentInv.vector(worldDelta)
-			nexts[i].X = t.startTransform.X + float32(local[0])
-			nexts[i].Y = t.startTransform.Y + float32(local[1])
-			nexts[i].PosZ = t.startTransform.PosZ + float32(local[2])
 			scaleAxis := func(startPtr *float32) (*float32, bool) {
 				base := effectiveScaleValue3D(startPtr)
 				sv := float32(clampMinScale3D(base * factor))
@@ -2071,8 +2105,17 @@ func (e *Editor) BeginViewport3DDrag(sx, sy, w, h float32, pan bool) {
 // action determines whether a camera orbit, pan, or dolly drag starts (Navigation3DActionNone
 // leaves drag3D idle). It reports whether any drag began.
 func (e *Editor) beginViewport3DDragAction(sx, sy, w, h float32, action Navigation3DAction, allowTools bool) bool {
+	return e.beginViewport3DDragWithModifiers(sx, sy, w, h, action, allowTools, core.Modifiers{}, false)
+}
+
+func (e *Editor) beginViewport3DDragWithModifiers(sx, sy, w, h float32, action Navigation3DAction, allowTools bool, mods core.Modifiers, vertexHold bool) bool {
 	if e == nil || e.fly3D {
 		return false
+	}
+	if allowTools && !e.playing && !e.HistoryPreviewActive() && (vertexHold || e.vertexSnapHold) {
+		if e.BeginVertexSnapDrag3D(sx, sy, w, h) {
+			return true
+		}
 	}
 	if allowTools && !e.playing && e.TerrainOpen() && e.terrainBrush.Mode != TerrainBrushNone {
 		if e.BeginTerrainStrokeAt(sx, sy, w, h) {
@@ -2110,6 +2153,15 @@ func (e *Editor) beginViewport3DDragAction(sx, sy, w, h float32, action Navigati
 		kind = drag3DPan
 	case Navigation3DActionDolly:
 		kind = drag3DDolly
+	case Navigation3DActionNone:
+		if allowTools && !e.playing && !e.HistoryPreviewActive() {
+			mode := MarqueeEnclose
+			if mods.Alt {
+				mode = MarqueeTouch
+			}
+			return e.BeginMarquee3DWith(sx, sy, w, h, mods.Shift, mods.Control || mods.Platform, mode)
+		}
+		return false
 	default:
 		return false
 	}
@@ -2146,6 +2198,14 @@ func (e *Editor) UpdateViewport3DDrag(sx, sy float32) {
 		e.UpdateComponentGizmoDrag3D(sx, sy)
 	case drag3DGizmo:
 		e.UpdateGizmoDrag3D(sx, sy)
+	case drag3DVertexSnap:
+		e.UpdateVertexSnapDrag3D(sx, sy)
+	case drag3DMarquee:
+		mode := MarqueeEnclose
+		if sx < e.marquee3D.startX {
+			mode = MarqueeTouch
+		}
+		e.UpdateMarquee3D(sx, sy, mode)
 	case drag3DOrbit:
 		dx := sx - e.drag3D.lastSX
 		dy := sy - e.drag3D.lastSY
@@ -2192,11 +2252,17 @@ func (e *Editor) EndViewport3DDrag() {
 	case drag3DGizmo:
 		e.EndGizmoDrag3D()
 		return
+	case drag3DVertexSnap:
+		e.EndVertexSnapDrag3D()
+		return
+	case drag3DMarquee:
+		e.EndMarquee3D()
+		return
 	}
 	e.drag3D = drag3DState{}
 }
 
-// CancelViewport3DDrag aborts any active 3D drag (terrain stroke, 3D handle drag, 3D plugin tool drag, 3D component gizmo drag, 3D transform gizmo drag, or camera drag).
+// CancelViewport3DDrag aborts any active 3D drag (terrain stroke, 3D handle drag, 3D plugin tool drag, 3D component gizmo drag, 3D transform gizmo drag, vertex snap drag, marquee drag, or camera drag).
 func (e *Editor) CancelViewport3DDrag() {
 	if e == nil {
 		return
@@ -2217,6 +2283,12 @@ func (e *Editor) CancelViewport3DDrag() {
 		return
 	case drag3DGizmo:
 		e.CancelGizmoDrag3D()
+		return
+	case drag3DVertexSnap:
+		e.CancelVertexSnapDrag3D()
+		return
+	case drag3DMarquee:
+		e.CancelMarquee3D()
 		return
 	}
 	e.drag3D = drag3DState{}
@@ -2314,6 +2386,10 @@ func (e *Editor) DrawViewport3D(d *core.Drawing, size core.Size) {
 
 	// 6b. Live agent change and agent-working overlays projected onto the 3D viewport.
 	e.drawAgentLiveOverlays3D(d, w, h)
+
+	// 6c. Active 3D vertex snap preview and frustum marquee selection box.
+	e.drawVertexSnapOverlay3D(d, w, h)
+	e.drawMarquee3DOverlay(d)
 
 	// 7. Active 3D plugin tool overlay.
 	if !e.playing {
@@ -3282,6 +3358,31 @@ func (e *Editor) computeTranslateDelta3D(st *drag3DState, anchorPos [3]float64, 
 
 	if !isFinite3F64(gizmoDelta) || len64(gizmoDelta) > maxGizmoJump3D(st.gizmoLen) {
 		return [3]float64{}, [3]float64{}, false
+	}
+
+	if e.VertexSnapActive() && !e.snapInvert {
+		exclude := make(map[string]bool, len(st.targets)+len(e.selectedIDs)+1)
+		if st.objectID != "" {
+			exclude[st.objectID] = true
+		}
+		for _, t := range st.targets {
+			exclude[t.id] = true
+		}
+		for _, id := range e.selectedIDs {
+			exclude[id] = true
+		}
+		if targetPt, isSurface, hit := e.nearestTargetSnap3D(exclude, st.lastSX, st.lastSY, st.vpW, st.vpH); hit && !isSurface {
+			rawDelta := sub64(targetPt, anchorPos)
+			localSnap := st.orient.conj().rotate(rawDelta)
+			active := gizmoActiveComponents3D(st.axis)
+			for c := range 3 {
+				if !active[c] {
+					localSnap[c] = 0
+				}
+			}
+			worldDelta = st.orient.rotate(localSnap)
+			return worldDelta, localSnap, true
+		}
 	}
 
 	grid, pixel := e.positionSnapMode()

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -187,6 +188,10 @@ func (e *Editor) defaultCommandInfo(cmdID string) (defShortcut, scope, label str
 			lbl := c.Label
 			if keys, hasKeys := builtinCommandKeys[c.ID]; hasKeys {
 				lbl = e.T(keys[0])
+			} else if slotStr, ok := strings.CutPrefix(c.ID, "view.3d.bookmark.save."); ok {
+				lbl = e.T("cmd.view3dBookmarkSave.label", l10n.Param("slot", slotStr))
+			} else if slotStr, ok := strings.CutPrefix(c.ID, "view.3d.bookmark.recall."); ok {
+				lbl = e.T("cmd.view3dBookmarkRecall.label", l10n.Param("slot", slotStr))
 			}
 			return c.Shortcut, normalizeCommandScope(c.Scope), lbl, true
 		}

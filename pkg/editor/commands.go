@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/updater"
@@ -88,6 +90,7 @@ const (
 	CmdToggleSnapPixel        = "view.snap.pixel"
 	CmdToggleSnapRotation     = "view.snap.rotation"
 	CmdToggleSnapScale        = "view.snap.scale"
+	CmdToggleSnapVertex       = "view.snap.vertex"
 	CmdToggleNavMesh2D        = "view.navmesh2d"
 	CmdViewportOverlays       = "view.overlays"
 	CmdAskAgent               = "agent.askInPlace"
@@ -145,47 +148,57 @@ const (
 	CmdAskFrozenFrame         = "play.askFrozenFrame"
 	CmdPermissionsSettings    = "settings.permissions"
 	// The 3D viewport's axis views and projection: each axis view looks at the camera's Target along a world axis (SetView3D), and the orthographic command switches between perspective and orthographic (SetOrthographic3D).
-	CmdView3DFront         = "view.3d.front"
-	CmdView3DBack          = "view.3d.back"
-	CmdView3DRight         = "view.3d.right"
-	CmdView3DLeft          = "view.3d.left"
-	CmdView3DTop           = "view.3d.top"
-	CmdView3DBottom        = "view.3d.bottom"
-	CmdView3DOrthographic  = "view.3d.orthographic"
-	CmdView3DCamera        = "view.3d.camera"
-	CmdGizmoSpace3D        = "gizmo.3d.space"
-	CmdEnvironmentPanel    = "scene.environment"
-	CmdBakeExport3D        = "scene.bakeExport3d"
-	CmdAddReflectionProbe  = "scene.addReflectionProbe"
-	CmdAddLightProbeGrid   = "scene.addLightProbeGrid"
-	CmdAddDirectionalLight = "scene.addDirectionalLight"
-	CmdAddPointLight       = "scene.addPointLight"
-	CmdAddSpotLight        = "scene.addSpotLight"
-	CmdAddAreaLight        = "scene.addAreaLight"
-	CmdAddCamera3D         = "scene.addCamera3D"
-	CmdAddMeshBox          = "scene.addMeshBox"
-	CmdAddMeshSphere       = "scene.addMeshSphere"
-	CmdAddCSGBox           = "scene.addCSGBox"
-	CmdAddFogVolume        = "scene.addFogVolume"
-	CmdAddSmokeDomain      = "scene.addSmokeDomain"
-	CmdAddDecal            = "scene.addDecal"
-	CmdAddLabel3D          = "scene.addLabel3D"
-	CmdAddPath3D           = "scene.addPath3D"
-	CmdAddSoundEmitter     = "scene.addSoundEmitter"
-	CmdAddSoundZone        = "scene.addSoundZone"
-	CmdView3DIsometric     = "view.3d.isometric"
-	CmdBakeProbes3D        = "project.bakeProbes3D"
-	CmdReplayTips          = "help.replayTips"
-	CmdCheckForUpdates     = "help.checkForUpdates"
-	CmdExportDiagnostics   = "help.exportDiagnostics"
-	CmdReviewNext          = "review.next"
-	CmdReviewPrev          = "review.prev"
-	CmdReviewNote          = "review.note"
-	CmdReviewToggleRevert  = "review.toggleRevert"
-	CmdReviewPeekBefore    = "review.peekBefore"
-	CmdReviewKeep          = "review.keep"
-	CmdReviewRevertAll     = "review.revertAll"
-	CmdNewAgentThread      = "agent.newThread"
+	CmdView3DFront            = "view.3d.front"
+	CmdView3DBack             = "view.3d.back"
+	CmdView3DRight            = "view.3d.right"
+	CmdView3DLeft             = "view.3d.left"
+	CmdView3DTop              = "view.3d.top"
+	CmdView3DBottom           = "view.3d.bottom"
+	CmdView3DOrthographic     = "view.3d.orthographic"
+	CmdView3DCamera           = "view.3d.camera"
+	CmdGizmoSpace3D           = "gizmo.3d.space"
+	CmdGizmoPivot3D           = "gizmo.3d.pivot"
+	CmdGizmoPivotMedian3D     = "gizmo.3d.pivot.median"
+	CmdGizmoPivotIndividual3D = "gizmo.3d.pivot.individual"
+	CmdGizmoPivotActive3D     = "gizmo.3d.pivot.active"
+	CmdViewport3DLayout       = "view.3d.layout"
+	CmdViewport3DLayoutSingle = "view.3d.layout.single"
+	CmdViewport3DLayoutSplit  = "view.3d.layout.split"
+	CmdViewport3DLayoutQuad   = "view.3d.layout.quad"
+	CmdDropToGround3D         = "edit.3d.dropToGround"
+	CmdDropToGroundAlign3D    = "edit.3d.dropToGroundAlign"
+	CmdEnvironmentPanel       = "scene.environment"
+	CmdBakeExport3D           = "scene.bakeExport3d"
+	CmdAddReflectionProbe     = "scene.addReflectionProbe"
+	CmdAddLightProbeGrid      = "scene.addLightProbeGrid"
+	CmdAddDirectionalLight    = "scene.addDirectionalLight"
+	CmdAddPointLight          = "scene.addPointLight"
+	CmdAddSpotLight           = "scene.addSpotLight"
+	CmdAddAreaLight           = "scene.addAreaLight"
+	CmdAddCamera3D            = "scene.addCamera3D"
+	CmdAddMeshBox             = "scene.addMeshBox"
+	CmdAddMeshSphere          = "scene.addMeshSphere"
+	CmdAddCSGBox              = "scene.addCSGBox"
+	CmdAddFogVolume           = "scene.addFogVolume"
+	CmdAddSmokeDomain         = "scene.addSmokeDomain"
+	CmdAddDecal               = "scene.addDecal"
+	CmdAddLabel3D             = "scene.addLabel3D"
+	CmdAddPath3D              = "scene.addPath3D"
+	CmdAddSoundEmitter        = "scene.addSoundEmitter"
+	CmdAddSoundZone           = "scene.addSoundZone"
+	CmdView3DIsometric        = "view.3d.isometric"
+	CmdBakeProbes3D           = "project.bakeProbes3D"
+	CmdReplayTips             = "help.replayTips"
+	CmdCheckForUpdates        = "help.checkForUpdates"
+	CmdExportDiagnostics      = "help.exportDiagnostics"
+	CmdReviewNext             = "review.next"
+	CmdReviewPrev             = "review.prev"
+	CmdReviewNote             = "review.note"
+	CmdReviewToggleRevert     = "review.toggleRevert"
+	CmdReviewPeekBefore       = "review.peekBefore"
+	CmdReviewKeep             = "review.keep"
+	CmdReviewRevertAll        = "review.revertAll"
+	CmdNewAgentThread         = "agent.newThread"
 	// Viewport sketch layer commands (issue #1025).
 	CmdSketchToggle              = "sketch.toggle"
 	CmdSketchToolPen             = "sketch.tool.pen"
@@ -207,6 +220,16 @@ const (
 	CmdRevertAgentTurn           = "agent.turn.revert"
 	CmdStopAgentTurn             = "agent.turn.stop"
 )
+
+// CmdSaveCameraBookmark3D returns the command ID that saves the active 3D camera into bookmark slot (1..9).
+func CmdSaveCameraBookmark3D(slot int) string {
+	return fmt.Sprintf("view.3d.bookmark.save.%d", slot)
+}
+
+// CmdRecallCameraBookmark3D returns the command ID that recalls 3D camera bookmark slot (1..9).
+func CmdRecallCameraBookmark3D(slot int) string {
+	return fmt.Sprintf("view.3d.bookmark.recall.%d", slot)
+}
 
 var (
 	// ErrCommandNotFound is returned by ExecuteCommand when no active command has the requested ID.
@@ -1360,6 +1383,145 @@ func (e *Editor) initBuiltinCommands() {
 			},
 		},
 		{
+			ID:          CmdGizmoPivot3D,
+			Label:       "3D Gizmo: Cycle Pivot Mode",
+			Description: "Cycle the multi-object 3D transform gizmo pivot between Median, Individual Origins, and Active Element",
+			Category:    "3D Gizmo",
+			Keywords:    []string{"pivot", "median", "individual", "active", "origin", "center", "gizmo", "3d"},
+			Scope:       ScopeViewport3D,
+			Shortcut:    "alt+.",
+			Enabled:     func() bool { return !e.Playing() && e.ViewMode == ViewMode3D },
+			Run: func() error {
+				e.CycleGizmoPivot3D()
+				return nil
+			},
+		},
+		{
+			ID:          CmdGizmoPivotMedian3D,
+			Label:       "3D Pivot: Median Point",
+			Description: "Transform multi-selected 3D objects around their bounding-box centroid",
+			Category:    "3D Gizmo",
+			Keywords:    []string{"pivot", "median", "centroid", "center", "gizmo", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return !e.Playing() && e.ViewMode == ViewMode3D },
+			Checked:     func() bool { return e.GizmoPivot3D == GizmoPivotMedian },
+			Run: func() error {
+				e.SetGizmoPivot3D(GizmoPivotMedian)
+				return nil
+			},
+		},
+		{
+			ID:          CmdGizmoPivotIndividual3D,
+			Label:       "3D Pivot: Individual Origins",
+			Description: "Rotate and scale each selected 3D object around its own origin",
+			Category:    "3D Gizmo",
+			Keywords:    []string{"pivot", "individual", "origin", "local", "gizmo", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return !e.Playing() && e.ViewMode == ViewMode3D },
+			Checked:     func() bool { return e.GizmoPivot3D == GizmoPivotIndividual },
+			Run: func() error {
+				e.SetGizmoPivot3D(GizmoPivotIndividual)
+				return nil
+			},
+		},
+		{
+			ID:          CmdGizmoPivotActive3D,
+			Label:       "3D Pivot: Active Element",
+			Description: "Transform multi-selected 3D objects around the primary active object's origin",
+			Category:    "3D Gizmo",
+			Keywords:    []string{"pivot", "active", "primary", "origin", "gizmo", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return !e.Playing() && e.ViewMode == ViewMode3D },
+			Checked:     func() bool { return e.GizmoPivot3D == GizmoPivotActive },
+			Run: func() error {
+				e.SetGizmoPivot3D(GizmoPivotActive)
+				return nil
+			},
+		},
+		{
+			ID:          CmdViewport3DLayout,
+			Label:       "3D Layout: Cycle Single / 2-Pane / Quad",
+			Description: "Cycle the 3D viewport between single-pane, 2-pane split, and 4-pane quad-view layouts",
+			Category:    "View",
+			Keywords:    []string{"quad", "split", "layout", "pane", "viewport", "multi", "ortho", "3d"},
+			Scope:       ScopeViewport3D,
+			Shortcut:    "ctrl+alt+q",
+			Enabled:     func() bool { return e.ViewMode == ViewMode3D },
+			Checked:     func() bool { return e.Viewport3DLayout() != Viewport3DLayoutSingle },
+			Run: func() error {
+				e.CycleViewport3DLayout()
+				return nil
+			},
+		},
+		{
+			ID:          CmdViewport3DLayoutSingle,
+			Label:       "3D Layout: Single Pane",
+			Description: "Show a single 3D viewport pane",
+			Category:    "View",
+			Keywords:    []string{"single", "layout", "pane", "viewport", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return e.ViewMode == ViewMode3D },
+			Checked:     func() bool { return e.Viewport3DLayout() == Viewport3DLayoutSingle },
+			Run: func() error {
+				e.SetViewport3DLayout(Viewport3DLayoutSingle)
+				return nil
+			},
+		},
+		{
+			ID:          CmdViewport3DLayoutSplit,
+			Label:       "3D Layout: 2-Pane Split",
+			Description: "Show Perspective and Top orthographic 3D panes side by side",
+			Category:    "View",
+			Keywords:    []string{"split", "2-pane", "dual", "layout", "viewport", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return e.ViewMode == ViewMode3D },
+			Checked:     func() bool { return e.Viewport3DLayout() == Viewport3DLayoutSplit },
+			Run: func() error {
+				e.SetViewport3DLayout(Viewport3DLayoutSplit)
+				return nil
+			},
+		},
+		{
+			ID:          CmdViewport3DLayoutQuad,
+			Label:       "3D Layout: Quad View",
+			Description: "Show a 4-pane quad-view layout (Perspective, Top, Front, and Right orthographic)",
+			Category:    "View",
+			Keywords:    []string{"quad", "4-pane", "ortho", "top", "front", "right", "layout", "viewport", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return e.ViewMode == ViewMode3D },
+			Checked:     func() bool { return e.Viewport3DLayout() == Viewport3DLayoutQuad },
+			Run: func() error {
+				e.SetViewport3DLayout(Viewport3DLayoutQuad)
+				return nil
+			},
+		},
+		{
+			ID:          CmdDropToGround3D,
+			Label:       "Drop Selected to Ground",
+			Description: "Align the bottom bounding box of selected 3D objects onto the surface beneath them",
+			Category:    "Edit",
+			Keywords:    []string{"drop", "ground", "floor", "snap", "terrain", "place", "align", "3d"},
+			Scope:       ScopeViewport3D,
+			Shortcut:    "end",
+			Enabled:     func() bool { return canEdit() && e.ViewMode == ViewMode3D && len(e.draggableSelectedIDs()) > 0 },
+			Run: func() error {
+				return e.DropSelectedToGround3D(false)
+			},
+		},
+		{
+			ID:          CmdDropToGroundAlign3D,
+			Label:       "Drop Selected to Ground (Align Normal)",
+			Description: "Drop selected 3D objects onto the surface beneath them and align their up axis to the surface normal",
+			Category:    "Edit",
+			Keywords:    []string{"drop", "ground", "normal", "slope", "align", "terrain", "3d"},
+			Scope:       ScopeViewport3D,
+			Shortcut:    "shift+end",
+			Enabled:     func() bool { return canEdit() && e.ViewMode == ViewMode3D && len(e.draggableSelectedIDs()) > 0 },
+			Run: func() error {
+				return e.DropSelectedToGround3D(true)
+			},
+		},
+		{
 			ID:          CmdToggleLightingPreview,
 			Label:       "Toggle 2D Lighting Preview",
 			Description: "Show or hide live 2D lights, occluder shadows, and ambient darkness in the 2D viewport",
@@ -1454,6 +1616,21 @@ func (e *Editor) initBuiltinCommands() {
 			Checked:     func() bool { return e.SnapScale },
 			Run: func() error {
 				e.SetSnapScale(!e.SnapScale)
+				return nil
+			},
+		},
+		{
+			ID:          CmdToggleSnapVertex,
+			Label:       "Vertex Snap (3D)",
+			Description: "Toggle 3D vertex and surface snapping (or hold V while dragging in 3D)",
+			Category:    "View",
+			Keywords:    []string{"snap", "vertex", "corner", "surface", "mesh", "3d"},
+			Scope:       ScopeViewport3D,
+			Shortcut:    "alt+v",
+			Enabled:     func() bool { return notPlaying() && e.ViewMode == ViewMode3D },
+			Checked:     func() bool { return e.SnapVertex },
+			Run: func() error {
+				e.SetSnapVertex(!e.SnapVertex)
 				return nil
 			},
 		},
@@ -1743,6 +1920,24 @@ func (e *Editor) initBuiltinCommands() {
 			Enabled:     func() bool { return e.ViewMode == ViewMode3D },
 			Run:         func() error { e.SetView3D(View3DIsometric); return nil },
 		},
+		saveCameraBookmark3DCommand(e, 1),
+		saveCameraBookmark3DCommand(e, 2),
+		saveCameraBookmark3DCommand(e, 3),
+		saveCameraBookmark3DCommand(e, 4),
+		saveCameraBookmark3DCommand(e, 5),
+		saveCameraBookmark3DCommand(e, 6),
+		saveCameraBookmark3DCommand(e, 7),
+		saveCameraBookmark3DCommand(e, 8),
+		saveCameraBookmark3DCommand(e, 9),
+		recallCameraBookmark3DCommand(e, 1),
+		recallCameraBookmark3DCommand(e, 2),
+		recallCameraBookmark3DCommand(e, 3),
+		recallCameraBookmark3DCommand(e, 4),
+		recallCameraBookmark3DCommand(e, 5),
+		recallCameraBookmark3DCommand(e, 6),
+		recallCameraBookmark3DCommand(e, 7),
+		recallCameraBookmark3DCommand(e, 8),
+		recallCameraBookmark3DCommand(e, 9),
 		{
 			ID:          CmdBakeProbes3D,
 			Label:       "Bake Reflection & Light Probes",
@@ -3121,6 +3316,16 @@ var builtinCommandKeys = map[string][3]string{
 	CmdGizmoScale:                {"cmd.gizmoScale.label", "cmd.gizmoScale.desc", "cmd.category.gizmo3d"},
 	CmdGizmoCollider:             {"cmd.gizmoCollider.label", "cmd.gizmoCollider.desc", "cmd.category.gizmo3d"},
 	CmdGizmoSpace3D:              {"cmd.gizmoSpace3d.label", "cmd.gizmoSpace3d.desc", "cmd.category.gizmo3d"},
+	CmdGizmoPivot3D:              {"cmd.gizmoPivot3d.label", "cmd.gizmoPivot3d.desc", "cmd.category.gizmo3d"},
+	CmdGizmoPivotMedian3D:        {"cmd.gizmoPivotMedian3d.label", "cmd.gizmoPivotMedian3d.desc", "cmd.category.gizmo3d"},
+	CmdGizmoPivotIndividual3D:    {"cmd.gizmoPivotIndividual3d.label", "cmd.gizmoPivotIndividual3d.desc", "cmd.category.gizmo3d"},
+	CmdGizmoPivotActive3D:        {"cmd.gizmoPivotActive3d.label", "cmd.gizmoPivotActive3d.desc", "cmd.category.gizmo3d"},
+	CmdViewport3DLayout:          {"cmd.viewport3dLayout.label", "cmd.viewport3dLayout.desc", "cmd.category.view"},
+	CmdViewport3DLayoutSingle:    {"cmd.viewport3dLayoutSingle.label", "cmd.viewport3dLayoutSingle.desc", "cmd.category.view"},
+	CmdViewport3DLayoutSplit:     {"cmd.viewport3dLayoutSplit.label", "cmd.viewport3dLayoutSplit.desc", "cmd.category.view"},
+	CmdViewport3DLayoutQuad:      {"cmd.viewport3dLayoutQuad.label", "cmd.viewport3dLayoutQuad.desc", "cmd.category.view"},
+	CmdDropToGround3D:            {"cmd.dropToGround3d.label", "cmd.dropToGround3d.desc", "cmd.category.edit"},
+	CmdDropToGroundAlign3D:       {"cmd.dropToGroundAlign3d.label", "cmd.dropToGroundAlign3d.desc", "cmd.category.edit"},
 	CmdView2D:                    {"cmd.view2d.label", "cmd.view2d.desc", "cmd.category.view"},
 	CmdView3D:                    {"cmd.view3d.label", "cmd.view3d.desc", "cmd.category.view"},
 	CmdView3DFront:               {"cmd.view3dFront.label", "cmd.view3dFront.desc", "cmd.category.view"},
@@ -3227,6 +3432,7 @@ var builtinCommandKeys = map[string][3]string{
 	CmdToggleSnapPixel:           {"cmd.toggleSnapPixel.label", "cmd.toggleSnapPixel.desc", "cmd.category.view"},
 	CmdToggleSnapRotation:        {"cmd.toggleSnapRotation.label", "cmd.toggleSnapRotation.desc", "cmd.category.view"},
 	CmdToggleSnapScale:           {"cmd.toggleSnapScale.label", "cmd.toggleSnapScale.desc", "cmd.category.view"},
+	CmdToggleSnapVertex:          {"cmd.toggleSnapVertex.label", "cmd.toggleSnapVertex.desc", "cmd.category.view"},
 	CmdEnvironmentPanel:          {"cmd.environmentPanel.label", "cmd.environmentPanel.desc", "cmd.category.view"},
 	CmdBakeExport3D:              {"cmd.bakeExport3d.label", "cmd.bakeExport3d.desc", "cmd.category.view"},
 	CmdViewportOverlays:          {"cmd.viewportOverlays.label", "cmd.viewportOverlays.desc", "cmd.category.view"},
@@ -3277,6 +3483,14 @@ func (e *Editor) Commands() []EditorCommand {
 			c.Label = e.T(keys[0])
 			c.Description = e.T(keys[1])
 			c.Category = e.T(keys[2])
+		} else if slotStr, ok := strings.CutPrefix(c.ID, "view.3d.bookmark.save."); ok {
+			c.Label = e.T("cmd.view3dBookmarkSave.label", l10n.Param("slot", slotStr))
+			c.Description = e.T("cmd.view3dBookmarkSave.desc", l10n.Param("slot", slotStr))
+			c.Category = e.T("cmd.category.view")
+		} else if slotStr, ok := strings.CutPrefix(c.ID, "view.3d.bookmark.recall."); ok {
+			c.Label = e.T("cmd.view3dBookmarkRecall.label", l10n.Param("slot", slotStr))
+			c.Description = e.T("cmd.view3dBookmarkRecall.desc", l10n.Param("slot", slotStr))
+			c.Category = e.T("cmd.category.view")
 		}
 		c.Scope = normalizeCommandScope(c.Scope)
 		if e.settings.Shortcuts != nil {
@@ -3335,6 +3549,14 @@ func (e *Editor) Command(id string) (EditorCommand, bool) {
 			c.Label = e.T(keys[0])
 			c.Description = e.T(keys[1])
 			c.Category = e.T(keys[2])
+		} else if slotStr, ok := strings.CutPrefix(c.ID, "view.3d.bookmark.save."); ok {
+			c.Label = e.T("cmd.view3dBookmarkSave.label", l10n.Param("slot", slotStr))
+			c.Description = e.T("cmd.view3dBookmarkSave.desc", l10n.Param("slot", slotStr))
+			c.Category = e.T("cmd.category.view")
+		} else if slotStr, ok := strings.CutPrefix(c.ID, "view.3d.bookmark.recall."); ok {
+			c.Label = e.T("cmd.view3dBookmarkRecall.label", l10n.Param("slot", slotStr))
+			c.Description = e.T("cmd.view3dBookmarkRecall.desc", l10n.Param("slot", slotStr))
+			c.Category = e.T("cmd.category.view")
 		}
 		c.Scope = normalizeCommandScope(c.Scope)
 		if e.settings.Shortcuts != nil {
@@ -3659,6 +3881,48 @@ func view3DCommand(e *Editor, id string, v View3D, shortcut string, keywords ...
 		},
 		Run: func() error {
 			e.SetView3D(v)
+			return nil
+		},
+	}
+}
+
+func saveCameraBookmark3DCommand(e *Editor, slot int) EditorCommand {
+	s := strconv.Itoa(slot)
+	return EditorCommand{
+		ID:          CmdSaveCameraBookmark3D(slot),
+		Label:       "3D Camera: Save Bookmark " + s,
+		Description: "Save the current 3D camera into bookmark slot " + s,
+		Category:    "View",
+		Keywords:    []string{"camera", "bookmark", "save", "slot", "3d", s},
+		Scope:       ScopeViewport3D,
+		Shortcut:    "ctrl+shift+" + s,
+		Enabled:     func() bool { return e.ViewMode == ViewMode3D },
+		Run: func() error {
+			e.SaveCameraBookmark3D(slot)
+			return nil
+		},
+	}
+}
+
+func recallCameraBookmark3DCommand(e *Editor, slot int) EditorCommand {
+	s := strconv.Itoa(slot)
+	return EditorCommand{
+		ID:          CmdRecallCameraBookmark3D(slot),
+		Label:       "3D Camera: Recall Bookmark " + s,
+		Description: "Restore the 3D camera saved in bookmark slot " + s,
+		Category:    "View",
+		Keywords:    []string{"camera", "bookmark", "recall", "restore", "slot", "3d", s},
+		Scope:       ScopeViewport3D,
+		Shortcut:    "alt+shift+" + s,
+		Enabled: func() bool {
+			if e.ViewMode != ViewMode3D {
+				return false
+			}
+			_, ok := e.CameraBookmark3D(slot)
+			return ok
+		},
+		Run: func() error {
+			e.RecallCameraBookmark3D(slot)
 			return nil
 		},
 	}

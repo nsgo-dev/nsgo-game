@@ -1417,6 +1417,10 @@ strings:
   cmd.debugGame.label: 调试游戏
   cmd.delete.desc: 从场景中移除当前选中的对象
   cmd.delete.label: 删除选中对象
+  cmd.dropToGround3d.desc: 将选中 3D 对象的底部包围盒贴合到下方表面
+  cmd.dropToGround3d.label: 落到地面
+  cmd.dropToGroundAlign3d.desc: 将选中 3D 对象落到下方表面并使其上轴对齐表面法线
+  cmd.dropToGroundAlign3d.label: 落到地面（对齐法线）
   cmd.duplicate.desc: 在同一图层克隆当前选中的对象
   cmd.duplicate.label: 复制选中对象
   cmd.editorSettings.desc: 配置编辑器语言与外观
@@ -1439,6 +1443,14 @@ strings:
   cmd.generatedAssets.label: 生成资源
   cmd.gizmoCollider.desc: 将 3D 操纵杆切换为碰撞体尺寸手柄
   cmd.gizmoCollider.label: 3D 操纵杆：碰撞体
+  cmd.gizmoPivot3d.desc: 在中点、各自原点和活动元素之间切换多对象 3D 变换操纵杆枢轴模式
+  cmd.gizmoPivot3d.label: 3D 操纵杆：切换枢轴模式
+  cmd.gizmoPivotActive3d.desc: 围绕主活动对象的原点变换多选 3D 对象
+  cmd.gizmoPivotActive3d.label: 3D 枢轴：活动元素
+  cmd.gizmoPivotIndividual3d.desc: 围绕每个选中 3D 对象各自的原点旋转与缩放
+  cmd.gizmoPivotIndividual3d.label: 3D 枢轴：各自原点
+  cmd.gizmoPivotMedian3d.desc: 围绕多选 3D 对象的包围盒中心点变换
+  cmd.gizmoPivotMedian3d.label: 3D 枢轴：中点
   cmd.gizmoRotate.desc: 将 3D 变换操纵杆切换为旋转模式
   cmd.gizmoRotate.label: 3D 操纵杆：旋转
   cmd.gizmoScale.desc: 将 3D 变换操纵杆切换为缩放模式
@@ -1641,6 +1653,8 @@ strings:
   cmd.toggleSnapRotation.label: 吸附旋转
   cmd.toggleSnapScale.desc: 切换 2D 和 3D 缩放拖拽时的步进吸附
   cmd.toggleSnapScale.label: 吸附缩放
+  cmd.toggleSnapVertex.desc: 切换 3D 顶点与表面吸附（或在 3D 拖拽时按住 V）
+  cmd.toggleSnapVertex.label: 顶点吸附（3D）
   cmd.toolEraseTile.desc: 切换为擦除瓦片工具
   cmd.toolEraseTile.label: 工具：擦除瓦片
   cmd.toolFillTile.desc: 切换为区域填充瓦片工具
@@ -1683,6 +1697,10 @@ strings:
   cmd.view3d.label: 切换至 3D 视图
   cmd.view3dBack.desc: 从后方观察 3D 视口目标
   cmd.view3dBack.label: 3D 视图：后视
+  cmd.view3dBookmarkRecall.desc: 恢复保存在书签槽位 {slot} 中的 3D 相机视角
+  cmd.view3dBookmarkRecall.label: 3D 相机：恢复书签 {slot}
+  cmd.view3dBookmarkSave.desc: 将当前 3D 相机视角保存到书签槽位 {slot}
+  cmd.view3dBookmarkSave.label: 3D 相机：保存书签 {slot}
   cmd.view3dBottom.desc: 从下方观察 3D 视口目标
   cmd.view3dBottom.label: 3D 视图：底视
   cmd.view3dCamera.desc: 透过场景的活动 3D 相机观看
@@ -1699,6 +1717,14 @@ strings:
   cmd.view3dRight.label: 3D 视图：右视
   cmd.view3dTop.desc: 从上方观察 3D 视口目标
   cmd.view3dTop.label: 3D 视图：顶视
+  cmd.viewport3dLayout.desc: 在单视图、双视图和四视图布局之间循环切换 3D 视口
+  cmd.viewport3dLayout.label: 3D 布局：循环切换单 / 双 / 四视图
+  cmd.viewport3dLayoutQuad.desc: 显示四视图布局（透视、顶视、前视与右视正交）
+  cmd.viewport3dLayoutQuad.label: 3D 布局：四视图
+  cmd.viewport3dLayoutSingle.desc: 显示单个 3D 视口窗格
+  cmd.viewport3dLayoutSingle.label: 3D 布局：单视图
+  cmd.viewport3dLayoutSplit.desc: 并排显示透视与顶视正交双 3D 窗格
+  cmd.viewport3dLayoutSplit.label: 3D 布局：双视图
   cmd.viewportOverlays.desc: 打开或关闭 2D 视口叠加层弹出菜单（碰撞形状、触发器、连接、巡逻路径、导航、相机边界、标签）
   cmd.viewportOverlays.label: 视口叠加层
   cmd.visualLog.desc: 切换可视化日志面板，查看按步记录的实体日志与调试形状
@@ -2488,6 +2514,9 @@ strings:
   firstRun.tipStepOf: 第 {current} / {total} 条
   firstRun.tryAgain: 重试
   firstRun.whatHappensNext: 接下来会发生什么
+  gizmo.pivotActive: 活动元素
+  gizmo.pivotIndividual: 各自原点
+  gizmo.pivotMedian: 中点
   gizmo.rotate: 旋转
   gizmo.scale: 缩放
   gizmo.spaceGlobal: 全局
@@ -5086,6 +5115,7 @@ strings:
   snap.scaleStep: 缩放步进
   snap.showGrid: 显示 2D 网格叠加层
   snap.title: 吸附设置
+  snap.vertex: 顶点吸附（V）
   specFeedback.darkTheme: 深色主题
   specFeedback.dismiss: 关闭
   specFeedback.legend.addedDesc: 新增 · 1.5 px 虚线 · “+ name”胶囊。
@@ -5770,6 +5800,9 @@ strings:
   viewport3d.axisTop: 从 +Y（顶部）查看
   viewport3d.bake: 烘焙
   viewport3d.bakeLabel: 切换 3D 烘焙、渲染与导出面板
+  viewport3d.bookmarkRecallSlot: 恢复书签 {slot}
+  viewport3d.bookmarkSaveSlot: 保存书签 {slot}
+  viewport3d.bookmarksMenuLabel: 3D 相机书签
   viewport3d.camera: 相机
   viewport3d.env: 环境
   viewport3d.envLabel: 切换场景环境设置
@@ -5794,6 +5827,10 @@ strings:
   viewport3d.keyDrag: 拖拽
   viewport3d.keyMiddle: 中键
   viewport3d.keyRight: 右键
+  viewport3d.layoutMenuLabel: 3D 视口布局
+  viewport3d.layoutQuad: 四视图（4）
+  viewport3d.layoutSingle: 单视图（1）
+  viewport3d.layoutSplit: 双视图（2）
   viewport3d.localTransformSpace: 局部变换空间
   viewport3d.lookThroughCamera: 从场景相机查看
   viewport3d.lookThroughCameraKey: 从场景相机查看（{key}）
@@ -5816,6 +5853,7 @@ strings:
   viewport3d.persp: 透视
   viewport3d.perspective: 透视
   viewport3d.perspectiveKey: 透视（{key}）
+  viewport3d.pivotMenuLabel: 3D 枢轴模式
   viewport3d.placeAlign: 对齐
   viewport3d.placeAlignLabel: 将放置的模型对齐到表面
   viewport3d.placeLabel: 放置

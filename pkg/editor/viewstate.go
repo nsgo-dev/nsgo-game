@@ -38,6 +38,14 @@ type sceneViewState struct {
 	Path string `yaml:"path"`
 	// Camera3D is the 3D viewport's camera as it was when the scene was last left, saved or closed.
 	Camera3D camera3DState `yaml:"camera3D"`
+	// Bookmarks holds optional user-saved 3D camera bookmark slots (1..9), sorted by ascending slot.
+	Bookmarks []cameraBookmark3DState `yaml:"bookmarks,omitempty"`
+}
+
+// cameraBookmark3DState is one saved 3D camera bookmark slot in ViewStateFile.
+type cameraBookmark3DState struct {
+	Slot     int           `yaml:"slot"`
+	Camera3D camera3DState `yaml:"camera3D"`
 }
 
 // camera3DState is OrbitCamera3D as ViewStateFile writes it.
@@ -111,6 +119,20 @@ func parseViewState(data []byte) (*viewState, error) {
 		if !sc.Camera3D.finite() {
 			return nil, loaderr.Locate(loaderr.Errorf(sPath+".camera3D", "replace NaN or Inf camera values with finite numbers", "editor: view state: scenes[%d].camera3D holds a value that is not finite", i), "", data, "")
 		}
+		seenSlots := map[int]bool{}
+		for bi, bm := range sc.Bookmarks {
+			bPath := fmt.Sprintf("%s.bookmarks[%d]", sPath, bi)
+			if bm.Slot < 1 || bm.Slot > CameraBookmark3DCount {
+				return nil, loaderr.Locate(loaderr.Errorf(bPath+".slot", fmt.Sprintf("use a bookmark slot between 1 and %d", CameraBookmark3DCount), "editor: view state: scenes[%d].bookmarks[%d].slot %d is out of range 1..%d", i, bi, bm.Slot, CameraBookmark3DCount), "", data, "")
+			}
+			if seenSlots[bm.Slot] {
+				return nil, loaderr.Locate(loaderr.Errorf(bPath+".slot", "remove the duplicate bookmark slot from the scene view state", "editor: view state: scenes[%d].bookmarks[%d].slot %d is listed twice", i, bi, bm.Slot), "", data, "")
+			}
+			seenSlots[bm.Slot] = true
+			if !bm.Camera3D.finite() {
+				return nil, loaderr.Locate(loaderr.Errorf(bPath+".camera3D", "replace NaN or Inf camera values with finite numbers", "editor: view state: scenes[%d].bookmarks[%d].camera3D holds a value that is not finite", i, bi), "", data, "")
+			}
+		}
 	}
 	if v.Snap != nil {
 		if err := v.Snap.valid(); err != nil {
@@ -129,6 +151,15 @@ func encodeViewState(v *viewState) ([]byte, error) {
 		snapCopy = &s
 	}
 	sorted := viewState{Version: v.Version, Scenes: slices.Clone(v.Scenes), Snap: snapCopy}
+	for i := range sorted.Scenes {
+		if len(sorted.Scenes[i].Bookmarks) > 0 {
+			bms := slices.Clone(sorted.Scenes[i].Bookmarks)
+			slices.SortFunc(bms, func(a, b cameraBookmark3DState) int { return a.Slot - b.Slot })
+			sorted.Scenes[i].Bookmarks = bms
+		} else {
+			sorted.Scenes[i].Bookmarks = nil
+		}
+	}
 	slices.SortFunc(sorted.Scenes, func(a, b sceneViewState) int { return strings.Compare(a.Path, b.Path) })
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -184,6 +215,7 @@ func (e *Editor) SaveViewState() error {
 	e.syncActiveTab()
 	root := filepath.Dir(e.ProjectPath)
 	cams := make(map[string]camera3DState, len(e.tabs))
+	bmsByScene := make(map[string][]cameraBookmark3DState, len(e.tabs))
 	for i, t := range e.tabs {
 		if t.scenePath == "" {
 			continue
@@ -198,6 +230,20 @@ func (e *Editor) SaveViewState() error {
 			cam = camera3DStateOf(DefaultOrbitCamera3D())
 		}
 		cams[t.scenePath] = cam
+		if len(t.cameraBookmarks3D) > 0 {
+			var bms []cameraBookmark3DState
+			for slot := 1; slot <= CameraBookmark3DCount; slot++ {
+				if bcam, ok := t.cameraBookmarks3D[slot]; ok {
+					st := camera3DStateOf(bcam)
+					if st.finite() {
+						bms = append(bms, cameraBookmark3DState{Slot: slot, Camera3D: st})
+					}
+				}
+			}
+			bmsByScene[t.scenePath] = bms
+		} else {
+			bmsByScene[t.scenePath] = nil
+		}
 	}
 	snap := e.SnapSettings().normalizedForViewState()
 	// A damaged file is replaced when there is new view state to write, as a lost one would be:
@@ -221,6 +267,7 @@ func (e *Editor) SaveViewState() error {
 	for _, sc := range v.Scenes {
 		if cam, ok := cams[sc.Path]; ok {
 			sc.Camera3D = cam
+			sc.Bookmarks = bmsByScene[sc.Path]
 			seen[sc.Path] = true
 		} else if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(sc.Path))); errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -229,7 +276,7 @@ func (e *Editor) SaveViewState() error {
 	}
 	for sp, cam := range cams {
 		if !seen[sp] {
-			kept = append(kept, sceneViewState{Path: sp, Camera3D: cam})
+			kept = append(kept, sceneViewState{Path: sp, Camera3D: cam, Bookmarks: bmsByScene[sp]})
 		}
 	}
 	v.Scenes = kept
@@ -266,6 +313,7 @@ func (e *Editor) restoreViewState() {
 	e.endFly3D()
 	e.drag3D = drag3DState{}
 	e.Camera3D = DefaultOrbitCamera3D()
+	e.cameraBookmarks3D = nil
 	v, err := e.loadViewState()
 	if err != nil {
 		e.Status = "Could not restore the view: " + err.Error()
@@ -274,6 +322,12 @@ func (e *Editor) restoreViewState() {
 	for _, sc := range v.Scenes {
 		if sc.Path == e.ScenePath {
 			e.Camera3D = sc.Camera3D.camera()
+			if len(sc.Bookmarks) > 0 {
+				e.cameraBookmarks3D = make(map[int]OrbitCamera3D, len(sc.Bookmarks))
+				for _, bm := range sc.Bookmarks {
+					e.cameraBookmarks3D[bm.Slot] = bm.Camera3D.camera()
+				}
+			}
 			return
 		}
 	}

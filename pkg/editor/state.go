@@ -316,6 +316,7 @@ type Editor struct {
 	ViewMode      ViewMode
 	GizmoMode     GizmoMode3D
 	GizmoSpace3D  GizmoSpace3D
+	GizmoPivot3D  GizmoPivot3D
 	Camera3D      OrbitCamera3D
 	ActiveTileID  int
 	// ActiveTileLayer names the tile layer of a layered grid (sceneformat.TilemapDoc.TileLayers) that PaintTile, EraseTile and FloodFillTile change, empty for its first. A single grid has no tile layers and ignores it.
@@ -425,6 +426,8 @@ type Editor struct {
 	SnapScale bool
 	// ScaleSnapStep is the scale snap increment. New initializes it to 0.25.
 	ScaleSnapStep float32
+	// SnapVertex snaps 3D translate and vertex-snap drags onto target mesh vertices or AABB corners.
+	SnapVertex bool
 	// ShowGrid draws an optional 2D grid overlay at the active snap step in the 2D edit viewport.
 	ShowGrid bool
 	// HideGrid3D hides the 3D XZ ground grid overlay when true (visible by default).
@@ -915,6 +918,18 @@ type Editor struct {
 	drag2D drag2DState
 	// marquee is the 2D viewport's marquee box selection drag in progress (BeginMarquee2D).
 	marquee marqueeState
+	// marquee3D is the 3D viewport's frustum marquee box selection drag in progress (BeginMarquee3D).
+	marquee3D marquee3DState
+	// layout3D, activePane3D, panes3D, drawingPane3D, and gpuRenderers3D manage 1/2/4-pane 3D viewport layout.
+	layout3D       Viewport3DLayout
+	activePane3D   int
+	panes3D        [4]viewport3DPane
+	drawingPane3D  int
+	gpuRenderers3D int
+	// vertexSnapHold tracks temporary V-hold 3D vertex snap activation.
+	vertexSnapHold bool
+	// cameraBookmarks3D maps slot 1..9 to saved 3D orbit cameras for the active scene.
+	cameraBookmarks3D map[int]OrbitCamera3D
 	// shapeDrag is the 2D viewport's drag of a component shape handle in progress (BeginShapeDrag2D).
 	shapeDrag shapeDragState
 	// pluginDrag tracks a 2D viewport drag claimed by the active plugin tool (BeginPluginDrag2D).
@@ -1449,7 +1464,7 @@ func (e *Editor) Rebuild() {
 	defer e.refreshCutscenePreview()
 	defer e.syncTileAnimLoop()
 	e.syncRemoteDocObjectIDs()
-	if e.drag3D.kind != drag3DGizmo {
+	if e.drag3D.kind != drag3DGizmo && e.drag3D.kind != drag3DVertexSnap {
 		e.s3d.stale = true
 	}
 	if e.Doc == nil {
@@ -1513,6 +1528,8 @@ func (e *Editor) SetTool(t Tool) {
 	}
 	e.CancelDrag2D()
 	e.CancelMarquee2D()
+	e.CancelMarquee3D()
+	e.CancelVertexSnapDrag3D()
 	e.CancelInspectorScrub()
 	e.CancelShapeDrag2D()
 	e.CancelPluginDrag2D()
@@ -1555,6 +1572,8 @@ func (e *Editor) SetViewMode(mode ViewMode) {
 	}
 	e.endTerrainStrokeForChange()
 	e.CancelGizmoDrag3D()
+	e.CancelVertexSnapDrag3D()
+	e.CancelMarquee3D()
 	e.CancelComponentGizmoDrag3D()
 	e.CancelPluginDrag3D()
 	e.ClearPluginHover3D()
@@ -1615,6 +1634,8 @@ func (e *Editor) SetGizmoMode3D(mode GizmoMode3D) {
 	}
 	e.endGridMapStrokeForChange()
 	e.CancelGizmoDrag3D()
+	e.CancelVertexSnapDrag3D()
+	e.CancelMarquee3D()
 	e.CancelComponentGizmoDrag3D()
 	e.CancelPluginDrag3D()
 	e.gridMap.tool = GridMapToolNone
@@ -2080,6 +2101,8 @@ func (e *Editor) Undo() bool {
 	// A drag in progress is put back first, so the step undone is the one before it and not the half-dragged object.
 	e.CancelDrag2D()
 	e.CancelMarquee2D()
+	e.CancelMarquee3D()
+	e.CancelVertexSnapDrag3D()
 	if handled, ok := e.undoForAgentTurn(); handled {
 		return ok
 	}
@@ -2131,6 +2154,8 @@ func (e *Editor) Redo() bool {
 	}
 	e.CancelDrag2D()
 	e.CancelMarquee2D()
+	e.CancelMarquee3D()
+	e.CancelVertexSnapDrag3D()
 	e.CancelInspectorScrub()
 	e.CancelShapeDrag2D()
 	e.CancelPluginDrag2D()
@@ -2584,6 +2609,8 @@ func (e *Editor) DeleteObject(id string) error {
 	// A drag in progress is put back first, so Undo of the delete restores the object as it was before the drag.
 	e.CancelDrag2D()
 	e.CancelMarquee2D()
+	e.CancelMarquee3D()
+	e.CancelVertexSnapDrag3D()
 	e.CancelInspectorScrub()
 	e.CancelShapeDrag2D()
 	e.CancelPluginDrag2D()

@@ -1417,6 +1417,10 @@ strings:
   cmd.debugGame.label: Debug Game
   cmd.delete.desc: Remove the currently selected object from the scene
   cmd.delete.label: Delete Selected Object
+  cmd.dropToGround3d.desc: Align the bottom bounding box of selected 3D objects onto the surface beneath them
+  cmd.dropToGround3d.label: Drop Selected to Ground
+  cmd.dropToGroundAlign3d.desc: Drop selected 3D objects onto the surface beneath them and align their up axis to the surface normal
+  cmd.dropToGroundAlign3d.label: Drop Selected to Ground (Align Normal)
   cmd.duplicate.desc: Clone the currently selected object on the same layer
   cmd.duplicate.label: Duplicate Selected Object
   cmd.editorSettings.desc: Configure editor language and appearance
@@ -1439,6 +1443,14 @@ strings:
   cmd.generatedAssets.label: Generated Assets
   cmd.gizmoCollider.desc: Switch the 3D gizmo to Collider size handles
   cmd.gizmoCollider.label: '3D Gizmo: Collider'
+  cmd.gizmoPivot3d.desc: Cycle the multi-object 3D transform gizmo pivot between Median, Individual Origins, and Active Element
+  cmd.gizmoPivot3d.label: '3D Gizmo: Cycle Pivot Mode'
+  cmd.gizmoPivotActive3d.desc: Transform multi-selected 3D objects around the primary active object's origin
+  cmd.gizmoPivotActive3d.label: '3D Pivot: Active Element'
+  cmd.gizmoPivotIndividual3d.desc: Rotate and scale each selected 3D object around its own origin
+  cmd.gizmoPivotIndividual3d.label: '3D Pivot: Individual Origins'
+  cmd.gizmoPivotMedian3d.desc: Transform multi-selected 3D objects around their bounding-box centroid
+  cmd.gizmoPivotMedian3d.label: '3D Pivot: Median Point'
   cmd.gizmoRotate.desc: Switch the 3D transform gizmo to Rotate mode
   cmd.gizmoRotate.label: '3D Gizmo: Rotate'
   cmd.gizmoScale.desc: Switch the 3D transform gizmo to Scale mode
@@ -1641,6 +1653,8 @@ strings:
   cmd.toggleSnapRotation.label: Snap Rotation
   cmd.toggleSnapScale.desc: Toggle scale step snapping for 2D and 3D scale drags
   cmd.toggleSnapScale.label: Snap Scale
+  cmd.toggleSnapVertex.desc: Toggle 3D vertex and surface snapping (or hold V while dragging in 3D)
+  cmd.toggleSnapVertex.label: Vertex Snap (3D)
   cmd.toolEraseTile.desc: Switch to the Erase Tile tool
   cmd.toolEraseTile.label: 'Tool: Erase Tile'
   cmd.toolFillTile.desc: Switch to the Flood Fill Tile tool
@@ -1683,6 +1697,10 @@ strings:
   cmd.view3d.label: Switch to 3D View
   cmd.view3dBack.desc: Look at the 3D viewport's target from the back
   cmd.view3dBack.label: '3D View: Back'
+  cmd.view3dBookmarkRecall.desc: Restore the 3D camera saved in bookmark slot {slot}
+  cmd.view3dBookmarkRecall.label: '3D Camera: Recall Bookmark {slot}'
+  cmd.view3dBookmarkSave.desc: Save the current 3D camera into bookmark slot {slot}
+  cmd.view3dBookmarkSave.label: '3D Camera: Save Bookmark {slot}'
   cmd.view3dBottom.desc: Look at the 3D viewport's target from the bottom
   cmd.view3dBottom.label: '3D View: Bottom'
   cmd.view3dCamera.desc: Look through the scene's active 3D camera
@@ -1699,6 +1717,14 @@ strings:
   cmd.view3dRight.label: '3D View: Right'
   cmd.view3dTop.desc: Look at the 3D viewport's target from the top
   cmd.view3dTop.label: '3D View: Top'
+  cmd.viewport3dLayout.desc: Cycle the 3D viewport between single-pane, 2-pane split, and 4-pane quad-view layouts
+  cmd.viewport3dLayout.label: '3D Layout: Cycle Single / 2-Pane / Quad'
+  cmd.viewport3dLayoutQuad.desc: Show a 4-pane quad-view layout (Perspective, Top, Front, and Right orthographic)
+  cmd.viewport3dLayoutQuad.label: '3D Layout: Quad View'
+  cmd.viewport3dLayoutSingle.desc: Show a single 3D viewport pane
+  cmd.viewport3dLayoutSingle.label: '3D Layout: Single Pane'
+  cmd.viewport3dLayoutSplit.desc: Show Perspective and Top orthographic 3D panes side by side
+  cmd.viewport3dLayoutSplit.label: '3D Layout: 2-Pane Split'
   cmd.viewportOverlays.desc: Open or close the 2D viewport Overlays popover (collision shapes, triggers, connections, patrol paths, navigation, camera bounds, labels)
   cmd.viewportOverlays.label: Viewport Overlays
   cmd.visualLog.desc: Toggle the Visual Log panel for recorded per-step entity logs and debug shapes
@@ -2488,6 +2514,9 @@ strings:
   firstRun.tipStepOf: '{current} of {total}'
   firstRun.tryAgain: Try again
   firstRun.whatHappensNext: WHAT HAPPENS NEXT
+  gizmo.pivotActive: Active Element
+  gizmo.pivotIndividual: Individual Origins
+  gizmo.pivotMedian: Median Point
   gizmo.rotate: Rotate
   gizmo.scale: Scale
   gizmo.spaceGlobal: Global
@@ -5086,6 +5115,7 @@ strings:
   snap.scaleStep: Scale step
   snap.showGrid: Show 2D grid overlay
   snap.title: Snapping
+  snap.vertex: Vertex snap (V)
   specFeedback.darkTheme: Dark theme
   specFeedback.dismiss: Dismiss
   specFeedback.legend.addedDesc: added · 1.5 px dashed · “+ name” pill.
@@ -5770,6 +5800,9 @@ strings:
   viewport3d.axisTop: View from +Y (top)
   viewport3d.bake: Bake
   viewport3d.bakeLabel: Toggle 3D Bake, Render & Export panel
+  viewport3d.bookmarkRecallSlot: Recall Bookmark {slot}
+  viewport3d.bookmarkSaveSlot: Save Bookmark {slot}
+  viewport3d.bookmarksMenuLabel: 3D Camera Bookmarks
   viewport3d.camera: Camera
   viewport3d.env: Env
   viewport3d.envLabel: Toggle Scene Environment settings
@@ -5794,6 +5827,10 @@ strings:
   viewport3d.keyDrag: Drag
   viewport3d.keyMiddle: Middle
   viewport3d.keyRight: Right
+  viewport3d.layoutMenuLabel: 3D Viewport Layout
+  viewport3d.layoutQuad: Quad View (4)
+  viewport3d.layoutSingle: Single View (1)
+  viewport3d.layoutSplit: 2-Pane Split (2)
   viewport3d.localTransformSpace: Local transform space
   viewport3d.lookThroughCamera: Look through scene camera
   viewport3d.lookThroughCameraKey: Look through scene camera ({key})
@@ -5816,6 +5853,7 @@ strings:
   viewport3d.persp: Persp
   viewport3d.perspective: Perspective
   viewport3d.perspectiveKey: Perspective ({key})
+  viewport3d.pivotMenuLabel: 3D Pivot Mode
   viewport3d.placeAlign: Align
   viewport3d.placeAlignLabel: Align placed models to the surface
   viewport3d.placeLabel: Place

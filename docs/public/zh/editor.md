@@ -799,6 +799,7 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
   - **像素吸附**（`SnapToPixel`、`SetSnapToPixel`、`CmdToggleSnapPixel`）：关闭网格吸附时将位置吸附到整点（1 单位步长）。
   - **旋转吸附**（`SnapRotation`、`SetSnapRotation`、`CmdToggleSnapRotation`）：将 2D 与 3D 旋转拖动吸附到 `RotationSnapDeg` 度对应的弧度倍数（`SetRotationSnapDeg`，默认 `15°`）。
   - **缩放吸附**（`SnapScale`、`SetSnapScale`、`CmdToggleSnapScale`）：将 2D 与 3D 缩放拖动吸附到 `ScaleSnapStep` 的倍数（`SetScaleSnapStep`，默认 `0.25`），并防止缩放塌缩为零。
+  - **顶点吸附**（`SnapVertex`、`SetSnapVertex`、`CmdToggleSnapVertex`、`alt+v`、`snap-vertex-toggle`）：在 3D 平移拖动（或按住 `V` 键发起的 3D 拖动，`SetVertexSnapHold`）时，将选中对象最近的网格顶点（无网格时回退为包围盒角点）吸附到屏幕空间最近的目标顶点。
   - **修饰键反转**：拖动或放置点击时按住 `Ctrl` 或 `Cmd` 可临时反转吸附——吸附开启时临时关闭以进行自由精调，吸附关闭时临时开启（`SetSnapInvert`）。
 - **可选 2D 网格叠加层**（`ShowGrid`、`SetShowGrid`、`CmdToggleShowGrid`）：即使在瓦片工具之外，也在可见 2D 画布上按当前吸附步长绘制细线网格，跟随 `View2D` 平移、缩放、旋转及当前图层的空间/视差；缩放到很小时会自动倍增绘制间距以免网格遮挡画面。
 - **多选对象整体移动吸附**：通过 `SelectObjects`、`ToggleSelectObject` 或在 2D `ToolSelect` 中按住 Shift 点击可选中多个对象（`SelectedIDs`）。拖动其中任一选中对象（或使用 Move 工具与 3D 平移操纵杆）时，主锚点按步长吸附，其余所有非子级选中对象按完全相同的已吸附位移同步平移，保持彼此相对偏移不变，并作为单个可撤销步骤提交（按 Escape 取消并全部恢复）。
@@ -855,6 +856,18 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
 - **绕所绘轴的精确旋转**：拖拽任意旋转圆环（X、Y 或 Z）时，按所绘圆环对应的精确世界轴复合旋转，再把子级局部结果（`RParentᵀ · RDeltaWorld · RWorldStart`）转换回场景欧拉角 XYZ（`Rz·Ry·Rx`），因此即使对象已绕多个轴旋转或嵌套在已旋转、缩放的父级下，每个圆环也严格绕所绘轴旋转。
 - **平面手柄、屏幕空间中心手柄与等比缩放**：平移提供 `Axis3DXY`、`Axis3DXZ`、`Axis3DYZ` 平面方块（严格在对应的双轴平面内移动，并带掠射角保护）与中心 `Axis3DAll` 手柄（在相机视平面内平移）；缩放提供中心 `Axis3DAll` 立方体手柄，按比例同时缩放三个轴。
 - **吸附与状态栏实时增量**：3D 平移、旋转和缩放共享编辑器吸附设置（`SnapSettings`、`EffectiveGridSize`、`EffectiveRotationSnapDeg`、`EffectiveScaleSnapStep`）及 `Ctrl`/`Cmd` 临时反转（`SetSnapInvert`）。拖拽期间状态栏实时显示变换增量（`GizmoDragDelta3D`：`dx`/`dy`/`dz`、角度 `°` 或缩放倍率 `x`）及当前坐标空间（全局/局部），每次完成的拖拽提交为**单个撤销步骤**并可无损往返场景 YAML（按 `Escape` 取消并恢复拖拽前变换）。
+
+### 3D 视口人体工学与高效编辑（#4402）
+
+3D 视口在透视与正交投影下新增五项日常创作工具：
+
+- **3D 视锥框选（`BeginMarquee3D`、`BeginMarquee3DWith`、`UpdateMarquee3D`、`EndMarquee3D`、`CancelMarquee3D`、`SelectMarquee3D`）**：按拖拽的视口矩形构造六平面子视锥，在透视与正交相机下准确筛选相交或包含的 3D 对象，绝不误选相机后方或隐藏/锁定图层上的对象。支持替换、按住 `Shift` 加选与按住 `Ctrl`/`Cmd` 切换选择；小于 4 pt 的轻微点击自动回退为单对象拾取。在 `Navigation3DBlender` 与 `Navigation3DMaya` 导航预设下，左键拖拽空白区域会自动启动框选。
+- **多视口双分屏与四视图布局（`Viewport3DLayout`、`SetViewport3DLayout`、`CycleViewport3DLayout`、`view3d-layout`、`ctrl+alt+q`）**：在**单视图**（`Viewport3DLayoutSingle`）、**双视图分屏**（`Viewport3DLayoutSplit`：透视 + 顶视正交）和**四视图**（`Viewport3DLayoutQuad`：透视 + 顶视 / 前视 / 右视正交）间切换。每个窗格持有独立相机（`Viewport3DPaneCamera`、`OrbitViewport3DPane`、`PanViewport3DPane`、`ZoomViewport3DPane`），点击或拖拽即激活对应窗格（`ActiveViewport3DPane`、`SetActiveViewport3DPane`），所有窗格实时同步场景修改，并在切换布局或卸载时干净释放每个窗格的 GPU 渲染器资源。
+- **落地对齐与顶点/表面吸附**：
+  - **落到地面**（`DropSelectedToGround3D(alignNormal)`、`end` / `shift+end`、`CmdDropToGround3D`、`CmdDropToGroundAlign3D`）：从每个顶层选中 3D 对象向下发射射线检测可见场景网格、地形高度图或 `PlaceHeight3D` 地平面（自动排除选中对象及其后代），将对象底部边界精准贴合到命中表面，可选按表面法线对齐 `+Y` 轴，并作为单个可撤销 `History` 步骤提交。
+  - **顶点吸附**（`BeginVertexSnapDrag3D`、`UpdateVertexSnapDrag3D`、`EndVertexSnapDrag3D`、`CancelVertexSnapDrag3D`、`ObjectWorldVertices3D`）：拖拽时按住 `V` 键（`SetVertexSnapHold`）或开启顶点吸附（`SetSnapVertex`、`alt+v`），将拖拽选中对象最近的源顶点吸附到最近的目标网格顶点（无网格对象自动回退为世界空间包围盒 8 个角点），松手后提交为单个可撤销步骤。
+- **多对象枢轴模式（`GizmoPivot3D`、`SetGizmoPivot3D`、`CycleGizmoPivot3D`、`view3d-pivot`、`alt+.`）**：在**中位点**（`GizmoPivotMedian`，组合包围盒中心，默认）、**各自原点**（`GizmoPivotIndividual`，多选旋转与缩放时每个对象绕自身原点原地变换）和**活动元素**（`GizmoPivotActive`，操纵杆与枢轴定位在主选中对象原点）之间切换。
+- **持久化 3D 相机书签（`SaveCameraBookmark3D`、`RecallCameraBookmark3D`、`ClearCameraBookmark3D`、`CameraBookmark3D`、`CameraBookmarks3D`、`view3d-bookmarks`）**：每个场景支持最多 9 个相机书签槽位（`ctrl+shift+1..9` 保存、`alt+shift+1..9` 恢复，亦可从左上角书签菜单管理），经严格校验后持久化保存于 `.game/editor.yaml`（`ViewStateFile`）并支持无损 YAML 往返。
 
 ### 在 3D 中放置模型（#893）
 
@@ -1386,7 +1399,7 @@ registerContextAction("object", "home", "Move home", (ref) => moveObject(ref.obj
   - **全局**：`mod+n`（新建项目…）、`mod+o`（打开项目…）、`mod+s`（保存）、`mod+w`（关闭场景标签页）、`mod+z`（撤销）、`mod+shift+z`（重做）、`mod+c`（拷贝）、`mod+x`（剪切）、`mod+v`（粘贴）、`mod+shift+v`（粘贴为子级）、`alt+2`（切换至 2D 视图）、`alt+3`（切换至 3D 视图）、`mod+l`（向智能体询问选中内容）、`mod+1`（智能体面板）、`mod+2`（检查器面板）、`mod+k`（命令面板）、`mod+/`（键盘快捷键）、`mod+shift+t`（后台任务）、`mod+y`（历史）、`mod+shift+,`（项目设置）、`mod+shift+f`（项目搜索与引用）、`mod+shift+u`（HUD 与菜单布局）、`mod+shift+e`（导出与发布）、`mod+shift+r`（构建与发布界面）、`mod+shift+m`（性能分析器）、`mod+shift+b`（检查问题）、`shift+f12`（查找用法）、`mod+,`（编辑器设置）、`mod+shift+y`（试玩报告）、`mod+enter`（保留智能体回合）、`mod+backspace`（还原智能体回合）、`mod+.`（停止智能体）。
   - **视口**：`delete` / `backspace`（删除选中对象）、`mod+d`（复制选中对象）、`mod+g`（编组选中对象）、`mod+shift+g`（取消编组）、`v`（工具：选择）、`w` / `m`（工具：移动）、`e`（工具：旋转）、`r`（工具：缩放）、`space`（工具：平移）、`p`（工具：放置）、`f`（聚焦选中）。
   - **2D 视口**：`d`（在视口上绘制草图）、`mod+enter`（草图：继续执行）、`shift+m`（草图：修正标记）、`o`（审查：切换草图叠加层）、`mod+shift+enter`（审查：保留修改并清空草图）、`mod+backspace`（审查：撤销修改并保留草图）。
-  - **3D 视口**：`w`（3D 操纵杆：平移）、`e`（3D 操纵杆：旋转）、`r`（3D 操纵杆：缩放）、`shift+c`（3D 操纵杆：碰撞体）、`1`（3D 视图：前视）、`ctrl+1`（3D 视图：后视）、`3`（3D 视图：右视）、`ctrl+3`（3D 视图：左视）、`7`（3D 视图：顶视）、`ctrl+7`（3D 视图：底视）、`5`（3D 视图：正交投影）、`t`（3D 操纵杆：局部 / 全局空间）、`0`（3D 视图：场景相机）。
+  - **3D 视口**：`w`（3D 操纵杆：平移）、`e`（3D 操纵杆：旋转）、`r`（3D 操纵杆：缩放）、`shift+c`（3D 操纵杆：碰撞体）、`1`（3D 视图：前视）、`ctrl+1`（3D 视图：后视）、`3`（3D 视图：右视）、`ctrl+3`（3D 视图：左视）、`7`（3D 视图：顶视）、`ctrl+7`（3D 视图：底视）、`5`（3D 视图：正交投影）、`t`（3D 操纵杆：局部 / 全局空间）、`alt+.`（3D 操纵杆：切换枢轴模式）、`ctrl+alt+q`（3D 布局：循环切换单 / 双 / 四视图）、`end`（落到地面）、`shift+end`（落到地面（对齐法线））、`alt+v`（顶点吸附（3D））、`0`（3D 视图：场景相机）、`ctrl+shift+1`（3D 相机：保存书签 1）、`ctrl+shift+2`（3D 相机：保存书签 2）、`ctrl+shift+3`（3D 相机：保存书签 3）、`ctrl+shift+4`（3D 相机：保存书签 4）、`ctrl+shift+5`（3D 相机：保存书签 5）、`ctrl+shift+6`（3D 相机：保存书签 6）、`ctrl+shift+7`（3D 相机：保存书签 7）、`ctrl+shift+8`（3D 相机：保存书签 8）、`ctrl+shift+9`（3D 相机：保存书签 9）、`alt+shift+1`（3D 相机：恢复书签 1）、`alt+shift+2`（3D 相机：恢复书签 2）、`alt+shift+3`（3D 相机：恢复书签 3）、`alt+shift+4`（3D 相机：恢复书签 4）、`alt+shift+5`（3D 相机：恢复书签 5）、`alt+shift+6`（3D 相机：恢复书签 6）、`alt+shift+7`（3D 相机：恢复书签 7）、`alt+shift+8`（3D 相机：恢复书签 8）、`alt+shift+9`（3D 相机：恢复书签 9）。
   - **瓦片**：`b`（工具：绘制瓦片）、`e`（工具：擦除瓦片）、`g`（工具：填充瓦片）、`t`（工具：地形）、`u`（工具：矩形瓦片）、`l`（工具：直线瓦片）、`c`（工具：图章瓦片）、`n`（工具：随机瓦片）。
   - **草图**：`p`（草图工具：画笔）、`a`（草图工具：箭头）、`b`（草图工具：方框）、`t`（草图工具：文本）、`i`（草图：在光标处添加标记）、`mod+z`（草图：撤销上一个标记）、`h`（草图：隐藏 / 显示标记）、`mod+shift+backspace`（草图：清空标记）、`shift+d`（草图：完成草图模式）、`mod+enter`（草图：发送给智能体）。
   - **审核**：`j`（审核：下一项更改）、`k`（审核：上一项更改）、`c`（审核：给智能体留言）、`x`（审核：撤回或恢复）、`b`（审核：预览请求前状态）、`mod+enter`（审核：保留更改）、`mod+backspace` / `mod+delete`（审核：全部撤回）。
