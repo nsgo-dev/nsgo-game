@@ -340,6 +340,46 @@ export function probe() {
 	}
 }
 
+// TestInstallModModuleBindsDeclaredModuleSpec checks that a plugin ModModule supplies the live binding of a module the host declares only as a ModuleSpec, the pairing Surface.Modules and Surface.HostModules already allow.
+func TestInstallModModuleBindsDeclaredModuleSpec(t *testing.T) {
+	surf := modding.DefaultSurface("Pairing Test", "0.1.0")
+	surf.HostCapabilities = []modding.HostCapability{{Name: "host.cap"}}
+	surf.Modules = []modding.ModuleSpec{{
+		Name:       "host/specOnly",
+		Capability: "host.cap",
+		Doc:        "Declared by the host.",
+		Exports:    []string{"ping"},
+	}}
+	h := &gameplugin.Host{ModSurface: &surf}
+	p := gameplugin.Plugin{
+		Name: "binder",
+		API:  gameplugin.APIVersion,
+		ModModules: []modding.ModModule{{
+			Name:       "host/specOnly",
+			Capability: "host.cap",
+			Funcs:      map[string]any{"ping": func() int { return 1 }},
+		}},
+	}
+	if err := gameplugin.Install(h, p); err != nil {
+		t.Fatalf("Install(binding for declared module) = %v", err)
+	}
+	if len(surf.HostModules) != 1 || surf.HostModules[0].Name != "host/specOnly" {
+		t.Fatalf("HostModules = %+v, want the plugin's binding", surf.HostModules)
+	}
+	if len(surf.Modules) != 1 || surf.Modules[0].Doc != "Declared by the host." {
+		t.Fatalf("Modules = %+v, want the host's spec unchanged", surf.Modules)
+	}
+	if err := surf.Validate(); err != nil {
+		t.Fatalf("Validate after Install: %v", err)
+	}
+
+	second := p
+	second.Name = "binder2"
+	if err := gameplugin.Install(h, second); !errors.Is(err, gameplugin.ErrConflict) {
+		t.Fatalf("Install(second binding) = %v, want ErrConflict", err)
+	}
+}
+
 func TestInstallModdingConflictsAreAtomic(t *testing.T) {
 	itemRT, err := datatable.RowTypeFor[struct {
 		ID string `yaml:"id"`
@@ -432,14 +472,6 @@ func TestInstallModdingConflictsAreAtomic(t *testing.T) {
 			plugins: []gameplugin.Plugin{
 				pClean("testmodcol4/fx"),
 				{Name: "dup", API: gameplugin.APIVersion, ModModules: []modding.ModModule{{Name: "host/mod", Capability: "host.cap", Funcs: map[string]any{"f": noopFn}}}},
-			},
-		},
-		{
-			name: "duplicate module with host declarative Modules",
-			fxID: "testmodcol5/fx",
-			plugins: []gameplugin.Plugin{
-				pClean("testmodcol5/fx"),
-				{Name: "dup", API: gameplugin.APIVersion, ModModules: []modding.ModModule{{Name: "host/specOnly", Capability: "host.cap", Funcs: map[string]any{"f": noopFn}}}},
 			},
 		},
 		{

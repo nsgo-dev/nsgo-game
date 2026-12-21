@@ -224,7 +224,7 @@ type Console interface {
 // ModSurface is the modding surface [Host.ModSurface] merges plugin modding contributions into.
 // *modding.Surface implements it; taking an interface keeps this runtime package from linking pkg/modding and its TSX and network stack in games that do not use modding.
 type ModSurface interface {
-	// ModSurfaceNames returns the capability, module, event, prefab, and state key names already declared on the surface.
+	// ModSurfaceNames returns the capability, module, event, prefab, and state key names already declared on the surface, with modules limited to those that already have a live binding.
 	ModSurfaceNames() modsurface.Names
 	// StageModContributions validates merging c into the surface without mutating it and returns a commit function that applies the merge deterministically.
 	StageModContributions(c modsurface.Contributions) (commit func(), err error)
