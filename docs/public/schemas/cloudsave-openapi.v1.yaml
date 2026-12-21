@@ -582,11 +582,11 @@ components:
       name: id
       in: path
       required: true
-      description: The player's account ID, percent-encoded as a single URL path segment.
+      description: The player's account ID, percent-encoded as a single URL path segment. It is 1 to 128 bytes of UTF-8 with no control character (U+0000 to U+001F and U+007F to U+009F).
       schema:
         type: string
         minLength: 1
-        maxLength: 256
+        maxLength: 128
 
     Slot:
       name: slot

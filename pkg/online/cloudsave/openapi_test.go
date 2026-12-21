@@ -66,6 +66,22 @@ func TestOpenAPIDocumentValid(t *testing.T) {
 	}
 }
 
+// TestOpenAPIAccountIDLength pins the AccountID path parameter's maxLength to the limit validateAccount enforces, so the published contract cannot promise IDs the service refuses.
+func TestOpenAPIAccountIDLength(t *testing.T) {
+	_, model, _ := loadOpenAPI(t)
+	p := model.Components.Parameters.GetOrZero("AccountID")
+	if p == nil || p.Schema == nil || p.Schema.Schema() == nil {
+		t.Fatal("openapi.yaml must declare components.parameters.AccountID with a schema")
+	}
+	s := p.Schema.Schema()
+	if s.MaxLength == nil || *s.MaxLength != MaxAccountBytes {
+		t.Errorf("AccountID maxLength is not %d (MaxAccountBytes)", MaxAccountBytes)
+	}
+	if s.MinLength == nil || *s.MinLength != 1 {
+		t.Error("AccountID minLength is not 1")
+	}
+}
+
 func newContractService(t *testing.T, store Store, mutate func(*Config)) (*Service, *authtoken.Signer) {
 	t.Helper()
 	key, err := authtoken.GenerateKey(nil)
