@@ -205,7 +205,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/online/portmap` | Experimental | Native router port mapping (`Open`, `CloseAll`, `SetProvider`) trying PCP, NAT-PMP, and UPnP IGD v2/v1 with double-NAT/CGNAT detection, background lease renewal, and `ErrUnsupported` on web |
 | `game/pkg/online/antiaddiction` | Experimental | Mainland China minor play windows (`Window`, `Calendar`), versioned YAML holiday/workday calendar, 18-digit Resident ID validation (`ParseResidentID`), guest trial (`GuestPolicy`), fen spending caps (`SpendAllowedFen`, `SpendTracker`) |
 | `game/pkg/online/antiaddiction/nppa` | Experimental | Pure-Go stdlib NPPA real-name verification (`Check`, `Query`) and batched login/logout reporting (`ReportBehavior`, `BatchReporter`) with AES-128-GCM and SHA-256 signing |
-| `game/pkg/online/storeverify` | Experimental | NSGo-free server verification of App Store StoreKit 2 JWS transactions and Server Notifications V2 (`AppStore`, `NotificationHandler`) plus ES256 promotional offer signing (`SignPromotionalOffer`) |
+| `game/pkg/online/storeverify` | Experimental | NSGo-free server verification for App Store StoreKit 2 JWS/Notifications V2 (`AppStore`, `SignPromotionalOffer`), Google Play Billing v3 + Pub/Sub RTDN (`GooglePlayVerifier`), and Steam `ISteamMicroTxn` (`SteamMicroTxnVerifier`) |
 | `game/pkg/online/storeverify/wechatpay` | Experimental | NSGo-free server side of WeChat mini game payments: signed orders and idempotent delivery notifications |
 | `game/pkg/online/storeverify/wechatpay/pgstore` | Experimental | PostgreSQL delivery store for `game/pkg/online/storeverify/wechatpay`, locking each order across server processes |
 | `game/pkg/online/storeverify/wechatpay/sqlitestore` | Experimental | SQLite delivery store for `game/pkg/online/storeverify/wechatpay` |
@@ -215,7 +215,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/apps/accountsd` | Experimental | Self-hosted accounts daemon |
 | `game/pkg/online/accounts/accountwire` | Experimental | Account wire types, `Secret` and error sentinels shared by `game/online/accounts` and `liveops.Account`, standard library only |
 | `game/pkg/online/accounts/authtoken` | Experimental | Ed25519 account tokens verified offline by game servers |
-| `game/pkg/online/accounts/identity` | Experimental | OIDC and Sign in with Apple JWT verification (`OIDC`) and redacted exchange adapters for Steam and mini-program providers |
+| `game/pkg/online/accounts/identity` | Experimental | OIDC and Apple JWT (`OIDC`), Apple Game Center (`GameCenter`), Google Play Games (`PlayGames`), and EOS Connect (`EOSConnect`) verifiers plus redacted Steam and mini-program exchange adapters |
 | `game/pkg/online/accounts/pgstore` | Experimental | PostgreSQL store backend for `game/online/accounts` |
 | `game/pkg/online/accounts/sqlitestore` | Experimental | SQLite store backend for `game/online/accounts` |
 | `game/pkg/online/accounts/sqlstore` | Experimental | Shared SQL helpers for `game/online/accounts` stores |

@@ -1,10 +1,15 @@
 // Package identity is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package identity provides provider verifiers for accounts.IdentityVerifier.
-//
-// OIDC verifies signed ID tokens against a configured JWKS endpoint. Steam and
-// mini-program verifiers wrap the provider's server-side exchange API because
-// those APIs need each game's credentials and are not part of this module.
+// Package identity provides provider verifiers for accounts.IdentityVerifier:
+//   - OIDC and Apple verify signed OpenID Connect JWTs against a JWKS endpoint.
+//   - GameCenter verifies Apple Game Center public-key identity signatures with
+//     strict *.apple.com certificate allowlisting and certificate caching.
+//   - PlayGames verifies Google Play Games Services server auth codes, ID tokens,
+//     and access tokens with audience enforcement.
+//   - EOSConnect verifies Epic Online Services Connect ID tokens against Epic's
+//     JWKS with deployment and sandbox validation.
+//   - Steam and MiniProgram wrap server-side provider exchange callbacks and
+//     redact callback errors.
 package identity
 
 import (

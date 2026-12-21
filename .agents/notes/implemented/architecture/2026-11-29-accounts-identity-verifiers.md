@@ -8,7 +8,7 @@ The accounts service accepted provider callbacks but supplied no safe verifier f
 
 ## Decision
 
-`accounts/identity` verifies OIDC and Apple JWTs with issuer, audience, time and JWKS signature checks. It wraps Steam and mini-program server-side exchange callbacks and redacts callback errors before they reach callers. Game Center and Play Games remain explicit integration boundaries until NSGo exposes the signed credentials named by the issue dependency.
+`accounts/identity` verifies OIDC and Apple JWTs with issuer, audience, time and JWKS signature checks. It wraps Steam and mini-program server-side exchange callbacks and redacts callback errors before they reach callers. Built-in verifiers for Apple Game Center, Google Play Games Services, and EOS Connect were added in [storeverify and identity verifiers](../feature/2026-12-21-storeverify-identity-verifiers-4415.md) (#4415).
 
 ## Alternatives considered
 
@@ -18,4 +18,4 @@ The accounts service accepted provider callbacks but supplied no safe verifier f
 
 ## Consequences
 
-Services can verify OIDC and Apple tokens without sharing provider code, while provider exchange credentials stay outside project files. The JWKS cache lasts an hour, and an unknown key ID refreshes it at most once every five minutes, so a token with an invented key ID cannot make the service fetch the key set on every request. JWKS entries are decoded member by member, so arrays such as `x5c` do not hide a key. Refusals wrap `ErrInvalidToken`; a nonce is not checked. Game Center and Play Games require a later NSGo integration step.
+Services can verify OIDC and Apple tokens without sharing provider code, while provider exchange credentials stay outside project files. The JWKS cache lasts an hour, and an unknown key ID refreshes it at most once every five minutes, so a token with an invented key ID cannot make the service fetch the key set on every request. JWKS entries are decoded member by member, so arrays such as `x5c` do not hide a key. Refusals wrap `ErrInvalidToken`; a nonce is not checked. Game Center, Play Games, and EOS Connect built-in verifiers are documented in [storeverify and identity verifiers](../feature/2026-12-21-storeverify-identity-verifiers-4415.md).

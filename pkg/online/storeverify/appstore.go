@@ -1,10 +1,15 @@
 // Package storeverify is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package storeverify is the NSGo-free server side of App Store in-app purchases:
-// it verifies StoreKit 2 signed transactions (JWS) and App Store Server
-// Notifications V2 payloads against Apple Root CA - G3 and Apple's certificate
-// OIDs, serves an HTTP notification webhook matching Apple's retry semantics,
-// and signs subscription promotional offers with an In-App Purchase key (ES256).
+// Package storeverify provides NSGo-free server-side store receipt verification
+// and webhook handling:
+//   - Apple App Store StoreKit 2 signed transactions (JWS), App Store Server
+//     Notifications V2 against Apple Root CA - G3, and ES256 promotional offers
+//     (AppStore).
+//   - Google Play Billing Android Publisher v3 product and subscription
+//     verification, OAuth2 service-account token exchange, and Cloud Pub/Sub
+//     Real-Time Developer Notifications (GooglePlayVerifier).
+//   - Steam Microtransactions (ISteamMicroTxn) transaction initiation,
+//     finalization, query, and verification (SteamMicroTxnVerifier).
 package storeverify
 
 import (
