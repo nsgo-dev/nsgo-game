@@ -758,11 +758,12 @@ type SixDOFJoint struct {
 	CollideConnected bool
 
 	jointReaction
-	refInitialized  bool
-	linState        [3]sixDOFAxisState
-	angState        [3]sixDOFAxisState
-	singleAxisAngle float32
-	singleAxisIdx   int
+	refInitialized   bool
+	linState         [3]sixDOFAxisState
+	angState         [3]sixDOFAxisState
+	singleAxisAngle  float32
+	singleAxisIdx    int
+	ragdollRootDrive bool
 }
 
 // NewSixDOFJoint creates a SixDOFJoint between a and b at the specified local

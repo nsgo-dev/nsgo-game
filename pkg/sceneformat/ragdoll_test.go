@@ -258,6 +258,73 @@ layers:
 		}
 	})
 
+	t.Run("invalid ragdoll3d mode locates file line col", func(t *testing.T) {
+		src := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: hips
+        y: 1.0
+        mesh: sphere
+        components:
+          ragdoll3d:
+            mode: hover
+`
+		_, err := sceneformat.ParseWith([]byte(src), sceneformat.ParseOptions{
+			File:       "scenes/badmode.scene.yaml",
+			Components: reg,
+		})
+		var ce *sceneformat.ComponentError
+		if !errors.As(err, &ce) {
+			t.Fatalf("expected *sceneformat.ComponentError, got %T: %v", err, err)
+		}
+		if ce.File != "scenes/badmode.scene.yaml" || ce.Line != 10 || ce.Column <= 0 || ce.Field != "mode" {
+			t.Fatalf("loc = %s:%d:%d field=%q, want scenes/badmode.scene.yaml:10:>0 field=mode (%v)", ce.File, ce.Line, ce.Column, ce.Field, err)
+		}
+		if !strings.Contains(ce.Msg, "must be one of") {
+			t.Fatalf("msg = %q", ce.Msg)
+		}
+	})
+
+	t.Run("negative and NaN driveStiffness locate file line col", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			val  string
+			want string
+		}{
+			{"negative", "-5.0", "below the minimum"},
+			{"NaN", ".nan", "must be finite"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				src := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: hips
+        y: 1.0
+        mesh: sphere
+        components:
+          ragdoll3d:
+            driveStiffness: ` + tc.val + `
+`
+				_, err := sceneformat.ParseWith([]byte(src), sceneformat.ParseOptions{
+					File:       "scenes/baddrive.scene.yaml",
+					Components: reg,
+				})
+				var ce *sceneformat.ComponentError
+				if !errors.As(err, &ce) {
+					t.Fatalf("expected *sceneformat.ComponentError, got %T: %v", err, err)
+				}
+				if ce.File != "scenes/baddrive.scene.yaml" || ce.Line != 10 || ce.Column <= 0 || ce.Field != "driveStiffness" {
+					t.Fatalf("loc = %s:%d:%d field=%q, want scenes/baddrive.scene.yaml:10:>0 field=driveStiffness (%v)", ce.File, ce.Line, ce.Column, ce.Field, err)
+				}
+				if !strings.Contains(ce.Msg, tc.want) {
+					t.Fatalf("msg = %q, want substring %q", ce.Msg, tc.want)
+				}
+			})
+		}
+	})
+
 	t.Run("invalid ragdollBone3d group name", func(t *testing.T) {
 		src := `version: 4
 layers:
@@ -711,14 +778,14 @@ layers:
 	if !skel.Bones[0].HasModeOverride || skel.Bones[0].Mode != physics3d.RagdollKinematic || skel.Bones[0].Group != "root" {
 		t.Fatalf("hips bone info = %+v", skel.Bones[0])
 	}
-	// spine: inherits active, overrides stiffness=220 damping=22, inherits maxTorque=120
+	// spine: inherits active, overrides stiffness=220 damping=22, leaves maxTorque=0 (inherits Ragdoll.DriveMaxTorque=120)
 	if skel.Bones[1].HasModeOverride || skel.Bones[1].Mode != physics3d.RagdollActive ||
-		skel.Joints[1].DriveStiffness != 220 || skel.Joints[1].DriveDamping != 22 || skel.Joints[1].DriveMaxTorque != 120 ||
+		skel.Joints[1].DriveStiffness != 220 || skel.Joints[1].DriveDamping != 22 || skel.Joints[1].DriveMaxTorque != 0 ||
 		skel.Joints[1].Group != "upper_body" {
 		t.Fatalf("spine joint = %+v", skel.Joints[1])
 	}
-	// upper_arm_l: inherits active, stiffness=90, damping=16 (inherited), maxTorque=55, group="left_arm"
-	if skel.Joints[2].DriveStiffness != 90 || skel.Joints[2].DriveDamping != 16 || skel.Joints[2].DriveMaxTorque != 55 ||
+	// upper_arm_l: inherits active, stiffness=90, damping=0 (inherits Ragdoll.DriveDamping=16), maxTorque=55, group="left_arm"
+	if skel.Joints[2].DriveStiffness != 90 || skel.Joints[2].DriveDamping != 0 || skel.Joints[2].DriveMaxTorque != 55 ||
 		skel.Joints[2].Group != "left_arm" {
 		t.Fatalf("upper_arm_l joint = %+v", skel.Joints[2])
 	}
@@ -727,11 +794,25 @@ layers:
 		t.Fatalf("elbow_l bone info = %+v", skel.Bones[3])
 	}
 
-	// Spawn live physics3d.Ragdoll and verify per-bone modes, drives, and group switching.
+	// Spawn live physics3d.Ragdoll alongside an unrelated sleeping body to verify
+	// Spawn does not create and tear down a transient root drive joint.
 	w := physics3d.NewWorld()
+	sleeper := w.AddBody(physics3d.NewDynamicBody(
+		physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}),
+		physics3d.Vec3{X: 10, Y: 0.5},
+		1.0,
+	))
+	sleeper.Sleeping = true
+
 	rd := skel.Spawn(w)
 	if rd == nil {
 		t.Fatal("Spawn returned nil")
+	}
+	if !sleeper.Sleeping {
+		t.Fatal("Spawn woke an unrelated sleeping body (transient root joint add/remove)")
+	}
+	if rd.DriveStiffness != 160 || rd.DriveDamping != 16 || rd.DriveMaxTorque != 120 {
+		t.Fatalf("spawned ragdoll default drives = (%v,%v,%v), want (160,16,120)", rd.DriveStiffness, rd.DriveDamping, rd.DriveMaxTorque)
 	}
 	if rd.BoneMode(0) != physics3d.RagdollKinematic || !rd.Bodies[0].Kinematic {
 		t.Fatalf("spawned hips should be kinematic, mode=%v", rd.BoneMode(0))
@@ -742,10 +823,103 @@ layers:
 	if rd.BoneMode(3) != physics3d.RagdollDynamic {
 		t.Fatalf("spawned elbow_l mode = %v, want Dynamic", rd.BoneMode(3))
 	}
+
+	// Verify runtime changes to rd.DriveDamping propagate to upper_arm_l (non-overridden)
+	// while spine keeps its explicit override (22).
+	rd.DriveDamping = 30
+	rd.SyncFromPose(
+		[]physics3d.Vec3{{Y: 1.2}, {Y: 1.55}, {X: -0.25, Y: 1.85}, {X: -0.55, Y: 1.85}},
+		[]physics3d.Quat{physics3d.QuatIdentity(), physics3d.QuatIdentity(), physics3d.QuatIdentity(), physics3d.QuatIdentity()},
+	)
+	for _, j := range rd.Joints {
+		st, ok := j.(*physics3d.SwingTwistJoint)
+		if !ok {
+			continue
+		}
+		_, b := st.Bodies()
+		if b == rd.BodyByName("spine") && st.DriveDamping != 22 {
+			t.Fatalf("spine damping override lost: got %v, want 22", st.DriveDamping)
+		}
+		if b == rd.BodyByName("upper_arm_l") && st.DriveDamping != 30 {
+			t.Fatalf("upper_arm_l did not inherit runtime DriveDamping=30: got %v", st.DriveDamping)
+		}
+	}
+
 	if updated := rd.SetGroupMode("left_arm", physics3d.RagdollActive); updated != 2 {
 		t.Fatalf("SetGroupMode(left_arm) = %d, want 2", updated)
 	}
 	if rd.BoneMode(3) != physics3d.RagdollActive {
 		t.Fatalf("elbow_l mode after SetGroupMode = %v, want Active", rd.BoneMode(3))
+	}
+}
+
+func TestRagdollExplicitInheritAndDynamicRootWithActiveBoneSpawn(t *testing.T) {
+	reg := sceneformat.PhysicsComponentRegistry()
+	src := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: hips
+        y: 1.0
+        mesh: sphere
+        components:
+          ragdoll3d:
+            driveStiffness: 140
+            mode: dynamic
+            version: 1
+        children:
+          - id: spine
+            y: 0.35
+            mesh: capsule
+            components:
+              ragdollBone3d:
+                mode: inherit
+                version: 1
+            children:
+              - id: head
+                y: 0.35
+                mesh: sphere
+                components:
+                  ragdollBone3d:
+                    mode: active
+                    version: 1
+`
+	doc, err := sceneformat.ParseWith([]byte(src), sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith: %v", err)
+	}
+	enc1, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode 1: %v", err)
+	}
+	doc2, err := sceneformat.ParseWith(enc1, sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith round-trip: %v", err)
+	}
+	enc2, err := sceneformat.Encode(doc2)
+	if err != nil {
+		t.Fatalf("Encode 2: %v", err)
+	}
+	if !bytes.Equal(enc1, enc2) {
+		t.Fatalf("explicit inherit round-trip mismatch:\n%s\nvs\n%s", enc1, enc2)
+	}
+
+	skel, err := sceneformat.BuildRagdollSkeleton(&doc.Layers[0].Objects[0], nil, nil)
+	if err != nil {
+		t.Fatalf("BuildRagdollSkeleton: %v", err)
+	}
+	if skel.Mode != physics3d.RagdollDynamic {
+		t.Fatalf("root mode = %v, want Dynamic", skel.Mode)
+	}
+	if skel.Bones[1].HasModeOverride || skel.Bones[1].Mode != physics3d.RagdollDynamic {
+		t.Fatalf("spine explicit inherit = %+v, want HasModeOverride=false Dynamic", skel.Bones[1])
+	}
+	if !skel.Bones[2].HasModeOverride || skel.Bones[2].Mode != physics3d.RagdollActive {
+		t.Fatalf("head override = %+v, want HasModeOverride=true Active", skel.Bones[2])
+	}
+	w := physics3d.NewWorld()
+	rd := skel.Spawn(w)
+	if rd.BoneMode(0) != physics3d.RagdollDynamic || rd.BoneMode(1) != physics3d.RagdollDynamic || rd.BoneMode(2) != physics3d.RagdollActive {
+		t.Fatalf("spawned modes = (%v, %v, %v), want (Dynamic, Dynamic, Active)", rd.BoneMode(0), rd.BoneMode(1), rd.BoneMode(2))
 	}
 }

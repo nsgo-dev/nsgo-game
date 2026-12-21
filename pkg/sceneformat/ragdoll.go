@@ -92,10 +92,17 @@ func (s *RagdollSkeleton) Spawn(world *physics3d.World) *physics3d.Ragdoll {
 	if s.DriveMaxTorque > 0 {
 		rd.DriveMaxTorque = s.DriveMaxTorque
 	}
-	rd.SetMode(s.Mode)
-	for i, bi := range s.Bones {
-		if bi.HasModeOverride {
+	if len(s.Bones) == len(rd.Bodies) {
+		rd.Mode = s.Mode
+		for i, bi := range s.Bones {
 			rd.SetBoneMode(i, bi.Mode)
+		}
+	} else {
+		rd.SetMode(s.Mode)
+		for i, bi := range s.Bones {
+			if bi.HasModeOverride {
+				rd.SetBoneMode(i, bi.Mode)
+			}
 		}
 	}
 	return rd
@@ -276,9 +283,10 @@ func BuildRagdollSkeleton(
 		radius := defaultRadius
 		swingLimit := defaultSwing
 		twistLimit := defaultTwist
-		driveStiffness := defaultDriveStiffness
-		driveDamping := defaultDriveDamping
-		driveMaxTorque := defaultDriveMaxTorque
+		// Keep SkeletonJoint per-bone drive fields at 0 when unset on ragdollBone3d
+		// so RagdollSkeleton.Spawn can apply ragdoll3d defaults via Ragdoll.Drive*
+		// and runtime edits to Ragdoll.Drive* propagate to non-overridden bones.
+		var driveStiffness, driveDamping, driveMaxTorque float32
 		mode := defaultMode
 		hasModeOverride := false
 		var group string
