@@ -89,6 +89,15 @@ type Property struct {
 	Doc string
 	// Frames lists the atlas frame names of a KindFrame track in key order while NewPlayer binds a clip, so a Binder can validate them up front and map each keyed index through Property.Frame. It is nil on properties returned by Lookup or Properties.
 	Frames []string
+	// bindMeta is populated transiently by NewPlayer while calling Binder so built-in binders (BindDoc, BindScene, BindScreen) can provide live property readers and self-target identity without changing the Binder signature.
+	bindMeta *bindMetadata
+}
+
+type bindMetadata struct {
+	reg      *sceneformat.ComponentRegistry
+	selfID   string
+	read     func() (float64, bool)
+	snapshot func() (restore func(), ok bool)
 }
 
 // IsComponent reports whether the property is a registered component field rather than an object field.
@@ -272,6 +281,7 @@ func cloneProperty(p Property) Property {
 	if p.Frames != nil {
 		p.Frames = slices.Clone(p.Frames)
 	}
+	p.bindMeta = nil
 	return p
 }
 

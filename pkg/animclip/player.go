@@ -57,8 +57,12 @@ type compiledClip struct {
 	tl     *tween.Timeline
 	length time.Duration
 	loop   bool
+	selfID string
 	// extrapolated writes the numeric tracks whose extrapolate mode is not constant at a clip time, after the timeline has written its held end values.
 	extrapolated []func(time.Duration)
+	tracks       []compiledTrack
+	captures     []*captureTrack
+	rootTracks   []rootMotionTrack
 }
 
 type subPlayerEntry struct {
@@ -81,6 +85,8 @@ type loadedSound struct {
 	// loading marks variants whose effect is being loaded, and pending holds the voices triggered while it loads, played once it arrives, so a key that fires again before its load ends does not start a second load.
 	loading []bool
 	pending [][]audio.Voice
+	// offsetSlots caches trimmed effects keyed by (variant index, float32 bits of offset) for SoundKeys with Offset > 0.
+	offsetSlots map[soundOffsetKey]*loadedOffsetSound
 	// closed is set by Player.Close (or by a With* call that drops the cache); a load that ends after it closes its effect instead of caching it.
 	closed bool
 }
@@ -97,8 +103,11 @@ type Player struct {
 	OnSound func(path string)
 
 	lookup func(name string) (Property, error)
+	reg    *sceneformat.ComponentRegistry
 	bind   Binder
+	getter Getter
 
+	active  *compiledClip
 	clip    *resource.Animation
 	tl      *tween.Timeline
 	length  time.Duration
@@ -106,6 +115,14 @@ type Player struct {
 	speed   float64
 	paused  bool
 	seekGen uint64
+
+	captured bool
+	baseline []func()
+
+	rootMotionEnabled  bool
+	rootMotionTarget   string
+	rmDX, rmDY, rmDRot float64
+	rmGen              uint64
 
 	mixer         *sound.Mixer
 	soundFS       fs.FS
@@ -144,21 +161,22 @@ func Seconds(s float32) time.Duration {
 
 // NewPlayer checks clip against reg (Check), binds every track through bind, and returns a player at time 0. Each pair of neighboring keys becomes one tween from the first key's value to the second's, eased by the first key's interp; a track's value holds its first key before it and its last key after it, as resource.Animation.Sample does.
 func NewPlayer(clip *resource.Animation, reg *sceneformat.ComponentRegistry, bind Binder) (*Player, error) {
-	return newPlayer(clip, func(name string) (Property, error) {
+	return newPlayer(clip, reg, func(name string) (Property, error) {
 		return Lookup(reg, name)
 	}, bind)
 }
 
 // NewPlayerProps checks clip against an explicit property set (such as ScreenProperties), binds every track through bind, and returns a player at time 0.
 func NewPlayerProps(clip *resource.Animation, props []Property, bind Binder) (*Player, error) {
-	return newPlayer(clip, func(name string) (Property, error) {
+	return newPlayer(clip, nil, func(name string) (Property, error) {
 		return LookupProp(props, name)
 	}, bind)
 }
 
-func newPlayer(clip *resource.Animation, lookup func(name string) (Property, error), bind Binder) (*Player, error) {
+func newPlayer(clip *resource.Animation, reg *sceneformat.ComponentRegistry, lookup func(name string) (Property, error), bind Binder) (*Player, error) {
 	p := &Player{
 		lookup: lookup,
+		reg:    reg,
 		bind:   bind,
 		speed:  1,
 	}
@@ -185,6 +203,12 @@ func (p *Player) compileClip(clip *resource.Animation) (*compiledClip, error) {
 		return nil, fmt.Errorf("animclip: clip length %v seconds is shorter than a nanosecond", clip.Length)
 	}
 	tl := tween.NewTimeline()
+	cc := &compiledClip{
+		clip:   clip,
+		tl:     tl,
+		length: length,
+		loop:   clip.Loop,
+	}
 	var extrapolated []func(time.Duration)
 	for i := range clip.Tracks {
 		tr := &clip.Tracks[i]
@@ -198,21 +222,38 @@ func (p *Player) compileClip(clip *resource.Animation) (*compiledClip, error) {
 				prop.Frames[j] = fk.Frame
 			}
 		}
-		set, err := p.bind(tr.Target, prop)
+		meta := &bindMetadata{reg: p.reg}
+		prop.bindMeta = meta
+		rawSet, err := p.bind(tr.Target, prop)
+		prop.bindMeta = nil
 		if err != nil {
 			return nil, fmt.Errorf("animclip: bind track %d (target %q property %q): %w", i, tr.Target, tr.Property, err)
 		}
-		if set == nil {
+		if rawSet == nil {
 			return nil, fmt.Errorf("animclip: bind track %d (target %q property %q): binder returned no setter", i, tr.Target, tr.Property)
 		}
-		apply := func(v float64) { set(prop.Convert(v)) }
-		if tr.Extrapolate != "" && tr.Extrapolate != resource.ExtrapolateConstant {
-			track := tr
-			extrapolated = append(extrapolated, func(at time.Duration) {
-				set(prop.Convert(KeyValue(track.Eval(float32(at.Seconds())))))
-			})
+		if meta.selfID != "" && cc.selfID == "" {
+			cc.selfID = meta.selfID
 		}
-		switch prop.Kind {
+		cleanProp := cloneProperty(prop)
+		cc.tracks = append(cc.tracks, compiledTrack{
+			target:   tr.Target,
+			prop:     cleanProp,
+			rawSet:   rawSet,
+			read:     meta.read,
+			snapshot: meta.snapshot,
+		})
+		trackTarget := tr.Target
+		propName := cleanProp.Name
+		set := func(v float64) {
+			if p.isRootMotionTrack(cc, trackTarget, propName) {
+				return
+			}
+			rawSet(v)
+		}
+		apply := func(v float64) { set(cleanProp.Convert(v)) }
+		var ct *captureTrack
+		switch cleanProp.Kind {
 		case KindFrame:
 			frames := tr.Frames
 			if len(frames) == 1 {
@@ -233,9 +274,29 @@ func (p *Player) compileClip(clip *resource.Animation) (*compiledClip, error) {
 				}
 				parsed[j] = c
 			}
+			if tr.Capture {
+				if firstAt := Seconds(colors[0].Time); firstAt > 0 {
+					ct = &captureTrack{
+						target:   tr.Target,
+						prop:     cleanProp,
+						read:     meta.read,
+						fallback: ColorValue(parsed[0]),
+						firstAt:  firstAt,
+						isColor:  true,
+						interp:   colors[0].Interp,
+					}
+					cc.captures = append(cc.captures, ct)
+					capTrack := ct
+					tl.Add(0, tween.New(0.0, 1.0, firstAt, core.Linear, lerpLinear, func(u float64) {
+						apply(capTrack.evalUnit(u))
+					}))
+				}
+			}
 			if len(colors) == 1 {
-				c := ColorValue(parsed[0])
-				tl.Add(Seconds(colors[0].Time), tween.New(c, c, 0, core.Linear, lerpLinear, apply))
+				if ct == nil {
+					c := ColorValue(parsed[0])
+					tl.Add(Seconds(colors[0].Time), tween.New(c, c, 0, core.Linear, lerpLinear, apply))
+				}
 				continue
 			}
 			for j := 0; j+1 < len(colors); j++ {
@@ -243,19 +304,74 @@ func (p *Player) compileClip(clip *resource.Animation) (*compiledClip, error) {
 				tl.Add(start, tween.New(ColorValue(parsed[j]), ColorValue(parsed[j+1]), Seconds(colors[j+1].Time)-start, core.Linear, lerpColorFor(colors[j].Interp), apply))
 			}
 		default:
+			keys := tr.Keys
+			if tr.Capture {
+				if firstAt := Seconds(keys[0].Time); firstAt > 0 {
+					var inHandle *[2]float32
+					if keys[0].In != nil {
+						v := *keys[0].In
+						inHandle = &v
+					}
+					ct = &captureTrack{
+						target:   tr.Target,
+						prop:     cleanProp,
+						read:     meta.read,
+						fallback: KeyValue(keys[0].Value),
+						firstAt:  firstAt,
+						interp:   keys[0].Interp,
+						inHandle: inHandle,
+					}
+					cc.captures = append(cc.captures, ct)
+				}
+			}
+			if tr.Extrapolate != "" && tr.Extrapolate != resource.ExtrapolateConstant {
+				track := tr
+				capTrack := ct
+				extrapolated = append(extrapolated, func(at time.Duration) {
+					if capTrack != nil && at < capTrack.firstAt {
+						return
+					}
+					set(cleanProp.Convert(KeyValue(track.Eval(float32(at.Seconds())))))
+				})
+			}
+			if isRootMotionProp(cleanProp.Name) {
+				cc.rootTracks = append(cc.rootTracks, rootMotionTrack{
+					target:  tr.Target,
+					prop:    cleanProp,
+					track:   *tr,
+					capture: ct,
+				})
+			}
 			if tr.Noise != nil {
 				// Noise varies with clip time across the whole clip, so one tween spans the clip and evaluates the track (keys plus noise) the way resource.Animation.Sample does.
 				noisy := *tr
+				capTrack := ct
 				clipLen := KeyValue(clip.Length)
-				tl.Add(0, tween.New(0.0, clipLen, length, core.Linear, lerpLinear, func(ct float64) {
-					apply(float64(noisy.Eval(float32(ct))))
+				tl.Add(0, tween.New(0.0, clipLen, length, core.Linear, lerpLinear, func(ctSec float64) {
+					if capTrack != nil {
+						at := time.Duration(math.Round(ctSec * float64(time.Second)))
+						if at < capTrack.firstAt {
+							ts := float32(ctSec)
+							v := capTrack.evalAt(at) + float64(noisy.Eval(ts)) - float64(noisy.Keys[0].Value)
+							apply(v)
+							return
+						}
+					}
+					apply(float64(noisy.Eval(float32(ctSec))))
 				}))
 				continue
 			}
-			keys := tr.Keys
+			if ct != nil {
+				capTrack := ct
+				tl.Add(0, tween.New(0.0, 1.0, ct.firstAt, core.Linear, lerpLinear, func(u float64) {
+					apply(capTrack.evalUnit(u))
+				}))
+			}
 			if len(keys) == 1 {
-				v := KeyValue(keys[0].Value)
-				tl.Add(Seconds(keys[0].Time), tween.New(v, v, 0, core.Linear, lerpLinear, apply))
+				if ct == nil {
+					v := KeyValue(keys[0].Value)
+					tl.Add(Seconds(keys[0].Time), tween.New(v, v, 0, core.Linear, lerpLinear, apply))
+				}
 				continue
 			}
 			for j := 0; j+1 < len(keys); j++ {
@@ -285,9 +401,17 @@ func (p *Player) compileClip(clip *resource.Animation) (*compiledClip, error) {
 		})
 	}
 	for _, sk := range clip.Sounds {
-		soundPath := sk.Sound
-		tl.Call(Seconds(sk.Time), func() {
-			p.triggerSound(soundPath)
+		key := sk
+		if sk.Volume != nil {
+			v := *sk.Volume
+			key.Volume = &v
+		}
+		if sk.Pitch != nil {
+			v := *sk.Pitch
+			key.Pitch = &v
+		}
+		tl.Call(Seconds(key.Time), func() {
+			p.triggerSound(key)
 		})
 	}
 	for i, ck := range clip.Clips {
@@ -302,21 +426,18 @@ func (p *Player) compileClip(clip *resource.Animation) (*compiledClip, error) {
 	// A cue at the clip's end makes the timeline as long as the clip, even when its last key comes earlier.
 	tl.Call(length, func() {})
 	tl.SetLoop(clip.Loop)
-	return &compiledClip{
-		clip:         clip,
-		tl:           tl,
-		length:       length,
-		loop:         clip.Loop,
-		extrapolated: extrapolated,
-	}, nil
+	cc.extrapolated = extrapolated
+	return cc, nil
 }
 
 func (p *Player) installCompiled(cc *compiledClip) {
+	p.active = cc
 	p.clip = cc.clip
 	p.tl = cc.tl
 	p.length = cc.length
 	p.loop = cc.loop
 	p.extrapolated = cc.extrapolated
+	p.captured = false
 	p.tl.SetLoop(p.loop)
 	p.tl.Reverse(p.speed < 0)
 	p.dropSubs()
@@ -528,6 +649,9 @@ func (p *Player) Play() {
 		p.advanceQueue()
 		return
 	}
+	if !p.captured && !p.tl.Done() {
+		p.captureTracks()
+	}
 	p.tl.Play()
 	for _, sub := range p.activeSubs {
 		sub.player.Play()
@@ -543,11 +667,12 @@ func (p *Player) Pause() {
 	}
 }
 
-// Restart writes the clip's start (0 when speed >= 0, Length when speed < 0) and plays from it.
+// Restart writes the clip's start (0 when speed >= 0, Length when speed < 0) and plays from it. Capture tracks re-capture live runtime values before writing the start pose.
 func (p *Player) Restart() {
 	p.paused = false
 	p.seekGen++
 	p.dropSubs()
+	p.captureTracks()
 	p.tl.Restart()
 	p.applyExtrapolated(p.tl.Time())
 }
@@ -628,8 +753,31 @@ func (p *Player) Update(dt time.Duration) {
 		p.pendingSubs = nil
 
 		prevPos := p.tl.Time()
+		startPos := prevPos
+		if p.loop && toEnd == 0 {
+			if !rev {
+				startPos = 0
+			} else {
+				startPos = p.length
+			}
+		}
+		var endPos time.Duration
+		if !rev {
+			endPos = min(startPos+consumed, p.length)
+		} else {
+			endPos = max(startPos-consumed, 0)
+		}
+		stepCC := p.active
+		rmGen := p.rmGen
+
 		p.tl.Update(step)
 		p.applyExtrapolated(p.tl.Time())
+		if p.rootMotionEnabled && p.rmGen == rmGen && consumed > 0 && startPos != endPos {
+			d := p.rootMotionSegment(stepCC, startPos, endPos)
+			p.rmDX += d.dx
+			p.rmDY += d.dy
+			p.rmDRot += d.dRot
+		}
 
 		if p.seekGen != gen || p.paused {
 			p.pendingSubs = nil
@@ -645,20 +793,7 @@ func (p *Player) Update(dt time.Duration) {
 
 		// Start and align any sub-players triggered mid-step so their timing is step-size independent.
 		if len(p.pendingSubs) > 0 {
-			startPos := prevPos
-			if p.loop && toEnd == 0 {
-				if !rev {
-					startPos = 0
-				} else {
-					startPos = p.length
-				}
-			}
-			var targetTime time.Duration
-			if !rev {
-				targetTime = min(startPos+consumed, p.length)
-			} else {
-				targetTime = max(startPos-consumed, 0)
-			}
+			targetTime := endPos
 			for _, sub := range p.pendingSubs {
 				var over time.Duration
 				if !rev {
@@ -736,6 +871,7 @@ func (p *Player) advanceQueue() {
 	next := p.queue[0]
 	p.queue = p.queue[1:]
 	p.installCompiled(next)
+	p.captureTracks()
 	if p.speed < 0 {
 		p.tl.Seek(p.length)
 	} else {
@@ -757,9 +893,12 @@ func (p *Player) triggerNestedClip(key int, triggerAt time.Duration, target, cli
 		return
 	}
 	subBind := scopedBinder(p.bind, target)
-	sub, err := newPlayer(subClip, p.lookup, subBind)
+	sub, err := newPlayer(subClip, p.reg, p.lookup, subBind)
 	if err != nil {
 		return
+	}
+	if p.getter != nil {
+		sub.getter = scopedGetter(p.getter, target)
 	}
 	if p.mixer != nil && p.soundCache == nil {
 		// Make the cache before sharing it, so the sub-player's loads land where the root player's Close releases them.
@@ -799,7 +938,20 @@ func scopedBinder(parent Binder, nestedTarget string) Binder {
 	}
 }
 
-func (p *Player) triggerSound(soundPath string) {
+func scopedGetter(parent Getter, nestedTarget string) Getter {
+	if nestedTarget == "" || parent == nil {
+		return parent
+	}
+	return func(target string, prop Property) (float64, bool) {
+		if target == "" {
+			target = nestedTarget
+		}
+		return parent(target, prop)
+	}
+}
+
+func (p *Player) triggerSound(key resource.SoundKey) {
+	soundPath := key.Sound
 	if p.OnSound != nil {
 		p.OnSound(soundPath)
 	}
@@ -814,7 +966,7 @@ func (p *Player) triggerSound(soundPath string) {
 		entry = p.loadSoundEntry(soundPath)
 		p.soundCache[soundPath] = entry
 	}
-	p.playSoundEntry(entry)
+	p.playSoundEntry(entry, key)
 }
 
 func (p *Player) loadSoundEntry(soundPath string) *loadedSound {
@@ -887,7 +1039,7 @@ func (p *Player) loadSoundEntry(soundPath string) *loadedSound {
 	}
 }
 
-func (p *Player) playSoundEntry(entry *loadedSound) {
+func (p *Player) playSoundEntry(entry *loadedSound, key resource.SoundKey) {
 	if entry == nil || len(entry.sources) == 0 || p.mixer == nil {
 		return
 	}
@@ -906,8 +1058,40 @@ func (p *Player) playSoundEntry(entry *loadedSound) {
 			entry.seqIdx++
 		}
 	}
+	muted := false
+	if key.Volume != nil {
+		kv := *key.Volume
+		if !math.IsNaN(float64(kv)) && !math.IsInf(float64(kv), 0) {
+			if kv <= 0 {
+				vol = 0
+				muted = true
+			} else {
+				vol *= kv
+				if vol <= 0 {
+					vol = 0
+					muted = true
+				} else if vol > 1 {
+					vol = 1
+				}
+			}
+		}
+	}
+	if key.Pitch != nil {
+		kp := float64(*key.Pitch)
+		if !math.IsNaN(kp) && !math.IsInf(kp, 0) && kp > 0 {
+			pitch *= kp
+		}
+	}
 	// The cue's pitch plays as the voice's rate, as sound.Cue's own plays do, so every pick reuses the variant's one loaded effect.
-	voice := audio.Voice{Volume: vol, Rate: float32(pitch)}
+	voice := audio.Voice{Volume: vol, Rate: float32(pitch), Muted: muted}
+	if muted {
+		return
+	}
+	if key.Offset > 0 && !math.IsNaN(float64(key.Offset)) && !math.IsInf(float64(key.Offset), 0) {
+		if p.playSoundOffset(entry, idx, key.Offset, voice) {
+			return
+		}
+	}
 	if ef := entry.effects[idx]; ef != nil {
 		ef.Play(voice)
 		return
@@ -936,6 +1120,59 @@ func (p *Player) playSoundEntry(entry *loadedSound) {
 	})
 }
 
+// playSoundOffset plays variant idx starting offsetSec seconds into an in-memory 16-bit PCM WAV source, caching the trimmed effect per (variant, offset). Returns false when the source is not a trimmable WAV (or offset rounds to 0 frames), so the caller falls back to the untrimmed effect.
+func (p *Player) playSoundOffset(entry *loadedSound, idx int, offsetSec float32, voice audio.Voice) bool {
+	ck := soundOffsetKey{slot: idx, offsetBits: math.Float32bits(offsetSec)}
+	if entry.offsetSlots != nil {
+		if os := entry.offsetSlots[ck]; os != nil {
+			if os.skip {
+				return true
+			}
+			if os.effect != nil {
+				os.effect.Play(voice)
+				return true
+			}
+			os.pending = append(os.pending, voice)
+			return true
+		}
+	}
+	src := p.resolveAudioSource(entry, idx)
+	trimmed, empty, ok := trimWAVOffset(src.Data, offsetSec)
+	if !ok {
+		return false
+	}
+	if entry.offsetSlots == nil {
+		entry.offsetSlots = make(map[soundOffsetKey]*loadedOffsetSound)
+	}
+	if empty {
+		entry.offsetSlots[ck] = &loadedOffsetSound{skip: true}
+		return true
+	}
+	os := &loadedOffsetSound{
+		loading: true,
+		pending: []audio.Voice{voice},
+	}
+	entry.offsetSlots[ck] = os
+	p.mixer.LoadEffect(audio.Source{Data: trimmed}, entry.bus, entry.limit, func(ef *sound.Effect, err error) {
+		os.loading = false
+		voices := os.pending
+		os.pending = nil
+		if err != nil || ef == nil {
+			delete(entry.offsetSlots, ck)
+			return
+		}
+		if entry.closed {
+			ef.Close()
+			return
+		}
+		os.effect = ef
+		for _, v := range voices {
+			ef.Play(v)
+		}
+	})
+	return true
+}
+
 // releaseSounds closes the effects the player loaded for sound keys and forgets them. A nested sub-player shares its root player's cache and leaves it to the root.
 func (p *Player) releaseSounds() {
 	if p.sharedSounds {
@@ -950,6 +1187,13 @@ func (p *Player) releaseSounds() {
 				ef.Close()
 				entry.effects[i] = nil
 			}
+		}
+		for k, os := range entry.offsetSlots {
+			if os != nil && os.effect != nil {
+				os.effect.Close()
+				os.effect = nil
+			}
+			delete(entry.offsetSlots, k)
 		}
 	}
 	p.soundCache = nil

@@ -553,6 +553,12 @@ type SoundKey struct {
 	Time float32 `yaml:"time"`
 	// Sound is the project-relative path of the sound resource to play.
 	Sound string `yaml:"sound"`
+	// Volume optionally multiplies the sound's playback volume (0 or more; nil uses 1).
+	Volume *float32 `yaml:"volume,omitempty" schema:"minimum=0"`
+	// Pitch optionally multiplies the sound's playback pitch/rate (must be positive; nil uses 1).
+	Pitch *float32 `yaml:"pitch,omitempty" schema:"exclusiveMinimum=0"`
+	// Offset optionally skips this many seconds into the audio before playing (0 or more).
+	Offset float32 `yaml:"offset,omitempty" schema:"minimum=0"`
 }
 
 // ClipKey starts a clip on a target at a time on the Animation's timeline; an empty target is the animated object itself.
@@ -581,6 +587,8 @@ type Track struct {
 	Target string `yaml:"target,omitempty"`
 	// Extrapolate controls values outside the first and last numeric key. Empty means constant.
 	Extrapolate Extrapolate `yaml:"extrapolate,omitempty" schema:"enum=constant|linear|cycle|cycleOffset|pingPong"`
+	// Capture, when true, reads the target's live runtime property value at play start (when the player has a getter) and interpolates from that value at time 0 into the first key.
+	Capture bool `yaml:"capture,omitempty"`
 	// Property names the property, such as "x", "rotation", "alpha", "tint" or "sprite.frame".
 	Property string `yaml:"property"`
 	// Keys are the track's numeric keys, with times from 0 to the clip's Length. A track sets one of Keys, Frames or Colors.
@@ -689,6 +697,9 @@ func (a *Animation) Validate() error {
 		if tr.Extrapolate != "" && (len(tr.Frames) > 0 || len(tr.Colors) > 0) {
 			return loaderr.Errorf(tPath+".extrapolate", "leave extrapolate empty on frame and color tracks", "resource: animation track %d cannot extrapolate non-numeric keys", i)
 		}
+		if tr.Capture && len(tr.Frames) > 0 {
+			return loaderr.Errorf(tPath+".capture", "leave capture false on discrete sprite frame tracks", "resource: animation track %d cannot capture discrete frame keys", i)
+		}
 		switch {
 		case len(tr.Frames) > 0:
 			if err := validateFrameKeys(tPath+".frames", where, tr.Frames, 0, a.Length); err != nil {
@@ -732,11 +743,21 @@ func (a *Animation) Validate() error {
 		}
 	}
 	for i, k := range a.Sounds {
-		if err := a.validateTimedKey(fmt.Sprintf("sounds[%d]", i), "sound", k.Time, i > 0 && k.Time < a.Sounds[i-1].Time); err != nil {
+		sPath := fmt.Sprintf("sounds[%d]", i)
+		if err := a.validateTimedKey(sPath, "sound", k.Time, i > 0 && k.Time < a.Sounds[i-1].Time); err != nil {
 			return err
 		}
 		if !validResourcePath(k.Sound) {
-			return loaderr.Errorf(fmt.Sprintf("sounds[%d].sound", i), "set sound to the slash-separated project-relative path of a sound resource", "resource: animation sound key %d path %q is invalid", i, k.Sound)
+			return loaderr.Errorf(sPath+".sound", "set sound to the slash-separated project-relative path of a sound resource", "resource: animation sound key %d path %q is invalid", i, k.Sound)
+		}
+		if k.Volume != nil && (!isFinite(*k.Volume) || *k.Volume < 0) {
+			return loaderr.Errorf(sPath+".volume", "set volume to a finite non-negative multiplier (0 or more)", "resource: animation sound key %d volume %v must be finite and non-negative", i, *k.Volume)
+		}
+		if k.Pitch != nil && (!isFinite(*k.Pitch) || *k.Pitch <= 0) {
+			return loaderr.Errorf(sPath+".pitch", "set pitch to a finite positive multiplier (greater than 0)", "resource: animation sound key %d pitch %v must be finite and positive", i, *k.Pitch)
+		}
+		if !isFinite(k.Offset) || k.Offset < 0 {
+			return loaderr.Errorf(sPath+".offset", "set offset to a finite non-negative duration in seconds (0 or more)", "resource: animation sound key %d offset %v must be finite and non-negative", i, k.Offset)
 		}
 	}
 	for i, k := range a.Clips {

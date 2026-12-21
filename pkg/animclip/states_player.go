@@ -269,9 +269,52 @@ func (cs *compiledState) enterSynced(phase float64, getFloat func(string) float6
 	}
 }
 
-func (cs *compiledState) update(dt time.Duration, getFloat func(string) float64) (loopWrapped bool) {
-	if cs == nil || dt <= 0 {
+func (cs *compiledState) setRootMotion(target string, enabled bool) {
+	if cs == nil {
+		return
+	}
+	switch cs.kind {
+	case stateKindClip:
+		if enabled {
+			cs.player.WithRootMotion(target)
+		} else {
+			cs.player.ClearRootMotion()
+		}
+	case stateKindBlend1D, stateKindBlend2D:
+		cs.blend.setRootMotion(target, enabled)
+	case stateKindNested:
+		if enabled {
+			cs.nested.WithRootMotion(target)
+		} else {
+			cs.nested.ClearRootMotion()
+		}
+	}
+}
+
+func (cs *compiledState) drivesRootProp(prop string) bool {
+	if cs == nil {
 		return false
+	}
+	switch cs.kind {
+	case stateKindClip:
+		return cs.player.drivesRootProp(prop)
+	case stateKindBlend1D, stateKindBlend2D:
+		for _, s := range cs.blend.samples {
+			if s.player.drivesRootProp(prop) {
+				return true
+			}
+		}
+		return false
+	case stateKindNested:
+		return cs.nested.base.activeState().drivesRootProp(prop)
+	default:
+		return false
+	}
+}
+
+func (cs *compiledState) update(dt time.Duration, getFloat func(string) float64) (loopWrapped bool, rm rootMotionDelta) {
+	if cs == nil || dt <= 0 {
+		return false, rootMotionDelta{}
 	}
 	switch cs.kind {
 	case stateKindClip:
@@ -281,13 +324,14 @@ func (cs *compiledState) update(dt time.Duration, getFloat func(string) float64)
 			loopWrapped = true
 		}
 		cs.player.Update(dt)
-		return loopWrapped
+		dx, dy, dRot := cs.player.ConsumeRootMotion()
+		return loopWrapped, rootMotionDelta{dx: dx, dy: dy, dRot: dRot}
 	case stateKindBlend1D, stateKindBlend2D:
 		return cs.blend.update(dt, getFloat)
 	case stateKindNested:
 		return cs.nested.stepNested(dt)
 	default:
-		return false
+		return false, rootMotionDelta{}
 	}
 }
 
@@ -487,31 +531,56 @@ func (r *stateMachineRunner) executeTransition(tr *compiledTransition, playing b
 	}
 }
 
-func (r *stateMachineRunner) update(dt time.Duration, speedMult float64, playing bool) (loopWrapped bool) {
+func (r *stateMachineRunner) setRootMotion(target string, enabled bool) {
+	if r == nil {
+		return
+	}
+	for _, cs := range r.states {
+		cs.setRootMotion(target, enabled)
+	}
+}
+
+func (r *stateMachineRunner) update(dt time.Duration, speedMult float64, playing bool) (loopWrapped bool, rm rootMotionDelta) {
 	cs := r.states[r.current]
 	if cs == nil {
-		return false
+		return false, rootMotionDelta{}
 	}
 
 	transitioned := r.evalTransitions(false, false, playing)
 	cs = r.states[r.current]
 	if cs == nil {
-		return false
+		return false, rootMotionDelta{}
 	}
 
 	if r.xfade != nil {
 		xf := r.xfade
-		xf.elapsed += scaleStateDuration(dt, speedMult)
+		prevElapsed := xf.elapsed
+		stepElapsed := scaleStateDuration(dt, speedMult)
+		xf.elapsed += stepElapsed
+		var fromRM, toRM rootMotionDelta
 		if xf.frozenFrom == nil && xf.fromState != nil && xf.fromState != cs {
 			if fromScaled := scaleStateDuration(dt, xf.fromState.speed*speedMult); fromScaled > 0 {
-				xf.fromState.update(fromScaled, r.getFloat)
+				_, fromRM = xf.fromState.update(fromScaled, r.getFloat)
 			}
 		}
 		if r.states[r.current] == cs && r.xfade == xf {
 			if curScaled := scaleStateDuration(dt, cs.speed*speedMult); curScaled > 0 {
-				loopWrapped = cs.update(curScaled, r.getFloat)
+				loopWrapped, toRM = cs.update(curScaled, r.getFloat)
 			}
 		}
+		// Compute step-averaged crossfade weight over [prevElapsed, prevElapsed+stepElapsed] so blended root motion is step-size independent.
+		w := 1.0
+		if xf.duration > 0 && stepElapsed > 0 {
+			end := prevElapsed + stepElapsed
+			inEnd := min(end, xf.duration)
+			if inEnd > prevElapsed {
+				d1 := float64(inEnd - prevElapsed)
+				d2 := float64(end - inEnd)
+				avgIn := 0.5 * float64(prevElapsed+inEnd) / float64(xf.duration)
+				w = clampUnit((d1*avgIn + d2) / float64(stepElapsed))
+			}
+		}
+		rm = blendRootMotion(fromRM, toRM, w)
 		// If a cue callback switched state mid-step via SetState, r.states[r.current] changed and already posed.
 		if r.states[r.current] == cs && r.xfade == xf {
 			alpha := clampUnit(float64(xf.elapsed) / float64(xf.duration))
@@ -526,7 +595,7 @@ func (r *stateMachineRunner) update(dt time.Duration, speedMult float64, playing
 		}
 	} else {
 		if curScaled := scaleStateDuration(dt, cs.speed*speedMult); curScaled > 0 {
-			loopWrapped = cs.update(curScaled, r.getFloat)
+			loopWrapped, rm = cs.update(curScaled, r.getFloat)
 		}
 		if r.states[r.current] == cs {
 			r.outPose.copyFrom(cs.currentPose())
@@ -539,7 +608,7 @@ func (r *stateMachineRunner) update(dt time.Duration, speedMult float64, playing
 			loopWrapped = false
 		}
 	}
-	return loopWrapped
+	return loopWrapped, rm
 }
 
 type compiledLayer struct {
@@ -598,6 +667,10 @@ type StateMachine struct {
 	objectID        string
 	updating        bool
 	pendingTriggers map[string]bool
+
+	rmEnabled          bool
+	rmTarget           string
+	rmDX, rmDY, rmDRot float64
 }
 
 // NewStateMachine validates doc, resolves every state's clip (and blend1d/blend2d samples) through clips, builds players bound via bind, and starts at doc.Entry (playing and posed at time 0).
@@ -1156,6 +1229,67 @@ func (sm *StateMachine) SetSpeed(speed float64) {
 // Speed returns the global playback speed multiplier.
 func (sm *StateMachine) Speed() float64 { return sm.speedMult }
 
+// WithRootMotion enables 2D root-motion delta extraction for target across all states, blend spaces, crossfades, overlay layers, and nested sub-machines. While enabled, direct writes to target's x, y, and rotation are suppressed during flush and Update accumulates step-size-independent deltas retrievable with ConsumeRootMotion. It resets any pending unconsumed delta and returns sm for chaining.
+func (sm *StateMachine) WithRootMotion(target string) *StateMachine {
+	if sm == nil {
+		return nil
+	}
+	sm.rmEnabled = true
+	sm.rmTarget = target
+	sm.rmDX, sm.rmDY, sm.rmDRot = 0, 0, 0
+	if !sm.isChild && sm.compositor != nil {
+		sm.compositor.setRootMotion(target, true)
+	}
+	sm.base.setRootMotion(target, true)
+	for _, l := range sm.layers {
+		l.runner.setRootMotion(target, true)
+	}
+	return sm
+}
+
+// ClearRootMotion disables 2D root-motion extraction on sm and resets any pending unconsumed delta.
+func (sm *StateMachine) ClearRootMotion() {
+	if sm == nil {
+		return
+	}
+	sm.rmEnabled = false
+	sm.rmTarget = ""
+	sm.rmDX, sm.rmDY, sm.rmDRot = 0, 0, 0
+	if !sm.isChild && sm.compositor != nil {
+		sm.compositor.setRootMotion("", false)
+	}
+	sm.base.setRootMotion("", false)
+	for _, l := range sm.layers {
+		l.runner.setRootMotion("", false)
+	}
+}
+
+// RootMotionTarget reports the configured root-motion target and whether root-motion extraction is currently enabled on sm.
+func (sm *StateMachine) RootMotionTarget() (target string, enabled bool) {
+	if sm == nil || !sm.rmEnabled {
+		return "", false
+	}
+	return sm.rmTarget, true
+}
+
+// ConsumeRootMotion returns the accumulated 2D root-motion delta (dx, dy, dRot) extracted since the last call and resets the accumulator to zero.
+func (sm *StateMachine) ConsumeRootMotion() (dx, dy, dRot float64) {
+	if sm == nil {
+		return 0, 0, 0
+	}
+	dx, dy, dRot = sm.rmDX, sm.rmDY, sm.rmDRot
+	sm.rmDX, sm.rmDY, sm.rmDRot = 0, 0, 0
+	return dx, dy, dRot
+}
+
+// PeekRootMotion returns the accumulated 2D root-motion delta (dx, dy, dRot) without clearing it.
+func (sm *StateMachine) PeekRootMotion() (dx, dy, dRot float64) {
+	if sm == nil {
+		return 0, 0, 0
+	}
+	return sm.rmDX, sm.rmDY, sm.rmDRot
+}
+
 // Reset restores all parameters to their defaults, clears triggers, resets all overlay layers and nested machines, re-enters doc.Entry and poses frame 0.
 func (sm *StateMachine) Reset() {
 	sm.initDefaultParams()
@@ -1319,13 +1453,14 @@ func (sm *StateMachine) Update(dt time.Duration) {
 	sm.composeAndFlush()
 }
 
-func (sm *StateMachine) stepNested(dt time.Duration) bool {
+func (sm *StateMachine) stepNested(dt time.Duration) (bool, rootMotionDelta) {
 	if !sm.playing || dt <= 0 {
-		return false
+		return false, rootMotionDelta{}
 	}
 	wrapped := sm.stepInternal(dt)
 	sm.composePose()
-	return wrapped
+	dx, dy, dRot := sm.ConsumeRootMotion()
+	return wrapped, rootMotionDelta{dx: dx, dy: dy, dRot: dRot}
 }
 
 func (sm *StateMachine) stepInternal(dt time.Duration) (baseLoopWrapped bool) {
@@ -1352,9 +1487,55 @@ func (sm *StateMachine) stepInternal(dt time.Duration) (baseLoopWrapped bool) {
 		}
 	}()
 
-	baseLoopWrapped = sm.base.update(dt, sm.speedMult, sm.playing)
+	var totalRM rootMotionDelta
+	baseLoopWrapped, totalRM = sm.base.update(dt, sm.speedMult, sm.playing)
 	for _, l := range sm.layers {
-		l.runner.update(dt, sm.speedMult, sm.playing)
+		_, layerRM := l.runner.update(dt, sm.speedMult, sm.playing)
+		if !sm.rmEnabled {
+			continue
+		}
+		w := l.effectiveWeight(sm.getFloat)
+		if w <= 0 {
+			continue
+		}
+		if len(l.targetFilter) > 0 {
+			selfID := ""
+			if sm.compositor != nil {
+				selfID = sm.compositor.selfID
+			}
+			matched := false
+			for t := range l.targetFilter {
+				if matchRootMotionTarget(t, selfID, sm.rmTarget) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		applyAxis := func(base, layer float64, prop string) float64 {
+			if len(l.propFilter) > 0 {
+				if _, ok := l.propFilter[prop]; !ok {
+					return base
+				}
+			}
+			if l.mode == LayerBlendAdditive {
+				return base + layer*w
+			}
+			if layer == 0 && !l.runner.activeState().drivesRootProp(prop) {
+				return base
+			}
+			return base + (layer-base)*w
+		}
+		totalRM.dx = applyAxis(totalRM.dx, layerRM.dx, "x")
+		totalRM.dy = applyAxis(totalRM.dy, layerRM.dy, "y")
+		totalRM.dRot = applyAxis(totalRM.dRot, layerRM.dRot, "rotation")
+	}
+	if sm.rmEnabled {
+		sm.rmDX += totalRM.dx
+		sm.rmDY += totalRM.dy
+		sm.rmDRot += totalRM.dRot
 	}
 	return baseLoopWrapped
 }

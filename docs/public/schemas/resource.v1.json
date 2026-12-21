@@ -1082,6 +1082,25 @@
             "sound": {
               "description": "Sound is the project-relative path of the sound resource to play.",
               "type": "string"
+            },
+            "volume": {
+              "description": "Volume optionally multiplies the sound's playback volume (0 or more; nil uses 1).",
+              "type": "number",
+              "minimum": 0,
+              "maximum": 3.4028234663852886e+38
+            },
+            "pitch": {
+              "description": "Pitch optionally multiplies the sound's playback pitch/rate (must be positive; nil uses 1).",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "exclusiveMinimum": 0,
+              "maximum": 3.4028234663852886e+38
+            },
+            "offset": {
+              "description": "Offset optionally skips this many seconds into the audio before playing (0 or more).",
+              "type": "number",
+              "minimum": 0,
+              "maximum": 3.4028234663852886e+38
             }
           },
           "additionalProperties": false
@@ -1104,6 +1123,10 @@
                 "cycleOffset",
                 "pingPong"
               ]
+            },
+            "capture": {
+              "description": "Capture, when true, reads the target's live runtime property value at play start (when the player has a getter) and interpolates from that value at time 0 into the first key.",
+              "type": "boolean"
             },
             "property": {
               "description": "Property names the property, such as \"x\", \"rotation\", \"alpha\", \"tint\" or \"sprite.frame\".",
@@ -5528,6 +5551,25 @@
         "sound": {
           "description": "Sound is the project-relative path of the sound resource to play.",
           "type": "string"
+        },
+        "volume": {
+          "description": "Volume optionally multiplies the sound's playback volume (0 or more; nil uses 1).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "pitch": {
+          "description": "Pitch optionally multiplies the sound's playback pitch/rate (must be positive; nil uses 1).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "offset": {
+          "description": "Offset optionally skips this many seconds into the audio before playing (0 or more).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
         }
       },
       "additionalProperties": false
@@ -6140,6 +6182,10 @@
             "cycleOffset",
             "pingPong"
           ]
+        },
+        "capture": {
+          "description": "Capture, when true, reads the target's live runtime property value at play start (when the player has a getter) and interpolates from that value at time 0 into the first key.",
+          "type": "boolean"
         },
         "property": {
           "description": "Property names the property, such as \"x\", \"rotation\", \"alpha\", \"tint\" or \"sprite.frame\".",
