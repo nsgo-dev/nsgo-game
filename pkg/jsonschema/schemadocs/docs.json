@@ -13360,6 +13360,7 @@
 		"ObjectRef.Layer": "Layer is the name of the layer the object belongs to (empty for unresolved FieldObject references).",
 		"Occluder2DDebug": "Occluder2DDebug describes a resolved occluder2d component in local and world space for editor overlays and shape handles.",
 		"Occluder2DDebug.WorldVertices": "WorldVertices are the transformed polygon or polyline vertices in world space (for rect, polygon, and polyline shapes).",
+		"Occluder2DDebug.mirrored": "mirrored records whether the world transform had negative determinant so occludersFromDebug flips one-sided CullMode to keep the authored lit face.",
 		"OccluderDoc": "OccluderDoc marks a 3D object as an occluder that hides objects behind it in render3d.OcclusionBuffer (ObjectDoc.Occluder). Version 2.",
 		"OccluderDoc.Center": "Center is the optional local-space center [x, y, z] of a \"box\" occluder; nil centers it at the object's origin. Only valid when Mode is \"box\".",
 		"OccluderDoc.DoubleSided": "DoubleSided rasterizes both front and back faces of a \"model\" occluder when true.",

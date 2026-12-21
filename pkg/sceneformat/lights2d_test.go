@@ -1157,3 +1157,467 @@ func TestBuiltSceneDrawEnforcesLayerZeroAndNegativeZRanges(t *testing.T) {
 		t.Fatalf("DrawLayersLit with layer range bounds invoked drawLights %d times, want 2 (split by layer Order -1 vs 0)", litRuns)
 	}
 }
+
+func TestLight2DOmittedAndOneSidedRanges(t *testing.T) {
+	// Regression: omitted range fields must resolve to nil (unbounded), NOT &0,
+	// so YAML lights illuminate non-zero layers and non-zero Z objects by default,
+	// and one-sided bounds (e.g. rangeLayerMin: 1 alone or rangeZMax: -1 alone) validate cleanly.
+	rawYAML := `version: 4
+name: Ranges
+virtualWidth: 200
+virtualHeight: 120
+ambientColor: "#000000"
+lighting2d:
+  mode: multiply
+layers:
+  - name: back
+    space: world
+    order: -1
+  - name: mid
+    space: world
+    order: 0
+    objects:
+      - id: unbounded_pt
+        x: 50
+        "y": 50
+        components:
+          light2d:
+            version: 2
+            kind: point
+            color: "#ff0000"
+            radius: 100
+      - id: min_layer_only
+        x: 50
+        "y": 50
+        components:
+          light2d:
+            version: 2
+            kind: point
+            color: "#00ff00"
+            radius: 100
+            rangeLayerMin: 1
+      - id: max_z_only
+        x: 50
+        "y": 50
+        components:
+          light2d:
+            version: 2
+            kind: directional
+            color: "#0000ff"
+            energy: 1
+            rangeZMax: -1
+      - id: max_layer_only
+        x: 50
+        "y": 50
+        components:
+          light2d:
+            version: 2
+            kind: point
+            color: "#ffffff"
+            radius: 100
+            rangeLayerMax: 2
+  - name: front
+    space: world
+    order: 1
+`
+	reg := sceneformat.Lights2DComponentRegistry()
+	doc, err := sceneformat.ParseWith([]byte(rawYAML), sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith: %v", err)
+	}
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if built.Lights2D == nil || len(built.Lights2D.Lights) != 3 || len(built.Lights2D.DirectionalLights) != 1 {
+		t.Fatalf("unexpected built lights: %+v", built.Lights2D)
+	}
+
+	unbounded := built.Lights2D.Lights[0]
+	if unbounded.RangeLayerMin != nil || unbounded.RangeLayerMax != nil || unbounded.RangeZMin != nil || unbounded.RangeZMax != nil {
+		t.Fatalf("omitted ranges leaked non-nil pointers: layer=[%v,%v] z=[%v,%v]",
+			unbounded.RangeLayerMin, unbounded.RangeLayerMax, unbounded.RangeZMin, unbounded.RangeZMax)
+	}
+	// Must match negative layer, positive layer, and non-zero Z.
+	for _, rf := range []lights2d.RangeFilter{
+		{HasLayer: true, Layer: -1, HasZ: true, Z: 5},
+		{HasLayer: true, Layer: 1, HasZ: true, Z: 5},
+		{HasLayer: true, Layer: 0, HasZ: true, Z: -3},
+	} {
+		if !unbounded.MatchesRange(rf) {
+			t.Fatalf("unbounded light rejected %+v", rf)
+		}
+	}
+
+	// Single unbounded light scene reports HasLayerRangeBounds()==false and HasZRangeBounds()==false.
+	onlyUnbounded := &lights2d.Scene{Lights: []*lights2d.Light{unbounded}}
+	if onlyUnbounded.HasLayerRangeBounds() || onlyUnbounded.HasZRangeBounds() {
+		t.Fatalf("scene with only omitted-range light reported HasLayerRangeBounds=%v HasZRangeBounds=%v",
+			onlyUnbounded.HasLayerRangeBounds(), onlyUnbounded.HasZRangeBounds())
+	}
+
+	// min_layer_only (rangeLayerMin: 1, rangeLayerMax: nil) matches layer >= 1, rejects layer 0.
+	minLayer := built.Lights2D.Lights[1]
+	if minLayer.RangeLayerMin == nil || *minLayer.RangeLayerMin != 1 || minLayer.RangeLayerMax != nil || minLayer.RangeZMin != nil || minLayer.RangeZMax != nil {
+		t.Fatalf("min_layer_only ranges unexpected: layer=[%v,%v] z=[%v,%v]",
+			minLayer.RangeLayerMin, minLayer.RangeLayerMax, minLayer.RangeZMin, minLayer.RangeZMax)
+	}
+	if minLayer.MatchesLayer(0) || !minLayer.MatchesLayer(1) || !minLayer.MatchesLayer(99) {
+		t.Fatalf("min_layer_only MatchesLayer mismatch")
+	}
+
+	// max_z_only (rangeZMax: -1, rangeZMin: nil) matches Z <= -1, rejects Z == 0.
+	maxZ := built.Lights2D.DirectionalLights[0]
+	if maxZ.RangeZMin != nil || maxZ.RangeZMax == nil || *maxZ.RangeZMax != -1 || maxZ.RangeLayerMin != nil || maxZ.RangeLayerMax != nil {
+		t.Fatalf("max_z_only ranges unexpected")
+	}
+	if !maxZ.MatchesZ(-10) || !maxZ.MatchesZ(-1) || maxZ.MatchesZ(0) {
+		t.Fatalf("max_z_only MatchesZ mismatch")
+	}
+
+	// max_layer_only (rangeLayerMax: 2, rangeLayerMin: nil) illuminates layer -1 and 2, rejects 3.
+	maxLayer := built.Lights2D.Lights[2]
+	if maxLayer.RangeLayerMin != nil || maxLayer.RangeLayerMax == nil || *maxLayer.RangeLayerMax != 2 {
+		t.Fatalf("max_layer_only ranges unexpected")
+	}
+	if !maxLayer.MatchesLayer(-1) || !maxLayer.MatchesLayer(2) || maxLayer.MatchesLayer(3) {
+		t.Fatalf("max_layer_only MatchesLayer mismatch")
+	}
+
+	// End-to-end render check: an omitted-range YAML light illuminates Order: 1 / Z: 5!
+	atlas := makeDemoAtlas(t)
+	renderYAML := `version: 4
+name: OmittedRangeRender
+virtualWidth: 120
+virtualHeight: 100
+backgroundColor: "#000000"
+ambientColor: "#000000"
+lighting2d:
+  mode: multiply
+layers:
+  - name: fg
+    space: world
+    order: 1
+    objects:
+      - id: hero
+        x: 20
+        "y": 20
+        z: 5
+        sprite:
+          atlas: demo
+          frame: hero
+      - id: lamp
+        x: 38
+        "y": 58
+        components:
+          light2d:
+            version: 2
+            kind: point
+            color: "#ff0000"
+            radius: 120
+            castShadows: false
+`
+	rDoc, err := sceneformat.ParseWith([]byte(renderYAML), sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith renderYAML: %v", err)
+	}
+	rBuilt, err := sceneformat.Build(rDoc, sceneformat.AtlasMap{"demo": atlas})
+	if err != nil {
+		t.Fatalf("Build renderYAML: %v", err)
+	}
+	if rBuilt.Lights2D.HasLayerRangeBounds() || rBuilt.Lights2D.HasZRangeBounds() {
+		t.Fatalf("expected HasLayerRangeBounds=false and HasZRangeBounds=false for omitted ranges")
+	}
+	d := core.NewDrawing(nil)
+	rBuilt.Draw(d)
+	img, err := nsgotest.Render(d, core.Size{Width: 120, Height: 100}, 1)
+	if err != nil {
+		if !strings.Contains(err.Error(), "no windowless") {
+			t.Fatalf("nsgotest.Render: %v", err)
+		}
+	} else if px := img.RGBAAt(38, 58); px.R < 150 {
+		t.Fatalf("omitted-range light failed to illuminate Order=1 Z=5 sprite: pixel=%+v", px)
+	}
+}
+
+func TestLights2DV1GatingAndTilemapMirroredCullMode(t *testing.T) {
+	reg := sceneformat.Lights2DComponentRegistry()
+
+	// 1. Version 1 gating for rangeLayerMin, rangeZMin, shape: polyline, closed.
+	v1Cases := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "v1_rangeLayerMin",
+			yaml: "version: 4\nlayers:\n  - name: w\n    objects:\n      - id: l\n        components:\n          light2d:\n            version: 1\n            rangeLayerMin: 0\n",
+			want: "requires version 2",
+		},
+		{
+			name: "v1_rangeZMin",
+			yaml: "version: 4\nlayers:\n  - name: w\n    objects:\n      - id: l\n        components:\n          light2d:\n            version: 1\n            rangeZMin: 0\n",
+			want: "requires version 2",
+		},
+		{
+			name: "v1_shape_polyline",
+			yaml: "version: 4\nlayers:\n  - name: w\n    objects:\n      - id: o\n        components:\n          occluder2d:\n            version: 1\n            shape: polyline\n            points: [[0, 0], [10, 0]]\n",
+			want: "requires version 2",
+		},
+		{
+			name: "v1_closed",
+			yaml: "version: 4\nlayers:\n  - name: w\n    objects:\n      - id: o\n        components:\n          occluder2d:\n            version: 1\n            shape: polygon\n            closed: false\n            points: [[0, 0], [10, 0], [10, 10]]\n",
+			want: "requires version 2",
+		},
+	}
+	for _, tc := range v1Cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := sceneformat.ParseWith([]byte(tc.yaml), sceneformat.ParseOptions{Components: reg})
+			if err == nil {
+				_, err = sceneformat.Build(doc, nil)
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got err=%v, want substring %q", err, tc.want)
+			}
+		})
+	}
+
+	// 2. Tilemap occluder propagates cullMode even when carrier object is mirrored (scaleX: -1).
+	tilesetYAML := `version: 1
+name: walls
+tileWidth: 16
+tileHeight: 16
+columns: 1
+tileCount: 1
+image: tiles.png
+tiles:
+  - id: 0
+    solid: true
+`
+	tileSceneYAML := `version: 4
+name: TileCull
+virtualWidth: 160
+virtualHeight: 160
+layers:
+  - name: world
+    space: world
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      width: 3
+      height: 3
+      tilesetFile: walls.tileset.yaml
+      tileLayers:
+        - name: solid
+          rows:
+            - ". . ."
+            - ". 0 ."
+            - ". . ."
+    objects:
+      - id: tile_occ
+        scaleX: -1
+        components:
+          occluder2d:
+            version: 2
+            shape: tilemap
+            cullMode: counterClockwise
+`
+	resolver := sceneformat.FSAssets{
+		FS: fstest.MapFS{
+			"walls.tileset.yaml": &fstest.MapFile{Data: []byte(tilesetYAML)},
+		},
+	}
+	tdoc, err := sceneformat.ParseWith([]byte(tileSceneYAML), sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith tileSceneYAML: %v", err)
+	}
+	tbuilt, err := sceneformat.Build(tdoc, resolver)
+	if err != nil {
+		t.Fatalf("Build tileSceneYAML: %v", err)
+	}
+	if tbuilt.Lights2D == nil || len(tbuilt.Lights2D.Occluders) == 0 {
+		t.Fatalf("expected tilemap occluders, got %+v", tbuilt.Lights2D)
+	}
+	for i, occ := range tbuilt.Lights2D.Occluders {
+		if occ.CullMode != lights2d.CullCounterClockwise {
+			t.Fatalf("tilemap occluder[%d].CullMode = %s, want counterClockwise", i, occ.CullMode)
+		}
+	}
+
+	// 3. Mirrored (scaleX: -1) rect and polyline occluders preserve the authored one-sided lit face.
+	mirrorYAML := `version: 4
+name: MirroredCull
+virtualWidth: 240
+virtualHeight: 200
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: mirrored_rect
+        x: 120
+        "y": 100
+        scaleX: -1
+        components:
+          occluder2d:
+            version: 2
+            shape: rect
+            width: 40
+            height: 60
+            cullMode: counterClockwise
+      - id: mirrored_polyline
+        x: 120
+        "y": 100
+        scaleX: -1
+        components:
+          occluder2d:
+            version: 2
+            shape: polyline
+            points: [[0, -30], [0, 30]]
+            cullMode: counterClockwise
+`
+	mdoc, err := sceneformat.ParseWith([]byte(mirrorYAML), sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith mirrorYAML: %v", err)
+	}
+	mbuilt, err := sceneformat.Build(mdoc, nil)
+	if err != nil {
+		t.Fatalf("Build mirrorYAML: %v", err)
+	}
+	if mbuilt.Lights2D == nil || len(mbuilt.Lights2D.Occluders) != 2 {
+		t.Fatalf("expected 2 mirrored occluders, got %+v", mbuilt.Lights2D)
+	}
+	rectOcc := mbuilt.Lights2D.Occluders[0]
+	// Light on the left (50,100) must illuminate mirrored rect interior (120,100) and shadow behind (180,100)!
+	if !lights2d.Visible(core.Point{X: 50, Y: 100}, core.Point{X: 120, Y: 100}, []lights2d.Occluder{rectOcc}) {
+		t.Fatal("mirrored rect occluder blocked light-facing interior (CullMode inverted under scaleX=-1)")
+	}
+	if lights2d.Visible(core.Point{X: 50, Y: 100}, core.Point{X: 180, Y: 100}, []lights2d.Occluder{rectOcc}) {
+		t.Fatal("mirrored rect occluder failed to cast shadow behind wall")
+	}
+
+	// Open polyline local (0,-30)->(0,+30) with counterClockwise blocks from local -X and passes from local +X.
+	// Mirrored with scaleX=-1 around x=120, it MUST block from world +X (180,100) and pass from world -X (50,100)!
+	polyOcc := mbuilt.Lights2D.Occluders[1]
+	if !lights2d.Visible(core.Point{X: 50, Y: 100}, core.Point{X: 180, Y: 100}, []lights2d.Occluder{polyOcc}) {
+		t.Fatal("mirrored polyline should pass light from world -X (mirrored transparent side)")
+	}
+	if lights2d.Visible(core.Point{X: 180, Y: 100}, core.Point{X: 50, Y: 100}, []lights2d.Occluder{polyOcc}) {
+		t.Fatal("mirrored polyline should block light from world +X (mirrored opaque side)")
+	}
+}
+
+func TestLights2DSpareRecycleResetsCompositeAndShadows(t *testing.T) {
+	baseDoc := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  200,
+		VirtualHeight: 200,
+		Layers: []sceneformat.LayerDoc{
+			{Name: "world", Space: sceneformat.SpaceWorld},
+		},
+	}
+	built, err := sceneformat.Build(baseDoc, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if built.Lights2D != nil {
+		t.Fatalf("expected nil Lights2D initially, got %+v", built.Lights2D)
+	}
+
+	prefab := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name:  "world",
+			Space: sceneformat.SpaceWorld,
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "torch",
+				Components: map[string]any{
+					"light2d": map[string]any{
+						"version": 2,
+						"kind":    "point",
+						"radius":  80.0,
+					},
+				},
+			}},
+		}},
+	}
+
+	inst1, err := built.Instantiate(prefab, nil, sceneformat.InstanceOptions{Layer: "world", Prefix: "a_"})
+	if err != nil {
+		t.Fatalf("Instantiate 1: %v", err)
+	}
+	if built.Lights2D == nil {
+		t.Fatal("expected Lights2D to be created on Instantiate 1")
+	}
+	// Mutate lightCompositeSet via SetLightComposite(SourceOver) and DisableShadows = true.
+	built.Lights2D.SetLightComposite(core.CompositeSourceOver)
+	built.Lights2D.DisableShadows = true
+
+	// Free the only light object so BuiltScene recycles Lights2D into lights2DSpare.
+	built.QueueFree(inst1.Root.ID)
+	built.FlushFree()
+	if built.Lights2D != nil {
+		t.Fatal("expected Lights2D to be recycled to spare after freeing only light")
+	}
+
+	// Re-instantiate a light object: recycled Lights2D must have fresh defaults!
+	if _, err := built.Instantiate(prefab, nil, sceneformat.InstanceOptions{Layer: "world", Prefix: "b_"}); err != nil {
+		t.Fatalf("Instantiate 2: %v", err)
+	}
+	if built.Lights2D == nil {
+		t.Fatal("expected Lights2D after Instantiate 2")
+	}
+	if got := built.Lights2D.EffectiveLightComposite(); got != core.CompositeLighter {
+		t.Fatalf("recycled Lights2D.EffectiveLightComposite() = %v, want CompositeLighter (leaked lightCompositeSet)", got)
+	}
+	if built.Lights2D.DisableShadows {
+		t.Fatal("recycled Lights2D.DisableShadows = true, want false")
+	}
+}
+
+func TestBuiltSceneIsolatedLitRunPreservesOffscreenPrefix(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version:       sceneformat.CurrentVersion,
+		VirtualWidth:  160,
+		VirtualHeight: 100,
+		AmbientColor:  "#000000",
+		Layers: []sceneformat.LayerDoc{
+			{Name: "l0", Space: sceneformat.SpaceWorld, Order: 0},
+			{Name: "l1", Space: sceneformat.SpaceWorld, Order: 1},
+			{Name: "l2", Space: sceneformat.SpaceWorld, Order: 2},
+			{Name: "l3", Space: sceneformat.SpaceWorld, Order: 3},
+		},
+	}
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	d := core.NewDrawing(nil)
+	built.DrawLayersLitRange(d, built.Layers, 160, 100, true, false,
+		func(dst *core.Drawing, layer *sceneformat.BuiltLayer, part sceneformat.LightPart, hasZ bool, z int) {},
+		func(dst *core.Drawing, mask uint32, rf lights2d.RangeFilter) {},
+	)
+	const wantPrefix uint64 = (1 << 62) | (1 << 61)
+	const top4Mask uint64 = 0xF << 60
+	var count int
+	var walkOffscreens func(dr *core.Drawing)
+	walkOffscreens = func(dr *core.Drawing) {
+		if dr == nil {
+			return
+		}
+		for _, img := range dr.Images {
+			if img.Offscreen == nil || img.Offscreen.ID == 0 {
+				continue
+			}
+			id := img.Offscreen.ID
+			if id&top4Mask != wantPrefix {
+				t.Fatalf("BuiltScene isolated lit run offscreen ID 0x%x broke reserved prefix 0x%x", id, wantPrefix)
+			}
+			count++
+			walkOffscreens(img.Offscreen.Drawing)
+		}
+	}
+	walkOffscreens(d)
+	if count < 6 {
+		t.Fatalf("expected >= 6 isolated lit run offscreens (layerID + litID across 3 runs), got %d", count)
+	}
+}

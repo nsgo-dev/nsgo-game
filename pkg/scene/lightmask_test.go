@@ -263,4 +263,78 @@ func TestSceneDrawLitRangePartitionsLayerOrderAndNegativeZ(t *testing.T) {
 	if !slices.Equal(events, wantNil) {
 		t.Fatalf("DrawLitRange(nil) = %v, want %v", events, wantNil)
 	}
+
+	// 5. Filtered layer with splitZ=true captures once (no colliding FilterStack offscreen IDs)
+	// and preserves the scene.DrawLit top-4-bit offscreen ID prefix across multiple isolated runs.
+	filtMulti := scene.NewLayer("filt_multi", scene.SpaceWorld, 1)
+	filtMulti.Filters = sprite.NewFilterStack(&sprite.DropShadowFilter{OffsetX: 2, OffsetY: 2, Alpha: 0.5})
+	filtMulti.AddDrawable(record("filt_multi:z-1", -1))
+	filtMulti.AddDrawable(record("filt_multi:z2", 2))
+
+	filtSingle := scene.NewLayer("filt_single", scene.SpaceWorld, 2)
+	filtSingle.Filters = sprite.NewFilterStack(&sprite.DropShadowFilter{OffsetX: 1, OffsetY: 1, Alpha: 0.5})
+	filtSingle.AddDrawable(record("filt_single:z4", 4))
+
+	scFilt := scene.NewScene(&tilemap.Camera{X: 80, Y: 40, Width: 160, Height: 80, Zoom: 1})
+	baseL := scene.NewLayer("base", scene.SpaceWorld, 0)
+	baseL.AddDrawable(record("base:z0", 0))
+	scFilt.AddLayer(baseL)
+	scFilt.AddLayer(filtMulti)
+	scFilt.AddLayer(filtSingle)
+
+	events = nil
+	var gotRanges []scene.LitRange
+	dFilt := core.NewDrawing(nil)
+	scFilt.DrawLitRange(dFilt, true, func(dst *core.Drawing, r scene.LitRange) {
+		gotRanges = append(gotRanges, r)
+	})
+	if len(gotRanges) != 3 {
+		t.Fatalf("filtered splitZ lit passes = %d, want 3 (%+v)", len(gotRanges), gotRanges)
+	}
+	if gotRanges[1].HasZ {
+		t.Fatalf("multi-Z filtered layer passed HasZ=true (%+v), want HasZ=false", gotRanges[1])
+	}
+	if !gotRanges[2].HasZ || gotRanges[2].Z != 4 {
+		t.Fatalf("single-Z filtered layer range = %+v, want HasZ=true Z=4", gotRanges[2])
+	}
+
+	// Check isolated lit-run offscreen IDs (both outer litID and inner layerID) preserve
+	// the reserved (1<<62)|(1<<60) prefix and FilterStack captureIDs are never reused in the same frame.
+	const wantPrefix uint64 = (1 << 62) | (1 << 60)
+	const filterPrefix uint64 = 1 << 60
+	const top4Mask uint64 = 0xF << 60
+	var seenLitIDs int
+	filterIDCounts := map[uint64]int{}
+	visited := map[*core.OffscreenCanvas]bool{}
+	var walkOffscreens func(dr *core.Drawing)
+	walkOffscreens = func(dr *core.Drawing) {
+		if dr == nil {
+			return
+		}
+		for _, img := range dr.Images {
+			if img.Offscreen == nil || img.Offscreen.ID == 0 || visited[img.Offscreen] {
+				continue
+			}
+			visited[img.Offscreen] = true
+			id := img.Offscreen.ID
+			switch id & top4Mask {
+			case wantPrefix:
+				seenLitIDs++
+			case filterPrefix:
+				filterIDCounts[id]++
+			default:
+				t.Fatalf("unexpected offscreen ID prefix 0x%x (full 0x%x)", id&top4Mask, id)
+			}
+			walkOffscreens(img.Offscreen.Drawing)
+		}
+	}
+	walkOffscreens(dFilt)
+	if seenLitIDs < 4 {
+		t.Fatalf("expected >= 4 isolated lit-run offscreens (layerID + litID across 2 runs) with prefix 0x%x, got %d", wantPrefix, seenLitIDs)
+	}
+	for id, n := range filterIDCounts {
+		if n > 1 {
+			t.Fatalf("FilterStack offscreen ID 0x%x emitted %d times in one frame", id, n)
+		}
+	}
 }

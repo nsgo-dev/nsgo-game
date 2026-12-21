@@ -608,9 +608,10 @@ func (s *Scene) HasRangeBounds() bool {
 	return s.HasLayerRangeBounds() || s.HasZRangeBounds()
 }
 
-// WithRange scopes Draw and DrawMask calls made inside fn to rf, restoring the
-// previous scoped range when fn returns. Use DrawMaskRange directly when the
-// caller invokes the lighting pass itself.
+// WithRange scopes Draw, DrawMask, EvaluateAt, EvaluateAtMask, and NormalSprite
+// calls made inside fn to rf, restoring the previous scoped range when fn
+// returns. Use DrawMaskRange or EvaluateAtRange directly when the caller
+// invokes the lighting pass itself.
 func (s *Scene) WithRange(rf RangeFilter, fn func()) {
 	if fn == nil {
 		return
@@ -1169,7 +1170,6 @@ func drawDirectionalLight(d *core.Drawing, dl *DirectionalLight, bounds core.Bou
 
 	buildLitMask := func(sampleIdx int, ang float64, sampleAlpha float64) core.ImageSource {
 		sinA, cosA := math.Sincos(ang)
-		ex, ey := cosA*dist, sinA*dist
 
 		sub := core.NewDrawing(nil)
 		if bx != 0 || by != 0 {
@@ -1181,7 +1181,7 @@ func drawDirectionalLight(d *core.Drawing, dl *DirectionalLight, bounds core.Bou
 
 		sub.SetComposite(core.CompositeDestinationOut)
 		sub.SetFillColor(opaqueBlack)
-		drawShadowQuads(sub, segs, ex, ey)
+		drawShadowQuads(sub, segs, cosA, sinA, dist)
 
 		id := deriveOffscreenID(parentID, uint64(dlIdx)*32+uint64(sampleIdx)*2, 2)
 		off := &core.OffscreenCanvas{
@@ -1252,7 +1252,7 @@ func drawDirectionalLight(d *core.Drawing, dl *DirectionalLight, bounds core.Bou
 					sub.FillRect(bx, by, bw, bh)
 					sub.SetComposite(core.CompositeDestinationOut)
 					sub.SetFillColor(opaqueBlack)
-					drawShadowQuads(sub, segs, cosA*dist, sinA*dist)
+					drawShadowQuads(sub, segs, cosA, sinA, dist)
 					id := deriveOffscreenID(parentID, uint64(dlIdx)*32+uint64(i)*2+16, 2)
 					off := &core.OffscreenCanvas{ID: id, Version: version, Size: bounds.Size, Scale: bufScale, Drawing: sub}
 					d.DrawImageIn(core.ImageSource{Offscreen: off, Size: bounds.Size, Version: version}, bx, by, bw, bh)
@@ -1273,7 +1273,6 @@ func drawDirectionalLight(d *core.Drawing, dl *DirectionalLight, bounds core.Bou
 		d.SetComposite(core.CompositeSourceOver)
 		for i := range count {
 			sinA, cosA := math.Sincos(angles[i])
-			ex, ey := cosA*dist, sinA*dist
 
 			sub := core.NewDrawing(nil)
 			if bx != 0 || by != 0 {
@@ -1281,7 +1280,7 @@ func drawDirectionalLight(d *core.Drawing, dl *DirectionalLight, bounds core.Bou
 			}
 			sub.SetComposite(core.CompositeSourceOver)
 			sub.SetFillColor(opaqueWhite)
-			drawShadowQuads(sub, segs, ex, ey)
+			drawShadowQuads(sub, segs, cosA, sinA, dist)
 
 			sub.SetComposite(core.CompositeSourceIn)
 			sub.SetFillColor(shadCol)
@@ -1301,9 +1300,10 @@ func drawDirectionalLight(d *core.Drawing, dl *DirectionalLight, bounds core.Bou
 	}
 }
 
-func drawShadowQuads(d *core.Drawing, segs []seg64, ex, ey float64) {
+func drawShadowQuads(d *core.Drawing, segs []seg64, cosA, sinA, dist float64) {
+	ex, ey := cosA*dist, sinA*dist
 	for _, s := range segs {
-		if !s.blocksDirection(ex, ey) {
+		if !s.blocksDirection(cosA, sinA) {
 			continue
 		}
 		d.BeginPath()
@@ -1365,7 +1365,7 @@ func (s *Scene) EvaluateAt(x, y float32) (r, g, b float32) {
 // layer or object with light mask itemMask. An unlit itemMask of 0 returns
 // (1, 1, 1) (full unlit brightness).
 func (s *Scene) EvaluateAtMask(x, y float32, itemMask uint32) (r, g, b float32) {
-	return s.EvaluateAtRange(x, y, itemMask, RangeFilter{})
+	return s.EvaluateAtRange(x, y, itemMask, s.currentRange())
 }
 
 // EvaluateAtRange computes the lit RGB intensity at world point (x, y) for a

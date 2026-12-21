@@ -459,8 +459,12 @@ func (s *Scene) DrawLit(d *core.Drawing, drawLight func(d *core.Drawing, mask ui
 // EffectiveLightMask() and Order form a run and drawLight receives
 // LitRange{Mask, Layer}. When splitZ is true, each lit world-space layer is
 // split into ascending Z slices (by Item.Z / Drawable.Z, or Sprite.Z when a
-// Batch item's Z is 0) and drawLight receives LitRange{Mask, Layer, HasZ: true, Z}
-// for each slice. Unlit world-space layers (EffectiveLightMask() == 0) and
+// Batch item's Z is 0 and its Batch.Filters is inactive) and drawLight receives
+// LitRange{Mask, Layer, HasZ: true, Z} for each slice. A layer with an active
+// Layer.Filters is captured once as a single composite rather than split per Z
+// (passing HasZ: true only when every item on the layer shares one Z, and
+// HasZ: false otherwise); likewise a Batch with an active Batch.Filters stays
+// intact at Item.Z. Unlit world-space layers (EffectiveLightMask() == 0) and
 // screen-space layers keep their place in the order and are never lit. When
 // drawLight is nil, DrawLitRange behaves like Draw.
 func (s *Scene) DrawLitRange(d *core.Drawing, splitZ bool, drawLight func(d *core.Drawing, r LitRange)) {
@@ -526,6 +530,26 @@ func (s *Scene) DrawLitRange(d *core.Drawing, splitZ bool, drawLight func(d *cor
 		if len(zs) == 0 {
 			zs = []int{0}
 		}
+		if l.Filters != nil && l.Filters.Active() {
+			r := LitRange{Mask: mask, Layer: l.Order}
+			if len(zs) == 1 {
+				r.HasZ = true
+				r.Z = zs[0]
+			}
+			drawLayer := func(dst *core.Drawing) {
+				l.drawWithStatsAndTint(dst, s.Camera, s.Stats, s.Tint)
+			}
+			if drewBelow && canIsolate {
+				s.drawIsolatedLitRunFunc(d, runIdx, drawLayer, func(dst *core.Drawing) { drawLight(dst, r) })
+			} else {
+				drawLayer(d)
+				drawLight(d, r)
+			}
+			drewBelow = true
+			runIdx++
+			i++
+			continue
+		}
 		for _, z := range zs {
 			r := LitRange{Mask: mask, Layer: l.Order, HasZ: true, Z: z}
 			drawSlice := func(dst *core.Drawing) {
@@ -554,7 +578,7 @@ func (l *Layer) distinctZs() []int {
 			zs = append(zs, it.z())
 		}
 		if it.Batch != nil {
-			if it.Z != 0 || len(it.Batch.Sprites) == 0 {
+			if it.Z != 0 || len(it.Batch.Sprites) == 0 || (it.Batch.Filters != nil && it.Batch.Filters.Active()) {
 				zs = append(zs, it.Z)
 			} else {
 				added := false
@@ -599,7 +623,7 @@ func (l *Layer) drawWithStatsAndTintZ(d *core.Drawing, cam *tilemap.Camera, stat
 			keep = true
 		}
 		if it.Batch != nil {
-			if it.Z != 0 {
+			if it.Z != 0 || (it.Batch.Filters != nil && it.Batch.Filters.Active()) {
 				if it.Z == targetZ {
 					out.Batch = it.Batch
 					keep = true
@@ -621,8 +645,15 @@ func (l *Layer) drawWithStatsAndTintZ(d *core.Drawing, cam *tilemap.Camera, stat
 					if allMatch {
 						out.Batch = it.Batch
 					} else {
-						cp := *it.Batch
-						cp.Sprites = make([]*sprite.Sprite, 0, matchCount)
+						cp := sprite.Batch{
+							Stats:         it.Batch.Stats,
+							Atlas:         it.Batch.Atlas,
+							Sprites:       make([]*sprite.Sprite, 0, matchCount),
+							Mask:          it.Batch.Mask,
+							Shader:        it.Batch.Shader,
+							ColorMatrix:   it.Batch.ColorMatrix,
+							ReduceFlashes: it.Batch.ReduceFlashes,
+						}
 						for _, sp := range it.Batch.Sprites {
 							if sp != nil && sp.Z == targetZ {
 								cp.Sprites = append(cp.Sprites, sp)
@@ -654,8 +685,10 @@ func (s *Scene) drawIsolatedLitRunFunc(d *core.Drawing, runIdx int, drawGroup, d
 		s.litOffBase = sceneLitOffscreenIDBase | nextSceneLitOffscreenID.Add(1)
 	}
 	ver := nextSceneLitOffscreenVer.Add(1)
-	layerID := s.litOffBase ^ (uint64(runIdx)*0x9e3779b97f4a7c15 + 1)
-	litID := s.litOffBase ^ (uint64(runIdx)*0x9e3779b97f4a7c15 + 2)
+	const litOffIDMask = (uint64(1) << 60) - 1
+	prefix := s.litOffBase &^ litOffIDMask
+	layerID := prefix | ((s.litOffBase ^ (uint64(runIdx)*0x9e3779b97f4a7c15 + 1)) & litOffIDMask)
+	litID := prefix | ((s.litOffBase ^ (uint64(runIdx)*0x9e3779b97f4a7c15 + 2)) & litOffIDMask)
 
 	layerDraw := core.NewDrawing(nil)
 	drawGroup(layerDraw)

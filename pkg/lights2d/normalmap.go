@@ -109,10 +109,10 @@ type activeNormalDirLight struct {
 }
 
 func shadeNormalMapInto(dst, diffuse, normalMap *image.NRGBA, spriteX, spriteY float32, ambient core.Color, lights []*Light, dirLights []*DirectionalLight, lightZ float32, occluders []Occluder, itemMask uint32) {
-	shadeNormalMapWithNormals(dst, diffuse, normalMap, nil, spriteX, spriteY, ambient, lights, dirLights, lightZ, occluders, itemMask)
+	shadeNormalMapWithNormals(dst, diffuse, normalMap, nil, spriteX, spriteY, ambient, lights, dirLights, lightZ, occluders, itemMask, RangeFilter{})
 }
 
-func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNormals []float64, spriteX, spriteY float32, ambient core.Color, lights []*Light, dirLights []*DirectionalLight, lightZ float32, occluders []Occluder, itemMask uint32) {
+func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNormals []float64, spriteX, spriteY float32, ambient core.Color, lights []*Light, dirLights []*DirectionalLight, lightZ float32, occluders []Occluder, itemMask uint32, rf RangeFilter) {
 	rect := diffuse.Bounds()
 	w, h := rect.Dx(), rect.Dy()
 	if w <= 0 || h <= 0 {
@@ -155,7 +155,7 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 			!isFinite32(l.Radius) || !isFinite32(l.Intensity) || l.Radius <= 0 || l.Intensity <= 0 {
 			continue
 		}
-		if !itemMatchesMask(itemMask, l.ItemMask) {
+		if !itemMatchesMask(itemMask, l.ItemMask) || !l.MatchesRange(rf) {
 			continue
 		}
 		lr, lg, lb, la := l.Color.Components()
@@ -232,7 +232,7 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 		if dl == nil || dl.Disabled || !isFinite32(dl.Energy) || dl.Energy <= 0 || !isFinite32(dl.Angle) {
 			continue
 		}
-		if !itemMatchesMask(itemMask, dl.ItemMask) {
+		if !itemMatchesMask(itemMask, dl.ItemMask) || !dl.MatchesRange(rf) {
 			continue
 		}
 		lr, lg, lb, la := dl.Color.Components()
@@ -717,13 +717,15 @@ func (ns *NormalSprite) ImageSource(scene *Scene) core.ImageSource {
 		var lights []*Light
 		var dirLights []*DirectionalLight
 		var occluders []Occluder
+		var rf RangeFilter
 		if scene != nil {
 			ambient = scene.Ambient
 			lights = scene.Lights
 			dirLights = scene.DirectionalLights
 			occluders = scene.shadowOccluders()
+			rf = scene.currentRange()
 		}
-		shadeNormalMapWithNormals(ns.shaded, ns.Diffuse, ns.NormalMap, ns.ensureDecodedNormals(rect), ns.X, ns.Y, ambient, lights, dirLights, ns.LightZ, occluders, ns.effectiveItemMask())
+		shadeNormalMapWithNormals(ns.shaded, ns.Diffuse, ns.NormalMap, ns.ensureDecodedNormals(rect), ns.X, ns.Y, ambient, lights, dirLights, ns.LightZ, occluders, ns.effectiveItemMask(), rf)
 		nrgbaToPremultipliedRGBA(pixels, ns.shaded)
 		ns.pixels = pixels
 		ns.version++
@@ -807,6 +809,7 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 	}
 	if scene != nil {
 		itemMask := ns.effectiveItemMask()
+		rf := scene.currentRange()
 		sx0, sy0 := float64(ns.X), float64(ns.Y)
 		sx1, sy1 := sx0+float64(r.Dx()), sy0+float64(r.Dy())
 		finiteSprite := isFinite32(ns.X) && isFinite32(ns.Y)
@@ -826,7 +829,7 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 					!isFinite32(l.Radius) || !isFinite32(l.Intensity) || l.Radius <= 0 || l.Intensity <= 0 {
 					continue
 				}
-				if !itemMatchesMask(itemMask, l.ItemMask) {
+				if !itemMatchesMask(itemMask, l.ItemMask) || !l.MatchesRange(rf) {
 					continue
 				}
 				if uint32(l.Color)&0xff == 0 {
@@ -883,7 +886,7 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 				if dl == nil || dl.Disabled || !isFinite32(dl.Energy) || dl.Energy <= 0 || !isFinite32(dl.Angle) {
 					continue
 				}
-				if !itemMatchesMask(itemMask, dl.ItemMask) {
+				if !itemMatchesMask(itemMask, dl.ItemMask) || !dl.MatchesRange(rf) {
 					continue
 				}
 				if uint32(dl.Color)&0xff == 0 {
