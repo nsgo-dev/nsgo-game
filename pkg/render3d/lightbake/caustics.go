@@ -18,6 +18,9 @@ const (
 	// MaxCausticBounces is the largest specular bounce cap accepted in CausticsOptions.MaxBounces.
 	MaxCausticBounces = 32
 
+	minCausticGatherRadius         = float32(1e-6)
+	maxCausticGatherRadius         = float32(1e15)
+	minCausticGatherCosine         = float32(0.05)
 	maxShadowTransmissiveCrossings = 32
 	causticChunkSize               = 1024
 	causticPhotonBias              = float32(1e-4)
@@ -36,6 +39,7 @@ type CausticsOptions struct {
 	Photons int
 	// GatherRadius is the world-space lookup radius for gathering caustic photons at diffuse
 	// hits; 0 chooses a radius automatically from the specular targets' size and photon count.
+	// Positive values must lie within [1e-6, 1e15] so kernel area and cell size stay finite.
 	GatherRadius float32
 	// MaxBounces is the maximum number of specular reflections or refractions a caustic photon
 	// traces before landing on a diffuse surface (default DefaultCausticBounces, at most MaxCausticBounces).
@@ -58,6 +62,9 @@ func (o CausticsOptions) normalized() (CausticsOptions, error) {
 	if !isFinite32(o.GatherRadius) || o.GatherRadius < 0 {
 		return o, fmt.Errorf("lightbake: caustic gather radius %v must be finite and non-negative", o.GatherRadius)
 	}
+	if o.GatherRadius > 0 && (o.GatherRadius < minCausticGatherRadius || o.GatherRadius > maxCausticGatherRadius) {
+		return o, fmt.Errorf("lightbake: caustic gather radius %v must be 0 or within [%g, %g]", o.GatherRadius, minCausticGatherRadius, maxCausticGatherRadius)
+	}
 	if o.MaxBounces < 0 || o.MaxBounces > MaxCausticBounces {
 		return o, fmt.Errorf("lightbake: caustic max bounces %d must be within 0..%d (0 uses the default)", o.MaxBounces, MaxCausticBounces)
 	}
@@ -78,7 +85,7 @@ func (rt *rayTracer) shadowVisibility(query *rayQuery, r Ray, tMin, tMax float32
 		return math3d.Vec3One(), true
 	}
 	tr := rt.shadowTransmittance(r, tMin, tMax, punctual && rt.causticMap != nil)
-	if !(tr.X > 0 || tr.Y > 0 || tr.Z > 0) {
+	if !isFiniteVec3(tr) || !(tr.X > 0 || tr.Y > 0 || tr.Z > 0) {
 		return math3d.Vec3{}, false
 	}
 	return tr, true
@@ -91,9 +98,9 @@ type shadowMedium struct {
 
 // shadowTransmittance accumulates RGB transmittance along r within [tMin, tMax] across
 // transmissive triangles. Opaque blockers return zero; effect, noShadow and alpha-passing
-// triangles are skipped by BVH.intersectShadow. When skipCausticRefractive is true, smooth
-// transmissive surfaces already handled by the caustic photon map block straight-line
-// punctual shadow rays so transmitted energy is not double-counted.
+// triangles are skipped by BVH.intersectShadow. When skipCausticRefractive is true,
+// caustic-eligible refractive surfaces already handled by the caustic photon map block
+// straight-line punctual shadow rays so transmitted energy is not double-counted.
 func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticRefractive bool) math3d.Vec3 {
 	if !rt.hasTransmissive {
 		if rt.bvh.Occluded(r, tMin, tMax) {
@@ -116,11 +123,11 @@ func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticR
 		if mat.Unlit || !(mat.Transmission > 0) {
 			return math3d.Vec3{}
 		}
-		if skipCausticRefractive && rt.causticMap != nil && rt.causticMap.handlesTransmissive(hit.MatIdx) {
+
+		base, metal, rough, tr := rt.shadowTransmissionParams(&hit, tri, mat)
+		if skipCausticRefractive && rt.causticMap != nil && rt.causticMap.handlesTransmissive(hit.MatIdx) && rough <= causticMaxRefractiveRoughness {
 			return math3d.Vec3{}
 		}
-
-		base, metal, tr := rt.shadowTransmissionParams(&hit, tri, mat)
 		k := (1 - metal) * tr
 		if !(k > 1e-6) {
 			return math3d.Vec3{}
@@ -136,8 +143,10 @@ func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticR
 		cc := unitOrZero(mat.Clearcoat)
 		ccAtten := 1 - cc*schlickScalar(0.04, cosI)
 
-		backFace := tri.faceNormal.Dot(r.Dir) > 0
-		if backFace {
+		if mat.DoubleSided {
+			// Double-sided transmissive meshes are thin sheets (not closed solid volumes), matching cameraRadiance.
+			trans = mulVec3(trans, base.Scale(k*ccAtten*oneMinusF))
+		} else if tri.faceNormal.Dot(r.Dir) > 0 {
 			matched := -1
 			for i := insideLen - 1; i >= 0; i-- {
 				if inside[i].matIdx == hit.MatIdx {
@@ -161,7 +170,7 @@ func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticR
 				insideLen++
 			}
 		}
-		if trans.X < 1e-5 && trans.Y < 1e-5 && trans.Z < 1e-5 {
+		if !isFiniteVec3(trans) || (trans.X < 1e-5 && trans.Y < 1e-5 && trans.Z < 1e-5) {
 			return math3d.Vec3{}
 		}
 
@@ -179,14 +188,17 @@ func (rt *rayTracer) shadowTransmittance(r Ray, tMin, tMax float32, skipCausticR
 	return math3d.Vec3{}
 }
 
-func (rt *rayTracer) shadowTransmissionParams(hit *Hit, tri *bvhTriangle, mat *Material) (base math3d.Vec3, metal, tr float32) {
+func (rt *rayTracer) shadowTransmissionParams(hit *Hit, tri *bvhTriangle, mat *Material) (base math3d.Vec3, metal, rough, tr float32) {
 	metal = mat.Metallic
+	rough = mat.Roughness
 	tr = mat.Transmission
 	if cm := rt.mapsFor(hit.MatIdx); cm != nil && cm.hasTextures {
 		tc := rt.hitTexCoord(hit, tri)
 		base = rt.texturedBase(hit, tri, &tc)
 		if cm.mr != nil {
-			metal *= tc.sample(cm.mr).Z
+			s := tc.sample(cm.mr)
+			rough *= s.Y
+			metal *= s.Z
 		}
 		if cm.transmit != nil {
 			tr *= tc.sample(cm.transmit).X
@@ -199,15 +211,24 @@ func (rt *rayTracer) shadowTransmissionParams(hit *Hit, tri *bvhTriangle, mat *M
 		Y: nonNegativeOrZero(base.Y),
 		Z: nonNegativeOrZero(base.Z),
 	}
-	return base, unitOrZero(metal), unitOrZero(tr)
+	return base, unitOrZero(metal), unitOrZero(rough), unitOrZero(tr)
 }
 
 func isCausticRefractive(m *Material) bool {
-	return !m.Unlit && unitOrZero(m.Transmission) > 0 && unitOrZero(m.Roughness) <= causticMaxRefractiveRoughness
+	if m.Unlit || !(unitOrZero(m.Transmission) > 0) {
+		return false
+	}
+	// A metallic-roughness texture may make regions smooth even when the scalar Roughness factor is 1.
+	return m.MetallicRoughnessTexture != nil || unitOrZero(m.Roughness) <= causticMaxRefractiveRoughness
 }
 
 func isCausticReflective(m *Material) bool {
-	return !m.Unlit && unitOrZero(m.Roughness) <= causticMaxReflectiveRoughness && (unitOrZero(m.Metallic) >= 0.2 || unitOrZero(m.Clearcoat) >= 0.2)
+	if m.Unlit {
+		return false
+	}
+	metallic := unitOrZero(m.Metallic) >= 0.2 && (m.MetallicRoughnessTexture != nil || unitOrZero(m.Roughness) <= causticMaxReflectiveRoughness)
+	clearcoat := unitOrZero(m.Clearcoat) >= 0.2 && unitOrZero(m.ClearcoatRoughness) <= causticMaxReflectiveRoughness
+	return metallic || clearcoat
 }
 
 func isCausticMaterial(m *Material) bool {
@@ -221,15 +242,15 @@ type causticTarget struct {
 }
 
 type causticJob struct {
-	lightIdx     int
-	targetIdx    int
-	photons      int
-	weight       float64
-	coneAxis     math3d.Vec3
-	coneCosMax   float32
-	solidAngle   float32
-	upstreamDist float32
-	diskArea     float32
+	lightIdx       int
+	targetIdx      int
+	photons        int
+	weight         float64
+	coneAxis       math3d.Vec3
+	oneMinusCosMax float64
+	solidAngle     float64
+	upstreamDist   float32
+	diskArea       float64
 }
 
 type causticPhoton struct {
@@ -247,7 +268,7 @@ type causticMap struct {
 	radius          float32
 	radiusSq        float32
 	invRadiusSq     float32
-	invCellSize     float32
+	invCellSize     float64
 	kernelNorm      float32
 	normalThickness float32
 	refractiveMats  []bool
@@ -368,31 +389,31 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 					continue
 				}
 				var axis math3d.Vec3
-				var cosMax, solidAngle float32
+				var oneMinusCosMax float64
 				if dist <= tgt.radius*1.001 {
 					axis = math3d.Vec3{Y: -1}
-					cosMax = -1
-					solidAngle = float32(4 * math.Pi)
+					oneMinusCosMax = 2
 				} else {
 					axis = delta.Scale(1 / dist)
 					sinT := min(float64(tgt.radius)/float64(dist), 1)
-					cosMax = float32(math.Sqrt(max(1-sinT*sinT, 0)))
-					solidAngle = float32(2 * math.Pi * (1 - float64(cosMax)))
+					// Cancellation-free 1 - sqrt(1 - sinT^2) = sinT^2 / (1 + sqrt(1 - sinT^2)).
+					oneMinusCosMax = (sinT * sinT) / (1 + math.Sqrt(math.Max(1-sinT*sinT, 0)))
 				}
-				if !(solidAngle > 0) {
+				solidAngle := 2 * math.Pi * oneMinusCosMax
+				if !(solidAngle > 0) || math.IsNaN(solidAngle) || math.IsInf(solidAngle, 0) {
 					continue
 				}
-				w := lLum * float64(l.Intensity) * float64(solidAngle)
+				w := lLum * float64(l.Intensity) * solidAngle
 				if !(w > 0) || math.IsInf(w, 0) || math.IsNaN(w) {
 					continue
 				}
 				jobs = append(jobs, causticJob{
-					lightIdx:   li,
-					targetIdx:  ti,
-					weight:     w,
-					coneAxis:   axis,
-					coneCosMax: cosMax,
-					solidAngle: solidAngle,
+					lightIdx:       li,
+					targetIdx:      ti,
+					weight:         w,
+					coneAxis:       axis,
+					oneMinusCosMax: oneMinusCosMax,
+					solidAngle:     solidAngle,
 				})
 				totalWeight += w
 			}
@@ -405,7 +426,7 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 				continue
 			}
 			spotDir := l.Direction.Scale(1 / sl)
-			outer := min(l.OuterConeAngle, float32(math.Pi/2))
+			outer := min(float64(l.OuterConeAngle), math.Pi/2)
 			lRange := sanitizeRange(l.Range)
 			for ti := range targets {
 				tgt := &targets[ti]
@@ -418,14 +439,14 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 					continue
 				}
 				var axis math3d.Vec3
-				var coneAngle float32
+				var coneAngle float64
 				if dist <= tgt.radius*1.001 {
 					axis = spotDir
 					coneAngle = outer
 				} else {
 					tAxis := delta.Scale(1 / dist)
-					tTheta := float32(math.Asin(min(float64(tgt.radius)/float64(dist), 1)))
-					sep := float32(math.Acos(float64(math3d.Clamp(spotDir.Dot(tAxis), -1, 1))))
+					tTheta := math.Asin(min(float64(tgt.radius)/float64(dist), 1))
+					sep := math.Acos(float64(math3d.Clamp(spotDir.Dot(tAxis), -1, 1)))
 					if sep >= tTheta+outer {
 						continue
 					}
@@ -437,22 +458,24 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 						coneAngle = outer
 					}
 				}
-				cosMax := float32(math.Cos(float64(coneAngle)))
-				solidAngle := float32(2 * math.Pi * (1 - float64(cosMax)))
-				if !(solidAngle > 0) {
+				// Cancellation-free 1 - cos(coneAngle) = 2 * sin(coneAngle/2)^2.
+				halfSin := math.Sin(0.5 * coneAngle)
+				oneMinusCosMax := 2 * halfSin * halfSin
+				solidAngle := 2 * math.Pi * oneMinusCosMax
+				if !(solidAngle > 0) || math.IsNaN(solidAngle) || math.IsInf(solidAngle, 0) {
 					continue
 				}
-				w := lLum * float64(l.Intensity) * float64(solidAngle)
+				w := lLum * float64(l.Intensity) * solidAngle
 				if !(w > 0) || math.IsInf(w, 0) || math.IsNaN(w) {
 					continue
 				}
 				jobs = append(jobs, causticJob{
-					lightIdx:   li,
-					targetIdx:  ti,
-					weight:     w,
-					coneAxis:   axis,
-					coneCosMax: cosMax,
-					solidAngle: solidAngle,
+					lightIdx:       li,
+					targetIdx:      ti,
+					weight:         w,
+					coneAxis:       axis,
+					oneMinusCosMax: oneMinusCosMax,
+					solidAngle:     solidAngle,
 				})
 				totalWeight += w
 			}
@@ -465,14 +488,19 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 				continue
 			}
 			lightDir := l.Direction.Scale(1 / dl)
+			soft := l.Angle > 0 && isFinite32(l.Angle)
 			for ti := range targets {
 				tgt := &targets[ti]
-				diskArea := float32(math.Pi) * tgt.radius * tgt.radius
-				if !(diskArea > 0) || !isFinite32(diskArea) {
+				r64 := float64(tgt.radius)
+				diskArea := math.Pi * r64 * r64
+				if !(diskArea > 0) || math.IsInf(diskArea, 0) || math.IsNaN(diskArea) {
 					continue
 				}
-				upstream := upstreamDistance(sceneBounds, tgt.center, lightDir, tgt.radius)
-				w := lLum * float64(l.Intensity) * float64(diskArea)
+				upstream := upstreamDistance(sceneBounds, tgt.center, lightDir, tgt.radius, soft)
+				if !isFinite32(upstream) {
+					continue
+				}
+				w := lLum * float64(l.Intensity) * diskArea
 				if !(w > 0) || math.IsInf(w, 0) || math.IsNaN(w) {
 					continue
 				}
@@ -488,7 +516,7 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 			}
 		}
 	}
-	if len(jobs) == 0 || !(totalWeight > 0) {
+	if len(jobs) == 0 || !(totalWeight > 0) || math.IsInf(totalWeight, 0) || math.IsNaN(totalWeight) {
 		return nil
 	}
 
@@ -516,7 +544,7 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 		jobs[best].photons += opts.Photons - allocated
 	}
 
-	// Build fixed-size work chunks so the resulting photon slice is identical for any Workers.
+	// Build fixed-size work chunks so the resulting photon order is identical for any Workers.
 	type chunkTask struct {
 		jobIdx int
 		start  int
@@ -536,7 +564,7 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 		job := &jobs[ct.jobIdx]
 		tgt := &targets[job.targetIdx]
 		l := &rt.lights[job.lightIdx]
-		local := make([]causticPhoton, 0, ct.end-ct.start)
+		var local []causticPhoton
 		for p := ct.start; p < ct.end; p++ {
 			rng := newTexelRNG(seed, causticRNGDomain, uint64(ct.jobIdx), uint64(p))
 			rt.traceCausticPhoton(l, job, tgt, opts.MaxBounces, &rng, &local)
@@ -579,11 +607,6 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 		return cm
 	}
 
-	rawPhotons := make([]causticPhoton, 0, totalPhotons)
-	for _, s := range chunkOut {
-		rawPhotons = append(rawPhotons, s...)
-	}
-
 	// Determine gather radius automatically if unset.
 	radius := opts.GatherRadius
 	if radius == 0 {
@@ -594,10 +617,14 @@ func (rt *rayTracer) buildCausticMap(rawOpts *CausticsOptions, seed uint64, work
 		meanTargetRadius := weightedRadius / totalWeight
 		avgPhotonsPerTarget := max(float64(opts.Photons)/float64(len(targets)), 1)
 		frac := math3d.Clamp(float32(10.0/math.Sqrt(avgPhotonsPerTarget)), 0.005, 0.25)
-		radius = max(float32(meanTargetRadius)*frac, 1e-4)
+		rAuto := float32(meanTargetRadius) * frac
+		if !isFinite32(rAuto) || rAuto < minCausticGatherRadius {
+			rAuto = max(minCausticGatherRadius, 1e-4)
+		}
+		radius = math3d.Clamp(rAuto, minCausticGatherRadius, maxCausticGatherRadius)
 	}
 
-	cm.buildGrid(rawPhotons, radius)
+	cm.buildGrid(chunkOut, totalPhotons, radius)
 	return cm
 }
 
@@ -616,11 +643,12 @@ func sanitizeRange(r float32) float32 {
 	return r
 }
 
-func upstreamDistance(box math3d.AABB, center, lightDir math3d.Vec3, radius float32) float32 {
-	// Project every corner of scene bounds onto -lightDir relative to center so the ray
-	// originates strictly behind all potential occluders in the scene.
+func upstreamDistance(box math3d.AABB, center, lightDir math3d.Vec3, radius float32, soft bool) float32 {
+	// For collimated directional lights, project scene bounds onto -lightDir; for soft sun lights
+	// (Angle > 0), use the max Euclidean distance from center to scene corners so every tilted ray
+	// in the sun cone starts strictly outside sceneBounds and respects off-axis upstream occluders.
 	back := lightDir.Scale(-1)
-	maxProj := float32(0)
+	maxDist := float32(0)
 	if !box.Empty() {
 		xs := [2]float32{box.Min.X, box.Max.X}
 		ys := [2]float32{box.Min.Y, box.Max.Y}
@@ -628,20 +656,28 @@ func upstreamDistance(box math3d.AABB, center, lightDir math3d.Vec3, radius floa
 		for _, x := range xs {
 			for _, y := range ys {
 				for _, z := range zs {
-					p := math3d.Vec3{X: x, Y: y, Z: z}.Sub(center).Dot(back)
-					if p > maxProj {
-						maxProj = p
+					rel := math3d.Vec3{X: x, Y: y, Z: z}.Sub(center)
+					var d float32
+					if soft {
+						d = rel.Len()
+					} else {
+						d = rel.Dot(back)
+					}
+					if d > maxDist {
+						maxDist = d
 					}
 				}
 			}
 		}
 	}
-	return maxProj + radius + 1
+	return maxDist + radius + 1
 }
 
-func sampleUniformCone(axis math3d.Vec3, cosMax, u1, u2 float32) math3d.Vec3 {
-	cosT := 1 - float64(u1)*(1-float64(cosMax))
-	sinT := math.Sqrt(max(1-cosT*cosT, 0))
+func sampleUniformCone(axis math3d.Vec3, oneMinusCosMax float64, u1, u2 float32) math3d.Vec3 {
+	delta := float64(u1) * oneMinusCosMax
+	cosT := 1 - delta
+	// Cancellation-free sin(theta) = sqrt(1 - (1 - delta)^2) = sqrt(delta * (2 - delta)).
+	sinT := math.Sqrt(math.Max(delta*(2-delta), 0))
 	phi := 2 * math.Pi * float64(u2)
 	t, b := orthonormalBasis(axis)
 	d := t.Scale(float32(sinT * math.Cos(phi))).Add(b.Scale(float32(sinT * math.Sin(phi)))).Add(axis.Scale(float32(cosT)))
@@ -674,22 +710,30 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 
 	switch l.Kind {
 	case LightPoint:
-		dir := sampleUniformCone(job.coneAxis, job.coneCosMax, rng.float32(), rng.float32())
+		dir := sampleUniformCone(job.coneAxis, job.oneMinusCosMax, rng.float32(), rng.float32())
 		r = Ray{Origin: l.Position, Dir: dir}
-		flux = lColor.Scale(l.Intensity * job.solidAngle / float32(job.photons))
+		scale := float32(float64(l.Intensity) * job.solidAngle / float64(job.photons))
+		if !(scale > 0) || !isFinite32(scale) {
+			return
+		}
+		flux = lColor.Scale(scale)
 		if lRange > 0 {
 			maxFirstT = lRange
 			hasRange = true
 		}
 	case LightSpot:
-		dir := sampleUniformCone(job.coneAxis, job.coneCosMax, rng.float32(), rng.float32())
+		dir := sampleUniformCone(job.coneAxis, job.oneMinusCosMax, rng.float32(), rng.float32())
 		spotDir := l.Direction.Norm()
 		coneAtten := spotConeAttenuation(l, spotDir, dir.Scale(-1))
 		if !(coneAtten > 0) {
 			return
 		}
 		r = Ray{Origin: l.Position, Dir: dir}
-		flux = lColor.Scale(l.Intensity * coneAtten * job.solidAngle / float32(job.photons))
+		scale := float32(float64(l.Intensity) * float64(coneAtten) * job.solidAngle / float64(job.photons))
+		if !(scale > 0) || !isFinite32(scale) {
+			return
+		}
+		flux = lColor.Scale(scale)
 		if lRange > 0 {
 			maxFirstT = lRange
 			hasRange = true
@@ -709,7 +753,11 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 		offset := t.Scale(rad * float32(math.Cos(phi))).Add(b.Scale(rad * float32(math.Sin(phi))))
 		origin := tgt.center.Sub(dir.Scale(job.upstreamDist)).Add(offset)
 		r = Ray{Origin: origin, Dir: dir}
-		flux = lColor.Scale(l.Intensity * job.diskArea / float32(job.photons))
+		scale := float32(float64(l.Intensity) * job.diskArea / float64(job.photons))
+		if !(scale > 0) || !isFinite32(scale) {
+			return
+		}
+		flux = lColor.Scale(scale)
 	default:
 		return
 	}
@@ -741,6 +789,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 		if n.Dot(wi) <= 0 {
 			n = fn
 		}
+		geomN := n
 		backFace := tri.faceNormal.Dot(r.Dir) > 0
 
 		// Inside a transmissive solid: apply volume absorption, then reflect by exact Fresnel (including TIR) or refract out.
@@ -749,7 +798,12 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 				return
 			}
 			flux = mulVec3(flux, volumeAbsorption(mat, hit.T))
-			rough := unitOrZero(mat.Roughness)
+			rough := mat.Roughness
+			if cm := rt.mapsFor(hit.MatIdx); cm != nil && cm.mr != nil {
+				tc := rt.hitTexCoord(&hit, tri)
+				rough *= tc.sample(cm.mr).Y
+			}
+			rough = unitOrZero(rough)
 			var h math3d.Vec3
 			var alpha float32
 			if rough <= causticSmoothRoughness {
@@ -759,8 +813,9 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 				h = sampleGGXVisibleNormal(n, wi, alpha, rng.float32(), rng.float32())
 			}
 			ior := effectiveIOR(mat.IOR)
+			invIOR := float32(1.0 / float64(ior))
 			var nextDir math3d.Vec3
-			if rng.float32() < fresnelDielectric(wi.Dot(h), 1/ior) {
+			if rng.float32() < fresnelDielectric(wi.Dot(h), invIOR) {
 				nextDir = reflectDir(wi, h)
 				if nextDir.Dot(fn) <= 0 {
 					return
@@ -809,7 +864,8 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			canReflect := rough <= causticMaxReflectiveRoughness && (metal >= 0.2 || tr > 0)
 			canCoat := cc >= 0.2 && ccRough <= causticMaxReflectiveRoughness
 
-			// Deposit photon on diffuse receiver after at least one specular bounce.
+			// Deposit photon on diffuse receiver after at least one specular bounce, storing the
+			// unperturbed geometric shading normal so normal-mapped receivers match during gather.
 			if specularBounces > 0 && hasDiffuse {
 				depFlux := flux
 				if hasRange {
@@ -824,7 +880,7 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 					*out = append(*out, causticPhoton{
 						pos:    hit.Pos,
 						wi:     wi,
-						normal: n,
+						normal: geomN,
 						flux:   depFlux,
 					})
 				}
@@ -836,26 +892,47 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 				return
 			}
 
-			cosI := math3d.Clamp(n.Dot(wi), 1e-4, 1)
-			ior := effectiveIOR(mat.IOR)
-			fDielectric := fresnelDielectric(cosI, ior)
-			fMetal := schlick(base, cosI)
-			ccF := cc * schlickScalar(0.04, cosI)
+			// Sample microfacet normals BEFORE choosing lobes so Fresnel reflection and refraction
+			// share the exact same wi.h and satisfy F(wi.h) + (1 - F(wi.h)) == 1 with no 1/(1-F) blowup.
+			var hCoat math3d.Vec3
+			var alphaCoat, ccF float32
+			if cc > 0 {
+				if ccRough <= causticSmoothRoughness {
+					hCoat = n
+				} else {
+					alphaCoat = ccRough * ccRough
+					hCoat = sampleGGXVisibleNormal(n, wi, alphaCoat, rng.float32(), rng.float32())
+				}
+				ccF = cc * schlickScalar(0.04, math3d.Clamp(wi.Dot(hCoat), 0, 1))
+			}
 			ccAtten := 1 - ccF
 
-			var pTrans, pSpec, pCoat float32
-			if canRefract {
-				pTrans = (1 - metal) * tr * ccAtten * max(1-fDielectric, 0)
-			}
+			var hBase math3d.Vec3
+			var alphaBase, pTrans, pSpec, pCoat float32
 			var wSpec math3d.Vec3
-			if canReflect {
-				dSpec := (1 - metal) * fDielectric * ccAtten
-				wSpec = math3d.Vec3{
-					X: dSpec + metal*fMetal.X*ccAtten,
-					Y: dSpec + metal*fMetal.Y*ccAtten,
-					Z: dSpec + metal*fMetal.Z*ccAtten,
+			ior := effectiveIOR(mat.IOR)
+			if canRefract || canReflect {
+				if rough <= causticSmoothRoughness {
+					hBase = n
+				} else {
+					alphaBase = rough * rough
+					hBase = sampleGGXVisibleNormal(n, wi, alphaBase, rng.float32(), rng.float32())
 				}
-				pSpec = max(wSpec.X, max(wSpec.Y, wSpec.Z))
+				cosIH := math3d.Clamp(wi.Dot(hBase), 0, 1)
+				fDielectric := fresnelDielectric(cosIH, ior)
+				fMetal := schlick(base, cosIH)
+				if canRefract {
+					pTrans = (1 - metal) * tr * ccAtten * max(1-fDielectric, 0)
+				}
+				if canReflect {
+					dSpec := (1 - metal) * fDielectric * ccAtten
+					wSpec = math3d.Vec3{
+						X: dSpec + metal*fMetal.X*ccAtten,
+						Y: dSpec + metal*fMetal.Y*ccAtten,
+						Z: dSpec + metal*fMetal.Z*ccAtten,
+					}
+					pSpec = max(wSpec.X, max(wSpec.Y, wSpec.Z))
+				}
 			}
 			if canCoat {
 				pCoat = ccF
@@ -876,62 +953,38 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 			u := rng.float32()
 			switch {
 			case u < pTrans:
-				var h math3d.Vec3
-				var alpha float32
-				if rough <= causticSmoothRoughness {
-					h = n
-				} else {
-					alpha = rough * rough
-					h = sampleGGXVisibleNormal(n, wi, alpha, rng.float32(), rng.float32())
-				}
-				tDir, ok := refractDir(wi, h, 1/ior)
+				invIOR := float32(1.0 / float64(ior))
+				tDir, ok := refractDir(wi, hBase, invIOR)
 				if !ok || tDir.Dot(fn) >= 0 {
 					return
 				}
 				w := base.Scale(1 / scaleP)
-				if alpha > 0 {
-					fh := fresnelDielectric(math3d.Clamp(wi.Dot(h), 0, 1), ior)
-					w = w.Scale(max(1-fh, 0) / max(1-fDielectric, 1e-4) * smithG1(-n.Dot(tDir), alpha))
+				if alphaBase > 0 {
+					w = w.Scale(smithG1(float32(math.Abs(float64(n.Dot(tDir)))), alphaBase))
 				}
 				flux = mulVec3(flux, w)
 				r = Ray{Origin: hit.Pos.Sub(fn.Scale(causticPhotonBias)), Dir: tDir}
 				specularBounces++
 			case u < pTrans+pSpec:
-				var h math3d.Vec3
-				var alpha float32
-				if rough <= causticSmoothRoughness {
-					h = n
-				} else {
-					alpha = rough * rough
-					h = sampleGGXVisibleNormal(n, wi, alpha, rng.float32(), rng.float32())
-				}
-				nextDir := reflectDir(wi, h)
+				nextDir := reflectDir(wi, hBase)
 				if nextDir.Dot(fn) <= 0 || nextDir.Dot(n) <= 0 {
 					return
 				}
 				w := wSpec.Scale(1 / pSpec)
-				if alpha > 0 {
-					w = w.Scale(smithG1(n.Dot(nextDir), alpha))
+				if alphaBase > 0 {
+					w = w.Scale(smithG1(n.Dot(nextDir), alphaBase))
 				}
 				flux = mulVec3(flux, w)
 				r = Ray{Origin: hit.Pos.Add(fn.Scale(causticPhotonBias)), Dir: nextDir}
 				specularBounces++
 			case u < pTrans+pSpec+pCoat:
-				var h math3d.Vec3
-				var alpha float32
-				if ccRough <= causticSmoothRoughness {
-					h = n
-				} else {
-					alpha = ccRough * ccRough
-					h = sampleGGXVisibleNormal(n, wi, alpha, rng.float32(), rng.float32())
-				}
-				nextDir := reflectDir(wi, h)
+				nextDir := reflectDir(wi, hCoat)
 				if nextDir.Dot(fn) <= 0 || nextDir.Dot(n) <= 0 {
 					return
 				}
 				w := float32(1) / scaleP
-				if alpha > 0 {
-					w *= smithG1(n.Dot(nextDir), alpha)
+				if alphaCoat > 0 {
+					w *= smithG1(n.Dot(nextDir), alphaCoat)
 				}
 				flux = flux.Scale(w)
 				r = Ray{Origin: hit.Pos.Add(fn.Scale(causticPhotonBias)), Dir: nextDir}
@@ -953,51 +1006,59 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 	}
 }
 
-func causticCellHash(ix, iy, iz int32, mask uint32) uint32 {
-	h := uint32(ix)*73856093 ^ uint32(iy)*19349663 ^ uint32(iz)*83492791
-	h ^= h >> 16
-	return h & mask
+func causticCellHash(ix, iy, iz int64, mask uint32) uint32 {
+	h := uint64(ix)*73856093 ^ uint64(iy)*19349663 ^ uint64(iz)*83492791
+	h ^= h >> 33
+	h *= 0xff51afd7ed558ccd
+	h ^= h >> 33
+	return uint32(h) & mask
 }
 
-func causticCellCoord(v, invCellSize float32) (int32, bool) {
-	f := math.Floor(float64(v) * float64(invCellSize))
-	if math.IsNaN(f) || math.IsInf(f, 0) || f < -1e8 || f > 1e8 {
+func causticCellCoord(v, invCellSize float64) (int64, bool) {
+	f := math.Floor(v * invCellSize)
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < -1e15 || f > 1e15 {
 		return 0, false
 	}
-	return int32(f), true
+	return int64(f), true
 }
 
-func (cm *causticMap) buildGrid(raw []causticPhoton, radius float32) {
+func (cm *causticMap) buildGrid(chunks [][]causticPhoton, totalPhotons int, radius float32) {
+	radius = math3d.Clamp(radius, minCausticGatherRadius, maxCausticGatherRadius)
+	radiusSq := radius * radius
+	invRadiusSq := 1 / radiusSq
+	invCellSize := 1.0 / (2.0 * float64(radius))
+	kernelNorm := 2 * invPi * invRadiusSq
+	if !isFinite32(radiusSq) || !(radiusSq > 0) || !isFinite32(invRadiusSq) || !isFinite32(kernelNorm) || math.IsInf(invCellSize, 0) || math.IsNaN(invCellSize) {
+		return
+	}
+
 	cm.radius = radius
-	cm.radiusSq = radius * radius
-	cm.invRadiusSq = 1 / cm.radiusSq
+	cm.radiusSq = radiusSq
+	cm.invRadiusSq = invRadiusSq
 	// Cell size = 2*radius ensures any query sphere of radius R overlaps at most 2 cells per axis (8 cells total).
-	cm.invCellSize = 1 / (2 * radius)
-	cm.kernelNorm = 2 * invPi * cm.invRadiusSq
+	cm.invCellSize = invCellSize
+	cm.kernelNorm = kernelNorm
 	cm.normalThickness = 0.35 * radius
 
 	numBuckets := uint32(1024)
-	for numBuckets < uint32(len(raw)) && numBuckets < (1<<20) {
+	for numBuckets < uint32(totalPhotons) && numBuckets < (1<<20) {
 		numBuckets <<= 1
 	}
 	cm.bucketMask = numBuckets - 1
 	counts := make([]uint32, numBuckets)
-	valid := make([]bool, len(raw))
-	hashes := make([]uint32, len(raw))
 	kept := 0
-	for i := range raw {
-		p := &raw[i]
-		ix, okX := causticCellCoord(p.pos.X, cm.invCellSize)
-		iy, okY := causticCellCoord(p.pos.Y, cm.invCellSize)
-		iz, okZ := causticCellCoord(p.pos.Z, cm.invCellSize)
-		if !okX || !okY || !okZ {
-			continue
+	for _, chunk := range chunks {
+		for i := range chunk {
+			p := &chunk[i]
+			ix, okX := causticCellCoord(float64(p.pos.X), cm.invCellSize)
+			iy, okY := causticCellCoord(float64(p.pos.Y), cm.invCellSize)
+			iz, okZ := causticCellCoord(float64(p.pos.Z), cm.invCellSize)
+			if !okX || !okY || !okZ {
+				continue
+			}
+			counts[causticCellHash(ix, iy, iz, cm.bucketMask)]++
+			kept++
 		}
-		h := causticCellHash(ix, iy, iz, cm.bucketMask)
-		hashes[i] = h
-		valid[i] = true
-		counts[h]++
-		kept++
 	}
 	if kept == 0 {
 		return
@@ -1015,31 +1076,39 @@ func (cm *causticMap) buildGrid(raw []causticPhoton, radius float32) {
 	cursor := make([]uint32, numBuckets)
 	copy(cursor, cm.bucketStart)
 	cm.photons = make([]causticPhoton, kept)
-	// Preserve deterministic input photon order inside every bucket.
-	for i := range raw {
-		if !valid[i] {
-			continue
+	// Preserve deterministic chunk and photon order inside every bucket without an intermediate flat copy.
+	for ci, chunk := range chunks {
+		for i := range chunk {
+			p := &chunk[i]
+			ix, okX := causticCellCoord(float64(p.pos.X), cm.invCellSize)
+			iy, okY := causticCellCoord(float64(p.pos.Y), cm.invCellSize)
+			iz, okZ := causticCellCoord(float64(p.pos.Z), cm.invCellSize)
+			if !okX || !okY || !okZ {
+				continue
+			}
+			b := causticCellHash(ix, iy, iz, cm.bucketMask)
+			cm.photons[cursor[b]] = *p
+			cursor[b]++
 		}
-		b := hashes[i]
-		cm.photons[cursor[b]] = raw[i]
-		cursor[b]++
+		chunks[ci] = nil
 	}
 }
 
-// gather estimates reflected caustic radiance at pos with shading normal n, face normal fn,
-// view direction v, and surface s (or normal-mapped microsurface ms) using a flux-conserving
-// Epanechnikov kernel over stored caustic photons within cm.radius.
-func (cm *causticMap) gather(pos, n, fn, v math3d.Vec3, s *surface, ms *microsurface) math3d.Vec3 {
+// gather estimates reflected caustic radiance at pos with unperturbed shading normal geomN,
+// effective shading normal n, face normal fn, view direction v, and surface s (or normal-mapped
+// microsurface ms) using a flux-conserving Epanechnikov kernel over stored caustic photons
+// within cm.radius.
+func (cm *causticMap) gather(pos, geomN, n, fn, v math3d.Vec3, s *surface, ms *microsurface) math3d.Vec3 {
 	if cm.empty() || !isFiniteVec3(pos) {
 		return math3d.Vec3{}
 	}
-	r := cm.radius
-	x0, okX0 := causticCellCoord(pos.X-r, cm.invCellSize)
-	x1, okX1 := causticCellCoord(pos.X+r, cm.invCellSize)
-	y0, okY0 := causticCellCoord(pos.Y-r, cm.invCellSize)
-	y1, okY1 := causticCellCoord(pos.Y+r, cm.invCellSize)
-	z0, okZ0 := causticCellCoord(pos.Z-r, cm.invCellSize)
-	z1, okZ1 := causticCellCoord(pos.Z+r, cm.invCellSize)
+	r64 := float64(cm.radius)
+	x0, okX0 := causticCellCoord(float64(pos.X)-r64, cm.invCellSize)
+	x1, okX1 := causticCellCoord(float64(pos.X)+r64, cm.invCellSize)
+	y0, okY0 := causticCellCoord(float64(pos.Y)-r64, cm.invCellSize)
+	y1, okY1 := causticCellCoord(float64(pos.Y)+r64, cm.invCellSize)
+	z0, okZ0 := causticCellCoord(float64(pos.Z)-r64, cm.invCellSize)
+	z1, okZ1 := causticCellCoord(float64(pos.Z)+r64, cm.invCellSize)
 	if !okX0 || !okX1 || !okY0 || !okY1 || !okZ0 || !okZ1 {
 		return math3d.Vec3{}
 	}
@@ -1069,7 +1138,7 @@ func (cm *causticMap) gather(pos, n, fn, v math3d.Vec3, s *surface, ms *microsur
 				start, end := cm.bucketStart[b], cm.bucketEnd[b]
 				for idx := start; idx < end; idx++ {
 					p := &cm.photons[idx]
-					if p.normal.Dot(n) <= 0.5 {
+					if p.normal.Dot(geomN) <= 0.5 {
 						continue
 					}
 					delta := p.pos.Sub(pos)
@@ -1077,7 +1146,7 @@ func (cm *causticMap) gather(pos, n, fn, v math3d.Vec3, s *surface, ms *microsur
 					if d2 >= cm.radiusSq {
 						continue
 					}
-					if float32(math.Abs(float64(delta.Dot(n)))) > cm.normalThickness {
+					if float32(math.Abs(float64(delta.Dot(geomN)))) > cm.normalThickness {
 						continue
 					}
 					cosI := n.Dot(p.wi)
@@ -1087,14 +1156,20 @@ func (cm *causticMap) gather(pos, n, fn, v math3d.Vec3, s *surface, ms *microsur
 					kWeight := cm.kernelNorm * (1 - d2*cm.invRadiusSq)
 					var f math3d.Vec3
 					if ms != nil {
-						f = ms.evalCos(p.wi).Scale(1 / cosI)
+						f = ms.evalCos(p.wi).Scale(1 / max(cosI, minCausticGatherCosine))
 					} else {
 						f = s.evalReflect(n, v, p.wi)
 						if s.pSub > 0 {
-							f = f.Add(s.subEvalCos(n, p.wi).Scale(1 / cosI))
+							f = f.Add(s.subEvalCos(n, p.wi).Scale(1 / max(cosI, minCausticGatherCosine)))
 						}
 					}
-					out = out.Add(mulVec3(f, p.flux.Scale(kWeight)))
+					if !isFiniteVec3(f) {
+						continue
+					}
+					contrib := mulVec3(f, p.flux.Scale(kWeight))
+					if isFiniteVec3(contrib) {
+						out = out.Add(contrib)
+					}
 				}
 			}
 		}

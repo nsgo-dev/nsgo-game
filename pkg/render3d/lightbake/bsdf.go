@@ -241,8 +241,9 @@ func dielectricF0(ior float32) float32 {
 	if !(ior > 0) || !isFinite32(ior) {
 		return 0.04
 	}
-	r := (ior - 1) / (ior + 1)
-	return r * r
+	e := float64(ior)
+	r := (e - 1) / (e + 1)
+	return float32(r * r)
 }
 
 // effectiveIOR returns ior, or render3d.DefaultMaterialIOR when it is 0, negative or non-finite, as render3d reads an unset IOR.
@@ -290,15 +291,37 @@ func schlick(f0 math3d.Vec3, cosTheta float32) math3d.Vec3 {
 
 // fresnelDielectric is the exact unpolarized Fresnel reflectance for light arriving at cosI to the normal on a boundary where eta = n_transmitted / n_incident; it is 1 under total internal reflection.
 func fresnelDielectric(cosI, eta float32) float32 {
-	cosI = math3d.Clamp(cosI, 0, 1)
-	sin2T := (1 - cosI*cosI) / (eta * eta)
-	if sin2T >= 1 {
+	if !isFinite32(eta) || !(eta > 0) {
 		return 1
 	}
-	cosT := float32(math.Sqrt(float64(1 - sin2T)))
-	rs := (cosI - eta*cosT) / (cosI + eta*cosT)
-	rp := (eta*cosI - cosT) / (eta*cosI + cosT)
-	return 0.5 * (rs*rs + rp*rp)
+	c := float64(cosI)
+	if math.IsNaN(c) || c <= 0 {
+		c = 0
+	} else if c > 1 {
+		c = 1
+	}
+	e := float64(eta)
+	sinI := math.Sqrt(math.Max(1-c*c, 0))
+	sinT := sinI / e
+	if math.IsNaN(sinT) || sinT >= 1 {
+		return 1
+	}
+	cosT := math.Sqrt(math.Max(1-sinT*sinT, 0))
+	denS := c + e*cosT
+	denP := e*c + cosT
+	if !(denS > 0) || !(denP > 0) || math.IsInf(denS, 0) || math.IsInf(denP, 0) {
+		return 1
+	}
+	rs := (c - e*cosT) / denS
+	rp := (e*c - cosT) / denP
+	f := 0.5 * (rs*rs + rp*rp)
+	if math.IsNaN(f) || f >= 1 {
+		return 1
+	}
+	if f <= 0 {
+		return 0
+	}
+	return float32(f)
 }
 
 // ggxD is the Trowbridge-Reitz distribution render3d.EvaluatePBR uses.
@@ -363,15 +386,35 @@ func reflectDir(v, h math3d.Vec3) math3d.Vec3 {
 	return h.Scale(2 * v.Dot(h)).Sub(v)
 }
 
-// refractDir bends v, which points away from the surface on h's side, through a boundary with eta = n_incident / n_transmitted; it reports false under total internal reflection.
+// refractDir bends v, which points away from the surface on h's side, through a boundary with eta = n_incident / n_transmitted; it reports false under total internal reflection or degenerate inputs.
 func refractDir(v, h math3d.Vec3, eta float32) (math3d.Vec3, bool) {
-	cosI := v.Dot(h)
-	sin2T := eta * eta * max(1-cosI*cosI, 0)
-	if sin2T >= 1 {
+	if !isFinite32(eta) || !(eta > 0) {
 		return math3d.Vec3{}, false
 	}
-	cosT := float32(math.Sqrt(float64(1 - sin2T)))
-	return v.Scale(-eta).Add(h.Scale(eta*cosI - cosT)).Norm(), true
+	cosI := float64(v.Dot(h))
+	if math.IsNaN(cosI) {
+		return math3d.Vec3{}, false
+	}
+	e := float64(eta)
+	sinI := math.Sqrt(math.Max(1-cosI*cosI, 0))
+	sinT := e * sinI
+	if math.IsNaN(sinT) || sinT >= 1 {
+		return math3d.Vec3{}, false
+	}
+	cosT := math.Sqrt(math.Max(1-sinT*sinT, 0))
+	k := e*cosI - cosT
+	dx := -e*float64(v.X) + k*float64(h.X)
+	dy := -e*float64(v.Y) + k*float64(h.Y)
+	dz := -e*float64(v.Z) + k*float64(h.Z)
+	l := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if !(l > 1e-12) || math.IsNaN(l) || math.IsInf(l, 0) {
+		return math3d.Vec3{}, false
+	}
+	out := math3d.Vec3{X: float32(dx / l), Y: float32(dy / l), Z: float32(dz / l)}
+	if !isFiniteVec3(out) {
+		return math3d.Vec3{}, false
+	}
+	return out, true
 }
 
 // powerHeuristic is Veach's power heuristic (beta = 2) weight of a strategy with density pa against one with density pb.

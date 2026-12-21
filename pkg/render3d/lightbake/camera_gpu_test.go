@@ -398,3 +398,72 @@ func TestCameraGPULighting(t *testing.T) {
 		t.Fatalf("expected selective host retry, got %d", img.HardwareLightSamples)
 	}
 }
+
+func TestCameraGPUTransmissiveShadowsAndCaustics(t *testing.T) {
+	hw, err := gpu.NewHardwareRenderer(8, 8, gpu.FormatUndefined)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer hw.Close()
+	if !hw.Device().Features().StorageBuffers {
+		t.Skip("adapter lacks storage buffers")
+	}
+	scene := cornerScene()
+	base := CameraRenderOptions{
+		Width:   32,
+		Height:  24,
+		Samples: 4,
+		Bounces: 2,
+		Seed:    7,
+		Workers: 2,
+	}
+	for _, tc := range []struct {
+		name  string
+		apply func(*CameraRenderOptions)
+	}{
+		{
+			name: "transmissive shadows",
+			apply: func(o *CameraRenderOptions) {
+				o.TransmissiveShadows = true
+			},
+		},
+		{
+			name: "caustics",
+			apply: func(o *CameraRenderOptions) {
+				o.Caustics = &CausticsOptions{Photons: 12_000}
+			},
+		},
+		{
+			name: "transmissive shadows and caustics",
+			apply: func(o *CameraRenderOptions) {
+				o.TransmissiveShadows = true
+				o.Caustics = &CausticsOptions{Photons: 12_000}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cpuOpts := base
+			tc.apply(&cpuOpts)
+			cpuImg, err := renderSceneCamera(scene, cornerCamera(), cpuOpts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gpuOpts := cpuOpts
+			gpuOpts.Hardware = hw
+			gpuOpts.HardwareShadows = true
+			gpuOpts.HardwareShading = true
+			gpuImg, err := renderSceneCamera(scene, cornerCamera(), gpuOpts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var total, delta float32
+			for i, c := range cpuImg.Pix {
+				total += c.Len()
+				delta += c.Sub(gpuImg.Pix[i]).Len()
+			}
+			if !(total > 0 && delta < 0.01*total) {
+				t.Fatalf("GPU vs CPU radiance difference %v over %v (want < 1%%)", delta, total)
+			}
+		})
+	}
+}

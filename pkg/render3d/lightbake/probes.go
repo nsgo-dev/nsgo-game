@@ -122,19 +122,28 @@ func (rt *rayTracer) bakeSingleProbe(pos math3d.Vec3, rng *texelRNG) render3d.Ir
 			}
 			maxT = max(dist-rayNormalBias, shadowTMin)
 		case LightSpot:
+			if !isFiniteVec3(l.Position) || !isFiniteVec3(l.Direction) {
+				continue
+			}
 			delta := l.Position.Sub(pos)
 			distSq := delta.LenSq()
-			if distSq <= 1e-12 {
+			if !(distSq > 1e-12) || !isFinite32(distSq) {
 				continue
 			}
 			dist := float32(math.Sqrt(float64(distSq)))
 			toLight = delta.Scale(1 / dist)
 			spotDir := l.Direction
-			if sl := spotDir.Len(); sl > 1e-8 {
+			if sl := spotDir.Len(); sl > 1e-8 && isFinite32(sl) {
 				spotDir = spotDir.Scale(1 / sl)
+			} else {
+				continue
 			}
-			atten = render3d.PointLightAttenuation(max(distSq, 0.25), l.Range) * render3d.SpotConeAttenuation(spotDir, toLight, l.InnerConeAngle, l.OuterConeAngle)
-			if atten <= 0 {
+			r := l.Range
+			if !isFinite32(r) || r < 0 {
+				r = 0
+			}
+			atten = render3d.PointLightAttenuation(max(distSq, 0.25), r) * spotConeAttenuation(l, spotDir, toLight)
+			if !(atten > 0) {
 				continue
 			}
 			maxT = max(dist-rayNormalBias, shadowTMin)

@@ -880,3 +880,546 @@ func TestCausticsEdgeCasesAndValidation(t *testing.T) {
 		}
 	})
 }
+
+func TestCausticsRoughGlassEnergyConservation(t *testing.T) {
+	const (
+		R         = float32(0.5)
+		sphereY   = float32(1.25)
+		lightY    = float32(4.25)
+		dL        = lightY - sphereY
+		intensity = float32(100)
+		photons   = 40_000
+	)
+	sphere := smoothUVSphere(R, 36, 24)
+	floorMesh := cameraQuad(12)
+	floorMat := Material{BaseColor: math3d.Vec3One(), Roughness: 1}
+	light := StaticLight{Kind: LightPoint, Position: math3d.Vec3{Y: lightY}, Color: math3d.Vec3One(), Intensity: intensity}
+
+	// Exact incident power intercepted by the sphere from the point light.
+	alphaMax := math.Asin(float64(R / dL))
+	incidentPower := float64(intensity) * 2 * math.Pi * (1 - math.Cos(alphaMax))
+
+	for _, rough := range []float32{0.2, 0.3, 0.4} {
+		t.Run("roughness", func(t *testing.T) {
+			glassMat := Material{BaseColor: math3d.Vec3One(), Roughness: rough, Transmission: 1, IOR: 1.5}
+			scene := &Scene{
+				Meshes: []StaticMesh{
+					{Object: "floor", Mesh: floorMesh, World: math3d.RotateX(-math.Pi / 2), Material: floorMat},
+					{Object: "glass", Mesh: sphere, World: math3d.Translate(math3d.Vec3{Y: sphereY}), Material: glassMat},
+				},
+				Lights: []StaticLight{light},
+			}
+			tris := make([]bvhTriangle, 0)
+			mats := make([]Material, len(scene.Meshes))
+			for i := range scene.Meshes {
+				m := &scene.Meshes[i]
+				mats[i] = m.Material
+				forEachWorldTriangle(m.Mesh, m.World, false, func(_ int, _ [3]uint32, tri bvhTriangle) {
+					tri.matIdx = i
+					tri.doubleSided = m.Material.DoubleSided || (m.Material.Transmission > 0 && !m.Material.Unlit)
+					tri.origIdx = len(tris)
+					tris = append(tris, tri)
+				})
+			}
+			rt := &rayTracer{bvh: buildBVH(tris), tris: tris, materials: mats, lights: scene.Lights}
+			cm := rt.buildCausticMap(&CausticsOptions{Photons: photons, MaxBounces: 8}, 17, 2)
+			if cm == nil || len(cm.photons) == 0 {
+				t.Fatalf("rough=%.1f produced no caustic photons", rough)
+			}
+			// Initial single-photon flux bound: I * solidAngle / N.
+			rBound := float64(R)*1.005 + 1e-4
+			sinT := rBound / float64(dL)
+			initFlux := float64(intensity) * 2 * math.Pi * (sinT * sinT / (1 + math.Sqrt(1-sinT*sinT))) / float64(photons)
+			var totalFlux, maxFlux float64
+			for _, p := range cm.photons {
+				f := float64(luminance(p.flux))
+				if !isFiniteVec3(p.flux) || f < 0 {
+					t.Fatalf("rough=%.1f deposited invalid flux %v", rough, p.flux)
+				}
+				totalFlux += f
+				if f > maxFlux {
+					maxFlux = f
+				}
+			}
+			ratio := totalFlux / incidentPower
+			t.Logf("rough=%.1f: deposited=%d totalFlux=%.4f incident=%.4f ratio=%.4f maxPhoton/init=%.3f",
+				rough, len(cm.photons), totalFlux, incidentPower, ratio, maxFlux/initFlux)
+			if ratio > 1.03 {
+				t.Errorf("rough=%.1f created energy: deposited/incident = %.4f (want <= 1.03)", rough, ratio)
+			}
+			if ratio < 0.45 {
+				t.Errorf("rough=%.1f lost excessive energy: deposited/incident = %.4f (want >= 0.45)", rough, ratio)
+			}
+			if maxFlux > initFlux*1.05 {
+				t.Errorf("rough=%.1f firefly detected: max photon flux %.6f > 1.05 * initial %.6f", rough, maxFlux, initFlux)
+			}
+		})
+	}
+}
+
+func TestCausticsExtremeRadiusAndIOR(t *testing.T) {
+	t.Run("validation rejects extreme GatherRadius", func(t *testing.T) {
+		for _, r := range []float32{1e-25, 1e-10, 1e-7, 1e16, 1e20} {
+			opts := CameraRenderOptions{Width: 4, Height: 4, Caustics: &CausticsOptions{GatherRadius: r}}
+			if _, err := opts.normalized(); err == nil || !strings.HasPrefix(err.Error(), "lightbake: ") {
+				t.Errorf("GatherRadius=%g: err = %v, want lightbake validation error", r, err)
+			}
+		}
+		for _, r := range []float32{0, 1e-6, 0.05, 1e15} {
+			opts := CameraRenderOptions{Width: 4, Height: 4, Caustics: &CausticsOptions{GatherRadius: r}}
+			if _, err := opts.normalized(); err != nil {
+				t.Errorf("GatherRadius=%g: unexpected error %v", r, err)
+			}
+		}
+	})
+
+	t.Run("extreme IOR stays finite in fresnelDielectric, refractDir and RenderCamera", func(t *testing.T) {
+		for _, eta := range []float32{1e-38, 1e-20, 1e-6, 1, 1.5, 1e6, 1e20, 1e38, float32(math.NaN()), float32(math.Inf(1)), -1} {
+			for _, cosI := range []float32{0, 0.5, 1, float32(math.NaN())} {
+				f := fresnelDielectric(cosI, eta)
+				if !isFinite32(f) || f < 0 || f > 1 {
+					t.Errorf("fresnelDielectric(%g, %g) = %v, want finite in [0, 1]", cosI, eta, f)
+				}
+			}
+			v := math3d.Vec3{X: 0.5, Y: 0.8660254}.Norm()
+			h := math3d.Vec3{Y: 1}
+			if d, ok := refractDir(v, h, eta); ok && !isFiniteVec3(d) {
+				t.Errorf("refractDir(eta=%g) returned non-finite %v", eta, d)
+			}
+		}
+		sphere := smoothUVSphere(0.5, 20, 14)
+		for _, ior := range []float32{1e-20, 1e20, 1e38} {
+			scene := &Scene{
+				Meshes: []StaticMesh{
+					{Object: "floor", Mesh: cameraQuad(6), World: math3d.RotateX(-math.Pi / 2), Material: Material{BaseColor: math3d.Vec3One(), Roughness: 1}},
+					{Object: "glass", Mesh: sphere, World: math3d.Translate(math3d.Vec3{Y: 0.7}), Material: Material{BaseColor: math3d.Vec3One(), Roughness: 0, Transmission: 1, IOR: ior}},
+				},
+				Lights: []StaticLight{{Kind: LightPoint, Position: math3d.Vec3{Y: 3}, Color: math3d.Vec3One(), Intensity: 30}},
+			}
+			img, err := renderSceneCamera(scene, topDownFloorCamera(3, 3), CameraRenderOptions{
+				Width:               8,
+				Height:              8,
+				Samples:             2,
+				Bounces:             2,
+				Seed:                3,
+				TransmissiveShadows: true,
+				Caustics:            &CausticsOptions{Photons: 4000, MaxBounces: 4},
+			})
+			if err != nil {
+				t.Fatalf("ior=%g: %v", ior, err)
+			}
+			for i, c := range img.Pix {
+				if !isFiniteVec3(c) || c.X < 0 || c.Y < 0 || c.Z < 0 {
+					t.Fatalf("ior=%g pixel %d = %v, want finite non-negative", ior, i, c)
+				}
+			}
+		}
+	})
+}
+
+func TestCausticsRegressionScenarios(t *testing.T) {
+	sphere := smoothUVSphere(0.5, 32, 20)
+	floorMesh := cameraQuad(10)
+	floorWorld := math3d.RotateX(-math.Pi / 2)
+	floorMat := Material{BaseColor: math3d.Vec3One(), Roughness: 1}
+	glassMat := Material{BaseColor: math3d.Vec3One(), Roughness: 0, Transmission: 1, IOR: 1.5}
+
+	t.Run("distant small target no float32 cancellation", func(t *testing.T) {
+		// dist/radius = 5000 / 0.5 = 10000: float32(cos(asin(1e-4))) cancels to 1.0, must stay accurate in float64.
+		const dist = float32(5000)
+		// Scale intensity by dist^2 so irradiance at the sphere is ~4 W/m^2.
+		intensity := 4 * dist * dist
+		for _, kind := range []LightKind{LightPoint, LightSpot} {
+			light := StaticLight{
+				Kind:           kind,
+				Position:       math3d.Vec3{Y: 0.75 + dist},
+				Direction:      math3d.Vec3{Y: -1},
+				Color:          math3d.Vec3One(),
+				Intensity:      intensity,
+				InnerConeAngle: math3d.DegToRad(5),
+				OuterConeAngle: math3d.DegToRad(10),
+			}
+			scene := &Scene{
+				Meshes: []StaticMesh{
+					{Object: "floor", Mesh: floorMesh, World: floorWorld, Material: floorMat},
+					{Object: "glass", Mesh: sphere, World: math3d.Translate(math3d.Vec3{Y: 0.75}), Material: glassMat},
+				},
+				Lights: []StaticLight{light},
+			}
+			img, err := renderSceneCamera(scene, topDownFloorCamera(0.2, 0.2), CameraRenderOptions{
+				Width: 4, Height: 4, Samples: 2, DirectOnly: true, Seed: 7,
+				Caustics: &CausticsOptions{Photons: 30_000, GatherRadius: 0.05},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var luma float32
+			for _, c := range img.Pix {
+				luma += luminance(c)
+			}
+			luma /= float32(len(img.Pix))
+			if !(luma > 3.0) {
+				t.Errorf("kind=%d distant target caustic luma=%.4f, want > 3.0 (float32 cancellation?)", kind, luma)
+			}
+		}
+	})
+
+	t.Run("clearcoat on rough base casts reflective caustic", func(t *testing.T) {
+		mirror := concaveMirrorMesh(2.0, math3d.DegToRad(35), 40, 20)
+		// Base is rough dielectric (Roughness=0.9, Metallic=0) with smooth Clearcoat=1, ClearcoatRoughness=0.
+		coatMat := Material{BaseColor: math3d.Vec3{X: 0.1, Y: 0.1, Z: 0.1}, Metallic: 0, Roughness: 0.9, Clearcoat: 1, ClearcoatRoughness: 0}
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{Object: "mirror", Mesh: mirror, World: math3d.Mat4Identity(), Material: coatMat},
+				{Object: "target", Mesh: cameraQuad(0.35), World: math3d.Translate(math3d.Vec3{Y: 1.0}).Mul(math3d.RotateX(math.Pi / 2)), Material: floorMat},
+			},
+			Lights: []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{Y: -1}, Color: math3d.Vec3One(), Intensity: 20}},
+		}
+		cam := scene3d.NewOrthographicCamera(math3d.Vec3{Y: 0.5}, 0.25, 1, 0.05, 2)
+		cam.LookAt(math3d.Vec3{Y: 1.0}, math3d.Vec3{Z: -1})
+		img, err := renderSceneCamera(scene, cam, CameraRenderOptions{
+			Width: 6, Height: 6, Samples: 2, DirectOnly: true, Seed: 2,
+			Caustics: &CausticsOptions{Photons: 40_000, GatherRadius: 0.06, MaxBounces: 4},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var luma float32
+		for _, c := range img.Pix {
+			luma += luminance(c)
+		}
+		luma /= float32(len(img.Pix))
+		if !(luma > 0.5) {
+			t.Errorf("clearcoat-on-rough-base reflective caustic luma=%.4f, want > 0.5", luma)
+		}
+	})
+
+	t.Run("soft directional light respects off-axis upstream occluder", func(t *testing.T) {
+		// Wide soft sun cone (Angle = 40 deg) with an opaque canopy placed high and laterally offset.
+		// Without Euclidean upstreamDistance, tilted rays can originate below the off-axis canopy and leak light.
+		canopy := StaticMesh{
+			Object:   "canopy",
+			Mesh:     cameraQuad(20),
+			World:    math3d.Translate(math3d.Vec3{X: 5, Y: 6}).Mul(math3d.RotateX(-math.Pi / 2)),
+			Material: Material{BaseColor: math3d.Vec3One(), Roughness: 1, DoubleSided: true},
+		}
+		// Place a distant side wall at x = -12 so sceneBounds spans horizontally and pushes off-axis corners.
+		farPillar := StaticMesh{
+			Object:   "pillar",
+			Mesh:     unitBoxMesh(t),
+			World:    math3d.Translate(math3d.Vec3{X: -12, Y: 0.5}),
+			Material: floorMat,
+		}
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{Object: "floor", Mesh: floorMesh, World: floorWorld, Material: floorMat},
+				{Object: "glass", Mesh: sphere, World: math3d.Translate(math3d.Vec3{Y: 0.75}), Material: glassMat},
+				canopy,
+				farPillar,
+			},
+			Lights: []StaticLight{{
+				Kind:      LightDirectional,
+				Direction: math3d.Vec3{Y: -1},
+				Color:     math3d.Vec3One(),
+				Intensity: 4,
+				Angle:     math3d.DegToRad(40),
+			}},
+		}
+		img, err := renderSceneCamera(scene, topDownFloorCamera(0.2, 0.25), CameraRenderOptions{
+			Width: 6, Height: 6, Samples: 2, DirectOnly: true, Seed: 5,
+			Caustics: &CausticsOptions{Photons: 30_000, GatherRadius: 0.05},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, c := range img.Pix {
+			if c != (math3d.Vec3{}) {
+				t.Fatalf("pixel %d = %v, want zero (blocked by upstream canopy under soft sun)", i, c)
+			}
+		}
+	})
+
+	t.Run("normal-mapped diffuse receiver gathers caustic without dropping or fireflies", func(t *testing.T) {
+		// Create a strongly tilted tangent-space normal map (~65 deg tilt from geometric +Y normal).
+		nmap := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+		// Normal (0.90, 0.0, 0.436) encoded in [0,255]: R=242, G=128, B=183.
+		nmap.SetNRGBA(0, 0, color.NRGBA{R: 242, G: 128, B: 183, A: 255})
+		bumpFloor := cameraQuad(10)
+		tan := math3d.Vec4{X: 1, W: 1}
+		bumpFloor.Tangents = []math3d.Vec4{tan, tan, tan, tan}
+		bumpMat := Material{
+			BaseColor:     math3d.Vec3One(),
+			Roughness:     0.9,
+			NormalTexture: nmap,
+			NormalScale:   1,
+		}
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{Object: "floor", Mesh: bumpFloor, World: floorWorld, Material: bumpMat},
+				{Object: "glass", Mesh: sphere, World: math3d.Translate(math3d.Vec3{Y: 0.75}), Material: glassMat},
+			},
+			Lights: []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{Y: -1}, Color: math3d.Vec3One(), Intensity: 3}},
+		}
+		img, err := renderSceneCamera(scene, topDownFloorCamera(0.2, 0.25), CameraRenderOptions{
+			Width: 6, Height: 6, Samples: 2, DirectOnly: true, Seed: 9,
+			Caustics: &CausticsOptions{Photons: 40_000, GatherRadius: 0.05},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sum, maxC float32
+		for _, c := range img.Pix {
+			if !isFiniteVec3(c) {
+				t.Fatalf("non-finite pixel %v on normal-mapped receiver", c)
+			}
+			l := luminance(c)
+			sum += l
+			maxC = max(maxC, l)
+		}
+		avg := sum / float32(len(img.Pix))
+		if !(avg > 1.0 && maxC < 500) {
+			t.Errorf("normal-mapped caustic receiver avg=%.4f max=%.4f, want bright non-firefly caustic", avg, maxC)
+		}
+	})
+
+	t.Run("DoubleSided multi-pane shadow transmittance and huge BaseColor Inf guard", func(t *testing.T) {
+		tint := math3d.Vec3{X: 0.5, Y: 0.8, Z: 0.6}
+		thinMat := Material{BaseColor: tint, Roughness: 0, Transmission: 1, IOR: 1.5, DoubleSided: true}
+		light := StaticLight{Kind: LightDirectional, Direction: math3d.Vec3{Y: -1}, Color: math3d.Vec3One(), Intensity: 4}
+		bare := &Scene{
+			Meshes: []StaticMesh{{Object: "floor", Mesh: floorMesh, World: floorWorld, Material: floorMat}},
+			Lights: []StaticLight{light},
+		}
+		twoSheets := &Scene{
+			Meshes: []StaticMesh{
+				{Object: "floor", Mesh: floorMesh, World: floorWorld, Material: floorMat},
+				// Two single-sided quads marked DoubleSided=true facing opposite directions (simulating two thin panes sharing a material).
+				{Object: "sheet1", Mesh: cameraQuad(2), World: math3d.Translate(math3d.Vec3{Y: 1.0}).Mul(math3d.RotateX(-math.Pi / 2)), Material: thinMat},
+				{Object: "sheet2", Mesh: cameraQuad(2), World: math3d.Translate(math3d.Vec3{Y: 1.5}).Mul(math3d.RotateX(math.Pi / 2)), Material: thinMat},
+			},
+			Lights: []StaticLight{light},
+		}
+		cam := topDownFloorCamera(0.6, 0.2)
+		opts := CameraRenderOptions{Width: 4, Height: 4, Samples: 2, DirectOnly: true, Seed: 1, TransmissiveShadows: true}
+		bImg, err := renderSceneCamera(bare, cam, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sImg, err := renderSceneCamera(twoSheets, cam, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		oneMinusF := 1 - fresnelDielectric(1, 1.5)
+		// Each DoubleSided thin sheet must apply tint * (1-F), so two sheets apply (tint * (1-F))^2.
+		want := math3d.Vec3{
+			X: tint.X * tint.X * oneMinusF * oneMinusF,
+			Y: tint.Y * tint.Y * oneMinusF * oneMinusF,
+			Z: tint.Z * tint.Z * oneMinusF * oneMinusF,
+		}
+		got := math3d.Vec3{
+			X: sImg.Pix[0].X / bImg.Pix[0].X,
+			Y: sImg.Pix[0].Y / bImg.Pix[0].Y,
+			Z: sImg.Pix[0].Z / bImg.Pix[0].Z,
+		}
+		if relErr(got.X, want.X) > 0.015 || relErr(got.Y, want.Y) > 0.015 || relErr(got.Z, want.Z) > 0.015 {
+			t.Errorf("two DoubleSided panes ratio=%v, want %v", got, want)
+		}
+
+		// Overflowing BaseColor stacked across panes must never produce +Inf/NaN.
+		hugeMat := Material{BaseColor: math3d.Vec3{X: 1e25, Y: 1e25, Z: 1e25}, Roughness: 0, Transmission: 1, IOR: 1.5, DoubleSided: true}
+		hugeScene := &Scene{
+			Meshes: []StaticMesh{
+				{Object: "floor", Mesh: floorMesh, World: floorWorld, Material: floorMat},
+				{Object: "h1", Mesh: cameraQuad(2), World: math3d.Translate(math3d.Vec3{Y: 1.0}).Mul(math3d.RotateX(-math.Pi / 2)), Material: hugeMat},
+				{Object: "h2", Mesh: cameraQuad(2), World: math3d.Translate(math3d.Vec3{Y: 1.5}).Mul(math3d.RotateX(-math.Pi / 2)), Material: hugeMat},
+			},
+			Lights: []StaticLight{light},
+		}
+		hImg, err := renderSceneCamera(hugeScene, cam, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, c := range hImg.Pix {
+			if !isFiniteVec3(c) {
+				t.Fatalf("huge BaseColor pixel %d = %v, want finite", i, c)
+			}
+		}
+	})
+
+	t.Run("overlapping stacked glass targets conserve flux without double-counting", func(t *testing.T) {
+		box := unitBoxMesh(t)
+		light := StaticLight{Kind: LightDirectional, Direction: math3d.Vec3{Y: -1}, Color: math3d.Vec3One(), Intensity: 4}
+		// Two stacked flat glass boxes directly overlapping along the directional light.
+		// Expected normal transmittance across 4 air-glass interfaces: (1 - F)^4 = 0.96^4 = 0.8493 (plus tiny internal bounce).
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{Object: "floor", Mesh: floorMesh, World: floorWorld, Material: floorMat},
+				{Object: "pane1", Mesh: box, World: math3d.Translate(math3d.Vec3{Y: 1.0}).Mul(math3d.Scale(math3d.Vec3{X: 2, Y: 0.05, Z: 2})), Material: glassMat},
+				{Object: "pane2", Mesh: box, World: math3d.Translate(math3d.Vec3{Y: 1.6}).Mul(math3d.Scale(math3d.Vec3{X: 2, Y: 0.05, Z: 2})), Material: glassMat},
+			},
+			Lights: []StaticLight{light},
+		}
+		bare := &Scene{
+			Meshes: []StaticMesh{{Object: "floor", Mesh: floorMesh, World: floorWorld, Material: floorMat}},
+			Lights: []StaticLight{light},
+		}
+		cam := topDownFloorCamera(0.5, 0.4)
+		bareImg, err := renderSceneCamera(bare, cam, CameraRenderOptions{Width: 6, Height: 6, Samples: 2, DirectOnly: true, Seed: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stackImg, err := renderSceneCamera(scene, cam, CameraRenderOptions{
+			Width: 6, Height: 6, Samples: 2, DirectOnly: true, Seed: 1, Workers: 2,
+			Caustics: &CausticsOptions{Photons: 60_000, GatherRadius: 0.15, MaxBounces: 8},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var bareL, stackL float32
+		for i := range bareImg.Pix {
+			bareL += luminance(bareImg.Pix[i])
+			stackL += luminance(stackImg.Pix[i])
+		}
+		ratio := stackL / bareL
+		want := float32(math.Pow(float64(1-fresnelDielectric(1, 1.5)), 4))
+		t.Logf("two stacked panes caustic ratio=%.4f want~%.4f", ratio, want)
+		if math.Abs(float64(ratio-want)) > 0.08 {
+			t.Errorf("overlapping stacked glass panes ratio=%.4f differs from %.4f (double-counting?)", ratio, want)
+		}
+	})
+
+	t.Run("point light inside glass sphere and finite Range attenuation", func(t *testing.T) {
+		// Point light sitting INSIDE a glass sphere centered at (0, 1.0, 0) of radius 0.5.
+		insideScene := &Scene{
+			Meshes: []StaticMesh{
+				{Object: "floor", Mesh: floorMesh, World: floorWorld, Material: floorMat},
+				{Object: "glass", Mesh: sphere, World: math3d.Translate(math3d.Vec3{Y: 1.0}), Material: glassMat},
+			},
+			Lights: []StaticLight{{Kind: LightPoint, Position: math3d.Vec3{Y: 1.0}, Color: math3d.Vec3One(), Intensity: 20}},
+		}
+		img, err := renderSceneCamera(insideScene, topDownFloorCamera(0.3, 0.5), CameraRenderOptions{
+			Width: 4, Height: 4, Samples: 2, DirectOnly: true, Seed: 3,
+			Caustics: &CausticsOptions{Photons: 40_000, GatherRadius: 0.12},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !(luminance(img.Pix[0]) > 0.5) {
+			t.Errorf("point light inside glass sphere gave floor radiance %v, want > 0.5", img.Pix[0])
+		}
+
+		// Finite Range below floor distance must cut off caustic cleanly.
+		shortRange := &Scene{
+			Meshes: []StaticMesh{
+				{Object: "floor", Mesh: floorMesh, World: floorWorld, Material: floorMat},
+				{Object: "glass", Mesh: sphere, World: math3d.Translate(math3d.Vec3{Y: 0.75}), Material: glassMat},
+			},
+			Lights: []StaticLight{{Kind: LightPoint, Position: math3d.Vec3{Y: 3.0}, Color: math3d.Vec3One(), Intensity: 40, Range: 2.5}},
+		}
+		rImg, err := renderSceneCamera(shortRange, topDownFloorCamera(0.2, 0.25), CameraRenderOptions{
+			Width: 4, Height: 4, Samples: 2, DirectOnly: true, Seed: 3,
+			Caustics: &CausticsOptions{Photons: 20_000, GatherRadius: 0.05},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, c := range rImg.Pix {
+			if c != (math3d.Vec3{}) {
+				t.Fatalf("finite Range=2.5 (floor at dist 3.0) pixel %d = %v, want zero", i, c)
+			}
+		}
+	})
+
+	t.Run("textured MetallicRoughnessTexture glass still generates caustics", func(t *testing.T) {
+		// glTF-style material with scalar Roughness=1.0 and MetallicRoughnessTexture green=0 (smooth).
+		mrTex := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+		mrTex.SetNRGBA(0, 0, color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+		texGlass := Material{
+			BaseColor:                math3d.Vec3One(),
+			Roughness:                1.0,
+			Transmission:             1.0,
+			IOR:                      1.5,
+			MetallicRoughnessTexture: mrTex,
+		}
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{Object: "floor", Mesh: floorMesh, World: floorWorld, Material: floorMat},
+				{Object: "glass", Mesh: sphere, World: math3d.Translate(math3d.Vec3{Y: 0.75}), Material: texGlass},
+			},
+			Lights: []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{Y: -1}, Color: math3d.Vec3One(), Intensity: 3}},
+		}
+		img, err := renderSceneCamera(scene, topDownFloorCamera(0.2, 0.2), CameraRenderOptions{
+			Width: 4, Height: 4, Samples: 2, DirectOnly: true, Seed: 5,
+			Caustics: &CausticsOptions{Photons: 40_000, GatherRadius: 0.05},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sum float32
+		for _, c := range img.Pix {
+			sum += luminance(c)
+		}
+		avg := sum / float32(len(img.Pix))
+		if !(avg > 3.0) {
+			t.Errorf("textured smooth glass caustic avg = %.4f, want > 3.0", avg)
+		}
+	})
+
+	t.Run("spotConeAttenuation edge cases and probe spot light cone", func(t *testing.T) {
+		spotDir := math3d.Vec3{Y: -1}
+		onAxis := math3d.Vec3{Y: 1}  // toLight pointing from floor straight up to light
+		behind := math3d.Vec3{Y: -1} // surface is behind the spot light
+
+		// InnerConeAngle >= OuterConeAngle clamps cleanly without NaN and returns 1 on-axis, 0 behind.
+		equalCone := &StaticLight{Kind: LightSpot, InnerConeAngle: 0.5, OuterConeAngle: 0.4}
+		if got := spotConeAttenuation(equalCone, spotDir, onAxis); got != 1 {
+			t.Errorf("inner>=outer on-axis = %v, want 1", got)
+		}
+		if got := spotConeAttenuation(equalCone, spotDir, behind); got != 0 {
+			t.Errorf("inner>=outer behind = %v, want 0", got)
+		}
+		// OuterConeAngle > pi/2 clamps to pi/2.
+		wideCone := &StaticLight{Kind: LightSpot, InnerConeAngle: 0.2, OuterConeAngle: 2.5}
+		if got := spotConeAttenuation(wideCone, spotDir, onAxis); got != 1 {
+			t.Errorf("outer>pi/2 on-axis = %v, want 1", got)
+		}
+		if got := spotConeAttenuation(wideCone, spotDir, behind); got != 0 {
+			t.Errorf("outer>pi/2 behind = %v, want 0", got)
+		}
+		// Zero/NaN outer cone returns 0.
+		for _, bad := range []float32{0, -0.5, float32(math.NaN())} {
+			if got := spotConeAttenuation(&StaticLight{Kind: LightSpot, OuterConeAngle: bad}, spotDir, onAxis); got != 0 {
+				t.Errorf("outer=%v returned %v, want 0", bad, got)
+			}
+		}
+
+		// Verify BakeLightProbeGrid respects spot cone attenuation (probes.go uses ConeScaleOffset).
+		spot := StaticLight{
+			Kind:           LightSpot,
+			Position:       math3d.Vec3{Y: 2},
+			Direction:      math3d.Vec3{Y: -1},
+			Color:          math3d.Vec3One(),
+			Intensity:      10,
+			InnerConeAngle: math3d.DegToRad(15),
+			OuterConeAngle: math3d.DegToRad(30),
+		}
+		probeScene := &Scene{Lights: []StaticLight{spot}}
+		// Probe directly in front of the spot at (0, 0, 0) vs probe behind the spot at (0, 4, 0).
+		inFront, err := BakeLightProbeGrid(nil, probeScene, math3d.AABB{Min: math3d.Vec3{}, Max: math3d.Vec3{}}, [3]int{1, 1, 1}, Options{ProbeSamples: 8})
+		if err != nil {
+			t.Fatal(err)
+		}
+		behindGrid, err := BakeLightProbeGrid(nil, probeScene, math3d.AABB{Min: math3d.Vec3{Y: 4}, Max: math3d.Vec3{Y: 4}}, [3]int{1, 1, 1}, Options{ProbeSamples: 8})
+		if err != nil {
+			t.Fatal(err)
+		}
+		frontE := inFront.Probes[0].Evaluate(math3d.Vec3{Y: 1})
+		behindE := behindGrid.Probes[0].Evaluate(math3d.Vec3{Y: -1})
+		if !(frontE[0] > 0.5) {
+			t.Errorf("probe inside spot cone irradiance = %v, want > 0.5", frontE)
+		}
+		if behindE[0] > 1e-5 || behindE[1] > 1e-5 || behindE[2] > 1e-5 {
+			t.Errorf("probe behind spot light irradiance = %v, want 0", behindE)
+		}
+	})
+}
