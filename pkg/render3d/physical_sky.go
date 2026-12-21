@@ -8,7 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// PhysicalSky configures [PhysicalSkyHDRCubemap]: an Earth-like atmosphere lit by one sun, seen from just above the ground.
+// PhysicalSky configures [PhysicalSkyHDRCubemap]: a planet's atmosphere lit by one sun, seen from an observer above the ground.
 type PhysicalSky struct {
 	// SunDirection is the direction from the scene toward the sun, in the sky's own frame (before Rotation). It need not be unit length but must be non-zero.
 	SunDirection math3d.Vec3
@@ -20,20 +20,54 @@ type PhysicalSky struct {
 	Rotation math3d.Quat
 	// GroundColor is the linear albedo of the ground below the horizon, lit by the sun and the sky.
 	GroundColor [3]float32
+	// Atmosphere describes the planet, its atmosphere and the observer's altitude; nil means [EarthAtmosphere].
+	Atmosphere *PhysicalSkyAtmosphere
 }
 
-// Atmosphere constants of PhysicalSkyHDRCubemap, in meters.
+// PhysicalSkyAtmosphere describes the planet and atmosphere of a [PhysicalSky] and how high above the ground the observer stands. Lengths are in meters and coefficients per meter; start from [EarthAtmosphere] and change the fields that differ.
+type PhysicalSkyAtmosphere struct {
+	// PlanetRadius is the radius of the planet's ground sphere; it must be positive.
+	PlanetRadius float64
+	// AtmosphereHeight is the thickness of the atmosphere above the ground, beyond which lies empty space; it must be positive.
+	AtmosphereHeight float64
+	// ObserverAltitude is the observer's height above the ground; it must be positive. An observer above AtmosphereHeight looks down on the planet and sees the atmosphere as a lit limb around it against black space.
+	ObserverAltitude float64
+	// RayleighScattering is the Rayleigh scattering coefficient at ground level for linear red, green and blue; each must be non-negative.
+	RayleighScattering [3]float64
+	// RayleighScaleHeight is the height over which the density of the Rayleigh-scattering gas falls by a factor of e; it must be positive.
+	RayleighScaleHeight float64
+	// MieScattering is the Mie (aerosol and haze) scattering coefficient at ground level, the same for every channel; it must be non-negative. The particles also absorb, so their extinction is MieScattering / 0.9.
+	MieScattering float64
+	// MieScaleHeight is the height over which the aerosol density falls by a factor of e; it must be positive.
+	MieScaleHeight float64
+	// MieG is the Henyey-Greenstein anisotropy of Mie scattering, in (-1, 1): positive values scatter forward into a glow around the sun, and 0 scatters evenly.
+	MieG float64
+	// OzoneAbsorption is the absorption coefficient for linear red, green and blue at the peak of an ozone layer centered at 5/12 of AtmosphereHeight, whose density falls linearly to zero AtmosphereHeight/4 above and below the peak (25 km and 15 km on Earth). Each must be non-negative; zero, as in [EarthAtmosphere], leaves the layer out. Earth's ozone is about {0.65e-6, 1.881e-6, 0.085e-6}, which keeps the zenith blue at sunset.
+	OzoneAbsorption [3]float64
+}
+
+// EarthAtmosphere returns the atmosphere [PhysicalSkyHDRCubemap] uses when PhysicalSky.Atmosphere is nil: an observer 1 m above a 6360 km planet under a 60 km atmosphere, with Earth's sea-level Rayleigh scattering (8 km scale height) and Mie scattering of 21e-6 per meter (1.2 km scale height, g = 0.76), and no ozone.
+func EarthAtmosphere() PhysicalSkyAtmosphere {
+	return PhysicalSkyAtmosphere{
+		PlanetRadius:        6360e3,
+		AtmosphereHeight:    60e3,
+		ObserverAltitude:    1,
+		RayleighScattering:  [3]float64{5.802e-6, 13.558e-6, 33.1e-6},
+		RayleighScaleHeight: 8000,
+		MieScattering:       21e-6,
+		MieScaleHeight:      1200,
+		MieG:                0.76,
+	}
+}
+
+// Integration and table constants of PhysicalSkyHDRCubemap.
 const (
-	physSkyPlanetRadius     = 6360e3
-	physSkyAtmosphereRadius = 6420e3
-	physSkyObserverHeight   = 1.0
-	physSkyRayleighHeight   = 8000.0
-	physSkyMieHeight        = 1200.0
-	physSkyMieScattering    = 21e-6
-	physSkyMieExtinction    = physSkyMieScattering / 0.9
-	physSkyMieG             = 0.76
-	physSkyViewSamples      = 16
-	physSkyLightSamples     = 8
+	physSkyViewSamples  = 16
+	physSkyLightSamples = 8
+	// physSkyMieAlbedo is the fraction of the Mie extinction that scatters rather than absorbs.
+	physSkyMieAlbedo = 0.9
+	// physSkyGroundEyeHeight is the height above the ground, in meters, from which the zenith radiance that lights the ground is integrated (capped at half the atmosphere's height).
+	physSkyGroundEyeHeight = 1.0
 	// physSkySunAngularRadius is the real sun disk's angular radius in radians (0.2665 degrees).
 	physSkySunAngularRadius = 0.004652
 	// physSkySunDiskRadiance is the sun disk's radiance per unit of SunColor: bright enough to stand out in the skybox and the specular reflections, while the disk's total energy (this times its solid angle, under 1% of SunColor) stays small next to the directional light that already lights the scene.
@@ -43,14 +77,55 @@ const (
 	// physSkyLUTElevations and physSkyLUTAzimuths size the per-hemisphere sky-view table the cubemap texels are looked up in.
 	physSkyLUTElevations = 64
 	physSkyLUTAzimuths   = 64
+	// physSkyMinBandDip is the horizon dip, in radians (about 0.06 degrees), above which the directions between the planet's horizon and the horizontal get rows of their own in the sky-view table. Below it the band is narrower than a texel of a 2048-pixel face and is drawn as the horizontal, which keeps the table of an observer within about 3 m of an Earth-sized planet's ground, EarthAtmosphere's included, free of band rows.
+	physSkyMinBandDip = 1e-3
 )
 
-// physSkyRayleigh is the Rayleigh scattering coefficient at sea level per meter for linear red, green and blue.
-var physSkyRayleigh = [3]float64{5.802e-6, 13.558e-6, 33.1e-6}
+// validatePhysicalSkyAtmosphere reports the first invalid field of a.
+func validatePhysicalSkyAtmosphere(a *PhysicalSkyAtmosphere) error {
+	positive := []struct {
+		name  string
+		value float64
+	}{
+		{"planet radius", a.PlanetRadius},
+		{"atmosphere height", a.AtmosphereHeight},
+		{"observer altitude", a.ObserverAltitude},
+		{"Rayleigh scale height", a.RayleighScaleHeight},
+		{"Mie scale height", a.MieScaleHeight},
+	}
+	for _, f := range positive {
+		if !physFinite(f.value) || f.value <= 0 {
+			return fmt.Errorf("%w: physical sky %s %v must be finite and positive", ErrInvalidCubemap, f.name, f.value)
+		}
+	}
+	if outer := a.PlanetRadius + max(a.AtmosphereHeight, a.ObserverAltitude); !physFinite(outer * outer) {
+		return fmt.Errorf("%w: physical sky planet radius %v plus atmosphere height %v or observer altitude %v is too large", ErrInvalidCubemap, a.PlanetRadius, a.AtmosphereHeight, a.ObserverAltitude)
+	}
+	for _, f := range []struct {
+		name  string
+		value [3]float64
+	}{
+		{"Rayleigh scattering", a.RayleighScattering},
+		{"Mie scattering", [3]float64{a.MieScattering, a.MieScattering, a.MieScattering}},
+		{"ozone absorption", a.OzoneAbsorption},
+	} {
+		for _, v := range f.value {
+			if !physFinite(v) || v < 0 {
+				return fmt.Errorf("%w: physical sky %s %v must be finite and non-negative", ErrInvalidCubemap, f.name, f.value)
+			}
+		}
+	}
+	if !physFinite(a.MieG) || a.MieG <= -1 || a.MieG >= 1 {
+		return fmt.Errorf("%w: physical sky Mie g %v must be in (-1, 1)", ErrInvalidCubemap, a.MieG)
+	}
+	return nil
+}
 
-// PhysicalSkyHDRCubemap bakes a linear HDR cubemap of an atmospheric sky with analytic single scattering: Rayleigh scattering (Earth sea-level coefficients, 8 km scale height) plus Mie scattering (1.2 km scale height, Henyey-Greenstein g = 0.76), integrated with a fixed 16 view-ray and 8 light-ray samples so the result is bit-for-bit deterministic. The observer stands 1 m above a 6360 km planet under a 60 km atmosphere; the sun disk is limb-darkened and dimmed by the atmosphere along the view ray, and the lower hemisphere shows the ground lit by the sun and the sky. A sun below the horizon leaves the sky dark, since this model has no multiple scattering or night sky.
+func physFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// PhysicalSkyHDRCubemap bakes a linear HDR cubemap of an atmospheric sky with analytic single scattering: Rayleigh scattering plus Mie scattering with a Henyey-Greenstein phase function, and optionally ozone absorption, integrated with a fixed 16 view-ray and 8 light-ray samples so the result is bit-for-bit deterministic. PhysicalSky.Atmosphere sets the planet, the atmosphere and the observer's altitude, and nil means [EarthAtmosphere]: an observer 1 m above a 6360 km planet under a 60 km atmosphere. The sun disk is limb-darkened and dimmed by the atmosphere along the view ray, and directions below the planet's horizon, which dips further as the observer climbs, show the ground lit by the sun and the sky. The ground's sky light is the zenith radiance seen from just above the ground below the observer, cut off where the sun is so far below the local horizon that the whole atmosphere above is in the planet's shadow. An observer above the atmosphere sees black space above the lit limb of the atmosphere. A sun below the horizon leaves the sky dark once the atmosphere above the observer is in the planet's shadow, since this model has no multiple scattering or night sky.
 //
-// The integral is evaluated on a fixed sky-view table of 64 elevations per hemisphere by 64 azimuths around the sun, so the cost of the scattering is the same for every faceSize. It returns an error wrapping [ErrInvalidCubemap] when faceSize is not positive or any input is non-finite, a color is negative, SunDiskScale is negative or SunDirection is zero.
+// The integral is evaluated on a fixed sky-view table of 64 elevations per hemisphere by 64 azimuths around the sun, plus 64 elevations between the planet's horizon and the horizontal once it dips more than about 0.06 degrees, so the cost of the scattering is the same for every faceSize. It returns an error wrapping [ErrInvalidCubemap] when faceSize is not positive or any input is non-finite, a color is negative, SunDiskScale is negative, SunDirection is zero, or Atmosphere has a radius, height, altitude or scale height that is not positive, a negative coefficient, or MieG outside (-1, 1).
 func PhysicalSkyHDRCubemap(p PhysicalSky, faceSize int) (*HDRCubemap, error) {
 	if faceSize <= 0 {
 		return nil, fmt.Errorf("%w: faceSize %d must be positive", ErrInvalidCubemap, faceSize)
@@ -68,6 +143,11 @@ func PhysicalSkyHDRCubemap(p PhysicalSky, faceSize int) (*HDRCubemap, error) {
 	}
 	if !finite(p.Rotation.X) || !finite(p.Rotation.Y) || !finite(p.Rotation.Z) || !finite(p.Rotation.W) {
 		return nil, fmt.Errorf("%w: physical sky rotation %v must be finite", ErrInvalidCubemap, p.Rotation)
+	}
+	if p.Atmosphere != nil {
+		if err := validatePhysicalSkyAtmosphere(p.Atmosphere); err != nil {
+			return nil, err
+		}
 	}
 	cm, err := NewHDRCubemap(faceSize)
 	if err != nil {
@@ -136,33 +216,69 @@ func PhysicalSkyHDRCubemap(p PhysicalSky, faceSize int) (*HDRCubemap, error) {
 	return cm, nil
 }
 
-// physSkyAtmosphere evaluates the single-scattering integral for one PhysicalSky in the sky's own frame, with the observer at the origin of the horizon and the planet center physSkyPlanetRadius+physSkyObserverHeight below it.
+// physSkyAtmosphere evaluates the single-scattering integral for one PhysicalSky in the sky's own frame, with the observer on the +Y axis above the planet center at the origin.
 type physSkyAtmosphere struct {
 	sun      [3]float64
 	sunColor [3]float64
 	ground   [3]float64
-	// skyIrradiance is the sky's irradiance on flat ground, approximated as pi times the zenith radiance.
+	// skyIrradiance is the sky's irradiance on flat ground, approximated as pi times the zenith radiance seen from physSkyGroundEyeHeight above the ground below the observer.
 	skyIrradiance [3]float64
+	// skyLightMinSin is minus the sine of the sun's elevation below a ground point's horizon at which the top of the atmosphere straight above it enters the planet's shadow; a ground point whose sun is lower gets no sky light.
+	skyLightMinSin float64
+
+	planetRadius, topRadius float64
+	observer                [3]float64
+	// dip is the angle below the horizontal at which the observer's view first meets the ground.
+	dip float64
+
+	rayleigh                     [3]float64
+	rayleighHeight, mieHeight    float64
+	mieScattering, mieExtinction float64
+	mieG                         float64
+	ozone                        [3]float64
+	hasOzone                     bool
+	ozoneCenter, ozoneHalfWidth  float64
+}
+
+// physOpticalDepth holds the Rayleigh, Mie and ozone optical depths along a path, in density-weighted meters.
+type physOpticalDepth struct {
+	r, m, o float64
 }
 
 func newPhysSkyAtmosphere(p PhysicalSky) *physSkyAtmosphere {
-	a := &physSkyAtmosphere{
-		sun: physNormalize([3]float64{float64(p.SunDirection.X), float64(p.SunDirection.Y), float64(p.SunDirection.Z)}),
+	atm := EarthAtmosphere()
+	if p.Atmosphere != nil {
+		atm = *p.Atmosphere
 	}
+	a := &physSkyAtmosphere{
+		sun:            physNormalize([3]float64{float64(p.SunDirection.X), float64(p.SunDirection.Y), float64(p.SunDirection.Z)}),
+		planetRadius:   atm.PlanetRadius,
+		topRadius:      atm.PlanetRadius + atm.AtmosphereHeight,
+		observer:       [3]float64{0, atm.PlanetRadius + atm.ObserverAltitude, 0},
+		rayleigh:       atm.RayleighScattering,
+		rayleighHeight: atm.RayleighScaleHeight,
+		mieHeight:      atm.MieScaleHeight,
+		mieScattering:  atm.MieScattering,
+		mieExtinction:  atm.MieScattering / physSkyMieAlbedo,
+		mieG:           atm.MieG,
+		ozone:          atm.OzoneAbsorption,
+		hasOzone:       atm.OzoneAbsorption != [3]float64{},
+		ozoneCenter:    atm.AtmosphereHeight * 5 / 12,
+		ozoneHalfWidth: atm.AtmosphereHeight / 4,
+	}
+	a.dip = math.Acos(a.planetRadius / a.observer[1])
+	shadow := a.planetRadius / a.topRadius
+	a.skyLightMinSin = math.Sqrt(1 - shadow*shadow)
 	for c := range 3 {
 		a.sunColor[c] = float64(p.SunColor[c])
 		a.ground[c] = float64(p.GroundColor[c])
 	}
-	zenith := a.scatter([3]float64{0, 1, 0})
+	eye := [3]float64{0, a.planetRadius + min(physSkyGroundEyeHeight, atm.AtmosphereHeight/2), 0}
+	zenith := a.scatter(eye, [3]float64{0, 1, 0})
 	for c := range 3 {
 		a.skyIrradiance[c] = math.Pi * zenith[c]
 	}
 	return a
-}
-
-// physSkyObserver returns the observer's position relative to the planet center.
-func physSkyObserver() [3]float64 {
-	return [3]float64{0, physSkyPlanetRadius + physSkyObserverHeight, 0}
 }
 
 // physRaySphere returns the distance along unit dir from origin to the far intersection with the sphere of radius r about the planet center, and the near positive intersection when the ray hits it from outside. ok is false when the ray misses.
@@ -177,28 +293,39 @@ func physRaySphere(origin, dir [3]float64, r float64) (near, far float64, ok boo
 	return -b - sq, -b + sq, true
 }
 
-// physGroundHit returns the distance to the ground along dir from origin, if the ray reaches it.
-func physGroundHit(origin, dir [3]float64) (float64, bool) {
-	near, _, ok := physRaySphere(origin, dir, physSkyPlanetRadius)
+// groundHit returns the distance to the ground along dir from origin, if the ray reaches it.
+func (a *physSkyAtmosphere) groundHit(origin, dir [3]float64) (float64, bool) {
+	near, _, ok := physRaySphere(origin, dir, a.planetRadius)
 	if !ok || near <= 0 {
 		return 0, false
 	}
 	return near, true
 }
 
-// lightOpticalDepth returns the Rayleigh and Mie optical depths (in scale-height-weighted meters) from pos toward the sun, and false when the planet blocks the sun.
-func (a *physSkyAtmosphere) lightOpticalDepth(pos [3]float64) (odR, odM float64, lit bool) {
-	if _, hit := physGroundHit(pos, a.sun); hit {
-		return 0, 0, false
+// densities returns the Rayleigh and Mie densities at height h above the ground relative to ground level, and the ozone density relative to its peak (zero without ozone).
+func (a *physSkyAtmosphere) densities(h float64) (r, m, o float64) {
+	r = math.Exp(-h / a.rayleighHeight)
+	m = math.Exp(-h / a.mieHeight)
+	if a.hasOzone {
+		o = max(0, 1-math.Abs(h-a.ozoneCenter)/a.ozoneHalfWidth)
 	}
-	_, far, _ := physRaySphere(pos, a.sun, physSkyAtmosphereRadius)
+	return r, m, o
+}
+
+// lightOpticalDepth returns the optical depths from pos toward the sun, and false when the planet blocks the sun.
+func (a *physSkyAtmosphere) lightOpticalDepth(pos [3]float64) (od physOpticalDepth, lit bool) {
+	if _, hit := a.groundHit(pos, a.sun); hit {
+		return od, false
+	}
+	_, far, _ := physRaySphere(pos, a.sun, a.topRadius)
 	for i := range physSkyLightSamples {
 		t, ds := physSample(far, i, physSkyLightSamples)
-		h := physLen(physAdd(pos, physScale(a.sun, t))) - physSkyPlanetRadius
-		odR += math.Exp(-h/physSkyRayleighHeight) * ds
-		odM += math.Exp(-h/physSkyMieHeight) * ds
+		dR, dM, dO := a.densities(physLen(physAdd(pos, physScale(a.sun, t))) - a.planetRadius)
+		od.r += dR * ds
+		od.m += dM * ds
+		od.o += dO * ds
 	}
-	return odR, odM, true
+	return od, true
 }
 
 // physSample returns the distance and step length of sample i of n along a ray of the given length. Samples are spaced by the square of their index, t = length*s*s for s = (i+0.5)/n, so they crowd near the ray's start, where it is lowest and the air densest; the step is dt/ds/n = 2*length*s/n.
@@ -207,67 +334,81 @@ func physSample(length float64, i, n int) (t, ds float64) {
 	return length * s * s, 2 * length * s / float64(n)
 }
 
-func physTransmittance(odR, odM float64) [3]float64 {
+func (a *physSkyAtmosphere) transmittance(od physOpticalDepth) [3]float64 {
 	var t [3]float64
 	for c := range 3 {
-		t[c] = math.Exp(-(physSkyRayleigh[c]*odR + physSkyMieExtinction*odM))
+		e := a.rayleigh[c]*od.r + a.mieExtinction*od.m
+		if a.hasOzone {
+			e += a.ozone[c] * od.o
+		}
+		t[c] = math.Exp(-e)
 	}
 	return t
 }
 
-// physViewSegment returns the length of the view ray inside the atmosphere and whether it ends on the ground.
-func physViewSegment(dir [3]float64) (float64, bool) {
-	o := physSkyObserver()
-	if t, hit := physGroundHit(o, dir); hit {
-		return t, true
+// viewSegment returns the distances along unit dir from origin at which the ray enters and leaves the atmosphere, and whether it ends on the ground. ok is false when the ray misses the atmosphere, which only an origin above it can do.
+func (a *physSkyAtmosphere) viewSegment(origin, dir [3]float64) (start, end float64, ground, ok bool) {
+	near, far, hit := physRaySphere(origin, dir, a.topRadius)
+	if !hit || far <= 0 {
+		return 0, 0, false, false
 	}
-	_, far, _ := physRaySphere(o, dir, physSkyAtmosphereRadius)
-	return far, false
+	start = max(near, 0)
+	if t, g := a.groundHit(origin, dir); g {
+		return start, t, true, true
+	}
+	return start, far, false, true
 }
 
-// viewTransmittance returns the transmittance from the observer along dir to the end of the atmosphere, or zero when the ray ends on the ground.
+// viewTransmittance returns the transmittance from the observer along dir through the atmosphere, one for a ray that misses it, or zero and false when the ray ends on the ground.
 func (a *physSkyAtmosphere) viewTransmittance(dir [3]float64) ([3]float64, bool) {
-	length, hitGround := physViewSegment(dir)
+	start, end, hitGround, ok := a.viewSegment(a.observer, dir)
+	if !ok {
+		return [3]float64{1, 1, 1}, true
+	}
 	if hitGround {
 		return [3]float64{}, false
 	}
-	o := physSkyObserver()
-	var odR, odM float64
+	var od physOpticalDepth
 	for i := range physSkyViewSamples {
-		t, ds := physSample(length, i, physSkyViewSamples)
-		h := physLen(physAdd(o, physScale(dir, t))) - physSkyPlanetRadius
-		odR += math.Exp(-h/physSkyRayleighHeight) * ds
-		odM += math.Exp(-h/physSkyMieHeight) * ds
+		t, ds := physSample(end-start, i, physSkyViewSamples)
+		dR, dM, dO := a.densities(physLen(physAdd(a.observer, physScale(dir, start+t))) - a.planetRadius)
+		od.r += dR * ds
+		od.m += dM * ds
+		od.o += dO * ds
 	}
-	return physTransmittance(odR, odM), true
+	return a.transmittance(od), true
 }
 
-// scatter integrates the in-scattered radiance along unit dir, plus the lit ground when the ray ends on it.
-func (a *physSkyAtmosphere) scatter(dir [3]float64) [3]float64 {
-	o := physSkyObserver()
-	length, hitGround := physViewSegment(dir)
+// scatter integrates the in-scattered radiance along unit dir from origin, plus the lit ground when the ray ends on it.
+func (a *physSkyAtmosphere) scatter(origin, dir [3]float64) [3]float64 {
+	start, end, hitGround, ok := a.viewSegment(origin, dir)
+	if !ok {
+		return [3]float64{}
+	}
 	mu := physDot(dir, a.sun)
 	phaseR := 3.0 / (16 * math.Pi) * (1 + mu*mu)
-	g := physSkyMieG
+	g := a.mieG
 	phaseM := (1 - g*g) / (4 * math.Pi * math.Pow(1+g*g-2*g*mu, 1.5))
 
 	var sumR, sumM [3]float64
-	var odR, odM float64
+	var od physOpticalDepth
 	for i := range physSkyViewSamples {
-		t, ds := physSample(length, i, physSkyViewSamples)
-		pos := physAdd(o, physScale(dir, t))
-		h := physLen(pos) - physSkyPlanetRadius
-		dR := math.Exp(-h/physSkyRayleighHeight) * ds
-		dM := math.Exp(-h/physSkyMieHeight) * ds
-		// Optical depth from the observer to this sample's midpoint.
-		vR, vM := odR+dR*0.5, odM+dM*0.5
-		odR += dR
-		odM += dM
-		lR, lM, lit := a.lightOpticalDepth(pos)
+		t, ds := physSample(end-start, i, physSkyViewSamples)
+		pos := physAdd(origin, physScale(dir, start+t))
+		dR, dM, dO := a.densities(physLen(pos) - a.planetRadius)
+		dR *= ds
+		dM *= ds
+		dO *= ds
+		// Optical depth from the origin to this sample's midpoint.
+		v := physOpticalDepth{od.r + dR*0.5, od.m + dM*0.5, od.o + dO*0.5}
+		od.r += dR
+		od.m += dM
+		od.o += dO
+		l, lit := a.lightOpticalDepth(pos)
 		if !lit {
 			continue
 		}
-		tr := physTransmittance(vR+lR, vM+lM)
+		tr := a.transmittance(physOpticalDepth{v.r + l.r, v.m + l.m, v.o + l.o})
 		for c := range 3 {
 			sumR[c] += dR * tr[c]
 			sumM[c] += dM * tr[c]
@@ -275,55 +416,64 @@ func (a *physSkyAtmosphere) scatter(dir [3]float64) [3]float64 {
 	}
 	var out [3]float64
 	for c := range 3 {
-		out[c] = a.sunColor[c] * (sumR[c]*physSkyRayleigh[c]*phaseR + sumM[c]*physSkyMieScattering*phaseM)
+		out[c] = a.sunColor[c] * (sumR[c]*a.rayleigh[c]*phaseR + sumM[c]*a.mieScattering*phaseM)
 	}
 	if hitGround {
-		pos := physAdd(o, physScale(dir, length))
+		pos := physAdd(origin, physScale(dir, end))
 		normal := physNormalize(pos)
-		tv := physTransmittance(odR, odM)
+		tv := a.transmittance(od)
 		var sunIrr [3]float64
-		if lR, lM, lit := a.lightOpticalDepth(pos); lit {
-			tl := physTransmittance(lR, lM)
+		if l, lit := a.lightOpticalDepth(pos); lit {
+			tl := a.transmittance(l)
 			cosSun := math.Max(physDot(normal, a.sun), 0)
 			for c := range 3 {
 				sunIrr[c] = a.sunColor[c] * tl[c] * cosSun
 			}
 		}
+		// The zenith radiance below the observer stands in for this point's sky, except where the sun is so far below the point's horizon that the whole atmosphere above it is in the planet's shadow, as on the night side of a planet seen from space.
+		skyIrr := a.skyIrradiance
+		if physDot(normal, a.sun) < -a.skyLightMinSin {
+			skyIrr = [3]float64{}
+		}
 		for c := range 3 {
-			out[c] += a.ground[c] / math.Pi * (sunIrr[c] + a.skyIrradiance[c]) * tv[c]
+			out[c] += a.ground[c] / math.Pi * (sunIrr[c] + skyIrr[c]) * tv[c]
 		}
 	}
 	return out
 }
 
-// physSkyLUT holds the scattered radiance on a sky-view table: rows of elevations for the upper and lower hemispheres, each spaced by the square of its index to resolve the horizon, by columns of azimuths from the sun's (0) to its opposite (pi), spaced the same way to resolve the Mie forward peak.
+// physSkyLUT holds the scattered radiance on a sky-view table: rows of elevations for the upper and lower hemispheres, each spaced by the square of its index to resolve the horizon, by columns of azimuths from the sun's (0) to its opposite (pi), spaced the same way to resolve the Mie forward peak. When the planet's horizon dips more than physSkyMinBandDip, band holds the rows between it and the horizontal, spaced by the square of their index from the horizon up, where the grazing rays through the atmosphere make the limb glow.
 type physSkyLUT struct {
 	dip   float64
 	upper [physSkyLUTElevations][physSkyLUTAzimuths][3]float64
 	lower [physSkyLUTElevations][physSkyLUTAzimuths][3]float64
-}
-
-// physSkyHorizonDip is the angle below the horizontal at which the observer's view first meets the ground.
-func physSkyHorizonDip() float64 {
-	return math.Acos(physSkyPlanetRadius / (physSkyPlanetRadius + physSkyObserverHeight))
+	band  *[physSkyLUTElevations][physSkyLUTAzimuths][3]float64
 }
 
 func (a *physSkyAtmosphere) buildLUT() *physSkyLUT {
-	l := &physSkyLUT{dip: physSkyHorizonDip()}
+	l := &physSkyLUT{dip: a.dip}
+	if l.dip > physSkyMinBandDip {
+		l.band = new([physSkyLUTElevations][physSkyLUTAzimuths][3]float64)
+	}
 	sunAz := math.Atan2(a.sun[2], a.sun[0])
 	for i := range physSkyLUTElevations {
 		t := float64(i) / (physSkyLUTElevations - 1)
 		up := math.Pi / 2 * t * t
 		down := -l.dip - (math.Pi/2-l.dip)*t*t
+		band := -l.dip + l.dip*t*t
 		if i == 0 {
-			// Nudge past the tangent angle so floating-point rounding in physRaySphere always hits the ground.
+			// Nudge past the tangent angle so floating-point rounding in physRaySphere always hits the ground, or for the band always misses it.
 			down -= 1e-9
+			band += 1e-9
 		}
 		for j := range physSkyLUTAzimuths {
 			s := float64(j) / (physSkyLUTAzimuths - 1)
 			az := sunAz + math.Pi*s*s
-			l.upper[i][j] = a.scatter(physDirection(up, az))
-			l.lower[i][j] = a.scatter(physDirection(down, az))
+			l.upper[i][j] = a.scatter(a.observer, physDirection(up, az))
+			l.lower[i][j] = a.scatter(a.observer, physDirection(down, az))
+			if l.band != nil {
+				l.band[i][j] = a.scatter(a.observer, physDirection(band, az))
+			}
 		}
 	}
 	return l
@@ -334,9 +484,13 @@ func (l *physSkyLUT) lookup(dir, sun [3]float64) [3]float64 {
 	elev := math.Asin(max(-1, min(1, dir[1])))
 	table := &l.upper
 	var te float64
-	if elev >= -l.dip {
+	switch {
+	case l.band != nil && elev < 0 && elev >= -l.dip:
+		table = l.band
+		te = math.Sqrt(min((elev+l.dip)/l.dip, 1))
+	case elev >= -l.dip:
 		te = math.Sqrt(max(elev, 0) / (math.Pi / 2))
-	} else {
+	default:
 		table = &l.lower
 		te = math.Sqrt(min((-elev-l.dip)/(math.Pi/2-l.dip), 1))
 	}

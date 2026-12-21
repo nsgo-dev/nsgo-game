@@ -16,14 +16,14 @@ The fields the bake reads are `rotation` (radians about X, Y and Z, composed Rz 
 
 ## Scattering model
 
-`PhysicalSkyHDRCubemap` integrates single scattering, deterministic to the bit for fixed inputs:
+`PhysicalSkyHDRCubemap` integrates single scattering, deterministic to the bit for fixed inputs. The planet, atmosphere and observer values below are `EarthAtmosphere()`, the default of a field [Configurable physical sky atmosphere](2026-12-21-physical-sky-atmosphere-4123.md) adds:
 
 - Planet radius 6360 km, atmosphere top 6420 km, observer 1 m above the ground.
 - Rayleigh scattering at sea level (5.802, 13.558, 33.1) x 1e-6 per meter for linear red, green and blue, scale height 8 km, phase 3/(16 pi) (1 + mu^2).
 - Mie scattering 21e-6 per meter with extinction 21e-6 / 0.9, scale height 1.2 km, Henyey-Greenstein phase with g = 0.76.
 - 16 view-ray and 8 light-ray samples, spaced by the square of the sample index so they crowd near the ray's start where the air is densest. Uniform spacing missed the thin Mie layer and was up to 22% below the reference integral at the zenith.
 - The radiance is evaluated on a sky-view table of 64 elevations per hemisphere by 64 azimuths around the sun, spaced by the square of the index to resolve the horizon and the Mie forward peak, and bilinearly looked up per texel. The scattering cost is therefore fixed (about 8,000 integrals) whatever `radianceSize` is, and a 2048 face costs only the per-texel lookup.
-- Rays that meet the ground end on a Lambertian ground of albedo `GroundColor` (0.2 grey from `scenemodel`), lit by the transmitted sun and by the sky approximated as pi times the zenith radiance, then attenuated along the view ray.
+- Rays that meet the ground end on a Lambertian ground of albedo `GroundColor` (0.2 grey from `scenemodel`), lit by the transmitted sun and by the sky approximated as pi times the zenith radiance seen from 1 m above the ground below the observer, then attenuated along the view ray.
 - The sun disk has an angular radius of 0.2665 degrees times `SunDiskScale`, linear limb darkening with u = 0.6, and radiance 100 times `SunColor` times the view-ray transmittance. When the disk is smaller than a texel, its energy goes to the texel containing the sun instead, so it stays the brightest texel at every face size. The disk's total energy is under 1% of `SunColor`, so it adds a visible highlight to reflections without doubling the directional light that already lights the scene.
 
 ## Alternatives considered

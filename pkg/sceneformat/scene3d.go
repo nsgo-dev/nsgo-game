@@ -534,7 +534,7 @@ const (
 	SkyHDR SkyKind = "hdr"
 	// SkyProcedural draws a baked linear HDR procedural sky blending from Horizon toward Top and Ground along HorizonCurve, optionally rotated by Rotation, with an additive sun disk aligned to the scene's first visible directional light (scaled by SunDiskScale).
 	SkyProcedural SkyKind = "procedural"
-	// SkyPhysical describes a physically based atmospheric sky lit by the scene's first directional light. scenemodel bakes it once at build time into the skybox cubemap and image-based lighting (SkyDoc.Rotation, RadianceSize and SunDiskScale); a sun moved after the build does not re-bake it.
+	// SkyPhysical describes a physically based atmospheric sky lit by the scene's first directional light. scenemodel bakes it once at build time into the skybox cubemap and image-based lighting (SkyDoc.Rotation, RadianceSize, SunDiskScale and Atmosphere); a sun moved after the build does not re-bake it.
 	SkyPhysical SkyKind = "physical"
 	// SkyStudio draws a procedural asset-free studio softbox environment (render3d.StudioEnvironmentHDRCubemap) with neutral room bounce and HDR softboxes for PBR look-dev without external .hdr files.
 	SkyStudio SkyKind = "studio"
@@ -566,6 +566,48 @@ type SkyDoc struct {
 	RadianceSize uint32 `yaml:"radianceSize,omitempty" schema:"maximum=2048"`
 	// SunDiskScale scales the sun disk drawn in a SkyProcedural or SkyPhysical sky: 0 hides it, while 1 draws a 1.5 degree angular radius disk for SkyProcedural or the real ~0.53 degree disk for SkyPhysical, aligned to the first visible directional light at build time. Must be finite and non-negative.
 	SunDiskScale float32 `yaml:"sunDiskScale,omitempty" schema:"minimum=0"`
+	// Atmosphere sets the planet, the atmosphere and the observer's altitude of a SkyPhysical sky; nil keeps Earth's, seen from 1 m above the ground. Refused on other sky kinds.
+	Atmosphere *SkyAtmosphereDoc `yaml:"atmosphere,omitempty"`
+}
+
+// SkyAtmosphereDoc sets the planet, the atmosphere and the observer's altitude of a SkyPhysical sky (SkyDoc.Atmosphere). Lengths are in meters and coefficients per meter, and an omitted field keeps Earth's value. Version 4.
+type SkyAtmosphereDoc struct {
+	// PlanetRadius is the radius of the planet's ground; nil defaults to 6360000. Must be finite and positive.
+	PlanetRadius *float32 `yaml:"planetRadius,omitempty" schema:"exclusiveMinimum=0"`
+	// AtmosphereHeight is the thickness of the atmosphere above the ground, beyond which lies empty space; nil defaults to 60000. Must be finite and positive.
+	AtmosphereHeight *float32 `yaml:"atmosphereHeight,omitempty" schema:"exclusiveMinimum=0"`
+	// ObserverAltitude is the height above the ground the sky is seen from; nil defaults to 1. Must be finite and positive, and above AtmosphereHeight the sky shows the planet and the lit limb of its atmosphere against black space.
+	ObserverAltitude *float32 `yaml:"observerAltitude,omitempty" schema:"exclusiveMinimum=0"`
+	// RayleighScattering is the Rayleigh scattering coefficient at ground level for linear red, green and blue; nil defaults to Earth's [5.802e-6, 13.558e-6, 33.1e-6]. Each must be finite and non-negative.
+	RayleighScattering *[3]float32 `yaml:"rayleighScattering,omitempty,flow"`
+	// RayleighScaleHeight is the height over which the density of the Rayleigh-scattering gas falls by a factor of e; nil defaults to 8000. Must be finite and positive.
+	RayleighScaleHeight *float32 `yaml:"rayleighScaleHeight,omitempty" schema:"exclusiveMinimum=0"`
+	// MieScattering is the haze (Mie) scattering coefficient at ground level, the same for every channel; nil defaults to 21e-6. Must be finite and non-negative.
+	MieScattering *float32 `yaml:"mieScattering,omitempty" schema:"minimum=0"`
+	// MieScaleHeight is the height over which the haze density falls by a factor of e; nil defaults to 1200. Must be finite and positive.
+	MieScaleHeight *float32 `yaml:"mieScaleHeight,omitempty" schema:"exclusiveMinimum=0"`
+	// MieG is the haze's Henyey-Greenstein anisotropy, how strongly it scatters forward into a glow around the sun; nil defaults to 0.76, and 0 scatters evenly. Must be in (-1, 1).
+	MieG *float32 `yaml:"mieG,omitempty" schema:"exclusiveMinimum=-1,exclusiveMaximum=1"`
+	// OzoneAbsorption is the absorption coefficient for linear red, green and blue at the peak of an ozone layer centered at 5/12 of AtmosphereHeight and falling to zero AtmosphereHeight/4 above and below it; nil leaves the layer out. Earth's is about [0.65e-6, 1.881e-6, 0.085e-6]. Each must be finite and non-negative.
+	OzoneAbsorption *[3]float32 `yaml:"ozoneAbsorption,omitempty,flow"`
+}
+
+// Clone returns a deep copy of a, or nil when a is nil.
+func (a *SkyAtmosphereDoc) Clone() *SkyAtmosphereDoc {
+	if a == nil {
+		return nil
+	}
+	return &SkyAtmosphereDoc{
+		PlanetRadius:        clonePtr(a.PlanetRadius),
+		AtmosphereHeight:    clonePtr(a.AtmosphereHeight),
+		ObserverAltitude:    clonePtr(a.ObserverAltitude),
+		RayleighScattering:  clonePtr(a.RayleighScattering),
+		RayleighScaleHeight: clonePtr(a.RayleighScaleHeight),
+		MieScattering:       clonePtr(a.MieScattering),
+		MieScaleHeight:      clonePtr(a.MieScaleHeight),
+		MieG:                clonePtr(a.MieG),
+		OzoneAbsorption:     clonePtr(a.OzoneAbsorption),
+	}
 }
 
 // EffectiveColor returns s.Color, defaulting to "#141824" when empty.
@@ -622,6 +664,7 @@ func (s *SkyDoc) Clone() *SkyDoc {
 		return nil
 	}
 	out := *s
+	out.Atmosphere = s.Atmosphere.Clone()
 	return &out
 }
 
@@ -1640,6 +1683,53 @@ func validateSky(p []string, s *SkyDoc) error {
 		if !isFinite(nv.value) || nv.value < 0 {
 			return fieldErr(at(p, nv.name), "sceneformat: sky %s %v must be finite and non-negative", nv.name, nv.value)
 		}
+	}
+	if s.Atmosphere != nil {
+		if s.Kind != SkyPhysical {
+			return fieldErr(at(p, "atmosphere"), "sceneformat: environment sky atmosphere is only valid for kind %q, not %q", SkyPhysical, s.Kind)
+		}
+		return validateSkyAtmosphere(at(p, "atmosphere"), s.Atmosphere)
+	}
+	return nil
+}
+
+// validateSkyAtmosphere checks a physical sky's atmosphere at path p.
+func validateSkyAtmosphere(p []string, a *SkyAtmosphereDoc) error {
+	for _, f := range []struct {
+		name  string
+		value *float32
+	}{
+		{"planetRadius", a.PlanetRadius},
+		{"atmosphereHeight", a.AtmosphereHeight},
+		{"observerAltitude", a.ObserverAltitude},
+		{"rayleighScaleHeight", a.RayleighScaleHeight},
+		{"mieScaleHeight", a.MieScaleHeight},
+	} {
+		if f.value != nil && (!isFinite(*f.value) || *f.value <= 0) {
+			return fieldErr(at(p, f.name), "sceneformat: sky atmosphere %s %v must be finite and positive", f.name, *f.value)
+		}
+	}
+	for _, f := range []struct {
+		name  string
+		value *[3]float32
+	}{
+		{"rayleighScattering", a.RayleighScattering},
+		{"ozoneAbsorption", a.OzoneAbsorption},
+	} {
+		if f.value == nil {
+			continue
+		}
+		for i, v := range f.value {
+			if !isFinite(v) || v < 0 {
+				return fieldErr(at(p, f.name, strconv.Itoa(i)), "sceneformat: sky atmosphere %s %v must be finite and non-negative", f.name, v)
+			}
+		}
+	}
+	if a.MieScattering != nil && (!isFinite(*a.MieScattering) || *a.MieScattering < 0) {
+		return fieldErr(at(p, "mieScattering"), "sceneformat: sky atmosphere mieScattering %v must be finite and non-negative", *a.MieScattering)
+	}
+	if a.MieG != nil && (!isFinite(*a.MieG) || *a.MieG <= -1 || *a.MieG >= 1) {
+		return fieldErr(at(p, "mieG"), "sceneformat: sky atmosphere mieG %v must be in (-1, 1)", *a.MieG)
 	}
 	return nil
 }

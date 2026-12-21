@@ -1776,6 +1776,7 @@ func (b *Built) bakePhysicalSky() error {
 		SunDiskScale: sky.SunDiskScale,
 		Rotation:     physicalSkyRotation(sky.Rotation),
 		GroundColor:  physicalSkyGroundAlbedo,
+		Atmosphere:   physicalSkyAtmosphere(sky.Atmosphere),
 	}
 	for _, l := range b.Lights {
 		if l == nil || l.Node == nil || l.Doc.Kind != sceneformat.LightDirectional || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
@@ -1812,6 +1813,42 @@ func (b *Built) bakePhysicalSky() error {
 	env.bakedSkyFP = computeSkyFingerprint(env, b.Lights, nil)
 	env.hasBakedSkyFP = true
 	return nil
+}
+
+// physicalSkyAtmosphere converts SkyDoc.Atmosphere to the render3d atmosphere, keeping EarthAtmosphere's value for each omitted field, or returns nil when the scene sets no atmosphere.
+func physicalSkyAtmosphere(doc *sceneformat.SkyAtmosphereDoc) *render3d.PhysicalSkyAtmosphere {
+	if doc == nil {
+		return nil
+	}
+	a := render3d.EarthAtmosphere()
+	for _, f := range []struct {
+		dst *float64
+		src *float32
+	}{
+		{&a.PlanetRadius, doc.PlanetRadius},
+		{&a.AtmosphereHeight, doc.AtmosphereHeight},
+		{&a.ObserverAltitude, doc.ObserverAltitude},
+		{&a.RayleighScaleHeight, doc.RayleighScaleHeight},
+		{&a.MieScattering, doc.MieScattering},
+		{&a.MieScaleHeight, doc.MieScaleHeight},
+		{&a.MieG, doc.MieG},
+	} {
+		if f.src != nil {
+			*f.dst = float64(*f.src)
+		}
+	}
+	for _, f := range []struct {
+		dst *[3]float64
+		src *[3]float32
+	}{
+		{&a.RayleighScattering, doc.RayleighScattering},
+		{&a.OzoneAbsorption, doc.OzoneAbsorption},
+	} {
+		if f.src != nil {
+			*f.dst = [3]float64{float64(f.src[0]), float64(f.src[1]), float64(f.src[2])}
+		}
+	}
+	return &a
 }
 
 // physicalSkyRotation converts SkyDoc.Rotation, radians about the X, Y and Z axes, to a quaternion in the same order as an object's rotX, rotY and rotZ (Rz * Ry * Rx).

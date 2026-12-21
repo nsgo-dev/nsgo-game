@@ -593,6 +593,78 @@ func TestProceduralAndPhysicalSkySettings(t *testing.T) {
 	}
 }
 
+func TestPhysicalSkyAtmosphere(t *testing.T) {
+	data := []byte("version: 4\nenvironment:\n  sky:\n    kind: physical\n    atmosphere:\n      planetRadius: 1000000\n      atmosphereHeight: 20000\n      observerAltitude: 50000\n      rayleighScattering: [2e-05, 1.4e-05, 6e-06]\n      rayleighScaleHeight: 11000\n      mieScattering: 0\n      mieScaleHeight: 3000\n      mieG: 0\n      ozoneAbsorption: [6.5e-07, 1.881e-06, 8.5e-08]\n")
+	doc, err := sceneformat.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := doc.Environment.Sky.Atmosphere
+	if a == nil || *a.PlanetRadius != 1e6 || *a.ObserverAltitude != 5e4 || *a.RayleighScattering != [3]float32{2e-5, 1.4e-5, 6e-6} || *a.MieScattering != 0 || *a.MieG != 0 || a.OzoneAbsorption == nil {
+		t.Fatalf("atmosphere not decoded: %+v", a)
+	}
+	enc, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(enc, []byte("atmosphere:")) || !bytes.Contains(enc, []byte("mieG: 0")) {
+		t.Fatalf("encoded scene lost the atmosphere or its explicit zeros:\n%s", enc)
+	}
+	again, err := sceneformat.Parse(enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enc2, err := sceneformat.Encode(again); err != nil || !bytes.Equal(enc, enc2) {
+		t.Fatalf("atmosphere round-trip is not lossless (%v):\n%s\nvs\n%s", err, enc, enc2)
+	}
+	clone := doc.Environment.Sky.Clone()
+	*clone.Atmosphere.PlanetRadius = 2
+	clone.Atmosphere.RayleighScattering[0] = 2
+	if *a.PlanetRadius != 1e6 || a.RayleighScattering[0] != 2e-5 {
+		t.Fatal("SkyDoc.Clone shares the atmosphere with the original")
+	}
+
+	partial, err := sceneformat.Parse([]byte("version: 4\nenvironment: {sky: {kind: physical, atmosphere: {observerAltitude: 1200}}}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pa := partial.Environment.Sky.Atmosphere; *pa.ObserverAltitude != 1200 || pa.PlanetRadius != nil || pa.MieG != nil {
+		t.Fatalf("partial atmosphere decoded as %+v", pa)
+	}
+
+	for name, tc := range map[string]struct{ atmosphere, path string }{
+		"zero planet radius":         {"{planetRadius: 0}", "environment.sky.atmosphere.planetRadius"},
+		"negative atmosphere height": {"{atmosphereHeight: -1}", "environment.sky.atmosphere.atmosphereHeight"},
+		"zero observer altitude":     {"{observerAltitude: 0}", "environment.sky.atmosphere.observerAltitude"},
+		"infinite observer altitude": {"{observerAltitude: .inf}", "environment.sky.atmosphere.observerAltitude"},
+		"negative rayleigh":          {"{rayleighScattering: [1e-5, -1e-5, 1e-5]}", "environment.sky.atmosphere.rayleighScattering.1"},
+		"zero rayleigh scale height": {"{rayleighScaleHeight: 0}", "environment.sky.atmosphere.rayleighScaleHeight"},
+		"negative mie":               {"{mieScattering: -1e-6}", "environment.sky.atmosphere.mieScattering"},
+		"zero mie scale height":      {"{mieScaleHeight: 0}", "environment.sky.atmosphere.mieScaleHeight"},
+		"mie g of one":               {"{mieG: 1}", "environment.sky.atmosphere.mieG"},
+		"mie g below minus one":      {"{mieG: -1.5}", "environment.sky.atmosphere.mieG"},
+		"nan ozone":                  {"{ozoneAbsorption: [0, .nan, 0]}", "environment.sky.atmosphere.ozoneAbsorption.1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := sceneformat.Parse([]byte("version: 4\nenvironment: {sky: {kind: physical, atmosphere: " + tc.atmosphere + "}}\n"))
+			var fe *sceneformat.FieldError
+			if !errors.As(err, &fe) {
+				t.Fatalf("Parse error = %v, want FieldError", err)
+			}
+			if got := strings.Join(fe.Path, "."); got != tc.path {
+				t.Fatalf("FieldError path = %s, want %s (%v)", got, tc.path, err)
+			}
+		})
+	}
+	for _, kind := range []string{"color", "gradient", "procedural"} {
+		_, err := sceneformat.Parse([]byte("version: 4\nenvironment: {sky: {kind: " + kind + ", atmosphere: {observerAltitude: 10}}}\n"))
+		var fe *sceneformat.FieldError
+		if !errors.As(err, &fe) || strings.Join(fe.Path, ".") != "environment.sky.atmosphere" {
+			t.Fatalf("kind %s accepted an atmosphere or named the wrong field: %v", kind, err)
+		}
+	}
+}
+
 func TestColorGradingAndSSRSettings(t *testing.T) {
 	data := []byte("version: 4\nenvironment: {adjustments: {brightness: 1, contrast: 1.1, saturation: 0.9, lut: textures/look.cube, lutStrength: 0.75}, autoExposure: {enabled: true, minEV: -2, maxEV: 4, speed: 2, scale: 1}, ssr: {enabled: true, maxSteps: 32, fadeIn: 0.1, fadeOut: 0.8, depthTolerance: 0.02, roughnessCutoff: 0.4}}\n")
 	doc, err := sceneformat.Parse(data)

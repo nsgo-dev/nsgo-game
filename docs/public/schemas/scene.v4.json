@@ -9441,6 +9441,80 @@
       ],
       "additionalProperties": false
     },
+    "SkyAtmosphereDoc": {
+      "description": "SkyAtmosphereDoc sets the planet, the atmosphere and the observer's altitude of a SkyPhysical sky (SkyDoc.Atmosphere). Lengths are in meters and coefficients per meter, and an omitted field keeps Earth's value. Version 4.",
+      "type": "object",
+      "properties": {
+        "planetRadius": {
+          "description": "PlanetRadius is the radius of the planet's ground; nil defaults to 6360000. Must be finite and positive.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "atmosphereHeight": {
+          "description": "AtmosphereHeight is the thickness of the atmosphere above the ground, beyond which lies empty space; nil defaults to 60000. Must be finite and positive.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "observerAltitude": {
+          "description": "ObserverAltitude is the height above the ground the sky is seen from; nil defaults to 1. Must be finite and positive, and above AtmosphereHeight the sky shows the planet and the lit limb of its atmosphere against black space.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "rayleighScattering": {
+          "description": "RayleighScattering is the Rayleigh scattering coefficient at ground level for linear red, green and blue; nil defaults to Earth's [5.802e-6, 13.558e-6, 33.1e-6]. Each must be finite and non-negative.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "rayleighScaleHeight": {
+          "description": "RayleighScaleHeight is the height over which the density of the Rayleigh-scattering gas falls by a factor of e; nil defaults to 8000. Must be finite and positive.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "mieScattering": {
+          "description": "MieScattering is the haze (Mie) scattering coefficient at ground level, the same for every channel; nil defaults to 21e-6. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "mieScaleHeight": {
+          "description": "MieScaleHeight is the height over which the haze density falls by a factor of e; nil defaults to 1200. Must be finite and positive.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "mieG": {
+          "description": "MieG is the haze's Henyey-Greenstein anisotropy, how strongly it scatters forward into a glow around the sun; nil defaults to 0.76, and 0 scatters evenly. Must be in (-1, 1).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": -1,
+          "maximum": 3.4028234663852886e+38,
+          "exclusiveMaximum": 1
+        },
+        "ozoneAbsorption": {
+          "description": "OzoneAbsorption is the absorption coefficient for linear red, green and blue at the peak of an ozone layer centered at 5/12 of AtmosphereHeight and falling to zero AtmosphereHeight/4 above and below it; nil leaves the layer out. Earth's is about [0.65e-6, 1.881e-6, 0.085e-6]. Each must be finite and non-negative.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "SkyDoc": {
       "description": "SkyDoc configures the 3D scene sky and IBL source (EnvironmentDoc.Sky). Version 4.",
       "type": "object",
@@ -9516,6 +9590,14 @@
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
+        },
+        "atmosphere": {
+          "description": "Atmosphere sets the planet, the atmosphere and the observer's altitude of a SkyPhysical sky; nil keeps Earth's, seen from 1 m above the ground. Refused on other sky kinds.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SkyAtmosphereDoc"
+            }
+          ]
         }
       },
       "required": [

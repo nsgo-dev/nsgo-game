@@ -814,6 +814,59 @@ func (m *sceneMerger) mergeSky(st *sideTracker, base, ours, theirs *SkyDoc) *Sky
 		Update:       mergeScalar(m, st, ctx, "environment.sky.update", b.Update, ours.Update, theirs.Update),
 		RadianceSize: mergeScalar(m, st, ctx, "environment.sky.radianceSize", b.RadianceSize, ours.RadianceSize, theirs.RadianceSize),
 		SunDiskScale: mergeScalar(m, st, ctx, "environment.sky.sunDiskScale", b.SunDiskScale, ours.SunDiskScale, theirs.SunDiskScale),
+		Atmosphere:   m.mergeSkyAtmosphere(st, b.Atmosphere, ours.Atmosphere, theirs.Atmosphere),
+	}
+}
+
+func (m *sceneMerger) mergeSkyAtmosphere(st *sideTracker, base, ours, theirs *SkyAtmosphereDoc) *SkyAtmosphereDoc {
+	if skyAtmosphereEqual(ours, theirs) {
+		if !skyAtmosphereEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if skyAtmosphereEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if skyAtmosphereEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   "scene",
+			Field:   "environment.sky.atmosphere",
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b, o, t := base, ours, theirs
+	for _, side := range []**SkyAtmosphereDoc{&b, &o, &t} {
+		if *side == nil {
+			*side = &SkyAtmosphereDoc{}
+		}
+	}
+	ctx := conflictCtx{scope: "scene"}
+	const prefix = "environment.sky.atmosphere."
+	return &SkyAtmosphereDoc{
+		PlanetRadius:        mergePtr(m, st, ctx, prefix+"planetRadius", b.PlanetRadius, o.PlanetRadius, t.PlanetRadius),
+		AtmosphereHeight:    mergePtr(m, st, ctx, prefix+"atmosphereHeight", b.AtmosphereHeight, o.AtmosphereHeight, t.AtmosphereHeight),
+		ObserverAltitude:    mergePtr(m, st, ctx, prefix+"observerAltitude", b.ObserverAltitude, o.ObserverAltitude, t.ObserverAltitude),
+		RayleighScattering:  mergePtr(m, st, ctx, prefix+"rayleighScattering", b.RayleighScattering, o.RayleighScattering, t.RayleighScattering),
+		RayleighScaleHeight: mergePtr(m, st, ctx, prefix+"rayleighScaleHeight", b.RayleighScaleHeight, o.RayleighScaleHeight, t.RayleighScaleHeight),
+		MieScattering:       mergePtr(m, st, ctx, prefix+"mieScattering", b.MieScattering, o.MieScattering, t.MieScattering),
+		MieScaleHeight:      mergePtr(m, st, ctx, prefix+"mieScaleHeight", b.MieScaleHeight, o.MieScaleHeight, t.MieScaleHeight),
+		MieG:                mergePtr(m, st, ctx, prefix+"mieG", b.MieG, o.MieG, t.MieG),
+		OzoneAbsorption:     mergePtr(m, st, ctx, prefix+"ozoneAbsorption", b.OzoneAbsorption, o.OzoneAbsorption, t.OzoneAbsorption),
 	}
 }
 
@@ -4235,7 +4288,24 @@ func skyEqual(a, b *SkyDoc) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return *a == *b
+	x, y := *a, *b
+	x.Atmosphere, y.Atmosphere = nil, nil
+	return x == y && skyAtmosphereEqual(a.Atmosphere, b.Atmosphere)
+}
+
+func skyAtmosphereEqual(a, b *SkyAtmosphereDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return ptrEqual(a.PlanetRadius, b.PlanetRadius) &&
+		ptrEqual(a.AtmosphereHeight, b.AtmosphereHeight) &&
+		ptrEqual(a.ObserverAltitude, b.ObserverAltitude) &&
+		ptrEqual(a.RayleighScattering, b.RayleighScattering) &&
+		ptrEqual(a.RayleighScaleHeight, b.RayleighScaleHeight) &&
+		ptrEqual(a.MieScattering, b.MieScattering) &&
+		ptrEqual(a.MieScaleHeight, b.MieScaleHeight) &&
+		ptrEqual(a.MieG, b.MieG) &&
+		ptrEqual(a.OzoneAbsorption, b.OzoneAbsorption)
 }
 
 func fogEqual(a, b *FogDoc) bool {
