@@ -52,8 +52,8 @@ func assetTools() []Tool {
 	return append([]Tool{{
 		Name:        ToolAssetRead,
 		Title:       "Read project images",
-		Description: "Read 1 to 12 project images as one PNG contact sheet, or one WAV file as a mono 16 kHz preview of at most 15 seconds. Paths are project-relative and each source is hashed from one snapshot. Refused while art and audio files may not leave this computer.",
-		InputSchema: []byte(`{"type":"object","additionalProperties":false,"required":["paths"],"properties":{"paths":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"string"},"description":"Image files, or one WAV file, by paths from the project root."},"maxEdge":{"type":"integer","minimum":128,"maximum":1024,"description":"The longest side of an image sheet; default 512."},"start":{"type":"number","minimum":0,"description":"Audio preview start offset in seconds; default 0."}}}`),
+		Description: "Read 1 to 12 project images as one PNG contact sheet, or one WAV or Ogg Vorbis file as a mono 16 kHz WAV preview of at most 15 seconds. Paths are project-relative and each source is hashed from one snapshot. Refused while art and audio files may not leave this computer.",
+		InputSchema: []byte(`{"type":"object","additionalProperties":false,"required":["paths"],"properties":{"paths":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"string"},"description":"Image files, or one WAV or Ogg Vorbis file, by paths from the project root."},"maxEdge":{"type":"integer","minimum":128,"maximum":1024,"description":"The longest side of an image sheet; default 512."},"start":{"type":"number","minimum":0,"description":"Audio preview start offset in seconds; default 0."}}}`),
 		Action:      ActionRead,
 		Handler:     assetRead,
 	}}, assetGenerationTools()...)
@@ -104,11 +104,11 @@ func assetRead(ctx context.Context, c *Call) (*Result, error) {
 	if root == "" {
 		return nil, errors.New("asset_read: no project is open")
 	}
-	if len(a.Paths) == 1 && strings.EqualFold(path.Ext(a.Paths[0]), ".wav") {
+	if len(a.Paths) == 1 && (strings.EqualFold(path.Ext(a.Paths[0]), ".wav") || strings.EqualFold(path.Ext(a.Paths[0]), ".ogg")) {
 		return assetReadAudio(ctx, root, a.Paths[0], a.Start)
 	}
 	if a.Start != 0 {
-		return nil, errors.New("asset_read: start is only valid for one WAV file")
+		return nil, errors.New("asset_read: start is only valid for one WAV or Ogg Vorbis file")
 	}
 	imgs := make([]image.Image, 0, len(a.Paths))
 	items := make([]assetReadItem, 0, len(a.Paths))
@@ -176,9 +176,9 @@ func assetReadAudio(ctx context.Context, root, raw string, start float64) (*Resu
 	if err != nil {
 		return nil, fmt.Errorf("asset_read: %s: %w", rel, err)
 	}
-	buf, err := audioconv.DecodeWAV(bytes.NewReader(data))
+	buf, err := audioconv.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("asset_read: %s: decode WAV: %w", rel, err)
+		return nil, fmt.Errorf("asset_read: %s: decode audio: %w", rel, err)
 	}
 	processed, err := audioconv.Process(buf, audioconv.Options{SampleRate: 16000, Channels: 1})
 	if err != nil {

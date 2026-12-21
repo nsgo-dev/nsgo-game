@@ -40,7 +40,7 @@ mixer := sound.NewMixer(cx, "sound")
 _ = mixer.SetVolume("music", 0.6)
 ```
 
-Ship sounds in `resources/` as WAV, AAC (`.m4a`) or MP3.
+Ship sounds in `resources/` as WAV, AAC (`.m4a`) or MP3, or as Ogg Vorbis that [sound](sound.md#ogg-vorbis) decodes itself.
 
 ## Read next
 

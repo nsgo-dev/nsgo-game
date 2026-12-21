@@ -40,7 +40,7 @@ mixer := sound.NewMixer(cx, "sound")
 _ = mixer.SetVolume("music", 0.6)
 ```
 
-声音文件放在 `resources/` 中，格式为 WAV、AAC（`.m4a`）或 MP3。
+声音文件放在 `resources/` 中，格式为 WAV、AAC（`.m4a`）或 MP3，也可以是由 [sound](sound.md#ogg-vorbis) 自行解码的 Ogg Vorbis。
 
 ## 接着阅读
 

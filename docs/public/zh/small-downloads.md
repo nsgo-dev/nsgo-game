@@ -89,7 +89,7 @@ web:
 
 ## 在 `game assets` 中选择音频格式与采样率
 
-NSGo 支持 **WAV**、**AAC（`.m4a`）** 与 **MP3**。未压缩的立体声 44.1 kHz WAV 背景音乐往往是游戏包里最大且最容易避免的体积开销。在 `game.yaml` 的 `assets.audio` 中（或单个 WAV 旁的 `*.import.yaml` 伴随文件中）配置转换与响度归一化，让 `go tool game assets` 自动处理音频：
+NSGo 支持 **WAV**、**AAC（`.m4a`）** 与 **MP3**，[sound](sound.md#ogg-vorbis) 还能自行解码 **Ogg Vorbis**。未压缩的立体声 44.1 kHz WAV 背景音乐往往是游戏包里最大且最容易避免的体积开销。在 `game.yaml` 的 `assets.audio` 中（或单个 WAV 旁的 `*.import.yaml` 伴随文件中）配置转换与响度归一化，让 `go tool game assets` 自动处理音频：
 
 ```yaml
 assets:

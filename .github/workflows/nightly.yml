@@ -852,6 +852,8 @@ jobs:
               pkg/render3d FuzzDecodeCubemapHDR
               pkg/render3d FuzzParseLightProbeGrid
               pkg/tooling/audioconv FuzzDecodeWAV
+              pkg/tooling/audioconv FuzzDecodeOgg
+              internal/oggvorbis FuzzDecode
               pkg/anim3d FuzzLoadEventsFromGLTFExtras
               pkg/anim3d FuzzLoadEventsSidecar
               pkg/world3d FuzzLoadMeshLibraryFromGLTF
@@ -899,6 +901,20 @@ jobs:
             echo ::endgroup::
           done <<<"$TARGETS"
           exit "${failed:-0}"
+      - name: Decode the Xiph Vorbis test vectors against libvorbis
+        if: matrix.leg == '3/4'
+        # The vectors are too large to commit, so sox, which decodes through libvorbisfile, writes their reference PCM here. chain-test1 and chain-test3 are left out because their links change format, which oggvorbis refuses with ErrFormatChange, and test-short because it starts audio on the setup header's page, which libvorbisfile skips.
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sox libsox-fmt-base
+          dir="$RUNNER_TEMP/vorbis-vectors"
+          mkdir -p "$dir"
+          for name in 1.0.1-test 48k-mono beta4-test bimS-silence lsp-test lsp-test2 lsp-test3 lsp-test4 rc1-test rc3-test singlemap-test test-short2 unused-mode-test; do
+            curl -fsSL --retry 3 -o "$dir/$name.ogg" "https://people.xiph.org/~xiphmont/test-vectors/vorbis/$name.ogg"
+            sox -D "$dir/$name.ogg" -t raw -e signed-integer -b 16 -L "$dir/$name.pcm"
+          done
+          OGGVORBIS_VECTORS="$dir" go tool nsgo test ./internal/oggvorbis -- -run='^TestExternalVectors$'
 
   mobile-smoke-ios:
     name: Smoke-run examples (iOS simulator)

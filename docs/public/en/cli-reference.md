@@ -75,7 +75,7 @@ go tool game sprite [flags] frames
 
 ## game audio
 
-Normalize, resample and convert a WAV file to WAV, AAC or MP3.
+Normalize, resample and convert a WAV or Ogg Vorbis file to WAV, AAC or MP3.
 
 ```sh
 go tool game audio [flags]
@@ -86,7 +86,7 @@ go tool game audio [flags]
 | `-bitrate int` | `128` | target bitrate in kbps for aac and mp3 output |
 | `-channels int` |  | target channel count: 1 (mono), 2 (stereo), or 0 (keep input) |
 | `-format string` | `wav` | output format: wav, aac, or mp3 |
-| `-in string` |  | input WAV file path (required) |
+| `-in string` |  | input WAV or Ogg Vorbis file path (required) |
 | `-out string` |  | output audio file path (required) |
 | `-peak-db float` |  | normalize peak amplitude to this level in dBFS (e.g. -1) |
 | `-rate int` |  | target sample rate in Hz (0 keeps input rate) |

@@ -1,0 +1,23 @@
+This package is a Go decoder for Ogg Vorbis written from the Vorbis I specification (https://xiph.org/vorbis/doc/Vorbis_I_spec.html) and the Ogg framing specification (RFC 3533). Its inverse MDCT, window overlap and floor and residue decode loops are ported from github.com/jfreymuth/vorbis v1.0.2, whose inverse MDCT in turn follows stb_vorbis. The code was modified: setup and packet decoding validate every index, count and allocation against the stream so malformed input returns an error instead of panicking or exhausting memory, floor 0 follows the specification's curve, codebooks decode through a lookup table, and the Ogg reader is new. github.com/jfreymuth/vorbis is distributed under the following license.
+
+MIT License
+
+Copyright (c) 2016 Johann Freymuth
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -89,6 +89,40 @@ func TestAssetReadAudioPreview(t *testing.T) {
 	}
 }
 
+func TestAssetReadOggPreview(t *testing.T) {
+	f := openFixture(t)
+	ogg, err := os.ReadFile(filepath.Join("..", "..", "tooling", "audioconv", "testdata", "chime.ogg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProjectFile(t, f.dir, "sounds/chime.ogg", string(ogg))
+	if err := f.ed.SetAgentPrivacy(editor.PrivacyArtAndAudio, true); err != nil {
+		t.Fatal(err)
+	}
+	s := editormcp.New(f.ed, editormcp.Options{})
+	t.Cleanup(func() { _ = s.Close() })
+	cs := connect(t, s, nil)
+	res := call(t, cs, editormcp.ToolAssetRead, map[string]any{"paths": []string{"sounds/chime.ogg"}})
+	mustOK(t, res)
+	var audio *mcp.AudioContent
+	for _, content := range res.Content {
+		if candidate, ok := content.(*mcp.AudioContent); ok {
+			audio = candidate
+		}
+	}
+	if audio == nil || audio.MIMEType != "audio/wav" {
+		t.Fatalf("audio content = %#v", audio)
+	}
+	decoded, err := audioconv.DecodeWAV(bytes.NewReader(audio.Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The chime is 0.3 s of stereo at 22050 Hz.
+	if decoded.SampleRate != 16000 || decoded.Channels != 1 || decoded.Frames() < 4790 || decoded.Frames() > 4810 || decoded.Peak() < 0.05 {
+		t.Fatalf("decoded preview = rate %d channels %d frames %d peak %v", decoded.SampleRate, decoded.Channels, decoded.Frames(), decoded.Peak())
+	}
+}
+
 // writeTestPNG writes a w×h PNG filled with c at rel in dir and returns its sha256.
 func writeTestPNG(t *testing.T, dir, rel string, w, h int, c color.NRGBA) string {
 	t.Helper()

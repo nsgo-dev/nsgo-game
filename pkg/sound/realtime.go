@@ -58,9 +58,7 @@ type SoftwareOutputOptions struct {
 	// OnInterrupt optionally receives interruption notifications on the engine goroutine
 	// after the software output pauses due to an interruption, route change, or device error.
 	OnInterrupt func(error)
-	// DecodeSource optionally decodes compressed or URI audio.Source inputs into PCM for live
-	// software mixing in LoadEffect and Music. Returning audio.NotSupported falls back to the
-	// platform decoder.
+	// DecodeSource optionally decodes compressed or URI audio.Source inputs into PCM for live software mixing in LoadEffect and Music, ahead of the built-in WAV and Ogg Vorbis decoders. Returning audio.NotSupported falls back to those decoders, then to the platform decoder.
 	DecodeSource func(audio.Source) (PCM, error)
 	// OpenOutput optionally overrides audio.NewOutput for custom PCM sinks or headless testing.
 	// When nil, EnableSoftwareOutput opens a hardware stream via audio.NewOutput.
@@ -77,12 +75,7 @@ func NewRealtimeMixer(cx *core.Scope, key string, opts SoftwareOutputOptions) (*
 	return m, nil
 }
 
-// EnableSoftwareOutput enables real-time pull-PCM software mixing on m backed by audio.NewOutput
-// (or opts.OpenOutput when provided). Decoded voices from PCMEffect, LoadEffect (in-memory WAV or
-// opts.DecodeSource), and Music mix live through per-voice SoftwareVoice distance low-pass filters,
-// per-bus stateful EffectChains (including SidechainCompressor and LookaheadLimiter), and auxiliary
-// bus sends (including ZoneRouter.ReverbSend) without offline WAV re-baking or the 32-voice
-// hardware ceiling.
+// EnableSoftwareOutput enables real-time pull-PCM software mixing on m backed by audio.NewOutput (or opts.OpenOutput when provided). Decoded voices from PCMEffect, LoadEffect (in-memory WAV, Ogg Vorbis, or opts.DecodeSource), and Music (with in-memory Ogg Vorbis streamed as it plays) mix live through per-voice SoftwareVoice distance low-pass filters, per-bus stateful EffectChains (including SidechainCompressor and LookaheadLimiter), and auxiliary bus sends (including ZoneRouter.ReverbSend) without offline WAV re-baking or the 32-voice hardware ceiling.
 func (m *Mixer) EnableSoftwareOutput(opts SoftwareOutputOptions) error {
 	if m == nil || m.cx == nil {
 		return errors.New("sound: EnableSoftwareOutput requires a non-nil Mixer")
@@ -483,26 +476,53 @@ func (m *Mixer) setZoneDefaultSends(sends map[string]float32) {
 	m.syncBusWetSends("")
 }
 
-// decodeSourcePCM attempts to decode src into immutable float32 PCM for software mixing.
-// Returns (nil, audio.NotSupported) when src cannot be decoded locally and should fall back
-// to the platform decoder.
+// decodeSourcePCM attempts to decode src into immutable float32 PCM for software mixing: through SoftwareOutputOptions.DecodeSource first, then in-memory Ogg Vorbis or WAV data. It returns audio.NotSupported when src cannot be decoded locally and should fall back to the platform decoder.
 func (m *Mixer) decodeSourcePCM(src audio.Source) (*rtPCM, error) {
 	if m == nil || m.rt == nil || sourceEmpty(src) {
 		return nil, audio.NotSupported
 	}
-	if m.rt.decodeSource != nil {
-		pcm, err := m.rt.decodeSource(src)
-		if err == nil {
-			buf := newRTPCMFromPCM(pcm)
-			if buf == nil {
-				return nil, audio.Decode
-			}
-			return buf, nil
-		}
-		if !errors.Is(err, audio.NotSupported) {
-			return nil, err
-		}
+	if pcm, err := m.decodeSourceHook(src); !errors.Is(err, audio.NotSupported) {
+		return pcm, err
 	}
+	if isOgg(src.Data) {
+		return decodeOggToRTPCM(src.Data)
+	}
+	return decodeWAVSourcePCM(src)
+}
+
+// softwareMusicSource resolves src for a software music track: PCM from SoftwareOutputOptions.DecodeSource, an Ogg Vorbis source to stream for in-memory Ogg data, or PCM decoded from in-memory WAV data. It returns audio.NotSupported when src needs the platform's player.
+func (m *Mixer) softwareMusicSource(src audio.Source) (*rtPCM, *oggSource, error) {
+	if m == nil || m.rt == nil || sourceEmpty(src) {
+		return nil, nil, audio.NotSupported
+	}
+	if pcm, err := m.decodeSourceHook(src); !errors.Is(err, audio.NotSupported) {
+		return pcm, nil, err
+	}
+	if isOgg(src.Data) {
+		ogg, err := newOggSource(src.Data)
+		return nil, ogg, err
+	}
+	pcm, err := decodeWAVSourcePCM(src)
+	return pcm, nil, err
+}
+
+// decodeSourceHook decodes src through SoftwareOutputOptions.DecodeSource, returning audio.NotSupported when there is none or it declines src.
+func (m *Mixer) decodeSourceHook(src audio.Source) (*rtPCM, error) {
+	if m.rt.decodeSource == nil {
+		return nil, audio.NotSupported
+	}
+	pcm, err := m.rt.decodeSource(src)
+	if err != nil {
+		return nil, err
+	}
+	buf := newRTPCMFromPCM(pcm)
+	if buf == nil {
+		return nil, audio.Decode
+	}
+	return buf, nil
+}
+
+func decodeWAVSourcePCM(src audio.Source) (*rtPCM, error) {
 	if len(src.Data) >= 12 && string(src.Data[0:4]) == "RIFF" && string(src.Data[8:12]) == "WAVE" {
 		return decodeWAVToRTPCM(src.Data)
 	}
@@ -552,6 +572,8 @@ type rtPlayback struct {
 	slot    *rtVoiceSlot
 	gen     uint64
 	stopped bool
+	// oggStream is the voice's decoding ring when it streams an Ogg Vorbis source, closed when the voice stops.
+	oggStream *rtStream
 }
 
 func (r *rtPlayback) ownsSlot() bool {
@@ -630,6 +652,7 @@ func (r *rtPlayback) Stop() {
 		return
 	}
 	r.stopped = true
+	r.oggStream.close()
 	if r.slot != nil && r.slot.engineGen == r.gen && r.slot.doneGen.Load() < r.gen {
 		r.slot.stopReq.Store(r.gen)
 	}
@@ -848,6 +871,7 @@ type rtCommand struct {
 	pcm            *rtPCM
 	stream         *PCMStream
 	streamOwnerID  uint64
+	oggStream      *rtStream
 	busID          int
 	loop           bool
 	loopStartFrame int
@@ -935,6 +959,7 @@ type rtVoiceAudioState struct {
 	pcm           *rtPCM
 	stream        *PCMStream
 	streamOwnerID uint64
+	oggStream     *rtStream
 	busID         int
 	pos           float64
 	loop          bool
@@ -1333,6 +1358,33 @@ func (rt *rtEngine) startVoiceSpatial(pcm *rtPCM, bus string, gain, pan, rate, c
 	if rt == nil || pcm == nil || pcm.frames <= 0 {
 		return nil
 	}
+	if loopStartFrame < 0 || loopStartFrame >= pcm.frames {
+		loopStartFrame = 0
+	}
+	return rt.startSlot(rtCommand{kind: rtCmdStartVoice, pcm: pcm, loop: loop, loopStartFrame: loopStartFrame}, bus, gain, pan, rate, cutoffHz, mode, azimuthDeg, elevationDeg)
+}
+
+// startStreamVoice starts a software voice that decodes src as it plays, looping back to loopStartFrame (in src's frames) when loop is set. It buffers the start of src before returning, so the voice plays from its first render, and leaves a goroutine decoding ahead of the audio thread until the voice ends or stops. onError receives, on that goroutine, an error that ended decoding early.
+func (rt *rtEngine) startStreamVoice(src *oggSource, bus string, gain, pan float32, loop bool, loopStartFrame int, onError func(error)) (*rtPlayback, error) {
+	if rt == nil || src == nil {
+		return nil, nil
+	}
+	stream, err := newRTStream(src, loop, loopStartFrame)
+	if err != nil {
+		return nil, err
+	}
+	stream.fill(stream.capacity() / 2)
+	p := rt.startSlot(rtCommand{kind: rtCmdStartVoice, oggStream: stream, loop: loop}, bus, gain, pan, 1, 0, SpatialModeStereo, 0, 0)
+	if p == nil {
+		return nil, nil
+	}
+	p.oggStream = stream
+	go stream.run(p.slot, p.gen, onError)
+	return p, nil
+}
+
+// startSlot claims a free voice slot, sets its live controls, and queues cmd to start it on the audio thread.
+func (rt *rtEngine) startSlot(cmd rtCommand, bus string, gain, pan, rate, cutoffHz float32, mode SpatialMode, azimuthDeg, elevationDeg float32) *rtPlayback {
 	busID := rt.ensureBus(bus)
 	slotIdx := rt.findFreeSlot()
 	if slotIdx < 0 {
@@ -1358,18 +1410,8 @@ func (rt *rtEngine) startVoiceSpatial(pcm *rtPCM, bus string, gain, pan, rate, c
 	slot.wetSendBusID.Store(-1)
 	slot.paused.Store(false)
 
-	if loopStartFrame < 0 || loopStartFrame >= pcm.frames {
-		loopStartFrame = 0
-	}
-	if !rt.ring.push(rtCommand{
-		kind:           rtCmdStartVoice,
-		slot:           slotIdx,
-		gen:            gen,
-		pcm:            pcm,
-		busID:          busID,
-		loop:           loop,
-		loopStartFrame: loopStartFrame,
-	}) {
+	cmd.slot, cmd.gen, cmd.busID = slotIdx, gen, busID
+	if !rt.ring.push(cmd) {
 		// Ring full: leave engineGen rolled back so the slot stays free.
 		slot.engineGen = slot.doneGen.Load()
 		return nil
@@ -1661,7 +1703,7 @@ func (rt *rtEngine) drainCommands() {
 		}
 		switch cmd.kind {
 		case rtCmdStartVoice:
-			if cmd.slot < 0 || cmd.slot >= len(rt.slots) || (cmd.stream == nil && (cmd.pcm == nil || cmd.pcm.frames <= 0)) {
+			if cmd.slot < 0 || cmd.slot >= len(rt.slots) || (cmd.stream == nil && cmd.oggStream == nil && (cmd.pcm == nil || cmd.pcm.frames <= 0)) {
 				continue
 			}
 			slot := &rt.slots[cmd.slot]
@@ -1669,6 +1711,7 @@ func (rt *rtEngine) drainCommands() {
 				slot.audio.gen = 0
 				slot.audio.pcm = nil
 				slot.audio.stream = nil
+				slot.audio.oggStream = nil
 				slot.doneGen.Store(cmd.gen)
 				continue
 			}
@@ -1676,6 +1719,7 @@ func (rt *rtEngine) drainCommands() {
 			slot.audio.pcm = cmd.pcm
 			slot.audio.stream = cmd.stream
 			slot.audio.streamOwnerID = cmd.streamOwnerID
+			slot.audio.oggStream = cmd.oggStream
 			slot.audio.busID = cmd.busID
 			slot.audio.pos = 0
 			slot.audio.loop = cmd.loop
@@ -1695,12 +1739,16 @@ func (rt *rtEngine) finishSlotAudio(slot *rtVoiceSlot, gen uint64) {
 	slot.audio.pcm = nil
 	slot.audio.stream = nil
 	slot.audio.streamOwnerID = 0
+	slot.audio.oggStream = nil
 	slot.doneGen.Store(gen)
 }
 
 func (rt *rtEngine) resampleVoice(v *rtVoiceAudioState, dst []float32, nFrames int, rate float32) (finished bool) {
 	if v.stream != nil {
 		return rt.resampleStreamVoice(v, dst, nFrames, rate)
+	}
+	if v.oggStream != nil {
+		return rt.resampleStream(v, dst, nFrames, rate)
 	}
 	pcm := v.pcm
 	if pcm == nil || pcm.frames <= 0 || pcm.channels <= 0 {

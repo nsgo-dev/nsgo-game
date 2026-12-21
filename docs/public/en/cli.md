@@ -31,7 +31,7 @@ Running the command as `nsgo game` through NSGo's generic extension mechanism (a
 | Command | What it does |
 | --- | --- |
 | `pack` | Packs a folder of PNG images into sprite atlas pages and TexturePacker JSON-hash metadata for `sprite.LoadAtlas` |
-| `audio` | Normalizes, resamples and converts a WAV file to WAV, AAC or MP3 |
+| `audio` | Normalizes, resamples and converts a WAV or Ogg Vorbis file to WAV, AAC or MP3 |
 | `manifest` | Generates a typed Go asset manifest from a directory of assets, so a missing asset fails the build |
 | `tex` | Encodes a PNG or JPEG texture into a KTX2 container as BC1, BC3, BC7, ETC2, ETC2 RGBA, ASTC 4x4, UASTC or RGBA8, with optional mipmaps |
 | `editor` | Opens the scene editor on a project or a YAML scene, or on the start screen when none is named |
@@ -105,7 +105,7 @@ go tool game audio -in sfx/jump.wav -out assets/jump.wav -rate 22050 -channels 1
 go tool game audio -in music/theme.wav -out assets/theme.m4a -format aac -rms-db -14 -bitrate 192
 ```
 
-Reads a WAV file, resamples it to `-rate`, mixes it to `-channels`, and normalizes either its peak (`-peak-db`) or its loudness (`-rms-db`, with soft clipping), not both. Passing both is a usage error. WAV output is written in Go; MP3 needs `ffmpeg` on `PATH`, and AAC uses `ffmpeg`, or `afconvert` on macOS when `ffmpeg` is missing; otherwise the command fails with an error naming the missing encoder.
+Reads a WAV or Ogg Vorbis file, resamples it to `-rate`, mixes it to `-channels`, and normalizes either its peak (`-peak-db`) or its loudness (`-rms-db`, with soft clipping), not both. Passing both is a usage error. WAV output is written in Go; MP3 needs `ffmpeg` on `PATH`, and AAC uses `ffmpeg`, or `afconvert` on macOS when `ffmpeg` is missing; otherwise the command fails with an error naming the missing encoder.
 
 When an [import settings sidecar](#import-settings-beside-each-asset) sits beside the input, such as `sfx/jump.wav.import.yaml`, its `audio` settings apply as they do in `assets`, loop points included, and a flag given on the command line wins over the sidecar's setting of the same name: `-peak-db` or `-rms-db` replaces the sidecar's level, whichever kind it is. A loop needs `wav` output, and a sidecar holding settings for another kind of asset is refused.
 

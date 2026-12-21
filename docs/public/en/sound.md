@@ -14,7 +14,7 @@ import (
 )
 ```
 
-All `Mixer`, `Effect` and `Music` methods run on the engine's goroutine, just like `audio`'s methods. From any other goroutine, dispatch through `cx.Post`. Ship audio files under `resources/` as **WAV**, **AAC (`.m4a`)** or **MP3**.
+All `Mixer`, `Effect` and `Music` methods run on the engine's goroutine, just like `audio`'s methods. From any other goroutine, dispatch through `cx.Post`. Ship audio files under `resources/` as **WAV**, **AAC (`.m4a`)** or **MP3**, or as **Ogg Vorbis** that `sound` decodes itself ([Ogg Vorbis](#ogg-vorbis)).
 
 ## Mixer and persistent volumes
 
@@ -131,11 +131,11 @@ Every built-in effect implements both `BusEffect` (stateless in-place `ProcessSa
 
 The chain applies where a source is still in memory before it reaches the player:
 
-- `Music.Play(src, fade)` (and `PlayLooped`, `PlaySections`, `PlayWithIntro`) runs src through the music's group chain when src holds in-memory 16-bit PCM WAV data, and plays the result.
+- `Music.Play(src, fade)` (and `PlayLooped`, `PlaySections`, `PlayWithIntro`) runs src through the music's group chain when src holds in-memory 16-bit PCM WAV or Ogg Vorbis data, and plays the result.
 - `mixer.LoadEffect(src, group, limit, done)` loads src through its group chain the same way, then wraps it as `mixer.Effect` does. The effect owns the sound it loaded, which no caller holds, so call the effect's `Close` when done with it to let that sound go.
 - `mixer.ProcessSource(group, src)` exposes the same processing on its own; the editor's bus audition uses it.
 
-Any other source — a URI, or in-memory MP3, AAC, Ogg or non-PCM WAV data — cannot be processed this way and plays without the chain, with one log line per group saying its effects were skipped for it. `mixer.Effect(s, group, limit)` on an already decoded `*audio.Sound` plays without the chain too: it applies at load time, so load through `LoadEffect` to hear it. Processing whole buffers as they load is the interim pipeline; live effects on every playing voice, covering every format, are a planned follow-up.
+Any other source — a URI, or in-memory MP3, AAC or non-PCM WAV data — cannot be processed this way and plays without the chain, with one log line per group saying its effects were skipped for it. `mixer.Effect(s, group, limit)` on an already decoded `*audio.Sound` plays without the chain too: it applies at load time, so load through `LoadEffect` to hear it. Processing whole buffers as they load is the interim pipeline; live effects on every playing voice, covering every format, are a planned follow-up.
 
 ## Positional effects in 2D
 
@@ -255,7 +255,7 @@ music.Play(audio.Source{URI: "asset:music/overworld.m4a"}, 2*time.Second)
 - `Loop`: when `true`, tracks started by subsequent `Play` calls loop at their end.
 - `Play(src, fade)`: starts the new track at once, muted, and fades it in over `fade` while fading all currently playing tracks out on display frames (`core.Scope.Animate`), closing faded-out players once they reach silence. When `fade <= 0`, it switches immediately. Starting another `Play` mid-crossfade smoothly fades out the incoming track from its current level.
 - `Stop(fade)`: fades active music out over `fade` and closes its players (`fade <= 0` stops immediately).
-- A `src` holding in-memory 16-bit PCM WAV data is processed through the group's [bus effect chain](#bus-effect-chains) before playing; any other source plays as it is.
+- A `src` holding in-memory 16-bit PCM WAV or Ogg Vorbis data is processed through the group's [bus effect chain](#bus-effect-chains) before playing; any other source plays as it is.
 
 ### Intro and loop music
 
@@ -273,7 +273,7 @@ music.PlayLooped(
 )
 ```
 
-`PlayLooped` creates a single `audio.Player` with `audio.PlayerOptions.LoopStart`, so the loop return runs inside the native player with no handoff gap or click across platforms. It always loops regardless of `music.Loop` (without changing `music.Loop` for later `Play` calls), crossfades and pauses like `Play`, processes in-memory 16-bit PCM WAV sources through the group's bus effect chain, loops the full track when `loopStart <= 0` (or `>= duration`), and stops the music over `fade` if `src` is empty.
+`PlayLooped` creates a single `audio.Player` with `audio.PlayerOptions.LoopStart`, so the loop return runs inside the native player with no handoff gap or click across platforms. It always loops regardless of `music.Loop` (without changing `music.Loop` for later `Play` calls), crossfades and pauses like `Play`, processes in-memory 16-bit PCM WAV and Ogg Vorbis sources through the group's bus effect chain, loops the full track when `loopStart <= 0` (or `>= duration`), and stops the music over `fade` if `src` is empty.
 
 When the loop is authored into the file, such as the `loop` of a sound's import settings, which `game assets` writes into the WAV's `smpl` chunk, play it with `PlayAuthoredLoop(src, fade)` and keep the loop point out of code. It reads the first forward loop of the in-memory WAV's `smpl` chunk (`sound.WAVLoop` returns it as times), plays without the frames after a loop end that comes before the end of the file, and loops the whole track when `src` has no such loop or is given by URI:
 
@@ -351,6 +351,16 @@ resume()
 ```
 
 [cutscene](cutscene.md)'s `Player` suspends the mixer while a video plays.
+
+## Ogg Vorbis
+
+`sound` decodes Ogg Vorbis in pure Go, because not every platform player reads it. Pass the file's bytes in `audio.Source.Data`; a URI goes to the platform player as it is.
+
+- With software output (`EnableSoftwareOutput`), `Music.Play` and `PlayLooped` stream an Ogg track: a goroutine decodes about half a second ahead of the audio thread, so a long track holds its compressed file and a small ring of PCM instead of all of it decoded. `LoadEffect` decodes an Ogg effect whole.
+- Without it, the mixer transcodes Ogg data to 16-bit WAV for the platform player, which then holds the whole track decoded, and runs it through the group's bus effect chain like any WAV.
+- `sound.DecodeOgg` decodes a file into `PCM`, and `sound.NewOggStream` decodes one as it is read.
+
+Playback folds more than two channels to stereo. A chained file plays as one when every link has the same sample rate and channel count. `go tool game audio` and `game assets` accept `.ogg` input too.
 
 ## Testing with nsgotest
 
