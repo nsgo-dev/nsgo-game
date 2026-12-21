@@ -25,6 +25,10 @@ type Material struct {
 	Transmission float32
 	// IOR is the dielectric index of refraction; 0 uses render3d.DefaultMaterialIOR (1.5).
 	IOR float32
+	// AttenuationDistance is the world-space distance over which light traveling inside a transmissive solid attenuates to AttenuationColor by Beer-Lambert absorption; 0 disables volume absorption. RenderCamera only.
+	AttenuationDistance float32
+	// AttenuationColor is the linear RGB transmittance reached at AttenuationDistance (channels in (0, 1]); a zero vector disables volume absorption. RenderCamera only.
+	AttenuationColor math3d.Vec3
 	// Sheen is the Charlie sheen layer render3d.EvaluatePBR adds over the base; a zero Color disables it. RenderCamera samples it with the diffuse lobe. RenderCamera only.
 	Sheen render3d.SheenFeature
 	// Anisotropy controls the camera tracer's directional GGX response. Missing mesh tangents use render3d.FallbackTangent.
@@ -930,6 +934,12 @@ type rayTracer struct {
 	// maps holds the per-material textures and alpha (nil entries, or a nil slice, for materials without any), and triData what its triangles' materials read per corner.
 	maps    []*cameraMaps
 	triData cameraTriData
+	// hasTransmissive reports whether any material in the scene has positive Transmission (and is not Unlit).
+	hasTransmissive bool
+	// transmissiveShadows accumulates RGB transmittance through transmissive surfaces along direct-light shadow rays in RenderCamera.
+	transmissiveShadows bool
+	// causticMap holds the deterministic punctual-light caustic photon map when RenderCamera is called with CameraRenderOptions.Caustics.
+	causticMap *causticMap
 }
 
 const (
@@ -1128,7 +1138,7 @@ func (rt *rayTracer) evalDirectLights(pos, n, fn math3d.Vec3) (rad math3d.Vec3, 
 
 // punctualLight returns the unit direction from pos toward a directional, point or spot light, its distance and cone attenuation, and the shadow ray length; it reports false for an area light, a directional light with an Angle (see sampleSunLight), a light with no intensity, or a pos the light does not reach.
 func punctualLight(l *StaticLight, pos math3d.Vec3) (toLight math3d.Vec3, atten, maxT float32, ok bool) {
-	if l.Intensity <= 0 {
+	if !(l.Intensity > 0) || !isFinite32(l.Intensity) || !isFiniteVec3(l.Color) {
 		return toLight, 0, 0, false
 	}
 	atten = 1
@@ -1139,39 +1149,55 @@ func punctualLight(l *StaticLight, pos math3d.Vec3) (toLight math3d.Vec3, atten,
 			return toLight, 0, 0, false
 		}
 		toLight = l.Direction.Scale(-1)
-		if lenL := toLight.Len(); lenL > 1e-8 {
+		if lenL := toLight.Len(); lenL > 1e-8 && isFinite32(lenL) {
 			toLight = toLight.Scale(1 / lenL)
 		} else {
 			return toLight, 0, 0, false
 		}
 		maxT = float32(math.Inf(1))
 	case LightPoint:
+		if !isFiniteVec3(l.Position) {
+			return toLight, 0, 0, false
+		}
 		delta := l.Position.Sub(pos)
 		distSq := delta.LenSq()
-		if distSq <= 1e-12 {
+		if !(distSq > 1e-12) || !isFinite32(distSq) {
 			return toLight, 0, 0, false
 		}
 		dist := float32(math.Sqrt(float64(distSq)))
 		toLight = delta.Scale(1 / dist)
-		atten = render3d.PointLightAttenuation(distSq, l.Range)
-		if atten <= 0 {
+		r := l.Range
+		if !isFinite32(r) || r < 0 {
+			r = 0
+		}
+		atten = render3d.PointLightAttenuation(distSq, r)
+		if !(atten > 0) {
 			return toLight, 0, 0, false
 		}
 		maxT = max(dist-rayNormalBias, shadowTMin)
 	case LightSpot:
+		if !isFiniteVec3(l.Position) || !isFiniteVec3(l.Direction) {
+			return toLight, 0, 0, false
+		}
 		delta := l.Position.Sub(pos)
 		distSq := delta.LenSq()
-		if distSq <= 1e-12 {
+		if !(distSq > 1e-12) || !isFinite32(distSq) {
 			return toLight, 0, 0, false
 		}
 		dist := float32(math.Sqrt(float64(distSq)))
 		toLight = delta.Scale(1 / dist)
 		spotDir := l.Direction
-		if sl := spotDir.Len(); sl > 1e-8 {
+		if sl := spotDir.Len(); sl > 1e-8 && isFinite32(sl) {
 			spotDir = spotDir.Scale(1 / sl)
+		} else {
+			return toLight, 0, 0, false
 		}
-		atten = render3d.PointLightAttenuation(distSq, l.Range) * render3d.SpotConeAttenuation(spotDir, toLight, l.InnerConeAngle, l.OuterConeAngle)
-		if atten <= 0 {
+		r := l.Range
+		if !isFinite32(r) || r < 0 {
+			r = 0
+		}
+		atten = render3d.PointLightAttenuation(distSq, r) * spotConeAttenuation(l, spotDir, toLight)
+		if !(atten > 0) {
 			return toLight, 0, 0, false
 		}
 		maxT = max(dist-rayNormalBias, shadowTMin)
@@ -1180,6 +1206,23 @@ func punctualLight(l *StaticLight, pos math3d.Vec3) (toLight math3d.Vec3, atten,
 		return toLight, 0, 0, false
 	}
 	return toLight, atten, maxT, true
+}
+
+// spotConeAttenuation evaluates render3d.SpotConeAttenuation from l's cone half-angles in radians, converting them via SpotLight.ConeScaleOffset.
+func spotConeAttenuation(l *StaticLight, spotDir, toLight math3d.Vec3) float32 {
+	if !isFinite32(l.OuterConeAngle) || !(l.OuterConeAngle > 0) {
+		return 0
+	}
+	outer := min(l.OuterConeAngle, float32(math.Pi/2))
+	inner := l.InnerConeAngle
+	if !isFinite32(inner) || inner < 0 {
+		inner = 0
+	}
+	if inner > outer {
+		inner = outer
+	}
+	scale, offset := render3d.SpotLight{InnerConeAngle: inner, OuterConeAngle: outer}.ConeScaleOffset()
+	return render3d.SpotConeAttenuation(spotDir, toLight, scale, offset)
 }
 
 // sampleAreaLights estimates the irradiance / pi that every LightArea light gives pos with normal n, from one uniformly chosen point on each light's shape and a shadow ray to it, and that every directional light with an Angle gives it from one direction inside its cone, and returns it with the luminance-weighted direction sum and luminance sum Directional bakes use. It draws two random numbers per area light and per directional light with an Angle, and none when the scene has neither, so renders without one keep their random sequence.

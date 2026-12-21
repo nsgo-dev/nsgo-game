@@ -1305,8 +1305,9 @@ img, err := lightbake.RenderCameraImage(built, cam, lightbake.CameraRenderOption
 - **标签、精灵与毛发**：标签和精灵作为不受光照的四边形追踪，按光栅化器的方式朝向摄像机（面向摄像机、绕自身轴旋转或保持固定），使用场景时间对应的精灵帧，并乘以对象的 tint、modulate 和 alpha。它们按 alpha 叠加在后方内容之上，不投射阴影，与光栅化器混合绘制广告牌、并在阴影通道中跳过它们一致。标签的距离场字形会按光栅化器的覆盖率和描边计算，以图集两倍的分辨率绘制成一张图像。毛发按光栅化器朝向摄像机展开的发丝条带追踪，从根部到尖端渐变着色，并与光栅化器一样只通过每根发丝的根部法线着色和受光，既不把它翻向摄像机，也不用条带自身的面法线代替，因此根部背向摄像机的发丝不受直接光照。它按 `castShadow` 投射阴影：`off` 的毛发不投射阴影，`only` 的毛发只在阴影中出现，与光栅化器只在阴影通道而不在主通道中绘制它一致。这对反弹光线到达的光源和自发光表面同样成立，而不只是阴影光线。浓密的毛发会比光栅化器中略暗，因为光栅化器的阴影贴图漏掉了发丝之间的大部分相互遮挡。
 - **烘焙仍只算漫反射**：`BakeScene` 和 `Bake` 仍只积分漫反射光，把金属或玻璃表面当作漫反射反照率 `(1 − metallic) × baseColor`。它们读取基础色、自发光和 alpha 的方式与相机渲染相同：反弹光按采样器、`uv` 变换或三平面投影读取基础色贴图并乘上顶点色，自发光表面经自发光贴图发光，KTX2 纹理会被解码，光线可穿过镂空和混合表面，因此植被面片和格栅会投下镂空阴影。光照贴图存的是运行时乘以该反照率的辐照度，与观察方向无关，而镜面反射和折射取决于观察方向，运行时由自身的光源和基于图像的光照补上镜面项。
 - **输出**：`RenderCamera` 以 `CameraImage` 返回每个像素平均后的线性辐射度；`RenderCameraImage` 通过 `render3d.ApplyToneMap` 应用 `built.Environment.ToneMap`（曝光、色调映射算子和颜色调整）。
-- **确定性**：每个采样的随机数生成器由 `(Seed, x, y, sample)` 决定，图像按固定图块划分，因此任意 `Workers` 取值、同一 `Seed` 的每次运行输出的字节都相同，换一个 `Seed` 只改变噪点。
-- **不支持**：`anisotropy`、`rim`、`backlight`、透射体积内的吸收、穿过玻璃的阴影光线（光只能沿采样路径穿过玻璃到达表面，所以玻璃的阴影会被带噪点的焦散填充）、环境的 LUT 与雾、粒子发射器、烟雾域、雾体积、景深、运动模糊和降噪。
+- **透射阴影与焦散**：`CameraRenderOptions.TransmissiveShadows` 沿直接光阴影光线累加穿过透射表面的 RGB 透射率——包括精确电介质菲涅尔 `1 − F(cos θ, ior)`、基础色与透射贴图着色以及可选的 Beer-Lambert 体积吸收（`Material.AttenuationDistance`、`Material.AttenuationColor`）——而不再把玻璃当作不透明遮挡体。`CameraRenderOptions.Caustics`（`*CausticsOptions{Photons, GatherRadius, MaxBounces}`）启用由 `Seed` 播撒的确定性焦散光子映射（对任意 `Workers` 逐字节一致），从点光源、聚光灯和方向光追踪经由镜面透射或反射目标落在漫反射接收面上的 L-S+-D 路径，并用守恒通量的 Epanechnikov 核聚集；两者同时启用时，被焦散折射表面遮挡的点光源/聚光灯/方向光仅由焦散光子图传输，不再叠加直线阴影透射，避免重复计算透射能量。
+- **确定性**：每个采样的随机数生成器由 `(Seed, x, y, sample)` 决定，图像按固定图块划分，焦散光子发射分块也由 `Seed` 确定性索引，因此任意 `Workers` 取值、同一 `Seed` 的每次运行输出的字节都相同，换一个 `Seed` 只改变噪点。
+- **不支持**：`anisotropy`、`rim`、`backlight`、场景文档中的透射体积吸收属性、环境的 LUT 与雾、粒子发射器、烟雾域、雾体积、景深、运动模糊和降噪。
 - **独立 BVH 与批量 GPU 光线查询**：`lightbake.NewBVH(positions, indices)` 直接为纯双面三角形构建同一个分桶 SAH BVH（跳过退化三角形同时在 `Hit.TriIdx` 中保留输入三角形索引），`(*BVH).TraceBatch(hw, rays, tMin, tMax, anyHit, out)` 复用同一套线索化 GPU 遍历执行批量最近击中或任意击中查询（未击中记为 `Hit{TriIdx: -1}`，并在设备纹理与存储缓冲区上限内自动分块），`hw` 为 nil 时回退到结果一致的 CPU 遍历。
 
 ## 点光源与聚光灯阴影（`SpotShadowMap`、`SpotShadowAtlas`、`PointShadowMap`）

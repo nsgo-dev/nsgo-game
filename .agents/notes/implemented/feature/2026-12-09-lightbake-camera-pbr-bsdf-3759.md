@@ -22,7 +22,7 @@ The camera path (`cameraRadiance` in `camera.go`, lobes in `bsdf.go`) is a separ
 - **A second GGX implementation inside lightbake**: no dependence on `render3d`'s exported shading function, but two copies of the BRDF would drift, and parity with the rasterizer is the point of the reference render. `lightbake` already imports `render3d`.
 - **Delta (perfectly smooth) mirror and glass lobes**: exact for roughness 0 and cheaper per sample, but the rasterizer clamps roughness at 0.045, so a delta lobe would render sharper highlights than the rasterizer, and MIS would need a separate path for delta lobes.
 - **Specular in bakes**: metals and glass would bounce light onto neighbors in lightmaps, but it adds noise to every bake and changes every existing lightmap for a view-dependent effect that a lightmap cannot store.
-- **Shadow rays that pass through transmissive surfaces, dimmed by their transmission**: lit floors under glass without waiting for caustic paths, but the light would arrive unrefracted at the wrong place, which a reference render should not invent.
+- **Shadow rays that pass through transmissive surfaces, dimmed by their transmission**: lit floors under glass without waiting for caustic paths, but the light would arrive unrefracted at the wrong place, which a reference render should not invent. Later revisited as opt-in `CameraRenderOptions.TransmissiveShadows` paired with deterministic punctual-light caustics (`CameraRenderOptions.Caustics`) in [transmissive shadow rays and deterministic punctual-light caustics](2026-12-21-lightbake-glass-transmittance-caustics-4451.md).
 
 ## Consequences
 
