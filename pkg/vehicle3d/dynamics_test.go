@@ -549,6 +549,7 @@ func TestSurfaceFrictionMetadataAndSlipTelemetry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		car.SurfaceResolver = vehicle3d.DefaultSurfaceProperties
 		drive(w, car, vehicle3d.Input{}, rate)
 		car.Body.Vel = physics3d.Vec3{Z: -15}
 		startZ := car.Body.Pos.Z
@@ -787,6 +788,43 @@ func TestSurfaceFrictionMetadataAndSlipTelemetry(t *testing.T) {
 				t.Fatalf("airborne wheel %d retained stale state: %+v", i, wh)
 			}
 		}
+	}
+}
+
+func TestGroundColliderFrictionRequiresSurfaceResolver(t *testing.T) {
+	run := func(groundFriction float32, resolver vehicle3d.SurfaceResolver) (physics3d.Vec3, float32, float32) {
+		w := physics3d.NewWorld()
+		ground := w.AddBody(physics3d.NewStaticBody(box(500, 1, 500), physics3d.Vec3{Y: -1}))
+		ground.Friction = groundFriction
+		car, err := vehicle3d.New(w, vehicle3d.ReferenceConfig(), physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+		if err != nil {
+			t.Fatal(err)
+		}
+		car.SurfaceResolver = resolver
+		drive(w, car, vehicle3d.Input{}, rate/2)
+		drive(w, car, vehicle3d.Input{Throttle: 1, Steer: 0.5}, 2*rate)
+		return car.Body.Pos, car.Speed(), car.Body.AngVel.Y
+	}
+
+	// Without a SurfaceResolver, ground collider friction (tuned for chassis contacts, or 0 for a frictionless floor) must not change tire grip.
+	basePos, baseSpeed, baseYaw := run(0.5, nil)
+	for _, f := range []float32{0, 0.8} {
+		pos, speed, yaw := run(f, nil)
+		if pos != basePos || speed != baseSpeed || yaw != baseYaw {
+			t.Fatalf("ground friction %v changed tire grip without SurfaceResolver: pos=%v speed=%v yaw=%v, want pos=%v speed=%v yaw=%v",
+				f, pos, speed, yaw, basePos, baseSpeed, baseYaw)
+		}
+	}
+	if baseSpeed < 5 {
+		t.Fatalf("reference car barely moved after 2 s of throttle: speed=%v", baseSpeed)
+	}
+
+	// DefaultSurfaceProperties opts in to collider-friction scaling.
+	if _, speed, _ := run(0, vehicle3d.DefaultSurfaceProperties); speed > 0.5 {
+		t.Fatalf("DefaultSurfaceProperties on frictionless ground still drove the car: speed=%v", speed)
+	}
+	if _, _, yaw := run(0.8, vehicle3d.DefaultSurfaceProperties); yaw == baseYaw {
+		t.Fatalf("DefaultSurfaceProperties on high-friction ground did not change handling: yaw=%v", yaw)
 	}
 }
 
@@ -1068,6 +1106,7 @@ func TestTireCurveSlipGripFalloff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		car.SurfaceResolver = vehicle3d.DefaultSurfaceProperties
 		drive(w, car, vehicle3d.Input{}, rate/2)
 
 		car.SetInput(vehicle3d.Input{Throttle: 1})

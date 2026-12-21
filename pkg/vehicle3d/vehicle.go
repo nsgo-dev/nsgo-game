@@ -87,9 +87,7 @@ type Vehicle struct {
 	Wheels []Wheel
 	// RayMask selects the layers wheel rays hit (0 hits every layer). Trigger bodies and the chassis itself are always skipped.
 	RayMask physics3d.LayerMask
-	// SurfaceResolver optionally computes per-wheel surface friction scale, rolling resistance,
-	// and material index on each grounded contact. When nil, ground collider friction is scaled
-	// relative to physics3d's 0.5 default and Config.RollingResistance applies.
+	// SurfaceResolver optionally computes per-wheel surface friction scale, rolling resistance, and material index on each grounded contact. When nil, ground collider friction does not affect tire grip (scale 1) and Config.RollingResistance applies; set it to DefaultSurfaceProperties to scale grip by collider friction relative to physics3d's 0.5 default.
 	SurfaceResolver SurfaceResolver
 
 	cfg    Config
