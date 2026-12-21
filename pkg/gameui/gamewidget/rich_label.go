@@ -78,6 +78,7 @@ type RichLabel struct {
 	parsed          text.RichText
 	parsedMarkup    string
 	parsedHasCustom bool
+	parsedOnce      bool
 	lastLayout      text.RichLayout
 	lastOrigin      core.Point
 	lastLayoutValid bool
@@ -97,6 +98,7 @@ func (r *RichLabel) Parse() {
 	r.parsed = text.ParseRichWith(r.Markup, r.ParseOptions)
 	r.parsedMarkup = r.Markup
 	r.parsedHasCustom = len(r.ParseOptions.CustomEffects) > 0
+	r.parsedOnce = true
 	r.Links = r.parsed.Links
 	r.lastLayoutValid = false
 	if len(r.Links) == 0 {
@@ -129,7 +131,7 @@ func (r *RichLabel) ensureParsed() text.RichText {
 		return text.RichText{}
 	}
 	hasCustom := len(r.ParseOptions.CustomEffects) > 0
-	if r.parsedMarkup != r.Markup || (hasCustom != r.parsedHasCustom) || (r.Markup != "" && len(r.parsed.Tokens) == 0) {
+	if !r.parsedOnce || r.parsedMarkup != r.Markup || hasCustom != r.parsedHasCustom {
 		r.Parse()
 	}
 	return r.parsed
@@ -443,19 +445,11 @@ func (r *RichLabel) computeLayout(d *core.Drawing, maxW float32, theme *Theme, c
 	return text.LayoutRichPlatform(d, rt, pStyle, richOpts), richOpts
 }
 
-func (r *RichLabel) measure(theme *Theme) core.Size {
-	return r.measureForWidth(r.Width, theme)
-}
-
-func (r *RichLabel) measureForWidth(maxW float32, theme *Theme) core.Size {
+func (r *RichLabel) measureAtWidth(outerW float32, theme *Theme) (float32, float32) {
 	th := resolveTheme(theme)
 	padX := nonNegFinite32(float32(r.Padding.Left)) + nonNegFinite32(float32(r.Padding.Right))
 	padY := nonNegFinite32(float32(r.Padding.Top)) + nonNegFinite32(float32(r.Padding.Bottom))
-	availOuterW := r.Width
-	if availOuterW <= 0 {
-		availOuterW = maxW
-	}
-	innerW := max(0, availOuterW-padX)
+	innerW := max(0, nonNegFinite32(outerW)-padX)
 	layout, _ := r.computeLayout(nil, innerW, &th, r.Color)
 	w, h := float32(layout.Size.Width), float32(layout.Size.Height)
 	if h <= 0 {
@@ -480,11 +474,29 @@ func (r *RichLabel) measureForWidth(maxW float32, theme *Theme) core.Size {
 			_, h = measureText("", font, &th)
 		}
 	}
-	return applySizeConstraints(w+padX, h+padY, r.spec())
+	return w + padX, h + padY
+}
+
+func (r *RichLabel) measure(theme *Theme) core.Size {
+	return r.measureForWidth(r.Width, theme)
+}
+
+func (r *RichLabel) measureForWidth(maxW float32, theme *Theme) core.Size {
+	availOuterW := r.Width
+	if availOuterW <= 0 {
+		availOuterW = maxW
+	}
+	w, h := r.measureAtWidth(availOuterW, theme)
+	return applySizeConstraints(w, h, r.spec())
 }
 
 func (r *RichLabel) heightForWidth(width float32, theme *Theme) float32 {
-	return float32(r.measureForWidth(width, theme).Height)
+	if isPositiveFinite32(r.Height) {
+		return float32(applySizeConstraints(width, r.Height, r.spec()).Height)
+	}
+	w := nonNegFinite32(width)
+	_, h := r.measureAtWidth(w, theme)
+	return float32(applySizeConstraints(w, h, r.spec()).Height)
 }
 
 func (r *RichLabel) layout(bounds core.Bounds, theme *Theme) {
@@ -562,7 +574,7 @@ func (r *RichLabel) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if hoverCol == 0 {
 		hoverCol = th.AccentHover
 	}
-	if hoveredIdx >= 0 && hoverCol != 0 {
+	if hoveredIdx >= 0 && hoverCol != 0 && hoverCol != core.Transparent && hoverCol&0xff != 0 {
 		hoverBg := (hoverCol & 0xffffff00) | 0x33
 		d.Save().SetFillColor(hoverBg)
 		for _, lb := range layout.LinkBounds(hoveredIdx) {
@@ -593,7 +605,7 @@ func (r *RichLabel) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		case r.LinkColor != 0:
 			lineCol = r.LinkColor
 		}
-		if lineCol == 0 {
+		if lineCol == 0 || lineCol == core.Transparent || lineCol&0xff == 0 {
 			continue
 		}
 		d.Save().SetFillColor(lineCol)

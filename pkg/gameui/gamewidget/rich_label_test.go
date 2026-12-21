@@ -357,3 +357,79 @@ func TestRichLabelSelectableGraphemeDragSelectionAndClipboardCopy(t *testing.T) 
 		t.Fatalf("selection not cleared on Escape: %q", rl.SelectedText())
 	}
 }
+
+func TestRichLabelHeightForWidthHonorsNarrowerWidth(t *testing.T) {
+	rl := &RichLabel{
+		Markup: "This is a long rich text sentence that must wrap into multiple lines when constrained narrowly.",
+		Font:   core.Font{Size: 12},
+		Width:  300,
+	}
+	th := DefaultTheme()
+	wideH := rl.heightForWidth(300, &th)
+	narrowH := rl.heightForWidth(120, &th)
+	if narrowH <= wideH {
+		t.Fatalf("expected heightForWidth(120) (%v) > heightForWidth(300) (%v) even when Width=300", narrowH, wideH)
+	}
+}
+
+func TestRichLabelStaleSelectionCaptureCleared(t *testing.T) {
+	rl := &RichLabel{
+		Markup:     "Hello world",
+		Font:       core.Font{Size: 10},
+		Width:      120,
+		Height:     24,
+		Selectable: true,
+	}
+	root := NewRoot(&VBox{Children: []Widget{rl}})
+	root.Layout(core.Bounds{Size: core.Size{Width: 120, Height: 60}})
+
+	// Start selection drag, then press down outside viewport (simulating missed PointerUp).
+	root.OnPointerDown(core.Point{X: 2, Y: 6})
+	if !rl.selecting || root.selectingRich != rl {
+		t.Fatal("expected active selection drag")
+	}
+	root.OnPointerDown(core.Point{X: 2, Y: 50}) // hits nothing -> clears selectingRich
+	if rl.selecting || root.selectingRich != nil {
+		t.Fatalf("stale selection capture not cleared on subsequent OnPointerDown: selecting=%v capture=%v", rl.selecting, root.selectingRich)
+	}
+
+	// Start drag again, then clear root.Child.
+	root.OnPointerDown(core.Point{X: 2, Y: 6})
+	root.Child = nil
+	root.Layout(core.Bounds{Size: core.Size{Width: 120, Height: 60}})
+	if rl.selecting || root.selectingRich != nil {
+		t.Fatalf("stale selection capture not cleared when Child=nil: selecting=%v capture=%v", rl.selecting, root.selectingRich)
+	}
+}
+
+func TestRichLabelTagOnlyMarkupAndTransparentHoverColor(t *testing.T) {
+	// Tag-only markup parses once without repeatedly re-parsing.
+	emptyTags := &RichLabel{Markup: "[b][/b]", Width: 80, Height: 20}
+	emptyTags.ensureParsed()
+	if !emptyTags.parsedOnce || len(emptyTags.parsed.Tokens) != 0 {
+		t.Fatalf("parsedOnce=%v tokens=%d", emptyTags.parsedOnce, len(emptyTags.parsed.Tokens))
+	}
+
+	// HoverLinkColor: core.Transparent suppresses hover highlight and hover underline rects.
+	rl := &RichLabel{
+		Markup:         "[link=a]Alpha[/link]",
+		Font:           core.Font{Size: 10},
+		Width:          100,
+		Height:         24,
+		HoverLinkColor: core.Transparent,
+	}
+	rl.Parse()
+	root := NewRoot(rl)
+	root.Layout(core.Bounds{Size: core.Size{Width: 100, Height: 24}})
+	root.OnPointerMove(core.Point{X: 10, Y: 6})
+	if rl.HoveredLink() != 0 {
+		t.Fatalf("HoveredLink = %d, want 0", rl.HoveredLink())
+	}
+	d := &core.Drawing{}
+	root.Draw(d, core.Bounds{Size: core.Size{Width: 100, Height: 24}})
+	for _, op := range d.Ops {
+		if op.Kind == core.DrawRect {
+			t.Fatalf("HoverLinkColor=core.Transparent should draw no hover rect, got %+v", op)
+		}
+	}
+}

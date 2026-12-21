@@ -15,6 +15,9 @@ func LayoutRichSDF(font *SDFFont, rt RichText, opts RichOptions) RichLayout {
 	if font == nil || len(rt.Tokens) == 0 || opts.Scale < 0 {
 		return RichLayout{}
 	}
+	opts.BoldFont = nil
+	opts.ItalicFont = nil
+	opts.BoldItalicFont = nil
 	layout := LayoutRich(font.layoutFont(), rt, opts)
 	layout.sdfFont = font
 	layout.sdfPixelScale = 1
@@ -79,7 +82,72 @@ func drawSDFRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, opts 
 		}
 	}
 
-	// Pass 1: Shadows.
+	drawSDFDecorationPass := func(mode uint8) {
+		// mode 0 = shadow, 1 = outline, 2 = fill
+		for _, p := range layout.Placements {
+			if visibleLimit >= 0 && p.Index >= visibleLimit {
+				continue
+			}
+			if p.Kind != TokenGlyph {
+				continue
+			}
+			fx := mergeTextEffects(opts.Effects, p.Style.Effects)
+			if !fx.Underline && !fx.Strike {
+				continue
+			}
+			dx, dy, colOverride := evalPlacementEffect(p, opts.Elapsed)
+			effColor := resolvePlacementColor(p, opts.Color, colOverride)
+			st := sdfStyleFor(p, effColor, fx)
+			emSize := f.Size * p.Scale
+			if emSize <= 0 {
+				emSize = f.Size
+			}
+			outlinePts := st.outline * emSize
+
+			var col core.Color
+			var offX, offY, pad float32
+			switch mode {
+			case 0:
+				if !fx.hasShadow() {
+					continue
+				}
+				col = fx.ShadowColor
+				offX, offY = float32(fx.Shadow.X), float32(fx.Shadow.Y)
+				pad = outlinePts
+			case 1:
+				if outlinePts <= 0 {
+					continue
+				}
+				col = st.outlineColor
+				pad = outlinePts
+			default:
+				col = st.color
+			}
+			if col == 0 || col == core.Transparent || col&0xff == 0 {
+				continue
+			}
+			lineTop := oy + p.BaselineY - f.Base*p.Scale + dy
+			if f.Base <= 0 {
+				lineTop = oy + p.Y + dy
+			}
+			dm := bitmapDecorationMetrics(lineTop, f.LineHeight, f.Base, p.Scale)
+			spanW := p.Glyph.XAdvance * p.Scale
+			if spanW <= 0 {
+				spanW = p.W
+			}
+			spanX := ox + p.X - p.Glyph.XOffset*p.Scale + dx
+			d.Save().SetFillColor(col)
+			if fx.Underline {
+				d.FillRect(spanX+offX-pad, dm.underlineY+offY-pad, spanW+2*pad, dm.thickness+2*pad)
+			}
+			if fx.Strike {
+				d.FillRect(spanX+offX-pad, dm.strikeY+offY-pad, spanW+2*pad, dm.thickness+2*pad)
+			}
+			d.Restore()
+		}
+	}
+
+	// Pass 1: Shadows (glyphs + decorations).
 	for _, p := range layout.Placements {
 		if visibleLimit >= 0 && p.Index >= visibleLimit {
 			continue
@@ -101,8 +169,12 @@ func drawSDFRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, opts 
 		}
 		drawGlyphAffine(p, dx+float32(fx.Shadow.X), dy+float32(fx.Shadow.Y), shadowSt)
 	}
+	drawSDFDecorationPass(0)
 
-	// Pass 2: Main glyphs and inline icons.
+	// Pass 2: Decoration outlines behind main glyphs.
+	drawSDFDecorationPass(1)
+
+	// Pass 3: Main glyphs and inline icons.
 	for _, p := range layout.Placements {
 		if visibleLimit >= 0 && p.Index >= visibleLimit {
 			continue
@@ -119,32 +191,10 @@ func drawSDFRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, opts 
 		effColor := resolvePlacementColor(p, opts.Color, colOverride)
 		st := sdfStyleFor(p, effColor, fx)
 		drawGlyphAffine(p, dx, dy, st)
-
-		if fx.Underline || fx.Strike {
-			col := st.color
-			if col&0xff == 0 {
-				continue
-			}
-			lineTop := oy + p.BaselineY - f.Base*p.Scale + dy
-			if f.Base <= 0 {
-				lineTop = oy + p.Y + dy
-			}
-			dm := bitmapDecorationMetrics(lineTop, f.LineHeight, f.Base, p.Scale)
-			spanW := p.Glyph.XAdvance * p.Scale
-			if spanW <= 0 {
-				spanW = p.W
-			}
-			spanX := ox + p.X - p.Glyph.XOffset*p.Scale + dx
-			d.Save().SetFillColor(col)
-			if fx.Underline {
-				d.FillRect(spanX, dm.underlineY, spanW, dm.thickness)
-			}
-			if fx.Strike {
-				d.FillRect(spanX, dm.strikeY, spanW, dm.thickness)
-			}
-			d.Restore()
-		}
 	}
+
+	// Pass 4: Decoration fills.
+	drawSDFDecorationPass(2)
 
 	f.endAlpha(d, baseAlpha)
 }
