@@ -273,7 +273,7 @@ animations:
 		t.Fatalf("post fade-out arm rot = %v, want 3.0 (Track 0 restored)", arm.Rotation)
 	}
 
-	// Interrupting a crossfade on Track 1 preserves continuity with zero pop.
+	// Interrupting a crossfade on Track 1 preserves exact continuity with zero pop.
 	if err := sk.CrossfadeTrack(1, "aim_zero", 200*ms, skeletal.TrackConfig{Loop: true, BoneMask: []string{"arm"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -283,15 +283,9 @@ animations:
 		t.Fatal(err)
 	}
 	afterInt, _ := sk.LocalBone("arm")
-	// Track 1 snapshot had arm blended from bind(0)->0; interrupt keeps continuity.
-	_ = midArm
-	if !finite32(afterInt.Rotation) {
-		t.Fatalf("interrupted Track 1 arm rot non-finite: %v", afterInt.Rotation)
+	if !near(afterInt.Rotation, midArm.Rotation, 1e-4) {
+		t.Fatalf("interrupted Track 1 arm rot popped: got %v, want %v", afterInt.Rotation, midArm.Rotation)
 	}
-}
-
-func finite32(v float32) bool {
-	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
 }
 
 func TestMultiTrackTimeScaleAndDeterministicPerTrackEvents(t *testing.T) {
@@ -903,6 +897,19 @@ animations:
 	if s2ClipOps != 1 {
 		t.Fatalf("s2 had %d active clips, want 1 (clip1 must pop before clip2 pushes)", s2ClipOps)
 	}
+	// Verify HitTest under consecutive clippers: hide s3 and s4 so s2 (clipped to [5,15]x[5,15]) and s1 (clipped to [0,20]x[0,20]) are exposed.
+	// Point (10,10) is inside clip2 -> hits s2; point (18,18) is outside clip2 but inside clip1 -> falls through to s1; point (25,25) is outside both -> miss!
+	skEdge.SetAttachment("s3", "")
+	skEdge.SetAttachment("s4", "")
+	if hit, ok := skEdge.HitTest(10, 10); !ok || hit != "s2" {
+		t.Fatalf("consecutive clip HitTest(10,10) = (%q, %v), want (s2, true)", hit, ok)
+	}
+	if hit, ok := skEdge.HitTest(18, 18); !ok || hit != "s1" {
+		t.Fatalf("consecutive clip HitTest(18,18) = (%q, %v), want (s1, true)", hit, ok)
+	}
+	if hit, ok := skEdge.HitTest(25, 25); ok {
+		t.Fatalf("consecutive clip HitTest(25,25) = (%q, true), want miss", hit)
+	}
 }
 
 func TestMultiTrackBeforeModifierStackAndZeroAllocs(t *testing.T) {
@@ -1134,5 +1141,640 @@ func TestLayeredRigRoundTripAndValidationErrors(t *testing.T) {
 	}
 	if _, err := skeletal.Encode(bad); err == nil || !strings.Contains(err.Error(), "unsupported slot blend mode") {
 		t.Fatalf("Encode(bad blend) error = %v, want unsupported slot blend mode", err)
+	}
+}
+
+func TestCrossfadeInterruptContinuityMaskWeightFadeAndAdditive(t *testing.T) {
+	raw := []byte(`version: 1
+bones:
+  - {name: root}
+  - {name: torso, parent: root}
+  - {name: arm, parent: torso}
+  - {name: leg, parent: root}
+animations:
+  run:
+    duration: 1
+    loop: true
+    bones:
+      torso: {rotate: [{time: 0, angle: 0.2}], translate: [{time: 0, x: 0, y: -5}]}
+      arm: {rotate: [{time: 0, angle: -0.4}]}
+      leg: {rotate: [{time: 0, angle: 0.9}]}
+  aimA:
+    duration: 1
+    loop: true
+    bones:
+      torso: {rotate: [{time: 0, angle: 1.0}]}
+      arm: {rotate: [{time: 0, angle: 1.4}]}
+      leg: {rotate: [{time: 0, angle: -1.0}]}
+  aimB:
+    duration: 1
+    loop: true
+    bones:
+      arm: {rotate: [{time: 0, angle: 0.2}]}
+  aimC:
+    duration: 1
+    loop: true
+    bones:
+      torso: {rotate: [{time: 0, angle: -0.6}]}
+      arm: {rotate: [{time: 0, angle: -1.2}]}
+  addPos:
+    duration: 1
+    loop: true
+    bones:
+      arm: {rotate: [{time: 0, angle: 2.0}]}
+  addNeg:
+    duration: 1
+    loop: true
+    bones:
+      arm: {rotate: [{time: 0, angle: -2.0}]}
+  addLarge:
+    duration: 1
+    loop: true
+    bones:
+      arm: {rotate: [{time: 0, angle: 4.0}]}
+`)
+	data, err := skeletal.Load(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk := skeletal.NewSkeleton(data, nil)
+	if err := sk.Play("run", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Mid-fade-in interrupt with BOTH BoneMask shrinkage (dropping torso) AND Weight change (0.8 -> 0.5).
+	if err := sk.CrossfadeTrack(1, "aimA", 200*ms, skeletal.TrackConfig{
+		Loop:     true,
+		Weight:   0.8,
+		BoneMask: []string{"torso", "arm"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sk.Update(100 * ms) // cf=0.5 -> effective weight 0.4 on torso & arm
+	beforeTorso, _ := sk.LocalBone("torso")
+	beforeArm, _ := sk.LocalBone("arm")
+
+	if err := sk.CrossfadeTrack(1, "aimB", 200*ms, skeletal.TrackConfig{
+		Loop:     true,
+		Weight:   0.5,
+		BoneMask: []string{"arm"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterTorso, _ := sk.LocalBone("torso")
+	afterArm, _ := sk.LocalBone("arm")
+	checkBone(t, "interrupt1 torso continuity", afterTorso, beforeTorso)
+	checkBone(t, "interrupt1 arm continuity", afterArm, beforeArm)
+
+	// 2. Nested double interrupt mid-way through fade-out of torso & weight change (0.5 -> 0.9), re-adding torso!
+	sk.Update(100 * ms)
+	midTorso2, _ := sk.LocalBone("torso")
+	midArm2, _ := sk.LocalBone("arm")
+	if err := sk.CrossfadeTrack(1, "aimC", 200*ms, skeletal.TrackConfig{
+		Loop:     true,
+		Weight:   0.9,
+		BoneMask: []string{"torso", "arm"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterTorso2, _ := sk.LocalBone("torso")
+	afterArm2, _ := sk.LocalBone("arm")
+	checkBone(t, "nested interrupt2 torso continuity", afterTorso2, midTorso2)
+	checkBone(t, "nested interrupt2 arm continuity", afterArm2, midArm2)
+
+	// Verify leg was NEVER touched throughout all Track 1 interrupts.
+	leg, _ := sk.LocalBone("leg")
+	if !near(leg.Rotation, 0.9, 1e-4) {
+		t.Fatalf("leg rot = %v, want 0.9", leg.Rotation)
+	}
+
+	// 3. Direct active track -> CrossfadeTrack with mask & weight change: zero pop at t=0.
+	sk.ClearTrack(1)
+	if err := sk.SetTrack(1, "aimA", skeletal.TrackConfig{
+		Loop:     true,
+		Weight:   0.8,
+		BoneMask: []string{"torso", "arm"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	preMaskTorso, _ := sk.LocalBone("torso")
+	preMaskArm, _ := sk.LocalBone("arm")
+	if err := sk.CrossfadeTrack(1, "aimB", 200*ms, skeletal.TrackConfig{
+		Loop:     true,
+		Weight:   0.3,
+		BoneMask: []string{"arm"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	postMaskTorso, _ := sk.LocalBone("torso")
+	postMaskArm, _ := sk.LocalBone("arm")
+	checkBone(t, "mask/weight crossfade t=0 torso", postMaskTorso, preMaskTorso)
+	checkBone(t, "mask/weight crossfade t=0 arm", postMaskArm, preMaskArm)
+	// Finish crossfade -> torso returns smoothly to Track 0 (0.2), arm settles to lerp(-0.4, 0.2, 0.3) = -0.22.
+	sk.Update(200 * ms)
+	endTorso, _ := sk.LocalBone("torso")
+	endArm, _ := sk.LocalBone("arm")
+	if !near(endTorso.Rotation, 0.2, 1e-4) {
+		t.Fatalf("post mask-drop torso rot = %v, want 0.2", endTorso.Rotation)
+	}
+	if !near(endArm.Rotation, -0.22, 1e-4) {
+		t.Fatalf("post weight-change arm rot = %v, want -0.22", endArm.Rotation)
+	}
+
+	// 4. Additive opposite-sign rotation crossfade (+2.0 -> -2.0) blends linearly through 0 (not +/-pi)
+	// and preserves |da| > pi without snapping at crossfade end.
+	sk.ResetToBindPose()
+	if err := sk.SetTrack(1, "addPos", skeletal.TrackConfig{Loop: true, BlendMode: skeletal.BlendAdditive}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sk.CrossfadeTrack(1, "addNeg", 200*ms, skeletal.TrackConfig{Loop: true, BlendMode: skeletal.BlendAdditive}); err != nil {
+		t.Fatal(err)
+	}
+	sk.Update(100 * ms) // 50%: linear blend (+2.0)*0.5 + (-2.0)*0.5 == 0.0!
+	addMid, _ := sk.LocalBone("arm")
+	if !near(addMid.Rotation, 0, 1e-4) {
+		t.Fatalf("additive +2 -> -2 midpoint rot = %v, want 0 (linear delta, not +/-pi)", addMid.Rotation)
+	}
+	// Interrupt additive crossfade into addLarge (+4.0, |da| > pi) with zero pop and no wrap snap at end.
+	if err := sk.CrossfadeTrack(1, "addLarge", 200*ms, skeletal.TrackConfig{Loop: true, BlendMode: skeletal.BlendAdditive}); err != nil {
+		t.Fatal(err)
+	}
+	addInt, _ := sk.LocalBone("arm")
+	if !near(addInt.Rotation, addMid.Rotation, 1e-4) {
+		t.Fatalf("additive interrupt popped: got %v, want %v", addInt.Rotation, addMid.Rotation)
+	}
+	sk.Update(100 * ms) // 50%: 0*0.5 + 4.0*0.5 == 2.0
+	addHalf, _ := sk.LocalBone("arm")
+	if !near(addHalf.Rotation, 2.0, 1e-4) {
+		t.Fatalf("additive 0 -> +4 midpoint rot = %v, want 2.0", addHalf.Rotation)
+	}
+	sk.Update(100 * ms) // 100%: 4.0 (no snap at crossfade completion!)
+	addEnd, _ := sk.LocalBone("arm")
+	if !near(addEnd.Rotation, 4.0, 1e-4) {
+		t.Fatalf("additive +4 completion rot = %v, want 4.0", addEnd.Rotation)
+	}
+}
+
+func TestCrossfadeAttachmentNoStaleFrameLeak(t *testing.T) {
+	raw := []byte(`version: 1
+bones:
+  - {name: root}
+slots:
+  - {name: s0, bone: root}
+  - {name: s1, bone: root}
+skins:
+  default:
+    s0: {frame: base0}
+    s1: {frame: base1}
+animations:
+  swap0:
+    duration: 1
+    slots:
+      s0: {attachment: [{time: 0, frame: alt0}]}
+  swap1:
+    duration: 1
+    slots:
+      s1: {attachment: [{time: 0, frame: alt1}]}
+  empty_anim:
+    duration: 1
+`)
+	data, err := skeletal.Load(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atlas := makeSolidAtlas(map[string]sprite.Frame{
+		"base0": {Name: "base0", X: 0, Y: 0, W: 8, H: 8, Width: 8, Height: 8},
+		"base1": {Name: "base1", X: 8, Y: 0, W: 8, H: 8, Width: 8, Height: 8},
+		"alt0":  {Name: "alt0", X: 16, Y: 0, W: 8, H: 8, Width: 8, Height: 8},
+		"alt1":  {Name: "alt1", X: 24, Y: 0, W: 8, H: 8, Width: 8, Height: 8},
+	}, color.RGBA{255, 255, 255, 255})
+	sk := skeletal.NewSkeleton(data, atlas)
+
+	drawSrcX := func() []float32 {
+		d := core.NewDrawing(nil)
+		sk.Draw(d)
+		imgs := gametest.ImageDraws(d)
+		out := make([]float32, len(imgs))
+		for i, im := range imgs {
+			out[i] = im.SX
+		}
+		return out
+	}
+
+	// First crossfade Track 0 swap0 -> swap1 to dirty s.fromHasFrame/s.toHasFrame.
+	if err := sk.Play("swap0", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := sk.Crossfade("swap1", 200*ms, true); err != nil {
+		t.Fatal(err)
+	}
+	// At t=150ms (cf=0.75): swap0 does not key s1, swap1 does not key s0.
+	// s0 must revert to base0 (0), s1 must show alt1 (24).
+	sk.Update(150 * ms)
+	if got := drawSrcX(); !reflect.DeepEqual(got, []float32{0, 24}) {
+		t.Fatalf("swap0->swap1 at cf=0.75 srcX = %v, want [0 24]", got)
+	}
+
+	// Now start Track 1 fading in empty_anim from inactive state (outgoing.anim == nil):
+	// stale s.fromHasFrame from Track 0 MUST NOT leak alt0 onto s0!
+	sk.ClearTrack(0)
+	if err := sk.CrossfadeTrack(1, "empty_anim", 200*ms, skeletal.TrackConfig{Loop: true}); err != nil {
+		t.Fatal(err)
+	}
+	sk.Update(50 * ms) // cf=0.25 (< 0.5)
+	if got := drawSrcX(); !reflect.DeepEqual(got, []float32{0, 8}) {
+		t.Fatalf("empty_anim fade-in srcX = %v, want [0 8] (no stale frame leak)", got)
+	}
+
+	// Crossfade swap0 -> empty_anim and interrupt at cf=0.75 (where chosen half has no frame):
+	// snapshot must NOT retain alt0!
+	if err := sk.Play("swap0", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := sk.Crossfade("empty_anim", 200*ms, true); err != nil {
+		t.Fatal(err)
+	}
+	sk.Update(150 * ms) // cf=0.75 -> s0 is back to base0
+	if err := sk.Crossfade("empty_anim", 200*ms, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := drawSrcX(); !reflect.DeepEqual(got, []float32{0, 8}) {
+		t.Fatalf("interrupted swap0->empty_anim srcX = %v, want [0 8]", got)
+	}
+}
+
+func TestCrossfadeTrack0WithActiveHigherTrackNoDoubleApply(t *testing.T) {
+	raw := []byte(`version: 1
+bones:
+  - {name: root}
+  - {name: arm, parent: root}
+animations:
+  walk:
+    duration: 1
+    loop: true
+    bones:
+      arm: {rotate: [{time: 0, angle: 0.4}]}
+  flinch:
+    duration: 1
+    loop: true
+    bones:
+      arm: {rotate: [{time: 0, angle: 0.5}]}
+`)
+	data, err := skeletal.Load(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk := skeletal.NewSkeleton(data, nil)
+
+	// Track 0 is INACTIVE while Track 1 plays additive flinch (+0.5).
+	if err := sk.SetTrack(1, "flinch", skeletal.TrackConfig{Loop: true, BlendMode: skeletal.BlendAdditive}); err != nil {
+		t.Fatal(err)
+	}
+	armBefore, _ := sk.LocalBone("arm")
+	if !near(armBefore.Rotation, 0.5, 1e-4) {
+		t.Fatalf("before Crossfade(0) arm rot = %v, want 0.5", armBefore.Rotation)
+	}
+
+	// Crossfade Track 0 into walk over 200ms: MUST NOT snapshot Track 1 (+0.5) into Track 0 (which would give 1.0!).
+	if err := sk.Crossfade("walk", 200*ms, true); err != nil {
+		t.Fatal(err)
+	}
+	armAt0, _ := sk.LocalBone("arm")
+	if !near(armAt0.Rotation, 0.5, 1e-4) {
+		t.Fatalf("Crossfade(0) t=0 arm rot = %v, want 0.5 (not double-applied 1.0)", armAt0.Rotation)
+	}
+	sk.Update(100 * ms) // 50%: Track 0 contributes 0.2, Track 1 adds 0.5 -> 0.7.
+	armAt50, _ := sk.LocalBone("arm")
+	if !near(armAt50.Rotation, 0.7, 1e-4) {
+		t.Fatalf("Crossfade(0) t=50%% arm rot = %v, want 0.7", armAt50.Rotation)
+	}
+	sk.Update(100 * ms) // 100%: Track 0 = 0.4, Track 1 += 0.5 -> 0.9.
+	armAt100, _ := sk.LocalBone("arm")
+	if !near(armAt100.Rotation, 0.9, 1e-4) {
+		t.Fatalf("Crossfade(0) t=100%% arm rot = %v, want 0.9", armAt100.Rotation)
+	}
+}
+
+func TestOnEventClearedToNilMidStepAndLoopWrapSafety(t *testing.T) {
+	raw := []byte(`version: 1
+bones:
+  - {name: root}
+animations:
+  multi:
+    duration: 0.4
+    loop: true
+    events:
+      - {time: 0, name: e0}
+      - {time: 0.1, name: e1}
+      - {time: 0.2, name: e2}
+      - {time: 0.3, name: e3}
+`)
+	data, err := skeletal.Load(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Clearing sk.OnEvent = nil mid-step must not panic across all 4 playback modes.
+	modes := []struct {
+		name      string
+		loop      bool
+		timeScale float32
+	}{
+		{"forward_oneshot", false, 1},
+		{"forward_loop", true, 1},
+		{"reverse_oneshot", false, -1},
+		{"reverse_loop", true, -1},
+	}
+	for _, m := range modes {
+		t.Run(m.name, func(t *testing.T) {
+			sk := skeletal.NewSkeleton(data, nil)
+			count := 0
+			sk.OnEvent = func(_, _ string) {
+				count++
+				sk.OnEvent = nil
+			}
+			if err := sk.SetTrack(0, "multi", skeletal.TrackConfig{Loop: m.loop, TimeScale: m.timeScale}); err != nil {
+				t.Fatal(err)
+			}
+			sk.Update(500 * ms)
+			if count != 1 {
+				t.Fatalf("%s fired %d events after clearing OnEvent=nil, want 1", m.name, count)
+			}
+		})
+	}
+
+	// 2. Reverse looping playback fires events in reverse order across wrap boundaries.
+	skRev := skeletal.NewSkeleton(data, nil)
+	var revGot []string
+	skRev.OnEvent = func(_, name string) { revGot = append(revGot, name) }
+	if err := skRev.SetTrack(0, "multi", skeletal.TrackConfig{Loop: true, TimeScale: -1}); err != nil {
+		t.Fatal(err)
+	}
+	// Eight 100ms steps = two full reverse passes of 400ms loop.
+	for range 8 {
+		skRev.Update(100 * ms)
+	}
+	wantRev := []string{"e0", "e3", "e2", "e1", "e0", "e3", "e2", "e1"}
+	if !reflect.DeepEqual(revGot, wantRev) {
+		t.Fatalf("reverse looping events = %v, want %v", revGot, wantRev)
+	}
+	// Single multi-pass reverse wrapping step (550ms from 0 -> -550ms).
+	revGot = nil
+	skRev.Update(550 * ms)
+	wantWrap := []string{"e0", "e3", "e2", "e1", "e0", "e3"}
+	if !reflect.DeepEqual(revGot, wantWrap) {
+		t.Fatalf("reverse multi-wrap events = %v, want %v", revGot, wantWrap)
+	}
+
+	// 3. Huge finite TimeScale (1e15) on looping clip with events completes instantaneously (capped wraps).
+	for _, scale := range []float32{1e15, -1e15} {
+		skHuge := skeletal.NewSkeleton(data, nil)
+		fired := 0
+		skHuge.OnEvent = func(_, _ string) { fired++ }
+		if err := skHuge.SetTrack(0, "multi", skeletal.TrackConfig{Loop: true, TimeScale: scale}); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		skHuge.Update(16 * ms)
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("TimeScale=%v took %v (hung)", scale, elapsed)
+		}
+		if fired == 0 || fired > 64*4 {
+			t.Fatalf("TimeScale=%v fired %d events, want in (0, %d]", scale, fired, 64*4)
+		}
+	}
+}
+
+func TestSlotMaskOverridesBoneMaskAndCombinedTintVisibility(t *testing.T) {
+	raw := []byte(`version: 1
+bones:
+  - {name: root}
+  - {name: upper, parent: root}
+  - {name: lower, parent: root}
+slots:
+  - {name: s_upper, bone: upper, color: "#ff804080", alpha: 0.8}
+  - {name: s_lower, bone: lower}
+  - {name: s_mesh, bone: upper, color: "#4080ff80", alpha: 0.8}
+skins:
+  default:
+    s_upper: {frame: f}
+    s_lower: {frame: f}
+    s_mesh:
+      mesh:
+        frame: f
+        uvs: [0, 0, 1, 0, 0, 1]
+        vertices: [0, 0, 16, 0, 0, 16]
+        triangles: [0, 1, 2]
+        weights:
+          - [{bone: upper, w: 1}]
+          - [{bone: upper, w: 1}]
+          - [{bone: upper, w: 1}]
+animations:
+  base:
+    duration: 1
+    slots:
+      s_upper: {alpha: [{time: 0, value: 0.5}]}
+      s_lower: {alpha: [{time: 0, value: 0.5}]}
+      s_mesh: {alpha: [{time: 0, value: 0.5}]}
+  override_slot:
+    duration: 1
+    slots:
+      s_upper: {alpha: [{time: 0, value: 1.0}]}
+      s_lower: {alpha: [{time: 0, value: 1.0}]}
+`)
+	data, err := skeletal.Load(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atlas := makeSolidAtlas(map[string]sprite.Frame{
+		"f": {Name: "f", X: 0, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
+	}, color.RGBA{255, 255, 255, 255})
+	sk := skeletal.NewSkeleton(data, atlas)
+
+	// Track 0 sets alpha=0.5 on all slots; Track 1 has BoneMask: ["upper"] BUT explicit SlotMask: ["s_lower"].
+	// Explicit SlotMask MUST override BoneMask: s_lower gets 1.0 while s_upper stays at Track 0's 0.5!
+	if err := sk.Play("base", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := sk.SetTrack(1, "override_slot", skeletal.TrackConfig{
+		Loop:     true,
+		BoneMask: []string{"upper"},
+		SlotMask: []string{"s_lower"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Combine Skeleton.Alpha (0.8), Skeleton.Tint (#80ff8080 -> a=128/255), SlotData.Color (#ff804080 -> a=128/255),
+	// and SlotTimeline.Alpha (0.5 on s_upper and s_mesh, 1.0 on s_lower).
+	sk.Alpha = 0.8
+	sk.Tint = core.Color(0x80ff8080)
+	d := core.NewDrawing(nil)
+	sk.Draw(d)
+	imgs := gametest.ImageDraws(d)
+	if len(imgs) != 2 {
+		t.Fatalf("got %d rigid draws, want 2", len(imgs))
+	}
+	// s_upper: alpha = 0.8 * (128/255) * 0.5 * (128/255) ≈ 0.1008; RGB = (0.5*1, 1*0.502, 0.5*0.251) -> #808020
+	wantUpperAlpha := float32(0.8) * (128.0 / 255.0) * 0.5 * (128.0 / 255.0)
+	if !near(imgs[0].Alpha, wantUpperAlpha, 1e-2) {
+		t.Fatalf("s_upper alpha = %v, want %v", imgs[0].Alpha, wantUpperAlpha)
+	}
+	if imgs[0].Tint != core.RGB(0x808020) {
+		t.Fatalf("s_upper tint = %#08x, want %#08x", uint32(imgs[0].Tint), uint32(core.RGB(0x808020)))
+	}
+	// s_lower: SlotMask overrode alpha to 1.0; white slot color -> alpha = 0.8 * (128/255) * 1.0 * 1.0 ≈ 0.4016
+	wantLowerAlpha := float32(0.8) * (128.0 / 255.0)
+	if !near(imgs[1].Alpha, wantLowerAlpha, 1e-2) {
+		t.Fatalf("s_lower alpha = %v, want %v (SlotMask override)", imgs[1].Alpha, wantLowerAlpha)
+	}
+	// s_mesh: RGB = (0.5*0.251, 1*0.502, 0.5*1) -> #208080, alpha ≈ 0.1008 (~26/255)
+	foundMesh := false
+	for i := range d.Ops {
+		if d.Ops[i].Kind == core.DrawVertices {
+			foundMesh = true
+			c := d.MeshVertices(&d.Ops[i])[0].Color
+			r, g, b, a := uint8(c>>24), uint8(c>>16), uint8(c>>8), uint8(c)
+			if r < 30 || r > 34 || g < 126 || g > 130 || b < 126 || b > 130 || a < 24 || a > 28 {
+				t.Fatalf("s_mesh vertex color = %#08x (r=%d,g=%d,b=%d,a=%d), want ~(32,128,128,26)", uint32(c), r, g, b, a)
+			}
+		}
+	}
+	if !foundMesh {
+		t.Fatal("expected s_mesh DrawVertices op")
+	}
+
+	// Non-zero transparent Skeleton.Tint must hide Draw, Bounds, HitTest, and DeformedMesh consistently!
+	sk.Tint = core.Color(0xff000000)
+	dHidden := core.NewDrawing(nil)
+	sk.Draw(dHidden)
+	if len(dHidden.Ops) != 0 {
+		t.Fatalf("transparent Tint Draw emitted %d ops, want 0", len(dHidden.Ops))
+	}
+	if bd := sk.Bounds(); bd.W != 0 || bd.H != 0 {
+		t.Fatalf("transparent Tint Bounds = %+v, want zero", bd)
+	}
+	if hit, ok := sk.HitTest(4, 4); ok {
+		t.Fatalf("transparent Tint HitTest = (%q, true), want false", hit)
+	}
+	if _, _, ok := sk.DeformedMesh("s_mesh", nil); ok {
+		t.Fatal("transparent Tint DeformedMesh = true, want false")
+	}
+}
+
+func TestMultiOffsetDrawOrderAndClippingMeshFlipXHitTest(t *testing.T) {
+	raw := []byte(`version: 1
+bones:
+  - {name: root}
+slots:
+  - {name: back, bone: root}
+  - {name: mask, bone: root}
+  - {name: mesh_slot, bone: root}
+  - {name: front, bone: root}
+skins:
+  default:
+    back: {frame: f0}
+    mask:
+      clipping:
+        endSlot: mesh_slot
+        vertices: [10, 10, 30, 10, 30, 30, 10, 30]
+    mesh_slot:
+      mesh:
+        frame: f1
+        uvs: [0, 0, 1, 0, 1, 1, 0, 1]
+        vertices: [0, 0, 40, 0, 40, 40, 0, 40]
+        triangles: [0, 1, 2, 0, 2, 3]
+        weights:
+          - [{bone: root, w: 1}]
+          - [{bone: root, w: 1}]
+          - [{bone: root, w: 1}]
+          - [{bone: root, w: 1}]
+    front: {frame: f2}
+animations:
+  multi_swap:
+    duration: 1
+    drawOrder:
+      # Simultaneously move back (+3 -> 3) and front (-3 -> 0): [front, mask, mesh_slot, back]
+      - {time: 0, offsets: [{slot: back, offset: 3}, {slot: front, offset: -3}]}
+  reorder_end_before_clip:
+    duration: 1
+    drawOrder:
+      # Move mesh_slot (-2 -> 0) before mask: [mesh_slot, back, mask, front]
+      - {time: 0, offsets: [{slot: mesh_slot, offset: -2}]}
+`)
+	data, err := skeletal.Load(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atlas := makeSolidAtlas(map[string]sprite.Frame{
+		"f0": {Name: "f0", X: 0, Y: 0, W: 40, H: 40, Width: 40, Height: 40},
+		"f1": {Name: "f1", X: 0, Y: 0, W: 40, H: 40, Width: 40, Height: 40},
+		"f2": {Name: "f2", X: 16, Y: 0, W: 40, H: 40, Width: 40, Height: 40},
+	}, color.RGBA{255, 255, 255, 255})
+	sk := skeletal.NewSkeleton(data, atlas)
+
+	// 1. ClippingAttachment masking a weighted MeshAttachment (hide back & front).
+	sk.SetAttachment("back", "")
+	sk.SetAttachment("front", "")
+	dMesh := core.NewDrawing(nil)
+	sk.Draw(dMesh)
+	_, clips := assertSaveRestoreBalanced(t, dMesh.Ops)
+	if clips != 1 {
+		t.Fatalf("mesh clip count = %d, want 1", clips)
+	}
+	img, _ := softraster.Rasterize(dMesh, 40, 40, 0)
+	if px := img.RGBAAt(20, 20); px.A == 0 {
+		t.Fatal("clipped mesh inside (20,20) alpha = 0, want opaque")
+	}
+	if px := img.RGBAAt(2, 2); px.A != 0 {
+		t.Fatalf("clipped mesh outside (2,2) alpha = %d, want 0", px.A)
+	}
+	if hit, ok := sk.HitTest(20, 20); !ok || hit != "mesh_slot" {
+		t.Fatalf("clipped mesh HitTest(20,20) = (%q, %v), want (mesh_slot, true)", hit, ok)
+	}
+	if hit, ok := sk.HitTest(2, 2); ok {
+		t.Fatalf("clipped mesh HitTest(2,2) = (%q, true), want miss", hit)
+	}
+
+	// 2. Clipping under FlipX + FlipY (mask [10,30]x[10,30] mirrors to [-30,-10]x[-30,-10]).
+	sk.FlipX = true
+	sk.FlipY = true
+	if hit, ok := sk.HitTest(-20, -20); !ok || hit != "mesh_slot" {
+		t.Fatalf("FlipXY clipped mesh HitTest(-20,-20) = (%q, %v), want (mesh_slot, true)", hit, ok)
+	}
+	if hit, ok := sk.HitTest(-2, -2); ok {
+		t.Fatalf("FlipXY clipped mesh HitTest(-2,-2) = (%q, true), want miss", hit)
+	}
+	sk.FlipX = false
+	sk.FlipY = false
+	sk.ClearAttachment("back")
+	sk.ClearAttachment("front")
+
+	// 3. Simultaneous positive + negative DrawOrder offsets: [front, mask, mesh_slot, back].
+	if err := sk.Play("multi_swap", false); err != nil {
+		t.Fatal(err)
+	}
+	dSwap := core.NewDrawing(nil)
+	sk.Draw(dSwap)
+	assertSaveRestoreBalanced(t, dSwap.Ops)
+	imgsSwap := gametest.ImageDraws(dSwap)
+	if len(imgsSwap) != 2 || imgsSwap[0].SX != 16 || imgsSwap[1].SX != 0 {
+		t.Fatalf("multi_swap rigid draws = %+v, want front(16) then back(0)", imgsSwap)
+	}
+	if hit, ok := sk.HitTest(2, 2); !ok || hit != "back" {
+		t.Fatalf("multi_swap top HitTest(2,2) = (%q, %v), want (back, true)", hit, ok)
+	}
+
+	// 4. HitTest when EndSlot (`mesh_slot`) is reordered BEFORE `mask`:
+	// Order is [mesh_slot(unclipped), back(unclipped), mask, front(clipped)].
+	// At (2,2) outside mask: front is clipped away, so HitTest falls through to back!
+	// At (20,20) inside mask: front hits!
+	if err := sk.Play("reorder_end_before_clip", false); err != nil {
+		t.Fatal(err)
+	}
+	if hit, ok := sk.HitTest(20, 20); !ok || hit != "front" {
+		t.Fatalf("reordered clip HitTest(20,20) = (%q, %v), want (front, true)", hit, ok)
+	}
+	if hit, ok := sk.HitTest(2, 2); !ok || hit != "back" {
+		t.Fatalf("reordered clip HitTest(2,2) = (%q, %v), want (back, true) because front is clipped", hit, ok)
 	}
 }

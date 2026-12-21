@@ -184,7 +184,7 @@ animations:
 
 - `Play(anim string, loop bool) error`、`Crossfade(anim string, duration time.Duration, loop bool) error` 与 `Stop()` 作用于 0 号轨道，保持单轨道调用完全兼容。
 - `SetTrack(track int, anim string, cfg TrackConfig) error`、`CrossfadeTrack(track int, anim string, duration time.Duration, cfg TrackConfig) error` 与 `ClearTrack(track int)` 支持最多 `MaxTracks`（`32`）条独立动画轨道，在 `ModifierStack` 之前按轨道索引升序（`0, 1, 2, ...`）依次求值混合。
-- `TrackConfig` 配置 `Loop`、位于 `[0, 1]` 的 `Weight`（`0` 默认为 `1`）、`BlendMode`（`BlendReplace` 从累积姿态向轨道姿态插值，或 `BlendAdditive` 叠加 `(trackPose - bindPose) * Weight`）、`TimeScale`（`0` 默认为 `1`，负值倒放）、`BoneMask` 与 `SlotMask`。被遮罩排除的骨骼和未打关键帧的通道会保留低轨道姿态。
+- `TrackConfig` 配置 `Loop`、位于 `[0, 1]` 的 `Weight`（`0` 默认为 `1`）、`BlendMode`（`BlendReplace` 从累积姿态向轨道姿态插值，或 `BlendAdditive` 叠加 `(trackPose - bindPose) * Weight`）、`TimeScale`（`0` 默认为 `1`，负值倒放）、`BoneMask` 与 `SlotMask`。被遮罩排除的骨骼和未打关键帧的通道会保留低轨道姿态；动画的 `DrawOrder` 时间轴作用于全部插槽，不受 `BoneMask` 或 `SlotMask` 限制。
 - `SetTrackWeight(track int, weight float32) error`（允许设为 `0` 静音）与 `SetTrackTimeScale(track int, scale float32) error`（允许设为 `0` 暂停或负值倒放）可在运行时调整激活轨道。
 - `Update(dt time.Duration)` 确定性地推进所有激活轨道与交叉淡入，按轨道升序触发 `OnEvent`，零堆分配完成多轨道混合，并刷新世界变换与约束。
 - `Animation() string`、`Done() bool` 与 `Blending() bool` 查询 0 号轨道状态；`TrackAnimation(track)`、`TrackDone(track)`、`TrackBlending(track)` 与 `TrackWeight(track)` 查询任意编号轨道。
