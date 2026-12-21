@@ -558,6 +558,9 @@ func TestMorphMeshValidationAndErrors(t *testing.T) {
 		{"wrong target normal count", render3d.MorphMesh{Base: base, Targets: []render3d.MorphTarget{{Normals: make([]math3d.Vec3, 2)}}}, false},
 		{"nan target position", render3d.MorphMesh{Base: base, Targets: []render3d.MorphTarget{{Positions: []math3d.Vec3{{X: nan}, {}, {}, {}}}}}, false},
 		{"inf target normal", render3d.MorphMesh{Base: base, Targets: []render3d.MorphTarget{{Normals: []math3d.Vec3{{}, {Y: inf}, {}, {}}}}}, false},
+		{"valid tangent-only target", render3d.MorphMesh{Base: base, Targets: []render3d.MorphTarget{{Tangents: make([]math3d.Vec3, 4)}}}, true},
+		{"wrong target tangent count", render3d.MorphMesh{Base: base, Targets: []render3d.MorphTarget{{Tangents: make([]math3d.Vec3, 5)}}}, false},
+		{"nan target tangent", render3d.MorphMesh{Base: base, Targets: []render3d.MorphTarget{{Tangents: []math3d.Vec3{{}, {}, {Z: nan}, {}}}}}, false},
 		{"wrong initial weight count", render3d.MorphMesh{Base: base, Targets: []render3d.MorphTarget{{}}, Weights: []float32{0.5, 0.5}}, false},
 		{"nan initial weight", render3d.MorphMesh{Base: base, Targets: []render3d.MorphTarget{{}}, Weights: []float32{nan}}, false},
 	}

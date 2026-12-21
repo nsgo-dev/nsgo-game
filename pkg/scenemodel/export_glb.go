@@ -2257,7 +2257,7 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 	return meshIdx, nil
 }
 
-// exportPartGeometry writes p's vertex attributes and indices, shared by parts with the same key. With morph set, the morph base positions and normals (partMorph) replace the evaluated ones and each target's deltas are written beside them.
+// exportPartGeometry writes p's vertex attributes and indices, shared by parts with the same key. With morph set, the morph base positions and normals (partMorph), and its tangents when targets morph them, replace the evaluated ones and each target's deltas are written beside them.
 func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (exportGeomKey, exportGeomAccessors, error) {
 	m := p.Mesh
 	if err := m.Validate(); err != nil {
@@ -2269,6 +2269,10 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 		m.Positions = mm.Base.Positions
 		if len(mm.Base.Normals) == len(m.Positions) {
 			m.Normals = mm.Base.Normals
+		}
+		// A target TANGENT needs the base TANGENT it displaces, so a morph with tangent deltas writes its base tangents even for a part whose material maps no tangent space.
+		if hasTangentDeltas(mm) {
+			m.Tangents = mm.Base.Tangents
 		}
 	}
 	colors, err := partColor0(p)
@@ -2602,7 +2606,7 @@ func partsMorphUnexportable(parts []Part, n int) string {
 	return ""
 }
 
-// exportMorphTargets writes each target of mm as POSITION (with the min and max glTF requires) and NORMAL delta accessors for n vertices; a target with no deltas gets a zero POSITION delta, since a glTF target needs an attribute. An accessor whose non-zero deltas are fewer than a third of n is sparse: it has no bufferView, so its other elements are zero, and lists the non-zero ones by vertex index, which face rigs, where each target moves a small region, need to stay small.
+// exportMorphTargets writes each target of mm as POSITION (with the min and max glTF requires), NORMAL and, when mm morphs its base tangents (which exportPartGeometry then writes as the base TANGENT), TANGENT delta accessors for n vertices; a target with no deltas gets a zero POSITION delta, since a glTF target needs an attribute. An accessor whose non-zero deltas are fewer than a third of n is sparse: it has no bufferView, so its other elements are zero, and lists the non-zero ones by vertex index, which face rigs, where each target moves a small region, need to stay small.
 func (e *glbExporter) exportMorphTargets(mm *render3d.MorphMesh, n int) []map[string]int {
 	vec3Accessor := func(vs []math3d.Vec3, bounds bool) int {
 		var minV, maxV []float32
@@ -2668,14 +2672,18 @@ func (e *glbExporter) exportMorphTargets(mm *render3d.MorphMesh, n int) []map[st
 		}
 		return e.addAccessor(acc)
 	}
+	tangents := hasTangentDeltas(mm)
 	targets := make([]map[string]int, len(mm.Targets))
 	for ti, t := range mm.Targets {
-		attrs := make(map[string]int, 2)
+		attrs := make(map[string]int, 3)
 		if len(t.Positions) == n {
 			attrs["POSITION"] = vec3Accessor(t.Positions, true)
 		}
 		if len(t.Normals) == n {
 			attrs["NORMAL"] = vec3Accessor(t.Normals, false)
+		}
+		if tangents && len(t.Tangents) == n {
+			attrs["TANGENT"] = vec3Accessor(t.Tangents, false)
 		}
 		if len(attrs) == 0 {
 			attrs["POSITION"] = vec3Accessor(make([]math3d.Vec3, n), true)
@@ -2810,7 +2818,7 @@ func partColor0(p *Part) ([]math3d.Vec4, error) {
 	return nil, nil
 }
 
-// hashMorphMesh hashes the base positions and normals and the target deltas of mm, the geometry ExportGLB writes for a part with morph targets.
+// hashMorphMesh hashes the base positions and normals, the base tangents when targets morph them, and the target deltas of mm, the geometry ExportGLB writes for a part with morph targets.
 func hashMorphMesh(mm *render3d.MorphMesh) [32]byte {
 	h := sha256.New()
 	var buf [12]byte
@@ -2827,6 +2835,20 @@ func hashMorphMesh(mm *render3d.MorphMesh) [32]byte {
 	}
 	vec3s('p', mm.Base.Positions)
 	vec3s('n', mm.Base.Normals)
+	if hasTangentDeltas(mm) {
+		_, _ = h.Write([]byte{'t'})
+		var tb [16]byte
+		for _, t := range mm.Base.Tangents {
+			binary.LittleEndian.PutUint32(tb[0:4], math.Float32bits(cleanFloat32(t.X)))
+			binary.LittleEndian.PutUint32(tb[4:8], math.Float32bits(cleanFloat32(t.Y)))
+			binary.LittleEndian.PutUint32(tb[8:12], math.Float32bits(cleanFloat32(t.Z)))
+			binary.LittleEndian.PutUint32(tb[12:16], math.Float32bits(cleanFloat32(t.W)))
+			_, _ = h.Write(tb[:])
+		}
+		for _, t := range mm.Targets {
+			vec3s('T', t.Tangents)
+		}
+	}
 	for _, t := range mm.Targets {
 		vec3s('P', t.Positions)
 		vec3s('N', t.Normals)
