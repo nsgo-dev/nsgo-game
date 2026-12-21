@@ -389,7 +389,15 @@ func (f *SDFFont) appendWorldQuadsUnlocked(dst []WorldQuad, view WorldView, t Wo
 			if !(p.W > 0) || !(p.H > 0) {
 				continue
 			}
-			fp := f.pages[p.Glyph.Page]
+			g := p.Glyph
+			if f.dyn != nil {
+				cur, ok := f.Glyphs[g.ID]
+				if !ok {
+					continue
+				}
+				g = cur
+			}
+			fp := f.pages[g.Page]
 			if fp == nil || fp.w <= 0 || fp.h <= 0 {
 				continue
 			}
@@ -416,12 +424,12 @@ func (f *SDFFont) appendWorldQuadsUnlocked(dst []WorldQuad, view WorldView, t Wo
 				Size:   math2d.Vec2{X: gw, Y: gh},
 				Pivot:  quadPivot,
 				UVRect: [4]float32{
-					p.Glyph.Frame.X * invW,
-					p.Glyph.Frame.Y * invH,
-					(p.Glyph.Frame.X + p.Glyph.Frame.W) * invW,
-					(p.Glyph.Frame.Y + p.Glyph.Frame.H) * invH,
+					g.Frame.X * invW,
+					g.Frame.Y * invH,
+					(g.Frame.X + g.Frame.W) * invW,
+					(g.Frame.Y + g.Frame.H) * invH,
 				},
-				Page:         p.Glyph.Page,
+				Page:         g.Page,
 				Facing:       t.Facing,
 				Rot:          quadRot,
 				Color:        col,

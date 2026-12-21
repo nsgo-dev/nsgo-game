@@ -23,7 +23,7 @@ const (
 type glyphKey struct {
 	r            rune
 	page         int
-	pageRev      uint64
+	pageGen      uint64
 	frame        [4]float32 // the glyph's rectangle in its page: x, y, w, h
 	step         int32
 	color        core.Color
@@ -154,7 +154,7 @@ func (f *SDFFont) glyphImage(g Glyph, scale float32, st sdfStyle) (*glyphEntry, 
 	}
 	step, q := quantizeScale(scale, g)
 	key := glyphKey{
-		r: g.ID, page: g.Page, pageRev: fp.rev, frame: [4]float32{g.Frame.X, g.Frame.Y, g.Frame.W, g.Frame.H},
+		r: g.ID, page: g.Page, pageGen: fp.gen, frame: [4]float32{g.Frame.X, g.Frame.Y, g.Frame.W, g.Frame.H},
 		step: step, color: st.color, outlineColor: st.outlineColor, outline: math.Float32bits(st.outline),
 		field: f.Field, size: math.Float32bits(f.Size), rng: math.Float32bits(f.DistanceRange), middle: math.Float32bits(f.DistanceRangeMiddle),
 	}
@@ -253,7 +253,7 @@ func (f *SDFFont) glyphImageGradient(g Glyph, scale float32, st sdfStyle, t0, dt
 	qDtX := dtX * scaleRatio
 	qDtY := dtY * scaleRatio
 	key := glyphKey{
-		r: g.ID, page: g.Page, pageRev: fp.rev, frame: [4]float32{g.Frame.X, g.Frame.Y, g.Frame.W, g.Frame.H},
+		r: g.ID, page: g.Page, pageGen: fp.gen, frame: [4]float32{g.Frame.X, g.Frame.Y, g.Frame.W, g.Frame.H},
 		step: step, outlineColor: st.outlineColor, outline: math.Float32bits(st.outline),
 		field: f.Field, size: math.Float32bits(f.Size), rng: math.Float32bits(f.DistanceRange), middle: math.Float32bits(f.DistanceRangeMiddle),
 		gradHash: ng.hash,

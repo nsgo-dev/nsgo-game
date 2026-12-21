@@ -102,15 +102,21 @@ type SDFFont struct {
 
 // layoutFont returns the bitmap-font view of f's metrics that lays its text out, in atlas pixels.
 func (f *SDFFont) layoutFont() *Font {
+	if f.dyn != nil {
+		return f.dyn.metricsLayoutFontLocked()
+	}
 	return &Font{Face: f.Face, Size: f.Size, LineHeight: f.LineHeight, Base: f.Base, Glyphs: f.Glyphs, Kernings: f.Kernings, missing: &f.missing}
 }
 
 // fieldPage is one texture page's distance field: channels bytes per texel, row by row.
 type fieldPage struct {
-	w, h     int
-	channels int
-	pix      []uint8
-	rev      uint64
+	w, h         int
+	channels     int
+	pix          []uint8
+	rev          uint64
+	gen          uint64
+	cachedRGBA   *image.RGBA
+	cachedRGBARv uint64
 }
 
 // Kerning returns the horizontal kerning adjustment, in atlas pixels, when second follows first, or 0 if no kerning pair is defined.
@@ -226,16 +232,53 @@ func (f *SDFFont) PageImageSource(page int) (core.ImageSource, bool) {
 	if f.dyn != nil {
 		return f.dyn.PageImageSource(page)
 	}
-	nrgba := f.pageImageUnlocked(page)
-	if nrgba == nil {
+	fp, ok := f.pages[page]
+	if !ok || fp == nil || fp.w <= 0 || fp.h <= 0 || fp.channels <= 0 || len(fp.pix) < fp.w*fp.h*fp.channels {
 		return core.ImageSource{}, false
 	}
-	rgba := &image.RGBA{Pix: nrgba.Pix, Stride: nrgba.Stride, Rect: nrgba.Rect}
+	rev := fp.rev
+	if rev == 0 {
+		rev = 1
+	}
+	f.cacheMu.Lock()
+	if fp.cachedRGBA == nil || fp.cachedRGBARv != rev {
+		fp.cachedRGBA = buildPremulPageRGBA(fp)
+		fp.cachedRGBARv = rev
+	}
+	rgba := fp.cachedRGBA
+	f.cacheMu.Unlock()
 	return core.ImageSource{
 		Pixels:  rgba,
-		Version: f.PageRevision(page),
-		Size:    core.Size{Width: core.Points(rgba.Rect.Dx()), Height: core.Points(rgba.Rect.Dy())},
+		Version: rev,
+		Size:    core.Size{Width: core.Points(fp.w), Height: core.Points(fp.h)},
 	}, true
+}
+
+func buildPremulPageRGBA(fp *fieldPage) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, fp.w, fp.h))
+	ch := fp.channels
+	for y := range fp.h {
+		rowDst := y * img.Stride
+		rowSrc := y * fp.w * ch
+		for x := range fp.w {
+			d := rowDst + x*4
+			s := rowSrc + x*ch
+			switch ch {
+			case 1:
+				v := fp.pix[s]
+				img.Pix[d], img.Pix[d+1], img.Pix[d+2], img.Pix[d+3] = v, v, v, 0xff
+			case 3:
+				img.Pix[d], img.Pix[d+1], img.Pix[d+2], img.Pix[d+3] = fp.pix[s], fp.pix[s+1], fp.pix[s+2], 0xff
+			default:
+				a := uint16(fp.pix[s+3])
+				img.Pix[d] = uint8((uint16(fp.pix[s])*a + 127) / 255)
+				img.Pix[d+1] = uint8((uint16(fp.pix[s+1])*a + 127) / 255)
+				img.Pix[d+2] = uint8((uint16(fp.pix[s+2])*a + 127) / 255)
+				img.Pix[d+3] = uint8(a)
+			}
+		}
+	}
+	return img
 }
 
 // LoadSDFFont parses a signed-distance-field font in any of the forms the common generators write:
@@ -648,7 +691,7 @@ func readFieldPage(img image.Image, field FieldType) (*fieldPage, error) {
 		return nil, fmt.Errorf("empty image")
 	}
 	ch := field.channels()
-	fp := &fieldPage{w: w, h: h, channels: ch, pix: make([]uint8, w*h*ch), rev: 1}
+	fp := &fieldPage{w: w, h: h, channels: ch, pix: make([]uint8, w*h*ch), rev: 1, gen: 1}
 	i := 0
 	put := func(c color.NRGBA) {
 		switch ch {

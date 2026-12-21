@@ -1,6 +1,7 @@
 package text_test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"slices"
@@ -34,11 +35,11 @@ type synthKernSpec struct {
 // tests never depend on host system fonts.
 func buildTestTTF(t *testing.T, glyphs []synthGlyphSpec, kerns []synthKernSpec) []byte {
 	t.Helper()
-	const (
-		unitsPerEm = 1000
-		ascender   = 800
-		descender  = -200
-	)
+	return buildTestTTFWithMetrics(t, 1000, 800, -200, glyphs, kerns)
+}
+
+func buildTestTTFWithMetrics(t *testing.T, unitsPerEm uint16, ascender, descender int16, glyphs []synthGlyphSpec, kerns []synthKernSpec) []byte {
+	t.Helper()
 	sorted := slices.Clone(glyphs)
 	slices.SortFunc(sorted, func(a, b synthGlyphSpec) int { return int(a.r - b.r) })
 
@@ -166,7 +167,7 @@ func buildTestTTF(t *testing.T, glyphs []synthGlyphSpec, kerns []synthKernSpec) 
 	binary.BigEndian.PutUint16(head[16:18], 0x000B)     // flags
 	binary.BigEndian.PutUint16(head[18:20], unitsPerEm)
 	binary.BigEndian.PutUint16(head[36:38], 0) // xMin
-	binary.BigEndian.PutUint16(head[38:40], uint16(descender&0xFFFF))
+	binary.BigEndian.PutUint16(head[38:40], uint16(descender))
 	binary.BigEndian.PutUint16(head[40:42], 2000)             // xMax
 	binary.BigEndian.PutUint16(head[42:44], uint16(ascender)) // yMax
 	binary.BigEndian.PutUint16(head[46:48], 8)                // lowestRecPPEM
@@ -177,7 +178,7 @@ func buildTestTTF(t *testing.T, glyphs []synthGlyphSpec, kerns []synthKernSpec) 
 	hhea := make([]byte, 36)
 	binary.BigEndian.PutUint32(hhea[0:4], 0x00010000)
 	binary.BigEndian.PutUint16(hhea[4:6], uint16(ascender))
-	binary.BigEndian.PutUint16(hhea[6:8], uint16(descender&0xFFFF))
+	binary.BigEndian.PutUint16(hhea[6:8], uint16(descender))
 	binary.BigEndian.PutUint16(hhea[8:10], 0)     // lineGap
 	binary.BigEndian.PutUint16(hhea[10:12], 2000) // advanceWidthMax
 	binary.BigEndian.PutUint16(hhea[18:20], 1)    // caretSlopeRise
@@ -194,7 +195,7 @@ func buildTestTTF(t *testing.T, glyphs []synthGlyphSpec, kerns []synthKernSpec) 
 	os2 := make([]byte, 86)
 	binary.BigEndian.PutUint16(os2[0:2], 1)
 	binary.BigEndian.PutUint16(os2[68:70], uint16(ascender))
-	binary.BigEndian.PutUint16(os2[70:72], uint16(descender&0xFFFF))
+	binary.BigEndian.PutUint16(os2[70:72], uint16(descender))
 	binary.BigEndian.PutUint16(os2[74:76], uint16(ascender))
 	binary.BigEndian.PutUint16(os2[76:78], uint16(-descender))
 
@@ -789,5 +790,342 @@ func TestDynamicSDFFontGuardsAndEdgeCases(t *testing.T) {
 	}
 	if dfSkipInk.EvictionCount() != 0 {
 		t.Fatalf("impossible page size caused %d evictions, want 0", dfSkipInk.EvictionCount())
+	}
+}
+
+func TestDynamicSDFFontIntraStringOverflowPreservesAllGlyphsAndPixels(t *testing.T) {
+	const alpha26 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+	// Tiny 1-page atlas (128x128) forces many intra-string LRU evictions for 26 glyphs.
+	tiny, err := text.NewDynamicSDFFont(goregular.TTF, text.DynamicSDFConfig{
+		GlyphSize: 48,
+		Spread:    6,
+		PageSize:  128,
+		MaxPages:  1,
+	})
+	if err != nil {
+		t.Fatalf("NewDynamicSDFFont(tiny): %v", err)
+	}
+	// Reference unbounded-enough atlas holding all 26 glyphs without eviction.
+	ref, err := text.NewDynamicSDFFont(goregular.TTF, text.DynamicSDFConfig{
+		GlyphSize: 48,
+		Spread:    6,
+		PageSize:  512,
+		MaxPages:  4,
+	})
+	if err != nil {
+		t.Fatalf("NewDynamicSDFFont(ref): %v", err)
+	}
+
+	// MissingRunes must not allocate/evict pages and must report genuinely missing runes even with FallbackNotdef.
+	if miss := tiny.MissingRunes(alpha26 + "★"); !slices.Equal(miss, []rune{'★'}) {
+		t.Fatalf("MissingRunes = %q, want ['★']", miss)
+	}
+	if tiny.PageCount() != 0 || tiny.EvictionCount() != 0 {
+		t.Fatalf("MissingRunes mutated pages: pages=%d evictions=%d, want 0, 0", tiny.PageCount(), tiny.EvictionCount())
+	}
+	tinyNotdef, err := text.NewDynamicSDFFont(goregular.TTF, text.DynamicSDFConfig{
+		GlyphSize:      48,
+		Spread:         6,
+		PageSize:       128,
+		MaxPages:       1,
+		FallbackNotdef: true,
+	})
+	if err != nil {
+		t.Fatalf("NewDynamicSDFFont(tinyNotdef): %v", err)
+	}
+	if miss := tinyNotdef.MissingRunes(alpha26 + "★"); !slices.Equal(miss, []rune{'★'}) {
+		t.Fatalf("MissingRunes(FallbackNotdef=true) = %q, want ['★']", miss)
+	}
+	if tinyNotdef.PageCount() != 0 || tinyNotdef.EvictionCount() != 0 {
+		t.Fatalf("MissingRunes(FallbackNotdef=true) mutated pages: pages=%d evictions=%d", tinyNotdef.PageCount(), tinyNotdef.EvictionCount())
+	}
+
+	opts := text.SDFOptions{Size: 24, Color: core.RGB(0xffffff)}
+	szRef := ref.Measure(alpha26, opts)
+	szTiny := tiny.Measure(alpha26, opts)
+	if tiny.EvictionCount() == 0 {
+		t.Fatal("expected intra-string eviction on 128x128 1-page atlas")
+	}
+	if szTiny != szRef {
+		t.Fatalf("Measure under intra-string eviction = %+v, want %+v", szTiny, szRef)
+	}
+
+	plRef := ref.Layout(alpha26, 0, 0, opts)
+	plTiny := tiny.Layout(alpha26, 0, 0, opts)
+	if len(plTiny) != len(alpha26) || len(plTiny) != len(plRef) {
+		t.Fatalf("Layout placements under eviction = %d, want %d", len(plTiny), len(plRef))
+	}
+
+	// Draw must emit all 26 glyph images with pixel-identical output to the non-evicting reference.
+	dRef, dTiny := &core.Drawing{}, &core.Drawing{}
+	ref.Draw(dRef, alpha26, 0, 0, opts)
+	tiny.Draw(dTiny, alpha26, 0, 0, opts)
+	imgsRef, imgsTiny := glyphImages(dRef), glyphImages(dTiny)
+	if len(imgsTiny) != len(alpha26) || len(imgsTiny) != len(imgsRef) {
+		t.Fatalf("Draw under intra-string eviction emitted %d images, want %d", len(imgsTiny), len(imgsRef))
+	}
+	for i := range imgsRef {
+		if !bytes.Equal(imgsTiny[i].Pixels.Pix, imgsRef[i].Pixels.Pix) {
+			t.Fatalf("Draw glyph %d (%c) pixels diverged under intra-string eviction", i, alpha26[i])
+		}
+	}
+
+	// LayoutWorld / DrawLayout / DrawWorld must preserve all 26 glyphs with matching pixels.
+	wv := viewOf(cameraAt(math3d.Vec3{Z: 5}))
+	vp := core.Bounds{Size: core.Size{Width: 800, Height: 600}}
+	wt := text.WorldText{
+		Text:    alpha26,
+		Pos:     math3d.Vec3{},
+		Size:    0.1,
+		AnchorX: 0.5,
+		AnchorY: 0.5,
+		Options: opts,
+	}
+	wlRef, okRef := ref.LayoutWorld(wv, vp, wt)
+	wlTiny, okTiny := tiny.LayoutWorld(wv, vp, wt)
+	if !okRef || !okTiny || len(wlTiny.Glyphs) != len(wlRef.Glyphs) {
+		t.Fatalf("LayoutWorld under eviction: ok=(%v,%v) glyphs=(%d,%d)", okTiny, okRef, len(wlTiny.Glyphs), len(wlRef.Glyphs))
+	}
+	dWRef, dWTiny := &core.Drawing{}, &core.Drawing{}
+	ref.DrawLayout(dWRef, wlRef)
+	tiny.DrawLayout(dWTiny, wlTiny)
+	wImgsRef, wImgsTiny := glyphImages(dWRef), glyphImages(dWTiny)
+	if len(wImgsTiny) != len(wImgsRef) {
+		t.Fatalf("DrawLayout under eviction emitted %d images, want %d", len(wImgsTiny), len(wImgsRef))
+	}
+	for i := range wImgsRef {
+		if !bytes.Equal(wImgsTiny[i].Pixels.Pix, wImgsRef[i].Pixels.Pix) {
+			t.Fatalf("DrawLayout glyph %d (%c) pixels diverged under eviction", i, alpha26[i])
+		}
+	}
+
+	// LayoutRichSDF + DrawRichLayout must preserve all 26 glyphs with matching pixels.
+	rt := text.ParseRich(alpha26)
+	richRef := text.LayoutRichSDF(ref.SDFFont(), rt, text.RichOptions{SDFSize: 24})
+	richTiny := text.LayoutRichSDF(tiny.SDFFont(), rt, text.RichOptions{SDFSize: 24})
+	if len(richTiny.Placements) != len(alpha26) || len(richTiny.Placements) != len(richRef.Placements) {
+		t.Fatalf("LayoutRichSDF under eviction placements = %d, want %d", len(richTiny.Placements), len(richRef.Placements))
+	}
+	dRRef, dRTiny := &core.Drawing{}, &core.Drawing{}
+	text.DrawRichLayout(dRRef, richRef, core.Point{}, text.RichOptions{Color: core.RGB(0xffffff)})
+	text.DrawRichLayout(dRTiny, richTiny, core.Point{}, text.RichOptions{Color: core.RGB(0xffffff)})
+	rImgsRef, rImgsTiny := glyphImages(dRRef), glyphImages(dRTiny)
+	if len(rImgsTiny) != len(rImgsRef) {
+		t.Fatalf("DrawRichLayout under eviction emitted %d images, want %d", len(rImgsTiny), len(rImgsRef))
+	}
+	for i := range rImgsRef {
+		if !bytes.Equal(rImgsTiny[i].Pixels.Pix, rImgsRef[i].Pixels.Pix) {
+			t.Fatalf("DrawRichLayout glyph %d (%c) pixels diverged under eviction", i, alpha26[i])
+		}
+	}
+}
+
+func TestDynamicSDFFontKerningIsolationAndSurvivalAcrossEviction(t *testing.T) {
+	// Primary defines 'A' (gid 1) and 'V' (gid 2) with kern('A','V') = -200.
+	primary := buildTestTTF(t, []synthGlyphSpec{
+		{r: 'A', xMin: 50, yMin: 0, xMax: 550, yMax: 700, adv: 600},
+		{r: 'V', xMin: 50, yMin: 0, xMax: 550, yMax: 700, adv: 600},
+		{r: 'B', xMin: 50, yMin: 0, xMax: 550, yMax: 700, adv: 600},
+		{r: 'C', xMin: 50, yMin: 0, xMax: 550, yMax: 700, adv: 600},
+		{r: 'D', xMin: 50, yMin: 0, xMax: 550, yMax: 700, adv: 600},
+		{r: 'E', xMin: 50, yMin: 0, xMax: 550, yMax: 700, adv: 600},
+	}, []synthKernSpec{
+		{left: 'A', right: 'V', val: -200},
+	})
+	// Fallback defines 'W' (gid 1) and 'X' (gid 2) with kern('W','X') = -150.
+	fallback := buildTestTTF(t, []synthGlyphSpec{
+		{r: 'W', xMin: 50, yMin: 0, xMax: 550, yMax: 700, adv: 600},
+		{r: 'X', xMin: 50, yMin: 0, xMax: 550, yMax: 700, adv: 600},
+	}, []synthKernSpec{
+		{left: 'W', right: 'X', val: -150},
+	})
+
+	df, err := text.NewDynamicSDFFont(primary, text.DynamicSDFConfig{
+		GlyphSize: 50,
+		Spread:    6,
+		PageSize:  96,
+		MaxPages:  1,
+		Fallbacks: [][]byte{fallback},
+	})
+	if err != nil {
+		t.Fatalf("NewDynamicSDFFont: %v", err)
+	}
+
+	// Querying Kerning must not allocate any atlas pages.
+	if k := df.Kerning('A', 'V'); math.Abs(float64(k-(-10))) > 0.05 {
+		t.Fatalf("Kerning(A, V) = %v, want -10", k)
+	}
+	if df.PageCount() != 0 {
+		t.Fatalf("Kerning allocated %d pages, want 0", df.PageCount())
+	}
+
+	// Cross-font pair ('A' from primary, 'X' from fallback) must never cross-kern.
+	if k := df.Kerning('A', 'X'); k != 0 {
+		t.Fatalf("cross-font Kerning(A, X) = %v, want 0", k)
+	}
+	if k := df.Kerning('W', 'X'); math.Abs(float64(k-(-7.5))) > 0.05 {
+		t.Fatalf("fallback Kerning(W, X) = %v, want -7.5", k)
+	}
+
+	// Force page evictions mid-string and verify 'A'+'V' kerning survives intact.
+	wBefore := df.Measure("AV", text.SDFOptions{})
+	_ = df.Measure("BCDEWXAV", text.SDFOptions{})
+	if df.EvictionCount() == 0 {
+		t.Fatal("expected eviction on 96x96 1-page atlas")
+	}
+	wAfter := df.Measure("AV", text.SDFOptions{})
+	if math.Abs(float64(wAfter.Width-wBefore.Width)) > 0.05 {
+		t.Fatalf("Measure(AV) after eviction = %v, want %v", wAfter.Width, wBefore.Width)
+	}
+}
+
+func TestDynamicSDFFontFallbackBaselineAlignment(t *testing.T) {
+	// Primary: 1000 UPM, ascender=800, descender=-200. Glyph 'A' sits on baseline (yMin=0..yMax=700).
+	primary := buildTestTTFWithMetrics(t, 1000, 800, -200, []synthGlyphSpec{
+		{r: 'A', xMin: 50, yMin: 0, xMax: 550, yMax: 700, adv: 600},
+	}, nil)
+	// Fallback: 2048 UPM, ascender=1800, descender=-400. Glyph '中' sits on baseline (yMin=0..yMax=1434 ≈ 70% em).
+	fallback := buildTestTTFWithMetrics(t, 2048, 1800, -400, []synthGlyphSpec{
+		{r: '中', xMin: 100, yMin: 0, xMax: 1500, yMax: 1434, adv: 1600},
+	}, nil)
+
+	df, err := text.NewDynamicSDFFont(primary, text.DynamicSDFConfig{
+		GlyphSize: 50,
+		Spread:    6,
+		PageSize:  256,
+		Fallbacks: [][]byte{fallback},
+	})
+	if err != nil {
+		t.Fatalf("NewDynamicSDFFont: %v", err)
+	}
+	pl := df.Layout("A中", 0, 0, text.SDFOptions{})
+	if len(pl) != 2 {
+		t.Fatalf("placements = %d, want 2", len(pl))
+	}
+	// Both glyphs have yMin=0 (resting on baseline) and equal Spread padding, so bottom edges (Y+H) must align.
+	bottomA := pl[0].Y + pl[0].H
+	bottomCJK := pl[1].Y + pl[1].H
+	if math.Abs(float64(bottomA-bottomCJK)) > 1.5 {
+		t.Fatalf("baseline mismatch: primary bottom=%v fallback bottom=%v", bottomA, bottomCJK)
+	}
+}
+
+func TestDynamicSDFFontSoftHyphenAndMirroredBrackets(t *testing.T) {
+	// Soft hyphen (U+00AD) must lazily rasterize '-' when wrapping splits at it.
+	df, err := text.NewDynamicSDFFont(goregular.TTF, text.DynamicSDFConfig{
+		GlyphSize: 32,
+		Spread:    4,
+		PageSize:  256,
+	})
+	if err != nil {
+		t.Fatalf("NewDynamicSDFFont: %v", err)
+	}
+	if df.HasGlyph('-') {
+		t.Fatal("'-' should not be rasterized initially")
+	}
+	// Tight MaxWidth forces wrap right after soft hyphen in "super\u00ADcali".
+	pl := df.Layout("super\u00ADcali", 0, 0, text.SDFOptions{Size: 20, MaxWidth: 70})
+	sawHyphen := false
+	for _, p := range pl {
+		if p.Rune == '-' {
+			sawHyphen = true
+			break
+		}
+	}
+	if !sawHyphen || !df.HasGlyph('-') {
+		t.Fatalf("expected soft-hyphen wrap to synthesize and rasterize '-', sawHyphen=%v HasGlyph('-')=%v", sawHyphen, df.HasGlyph('-'))
+	}
+
+	// RTL mirrored brackets: input contains only '(' in an RTL context; l10n.VisualOrder mirrors '(' -> ')'.
+	rtlTTF := buildTestTTF(t, []synthGlyphSpec{
+		{r: 'א', xMin: 50, yMin: 0, xMax: 550, yMax: 700, adv: 600},
+		{r: '(', xMin: 50, yMin: 0, xMax: 300, yMax: 700, adv: 350},
+		{r: ')', xMin: 50, yMin: 0, xMax: 300, yMax: 700, adv: 350},
+	}, nil)
+	dfRTL, err := text.NewDynamicSDFFont(rtlTTF, text.DynamicSDFConfig{
+		GlyphSize: 32,
+		Spread:    4,
+		PageSize:  256,
+	})
+	if err != nil {
+		t.Fatalf("NewDynamicSDFFont(rtl): %v", err)
+	}
+	// Input has '(' only (never ')'), so ')' must be lazily rasterized for RTL mirroring.
+	rtlPl := dfRTL.Layout("א(", 0, 0, text.SDFOptions{Size: 24, Direction: text.DirectionRTL})
+	sawClose := false
+	for _, p := range rtlPl {
+		if p.Rune == ')' {
+			sawClose = true
+		}
+	}
+	if !sawClose || !dfRTL.HasGlyph(')') {
+		t.Fatalf("expected RTL mirroring to rasterize and place ')', sawClose=%v HasGlyph(')')=%v placements=%+v", sawClose, dfRTL.HasGlyph(')'), rtlPl)
+	}
+}
+
+func TestDynamicSDFFontVerticalFastPathJustifyAndCacheStability(t *testing.T) {
+	df, err := text.NewDynamicSDFFont(goregular.TTF, text.DynamicSDFConfig{
+		GlyphSize: 32,
+		Spread:    4,
+		PageSize:  256,
+		MaxPages:  2,
+	})
+	if err != nil {
+		t.Fatalf("NewDynamicSDFFont: %v", err)
+	}
+
+	// WritingVerticalRL on a font lacking vertical presentation forms (e.g. '(' -> '︵') must not
+	// churn page revisions or fall off the fast path after warming.
+	vOpts := text.SDFOptions{Size: 20, WritingMode: text.WritingVerticalRL, MaxHeight: 120}
+	_ = df.Layout("(AB)", 0, 0, vOpts)
+	revAfterWarm := df.PageRevision(0)
+	for range 5 {
+		_ = df.Measure("(AB)", vOpts)
+		d := &core.Drawing{}
+		df.Draw(d, "(AB)", 0, 0, vOpts)
+	}
+	if got := df.PageRevision(0); got != revAfterWarm {
+		t.Fatalf("WritingVerticalRL repeated calls bumped PageRevision from %d to %d", revAfterWarm, got)
+	}
+
+	// AlignJustify distributes extra width on wrapped non-final lines cleanly.
+	jOpts := text.SDFOptions{Size: 16, MaxWidth: 90, Align: text.AlignJustify}
+	lOpts := text.SDFOptions{Size: 16, MaxWidth: 90, Align: text.AlignLeft}
+	jPl := df.Layout("one two three four", 0, 0, jOpts)
+	lPl := df.Layout("one two three four", 0, 0, lOpts)
+	if len(jPl) != len(lPl) || len(jPl) == 0 {
+		t.Fatalf("AlignJustify placements = %d, AlignLeft = %d", len(jPl), len(lPl))
+	}
+	// On line 0 (non-final), the rightmost glyph in justified layout must extend further right than left-aligned.
+	var maxXJ, maxXL float32
+	for _, p := range jPl {
+		if p.Line == 0 && p.X+p.W > maxXJ {
+			maxXJ = p.X + p.W
+		}
+	}
+	for _, p := range lPl {
+		if p.Line == 0 && p.X+p.W > maxXL {
+			maxXL = p.X + p.W
+		}
+	}
+	if maxXJ <= maxXL {
+		t.Fatalf("expected AlignJustify line 0 right edge (%v) > AlignLeft (%v)", maxXJ, maxXL)
+	}
+
+	// CPU glyph cache stability: adding a new glyph 'Z' to page 0 must NOT invalidate cached 'A'.
+	df.ClearCache()
+	d1 := &core.Drawing{}
+	df.Draw(d1, "A", 0, 0, text.SDFOptions{Size: 24, Color: core.RGB(0xffffff)})
+	cnt1, _ := df.CachedGlyphs()
+	imgA1 := glyphImages(d1)[0].Pixels
+	// Blit a new unseen glyph 'Z' onto page 0 (bumps PageRevision, NOT pageGen).
+	df.EnsureRunes('Z')
+	d2 := &core.Drawing{}
+	df.Draw(d2, "A", 0, 0, text.SDFOptions{Size: 24, Color: core.RGB(0xffffff)})
+	cnt2, _ := df.CachedGlyphs()
+	imgA2 := glyphImages(d2)[0].Pixels
+	if cnt1 != 1 || cnt2 != 1 || imgA1 != imgA2 {
+		t.Fatalf("adding new glyph 'Z' thrashed CPU cache for 'A': cnt=(%d->%d) samePtr=%v", cnt1, cnt2, imgA1 == imgA2)
 	}
 }

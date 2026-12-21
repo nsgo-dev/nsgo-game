@@ -69,6 +69,7 @@ func lockDynamicSDFFonts(dyns []*DynamicSDFFont) func() {
 func ensureDynamicSDFRichTokensLocked(base *SDFFont, rt RichText, opts RichOptions) {
 	buffers := make(map[*DynamicSDFFont]*strings.Builder)
 	lastDyn := (*DynamicSDFFont)(nil)
+	hasTab := false
 	for _, tok := range rt.Tokens {
 		if tok.Kind != TokenGlyph {
 			if lastDyn != nil {
@@ -78,6 +79,9 @@ func ensureDynamicSDFRichTokensLocked(base *SDFFont, rt RichText, opts RichOptio
 				lastDyn = nil
 			}
 			continue
+		}
+		if tok.Rune == '\t' {
+			hasTab = true
 		}
 		sf := resolveSDFStyleFont(base, tok.Style, opts)
 		if sf == nil || sf.dyn == nil {
@@ -104,13 +108,17 @@ func ensureDynamicSDFRichTokensLocked(base *SDFFont, rt RichText, opts RichOptio
 	}
 
 	vertical := opts.WritingMode == WritingVerticalRL
-	for dyn, sb := range buffers {
-		dyn.ensureStringLocked(sb.String(), vertical, opts.Overrun)
+	dir := opts.Direction
+	if dir == DirectionAuto && opts.Options.Direction != DirectionAuto {
+		dir = opts.Options.Direction
 	}
-	// Ensure space/ellipsis on base dynamic font even when only icons or styled runs are present.
+	for dyn, sb := range buffers {
+		dyn.ensureStringLocked(sb.String(), vertical, opts.Overrun, dir)
+	}
+	// Ensure space/ellipsis on base dynamic font when tabs are present or when only icons/styled runs exist.
 	if base != nil && base.dyn != nil {
-		if _, done := buffers[base.dyn]; !done {
-			base.dyn.ensureStringLocked(" ", vertical, opts.Overrun)
+		if _, done := buffers[base.dyn]; !done || hasTab {
+			base.dyn.ensureStringLocked(" ", vertical, opts.Overrun, dir)
 		}
 	}
 }
@@ -243,23 +251,23 @@ func drawSDFRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, opts 
 		return f
 	}
 
-	placementGlyph := func(pf *SDFFont, p RichPlacement) Glyph {
+	placementGlyph := func(pf *SDFFont, p RichPlacement) (Glyph, bool) {
 		g := p.Glyph
 		if pf.dyn == nil {
-			return g
+			return g, true
 		}
 		if cur, ok := pf.Glyphs[g.ID]; ok {
 			if cur.Frame.W > 0 && cur.Frame.H > 0 {
 				pf.dyn.touchPageRLocked(cur.Page)
 			}
-			return cur
+			return cur, true
 		}
 		if pf.dyn.ensureRuneLocked(g.ID) {
 			if cur, ok := pf.Glyphs[g.ID]; ok {
-				return cur
+				return cur, true
 			}
 		}
-		return g
+		return Glyph{}, false
 	}
 
 	drawRichBgRects(d, layout.bgRects, ox, oy, baseAlpha, visibleLimit)
@@ -284,7 +292,10 @@ func drawSDFRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, opts 
 
 	drawGlyphAffine := func(p RichPlacement, dx, dy float32, st sdfStyle, useGrad bool, ng normalizedGradient, box gradientBox) {
 		pf := placementFont(p)
-		g := placementGlyph(pf, p)
+		g, ok := placementGlyph(pf, p)
+		if !ok {
+			return
+		}
 		var m math2d.Affine
 		if p.Rotated {
 			cx := ox + p.X + dx + p.W*0.5

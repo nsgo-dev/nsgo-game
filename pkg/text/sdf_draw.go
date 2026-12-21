@@ -343,8 +343,34 @@ func (f *SDFFont) endAlpha(d *core.Drawing, alpha float32) {
 	}
 }
 
+// resolveLiveGlyph returns the live atlas glyph for g. For dynamic fonts it ensures
+// g.ID is currently resident in an atlas page (re-rasterizing on demand if evicted) and
+// returns false if the glyph cannot be resolved, preventing stale/corrupted draws.
+func (f *SDFFont) resolveLiveGlyph(g Glyph) (Glyph, bool) {
+	if f.dyn == nil {
+		return g, true
+	}
+	if cur, ok := f.Glyphs[g.ID]; ok {
+		if cur.Frame.W > 0 && cur.Frame.H > 0 {
+			f.dyn.touchPageRLocked(cur.Page)
+		}
+		return cur, true
+	}
+	if f.dyn.ensureRuneLocked(g.ID) {
+		if cur, ok := f.Glyphs[g.ID]; ok {
+			return cur, true
+		}
+	}
+	return Glyph{}, false
+}
+
 // drawGlyph draws g with m mapping the glyph's atlas rectangle, from (0, 0) at its top left in atlas pixels, into d. The glyph is resolved at the scale m has on average (the square root of its determinant), times pixelScale.
 func (f *SDFFont) drawGlyph(d *core.Drawing, g Glyph, m math2d.Affine, pixelScale float32, st sdfStyle) {
+	live, ok := f.resolveLiveGlyph(g)
+	if !ok {
+		return
+	}
+	g = live
 	det := m.A*m.D - m.B*m.C
 	scale := float32(math.Sqrt(math.Abs(float64(det)))) * pixelScale
 	e, ok := f.glyphImage(g, scale, st)
@@ -366,6 +392,11 @@ func (f *SDFFont) drawGlyph(d *core.Drawing, g Glyph, m math2d.Affine, pixelScal
 }
 
 func (f *SDFFont) drawGlyphGradient(d *core.Drawing, g Glyph, m math2d.Affine, pixelScale float32, st sdfStyle, ng normalizedGradient, box gradientBox) {
+	live, ok := f.resolveLiveGlyph(g)
+	if !ok {
+		return
+	}
+	g = live
 	det := m.A*m.D - m.B*m.C
 	scale := float32(math.Sqrt(math.Abs(float64(det)))) * pixelScale
 	if !(scale > 0) || math.IsInf(float64(scale), 0) {
