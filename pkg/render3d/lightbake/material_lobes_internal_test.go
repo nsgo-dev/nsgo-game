@@ -102,18 +102,10 @@ func TestSubsurfaceScatterMatchesEvalCos(t *testing.T) {
 	}
 }
 
-// flatShadePoint returns render3d.ShadePoint at a point of the plane z = 0 seen from v under one directional light of the given intensity arriving from toLight, as RenderCamera shades the flat plane: ShadePoint knows no curvature and wraps a solid subsurface by a fixed width, which the plane's zero curvature replaces by no wrap.
+// flatShadePoint returns render3d.ShadePoint at a point whose normal is +Z seen from v under one directional light of the given intensity arriving from toLight. pbr.Curvature of zero shades the flat plane RenderCamera shades, whose solid subsurface does not wrap.
 func flatShadePoint(v math3d.Vec3, pbr render3d.PBRMaterial, toLight math3d.Vec3, intensity float32) math3d.Vec3 {
-	n := math3d.Vec3{Z: 1}
 	rig := render3d.LightRig{Directional: []render3d.DirectionalLight{{Direction: toLight.Scale(-1), Color: math3d.Vec3One(), Intensity: intensity}}}
-	want := render3d.ShadePoint(math3d.Vec3{}, n, v, pbr, rig)
-	fixed := render3d.SubsurfaceWrap(pbr.Subsurface.Radius, -1)
-	if fixed < 0 {
-		return want
-	}
-	ss := newSurface(&Material{BaseColor: pbr.BaseColor, Metallic: pbr.Metallic, Transmission: pbr.Transmission, Subsurface: pbr.Subsurface}, pbr.BaseColor, n.Dot(v)).ss
-	ndotl := n.Dot(toLight.Norm())
-	return want.Add(ss.Scale((subsurfaceTerm(ndotl, 0) - subsurfaceTerm(ndotl, fixed)) * intensity * invPi))
+	return render3d.ShadePoint(math3d.Vec3{}, math3d.Vec3{Z: 1}, v, pbr, rig)
 }
 
 // bentQuad is cameraQuad(h) with its normals tilted by tilt radians toward -X along its left edge and +X along its right one, the normals of a surface curved about the Y axis.
@@ -202,12 +194,9 @@ func TestRenderCameraSolidSubsurfaceWrapsByCurvature(t *testing.T) {
 			if wrap <= 0.3 {
 				t.Fatalf("curvature %v gives radius %v a wrap of only %v", k, tc.radius, wrap)
 			}
-			// The pixels lie within 0.01 of the middle, where the normal is +Z: ShadePoint's fixed wrap there differs from SubsurfaceWrap's, so correct it as flatShadePoint corrects the plane's.
-			v := math3d.Vec3{Z: 1}
-			pbr := render3d.PBRMaterial{BaseColor: mat.BaseColor, Roughness: mat.Roughness, Subsurface: mat.Subsurface}
-			ss := newSurface(&mat, mat.BaseColor, 1).ss
-			ndotl := toLight.Z
-			want := flatShadePoint(v, pbr, toLight, intensity).Add(ss.Scale(subsurfaceTerm(ndotl, wrap) * intensity * invPi))
+			// The pixels lie within 0.01 of the middle, where the normal is +Z.
+			pbr := render3d.PBRMaterial{BaseColor: mat.BaseColor, Roughness: mat.Roughness, Subsurface: mat.Subsurface, Curvature: k}
+			want := flatShadePoint(math3d.Vec3{Z: 1}, pbr, toLight, intensity)
 			if !(want.X > 1e-3) || relErr(c.X, want.X) > 0.02 || relErr(c.Y, want.Y) > 0.02 || relErr(c.Z, want.Z) > 0.02 {
 				t.Fatalf("pixel = %v, want %v (wrap %v)", c, want, wrap)
 			}

@@ -14,7 +14,7 @@ type SheenFeature struct {
 	Roughness float32
 }
 
-// SubsurfaceFeature approximates light scattering under the surface, as skin, wax, fruit and thin leaves show, with the inputs of KHR_materials_diffuse_transmission and KHR_materials_volume. Amount of the diffuse light enters the surface and comes back tinted by Color: a thin surface (Radius 0) passes it to its other side as diffuse transmission, and a solid one (Radius above 0) spreads it past the terminator by energy-conserving wrap lighting as wide as [SubsurfaceWrap] makes it from Radius and the surface curvature. The feature shader estimates the curvature from screen-space derivatives, and shades with a fixed wrap on a device that evaluates them as zero, as do the CPU references, which have no neighbouring pixels. A zero Amount disables it.
+// SubsurfaceFeature approximates light scattering under the surface, as skin, wax, fruit and thin leaves show, with the inputs of KHR_materials_diffuse_transmission and KHR_materials_volume. Amount of the diffuse light enters the surface and comes back tinted by Color: a thin surface (Radius 0) passes it to its other side as diffuse transmission, and a solid one (Radius above 0) spreads it past the terminator by energy-conserving wrap lighting as wide as [SubsurfaceWrap] makes it from Radius and the surface curvature. The feature shader estimates the curvature from screen-space derivatives, and shades with a fixed wrap on a device that evaluates them as zero; the CPU references, which have no neighbouring pixels, take it from [PBRMaterial].Curvature. A zero Amount disables it.
 type SubsurfaceFeature struct {
 	// Amount is the fraction of diffuse light that scatters, in [0, 1] (diffuseTransmissionFactor).
 	Amount float32
@@ -108,7 +108,10 @@ func sheenMax(s SheenFeature) float32 {
 // solidSubsurfaceWrap is the wrap width a solid surface (Radius above 0) scatters light around its terminator by where its curvature is unknown.
 const solidSubsurfaceWrap = 0.5
 
-// SubsurfaceWrap returns the wrap width a subsurface of the given radius scatters light around the terminator by on a surface of the given curvature, how far the unit normal turns per scene unit (1/R on a sphere of radius R): -1 for a thin surface (radius 0), and for a solid one radius times curvature, the angle light travelling radius under the surface turns through, at most 1. A negative or NaN curvature is unknown and gives a fixed 0.5. It matches material_subsurface_wrap_curved in [MaterialFeaturesWGSL].
+// UnknownCurvature is the [PBRMaterial].Curvature, and the curvature argument of [SubsurfaceWrap], of a point whose surface curvature is not known, which wraps a solid subsurface by a fixed 0.5 as the feature shader does on a device without screen-space derivatives. Any negative or NaN curvature reads the same.
+const UnknownCurvature float32 = -1
+
+// SubsurfaceWrap returns the wrap width a subsurface of the given radius scatters light around the terminator by on a surface of the given curvature, how far the unit normal turns per scene unit (1/R on a sphere of radius R): -1 for a thin surface (radius 0), and for a solid one radius times curvature, the angle light travelling radius under the surface turns through, at most 1. A negative or NaN curvature, such as [UnknownCurvature], is unknown and gives a fixed 0.5. It matches material_subsurface_wrap_curved in [MaterialFeaturesWGSL].
 func SubsurfaceWrap(radius, curvature float32) float32 {
 	radius = sanitizeNonNegativeFinite(radius)
 	if radius <= 0 {
@@ -122,7 +125,7 @@ func SubsurfaceWrap(radius, curvature float32) float32 {
 
 // subsurfaceWrap returns the wrap width of a subsurface of the given radius where the curvature is unknown, matching material_subsurface_wrap in [MaterialFeaturesWGSL].
 func subsurfaceWrap(radius float32) float32 {
-	return SubsurfaceWrap(radius, -1)
+	return SubsurfaceWrap(radius, UnknownCurvature)
 }
 
 // subsurfaceTerm returns the cosine weight of the scattered light for a light at ndotl: the back-face cosine for a thin surface (wrap < 0), otherwise the energy-conserving wrapped cosine. It matches material_subsurface_term in [MaterialFeaturesWGSL].
@@ -208,7 +211,7 @@ func areaLightRadianceLobes(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRM
 		}
 	}
 	if ssA > 0 {
-		extra = extra.Add(subsurfaceLightColor(mat).Scale(subsurfaceTerm(ndotl, subsurfaceWrap(mat.Subsurface.Radius))))
+		extra = extra.Add(subsurfaceLightColor(mat).Scale(subsurfaceTerm(ndotl, SubsurfaceWrap(mat.Subsurface.Radius, mat.Curvature))))
 	}
 	return lo.Add(math3d.Vec3{X: extra.X * irr.X, Y: extra.Y * irr.Y, Z: extra.Z * irr.Z})
 }

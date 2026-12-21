@@ -1159,7 +1159,7 @@ func clusterLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMat
 		}
 	}
 	if ss := subsurfaceLightColor(mat); ss != (math3d.Vec3{}) {
-		rad := l.Color.Scale(atten * subsurfaceTerm(ndotl, subsurfaceWrap(mat.Subsurface.Radius)))
+		rad := l.Color.Scale(atten * subsurfaceTerm(ndotl, SubsurfaceWrap(mat.Subsurface.Radius, mat.Curvature)))
 		if l.Kind == ClusterLightSpot && l.Projector != nil {
 			cookie := evaluateClusterSpotCookie(l, worldPos)
 			rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}

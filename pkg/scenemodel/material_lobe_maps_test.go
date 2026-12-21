@@ -41,7 +41,7 @@ func checkLobeMapGolden(t *testing.T, golden, lobeMat string, maps func(*scenemo
 	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})
 
 	mat := mapped.Drawables[0].Parts[0].Material
-	cpuMat := render3d.PBRMaterial{BaseColor: mat.BaseColor.XYZ(), Metallic: mat.Metallic, Roughness: mat.Roughness, Sheen: mat.Sheen, Subsurface: mat.Subsurface}
+	cpuMat := render3d.PBRMaterial{BaseColor: mat.BaseColor.XYZ(), Metallic: mat.Metallic, Roughness: mat.Roughness, Sheen: mat.Sheen, Subsurface: mat.Subsurface, Curvature: lobeSphereCurvature}
 	scaled(&cpuMat)
 
 	if n := pixelsDiffering(renderLobesSoftware(t, mapped, cam, rig, w, h), renderLobesSoftware(t, unmapped, cam, rig, w, h), 6); n < 60 {

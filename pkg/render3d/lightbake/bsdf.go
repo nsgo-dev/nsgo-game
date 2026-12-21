@@ -49,7 +49,7 @@ func newSurfaceWithSubsurface(m *Material, base math3d.Vec3, ndotv float32, rand
 		IOR:                ior,
 		Sheen:              m.Sheen,
 		Anisotropy:         m.Anisotropy, Tangent: m.tangent,
-		Subsurface: m.Subsurface,
+		Subsurface: m.Subsurface, Curvature: m.curvature,
 	}}
 	s.alpha = ggxAlpha(m.Roughness)
 	s.ccAlpha = ggxAlpha(m.ClearcoatRoughness)

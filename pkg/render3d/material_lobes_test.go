@@ -89,9 +89,10 @@ func TestEvaluatePBRAndShadePointLobes(t *testing.T) {
 			Intensity: 3,
 		}},
 	}
-	// The light lies in the surface plane (N·L = 0): Lambert gives nothing, while a solid surface's wrap scatters some of it, tinted.
+	// The light lies in the surface plane (N·L = 0): Lambert gives nothing, while a solid surface's wrap scatters some of it, tinted. The curvature of a sphere of radius 0.1 wraps a radius of 0.05 by 0.5.
 	solid := base
 	solid.Subsurface = render3d.SubsurfaceFeature{Amount: 0.5, Color: [3]float32{1, 0.3, 0.2}, Radius: 0.05}
+	solid.Curvature = 10
 	plain := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, base, rig)
 	wrapped := render3d.ShadePoint(math3d.Vec3{}, n, vCenter, solid, rig)
 	if !(wrapped.X > plain.X+0.02) || !(wrapped.X > wrapped.Y) {
@@ -153,6 +154,67 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 `
 	if _, err := gpu.CompileWGSL(src); err != nil {
 		t.Fatalf("lobe helpers do not compile: %v", err)
+	}
+}
+
+// TestCPUReferencesWrapSolidSubsurfaceByCurvature checks that ShadePoint and ShadeClusteredPoint wrap a solid subsurface lit from just below its horizon by the wrap SubsurfaceWrap makes of PBRMaterial.Curvature, for directional, point, spot and area lights: a flat surface stays dark, UnknownCurvature shades as the curvature that wraps by the fixed 0.5 does, and more curvature lights the surface more, up to the full wrap.
+func TestCPUReferencesWrapSolidSubsurfaceByCurvature(t *testing.T) {
+	p, n, v := math3d.Vec3{}, math3d.Vec3{Z: 1}, math3d.Vec3{X: -0.2, Z: 1}.Norm()
+	toLight := math3d.Vec3{X: 1, Z: -0.2}.Norm()
+	white := math3d.Vec3{X: 1, Y: 1, Z: 1}
+	point := render3d.PointLight{Position: toLight.Scale(2), Color: white, Intensity: 8, Range: 10}
+	spot := render3d.SpotLight{Position: toLight.Scale(2), Direction: toLight.Scale(-1), Color: white, Intensity: 8, Range: 10, InnerConeAngle: 0.3, OuterConeAngle: 0.5}
+	clusterPoint, err := render3d.ClusterLightFromPoint(point)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clusterSpot, err := render3d.ClusterLightFromSpot(spot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	area := render3d.NewAreaClusterLight(toLight.Scale(2), toLight.Scale(-1), math3d.Vec3{Y: 1}, white, 8, 10, 0.1, 0.1)
+	refs := []struct {
+		name  string
+		shade func(render3d.PBRMaterial) math3d.Vec3
+	}{
+		{"ShadePoint directional", func(m render3d.PBRMaterial) math3d.Vec3 {
+			return render3d.ShadePoint(p, n, v, m, render3d.LightRig{Directional: []render3d.DirectionalLight{{Direction: toLight.Scale(-1), Color: white, Intensity: 3}}})
+		}},
+		{"ShadePoint point", func(m render3d.PBRMaterial) math3d.Vec3 {
+			return render3d.ShadePoint(p, n, v, m, render3d.LightRig{Point: []render3d.PointLight{point}})
+		}},
+		{"ShadePoint spot", func(m render3d.PBRMaterial) math3d.Vec3 {
+			return render3d.ShadePoint(p, n, v, m, render3d.LightRig{Spot: []render3d.SpotLight{spot}})
+		}},
+		{"ShadeClusteredPoint point", func(m render3d.PBRMaterial) math3d.Vec3 {
+			return render3d.ShadeClusteredPoint(p, n, v, m, render3d.LightRig{}, []render3d.ClusterLight{clusterPoint})
+		}},
+		{"ShadeClusteredPoint spot", func(m render3d.PBRMaterial) math3d.Vec3 {
+			return render3d.ShadeClusteredPoint(p, n, v, m, render3d.LightRig{}, []render3d.ClusterLight{clusterSpot})
+		}},
+		{"ShadeClusteredPoint area", func(m render3d.PBRMaterial) math3d.Vec3 {
+			return render3d.ShadeClusteredPoint(p, n, v, m, render3d.LightRig{}, []render3d.ClusterLight{area})
+		}},
+	}
+	mat := render3d.PBRMaterial{BaseColor: math3d.Vec3{X: 0.8, Y: 0.6, Z: 0.5}, Roughness: 0.7, Subsurface: render3d.SubsurfaceFeature{Amount: 0.8, Color: [3]float32{1, 0.4, 0.2}, Radius: 0.05}}
+	at := func(curvature float32) render3d.PBRMaterial {
+		m := mat
+		m.Curvature = curvature
+		return m
+	}
+	for _, ref := range refs {
+		t.Run(ref.name, func(t *testing.T) {
+			if got := ref.shade(at(0)); got.Len() > 1e-6 {
+				t.Fatalf("flat surface = %v, want dark", got)
+			}
+			half, unknown := ref.shade(at(10)), ref.shade(at(render3d.UnknownCurvature))
+			if !(half.X > 1e-3) || !half.ApproxEqual(unknown, 1e-6) {
+				t.Fatalf("curvature 10 (wrap 0.5) = %v, UnknownCurvature = %v: want equal and lit", half, unknown)
+			}
+			if slight, full := ref.shade(at(5)), ref.shade(at(40)); !(slight.X < half.X) || !(full.X > half.X) {
+				t.Fatalf("curvature 5, 10, 40 = %v, %v, %v: want the light growing with the wrap", slight, half, full)
+			}
+		})
 	}
 }
 

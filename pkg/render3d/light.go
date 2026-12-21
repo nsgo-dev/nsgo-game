@@ -1367,6 +1367,8 @@ type PBRMaterial struct {
 	Sheen SheenFeature
 	// Subsurface adds optional scattered diffuse light; a zero Amount disables it.
 	Subsurface SubsurfaceFeature
+	// Curvature is how far the unit surface normal turns per scene unit at the shaded point (1/R on a sphere of radius R), which widens a solid Subsurface's wrap as [SubsurfaceWrap] makes it. The CPU references shade one point with no neighbours, so they take it here where the feature shader estimates it from screen-space derivatives. 0 is a flat surface, which does not wrap, and [UnknownCurvature] gives the fixed wrap of an unknown curvature. Only a solid Subsurface reads it.
+	Curvature float32
 	// DepthLayer shifts clip-space depth in [-MaxDepthLayer, MaxDepthLayer] without altering screen-space XY positions to resolve coplanar multi-material Z-fighting (positive pulls toward the camera, negative pushes away, 0 disables).
 	DepthLayer float32
 }
@@ -2104,7 +2106,7 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 	ambBase := mat.BaseColor
 	ssA := sanitizeUnit(mat.Subsurface.Amount)
 	var ssColor math3d.Vec3
-	ssWrap := subsurfaceWrap(mat.Subsurface.Radius)
+	ssWrap := SubsurfaceWrap(mat.Subsurface.Radius, mat.Curvature)
 	if ssA > 0 {
 		ssTint := math3d.Vec3{
 			X: sanitizeNonNegativeFinite(mat.Subsurface.Color[0]),
