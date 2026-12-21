@@ -346,7 +346,9 @@ physics3ddebug.DrawWorld(d, viewProj, viewport, world, physics3ddebug.DefaultDeb
 - 启用 `SoftWorld.SelfContact` 可分离同一世界内半径为正的粒子。碰撞层掩码仍然生效，双向距离约束连接的邻点相互排除。分离时，固定粒子和刚性附着的粒子位置不变。高速折叠时可单独启用 `SoftWorld.SweptSelfContact`，检测每个子步内的粒子运动路径。两种模式都可能漏掉粒子间隙中的三角形穿插。
 - 启用 `ClothConfig.MeshSelfContact` 可向 `SoftWorld.ContactTriangles` 注册网格三角形。曲面约束检测子步内的穿越并跳过共享顶点的特征对。额外求解会增加开销，无法解开已有穿插或处理持续共面运动。折叠密集时可增加子步数。
 - `Particle.Wind` 按世界坐标给单个粒子追加风力加速度，与 `SoftWorld.Wind` 叠加。分组布料通过它在同一世界中保留各自的风力设置。
-- **构建器与调试绘制**：`AddRope(RopeConfig)` 构建带单向长距离拉绳约束的 3D 不可拉伸绳索；`AddCloth(ClothConfig)` 构建含结构、剪切与二面角弯曲约束的三角化布料网格（`ClothGrid.Index(col, row)`）；`AddSoftBox(SoftBoxConfig)` 构建 8 顶点 5 四面体可变形立方体；`Edges()` 返回结构线框线段，`physics3ddebug.DrawSoftWorld(d, viewProj, viewport, sw, style)` 绘制调试覆盖层（`release` 构建下为空操作）。若要在 `*.scene.yaml` 场景文件中声明布料并通过 `scenemodel.Renderer` 以带光照和阴影的变形网格绘制，请参阅内置 `cloth3d` 组件（[`scenemodel`](scenemodel.md#布料模拟cloth3d)）。
+- **确定性 CPU 并行 XPBD（`SoftWorld.Workers`）**：设置 `SoftWorld.Workers >= 1` 启用确定性贪心图着色约束批次（`ColorDistanceConstraints`、`ColorBendingConstraints`、`ColorVolumeConstraints`，保证同一色组内不共享粒子或附着刚体），并并行执行逐粒子预测、世界碰撞解析、速度反推与 `ComputeVertexNormals`（按规范三角形升序累加面法线）。`Workers == 1` 与 `Workers > 1` 产生逐比特一致的粒子位置、速度、法线与 `SoftWorld.Checksum()`（`Workers <= 0` 保留原有顺序扫描）。
+- **可选 GPU 计算 XPBD（`game/pkg/physics3d/gpuxpbd`）**：`gpuxpbd.NewGPUSoftSim` 在 WGSL 计算着色器中运行纯视觉高顶点布料与软体 XPBD（预测、图着色距离/弯曲约束、解析球体/平面碰撞、速度更新与平滑法线打包），零逐帧 CPU 回读地直接写入可渲染 GPU 顶点缓冲（`VertexBuffer()`、`VertexBufferLayout()`）。当 `dev == nil` 或 `dev.SupportsCompute()` 为 false 时自动回退至 CPU `SoftWorld`，`Close()` 幂等。将 `gpuxpbd` 拆分到独立子包以保持 `pkg/physics3d` 零 NSGo 依赖的无头保证。
+- **构建器与调试绘制**：`AddRope(RopeConfig)` 构建带单向长距离拉绳约束的 3D 不可拉伸绳索；`AddCloth(ClothConfig)` 构建含结构、剪切与二面角弯曲约束的三角化布料网格（`ClothGrid.Index(col, row)`、`ClothGrid.Triangles()`）；`AddSoftBox(SoftBoxConfig)` 构建 8 顶点 5 四面体可变形立方体；`Edges()` 返回结构线框线段，`physics3ddebug.DrawSoftWorld(d, viewProj, viewport, sw, style)` 绘制调试覆盖层（`release` 构建下为空操作）。若要在 `*.scene.yaml` 场景文件中声明布料并通过 `scenemodel.Renderer` 以带光照和阴影的变形网格绘制，请参阅内置 `cloth3d` 组件（[`scenemodel`](scenemodel.md#布料模拟cloth3d)）。
 
 ```go
 world := physics3d.NewWorld()

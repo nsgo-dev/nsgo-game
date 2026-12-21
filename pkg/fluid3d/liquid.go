@@ -66,6 +66,11 @@ type LiquidConfig struct {
 	MaxParticles int
 	// Obstacles are static solids, sampled once on the grid nodes by NewLiquidDomain, which rejects an obstacle that passes through a cell without covering any of its nodes. The six domain walls are always solid.
 	Obstacles []Obstacle
+	// Workers controls deterministic parallel CPU execution (3-color Z-slice P2G bucketed scatter,
+	// parallel grid forces/pressure/extrapolation, parallel G2P/advection, and parallel SurfaceSDF).
+	// Values <= 1 run single-threaded; values > 1 use up to Workers goroutines. Results and Hash()
+	// are bit-identical for any value of Workers.
+	Workers int
 }
 
 // Validate checks cfg and returns a normalized copy with defaults populated.
@@ -168,8 +173,12 @@ type LiquidSnapshot struct {
 	Velocities [][3]float32
 }
 
-// LiquidDomain is a deterministic fixed-step FLIP liquid: particles carry the liquid and its velocity, and a MAC grid with a free surface, static obstacles, and closed walls enforces incompressibility. It runs on one goroutine, so results are bit-identical for the same inputs on one GOARCH regardless of GOMAXPROCS.
+// LiquidDomain is a deterministic fixed-step FLIP liquid: particles carry the liquid and its velocity, and a MAC grid with a free surface, static obstacles, and closed walls enforces incompressibility. Setting Workers > 1 runs deterministic parallel Z-slice bucketed P2G, grid, G2P, advection, and SurfaceSDF passes with bit-identical results regardless of Workers or GOMAXPROCS.
 type LiquidDomain struct {
+	// Workers controls deterministic parallel CPU execution (initialized from LiquidConfig.Workers).
+	// Values <= 1 run single-threaded; values > 1 use up to Workers goroutines with bit-identical output.
+	Workers int
+
 	cfg        LiquidConfig
 	nx, ny, nz int
 	n          int
@@ -203,6 +212,14 @@ type LiquidDomain struct {
 
 	bucketStart []int32
 	bucketItems []int32
+
+	pZ           []int32
+	zBucketStart []int32
+	zBucketItems []int32
+	localZCounts []int32
+	tileScratch  []float64
+	slabChanged  []bool
+	slabMaxRHS   []float64
 }
 
 type faceGrid struct {
@@ -239,7 +256,7 @@ func NewLiquidDomain(cfg LiquidConfig) (*LiquidDomain, error) {
 		return nil, err
 	}
 	nx, ny, nz := norm.NX, norm.NY, norm.NZ
-	d := &LiquidDomain{cfg: norm, nx: nx, ny: ny, nz: nz, n: nx * ny * nz}
+	d := &LiquidDomain{Workers: norm.Workers, cfg: norm, nx: nx, ny: ny, nz: nz, n: nx * ny * nz}
 	dims := [3]int{nx, ny, nz}
 	for a := range 3 {
 		d.h[a] = norm.Size[a] / float32(dims[a])
@@ -310,6 +327,8 @@ func NewLiquidDomain(cfg LiquidConfig) (*LiquidDomain, error) {
 	d.search = make([]float64, d.n)
 	d.precon = make([]float64, d.n)
 	d.bucketStart = make([]int32, d.n+1)
+	d.zBucketStart = make([]int32, nz+1)
+	d.slabMaxRHS = make([]float64, nz)
 	return d, nil
 }
 

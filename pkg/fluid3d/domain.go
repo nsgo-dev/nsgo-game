@@ -69,6 +69,11 @@ type Snapshot struct {
 
 // Domain holds the grids and scratch buffers for a deterministic fixed-step 3D gas simulation.
 type Domain struct {
+	// Workers controls deterministic Z-slab CPU parallelism (initialized from Config.Workers).
+	// Zero uses GOMAXPROCS automatically on large grids; 1 forces single-threaded execution;
+	// values > 1 run up to Workers parallel Z-slab workers with bit-identical results.
+	Workers int
+
 	cfg Config
 	nx  int
 	ny  int
@@ -140,6 +145,7 @@ func NewDomain(cfg Config) (*Domain, error) {
 	wLen := nx * ny * (nz + 1)
 
 	d := &Domain{
+		Workers:  norm.Workers,
 		cfg:      norm,
 		nx:       nx,
 		ny:       ny,
@@ -359,16 +365,25 @@ func (d *Domain) vIdx(i, j, k int) int    { return i + d.nx*(j+(d.ny+1)*k) }
 func (d *Domain) wIdx(i, j, k int) int    { return i + d.nx*(j+d.ny*k) }
 
 func (d *Domain) beginStepWorkers() {
-	workers := runtime.GOMAXPROCS(0)
-	if d.n < parallelCellThreshold || workers <= 1 || d.nz < 2 {
+	if d.Workers == 1 || d.nz < 2 || runtime.GOARCH == "wasm" {
 		d.pool.workers = 1
 		return
 	}
-	if maxW := d.n / minCellsPerWorker; maxW < workers {
-		workers = maxW
-	}
-	if workers > d.nz {
-		workers = d.nz
+	var workers int
+	if d.Workers > 1 {
+		workers = min(d.Workers, d.nz)
+	} else {
+		workers = runtime.GOMAXPROCS(0)
+		if d.n < parallelCellThreshold || workers <= 1 {
+			d.pool.workers = 1
+			return
+		}
+		if maxW := d.n / minCellsPerWorker; maxW < workers {
+			workers = maxW
+		}
+		if workers > d.nz {
+			workers = d.nz
+		}
 	}
 	if workers <= 1 {
 		d.pool.workers = 1

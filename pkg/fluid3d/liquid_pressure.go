@@ -37,39 +37,62 @@ func (d *LiquidDomain) project(dt float32) {
 	}
 
 	d.cells = d.cells[:0]
-	var maxRHS float64
 	for c := range d.n {
-		d.pressure[c] = 0
-		if !d.liquid[c] {
-			continue
+		if d.liquid[c] {
+			d.cells = append(d.cells, int32(c))
 		}
-		d.cells = append(d.cells, int32(c))
-		cc := d.cellCoords(c)
-		var div float32
-		var diag float64
-		for b := range 3 {
-			f := &d.face[b]
-			hiC := cc
-			hiC[b]++
-			lo := f.idx(cc[0], cc[1], cc[2])
-			hi := f.idx(hiC[0], hiC[1], hiC[2])
-			div += float32((f.vel[hi] - f.vel[lo]) * d.invH[b])
-			if !f.solid[lo] {
-				diag += coef[b]
+	}
+	if len(d.slabMaxRHS) != d.nz {
+		d.slabMaxRHS = make([]float64, d.nz)
+	}
+	clear(d.slabMaxRHS)
+	plane := d.nx * d.ny
+	d.runParallelRange(d.nz, func(k0, k1 int) {
+		for k := k0; k < k1; k++ {
+			var localMax float64
+			base := k * plane
+			for j := range d.ny {
+				row := base + j*d.nx
+				for i := range d.nx {
+					c := row + i
+					d.pressure[c] = 0
+					if !d.liquid[c] {
+						continue
+					}
+					cc := [3]int{i, j, k}
+					var div float32
+					var diag float64
+					for b := range 3 {
+						f := &d.face[b]
+						hiC := cc
+						hiC[b]++
+						lo := f.idx(cc[0], cc[1], cc[2])
+						hi := f.idx(hiC[0], hiC[1], hiC[2])
+						div += float32((f.vel[hi] - f.vel[lo]) * d.invH[b])
+						if !f.solid[lo] {
+							diag += coef[b]
+						}
+						if !f.solid[hi] {
+							diag += coef[b]
+						}
+					}
+					// Packed cells expand; sparse cells contract only when no air borders them, since surface cells are partly empty.
+					excess := clamp32(d.weight[c]/rest-1, -1, 1)
+					if excess < 0 && d.bordersAir(cc) {
+						excess = 0
+					}
+					target := float32(liquidDensityStiffness*excess) / dt
+					d.rhs[c] = float64(target - div)
+					d.precon[c] = diag
+					localMax = max(localMax, math.Abs(d.rhs[c]))
+				}
 			}
-			if !f.solid[hi] {
-				diag += coef[b]
-			}
+			d.slabMaxRHS[k] = localMax
 		}
-		// Packed cells expand; sparse cells contract only when no air borders them, since surface cells are partly empty.
-		excess := clamp32(d.weight[c]/rest-1, -1, 1)
-		if excess < 0 && d.bordersAir(cc) {
-			excess = 0
-		}
-		target := float32(liquidDensityStiffness*excess) / dt
-		d.rhs[c] = float64(target - div)
-		d.precon[c] = diag
-		maxRHS = max(maxRHS, math.Abs(d.rhs[c]))
+	})
+	var maxRHS float64
+	for _, v := range d.slabMaxRHS {
+		maxRHS = max(maxRHS, v)
 	}
 	if len(d.cells) == 0 || maxRHS == 0 {
 		return
@@ -130,11 +153,26 @@ func (d *LiquidDomain) project(dt float32) {
 			break
 		}
 		alpha := sigma / denom
+		numTiles := (len(d.cells) + liquidDotTileSize - 1) / liquidDotTileSize
+		if cap(d.tileScratch) < numTiles {
+			d.tileScratch = make([]float64, numTiles)
+		}
+		tileMax := d.tileScratch[:numTiles]
+		d.runParallelTasks(numTiles, func(t int) {
+			lo := t * liquidDotTileSize
+			hi := min(lo+liquidDotTileSize, len(d.cells))
+			var localMax float64
+			for idx := lo; idx < hi; idx++ {
+				c32 := d.cells[idx]
+				d.pressure[c32] += float64(alpha * s[c32])
+				r[c32] -= float64(alpha * z[c32])
+				localMax = max(localMax, math.Abs(r[c32]))
+			}
+			tileMax[t] = localMax
+		})
 		var maxR float64
-		for _, c32 := range d.cells {
-			d.pressure[c32] += float64(alpha * s[c32])
-			r[c32] -= float64(alpha * z[c32])
-			maxR = max(maxR, math.Abs(r[c32]))
+		for _, v := range tileMax {
+			maxR = max(maxR, v)
 		}
 		if maxR <= tol {
 			break
@@ -143,29 +181,34 @@ func (d *LiquidDomain) project(dt float32) {
 		sigmaNew := d.dotCells(z, r)
 		beta := sigmaNew / sigma
 		sigma = sigmaNew
-		for _, c32 := range d.cells {
-			s[c32] = z[c32] + float64(beta*s[c32])
-		}
+		d.runParallelRange(len(d.cells), func(lo, hi int) {
+			for idx := lo; idx < hi; idx++ {
+				c32 := d.cells[idx]
+				s[c32] = z[c32] + float64(beta*s[c32])
+			}
+		})
 	}
 
 	// Subtract the pressure gradient on non-solid faces that border liquid; air cells hold zero pressure.
 	for b := range 3 {
 		f := &d.face[b]
-		for k := range f.dims[2] {
-			for j := range f.dims[1] {
-				for i := range f.dims[0] {
-					idx := f.idx(i, j, k)
-					if f.solid[idx] || !d.isFluidFace(b, i, j, k) {
-						continue
+		d.runParallelRange(f.dims[2], func(k0, k1 int) {
+			for k := k0; k < k1; k++ {
+				for j := range f.dims[1] {
+					for i := range f.dims[0] {
+						idx := f.idx(i, j, k)
+						if f.solid[idx] || !d.isFluidFace(b, i, j, k) {
+							continue
+						}
+						c := [3]int{i, j, k}
+						hiP := d.pressureAt(c)
+						c[b]--
+						loP := d.pressureAt(c)
+						f.vel[idx] -= float32(float64(hiP-loP) * float64(d.invH[b]))
 					}
-					c := [3]int{i, j, k}
-					hiP := d.pressureAt(c)
-					c[b]--
-					loP := d.pressureAt(c)
-					f.vel[idx] -= float32(float64(hiP-loP) * float64(d.invH[b]))
 				}
 			}
-		}
+		})
 	}
 }
 
@@ -194,41 +237,64 @@ func (d *LiquidDomain) pressureAt(c [3]int) float64 {
 	return d.pressure[d.cellIdx(c[0], c[1], c[2])]
 }
 
+// dotCells computes the inner product over d.cells using fixed-size canonical tiles
+// reduced in ascending tile order so the floating-point sum is bit-identical for any d.Workers.
 func (d *LiquidDomain) dotCells(a, b []float64) float64 {
+	n := len(d.cells)
+	if n == 0 {
+		return 0
+	}
+	numTiles := (n + liquidDotTileSize - 1) / liquidDotTileSize
+	if cap(d.tileScratch) < numTiles {
+		d.tileScratch = make([]float64, numTiles)
+	}
+	tileSums := d.tileScratch[:numTiles]
+	d.runParallelTasks(numTiles, func(t int) {
+		lo := t * liquidDotTileSize
+		hi := min(lo+liquidDotTileSize, n)
+		var local float64
+		for idx := lo; idx < hi; idx++ {
+			c := d.cells[idx]
+			local += float64(a[c] * b[c])
+		}
+		tileSums[t] = local
+	})
 	var sum float64
-	for _, c := range d.cells {
-		sum += float64(a[c] * b[c])
+	for _, s := range tileSums {
+		sum += s
 	}
 	return sum
 }
 
 // applyA computes out = A*x over liquid cells, where A is the negative Laplacian with Dirichlet air and Neumann solid faces.
 func (d *LiquidDomain) applyA(x, out []float64, coef [3]float64, strides [3]int) {
-	for _, c32 := range d.cells {
-		c := int(c32)
-		cc := d.cellCoords(c)
-		var v, diag float64
-		for b := range 3 {
-			f := &d.face[b]
-			hiC := cc
-			hiC[b]++
-			if !f.solid[f.idx(cc[0], cc[1], cc[2])] {
-				diag += coef[b]
+	d.runParallelRange(len(d.cells), func(loIdx, hiIdx int) {
+		for idx := loIdx; idx < hiIdx; idx++ {
+			c := int(d.cells[idx])
+			cc := d.cellCoords(c)
+			var v, diag float64
+			for b := range 3 {
+				f := &d.face[b]
+				hiC := cc
+				hiC[b]++
+				if !f.solid[f.idx(cc[0], cc[1], cc[2])] {
+					diag += coef[b]
+				}
+				if !f.solid[f.idx(hiC[0], hiC[1], hiC[2])] {
+					diag += coef[b]
+				}
+				lo := cc
+				lo[b]--
+				if d.liquidAt(lo[0], lo[1], lo[2]) {
+					v -= float64(coef[b] * x[c-strides[b]])
+				}
+				if d.liquidAt(hiC[0], hiC[1], hiC[2]) {
+					v -= float64(coef[b] * x[c+strides[b]])
+				}
 			}
-			if !f.solid[f.idx(hiC[0], hiC[1], hiC[2])] {
-				diag += coef[b]
-			}
-			lo := cc
-			lo[b]--
-			if d.liquidAt(lo[0], lo[1], lo[2]) {
-				v -= float64(coef[b] * x[c-strides[b]])
-			}
-			if d.liquidAt(hiC[0], hiC[1], hiC[2]) {
-				v -= float64(coef[b] * x[c+strides[b]])
-			}
+			out[c] = v + float64(diag*x[c])
 		}
-		out[c] = v + float64(diag*x[c])
-	}
+	})
 }
 
 // applyPrecon solves L*L^T*z = r with the MIC(0) factor: a forward pass in cell order, then a backward pass in place.
@@ -263,17 +329,19 @@ func (d *LiquidDomain) applyPrecon(r, z []float64, coef [3]float64, strides [3]i
 // gridToParticles blends the PIC velocity (the new grid velocity) with the FLIP velocity (the particle velocity plus the grid's change this step).
 func (d *LiquidDomain) gridToParticles() {
 	pic := d.cfg.PICBlend
-	for i := range d.pos {
-		g := d.gridCoord(d.pos[i])
-		for a := range 3 {
-			f := &d.face[a]
-			fc := faceCoord(g, a)
-			vNew := sampleGrid3D(f.vel, f.dims[0], f.dims[1], f.dims[2], fc[0], fc[1], fc[2], false)
-			vOld := sampleGrid3D(f.saved, f.dims[0], f.dims[1], f.dims[2], fc[0], fc[1], fc[2], false)
-			flip := d.vel[i][a] + (vNew - vOld)
-			d.vel[i][a] = lerp32(flip, vNew, pic)
+	d.runParallelRange(len(d.pos), func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			g := d.gridCoord(d.pos[i])
+			for a := range 3 {
+				f := &d.face[a]
+				fc := faceCoord(g, a)
+				vNew := sampleGrid3D(f.vel, f.dims[0], f.dims[1], f.dims[2], fc[0], fc[1], fc[2], false)
+				vOld := sampleGrid3D(f.saved, f.dims[0], f.dims[1], f.dims[2], fc[0], fc[1], fc[2], false)
+				flip := d.vel[i][a] + (vNew - vOld)
+				d.vel[i][a] = lerp32(flip, vNew, pic)
+			}
 		}
-	}
+	})
 }
 
 func (d *LiquidDomain) sampleVelocity(p [3]float32) [3]float32 {
@@ -290,19 +358,21 @@ func (d *LiquidDomain) sampleVelocity(p [3]float32) [3]float32 {
 // advectParticles moves particles through the grid velocity with midpoint RK2, then keeps them inside the walls and outside obstacles.
 func (d *LiquidDomain) advectParticles(dt float32) {
 	halfDt := float32(dt * 0.5)
-	for i := range d.pos {
-		p0 := d.pos[i]
-		v1 := d.sampleVelocity(p0)
-		var mid, p [3]float32
-		for a := range 3 {
-			mid[a] = p0[a] + float32(halfDt*v1[a])
+	d.runParallelRange(len(d.pos), func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			p0 := d.pos[i]
+			v1 := d.sampleVelocity(p0)
+			var mid, p [3]float32
+			for a := range 3 {
+				mid[a] = p0[a] + float32(halfDt*v1[a])
+			}
+			v2 := d.sampleVelocity(mid)
+			for a := range 3 {
+				p[a] = p0[a] + float32(dt*v2[a])
+			}
+			d.pos[i] = d.constrain(p0, p, &d.vel[i])
 		}
-		v2 := d.sampleVelocity(mid)
-		for a := range 3 {
-			p[a] = p0[a] + float32(dt*v2[a])
-		}
-		d.pos[i] = d.constrain(p0, p, &d.vel[i])
-	}
+	})
 }
 
 // constrain clamps p inside the domain walls and pushes it out of obstacles, removing the velocity component into the surface it hit. A particle it cannot free keeps its previous position prev, which was valid.
