@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,7 +26,48 @@ import (
 const (
 	defaultMaxLogs = 256
 	maxEventDepth  = 16
+
+	// DefaultStepBudget is the default per-mod CPU budget for a single Manager.Step tick.
+	DefaultStepBudget = 10 * time.Millisecond
+	// DefaultStepOverrunLimit is the default number of consecutive Manager.Step ticks
+	// a mod may exceed its step budget before Manager.Step faults it with [ErrStepBudgetExceeded].
+	DefaultStepOverrunLimit = 3
 )
+
+// DefaultModLimits are game-loop-oriented sandbox limits applied when [ManagerOptions.Limits] is nil.
+// Compared to [tsx.DefaultLimits], they use a tight per-call budget suited to 60 FPS frame budgets,
+// bound total asynchronous call duration, and tighten node, timer, fetch, sound, and memory caps.
+var DefaultModLimits = tsx.Limits{
+	Load:      5 * time.Second,
+	Call:      DefaultStepBudget,
+	CallTotal: 250 * time.Millisecond,
+	Harden:    true,
+	Nodes:     4_096,
+	Timers:    256,
+	Requests:  16,
+	Sounds:    64,
+	Body:      8 << 20,  // 8 MiB
+	Storage:   1 << 20,  // 1 MiB
+	Memory:    32 << 20, // 32 MiB
+}
+
+// SandboxCaps describes the sandbox enforcement features supported by the current target runtime.
+type SandboxCaps struct {
+	// CanInterrupt reports whether the JavaScript runtime can preempt a running slice
+	// at Limits.Call or via Manager.Interrupt (true on native moejs targets, false on Web).
+	CanInterrupt bool
+	// MemoryQuota reports whether the JavaScript runtime enforces Limits.Memory heap quotas
+	// (true on native moejs targets, false on Web).
+	MemoryQuota bool
+	// WebIsolated reports whether a Web (GOOS=js) host supports opaque-origin
+	// <iframe sandbox="allow-scripts"> isolation with MessageChannel for mods.
+	WebIsolated bool
+}
+
+// SandboxCapabilities reports which sandbox enforcement features are available on the current target.
+func SandboxCapabilities() SandboxCaps {
+	return detectSandboxCapabilities()
+}
 
 // ModState is the lifecycle state of a managed mod.
 type ModState uint8
@@ -57,7 +99,7 @@ func (s ModState) String() string {
 	}
 }
 
-// ModInfo is a snapshot of a managed mod's manifest, state, effective capabilities, error, and logs.
+// ModInfo is a snapshot of a managed mod's manifest, state, effective capabilities, error, logs, and runtime telemetry.
 type ModInfo struct {
 	Manifest         ModManifest
 	State            ModState
@@ -69,6 +111,12 @@ type ModInfo struct {
 	Order            int
 	// Dir is the mod's directory name inside the discovered mods file system.
 	Dir string
+	// JSTime is the accumulated elapsed time spent executing JavaScript in this mod's sandbox.
+	JSTime time.Duration
+	// LastStepDuration is the elapsed duration of this mod's most recent Manager.Step execution.
+	LastStepDuration time.Duration
+	// BudgetOverruns is the total number of Manager.Step ticks in which this mod exceeded its step budget.
+	BudgetOverruns int
 }
 
 // ManagerOptions configures a [Manager].
@@ -95,18 +143,31 @@ type ManagerOptions struct {
 	Modules []ModModule
 	// Capabilities declares the host-defined capabilities that mods may request in mod.yaml.
 	Capabilities []HostCapability
-	// Limits overrides tsx.DefaultLimits for each mod's sandbox.
+	// Limits overrides [DefaultModLimits] for each mod's sandbox.
 	Limits *tsx.Limits
+	// StepBudget caps the wall-clock duration a single mod may consume during one [Manager.Step] call.
+	// When zero, it inherits the sandbox's Limits.Call (10 ms under [DefaultModLimits]).
+	// When negative, Manager.Step skips rolling overrun enforcement while still honoring Limits.Call.
+	// When positive and Limits is nil (or Limits.Call is zero), it also sets Limits.Call so runaway
+	// hooks are preempted within the configured step budget on targets with CanInterrupt.
+	StepBudget time.Duration
+	// StepOverrunLimit is the number of consecutive [Manager.Step] ticks a mod may exceed StepBudget
+	// before Manager.Step faults it with [ErrStepBudgetExceeded]. Zero defaults to [DefaultStepOverrunLimit] (3);
+	// a negative value disables consecutive-overrun auto-faulting while still recording ModInfo.BudgetOverruns.
+	StepOverrunLimit int
 	// MaxLogs caps the number of retained log entries per mod (256 when <= 0).
 	MaxLogs int
 	// Target is the host this manager loads mods for: TargetGame when empty, or TargetEditor for the editor's script plugins (pkg/editor/scriptplugin). A mod whose manifest names another target fails discovery, installation and reload with [ErrWrongTarget].
 	Target Target
-	// WebUnisolated lets mods run on web targets, where the browser cannot isolate a mod from the page: a mod there can use the page's own APIs (XMLHttpRequest, WebSocket, localStorage) whatever its capabilities say. Without it, loading a mod on the web fails with ErrWebUnisolated. Other targets isolate mods and ignore it. It is forwarded as tsx.Sandbox.WebUnisolated.
+	// WebUnisolated opts into running mods in the page's origin on web targets instead of an opaque-origin sandboxed iframe: a mod there can use the page's own APIs (XMLHttpRequest, WebSocket, localStorage) whatever its capabilities say. Without it, web builds run mods in an opaque-origin sandboxed iframe when supported, and fail with ErrWebUnisolated only when iframe isolation is unavailable. Other targets isolate mods in native VMs and ignore it. It is forwarded as tsx.Sandbox.WebUnisolated.
 	WebUnisolated bool
 }
 
-// pageAuthorityTarget reports whether mods run with the page's authority, which is the case in the browser.
-var pageAuthorityTarget = runtime.GOOS == "js"
+// loadTSXPlugin and monotonicNow are seams for internal unit tests.
+var (
+	loadTSXPlugin = tsx.Load
+	monotonicNow  = time.Now
+)
 
 func runtimePlatform() string {
 	switch runtime.GOOS {
@@ -136,6 +197,11 @@ type managedMod struct {
 	plugin *tsx.Plugin
 	api    *ModAPI
 	logs   []LogEntry // preserved across unload/failure for inspection
+
+	jsTime              time.Duration // preserved across unload/failure for inspection
+	lastStepDuration    time.Duration
+	budgetOverruns      int
+	consecutiveOverruns int
 }
 
 // Manager discovers, validates, loads, isolates, and steps TSX/JS game mods under a [*core.Scope].
@@ -171,6 +237,12 @@ type Manager struct {
 	stepDt    float64
 	stepFault error
 	stepRun   func()
+
+	// Cross-goroutine lookup state so Manager.Interrupt is race-free from any goroutine.
+	interruptMu   sync.RWMutex
+	closedFlag    bool
+	knownIDs      map[string]struct{}
+	activePlugins map[string]*tsx.Plugin
 }
 
 // NewManager creates a mod manager scoped to cx. Disposing cx automatically unloads all mods.
@@ -201,6 +273,8 @@ func NewManager(cx *core.Scope, opts ManagerOptions) *Manager {
 		hostCapsOrder:    orderedCaps,
 		hostModules:      modules,
 		hostModuleOrder:  moduleOrder,
+		knownIDs:         map[string]struct{}{},
+		activePlugins:    map[string]*tsx.Plugin{},
 	}
 	m.stepRun = m.execStepHook
 	m.contentSnap.Store(&contentSnapshot{})
@@ -598,6 +672,7 @@ func (m *Manager) DiscoverFS(fsys fs.FS) ([]ModManifest, error) {
 			}
 		}
 	}
+	m.syncKnownIDs()
 	m.refreshContentOverlay()
 
 	return slices.Clone(ordered), errors.Join(errs...)
@@ -661,6 +736,7 @@ func (m *Manager) Uninstall(id string) error {
 			other.order = i
 		}
 	}
+	m.syncKnownIDs()
 	m.refreshContentOverlay()
 	return nil
 }
@@ -779,6 +855,7 @@ func (m *Manager) installValidated(incoming []validatedMod) error {
 		}
 		m.order = append(m.order, manifest.ID)
 	}
+	m.syncKnownIDs()
 	m.refreshContentOverlay()
 	return nil
 }
@@ -956,9 +1033,13 @@ func (m *Manager) Load(id string) error {
 }
 
 func (m *Manager) loadSingle(mod *managedMod) (loadErr error) {
-	// Reset previous logs for a fresh load.
+	// Reset previous logs and telemetry for a fresh load.
 	mod.logs = nil
 	mod.err = nil
+	mod.jsTime = 0
+	mod.lastStepDuration = 0
+	mod.budgetOverruns = 0
+	mod.consecutiveOverruns = 0
 
 	// Content-only v2 mods declare contributes without an entry script; activate them directly without a TSX sandbox.
 	if mod.manifest.Entry == "" {
@@ -966,14 +1047,6 @@ func (m *Manager) loadSingle(mod *managedMod) (loadErr error) {
 		mod.err = nil
 		m.refreshContentOverlay()
 		return nil
-	}
-
-	// On the web a mod's realm shares the page's authority (XMLHttpRequest, WebSocket, localStorage) past the game module's capability checks, so refuse unless the host opted in (#546).
-	if pageAuthorityTarget && !m.opts.WebUnisolated {
-		err := fmt.Errorf("modding: load mod %q: %w", mod.manifest.ID, ErrWebUnisolated)
-		mod.state = StateFailed
-		mod.err = err
-		return err
 	}
 
 	// Fail only this mod if its manifest requests a host capability not declared on this manager.
@@ -1018,16 +1091,34 @@ func (m *Manager) loadSingle(mod *managedMod) (loadErr error) {
 		eventHooks: map[string][]*eventHook{},
 	}
 
-	limits := tsx.DefaultLimits
-	if m.opts.Limits != nil {
-		limits = *m.opts.Limits
-	}
+	limits := m.effectiveLimits()
 	sandbox := tsx.Sandbox{
 		Limits:         &limits,
 		Modules:        m.sandboxModules(effHostCaps),
 		Storage:        m.sandboxStoragePartition(mod.manifest.ID),
 		DisableStorage: !effCaps.Has(CapStorage),
 		WebUnisolated:  m.opts.WebUnisolated,
+		OnError: func(err error) {
+			if m.closed || mod.api != api || mod.state != StateLoaded {
+				return
+			}
+			if err == nil {
+				err = tsx.ErrInterrupted
+			}
+			m.failMod(mod, err)
+		},
+		OnStop: func(err error) {
+			if m.closed || mod.api != api || mod.state != StateLoaded {
+				return
+			}
+			if errors.Is(err, tsx.ErrPluginClosed) || errors.Is(err, tsx.ErrViewClosed) {
+				return
+			}
+			if err == nil {
+				err = tsx.ErrInterrupted
+			}
+			m.failMod(mod, err)
+		},
 	}
 
 	var plugin *tsx.Plugin
@@ -1043,10 +1134,13 @@ func (m *Manager) loadSingle(mod *managedMod) (loadErr error) {
 			}
 		}()
 		ensureGameModuleRegistered()
-		plugin, loadErr = tsx.Load(modScope, verifiedPkg, sandbox)
+		plugin, loadErr = loadTSXPlugin(modScope, verifiedPkg, sandbox)
 	})
 
 	if loadErr != nil {
+		if errors.Is(loadErr, tsx.ErrUnisolated) && !m.opts.WebUnisolated {
+			loadErr = fmt.Errorf("%w: %w", ErrWebUnisolated, loadErr)
+		}
 		mod.logs = slices.Clone(api.logs)
 		hadPanels := api.cleanup()
 		modScope.Dispose()
@@ -1067,8 +1161,99 @@ func (m *Manager) loadSingle(mod *managedMod) (loadErr error) {
 	mod.api = api
 	mod.state = StateLoaded
 	mod.err = nil
+	m.setActivePlugin(mod.manifest.ID, plugin)
 	m.refreshContentOverlay()
 	return nil
+}
+
+func (m *Manager) effectiveLimits() tsx.Limits {
+	limits := DefaultModLimits
+	if m.opts.Limits != nil {
+		limits = *m.opts.Limits
+		if m.opts.StepBudget > 0 && limits.Call == 0 {
+			limits.Call = m.opts.StepBudget
+		}
+		return limits
+	}
+	if m.opts.StepBudget > 0 {
+		limits.Call = m.opts.StepBudget
+		if limits.CallTotal > 0 && limits.CallTotal < limits.Call*10 {
+			limits.CallTotal = limits.Call * 10
+		}
+	}
+	return limits
+}
+
+func (m *Manager) effectiveStepBudget() time.Duration {
+	if m.opts.StepBudget < 0 {
+		return 0
+	}
+	if m.opts.StepBudget > 0 {
+		return m.opts.StepBudget
+	}
+	return m.effectiveLimits().Call
+}
+
+func (m *Manager) effectiveStepOverrunLimit() int {
+	if m.opts.StepOverrunLimit < 0 {
+		return 0
+	}
+	if m.opts.StepOverrunLimit > 0 {
+		return m.opts.StepOverrunLimit
+	}
+	return DefaultStepOverrunLimit
+}
+
+// Interrupt halts a running mod's sandbox with err (or [tsx.ErrInterrupted] when err is nil).
+// It is safe to call from any goroutine, including a watchdog preempting a runaway hook on
+// targets with [SandboxCaps.CanInterrupt]. Once interrupted, the mod stops running hooks and
+// transitions to [StateFailed] on the engine goroutine.
+func (m *Manager) Interrupt(id string, err error) error {
+	if err == nil {
+		err = tsx.ErrInterrupted
+	}
+	m.interruptMu.RLock()
+	closed := m.closedFlag
+	_, known := m.knownIDs[id]
+	plugin := m.activePlugins[id]
+	m.interruptMu.RUnlock()
+	if closed {
+		return errors.New("modding: manager is closed")
+	}
+	if !known {
+		return fmt.Errorf("%w: %q", ErrNotFound, id)
+	}
+	if plugin == nil {
+		return fmt.Errorf("modding: mod %q is not loaded", id)
+	}
+	plugin.Interrupt(err)
+	return nil
+}
+
+func (m *Manager) syncKnownIDs() {
+	m.interruptMu.Lock()
+	clear(m.knownIDs)
+	for id := range m.mods {
+		if id != "" {
+			m.knownIDs[id] = struct{}{}
+		}
+	}
+	for id := range m.activePlugins {
+		if _, ok := m.knownIDs[id]; !ok {
+			delete(m.activePlugins, id)
+		}
+	}
+	m.interruptMu.Unlock()
+}
+
+func (m *Manager) setActivePlugin(id string, plugin *tsx.Plugin) {
+	m.interruptMu.Lock()
+	if plugin == nil {
+		delete(m.activePlugins, id)
+	} else {
+		m.activePlugins[id] = plugin
+	}
+	m.interruptMu.Unlock()
 }
 
 // Unload stops mod id, removes all of its hooks and UI panels, and disposes its sandbox scope.
@@ -1180,24 +1365,66 @@ func (m *Manager) Reload(id string) error {
 }
 
 // Step invokes all loaded mods' onStep (and registerHook("step", ...)) callbacks in
-// deterministic load order. A runtime error or panic inside one mod isolates and marks
-// that mod StateFailed without interrupting other mods.
+// deterministic load order, tracking per-mod step duration and enforcing per-step CPU
+// budgets and consecutive overrun strike thresholds. A runtime error, budget overrun,
+// or panic inside one mod isolates and marks that mod StateFailed without interrupting other mods.
 func (m *Manager) Step(dt time.Duration) {
 	if m.closed {
 		return
 	}
 	dtSec := dt.Seconds()
+	stepBudget := m.effectiveStepBudget()
+	overrunLimit := m.effectiveStepOverrunLimit()
 	for _, id := range m.order {
 		mod := m.mods[id]
 		if mod == nil || mod.state != StateLoaded || mod.api == nil {
 			continue
 		}
+		if mod.plugin != nil && mod.plugin.Stopped() {
+			m.failMod(mod, mod.plugin.Err())
+			continue
+		}
 		hooks := mod.api.stepHooks
+		if len(hooks) == 0 {
+			continue
+		}
+		start := monotonicNow()
+		var ranHook bool
 		for _, h := range hooks {
 			if !h.active || mod.state != StateLoaded {
 				continue
 			}
-			m.runStepHook(mod, h.fn, dtSec)
+			if mod.plugin != nil && mod.plugin.Stopped() {
+				m.failMod(mod, mod.plugin.Err())
+				break
+			}
+			ranHook = true
+			if !m.runStepHook(mod, h.fn, dtSec) {
+				break
+			}
+			if stepBudget > 0 && monotonicNow().Sub(start) > stepBudget {
+				break
+			}
+		}
+		if !ranHook {
+			continue
+		}
+		elapsed := monotonicNow().Sub(start)
+		mod.lastStepDuration = elapsed
+		if mod.state != StateLoaded {
+			if errors.Is(mod.err, tsx.ErrBudget) || (stepBudget > 0 && elapsed > stepBudget) {
+				mod.budgetOverruns++
+			}
+			continue
+		}
+		if stepBudget > 0 && elapsed > stepBudget {
+			mod.budgetOverruns++
+			mod.consecutiveOverruns++
+			if overrunLimit > 0 && mod.consecutiveOverruns >= overrunLimit {
+				m.failMod(mod, fmt.Errorf("%w: %s exceeded %s for %d consecutive steps", ErrStepBudgetExceeded, elapsed.Round(time.Microsecond), stepBudget, mod.consecutiveOverruns))
+			}
+		} else {
+			mod.consecutiveOverruns = 0
 		}
 	}
 }
@@ -1219,6 +1446,10 @@ func (m *Manager) runStepHook(mod *managedMod, fn func(float64), dtSec float64) 
 	if mod == nil || mod.state != StateLoaded || mod.api == nil {
 		return false
 	}
+	if mod.plugin != nil && mod.plugin.Stopped() {
+		m.failMod(mod, mod.plugin.Err())
+		return false
+	}
 	runScope := mod.api.vmScope
 	if runScope == nil {
 		runScope = mod.scope
@@ -1233,6 +1464,13 @@ func (m *Manager) runStepHook(mod *managedMod, fn func(float64), dtSec float64) 
 	m.stepMod, m.stepFn, m.stepDt, m.stepFault = prevMod, prevFn, prevDt, prevFault
 	if fault != nil {
 		m.failMod(mod, fault)
+		return false
+	}
+	if mod.state != StateLoaded {
+		return false
+	}
+	if mod.plugin != nil && mod.plugin.Stopped() {
+		m.failMod(mod, mod.plugin.Err())
 		return false
 	}
 	return true
@@ -1266,10 +1504,18 @@ func (m *Manager) dispatchEvent(ev Event) error {
 		if mod == nil || mod.state != StateLoaded || mod.api == nil {
 			continue
 		}
+		if mod.plugin != nil && mod.plugin.Stopped() {
+			m.failMod(mod, mod.plugin.Err())
+			continue
+		}
 		hooks := slices.Clone(mod.api.eventHooks[ev.Name])
 		for _, h := range hooks {
 			if !h.active || mod.state != StateLoaded {
 				continue
+			}
+			if mod.plugin != nil && mod.plugin.Stopped() {
+				m.failMod(mod, mod.plugin.Err())
+				break
 			}
 			m.runMod(mod, func() { h.fn(ev.Payload) })
 		}
@@ -1292,8 +1538,21 @@ func (m *Manager) Call(id, fnName string, args []any, done func(result any, err 
 		}
 		return
 	}
+	if mod.plugin.Stopped() {
+		m.failMod(mod, mod.plugin.Err())
+		if done != nil {
+			done(nil, mod.err)
+		}
+		return
+	}
+	plugin := mod.plugin
 	mod.scope.Run(func() {
-		mod.plugin.Call(fnName, args, func(res any, err error) {
+		plugin.Call(fnName, args, func(res any, err error) {
+			if mod.plugin == plugin && plugin.Stopped() && mod.state == StateLoaded {
+				if stopErr := plugin.Err(); stopErr != nil && !errors.Is(stopErr, tsx.ErrPluginClosed) && !errors.Is(stopErr, tsx.ErrViewClosed) {
+					m.failMod(mod, stopErr)
+				}
+			}
 			if done != nil {
 				done(res, err)
 			}
@@ -1366,16 +1625,33 @@ func (m *Manager) modInfoSnapshot(mod *managedMod) ModInfo {
 	} else {
 		logs = slices.Clone(mod.logs)
 	}
+	state := mod.state
+	err := mod.err
+	jsTime := mod.jsTime
+	if mod.plugin != nil {
+		if d, ok := mod.plugin.JSTime(); ok {
+			jsTime = d
+		}
+		if state == StateLoaded && mod.plugin.Stopped() {
+			if stopErr := mod.plugin.Err(); stopErr != nil && !errors.Is(stopErr, tsx.ErrPluginClosed) && !errors.Is(stopErr, tsx.ErrViewClosed) {
+				state = StateFailed
+				err = fmt.Errorf("modding: mod %q failed: %w", mod.manifest.ID, stopErr)
+			}
+		}
+	}
 	return ModInfo{
 		Manifest:         mod.manifest,
-		State:            mod.state,
+		State:            state,
 		Enabled:          mod.enabled,
 		Capabilities:     m.effectiveCapabilities(mod),
 		HostCapabilities: m.effectiveHostCapabilities(mod),
-		Error:            mod.err,
+		Error:            err,
 		Logs:             logs,
 		Order:            mod.order,
 		Dir:              mod.dir,
+		JSTime:           jsTime,
+		LastStepDuration: mod.lastStepDuration,
+		BudgetOverruns:   mod.budgetOverruns,
 	}
 }
 
@@ -1383,6 +1659,9 @@ func (m *Manager) modInfoSnapshot(mod *managedMod) ModInfo {
 func (m *Manager) API(id string) (*ModAPI, bool) {
 	mod, ok := m.mods[id]
 	if !ok || mod.state != StateLoaded || mod.api == nil {
+		return nil, false
+	}
+	if mod.plugin != nil && mod.plugin.Stopped() {
 		return nil, false
 	}
 	return mod.api, true
@@ -1414,7 +1693,7 @@ func (m *Manager) Panels(slot string) []Panel {
 	var out []Panel
 	for _, id := range m.order {
 		mod := m.mods[id]
-		if mod == nil || mod.state != StateLoaded || mod.api == nil {
+		if mod == nil || mod.state != StateLoaded || mod.api == nil || (mod.plugin != nil && mod.plugin.Stopped()) {
 			continue
 		}
 		for _, p := range mod.api.panels {
@@ -1445,7 +1724,7 @@ func (m *Manager) PanelsView(slot string) core.Node {
 		var children []core.Node
 		for _, id := range m.order {
 			mod := m.mods[id]
-			if mod == nil || mod.state != StateLoaded || mod.api == nil {
+			if mod == nil || mod.state != StateLoaded || mod.api == nil || (mod.plugin != nil && mod.plugin.Stopped()) {
 				continue
 			}
 			for _, p := range mod.api.panels {
@@ -1502,6 +1781,10 @@ func (m *Manager) Close() {
 		return
 	}
 	m.closed = true
+	m.interruptMu.Lock()
+	m.closedFlag = true
+	clear(m.activePlugins)
+	m.interruptMu.Unlock()
 	hadPanels := m.unloadAll()
 	for _, mod := range m.mods {
 		if mod.state == StateLoaded {
@@ -1532,12 +1815,16 @@ func (m *Manager) unloadAll() (hadPanels bool) {
 }
 
 func (m *Manager) unloadMod(mod *managedMod) (hadPanels bool) {
+	m.setActivePlugin(mod.manifest.ID, nil)
 	if mod.api != nil {
 		mod.logs = slices.Clone(mod.api.logs)
 		hadPanels = mod.api.cleanup()
 		mod.api = nil
 	}
 	if mod.plugin != nil {
+		if d, ok := mod.plugin.JSTime(); ok {
+			mod.jsTime = d
+		}
 		mod.plugin.Close()
 		mod.plugin = nil
 	}
@@ -1553,6 +1840,10 @@ func (m *Manager) unloadMod(mod *managedMod) (hadPanels bool) {
 
 func (m *Manager) runMod(mod *managedMod, fn func()) (ok bool) {
 	if mod == nil || mod.state != StateLoaded || mod.api == nil {
+		return false
+	}
+	if mod.plugin != nil && mod.plugin.Stopped() {
+		m.failMod(mod, mod.plugin.Err())
 		return false
 	}
 	runScope := mod.api.vmScope
@@ -1577,6 +1868,13 @@ func (m *Manager) runMod(mod *managedMod, fn func()) (ok bool) {
 	})
 	if fault != nil {
 		m.failMod(mod, fault)
+		return false
+	}
+	if mod.state != StateLoaded {
+		return false
+	}
+	if mod.plugin != nil && mod.plugin.Stopped() {
+		m.failMod(mod, mod.plugin.Err())
 		return false
 	}
 	return true

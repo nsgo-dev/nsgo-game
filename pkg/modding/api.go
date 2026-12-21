@@ -44,8 +44,10 @@ var (
 	ErrModDisabled = errors.New("modding: mod is disabled")
 	// ErrModFailed is returned when interacting with a mod in StateFailed.
 	ErrModFailed = errors.New("modding: mod failed")
-	// ErrWebUnisolated is returned when a mod would load on the web, where its capabilities cannot be enforced, without ManagerOptions.WebUnisolated.
-	ErrWebUnisolated = errors.New("modding: the web cannot isolate mods from the page; set ManagerOptions.WebUnisolated to run them with the page's authority")
+	// ErrWebUnisolated is returned when a mod loads on a web host that cannot create an opaque-origin sandboxed iframe without ManagerOptions.WebUnisolated.
+	ErrWebUnisolated = errors.New("modding: the web host cannot isolate mods in a sandboxed iframe; set ManagerOptions.WebUnisolated to run them with the page's authority")
+	// ErrStepBudgetExceeded is returned when a mod exceeds ManagerOptions.StepBudget for ManagerOptions.StepOverrunLimit consecutive Manager.Step calls.
+	ErrStepBudgetExceeded = fmt.Errorf("modding: step budget exceeded: %w", tsx.ErrBudget)
 	// ErrUnknownCapability is returned when a mod manifest requests a host capability the manager does not define.
 	ErrUnknownCapability = errors.New("modding: unknown host capability")
 	// ErrWrongTarget is returned when a mod's manifest target names another host than the manager's [ManagerOptions.Target], such as an editor plugin found among a game's mods.

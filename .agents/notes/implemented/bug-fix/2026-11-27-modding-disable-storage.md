@@ -13,7 +13,7 @@ In `pkg/modding`, a mod without `CapStorage` was previously restricted from NSGo
 - Every `"nsgo"` `Storage` operation (`getItem`, `setItem`, `removeItem`, `clear`, `keys`) from a mod without `CapStorage` rejects with `tsx: Storage is disabled for this sandbox`, including one-byte writes and reads of previously written keys.
 - `CapStorage` remains in `sandboxCapabilities`, so `Manager.SetGrant` rebuilds the sandbox whenever `CapStorage` is revoked or restored on a loaded mod.
 - Existing partition data is preserved when `DisableStorage` is enabled, so restoring `CapStorage` later makes previously stored entries readable again.
-- Web behavior is unchanged because `loadSingle` still refuses mods on web targets without `ManagerOptions.WebUnisolated` (`ErrWebUnisolated`) and forwards `WebUnisolated` to `tsx.Sandbox`.
+- Web behavior now delegates to `tsx.Load`'s opaque-origin iframe isolation by default and maps `tsx.ErrUnisolated` to `ErrWebUnisolated` only when iframe isolation is unavailable and `ManagerOptions.WebUnisolated` is unset (see [modding step budgets and async fault isolation](../feature/2026-12-21-modding-step-budgets-async-isolation.md)).
 
 ## Alternatives considered
 

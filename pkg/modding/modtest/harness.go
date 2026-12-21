@@ -37,7 +37,7 @@ type Options struct {
 	GrantHost []string
 	// HostModules supplies additional or override Go host modules for testing.
 	HostModules []modding.ModModule
-	// Limits overrides tsx.DefaultLimits for each mod sandbox.
+	// Limits overrides modding.DefaultModLimits for each mod sandbox.
 	Limits *tsx.Limits
 }
 

@@ -23,7 +23,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/modding"
 | 谁来写 | 游戏的开发者、第三方工具作者 | 玩家 | 任何人 |
 | 何时加载 | 编译进编辑器程序 | 运行时加载，支持热重载（`Manager.Reload`） | 安装进项目 |
 | 信任级别 | 完全信任 | 沙箱隔离，按能力授权 | 不含代码 |
-| 平台 | 全部，包括 iOS 和 Web | 原生平台；Web 仅在设置 `ManagerOptions.WebUnisolated` 后可用 | 全部 |
+| 平台 | 全部，包括 iOS 和 Web | 原生平台；Web 默认使用不透明源 iframe 隔离（或 `ManagerOptions.WebUnisolated`） | 全部 |
 | 扩展编辑器 | 可以 | 以脚本插件（`target: editor`）形式：面板、命令、上下文操作与场景编辑 | 只能启用内置插件 |
 
 编辑器插件是编辑器程序用 `Editor.RegisterPlugin` 注册、项目再在 `game.yaml` 顶层的 `plugins:` 下启用的 `editor.Plugin`；见[编辑器插件](editor.md#编辑器插件492898)。脚本模组是一份 `mod.yaml` 清单加一个 TSX 入口脚本，由 `modding.Manager` 在沙箱中运行，能做什么仅限于清单申请、宿主授予的能力，本页详细说明。库包是 `library.Install` 写入项目并记录在 `game.yaml` 中的一组文件；见[资源与插件库](library.md)。包不得包含 Go 源码或模块文件（`.go`、`go.mod` 等都会被拒绝），所以插件包只引用 `game.yaml` 的 `plugins:` 中已列出的插件（由 `game plugin add` 添加），从不携带它们的代码。
@@ -195,7 +195,9 @@ hudPanels := mgr.PanelsView("hud")
 _ = hudPanels
 ```
 
-运行时可通过 `Enable`、`Disable`、`Install`、`InstallFS`、`Uninstall`、`Load`、`Unload`、`Reload`、`SetGrant`、`Emit`、`Call`、`Run`、`List`、`Info` 和 `Logs` 管理单个模组。异常抛错的模组会被标记为 `StateFailed`，不会影响宿主游戏或其他正常模组。`Run(id, fn)` 像管理器调用模组钩子那样，在已加载模组的沙箱作用域中调用 `fn`，宿主因此可以调用模组交给其宿主模块的回调；panic 或未捕获的抛错只会让该模组失败，`Run` 返回这个错误。模组代码返回的节点在宿主视图树中渲染，宿主若在 `PanelsView` 之外自行挂载这样的节点，须在显示该节点的组件中、返回节点之前调用 `ProvideMod(cx, id)`，其 JSX 渲染时调用的游戏 API 才能找到该模组。
+运行时可通过 `Enable`、`Disable`、`Install`、`InstallFS`、`Uninstall`、`Load`、`Unload`、`Reload`、`SetGrant`、`Interrupt`、`Emit`、`Call`、`Run`、`List`、`Info` 和 `Logs` 管理单个模组。无论是在 `onStep`/`onEvent`/`Run` 中同步出错，还是在 `setTimeout`、`setInterval`、`requestAnimationFrame`、`queueMicrotask` 或被拒绝的 `Promise` 中异步抛错、超时或超出内存配额，故障模组都会干净地转入 `StateFailed` 并清理其钩子与 UI 面板，不会影响宿主游戏或其他正常模组。`Run(id, fn)` 像管理器调用模组钩子那样，在已加载模组的沙箱作用域中调用 `fn`，宿主因此可以调用模组交给其宿主模块的回调；panic 或未捕获的抛错只会让该模组失败，`Run` 返回这个错误。模组代码返回的节点在宿主视图树中渲染，宿主若在 `PanelsView` 之外自行挂载这样的节点，须在显示该节点的组件中、返回节点之前调用 `ProvideMod(cx, id)`，其 JSX 渲染时调用的游戏 API 才能找到该模组。
+
+默认情况下，`Manager` 使用面向游戏循环的 `DefaultModLimits`（10 ms `Call` 预算、250 ms `CallTotal`、硬化全局对象、4 096 节点、256 定时器、32 MiB 内存），并在 `Manager.Step` 中强制执行 `ManagerOptions.StepBudget` 与 `ManagerOptions.StepOverrunLimit`（默认连续超时 3 次），自动以 `ErrStepBudgetExceeded`（包装 `tsx.ErrBudget`）隔离屡次超时的模组。`ModInfo` 暴露 `JSTime`、`LastStepDuration` 与 `BudgetOverruns`，`Manager.Interrupt(id, err)` 可从任意 goroutine 中断运行中的模组，`SandboxCapabilities()` 报告当前目标平台的 `CanInterrupt`、`MemoryQuota` 与 `WebIsolated` 能力。
 
 一个管理器只加载一种宿主的模组，即 `ManagerOptions.Target`：为空时是 `TargetGame`，`TargetEditor` 则用于编辑器的脚本插件，由 `pkg/editor/scriptplugin` 包从 `<project>/editor/plugins/` 加载与热重载，并把按用户记录的能力授权保存在 `editor.yaml` 中（见[脚本插件](editor.md#脚本插件1288)与 `examples/scriptplugin/`）。`target` 指向另一种宿主的模组，在发现、`Install` 和 `Reload` 时以 `ErrWrongTarget` 失败。
 
@@ -224,7 +226,7 @@ _ = enYAML
 
 对已加载的模组调用 `SetGrant` 会立即生效：`"game"` 模块从下一次调用起按新能力检查，收回 `CapUI` 会移除该模组已挂载的面板；当授权改变了沙箱自身执行的 `CapAudio` 或 `CapStorage` 时，模组会被卸载并在按新能力构建的沙箱中重新加载，入口脚本会再次运行。`Close` 卸载所有模组，之后 `Info` 把它们报告为 `StateDiscovered`（或 `StateDisabled`）；模组卸载后，它保留的 `onEvent` 或 `onStep` 取消订阅函数不再有任何作用。
 
-浏览器无法把模组与页面隔离：在 Web 上运行的模组无论声明了哪些能力，都能使用页面自身的 API（`XMLHttpRequest`、`WebSocket`、`localStorage`）。因此在 Web 上加载模组会以 `ErrWebUnisolated` 失败，除非设置了 `ManagerOptions.WebUnisolated`；只有对像自己的代码一样可信的模组才应这样做。其他平台会隔离模组并忽略该选项。
+在 Web（`GOOS=js`）上，只要浏览器支持（`SandboxCapabilities().WebIsolated`），模组默认会在带有严格 CSP 与私有 `MessagePort` 桥接的不透明源 `<iframe sandbox="allow-scripts">` 中隔离运行。只有在 JS 宿主无法创建隔离 iframe 时，加载才会以 `ErrWebUnisolated` 失败，除非设置了 `ManagerOptions.WebUnisolated`——该选项会让模组以页面源权限运行（可访问 `XMLHttpRequest`、`WebSocket`、`localStorage`），仅应对完全可信的模组启用。原生平台会在独立原生 VM 中隔离模组并忽略该选项。
 
 ## Steam 创意工坊（`Workshop`）
 
