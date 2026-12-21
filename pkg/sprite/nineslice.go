@@ -292,14 +292,14 @@ func drawNineSliceCell(d *core.Drawing, img core.ImageSource, tint core.Color, t
 
 // splitSpan clamps margins a and b to non-negative values, scales them down proportionally if their sum exceeds total, and returns the left/top margin, right/bottom margin, and remaining middle span.
 func splitSpan(a, b, total float32) (first, second, mid float32) {
-	a, b = max(a, 0), max(b, 0)
-	sum := a + b
-	if sum >= total {
-		if sum > total && sum > 0 {
-			scale := total / sum
-			return a * scale, b * scale, 0
+	a64, b64, t64 := max(float64(a), 0), max(float64(b), 0), float64(total)
+	sum := a64 + b64
+	if sum >= t64 {
+		if sum > t64 && sum > 0 {
+			scale := t64 / sum
+			return float32(a64 * scale), float32(b64 * scale), 0
 		}
-		return a, b, 0
+		return float32(a64), float32(b64), 0
 	}
-	return a, b, total - sum
+	return float32(a64), float32(b64), float32(t64 - sum)
 }

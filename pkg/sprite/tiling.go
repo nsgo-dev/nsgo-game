@@ -134,14 +134,8 @@ func (t *TilingSprite) resolveSource() (srcX, srcY, srcW, srcH, offX, offY, cell
 			// A trimmed sub-frame whose pixel region is empty (e.g. SubRect wholly inside transparent margin).
 			return 0, 0, 0, 0, 0, 0, 0, 0, false
 		}
-		var imgW, imgH float32
-		if t.Image.Size.Width > 0 && t.Image.Size.Height > 0 {
-			imgW, imgH = float32(t.Image.Size.Width), float32(t.Image.Size.Height)
-		} else if t.Image.Pixels != nil {
-			b := t.Image.Pixels.Bounds()
-			imgW, imgH = float32(b.Dx()), float32(b.Dy())
-		}
-		if !(imgW > 0) || !(imgH > 0) || !finite(imgW) || !finite(imgH) {
+		imgW, imgH, ok := meshTextureSize(t.Image)
+		if !ok {
 			return 0, 0, 0, 0, 0, 0, 0, 0, false
 		}
 		return 0, 0, imgW, imgH, 0, 0, imgW, imgH, true
@@ -270,18 +264,26 @@ func clampTileGrid(minCol, maxCol, minRow, maxRow int) (int, int, int, int) {
 		return minCol, maxCol, minRow, maxRow
 	}
 	const max2DAxis = 64 // 64 * 64 == maxTilingTotal
-	if cols > max2DAxis {
+	if cols > max2DAxis && rows > max2DAxis {
 		c := minCol + cols/2
 		minCol = c - max2DAxis/2
 		maxCol = minCol + max2DAxis - 1
-		cols = max2DAxis
+		r := minRow + rows/2
+		minRow = r - max2DAxis/2
+		maxRow = minRow + max2DAxis - 1
+		return minCol, maxCol, minRow, maxRow
+	}
+	if cols > max2DAxis {
+		maxCols := max(1, maxTilingTotal/rows)
+		c := minCol + cols/2
+		minCol = c - maxCols/2
+		maxCol = minCol + maxCols - 1
+		return minCol, maxCol, minRow, maxRow
 	}
 	maxRows := max(1, maxTilingTotal/cols)
-	if rows > maxRows {
-		c := minRow + rows/2
-		minRow = c - maxRows/2
-		maxRow = minRow + maxRows - 1
-	}
+	r := minRow + rows/2
+	minRow = r - maxRows/2
+	maxRow = minRow + maxRows - 1
 	return minCol, maxCol, minRow, maxRow
 }
 
@@ -327,7 +329,17 @@ func (t *TilingSprite) drawAxisAligned(d *core.Drawing, tinted bool, srcX, srcY,
 		if csy+csh > srcY64+srcH64 {
 			csh = srcY64 + srcH64 - csy
 		}
-		if !(csh > 0) {
+		sy32 := float32(csy)
+		if sy32 < srcY {
+			sy32 = srcY
+		}
+		sh32 := float32(csh)
+		if maxH := srcY + srcH - sy32; sh32 > maxH {
+			sh32 = maxH
+		}
+		dy32 := float32(cy0)
+		dh32 := float32(cy1 - cy0)
+		if !(sh32 > 0) || !(dh32 > 0) {
 			continue
 		}
 		for col := minCol; col <= maxCol; col++ {
@@ -346,13 +358,23 @@ func (t *TilingSprite) drawAxisAligned(d *core.Drawing, tinted bool, srcX, srcY,
 			if csx+csw > srcX64+srcW64 {
 				csw = srcX64 + srcW64 - csx
 			}
-			if !(csw > 0) {
+			sx32 := float32(csx)
+			if sx32 < srcX {
+				sx32 = srcX
+			}
+			sw32 := float32(csw)
+			if maxW := srcX + srcW - sx32; sw32 > maxW {
+				sw32 = maxW
+			}
+			dx32 := float32(cx0)
+			dw32 := float32(cx1 - cx0)
+			if !(sw32 > 0) || !(dw32 > 0) {
 				continue
 			}
 			drawNineSliceImage(
 				d, t.Image, t.Tint, tinted,
-				float32(csx), float32(csy), float32(csw), float32(csh),
-				float32(cx0), float32(cy0), float32(cx1-cx0), float32(cy1-cy0),
+				sx32, sy32, sw32, sh32,
+				dx32, dy32, dw32, dh32,
 			)
 		}
 	}

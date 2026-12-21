@@ -1,8 +1,10 @@
 package sprite_test
 
 import (
+	"bytes"
 	"image"
 	"image/color"
+	"image/png"
 	"math"
 	"testing"
 
@@ -380,5 +382,141 @@ func TestTilingSpriteEdgeCasesAndHugeTileGuard(t *testing.T) {
 		if n := len(gametest.ImageDraws(&dh)); n > 4096 {
 			t.Fatalf("tiny TileScale (rot=%v) emitted %d draws, want <= 4096", rot, n)
 		}
+	}
+}
+
+func encodeTilingTestPNG(t *testing.T, img image.Image) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestTilingSpritePNGDataAndOffscreenSources(t *testing.T) {
+	// 8x8 PNG encoded into ImageSource.Data (zero Size, nil Pixels).
+	raw := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	green := color.RGBA{R: 40, G: 210, B: 70, A: 255}
+	for y := range 8 {
+		for x := range 8 {
+			raw.SetRGBA(x, y, green)
+		}
+	}
+	pngData := encodeTilingTestPNG(t, raw)
+
+	// 1x density PNG data source.
+	src1x := core.ImageSource{Data: pngData}
+	ts1x := sprite.NewTilingSprite(src1x, sprite.Frame{}, 24, 16)
+	var d1x core.Drawing
+	ts1x.Draw(&d1x)
+	if got := len(gametest.ImageDraws(&d1x)); got != 6 { // 3x2 tiles of 8x8
+		t.Fatalf("PNG Data 1x draws = %d, want 6", got)
+	}
+	out, err := softraster.RenderRGBA(&d1x, 24, 16, 0)
+	if err != nil {
+		t.Fatalf("RenderRGBA PNG Data: %v", err)
+	}
+	if c := out.RGBAAt(20, 12); c != green {
+		t.Fatalf("PNG Data pixel (20,12) = %v, want %v", c, green)
+	}
+
+	// 2x density (asset:...@2x.png) PNG data source: 8x8 pixels represent a 4x4 point tile -> 6x4 = 24 tiles across 24x16.
+	src2x := core.ImageSource{URI: "asset:tile@2x.png", Data: pngData}
+	ts2x := sprite.NewTilingSprite(src2x, sprite.Frame{}, 24, 16)
+	var d2x core.Drawing
+	ts2x.Draw(&d2x)
+	if got := len(gametest.ImageDraws(&d2x)); got != 24 {
+		t.Fatalf("PNG Data 2x draws = %d, want 24", got)
+	}
+
+	// OffscreenCanvas source (zero Size, nil Pixels, non-nil Offscreen).
+	offDraw := core.NewDrawing(nil)
+	offDraw.SetFillColor(core.RGB(0x2288ff)).FillRect(0, 0, 10, 10)
+	offSrc := core.ImageSource{
+		Offscreen: &core.OffscreenCanvas{
+			ID:      9001,
+			Version: 1,
+			Size:    core.Size{Width: 10, Height: 10},
+			Scale:   1,
+			Drawing: offDraw,
+		},
+	}
+	tsOff := sprite.NewTilingSprite(offSrc, sprite.Frame{}, 25, 20)
+	var dOff core.Drawing
+	tsOff.Draw(&dOff)
+	if got := len(gametest.ImageDraws(&dOff)); got != 6 { // 3x2 tiles covering 25x20
+		t.Fatalf("OffscreenCanvas draws = %d, want 6", got)
+	}
+}
+
+func TestTilingSpriteNegativeScaleRotationBoundsExtremeOffsetsAndStateRestore(t *testing.T) {
+	img, frame, _ := makeBleedingSentinelAtlas()
+
+	// Negative ScaleX/ScaleY + Rotation + Bounds.
+	ts := sprite.NewTilingSprite(img, frame, 20, 10)
+	ts.X, ts.Y = 50, 50
+	ts.OriginX, ts.OriginY = 10, 5
+	ts.ScaleX, ts.ScaleY = -2, -3
+	ts.Rotation = math.Pi / 2
+	b := ts.Bounds()
+	// Local box [-10,10]x[-5,5] scaled by (-2,-3) -> [-20,20]x[-15,15], rotated 90deg -> [-15,15]x[-20,20] around (50,50).
+	if math.Abs(float64(b.X-35)) > 1e-3 || math.Abs(float64(b.Y-30)) > 1e-3 ||
+		math.Abs(float64(b.W-30)) > 1e-3 || math.Abs(float64(b.H-40)) > 1e-3 {
+		t.Fatalf("mirrored rotated Bounds = %+v, want {35 30 30 40}", b)
+	}
+
+	// Extreme ±1e20 offsets in both unrotated and rotated modes never panic or overflow.
+	for _, off := range []float32{1e20, -1e20} {
+		for _, rot := range []float32{0, 0.7} {
+			ext := sprite.NewTilingSprite(img, frame, 24, 24)
+			ext.TileOffsetX = off
+			ext.TileOffsetY = -off
+			ext.TileRotation = rot
+			var d core.Drawing
+			ext.Draw(&d)
+			if len(gametest.ImageDraws(&d)) == 0 {
+				t.Fatalf("extreme offset %v rot %v drew nothing", off, rot)
+			}
+		}
+	}
+
+	// Mask + TileRotation != 0 + Blend + Alpha must restore drawing state cleanly for subsequent draws.
+	masked := sprite.NewTilingSprite(img, frame, 24, 24)
+	masked.TileRotation = 0.4
+	masked.Alpha = 0.5
+	masked.Blend = core.CompositeLighter
+	m := sprite.RectMask(core.Bounds{Origin: core.Point{X: 2, Y: 2}, Size: core.Size{Width: 20, Height: 20}})
+	masked.Mask = &m
+
+	var d core.Drawing
+	masked.Draw(&d)
+	// Subsequent plain draw must have default Alpha=1, CompositeSourceOver, empty Clip, identity transform.
+	d.DrawImageFrom(img, 12, 12, 8, 8, 40, 40, 8, 8)
+	draws := gametest.ImageDraws(&d)
+	last := draws[len(draws)-1]
+	if last.Alpha != 1 || last.Composite != core.CompositeSourceOver || len(last.Clip) != 0 ||
+		last.Corners[0] != (core.Point{X: 40, Y: 40}) || last.Corners[2] != (core.Point{X: 48, Y: 48}) {
+		t.Fatalf("canvas state leaked after masked rotated TilingSprite: last=%+v", last)
+	}
+}
+
+func TestTilingSpriteSymmetricWideAndTallGridClamping(t *testing.T) {
+	img, frame, _ := makeBleedingSentinelAtlas() // 8x8 frame
+
+	// Wide strip: 200 cols x 30 rows = 6000 > 4096 -> clamped to floor(4096/30)=136 cols x 30 rows = 4080.
+	wide := sprite.NewTilingSprite(img, frame, 200*8, 30*8)
+	var dWide core.Drawing
+	wide.Draw(&dWide)
+	wideCount := len(gametest.ImageDraws(&dWide))
+
+	// Tall strip: 30 cols x 200 rows = 6000 > 4096 -> clamped to 30 cols x floor(4096/30)=136 rows = 4080.
+	tall := sprite.NewTilingSprite(img, frame, 30*8, 200*8)
+	var dTall core.Drawing
+	tall.Draw(&dTall)
+	tallCount := len(gametest.ImageDraws(&dTall))
+
+	if wideCount != 4080 || tallCount != 4080 {
+		t.Fatalf("asymmetric grid clamping: wide=%d tall=%d, want both 4080", wideCount, tallCount)
 	}
 }

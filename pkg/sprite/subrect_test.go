@@ -83,7 +83,7 @@ func TestFrameSubRectClampingAndEdgeCases(t *testing.T) {
 		t.Fatalf("clamped SubRect = %+v, want %+v", clamped, wantClamped)
 	}
 
-	// Completely out-of-bounds produces zero W/H/Width/Height.
+	// Completely out-of-bounds and invalid inputs consistently return exact zero Frame{}.
 	for _, tc := range []struct {
 		name       string
 		x, y, w, h float32
@@ -101,9 +101,30 @@ func TestFrameSubRectClampingAndEdgeCases(t *testing.T) {
 		{"inf_h", 0, 0, 4, float32(math.Inf(1))},
 	} {
 		got := f.SubRect(tc.x, tc.y, tc.w, tc.h)
-		if got.W != 0 || got.H != 0 || got.Width != 0 || got.Height != 0 {
-			t.Errorf("%s: got %+v, want empty W/H/Width/Height", tc.name, got)
+		if !reflect.DeepEqual(got, sprite.Frame{}) {
+			t.Errorf("%s: got %+v, want zero Frame{}", tc.name, got)
 		}
+	}
+
+	// Bottom-right trim margin overlap + chained SubRect(...).SubRect(...) on trimmed frame.
+	// f has untrimmed 20x20, trimmed 16x16 at Offset(2, 2) -> pixels cover [2, 18) x [2, 18).
+	brOverlap := f.SubRect(10, 12, 10, 8) // [10, 20) x [12, 20) -> pixels [10, 18) x [12, 18)
+	wantBR := sprite.Frame{Name: "tile", X: 16, Y: 22, W: 8, H: 6, OffsetX: 0, OffsetY: 0, Width: 10, Height: 8}
+	if !reflect.DeepEqual(brOverlap, wantBR) {
+		t.Fatalf("bottom-right trim overlap = %+v, want %+v", brOverlap, wantBR)
+	}
+	// Chained SubRect: first crop [1, 19) x [1, 19) (18x18 with Offset(1,1)), then crop [3, 15) x [4, 14) inside that.
+	// Composed rect in original untrimmed coords is [4, 16) x [5, 15).
+	chained := f.SubRect(1, 1, 18, 18).SubRect(3, 4, 12, 10)
+	direct := f.SubRect(4, 5, 12, 10)
+	if !reflect.DeepEqual(chained, direct) {
+		t.Fatalf("chained SubRect = %+v, want direct %+v", chained, direct)
+	}
+	// Chained SubRect with top-left margin preserved across both steps.
+	chainedMargin := f.SubRect(0, 0, 10, 10).SubRect(1, 1, 8, 8)
+	directMargin := f.SubRect(1, 1, 8, 8)
+	if !reflect.DeepEqual(chainedMargin, directMargin) {
+		t.Fatalf("chained margin SubRect = %+v, want direct %+v", chainedMargin, directMargin)
 	}
 
 	// Empty / NaN source frame never panics.

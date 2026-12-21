@@ -1,8 +1,10 @@
 package sceneformat
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"image"
 	"math"
 	"sync"
 
@@ -174,13 +176,24 @@ func parseBlendOp(s string) core.CompositeOp {
 
 func standaloneImageFrame(img core.ImageSource) sprite.Frame {
 	var w, h float32
-	if img.Size.Width > 0 && img.Size.Height > 0 {
+	switch {
+	case img.Size.Width > 0 && img.Size.Height > 0:
 		w, h = float32(img.Size.Width), float32(img.Size.Height)
-	} else if img.Pixels != nil {
+	case img.Pixels != nil:
 		b := img.Pixels.Bounds()
 		w, h = float32(b.Dx()), float32(b.Dy())
+	case img.Offscreen != nil && img.Offscreen.Size.Width > 0 && img.Offscreen.Size.Height > 0:
+		w, h = float32(img.Offscreen.Size.Width), float32(img.Offscreen.Size.Height)
+	case len(img.Data) > 0:
+		if cfg, _, err := image.DecodeConfig(bytes.NewReader(img.Data)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+			density := img.Density()
+			if !(density > 0) || !isFinite(density) {
+				density = 1
+			}
+			w, h = float32(cfg.Width)/density, float32(cfg.Height)/density
+		}
 	}
-	if !(w > 0) || !(h > 0) {
+	if !(w > 0) || !(h > 0) || !isFinite(w) || !isFinite(h) {
 		return sprite.Frame{}
 	}
 	return sprite.Frame{X: 0, Y: 0, W: w, H: h, Width: w, Height: h}
@@ -222,12 +235,21 @@ func resolveSpriteComponentSource(
 		return atlas.Image, f, atlas, "", nil
 	}
 	if imagePath != "" {
-		ir, _ := resolver.(ImageResolver)
-		img, err = resolveMeshImage(ir, imagePath)
-		if err != nil {
-			return core.ImageSource{}, sprite.Frame{}, nil, "image", fmt.Errorf("sceneformat: object %q component %q image %q: %w", objID, compName, imagePath, err)
+		if ir, ok := resolver.(ImageResolver); ok {
+			img, err = ir.Image(imagePath)
+			if err != nil {
+				return core.ImageSource{}, sprite.Frame{}, nil, "image", fmt.Errorf("sceneformat: object %q component %q image %q: %w", objID, compName, imagePath, err)
+			}
+			return img, sprite.Frame{}, nil, "", nil
 		}
-		return img, sprite.Frame{}, nil, "", nil
+		if fr, ok := resolver.(FileResolver); ok {
+			data, err := fr.ReadFile(imagePath)
+			if err != nil {
+				return core.ImageSource{}, sprite.Frame{}, nil, "image", fmt.Errorf("sceneformat: object %q component %q image %q: %w", objID, compName, imagePath, err)
+			}
+			return core.ImageSource{URI: imagePath, Data: data}, sprite.Frame{}, nil, "", nil
+		}
+		return core.ImageSource{URI: imagePath}, sprite.Frame{}, nil, "", nil
 	}
 	return core.ImageSource{}, sprite.Frame{}, nil, "", nil
 }
@@ -283,7 +305,11 @@ func extractTilingSpriteInternal(
 		if err != nil {
 			return nil, 0, "tint", false, fmt.Errorf("sceneformat: object %q component %q field \"tint\" %q: %w", o.ID, TilingSpriteComponentName, tintStr, err)
 		}
-		tint = c
+		if c&0xff == 0 {
+			alpha = 0
+		} else {
+			tint = c
+		}
 	}
 	ts := sprite.NewTilingSprite(img, frame, width, height)
 	ts.TileOffsetX = offX
@@ -379,7 +405,11 @@ func extractNineSliceInternal(
 		if err != nil {
 			return nil, 0, 0, 0, 0, "tint", false, fmt.Errorf("sceneformat: object %q component %q field \"tint\" %q: %w", o.ID, NineSliceComponentName, tintStr, err)
 		}
-		tint = c
+		if c&0xff == 0 {
+			alpha = 0
+		} else {
+			tint = c
+		}
 	}
 
 	ns := &sprite.NineSlice{

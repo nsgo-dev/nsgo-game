@@ -1,17 +1,21 @@
 package sceneformat_test
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
+	"image/png"
 	"math"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -427,6 +431,36 @@ func TestTilingSpriteAndNineSliceStrictValidationAndLineColErrors(t *testing.T) 
 			wantLine: 8,
 			wantSub:  "below the minimum",
 		},
+		{
+			name:     "tiling_invalid_blend",
+			yaml:     "version: 1\nlayers:\n  - name: l\n    objects:\n      - id: o\n        components:\n          tiling_sprite:\n            blend: additive\n",
+			wantLine: 8,
+			wantSub:  "must be one of",
+		},
+		{
+			name:     "tiling_nan_offset",
+			yaml:     "version: 1\nlayers:\n  - name: l\n    objects:\n      - id: o\n        components:\n          tiling_sprite:\n            tileOffsetX: .nan\n",
+			wantLine: 8,
+			wantSub:  "must be finite",
+		},
+		{
+			name:     "nineslice_inf_width",
+			yaml:     "version: 1\nlayers:\n  - name: l\n    objects:\n      - id: o\n        components:\n          nineslice:\n            width: .inf\n",
+			wantLine: 8,
+			wantSub:  "must be finite",
+		},
+		{
+			name:     "tiling_negative_width",
+			yaml:     "version: 1\nlayers:\n  - name: l\n    objects:\n      - id: o\n        components:\n          tiling_sprite:\n            width: -4\n",
+			wantLine: 8,
+			wantSub:  "below the minimum",
+		},
+		{
+			name:     "nineslice_negative_height",
+			yaml:     "version: 1\nlayers:\n  - name: l\n    objects:\n      - id: o\n        components:\n          nineslice:\n            height: -1\n",
+			wantLine: 8,
+			wantSub:  "below the minimum",
+		},
 	}
 
 	for _, tc := range parseErrCases {
@@ -618,5 +652,370 @@ func TestSceneSchemaIncludesTilingSpriteAndNineSliceComponents(t *testing.T) {
 	}
 	if comps.Property(sceneformat.NineSliceComponentName) == nil {
 		t.Fatalf("SceneSchema(nil) missing %q component", sceneformat.NineSliceComponentName)
+	}
+}
+
+func makePNGBytes(t *testing.T, w, h int, c color.RGBA) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestTilingSpriteAndNineSlicePNGDataFSAssetsAndTransparentBlackTint(t *testing.T) {
+	orange := color.RGBA{R: 230, G: 130, B: 40, A: 255}
+	teal := color.RGBA{R: 30, G: 180, B: 170, A: 255}
+	fs := fstest.MapFS{
+		"textures/tile.png":  &fstest.MapFile{Data: makePNGBytes(t, 8, 8, orange)},
+		"textures/panel.png": &fstest.MapFile{Data: makePNGBytes(t, 12, 12, teal)},
+	}
+	assets := sceneformat.FSAssets{FS: fs}
+
+	raw := []byte(`version: 1
+virtualWidth: 80
+virtualHeight: 40
+layers:
+  - name: main
+    objects:
+      - id: fs_tile
+        x: 4
+        y: 4
+        components:
+          tiling_sprite:
+            version: 1
+            image: textures/tile.png
+            width: 24
+            height: 16
+      - id: fs_panel
+        x: 36
+        y: 4
+        components:
+          nineslice:
+            version: 1
+            image: textures/panel.png
+            width: 32
+            height: 24
+            left: 3
+            top: 3
+            right: 3
+            bottom: 3
+      - id: hidden_tile
+        x: 4
+        y: 24
+        components:
+          tiling_sprite:
+            version: 1
+            image: textures/tile.png
+            width: 16
+            height: 12
+            tint: "#00000000"
+      - id: hidden_panel
+        x: 36
+        y: 24
+        components:
+          nineslice:
+            version: 1
+            image: textures/panel.png
+            width: 16
+            height: 12
+            tint: "rgba(0, 0, 0, 0)"
+`)
+	doc, err := sceneformat.ParseWith(raw, sceneformat.ParseOptions{Components: sceneformat.SpriteComponentRegistry()})
+	if err != nil {
+		t.Fatalf("ParseWith: %v", err)
+	}
+	built, err := sceneformat.Build(doc, assets)
+	if err != nil {
+		t.Fatalf("Build with FSAssets: %v", err)
+	}
+	if built.Object("fs_panel").NineSlice.Frame.W != 12 || built.Object("fs_panel").NineSlice.Frame.H != 12 {
+		t.Fatalf("FSAssets nineslice frame = %+v, want 12x12", built.Object("fs_panel").NineSlice.Frame)
+	}
+	if built.Object("hidden_tile").TilingSprite.Alpha != 0 {
+		t.Fatalf("transparent-black tint tiling_sprite Alpha = %v, want 0", built.Object("hidden_tile").TilingSprite.Alpha)
+	}
+	if built.Object("hidden_panel").NineSlice.EffectiveAlpha() != 0 {
+		t.Fatalf("transparent-black tint nineslice EffectiveAlpha = %v, want 0", built.Object("hidden_panel").NineSlice.EffectiveAlpha())
+	}
+
+	out, err := sceneformat.RenderBuilt(built, 80, 40)
+	if err != nil {
+		t.Fatalf("RenderBuilt: %v", err)
+	}
+	bg := out.RGBAAt(78, 38)
+	if got := out.RGBAAt(12, 10); got != orange {
+		t.Fatalf("FSAssets tiling_sprite pixel (12,10) = %v, want %v", got, orange)
+	}
+	if got := out.RGBAAt(50, 14); got != teal {
+		t.Fatalf("FSAssets nineslice pixel (50,14) = %v, want %v", got, teal)
+	}
+	if got := out.RGBAAt(10, 28); got != bg {
+		t.Fatalf("hidden_tile pixel (10,28) = %v, want bg %v", got, bg)
+	}
+	if got := out.RGBAAt(42, 28); got != bg {
+		t.Fatalf("hidden_panel pixel (42,28) = %v, want bg %v", got, bg)
+	}
+
+	// Missing file in FSAssets propagates a clean build error.
+	missingDoc := &sceneformat.SceneDoc{
+		Version: 1,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "main",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:         "bad",
+				Components: map[string]any{"tiling_sprite": map[string]any{"image": "textures/missing.png", "width": 16, "height": 16}},
+			}},
+		}},
+	}
+	if _, err := sceneformat.Build(missingDoc, assets); err == nil {
+		t.Fatal("expected error for missing image file in FSAssets, got nil")
+	}
+}
+
+func TestTilingSpriteAndNineSliceHitTestAndParameterAssetValidation(t *testing.T) {
+	raw := []byte(`version: 4
+virtualWidth: 120
+virtualHeight: 120
+parameters:
+  - name: wallTex
+    type: asset
+    default: textures/wall.png
+    bind:
+      - object: tile_obj
+        component: tiling_sprite
+        field: image
+  - name: panelTex
+    type: asset
+    default: textures/panel.png
+    bind:
+      - object: panel_obj
+        component: nineslice
+        field: image
+layers:
+  - name: world
+    objects:
+      - id: tile_obj
+        x: 40
+        y: 40
+        originX: 10
+        originY: 10
+        z: 1
+        components:
+          tiling_sprite:
+            version: 1
+            image: textures/wall.png
+            width: 30
+            height: 20
+      - id: panel_obj
+        x: 50
+        y: 45
+        originX: 10
+        originY: 10
+        scaleX: -1
+        z: 2
+        components:
+          nineslice:
+            version: 1
+            image: textures/panel.png
+            width: 30
+            height: 20
+            left: 3
+            top: 3
+            right: 3
+            bottom: 3
+`)
+	// Parse WITHOUT a custom ComponentRegistry so builtinParamComponents() validates bindings.
+	doc, err := sceneformat.Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse (builtinParamComponents): %v", err)
+	}
+	// Invalid parameter type or unknown field bound to tiling_sprite / nineslice must be refused by Validate via builtinParamComponents().
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "float_bound_to_tiling_image",
+			yaml: "version: 4\nparameters:\n  - name: bad\n    type: float\n    default: 1\n    bind:\n      - object: o\n        component: tiling_sprite\n        field: image\nlayers:\n  - name: l\n    objects:\n      - id: o\n        components:\n          tiling_sprite: {version: 1, image: a.png, width: 10, height: 10}\n",
+			want: "cannot bind component",
+		},
+		{
+			name: "asset_bound_to_nineslice_width",
+			yaml: "version: 4\nparameters:\n  - name: bad\n    type: asset\n    default: a.png\n    bind:\n      - object: o\n        component: nineslice\n        field: width\nlayers:\n  - name: l\n    objects:\n      - id: o\n        components:\n          nineslice: {version: 1, image: a.png, width: 10, height: 10}\n",
+			want: "cannot bind component",
+		},
+		{
+			name: "unknown_field_on_tiling_sprite",
+			yaml: "version: 4\nparameters:\n  - name: bad\n    type: float\n    default: 1\n    bind:\n      - object: o\n        component: tiling_sprite\n        field: nope\nlayers:\n  - name: l\n    objects:\n      - id: o\n        components:\n          tiling_sprite: {version: 1, image: a.png, width: 10, height: 10}\n",
+			want: "unknown field",
+		},
+	} {
+		if _, err := sceneformat.Parse([]byte(tc.yaml)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Parse error = %v, want containing %q", tc.name, err, tc.want)
+		}
+	}
+
+	res := spriteCompResolver{
+		images: map[string]core.ImageSource{
+			"textures/wall.png":  solidImageSource(8, 8, color.RGBA{R: 200, G: 80, B: 80, A: 255}),
+			"textures/panel.png": solidImageSource(12, 12, color.RGBA{R: 80, G: 200, B: 80, A: 255}),
+		},
+	}
+	built, err := sceneformat.Build(doc, res)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	// tile_obj covers [30, 60] x [30, 50].
+	// panel_obj has origin (10,10), scaleX=-1 at (50,45): local [0,30]x[0,20] -> offset [-10,20]x[-10,10] -> mirrored [-20,10]x[-10,10] -> world [30,60]x[35,55].
+	if hit := built.HitTest(35, 32); hit == nil || hit.ID != "tile_obj" {
+		t.Fatalf("HitTest(35,32) = %v, want tile_obj", hit)
+	}
+	hits := built.HitTestAll(45, 42)
+	if len(hits) != 2 || hits[0].ID != "panel_obj" || hits[1].ID != "tile_obj" {
+		t.Fatalf("HitTestAll(45,42) = %v, want [panel_obj, tile_obj]", hits)
+	}
+	if hit := built.HitTest(10, 10); hit != nil {
+		t.Fatalf("HitTest(10,10) = %v, want nil", hit)
+	}
+}
+
+func TestNineSliceTransformModulateDataLayersLightPartAndAltZMap(t *testing.T) {
+	half := float32(0.5)
+	unlit := uint32(0)
+	negScale := float32(-1.5)
+	posScale := float32(1.5)
+	doc := &sceneformat.SceneDoc{
+		Version:       4,
+		VirtualWidth:  80,
+		VirtualHeight: 80,
+		DataLayers:    []sceneformat.DataLayerDoc{{Name: "decor", State: sceneformat.DataLayerActive}},
+		Layers: []sceneformat.LayerDoc{{
+			Name:    "world",
+			Opacity: &half,
+			Tint:    "#80c0ffff",
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID:         "panel_xf",
+					X:          40,
+					Y:          40,
+					OriginX:    12,
+					OriginY:    8,
+					Rotation:   math.Pi / 4,
+					ScaleX:     &negScale,
+					ScaleY:     &posScale,
+					Z:          2,
+					DataLayers: []string{"decor"},
+					Components: map[string]any{
+						"nineslice": map[string]any{
+							"atlas":  "sheet",
+							"frame":  "panel",
+							"slice":  "ui_panel",
+							"width":  24,
+							"height": 16,
+						},
+					},
+				},
+				{
+					ID:        "unlit_tile",
+					X:         4,
+					Y:         4,
+					Z:         5,
+					LightMask: &unlit,
+					Components: map[string]any{
+						"tiling_sprite": map[string]any{
+							"atlas":  "sheet",
+							"frame":  "water",
+							"width":  16,
+							"height": 16,
+						},
+					},
+				},
+			},
+		}},
+	}
+	res := spriteCompResolver{atlases: map[string]*sprite.Atlas{"sheet": makeSceneTestAtlas()}}
+	built, err := sceneformat.Build(doc, res)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	layer := built.Layer("world")
+
+	// DrawLayerPart separates lit panel_xf from unlit unlit_tile, with layer modulate applied and restored.
+	var dLit, dUnlit core.Drawing
+	built.DrawLayerPart(&dLit, layer, nil, sceneformat.LightPartLit)
+	built.DrawLayerPart(&dUnlit, layer, nil, sceneformat.LightPartUnlit)
+	litDraws := gametest.ImageDraws(&dLit)
+	unlitDraws := gametest.ImageDraws(&dUnlit)
+	if len(litDraws) != 9 {
+		t.Fatalf("LightPartLit emitted %d draws, want 9 (panel_xf)", len(litDraws))
+	}
+	if len(unlitDraws) != 4 {
+		t.Fatalf("LightPartUnlit emitted %d draws, want 4 (unlit_tile 2x2)", len(unlitDraws))
+	}
+	if built.Object("panel_xf").NineSlice.EffectiveAlpha() != 1 {
+		t.Fatalf("panel_xf EffectiveAlpha not restored after modulated draw: %v", built.Object("panel_xf").NineSlice.EffectiveAlpha())
+	}
+
+	// DataLayer toggling unloads/hides panel_xf cleanly and reloads it back.
+	if err := built.SetDataLayer("decor", sceneformat.DataLayerLoaded); err != nil {
+		t.Fatalf("SetDataLayer(Loaded): %v", err)
+	}
+	var dAfterPause core.Drawing
+	built.DrawLayerPart(&dAfterPause, layer, nil, sceneformat.LightPartLit)
+	if len(gametest.ImageDraws(&dAfterPause)) != 0 {
+		t.Fatalf("expected 0 lit draws while decor data layer is Loaded/inactive")
+	}
+	if err := built.SetDataLayer("decor", sceneformat.DataLayerActive); err != nil {
+		t.Fatalf("SetDataLayer(Active): %v", err)
+	}
+	var dAfterResume core.Drawing
+	built.DrawLayerPart(&dAfterResume, layer, nil, sceneformat.LightPartLit)
+	if len(gametest.ImageDraws(&dAfterResume)) != 9 {
+		t.Fatalf("expected 9 lit draws after decor data layer reactivated, got %d", len(gametest.ImageDraws(&dAfterResume)))
+	}
+
+	// Map.HasAltZ() interleaving path renders both tiling_sprite and nineslice alongside alt-Z map tiles.
+	tm := tilemap.New(2, 2, 16, 16)
+	tsDoc := &tilemap.TilesetDoc{
+		Version:    2,
+		TileWidth:  16,
+		TileHeight: 16,
+		Image:      "tiles.png",
+		Columns:    1,
+		TileCount:  1,
+		Tiles: []tilemap.TileDoc{{
+			ID:           0,
+			Alternatives: []tilemap.TileAlternativeDoc{{Alt: 1, Z: 3}},
+		}},
+	}
+	if _, err := tm.AddTilesetDoc(tsDoc, 1, tilemap.TilesetAssets{
+		Image: func(string) (core.ImageSource, error) {
+			return solidImageSource(16, 16, color.RGBA{R: 220, G: 30, B: 30, A: 255}), nil
+		},
+	}); err != nil {
+		t.Fatalf("AddTilesetDoc: %v", err)
+	}
+	tm.Layers = append(tm.Layers, tilemap.NewTileLayer("ground", 2, 2, []uint32{1, 0, 0, 0}))
+	tm.SetTileAlt(0, 0, 0, 1, 1)
+	if !tm.HasAltZ() {
+		t.Fatal("expected tm.HasAltZ() == true")
+	}
+	layer.Map = tm
+	var dAltZ core.Drawing
+	built.DrawLayer(&dAltZ, layer, nil)
+	// 1 map tile + 9 panel_xf + 4 unlit_tile = 14 draws, in exact Z order: panel(Z=2) -> tile(Z=3) -> unlit_tile(Z=5).
+	altDraws := gametest.ImageDraws(&dAltZ)
+	if len(altDraws) != 14 {
+		t.Fatalf("HasAltZ interleaved draw count = %d, want 14", len(altDraws))
 	}
 }

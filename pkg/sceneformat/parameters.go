@@ -70,6 +70,7 @@ func builtinParamComponents() *ComponentRegistry {
 		reg := PhysicsComponentRegistry()
 		_ = RegisterLights2DComponents(reg)
 		_ = RegisterSkeletalComponent(reg)
+		_ = RegisterSpriteComponents(reg)
 		_ = RegisterNavRegion2DComponent(reg)
 		_ = RegisterBehaviorComponents(reg)
 		_ = RegisterInputBehaviorComponents(reg)
@@ -278,8 +279,16 @@ func paramTypeCompatibleWithFieldKind(pt ParameterType, fk FieldKind) bool {
 		return pt == ParameterFloat || pt == ParameterInt
 	case FieldString:
 		return pt == ParameterString || pt == ParameterColor || pt == ParameterAsset
+	case FieldColor:
+		return pt == ParameterColor || pt == ParameterString
+	case FieldResource, FieldScene:
+		return pt == ParameterAsset || pt == ParameterString
+	case FieldObject:
+		return pt == ParameterString
 	case FieldPoint:
 		return pt == ParameterVec2
+	case FieldVec3:
+		return pt == ParameterVec3
 	default:
 		return true
 	}
