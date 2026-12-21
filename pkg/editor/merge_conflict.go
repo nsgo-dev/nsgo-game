@@ -3173,7 +3173,12 @@ func parseCustomObjectYAML(item *MergeConflictItem, raw string, mergedDoc *scene
 	if trimmed == "" || isCommentOnlyYAML(trimmed) {
 		return nil, true, nil
 	}
-	parsed, err := sceneformat.ParseObjectYAML([]byte(raw), opts)
+	// The YAML leaves out the merged object's children (initialCustomYAMLForItem), so they are kept unless the user gives others.
+	var kept []sceneformat.ObjectDoc
+	if existing := indexObjects(mergedDoc)[item.ObjectID].obj; existing != nil {
+		kept = existing.Children
+	}
+	parsed, err := sceneformat.ParseObjectYAMLWithChildren([]byte(raw), kept, opts)
 	if err != nil {
 		return nil, false, err
 	}
@@ -3183,12 +3188,6 @@ func parseCustomObjectYAML(item *MergeConflictItem, raw string, mergedDoc *scene
 	}
 	if obj.ID != item.ObjectID {
 		return nil, false, fmt.Errorf("object id %q must stay %q", obj.ID, item.ObjectID)
-	}
-	// Preserve children from the existing merged object if the user did not specify them.
-	if len(obj.Children) == 0 {
-		if existing := indexObjects(mergedDoc)[item.ObjectID].obj; existing != nil && len(existing.Children) > 0 {
-			obj.Children = cloneObjectSlice(existing.Children)
-		}
 	}
 	return &obj, false, nil
 }

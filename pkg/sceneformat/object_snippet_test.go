@@ -108,3 +108,35 @@ func TestParseObjectYAMLFieldsAreRelativeToTheSnippet(t *testing.T) {
 		t.Fatalf("got %v, want line 2 field [0].visibilityLayers[0]", err)
 	}
 }
+
+func TestParseObjectYAMLWithChildrenKeepsLeftOutChildren(t *testing.T) {
+	src := []byte("id: c\ncsg: {op: union}\n")
+	if _, err := sceneformat.ParseObjectYAML(src, sceneformat.ParseOptions{}); err == nil || !strings.Contains(err.Error(), "require at least one child") {
+		t.Fatalf("ParseObjectYAML(combiner without children) = %v, want the at-least-one-child refusal", err)
+	}
+
+	kept := []sceneformat.ObjectDoc{{ID: "a", CSG: &sceneformat.CSGDoc{Shape: "box", Size: [3]float32{1, 1, 1}}}}
+	obj, err := sceneformat.ParseObjectYAMLWithChildren(src, kept, sceneformat.ParseOptions{})
+	if err != nil {
+		t.Fatalf("ParseObjectYAMLWithChildren(combiner, kept children): %v", err)
+	}
+	if len(obj.Children) != 1 || obj.Children[0].ID != "a" {
+		t.Fatalf("children = %+v, want the kept child a", obj.Children)
+	}
+	obj.Children[0].ID = "changed"
+	if kept[0].ID != "a" {
+		t.Fatal("the returned children share memory with the kept children")
+	}
+
+	obj, err = sceneformat.ParseObjectYAMLWithChildren([]byte("id: c\ncsg: {op: union}\nchildren:\n  - id: b\n    csg: {shape: sphere, radius: 1}\n"), kept, sceneformat.ParseOptions{})
+	if err != nil {
+		t.Fatalf("ParseObjectYAMLWithChildren(combiner, own children): %v", err)
+	}
+	if len(obj.Children) != 1 || obj.Children[0].ID != "b" {
+		t.Fatalf("children = %+v, want the snippet's own child b", obj.Children)
+	}
+
+	if _, err := sceneformat.ParseObjectYAMLWithChildren([]byte("id: c\ncsg: {shape: sphere, radius: 1}\n"), kept, sceneformat.ParseOptions{}); err == nil || !strings.Contains(err.Error(), "cannot have children") {
+		t.Fatalf("ParseObjectYAMLWithChildren(primitive, kept children) = %v, want the primitive-with-children refusal", err)
+	}
+}
