@@ -548,3 +548,234 @@ func TestWorldMirrorSmoothPredictedValidationAndWrapAround(t *testing.T) {
 		t.Fatalf("expected 0 pending after ClearPrediction")
 	}
 }
+
+func TestWorldMirrorPredictInputRejectsDuplicateStaleAndOutOfOrderSeq(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srvWorld := entities.NewWorld()
+	cliWorld := entities.NewWorld()
+	_ = entities.RegisterCodec[pos2D](srvWorld, "p")
+	_ = entities.RegisterCodec[pos2D](cliWorld, "p")
+	prefabs := func() map[uint16]*entities.Prefab {
+		p := entities.NewPrefab("p")
+		entities.With(p, pos2D{})
+		return map[uint16]*entities.Prefab{1: p}
+	}
+	rep, _ := worldsync.NewWorldReplicator(netplay.NewServerWorld(hub.AddPeer(1)), srvWorld, worldsync.ReplicatorConfig{Prefabs: prefabs()})
+	defer rep.Close()
+	_ = worldsync.Sync[pos2D](rep, worldsync.Always)
+	mirror, _ := worldsync.NewWorldMirror(netplay.NewClientWorld(hub.AddPeer(2), 1), cliWorld, worldsync.ReplicatorConfig{Prefabs: prefabs()})
+	defer mirror.Close()
+	_ = worldsync.Sync[pos2D](mirror, worldsync.Always)
+
+	_, netID, _ := rep.Spawn(1, nil)
+	rep.SetPeerInputSeq(2, 10)
+	_ = rep.Step(1)
+	_ = mirror.Poll()
+
+	cliE, _ := mirror.Entity(netID)
+	apply := func(w *entities.World, e entities.Entity, dx float32) {
+		p, _ := entities.Get[pos2D](w, e)
+		entities.Set(w, e, pos2D{X: p.X + dx, Y: p.Y})
+	}
+
+	if got := worldsync.PredictInput(mirror, netID, 10, float32(99), apply); got != 0 {
+		t.Fatalf("already-acked seq 10 accepted: got %d", got)
+	}
+	if got := worldsync.PredictInput(mirror, netID, 9, float32(99), apply); got != 0 {
+		t.Fatalf("stale seq 9 accepted: got %d", got)
+	}
+	if got := worldsync.PredictInput(mirror, netID, 11, float32(3), apply); got != 11 {
+		t.Fatalf("valid seq 11 returned %d", got)
+	}
+	if got := worldsync.PredictInput(mirror, netID, 13, float32(4), apply); got != 13 {
+		t.Fatalf("valid seq 13 returned %d", got)
+	}
+	if got := worldsync.PredictInput(mirror, netID, 13, float32(99), apply); got != 0 {
+		t.Fatalf("duplicate seq 13 accepted: got %d", got)
+	}
+	if got := worldsync.PredictInput(mirror, netID, 12, float32(99), apply); got != 0 {
+		t.Fatalf("out-of-order seq 12 accepted: got %d", got)
+	}
+	p, _ := entities.Get[pos2D](cliWorld, cliE)
+	if p.X != 7 || mirror.PendingPredictions(netID) != 2 {
+		t.Fatalf("world mutated on rejected sequences: X=%f pending=%d", p.X, mirror.PendingPredictions(netID))
+	}
+}
+
+func TestWorldMirrorCustomWithLerpNotBypassedByHermiteOrExtrapolation(t *testing.T) {
+	type quat4 struct {
+		X float32 `json:"x"`
+		Y float32 `json:"y"`
+		Z float32 `json:"z"`
+		W float32 `json:"w"`
+	}
+
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srvWorld := entities.NewWorld()
+	cliWorld := entities.NewWorld()
+	_ = entities.RegisterCodec[quat4](srvWorld, "q")
+	_ = entities.RegisterCodec[quat4](cliWorld, "q")
+	prefabs := func() map[uint16]*entities.Prefab {
+		p := entities.NewPrefab("p")
+		entities.With(p, quat4{W: 1})
+		return map[uint16]*entities.Prefab{1: p}
+	}
+
+	rep, _ := worldsync.NewWorldReplicator(netplay.NewServerWorld(hub.AddPeer(1)), srvWorld, worldsync.ReplicatorConfig{Prefabs: prefabs()})
+	defer rep.Close()
+	_ = worldsync.Sync[quat4](rep, worldsync.Always)
+
+	mirror, _ := worldsync.NewWorldMirror(netplay.NewClientWorld(hub.AddPeer(2), 1), cliWorld, worldsync.ReplicatorConfig{Prefabs: prefabs()})
+	defer mirror.Close()
+
+	slerpCalls := 0
+	customSlerp := func(a, b quat4, alpha float32) quat4 {
+		slerpCalls++
+		dot := float64(a.X*b.X + a.Y*b.Y + a.Z*b.Z + a.W*b.W)
+		if dot < 0 {
+			dot = -dot
+			b = quat4{-b.X, -b.Y, -b.Z, -b.W}
+		}
+		if dot > 1 {
+			dot = 1
+		}
+		x := a.X + (b.X-a.X)*alpha
+		y := a.Y + (b.Y-a.Y)*alpha
+		z := a.Z + (b.Z-a.Z)*alpha
+		w := a.W + (b.W-a.W)*alpha
+		n := float32(math.Sqrt(float64(x*x + y*y + z*z + w*w)))
+		return quat4{x / n, y / n, z / n, w / n}
+	}
+	if err := worldsync.Sync[quat4](mirror, worldsync.Always, worldsync.WithLerp(customSlerp)); err != nil {
+		t.Fatal(err)
+	}
+
+	srvE, netID, _ := rep.Spawn(1, nil)
+	angles := []float64{0, math.Pi / 4, math.Pi / 2, 3 * math.Pi / 4}
+	for i, ang := range angles {
+		entities.Set(srvWorld, srvE, quat4{Y: float32(math.Sin(ang / 2)), W: float32(math.Cos(ang / 2))})
+		_ = rep.Step(uint32(i + 1))
+		_ = mirror.Poll()
+	}
+	cliE, _ := mirror.Entity(netID)
+
+	// Under InterpolateHermite, custom WithLerp must be called (not Euclidean Catmull-Rom).
+	mirror.InterpolateHermite(2.5)
+	if slerpCalls == 0 {
+		t.Fatal("custom WithLerp was bypassed by auto-generated Catmull-Rom under InterpolateHermite")
+	}
+	qHerm, _ := entities.Get[quat4](cliWorld, cliE)
+	norm := math.Sqrt(float64(qHerm.X*qHerm.X + qHerm.Y*qHerm.Y + qHerm.Z*qHerm.Z + qHerm.W*qHerm.W))
+	if math.Abs(norm-1.0) > 1e-4 {
+		t.Fatalf("quaternion under InterpolateHermite not unit length: norm=%f (%+v)", norm, *qHerm)
+	}
+
+	// Under MaxExtrapolationTicks > 0, custom WithLerp without WithExtrapolate must hold latest (not Euclidean extrapolate).
+	mirror.SetInterpolationConfig(worldsync.InterpolationConfig{MaxExtrapolationTicks: 4})
+	wantLatest := quat4{Y: float32(math.Sin(3 * math.Pi / 8)), W: float32(math.Cos(3 * math.Pi / 8))}
+	mirror.Interpolate(7.0)
+	qEx, _ := entities.Get[quat4](cliWorld, cliE)
+	if math.Abs(float64(qEx.Y-wantLatest.Y)) > 1e-4 || math.Abs(float64(qEx.W-wantLatest.W)) > 1e-4 {
+		t.Fatalf("custom WithLerp quaternion was Euclidean-extrapolated: got %+v, want held latest %+v", *qEx, wantLatest)
+	}
+}
+
+func TestWorldMirrorWithExtrapolateAloneAndNilValidation(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srvWorld := entities.NewWorld()
+	cliWorld := entities.NewWorld()
+	_ = entities.RegisterCodec[pos2D](srvWorld, "p")
+	_ = entities.RegisterCodec[pos2D](cliWorld, "p")
+	prefabs := func() map[uint16]*entities.Prefab {
+		p := entities.NewPrefab("p")
+		entities.With(p, pos2D{})
+		return map[uint16]*entities.Prefab{1: p}
+	}
+
+	rep, _ := worldsync.NewWorldReplicator(netplay.NewServerWorld(hub.AddPeer(1)), srvWorld, worldsync.ReplicatorConfig{Prefabs: prefabs()})
+	defer rep.Close()
+	_ = worldsync.Sync[pos2D](rep, worldsync.Always)
+
+	cliNet := netplay.NewClientWorld(hub.AddPeer(2), 1)
+	cliNet.SetTickRate(10)
+	mirror, _ := worldsync.NewWorldMirror(cliNet, cliWorld, worldsync.ReplicatorConfig{Prefabs: prefabs()})
+	defer mirror.Close()
+
+	if err := worldsync.Sync[pos2D](mirror, worldsync.Always, worldsync.WithExtrapolate[pos2D](nil)); !errors.Is(err, worldsync.ErrInvalidConfig) {
+		t.Fatalf("WithExtrapolate(nil) err = %v, want ErrInvalidConfig", err)
+	}
+	if err := worldsync.Sync[pos2D](mirror, worldsync.Always, worldsync.WithHermite[pos2D](nil)); !errors.Is(err, worldsync.ErrInvalidConfig) {
+		t.Fatalf("WithHermite(nil) err = %v, want ErrInvalidConfig", err)
+	}
+
+	// Register WithExtrapolate alone (without Interpolate() or WithInterpolation()):
+	// it must enable sample tracking and invoke the custom extrapolator.
+	if err := worldsync.Sync[pos2D](mirror, worldsync.Always, worldsync.WithExtrapolate(func(latest pos2D, dtSec float64) pos2D {
+		return pos2D{X: latest.X + float32(20*dtSec), Y: latest.Y}
+	})); err != nil {
+		t.Fatal(err)
+	}
+	mirror.SetInterpolationConfig(worldsync.InterpolationConfig{MaxExtrapolationTicks: 3})
+
+	srvE, netID, _ := rep.Spawn(1, nil)
+	entities.Set(srvWorld, srvE, pos2D{X: 10})
+	_ = rep.Step(1)
+	_ = mirror.Poll()
+
+	mirror.Interpolate(3.0) // +2 ticks at 10Hz = 0.2s -> +4.0 X
+	cliE, _ := mirror.Entity(netID)
+	got, _ := entities.Get[pos2D](cliWorld, cliE)
+	if math.Abs(float64(got.X-14.0)) > 1e-4 {
+		t.Fatalf("WithExtrapolate alone got X=%f, want 14.0", got.X)
+	}
+}
+
+func TestWorldMirrorClearsPredictionOnOwnershipLossAndPreservesServerOwned(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srvWorld := entities.NewWorld()
+	cliWorld := entities.NewWorld()
+	_ = entities.RegisterCodec[pos2D](srvWorld, "p")
+	_ = entities.RegisterCodec[pos2D](cliWorld, "p")
+	prefabs := func() map[uint16]*entities.Prefab {
+		p := entities.NewPrefab("p")
+		entities.With(p, pos2D{})
+		return map[uint16]*entities.Prefab{1: p}
+	}
+
+	rep, _ := worldsync.NewWorldReplicator(netplay.NewServerWorld(hub.AddPeer(1)), srvWorld, worldsync.ReplicatorConfig{Prefabs: prefabs()})
+	defer rep.Close()
+	_ = worldsync.Sync[pos2D](rep, worldsync.Always)
+	mirror, _ := worldsync.NewWorldMirror(netplay.NewClientWorld(hub.AddPeer(2), 1), cliWorld, worldsync.ReplicatorConfig{Prefabs: prefabs()})
+	defer mirror.Close()
+	_ = worldsync.Sync[pos2D](mirror, worldsync.Always)
+	_ = hub.AddPeer(3)
+
+	_, serverOwnedID, _ := rep.Spawn(1, nil)
+	_, toPeerID, _ := rep.Spawn(1, nil, worldsync.WithOwnerPeer(2))
+	_, toServerID, _ := rep.Spawn(1, nil, worldsync.WithOwnerPeer(2))
+	_ = rep.Step(1)
+	_ = mirror.Poll()
+
+	apply := func(w *entities.World, e entities.Entity, dx float32) {
+		p, _ := entities.Get[pos2D](w, e)
+		entities.Set(w, e, pos2D{X: p.X + dx, Y: p.Y})
+	}
+	worldsync.PredictInput(mirror, serverOwnedID, 0, float32(5), apply)
+	worldsync.PredictInput(mirror, toPeerID, 0, float32(5), apply)
+	worldsync.PredictInput(mirror, toServerID, 0, float32(5), apply)
+
+	rep.SetOwner(toPeerID, 3)
+	rep.SetOwner(toServerID, 0)
+	_ = rep.Step(2)
+	_ = mirror.Poll()
+
+	if mirror.PendingPredictions(serverOwnedID) != 1 {
+		t.Fatalf("server-owned ECS prediction should be preserved, pending=%d", mirror.PendingPredictions(serverOwnedID))
+	}
+	if mirror.PendingPredictions(toPeerID) != 0 {
+		t.Fatalf("ECS prediction not cleared after transfer to peer 3, pending=%d", mirror.PendingPredictions(toPeerID))
+	}
+	if mirror.PendingPredictions(toServerID) != 0 {
+		t.Fatalf("ECS prediction not cleared after ownership returned to server, pending=%d", mirror.PendingPredictions(toServerID))
+	}
+}

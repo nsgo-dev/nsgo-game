@@ -363,9 +363,9 @@ func (tr *typedInterpTrack[T]) extrapolateApply(w *entities.World, e entities.En
 	case tr.extrapolate != nil:
 		effDT := dtSec
 		if damping > 0 && dtSec > 0 {
-			decay := math.Exp(-damping * dtSec)
-			if isFiniteFloat64(decay) {
-				effDT = (1 - decay) / damping
+			expm1 := math.Expm1(-damping * dtSec)
+			if isFiniteFloat64(expm1) {
+				effDT = -expm1 / damping
 			}
 		}
 		out = tr.extrapolate(latest, effDT)
@@ -375,9 +375,9 @@ func (tr *typedInterpTrack[T]) extrapolateApply(w *entities.World, e entities.En
 			dtTicks := float64(last.ext - prevSample.ext)
 			effTicks := extrapTicks
 			if damping > 0 && dtSec > 0 {
-				decay := math.Exp(-damping * dtSec)
-				if isFiniteFloat64(decay) {
-					effTicks = extrapTicks * ((1 - decay) / (damping * dtSec))
+				expm1 := math.Expm1(-damping * dtSec)
+				if isFiniteFloat64(expm1) {
+					effTicks = extrapTicks * (-expm1 / (damping * dtSec))
 				}
 			}
 			out = tr.autoExtrap(tr.values[prevSample.slot], latest, dtTicks, effTicks)
@@ -450,7 +450,9 @@ type syncOptions[T any] struct {
 	hasInterpolate  bool
 	lerp            func(a, b T, alpha float32) T
 	hermite         func(a, b T, dtSec float64, alpha float32) T
+	hasHermite      bool
 	extrapolate     func(latest T, dtSec float64) T
+	hasExtrapolate  bool
 }
 
 // SyncOption configures a single synced component registered with Sync[T].
@@ -523,6 +525,7 @@ func WithLerp[T any](fn func(a, b T, alpha float32) T) SyncOption[T] {
 func WithHermite[T any](fn func(a, b T, dtSec float64, alpha float32) T) SyncOption[T] {
 	return func(o *syncOptions[T]) {
 		o.hermite = fn
+		o.hasHermite = true
 		o.interpolateMode = InterpolateHermite
 		o.hasInterpolate = true
 	}
@@ -530,11 +533,19 @@ func WithHermite[T any](fn func(a, b T, dtSec float64, alpha float32) T) SyncOpt
 
 // WithExtrapolate sets a custom dead-reckoning function used when
 // InterpolationConfig.MaxExtrapolationTicks > 0 and renderTick advances beyond
-// the latest buffered snapshot. If omitted, float scalars and 2D/3D/N-D float
-// structs extrapolate automatically from their recent snapshot velocity.
+// the latest buffered snapshot. If no interpolation option was specified,
+// WithExtrapolate enables default InterpolateLinear tracking so snapshot
+// samples are recorded for extrapolation. If omitted, float scalars and
+// 2D/3D/N-D float structs extrapolate automatically from their recent snapshot
+// velocity when interpolation is enabled.
 func WithExtrapolate[T any](fn func(latest T, dtSec float64) T) SyncOption[T] {
 	return func(o *syncOptions[T]) {
 		o.extrapolate = fn
+		o.hasExtrapolate = true
+		if !o.hasInterpolate {
+			o.interpolateMode = InterpolateLinear
+			o.hasInterpolate = true
+		}
 	}
 }
 
@@ -666,6 +677,13 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 		return fmt.Errorf("%w: component %q (%s) has no layout codec or entities.RegisterCodec registration", ErrCodecNotFound, name, t)
 	}
 
+	if cfg.hasHermite && cfg.hermite == nil {
+		return fmt.Errorf("%w: WithHermite requires a non-nil function", ErrInvalidConfig)
+	}
+	if cfg.hasExtrapolate && cfg.extrapolate == nil {
+		return fmt.Errorf("%w: WithExtrapolate requires a non-nil function", ErrInvalidConfig)
+	}
+
 	lerpFn := cfg.lerp
 	if lerpFn == nil && cfg.hasInterpolate && cfg.interpolateMode != "" && cfg.interpolateMode != InterpolateNone {
 		lerpMode := cfg.interpolateMode
@@ -676,7 +694,7 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 	}
 	var catmullFn func(hasPrev bool, prev T, dtPrev float64, a, b T, dtMid float64, hasNext bool, next T, dtNext float64, alpha float32) T
 	var autoExtrapFn func(prev, latest T, dtTicks, effTicks float64) T
-	if lerpFn != nil && cfg.interpolateMode != InterpolateSlerp && cfg.interpolateMode != InterpolateStep {
+	if lerpFn != nil && cfg.lerp == nil && cfg.interpolateMode != InterpolateSlerp && cfg.interpolateMode != InterpolateStep {
 		if cfg.hermite == nil && cfg.interpolateMode != InterpolateAngle {
 			catmullFn = buildDefaultCatmullRom[T]()
 		}
@@ -1914,7 +1932,11 @@ func (m *WorldMirror) Poll() error {
 				continue
 			}
 			if rec.prediction != nil {
-				rec.prediction.capturePreReconcile(m.world, rec.entity)
+				if m.lostPredictionOwnership(id, rec.lastOwner, st.Owner, ownerChanged) {
+					rec.prediction = nil
+				} else {
+					rec.prediction.capturePreReconcile(m.world, rec.entity)
+				}
 			}
 			if err := m.applyComponents(rec, st, &m.frameScratch, false, ownerChanged, tick, ext); err != nil {
 				recordErr(err)
@@ -2018,7 +2040,11 @@ func (m *WorldMirror) Poll() error {
 			continue
 		}
 		if rec.prediction != nil {
-			rec.prediction.capturePreReconcile(m.world, rec.entity)
+			if m.lostPredictionOwnership(id, rec.lastOwner, st.Owner, ownerChanged) {
+				rec.prediction = nil
+			} else {
+				rec.prediction.capturePreReconcile(m.world, rec.entity)
+			}
 		}
 		if err := m.applyComponents(rec, st, &m.frameScratch, false, ownerChanged, tick, ext); err != nil {
 			recordErr(err)

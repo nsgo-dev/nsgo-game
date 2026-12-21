@@ -256,7 +256,9 @@ func (c *ClientWorld) appendPendingPrediction(tr *predictedTracker, p pendingPre
 //
 // If seq is 0, ClientWorld assigns the next monotonic non-zero sequence number
 // (wrapping past 0xFFFFFFFF to 1) and returns it. Supplying an explicit
-// non-zero seq lets callers attach the same sequence number sent on the wire.
+// non-zero seq lets callers attach the same sequence number sent on the wire;
+// duplicate, out-of-order, or already-acknowledged explicit sequences are
+// rejected and return 0 without mutating state.
 // Buffered inputs with seq <= LastProcessedInputSeq (in RFC 1982 serial-number
 // order) are pruned on reconciliation; remaining unacknowledged inputs are
 // replayed on top of the authoritative snapshot. Returns 0 when apply is nil.
@@ -265,13 +267,31 @@ func (c *ClientWorld) PredictInput(localEntity EntityID, seq uint32, input any, 
 		return 0
 	}
 	if seq == 0 {
+		if c.hasProcessedInputSeq && (c.nextInputSeq == 0 || !tickAfter(c.nextInputSeq, c.lastProcessedInputSeq)) {
+			c.nextInputSeq = c.lastProcessedInputSeq
+		}
 		c.nextInputSeq++
 		if c.nextInputSeq == 0 {
 			c.nextInputSeq = 1
 		}
 		seq = c.nextInputSeq
-	} else if c.nextInputSeq == 0 || tickAfter(seq, c.nextInputSeq) {
-		c.nextInputSeq = seq
+	} else {
+		if c.hasProcessedInputSeq && !tickAfter(seq, c.lastProcessedInputSeq) {
+			return 0
+		}
+		if tr := c.predicted[localEntity]; tr != nil {
+			for i := len(tr.pending) - 1; i >= 0; i-- {
+				if tr.pending[i].bySeq {
+					if !tickAfter(seq, tr.pending[i].seq) {
+						return 0
+					}
+					break
+				}
+			}
+		}
+		if c.nextInputSeq == 0 || tickAfter(seq, c.nextInputSeq) {
+			c.nextInputSeq = seq
+		}
 	}
 
 	tr := c.ensurePredictedTracker(localEntity)
@@ -358,7 +378,7 @@ func (c *ClientWorld) StepPredictionSmoothing(dt float32) {
 	}
 }
 
-func (c *ClientWorld) reconcile(authTick, lastInputSeq uint32, hasInputSeq bool, entities map[EntityID]EntityState) {
+func (c *ClientWorld) reconcile(authTick, lastInputSeq uint32, hasInputSeq bool, prev, entities map[EntityID]EntityState) {
 	if len(c.predicted) == 0 {
 		return
 	}
@@ -368,6 +388,11 @@ func (c *ClientWorld) reconcile(authTick, lastInputSeq uint32, hasInputSeq bool,
 	}
 	slices.Sort(ids)
 
+	var localID PeerID
+	if c.transport != nil {
+		localID = c.transport.LocalID()
+	}
+
 	rate := c.reconcileCfg.SmoothingRate
 	maxSmooth := c.reconcileCfg.MaxSmoothDistance
 	eps := effectiveSnapEpsilon(c.reconcileCfg.SnapEpsilon)
@@ -376,6 +401,16 @@ func (c *ClientWorld) reconcile(authTick, lastInputSeq uint32, hasInputSeq bool,
 		tr := c.predicted[id]
 		auth, exists := entities[id]
 		if !exists {
+			delete(c.predicted, id)
+			continue
+		}
+		lostOwnership := auth.Owner != 0 && auth.Owner != localID
+		if !lostOwnership && prev != nil {
+			if old, existed := prev[id]; existed && old.Owner != auth.Owner && localID != 0 && old.Owner == localID {
+				lostOwnership = true
+			}
+		}
+		if lostOwnership {
 			delete(c.predicted, id)
 			continue
 		}
@@ -538,10 +573,10 @@ func (c *ClientWorld) extrapolateFrom(last worldSnapshot, at float64) []EntitySt
 	effDT := dtSec
 	velScale := float32(1)
 	if d := c.interpCfg.ExtrapolationVelocityDamping; d > 0 && dtSec > 0 {
-		decay := math.Exp(-d * dtSec)
-		if isFinite64(decay) {
-			effDT = (1 - decay) / d
-			velScale = float32(decay)
+		expm1 := math.Expm1(-d * dtSec)
+		if isFinite64(expm1) {
+			effDT = -expm1 / d
+			velScale = float32(1 + expm1)
 		}
 	}
 
@@ -667,7 +702,16 @@ func hermite32(p0, v0, p1, v1 float32, dtSec float64, t float32) float32 {
 // hermiteDeriv32 evaluates the time derivative dp/dt of the cubic Hermite
 // spline from (p0, v0) to (p1, v1) over dtSec at t in [0, 1].
 func hermiteDeriv32(p0, v0, p1, v1 float32, dtSec float64, t float32) float32 {
-	if !isFinite32(p0) || !isFinite32(p1) || !isFinite32(v0) || !isFinite32(v1) || !isFinite64(dtSec) || dtSec <= 0 || !isFinite32(t) {
+	if !isFinite32(v0) || !isFinite32(v1) {
+		if isFinite32(v1) {
+			return v1
+		}
+		if isFinite32(v0) {
+			return v0
+		}
+		return 0
+	}
+	if !isFinite32(p0) || !isFinite32(p1) || !isFinite64(dtSec) || dtSec <= 0 || !isFinite32(t) {
 		return lerp32(v0, v1, clampAlpha32(t))
 	}
 	u := clampAlpha64(float64(t))

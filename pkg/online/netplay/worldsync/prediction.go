@@ -99,7 +99,7 @@ func (tr *typedSmoothTrack[T]) capturePre(w *entities.World, e entities.Entity) 
 func (tr *typedSmoothTrack[T]) reconcile(w *entities.World, e entities.Entity, rate, maxSmooth, eps float32) float32 {
 	v, ok := entities.Get[T](w, e)
 	if !ok || !tr.hasPre {
-		tr.hasOffset = false
+		tr.clearOffset()
 		tr.hasPre = false
 		return 0
 	}
@@ -111,13 +111,13 @@ func (tr *typedSmoothTrack[T]) reconcile(w *entities.World, e entities.Entity, r
 	if rate > 0 {
 		off, renderDist := tr.ops.Error(tr.prevRender, reconciled)
 		if !isFiniteFloat32(renderDist) || renderDist < 0 || (maxSmooth > 0 && renderDist > maxSmooth) || renderDist <= eps {
-			tr.hasOffset = false
+			tr.clearOffset()
 		} else {
 			tr.offset = off
 			tr.hasOffset = true
 		}
 	} else {
-		tr.hasOffset = false
+		tr.clearOffset()
 	}
 	tr.hasPre = false
 	return simDist
@@ -243,7 +243,9 @@ func SmoothPredicted[T any](mirror *WorldMirror, opts ...SmoothOption[T]) error 
 //
 // If seq is 0, WorldMirror assigns the next monotonic non-zero sequence number
 // (wrapping past 0xFFFFFFFF to 1) and returns it. Supplying an explicit
-// non-zero seq lets the caller reuse the exact sequence sent to the server.
+// non-zero seq lets the caller reuse the exact sequence sent to the server;
+// duplicate, out-of-order, or already-acknowledged explicit sequences are
+// rejected and return 0 without mutating state.
 // Returns 0 without mutating the world if mirror is nil, apply is nil, or netID
 // is not currently mirrored and alive.
 func PredictInput[I any](mirror *WorldMirror, netID netplay.EntityID, seq uint32, input I, apply func(w *entities.World, e entities.Entity, input I)) uint32 {
@@ -254,14 +256,29 @@ func PredictInput[I any](mirror *WorldMirror, netID netplay.EntityID, seq uint32
 	if !ok || !mirror.world.Alive(rec.entity) {
 		return 0
 	}
+	lastAcked, hasAcked := mirror.client.LastProcessedInputSeq()
 	if seq == 0 {
+		if hasAcked && (mirror.nextInputSeq == 0 || !serialAfter(mirror.nextInputSeq, lastAcked)) {
+			mirror.nextInputSeq = lastAcked
+		}
 		mirror.nextInputSeq++
 		if mirror.nextInputSeq == 0 {
 			mirror.nextInputSeq = 1
 		}
 		seq = mirror.nextInputSeq
-	} else if mirror.nextInputSeq == 0 || serialAfter(seq, mirror.nextInputSeq) {
-		mirror.nextInputSeq = seq
+	} else {
+		if hasAcked && !serialAfter(seq, lastAcked) {
+			return 0
+		}
+		if rec.prediction != nil && len(rec.prediction.pending) > 0 {
+			lastPending := rec.prediction.pending[len(rec.prediction.pending)-1].seq
+			if !serialAfter(seq, lastPending) {
+				return 0
+			}
+		}
+		if mirror.nextInputSeq == 0 || serialAfter(seq, mirror.nextInputSeq) {
+			mirror.nextInputSeq = seq
+		}
 	}
 
 	pred := rec.prediction
@@ -479,6 +496,17 @@ func (m *WorldMirror) StepPredictionSmoothing(dt float32) {
 	}
 }
 
+func (m *WorldMirror) lostPredictionOwnership(netID netplay.EntityID, prevOwner, curOwner netplay.PeerID, ownerChanged bool) bool {
+	ownsNow := m.client.Owns(netID)
+	if curOwner != 0 && !ownsNow {
+		return true
+	}
+	if ownerChanged && prevOwner != 0 && !ownsNow {
+		return true
+	}
+	return false
+}
+
 func (m *WorldMirror) reconcilePredicted(rec *mirrorRecord) {
 	pred := rec.prediction
 	if pred == nil {
@@ -604,7 +632,7 @@ func (m *WorldMirror) interpolate(renderTick float64, forceHermite bool) {
 					continue
 				}
 				tr := rec.interpTracks[spec.interpIdx]
-				if forceHermite || spec.interpolateMode == InterpolateHermite {
+				if (forceHermite || spec.interpolateMode == InterpolateHermite) && s1.ext > s0.ext && dtSec > 0 {
 					tr.hermiteApply(m.world, rec.entity, samples, idx, dtSec, alpha)
 				} else {
 					tr.blendApply(m.world, rec.entity, s0.slot, s1.slot, alpha)

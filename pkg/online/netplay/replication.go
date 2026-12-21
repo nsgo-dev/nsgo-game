@@ -576,7 +576,6 @@ func (w *ServerWorld) SetInterestProvider(p InterestProvider) {
 func (w *ServerWorld) resetFilteredPeerBaselines() {
 	for _, ps := range w.peers {
 		ps.ackedTick, ps.hasAck = 0, false
-		ps.lastInputSeq, ps.hasInputSeq = 0, false
 		ps.sentTicks = nil
 		ps.lastSentIDs = nil
 		ps.hasLastSent = false
@@ -605,17 +604,14 @@ func (w *ServerWorld) PeerAckedTick(peer PeerID) (uint32, bool) {
 // SetPeerInputSeq records the latest input command sequence processed by the
 // server for peer so subsequent snapshots echo it atomically alongside the
 // resulting world state. Sequences advance monotonically in RFC 1982
-// serial-number order and reset on peer disconnect or SetEpoch. Passing peer 0
-// or a stale sequence is ignored.
+// serial-number order and reset on peer disconnect or SetEpoch. Passing peer 0,
+// sequence 0 (the unset sentinel), or a stale sequence is ignored.
 func (w *ServerWorld) SetPeerInputSeq(peer PeerID, seq uint32) {
-	if w == nil || peer == 0 {
+	if w == nil || peer == 0 || seq == 0 {
 		return
 	}
 	ps := w.peerState(peer)
 	if !ps.hasInputSeq {
-		if seq == 0 {
-			return
-		}
 		ps.lastInputSeq = seq
 		ps.hasInputSeq = true
 		return
@@ -2692,13 +2688,11 @@ func (c *ClientWorld) commitSnapshot(tick, lastInputSeq uint32, entities map[Ent
 	}
 	c.latestTick = tick
 	c.hasLatest = true
-	if !c.hasProcessedInputSeq {
-		if lastInputSeq != 0 {
+	if lastInputSeq != 0 {
+		if !c.hasProcessedInputSeq || tickAfter(lastInputSeq, c.lastProcessedInputSeq) {
 			c.lastProcessedInputSeq = lastInputSeq
 			c.hasProcessedInputSeq = true
 		}
-	} else if tickAfter(lastInputSeq, c.lastProcessedInputSeq) {
-		c.lastProcessedInputSeq = lastInputSeq
 	}
 	c.err = nil
 	c.recordSnapshotArrival(ext)
@@ -2756,7 +2750,7 @@ func (c *ClientWorld) commitSnapshot(tick, lastInputSeq uint32, entities map[Ent
 	}
 
 	// Reconcile any locally predicted entities against the new authoritative state.
-	c.reconcile(tick, c.lastProcessedInputSeq, c.hasProcessedInputSeq, entities)
+	c.reconcile(tick, c.lastProcessedInputSeq, c.hasProcessedInputSeq, prev, entities)
 
 	// Acknowledge receipt to the server so subsequent snapshots use delta compression.
 	_ = c.transport.Send(c.serverID, ChannelUnreliable, encodeSnapshotAck(c.epoch, tick))
