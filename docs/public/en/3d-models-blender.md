@@ -194,6 +194,8 @@ Both decoders charge their output and working memory to the same per-load budget
 
 To write meshopt, pass a `.glb` to `gltf.CompressGLB`, or set `Meshopt` in `scenemodel.ExportOptions`. It picks a codec and filter per accessor as `gltfpack -c` does: positions keep their floats on a shared exponent grid, normals and tangents become octahedral normalized integers (adding `KHR_mesh_quantization`), rotation keyframes use the quaternion filter, triangle lists the triangle codec, and everything else the lossless attribute codec. `MeshoptOptions` sets each filter's bit count and picks `EXT_meshopt_compression`, which more viewers read, or `KHR_meshopt_compression` with the denser version 1 attribute codec. The output is byte-identical on every architecture, and the uncompressed data moves to a fallback buffer without bytes, so the file needs a meshopt-aware reader.
 
+`gltf.DecompressGLB` reverses this for any meshopt `.glb` whose compressed streams are in its BIN chunk, such as gltfpack output, so tools that read or patch the GLB JSON and bufferViews directly see plain data: it decodes every compressed bufferView into the BIN chunk, drops the compressed streams, the fallback buffer and the extension, and keeps every other JSON value as it was.
+
 ## Texture transforms and material variants
 
 `game/gltf` supports both `KHR_texture_transform` and `KHR_materials_variants` (whether listed in `extensionsUsed` or `extensionsRequired`):

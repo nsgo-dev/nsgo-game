@@ -194,6 +194,8 @@ blender --background --python tools/blender/export_glb.py -- \
 
 要写出 meshopt，可把 `.glb` 交给 `gltf.CompressGLB`，或在 `scenemodel.ExportOptions` 中设置 `Meshopt`。它像 `gltfpack -c` 一样按 accessor 选择编码与滤波器：位置保留浮点数并落在共享指数网格上，法线与切线改为 octahedral 归一化整数（同时加入 `KHR_mesh_quantization`），旋转关键帧使用 quaternion 滤波器，三角形列表使用三角形编码，其余数据使用无损属性编码。`MeshoptOptions` 设置各滤波器的位数，并在更多查看器支持的 `EXT_meshopt_compression` 与使用更紧凑的属性编码第 1 版的 `KHR_meshopt_compression` 之间选择。输出在所有架构上逐字节一致；未压缩数据移入一个不含字节的回退 buffer，因此文件需要支持 meshopt 的读取器。
 
+`gltf.DecompressGLB` 执行相反的操作：对压缩数据流位于 BIN 块中的任何 meshopt `.glb`（例如 gltfpack 的输出），它把每个压缩的 bufferView 解码到 BIN 块中，去掉压缩数据流、回退 buffer 和该扩展，其余 JSON 值保持原样，因此直接读取或修改 GLB JSON 与 bufferView 的工具看到的是普通数据。
+
 ## 纹理变换与材质变体
 
 `game/gltf` 同时支持 `KHR_texture_transform` 和 `KHR_materials_variants`（无论出现在 `extensionsUsed` 还是 `extensionsRequired` 中）：

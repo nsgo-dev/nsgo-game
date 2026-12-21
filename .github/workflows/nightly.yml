@@ -820,6 +820,7 @@ jobs:
           - leg: 3/4
             targets: |
               pkg/gltf FuzzLoad
+              pkg/gltf FuzzDecompressGLB
               pkg/ktx2 FuzzDecodeKTX2
               pkg/render3d FuzzDecodeHDR
               pkg/render3d FuzzDecodeCubemapHDR
