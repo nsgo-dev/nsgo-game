@@ -52,6 +52,23 @@ if ws.State() == wsclient.Closed {
 | `Protocol()` | The subprotocol the server selected, or `""` for none. |
 | `Buffered()` | How many received messages wait for `Recv`. |
 | `Dropped()` | How many received messages were dropped because the inbox was full (see `MaxInbox`). |
+| `BufferedAmount()` | How many bytes `Send` and `SendText` queued that have not reached the network yet: the browser WebSocket's `bufferedAmount` on the web, 0 once closed, and always 0 on native targets, where `Send` returns only after the frame is written. |
+
+## Send backpressure
+
+On a slow link the browser queues every `Send` without limit, and each queued message waits behind the ones before it. A game that streams input many times a second should send only while `BufferedAmount` is under a threshold and otherwise merge the input into the next batch, so it never sends stale input ahead of fresh:
+
+```go
+const maxQueued = 16 << 10 // bytes
+
+pending = pending.Merge(input) // the game's own coalescing, e.g. latest stick position, OR of buttons
+if ws.BufferedAmount() < maxQueued {
+	_ = ws.Send(pending.Encode())
+	pending = Batch{}
+}
+```
+
+The same code runs unchanged on native targets, where `BufferedAmount` is always 0 and every batch is sent.
 
 ## Options
 
@@ -75,4 +92,4 @@ if ws.State() == wsclient.Closed {
 
 ## Testing
 
-`pkg/online/wsclient/ws_test.go` runs the native client against an in-process server: text and binary echoes, server pings answered, fragmented messages reassembled, close codes and reasons in both directions, a close reaching a server still sending, subprotocol negotiation and its mismatch, handshake headers, refused upgrades, oversized messages refused, the bounded inbox dropping oldest, and context-canceled dials. The browser client shares the same API and compiles under `go tool nsgo check -target web`; `ws_js_release_test.go` runs it under Node against a stub WebSocket and checks that every way a connection ends (a peer or network close, an oversized message, `Close`, a failed `Dial`) releases its callbacks once while the queued messages and the close status stay readable; there is no end-to-end test against a real browser socket.
+`pkg/online/wsclient/ws_test.go` runs the native client against an in-process server: text and binary echoes, server pings answered, fragmented messages reassembled, close codes and reasons in both directions, a close reaching a server still sending, subprotocol negotiation and its mismatch, handshake headers, refused upgrades, oversized messages refused, the bounded inbox dropping oldest, and context-canceled dials. The browser client shares the same API and compiles under `go tool nsgo check -target web`; under Node against a stub WebSocket, `ws_js_release_test.go` checks that every way a connection ends (a peer or network close, an oversized message, `Close`, a failed `Dial`) releases its callbacks once while the queued messages and the close status stay readable, and `ws_js_test.go` checks `BufferedAmount` and that `Dial` refuses headers; there is no end-to-end test against a real browser socket.
