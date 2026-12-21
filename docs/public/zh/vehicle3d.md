@@ -18,7 +18,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/vehicle3d"
 对每个着地的车轮，一步会：
 
 1. **悬挂**：把查询压缩量换算成弹簧阻尼力 `Stiffness * 压缩量 - Damping * 伸长速度`，在已配置的 `AntiRollBars` 左右轮间传递抗侧倾载荷，只推不拉并受 `MaxForce` 限制，在挂点处把车身向上推。
-2. **轮胎**：把轮胎摩擦系数与地面碰撞体摩擦（或 `SurfaceResolver` 返回的摩擦缩放、滚动阻力和材质编号）结合，计算纵向与横向冲量，并限制在摩擦圆或滑移曲线摩擦椭圆（`TireCurve`）内。每个车轮都会报告 `Sliding`、`SlipRatio`、`SlipAngle`、`SkidIntensity` 以及命中的地面碰撞体（`Ground`、`GroundTriMesh`、`GroundHeightfield`、`GroundVoxel` 与 `MaterialIndex`）。
+2. **轮胎**：设置了 `SurfaceResolver` 时，用它返回的摩擦缩放、滚动阻力和材质编号调整轮胎摩擦，计算纵向与横向冲量，并限制在摩擦圆或滑移曲线摩擦椭圆（`TireCurve`）内。每个车轮都会报告 `Sliding`、`SlipRatio`、`SlipAngle`、`SkidIntensity` 以及命中的地面碰撞体（`Ground`、`GroundTriMesh`、`GroundHeightfield`、`GroundVoxel` 与 `MaterialIndex`）。
 3. **反作用**：把相反的冲量施加到车轮下方的动态刚体上，所以车能推动箱子，或压动驶过的平台。
 
 每个车轮的轮胎冲量都从同一个车身状态算出，算完后再统一施加，因此结果与车轮顺序无关，左右对称的车会直线行驶。随后空气阻力（`Drag * 速度²`）和可选空气下压力（沿车身向下轴的 `Downforce * 前向速度²`）作用在车身上，再由 `World.Step` 积分。
@@ -53,7 +53,7 @@ loop := &gameloop.Loop{Update: func(dt time.Duration) {
 
 - `Speed()` 是沿 `Forward()` 的带符号速度，倒车时为负；`Up()` 是车身的向上轴，可用于检测翻车。
 - `Grounded()` 统计着地的车轮数，每个 `Wheels[i]` 报告 `Contact`、`ContactPoint`、`ContactNormal`、`Ground`、`GroundTriMesh`、`GroundHeightfield`、`GroundVoxel`、`MaterialIndex`、`SuspensionLength`、`SuspensionForce`、`SteerAngle`、`SpinSpeed`、`SpinAngle`、`Sliding`、`SlipRatio`、`SlipAngle`、`SkidIntensity` 和 `DriveImpulse`。
-- 在 `Vehicle` 上设置 `SurfaceResolver`，即可根据 `SurfaceHit`（刚体、静态碰撞体、接触点、法线与碰撞体摩擦）返回逐接触点的 `SurfaceProperties`（`FrictionScale`、`RollingResistance`、`MaterialIndex`）；调用 `DefaultSurfaceProperties(hit)` 可继承归一化后的碰撞体摩擦（`0.5 -> 1.0`）。
+- 在 `Vehicle` 上设置 `SurfaceResolver`，即可根据 `SurfaceHit`（刚体、静态碰撞体、接触点、法线与碰撞体摩擦）返回逐接触点的 `SurfaceProperties`（`FrictionScale`、`RollingResistance`、`MaterialIndex`）；未设置时，地面碰撞体摩擦不影响轮胎抓地力。把它设为 `DefaultSurfaceProperties`（或在自定义解析函数中调用它），即可按以 physics3d 默认值归一化的碰撞体摩擦（`0.5 -> 1.0`）缩放抓地力。
 - `WheelTransform(i)` 返回第 `i` 个车轮在世界空间中的中心和朝向（含转向与滚动），用于绘制车轮网格，网格的轮轴是其局部 X 轴。
 - `Reset(pos, rot)` 把车瞬移到新位置、停下并清空车轮、传动系统、辅助系统与控制器状态，例如在检查点重生。
 - `Config()` 返回车辆调校的副本。调校在车辆的整个生命周期内固定不变，每个 `Wheels[i].Config` 也只是供读取的副本；要换一套调校驾驶，请新建一个 `Vehicle`。
@@ -114,7 +114,7 @@ wheels:
 | `wheels` | 1 到 32 个车轮，名称唯一，顺序固定 |
 | `anchor`、`radius`、`width`、`restLength` | 悬挂顶部位置、车轮半径、用于 `"cylinder"` 模式的胎宽（`0` 默认为 `0.6 * radius`，非零值须 `>= 0.001`）和无载荷时的悬挂长度 |
 | `stiffness`、`damping`、`maxForce` | 弹簧刚度（N/m）、阻尼（N·s/m）和可选的力上限（0 表示不设上限） |
-| `friction` | 轮胎摩擦系数：与地面碰撞体摩擦（或 `SurfaceResolver`）结合决定轮胎抓地力上限 |
+| `friction` | 轮胎摩擦系数：决定轮胎抓地力上限，设置了 `SurfaceResolver` 时按其逐接触点缩放 |
 | `steer`、`drive`、`brake`、`handbrake` | 车轮接收哪些输入 |
 | `antiRollBars` | 可选车桥防倾杆（`leftWheel`、`rightWheel`、`stiffness`），按左右压缩差传递抗侧倾载荷，不增硬左右对称颠簸；与 `motorcycle` 互斥 |
 | `tireCurve` | 可选纵/横向滑移曲线轮胎模型（`longitudinalPeakSlip`、`longitudinalPeakGrip`、`longitudinalSlideSlip`、`longitudinalSlideGrip`、`lateralPeakSlipAngle`、`lateralPeakGrip`、`lateralSlideSlipAngle`、`lateralSlideGrip`），在峰值滑移与动滑动平台间平滑过渡抓地力；与 `track` 互斥 |

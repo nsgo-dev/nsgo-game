@@ -18,7 +18,7 @@ A `Vehicle` is one dynamic `physics3d.Body`, the chassis, whose `Pos` is the cen
 For each wheel that touches the ground, a step:
 
 1. **Suspension**: turns the cast compression into a spring-damper force, `Stiffness * compression - Damping * extension speed`, transfers left-right roll load across any configured `AntiRollBars`, never pulling and capped by `MaxForce`, and pushes the chassis up at the anchor.
-2. **Tires**: combines tire friction with ground collider friction (or `SurfaceResolver` overrides for friction scale, rolling resistance and material index), computes longitudinal and lateral impulses, and limits them to a friction circle or slip-curve friction ellipse (`TireCurve`). Each wheel reports `Sliding`, `SlipRatio`, `SlipAngle`, `SkidIntensity` and its struck ground collider (`Ground`, `GroundTriMesh`, `GroundHeightfield`, `GroundVoxel` and `MaterialIndex`).
+2. **Tires**: scales tire friction by the `SurfaceResolver` result when one is set (friction scale, rolling resistance and material index), computes longitudinal and lateral impulses, and limits them to a friction circle or slip-curve friction ellipse (`TireCurve`). Each wheel reports `Sliding`, `SlipRatio`, `SlipAngle`, `SkidIntensity` and its struck ground collider (`Ground`, `GroundTriMesh`, `GroundHeightfield`, `GroundVoxel` and `MaterialIndex`).
 3. **Reaction**: applies the opposite impulses to a dynamic body under the wheel, so a car can push a crate or a platform it drives over.
 
 Every wheel's tire impulse is computed from the same chassis state and applied afterwards, so the result does not depend on wheel order and a symmetric car drives straight. Aerodynamic drag (`Drag * speed²`) and optional downforce (`Downforce * forwardSpeed²` along the chassis' down axis) then act on the chassis, and `World.Step` integrates it.
@@ -53,7 +53,7 @@ To read the car's state:
 
 - `Speed()` is the signed speed along `Forward()`, negative while reversing; `Up()` is the chassis' up axis, such as to detect a roll-over.
 - `Grounded()` counts the wheels touching the ground, and each `Wheels[i]` reports `Contact`, `ContactPoint`, `ContactNormal`, `Ground`, `GroundTriMesh`, `GroundHeightfield`, `GroundVoxel`, `MaterialIndex`, `SuspensionLength`, `SuspensionForce`, `SteerAngle`, `SpinSpeed`, `SpinAngle`, `Sliding`, `SlipRatio`, `SlipAngle`, `SkidIntensity` and `DriveImpulse`.
-- Set `SurfaceResolver` on a `Vehicle` to map any `SurfaceHit` (body, static collider, point, normal and collider friction) to per-contact `SurfaceProperties` (`FrictionScale`, `RollingResistance`, `MaterialIndex`); use `DefaultSurfaceProperties(hit)` to inherit normalized collider friction (`0.5 -> 1.0`).
+- Set `SurfaceResolver` on a `Vehicle` to map any `SurfaceHit` (body, static collider, point, normal and collider friction) to per-contact `SurfaceProperties` (`FrictionScale`, `RollingResistance`, `MaterialIndex`); without a resolver, ground collider friction does not affect tire grip. Set it to `DefaultSurfaceProperties` (or call it inside your own resolver) to scale grip by collider friction normalized to physics3d's default (`0.5 -> 1.0`).
 - `WheelTransform(i)` returns wheel `i`'s world-space center and orientation, including steering and spin, for drawing its mesh, whose axle is its local X axis.
 - `Reset(pos, rot)` teleports the car, stops it and clears its wheels, drivetrain, assists and controller state, such as to respawn at a checkpoint.
 - `Config()` returns a copy of the car's tuning. The tuning is fixed for the car's lifetime, and each `Wheels[i].Config` is a copy for reading; to drive with different tuning, create a new `Vehicle`.
@@ -114,7 +114,7 @@ wheels:
 | `wheels` | 1 to 32 wheels with unique names, in a fixed order |
 | `anchor`, `radius`, `width`, `restLength` | Top of the suspension, wheel radius, optional tire width for `"cylinder"` casts (`0` defaults to `0.6 * radius`, non-zero `>= 0.001`) and unloaded suspension length |
 | `stiffness`, `damping`, `maxForce` | Spring rate in N/m, damper rate in N·s/m and an optional force cap (0 leaves it uncapped) |
-| `friction` | Tire friction coefficient: combined with ground collider friction (or `SurfaceResolver`) to set the tire's traction limit |
+| `friction` | Tire friction coefficient: sets the tire's traction limit, scaled per contact by `SurfaceResolver` when one is set |
 | `steer`, `drive`, `brake`, `handbrake` | Which inputs the wheel receives |
 | `antiRollBars` | Optional paired axle anti-roll bars (`leftWheel`, `rightWheel`, `stiffness`) transferring roll-resisting load without stiffening symmetric two-wheel bumps; mutually exclusive with `motorcycle` |
 | `tireCurve` | Optional longitudinal/lateral slip-curve tire model (`longitudinalPeakSlip`, `longitudinalPeakGrip`, `longitudinalSlideSlip`, `longitudinalSlideGrip`, `lateralPeakSlipAngle`, `lateralPeakGrip`, `lateralSlideSlipAngle`, `lateralSlideGrip`) scaling traction smoothly from peak grip to kinetic slide grip; mutually exclusive with `track` |

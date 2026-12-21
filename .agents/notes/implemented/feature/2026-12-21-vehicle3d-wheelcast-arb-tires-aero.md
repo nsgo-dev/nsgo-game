@@ -29,8 +29,8 @@ All additions must keep `ReferenceConfig()` and `TestVehicleGoldenTrajectory` (`
 ### Per-surface friction, static collider metadata, and slip telemetry (`pkg/vehicle3d/dynamics.go`, `pkg/vehicle3d/vehicle.go`, `pkg/vehicle3d/drivetrain.go`)
 
 - `Wheel` exposes `GroundTriMesh`, `GroundHeightfield`, `GroundVoxel`, `MaterialIndex`, `SlipAngle` (in `(-pi/2, pi/2)` via `detmath.Atan2`, smoothly tapered to 0 below 0.25 m/s), and `SkidIntensity` (in `[0, 1]` combining friction overload, `SlipRatio`, and `SlipAngle`, gated by wheel motion).
-- Without `Vehicle.SurfaceResolver`, raw collider friction (`Body.Material.Friction`, `Body.Friction`, `TriMesh.Friction`, `Heightfield.Friction`, or `Voxel.Friction`) is normalized relative to `physics3d`'s default `0.5` (`rawFriction / 0.5`). Default `0.5` colliders yield an exact `1.0` scale, preserving existing tuning and `TestVehicleGoldenTrajectory` bit-for-bit while low-friction ice colliders (such as `0.05`) immediately drop effective tire grip to `0.1x`.
-- Setting `Vehicle.SurfaceResolver` receives a stack-allocated `SurfaceHit` and returns `SurfaceProperties{FrictionScale, RollingResistance, MaterialIndex}`; `DefaultSurfaceProperties(hit)` provides the normalized collider baseline.
+- Collider friction is opt-in: without `Vehicle.SurfaceResolver` the per-wheel friction scale stays `1.0`, so ground friction a scene tunes for chassis contacts (the racing3d template's `0.8` road) or a frictionless `0` floor leaves tire grip and existing handling unchanged (`TestGroundColliderFrictionRequiresSurfaceResolver`).
+- Setting `Vehicle.SurfaceResolver` receives a stack-allocated `SurfaceHit` and returns `SurfaceProperties{FrictionScale, RollingResistance, MaterialIndex}`; `DefaultSurfaceProperties(hit)` normalizes raw collider friction (`Body.Material.Friction`, `Body.Friction`, `TriMesh.Friction`, `Heightfield.Friction`, or `Voxel.Friction`) relative to `physics3d`'s default `0.5` (`rawFriction / 0.5`), so `0.05` ice drops effective tire grip to `0.1x`; assigning `car.SurfaceResolver = vehicle3d.DefaultSurfaceProperties` turns that on for every contact.
 
 ### Ackermann steering, speed-sensitive steering, slip-curve tires, and aero downforce (`pkg/vehicle3d/dynamics.go`, `pkg/vehicle3d/drivetrain.go`)
 
@@ -52,7 +52,11 @@ Casting directly from `anchor` by `RestLength` is simpler, but when a wheel appr
 
 ### Multiplying tire friction directly by raw collider friction (`wc.Friction * colliderFriction`)
 
-Using raw collider friction without normalization would halve grip on every existing scene built with `physics3d.NewStaticBody` / `NewTriMeshCollider` (whose default friction is `0.5`) and break `TestVehicleGoldenTrajectory`. Normalizing by `defaultColliderFriction = 0.5` keeps default scenes bit-identical while making `0.05` ice and `0.8` high-grip surfaces respond automatically out of the box.
+Using raw collider friction without normalization would halve grip on every existing scene built with `physics3d.NewStaticBody` / `NewTriMeshCollider` (whose default friction is `0.5`) and break `TestVehicleGoldenTrajectory`. Normalizing by `defaultColliderFriction = 0.5` keeps default-friction scenes bit-identical inside `DefaultSurfaceProperties`.
+
+### Applying normalized collider friction to every vehicle by default
+
+Scaling grip whenever no resolver is set silently retuned every scene whose ground friction is not `0.5`: the racing3d template's `0.8` road gave every car `1.6x` grip and a different AI racing line, and a frictionless `0` floor (used so the chassis box slides) stopped cars from driving at all. Gating the scale on `SurfaceResolver` keeps v1 handling for existing scenes while `DefaultSurfaceProperties` remains a one-line opt-in.
 
 ### Folding `ext.v2` telemetry unconditionally into the v1 checksum stream
 
@@ -60,5 +64,5 @@ Hashing `GroundTriMesh`, `SlipRatio`, `SlipAngle`, and `SkidIntensity` unconditi
 
 ## Consequences
 
-- **Benefits**: `pkg/vehicle3d` gains curb-climbing/crack-bridging sphere and cylinder wheel sweeps, roll-reducing anti-roll bars that leave symmetric bumps untouched, automatic collider friction plus custom `SurfaceResolver` overrides and static collider/slip/skid telemetry, geometric Ackermann and speed-sensitive steering, peak-to-slide slip-curve tires, and speed-squared aero downforce — all deterministic, zero-allocation per step, YAML round-trippable, and arm64 FMA-free.
+- **Benefits**: `pkg/vehicle3d` gains curb-climbing/crack-bridging sphere and cylinder wheel sweeps, roll-reducing anti-roll bars that leave symmetric bumps untouched, opt-in collider friction and custom `SurfaceResolver` overrides and static collider/slip/skid telemetry, geometric Ackermann and speed-sensitive steering, peak-to-slide slip-curve tires, and speed-squared aero downforce — all deterministic, zero-allocation per step, YAML round-trippable, and arm64 FMA-free.
 - **Costs**: `Vehicle` allocates three additional per-wheel scratch slices (`ackermannWheelbase`, `wheelSurfaceScale`, `wheelRolling`), and `Vehicle.Checksum()` maintains layered `"ext.v1"` and `"ext.v2"` suffixes so legacy v1 and PR #4494 checksums remain stable.

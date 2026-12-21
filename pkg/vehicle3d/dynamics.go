@@ -186,14 +186,15 @@ func shapeCastGround(world *physics3d.World, shape physics3d.Shape, origin physi
 	return physics3d.RaycastHit{}, false
 }
 
-// resolveWheelSurface returns the effective friction multiplier, rolling resistance coefficient,
-// and material index for a grounded wheel hit.
+// resolveWheelSurface returns the effective friction multiplier, rolling resistance coefficient, and material index for a grounded wheel hit.
+//
+// Ground collider friction only affects tire grip when Vehicle.SurfaceResolver is set (DefaultSurfaceProperties opts in to the normalized collider friction). Without a resolver the scale stays 1, so collider friction that a scene tunes for chassis contacts (or a frictionless floor) never silently changes tire grip.
 func (v *Vehicle) resolveWheelSurface(wheelIdx int, hit physics3d.RaycastHit) (frictionScale, rollingRes float32, matIndex int) {
-	rawF := rawHitFriction(hit)
 	rollingRes = v.cfg.RollingResistance
 	if v.SurfaceResolver == nil {
-		return normalizedColliderFriction(rawF), rollingRes, 0
+		return 1, rollingRes, 0
 	}
+	rawF := rawHitFriction(hit)
 	props := v.SurfaceResolver(SurfaceHit{
 		WheelIndex:       wheelIdx,
 		Point:            hit.Point,
