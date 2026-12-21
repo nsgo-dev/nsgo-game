@@ -121,6 +121,8 @@ type SceneDoc struct {
 	Lighting2D *Lighting2DDoc `yaml:"lighting2d,omitempty"`
 	// Modulate is an optional hex color ("#rrggbb" or "#rrggbbaa") multiplying every layer of the scene; empty leaves the scene untinted.
 	Modulate string `yaml:"modulate,omitempty"`
+	// SoundZoneDefaultBus optionally names the audio bus that stays at full weight while the listener is outside every soundZone, the default bus of the scene's sound.ZoneRouter. A soundZone's bus is silent outside every zone unless it is this bus, so a scene whose zones sit on the bus its sounds play on (such as "effects", for room reverb) sets it to that bus: the bus then plays dry outside the zones and only the zones' sends fade in and out. Empty leaves no bus active outside the zones. In a scene that inherits another, a SoundZoneDefaultBus set replaces the base's. All versions accept it.
+	SoundZoneDefaultBus string `yaml:"soundZoneDefaultBus,omitempty"`
 	// Camera holds the default camera transform for world-space layers. Nil leaves world space untransformed.
 	Camera *CameraDoc `yaml:"camera,omitempty"`
 	// Environment holds 3D sky, ambient/IBL lighting, fog, tone mapping and exposure settings. Version 4.
@@ -1096,13 +1098,13 @@ func (s *SoundEmitterDoc) Clone() *SoundEmitterDoc {
 
 // SoundZoneDoc changes the active bus while the listener is inside an object region.
 type SoundZoneDoc struct {
-	// Bus is the audio bus sounds play through while the listener is inside the zone.
+	// Bus is the audio bus sounds play through while the listener is inside the zone. Outside every zone it is silent unless it is the scene's soundZoneDefaultBus.
 	Bus string `yaml:"bus"`
 	// Fade is the crossfade time in seconds when the listener enters or leaves the zone; 0 switches at once.
 	Fade float32 `yaml:"fade,omitempty" schema:"minimum=0"`
-	// ReverbSend is the reverb send amount from 0 to 1 while the listener is inside the zone.
+	// ReverbSend is the reverb send amount from 0 to 1 while the listener is inside the zone. Sends are mixed only in software: on a sound.SoftwareMixer, or on a sound.Mixer after EnableSoftwareOutput; a Mixer playing through the platform's native audio ignores them.
 	ReverbSend float32 `yaml:"reverbSend,omitempty" schema:"minimum=0,maximum=1"`
-	// SendBus optionally names the auxiliary send bus driven by ReverbSend; empty defaults to "reverb".
+	// SendBus optionally names the auxiliary send bus driven by ReverbSend; empty defaults to "reverb". Like ReverbSend, it takes effect only on a software mixer.
 	SendBus string `yaml:"sendBus,omitempty"`
 	// Priority resolves overlapping sound zones; higher values win.
 	Priority int `yaml:"priority,omitempty"`
@@ -2437,6 +2439,9 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 			field = "virtualHeight"
 		}
 		return fieldErr([]string{field}, "sceneformat: virtualWidth (%v) and virtualHeight (%v) must both be positive or both be 0", doc.VirtualWidth, doc.VirtualHeight)
+	}
+	if doc.SoundZoneDefaultBus != "" && strings.TrimSpace(doc.SoundZoneDefaultBus) != doc.SoundZoneDefaultBus {
+		return fieldErr([]string{"soundZoneDefaultBus"}, "sceneformat: soundZoneDefaultBus %q must not be blank or start or end with spaces", doc.SoundZoneDefaultBus)
 	}
 	if doc.BackgroundColor != "" {
 		if _, err := csscolor.Parse(doc.BackgroundColor); err != nil {

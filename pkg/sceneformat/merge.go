@@ -134,6 +134,7 @@ func (m *sceneMerger) run() *MergeResult {
 	out.AmbientColor = mergeScalar(m, &sceneSide, conflictCtx{scope: "scene"}, "ambientColor", m.base.AmbientColor, m.ours.AmbientColor, m.theirs.AmbientColor)
 	out.Lighting2D = m.mergeLighting2D(&sceneSide, m.base.Lighting2D, m.ours.Lighting2D, m.theirs.Lighting2D)
 	out.Modulate = mergeScalar(m, &sceneSide, conflictCtx{scope: "scene"}, "modulate", m.base.Modulate, m.ours.Modulate, m.theirs.Modulate)
+	out.SoundZoneDefaultBus = mergeScalar(m, &sceneSide, conflictCtx{scope: "scene"}, "soundZoneDefaultBus", m.base.SoundZoneDefaultBus, m.ours.SoundZoneDefaultBus, m.theirs.SoundZoneDefaultBus)
 	out.Camera = m.mergeCamera(&sceneSide, m.base.Camera, m.ours.Camera, m.theirs.Camera)
 	out.Environment = m.mergeEnvironment(&sceneSide, m.base.Environment, m.ours.Environment, m.theirs.Environment)
 	out.ParameterValues = m.mergeAnyMap(&sceneSide, conflictCtx{scope: "scene"}, "parameterValues", m.base.ParameterValues, m.ours.ParameterValues, m.theirs.ParameterValues)

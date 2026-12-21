@@ -1264,6 +1264,7 @@ func (m *AcousticMaterialDoc) Resolve() sound.AcousticMaterial {
 // collider acoustic materials (from ObjectDoc.AcousticMaterial) from doc against the node tree
 // nodes built by BuildNodes3D, attaching each *SoundEmitter3D, sound.Zone, and *SoundPortal3D to
 // its *scene3d.Node under scene3d.AttachmentSoundEmitter, AttachmentSoundZone, and AttachmentSoundPortal.
+// The zones' router takes SceneDoc.SoundZoneDefaultBus as its default bus.
 func BuildSoundEmitters3D(doc *SceneDoc, nodes *Nodes3D, resolver SoundResolver) (*SoundScene3D, error) {
 	if doc == nil || nodes == nil {
 		return &SoundScene3D{
@@ -1344,7 +1345,7 @@ func BuildSoundEmitters3D(doc *SceneDoc, nodes *Nodes3D, resolver SoundResolver)
 		}
 	}
 	if len(zones) > 0 {
-		out.Zones = sound.NewZoneRouter("", zones...)
+		out.Zones = sound.NewZoneRouter(doc.SoundZoneDefaultBus, zones...)
 	}
 	return out, nil
 }

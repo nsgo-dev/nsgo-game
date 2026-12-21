@@ -147,22 +147,23 @@ func (r *sceneResolver) file(path string) (*SceneDoc, error) {
 // resolve returns the self-contained copy of the validated doc; path names doc's file in errors, or is empty for the scene passed to Resolve.
 func (r *sceneResolver) resolve(doc *SceneDoc, path string) (*SceneDoc, error) {
 	own := &SceneDoc{
-		Version:         doc.Version,
-		Name:            doc.Name,
-		NavMesh:         doc.NavMesh,
-		Lightmaps:       doc.Lightmaps,
-		VirtualWidth:    doc.VirtualWidth,
-		VirtualHeight:   doc.VirtualHeight,
-		BackgroundColor: doc.BackgroundColor,
-		AmbientColor:    doc.AmbientColor,
-		Lighting2D:      doc.Lighting2D.Clone(),
-		Modulate:        doc.Modulate,
-		Camera:          cloneCamera(doc.Camera),
-		Environment:     doc.Environment.Clone(),
-		Tilemaps:        cloneTilemaps(doc.Tilemaps),
-		Parameters:      cloneSceneParameters(doc.Parameters),
-		Partition:       doc.Partition.Clone(),
-		DataLayers:      cloneDataLayers(doc.DataLayers),
+		Version:             doc.Version,
+		Name:                doc.Name,
+		NavMesh:             doc.NavMesh,
+		Lightmaps:           doc.Lightmaps,
+		VirtualWidth:        doc.VirtualWidth,
+		VirtualHeight:       doc.VirtualHeight,
+		BackgroundColor:     doc.BackgroundColor,
+		AmbientColor:        doc.AmbientColor,
+		Lighting2D:          doc.Lighting2D.Clone(),
+		Modulate:            doc.Modulate,
+		SoundZoneDefaultBus: doc.SoundZoneDefaultBus,
+		Camera:              cloneCamera(doc.Camera),
+		Environment:         doc.Environment.Clone(),
+		Tilemaps:            cloneTilemaps(doc.Tilemaps),
+		Parameters:          cloneSceneParameters(doc.Parameters),
+		Partition:           doc.Partition.Clone(),
+		DataLayers:          cloneDataLayers(doc.DataLayers),
 	}
 	if doc.Layers != nil {
 		own.Layers = make([]LayerDoc, len(doc.Layers))
@@ -243,6 +244,9 @@ func (r *sceneResolver) inherit(doc, own *SceneDoc) (*SceneDoc, error) {
 	}
 	if own.Modulate != "" {
 		out.Modulate = own.Modulate
+	}
+	if own.SoundZoneDefaultBus != "" {
+		out.SoundZoneDefaultBus = own.SoundZoneDefaultBus
 	}
 	if own.Camera != nil {
 		out.Camera = own.Camera
