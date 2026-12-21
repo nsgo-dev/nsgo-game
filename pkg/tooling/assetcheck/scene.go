@@ -2684,9 +2684,22 @@ func yamlFieldErrorObject(root *yaml.Node, steps []string) string {
 	return ""
 }
 
+// partitionModels loads the models a partitioned scene's objects name, through the checker's model cache, so checkPartition sizes model objects by their geometry as `game release` does. A model that does not resolve or load yields an empty document, which places its object by its pivot: the object's own model check reports that model.
+type partitionModels struct{ s *sceneCheck }
+
+// Model implements sceneformat.ModelResolver.
+func (m partitionModels) Model(ref string) (*gltf.Document, error) {
+	if p, err := resolve(m.s.project, ref); err == nil && m.s.fileMissing(p) == nil {
+		if doc := m.s.loadModel(p); doc != nil {
+			return doc, nil
+		}
+	}
+	return &gltf.Document{}, nil
+}
+
 // checkPartition validates partition budgets (maxObjectsPerCell) and refuses cross-cell connections whose target is not alwaysLoaded, reporting exact file and line diagnostics in s.path.
 func (s *sceneCheck) checkPartition(doc *sceneformat.SceneDoc, ownConnOffset int) {
-	report, err := sceneformat.CheckPartition(doc, sceneformat.PartitionOptions{Source: s.path})
+	report, err := sceneformat.CheckPartition(doc, sceneformat.PartitionOptions{Source: s.path, Resolver: partitionModels{s}})
 	if err != nil {
 		line, col := s.pos("partition")
 		s.problemAt(s.path, line, col, "%v", err)

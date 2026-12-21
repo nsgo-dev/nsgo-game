@@ -153,3 +153,63 @@ connections:
 		}
 	})
 }
+
+func TestCheckPartitionSizesModelObjects(t *testing.T) {
+	scene := `version: 4
+partition:
+  cellSize: 32
+  loadRadius: 1
+  unloadRadius: 2
+  plane: xz
+  maxObjectsPerCell: 1
+  grids:
+    - name: far
+      cellSize: 128
+      loadRadius: 1
+      unloadRadius: 2
+layers:
+  - name: world
+    objects:
+      - id: castle
+        x: 16
+        posZ: 16
+        model: models/castle.obj
+      - id: rock
+        x: 10
+        posZ: 10
+`
+	// The castle is 96 units square, so it goes to the far grid and leaves the rock alone in its 32-unit cell.
+	report, err := assetcheck.Check(fstest.MapFS{
+		"scenes/world.scene.yaml": {Data: []byte(scene)},
+		"models/castle.obj":       {Data: []byte("o Castle\nv -48 0 -48\nv 48 0 -48\nv 48 20 48\nv -48 20 48\nf 1 2 3\nf 1 3 4\n")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Problems) != 0 {
+		t.Fatalf("problems = %v, want none", report.Problems)
+	}
+
+	// A model that does not load is reported once, by the model check, and its object is placed by its pivot.
+	report, err = assetcheck.Check(fstest.MapFS{
+		"scenes/world.scene.yaml": {Data: []byte(scene)},
+		"models/castle.obj":       {Data: []byte("o Castle\nf 1 2 3\n")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var model, budget int
+	for _, p := range report.Problems {
+		switch {
+		case p.File == "models/castle.obj":
+			model++
+		case strings.Contains(p.Message, "maxObjectsPerCell"):
+			budget++
+		default:
+			t.Errorf("unexpected problem %s:%d: %s", p.File, p.Line, p.Message)
+		}
+	}
+	if model != 1 || budget != 1 {
+		t.Fatalf("problems = %v, want one against the model and one over-budget cell", report.Problems)
+	}
+}
