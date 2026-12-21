@@ -571,39 +571,3 @@ func writeMiniGameSubpackages(dir string, pb PresetBuild) (func() error, error) 
 	}
 	return func() error { return os.WriteFile(nsgoPath, orig, info.Mode().Perm()) }, nil
 }
-
-// filterMeasuredResources removes files excluded by include/exclude or pruned as unreferenced from MeasureDir results before computing delivery layout and caps.
-func filterMeasuredResources(groups []toolingassets.Group, loose []toolingassets.File, include, exclude, pruned []string) ([]toolingassets.Group, []toolingassets.File) {
-	if len(include) == 0 && len(exclude) == 0 && len(pruned) == 0 {
-		return groups, loose
-	}
-	prunedSet := make(map[string]bool, len(pruned))
-	for _, p := range pruned {
-		prunedSet[p] = true
-	}
-	allow := func(rel string) bool {
-		if prunedSet[rel] {
-			return false
-		}
-		return project.MatchAssetFilter(include, exclude, rel)
-	}
-	var keptLoose []toolingassets.File
-	for _, f := range loose {
-		if allow("resources/" + f.Path) {
-			keptLoose = append(keptLoose, f)
-		}
-	}
-	var keptGroups []toolingassets.Group
-	for _, g := range groups {
-		var keptFiles []toolingassets.File
-		for _, f := range g.Files {
-			if allow("resources/" + f.Path) {
-				keptFiles = append(keptFiles, f)
-			}
-		}
-		if len(keptFiles) > 0 {
-			keptGroups = append(keptGroups, toolingassets.Group{Name: g.Name, Files: keptFiles})
-		}
-	}
-	return keptGroups, keptLoose
-}

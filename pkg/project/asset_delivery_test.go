@@ -144,3 +144,59 @@ func TestAssetDeliveryRejectsInvalidPlacement(t *testing.T) {
 		})
 	}
 }
+
+func TestParseByteSizeUnits(t *testing.T) {
+	for in, want := range map[string]int64{
+		"4MiB":     4 << 20,
+		"512KiB":   512 << 10,
+		"4MB":      4_000_000,
+		"1024B":    1024,
+		"2GiB":     2 << 30,
+		"3GB":      3_000_000_000,
+		"4 MiB":    4 << 20,
+		" 30MiB\t": 30 << 20,
+		"4194304":  4 << 20,
+		"0":        0,
+		"":         0,
+	} {
+		got, err := project.ParseByteSize(in)
+		if err != nil || got != want {
+			t.Errorf("ParseByteSize(%q) = %d, %v, want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"-1", "-4MiB", "4XB", "4mib", "MiB", "1.5", "1.5MiB", "true", "9223372036854775807KiB", "9223372036854775808"} {
+		if got, err := project.ParseByteSize(in); err == nil {
+			t.Errorf("ParseByteSize(%q) = %d, want an error", in, got)
+		}
+	}
+}
+
+// TestParseByteSizeAcceptsWhatDeliveryCapsAccept writes each value as caps.main and caps.total in game.yaml and checks that ParseByteSize accepts the same values with the same results and refuses the rest.
+func TestParseByteSizeAcceptsWhatDeliveryCapsAccept(t *testing.T) {
+	head := assetsHead + "export:\n  presets:\n    - platform: minigame\n      delivery:\n        caps:\n"
+	for _, in := range []string{
+		"4MiB", "512KiB", "4MB", "1024B", "1024", "0", "8GiB", "3GB", "4 MiB", "", "~", "null",
+		"0x10", "0o17", "1_000", "+5", "9223372036854775807",
+		"-1", "-4MiB", "4XB", "4mib", "MiB", "1.5", "1.5MiB", "true", "no", ".inf", "9223372036854775808", "9223372036854775807KiB", "4MiB4", "four",
+	} {
+		for _, field := range []string{"main", "total"} {
+			f, yamlErr := project.Parse([]byte(head + "          " + field + ": " + in + "\n"))
+			got, err := project.ParseByteSize(in)
+			if (yamlErr == nil) != (err == nil) {
+				t.Errorf("caps.%s %q: game.yaml error %v, ParseByteSize error %v", field, in, yamlErr, err)
+				continue
+			}
+			if yamlErr != nil {
+				continue
+			}
+			caps := f.Export.Presets[0].Delivery.Caps
+			want := caps.Main
+			if field == "total" {
+				want = caps.Total
+			}
+			if got != want {
+				t.Errorf("caps.%s %q: game.yaml decodes %d, ParseByteSize %d", field, in, want, got)
+			}
+		}
+	}
+}

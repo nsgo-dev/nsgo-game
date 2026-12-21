@@ -1388,7 +1388,7 @@ func planDeliveriesForPresets(absDir string, targets []string, settings Settings
 	}
 	out := make([]DeliveryPlan, 0, len(matched))
 	for _, m := range matched {
-		fg, fl := filterMeasuredResources(groups, loose, m.preset.Include, m.preset.Exclude, pruned)
+		fg, fl := toolingassets.FilterResources(groups, loose, m.preset, pruned)
 		rep, err := toolingassets.LayoutWithOptions(toolingassets.LayoutOptions{
 			Platform:   m.target,
 			Delivery:   m.preset.Delivery,

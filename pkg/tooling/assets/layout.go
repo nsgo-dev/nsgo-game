@@ -105,6 +105,40 @@ func MeasureDir(resourcesDir string) (groups []Group, looseMain []File, err erro
 	return groups, looseMain, nil
 }
 
+// FilterResources keeps the MeasureDir groups and loose files that preset ships, with the same rules game release applies before it lays out the preset's delivery packages and checks their caps: a file stays when its project-relative path (resources/ followed by File.Path) passes project.MatchAssetFilter with preset.Include and preset.Exclude and is not listed in pruned. pruned holds project-relative paths left out of the release, such as the unreferenced assets game release -prune-unused removes; pass nil when nothing is pruned. Groups left without files are dropped and group order is kept. The inputs are never modified; when the preset has no filter and nothing is pruned they are returned as they are.
+func FilterResources(groups []Group, loose []File, preset project.Preset, pruned []string) ([]Group, []File) {
+	if len(preset.Include) == 0 && len(preset.Exclude) == 0 && len(pruned) == 0 {
+		return groups, loose
+	}
+	prunedSet := make(map[string]bool, len(pruned))
+	for _, p := range pruned {
+		prunedSet[p] = true
+	}
+	allow := func(f File) bool {
+		rel := "resources/" + f.Path
+		return !prunedSet[rel] && project.MatchAssetFilter(preset.Include, preset.Exclude, rel)
+	}
+	var keptLoose []File
+	for _, f := range loose {
+		if allow(f) {
+			keptLoose = append(keptLoose, f)
+		}
+	}
+	var keptGroups []Group
+	for _, g := range groups {
+		var keptFiles []File
+		for _, f := range g.Files {
+			if allow(f) {
+				keptFiles = append(keptFiles, f)
+			}
+		}
+		if len(keptFiles) > 0 {
+			keptGroups = append(keptGroups, Group{Name: g.Name, Files: keptFiles})
+		}
+	}
+	return keptGroups, keptLoose
+}
+
 // ApplyLayout rearranges the built package directory pkgDir for target
 // according to planned:
 //
