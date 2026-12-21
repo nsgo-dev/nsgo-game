@@ -1003,7 +1003,7 @@ func (p *Project) isPrefabFileRef(root string, n *yaml.Node) bool {
 }
 
 // sceneOnlyFields are the top-level fields of a sceneformat.SceneDoc that a scene object (sceneformat.ObjectDoc) does not have.
-var sceneOnlyFields = []string{"navMesh", "lightmaps", "virtualWidth", "virtualHeight", "backgroundColor", "ambientColor", "environment", "tilemaps", "layerOverrides", "parameterValues", "partition", "connections"}
+var sceneOnlyFields = []string{"navMesh", "lightmaps", "virtualWidth", "virtualHeight", "backgroundColor", "ambientColor", "soundZoneDefaultBus", "environment", "tilemaps", "layerOverrides", "parameterValues", "partition", "connections"}
 
 // sceneShaped reports whether the prefab document doc is shaped like a scene: its layers are a sequence (an object's layers is a bit mask), or it sets a field only a scene has.
 func sceneShaped(doc *yaml.Node) bool {

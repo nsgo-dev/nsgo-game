@@ -596,3 +596,41 @@ func TestZoneRouterSendRampAndSetZonesReset(t *testing.T) {
 		t.Fatalf("after SetZones, ActiveBus() = %q, want outdoor", r.ActiveBus())
 	}
 }
+
+func TestZoneRouterDefaultBusSharedWithZoneStartsAndStaysFull(t *testing.T) {
+	hall := sound.Zone{
+		Name:       "hall",
+		Shape:      sound.RectZone{X: 0, Y: 0, Width: 20, Height: 20},
+		Bus:        "effects",
+		ReverbSend: 0.6,
+		Fade:       400 * time.Millisecond,
+	}
+	r := sound.NewZoneRouter("effects", hall)
+
+	// The listener starts outside every zone, so the default bus is at full weight before any Step even though the zone tracks the same bus.
+	if w := r.BusWeight("effects"); w != 1 {
+		t.Fatalf("effects weight before the first Step = %v, want 1", w)
+	}
+	for _, step := range []struct {
+		pos              math2d.Vec2
+		name             string
+		weight, sendWant float32
+	}{
+		{math2d.V2(-10, 5), "outside", 1, 0},
+		{math2d.V2(5, 5), "entering, halfway", 1, 0.3},
+		{math2d.V2(5, 5), "inside", 1, 0.6},
+		{math2d.V2(-10, 5), "leaving, halfway", 1, 0.3},
+		{math2d.V2(-10, 5), "left", 1, 0},
+	} {
+		r.Step2D(step.pos, 200*time.Millisecond)
+		if w, s := r.BusWeight("effects"), r.SendAmount(""); !near(w, step.weight) || !near(s, step.sendWant) {
+			t.Fatalf("%s: effects weight %v, send %v; want %v, %v", step.name, w, s, step.weight, step.sendWant)
+		}
+	}
+
+	// SetZones keeps the router outside every zone, so the shared default bus stays at full weight.
+	r.SetZones(hall)
+	if w := r.BusWeight("effects"); w != 1 {
+		t.Fatalf("effects weight after SetZones = %v, want 1", w)
+	}
+}

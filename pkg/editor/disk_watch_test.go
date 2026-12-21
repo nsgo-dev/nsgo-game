@@ -787,6 +787,7 @@ func TestDiskWatchMergePreservesNestedChildrenAndV4Environment(t *testing.T) {
 		},
 		Tonemapping: sceneformat.TonemapACES,
 	}
+	diskDoc.SoundZoneDefaultBus = "effects"
 	diskDoc.Layers[heroLayerIdx].Objects[heroObjIdx].Children = append(diskDoc.Layers[heroLayerIdx].Objects[heroObjIdx].Children, sceneformat.ObjectDoc{
 		ID:   "shield",
 		Name: "Shield",
@@ -833,6 +834,9 @@ func TestDiskWatchMergePreservesNestedChildrenAndV4Environment(t *testing.T) {
 	}
 	if ed.Doc.Environment == nil || ed.Doc.Environment.Sky == nil || ed.Doc.Environment.Sky.Color != "#336699" || ed.Doc.Environment.Tonemapping != sceneformat.TonemapACES {
 		t.Fatalf("merged Environment = %+v, want SkyColor #336699 and TonemapACES", ed.Doc.Environment)
+	}
+	if ed.Doc.SoundZoneDefaultBus != "effects" {
+		t.Fatalf("merged SoundZoneDefaultBus = %q, want the disk edit effects", ed.Doc.SoundZoneDefaultBus)
 	}
 	camObj, _, _ := ed.FindObject("cam3d")
 	if camObj == nil || camObj.Camera == nil || !camObj.Camera.Current {

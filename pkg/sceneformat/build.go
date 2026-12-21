@@ -133,7 +133,7 @@ type BuiltScene struct {
 	SoundEmitters []*SoundEmitter2D
 	// AudioListeners2D are the 2D audio listeners built from the built-in "audio_listener2d" component, in document order.
 	AudioListeners2D []*AudioListener2D
-	// SoundZones is the 2D sound zone router built from ObjectDoc.SoundZone regions, or nil when the scene defines none.
+	// SoundZones is the 2D sound zone router built from ObjectDoc.SoundZone regions, with SceneDoc.SoundZoneDefaultBus as its default bus, or nil when the scene defines none.
 	SoundZones *sound.ZoneRouter
 	// SoundMixer, when set, receives live 2D listener updates and zone bus crossfade weights during UpdateSounds / Update.
 	SoundMixer *sound.Mixer
@@ -954,7 +954,7 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 	}
 	built.AudioListeners2D = audioListeners2D
 	if zones := ExtractSoundZones2D(doc); len(zones) > 0 {
-		built.SoundZones = sound.NewZoneRouter("", zones...)
+		built.SoundZones = sound.NewZoneRouter(doc.SoundZoneDefaultBus, zones...)
 	}
 
 	controllers, controllerByID, err := extractControllers(built, resolver)

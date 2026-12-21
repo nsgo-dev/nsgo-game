@@ -185,6 +185,8 @@ func sanitizeZone(z Zone) Zone {
 // ZoneRouter evaluates a list of spatial Zones against the listener's 2D or 3D position and
 // smoothly crossfades bus gains and auxiliary reverb send levels over each zone's Fade duration.
 //
+// Exactly one bus is at full weight at a time: the active zone's Bus inside a zone, and the default bus outside every zone. Every other tracked bus fades to weight 0, so a zone's Bus is silent wherever the listener is outside every zone unless it is also the default bus. To keep the bus sounds play on audible (dry) outside every zone while zones on it add reverb sends, make that bus the default bus; it then stays at weight 1 inside and outside the zones and only the sends fade.
+//
 // Stepping is deterministic on fixed dt and safe against NaN positions or non-positive durations.
 type ZoneRouter struct {
 	defaultBus     string
@@ -196,7 +198,7 @@ type ZoneRouter struct {
 	sendDeltas     map[string]float32
 }
 
-// NewZoneRouter creates a ZoneRouter with defaultBus active outside all zones and the given zones.
+// NewZoneRouter creates a ZoneRouter with defaultBus active outside all zones and the given zones. defaultBus starts at weight 1 (the listener starts outside every zone), even when a zone uses the same bus; an empty defaultBus leaves every zone bus silent outside the zones.
 func NewZoneRouter(defaultBus string, zones ...Zone) *ZoneRouter {
 	r := &ZoneRouter{
 		defaultBus: defaultBus,
@@ -262,6 +264,12 @@ func (r *ZoneRouter) SetZones(zones ...Zone) {
 	if r.sendLevels == nil {
 		r.sendLevels = map[string]float32{}
 	}
+	// Track the default bus before the zone buses: the listener starts outside every zone, so a default bus that a zone also uses must start at 1, not at a zone bus's 0.
+	if r.defaultBus != "" {
+		if _, ok := r.busWeights[r.defaultBus]; !ok {
+			r.busWeights[r.defaultBus] = 1
+		}
+	}
 	r.zones = r.zones[:0]
 	for _, z := range zones {
 		sz := sanitizeZone(z)
@@ -276,11 +284,6 @@ func (r *ZoneRouter) SetZones(zones ...Zone) {
 			if _, ok := r.sendLevels[sb]; !ok {
 				r.sendLevels[sb] = 0
 			}
-		}
-	}
-	if r.defaultBus != "" {
-		if _, ok := r.busWeights[r.defaultBus]; !ok {
-			r.busWeights[r.defaultBus] = 1
 		}
 	}
 	r.activeIdx = -1
