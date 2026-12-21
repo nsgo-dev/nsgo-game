@@ -12966,7 +12966,6 @@
 		"SoundMap": "SoundMap is a SoundResolver backed by a map of project-relative sound paths to SoundAsset values.",
 		"SoundPortal3D": "SoundPortal3D is a live 3D acoustic portal built from ObjectDoc.SoundPortal and attached to a scene3d.Node under scene3d.AttachmentSoundPortal.",
 		"SoundPortalDoc": "SoundPortalDoc places a rectangular 3D acoustic aperture (doorway or window) connecting two sound zones.",
-		"SoundPortalDoc.ClosedMaterial": "ClosedMaterial optionally names the built-in acoustic material applied when closed (\"concrete\", \"brick\", \"wood\", \"glass\", \"metal\", \"drywall\", \"fabric\", \"foliage\").",
 		"SoundPortalDoc.Openness": "Openness is the initial aperture openness in [0, 1] (0 closed, 1 fully open); omitted defaults to 1.",
 		"SoundPortalDoc.Size": "Size is the optional local aperture [width, height] in world units; zero uses the object's scale or defaults to 2 x 2.5.",
 		"SoundPortalDoc.ZoneA": "ZoneA is the name (object ID) of the first connected sound zone; empty represents open space outside all zones.",

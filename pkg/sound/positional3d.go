@@ -814,11 +814,22 @@ func (p *Playback3D) CutoffHz() float32 {
 // ApparentPosition returns the playback's current apparent 3D world position (shifted toward an
 // open AcousticPortal when routing around a wall, or equal to Position when direct).
 func (p *Playback3D) ApparentPosition() Vec3 {
-	if p == nil {
+	return p.apparentPos()
+}
+
+func (p *Playback3D) apparentPos() Vec3 {
+	if p == nil || !finiteVec3(p.pos) {
 		return Vec3{}
 	}
-	if p.acoustic.initialized {
-		return p.acoustic.cur.ApparentPosition
+	if p.acoustic.initialized && !p.opts.DisableOcclusion {
+		app := Vec3{
+			X: p.pos.X + p.acoustic.curOffset.X,
+			Y: p.pos.Y + p.acoustic.curOffset.Y,
+			Z: p.pos.Z + p.acoustic.curOffset.Z,
+		}
+		if finiteVec3(app) {
+			return app
+		}
 	}
 	return p.pos
 }
@@ -832,10 +843,12 @@ func (p *Playback3D) AcousticState() AcousticState {
 		return AcousticState{
 			DirectGain:       1,
 			WetSendGain:      1,
-			ApparentPosition: p.pos,
+			ApparentPosition: p.apparentPos(),
 		}
 	}
-	return p.acoustic.cur
+	st := p.acoustic.cur
+	st.ApparentPosition = p.apparentPos()
+	return st
 }
 
 // Occlusion returns the playback's current smoothed room-to-room occlusion factor in [0, 1].
@@ -910,7 +923,7 @@ func (p *Playback3D) recompute(l Listener3D) {
 	directGain := float32(1)
 	var acousticCutoff float32
 	if p.acoustic.initialized && !p.opts.DisableOcclusion {
-		evalPos = p.acoustic.cur.ApparentPosition
+		evalPos = p.apparentPos()
 		directGain = min(max(p.acoustic.cur.DirectGain, 0), 1)
 		acousticCutoff = p.acoustic.cur.CutoffHz
 	}
@@ -971,6 +984,29 @@ func (p *Playback3D) syncWetSend(m *Mixer) {
 	}
 	busID := m.rt.ensureBus(sendBus)
 	p.playback.SetWetSend(busID, extra)
+}
+
+// syncBusWetSends refreshes pre-occlusion wet sends for all live and fading 3D playbacks
+// in bus (or across all buses when bus == "").
+func (m *Mixer) syncBusWetSends(bus string) {
+	if m == nil || m.rt == nil {
+		return
+	}
+	for s := range m.sounds {
+		if bus != "" && s.Group != bus {
+			continue
+		}
+		for _, p := range s.live {
+			if p.spatial != nil && !ended(m.cx, p.playback) {
+				p.spatial.syncWetSend(m)
+			}
+		}
+	}
+	for _, f := range m.fading {
+		if f.spatial != nil && (bus == "" || f.effect.Group == bus) && !ended(m.cx, f.playback) {
+			f.spatial.syncWetSend(m)
+		}
+	}
 }
 
 func (p *Playback3D) effectiveRate() float32 {

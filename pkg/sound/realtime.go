@@ -370,6 +370,7 @@ func (m *Mixer) SetBusSend(bus, sendBus string, amount float32) {
 			if m.rt != nil {
 				m.rt.setBusSend(bus, sendBus, 0)
 			}
+			m.syncBusWetSends(bus)
 		}
 		return
 	}
@@ -395,6 +396,7 @@ func (m *Mixer) SetBusSend(bus, sendBus string, amount float32) {
 	if m.rt != nil {
 		m.rt.setBusSend(bus, sendBus, amt)
 	}
+	m.syncBusWetSends(bus)
 }
 
 // BusSend returns the configured auxiliary send amount in [0, 1] from bus to sendBus on m,
@@ -429,6 +431,7 @@ func (m *Mixer) setZoneDefaultSends(sends map[string]float32) {
 		if m.rt != nil {
 			m.rt.setDefaultSends(nil)
 		}
+		m.syncBusWetSends("")
 		return
 	}
 	changed := len(m.zoneSends) != activeCount
@@ -461,6 +464,7 @@ func (m *Mixer) setZoneDefaultSends(sends map[string]float32) {
 	if m.rt != nil {
 		m.rt.setDefaultSends(m.zoneSends)
 	}
+	m.syncBusWetSends("")
 }
 
 // decodeSourcePCM attempts to decode src into immutable float32 PCM for software mixing.

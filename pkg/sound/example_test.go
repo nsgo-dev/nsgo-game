@@ -258,6 +258,6 @@ func ExampleAcousticEngine() {
 	fmt.Printf("earlyReflections: taps=%d firstDelay=%v\n", len(taps), taps[0].Delay.Round(time.Millisecond))
 	// Output:
 	// closed: gain=0.08 cutoff=500 pan=-0.45
-	// open: viaPortal=true gain=0.83 pan=0.45
+	// open: viaPortal=true gain=0.58 pan=0.41
 	// earlyReflections: taps=6 firstDelay=15ms
 }

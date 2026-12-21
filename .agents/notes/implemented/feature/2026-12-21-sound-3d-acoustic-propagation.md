@@ -21,7 +21,7 @@ Add a strictly additive, pure-Go 3D acoustic propagation layer across `pkg/sound
    - Per-voice exponential smoothing (`DefaultAcousticSmoothTime = 60ms`, log-frequency smoothing for `CutoffHz`, and source-relative apparent position offset smoothing so moving unobstructed voices never lag) combined with primed-aware 2 ms per-sample stereo gain/pan ramping in `SoftwareVoice` prevents zipper clicks while preserving instant `SetPaused(true)` silence.
 
 3. **Shortest-path `AcousticPortal` routing (`pkg/sound/acoustics.go`)**:
-   - `AcousticPortal` connects `ZoneA` and `ZoneB` via an oriented rectangular aperture with `Openness` in `[0, 1]` and `ClosedMaterial`.
+   - `AcousticPortal` connects `ZoneA` and `ZoneB` via an oriented rectangular aperture with `Openness` in `[0, 1]`.
    - When a source is occluded or in a different `Zone` (`ZoneRouter.ZoneAt3D`), `AcousticEngine` runs deterministic Dijkstra over open portals (`Openness > 0`), tightens aperture crossing points with two string-pulling passes, applies bend-angle diffraction attenuation and low-pass rolloff, and blends apparent 3D direction (`ApparentPosition`, stereo `Pan`, and HRTF `AzimuthDeg`/`ElevationDeg`) and transmission monotonically with `Openness`. Closing a portal (`Openness = 0`) smoothly restores full wall occlusion.
 
 4. **Lock-free zero-allocation early-reflection tap bank (`pkg/sound/early_reflections.go`)**:

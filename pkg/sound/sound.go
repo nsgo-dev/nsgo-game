@@ -465,6 +465,9 @@ func (m *Mixer) apply() {
 			}
 			p.playback.SetVolume(p.effectiveVolume(g))
 			setPlaybackPan(p.playback, m.effectivePan(p.basePan()))
+			if p.spatial != nil {
+				p.spatial.syncWetSend(m)
+			}
 		}
 	}
 	n := 0
@@ -484,6 +487,9 @@ func (m *Mixer) apply() {
 		}
 		f.playback.SetVolume(f.effectiveVolume(g))
 		setPlaybackPan(f.playback, m.effectivePan(f.basePan()))
+		if f.spatial != nil {
+			f.spatial.syncWetSend(m)
+		}
 		m.fading[n] = f
 		n++
 	}

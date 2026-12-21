@@ -48,5 +48,5 @@ func ExampleNewPhysics3DOccluder() {
 	fmt.Printf("open: viaPortal=%v gain=%.2f pan=%.2f\n", open.ViaPortal, open.DirectGain, listener.Pan(open.ApparentPosition))
 	// Output:
 	// closed: gain=0.08 cutoff=495 pan=-0.45
-	// open: viaPortal=true gain=0.82 pan=0.45
+	// open: viaPortal=true gain=0.57 pan=0.42
 }

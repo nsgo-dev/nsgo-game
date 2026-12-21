@@ -862,6 +862,9 @@ func (m *Mixer) stealVoice(v voiceRef, fade time.Duration) {
 			}
 			g := m.gain(f.effect.Group)
 			f.playback.SetVolume(f.effectiveVolume(g))
+			if f.spatial != nil {
+				f.spatial.syncWetSend(m)
+			}
 		})
 	})
 }
@@ -1142,6 +1145,9 @@ func (m *Mixer) setVoiceDuckTarget(s *Effect, pb *playback, target float32, atta
 		pb.duckLevel = target
 		if !ended(m.cx, pb.playback) {
 			pb.playback.SetVolume(pb.effectiveVolume(m.gain(s.Group)))
+			if pb.spatial != nil {
+				pb.spatial.syncWetSend(m)
+			}
 		}
 		return
 	}
@@ -1160,6 +1166,9 @@ func (m *Mixer) setVoiceDuckTarget(s *Effect, pb *playback, target float32, atta
 				return
 			}
 			pb.playback.SetVolume(pb.effectiveVolume(m.gain(s.Group)))
+			if pb.spatial != nil {
+				pb.spatial.syncWetSend(m)
+			}
 		})
 	})
 }
@@ -1259,11 +1268,17 @@ func (m *Mixer) applyBus(bus string) {
 		}
 		for _, p := range s.live {
 			p.playback.SetVolume(p.effectiveVolume(g))
+			if p.spatial != nil {
+				p.spatial.syncWetSend(m)
+			}
 		}
 	}
 	for _, f := range m.fading {
 		if f.effect.Group == bus && !ended(m.cx, f.playback) {
 			f.playback.SetVolume(f.effectiveVolume(g))
+			if f.spatial != nil {
+				f.spatial.syncWetSend(m)
+			}
 		}
 	}
 	for _, mu := range m.music {

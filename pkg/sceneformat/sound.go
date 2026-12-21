@@ -885,7 +885,7 @@ func (s *SoundScene3D) SetPortalOpenness(id string, openness float32) bool {
 	}
 	found := false
 	if sp, ok := s.PortalsByID[id]; ok && sp != nil {
-		if openness != openness {
+		if !isFinite(openness) {
 			openness = 0
 		} else {
 			openness = min(max(openness, 0), 1)
@@ -1129,23 +1129,16 @@ func buildSoundPortal3D(o *ObjectDoc, wt math3d.Transform) sound.AcousticPortal 
 	} else {
 		w, h = 2*sx, 2.5*sy
 	}
-	var closedMat sound.AcousticMaterial
-	if sp.ClosedMaterial != "" {
-		if mat, ok := sound.AcousticMaterialByName(sp.ClosedMaterial); ok {
-			closedMat = mat
-		}
-	}
 	return sound.AcousticPortal{
-		ID:             o.ID,
-		ZoneA:          sp.ZoneA,
-		ZoneB:          sp.ZoneB,
-		Position:       sound.Vec3(wt.Pos),
-		Normal:         sound.Vec3(wt.Rot.RotateVec3(math3d.Vec3{Z: -1})),
-		Up:             sound.Vec3(wt.Rot.RotateVec3(math3d.Vec3{Y: 1})),
-		Width:          w,
-		Height:         h,
-		Openness:       sp.EffectiveOpenness(),
-		ClosedMaterial: closedMat,
+		ID:       o.ID,
+		ZoneA:    sp.ZoneA,
+		ZoneB:    sp.ZoneB,
+		Position: sound.Vec3(wt.Pos),
+		Normal:   sound.Vec3(wt.Rot.RotateVec3(math3d.Vec3{Z: -1})),
+		Up:       sound.Vec3(wt.Rot.RotateVec3(math3d.Vec3{Y: 1})),
+		Width:    w,
+		Height:   h,
+		Openness: sp.EffectiveOpenness(),
 	}
 }
 

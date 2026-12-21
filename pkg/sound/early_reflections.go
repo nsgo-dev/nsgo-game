@@ -433,9 +433,10 @@ type EarlyReflectionBank struct {
 	engineInit bool
 
 	// Lock-free engine -> audio handoff.
-	pending atomic.Pointer[erTapSnapshot]
-	active  atomic.Bool
-	mono    atomic.Bool
+	pending          atomic.Pointer[erTapSnapshot]
+	appliedGenAtomic atomic.Uint64
+	audioActive      atomic.Bool
+	mono             atomic.Bool
 
 	// Audio-thread-only DSP state.
 	appliedGen       uint64
@@ -502,10 +503,22 @@ func (b *EarlyReflectionBank) Channels() int {
 	return b.channels
 }
 
-// Active reports whether the bank currently has a positive wet gain and at least one tap.
+// Active reports whether the bank currently has active reflections, a pending activation,
+// or an in-progress fade-out transition on the audio thread.
 // Safe to call concurrently from the audio thread without locks.
 func (b *EarlyReflectionBank) Active() bool {
-	return b != nil && b.active.Load()
+	if b == nil {
+		return false
+	}
+	if b.audioActive.Load() {
+		return true
+	}
+	snap := b.pending.Load()
+	return snap != nil && snap.gen != b.appliedGenAtomic.Load() && snap.state.active()
+}
+
+func (s erTapBankState) active() bool {
+	return s.wet > 0 && s.count > 0
 }
 
 // SetMono enables or disables mono accessibility mode on b, centering all stereo reflection taps
@@ -592,7 +605,6 @@ func (b *EarlyReflectionBank) publishSnapshot() {
 	b.genSeq++
 	snap := &erTapSnapshot{gen: b.genSeq, state: state}
 	b.pending.Store(snap)
-	b.active.Store(state.wet > 0 && state.count > 0)
 }
 
 func compileERTapState(wet float32, taps []EarlyReflectionTap, sampleRate, maxDelaySamples int) erTapBankState {
@@ -654,7 +666,15 @@ func (b *EarlyReflectionBank) syncAudioState() {
 		return
 	}
 	b.appliedGen = snap.gen
-	if !b.primed {
+	b.appliedGenAtomic.Store(snap.gen)
+	hadAudio := b.cur.active() || b.fadeLen > 0
+	if !b.primed || !hadAudio {
+		if snap.state.active() {
+			clear(b.ring)
+			b.writePos = 0
+			b.curZ = [MaxEarlyReflectionTaps]float32{}
+			b.prevZ = [MaxEarlyReflectionTaps]float32{}
+		}
 		b.cur = snap.state
 		b.prev = erTapBankState{}
 		b.fadePos = 0
@@ -689,43 +709,37 @@ func (b *EarlyReflectionBank) ProcessWetAdd(dst, src []float32) {
 		return
 	}
 	b.syncAudioState()
-	b.primed = true
 
 	ch := b.channels
 	frames := len(src) / ch
 	ring := b.ring
 	mask := b.ringMask
 	mono := b.mono.Load()
-	hasCur := b.cur.wet > 0 && b.cur.count > 0
+	hasCur := b.cur.active()
 	hasFade := b.fadeLen > 0
 
 	if !hasCur && !hasFade {
-		// Keep delay ring warm so enabling reflections mid-playback starts with real room history.
-		wp := b.writePos
-		if ch == 2 {
-			for f := range frames {
-				i := f * 2
-				ring[wp] = 0.5 * (src[i] + src[i+1])
-				wp = (wp + 1) & mask
-			}
-		} else {
-			for f := range frames {
-				ring[wp] = src[f]
-				wp = (wp + 1) & mask
-			}
+		if b.primed {
+			clear(b.ring)
+			b.writePos = 0
+			b.curZ = [MaxEarlyReflectionTaps]float32{}
+			b.prevZ = [MaxEarlyReflectionTaps]float32{}
+			b.prev = erTapBankState{}
+			b.primed = false
 		}
-		b.writePos = wp
+		b.audioActive.Store(false)
 		return
 	}
+	b.primed = true
 
 	wp := b.writePos
 	for f := range frames {
 		var inMono float32
 		if ch == 2 {
 			i := f * 2
-			inMono = 0.5 * (src[i] + src[i+1])
+			inMono = sanitizeSample32(0.5*sanitizeSample32(src[i]) + 0.5*sanitizeSample32(src[i+1]))
 		} else {
-			inMono = src[f]
+			inMono = sanitizeSample32(src[f])
 		}
 		ring[wp] = inMono
 
@@ -736,7 +750,7 @@ func (b *EarlyReflectionBank) ProcessWetAdd(dst, src []float32) {
 				s := ring[(wp-tap.delaySamples)&mask]
 				if tap.lpAlpha < 1 {
 					z := b.curZ[t] + tap.lpAlpha*(s-b.curZ[t])
-					if z > -1e-20 && z < 1e-20 {
+					if z != z || math.IsInf(float64(z), 0) || (z > -1e-20 && z < 1e-20) {
 						z = 0
 					}
 					b.curZ[t] = z
@@ -757,13 +771,13 @@ func (b *EarlyReflectionBank) ProcessWetAdd(dst, src []float32) {
 
 		if hasFade {
 			var prevL, prevR float32
-			if b.prev.wet > 0 && b.prev.count > 0 {
+			if b.prev.active() {
 				for t := range b.prev.count {
 					tap := &b.prev.taps[t]
 					s := ring[(wp-tap.delaySamples)&mask]
 					if tap.lpAlpha < 1 {
 						z := b.prevZ[t] + tap.lpAlpha*(s-b.prevZ[t])
-						if z > -1e-20 && z < 1e-20 {
+						if z != z || math.IsInf(float64(z), 0) || (z > -1e-20 && z < 1e-20) {
 							z = 0
 						}
 						b.prevZ[t] = z
@@ -802,6 +816,17 @@ func (b *EarlyReflectionBank) ProcessWetAdd(dst, src []float32) {
 		wp = (wp + 1) & mask
 	}
 	b.writePos = wp
+	if !b.cur.active() && b.fadeLen == 0 {
+		clear(b.ring)
+		b.writePos = 0
+		b.curZ = [MaxEarlyReflectionTaps]float32{}
+		b.prevZ = [MaxEarlyReflectionTaps]float32{}
+		b.prev = erTapBankState{}
+		b.primed = false
+		b.audioActive.Store(false)
+	} else {
+		b.audioActive.Store(true)
+	}
 }
 
 // EarlyReflections returns a BusEffect (also implementing StatefulBusEffect) that adds up to
@@ -850,10 +875,10 @@ func (e earlyReflectionsEffect) ProcessSamples(samples []float64, sampleRate, ch
 }
 
 func (e earlyReflectionsEffect) Instance(sampleRate, channels int) EffectInstance {
-	if !validStreamConfig(sampleRate, channels) || e.wet <= 0 || len(e.taps) == 0 {
+	if !validStreamConfig(sampleRate, channels) || channels > 2 || e.wet <= 0 || len(e.taps) == 0 {
 		return noopEffectInstance{}
 	}
-	bank := NewEarlyReflectionBank(sampleRate, min(channels, 2))
+	bank := NewEarlyReflectionBank(sampleRate, channels)
 	bank.Configure(e.wet, e.taps)
 	return bank
 }

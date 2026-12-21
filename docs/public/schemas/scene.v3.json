@@ -4748,20 +4748,6 @@
           "type": "number",
           "minimum": 0,
           "maximum": 1
-        },
-        "closedMaterial": {
-          "description": "ClosedMaterial optionally names the built-in acoustic material applied when closed (\"concrete\", \"brick\", \"wood\", \"glass\", \"metal\", \"drywall\", \"fabric\", \"foliage\").",
-          "type": "string",
-          "enum": [
-            "concrete",
-            "brick",
-            "wood",
-            "glass",
-            "metal",
-            "drywall",
-            "fabric",
-            "foliage"
-          ]
         }
       },
       "additionalProperties": false
