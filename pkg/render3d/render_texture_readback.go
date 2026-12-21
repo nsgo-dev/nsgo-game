@@ -63,7 +63,7 @@ func (rt *RenderTexture) resolveReadPixelsRegion(region ReadPixelsRegion) (resol
 	if h == 0 {
 		h = int(mipH) - region.Y
 	}
-	if w <= 0 || h <= 0 || int64(region.X)+int64(w) > int64(mipW) || int64(region.Y)+int64(h) > int64(mipH) {
+	if w <= 0 || h <= 0 || uint64(w) > uint64(mipW)-uint64(region.X) || uint64(h) > uint64(mipH)-uint64(region.Y) {
 		return resolvedReadPixelsRegion{}, fmt.Errorf("%w: readback rect (%d, %d, %dx%d) exceeds %dx%d mip %d", ErrInvalidRenderTexture, region.X, region.Y, w, h, mipW, mipH, region.MipLevel)
 	}
 	return resolvedReadPixelsRegion{
@@ -164,7 +164,7 @@ func (rt *RenderTexture) ReadPixels(dev *gpu.Device, region ...ReadPixelsRegion)
 
 // ReadPixelsFloat32Async asynchronously reads the requested region of rt's sampleable color texture back to CPU memory and invokes fn with tightly packed linear RGBA float32 pixels (4 floats per pixel, top row first).
 //
-// Floating-point targets ([gpu.FormatRGBA16Float], [gpu.FormatRGBA32Float], [gpu.FormatR32Float], [gpu.FormatRG11B10Float]) preserve unclamped HDR and negative values verbatim; normalized integer formats decode each stored channel into [0, 1].
+// Floating-point targets ([gpu.FormatRGBA16Float], [gpu.FormatRGBA32Float], [gpu.FormatR32Float], [gpu.FormatRG11B10Float]) preserve unclamped HDR and negative values verbatim; sRGB targets ([gpu.FormatRGBA8UnormSRGB], [gpu.FormatBGRA8UnormSRGB]) decode RGB to linear light while keeping alpha linear; linear unorm formats decode each channel into [0, 1].
 func (rt *RenderTexture) ReadPixelsFloat32Async(dev *gpu.Device, region ReadPixelsRegion, fn func(pixels []float32, width, height int, err error)) {
 	if fn == nil {
 		return
@@ -249,15 +249,15 @@ func readbackFormatLayout(rawLen int, width, height int, format gpu.TextureForma
 		gpu.FormatBGRA8Unorm, gpu.FormatBGRA8UnormSRGB:
 		bpp = 4
 	case gpu.FormatR8Unorm:
-		// NSGo backends return either 4-byte RGBA (software/OpenGL) or packed 1-byte R (D3D11).
-		if _, ok := resolveReadbackRowStride(rawLen, width, height, 4); ok {
+		// NSGo backends return either tightly packed 4-byte RGBA (software/OpenGL) or 1-byte R (D3D11 / 256-byte padded staging).
+		if uint64(rawLen) == uint64(width)*uint64(height)*4 {
 			bpp = 4
 		} else {
 			bpp = 1
 		}
 	case gpu.FormatRG8Unorm:
-		// NSGo backends return either 4-byte RGBA (software/OpenGL) or packed 2-byte RG (D3D11).
-		if _, ok := resolveReadbackRowStride(rawLen, width, height, 4); ok {
+		// NSGo backends return either tightly packed 4-byte RGBA (software/OpenGL) or 2-byte RG (D3D11 / 256-byte padded staging).
+		if uint64(rawLen) == uint64(width)*uint64(height)*4 {
 			bpp = 4
 		} else {
 			bpp = 2
@@ -268,7 +268,7 @@ func readbackFormatLayout(rawLen int, width, height int, format gpu.TextureForma
 	stride, ok := resolveReadbackRowStride(rawLen, width, height, bpp)
 	if !ok {
 		need := uint64(width) * uint64(height) * uint64(bpp)
-		return 0, 0, fmt.Errorf("%w: readback returned %d bytes for %dx%d %s, need at least %d", ErrInvalidRenderTexture, rawLen, width, height, format, need)
+		return 0, 0, fmt.Errorf("%w: readback returned %d bytes for %dx%d %s, need %d (or 256-byte row-aligned)", ErrInvalidRenderTexture, rawLen, width, height, format, need)
 	}
 	return bpp, stride, nil
 }
@@ -279,17 +279,20 @@ func resolveReadbackRowStride(rawLen, width, height, bpp int) (int, bool) {
 	}
 	minRow := uint64(width) * uint64(bpp)
 	avail := uint64(rawLen)
+	aligned := alignUpUint64(minRow, readbackRowAlignBytes)
 	if height == 1 {
-		if avail < minRow {
-			return 0, false
+		if avail == minRow {
+			return int(minRow), true
 		}
-		return int(minRow), true
+		if avail == aligned || (avail >= minRow && avail%readbackRowAlignBytes == 0) {
+			return int(avail), true
+		}
+		return 0, false
 	}
 	tight := minRow * uint64(height)
 	if avail == tight {
 		return int(minRow), true
 	}
-	aligned := alignUpUint64(minRow, readbackRowAlignBytes)
 	if aligned > minRow {
 		if avail == aligned*uint64(height) || avail == aligned*uint64(height-1)+minRow {
 			return int(aligned), true
@@ -297,12 +300,9 @@ func resolveReadbackRowStride(rawLen, width, height, bpp int) (int, bool) {
 	}
 	if avail > tight && avail%uint64(height) == 0 {
 		cand := avail / uint64(height)
-		if cand >= minRow {
+		if cand >= minRow && cand%readbackRowAlignBytes == 0 {
 			return int(cand), true
 		}
-	}
-	if avail >= tight {
-		return int(minRow), true
 	}
 	return 0, false
 }
@@ -419,18 +419,30 @@ func decodeReadbackFloat32(raw []byte, width, height int, format gpu.TextureForm
 	if err != nil {
 		return nil, err
 	}
+	if format.IsSRGB() {
+		ensureSRGBLUTs()
+	}
 	out := make([]float32, width*height*4)
 	for y := range height {
 		srcRow := y * rowStride
 		dstRow := y * width * 4
 		switch format {
-		case gpu.FormatRGBA8Unorm, gpu.FormatRGBA8UnormSRGB, gpu.FormatBGRA8Unorm, gpu.FormatBGRA8UnormSRGB:
+		case gpu.FormatRGBA8Unorm, gpu.FormatBGRA8Unorm:
 			for x := range width {
 				s := srcRow + x*4
 				d := dstRow + x*4
 				out[d+0] = float32(raw[s+0]) / 255.0
 				out[d+1] = float32(raw[s+1]) / 255.0
 				out[d+2] = float32(raw[s+2]) / 255.0
+				out[d+3] = float32(raw[s+3]) / 255.0
+			}
+		case gpu.FormatRGBA8UnormSRGB, gpu.FormatBGRA8UnormSRGB:
+			for x := range width {
+				s := srcRow + x*4
+				d := dstRow + x*4
+				out[d+0] = float32(srgbToLinearLUT[raw[s+0]])
+				out[d+1] = float32(srgbToLinearLUT[raw[s+1]])
+				out[d+2] = float32(srgbToLinearLUT[raw[s+2]])
 				out[d+3] = float32(raw[s+3]) / 255.0
 			}
 		case gpu.FormatR8Unorm:
