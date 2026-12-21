@@ -88,8 +88,9 @@ if ws.BufferedAmount() < maxQueued {
 - `Send` 和 `SendText` 可以在任何 goroutine 上调用；写入是串行化的。
 - 握手的私密性取决于协议 scheme：生产环境用 `wss://`，握手请求头和后续流量才会加密。
 - 在 Web 上，`Dial` 会挂起自己的 goroutine 直到浏览器完成异步连接；页面的事件循环继续运转，但请在加载阶段或 worker 里拨号，不要在必须返回的帧回调里。
+- 在 Web 上，浏览器的 `close` 只接受 1000 和 3000-4999，所以本该发送其他关闭码时，客户端改发 1000 并附上原因：入站消息超大时原因是 `message too big`，以 `CloseGoingAway` 这类关闭码调用 `Close` 时是调用方给的原因。`CloseStatus` 仍报告 1009 或传给 `Close` 的关闭码。
 - 不协商 `permessage-deflate` 等扩展；分帧是纯粹的 RFC 6455。
 
 ## 测试
 
-`pkg/online/wsclient/ws_test.go` 让原生客户端连接一个进程内的服务器进行测试：文本与二进制回显、回应服务器 ping、重组分片消息、两个方向的关闭码与原因、关闭帧送达仍在发送数据的服务器、子协议协商及其不匹配、握手请求头、被拒绝的升级、超大消息被拒、有界收件箱丢弃最旧消息，以及被取消的 context 拨号。浏览器客户端共享同一套 API，并在 `go tool nsgo check -target web` 下编译通过；在 Node 下用一个替身 WebSocket，`ws_js_release_test.go` 检查连接的每种结束方式（对端或网络关闭、超大消息、`Close`、失败的 `Dial`）都只释放一次回调，且已排队的消息和关闭状态仍可读取，`ws_js_test.go` 检查 `BufferedAmount` 以及 `Dial` 拒绝请求头；没有针对真实浏览器套接字的端到端测试。
+`pkg/online/wsclient/ws_test.go` 让原生客户端连接一个进程内的服务器进行测试：文本与二进制回显、回应服务器 ping、重组分片消息、两个方向的关闭码与原因、关闭帧送达仍在发送数据的服务器、子协议协商及其不匹配、握手请求头、被拒绝的升级、超大消息被拒、有界收件箱丢弃最旧消息，以及被取消的 context 拨号。浏览器客户端共享同一套 API，并在 `go tool nsgo check -target web` 下编译通过；在 Node 下用一个替身 WebSocket，`ws_js_release_test.go` 检查连接的每种结束方式（对端或网络关闭、超大消息、`Close`、失败的 `Dial`）都只释放一次回调，且已排队的消息和关闭状态仍可读取，以及 `Close` 只把浏览器 `close` 接受的关闭码交给它，`ws_js_test.go` 检查 `BufferedAmount` 以及 `Dial` 拒绝请求头；没有针对真实浏览器套接字的端到端测试。

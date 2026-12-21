@@ -109,7 +109,8 @@ func Dial(ctx context.Context, rawURL string, opts Options) (*Client, error) {
 			c.mu.Unlock()
 			// The close event that follows finds the client already Closed and would change nothing, so the callbacks are released here rather than left for a Close that is now a no-op.
 			c.release()
-			ws.Call("close", CloseMessageTooBig)
+			// The browser's close throws for 1009, so the frame carries 1000 and says why; CloseStatus still reports CloseMessageTooBig.
+			ws.Call("close", CloseNormal, "message too big")
 			return nil
 		}
 		c.mu.Lock()
@@ -280,7 +281,7 @@ func (c *Client) CloseStatus() (code int, reason string) {
 	return c.closeCode, c.closeReason
 }
 
-// Close closes the browser WebSocket with code and reason; the browser sends the close frame. A zero code sends no status code, and CloseStatus then reports CloseNoStatus. It is a no-op on an already closed client.
+// Close closes the browser WebSocket with code and reason; the browser sends the close frame. A zero code sends no status code, and CloseStatus then reports CloseNoStatus. The browser API accepts only 1000 and 3000-4999, so the frame carries 1000 with the reason for any other valid code, such as CloseGoingAway, while CloseStatus reports the code Close was called with. It is a no-op on an already closed client.
 func (c *Client) Close(code int, reason string) error {
 	if !validCloseCode(code) {
 		return ErrInvalidCloseCode
@@ -298,10 +299,18 @@ func (c *Client) Close(code int, reason string) error {
 	c.mu.Unlock()
 
 	c.release()
-	if code == 0 {
+	switch {
+	case code == 0:
 		c.ws.Call("close")
-	} else {
+	case browserCloseCode(code):
 		c.ws.Call("close", code, reason)
+	default:
+		c.ws.Call("close", CloseNormal, reason)
 	}
 	return nil
+}
+
+// browserCloseCode reports whether the browser's WebSocket.close accepts code: 1000 or 3000-4999. It throws an InvalidAccessError for any other code, including ones RFC 6455 lets a client send, which syscall/js would turn into a panic.
+func browserCloseCode(code int) bool {
+	return code == CloseNormal || code >= 3000 && code <= 4999
 }

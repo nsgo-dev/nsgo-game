@@ -199,17 +199,23 @@ func TestUnknownCredentialsModeIsRefused(t *testing.T) {
 }
 
 func TestNewResponseHeader(t *testing.T) {
-	src := map[string][]string{"Retry-After": {"30"}, "x-a": {"1"}, "X-A": {"2"}}
+	src := map[string][]string{"Retry-After": {"30"}, "x-a": {"1", "2"}, "X-A": {"3"}, "X-a": {"4"}, "x-A": {"5"}}
 	h := httpfetch.NewResponseHeader(src)
 	src["Retry-After"][0] = "changed"
 	if got := h.Get("retry-after"); got != "30" {
 		t.Errorf(`Get("retry-after") = %q, want 30 (a copy of the input)`, got)
 	}
-	got := h.Values("x-a")
-	slices.Sort(got)
-	if !slices.Equal(got, []string{"1", "2"}) {
-		t.Errorf(`Values("x-a") = %q, want both names merged`, got)
+	// Merged names follow the source names in byte order, whatever order the map ranges in, so build the header many times.
+	want := []string{"3", "4", "5", "1", "2"}
+	for range 50 {
+		if got := httpfetch.NewResponseHeader(src).Values("x-a"); !slices.Equal(got, want) {
+			t.Fatalf(`Values("x-a") = %q, want %q`, got, want)
+		}
 	}
+	if got := h.Get("X-A"); got != "3, 4, 5, 1, 2" {
+		t.Errorf(`Get("X-A") = %q, want the merged values in name order`, got)
+	}
+	got := h.Values("x-a")
 	got[0] = "mutated"
 	if slices.Contains(h.Values("x-a"), "mutated") {
 		t.Error("Values returned the header's own slice")

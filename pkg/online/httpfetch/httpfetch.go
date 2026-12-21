@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -71,15 +72,15 @@ type ResponseHeader struct {
 	values map[string][]string // keyed by lowercase name
 }
 
-// NewResponseHeader returns a ResponseHeader holding a copy of h, merging names that differ only in case. Custom transports and tests use it to build a Response.
+// NewResponseHeader returns a ResponseHeader holding a copy of h, merging names that differ only in case. The merged values follow the source names in byte order (so "X-A" before "x-a"), each name's values in their own order, so Get and Values do not depend on map iteration. Custom transports and tests use it to build a Response.
 func NewResponseHeader(h map[string][]string) ResponseHeader {
 	if len(h) == 0 {
 		return ResponseHeader{}
 	}
 	values := make(map[string][]string, len(h))
-	for name, vs := range h {
+	for _, name := range slices.Sorted(maps.Keys(h)) {
 		key := strings.ToLower(name)
-		values[key] = append(values[key], vs...)
+		values[key] = append(values[key], h[name]...)
 	}
 	return ResponseHeader{values: values}
 }
