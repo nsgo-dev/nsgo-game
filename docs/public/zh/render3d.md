@@ -1681,8 +1681,36 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
 
 - **障碍物**：`LiquidConfig.Obstacles` 接受有符号距离（`ObstacleBox`、`ObstacleSphere`、`ObstacleFunc`）或封闭三角网格（`NewObstacleMesh`，以环绕数判定内外，因此变换到域空间的场景碰撞体可直接使用）。`NewLiquidDomain` 只在网格节点上采样一次，所以障碍物按网格分辨率解析，网格障碍物的开销随三角形数乘以节点数增长；穿过某个单元却不覆盖该单元任何节点的障碍物会被拒绝，要可靠地挡住液体，壁厚应至少为两个单元。粒子每次移动后都会沿采样距离场的梯度被推出，推不出来的粒子保留上一位置，因此没有粒子会停在采样得到的障碍物内部。
 - **发射源**：`Fill` 在球体或盒体内每个格子播撒 `ParticlesPerAxis`³ 个带抖动的粒子；同一个 `LiquidSource` 传给 `Step` 时是入流，会把覆盖的格子补满，并以其速度驱动其中的液体。粒子从不删除，达到 `MaxParticles` 后发射源停止发射。
-- **液面**：`SurfaceSDF` 由粒子在格子中心写出有符号距离（Zhu 与 Bridson 的粒子平均液面），用于绘制或烘焙网格，`SurfaceVolume` 计算其包围的体积。单元测试中，封闭盒内的溃坝保留全部粒子，2 秒内液面体积与初始值相差不超过 5%。
+- **液面**：`SurfaceSDF` 由粒子在格子中心写出有符号距离（Zhu 与 Bridson 的粒子平均液面），用于绘制或烘焙网格，`SurfaceVolume` 计算其包围的体积。单元测试中，封闭盒内的溃坝保留全部粒子，2 秒内液面体积与初始值相差不超过 5%。将 `*fluid3d.LiquidDomain` 传入 `mesh3d.MarchingCubes.ExtractLiquidSurface`（或 `ExtractLiquidSurfaceInto`）即可把 `SurfaceSDF` 提取为包住粒子的封闭水密 `mesh3d.Mesh`。
 - **确定性**：求解器在单个 goroutine 上运行，抖动由 `Seed` 生成，因此同一 `GOARCH` 上相同输入得到逐位相同的粒子（`Hash`），与 `GOMAXPROCS` 无关。`Snapshot` 与 `Restore` 保存粒子检查点以便跳转。粒子一个子步内会越过多于一个格子时，该子步继续细分，最多 8 次。
+
+### Marching Cubes 等值面提取（`mesh3d.MarchingCubes`、`mesh3d.MetaballField`）
+
+`mesh3d.MarchingCubes` 使用无歧义的 Montani-Scateni-Scopigno（1994）查找表（所有内部对角线严格位于体素内部）与逐层共享边去重，从任意 3D 标量场（在 `math3d.AABB` 上按 `i + nx*(j + ny*k)` 索引）提取水密、逆时针绕序的 `mesh3d.Mesh`。通过 `ExtractInto` 或 `ExtractLiquidSurfaceInto` 复用 `MarchingCubes` 实例与目标 `mesh3d.Mesh` 时，稳态运行零堆分配：
+
+```go
+var (
+	field  mesh3d.MetaballField
+	mc     mesh3d.MarchingCubes
+	isoBuf mesh3d.Mesh
+	vals   []float32
+)
+bounds := math3d.AABB{Min: math3d.Vec3{X: -1.5, Y: -1.5, Z: -1.5}, Max: math3d.Vec3{X: 1.5, Y: 1.5, Z: 1.5}}
+
+field.Reset()
+field.AddBall(math3d.Vec3{X: -0.35}, 0.4, 1)
+field.AddBall(math3d.Vec3{X: 0.35}, 0.4, 1)
+vals, err = field.Evaluate(24, 24, 24, bounds, vals)
+err = mc.ExtractInto(&isoBuf, 24, 24, 24, vals, bounds, mesh3d.MarchingCubesOptions{
+	IsoLevel:      1,
+	InsideGreater: true,
+	GenerateUVs:   true,
+})
+```
+
+- **符号约定与着色**：默认 `InsideGreater: false` 将 `< IsoLevel` 视为内部（有符号距离场约定，匹配 `|p| - r` 与 `fluid3d.LiquidDomain.SurfaceSDF`）；`InsideGreater: true` 将 `> IsoLevel` 视为内部（元球/密度场约定）。默认在索引顶点上输出平滑中心差分梯度法线（网格边界使用单侧差分，零梯度自动回退为面积加权面法线）；设置 `FlatNormals: true` 输出非索引平面着色三角形，`GenerateUVs: true` 生成三平面 `[0, 1]` UV，传入 `Colors`（`[]math3d.Vec4`）可插值写出 `Mesh.LinearColors`。
+- **元球与隐式场构建器**：`mesh3d.MetaballField` 提供 `Reset`、`AddBall`、`AddCapsule`、`AddBox`、`AddPlane` / `AddPlaneX` / `AddPlaneY` / `AddPlaneZ`、`Evaluate` 与 `EvaluateWithColors`，支持负强度挖空与稳态零堆分配。
+- **液面网格提取**：`MarchingCubes.ExtractLiquidSurface` 与 `ExtractLiquidSurfaceInto` 采样 `fluid3d.LiquidDomain.SurfaceSDF` 并在六面外边界补齐一层外部体素，使贴近域壁的液体在 `[-Size/2, Size/2]` 处干净封闭为水密 `mesh3d.Mesh`。
 
 ## 场景光源阴影与投影纹理设置
 

@@ -1681,8 +1681,36 @@ In version 4 YAML scenes, attach `fogVolume` to any 3D object (sized by `scaleX`
 
 - **Obstacles**: `LiquidConfig.Obstacles` takes signed distances (`ObstacleBox`, `ObstacleSphere`, `ObstacleFunc`) or closed triangle meshes (`NewObstacleMesh`, signed by winding number, so a scene collider transformed into the domain works as is). `NewLiquidDomain` samples them once on the grid nodes, so obstacles are resolved at grid resolution and mesh cost grows with triangles times nodes; it rejects an obstacle that passes through a cell without covering any of the cell's nodes, and walls should be at least two cells thick to hold liquid reliably. After every move a particle is pushed out along the sampled field's gradient, and one that cannot be freed keeps its previous position, so no particle ends inside the sampled obstacles.
 - **Sources**: `Fill` seeds `ParticlesPerAxis`³ jittered particles per cell inside a sphere or box; passed to `Step`, the same `LiquidSource` is an inflow that tops its cells up and drives the liquid there at its velocity. Particles are never removed, and sources stop at `MaxParticles`.
-- **Surface**: `SurfaceSDF` writes a signed distance at the cell centers from the particles (Zhu and Bridson's averaged-particle surface), for drawing or baking a mesh, and `SurfaceVolume` measures the volume it encloses. In unit tests, a dam break in a closed box keeps every particle, and its surface volume stays within 5% of the start over 2 seconds.
+- **Surface**: `SurfaceSDF` writes a signed distance at the cell centers from the particles (Zhu and Bridson's averaged-particle surface), for drawing or baking a mesh, and `SurfaceVolume` measures the volume it encloses. In unit tests, a dam break in a closed box keeps every particle, and its surface volume stays within 5% of the start over 2 seconds. Pass a `*fluid3d.LiquidDomain` to `mesh3d.MarchingCubes.ExtractLiquidSurface` (or `ExtractLiquidSurfaceInto`) to turn `SurfaceSDF` into a closed, watertight `mesh3d.Mesh` enclosing the particles.
 - **Determinism**: the solver runs on one goroutine and seeds jitter from `Seed`, so the same inputs give bit-identical particles (`Hash`) on one `GOARCH` regardless of `GOMAXPROCS`. `Snapshot` and `Restore` checkpoint the particles for seeking. Each substep splits further when a particle would cross more than one cell, up to 8 times.
+
+### Marching Cubes isosurface extraction (`mesh3d.MarchingCubes`, `mesh3d.MetaballField`)
+
+`mesh3d.MarchingCubes` extracts watertight, counter-clockwise `mesh3d.Mesh` surfaces from arbitrary 3D scalar fields (`i + nx*(j + ny*k)` layout over a `math3d.AABB`) using unambiguous Montani-Scateni-Scopigno (1994) lookup tables with strictly interior cell diagonals and layer-streaming edge deduplication. Reusing a `MarchingCubes` instance and destination `mesh3d.Mesh` via `ExtractInto` or `ExtractLiquidSurfaceInto` runs with zero steady-state heap allocations:
+
+```go
+var (
+	field  mesh3d.MetaballField
+	mc     mesh3d.MarchingCubes
+	isoBuf mesh3d.Mesh
+	vals   []float32
+)
+bounds := math3d.AABB{Min: math3d.Vec3{X: -1.5, Y: -1.5, Z: -1.5}, Max: math3d.Vec3{X: 1.5, Y: 1.5, Z: 1.5}}
+
+field.Reset()
+field.AddBall(math3d.Vec3{X: -0.35}, 0.4, 1)
+field.AddBall(math3d.Vec3{X: 0.35}, 0.4, 1)
+vals, err = field.Evaluate(24, 24, 24, bounds, vals)
+err = mc.ExtractInto(&isoBuf, 24, 24, 24, vals, bounds, mesh3d.MarchingCubesOptions{
+	IsoLevel:      1,
+	InsideGreater: true,
+	GenerateUVs:   true,
+})
+```
+
+- **Sign conventions & shading**: default `InsideGreater: false` treats values `< IsoLevel` as inside (SDF convention, matching `|p| - r` and `fluid3d.LiquidDomain.SurfaceSDF`); `InsideGreater: true` treats values `> IsoLevel` as inside (metaball density convention). Smooth central-difference gradient normals (with one-sided boundary differences and area-weighted face fallback on zero gradients) are emitted on indexed vertices by default; set `FlatNormals: true` for non-indexed flat-shaded faces, `GenerateUVs: true` for triplanar `[0, 1]` UVs, and `Colors` (`[]math3d.Vec4`) for interpolated `Mesh.LinearColors`.
+- **Metaball & implicit field builder**: `mesh3d.MetaballField` provides `Reset`, `AddBall`, `AddCapsule`, `AddBox`, `AddPlane` / `AddPlaneX` / `AddPlaneY` / `AddPlaneZ`, `Evaluate`, and `EvaluateWithColors` with negative-strength carving and zero steady-state allocations.
+- **Liquid surface meshing**: `MarchingCubes.ExtractLiquidSurface` and `ExtractLiquidSurfaceInto` sample `fluid3d.LiquidDomain.SurfaceSDF`, pad the six outer faces by one exterior layer so liquid pressing against domain walls closes cleanly at `[-Size/2, Size/2]`, and output a closed watertight `mesh3d.Mesh`.
 
 ## Scene light shadow and projector settings
 
