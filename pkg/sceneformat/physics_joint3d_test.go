@@ -2169,11 +2169,10 @@ layers:
 		wantSubstr string
 	}{
 		{"gear zero ratio", `{ version: 1, kind: gear, bodyA: a, bodyB: b, ratio: 0 }`, "ratio", "non-zero"},
-		{"gear zero axisB", `{ version: 1, kind: gear, bodyA: a, bodyB: b, axisB: [0, 0, 0] }`, "axisB", "non-zero"},
+		{"gear tiny axisB", `{ version: 1, kind: gear, bodyA: a, bodyB: b, axisB: [0.0000001, 0, 0] }`, "axisB", "non-zero"},
 		{"rack zero ratio", `{ version: 1, kind: rackAndPinion, bodyA: a, bodyB: b, ratio: 0 }`, "ratio", "non-zero"},
 		{"pulley negative ratio", `{ version: 1, kind: pulley, bodyA: a, bodyB: b, ratio: -1, pulleyAnchorA: [0, 4, 0], pulleyAnchorB: [2, 4, 0] }`, "ratio", "positive"},
 		{"pulley min > max", `{ version: 1, kind: pulley, bodyA: a, bodyB: b, minLength: 8, maxLength: 5 }`, "minLength", "must not exceed maxLength"},
-		{"pulley zero maxLength", `{ version: 1, kind: pulley, bodyA: a, bodyB: b, maxLength: 0 }`, "maxLength", "positive"},
 		{"path missing points", `{ version: 1, kind: path, bodyA: a, bodyB: b }`, "pathPoints", "at least 2"},
 		{"path zero length", `{ version: 1, kind: path, bodyA: a, bodyB: b, pathPoints: [[1, 1, 1], [1, 1, 1]] }`, "pathPoints", "positive total length"},
 		{"path parallel forward up", `{ version: 1, kind: path, bodyA: a, bodyB: b, pathPoints: [[0, 0, 0], [2, 0, 0]], pathRotation: full, localForward: [0, 1, 0], localUp: [0, 1, 0] }`, "localUp", "parallel"},
@@ -2204,6 +2203,93 @@ layers:
 			}
 			if ce.Field != tc.wantField || !strings.Contains(ce.Msg, tc.wantSubstr) {
 				t.Fatalf("ComponentError = %+v, want field=%q msg containing %q", ce, tc.wantField, tc.wantSubstr)
+			}
+		})
+	}
+}
+
+// TestJoint3DDefaultAndLegacyFieldsBuild covers joints whose maps hold fields their kind does not read: the editor's Add Component writes every field's default, and scenes written before the gear, rackAndPinion, pulley, and path kinds may carry older fields on kinds that ignore them.
+func TestJoint3DDefaultAndLegacyFieldsBuild(t *testing.T) {
+	const scene = `version: 2
+name: Defaults
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: a
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box }
+      - id: b
+        x: 2
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box }
+      - id: j
+        components:
+          joint3d: { version: 1, bodyA: a, bodyB: b, axisY: 1 }
+`
+	build := func(t *testing.T, joint map[string]any) error {
+		t.Helper()
+		doc, err := sceneformat.ParseWith([]byte(scene), sceneformat.ParseOptions{
+			File:       "scenes/default_joint.scene.yaml",
+			Components: sceneformat.PhysicsComponentRegistry(),
+		})
+		if err != nil {
+			t.Fatalf("ParseWith: %v", err)
+		}
+		if joint != nil {
+			doc.Layers[0].Objects[2].Components[sceneformat.Joint3DComponentName] = joint
+		}
+		built, err := sceneformat.Build(doc, nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		ps, err := sceneformat.BuildPhysics(built, nil, nil)
+		if err == nil && ps.Joints3D["j"] == nil {
+			t.Fatalf("BuildPhysics built no joint for j")
+		}
+		return err
+	}
+
+	// Every kind added from the editor: all fields at their defaults, plus what the user must set for the kind.
+	for _, kind := range []string{"hinge", "ball", "slider", "fixed", "distance", "swingTwist", "sixDof", "gear", "rackAndPinion", "pulley", "path"} {
+		t.Run("editor/"+kind, func(t *testing.T) {
+			joint := map[string]any{}
+			for _, f := range sceneformat.Joint3DComponent().Fields {
+				joint[f.Name] = f.Default
+			}
+			joint["kind"] = kind
+			joint["bodyA"] = "a"
+			joint["bodyB"] = "b"
+			joint["axisY"] = 1.0
+			switch kind {
+			case "pulley":
+				joint["pulleyAnchorA"] = [3]float64{0, 4, 0}
+				joint["pulleyAnchorB"] = [3]float64{2, 4, 0}
+				joint["anchorB"] = [3]float64{2, 0, 0}
+			case "path":
+				joint["pathPoints"] = [][3]float64{{2, 0, 0}, {2, 0, 3}}
+			}
+			if err := build(t, joint); err != nil {
+				t.Fatalf("BuildPhysics: %v", err)
+			}
+		})
+	}
+
+	// Fields that predate the new kinds are still ignored on kinds that do not read them.
+	for name, extra := range map[string]map[string]any{
+		"hinge with distance and swing fields": {"kind": "hinge", "stiffness": 0.0, "minDistance": 1.5, "maxDistance": 2.0, "swingMin1": -0.3},
+		"swingTwist with scalar motor target":  {"kind": "swingTwist", "motorTargetVel": 2.0},
+		"ball with drive target":               {"kind": "ball", "driveTarget": 0.5},
+	} {
+		t.Run("legacy/"+name, func(t *testing.T) {
+			joint := map[string]any{"version": 1, "bodyA": "a", "bodyB": "b", "axisY": 1.0}
+			for k, v := range extra {
+				joint[k] = v
+			}
+			if err := build(t, joint); err != nil {
+				t.Fatalf("BuildPhysics: %v", err)
 			}
 		})
 	}

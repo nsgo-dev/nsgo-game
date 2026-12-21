@@ -90,7 +90,7 @@ func Joint3DComponent() ComponentType {
 			{Name: "pulleyAnchorA", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "First pulley sheave position [x, y, z] in this object's local space for a pulley joint."},
 			{Name: "pulleyAnchorB", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "Second pulley sheave position [x, y, z] in this object's local space for a pulley joint."},
 			{Name: "minLength", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.25, Doc: "Minimum weighted rope length (lengthA + ratio*lengthB) for a pulley joint (>= 0)."},
-			{Name: "maxLength", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.25, Doc: "Maximum weighted rope length (lengthA + ratio*lengthB) for a pulley joint (>= minLength; omitted uses the initial weighted length)."},
+			{Name: "maxLength", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.25, Doc: "Maximum weighted rope length (lengthA + ratio*lengthB) for a pulley joint (>= minLength; 0 or omitted uses the initial weighted length)."},
 			{Name: "pathPoints", Kind: FieldVec3List, Doc: "Ordered 3D waypoints [[x, y, z], ...] in this object's local space for a path joint (at least 2 points with positive total length)."},
 			{Name: "pathClosed", Kind: FieldBool, Default: false, Doc: "When true, closes a path joint into a continuous loop."},
 			{Name: "pathRotation", Kind: FieldString, Default: "free", Enum: jointPathRotations, Doc: `Orientation constraint along a path joint: "free", "tangent", or "full".`},
@@ -670,18 +670,20 @@ func resolveJoint3DComponent(objID string, raw any) (resolved map[string]any, ra
 			Msg:       msg,
 		}
 	}
+	// Fields that only some kinds read are refused on the other kinds only when they hold a non-default value: the editor's Add Component fills every field with its default and the inspector cannot delete keys, so a default must never block a build. Fields that existed before the gear, rackAndPinion, pulley, and path kinds were added are not refused at all, because older scenes may carry them on kinds that ignore them.
+	defaults := make(map[string]any, len(Joint3DComponent().Fields))
+	for _, f := range Joint3DComponent().Fields {
+		defaults[f.Name] = f.Default
+	}
 	disallowUnless := func(field string, allowed ...string) error {
-		if !hasKey(rawMap, field) {
-			return nil
-		}
-		if slices.Contains(allowed, kind) {
+		if slices.Contains(allowed, kind) || isJoint3DFieldDefault(resolved[field], defaults[field]) {
 			return nil
 		}
 		return &ComponentError{
 			Object:    objID,
 			Component: Joint3DComponentName,
 			Field:     field,
-			Msg:       fmt.Sprintf("%s is not valid for joint3d kind %q", field, kind),
+			Msg:       fmt.Sprintf("%s is not valid for joint3d kind %q; remove it or reset it to its default", field, kind),
 		}
 	}
 
@@ -706,24 +708,6 @@ func resolveJoint3DComponent(objID string, raw any) (resolved map[string]any, ra
 		{"limitRestitution", []string{"hinge", "ball", "slider", "swingTwist", "pulley", "path"}},
 		{"limitStiffness", []string{"hinge", "ball", "slider", "swingTwist", "pulley", "path"}},
 		{"limitDamping", []string{"hinge", "ball", "slider", "swingTwist", "pulley", "path"}},
-		{"linear", []string{"sixDof"}},
-		{"angular", []string{"sixDof"}},
-		{"swingMin1", []string{"swingTwist"}},
-		{"swingMax1", []string{"swingTwist"}},
-		{"swingMin2", []string{"swingTwist"}},
-		{"swingMax2", []string{"swingTwist"}},
-		{"minTwist", []string{"swingTwist"}},
-		{"maxTwist", []string{"swingTwist"}},
-		{"minDistance", []string{"distance"}},
-		{"maxDistance", []string{"distance"}},
-		{"stiffness", []string{"distance"}},
-		{"damping", []string{"distance"}},
-		{"motorTargetVel", []string{"hinge", "slider", "path"}},
-		{"motorMax", []string{"hinge", "slider", "swingTwist", "path"}},
-		{"driveTarget", []string{"hinge", "slider", "path"}},
-		{"driveStiffness", []string{"hinge", "slider", "swingTwist", "path"}},
-		{"driveDamping", []string{"hinge", "slider", "swingTwist", "path"}},
-		{"driveMax", []string{"hinge", "slider", "swingTwist", "path"}},
 	} {
 		if err := disallowUnless(check.field, check.allowed...); err != nil {
 			return nil, nil, "", "", err
@@ -736,11 +720,9 @@ func resolveJoint3DComponent(objID string, raw any) (resolved map[string]any, ra
 		if math.Abs(ratio) <= 1e-8 {
 			return fieldErr("ratio", fmt.Sprintf("ratio (%v) must be non-zero for %s joint", ratio, kind))
 		}
-		if hasKey(rawMap, "axisB") {
-			ab := resolved["axisB"].([3]float64)
-			if ab[0]*ab[0]+ab[1]*ab[1]+ab[2]*ab[2] <= 1e-12 {
-				return fieldErr("axisB", "axisB must have non-zero length")
-			}
+		// A zero axisB, the default the editor fills in, selects the kind's default secondary axis.
+		if ab := resolved["axisB"].([3]float64); ab != ([3]float64{}) && ab[0]*ab[0]+ab[1]*ab[1]+ab[2]*ab[2] <= 1e-12 {
+			return fieldErr("axisB", "axisB must be zero (default axis) or have non-zero length")
 		}
 	case "pulley":
 		ratio := resolved["ratio"].(float64)
@@ -749,10 +731,8 @@ func resolveJoint3DComponent(objID string, raw any) (resolved map[string]any, ra
 		}
 		minL := resolved["minLength"].(float64)
 		maxL := resolved["maxLength"].(float64)
-		if hasKey(rawMap, "maxLength") {
-			if maxL <= 0 {
-				return fieldErr("maxLength", fmt.Sprintf("maxLength (%v) must be positive for pulley joint", maxL))
-			}
+		// A zero maxLength, the default the editor fills in, uses the initial weighted rope length.
+		if maxL > 0 {
 			if minL > maxL {
 				return fieldErr("minLength", fmt.Sprintf("minLength (%v) must not exceed maxLength (%v)", minL, maxL))
 			}
@@ -798,6 +778,14 @@ func resolveJoint3DComponent(objID string, raw any) (resolved map[string]any, ra
 	}
 
 	return resolved, rawMap, bodyAID, bodyBID, nil
+}
+
+// isJoint3DFieldDefault reports whether a resolved joint3d field value equals the field's default; an empty point list counts as the nil default.
+func isJoint3DFieldDefault(v, def any) bool {
+	if pts, ok := v.([][3]float64); ok {
+		return len(pts) == 0
+	}
+	return v == def
 }
 
 func (ps *PhysicsScene) buildJoint3D(bo *BuiltObject, world3D math3d.Transform) (physics3d.Joint3D, string, string, error) {
@@ -907,8 +895,7 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 
 	resolveAxisB := func(defaultAxis physics3d.Vec3) physics3d.Vec3 {
 		localAxis := defaultAxis
-		if hasKey(rawMap, "axisB") {
-			ab := resolved["axisB"].([3]float64)
+		if ab := resolved["axisB"].([3]float64); ab != ([3]float64{}) {
 			invLen := 1 / math.Sqrt(ab[0]*ab[0]+ab[1]*ab[1]+ab[2]*ab[2])
 			localAxis = physics3d.Vec3{
 				X: float32(ab[0] * invLen),
@@ -1084,7 +1071,7 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 	case "gear":
 		axA, defaultB := resolveLocalAxes(physics3d.Vec3{Y: 1})
 		axB := defaultB
-		if hasKey(rawMap, "axisB") {
+		if resolved["axisB"].([3]float64) != ([3]float64{}) {
 			axB = resolveAxisB(physics3d.Vec3{Y: 1})
 		}
 		ratio := float32(resolved["ratio"].(float64))
@@ -1139,7 +1126,7 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 		ratio := float32(resolved["ratio"].(float64))
 		minLen := float32(resolved["minLength"].(float64))
 		maxLen := float32(resolved["maxLength"].(float64))
-		if !hasKey(rawMap, "maxLength") {
+		if maxLen <= 0 {
 			attachA := bodyA.Pos.Add(rotA.RotateVec(locA))
 			attachB := bodyB.Pos.Add(rotB.RotateVec(locB))
 			initLen := attachA.Dist(worldAnchorA) + ratio*attachB.Dist(worldAnchorB)

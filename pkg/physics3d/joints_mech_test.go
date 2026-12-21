@@ -1735,3 +1735,34 @@ func TestWorldRestoreRejectsCorruptedJointSnapshotsAndLoadsV5(t *testing.T) {
 		t.Fatalf("v5 restored checksum mismatch: %#x != %#x", fresh.Checksum(), v5World.Checksum())
 	}
 }
+
+// TestPathJointMotorStopsAtOpenEnd drives a rider into the end of an open path; the step that crosses the end starts with the limit slack, so the position solver must pull the overshoot back.
+func TestPathJointMotorStopsAtOpenEnd(t *testing.T) {
+	const dt = time.Second / 60
+	for _, speed := range []float32{6, -6} {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+		start := physics3d.Vec3{X: 2.5}
+		if speed < 0 {
+			start = physics3d.Vec3{X: 0.5}
+		}
+		rider := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), start, 1))
+		pj, err := physics3d.NewPathJoint(nil, rider, physics3d.Vec3{}, []physics3d.Vec3{{X: 0}, {X: 3}}, false)
+		if err != nil {
+			t.Fatalf("NewPathJoint: %v", err)
+		}
+		pj.MotorTargetVel = speed
+		pj.MotorMaxForce = 1000
+		w.AddJoint(pj)
+		wantX := float32(3)
+		if speed < 0 {
+			wantX = 0
+		}
+		for i := range 120 {
+			w.Step(dt)
+			if i >= 30 && math.Abs(float64(rider.Pos.X-wantX)) > 0.005 {
+				t.Fatalf("speed=%v step %d: rider at X=%v, Distance=%v, want X within 0.005 of %v", speed, i, rider.Pos.X, pj.Distance(), wantX)
+			}
+		}
+	}
+}

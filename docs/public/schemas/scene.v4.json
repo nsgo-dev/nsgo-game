@@ -2181,7 +2181,7 @@
           "minimum": 0
         },
         "maxLength": {
-          "description": "Maximum weighted rope length (lengthA + ratio*lengthB) for a pulley joint (>= minLength; omitted uses the initial weighted length).",
+          "description": "Maximum weighted rope length (lengthA + ratio*lengthB) for a pulley joint (>= minLength; 0 or omitted uses the initial weighted length).",
           "type": "number",
           "default": 0,
           "minimum": 0
