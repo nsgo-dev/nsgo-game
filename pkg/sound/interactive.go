@@ -2002,7 +2002,7 @@ func (im *InteractiveMusic) applyClip(ac *activeClip, baseGain, duck float32) {
 		}
 		vol := baseGain * duck * ac.level * im.stemVolumeOf(ac.name, i)
 		if st.pb != nil {
-			if ended(im.m.cx, st.pb) {
+			if core.Untracked(im.m.cx, st.pb.Ended) {
 				st.playing = false
 				st.done = true
 				continue

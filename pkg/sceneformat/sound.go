@@ -777,11 +777,44 @@ func (s *SoundScene3D) Update(listener sound.Listener3D, dt time.Duration) {
 		s.Zones.Step3D(listener.Position, dt)
 		if s.Mixer != nil {
 			s.Zones.ApplyMixer(s.Mixer)
+			if buses := s.emitterBuses(); len(buses) > 0 {
+				s.Zones.ApplyMixerSends(s.Mixer, buses...)
+			}
 		}
 		if s.Software != nil {
 			s.Zones.ApplySoftware(s.Software)
 		}
 	}
+}
+
+func (s *SoundScene3D) emitterBuses() []string {
+	if s == nil || len(s.Emitters) == 0 {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	var out []string
+	add := func(bus string) {
+		if bus == "" {
+			return
+		}
+		if _, ok := seen[bus]; !ok {
+			seen[bus] = struct{}{}
+			out = append(out, bus)
+		}
+	}
+	for _, em := range s.Emitters {
+		if em == nil {
+			continue
+		}
+		add(em.Spec.Bus)
+		if em.Asset.Effect != nil {
+			add(em.Asset.Effect.Group)
+		}
+		if em.Asset.Resource != nil {
+			add(em.Asset.Resource.Bus)
+		}
+	}
+	return out
 }
 
 // StopAll stops every 3D sound emitter in s so no active playbacks remain.
@@ -1057,11 +1090,44 @@ func (s *BuiltScene) UpdateSounds(listener sound.Listener2D, dt time.Duration) {
 		s.SoundZones.Step2D(listener.Position, dt)
 		if s.SoundMixer != nil {
 			s.SoundZones.ApplyMixer(s.SoundMixer)
+			if buses := s.emitterBuses(); len(buses) > 0 {
+				s.SoundZones.ApplyMixerSends(s.SoundMixer, buses...)
+			}
 		}
 		if s.SoundSoftware != nil {
 			s.SoundZones.ApplySoftware(s.SoundSoftware)
 		}
 	}
+}
+
+func (s *BuiltScene) emitterBuses() []string {
+	if s == nil || len(s.SoundEmitters) == 0 {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	var out []string
+	add := func(bus string) {
+		if bus == "" {
+			return
+		}
+		if _, ok := seen[bus]; !ok {
+			seen[bus] = struct{}{}
+			out = append(out, bus)
+		}
+	}
+	for _, em := range s.SoundEmitters {
+		if em == nil {
+			continue
+		}
+		add(em.Spec.Bus)
+		if em.Asset.Effect != nil {
+			add(em.Asset.Effect.Group)
+		}
+		if em.Asset.Resource != nil {
+			add(em.Asset.Resource.Bus)
+		}
+	}
+	return out
 }
 
 // StopSounds stops every 2D sound emitter in s so no active playbacks remain.

@@ -134,3 +134,45 @@ func ExampleListener3D() {
 	// front-left: gain=0.68 pan=-0.71
 	// behind-left: gain=0.53 pan=-0.71
 }
+
+type noopPCMOutput struct{}
+
+func (noopPCMOutput) Start() error { return nil }
+func (noopPCMOutput) Pause()       {}
+func (noopPCMOutput) Close()       {}
+
+// NewRealtimeMixer wires Mixer to pull-PCM software output so live bus DSP, auxiliary sends,
+// and >32 simultaneous voices mix without offline WAV re-baking.
+func ExampleNewRealtimeMixer() {
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+
+	mixer, err := sound.NewRealtimeMixer(root, "realtime", sound.SoftwareOutputOptions{
+		SampleRate: 8000,
+		Channels:   2,
+		OpenOutput: func(_ *core.Scope, _ audio.OutputConfig) (sound.PCMOutput, error) {
+			return noopPCMOutput{}, nil
+		},
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	mixer.SetGroupEffects("sfx", sound.Gain(0.5))
+	mixer.SetGroupEffects("reverb", sound.Reverb(0.6, 0.3, 1.0))
+	mixer.SetBusSend("sfx", "reverb", 0.25)
+
+	fx := mixer.PCMEffect(tone(800), "sfx", 0)
+	fx.Play(audio.Voice{Volume: 1})
+
+	buf := make([]float32, 256*2)
+	frames := mixer.RenderSoftware(buf)
+	peak := 0.0
+	for _, s := range buf {
+		peak = max(peak, math.Abs(float64(s)))
+	}
+	fmt.Printf("enabled=%v maxVoices=%d frames=%d send=%.2f peak=%.2f\n",
+		mixer.SoftwareOutputEnabled(), mixer.MaxVoices(), frames, mixer.BusSend("sfx", "reverb"), peak)
+	// Output:
+	// enabled=true maxVoices=64 frames=256 send=0.25 peak=0.25
+}
