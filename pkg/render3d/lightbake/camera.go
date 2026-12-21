@@ -575,6 +575,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			sm = &textured
 		}
 		// A normal map's normal shades the glossy lobes through a microsurface of the perturbed facet and a tangent facet under n, so light sampling, BSDF sampling and MIS keep the energy a tilted normal's lobe would send below the triangle; the diffuse lobe shades with the normal bent until it reflects v above the triangle, as does every lobe of a normal too steep for the microsurface. Unperturbed normals stay as they were.
+		geomN := n
 		var ms *microsurface
 		if sp.n != n {
 			if m, ok := newMicrosurface(sm, sp.base, n, fn, sp.n, v); ok {
@@ -588,7 +589,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		// The last vertex samples no further direction, so light sampling there carries the whole estimate, a microsurface's random walk included.
 		add(rt.directLight(hit.Pos, n, fn, v, &s, ms, depth < bounces, rng, shadows))
 		if rt.causticMap != nil && (s.pDiffuse > 0 || s.pSub > 0) {
-			add(rt.causticMap.gather(hit.Pos, n, fn, v, &s, ms))
+			add(rt.causticMap.gather(hit.Pos, geomN, n, fn, v, &s, ms))
 		}
 		if depth >= bounces {
 			if environment && rt.sky.lightsSurfaces() {
