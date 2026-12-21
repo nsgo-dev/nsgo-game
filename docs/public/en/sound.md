@@ -434,7 +434,7 @@ Scene objects can reference a `sound` resource with autoplay, looping, distance 
 
 ### Sound resources
 
-`resource.Sound` files (`*.sound.yaml`) define bus, voice limit, deterministic variant mode, pitch and volume ranges, weighted source clips, optional 3D attenuation, and an optional `caption` (`key`, `kind: sfx | important | music | chatter`, `minInterval`) convertible to `sound.Caption` via `SoundCaption.SoundCaption()`.
+`resource.Sound` files (`*.sound.yaml`) define bus, voice limit, deterministic variant mode, pitch and volume ranges, weighted source clips, optional 3D attenuation, and an optional `caption` (`key`, `kind: sfx | important | music | chatter`, `minInterval`) convertible to `sound.Caption` via `SoundCaption.SoundCaption()`. `animclip` sound keys and scene sound emitters apply that caption themselves; a caption set on the played `Effect` or `Cue` takes precedence.
 
 ### Adaptive music resources
 

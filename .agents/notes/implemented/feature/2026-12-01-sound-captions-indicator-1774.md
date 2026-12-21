@@ -26,3 +26,5 @@ Status: implemented
 - Authors can attach captions once in `*.sound.yaml` or on `sound.Effect`/`sound.Cue` and wire `a11y.BindSoundCaptions` once per mixer without duplicating pan calculations at every play site; existing `sound.Effect.SetCaption` callers keep working unchanged.
 - `examples/caverun` exercises `BindSoundCaptions`, `CaptionsView`, and `SoundIndicatorView` end-to-end, and deterministic normal and high-contrast/reduce-motion screenshots live under `docs/screenshots/sound-indicator/`.
 - Future runtime sound-resource loaders can pass `resource.Sound.Caption.SoundCaption()` directly into `Effect.Caption` or `CueOptions.Caption`.
+
+Related: [Engine-played sounds take the caption from their sound resource](../bug-fix/2026-12-21-sound-resource-caption-engine-plays-4152.md)

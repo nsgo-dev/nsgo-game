@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -379,7 +380,8 @@ type SoundEmitterSpec struct {
 
 // SoundAsset is a resolved playable sound returned by SoundResolver for a scene emitter.
 // Supply either Effect or Cue (if both are set, Cue takes precedence). Resource optionally
-// provides defaults from the parsed .sound.yaml file (spatial attenuation, cone, cutoff, doppler).
+// provides defaults from the parsed .sound.yaml file (spatial attenuation, cone, cutoff, doppler, and accessibility caption).
+// An emitter play is captioned with the played Effect's own Caption, else the Cue's Caption, else the Resource's caption.
 type SoundAsset struct {
 	Effect   *sound.Effect
 	Cue      *sound.Cue
@@ -389,6 +391,20 @@ type SoundAsset struct {
 // Valid reports whether a holds at least one playable Effect or Cue.
 func (a SoundAsset) Valid() bool {
 	return a.Cue != nil || a.Effect != nil
+}
+
+// playCaption returns the sound.PlayOptions caption for one emitter play of effect: empty when effect has its own caption (which then applies), else the Cue's caption, else the Resource's caption.
+func (a SoundAsset) playCaption(effect *sound.Effect) sound.Caption {
+	if effect == nil || strings.TrimSpace(effect.Caption.Key) != "" {
+		return sound.Caption{}
+	}
+	if c := a.Cue.Caption(); strings.TrimSpace(c.Key) != "" {
+		return c
+	}
+	if a.Resource != nil {
+		return a.Resource.Caption.SoundCaption()
+	}
+	return sound.Caption{}
 }
 
 // SoundResolver may optionally be implemented by an AssetResolver to load sound emitters
@@ -943,7 +959,7 @@ func (e *SoundEmitter2D) start(listener sound.Listener2D, pos math2d.Vec2, spati
 			if !(v.Volume > 0) {
 				return
 			}
-			pb := pick.Clip.Effect.Play2DOptions(listener, pos, v, spatial, sound.PlayOptions{Owner: e.ID})
+			pb := pick.Clip.Effect.Play2DOptions(listener, pos, v, spatial, sound.PlayOptions{Owner: e.ID, Caption: e.Asset.playCaption(pick.Clip.Effect)})
 			if pb != nil && pb.Playing() {
 				e.pb = pb
 				e.playedOnce = true
@@ -957,7 +973,7 @@ func (e *SoundEmitter2D) start(listener sound.Listener2D, pos math2d.Vec2, spati
 			Volume: vol,
 			Loop:   e.Spec.Loop,
 		}
-		pb := e.Asset.Effect.Play2DOptions(listener, pos, v, spatial, sound.PlayOptions{Owner: e.ID})
+		pb := e.Asset.Effect.Play2DOptions(listener, pos, v, spatial, sound.PlayOptions{Owner: e.ID, Caption: e.Asset.playCaption(e.Asset.Effect)})
 		if pb != nil && pb.Playing() {
 			e.pb = pb
 			e.playedOnce = true
@@ -1174,7 +1190,7 @@ func (e *SoundEmitter3D) start(pos sound.Vec3, spatial sound.Spatial3DOptions) {
 			if !(v.Volume > 0) {
 				return
 			}
-			pb := pick.Clip.Effect.Play3DWith(pos, v, spatial, sound.PlayOptions{Owner: e.ID})
+			pb := pick.Clip.Effect.Play3DWith(pos, v, spatial, sound.PlayOptions{Owner: e.ID, Caption: e.Asset.playCaption(pick.Clip.Effect)})
 			if pb != nil && pb.Playing() {
 				e.pb = pb
 				e.playedOnce = true
@@ -1188,7 +1204,7 @@ func (e *SoundEmitter3D) start(pos sound.Vec3, spatial sound.Spatial3DOptions) {
 			Volume: vol,
 			Loop:   e.Spec.Loop,
 		}
-		pb := e.Asset.Effect.Play3DWith(pos, v, spatial, sound.PlayOptions{Owner: e.ID})
+		pb := e.Asset.Effect.Play3DWith(pos, v, spatial, sound.PlayOptions{Owner: e.ID, Caption: e.Asset.playCaption(e.Asset.Effect)})
 		if pb != nil && pb.Playing() {
 			e.pb = pb
 			e.playedOnce = true

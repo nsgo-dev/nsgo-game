@@ -434,7 +434,7 @@ door.SetCaption("门吱呀作响", func(label string, pan float32) {
 
 ### 声音资源
 
-`resource.Sound` 文件（`*.sound.yaml`）定义总线、声音限制、确定性变体模式、音高与音量范围、带权重的音频片段、可选 3D 衰减，以及可选的 `caption`（`key`、`kind: sfx | important | music | chatter`、`minInterval`），可通过 `SoundCaption.SoundCaption()` 转为 `sound.Caption`。
+`resource.Sound` 文件（`*.sound.yaml`）定义总线、声音限制、确定性变体模式、音高与音量范围、带权重的音频片段、可选 3D 衰减，以及可选的 `caption`（`key`、`kind: sfx | important | music | chatter`、`minInterval`），可通过 `SoundCaption.SoundCaption()` 转为 `sound.Caption`。`animclip` 的声音关键帧和场景声音发射器会自动应用该字幕；所播放的 `Effect` 或 `Cue` 自身设置的字幕优先。
 
 ### 自适应音乐资源
 
