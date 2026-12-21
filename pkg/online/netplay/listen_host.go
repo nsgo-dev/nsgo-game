@@ -7,7 +7,11 @@ import (
 	"sync"
 )
 
-const reasonHostLeft = "host left"
+const (
+	reasonHostLeft = "host left"
+	// ReasonHostMigrating is the kick reason sent to remote peers when a ListenHost closes via CloseWithReason(ReasonHostMigrating) during a graceful host handover.
+	ReasonHostMigrating = "host migrating"
+)
 
 // localPeerReserver is implemented by server transports backed by sessionTable
 // so ListenHost can claim a PeerID that remote handshakes will never reuse.
@@ -65,6 +69,16 @@ type ListenHost struct {
 //
 // Passing a nil server returns a closed ListenHost whose sends return ErrClosed.
 func NewListenHost(server Transport) *ListenHost {
+	return NewListenHostWithLocalID(server, 0)
+}
+
+// NewListenHostWithLocalID wraps server with an in-process local player peer
+// using localID (or allocating a fresh PeerID when localID is 0).
+//
+// Passing localID == server.LocalID() is supported for peer-to-peer and relay
+// transports where the hosting player's gameplay PeerID matches its relay or
+// transport PeerID across host migrations.
+func NewListenHostWithLocalID(server Transport, localID PeerID) *ListenHost {
 	h := &ListenHost{
 		srv:      server,
 		srvSeq:   make(map[Channel]uint32),
@@ -80,7 +94,11 @@ func NewListenHost(server Transport) *ListenHost {
 	}
 
 	h.serverID = server.LocalID()
-	h.localID = allocateLocalPeerID(server, h.serverID)
+	if localID != 0 {
+		h.localID = localID
+	} else {
+		h.localID = allocateLocalPeerID(server, h.serverID)
+	}
 	h.chCfg = readServerChannelConfig(server)
 	h.localOpen = true
 	h.localState = ConnOpen
@@ -166,6 +184,14 @@ func (h *ListenHost) ServerID() PeerID {
 // before the wrapped server closes so they observe the match ending without
 // waiting for an idle timeout.
 func (h *ListenHost) Close() error {
+	return h.CloseWithReason(reasonHostLeft)
+}
+
+// CloseWithReason ends the listen host cleanly, kicking connected remote
+// clients with reason (when non-empty and supported by the wrapped server)
+// before closing the wrapped server. Use ReasonHostMigrating when closing after
+// flushing a graceful host handover.
+func (h *ListenHost) CloseWithReason(reason string) error {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -183,12 +209,39 @@ func (h *ListenHost) Close() error {
 	if srv == nil {
 		return nil
 	}
-	if kicker, ok := srv.(peerKicker); ok {
-		for _, peer := range srv.Peers() {
-			_ = kicker.Kick(peer, reasonHostLeft)
+	if reason != "" {
+		if kicker, ok := srv.(peerKicker); ok {
+			for _, peer := range srv.Peers() {
+				_ = kicker.Kick(peer, reason)
+			}
 		}
 	}
 	return srv.Close()
+}
+
+// Detach closes the in-process ListenHost wrapper without kicking remote peers
+// or closing the wrapped server transport, returning the underlying Transport.
+// Use Detach when transferring host authority to another peer while remaining
+// in the session as a regular client over the same transport (for example on a
+// RelayTransport or Router SubTransport).
+func (h *ListenHost) Detach() Transport {
+	h.mu.Lock()
+	if h.closed {
+		srv := h.srv
+		h.srv = nil
+		h.mu.Unlock()
+		return srv
+	}
+	h.closed = true
+	if h.localOpen {
+		h.localOpen = false
+		h.srvEvents.push(PeerEvent{Kind: PeerLeft, Peer: h.localID})
+	}
+	h.localState = ConnClosed
+	srv := h.srv
+	h.srv = nil
+	h.mu.Unlock()
+	return srv
 }
 
 // ListenServerTransport is the server-side Transport view of a ListenHost. It

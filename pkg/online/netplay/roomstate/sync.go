@@ -188,6 +188,58 @@ func (s *Server[T]) Snapshot(tick uint32, viewer Viewer) []byte {
 	return s.encodeFullPacket(s.recordHistory(tick), tick, viewer)
 }
 
+// RestoreSnapshot validates and applies a full-state snapshot packet (produced
+// by Server.Snapshot) onto s.State(), clears baseline history and per-peer
+// acknowledgements, and switches the server to newEpoch so surviving clients
+// resynchronize cleanly after a host migration.
+func (s *Server[T]) RestoreSnapshot(payload []byte, newEpoch uint32) error {
+	typ, version, _, body, status := readHeader(payload)
+	switch status {
+	case headerOtherVersion:
+		return versionMismatchErr(0, version)
+	case headerNotRoomState:
+		return ErrMalformedPacket
+	}
+	if typ != msgFull {
+		return ErrMalformedPacket
+	}
+	if len(body) < 8 {
+		return ErrUnexpectedEOF
+	}
+	hash := binary.LittleEndian.Uint64(body[:8])
+	if hash != s.state.SchemaHash() {
+		return fmt.Errorf("%w: got 0x%016x, want 0x%016x", ErrSchemaMismatch, hash, s.state.SchemaHash())
+	}
+	rawTick, n, err := ReadUvarint(body[8:])
+	if err != nil || rawTick > math.MaxUint32 {
+		if err == nil {
+			err = ErrMalformedPacket
+		}
+		return err
+	}
+	stateBytes := body[8+n:]
+	// Validate atomically into an empty clone before mutating live server state.
+	target := s.state.CloneDocument()
+	target.ResetDocument(false)
+	if _, err := target.ApplyFull(stateBytes); err != nil {
+		return err
+	}
+	s.state.ResetDocument(false)
+	if _, err := s.state.ApplyFull(stateBytes); err != nil {
+		return err
+	}
+	s.epoch = newEpoch
+	s.historyOrder = nil
+	s.history = make(map[uint32]Document)
+	s.lastDoc = nil
+	s.lastDocVer = 0
+	for _, ps := range s.peers {
+		ps.ackedTick, ps.ackedViewer, ps.hasAck = 0, Viewer{}, false
+		ps.sentViewers = nil
+	}
+	return nil
+}
+
 // RecordSnapshot records that peer already received Snapshot(tick, viewer) out of band (for example via gameserver.Rooms.Snapshot), so once peer acknowledges tick the server sends only deltas from that baseline.
 func (s *Server[T]) RecordSnapshot(peer netplay.PeerID, tick uint32, viewer Viewer) {
 	ps := s.peerState(peer)
@@ -492,11 +544,12 @@ type Client[T Document] struct {
 	hasLatest    bool
 	latestTick   uint32
 
-	epoch      uint32
-	hasEpoch   bool
-	retired    []uint32
-	strayEpoch uint32
-	strays     int
+	epoch        uint32
+	hasEpoch     bool
+	epochRetired bool
+	retired      []uint32
+	strayEpoch   uint32
+	strays       int
 
 	lastResyncTick uint32
 	hasResync      bool
@@ -530,13 +583,46 @@ func (c *Client[T]) LatestTick() (uint32, bool) { return c.latestTick, c.hasLate
 // Epoch returns the server's replication epoch, or false before the first snapshot or after Reset.
 func (c *Client[T]) Epoch() (uint32, bool) { return c.epoch, c.hasEpoch }
 
+// ServerID returns the authoritative server PeerID this Client accepts packets from.
+func (c *Client[T]) ServerID() netplay.PeerID { return c.serverID }
+
+// Rebind updates the authoritative server PeerID and optionally replaces the
+// underlying Transport (when transport is non-nil) during host migration,
+// clearing in-progress split-snapshot assemblies and resync throttling while
+// preserving the current room state until the new host's snapshot arrives.
+func (c *Client[T]) Rebind(transport netplay.Transport, serverID netplay.PeerID) {
+	if transport != nil {
+		c.transport = transport
+	}
+	c.serverID = serverID
+	c.assembly = nil
+	c.hasResync = false
+	c.lastResyncTick = 0
+}
+
+// RetireEpoch marks epoch as retired so stale or replayed roomstate packets
+// carrying that epoch are rejected immediately, even before the new host's
+// first snapshot arrives.
+func (c *Client[T]) RetireEpoch(epoch uint32) {
+	if !slices.Contains(c.retired, epoch) {
+		if len(c.retired) == maxRetiredEpochs {
+			c.retired = slices.Delete(c.retired, 0, 1)
+		}
+		c.retired = append(c.retired, epoch)
+	}
+	if c.hasEpoch && c.epoch == epoch {
+		c.epochRetired = true
+		c.assembly = nil
+	}
+}
+
 // Err returns the last protocol, schema, or decode error observed on an incoming packet, or nil. It clears when a valid snapshot or delta applies and on Reset.
 func (c *Client[T]) Err() error { return c.err }
 
 // Reset clears the client's replicated state (firing removal callbacks for any known fields), baseline history, epoch, and error.
 func (c *Client[T]) Reset() {
 	c.forget(true)
-	c.epoch, c.hasEpoch = 0, false
+	c.epoch, c.hasEpoch, c.epochRetired = 0, false, false
 	c.err = nil
 }
 
@@ -562,7 +648,7 @@ func (c *Client[T]) recordHistory(tick uint32, snap Document) {
 }
 
 func (c *Client[T]) acceptEpoch(epoch uint32) bool {
-	if c.hasEpoch && epoch == c.epoch {
+	if c.hasEpoch && epoch == c.epoch && !c.epochRetired {
 		c.strays = 0
 		return true
 	}
@@ -584,13 +670,15 @@ func (c *Client[T]) acceptEpoch(epoch uint32) bool {
 
 func (c *Client[T]) switchEpoch(epoch uint32) {
 	if c.hasEpoch {
-		if len(c.retired) == maxRetiredEpochs {
-			c.retired = slices.Delete(c.retired, 0, 1)
+		if !slices.Contains(c.retired, c.epoch) {
+			if len(c.retired) == maxRetiredEpochs {
+				c.retired = slices.Delete(c.retired, 0, 1)
+			}
+			c.retired = append(c.retired, c.epoch)
 		}
-		c.retired = append(c.retired, c.epoch)
 		c.forget(true)
 	}
-	c.epoch, c.hasEpoch = epoch, true
+	c.epoch, c.hasEpoch, c.epochRetired = epoch, true, false
 	c.strays = 0
 }
 
@@ -664,7 +752,7 @@ func (c *Client[T]) applyFullPayload(epoch, tick uint32, stateBytes []byte, epoc
 	if !epochAccepted && !c.acceptEpoch(epoch) {
 		return nil
 	}
-	sameEpoch := c.hasEpoch && epoch == c.epoch
+	sameEpoch := c.hasEpoch && epoch == c.epoch && !c.epochRetired
 	if sameEpoch && c.hasLatest && !tickAfter(tick, c.latestTick) {
 		if tick == c.latestTick {
 			c.sendAck(epoch, tick)
@@ -764,7 +852,7 @@ func (c *Client[T]) handleFullPart(epoch uint32, body []byte) {
 		if !c.acceptEpoch(epoch) {
 			return
 		}
-		if c.hasEpoch && epoch == c.epoch && c.hasLatest && !tickAfter(tick, c.latestTick) {
+		if c.hasEpoch && epoch == c.epoch && !c.epochRetired && c.hasLatest && !tickAfter(tick, c.latestTick) {
 			return
 		}
 		// Never let a delayed older tick clobber an in-progress assembly for a newer tick in the same epoch.
@@ -833,7 +921,7 @@ func (c *Client[T]) handleDelta(epoch uint32, body []byte) {
 	if !c.acceptEpoch(epoch) {
 		return
 	}
-	if !c.hasEpoch || epoch != c.epoch || !c.hasLatest {
+	if !c.hasEpoch || epoch != c.epoch || c.epochRetired || !c.hasLatest {
 		c.sendResync(epoch, tick)
 		return
 	}

@@ -409,7 +409,7 @@ r.Poll()
 _, _ = world, lockstep
 ```
 
-- **Wire envelope**: every routed packet begins with a `uvarint`-encoded `MessageID` followed immediately by the payload bytes (`AppendEnvelope` / `DecodeEnvelope`). ID `0` is invalid (counted in `Stats().Malformed`). IDs `1`–`15` (`ReservedMessageIDMax`) are reserved for `pkg/online/netplay`'s own consumers (`KindReplication = 1`, `KindLockstep = 2`, `KindRollback = 3`, `KindMembership = 4`, `KindRelay = 5`, `KindRPCRequest = 6`, `KindRPCResponse = 7`); application schemas declare explicit IDs `>= 16` via `module.base` in `*.wire.yaml` (see [netplay/wire](netplay-wire.md#routed-modules-and-explicit-message-ids)), and `game check` refuses duplicate, out-of-range, reserved, and retired IDs.
+- **Wire envelope**: every routed packet begins with a `uvarint`-encoded `MessageID` followed immediately by the payload bytes (`AppendEnvelope` / `DecodeEnvelope`). ID `0` is invalid (counted in `Stats().Malformed`). IDs `1`–`15` (`ReservedMessageIDMax`) are reserved for `pkg/online/netplay`'s own consumers (`KindReplication = 1`, `KindLockstep = 2`, `KindRollback = 3`, `KindMembership = 4`, `KindRelay = 5`, `KindRPCRequest = 6`, `KindRPCResponse = 7`, `KindRoomState = 8`, `KindHostMigration = 9`); application schemas declare explicit IDs `>= 16` via `module.base` in `*.wire.yaml` (see [netplay/wire](netplay-wire.md#routed-modules-and-explicit-message-ids)), and `game check` refuses duplicate, out-of-range, reserved, and retired IDs.
 - **Per-consumer `Transport` views (`Sub`)**: `r.Sub(id)` returns a `*SubTransport` implementing `Transport`, `Multicaster`, `InboxReporter`, and `LinkReporter`. Outgoing sends prepend `uvarint(id)` and incoming packets arrive in the view's inbox with the envelope stripped, so `ServerWorld`, `ClientWorld`, `LockstepSession`, `RollbackSession`, `Relay`, and `RelayTransport` can share one connection without stealing packets. Calling `Close` on a `SubTransport` closes only that view and leaves the router and underlying transport open; `r.Close()` closes all views and the underlying transport.
 - **Typed zero-allocation dispatch (`Handle` / `Send`)**: `netplay.Handle(r, msgID, fn)` accepts any pointer type implementing `WireDecoder` (generated automatically as `DecodeWire` / `AppendWire` by `game wire`) and reuses one message value per handler so steady-state `Poll` and `Send` perform zero heap allocations. Handlers must copy any slice they retain past their return.
 - **Middleware (`Use`)**: `r.Use(mw...)` wraps handlers and `Sub` views outer-to-inner in registration order (first `Use` runs outermost) and applies regardless of whether `Use` is called before or after `Handle` and `Sub`. Returning an error without calling `next` blocks the packet, increments `Stats().HandlerErrors`, and invokes `SetOnError` without halting the rest of `Poll`.
@@ -885,7 +885,41 @@ _ = world.Step(1)
 local.Poll()
 ```
 
-Pair `NewListenHost` with [`pkg/online/lan`](lan.md) to advertise the listen server over DNS-SD and let players on the same local network discover and join without typing an address.
+Pair `NewListenHost` with [`pkg/online/lan`](lan.md) to advertise the listen server over DNS-SD and let players on the same local network discover and join without typing an address. For peer-to-peer and `RelayTransport` sessions where the hosting player keeps its transport `PeerID` across migrations, wrap the transport with `NewListenHostWithLocalID(srv, srv.LocalID())`; use `CloseWithReason(ReasonHostMigrating)` when closing after a graceful handover, or `Detach()` when stepping down to a regular client over the same transport.
+
+### Host migration (`HostMigrator`)
+
+`HostMigrator` keeps player-hosted `ListenHost` and `RelayTransport` matches running across both graceful host exits (`LeaveGracefully` / `TransferHost`) and abrupt host disconnects:
+
+- **Authoritative checkpointing**: the active host periodically (and immediately on `CheckpointNow`, `LeaveGracefully`, or `TransferHost`) replicates a bounded binary `MigrationCheckpoint` on `ChannelReliableOrdered` (multiplexed via `router.Sub(netplay.KindHostMigration)`), carrying `ServerWorld` entities and `NextEntityID`, optional `RoomState` and `SimState` bytes, replication epoch, tick, and an ordered `RosterEntry` list with host-observed RTTs. Checkpoints larger than `MaxPartSize` (default `48000` bytes) split cleanly into numbered chunks and enforce `MaxCheckpointSize` (default `4 MiB`) and strict wire validation (`EncodeCheckpoint` / `DecodeCheckpoint`).
+- **Deterministic split-brain-free election**: `ElectNextHost` selects the exact same successor on every surviving peer using `ElectJoinOrder` (default), `ElectLowestPeerID`, or `ElectLowestRTT` (evaluating host-recorded RTTs from the shared checkpoint with deterministic `PeerID` tie-breaking). Chained drops, mid-election candidate drops (`ElectionTimeout` re-election), solo fallback, and zero-survivor termination (`MigrationEnded`) are handled without stalling, and stale old-epoch or non-host packets are rejected.
+- **Promotion and seamless rebind**: on `OnPromote`, the elected peer restores `ServerWorld` via `migrator.RestoreServerWorld(world, promo.Checkpoint)` (applying `OwnershipReleaseToServer`, `OwnershipTransferToNewHost`, or `OwnershipDespawn` to the departed host's entities and advancing `SetEpoch(promo.NewEpoch)`), restores `roomstate.Server.RestoreSnapshot` if used, and rebinds its local `ClientWorld` (`migrator.RebindClientWorld`). Surviving peers react to `OnHostChanged` by calling `migrator.RebindClientWorld` (and `roomstate.Client.RetireEpoch` / `Rebind`, or `LockstepSession.SetHost` / `RollbackSession.SetHost` for deterministic sessions) so gameplay resumes cleanly under the new epoch while rejecting stale old-epoch snapshots.
+
+```go
+r := netplay.NewRouter(relayTx)
+replSub := r.Sub(netplay.KindReplication)
+migSub := r.Sub(netplay.KindHostMigration)
+
+client := netplay.NewClientWorld(replSub, initialHost)
+var migrator *netplay.HostMigrator
+migrator = netplay.NewHostMigrator(netplay.HostMigrationConfig{
+	Transport:       migSub,
+	InitialHost:     initialHost,
+	InitialEpoch:    1,
+	ElectionPolicy:  netplay.ElectJoinOrder,
+	OwnershipPolicy: netplay.OwnershipReleaseToServer,
+	OnPromote: func(p netplay.MigrationPromotion) {
+		lh := netplay.NewListenHostWithLocalID(replSub, migrator.LocalID())
+		sw := netplay.NewServerWorld(lh.Server())
+		_ = migrator.RestoreServerWorld(sw, p.Checkpoint)
+		migrator.AttachServerWorld(sw)
+		_ = migrator.RebindClientWorld(client, lh.Local())
+	},
+	OnHostChanged: func(h netplay.MigrationHandover) {
+		_ = migrator.RebindClientWorld(client, nil)
+	},
+})
+```
 
 ## Replication entity layout files
 

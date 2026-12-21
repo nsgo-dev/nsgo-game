@@ -36,6 +36,8 @@ const (
 	KindRPCResponse MessageID = 7
 	// KindRoomState is the reserved message ID for roomstate.Server and roomstate.Client traffic.
 	KindRoomState MessageID = 8
+	// KindHostMigration is the reserved message ID for HostMigrator checkpoint, election, and handover traffic.
+	KindHostMigration MessageID = 9
 
 	// ReservedMessageIDMax is the highest message ID reserved for pkg/online/netplay's built-in consumers.
 	// Application messages must use explicit IDs strictly greater than ReservedMessageIDMax (>= 16).

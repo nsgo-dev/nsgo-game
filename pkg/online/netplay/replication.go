@@ -751,6 +751,82 @@ func (w *ServerWorld) PeerLinkStats(peer PeerID) (LinkStats, bool) {
 	return lr.LinkStats(peer)
 }
 
+// NextEntityID returns the next EntityID that Spawn will assign.
+func (w *ServerWorld) NextEntityID() EntityID {
+	return w.nextID
+}
+
+// Rebind replaces the Transport used by ServerWorld when non-nil and resets
+// per-peer snapshot baselines so every connected peer receives a full snapshot
+// on the next Step.
+func (w *ServerWorld) Rebind(transport Transport) {
+	if transport != nil {
+		w.transport = transport
+	}
+	for _, ps := range w.peers {
+		ps.ackedTick, ps.hasAck = 0, false
+		ps.sentTicks = nil
+		ps.lastSentIDs = nil
+		ps.hasLastSent = false
+		ps.sentDeferred = nil
+		ps.accum = nil
+		ps.entityLastStep = nil
+	}
+}
+
+// Restore replaces all authoritative entities in ServerWorld from a checkpoint
+// slice while preserving exact EntityID and Owner assignments and advancing
+// NextEntityID to at least nextID (and strictly above every restored ID).
+// Snapshot history, scheduling metadata, and per-peer baselines are reset so
+// the next Step sends full snapshots; call SetEpoch with the incremented epoch
+// when restoring on a promoted host.
+func (w *ServerWorld) Restore(entities []EntityState, nextID EntityID) {
+	w.entities = make(map[EntityID]EntityState, len(entities))
+	w.meta = make(map[EntityID]*entityReplMeta)
+	w.historyOrder = nil
+	w.history = make(map[uint32]*serverSnapshot)
+	w.historyFiltered = nil
+	w.recentDormant = nil
+	w.despawnLog = nil
+	w.pendingDespawns = nil
+	w.activeIDs = nil
+	w.dormantCount = 0
+	w.pendingDormantCount = 0
+	w.dormantSpanCount = 0
+	w.freqCount = 0
+	w.hasTick = false
+	w.lastStepTick = 0
+
+	var maxID EntityID
+	for _, e := range entities {
+		if e.ID == 0 {
+			continue
+		}
+		w.entities[e.ID] = e.Clone()
+		if e.ID > maxID {
+			maxID = e.ID
+		}
+	}
+	if nextID < 1 {
+		nextID = 1
+	}
+	if maxID >= nextID {
+		nextID = maxID + 1
+	}
+	w.nextID = nextID
+
+	for _, ps := range w.peers {
+		ps.ackedTick, ps.hasAck = 0, false
+		ps.lastInputSeq, ps.hasInputSeq = 0, false
+		ps.sentTicks = nil
+		ps.lastSentIDs = nil
+		ps.hasLastSent = false
+		ps.sentDeferred = nil
+		ps.accum = nil
+		ps.entityLastStep = nil
+	}
+}
+
 // Spawn creates a new entity with the given initial state and optional SpawnOptions (such as Owner(peer)) and returns its assigned EntityID. By default the server owns the entity (Owner == 0).
 func (w *ServerWorld) Spawn(state EntityState, opts ...SpawnOption) EntityID {
 	id := w.nextID
@@ -2148,8 +2224,9 @@ type ClientWorld struct {
 	assembly *snapshotAssembly
 
 	// epoch is the server's replication epoch the snapshots belong to, once hasEpoch.
-	epoch    uint32
-	hasEpoch bool
+	epoch        uint32
+	hasEpoch     bool
+	epochRetired bool
 	// retired holds the epochs the client has left, oldest first, at most maxRetiredEpochs, so their late snapshots are ignored.
 	retired []uint32
 	// strays counts the snapshots of strayEpoch, an epoch other than the current one, received in a row with none of the current epoch between them.
@@ -2160,6 +2237,7 @@ type ClientWorld struct {
 
 	// Server clock and adaptive interpolation delay state.
 	clock           func() time.Time
+	customClock     bool
 	tickRate        float64
 	estTickRate     float64
 	arrivals        []snapshotArrival
@@ -2207,10 +2285,51 @@ func NewClientWorld(transport Transport, serverID PeerID) *ClientWorld {
 // SetClock sets the clock used by ServerTick and RenderTick. Passing nil restores the transport's default clock (LoopbackHub.Now for LoopbackTransport, time.Now otherwise).
 func (c *ClientWorld) SetClock(now func() time.Time) {
 	if now == nil {
+		c.customClock = false
 		c.clock = defaultClockForTransport(c.transport)
 		return
 	}
+	c.customClock = true
 	c.clock = now
+}
+
+// ServerID returns the authoritative server PeerID this ClientWorld accepts snapshots from.
+func (c *ClientWorld) ServerID() PeerID {
+	return c.serverID
+}
+
+// Rebind updates the authoritative server PeerID and optionally replaces the
+// underlying Transport (when transport is non-nil), clearing any partial
+// snapshot assembly and resync throttle while keeping the last rendered state
+// intact until the new host's first snapshot arrives.
+func (c *ClientWorld) Rebind(transport Transport, serverID PeerID) {
+	if transport != nil {
+		c.transport = transport
+		if !c.customClock {
+			c.clock = defaultClockForTransport(transport)
+		}
+	}
+	c.serverID = serverID
+	c.assembly = nil
+	c.hasResync = false
+	c.lastResyncTick = 0
+}
+
+// RetireEpoch marks epoch as retired so stale or replayed snapshots carrying
+// that epoch are rejected immediately, even before the first snapshot of a
+// newer epoch arrives. Existing entities remain readable until a newer epoch's
+// full snapshot commits.
+func (c *ClientWorld) RetireEpoch(epoch uint32) {
+	if !slices.Contains(c.retired, epoch) {
+		if len(c.retired) == maxRetiredEpochs {
+			c.retired = slices.Delete(c.retired, 0, 1)
+		}
+		c.retired = append(c.retired, epoch)
+	}
+	if c.hasEpoch && c.epoch == epoch {
+		c.epochRetired = true
+		c.assembly = nil
+	}
 }
 
 // SetTickRate configures the expected server simulation tick rate in Hz used by ServerTick and RenderTick. Values <= 0, NaN, or Inf clear the fixed rate and return to estimating the rate from snapshot arrival intervals (defaulting to 60 Hz before enough snapshots arrive).
@@ -2545,13 +2664,13 @@ func (c *ClientWorld) Err() error {
 // Reset forgets every snapshot, partial snapshot and prediction and the server's epoch, as when the client joins a new match, and reports every entity the client knew through OnDespawn, in EntityID order. A restarted ServerWorld sends a new epoch, which the client follows without a Reset; a server that starts its tick count over in the same epoch, without SetEpoch, needs one, because snapshot ticks are compared in serial-number order and the client would drop every new snapshot as stale until the new ticks pass the old ones. The epochs the client has left stay ignored, as long as they send no more than a late burst. Reconciliations and LastReconcileError keep counting.
 func (c *ClientWorld) Reset() {
 	c.forget()
-	c.epoch, c.hasEpoch = 0, false
+	c.epoch, c.hasEpoch, c.epochRetired = 0, false, false
 	c.err = nil
 }
 
 // acceptEpoch reports whether a snapshot of epoch may be used: one of the current epoch, or of an epoch the client has not left. A retired epoch is refused until it has sent epochRecoveryPackets snapshots in a row with none of the current epoch between them, and is then taken off the retired list.
 func (c *ClientWorld) acceptEpoch(epoch uint32) bool {
-	if c.hasEpoch && epoch == c.epoch {
+	if c.hasEpoch && epoch == c.epoch && !c.epochRetired {
 		c.strays = 0
 		return true
 	}
@@ -2574,13 +2693,15 @@ func (c *ClientWorld) acceptEpoch(epoch uint32) bool {
 // switchEpoch follows the server into epoch: it retires the current epoch, if any, and forgets its state.
 func (c *ClientWorld) switchEpoch(epoch uint32) {
 	if c.hasEpoch {
-		if len(c.retired) == maxRetiredEpochs {
-			c.retired = slices.Delete(c.retired, 0, 1)
+		if !slices.Contains(c.retired, c.epoch) {
+			if len(c.retired) == maxRetiredEpochs {
+				c.retired = slices.Delete(c.retired, 0, 1)
+			}
+			c.retired = append(c.retired, c.epoch)
 		}
-		c.retired = append(c.retired, c.epoch)
 		c.forget()
 	}
-	c.epoch, c.hasEpoch = epoch, true
+	c.epoch, c.hasEpoch, c.epochRetired = epoch, true, false
 	c.strays = 0
 }
 
@@ -2709,7 +2830,7 @@ func (c *ClientWorld) applyFull(epoch uint32, src []byte) bool {
 	src = src[m:]
 	tick := uint32(tickVal)
 	lastInputSeq := uint32(seqVal)
-	current := c.hasEpoch && epoch == c.epoch
+	current := c.hasEpoch && epoch == c.epoch && !c.epochRetired
 	if current && c.hasLatest && !tickAfter(tick, c.latestTick) {
 		return false
 	}
@@ -2764,7 +2885,7 @@ func (c *ClientWorld) applyFullPart(epoch uint32, src []byte) bool {
 	if total == 0 || total > maxSnapshotParts || index >= total || hdr[0] > math.MaxUint32 || hdr[3] > math.MaxUint32 {
 		return false
 	}
-	current := c.hasEpoch && epoch == c.epoch
+	current := c.hasEpoch && epoch == c.epoch && !c.epochRetired
 	if current && c.hasLatest && !tickAfter(tick, c.latestTick) {
 		return false
 	}
@@ -2815,7 +2936,7 @@ func (c *ClientWorld) applyDelta(epoch uint32, src []byte) bool {
 	}
 	src = src[n:]
 	tick := uint32(tickVal)
-	if !c.hasEpoch || epoch != c.epoch {
+	if !c.hasEpoch || epoch != c.epoch || c.epochRetired {
 		c.requestResync(epoch, tick)
 		return false
 	}

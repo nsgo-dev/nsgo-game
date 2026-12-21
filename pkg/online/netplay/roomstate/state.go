@@ -4,7 +4,9 @@
 package roomstate
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"sort"
 )
 
@@ -159,4 +161,68 @@ func (s *State) Delta(after uint64, owner, team string) ([]byte, uint64, error) 
 		Fields  map[string]any `json:"fields"`
 	}{s.version, fields})
 	return b, s.version, err
+}
+
+type stateSnapshotField struct {
+	Value any    `json:"value"`
+	View  View   `json:"view"`
+	Owner string `json:"owner,omitempty"`
+	Team  string `json:"team,omitempty"`
+}
+
+type stateSnapshot struct {
+	Version uint64                        `json:"version"`
+	Fields  map[string]stateSnapshotField `json:"fields"`
+}
+
+// MarshalSnapshot encodes the complete State (including every field's View,
+// Owner, and Team visibility contract) as deterministic JSON suitable for
+// MigrationCheckpoint.RoomState during host migration.
+func (s *State) MarshalSnapshot() ([]byte, error) {
+	snap := stateSnapshot{
+		Fields: make(map[string]stateSnapshotField),
+	}
+	if s != nil {
+		snap.Version = s.version
+		for k, f := range s.fields {
+			snap.Fields[k] = stateSnapshotField(f)
+		}
+	}
+	return json.Marshal(snap)
+}
+
+// UnmarshalSnapshot replaces s with the complete State encoded by
+// MarshalSnapshot, refusing malformed JSON, unknown fields, empty field names,
+// or unknown View values.
+func (s *State) UnmarshalSnapshot(data []byte) error {
+	if s == nil {
+		return ErrMalformedPacket
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var snap stateSnapshot
+	if err := dec.Decode(&snap); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return ErrTrailingBytes
+	}
+	fields := make(map[string]Field, len(snap.Fields))
+	dirty := make(map[string]uint64, len(snap.Fields))
+	ver := snap.Version
+	if ver == 0 && len(snap.Fields) > 0 {
+		ver = 1
+	}
+	for k, f := range snap.Fields {
+		if k == "" || f.View > ViewServer {
+			return ErrMalformedPacket
+		}
+		fields[k] = Field(f)
+		dirty[k] = ver
+	}
+	s.fields = fields
+	s.dirty = dirty
+	s.removed = make(map[string][]removal)
+	s.version = ver
+	return nil
 }
