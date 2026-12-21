@@ -27,7 +27,7 @@
    "duration": 100
   },
   {
-   "filename": "gamepad_dpadDown",
+   "filename": "gamepad_dpad_down",
    "frame": {
     "x": 16,
     "y": 0,
@@ -53,7 +53,7 @@
    "duration": 100
   },
   {
-   "filename": "gamepad_dpadLeft",
+   "filename": "gamepad_dpad_left",
    "frame": {
     "x": 32,
     "y": 0,
@@ -79,7 +79,7 @@
    "duration": 100
   },
   {
-   "filename": "gamepad_dpadRight",
+   "filename": "gamepad_dpad_right",
    "frame": {
     "x": 48,
     "y": 0,
@@ -105,7 +105,7 @@
    "duration": 100
   },
   {
-   "filename": "gamepad_dpadUp",
+   "filename": "gamepad_dpad_up",
    "frame": {
     "x": 64,
     "y": 0,
@@ -183,7 +183,7 @@
    "duration": 100
   },
   {
-   "filename": "gamepad_leftShoulder",
+   "filename": "gamepad_l1",
    "frame": {
     "x": 112,
     "y": 0,
@@ -209,7 +209,7 @@
    "duration": 100
   },
   {
-   "filename": "gamepad_leftStick",
+   "filename": "gamepad_l2",
    "frame": {
     "x": 128,
     "y": 0,
@@ -235,7 +235,7 @@
    "duration": 100
   },
   {
-   "filename": "gamepad_leftTrigger",
+   "filename": "gamepad_l3",
    "frame": {
     "x": 144,
     "y": 0,
@@ -313,9 +313,61 @@
    "duration": 100
   },
   {
-   "filename": "gamepad_nintendo_plus",
+   "filename": "gamepad_nintendo_l",
    "frame": {
     "x": 0,
+    "y": 16,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "gamepad_nintendo_plus",
+   "frame": {
+    "x": 16,
+    "y": 16,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "gamepad_nintendo_r",
+   "frame": {
+    "x": 32,
     "y": 16,
     "w": 16,
     "h": 16
@@ -341,7 +393,7 @@
   {
    "filename": "gamepad_nintendo_x",
    "frame": {
-    "x": 16,
+    "x": 48,
     "y": 16,
     "w": 16,
     "h": 16
@@ -367,7 +419,59 @@
   {
    "filename": "gamepad_nintendo_y",
    "frame": {
-    "x": 32,
+    "x": 64,
+    "y": 16,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "gamepad_nintendo_zl",
+   "frame": {
+    "x": 80,
+    "y": 16,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "gamepad_nintendo_zr",
+   "frame": {
+    "x": 96,
     "y": 16,
     "w": 16,
     "h": 16
@@ -393,7 +497,7 @@
   {
    "filename": "gamepad_north",
    "frame": {
-    "x": 48,
+    "x": 112,
     "y": 16,
     "w": 16,
     "h": 16
@@ -419,7 +523,7 @@
   {
    "filename": "gamepad_ps_circle",
    "frame": {
-    "x": 64,
+    "x": 128,
     "y": 16,
     "w": 16,
     "h": 16
@@ -445,7 +549,59 @@
   {
    "filename": "gamepad_ps_cross",
    "frame": {
-    "x": 80,
+    "x": 144,
+    "y": 16,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "gamepad_ps_l1",
+   "frame": {
+    "x": 160,
+    "y": 16,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "gamepad_ps_l2",
+   "frame": {
+    "x": 176,
     "y": 16,
     "w": 16,
     "h": 16
@@ -471,8 +627,60 @@
   {
    "filename": "gamepad_ps_options",
    "frame": {
-    "x": 96,
-    "y": 16,
+    "x": 0,
+    "y": 32,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "gamepad_ps_r1",
+   "frame": {
+    "x": 16,
+    "y": 32,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "gamepad_ps_r2",
+   "frame": {
+    "x": 32,
+    "y": 32,
     "w": 16,
     "h": 16
    },
@@ -497,8 +705,8 @@
   {
    "filename": "gamepad_ps_square",
    "frame": {
-    "x": 112,
-    "y": 16,
+    "x": 48,
+    "y": 32,
     "w": 16,
     "h": 16
    },
@@ -523,8 +731,8 @@
   {
    "filename": "gamepad_ps_triangle",
    "frame": {
-    "x": 128,
-    "y": 16,
+    "x": 64,
+    "y": 32,
     "w": 16,
     "h": 16
    },
@@ -547,10 +755,10 @@
    "duration": 100
   },
   {
-   "filename": "gamepad_rightShoulder",
+   "filename": "gamepad_r1",
    "frame": {
-    "x": 144,
-    "y": 16,
+    "x": 80,
+    "y": 32,
     "w": 16,
     "h": 16
    },
@@ -573,10 +781,10 @@
    "duration": 100
   },
   {
-   "filename": "gamepad_rightStick",
+   "filename": "gamepad_r2",
    "frame": {
-    "x": 160,
-    "y": 16,
+    "x": 96,
+    "y": 32,
     "w": 16,
     "h": 16
    },
@@ -599,10 +807,10 @@
    "duration": 100
   },
   {
-   "filename": "gamepad_rightTrigger",
+   "filename": "gamepad_r3",
    "frame": {
-    "x": 176,
-    "y": 16,
+    "x": 112,
+    "y": 32,
     "w": 16,
     "h": 16
    },
@@ -627,7 +835,7 @@
   {
    "filename": "gamepad_south",
    "frame": {
-    "x": 0,
+    "x": 128,
     "y": 32,
     "w": 16,
     "h": 16
@@ -653,7 +861,7 @@
   {
    "filename": "gamepad_start",
    "frame": {
-    "x": 16,
+    "x": 144,
     "y": 32,
     "w": 16,
     "h": 16
@@ -679,7 +887,7 @@
   {
    "filename": "gamepad_west",
    "frame": {
-    "x": 32,
+    "x": 160,
     "y": 32,
     "w": 16,
     "h": 16
@@ -705,7 +913,7 @@
   {
    "filename": "gamepad_xbox_a",
    "frame": {
-    "x": 48,
+    "x": 176,
     "y": 32,
     "w": 16,
     "h": 16
@@ -731,8 +939,60 @@
   {
    "filename": "gamepad_xbox_b",
    "frame": {
-    "x": 64,
-    "y": 32,
+    "x": 0,
+    "y": 48,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "gamepad_xbox_lb",
+   "frame": {
+    "x": 16,
+    "y": 48,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "gamepad_xbox_lt",
+   "frame": {
+    "x": 32,
+    "y": 48,
     "w": 16,
     "h": 16
    },
@@ -757,8 +1017,60 @@
   {
    "filename": "gamepad_xbox_menu",
    "frame": {
+    "x": 48,
+    "y": 48,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "gamepad_xbox_rb",
+   "frame": {
+    "x": 64,
+    "y": 48,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "gamepad_xbox_rt",
+   "frame": {
     "x": 80,
-    "y": 32,
+    "y": 48,
     "w": 16,
     "h": 16
    },
@@ -784,7 +1096,7 @@
    "filename": "gamepad_xbox_x",
    "frame": {
     "x": 96,
-    "y": 32,
+    "y": 48,
     "w": 16,
     "h": 16
    },
@@ -810,7 +1122,7 @@
    "filename": "gamepad_xbox_y",
    "frame": {
     "x": 112,
-    "y": 32,
+    "y": 48,
     "w": 16,
     "h": 16
    },
@@ -836,7 +1148,7 @@
    "filename": "key_0",
    "frame": {
     "x": 128,
-    "y": 32,
+    "y": 48,
     "w": 16,
     "h": 16
    },
@@ -862,7 +1174,7 @@
    "filename": "key_1",
    "frame": {
     "x": 144,
-    "y": 32,
+    "y": 48,
     "w": 16,
     "h": 16
    },
@@ -888,7 +1200,7 @@
    "filename": "key_2",
    "frame": {
     "x": 160,
-    "y": 32,
+    "y": 48,
     "w": 16,
     "h": 16
    },
@@ -914,7 +1226,7 @@
    "filename": "key_3",
    "frame": {
     "x": 176,
-    "y": 32,
+    "y": 48,
     "w": 16,
     "h": 16
    },
@@ -940,7 +1252,7 @@
    "filename": "key_4",
    "frame": {
     "x": 0,
-    "y": 48,
+    "y": 64,
     "w": 16,
     "h": 16
    },
@@ -966,7 +1278,7 @@
    "filename": "key_5",
    "frame": {
     "x": 16,
-    "y": 48,
+    "y": 64,
     "w": 16,
     "h": 16
    },
@@ -992,7 +1304,7 @@
    "filename": "key_6",
    "frame": {
     "x": 32,
-    "y": 48,
+    "y": 64,
     "w": 16,
     "h": 16
    },
@@ -1018,7 +1330,7 @@
    "filename": "key_7",
    "frame": {
     "x": 48,
-    "y": 48,
+    "y": 64,
     "w": 16,
     "h": 16
    },
@@ -1044,7 +1356,7 @@
    "filename": "key_8",
    "frame": {
     "x": 64,
-    "y": 48,
+    "y": 64,
     "w": 16,
     "h": 16
    },
@@ -1070,7 +1382,7 @@
    "filename": "key_9",
    "frame": {
     "x": 80,
-    "y": 48,
+    "y": 64,
     "w": 16,
     "h": 16
    },
@@ -1096,7 +1408,7 @@
    "filename": "key_a",
    "frame": {
     "x": 96,
-    "y": 48,
+    "y": 64,
     "w": 16,
     "h": 16
    },
@@ -1122,7 +1434,7 @@
    "filename": "key_alt",
    "frame": {
     "x": 112,
-    "y": 48,
+    "y": 64,
     "w": 16,
     "h": 16
    },
@@ -1148,7 +1460,7 @@
    "filename": "key_b",
    "frame": {
     "x": 128,
-    "y": 48,
+    "y": 64,
     "w": 16,
     "h": 16
    },
@@ -1174,7 +1486,7 @@
    "filename": "key_c",
    "frame": {
     "x": 144,
-    "y": 48,
+    "y": 64,
     "w": 16,
     "h": 16
    },
@@ -1200,7 +1512,7 @@
    "filename": "key_ctrl",
    "frame": {
     "x": 160,
-    "y": 48,
+    "y": 64,
     "w": 16,
     "h": 16
    },
@@ -1226,7 +1538,7 @@
    "filename": "key_d",
    "frame": {
     "x": 176,
-    "y": 48,
+    "y": 64,
     "w": 16,
     "h": 16
    },
@@ -1252,7 +1564,7 @@
    "filename": "key_down",
    "frame": {
     "x": 0,
-    "y": 64,
+    "y": 80,
     "w": 16,
     "h": 16
    },
@@ -1278,7 +1590,7 @@
    "filename": "key_e",
    "frame": {
     "x": 16,
-    "y": 64,
+    "y": 80,
     "w": 16,
     "h": 16
    },
@@ -1304,7 +1616,7 @@
    "filename": "key_enter",
    "frame": {
     "x": 32,
-    "y": 64,
+    "y": 80,
     "w": 16,
     "h": 16
    },
@@ -1330,7 +1642,7 @@
    "filename": "key_escape",
    "frame": {
     "x": 48,
-    "y": 64,
+    "y": 80,
     "w": 16,
     "h": 16
    },
@@ -1356,7 +1668,7 @@
    "filename": "key_f",
    "frame": {
     "x": 64,
-    "y": 64,
+    "y": 80,
     "w": 16,
     "h": 16
    },
@@ -1382,7 +1694,7 @@
    "filename": "key_g",
    "frame": {
     "x": 80,
-    "y": 64,
+    "y": 80,
     "w": 16,
     "h": 16
    },
@@ -1408,7 +1720,7 @@
    "filename": "key_h",
    "frame": {
     "x": 96,
-    "y": 64,
+    "y": 80,
     "w": 16,
     "h": 16
    },
@@ -1434,7 +1746,7 @@
    "filename": "key_i",
    "frame": {
     "x": 112,
-    "y": 64,
+    "y": 80,
     "w": 16,
     "h": 16
    },
@@ -1460,7 +1772,7 @@
    "filename": "key_j",
    "frame": {
     "x": 128,
-    "y": 64,
+    "y": 80,
     "w": 16,
     "h": 16
    },
@@ -1486,7 +1798,7 @@
    "filename": "key_k",
    "frame": {
     "x": 144,
-    "y": 64,
+    "y": 80,
     "w": 16,
     "h": 16
    },
@@ -1512,7 +1824,7 @@
    "filename": "key_l",
    "frame": {
     "x": 160,
-    "y": 64,
+    "y": 80,
     "w": 16,
     "h": 16
    },
@@ -1538,7 +1850,7 @@
    "filename": "key_left",
    "frame": {
     "x": 176,
-    "y": 64,
+    "y": 80,
     "w": 16,
     "h": 16
    },
@@ -1564,7 +1876,7 @@
    "filename": "key_m",
    "frame": {
     "x": 0,
-    "y": 80,
+    "y": 96,
     "w": 16,
     "h": 16
    },
@@ -1590,7 +1902,7 @@
    "filename": "key_meta",
    "frame": {
     "x": 16,
-    "y": 80,
+    "y": 96,
     "w": 16,
     "h": 16
    },
@@ -1616,7 +1928,7 @@
    "filename": "key_n",
    "frame": {
     "x": 32,
-    "y": 80,
+    "y": 96,
     "w": 16,
     "h": 16
    },
@@ -1642,7 +1954,7 @@
    "filename": "key_o",
    "frame": {
     "x": 48,
-    "y": 80,
+    "y": 96,
     "w": 16,
     "h": 16
    },
@@ -1668,7 +1980,7 @@
    "filename": "key_p",
    "frame": {
     "x": 64,
-    "y": 80,
+    "y": 96,
     "w": 16,
     "h": 16
    },
@@ -1694,7 +2006,7 @@
    "filename": "key_q",
    "frame": {
     "x": 80,
-    "y": 80,
+    "y": 96,
     "w": 16,
     "h": 16
    },
@@ -1720,7 +2032,7 @@
    "filename": "key_r",
    "frame": {
     "x": 96,
-    "y": 80,
+    "y": 96,
     "w": 16,
     "h": 16
    },
@@ -1746,7 +2058,7 @@
    "filename": "key_right",
    "frame": {
     "x": 112,
-    "y": 80,
+    "y": 96,
     "w": 16,
     "h": 16
    },
@@ -1772,7 +2084,7 @@
    "filename": "key_s",
    "frame": {
     "x": 128,
-    "y": 80,
+    "y": 96,
     "w": 16,
     "h": 16
    },
@@ -1798,7 +2110,7 @@
    "filename": "key_shift",
    "frame": {
     "x": 144,
-    "y": 80,
+    "y": 96,
     "w": 16,
     "h": 16
    },
@@ -1824,7 +2136,7 @@
    "filename": "key_space",
    "frame": {
     "x": 160,
-    "y": 80,
+    "y": 96,
     "w": 16,
     "h": 16
    },
@@ -1850,7 +2162,7 @@
    "filename": "key_t",
    "frame": {
     "x": 176,
-    "y": 80,
+    "y": 96,
     "w": 16,
     "h": 16
    },
@@ -1876,7 +2188,7 @@
    "filename": "key_tab",
    "frame": {
     "x": 0,
-    "y": 96,
+    "y": 112,
     "w": 16,
     "h": 16
    },
@@ -1902,7 +2214,7 @@
    "filename": "key_u",
    "frame": {
     "x": 16,
-    "y": 96,
+    "y": 112,
     "w": 16,
     "h": 16
    },
@@ -1928,7 +2240,7 @@
    "filename": "key_up",
    "frame": {
     "x": 32,
-    "y": 96,
+    "y": 112,
     "w": 16,
     "h": 16
    },
@@ -1954,7 +2266,7 @@
    "filename": "key_v",
    "frame": {
     "x": 48,
-    "y": 96,
+    "y": 112,
     "w": 16,
     "h": 16
    },
@@ -1980,7 +2292,7 @@
    "filename": "key_w",
    "frame": {
     "x": 64,
-    "y": 96,
+    "y": 112,
     "w": 16,
     "h": 16
    },
@@ -2006,7 +2318,7 @@
    "filename": "key_x",
    "frame": {
     "x": 80,
-    "y": 96,
+    "y": 112,
     "w": 16,
     "h": 16
    },
@@ -2032,7 +2344,7 @@
    "filename": "key_y",
    "frame": {
     "x": 96,
-    "y": 96,
+    "y": 112,
     "w": 16,
     "h": 16
    },
@@ -2058,7 +2370,7 @@
    "filename": "key_z",
    "frame": {
     "x": 112,
-    "y": 96,
+    "y": 112,
     "w": 16,
     "h": 16
    },
@@ -2084,7 +2396,7 @@
    "filename": "mouse_back",
    "frame": {
     "x": 128,
-    "y": 96,
+    "y": 112,
     "w": 16,
     "h": 16
    },
@@ -2110,7 +2422,7 @@
    "filename": "mouse_forward",
    "frame": {
     "x": 144,
-    "y": 96,
+    "y": 112,
     "w": 16,
     "h": 16
    },
@@ -2136,7 +2448,7 @@
    "filename": "mouse_left",
    "frame": {
     "x": 160,
-    "y": 96,
+    "y": 112,
     "w": 16,
     "h": 16
    },
@@ -2162,7 +2474,7 @@
    "filename": "mouse_middle",
    "frame": {
     "x": 176,
-    "y": 96,
+    "y": 112,
     "w": 16,
     "h": 16
    },
@@ -2188,7 +2500,111 @@
    "filename": "mouse_right",
    "frame": {
     "x": 0,
-    "y": 112,
+    "y": 128,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "touch_attack",
+   "frame": {
+    "x": 16,
+    "y": 128,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "touch_back",
+   "frame": {
+    "x": 32,
+    "y": 128,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "touch_double_tap",
+   "frame": {
+    "x": 48,
+    "y": 128,
+    "w": 16,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": false,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 16,
+    "h": 16
+   },
+   "pivot": {
+    "x": 0.5,
+    "y": 0.5
+   },
+   "duration": 100
+  },
+  {
+   "filename": "touch_pause",
+   "frame": {
+    "x": 64,
+    "y": 128,
     "w": 16,
     "h": 16
    },
@@ -2213,8 +2629,8 @@
   {
    "filename": "touch_tap",
    "frame": {
-    "x": 16,
-    "y": 112,
+    "x": 80,
+    "y": 128,
     "w": 16,
     "h": 16
    },
@@ -2244,7 +2660,7 @@
   "format": "RGBA8888",
   "size": {
    "w": 192,
-   "h": 128
+   "h": 144
   },
   "scale": "1",
   "frameTags": null,

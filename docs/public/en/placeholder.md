@@ -77,7 +77,7 @@ jump, err := placeholder.Sound("jump")       // core.AudioSource for audio.LoadS
 
 The pack is embedded in a game's binary only when the game imports the package, and adds about 430 KB, two thirds of it the music.
 
-`placeholder.PromptGlyphs()` loads the default `*input.GlyphSet` and its `*sprite.Atlas` together. Install the set with `PromptTable.SetGlyphSet`. A prompt's `Icon` names an entry in `atlas.Frames`. Use `atlas.Image` and `frame.Rect().Bounds()` in `ScreenBuildOptions.PromptSprites` to draw it in a [screen file](gameui.md#input-binding-prompts).
+`placeholder.PromptGlyphs()` loads the default `*input.GlyphSet` and its `*sprite.Atlas` together. Install the set with `PromptTable.SetGlyphSet`. A prompt's `Icon` names an entry in `atlas.Frames`, which also holds every icon `input.DefaultPromptTable` names. Use `atlas.Image` and `frame.Rect().Bounds()` in `ScreenBuildOptions.PromptSprites` to draw it in a [screen file](gameui.md#input-binding-prompts).
 
 ## Copying it into a project
 

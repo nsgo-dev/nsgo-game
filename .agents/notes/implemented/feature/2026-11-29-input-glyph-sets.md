@@ -20,4 +20,4 @@ Treating built-in prompts as explicit entries made them easy to initialize, but 
 
 ## Consequences
 
-Projects can version and review prompt glyph metadata independently from code. [Screen prompt nodes](2026-11-30-screen-input-prompts.md) consume the same lookup. The placeholder pack ships a CC0 glyph set and a matching atlas generated from the same input tokens. It draws original 16×16 glyphs using the rest of the pack’s palette and pixel font. Controller family entries override face buttons and menu buttons while the generic device supplies the remaining buttons.
+Projects can version and review prompt glyph metadata independently from code. [Screen prompt nodes](2026-11-30-screen-input-prompts.md) consume the same lookup. The placeholder pack ships a CC0 glyph set and a matching atlas generated from the same input tokens. It draws original 16×16 glyphs using the rest of the pack’s palette and pixel font. Controller family entries override face, shoulder, trigger and menu buttons while the generic device supplies the remaining buttons; its tokens and icon names follow [the binding-token contract](../bug-fix/2026-12-21-placeholder-glyph-binding-tokens-4138.md).
