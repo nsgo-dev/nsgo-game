@@ -11,9 +11,28 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/credits"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
 )
+
+// assetPatternsFlag collects repeatable or comma-separated project-relative asset glob patterns validated with project.ValidateAssetPattern.
+type assetPatternsFlag []string
+
+func (p *assetPatternsFlag) String() string { return strings.Join(*p, ",") }
+
+func (p *assetPatternsFlag) Set(v string) error {
+	parts := strings.Split(v, ",")
+	for _, raw := range parts {
+		pat := strings.TrimSpace(raw)
+		if pat == "" || !project.ValidateAssetPattern(pat) {
+			return fmt.Errorf("invalid asset pattern %q; use a slash-separated pattern inside the project", raw)
+		}
+		*p = append(*p, pat)
+	}
+	return nil
+}
 
 // checkCommand checks the scenes, maps and atlases under a directory and the references between them, printing each problem with its file and line. When the directory is a project with its own editor command (a main package in cmd/editor importing editorcmd, or a main built with the gameeditor tag), it runs that command with -check so the project can validate its registered component types and data tables. With the `flashes` subcommand, it checks recorded frames or a replay for photosensitive flashes and stripe patterns.
 var checkCommand = &command{
@@ -28,13 +47,22 @@ var checkCommand = &command{
 
 func defineCheck(a *app, fs *flag.FlagSet) func() error {
 	inArg := inFlag(fs, "", "directory to check (alternative to the positional argument; defaults to the current directory)")
+	unused := fs.Bool("unused", false, "also report unreferenced asset files (use -keep to exempt dynamically loaded paths)")
+	var keep assetPatternsFlag
+	fs.Var(&keep, "keep", "glob `pattern` (supporting ** and path.Match wildcards) of asset paths to exempt from -unused; repeat or comma-separate for multiple")
 
 	return func() error {
 		if fs.NArg() > 0 && fs.Arg(0) == "flashes" {
 			if strings.TrimSpace(*inArg) != "" {
 				return usagef("cannot combine -in with flashes; pass flags after `game check flashes`")
 			}
+			if *unused || len(keep) > 0 {
+				return usagef("cannot combine -unused or -keep with flashes; pass flags after `game check flashes`")
+			}
 			return runCheckFlashes(a, fs.Args()[1:])
+		}
+		if len(keep) > 0 && !*unused {
+			return usagef("-keep requires -unused")
 		}
 		dir := strings.TrimSpace(*inArg)
 		switch {
@@ -67,6 +95,16 @@ func defineCheck(a *app, fs *flag.FlagSet) func() error {
 		for _, problem := range generatedProblems {
 			fmt.Fprintln(a.stderr, problem)
 		}
+		var unusedProblems []string
+		if *unused {
+			unusedProblems, err = scanUnusedAssetProblems(dir, keep)
+			if err != nil {
+				return err
+			}
+			for _, problem := range unusedProblems {
+				fmt.Fprintln(a.stderr, problem)
+			}
+		}
 		var nonEditorCmdNote bool
 		var pluginProblems []string
 		root, inProject := editorcmd.ProjectRoot(dir)
@@ -85,19 +123,25 @@ func defineCheck(a *app, fs *flag.FlagSet) func() error {
 				if err != nil {
 					return err
 				}
-				switch total := len(generatedProblems) + len(pluginProblems); total {
+				switch total := len(generatedProblems) + len(pluginProblems) + len(unusedProblems); total {
 				case 0:
 					return nil
 				case 1:
+					if len(unusedProblems) == 1 {
+						return errors.New("1 unreferenced asset")
+					}
 					if len(pluginProblems) == 1 {
 						return errors.New("1 generated plugin file problem")
 					}
 					return errors.New("1 generated asset problem")
 				default:
-					if len(generatedProblems) == 0 {
+					if len(generatedProblems) == 0 && len(pluginProblems) == 0 {
+						return fmt.Errorf("%d unreferenced assets", total)
+					}
+					if len(generatedProblems) == 0 && len(unusedProblems) == 0 {
 						return fmt.Errorf("%d generated plugin file problems", total)
 					}
-					return fmt.Errorf("%d generated file problems", total)
+					return fmt.Errorf("%d problems", total)
 				}
 			}
 			if p, err := build.ImportDir(filepath.Join(root, "cmd", "editor"), 0); err == nil && p.Name == "main" {
@@ -126,7 +170,7 @@ func defineCheck(a *app, fs *flag.FlagSet) func() error {
 		if inProject {
 			fmt.Fprintln(a.stderr, "check: note: skipped typed data table checks without a compatible project editor command; run `game generate editor` and register row types to enable them")
 		}
-		problemCount := len(report.Problems) + len(generatedProblems) + len(pluginProblems)
+		problemCount := len(report.Problems) + len(generatedProblems) + len(pluginProblems) + len(unusedProblems)
 		switch n := problemCount; n {
 		case 0:
 		case 1:
@@ -144,6 +188,29 @@ func defineCheck(a *app, fs *flag.FlagSet) func() error {
 		fmt.Fprintln(a.stdout, summary)
 		return nil
 	}
+}
+
+// scanUnusedAssetProblems scans dir with refs.Scan and returns one diagnostic line per unreferenced asset not exempted by keep.
+func scanUnusedAssetProblems(dir string, keep []string) ([]string, error) {
+	proj, err := refs.Scan(os.DirFS(dir))
+	if err != nil {
+		return nil, err
+	}
+	var problems []string
+	for _, rel := range proj.UnreferencedAssets() {
+		kept := false
+		for _, pat := range keep {
+			if project.MatchAssetPattern(pat, rel) {
+				kept = true
+				break
+			}
+		}
+		if kept {
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("%s: unreferenced asset", filepath.Join(dir, filepath.FromSlash(rel))))
+	}
+	return problems, nil
 }
 
 // runOwnEditorCheck runs the project in root's own editor command with -check on dir, so its registered component types (plus built-in physics and skeletal components) are checked against scenes and connections, and its registered row types are checked against data tables.

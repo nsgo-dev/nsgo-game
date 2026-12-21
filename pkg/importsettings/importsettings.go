@@ -94,7 +94,7 @@ type Credit struct {
 	Notice string `yaml:"notice,omitempty"`
 }
 
-// Image holds how an image is imported. A texture target reads Filter, Format, Mipmaps and SRGB; an atlas target reads Slice, NineSlice, Pivot, Collision, Points and CellPoints. MaxSize and Targets are recorded and checked but not applied by game assets yet. Each field left out keeps the target's setting in game.yaml.
+// Image holds how an image is imported. A texture target (and a model target with textureFormat) reads Filter, Format, Mipmaps, SRGB, MaxSize and Targets[platform]; an atlas target reads Slice, NineSlice, Pivot, Collision, Points and CellPoints. Each field left out keeps the target's setting in game.yaml.
 type Image struct {
 	// Filter is the sampling filter written into the texture's KTX2 key/value data under FilterKey, which render3d.LoadKTX2 sets the sampler's filters from: "linear" or "nearest".
 	Filter string `yaml:"filter,omitempty" schema:"enum=linear|nearest"`
@@ -206,6 +206,40 @@ type ImageOverride struct {
 	Mipmaps *bool `yaml:"mipmaps,omitempty"`
 	// SRGB replaces Image.SRGB.
 	SRGB *bool `yaml:"srgb,omitempty"`
+}
+
+// ForPlatform returns the effective texture import settings (Filter, Format, MaxSize, Mipmaps and SRGB) for platform, overlaying Targets[platform] on top of im's base fields. An empty or unmatched platform returns the base fields; a nil im returns the zero ImageOverride.
+func (im *Image) ForPlatform(platform string) ImageOverride {
+	if im == nil {
+		return ImageOverride{}
+	}
+	out := ImageOverride{
+		Filter:  im.Filter,
+		Format:  im.Format,
+		MaxSize: im.MaxSize,
+		Mipmaps: im.Mipmaps,
+		SRGB:    im.SRGB,
+	}
+	if platform != "" {
+		if ov, ok := im.Targets[platform]; ok {
+			if ov.Filter != "" {
+				out.Filter = ov.Filter
+			}
+			if ov.Format != "" {
+				out.Format = ov.Format
+			}
+			if ov.MaxSize != 0 {
+				out.MaxSize = ov.MaxSize
+			}
+			if ov.Mipmaps != nil {
+				out.Mipmaps = ov.Mipmaps
+			}
+			if ov.SRGB != nil {
+				out.SRGB = ov.SRGB
+			}
+		}
+	}
+	return out
 }
 
 // MaxImageSize is the largest Image.MaxSize a sidecar may set.
@@ -605,7 +639,7 @@ type Model struct {
 	LODs []ModelLOD `yaml:"lods,omitempty"`
 	// LODHysteresis is the optional relative deadband in [0, 0.5] used by render3d.Queue to prevent LOD popping near thresholds.
 	LODHysteresis float32 `yaml:"lodHysteresis,omitempty" schema:"minimum=0,maximum=0.5"`
-	// FPS is the frame rate that ModelSlice.Start and End count frames at; 0 leaves it unset. Clips, Materials, SkipNodes and FPS are recorded and checked but not applied by game assets or scenemodel yet.
+	// FPS is the frame rate that ModelSlice.Start and End count frames at and that game assets resamples animation keyframes at when positive; 0 leaves it unset. Materials is recorded and checked but not applied by scenemodel yet.
 	FPS float32 `yaml:"fps,omitempty" schema:"minimum=0"`
 	// Clips renames, sets the loop mode of, or slices the model's animations, each naming its source animation once.
 	Clips []ModelClip `yaml:"clips,omitempty"`

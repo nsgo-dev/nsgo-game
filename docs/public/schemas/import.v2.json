@@ -327,7 +327,7 @@
       "additionalProperties": false
     },
     "Image": {
-      "description": "Image holds how an image is imported. A texture target reads Filter, Format, Mipmaps and SRGB; an atlas target reads Slice, NineSlice, Pivot, Collision, Points and CellPoints. MaxSize and Targets are recorded and checked but not applied by game assets yet. Each field left out keeps the target's setting in game.yaml.",
+      "description": "Image holds how an image is imported. A texture target (and a model target with textureFormat) reads Filter, Format, Mipmaps, SRGB, MaxSize and Targets[platform]; an atlas target reads Slice, NineSlice, Pivot, Collision, Points and CellPoints. Each field left out keeps the target's setting in game.yaml.",
       "type": "object",
       "properties": {
         "filter": {
@@ -521,7 +521,7 @@
           "maximum": 0.5
         },
         "fps": {
-          "description": "FPS is the frame rate that ModelSlice.Start and End count frames at; 0 leaves it unset. Clips, Materials, SkipNodes and FPS are recorded and checked but not applied by game assets or scenemodel yet.",
+          "description": "FPS is the frame rate that ModelSlice.Start and End count frames at and that game assets resamples animation keyframes at when positive; 0 leaves it unset. Materials is recorded and checked but not applied by scenemodel yet.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38

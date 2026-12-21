@@ -61,6 +61,24 @@ func TestImageTargetOverrides(t *testing.T) {
 		t.Fatalf("image = %+v", f.Image)
 	}
 	expectRoundTrip(t, f, imageOverridesYAML)
+
+	// ForPlatform merges platform overrides over base fields and falls back cleanly.
+	var nilImg *importsettings.Image
+	if got := nilImg.ForPlatform("ios"); got != (importsettings.ImageOverride{}) {
+		t.Fatalf("nil.ForPlatform(ios) = %+v, want zero", got)
+	}
+	if got := f.Image.ForPlatform("ios"); got.Format != "astc4x4" || got.MaxSize != 512 || got.Filter != "" {
+		t.Fatalf("ForPlatform(ios) = %+v, want astc4x4 maxSize 512", got)
+	}
+	if got := f.Image.ForPlatform("web"); got.Format != "uastc" || got.MaxSize != 1024 || got.Filter != "nearest" {
+		t.Fatalf("ForPlatform(web) = %+v, want uastc maxSize 1024 nearest", got)
+	}
+	if got := f.Image.ForPlatform("windows"); got.Format != "bc7" || got.MaxSize != 1024 || got.Filter != "" {
+		t.Fatalf("ForPlatform(windows) = %+v, want base bc7 maxSize 1024", got)
+	}
+	if got := f.Image.ForPlatform(""); got.Format != "bc7" || got.MaxSize != 1024 {
+		t.Fatalf("ForPlatform('') = %+v, want base bc7 maxSize 1024", got)
+	}
 }
 
 func TestModelClipSettings(t *testing.T) {

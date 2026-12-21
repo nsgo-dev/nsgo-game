@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	toolingassets "github.com/nsgo-dev/nsgo-game/pkg/tooling/assets"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/credits"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/sizecheck"
 )
 
@@ -145,6 +147,9 @@ var ErrHostUnavailableTarget = errors.New("target cannot be built on this host")
 
 // ErrNoBuildableTargets is wrapped when every resolved preset or default target is skipped on Options.Host.
 var ErrNoBuildableTargets = errors.New("no buildable targets on this host")
+
+// ErrInvalidKeepPattern is wrapped when Options.Keep contains an invalid asset glob pattern.
+var ErrInvalidKeepPattern = errors.New("invalid keep pattern")
 
 // Host describes a machine's ability to build host-restricted NSGo targets (macOS and Apple mobile SDKs).
 type Host struct {
@@ -513,6 +518,10 @@ type Options struct {
 	Strict bool
 	// Host, when non-nil, filters preset/default targets that this host cannot build into Plan.Skipped and fails with *UnavailableTargetsError if an explicit Targets entry cannot build.
 	Host *Host
+	// PruneUnused is -prune-unused, excluding unreferenced assets reported by refs.Project.UnreferencedAssets from release manifests, asset delivery layouts, and packaged resources/ directories.
+	PruneUnused bool
+	// Keep lists slash-separated glob patterns (supporting ** and path.Match wildcards) of asset paths preserved when PruneUnused is true.
+	Keep []string
 }
 
 // ResolveTargets resolves the ordered list of nsgo build targets from opts, settings, and nsgo.
@@ -872,8 +881,10 @@ type Plan struct {
 	Include []string
 	// Exclude are the preset's asset exclude globs when building a single preset.
 	Exclude []string
-	// ExcludedAssets are the sorted project-relative asset paths excluded by Include/Exclude when building a single preset.
+	// ExcludedAssets are the sorted project-relative asset paths excluded by Include/Exclude or PruneUnused when building a single preset.
 	ExcludedAssets []string
+	// PrunedAssets are the sorted project-relative paths of unreferenced assets pruned when Options.PruneUnused is true (after applying Options.Keep).
+	PrunedAssets []string
 	// Builds lists the ordered nsgo build invocations that execute this Plan.
 	Builds []PresetBuild
 }
@@ -893,12 +904,17 @@ func Build(dir string, opts Options, settings Settings) (*Plan, error) {
 		appVersion = opts.Version
 	}
 
+	pruned, err := scanPrunedAssets(absDir, opts)
+	if err != nil {
+		return nil, err
+	}
+
 	// Select either one named preset, multiple split per-preset builds, or the legacy combined single build.
 	if opts.Preset != "" {
-		return buildNamedPresetPlan(absDir, appVersion, opts, settings, nsgo)
+		return buildNamedPresetPlan(absDir, appVersion, opts, settings, nsgo, pruned)
 	}
-	if opts.Targets == "" && needsSplitPresetBuilds(settings.Presets) {
-		return buildSplitPresetsPlan(absDir, appVersion, opts, settings, nsgo)
+	if opts.Targets == "" && (needsSplitPresetBuilds(settings.Presets) || (len(settings.Presets) > 1 && hasPlatformImageOverrides(absDir, settings.Assets))) {
+		return buildSplitPresetsPlan(absDir, appVersion, opts, settings, nsgo, pruned)
 	}
 
 	targets, skipped, err := resolvePlanTargets(opts, settings, nsgo)
@@ -920,6 +936,8 @@ func Build(dir string, opts Options, settings Settings) (*Plan, error) {
 	}
 	env := ReleaseEnv()
 	cmdLine := formatEnvCommand(env, append([]string{"go"}, args...))
+	excluded := mergeExcludedWithPruned(nil, pruned, settings.Assets)
+	singlePlatform := commonPlatform(targets)
 	p := &Plan{
 		Dir:              absDir,
 		AppName:          nsgo.Name,
@@ -933,25 +951,117 @@ func Build(dir string, opts Options, settings Settings) (*Plan, error) {
 		CommandLine:      cmdLine,
 		OutputDir:        outDir,
 		AssetsConfigured: settings.Assets != nil,
+		ExcludedAssets:   excluded,
+		PrunedAssets:     slices.Clone(pruned),
 	}
 	if err := populatePlanCredits(p, absDir, outDir, settings); err != nil {
 		return nil, err
 	}
-	deliveries, err := planDeliveries(absDir, targets, settings)
+	deliveries, err := planDeliveries(absDir, targets, settings, pruned)
 	if err != nil {
 		return nil, err
 	}
 	p.Deliveries = deliveries
 	p.Builds = []PresetBuild{{
-		Targets:     slices.Clone(targets),
-		Env:         slices.Clone(env),
-		Args:        slices.Clone(args),
-		CommandLine: cmdLine,
-		OutputDir:   outDir,
-		CreditsPath: p.CreditsPath,
-		Deliveries:  deliveries,
+		Platform:       singlePlatform,
+		Targets:        slices.Clone(targets),
+		ExcludedAssets: slices.Clone(excluded),
+		PrunedAssets:   slices.Clone(pruned),
+		Env:            slices.Clone(env),
+		Args:           slices.Clone(args),
+		CommandLine:    cmdLine,
+		OutputDir:      outDir,
+		CreditsPath:    p.CreditsPath,
+		Deliveries:     deliveries,
 	}}
 	return p, nil
+}
+
+// commonPlatform returns the single NSGo platform shared by every entry in targets, or "" when targets is empty or spans multiple platforms.
+func commonPlatform(targets []string) string {
+	if len(targets) == 0 {
+		return ""
+	}
+	plat := PlatformOf(targets[0])
+	for _, t := range targets[1:] {
+		if PlatformOf(t) != plat {
+			return ""
+		}
+	}
+	return plat
+}
+
+func scanPrunedAssets(absDir string, opts Options) ([]string, error) {
+	if !opts.PruneUnused {
+		return nil, nil
+	}
+	for _, pat := range opts.Keep {
+		if !project.ValidateAssetPattern(pat) {
+			return nil, fmt.Errorf("%w: %q must be a valid slash-separated pattern inside the project", ErrInvalidKeepPattern, pat)
+		}
+	}
+	proj, err := refs.Scan(os.DirFS(absDir))
+	if err != nil {
+		return nil, fmt.Errorf("scan unused assets: %w", err)
+	}
+	unreferenced := proj.UnreferencedAssets()
+	if len(unreferenced) == 0 {
+		return nil, nil
+	}
+	var pruned []string
+	for _, rel := range unreferenced {
+		kept := false
+		for _, pat := range opts.Keep {
+			if project.MatchAssetPattern(pat, rel) {
+				kept = true
+				break
+			}
+		}
+		if !kept {
+			pruned = append(pruned, rel)
+		}
+	}
+	slices.Sort(pruned)
+	return pruned, nil
+}
+
+func mergeExcludedWithPruned(excluded, pruned []string, assets *project.Assets) []string {
+	if len(pruned) == 0 {
+		return excluded
+	}
+	roots := []string{"resources", "assets"}
+	if assets != nil && assets.Manifest != nil {
+		inDir := path.Clean(assets.Manifest.In)
+		if inDir != "" && inDir != "." && !slices.Contains(roots, inDir) {
+			roots = append(roots, inDir)
+		}
+	}
+	seen := make(map[string]bool, len(excluded)+len(pruned))
+	out := make([]string, 0, len(excluded)+len(pruned))
+	for _, p := range excluded {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	for _, p := range pruned {
+		if seen[p] {
+			continue
+		}
+		underRoot := false
+		for _, root := range roots {
+			if strings.HasPrefix(p, root+"/") {
+				underRoot = true
+				break
+			}
+		}
+		if underRoot {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func collectUnsignedTargets(targets []string, nsgo NSGoSettings) []UnsignedTarget {
@@ -1049,7 +1159,7 @@ func filterPresetTargetsForHost(raw []string, explicit bool, host *Host) (kept [
 	return kept, skipped, nil
 }
 
-func buildSinglePresetStep(absDir string, opts Options, settings Settings, nsgo NSGoSettings, preset project.Preset, targets []string, explicitSingle bool) (PresetBuild, error) {
+func buildSinglePresetStep(absDir string, opts Options, settings Settings, nsgo NSGoSettings, preset project.Preset, targets []string, explicitSingle bool, pruned []string) (PresetBuild, error) {
 	outArg, outDir, err := presetOutputArgAndDir(absDir, opts, settings, nsgo, preset.Name, explicitSingle)
 	if err != nil {
 		return PresetBuild{}, err
@@ -1064,7 +1174,8 @@ func buildSinglePresetStep(absDir string, opts Options, settings Settings, nsgo 
 	if err != nil {
 		return PresetBuild{}, err
 	}
-	deliveries, err := planDeliveriesForPresets(absDir, targets, settings, []project.Preset{preset})
+	excluded = mergeExcludedWithPruned(excluded, pruned, settings.Assets)
+	deliveries, err := planDeliveriesForPresets(absDir, targets, settings, []project.Preset{preset}, pruned)
 	if err != nil {
 		return PresetBuild{}, err
 	}
@@ -1081,6 +1192,7 @@ func buildSinglePresetStep(absDir string, opts Options, settings Settings, nsgo 
 		Include:        slices.Clone(preset.Include),
 		Exclude:        slices.Clone(preset.Exclude),
 		ExcludedAssets: excluded,
+		PrunedAssets:   slices.Clone(pruned),
 		Env:            env,
 		Args:           args,
 		CommandLine:    cmdLine,
@@ -1090,7 +1202,7 @@ func buildSinglePresetStep(absDir string, opts Options, settings Settings, nsgo 
 	}, nil
 }
 
-func buildNamedPresetPlan(absDir, appVersion string, opts Options, settings Settings, nsgo NSGoSettings) (*Plan, error) {
+func buildNamedPresetPlan(absDir, appVersion string, opts Options, settings Settings, nsgo NSGoSettings, pruned []string) (*Plan, error) {
 	preset, ok := findPreset(settings.Presets, opts.Preset)
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownPreset, opts.Preset)
@@ -1124,7 +1236,7 @@ func buildNamedPresetPlan(absDir, appVersion string, opts Options, settings Sett
 	if opts.Strict && len(exp) > 0 {
 		return nil, &ExperimentalTargetsError{Platforms: exp}
 	}
-	pb, err := buildSinglePresetStep(absDir, opts, settings, nsgo, preset, targets, true)
+	pb, err := buildSinglePresetStep(absDir, opts, settings, nsgo, preset, targets, true, pruned)
 	if err != nil {
 		return nil, err
 	}
@@ -1138,6 +1250,7 @@ func buildNamedPresetPlan(absDir, appVersion string, opts Options, settings Sett
 		Include:          slices.Clone(pb.Include),
 		Exclude:          slices.Clone(pb.Exclude),
 		ExcludedAssets:   slices.Clone(pb.ExcludedAssets),
+		PrunedAssets:     slices.Clone(pb.PrunedAssets),
 		Targets:          slices.Clone(pb.Targets),
 		Skipped:          skipped,
 		Unsigned:         collectUnsignedTargets(targets, nsgo),
@@ -1156,7 +1269,7 @@ func buildNamedPresetPlan(absDir, appVersion string, opts Options, settings Sett
 	return p, nil
 }
 
-func buildSplitPresetsPlan(absDir, appVersion string, opts Options, settings Settings, nsgo NSGoSettings) (*Plan, error) {
+func buildSplitPresetsPlan(absDir, appVersion string, opts Options, settings Settings, nsgo NSGoSettings, pruned []string) (*Plan, error) {
 	var allTargets []string
 	var allSkipped []SkippedTarget
 	var builds []PresetBuild
@@ -1178,7 +1291,7 @@ func buildSplitPresetsPlan(absDir, appVersion string, opts Options, settings Set
 		if opts.Strict && len(exp) > 0 {
 			return nil, &ExperimentalTargetsError{Platforms: exp}
 		}
-		pb, err := buildSinglePresetStep(absDir, opts, settings, nsgo, preset, targets, false)
+		pb, err := buildSinglePresetStep(absDir, opts, settings, nsgo, preset, targets, false, pruned)
 		if err != nil {
 			return nil, err
 		}
@@ -1215,6 +1328,7 @@ func buildSplitPresetsPlan(absDir, appVersion string, opts Options, settings Set
 		CommandLine:      strings.Join(cmdLines, "\n"),
 		OutputDir:        first.OutputDir,
 		AssetsConfigured: settings.Assets != nil,
+		PrunedAssets:     slices.Clone(pruned),
 		Deliveries:       allDeliveries,
 		Builds:           builds,
 	}
@@ -1232,11 +1346,11 @@ func buildSplitPresetsPlan(absDir, appVersion string, opts Options, settings Set
 	return p, nil
 }
 
-func planDeliveries(absDir string, targets []string, settings Settings) ([]DeliveryPlan, error) {
-	return planDeliveriesForPresets(absDir, targets, settings, settings.Presets)
+func planDeliveries(absDir string, targets []string, settings Settings, pruned []string) ([]DeliveryPlan, error) {
+	return planDeliveriesForPresets(absDir, targets, settings, settings.Presets, pruned)
 }
 
-func planDeliveriesForPresets(absDir string, targets []string, settings Settings, presets []project.Preset) ([]DeliveryPlan, error) {
+func planDeliveriesForPresets(absDir string, targets []string, settings Settings, presets []project.Preset, pruned []string) ([]DeliveryPlan, error) {
 	if len(presets) == 0 {
 		return nil, nil
 	}
@@ -1274,7 +1388,7 @@ func planDeliveriesForPresets(absDir string, targets []string, settings Settings
 	}
 	out := make([]DeliveryPlan, 0, len(matched))
 	for _, m := range matched {
-		fg, fl := filterMeasuredResources(groups, loose, m.preset.Include, m.preset.Exclude)
+		fg, fl := filterMeasuredResources(groups, loose, m.preset.Include, m.preset.Exclude, pruned)
 		rep, err := toolingassets.LayoutWithOptions(toolingassets.LayoutOptions{
 			Platform:   m.target,
 			Delivery:   m.preset.Delivery,
@@ -1415,6 +1529,9 @@ func WriteDryRun(w io.Writer, p *Plan) {
 				fmt.Fprintf(w, "# preset %s (%s)\n", b.PresetName, b.Platform)
 			}
 			fmt.Fprintln(w, b.CommandLine)
+			if len(b.PrunedAssets) > 0 {
+				fmt.Fprintf(w, "# prunes %d unreferenced assets\n", len(b.PrunedAssets))
+			}
 			if len(b.ExcludedAssets) > 0 {
 				fmt.Fprintf(w, "# excludes %d assets\n", len(b.ExcludedAssets))
 			}
@@ -1432,6 +1549,9 @@ func WriteDryRun(w io.Writer, p *Plan) {
 		return
 	}
 	fmt.Fprintln(w, p.CommandLine)
+	if len(p.PrunedAssets) > 0 {
+		fmt.Fprintf(w, "# prunes %d unreferenced assets\n", len(p.PrunedAssets))
+	}
 	if len(p.ExcludedAssets) > 0 {
 		fmt.Fprintf(w, "# excludes %d assets\n", len(p.ExcludedAssets))
 	}
