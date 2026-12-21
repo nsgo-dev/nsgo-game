@@ -5,7 +5,7 @@ group: 2D 游戏
 order: 44
 ---
 
-`game/particles` 提供由固定种子驱动的确定性 2D 与 3D 粒子发射器：2D `Emitter` 通过可复用的 `sprite.Batch` 绘制，3D `Emitter3D` 与 `GPUParticles3D` 通过单次实例化 `gpu.View` 调用高效绘制。
+`game/particles` 提供由固定种子驱动的确定性 2D 与 3D 粒子发射器：2D `Emitter` 将所有存活粒子合批为每个发射器单次 `core.Drawing.DrawVertices` 调用，3D `Emitter3D` 与 `GPUParticles3D` 通过单次实例化 `gpu.View` 调用高效绘制。
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/particles"
@@ -71,9 +71,11 @@ fire.Draw(d)
 | `Point()` | 精确出生在 `(X, Y)`（`Shape` 的零值）。 |
 | `Circle(radius)` | 在以 `(X, Y)` 为圆心、半径为 `radius` 的圆盘内均匀分布。 |
 | `Ring(radius)` | 在半径为 `radius` 的圆周上均匀分布。 |
+| `Annulus(innerRadius, outerRadius)` | 在 `innerRadius` 与 `outerRadius` 构成的圆环面积内均匀分布（`innerRadius <= 0` 时等价于 `Circle(outerRadius)`）。 |
 | `Rect(width, height)` | 在以 `(X, Y)` 为中心的 `width × height` 矩形内均匀分布。 |
+| `Line(length)` | 在以 `(X, Y)` 为中心、长度为 `length` 的水平线段上均匀分布（随 `Emitter.Rotation` 旋转）。 |
 
-可通过 `Kind()`（`"point"`、`"circle"`、`"ring"`、`"rect"`）、`Radius()`、`Width()` 与 `Height()` 读取已有 `Shape` 的参数。
+可通过 `Kind()`（`"point"`、`"circle"`、`"ring"`、`"rect"`、`"line"`）、`Radius()`、`InnerRadius()`、`Width()`、`Height()` 与 `Length()` 读取已有 `Shape` 的参数。
 
 ## 生命周期曲线
 
@@ -168,7 +170,7 @@ fire.ReloadConfig(cfg) // frameNames 按 fire.Atlas 解析
 - 读取时拒绝 `version` 不等于 `FormatVersion` 或出现在子发射器的 `config` 中、未知的键、重复的键、没有值的键、第二个 YAML 文档、整数字段带小数（例如 `maxParticles: 12.7`），以及不适用于该形状类型的尺寸（例如 `circle` 上的 `width`）。
 - 时长写成 Go `time.Duration` 形式的字符串，例如 `500ms` 或 `1m30s`；不带单位的数字会被拒绝，因为单位有歧义。
 - 颜色写成带引号的 `"#rrggbb"`（不透明）或 `"#rrggbbaa"` 字符串。一定要加引号：不带引号的 `#` 会开始一段 YAML 注释，读取时会报告该键没有值。
-- `shape.kind` 取 `point`、`circle`、`ring` 或 `rect`；`space` 取 `world` 或 `local`；`collision.mode` 取 `none`、`stop`、`bounce` 或 `kill`；子发射器的 `trigger` 取 `birth`、`death` 或 `collision`。
+- `shape.kind` 取 `point`、`circle`、`ring`、`rect` 或 `line`（`circle` 与 `ring` 支持可选的 `innerRadius`，`line` 使用 `length`）；`space` 取 `world` 或 `local`；`blend` 取 `alpha`（默认）、`additive`、`multiply` 或 `screen`；`collision.mode` 取 `none`、`stop`、`bounce` 或 `kill`；子发射器的 `trigger` 取 `birth`、`death` 或 `collision`。
 - 在子发射器的 `config` 中，`space: world` 直接在触发点的世界坐标下生成子粒子；`space: local` 将每次子爆发的局部坐标系锚定在各自的触发点上，后续触发不会拖走先前存活的子粒子，并将继承的父粒子速度旋转到该局部坐标系中。
 - 运行时的 `Collider` 不写入文件，拖尾纹理按 URI 保存（`trail.textureURI`）。
 - `MarshalConfigJSON` 和 `UnmarshalConfigJSON` 以 JSON 编码同一套结构，供以 JSON 交换定义的程序使用；人编写的文件用 YAML。
@@ -259,7 +261,7 @@ params:
     float: 6
 ```
 
-绑定参数的参数类型必须与字段类型一致：数值字段用 `float` 参数，`maxParticles` 这类整数字段用 `int` 参数，颜色字段用 `color` 参数。float 或 int 绑定可以带 `scale` 乘到值上，int 结果四舍五入。绑定到未声明的参数或类型不符的字段会在加载文件时被拒绝，因此 `game check` 会报告它。绑定形状尺寸时，尺寸必须属于形状自己声明的 kind：`circle`、`ring` 用 `radius`，`rect` 用 `width` 和 `height`，`point` 不接受尺寸；其他 kind 的尺寸会被拒绝，不会悄悄改变形状。
+绑定参数的参数类型必须与字段类型一致：数值字段用 `float` 参数，`maxParticles` 这类整数字段用 `int` 参数，颜色字段用 `color` 参数。float 或 int 绑定可以带 `scale` 乘到值上，int 结果四舍五入。绑定到未声明的参数或类型不符的字段会在加载文件时被拒绝，因此 `game check` 会报告它。绑定形状尺寸时，尺寸必须属于形状自己声明的 kind：`circle`、`ring` 用 `radius` 和 `innerRadius`，`rect` 用 `width` 和 `height`，`line` 用 `length`，`point` 不接受尺寸；其他 kind 的尺寸会被拒绝，不会悄悄改变形状。
 
 ### 粒子事件
 
@@ -306,7 +308,7 @@ emitters:
 
 ## 性能
 
-每个存活粒子都是发射器 `sprite.Batch` 中的一个精灵。未着色的粒子（没有 `ColorCurve` 或 `ColorCurve` 为白色）按连续的一段合并为一次 `DrawAtlas` 调用绘制（[nsgo-dev/nsgo-game#28](https://github.com/nsgo-dev/nsgo-game/issues/28)）。被非白色 `ColorCurve` 着色的粒子仍各自单独绘制一次图像，并在 NSGo 的 `Drawing` 内部分配一次内存，因此给数千个粒子着色比用 `AlphaCurve` 淡出它们开销更大。
+`Emitter.Draw` 将所有存活且可见的粒子写入可复用的 `[]core.CanvasVertex` 缓冲，每个发射器仅提交一次 `Drawing.DrawVertices` 调用（当 `Blend != core.CompositeSourceOver` 时由 `Save`/`SetComposite`/`Restore` 包裹）。逐粒子 `ColorCurve` 着色、透明度、旋转、非均匀 `VelocityStretch` 拉伸、翻页图集帧与混合模式均留在这一批绘制中，稳态每帧零堆分配。
 
 `examples/fountain` 是对应的压力测试场景：四个按种子生成的喷泉在每个固定步之后补足到 5000 个存活粒子，全部带旋转和淡出。用 NSGo 的性能监视器运行它，并在窗口可见时读取右上角的 FPS 一行（窗口被遮挡时 `gameloop.Loop` 会暂停）：
 
@@ -543,3 +545,13 @@ radialAccelMax: -30
 tangentialAccelMin: 80
 tangentialAccelMax: 120
 ```
+
+## 2D 力场、旋度湍流、翻页动画、速度拉伸与混合模式
+
+2D 发射器还支持世界空间力场、无散度旋度噪声湍流、翻页图集动画、沿速度对齐拉伸和画布混合模式；这些能力在固定 `Seed` 与 `dt` 下完全确定，支持 YAML/JSON 往返序列化，并可在 `Effect` 文件中绑定参数：
+
+- **力场（`Attractors []Attractor2D`）**：`PointAttractor2D`（正值吸引、负值排斥，支持 `Attenuation` 衰减与可选 `Directionality`）、`VortexAttractor2D`（顺/逆时针漩涡与可选向心 `RadialStrength`）、`BoxWindAttractor2D`（沿 `DirectionX`/`DirectionY` 吹拂的定向矩形风区）以及 `VectorFieldAttractor2D`（双线性 `VectorField2D` 网格或运行时回调 `VectorFieldFn`）。
+- **旋度湍流（`Turbulence Turbulence2D`）**：基于确定性种子的五次值噪声无散度 2D 旋度场（`Strength`、`Scale`、`Speed`、`Seed`）。
+- **翻页动画（`Flipbook Flipbook2D`）**：支持按 `Columns`/`Rows` 网格切分单帧图集或按顺序播放 `Flipbook.Frames`/`Emitter.Frames`（`Enabled: true` 或 `FPS > 0`），支持按帧率或按粒子生命周期推进、`Offset`、`Loop` 与确定性 `RandomStart`。
+- **速度对齐拉伸（`AlignToVelocity`、`VelocityStretch`、`StretchMin`、`StretchMax`）**：将粒子朝向对齐到速度方向 `atan2(VY, VX)`，并沿局部 X 轴按 `1 + speed * VelocityStretch` 拉伸，限制在 `[StretchMin, StretchMax]` 范围内。
+- **混合模式（`Blend core.CompositeOp`）**：支持 `alpha`（`core.CompositeSourceOver`）、`additive`（`core.CompositeLighter`）、`multiply`（`core.CompositeMultiply`）与 `screen`（`core.CompositeScreen`）。

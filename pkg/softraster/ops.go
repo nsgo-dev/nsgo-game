@@ -429,7 +429,7 @@ func renderOps(width, height int, d *core.Drawing, opt Options, initScale float6
 			if !(ptsW > 0) || !(ptsH > 0) || math.IsInf(ptsW, 0) || math.IsInf(ptsH, 0) {
 				continue
 			}
-			drawVerticesMesh(dst, cur.m, img, ptsW, ptsH, vertices, cur.alpha, op.Sampling == core.ImageSamplingNearest, cur.composite)
+			drawVerticesMesh(dst, dst.Bounds(), cur.m, img, ptsW, ptsH, vertices, cur.alpha, op.Sampling == core.ImageSamplingNearest, cur.composite)
 		}
 	}
 
@@ -658,12 +658,14 @@ type meshVert struct {
 	r, g, b, a float64
 }
 
-func drawVerticesMesh(dst *image.RGBA, m affine, src image.Image, ptsW, ptsH float64, vertices []core.CanvasVertex, alpha float64, nearest bool, composite core.CompositeOp) {
-	db := dst.Bounds()
-	dw, dh := db.Dx(), db.Dy()
+func drawVerticesMesh(dst *image.RGBA, clip image.Rectangle, m affine, src image.Image, ptsW, ptsH float64, vertices []core.CanvasVertex, alpha float64, nearest bool, composite core.CompositeOp) {
+	db := dst.Bounds().Intersect(clip)
+	if db.Empty() {
+		return
+	}
 	sb := src.Bounds()
 	sw, sh := sb.Dx(), sb.Dy()
-	if dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || ptsW <= 0 || ptsH <= 0 {
+	if sw <= 0 || sh <= 0 || ptsW <= 0 || ptsH <= 0 {
 		return
 	}
 	uScale := float64(sw) / ptsW
@@ -747,10 +749,10 @@ func drawVerticesMesh(dst *image.RGBA, m affine, src image.Image, ptsW, ptsH flo
 			area = -area
 		}
 		invArea := 1 / area
-		loX := math.Max(0, math.Floor(min(a.x, b.x, c.x)))
-		hiX := math.Min(float64(dw), math.Ceil(max(a.x, b.x, c.x)))
-		loY := math.Max(0, math.Floor(min(a.y, b.y, c.y)))
-		hiY := math.Min(float64(dh), math.Ceil(max(a.y, b.y, c.y)))
+		loX := math.Max(float64(db.Min.X), math.Floor(min(a.x, b.x, c.x)))
+		hiX := math.Min(float64(db.Max.X), math.Ceil(max(a.x, b.x, c.x)))
+		loY := math.Max(float64(db.Min.Y), math.Floor(min(a.y, b.y, c.y)))
+		hiY := math.Min(float64(db.Max.Y), math.Ceil(max(a.y, b.y, c.y)))
 		if !(loX < hiX) || !(loY < hiY) {
 			continue
 		}

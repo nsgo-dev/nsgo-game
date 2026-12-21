@@ -1,6 +1,6 @@
 // Package particles is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package particles provides a deterministic 2D particle emitter stepped by gameloop.Loop and drawn through sprite.Batch.
+// Package particles provides a deterministic 2D particle emitter stepped by gameloop.Loop and drawn in a single batched DrawVertices call per emitter, alongside a 3D GPU-friendly emitter.
 package particles
 
 import (
@@ -32,6 +32,8 @@ type Particle struct {
 	Lifetime time.Duration
 	// Size is the particle's uniform scale evaluated from Emitter.SizeCurve.
 	Size float32
+	// Stretch is the particle's horizontal velocity-stretch multiplier (>= 0; 1 when unstretched), applied along local X so drawn width scales by Size*Stretch.
+	Stretch float32
 	// Alpha is the particle's opacity in [0, 1], evaluated from Emitter.AlphaCurve and Emitter.ColorCurve.
 	Alpha float32
 	// Rotation is the particle's angle in radians, clockwise on the screen.
@@ -39,6 +41,10 @@ type Particle struct {
 	// Color is the particle's color evaluated from Emitter.ColorCurve.
 	Color core.Color
 
+	baseFrame       sprite.Frame
+	flipbookStart   int
+	velAngle        float32
+	hasVelAngle     bool
 	initialRotation float32
 	rotationSpeed   float32
 	damping         float32
@@ -115,6 +121,22 @@ type Emitter struct {
 	Seed uint64
 	// Z sets the sprite Z order used when drawing this emitter's particles.
 	Z int
+	// Blend selects how this emitter's particles composite onto the drawing (zero is core.CompositeSourceOver).
+	Blend core.CompositeOp
+	// AlignToVelocity rotates each particle along its velocity vector atan2(VY, VX) (plus any initial rotation and RotationCurve offset).
+	AlignToVelocity bool
+	// VelocityStretch elongates each particle along its local X axis by 1 + speed*VelocityStretch; <= 0 disables velocity stretch.
+	VelocityStretch float32
+	// StretchMin clamps the velocity-stretch multiplier from below when > 0.
+	StretchMin float32
+	// StretchMax clamps the velocity-stretch multiplier from above when > 0.
+	StretchMax float32
+	// Flipbook configures animated sequential or grid-atlas frame playback over particle age.
+	Flipbook Flipbook2D
+	// Attractors lists world-space 2D force fields (point attractors/repulsors, vortices, box winds, and vector fields) applied during Update.
+	Attractors []Attractor2D
+	// Turbulence configures deterministic seeded divergence-free 2D curl-noise turbulence applied during Update.
+	Turbulence Turbulence2D
 	// Tint multiplies every drawn particle's sRGB and alpha channels (on top of ColorCurve and AlphaCurve), as sprite.Sprite.Tint does.
 	// The zero value and opaque white leave particles untinted; any other tint with alpha 0 draws nothing.
 	Tint core.Color
@@ -126,14 +148,13 @@ type Emitter struct {
 	SubEmitters []SubEmitterRule
 	// OnParticleEvent, when non-nil, is called for every particle death and collision during Update, with the event's world position and velocity. It is not called for the emitter's child sub-emitters' own particles. Compiling event reporting into the game is opt-in: leave it nil to pay nothing.
 	OnParticleEvent func(ParticleEvent)
-	// Stats, when not nil, counts draw submissions and batch-break reasons for this emitter's particle batch (and any child sub-emitters without their own Stats). Draw adds to it and never resets it. Compiled to nothing under -tags release.
+	// Stats, when not nil, counts draw submissions for this emitter's particle batch (and any child sub-emitters without their own Stats). Draw adds to it and never resets it. Compiled to nothing under -tags release.
 	Stats *sprite.DrawCounter
 	// ReduceFlashes, when set, is asked during Update and Burst; while it reports true, strobe-like bursts (both scheduled Bursts and manual Burst calls) are rate-limited to at most MaxReducedBurstsPerSecond (3) per simulated second, particle opacity is capped at ReducedFlashAlpha (0.25), and saturated-red particle colors are desaturated. Pass an a11y.Assist's ReduceFlashes.
 	ReduceFlashes func() bool
 
 	particles  []Particle
-	sprites    []sprite.Sprite
-	batch      sprite.Batch
+	vertices   []core.CanvasVertex
 	rng        *rand.Rand
 	seeded     bool
 	emitAcc    float64
@@ -218,6 +239,9 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 	hasSubs := len(e.SubEmitters) > 0 && e.subDepth < maxSubEmitterDepth
 	hasEvents := e.OnParticleEvent != nil
 	hasTrails := e.Trail != nil || len(e.particleTrails) > 0
+	hasAttractors := len(e.Attractors) > 0
+	hasTurbulence := e.Turbulence.active()
+	simTimeSec := float32(e.elapsed.Seconds()) + dtSec
 	isLocal := e.Space == SpaceLocal
 
 	var eventBuf [16]ParticleEvent
@@ -278,6 +302,32 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 				nx, ny := dx/dist, dy/dist
 				p.VX += (nx*p.radialAccel - ny*p.tangentialAccel) * dtSec
 				p.VY += (ny*p.radialAccel + nx*p.tangentialAccel) * dtSec
+			}
+		}
+		if hasAttractors || hasTurbulence {
+			wx, wy := p.X, p.Y
+			if isLocal {
+				wx, wy = e.particleLocalToWorld(p, p.X, p.Y)
+			}
+			var extAX, extAY float32
+			if hasAttractors {
+				for ai := range e.Attractors {
+					ax, ay := e.Attractors[ai].accel(wx, wy)
+					extAX += ax
+					extAY += ay
+				}
+			}
+			if hasTurbulence {
+				tx, ty := e.Turbulence.accel(wx, wy, simTimeSec, e.Seed)
+				extAX += tx
+				extAY += ty
+			}
+			if isLocal && e.Rotation != 0 {
+				extAX, extAY = e.worldDirToLocal(extAX, extAY)
+			}
+			if !isBadFloat(extAX) && !isBadFloat(extAY) {
+				p.VX += extAX * dtSec
+				p.VY += extAY * dtSec
 			}
 		}
 		p.X += p.VX * dtSec
@@ -525,7 +575,7 @@ func (e *Emitter) burst(count int, ivx, ivy float32, checkLimit bool) {
 	}
 }
 
-// Draw draws particle trails, all live particles through a reusable sprite.Batch (oldest first), and any managed child sub-emitters into d.
+// Draw draws particle trails, all live particles in a single DrawVertices call (oldest first), and any managed child sub-emitters into d.
 func (e *Emitter) Draw(d *core.Drawing) {
 	if d == nil {
 		return
@@ -599,18 +649,14 @@ func (e *Emitter) Draw(d *core.Drawing) {
 		}
 	}
 
-	if e.Atlas != nil && len(e.particles) > 0 {
+	if e.Atlas != nil && !e.Atlas.Image.Empty() && len(e.particles) > 0 {
 		n := len(e.particles)
-		capWant := max(n, e.maxParticles())
-		if cap(e.sprites) < n {
-			e.sprites = make([]sprite.Sprite, n, capWant)
+		needVerts := n * 6
+		capWant := max(needVerts, e.maxParticles()*6)
+		if cap(e.vertices) < needVerts {
+			e.vertices = make([]core.CanvasVertex, 0, capWant)
 		} else {
-			e.sprites = e.sprites[:n]
-		}
-		if cap(e.batch.Sprites) < n {
-			e.batch.Sprites = make([]*sprite.Sprite, n, capWant)
-		} else {
-			e.batch.Sprites = e.batch.Sprites[:n]
+			e.vertices = e.vertices[:0]
 		}
 
 		isLocal := e.Space == SpaceLocal
@@ -621,15 +667,23 @@ func (e *Emitter) Draw(d *core.Drawing) {
 			sinR, cosR = float32(sn), float32(cs)
 		}
 
+		visibleCount := 0
 		for i := range e.particles {
 			p := &e.particles[i]
-			ox, oy := p.Frame.Width/2, p.Frame.Height/2
-			if ox == 0 {
-				ox = p.Frame.W / 2
+			f := &p.Frame
+			if !(f.W > 0) || !(f.H > 0) || !(p.Alpha > 0) || p.Size == 0 {
+				continue
 			}
-			if oy == 0 {
-				oy = p.Frame.H / 2
+			stretch := p.Stretch
+			if stretch == 0 {
+				stretch = 1
 			}
+			scaleX := p.Size * stretch
+			scaleY := p.Size
+			if scaleX == 0 || isBadFloat(scaleX) || isBadFloat(scaleY) || isBadFloat(p.Alpha) {
+				continue
+			}
+
 			sx, sy, srot := p.X, p.Y, p.Rotation
 			if isLocal {
 				ax, ay := e.particleOrigin(*p)
@@ -642,31 +696,86 @@ func (e *Emitter) Draw(d *core.Drawing) {
 					sy = ay + p.Y
 				}
 			}
+			if isBadFloat(sx) || isBadFloat(sy) || isBadFloat(srot) {
+				continue
+			}
+
 			alpha := p.Alpha
-			tint := p.Color | 0xff
+			rgb := p.Color | 0xff
+			if p.Color == 0 {
+				rgb = opaqueWhite
+			}
 			if tinted {
 				alpha *= tintAlpha
-				tint = multiplyColorRGB(tint, e.Tint)
+				rgb = multiplyColorRGB(rgb, e.Tint)
 			}
-			e.sprites[i] = sprite.Sprite{
-				Frame:    p.Frame,
-				X:        sx,
-				Y:        sy,
-				OriginX:  ox,
-				OriginY:  oy,
-				Rotation: srot,
-				ScaleX:   p.Size,
-				ScaleY:   p.Size,
-				Alpha:    alpha,
-				// The color's alpha is already in p.Alpha (and tintAlpha), so the tint takes only its RGB.
-				Tint: tint,
-				Z:    e.Z,
+			a8 := clampByte(clamp01(alpha) * 255)
+			if a8 == 0 {
+				continue
 			}
-			e.batch.Sprites[i] = &e.sprites[i]
+			vColor := (rgb & 0xffffff00) | core.Color(a8)
+
+			fw, fh := f.Width, f.Height
+			if fw == 0 {
+				fw = f.W
+			}
+			if fh == 0 {
+				fh = f.H
+			}
+			ox, oy := fw*0.5, fh*0.5
+			x0 := f.OffsetX - ox
+			x1 := x0 + f.W
+			y0 := f.OffsetY - oy
+			y1 := y0 + f.H
+			u0, u1 := f.X, f.X+f.W
+			v0, v1 := f.Y, f.Y+f.H
+			if f.FlipX {
+				x0, x1 = -x1, -x0
+				u0, u1 = u1, u0
+			}
+			if f.FlipY {
+				y0, y1 = -y1, -y0
+				v0, v1 = v1, v0
+			}
+
+			lx0, lx1 := x0*scaleX, x1*scaleX
+			ly0, ly1 := y0*scaleY, y1*scaleY
+
+			var tlX, tlY, trX, trY, brX, brY, blX, blY float32
+			if srot == 0 {
+				tlX, tlY = sx+lx0, sy+ly0
+				trX, trY = sx+lx1, sy+ly0
+				brX, brY = sx+lx1, sy+ly1
+				blX, blY = sx+lx0, sy+ly1
+			} else {
+				sn, cs := math.Sincos(float64(srot))
+				s, c := float32(sn), float32(cs)
+				c0, s0 := c*lx0, s*lx0
+				c1, s1 := c*lx1, s*lx1
+				sy0, cy0 := s*ly0, c*ly0
+				sy1, cy1 := s*ly1, c*ly1
+				tlX, tlY = sx+c0-sy0, sy+s0+cy0
+				trX, trY = sx+c1-sy0, sy+s1+cy0
+				brX, brY = sx+c1-sy1, sy+s1+cy1
+				blX, blY = sx+c0-sy1, sy+s0+cy1
+			}
+
+			tl := core.CanvasVertex{Position: core.Point{X: core.Points(tlX), Y: core.Points(tlY)}, TexCoord: core.Point{X: core.Points(u0), Y: core.Points(v0)}, Color: vColor}
+			tr := core.CanvasVertex{Position: core.Point{X: core.Points(trX), Y: core.Points(trY)}, TexCoord: core.Point{X: core.Points(u1), Y: core.Points(v0)}, Color: vColor}
+			br := core.CanvasVertex{Position: core.Point{X: core.Points(brX), Y: core.Points(brY)}, TexCoord: core.Point{X: core.Points(u1), Y: core.Points(v1)}, Color: vColor}
+			bl := core.CanvasVertex{Position: core.Point{X: core.Points(blX), Y: core.Points(blY)}, TexCoord: core.Point{X: core.Points(u0), Y: core.Points(v1)}, Color: vColor}
+			e.vertices = append(e.vertices, tl, tr, br, tl, br, bl)
+			visibleCount++
 		}
-		e.batch.Atlas = e.Atlas
-		e.syncBatchStats()
-		e.batch.Draw(d)
+
+		if len(e.vertices) > 0 {
+			if e.Blend != core.CompositeSourceOver {
+				d.Save().SetComposite(e.Blend).DrawVertices(e.Atlas.Image, e.vertices).Restore()
+			} else {
+				d.DrawVertices(e.Atlas.Image, e.vertices)
+			}
+			e.recordDrawStats(visibleCount)
+		}
 	}
 
 	for _, ch := range e.children {
@@ -712,8 +821,7 @@ func (e *Emitter) Particles() []Particle { return e.particles }
 func (e *Emitter) Clear() {
 	clear(e.particles)
 	e.particles = e.particles[:0]
-	clear(e.batch.Sprites)
-	e.batch.Sprites = e.batch.Sprites[:0]
+	e.vertices = e.vertices[:0]
 	e.emitAcc = 0
 	e.elapsed = 0
 	clear(e.burstFired)
@@ -774,14 +882,48 @@ func (e *Emitter) ensureCap() {
 	}
 }
 
+func (e *Emitter) flipbookFrames() []sprite.Frame {
+	if len(e.Flipbook.Frames) > 0 {
+		return e.Flipbook.Frames
+	}
+	return e.Frames
+}
+
 func (e *Emitter) spawnAt(originX, originY, ivx, ivy float32) {
-	var frame sprite.Frame
-	switch len(e.Frames) {
-	case 0:
-	case 1:
-		frame = e.Frames[0]
-	default:
-		frame = e.Frames[e.rng.IntN(len(e.Frames))]
+	var frame, baseFrame sprite.Frame
+	var flipbookStart int
+	if e.Flipbook.Active() {
+		srcFrames := e.flipbookFrames()
+		if e.Flipbook.IsGrid() {
+			switch len(srcFrames) {
+			case 0:
+			case 1:
+				baseFrame = srcFrames[0]
+			default:
+				baseFrame = srcFrames[e.rng.IntN(len(srcFrames))]
+			}
+			if e.Flipbook.RandomStart {
+				if total := e.Flipbook.GridFrames(); total > 1 {
+					flipbookStart = e.rng.IntN(total)
+				}
+			}
+			frame = baseFrame
+		} else {
+			if len(srcFrames) > 0 {
+				if e.Flipbook.RandomStart && len(srcFrames) > 1 {
+					flipbookStart = e.rng.IntN(len(srcFrames))
+				}
+				frame = srcFrames[0]
+			}
+		}
+	} else {
+		switch len(e.Frames) {
+		case 0:
+		case 1:
+			frame = e.Frames[0]
+		default:
+			frame = e.Frames[e.rng.IntN(len(e.Frames))]
+		}
 	}
 
 	dx, dy := e.Shape.sample(e.rng)
@@ -817,6 +959,13 @@ func (e *Emitter) spawnAt(originX, originY, ivx, ivy float32) {
 		vy += ivy
 	}
 
+	var velAngle float32
+	var hasVelAngle bool
+	if vx != 0 || vy != 0 {
+		velAngle = float32(math.Atan2(float64(vy), float64(vx)))
+		hasVelAngle = true
+	}
+
 	p := Particle{
 		Frame:           frame,
 		X:               px,
@@ -824,6 +973,10 @@ func (e *Emitter) spawnAt(originX, originY, ivx, ivy float32) {
 		VX:              vx,
 		VY:              vy,
 		Lifetime:        e.nextLifetime(),
+		baseFrame:       baseFrame,
+		flipbookStart:   flipbookStart,
+		velAngle:        velAngle,
+		hasVelAngle:     hasVelAngle,
 		initialRotation: e.randFloat(e.InitialRotationMin, e.InitialRotationMax),
 		rotationSpeed:   e.randFloat(e.RotationSpeedMin, e.RotationSpeedMax),
 		damping:         e.randFloat(e.DampingMin, e.DampingMax),
@@ -901,9 +1054,49 @@ func (e *Emitter) evalCurves(p *Particle) {
 	p.Color = color
 	p.Alpha = clamp01(alpha)
 
-	rot := p.initialRotation + p.rotationSpeed*float32(p.Age.Seconds())
+	var rot float32
+	if e.AlignToVelocity {
+		if p.VX != 0 || p.VY != 0 {
+			p.velAngle = float32(math.Atan2(float64(p.VY), float64(p.VX)))
+			p.hasVelAngle = true
+		}
+		rot = p.velAngle + p.initialRotation
+	} else {
+		rot = p.initialRotation + p.rotationSpeed*float32(p.Age.Seconds())
+	}
 	if len(e.RotationCurve) > 0 {
 		rot += e.RotationCurve.At(t)
 	}
 	p.Rotation = rot
+
+	stretch := float32(1)
+	if e.VelocityStretch > 0 && !isBadFloat(e.VelocityStretch) {
+		speed := float32(math.Hypot(float64(p.VX), float64(p.VY)))
+		stretch = 1 + speed*e.VelocityStretch
+		lo, hi := e.StretchMin, e.StretchMax
+		if lo > 0 && !isBadFloat(lo) && stretch < lo {
+			stretch = lo
+		}
+		if hi > 0 && !isBadFloat(hi) {
+			if lo > 0 && !isBadFloat(lo) && hi < lo {
+				hi = lo
+			}
+			if stretch > hi {
+				stretch = hi
+			}
+		}
+	}
+	p.Stretch = stretch
+
+	if e.Flipbook.Active() {
+		ageSec := float32(p.Age.Seconds())
+		if e.Flipbook.IsGrid() {
+			total := e.Flipbook.GridFrames()
+			idx := e.Flipbook.FrameIndex(ageSec, t, p.flipbookStart, total)
+			p.Frame = e.Flipbook.gridCell(p.baseFrame, idx)
+		} else if seq := e.flipbookFrames(); len(seq) > 0 {
+			idx := e.Flipbook.FrameIndex(ageSec, t, p.flipbookStart, len(seq))
+			p.Frame = seq[idx]
+		}
+	}
 }

@@ -5,7 +5,7 @@ group: 2D Games
 order: 44
 ---
 
-`game/particles` provides deterministic, seeded particle emitters for both 2D (`Emitter`, drawn through `sprite.Batch`) and 3D (`Emitter3D` + `GPUParticles3D`, drawn in a single instanced `gpu.View` draw call).
+`game/particles` provides deterministic, seeded particle emitters for both 2D (`Emitter`, batched into a single `core.Drawing.DrawVertices` call per emitter) and 3D (`Emitter3D` + `GPUParticles3D`, drawn in a single instanced `gpu.View` draw call).
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/particles"
@@ -71,9 +71,11 @@ fire.Draw(d)
 | `Point()` | Exactly at `(X, Y)` (the zero value of `Shape`). |
 | `Circle(radius)` | Uniformly over a disk of `radius` centered on `(X, Y)`. |
 | `Ring(radius)` | Uniformly on the circumference of a circle of `radius`. |
+| `Annulus(innerRadius, outerRadius)` | Uniformly by area between `innerRadius` and `outerRadius` (`Circle(outerRadius)` when `innerRadius <= 0`). |
 | `Rect(width, height)` | Uniformly inside a `width × height` rectangle centered on `(X, Y)`. |
+| `Line(length)` | Uniformly along a horizontal segment of `length` centered on `(X, Y)` (rotated by `Emitter.Rotation`). |
 
-Inspect an existing `Shape` with `Kind()` (`"point"`, `"circle"`, `"ring"`, `"rect"`), `Radius()`, `Width()`, and `Height()`.
+Inspect an existing `Shape` with `Kind()` (`"point"`, `"circle"`, `"ring"`, `"rect"`, `"line"`), `Radius()`, `InnerRadius()`, `Width()`, `Height()`, and `Length()`.
 
 ## Lifetime curves
 
@@ -168,7 +170,7 @@ fire.ReloadConfig(cfg) // frameNames resolve against fire.Atlas
 - Loading refuses a `version` other than `FormatVersion` or one inside a sub-emitter's `config`, unknown keys, duplicate keys, a key with no value, a second YAML document, a fraction in an integer field such as `maxParticles: 12.7`, and a shape size that does not apply to its kind, such as `width` on a `circle`.
 - Durations are strings in Go's `time.Duration` form, such as `500ms` or `1m30s`; a bare number is refused because its unit would be ambiguous.
 - Colors are quoted `"#rrggbb"` (opaque) or `"#rrggbbaa"` strings. Quote them: an unquoted `#` starts a YAML comment, and loading reports the key as having no value.
-- `shape.kind` is `point`, `circle`, `ring` or `rect`; `space` is `world` or `local`; `collision.mode` is `none`, `stop`, `bounce` or `kill`; a sub-emitter's `trigger` is `birth`, `death` or `collision`.
+- `shape.kind` is `point`, `circle`, `ring`, `rect` or `line` (`circle` and `ring` accept optional `innerRadius`, and `line` takes `length`); `space` is `world` or `local`; `blend` is `alpha` (default), `additive`, `multiply` or `screen`; `collision.mode` is `none`, `stop`, `bounce` or `kill`; a sub-emitter's `trigger` is `birth`, `death` or `collision`.
 - In a sub-emitter's `config`, `space: world` spawns child particles directly in world coordinates at the trigger point, while `space: local` anchors each child burst's local frame at its own trigger point so later triggers never drag already-live children, and rotates inherited parent velocity into that local frame.
 - A runtime `Collider` is not part of the file, and a trail texture is saved by its URI (`trail.textureURI`).
 - `MarshalConfigJSON` and `UnmarshalConfigJSON` encode the same schema as JSON for programs that exchange definitions as JSON; files people write are YAML.
@@ -259,7 +261,7 @@ params:
     float: 6
 ```
 
-A binding's parameter must have the field's type: a `float` parameter for a numeric field, an `int` parameter for a whole-number field such as `maxParticles`, and a `color` parameter for a color field. A float or int binding may carry a `scale` that multiplies the value, and an int result is rounded. A binding to an undeclared parameter, or to a field of another type, is refused when the file loads, so `game check` reports it. A binding to a shape size must match the shape kind that declares it: a `circle` or `ring` takes `radius`, a `rect` takes `width` and `height`, and a `point` takes no size, so a size of another kind is refused rather than silently changing the shape.
+A binding's parameter must have the field's type: a `float` parameter for a numeric field, an `int` parameter for a whole-number field such as `maxParticles`, and a `color` parameter for a color field. A float or int binding may carry a `scale` that multiplies the value, and an int result is rounded. A binding to an undeclared parameter, or to a field of another type, is refused when the file loads, so `game check` reports it. A binding to a shape size must match the shape kind that declares it: a `circle` or `ring` takes `radius` and `innerRadius`, a `rect` takes `width` and `height`, a `line` takes `length`, and a `point` takes no size, so a size of another kind is refused rather than silently changing the shape.
 
 ### Particle events
 
@@ -306,7 +308,7 @@ A scene object can play a whole effect and set its parameters per object:
 
 ## Performance
 
-Each live particle is one sprite in the emitter's `sprite.Batch`. Untinted particles, those without a `ColorCurve` or with a white one, draw in runs of one `DrawAtlas` call each ([nsgo-dev/nsgo-game#28](https://github.com/nsgo-dev/nsgo-game/issues/28)). A particle tinted by a non-white `ColorCurve` keeps its own image draw, which also allocates once inside NSGo's `Drawing`, so tinting thousands of particles costs more than fading them with `AlphaCurve`.
+`Emitter.Draw` writes all live visible particles into a reusable `[]core.CanvasVertex` buffer and submits them in a single `Drawing.DrawVertices` call per emitter (wrapped in `Save`/`SetComposite`/`Restore` when `Blend != core.CompositeSourceOver`). Per-particle `ColorCurve` tinting, opacity, rotation, non-uniform `VelocityStretch`, flipbook UV frames, and blend modes all stay in that single draw call with zero steady-state heap allocations per frame.
 
 `examples/fountain` is the stress scene for this: four seeded fountains topped up to 5000 live particles after every fixed step, all rotating and fading. Run it with NSGo's performance monitor and read the FPS line at the top right, with the window visible (a covered window pauses `gameloop.Loop`):
 
@@ -543,3 +545,13 @@ radialAccelMax: -30
 tangentialAccelMin: 80
 tangentialAccelMax: 120
 ```
+
+## 2D force fields, curl turbulence, flipbooks, velocity stretch, and blend modes
+
+2D emitters also support world-space force fields, divergence-free curl-noise turbulence, animated flipbooks, velocity-aligned stretch, and canvas blend modes—all deterministic under fixed `Seed` and `dt`, round-tripping through YAML/JSON, and bindable in `Effect` files:
+
+- **Force fields (`Attractors []Attractor2D`)**: `PointAttractor2D` (positive attracts, negative repels, with `Attenuation` and optional `Directionality`), `VortexAttractor2D` (clockwise/counter-clockwise swirl with optional inward `RadialStrength`), `BoxWindAttractor2D` (oriented rectangular wind along `DirectionX`/`DirectionY`), and `VectorFieldAttractor2D` (bilinear `VectorField2D` grid or runtime `VectorFieldFn` callback).
+- **Curl-noise turbulence (`Turbulence Turbulence2D`)**: deterministic seeded divergence-free 2D curl of quintic value noise (`Strength`, `Scale`, `Speed`, `Seed`).
+- **Animated flipbooks (`Flipbook Flipbook2D`)**: either grid-atlas slicing (`Columns`, `Rows`) or sequential playback through `Flipbook.Frames` / `Emitter.Frames` (`Enabled: true` or `FPS > 0`), supporting FPS or lifetime-mapped progression, `Offset`, `Loop`, and deterministic `RandomStart`.
+- **Velocity-aligned stretch (`AlignToVelocity`, `VelocityStretch`, `StretchMin`, `StretchMax`)**: aligns each particle's rotation to `atan2(VY, VX)` and stretches local X by `1 + speed * VelocityStretch`, clamped to `[StretchMin, StretchMax]`.
+- **Blend modes (`Blend core.CompositeOp`)**: `alpha` (`core.CompositeSourceOver`), `additive` (`core.CompositeLighter`), `multiply` (`core.CompositeMultiply`), and `screen` (`core.CompositeScreen`).

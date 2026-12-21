@@ -67,31 +67,23 @@ func TestSimulationSpaceWorldVsLocal(t *testing.T) {
 		t.Fatalf("ParticleWorldPos = (%v, %v), want (200, 110)", wx, wy)
 	}
 
-	// Verify local emitter draws identically to a world sprite at (200, 110) rotated pi/2.
-	expected := sprite.NewSprite(sheet.Frames["spark"])
-	expected.X, expected.Y = 200, 110
-	expected.OriginX, expected.OriginY = 4, 4
-	expected.Rotation = math.Pi / 2
-	batch := &sprite.Batch{Atlas: sheet, Sprites: []*sprite.Sprite{&expected}}
-
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return core.View{Children: []core.Node{
-			core.Canvas{TestID: "local", Style: core.Style{Width: core.Pt(300), Height: core.Pt(300)}, Draw: func(d *core.Drawing, _ core.Size) {
-				local.Draw(d)
-			}},
-			core.Canvas{TestID: "ref", Style: core.Style{Width: core.Pt(300), Height: core.Pt(300)}, Draw: func(d *core.Drawing, _ core.Size) {
-				batch.Draw(d)
-			}},
-		}}
-	})
-
-	got := app.Find("local").Ops
-	want := app.Find("ref").Ops
-	if len(got) == 0 {
-		t.Fatal("local emitter emitted no draw ops")
+	// Verify local emitter draws its 8x8 quad at (200, 110) rotated pi/2 clockwise in one DrawVertices call.
+	var d core.Drawing
+	local.Draw(&d)
+	if len(d.Ops) != 1 || d.Ops[0].Kind != core.DrawVertices {
+		t.Fatalf("local emitter drew %+v, want 1 DrawVertices op", d.Ops)
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("local emitter draw ops != transformed reference sprite ops:\ngot:  %+v\nwant: %+v", got, want)
+	verts := d.MeshVertices(&d.Ops[0])
+	if len(verts) != 6 {
+		t.Fatalf("local emitter vertex count = %d, want 6", len(verts))
+	}
+	// 8x8 centered at (200, 110) rotated pi/2: TL(-4,-4)->(204,106), TR(4,-4)->(204,114), BR(4,4)->(196,114), BL(-4,4)->(196,106).
+	wantPos := [4][2]float32{{204, 106}, {204, 114}, {196, 114}, {196, 106}}
+	indices := [6]int{0, 1, 2, 0, 2, 3}
+	for vi, ci := range indices {
+		if !near(float32(verts[vi].Position.X), wantPos[ci][0]) || !near(float32(verts[vi].Position.Y), wantPos[ci][1]) {
+			t.Fatalf("vert[%d] pos = (%v, %v), want (%v, %v)", vi, verts[vi].Position.X, verts[vi].Position.Y, wantPos[ci][0], wantPos[ci][1])
+		}
 	}
 }
 
@@ -354,34 +346,24 @@ func TestSubEmitterLocalSpacePreservesTriggerAnchors(t *testing.T) {
 	}
 	assertChildWorldPositions("after bursts")
 
-	// Verify Draw places each child sprite at its own trigger anchor, not at the newest trigger point.
-	refSprites := make([]sprite.Sprite, len(triggers))
-	refPtrs := make([]*sprite.Sprite, len(triggers))
+	// Verify Draw places each child quad at its own trigger anchor, not at the newest trigger point.
+	var d core.Drawing
+	ch.Draw(&d)
+	if len(d.Ops) != 1 || d.Ops[0].Kind != core.DrawVertices {
+		t.Fatalf("child Draw emitted %+v, want 1 DrawVertices op", d.Ops)
+	}
+	verts := d.MeshVertices(&d.Ops[0])
+	if len(verts) != len(triggers)*6 {
+		t.Fatalf("child Draw vertex count = %d, want %d", len(verts), len(triggers)*6)
+	}
+	// Ember is W=6, H=6, OffsetX=1, OffsetY=1 inside Width=8, Height=8 (origin 4, 4 -> x in [-3, 3], y in [-3, 3]).
 	for i, pos := range triggers {
-		refSprites[i] = sprite.NewSprite(sheet.Frames["ember"])
-		refSprites[i].X, refSprites[i].Y = pos[0], pos[1]
-		refSprites[i].OriginX, refSprites[i].OriginY = 4, 4
-		refPtrs[i] = &refSprites[i]
-	}
-	refBatch := &sprite.Batch{Atlas: sheet, Sprites: refPtrs}
-
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return core.View{Children: []core.Node{
-			core.Canvas{TestID: "child", Style: core.Style{Width: core.Pt(600), Height: core.Pt(400)}, Draw: func(d *core.Drawing, _ core.Size) {
-				ch.Draw(d)
-			}},
-			core.Canvas{TestID: "ref", Style: core.Style{Width: core.Pt(600), Height: core.Pt(400)}, Draw: func(d *core.Drawing, _ core.Size) {
-				refBatch.Draw(d)
-			}},
-		}}
-	})
-	gotOps := app.Find("child").Ops
-	wantOps := app.Find("ref").Ops
-	if len(gotOps) == 0 {
-		t.Fatal("child Draw emitted 0 ops")
-	}
-	if !reflect.DeepEqual(gotOps, wantOps) {
-		t.Fatalf("local-space child draw ops != anchored reference sprites:\ngot:  %+v\nwant: %+v", gotOps, wantOps)
+		q := verts[i*6 : (i+1)*6]
+		cx := float32(q[0].Position.X+q[2].Position.X) * 0.5
+		cy := float32(q[0].Position.Y+q[2].Position.Y) * 0.5
+		if !near(cx, pos[0]) || !near(cy, pos[1]) {
+			t.Fatalf("child quad %d center = (%v, %v), want (%v, %v)", i, cx, cy, pos[0], pos[1])
+		}
 	}
 
 	// Hot-reloading config resets child.X/Y to config defaults (0, 0) and must not move live anchored children.

@@ -76,6 +76,22 @@ type EmitterFieldsDoc struct {
 	Seed uint64 `yaml:"seed,omitempty"`
 	// Z sets the sprite Z draw order of emitted particles.
 	Z int `yaml:"z,omitempty"`
+	// Blend selects how particles composite onto the drawing: "alpha" (default), "additive", "multiply" or "screen".
+	Blend string `yaml:"blend,omitempty" schema:"enum=alpha|additive|multiply|screen"`
+	// AlignToVelocity rotates each particle along its velocity vector atan2(VY, VX).
+	AlignToVelocity bool `yaml:"alignToVelocity,omitempty"`
+	// VelocityStretch elongates each particle along local X by 1 + speed*velocityStretch.
+	VelocityStretch float32 `yaml:"velocityStretch,omitempty" schema:"minimum=0"`
+	// StretchMin clamps the velocity-stretch multiplier from below when > 0.
+	StretchMin float32 `yaml:"stretchMin,omitempty" schema:"minimum=0"`
+	// StretchMax clamps the velocity-stretch multiplier from above when > 0.
+	StretchMax float32 `yaml:"stretchMax,omitempty" schema:"minimum=0"`
+	// Flipbook configures animated sequential or grid-atlas frame playback.
+	Flipbook *Flipbook2DDoc `yaml:"flipbook,omitempty"`
+	// Attractors lists world-space 2D force fields (point, vortex, box wind, vector field) applied during Update.
+	Attractors []Attractor2DDoc `yaml:"attractors,omitempty"`
+	// Turbulence configures seeded divergence-free 2D curl-of-value-noise turbulence.
+	Turbulence *Turbulence2DDoc `yaml:"turbulence,omitempty"`
 	// FrameNames lists the atlas frame names particles pick from at spawn time.
 	FrameNames []string `yaml:"frameNames,omitempty"`
 	// Collision configures optional particle collision response.
@@ -88,14 +104,18 @@ type EmitterFieldsDoc struct {
 
 // ShapeDoc describes a 2D emission shape in YAML.
 type ShapeDoc struct {
-	// Kind selects the shape: "point", "circle", "ring" or "rect".
-	Kind string `yaml:"kind,omitempty" schema:"enum=point|circle|ring|rect"`
-	// Radius is the radius in points for "circle" and "ring" shapes.
+	// Kind selects the shape: "point", "circle", "ring", "rect" or "line".
+	Kind string `yaml:"kind,omitempty" schema:"enum=point|circle|ring|rect|line"`
+	// Radius is the outer radius in points for "circle" and "ring" shapes.
 	Radius float32 `yaml:"radius,omitempty"`
+	// InnerRadius is the optional inner radius in points for annulus emission on "circle" and "ring" shapes.
+	InnerRadius float32 `yaml:"innerRadius,omitempty" schema:"minimum=0"`
 	// Width is the width in points for a "rect" shape.
 	Width float32 `yaml:"width,omitempty"`
 	// Height is the height in points for a "rect" shape.
 	Height float32 `yaml:"height,omitempty"`
+	// Length is the segment length in points for a "line" shape.
+	Length float32 `yaml:"length,omitempty" schema:"minimum=0"`
 }
 
 // BurstDoc describes one scheduled particle burst in YAML.
@@ -170,4 +190,90 @@ type SubEmitterDoc struct {
 	InheritVelocity float32 `yaml:"inheritVelocity,omitempty"`
 	// Config configures the child emitter (without a version key).
 	Config *EmitterFieldsDoc `yaml:"config,omitempty"`
+}
+
+// Vec2Doc describes a 2D vector in YAML.
+type Vec2Doc struct {
+	// X is the horizontal component.
+	X float32 `yaml:"x,omitempty"`
+	// Y is the vertical component.
+	Y float32 `yaml:"y,omitempty"`
+}
+
+// VectorField2DDoc describes a regular 2D vector field grid in YAML.
+type VectorField2DDoc struct {
+	// Min is the minimum world corner of the vector field bounds.
+	Min *Vec2Doc `yaml:"min,omitempty"`
+	// Max is the maximum world corner of the vector field bounds.
+	Max *Vec2Doc `yaml:"max,omitempty"`
+	// SizeX is the number of samples along X (at least 2).
+	SizeX int `yaml:"sizeX,omitempty" schema:"minimum=2"`
+	// SizeY is the number of samples along Y (at least 2).
+	SizeY int `yaml:"sizeY,omitempty" schema:"minimum=2"`
+	// Vectors holds SizeX*SizeY acceleration vectors in row-major order (index = y*SizeX + x).
+	Vectors []Vec2Doc `yaml:"vectors,omitempty"`
+}
+
+// Attractor2DDoc describes one 2D particle force field in YAML.
+type Attractor2DDoc struct {
+	// Kind selects the force field kind: "point", "vortex", "box" or "vectorField".
+	Kind string `yaml:"kind,omitempty" schema:"enum=point|vortex|box|vectorField"`
+	// X is the horizontal world-space center in points.
+	X float32 `yaml:"x,omitempty"`
+	// Y is the vertical world-space center in points.
+	Y float32 `yaml:"y,omitempty"`
+	// Rotation rotates a box wind or vector-field bounds and direction in radians, clockwise on screen.
+	Rotation float32 `yaml:"rotation,omitempty"`
+	// Radius is the influence radius in points for "point" and "vortex" fields.
+	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
+	// Width is the horizontal full extent in points for "box" and optional "vectorField" bounds.
+	Width float32 `yaml:"width,omitempty" schema:"minimum=0"`
+	// Height is the vertical full extent in points for "box" and optional "vectorField" bounds.
+	Height float32 `yaml:"height,omitempty" schema:"minimum=0"`
+	// Strength scales acceleration in points per second squared (point: +attracts/-repels; vortex: +clockwise/-CCW; box: wind; vectorField: scale).
+	Strength float32 `yaml:"strength,omitempty"`
+	// RadialStrength adds radial pull toward (x, y) for "vortex" fields (positive pulls inward).
+	RadialStrength float32 `yaml:"radialStrength,omitempty"`
+	// Attenuation is the falloff exponent from center to boundary (>= 0).
+	Attenuation float32 `yaml:"attenuation,omitempty" schema:"minimum=0"`
+	// DirectionX is the horizontal component of the directional wind or blend axis.
+	DirectionX float32 `yaml:"directionX,omitempty"`
+	// DirectionY is the vertical component of the directional wind or blend axis.
+	DirectionY float32 `yaml:"directionY,omitempty"`
+	// Directionality blends radial pull (0) with directional push (1) on "point" fields, in [0, 1].
+	Directionality float32 `yaml:"directionality,omitempty" schema:"minimum=0"`
+	// VectorField is an optional inline 2D vector grid for kind "vectorField".
+	VectorField *VectorField2DDoc `yaml:"vectorField,omitempty"`
+}
+
+// Turbulence2DDoc describes seeded 2D curl-of-value-noise turbulence in YAML.
+type Turbulence2DDoc struct {
+	// Strength scales the turbulence acceleration in points per second squared.
+	Strength float32 `yaml:"strength,omitempty" schema:"minimum=0"`
+	// Scale controls spatial frequency in inverse points (defaults to 1).
+	Scale float32 `yaml:"scale,omitempty" schema:"minimum=0"`
+	// Speed animates the turbulence field over time.
+	Speed float32 `yaml:"speed,omitempty"`
+	// Seed mixes into the emitter seed for deterministic turbulence variation.
+	Seed uint64 `yaml:"seed,omitempty"`
+}
+
+// Flipbook2DDoc describes animated 2D frame playback in YAML.
+type Flipbook2DDoc struct {
+	// Enabled activates sequential playback through emitter frames when columns/rows/fps/loop/randomStart/offset are zero.
+	Enabled bool `yaml:"enabled,omitempty"`
+	// Columns is the horizontal grid cell count for grid-atlas flipbooks.
+	Columns int `yaml:"columns,omitempty" schema:"minimum=0"`
+	// Rows is the vertical grid cell count for grid-atlas flipbooks.
+	Rows int `yaml:"rows,omitempty" schema:"minimum=0"`
+	// FPS is the playback rate in frames per second (0 plays all frames across each particle's lifetime).
+	FPS float32 `yaml:"fps,omitempty" schema:"minimum=0"`
+	// Offset is the starting frame index offset (>= 0).
+	Offset float32 `yaml:"offset,omitempty" schema:"minimum=0"`
+	// Loop wraps frames modulo total frame count instead of clamping at the final frame.
+	Loop bool `yaml:"loop,omitempty"`
+	// RandomStart picks a deterministic random starting frame per particle.
+	RandomStart bool `yaml:"randomStart,omitempty"`
+	// FrameNames lists an explicit sequence of atlas frame names to play instead of top-level frameNames.
+	FrameNames []string `yaml:"frameNames,omitempty"`
 }

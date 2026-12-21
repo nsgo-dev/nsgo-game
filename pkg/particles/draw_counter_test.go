@@ -35,9 +35,11 @@ func TestEmitterDrawCounterPlainTintedAndSubEmitters(t *testing.T) {
 		t.Fatalf("plain particles = %+v, want 1 atlas call of 10 sprites", counter)
 	}
 
-	// ColorCurve tints particles -> each draws alone with reason "tint".
+	// ColorCurve tints particles -> all 5 still batch into 1 DrawVertices call with 0 breaks.
 	counter.Reset()
 	d.Ops = d.Ops[:0]
+	d.Vertices = d.Vertices[:0]
+	d.Images = d.Images[:0]
 	tinted := &Emitter{
 		Atlas:       atlas,
 		Frames:      []sprite.Frame{frame},
@@ -48,8 +50,8 @@ func TestEmitterDrawCounterPlainTintedAndSubEmitters(t *testing.T) {
 	}
 	tinted.Burst(5)
 	tinted.Draw(&d)
-	if counter.AtlasCalls != 0 || counter.SingleCalls != 5 || counter.Reasons[sprite.BreakTint] != 5 {
-		t.Fatalf("tinted particles = %+v, want 5 singles with tint=5", counter)
+	if counter.AtlasCalls != 1 || counter.AtlasSprites != 5 || counter.SingleCalls != 0 || len(counter.Reasons) != 0 {
+		t.Fatalf("tinted particles = %+v, want 1 batched call of 5 sprites with no breaks", counter)
 	}
 
 	// Child sub-emitters inherit parent's Stats when their own Stats is nil.

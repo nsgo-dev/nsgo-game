@@ -207,6 +207,61 @@
       "minimum": -9223372036854776000,
       "maximum": 9223372036854776000
     },
+    "blend": {
+      "description": "Blend selects how particles composite onto the drawing: \"alpha\" (default), \"additive\", \"multiply\" or \"screen\".",
+      "type": "string",
+      "enum": [
+        "alpha",
+        "additive",
+        "multiply",
+        "screen"
+      ]
+    },
+    "alignToVelocity": {
+      "description": "AlignToVelocity rotates each particle along its velocity vector atan2(VY, VX).",
+      "type": "boolean"
+    },
+    "velocityStretch": {
+      "description": "VelocityStretch elongates each particle along local X by 1 + speed*velocityStretch.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 3.4028234663852886e+38
+    },
+    "stretchMin": {
+      "description": "StretchMin clamps the velocity-stretch multiplier from below when > 0.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 3.4028234663852886e+38
+    },
+    "stretchMax": {
+      "description": "StretchMax clamps the velocity-stretch multiplier from above when > 0.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 3.4028234663852886e+38
+    },
+    "flipbook": {
+      "description": "Flipbook configures animated sequential or grid-atlas frame playback.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Flipbook2DDoc"
+        }
+      ]
+    },
+    "attractors": {
+      "description": "Attractors lists world-space 2D force fields (point, vortex, box wind, vector field) applied during Update.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Attractor2DDoc"
+      }
+    },
+    "turbulence": {
+      "description": "Turbulence configures seeded divergence-free 2D curl-of-value-noise turbulence.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Turbulence2DDoc"
+        }
+      ]
+    },
     "frameNames": {
       "description": "FrameNames lists the atlas frame names particles pick from at spawn time.",
       "type": "array",
@@ -243,6 +298,103 @@
   ],
   "additionalProperties": false,
   "definitions": {
+    "Attractor2DDoc": {
+      "description": "Attractor2DDoc describes one 2D particle force field in YAML.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Kind selects the force field kind: \"point\", \"vortex\", \"box\" or \"vectorField\".",
+          "type": "string",
+          "enum": [
+            "point",
+            "vortex",
+            "box",
+            "vectorField"
+          ]
+        },
+        "x": {
+          "description": "X is the horizontal world-space center in points.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "y": {
+          "description": "Y is the vertical world-space center in points.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "rotation": {
+          "description": "Rotation rotates a box wind or vector-field bounds and direction in radians, clockwise on screen.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "radius": {
+          "description": "Radius is the influence radius in points for \"point\" and \"vortex\" fields.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "width": {
+          "description": "Width is the horizontal full extent in points for \"box\" and optional \"vectorField\" bounds.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "height": {
+          "description": "Height is the vertical full extent in points for \"box\" and optional \"vectorField\" bounds.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "strength": {
+          "description": "Strength scales acceleration in points per second squared (point: +attracts/-repels; vortex: +clockwise/-CCW; box: wind; vectorField: scale).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "radialStrength": {
+          "description": "RadialStrength adds radial pull toward (x, y) for \"vortex\" fields (positive pulls inward).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "attenuation": {
+          "description": "Attenuation is the falloff exponent from center to boundary (>= 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "directionX": {
+          "description": "DirectionX is the horizontal component of the directional wind or blend axis.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "directionY": {
+          "description": "DirectionY is the vertical component of the directional wind or blend axis.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "directionality": {
+          "description": "Directionality blends radial pull (0) with directional push (1) on \"point\" fields, in [0, 1].",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "vectorField": {
+          "description": "VectorField is an optional inline 2D vector grid for kind \"vectorField\".",
+          "allOf": [
+            {
+              "$ref": "#/definitions/VectorField2DDoc"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "BurstDoc": {
       "description": "BurstDoc describes one scheduled particle burst in YAML.",
       "type": "object",
@@ -527,6 +679,61 @@
           "minimum": -9223372036854776000,
           "maximum": 9223372036854776000
         },
+        "blend": {
+          "description": "Blend selects how particles composite onto the drawing: \"alpha\" (default), \"additive\", \"multiply\" or \"screen\".",
+          "type": "string",
+          "enum": [
+            "alpha",
+            "additive",
+            "multiply",
+            "screen"
+          ]
+        },
+        "alignToVelocity": {
+          "description": "AlignToVelocity rotates each particle along its velocity vector atan2(VY, VX).",
+          "type": "boolean"
+        },
+        "velocityStretch": {
+          "description": "VelocityStretch elongates each particle along local X by 1 + speed*velocityStretch.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "stretchMin": {
+          "description": "StretchMin clamps the velocity-stretch multiplier from below when > 0.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "stretchMax": {
+          "description": "StretchMax clamps the velocity-stretch multiplier from above when > 0.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "flipbook": {
+          "description": "Flipbook configures animated sequential or grid-atlas frame playback.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Flipbook2DDoc"
+            }
+          ]
+        },
+        "attractors": {
+          "description": "Attractors lists world-space 2D force fields (point, vortex, box wind, vector field) applied during Update.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Attractor2DDoc"
+          }
+        },
+        "turbulence": {
+          "description": "Turbulence configures seeded divergence-free 2D curl-of-value-noise turbulence.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Turbulence2DDoc"
+            }
+          ]
+        },
         "frameNames": {
           "description": "FrameNames lists the atlas frame names particles pick from at spawn time.",
           "type": "array",
@@ -560,6 +767,56 @@
       },
       "additionalProperties": false
     },
+    "Flipbook2DDoc": {
+      "description": "Flipbook2DDoc describes animated 2D frame playback in YAML.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Enabled activates sequential playback through emitter frames when columns/rows/fps/loop/randomStart/offset are zero.",
+          "type": "boolean"
+        },
+        "columns": {
+          "description": "Columns is the horizontal grid cell count for grid-atlas flipbooks.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "rows": {
+          "description": "Rows is the vertical grid cell count for grid-atlas flipbooks.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "fps": {
+          "description": "FPS is the playback rate in frames per second (0 plays all frames across each particle's lifetime).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "offset": {
+          "description": "Offset is the starting frame index offset (>= 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "loop": {
+          "description": "Loop wraps frames modulo total frame count instead of clamping at the final frame.",
+          "type": "boolean"
+        },
+        "randomStart": {
+          "description": "RandomStart picks a deterministic random starting frame per particle.",
+          "type": "boolean"
+        },
+        "frameNames": {
+          "description": "FrameNames lists an explicit sequence of atlas frame names to play instead of top-level frameNames.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "FloatStopDoc": {
       "description": "FloatStopDoc is one control point on a float curve at normalized age t in [0, 1].",
       "type": "object",
@@ -584,19 +841,26 @@
       "type": "object",
       "properties": {
         "kind": {
-          "description": "Kind selects the shape: \"point\", \"circle\", \"ring\" or \"rect\".",
+          "description": "Kind selects the shape: \"point\", \"circle\", \"ring\", \"rect\" or \"line\".",
           "type": "string",
           "enum": [
             "point",
             "circle",
             "ring",
-            "rect"
+            "rect",
+            "line"
           ]
         },
         "radius": {
-          "description": "Radius is the radius in points for \"circle\" and \"ring\" shapes.",
+          "description": "Radius is the outer radius in points for \"circle\" and \"ring\" shapes.",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "innerRadius": {
+          "description": "InnerRadius is the optional inner radius in points for annulus emission on \"circle\" and \"ring\" shapes.",
+          "type": "number",
+          "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "width": {
@@ -609,6 +873,12 @@
           "description": "Height is the height in points for a \"rect\" shape.",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "length": {
+          "description": "Length is the segment length in points for a \"line\" shape.",
+          "type": "number",
+          "minimum": 0,
           "maximum": 3.4028234663852886e+38
         }
       },
@@ -699,6 +969,98 @@
         "textureURI": {
           "description": "TextureURI is an optional image URI mapped across trail segments.",
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Turbulence2DDoc": {
+      "description": "Turbulence2DDoc describes seeded 2D curl-of-value-noise turbulence in YAML.",
+      "type": "object",
+      "properties": {
+        "strength": {
+          "description": "Strength scales the turbulence acceleration in points per second squared.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "scale": {
+          "description": "Scale controls spatial frequency in inverse points (defaults to 1).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "speed": {
+          "description": "Speed animates the turbulence field over time.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "seed": {
+          "description": "Seed mixes into the emitter seed for deterministic turbulence variation.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        }
+      },
+      "additionalProperties": false
+    },
+    "Vec2Doc": {
+      "description": "Vec2Doc describes a 2D vector in YAML.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "description": "X is the horizontal component.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "y": {
+          "description": "Y is the vertical component.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
+    "VectorField2DDoc": {
+      "description": "VectorField2DDoc describes a regular 2D vector field grid in YAML.",
+      "type": "object",
+      "properties": {
+        "min": {
+          "description": "Min is the minimum world corner of the vector field bounds.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Vec2Doc"
+            }
+          ]
+        },
+        "max": {
+          "description": "Max is the maximum world corner of the vector field bounds.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Vec2Doc"
+            }
+          ]
+        },
+        "sizeX": {
+          "description": "SizeX is the number of samples along X (at least 2).",
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 9223372036854776000
+        },
+        "sizeY": {
+          "description": "SizeY is the number of samples along Y (at least 2).",
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 9223372036854776000
+        },
+        "vectors": {
+          "description": "Vectors holds SizeX*SizeY acceleration vectors in row-major order (index = y*SizeX + x).",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Vec2Doc"
+          }
         }
       },
       "additionalProperties": false

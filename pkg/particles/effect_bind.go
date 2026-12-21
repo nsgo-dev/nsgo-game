@@ -96,6 +96,7 @@ func buildConfigBindSpec() *bindSpec {
 		"gravityX", "gravityY", "dampingMin", "dampingMax",
 		"radialAccelMin", "radialAccelMax", "tangentialAccelMin", "tangentialAccelMax",
 		"initialRotationMin", "initialRotationMax", "rotationSpeedMin", "rotationSpeedMax",
+		"velocityStretch", "stretchMin", "stretchMax",
 	)
 	addScalars(root, EffectParamInt, "maxParticles", "z")
 	sub := scalarSpec(EffectParamInt, "burstCount")
@@ -108,8 +109,19 @@ func buildConfigBindSpec() *bindSpec {
 	trail.fields["colorGradient"] = colorCurve
 	burst := scalarSpec(EffectParamInt, "count", "cycles")
 	collision := scalarSpec(EffectParamFloat, "bounce", "friction", "radius")
-	root.fields["shape"] = scalarSpec(EffectParamFloat, "radius", "width", "height")
+	flipbook := scalarSpec(EffectParamFloat, "fps", "offset")
+	addScalars(flipbook, EffectParamInt, "columns", "rows")
+	attractor := scalarSpec(EffectParamFloat,
+		"x", "y", "rotation", "radius", "width", "height",
+		"strength", "radialStrength", "attenuation",
+		"directionX", "directionY", "directionality",
+	)
+	turbulence := scalarSpec(EffectParamFloat, "strength", "scale", "speed")
+	root.fields["shape"] = scalarSpec(EffectParamFloat, "radius", "innerRadius", "width", "height", "length")
 	root.fields["bursts"] = bindList(burst)
+	root.fields["flipbook"] = flipbook
+	root.fields["attractors"] = bindList(attractor)
+	root.fields["turbulence"] = turbulence
 	root.fields["collision"] = collision
 	root.fields["trail"] = trail
 	root.fields["sizeCurve"] = floatCurve
@@ -488,7 +500,8 @@ func checkBindingField(root *bindSpec, field string, kind EffectParamType) error
 
 // clampBoundFloat clamps a scaled float value for fields with domain bounds (non-negative sizes/rates or [0, 1] fractions).
 func clampBoundFloat(field string, v float64) float64 {
-	if field == "collision.friction" || strings.HasSuffix(field, ".collision.friction") {
+	if field == "collision.friction" || strings.HasSuffix(field, ".collision.friction") ||
+		strings.HasSuffix(field, ".directionality") {
 		if v < 0 {
 			return 0
 		}
@@ -512,8 +525,9 @@ func clampBoundFloat(field string, v float64) float64 {
 	}
 	switch last {
 	case "rate", "dampingMin", "dampingMax", "drag", "spread",
-		"sizeMin", "sizeMax", "radius", "width", "height", "depth", "angle",
-		"bounce", "lifetime", "minDistance":
+		"sizeMin", "sizeMax", "radius", "innerRadius", "width", "height", "depth", "length", "angle",
+		"bounce", "lifetime", "minDistance",
+		"velocityStretch", "stretchMin", "stretchMax", "fps", "offset", "attenuation", "scale":
 		if v < 0 {
 			return 0
 		}
@@ -528,7 +542,7 @@ func clampBoundInt(field string, v int) int {
 		last = field[dot+1:]
 	}
 	switch last {
-	case "maxParticles", "fallbackMaxParticles", "count", "burstCount", "maxPoints":
+	case "maxParticles", "fallbackMaxParticles", "count", "burstCount", "maxPoints", "columns", "rows":
 		if v < 0 {
 			return 0
 		}
@@ -701,6 +715,15 @@ func setShapeField(sh *Shape, name, field string, set func(reflect.Value) error)
 			return err
 		}
 		sh.radius = float32(v.Float())
+	case "innerRadius":
+		if sh.kind != shapeCircle && sh.kind != shapeRing {
+			return fmt.Errorf("particles: %q does not apply to shape kind %s", field, sh.Kind())
+		}
+		v.SetFloat(float64(sh.innerRadius))
+		if err := set(v); err != nil {
+			return err
+		}
+		sh.innerRadius = float32(v.Float())
 	case "width":
 		if sh.kind != shapeRect {
 			return fmt.Errorf("particles: %q does not apply to shape kind %s", field, sh.Kind())
@@ -719,6 +742,15 @@ func setShapeField(sh *Shape, name, field string, set func(reflect.Value) error)
 			return err
 		}
 		sh.height = float32(v.Float())
+	case "length":
+		if sh.kind != shapeLine {
+			return fmt.Errorf("particles: %q does not apply to shape kind %s", field, sh.Kind())
+		}
+		v.SetFloat(float64(sh.length))
+		if err := set(v); err != nil {
+			return err
+		}
+		sh.length = float32(v.Float())
 	default:
 		return fmt.Errorf("particles: %q names no shape field %q", field, name)
 	}
@@ -770,7 +802,7 @@ func shapeAtBinding2D(cfg *Config, field string) (Shape, string, bool) {
 		return Shape{}, "", false
 	}
 	switch size.name {
-	case "radius", "width", "height":
+	case "radius", "innerRadius", "width", "height", "length":
 	default:
 		return Shape{}, "", false
 	}
@@ -808,8 +840,10 @@ func shapeAtBinding3D(cfg *Emitter3DConfig, field string) (Shape3D, string, bool
 // shapeTakesSize2D reports whether a 2D shape kind takes size.
 func shapeTakesSize2D(kind, size string) bool {
 	switch size {
-	case "radius":
+	case "radius", "innerRadius":
 		return kind == "circle" || kind == "ring"
+	case "length":
+		return kind == "line"
 	default:
 		return kind == "rect"
 	}
@@ -855,6 +889,18 @@ func validateShapeBindings3D(at string, bindings []EffectBinding, cfg *Emitter3D
 
 // placeholderBindingValue writes a nonzero value of the binding's kind when currently zero so the marshalled document carries the field, which replaceNodeValue then swaps for the binding.
 func placeholderBindingValue(cfg *Config, b EffectBinding) error {
+	if (b.Field == "stretchMax" || strings.HasSuffix(b.Field, ".stretchMax")) && cfg.StretchMax == 0 && cfg.StretchMin > 1 {
+		return setPathValue(reflect.ValueOf(cfg), b.Field, func(v reflect.Value) error {
+			v.SetFloat(float64(cfg.StretchMin))
+			return nil
+		})
+	}
+	if sh, size, ok := shapeAtBinding2D(cfg, b.Field); ok && size == "innerRadius" && sh.innerRadius == 0 && sh.radius > 0 && sh.radius < 1 {
+		return setPathValue(reflect.ValueOf(cfg), b.Field, func(v reflect.Value) error {
+			v.SetFloat(float64(sh.radius * 0.5))
+			return nil
+		})
+	}
 	return placeholderBindingOnRoot(reflect.ValueOf(cfg), b)
 }
 

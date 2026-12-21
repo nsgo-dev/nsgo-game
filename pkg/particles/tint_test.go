@@ -1,11 +1,9 @@
 package particles_test
 
 import (
-	"math"
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -25,39 +23,35 @@ func TestEmitterTintZeroValueRGBAAndChildUnderflow(t *testing.T) {
 		Seed:        1,
 	}
 
-	// Zero Tint renders identically (opaque white particle tint).
+	// Zero Tint renders identically (opaque white particle vertex color).
 	em := particles.NewEmitter(cfg)
 	em.Atlas = atlas
 	em.Frames = []sprite.Frame{frame}
 	em.Burst(1)
 	d0 := &core.Drawing{}
 	em.Draw(d0)
-	if imgs := gametest.ImageDraws(d0); len(imgs) != 1 {
-		t.Fatalf("zero Tint drew %d images, want 1", len(imgs))
+	if len(d0.Ops) != 1 || d0.Ops[0].Kind != core.DrawVertices {
+		t.Fatalf("zero Tint ops = %+v, want 1 DrawVertices op", d0.Ops)
+	}
+	if verts := d0.MeshVertices(&d0.Ops[0]); len(verts) != 6 || verts[0].Color != core.Color(0xffffffff) {
+		t.Fatalf("zero Tint verts = %+v, want 6 opaque white vertices", verts)
 	}
 
 	// RGBA Tint multiplies particle RGB and alpha.
 	em.Tint = core.Color(0x80402080)
 	d1 := &core.Drawing{}
 	em.Draw(d1)
-	found := false
-	var lastAlpha float32 = 1
-	for _, op := range d1.Ops {
-		if op.Kind == core.DrawAlpha {
-			lastAlpha = op.A
-		}
-		if op.Kind == core.DrawImage {
-			found = true
-			if !op.Tinted || op.Color != core.RGB(0x804020) {
-				t.Fatalf("tinted particle color = (tinted=%v, %#08x), want (true, %#08x)", op.Tinted, uint32(op.Color), uint32(core.RGB(0x804020)))
-			}
-			if math.Abs(float64(lastAlpha-128.0/255.0)) > 1e-3 {
-				t.Fatalf("tinted particle alpha = %v, want %v", lastAlpha, 128.0/255.0)
-			}
-		}
+	if len(d1.Ops) != 1 || d1.Ops[0].Kind != core.DrawVertices {
+		t.Fatalf("tinted ops = %+v, want 1 DrawVertices op", d1.Ops)
 	}
-	if !found {
-		t.Fatal("expected tinted particle DrawImage op")
+	verts := d1.MeshVertices(&d1.Ops[0])
+	if len(verts) != 6 {
+		t.Fatalf("tinted vertex count = %d, want 6", len(verts))
+	}
+	for i, v := range verts {
+		if v.Color != core.Color(0x80402080) {
+			t.Fatalf("tinted vert[%d] color = %#08x, want 0x80402080", i, uint32(v.Color))
+		}
 	}
 
 	// Transparent non-zero Tint draws nothing.
@@ -93,8 +87,8 @@ func TestEmitterTintZeroValueRGBAAndChildUnderflow(t *testing.T) {
 	child.Burst(1)
 	d3 := &core.Drawing{}
 	parent.Draw(d3)
-	if imgs := gametest.ImageDraws(d3); len(imgs) != 0 {
-		t.Fatalf("child emitter with underflowed alpha drew %d images, want 0", len(imgs))
+	if len(d3.Ops) != 0 {
+		t.Fatalf("child emitter with underflowed alpha emitted %d ops, want 0", len(d3.Ops))
 	}
 	if child.Tint != core.Color(0x00000001) {
 		t.Fatalf("child.Tint mutated to %#08x", uint32(child.Tint))
