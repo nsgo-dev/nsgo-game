@@ -356,3 +356,119 @@ func TestCurvePath3DAddClosePathAndConcurrency(t *testing.T) {
 	assertOrthonormalFrame(t, "nil path frame", nilPath.FrameAt(0.5, math3d.Vec3Up()))
 	assertOrthonormalFrame(t, "nil path frame dist", nilPath.FrameAtDistance(1))
 }
+
+func TestCurvePath3DEndpointGapAndSharpCorner(t *testing.T) {
+	// Tiny perpendicular float32 gap (~5e-6) at a smooth segment junction must NOT
+	// trigger a 180-degree double-reflection flip.
+	gapPath := math3d.NewCurvePath3D([]math3d.Curve3D{
+		math3d.NewLineCurve3D(math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3{X: 2, Y: 0, Z: 0}),
+		math3d.NewLineCurve3D(math3d.Vec3{X: 2, Y: 5e-6, Z: 0}, math3d.Vec3{X: 4, Y: 5e-6, Z: 0}),
+	}, false)
+	before := gapPath.FrameAtDistance(1.99)
+	after := gapPath.FrameAtDistance(2.01)
+	assertOrthonormalFrame(t, "gap before", before)
+	assertOrthonormalFrame(t, "gap after", after)
+	if dot := before.Up.Dot(after.Up); dot < 0.9999 {
+		t.Fatalf("perpendicular float32 junction gap flipped Up: before=%v after=%v dot=%v", before.Up, after.Up, dot)
+	}
+
+	// Tiny perpendicular float32 gap (~5e-6) at a closed-loop seam must NOT flip holonomy twist.
+	seamLoop := math3d.NewCurvePath3D([]math3d.Curve3D{
+		math3d.NewArcCurve3D(math3d.Vec3Zero(), math3d.Vec3UnitX(), math3d.Vec3UnitZ(), 2, 0, math.Pi, false),
+		math3d.NewArcCurve3D(math3d.Vec3{Y: 5e-6}, math3d.Vec3UnitX(), math3d.Vec3UnitZ(), 2, math.Pi, float32(2*math.Pi), false),
+	}, true)
+	f0 := seamLoop.FrameAt(0, math3d.Vec3Up())
+	fMid := seamLoop.FrameAt(0.5, math3d.Vec3Up())
+	f1 := seamLoop.FrameAt(1, math3d.Vec3Up())
+	assertOrthonormalFrame(t, "seam f0", f0)
+	assertOrthonormalFrame(t, "seam fMid", fMid)
+	assertOrthonormalFrame(t, "seam f1", f1)
+	if f0.Up.Dot(fMid.Up) < 0.999 || f0.Up.Dot(f1.Up) < 0.999 {
+		t.Fatalf("perpendicular float32 closing gap flipped Up: f0=%v fMid=%v f1=%v", f0.Up, fMid.Up, f1.Up)
+	}
+
+	// Sharp 90-degree C0 corner (+X line directly into +Y line): shortest-arc transport
+	// rotates Up from +Y to -X while keeping Right constant along +Z.
+	corner := math3d.NewCurvePath3D([]math3d.Curve3D{
+		math3d.NewLineCurve3D(math3d.Vec3Zero(), math3d.Vec3{X: 2}),
+		math3d.NewLineCurve3D(math3d.Vec3{X: 2}, math3d.Vec3{X: 2, Y: 2}),
+	}, false)
+	fIn := corner.FrameAtDistance(1)
+	fOut := corner.FrameAtDistance(3)
+	assertOrthonormalFrame(t, "corner in", fIn)
+	assertOrthonormalFrame(t, "corner out", fOut)
+	if !fIn.Up.ApproxEqual(math3d.Vec3Up(), 1e-4) || !fOut.Up.ApproxEqual(math3d.Vec3{X: -1}, 1e-4) {
+		t.Fatalf("90-degree C0 corner Up mismatch: in=%v out=%v, want (0,1,0) -> (-1,0,0)", fIn.Up, fOut.Up)
+	}
+	if !fIn.Right.ApproxEqual(fOut.Right, 1e-4) {
+		t.Fatalf("90-degree C0 corner Right drifted: in=%v out=%v", fIn.Right, fOut.Right)
+	}
+}
+
+func TestCurves3DEdgeCasesAndMonotonicity(t *testing.T) {
+	// Single-segment CurvePath3D.
+	single := math3d.NewCurvePath3D([]math3d.Curve3D{
+		math3d.NewCubicBezier3D(math3d.Vec3Zero(), math3d.Vec3{X: 1, Y: 2}, math3d.Vec3{X: 3, Y: -2}, math3d.Vec3{X: 4}),
+	}, false)
+	if single.SegmentCount() != 1 || single.Length() <= 4 {
+		t.Fatalf("single-segment CurvePath3D segs=%d len=%v", single.SegmentCount(), single.Length())
+	}
+	assertOrthonormalFrame(t, "single seg mid", single.FrameAt(0.5, math3d.Vec3Up()))
+
+	// Mixed zero-length and active segments (start, middle, end).
+	zeroA := math3d.NewLineCurve3D(math3d.Vec3{X: 0}, math3d.Vec3{X: 0})
+	act1 := math3d.NewLineCurve3D(math3d.Vec3{X: 0}, math3d.Vec3{X: 3})
+	zeroB := math3d.NewLineCurve3D(math3d.Vec3{X: 3}, math3d.Vec3{X: 3})
+	act2 := math3d.NewLineCurve3D(math3d.Vec3{X: 3}, math3d.Vec3{X: 5})
+	zeroC := math3d.NewLineCurve3D(math3d.Vec3{X: 5}, math3d.Vec3{X: 5})
+	mixed := math3d.NewCurvePath3D([]math3d.Curve3D{zeroA, act1, zeroB, act2, zeroC}, false)
+	if !math3d.ApproxEqual(mixed.Length(), 5, 1e-5) {
+		t.Fatalf("mixed zero-length path Length = %v, want 5", mixed.Length())
+	}
+	if !mixed.Point(0.5).ApproxEqual(math3d.Vec3{X: 2.5}, 1e-4) {
+		t.Fatalf("mixed zero-length midpoint = %v, want (2.5,0,0)", mixed.Point(0.5))
+	}
+	assertOrthonormalFrame(t, "mixed mid", mixed.FrameAt(0.5, math3d.Vec3Up()))
+
+	// All-zero-length path.
+	allZero := math3d.NewCurvePath3D([]math3d.Curve3D{
+		math3d.NewLineCurve3D(math3d.Vec3{X: 7, Y: 8, Z: 9}, math3d.Vec3{X: 7, Y: 8, Z: 9}),
+	}, false)
+	if allZero.Length() != 0 || !allZero.Point(0.5).ApproxEqual(math3d.Vec3{X: 7, Y: 8, Z: 9}, 1e-5) {
+		t.Fatalf("all-zero path len=%v pt=%v", allZero.Length(), allZero.Point(0.5))
+	}
+	assertOrthonormalFrame(t, "all-zero frame", allZero.FrameAt(0.5, math3d.Vec3Up()))
+
+	// EllipseCurve3D zero radii and degenerate/parallel axes.
+	zeroRad := math3d.NewEllipseCurve3D(math3d.Vec3{X: 1, Y: 2, Z: 3}, math3d.Vec3Zero(), math3d.Vec3Zero(), 0, 0, 0, float32(2*math.Pi), false)
+	if zeroRad.Length() != 0 || !zeroRad.Point(0.5).ApproxEqual(math3d.Vec3{X: 1, Y: 2, Z: 3}, 1e-5) {
+		t.Fatalf("zero-radius ellipse len=%v pt=%v", zeroRad.Length(), zeroRad.Point(0.5))
+	}
+	assertOrthonormalFrame(t, "zero-radius frame", zeroRad.FrameAt(0.5, math3d.Vec3Up()))
+
+	flatEll := math3d.NewEllipseCurve3D(math3d.Vec3Zero(), math3d.Vec3UnitX(), math3d.Vec3UnitX(), 0, 2, 0, math.Pi, false)
+	if !math3d.ApproxEqual(flatEll.Length(), 4, 1e-2) {
+		t.Fatalf("degenerate rx=0 ellipse half-turn len=%v, want ~4", flatEll.Length())
+	}
+	assertOrthonormalFrame(t, "parallel-axis ellipse frame", flatEll.FrameAt(0.25, math3d.Vec3Up()))
+
+	// DistanceToT strict monotonicity across LineCurve3D, EllipseCurve3D, and CurvePath3D.
+	checkMonotonic := func(name string, c math3d.Curve3D) {
+		t.Helper()
+		l := c.Length()
+		prev := c.DistanceToT(0)
+		for i := 1; i <= 64; i++ {
+			cur := c.DistanceToT(l * float32(i) / 64)
+			if cur < prev {
+				t.Fatalf("%s DistanceToT not monotonic at step %d: %v < %v", name, i, cur, prev)
+			}
+			prev = cur
+		}
+		if !math3d.ApproxEqual(prev, 1, 1e-4) {
+			t.Fatalf("%s DistanceToT(Length) = %v, want 1", name, prev)
+		}
+	}
+	checkMonotonic("LineCurve3D", act1)
+	checkMonotonic("EllipseCurve3D", math3d.NewEllipseCurve3D(math3d.Vec3Zero(), math3d.Vec3UnitX(), math3d.Vec3UnitY(), 3, 1, 0, math.Pi, false))
+	checkMonotonic("CurvePath3D", single)
+}

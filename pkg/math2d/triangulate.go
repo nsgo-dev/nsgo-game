@@ -34,14 +34,31 @@ func TriangulatePolygon(outer []Vec2, holes [][]Vec2) (vertices []Vec2, triangle
 		return triPtsToVec2(normOuter), tris, nil
 	}
 
-	normHoles := make([][]triPt, len(holes))
+	normHoles := make([][]triPt, 0, len(holes))
 	total := len(normOuter)
 	for i, h := range holes {
 		nh, herr := normalizeContour(h, false, fmt.Sprintf("polygon hole %d", i))
 		if herr != nil {
 			return nil, nil, herr
 		}
-		normHoles[i] = nh
+		if triPolygonsTouchOrCross(nh, normOuter) {
+			return nil, nil, fmt.Errorf("math2d: polygon hole %d crosses or touches the outline", i)
+		}
+		if !triPointInPolygon(nh[0], normOuter) {
+			return nil, nil, fmt.Errorf("math2d: polygon hole %d lies outside the outline", i)
+		}
+		for prevIdx, prev := range normHoles {
+			if triPolygonsTouchOrCross(nh, prev) {
+				return nil, nil, fmt.Errorf("math2d: polygon hole %d crosses or touches hole %d", i, prevIdx)
+			}
+			if triPointInPolygon(nh[0], prev) {
+				return nil, nil, fmt.Errorf("math2d: polygon hole %d lies inside hole %d", i, prevIdx)
+			}
+			if triPointInPolygon(prev[0], nh) {
+				return nil, nil, fmt.Errorf("math2d: polygon hole %d encloses hole %d", i, prevIdx)
+			}
+		}
+		normHoles = append(normHoles, nh)
 		total += len(nh)
 	}
 
@@ -168,6 +185,87 @@ func normalizeContour(in []Vec2, wantCCW bool, label string) ([]triPt, error) {
 
 func triCross2D(a, b, c triPt) float64 {
 	return float64((b.x-a.x)*(c.y-a.y)) - float64((b.y-a.y)*(c.x-a.x))
+}
+
+const (
+	triTouchEps   = 1e-9
+	triTouchEpsSq = triTouchEps * triTouchEps
+)
+
+func triPointToSegmentDistSq(p, a, b triPt) float64 {
+	dx := b.x - a.x
+	dy := b.y - a.y
+	lenSq := float64(dx*dx) + float64(dy*dy)
+	if lenSq == 0 || math.IsNaN(lenSq) || math.IsInf(lenSq, 0) {
+		ex := p.x - a.x
+		ey := p.y - a.y
+		return float64(ex*ex) + float64(ey*ey)
+	}
+	t := (float64((p.x-a.x)*dx) + float64((p.y-a.y)*dy)) / lenSq
+	t = clamp64(t, 0, 1)
+	px := a.x + float64(t*dx)
+	py := a.y + float64(t*dy)
+	ex := p.x - px
+	ey := p.y - py
+	return float64(ex*ex) + float64(ey*ey)
+}
+
+func triSegmentsTouchOrCross(a, b, c, d triPt) bool {
+	if max(a.x, b.x) < min(c.x, d.x)-triTouchEps || max(c.x, d.x) < min(a.x, b.x)-triTouchEps ||
+		max(a.y, b.y) < min(c.y, d.y)-triTouchEps || max(c.y, d.y) < min(a.y, b.y)-triTouchEps {
+		return false
+	}
+	d1 := triCross2D(a, b, c)
+	d2 := triCross2D(a, b, d)
+	d3 := triCross2D(c, d, a)
+	d4 := triCross2D(c, d, b)
+	if ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+		((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0)) {
+		return true
+	}
+	return triPointToSegmentDistSq(c, a, b) <= triTouchEpsSq ||
+		triPointToSegmentDistSq(d, a, b) <= triTouchEpsSq ||
+		triPointToSegmentDistSq(a, c, d) <= triTouchEpsSq ||
+		triPointToSegmentDistSq(b, c, d) <= triTouchEpsSq
+}
+
+func triPolygonsTouchOrCross(a, b []triPt) bool {
+	for i := range a {
+		a0, a1 := a[i], a[(i+1)%len(a)]
+		for j := range b {
+			b0, b1 := b[j], b[(j+1)%len(b)]
+			if triSegmentsTouchOrCross(a0, a1, b0, b1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// triPointInPolygon reports whether p lies strictly inside the simple polygon poly
+// (callers verify separately that polygons do not touch or cross).
+func triPointInPolygon(p triPt, poly []triPt) bool {
+	inside := false
+	n := len(poly)
+	for i := range n {
+		a := poly[i]
+		b := poly[(i+1)%n]
+		if (a.y > p.y) != (b.y > p.y) {
+			var xIntersect float64
+			switch p.y {
+			case a.y:
+				xIntersect = a.x
+			case b.y:
+				xIntersect = b.x
+			default:
+				xIntersect = a.x + float64((p.y-a.y)*(b.x-a.x))/(b.y-a.y)
+			}
+			if p.x < xIntersect {
+				inside = !inside
+			}
+		}
+	}
+	return inside
 }
 
 func triPointInTriEps(p, a, b, c triPt) bool {
@@ -342,7 +440,8 @@ func findHoleBridge2D(allPts []triPt, ring []int, mPt triPt) (int, bool) {
 		if dx > 0 {
 			tanAngle = dy / dx
 		}
-		if tanAngle < bestTan-1e-12 || (math.Abs(tanAngle-bestTan) <= 1e-12 && distSq < bestDistSq) {
+		sameTan := (math.IsInf(tanAngle, 1) && math.IsInf(bestTan, 1)) || math.Abs(tanAngle-bestTan) <= 1e-12
+		if tanAngle < bestTan-1e-12 || (sameTan && distSq < bestDistSq) {
 			bestTan = tanAngle
 			bestDistSq = distSq
 			bestReflex = j

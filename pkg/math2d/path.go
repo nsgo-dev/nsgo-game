@@ -38,11 +38,30 @@ func NewPath2DFromPoints(points []Vec2) *Path2D {
 	if len(points) == 0 {
 		return p
 	}
+	if n := len(points) - 1; n > 0 {
+		p.curves = make([]Curve2D, 0, n)
+		p.active = make([]path2DSeg, 0, n)
+	}
 	p.MoveTo(points[0].X, points[0].Y)
 	for _, pt := range points[1:] {
 		p.LineTo(pt.X, pt.Y)
 	}
 	return p
+}
+
+// appendCurve appends seg to p.curves and updates the cumulative arc-length table
+// in O(1) amortized time.
+func (p *Path2D) appendCurve(seg Curve2D) {
+	p.curves = append(p.curves, seg)
+	l := float64(seg.Length())
+	if l > 0 && !math.IsNaN(l) && !math.IsInf(l, 0) {
+		p.active = append(p.active, path2DSeg{
+			curve:  seg,
+			startS: p.total,
+			length: l,
+		})
+		p.total += l
+	}
 }
 
 // MoveTo moves the current drawing point to (x, y) without adding a curve segment.
@@ -61,10 +80,9 @@ func (p *Path2D) LineTo(x, y float32) *Path2D {
 		return nil
 	}
 	end := Vec2{X: x, Y: y}
-	p.curves = append(p.curves, NewLineCurve2D(p.current, end))
+	p.appendCurve(NewLineCurve2D(p.current, end))
 	p.current = end
 	p.hasCurrent = true
-	p.rebuild()
 	return p
 }
 
@@ -75,10 +93,9 @@ func (p *Path2D) QuadraticCurveTo(cpX, cpY, x, y float32) *Path2D {
 		return nil
 	}
 	end := Vec2{X: x, Y: y}
-	p.curves = append(p.curves, NewQuadraticBezier2D(p.current, Vec2{X: cpX, Y: cpY}, end))
+	p.appendCurve(NewQuadraticBezier2D(p.current, Vec2{X: cpX, Y: cpY}, end))
 	p.current = end
 	p.hasCurrent = true
-	p.rebuild()
 	return p
 }
 
@@ -89,10 +106,9 @@ func (p *Path2D) BezierCurveTo(cp1X, cp1Y, cp2X, cp2Y, x, y float32) *Path2D {
 		return nil
 	}
 	end := Vec2{X: x, Y: y}
-	p.curves = append(p.curves, NewCubicBezier2D(p.current, Vec2{X: cp1X, Y: cp1Y}, Vec2{X: cp2X, Y: cp2Y}, end))
+	p.appendCurve(NewCubicBezier2D(p.current, Vec2{X: cp1X, Y: cp1Y}, Vec2{X: cp2X, Y: cp2Y}, end))
 	p.current = end
 	p.hasCurrent = true
-	p.rebuild()
 	return p
 }
 
@@ -105,10 +121,9 @@ func (p *Path2D) SplineThru(points []Vec2) *Path2D {
 	all := make([]Vec2, 0, len(points)+1)
 	all = append(all, p.current)
 	all = append(all, points...)
-	p.curves = append(p.curves, NewSplineCurve2D(all, false))
+	p.appendCurve(NewSplineCurve2D(all, false))
 	p.current = points[len(points)-1]
 	p.hasCurrent = true
-	p.rebuild()
 	return p
 }
 
@@ -130,12 +145,11 @@ func (p *Path2D) Ellipse(cx, cy, radiusX, radiusY, startAngle, endAngle float32,
 	arc := NewEllipseCurve2D(Vec2{X: cx, Y: cy}, radiusX, radiusY, startAngle, endAngle, clockwise, rotation)
 	start := arc.Point(0)
 	if p.hasCurrent && p.current.Dist(start) > 1e-5 {
-		p.curves = append(p.curves, NewLineCurve2D(p.current, start))
+		p.appendCurve(NewLineCurve2D(p.current, start))
 	}
-	p.curves = append(p.curves, arc)
+	p.appendCurve(arc)
 	p.current = arc.Point(1)
 	p.hasCurrent = true
-	p.rebuild()
 	return p
 }
 
@@ -145,17 +159,12 @@ func (p *Path2D) Add(curves ...Curve2D) *Path2D {
 	if p == nil {
 		return nil
 	}
-	added := false
 	for _, c := range curves {
 		if c != nil {
-			p.curves = append(p.curves, c)
+			p.appendCurve(c)
 			p.current = c.Point(1)
 			p.hasCurrent = true
-			added = true
 		}
-	}
-	if added {
-		p.rebuild()
 	}
 	return p
 }
@@ -169,12 +178,11 @@ func (p *Path2D) ClosePath() *Path2D {
 	if len(p.curves) > 0 {
 		start := p.curves[0].Point(0)
 		if p.current.Dist(start) > 1e-5 {
-			p.curves = append(p.curves, NewLineCurve2D(p.current, start))
+			p.appendCurve(NewLineCurve2D(p.current, start))
 			p.current = start
 		}
 	}
 	p.closed = true
-	p.rebuild()
 	return p
 }
 
@@ -192,30 +200,6 @@ func (p *Path2D) CurrentPoint() Vec2 {
 		return Vec2{}
 	}
 	return p.current
-}
-
-func (p *Path2D) rebuild() {
-	p.active = nil
-	p.total = 0
-	if len(p.curves) == 0 {
-		return
-	}
-	active := make([]path2DSeg, 0, len(p.curves))
-	var acc float64
-	for _, seg := range p.curves {
-		l := float64(seg.Length())
-		if !(l > 0) || math.IsNaN(l) || math.IsInf(l, 0) {
-			continue
-		}
-		active = append(active, path2DSeg{
-			curve:  seg,
-			startS: acc,
-			length: l,
-		})
-		acc += l
-	}
-	p.active = active
-	p.total = acc
 }
 
 // Closed reports whether the path forms a closed loop (via ClosePath or a single
@@ -457,6 +441,8 @@ func NewShape2DFromPoints(points []Vec2) *Shape2D {
 	if len(points) == 0 {
 		return s
 	}
+	s.path.curves = make([]Curve2D, 0, len(points))
+	s.path.active = make([]path2DSeg, 0, len(points))
 	s.MoveTo(points[0].X, points[0].Y)
 	for _, pt := range points[1:] {
 		s.LineTo(pt.X, pt.Y)
@@ -622,12 +608,15 @@ func (s *Shape2D) Points(divisions int) []Vec2 {
 	return s.path.samplePoints(divisions, true)
 }
 
-// SpacedPoints samples divisions points uniformly by arc length around the outer contour.
+// SpacedPoints samples points uniformly by arc length along the outer contour.
+// When the outer contour is closed (or its endpoints coincide), it returns divisions
+// points omitting the duplicate closing vertex; otherwise it returns divisions+1 points.
 func (s *Shape2D) SpacedPoints(divisions int) []Vec2 {
 	if s == nil || len(s.path.curves) == 0 {
 		return nil
 	}
-	return sampleCurveSpaced(&s.path, normalizeDivisions(divisions), true)
+	omitClose := s.Closed() || s.path.Point(0).DistSq(s.path.Point(1)) <= 1e-10
+	return sampleCurveSpaced(&s.path, normalizeDivisions(divisions), omitClose)
 }
 
 // HolePoints samples each non-nil hole contour in Holes at divisions subdivisions
@@ -646,8 +635,9 @@ func (s *Shape2D) HolePoints(divisions int) [][]Vec2 {
 	return out
 }
 
-// SpacedHolePoints samples each non-nil hole contour at divisions uniformly
-// arc-length-spaced points.
+// SpacedHolePoints samples each non-nil hole contour at uniformly arc-length-spaced
+// points (omitting the duplicate closing vertex when the hole is closed or its
+// endpoints coincide).
 func (s *Shape2D) SpacedHolePoints(divisions int) [][]Vec2 {
 	if s == nil || len(s.Holes) == 0 {
 		return nil
@@ -658,7 +648,8 @@ func (s *Shape2D) SpacedHolePoints(divisions int) [][]Vec2 {
 		if h == nil || len(h.curves) == 0 {
 			continue
 		}
-		out = append(out, sampleCurveSpaced(h, div, true))
+		omitClose := h.Closed() || h.Point(0).DistSq(h.Point(1)) <= 1e-10
+		out = append(out, sampleCurveSpaced(h, div, omitClose))
 	}
 	return out
 }

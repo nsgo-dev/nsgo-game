@@ -310,9 +310,12 @@ func triangulate2D(pts []v2) ([][3]int, error) {
 	for i, p := range pts {
 		outer[i] = math2d.Vec2{X: float32(p.x), Y: float32(p.y)}
 	}
-	_, tris, err := math2d.TriangulatePolygon(outer, nil)
+	verts, tris, err := math2d.TriangulatePolygon(outer, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	if len(verts) != len(pts) {
+		return nil, fmt.Errorf("%w: polygon vertex count changed during triangulation (%d -> %d)", ErrInvalidInput, len(pts), len(verts))
 	}
 	return tris, nil
 }
