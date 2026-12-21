@@ -81,13 +81,17 @@ type Cue struct {
 }
 
 // Particles names a particle effect file to spawn, optionally on an attach point of the target and at an offset from it.
+//
+// A once cue plays each emitter as a one-shot. An emitter with scheduled bursts and no stated duration plays its bursts but not its rate; an emitter with only a continuous rate and no stated duration emits one burst of round(rate * 0.15) particles. With a stated duration (Duration, or else the effect emitter's own duration), the emitter emits as authored, its rate and bursts, for that long and then stops, so a rate of r over a duration d emits r * d particles. A whileActive cue emits until the cue stops.
 type Particles struct {
-	// File is the project-relative path to a particle emitter (.particles.yaml) or effect (.effect.yaml) file.
+	// File is the project-relative path to a 2D particle emitter (.particles.yaml), a 3D particle emitter (.particles3d.yaml) or an effect (.effect.yaml) file; an effect's emitters spawn at the 2D attach point and its emitters3d at the 3D attach point.
 	File string `yaml:"file"`
 	// Attach names a target attach point or socket, such as chest or weapon.
 	Attach string `yaml:"attach,omitempty"`
-	// Offset shifts the emitter from the attach point in world units.
+	// Offset shifts the emitter from the attach point in world units: points for 2D emitters, metres for 3D emitters.
 	Offset *Offset `yaml:"offset,omitempty"`
+	// Duration is how long a once cue's emitters emit, as a Go duration string such as 300ms; it overrides each effect emitter's own duration. It is only valid on a once cue.
+	Duration Duration `yaml:"duration,omitempty"`
 }
 
 // Sound names a sound file to play; Loop keeps it playing while the cue is active.
@@ -98,15 +102,17 @@ type Sound struct {
 	Loop bool `yaml:"loop,omitempty"`
 }
 
-// Shake is a camera shake of Amplitude world units over Duration.
+// Shake is a translational camera shake that starts at Amplitude and fades to zero over Duration.
 type Shake struct {
-	// Amplitude is the shake intensity in world units (finite and non-negative).
+	// Amplitude is the peak camera displacement along each axis (finite and non-negative): points for a 2D camera, metres for a 3D camera.
 	Amplitude float64 `yaml:"amplitude"`
 	// Duration is how long the shake lasts as a Go duration string such as 100ms.
 	Duration Duration `yaml:"duration"`
 }
 
 // Flash tints the target sprite with Color, a name or #rrggbb string the game resolves, for Duration.
+//
+// The flash composites by linear interpolation in sRGB: each color channel of every sprite pixel moves toward Color by a strength that starts at Color's alpha (1 unless written #rrggbbaa) and falls linearly to zero over Duration, and the pixel's own alpha is kept. At strength k a channel c becomes c + (Color - c) * k.
 type Flash struct {
 	// Color is the tint color name or hex string such as #ff8800.
 	Color string `yaml:"color"`
@@ -241,6 +247,12 @@ func Validate(set *Set) error {
 			}
 			if o := p.Offset; o != nil && (!finite(o.X) || !finite(o.Y) || !finite(o.Z)) {
 				return loaderr.Errorf(loaderr.Join(base, "particles", "offset"), "set offset x, y and z to finite numbers", "cues: cue %q particles.offset is not finite", c.Tag)
+			}
+			if p.Duration < 0 {
+				return loaderr.Errorf(loaderr.Join(base, "particles", "duration"), "set particles.duration to a non-negative duration such as 300ms", "cues: cue %q particles.duration is negative", c.Tag)
+			}
+			if p.Duration != 0 && !c.Once {
+				return loaderr.Errorf(loaderr.Join(base, "particles", "duration"), "remove particles.duration or set once: true; a whileActive cue emits until it stops", "cues: cue %q particles.duration is only valid on a once cue", c.Tag)
 			}
 		}
 		if c.Sound != nil && strings.TrimSpace(c.Sound.File) == "" {

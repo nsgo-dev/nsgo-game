@@ -50,6 +50,8 @@ func TestParseRejectsInvalid(t *testing.T) {
 		{"empty sound", "version: 1\ncues:\n- tag: cue.x\n  once: true\n  sound: {file: ' '}\n", "sound.file"},
 		{"infinite offset", "version: 1\ncues:\n- tag: cue.x\n  once: true\n  particles: {file: fx/x.yaml, offset: {x: .inf}}\n", "not finite"},
 		{"trailing document", "version: 1\ncues: []\n---\nversion: 1\n", "trailing"},
+		{"particles duration on whileActive", "version: 1\ncues:\n- tag: cue.x\n  whileActive: true\n  particles: {file: fx/x.yaml, duration: 1s}\n", "only valid on a once cue"},
+		{"negative particles duration", "version: 1\ncues:\n- tag: cue.x\n  once: true\n  particles: {file: fx/x.yaml, duration: -1s}\n", "negative"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

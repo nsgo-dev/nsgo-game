@@ -2626,6 +2626,7 @@ cues:
       offset:
         x: 0.5
         "y": -1
+      duration: 300ms
     sound:
       file: sfx/hit.yaml
     shake:

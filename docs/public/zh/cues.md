@@ -20,6 +20,7 @@ cues:
       offset:
         x: 0.5
         "y": -1
+      duration: 300ms
     sound:
       file: sfx/hit.yaml
     shake:
@@ -40,6 +41,8 @@ cues:
 
 每个提示都有唯一的点分隔 `tag`，设置 `once`、`whileActive` 之一或两者，并至少声明一个处理器：`particles`（特效或发射器文件，可选挂点与偏移）、`sound`（`.sound.yaml` 或音频文件，可循环）、`shake`（非负振幅与时长）、`flash`（目标精灵上的颜色与时长）或 `animation`（动画状态）。`cues.Parse` 会以指明字段的 `*loaderr.Error` 拒绝未知字段、重复键、尾随文档和无效的处理器，`cues.Encode` 写回时内容不变。该格式列在[文件格式](formats.md)中，对应 schema 为 `https://nsgo.games/schemas/cues.v1.json`。
 
+`particles.file` 可以是 2D 发射器（`.particles.yaml`）、3D 发射器（`.particles3d.yaml`）或特效（`.effect.yaml`）；特效的 `emitters` 生成在目标的 2D 挂点，`emitters3d` 生成在 3D 挂点。`once` 提示播放定时爆发，持续发射器则一次性爆发 `round(rate × 0.15)` 个粒子；若 `particles.duration`（未设置时取特效发射器自身的 `duration`）指定了发射时长，发射器会按其速率和爆发发射这么长时间，共 `rate × duration` 个粒子。`shake.amplitude` 是镜头在每个轴上的最大位移，2D 镜头以点为单位，3D 镜头以米为单位，并在 `duration` 内衰减到零。闪烁把精灵像素的每个 sRGB 通道向 `color` 线性插值，强度从颜色自身的 alpha 开始，在 `duration` 内线性降到零，像素自身的 alpha 保持不变。
+
 在版本 2 的技能集（技能上的 `cues: [cue.hit.fire]`）和属性效果文件（效果上的 `cue: cue.status.burning`）中声明要触发的提示标签。运行 `game check` 会校验提示文件（`cues.yaml` / `*.cues.yaml`）、对照 `tags.yaml` 检查提示/技能/效果中的提示标签，并验证引用的粒子和声音资源路径是否存在且可解析。
 
 ## 播放提示
@@ -57,6 +60,6 @@ cues:
 
 `github.com/nsgo-dev/nsgo-game/pkg/cues/cuefx` 在客户端将 `cues.Player` 接入表现层，同时保证服务端构建不链接粒子、精灵或音频代码：
 
-- `cuefx.NewRunner(set, cfg)` 创建包含 `cues.Player` 的运行器，内置 `particles.Emitter` 对象池（通过 `Config.FS` 或 `Config.LoadParticles` 加载 `.particles.yaml` 与 `.effect.yaml`）、音效启停回调（`Config.PlaySound`）、目标挂点追踪（`Config.ResolveAttach`）、确定性镜头震动（`ShakeOffset` / `Config.OnShake`）、目标精灵闪烁状态（`FlashState` / `Config.OnFlash`）以及动画回调（`Config.OnAnimation` / `Config.OnAnimationStop`）。
+- `cuefx.NewRunner(set, cfg)` 创建包含 `cues.Player` 的运行器，内置 `particles.Emitter` 与 `particles.Emitter3D` 对象池（通过 `Config.FS`，或 `Config.LoadParticles` 与 `Config.LoadParticles3D` 加载 `.particles.yaml`、`.particles3d.yaml` 与 `.effect.yaml`）、音效启停回调（`Config.PlaySound`）、目标挂点追踪（`Config.ResolveAttach`、`Config.ResolveAttach3D`）、确定性镜头震动（`ShakeOffset`、经 `Config.Camera` 触发的 `camera.Director` 冲击、`Config.OnShake`）、目标精灵闪烁状态（`FlashState`、用于 `sprite.Effect` 的 `SpriteFlash`、`FlashComposite`、`Config.OnFlash`）以及动画回调（`Config.OnAnimation` / `Config.OnAnimationStop`）。
 - `Runner.WatchCaster(caster, target)` 和 `Runner.WatchSheet(sheet, target)` 订阅 `ability.Caster` 与 `stats.Sheet` 的事件（保留原有回调）并注册监听，回滚后调用一次 `Runner.Reconcile(step)` 即可协调所有已监听的施法器与属性表。
-- `Runner.Update(dt)` 推进活动、单次与排空中的发射器（粒子播完后自动归还对象池），衰减镜头震动并淡出精灵闪烁。带图集时可调用 `Runner.Draw(d)` 绘制粒子，也可通过 `Runner.ForEachEmitter` 自定义绘制。
+- `Runner.Update(dt)` 推进活动、单次与排空中的发射器（粒子播完后自动归还对象池），衰减镜头震动并淡出精灵闪烁。带图集时可调用 `Runner.Draw(d)` 绘制 2D 粒子，也可通过 `Runner.ForEachEmitter` 自定义绘制 2D 发射器；`Runner.ForEachEmitter3D` 遍历 3D 发射器，供 3D 场景上传并绘制。
