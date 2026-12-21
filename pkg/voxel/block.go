@@ -347,9 +347,7 @@ func (r *Registry) setFast(def BlockDef) {
 		// Colored RGB emission overrides scalar monochrome emission so BlockColor
 		// does not wash out distinct RGB light hues.
 		scalarEm = 0
-		if m := max(def.EmissiveRGB[0], def.EmissiveRGB[1], def.EmissiveRGB[2]); m > em {
-			em = m
-		}
+		em = max(def.EmissiveRGB[0], def.EmissiveRGB[1], def.EmissiveRGB[2])
 	}
 	r.fast[idx] = blockEntry{
 		flags:          flags,
@@ -446,7 +444,8 @@ func (r *Registry) customShape(id BlockID) (customShapeData, bool) {
 	return cs, ok
 }
 
-// IsTransparent reports whether id is air or registered with Transparent=true.
+// IsTransparent reports whether id is air, registered with Transparent=true,
+// or uses a non-cube shape.
 func (r *Registry) IsTransparent(id BlockID) bool {
 	return !r.IsOpaque(id)
 }
@@ -476,8 +475,8 @@ func (r *Registry) MaterialID(id BlockID) uint32 {
 }
 
 // Emissive returns the effective block light emission level (0..15) of id
-// (the maximum of scalar Emissive and any EmissiveRGB channel), or 0 if Air or
-// unregistered.
+// (the maximum EmissiveRGB channel when EmissiveRGB is non-zero, otherwise
+// scalar Emissive), or 0 if Air or unregistered.
 func (r *Registry) Emissive(id BlockID) uint8 {
 	if id == Air || r == nil || int(id) >= len(r.fast) {
 		return 0

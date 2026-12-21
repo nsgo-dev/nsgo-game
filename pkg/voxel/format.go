@@ -52,15 +52,15 @@ func (d *WorldDoc) EffectiveVoxelSize() float32 {
 // ShapeBoxDoc describes one axis-aligned sub-voxel box in [0, 1]^3 for a custom block shape.
 type ShapeBoxDoc struct {
 	// Min is the [x, y, z] minimum corner in [0, 1]^3.
-	Min [3]float32 `yaml:"min" schema:"required,minItems=3,maxItems=3"`
+	Min []float32 `yaml:"min" schema:"required,minItems=3,maxItems=3"`
 	// Max is the [x, y, z] maximum corner in [0, 1]^3.
-	Max [3]float32 `yaml:"max" schema:"required,minItems=3,maxItems=3"`
+	Max []float32 `yaml:"max" schema:"required,minItems=3,maxItems=3"`
 }
 
 // ShapeQuadDoc describes one oriented quad in [0, 1]^3 for a custom block shape.
 type ShapeQuadDoc struct {
 	// Corners holds the 4 counter-clockwise [x, y, z] vertex positions in [0, 1]^3.
-	Corners [4][3]float32 `yaml:"corners" schema:"required,minItems=4,maxItems=4"`
+	Corners [][]float32 `yaml:"corners" schema:"required,minItems=4,maxItems=4"`
 	// DoubleSided emits both front and back faces when true.
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 }
@@ -250,7 +250,7 @@ func Validate(doc *WorldDoc) error {
 				Fix:      fmt.Sprintf("set emissive to a value between 0 and %d", MaxLightLevel),
 			}
 		}
-		if len(b.EmissiveRGB) > 0 {
+		if b.EmissiveRGB != nil {
 			if len(b.EmissiveRGB) != 3 {
 				return &loaderr.Error{
 					Field:    loaderr.Path("palette", i, "emissiveRGB"),
@@ -284,6 +284,44 @@ func Validate(doc *WorldDoc) error {
 				Problem:  fmt.Sprintf("voxel: invalid palette block shape %q", b.Shape),
 				Expected: "one of cube, slab, stair, cross, fluid, custom",
 				Fix:      "set shape to a supported block shape or omit it for cube",
+			}
+		}
+		for bi, box := range b.ShapeBoxes {
+			if len(box.Min) != 3 {
+				return &loaderr.Error{
+					Field:    loaderr.Path("palette", i, "shapeBoxes", bi, "min"),
+					Problem:  fmt.Sprintf("voxel: shapeBoxes[%d].min has %d coordinates, want 3", bi, len(box.Min)),
+					Expected: "array of 3 numbers [x, y, z] in [0, 1]",
+					Fix:      "provide exactly 3 coordinates [x, y, z] for min",
+				}
+			}
+			if len(box.Max) != 3 {
+				return &loaderr.Error{
+					Field:    loaderr.Path("palette", i, "shapeBoxes", bi, "max"),
+					Problem:  fmt.Sprintf("voxel: shapeBoxes[%d].max has %d coordinates, want 3", bi, len(box.Max)),
+					Expected: "array of 3 numbers [x, y, z] in [0, 1]",
+					Fix:      "provide exactly 3 coordinates [x, y, z] for max",
+				}
+			}
+		}
+		for qi, q := range b.ShapeQuads {
+			if len(q.Corners) != 4 {
+				return &loaderr.Error{
+					Field:    loaderr.Path("palette", i, "shapeQuads", qi, "corners"),
+					Problem:  fmt.Sprintf("voxel: shapeQuads[%d].corners has %d vertices, want 4", qi, len(q.Corners)),
+					Expected: "array of 4 [x, y, z] vertex positions",
+					Fix:      "provide exactly 4 corner positions for each custom quad",
+				}
+			}
+			for ci, c := range q.Corners {
+				if len(c) != 3 {
+					return &loaderr.Error{
+						Field:    loaderr.Path("palette", i, "shapeQuads", qi, "corners", ci),
+						Problem:  fmt.Sprintf("voxel: shapeQuads[%d].corners[%d] has %d coordinates, want 3", qi, ci, len(c)),
+						Expected: "array of 3 numbers [x, y, z] in [0, 1]",
+						Fix:      "provide exactly 3 coordinates [x, y, z] for each quad corner",
+					}
+				}
 			}
 		}
 		def := blockDocToDef(b)
@@ -568,8 +606,8 @@ func blockDefToDoc(d BlockDef) BlockDoc {
 		bd.ShapeBoxes = make([]ShapeBoxDoc, len(d.ShapeBoxes))
 		for i, box := range d.ShapeBoxes {
 			bd.ShapeBoxes[i] = ShapeBoxDoc{
-				Min: [3]float32{box.Min.X, box.Min.Y, box.Min.Z},
-				Max: [3]float32{box.Max.X, box.Max.Y, box.Max.Z},
+				Min: []float32{box.Min.X, box.Min.Y, box.Min.Z},
+				Max: []float32{box.Max.X, box.Max.Y, box.Max.Z},
 			}
 		}
 	}
@@ -577,7 +615,7 @@ func blockDefToDoc(d BlockDef) BlockDoc {
 		bd.ShapeQuads = make([]ShapeQuadDoc, len(d.ShapeQuads))
 		for i, q := range d.ShapeQuads {
 			bd.ShapeQuads[i] = ShapeQuadDoc{
-				Corners: [4][3]float32{
+				Corners: [][]float32{
 					{q.Corners[0].X, q.Corners[0].Y, q.Corners[0].Z},
 					{q.Corners[1].X, q.Corners[1].Y, q.Corners[1].Z},
 					{q.Corners[2].X, q.Corners[2].Y, q.Corners[2].Z},

@@ -95,6 +95,10 @@ func validateBlockShapeDef(shape BlockShape, boxes []ShapeBox, quads []ShapeQuad
 		if n.LenSq() < 1e-10 {
 			return fmt.Errorf("shapeQuads[%d] is degenerate", i)
 		}
+		n2 := q.Corners[2].Sub(q.Corners[0]).Cross(q.Corners[3].Sub(q.Corners[0]))
+		if n2.LenSq() < 1e-10 || n2.Dot(n) <= 0 {
+			return fmt.Errorf("shapeQuads[%d] has degenerate or inverted second triangle", i)
+		}
 	}
 	return nil
 }
@@ -688,7 +692,7 @@ func (m *Mesher) emitCustomShape(
 		v2 := voxOrigin.Add(c2.Scale(vs))
 		v3 := voxOrigin.Add(c3.Scale(vs))
 
-		n := v1.Sub(v0).Cross(v2.Sub(v0)).Norm()
+		n := c1.Sub(c0).Cross(c2.Sub(c0)).Norm()
 		m.appendShapeQuad(v0, v1, v2, v3, n, 0, 0, 1, 1, matID, sky, scalar, rgb, opts, style)
 		if q.DoubleSided {
 			m.appendShapeQuad(v0, v3, v2, v1, n.Neg(), 0, 0, 1, 1, matID, sky, scalar, rgb, opts, style)
