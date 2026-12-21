@@ -134,6 +134,10 @@ type PlacementStep struct {
 	Jitter float64 `yaml:"jitter,omitempty"`
 	// AlignToNormal blends each point's up vector from upright (+Y) at 0 to the terrain surface normal at 1 when a heightmap is supplied. Must be in [0, 1]. Any step.
 	AlignToNormal float64 `yaml:"alignToNormal,omitempty"`
+	// Tilt is a [min, max] range of angles in degrees, each in [0, 180]; each point of the step leans its up axis by an angle drawn uniformly from it about a horizontal axis of random direction, after Rotation and before AlignToNormal, so tilt: [0, 20] keeps every up axis within 20 degrees of the aligned up vector. Any step; read by 3D runners.
+	Tilt []float64 `yaml:"tilt,omitempty,flow"`
+	// HeightOffset is a [min, max] range in world units; each point of the step is raised by an offset drawn uniformly from it above its terrain height, so negative values sink it. Any step; read by 3D runners.
+	HeightOffset []float64 `yaml:"heightOffset,omitempty,flow"`
 	// Prefab names the one prefab to spawn at each of the step's points. A step with Prefab, Mesh, Tile or Spawn adds its points to Points' result; a step with none only feeds later steps.
 	Prefab string `yaml:"prefab,omitempty"`
 	// Mesh names the one 3D mesh or model path (such as "models/pine.glb" or "box") to spawn at each of the step's points.
@@ -177,13 +181,19 @@ type PlacementPoint struct {
 	X, Y float32
 	// Height is the terrain surface elevation (world Y) sampled from PlacementInput.Heightmap; 0 when no heightmap is supplied.
 	Height float32
-	// Rotation is the point's rotation in degrees; 0 unless a step set Rotation.
+	// Rotation is the point's rotation in degrees (the yaw about its up axis in 3D); 0 unless a step set Rotation.
 	Rotation float32
+	// Tilt is how far in degrees the point leans its up axis away from Normal (or world up when Normal is zero); 0 unless a step set Tilt.
+	Tilt float32
+	// TiltAxis is the direction in degrees of the horizontal axis the point leans about, measured in the XZ plane from +X toward +Z; 0 unless a step set Tilt.
+	TiltAxis float32
+	// HeightOffset is the vertical offset in world units added to Height when the point spawns in 3D, negative to sink it; 0 unless a step set HeightOffset.
+	HeightOffset float32
 	// Scale is the point's uniform scale; 1 unless a step set Scale.
 	Scale float32
 	// Normal is the point's aligned up vector when PlacementInput.Heightmap is supplied (upright (0, 1, 0) unless AlignToNormal > 0), or the zero vector when no heightmap is supplied.
 	Normal math3d.Vec3
-	// ID identifies the point: the step's ID, a dash and the point's index within the step, such as "trees-3" (or "trees@1,2-3" for per-cell runs).
+	// ID identifies the point. A seamless step's point is named by the step's ID, an at sign and the world anchor it was sampled at, the same in Points and in every PointsForCell run: "trees@4,8" for the grid or tile cell (4, 8), "trees@3,-1-7" for the eighth point of poisson tile or surface chunk (3, -1), and "trees@12" for the thirteenth sample along a path. A point of a step that is not seamless (see PointsForCell) is named by the step's ID, a dash and its index within the step, such as "trees-3", or "trees@1,2-3" in a PointsForCell run for cell (1, 2).
 	ID string
 	// Step is the ID of the step that produced the point.
 	Step string
@@ -245,7 +255,7 @@ func EncodePlacement(p *Placement) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Validate checks p against the version 1 schema: the version, at least one step and one that spawns, unique non-empty step IDs, exactly one known sampler or filter per step with the fields it reads and no others, inputs that name earlier steps, finite numbers in range, well-formed shapes, tile layers named where read, global tile IDs, attribute values that are strings, finite numbers or booleans, slope/height bounds, alignToNormal in [0, 1], and at most one of prefab, mesh, tile or a weighted spawn list. It does not check external inputs (tilemap, heightmap, density maps or paths), which Points receives.
+// Validate checks p against the version 1 schema: the version, at least one step and one that spawns, unique non-empty step IDs, exactly one known sampler or filter per step with the fields it reads and no others, inputs that name earlier steps, finite numbers in range, well-formed shapes, tile layers named where read, global tile IDs, attribute values that are strings, finite numbers or booleans, slope/height bounds, alignToNormal in [0, 1], tilt within [0, 180] degrees, finite heightOffset ranges, and at most one of prefab, mesh, tile or a weighted spawn list. It does not check external inputs (tilemap, heightmap, density maps or paths), which Points receives.
 func (p *Placement) Validate() error {
 	if p.Version != PlacementVersion {
 		return loaderr.Errorf("version", fmt.Sprintf("set version to %d", PlacementVersion), "procgen: unsupported placement version %d (want %d)", p.Version, PlacementVersion)
@@ -510,6 +520,15 @@ func (s *PlacementStep) validate(sPath string, earlier map[string]bool) error {
 	}
 	if err := validRange(s.Scale, true); err != "" {
 		return errf(at("scale"), "write scale as [min, max] with 0 < min <= max", "scale %s", err)
+	}
+	if err := validRange(s.Tilt, false); err != "" {
+		return errf(at("tilt"), "write tilt as [min, max] degrees with 0 <= min <= max <= 180", "tilt %s", err)
+	}
+	if len(s.Tilt) == 2 && (s.Tilt[0] < 0 || s.Tilt[1] > 180) {
+		return errf(at("tilt"), "write tilt as [min, max] degrees with 0 <= min <= max <= 180", "tilt [%v, %v] is not within [0, 180]", s.Tilt[0], s.Tilt[1])
+	}
+	if err := validRange(s.HeightOffset, false); err != "" {
+		return errf(at("heightOffset"), "write heightOffset as [min, max] world units with min at most max", "heightOffset %s", err)
 	}
 	spawnKinds := 0
 	if s.Prefab != "" {

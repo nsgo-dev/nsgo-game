@@ -51,8 +51,9 @@ func TestPlacementGridGolden(t *testing.T) {
 	if pt := points[2]; pt.ID != "trees-2" || pt.Step != "trees" || pt.Prefab != "tree" {
 		t.Fatalf("points[2] = %+v, want trees-2 of step trees with prefab tree", pt)
 	}
-	if pt := points[6]; pt.ID != "lamps-0" || pt.Step != "lamps" || pt.Prefab != "lamp" {
-		t.Fatalf("points[6] = %+v, want lamps-0 of step lamps with prefab lamp", pt)
+	// The lamps step keeps every grid point, so its points are seamless and named by their lattice cell.
+	if pt := points[7]; pt.ID != "lamps@4,0" || pt.Step != "lamps" || pt.Prefab != "lamp" {
+		t.Fatalf("points[7] = %+v, want lamps@4,0 of step lamps with prefab lamp", pt)
 	}
 }
 

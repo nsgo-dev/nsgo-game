@@ -174,7 +174,11 @@ func (e *Editor) RerunPlacementPreview() error {
 	e.placement.rerunning = true
 	defer func() { e.placement.rerunning = false }()
 
-	in, err := sceneformat.ExtractPlacementInput(e.Doc, e.placementSceneOptions())
+	opts := e.placementSceneOptions()
+	in, err := sceneformat.ExtractPlacementInput(e.Doc, opts)
+	if err == nil {
+		in, err = sceneformat.ResolvePlacementDensityMaps(e.placement.placement, in, opts)
+	}
 	if err != nil {
 		e.placement.lastError = err.Error()
 		e.placement.points = nil

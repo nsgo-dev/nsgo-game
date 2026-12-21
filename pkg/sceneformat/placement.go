@@ -2,6 +2,7 @@ package sceneformat
 
 import (
 	"fmt"
+	"image/png"
 	"io/fs"
 	"math"
 	"path"
@@ -21,13 +22,13 @@ const PlacementGeneratedGroup = "placement_generated"
 
 // PlacementSceneOptions configures how ExtractPlacementInput, ApplyPlacement and RunPlacementForCell bridge a procgen.Placement with a SceneDoc.
 type PlacementSceneOptions struct {
-	// FS optionally resolves external tilemaps (.tmj/.tmx/.ldtk), YAML tilesets, terrain definitions (*.terrain.yaml) and density maps referenced by the scene.
+	// FS optionally resolves external tilemaps (.tmj/.tmx/.ldtk), YAML tilesets and terrain definitions (*.terrain.yaml) referenced by the scene, and the density map PNGs the placement's density steps name (see ResolvePlacementDensityMaps).
 	FS fs.FS
 	// Layer names the scene layer where ApplyPlacement writes its generated group; empty defaults to the first world-space layer (creating "placement" when the scene has no layers).
 	Layer string
 	// GroupID overrides the generated container ObjectDoc.ID; empty derives "placement_<stem>" from Source or defaults to PlacementGeneratedGroup.
 	GroupID string
-	// Source optionally records the slash-separated project path of the *.placement.yaml file in the generated group's properties.placement.
+	// Source optionally records the slash-separated project path of the *.placement.yaml file in the generated group's properties.placement; density map names resolve relative to its directory.
 	Source string
 	// Width and Height optionally override the area passed to procgen.Placement.Points; when 0, ExtractPlacementInput infers them from the scene's tilemap or virtual size.
 	Width, Height int
@@ -35,7 +36,7 @@ type PlacementSceneOptions struct {
 	Tilemap *tilemap.Tilemap
 	// Heightmap optionally supplies a pre-loaded terrain heightmap instead of loading ObjectDoc.Terrain from FS.
 	Heightmap *world3d.Heightmap
-	// DensityMaps optionally supplies named grayscale density maps for density filters.
+	// DensityMaps optionally supplies named grayscale density maps for density filters; a name found here is not loaded from FS.
 	DensityMaps map[string]*world3d.DensityMap
 	// Paths optionally supplies additional named Bezier paths merged ahead of scene path2d objects.
 	Paths map[string]*tween.BezierPath
@@ -361,7 +362,7 @@ func sceneLooks3D(doc *SceneDoc, hasHM bool) bool {
 	return false
 }
 
-// PlacementPointToObject converts one procgen.PlacementPoint (with Prefab or Mesh set) into a deterministic ObjectDoc with idPrefix prepended to its ID. Tile-only points have no ObjectDoc representation (ok == false).
+// PlacementPointToObject converts one procgen.PlacementPoint (with Prefab or Mesh set) into a deterministic ObjectDoc with idPrefix prepended to its ID. A 3D object stands at the point's terrain height plus its height offset, turned by the point's full orientation (PlacementPoint.Euler3D); a 2D object takes only the point's position, rotation and scale. Tile-only points have no ObjectDoc representation (ok == false).
 func PlacementPointToObject(pt procgen.PlacementPoint, idPrefix string, is3D bool, scaleX, scaleY float32) (ObjectDoc, bool) {
 	if pt.Prefab == "" && pt.Mesh == "" {
 		return ObjectDoc{}, false
@@ -389,7 +390,7 @@ func PlacementPointToObject(pt procgen.PlacementPoint, idPrefix string, is3D boo
 	}
 	if is3D {
 		obj.X = pt.X
-		obj.Y = pt.Height
+		obj.Y = pt.Height + pt.HeightOffset
 		obj.PosZ = pt.Y
 		rx, ry, rz := pt.Euler3D()
 		obj.RotX = cleanZero32(rx)
@@ -448,6 +449,10 @@ func ApplyPlacement(doc *SceneDoc, p *procgen.Placement, opts PlacementSceneOpti
 		return nil, fmt.Errorf("sceneformat: nil placement")
 	}
 	in, err := ExtractPlacementInput(doc, opts)
+	if err != nil {
+		return nil, err
+	}
+	in, err = ResolvePlacementDensityMaps(p, in, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -672,12 +677,18 @@ func PlacementCellForKey(part *Partition, key CellKey) (procgen.PlacementCell, e
 	}, nil
 }
 
-// RunPlacementForCell runs p deterministically for one streamed cell of a partitioned scene and converts the resulting points into ObjectDocs ready to instantiate while that cell is loaded.
+// RunPlacementForCell runs p deterministically for one streamed cell of a partitioned scene and converts the resulting points into ObjectDocs ready to instantiate while that cell is loaded. Seamless steps (see procgen.Placement.PointsForCell) give each cell the points a run over the whole world has there.
+//
+// Density maps that in does not hold are loaded from opts.FS by ResolvePlacementDensityMaps on every call; call it once and pass its result as in to load them once for all cells.
 func RunPlacementForCell(p *procgen.Placement, in procgen.PlacementInput, part *Partition, key CellKey, opts PlacementSceneOptions) ([]procgen.PlacementPoint, []ObjectDoc, error) {
 	if p == nil {
 		return nil, nil, fmt.Errorf("sceneformat: nil placement")
 	}
 	cell, err := PlacementCellForKey(part, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	in, err = ResolvePlacementDensityMaps(p, in, opts)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -700,4 +711,67 @@ func RunPlacementForCell(p *procgen.Placement, in procgen.PlacementInput, part *
 		}
 	}
 	return points, objs, nil
+}
+
+// ResolvePlacementDensityMaps returns in with the density maps p's density steps name loaded into its DensityMaps. A name that in.DensityMaps or in.Heightmap.FoliageDensity already holds is left as it is; any other is read from opts.FS as a grayscale PNG at the name's path relative to the directory of opts.Source (the FS root when Source is empty), so a placement can name "trees.density.png" beside it. in.DensityMaps is copied, never modified, and in is returned unchanged when opts.FS is nil or nothing needs loading.
+func ResolvePlacementDensityMaps(p *procgen.Placement, in procgen.PlacementInput, opts PlacementSceneOptions) (procgen.PlacementInput, error) {
+	if p == nil || opts.FS == nil {
+		return in, nil
+	}
+	dir := "."
+	if opts.Source != "" {
+		dir = path.Dir(opts.Source)
+	}
+	var loaded map[string]*world3d.DensityMap
+	for i := range p.Steps {
+		name := p.Steps[i].DensityMap
+		if name == "" || in.DensityMaps[name] != nil || loaded[name] != nil {
+			continue
+		}
+		if in.Heightmap != nil && in.Heightmap.FoliageDensity[name] != nil {
+			continue
+		}
+		file, err := joinProjectRelPath(dir, name)
+		if err != nil {
+			return in, fmt.Errorf("sceneformat: placement step %q densityMap: %w", p.Steps[i].ID, err)
+		}
+		dm, err := readDensityMapPNG(opts.FS, file)
+		if err != nil {
+			return in, fmt.Errorf("sceneformat: placement step %q densityMap %q: %w", p.Steps[i].ID, name, err)
+		}
+		if loaded == nil {
+			loaded = make(map[string]*world3d.DensityMap)
+		}
+		loaded[name] = dm
+	}
+	if len(loaded) == 0 {
+		return in, nil
+	}
+	maps := make(map[string]*world3d.DensityMap, len(in.DensityMaps)+len(loaded))
+	for k, v := range in.DensityMaps {
+		maps[k] = v
+	}
+	for k, v := range loaded {
+		maps[k] = v
+	}
+	in.DensityMaps = maps
+	return in, nil
+}
+
+// readDensityMapPNG decodes the PNG at name in fsys into a density map.
+func readDensityMapPNG(fsys fs.FS, name string) (*world3d.DensityMap, error) {
+	f, err := fsys.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		return nil, fmt.Errorf("decode %s: %w", name, err)
+	}
+	dm := world3d.LoadDensityMapGray(img)
+	if dm.Width <= 0 || dm.Height <= 0 {
+		return nil, fmt.Errorf("%s has no pixels", name)
+	}
+	return dm, nil
 }

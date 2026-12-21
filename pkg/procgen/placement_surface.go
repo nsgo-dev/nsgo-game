@@ -3,6 +3,7 @@ package procgen
 import (
 	"fmt"
 	"math"
+	"strconv"
 
 	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -123,17 +124,18 @@ func blendNormal64(n math3d.Vec3, align float64) math3d.Vec3 {
 	}
 }
 
-// sampleSurface scatters points across hm's XZ footprint (clipped to cell when non-nil) using density, spacing or minDistance, then optionally keeps Count of them.
-func sampleSurface(baseStream, stepStream *random.Stream, s *PlacementStep, stepIdx int, hm *world3d.Heightmap, cell *PlacementCell) ([]placed, error) {
+// sampleSurface scatters points across hm's XZ footprint (clipped to region when non-nil) using density, spacing or minDistance, then optionally keeps Count of them. Density and spacing draw candidates per world-aligned chunk from baseStream, keyed "cx,cz-k" for the chunk's k-th candidate; minDistance fills a world-anchored poisson tiling clipped to the footprint. Both give a region the points a run over the whole footprint has there.
+func sampleSurface(baseStream, stepStream *random.Stream, s *PlacementStep, stepIdx int, hm *world3d.Heightmap, region *rect) ([]placed, error) {
 	if err := requireHeightmap(s, stepIdx, "sampler", hm); err != nil {
 		return nil, err
 	}
 	minX, minZ, maxX, maxZ := heightmapBoundsXZ(hm)
-	if cell != nil {
-		minX = max(minX, cell.MinX)
-		minZ = max(minZ, cell.MinY)
-		maxX = min(maxX, cell.MaxX)
-		maxZ = min(maxZ, cell.MaxY)
+	footprint := rect{minX, minZ, maxX, maxZ}
+	if region != nil {
+		minX = max(minX, region.minX)
+		minZ = max(minZ, region.minY)
+		maxX = min(maxX, region.maxX)
+		maxZ = min(maxZ, region.maxY)
 	}
 	if minX >= maxX || minZ >= maxZ {
 		return nil, nil
@@ -141,7 +143,7 @@ func sampleSurface(baseStream, stepStream *random.Stream, s *PlacementStep, step
 
 	var pts []placed
 	if s.MinDistance > 0 {
-		pts = samplePoissonOffset(stepStream, s.MinDistance, minX, minZ, maxX-minX, maxZ-minZ)
+		pts = newPoissonTiler(baseStream, s.MinDistance, footprint).points(rect{minX, minZ, maxX, maxZ})
 	} else {
 		effDensity := s.Density
 		if effDensity <= 0 && s.Spacing > 0 {
@@ -163,13 +165,15 @@ func sampleSurface(baseStream, stepStream *random.Stream, s *PlacementStep, step
 				if chunkStream.Float64() < expected-float64(n) {
 					n++
 				}
-				for range n {
+				for k := range n {
 					x := detmath.MulAdd64(chunkStream.Float64(), x1-x0, x0)
 					z := detmath.MulAdd64(chunkStream.Float64(), z1-z0, z0)
 					if x < minX || x >= maxX || z < minZ || z >= maxZ {
 						continue
 					}
-					pts = append(pts, newPlaced(x, z))
+					pt := newPlaced(x, z)
+					pt.key = fmt.Sprintf("%d,%d-%d", cx, cz, k)
+					pts = append(pts, pt)
 				}
 			}
 		}
@@ -426,8 +430,8 @@ func (seg detBezierSeg) unitTangent(u float64) (float64, float64) {
 	return 1, 0
 }
 
-// samplePath places points at regular arc-length Spacing intervals along the BezierPath named by s.Path in paths, shifted laterally by s.Offset along the path's right-hand normal (-ty, tx). When cell is non-nil, only points inside [cell.MinX, cell.MaxX) × [cell.MinY, cell.MaxY) are kept.
-func samplePath(stream *random.Stream, s *PlacementStep, stepIdx int, paths map[string]*tween.BezierPath, cell *PlacementCell) ([]placed, error) {
+// samplePath places points at regular arc-length Spacing intervals along the BezierPath named by s.Path in paths, shifted laterally by s.Offset along the path's right-hand normal (-ty, tx), each keyed by its sample index along the path. When region is non-nil, only points inside it are kept.
+func samplePath(stream *random.Stream, s *PlacementStep, stepIdx int, paths map[string]*tween.BezierPath, region *rect) ([]placed, error) {
 	at := loaderr.Join(loaderr.Path("steps", stepIdx), "path")
 	if paths == nil {
 		return nil, loaderr.Errorf(at, "pass the named BezierPath in PlacementInput.Paths", "procgen: placement step %q samples path %q but no paths were given", s.ID, s.Path)
@@ -442,10 +446,12 @@ func samplePath(stream *random.Stream, s *PlacementStep, stepIdx int, paths map[
 	}
 	if len(bpts) == 1 {
 		x, y := float64(bpts[0].Pos.X), float64(bpts[0].Pos.Y)
-		if cell != nil && !cell.contains(x, y) {
+		if region != nil && !region.contains(x, y) {
 			return nil, nil
 		}
-		return []placed{newPlaced(x, y)}, nil
+		pt := newPlaced(x, y)
+		pt.key = "0"
+		return []placed{pt}, nil
 	}
 
 	nSeg := len(bpts) - 1
@@ -485,10 +491,12 @@ func samplePath(stream *random.Stream, s *PlacementStep, stepIdx int, paths map[
 	}
 	if totalLen == 0 {
 		x, y := segs[0].p0x, segs[0].p0y
-		if cell != nil && !cell.contains(x, y) {
+		if region != nil && !region.contains(x, y) {
 			return nil, nil
 		}
-		return []placed{newPlaced(x, y)}, nil
+		pt := newPlaced(x, y)
+		pt.key = "0"
+		return []placed{pt}, nil
 	}
 
 	evalAtDist := func(dist float64) (x, y float64) {
@@ -540,10 +548,12 @@ func samplePath(stream *random.Stream, s *PlacementStep, stepIdx int, paths map[
 			d = totalLen
 		}
 		x, y := evalAtDist(d)
-		if cell != nil && !cell.contains(x, y) {
+		if region != nil && !region.contains(x, y) {
 			continue
 		}
-		pts = append(pts, newPlaced(x, y))
+		pt := newPlaced(x, y)
+		pt.key = strconv.Itoa(k)
+		pts = append(pts, pt)
 	}
 	if s.Count > 0 && s.Count < len(pts) {
 		random.Shuffle(stream, pts)
@@ -553,22 +563,27 @@ func samplePath(stream *random.Stream, s *PlacementStep, stepIdx int, paths map[
 	return pts, nil
 }
 
-// Euler3D returns deterministic 3D Euler angles (rotX, rotY, rotZ) in radians in fixed-axis Rz * Ry * Rx order (matching sceneformat.ObjectDoc) that align local +Y to pt.Normal (when non-zero) and rotate by pt.Rotation degrees around the aligned up axis.
+// Euler3D returns deterministic 3D Euler angles (rotX, rotY, rotZ) in radians in fixed-axis Rz * Ry * Rx order (matching sceneformat.ObjectDoc) for the point's full orientation: a yaw of pt.Rotation degrees about local +Y, then a lean of pt.Tilt degrees about the horizontal axis pt.TiltAxis degrees from +X toward +Z, then the rotation that carries +Y to pt.Normal (when non-zero).
 func (pt PlacementPoint) Euler3D() (rotX, rotY, rotZ float32) {
 	yaw := float64(pt.Rotation) * (math.Pi / 180.0)
-	// Build quaternion q = alignQuat(up -> normal) * yawQuat(up, yaw).
-	sy, cy := math.Sincos(yaw * 0.5)
 	// Yaw quaternion around +Y: (0, sy, 0, cy).
-	qx, qy, qz, qw := 0.0, sy, 0.0, cy
+	sy, cy := math.Sincos(yaw * 0.5)
+	q := [4]float64{0, sy, 0, cy}
+
+	if pt.Tilt != 0 {
+		// Lean about the horizontal unit axis (cos a, 0, sin a).
+		sa, ca := math.Sincos(float64(pt.TiltAxis) * (math.Pi / 180.0))
+		st, ct := math.Sincos(float64(pt.Tilt) * (math.Pi / 360.0))
+		q = quatMul([4]float64{ca * st, 0, sa * st, ct}, q)
+	}
 
 	nx, ny, nz := float64(pt.Normal.X), float64(pt.Normal.Y), float64(pt.Normal.Z)
 	l2 := float64(nx*nx) + float64(ny*ny) + float64(nz*nz)
 	if l2 > 1e-12 {
 		invLen := 1.0 / math.Sqrt(l2)
 		nx, ny, nz = nx*invLen, ny*invLen, nz*invLen
-		// Shortest-arc quaternion from (0, 1, 0) to (nx, ny, nz):
-		// cross((0,1,0), n) = (nz, 0, -nx), dot = ny.
-		var ax, ay, az, aw float64
+		// Shortest-arc quaternion from (0, 1, 0) to (nx, ny, nz): cross((0,1,0), n) = (nz, 0, -nx), dot = ny.
+		var ax, az, aw float64
 		if ny > 0.999999 {
 			aw = 1
 		} else if ny < -0.999999 {
@@ -580,13 +595,9 @@ func (pt PlacementPoint) Euler3D() (rotX, rotY, rotZ float32) {
 			al := math.Sqrt(float64(ax*ax) + float64(az*az) + float64(aw*aw))
 			ax, az, aw = ax/al, az/al, aw/al
 		}
-		// Multiply align * yaw.
-		nxq := float64(aw*qx) + float64(ax*qw) + float64(ay*qz) - float64(az*qy)
-		nyq := float64(aw*qy) - float64(ax*qz) + float64(ay*qw) + float64(az*qx)
-		nzq := float64(aw*qz) + float64(ax*qy) - float64(ay*qx) + float64(az*qw)
-		nwq := float64(aw*qw) - float64(ax*qx) - float64(ay*qy) - float64(az*qz)
-		qx, qy, qz, qw = nxq, nyq, nzq, nwq
+		q = quatMul([4]float64{ax, 0, az, aw}, q)
 	}
+	qx, qy, qz, qw := q[0], q[1], q[2], q[3]
 
 	// Extract Rz * Ry * Rx Euler angles matching sceneformat.ObjectDoc.
 	sinp := 2.0 * (float64(qw*qy) - float64(qz*qx))
@@ -605,4 +616,16 @@ func (pt PlacementPoint) Euler3D() (rotX, rotY, rotZ float32) {
 		rz = math.Atan2(2.0*(float64(qw*qz)+float64(qx*qy)), 1.0-2.0*(float64(qy*qy)+float64(qz*qz)))
 	}
 	return float32(rx), float32(ry), float32(rz)
+}
+
+// quatMul returns the Hamilton product a * b of quaternions stored as (x, y, z, w), rounding each product so no multiply-add fuses.
+func quatMul(a, b [4]float64) [4]float64 {
+	ax, ay, az, aw := a[0], a[1], a[2], a[3]
+	bx, by, bz, bw := b[0], b[1], b[2], b[3]
+	return [4]float64{
+		float64(aw*bx) + float64(ax*bw) + float64(ay*bz) - float64(az*by),
+		float64(aw*by) - float64(ax*bz) + float64(ay*bw) + float64(az*bx),
+		float64(aw*bz) + float64(ax*by) - float64(ay*bx) + float64(az*bw),
+		float64(aw*bw) - float64(ax*bx) - float64(ay*by) - float64(az*bz),
+	}
 }

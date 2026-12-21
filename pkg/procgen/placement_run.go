@@ -6,7 +6,6 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/random"
@@ -24,10 +23,13 @@ const (
 // placed is a point while the steps run, in float64 so chained steps do not round through float32.
 type placed struct {
 	x, y, height, rot, scale, align float64
+	tilt, tiltAxis, heightOffset    float64
 	normal                          math3d.Vec3
 	prefab                          string
 	mesh                            string
 	tile                            uint32
+	// key names the world anchor a seamless step sampled the point at, such as "4,8" for a grid cell or "3,-1-7" for a poisson tile's eighth point; it is empty for a point of a step that is not seamless.
+	key string
 }
 
 // PlacementInput is what Placement.Points and Placement.PointsForCell run a placement over.
@@ -46,7 +48,9 @@ type PlacementInput struct {
 
 // Points runs p's steps over in and returns the points of the steps that spawn (those with a prefab, mesh, tile or a spawn list): the steps' points in step order, and each step's points ordered by Y and then X.
 //
-// Every step samples from a random.Stream forked from Seed by the step's ID and draws the rest of its randomness from children of that stream forked by purpose (density, noise, transform, spawn), so the same file and input give the same points on every machine, and adding a transform or a spawn list to a step does not move its points. Grid and poisson steps sample the area, tiles steps their layer, surface steps the heightmap footprint, path steps their BezierPath, and shape steps their shapes wherever they lie. A surface step with foliageSeed draws its points' positions, rotations and scales from world3d.FoliageCandidates seeded by it rather than from its stream.
+// Every step samples from a random.Stream forked from Seed by the step's ID and draws the rest of its randomness from children of that stream forked by purpose (density, noise, transform, tilt, heightOffset, spawn), so the same file and input give the same points on every machine, and adding a transform or a spawn list to a step does not move its points. Grid and poisson steps sample the area, tiles steps their layer, surface steps the heightmap footprint, path steps their BezierPath, and shape steps their shapes wherever they lie. A surface step with foliageSeed draws its points' positions, rotations and scales from world3d.FoliageCandidates seeded by it rather than from its stream.
+//
+// The area is a window onto an unbounded world: a seamless step (see PointsForCell) whose points come from a grid or poisson sampler returns its points inside the area, but the steps it reads are evaluated far enough beyond it that a distanceTo filter or jitter near the edge sees the same neighbours a PointsForCell run would, so Points over an area returns the same points as PointsForCell over cells that tile it.
 //
 // Points follows the steps' arithmetic without fused multiply-add, so a file gives bit-identical points on amd64 and arm64.
 //
@@ -59,36 +63,57 @@ func (p *Placement) run(in PlacementInput, cell *PlacementCell) ([]PlacementPoin
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
+	var cellR rect
 	if cell != nil {
 		if err := cell.validate(); err != nil {
 			return nil, err
 		}
+		cellR = cellRect(*cell)
 	}
+	area := rect{0, 0, float64(in.Width), float64(in.Height)}
+	plans := planPlacement(p.Steps)
 	var out []PlacementPoint
 	sets := make(map[string][]placed, len(p.Steps))
 	root := random.New(p.Seed)
 	hasHM := validHeightmap(in.Heightmap)
 	for i := range p.Steps {
 		s := &p.Steps[i]
+		plan := plans[i]
+		// A seamless step draws from the same stream in every run; any other step's PointsForCell run forks its own by the cell, as its points are the cell's alone.
 		stepKey := s.ID
-		if cell != nil {
+		if cell != nil && !plan.seamless {
 			stepKey = fmt.Sprintf("%s@%d,%d", s.ID, cell.X, cell.Y)
 		}
+		base := root.Fork(s.ID)
 		stream := root.Fork(stepKey)
+		// region is where a sampler samples: nil for its whole domain, the cell grown by the step's margin when the step is seamless, or the cell itself when it is not.
+		var region *rect
+		if cell != nil {
+			r := cellR
+			if plan.seamless {
+				r = r.grow(plan.margin)
+			}
+			region = &r
+		}
+		// window is where a grid or poisson sampler samples: region in a PointsForCell run, the area grown by the step's margin in Points.
+		window := area.grow(plan.margin)
+		if region != nil {
+			window = *region
+		} else if in.Width <= 0 || in.Height <= 0 {
+			window = rect{}
+		}
 		var pts []placed
 		var err error
 		switch {
 		case s.Sampler == SamplerGrid:
-			if cell != nil {
-				pts = sampleGridCell(stream, s, *cell)
-			} else {
+			if cell == nil && !plan.seamless {
 				pts = sampleGrid(stream, s, in.Width, in.Height)
+			} else {
+				pts = sampleGridRect(stream, s, window)
 			}
 		case s.Sampler == SamplerPoisson:
-			if cell != nil {
-				pts = samplePoissonOffset(stream, s.MinDistance, cell.MinX, cell.MinY, cell.MaxX-cell.MinX, cell.MaxY-cell.MinY)
-			} else {
-				pts = samplePoisson(stream, s.MinDistance, float64(in.Width), float64(in.Height))
+			if !window.empty() {
+				pts = newPoissonTiler(base, s.MinDistance, everywhere).points(window)
 			}
 		case s.Sampler == SamplerShape:
 			if cell != nil {
@@ -97,15 +122,15 @@ func (p *Placement) run(in PlacementInput, cell *PlacementCell) ([]PlacementPoin
 				pts = sampleShapes(stream, s)
 			}
 		case s.Sampler == SamplerTiles:
-			pts, err = sampleTiles(stream, s, i, in.Tilemap, cell)
+			pts, err = sampleTiles(stream, s, i, in.Tilemap, region)
 		case s.Sampler == SamplerSurface && s.FoliageSeed != nil:
 			pts, err = sampleFoliageSurface(stream, s, i, in, cell)
 		case s.Sampler == SamplerSurface:
-			pts, err = sampleSurface(root.Fork(s.ID), stream, s, i, in.Heightmap, cell)
+			pts, err = sampleSurface(base, stream, s, i, in.Heightmap, region)
 		case s.Sampler == SamplerPath:
-			pts, err = samplePath(stream, s, i, in.Paths, cell)
+			pts, err = samplePath(stream, s, i, in.Paths, region)
 		case s.Filter == FilterDensity:
-			pts, err = filterDensity(stream, s, i, in, sets[s.Input])
+			pts, err = filterDensity(stream, base, s, i, in, sets[s.Input])
 		case s.Filter == FilterDistanceTo:
 			pts = filterDistanceTo(s, sets[s.Input], sets[s.To])
 		case s.Filter == FilterSubtract:
@@ -122,23 +147,41 @@ func (p *Placement) run(in PlacementInput, cell *PlacementCell) ([]PlacementPoin
 		if err != nil {
 			return nil, err
 		}
-		pts = transform(stream.Fork("transform"), s, pts, in.Heightmap, hasHM)
+		if s.Sampler != "" && !plan.seamless {
+			for j := range pts {
+				pts[j].key = ""
+			}
+		}
+		pts = transform(stream, s, pts, in.Heightmap, hasHM)
 		if s.spawns() {
 			assignSpawns(stream.Fork("spawn"), s, pts)
-			for j, pt := range pts {
-				id := fmt.Sprintf("%s-%d", stepKey, j)
+			j := 0
+			for _, pt := range pts {
+				var id string
+				if plan.seamless {
+					if (cell != nil && !cellR.contains(pt.x, pt.y)) || (cell == nil && plan.windowed && !area.contains(pt.x, pt.y)) {
+						continue
+					}
+					id = s.ID + "@" + pt.key
+				} else {
+					id = fmt.Sprintf("%s-%d", stepKey, j)
+				}
+				j++
 				out = append(out, PlacementPoint{
-					X:        float32(pt.x),
-					Y:        float32(pt.y),
-					Height:   float32(pt.height),
-					Rotation: float32(pt.rot),
-					Scale:    float32(pt.scale),
-					Normal:   pt.normal,
-					ID:       id,
-					Step:     s.ID,
-					Prefab:   pt.prefab,
-					Mesh:     pt.mesh,
-					Tile:     pt.tile,
+					X:            float32(pt.x),
+					Y:            float32(pt.y),
+					Height:       float32(pt.height),
+					Rotation:     float32(pt.rot),
+					Tilt:         float32(pt.tilt),
+					TiltAxis:     float32(pt.tiltAxis),
+					HeightOffset: float32(pt.heightOffset),
+					Scale:        float32(pt.scale),
+					Normal:       pt.normal,
+					ID:           id,
+					Step:         s.ID,
+					Prefab:       pt.prefab,
+					Mesh:         pt.mesh,
+					Tile:         pt.tile,
 				})
 			}
 		}
@@ -222,44 +265,6 @@ func (h *pointHash) within(x, y, r float64, inclusive bool) bool {
 func dist2(ax, ay, bx, by float64) float64 {
 	dx, dy := ax-bx, ay-by
 	return float64(dx*dx) + float64(dy*dy)
-}
-
-// samplePoisson fills [0, w) × [0, h) with Bridson's algorithm: no two points closer than d, and no room left for another.
-func samplePoisson(stream *random.Stream, d, w, h float64) []placed {
-	if w <= 0 || h <= 0 {
-		return nil
-	}
-	grid := newPointHash(d)
-	first := newPlaced(stream.Range(0, w), stream.Range(0, h))
-	pts := []placed{first}
-	grid.add(first)
-	active := []int{0}
-	for len(active) > 0 {
-		ai := stream.Intn(len(active))
-		base := pts[active[ai]]
-		found := false
-		for range poissonAttempts {
-			dx, dy := stream.OnCircle()
-			r := stream.Range(d, 2*d)
-			x := detmath.MulAdd64(dx, r, base.x)
-			y := detmath.MulAdd64(dy, r, base.y)
-			if x < 0 || x >= w || y < 0 || y >= h || grid.within(x, y, d, false) {
-				continue
-			}
-			pt := newPlaced(x, y)
-			grid.add(pt)
-			active = append(active, len(pts))
-			pts = append(pts, pt)
-			found = true
-			break
-		}
-		if !found {
-			active[ai] = active[len(active)-1]
-			active = active[:len(active)-1]
-		}
-	}
-	sortPlaced(pts)
-	return pts
 }
 
 // sampleShapes throws darts uniformly over the shapes' bounding box and keeps those inside a shape and, with a minDistance, far enough from the points kept so far, until it has Count points or has thrown shapeAttempts darts per point.
@@ -353,8 +358,8 @@ func stepLayer(s *PlacementStep, i int, m *tilemap.Tilemap) (int, error) {
 	return 0, loaderr.Errorf(at, "name a tile layer of the tilemap", "procgen: placement step %q names tile layer %q, which the tilemap does not have", s.ID, s.Layer)
 }
 
-// sampleTiles places a point at each cell of the step's layer that holds a tile, or one of the step's Tiles when it lists them, at the cell's coordinates as a grid step does, then keeps Count of them chosen with the step's own stream. A layer covers [0, Width) × [0, Height) of its own size, or the map's where its own is unset; a chunked layer's cells start at its StartX and StartY instead, which a Tiled infinite map sets to its first chunk and which may be negative. When cell is non-nil, only tile cells inside [cell.MinX, cell.MaxX) × [cell.MinY, cell.MaxY) are scanned.
-func sampleTiles(stream *random.Stream, s *PlacementStep, i int, m *tilemap.Tilemap, cell *PlacementCell) ([]placed, error) {
+// sampleTiles places a point at each cell of the step's layer that holds a tile, or one of the step's Tiles when it lists them, at the cell's coordinates as a grid step does, then keeps Count of them chosen with the step's own stream. A layer covers [0, Width) × [0, Height) of its own size, or the map's where its own is unset; a chunked layer's cells start at its StartX and StartY instead, which a Tiled infinite map sets to its first chunk and which may be negative. When region is non-nil, only tile cells inside it are scanned. Each point is keyed by its column and row.
+func sampleTiles(stream *random.Stream, s *PlacementStep, i int, m *tilemap.Tilemap, region *rect) ([]placed, error) {
 	li, err := stepLayer(s, i, m)
 	if err != nil {
 		return nil, err
@@ -375,16 +380,16 @@ func sampleTiles(stream *random.Stream, s *PlacementStep, i int, m *tilemap.Tile
 		x0, y0 = l.StartX, l.StartY
 	}
 	x1, y1 := x0+w, y0+h
-	if cell != nil {
-		x0 = max(x0, int(math.Ceil(cell.MinX)))
-		y0 = max(y0, int(math.Ceil(cell.MinY)))
-		x1 = min(x1, int(math.Ceil(cell.MaxX)))
-		y1 = min(y1, int(math.Ceil(cell.MaxY)))
+	if region != nil {
+		x0 = max(x0, int(math.Ceil(region.minX)))
+		y0 = max(y0, int(math.Ceil(region.minY)))
+		x1 = min(x1, int(math.Ceil(region.maxX)))
+		y1 = min(y1, int(math.Ceil(region.maxY)))
 	}
 	var cells [][2]int
 	for row := y0; row < y1; row++ {
 		for col := x0; col < x1; col++ {
-			if cell != nil && !cell.contains(float64(col), float64(row)) {
+			if region != nil && !region.contains(float64(col), float64(row)) {
 				continue
 			}
 			gid := m.TileAt(li, col, row) & tilemap.TileIDMask
@@ -401,6 +406,7 @@ func sampleTiles(stream *random.Stream, s *PlacementStep, i int, m *tilemap.Tile
 	pts := make([]placed, len(cells))
 	for j, c := range cells {
 		pts[j] = newPlaced(float64(c[0]), float64(c[1]))
+		pts[j].key = fmt.Sprintf("%d,%d", c[0], c[1])
 	}
 	sortPlaced(pts)
 	return pts, nil
@@ -444,8 +450,8 @@ func number(v any) (float64, bool) {
 	return 0, false
 }
 
-// filterDensity keeps each point with probability Density, scaled by a named density map when DensityMap is set and by noise mapped to [0, 1] when NoiseFrequency is set. It draws one number per input point, in the input's order.
-func filterDensity(stream *random.Stream, s *PlacementStep, stepIdx int, pin PlacementInput, in []placed) ([]placed, error) {
+// filterDensity keeps each point with probability Density, scaled by a named density map when DensityMap is set and by noise mapped to [0, 1] when NoiseFrequency is set. It draws one number per input point, in the input's order for points without a key and from a stream forked by the key for the others. The noise field is seeded from base, the step's stream in Points, so every run of the placement sees the same field.
+func filterDensity(stream, base *random.Stream, s *PlacementStep, stepIdx int, pin PlacementInput, in []placed) ([]placed, error) {
 	var dm *world3d.DensityMap
 	if s.DensityMap != "" {
 		var err error
@@ -454,10 +460,10 @@ func filterDensity(stream *random.Stream, s *PlacementStep, stepIdx int, pin Pla
 			return nil, err
 		}
 	}
-	draws := stream.Fork("density")
+	draws := pointDraws{stream.Fork("density")}
 	var noise *random.Noise
 	if s.NoiseFrequency > 0 {
-		noise = random.NewNoise(stream.Fork("noise").Uint64())
+		noise = random.NewNoise(base.Fork("noise").Uint64())
 	}
 	var out []placed
 	for _, pt := range in {
@@ -470,7 +476,7 @@ func filterDensity(stream *random.Stream, s *PlacementStep, stepIdx int, pin Pla
 			n := noise.Simplex2D(float64(pt.x*s.NoiseFrequency), float64(pt.y*s.NoiseFrequency))
 			keep = float64(keep * float64((n+1)*0.5))
 		}
-		if draws.Float64() < keep {
+		if draws.of(&pt).Float64() < keep {
 			out = append(out, pt)
 		}
 	}
@@ -507,26 +513,46 @@ func filterDistanceTo(s *PlacementStep, in, to []placed) []placed {
 	return out
 }
 
-// transform applies the step's rotation, scale, jitter and terrain surface alignment to a copy of its points, drawing rotation, scale and jitter for each point in turn, and sorts the result again when jitter moved the points.
+// transform applies the step's rotation, scale, jitter, tilt, height offset and terrain surface alignment to a copy of its points, and sorts the result again when jitter moved the points. A point without a key draws rotation, scale and jitter in turn from one transform stream shared in point order, and tilt and height offset from streams of their own; a point with a key draws each from a child of those streams forked by its key.
 func transform(stream *random.Stream, s *PlacementStep, in []placed, hm *world3d.Heightmap, hasHM bool) []placed {
-	if len(s.Rotation) == 0 && len(s.Scale) == 0 && s.Jitter == 0 && s.AlignToNormal == 0 && !hasHM {
+	if len(s.Rotation) == 0 && len(s.Scale) == 0 && s.Jitter == 0 && s.AlignToNormal == 0 && len(s.Tilt) == 0 && len(s.HeightOffset) == 0 && !hasHM {
 		return in
 	}
 	out := slices.Clone(in)
+	moves := len(s.Rotation) == 2 || len(s.Scale) == 2 || s.Jitter > 0
+	draws := pointDraws{stream.Fork("transform")}
+	var tilts, offsets pointDraws
+	if len(s.Tilt) == 2 {
+		tilts = pointDraws{stream.Fork("tilt")}
+	}
+	if len(s.HeightOffset) == 2 {
+		offsets = pointDraws{stream.Fork("heightOffset")}
+	}
 	for i := range out {
 		pt := &out[i]
-		if len(s.Rotation) == 2 {
-			pt.rot = stream.Range(s.Rotation[0], s.Rotation[1])
+		if moves {
+			r := draws.of(pt)
+			if len(s.Rotation) == 2 {
+				pt.rot = r.Range(s.Rotation[0], s.Rotation[1])
+			}
+			// A surface step with foliageSeed already drew each point's scale from its scale range.
+			if len(s.Scale) == 2 && s.FoliageSeed == nil {
+				pt.scale = r.Range(s.Scale[0], s.Scale[1])
+			}
+			if s.Jitter > 0 {
+				dx, dy := r.InCircle(s.Jitter)
+				// The explicit conversions keep an inlined InCircle product from fusing with the add.
+				pt.x += float64(dx)
+				pt.y += float64(dy)
+			}
 		}
-		// A surface step with foliageSeed already drew each point's scale from its scale range.
-		if len(s.Scale) == 2 && s.FoliageSeed == nil {
-			pt.scale = stream.Range(s.Scale[0], s.Scale[1])
+		if len(s.Tilt) == 2 {
+			r := tilts.of(pt)
+			pt.tilt = r.Range(s.Tilt[0], s.Tilt[1])
+			pt.tiltAxis = r.Range(0, 360)
 		}
-		if s.Jitter > 0 {
-			dx, dy := stream.InCircle(s.Jitter)
-			// The explicit conversions keep an inlined InCircle product from fusing with the add.
-			pt.x += float64(dx)
-			pt.y += float64(dy)
+		if len(s.HeightOffset) == 2 {
+			pt.heightOffset = offsets.of(pt).Range(s.HeightOffset[0], s.HeightOffset[1])
 		}
 		if s.AlignToNormal > 0 {
 			pt.align = s.AlignToNormal
@@ -550,7 +576,7 @@ func transform(stream *random.Stream, s *PlacementStep, in []placed, hm *world3d
 	return out
 }
 
-// assignSpawns sets each point's spawn target: the step's Prefab, Mesh or Tile, or one of its Spawn entries drawn by weight for each point in order.
+// assignSpawns sets each point's spawn target: the step's Prefab, Mesh or Tile, or one of its Spawn entries drawn by weight for each point, in order for points without a key and from a stream forked by the key for the others.
 func assignSpawns(stream *random.Stream, s *PlacementStep, pts []placed) {
 	switch {
 	case s.Prefab != "":
@@ -582,8 +608,9 @@ func assignSpawns(stream *random.Stream, s *PlacementStep, pts []placed) {
 			weights[i] = 1
 		}
 	}
+	draws := pointDraws{stream}
 	for i := range pts {
-		e := s.Spawn[stream.WeightedIndex(weights)]
+		e := s.Spawn[draws.of(&pts[i]).WeightedIndex(weights)]
 		pts[i].prefab = e.Prefab
 		pts[i].mesh = e.Mesh
 		pts[i].tile = e.Tile

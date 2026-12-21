@@ -269,9 +269,9 @@ steps:
 
 - `version` 必须为 1（`PlacementVersion`）。未知字段、步骤的采样器或过滤器不读取的字段，以及不是先前步骤的 `input` 或 `to` 都会被拒绝。
 - 形状是 `circle`（`x`、`y`、`radius`）或至少三个 `[x, y]` 顶点的 `polygon`，按奇偶规则判断内部。坐标与距离以格（2D）或世界 XZ 单位（传入地形高度图时，`Y` 存放世界 Z、`Height` 存放世界 Y）表示。grid 与 poisson 步骤在传给 `Points` 的区域上采样；tiles 步骤读取其瓦片图层（无限地图的分块图层从 `StartX`、`StartY` 开始）；surface 步骤在地形高度图的 XZ 范围上采样；path 步骤沿具名 `BezierPath` 采样；shape 步骤在形状所在的位置采样。
-- 变换字段对任何步骤均有效：`rotation` 与 `scale` 是逐点抽取的 `[min, max]` 范围（分别为角度和正的缩放系数），`jitter` 把每个点在该半径的圆内随机偏移，`alignToNormal`（`[0, 1]`）在提供高度图时把每个点的朝上向量从竖直 `+Y`（0）插值对齐到地形表面法线（1）。`PlacementPoint.Euler3D()` 可将 `Normal` 与 `Rotation` 转换为与 `sceneformat.ObjectDoc` 一致的固定轴 `Rz * Ry * Rx` 欧拉角。
+- 变换字段对任何步骤均有效：`rotation` 与 `scale` 是逐点抽取的 `[min, max]` 范围（分别为角度和正的缩放系数），`jitter` 把每个点在该半径的圆内随机偏移，`alignToNormal`（`[0, 1]`）在提供高度图时把每个点的朝上向量从竖直 `+Y`（0）插值对齐到地形表面法线（1），`tilt` 是 `[0, 180]` 内以度为单位的 `[min, max]` 范围，让每个点的朝上轴绕一条方向随机的水平轴倾斜（相对对齐后的朝上向量），`heightOffset` 是以世界单位计的 `[min, max]` 范围，加到每个点的地形高度上（负值表示下沉）。`PlacementPoint.Euler3D()` 可将 `Rotation`、`Tilt`、`TiltAxis` 与 `Normal` 转换为与 `sceneformat.ObjectDoc` 一致的固定轴 `Rz * Ry * Rx` 欧拉角，3D 场景运行器把每个对象放在 `Height + HeightOffset` 处。
 - 生成字段对任何步骤均有效（`prefab`、`mesh`、`tile`、`spawn` 至多设置其一）：`prefab` 生成预制体或实例化 `*.scene.yaml`，`mesh` 生成内置基础几何体或 glTF 模型路径，`tile` 生成不带翻转标志的全局瓦片 ID，`spawn` 为带权重列表，每项指定 `prefab`、`mesh` 或 `tile` 之一（`weight` 默认为 1）。
-- 每个步骤按自己的 `id` 从 `seed` 派生独立的 `random.Stream`，采样器直接从这个流取数，密度、噪声、变换和生成再各自从它派生子流，所有乘加算术避免融合乘加，因此增加、删除或调整步骤顺序不会移动其他步骤的点，给步骤加上变换或生成列表不会移动它的点，同一文件和输入在 amd64 与 arm64 上都能得到逐位相同的点。
+- 每个步骤按自己的 `id` 从 `seed` 派生独立的 `random.Stream`，采样器直接从这个流取数，密度、噪声、变换、倾斜、高度偏移和生成再各自从它派生子流（无缝步骤中按每个点的世界锚点逐点派生），所有乘加算术避免融合乘加，因此增加、删除或调整步骤顺序不会移动其他步骤的点，给步骤加上变换或生成列表不会移动它的点，同一文件和输入在 amd64 与 arm64 上都能得到逐位相同的点。
 
 ### 地形、路径、植被与流式区块
 
@@ -324,11 +324,11 @@ points, err := p.Points(procgen.PlacementInput{
 })
 ```
 
-- **按区块运行时流式生成**：调用 `p.PointsForCell(in, procgen.PlacementCell{X, Y, MinX, MinY, MaxX, MaxY})` 或 `sceneformat.RunPlacementForCell(p, in, part, key, opts)`，即可针对流式分区的单个区块确定性地运行同一份放置文件，边界采用半开区间不重复、结果不依赖其他区块的加载状态。`surface` 的密度采样基于世界对齐的 16 单位分块，因此按区块运行与整张地形运行得到完全一致的点坐标。
-- **场景命令行与编辑器预览**：运行 `go tool game placement run <placement.yaml> <scene.yaml>`（或 `sceneformat.ApplyPlacement`）自动提取场景中的瓦片地图、`path2d` 路径和地形，并将生成的对象写入带明确标记的生成分组（`groups: [placement_generated]`、`properties: {generated: true}`），重复运行时幂等替换且不影响手摆对象。在编辑器中，`OpenPlacementPreview` / `SetPlacementPreview` 会在 2D 与 3D 视口绘制预览点与法线标记，在磁盘上的放置文件变更或编辑场景路径/地形时自动重跑，并通过 `ApplyPlacementPreview` 将生成分组纳入撤销栈写入场景。
+- **按区块运行时流式生成**：调用 `p.PointsForCell(in, procgen.PlacementCell{X, Y, MinX, MinY, MaxX, MaxY})` 或 `sceneformat.RunPlacementForCell(p, in, part, key, opts)`，即可针对流式分区的单个区块确定性地运行同一份放置文件，边界采用半开区间不重复、结果不依赖其他区块的加载状态。无缝步骤（采样器为不带 `count` 的 `grid`、`poisson`、`tiles`、`surface`（不带 `foliageSeed`）或 `path`，以及只读取这类步骤的过滤器）不论区块大小都得到同一个世界：每个点在一个世界锚点上采样（格点或瓦片格、世界对齐的 poisson 分块或 16 单位 surface 分块、路径采样序号），锚点既是点的名字也是其随机数的种子，poisson 间距跨区块边界仍然成立，每个步骤都会在区块之外按下游 `distanceTo` 过滤器与 `jitter` 的作用范围多算一圈。`Points` 把它的区域当作同一个世界的窗口，因此铺满该区域的各区块返回与它相同的点和 ID。`shape` 步骤和带 `count` 的步骤在每个区块内单独采样。
+- **场景命令行与编辑器预览**：运行 `go tool game placement run <placement.yaml> <scene.yaml>`（或 `sceneformat.ApplyPlacement`）自动提取场景中的瓦片地图、`path2d` 路径和地形，把游戏没有传入的每个 `densityMap` 当作放置文件旁的灰度 PNG 读入（`sceneformat.ResolvePlacementDensityMaps`，`RunPlacementForCell` 与编辑器预览也会调用），并将生成的对象写入带明确标记的生成分组（`groups: [placement_generated]`、`properties: {generated: true}`），重复运行时幂等替换且不影响手摆对象。在编辑器中，`OpenPlacementPreview` / `SetPlacementPreview` 会在 2D 与 3D 视口绘制预览点与法线标记，在磁盘上的放置文件变更或编辑场景路径/地形时自动重跑，并通过 `ApplyPlacementPreview` 将生成分组纳入撤销栈写入场景。
 - **植被文件兼容**：现有 `*.foliage.yaml` 文件继续通过 `world3d.ParseFoliage` 与 `world3d.Scatter` 正常工作；`procgen.PlacementFromFoliage(doc)` 可将 `world3d.FoliageDoc` 转换为等价的 `Placement` 管线（以各层自身种子作为 `foliageSeed` 的 `surface` 采样器、可选的 `slope`/`height` 过滤器、`alignToNormal` 与网格生成），其点就是 `world3d.Scatter` 为各层放置的实例；层的密度图以层名提供在 `PlacementInput.DensityMaps` 或 `Heightmap.FoliageDensity` 中。
 
-`Points` 按步骤顺序返回生成步骤的点，每个步骤内部先按 Y 再按 X 排序，ID 形如 `trees-0`（按区块运行时为 `trees@1,2-0`）。放置文件无效或缺少/不匹配所需输入（瓦片地图、图层、属性、高度图、密度图或路径）时，它会返回一个指明步骤字段的错误。`ParsePlacement` 与 `EncodePlacement` 以规范的 2 空格缩进 YAML 逐字节往返。
+`Points` 按步骤顺序返回生成步骤的点，每个步骤内部先按 Y 再按 X 排序，ID 形如 `trees@4,8`（无缝步骤的点，在任何运行中都以其世界锚点命名）或 `trees-0`（其他步骤的点，在区块 (1, 2) 的 `PointsForCell` 运行中为 `trees@1,2-0`）。放置文件无效或缺少/不匹配所需输入（瓦片地图、图层、属性、高度图、密度图或路径）时，它会返回一个指明步骤字段的错误。`ParsePlacement` 与 `EncodePlacement` 以规范的 2 空格缩进 YAML 逐字节往返。
 
 ## 种子
 
