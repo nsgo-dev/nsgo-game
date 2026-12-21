@@ -689,6 +689,8 @@ layers:
 	if !near32(mixer.BusSend("ambient", "reverb"), 0.85) {
 		t.Fatalf("ambient->reverb send inside cave = %v, want 0.85", mixer.BusSend("ambient", "reverb"))
 	}
+	// A send that jumps while its bus sounds ramps across one block, so let the stopped emitter's silent block pass before the impulse starts at the full send.
+	rms(1)
 	if !impFX.Play(audio.Voice{Volume: 1}) {
 		t.Fatal("impFX.Play did not start")
 	}

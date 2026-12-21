@@ -928,6 +928,7 @@ strings:
   audioMixer.effect.bitcrush: Bitcrush
   audioMixer.effect.chorus: Chorus
   audioMixer.effect.compressor: Compressor
+  audioMixer.effect.convolution: Convolution
   audioMixer.effect.delay: Delay
   audioMixer.effect.distortion: Distortion
   audioMixer.effect.eq: EQ

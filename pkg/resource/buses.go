@@ -1,7 +1,9 @@
 package resource
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
@@ -41,6 +43,8 @@ type BusEffect struct {
 	Delay *DelayEffect `yaml:"delay,omitempty"`
 	// Reverb is a room reverb (sound.Reverb).
 	Reverb *ReverbEffect `yaml:"reverb,omitempty"`
+	// Convolution reverberates with a recorded or baked impulse response file (sound.Convolution).
+	Convolution *ConvolutionEffect `yaml:"convolution,omitempty"`
 	// Gain scales every sample (sound.Gain).
 	Gain *GainEffect `yaml:"gain,omitempty"`
 	// Bitcrush lowers bit depth and sample rate (sound.Bitcrush).
@@ -322,6 +326,24 @@ type ReverbEffect struct {
 	Wet      float64 `yaml:"wet"`
 }
 
+// ConvolutionEffect is a convolution reverb whose room is an impulse response WAV file.
+type ConvolutionEffect struct {
+	// IR is the impulse response's slash-separated path from the project root, such as rooms/hall.ir.wav: a mono or stereo PCM or float WAV of at most 10 seconds.
+	IR string `yaml:"ir"`
+	// Wet is the dry/wet mix from 0 to 1; a send bus uses 1.
+	Wet float64 `yaml:"wet"`
+
+	ir *sound.ImpulseResponse
+}
+
+// ImpulseResponse returns the impulse response BusLayout.LoadImpulseResponses read from IR, or nil before it has.
+func (c *ConvolutionEffect) ImpulseResponse() *sound.ImpulseResponse {
+	if c == nil {
+		return nil
+	}
+	return c.ir
+}
+
 // GainEffect scales every sample by Factor.
 type GainEffect struct {
 	// Factor is the scale; it must be finite and non-negative.
@@ -438,7 +460,7 @@ func finite64(v float64) bool { return v == v && v-v == 0 }
 
 func (e *BusEffect) validateAt(ePath, busName string, idx int) error {
 	set := 0
-	for _, p := range []bool{e.LowPass != nil, e.HighPass != nil, e.Delay != nil, e.Reverb != nil, e.Gain != nil, e.Bitcrush != nil,
+	for _, p := range []bool{e.LowPass != nil, e.HighPass != nil, e.Delay != nil, e.Reverb != nil, e.Convolution != nil, e.Gain != nil, e.Bitcrush != nil,
 		e.BandPass != nil, e.Notch != nil, e.PeakingEQ != nil, e.LowShelf != nil, e.HighShelf != nil, e.EQ != nil,
 		e.Compressor != nil, e.Limiter != nil, e.Distortion != nil, e.Chorus != nil, e.Phaser != nil, e.PitchShift != nil,
 		e.Panner != nil, e.StereoWidth != nil, e.Binaural != nil, e.Custom != nil} {
@@ -447,7 +469,7 @@ func (e *BusEffect) validateAt(ePath, busName string, idx int) error {
 		}
 	}
 	if set != 1 {
-		return loaderr.Errorf(ePath, "set exactly one effect on each entry: lowPass, highPass, delay, reverb, gain, bitcrush, bandPass, notch, peakingEq, lowShelf, highShelf, eq, compressor, limiter, distortion, chorus, phaser, pitchShift, panner, stereoWidth, binaural or custom", "resource: bus %q effect %d: exactly one effect must be set, got %d", busName, idx, set)
+		return loaderr.Errorf(ePath, "set exactly one effect on each entry: lowPass, highPass, delay, reverb, convolution, gain, bitcrush, bandPass, notch, peakingEq, lowShelf, highShelf, eq, compressor, limiter, distortion, chorus, phaser, pitchShift, panner, stereoWidth, binaural or custom", "resource: bus %q effect %d: exactly one effect must be set, got %d", busName, idx, set)
 	}
 	switch {
 	case e.LowPass != nil:
@@ -475,6 +497,14 @@ func (e *BusEffect) validateAt(ePath, busName string, idx int) error {
 				field = ePath + ".reverb.wet"
 			}
 			return loaderr.Errorf(field, "set reverb roomSize, damping, and wet to numbers in [0, 1]", "resource: bus %q effect %d: reverb roomSize, damping and wet must be in [0, 1]", busName, idx)
+		}
+	case e.Convolution != nil:
+		c := e.Convolution
+		if c.IR == "" || !fs.ValidPath(c.IR) || c.IR == "." {
+			return loaderr.Errorf(ePath+".convolution.ir", "set convolution.ir to the impulse response WAV's slash-separated path from the project root, such as rooms/hall.ir.wav", "resource: bus %q effect %d: convolution ir %q is not a valid project path", busName, idx, c.IR)
+		}
+		if !unit64(c.Wet) {
+			return loaderr.Errorf(ePath+".convolution.wet", "set convolution.wet to a number in [0, 1]", "resource: bus %q effect %d: convolution wet %v must be in [0, 1]", busName, idx, c.Wet)
 		}
 	case e.Gain != nil:
 		if !finite64(e.Gain.Factor) || e.Gain.Factor < 0 {
@@ -671,7 +701,33 @@ func (f *FilterEffect) validateAt(fPath, name, busName string, idx int) error {
 	return nil
 }
 
-// Effect returns the sound.BusEffect the entry describes, or nil when no field is set.
+// LoadImpulseResponses reads the impulse response file of every convolution effect from fsys, a file system rooted at the project, so Effect, Chain, Apply and ApplySoftware can build those effects. Library.Load, Library.Reload and asset groups that load through a Library call it; code that parses a layout itself calls it before applying the layout. It stops at the first file that is missing or unreadable and returns a *loaderr.Error whose Field is that effect's convolution.ir.
+func (b *BusLayout) LoadImpulseResponses(fsys fs.FS) error {
+	if b == nil {
+		return nil
+	}
+	for i := range b.Buses {
+		bus := &b.Buses[i]
+		for j := range bus.Effects {
+			c := bus.Effects[j].Convolution
+			if c == nil {
+				continue
+			}
+			ir, err := sound.LoadImpulseResponse(fsys, c.IR)
+			if err != nil {
+				fix := "export the impulse response as a mono or stereo PCM or float WAV of at most 10 seconds"
+				if errors.Is(err, fs.ErrNotExist) {
+					fix = fmt.Sprintf("add the impulse response at %s or set convolution.ir to an existing WAV file", c.IR)
+				}
+				return loaderr.Errorf(fmt.Sprintf("buses[%d].effects[%d].convolution.ir", i, j), fix, "resource: bus %q effect %d: %w", bus.Name, j, err)
+			}
+			c.ir = ir
+		}
+	}
+	return nil
+}
+
+// Effect returns the sound.BusEffect the entry describes, or nil when no field is set or the entry is a convolution whose impulse response BusLayout.LoadImpulseResponses has not read.
 func (e *BusEffect) Effect() sound.BusEffect {
 	switch {
 	case e == nil:
@@ -684,6 +740,11 @@ func (e *BusEffect) Effect() sound.BusEffect {
 		return sound.Delay(time.Duration(e.Delay.Seconds*float64(time.Second)), e.Delay.Feedback, e.Delay.Wet)
 	case e.Reverb != nil:
 		return sound.Reverb(e.Reverb.RoomSize, e.Reverb.Damping, e.Reverb.Wet)
+	case e.Convolution != nil:
+		if e.Convolution.ir == nil {
+			return nil
+		}
+		return sound.Convolution(e.Convolution.ir, e.Convolution.Wet)
 	case e.Gain != nil:
 		return sound.Gain(e.Gain.Factor)
 	case e.Bitcrush != nil:

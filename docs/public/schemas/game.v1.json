@@ -963,6 +963,28 @@
       ],
       "additionalProperties": false
     },
+    "Convolution": {
+      "description": "Convolution is a convolution reverb (sound.Convolution) whose room is an impulse response WAV file, loaded by File.LoadImpulseResponses.",
+      "type": "object",
+      "properties": {
+        "ir": {
+          "description": "IR is the impulse response's slash-separated path from the project root, such as rooms/hall.ir.wav: a mono or stereo PCM or float WAV of at most 10 seconds.",
+          "type": "string",
+          "minLength": 1
+        },
+        "wet": {
+          "description": "Wet is the wet mix level in [0, 1]; a send bus uses 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "ir",
+        "wet"
+      ],
+      "additionalProperties": false
+    },
     "CustomEffect": {
       "description": "CustomEffect configures a plugin-registered sound.BusEffect by its namespaced type and parameters.",
       "type": "object",
@@ -1306,6 +1328,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/Reverb"
+            }
+          ]
+        },
+        "convolution": {
+          "description": "Convolution reverberates with a recorded or baked impulse response file.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Convolution"
             }
           ]
         },

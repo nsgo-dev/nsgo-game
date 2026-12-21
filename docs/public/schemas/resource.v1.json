@@ -1857,6 +1857,14 @@
                 }
               ]
             },
+            "convolution": {
+              "description": "Convolution reverberates with a recorded or baked impulse response file (sound.Convolution).",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/ConvolutionEffect"
+                }
+              ]
+            },
             "gain": {
               "description": "Gain scales every sample (sound.Gain).",
               "allOf": [
@@ -2046,6 +2054,21 @@
             "sidechain": {
               "description": "Sidechain optionally names another bus in this layout whose level keys the compressor.",
               "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "ConvolutionEffect": {
+          "description": "ConvolutionEffect is a convolution reverb whose room is an impulse response WAV file.",
+          "type": "object",
+          "properties": {
+            "ir": {
+              "description": "IR is the impulse response's slash-separated path from the project root, such as rooms/hall.ir.wav: a mono or stereo PCM or float WAV of at most 10 seconds.",
+              "type": "string"
+            },
+            "wet": {
+              "description": "Wet is the dry/wet mix from 0 to 1; a send bus uses 1.",
+              "type": "number"
             }
           },
           "additionalProperties": false
@@ -4636,6 +4659,14 @@
             }
           ]
         },
+        "convolution": {
+          "description": "Convolution reverberates with a recorded or baked impulse response file (sound.Convolution).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ConvolutionEffect"
+            }
+          ]
+        },
         "gain": {
           "description": "Gain scales every sample (sound.Gain).",
           "allOf": [
@@ -4867,6 +4898,21 @@
         "sidechain": {
           "description": "Sidechain optionally names another bus in this layout whose level keys the compressor.",
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConvolutionEffect": {
+      "description": "ConvolutionEffect is a convolution reverb whose room is an impulse response WAV file.",
+      "type": "object",
+      "properties": {
+        "ir": {
+          "description": "IR is the impulse response's slash-separated path from the project root, such as rooms/hall.ir.wav: a mono or stereo PCM or float WAV of at most 10 seconds.",
+          "type": "string"
+        },
+        "wet": {
+          "description": "Wet is the dry/wet mix from 0 to 1; a send bus uses 1.",
+          "type": "number"
         }
       },
       "additionalProperties": false

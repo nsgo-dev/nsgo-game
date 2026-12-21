@@ -229,7 +229,7 @@ The sound buses a `sound.Mixer` plays through, optional default 3D spatializatio
 - Dynamics: `compressor` (`thresholdDb`, `ratio` above 1, `attackMs`, `releaseMs`, and optional `sidechain` naming another bus in the layout; missing buses and cycles are refused) and `limiter` (`ceilingDb` and optional `releaseMs` for a lookahead true-peak limiter).
 - Drive and movement: `distortion` (`shape` is `clip`, `tanh` or `fold`, plus `driveDb` and `mix`), `panner` (`pan` from -1 to 1), `stereoWidth` (`width` from 0 to 4) and `binaural` (`azimuthDeg` from -180 to 180 and `elevationDeg` from -90 to 90).
 - Modulation and tuning: `chorus` (`rateHz`, `depthMs`, `mix`), `phaser` (`rateHz`, `mix`, `feedback` up to 0.9) and `pitchShift` (`semitones` from -48 to 48).
-- Utility: `delay` (`seconds`, `feedback`, `wet`), `reverb` (`roomSize`, `damping`, `wet`), `gain` (`factor`) and `bitcrush` (`bits`, `downsample`).
+- Utility: `delay` (`seconds`, `feedback`, `wet`), `reverb` (`roomSize`, `damping`, `wet`), `convolution` (`ir`, the impulse response WAV's path from the project root, and `wet`), `gain` (`factor`) and `bitcrush` (`bits`, `downsample`).
 - Plugin effects: `custom` (`type` namespaced as `<plugin>.<name>` and registered with `sound.RegisterEffect`, plus optional free-form `params`). Validation calls the registered effect factory so missing plugins or bad parameters fail at load with the field path, and `Encode` writes `params` keys in sorted byte order.
 
 ```yaml
@@ -247,7 +247,7 @@ buses:
           wet: 0.2
 ```
 
-`BusLayout.Apply(mixer)` sets each bus's chain with `SetGroupEffects` and applies `spatialMode` when set; a bus with no effects clears its chain. `BusLayout.ApplySoftware(softwareMixer)` installs the stateful chains (including sidechain compressors, lookahead limiters, and binaural effects) and applies `spatialMode` on a `sound.SoftwareMixer`. Volumes stay the player's own settings.
+`Library.Load` reads each `convolution`'s impulse response from the library's file system and refuses a layout whose IR is missing or unreadable, with the file, line and `convolution.ir` field; a layout parsed by hand calls `LoadImpulseResponses(fsys)` first. `BusLayout.Apply(mixer)` sets each bus's chain with `SetGroupEffects` and applies `spatialMode` when set; a bus with no effects clears its chain. `BusLayout.ApplySoftware(softwareMixer)` installs the stateful chains (including sidechain compressors, lookahead limiters, and binaural effects) and applies `spatialMode` on a `sound.SoftwareMixer`. Volumes stay the player's own settings.
 
 ### music
 
