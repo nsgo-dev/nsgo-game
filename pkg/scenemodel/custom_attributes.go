@@ -14,11 +14,16 @@ import (
 
 // customFromGLTF converts a glTF primitive's underscore-prefixed attributes into render3d.Mesh.Custom, or returns nil when it has none. Normalized unsigned bytes and shorts keep their format so ExportGLB writes them back unchanged; every other component type becomes VertexAttributeFloat, holding the values the accessor decodes to.
 func customFromGLTF(prim *gltf.Primitive) map[string]render3d.VertexAttribute {
-	if len(prim.Custom) == 0 {
+	return customAttributesFromGLTF(prim.Custom)
+}
+
+// customAttributesFromGLTF converts decoded glTF application-specific attributes, of a primitive or of a node's instances, as customFromGLTF describes, or returns nil when attrs is empty.
+func customAttributesFromGLTF(attrs map[string]gltf.CustomAttribute) map[string]render3d.VertexAttribute {
+	if len(attrs) == 0 {
 		return nil
 	}
-	out := make(map[string]render3d.VertexAttribute, len(prim.Custom))
-	for name, a := range prim.Custom {
+	out := make(map[string]render3d.VertexAttribute, len(attrs))
+	for name, a := range attrs {
 		format := render3d.VertexAttributeFloat
 		switch {
 		case a.Normalized && a.ComponentType == gltf.ComponentUnsignedByte:
@@ -75,9 +80,13 @@ func hashCustom(attrs map[string]render3d.VertexAttribute) [32]byte {
 
 // exportCustomAttributes writes each of m's custom attributes as a vertex accessor named after it into attrs, in name order. Normalized formats are written with each element padded to a 4-byte boundary, as glTF requires of vertex attributes.
 func (e *glbExporter) exportCustomAttributes(m *render3d.Mesh, attrs map[string]int) {
-	n := len(m.Positions)
-	for _, name := range slices.Sorted(maps.Keys(m.Custom)) {
-		a := m.Custom[name]
+	e.writeCustomAttributes(m.Custom, len(m.Positions), true, attrs)
+}
+
+// writeCustomAttributes writes each of custom, holding n elements, as an accessor named after it into attrs, in name order. With vertex set the bufferViews target ARRAY_BUFFER and normalized formats pad each element to a 4-byte boundary, as glTF requires of vertex attributes; otherwise, as for EXT_mesh_gpu_instancing attributes, the bufferViews have no target and pack their elements tightly, since only vertex attribute bufferViews may set byteStride.
+func (e *glbExporter) writeCustomAttributes(custom map[string]render3d.VertexAttribute, n int, vertex bool, attrs map[string]int) {
+	for _, name := range slices.Sorted(maps.Keys(custom)) {
+		a := custom[name]
 		acc := exportGLTFAccessor{Count: n, Type: string(vecAccessorType(a.Components))}
 		var compSize int
 		switch a.Format {
@@ -89,7 +98,10 @@ func (e *glbExporter) exportCustomAttributes(m *render3d.Mesh, attrs map[string]
 			acc.ComponentType, compSize = int(gltf.ComponentFloat), 4
 		}
 		elem := a.Components * compSize
-		stride := (elem + 3) &^ 3
+		stride, target := elem, 0
+		if vertex {
+			stride, target = (elem+3)&^3, 34962
+		}
 		buf := make([]byte, n*stride)
 		for i := range n {
 			for c := range a.Components {
@@ -109,7 +121,7 @@ func (e *glbExporter) exportCustomAttributes(m *render3d.Mesh, attrs map[string]
 		if stride != elem {
 			byteStride = stride
 		}
-		acc.BufferView = e.addStridedBufferView(buf, 34962, byteStride)
+		acc.BufferView = e.addStridedBufferView(buf, target, byteStride)
 		attrs[name] = e.addAccessor(acc)
 	}
 }

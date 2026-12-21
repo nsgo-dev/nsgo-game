@@ -209,6 +209,10 @@ To write meshopt, pass a `.glb` to `gltf.CompressGLB`, or set `Meshopt` in `scen
   - Look up variants by name with `Document.VariantIndex(name)` and resolve materials without mutating `Primitive.Material` via `Document.MaterialForPrimitive(prim, variantIndex)`, `Document.MaterialForVariant(prim, name)`, `Document.MeshMaterials(meshIndex, variantIndex)`, and `Document.ResolveVariantMaterials(variantIndex)`. Any unmapped primitive or out-of-range/negative variant falls back to `Primitive.Material`.
   - Spec constraints are enforced at load time: non-empty `variants` and `mappings` arrays, required variant `name`, valid material and variant indices, and at most one mapping per variant on any primitive.
 
+## GPU instancing
+
+A node with `EXT_mesh_gpu_instancing` loads its TRANSLATION, ROTATION and SCALE into `Node.Instances`, with `_`-prefixed attributes as custom attributes, and becomes one `scenemodel.Drawable` whose `Instances` the `Renderer` draws in one call per primitive, tinting each copy by a `_COLOR` attribute. Picking and bounds cover every copy, and `ExportGLB` writes the extension back. Instanced parts cast no shadows and skip vertex colors, normal maps, lightmaps, coarser LODs and custom shaders, and an instanced node cannot be skinned.
+
 ## Material extensions
 
 `game/gltf` accepts fourteen material extensions in `extensionsUsed` and `extensionsRequired`:

@@ -1233,9 +1233,16 @@ type Renderer struct {
 	foliageShadowVPScratch [64]byte
 	foliageWind            FoliageWind
 	foliageInteractors     []FoliageInteractor
-	furVertScratch         []byte
-	lines                  rendererLines
-	pointClouds            rendererPointClouds
+	// instMatScratch, instMirMatScratch and the color scratches hold an instanced drawable's instance matrices and colors while uploadInstances splits them by winding, and instCustomScratch its instances' custom values.
+	instMatScratch       []math3d.Mat4
+	instMirMatScratch    []math3d.Mat4
+	instColorScratch     []core.Color
+	instKeepColorScratch []core.Color
+	instMirColorScratch  []core.Color
+	instCustomScratch    []math3d.Vec4
+	furVertScratch       []byte
+	lines                rendererLines
+	pointClouds          rendererPointClouds
 
 	// PBR lightmap resources shared by every Built carrying baked lightmaps, allocated by ensureLightmapPipelines on the first one; each handle owns its lightmap meshes, materials and textures.
 	lmLightBuf     *render3d.GPULightBuffer
@@ -3884,6 +3891,9 @@ func (r *Renderer) SetShading(s Shading) error {
 			return err
 		}
 	}
+	if err := r.ensureInstancedPipelines(s); err != nil {
+		return err
+	}
 	r.shading = s
 	if r.recordingManifest {
 		r.captureCompiledVariants()
@@ -4119,6 +4129,14 @@ func (r *Renderer) updateVisibility() {
 		}
 		if pr := r.partRecordFor(rd.ID); pr != nil && pr.objIdx != 0 {
 			r.visibleObjScratch = append(r.visibleObjScratch, pr.objIdx)
+		}
+	}
+	for _, hSlot := range r.activeHandles {
+		he := &r.handles[hSlot]
+		for ii := range he.instanced {
+			if gi := &he.instanced[ii]; gi.visible && gi.objIdx != 0 {
+				r.visibleObjScratch = append(r.visibleObjScratch, gi.objIdx)
+			}
 		}
 	}
 	if r.frameEyeIndex > 1 {
@@ -5215,6 +5233,9 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 	}
 	r.prepareLines(cam, viewMask)
 	r.preparePointClouds(cam, viewMask)
+	if err := r.prepareInstanced(cam, viewMask, probeSet, skyCube, skyTex, envIBL, writeGPU); err != nil {
+		return render3d.RenderStats{}, err
+	}
 	// RenderStats reports render3d's live GPU resource totals (render3d.ResourceTotals), which render3d.Resources and frame captures sum to; the renderer's own resident counts stand in only when nothing is tracked.
 	if r.plan.Stats.TextureBytes == 0 && r.plan.Stats.BufferBytes == 0 {
 		// The lightmap light buffer's cookie atlas grows when its rig first carries a projector, so it is read here rather than folded into fixedTextureBytes.
@@ -6230,7 +6251,7 @@ func (r *Renderer) drawList(pass *gpu.RenderPass, draws []render3d.ResolvedDraw,
 	st.unbindFrameGroup(pass, r.cam.BindGroup())
 }
 
-// DrawOpaque records the opaque, cutout and alpha-hashed parts Prepare planned into pass, followed by their inverted-hull outlines (none in ShadingDepth, ShadingNormal and ShadingObjectID), along with any visible terrain chunks, static fur strands and opaque/cutout foliage, then the scene decals projected onto them (none in auxiliary passes), and last the opaque and cutout parts that do not test depth. Eligible multi-instance opaque batches are submitted automatically through a shared GPU instance buffer; callers submitting multiple Prepare/DrawOpaque pairs into one command encoder must call BeginFrame once per submitted frame/encoder.
+// DrawOpaque records the opaque, cutout and alpha-hashed parts Prepare planned into pass, followed by their inverted-hull outlines (none in ShadingDepth, ShadingNormal and ShadingObjectID), along with any visible terrain chunks, static fur strands, opaque/cutout foliage and instanced parts (Drawable.Instances), then the scene decals projected onto them (none in auxiliary passes), and last the opaque and cutout parts that do not test depth. Eligible multi-instance opaque batches are submitted automatically through a shared GPU instance buffer; callers submitting multiple Prepare/DrawOpaque pairs into one command encoder must call BeginFrame once per submitted frame/encoder.
 func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
@@ -6249,13 +6270,14 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	r.drawFursOpaque(pass)
 	r.drawLinesOpaque(pass)
 	r.drawPointCloudsOpaque(pass)
+	r.drawInstanced(pass, false)
 	r.drawDecals(pass)
 	r.drawOpaqueBatched(pass, true)
 	r.drawLinesOpaqueOverlay(pass)
 	r.drawPointCloudsOpaqueOverlay(pass)
 }
 
-// DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and live 3D particle emitters (both built into the scene and set via SetParticles3D), and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID unless SetOverrideMaterial is active. DrawTransmissive draws the transmissive parts, before it.
+// DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and instanced parts and live 3D particle emitters (both built into the scene and set via SetParticles3D), and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID unless SetOverrideMaterial is active. DrawTransmissive draws the transmissive parts, before it.
 func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
@@ -6283,7 +6305,7 @@ func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	r.drawPointCloudsTransparentOverlay(pass)
 }
 
-// Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks, static fur strands and opaque foliage) first, then the transmissive ones and then the blended ones, each back to front, along with any live 3D particle emitters (both built into the scene and set via SetParticles3D). pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.
+// Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks, static fur strands, opaque foliage and instanced parts) first, then the transmissive ones and then the blended ones, each back to front, along with any live 3D particle emitters (both built into the scene and set via SetParticles3D). pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.
 //
 // Transmissive parts (HasTransmission) show the background RecordTransmissionBackground recorded this frame; call it before beginning pass, or they show a black background. RecordScene does this itself.
 func (r *Renderer) Draw(pass *gpu.RenderPass) {
@@ -6292,7 +6314,7 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	}
 	r.syncDirtyParticles()
 	overrideActive := r.activeOverrideMaterial() != nil
-	if len(r.plan.Opaque) > 0 || (!overrideActive && (len(r.terrains) > 0 || r.hasVisibleFur() || r.hasVisibleOpaqueLines() || r.hasVisibleOpaquePointClouds())) {
+	if len(r.plan.Opaque) > 0 || (!overrideActive && (len(r.terrains) > 0 || r.hasVisibleFur() || r.hasVisibleOpaqueLines() || r.hasVisibleOpaquePointClouds() || r.hasInstanced(false))) {
 		r.DrawOpaque(pass)
 	}
 	if len(r.transmissive) > 0 {

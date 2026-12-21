@@ -373,6 +373,9 @@ func (r *Renderer) RecordDepthPrepass(target render3d.ShadowPassTarget) error {
 			}
 		}
 	}
+	instSolid, instMasked := r.instancedDepthMasks()
+	foliageSolidMask |= instSolid
+	foliageMaskMask |= instMasked
 	if err := r.ensureDepthPrepassPipelines(solidMask, maskMask, coloredSolidMask, coloredMaskMask, foliageSolidMask, foliageMaskMask); err != nil {
 		r.sceneGroup = r.sceneGroupWhite
 		return err
@@ -400,6 +403,7 @@ func (r *Renderer) RecordDepthPrepass(target render3d.ShadowPassTarget) error {
 		r.drawTerrainsDepth(pass)
 		r.drawFursDepth(pass)
 		r.drawOpaqueFoliageDepth(pass)
+		r.drawInstancedDepth(pass)
 		pass.End()
 	}
 
