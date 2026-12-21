@@ -25,6 +25,62 @@ const maxWheels = 32
 // maxGears bounds TransmissionConfig.GearRatios so a malformed file cannot ask for unbounded gears.
 const maxGears = 16
 
+// maxSteerCurvePoints bounds Config.SteerCurve so a malformed file cannot ask for unbounded interpolation work.
+const maxSteerCurvePoints = 32
+
+// WheelCastMode selects the geometry swept from each wheel anchor to find ground contact.
+type WheelCastMode string
+
+const (
+	// WheelCastRay casts a single ray along the suspension axis (default when empty).
+	WheelCastRay WheelCastMode = "ray"
+	// WheelCastSphere sweeps a sphere of WheelConfig.Radius along the suspension travel.
+	WheelCastSphere WheelCastMode = "sphere"
+	// WheelCastCylinder sweeps a steered wheel cylinder of WheelConfig.Radius and WheelConfig.Width along the suspension travel.
+	WheelCastCylinder WheelCastMode = "cylinder"
+)
+
+// AntiRollBarConfig couples a left and right wheel on an axle so asymmetric
+// suspension compression transfers roll-resisting load across the axle (sway bar).
+type AntiRollBarConfig struct {
+	// LeftWheel is the index into Config.Wheels for the left wheel.
+	LeftWheel int `yaml:"leftWheel"`
+	// RightWheel is the index into Config.Wheels for the right wheel (distinct from LeftWheel).
+	RightWheel int `yaml:"rightWheel"`
+	// Stiffness is the anti-roll bar spring rate in newtons per meter of left-right compression difference (>= 0).
+	Stiffness float32 `yaml:"stiffness"`
+}
+
+// SteerCurvePoint is one (speed, scale) sample on a speed-sensitive steering curve.
+type SteerCurvePoint struct {
+	// Speed is the forward speed magnitude in m/s (>= 0).
+	Speed float32 `yaml:"speed"`
+	// Scale multiplies MaxSteerAngle at Speed, in [0, 1].
+	Scale float32 `yaml:"scale"`
+}
+
+// TireCurveConfig configures longitudinal and lateral slip-dependent tire grip
+// curves: full peak grip up to optimal slip, transitioning smoothly to a lower
+// kinetic sliding grip plateau at high slip.
+type TireCurveConfig struct {
+	// LongitudinalPeakSlip is the longitudinal slip ratio at peak traction, in (0, 0.99] (0 defaults to 0.12).
+	LongitudinalPeakSlip float32 `yaml:"longitudinalPeakSlip,omitempty"`
+	// LongitudinalPeakGrip scales tire friction at LongitudinalPeakSlip (> 0; 0 defaults to 1.0).
+	LongitudinalPeakGrip float32 `yaml:"longitudinalPeakGrip,omitempty"`
+	// LongitudinalSlideSlip is the longitudinal slip ratio where grip reaches LongitudinalSlideGrip, in (LongitudinalPeakSlip, 1] (0 defaults to max(0.6, min(1.0, LongitudinalPeakSlip+0.2))).
+	LongitudinalSlideSlip float32 `yaml:"longitudinalSlideSlip,omitempty"`
+	// LongitudinalSlideGrip scales tire friction in full longitudinal slip, in (0, LongitudinalPeakGrip] (0 defaults to 0.75 * LongitudinalPeakGrip).
+	LongitudinalSlideGrip float32 `yaml:"longitudinalSlideGrip,omitempty"`
+	// LateralPeakSlipAngle is the lateral slip angle in degrees at peak cornering grip, in (0, 60] (0 defaults to 10).
+	LateralPeakSlipAngle float32 `yaml:"lateralPeakSlipAngle,omitempty"`
+	// LateralPeakGrip scales lateral tire friction at LateralPeakSlipAngle (> 0; 0 defaults to 1.0).
+	LateralPeakGrip float32 `yaml:"lateralPeakGrip,omitempty"`
+	// LateralSlideSlipAngle is the lateral slip angle in degrees where lateral grip reaches LateralSlideGrip, in (LateralPeakSlipAngle, 90] (0 defaults to max(30, min(90, LateralPeakSlipAngle+15))).
+	LateralSlideSlipAngle float32 `yaml:"lateralSlideSlipAngle,omitempty"`
+	// LateralSlideGrip scales lateral tire friction in full lateral slide, in (0, LateralPeakGrip] (0 defaults to 0.72 * LateralPeakGrip).
+	LateralSlideGrip float32 `yaml:"lateralSlideGrip,omitempty"`
+}
+
 // DifferentialConfig couples two driven wheels with open, limited-slip (LSD), or locked torque distribution.
 type DifferentialConfig struct {
 	// LeftWheel is the index into Config.Wheels for the left output shaft.
@@ -201,14 +257,28 @@ type Config struct {
 	SteerRate float32 `yaml:"steerRate"`
 	// Drag is the aerodynamic drag coefficient: the drag force is Drag * speed² against the velocity (>= 0).
 	Drag float32 `yaml:"drag"`
+	// Downforce is the aerodynamic downforce coefficient: the downward force along the chassis' down axis is Downforce * forwardSpeed² (>= 0).
+	Downforce float32 `yaml:"downforce,omitempty"`
 	// RollingResistance is the rolling resistance coefficient applied against each grounded wheel's rolling speed, as a fraction of its load (>= 0).
 	RollingResistance float32 `yaml:"rollingResistance"`
 	// RollInfluence scales how much lateral tire force rolls the chassis, in [0, 1]: 0 applies it at the center of mass' height, 1 at the contact point.
 	RollInfluence float32 `yaml:"rollInfluence"`
 	// AngularDamping damps the chassis' angular velocity (>= 0), as physics3d.Body.AngularDamping.
 	AngularDamping float32 `yaml:"angularDamping"`
+	// WheelCast selects "ray" (default when empty), "sphere", or "cylinder" wheel contact sweeps.
+	WheelCast WheelCastMode `yaml:"wheelCast,omitempty"`
+	// Ackermann blends geometric Ackermann steering in [0, 1] (0 = parallel steered wheels, 1 = full Ackermann so the inner wheel steers tighter than the outer wheel).
+	Ackermann float32 `yaml:"ackermann,omitempty"`
+	// HighSpeedSteerFactor optionally attenuates MaxSteerAngle linearly down toward this factor at MaxSpeed, in (0, 1] (0 disables linear attenuation; SteerCurve takes precedence when set).
+	HighSpeedSteerFactor float32 `yaml:"highSpeedSteerFactor,omitempty"`
+	// SteerCurve optionally maps strictly ascending speeds in m/s to steering angle scale factors in [0, 1] (at least 2 points when set); takes precedence over HighSpeedSteerFactor.
+	SteerCurve []SteerCurvePoint `yaml:"steerCurve,omitempty"`
 	// Wheels lists the wheels in a fixed order (1 to 32, unique names).
 	Wheels []WheelConfig `yaml:"wheels"`
+	// AntiRollBars optionally couples pairs of left/right wheels to resist chassis roll during cornering without stiffening symmetric two-wheel bump compression.
+	AntiRollBars []AntiRollBarConfig `yaml:"antiRollBars,omitempty"`
+	// TireCurve optionally enables slip-ratio and slip-angle dependent tire grip curves.
+	TireCurve *TireCurveConfig `yaml:"tireCurve,omitempty"`
 	// Differentials optionally couples pairs of driven wheels with open, limited-slip, or locked torque distribution.
 	Differentials []DifferentialConfig `yaml:"differentials,omitempty"`
 	// Transmission optionally enables a multi-gear gearbox, final drive, and engine RPM / torque curve.
@@ -229,6 +299,8 @@ type WheelConfig struct {
 	Anchor [3]float32 `yaml:"anchor,flow"`
 	// Radius is the wheel radius (> 0).
 	Radius float32 `yaml:"radius"`
+	// Width is the wheel tire width in meters used when Config.WheelCast is "cylinder" (>= 0; 0 defaults to 0.6 * Radius).
+	Width float32 `yaml:"width,omitempty"`
 	// RestLength is the suspension length with no load (>= 0); the wheel ray is RestLength + Radius long.
 	RestLength float32 `yaml:"restLength"`
 	// Stiffness is the spring rate in newtons per meter of compression (> 0).
@@ -323,6 +395,7 @@ func (cfg *Config) Validate() error {
 		{"reverseForce", cfg.ReverseForce},
 		{"brakeForce", cfg.BrakeForce},
 		{"drag", cfg.Drag},
+		{"downforce", cfg.Downforce},
 		{"rollingResistance", cfg.RollingResistance},
 		{"angularDamping", cfg.AngularDamping},
 	} {
@@ -349,6 +422,20 @@ func (cfg *Config) Validate() error {
 		return err
 	}
 	if err := inRange("maxSteerAngle", cfg.MaxSteerAngle, 0, 80); err != nil {
+		return err
+	}
+	switch cfg.WheelCast {
+	case "", WheelCastRay, WheelCastSphere, WheelCastCylinder:
+	default:
+		return loaderr.Errorf("wheelCast", `set wheelCast to "ray", "sphere", or "cylinder"`, "vehicle3d: unsupported wheelCast %q", cfg.WheelCast)
+	}
+	if err := inRange("ackermann", cfg.Ackermann, 0, 1); err != nil {
+		return err
+	}
+	if err := zeroOrInRange("highSpeedSteerFactor", "highSpeedSteerFactor", cfg.HighSpeedSteerFactor, 0, 1); err != nil {
+		return err
+	}
+	if err := validateSteerCurve(cfg.SteerCurve); err != nil {
 		return err
 	}
 	if len(cfg.Wheels) == 0 {
@@ -381,6 +468,14 @@ func (cfg *Config) Validate() error {
 	if cfg.Track != nil && cfg.Assists != nil {
 		return loaderr.Errorf("assists", "omit assists when track is set; ABS/TCS/ESC apply only to wheeled vehicles", "vehicle3d: assists cannot be combined with track")
 	}
+	if err := validateAntiRollBars(cfg.AntiRollBars, len(cfg.Wheels)); err != nil {
+		return err
+	}
+	if cfg.TireCurve != nil {
+		if err := cfg.TireCurve.validate(); err != nil {
+			return err
+		}
+	}
 	if err := validateDifferentials(cfg.Differentials, len(cfg.Wheels)); err != nil {
 		return err
 	}
@@ -403,6 +498,147 @@ func (cfg *Config) Validate() error {
 		if err := cfg.Motorcycle.validate(len(cfg.Wheels)); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func validateSteerCurve(curve []SteerCurvePoint) error {
+	if len(curve) == 0 {
+		return nil
+	}
+	if len(curve) == 1 {
+		return loaderr.Errorf("steerCurve", "provide at least 2 points in steerCurve, or omit it", "vehicle3d: steerCurve must have at least 2 points")
+	}
+	if len(curve) > maxSteerCurvePoints {
+		return loaderr.Errorf("steerCurve", fmt.Sprintf("reduce steerCurve to at most %d points", maxSteerCurvePoints), "vehicle3d: steerCurve has %d points (max %d)", len(curve), maxSteerCurvePoints)
+	}
+	for i, pt := range curve {
+		pPath := loaderr.Path("steerCurve", i)
+		if err := nonNegative(loaderr.Join(pPath, "speed"), "speed", pt.Speed); err != nil {
+			return err
+		}
+		if !finite(pt.Scale) || pt.Scale < 0 || pt.Scale > 1 {
+			return loaderr.Errorf(loaderr.Join(pPath, "scale"), "set scale to a finite number in [0, 1]", "vehicle3d: steerCurve[%d].scale must be in [0, 1], got %v", i, pt.Scale)
+		}
+		if i > 0 && pt.Speed <= curve[i-1].Speed {
+			return loaderr.Errorf(loaderr.Join(pPath, "speed"), "order steerCurve points by strictly ascending speed", "vehicle3d: steerCurve[%d].speed (%v) must be > steerCurve[%d].speed (%v)", i, pt.Speed, i-1, curve[i-1].Speed)
+		}
+	}
+	return nil
+}
+
+func validateAntiRollBars(bars []AntiRollBarConfig, nWheels int) error {
+	if len(bars) == 0 {
+		return nil
+	}
+	used := make([]bool, nWheels)
+	for i := range bars {
+		b := &bars[i]
+		bPath := loaderr.Path("antiRollBars", i)
+		if b.LeftWheel < 0 || b.LeftWheel >= nWheels {
+			return loaderr.Errorf(loaderr.Join(bPath, "leftWheel"), fmt.Sprintf("set leftWheel to a wheel index in [0, %d]", nWheels-1), "vehicle3d: antiRollBar %d: leftWheel %d out of range [0, %d]", i, b.LeftWheel, nWheels-1)
+		}
+		if b.RightWheel < 0 || b.RightWheel >= nWheels {
+			return loaderr.Errorf(loaderr.Join(bPath, "rightWheel"), fmt.Sprintf("set rightWheel to a wheel index in [0, %d]", nWheels-1), "vehicle3d: antiRollBar %d: rightWheel %d out of range [0, %d]", i, b.RightWheel, nWheels-1)
+		}
+		if b.LeftWheel == b.RightWheel {
+			return loaderr.Errorf(loaderr.Join(bPath, "rightWheel"), "use two distinct wheel indices for leftWheel and rightWheel", "vehicle3d: antiRollBar %d: leftWheel and rightWheel both reference wheel %d", i, b.LeftWheel)
+		}
+		if used[b.LeftWheel] {
+			return loaderr.Errorf(loaderr.Join(bPath, "leftWheel"), "assign each wheel to at most one anti-roll bar", "vehicle3d: antiRollBar %d: duplicate wheel index %d", i, b.LeftWheel)
+		}
+		if used[b.RightWheel] {
+			return loaderr.Errorf(loaderr.Join(bPath, "rightWheel"), "assign each wheel to at most one anti-roll bar", "vehicle3d: antiRollBar %d: duplicate wheel index %d", i, b.RightWheel)
+		}
+		used[b.LeftWheel] = true
+		used[b.RightWheel] = true
+		if err := nonNegative(loaderr.Join(bPath, "stiffness"), "stiffness", b.Stiffness); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (tc *TireCurveConfig) effectiveLongitudinal() (peakSlip, peakGrip, slideSlip, slideGrip float32) {
+	peakSlip = tc.LongitudinalPeakSlip
+	if peakSlip == 0 {
+		peakSlip = 0.12
+	}
+	peakGrip = tc.LongitudinalPeakGrip
+	if peakGrip == 0 {
+		peakGrip = 1.0
+	}
+	slideSlip = tc.LongitudinalSlideSlip
+	if slideSlip == 0 {
+		slideSlip = max(float32(0.6), min(float32(1.0), peakSlip+0.2))
+	}
+	slideGrip = tc.LongitudinalSlideGrip
+	if slideGrip == 0 {
+		slideGrip = float32(0.75 * peakGrip)
+	}
+	return peakSlip, peakGrip, slideSlip, slideGrip
+}
+
+func (tc *TireCurveConfig) effectiveLateral() (peakDeg, peakGrip, slideDeg, slideGrip float32) {
+	peakDeg = tc.LateralPeakSlipAngle
+	if peakDeg == 0 {
+		peakDeg = 10
+	}
+	peakGrip = tc.LateralPeakGrip
+	if peakGrip == 0 {
+		peakGrip = 1.0
+	}
+	slideDeg = tc.LateralSlideSlipAngle
+	if slideDeg == 0 {
+		slideDeg = max(float32(30), min(float32(90), peakDeg+15))
+	}
+	slideGrip = tc.LateralSlideGrip
+	if slideGrip == 0 {
+		slideGrip = float32(0.72 * peakGrip)
+	}
+	return peakDeg, peakGrip, slideDeg, slideGrip
+}
+
+func (tc *TireCurveConfig) validate() error {
+	const base = "tireCurve"
+	if err := zeroOrInRange(loaderr.Join(base, "longitudinalPeakSlip"), "longitudinalPeakSlip", tc.LongitudinalPeakSlip, 0, 0.99); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "longitudinalPeakGrip"), "longitudinalPeakGrip", tc.LongitudinalPeakGrip); err != nil {
+		return err
+	}
+	if err := zeroOrInRange(loaderr.Join(base, "longitudinalSlideSlip"), "longitudinalSlideSlip", tc.LongitudinalSlideSlip, 0, 1); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "longitudinalSlideGrip"), "longitudinalSlideGrip", tc.LongitudinalSlideGrip); err != nil {
+		return err
+	}
+	lPeakSlip, lPeakGrip, lSlideSlip, lSlideGrip := tc.effectiveLongitudinal()
+	if lSlideSlip <= lPeakSlip {
+		return loaderr.Errorf(loaderr.Join(base, "longitudinalSlideSlip"), "set longitudinalSlideSlip strictly above longitudinalPeakSlip", "vehicle3d: tireCurve: longitudinalSlideSlip (%v) must be > longitudinalPeakSlip (%v)", lSlideSlip, lPeakSlip)
+	}
+	if lSlideGrip > lPeakGrip {
+		return loaderr.Errorf(loaderr.Join(base, "longitudinalSlideGrip"), "set longitudinalSlideGrip <= longitudinalPeakGrip", "vehicle3d: tireCurve: longitudinalSlideGrip (%v) must be <= longitudinalPeakGrip (%v)", lSlideGrip, lPeakGrip)
+	}
+
+	if err := zeroOrInRange(loaderr.Join(base, "lateralPeakSlipAngle"), "lateralPeakSlipAngle", tc.LateralPeakSlipAngle, 0, 60); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "lateralPeakGrip"), "lateralPeakGrip", tc.LateralPeakGrip); err != nil {
+		return err
+	}
+	if err := zeroOrInRange(loaderr.Join(base, "lateralSlideSlipAngle"), "lateralSlideSlipAngle", tc.LateralSlideSlipAngle, 0, 90); err != nil {
+		return err
+	}
+	if err := nonNegative(loaderr.Join(base, "lateralSlideGrip"), "lateralSlideGrip", tc.LateralSlideGrip); err != nil {
+		return err
+	}
+	latPeakDeg, latPeakGrip, latSlideDeg, latSlideGrip := tc.effectiveLateral()
+	if latSlideDeg <= latPeakDeg {
+		return loaderr.Errorf(loaderr.Join(base, "lateralSlideSlipAngle"), "set lateralSlideSlipAngle strictly above lateralPeakSlipAngle", "vehicle3d: tireCurve: lateralSlideSlipAngle (%v) must be > lateralPeakSlipAngle (%v)", latSlideDeg, latPeakDeg)
+	}
+	if latSlideGrip > latPeakGrip {
+		return loaderr.Errorf(loaderr.Join(base, "lateralSlideGrip"), "set lateralSlideGrip <= lateralPeakGrip", "vehicle3d: tireCurve: lateralSlideGrip (%v) must be <= lateralPeakGrip (%v)", latSlideGrip, latPeakGrip)
 	}
 	return nil
 }
@@ -669,6 +905,20 @@ func zeroOrInRange(field, name string, v, lo, hi float32) error {
 func cloneConfig(cfg Config) Config {
 	out := cfg
 	out.Wheels = append([]WheelConfig(nil), cfg.Wheels...)
+	if len(cfg.SteerCurve) > 0 {
+		out.SteerCurve = append([]SteerCurvePoint(nil), cfg.SteerCurve...)
+	} else {
+		out.SteerCurve = nil
+	}
+	if len(cfg.AntiRollBars) > 0 {
+		out.AntiRollBars = append([]AntiRollBarConfig(nil), cfg.AntiRollBars...)
+	} else {
+		out.AntiRollBars = nil
+	}
+	if cfg.TireCurve != nil {
+		tc := *cfg.TireCurve
+		out.TireCurve = &tc
+	}
 	if len(cfg.Differentials) > 0 {
 		out.Differentials = append([]DifferentialConfig(nil), cfg.Differentials...)
 	} else {
@@ -712,6 +962,12 @@ func cloneConfig(cfg Config) Config {
 }
 
 func normalizeConfig(cfg *Config) {
+	if len(cfg.SteerCurve) == 0 {
+		cfg.SteerCurve = nil
+	}
+	if len(cfg.AntiRollBars) == 0 {
+		cfg.AntiRollBars = nil
+	}
 	if len(cfg.Differentials) == 0 {
 		cfg.Differentials = nil
 	}
@@ -744,6 +1000,7 @@ func (w *WheelConfig) validateAt(wPath string) error {
 		name string
 		v    float32
 	}{
+		{"width", w.Width},
 		{"restLength", w.RestLength},
 		{"damping", w.Damping},
 		{"maxForce", w.MaxForce},

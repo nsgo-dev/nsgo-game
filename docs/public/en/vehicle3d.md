@@ -9,19 +9,19 @@ order: 104
 import "github.com/nsgo-dev/nsgo-game/pkg/vehicle3d"
 ```
 
-Raycast cars on a [`physics3d`](physics3d.md) world: wheel colliders, spring-damper suspension, longitudinal and lateral tire friction and a car controller, plus race checkpoints, lap times and ghost replays.
+Raycast and swept-shape cars on a [`physics3d`](physics3d.md) world: wheel colliders (ray, sphere or cylinder), spring-damper suspension with anti-roll bars, per-surface friction, slip-curve tires, Ackermann and speed-sensitive steering, aerodynamic downforce and a car controller, plus race checkpoints, lap times and ghost replays.
 
 ## Model
 
-A `Vehicle` is one dynamic `physics3d.Body`, the chassis, whose `Pos` is the center of mass, plus a list of wheels. Wheels have no bodies of their own: every fixed step, `Vehicle.Step` casts one ray per wheel from its anchor along the chassis' down axis, so a wheel costs one raycast and cannot snag on geometry.
+A `Vehicle` is one dynamic `physics3d.Body`, the chassis, whose `Pos` is the center of mass, plus a list of wheels. Wheels have no bodies of their own: every fixed step, `Vehicle.Step` casts one ray (or sweeps a wheel sphere or steered cylinder via `WheelCast`) per wheel from its anchor along the chassis' down axis, so each wheel costs one query and swept modes climb low curbs and bridge narrow cracks cleanly.
 
 For each wheel that touches the ground, a step:
 
-1. **Suspension**: turns the ray's compression into a spring-damper force, `Stiffness * compression - Damping * extension speed`, never pulling and capped by `MaxForce`, and pushes the chassis up at the anchor.
-2. **Tires**: computes a longitudinal impulse (engine on drive wheels, brakes on brake wheels, rolling resistance) and a lateral impulse that cancels the wheel's share of sideways slip, then limits their sum to a friction circle of `Friction * load`. A wheel that hits the limit reports `Sliding`, for skid marks or tire squeal.
+1. **Suspension**: turns the cast compression into a spring-damper force, `Stiffness * compression - Damping * extension speed`, transfers left-right roll load across any configured `AntiRollBars`, never pulling and capped by `MaxForce`, and pushes the chassis up at the anchor.
+2. **Tires**: combines tire friction with ground collider friction (or `SurfaceResolver` overrides for friction scale, rolling resistance and material index), computes longitudinal and lateral impulses, and limits them to a friction circle or slip-curve friction ellipse (`TireCurve`). Each wheel reports `Sliding`, `SlipRatio`, `SlipAngle`, `SkidIntensity` and its struck ground collider (`Ground`, `GroundTriMesh`, `GroundHeightfield`, `GroundVoxel` and `MaterialIndex`).
 3. **Reaction**: applies the opposite impulses to a dynamic body under the wheel, so a car can push a crate or a platform it drives over.
 
-Every wheel's tire impulse is computed from the same chassis state and applied afterwards, so the result does not depend on wheel order and a symmetric car drives straight. Aerodynamic drag, `Drag * speed²`, then acts on the chassis, and `World.Step` integrates it.
+Every wheel's tire impulse is computed from the same chassis state and applied afterwards, so the result does not depend on wheel order and a symmetric car drives straight. Aerodynamic drag (`Drag * speed²`) and optional downforce (`Downforce * forwardSpeed²` along the chassis' down axis) then act on the chassis, and `World.Step` integrates it.
 
 Cars face `-Z` in local space, with `+X` to the right and `+Y` up, matching [3D Models from Blender](3d-models-blender.md).
 
@@ -52,7 +52,8 @@ Call `Vehicle.Step` once per fixed step, before `World.Step`. `Input` holds `Thr
 To read the car's state:
 
 - `Speed()` is the signed speed along `Forward()`, negative while reversing; `Up()` is the chassis' up axis, such as to detect a roll-over.
-- `Grounded()` counts the wheels touching the ground, and each `Wheels[i]` reports `Contact`, `ContactPoint`, `ContactNormal`, `Ground`, `SuspensionLength`, `SuspensionForce`, `SteerAngle`, `SpinSpeed`, `SpinAngle`, `Sliding`, `SlipRatio` and `DriveImpulse`.
+- `Grounded()` counts the wheels touching the ground, and each `Wheels[i]` reports `Contact`, `ContactPoint`, `ContactNormal`, `Ground`, `GroundTriMesh`, `GroundHeightfield`, `GroundVoxel`, `MaterialIndex`, `SuspensionLength`, `SuspensionForce`, `SteerAngle`, `SpinSpeed`, `SpinAngle`, `Sliding`, `SlipRatio`, `SlipAngle`, `SkidIntensity` and `DriveImpulse`.
+- Set `SurfaceResolver` on a `Vehicle` to map any `SurfaceHit` (body, static collider, point, normal and collider friction) to per-contact `SurfaceProperties` (`FrictionScale`, `RollingResistance`, `MaterialIndex`); use `DefaultSurfaceProperties(hit)` to inherit normalized collider friction (`0.5 -> 1.0`).
 - `WheelTransform(i)` returns wheel `i`'s world-space center and orientation, including steering and spin, for drawing its mesh, whose axle is its local X axis.
 - `Reset(pos, rot)` teleports the car, stops it and clears its wheels, drivetrain, assists and controller state, such as to respawn at a checkpoint.
 - `Config()` returns a copy of the car's tuning. The tuning is fixed for the car's lifetime, and each `Wheels[i].Config` is a copy for reading; to drive with different tuning, create a new `Vehicle`.
@@ -105,14 +106,18 @@ wheels:
 | `brakeForce` | Total braking force at full brake, split over the brake wheels |
 | `handbrakeGrip` | Lateral grip of handbrake wheels while the handbrake is held, in `[0, 1]`; lower values slide more |
 | `maxSteerAngle`, `steerRate` | Largest steering angle in `[0, 80]` degrees and how fast steered wheels turn, in degrees per second |
-| `drag`, `rollingResistance` | Aerodynamic drag coefficient and rolling resistance as a fraction of each wheel's load |
+| `ackermann`, `highSpeedSteerFactor`, `steerCurve` | Optional Ackermann steering blend in `[0, 1]` (inner wheel steers tighter than outer), linear high-speed steer attenuation in `(0, 1]`, or an ascending `[speed, scale]` curve overriding `highSpeedSteerFactor` |
+| `drag`, `downforce`, `rollingResistance` | Aerodynamic drag (`Drag * speed²`), optional downward aero load (`Downforce * forwardSpeed²`), and rolling resistance as a fraction of each wheel's load |
 | `rollInfluence` | How much lateral tire force rolls the chassis, in `[0, 1]`: 0 at the center of mass' height, 1 at the contact point |
 | `angularDamping` | The chassis' `physics3d.Body.AngularDamping` |
+| `wheelCast` | Optional wheel cast geometry: `"ray"` (default), `"sphere"` or `"cylinder"` |
 | `wheels` | 1 to 32 wheels with unique names, in a fixed order |
-| `anchor`, `radius`, `restLength` | Top of the suspension, wheel radius and unloaded suspension length; the ray is `restLength + radius` long |
+| `anchor`, `radius`, `width`, `restLength` | Top of the suspension, wheel radius, optional tire width for `"cylinder"` casts (`0` defaults to `0.6 * radius`) and unloaded suspension length |
 | `stiffness`, `damping`, `maxForce` | Spring rate in N/m, damper rate in N·s/m and an optional force cap (0 leaves it uncapped) |
-| `friction` | Tire friction coefficient: the combined tire force stays within `friction` times the wheel's load |
+| `friction` | Tire friction coefficient: combined with ground collider friction (or `SurfaceResolver`) to set the tire's traction limit |
 | `steer`, `drive`, `brake`, `handbrake` | Which inputs the wheel receives |
+| `antiRollBars` | Optional paired axle anti-roll bars (`leftWheel`, `rightWheel`, `stiffness`) transferring roll-resisting load without stiffening symmetric two-wheel bumps |
+| `tireCurve` | Optional longitudinal/lateral slip-curve tire model (`longitudinalPeakSlip`, `longitudinalPeakGrip`, `longitudinalSlideSlip`, `longitudinalSlideGrip`, `lateralPeakSlipAngle`, `lateralPeakGrip`, `lateralSlideSlipAngle`, `lateralSlideGrip`) scaling traction smoothly from peak grip to kinetic slide grip |
 | `differentials` | Optional axle/center differentials (`leftWheel`, `rightWheel`, `torqueSplit`, `limitedSlipRatio`, `locked`): values `<= 1` act open, `> 1` act as an LSD with that torque-bias ratio, and `locked` locks the axle |
 | `transmission` | Optional multi-gear gearbox (`mode`: `"auto"`/`"manual"`, `gearRatios`, `reverseRatio`, `finalDrive`, `minRPM`, `maxRPM`, `shiftUpRPM`, `shiftDownRPM`, `shiftUpSpeed`, `shiftDownSpeed`, `shiftTime`, `shiftCooldown`, `torqueCurve`, `peakTorque`, `efficiency`) |
 | `assists` | Optional electronic driver assists (`abs`, `tcs`, `esc`) acting on wheel slip and chassis yaw rate |
@@ -193,6 +198,6 @@ To reproduce a drive exactly, such as for a bug report, record the car's input i
 
 ## Limits
 
-- The chassis collides as one box; tune `chassisHalfExtents`, `chassisOffset`, `rollInfluence` and `angularDamping` for handling.
-- Tires use a friction circle rather than a slip-curve tire model such as Pacejka's; leave `transmission` unset for the simpler speed-fading engine force, or configure `transmission` for a multi-gear torque curve.
-- Wheel rays test every body in the world in turn, as `physics3d` raycasts do; keep large static scenery in triangle meshes or heightfields.
+- The chassis collides as one box; tune `chassisHalfExtents`, `chassisOffset`, `rollInfluence`, `antiRollBars` and `angularDamping` for handling.
+- Leave `tireCurve` unset for a flat friction circle, or configure `tireCurve` for peak-to-slide slip-curve grip; leave `transmission` unset for the simpler speed-fading engine force, or configure `transmission` for a multi-gear torque curve.
+- Wheel casts test every body in the world in turn, as `physics3d` raycasts and shape casts do; keep large static scenery in triangle meshes, heightfields or voxel colliders.

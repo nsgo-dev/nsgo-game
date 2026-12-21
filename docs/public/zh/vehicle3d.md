@@ -9,19 +9,19 @@ order: 104
 import "github.com/nsgo-dev/nsgo-game/pkg/vehicle3d"
 ```
 
-基于 [`physics3d`](physics3d.md) 世界的射线车辆：车轮碰撞、弹簧阻尼悬挂、纵向与横向轮胎摩擦和车辆控制器，以及竞速用的检查点、圈速与幽灵回放。
+基于 [`physics3d`](physics3d.md) 世界的射线与扫掠形状车辆：车轮碰撞（射线、球体或圆柱）、带防倾杆的弹簧阻尼悬挂、逐表面摩擦、滑移曲线轮胎、阿克曼与随速转向、空气下压力和车辆控制器，以及竞速用的检查点、圈速与幽灵回放。
 
 ## 模型
 
-一辆 `Vehicle` 由一个动态 `physics3d.Body`（车身，其 `Pos` 即质心）和一组车轮组成。车轮没有自己的刚体：每个固定步长里，`Vehicle.Step` 从每个车轮的挂点沿车身向下的轴投射一条射线，因此一个车轮只花一次射线检测，也不会被几何体卡住。
+一辆 `Vehicle` 由一个动态 `physics3d.Body`（车身，其 `Pos` 即质心）和一组车轮组成。车轮没有自己的刚体：每个固定步长里，`Vehicle.Step` 从每个车轮的挂点沿车身向下的轴投射一条射线（或按 `WheelCast` 扫掠车轮球体或随转向旋转的圆柱），因此每个车轮只花一次查询，扫掠模式还能平顺爬过低矮路肩并跨过窄缝。
 
 对每个着地的车轮，一步会：
 
-1. **悬挂**：把射线的压缩量换算成弹簧阻尼力 `Stiffness * 压缩量 - Damping * 伸长速度`，只推不拉，并受 `MaxForce` 限制，在挂点处把车身向上推。
-2. **轮胎**：计算纵向冲量（驱动轮上的引擎、制动轮上的刹车、滚动阻力）和抵消该车轮所分担侧滑的横向冲量，再把两者之和限制在 `Friction * 载荷` 的摩擦圆内。达到上限的车轮报告 `Sliding`，可用于胎痕或轮胎尖啸。
+1. **悬挂**：把查询压缩量换算成弹簧阻尼力 `Stiffness * 压缩量 - Damping * 伸长速度`，在已配置的 `AntiRollBars` 左右轮间传递抗侧倾载荷，只推不拉并受 `MaxForce` 限制，在挂点处把车身向上推。
+2. **轮胎**：把轮胎摩擦系数与地面碰撞体摩擦（或 `SurfaceResolver` 返回的摩擦缩放、滚动阻力和材质编号）结合，计算纵向与横向冲量，并限制在摩擦圆或滑移曲线摩擦椭圆（`TireCurve`）内。每个车轮都会报告 `Sliding`、`SlipRatio`、`SlipAngle`、`SkidIntensity` 以及命中的地面碰撞体（`Ground`、`GroundTriMesh`、`GroundHeightfield`、`GroundVoxel` 与 `MaterialIndex`）。
 3. **反作用**：把相反的冲量施加到车轮下方的动态刚体上，所以车能推动箱子，或压动驶过的平台。
 
-每个车轮的轮胎冲量都从同一个车身状态算出，算完后再统一施加，因此结果与车轮顺序无关，左右对称的车会直线行驶。随后空气阻力 `Drag * 速度²` 作用在车身上，再由 `World.Step` 积分。
+每个车轮的轮胎冲量都从同一个车身状态算出，算完后再统一施加，因此结果与车轮顺序无关，左右对称的车会直线行驶。随后空气阻力（`Drag * 速度²`）和可选空气下压力（沿车身向下轴的 `Downforce * 前向速度²`）作用在车身上，再由 `World.Step` 积分。
 
 车辆在局部空间朝向 `-Z`，`+X` 向右，`+Y` 向上，与[从 Blender 导入 3D 模型](3d-models-blender.md)的约定一致。
 
@@ -52,7 +52,8 @@ loop := &gameloop.Loop{Update: func(dt time.Duration) {
 读取车辆状态：
 
 - `Speed()` 是沿 `Forward()` 的带符号速度，倒车时为负；`Up()` 是车身的向上轴，可用于检测翻车。
-- `Grounded()` 统计着地的车轮数，每个 `Wheels[i]` 报告 `Contact`、`ContactPoint`、`ContactNormal`、`Ground`、`SuspensionLength`、`SuspensionForce`、`SteerAngle`、`SpinSpeed`、`SpinAngle`、`Sliding`、`SlipRatio` 和 `DriveImpulse`。
+- `Grounded()` 统计着地的车轮数，每个 `Wheels[i]` 报告 `Contact`、`ContactPoint`、`ContactNormal`、`Ground`、`GroundTriMesh`、`GroundHeightfield`、`GroundVoxel`、`MaterialIndex`、`SuspensionLength`、`SuspensionForce`、`SteerAngle`、`SpinSpeed`、`SpinAngle`、`Sliding`、`SlipRatio`、`SlipAngle`、`SkidIntensity` 和 `DriveImpulse`。
+- 在 `Vehicle` 上设置 `SurfaceResolver`，即可根据 `SurfaceHit`（刚体、静态碰撞体、接触点、法线与碰撞体摩擦）返回逐接触点的 `SurfaceProperties`（`FrictionScale`、`RollingResistance`、`MaterialIndex`）；调用 `DefaultSurfaceProperties(hit)` 可继承归一化后的碰撞体摩擦（`0.5 -> 1.0`）。
 - `WheelTransform(i)` 返回第 `i` 个车轮在世界空间中的中心和朝向（含转向与滚动），用于绘制车轮网格，网格的轮轴是其局部 X 轴。
 - `Reset(pos, rot)` 把车瞬移到新位置、停下并清空车轮、传动系统、辅助系统与控制器状态，例如在检查点重生。
 - `Config()` 返回车辆调校的副本。调校在车辆的整个生命周期内固定不变，每个 `Wheels[i].Config` 也只是供读取的副本；要换一套调校驾驶，请新建一个 `Vehicle`。
@@ -105,14 +106,18 @@ wheels:
 | `brakeForce` | 全刹车时的总制动力，平均分给各制动轮 |
 | `handbrakeGrip` | 拉手刹时手刹轮的横向抓地力，`[0, 1]`，越低越容易侧滑 |
 | `maxSteerAngle`、`steerRate` | 最大转向角（`[0, 80]` 度）和转向轮的转动速度（度每秒） |
-| `drag`、`rollingResistance` | 空气阻力系数，以及占每个车轮载荷比例的滚动阻力 |
+| `ackermann`、`highSpeedSteerFactor`、`steerCurve` | 可选阿克曼转向混合系数（`[0, 1]`，内侧轮转角大于外侧轮）、随速线性衰减因子（`(0, 1]`），或按速度严格递增的 `[speed, scale]` 曲线（优先级高于 `highSpeedSteerFactor`） |
+| `drag`、`downforce`、`rollingResistance` | 空气阻力系数（`Drag * 速度²`）、可选空气下压力系数（`Downforce * 前向速度²`），以及占每个车轮载荷比例的滚动阻力 |
 | `rollInfluence` | 横向轮胎力使车身侧倾的程度，`[0, 1]`：0 作用在质心高度，1 作用在接地点 |
 | `angularDamping` | 车身的 `physics3d.Body.AngularDamping` |
+| `wheelCast` | 可选车轮扫掠几何：`"ray"`（默认）、`"sphere"` 或 `"cylinder"` |
 | `wheels` | 1 到 32 个车轮，名称唯一，顺序固定 |
-| `anchor`、`radius`、`restLength` | 悬挂顶部位置、车轮半径和无载荷时的悬挂长度；射线长 `restLength + radius` |
+| `anchor`、`radius`、`width`、`restLength` | 悬挂顶部位置、车轮半径、用于 `"cylinder"` 模式的胎宽（`0` 默认为 `0.6 * radius`）和无载荷时的悬挂长度 |
 | `stiffness`、`damping`、`maxForce` | 弹簧刚度（N/m）、阻尼（N·s/m）和可选的力上限（0 表示不设上限） |
-| `friction` | 轮胎摩擦系数：轮胎合力不超过 `friction` 乘以车轮载荷 |
+| `friction` | 轮胎摩擦系数：与地面碰撞体摩擦（或 `SurfaceResolver`）结合决定轮胎抓地力上限 |
 | `steer`、`drive`、`brake`、`handbrake` | 车轮接收哪些输入 |
+| `antiRollBars` | 可选车桥防倾杆（`leftWheel`、`rightWheel`、`stiffness`），按左右压缩差传递抗侧倾载荷，不增硬左右对称颠簸 |
+| `tireCurve` | 可选纵/横向滑移曲线轮胎模型（`longitudinalPeakSlip`、`longitudinalPeakGrip`、`longitudinalSlideSlip`、`longitudinalSlideGrip`、`lateralPeakSlipAngle`、`lateralPeakGrip`、`lateralSlideSlipAngle`、`lateralSlideGrip`），在峰值滑移与动滑动平台间平滑过渡抓地力 |
 | `differentials` | 可选车桥/中央差速器（`leftWheel`、`rightWheel`、`torqueSplit`、`limitedSlipRatio`、`locked`）：`<= 1` 为开放式差速器，`> 1` 为对应扭矩分配比的限滑差速器（LSD），`locked` 为锁止差速器 |
 | `transmission` | 可选多挡变速箱（`mode`：`"auto"`/`"manual"`、`gearRatios`、`reverseRatio`、`finalDrive`、`minRPM`、`maxRPM`、`shiftUpRPM`、`shiftDownRPM`、`shiftUpSpeed`、`shiftDownSpeed`、`shiftTime`、`shiftCooldown`、`torqueCurve`、`peakTorque`、`efficiency`） |
 | `assists` | 可选电子驾驶辅助（`abs`、`tcs`、`esc`），基于车轮滑移和车身偏航角速度介入 |
@@ -193,6 +198,6 @@ frames:
 
 ## 限制
 
-- 车身只作为一个盒子参与碰撞；可通过 `chassisHalfExtents`、`chassisOffset`、`rollInfluence` 和 `angularDamping` 调整操控。
-- 轮胎使用摩擦圆，而不是 Pacejka 之类基于滑移曲线的轮胎模型；不配置 `transmission` 时引擎为随速度衰减的力，配置 `transmission` 后启用多挡扭矩曲线。
-- 与 `physics3d` 的射线检测一样，车轮射线会逐个检测世界中的每个刚体；大型静态场景应放进三角网格或高度场。
+- 车身只作为一个盒子参与碰撞；可通过 `chassisHalfExtents`、`chassisOffset`、`rollInfluence`、`antiRollBars` 和 `angularDamping` 调整操控。
+- 不配置 `tireCurve` 时轮胎使用平直摩擦圆，配置 `tireCurve` 后启用峰值到滑移衰减曲线；不配置 `transmission` 时引擎为随速度衰减的力，配置 `transmission` 后启用多挡扭矩曲线。
+- 与 `physics3d` 的射线和形状扫掠一样，车轮查询会逐个检测世界中的刚体；大型静态场景应放进三角网格、高度场或体素碰撞体。

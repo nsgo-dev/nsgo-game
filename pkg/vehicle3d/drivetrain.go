@@ -21,12 +21,16 @@ type AssistState struct {
 	ESCYawError float32 `json:"escYawError,omitempty"`
 }
 
-func (v *Vehicle) hasExtendedFeatures() bool {
+func (v *Vehicle) hasDrivetrainFeatures() bool {
 	return len(v.cfg.Differentials) > 0 ||
 		v.cfg.Transmission != nil ||
 		v.cfg.Assists != nil ||
 		v.cfg.Track != nil ||
 		v.cfg.Motorcycle != nil
+}
+
+func (v *Vehicle) hasExtendedFeatures() bool {
+	return v.hasDrivetrainFeatures() || v.cfg.TireCurve != nil
 }
 
 // Gear returns the current transmission gear (-1 for reverse, 0 for neutral, 1..N for forward gears).
@@ -106,11 +110,16 @@ func (v *Vehicle) initExtended() {
 	v.driveJ = make([]float32, n)
 	v.escBrakeJ = make([]float32, n)
 	v.wheelTrack = make([]int8, n)
+	v.wheelSurfaceScale = make([]float32, n)
+	v.wheelRolling = make([]float32, n)
+	v.ackermannWheelbase = make([]float32, n)
 
 	var minZ, maxZ float32
 	var fricSum float32
 	var driveRadiusSum float32
 	driveRadiusCount := 0
+	var nonSteerZSum, allZSum float32
+	nonSteerCount := 0
 
 	if v.cfg.Track != nil {
 		for _, idx := range v.cfg.Track.LeftWheels {
@@ -123,7 +132,14 @@ func (v *Vehicle) initExtended() {
 
 	for i := range v.cfg.Wheels {
 		wc := &v.cfg.Wheels[i]
+		v.wheelSurfaceScale[i] = 1
+		v.wheelRolling[i] = v.cfg.RollingResistance
 		z := wc.Anchor[2]
+		allZSum += z
+		if !wc.Steer {
+			nonSteerZSum += z
+			nonSteerCount++
+		}
 		if i == 0 || z < minZ {
 			minZ = z
 		}
@@ -139,6 +155,19 @@ func (v *Vehicle) initExtended() {
 	v.wheelbase = maxZ - minZ
 	if v.wheelbase < 0.25 {
 		v.wheelbase = 2.0
+	}
+	var refZ float32
+	if nonSteerCount > 0 {
+		refZ = nonSteerZSum / float32(nonSteerCount)
+	} else if n > 0 {
+		refZ = allZSum / float32(n)
+	}
+	for i := range v.cfg.Wheels {
+		dz := abs32(refZ - v.cfg.Wheels[i].Anchor[2])
+		if dz < 0.25 {
+			dz = v.wheelbase
+		}
+		v.ackermannWheelbase[i] = dz
 	}
 	if n > 0 {
 		v.avgFriction = fricSum / float32(n)
@@ -637,6 +666,8 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 		w.DriveImpulse = 0
 		if !w.Contact {
 			w.SlipRatio = 0
+			w.SlipAngle = 0
+			w.SkidIntensity = 0
 			continue
 		}
 		n := w.ContactNormal
@@ -647,6 +678,8 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 		f := wheelFwd.Sub(n.Scale(wheelFwd.Dot(n))).Norm()
 		if f.LenSq() == 0 {
 			w.SlipRatio = 0
+			w.SlipAngle = 0
+			w.SkidIntensity = 0
 			continue
 		}
 		side := f.Cross(n)
@@ -660,9 +693,15 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 		v.wheelR[i] = r
 		v.wheelVf[i] = vf
 		v.wheelVs[i] = vs
-		v.wheelCap[i] = wc.Friction * w.SuspensionForce * h
+		surfScale := v.wheelSurfaceScale[i]
+		if surfScale == 1 {
+			v.wheelCap[i] = wc.Friction * w.SuspensionForce * h
+		} else {
+			v.wheelCap[i] = float32(wc.Friction*surfScale) * w.SuspensionForce * h
+		}
 		v.wheelStopJ[i] = -vf * effMass(b, r, f) / float32(grounded)
 		v.wheelSideJ[i] = -vs * effMass(b, r, side) / float32(grounded)
+		w.SlipAngle = computeSlipAngle(vf, vs)
 	}
 
 	// Pass 2: compute total propulsion force from Transmission or legacy ramp.
@@ -863,7 +902,7 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 			js *= cfg.HandbrakeGrip
 		} else {
 			jf = reqDrive
-			resist := float32(float32(cfg.RollingResistance*w.SuspensionForce) * h)
+			resist := float32(float32(v.wheelRolling[i]*w.SuspensionForce) * h)
 			if wc.Brake && effBrake > 0 {
 				wheelBrakeJ = brakePerWheel * h
 			}
@@ -872,18 +911,23 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 			// ABS checks whether impending or measured braking slip exceeds absSlipThresh above absMinSpeed.
 			absModulated := false
 			if absOn && wc.Brake && effBrake > 0 && abs32(vf) >= absMinSpeed && maxJ > 0 {
+				absBaseJ := maxJ
+				if cfg.TireCurve != nil {
+					_, peakGrip, _, _ := cfg.TireCurve.effectiveLongitudinal()
+					absBaseJ = float32(maxJ * peakGrip)
+				}
 				reqBrake := min(abs32(stopJ), wheelBrakeJ)
-				availLong := maxJ
+				availLong := absBaseJ
 				if absJs := abs32(js); absJs > 0 {
-					latReserve := min(absJs, maxJ*0.65)
-					availSq := max(float32(0), float32(maxJ*maxJ)-float32(latReserve*latReserve))
+					latReserve := min(absJs, absBaseJ*0.65)
+					availSq := max(float32(0), float32(absBaseJ*absBaseJ)-float32(latReserve*latReserve))
 					availLong = float32(math.Sqrt(float64(availSq)))
 				}
 				var estBrakeSlip float32
 				if reqBrake > availLong && reqBrake > 0 {
 					estBrakeSlip = (reqBrake - availLong) / reqBrake
 				}
-				absLimit := min(maxJ*absRelFactor, availLong)
+				absLimit := min(absBaseJ*absRelFactor, availLong)
 				if (estBrakeSlip > absSlipThresh || w.SlipRatio < -absSlipThresh) && reqBrake > absLimit {
 					wheelBrakeJ = absLimit
 					absModulated = true
@@ -923,9 +967,67 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 			}
 		}
 
-		// Friction circle clamp.
+		// Friction circle or slip-curve friction ellipse clamp.
 		preJf := jf
-		if escActiveOnWheel && maxJ > 0 {
+		preMag := hypot(jf, js)
+		effLongCap := maxJ
+		effTelCap := maxJ
+		if cfg.TireCurve != nil {
+			curveLongSlip := abs32(slipRatio)
+			if curveLongSlip == 0 && maxJ > 0 && abs32(jf) > maxJ {
+				curveLongSlip = clampAxis((abs32(jf)-maxJ)/abs32(jf), 0, 1)
+			}
+			longScale, latScale := v.evalTireCurve(curveLongSlip, abs32(w.SlipAngle))
+			maxLongJ := float32(maxJ * longScale)
+			maxLatJ := float32(maxJ * latScale)
+			effLongCap = maxLongJ
+			effTelCap = max(maxLongJ, maxLatJ)
+			if escActiveOnWheel {
+				if abs32(jf) > maxLongJ {
+					jf = clampAxis(jf, -maxLongJ, maxLongJ)
+					w.Sliding = true
+				}
+				var availLat float32
+				if maxLatJ > 0 {
+					var u float32
+					if maxLongJ > 0 {
+						u = jf / maxLongJ
+					}
+					rem := max(float32(0), 1-float32(u*u))
+					availLat = float32(maxLatJ * float32(math.Sqrt(float64(rem))))
+				}
+				if abs32(js) > availLat {
+					js = clampAxis(js, -availLat, availLat)
+					w.Sliding = true
+				}
+			} else if maxLongJ > 0 && maxLatJ > 0 {
+				if emag := hypot(jf/maxLongJ, js/maxLatJ); emag > 1 {
+					s := 1 / emag
+					jf *= s
+					js *= s
+					w.Sliding = true
+				}
+			} else {
+				if maxLongJ <= 0 {
+					if jf != 0 {
+						jf = 0
+						w.Sliding = true
+					}
+				} else if abs32(jf) > maxLongJ {
+					jf = clampAxis(jf, -maxLongJ, maxLongJ)
+					w.Sliding = true
+				}
+				if maxLatJ <= 0 {
+					if js != 0 {
+						js = 0
+						w.Sliding = true
+					}
+				} else if abs32(js) > maxLatJ {
+					js = clampAxis(js, -maxLatJ, maxLatJ)
+					w.Sliding = true
+				}
+			}
+		} else if escActiveOnWheel && maxJ > 0 {
 			// ESC prioritizes its stabilizing longitudinal brake impulse on the outer wheel and
 			// limits lateral force to the remaining friction circle so heavy lateral slip cannot
 			// drown out the corrective yaw moment.
@@ -939,24 +1041,25 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 				js = clampAxis(js, -maxLat, maxLat)
 				w.Sliding = true
 			}
-		} else if mag := hypot(jf, js); mag > maxJ {
-			if mag > 0 {
-				s := maxJ / mag
+		} else if preMag > maxJ {
+			if preMag > 0 {
+				s := maxJ / preMag
 				jf *= s
 				js *= s
 			}
 			w.Sliding = true
 		}
 
-		// Record delivered longitudinal drive impulse (excluding active braking, scaled by friction circle and capped at maxJ).
+		// Record delivered longitudinal drive impulse (excluding active braking, scaled by friction limit and capped at effLongCap).
 		if !locked && reqDrive != 0 && abs32(preJf) > 0 {
 			netDrive := reqDrive + towardZero(stopJ, wheelBrakeJ)
 			if (reqDrive > 0 && jf > 0 && netDrive > 0) || (reqDrive < 0 && jf < 0 && netDrive < 0) {
 				scale := jf / preJf
-				w.DriveImpulse = clampAxis(netDrive*scale, -maxJ, maxJ)
+				w.DriveImpulse = clampAxis(netDrive*scale, -effLongCap, effLongCap)
 			}
 		}
 		w.SlipRatio = slipRatio
+		w.SkidIntensity = computeSkidIntensity(vf, v.wheelVs[i], w.SpinSpeed, wc.Radius, slipRatio, w.SlipAngle, effTelCap, preMag, w.Sliding)
 
 		v.tires[i] = tireImpulse{
 			long:   f.Scale(jf),
@@ -1157,7 +1260,7 @@ func (v *Vehicle) stepTrackTires(b *physics3d.Body, up, fwd physics3d.Vec3, h, s
 		}
 
 		jf := wheelDriveJ
-		resist := float32(float32(cfg.RollingResistance*w.SuspensionForce) * h)
+		resist := float32(float32(v.wheelRolling[i]*w.SuspensionForce) * h)
 		if effBrake > 0 {
 			if wc.Brake {
 				resist += float32(brakePerWheel * h)
@@ -1172,14 +1275,16 @@ func (v *Vehicle) stepTrackTires(b *physics3d.Body, up, fwd physics3d.Vec3, h, s
 		denom := max(abs32(beltLinear), max(abs32(vf), 1.0))
 		w.SlipRatio = clampAxis((beltLinear-vf)/denom, -1, 1)
 
-		if mag := hypot(jf, js); mag > maxJ {
-			if mag > 0 {
-				s := maxJ / mag
+		preMag := hypot(jf, js)
+		if preMag > maxJ {
+			if preMag > 0 {
+				s := maxJ / preMag
 				jf *= s
 				js *= s
 			}
 			w.Sliding = true
 		}
+		w.SkidIntensity = computeSkidIntensity(vf, v.wheelVs[i], w.SpinSpeed, wc.Radius, w.SlipRatio, w.SlipAngle, maxJ, preMag, w.Sliding)
 		switch {
 		case wheelDriveJ > 0 && jf > 0:
 			w.DriveImpulse = min(wheelDriveJ, jf)
