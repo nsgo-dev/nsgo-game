@@ -112,7 +112,7 @@ mgr.PopWithTransition(scene.Slide(250*time.Millisecond, scene.DirectionDown))
 | `Fade(d, color)` | 前半段将旧场景淡出到 `color`，后半段从 `color` 淡入新场景（`color` 为透明或 0 时直接交叉淡化）。 |
 | `Crossfade(d)` | 在 `d` 时长内直接从旧场景交叉淡化到新场景。 |
 | `Wipe(d, dir)` | 沿 `DirectionLeft`、`DirectionRight`、`DirectionUp` 或 `DirectionDown` 方向擦除切换。 |
-| `Slide(d, dir)` | 新场景沿 `dir` 滑入覆盖静止的旧场景（对透明叠层执行 `PopWithTransition` 时则沿 `dir` 滑出）。 |
+| `Slide(d, dir)` | 新场景沿 `dir` 滑入覆盖静止的旧场景（执行 `PopWithTransition` 时则将弹出的叠层沿 `dir` 滑出，露出下方静止的场景）。 |
 | `Push(d, dir)` | 旧场景与新场景沿 `dir` 同步平移推入（房间卷屏风格）。 |
 | `Iris(d, center, out)` | 以 `center`（归一化 `[0, 1]` 或画布点坐标）为圆心的圆形虹膜擦除，`out: true` 向外展开、`out: false` 向内收缩，最大半径覆盖最远角点。 |
 | `ClockWipe(d, startAngle)` | 从 `startAngle` 弧度起顺时针旋转 `2π` 的钟面扇形擦除。 |
@@ -151,7 +151,7 @@ mgr.SwitchWhenLoaded(levelGroup, func() *scene.Controller {
 }, scene.Fade(250*time.Millisecond, core.RGB(0x000000)))
 ```
 
-`SwitchWhenLoaded` 会在 `levelGroup` 加载完成前保持当前场景运行（若设置了 `Manager.LoadingView`，会在 `Manager.View` 中挂载加载视图），加载完成后在引擎 goroutine 上调用 `next` 并带 `transition` 切换。`mgr.Loading()`、`mgr.LoadingGroup()` 与 `mgr.LoadErr()` 均为响应式访问器，供自定义加载界面订阅。若加载失败，会触发 `OnLoadError` 并保留当前场景；若在完成前调用了 `Switch`、`Push`、`Pop`、`Reload`、新的 `SwitchWhenLoaded` 或 `ReleaseGroup`，挂起的切换会被取消。
+`SwitchWhenLoaded` 会在 `levelGroup` 加载完成前保持当前场景运行（若设置了 `Manager.LoadingView`，会在 `Manager.View` 中挂载加载视图），加载完成后在引擎 goroutine 上调用 `next` 并带 `transition` 切换。`mgr.Loading()`、`mgr.LoadingGroup()` 与 `mgr.LoadErr()` 均为响应式访问器，供自定义加载界面订阅。若加载失败，会触发 `OnLoadError` 并保留当前场景；若在完成前调用了 `Switch`、`Push`、`PushWithTransition`、`Pop`、`PopWithTransition`、`Reload`、新的 `SwitchWhenLoaded` 或 `ReleaseGroup`，挂起的切换会被取消。
 
 调用 `mgr.Reload(transition)` 可重启栈顶活动控制器：退出栈顶控制器（销毁其子 `*core.Scope`）并在新的子作用域中重新进入它，可选带过渡动画，同时不影响栈中位于其下方的场景。
 

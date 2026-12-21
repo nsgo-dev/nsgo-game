@@ -309,6 +309,13 @@ func (m *Manager) transitionHasView() bool {
 	return stackHasView(m.trans.old) || stackHasView(m.stack)
 }
 
+func (m *Manager) transitionNewPointerEvents(newIdx int) core.PointerEvents {
+	if m.trans != nil && !m.trans.isPop && newIdx == len(m.stack)-1 {
+		return core.PointerEventsAuto
+	}
+	return core.PointerEventsNone
+}
+
 func (m *Manager) entryStyle(id uint64) core.Style {
 	if m.rev != nil {
 		_ = m.rev.Get()
@@ -383,11 +390,7 @@ func (m *Manager) entryStyle(id uint64) core.Style {
 		}
 		st := fillStyle()
 		st.Visibility = core.VisibilityVisible
-		if newIdx == len(m.stack)-1 {
-			st.PointerEvents = core.PointerEventsAuto
-		} else {
-			st.PointerEvents = core.PointerEventsNone
-		}
+		st.PointerEvents = m.transitionNewPointerEvents(newIdx)
 		return st
 
 	case transitionFadeColor:
@@ -405,11 +408,7 @@ func (m *Manager) entryStyle(id uint64) core.Style {
 		}
 		st := fillStyle()
 		st.Visibility = core.VisibilityVisible
-		if newIdx == len(m.stack)-1 {
-			st.PointerEvents = core.PointerEventsAuto
-		} else {
-			st.PointerEvents = core.PointerEventsNone
-		}
+		st.PointerEvents = m.transitionNewPointerEvents(newIdx)
 		return st
 
 	case transitionSlide:
@@ -437,11 +436,7 @@ func (m *Manager) entryStyle(id uint64) core.Style {
 		st := fillStyle()
 		st.Visibility = core.VisibilityVisible
 		st.Transform = slideInTransform(tr.wipeDir, p)
-		if newIdx == len(m.stack)-1 {
-			st.PointerEvents = core.PointerEventsAuto
-		} else {
-			st.PointerEvents = core.PointerEventsNone
-		}
+		st.PointerEvents = m.transitionNewPointerEvents(newIdx)
 		return st
 
 	case transitionPush:
@@ -456,11 +451,7 @@ func (m *Manager) entryStyle(id uint64) core.Style {
 		st := fillStyle()
 		st.Visibility = core.VisibilityVisible
 		st.Transform = slideInTransform(tr.wipeDir, p)
-		if newIdx == len(m.stack)-1 {
-			st.PointerEvents = core.PointerEventsAuto
-		} else {
-			st.PointerEvents = core.PointerEventsNone
-		}
+		st.PointerEvents = m.transitionNewPointerEvents(newIdx)
 		return st
 
 	case transitionCrossfade, transitionWipe, transitionIris, transitionClockWipe, transitionDissolve, transitionShader:
@@ -482,11 +473,7 @@ func (m *Manager) entryStyle(id uint64) core.Style {
 		st := fillStyle()
 		st.Visibility = core.VisibilityVisible
 		st.Opacity = core.Alpha(a)
-		if newIdx == len(m.stack)-1 {
-			st.PointerEvents = core.PointerEventsAuto
-		} else {
-			st.PointerEvents = core.PointerEventsNone
-		}
+		st.PointerEvents = m.transitionNewPointerEvents(newIdx)
 		return st
 
 	default: // transitionCustom (with hasView)
@@ -504,11 +491,7 @@ func (m *Manager) entryStyle(id uint64) core.Style {
 		}
 		st := fillStyle()
 		st.Visibility = core.VisibilityVisible
-		if newIdx == len(m.stack)-1 {
-			st.PointerEvents = core.PointerEventsAuto
-		} else {
-			st.PointerEvents = core.PointerEventsNone
-		}
+		st.PointerEvents = m.transitionNewPointerEvents(newIdx)
 		return st
 	}
 }
@@ -601,7 +584,7 @@ func (m *Manager) drawHostTransitionOverlay(d *core.Drawing, size core.Size, alp
 		} else {
 			overlayAlpha = float32((1 - p) * 2)
 		}
-		if overlayAlpha > 0 && size.Width > 0 && size.Height > 0 {
+		if overlayAlpha > 0 && validTransitionSize(size) {
 			d.Save()
 			d.SetAlpha(overlayAlpha)
 			d.SetFillColor(tr.fadeColor)

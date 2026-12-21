@@ -112,7 +112,7 @@ Pass a `*Transition` to `mgr.Switch(next, tr)`, `mgr.Reload(tr)`, `mgr.PushWithT
 | `Fade(d, color)` | Fades outgoing scene to `color` over the first half, then reveals incoming scene over the second half (crossfades when `color` is transparent/0). |
 | `Crossfade(d)` | Crossfades directly from outgoing to incoming scene over `d`. |
 | `Wipe(d, dir)` | Clips scenes along an edge moving in `DirectionLeft`, `DirectionRight`, `DirectionUp`, or `DirectionDown`. |
-| `Slide(d, dir)` | Slides the incoming scene in along `dir` over a stationary outgoing scene (or slides a `Transparent` overlay out on `PopWithTransition`). |
+| `Slide(d, dir)` | Slides the incoming scene in along `dir` over a stationary outgoing scene (and on `PopWithTransition`, slides the popped overlay out along `dir` over the stationary underlying scene). |
 | `Push(d, dir)` | Slides both outgoing and incoming scenes simultaneously along `dir` (room-scroll style). |
 | `Iris(d, center, out)` | Circular iris wipe opening outward (`out: true`) or closing inward (`out: false`) around `center` (normalized `[0, 1]` or canvas-space points) reaching the farthest corner. |
 | `ClockWipe(d, startAngle)` | Radial angular sweep across `2π` clockwise from `startAngle` radians. |
@@ -151,7 +151,7 @@ mgr.SwitchWhenLoaded(levelGroup, func() *scene.Controller {
 }, scene.Fade(250*time.Millisecond, core.RGB(0x000000)))
 ```
 
-`SwitchWhenLoaded` keeps the current scene running (and mounts `Manager.LoadingView` in `Manager.View` when set) until `levelGroup` finishes loading, then calls `next` on the engine goroutine and switches with `transition`. Reactive accessors `mgr.Loading()`, `mgr.LoadingGroup()`, and `mgr.LoadErr()` let custom overlays observe the load state. If loading fails, `OnLoadError` runs and the current scene stays active; if `Switch`, `Push`, `Pop`, `Reload`, another `SwitchWhenLoaded`, or `ReleaseGroup` runs before loading finishes, the pending switch is cancelled.
+`SwitchWhenLoaded` keeps the current scene running (and mounts `Manager.LoadingView` in `Manager.View` when set) until `levelGroup` finishes loading, then calls `next` on the engine goroutine and switches with `transition`. Reactive accessors `mgr.Loading()`, `mgr.LoadingGroup()`, and `mgr.LoadErr()` let custom overlays observe the load state. If loading fails, `OnLoadError` runs and the current scene stays active; if `Switch`, `Push`, `PushWithTransition`, `Pop`, `PopWithTransition`, `Reload`, another `SwitchWhenLoaded`, or `ReleaseGroup` runs before loading finishes, the pending switch is cancelled.
 
 Call `mgr.Reload(transition)` to restart the active top controller: it exits the top controller (disposing its child `*core.Scope`) and re-enters it in a fresh child scope, optionally across a transition, without disturbing any scenes underneath it on the stack.
 
