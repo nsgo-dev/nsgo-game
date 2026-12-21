@@ -175,7 +175,7 @@ func (a *Assets) Model(path string) (*gltf.Document, error) {
 		return doc, nil
 	}
 	if err := a.lfsContentError(path); err != nil {
-		return nil, fmt.Errorf("scenemodel: model %s: %w", path, err)
+		return nil, err
 	}
 	doc, err := gltf.LoadModelFS(a.fsys, path)
 	if err != nil {
@@ -320,7 +320,7 @@ func (a *Assets) Image(path string) (image.Image, error) {
 		return img, nil
 	}
 	if err := a.lfsContentError(path); err != nil {
-		return nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
+		return nil, err
 	}
 	f, err := a.fsys.Open(path)
 	if err != nil {
@@ -354,7 +354,7 @@ func (a *Assets) KTX2(path string) ([]byte, error) {
 		return raw, nil
 	}
 	if err := a.lfsContentError(path); err != nil {
-		return nil, fmt.Errorf("scenemodel: ktx2 %s: %w", path, err)
+		return nil, err
 	}
 	raw, err := readBoundedFS(a.fsys, path, maxTextureFileBytes)
 	if err != nil {
@@ -385,7 +385,7 @@ func (a *Assets) loadTextureData(path string) (image.Image, []byte, error) {
 		return img, nil, nil
 	}
 	if err := a.lfsContentError(path); err != nil {
-		return nil, nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
+		return nil, nil, err
 	}
 	f, err := a.fsys.Open(path)
 	if err != nil {
@@ -500,7 +500,7 @@ func (a *Assets) HDR(path string) (*render3d.HDRImage, error) {
 		return img, nil
 	}
 	if err := a.lfsContentError(path); err != nil {
-		return nil, fmt.Errorf("scenemodel: hdr %s: %w", path, err)
+		return nil, err
 	}
 	f, err := a.fsys.Open(path)
 	if err != nil {
@@ -760,7 +760,7 @@ func (a *Assets) check(path string) error {
 	return nil
 }
 
-// lfsContentError returns the error for a Git LFS pointer at path whose content was not fetched, and nil for any other file: only a prefix is read, so the whole media file never enters memory.
+// lfsContentError returns the error for a Git LFS pointer at path whose content was not fetched, a *loaderr.Error whose File is path, and nil for any other file: only a prefix is read, so the whole media file never enters memory. Callers return it as it is, since it already names the file.
 func (a *Assets) lfsContentError(path string) error {
 	f, err := a.fsys.Open(path)
 	if err != nil {
@@ -772,5 +772,5 @@ func (a *Assets) lfsContentError(path string) error {
 	if err != nil {
 		return nil
 	}
-	return lfs.ContentError(prefix)
+	return lfs.ContentErrorFile(path, prefix)
 }

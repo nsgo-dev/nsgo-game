@@ -3,6 +3,8 @@ package lfs
 import (
 	"strings"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 func TestPointer(t *testing.T) {
@@ -43,5 +45,26 @@ func TestContentError(t *testing.T) {
 	}
 	if err := ContentError([]byte("not a pointer\n")); err != nil {
 		t.Fatalf("ContentError() = %v for ordinary content, want nil", err)
+	}
+}
+
+func TestContentErrorFileNamesTheFile(t *testing.T) {
+	pointer := []byte("version https://git-lfs.github.com/spec/v1\noid sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nsize 12\n")
+	err := ContentErrorFile("audio/theme.ogg", pointer)
+	e, ok := loaderr.As(err)
+	if !ok {
+		t.Fatalf("ContentErrorFile() = %v, want a *loaderr.Error", err)
+	}
+	if e.File != "audio/theme.ogg" || e.Fix != `run "git lfs pull" to fetch the content` {
+		t.Fatalf("ContentErrorFile() File = %q, Fix = %q, want the path and the git lfs pull fix", e.File, e.Fix)
+	}
+	if !strings.HasPrefix(err.Error(), "audio/theme.ogg: Git LFS pointer, content not fetched") {
+		t.Fatalf("ContentErrorFile() = %q, want it to start with the file", err)
+	}
+	if e, _ := loaderr.As(ContentError(pointer)); e == nil || e.File != "" {
+		t.Fatalf("ContentError() = %v, want a *loaderr.Error with no File", e)
+	}
+	if err := ContentErrorFile("audio/theme.ogg", []byte("OggS")); err != nil {
+		t.Fatalf("ContentErrorFile() = %v for ordinary content, want nil", err)
 	}
 }

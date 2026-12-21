@@ -430,9 +430,10 @@ Git LFS 把大型媒体和源美术放在 Git 对象库之外。每个模板的 
 
 - `go tool game index` 把指针的 `oid` 记为文件的 `sha256`，即真实内容的 SHA-256，因此无论内容是否已获取，`game.index.yaml` 都逐字节相同，`refs.Moved` 也仍能找到被移动的图片。
 - `go tool game assets` 与 `go tool game check` 会把指针图片、声音、字体或模型，以及 `.gltf` 模型引用的指针缓冲区或图片，报告为 `Git LFS pointer, content not fetched; fix: run "git lfs pull" to fetch the content`，而不是当作损坏文件。
+- 运行时，`assets.Manager` 与 `assets.Group` 的声音、图片和图集页，`scenemodel.Assets` 加载的模型与纹理，以及 `audioconv.ReadWAVFile`，都以同样方式报告指针：返回 `File` 指明文件的 `loaderr.Error`，而不是解码器的格式错误。
 - 编辑器的更改面板会列出 `git lfs locks`，标记被其他美术锁定文件，并为 `.gitattributes` 标记为 `lockable` 的文件提供锁定与解锁。
 
-`lfs.ParsePointer` 是这些检查背后的严格解析器，`lfs.ContentError` 是加载器对未获取内容报告的错误。
+`lfs.ParsePointer` 是这些检查背后的严格解析器，`lfs.ContentErrorFile` 是加载器对其指明文件中未获取内容报告的错误（没有文件的字节用 `lfs.ContentError`）。
 
 ## 无缝瓦片与派生贴图
 

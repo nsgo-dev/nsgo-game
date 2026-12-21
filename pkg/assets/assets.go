@@ -541,9 +541,16 @@ func (m *Manager) loadAtlas(ctx context.Context, jsonURI string, img core.ImageS
 								return
 							}
 							if !ok {
-								if done != nil {
+								m.explainDecodeFailure(ctx, readFn, chosenImg.Data, imageSourceURI(chosenImg, ratio), func(lfsErr error) {
+									if done == nil {
+										return
+									}
+									if lfsErr != nil {
+										done(nil, fmt.Errorf("assets: atlas %q: %w", chosenJSON, lfsErr))
+										return
+									}
 									done(nil, fmt.Errorf("assets: atlas %q: failed to prefetch image %q", chosenJSON, chosenImg.URI))
-								}
+								})
 								return
 							}
 							if done != nil {
@@ -592,7 +599,13 @@ func (m *Manager) loadAtlas(ctx context.Context, jsonURI string, img core.ImageS
 		m.cx.Run(func() {
 			m.cx.PrefetchImage(img, func(ok bool) {
 				if !ok {
-					deliver(fmt.Errorf("assets: atlas %q: failed to prefetch image %q", jsonURI, img.URI))
+					m.explainDecodeFailure(ctx, readFn, img.Data, imageSourceURI(img, ratio), func(lfsErr error) {
+						if lfsErr != nil {
+							deliver(fmt.Errorf("assets: atlas %q: %w", jsonURI, lfsErr))
+							return
+						}
+						deliver(fmt.Errorf("assets: atlas %q: failed to prefetch image %q", jsonURI, img.URI))
+					})
 					return
 				}
 				imgOK = true
@@ -666,22 +679,35 @@ func (m *Manager) LoadSound(src audio.Source, done func(*audio.Sound, error)) {
 					return
 				}
 				m.postWithCleanup(nil, func() {
-					m.loadSoundLocal(audio.Source{Data: data}, done)
+					m.loadSoundLocal(audio.Source{Data: data}, uri, done)
 				})
 			}()
 			return
 		}
 	}
-	m.loadSoundLocal(src, done)
+	m.loadSoundLocal(src, src.URI, done)
 }
 
-func (m *Manager) loadSoundLocal(src audio.Source, done func(*audio.Sound, error)) {
+// loadSoundLocal decodes src, whose file is uri, through audio.LoadSound.
+func (m *Manager) loadSoundLocal(src audio.Source, uri string, done func(*audio.Sound, error)) {
 	m.cx.Run(func() {
 		audio.LoadSound(m.cx, src, func(s *audio.Sound, err error) {
 			if m.isDisposed() {
 				if s != nil {
 					s.Close()
 				}
+				return
+			}
+			if err != nil && done != nil {
+				if s != nil {
+					s.Close()
+				}
+				m.explainDecodeFailure(m.ctx, m.readAssetFunc(), src.Data, uri, func(lfsErr error) {
+					if lfsErr != nil {
+						err = lfsErr
+					}
+					done(nil, err)
+				})
 				return
 			}
 			if done != nil {
