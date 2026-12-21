@@ -52,6 +52,12 @@ var (
 	ErrUnknownCapability = errors.New("modding: unknown host capability")
 	// ErrWrongTarget is returned when a mod's manifest target names another host than the manager's [ManagerOptions.Target], such as an editor plugin found among a game's mods.
 	ErrWrongTarget = errors.New("modding: mod targets another host")
+	// ErrInvalidSignature is returned when a signed mod zip archive fails Ed25519 signature, digest, manifest-binding, or trusted-key verification.
+	ErrInvalidSignature = errors.New("modding: invalid mod signature")
+	// ErrUnsignedArchive is returned when an unsigned mod zip archive is passed to [Manager.InstallZip] or [VerifyZip] while a signature or trusted key is required.
+	ErrUnsignedArchive = errors.New("modding: mod archive is unsigned")
+	// ErrArchiveTooLarge is returned when a mod zip archive exceeds entry-count, single-file, or total uncompressed byte bounds.
+	ErrArchiveTooLarge = errors.New("modding: mod archive exceeds size or file limit")
 )
 
 // PermissionError reports a blocked capability check. It unwraps to both [ErrPermission]

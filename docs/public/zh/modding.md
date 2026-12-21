@@ -7,7 +7,7 @@ order: 149
 
 如果你想为现有游戏编写模组，而非在 Go 中集成模组宿主，请参阅[玩家模组制作指南](modding-for-players.md)。
 
-`game/modding` 基于 NSGo 的 `tsx` 运行时加载并运行按能力沙箱隔离的 TSX/JS 游戏模组，提供 `mod.yaml` 清单校验、依赖拓扑排序、故障隔离、持久化启停状态、`"game"` 模块 API、确定性模组工具包生成（`Surface`、`WriteSDK`）、离线检查（`CheckModDir`）、确定性 zip 打包（`PackDir`）以及无头 YAML 模组测试（`pkg/modding/modtest`）。
+`game/modding` 基于 NSGo 的 `tsx` 运行时加载并运行按能力沙箱隔离的 TSX/JS 游戏模组，提供 `mod.yaml` 清单校验、支持持久化用户加载顺序的依赖拓扑排序、内容覆盖冲突检查与增量 YAML 补丁合并、故障隔离、持久化启停状态、`"game"` 模块 API、确定性模组工具包生成（`Surface`、`WriteSDK`）、离线检查（`CheckModDir`）、确定性签名 zip 打包与安装（`PackDir`、`PackDirWithOptions`、`Manager.InstallZip`）以及无头 YAML 模组测试（`pkg/modding/modtest`）。
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/modding"
@@ -79,7 +79,7 @@ contributes:
 | `optionalDependencies` | 否（v2） | 可选依赖模组 ID 到版本约束的映射；对应模组存在时先加载并校验版本，缺席时忽略 |
 | `conflicts` | 否（v2） | 互斥模组 ID 到版本约束的映射；任意方向命中版本约束即拒绝同时加载（`ErrConflictingMods`） |
 | `platforms` | 否（v2） | 支持的目标平台列表（`macos`、`windows`、`linux`、`ios`、`tvos`、`watchos`、`android`、`harmonyos`、`web`、`miniprogram`、`minigame`）；省略表示全平台 |
-| `contributes` | 否（v2） | 相对模组目录的 `/` 分隔内容目录：`assets`、`scenes`、`l10n`、`datatables` |
+| `contributes` | 否（v2） | 相对模组目录的 `/` 分隔内容目录（`assets`、`scenes`、`l10n`、`datatables`）及可选 `l10nMerge` / `datatablesMerge`（`replace` 或 `additive`） |
 
 版本约束支持 `*`、`=`、`>=`、`>`、`<=`、`<`、`^` 和 `~`（或直接写版本号，等价于 `=`），多个条件用空格或逗号连接。子句支持可选前导 `v` 和省略后缀的版本号（`MAJOR` 或 `MAJOR.MINOR`）：`^1.2` 等价于 `>=1.2.0 <2.0.0`，`^0.2` 和 `^0.0` 以下一个次版本为上界，`~1.2` 和 `1.2` 等价于 `>=1.2.0 <1.3.0`，`<=1.2` 等价于 `<1.3.0`，`>1.2` 等价于 `>=1.3.0`。所有比较按纯粹的 SemVer 2.0.0 优先级求值：忽略构建元数据，预发布版本（包括 Go 伪版本）只要落在区间边界内就会匹配（`>=1.0.0` 匹配 `1.1.0-beta`，不匹配 `1.0.0-beta`），而 `<2.0.0`（包括 `^1.0.0` 的上界）会匹配 `2.0.0-alpha`，如需排除可写成 `<2.0.0-0`。以 `>` 或 `*` 开头的值要加引号（`'>=0.2.0'`、`'*'`），因为 YAML 会把值开头的这两个字符分别当作折叠块和别名。
 
@@ -195,7 +195,7 @@ hudPanels := mgr.PanelsView("hud")
 _ = hudPanels
 ```
 
-运行时可通过 `Enable`、`Disable`、`Install`、`InstallFS`、`Uninstall`、`Load`、`Unload`、`Reload`、`SetGrant`、`Interrupt`、`Emit`、`Call`、`Run`、`List`、`Info` 和 `Logs` 管理单个模组。无论是在 `onStep`/`onEvent`/`Run` 中同步出错，还是在 `setTimeout`、`setInterval`、`requestAnimationFrame`、`queueMicrotask` 或被拒绝的 `Promise` 中异步抛错、超时或超出内存配额，故障模组都会干净地转入 `StateFailed` 并清理其钩子与 UI 面板，不会影响宿主游戏或其他正常模组。`Run(id, fn)` 像管理器调用模组钩子那样，在已加载模组的沙箱作用域中调用 `fn`，宿主因此可以调用模组交给其宿主模块的回调；panic 或未捕获的抛错只会让该模组失败，`Run` 返回这个错误。模组代码返回的节点在宿主视图树中渲染，宿主若在 `PanelsView` 之外自行挂载这样的节点，须在显示该节点的组件中、返回节点之前调用 `ProvideMod(cx, id)`，其 JSX 渲染时调用的游戏 API 才能找到该模组。
+运行时可通过 `Enable`、`Disable`、`SetLoadOrder`、`LoadOrder`、`Install`、`InstallFS`、`InstallZip`、`InstallZipReader`、`Uninstall`、`Load`、`Unload`、`Reload`、`SetGrant`、`Interrupt`、`Emit`、`Call`、`Run`、`List`、`Info` 和 `Logs` 管理单个模组。`SetLoadOrder(ids)` 设置相互独立模组的用户加载顺序平局规则（配置 `StorageKey` 时持久化到 `<StorageKey>.loadOrder`），同时始终保持必填 `dependencies` 与已安装 `optionalDependencies` 的硬约束；调整顺序后会立即更新 `Step`、`Emit`、`Panels`、`ContentFS`、`ContentOwner` 和 `ContentConflicts`。无论是在 `onStep`/`onEvent`/`Run` 中同步出错，还是在 `setTimeout`、`setInterval`、`requestAnimationFrame`、`queueMicrotask` 或被拒绝的 `Promise` 中异步抛错、超时或超出内存配额，故障模组都会干净地转入 `StateFailed` 并清理其钩子与 UI 面板，不会影响宿主游戏或其他正常模组。`Run(id, fn)` 像管理器调用模组钩子那样，在已加载模组的沙箱作用域中调用 `fn`，宿主因此可以调用模组交给其宿主模块的回调；panic 或未捕获的抛错只会让该模组失败，`Run` 返回这个错误。模组代码返回的节点在宿主视图树中渲染，宿主若在 `PanelsView` 之外自行挂载这样的节点，须在显示该节点的组件中、返回节点之前调用 `ProvideMod(cx, id)`，其 JSX 渲染时调用的游戏 API 才能找到该模组。
 
 默认情况下，`Manager` 使用面向游戏循环的 `DefaultModLimits`（10 ms `Call` 预算、250 ms `CallTotal`、硬化全局对象、4 096 节点、256 定时器、32 MiB 内存），并在 `Manager.Step` 中强制执行 `ManagerOptions.StepBudget` 与 `ManagerOptions.StepOverrunLimit`（默认连续超时 3 次），自动以 `ErrStepBudgetExceeded`（包装 `tsx.ErrBudget`）隔离屡次超时的模组。由于 `nsgo-tsx` 的 `CallTotal` 会限制单次执行的异步工作墙钟寿命——模块加载期间注册的定时器受 `Load`（5 s）约束，钩子或 `Call` 中注册的定时器受 `CallTotal`（250 ms）约束——长期周期逻辑应由 `onStep` 驱动（或由宿主将 `Limits.CallTotal` 覆盖为 `0`）。`ModInfo` 暴露 `JSTime`、`LastStepDuration` 与 `BudgetOverruns`，`Manager.Interrupt(id, err)` 可从任意 goroutine 中断运行中的模组，`SandboxCapabilities()` 报告当前目标平台的 `CanInterrupt`、`MemoryQuota` 与 `WebIsolated` 能力。
 
@@ -203,7 +203,7 @@ _ = hudPanels
 
 `Discover` 与 `DiscoverFS` 会按模组隔离发现阶段的失败，不会因单个损坏模组中断整个目录扫描：清单损坏、缺少入口脚本或 `contributes` 目录、`gameVersion` 不兼容、`target` 指向另一种宿主（`ErrWrongTarget`）、平台不受支持（`ErrUnsupportedPlatform`，按 `ManagerOptions.Platform` 或当前运行平台校验）、ID 重复（两侧均以 `ErrDuplicateMod` 失败）、冲突（两侧均以 `ErrConflictingMods` 失败）、依赖缺失或依赖已失败模组（`ErrModFailed`）以及依赖环，都会在对应 `ModInfo` 上记录 `StateFailed`、`Error` 和 `Dir`（可通过 `List` 和 `Info` 查看），而其余健康模组仍按拓扑加载顺序注册，连同合并后的错误一并返回。
 
-### 内容叠加（`ContentFS`）
+### 内容叠加（`ContentFS`）、冲突检查与增量 YAML 补丁合并
 
 版本 2 模组可以通过 `contributes`（`assets`、`scenes`、`l10n`、`datatables`）提供只读内容目录，既可配合入口脚本，也可省略 `entry` 作为纯内容模组。`Manager.ContentFS()` 返回并发安全的只读 `io/fs.FS`，按加载顺序叠加所有当前已加载模组的 `contributes` 目录，后加载的模组按路径覆盖先加载的模组：
 
@@ -218,9 +218,20 @@ _ = assetMgr
 // 直接读取叠加后的本地化表、场景或数据表：
 enYAML, _ := fs.ReadFile(contentFS, "l10n/en.yaml")
 _ = enYAML
+
+// 检查路径归属与内容覆盖冲突：
+owner, _ := mgr.ContentOwner("assets/sprites/hero.png")
+conflicts := mgr.ContentConflicts()
+_, _ = owner, conflicts
 ```
 
-`ContentFS` 中的路径严格限制在各自模组目录内：路径穿越以及指向模组目录之外的符号链接（相对、绝对或循环链接）会在发现阶段和读取阶段以 `ErrUnsafePath` 拒绝，与 Steam 创意工坊同步的路径边界约束一致。卸载、禁用或重载模组后会立即更新 `ContentFS`。
+默认情况下，同名文件会整文件替换较低优先级层。如需跨模组合并本地化键（`strings` / `plurals`）或数据表行（`rows`，按 `id` 或 `ManagerOptions.DataTableKeys` 匹配主键）而不互相覆盖，可在模组的 `mod.yaml` 中按层开启（`contributes.l10nMerge: additive`、`contributes.datatablesMerge: additive`），或在宿主全局开启（`ManagerOptions.MergeYAML: true`，单个模组仍可用 `replace` 显式退出）。互不重叠的键与行会干净合并且不产生冲突，而碰撞的键（`strings.<key>`、`plurals.<key>`）、碰撞的行（`rows.<id>`）以及整文件覆盖会由 `Manager.ContentConflicts()` 报告，并在 `game mod check -mods-dir` 中以警告输出。
+
+`ContentFS` 中的路径严格限制在各自模组目录内：路径穿越以及指向模组目录之外的符号链接（相对、绝对或循环链接）会在发现阶段和读取阶段以 `ErrUnsafePath` 拒绝，与 Steam 创意工坊同步的路径边界约束一致。卸载、禁用、调整加载顺序（`SetLoadOrder`）或重载模组后会立即更新 `ContentFS`、`ContentOwner` 和 `ContentConflicts`。
+
+### 签名 `.zip` 压缩包（`PackDirWithOptions` 与 `InstallZip`）
+
+面向 Steam 创意工坊之外的分发渠道，`PackDirWithOptions(src, dst, PackOptions{PrivateKey: key})`（以及 `go tool game mod pack -sign <key-file>`）会生成确定性的 `.zip` 压缩包，并在根目录写入覆盖所有打包文件 SHA-256 摘要及模组 ID 与版本的 Ed25519 签名清单（`mod.sig.json`，`SignatureFile`）。`Manager.InstallZip(zipPath, opts)`（及 `InstallZipReader` / `VerifyZip`）会在解压到 `DestDir` 或载入内存之前强制校验路径边界（拒绝 `../`、绝对路径、反斜杠、盘符、控制字符、符号链接、非常规文件及重复条目，返回 `ErrUnsafePath`）、防 zip 炸弹上限（按实际解压字节强制执行 `MaxFiles`、`MaxFileBytes`、`MaxBytes`，返回 `ErrArchiveTooLarge`）以及 Ed25519 签名校验（`TrustedKeys`、`RequireSignature`，返回 `ErrUnsignedArchive` 或 `ErrInvalidSignature`）。`ParsePrivateKey` 与 `ParsePublicKey` 支持 PKCS#8/PKIX PEM、`ed25519-secret:`/`ed25519:`、十六进制和 Base64 密钥。
 
 `Reload` 会先校验更新后的 `mod.yaml`（语法、ID、游戏版本、平台、文件以及依赖和冲突），再卸载任何内容，因此清单损坏时会返回错误，已加载的版本继续运行。
 

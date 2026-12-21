@@ -812,11 +812,12 @@ go tool game mod [flags] sdk|new|check|test|pack|run [flags] [arguments]
 | `-content-only` |  | scaffold a version 2 content-only mod without an entry script (for new) |
 | `-id string` |  | mod ID for new, such as com.example.my-mod |
 | `-kit directory` |  | mod kit directory or modkit.yaml file (for new, check, and test) |
-| `-mods-dir string` |  | directory of sibling mods to check dependencies and conflicts against (for check) |
+| `-mods-dir string` |  | directory of sibling mods to check dependencies, conflicts, and content overrides against (for check) |
 | `-name string` |  | human-readable mod name for new |
 | `-no-check` |  | skip running mod check before launching the game (for run) |
 | `-out string` |  | output directory for sdk, or output .zip file for pack |
 | `-platform string` |  | target platform to check against manifest platforms (for check) |
+| `-sign file` |  | Ed25519 private key file to sign the packed .zip archive (for pack) |
 | `-surface file` |  | explicit modkit.yaml file to build the SDK from (for sdk) |
 | `-watch` | `true` | hot-reload the mod from disk on file changes while the game runs (for run) |
 

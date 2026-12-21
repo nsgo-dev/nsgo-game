@@ -3,6 +3,9 @@ package gamecli
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"io"
 	"os"
 	"path/filepath"
@@ -254,5 +257,66 @@ func TestModNewContentOnly(t *testing.T) {
 	a, _, stderr = newTestApp(t)
 	if code := run([]string{"mod", "check", dir}, a); code != 0 {
 		t.Fatalf("mod check content-only exit %d: %s", code, stderr)
+	}
+}
+
+func TestModPackSignedAndCheckContentConflicts(t *testing.T) {
+	work := t.TempDir()
+	modsDir := filepath.Join(work, "mods")
+	modA := filepath.Join(modsDir, "mod-a")
+	modB := filepath.Join(modsDir, "mod-b")
+	if err := os.MkdirAll(filepath.Join(modA, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(modB, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modA, "mod.yaml"), []byte("manifestVersion: 2\nid: com.example.a\nname: Mod A\nversion: 1.0.0\ncontributes:\n  assets: assets\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modA, "assets", "hero.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modB, "mod.yaml"), []byte("manifestVersion: 2\nid: com.example.b\nname: Mod B\nversion: 1.0.0\ncontributes:\n  assets: assets\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modB, "assets", "hero.txt"), []byte("b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// game mod check -mods-dir reports content-override conflict warning.
+	a, stdout, stderr := newTestApp(t)
+	if code := run([]string{"mod", "check", "-mods-dir", modsDir, modA}, a); code != 0 {
+		t.Fatalf("mod check -mods-dir exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout.String(), "content conflict") || !strings.Contains(stdout.String(), "assets/hero.txt") {
+		t.Fatalf("stdout = %q, want content conflict warning for assets/hero.txt", stdout.String())
+	}
+
+	// game mod pack -sign produces a validly signed zip verified by modding.VerifyZip.
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(work, "author.key")
+	if err := os.WriteFile(keyPath, []byte("ed25519-secret:"+base64.StdEncoding.EncodeToString(priv.Seed())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outZip := filepath.Join(work, "mod-a-signed.zip")
+	a, stdout, stderr = newTestApp(t)
+	if code := run([]string{"mod", "pack", "-sign", keyPath, "-out", outZip, modA}, a); code != 0 {
+		t.Fatalf("mod pack -sign exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout.String(), "packed and signed") {
+		t.Fatalf("stdout = %q, want packed and signed", stdout.String())
+	}
+	manifest, err := modding.VerifyZip(outZip, modding.InstallZipOptions{
+		TrustedKeys: []ed25519.PublicKey{pub},
+	})
+	if err != nil {
+		t.Fatalf("VerifyZip(signed cli pack): %v", err)
+	}
+	if manifest.ID != "com.example.a" {
+		t.Fatalf("verified manifest ID = %q, want com.example.a", manifest.ID)
 	}
 }

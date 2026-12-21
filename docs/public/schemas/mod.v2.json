@@ -115,7 +115,7 @@
   "additionalProperties": false,
   "definitions": {
     "ModContributes": {
-      "description": "ModContributes declares read-only content directories that a manifestVersion 2 mod overlays onto the host game via [Manager.ContentFS]. Each non-empty field is a slash-separated directory path relative to the mod's directory.",
+      "description": "ModContributes declares read-only content directories that a manifestVersion 2 mod overlays onto the host game via [Manager.ContentFS]. Each non-empty directory field is a slash-separated path relative to the mod's directory.",
       "type": "object",
       "properties": {
         "assets": {
@@ -133,6 +133,22 @@
         "datatables": {
           "description": "DataTables is the mod-relative directory of data tables overlaid under \"datatables/\" in ContentFS.",
           "type": "string"
+        },
+        "l10nMerge": {
+          "description": "L10nMerge selects how YAML files under l10n combine with lower-priority layers: \"replace\" (default) or \"additive\".",
+          "type": "string",
+          "enum": [
+            "replace",
+            "additive"
+          ]
+        },
+        "datatablesMerge": {
+          "description": "DataTablesMerge selects how YAML files under datatables combine with lower-priority layers: \"replace\" (default) or \"additive\".",
+          "type": "string",
+          "enum": [
+            "replace",
+            "additive"
+          ]
         }
       },
       "additionalProperties": false

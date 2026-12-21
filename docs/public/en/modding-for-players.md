@@ -104,7 +104,7 @@ Run `game mod check` to catch typos in `mod.yaml`, missing capabilities, unknown
 go tool game mod check -kit ./caverun-mod-kit ./my-first-mod
 ```
 
-If your mod depends on or conflicts with sibling mods, pass `-mods-dir` to check version constraints and load order across the whole folder:
+If your mod depends on or conflicts with sibling mods, pass `-mods-dir` to check version constraints, load order, and content-override conflicts across the whole folder:
 
 ```sh
 go tool game mod check -kit ./caverun-mod-kit -mods-dir ./mods ./mods/my-first-mod
@@ -183,7 +183,7 @@ When your mod checks and tests cleanly, package it into a deterministic `.zip` a
 go tool game mod pack -kit ./caverun-mod-kit -out bonus-gems-0.1.0.zip ./my-first-mod
 ```
 
-Packing validates the mod first, refuses symlinks that escape the mod folder, sorts every file path, and normalizes timestamps so the same files always produce the exact same zip bytes.
+Packing validates the mod first, refuses symlinks that escape the mod folder, sorts every file path, and normalizes timestamps so the same files always produce the exact same zip bytes. Pass `-sign <key-file>` with an Ed25519 private key to embed a deterministic `mod.sig.json` signature verified by `Manager.InstallZip`.
 
 ---
 

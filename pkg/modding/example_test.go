@@ -1,7 +1,11 @@
 package modding_test
 
 import (
+	"crypto/ed25519"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"testing/fstest"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/modding"
@@ -118,4 +122,84 @@ func ExampleSandboxCapabilities() {
 	_ = caps.CanInterrupt
 	_ = caps.MemoryQuota
 	_ = caps.WebIsolated
+}
+
+// Manager.SetLoadOrder reorders independent mods, persists the order under StorageKey,
+// and updates ContentOwner and ContentConflicts immediately while additive YAML merging
+// combines disjoint l10n keys cleanly.
+func ExampleManager_SetLoadOrder() {
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+	mods := fstest.MapFS{
+		"a/mod.yaml":       {Data: []byte("manifestVersion: 2\nid: mod-a\nname: Mod A\nversion: 1.0.0\ncontributes:\n  assets: assets\n  l10n: l10n\n  l10nMerge: additive\n")},
+		"a/assets/art.txt": {Data: []byte("from-a")},
+		"a/l10n/en.yaml":   {Data: []byte("version: 1\nlocale: en\nstrings:\n  a: Alpha\n")},
+		"b/mod.yaml":       {Data: []byte("manifestVersion: 2\nid: mod-b\nname: Mod B\nversion: 1.0.0\ncontributes:\n  assets: assets\n  l10n: l10n\n  l10nMerge: additive\n")},
+		"b/assets/art.txt": {Data: []byte("from-b")},
+		"b/l10n/en.yaml":   {Data: []byte("version: 1\nlocale: en\nstrings:\n  b: Beta\n")},
+	}
+	m := modding.NewManager(root, modding.ManagerOptions{StorageKey: "mods"})
+	defer m.Close()
+	_, _ = m.DiscoverFS(mods)
+	_ = m.LoadAll()
+	_ = m.SetLoadOrder([]string{"mod-b", "mod-a"})
+
+	owner, _ := m.ContentOwner("assets/art.txt")
+	conflicts := m.ContentConflicts()
+	enData, _ := fs.ReadFile(m.ContentFS(), "l10n/en.yaml")
+	fmt.Println("order:", m.LoadOrder())
+	fmt.Println("owner:", owner)
+	fmt.Println("conflicts:", len(conflicts), conflicts[0].Path, conflicts[0].Winner)
+	fmt.Print(string(enData))
+	// Output:
+	// order: [mod-b mod-a]
+	// owner: mod-a
+	// conflicts: 1 assets/art.txt mod-a
+	// # yaml-language-server: $schema=https://nsgo.games/schemas/l10n.v1.json
+	// version: 1
+	// locale: en
+	// strings:
+	//   a: Alpha
+	//   b: Beta
+}
+
+// PackDirWithOptions signs a deterministic .zip mod archive with Ed25519, and
+// Manager.InstallZip verifies the signature and zip bounds before installing.
+func ExamplePackDirWithOptions() {
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+
+	tmp, err := os.MkdirTemp("", "nsgo-mod-example-*")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer os.RemoveAll(tmp)
+
+	modDir := filepath.Join(tmp, "pack")
+	_ = os.MkdirAll(filepath.Join(modDir, "assets"), 0o755)
+	_ = os.WriteFile(filepath.Join(modDir, "mod.yaml"), []byte("manifestVersion: 2\nid: com.example.pack\nname: Pack\nversion: 1.0.0\ncontributes:\n  assets: assets\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(modDir, "assets", "note.txt"), []byte("verified"), 0o644)
+
+	// Deterministic seed for example output only; real callers use crypto/rand.
+	priv := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	pub := priv.Public().(ed25519.PublicKey)
+
+	zipPath := filepath.Join(tmp, "pack.zip")
+	if err := modding.PackDirWithOptions(modDir, zipPath, modding.PackOptions{PrivateKey: priv}); err != nil {
+		fmt.Println(err)
+		return
+	}
+	m := modding.NewManager(root, modding.ManagerOptions{})
+	defer m.Close()
+	installed, err := m.InstallZip(zipPath, modding.InstallZipOptions{
+		TrustedKeys: []ed25519.PublicKey{pub},
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(installed.ID, installed.Version)
+	// Output:
+	// com.example.pack 1.0.0
 }

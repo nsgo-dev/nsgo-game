@@ -104,7 +104,7 @@ mountPanel("bonus-gems-badge", () => (
 go tool game mod check -kit ./caverun-mod-kit ./my-first-mod
 ```
 
-如果你的模组声明了对其他模组的依赖或冲突，可加上 `-mods-dir` 检查整个模组目录的版本约束与加载顺序：
+如果你的模组声明了对其他模组的依赖或冲突，可加上 `-mods-dir` 检查整个模组目录的版本约束、加载顺序与内容覆盖冲突：
 
 ```sh
 go tool game mod check -kit ./caverun-mod-kit -mods-dir ./mods ./mods/my-first-mod
@@ -183,7 +183,7 @@ go tool game mod run examples/caverun ./my-first-mod
 go tool game mod pack -kit ./caverun-mod-kit -out bonus-gems-0.1.0.zip ./my-first-mod
 ```
 
-打包前会自动校验模组、拒绝逃逸模组目录的符号链接、按路径排序并归零时间戳，确保相同文件始终生成完全一致的 zip 字节流。
+打包前会自动校验模组、拒绝逃逸模组目录的符号链接、按路径排序并归零时间戳，确保相同文件始终生成完全一致的 zip 字节流。传入 `-sign <key-file>` 并指定 Ed25519 私钥文件即可写入可由 `Manager.InstallZip` 校验的确定性 `mod.sig.json` 签名。
 
 ---
 

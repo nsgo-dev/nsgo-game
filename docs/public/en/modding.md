@@ -7,7 +7,7 @@ order: 149
 
 Looking to write a mod for a game rather than integrate modding in Go? See [Modding Guide for Players](modding-for-players.md).
 
-`game/modding` loads and runs capability-sandboxed TSX/JS game mods on top of NSGo's `tsx` runtime, with `mod.yaml` manifest validation, topological dependency resolution, fault isolation, persisted enable/disable state, a `"game"` module API, deterministic mod author SDK generation (`Surface`, `WriteSDK`), offline validation (`CheckModDir`), deterministic zip packaging (`PackDir`), and headless YAML mod testing (`pkg/modding/modtest`).
+`game/modding` loads and runs capability-sandboxed TSX/JS game mods on top of NSGo's `tsx` runtime, with `mod.yaml` manifest validation, topological dependency resolution with persisted user load order, content-override conflict inspection and additive YAML patching, fault isolation, persisted enable/disable state, a `"game"` module API, deterministic mod author SDK generation (`Surface`, `WriteSDK`), offline validation (`CheckModDir`), deterministic signed zip packaging (`PackDir`, `PackDirWithOptions`, `Manager.InstallZip`), and headless YAML mod testing (`pkg/modding/modtest`).
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/modding"
@@ -79,7 +79,7 @@ contributes:
 | `optionalDependencies` | no (v2) | Map of optional mod IDs to version constraints; loaded first and checked when present, ignored when absent |
 | `conflicts` | no (v2) | Map of incompatible mod IDs to version constraints; a matching pair is refused in either direction (`ErrConflictingMods`) |
 | `platforms` | no (v2) | Supported target platforms (`macos`, `windows`, `linux`, `ios`, `tvos`, `watchos`, `android`, `harmonyos`, `web`, `miniprogram`, `minigame`); omitted means all platforms |
-| `contributes` | no (v2) | Relative slash-separated content directories inside the mod: `assets`, `scenes`, `l10n`, and `datatables` |
+| `contributes` | no (v2) | Relative slash-separated content directories inside the mod (`assets`, `scenes`, `l10n`, `datatables`) plus optional `l10nMerge` / `datatablesMerge` (`replace` or `additive`) |
 
 Constraints accept `*`, `=`, `>=`, `>`, `<=`, `<`, `^` and `~` (or a bare version, equivalent to `=`), joined by spaces or commas. Clauses accept an optional leading `v` and partial versions (`MAJOR` or `MAJOR.MINOR`): `^1.2` means `>=1.2.0 <2.0.0`, `^0.2` and `^0.0` bound the next minor version, `~1.2` and `1.2` mean `>=1.2.0 <1.3.0`, `<=1.2` means `<1.3.0`, and `>1.2` means `>=1.3.0`. Comparisons use pure SemVer 2.0.0 precedence: build metadata is ignored, pre-releases (including Go pseudo-versions) match any range whose bounds bracket them (`>=1.0.0` matches `1.1.0-beta`, while `1.0.0-beta` does not), and `<2.0.0` (including the upper bound of `^1.0.0`) matches `2.0.0-alpha` unless written `<2.0.0-0`. Quote a value that starts with `>` or `*` (`'>=0.2.0'`, `'*'`), since YAML reads those characters at the start of a value as a folded block and an alias.
 
@@ -195,7 +195,7 @@ hudPanels := mgr.PanelsView("hud")
 _ = hudPanels
 ```
 
-Control individual mods at runtime with `Enable`, `Disable`, `Install`, `InstallFS`, `Uninstall`, `Load`, `Unload`, `Reload`, `SetGrant`, `Interrupt`, `Emit`, `Call`, `Run`, `List`, `Info`, and `Logs`. A panicking, throwing, timing-out, or out-of-memory mod—whether synchronously inside `onStep`/`onEvent`/`Run` or asynchronously inside `setTimeout`, `setInterval`, `requestAnimationFrame`, `queueMicrotask`, or a rejected `Promise`—transitions cleanly to `StateFailed` and cleans up its hooks and UI panels while the host game and sibling mods keep running. `Run(id, fn)` calls `fn` in a loaded mod's sandbox scope, as the manager calls its hooks, so a host can call a callback the mod handed to one of its host modules; a panic or uncaught throw fails that mod alone and `Run` returns it. A node a mod's code returns renders under the host tree, so a host that mounts one itself, outside `PanelsView`, calls `ProvideMod(cx, id)` in the component that shows it, before returning the node: the game API calls its JSX makes as it renders then still find the mod.
+Control individual mods at runtime with `Enable`, `Disable`, `SetLoadOrder`, `LoadOrder`, `Install`, `InstallFS`, `InstallZip`, `InstallZipReader`, `Uninstall`, `Load`, `Unload`, `Reload`, `SetGrant`, `Interrupt`, `Emit`, `Call`, `Run`, `List`, `Info`, and `Logs`. `SetLoadOrder(ids)` sets a user-defined tie-breaker order for independent mods (persisted under `<StorageKey>.loadOrder` when `StorageKey` is set) while keeping required `dependencies` and present `optionalDependencies` authoritative; reordering updates `Step`, `Emit`, `Panels`, `ContentFS`, `ContentOwner`, and `ContentConflicts` immediately. A panicking, throwing, timing-out, or out-of-memory mod—whether synchronously inside `onStep`/`onEvent`/`Run` or asynchronously inside `setTimeout`, `setInterval`, `requestAnimationFrame`, `queueMicrotask`, or a rejected `Promise`—transitions cleanly to `StateFailed` and cleans up its hooks and UI panels while the host game and sibling mods keep running. `Run(id, fn)` calls `fn` in a loaded mod's sandbox scope, as the manager calls its hooks, so a host can call a callback the mod handed to one of its host modules; a panic or uncaught throw fails that mod alone and `Run` returns it. A node a mod's code returns renders under the host tree, so a host that mounts one itself, outside `PanelsView`, calls `ProvideMod(cx, id)` in the component that shows it, before returning the node: the game API calls its JSX makes as it renders then still find the mod.
 
 By default, `Manager` applies `DefaultModLimits` (10 ms `Call` budget, 250 ms `CallTotal`, hardened globals, 4 096 nodes, 256 timers, 32 MiB memory) and enforces `ManagerOptions.StepBudget` and `ManagerOptions.StepOverrunLimit` (default 3 consecutive overruns) inside `Manager.Step`, auto-faulting repeat offenders with `ErrStepBudgetExceeded` (wrapping `tsx.ErrBudget`). Because `CallTotal` bounds wall-clock asynchronous work in `nsgo-tsx`—timers scheduled during module load expire after `Load` (5 s) and timers scheduled inside a hook or `Call` expire after `CallTotal` (250 ms)—mods should drive long-lived periodic logic from `onStep` (or the host can override `Limits.CallTotal` to `0`). `ModInfo` exposes `JSTime`, `LastStepDuration`, and `BudgetOverruns`, `Manager.Interrupt(id, err)` halts a running mod from any goroutine, and `SandboxCapabilities()` reports whether the current target supports `CanInterrupt`, `MemoryQuota`, and `WebIsolated`.
 
@@ -203,7 +203,7 @@ A manager loads the mods of one host, `ManagerOptions.Target`: `TargetGame` when
 
 `Discover` and `DiscoverFS` isolate failures per mod instead of aborting the whole scan: a bad manifest, missing entry or `contributes` directory, incompatible `gameVersion`, a `target` for another host (`ErrWrongTarget`), unsupported platform (`ErrUnsupportedPlatform`, checked against `ManagerOptions.Platform` or the current runtime platform), duplicate ID (failing both mods with `ErrDuplicateMod`), conflict (failing both mods with `ErrConflictingMods`), unsatisfied dependency, dependent of a failed mod (`ErrModFailed`), or cycle records `StateFailed` with `Error` and `Dir` on `ModInfo` (visible via `List` and `Info`) while healthy mods are registered in load order and returned alongside the joined error.
 
-### Content overlay (`ContentFS`)
+### Content overlay (`ContentFS`), conflicts, and additive YAML patching
 
 Version 2 mods can contribute read-only content directories under `contributes` (`assets`, `scenes`, `l10n`, `datatables`), with or without an `entry` script. `Manager.ContentFS()` returns a concurrency-safe read-only `io/fs.FS` overlaying every currently loaded mod's `contributes` directories in load order so later mods win per path:
 
@@ -218,9 +218,20 @@ _ = assetMgr
 // Read overlaid localization tables, scenes, or data tables:
 enYAML, _ := fs.ReadFile(contentFS, "l10n/en.yaml")
 _ = enYAML
+
+// Inspect winning mod and content conflicts:
+owner, _ := mgr.ContentOwner("assets/sprites/hero.png")
+conflicts := mgr.ContentConflicts()
+_, _ = owner, conflicts
 ```
 
-Paths in `ContentFS` are strictly confined to each mod's directory: path traversal and symlinks pointing outside a mod's directory (relative, absolute, or cyclic) are refused with `ErrUnsafePath` both during discovery and on read, matching Steam Workshop's path confinement rules. Unloading, disabling, or reloading a mod updates `ContentFS` immediately.
+By default, overlapping files replace the whole file from lower-priority layers. To merge YAML localization keys (`strings` / `plurals`) and data-table rows (`rows`, matched by `id` or `ManagerOptions.DataTableKeys`) across mods without clobbering, opt in per mod in `mod.yaml` (`contributes.l10nMerge: additive`, `contributes.datatablesMerge: additive`) or globally on the host (`ManagerOptions.MergeYAML: true`, with per-mod `replace` opting out). Disjoint keys and rows merge cleanly with zero conflicts, while colliding keys (`strings.<key>`, `plurals.<key>`), colliding rows (`rows.<id>`), and whole-file overrides are reported by `Manager.ContentConflicts()` and surfaced as warnings in `game mod check -mods-dir`.
+
+Paths in `ContentFS` are strictly confined to each mod's directory: path traversal and symlinks pointing outside a mod's directory (relative, absolute, or cyclic) are refused with `ErrUnsafePath` both during discovery and on read, matching Steam Workshop's path confinement rules. Unloading, disabling, reordering (`SetLoadOrder`), or reloading a mod updates `ContentFS`, `ContentOwner`, and `ContentConflicts` immediately.
+
+### Signed `.zip` packs (`PackDirWithOptions` and `InstallZip`)
+
+For distribution outside Steam Workshop, `PackDirWithOptions(src, dst, PackOptions{PrivateKey: key})` (and `go tool game mod pack -sign <key-file>`) builds a deterministic `.zip` archive containing an Ed25519 signature manifest (`mod.sig.json`, `SignatureFile`) over every packed file's SHA-256 digest plus the mod's ID and version. `Manager.InstallZip(zipPath, opts)` (and `InstallZipReader` / `VerifyZip`) enforces zip-slip confinement (rejecting `../`, absolute paths, backslashes, drive prefixes, control characters, symlinks, non-regular entries, and duplicate entries with `ErrUnsafePath`), zip-bomb bounds (`MaxFiles`, `MaxFileBytes`, `MaxBytes` enforced on actual decompressed bytes with `ErrArchiveTooLarge`), and Ed25519 signature verification (`TrustedKeys`, `RequireSignature`, returning `ErrUnsignedArchive` or `ErrInvalidSignature`) before extracting to `DestDir` or installing in memory. `ParsePrivateKey` and `ParsePublicKey` accept PKCS#8/PKIX PEM, `ed25519-secret:`/`ed25519:`, hex, and base64 keys.
 
 `Reload` validates the updated `mod.yaml` (syntax, ID, game version, platform, files, and dependencies/conflicts) before it unloads anything, so a broken manifest returns an error and the version already loaded keeps running.
 
