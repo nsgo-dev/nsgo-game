@@ -1027,3 +1027,11 @@ meleeBuf = view.Overlap3DInto(meleeBuf[:0], shooterID, meleeHitbox)
 ### 内存分配与性能预算
 
 复用目标切片调用 `*Into` 方法（`Raycast2DInto`、`ShapeCast2DInto`、`Overlap2DInto`、`Raycast3DInto`、`ShapeCast3DInto`、`SphereCast3DInto`、`Overlap3DInto`、`Volumes2DInto`、`Volumes3DInto`）以及稳态下调用 `Record`，对基础形状（2D 的 `Box`、`Circle`、`Capsule`、`Segment`、`Polygon`；3D 的 `Sphere`、`Box`/OBB、`Capsule`、`Cylinder`、`ConvexHull`）均为 **0 B/op、0 allocs/op**。在 64 个实体、32 tick 窗口、完整 `alpha = 0.5` 插值场景下，单次回溯射线检测耗时保持在 50 µs 预算以内。`physics.ShapeChain` 与 `physics3d.ShapeCompound` 在平移时可能于物理包内部分配内存，严格要求零分配的热路径建议使用基础形状或为同一实体记录多个基础命中体。
+
+## 延迟观战广播与击杀回放
+
+`SnapshotBroadcaster` 将 `ServerWorld` 的权威快照（`RecordWorld` 或 `Record`）写入同时受 tick 数量（`MaxTicks` / `BufferDuration`）与字节上限（`MaxBytes`，默认 `16 MiB`，单帧超限时返回 `ErrSnapshotTooLarge`）约束的环形缓冲区。
+
+- **防窥屏延迟观战**：通过 `AddSpectator`、`AddSpectatorWithDelay` 或 `AddSpectatorWithDelayTicks` 注册观战者，每帧调用 `StepSpectators(transport)`。延迟观战者按严格递增 tick 顺序接收与 `ClientWorld` 兼容的完整快照（竞技场景通常延迟 30–180 秒），在延迟窗口满足前不会泄露实时状态。
+- **击杀回放流**：调用 `StartKillcam(peer, KillcamOptions{Duration: 5 * time.Second, Speed: 0.5})`（或 `CaptureKillcam`）复制最近 K 秒的不可变 `KillcamClip` 并打上独立的非实时回放 epoch，随后使用 `StepKillcam` / `StepAllKillcams`、`SetKillcamPaused`、`SetKillcamSpeed`、`SeekKillcam` 与 `StopKillcam` 控制播放。`SnapshotBroadcaster` 不修改 `ServerWorld` 的对端 ack 或输入序号状态，因此击杀回放不会干扰实时对局同步；建议将回放包路由到独立的回放 `ClientWorld`（或在切回实时流时调用 `ClientWorld.Reset()`）。
+

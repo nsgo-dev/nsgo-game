@@ -157,10 +157,12 @@ type Matchmaker struct {
 	// TicketTTL sets a deadline for tickets whose Deadline is zero. Zero disables expiry.
 	TicketTTL time.Duration
 	// Rule replaces the default matching rule when set.
-	Rule         Rule
-	queue        map[uint64]*Ticket
-	hasDeadlines bool
-	mu           sync.Mutex
+	Rule                 Rule
+	queue                map[uint64]*Ticket
+	hasDeadlines         bool
+	backfills            map[uint64]*BackfillRequest
+	hasBackfillDeadlines bool
+	mu                   sync.Mutex
 }
 
 // NewMatchmaker returns a matchmaker for rooms of roomSize players.
@@ -319,18 +321,7 @@ func (m *Matchmaker) Match() []Matchup {
 	now := m.now()
 	m.expireLocked(now)
 	window := func(t *Ticket) float64 {
-		wait := now.Sub(t.EnqueuedAt).Seconds()
-		if wait < 0 {
-			wait = 0
-		}
-		w := m.BaseWindow + m.WindowGrowthPerSecond*wait
-		if w < 0 {
-			w = 0
-		}
-		if m.MaxWindow > 0 && w > m.MaxWindow {
-			w = m.MaxWindow
-		}
-		return w
+		return m.windowAt(now, t.EnqueuedAt)
 	}
 
 	groups := make(map[[2]string][]*Ticket)
@@ -743,6 +734,21 @@ func splitTicketTeams(tickets []*Ticket, teamCount, teamSize int) ([][]string, b
 		ratings[best] += p.ticket.Rating
 	}
 	return teams, true
+}
+
+func (m *Matchmaker) windowAt(now, enqueuedAt time.Time) float64 {
+	wait := now.Sub(enqueuedAt).Seconds()
+	if wait < 0 {
+		wait = 0
+	}
+	w := m.BaseWindow + m.WindowGrowthPerSecond*wait
+	if w < 0 {
+		w = 0
+	}
+	if m.MaxWindow > 0 && w > m.MaxWindow {
+		w = m.MaxWindow
+	}
+	return w
 }
 
 func (m *Matchmaker) now() time.Time {

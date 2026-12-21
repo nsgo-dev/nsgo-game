@@ -1027,3 +1027,11 @@ Keep the trade-off fair and resistant to abuse:
 ### Allocations and performance
 
 Reusing destination slices with `*Into` methods (`Raycast2DInto`, `ShapeCast2DInto`, `Overlap2DInto`, `Raycast3DInto`, `ShapeCast3DInto`, `SphereCast3DInto`, `Overlap3DInto`, `Volumes2DInto`, `Volumes3DInto`) and calling `Record` in steady state performs **0 B/op and 0 allocs/op** for primitive shapes (`Box`, `Circle`, `Capsule`, `Segment`, `Polygon` in 2D; `Sphere`, `Box`/OBB, `Capsule`, `Cylinder`, `ConvexHull` in 3D). On a 64-entity, 32-tick window with full `alpha = 0.5` interpolation, a rewound raycast stays well within a 50 µs per-query budget. `physics.ShapeChain` and `physics3d.ShapeCompound` may allocate inside the physics package when translated, so prefer primitive or multi-volume per-entity hurtboxes on strict zero-allocation hot paths.
+
+## Delayed spectator broadcast and killcam replay
+
+`SnapshotBroadcaster` records authoritative `ServerWorld` snapshots (`RecordWorld` or `Record`) into a ring buffer bounded by both tick capacity (`MaxTicks` / `BufferDuration`) and memory (`MaxBytes`, defaulting to `16 MiB`; oversized single frames fail with `ErrSnapshotTooLarge`).
+
+- **Anti-ghosting spectators**: Register spectators with `AddSpectator`, `AddSpectatorWithDelay`, or `AddSpectatorWithDelayTicks`, then call `StepSpectators(transport)` each tick. Delayed spectators receive standard `ClientWorld`-compatible full snapshots in strictly ascending tick order delayed by `Delay`/`DelayTicks` (30–180 s typical for competitive play) and never receive live ticks before the delay window has elapsed.
+- **Killcam replay streams**: Call `StartKillcam(peer, KillcamOptions{Duration: 5 * time.Second, Speed: 0.5})` (or `CaptureKillcam`) to copy an immutable `KillcamClip` of the trailing K seconds stamped with a dedicated non-live replay epoch, then drive playback with `StepKillcam` / `StepAllKillcams`, `SetKillcamPaused`, `SetKillcamSpeed`, `SeekKillcam`, and `StopKillcam`. Because `SnapshotBroadcaster` never mutates `ServerWorld` peer ack or input-sequence state, killcam streaming does not interfere with live gameplay replication; route killcam packets to a dedicated replay `ClientWorld` (or call `ClientWorld.Reset()` when resuming live snapshots).
+
