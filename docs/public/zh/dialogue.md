@@ -47,7 +47,7 @@ Merchant: Come back soon.
 
 表达式由 [expr](expr.md) 求值：支持数字、字符串、`true` 与 `false`、`$变量`、算术运算符、比较（`==` 或 `is`、`!=`、`<`、`<=`、`>`、`>=`）、`and`/`&&`、`or`/`||`、`not`/`!`、`?:`、数学内置函数（`floor`、`round`、`abs`、`min`、`max`、`clamp`）、`visited("Node")` 与 `visited_count("Node")`，以及通过 `Options.Funcs` 注册的自定义函数。
 
-它的错误是 `*loaderr.Error`，给出出错的行和修正方法；脚本来自文件时，用 `loaderr.WithFile` 标上文件名（见[错误](errors.md)）。`ParseYarn` 会在解析时校验每条 `<<jump>>` 的目标是否是同一脚本中声明的节点，找不到时返回带行号并包装 `ErrUnknownNode` 的错误（`go tool game check` 也会在 `.yarn` 文件中报告）。解析出的 `Script` 不会再改变，因此可以由多个 runner 共享；`Nodes`、`HasNode`、`NodeHeaders`、`Jumps` 与 `VarRefs` 列出其中的内容。
+它的错误是 `*loaderr.Error`，给出出错的行和修正方法；脚本来自文件时，用 `loaderr.WithFile` 标上文件名（见[错误](errors.md)）。`ParseYarn` 会在解析时校验每条 `<<jump>>` 的目标是否是同一脚本中声明的节点，找不到时返回带行号并包装 `ErrUnknownNode` 的错误（`go tool game check` 也会在 `.yarn` 文件中报告）。解析出的 `Script` 不会再改变，因此可以由多个 runner 共享；`Nodes`、`HasNode`、`NodeHeaders`、`Jumps` 与 `VarRefs` 列出其中的内容；`Lines` 按源码顺序列出每条台词和选项，附带所在节点、说话人、原文、`#line:` id、标签和源码行号，无需运行脚本，也不求值任何条件。
 
 ## 运行脚本
 
@@ -93,7 +93,7 @@ r := dialogue.NewRunner(script, dialogue.Options{Bus: &bus})
 
 ## 本地化
 
-台词或选项的 `#line:<id>` 标签是它在字符串表中的键。设置 `Options.StringResolver` 后，runner 会以该 id、脚本自身的文字（作为回退）和变量副本调用它，再对返回文字中剩下的 `{expr}` 做插值，因此译文可以移动占位符的位置。解析函数通常在 [l10n](l10n.md) 字符串表中查找该 id，表中没有条目时返回回退文字。
+台词或选项的 `#line:<id>` 标签是它在字符串表中的键。设置 `Options.StringResolver` 后，runner 会以该 id、脚本自身的文字（作为回退）和变量副本调用它，再对返回文字中剩下的 `{expr}` 做插值，因此译文可以移动占位符的位置。解析函数通常在 [l10n](l10n.md) 字符串表中查找该 id，表中没有条目时返回回退文字。`Script.Lines` 给出每条台词的 id 和同样的回退文字，因此工具只凭脚本就能生成字符串表，或找出缺少 id 的台词。
 
 ## 自定义函数
 
