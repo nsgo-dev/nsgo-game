@@ -1265,7 +1265,11 @@ func (s *NavMeshSearch) Result() NavPathResult {
 			portalIDs = append(portalIDs, id)
 		}
 		slices.Reverse(portalIDs)
-		res.Path, res.Links = s.m.finalizeCorridor(s.sVec, s.gVec, portalIDs)
+		if post := s.opts.NavOptions(); !post.IsZero() {
+			res.Path, res.Links = s.m.finalizeCorridorWithOptionsInto(nil, nil, s.sVec, s.gVec, portalIDs, s.filter, post)
+		} else {
+			res.Path, res.Links = s.m.finalizeCorridor(s.sVec, s.gVec, portalIDs)
+		}
 		return res
 
 	case SearchPartial:
@@ -1284,7 +1288,11 @@ func (s *NavMeshSearch) Result() NavPathResult {
 			portalIDs = append(portalIDs, id)
 		}
 		slices.Reverse(portalIDs)
-		res.Path, res.Links = s.m.finalizeCorridor(s.sVec, s.bestPt, portalIDs)
+		if post := s.opts.NavOptions(); !post.IsZero() {
+			res.Path, res.Links = s.m.finalizeCorridorWithOptionsInto(nil, nil, s.sVec, s.bestPt, portalIDs, s.filter, post)
+		} else {
+			res.Path, res.Links = s.m.finalizeCorridor(s.sVec, s.bestPt, portalIDs)
+		}
 		return res
 
 	default:

@@ -3560,7 +3560,14 @@ func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, op
 		}
 		res.Corridor = corridor
 		if needFinalPath {
-			tightPath, pathLinks, extraTiles := tm.finalizeTiledCorridor2D(sVec, gVec, chain, corridor, filter)
+			var tightPath []core.Point
+			var pathLinks []TiledNavPathLink
+			var extraTiles []NavTileCoord
+			if post := opts.NavOptions(); !post.IsZero() {
+				tightPath, pathLinks, extraTiles = tm.finalizeTiledCorridorWithOptions2D(sVec, gVec, chain, corridor, filter, post)
+			} else {
+				tightPath, pathLinks, extraTiles = tm.finalizeTiledCorridor2D(sVec, gVec, chain, corridor, filter)
+			}
 			res.Path = tightPath
 			res.Links = pathLinks
 			res.Tiles = tm.collectTileVersions(corridor, extraTiles)
@@ -3602,7 +3609,14 @@ func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, op
 		}
 		res.Corridor = corridor
 		if needFinalPath {
-			tightPath, pathLinks, extraTiles := tm.finalizeTiledCorridor2D(sVec, bestPt, chain, corridor, filter)
+			var tightPath []core.Point
+			var pathLinks []TiledNavPathLink
+			var extraTiles []NavTileCoord
+			if post := opts.NavOptions(); !post.IsZero() {
+				tightPath, pathLinks, extraTiles = tm.finalizeTiledCorridorWithOptions2D(sVec, bestPt, chain, corridor, filter, post)
+			} else {
+				tightPath, pathLinks, extraTiles = tm.finalizeTiledCorridor2D(sVec, bestPt, chain, corridor, filter)
+			}
 			res.Path = tightPath
 			res.Links = pathLinks
 			res.Tiles = tm.collectTileVersions(corridor, extraTiles)

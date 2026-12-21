@@ -84,6 +84,10 @@ type NavAgentConfig struct {
 	// Filter optionally restricts which polygons this agent may traverse and sets per-area costs.
 	// When nil, DefaultNavFilter() is used (all walkable non-disabled polygons at unit cost).
 	Filter *NavFilter
+	// PathOptions configures optional post-processing applied by NavAgent.Path()
+	// (funnel, edge-centered, none, portal clearance inset, corner rounding, and simplification).
+	// The zero value preserves the default zero-clearance funnel path.
+	PathOptions NavPathOptions
 	// OnLink is an optional callback invoked on each step while traversing an off-mesh link or
 	// crossing a flagged shared-edge portal. Return true when the transition is complete; return
 	// false to keep control of the agent on subsequent steps. When nil, off-mesh links traverse
@@ -124,6 +128,7 @@ func sanitizeNavAgentConfig(cfg NavAgentConfig) NavAgentConfig {
 	if cfg.MaxRepairDepth <= 0 {
 		cfg.MaxRepairDepth = 2
 	}
+	cfg.PathOptions = sanitizeNavPathOptions(cfg.PathOptions)
 	return cfg
 }
 
@@ -888,9 +893,18 @@ func (a *NavAgent) NextCorner() (core.Point, bool) {
 	return toPoint(corner), true
 }
 
-// Path returns the full string-pulled waypoint path from the agent's current position to its target
-// along its active corridor, or nil when no valid corridor exists.
+// Path returns the full waypoint path from the agent's current position to its target along
+// its active corridor using the agent's configured PathOptions, or nil when no valid corridor exists.
 func (a *NavAgent) Path() []core.Point {
+	if a == nil {
+		return nil
+	}
+	return a.PathWithOptions(a.cfg.PathOptions)
+}
+
+// PathWithOptions returns the full post-processed waypoint path from the agent's current
+// position to its target along its active corridor under opts, or nil when no valid corridor exists.
+func (a *NavAgent) PathWithOptions(opts NavPathOptions) []core.Point {
 	if a == nil || a.mesh == nil || !a.hasTarget || len(a.corridor) == 0 {
 		return nil
 	}
@@ -901,7 +915,7 @@ func (a *NavAgent) Path() []core.Point {
 		}
 		return []core.Point{toPoint(a.pos), toPoint(goal)}
 	}
-	return a.mesh.finalizeAgentCorridor(a.pos, goal, a.corridor, a.portals, a.navFilter())
+	return a.mesh.finalizeAgentCorridor(a.pos, goal, a.corridor, a.portals, a.navFilter(), sanitizeNavPathOptions(opts))
 }
 
 // Step advances the agent by fixed duration dt: ticks replan cooldown, detects mesh or watched-tile changes,

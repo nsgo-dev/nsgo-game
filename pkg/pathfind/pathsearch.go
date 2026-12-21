@@ -7,7 +7,11 @@ import (
 )
 
 // PathOptions configures bounded and partial pathfinding queries across grid A*
-// and 2D/3D navigation meshes.
+// and 2D/3D navigation meshes, as well as optional 2D NavMesh / TiledNavMesh
+// path post-processing.
+//
+// PostProcess, Clearance, CornerRadius, CornerSegments, and SimplifyEpsilon apply
+// to 2D NavMesh and TiledNavMesh queries and are ignored by grid A* and pathfind3d.
 type PathOptions struct {
 	// MaxExpansions caps the number of search nodes expanded before stopping.
 	// Zero means unlimited expansions (for AStar, zero falls back to AStar.MaxExpansions when > 0);
@@ -16,6 +20,33 @@ type PathOptions struct {
 	// AllowPartial returns a path to the explored node closest to the goal when
 	// the goal is unreachable or MaxExpansions is reached, flagged with Partial = true.
 	AllowPartial bool
+	// PostProcess selects how a 2D navigation polygon corridor is converted into waypoints:
+	// NavPathFunnel (default), NavPathEdgeCentered, or NavPathNone.
+	PostProcess NavPathPostProcess
+	// Clearance insets boundary portal endpoints inward along each shared portal edge
+	// in world units (clamped to the portal midpoint when 2*Clearance >= portal width).
+	// Non-finite or <= 0 disables portal inset.
+	Clearance float32
+	// CornerRadius rounds interior turns with raycast-verified quadratic arcs of up to
+	// CornerRadius world units. Non-finite or <= 0 disables corner rounding.
+	CornerRadius float32
+	// CornerSegments sets the number of arc subdivisions per rounded corner
+	// (defaults to 4 when <= 0, clamped to [1, 16]).
+	CornerSegments int
+	// SimplifyEpsilon enables raycast-verified Ramer-Douglas-Peucker simplification
+	// after corridor conversion and corner rounding. Non-finite or <= 0 disables simplification.
+	SimplifyEpsilon float32
+}
+
+// NavOptions returns the 2D navigation post-processing options configured on o.
+func (o PathOptions) NavOptions() NavPathOptions {
+	return NavPathOptions{
+		PostProcess:     o.PostProcess,
+		Clearance:       o.Clearance,
+		CornerRadius:    o.CornerRadius,
+		CornerSegments:  o.CornerSegments,
+		SimplifyEpsilon: o.SimplifyEpsilon,
+	}
 }
 
 // SearchStatus reports the lifecycle state of an incremental path search.
