@@ -334,14 +334,41 @@ type GooglePlaySubscriptionPurchase struct {
 	LinkedPurchaseToken  string
 	AcknowledgementState string
 	TestPurchase         bool
+	Revoked              bool
 	ExternalAccountID    string
 	ExternalProfileID    string
 	LineItems            []GooglePlaySubscriptionLineItem
+
+	verifiedAt time.Time
 }
 
-// IsActive reports whether the subscription currently grants entitlement (active or in grace period).
+// IsActive reports whether the subscription currently grants entitlement, matching
+// VerifySubscription's rules (active or in grace period before expiry, or a non-revoked
+// user-canceled subscription still before ExpiresAt). When returned by VerifySubscription,
+// it evaluates against the verifier's clock at verification time; otherwise it uses time.Now.
 func (s GooglePlaySubscriptionPurchase) IsActive() bool {
-	return s.SubscriptionState == GooglePlaySubStateActive || s.SubscriptionState == GooglePlaySubStateInGracePeriod
+	now := s.verifiedAt
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	return s.IsActiveAt(now)
+}
+
+// IsActiveAt reports whether the subscription grants entitlement at time now.
+func (s GooglePlaySubscriptionPurchase) IsActiveAt(now time.Time) bool {
+	switch s.SubscriptionState {
+	case GooglePlaySubStateActive, GooglePlaySubStateInGracePeriod:
+		exp := s.ExpiresAt()
+		return exp.IsZero() || !now.After(exp)
+	case GooglePlaySubStateCanceled:
+		if s.Revoked {
+			return false
+		}
+		exp := s.ExpiresAt()
+		return !exp.IsZero() && !now.After(exp)
+	default:
+		return false
+	}
 }
 
 // ExpiresAt returns the latest expiry timestamp across all line items, or zero if none.
@@ -450,7 +477,7 @@ func (v *GooglePlayVerifier) VerifyProduct(ctx context.Context, productID, purch
 	var raw struct {
 		Kind                        string    `json:"kind"`
 		PurchaseTimeMillis          flexInt64 `json:"purchaseTimeMillis"`
-		PurchaseState               int       `json:"purchaseState"`
+		PurchaseState               *int      `json:"purchaseState"`
 		ConsumptionState            int       `json:"consumptionState"`
 		DeveloperPayload            string    `json:"developerPayload"`
 		OrderID                     string    `json:"orderId"`
@@ -465,10 +492,13 @@ func (v *GooglePlayVerifier) VerifyProduct(ctx context.Context, productID, purch
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return GooglePlayProductPurchase{}, fmt.Errorf("%w: decode product purchase: %v", ErrInvalidResponse, err)
 	}
-	pid := raw.ProductID
-	if pid == "" {
-		pid = productID
+	if raw.PurchaseState == nil {
+		return GooglePlayProductPurchase{}, fmt.Errorf("%w: missing purchaseState", ErrInvalidResponse)
 	}
+	if raw.ProductID != "" && raw.ProductID != productID {
+		return GooglePlayProductPurchase{}, fmt.Errorf("%w: productId mismatch: got %q, want %q", ErrInvalidResponse, raw.ProductID, productID)
+	}
+	pid := productID
 	qty := raw.Quantity
 	if qty <= 0 {
 		qty = 1
@@ -485,7 +515,7 @@ func (v *GooglePlayVerifier) VerifyProduct(ctx context.Context, productID, purch
 		PurchaseToken:               purchaseToken,
 		OrderID:                     raw.OrderID,
 		PurchaseTime:                millisToTime(int64(raw.PurchaseTimeMillis)),
-		PurchaseState:               raw.PurchaseState,
+		PurchaseState:               *raw.PurchaseState,
 		ConsumptionState:            raw.ConsumptionState,
 		AcknowledgementState:        raw.AcknowledgementState,
 		PurchaseType:                pType,
@@ -647,6 +677,11 @@ func (v *GooglePlayVerifier) VerifySubscription(ctx context.Context, purchaseTok
 		items = append(items, item)
 	}
 
+	now := v.now()
+	revoked := raw.SubscriptionState == GooglePlaySubStatePendingPurchaseCanceled ||
+		(raw.CanceledStateContext != nil && (!isJSONNullOrEmpty(raw.CanceledStateContext.DeveloperInitiated) ||
+			!isJSONNullOrEmpty(raw.CanceledStateContext.SystemInitiated) ||
+			!isJSONNullOrEmpty(raw.CanceledStateContext.Replacement)))
 	sub := GooglePlaySubscriptionPurchase{
 		Kind:                 raw.Kind,
 		PackageName:          v.PackageName,
@@ -658,7 +693,9 @@ func (v *GooglePlayVerifier) VerifySubscription(ctx context.Context, purchaseTok
 		LinkedPurchaseToken:  raw.LinkedPurchaseToken,
 		AcknowledgementState: raw.AcknowledgementState,
 		TestPurchase:         !isJSONNullOrEmpty(raw.TestPurchase),
+		Revoked:              revoked,
 		LineItems:            items,
+		verifiedAt:           now,
 	}
 	if raw.ExternalAccountIDs != nil {
 		sub.ExternalAccountID = raw.ExternalAccountIDs.ObfuscatedAccount
@@ -674,16 +711,16 @@ func (v *GooglePlayVerifier) VerifySubscription(ctx context.Context, purchaseTok
 
 	switch sub.SubscriptionState {
 	case GooglePlaySubStateActive, GooglePlaySubStateInGracePeriod:
-		if exp := sub.ExpiresAt(); !exp.IsZero() && v.now().After(exp) {
-			return sub, fmt.Errorf("%w: subscription expired at %s", ErrPurchaseExpired, exp.Format(time.RFC3339))
+		if !sub.IsActiveAt(now) {
+			return sub, fmt.Errorf("%w: subscription expired at %s", ErrPurchaseExpired, sub.ExpiresAt().Format(time.RFC3339))
 		}
 		return sub, nil
 	case GooglePlaySubStateCanceled:
-		// A canceled subscription that is developer/system revoked or past expiry no longer grants access.
-		if raw.CanceledStateContext != nil && (!isJSONNullOrEmpty(raw.CanceledStateContext.DeveloperInitiated) || !isJSONNullOrEmpty(raw.CanceledStateContext.SystemInitiated)) {
+		// A canceled subscription that is developer/system/replacement revoked or past expiry no longer grants access.
+		if sub.Revoked {
 			return sub, fmt.Errorf("%w: subscription revoked", ErrPurchaseRevoked)
 		}
-		if exp := sub.ExpiresAt(); exp.IsZero() || v.now().After(exp) {
+		if !sub.IsActiveAt(now) {
 			return sub, fmt.Errorf("%w: canceled subscription expired", ErrPurchaseExpired)
 		}
 		return sub, nil
@@ -826,6 +863,9 @@ func (v *GooglePlayVerifier) ParseRTDN(body []byte) (GooglePlayNotification, err
 	if count == 0 {
 		return GooglePlayNotification{}, fmt.Errorf("%w: DeveloperNotification has no notification payload", ErrInvalidNotification)
 	}
+	if count > 1 {
+		return GooglePlayNotification{}, fmt.Errorf("%w: DeveloperNotification has multiple notification payloads", ErrInvalidNotification)
+	}
 	return n, nil
 }
 
@@ -849,7 +889,8 @@ func (v *GooglePlayVerifier) VerifyRTDNToken(ctx context.Context, bearerToken st
 		}
 		return nil
 	}
-	if strings.TrimSpace(v.RTDNAudience) == "" {
+	wantAud := strings.TrimSpace(v.RTDNAudience)
+	if wantAud == "" {
 		return fmt.Errorf("%w: RTDNAudience or VerifyPushToken is required", ErrInvalidConfig)
 	}
 	parts := strings.Split(bearerToken, ".")
@@ -890,7 +931,7 @@ func (v *GooglePlayVerifier) VerifyRTDNToken(ctx context.Context, bearerToken st
 	if claims.Iss != "https://accounts.google.com" && claims.Iss != "accounts.google.com" {
 		return fmt.Errorf("%w: unexpected issuer %q", ErrInvalidNotification, claims.Iss)
 	}
-	if !jsonAudMatches(claims.Aud, v.RTDNAudience) {
+	if !jsonAudMatches(claims.Aud, wantAud) {
 		return fmt.Errorf("%w: audience mismatch", ErrInvalidNotification)
 	}
 	now := v.now().Unix()
@@ -945,6 +986,7 @@ func (v *GooglePlayVerifier) VerifyRTDNToken(ctx context.Context, bearerToken st
 //   - 413 Request Entity Too Large: body exceeds 1 MiB.
 //   - 500 Internal Server Error: misconfigured verifier (including missing push auth without
 //     AllowUnauthenticatedRTDN), nil callback, or callback returned an error (Pub/Sub retries).
+//   - 503 Service Unavailable: transient JWKS fetch failure while verifying the push token (Pub/Sub retries).
 func (v *GooglePlayVerifier) RTDNHandler(onNotification func(context.Context, GooglePlayNotification) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -968,11 +1010,14 @@ func (v *GooglePlayVerifier) RTDNHandler(onNotification func(context.Context, Go
 				return
 			}
 			if err := v.VerifyRTDNToken(r.Context(), bearer); err != nil {
-				if errors.Is(err, ErrInvalidConfig) {
+				switch {
+				case errors.Is(err, ErrInvalidConfig):
 					http.Error(w, "verifier misconfigured", http.StatusInternalServerError)
-					return
+				case errors.Is(err, ErrInvalidNotification):
+					http.Error(w, "unauthorized push notification", http.StatusUnauthorized)
+				default:
+					http.Error(w, "push token verification temporarily unavailable", http.StatusServiceUnavailable)
 				}
-				http.Error(w, "unauthorized push notification", http.StatusUnauthorized)
 				return
 			}
 		}
@@ -1010,8 +1055,8 @@ func (v *GooglePlayVerifier) RTDNHandler(onNotification func(context.Context, Go
 }
 
 func (v *GooglePlayVerifier) validateAPIConfig() error {
-	if v == nil || strings.TrimSpace(v.PackageName) == "" {
-		return fmt.Errorf("%w: PackageName is required", ErrInvalidConfig)
+	if v == nil || !validPathToken(v.PackageName) {
+		return fmt.Errorf("%w: PackageName is required and must be a valid path token", ErrInvalidConfig)
 	}
 	if v.AccessToken == nil {
 		if v.ServiceAccount == nil || strings.TrimSpace(v.ServiceAccount.ClientEmail) == "" || v.ServiceAccount.PrivateKey == nil {
@@ -1312,11 +1357,13 @@ func (v *GooglePlayVerifier) tokenURL() string {
 	return DefaultGoogleTokenURL
 }
 
+var defaultStoreHTTPClient = &http.Client{Timeout: defaultStoreHTTPTimeout}
+
 func (v *GooglePlayVerifier) httpClient() *http.Client {
 	if v.HTTPClient != nil {
 		return v.HTTPClient
 	}
-	return &http.Client{Timeout: defaultStoreHTTPTimeout}
+	return defaultStoreHTTPClient
 }
 
 func (v *GooglePlayVerifier) now() time.Time {

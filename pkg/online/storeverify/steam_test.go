@@ -81,8 +81,22 @@ func TestSteamMicroTxnInitFinalizeQueryVerify(t *testing.T) {
 					},
 				})
 			}
-		case "/ISteamMicroTxn/QueryTxn/v2/":
+		case "/ISteamMicroTxn/QueryTxn/v2/", "/ISteamMicroTxnSandbox/QueryTxn/v2/":
 			oid := r.URL.Query().Get("orderid")
+			switch oid {
+			case "3001":
+				_, _ = w.Write([]byte(`{"response":{"result":"OK","params":null}}`))
+				return
+			case "3002":
+				_, _ = w.Write([]byte(`{"response":{"result":"OK","params":{"orderid":"3002","transid":"1","status":"Succeeded","items":[{"itemid":4294967296,"qty":1,"amount":100}]}}}`))
+				return
+			case "3003":
+				_, _ = w.Write([]byte(`{"response":{"result":"OK","params":{"orderid":"3003","transid":"1","status":"Succeeded","items":[{"itemid":1,"qty":4294967296,"amount":100}]}}}`))
+				return
+			case "3004":
+				_, _ = w.Write([]byte(`{"response":{"result":"OK","params":{"orderid":"3004","transid":0,"status":"Succeeded","currency":"USD","items":[{"itemid":501,"qty":1,"amount":100}]}}}`))
+				return
+			}
 			status := "Succeeded"
 			switch oid {
 			case "2001":
@@ -205,6 +219,35 @@ func TestSteamMicroTxnInitFinalizeQueryVerify(t *testing.T) {
 	if _, err := v.VerifyTxn(context.Background(), 2004, 0); !errors.Is(err, storeverify.ErrInvalidResponse) {
 		t.Fatalf("Failed: err=%v, want ErrInvalidResponse", err)
 	}
+
+	// Sandbox QueryTxn propagates Sandbox=true to ToTransaction().Environment == EnvSandbox.
+	sandboxStatus, err := sandbox.VerifyTxn(context.Background(), 1001, 0)
+	if err != nil || !sandboxStatus.Sandbox {
+		t.Fatalf("sandbox VerifyTxn: st=%+v err=%v", sandboxStatus, err)
+	}
+	if got := sandboxStatus.ToTransaction("gems_500").Environment; got != storeverify.EnvSandbox {
+		t.Fatalf("sandbox ToTransaction Environment = %q, want %q", got, storeverify.EnvSandbox)
+	}
+
+	// Zero TransID emits empty OriginalTransactionID (not "0").
+	zeroTrans, err := v.VerifyTxn(context.Background(), 3004, 0)
+	if err != nil {
+		t.Fatalf("zero TransID VerifyTxn: %v", err)
+	}
+	if got := zeroTrans.ToTransaction("").OriginalTransactionID; got != "" {
+		t.Fatalf("zero TransID OriginalTransactionID = %q, want empty", got)
+	}
+
+	// "params": null and uint64 -> uint32 itemid/qty overflow return ErrInvalidResponse.
+	if _, err := v.QueryTxn(context.Background(), 3001, 0); !errors.Is(err, storeverify.ErrInvalidResponse) {
+		t.Fatalf("params null: err=%v, want ErrInvalidResponse", err)
+	}
+	if _, err := v.QueryTxn(context.Background(), 3002, 0); !errors.Is(err, storeverify.ErrInvalidResponse) {
+		t.Fatalf("itemid overflow: err=%v, want ErrInvalidResponse", err)
+	}
+	if _, err := v.QueryTxn(context.Background(), 3003, 0); !errors.Is(err, storeverify.ErrInvalidResponse) {
+		t.Fatalf("qty overflow: err=%v, want ErrInvalidResponse", err)
+	}
 }
 
 func TestSteamMicroTxnValidationAndKeyRedaction(t *testing.T) {
@@ -250,6 +293,16 @@ func TestSteamMicroTxnValidationAndKeyRedaction(t *testing.T) {
 	}); !errors.Is(err, storeverify.ErrInvalidConfig) {
 		t.Fatalf("bad steamid: err=%v", err)
 	}
+	for _, badSteamID := range []string{"0", "000", "18446744073709551616", "+76561198000000001"} {
+		if _, err := v.InitTxn(context.Background(), storeverify.SteamInitTxnRequest{
+			OrderID:  1,
+			SteamID:  badSteamID,
+			Currency: "USD",
+			Items:    []storeverify.SteamTxnItem{{ItemID: 1, Quantity: 1, Amount: 100, Description: "Item"}},
+		}); !errors.Is(err, storeverify.ErrInvalidConfig) {
+			t.Fatalf("bad steamid %q: err=%v, want ErrInvalidConfig", badSteamID, err)
+		}
+	}
 	if _, err := v.InitTxn(context.Background(), storeverify.SteamInitTxnRequest{
 		OrderID:  1,
 		SteamID:  "76561198000000001",
@@ -257,5 +310,35 @@ func TestSteamMicroTxnValidationAndKeyRedaction(t *testing.T) {
 		Items:    []storeverify.SteamTxnItem{{ItemID: 1, Quantity: 1, Amount: 100, Description: "Item"}},
 	}); !errors.Is(err, storeverify.ErrInvalidConfig) {
 		t.Fatalf("bad currency: err=%v", err)
+	}
+
+	// HTTP 307/308 redirects must be refused so WebAPIKey is never forwarded to another host.
+	var targetHit bool
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetSrv.Close()
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/stolen", http.StatusTemporaryRedirect)
+	}))
+	defer redirectSrv.Close()
+
+	rv := &storeverify.SteamMicroTxnVerifier{
+		WebAPIKey:  "secret-redirect-key",
+		AppID:      480,
+		BaseURL:    redirectSrv.URL,
+		HTTPClient: redirectSrv.Client(),
+	}
+	_, err = rv.QueryTxn(context.Background(), 1001, 0)
+	if err == nil {
+		t.Fatal("expected redirect refusal error")
+	}
+	if targetHit {
+		t.Fatal("redirect target was contacted; WebAPIKey could leak")
+	}
+	if strings.Contains(err.Error(), "secret-redirect-key") {
+		t.Fatalf("WebAPIKey leaked in redirect error: %v", err)
 	}
 }

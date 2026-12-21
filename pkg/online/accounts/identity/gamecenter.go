@@ -36,6 +36,16 @@ const (
 	defaultIdentityHTTPTimeout  = 10 * time.Second
 )
 
+var (
+	defaultIdentityHTTPClient           = &http.Client{Timeout: defaultIdentityHTTPTimeout}
+	defaultNoRedirectIdentityHTTPClient = &http.Client{
+		Timeout: defaultIdentityHTTPTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("redirects are not allowed")
+		},
+	}
+)
+
 // GameCenterCredential is the JSON payload serialized by an iOS/macOS client from
 // GKLocalPlayer.fetchItems(forIdentityVerificationSignature:) and passed to
 // GameCenter.VerifyIdentity.
@@ -125,7 +135,8 @@ func (g *GameCenter) VerifyCredential(ctx context.Context, cred GameCenterCreden
 	if cred.BundleID != "" && cred.BundleID != g.BundleID {
 		return "", fmt.Errorf("%w: Game Center bundleId mismatch", ErrInvalidToken)
 	}
-	if err := validateApplePublicKeyURL(cred.PublicKeyURL); err != nil {
+	keyURL, err := normalizeApplePublicKeyURL(cred.PublicKeyURL)
+	if err != nil {
 		return "", err
 	}
 
@@ -158,7 +169,7 @@ func (g *GameCenter) VerifyCredential(ctx context.Context, cred GameCenterCreden
 		return "", fmt.Errorf("%w: invalid Game Center signature encoding", ErrInvalidToken)
 	}
 
-	cert, err := g.certificate(ctx, cred.PublicKeyURL, now)
+	cert, err := g.certificate(ctx, keyURL, now)
 	if err != nil {
 		return "", err
 	}
@@ -219,39 +230,42 @@ func verifyGameCenterSignature(pub crypto.PublicKey, payload, sig []byte) error 
 	}
 }
 
-// validateApplePublicKeyURL enforces a strict SSRF allowlist: HTTPS only, no userinfo,
-// default port 443 only, valid hostname strictly under *.apple.com (no IP addresses).
-func validateApplePublicKeyURL(rawURL string) error {
-	if strings.TrimSpace(rawURL) == "" || strings.ContainsAny(rawURL, " \t\r\n") {
-		return fmt.Errorf("%w: invalid Game Center publicKeyUrl", ErrInvalidToken)
+// normalizeApplePublicKeyURL enforces a strict SSRF allowlist: HTTPS only, no userinfo,
+// no query string or fragment, default port 443 only, valid hostname strictly under *.apple.com
+// (no IP addresses), and returns a canonicalized lowercase-host URL suitable as a cache key.
+func normalizeApplePublicKeyURL(rawURL string) (string, error) {
+	if strings.TrimSpace(rawURL) == "" || strings.ContainsAny(rawURL, " \t\r\n?#") {
+		return "", fmt.Errorf("%w: invalid Game Center publicKeyUrl", ErrInvalidToken)
 	}
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Opaque != "" || u.User != nil {
-		return fmt.Errorf("%w: invalid Game Center publicKeyUrl", ErrInvalidToken)
+	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", fmt.Errorf("%w: invalid Game Center publicKeyUrl", ErrInvalidToken)
 	}
 	if !strings.EqualFold(u.Scheme, "https") {
-		return fmt.Errorf("%w: Game Center publicKeyUrl must use https", ErrInvalidToken)
+		return "", fmt.Errorf("%w: Game Center publicKeyUrl must use https", ErrInvalidToken)
 	}
 	if p := u.Port(); p != "" && p != "443" {
-		return fmt.Errorf("%w: Game Center publicKeyUrl port not allowed", ErrInvalidToken)
+		return "", fmt.Errorf("%w: Game Center publicKeyUrl port not allowed", ErrInvalidToken)
 	}
 	host := strings.ToLower(u.Hostname())
 	if host == "" || net.ParseIP(host) != nil {
-		return fmt.Errorf("%w: Game Center publicKeyUrl host not allowed", ErrInvalidToken)
+		return "", fmt.Errorf("%w: Game Center publicKeyUrl host not allowed", ErrInvalidToken)
 	}
 	if !strings.HasSuffix(host, ".apple.com") || len(host) <= len(".apple.com") {
-		return fmt.Errorf("%w: Game Center publicKeyUrl host not under *.apple.com", ErrInvalidToken)
+		return "", fmt.Errorf("%w: Game Center publicKeyUrl host not under *.apple.com", ErrInvalidToken)
 	}
 	if strings.HasPrefix(host, ".") || strings.Contains(host, "..") {
-		return fmt.Errorf("%w: invalid Game Center publicKeyUrl host", ErrInvalidToken)
+		return "", fmt.Errorf("%w: invalid Game Center publicKeyUrl host", ErrInvalidToken)
 	}
 	for i := range len(host) {
 		c := host[i]
 		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.') {
-			return fmt.Errorf("%w: invalid character in Game Center publicKeyUrl host", ErrInvalidToken)
+			return "", fmt.Errorf("%w: invalid character in Game Center publicKeyUrl host", ErrInvalidToken)
 		}
 	}
-	return nil
+	u.Scheme = "https"
+	u.Host = host
+	return u.String(), nil
 }
 
 func (g *GameCenter) certificate(ctx context.Context, keyURL string, now time.Time) (*x509.Certificate, error) {
@@ -308,16 +322,16 @@ func (g *GameCenter) fetchCertificate(ctx context.Context, keyURL string) (*x509
 		return nil, fmt.Errorf("%w: build Game Center cert request", ErrInvalidToken)
 	}
 
-	// Copy the caller's client so we keep any injected Transport/Timeout while
-	// unconditionally blocking redirects that could escape the *.apple.com allowlist.
-	var hc http.Client
+	// Reuse the package-level no-redirect client by default, or shallow-copy the
+	// caller's client so we keep any injected Transport/Timeout while unconditionally
+	// blocking redirects that could escape the *.apple.com allowlist.
+	hc := defaultNoRedirectIdentityHTTPClient
 	if g.Client != nil {
-		hc = *g.Client
-	} else {
-		hc.Timeout = defaultIdentityHTTPTimeout
-	}
-	hc.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return errors.New("redirects are not allowed")
+		cp := *g.Client
+		cp.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return errors.New("redirects are not allowed")
+		}
+		hc = &cp
 	}
 
 	resp, err := hc.Do(req)
@@ -336,9 +350,9 @@ func (g *GameCenter) fetchCertificate(ctx context.Context, keyURL string) (*x509
 	if err != nil || len(raw) == 0 || len(raw) > maxGameCenterCertBytes {
 		return nil, fmt.Errorf("%w: invalid Game Center certificate response", ErrInvalidToken)
 	}
-	if bytes.Contains(raw, []byte("-----BEGIN CERTIFICATE-----")) {
+	if bytes.Contains(raw, []byte("-----BEGIN ")) {
 		block, _ := pem.Decode(raw)
-		if block == nil {
+		if block == nil || block.Type != "CERTIFICATE" {
 			return nil, fmt.Errorf("%w: invalid Game Center PEM certificate", ErrInvalidToken)
 		}
 		raw = block.Bytes

@@ -83,6 +83,7 @@ func TestAccountsServiceIntegrationWithNewIdentityVerifiers(t *testing.T) {
 	}
 	eosVerifier := &identity.EOSConnect{
 		DeploymentID: "eos-dep-1",
+		ClientIDs:    []string{"eos-client-1"},
 		JWKSURL:      mockSrv.URL + "/jwks",
 		Client:       mockSrv.Client(),
 		Now:          func() time.Time { return now },
@@ -134,7 +135,7 @@ func TestAccountsServiceIntegrationWithNewIdentityVerifiers(t *testing.T) {
 	eosTok := signTestRS256(t, oidcKey, map[string]any{"alg": "RS256", "kid": "k1"}, map[string]any{
 		"iss":   identity.DefaultEOSIssuer,
 		"sub":   "0002eos-puid-1",
-		"aud":   "eos-dep-1",
+		"aud":   "eos-client-1",
 		"pfdid": "eos-dep-1",
 		"exp":   now.Add(time.Hour).Unix(),
 	})

@@ -3,7 +3,9 @@ package storeverify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -51,8 +53,9 @@ const (
 )
 
 // SteamAPIError reports a Failure result returned by Valve's ISteamMicroTxn Web API.
-// Unwrap returns a sentinel error (ErrPurchaseConsumed, ErrPurchaseExpired, or
-// ErrPurchaseRevoked) when the Steam error code maps to a known purchase failure state.
+// Unwrap returns a sentinel error (ErrPurchaseConsumed, ErrPurchaseExpired,
+// ErrPurchasePending, or ErrPurchaseRevoked) when the Steam error code maps to a
+// known purchase failure state.
 type SteamAPIError struct {
 	Code        int
 	Description string
@@ -134,6 +137,7 @@ type SteamTxnStatus struct {
 	Time     time.Time
 	Country  string
 	USState  string
+	Sandbox  bool
 	Items    []SteamTxnStatusItem
 }
 
@@ -181,9 +185,17 @@ func (s SteamTxnStatus) ToTransaction(productID string) Transaction {
 			totalAmount += item.Amount
 		}
 	}
+	origTxID := ""
+	if s.TransID != 0 {
+		origTxID = strconv.FormatUint(s.TransID, 10)
+	}
+	env := EnvProduction
+	if s.Sandbox {
+		env = EnvSandbox
+	}
 	return Transaction{
 		TransactionID:         txID,
-		OriginalTransactionID: strconv.FormatUint(s.TransID, 10),
+		OriginalTransactionID: origTxID,
 		ProductID:             productID,
 		PurchaseDate:          s.Time,
 		Quantity:              qty,
@@ -191,7 +203,7 @@ func (s SteamTxnStatus) ToTransaction(productID string) Transaction {
 		Storefront:            s.Country,
 		Price:                 totalAmount,
 		Currency:              s.Currency,
-		Environment:           EnvProduction,
+		Environment:           env,
 	}
 }
 
@@ -335,7 +347,7 @@ func (v *SteamMicroTxnVerifier) QueryTxn(ctx context.Context, orderID, transID u
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return SteamTxnStatus{}, fmt.Errorf("%w: build QueryTxn request: %v", ErrInvalidConfig, err)
+		return SteamTxnStatus{}, fmt.Errorf("%w: build QueryTxn request", ErrInvalidConfig)
 	}
 	params, err := v.doRequest(req)
 	if err != nil {
@@ -374,6 +386,12 @@ func (v *SteamMicroTxnVerifier) QueryTxn(ctx context.Context, orderID, transID u
 	}
 	items := make([]SteamTxnStatusItem, 0, len(out.Items))
 	for _, it := range out.Items {
+		if it.ItemID > math.MaxUint32 {
+			return SteamTxnStatus{}, fmt.Errorf("%w: QueryTxn itemid %d overflows uint32", ErrInvalidResponse, it.ItemID)
+		}
+		if it.Quantity > math.MaxUint32 {
+			return SteamTxnStatus{}, fmt.Errorf("%w: QueryTxn qty %d overflows uint32", ErrInvalidResponse, it.Quantity)
+		}
 		items = append(items, SteamTxnStatusItem{
 			ItemID:     uint32(it.ItemID),
 			Quantity:   uint32(it.Quantity),
@@ -391,6 +409,7 @@ func (v *SteamMicroTxnVerifier) QueryTxn(ctx context.Context, orderID, transID u
 		Time:     ts,
 		Country:  out.Country,
 		USState:  out.USState,
+		Sandbox:  v.Sandbox,
 		Items:    items,
 	}, nil
 }
@@ -466,7 +485,7 @@ func (v *SteamMicroTxnVerifier) doRequest(req *http.Request) (json.RawMessage, e
 		}
 		return nil, fmt.Errorf("%w: steam microtxn result %q", ErrInvalidResponse, env.Response.Result)
 	}
-	if len(env.Response.Params) == 0 {
+	if isJSONNullOrEmpty(env.Response.Params) {
 		return nil, fmt.Errorf("%w: missing steam response params", ErrInvalidResponse)
 	}
 	return env.Response.Params, nil
@@ -508,23 +527,27 @@ func (v *SteamMicroTxnVerifier) baseURL() string {
 	return DefaultSteamPartnerBaseURL
 }
 
+var defaultSteamHTTPClient = &http.Client{
+	Timeout: defaultStoreHTTPTimeout,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return errors.New("redirects are not allowed")
+	},
+}
+
 func (v *SteamMicroTxnVerifier) httpClient() *http.Client {
-	if v.HTTPClient != nil {
-		return v.HTTPClient
+	if v.HTTPClient == nil {
+		return defaultSteamHTTPClient
 	}
-	return &http.Client{Timeout: defaultStoreHTTPTimeout}
+	hc := *v.HTTPClient
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errors.New("redirects are not allowed")
+	}
+	return &hc
 }
 
 func validSteamID(s string) bool {
-	if len(s) == 0 || len(s) > 20 {
-		return false
-	}
-	for i := range len(s) {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
+	v, err := strconv.ParseUint(s, 10, 64)
+	return err == nil && v != 0
 }
 
 func validISO4217(s string) bool {
