@@ -49,3 +49,26 @@ func ExampleRunner() {
 	// line Here you go.
 	// gold: 5
 }
+
+// Lines lists every line and choice option of a script without running it, as a tool building a string table or a recording script needs.
+func ExampleScript_Lines() {
+	script, err := dialogue.ParseYarn(shop)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for _, l := range script.Lines() {
+		if l.Option {
+			fmt.Printf("%s:%d -> %s\n", l.Node, l.Line, l.Text)
+			continue
+		}
+		fmt.Printf("%s:%d %s: %s\n", l.Node, l.Line, l.Speaker, l.Text)
+	}
+	// Output:
+	// Shop:4 Merchant: You have {$gold} gold.
+	// Shop:5 -> Buy a potion (10 gold)
+	// Shop:8 Merchant: Here you go.
+	// Shop:9 -> Buy a sword (50 gold)
+	// Shop:10 Merchant: A fine choice.
+	// Shop:11 -> Leave
+}

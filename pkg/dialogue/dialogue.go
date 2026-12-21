@@ -291,6 +291,68 @@ func walkStmtJumps(from string, stmts []dialogueStmt, visit func(JumpRef) bool) 
 	return true
 }
 
+// ScriptLine describes one dialogue line or choice option as authored in a parsed Script, used by tools such as string-table extraction, voice-over scripts and linters that need every line without running the script.
+type ScriptLine struct {
+	// Node is the title of the dialogue node containing the line.
+	Node string
+	// Speaker is the name before the line's "Speaker:" prefix, or "" for narration and for options.
+	Speaker string
+	// Text is the authored text a Runner passes to Options.StringResolver as the fallback: speaker prefix, #line: id and #tags removed and \# and \: escapes resolved, with {expr} interpolations and the \{, \} and \\ escapes they honor left as written.
+	Text string
+	// LineID is the id from the line's #line: tag, or "" when it has none.
+	LineID string
+	// Tags are the line's # tags other than #line:, without the leading '#', in source order.
+	Tags []string
+	// Option reports whether the line is a choice option (-> text) rather than a spoken or narrated line.
+	Option bool
+	// Line is the 1-based line number in the Yarn source where the line appears.
+	Line int
+}
+
+// Lines returns every dialogue line and choice option in s in source order (by node declaration order and statement order), including those inside <<if>>/<<elseif>>/<<else>> branches and choice bodies, without evaluating any condition.
+func (s *Script) Lines() []ScriptLine {
+	if s == nil {
+		return nil
+	}
+	var lines []ScriptLine
+	for _, title := range s.nodeOrder {
+		collectStmtLines(title, s.nodes[title].body, &lines)
+	}
+	return lines
+}
+
+func collectStmtLines(node string, stmts []dialogueStmt, out *[]ScriptLine) {
+	for _, stmt := range stmts {
+		switch st := stmt.(type) {
+		case lineStmt:
+			*out = append(*out, ScriptLine{
+				Node:    node,
+				Speaker: st.speaker,
+				Text:    st.text,
+				LineID:  st.lineID,
+				Tags:    slices.Clone(st.tags),
+				Line:    st.line,
+			})
+		case choiceGroupStmt:
+			for _, opt := range st.choices {
+				*out = append(*out, ScriptLine{
+					Node:   node,
+					Text:   opt.text,
+					LineID: opt.lineID,
+					Tags:   slices.Clone(opt.tags),
+					Option: true,
+					Line:   opt.line,
+				})
+				collectStmtLines(node, opt.body, out)
+			}
+		case ifStmt:
+			for _, br := range st.branches {
+				collectStmtLines(node, br.body, out)
+			}
+		}
+	}
+}
+
 // Options configures a Runner.
 type Options struct {
 	// Vars, if non-nil, is the shared project variable store that this runner reads and writes

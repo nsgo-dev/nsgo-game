@@ -47,7 +47,7 @@ Merchant: Come back soon.
 
 Expressions are evaluated by [expr](expr.md): numbers, strings, `true` and `false`, `$variables`, the arithmetic operators, comparisons (`==` or `is`, `!=`, `<`, `<=`, `>`, `>=`), `and`/`&&`, `or`/`||`, `not`/`!`, `?:`, the math builtins (`floor`, `round`, `abs`, `min`, `max`, `clamp`), `visited("Node")` and `visited_count("Node")`, plus any custom functions registered in `Options.Funcs`.
 
-Its errors are `*loaderr.Error` values with the line at fault and how to fix it; name the file with `loaderr.WithFile` when the script came from one (see [Errors](errors.md)). `ParseYarn` validates every `<<jump>>` target against the nodes declared in the same script, returning a line-numbered error wrapping `ErrUnknownNode` when a target is missing (which `go tool game check` also reports for `.yarn` files). A parsed `Script` never changes, so many runners can share it; `Nodes`, `HasNode`, `NodeHeaders`, `Jumps` and `VarRefs` inspect what it holds.
+Its errors are `*loaderr.Error` values with the line at fault and how to fix it; name the file with `loaderr.WithFile` when the script came from one (see [Errors](errors.md)). `ParseYarn` validates every `<<jump>>` target against the nodes declared in the same script, returning a line-numbered error wrapping `ErrUnknownNode` when a target is missing (which `go tool game check` also reports for `.yarn` files). A parsed `Script` never changes, so many runners can share it; `Nodes`, `HasNode`, `NodeHeaders`, `Jumps` and `VarRefs` inspect what it holds, and `Lines` lists every line and choice option in source order, with its node, speaker, authored text, `#line:` id, tags and source line, without running the script or evaluating its conditions.
 
 ## Running a script
 
@@ -93,7 +93,7 @@ r := dialogue.NewRunner(script, dialogue.Options{Bus: &bus})
 
 ## Localization
 
-A line's or choice's `#line:<id>` tag is its key in a string table. With `Options.StringResolver` set, a runner calls it with the id, the script's own text as the fallback and a copy of the variables, then interpolates any `{expr}` left in the returned text, so a translation can move a placeholder. The resolver usually looks the id up in an [l10n](l10n.md) string table and returns the fallback when the table has no entry.
+A line's or choice's `#line:<id>` tag is its key in a string table. With `Options.StringResolver` set, a runner calls it with the id, the script's own text as the fallback and a copy of the variables, then interpolates any `{expr}` left in the returned text, so a translation can move a placeholder. The resolver usually looks the id up in an [l10n](l10n.md) string table and returns the fallback when the table has no entry. `Script.Lines` gives each line's id with that same fallback text, so a tool can build the string table, or find lines without an id, from the script alone.
 
 ## Custom functions
 
