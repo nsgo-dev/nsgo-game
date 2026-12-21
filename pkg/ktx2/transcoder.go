@@ -48,7 +48,7 @@ func validateTargetFormat(target Format) (Format, error) {
 		return "", errors.New("ktx2: transcoding to FormatETC1S is not supported")
 	}
 	switch target {
-	case FormatRGBA8, FormatBC1, FormatBC3, FormatBC7, FormatETC2, FormatETC2RGBA, FormatASTC4x4, FormatUASTC:
+	case FormatRGBA8, FormatBC1, FormatBC3, FormatBC4, FormatBC5, FormatBC7, FormatETC2, FormatETC2RGBA, FormatEACR11, FormatEACRG11, FormatASTC4x4, FormatUASTC:
 		return target, nil
 	default:
 		return "", fmt.Errorf("ktx2: unsupported target format %q", target)

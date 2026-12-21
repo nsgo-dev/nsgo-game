@@ -121,7 +121,7 @@ type Texture struct {
 	etc1s    *basisLZGlobalData
 }
 
-// Encode encodes img into a spec-compliant KTX2 v2.0 byte slice.
+// Encode encodes img into a spec-compliant KTX2 v2.0 byte slice. With Options.Mipmaps it encodes the chain GenerateMipmaps builds, exactly as EncodeLevels would.
 func Encode(img image.Image, opts Options) ([]byte, error) {
 	if img == nil {
 		return nil, errors.New("ktx2: nil image")
@@ -131,20 +131,9 @@ func Encode(img image.Image, opts Options) ([]byte, error) {
 	if w <= 0 || h <= 0 {
 		return nil, fmt.Errorf("ktx2: invalid image dimensions %dx%d", w, h)
 	}
-
-	format := opts.Format
-	if format == "" {
-		format = FormatRGBA8
-	}
-	if format == FormatETC1S {
-		return nil, errors.New("ktx2: encoding FormatETC1S is not supported (use FormatUASTC)")
-	}
-	vkFmt, err := format.VkFormat(opts.SRGB)
+	format, vkFmt, err := encodeFormat(opts)
 	if err != nil {
 		return nil, err
-	}
-	if opts.Supercompression != SupercompressionNone && opts.Supercompression != SupercompressionZLIB {
-		return nil, fmt.Errorf("ktx2: unsupported encode supercompression scheme %d", opts.Supercompression)
 	}
 
 	var mips []*image.NRGBA
@@ -153,9 +142,77 @@ func Encode(img image.Image, opts Options) ([]byte, error) {
 	} else {
 		mips = []*image.NRGBA{ToNRGBA(img)}
 	}
+	return encodeMips(mips, format, vkFmt, opts)
+}
+
+// EncodeLevels encodes levels, base level first, as the mip chain of one KTX2 v2.0 texture, through the same format, transfer and supercompression paths as Encode; Options.Mipmaps is ignored. Level i must be MipDimensions(w, h, i) for a w x h base level, and there may be at most MipLevelCount(w, h) levels; a shorter chain is a partial mip chain. Use it for mips computed deliberately rather than box-filtered, such as roughness raised from normal-map variance, renormalised normal maps or alpha-coverage-preserving cutouts.
+func EncodeLevels(levels []image.Image, opts Options) ([]byte, error) {
+	if len(levels) == 0 {
+		return nil, errors.New("ktx2: no levels")
+	}
+	if levels[0] == nil {
+		return nil, errors.New("ktx2: level 0 is a nil image")
+	}
+	b := levels[0].Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil, fmt.Errorf("ktx2: invalid image dimensions %dx%d", w, h)
+	}
+	if maxLevels := MipLevelCount(w, h); len(levels) > maxLevels {
+		return nil, fmt.Errorf("ktx2: %d levels exceed the %d a %dx%d texture has", len(levels), maxLevels, w, h)
+	}
+	format, vkFmt, err := encodeFormat(opts)
+	if err != nil {
+		return nil, err
+	}
+	mips := make([]*image.NRGBA, len(levels))
+	for i, lvl := range levels {
+		if lvl == nil {
+			return nil, fmt.Errorf("ktx2: level %d is a nil image", i)
+		}
+		wantW, wantH := MipDimensions(w, h, i)
+		if lb := lvl.Bounds(); lb.Dx() != wantW || lb.Dy() != wantH {
+			return nil, fmt.Errorf("ktx2: level %d is %dx%d, want %dx%d for a %dx%d base level", i, lb.Dx(), lb.Dy(), wantW, wantH, w, h)
+		}
+		mips[i] = levelNRGBA(lvl)
+	}
+	return encodeMips(mips, format, vkFmt, opts)
+}
+
+// levelNRGBA returns img as a 0-origin *image.NRGBA, the layout the level encoders index, copying only when it is not one already.
+func levelNRGBA(img image.Image) *image.NRGBA {
+	if n, ok := img.(*image.NRGBA); ok && n.Rect.Min == (image.Point{}) {
+		return n
+	}
+	return ToNRGBA(img)
+}
+
+// encodeFormat resolves opts' format and Vulkan format and refuses the encodings Encode and EncodeLevels do not write.
+func encodeFormat(opts Options) (Format, uint32, error) {
+	format := opts.Format
+	if format == "" {
+		format = FormatRGBA8
+	}
+	if format == FormatETC1S {
+		return "", 0, errors.New("ktx2: encoding FormatETC1S is not supported (use FormatUASTC)")
+	}
+	vkFmt, err := format.VkFormat(opts.SRGB)
+	if err != nil {
+		return "", 0, err
+	}
+	if opts.Supercompression != SupercompressionNone && opts.Supercompression != SupercompressionZLIB {
+		return "", 0, fmt.Errorf("ktx2: unsupported encode supercompression scheme %d", opts.Supercompression)
+	}
+	return format, vkFmt, nil
+}
+
+// encodeMips writes mips, base level first and each 0-origin, as one KTX2 container; Encode and EncodeLevels both end here, so equal chains encode to equal bytes.
+func encodeMips(mips []*image.NRGBA, format Format, vkFmt uint32, opts Options) ([]byte, error) {
+	w, h := mips[0].Bounds().Dx(), mips[0].Bounds().Dy()
 	levelCount := len(mips)
 
-	hasAlpha := imageHasAlpha(mips[0])
+	// A deliberately computed chain may fade to transparent below an opaque base level, so alpha is looked for in every level; a box-filtered chain of an opaque base stays opaque, so Encode's answer is the base level's.
+	hasAlpha := slices.ContainsFunc(mips, imageHasAlpha)
 	encodedLevels := make([][]byte, levelCount)
 	uncompressedLens := make([]uint64, levelCount)
 	for i, mip := range mips {
@@ -276,6 +333,16 @@ func EncodeWriter(w io.Writer, img image.Image, opts Options) error {
 	return err
 }
 
+// EncodeLevelsWriter encodes levels as KTX2, as EncodeLevels does, and writes it to w.
+func EncodeLevelsWriter(w io.Writer, levels []image.Image, opts Options) error {
+	data, err := EncodeLevels(levels, opts)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(data)
+	return err
+}
+
 // EncodeFile reads a PNG or JPEG image from inPath and writes a KTX2 texture to outPath.
 func EncodeFile(inPath, outPath string, opts Options) error {
 	f, err := os.Open(inPath)
@@ -310,6 +377,14 @@ func encodeLevel(mip *image.NRGBA, format Format, srgb bool) []byte {
 		return encodeBC1(mip)
 	case FormatBC3:
 		return encodeBC3(mip)
+	case FormatBC4:
+		return encodeBC4(mip)
+	case FormatBC5:
+		return encodeBC5(mip)
+	case FormatEACR11:
+		return encodeEACR11(mip)
+	case FormatEACRG11:
+		return encodeEACRG11(mip)
 	case FormatBC7:
 		return encodeBC7(mip)
 	case FormatETC2:
@@ -359,6 +434,36 @@ func buildDFD(format Format, srgb, hasAlpha bool) []byte {
 		samples = []DFDSample{
 			{BitOffset: 0, BitLength: 63, ChannelType: DFDChannelBC3Alpha, SampleLower: 0, SampleUpper: 0xFFFFFFFF},
 			{BitOffset: 64, BitLength: 63, ChannelType: DFDChannelBC3Color, SampleLower: 0, SampleUpper: 0xFFFFFFFF},
+		}
+	case FormatBC4:
+		colorModel = DFDModelBC4
+		blockDim = [4]uint8{3, 3, 0, 0}
+		bytesPlane[0] = 8
+		samples = []DFDSample{
+			{BitOffset: 0, BitLength: 63, ChannelType: DFDChannelBC4Data, SampleLower: 0, SampleUpper: 0xFFFFFFFF},
+		}
+	case FormatBC5:
+		colorModel = DFDModelBC5
+		blockDim = [4]uint8{3, 3, 0, 0}
+		bytesPlane[0] = 16
+		samples = []DFDSample{
+			{BitOffset: 0, BitLength: 63, ChannelType: DFDChannelBC5Red, SampleLower: 0, SampleUpper: 0xFFFFFFFF},
+			{BitOffset: 64, BitLength: 63, ChannelType: DFDChannelBC5Green, SampleLower: 0, SampleUpper: 0xFFFFFFFF},
+		}
+	case FormatEACR11:
+		colorModel = DFDModelETC2
+		blockDim = [4]uint8{3, 3, 0, 0}
+		bytesPlane[0] = 8
+		samples = []DFDSample{
+			{BitOffset: 0, BitLength: 63, ChannelType: DFDChannelETC2Red, SampleLower: 0, SampleUpper: 0xFFFFFFFF},
+		}
+	case FormatEACRG11:
+		colorModel = DFDModelETC2
+		blockDim = [4]uint8{3, 3, 0, 0}
+		bytesPlane[0] = 16
+		samples = []DFDSample{
+			{BitOffset: 0, BitLength: 63, ChannelType: DFDChannelETC2Red, SampleLower: 0, SampleUpper: 0xFFFFFFFF},
+			{BitOffset: 64, BitLength: 63, ChannelType: DFDChannelETC2Green, SampleLower: 0, SampleUpper: 0xFFFFFFFF},
 		}
 	case FormatBC7:
 		colorModel = DFDModelBC7
@@ -721,7 +826,7 @@ func Validate(data []byte) error {
 	return nil
 }
 
-// Decode parses, validates, and de-supercompresses a 2D KTX2 v2.0 container. Supports SupercompressionNone (0), SupercompressionBasisLZ (1), SupercompressionZstandard (2), and SupercompressionZLIB (3) across RGBA8, BC1, BC3, BC7, ETC2 RGB8/RGBA8, ASTC 4x4, Basis Universal UASTC 4x4, and BasisLZ/ETC1S. A Zstandard or ZLIB texture whose levels inflate to more than 256 MiB in total is refused from its header, before anything is decompressed.
+// Decode parses, validates, and de-supercompresses a 2D KTX2 v2.0 container. Supports SupercompressionNone (0), SupercompressionBasisLZ (1), SupercompressionZstandard (2), and SupercompressionZLIB (3) across RGBA8, BC1, BC3, BC4, BC5, BC7, ETC2 RGB8/RGBA8, EAC R11/RG11, ASTC 4x4, Basis Universal UASTC 4x4, and BasisLZ/ETC1S. A Zstandard or ZLIB texture whose levels inflate to more than 256 MiB in total is refused from its header, before anything is decompressed.
 func Decode(data []byte) (*Texture, error) {
 	return decode(data, -1)
 }
@@ -981,7 +1086,7 @@ func (t *Texture) TranscodeLevel(level int, target Format) (Level, error) {
 
 func decodeLevelToRGBA(format Format, raw []byte, w, ht int, srgb bool) (*image.NRGBA, error) {
 	if format == FormatETC1S {
-		return nil, errors.New("ktx2: BasisLZ/ETC1S decoding is not supported (use UASTC, BC1/BC3/BC7, ETC2, ASTC 4x4, or RGBA8)")
+		return nil, errors.New("ktx2: BasisLZ/ETC1S decoding is not supported (use UASTC, BC1/BC3/BC4/BC5/BC7, ETC2, EAC, ASTC 4x4, or RGBA8)")
 	}
 	wantLen := format.LevelByteSize(w, ht)
 	if len(raw) < wantLen {
@@ -996,6 +1101,14 @@ func decodeLevelToRGBA(format Format, raw []byte, w, ht int, srgb bool) (*image.
 		return decodeBC1(raw, w, ht), nil
 	case FormatBC3:
 		return decodeBC3(raw, w, ht), nil
+	case FormatBC4:
+		return decodeBC4(raw, w, ht), nil
+	case FormatBC5:
+		return decodeBC5(raw, w, ht), nil
+	case FormatEACR11:
+		return decodeEACR11(raw, w, ht), nil
+	case FormatEACRG11:
+		return decodeEACRG11(raw, w, ht), nil
 	case FormatBC7:
 		return decodeBC7(raw, w, ht), nil
 	case FormatETC2:
@@ -1011,7 +1124,7 @@ func decodeLevelToRGBA(format Format, raw []byte, w, ht int, srgb bool) (*image.
 	}
 }
 
-// DecodeRGBA decodes the specified mip level (0 = base) of a KTX2 texture into *image.NRGBA. Supports RGBA8, BC1, BC3, BC7, ETC2 RGB8/RGBA8, ASTC 4x4, Basis Universal UASTC 4x4, and BasisLZ/ETC1S with uncompressed, BasisLZ, Zstandard, or ZLIB supercompression.
+// DecodeRGBA decodes the specified mip level (0 = base) of a KTX2 texture into *image.NRGBA. Supports RGBA8, BC1, BC3, BC4, BC5, BC7, ETC2 RGB8/RGBA8, EAC R11/RG11, ASTC 4x4, Basis Universal UASTC 4x4, and BasisLZ/ETC1S with uncompressed, BasisLZ, Zstandard, or ZLIB supercompression.
 func DecodeRGBA(data []byte, level int) (*image.NRGBA, error) {
 	if level < 0 {
 		return nil, fmt.Errorf("ktx2: level %d out of range", level)

@@ -1,6 +1,6 @@
 // Package ktx2 is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package ktx2 provides a pure-Go KTX2 v2.0 texture container encoder, decoder, supercompression decoder (BasisLZ, Zstandard, ZLIB), mipmap chain generator, Basis Universal ETC1S and UASTC 4x4 codecs, and block texture transcoder (BC1, BC3, BC7, ETC2 RGB8/RGBA8, ASTC 4x4, RGBA8).
+// Package ktx2 provides a pure-Go KTX2 v2.0 texture container encoder, decoder, supercompression decoder (BasisLZ, Zstandard, ZLIB), mipmap chain generator, Basis Universal ETC1S and UASTC 4x4 codecs, and block texture transcoder (BC1, BC3, BC4, BC5, BC7, ETC2 RGB8/RGBA8, EAC R11/RG11, ASTC 4x4, RGBA8).
 package ktx2
 
 import (
@@ -26,12 +26,16 @@ const (
 	VkFormatBC1RGBASRGBBlock     uint32 = 134
 	VkFormatBC3UnormBlock        uint32 = 137
 	VkFormatBC3SRGBBlock         uint32 = 138
+	VkFormatBC4UnormBlock        uint32 = 139
+	VkFormatBC5UnormBlock        uint32 = 141
 	VkFormatBC7UnormBlock        uint32 = 145
 	VkFormatBC7SRGBBlock         uint32 = 146
 	VkFormatETC2R8G8B8UnormBlk   uint32 = 147
 	VkFormatETC2R8G8B8SRGBBlk    uint32 = 148
 	VkFormatETC2R8G8B8A8UnormBlk uint32 = 151
 	VkFormatETC2R8G8B8A8SRGBBlk  uint32 = 152
+	VkFormatEACR11UnormBlock     uint32 = 153
+	VkFormatEACR11G11UnormBlock  uint32 = 155
 	VkFormatASTC4x4UnormBlock    uint32 = 157
 	VkFormatASTC4x4SRGBBlock     uint32 = 158
 )
@@ -44,6 +48,8 @@ const (
 	DFDModelRGBSDA            uint8  = 1
 	DFDModelBC1A              uint8  = 128
 	DFDModelBC3               uint8  = 130
+	DFDModelBC4               uint8  = 131
+	DFDModelBC5               uint8  = 132
 	DFDModelBC7               uint8  = 134
 	DFDModelETC2              uint8  = 161
 	DFDModelASTC              uint8  = 162
@@ -60,9 +66,14 @@ const (
 	DFDChannelBC1AColor       uint8  = 0
 	DFDChannelBC3Color        uint8  = 0
 	DFDChannelBC3Alpha        uint8  = 15
+	DFDChannelBC4Data         uint8  = 0
+	DFDChannelBC5Red          uint8  = 0
+	DFDChannelBC5Green        uint8  = 1
 	DFDChannelBC7Color        uint8  = 0
 	DFDChannelETC2Color       uint8  = 0
 	DFDChannelETC2Alpha       uint8  = 15
+	DFDChannelETC2Red         uint8  = 0
+	DFDChannelETC2Green       uint8  = 1
 	DFDChannelASTCData        uint8  = 0
 	DFDChannelETC1SRGB        uint8  = 0
 	DFDChannelETC1SRRR        uint8  = 3
@@ -91,9 +102,14 @@ const (
 	FormatASTC4x4  Format = "astc4x4"
 	FormatUASTC    Format = "uastc"
 	FormatETC1S    Format = "etc1s"
+	// FormatBC4, FormatBC5, FormatEACR11 and FormatEACRG11 hold one (red) or two (red, green) linear channels, such as roughness or a two-channel normal map; they have no sRGB variant and decode with blue 0 and alpha 255.
+	FormatBC4     Format = "bc4"
+	FormatBC5     Format = "bc5"
+	FormatEACR11  Format = "eac-r11"
+	FormatEACRG11 Format = "eac-rg11"
 )
 
-// ParseFormat parses a format name as game tex's -format flag, game.yaml's texture targets and an image sidecar spell it: rgba8, bc1/dxt1, bc3/dxt5, bc7, etc2, etc2-rgba, astc4x4 or uastc. [FormatETC1S] is set through [Options].Format from Go.
+// ParseFormat parses a format name as game tex's -format flag, game.yaml's texture targets and an image sidecar spell it: rgba8, bc1/dxt1, bc3/dxt5, bc7, etc2, etc2-rgba, astc4x4 or uastc. [FormatETC1S], [FormatBC4], [FormatBC5], [FormatEACR11] and [FormatEACRG11] are set through [Options].Format from Go.
 func ParseFormat(s string) (Format, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", "rgba8", "rgba":
@@ -163,6 +179,20 @@ func (f Format) VkFormat(srgb bool) (uint32, error) {
 			return VkFormatASTC4x4SRGBBlock, nil
 		}
 		return VkFormatASTC4x4UnormBlock, nil
+	case FormatBC4, FormatBC5, FormatEACR11, FormatEACRG11:
+		if srgb {
+			return 0, fmt.Errorf("ktx2: format %s has no sRGB variant", f)
+		}
+		switch f {
+		case FormatBC4:
+			return VkFormatBC4UnormBlock, nil
+		case FormatBC5:
+			return VkFormatBC5UnormBlock, nil
+		case FormatEACR11:
+			return VkFormatEACR11UnormBlock, nil
+		default:
+			return VkFormatEACR11G11UnormBlock, nil
+		}
 	case FormatUASTC, FormatETC1S:
 		return VkFormatUndefined, nil
 	default:
@@ -201,6 +231,14 @@ func FormatFromVk(vk uint32) (Format, bool, bool) {
 		return FormatASTC4x4, false, true
 	case VkFormatASTC4x4SRGBBlock:
 		return FormatASTC4x4, true, true
+	case VkFormatBC4UnormBlock:
+		return FormatBC4, false, true
+	case VkFormatBC5UnormBlock:
+		return FormatBC5, false, true
+	case VkFormatEACR11UnormBlock:
+		return FormatEACR11, false, true
+	case VkFormatEACR11G11UnormBlock:
+		return FormatEACRG11, false, true
 	default:
 		return "", false, false
 	}
@@ -248,7 +286,7 @@ func (f Format) IsBlockCompressed() bool {
 // HasAlpha reports whether f carries an alpha channel.
 func (f Format) HasAlpha() bool {
 	switch f {
-	case FormatETC2:
+	case FormatETC2, FormatBC4, FormatBC5, FormatEACR11, FormatEACRG11:
 		return false
 	default:
 		return true
@@ -258,19 +296,19 @@ func (f Format) HasAlpha() bool {
 // BlockDim returns the square texel block dimension (4 for block formats, 1 for RGBA8).
 func (f Format) BlockDim() int {
 	switch f {
-	case FormatBC1, FormatBC3, FormatBC7, FormatETC2, FormatETC2RGBA, FormatASTC4x4, FormatUASTC, FormatETC1S:
+	case FormatBC1, FormatBC3, FormatBC4, FormatBC5, FormatBC7, FormatETC2, FormatETC2RGBA, FormatEACR11, FormatEACRG11, FormatASTC4x4, FormatUASTC, FormatETC1S:
 		return 4
 	default:
 		return 1
 	}
 }
 
-// BlockBytes returns the byte size of one texel block (4 for RGBA8, 8 for BC1/ETC2, 16 for BC3/BC7/ETC2RGBA/ASTC4x4/UASTC).
+// BlockBytes returns the byte size of one texel block (4 for RGBA8, 8 for BC1/BC4/ETC2/EAC R11, 16 for BC3/BC5/BC7/ETC2RGBA/EAC RG11/ASTC4x4/UASTC).
 func (f Format) BlockBytes() int {
 	switch f {
-	case FormatBC1, FormatETC2:
+	case FormatBC1, FormatBC4, FormatETC2, FormatEACR11:
 		return 8
-	case FormatBC3, FormatBC7, FormatETC2RGBA, FormatASTC4x4, FormatUASTC:
+	case FormatBC3, FormatBC5, FormatBC7, FormatETC2RGBA, FormatEACRG11, FormatASTC4x4, FormatUASTC:
 		return 16
 	default:
 		return 4
