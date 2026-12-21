@@ -133,6 +133,8 @@ func (l *Library) Load(path string) (Resource, error) {
 		r, err = Parse(data)
 		if err != nil {
 			err = loaderr.WithFile(err, path)
+		} else {
+			err = loadDependencies(fsys, r, path, data)
 		}
 	}
 
@@ -225,6 +227,14 @@ func (l *Library) readFile(path string) ([]byte, bool, error) {
 	return data, true, err
 }
 
+// loadDependencies reads the files a resource parsed from data at path names, such as a bus layout's impulse responses, from fsys, and returns their errors located in data.
+func loadDependencies(fsys fs.FS, r Resource, path string, data []byte) error {
+	if b, ok := r.(*BusLayout); ok {
+		return loaderr.Locate(b.LoadImpulseResponses(fsys), path, data, "")
+	}
+	return nil
+}
+
 func (l *Library) retainExisting(path string) (Resource, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -238,6 +248,12 @@ func (l *Library) retainExisting(path string) (Resource, bool) {
 func (l *Library) storeRetain(path string, r Resource, data []byte) (Resource, error) {
 	if !fs.ValidPath(path) || path == "." {
 		return nil, fmt.Errorf("resource: %q is not a slash-separated path relative to the library root", path)
+	}
+	l.mu.Lock()
+	fsys := l.fsys
+	l.mu.Unlock()
+	if err := loadDependencies(fsys, r, path, data); err != nil {
+		return nil, err
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -332,6 +348,12 @@ func (l *Library) Reload(path string, data []byte) (bool, error) {
 	r, err := Parse(data)
 	if err != nil {
 		return true, loaderr.WithFile(err, path)
+	}
+	l.mu.Lock()
+	fsys := l.fsys
+	l.mu.Unlock()
+	if err := loadDependencies(fsys, r, path, data); err != nil {
+		return true, err
 	}
 	if r.Kind() != old.Kind() {
 		return true, loaderr.Locate(loaderr.Errorf("type", fmt.Sprintf("keep type: %s when reloading %s", old.Kind(), path), "resource: reload %s: type changed from %s to %s", path, old.Kind(), r.Kind()), path, data, "")

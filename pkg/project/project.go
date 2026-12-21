@@ -571,6 +571,8 @@ type Effect struct {
 	Delay *Delay `yaml:"delay,omitempty,flow"`
 	// Reverb is a Freeverb-style reverb.
 	Reverb *Reverb `yaml:"reverb,omitempty,flow"`
+	// Convolution reverberates with a recorded or baked impulse response file.
+	Convolution *Convolution `yaml:"convolution,omitempty,flow"`
 	// Gain scales every sample by a non-negative factor.
 	Gain *Gain `yaml:"gain,omitempty,flow"`
 	// Bitcrush quantizes bit depth and sample rate.
@@ -885,6 +887,24 @@ type Reverb struct {
 	Damping float64 `yaml:"damping,omitempty" schema:"minimum=0,maximum=1"`
 	// Wet is the wet mix level in [0, 1].
 	Wet float64 `yaml:"wet,omitempty" schema:"minimum=0,maximum=1"`
+}
+
+// Convolution is a convolution reverb (sound.Convolution) whose room is an impulse response WAV file, loaded by File.LoadImpulseResponses.
+type Convolution struct {
+	// IR is the impulse response's slash-separated path from the project root, such as rooms/hall.ir.wav: a mono or stereo PCM or float WAV of at most 10 seconds.
+	IR string `yaml:"ir" schema:"required,minLength=1"`
+	// Wet is the wet mix level in [0, 1]; a send bus uses 1.
+	Wet float64 `yaml:"wet" schema:"required,minimum=0,maximum=1"`
+
+	ir *sound.ImpulseResponse
+}
+
+// ImpulseResponse returns the impulse response File.LoadImpulseResponses read from IR, or nil before it has.
+func (c *Convolution) ImpulseResponse() *sound.ImpulseResponse {
+	if c == nil {
+		return nil
+	}
+	return c.ir
 }
 
 // Gain scales every sample by Factor (sound.Gain), which must be finite and non-negative.
@@ -1488,6 +1508,7 @@ func (f *File) Clone() *File {
 							HighPass:    clonePtr(e.HighPass),
 							Delay:       clonePtr(e.Delay),
 							Reverb:      clonePtr(e.Reverb),
+							Convolution: clonePtr(e.Convolution),
 							Gain:        clonePtr(e.Gain),
 							Bitcrush:    clonePtr(e.Bitcrush),
 							BandPass:    clonePtr(e.BandPass),
@@ -2673,7 +2694,7 @@ func validateEffectAt(pathField, bus string, index int, e Effect) error {
 		return loaderr.Errorf(f, fix, "project: audio bus %q effect %d: %w", bus, index, err)
 	}
 	set := 0
-	for _, isSet := range []bool{e.LowPass != nil, e.HighPass != nil, e.Delay != nil, e.Reverb != nil, e.Gain != nil, e.Bitcrush != nil,
+	for _, isSet := range []bool{e.LowPass != nil, e.HighPass != nil, e.Delay != nil, e.Reverb != nil, e.Convolution != nil, e.Gain != nil, e.Bitcrush != nil,
 		e.BandPass != nil, e.Notch != nil, e.PeakingEQ != nil, e.LowShelf != nil, e.HighShelf != nil, e.EQ != nil,
 		e.Compressor != nil, e.Limiter != nil, e.Distortion != nil, e.Chorus != nil, e.Phaser != nil, e.PitchShift != nil,
 		e.Panner != nil, e.StereoWidth != nil, e.Custom != nil} {
@@ -2682,7 +2703,7 @@ func validateEffectAt(pathField, bus string, index int, e Effect) error {
 		}
 	}
 	if set != 1 {
-		return wrap("", "set exactly one effect per entry: lowPass, highPass, delay, reverb, gain, bitcrush, bandPass, notch, peakingEq, lowShelf, highShelf, eq, compressor, limiter, distortion, chorus, phaser, pitchShift, panner, stereoWidth or custom", errors.New("must set exactly one of the bus effects"))
+		return wrap("", "set exactly one effect per entry: lowPass, highPass, delay, reverb, convolution, gain, bitcrush, bandPass, notch, peakingEq, lowShelf, highShelf, eq, compressor, limiter, distortion, chorus, phaser, pitchShift, panner, stereoWidth or custom", errors.New("must set exactly one of the bus effects"))
 	}
 	switch {
 	case e.LowPass != nil:
@@ -2704,6 +2725,14 @@ func validateEffectAt(pathField, bus string, index int, e Effect) error {
 		r := e.Reverb
 		if !unit64(r.RoomSize) || !unit64(r.Damping) || !unit64(r.Wet) {
 			return wrap("reverb", "set reverb roomSize, damping, and wet to numbers in [0, 1]", errors.New("reverb roomSize, damping and wet must be in [0, 1]"))
+		}
+	case e.Convolution != nil:
+		c := e.Convolution
+		if c.IR == "" || !fs.ValidPath(c.IR) || c.IR == "." {
+			return wrap("convolution.ir", "set convolution.ir to the impulse response WAV's slash-separated path from the project root, such as rooms/hall.ir.wav", fmt.Errorf("convolution ir %q is not a valid project path", c.IR))
+		}
+		if !unit64(c.Wet) {
+			return wrap("convolution.wet", "set convolution.wet to a number in [0, 1]", fmt.Errorf("convolution wet %v must be in [0, 1]", c.Wet))
 		}
 	case e.Gain != nil:
 		if !isFinite64(e.Gain.Factor) || e.Gain.Factor < 0 {

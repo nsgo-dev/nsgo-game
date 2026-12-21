@@ -24,6 +24,7 @@ var builtinEffectNames = map[string]struct{}{
 	"highPass":         {},
 	"delay":            {},
 	"reverb":           {},
+	"convolution":      {},
 	"gain":             {},
 	"bitcrush":         {},
 	"bandPass":         {},

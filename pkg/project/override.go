@@ -704,6 +704,7 @@ func cloneBuses(buses []Bus) []Bus {
 					HighPass:    clonePtr(e.HighPass),
 					Delay:       clonePtr(e.Delay),
 					Reverb:      clonePtr(e.Reverb),
+					Convolution: clonePtr(e.Convolution),
 					Gain:        clonePtr(e.Gain),
 					Bitcrush:    clonePtr(e.Bitcrush),
 					BandPass:    clonePtr(e.BandPass),

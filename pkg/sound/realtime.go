@@ -919,6 +919,10 @@ type rtAudioBus struct {
 	tapLen   int
 	hasInput bool
 	effects  []rtEffectEntry
+	// sendGain is the send amount the previous block applied to each target bus ID, so a send that changes or goes away ramps across one block instead of stepping, which a reverb bus would turn into a click.
+	sendGain [maxRealtimeBuses]float32
+	// sendPrimed reports whether the previous block carried sound through the sends; after a silent one sendGain no longer describes what was heard.
+	sendPrimed bool
 
 	// Atomic snapshots written by the engine goroutine and read/swapped by the audio thread.
 	pendingEffects atomic.Pointer[rtBusEffectSwap]
@@ -1872,12 +1876,35 @@ func (rt *rtEngine) resampleStreamVoice(v *rtVoiceAudioState, dst []float32, nFr
 	return false
 }
 
+// sendAmounts writes into want the amount bus b sends to each target bus ID: its explicit send, or else the default send when b is not itself a send target.
+func (rt *rtEngine) sendAmounts(b *rtAudioBus, id, busCount int, defSends *rtBusSendList, want *[maxRealtimeBuses]float32) {
+	var explicit [maxRealtimeBuses]bool
+	if sends := b.sends.Load(); sends != nil {
+		for _, s := range sends.sends {
+			if s.targetID < 0 || s.targetID >= busCount || s.targetID == id {
+				continue
+			}
+			explicit[s.targetID] = true
+			want[s.targetID] = max(s.amount, 0)
+		}
+	}
+	if defSends != nil && !b.isSendTarget.Load() {
+		for _, s := range defSends.sends {
+			if s.targetID < 0 || s.targetID >= busCount || s.targetID == id || explicit[s.targetID] {
+				continue
+			}
+			want[s.targetID] = max(s.amount, 0)
+		}
+	}
+}
+
 func (rt *rtEngine) processBus(id, busCount, nSamples int, outBlock, erBuf []float32, defSends *rtBusSendList, mono bool) {
 	b := rt.buses[id].Load()
 	if b == nil {
 		return
 	}
 	if !b.hasInput && len(b.effects) == 0 {
+		b.sendPrimed = false
 		b.tapLen = 0
 		return
 	}
@@ -1914,49 +1941,41 @@ func (rt *rtEngine) processBus(id, busCount, nSamples int, outBlock, erBuf []flo
 		}
 	}
 
-	sends := b.sends.Load()
-	if sends != nil && len(sends.sends) > 0 {
-		for _, s := range sends.sends {
-			if s.amount <= 0 || s.targetID < 0 || s.targetID >= busCount || s.targetID == id {
-				continue
+	var want [maxRealtimeBuses]float32
+	rt.sendAmounts(b, id, busCount, defSends, &want)
+	// After a silent block the sends start at their amounts, since there was no sound to ramp from.
+	primed := b.sendPrimed
+	b.sendPrimed = true
+	nFrames := nSamples / rt.channels
+	for t := range busCount {
+		from, to := b.sendGain[t], want[t]
+		b.sendGain[t] = to
+		if !primed {
+			from = to
+		}
+		if from == 0 && to == 0 {
+			continue
+		}
+		tb := rt.buses[t].Load()
+		if tb == nil || nFrames == 0 {
+			continue
+		}
+		tAccum := tb.accum[:nSamples]
+		if from == to {
+			for i := range nSamples {
+				tAccum[i] += block[i] * to
 			}
-			if tb := rt.buses[s.targetID].Load(); tb != nil {
-				tAccum := tb.accum[:nSamples]
-				amt := s.amount
-				for i := range nSamples {
-					tAccum[i] += block[i] * amt
+		} else {
+			step := (to - from) / float32(nFrames)
+			g := from
+			for f := range nFrames {
+				g += step
+				base := f * rt.channels
+				for c := range rt.channels {
+					tAccum[base+c] += block[base+c] * g
 				}
-				tb.hasInput = true
 			}
 		}
-	}
-
-	if defSends != nil && len(defSends.sends) > 0 && !b.isSendTarget.Load() {
-		for _, s := range defSends.sends {
-			if s.amount <= 0 || s.targetID < 0 || s.targetID >= busCount || s.targetID == id {
-				continue
-			}
-			// Skip if this bus already has an explicit send to s.targetID.
-			if sends != nil {
-				explicit := false
-				for _, es := range sends.sends {
-					if es.targetID == s.targetID {
-						explicit = true
-						break
-					}
-				}
-				if explicit {
-					continue
-				}
-			}
-			if tb := rt.buses[s.targetID].Load(); tb != nil {
-				tAccum := tb.accum[:nSamples]
-				amt := s.amount
-				for i := range nSamples {
-					tAccum[i] += block[i] * amt
-				}
-				tb.hasInput = true
-			}
-		}
+		tb.hasInput = true
 	}
 }

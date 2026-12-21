@@ -47,6 +47,8 @@ const (
 	AudioEffectPitchShift  AudioEffectKind = "pitchShift"
 	AudioEffectPanner      AudioEffectKind = "panner"
 	AudioEffectStereoWidth AudioEffectKind = "stereoWidth"
+	// AudioEffectConvolution is a convolution reverb loaded from an impulse response file; DefaultAudioEffect cannot make one, because it needs a file, so AudioEffectKinds leaves it out.
+	AudioEffectConvolution AudioEffectKind = "convolution"
 )
 
 // AudioEffectKinds lists every effect kind supported by the audio bus mixer in display order.
@@ -116,6 +118,8 @@ func (k AudioEffectKind) Label() string {
 		return "Panner"
 	case AudioEffectStereoWidth:
 		return "Stereo Width"
+	case AudioEffectConvolution:
+		return "Convolution"
 	default:
 		return string(k)
 	}
@@ -163,6 +167,8 @@ func (e *Editor) localizedAudioEffectKind(k AudioEffectKind) string {
 		return e.T("audioMixer.effect.panner")
 	case AudioEffectStereoWidth:
 		return e.T("audioMixer.effect.stereoWidth")
+	case AudioEffectConvolution:
+		return e.T("audioMixer.effect.convolution")
 	default:
 		return k.Label()
 	}
@@ -298,6 +304,10 @@ func AudioEffectKindOf(fx project.Effect) AudioEffectKind {
 	}
 	if fx.StereoWidth != nil {
 		kind = AudioEffectStereoWidth
+		count++
+	}
+	if fx.Convolution != nil {
+		kind = AudioEffectConvolution
 		count++
 	}
 	if fx.Custom != nil {
@@ -528,6 +538,10 @@ func cloneAudioEffect(e project.Effect) project.Effect {
 	if e.StereoWidth != nil {
 		v := *e.StereoWidth
 		out.StereoWidth = &v
+	}
+	if e.Convolution != nil {
+		v := *e.Convolution
+		out.Convolution = &v
 	}
 	if e.Custom != nil {
 		out.Custom = &project.CustomEffect{

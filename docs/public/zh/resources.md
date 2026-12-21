@@ -243,7 +243,7 @@ underline: true
 - 动态：`compressor`（`thresholdDb`、大于 1 的 `ratio`、`attackMs`、`releaseMs` 及可选的侧链总线名 `sidechain`，不存在或形成环路时会被拒绝）与 `limiter`（`ceilingDb` 以及启用前瞻真峰值限制器的可选 `releaseMs`）。
 - 失真与摆位：`distortion`（`shape` 取 `clip`、`tanh` 或 `fold`，另有 `driveDb` 与 `mix`），`panner`（`pan` 从 -1 到 1），`stereoWidth`（`width` 从 0 到 4）以及 `binaural`（`azimuthDeg` 从 -180 到 180，`elevationDeg` 从 -90 到 90）。
 - 调制与移调：`chorus`（`rateHz`、`depthMs`、`mix`），`phaser`（`rateHz`、`mix`、最高 0.9 的 `feedback`），`pitchShift`（`semitones` 从 -48 到 48）。
-- 实用：`delay`（`seconds`、`feedback`、`wet`）、`reverb`（`roomSize`、`damping`、`wet`）、`gain`（`factor`）与 `bitcrush`（`bits`、`downsample`）。
+- 实用：`delay`（`seconds`、`feedback`、`wet`）、`reverb`（`roomSize`、`damping`、`wet`）、`convolution`（`ir` 为脉冲响应 WAV 相对项目根的路径，以及 `wet`）、`gain`（`factor`）与 `bitcrush`（`bits`、`downsample`）。
 - 插件效果：`custom`（`type` 使用经 `sound.RegisterEffect` 注册的 `<插件>.<名称>`，可选自由格式 `params`）。校验阶段会调用已注册的效果工厂，缺失插件或参数非法都会在加载时连同字段路径一起报错；`Encode` 会按字节序排序写出 `params` 键。
 
 ```yaml
@@ -261,7 +261,7 @@ buses:
           wet: 0.2
 ```
 
-`BusLayout.Apply(mixer)` 用 `SetGroupEffects` 设置每条总线的效果链并在设置 `spatialMode` 时应用之；没有效果的总线会清空其效果链。`BusLayout.ApplySoftware(softwareMixer)` 将有状态效果链（含侧链压缩器、前瞻限制器与双耳 `binaural` 效果）及 `spatialMode` 安装到 `sound.SoftwareMixer`。音量仍由玩家自己的设置决定。
+`Library.Load` 从库的文件系统读取每个 `convolution` 的脉冲响应，IR 缺失或无法读取时拒绝该布局，并给出文件、行号与 `convolution.ir` 字段；自行解析的布局需先调用 `LoadImpulseResponses(fsys)`。`BusLayout.Apply(mixer)` 用 `SetGroupEffects` 设置每条总线的效果链并在设置 `spatialMode` 时应用之；没有效果的总线会清空其效果链。`BusLayout.ApplySoftware(softwareMixer)` 将有状态效果链（含侧链压缩器、前瞻限制器与双耳 `binaural` 效果）及 `spatialMode` 安装到 `sound.SoftwareMixer`。音量仍由玩家自己的设置决定。
 
 ### music
 

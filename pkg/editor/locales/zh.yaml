@@ -928,6 +928,7 @@ strings:
   audioMixer.effect.bitcrush: 位深压碎
   audioMixer.effect.chorus: 合唱
   audioMixer.effect.compressor: 压缩器
+  audioMixer.effect.convolution: 卷积混响
   audioMixer.effect.delay: 延迟
   audioMixer.effect.distortion: 失真
   audioMixer.effect.eq: 均衡

@@ -1,11 +1,13 @@
 package project
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 
 	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/eos"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/screen"
@@ -550,6 +552,32 @@ func (f *File) ConfigureMixer(m *sound.Mixer) {
 	}
 }
 
+// LoadImpulseResponses reads the impulse response file of every convolution effect in audio.buses from fsys, the project's file system, so ConfigureMixer and ConfigureSoftwareMixer can install those effects; Check calls it. It stops at the first file that is missing or unreadable and returns a *loaderr.Error whose Field is that effect's convolution.ir.
+func (f *File) LoadImpulseResponses(fsys fs.FS) error {
+	if f == nil || f.Audio == nil {
+		return nil
+	}
+	for i := range f.Audio.Buses {
+		b := &f.Audio.Buses[i]
+		for j := range b.Effects {
+			c := b.Effects[j].Convolution
+			if c == nil {
+				continue
+			}
+			ir, err := sound.LoadImpulseResponse(fsys, c.IR)
+			if err != nil {
+				fix := "export the impulse response as a mono or stereo PCM or float WAV of at most 10 seconds"
+				if errors.Is(err, fs.ErrNotExist) {
+					fix = fmt.Sprintf("add the impulse response at %s or set convolution.ir to an existing WAV file", c.IR)
+				}
+				return loaderr.Errorf(fmt.Sprintf("audio.buses[%d].effects[%d].convolution.ir", i, j), fix, "project: audio bus %q effect %d: %w", b.Name, j, err)
+			}
+			c.ir = ir
+		}
+	}
+	return nil
+}
+
 // ConfigureSoftwareMixer installs each declared audio bus's stateful effect chain (including sidechain compressors and lookahead limiters) on m.
 func (f *File) ConfigureSoftwareMixer(m *sound.SoftwareMixer) {
 	if f == nil || f.Audio == nil || m == nil {
@@ -643,7 +671,7 @@ var eqBandKindByName = map[string]sound.EQBandKind{
 	"highShelf": sound.EQBandHighShelf,
 }
 
-// BusEffect returns e as a sound.BusEffect, nil when no field is set.
+// BusEffect returns e as a sound.BusEffect, nil when no field is set or e is a convolution whose impulse response File.LoadImpulseResponses has not read.
 func (e Effect) BusEffect() sound.BusEffect {
 	switch {
 	case e.LowPass != nil:
@@ -654,6 +682,11 @@ func (e Effect) BusEffect() sound.BusEffect {
 		return sound.Delay(e.Delay.Time, e.Delay.Feedback, e.Delay.Wet)
 	case e.Reverb != nil:
 		return sound.Reverb(e.Reverb.RoomSize, e.Reverb.Damping, e.Reverb.Wet)
+	case e.Convolution != nil:
+		if e.Convolution.ir == nil {
+			return nil
+		}
+		return sound.Convolution(e.Convolution.ir, e.Convolution.Wet)
 	case e.Gain != nil:
 		return sound.Gain(e.Gain.Factor)
 	case e.Bitcrush != nil:
