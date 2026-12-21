@@ -324,23 +324,40 @@ func (a *TileAnimation) TileIDAt(offset time.Duration) uint32 {
 	return a.Frames[a.frameIndexAt(pos)].TileID
 }
 
+func (a *TileAnimation) effectiveIndex() int {
+	if a == nil || len(a.Frames) == 0 {
+		return 0
+	}
+	if a.index >= 0 && a.index < len(a.Frames) && a.Frames[a.index].Duration > 0 {
+		return a.index
+	}
+	if round := a.Duration(); round > 0 {
+		cur := a.elapsed
+		if cur < 0 || cur >= round {
+			cur = wrapDuration(cur, round)
+		}
+		return a.frameIndexAt(cur)
+	}
+	if a.index < 0 || a.index >= len(a.Frames) {
+		return 0
+	}
+	return a.index
+}
+
 // CurrentTileID returns the local tile ID showing now, or 0 for a nil or empty animation.
 func (a *TileAnimation) CurrentTileID() uint32 {
 	if a == nil || len(a.Frames) == 0 {
 		return 0
 	}
-	if a.index < 0 || a.index >= len(a.Frames) {
-		return a.Frames[0].TileID
-	}
-	return a.Frames[a.index].TileID
+	return a.Frames[a.effectiveIndex()].TileID
 }
 
 // Index returns the index in Frames of the frame showing now.
 func (a *TileAnimation) Index() int {
-	if a == nil {
+	if a == nil || len(a.Frames) == 0 {
 		return 0
 	}
-	return a.index
+	return a.effectiveIndex()
 }
 
 // Reset restarts the animation from its first frame.
@@ -623,12 +640,6 @@ func (ts *Tileset) tileSourceRectForFrame(frameLocalID uint32) (sx, sy, sw, sh, 
 	sx = ts.Margin + float32(col)*(ts.TileWidth+ts.Spacing)
 	sy = ts.Margin + float32(row)*(ts.TileHeight+ts.Spacing)
 	return sx, sy, ts.TileWidth, ts.TileHeight, 0, 0, ts.TileWidth, ts.TileHeight, true
-}
-
-func (ts *Tileset) tileSourceRect(localID uint32) (frameLocalID uint32, sx, sy, sw, sh, ox, oy, tw, th float32, ok bool) {
-	frameLocalID = tileFrameLocalID(ts, localID)
-	sx, sy, sw, sh, ox, oy, tw, th, ok = ts.tileSourceRectForFrame(frameLocalID)
-	return
 }
 
 func (ts *Tileset) tileSourceRectAt(localID uint32, col, row int) (frameLocalID uint32, sx, sy, sw, sh, ox, oy, tw, th float32, ok bool) {

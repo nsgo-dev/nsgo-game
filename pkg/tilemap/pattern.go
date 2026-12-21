@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 
@@ -59,7 +60,7 @@ type TilePatternDoc struct {
 	Width int `yaml:"width" schema:"required,minimum=0"`
 	// Height is the pattern height in cells (>= 0).
 	Height int `yaml:"height" schema:"required,minimum=0"`
-	// Cells lists the non-empty tile placements in ascending row-major (y, x) order, each (x, y) at most once.
+	// Cells lists the non-empty tile placements, each (x, y) at most once. EncodePatternYAML emits them in canonical row-major (y, x) order; DecodePatternYAML accepts any order and canonicalizes them to (y, x).
 	Cells []TilePatternCellDoc `yaml:"cells,omitempty"`
 }
 
@@ -70,7 +71,7 @@ type TilePatternCellDoc struct {
 	// Y is the 0-based row offset within [0, Height).
 	Y int `yaml:"y" schema:"required,minimum=0"`
 	// GID is the positive global tile ID with flip bits stripped (at most TileIDMask).
-	GID uint32 `yaml:"gid" schema:"required,minimum=1"`
+	GID uint32 `yaml:"gid" schema:"required,minimum=1,maximum=268435455"`
 	// FlipH mirrors the tile horizontally.
 	FlipH bool `yaml:"flipH,omitempty"`
 	// FlipV mirrors the tile vertically.
@@ -235,6 +236,49 @@ func (p *TilePattern) RotateCCW() *TilePattern {
 	return out
 }
 
+func checkedAdd(a, b int) (int, bool) {
+	if (b > 0 && a > math.MaxInt-b) || (b < 0 && a < math.MinInt-b) {
+		return 0, false
+	}
+	return a + b, true
+}
+
+func checkedSpan(minV, maxV int) (int, bool) {
+	if maxV < minV {
+		return 0, false
+	}
+	diff := uint(maxV) - uint(minV)
+	if diff >= uint(math.MaxInt) {
+		return 0, false
+	}
+	return int(diff) + 1, true
+}
+
+// denseOverlapRange returns the half-open subrange [d0, d1) of [0, length) whose shifted coordinates
+// origin+d lie inside [0, limit), without signed integer overflow.
+func denseOverlapRange(origin, length, limit int) (int, int) {
+	if length <= 0 || limit <= 0 || origin >= limit {
+		return 0, 0
+	}
+	d0 := 0
+	if origin < 0 {
+		dist := uint(0) - uint(origin)
+		if dist >= uint(length) {
+			return 0, 0
+		}
+		d0 = int(dist)
+	}
+	d1 := length
+	rem := uint(limit) - uint(origin)
+	if rem < uint(d1) {
+		d1 = int(rem)
+	}
+	if d0 >= d1 {
+		return 0, 0
+	}
+	return d0, d1
+}
+
 // CopyRect copies all non-empty cells in [col, col+w) x [row, row+h) from layerIndex into a TilePattern of size w by h,
 // preserving raw GIDs, D4 flip bits, and Alt IDs on both dense and sparse chunked layers.
 // Non-positive sizes or out-of-range layerIndex return an empty pattern.
@@ -246,10 +290,42 @@ func (m *Tilemap) CopyRect(layerIndex, col, row, w, h int) *TilePattern {
 		Width:  w,
 		Height: h,
 	}
+	l := &m.Layers[layerIndex]
+	if !l.IsChunked() {
+		lw, lh := m.layerSize(l)
+		if lw <= 0 || lh <= 0 || len(l.Data) == 0 {
+			return out
+		}
+		dx0, dx1 := denseOverlapRange(col, w, lw)
+		dy0, dy1 := denseOverlapRange(row, h, lh)
+		for dy := dy0; dy < dy1; dy++ {
+			r := row + dy
+			for dx := dx0; dx < dx1; dx++ {
+				tc := m.TileCellAt(layerIndex, col+dx, r)
+				if tc.GID&TileIDMask == 0 {
+					continue
+				}
+				out.Cells = append(out.Cells, TilePatternCell{
+					X:   dx,
+					Y:   dy,
+					GID: tc.GID,
+					Alt: tc.Alt,
+				})
+			}
+		}
+		return out
+	}
 	for dy := range h {
-		r := row + dy
+		r, ok := checkedAdd(row, dy)
+		if !ok {
+			break
+		}
 		for dx := range w {
-			tc := m.TileCellAt(layerIndex, col+dx, r)
+			c, ok := checkedAdd(col, dx)
+			if !ok {
+				break
+			}
+			tc := m.TileCellAt(layerIndex, c, r)
 			if tc.GID&TileIDMask == 0 {
 				continue
 			}
@@ -266,7 +342,7 @@ func (m *Tilemap) CopyRect(layerIndex, col, row, w, h int) *TilePattern {
 
 // CopyPattern copies the non-empty cells at the given [col, row] coordinates from layerIndex into a tightly bounded TilePattern
 // normalized to origin (0, 0), preserving raw GIDs, D4 flip bits, and Alt IDs on both dense and sparse chunked layers.
-// Duplicate coordinates are deduplicated and empty cells are omitted; if no non-empty cells match, an empty pattern is returned.
+// Duplicate coordinates are deduplicated and empty cells are omitted; if no non-empty cells match or their span overflows int, an empty pattern is returned.
 func (m *Tilemap) CopyPattern(layerIndex int, cells [][2]int) *TilePattern {
 	if m == nil || layerIndex < 0 || layerIndex >= len(m.Layers) || len(cells) == 0 {
 		return &TilePattern{}
@@ -311,15 +387,20 @@ func (m *Tilemap) CopyPattern(layerIndex int, cells [][2]int) *TilePattern {
 	if len(found) == 0 {
 		return &TilePattern{}
 	}
+	w, okW := checkedSpan(minCol, maxCol)
+	h, okH := checkedSpan(minRow, maxRow)
+	if !okW || !okH {
+		return &TilePattern{}
+	}
 	out := &TilePattern{
-		Width:  maxCol - minCol + 1,
-		Height: maxRow - minRow + 1,
+		Width:  w,
+		Height: h,
 		Cells:  make([]TilePatternCell, len(found)),
 	}
 	for i, e := range found {
 		out.Cells[i] = TilePatternCell{
-			X:   e.col - minCol,
-			Y:   e.row - minRow,
+			X:   int(uint(e.col) - uint(minCol)),
+			Y:   int(uint(e.row) - uint(minRow)),
 			GID: e.cell.GID,
 			Alt: e.cell.Alt,
 		}
@@ -332,7 +413,8 @@ func (m *Tilemap) CopyPattern(layerIndex int, cells [][2]int) *TilePattern {
 // preserving raw GIDs, D4 flip bits, and Alt IDs on both dense and sparse chunked layers while firing OnTileChange
 // and invalidating affected static caches and edit logs.
 //
-// Sparse gaps absent from pat.Cells are left untouched; on dense layers, cells landing outside layer bounds are clipped.
+// Sparse gaps absent from pat.Cells are left untouched; on dense layers, cells landing outside layer bounds are clipped,
+// and cells whose destination coordinate overflows int are skipped.
 func (m *Tilemap) SetPattern(layerIndex, originCol, originRow int, pat *TilePattern) {
 	if m == nil || pat == nil || len(pat.Cells) == 0 || layerIndex < 0 || layerIndex >= len(m.Layers) {
 		return
@@ -364,10 +446,23 @@ func (m *Tilemap) SetPattern(layerIndex, originCol, originRow int, pat *TilePatt
 			m.recordTileEdit(c, r)
 		}
 	}
+	recordBulkRect := func() {
+		rw, okW := checkedSpan(minC, maxC)
+		rh, okH := checkedSpan(minR, maxR)
+		if okW && okH {
+			m.recordTileRectEdit(minC, minR, rw, rh)
+		} else {
+			m.recordBulkTileEdit()
+		}
+	}
 
 	if l.IsChunked() {
 		for _, pc := range pat.Cells {
-			c, r := originCol+pc.X, originRow+pc.Y
+			c, okC := checkedAdd(originCol, pc.X)
+			r, okR := checkedAdd(originRow, pc.Y)
+			if !okC || !okR {
+				continue
+			}
 			gid, alt := pc.GID, pc.Alt
 			if gid&TileIDMask == 0 {
 				gid = 0
@@ -392,7 +487,7 @@ func (m *Tilemap) SetPattern(layerIndex, originCol, originRow int, pat *TilePatt
 			}
 		}
 		if changed && !trackCells {
-			m.recordTileRectEdit(minC, minR, maxC-minC+1, maxR-minR+1)
+			recordBulkRect()
 		}
 		return
 	}
@@ -402,8 +497,9 @@ func (m *Tilemap) SetPattern(layerIndex, originCol, originRow int, pat *TilePatt
 		return
 	}
 	for _, pc := range pat.Cells {
-		c, r := originCol+pc.X, originRow+pc.Y
-		if c < 0 || r < 0 || c >= lw || r >= lh {
+		c, okC := checkedAdd(originCol, pc.X)
+		r, okR := checkedAdd(originRow, pc.Y)
+		if !okC || !okR || c < 0 || r < 0 || c >= lw || r >= lh {
 			continue
 		}
 		gid, alt := pc.GID, pc.Alt
@@ -431,16 +527,16 @@ func (m *Tilemap) SetPattern(layerIndex, originCol, originRow int, pat *TilePatt
 			l.TileAlphas[idx] = 1
 		}
 		l.setAlt(c, r, alt)
+		if !changed {
+			m.InvalidateLayerCache(layerIndex)
+		}
 		recordChanged(c, r)
 		if len(m.onTileChange) > 0 {
 			m.notifyTileChange(layerIndex, c, r, TileCell{GID: oldGID, Alt: oldAlt}, TileCell{GID: gid, Alt: alt})
 		}
 	}
-	if changed {
-		m.InvalidateLayerCache(layerIndex)
-		if !trackCells {
-			m.recordTileRectEdit(minC, minR, maxC-minC+1, maxR-minR+1)
-		}
+	if changed && !trackCells {
+		recordBulkRect()
 	}
 }
 
@@ -644,5 +740,88 @@ func decodePatternYAML(data []byte) (*TilePattern, error) {
 		}
 		return nil, fmt.Errorf("tilemap: pattern: decode yaml: %w", err)
 	}
+	if doc.Version != PatternFormatVersion {
+		return nil, &loaderr.Error{
+			Field:    "version",
+			Problem:  fmt.Sprintf("tilemap: pattern: unsupported version %d", doc.Version),
+			Expected: strconv.Itoa(PatternFormatVersion),
+			Fix:      fmt.Sprintf("set version to %d", PatternFormatVersion),
+		}
+	}
+	if err := requirePatternFields(data); err != nil {
+		return nil, err
+	}
 	return TilePatternFromDoc(&doc)
+}
+
+// requirePatternFields refuses tile pattern documents that omit required zero-valid fields
+// (width, height, and cells[i].x / cells[i].y) or leave them null, matching tilepattern.v1.json.
+func requirePatternFields(data []byte) error {
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return fmt.Errorf("tilemap: pattern: decode yaml: %w", err)
+	}
+	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 {
+		return &loaderr.Error{Problem: "tilemap: pattern: empty document", Fix: fixPatternDoc}
+	}
+	mapping := root.Content[0]
+	if mapping.Kind != yaml.MappingNode {
+		return &loaderr.Error{Problem: "tilemap: pattern: expected YAML mapping", Fix: fixPatternDoc}
+	}
+	isNonNull := func(n *yaml.Node) bool {
+		if n == nil {
+			return false
+		}
+		if n.Kind == yaml.AliasNode && n.Alias != nil {
+			n = n.Alias
+		}
+		return !(n.Kind == yaml.ScalarNode && n.Tag == "!!null")
+	}
+	hasWidth, hasHeight := false, false
+	var cellsNode *yaml.Node
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		k, v := mapping.Content[i], mapping.Content[i+1]
+		switch k.Value {
+		case "width":
+			hasWidth = isNonNull(v)
+		case "height":
+			hasHeight = isNonNull(v)
+		case "cells":
+			cellsNode = v
+		}
+	}
+	if !hasWidth {
+		return loaderr.Errorf("width", "set width to a non-negative integer", "tilemap: pattern: missing required width")
+	}
+	if !hasHeight {
+		return loaderr.Errorf("height", "set height to a non-negative integer", "tilemap: pattern: missing required height")
+	}
+	if cellsNode != nil && cellsNode.Kind == yaml.SequenceNode {
+		for i, item := range cellsNode.Content {
+			if item.Kind == yaml.AliasNode && item.Alias != nil {
+				item = item.Alias
+			}
+			if item.Kind != yaml.MappingNode {
+				continue
+			}
+			hasX, hasY := false, false
+			for j := 0; j+1 < len(item.Content); j += 2 {
+				k, v := item.Content[j], item.Content[j+1]
+				switch k.Value {
+				case "x":
+					hasX = isNonNull(v)
+				case "y":
+					hasY = isNonNull(v)
+				}
+			}
+			cp := loaderr.Path("cells", i)
+			if !hasX {
+				return loaderr.Errorf(loaderr.Join(cp, "x"), "set x to a 0-based column offset", "tilemap: pattern: cell %d is missing required x", i)
+			}
+			if !hasY {
+				return loaderr.Errorf(loaderr.Join(cp, "y"), "set y to a 0-based row offset", "tilemap: pattern: cell %d is missing required y", i)
+			}
+		}
+	}
+	return nil
 }

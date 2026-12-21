@@ -14353,7 +14353,7 @@
 		"TilePatternCellDoc.X": "X is the 0-based column offset within [0, Width).",
 		"TilePatternCellDoc.Y": "Y is the 0-based row offset within [0, Height).",
 		"TilePatternDoc": "TilePatternDoc is the versioned YAML document representation of a TilePattern (*.pattern.yaml).",
-		"TilePatternDoc.Cells": "Cells lists the non-empty tile placements in ascending row-major (y, x) order, each (x, y) at most once.",
+		"TilePatternDoc.Cells": "Cells lists the non-empty tile placements, each (x, y) at most once. EncodePatternYAML emits them in canonical row-major (y, x) order; DecodePatternYAML accepts any order and canonicalizes them to (y, x).",
 		"TilePatternDoc.Height": "Height is the pattern height in cells (>= 0).",
 		"TilePatternDoc.Name": "Name is an optional human-readable pattern name.",
 		"TilePatternDoc.Version": "Version is the schema version; must be PatternFormatVersion (1).",
