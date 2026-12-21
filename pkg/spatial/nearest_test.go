@@ -22,6 +22,7 @@ type nearestIndex interface {
 var nearestIndices = map[string]func() nearestIndex{
 	"hash":     func() nearestIndex { return spatial.NewHash[int](16) },
 	"quadtree": func() nearestIndex { return spatial.NewQuadtree[int](nearestBounds(-200, -200, 400, 400), 8, 8) },
+	"bvh":      func() nearestIndex { return spatial.NewDynamicBVH[int]() },
 }
 
 func nearestBounds(x, y, w, h core.Points) core.Bounds {

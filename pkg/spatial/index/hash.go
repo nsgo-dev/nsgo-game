@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/nsgo-dev/nsgo-game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/pkg/spatial/internal/spatialcore"
 )
 
 const (
@@ -53,6 +54,13 @@ type Hash[ID comparable] struct {
 	pairGen        uint64
 	nextOrder      uint64
 	nearestScratch []nearestCandidate
+	rayScratch     []spatialcore.RayCandidate
+	polyScratch    []spatialcore.PolyAxis
+
+	occMinX, occMaxX int64
+	occMinY, occMaxY int64
+	hasOccupied      bool
+	hasClamped       bool
 }
 
 // NewHash returns a Hash with uniform square cells of cellSize
@@ -89,6 +97,10 @@ func (sh *Hash[ID]) Clear() {
 	sh.freeEntries = sh.freeEntries[:0]
 	sh.count = 0
 	sh.nextOrder = 0
+	sh.occMinX, sh.occMaxX = 0, 0
+	sh.occMinY, sh.occMaxY = 0, 0
+	sh.hasOccupied = false
+	sh.hasClamped = false
 }
 
 // Insert adds id with bounds to the spatial hash. If id is already present,
@@ -335,6 +347,19 @@ func (sh *Hash[ID]) QueryPairs(fn func(a, b ID)) {
 }
 
 func (sh *Hash[ID]) addToCells(eIdx int32, minX, maxX, minY, maxY int64) {
+	if minX <= minRingCell || maxX >= maxRingCell || minY <= minRingCell || maxY >= maxRingCell {
+		sh.hasClamped = true
+	}
+	if !sh.hasOccupied {
+		sh.occMinX, sh.occMaxX = minX, maxX
+		sh.occMinY, sh.occMaxY = minY, maxY
+		sh.hasOccupied = true
+	} else {
+		sh.occMinX = min(sh.occMinX, minX)
+		sh.occMaxX = max(sh.occMaxX, maxX)
+		sh.occMinY = min(sh.occMinY, minY)
+		sh.occMaxY = max(sh.occMaxY, maxY)
+	}
 	for cy := minY; cy <= maxY; cy++ {
 		for cx := minX; cx <= maxX; cx++ {
 			key := cellKey{cx, cy}

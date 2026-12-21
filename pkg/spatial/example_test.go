@@ -57,3 +57,16 @@ func ExampleCull() {
 	// Output:
 	// 2 false
 }
+
+// A DynamicBVH handles mixed-scale and unbounded objects and supports ray, segment, convex, and pair queries.
+func ExampleDynamicBVH() {
+	bvh := spatial.NewDynamicBVH[string]()
+	bvh.Insert("arena", box(-5000, -5000, 10000, 10000))
+	bvh.Insert("bullet", box(10, 0, 2, 2))
+	bvh.Insert("crate", box(20, 0, 10, 10))
+
+	id, dist, _, ok := bvh.QueryRayFirst(core.Point{X: 0, Y: 1}, core.Point{X: 1, Y: 0}, 100)
+	fmt.Println(id, dist, ok)
+	// Output:
+	// arena 0 true
+}
