@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/lfs"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
@@ -637,6 +638,11 @@ func (s *groupSceneState) startSceneSoundDep(gen uint64, loadCtx context.Context
 					if lerr != nil {
 						if snd != nil {
 							snd.Close()
+						}
+						// The scene names the sound by its path, which the unfetched-pointer error already starts with.
+						if lfsErr := lfs.ContentErrorFile(sd.depPath, data); lfsErr != nil {
+							g.failLoad(gen, lfsErr)
+							return
 						}
 						g.failLoad(gen, fmt.Errorf("assets: sound %q: %w", sd.depPath, lerr))
 						return

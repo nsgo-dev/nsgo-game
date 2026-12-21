@@ -81,11 +81,18 @@ func ContentSHA256(data []byte) string {
 // fetchFix is what ContentError tells a reader to do to fetch the content a pointer names.
 const fetchFix = `run "git lfs pull" to fetch the content`
 
-// ContentError returns the error a loader or check reports for data that is a Git LFS pointer whose content was not fetched, and nil when data is not a pointer. The pointer's oid is the SHA-256 of the content, so the caller can name the file and keep the content's identity, but cannot use the bytes.
+// ContentError returns the error a loader or check reports for data that is a Git LFS pointer whose content was not fetched, and nil when data is not a pointer. The pointer's oid is the SHA-256 of the content, so the caller can name the file and keep the content's identity, but cannot use the bytes. The error's File is empty: a decoder handed bytes uses it, and the caller that read them names the file with loaderr.WithFile, or calls ContentErrorFile instead.
 func ContentError(data []byte) error {
+	return ContentErrorFile("", data)
+}
+
+// ContentErrorFile is ContentError for the file at path: the *loaderr.Error it returns has File set to path, so a caller that only forwards it still says which file needs fetching. data may be the whole file or only its first PointerPrefixSize bytes.
+func ContentErrorFile(path string, data []byte) error {
 	p, ok := ParsePointer(data)
 	if !ok {
 		return nil
 	}
-	return loaderr.Errorf("", fetchFix, "Git LFS pointer, content not fetched (sha256:%s, size %d)", p.OID, p.Size)
+	e := loaderr.Errorf("", fetchFix, "Git LFS pointer, content not fetched (sha256:%s, size %d)", p.OID, p.Size)
+	e.File = path
+	return e
 }

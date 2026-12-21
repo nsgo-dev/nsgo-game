@@ -10,6 +10,8 @@ import (
 	"os"
 
 	"github.com/nsgo-dev/nsgo-game/internal/wavsmpl"
+	"github.com/nsgo-dev/nsgo-game/pkg/lfs"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // maxWAVChunkSize caps a single WAVE chunk the decoder will buffer, so a malformed
@@ -40,14 +42,15 @@ var (
 	}
 )
 
-// ReadWAVFile reads and decodes a WAV file from disk.
+// ReadWAVFile reads and decodes a WAV file from disk. A Git LFS pointer whose content was not fetched is reported as the *loaderr.Error lfs.ContentErrorFile returns for path.
 func ReadWAVFile(path string) (*Buffer, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return DecodeWAV(f)
+	buf, err := DecodeWAV(f)
+	return buf, loaderr.WithFile(err, path)
 }
 
 // WriteWAVFile encodes buf as a 16-bit PCM WAV file at path.
@@ -59,13 +62,18 @@ func WriteWAVFile(path string, buf *Buffer) error {
 	return os.WriteFile(path, out.Bytes(), 0o644)
 }
 
-// DecodeWAV reads a RIFF/WAVE stream containing 8-bit unsigned, 16-bit signed, 24-bit signed, 32-bit signed, or 32-bit/64-bit IEEE float PCM audio (mono or stereo). The first forward loop of a smpl chunk becomes the Buffer's Loop when it lies inside the audio.
+// DecodeWAV reads a RIFF/WAVE stream containing 8-bit unsigned, 16-bit signed, 24-bit signed, 32-bit signed, or 32-bit/64-bit IEEE float PCM audio (mono or stereo). The first forward loop of a smpl chunk becomes the Buffer's Loop when it lies inside the audio. A stream that is a Git LFS pointer whose content was not fetched is reported as lfs.ContentError reports it, rather than as a stream that is not RIFF/WAVE.
 func DecodeWAV(r io.Reader) (*Buffer, error) {
 	var header [12]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return nil, fmt.Errorf("audioconv: wav header: %w", err)
 	}
 	if string(header[0:4]) != "RIFF" || string(header[8:12]) != "WAVE" {
+		// Read one byte past the pointer limit, so a longer stream is never mistaken for a pointer.
+		rest, _ := io.ReadAll(io.LimitReader(r, lfs.PointerPrefixSize-int64(len(header))+1))
+		if err := lfs.ContentError(append(header[:], rest...)); err != nil {
+			return nil, err
+		}
 		return nil, errors.New("audioconv: not a RIFF/WAVE stream")
 	}
 

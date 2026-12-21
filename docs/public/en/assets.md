@@ -442,9 +442,10 @@ The engine reads a pointer rather than the missing content everywhere it matters
 
 - `go tool game index` records a pointer's `oid` as the file's `sha256`, the SHA-256 of the content, so `game.index.yaml` is byte-identical whether or not the content was fetched, and `refs.Moved` still finds a moved image.
 - `go tool game assets` and `go tool game check` report a pointer image, sound, font or model, and a pointer buffer or image a `.gltf` model names, as `Git LFS pointer, content not fetched; fix: run "git lfs pull" to fetch the content` instead of as a broken file.
+- At run time, `assets.Manager` and `assets.Group` sounds, images and atlas pages, the models and textures `scenemodel.Assets` loads, and `audioconv.ReadWAVFile` report a pointer the same way, as a `loaderr.Error` whose `File` names the file, instead of the decoder's format error.
 - The editor's Changes panel lists `git lfs locks`, marks a changed file locked by another artist, and offers Lock and Unlock on files `.gitattributes` marks `lockable`.
 
-`lfs.ParsePointer` is the strict parser behind these checks, and `lfs.ContentError` is the error a loader reports for unfetched content.
+`lfs.ParsePointer` is the strict parser behind these checks, and `lfs.ContentErrorFile` is the error a loader reports for unfetched content in a file it names (`lfs.ContentError` for bytes with no file).
 
 ## Seamless tiles and derived maps
 

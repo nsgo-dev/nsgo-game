@@ -1072,9 +1072,9 @@ func (g *Group) startSpec(gen uint64, loadCtx context.Context, readFn func(conte
 	case kindAtlas:
 		g.startAtlas(gen, loadCtx, readFn, ratio, atlasScale, spec)
 	case kindSound:
-		g.startSound(gen, loadCtx, spec)
+		g.startSound(gen, loadCtx, readFn, spec)
 	case kindImage:
-		g.startImage(gen, loadCtx, ratio, spec)
+		g.startImage(gen, loadCtx, readFn, ratio, spec)
 	case kindBytes:
 		g.startBytes(gen, loadCtx, readFn, spec)
 	case kindCustom:
@@ -1186,7 +1186,13 @@ func (g *Group) startAtlas(gen uint64, loadCtx context.Context, readFn func(cont
 								return
 							}
 							if !ok {
-								g.failLoad(gen, fmt.Errorf("assets: atlas %q: failed to prefetch image %q", spec.name, chosenImg.URI))
+								g.m.explainDecodeFailure(loadCtx, readFn, chosenImg.Data, imageSourceURI(chosenImg, ratio), func(lfsErr error) {
+									if lfsErr != nil {
+										g.failLoad(gen, fmt.Errorf("assets: atlas %q: %w", spec.name, lfsErr))
+										return
+									}
+									g.failLoad(gen, fmt.Errorf("assets: atlas %q: failed to prefetch image %q", spec.name, chosenImg.URI))
+								})
 								return
 							}
 							complete(int(pixels.Width), int(pixels.Height))
@@ -1234,7 +1240,13 @@ func (g *Group) startAtlas(gen uint64, loadCtx context.Context, readFn func(cont
 		g.m.cx.Run(func() {
 			prefetchImage(g.m.cx, spec.img, func(pixels core.Size, ok bool) {
 				if !ok {
-					finish(fmt.Errorf("assets: atlas %q: failed to prefetch image %q", spec.name, spec.img.URI))
+					g.m.explainDecodeFailure(loadCtx, readFn, spec.img.Data, imageSourceURI(spec.img, ratio), func(lfsErr error) {
+						if lfsErr != nil {
+							finish(fmt.Errorf("assets: atlas %q: %w", spec.name, lfsErr))
+							return
+						}
+						finish(fmt.Errorf("assets: atlas %q: failed to prefetch image %q", spec.name, spec.img.URI))
+					})
 					return
 				}
 				imgOK = true
@@ -1282,7 +1294,7 @@ func (g *Group) startAtlas(gen uint64, loadCtx context.Context, readFn func(cont
 	}()
 }
 
-func (g *Group) startSound(gen uint64, loadCtx context.Context, spec assetSpec) {
+func (g *Group) startSound(gen uint64, loadCtx context.Context, readFn func(context.Context, string) ([]byte, error), spec assetSpec) {
 	if len(spec.sound.Data) == 0 && spec.sound.URI != "" && g.m.remote != nil && g.m.remote.Has(spec.sound.URI) {
 		uri := spec.sound.URI
 		go func() {
@@ -1300,15 +1312,16 @@ func (g *Group) startSound(gen uint64, loadCtx context.Context, spec assetSpec) 
 				if !g.isActive(gen) {
 					return
 				}
-				g.loadSoundSpec(gen, spec.name, audio.Source{Data: data})
+				g.loadSoundSpec(gen, loadCtx, readFn, spec.name, uri, audio.Source{Data: data})
 			})
 		}()
 		return
 	}
-	g.loadSoundSpec(gen, spec.name, spec.sound)
+	g.loadSoundSpec(gen, loadCtx, readFn, spec.name, spec.sound.URI, spec.sound)
 }
 
-func (g *Group) loadSoundSpec(gen uint64, name string, src audio.Source) {
+// loadSoundSpec decodes src, whose file is uri, through audio.LoadSound as the group's sound name.
+func (g *Group) loadSoundSpec(gen uint64, loadCtx context.Context, readFn func(context.Context, string) ([]byte, error), name, uri string, src audio.Source) {
 	g.m.cx.Run(func() {
 		audio.LoadSound(g.m.cx, src, func(s *audio.Sound, err error) {
 			if !g.isActive(gen) {
@@ -1321,7 +1334,12 @@ func (g *Group) loadSoundSpec(gen uint64, name string, src audio.Source) {
 				if s != nil {
 					s.Close()
 				}
-				g.failLoad(gen, fmt.Errorf("assets: sound %q: %w", name, err))
+				g.m.explainDecodeFailure(loadCtx, readFn, src.Data, uri, func(lfsErr error) {
+					if lfsErr != nil {
+						err = lfsErr
+					}
+					g.failLoad(gen, fmt.Errorf("assets: sound %q: %w", name, err))
+				})
 				return
 			}
 			g.sounds[name] = s
@@ -1331,7 +1349,7 @@ func (g *Group) loadSoundSpec(gen uint64, name string, src audio.Source) {
 	})
 }
 
-func (g *Group) startImage(gen uint64, loadCtx context.Context, ratio float32, spec assetSpec) {
+func (g *Group) startImage(gen uint64, loadCtx context.Context, readFn func(context.Context, string) ([]byte, error), ratio float32, spec assetSpec) {
 	if remoteImgURI, _, ok := g.m.resolveRemoteImageURI(spec.img, ratio); ok {
 		go func() {
 			data, err := g.fetchRemoteWithRetry(loadCtx, gen, spec.name, remoteImgURI, 0)
@@ -1365,7 +1383,13 @@ func (g *Group) startImage(gen uint64, loadCtx context.Context, ratio float32, s
 					return
 				}
 				if err != nil {
-					g.failLoad(gen, fmt.Errorf("assets: image %q (%s): failed to read size: %w", spec.name, spec.img.URI, err))
+					g.m.explainDecodeFailure(loadCtx, readFn, spec.img.Data, imageSourceURI(spec.img, ratio), func(lfsErr error) {
+						if lfsErr != nil {
+							g.failLoad(gen, fmt.Errorf("assets: image %q: %w", spec.name, lfsErr))
+							return
+						}
+						g.failLoad(gen, fmt.Errorf("assets: image %q (%s): failed to read size: %w", spec.name, spec.img.URI, err))
+					})
 					return
 				}
 				g.images[spec.name] = spec.img
