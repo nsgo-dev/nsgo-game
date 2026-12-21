@@ -66,7 +66,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/postfx` | Experimental | Chained Kage shader post-processing passes over the game frame |
 | `game/pkg/skeletal` | Experimental | 2D bone rigs, IK, skins and YAML rig definitions |
 | `game/pkg/cutscene` | Experimental | Skippable video and 2D/3D YAML timeline cutscenes (2D & 3D camera shots/moves/orbit/dolly/useCamera with `blendOut`, actor moves & `anim3d` skeletal states, dialogue, sound and music tracks) |
-| `game/pkg/camera` | Experimental | 2D & 3D virtual cameras (`Director`, priorities/`Solo`, interrupted blends with curves & per-pair overrides, `Dolly`/`Group`/`LookAt`/`Orbit`/`FPS`/`ThirdPerson`/`Rig2D`, `Confiner3D`, additive `Impulse` scaled by reduced-motion a11y), plus `sceneformat` `vcam` and `vcam_trigger` scene components |
+| `game/pkg/camera` | Experimental | 2D & 3D virtual cameras (`Director`, priorities/`Solo`, interrupted blends with curves & per-pair overrides, `Dolly`/`Group`/`LookAt`/`Orbit`/`FPS`/`ThirdPerson`/`Rig2D`, `Confiner2D`/`Confiner3D`, additive `Impulse` scaled by reduced-motion a11y), plus `sceneformat` `vcam` and `vcam_trigger` scene components |
 | `game/pkg/placeholder` | Experimental | CC0 prototyping pack (sprites, tiles, pixel font, sounds, glTF models) with import sidecars |
 
 ## Input, 2D physics, audio and UI

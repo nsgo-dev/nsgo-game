@@ -131,7 +131,7 @@ order: 200
 | `gameplugin/manifest` | `github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest` | [插件](plugins.md) | Go 插件 `plugin.yaml` 清单的严格解析器、校验器与确定性 YAML 编码器 |
 | `math3d` | `github.com/nsgo-dev/nsgo-game/pkg/math3d` | [math3d](math3d.md) | 3D 向量、矩阵、四元数、变换、包围体、射线、视锥体与统一数学约定 |
 | `scene3d` | `github.com/nsgo-dev/nsgo-game/pkg/scene3d` | [scene3d](scene3d.md) | 3D 节点树、插槽/附件、动态胖 AABB/SAH BVH、轨道/FPS/第三人称相机与 3D 拾取 |
-| `camera` | `github.com/nsgo-dev/nsgo-game/pkg/camera` | [scene3d](scene3d.md#虚拟相机与-director) | 2D 与 3D 虚拟相机：优先级仲裁、可中断过渡（曲线与相机对覆盖）、轨道漫游、群组取景、3D 边界约束与随减弱动态效缩放的脉冲震动 |
+| `camera` | `github.com/nsgo-dev/nsgo-game/pkg/camera` | [scene3d](scene3d.md#虚拟相机与-director) | 2D 与 3D 虚拟相机：优先级仲裁、可中断过渡（曲线与相机对覆盖）、轨道漫游、群组取景、2D 与 3D 边界约束与随减弱动态效缩放的脉冲震动 |
 | `anim3d` | `github.com/nsgo-dev/nsgo-game/pkg/anim3d` | [anim3d](anim3d.md) | 3D 姿态状态机、1D/2D 混合空间、骨骼遮罩与叠加层、帧事件、IK 与根骨骼运动 |
 | `world3d` | `github.com/nsgo-dev/nsgo-game/pkg/world3d` | [world3d](world3d.md) | 高度图地形、3D `GridMap`、程序化植被与浮点原点区块流式加载 |
 | `pathfind3d` | `github.com/nsgo-dev/nsgo-game/pkg/pathfind3d` | [pathfind3d](pathfind3d.md) | 带区域、离网连接与可复用查询的多层 3D `NavMesh`，`NavAgent` 群组，以及随 `world3d` 区块流式加载、支持动态障碍物的分块网格 |

@@ -468,7 +468,8 @@ When a 2D game blends between a `CameraRig`, boss-room fixed shots, `tween.Bezie
 
 - **Virtual cameras for 2D**: combine `camera.NewRig2D` (wrapping `*tilemap.CameraRig`), `camera.NewFixed2D`, `camera.NewDolly2D` (following a `*tween.BezierPath` at constant speed or closest to a tracked target), `camera.NewGroup2D` (weighted targets framed with padding and `[MinZoom, MaxZoom]`), and `camera.NewFunc2D`.
 - **Bounds & reduced-motion impulses**: set `Director.Bounds2D` (or per-camera `Bounds2D`) to clamp every unshaken 2D pose inside level `Bounds`, and trigger post-blend additive shake with `dir.Impulse(&camera.ImpulseSource{Profile: camera.DefaultImpulseProfile2D()}, strength)` (honoring `a11y.Assist` and `core.Scope` reduced-motion settings).
-- **Scene integration**: `.scene.yaml` `"vcam"` and `"vcam_trigger"` components wire directly into `BuiltScene.BuildVCamDirector` to switch camera priorities when the player enters trigger zones.
+- **Per-room confiners**: give a camera a `Confiner2D` to keep its whole view inside a rectangle (`Bounds`) or convex polygon (`NewPolygonConfiner2D`) before blending, so a blend at a room's door moves straight from one room's framing to the next.
+- **Scene integration**: `.scene.yaml` `"vcam"` and `"vcam_trigger"` components wire directly into `BuiltScene.BuildVCamDirector` to switch camera priorities when the player enters trigger zones; a vcam's `confiner` names the object whose `polygon2d`, `collider2d` or `trigger2d` box, or scaled square holds that camera's view.
 
 ```go
 cam2d := &tilemap.Camera{Width: 640, Height: 360, Zoom: 1}

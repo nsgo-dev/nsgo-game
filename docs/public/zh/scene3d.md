@@ -250,7 +250,7 @@ layers:
 - **3D 虚拟相机类型**：可包装 `scene3d` 控制器（`NewOrbit3D`、`NewFPS3D`、`NewThirdPerson3D`）、固定或朝向机位（`NewFixed3D`、`NewLookAt3D`）、样条轨道机位（`NewDolly3D`，支持 `math3d.Curve3D` 与 `camera.NewPath3D`，可选切线/朝向/固定姿态及目标跟随）、多目标取景（`NewGroup3D`，支持 `GroupFrameDistance`、`GroupFrameFOV`、`GroupFrameBoth` 及各自权重与半径）以及自定义回调（`NewFunc3D`）。
 - **3D 边界约束（Confiner3D）**：使用轴对齐包围盒（`NewBoxConfiner3D`）、有向包围盒（`NewOrientedBoxConfiner3D`）或凸平面/凸包（`NewConvexConfiner3D` / `NewConvexHullConfiner3D`）对相机位置做钳位或平滑阻尼约束。
 - **混合后脉冲震动与减弱动态效**：调用 `dir.Impulse(source, strength)` 触发可叠加的确定性噪声脉冲（可通过 `ImpulseSource.HasPosition` 与 `MaxDistance` 做距离衰减）。脉冲在相机混合之后叠加，并随 `Director.Assist`（`a11y.Assist`）、`Director.Scope`（`core.Scope.Env().ReduceMotion()`）或 `Director.ReduceMotion` / `ReducedMotionImpulseScale` 自动缩放。
-- **场景组件与过场衔接**：在 `.scene.yaml` 中编写 `"vcam"` 与 `"vcam_trigger"` 组件并通过 `BuiltScene.BuildVCamDirector` 构建，也可接入 `cutscene.TimelineTarget.Director` 与过场时间轴无缝交接控制权。
+- **场景组件与过场衔接**：在 `.scene.yaml` 中编写 `"vcam"` 与 `"vcam_trigger"` 组件并通过 `BuiltScene.BuildVCamDirector` 构建，`vcam` 的 `confiner` 对象会把相机限制在它缩放后的方盒、它的 `path3d` 点构成的凸包，或它的凸形 `collider3d` / `trigger3d` 之内；也可接入 `cutscene.TimelineTarget.Director` 与过场时间轴无缝交接控制权。
 
 ```go
 cam3d := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 3, Z: 8}, math3d.DegToRad(55), 16.0/9.0, 0.1, 200)

@@ -45,3 +45,22 @@ func ExampleDirector_twoD() {
 	// Output:
 	// pos=(160, 90)
 }
+
+func ExampleNewPolygonConfiner2D() {
+	cam := &tilemap.Camera{Width: 320, Height: 180, Zoom: 1}
+	director := camera.NewDirector2D(cam)
+
+	// A room whose right wall slants from x = 1000 at the top (y = 0) to x = 800 at the bottom (y = 400).
+	room, err := camera.NewPolygonConfiner2D([]core.Point{{X: 0, Y: 0}, {X: 1000, Y: 0}, {X: 800, Y: 400}, {X: 0, Y: 400}})
+	if err != nil {
+		panic(err)
+	}
+	shot := camera.NewFixed2D("room", 2000, 200, 1)
+	shot.Confiner2D = room
+
+	director.Add(shot, 1)
+	director.Snap()
+	fmt.Printf("pos=(%.0f, %.0f)\n", cam.X, cam.Y)
+	// Output:
+	// pos=(750, 90)
+}

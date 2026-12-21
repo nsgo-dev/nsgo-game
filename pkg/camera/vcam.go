@@ -265,6 +265,8 @@ type VirtualCamera struct {
 	Bounds2D   *core.Bounds
 	Dolly2D    Dolly2DConfig
 	Group2D    Group2DConfig
+	// Confiner2D optionally keeps this virtual camera's whole 2D view inside a rectangle or convex polygon before blending.
+	Confiner2D *Confiner2D
 
 	Custom3D func(dt time.Duration) scene3d.Camera
 	Custom2D func(dt time.Duration) Pose2D
@@ -272,6 +274,11 @@ type VirtualCamera struct {
 	disabled bool
 	pose3D   scene3d.Camera
 	pose2D   Pose2D
+	// rawPose2D is the last 2D pose before Confiner2D, which Snap confines again without smoothing.
+	rawPose2D Pose2D
+	// viewW2D and viewH2D are the last 2D view size the Director stepped v with, which Confiner2D confines the view to.
+	viewW2D  float32
+	viewH2D  float32
 	rigCam2D tilemap.Camera
 	rigPrev  core.Point
 	hasRigP  bool
@@ -340,14 +347,14 @@ func (v *VirtualCamera) SetTarget2D(pos, vel core.Point, rot float32, dt time.Du
 	if v.Kind == KindFollow2D && v.Rig2D != nil {
 		v.ensureRigCam(0, 0)
 		v.Rig2D.Step(pos, vel, rot, dt)
-		v.pose2D = pose2DFromCamera(v.Rig2D.Camera)
+		v.setPose2D(pose2DFromCamera(v.Rig2D.Camera), dt)
 		v.stepped = true
 		return
 	}
 	v.Fixed2D.X = float32(pos.X)
 	v.Fixed2D.Y = float32(pos.Y)
 	v.Fixed2D.Rotation = rot
-	v.pose2D = v.Fixed2D
+	v.setPose2D(v.Fixed2D, dt)
 	v.stepped = true
 }
 
@@ -428,6 +435,9 @@ func (v *VirtualCamera) Snap() {
 	v.step(0, true, 0, 0, 0)
 	if v.Confiner != nil && v.Dimension == Dim3D {
 		v.pose3D.Pos = v.Confiner.Snap(v.pose3D.Pos)
+	}
+	if v.Confiner2D != nil && v.Dimension == Dim2D {
+		v.pose2D = v.Confiner2D.Snap(v.rawPose2D, v.viewW2D, v.viewH2D)
 	}
 }
 
@@ -1101,6 +1111,26 @@ func (v *VirtualCamera) step2D(dt time.Duration, isActive bool, viewW, viewH flo
 	}
 	if v.Bounds2D != nil && pose.Bounds == nil {
 		pose.Bounds = v.Bounds2D
+	}
+	v.noteView2D(viewW, viewH)
+	v.setPose2D(pose, dt)
+}
+
+// noteView2D records a positive 2D view size for Confiner2D.
+func (v *VirtualCamera) noteView2D(viewW, viewH float32) {
+	if isFinite32(viewW) && viewW > 0 {
+		v.viewW2D = viewW
+	}
+	if isFinite32(viewH) && viewH > 0 {
+		v.viewH2D = viewH
+	}
+}
+
+// setPose2D stores pose as v's 2D pose after Confiner2D, if any, confines it over dt.
+func (v *VirtualCamera) setPose2D(pose Pose2D, dt time.Duration) {
+	v.rawPose2D = pose
+	if v.Confiner2D != nil {
+		pose = v.Confiner2D.Step(pose, v.viewW2D, v.viewH2D, dt)
 	}
 	v.pose2D = pose
 }

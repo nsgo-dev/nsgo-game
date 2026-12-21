@@ -576,6 +576,7 @@ func (d *Director) Snap() {
 	if d.active == nil {
 		return
 	}
+	d.active.noteView2D(d.viewW(), d.viewH())
 	d.active.Snap()
 	if d.active.Dimension == Dim2D {
 		pose := d.active.Pose2D()

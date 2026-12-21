@@ -468,7 +468,8 @@ stream.Draw(d, cam)
 
 - **2D 虚拟相机类型**：自由组合 `camera.NewRig2D`（包装 `*tilemap.CameraRig`）、`camera.NewFixed2D`、`camera.NewDolly2D`（沿 `*tween.BezierPath` 匀速行进或跟随目标）、`camera.NewGroup2D`（按权重、边距与 `[MinZoom, MaxZoom]` 框选多个目标）以及 `camera.NewFunc2D`。
 - **边界与减弱动态效脉冲**：设置 `Director.Bounds2D`（或单机位 `Bounds2D`）将未震动前的 2D 位姿钳位在关卡 `Bounds` 内，并通过 `dir.Impulse(&camera.ImpulseSource{Profile: camera.DefaultImpulseProfile2D()}, strength)` 触发混合后可叠加震动（自动遵守 `a11y.Assist` 与 `core.Scope` 的减弱动态效设置）。
-- **场景集成**：在 `.scene.yaml` 中编写 `"vcam"` 与 `"vcam_trigger"` 组件并通过 `BuiltScene.BuildVCamDirector` 构建，即可在玩家进入触发区域时自动切换相机优先级。
+- **单机位房间约束**：为机位设置 `Confiner2D`，在混合之前把整个视野限制在矩形（`Bounds`）或凸多边形（`NewPolygonConfiner2D`）内，房间门口的过渡会从一个房间的取景直接移到下一个房间的取景。
+- **场景集成**：在 `.scene.yaml` 中编写 `"vcam"` 与 `"vcam_trigger"` 组件并通过 `BuiltScene.BuildVCamDirector` 构建，即可在玩家进入触发区域时自动切换相机优先级；`vcam` 的 `confiner` 指定一个对象，由它的 `polygon2d`、`collider2d` 或 `trigger2d` 方框，或缩放后的方块限制该机位的视野。
 
 ```go
 cam2d := &tilemap.Camera{Width: 640, Height: 360, Zoom: 1}

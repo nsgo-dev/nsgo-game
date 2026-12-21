@@ -7390,7 +7390,7 @@
           ]
         },
         "confiner": {
-          "description": "Optional 3D box volume object ID confining this virtual camera's pose.",
+          "description": "Optional object ID whose area confines this virtual camera: in 2D the view stays inside its polygon2d outline, collider2d or trigger2d box, or scaled unit square; in 3D the position stays inside the hull of its path3d points or convex collider3d/trigger3d, or its scaled box.",
           "type": "string",
           "default": ""
         },

@@ -3,7 +3,6 @@ package sceneformat
 import (
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,7 +92,7 @@ func VCamComponent() ComponentType {
 			{Name: "dollySpeed", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.5, Doc: "Auto-travel speed along dolly path in world units/s (0 when target-tracked or manual)."},
 			{Name: "dollyLoop", Kind: FieldBool, Default: false, Doc: "Loops auto-travel dolly cameras."},
 			{Name: "dollyOrient", Kind: FieldString, Default: "tangent", Enum: vcamDollyOrients, Doc: `3D dolly orientation mode: "tangent", "look_at", or "fixed".`},
-			{Name: "confiner", Kind: FieldString, Default: "", Editor: "object", Doc: "Optional 3D box volume object ID confining this virtual camera's pose."},
+			{Name: "confiner", Kind: FieldString, Default: "", Editor: "object", Doc: "Optional object ID whose area confines this virtual camera: in 2D the view stays inside its polygon2d outline, collider2d or trigger2d box, or scaled unit square; in 3D the position stays inside the hull of its path3d points or convex collider3d/trigger3d, or its scaled box."},
 			{Name: "confinerSmoothing", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.5, Doc: "Exponential smoothing rate (1/s) applied by confiner (0 clamps immediately)."},
 			{Name: "blendDuration", Kind: FieldFloat, Default: -1.0, Min: Float64(-1), Step: 0.1, Doc: "Incoming blend duration override in seconds (< 0 uses Director default, 0 cuts)."},
 			{Name: "blendCurve", Kind: FieldString, Default: "", Doc: `Incoming blend curve name ("cut", "linear", "smooth", "ease_in", "ease_out", "ease_in_out", any resource.Interp, or a .curve.yaml path).`},
@@ -841,13 +840,18 @@ func (s *VCamSystem) buildOneVCam(o *ObjectDoc, spec VCamSpec, sceneIs3D bool, s
 }
 
 func (s *VCamSystem) buildVCam2D(o *ObjectDoc, spec VCamSpec, sceneBounds2D *core.Bounds) (*camera.VirtualCamera, error) {
+	confiner, err := s.buildConfiner2D(o, spec, sceneBounds2D)
+	if err != nil {
+		return nil, err
+	}
 	zoom := spec.Zoom
 	if zoom <= 0 {
 		zoom = 1
 	}
+	var vc *camera.VirtualCamera
 	switch spec.Kind {
 	case "fixed":
-		vc := camera.NewFixed2D(o.ID, o.X, o.Y, zoom)
+		vc = camera.NewFixed2D(o.ID, o.X, o.Y, zoom)
 		vc.Fixed2D.Rotation = o.Rotation
 		vc.Bounds2D = sceneBounds2D
 		if s.built2D != nil && s.built2D.Objects[o.ID] != nil {
@@ -857,7 +861,6 @@ func (s *VCamSystem) buildVCam2D(o *ObjectDoc, spec VCamSpec, sceneBounds2D *cor
 				return p
 			}
 		}
-		return vc, nil
 
 	case "follow2d":
 		var rig *tilemap.CameraRig
@@ -879,7 +882,7 @@ func (s *VCamSystem) buildVCam2D(o *ObjectDoc, spec VCamSpec, sceneBounds2D *cor
 			rig.PositionSpeed = spec.Damping
 		}
 		rig.SetZoom(zoom)
-		vc := camera.NewRig2D(o.ID, rig)
+		vc = camera.NewRig2D(o.ID, rig)
 		vc.Fixed2D = camera.Pose2D{X: o.X, Y: o.Y, Zoom: zoom, Bounds: sceneBounds2D}
 		vc.Bounds2D = sceneBounds2D
 		if spec.Target != "" {
@@ -889,7 +892,6 @@ func (s *VCamSystem) buildVCam2D(o *ObjectDoc, spec VCamSpec, sceneBounds2D *cor
 				return p
 			}
 		}
-		return vc, nil
 
 	case "dolly":
 		var bp *tween.BezierPath
@@ -915,7 +917,7 @@ func (s *VCamSystem) buildVCam2D(o *ObjectDoc, spec VCamSpec, sceneBounds2D *cor
 				Msg:       fmt.Sprintf("2D dolly requires a path2d object %q", spec.Path),
 			}
 		}
-		vc := camera.NewDolly2D(o.ID, bp)
+		vc = camera.NewDolly2D(o.ID, bp)
 		vc.Dolly2D.Speed = spec.DollySpeed
 		vc.Dolly2D.Loop = spec.DollyLoop
 		vc.Dolly2D.Zoom = zoom
@@ -928,7 +930,6 @@ func (s *VCamSystem) buildVCam2D(o *ObjectDoc, spec VCamSpec, sceneBounds2D *cor
 				return p
 			}
 		}
-		return vc, nil
 
 	case "group":
 		targets := make([]camera.GroupTarget2D, 0, len(spec.Targets))
@@ -942,7 +943,7 @@ func (s *VCamSystem) buildVCam2D(o *ObjectDoc, spec VCamSpec, sceneBounds2D *cor
 				},
 			})
 		}
-		vc := camera.NewGroup2D(o.ID, targets...)
+		vc = camera.NewGroup2D(o.ID, targets...)
 		vc.Group2D.Padding = spec.Padding
 		vc.Group2D.MinZoom = spec.MinZoom
 		vc.Group2D.MaxZoom = spec.MaxZoom
@@ -951,7 +952,6 @@ func (s *VCamSystem) buildVCam2D(o *ObjectDoc, spec VCamSpec, sceneBounds2D *cor
 			vc.Group2D.ZoomSpeed = spec.Damping
 		}
 		vc.Group2D.Bounds = sceneBounds2D
-		return vc, nil
 
 	default:
 		return nil, &ComponentError{
@@ -961,35 +961,20 @@ func (s *VCamSystem) buildVCam2D(o *ObjectDoc, spec VCamSpec, sceneBounds2D *cor
 			Msg:       fmt.Sprintf("vcam kind %q is not supported in 2D", spec.Kind),
 		}
 	}
+	vc.Confiner2D = confiner
+	return vc, nil
 }
 
-func (s *VCamSystem) buildVCam3D(o *ObjectDoc, spec VCamSpec, _ VCamBuildOptions) (*camera.VirtualCamera, error) {
+func (s *VCamSystem) buildVCam3D(o *ObjectDoc, spec VCamSpec, opts VCamBuildOptions) (*camera.VirtualCamera, error) {
 	wt, _ := s.resolveWorldTransform3D(o.ID)
 	proj := scene3d.PerspectiveProjection(math3d.DegToRad(spec.FOV), 16.0/9.0, 0.1, 1000)
 	if spec.OrthoHeight > 0 {
 		proj = scene3d.OrthographicProjection(spec.OrthoHeight, 16.0/9.0, 0.1, 1000)
 	}
 
-	var confiner *camera.Confiner3D
-	if spec.Confiner != "" {
-		co := s.docObjects[spec.Confiner]
-		if co == nil {
-			return nil, &ComponentError{
-				Object:    o.ID,
-				Component: VCamComponentName,
-				Field:     "confiner",
-				Msg:       fmt.Sprintf("confiner object %q not found", spec.Confiner),
-			}
-		}
-		cwt, _ := s.resolveWorldTransform3D(spec.Confiner)
-		hx := float32(math.Abs(float64(co.EffectiveScaleX()))) * 0.5
-		hy := float32(math.Abs(float64(co.EffectiveScaleY()))) * 0.5
-		hz := float32(math.Abs(float64(co.EffectiveScaleZ()))) * 0.5
-		if co.Depth > 0 {
-			hz = co.Depth * 0.5
-		}
-		confiner = camera.NewOrientedBoxConfiner3D(cwt.Pos, cwt.Rot, math3d.Vec3{X: hx, Y: hy, Z: hz})
-		confiner.Smoothing = spec.ConfinerSmoothing
+	confiner, err := s.buildConfiner3D(o, spec, opts)
+	if err != nil {
+		return nil, err
 	}
 
 	var vc *camera.VirtualCamera
