@@ -360,7 +360,7 @@ func flattenScreenNodesForCheck(doc *ScreenDoc, backdrop core.Color, overrides m
 					}
 					nextBG = fill
 					nextHasBG = true
-				case box.Kind == StyleBoxImage:
+				case box.Kind == StyleBoxImage || box.Kind == StyleBoxShader:
 					nextHasBG = false
 				}
 			}
@@ -1199,7 +1199,7 @@ func CheckScreen(doc *ScreenDoc, opts ScreenCheckOptions) []ScreenIssue {
 							bg = bg.Over(base)
 						}
 						hasBG, fromStyle = true, true
-					case style.box.Kind != StyleBoxImage && fn.hasAncBG:
+					case style.box.Kind != StyleBoxImage && style.box.Kind != StyleBoxShader && fn.hasAncBG:
 						bg, hasBG = fn.inheritedBG, true
 					}
 				} else if stateFill || n.Type == NodeButton {

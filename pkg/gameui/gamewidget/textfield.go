@@ -996,7 +996,7 @@ func drawTextInputWidget(
 		if bgOverride == 0 && borderOverride == 0 {
 			box = style.box
 		}
-		if !drawStyledFrame(d, rect, state, box, nil, theme.FrameDrawer) {
+		if !drawStyledFrame(d, rect, state, theme, box, nil, theme.FrameDrawer) {
 			shape := rectPath(x, y, bw, bh, radius)
 			d.SetFillColor(fill).FillPath(shape, core.NonZero)
 			if border != 0 && border != core.Transparent && theme.BorderWidth > 0 {
@@ -1007,7 +1007,7 @@ func drawTextInputWidget(
 
 	if state.Focused && !state.Disabled {
 		if style.focusBox != nil {
-			style.focusBox.Draw(d, rect)
+			style.focusBox.drawWithState(d, rect, state, theme)
 		} else {
 			drawFocusRing(d, rect, radius, theme)
 		}

@@ -540,7 +540,7 @@ func (r *RichLabel) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	th := resolveTheme(theme)
 	wStyle := th.widgetStyle(StyleTypeLabel, r.Variation, state)
 	if wStyle.box != nil {
-		wStyle.box.Draw(d, r.bounds)
+		wStyle.box.drawWithState(d, r.bounds, state, &th)
 	}
 	color := r.resolveColor(&th, wStyle)
 	padX := nonNegFinite32(float32(r.Padding.Left)) + nonNegFinite32(float32(r.Padding.Right))
@@ -619,7 +619,7 @@ func (r *RichLabel) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 
 	if state.Focused {
 		if wStyle.focusBox != nil {
-			wStyle.focusBox.Draw(d, r.bounds)
+			wStyle.focusBox.drawWithState(d, r.bounds, state, &th)
 		} else {
 			drawFocusRing(d, r.bounds, th.CornerRadius, &th)
 		}

@@ -351,6 +351,10 @@ func (ns NineSlice) prefSize() (w, h float32) {
 	return w, h
 }
 
+func (ns NineSlice) hasImage() bool {
+	return ns.Src.Size.Width > 0 && ns.Src.Size.Height > 0 && (ns.Image.URI != "" || len(ns.Image.Data) > 0 || ns.Image.Pixels != nil)
+}
+
 // Draw renders the 9-patch image stretched into dst.
 // Corner insets clamp proportionally if dst is smaller than Left+Right or Top+Bottom.
 func (ns NineSlice) Draw(d *core.Drawing, dst core.Bounds) {

@@ -96,6 +96,68 @@
       },
       "additionalProperties": false
     },
+    "ScreenMaterialDoc": {
+      "description": "ScreenMaterialDoc declares a GPU shader material on a *.screen.yaml node. Exactly one of Preset or Shader must be set.",
+      "type": "object",
+      "properties": {
+        "preset": {
+          "description": "Preset selects a built-in Kage UI shader preset: sheen_sweep, neon_glow_border, dissolve, chromatic_glitch, or radial_cooldown_glow. Mutually exclusive with Shader.",
+          "type": "string",
+          "enum": [
+            "sheen_sweep",
+            "neon_glow_border",
+            "dissolve",
+            "chromatic_glitch",
+            "radial_cooldown_glow"
+          ]
+        },
+        "shader": {
+          "description": "Shader names a custom shader resolved by ScreenBuildOptions.Shaders (such as \"shaders/card_foil.kage\" or \"card_foil\"). Mutually exclusive with Preset.",
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "description": "Mode selects how the material renders: auto (default), fill (DrawShader), or shade (SetShader over images).",
+          "type": "string",
+          "enum": [
+            "auto",
+            "fill",
+            "shade"
+          ]
+        },
+        "clipRadius": {
+          "description": "ClipRadius rounds the DrawShader clip rectangle in virtual points (0 inherits the node's cornerRadius).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "padding": {
+          "description": "Padding expands the DrawShader rectangle outward in virtual points on each side (for outer glow halos).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ScreenPaddingDoc"
+            }
+          ]
+        },
+        "fallbackColor": {
+          "description": "FallbackColor is an optional CSS color string parsed with core.ParseColor drawn when canvas shaders are disabled or unavailable.",
+          "type": "string"
+        },
+        "textures": {
+          "description": "Textures lists optional project-relative auxiliary texture paths bound to the shader's extra image slots (resolved through ScreenBuildOptions.Sprites).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "uniforms": {
+          "description": "Uniforms sets typed shader uniform values keyed by lower-camel-case name (for built-in presets, unknown names and mismatched value types are refused).",
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      "additionalProperties": false
+    },
     "ScreenNodeDoc": {
       "description": "ScreenNodeDoc is one node in a *.screen.yaml tree.",
       "type": "object",
@@ -673,6 +735,14 @@
             }
           ]
         },
+        "material": {
+          "description": "Material optionally binds a GPU shader preset or custom shader to this node (container, vbox, hbox, button, progress_bar, image_progress, image, color_rect).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ScreenMaterialDoc"
+            }
+          ]
+        },
         "overrides": {
           "description": "Overrides customizes nodes inside an instanced Screen fragment by their IDs in that fragment (such as \"label\" or nested \"badge/count\"). Requires Screen (version 2).",
           "type": "object",
@@ -992,6 +1062,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/Pivot"
+            }
+          ]
+        },
+        "material": {
+          "description": "Material overrides the node's GPU shader material on supported nodes.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ScreenMaterialDoc"
             }
           ]
         }

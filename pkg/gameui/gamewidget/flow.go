@@ -358,7 +358,7 @@ func (f *Flow) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if f.Background == 0 && f.Border == 0 {
 		if f.Variation != "" && theme != nil {
 			if box := theme.widgetStyle(StyleTypePanel, f.Variation, state).box; box != nil {
-				box.Draw(d, b)
+				box.drawWithState(d, b, state, theme)
 			}
 		}
 		return

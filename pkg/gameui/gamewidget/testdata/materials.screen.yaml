@@ -1,0 +1,120 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/screen.v1.json
+version: 1
+name: shader_hud
+designWidth: 640
+designHeight: 360
+nodes:
+  - id: card_panel
+    type: container
+    anchor: top_left
+    offset:
+      x: 16
+      "y": 16
+    width: 180
+    height: 96
+    cornerRadius: 8
+    material:
+      preset: neon_glow_border
+      mode: fill
+      padding:
+        top: 6
+        right: 6
+        bottom: 6
+        left: 6
+      fallbackColor: '#0f172a'
+      uniforms:
+        baseColor: '#0f172a'
+        borderWidth: 2
+        glowColor: '#38bdf8'
+        glowRadius: 8
+        intensity: 1.25
+        pulseAmount: 0.2
+        pulseSpeed: 2
+        secondaryColor: '#a855f7'
+        time: 0.5
+    children:
+      - id: play_btn
+        type: button
+        anchor: center
+        width: 140
+        height: 44
+        textKey: hud.play
+        touchHitSize: 44
+        cornerRadius: 6
+        material:
+          preset: sheen_sweep
+          fallbackColor: '#1e293b'
+          uniforms:
+            angle: 0.55
+            baseColor: '#1e293b'
+            intensity: 0.8
+            sheenColor: '#ffffff'
+            speed: 0.6
+            time: 0.25
+            width: 0.22
+  - id: skill_cooldown
+    type: image_progress
+    anchor: bottom_left
+    offset:
+      x: 20
+      "y": 20
+    width: 64
+    height: 64
+    progress: art/ui/skill_icon.png
+    fill: clockwise
+    startAngle: -90
+    max: 1
+    value: 0.6
+    material:
+      preset: radial_cooldown_glow
+      mode: shade
+      uniforms:
+        clockwise: true
+        cooldownColor: rgba(2,6,23,0.72)
+        edgeWidth: 0.06
+        glowColor: '#38bdf8'
+        intensity: 1.1
+        progress: 0.6
+        startAngle: -1.5707964
+        time: 0.2
+  - id: damage_banner
+    type: color_rect
+    anchor: top_right
+    offset:
+      x: 16
+      "y": 16
+    width: 160
+    height: 36
+    background: '#ef4444'
+    cornerRadius: 4
+    material:
+      preset: chromatic_glitch
+      clipRadius: 4
+      uniforms:
+        accentColor: '#22d3ee'
+        baseColor: '#ef4444'
+        intensity: 0.5
+        scanlines: 20
+        shift: 4
+        time: 0.3
+  - id: dissolve_bar
+    type: progress_bar
+    anchor: bottom_right
+    offset:
+      x: 20
+      "y": 20
+    width: 160
+    height: 20
+    max: 100
+    value: 75
+    material:
+      preset: dissolve
+      textures:
+        - art/ui/noise.png
+      uniforms:
+        baseColor: '#334155'
+        edgeColor: '#f97316'
+        edgeWidth: 0.08
+        noiseScale: 10
+        progress: 0.35
+        seed: 1

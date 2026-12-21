@@ -407,6 +407,9 @@ func validateScreenOverrideForType(nodeID, targetID string, effType ScreenNodeTy
 	if ov.CornerRadius != nil && !nodeSupportsCornerRadius(effType) {
 		return loaderr.Errorf(ovPath("cornerRadius"), "remove cornerRadius; this node does not draw a rounded background", "gameui: node %q override %q of type %q does not support cornerRadius", nodeID, targetID, effType)
 	}
+	if ov.Material != nil && !nodeSupportsMaterial(effType) {
+		return loaderr.Errorf(ovPath("material"), "remove material; only container, vbox, hbox, button, progress_bar, image_progress, image, and color_rect nodes support material", "gameui: node %q override %q of type %q does not support material", nodeID, targetID, effType)
+	}
 	return nil
 }
 
@@ -563,6 +566,9 @@ func (ov *ScreenNodeOverride) applyTo(n *ScreenNodeDoc) {
 	if ov.Pivot != nil {
 		p := *ov.Pivot
 		n.Pivot = &p
+	}
+	if ov.Material != nil {
+		n.Material = cloneScreenMaterial(ov.Material)
 	}
 }
 

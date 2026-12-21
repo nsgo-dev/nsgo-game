@@ -59,6 +59,8 @@ type Theme struct {
 	FocusRing *FocusRingStyle
 	// Styles holds per-state looks keyed by widget type (StyleTypes) and by variation name; a widget's Variation field picks a variation. A widget with no style keeps the flat fields above.
 	Styles map[string]WidgetStyle
+	// DisableShaders forces UIMaterial and StyleBoxShader to fall back to flat or image drawing across widgets drawn with this theme.
+	DisableShaders bool
 
 	// source optionally refreshes this Theme whenever an underlying resource revision advances (see WithReload).
 	source *themeSource
