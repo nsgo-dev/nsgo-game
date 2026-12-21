@@ -190,6 +190,8 @@ glTF 材质的所有贴图都保留在部件的 `Material` 中：`BaseColorTextu
 
 在 `PrepareScene` 或 `Prepare` 之后，`r.ShadowInfo()` 会报告方向光、聚光与点光阴影贴图是否启用、各贴图分辨率，以及方向光贴图拟合出的世界空间宽度和纹素大小。
 
+面向立体、XR 或多视口渲染时，可将视点无关的每帧准备与逐眼视图准备拆分：每帧调用一次 `PrepareSceneFrame(eyes...)`（或 `PrepareStereoFrame(stereo)` / `PrepareFrame(lights, eyes...)`）集中完成形变目标更新、CPU 蒙皮（按全部视角视锥的并集剔除）、布料顶点上传、世界变换与绘制项收集、贴花投影以及共享阴影准备（含并集视锥 CSM 拟合），调用一次 `RecordShadows` 录制阴影，再对每只眼依次调用 `PrepareEye(eyeCam)` 并录制提交该眼视图（也可直接使用 `PrepareStereo(stereo, onShadows, onEye)` 辅助方法）。请先提交上一只眼的 GPU 编码器再为下一只眼调用 `PrepareEye`，避免逐眼相机与集群光照 uniform 在执行前被覆盖。`FramePrepStats()` 可查询累计 `SkinPasses`、`MorphPasses` 以及当前帧的蒙皮/形变部件计数。
+
 ```go
 r, err := scenemodel.NewRenderer(cx, dev, built, scenemodel.RendererOptions{})
 if err != nil {

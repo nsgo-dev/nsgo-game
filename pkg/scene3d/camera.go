@@ -137,6 +137,16 @@ type Projection struct {
 	Region      ProjectionRegion // Rectangle of the full frame to render; the zero value renders the whole frame. Aspect stays the full frame's.
 	Jitter      math3d.Vec2      // Sub-pixel clip-space offset in full-frame NDC (+X right, +Y up) for accumulation or temporal antialiasing; applied in Matrix before Region and ignored by FullMatrix. Non-finite components are treated as 0.
 	ReversedZ   bool             // Maps near to 1.0 and far to 0.0 in [0, 1] NDC depth (for Depth32Float + CompareGreater) to eliminate medium/far-range Z-fighting.
+	// Asymmetric uses TanLeft, TanRight, TanBottom, and TanTop as perspective frustum tangents instead of symmetric FOVY and Aspect.
+	Asymmetric bool
+	// TanLeft, TanRight, TanBottom, and TanTop are signed frustum edge tangents at unit distance (left = TanLeft*Near, etc., with TanLeft < TanRight and TanBottom < TanTop) when Asymmetric is true.
+	TanLeft   float32
+	TanRight  float32
+	TanBottom float32
+	TanTop    float32
+	// CustomMatrix, when HasCustomMatrix is true, is returned directly by FullMatrix instead of building a projection from FOVY, OrthoHeight, or asymmetric tangents (for external XR projection matrices). Non-finite or singular matrices fall back to standard projection parameters.
+	CustomMatrix    math3d.Mat4
+	HasCustomMatrix bool
 }
 
 // PerspectiveProjection returns a perspective Projection configuration.
@@ -183,9 +193,121 @@ func (p Projection) WithReversedZ(reversedZ bool) Projection {
 	return p
 }
 
-// effective returns p with the defaults Matrix applies filled in: Aspect 1 when not positive; for a perspective projection FOVY 60 degrees when not positive and Near 0.1 when not positive; for an orthographic one OrthoHeight 2 when not positive and Near, Far 0.1, 1000 when both are zero; under either kind Far Near+1000 when it is not beyond Near; and ShiftX/ShiftY and Jitter components 0 when non-finite.
+// AsymmetricPerspectiveProjection returns a perspective Projection configured with explicit frustum edge tangents at unit distance (left = tanLeft*near, right = tanRight*near, bottom = tanBottom*near, top = tanTop*near). Left and bottom edges on the negative side of the optical axis use negative tangents, matching OpenXR XrFovf tangent conventions (tanLeft < tanRight and tanBottom < tanTop).
+func AsymmetricPerspectiveProjection(tanLeft, tanRight, tanBottom, tanTop, near, far float32) Projection {
+	return Projection{
+		Kind:       ProjectionPerspective,
+		Asymmetric: true,
+		TanLeft:    tanLeft,
+		TanRight:   tanRight,
+		TanBottom:  tanBottom,
+		TanTop:     tanTop,
+		Near:       near,
+		Far:        far,
+	}
+}
+
+// AsymmetricPerspectiveReversedProjection returns an asymmetric perspective Projection with ReversedZ enabled (near -> 1.0, far -> 0.0 in [0, 1] NDC depth).
+func AsymmetricPerspectiveReversedProjection(tanLeft, tanRight, tanBottom, tanTop, near, far float32) Projection {
+	p := AsymmetricPerspectiveProjection(tanLeft, tanRight, tanBottom, tanTop, near, far)
+	p.ReversedZ = true
+	return p
+}
+
+// AsymmetricPerspectiveFromAngles returns an asymmetric perspective Projection from signed frustum half-angles in radians (matching OpenXR XrFovf: left < right, bottom < top, each strictly within (-pi/2, pi/2)). If any angle is out of range, non-finite, or inverted, the returned projection falls back cleanly in Matrix/FullMatrix to default symmetric perspective parameters.
+func AsymmetricPerspectiveFromAngles(left, right, bottom, top, near, far float32) Projection {
+	p := Projection{
+		Kind:       ProjectionPerspective,
+		Asymmetric: true,
+		Near:       near,
+		Far:        far,
+	}
+	_ = p.SetAsymmetricAngles(left, right, bottom, top)
+	return p
+}
+
+// CustomProjection returns a Projection whose FullMatrix uses m directly (with near, far, and reversedZ recorded for depth-range consumers such as clustered lighting and shadow cascades). If m is non-finite or singular, FullMatrix falls back to standard perspective defaults.
+func CustomProjection(m math3d.Mat4, near, far float32, reversedZ bool) Projection {
+	return Projection{
+		Kind:            ProjectionPerspective,
+		Near:            near,
+		Far:             far,
+		ReversedZ:       reversedZ,
+		CustomMatrix:    m,
+		HasCustomMatrix: true,
+	}
+}
+
+// SetAsymmetricTangents validates and sets explicit perspective frustum tangents (tanLeft < tanRight, tanBottom < tanTop, all finite) on p, enabling Asymmetric and clearing HasCustomMatrix. Returns an error and leaves p unchanged if any bound is invalid.
+func (p *Projection) SetAsymmetricTangents(tanLeft, tanRight, tanBottom, tanTop float32) error {
+	if p == nil {
+		return fmt.Errorf("scene3d: nil projection")
+	}
+	if !finite32(tanLeft) || !finite32(tanRight) || !finite32(tanBottom) || !finite32(tanTop) {
+		return fmt.Errorf("scene3d: asymmetric frustum tangents (%g, %g, %g, %g) must be finite", tanLeft, tanRight, tanBottom, tanTop)
+	}
+	if tanLeft >= tanRight || tanBottom >= tanTop {
+		return fmt.Errorf("scene3d: asymmetric frustum tangents (%g, %g, %g, %g) require tanLeft < tanRight and tanBottom < tanTop", tanLeft, tanRight, tanBottom, tanTop)
+	}
+	p.Kind = ProjectionPerspective
+	p.Asymmetric = true
+	p.HasCustomMatrix = false
+	p.TanLeft = tanLeft
+	p.TanRight = tanRight
+	p.TanBottom = tanBottom
+	p.TanTop = tanTop
+	return nil
+}
+
+// SetAsymmetricAngles converts signed perspective frustum half-angles in radians (matching OpenXR XrFovf: left < right, bottom < top, each strictly within (-pi/2, pi/2)) to tangents and enables Asymmetric on p. Returns an error and leaves p unchanged if any angle is invalid.
+func (p *Projection) SetAsymmetricAngles(left, right, bottom, top float32) error {
+	if p == nil {
+		return fmt.Errorf("scene3d: nil projection")
+	}
+	const maxHalfAngle = math.Pi*0.5 - 1e-6
+	for _, a := range [...]float32{left, right, bottom, top} {
+		if !finite32(a) || math.Abs(float64(a)) >= maxHalfAngle {
+			return fmt.Errorf("scene3d: asymmetric frustum angles (%g, %g, %g, %g) must be finite and within (-pi/2, pi/2)", left, right, bottom, top)
+		}
+	}
+	if left >= right || bottom >= top {
+		return fmt.Errorf("scene3d: asymmetric frustum angles (%g, %g, %g, %g) require left < right and bottom < top", left, right, bottom, top)
+	}
+	return p.SetAsymmetricTangents(
+		float32(math.Tan(float64(left))),
+		float32(math.Tan(float64(right))),
+		float32(math.Tan(float64(bottom))),
+		float32(math.Tan(float64(top))),
+	)
+}
+
+func (p Projection) validAsymmetricTangents() bool {
+	return finite32(p.TanLeft) && finite32(p.TanRight) && finite32(p.TanBottom) && finite32(p.TanTop) &&
+		p.TanLeft < p.TanRight && p.TanBottom < p.TanTop
+}
+
+func (p Projection) effectiveTangents() (tanL, tanR, tanB, tanT float32) {
+	if p.Asymmetric && p.validAsymmetricTangents() {
+		return p.TanLeft, p.TanRight, p.TanBottom, p.TanTop
+	}
+	tanHalfY := float32(math.Tan(float64(p.FOVY) * 0.5))
+	tanHalfX := tanHalfY * p.Aspect
+	return -tanHalfX, tanHalfX, -tanHalfY, tanHalfY
+}
+
+func validCustomProjectionMatrix(m math3d.Mat4) bool {
+	for _, v := range m {
+		if !finite32(v) {
+			return false
+		}
+	}
+	_, ok := m.Inverse()
+	return ok
+}
+
+// effective returns p with the defaults Matrix applies filled in: Aspect 1 when not positive or non-finite; for a perspective projection FOVY 60 degrees when not positive or non-finite, Near 0.1 when not positive or non-finite, and invalid Asymmetric tangents replaced by symmetric tangents from FOVY/Aspect; for an orthographic one OrthoHeight 2 when not positive or non-finite and Near, Far 0.1, 1000 when both are zero; under either kind Far Near+1000 when it is not beyond Near (preserving +Inf Far for ReversedZ perspective); and ShiftX/ShiftY and Jitter components 0 when non-finite.
 func (p Projection) effective() Projection {
-	if p.Aspect <= 0 {
+	if !isFinitePos32(p.Aspect) {
 		p.Aspect = 1
 	}
 	p.ShiftX = finiteOrZero32(p.ShiftX)
@@ -194,30 +316,44 @@ func (p Projection) effective() Projection {
 	p.Jitter.Y = finiteOrZero32(p.Jitter.Y)
 	switch p.Kind {
 	case ProjectionOrthographic:
-		if p.OrthoHeight <= 0 {
+		if !isFinitePos32(p.OrthoHeight) {
 			p.OrthoHeight = 2
+		}
+		if !finite32(p.Near) {
+			p.Near = 0.1
 		}
 		if p.Near == 0 && p.Far == 0 {
 			p.Near, p.Far = 0.1, 1000
-		} else if p.Far <= p.Near {
+		} else if !finite32(p.Far) || p.Far <= p.Near {
 			p.Far = p.Near + 1000
 		}
 	default:
-		if p.FOVY <= 0 {
+		if !isFinitePos32(p.FOVY) {
 			p.FOVY = math3d.DegToRad(60)
 		}
-		if p.Near <= 0 {
+		if !isFinitePos32(p.Near) {
 			p.Near = 0.1
 		}
-		if p.Far <= p.Near {
-			p.Far = p.Near + 1000
+		if !(p.ReversedZ && math.IsInf(float64(p.Far), 1)) {
+			if !finite32(p.Far) || p.Far <= p.Near {
+				p.Far = p.Near + 1000
+			}
+		}
+		if p.Asymmetric && !p.validAsymmetricTangents() {
+			tanHalfY := float32(math.Tan(float64(p.FOVY) * 0.5))
+			tanHalfX := tanHalfY * p.Aspect
+			p.TanLeft, p.TanRight = -tanHalfX, tanHalfX
+			p.TanBottom, p.TanTop = -tanHalfY, tanHalfY
 		}
 	}
 	return p
 }
 
-// FullMatrix builds the column-major projection matrix of the full frame for p using [0, 1] NDC depth, ignoring Region and Jitter. Fields left at zero or otherwise out of range take defaults: Aspect 1; FOVY 60 degrees and Near 0.1 for a perspective projection; OrthoHeight 2, and Near, Far 0.1, 1000 when both are zero, for an orthographic one; Far Near+1000 when it is not beyond Near; and non-finite ShiftX/ShiftY become 0. When ShiftX and ShiftY are non-zero, the projection window shifts by ShiftX*s horizontally and ShiftY*s vertically, where s is the larger dimension of the near-plane (perspective) or view-plane (orthographic) window.
+// FullMatrix builds the column-major projection matrix of the full frame for p using [0, 1] NDC depth, ignoring Region and Jitter. Fields left at zero or otherwise out of range take defaults: Aspect 1; FOVY 60 degrees and Near 0.1 for a perspective projection; OrthoHeight 2, and Near, Far 0.1, 1000 when both are zero, for an orthographic one; Far Near+1000 when it is not beyond Near (preserving +Inf Far when ReversedZ is true on perspective projections); and non-finite ShiftX/ShiftY become 0. When HasCustomMatrix is true and CustomMatrix is finite and invertible, FullMatrix returns CustomMatrix directly. When Asymmetric is true on a perspective projection, TanLeft/TanRight/TanBottom/TanTop define the unit-distance frustum bounds via math3d.PerspectiveOffCenter (or PerspectiveOffCenterReversedZO when ReversedZ is true). When ShiftX and ShiftY are non-zero, the projection window shifts by ShiftX*s horizontally and ShiftY*s vertically, where s is the larger dimension of the near-plane (perspective) or view-plane (orthographic) window.
 func (p Projection) FullMatrix() math3d.Mat4 {
+	if p.HasCustomMatrix && validCustomProjectionMatrix(p.CustomMatrix) {
+		return p.CustomMatrix
+	}
 	e := p.effective()
 	switch e.Kind {
 	case ProjectionOrthographic:
@@ -233,6 +369,24 @@ func (p Projection) FullMatrix() math3d.Mat4 {
 		}
 		return math3d.Ortho(-halfW+dx, halfW+dx, -halfH+dy, halfH+dy, e.Near, e.Far)
 	default:
+		if e.Asymmetric {
+			left := e.TanLeft * e.Near
+			right := e.TanRight * e.Near
+			bottom := e.TanBottom * e.Near
+			top := e.TanTop * e.Near
+			if e.ShiftX != 0 || e.ShiftY != 0 {
+				s := max(right-left, top-bottom)
+				dx, dy := e.ShiftX*s, e.ShiftY*s
+				left += dx
+				right += dx
+				bottom += dy
+				top += dy
+			}
+			if e.ReversedZ {
+				return math3d.PerspectiveOffCenterReversedZO(left, right, bottom, top, e.Near, e.Far)
+			}
+			return math3d.PerspectiveOffCenter(left, right, bottom, top, e.Near, e.Far)
+		}
 		if e.ShiftX == 0 && e.ShiftY == 0 {
 			if e.ReversedZ {
 				return math3d.PerspectiveReversedZO(e.FOVY, e.Aspect, e.Near, e.Far)
@@ -277,9 +431,9 @@ func (p Projection) Matrix() math3d.Mat4 {
 	return remap.Mul(base)
 }
 
-// Lerp interpolates from p (t=0) to b (t=1). When both projections share a Kind, FOVY, OrthoHeight, Aspect, Near, Far, ShiftX, ShiftY and Jitter blend linearly between the values Matrix uses, so a field left at zero blends from its default rather than from zero. Region blends the same way, with the zero value standing for the full frame, and stays the zero value when both regions are full; when the Kinds differ there is nothing between them to blend, so Lerp returns p for t < 1 and b from t = 1 on.
+// Lerp interpolates from p (t=0) to b (t=1). When both projections share a Kind (and neither uses CustomMatrix), FOVY, OrthoHeight, Aspect, Near, Far, ShiftX, ShiftY and Jitter blend linearly between the values Matrix uses, so a field left at zero blends from its default rather than from zero. When either perspective endpoint is Asymmetric, both convert to unit-distance frustum tangents and blend linearly as Asymmetric. Region blends the same way, with the zero value standing for the full frame, and stays the zero value when both regions are full; when the Kinds differ or either uses CustomMatrix there is nothing between them to blend, so Lerp returns p for t < 1 and b from t = 1 on.
 func (p Projection) Lerp(b Projection, t float32) Projection {
-	if p.Kind != b.Kind {
+	if p.Kind != b.Kind || p.HasCustomMatrix || b.HasCustomMatrix {
 		if t < 1 {
 			return p
 		}
@@ -300,7 +454,7 @@ func (p Projection) Lerp(b Projection, t float32) Projection {
 	if t >= 1 {
 		revZ = b.ReversedZ
 	}
-	return Projection{
+	out := Projection{
 		Kind:        p.Kind,
 		FOVY:        math3d.Lerp(p.FOVY, b.FOVY, t),
 		OrthoHeight: math3d.Lerp(p.OrthoHeight, b.OrthoHeight, t),
@@ -313,6 +467,16 @@ func (p Projection) Lerp(b Projection, t float32) Projection {
 		Jitter:      p.Jitter.Lerp(b.Jitter, t),
 		ReversedZ:   revZ,
 	}
+	if p.Kind == ProjectionPerspective && (p.Asymmetric || b.Asymmetric) {
+		pL, pR, pB, pT := p.effectiveTangents()
+		bL, bR, bB, bT := b.effectiveTangents()
+		out.Asymmetric = true
+		out.TanLeft = math3d.Lerp(pL, bL, t)
+		out.TanRight = math3d.Lerp(pR, bR, t)
+		out.TanBottom = math3d.Lerp(pB, bB, t)
+		out.TanTop = math3d.Lerp(pT, bT, t)
+	}
+	return out
 }
 
 // Camera defines a 3D viewpoint and projection.
@@ -333,7 +497,7 @@ func (c *Camera) ApplyCameraSettings(settings save.CameraSettings) {
 		return
 	}
 	settings.Validate()
-	if c.Projection.Kind == ProjectionPerspective {
+	if c.Projection.Kind == ProjectionPerspective && !c.Projection.Asymmetric && !c.Projection.HasCustomMatrix {
 		c.Projection.FOVY = math3d.DegToRad(float32(settings.FieldOfView))
 	}
 	c.MotionBlur = settings.MotionBlur
