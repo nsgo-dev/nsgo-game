@@ -3004,12 +3004,27 @@ stops:
     sunDirection: [0.25, -0.94, 0.22]
     intensity: 0.15
     ambientIntensity: 0.12
+    fogColor: '#121a2b'
+    fogDensity: 0.03
+    skyZenith: '#050a1a'
+    skyHorizon: '#1a2338'
+    exposure: 2
+    moonColor: '#9fb2e0'
+    moonDirection: [-0.3, -0.9, 0.3]
+    moonIntensity: 0.25
   - hour: 12
     ambient: '#ffffff00'
     sunColor: '#fff8eb'
     sunDirection: [0.08, -0.98, 0.18]
     intensity: 1.35
     ambientIntensity: 0.45
+    fogColor: '#b8c8d8'
+    fogDensity: 0.005
+    skyZenith: '#3a6fd8'
+    skyHorizon: '#bcd6f2'
+    exposure: 1
+    moonDirection: [0.3, -0.9, -0.3]
+    moonIntensity: 0
 ```
 <!-- format: placement -->
 ### 建造足迹

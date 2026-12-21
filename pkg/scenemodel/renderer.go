@@ -1121,6 +1121,8 @@ type Renderer struct {
 	skyCube    *render3d.GPUCubemap
 	skyGroup   *gpu.BindGroup
 	skyPMREM   *skyPMREMState
+	// skyUploaded is the Built.Environment.SkyCubemap last written to skyCube, so Prepare rewrites the texture only after a game changes the sky (Environment.SetGradientSky).
+	skyUploaded *render3d.HDRCubemap
 
 	drawLayout *gpu.BindGroupLayout
 	// texLayout is the material bind group at BaseColorGroup: the base color, metallic-roughness, occlusion and emissive textures, each followed by its sampler.
@@ -3040,6 +3042,7 @@ func (r *Renderer) setupSkybox(cx *core.Scope, label string, opts RendererOption
 	}); err != nil {
 		return fmt.Errorf("scenemodel: sky cubemap: %w", err)
 	}
+	r.skyUploaded = r.built.Environment.SkyCubemap
 	if r.skyUniform, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label:    label + ".sky.uniform",
 		Size:     skyboxUniformSize,
@@ -3958,7 +3961,7 @@ func (r *Renderer) HasSky() bool {
 	return r != nil && !r.skipSky && r.skyPipe != nil && r.skyGroup != nil
 }
 
-// ClearColor returns the scene environment's solid sky color when SkyKind is SkyColor, or fallback otherwise. The color is tone-mapped for display, or under RendererOptions.LinearOutput (and lit shading when environment.glow or environment.autoExposure renders through an internal HDR target) the linear sky color, so a PostTarget grades the background like the geometry (DrawSky then redraws it at full float precision).
+// ClearColor returns the scene environment's solid sky color when SkyKind is SkyColor, or fallback otherwise. The color is tone-mapped for display with the environment's current exposure, or under RendererOptions.LinearOutput (and lit shading when environment.glow or environment.autoExposure renders through an internal HDR target) the linear sky color, so a PostTarget grades the background like the geometry (DrawSky then redraws it at full float precision).
 func (r *Renderer) ClearColor(fallback core.Color) core.Color {
 	if r != nil && r.shading == ShadingNormal {
 		return core.RGB(0x808080)
@@ -3970,7 +3973,7 @@ func (r *Renderer) ClearColor(fallback core.Color) core.Color {
 		if r.opts.LinearOutput && (r.bloomPost == nil || r.shading == ShadingLit) {
 			return srgbColorFromVec3(r.built.Environment.SkyColor)
 		}
-		return r.built.Environment.SkyClearColor
+		return skyClearColor(r.built.Environment.SkyColor, r.built.Environment.ToneMap)
 	}
 	return fallback
 }
@@ -4872,6 +4875,12 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			r.fogScratch = render3d.AppendFogUniforms(r.fogScratch[:0], fog.Uniforms())
 			r.dev.WriteBuffer(r.fogBuf, 0, r.fogScratch)
 			r.fogUploaded = fog
+		}
+		if sky := r.built.Environment.SkyCubemap; sky != nil && sky != r.skyUploaded && r.skyCube != nil {
+			if err := render3d.WriteCubemapHDR(r.dev, r.skyCube, sky); err != nil {
+				return fmt.Errorf("scenemodel: sky cubemap: %w", err)
+			}
+			r.skyUploaded = sky
 		}
 	}
 

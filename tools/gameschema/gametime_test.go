@@ -77,12 +77,14 @@ func TestGametimeSchemasValidateFixturesAndRejectInvalid(t *testing.T) {
 		if s.Schema != jsonschema.Draft07 || s.ID != gametime.DayNightSchemaURL {
 			t.Fatalf("$schema %q, $id %q", s.Schema, s.ID)
 		}
-		fixture, err := os.ReadFile(filepath.Join(root, "pkg", "gametime", "testdata", "daynight.yaml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := s.ValidateYAML(fixture); err != nil {
-			t.Fatalf("daynight schema rejected canonical fixture: %v", err)
+		for _, name := range []string{"daynight.yaml", "daynight_environment.yaml"} {
+			fixture, err := os.ReadFile(filepath.Join(root, "pkg", "gametime", "testdata", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.ValidateYAML(fixture); err != nil {
+				t.Fatalf("daynight schema rejected canonical fixture %s: %v", name, err)
+			}
 		}
 		for _, tc := range []struct {
 			name string
@@ -92,6 +94,9 @@ func TestGametimeSchemasValidateFixturesAndRejectInvalid(t *testing.T) {
 			{"wrong version", "version: 2\nstops: []\n", "version"},
 			{"unknown key", "version: 1\nstops: []\nextra: true\n", "extra"},
 			{"negative intensity", "version: 1\nstops:\n  - hour: 12\n    ambient: '#ffffff00'\n    sunDirection: [0, -1, 0]\n    intensity: -1\n", "intensity"},
+			{"negative fogDensity", "version: 1\nstops:\n  - hour: 12\n    ambient: '#ffffff00'\n    sunDirection: [0, -1, 0]\n    intensity: 1\n    fogDensity: -0.1\n", "fogDensity"},
+			{"negative exposure", "version: 1\nstops:\n  - hour: 12\n    ambient: '#ffffff00'\n    sunDirection: [0, -1, 0]\n    intensity: 1\n    exposure: -1\n", "exposure"},
+			{"unknown stop key", "version: 1\nstops:\n  - hour: 12\n    ambient: '#ffffff00'\n    sunDirection: [0, -1, 0]\n    intensity: 1\n    moonPhase: 0.5\n", "moonPhase"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				err := s.ValidateYAML([]byte(tc.src))

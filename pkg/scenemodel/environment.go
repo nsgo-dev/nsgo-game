@@ -225,7 +225,9 @@ type Environment struct {
 	SkyColor math3d.Vec3
 	// SkyClearColor is the display-space clear color for SkyColor, tone-mapped with exposure and the operator but not ColorAdjust, for a Renderer drawing straight to the screen.
 	SkyClearColor core.Color
-	// SkyCubemap is the linear HDR cubemap for SkyGradient, SkyProcedural, SkyHDR, SkyPhysical or SkyStudio skies, or nil.
+	// SkyZenith and SkyHorizon are the linear RGB zenith and horizon colors of a SkyGradient sky; SetGradientSky changes them at runtime.
+	SkyZenith, SkyHorizon math3d.Vec3
+	// SkyCubemap is the linear HDR cubemap for SkyGradient, SkyProcedural, SkyHDR, SkyPhysical or SkyStudio skies, or nil. A Renderer uploads it when it is created and again whenever a frame is prepared after the field points to a different cubemap of the same face size, as SetGradientSky leaves it.
 	SkyCubemap *render3d.HDRCubemap
 	// IBLIrradiance is the L2 spherical-harmonic diffuse irradiance when IBLIntensity > 0.
 	IBLIrradiance render3d.IrradianceSH
@@ -1354,10 +1356,7 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 			lin := parseCSSLinearRGB(doc.Sky.EffectiveColor())
 			env.SkyColor = lin
 			// The in-shader tone map applies only exposure and the operator to geometry, so the display clear color leaves out ColorAdjust to keep the background and meshes graded alike. A PostTarget grades both instead: under LinearOutput, Renderer.ClearColor and DrawSky use the linear SkyColor.
-			skyTone := env.ToneMap
-			skyTone.Adjust = render3d.ColorAdjust{}
-			mapped := render3d.ApplyToneMap(lin, skyTone)
-			env.SkyClearColor = srgbColorFromVec3(mapped)
+			env.SkyClearColor = skyClearColor(lin, env.ToneMap)
 			if env.IBLIntensity > 0 {
 				cube, err := solidHDRCubemap(lin, 4)
 				if err != nil {
@@ -1368,18 +1367,11 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 				}
 			}
 		case sceneformat.SkyGradient:
-			z := vec3ToArray(parseCSSLinearRGB(doc.Sky.EffectiveZenith()))
-			h := vec3ToArray(parseCSSLinearRGB(doc.Sky.EffectiveHorizon()))
-			g := vec3ToArray(parseCSSLinearRGB(doc.Sky.EffectiveGround()))
-			var cube *render3d.HDRCubemap
-			var err error
-			if hasSkyRotation {
-				cube, err = render3d.GradientSkyHDRCubemapRotated(z, h, g, 16, skyRotation)
-			} else {
-				cube, err = render3d.GradientSkyHDRCubemap(z, h, g, 16)
-			}
+			env.SkyZenith = parseCSSLinearRGB(doc.Sky.EffectiveZenith())
+			env.SkyHorizon = parseCSSLinearRGB(doc.Sky.EffectiveHorizon())
+			cube, err := bakeGradientSky(doc.Sky, env.SkyZenith, env.SkyHorizon)
 			if err != nil {
-				return Environment{}, fmt.Errorf("scenemodel: environment gradient sky: %w", err)
+				return Environment{}, err
 			}
 			env.SkyCubemap = cube
 			if env.IBLIntensity > 0 {
@@ -1650,6 +1642,65 @@ func hdrSkyFaceSize(img *render3d.HDRImage, requested uint32) int {
 		return 1024
 	}
 	return face
+}
+
+// skyClearColor tone-maps a `sky: color` sky's linear color for display with tm's exposure and operator but not its ColorAdjust.
+func skyClearColor(lin math3d.Vec3, tm render3d.ToneMapOptions) core.Color {
+	tm.Adjust = render3d.ColorAdjust{}
+	return srgbColorFromVec3(render3d.ApplyToneMap(lin, tm))
+}
+
+// gradientSkyFaceSize is the face size of a gradient sky's cubemap; the 3-band gradient is smooth enough that 16 texels reproduce it.
+const gradientSkyFaceSize = 16
+
+// bakeGradientSky bakes sky's gradient with the given linear zenith and horizon colors, its own ground color and its rotation.
+func bakeGradientSky(sky *sceneformat.SkyDoc, zenith, horizon math3d.Vec3) (*render3d.HDRCubemap, error) {
+	z, h := vec3ToArray(zenith), vec3ToArray(horizon)
+	g := vec3ToArray(parseCSSLinearRGB(sky.EffectiveGround()))
+	var cube *render3d.HDRCubemap
+	var err error
+	if rotation, ok := SkyRotationMatrix(sky.Rotation); ok {
+		cube, err = render3d.GradientSkyHDRCubemapRotated(z, h, g, gradientSkyFaceSize, rotation)
+	} else {
+		cube, err = render3d.GradientSkyHDRCubemap(z, h, g, gradientSkyFaceSize)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: environment gradient sky: %w", err)
+	}
+	return cube, nil
+}
+
+// SetGradientSky re-bakes a SkyGradient sky with new linear RGB zenith and horizon colors, keeping the scene's ground color and sky rotation, and points SkyCubemap at the new cubemap so a Renderer drawing the scene uploads it on the next prepared frame. Colors equal to the current ones change nothing. It returns an error when the environment has no gradient sky or a color has a negative or non-finite channel. Image-based lighting keeps the sky the scene was built with; IBLIntensity scales it.
+func (e *Environment) SetGradientSky(zenith, horizon math3d.Vec3) error {
+	if e == nil || e.SkyKind != sceneformat.SkyGradient || e.Doc.Sky == nil {
+		return errors.New("scenemodel: SetGradientSky: environment has no gradient sky")
+	}
+	for _, c := range []struct {
+		name string
+		v    math3d.Vec3
+	}{{"zenith", zenith}, {"horizon", horizon}} {
+		if !validLinearRGB(c.v) {
+			return fmt.Errorf("scenemodel: SetGradientSky: %s color must be finite and >= 0, got %v", c.name, c.v)
+		}
+	}
+	if e.SkyCubemap != nil && zenith == e.SkyZenith && horizon == e.SkyHorizon {
+		return nil
+	}
+	cube, err := bakeGradientSky(e.Doc.Sky, zenith, horizon)
+	if err != nil {
+		return err
+	}
+	e.SkyZenith, e.SkyHorizon, e.SkyCubemap = zenith, horizon, cube
+	return nil
+}
+
+func validLinearRGB(v math3d.Vec3) bool {
+	for _, c := range [3]float32{v.X, v.Y, v.Z} {
+		if f := float64(c); math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // SkyRotationMatrix returns the matrix for sceneformat.SkyDoc.Rotation, Euler angles in radians composed as Rz * Ry * Rx about fixed axes like an object's rotX, rotY and rotZ. It reports false, with the identity, when all three angles are zero, so callers can keep the unrotated bakers.

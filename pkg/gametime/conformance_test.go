@@ -31,7 +31,7 @@ func TestDayNightFormatConformance(t *testing.T) {
 	formattest.Run(t, formattest.Format[*gametime.DayNight]{
 		Decode:     gametime.ParseDayNight,
 		Encode:     gametime.EncodeDayNight,
-		Files:      []string{"testdata/daynight.yaml"},
+		Files:      []string{"testdata/daynight*.yaml"},
 		MaxVersion: gametime.DayNightFormatVersion,
 		Doc:        "gametime#daynight",
 	})
