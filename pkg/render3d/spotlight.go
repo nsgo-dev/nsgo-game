@@ -22,8 +22,10 @@ const (
 //
 // Direction is the world-space direction the cone points in (the light travels along it); it does not need to be unit length and is normalized when shaded or packed for the GPU. Color is linear RGB tint (non-negative finite channels) and Intensity scales Color to produce linear radiant intensity. Range windows the distance falloff exactly as it does for a [PointLight] (0 for pure inverse-square falloff). InnerConeAngle and OuterConeAngle are half-angles in radians from Direction with 0 <= InnerConeAngle < OuterConeAngle <= pi/2: surfaces inside the inner cone receive the full intensity, which then falls off smoothly to zero at the outer cone (see [SpotConeAttenuation]).
 type SpotLight struct {
-	Position       math3d.Vec3
-	Direction      math3d.Vec3
+	Position  math3d.Vec3
+	Direction math3d.Vec3
+	// Up is the optional world-space up axis that orients a [SpotLight.Projector] cookie around Direction (the cookie's right axis is Direction x Up, and its top follows Up projected perpendicular to Direction). Zero, non-finite, or collinear values fall back to (0, 1, 0), or (0, 0, 1) when |unitDir.Y| > 0.99, matching [SpotShadowViewProj]. Ignored for cone attenuation and shadow maps.
+	Up             math3d.Vec3
 	Color          math3d.Vec3
 	Intensity      float32
 	Range          float32

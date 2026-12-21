@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"io/fs"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -523,5 +524,136 @@ func TestCookieTileSizeForQualityAndValidation(t *testing.T) {
 			_ = r.Close()
 			t.Errorf("NewRenderer(CookieTileSize=%d) succeeded, want error", bad)
 		}
+	}
+}
+
+func makeHalfSplitCookie() *image.NRGBA {
+	const n = 32
+	img := image.NewNRGBA(image.Rect(0, 0, n, n))
+	for y := range n {
+		for x := range n {
+			if x >= n/2 {
+				img.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			} else {
+				img.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+			}
+		}
+	}
+	return img
+}
+
+// TestSpotProjectorNodeRollAndVerticalSweep verifies issue #4450 end-to-end through scenemodel:
+// 1. Built.LightRig, Built.SceneLights, and Built.ShadowLights populate SpotLight.Up / ClusterLight.Up from the light node's rotated local +Y axis.
+// 2. Pitching a spot light from rotX = -1.42 through -pi/2 (crossing |dir.Y| = 0.99) keeps the right-half white cookie on world +X without flipping.
+// 3. Rolling the spot light 90 degrees about its axis rotates the rendered cookie by 90 degrees in both clustered and shadowed paths.
+func TestSpotProjectorNodeRollAndVerticalSweep(t *testing.T) {
+	fsys := fstest.MapFS{
+		"textures/half.png": {Data: encodePNG(t, makeHalfSplitCookie())},
+	}
+	const src = `version: 4
+name: SpotCookieRoll
+layers:
+  - name: world
+    objects:
+      - id: floor
+        scaleX: 10
+        scaleZ: 10
+        mesh: plane
+      - id: spot
+        "y": 2
+        rotX: -1.5707964
+        light:
+          kind: spot
+          color: '#ffffff'
+          intensity: 12
+          range: 12
+          innerCone: 30
+          outerCone: 60
+          projector: textures/half.png
+`
+	doc, err := sceneformat.Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	spotNode := built.Lights[0].Node
+
+	// Check LightRig and SceneLights Up propagation across a vertical sweep from rotX = -1.4 to -pi/2.
+	for _, rotX := range []float32{-1.4, -1.42, -1.43, -1.5, float32(-math.Pi / 2)} {
+		q := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, rotX)
+		spotNode.Local.Rot = q
+		wantUp := q.RotateVec3(math3d.Vec3Up())
+
+		rig := built.LightRig()
+		if len(rig.Spot) != 1 || rig.Spot[0].Up.Sub(wantUp).Len() > 1e-5 {
+			t.Fatalf("rotX=%v: LightRig.Spot[0].Up = %v, want %v", rotX, rig.Spot[0].Up, wantUp)
+		}
+		_, local := built.SceneLights()
+		if len(local) != 1 || local[0].Up.Sub(wantUp).Len() > 1e-5 {
+			t.Fatalf("rotX=%v: SceneLights local[0].Up = %v, want %v", rotX, local[0].Up, wantUp)
+		}
+	}
+
+	// Verify ShadowLights populates the same Up when shadows are enabled.
+	built.Lights[0].Doc.Shadows = true
+	spotNode.Local.Rot = math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, float32(-math.Pi/2))
+	_, _, shadowSpot := built.ShadowLights()
+	if shadowSpot == nil || shadowSpot.Up.Sub(math3d.Vec3{Z: -1}).Len() > 1e-5 {
+		t.Fatalf("ShadowLights spot Up = %v, want (0,0,-1)", shadowSpot)
+	}
+
+	// Render with a top-down orthographic camera for both shadowed (rig slot 0) and unshadowed (clustered) spot lights.
+	const w, h = 64, 64
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Y: 6}, 6, 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3{Z: -1})
+	sampleWorld := func(img *image.RGBA, p math3d.Vec3) color.RGBA {
+		clip := cam.ViewProj().MulVec4(p.Vec4(1))
+		x := int(math.Floor(float64((clip.X/clip.W + 1) * 0.5 * w)))
+		y := int(math.Floor(float64((1 - clip.Y/clip.W) * 0.5 * h)))
+		return img.RGBAAt(x, y)
+	}
+
+	for _, shadowed := range []bool{false, true} {
+		built.Lights[0].Doc.Shadows = shadowed
+		mode := "clustered"
+		if shadowed {
+			mode = "shadowed-rig"
+		}
+		t.Run(mode, func(t *testing.T) {
+			// 1) rotX = -1.42 (|dir.Y| < 0.99): right half of cookie lights world +X.
+			spotNode.Local.Rot = math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, -1.42)
+			imgTilt, _ := renderProjectorSceneProfile(t, built, w, h, cam)
+			dirTilt := spotNode.Local.Rot.RotateVec3(math3d.Vec3Forward())
+			centerTilt := math3d.Vec3{Y: 2}.Add(dirTilt.Scale(-2 / dirTilt.Y))
+			tiltPosX := sampleWorld(imgTilt, centerTilt.Add(math3d.Vec3{X: 0.6}))
+			tiltNegX := sampleWorld(imgTilt, centerTilt.Add(math3d.Vec3{X: -0.6}))
+			if tiltPosX.R < 140 || tiltNegX.R > 35 {
+				t.Errorf("rotX=-1.42: +X=%v (want bright), -X=%v (want dark)", tiltPosX, tiltNegX)
+			}
+
+			// 2) rotX = -pi/2 (|dir.Y| = 1.0 > 0.99): right half MUST stay on world +X (no 180-deg flip).
+			qDown := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, float32(-math.Pi/2))
+			spotNode.Local.Rot = qDown
+			imgDown, _ := renderProjectorSceneProfile(t, built, w, h, cam)
+			downPosX := sampleWorld(imgDown, math3d.Vec3{X: 0.6})
+			downNegX := sampleWorld(imgDown, math3d.Vec3{X: -0.6})
+			if downPosX.R < 140 || downNegX.R > 35 {
+				t.Errorf("rotX=-pi/2: +X=%v (want bright), -X=%v (want dark)", downPosX, downNegX)
+			}
+
+			// 3) Roll 90 degrees about the light's own axis (local +Z, which is world +Y when pointing down):
+			// local +X rotates to local +Y = world -Z, so the lit half moves from +X to -Z.
+			qRolled := qDown.Mul(math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, float32(math.Pi/2)))
+			spotNode.Local.Rot = qRolled
+			imgRoll, _ := renderProjectorSceneProfile(t, built, w, h, cam)
+			rollNegZ := sampleWorld(imgRoll, math3d.Vec3{Z: -0.6})
+			rollPosZ := sampleWorld(imgRoll, math3d.Vec3{Z: 0.6})
+			if rollNegZ.R < 140 || rollPosZ.R > 35 {
+				t.Errorf("rolled +90 deg: -Z=%v (want bright), +Z=%v (want dark)", rollNegZ, rollPosZ)
+			}
+		})
 	}
 }

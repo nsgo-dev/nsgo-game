@@ -34,25 +34,48 @@ func resolveCookieTileSize(size uint32) uint32 {
 	return size
 }
 
-// SpotCookieViewProj returns the perspective view-projection matrix used to project a 2D cookie texture across light's cone, matching [SpotShadowViewProj] with a square field of view of 2 * OuterConeAngle (clamped to [MaxSpotShadowConeAngle] so a 90-degree cone stays finite).
+// SpotCookieViewProj returns the perspective view-projection matrix used to project a 2D cookie texture across light's cone with a square field of view of 2 * OuterConeAngle (clamped to [MaxSpotShadowConeAngle] so a 90-degree cone stays finite). When light.Up is finite and not collinear with light.Direction, it orients the projector's up axis (and Direction x Up its right axis) so rolling the light rotates its cookie; otherwise it falls back to (0, 1, 0), or (0, 0, 1) when |unitDir.Y| > 0.99, matching [SpotShadowViewProj].
 func SpotCookieViewProj(light SpotLight) math3d.Mat4 {
 	dir, ok := spotUnitDirection(light)
 	if !ok {
 		dir = math3d.Vec3{Y: -1}
 	}
-	return spotCookieViewProjParams(light.Position, dir, light.OuterConeAngle, light.Range)
+	return spotCookieViewProjParams(light.Position, dir, light.Up, light.OuterConeAngle, light.Range)
 }
 
 func clusterSpotCookieViewProj(l ClusterLight) math3d.Mat4 {
 	outer := float32(math.Acos(float64(math3d.Clamp(l.OuterConeCos, -1, 1))))
-	return spotCookieViewProjParams(l.Position, l.normalizedDir(), outer, l.Range)
+	return spotCookieViewProjParams(l.Position, l.normalizedDir(), l.Up, outer, l.Range)
 }
 
-func spotCookieViewProjParams(pos, unitDir math3d.Vec3, outerAngle, lightRange float32) math3d.Mat4 {
-	up := math3d.Vec3Up()
-	if localShadowAbs(unitDir.Y) > 0.99 {
-		up = math3d.Vec3{Z: 1}
+// spotCookieUp resolves a well-conditioned up vector for math3d.LookAt along unitDir. A finite, non-zero upHint not nearly collinear with unitDir is orthonormalized via Gram-Schmidt so LookAt's right axis (unitDir x up) never degenerates; otherwise it falls back to the legacy +Y / +Z choice used by SpotShadowViewProj.
+func spotCookieUp(unitDir, upHint math3d.Vec3) math3d.Vec3 {
+	if finite3(upHint) {
+		lenSq := float64(upHint.X)*float64(upHint.X) + float64(upHint.Y)*float64(upHint.Y) + float64(upHint.Z)*float64(upHint.Z)
+		if lenSq > minLightDirLenSq {
+			invLen := 1.0 / math.Sqrt(lenSq)
+			u := math3d.Vec3{
+				X: float32(float64(upHint.X) * invLen),
+				Y: float32(float64(upHint.Y) * invLen),
+				Z: float32(float64(upHint.Z) * invLen),
+			}
+			perp := u.Sub(unitDir.Scale(u.Dot(unitDir)))
+			if perpLenSq := perp.LenSq(); finite(perpLenSq) && perpLenSq > minLightDirLenSq {
+				perp = perp.Scale(float32(1.0 / math.Sqrt(float64(perpLenSq))))
+				if r := unitDir.Cross(perp); finite3(r) && r.LenSq() > minLightDirLenSq {
+					return perp
+				}
+			}
+		}
 	}
+	if localShadowAbs(unitDir.Y) > 0.99 {
+		return math3d.Vec3{Z: 1}
+	}
+	return math3d.Vec3Up()
+}
+
+func spotCookieViewProjParams(pos, unitDir, upHint math3d.Vec3, outerAngle, lightRange float32) math3d.Mat4 {
+	up := spotCookieUp(unitDir, upHint)
 	outer := outerAngle
 	if !finite(outer) || outer < 1e-3 {
 		outer = 1e-3

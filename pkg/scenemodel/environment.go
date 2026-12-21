@@ -382,7 +382,8 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 				continue
 			}
 		}
-		dir := wt.Rot.Norm().RotateVec3(math3d.Vec3Forward())
+		rot := wt.Rot.Norm()
+		dir := rot.RotateVec3(math3d.Vec3Forward())
 		if dir.LenSq() <= 1e-12 {
 			dir = math3d.Vec3Forward()
 		}
@@ -435,6 +436,7 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 			sl := render3d.SpotLight{
 				Position:       wt.Pos,
 				Direction:      dir,
+				Up:             lightNodeUp(rot),
 				Color:          col,
 				Intensity:      intensity,
 				Range:          l.Doc.Range,
@@ -593,7 +595,8 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 				continue
 			}
 		}
-		dir := wt.Rot.Norm().RotateVec3(math3d.Vec3Forward())
+		rot := wt.Rot.Norm()
+		dir := rot.RotateVec3(math3d.Vec3Forward())
 		if dir.LenSq() <= 1e-12 {
 			dir = math3d.Vec3Forward()
 		}
@@ -652,6 +655,7 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 			sl := render3d.SpotLight{
 				Position:       wt.Pos,
 				Direction:      dir,
+				Up:             lightNodeUp(rot),
 				Color:          col,
 				Intensity:      intensity,
 				Range:          l.Doc.Range,
@@ -719,6 +723,15 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 		rig.SpotShadowTiles = rigSpotTiles
 	}
 	return rig, dst, firstErr
+}
+
+// lightNodeUp returns the light node's rotated local +Y axis so a spot light's projector cookie right/up follow the node's local +X/+Y.
+func lightNodeUp(rot math3d.Quat) math3d.Vec3 {
+	up := rot.RotateVec3(math3d.Vec3Up())
+	if up.LenSq() <= 1e-12 {
+		return math3d.Vec3Up()
+	}
+	return up
 }
 
 // holdsShadowTile reports whether light l, at world transform wt facing dir, takes a spot shadow atlas tile while tiles remain: a spot or valid area light with shadows: true whose shadow has not faded out.
@@ -926,7 +939,8 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLig
 				continue
 			}
 		}
-		fwd := wt.Rot.Norm().RotateVec3(math3d.Vec3Forward())
+		rot := wt.Rot.Norm()
+		fwd := rot.RotateVec3(math3d.Vec3Forward())
 		if fwd.LenSq() <= 1e-12 {
 			fwd = math3d.Vec3Forward()
 		}
@@ -970,6 +984,7 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLig
 					light: render3d.SpotLight{
 						Position:       wt.Pos,
 						Direction:      fwd,
+						Up:             lightNodeUp(rot),
 						Color:          col,
 						Intensity:      intensity,
 						Range:          l.Doc.Range,

@@ -562,3 +562,493 @@ func TestClusteredSpotCookiePerLightSelectionAndZeroAllocs(t *testing.T) {
 		})
 	}
 }
+
+func makeHalfSplitCookieImage(size int) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	half := size / 2
+	for y := range size {
+		for x := range size {
+			if x >= half {
+				img.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			} else {
+				img.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+			}
+		}
+	}
+	return img
+}
+
+func TestSpotCookieRollCPUAndGPU(t *testing.T) {
+	const w, h = 128, 128
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	cookie, err := render3d.UploadTexture(nil, dev, makeQuadrantCookieImage(64), render3d.TextureUpload{Label: "quadrant-roll", SRGB: true, Projector: true})
+	if err != nil {
+		t.Fatalf("UploadTexture: %v", err)
+	}
+	defer cookie.Close()
+
+	gpuMesh, err := render3d.UploadMesh(nil, dev, makeCookiePlaneMesh(8, 8), render3d.MeshUpload{Label: "plane"})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	defer gpuMesh.Close()
+
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Y: 6}, 6, float32(w)/h, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3{Z: -1})
+	camBuf, err := render3d.NewCameraBuffer(nil, dev)
+	if err != nil {
+		t.Fatalf("NewCameraBuffer: %v", err)
+	}
+	defer camBuf.Close()
+	camBuf.WriteCamera(cam)
+
+	mat := render3d.PBRMaterial{BaseColor: math3d.Vec3One(), Metallic: 0, Roughness: 1}
+	drawBuf, err := render3d.NewPBRDrawBuffer(nil, dev, nil, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), mat), false)
+	if err != nil {
+		t.Fatalf("NewPBRDrawBuffer: %v", err)
+	}
+	defer drawBuf.Close()
+
+	lightBuf, err := render3d.NewLightBuffer(nil, dev, render3d.LightRig{}, render3d.LightBufferOptions{Label: "lights", CookieTileSize: 64})
+	if err != nil {
+		t.Fatalf("NewLightBuffer: %v", err)
+	}
+	defer lightBuf.Close()
+
+	pipe, err := render3d.NewLitPBRPipeline(nil, dev, camBuf.Layout(), lightBuf.Layout(), drawBuf.Layout(), gpu.FormatDepth24Plus)
+	if err != nil {
+		t.Fatalf("NewLitPBRPipeline: %v", err)
+	}
+	defer pipe.Close()
+
+	baseProbes := []math3d.Vec3{
+		{X: -0.9, Y: 0, Z: -0.9}, // top-left (red at 0 deg)
+		{X: 0.9, Y: 0, Z: -0.9},  // top-right (green at 0 deg)
+		{X: -0.9, Y: 0, Z: 0.9},  // bottom-left (blue at 0 deg)
+		{X: 0.9, Y: 0, Z: 0.9},   // bottom-right (white at 0 deg)
+	}
+	dir := math3d.Vec3{Y: -1}
+	baseUp := math3d.Vec3{Z: -1} // local +Y after rotX = -pi/2
+
+	baseSpot := render3d.SpotLight{
+		Position:       math3d.Vec3{Y: 4},
+		Direction:      dir,
+		Up:             baseUp,
+		Color:          math3d.Vec3One(),
+		Intensity:      12,
+		Range:          12,
+		InnerConeAngle: math3d.DegToRad(25),
+		OuterConeAngle: math3d.DegToRad(35),
+		Projector:      cookie,
+	}
+	baseSamples := make([]math3d.Vec3, len(baseProbes))
+	for i, p := range baseProbes {
+		baseSamples[i] = render3d.EvaluateSpotCookie(baseSpot, p)
+	}
+	// Confirm canonical quadrant assignment at 0 degrees: red at (-X,-Z), green at (+X,-Z), blue at (-X,+Z), white at (+X,+Z).
+	if baseSamples[0].X < 0.8 || baseSamples[0].Y > 0.05 ||
+		baseSamples[1].Y < 0.8 || baseSamples[1].X > 0.05 ||
+		baseSamples[2].Z < 0.8 || baseSamples[2].X > 0.05 ||
+		baseSamples[3].X < 0.7 || baseSamples[3].Y < 0.7 || baseSamples[3].Z < 0.7 {
+		t.Fatalf("unexpected 0-deg quadrant samples: %v", baseSamples)
+	}
+
+	vp := cam.ViewProj()
+	for _, deg := range []float32{0, 90, 180, 270} {
+		qRoll := math3d.QuatFromAxisAngle(dir, math3d.DegToRad(deg))
+		spot := baseSpot
+		spot.Up = qRoll.RotateVec3(baseUp)
+
+		// Verify CPU EvaluateSpotCookie rotates the projected cookie by exactly deg.
+		for i, p0 := range baseProbes {
+			pRot := qRoll.RotateVec3(p0)
+			got := render3d.EvaluateSpotCookie(spot, pRot)
+			want := baseSamples[i]
+			if math.Abs(float64(got.X-want.X)) > 1e-4 || math.Abs(float64(got.Y-want.Y)) > 1e-4 || math.Abs(float64(got.Z-want.Z)) > 1e-4 {
+				t.Errorf("roll %v deg probe %d at %v: EvaluateSpotCookie = %v, want %v", deg, i, pRot, got, want)
+			}
+		}
+
+		// Verify ClusterLightFromSpot propagates Up and matches SpotLight shading.
+		cl, err := render3d.ClusterLightFromSpot(spot)
+		if err != nil {
+			t.Fatalf("ClusterLightFromSpot(%v deg): %v", deg, err)
+		}
+		if cl.Up != spot.Up {
+			t.Fatalf("ClusterLightFromSpot(%v deg).Up = %v, want %v", deg, cl.Up, spot.Up)
+		}
+
+		// Verify GPU GPULightBuffer rendering matches CPU ShadePoint and ShadeClusteredPoint.
+		rig := render3d.LightRig{Spot: []render3d.SpotLight{spot}}
+		if err := lightBuf.Update(dev, rig); err != nil {
+			t.Fatalf("lightBuf.Update(%v deg): %v", deg, err)
+		}
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		pass.SetPipeline(pipe)
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		lightBuf.Bind(pass)
+		pass.SetBindGroup(render3d.PBRDrawGroup, drawBuf.BindGroup())
+		gpuMesh.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer(%v deg): %v", deg, err)
+		}
+		img := sr.Image()
+
+		for _, wp := range baseProbes {
+			clip := vp.MulVec4(wp.Vec4(1))
+			px := int(math.Floor(float64((clip.X/clip.W + 1) * 0.5 * w)))
+			py := int(math.Floor(float64((1 - clip.Y/clip.W) * 0.5 * h)))
+			got := img.RGBAAt(px, py)
+			ndcX := (float32(px)+0.5)/w*2 - 1
+			ndcY := 1 - (float32(py)+0.5)/h*2
+			centerW := math3d.Vec3{X: ndcX * 3, Y: 0, Z: -ndcY * 3}
+			wantRig := render3d.ShadePoint(centerW, math3d.Vec3{Y: 1}, math3d.Vec3{Y: 1}, mat, rig)
+			wantCl := render3d.ShadeClusteredPoint(centerW, math3d.Vec3{Y: 1}, math3d.Vec3{Y: 1}, mat, render3d.LightRig{}, []render3d.ClusterLight{cl})
+			if math.Abs(float64(wantRig.X-wantCl.X)) > 1e-4 || math.Abs(float64(wantRig.Y-wantCl.Y)) > 1e-4 || math.Abs(float64(wantRig.Z-wantCl.Z)) > 1e-4 {
+				t.Errorf("roll %v deg at %v: ShadePoint=%v != ShadeClusteredPoint=%v", deg, centerW, wantRig, wantCl)
+			}
+			wantSRGB := render3d.LinearToSRGB(wantRig)
+			wantR := uint8(math.Round(float64(wantSRGB.X) * 255))
+			wantG := uint8(math.Round(float64(wantSRGB.Y) * 255))
+			wantB := uint8(math.Round(float64(wantSRGB.Z) * 255))
+			absDiff := func(a, b uint8) int {
+				if a > b {
+					return int(a - b)
+				}
+				return int(b - a)
+			}
+			if absDiff(got.R, wantR) > 3 || absDiff(got.G, wantG) > 3 || absDiff(got.B, wantB) > 3 {
+				t.Errorf("roll %v deg pixel (%d,%d) at %v: GPU=(%d,%d,%d), CPU=(%d,%d,%d)", deg, px, py, centerW, got.R, got.G, got.B, wantR, wantG, wantB)
+			}
+		}
+	}
+}
+
+func TestClusteredSpotCookieRollGPUMatchesCPU(t *testing.T) {
+	for _, prof := range []struct {
+		name string
+		opts []nsgotest.Option
+	}{
+		{"full", nil},
+		{"no-gpu-compute", []nsgotest.Option{nsgotest.NoGPUCompute()}},
+	} {
+		t.Run(prof.name, func(t *testing.T) {
+			const w, h = 96, 96
+			var (
+				sys     *render3d.ClusteredLightSystem
+				mesh    *render3d.GPUMesh
+				camBuf  *render3d.CameraBuffer
+				drawBuf *render3d.PBRDrawBuffer
+				pipe    *gpu.Pipeline
+				cookie  *render3d.GPUTexture
+				lights  []render3d.ClusterLight
+				cam     = scene3d.NewOrthographicCamera(math3d.Vec3{Y: 6}, 6, 1, 0.1, 20)
+				mat     = render3d.PBRMaterial{BaseColor: math3d.Vec3One(), Metallic: 0, Roughness: 1}
+			)
+			cam.LookAt(math3d.Vec3Zero(), math3d.Vec3{Z: -1})
+			dir := math3d.Vec3{Y: -1}
+			up90 := math3d.QuatFromAxisAngle(dir, math3d.DegToRad(90)).RotateVec3(math3d.Vec3{Z: -1})
+
+			opts := append([]nsgotest.Option{nsgotest.Size(w, h), nsgotest.ManualFrames()}, prof.opts...)
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				return gpu.View(cx, gpu.ViewProps{
+					TestID:      "clustered-cookie-roll-view",
+					Style:       core.Style{Width: core.Pt(w), Height: core.Pt(h)},
+					DepthFormat: gpu.FormatDepth24Plus,
+					OnReady: func(d *gpu.Device) {
+						var err error
+						if cookie, err = render3d.UploadTexture(cx, d, makeQuadrantCookieImage(64), render3d.TextureUpload{SRGB: true, Projector: true}); err != nil {
+							t.Fatalf("UploadTexture: %v", err)
+						}
+						cfg := render3d.DefaultClusterConfig()
+						cfg.CookieTileSize = 64
+						if sys, err = render3d.NewClusteredLightSystem(cx, d, cfg); err != nil {
+							t.Fatalf("NewClusteredLightSystem: %v", err)
+						}
+						if mesh, err = render3d.UploadMesh(cx, d, makeCookiePlaneMesh(8, 8), render3d.MeshUpload{}); err != nil {
+							t.Fatalf("UploadMesh: %v", err)
+						}
+						if camBuf, err = render3d.NewCameraBuffer(cx, d); err != nil {
+							t.Fatalf("NewCameraBuffer: %v", err)
+						}
+						if drawBuf, err = render3d.NewPBRDrawBuffer(cx, d, nil, render3d.NewPBRDrawUniform(math3d.Mat4Identity(), mat), false); err != nil {
+							t.Fatalf("NewPBRDrawBuffer: %v", err)
+						}
+						if pipe, err = render3d.NewClusteredLitPBRPipeline(cx, d, camBuf.Layout(), sys, drawBuf.Layout(), gpu.FormatDepth24Plus); err != nil {
+							t.Fatalf("NewClusteredLitPBRPipeline: %v", err)
+						}
+						cl, err := render3d.ClusterLightFromSpot(render3d.SpotLight{
+							Position: math3d.Vec3{Y: 4}, Direction: dir, Up: up90,
+							Color: math3d.Vec3One(), Intensity: 12, Range: 12,
+							InnerConeAngle: math3d.DegToRad(25), OuterConeAngle: math3d.DegToRad(35),
+							Projector: cookie,
+						})
+						if err != nil {
+							t.Fatalf("ClusterLightFromSpot: %v", err)
+						}
+						lights = []render3d.ClusterLight{cl}
+					},
+					OnFrame: func(frame *gpu.Frame) {
+						d := frame.Device()
+						camBuf.WriteCamera(cam)
+						if _, err := sys.UpdateCamera(d, cam, w, h, render3d.LightRig{}, lights); err != nil {
+							t.Fatalf("UpdateCamera: %v", err)
+						}
+						pass := frame.BeginRenderPass(gpu.RenderPassDesc{
+							ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+							DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+						})
+						pass.SetPipeline(pipe)
+						pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+						sys.Bind(pass)
+						pass.SetBindGroup(render3d.PBRDrawGroup, drawBuf.BindGroup())
+						mesh.Draw(pass)
+						pass.End()
+						frame.Submit()
+					},
+				})
+			}, opts...)
+			app.Advance(16 * time.Millisecond)
+
+			shot, err := app.GPUReadPixels("id:clustered-cookie-roll-view")
+			if err != nil {
+				t.Fatalf("GPUReadPixels: %v", err)
+			}
+			vp := cam.ViewProj()
+			for _, wp := range []math3d.Vec3{
+				{X: -0.9, Y: 0, Z: -0.9},
+				{X: 0.9, Y: 0, Z: -0.9},
+				{X: -0.9, Y: 0, Z: 0.9},
+				{X: 0.9, Y: 0, Z: 0.9},
+			} {
+				clip := vp.MulVec4(wp.Vec4(1))
+				px := int(math.Floor(float64((clip.X/clip.W + 1) * 0.5 * w)))
+				py := int(math.Floor(float64((1 - clip.Y/clip.W) * 0.5 * h)))
+				got := shot.RGBAAt(px, py)
+				ndcX := (float32(px)+0.5)/w*2 - 1
+				ndcY := 1 - (float32(py)+0.5)/h*2
+				centerW := math3d.Vec3{X: ndcX * 3, Y: 0, Z: -ndcY * 3}
+				wantLin := render3d.ShadeClusteredPoint(centerW, math3d.Vec3{Y: 1}, math3d.Vec3{Y: 1}, mat, render3d.LightRig{}, lights)
+				wantSRGB := render3d.LinearToSRGB(wantLin)
+				wantR := uint8(math.Round(float64(wantSRGB.X) * 255))
+				wantG := uint8(math.Round(float64(wantSRGB.Y) * 255))
+				wantB := uint8(math.Round(float64(wantSRGB.Z) * 255))
+				absDiff := func(a, b uint8) int {
+					if a > b {
+						return int(a - b)
+					}
+					return int(b - a)
+				}
+				if absDiff(got.R, wantR) > 4 || absDiff(got.G, wantG) > 4 || absDiff(got.B, wantB) > 4 {
+					t.Errorf("%s pixel (%d,%d) at %v: GPU=(%d,%d,%d), CPU=(%d,%d,%d)", prof.name, px, py, centerW, got.R, got.G, got.B, wantR, wantG, wantB)
+				}
+			}
+		})
+	}
+}
+
+func TestSpotCookieVerticalSweepNoFlip(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatDepth24Plus)
+	defer sr.Close()
+
+	cookie, err := render3d.UploadTexture(nil, sr.Device(), makeHalfSplitCookieImage(32), render3d.TextureUpload{SRGB: true, Projector: true})
+	if err != nil {
+		t.Fatalf("UploadTexture: %v", err)
+	}
+	defer cookie.Close()
+
+	// Sweep rotX continuously from -1.4 through -pi/2, crossing |dir.Y| = 0.99 (~ -1.429).
+	// The right half of the cookie (white) must stay on world +X with zero 90/180-degree flip.
+	const steps = 24
+	var prevVP math3d.Mat4
+	for i := 0; i <= steps; i++ {
+		rotX := float32(-1.4) + float32(i)/steps*(float32(-math.Pi/2)-float32(-1.4))
+		q := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, rotX)
+		dir := q.RotateVec3(math3d.Vec3Forward())
+		up := q.RotateVec3(math3d.Vec3Up())
+
+		spot := render3d.SpotLight{
+			Position:       math3d.Vec3{Y: 2},
+			Direction:      dir,
+			Up:             up,
+			Color:          math3d.Vec3One(),
+			Intensity:      10,
+			Range:          12,
+			InnerConeAngle: math3d.DegToRad(30),
+			OuterConeAngle: math3d.DegToRad(60),
+			Projector:      cookie,
+		}
+		vp := render3d.SpotCookieViewProj(spot)
+		if i > 0 {
+			maxDelta := float32(0)
+			for k := range 16 {
+				d := float32(math.Abs(float64(vp[k] - prevVP[k])))
+				if d > maxDelta {
+					maxDelta = d
+				}
+			}
+			if maxDelta > 0.25 {
+				t.Fatalf("step %d (rotX=%v, dir.Y=%v): discontinuous jump in SpotCookieViewProj (maxDelta=%v)", i, rotX, dir.Y, maxDelta)
+			}
+		}
+		prevVP = vp
+
+		// Intersect the spot axis with the y = 0 floor plane: t = -pos.Y / dir.Y.
+		floorCenter := spot.Position.Add(dir.Scale(-spot.Position.Y / dir.Y))
+		lit := render3d.EvaluateSpotCookie(spot, floorCenter.Add(math3d.Vec3{X: 0.4}))
+		dark := render3d.EvaluateSpotCookie(spot, floorCenter.Add(math3d.Vec3{X: -0.4}))
+		if lit.X < 0.9 || lit.Y < 0.9 || lit.Z < 0.9 {
+			t.Errorf("step %d (rotX=%v, dir.Y=%v): +X half = %v, want bright white", i, rotX, dir.Y, lit)
+		}
+		if dark.X > 0.05 || dark.Y > 0.05 || dark.Z > 0.05 {
+			t.Errorf("step %d (rotX=%v, dir.Y=%v): -X half = %v, want dark black", i, rotX, dir.Y, dark)
+		}
+	}
+}
+
+func TestSpotCookieUpFallbacksAndUnchangedPaths(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatDepth24Plus)
+	defer sr.Close()
+
+	cookie, err := render3d.UploadTexture(nil, sr.Device(), makeQuadrantCookieImage(16), render3d.TextureUpload{SRGB: true, Projector: true})
+	if err != nil {
+		t.Fatalf("UploadTexture: %v", err)
+	}
+	defer cookie.Close()
+
+	nan := float32(math.NaN())
+	posInf := float32(math.Inf(1))
+	negInf := float32(math.Inf(-1))
+
+	for _, dir := range []math3d.Vec3{
+		{X: 0, Y: -1, Z: 0},               // |dir.Y| > 0.99
+		{X: 0.2, Y: -0.8, Z: -0.56568542}, // |dir.Y| <= 0.99
+	} {
+		base := render3d.SpotLight{
+			Position:       math3d.Vec3{Y: 4},
+			Direction:      dir,
+			Color:          math3d.Vec3One(),
+			Intensity:      10,
+			Range:          12,
+			InnerConeAngle: 0.2,
+			OuterConeAngle: math3d.DegToRad(35),
+			Projector:      cookie,
+		}
+		wantFallback := render3d.SpotCookieViewProj(base)
+		wantShadow := render3d.SpotShadowViewProj(base, render3d.DefaultLocalShadowNear, base.Range)
+		for i := range 16 {
+			if math.Abs(float64(wantFallback[i]-wantShadow[i])) > 1e-6 {
+				t.Fatalf("dir %v: zero-Up SpotCookieViewProj[%d] = %v, want SpotShadowViewProj %v", dir, i, wantFallback[i], wantShadow[i])
+			}
+		}
+
+		// Non-finite, zero, and collinear/nearly-collinear Up must all fall back cleanly with no NaNs.
+		fallbackUps := []math3d.Vec3{
+			{},
+			{X: nan, Y: 1, Z: 0},
+			{X: 0, Y: posInf, Z: 0},
+			{X: 0, Y: 0, Z: negInf},
+			dir,
+			dir.Neg(),
+			dir.Scale(5),
+			dir.Add(math3d.Vec3{X: 1e-8}),
+		}
+		for idx, badUp := range fallbackUps {
+			s := base
+			s.Up = badUp
+			got := render3d.SpotCookieViewProj(s)
+			for i, f := range got {
+				if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) {
+					t.Fatalf("dir %v fallback[%d] (Up=%v): element %d is %v", dir, idx, badUp, i, f)
+				}
+				if math.Abs(float64(f-wantFallback[i])) > 1e-6 {
+					t.Errorf("dir %v fallback[%d] (Up=%v): VP[%d] = %v, want fallback %v", dir, idx, badUp, i, f, wantFallback[i])
+					break
+				}
+			}
+			c := render3d.EvaluateSpotCookie(s, math3d.Vec3{X: 0.5, Y: 0, Z: -0.5})
+			if math.IsNaN(float64(c.X)) || math.IsNaN(float64(c.Y)) || math.IsNaN(float64(c.Z)) {
+				t.Fatalf("dir %v fallback[%d]: EvaluateSpotCookie returned NaN %v", dir, idx, c)
+			}
+		}
+	}
+
+	// Unnormalized, huge, tiny, tilted, and negative Up vectors behave cleanly.
+	unitSpot := render3d.SpotLight{
+		Position:       math3d.Vec3{Y: 4},
+		Direction:      math3d.Vec3{Y: -1},
+		Up:             math3d.Vec3{Z: -1},
+		Color:          math3d.Vec3One(),
+		Intensity:      10,
+		Range:          12,
+		InnerConeAngle: 0.2,
+		OuterConeAngle: math3d.DegToRad(35),
+		Projector:      cookie,
+	}
+	wantUnit := render3d.SpotCookieViewProj(unitSpot)
+	for _, scaledUp := range []math3d.Vec3{
+		{Z: -50},
+		{Z: -1e20},
+		{Z: -1e-4},
+		{Y: -3, Z: -1}, // tilted toward Direction, projects to (0, 0, -1)
+	} {
+		s := unitSpot
+		s.Up = scaledUp
+		got := render3d.SpotCookieViewProj(s)
+		for i := range 16 {
+			if math.Abs(float64(got[i]-wantUnit[i])) > 1e-5 {
+				t.Errorf("Up=%v: VP[%d] = %v, want %v", scaledUp, i, got[i], wantUnit[i])
+				break
+			}
+		}
+	}
+
+	// Negative Up flips the cookie 180 degrees relative to +Up.
+	negSpot := unitSpot
+	negSpot.Up = unitSpot.Up.Neg()
+	posSample := render3d.EvaluateSpotCookie(unitSpot, math3d.Vec3{X: 0.8, Y: 0, Z: -0.8})
+	negSample := render3d.EvaluateSpotCookie(negSpot, math3d.Vec3{X: -0.8, Y: 0, Z: 0.8})
+	if math.Abs(float64(posSample.X-negSample.X)) > 1e-4 || math.Abs(float64(posSample.Y-negSample.Y)) > 1e-4 || math.Abs(float64(posSample.Z-negSample.Z)) > 1e-4 {
+		t.Errorf("negative Up 180-deg sample = %v, want %v", negSample, posSample)
+	}
+
+	// Shadow maps and unprojected spot lights must be completely unchanged by Up.
+	rolled := unitSpot
+	rolled.Up = math3d.Vec3{X: 1}
+	shadowBase := render3d.SpotShadowViewProj(unitSpot, render3d.DefaultLocalShadowNear, unitSpot.Range)
+	shadowRolled := render3d.SpotShadowViewProj(rolled, render3d.DefaultLocalShadowNear, rolled.Range)
+	if shadowBase != shadowRolled {
+		t.Fatalf("SpotShadowViewProj changed when Up changed: %v vs %v", shadowBase, shadowRolled)
+	}
+
+	plainA := unitSpot
+	plainA.Projector = nil
+	plainA.Up = math3d.Vec3{}
+	plainB := plainA
+	plainB.Up = math3d.Vec3{X: 1}
+	mat := render3d.PBRMaterial{BaseColor: math3d.Vec3One(), Metallic: 0, Roughness: 0.6}
+	p := math3d.Vec3{X: 0.6, Y: 0, Z: -0.4}
+	if plainA.Attenuation(p) != plainB.Attenuation(p) {
+		t.Errorf("unprojected SpotLight.Attenuation changed with Up")
+	}
+	if render3d.ShadePoint(p, math3d.Vec3{Y: 1}, math3d.Vec3{Y: 1}, mat, render3d.LightRig{Spot: []render3d.SpotLight{plainA}}) !=
+		render3d.ShadePoint(p, math3d.Vec3{Y: 1}, math3d.Vec3{Y: 1}, mat, render3d.LightRig{Spot: []render3d.SpotLight{plainB}}) {
+		t.Errorf("unprojected ShadePoint changed with Up")
+	}
+	clA, _ := render3d.ClusterLightFromSpot(plainA)
+	clB, _ := render3d.ClusterLightFromSpot(plainB)
+	if render3d.ShadeClusteredPoint(p, math3d.Vec3{Y: 1}, math3d.Vec3{Y: 1}, mat, render3d.LightRig{}, []render3d.ClusterLight{clA}) !=
+		render3d.ShadeClusteredPoint(p, math3d.Vec3{Y: 1}, math3d.Vec3{Y: 1}, mat, render3d.LightRig{}, []render3d.ClusterLight{clB}) {
+		t.Errorf("unprojected ShadeClusteredPoint changed with Up")
+	}
+}
