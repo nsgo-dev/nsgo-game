@@ -1510,6 +1510,8 @@ type ObjectDoc struct {
 	LocalMaterial bool `yaml:"localMaterial,omitempty"`
 	// MaterialOverlay keeps the materials and textures of the object's Model and lays Material's shading over each of them: its shading (toon, unlit or pbr), toon, outline and rim, so a model keeps its own colors and textures under cel shading and an ink outline. Requires Material and a Model or GridMap. Version 4.
 	MaterialOverlay bool `yaml:"materialOverlay,omitempty"`
+	// ShaderParams optionally gives this object its own values for the uniform parameters that the custom shader materials (material files with a shader) of its parts declare, keyed by parameter name and grouped by kind as a material file's params are. Each value replaces the material's for this object's parts only, so objects that share a material can differ; children do not inherit it, and a part whose material does not declare a name keeps that material's values. Package scenemodel reports a name that none of the object's custom shader materials declares with that kind, and reads the values live, so an edit shows on the next frame. Version 4.
+	ShaderParams *ShaderParamsDoc `yaml:"shaderParams,omitempty"`
 	// Particles optionally binds the object to a 2D particle emitter YAML file (particles.Config) and optional sprite atlas, so Build constructs a live particles.Emitter that BuiltScene.Update steps and BuiltScene.Draw renders at the object's world transform. Version 2.
 	Particles *ParticlesRef `yaml:"particles,omitempty"`
 	// Light optionally attaches a directional, point or spot 3D light to this object, placed and aimed by its 3D transform (local -Z). Version 4.
@@ -1697,6 +1699,8 @@ type ObjectOverride struct {
 	LocalMaterial *bool `yaml:"localMaterial,omitempty"`
 	// MaterialOverlay replaces whether the object lays its material file's shading over its model's own materials instead of replacing them. Version 4.
 	MaterialOverlay *bool `yaml:"materialOverlay,omitempty"`
+	// ShaderParams replaces the object's whole per-object shader parameter values; an empty value clears them. Version 4.
+	ShaderParams *ShaderParamsDoc `yaml:"shaderParams,omitempty"`
 	// Particles replaces the particle emitter file and optional atlas the object runs.
 	Particles *ParticlesRef `yaml:"particles,omitempty"`
 	// Light replaces the 3D light attached to the object. Version 4.
@@ -2534,6 +2538,7 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		o.Material != "" ||
 		o.LocalMaterial ||
 		o.MaterialOverlay ||
+		o.ShaderParams != nil ||
 		o.Particles != nil ||
 		o.Mesh != "" ||
 		o.Model != "" ||
@@ -3143,6 +3148,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 		return err
 	}
 	if err := validateMorphWeights(version, path, where, o.MorphWeights); err != nil {
+		return err
+	}
+	if err := validateShaderParams(version, path, where, o.ShaderParams); err != nil {
 		return err
 	}
 	if o.Tint != "" {

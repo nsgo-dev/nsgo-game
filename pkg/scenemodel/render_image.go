@@ -23,7 +23,7 @@ type RenderImageOptions struct {
 	MSAA int
 	// HDR renders the scene into a linear HDR target and resolves it with a PostTarget, which applies environment.glow bloom, environment.autoExposure, color adjustments and LUT. RenderImage and NewImageRenderer take this path by themselves when the scene's environment needs a tone map pass (Environment.RequiresToneMapPass, including environment.adjustments, environment.glow and environment.autoExposure) or declares fog volumes / smoke domains; without one it stays within 2/255 per channel of the default in-shader tone map. It needs ShadingLit.
 	HDR bool
-	// Time optionally seeks any simulated smoke domains in the scene to this timeline time before rendering.
+	// Time optionally seeks the scene to this timeline time before rendering, as Built.SeekTime does: simulated smoke domains, sprite3d animation and the frame.time custom shader materials read.
 	Time time.Duration
 	// Region renders only this rectangle of the Width x Height frame, in its pixels, like Blender's render region with "Crop to Render Region". The returned image has bounds image.Rect(0, 0, Region.Dx(), Region.Dy()) and its pixels match the same rectangle of the full render: the camera keeps the full frame's aspect, level of detail and shadows are chosen for the full frame, and only the region's pixels are rasterized. With environment.autoExposure, the region takes the exposure of the full frame, which costs one full-frame render per region frame to meter it. The zero value renders the whole frame; any other rectangle must be non-empty and lie inside the frame.
 	Region image.Rectangle

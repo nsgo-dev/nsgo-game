@@ -406,12 +406,13 @@ func (d *SmokeDomain) RuntimeVolume(tex3D *gpu.Texture, lights render3d.LightRig
 	return v, true
 }
 
-// SeekTime seeks every smoke domain in b to simulation time t and sets every sprite3d's animation time (Sprite3D.Time) to t.
-// Callers rendering a timeline (for example after cutscene.TimelinePlayer.Seek) call SeekTime with the timeline time.
+// SeekTime seeks every smoke domain in b to simulation time t, sets every sprite3d's animation time (Sprite3D.Time) to t, and sets the time that a Renderer created with b gives custom shader materials as frame.time, from its next Prepare.
+// Callers rendering a timeline (for example after cutscene.TimelinePlayer.Seek) call SeekTime with the timeline time, and a game calls it once a frame with its play time.
 func (b *Built) SeekTime(t time.Duration) {
 	if b == nil {
 		return
 	}
+	b.seekTime = t
 	b.seekSprites3D(t)
 	for _, sd := range b.SmokeDomains {
 		sd.SeekTime(t)

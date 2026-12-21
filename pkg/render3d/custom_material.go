@@ -440,6 +440,9 @@ type CustomShaderDesc struct {
 	// CameraLayout optionally supplies the @group(0) bind group layout (such as CameraBuffer.Layout()). When it is set and Source declares nothing in @group(0), [CameraWGSL] is prepended, with or without ManualBindings. When it is nil, a source that declares @group(0) gets a layout with one uniform buffer at binding 0, the layout [CameraBuffer] uses; any other group 0 binding is refused.
 	CameraLayout *gpu.BindGroupLayout
 
+	// Frame reports that group 0 also holds the [FrameUniform] block at [FrameBinding], as [FrameBuffer.Layout] does, so the shader can animate by frame.time, frame.delta and frame.frame. With CameraLayout set (it must then be a layout like FrameBuffer.Layout), [FrameWGSL] is prepended after [CameraWGSL] whenever CameraWGSL is and the source reads a field of frame; a Kage shader reads them by those names too. Without CameraLayout, the group 0 layout the material makes holds both blocks, and a WGSL source declares the frame block at binding 1 itself.
+	Frame bool
+
 	// DrawLayout, when set, is placed at [PBRDrawGroup] (group 2) so the shader can read a per-draw transform: pass [PBRDrawBuffer.Layout], and bind [PBRDrawBuffer.BindGroup] at [PBRDrawGroup] before each draw. A ShaderKage shader then declares the [PBRDrawUniform] block as pbr_draw and transforms positions by its model matrix and normals by its normal matrix, so Surface's normal and worldPos are in world space. A ShaderWGSL source declares the block itself, as [LitPBRWGSL] does. Without DrawLayout, the Kage vertex stage passes positions and normals through unchanged, so worldPos and normal are in object space and the mesh draws where its vertices are.
 	DrawLayout *gpu.BindGroupLayout
 
@@ -569,12 +572,8 @@ func CompileCheckDesc(desc CustomShaderDesc) error {
 	var g0 *gpu.BindGroupLayout
 	if prep.usesCameraGroup {
 		g0, err = dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
-			Label: "render3d.custom.camera",
-			Entries: []gpu.BindGroupLayoutEntry{{
-				Binding:    0,
-				Visibility: gpu.StageVertex | gpu.StageFragment,
-				Type:       gpu.BindingUniform,
-			}},
+			Label:   "render3d.custom.camera",
+			Entries: cameraGroupLayoutEntries(desc.Frame),
 		})
 	} else {
 		g0, err = dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
@@ -1098,12 +1097,8 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 			group0Layout = desc.CameraLayout
 		} else if prep.usesCameraGroup {
 			m.ownGroup0Layout, initErr = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-				Label: customMatLabel(desc.Label, "camera-layout"),
-				Entries: []gpu.BindGroupLayoutEntry{{
-					Binding:    0,
-					Visibility: gpu.StageVertex | gpu.StageFragment,
-					Type:       gpu.BindingUniform,
-				}},
+				Label:    customMatLabel(desc.Label, "camera-layout"),
+				Entries:  cameraGroupLayoutEntries(desc.Frame),
 				Retained: desc.Retained,
 			})
 			if initErr != nil {
@@ -1185,154 +1180,181 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 
 // SetFloat sets a declared [ParamFloat] parameter.
 func (m *CustomMaterial) SetFloat(name string, v float32) error {
-	p, pl, err := m.lookupParam(name, ParamFloat)
-	if err != nil {
-		return err
-	}
-	if err := checkFiniteRange(m.label, p, float64(v)); err != nil {
-		return err
-	}
-	bits := math.Float32bits(v)
-	if binary.LittleEndian.Uint32(m.uniformData[pl.Offset:]) != bits {
-		binary.LittleEndian.PutUint32(m.uniformData[pl.Offset:], bits)
-		m.uniformDirty = true
-	}
-	return nil
+	return m.markUniform(m.writeFloat(m.uniformBytes(), name, v))
 }
 
 // SetVec2 sets a declared [ParamVec2] parameter.
 func (m *CustomMaterial) SetVec2(name string, v math3d.Vec2) error {
-	p, pl, err := m.lookupParam(name, ParamVec2)
-	if err != nil {
-		return err
-	}
-	if err := checkFiniteRange(m.label, p, float64(v.X), float64(v.Y)); err != nil {
-		return err
-	}
-	m.putFloat32At(pl.Offset, v.X)
-	m.putFloat32At(pl.Offset+4, v.Y)
-	return nil
+	return m.markUniform(m.writeVec2(m.uniformBytes(), name, v))
 }
 
 // SetVec3 sets a declared [ParamVec3] parameter.
 func (m *CustomMaterial) SetVec3(name string, v math3d.Vec3) error {
-	p, pl, err := m.lookupParam(name, ParamVec3)
-	if err != nil {
-		return err
-	}
-	if err := checkFiniteRange(m.label, p, float64(v.X), float64(v.Y), float64(v.Z)); err != nil {
-		return err
-	}
-	m.putFloat32At(pl.Offset, v.X)
-	m.putFloat32At(pl.Offset+4, v.Y)
-	m.putFloat32At(pl.Offset+8, v.Z)
-	return nil
+	return m.markUniform(m.writeVec3(m.uniformBytes(), name, v))
 }
 
 // SetVec4 sets a declared [ParamVec4] or [ParamColor] parameter.
 func (m *CustomMaterial) SetVec4(name string, v math3d.Vec4) error {
+	return m.markUniform(m.writeVec4(m.uniformBytes(), name, v))
+}
+
+// SetColor sets a declared [ParamColor] parameter from an sRGB [core.Color], normalized into [0, 1] RGBA float32 components.
+func (m *CustomMaterial) SetColor(name string, c core.Color) error {
+	return m.markUniform(m.writeColor(m.uniformBytes(), name, c))
+}
+
+// SetInt sets a declared [ParamInt] parameter.
+func (m *CustomMaterial) SetInt(name string, v int32) error {
+	return m.markUniform(m.writeInt(m.uniformBytes(), name, v))
+}
+
+// SetBool sets a declared [ParamBool] parameter (encoded as u32 1 or 0).
+func (m *CustomMaterial) SetBool(name string, v bool) error {
+	return m.markUniform(m.writeBool(m.uniformBytes(), name, v))
+}
+
+// uniformBytes returns m's CPU-side uniform block, or nil for a nil material, whose writes then fail in lookupParam.
+func (m *CustomMaterial) uniformBytes() []byte {
+	if m == nil {
+		return nil
+	}
+	return m.uniformData
+}
+
+// markUniform records that a write changed m's uniform block, so the next Sync uploads it, and returns the write's error.
+func (m *CustomMaterial) markUniform(changed bool, err error) error {
+	if changed {
+		m.uniformDirty = true
+	}
+	return err
+}
+
+// writeFloat validates v for the [ParamFloat] parameter named name and writes it into data, a uniform block laid out as m's. It reports whether the bytes changed.
+func (m *CustomMaterial) writeFloat(data []byte, name string, v float32) (bool, error) {
+	p, pl, err := m.lookupParam(name, ParamFloat)
+	if err != nil {
+		return false, err
+	}
+	if err := checkFiniteRange(m.label, p, float64(v)); err != nil {
+		return false, err
+	}
+	return putParamF32(data, pl.Offset, v), nil
+}
+
+// writeVec2 is writeFloat for a [ParamVec2] parameter.
+func (m *CustomMaterial) writeVec2(data []byte, name string, v math3d.Vec2) (bool, error) {
+	p, pl, err := m.lookupParam(name, ParamVec2)
+	if err != nil {
+		return false, err
+	}
+	if err := checkFiniteRange(m.label, p, float64(v.X), float64(v.Y)); err != nil {
+		return false, err
+	}
+	return putParamF32s(data, pl.Offset, v.X, v.Y), nil
+}
+
+// writeVec3 is writeFloat for a [ParamVec3] parameter.
+func (m *CustomMaterial) writeVec3(data []byte, name string, v math3d.Vec3) (bool, error) {
+	p, pl, err := m.lookupParam(name, ParamVec3)
+	if err != nil {
+		return false, err
+	}
+	if err := checkFiniteRange(m.label, p, float64(v.X), float64(v.Y), float64(v.Z)); err != nil {
+		return false, err
+	}
+	return putParamF32s(data, pl.Offset, v.X, v.Y, v.Z), nil
+}
+
+// writeVec4 is writeFloat for a [ParamVec4] or [ParamColor] parameter.
+func (m *CustomMaterial) writeVec4(data []byte, name string, v math3d.Vec4) (bool, error) {
 	if m == nil || m.closed {
-		return &CustomMaterialError{Message: "material is nil or closed"}
+		return false, &CustomMaterialError{Message: "material is nil or closed"}
 	}
 	idx, ok := m.byName[name]
 	if !ok {
-		return &CustomMaterialError{Material: m.label, Param: name, Message: "unknown parameter"}
+		return false, &CustomMaterialError{Material: m.label, Param: name, Message: "unknown parameter"}
 	}
 	p := m.params[idx]
 	if p.Kind != ParamVec4 && p.Kind != ParamColor {
-		return &CustomMaterialError{
+		return false, &CustomMaterialError{
 			Material: m.label,
 			Param:    name,
 			Message:  fmt.Sprintf("parameter has kind %s, cannot set as vec4", p.Kind),
 		}
 	}
 	if err := checkFiniteRange(m.label, p, float64(v.X), float64(v.Y), float64(v.Z), float64(v.W)); err != nil {
-		return err
+		return false, err
 	}
-	pl := m.layout.Params[idx]
-	m.putFloat32At(pl.Offset, v.X)
-	m.putFloat32At(pl.Offset+4, v.Y)
-	m.putFloat32At(pl.Offset+8, v.Z)
-	m.putFloat32At(pl.Offset+12, v.W)
-	return nil
+	return putParamF32s(data, m.layout.Params[idx].Offset, v.X, v.Y, v.Z, v.W), nil
 }
 
-// SetColor sets a declared [ParamColor] parameter from an sRGB [core.Color], normalized into [0, 1] RGBA float32 components.
-func (m *CustomMaterial) SetColor(name string, c core.Color) error {
+// writeColor is writeFloat for a [ParamColor] parameter set from an sRGB [core.Color].
+func (m *CustomMaterial) writeColor(data []byte, name string, c core.Color) (bool, error) {
 	_, pl, err := m.lookupParam(name, ParamColor)
 	if err != nil {
-		return err
+		return false, err
 	}
 	rgba := colorToVec4(c)
-	m.putFloat32At(pl.Offset, rgba.X)
-	m.putFloat32At(pl.Offset+4, rgba.Y)
-	m.putFloat32At(pl.Offset+8, rgba.Z)
-	m.putFloat32At(pl.Offset+12, rgba.W)
-	return nil
+	return putParamF32s(data, pl.Offset, rgba.X, rgba.Y, rgba.Z, rgba.W), nil
 }
 
-// SetInt sets a declared [ParamInt] parameter.
-func (m *CustomMaterial) SetInt(name string, v int32) error {
+// writeInt is writeFloat for a [ParamInt] parameter.
+func (m *CustomMaterial) writeInt(data []byte, name string, v int32) (bool, error) {
 	p, pl, err := m.lookupParam(name, ParamInt)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := checkFiniteRange(m.label, p, float64(v)); err != nil {
-		return err
+		return false, err
 	}
-	u := uint32(v)
-	if binary.LittleEndian.Uint32(m.uniformData[pl.Offset:]) != u {
-		binary.LittleEndian.PutUint32(m.uniformData[pl.Offset:], u)
-		m.uniformDirty = true
-	}
-	return nil
+	return putParamU32(data, pl.Offset, uint32(v)), nil
 }
 
-// SetBool sets a declared [ParamBool] parameter (encoded as u32 1 or 0).
-func (m *CustomMaterial) SetBool(name string, v bool) error {
+// writeBool is writeFloat for a [ParamBool] parameter, encoded as u32 1 or 0.
+func (m *CustomMaterial) writeBool(data []byte, name string, v bool) (bool, error) {
 	_, pl, err := m.lookupParam(name, ParamBool)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var u uint32
 	if v {
 		u = 1
 	}
-	if binary.LittleEndian.Uint32(m.uniformData[pl.Offset:]) != u {
-		binary.LittleEndian.PutUint32(m.uniformData[pl.Offset:], u)
-		m.uniformDirty = true
-	}
-	return nil
+	return putParamU32(data, pl.Offset, u), nil
 }
 
 // SetMat3 sets a declared [ParamMat3] parameter using WGSL/std140 column-major layout (3 columns padded to 16-byte stride = 48 bytes).
 func (m *CustomMaterial) SetMat3(name string, v math3d.Mat3) error {
-	p, pl, err := m.lookupParam(name, ParamMat3)
-	if err != nil {
-		return err
-	}
-	if err := checkMatFinite(m.label, p, v[:]); err != nil {
-		return err
-	}
-	if encodeMat3Std140(m.uniformData[pl.Offset:pl.Offset+48], v) {
-		m.uniformDirty = true
-	}
-	return nil
+	return m.markUniform(m.writeMat3(m.uniformBytes(), name, v))
 }
 
 // SetMat4 sets a declared [ParamMat4] parameter using WGSL/std140 column-major layout (64 bytes).
 func (m *CustomMaterial) SetMat4(name string, v math3d.Mat4) error {
-	p, pl, err := m.lookupParam(name, ParamMat4)
+	return m.markUniform(m.writeMat4(m.uniformBytes(), name, v))
+}
+
+// writeMat3 is writeFloat for a [ParamMat3] parameter.
+func (m *CustomMaterial) writeMat3(data []byte, name string, v math3d.Mat3) (bool, error) {
+	p, pl, err := m.lookupParam(name, ParamMat3)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := checkMatFinite(m.label, p, v[:]); err != nil {
-		return err
+		return false, err
 	}
-	if encodeMat4Std140(m.uniformData[pl.Offset:pl.Offset+64], v) {
-		m.uniformDirty = true
+	return encodeMat3Std140(data[pl.Offset:pl.Offset+48], v), nil
+}
+
+// writeMat4 is writeFloat for a [ParamMat4] parameter.
+func (m *CustomMaterial) writeMat4(data []byte, name string, v math3d.Mat4) (bool, error) {
+	p, pl, err := m.lookupParam(name, ParamMat4)
+	if err != nil {
+		return false, err
 	}
-	return nil
+	if err := checkMatFinite(m.label, p, v[:]); err != nil {
+		return false, err
+	}
+	return encodeMat4Std140(data[pl.Offset:pl.Offset+64], v), nil
 }
 
 // SetStorageBuffer binds a read-only storage [*gpu.Buffer] to a declared [ParamStorageBuffer] parameter. Passing nil resets the slot to the material's minimal zero-filled fallback storage buffer so bind groups remain valid. Call [CustomMaterial.Sync] before drawing to apply the updated bind group.
@@ -1664,307 +1686,14 @@ func (m *CustomMaterial) ApplyMap(values map[string]any) error {
 	if m == nil || m.closed {
 		return &CustomMaterialError{Message: "material is nil or closed"}
 	}
-	if len(values) == 0 {
-		return nil
+	ops, err := m.parseParamOps(values)
+	if err != nil {
+		return err
 	}
-	keys := make([]string, 0, len(values))
-	for k := range values {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-
-	type pendingOp struct {
-		idx     int
-		kind    ShaderParamKind
-		f4      [4]float32
-		m3      math3d.Mat3
-		m4      math3d.Mat4
-		i32     int32
-		b       bool
-		rawTex  *gpu.Texture
-		rawSamp *gpu.Sampler
-		isTex   bool
-		buf     *gpu.Buffer
-		isStore bool
-	}
-	ops := make([]pendingOp, 0, len(keys))
-	for _, k := range keys {
-		idx, ok := m.byName[k]
-		if !ok {
-			return &CustomMaterialError{Material: m.label, Param: k, Message: "unknown parameter"}
-		}
-		p := m.params[idx]
-		val := values[k]
-		op := pendingOp{idx: idx, kind: p.Kind}
-		switch p.Kind {
-		case ParamFloat:
-			f, err := coerceFloat32(m.label, p, val)
-			if err != nil {
-				return err
-			}
-			op.f4[0] = f
-		case ParamVec2:
-			v, err := coerceVec2(m.label, p, val)
-			if err != nil {
-				return err
-			}
-			op.f4[0], op.f4[1] = v.X, v.Y
-		case ParamVec3:
-			v, err := coerceVec3(m.label, p, val)
-			if err != nil {
-				return err
-			}
-			op.f4[0], op.f4[1], op.f4[2] = v.X, v.Y, v.Z
-		case ParamVec4:
-			v, err := coerceVec4(m.label, p, val)
-			if err != nil {
-				return err
-			}
-			op.f4[0], op.f4[1], op.f4[2], op.f4[3] = v.X, v.Y, v.Z, v.W
-		case ParamColor:
-			v, err := coerceColor(m.label, p, val)
-			if err != nil {
-				return err
-			}
-			op.f4[0], op.f4[1], op.f4[2], op.f4[3] = v.X, v.Y, v.Z, v.W
-		case ParamInt:
-			iv, err := coerceInt32(m.label, p, val)
-			if err != nil {
-				return err
-			}
-			op.i32 = iv
-		case ParamBool:
-			bv, ok := val.(bool)
-			if !ok {
-				return &CustomMaterialError{
-					Material: m.label,
-					Param:    p.Name,
-					Message:  fmt.Sprintf("expected bool, got %T", val),
-				}
-			}
-			op.b = bv
-		case ParamMat3:
-			mv, err := coerceMat3(m.label, p, val)
-			if err != nil {
-				return err
-			}
-			op.m3 = mv
-		case ParamMat4:
-			mv, err := coerceMat4(m.label, p, val)
-			if err != nil {
-				return err
-			}
-			op.m4 = mv
-		case ParamTexture:
-			if val == nil {
-				op.isTex = true
-			} else if tex, ok := val.(*GPUTexture); ok {
-				if tex != nil && !tex.Valid() {
-					return &CustomMaterialError{
-						Material: m.label,
-						Param:    p.Name,
-						Message:  "texture is not valid",
-						Err:      ErrInvalidTexture,
-					}
-				}
-				if tex != nil && tex.Format().IsDepthStencil() {
-					return &CustomMaterialError{
-						Material: m.label,
-						Param:    p.Name,
-						Message:  fmt.Sprintf("depth/stencil texture format %s cannot be bound to ParamTexture; use ParamDepthTexture", tex.Format()),
-						Err:      ErrInvalidTexture,
-					}
-				}
-				if tex != nil {
-					op.rawTex = tex.Texture()
-				}
-				op.isTex = true
-			} else {
-				return &CustomMaterialError{
-					Material: m.label,
-					Param:    p.Name,
-					Message:  fmt.Sprintf("expected *GPUTexture or nil, got %T", val),
-				}
-			}
-		case ParamTexture3D:
-			if val == nil {
-				op.isTex = true
-			} else if tex, ok := val.(*GPUTexture3D); ok {
-				if tex != nil && !tex.Valid() {
-					return &CustomMaterialError{
-						Material: m.label,
-						Param:    p.Name,
-						Message:  "3D texture is not valid",
-						Err:      ErrInvalidTexture,
-					}
-				}
-				if tex != nil {
-					op.rawTex = tex.Texture()
-				}
-				op.isTex = true
-			} else {
-				return &CustomMaterialError{
-					Material: m.label,
-					Param:    p.Name,
-					Message:  fmt.Sprintf("expected *GPUTexture3D or nil, got %T", val),
-				}
-			}
-		case ParamTexture2DArray:
-			if val == nil {
-				op.isTex = true
-			} else if tex, ok := val.(*GPUTexture2DArray); ok {
-				if tex != nil && !tex.Valid() {
-					return &CustomMaterialError{
-						Material: m.label,
-						Param:    p.Name,
-						Message:  "2D array texture is not valid",
-						Err:      ErrInvalidTexture,
-					}
-				}
-				if tex != nil && tex.Format().IsDepthStencil() {
-					return &CustomMaterialError{
-						Material: m.label,
-						Param:    p.Name,
-						Message:  fmt.Sprintf("depth/stencil texture format %s cannot be bound to ParamTexture2DArray", tex.Format()),
-						Err:      ErrInvalidTexture,
-					}
-				}
-				if tex != nil {
-					op.rawTex = tex.Texture()
-				}
-				op.isTex = true
-			} else {
-				return &CustomMaterialError{
-					Material: m.label,
-					Param:    p.Name,
-					Message:  fmt.Sprintf("expected *GPUTexture2DArray or nil, got %T", val),
-				}
-			}
-		case ParamTextureCube:
-			if val == nil {
-				op.isTex = true
-			} else if tex, ok := val.(*GPUCubemap); ok {
-				if tex != nil && !tex.Valid() {
-					return &CustomMaterialError{
-						Material: m.label,
-						Param:    p.Name,
-						Message:  "cubemap texture is not valid",
-						Err:      ErrInvalidCubemap,
-					}
-				}
-				if tex != nil {
-					op.rawTex = tex.Texture()
-					if s := tex.Sampler(); s != nil && s.Valid() {
-						op.rawSamp = s
-					}
-				}
-				op.isTex = true
-			} else {
-				return &CustomMaterialError{
-					Material: m.label,
-					Param:    p.Name,
-					Message:  fmt.Sprintf("expected *GPUCubemap or nil, got %T", val),
-				}
-			}
-		case ParamDepthTexture:
-			if val == nil {
-				op.isTex = true
-			} else if tex, ok := val.(*GPUTexture); ok {
-				if tex != nil {
-					if !tex.Valid() {
-						return &CustomMaterialError{Material: m.label, Param: p.Name, Message: "depth texture is not valid", Err: ErrInvalidTexture}
-					}
-					if err := validateSampleableDepthTexture(tex.Texture()); err != nil {
-						return &CustomMaterialError{Material: m.label, Param: p.Name, Message: err.Error(), Err: err}
-					}
-					op.rawTex = tex.Texture()
-				}
-				op.isTex = true
-			} else if tex, ok := val.(*gpu.Texture); ok {
-				if tex != nil {
-					if err := validateSampleableDepthTexture(tex); err != nil {
-						return &CustomMaterialError{Material: m.label, Param: p.Name, Message: err.Error(), Err: err}
-					}
-					op.rawTex = tex
-				}
-				op.isTex = true
-			} else {
-				return &CustomMaterialError{
-					Material: m.label,
-					Param:    p.Name,
-					Message:  fmt.Sprintf("expected *GPUTexture, *gpu.Texture, or nil, got %T", val),
-				}
-			}
-		case ParamStorageBuffer:
-			if val == nil {
-				op.isStore = true
-			} else if buf, ok := val.(*gpu.Buffer); ok {
-				if buf != nil {
-					if !buf.Valid() {
-						return &CustomMaterialError{Material: m.label, Param: p.Name, Message: "storage buffer is not valid"}
-					}
-					if buf.Usage()&gpu.UsageStorage == 0 {
-						return &CustomMaterialError{Material: m.label, Param: p.Name, Message: "storage buffer must be created with gpu.UsageStorage"}
-					}
-					if buf.Size() == 0 {
-						return &CustomMaterialError{Material: m.label, Param: p.Name, Message: "storage buffer size must be positive"}
-					}
-				}
-				op.buf = buf
-				op.isStore = true
-			} else {
-				return &CustomMaterialError{
-					Material: m.label,
-					Param:    p.Name,
-					Message:  fmt.Sprintf("expected *gpu.Buffer or nil, got %T", val),
-				}
-			}
-		}
-		ops = append(ops, op)
-	}
-
 	for _, op := range ops {
-		pl := m.layout.Params[op.idx]
 		switch op.kind {
-		case ParamFloat:
-			m.putFloat32At(pl.Offset, op.f4[0])
-		case ParamVec2:
-			m.putFloat32At(pl.Offset, op.f4[0])
-			m.putFloat32At(pl.Offset+4, op.f4[1])
-		case ParamVec3:
-			m.putFloat32At(pl.Offset, op.f4[0])
-			m.putFloat32At(pl.Offset+4, op.f4[1])
-			m.putFloat32At(pl.Offset+8, op.f4[2])
-		case ParamVec4, ParamColor:
-			m.putFloat32At(pl.Offset, op.f4[0])
-			m.putFloat32At(pl.Offset+4, op.f4[1])
-			m.putFloat32At(pl.Offset+8, op.f4[2])
-			m.putFloat32At(pl.Offset+12, op.f4[3])
-		case ParamInt:
-			u := uint32(op.i32)
-			if binary.LittleEndian.Uint32(m.uniformData[pl.Offset:]) != u {
-				binary.LittleEndian.PutUint32(m.uniformData[pl.Offset:], u)
-				m.uniformDirty = true
-			}
-		case ParamBool:
-			var u uint32
-			if op.b {
-				u = 1
-			}
-			if binary.LittleEndian.Uint32(m.uniformData[pl.Offset:]) != u {
-				binary.LittleEndian.PutUint32(m.uniformData[pl.Offset:], u)
-				m.uniformDirty = true
-			}
-		case ParamMat3:
-			if encodeMat3Std140(m.uniformData[pl.Offset:pl.Offset+48], op.m3) {
-				m.uniformDirty = true
-			}
-		case ParamMat4:
-			if encodeMat4Std140(m.uniformData[pl.Offset:pl.Offset+64], op.m4) {
-				m.uniformDirty = true
-			}
 		case ParamTexture, ParamTexture3D, ParamTexture2DArray, ParamTextureCube, ParamDepthTexture:
-			slot := m.texSlots[pl.Name]
+			slot := m.texSlots[m.params[op.idx].Name]
 			targetTex := op.rawTex
 			if targetTex == nil {
 				targetTex = m.defaultTex[slot]
@@ -1979,7 +1708,7 @@ func (m *CustomMaterial) ApplyMap(values map[string]any) error {
 				m.bindGroupDirty = true
 			}
 		case ParamStorageBuffer:
-			slot := m.storageSlots[pl.Name]
+			slot := m.storageSlots[m.params[op.idx].Name]
 			target := op.buf
 			if target == nil {
 				target = m.fallbackStorage
@@ -1988,9 +1717,322 @@ func (m *CustomMaterial) ApplyMap(values map[string]any) error {
 				m.boundStorage[slot] = target
 				m.bindGroupDirty = true
 			}
+		default:
+			if m.writeUniformOp(m.uniformData, op) {
+				m.uniformDirty = true
+			}
 		}
 	}
 	return nil
+}
+
+// customParamOp is one validated parameter write of an ApplyMap batch. rawTex and rawSamp are a texture parameter's texture and, for a cubemap, its own sampler; nil selects the slot's defaults.
+type customParamOp struct {
+	idx     int
+	kind    ShaderParamKind
+	f4      [4]float32
+	m3      math3d.Mat3
+	m4      math3d.Mat4
+	i32     int32
+	b       bool
+	rawTex  *gpu.Texture
+	rawSamp *gpu.Sampler
+	buf     *gpu.Buffer
+}
+
+// parseParamOps validates values against m's declared parameters and returns their writes in sorted key order, or the first key's error.
+func (m *CustomMaterial) parseParamOps(values map[string]any) ([]customParamOp, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	ops := make([]customParamOp, 0, len(keys))
+	for _, k := range keys {
+		idx, ok := m.byName[k]
+		if !ok {
+			return nil, &CustomMaterialError{Material: m.label, Param: k, Message: "unknown parameter"}
+		}
+		p := m.params[idx]
+		val := values[k]
+		op := customParamOp{idx: idx, kind: p.Kind}
+		switch p.Kind {
+		case ParamFloat:
+			f, err := coerceFloat32(m.label, p, val)
+			if err != nil {
+				return nil, err
+			}
+			op.f4[0] = f
+		case ParamVec2:
+			v, err := coerceVec2(m.label, p, val)
+			if err != nil {
+				return nil, err
+			}
+			op.f4[0], op.f4[1] = v.X, v.Y
+		case ParamVec3:
+			v, err := coerceVec3(m.label, p, val)
+			if err != nil {
+				return nil, err
+			}
+			op.f4[0], op.f4[1], op.f4[2] = v.X, v.Y, v.Z
+		case ParamVec4:
+			v, err := coerceVec4(m.label, p, val)
+			if err != nil {
+				return nil, err
+			}
+			op.f4[0], op.f4[1], op.f4[2], op.f4[3] = v.X, v.Y, v.Z, v.W
+		case ParamColor:
+			v, err := coerceColor(m.label, p, val)
+			if err != nil {
+				return nil, err
+			}
+			op.f4[0], op.f4[1], op.f4[2], op.f4[3] = v.X, v.Y, v.Z, v.W
+		case ParamInt:
+			iv, err := coerceInt32(m.label, p, val)
+			if err != nil {
+				return nil, err
+			}
+			op.i32 = iv
+		case ParamBool:
+			bv, ok := val.(bool)
+			if !ok {
+				return nil, &CustomMaterialError{
+					Material: m.label,
+					Param:    p.Name,
+					Message:  fmt.Sprintf("expected bool, got %T", val),
+				}
+			}
+			op.b = bv
+		case ParamMat3:
+			mv, err := coerceMat3(m.label, p, val)
+			if err != nil {
+				return nil, err
+			}
+			op.m3 = mv
+		case ParamMat4:
+			mv, err := coerceMat4(m.label, p, val)
+			if err != nil {
+				return nil, err
+			}
+			op.m4 = mv
+		case ParamTexture:
+			if val != nil {
+				tex, ok := val.(*GPUTexture)
+				if !ok {
+					return nil, &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  fmt.Sprintf("expected *GPUTexture or nil, got %T", val),
+					}
+				}
+				if tex != nil && !tex.Valid() {
+					return nil, &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  "texture is not valid",
+						Err:      ErrInvalidTexture,
+					}
+				}
+				if tex != nil && tex.Format().IsDepthStencil() {
+					return nil, &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  fmt.Sprintf("depth/stencil texture format %s cannot be bound to ParamTexture; use ParamDepthTexture", tex.Format()),
+						Err:      ErrInvalidTexture,
+					}
+				}
+				if tex != nil {
+					op.rawTex = tex.Texture()
+				}
+			}
+		case ParamTexture3D:
+			if val != nil {
+				tex, ok := val.(*GPUTexture3D)
+				if !ok {
+					return nil, &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  fmt.Sprintf("expected *GPUTexture3D or nil, got %T", val),
+					}
+				}
+				if tex != nil && !tex.Valid() {
+					return nil, &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  "3D texture is not valid",
+						Err:      ErrInvalidTexture,
+					}
+				}
+				if tex != nil {
+					op.rawTex = tex.Texture()
+				}
+			}
+		case ParamTexture2DArray:
+			if val != nil {
+				tex, ok := val.(*GPUTexture2DArray)
+				if !ok {
+					return nil, &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  fmt.Sprintf("expected *GPUTexture2DArray or nil, got %T", val),
+					}
+				}
+				if tex != nil && !tex.Valid() {
+					return nil, &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  "2D array texture is not valid",
+						Err:      ErrInvalidTexture,
+					}
+				}
+				if tex != nil && tex.Format().IsDepthStencil() {
+					return nil, &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  fmt.Sprintf("depth/stencil texture format %s cannot be bound to ParamTexture2DArray", tex.Format()),
+						Err:      ErrInvalidTexture,
+					}
+				}
+				if tex != nil {
+					op.rawTex = tex.Texture()
+				}
+			}
+		case ParamTextureCube:
+			if val != nil {
+				tex, ok := val.(*GPUCubemap)
+				if !ok {
+					return nil, &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  fmt.Sprintf("expected *GPUCubemap or nil, got %T", val),
+					}
+				}
+				if tex != nil && !tex.Valid() {
+					return nil, &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  "cubemap texture is not valid",
+						Err:      ErrInvalidCubemap,
+					}
+				}
+				if tex != nil {
+					op.rawTex = tex.Texture()
+					if s := tex.Sampler(); s != nil && s.Valid() {
+						op.rawSamp = s
+					}
+				}
+			}
+		case ParamDepthTexture:
+			switch tex := val.(type) {
+			case nil:
+			case *GPUTexture:
+				if tex != nil {
+					if !tex.Valid() {
+						return nil, &CustomMaterialError{Material: m.label, Param: p.Name, Message: "depth texture is not valid", Err: ErrInvalidTexture}
+					}
+					if err := validateSampleableDepthTexture(tex.Texture()); err != nil {
+						return nil, &CustomMaterialError{Material: m.label, Param: p.Name, Message: err.Error(), Err: err}
+					}
+					op.rawTex = tex.Texture()
+				}
+			case *gpu.Texture:
+				if tex != nil {
+					if err := validateSampleableDepthTexture(tex); err != nil {
+						return nil, &CustomMaterialError{Material: m.label, Param: p.Name, Message: err.Error(), Err: err}
+					}
+					op.rawTex = tex
+				}
+			default:
+				return nil, &CustomMaterialError{
+					Material: m.label,
+					Param:    p.Name,
+					Message:  fmt.Sprintf("expected *GPUTexture, *gpu.Texture, or nil, got %T", val),
+				}
+			}
+		case ParamStorageBuffer:
+			if val != nil {
+				buf, ok := val.(*gpu.Buffer)
+				if !ok {
+					return nil, &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  fmt.Sprintf("expected *gpu.Buffer or nil, got %T", val),
+					}
+				}
+				if buf != nil {
+					if !buf.Valid() {
+						return nil, &CustomMaterialError{Material: m.label, Param: p.Name, Message: "storage buffer is not valid"}
+					}
+					if buf.Usage()&gpu.UsageStorage == 0 {
+						return nil, &CustomMaterialError{Material: m.label, Param: p.Name, Message: "storage buffer must be created with gpu.UsageStorage"}
+					}
+					if buf.Size() == 0 {
+						return nil, &CustomMaterialError{Material: m.label, Param: p.Name, Message: "storage buffer size must be positive"}
+					}
+				}
+				op.buf = buf
+			}
+		}
+		ops = append(ops, op)
+	}
+	return ops, nil
+}
+
+// writeUniformOp writes an op other than a texture or storage buffer into data, a uniform block laid out as m's, and reports whether the bytes changed.
+func (m *CustomMaterial) writeUniformOp(data []byte, op customParamOp) bool {
+	off := m.layout.Params[op.idx].Offset
+	switch op.kind {
+	case ParamFloat:
+		return putParamF32(data, off, op.f4[0])
+	case ParamVec2:
+		return putParamF32s(data, off, op.f4[0], op.f4[1])
+	case ParamVec3:
+		return putParamF32s(data, off, op.f4[0], op.f4[1], op.f4[2])
+	case ParamVec4, ParamColor:
+		return putParamF32s(data, off, op.f4[0], op.f4[1], op.f4[2], op.f4[3])
+	case ParamInt:
+		return putParamU32(data, off, uint32(op.i32))
+	case ParamBool:
+		var u uint32
+		if op.b {
+			u = 1
+		}
+		return putParamU32(data, off, u)
+	case ParamMat3:
+		return encodeMat3Std140(data[off:off+48], op.m3)
+	case ParamMat4:
+		return encodeMat4Std140(data[off:off+64], op.m4)
+	}
+	return false
+}
+
+// putParamU32 writes v little-endian at data[off:] and reports whether the bytes changed.
+func putParamU32(data []byte, off int, v uint32) bool {
+	if binary.LittleEndian.Uint32(data[off:]) == v {
+		return false
+	}
+	binary.LittleEndian.PutUint32(data[off:], v)
+	return true
+}
+
+// putParamF32 writes v little-endian at data[off:] and reports whether the bytes changed.
+func putParamF32(data []byte, off int, v float32) bool {
+	return putParamU32(data, off, math.Float32bits(v))
+}
+
+// putParamF32s writes vs as consecutive float32 values from data[off:] and reports whether any bytes changed.
+func putParamF32s(data []byte, off int, vs ...float32) bool {
+	changed := false
+	for i, v := range vs {
+		if putParamF32(data, off+4*i, v) {
+			changed = true
+		}
+	}
+	return changed
 }
 
 // BeginFrame releases any bind groups retired when textures or storage buffers were swapped in previous frames so commands recorded in an earlier encoder never reference destroyed GPU objects.
@@ -2779,11 +2821,16 @@ func (m *CustomMaterial) applyDefaultUniform(idx int, p ShaderParamDesc) error {
 }
 
 func (m *CustomMaterial) createBindGroup(dev *gpu.Device) (*gpu.BindGroup, error) {
+	return m.createBindGroupFor(dev, m.scope, m.uniformBuf, "params")
+}
+
+// createBindGroupFor creates a bind group for m's layout, owned by scope, that binds uniformBuf as the uniform block and m's currently bound textures, samplers and storage buffers; a [CustomMaterialInstance] passes its own uniform buffer.
+func (m *CustomMaterial) createBindGroupFor(dev *gpu.Device, scope *core.Scope, uniformBuf *gpu.Buffer, suffix string) (*gpu.BindGroup, error) {
 	var entries []gpu.BindGroupEntry
-	if m.uniformBuf != nil {
+	if uniformBuf != nil {
 		entries = append(entries, gpu.BindGroupEntry{
 			Binding: CustomMaterialUniformBinding,
-			Buffer:  m.uniformBuf,
+			Buffer:  uniformBuf,
 			Size:    uint64(m.layout.UniformSize),
 		})
 	}
@@ -2827,9 +2874,9 @@ func (m *CustomMaterial) createBindGroup(dev *gpu.Device) (*gpu.BindGroup, error
 		bg  *gpu.BindGroup
 		err error
 	)
-	runInScope(m.scope, func() {
-		bg, err = dev.CreateBindGroupDesc(m.scope, gpu.BindGroupDesc{
-			Label:   customMatLabel(m.label, "params"),
+	runInScope(scope, func() {
+		bg, err = dev.CreateBindGroupDesc(scope, gpu.BindGroupDesc{
+			Label:   customMatLabel(m.label, suffix),
 			Layout:  m.matLayout,
 			Entries: entries,
 		})
@@ -2951,12 +2998,12 @@ func prepareWGSLShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 
 	group0 := wgslGroupBindings(desc.Source, CameraGroup)
 	if desc.CameraLayout == nil {
-		// Without a CameraLayout the material makes group 0 itself, as a single uniform buffer at binding 0 (the layout [CameraBuffer] uses), so any other group 0 binding needs the caller's layout.
+		// Without a CameraLayout the material makes group 0 itself, as a single uniform buffer at binding 0 (the layout [CameraBuffer] uses) and, with Frame, the frame block at binding 1, so any other group 0 binding needs the caller's layout.
 		for _, gb := range group0 {
-			if gb.binding != 0 || !gb.uniform {
+			if (gb.binding != 0 && (!desc.Frame || gb.binding != FrameBinding)) || !gb.uniform {
 				return preparedCustomShader{}, &CustomMaterialError{
 					Material: desc.Label,
-					Message:  fmt.Sprintf("shader declares @group(0) @binding(%d) as something other than the camera uniform at binding 0; set CameraLayout to the layout of its group 0 bindings", gb.binding),
+					Message:  fmt.Sprintf("shader declares @group(0) @binding(%d) as something other than the camera uniform at binding 0 or, with Frame, the frame uniform at binding 1; set CameraLayout to the layout of its group 0 bindings", gb.binding),
 				}
 			}
 		}
@@ -2968,6 +3015,10 @@ func prepareWGSLShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 	if desc.CameraLayout != nil && !hasGroup0 {
 		preamble.WriteString(CameraWGSL)
 		preamble.WriteByte('\n')
+		if desc.Frame && sourceReadsFrame(desc.Source) {
+			preamble.WriteString(FrameWGSL)
+			preamble.WriteByte('\n')
+		}
 	}
 	if !desc.ManualBindings {
 		writeMaterialWGSLBindings(&preamble, layout)
@@ -3624,6 +3675,10 @@ func prepareKageShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 	if usesCamera {
 		out.WriteString(CameraWGSL)
 		out.WriteByte('\n')
+		if desc.Frame && sourceReadsFrame(desc.Source) {
+			out.WriteString(FrameWGSL)
+			out.WriteByte('\n')
+		}
 	}
 	writeMaterialWGSLBindings(&out, layout)
 	hasDraw := desc.DrawLayout != nil

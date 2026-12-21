@@ -706,6 +706,7 @@ func lookKey3D(doc *sceneformat.SceneDoc) (key uint64, comparable bool) {
 				str(o.Material)
 				writeJSON(o.LocalMaterial)
 				writeJSON(o.MaterialOverlay)
+				writeJSON(o.ShaderParams)
 				writeJSON(o.Occluder)
 				str(string(o.CastShadow))
 				writeJSON(o.Layers)

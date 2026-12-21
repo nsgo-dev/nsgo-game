@@ -133,6 +133,7 @@ var sceneV4Fields = map[string]bool{
 	"ModelLightIntensity": true,
 	"Skin":                true,
 	"MaterialOverlay":     true,
+	"ShaderParams":        true,
 }
 
 // isSceneV4Field reports whether f was added in scene format version 4, including ObjectDoc.Camera and ObjectOverride.Camera (distinct from SceneDoc.Camera, which is version 1), ObjectDoc.Layers / ObjectOverride.Layers (distinct from SceneDoc.Layers and DecalDoc.Layers), and ObjectDoc.Array / ObjectOverride.Array.

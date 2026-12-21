@@ -378,6 +378,9 @@ type partRecord struct {
 	// lodSrc, for the record of coarser level lodLevel of a part with a material of its own (lodItemPart), is that part: Prepare copies the level's Material into the record's part each frame, so edits to PartLOD.Material, such as cutscene material tracks, reach it as edits to Part.Material reach a part's record.
 	lodSrc   *Part
 	lodLevel int
+	// shaderParams records whether the last Prepare found per-object shader parameter values for the part's custom material (its object's ObjectDoc.ShaderParams), so the part draws with the instance in shaderInsts for the custom material variant in use rather than with the variant itself.
+	shaderParams bool
+	shaderInsts  []partShaderInstance
 }
 
 type handleEntry struct {
@@ -955,6 +958,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 }
 
 func (r *Renderer) releasePart(pr *partRecord) {
+	r.closePartShaderInstances(pr)
 	r.releaseMToonPart(pr.part)
 	r.releasePerMaterialPart(pr)
 	if pr.skin != nil {
@@ -2339,7 +2343,7 @@ func (r *Renderer) acquireCustomMaterial(obj string, key materialResKey, mat *Ma
 	if cs.Path != "" {
 		label = r.label + ".custom." + cs.Path
 	}
-	desc := customShaderDescFromMaterial(label, mat, r.cam.Layout(), r.drawLayout, gpu.FrontCCW, colorFmt, depthFmt, r.sampleCountFor(ShadingLit), r.opts.Retained)
+	desc := customShaderDescFromMaterial(label, mat, r.frame.Layout(), r.drawLayout, gpu.FrontCCW, colorFmt, depthFmt, r.sampleCountFor(ShadingLit), r.opts.Retained)
 	decalLayout, err := r.customDecalLayoutFor(cs)
 	if err != nil {
 		return 0, false, fmt.Errorf("scenemodel: object %q custom material %q: %w", obj, cs.Path, err)
