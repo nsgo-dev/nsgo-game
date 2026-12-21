@@ -265,7 +265,7 @@ func TestAssetDrawerThumbCompletionPatchesWithoutRescan(t *testing.T) {
 	}
 }
 
-// TestAssetDrawerThumbnailsKeepControlsMounted guards presses against thumbnails finishing off the UI goroutine: each event of a press settles what the workers posted, so controls rebuilt in between lose the press.
+// TestAssetDrawerThumbnailsKeepControlsMounted guards presses against thumbnails and live preview frames finishing off the UI goroutine: each event of a press settles what the workers posted, so controls rebuilt in between lose the press.
 func TestAssetDrawerThumbnailsKeepControlsMounted(t *testing.T) {
 	dir := t.TempDir()
 	write := func(rel string, data []byte) {
@@ -280,6 +280,7 @@ func TestAssetDrawerThumbnailsKeepControlsMounted(t *testing.T) {
 	write("game.yaml", []byte("version: 2\nname: ThumbMount\nid: dev.nsgo.thumbmount\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\n"))
 	write("art/a.png", makeInternalTestPNG(t, 16, 16))
 	write("art/b.png", makeInternalTestPNG(t, 24, 24))
+	write("audio/c.wav", makeInternalTestWAV(22050, 2205))
 
 	ed, err := New(nil, nil)
 	if err != nil {
@@ -326,5 +327,18 @@ func TestAssetDrawerThumbnailsKeepControlsMounted(t *testing.T) {
 	}
 	if got, want := app.Find("id:asset-preview-dims").Text, "24 × 24"; got != want {
 		t.Errorf("inspector dims after the selected thumbnail finished = %q, want %q", got, want)
+	}
+
+	// A finished live preview frame redraws only the preview's image layer, not its play button.
+	app.Post(func() { ed.SelectAssetPath("audio/c.wav") })
+	app.Settle()
+	playID := app.Find("id:asset-preview-play").ID
+	app.Post(func() {
+		ed.assetDrawer.live.readyRev.Add(1)
+		ed.notify()
+	})
+	app.Settle()
+	if got := app.Find("id:asset-preview-play").ID; got != playID {
+		t.Errorf("asset-preview-play was rebuilt when a live preview frame finished: view %v, was %v", got, playID)
 	}
 }
