@@ -167,7 +167,7 @@ func TestControllerSnapshotAirJumpsAndDashRoundTrip(t *testing.T) {
 		t.Fatalf("air jump: %+v", r)
 	}
 	ctlA.StepWorld(platformer.Input{Move: -1, JumpHeld: true}, world, nil, nil, dt)
-	if r := ctlA.StepWorld(platformer.Input{Move: -1, DashPressed: true}, world, nil, nil, dt); !r.DashStarted || !r.Dashing || r.DashDir != -1 {
+	if r := ctlA.StepWorld(platformer.Input{Move: -1, DashPressed: true}, world, nil, nil, dt); !r.DashStarted || !r.Dashing || r.DashDir != dashLeft {
 		t.Fatalf("air dash start: %+v", r)
 	}
 	for range 3 {

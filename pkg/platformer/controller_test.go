@@ -8,9 +8,16 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 	"github.com/nsgo-dev/nsgo-game/pkg/platformer"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 const step = 10 * time.Millisecond
+
+// dashRight and dashLeft are StepResult.DashDir for horizontal dashes.
+var (
+	dashRight = core.Point{X: 1}
+	dashLeft  = core.Point{X: -1}
+)
 
 // near reports whether a and b differ by less than 1e-3, for velocities that add an acceleration times a float32 step.
 func near(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-3 }
@@ -902,7 +909,7 @@ func TestDash(t *testing.T) {
 		x0 := c.Body.Body.Bounds().X
 		y0 := c.Body.Body.Bounds().Y
 		r := stepFree(c, platformer.Input{DashPressed: true})
-		if !r.DashStarted || !r.Dashing || r.DashDir != 1 {
+		if !r.DashStarted || !r.Dashing || r.DashDir != dashRight {
 			t.Fatalf("dash start: %+v", r)
 		}
 		if c.Body.Body.VY != 0 || c.Body.Body.Bounds().Y != y0 {
@@ -915,7 +922,7 @@ func TestDash(t *testing.T) {
 			if !r.Dashing {
 				break
 			}
-			if r.DashStarted || r.DashDir != 1 || c.Body.Body.VY != 0 {
+			if r.DashStarted || r.DashDir != dashRight || c.Body.Body.VY != 0 {
 				t.Fatalf("mid-dash step %d: %+v VY=%v", steps, r, c.Body.Body.VY)
 			}
 			steps++
@@ -939,7 +946,7 @@ func TestDash(t *testing.T) {
 			}
 		}
 		c.Body.Grounded = true
-		if r := stepFree(c, platformer.Input{Move: -1, DashPressed: true}); !r.DashStarted || !r.Dashing || r.DashDir != -1 {
+		if r := stepFree(c, platformer.Input{Move: -1, DashPressed: true}); !r.DashStarted || !r.Dashing || r.DashDir != dashLeft {
 			t.Fatalf("step 10 did not dash left after cooldown: %+v", r)
 		}
 	})
@@ -1146,7 +1153,7 @@ func TestUnsetAirJumpsAndDashBehaveAsBefore(t *testing.T) {
 			cA.Body.Body.Bounds() != cB.Body.Body.Bounds() || cA.Body.Body.VX != cB.Body.Body.VX || cA.Body.Body.VY != cB.Body.Body.VY {
 			t.Fatalf("step %d diverged with unset air jumps/dash:\nA=%+v body=%+v\nB=%+v body=%+v", i, rA, cA.Body.Body, rB, cB.Body.Body)
 		}
-		if rA.Jump == platformer.JumpAir || rA.Dashing || rA.DashStarted || rA.DashDir != 0 {
+		if rA.Jump == platformer.JumpAir || rA.Dashing || rA.DashStarted || rA.DashDir != (core.Point{}) {
 			t.Fatalf("step %d used air jump or dash with default config: %+v", i, rA)
 		}
 	}

@@ -67,7 +67,35 @@ type Config struct {
 	DashTime time.Duration `yaml:"dash_time,omitempty"`
 	// DashCooldown is how long after a dash starts before another dash may start.
 	DashCooldown time.Duration `yaml:"dash_cooldown,omitempty"`
+	// DashDirections is which directions a dash may take: DashHorizontal (the default) dashes toward facing, DashFour and DashEight read the direction from Input.Move and Input.MoveY and fall back to facing when both are zero.
+	DashDirections DashDirections `yaml:"dash_directions,omitempty"`
+	// DropThrough is the input that drops the body through a one-way platform it stands on: DropDownJump (the default) is down with a jump press, DropDown is down alone and DropNone never drops.
+	DropThrough DropInput `yaml:"drop_through,omitempty"`
 }
+
+// DashDirections is which directions a dash may take.
+type DashDirections string
+
+const (
+	// DashHorizontal dashes left or right toward facing; it is the zero value and is written by leaving dash_directions out.
+	DashHorizontal DashDirections = ""
+	// DashFour dashes along the axis the input leans on most (horizontal on a tie): left, right, up or down.
+	DashFour DashDirections = "four"
+	// DashEight dashes along the input's nearest 45-degree direction, so up-right dashes diagonally.
+	DashEight DashDirections = "eight"
+)
+
+// DropInput is the input that drops the body through a one-way platform it stands on.
+type DropInput string
+
+const (
+	// DropDownJump drops when jump is pressed, or still buffered, while down is held; it is the zero value and is written by leaving drop_through out. On ground that is not one-way, the press jumps as usual.
+	DropDownJump DropInput = ""
+	// DropDown drops on every step down is held while the body stands on a one-way platform; a jump press on that step jumps instead.
+	DropDown DropInput = "down"
+	// DropNone never drops; the game may still set Body.OneWayDrop itself.
+	DropNone DropInput = "none"
+)
 
 // DefaultConfig returns a Config tuned for a 16-point tile platformer: 100 ms of coyote time and jump buffer, a cut-short jump, wall slides and wall jumps.
 func DefaultConfig() Config {
@@ -92,7 +120,7 @@ func DefaultConfig() Config {
 	}
 }
 
-// Validate reports whether c is a version 1 config with finite, non-negative values and JumpCut in [0, 1].
+// Validate reports whether c is a version 1 config with finite, non-negative values, JumpCut in [0, 1] and known DashDirections and DropThrough values.
 func (c Config) Validate() error {
 	if c.Version != CurrentVersion {
 		return loaderr.Errorf("version", fmt.Sprintf("set version to %d", CurrentVersion), "platformer: unsupported config version %d (want %d)", c.Version, CurrentVersion)
@@ -146,6 +174,16 @@ func (c Config) Validate() error {
 	}
 	if c.JumpCut > 1 {
 		return loaderr.Errorf("jump_cut", "set jump_cut to a number in [0, 1]", "platformer: jump_cut %v is above 1", c.JumpCut)
+	}
+	switch c.DashDirections {
+	case DashHorizontal, DashFour, DashEight:
+	default:
+		return loaderr.Errorf("dash_directions", "set dash_directions to four or eight, or leave it out for horizontal dashes", "platformer: unknown dash_directions %q", string(c.DashDirections))
+	}
+	switch c.DropThrough {
+	case DropDownJump, DropDown, DropNone:
+	default:
+		return loaderr.Errorf("drop_through", "set drop_through to down or none, or leave it out to drop with down and jump", "platformer: unknown drop_through %q", string(c.DropThrough))
 	}
 	return nil
 }

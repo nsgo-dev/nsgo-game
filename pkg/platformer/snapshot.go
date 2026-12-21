@@ -32,7 +32,7 @@ func (w WindowSnapshot) restore() window {
 	return window{age: w.Age, steps: w.Steps, on: w.On}
 }
 
-// ControllerSnapshot captures all internal timing, jump, air-move and dash state of a Controller as a plain-text YAML/JSON-serializable value for deterministic Snapshot/Restore.
+// ControllerSnapshot captures all internal timing, jump, air-move, dash and drop state of a Controller as a plain-text YAML/JSON-serializable value for deterministic Snapshot/Restore. DashDir and DashDirY are the active dash's horizontal and vertical direction, each -1, 0 or 1. Dropping and DropUntilY record a drop in progress and the body bottom edge at which it ends; the body's own Body.OneWayDrop is body state that a physics snapshot keeps.
 type ControllerSnapshot struct {
 	Version      int            `yaml:"version" json:"version"`
 	Coyote       WindowSnapshot `yaml:"coyote,omitempty" json:"coyote,omitempty"`
@@ -48,9 +48,12 @@ type ControllerSnapshot struct {
 	Dash         WindowSnapshot `yaml:"dash,omitempty" json:"dash,omitempty"`
 	DashCooldown WindowSnapshot `yaml:"dashCooldown,omitempty" json:"dashCooldown,omitempty"`
 	DashDir      int            `yaml:"dashDir,omitempty" json:"dashDir,omitempty"`
+	DashDirY     int            `yaml:"dashDirY,omitempty" json:"dashDirY,omitempty"`
+	Dropping     bool           `yaml:"dropping,omitempty" json:"dropping,omitempty"`
+	DropUntilY   float32        `yaml:"dropUntilY,omitempty" json:"dropUntilY,omitempty"`
 }
 
-// Snapshot returns a versioned snapshot of c's internal controller timers, jump state, air moves and dash state.
+// Snapshot returns a versioned snapshot of c's internal controller timers, jump state, air moves, dash state and drop state.
 func (c *Controller) Snapshot() ControllerSnapshot {
 	if c == nil {
 		return ControllerSnapshot{Version: CurrentVersion}
@@ -73,11 +76,14 @@ func (c *Controller) Snapshot() ControllerSnapshot {
 		AirDashed:    c.airDashed,
 		Dash:         c.dash.snapshot(),
 		DashCooldown: c.dashCooldown.snapshot(),
-		DashDir:      c.dashDir,
+		DashDir:      c.dashX,
+		DashDirY:     c.dashY,
+		Dropping:     c.dropping,
+		DropUntilY:   c.dropUntil,
 	}
 }
 
-// Restore validates snap and restores c's internal controller timers, jump state, air moves and dash state atomically. It leaves c unchanged if snap is invalid.
+// Restore validates snap and restores c's internal controller timers, jump state, air moves, dash state and drop state atomically. It leaves c unchanged if snap is invalid.
 func (c *Controller) Restore(snap ControllerSnapshot) error {
 	if c == nil {
 		return errors.New("platformer: cannot restore nil Controller")
@@ -121,14 +127,23 @@ func (c *Controller) Restore(snap ControllerSnapshot) error {
 	if snap.DashDir < -1 || snap.DashDir > 1 {
 		return fmt.Errorf("platformer: snapshot dashDir %d must be -1, 0, or 1", snap.DashDir)
 	}
-	if snap.Dash.On && snap.DashDir == 0 {
-		return errors.New("platformer: snapshot active dash must have dashDir -1 or 1")
+	if snap.DashDirY < -1 || snap.DashDirY > 1 {
+		return fmt.Errorf("platformer: snapshot dashDirY %d must be -1, 0, or 1", snap.DashDirY)
+	}
+	if snap.Dash.On && snap.DashDir == 0 && snap.DashDirY == 0 {
+		return errors.New("platformer: snapshot active dash must have a non-zero dashDir or dashDirY")
 	}
 	if snap.Dash.On && (c.cfg.DashSpeed == 0 || c.cfg.DashTime == 0) {
 		return errors.New("platformer: snapshot active dash requires configured dash_speed and dash_time")
 	}
-	if !snap.Dash.On && snap.DashDir != 0 {
-		return fmt.Errorf("platformer: snapshot inactive dash has non-zero dashDir %d", snap.DashDir)
+	if !snap.Dash.On && (snap.DashDir != 0 || snap.DashDirY != 0) {
+		return fmt.Errorf("platformer: snapshot inactive dash has non-zero direction (%d, %d)", snap.DashDir, snap.DashDirY)
+	}
+	if math.IsNaN(float64(snap.DropUntilY)) || math.IsInf(float64(snap.DropUntilY), 0) {
+		return errors.New("platformer: snapshot dropUntilY is not finite")
+	}
+	if !snap.Dropping && snap.DropUntilY != 0 {
+		return fmt.Errorf("platformer: snapshot without a drop in progress has non-zero dropUntilY %v", snap.DropUntilY)
 	}
 	facing := snap.Facing
 	if facing == 0 {
@@ -146,6 +161,8 @@ func (c *Controller) Restore(snap ControllerSnapshot) error {
 	c.airDashed = snap.AirDashed
 	c.dash = snap.Dash.restore()
 	c.dashCooldown = snap.DashCooldown.restore()
-	c.dashDir = snap.DashDir
+	c.dashX, c.dashY = snap.DashDir, snap.DashDirY
+	c.dropping = snap.Dropping
+	c.dropUntil = snap.DropUntilY
 	return nil
 }

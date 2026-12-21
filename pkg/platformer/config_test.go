@@ -74,6 +74,10 @@ func TestParseConfigRefuses(t *testing.T) {
 		"inf dash speed":      defaultYAML + "dash_speed: .inf\n",
 		"negative dash time":  defaultYAML + "dash_time: -10ms\n",
 		"negative dash cool":  defaultYAML + "dash_cooldown: -50ms\n",
+		"unknown dash dirs":   defaultYAML + "dash_directions: six\n",
+		"named default dir":   defaultYAML + "dash_directions: horizontal\n",
+		"unknown drop input":  defaultYAML + "drop_through: crouch\n",
+		"named default drop":  defaultYAML + "drop_through: down_jump\n",
 		"trailing doc":        defaultYAML + "---\nversion: 1\n",
 		"not a mapping":       "- 1\n",
 	} {
@@ -98,6 +102,35 @@ func TestConfigAirJumpsAndDashRoundTrip(t *testing.T) {
 	}
 	if string(out) != wantYAML {
 		t.Fatalf("EncodeConfig =\n%s\nwant\n%s", out, wantYAML)
+	}
+}
+
+func TestConfigDashDirectionsAndDropThroughRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		yaml string
+		dirs platformer.DashDirections
+		drop platformer.DropInput
+	}{
+		{"", platformer.DashHorizontal, platformer.DropDownJump},
+		{"dash_directions: four\n", platformer.DashFour, platformer.DropDownJump},
+		{"dash_directions: eight\ndrop_through: down\n", platformer.DashEight, platformer.DropDown},
+		{"drop_through: none\n", platformer.DashHorizontal, platformer.DropNone},
+	} {
+		wantYAML := defaultYAML + tc.yaml
+		c, err := platformer.ParseConfig([]byte(wantYAML))
+		if err != nil {
+			t.Fatalf("%q: %v", tc.yaml, err)
+		}
+		if c.DashDirections != tc.dirs || c.DropThrough != tc.drop {
+			t.Fatalf("%q: ParseConfig = %q, %q", tc.yaml, c.DashDirections, c.DropThrough)
+		}
+		out, err := platformer.EncodeConfig(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(out) != wantYAML {
+			t.Fatalf("EncodeConfig =\n%s\nwant\n%s", out, wantYAML)
+		}
 	}
 }
 

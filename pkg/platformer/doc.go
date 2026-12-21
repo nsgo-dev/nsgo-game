@@ -1,6 +1,6 @@
 // Package platformer is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package platformer provides a platformer character controller on top of physics.CharacterBody: coyote time, jump buffering, variable jump height, wall slides, wall jumps, air jumps and a horizontal dash, each with its own tunable timing.
+// Package platformer provides a platformer character controller on top of physics.CharacterBody: coyote time, jump buffering, variable jump height, wall slides, wall jumps, air jumps, a dash along two, four or eight directions, and dropping through one-way platforms, each with its own tunable timing.
 //
 // A Controller wraps a CharacterBody and is stepped once per fixed gameloop.Loop step with that step's Input. It reads the contacts the body's previous Move reported (Grounded, OnLeftWall, OnRightWall), sets the body's velocity and moves it with CharacterBody.Move (or CharacterBody.MoveWorld via StepWorld to collide against a physics.World's bodies, tiles and static rigid bodies alongside slopes and moving platforms). Coordinates follow package physics: X increases to the right and Y increases downward.
 //
