@@ -6066,7 +6066,7 @@ entries:
 
 | 文件 | 读取函数 | 指南 |
 | --- | --- | --- |
-| glTF 2.0（`.gltf` 及其缓冲区文件，或 `.glb`），包括 Draco 和 meshopt 压缩；OBJ（`.obj`）、STL（`.stl`）、PLY（`.ply`）和 FBX（`.fbx`，二进制 v7100–v7700 与 ASCII）模型文件 | `gltf.Load`、`gltf.LoadFS`、`gltf.LoadModelFS`、`gltf.LoadPLY`、`gltf.LoadFBX` | [从 Blender 导入 3D 模型](3d-models-blender.md) |
+| glTF 2.0（`.gltf` 及其缓冲区文件，或 `.glb`），包括 Draco 和 meshopt 压缩；OBJ（`.obj`）、STL（`.stl`）、PLY（`.ply`）、FBX（`.fbx`，二进制 v7100–v7700 与 ASCII）、3MF（`.3mf`）、Collada（`.dae`）和 PCD（`.pcd`，ASCII、二进制与 LZF `binary_compressed`）模型/点云文件；NRRD（`.nrrd`/`.nhdr`，raw、gzip 与 ASCII）3D 标量体数据 | `gltf.Load`、`gltf.LoadFS`、`gltf.LoadModelFS`、`gltf.LoadPLY`、`gltf.LoadFBX`、`gltf.Load3MF`、`gltf.LoadCollada`、`gltf.LoadPCD`、`render3d.LoadPCD`、`render3d.LoadNRRD` | [从 Blender 导入 3D 模型](3d-models-blender.md) |
 
 <!-- format: world3d -->
 ### 网格地图网格库
