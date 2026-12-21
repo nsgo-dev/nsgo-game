@@ -1767,6 +1767,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		ModelMesh:        mergePtr(m, st, ctx, fn("modelMesh"), b.ModelMesh, o.ModelMesh, t.ModelMesh),
 		MorphWeights:     mergeMorphWeightsPtr(m, st, ctx, fn("morphWeights"), b.MorphWeights, o.MorphWeights, t.MorphWeights),
 		GridMap:          mergePtr(m, st, ctx, fn("gridMap"), b.GridMap, o.GridMap, t.GridMap),
+		GridMapColliders: mergePtr(m, st, ctx, fn("gridMapColliders"), b.GridMapColliders, o.GridMapColliders, t.GridMapColliders),
 		Array:            mergePtr(m, st, ctx, fn("array"), b.Array, o.Array, t.Array),
 		Terrain:          mergePtr(m, st, ctx, fn("terrain"), b.Terrain, o.Terrain, t.Terrain),
 		Occluder:         m.mergeOccluder(st, ctx, fn("occluder"), b.Occluder, o.Occluder, t.Occluder),
@@ -3734,6 +3735,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		ModelMesh:        mergeScalar(m, st, ctx, "modelMesh", b.ModelMesh, o.ModelMesh, t.ModelMesh),
 		MorphWeights:     mergeMorphWeights(m, st, ctx, "morphWeights", b.MorphWeights, o.MorphWeights, t.MorphWeights),
 		GridMap:          mergeScalar(m, st, ctx, "gridMap", b.GridMap, o.GridMap, t.GridMap),
+		GridMapColliders: mergeScalar(m, st, ctx, "gridMapColliders", b.GridMapColliders, o.GridMapColliders, t.GridMapColliders),
 		Array:            mergePtr(m, st, ctx, "array", b.Array, o.Array, t.Array),
 		Terrain:          mergeScalar(m, st, ctx, "terrain", b.Terrain, o.Terrain, t.Terrain),
 		Occluder:         m.mergeOccluder(st, ctx, "occluder", b.Occluder, o.Occluder, t.Occluder),
@@ -4729,6 +4731,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		ptrEqual(a.ModelLights, b.ModelLights) &&
 		ptrEqual(a.ModelLightIntensity, b.ModelLightIntensity) &&
 		ptrEqual(a.GridMap, b.GridMap) &&
+		ptrEqual(a.GridMapColliders, b.GridMapColliders) &&
 		ptrEqual(a.Array, b.Array) &&
 		ptrEqual(a.Terrain, b.Terrain) &&
 		occluderEqual(a.Occluder, b.Occluder) &&
@@ -4827,6 +4830,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		a.ModelLights == b.ModelLights &&
 		ptrEqual(a.ModelLightIntensity, b.ModelLightIntensity) &&
 		a.GridMap == b.GridMap &&
+		a.GridMapColliders == b.GridMapColliders &&
 		ptrEqual(a.Array, b.Array) &&
 		a.Terrain == b.Terrain &&
 		occluderEqual(a.Occluder, b.Occluder) &&
@@ -5059,6 +5063,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		ModelMesh:        clonePtr(o.ModelMesh),
 		MorphWeights:     cloneMorphWeightsPtr(o.MorphWeights),
 		GridMap:          clonePtr(o.GridMap),
+		GridMapColliders: clonePtr(o.GridMapColliders),
 		Array:            clonePtr(o.Array),
 		Terrain:          clonePtr(o.Terrain),
 		Occluder:         cloneOccluder(o.Occluder),

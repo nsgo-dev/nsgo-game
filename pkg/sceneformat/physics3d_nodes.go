@@ -40,6 +40,8 @@ type Physics3DWorld struct {
 	TriMeshes map[string]*physics3d.TriMeshCollider
 	// Heightfields maps object IDs to their registered static *physics3d.HeightfieldCollider.
 	Heightfields map[string]*physics3d.HeightfieldCollider
+	// GridMapBodies maps the IDs of grid map objects with ObjectDoc.GridMapColliders "boxes" to their static box bodies, in world3d.GridMap.BuildStaticBodies order; a "mesh" grid map's collider is in TriMeshes.
+	GridMapBodies map[string][]*physics3d.Body
 	// Joints maps joint object IDs to their registered physics3d.Joint3D in World.
 	Joints map[string]physics3d.Joint3D
 	// JointOrder lists the joint object IDs in the deterministic document order their joints were added to World.
@@ -103,11 +105,12 @@ func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSetti
 	}
 
 	out := &Physics3DWorld{
-		World:        w3,
-		Bodies:       make(map[string]*physics3d.Body),
-		TriMeshes:    make(map[string]*physics3d.TriMeshCollider),
-		Heightfields: make(map[string]*physics3d.HeightfieldCollider),
-		Joints:       make(map[string]physics3d.Joint3D),
+		World:         w3,
+		Bodies:        make(map[string]*physics3d.Body),
+		TriMeshes:     make(map[string]*physics3d.TriMeshCollider),
+		Heightfields:  make(map[string]*physics3d.HeightfieldCollider),
+		GridMapBodies: make(map[string][]*physics3d.Body),
+		Joints:        make(map[string]physics3d.Joint3D),
 	}
 
 	assetCache := newPhysics3DAssetCache(resolver)
@@ -136,6 +139,7 @@ func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSetti
 			bodies:        out.Bodies,
 			triMeshes:     out.TriMeshes,
 			heightfields:  out.Heightfields,
+			gridMapBodies: out.GridMapBodies,
 			layers:        layers,
 			getPhysicsMat: getPhysicsMat,
 			assetCache:    assetCache,

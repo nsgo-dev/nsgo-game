@@ -6290,7 +6290,7 @@ These are read as the tools that make them write them, never converted into a fo
 
 | Files | Read by | Guide |
 | --- | --- | --- |
-| A glTF 2.0 JSON document whose nodes with a mesh become the library's tiles, bounded by their `POSITION` accessors | `world3d.LoadMeshLibraryFromGLTF` | [world3d](world3d.md) |
+| A glTF 2.0 document whose top-level nodes become the library's tiles, each merged with its child nodes by their transforms and bounded by their `POSITION` accessors | `world3d.LoadMeshLibraryFromGLTF` | [world3d](world3d.md) |
 
 <!-- format: tooling/gamedebug#trace -->
 ### Profiler trace

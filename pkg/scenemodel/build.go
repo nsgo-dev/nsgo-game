@@ -2170,7 +2170,7 @@ func (b *builder) loadGridMap(path string) (*world3d.GridMapDoc, error) {
 	return doc, nil
 }
 
-// gridMap loads the GridMap document and its glTF mesh library for object o, builds the runtime *world3d.GridMap, and instances its tiles under node n via world3d.GridMap.BuildInstances.
+// gridMap loads the GridMap document and its glTF mesh library (sceneformat.GridMapMeshLibrary) for object o, builds the runtime *world3d.GridMap, and instances its tiles under node n via world3d.GridMap.BuildInstances, one child node per tile part.
 func (b *builder) gridMap(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	gdoc, err := b.loadGridMap(o.GridMap)
 	if err != nil {
@@ -2188,7 +2188,7 @@ func (b *builder) gridMap(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	if err != nil {
 		return fmt.Errorf("gridMap %q: %w", o.GridMap, err)
 	}
-	lib := meshLibraryFromGLTF(gltfDoc)
+	lib := sceneformat.GridMapMeshLibrary(gltfDoc)
 	gm, err := gdoc.Build(lib)
 	if err != nil {
 		return fmt.Errorf("gridMap %q: %w", o.GridMap, err)
@@ -2220,12 +2220,16 @@ func (b *builder) gridMap(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 		transforms := slices.Clone(batch.Transforms)
 		slices.SortFunc(transforms, compareMat4)
 		for idx, xform := range transforms {
-			cn := scene3d.NewNode(fmt.Sprintf("%s_grid_%d_%d", o.ID, batch.MeshID, idx))
-			cn.Local = math3d.Transform{
-				Pos:   math3d.Vec3{X: xform[12], Y: xform[13], Z: xform[14]},
-				Rot:   math3d.QuatFromMat4(xform),
-				Scale: math3d.Vec3One(),
+			// A mirrored orientation or a tile part's node scale leaves a scale here, negative on X for a mirror image, which the renderer draws with reversed winding.
+			pos, rot, scale, ok := xform.Decompose()
+			if !ok {
+				if min(abs32(scale.X), abs32(scale.Y), abs32(scale.Z)) < 1e-18 {
+					continue
+				}
+				return fmt.Errorf("gridMap %q: mesh %d instance %d has a sheared transform, which a scene node cannot hold; remove the shear from the mesh library's node transforms", o.GridMap, batch.MeshID, idx)
 			}
+			cn := scene3d.NewNode(fmt.Sprintf("%s_grid_%d_%d", o.ID, batch.MeshID, idx))
+			cn.Local = math3d.Transform{Pos: pos, Rot: rot, Scale: scale}
 			if err := n.AddChild(cn); err != nil {
 				return fmt.Errorf("gridMap %q instance %d: %w", o.GridMap, idx, err)
 			}
@@ -2233,76 +2237,6 @@ func (b *builder) gridMap(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 		}
 	}
 	return nil
-}
-
-// meshLibraryFromGLTF builds a *world3d.MeshLibrary from a parsed *gltf.Document using the same node/mesh naming and bounds rules as world3d.LoadMeshLibraryFromGLTF.
-func meshLibraryFromGLTF(doc *gltf.Document) *world3d.MeshLibrary {
-	lib := world3d.NewMeshLibrary()
-	if doc == nil {
-		return lib
-	}
-	addMesh := func(name string, meshIdx int) {
-		if meshIdx < 0 || meshIdx >= len(doc.Meshes) {
-			return
-		}
-		mesh := &doc.Meshes[meshIdx]
-		if name == "" {
-			name = mesh.Name
-		}
-		if name == "" {
-			name = fmt.Sprintf("mesh_%d", meshIdx)
-		}
-		var matID uint32
-		hasMat := false
-		bounds := math3d.AABBEmpty()
-		for i := range mesh.Primitives {
-			prim := &mesh.Primitives[i]
-			if !hasMat && prim.Material >= 0 {
-				matID = uint32(prim.Material)
-				hasMat = true
-			}
-			if !prim.Bounds.Empty() {
-				bounds = bounds.Union(prim.Bounds)
-			} else {
-				for _, p := range prim.Positions {
-					bounds = bounds.ExpandPoint(p)
-				}
-			}
-		}
-		var colliders []math3d.AABB
-		if !bounds.Empty() {
-			colliders = []math3d.AABB{bounds}
-		}
-		lib.Add(world3d.MeshTileDef{
-			Name:          name,
-			MeshID:        uint32(meshIdx),
-			MaterialID:    matID,
-			LocalBounds:   bounds,
-			ColliderBoxes: colliders,
-		})
-	}
-
-	if len(doc.Nodes) > 0 {
-		for i := range doc.Nodes {
-			node := &doc.Nodes[i]
-			if node.Mesh < 0 || node.Mesh >= len(doc.Meshes) {
-				continue
-			}
-			name := node.Name
-			if name == "" {
-				name = doc.Meshes[node.Mesh].Name
-			}
-			if name == "" {
-				name = fmt.Sprintf("tile_%d", i)
-			}
-			addMesh(name, node.Mesh)
-		}
-	} else {
-		for meshIdx := range doc.Meshes {
-			addMesh(doc.Meshes[meshIdx].Name, meshIdx)
-		}
-	}
-	return lib
 }
 
 func compareMat4(a, b math3d.Mat4) int {

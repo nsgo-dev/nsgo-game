@@ -583,14 +583,14 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 		t.Errorf("ObjectOverride has %d fields, want %d", len(overrideKeys), ot.NumField()-len(notOverridable))
 	}
 
-	// Setting every override field changes every overridable field of a zero object. The 3D look fields exclude each other (a primitive, a model narrowed to a node or to a mesh, or a grid map), so each variant sets one valid combination of them, and together they set them all; modelLights and modelLightIntensity need model, so only the model variants set them. CSG excludes the others too, so only the variant whose look names csg sets it. Subdivide needs a primitive or CSG, so only those variants set it. Fur needs mesh or model, so only the variants that name one set it. Holdout and shadowCatcher exclude each other, so each variant sets one of them.
+	// Setting every override field changes every overridable field of a zero object. The 3D look fields exclude each other (a primitive, a model narrowed to a node or to a mesh, or a grid map), so each variant sets one valid combination of them, and together they set them all; modelLights and modelLightIntensity need model, so only the model variants set them. CSG excludes the others too, so only the variant whose look names csg sets it. Subdivide needs a primitive or CSG, so only those variants set it. Fur needs mesh or model, so only the variants that name one set it. Holdout and shadowCatcher exclude each other, so each variant sets one of them. gridMapColliders needs a grid map, so only the grid map variant sets it.
 	variants := []map[string]string{
-		{"shadowCatcher": "false", "mesh": "box", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "", "terrain": "", "grid": "", "subdivide": "set", "skin": "set", "modelLights": "false", "modelLightIntensity": "", "materialOverlay": "false"},
-		{"holdout": "false", "mesh": "", "model": "m.glb", "modelNode": "n", "modelMesh": "", "gridMap": "", "terrain": "", "grid": ""},
-		{"holdout": "false", "mesh": "", "model": "m.glb", "modelNode": "", "modelMesh": "m", "gridMap": "", "terrain": "", "grid": ""},
-		{"holdout": "false", "mesh": "", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "levels/keep.gridmap.yaml", "terrain": "", "grid": "", "modelLights": "false", "modelLightIntensity": ""},
-		{"holdout": "false", "mesh": "", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "", "terrain": "terrain/island.terrain.yaml", "grid": "far", "alwaysLoaded": "false", "modelLights": "false", "modelLightIntensity": "", "materialOverlay": "false"},
-		{"holdout": "false", "mesh": "", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "", "terrain": "", "grid": "", "csg": "set", "subdivide": "set", "skin": "set", "modelLights": "false", "modelLightIntensity": "", "materialOverlay": "false"},
+		{"shadowCatcher": "false", "mesh": "box", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "", "gridMapColliders": "", "terrain": "", "grid": "", "subdivide": "set", "skin": "set", "modelLights": "false", "modelLightIntensity": "", "materialOverlay": "false"},
+		{"holdout": "false", "mesh": "", "model": "m.glb", "modelNode": "n", "modelMesh": "", "gridMap": "", "gridMapColliders": "", "terrain": "", "grid": ""},
+		{"holdout": "false", "mesh": "", "model": "m.glb", "modelNode": "", "modelMesh": "m", "gridMap": "", "gridMapColliders": "", "terrain": "", "grid": ""},
+		{"holdout": "false", "mesh": "", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "levels/keep.gridmap.yaml", "gridMapColliders": "boxes", "terrain": "", "grid": "", "modelLights": "false", "modelLightIntensity": ""},
+		{"holdout": "false", "mesh": "", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "", "gridMapColliders": "", "terrain": "terrain/island.terrain.yaml", "grid": "far", "alwaysLoaded": "false", "modelLights": "false", "modelLightIntensity": "", "materialOverlay": "false"},
+		{"holdout": "false", "mesh": "", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "", "gridMapColliders": "", "terrain": "", "grid": "", "csg": "set", "subdivide": "set", "skin": "set", "modelLights": "false", "modelLightIntensity": "", "materialOverlay": "false"},
 	}
 	set := make(map[string]bool)
 	for _, look := range variants {

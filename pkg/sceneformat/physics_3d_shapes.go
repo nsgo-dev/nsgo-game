@@ -42,6 +42,7 @@ type physics3DAssetCache struct {
 	resolver any
 	models   map[string]*gltf.Document
 	terrains map[string]*world3d.Heightmap
+	gridMaps map[string]*physicsGridMap
 }
 
 func newPhysics3DAssetCache(resolver any) *physics3DAssetCache {
@@ -213,93 +214,7 @@ func extractGLTFObjectMesh(doc *gltf.Document, modelPath, modelNode, modelMesh s
 	var indices []uint32
 
 	appendMesh := func(mi int, weights []float32, xform math3d.Mat4) {
-		if mi < 0 || mi >= len(doc.Meshes) {
-			return
-		}
-		gm := &doc.Meshes[mi]
-		if len(weights) == 0 {
-			weights = gm.Weights
-		}
-		flip := mat4Det3x3(xform) < 0
-		for pi := range gm.Primitives {
-			prim := &gm.Primitives[pi]
-			if prim.Mode != gltf.ModeTriangles && prim.Mode != gltf.ModeTriangleStrip && prim.Mode != gltf.ModeTriangleFan {
-				continue
-			}
-			pos := prim.Positions
-			if len(prim.Targets) > 0 && hasNonZeroWeight(weights) {
-				pos = gltf.EvaluateMorphPositions(*prim, weights, nil)
-			}
-			if len(pos) == 0 {
-				continue
-			}
-			base := uint32(len(verts))
-			for _, p := range pos {
-				verts = append(verts, xform.TransformPoint(p))
-			}
-			numPos := uint32(len(pos))
-			indexed := len(prim.Indices) > 0
-			count := len(pos)
-			if indexed {
-				count = len(prim.Indices)
-			}
-			idxAt := func(k int) (uint32, bool) {
-				if indexed {
-					ix := prim.Indices[k]
-					if ix >= numPos {
-						return 0, false
-					}
-					return base + ix, true
-				}
-				return base + uint32(k), true
-			}
-			emit := func(a, b, c uint32) {
-				if flip {
-					b, c = c, b
-				}
-				indices = append(indices, a, b, c)
-			}
-			switch prim.Mode {
-			case gltf.ModeTriangles:
-				for i := 0; i+2 < count; i += 3 {
-					ia, okA := idxAt(i)
-					ib, okB := idxAt(i + 1)
-					ic, okC := idxAt(i + 2)
-					if okA && okB && okC {
-						emit(ia, ib, ic)
-					}
-				}
-			case gltf.ModeTriangleStrip:
-				for i := 0; i+2 < count; i++ {
-					ia, okA := idxAt(i)
-					ib, okB := idxAt(i + 1)
-					ic, okC := idxAt(i + 2)
-					if !okA || !okB || !okC {
-						continue
-					}
-					if i%2 == 0 {
-						emit(ia, ib, ic)
-					} else {
-						emit(ib, ia, ic)
-					}
-				}
-			case gltf.ModeTriangleFan:
-				if count < 3 {
-					break
-				}
-				i0, ok0 := idxAt(0)
-				if !ok0 {
-					break
-				}
-				for i := 1; i+1 < count; i++ {
-					ib, okB := idxAt(i)
-					ic, okC := idxAt(i + 1)
-					if okB && okC {
-						emit(i0, ib, ic)
-					}
-				}
-			}
-		}
+		verts, indices = appendGLTFMeshTriangles(verts, indices, doc, mi, weights, xform)
 	}
 
 	visitMeshNode := func(ni int, m math3d.Mat4) {
@@ -335,6 +250,98 @@ func extractGLTFObjectMesh(doc *gltf.Document, modelPath, modelNode, modelMesh s
 		return nil, nil, fmt.Errorf("model %q contains no triangle geometry", modelPath)
 	}
 	return verts, indices, nil
+}
+
+// appendGLTFMeshTriangles appends the triangles of mesh mi of doc, posed by weights (the mesh's own default weights when empty) and placed by xform, to verts and indices and returns them. Triangle strips and fans are split into triangles, and the corners of every triangle are swapped when xform mirrors, so the winding stays outward. An index out of range is skipped.
+func appendGLTFMeshTriangles(verts []math3d.Vec3, indices []uint32, doc *gltf.Document, mi int, weights []float32, xform math3d.Mat4) ([]math3d.Vec3, []uint32) {
+	if mi < 0 || mi >= len(doc.Meshes) {
+		return verts, indices
+	}
+	gm := &doc.Meshes[mi]
+	if len(weights) == 0 {
+		weights = gm.Weights
+	}
+	flip := mat4Det3x3(xform) < 0
+	for pi := range gm.Primitives {
+		prim := &gm.Primitives[pi]
+		if prim.Mode != gltf.ModeTriangles && prim.Mode != gltf.ModeTriangleStrip && prim.Mode != gltf.ModeTriangleFan {
+			continue
+		}
+		pos := prim.Positions
+		if len(prim.Targets) > 0 && hasNonZeroWeight(weights) {
+			pos = gltf.EvaluateMorphPositions(*prim, weights, nil)
+		}
+		if len(pos) == 0 {
+			continue
+		}
+		base := uint32(len(verts))
+		for _, p := range pos {
+			verts = append(verts, xform.TransformPoint(p))
+		}
+		numPos := uint32(len(pos))
+		indexed := len(prim.Indices) > 0
+		count := len(pos)
+		if indexed {
+			count = len(prim.Indices)
+		}
+		idxAt := func(k int) (uint32, bool) {
+			if indexed {
+				ix := prim.Indices[k]
+				if ix >= numPos {
+					return 0, false
+				}
+				return base + ix, true
+			}
+			return base + uint32(k), true
+		}
+		emit := func(a, b, c uint32) {
+			if flip {
+				b, c = c, b
+			}
+			indices = append(indices, a, b, c)
+		}
+		switch prim.Mode {
+		case gltf.ModeTriangles:
+			for i := 0; i+2 < count; i += 3 {
+				ia, okA := idxAt(i)
+				ib, okB := idxAt(i + 1)
+				ic, okC := idxAt(i + 2)
+				if okA && okB && okC {
+					emit(ia, ib, ic)
+				}
+			}
+		case gltf.ModeTriangleStrip:
+			for i := 0; i+2 < count; i++ {
+				ia, okA := idxAt(i)
+				ib, okB := idxAt(i + 1)
+				ic, okC := idxAt(i + 2)
+				if !okA || !okB || !okC {
+					continue
+				}
+				if i%2 == 0 {
+					emit(ia, ib, ic)
+				} else {
+					emit(ib, ia, ic)
+				}
+			}
+		case gltf.ModeTriangleFan:
+			if count < 3 {
+				break
+			}
+			i0, ok0 := idxAt(0)
+			if !ok0 {
+				break
+			}
+			for i := 1; i+1 < count; i++ {
+				ib, okB := idxAt(i)
+				ic, okC := idxAt(i + 1)
+				if okB && okC {
+					emit(i0, ib, ic)
+				}
+			}
+		}
+	}
+	return verts, indices
 }
 
 // walkGLTFObjectNodes calls visit for each node of doc an object drawing the model shows, depth first, with the node's transform in the object's frame, honoring modelNode as scenemodel.Build does: with modelNode, that node (its own transform left out, since the object's node takes its place) and its descendants; without, every node under the model's scene roots.

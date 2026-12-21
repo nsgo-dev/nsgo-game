@@ -54,8 +54,8 @@ type GridBoxDoc struct {
 	Max *[3]int `yaml:"max" schema:"required"`
 	// Tile is the name of the tile in the referenced mesh library.
 	Tile string `yaml:"tile" schema:"required,minLength=1"`
-	// Orientation is the orthogonal cube rotation index in 0..23 (0..3 are 0°, 90°, 180°, 270° around +Y); omitted defaults to 0.
-	Orientation uint8 `yaml:"orientation,omitempty" schema:"minimum=0,maximum=23"`
+	// Orientation is the orthogonal cube orientation index: a rotation in 0..23 (0..3 are 0°, 90°, 180°, 270° around +Y), or in 24..47 the mirror image of rotation orientation-24, which negates the tile's local X before rotating; omitted defaults to 0.
+	Orientation uint8 `yaml:"orientation,omitempty" schema:"minimum=0,maximum=47"`
 }
 
 // GridCellDoc describes one occupied cell in a [GridMapDoc].
@@ -64,8 +64,8 @@ type GridCellDoc struct {
 	At *[3]int `yaml:"at" schema:"required"`
 	// Tile is the name of the tile in the referenced mesh library.
 	Tile string `yaml:"tile" schema:"required,minLength=1"`
-	// Orientation is the orthogonal cube rotation index in 0..23 (0..3 are 0°, 90°, 180°, 270° around +Y); omitted defaults to 0.
-	Orientation uint8 `yaml:"orientation,omitempty" schema:"minimum=0,maximum=23"`
+	// Orientation is the orthogonal cube orientation index: a rotation in 0..23 (0..3 are 0°, 90°, 180°, 270° around +Y), or in 24..47 the mirror image of rotation orientation-24, which negates the tile's local X before rotating; omitted defaults to 0.
+	Orientation uint8 `yaml:"orientation,omitempty" schema:"minimum=0,maximum=47"`
 }
 
 // EffectiveOrigin returns d.Origin as a [math3d.Vec3], defaulting to the zero vector when omitted.
@@ -211,12 +211,12 @@ func ValidateGridMap(doc *GridMapDoc) error {
 				Fix:      "set tile to the name of a tile in meshLibrary",
 			}
 		}
-		if b.Orientation >= GridOrientationCount {
+		if b.Orientation >= GridOrientationCountWithMirrors {
 			return &loaderr.Error{
 				Field:    loaderr.Path("boxes", i, "orientation"),
 				Problem:  fmt.Sprintf("world3d: box orientation %d out of range", b.Orientation),
-				Expected: fmt.Sprintf("integer in 0..%d", GridOrientationCount-1),
-				Fix:      fmt.Sprintf("set orientation between 0 and %d", GridOrientationCount-1),
+				Expected: fmt.Sprintf("integer in 0..%d", GridOrientationCountWithMirrors-1),
+				Fix:      fmt.Sprintf("set orientation between 0 and %d (%d and up mirror the tile)", GridOrientationCountWithMirrors-1, GridOrientationMirrored),
 			}
 		}
 		boxes = append(boxes, indexedBox{idx: i, min: *b.Min, max: *b.Max})
@@ -275,12 +275,12 @@ func ValidateGridMap(doc *GridMapDoc) error {
 				Fix:      "set tile to the name of a tile in meshLibrary",
 			}
 		}
-		if c.Orientation >= GridOrientationCount {
+		if c.Orientation >= GridOrientationCountWithMirrors {
 			return &loaderr.Error{
 				Field:    loaderr.Path("cells", i, "orientation"),
 				Problem:  fmt.Sprintf("world3d: cell orientation %d out of range", c.Orientation),
-				Expected: fmt.Sprintf("integer in 0..%d", GridOrientationCount-1),
-				Fix:      fmt.Sprintf("set orientation between 0 and %d", GridOrientationCount-1),
+				Expected: fmt.Sprintf("integer in 0..%d", GridOrientationCountWithMirrors-1),
+				Fix:      fmt.Sprintf("set orientation between 0 and %d (%d and up mirror the tile)", GridOrientationCountWithMirrors-1, GridOrientationMirrored),
 			}
 		}
 	}

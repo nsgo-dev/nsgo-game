@@ -14,19 +14,21 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
-// GridOrientationCount is the number of distinct proper 3D orthogonal
-// 90-degree rotations supported by GridCell.Orientation (the 24 rotational
-// symmetries of a cube). Orientations 0..3 are 0°, 90°, 180°, and 270°
-// counter-clockwise quarter-turns around the +Y axis.
+// GridOrientationCount is the number of distinct proper 3D orthogonal 90-degree rotations (the 24 rotational symmetries of a cube). Orientations 0..3 are 0°, 90°, 180°, and 270° counter-clockwise quarter-turns around the +Y axis. GridCell.Orientation also holds their mirror images, from GridOrientationMirrored up to GridOrientationCountWithMirrors.
 const GridOrientationCount = 24
+
+// GridOrientationMirrored is the first mirrored orientation: orientation GridOrientationMirrored+r, for a rotation r in 0..23, negates the tile's local X axis and then applies rotation r, so the tile is drawn as the mirror image of orientation r. Its matrix has a negative determinant, which the renderer meets by flipping triangle winding, as it does for a negative scale.
+const GridOrientationMirrored = GridOrientationCount
+
+// GridOrientationCountWithMirrors is the number of orientations GridCell.Orientation holds: the 24 rotations 0..23 and their mirror images 24..47.
+const GridOrientationCountWithMirrors = 2 * GridOrientationCount
 
 const gridChunkDim = 8
 
-// gridOrientations holds exact {-1, 0, 1} right-handed 4x4 rotation matrices
-// for all 24 orthogonal cube orientations. Indices 0..3 are the 4 +Y quarter-turns.
+// gridOrientations holds exact {-1, 0, 1} 4x4 matrices for all 48 orientations: the 24 right-handed rotations, indices 0..3 being the 4 +Y quarter-turns, followed by each of them applied after negating local X.
 var (
 	gridOrientationsOnce sync.Once
-	gridOrientations     [GridOrientationCount]math3d.Mat4
+	gridOrientations     [GridOrientationCountWithMirrors]math3d.Mat4
 )
 
 func ensureGridOrientations() {
@@ -35,7 +37,7 @@ func ensureGridOrientations() {
 	})
 }
 
-func buildGridOrientations() [GridOrientationCount]math3d.Mat4 {
+func buildGridOrientations() [GridOrientationCountWithMirrors]math3d.Mat4 {
 	// Six base orientations placing local +Y along +Y, -Y, +X, -X, +Z, -Z,
 	// each a proper right-handed rotation (det = +1).
 	bases := [6]math3d.Mat3{
@@ -102,7 +104,7 @@ func buildGridOrientations() [GridOrientationCount]math3d.Mat4 {
 		},
 	}
 
-	var out [GridOrientationCount]math3d.Mat4
+	var out [GridOrientationCountWithMirrors]math3d.Mat4
 	for b := range 6 {
 		for k := range 4 {
 			m := bases[b].Mul(yTurns[k])
@@ -114,15 +116,24 @@ func buildGridOrientations() [GridOrientationCount]math3d.Mat4 {
 			}
 		}
 	}
+	// A mirrored orientation is its rotation times diag(-1, 1, 1): the rotation's first column negated.
+	for i := range GridOrientationCount {
+		m := out[i]
+		m[0], m[1], m[2] = -m[0], -m[1], -m[2]
+		out[GridOrientationMirrored+i] = m
+	}
 	return out
 }
 
-// GridOrientationMat4 returns the exact orthogonal 4x4 rotation matrix for
-// orientation index orient (modulo GridOrientationCount). Orientations 0..3
-// correspond to 0°, 90°, 180°, and 270° rotations around the +Y axis.
+// GridOrientationMat4 returns the exact orthogonal 4x4 matrix for orientation index orient (modulo GridOrientationCountWithMirrors). Orientations 0..3 correspond to 0°, 90°, 180°, and 270° rotations around the +Y axis; orientations 24..47 are the mirror images of 0..23 (see GridOrientationMirrored).
 func GridOrientationMat4(orient uint8) math3d.Mat4 {
 	ensureGridOrientations()
-	return gridOrientations[orient%GridOrientationCount]
+	return gridOrientations[orient%GridOrientationCountWithMirrors]
+}
+
+// GridOrientationIsMirrored reports whether orientation orient (modulo GridOrientationCountWithMirrors) is a mirror image, one whose matrix has a negative determinant.
+func GridOrientationIsMirrored(orient uint8) bool {
+	return orient%GridOrientationCountWithMirrors >= GridOrientationMirrored
 }
 
 // GridAxis identifies a principal 3D axis for 90-degree GridMap item rotations.
@@ -161,12 +172,10 @@ var gridAxisQuarterTurns = [3][4]math3d.Mat4{
 	},
 }
 
-// FindGridOrientation returns the orientation index (0..23) whose exact
-// orthogonal rotation matrix matches the upper-left 3x3 of m, or (0, false) if
-// none does.
+// FindGridOrientation returns the orientation index (0..47) whose exact orthogonal matrix matches the upper-left 3x3 of m, or (0, false) if none does. A rotation matches one of 0..23 and a rotation combined with a reflection (negative determinant) one of 24..47.
 func FindGridOrientation(m math3d.Mat4) (uint8, bool) {
 	ensureGridOrientations()
-	for i := range GridOrientationCount {
+	for i := range GridOrientationCountWithMirrors {
 		o := gridOrientations[i]
 		if math.Abs(float64(m[0]-o[0])) < 1e-4 &&
 			math.Abs(float64(m[1]-o[1])) < 1e-4 &&
@@ -183,11 +192,9 @@ func FindGridOrientation(m math3d.Mat4) (uint8, bool) {
 	return 0, false
 }
 
-// RotateGridOrientation applies quarterTurns 90-degree rotations around axis
-// (world-space X, Y, or Z) to orient and returns the resulting orientation in
-// 0..23. Composing X, Y, and Z quarter-turns reaches all 24 cube orientations.
+// RotateGridOrientation applies quarterTurns 90-degree rotations around axis (world-space X, Y, or Z) to orient and returns the resulting orientation in 0..47. Composing X, Y, and Z quarter-turns reaches all 24 rotations, and a mirrored orientation stays mirrored.
 func RotateGridOrientation(orient uint8, axis GridAxis, quarterTurns int) uint8 {
-	orient %= GridOrientationCount
+	orient %= GridOrientationCountWithMirrors
 	if axis < GridAxisX || axis > GridAxisZ {
 		return orient
 	}
@@ -203,6 +210,21 @@ func RotateGridOrientation(orient uint8, axis GridAxis, quarterTurns int) uint8 
 	return orient
 }
 
+// MirrorGridOrientation reflects orient across the world-space plane perpendicular to axis (negating world X, Y, or Z after orient is applied) and returns the resulting orientation in 0..47: a rotation becomes a mirrored orientation and a mirrored one a rotation. Mirroring twice across the same axis returns orient.
+func MirrorGridOrientation(orient uint8, axis GridAxis) uint8 {
+	orient %= GridOrientationCountWithMirrors
+	if axis < GridAxisX || axis > GridAxisZ {
+		return orient
+	}
+	ensureGridOrientations()
+	reflect := math3d.Mat4Identity()
+	reflect[int(axis)*5] = -1
+	if next, ok := FindGridOrientation(reflect.Mul(gridOrientations[orient])); ok {
+		return next
+	}
+	return orient
+}
+
 // MeshTileDef describes a modular 3D tile stored in a MeshLibrary.
 type MeshTileDef struct {
 	ID            uint16
@@ -211,6 +233,16 @@ type MeshTileDef struct {
 	MaterialID    uint32
 	LocalBounds   math3d.AABB
 	ColliderBoxes []math3d.AABB
+	// Parts lists the meshes of a tile made of several meshes or of a mesh its glTF nodes move, rotate or scale, each placed in the tile's local space by its own transform; GridMap.BuildInstances emits one instance per part. When Parts is empty, the tile draws MeshID with MaterialID at its local origin. LoadMeshLibraryFromGLTF sets MeshID and MaterialID to the first part's.
+	Parts []MeshTilePart
+}
+
+// MeshTilePart is one mesh a multi-part MeshTileDef draws.
+type MeshTilePart struct {
+	MeshID     uint32
+	MaterialID uint32
+	// Transform places the mesh in the tile's local space.
+	Transform math3d.Mat4
 }
 
 // MeshLibrary is a registry of MeshTileDef entries indexed by ID and Name.
@@ -266,6 +298,11 @@ func (l *MeshLibrary) Add(def MeshTileDef) uint16 {
 	} else {
 		def.ColliderBoxes = nil
 	}
+	if len(def.Parts) > 0 {
+		def.Parts = slices.Clone(def.Parts)
+	} else {
+		def.Parts = nil
+	}
 
 	l.byID[def.ID] = def
 	if def.Name != "" {
@@ -311,7 +348,7 @@ func (l *MeshLibrary) Len() int {
 }
 
 // Items returns all tile definitions registered in the library sorted by
-// ascending ID. Each returned entry owns a copy of its ColliderBoxes.
+// ascending ID. Each returned entry owns a copy of its ColliderBoxes and Parts.
 func (l *MeshLibrary) Items() []MeshTileDef {
 	if l == nil || len(l.byID) == 0 {
 		return nil
@@ -320,6 +357,9 @@ func (l *MeshLibrary) Items() []MeshTileDef {
 	for _, def := range l.byID {
 		if len(def.ColliderBoxes) > 0 {
 			def.ColliderBoxes = slices.Clone(def.ColliderBoxes)
+		}
+		if len(def.Parts) > 0 {
+			def.Parts = slices.Clone(def.Parts)
 		}
 		out = append(out, def)
 	}
@@ -348,8 +388,13 @@ type gltfLibraryDoc struct {
 }
 
 type gltfNode struct {
-	Name string `json:"name"`
-	Mesh *int   `json:"mesh"`
+	Name        string    `json:"name"`
+	Mesh        *int      `json:"mesh"`
+	Children    []int     `json:"children"`
+	Matrix      []float32 `json:"matrix"`
+	Translation []float32 `json:"translation"`
+	Rotation    []float32 `json:"rotation"`
+	Scale       []float32 `json:"scale"`
 }
 
 type gltfMesh struct {
@@ -367,13 +412,118 @@ type gltfAccessor struct {
 	Max []float32 `json:"max"`
 }
 
-// LoadMeshLibraryFromGLTF parses a glTF 2.0 JSON (.gltf) or binary (.glb)
-// document's nodes, meshes, and POSITION accessor min/max bounds to build a
-// MeshLibrary without external dependencies. Each node referencing a mesh
-// becomes a MeshTileDef whose MeshID is the glTF mesh index, MaterialID is the
-// first primitive's material index (or 0 if omitted), LocalBounds is the union
-// of all primitive POSITION accessor bounds, and ColliderBoxes defaults to
-// LocalBounds when present.
+// MeshLibraryNode is one glTF node NewMeshLibraryFromNodes reads.
+type MeshLibraryNode struct {
+	Name string
+	// Mesh is the index of the node's mesh in the meshes NewMeshLibraryFromNodes reads, or -1 when the node has none.
+	Mesh int
+	// Children lists the indices of the node's child nodes.
+	Children []int
+	// Local is the node's transform relative to its parent.
+	Local math3d.Mat4
+}
+
+// MeshLibraryMesh is one glTF mesh NewMeshLibraryFromNodes reads.
+type MeshLibraryMesh struct {
+	Name string
+	// MaterialID is the material index of the mesh's first primitive that names one, or 0.
+	MaterialID uint32
+	// Bounds is the union of the mesh's primitive POSITION bounds; it may be empty.
+	Bounds math3d.AABB
+}
+
+// NewMeshLibraryFromNodes builds the MeshLibrary of a glTF document from its nodes and meshes, as LoadMeshLibraryFromGLTF does after decoding the document; a caller that already decoded the document, such as package scenemodel, gets the same tiles from it.
+//
+// Each top node (one no other node lists as a child) whose subtree holds a mesh becomes one tile, keyed by the top node's name, else its own mesh's name, else "tile_<index>". The tile draws every mesh of the subtree where the nodes place it: each descendant's transform applies, and so do the top node's rotation and scale, while the top node's translation, which only lays tiles out in the authoring file, does not, so the tile's origin is the top node's origin. A tile that draws one mesh untransformed sets MeshID and MaterialID; any other also sets Parts. LocalBounds is the union of the placed mesh bounds and ColliderBoxes is that one box. A document without nodes makes one tile per mesh, named after it or "mesh_<index>". Mesh and child indices out of range and child cycles are skipped.
+func NewMeshLibraryFromNodes(nodes []MeshLibraryNode, meshes []MeshLibraryMesh) *MeshLibrary {
+	lib := NewMeshLibrary()
+	if len(nodes) == 0 {
+		for mi, mesh := range meshes {
+			name := mesh.Name
+			if name == "" {
+				name = fmt.Sprintf("mesh_%d", mi)
+			}
+			addMeshLibraryTile(lib, name, meshes, []MeshTilePart{{MeshID: uint32(mi), MaterialID: mesh.MaterialID, Transform: math3d.Mat4Identity()}})
+		}
+		return lib
+	}
+
+	isChild := make([]bool, len(nodes))
+	for _, n := range nodes {
+		for _, c := range n.Children {
+			if c >= 0 && c < len(nodes) {
+				isChild[c] = true
+			}
+		}
+	}
+	inStack := make([]bool, len(nodes))
+	var parts []MeshTilePart
+	var walk func(ni int, xform math3d.Mat4)
+	walk = func(ni int, xform math3d.Mat4) {
+		if inStack[ni] {
+			return
+		}
+		inStack[ni] = true
+		defer func() { inStack[ni] = false }()
+		n := &nodes[ni]
+		if n.Mesh >= 0 && n.Mesh < len(meshes) {
+			parts = append(parts, MeshTilePart{MeshID: uint32(n.Mesh), MaterialID: meshes[n.Mesh].MaterialID, Transform: xform})
+		}
+		for _, c := range n.Children {
+			if c >= 0 && c < len(nodes) {
+				walk(c, xform.Mul(nodes[c].Local))
+			}
+		}
+	}
+	for i := range nodes {
+		if isChild[i] {
+			continue
+		}
+		top := nodes[i].Local
+		top[12], top[13], top[14] = 0, 0, 0
+		parts = parts[:0]
+		walk(i, top)
+		if len(parts) == 0 {
+			continue
+		}
+		name := nodes[i].Name
+		if name == "" && nodes[i].Mesh >= 0 && nodes[i].Mesh < len(meshes) {
+			name = meshes[nodes[i].Mesh].Name
+		}
+		if name == "" {
+			name = fmt.Sprintf("tile_%d", i)
+		}
+		addMeshLibraryTile(lib, name, meshes, parts)
+	}
+	return lib
+}
+
+// addMeshLibraryTile adds the tile named name drawing parts, which reference meshes, to lib.
+func addMeshLibraryTile(lib *MeshLibrary, name string, meshes []MeshLibraryMesh, parts []MeshTilePart) {
+	bounds := math3d.AABBEmpty()
+	for _, p := range parts {
+		if mb := meshes[p.MeshID].Bounds; !mb.Empty() {
+			bounds = bounds.Union(mb.Transform(p.Transform))
+		}
+	}
+	var colliders []math3d.AABB
+	if !bounds.Empty() {
+		colliders = []math3d.AABB{bounds}
+	}
+	def := MeshTileDef{
+		Name:          name,
+		MeshID:        parts[0].MeshID,
+		MaterialID:    parts[0].MaterialID,
+		LocalBounds:   bounds,
+		ColliderBoxes: colliders,
+	}
+	if len(parts) > 1 || parts[0].Transform != math3d.Mat4Identity() {
+		def.Parts = parts
+	}
+	lib.Add(def)
+}
+
+// LoadMeshLibraryFromGLTF parses a glTF 2.0 JSON (.gltf) or binary (.glb) document's nodes, meshes, and POSITION accessor min/max bounds to build a MeshLibrary without external dependencies. Each top node whose subtree holds a mesh becomes a MeshTileDef drawing every mesh of that subtree where its nodes place it, as NewMeshLibraryFromNodes describes; a mesh's MaterialID is its first primitive's material index (or 0 if omitted) and its bounds the union of its POSITION accessor bounds. A document without nodes makes one tile per mesh.
 //
 // Its errors are *loaderr.Error values that give the line and field of the problem and how to fix it; a caller that read the document from a file names it with loaderr.WithFile.
 func LoadMeshLibraryFromGLTF(gltfJSON []byte) (*MeshLibrary, error) {
@@ -423,26 +573,13 @@ func loadMeshLibraryFromGLTF(gltfJSON []byte) (*MeshLibrary, error) {
 		return nil, &loaderr.Error{Field: "asset.version", Problem: fmt.Sprintf("unsupported glTF version %q", doc.Asset.Version), Expected: `"2.0"`, Fix: fixGLTFLibrary}
 	}
 
-	lib := NewMeshLibrary()
-	// addMeshTile adds the mesh at meshIdx, which the value at field names.
-	addMeshTile := func(name string, meshIdx int, field string) error {
-		if meshIdx < 0 || meshIdx >= len(doc.Meshes) {
-			return loaderr.Errorf(field, fmt.Sprintf("use the index of a mesh in meshes, below %d", len(doc.Meshes)), "glTF node %q references invalid mesh index %d", name, meshIdx)
-		}
-		mesh := doc.Meshes[meshIdx]
-		if name == "" {
-			name = mesh.Name
-		}
-		if name == "" {
-			name = fmt.Sprintf("mesh_%d", meshIdx)
-		}
-
-		var matID uint32
+	meshes := make([]MeshLibraryMesh, len(doc.Meshes))
+	for mi, mesh := range doc.Meshes {
+		meshes[mi] = MeshLibraryMesh{Name: mesh.Name, Bounds: math3d.AABBEmpty()}
 		hasMat := false
-		bounds := math3d.AABBEmpty()
 		for pi, prim := range mesh.Primitives {
 			if !hasMat && prim.Material != nil && *prim.Material >= 0 {
-				matID = uint32(*prim.Material)
+				meshes[mi].MaterialID = uint32(*prim.Material)
 				hasMat = true
 			}
 			posIdx, hasPos := prim.Attributes["POSITION"]
@@ -450,56 +587,92 @@ func loadMeshLibraryFromGLTF(gltfJSON []byte) (*MeshLibrary, error) {
 				continue
 			}
 			if posIdx < 0 || posIdx >= len(doc.Accessors) {
-				return loaderr.Errorf(loaderr.Path("meshes", meshIdx, "primitives", pi, "attributes", "POSITION"), fmt.Sprintf("use the index of an accessor in accessors, below %d", len(doc.Accessors)), "glTF mesh %d references invalid POSITION accessor %d", meshIdx, posIdx)
+				return nil, loaderr.Errorf(loaderr.Path("meshes", mi, "primitives", pi, "attributes", "POSITION"), fmt.Sprintf("use the index of an accessor in accessors, below %d", len(doc.Accessors)), "glTF mesh %d references invalid POSITION accessor %d", mi, posIdx)
 			}
 			acc := doc.Accessors[posIdx]
 			if len(acc.Min) >= 3 && len(acc.Max) >= 3 {
-				bounds = bounds.Union(math3d.AABB{
+				meshes[mi].Bounds = meshes[mi].Bounds.Union(math3d.AABB{
 					Min: math3d.Vec3{X: acc.Min[0], Y: acc.Min[1], Z: acc.Min[2]},
 					Max: math3d.Vec3{X: acc.Max[0], Y: acc.Max[1], Z: acc.Max[2]},
 				})
 			}
 		}
-
-		var colliders []math3d.AABB
-		if !bounds.Empty() {
-			colliders = []math3d.AABB{bounds}
-		}
-		lib.Add(MeshTileDef{
-			Name:          name,
-			MeshID:        uint32(meshIdx),
-			MaterialID:    matID,
-			LocalBounds:   bounds,
-			ColliderBoxes: colliders,
-		})
-		return nil
 	}
 
-	if len(doc.Nodes) > 0 {
-		for i, node := range doc.Nodes {
-			if node.Mesh == nil {
-				continue
+	nodes := make([]MeshLibraryNode, len(doc.Nodes))
+	parent := make([]int, len(doc.Nodes))
+	for i := range parent {
+		parent[i] = -1
+	}
+	for i, node := range doc.Nodes {
+		nodes[i] = MeshLibraryNode{Name: node.Name, Mesh: -1, Children: node.Children}
+		if node.Mesh != nil {
+			if *node.Mesh < 0 || *node.Mesh >= len(doc.Meshes) {
+				return nil, loaderr.Errorf(loaderr.Path("nodes", i, "mesh"), fmt.Sprintf("use the index of a mesh in meshes, below %d", len(doc.Meshes)), "glTF node %q references invalid mesh index %d", node.Name, *node.Mesh)
 			}
-			name := node.Name
-			if name == "" && *node.Mesh >= 0 && *node.Mesh < len(doc.Meshes) {
-				name = doc.Meshes[*node.Mesh].Name
-			}
-			if name == "" {
-				name = fmt.Sprintf("tile_%d", i)
-			}
-			if err := addMeshTile(name, *node.Mesh, loaderr.Path("nodes", i, "mesh")); err != nil {
-				return nil, err
-			}
+			nodes[i].Mesh = *node.Mesh
 		}
-	} else {
-		for meshIdx := range doc.Meshes {
-			if err := addMeshTile(doc.Meshes[meshIdx].Name, meshIdx, loaderr.Path("meshes", meshIdx)); err != nil {
-				return nil, err
+		local, err := gltfNodeLocal(node, i)
+		if err != nil {
+			return nil, err
+		}
+		nodes[i].Local = local
+		for ci, c := range node.Children {
+			field := loaderr.Path("nodes", i, "children", ci)
+			if c < 0 || c >= len(doc.Nodes) {
+				return nil, loaderr.Errorf(field, fmt.Sprintf("use the index of a node in nodes, below %d", len(doc.Nodes)), "glTF node %q lists invalid child node %d", node.Name, c)
 			}
+			if parent[c] >= 0 {
+				return nil, loaderr.Errorf(field, "give each node at most one parent", "glTF node %d is a child of both node %d and node %d", c, parent[c], i)
+			}
+			parent[c] = i
 		}
 	}
+	// With one parent per node, a cycle is a chain of parents that comes back to where it started.
+	for i := range nodes {
+		steps := 0
+		for p := parent[i]; p >= 0 && steps <= len(nodes); p = parent[p] {
+			if p == i {
+				return nil, loaderr.Errorf(loaderr.Path("nodes", i, "children"), "make the node hierarchy a tree", "glTF node %d is its own ancestor", i)
+			}
+			steps++
+		}
+	}
+	return NewMeshLibraryFromNodes(nodes, meshes), nil
+}
 
-	return lib, nil
+// gltfNodeLocal returns node's transform relative to its parent: its matrix, or else the product of its translation, rotation and scale. index is the node's index for errors.
+func gltfNodeLocal(node gltfNode, index int) (math3d.Mat4, error) {
+	if node.Matrix != nil {
+		if len(node.Matrix) != 16 {
+			return math3d.Mat4{}, loaderr.Errorf(loaderr.Path("nodes", index, "matrix"), "write the matrix as 16 numbers in column-major order", "glTF node %q matrix has %d numbers", node.Name, len(node.Matrix))
+		}
+		return math3d.Mat4(node.Matrix), nil
+	}
+	pos, scale, rot := math3d.Vec3{}, math3d.Vec3One(), math3d.QuatIdentity()
+	if node.Translation != nil {
+		if len(node.Translation) != 3 {
+			return math3d.Mat4{}, loaderr.Errorf(loaderr.Path("nodes", index, "translation"), "write the translation as [x, y, z]", "glTF node %q translation has %d numbers", node.Name, len(node.Translation))
+		}
+		pos = math3d.Vec3{X: node.Translation[0], Y: node.Translation[1], Z: node.Translation[2]}
+	}
+	if node.Rotation != nil {
+		if len(node.Rotation) != 4 {
+			return math3d.Mat4{}, loaderr.Errorf(loaderr.Path("nodes", index, "rotation"), "write the rotation as a unit quaternion [x, y, z, w]", "glTF node %q rotation has %d numbers", node.Name, len(node.Rotation))
+		}
+		rot = math3d.Quat{X: node.Rotation[0], Y: node.Rotation[1], Z: node.Rotation[2], W: node.Rotation[3]}
+		if rot.LenSq() == 0 {
+			return math3d.Mat4{}, loaderr.Errorf(loaderr.Path("nodes", index, "rotation"), "write the rotation as a unit quaternion [x, y, z, w]", "glTF node %q rotation is all zeros", node.Name)
+		}
+		rot = rot.Norm()
+	}
+	if node.Scale != nil {
+		if len(node.Scale) != 3 {
+			return math3d.Mat4{}, loaderr.Errorf(loaderr.Path("nodes", index, "scale"), "write the scale as [x, y, z]", "glTF node %q scale has %d numbers", node.Name, len(node.Scale))
+		}
+		scale = math3d.Vec3{X: node.Scale[0], Y: node.Scale[1], Z: node.Scale[2]}
+	}
+	return math3d.TRS(pos, rot, scale), nil
 }
 
 // GridCoord identifies a discrete 3D cell coordinate in a GridMap.
@@ -507,7 +680,7 @@ type GridCoord struct {
 	X, Y, Z int
 }
 
-// GridCell stores the tile ID and orthogonal orientation (0..23) of a GridMap cell.
+// GridCell stores the tile ID and orthogonal orientation of a GridMap cell: a rotation (0..23) or a mirrored one (24..47, see GridOrientationMirrored).
 type GridCell struct {
 	TileID      uint16
 	Orientation uint8
@@ -545,12 +718,9 @@ type gridChunk struct {
 	dirtyBounds bool
 }
 
-// GridMap is a sparse 3D grid of modular mesh tiles with runtime editing,
-// frustum-culled instanced batch generation, AABB collision queries, and raycasting.
+// GridMap is a sparse 3D grid of modular mesh tiles with runtime editing, frustum-culled instanced batch generation, AABB collision queries, and raycasting.
 //
-// Each cell c spans [Origin + c*CellSize, Origin + (c+1)*CellSize] and places
-// its tile's local origin at the center of that cell, rotated by
-// GridOrientationMat4(cell.Orientation).
+// Each cell c spans [Origin + c*CellSize, Origin + (c+1)*CellSize] and places its tile's local origin at the center of that cell, rotated (or mirrored) by GridOrientationMat4(cell.Orientation).
 type GridMap struct {
 	Origin   math3d.Vec3
 	CellSize math3d.Vec3
@@ -601,8 +771,7 @@ func chunkKeyFor(c GridCoord) gridChunkKey {
 	}
 }
 
-// SetCell places tileID with orientation orient (0..23) at grid coordinate c.
-// Setting tileID to 0 clears the cell.
+// SetCell places tileID with orientation orient (0..47, taken modulo GridOrientationCountWithMirrors) at grid coordinate c. Setting tileID to 0 clears the cell.
 func (g *GridMap) SetCell(c GridCoord, tileID uint16, orient uint8) {
 	if g == nil {
 		return
@@ -628,7 +797,7 @@ func (g *GridMap) SetCell(c GridCoord, tileID uint16, orient uint8) {
 	}
 	ch.cells[c] = GridCell{
 		TileID:      tileID,
-		Orientation: orient % GridOrientationCount,
+		Orientation: orient % GridOrientationCountWithMirrors,
 	}
 	ch.dirtyBounds = true
 }
@@ -749,7 +918,7 @@ func (g *GridMap) localCellTransform(c GridCoord, orient uint8) math3d.Mat4 {
 }
 
 // CellTransform returns the world-space transform matrix placing a tile at the
-// center of cell c rotated by orient (0..23).
+// center of cell c rotated, and for orientations 24..47 mirrored, by orient.
 func (g *GridMap) CellTransform(c GridCoord, orient uint8) math3d.Mat4 {
 	m := g.localCellTransform(c, orient)
 	m[12] += g.Origin.X
@@ -938,6 +1107,29 @@ func (g *GridMap) Raycast(ray math3d.Ray, maxDist float32) (GridHit, bool) {
 	return best, found
 }
 
+// appendInstance adds xform to the batch of out drawing meshID with materialID, starting the batch (and reusing a slot past len(out)) when it is new, and returns out.
+func (g *GridMap) appendInstance(out []GridInstanceBatch, meshID, materialID uint32, xform math3d.Mat4) []GridInstanceBatch {
+	key := gridBatchKey{meshID: meshID, materialID: materialID}
+	idx, exists := g.batchIndex[key]
+	if !exists {
+		idx = len(out)
+		if idx < cap(out) {
+			out = out[:idx+1]
+			out[idx].MeshID = meshID
+			out[idx].MaterialID = materialID
+			out[idx].Transforms = out[idx].Transforms[:0]
+		} else {
+			out = append(out, GridInstanceBatch{
+				MeshID:     meshID,
+				MaterialID: materialID,
+			})
+		}
+		g.batchIndex[key] = idx
+	}
+	out[idx].Transforms = append(out[idx].Transforms, xform)
+	return out
+}
+
 func rayIntersectAABBWithNormal(unitRay math3d.Ray, b math3d.AABB) (float32, math3d.Vec3, bool) {
 	if b.Empty() {
 		return 0, math3d.Vec3{}, false
@@ -997,13 +1189,9 @@ func rayIntersectAABBWithNormal(unitRay math3d.Ray, b math3d.AABB) (float32, mat
 	return t0, normal, true
 }
 
-// BuildInstances gathers world transforms for all visible occupied cells,
-// grouped into instanced draw batches by (MeshID, MaterialID).
+// BuildInstances gathers world transforms for all visible occupied cells, grouped into instanced draw batches by (MeshID, MaterialID). A tile with Parts adds one transform per part, the cell's transform times the part's.
 //
-// If frustum is non-nil, chunks and cells outside the view frustum are culled.
-// To avoid steady-state heap allocations, callers can pass back the slice
-// returned from the previous frame; its batch slots and Transforms backing
-// arrays are reused in place.
+// If frustum is non-nil, chunks and cells outside the view frustum are culled. To avoid steady-state heap allocations, callers can pass back the slice returned from the previous frame; its batch slots and Transforms backing arrays are reused in place.
 func (g *GridMap) BuildInstances(frustum *math3d.Frustum, out []GridInstanceBatch) []GridInstanceBatch {
 	out = out[:0]
 	if g == nil || g.count == 0 || g.Library == nil {
@@ -1037,24 +1225,13 @@ func (g *GridMap) BuildInstances(frustum *math3d.Frustum, out []GridInstanceBatc
 				}
 			}
 
-			key := gridBatchKey{meshID: def.MeshID, materialID: def.MaterialID}
-			idx, exists := g.batchIndex[key]
-			if !exists {
-				idx = len(out)
-				if idx < cap(out) {
-					out = out[:idx+1]
-					out[idx].MeshID = def.MeshID
-					out[idx].MaterialID = def.MaterialID
-					out[idx].Transforms = out[idx].Transforms[:0]
-				} else {
-					out = append(out, GridInstanceBatch{
-						MeshID:     def.MeshID,
-						MaterialID: def.MaterialID,
-					})
-				}
-				g.batchIndex[key] = idx
+			if len(def.Parts) == 0 {
+				out = g.appendInstance(out, def.MeshID, def.MaterialID, xform)
+				continue
 			}
-			out[idx].Transforms = append(out[idx].Transforms, xform)
+			for _, part := range def.Parts {
+				out = g.appendInstance(out, part.MeshID, part.MaterialID, xform.Mul(part.Transform))
+			}
 		}
 	}
 

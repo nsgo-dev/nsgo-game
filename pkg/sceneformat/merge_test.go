@@ -745,7 +745,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.LayerDoc]():                  32,
 		reflect.TypeFor[sceneformat.TilemapDoc]():                14,
 		reflect.TypeFor[sceneformat.TileLayerDoc]():              4,
-		reflect.TypeFor[sceneformat.ObjectDoc]():                 96,
+		reflect.TypeFor[sceneformat.ObjectDoc]():                 97,
 		reflect.TypeFor[sceneformat.ScriptDoc]():                 3,
 		reflect.TypeFor[sceneformat.CanvasGroupDoc]():            7,
 		reflect.TypeFor[sceneformat.BackBufferCopyDoc]():         4,
@@ -775,7 +775,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.LiquidSourceDoc]():           6,
 		reflect.TypeFor[sceneformat.SoftBody3DDoc]():             22,
 		reflect.TypeFor[sceneformat.LayerOverride]():             30,
-		reflect.TypeFor[sceneformat.ObjectOverride]():            92,
+		reflect.TypeFor[sceneformat.ObjectOverride]():            93,
 		reflect.TypeFor[sceneformat.ShaderParamsDoc]():           5,
 		reflect.TypeFor[sceneformat.ConnectionDoc]():             7,
 	}

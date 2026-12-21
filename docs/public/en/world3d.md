@@ -88,7 +88,7 @@ _ = inBounds
 
 ## Modular 3D `GridMap`
 
-Place reusable 3D mesh tiles on an integer `GridCoord{X, Y, Z}` lattice with 24 axis-aligned cube orientations (`GridOrientationMat4`, `RotateGridOrientation`, `FindGridOrientation`), fast collision box extraction, chunk-culled raycasting (chunks are sorted along the ray and the occupied cells of each are tested), cell enumeration (`EachCell`), sorted library inspection (`MeshLibrary.Items`), and frustum-culled instanced batches. `LoadMeshLibraryFromGLTF` reads both `.gltf` JSON and binary `.glb` mesh libraries:
+Place reusable 3D mesh tiles on an integer `GridCoord{X, Y, Z}` lattice with 24 axis-aligned cube rotations plus their 24 mirror images (orientations 24 to 47 negate the tile's local X before rotating; `GridOrientationMat4`, `RotateGridOrientation`, `MirrorGridOrientation`, `FindGridOrientation`), fast collision box extraction, chunk-culled raycasting (chunks are sorted along the ray and the occupied cells of each are tested), cell enumeration (`EachCell`), sorted library inspection (`MeshLibrary.Items`), and frustum-culled instanced batches. `LoadMeshLibraryFromGLTF` reads both `.gltf` JSON and binary `.glb` mesh libraries. Each top-level node becomes one tile named after it, merged with its child nodes as `MeshTileDef.Parts` placed by their node transforms; the top node's rotation and scale apply but its translation, which only lays the kit out in the authoring file, does not. `BuildInstances` emits one instance per part, and mirrored instances have a negative determinant, so renderers flip their winding:
 
 ```go
 lib, err := world3d.LoadMeshLibraryFromGLTF(gltfBytes) // or world3d.NewMeshLibrary()

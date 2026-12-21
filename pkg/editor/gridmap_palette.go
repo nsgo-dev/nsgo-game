@@ -28,7 +28,7 @@ type GridMapPalette struct {
 	MeshLibrary string
 	// Floor is the active integer floor height (Y coordinate).
 	Floor int
-	// Orientation is the active orientation index in 0..23.
+	// Orientation is the active orientation index in 0..47; 24..47 mirror the item.
 	Orientation uint8
 	// Items are the mesh library's items in ascending ID order.
 	Items []GridMapPaletteItem
@@ -105,8 +105,12 @@ type gridMapThumbTri struct {
 }
 
 func buildGridMapThumbnail(pal theme.Palette, doc *gltf.Document, def world3d.MeshTileDef) []gridMapThumbTri {
-	if doc != nil && int(def.MeshID) < len(doc.Meshes) {
-		if tris := extractGLTFThumbTris(pal, doc, int(def.MeshID), def.ID); len(tris) > 0 {
+	if doc != nil {
+		parts := def.Parts
+		if len(parts) == 0 {
+			parts = []world3d.MeshTilePart{{MeshID: def.MeshID, MaterialID: def.MaterialID, Transform: math3d.Mat4Identity()}}
+		}
+		if tris := extractGLTFThumbTris(pal, doc, parts, def.ID); len(tris) > 0 {
 			return tris
 		}
 	}
@@ -126,51 +130,18 @@ func rgbColor(r, g, b float64) core.Color {
 	return colorFromRGBA8(clamp(r), clamp(g), clamp(b), 255)
 }
 
-func extractGLTFThumbTris(pal theme.Palette, doc *gltf.Document, meshIdx int, tileID uint16) []gridMapThumbTri {
-	mesh := &doc.Meshes[meshIdx]
+// extractGLTFThumbTris returns the triangles of the meshes of doc that parts draws, each placed by its part's transform, fitted to the thumbnail space.
+func extractGLTFThumbTris(pal theme.Palette, doc *gltf.Document, parts []world3d.MeshTilePart, tileID uint16) []gridMapThumbTri {
 	bounds := math3d.AABBEmpty()
 	var raw [][3]math3d.Vec3
 	var colors []core.Color
 	const maxThumbTris = 160
 
-	for pi := range mesh.Primitives {
-		prim := &mesh.Primitives[pi]
-		if len(prim.Positions) < 3 {
+	for _, part := range parts {
+		if int(part.MeshID) >= len(doc.Meshes) {
 			continue
 		}
-		baseCol := gridMapTileColor(pal, tileID, 1)
-		if prim.Material >= 0 && prim.Material < len(doc.Materials) {
-			bc := doc.Materials[prim.Material].BaseColorFactor
-			if bc.X+bc.Y+bc.Z > 0.05 {
-				baseCol = rgbColor(float64(bc.X), float64(bc.Y), float64(bc.Z))
-			}
-		}
-		for _, pos := range prim.Positions {
-			bounds = bounds.ExpandPoint(pos)
-		}
-		triCount := len(prim.Indices) / 3
-		indexed := len(prim.Indices) >= 3
-		if !indexed {
-			triCount = len(prim.Positions) / 3
-		}
-		step := 1
-		if triCount > maxThumbTris {
-			step = (triCount + maxThumbTris - 1) / maxThumbTris
-		}
-		for t := 0; t < triCount; t += step {
-			var p0, p1, p2 math3d.Vec3
-			if indexed {
-				i0, i1, i2 := prim.Indices[t*3], prim.Indices[t*3+1], prim.Indices[t*3+2]
-				if int(i0) >= len(prim.Positions) || int(i1) >= len(prim.Positions) || int(i2) >= len(prim.Positions) {
-					continue
-				}
-				p0, p1, p2 = prim.Positions[i0], prim.Positions[i1], prim.Positions[i2]
-			} else {
-				p0, p1, p2 = prim.Positions[t*3], prim.Positions[t*3+1], prim.Positions[t*3+2]
-			}
-			raw = append(raw, [3]math3d.Vec3{p0, p1, p2})
-			colors = append(colors, baseCol)
-		}
+		raw, colors, bounds = appendGLTFThumbTris(pal, doc, &doc.Meshes[part.MeshID], part.Transform, tileID, maxThumbTris, raw, colors, bounds)
 	}
 	if len(raw) == 0 || bounds.Empty() {
 		return nil
@@ -192,6 +163,58 @@ func extractGLTFThumbTris(pal theme.Palette, doc *gltf.Document, meshIdx int, ti
 		}
 	}
 	return out
+}
+
+// appendGLTFThumbTris appends up to about maxTris triangles of mesh, placed by xform, with their colors to raw and colors, grows bounds by its placed vertices, and returns all three.
+func appendGLTFThumbTris(pal theme.Palette, doc *gltf.Document, mesh *gltf.Mesh, xform math3d.Mat4, tileID uint16, maxTris int, raw [][3]math3d.Vec3, colors []core.Color, bounds math3d.AABB) ([][3]math3d.Vec3, []core.Color, math3d.AABB) {
+	// A mirroring transform reverses each triangle's winding; swapping two corners keeps its front face outward.
+	c0 := math3d.Vec3{X: xform[0], Y: xform[1], Z: xform[2]}
+	c1 := math3d.Vec3{X: xform[4], Y: xform[5], Z: xform[6]}
+	c2 := math3d.Vec3{X: xform[8], Y: xform[9], Z: xform[10]}
+	mirrored := c0.Dot(c1.Cross(c2)) < 0
+	for pi := range mesh.Primitives {
+		prim := &mesh.Primitives[pi]
+		if len(prim.Positions) < 3 {
+			continue
+		}
+		baseCol := gridMapTileColor(pal, tileID, 1)
+		if prim.Material >= 0 && prim.Material < len(doc.Materials) {
+			bc := doc.Materials[prim.Material].BaseColorFactor
+			if bc.X+bc.Y+bc.Z > 0.05 {
+				baseCol = rgbColor(float64(bc.X), float64(bc.Y), float64(bc.Z))
+			}
+		}
+		for _, pos := range prim.Positions {
+			bounds = bounds.ExpandPoint(xform.TransformPoint(pos))
+		}
+		triCount := len(prim.Indices) / 3
+		indexed := len(prim.Indices) >= 3
+		if !indexed {
+			triCount = len(prim.Positions) / 3
+		}
+		step := 1
+		if triCount > maxTris {
+			step = (triCount + maxTris - 1) / maxTris
+		}
+		for t := 0; t < triCount; t += step {
+			var p0, p1, p2 math3d.Vec3
+			if indexed {
+				i0, i1, i2 := prim.Indices[t*3], prim.Indices[t*3+1], prim.Indices[t*3+2]
+				if int(i0) >= len(prim.Positions) || int(i1) >= len(prim.Positions) || int(i2) >= len(prim.Positions) {
+					continue
+				}
+				p0, p1, p2 = prim.Positions[i0], prim.Positions[i1], prim.Positions[i2]
+			} else {
+				p0, p1, p2 = prim.Positions[t*3], prim.Positions[t*3+1], prim.Positions[t*3+2]
+			}
+			if mirrored {
+				p1, p2 = p2, p1
+			}
+			raw = append(raw, [3]math3d.Vec3{xform.TransformPoint(p0), xform.TransformPoint(p1), xform.TransformPoint(p2)})
+			colors = append(colors, baseCol)
+		}
+	}
+	return raw, colors, bounds
 }
 
 func boxThumbTris(pal theme.Palette, bounds math3d.AABB, tileID uint16) []gridMapThumbTri {
@@ -241,6 +264,7 @@ func drawGridMapThumbnail(d *core.Drawing, pal theme.Palette, item GridMapPalett
 		return
 	}
 	rot := world3d.GridOrientationMat4(orient)
+	mirrored := world3d.GridOrientationIsMirrored(orient)
 	// Fixed isometric camera basis looking toward origin from (+1, +0.9, +1).
 	yaw := math.Pi / 4
 	pitch := 0.58
@@ -277,6 +301,10 @@ func drawGridMapThumbnail(d *core.Drawing, pal theme.Palette, item GridMapPalett
 			continue
 		}
 		n = n.Norm()
+		if mirrored {
+			// A mirrored orientation reverses the winding, so the cross product points inward.
+			n = n.Neg()
+		}
 		if n.Dot(fwd) <= 0 {
 			continue
 		}

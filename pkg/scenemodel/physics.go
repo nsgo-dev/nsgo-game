@@ -35,6 +35,8 @@ type Physics struct {
 	TriMeshes map[string]*physics3d.TriMeshCollider
 	// Heightfields maps each scene object ID with a static heightfield collider to its *physics3d.HeightfieldCollider in World.
 	Heightfields map[string]*physics3d.HeightfieldCollider
+	// GridMapBodies maps each grid map object with sceneformat.ObjectDoc.GridMapColliders "boxes" to its static box bodies in World, as world3d.GridMap.AddCollidersToWorld makes them; a "mesh" grid map's collider is in TriMeshes.
+	GridMapBodies map[string][]*physics3d.Body
 	// Joints maps each scene object ID with an active joint3d component to its physics3d.Joint3D in World.
 	Joints map[string]physics3d.Joint3D
 	// Hitboxes maps the model node path "<objectID>/<bone>" of each skin joint with glTF collider nodes under it (sceneformat.Physics3DHitbox) to the kinematic trigger body in World that follows the joint. A ray cast or overlap query reports it with that path as the body's Tag.
@@ -95,7 +97,7 @@ type physicsCheckpoint struct {
 	jointOrder []string
 }
 
-// BuildPhysics builds the body3d/collider3d/trigger3d/joint3d/collisionIgnore3d components of the scene b was built from, plus b.CSGColliders and terrain heightfields, into a physics3d world whose dynamic and kinematic bodies drive b.Objects nodes.
+// BuildPhysics builds the body3d/collider3d/trigger3d/joint3d/collisionIgnore3d components of the scene b was built from, plus b.CSGColliders, terrain heightfields and the static colliders of grid map objects that set gridMapColliders, into a physics3d world whose dynamic and kinematic bodies drive b.Objects nodes.
 //
 // CSG colliders enter the world as static triangle meshes at their nodes' pose when BuildPhysics runs (it calls b.RefreshCSGColliders first). They do not follow their nodes afterwards, so a CSG object that moves while the world runs, such as one under a kinematic body or an animated parent, collides where it was when the world was built; build the world again, or give the moving part a collider3d with a kinematic body3d, to collide with it where it is.
 //
@@ -205,19 +207,20 @@ func BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver scen
 	}
 
 	p := &Physics{
-		World:        built3D.World,
-		Bodies:       built3D.Bodies,
-		TriMeshes:    built3D.TriMeshes,
-		Heightfields: built3D.Heightfields,
-		Joints:       built3D.Joints,
-		Hitboxes:     hitboxes,
-		hitboxes:     hitboxNodes,
-		built:        b,
-		fixedStep:    fixedStep,
-		bindings:     bindings,
-		jointOrder:   slices.Clone(built3D.JointOrder),
-		jointIgnores: built3D.JointStaticIgnores,
-		onFixedGrid:  true,
+		World:         built3D.World,
+		Bodies:        built3D.Bodies,
+		TriMeshes:     built3D.TriMeshes,
+		Heightfields:  built3D.Heightfields,
+		GridMapBodies: built3D.GridMapBodies,
+		Joints:        built3D.Joints,
+		Hitboxes:      hitboxes,
+		hitboxes:      hitboxNodes,
+		built:         b,
+		fixedStep:     fixedStep,
+		bindings:      bindings,
+		jointOrder:    slices.Clone(built3D.JointOrder),
+		jointIgnores:  built3D.JointStaticIgnores,
+		onFixedGrid:   true,
 	}
 	p.SyncHitboxes()
 	p.saveCheckpoint(0)
@@ -555,6 +558,28 @@ func (r *physicsAssetResolver) Terrain(p string) (*world3d.Heightmap, error) {
 		}
 	}
 	return nil, fmt.Errorf("terrain %q requires a TerrainResolver or FileResolver", p)
+}
+
+// GridMap loads the grid map file p for grid map colliders, preferring the caller's resolver and falling back to b's ModelResolver (such as *Assets).
+func (r *physicsAssetResolver) GridMap(p string) (*world3d.GridMapDoc, error) {
+	if r.caller != nil {
+		if gr, ok := r.caller.(sceneformat.GridMapResolver); ok {
+			return gr.GridMap(p)
+		}
+		if fr, ok := r.caller.(sceneformat.FileResolver); ok {
+			data, err := fr.ReadFile(p)
+			if err != nil {
+				return nil, err
+			}
+			return world3d.ParseGridMapWith(data, p)
+		}
+	}
+	if r.models != nil {
+		if gr, ok := r.models.(sceneformat.GridMapResolver); ok {
+			return gr.GridMap(p)
+		}
+	}
+	return nil, fmt.Errorf("gridMap %q requires a GridMapResolver or FileResolver", p)
 }
 
 func (r *physicsAssetResolver) PhysicsMaterial(p string) (*resource.PhysicsMaterial, error) {

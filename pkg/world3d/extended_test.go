@@ -43,9 +43,9 @@ func TestGridOrientations(t *testing.T) {
 		}
 	}
 
-	// Modulo wraparound check.
-	if world3d.GridOrientationMat4(25) != world3d.GridOrientationMat4(1) {
-		t.Fatalf("expected orientation 25 to wrap to 1")
+	// Modulo wraparound check: indices past the 48 rotations and mirror images wrap.
+	if world3d.GridOrientationMat4(49) != world3d.GridOrientationMat4(1) {
+		t.Fatalf("expected orientation 49 to wrap to 1")
 	}
 }
 
