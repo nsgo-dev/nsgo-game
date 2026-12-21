@@ -191,6 +191,8 @@ Fields on `Sprite`:
 | `Mask` | Optional `*Mask` clipping the sprite to a rectangle (`RectMask`), rounded rectangle (`RoundRectMask`), circle (`CircleMask`), ellipse (`EllipseMask`), polygon (`PolygonMask`), arbitrary `*core.Path` (`PathMask`), or soft alpha texture (`AlphaMask`, composited via `core.OffscreenCanvas` + `CompositeDestinationIn`). Set `Inverse: true` or call `InvertMask(m)` to punch a cutout hole instead (`EvenOdd` outer-rect punch for geometric masks, `CompositeDestinationOut` for alpha and inverted `NonZero` path masks). |
 | `Z` | Draw order inside a `Batch`; higher `Z` draws on top of lower `Z`. |
 
+`NewSprite` starts the origin at the frame's pivot. A scene object's sprite keeps the pivot of whichever frame it shows, so an animation whose frames carry different pivots stays planted; an object's `originX` or `originY` replaces the pivot, and `sprite.ignorePivot: true` keeps them even when both are 0.
+
 A tinted sprite recolors only its own pixels: it draws with NSGo's `DrawTintedImageFrom`, which multiplies the image's channels by the tint before compositing with the default source-over mode, so transparent pixels leave what is under the sprite unchanged. `Tint` combines with `Alpha`, `Blend` and `Mask` in the same draw:
 
 ```go

@@ -2018,8 +2018,9 @@ func (m *sceneMerger) mergeSprite(st *sideTracker, ctx conflictCtx, prefix strin
 		b = &SpriteRef{}
 	}
 	return &SpriteRef{
-		Atlas: mergeScalar(m, st, ctx, prefix+".atlas", b.Atlas, ours.Atlas, theirs.Atlas),
-		Frame: mergeScalar(m, st, ctx, prefix+".frame", b.Frame, ours.Frame, theirs.Frame),
+		Atlas:       mergeScalar(m, st, ctx, prefix+".atlas", b.Atlas, ours.Atlas, theirs.Atlas),
+		Frame:       mergeScalar(m, st, ctx, prefix+".frame", b.Frame, ours.Frame, theirs.Frame),
+		IgnorePivot: mergeScalar(m, st, ctx, prefix+".ignorePivot", b.IgnorePivot, ours.IgnorePivot, theirs.IgnorePivot),
 	}
 }
 

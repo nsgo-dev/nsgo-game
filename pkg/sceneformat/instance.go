@@ -1722,8 +1722,7 @@ func buildSubtreeObject(
 		} else {
 			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY, sp.SkewX, sp.SkewY = decomposeSpriteTransform(bo.World)
 		}
-		sp.OriginX = od.OriginX
-		sp.OriginY = od.OriginY
+		sp.OriginX, sp.OriginY = od.SpriteOrigin(frame)
 		sp.FlipX = od.FlipX
 		sp.FlipY = od.FlipY
 		sp.Z = z
@@ -3089,7 +3088,7 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 			} else {
 				sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY, sp.SkewX, sp.SkewY = decomposeSpriteTransform(bo.World)
 			}
-			sp.OriginX, sp.OriginY = od.OriginX, od.OriginY
+			sp.OriginX, sp.OriginY = od.SpriteOrigin(sp.Frame)
 			sp.FlipX, sp.FlipY = od.FlipX, od.FlipY
 			sp.Z = z
 			bo.syncSpriteAppearance()

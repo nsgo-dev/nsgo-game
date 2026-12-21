@@ -1164,8 +1164,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		} else {
 			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY, sp.SkewX, sp.SkewY = decomposeSpriteTransform(bo.World)
 		}
-		sp.OriginX = od.OriginX
-		sp.OriginY = od.OriginY
+		sp.OriginX, sp.OriginY = od.SpriteOrigin(frame)
 		sp.FlipX = od.FlipX
 		sp.FlipY = od.FlipY
 		sp.Z = z
@@ -1991,7 +1990,7 @@ func (bo *BuiltObject) syncMaterial() {
 	bo.syncEmitterAppearance()
 }
 
-// Sync recomputes the object's World, WorldZ, WorldAlpha, WorldModulate and WorldVisible from its document and its parent's, copies its transform (including skew/shear), sprite frame (when found in Atlas), origin, flip, alpha, modulate, Z and visibility onto its sprite, emitter, skeleton, tiling sprite, nine-slice and graphics, incrementally updates any dynamic nav_obstacle2d components on BuiltScene.TiledNavMesh2D, pushes any attached remote_transform2d components in the subtree, and does the same for its descendants, so an edit to the document fields of a built object, such as one an animation makes, shows on the next Draw.
+// Sync recomputes the object's World, WorldZ, WorldAlpha, WorldModulate and WorldVisible from its document and its parent's, copies its transform (including skew/shear), sprite frame (when found in Atlas), origin (ObjectDoc.SpriteOrigin), flip, alpha, modulate, Z and visibility onto its sprite, emitter, skeleton, tiling sprite, nine-slice and graphics, incrementally updates any dynamic nav_obstacle2d components on BuiltScene.TiledNavMesh2D, pushes any attached remote_transform2d components in the subtree, and does the same for its descendants, so an edit to the document fields of a built object, such as one an animation makes, shows on the next Draw.
 func (bo *BuiltObject) Sync() bool {
 	var ok bool
 	var zChanged bool
@@ -2042,7 +2041,7 @@ func (bo *BuiltObject) syncNode(zChanged *bool) bool {
 				sp.Frame = frame
 			}
 		}
-		sp.OriginX, sp.OriginY = od.OriginX, od.OriginY
+		sp.OriginX, sp.OriginY = od.SpriteOrigin(sp.Frame)
 		sp.FlipX, sp.FlipY = od.FlipX, od.FlipY
 		sp.Z = newZ
 		bo.syncSpriteAppearance()
@@ -2075,6 +2074,16 @@ func (bo *BuiltObject) syncNode(zChanged *bool) bool {
 		}
 	}
 	return ok
+}
+
+// SetSpriteFrame shows frame on the object's sprite and names it in the document's sprite reference, moving the sprite's origin to the frame's pivot unless the object sets its own (ObjectDoc.SpriteOrigin), so a frame change keeps the new frame's pivot at the object's position. Unlike Sync it touches nothing else, which suits a per-frame animation track. It does nothing for an object without a sprite.
+func (bo *BuiltObject) SetSpriteFrame(frame sprite.Frame) {
+	if bo == nil || bo.Sprite == nil || bo.Doc == nil || bo.Doc.Sprite == nil {
+		return
+	}
+	bo.Doc.Sprite.Frame = frame.Name
+	bo.Sprite.Frame = frame
+	bo.Sprite.OriginX, bo.Sprite.OriginY = bo.Doc.SpriteOrigin(frame)
 }
 
 // SetParticleQuality sets the quality level every built effect player compares its emitters' minQuality against, such as the level quality.Selector currently picks. BuiltScene.Update steps players whose emitters are below the level without emitting, and BuiltScene.Draw skips them.

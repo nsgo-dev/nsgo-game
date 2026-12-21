@@ -40,7 +40,11 @@ func spriteFieldsFiltered(
 		return spriteChoice{}
 	}
 	setSprite := func(c spriteChoice) {
-		ed.report(ed.SetObjectSprite(objID, &sceneformat.SpriteRef{Atlas: c.atlas, Frame: c.frame}))
+		ref := &sceneformat.SpriteRef{Atlas: c.atlas, Frame: c.frame}
+		if o := object(); o != nil && o.Sprite != nil {
+			ref.IgnorePivot = o.Sprite.IgnorePivot
+		}
+		ed.report(ed.SetObjectSprite(objID, ref))
 	}
 
 	var rows []core.Node
