@@ -684,6 +684,7 @@ func (p *TimelinePlayer) finish(reason Reason, notify bool) {
 	}
 	p.stopAllMusic(0)
 	p.stopAllNestedMusic(0)
+	p.finishLipSync(notify)
 	if p.dialogue.Active {
 		p.dialogue = DialogueLine{}
 		if p.target.OnDialogue != nil {

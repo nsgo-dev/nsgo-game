@@ -279,7 +279,7 @@ type Track struct {
 	Name string `yaml:"name,omitempty"`
 	// Kind selects what the track drives: "camera", "actor", "dialogue", "sound", "music", "signal", "activation", "animation", "control", "ik", "aim", "splineik", "ragdoll", "copy", "driver", "parent", "spring", "simulation", "stretch" or a registered "<namespace>.<name>" track kind.
 	Kind TrackKind `yaml:"kind" schema:"required,minLength=1"`
-	// Target is the scene object ID driven by an "actor", "activation", "animation", "aim", "ragdoll", "copy", "driver" or "parent" track (required for those kinds), or an optional target object ID on a "control" or custom track.
+	// Target is the scene object ID driven by an "actor", "activation", "animation", "aim", "ragdoll", "copy", "driver" or "parent" track (required for those kinds), or an optional target object ID on a "control", "sound" or custom track.
 	Target string `yaml:"target,omitempty"`
 	// Property is the channel a "driver" track writes on its target: x, y, posZ, originX, originY, rotation, rotX, rotY, rotZ, scaleX, scaleY, scaleZ, alpha or <component>.<field> (required on "driver" tracks, refused on others).
 	Property string `yaml:"property,omitempty"`
@@ -377,7 +377,7 @@ type Clip struct {
 	Easing Easing `yaml:"easing,omitempty" schema:"enum=linear|easeIn|easeOut|easeInOut|hold|smooth|step|sine_in|sine_out|sine_in_out|quad_in|quad_out|quad_in_out|cubic_in|cubic_out|cubic_in_out|expo_in|expo_out|expo_in_out|back_in|back_out|back_in_out|bounce_in|bounce_out|bounce_in_out|elastic_in|elastic_out|elastic_in_out"`
 	// Action selects the operation on a camera track ("hold", "pan", "follow" in 2D; "shot", "move", "orbit", "dolly", "useCamera", "shake" in 3D) or actor track ("walk", "state", "drop", "patrol" in 2D; "move3d", "state" in 3D).
 	Action Action `yaml:"action,omitempty" schema:"enum=hold|pan|follow|shot|move|orbit|dolly|useCamera|shake|walk|state|drop|patrol|move3d"`
-	// Target is the scene object ID a camera clip holds on, pans to, follows, looks at, orbits or activates ("useCamera"), the goal object whose world position an "ik", "aim" or "stretch" clip uses, the source object whose world transform a "copy" clip copies, or an optional target object ID for a particle control clip.
+	// Target is the scene object ID a camera clip holds on, pans to, follows, looks at, orbits or activates ("useCamera"), the goal object whose world position an "ik", "aim" or "stretch" clip uses, the source object whose world transform a "copy" clip copies, or an optional target object ID for a particle control or "sound" lip-sync clip.
 	Target string `yaml:"target,omitempty"`
 	// Location lists the world location axes a "copy" clip copies from its source, as distinct letters from "xyz" such as "xz"; empty leaves location alone.
 	Location string `yaml:"location,omitempty"`
@@ -2014,6 +2014,9 @@ func checkDialogueClip(cPath, prefix string, cl *Clip) error {
 func checkSoundClip(cPath, prefix string, cl *Clip) error {
 	if cl.Easing != "" || cl.Action != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || hasExtendedClipFields(cl) {
 		return loaderr.Errorf(cPath, "remove fields that do not belong on a sound clip", "%s (sound): uses fields belonging to another track kind", prefix)
+	}
+	if cl.Target != "" && strings.TrimSpace(cl.Target) == "" {
+		return loaderr.Errorf(loaderr.Join(cPath, "target"), "set target to a non-blank scene object id or omit it", "%s (sound): target cannot be blank", prefix)
 	}
 	if strings.TrimSpace(cl.Source) == "" {
 		return loaderr.Errorf(loaderr.Join(cPath, "source"), "set source to an audio file path or URI", "%s (sound): requires source", prefix)

@@ -231,3 +231,133 @@ Plain: No lip-sync config here. #voice:aiko_01
 		t.Fatalf("live analyzer VN portrait = %+v, want aiko_aa / aa", pt)
 	}
 }
+
+type fakeVisemeVoicePlayer struct {
+	tracks map[string]sound.VisemeTrack
+}
+
+func (f *fakeVisemeVoicePlayer) PlayVoice(id string) (time.Duration, bool) {
+	tr, ok := f.tracks[id]
+	if !ok {
+		return 0, false
+	}
+	return tr.Duration, true
+}
+func (f *fakeVisemeVoicePlayer) StopVoice() {}
+func (f *fakeVisemeVoicePlayer) VoiceVisemes(id string) (sound.VisemeTrack, bool) {
+	tr, ok := f.tracks[id]
+	return tr, ok && len(tr.Frames) > 0
+}
+
+func TestPresenterLipSyncEdgeCasesChoicesSkipAndOverrides(t *testing.T) {
+	const sr = 48000
+	track := sound.AnalyzeVisemes(genVNCompositePCM(sr), sr, 1, 60)
+
+	// Verify EffectVoices implements VisemeVoicePlayer.
+	ev := &vn.EffectVoices{
+		Clips: map[string]vn.VoiceClip{
+			"line1": {Length: track.Duration, Visemes: track},
+		},
+	}
+	var _ vn.VisemeVoicePlayer = ev
+	if got, ok := ev.VoiceVisemes("line1"); !ok || len(got.Frames) != len(track.Frames) {
+		t.Fatalf("EffectVoices.VoiceVisemes(line1) = (%d frames, %v)", len(got.Frames), ok)
+	}
+
+	const castYAML = `version: 1
+characters:
+  - id: aiko
+    name: Aiko
+    mouthFrames:
+      - aiko_closed
+      - aiko_open
+    visemeFrames:
+      aa: aiko_char_aa
+    expressions:
+      - name: neutral
+        frame: aiko_neutral
+      - name: happy
+        frame: aiko_happy
+        visemeFrames:
+          aa: aiko_happy_aa
+`
+	cast, err := vn.ParseCast([]byte(castYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const yarn = `title: start
+---
+Aiko: Happy line! #expr:happy #voice:v1
+-> Choice A
+    Aiko: Silent follow-up!
+-> Choice B
+    Aiko: Another line.
+===
+`
+	script, err := dialogue.ParseYarn(yarn)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Expression-level viseme override, missing viseme fallback to MouthFrames, negative SeekVoice, past-duration BaseFrame restoration.
+	vp := &fakeVisemeVoicePlayer{tracks: map[string]sound.VisemeTrack{"v1": track}}
+	p := vn.New(script, cast, vn.Options{Voices: vp})
+	if err := p.Start("start"); err != nil {
+		t.Fatal(err)
+	}
+	// Negative SeekVoice clamps to 0 (silence -> mouthFrames[0] because "sil" not in visemeFrames).
+	p.SeekVoice(-100 * time.Millisecond)
+	if pt := p.Portraits()[0]; pt.Frame != "aiko_closed" || pt.Viseme != sound.VisemeSil {
+		t.Fatalf("SeekVoice(-100ms) portrait = %+v, want aiko_closed/sil", pt)
+	}
+	// Vowel aa uses expression-level override aiko_happy_aa over character-level aiko_char_aa.
+	p.SeekVoice(750 * time.Millisecond)
+	if pt := p.Portraits()[0]; pt.Frame != "aiko_happy_aa" || pt.Viseme != sound.VisemeAA {
+		t.Fatalf("expression override portrait = %+v, want aiko_happy_aa", pt)
+	}
+	// Past VisemeTrack.Duration restores BaseFrame cleanly.
+	p.SeekVoice(track.Duration + 200*time.Millisecond)
+	if pt := p.Portraits()[0]; pt.Frame != "aiko_happy" || pt.Viseme != sound.VisemeSil || pt.JawOpen != 0 {
+		t.Fatalf("past-duration portrait = %+v, want BaseFrame aiko_happy / sil", pt)
+	}
+
+	// 2. Live VoiceAnalyzer must stop animating during StepChoices and Skip mode.
+	an := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: sr, Channels: 1, FFTSize: 1024})
+	pcm := genVNCompositePCM(sr)
+	vowel := make([]float32, sr/2)
+	for i := range vowel {
+		vowel[i] = float32(pcm[sr/2+i])
+	}
+	for off := 0; off < len(vowel); off += 256 {
+		an.Process(vowel[off:min(off+256, len(vowel))])
+	}
+	pLive := vn.New(script, cast, vn.Options{VoiceAnalyzer: an, SkipUnread: true})
+	if err := pLive.Start("start"); err != nil {
+		t.Fatal(err)
+	}
+	if err := pLive.Update(16 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if pt := pLive.Portraits()[0]; pt.Frame != "aiko_happy_aa" {
+		t.Fatalf("live StepLine portrait = %+v, want aiko_happy_aa", pt)
+	}
+	// Turning on Skip mode must immediately stop live VoiceAnalyzer mouth animation.
+	pLive.SetSkip(true)
+	if pt := pLive.Portraits()[0]; pt.Frame != "aiko_happy" || pt.Viseme != sound.VisemeSil || pt.JawOpen != 0 {
+		t.Fatalf("Skip mode portrait = %+v, want BaseFrame aiko_happy / sil", pt)
+	}
+	pLive.SetSkip(false)
+
+	// Advance into StepChoices: live VoiceAnalyzer must NOT animate mouth while waiting on choices.
+	_ = pLive.Advance() // finish typewriter
+	_ = pLive.Advance() // reach choices
+	if len(pLive.Choices()) == 0 {
+		t.Fatal("expected pending choices")
+	}
+	if err := pLive.Update(16 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if pt := pLive.Portraits()[0]; pt.Frame != "aiko_happy" || pt.Viseme != sound.VisemeSil || pt.JawOpen != 0 {
+		t.Fatalf("StepChoices portrait = %+v, want BaseFrame aiko_happy / sil", pt)
+	}
+}

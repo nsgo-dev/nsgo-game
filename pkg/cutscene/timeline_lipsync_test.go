@@ -1,7 +1,9 @@
 package cutscene_test
 
 import (
+	"errors"
 	"math"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -236,5 +238,159 @@ tracks:
 	w := head.MorphWeights()
 	if w[2] < 0.45 || w[4] < 0.45 {
 		t.Fatalf("live VoiceAnalyzer cutscene morphs = %v, want viseme_aa & jawOpen >= 0.45", w)
+	}
+}
+
+func TestTimelineLipSyncFinishStopSkipOverlapAndValidation(t *testing.T) {
+	const sr = 48000
+	pcm := genCutsceneCompositePCM(sr)
+	// Clip holds open vowel "aa" right through the end of the cutscene (1s length).
+	vowelOnly := pcm[sr/2 : sr]
+	vowelTrack := sound.AnalyzeVisemes(vowelOnly, sr, 1, 60)
+
+	const cutYAML = `version: 2
+kind: timeline
+length: 500ms
+skippable: true
+tracks:
+  - id: voice
+    kind: sound
+    target: head
+    clips:
+      - start: 0s
+        duration: 500ms
+        source: audio/vowel.wav
+`
+	c, err := cutscene.Parse([]byte(cutYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Stop() mid-vowel resets morphs to baseline and fires OnVisemes silence.
+	built, head := buildCutsceneMorphHead(t)
+	var lastVis sound.VisemeWeights
+	player, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{
+		Scene3D:        &cutscene.Scene3DTarget{Built: built},
+		VisemeTracks:   map[string]sound.VisemeTrack{"audio/vowel.wav": vowelTrack},
+		LipSyncOptions: scenemodel.LipSyncOptions{AttackMs: -1, ReleaseMs: -1},
+		OnVisemes:      func(_ string, w sound.VisemeWeights) { lastVis = w },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.Play()
+	player.Update(250 * time.Millisecond)
+	if w := head.MorphWeights(); w[2] < 0.45 {
+		t.Fatalf("mid-vowel morphs = %v, want viseme_aa >= 0.45", w)
+	}
+	player.Stop()
+	if w := head.MorphWeights(); math.Abs(float64(w[0]-0.4)) > 1e-5 || w[2] != 0 || w[4] != 0 {
+		t.Fatalf("after Stop() morphs = %v, want baseline [0.4 0 0 0 0]", w)
+	}
+	if lastVis.Dominant != sound.VisemeSil || lastVis.JawOpen != 0 {
+		t.Fatalf("after Stop() OnVisemes = %+v, want silence", lastVis)
+	}
+
+	// 2. Skip() mid-vowel resets morphs to baseline and fires OnVisemes silence.
+	player.Reset()
+	player.Play()
+	player.Update(250 * time.Millisecond)
+	if !player.Skip() {
+		t.Fatal("Skip() returned false")
+	}
+	if w := head.MorphWeights(); math.Abs(float64(w[0]-0.4)) > 1e-5 || w[2] != 0 || w[4] != 0 {
+		t.Fatalf("after Skip() morphs = %v, want baseline [0.4 0 0 0 0]", w)
+	}
+	if lastVis.Dominant != sound.VisemeSil || lastVis.JawOpen != 0 {
+		t.Fatalf("after Skip() OnVisemes = %+v, want silence", lastVis)
+	}
+
+	// 3. Update() reaching Length finishes and resets morphs + OnVisemes to silence (never frozen open).
+	player.Reset()
+	player.Play()
+	player.Update(250 * time.Millisecond)
+	player.Update(250 * time.Millisecond)
+	if !player.Done() {
+		t.Fatal("expected player to be Done at Length")
+	}
+	if w := head.MorphWeights(); math.Abs(float64(w[0]-0.4)) > 1e-5 || w[2] != 0 || w[4] != 0 {
+		t.Fatalf("after Finished morphs = %v, want baseline [0.4 0 0 0 0]", w)
+	}
+	if lastVis.Dominant != sound.VisemeSil || lastVis.JawOpen != 0 {
+		t.Fatalf("after Finished OnVisemes = %+v, want silence", lastVis)
+	}
+
+	// 4. Whitespace-only clip.target on TrackSound is rejected.
+	const badTargetYAML = `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: sound
+    clips:
+      - start: 0s
+        duration: 500ms
+        target: "   "
+        source: audio/vowel.wav
+`
+	if _, err := cutscene.Parse([]byte(badTargetYAML)); err == nil || !strings.Contains(err.Error(), "blank") {
+		t.Fatalf("expected blank target error, got %v", err)
+	}
+
+	// 5. LoadVisemes error propagates wrapped as *TimelineFieldError.
+	sentinel := errors.New("decode failed")
+	_, err = cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{
+		LoadVisemes: func(string) (sound.VisemeTrack, error) {
+			return sound.VisemeTrack{}, sentinel
+		},
+	})
+	var fe *cutscene.TimelineFieldError
+	if !errors.As(err, &fe) || !errors.Is(err, sentinel) {
+		t.Fatalf("LoadVisemes error = %v, want *TimelineFieldError wrapping sentinel", err)
+	}
+
+	// 6. Overlapping voice clips on same target (later clip wins) and different targets (both fire independently).
+	sibTrack := sound.AnalyzeVisemes(pcm[sr:sr*3/2], sr, 1, 60)
+	const overlapYAML = `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: sound
+    clips:
+      - start: 0s
+        duration: 600ms
+        target: hero
+        source: audio/vowel.wav
+      - start: 100ms
+        duration: 600ms
+        target: ally
+        source: audio/vowel.wav
+      - start: 200ms
+        duration: 600ms
+        target: hero
+        source: audio/sib.wav
+`
+	oc, err := cutscene.Parse([]byte(overlapYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotByTarget := map[string]sound.Viseme{}
+	op, err := cutscene.NewTimelinePlayer(oc, cutscene.TimelineTarget{
+		VisemeTracks: map[string]sound.VisemeTrack{
+			"audio/vowel.wav": vowelTrack,
+			"audio/sib.wav":   sibTrack,
+		},
+		OnVisemes: func(target string, w sound.VisemeWeights) {
+			gotByTarget[target] = w.Dominant
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.Seek(400 * time.Millisecond)
+	if gotByTarget["hero"] != sound.VisemeSS {
+		t.Fatalf("overlapping hero viseme at 400ms = %s, want SS (later clip)", gotByTarget["hero"])
+	}
+	if gotByTarget["ally"] != sound.VisemeAA {
+		t.Fatalf("concurrent ally viseme at 400ms = %s, want aa", gotByTarget["ally"])
 	}
 }
