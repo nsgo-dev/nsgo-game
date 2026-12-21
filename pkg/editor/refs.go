@@ -306,7 +306,7 @@ func moveProjectPaths(f *project.File, move func(*string)) {
 	f.EachPath(func(_ string, p *string) { move(p) })
 }
 
-// moveScenePaths applies move to every file path doc holds: the scene it inherits, its navigation mesh file, environment sky HDR, tilemap sources and tileset files, and the scenes, prefabs, materials, models, grid maps, particles, 3D particles, reflection probes, light probe grids, skeletal rigs, and component FieldScene/FieldResource fields of objects and overrides.
+// moveScenePaths applies move to every file path doc holds: the scene it inherits, its navigation mesh file, environment sky HDR, tilemap sources and tileset files, and the scenes, prefabs, materials, models, grid maps, particles, 3D particles, reflection probes, light probe grids, occluder models, skeletal rigs, and component FieldScene/FieldResource fields of objects and overrides.
 func moveScenePaths(doc *sceneformat.SceneDoc, reg *sceneformat.ComponentRegistry, move func(*string)) {
 	if doc == nil {
 		return
@@ -354,6 +354,9 @@ func moveScenePaths(doc *sceneformat.SceneDoc, reg *sceneformat.ComponentRegistr
 			}
 			if o.LightProbeGrid != nil {
 				move(&o.LightProbeGrid.Data)
+			}
+			if o.Occluder != nil {
+				move(&o.Occluder.Model)
 			}
 			moveComponentPaths(o.Components, reg, move)
 			moveOverrides(o.Overrides, reg, move)
@@ -405,7 +408,7 @@ func moveComponentPaths(comps map[string]any, reg *sceneformat.ComponentRegistry
 	}
 }
 
-// moveOverrides applies move to the prefab, material, model, gridMap, particles, particles3d, reflectionProbe, lightProbeGrid, skeletal rig, and component FieldScene/FieldResource paths of every override in ovs.
+// moveOverrides applies move to the prefab, material, model, gridMap, particles, particles3d, reflectionProbe, lightProbeGrid, occluder model, skeletal rig, and component FieldScene/FieldResource paths of every override in ovs.
 func moveOverrides(ovs map[string]sceneformat.ObjectOverride, reg *sceneformat.ComponentRegistry, move func(*string)) {
 	for id, ov := range ovs {
 		for _, p := range []**string{&ov.Prefab, &ov.Material, &ov.Model, &ov.GridMap, &ov.Terrain} {
@@ -434,6 +437,11 @@ func moveOverrides(ovs map[string]sceneformat.ObjectOverride, reg *sceneformat.C
 			cp := ov.LightProbeGrid.Clone()
 			move(&cp.Data)
 			ov.LightProbeGrid = cp
+		}
+		if ov.Occluder != nil {
+			cp := cloneOccluderDoc(ov.Occluder)
+			move(&cp.Model)
+			ov.Occluder = cp
 		}
 		moveComponentPaths(ov.Components, reg, move)
 		ovs[id] = ov

@@ -1444,7 +1444,7 @@ type ObjectDoc struct {
 	GridMap string `yaml:"gridMap,omitempty"`
 	// Terrain optionally names a terrain height and material file (*.terrain.yaml or *.terrain.yml). It cannot be combined with Mesh, Model or GridMap. Version 4.
 	Terrain string `yaml:"terrain,omitempty"`
-	// Occluder optionally marks this 3D object as an occluder for render3d.OcclusionBuffer, using either its own 3D geometry (mode "model") or an explicit local-space box (mode "box"). Version 2.
+	// Occluder optionally marks this 3D object as an occluder for render3d.OcclusionBuffer, using its own 3D geometry (mode "model"), an explicit local-space box (mode "box") or occlusion-only geometry that is never drawn (mode "mesh", version 4). Version 2.
 	Occluder *OccluderDoc `yaml:"occluder,omitempty"`
 	// CastShadow selects how this 3D object participates in shadow and main passes: "on" (default), "off", "doubleSided" or "only". Version 4.
 	CastShadow CastShadowMode `yaml:"castShadow,omitempty" schema:"enum=on|off|doubleSided|only"`
@@ -1847,17 +1847,23 @@ const (
 	OccluderModel OccluderMode = "model"
 	// OccluderBox uses an explicit local-space solid box (Center, Size) transformed by the object's world matrix as an occluder.
 	OccluderBox OccluderMode = "box"
+	// OccluderMesh uses occlusion-only geometry from a glTF node or model (OccluderDoc.Node, OccluderDoc.Model) that the renderer never draws, such as a low-polygon proxy kept inside a detailed visible mesh. Version 4.
+	OccluderMesh OccluderMode = "mesh"
 )
 
 // OccluderDoc marks a 3D object as an occluder that hides objects behind it in render3d.OcclusionBuffer (ObjectDoc.Occluder). Version 2.
 type OccluderDoc struct {
-	// Mode selects the occluder geometry: "model" (the object's own Mesh or Model) or "box" (an explicit local-space solid box).
-	Mode OccluderMode `yaml:"mode" schema:"required,enum=model|box"`
+	// Mode selects the occluder geometry: "model" (the object's own Mesh or Model), "box" (an explicit local-space solid box) or "mesh" (occlusion-only geometry from Model or Node, never drawn; version 4).
+	Mode OccluderMode `yaml:"mode" schema:"required,enum=model|box|mesh"`
+	// Model is the optional slash-separated path from the project root to the .gltf, .glb, .obj or .stl file a "mesh" occluder takes its geometry from, placed in the object's local space as the file's nodes place it; "" takes it from the object's own Model, which then requires Node. Only valid when Mode is "mesh". Version 4.
+	Model string `yaml:"model,omitempty"`
+	// Node names the glTF node of Model (or of the object's own Model) whose triangles, with those of its descendants, a "mesh" occluder uses; "" uses every node of Model's scene. A node of the object's own model is placed relative to the geometry the object draws and is never drawn itself. Only valid when Mode is "mesh". Version 4.
+	Node string `yaml:"node,omitempty"`
 	// Center is the optional local-space center [x, y, z] of a "box" occluder; nil centers it at the object's origin. Only valid when Mode is "box".
 	Center *[3]float32 `yaml:"center,omitempty,flow"`
 	// Size is the optional local-space dimensions [width, height, depth] of a "box" occluder; nil defaults to [1, 1, 1], scaled by the object's transform. When set, every axis must be positive. Only valid when Mode is "box".
 	Size *[3]float32 `yaml:"size,omitempty,flow"`
-	// DoubleSided rasterizes both front and back faces of a "model" occluder when true.
+	// DoubleSided rasterizes both front and back faces of a "model" or "mesh" occluder when true.
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 }
 
@@ -3018,6 +3024,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 	if version < 4 && o.MaterialOverlay {
 		return fieldErr(at(path, "materialOverlay"), "sceneformat: %s: materialOverlay needs version 4, not %d", where, version)
 	}
+	if version < 4 && o.Occluder != nil && o.Occluder.Mode == OccluderMesh {
+		return fieldErr(at(path, "occluder", "mode"), "sceneformat: %s: occluder mode %q needs version 4, not %d", where, OccluderMesh, version)
+	}
 	if !isFinite(o.Depth) || o.Depth < 0 {
 		return fieldErr(at(path, "depth"), "sceneformat: %s depth %v must be finite and non-negative", where, o.Depth)
 	}
@@ -3995,13 +4004,28 @@ func validateModel(p []string, where string, o *ObjectDoc) error {
 // validateOccluder checks the fields of occ at path p.
 func validateOccluder(p []string, where string, occ *OccluderDoc) error {
 	switch occ.Mode {
-	case OccluderModel:
+	case OccluderModel, OccluderMesh:
 		if occ.Center != nil {
 			return fieldErr(at(p, "center"), "sceneformat: %s occluder center requires mode %q", where, OccluderBox)
 		}
 		if occ.Size != nil {
 			return fieldErr(at(p, "size"), "sceneformat: %s occluder size requires mode %q", where, OccluderBox)
 		}
+		if occ.Mode == OccluderModel {
+			break
+		}
+		if occ.Model != "" {
+			if !validFilePath(occ.Model) {
+				return fieldErr(at(p, "model"), "sceneformat: %s occluder model %q must be a slash-separated path relative to the project root", where, occ.Model)
+			}
+			if !IsModelPath(occ.Model) {
+				return fieldErr(at(p, "model"), "sceneformat: %s occluder model %q must be a model file ending in .gltf, .glb, .obj or .stl", where, occ.Model)
+			}
+		}
+		if occ.Model == "" && occ.Node == "" {
+			return fieldErr(at(p, "node"), "sceneformat: %s occluder mode %q needs node or model; to occlude with the geometry the object draws, use mode %q", where, OccluderMesh, OccluderModel)
+		}
+		return nil
 	case OccluderBox:
 		if occ.Center != nil {
 			for _, v := range *occ.Center {
@@ -4021,12 +4045,18 @@ func validateOccluder(p []string, where string, occ *OccluderDoc) error {
 			}
 		}
 	default:
-		return fieldErr(at(p, "mode"), "sceneformat: %s occluder mode %q must be %q or %q", where, occ.Mode, OccluderModel, OccluderBox)
+		return fieldErr(at(p, "mode"), "sceneformat: %s occluder mode %q must be %q, %q or %q", where, occ.Mode, OccluderModel, OccluderBox, OccluderMesh)
+	}
+	if occ.Model != "" {
+		return fieldErr(at(p, "model"), "sceneformat: %s occluder model requires mode %q", where, OccluderMesh)
+	}
+	if occ.Node != "" {
+		return fieldErr(at(p, "node"), "sceneformat: %s occluder node requires mode %q", where, OccluderMesh)
 	}
 	return nil
 }
 
-// CheckObjectModel checks the fields of o that say what it draws in 3D and how it occludes, as Validate checks them in a version 2 scene: Mesh is "" or one of MeshPrimitives, Model is "" or a slash-separated path to a .gltf or .glb file, Mesh and Model are not both set, nor CSG with Mesh, Model, GridMap or Terrain, nor ModelNode and ModelMesh, ModelNode, ModelMesh and MorphWeights require Model, Occluder (when set) is valid with mode "model" requiring Mesh or Model, and Array (when set) has a count from 1 to MaxArrayCount and finite vectors, requires Mesh or Model and is not combined with GridMap, Terrain or CSG. It does not check o's descendants, and lets a caller such as an editor refuse an object before it reaches a document.
+// CheckObjectModel checks the fields of o that say what it draws in 3D and how it occludes, as Validate checks them in a version 2 scene: Mesh is "" or one of MeshPrimitives, Model is "" or a slash-separated path to a .gltf or .glb file, Mesh and Model are not both set, nor CSG with Mesh, Model, GridMap or Terrain, nor ModelNode and ModelMesh, ModelNode, ModelMesh and MorphWeights require Model, Occluder (when set) is valid with mode "model" requiring Mesh or Model and mode "mesh" naming no model file requiring Model, and Array (when set) has a count from 1 to MaxArrayCount and finite vectors, requires Mesh or Model and is not combined with GridMap, Terrain or CSG. It does not check o's descendants, and lets a caller such as an editor refuse an object before it reaches a document.
 func CheckObjectModel(o *ObjectDoc) error {
 	where := fmt.Sprintf("object %q", o.ID)
 	if err := validateModel(nil, where, o); err != nil {
@@ -4038,7 +4068,7 @@ func CheckObjectModel(o *ObjectDoc) error {
 	return checkModelRefs(nil, where, o)
 }
 
-// checkModelRefs checks that o's ModelNode, ModelMesh, ModelLights, ModelLightIntensity, model-mode Occluder and Fur refer to geometry o has, which an override may set alone on an object of another file and so is only checked on a whole object.
+// checkModelRefs checks that o's ModelNode, ModelMesh, ModelLights, ModelLightIntensity, model-mode and mesh-mode Occluder and Fur refer to geometry o has, which an override may set alone on an object of another file and so is only checked on a whole object.
 func checkModelRefs(p []string, where string, o *ObjectDoc) error {
 	if o.Model == "" {
 		switch {
@@ -4056,6 +4086,12 @@ func checkModelRefs(p []string, where string, o *ObjectDoc) error {
 	}
 	if o.Occluder != nil && o.Occluder.Mode == OccluderModel && o.Mesh == "" && o.Model == "" {
 		return fieldErr(at(p, "occluder", "mode"), "sceneformat: %s occluder mode %q requires mesh or model", where, OccluderModel)
+	}
+	if o.Occluder != nil && o.Occluder.Mode == OccluderMesh && o.Occluder.Model == "" && o.Model == "" {
+		return fieldErr(at(p, "occluder", "node"), "sceneformat: %s occluder node %q requires model or occluder model", where, o.Occluder.Node)
+	}
+	if o.Occluder != nil && o.Occluder.Mode == OccluderMesh && o.Occluder.Model != "" && o.Occluder.Model == o.Model && o.Occluder.Node == "" {
+		return fieldErr(at(p, "occluder", "node"), "sceneformat: %s occluder model %q is the model the object draws; name its occluder node, or use mode %q", where, o.Model, OccluderModel)
 	}
 	if o.Array != nil && o.Mesh == "" && o.Model == "" {
 		return fieldErr(at(p, "array"), "sceneformat: %s array requires mesh or model", where)

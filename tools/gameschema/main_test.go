@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -274,6 +275,7 @@ func TestSceneSchemaV3Shape(t *testing.T) {
 	if obj := s.Definitions["ObjectDoc"]; obj != nil && (obj.Property("light") != nil || obj.Property("camera") != nil) {
 		t.Error("version 3 ObjectDoc has version 4 light or camera key")
 	}
+	checkMeshOccluderSchema(t, s, false)
 	for _, name := range []string{"LayerDoc", "LayerOverride"} {
 		def := s.Definitions[name]
 		if def == nil || def.Description == "" {
@@ -283,6 +285,23 @@ func TestSceneSchemaV3Shape(t *testing.T) {
 			if p := def.Property(key); p == nil || p.Description == "" {
 				t.Errorf("version 3 %s.%s = %+v, want one with a description", name, key, p)
 			}
+		}
+	}
+}
+
+// checkMeshOccluderSchema checks that scene schema s's OccluderDoc offers the "mesh" mode and its model and node keys exactly when want is set, as Validate accepts them only from version 4.
+func checkMeshOccluderSchema(t *testing.T, s *jsonschema.Schema, want bool) {
+	t.Helper()
+	occ := s.Definitions["OccluderDoc"]
+	if occ == nil || occ.Property("mode") == nil {
+		t.Fatalf("OccluderDoc = %+v, want one with mode", occ)
+	}
+	if got := slices.Contains(occ.Property("mode").Enum, any(string(sceneformat.OccluderMesh))); got != want {
+		t.Errorf("OccluderDoc mode enum %v has mesh = %v, want %v", occ.Property("mode").Enum, got, want)
+	}
+	for _, key := range []string{"model", "node"} {
+		if got := occ.Property(key) != nil; got != want {
+			t.Errorf("OccluderDoc has %s = %v, want %v", key, got, want)
 		}
 	}
 }
@@ -317,6 +336,7 @@ func TestSceneSchemaV4Shape(t *testing.T) {
 			}
 		}
 	}
+	checkMeshOccluderSchema(t, s, true)
 	badLimitsYAML := []byte("version: 4\nlayers:\n  - name: level\n    objects:\n      - id: crate\n        limits:\n          bogus: {min: 0}\n")
 	if err := s.ValidateYAML(badLimitsYAML); err == nil {
 		t.Fatal("version 4 schema accepted unknown limits property key")

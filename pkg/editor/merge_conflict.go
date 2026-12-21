@@ -2276,6 +2276,10 @@ func applyOccluderFieldFrom(dst **sceneformat.OccluderDoc, src *sceneformat.Occl
 		(*dst).Center = clonePtr(src.Center)
 	case "size":
 		(*dst).Size = clonePtr(src.Size)
+	case "model":
+		(*dst).Model = src.Model
+	case "node":
+		(*dst).Node = src.Node
 	case "doubleSided":
 		(*dst).DoubleSided = src.DoubleSided
 	default:

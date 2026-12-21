@@ -5722,7 +5722,7 @@
           "type": "string"
         },
         "occluder": {
-          "description": "Occluder optionally marks this 3D object as an occluder for render3d.OcclusionBuffer, using either its own 3D geometry (mode \"model\") or an explicit local-space box (mode \"box\"). Version 2.",
+          "description": "Occluder optionally marks this 3D object as an occluder for render3d.OcclusionBuffer, using its own 3D geometry (mode \"model\"), an explicit local-space box (mode \"box\") or occlusion-only geometry that is never drawn (mode \"mesh\", version 4). Version 2.",
           "allOf": [
             {
               "$ref": "#/definitions/OccluderDoc"
@@ -7172,12 +7172,21 @@
       "type": "object",
       "properties": {
         "mode": {
-          "description": "Mode selects the occluder geometry: \"model\" (the object's own Mesh or Model) or \"box\" (an explicit local-space solid box).",
+          "description": "Mode selects the occluder geometry: \"model\" (the object's own Mesh or Model), \"box\" (an explicit local-space solid box) or \"mesh\" (occlusion-only geometry from Model or Node, never drawn; version 4).",
           "type": "string",
           "enum": [
             "model",
-            "box"
+            "box",
+            "mesh"
           ]
+        },
+        "model": {
+          "description": "Model is the optional slash-separated path from the project root to the .gltf, .glb, .obj or .stl file a \"mesh\" occluder takes its geometry from, placed in the object's local space as the file's nodes place it; \"\" takes it from the object's own Model, which then requires Node. Only valid when Mode is \"mesh\". Version 4.",
+          "type": "string"
+        },
+        "node": {
+          "description": "Node names the glTF node of Model (or of the object's own Model) whose triangles, with those of its descendants, a \"mesh\" occluder uses; \"\" uses every node of Model's scene. A node of the object's own model is placed relative to the geometry the object draws and is never drawn itself. Only valid when Mode is \"mesh\". Version 4.",
+          "type": "string"
         },
         "center": {
           "description": "Center is the optional local-space center [x, y, z] of a \"box\" occluder; nil centers it at the object's origin. Only valid when Mode is \"box\".",
@@ -7198,7 +7207,7 @@
           }
         },
         "doubleSided": {
-          "description": "DoubleSided rasterizes both front and back faces of a \"model\" occluder when true.",
+          "description": "DoubleSided rasterizes both front and back faces of a \"model\" or \"mesh\" occluder when true.",
           "type": "boolean"
         }
       },

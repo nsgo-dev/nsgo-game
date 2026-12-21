@@ -4431,7 +4431,7 @@
           "type": "string"
         },
         "occluder": {
-          "description": "Occluder optionally marks this 3D object as an occluder for render3d.OcclusionBuffer, using either its own 3D geometry (mode \"model\") or an explicit local-space box (mode \"box\"). Version 2.",
+          "description": "Occluder optionally marks this 3D object as an occluder for render3d.OcclusionBuffer, using its own 3D geometry (mode \"model\"), an explicit local-space box (mode \"box\") or occlusion-only geometry that is never drawn (mode \"mesh\", version 4). Version 2.",
           "allOf": [
             {
               "$ref": "#/definitions/OccluderDoc"
@@ -5607,7 +5607,7 @@
       "type": "object",
       "properties": {
         "mode": {
-          "description": "Mode selects the occluder geometry: \"model\" (the object's own Mesh or Model) or \"box\" (an explicit local-space solid box).",
+          "description": "Mode selects the occluder geometry: \"model\" (the object's own Mesh or Model), \"box\" (an explicit local-space solid box) or \"mesh\" (occlusion-only geometry from Model or Node, never drawn; version 4).",
           "type": "string",
           "enum": [
             "model",
@@ -5633,7 +5633,7 @@
           }
         },
         "doubleSided": {
-          "description": "DoubleSided rasterizes both front and back faces of a \"model\" occluder when true.",
+          "description": "DoubleSided rasterizes both front and back faces of a \"model\" or \"mesh\" occluder when true.",
           "type": "boolean"
         }
       },

@@ -1421,7 +1421,7 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 	if err := b.buildDecal(o, n); err != nil {
 		return err
 	}
-	var furCopies []furCopyRange
+	var copies []furCopyRange
 	inCSGCombiner := parentObj != nil && parentObj.CSG != nil && parentObj.CSG.Shape == ""
 	switch {
 	case o.CSG != nil:
@@ -1432,7 +1432,7 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 		}
 	case o.Mesh != "", o.Model != "":
 		var err error
-		furCopies, err = b.arrayGeometry(o, n)
+		copies, err = b.arrayGeometry(o, n)
 		if err != nil {
 			return err
 		}
@@ -1452,8 +1452,8 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 	if len(o.Deform) > 0 {
 		b.deformObject(o, startDrawables, startColliders)
 	}
-	if o.Fur != nil && len(furCopies) > 0 {
-		b.buildObjectFurs(o, furCopies)
+	if o.Fur != nil && len(copies) > 0 {
+		b.buildObjectFurs(o, copies)
 	}
 	shadow := shadowModeFromDoc(o.CastShadow)
 	if hasCloth3DComponent(o) && o.CastShadow == "" {
@@ -1472,8 +1472,7 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 	if o.Skin != nil {
 		b.queueEnvelopeSkins(o, n, startDrawables, layer, docPath)
 	}
-	b.buildObjectOccluders(o, n, startDrawables)
-	return nil
+	return b.buildObjectOccluders(o, n, startDrawables, copies)
 }
 
 // buildDecal resolves o's decal texture and normal map through the ImageResolver and records the projection in Built.Decals. The box spans DecalDoc.Size, centered on n, projecting along n's local -Z; Near and Far, measured from the box's front (+Z) face into it, trim that depth.
@@ -1523,6 +1522,7 @@ func (b *builder) buildDecal(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	return nil
 }
 
+// furCopyRange is the node of one copy of an object's mesh or model (the object's own node, or an array copy's) and the range of Built.Drawables built for it.
 type furCopyRange struct {
 	node       *scene3d.Node
 	start, end int
@@ -1547,20 +1547,21 @@ func (b *builder) buildObjectFurs(o *sceneformat.ObjectDoc, copies []furCopyRang
 	}
 }
 
-// arrayGeometry builds the mesh or model of o at node n, or, when o.Array asks for more than one copy, once per copy on a child node "<id>_array_<i>" of n placed by arrayCopyTransform. A count of 1 builds the same nodes as no array.
+// arrayGeometry builds the mesh or model of o at node n, or, when o.Array asks for more than one copy, once per copy on a child node "<id>_array_<i>" of n placed by arrayCopyTransform. A count of 1 builds the same nodes as no array. It returns each copy's node and drawables when o has fur or a "mesh" occluder, which follow every copy.
 func (b *builder) arrayGeometry(o *sceneformat.ObjectDoc, n *scene3d.Node) ([]furCopyRange, error) {
+	wantCopies := o.Fur != nil || (o.Occluder != nil && o.Occluder.Mode == sceneformat.OccluderMesh)
 	if o.Array == nil || o.Array.Count == 1 {
 		start := len(b.built.Drawables)
 		if err := b.meshOrModel(o, n); err != nil {
 			return nil, err
 		}
-		if o.Fur == nil {
+		if !wantCopies {
 			return nil, nil
 		}
 		return []furCopyRange{{node: n, start: start, end: len(b.built.Drawables)}}, nil
 	}
 	var copies []furCopyRange
-	if o.Fur != nil {
+	if wantCopies {
 		copies = make([]furCopyRange, 0, o.Array.Count)
 	}
 	for i := range o.Array.Count {
@@ -1576,7 +1577,7 @@ func (b *builder) arrayGeometry(o *sceneformat.ObjectDoc, n *scene3d.Node) ([]fu
 		if err := b.meshOrModel(o, cn); err != nil {
 			return nil, err
 		}
-		if o.Fur != nil {
+		if wantCopies {
 			copies = append(copies, furCopyRange{node: cn, start: start, end: len(b.built.Drawables)})
 		}
 	}
@@ -1904,6 +1905,9 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 			return err
 		}
 	}
+	if g.occluderNode, g.hasOccluderNode, err = ownOccluderNode(o, doc, sidecarLODs); err != nil {
+		return err
+	}
 	if len(sidecarLODs) > 0 && hasExplicitLODTargets(sidecarLODs) {
 		return g.buildExplicitSidecarLODs(o, n, sidecarLODs)
 	}
@@ -2229,6 +2233,9 @@ type gltfObject struct {
 	drawables []*Drawable
 	lights    map[int][]*Light
 	cameras   map[int][]*Camera
+	// occluderNode is the glTF node whose subtree the object's "mesh" occluder takes from its own model, which is not built or drawn, when hasOccluderNode is set.
+	occluderNode    int
+	hasOccluderNode bool
 }
 
 func (g *gltfObject) attachDrawable(id string, n *scene3d.Node, parts []Part) *Drawable {
@@ -2337,12 +2344,15 @@ func (g *gltfObject) appendModelCamera(ni int, at *scene3d.Node) error {
 	return nil
 }
 
-// nodeWithConsumed builds glTF node ni: under n as a new child node with the glTF node's transform when child is true, and on n itself otherwise. Any coarser _LOD sibling nodes listed in primary[ni] are attached as Part.LODs instead of being emitted as separate nodes, and nodes in consumed are skipped.
+// nodeWithConsumed builds glTF node ni: under n as a new child node with the glTF node's transform when child is true, and on n itself otherwise. Any coarser _LOD sibling nodes listed in primary[ni] are attached as Part.LODs instead of being emitted as separate nodes, and nodes in consumed are skipped, as is the object's own "mesh" occluder node with its subtree.
 func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consumed map[int]bool, primary map[int][]int) error {
 	return g.nodeWithConsumedInSocket(ni, n, child, consumed, primary, false)
 }
 
 func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child bool, consumed map[int]bool, primary map[int][]int, inSocket bool) error {
+	if g.hasOccluderNode && ni == g.occluderNode {
+		return nil
+	}
 	gn := &g.doc.Nodes[ni]
 	isSocket := inSocket || gn.IsSocket()
 	at := n

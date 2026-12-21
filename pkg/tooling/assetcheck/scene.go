@@ -1337,6 +1337,9 @@ func (s *sceneCheck) objectsInCSG(objs []sceneformat.ObjectDoc, inCSGCombiner bo
 					s.checkModelSkin(doc, o.Model, o.ModelNode, o.ModelMesh, at("skin"))
 				}
 			}
+			if o.Occluder != nil && o.Occluder.Mode == sceneformat.OccluderMesh {
+				s.meshOccluder(o, op)
+			}
 			if o.GridMap != "" {
 				s.gridMap(o.GridMap, s.line(append(slices.Clip(op), "gridMap")...))
 			}
@@ -1368,6 +1371,23 @@ func (s *sceneCheck) objectsInCSG(objs []sceneformat.ObjectDoc, inCSGCombiner bo
 		})
 		childInCombiner := o.CSG != nil && o.CSG.Shape == ""
 		s.objectsInCSG(o.Children, childInCombiner, append(slices.Clip(op), "children")...)
+	}
+}
+
+// meshOccluder checks that the model file o's "mesh" occluder names loads and that the node it names is a node of that file or, without one, of the model o draws, which scenemodel.Build would otherwise refuse. A model o draws is reported at its own line by the object's model check.
+func (s *sceneCheck) meshOccluder(o *sceneformat.ObjectDoc, op []string) {
+	occ := o.Occluder
+	at := func(key string) int { return s.line(append(slices.Clip(op), "occluder", key)...) }
+	ref, own := occ.Model, occ.Model != ""
+	if !own {
+		ref = o.Model
+	}
+	if ref == "" {
+		return
+	}
+	doc := s.model(ref, "", "", at("model"), 0, 0, own)
+	if doc != nil && occ.Node != "" && !slices.ContainsFunc(doc.Nodes, func(n gltf.Node) bool { return n.Name == occ.Node }) {
+		s.problem(s.path, at("node"), "occluder node %q is not a node of model %q", occ.Node, ref)
 	}
 }
 

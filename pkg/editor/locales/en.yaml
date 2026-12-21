@@ -3125,8 +3125,11 @@ strings:
   inspectorExtra.occSizeZ: Occ Size Z
   inspectorExtra.occluder: Occluder
   inspectorExtra.occluderBox: Box
+  inspectorExtra.occluderFile: Proxy File
+  inspectorExtra.occluderMesh: Proxy Mesh
   inspectorExtra.occluderMode: Occluder Mode
   inspectorExtra.occluderModel: Model
+  inspectorExtra.occluderNode: Proxy Node
   inspectorExtra.parallaxX: Parallax X
   inspectorExtra.parallaxY: Parallax Y
   inspectorExtra.pointsCount: '{count} points'

@@ -1166,6 +1166,24 @@ func generate(root string) ([]schemaFile, error) {
 			he.Items.Minimum = nil
 			he.Items.ExclusiveMinimum = &zero
 		}
+		if f.url == sceneformat.SchemaURLV2 || f.url == sceneformat.SchemaURLV3 {
+			// An occluder's "mesh" mode and its model and node fields were added in scene version 4; strip them only from OccluderDoc so ObjectDoc.Model and the occluder's other modes stay.
+			if occ := s.Definitions["OccluderDoc"]; occ != nil {
+				filtered := occ.Properties[:0]
+				for _, p := range occ.Properties {
+					if p.Name == "model" || p.Name == "node" {
+						continue
+					}
+					filtered = append(filtered, p)
+				}
+				occ.Properties = filtered
+				mode := occ.Property("mode")
+				if mode == nil {
+					return nil, fmt.Errorf("%s: OccluderDoc has no mode property", f.url)
+				}
+				mode.Enum = slices.DeleteFunc(slices.Clone(mode.Enum), func(v any) bool { return v == string(sceneformat.OccluderMesh) })
+			}
+		}
 		if f.url == sceneformat.SchemaURL || f.url == sceneformat.SchemaURLV2 {
 			// TilemapDoc.OffsetX and TilemapDoc.OffsetY were added in scene version 3; strip them only from TilemapDoc so CameraFollowDoc.OffsetX/OffsetY remain in v1 and v2.
 			if tm := s.Definitions["TilemapDoc"]; tm != nil {

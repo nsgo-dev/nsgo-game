@@ -502,8 +502,8 @@ func (e *Editor) SetObjectModel(id, model string) error {
 					if _, _, err := e.buildModel3D(m); err != nil {
 						return fmt.Errorf("editor: load model %q: %w", model, err)
 					}
-				} else if resolved.Mesh == "" && resolved.Occluder != nil && resolved.Occluder.Mode == sceneformat.OccluderModel {
-					return fmt.Errorf("editor: object %q has a model occluder; clear or switch occluder to box before removing model", id)
+				} else if resolved.Mesh == "" && occluderNeedsModel(resolved.Occluder) {
+					return fmt.Errorf("editor: object %q has a %s occluder; clear or switch occluder to box before removing model", id, resolved.Occluder.Mode)
 				}
 				ov.Model = sceneformat.String(model)
 				ov.ModelNode = nil
@@ -530,8 +530,8 @@ func (e *Editor) SetObjectModel(id, model string) error {
 		if _, _, err := e.buildModel3D(m); err != nil {
 			return fmt.Errorf("editor: load model %q: %w", model, err)
 		}
-	} else if obj.Mesh == "" && obj.Occluder != nil && obj.Occluder.Mode == sceneformat.OccluderModel {
-		return fmt.Errorf("editor: object %q has a model occluder; clear or switch occluder to box before removing model", id)
+	} else if obj.Mesh == "" && occluderNeedsModel(obj.Occluder) {
+		return fmt.Errorf("editor: object %q has a %s occluder; clear or switch occluder to box before removing model", id, obj.Occluder.Mode)
 	}
 	e.History.Execute(&modelObjectCmd{
 		ed:          e,

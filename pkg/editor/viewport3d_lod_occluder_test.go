@@ -256,6 +256,63 @@ func TestEditor3DViewportOccluderWallCullsAndDraws(t *testing.T) {
 	}
 }
 
+// TestSetObjectMeshOccluder sets a mesh occluder through the editor: the node it names occludes without being drawn, changing only the node is an edit, one naming neither node nor model is refused, and the model it takes its node from cannot be removed while a mesh occluder without a model file of its own needs it.
+func TestSetObjectMeshOccluder(t *testing.T) {
+	resolver, _, _ := testTwoLODResolver(t, 0.30)
+	resolver.models["models/proxy.glb"] = resolver.models["models/pillar.glb"]
+	ed := newTest3DEditor(t, sceneformat.ObjectDoc{ID: "pillar", Name: "Pillar", Model: "models/pillar.glb"})
+	ed.ModelResolver = resolver
+
+	if err := ed.SetObjectOccluder("pillar", &sceneformat.OccluderDoc{Mode: sceneformat.OccluderMesh}); err == nil || !strings.Contains(err.Error(), "needs node or model") {
+		t.Fatalf("SetObjectOccluder(mesh without node) = %v, want it refused", err)
+	}
+	if err := ed.SetObjectOccluder("pillar", &sceneformat.OccluderDoc{Mode: sceneformat.OccluderMesh, Model: "models/proxy.glb", Node: "Pillar_LOD1"}); err != nil {
+		t.Fatalf("SetObjectOccluder(mesh, Pillar_LOD1): %v", err)
+	}
+	if err := ed.SetObjectOccluder("pillar", &sceneformat.OccluderDoc{Mode: sceneformat.OccluderMesh, Model: "models/proxy.glb", Node: "Pillar"}); err != nil {
+		t.Fatalf("SetObjectOccluder(mesh, Pillar): %v", err)
+	}
+	if obj, _, _ := ed.FindObject("pillar"); obj == nil || obj.Occluder == nil || obj.Occluder.Node != "Pillar" {
+		t.Fatalf("pillar occluder = %+v, want node Pillar", obj.Occluder)
+	}
+	if !ed.History.Undo() {
+		t.Fatal("Undo of the node change failed")
+	}
+	if obj, _, _ := ed.FindObject("pillar"); obj.Occluder == nil || obj.Occluder.Node != "Pillar_LOD1" {
+		t.Fatalf("pillar occluder after undo = %+v, want node Pillar_LOD1", obj.Occluder)
+	}
+	if !ed.History.Redo() {
+		t.Fatal("Redo of the node change failed")
+	}
+
+	// With an occluder file of its own, the occluder no longer needs the object's model.
+	if err := ed.SetObjectModel("pillar", ""); err != nil {
+		t.Fatalf("SetObjectModel(pillar, \"\") with an occluder file: %v", err)
+	}
+	built, err := ed.Scene3D()
+	if err != nil {
+		t.Fatalf("Scene3D: %v", err)
+	}
+	if len(built.Occluders) != 1 || built.Occluders[0].Mode != sceneformat.OccluderMesh {
+		t.Fatalf("Scene3D occluders = %+v, want one mesh occluder", built.Occluders)
+	}
+	for _, d := range built.Drawables {
+		if d.Object == "pillar" {
+			t.Fatalf("pillar draws %+v, want nothing once its model is removed", d)
+		}
+	}
+
+	if err := ed.SetObjectModel("pillar", "models/pillar.glb"); err != nil {
+		t.Fatalf("SetObjectModel(pillar): %v", err)
+	}
+	if err := ed.SetObjectOccluder("pillar", &sceneformat.OccluderDoc{Mode: sceneformat.OccluderMesh, Node: "Pillar"}); err != nil {
+		t.Fatalf("SetObjectOccluder(mesh, own model node): %v", err)
+	}
+	if err := ed.SetObjectModel("pillar", ""); err == nil || !strings.Contains(err.Error(), "mesh occluder") {
+		t.Fatalf("SetObjectModel(pillar, \"\") with an own-model mesh occluder = %v, want it refused", err)
+	}
+}
+
 func TestScene3DUnifiesLODsOccludersModelRemovalAndOrthoViewProj(t *testing.T) {
 	// 1. Nil *Editor guard on SetObjectOccluder.
 	var nilEd *editor.Editor
