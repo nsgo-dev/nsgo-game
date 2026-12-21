@@ -52,6 +52,23 @@ if ws.State() == wsclient.Closed {
 | `Protocol()` | 服务器选定的子协议，没有则为 `""`。 |
 | `Buffered()` | 等待 `Recv` 取走的消息条数。 |
 | `Dropped()` | 因为收件箱已满而被丢弃的消息条数（见 `MaxInbox`）。 |
+| `BufferedAmount()` | `Send` 和 `SendText` 已排队但尚未发到网络上的字节数：在 Web 上是浏览器 WebSocket 的 `bufferedAmount`，关闭后为 0；在原生平台上始终为 0，因为 `Send` 写完帧才返回。 |
+
+## 发送背压
+
+在慢速链路上，浏览器会无限制地排队每一次 `Send`，每条排队的消息都要等前面的发完。每秒发送多次输入的游戏应当只在 `BufferedAmount` 低于某个阈值时发送，否则把输入合并进下一批，这样就不会让过时的输入挡在新输入前面：
+
+```go
+const maxQueued = 16 << 10 // 字节
+
+pending = pending.Merge(input) // 游戏自己的合并逻辑，例如取最新摇杆位置、按键按位或
+if ws.BufferedAmount() < maxQueued {
+	_ = ws.Send(pending.Encode())
+	pending = Batch{}
+}
+```
+
+同一段代码在原生平台上无需改动：那里 `BufferedAmount` 始终为 0，每一批都会发出。
 
 ## 选项
 
@@ -75,4 +92,4 @@ if ws.State() == wsclient.Closed {
 
 ## 测试
 
-`pkg/online/wsclient/ws_test.go` 让原生客户端连接一个进程内的服务器进行测试：文本与二进制回显、回应服务器 ping、重组分片消息、两个方向的关闭码与原因、关闭帧送达仍在发送数据的服务器、子协议协商及其不匹配、握手请求头、被拒绝的升级、超大消息被拒、有界收件箱丢弃最旧消息，以及被取消的 context 拨号。浏览器客户端共享同一套 API，并在 `go tool nsgo check -target web` 下编译通过；`ws_js_release_test.go` 在 Node 下用一个替身 WebSocket 运行它，检查连接的每种结束方式（对端或网络关闭、超大消息、`Close`、失败的 `Dial`）都只释放一次回调，且已排队的消息和关闭状态仍可读取；没有针对真实浏览器套接字的端到端测试。
+`pkg/online/wsclient/ws_test.go` 让原生客户端连接一个进程内的服务器进行测试：文本与二进制回显、回应服务器 ping、重组分片消息、两个方向的关闭码与原因、关闭帧送达仍在发送数据的服务器、子协议协商及其不匹配、握手请求头、被拒绝的升级、超大消息被拒、有界收件箱丢弃最旧消息，以及被取消的 context 拨号。浏览器客户端共享同一套 API，并在 `go tool nsgo check -target web` 下编译通过；在 Node 下用一个替身 WebSocket，`ws_js_release_test.go` 检查连接的每种结束方式（对端或网络关闭、超大消息、`Close`、失败的 `Dial`）都只释放一次回调，且已排队的消息和关闭状态仍可读取，`ws_js_test.go` 检查 `BufferedAmount` 以及 `Dial` 拒绝请求头；没有针对真实浏览器套接字的端到端测试。
