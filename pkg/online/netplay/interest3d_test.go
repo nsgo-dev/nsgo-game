@@ -205,3 +205,99 @@ func TestGridInterest3DSafetyAndZeroAllocs(t *testing.T) {
 		t.Fatalf("GridInterest3D steady-state Prepare+Query allocated %.1f times/run, want 0", allocs)
 	}
 }
+
+func TestGridInterest3DEnteringDormantEntityAndEdgeCoords(t *testing.T) {
+	// 1. Existing peer moving into GridInterest3D radius of an already-DormancyDormant entity.
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv := netplay.NewServerWorld(hub.AddPeer(1))
+	cli := netplay.NewClientWorld(hub.AddPeer(2), 1)
+
+	peerPos := netplay.PeerView3D{X: 0, Y: 0, Z: 0}
+	posByID := map[netplay.EntityID][3]float32{}
+	grid := &netplay.GridInterest3D{
+		CellSize:    50,
+		MaxDistance: 100,
+		Position: func(e netplay.EntityState) (float32, float32, float32, bool) {
+			p, ok := posByID[e.ID]
+			return p[0], p[1], p[2], ok
+		},
+		Focus: func(peer netplay.PeerID) (netplay.PeerView3D, bool) {
+			if peer == 2 {
+				return peerPos, true
+			}
+			return netplay.PeerView3D{}, false
+		},
+	}
+	srv.SetInterestProvider(grid)
+
+	farDormant := srv.Spawn(netplay.EntityState{
+		ComponentState: netplay.ComponentState{Kind: 1, X: 300, Props: []byte("dormant-crate")},
+	})
+	posByID[farDormant] = [3]float32{300, 0, 0}
+	srv.SetDormant(farDormant, true)
+
+	// Tick 1 & 2: entity is far away and becomes frozen dormant; peer does not see it.
+	for tick := uint32(1); tick <= 2; tick++ {
+		if err := srv.Step(tick); err != nil {
+			t.Fatal(err)
+		}
+		cli.Poll()
+	}
+	if _, ok := cli.Entity(farDormant); ok {
+		t.Fatal("far dormant entity leaked outside GridInterest3D MaxDistance")
+	}
+
+	// Peer walks next to the already-dormant entity; it must spawn on the client with frozen state.
+	peerPos = netplay.PeerView3D{X: 280, Y: 0, Z: 0}
+	if err := srv.Step(3); err != nil {
+		t.Fatal(err)
+	}
+	cli.Poll()
+	got, ok := cli.Entity(farDormant)
+	if !ok {
+		t.Fatal("already-dormant entity did not spawn when peer entered GridInterest3D radius")
+	}
+	if string(got.Props) != "dormant-crate" {
+		t.Fatalf("dormant entity Props = %q, want dormant-crate", got.Props)
+	}
+
+	// 2. Negative/huge coordinates and CloseRadius > MaxDistance.
+	edgeCoords := map[netplay.EntityID][3]float32{
+		1: {-50000, -50000, -50000}, // negative cell coords within MaxDistance of focus
+		2: {1e30, 1e30, 1e30},       // huge finite coords overflowing int64 cell coords
+		3: {-50000, -50000, -50070}, // behind focus at dist 70: > MaxDistance(50) even though < CloseRadius(100)
+		4: {-50000, -50000, -50040}, // behind focus at dist 40: <= MaxDistance(50) and <= CloseRadius(100)
+	}
+	edgeEnts := []netplay.EntityState{
+		{ID: 1, ComponentState: netplay.ComponentState{Kind: 1}},
+		{ID: 2, ComponentState: netplay.ComponentState{Kind: 1}},
+		{ID: 3, ComponentState: netplay.ComponentState{Kind: 1}},
+		{ID: 4, ComponentState: netplay.ComponentState{Kind: 1}},
+	}
+	edgeGrid := &netplay.GridInterest3D{
+		CellSize:      50,
+		MaxDistance:   50,
+		ConeHalfAngle: float32(math.Pi / 6),
+		CloseRadius:   100, // intentionally larger than MaxDistance
+		Position: func(e netplay.EntityState) (float32, float32, float32, bool) {
+			p, ok := edgeCoords[e.ID]
+			return p[0], p[1], p[2], ok
+		},
+		Focus: func(netplay.PeerID) (netplay.PeerView3D, bool) {
+			return netplay.PeerView3D{X: -50000, Y: -50000, Z: -50000, DirX: 0, DirY: 0, DirZ: 1}, true
+		},
+	}
+	edgeGrid.Prepare(edgeEnts)
+	gotIDs := edgeGrid.Query(2, nil)
+	slices.Sort(gotIDs)
+	wantIDs := []netplay.EntityID{1, 4}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("edgeGrid.Query = %v, want %v (CloseRadius must not bypass MaxDistance, huge coords must fail closed)", gotIDs, wantIDs)
+	}
+	for _, e := range edgeEnts {
+		wantVis := slices.Contains(wantIDs, e.ID)
+		if vis := edgeGrid.Visible(2, e); vis != wantVis {
+			t.Errorf("edgeGrid.Visible(%d) = %v, want %v", e.ID, vis, wantVis)
+		}
+	}
+}

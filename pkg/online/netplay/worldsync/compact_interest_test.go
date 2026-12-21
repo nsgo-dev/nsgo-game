@@ -559,3 +559,78 @@ func TestWorldReplicatorDormancySkipsEncodingAndFlushes(t *testing.T) {
 		t.Fatalf("Dormancy after flush = %v, want dormant", d)
 	}
 }
+
+func TestWorldReplicatorOwnerUpdateClearsStalePosition(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srvNet := netplay.NewServerWorld(hub.AddPeer(1))
+	cliNet := netplay.NewClientWorld(hub.AddPeer(2), 1)
+	srvWorld := entities.NewWorld()
+	cliWorld := entities.NewWorld()
+
+	for _, w := range []*entities.World{srvWorld, cliWorld} {
+		_ = entities.RegisterCodec[compactPos3](w, "pos3")
+	}
+	makePrefab := func() *entities.Prefab {
+		p := entities.NewPrefab("ship")
+		entities.With(p, compactPos3{X: 10, Y: 20, Z: 30})
+		return p
+	}
+
+	rep, err := worldsync.NewWorldReplicator(srvNet, srvWorld, worldsync.ReplicatorConfig{
+		Prefabs: map[uint16]*entities.Prefab{1: makePrefab()},
+		TransformExtractor: func(w *entities.World, e entities.Entity) (float32, float32, float32, bool) {
+			p, ok := entities.Get[compactPos3](w, e)
+			if !ok {
+				return 0, 0, 0, false
+			}
+			return p.X, p.Y, p.Z, true
+		},
+		WireVersion: worldsync.WireFormatV2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rep.Close()
+
+	mirror, err := worldsync.NewWorldMirror(cliNet, cliWorld, worldsync.ReplicatorConfig{
+		Prefabs:     map[uint16]*entities.Prefab{1: makePrefab()},
+		WireVersion: worldsync.WireFormatV2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mirror.Close()
+
+	for _, target := range []worldsync.SyncTarget{rep, mirror} {
+		if err := worldsync.Sync[compactPos3](target, worldsync.Always, worldsync.WithOwner[compactPos3](worldsync.OwnerClient)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, netID, err := rep.Spawn(1, nil, worldsync.WithOwnerPeer(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rep.Step(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := mirror.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, ok := rep.EntityPosition(netID); !ok {
+		t.Fatal("expected initial cached position before owner removes component")
+	}
+
+	// Owner removes compactPos3 and publishes: handleOwnerUpdate must clear stale cached position.
+	cliE, _ := mirror.Entity(netID)
+	entities.Remove[compactPos3](cliWorld, cliE)
+	if err := mirror.PublishEntity(netID); err != nil {
+		t.Fatal(err)
+	}
+	if err := rep.Step(2); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, ok := rep.EntityPosition(netID); ok {
+		t.Fatal("stale position remained cached after owner update removed TransformExtractor source component")
+	}
+}

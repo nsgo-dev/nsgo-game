@@ -7800,7 +7800,7 @@
 		"rpcState.cacheCap": "0 means DefaultRPCCacheSize; < 0 disables caching",
 		"rttEstimator": "rttEstimator computes RFC 6298 smoothed RTT (SRTT) and RTT variance (RTTVAR).",
 		"scheduledDeltaResult.deferredWhole": "deferredWhole is true when the peer's budget could not cover even a minimal delta packet on this tick (so nothing should be sent).",
-		"scheduledDeltaResult.overflowMaxSize": "overflowMaxSize is true when unbounded/full delta exceeds w.maxSize and partial packing is not active (fall back to split full snapshot).",
+		"scheduledDeltaResult.overflowMaxSize": "overflowMaxSize is true when unbounded/full delta exceeds w.maxSize and partial packing cannot fit even a single item (fall back to split full snapshot).",
 		"scoredDeltaUpdate.urgent": "new spawn, owner correction, or dormancy flush",
 		"sealedHeader": "sealedHeader is a parsed, not yet authenticated, sealed datagram header.",
 		"seqLossWindow": "seqLossWindow tracks packet loss over the last 256 monotonic sequence numbers (1-based) by counting gaps among received sequences.",
