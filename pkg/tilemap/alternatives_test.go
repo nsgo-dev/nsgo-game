@@ -224,10 +224,28 @@ func TestTilesetV2CustomDataAndAlternativesValidationErrors(t *testing.T) {
 			wantSub:   "expects int",
 		},
 		{
-			name:      "alternatives on scene tile refused",
-			yaml:      "version: 2\ntileWidth: 16\ntileHeight: 16\nimage: a.png\ncolumns: 1\ntileCount: 1\nscenes:\n  - {id: 10, scene: scenes/a.scene.yaml}\ntiles:\n  - id: 10\n    alternatives:\n      - {alt: 1}\n",
-			wantField: "tiles[0].alternatives",
-			wantSub:   "cannot declare alternatives",
+			name:      "scene tile invalid align",
+			yaml:      "version: 2\ntileWidth: 16\ntileHeight: 16\nimage: a.png\ncolumns: 1\ntileCount: 1\nscenes:\n  - {id: 10, scene: scenes/a.scene.yaml, align: middleLeft}\n",
+			wantField: "scenes[0].align",
+			wantSub:   "unknown align",
+		},
+		{
+			name:      "scene tile override empty object id",
+			yaml:      "version: 2\ntileWidth: 16\ntileHeight: 16\nimage: a.png\ncolumns: 1\ntileCount: 1\nscenes:\n  - id: 10\n    scene: scenes/a.scene.yaml\n    overrides:\n      \"\": {x: 1}\n",
+			wantField: "scenes[0].overrides",
+			wantSub:   "empty object ID",
+		},
+		{
+			name:      "scene tile override nil mapping",
+			yaml:      "version: 2\ntileWidth: 16\ntileHeight: 16\nimage: a.png\ncolumns: 1\ntileCount: 1\nscenes:\n  - id: 10\n    scene: scenes/a.scene.yaml\n    overrides:\n      box: null\n",
+			wantField: "scenes[0].overrides.box",
+			wantSub:   "must be a mapping",
+		},
+		{
+			name:      "scene tile alternative invalid tint",
+			yaml:      "version: 2\ntileWidth: 16\ntileHeight: 16\nimage: a.png\ncolumns: 1\ntileCount: 1\nscenes:\n  - {id: 10, scene: scenes/a.scene.yaml}\ntiles:\n  - id: 10\n    alternatives:\n      - {alt: 1, tint: \"#bad\"}\n",
+			wantField: "tiles[0].alternatives[0].tint",
+			wantSub:   "#rrggbb",
 		},
 	}
 
@@ -570,5 +588,102 @@ tiles:
 	m.DrawZ(&d1, nil, 1)
 	if len(d1.Ops) != 1 || d1.Ops[0].Kind != core.DrawImage {
 		t.Fatalf("DrawZ(1) ops = %+v, want single alt DrawImage", d1.Ops)
+	}
+}
+
+func TestSceneTileDocAlignOffsetOverridesAndAlternativesRoundTrip(t *testing.T) {
+	raw := []byte(`version: 2
+name: dungeon_props
+tileWidth: 16
+tileHeight: 16
+scenes:
+  - id: 0
+    scene: scenes/chest.scene.yaml
+    displayFrame: chest_icon
+    align: bottomCenter
+    offsetX: 2.5
+    offsetY: -3
+    overrides:
+      box:
+        name: gilded_chest
+        properties:
+          weight: 4.0
+          loot: ruby
+        components:
+          chest:
+            locked: true
+            tier: 2
+  - id: 1
+    scene: scenes/torch.scene.yaml
+    align: center
+tiles:
+  - id: 0
+    alternatives:
+      - alt: 1
+        flipH: true
+        tint: "#ff8844"
+        z: 3
+        textureOriginX: 2
+        textureOriginY: -1
+`)
+	doc, err := tilemap.ParseTileset(raw)
+	if err != nil {
+		t.Fatalf("ParseTileset: %v", err)
+	}
+	if !doc.HasAlternative(0, 0) || !doc.HasAlternative(0, 1) || doc.HasAlternative(0, 2) {
+		t.Fatalf("HasAlternative on scene tile 0 mismatch")
+	}
+	st0 := doc.SceneTile(0)
+	if st0 == nil || st0.Align != tilemap.SceneTileAlignBottomCenter || st0.OffsetX != 2.5 || st0.OffsetY != -3 {
+		t.Fatalf("SceneTile(0) = %+v", st0)
+	}
+	props, ok := st0.Overrides["box"]["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("overrides.box.properties missing: %+v", st0.Overrides)
+	}
+	if w, ok := props["weight"].(float64); !ok || w != 4.0 {
+		t.Fatalf("overrides.box.properties.weight = %#v, want float64(4)", props["weight"])
+	}
+
+	enc1, err := tilemap.EncodeTileset(doc)
+	if err != nil {
+		t.Fatalf("EncodeTileset: %v", err)
+	}
+	if !bytes.Contains(enc1, []byte("weight: 4.0\n")) {
+		t.Fatalf("encoded YAML lost float kind on whole-number override:\n%s", enc1)
+	}
+	reparsed, err := tilemap.ParseTileset(enc1)
+	if err != nil {
+		t.Fatalf("re-ParseTileset: %v", err)
+	}
+	enc2, err := tilemap.EncodeTileset(reparsed)
+	if err != nil {
+		t.Fatalf("re-EncodeTileset: %v", err)
+	}
+	if !bytes.Equal(enc1, enc2) {
+		t.Fatalf("round-trip changed bytes:\n--- first ---\n%s\n--- second ---\n%s", enc1, enc2)
+	}
+
+	// Clone isolation on Overrides.
+	cp := doc.Clone()
+	cp.Scenes[0].Overrides["box"]["name"] = "mutated"
+	cp.Scenes[0].Overrides["box"]["properties"].(map[string]any)["loot"] = "coal"
+	if doc.Scenes[0].Overrides["box"]["name"] != "gilded_chest" ||
+		doc.Scenes[0].Overrides["box"]["properties"].(map[string]any)["loot"] != "ruby" {
+		t.Fatal("Clone mutated original SceneTileDoc.Overrides")
+	}
+
+	// AddTilesetDoc copies SceneTile alignment, offsets, overrides, and alternatives onto runtime Tileset.
+	m := tilemap.New(2, 2, 16, 16)
+	if _, err := m.AddTilesetDoc(doc, 1, tilemap.TilesetAssets{}); err != nil {
+		t.Fatalf("AddTilesetDoc: %v", err)
+	}
+	rt, ok := m.SceneTile(1)
+	if !ok || rt.Align != tilemap.SceneTileAlignBottomCenter || rt.OffsetX != 2.5 || rt.OffsetY != -3 || rt.Overrides["box"]["name"] != "gilded_chest" {
+		t.Fatalf("runtime SceneTile(1) = %+v, %v", rt, ok)
+	}
+	alt, ok := m.TileAlternative(1, 1)
+	if !ok || alt.FlipFlags != tilemap.FlipHorizontal || !alt.Tinted || alt.Tint != core.Color(0xff8844ff) || alt.Z != 3 || alt.TextureOriginX != 2 || alt.TextureOriginY != -1 {
+		t.Fatalf("runtime TileAlternative(1, 1) = %+v, %v", alt, ok)
 	}
 }

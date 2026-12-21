@@ -2,10 +2,12 @@ package tilemap
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,6 +19,14 @@ import (
 const ChunkFormatVersion = 1
 
 const fixChunkDoc = "correct the tilemap chunk document to match its version 1 format in https://nsgo.games/docs/tilemap/"
+
+// ChunkAltDoc records one sparse alternative tile ID at row-major cell Index (ly*Size + lx) inside a ChunkDoc.
+type ChunkAltDoc struct {
+	// Index is the row-major cell index (ly*Size + lx) in [0, Size*Size).
+	Index int `yaml:"index" json:"index"`
+	// Alt is the positive alternative tile ID (>= 1) placed at Index.
+	Alt int `yaml:"alt" json:"alt"`
+}
 
 // ChunkDoc is the versioned plain-text representation of one sparse tilemap chunk,
 // suitable for deterministic YAML or JSON persistence.
@@ -32,6 +42,8 @@ type ChunkDoc struct {
 	// Runs holds row-major run-length encoded raw tile GIDs (including flip bits),
 	// formatted as "gid" (count 1) or "gid*count" (count > 1), whose counts sum to Size*Size.
 	Runs []string `yaml:"runs" json:"runs"`
+	// Alts optionally records sparse positive alternative tile IDs for non-empty cells in ascending Index order.
+	Alts []ChunkAltDoc `yaml:"alts,omitempty" json:"alts,omitempty"`
 }
 
 // ToDoc converts c into its deterministic ChunkDoc representation.
@@ -83,12 +95,31 @@ func (c *Chunk) ToDoc() *ChunkDoc {
 	}
 	flush()
 
+	var alts []ChunkAltDoc
+	if len(c.Alts) > 0 {
+		alts = make([]ChunkAltDoc, 0, len(c.Alts))
+		for idx, alt := range c.Alts {
+			if idx < 0 || idx >= total || alt <= 0 || tileAt(idx)&TileIDMask == 0 {
+				continue
+			}
+			alts = append(alts, ChunkAltDoc{Index: idx, Alt: alt})
+		}
+		if len(alts) == 0 {
+			alts = nil
+		} else {
+			slices.SortFunc(alts, func(a, b ChunkAltDoc) int {
+				return cmp.Compare(a.Index, b.Index)
+			})
+		}
+	}
+
 	return &ChunkDoc{
 		Version: ChunkFormatVersion,
 		X:       c.Coord.X,
 		Y:       c.Coord.Y,
 		Size:    sz,
 		Runs:    runs,
+		Alts:    alts,
 	}
 }
 
@@ -114,10 +145,18 @@ func ChunkFromDoc(doc *ChunkDoc) (*Chunk, error) {
 			pos++
 		}
 	}
+	var alts map[int]int
+	if len(doc.Alts) > 0 {
+		alts = make(map[int]int, len(doc.Alts))
+		for _, a := range doc.Alts {
+			alts[a.Index] = a.Alt
+		}
+	}
 	return &Chunk{
 		Coord:    ChunkCoord{X: doc.X, Y: doc.Y},
 		Size:     doc.Size,
 		Tiles:    tiles,
+		Alts:     alts,
 		Dirty:    true,
 		Modified: false,
 		nonEmpty: nonEmpty,
@@ -178,7 +217,90 @@ func ValidateChunkDoc(doc *ChunkDoc) error {
 			Fix:      fixChunkDoc,
 		}
 	}
+	if len(doc.Alts) > 0 {
+		type indexedAlt struct {
+			entryIdx int
+			cellIdx  int
+		}
+		seen := make(map[int]int, len(doc.Alts))
+		sorted := make([]indexedAlt, len(doc.Alts))
+		for i, a := range doc.Alts {
+			if a.Index < 0 || a.Index >= want {
+				return &loaderr.Error{
+					Field:    loaderr.Path("alts", i, "index"),
+					Problem:  fmt.Sprintf("tilemap: chunk: alt index %d out of range [0, %d)", a.Index, want),
+					Expected: fmt.Sprintf("integer in [0, %d)", want),
+					Fix:      fixChunkDoc,
+				}
+			}
+			if a.Alt <= 0 {
+				return &loaderr.Error{
+					Field:    loaderr.Path("alts", i, "alt"),
+					Problem:  fmt.Sprintf("tilemap: chunk: alt %d must be positive", a.Alt),
+					Expected: "integer >= 1",
+					Fix:      fixChunkDoc,
+				}
+			}
+			if prev, dup := seen[a.Index]; dup {
+				return &loaderr.Error{
+					Field:    loaderr.Path("alts", i, "index"),
+					Problem:  fmt.Sprintf("tilemap: chunk: duplicate alt index %d (already set at alts[%d])", a.Index, prev),
+					Expected: "unique cell index",
+					Fix:      "list each cell index at most once in alts",
+				}
+			}
+			seen[a.Index] = i
+			sorted[i] = indexedAlt{entryIdx: i, cellIdx: a.Index}
+		}
+		slices.SortFunc(sorted, func(a, b indexedAlt) int {
+			return cmp.Compare(a.cellIdx, b.cellIdx)
+		})
+		// Walk runs once in O(len(runs) + len(alts)) to verify every alt entry targets a non-empty tile.
+		runStart := 0
+		ai := 0
+		for _, token := range doc.Runs {
+			gid, count, _ := parseChunkRun(token)
+			runEnd := runStart + count
+			for ai < len(sorted) && sorted[ai].cellIdx < runEnd {
+				if gid&TileIDMask == 0 {
+					return &loaderr.Error{
+						Field:    loaderr.Path("alts", sorted[ai].entryIdx, "index"),
+						Problem:  fmt.Sprintf("tilemap: chunk: alt at index %d targets an empty tile", sorted[ai].cellIdx),
+						Expected: "non-empty tile cell",
+						Fix:      "remove the alt entry or place a non-empty tile at this index",
+					}
+				}
+				ai++
+			}
+			runStart = runEnd
+			if ai >= len(sorted) {
+				break
+			}
+		}
+	}
 	return nil
+}
+
+func canonicalChunkDoc(doc *ChunkDoc) *ChunkDoc {
+	if len(doc.Alts) <= 1 {
+		return doc
+	}
+	sorted := true
+	for i := 1; i < len(doc.Alts); i++ {
+		if doc.Alts[i].Index < doc.Alts[i-1].Index {
+			sorted = false
+			break
+		}
+	}
+	if sorted {
+		return doc
+	}
+	cp := *doc
+	cp.Alts = slices.Clone(doc.Alts)
+	slices.SortFunc(cp.Alts, func(a, b ChunkAltDoc) int {
+		return cmp.Compare(a.Index, b.Index)
+	})
+	return &cp
 }
 
 func parseChunkRun(token string) (gid uint32, count int, err error) {
@@ -214,7 +336,7 @@ func EncodeChunkYAML(doc *ChunkDoc) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if err := enc.Encode(doc); err != nil {
+	if err := enc.Encode(canonicalChunkDoc(doc)); err != nil {
 		_ = enc.Close()
 		return nil, fmt.Errorf("tilemap: chunk: encode yaml: %w", err)
 	}
@@ -282,7 +404,7 @@ func EncodeChunkJSON(doc *ChunkDoc) ([]byte, error) {
 	if err := ValidateChunkDoc(doc); err != nil {
 		return nil, err
 	}
-	raw, err := json.MarshalIndent(doc, "", "  ")
+	raw, err := json.MarshalIndent(canonicalChunkDoc(doc), "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("tilemap: chunk: encode json: %w", err)
 	}

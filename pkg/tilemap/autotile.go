@@ -299,6 +299,273 @@ func (m *Tilemap) ApplyAutotile(layerIndex int, set AutotileSet, terrainID func(
 	}
 }
 
+// ApplyAutotileRect updates every terrain cell inside the rectangle [col, col+w) × [row, row+h) in layerIndex
+// using set's bitmask-to-GID mapping while reading neighbor cells up to 1 tile outside the rectangle across
+// loaded chunk boundaries (on chunked layers) or clamped to layer bounds (on dense layers).
+//
+// Unrelated chunks outside the 1-tile padded rectangle are never scanned or modified.
+// terrainID reports whether a raw tile GID belongs to the terrain (nil treats any non-zero GID as terrain).
+func (m *Tilemap) ApplyAutotileRect(layerIndex, col, row, w, h int, set AutotileSet, terrainID func(gid uint32) bool) {
+	if m == nil || layerIndex < 0 || layerIndex >= len(m.Layers) || w <= 0 || h <= 0 {
+		return
+	}
+	l := &m.Layers[layerIndex]
+	if terrainID == nil {
+		terrainID = func(gid uint32) bool { return gid != 0 }
+	}
+	if l.IsChunked() {
+		if l.chunks == nil || len(l.chunks.chunks) == 0 {
+			return
+		}
+		g := l.chunks
+		x0, y0 := col, row
+		x1, y1 := col+w, row+h
+		if x1 <= x0 || y1 <= y0 {
+			return
+		}
+		// Skip immediately if no chunk overlapping the target rectangle is loaded and non-empty.
+		minCX := x0 >> g.shift
+		maxCX := (x1 - 1) >> g.shift
+		minCY := y0 >> g.shift
+		maxCY := (y1 - 1) >> g.shift
+		anyLoaded := false
+		for cy := minCY; cy <= maxCY && !anyLoaded; cy++ {
+			for cx := minCX; cx <= maxCX; cx++ {
+				if ch := g.chunks[ChunkCoord{X: cx, Y: cy}]; ch != nil && ch.nonEmpty > 0 {
+					anyLoaded = true
+					break
+				}
+			}
+		}
+		if !anyLoaded {
+			return
+		}
+
+		// Snapshot terrain membership only in the 1-tile padded window around the target rect.
+		px0, py0 := x0-1, y0-1
+		px1, py1 := x1+1, y1+1
+		pw, ph := px1-px0, py1-py0
+		member := make([]bool, pw*ph)
+		padMinCX := px0 >> g.shift
+		padMaxCX := (px1 - 1) >> g.shift
+		padMinCY := py0 >> g.shift
+		padMaxCY := (py1 - 1) >> g.shift
+		for cy := padMinCY; cy <= padMaxCY; cy++ {
+			baseRow := cy << g.shift
+			r0 := max(0, py0-baseRow)
+			r1 := min(g.size, py1-baseRow)
+			for cx := padMinCX; cx <= padMaxCX; cx++ {
+				ch := g.chunks[ChunkCoord{X: cx, Y: cy}]
+				if ch == nil || ch.nonEmpty == 0 {
+					continue
+				}
+				baseCol := cx << g.shift
+				c0 := max(0, px0-baseCol)
+				c1 := min(g.size, px1-baseCol)
+				for lr := r0; lr < r1; lr++ {
+					rowOff := lr * g.size
+					mRow := (baseRow + lr - py0) * pw
+					for lc := c0; lc < c1; lc++ {
+						idx := rowOff + lc
+						if idx < len(ch.Tiles) && terrainID(ch.Tiles[idx]) {
+							member[mRow+(baseCol+lc-px0)] = true
+						}
+					}
+				}
+			}
+		}
+
+		match := func(c, r int) bool {
+			if c < px0 || c >= px1 || r < py0 || r >= py1 {
+				return false
+			}
+			return member[(r-py0)*pw+(c-px0)]
+		}
+		for r := y0; r < y1; r++ {
+			mRow := (r - py0) * pw
+			for c := x0; c < x1; c++ {
+				if !member[mRow+(c-px0)] {
+					continue
+				}
+				mask := set.computeMask(match, c, r)
+				m.SetTile(layerIndex, c, r, set.Tile(mask))
+			}
+		}
+		return
+	}
+
+	lw, lh := m.layerSize(l)
+	if lw <= 0 || lh <= 0 || len(l.Data) == 0 {
+		return
+	}
+	x0 := max(0, col)
+	y0 := max(0, row)
+	x1 := min(lw, col+w)
+	y1 := min(lh, row+h)
+	if x0 >= x1 || y0 >= y1 {
+		return
+	}
+	px0 := max(0, x0-1)
+	py0 := max(0, y0-1)
+	px1 := min(lw, x1+1)
+	py1 := min(lh, y1+1)
+	pw, ph := px1-px0, py1-py0
+	member := make([]bool, pw*ph)
+	for r := py0; r < py1; r++ {
+		rowStart := r * lw
+		mRow := (r - py0) * pw
+		for c := px0; c < px1; c++ {
+			idx := rowStart + c
+			if idx < len(l.Data) && terrainID(l.Data[idx]) {
+				member[mRow+(c-px0)] = true
+			}
+		}
+	}
+	match := func(c, r int) bool {
+		if c < px0 || c >= px1 || r < py0 || r >= py1 {
+			return false
+		}
+		return member[(r-py0)*pw+(c-px0)]
+	}
+	for r := y0; r < y1; r++ {
+		mRow := (r - py0) * pw
+		for c := x0; c < x1; c++ {
+			if !member[mRow+(c-px0)] {
+				continue
+			}
+			mask := set.computeMask(match, c, r)
+			m.SetTile(layerIndex, c, r, set.Tile(mask))
+		}
+	}
+}
+
+// ReconcileChunkAutotile stitches autotile seams around coord in O(chunkSize) work on a chunked layer.
+//
+// It updates only:
+//   - the 1-tile perimeter of coord (when coord is loaded),
+//   - the adjacent 1-tile border strips of its 4 orthogonal loaded neighbors, and
+//   - for Autotile8 (47-tile blob), the single touching corner cell of each of its 4 diagonal loaded neighbors.
+//
+// Interior tiles of coord and unrelated chunks are never scanned or modified.
+// terrainID reports whether a raw tile GID belongs to the terrain (nil treats any non-zero GID as terrain).
+func (m *Tilemap) ReconcileChunkAutotile(layerIndex int, coord ChunkCoord, set AutotileSet, terrainID func(gid uint32) bool) {
+	if m == nil || layerIndex < 0 || layerIndex >= len(m.Layers) {
+		return
+	}
+	l := &m.Layers[layerIndex]
+	if !l.IsChunked() || l.chunks == nil || len(l.chunks.chunks) == 0 {
+		return
+	}
+	if terrainID == nil {
+		terrainID = func(gid uint32) bool { return gid != 0 }
+	}
+	g := l.chunks
+	sz := g.size
+	baseCol := coord.X << g.shift
+	baseRow := coord.Y << g.shift
+
+	snap := make(map[cellKey]bool, sz*12)
+	targets := make([]cellKey, 0, sz*8)
+
+	addChunkCell := func(ch *Chunk, lx, ly, col, row int) {
+		idx := ly*sz + lx
+		if idx < 0 || idx >= len(ch.Tiles) {
+			return
+		}
+		k := cellKey{col: col, row: row}
+		isTerr := terrainID(ch.Tiles[idx])
+		snap[k] = isTerr
+		if isTerr {
+			targets = append(targets, k)
+		}
+	}
+
+	// 1. 1-tile perimeter of coord itself (if loaded).
+	if ch := g.chunks[coord]; ch != nil && ch.nonEmpty > 0 {
+		for lx := range sz {
+			addChunkCell(ch, lx, 0, baseCol+lx, baseRow)
+		}
+		if sz > 1 {
+			for lx := range sz {
+				addChunkCell(ch, lx, sz-1, baseCol+lx, baseRow+sz-1)
+			}
+			for ly := 1; ly < sz-1; ly++ {
+				addChunkCell(ch, 0, ly, baseCol, baseRow+ly)
+				addChunkCell(ch, sz-1, ly, baseCol+sz-1, baseRow+ly)
+			}
+		}
+	}
+
+	// 2. Adjacent 1-tile border strips of the 4 orthogonal loaded neighbors.
+	if ch := g.chunks[ChunkCoord{X: coord.X, Y: coord.Y - 1}]; ch != nil && ch.nonEmpty > 0 {
+		for lx := range sz {
+			addChunkCell(ch, lx, sz-1, baseCol+lx, baseRow-1)
+		}
+	}
+	if ch := g.chunks[ChunkCoord{X: coord.X, Y: coord.Y + 1}]; ch != nil && ch.nonEmpty > 0 {
+		for lx := range sz {
+			addChunkCell(ch, lx, 0, baseCol+lx, baseRow+sz)
+		}
+	}
+	if ch := g.chunks[ChunkCoord{X: coord.X - 1, Y: coord.Y}]; ch != nil && ch.nonEmpty > 0 {
+		for ly := range sz {
+			addChunkCell(ch, sz-1, ly, baseCol-1, baseRow+ly)
+		}
+	}
+	if ch := g.chunks[ChunkCoord{X: coord.X + 1, Y: coord.Y}]; ch != nil && ch.nonEmpty > 0 {
+		for ly := range sz {
+			addChunkCell(ch, 0, ly, baseCol+sz, baseRow+ly)
+		}
+	}
+
+	// 3. Touching corner cells of the 4 diagonal loaded neighbors (Autotile8 only).
+	if set.Mode == Autotile8 {
+		if ch := g.chunks[ChunkCoord{X: coord.X - 1, Y: coord.Y - 1}]; ch != nil && ch.nonEmpty > 0 {
+			addChunkCell(ch, sz-1, sz-1, baseCol-1, baseRow-1)
+		}
+		if ch := g.chunks[ChunkCoord{X: coord.X + 1, Y: coord.Y - 1}]; ch != nil && ch.nonEmpty > 0 {
+			addChunkCell(ch, 0, sz-1, baseCol+sz, baseRow-1)
+		}
+		if ch := g.chunks[ChunkCoord{X: coord.X - 1, Y: coord.Y + 1}]; ch != nil && ch.nonEmpty > 0 {
+			addChunkCell(ch, sz-1, 0, baseCol-1, baseRow+sz)
+		}
+		if ch := g.chunks[ChunkCoord{X: coord.X + 1, Y: coord.Y + 1}]; ch != nil && ch.nonEmpty > 0 {
+			addChunkCell(ch, 0, 0, baseCol+sz, baseRow+sz)
+		}
+	}
+
+	if len(targets) == 0 {
+		return
+	}
+
+	match := func(c, r int) bool {
+		k := cellKey{col: c, row: r}
+		if v, ok := snap[k]; ok {
+			return v
+		}
+		cc, lx, ly := g.tileToChunk(c, r)
+		ch := g.chunks[cc]
+		v := false
+		if ch != nil && ch.nonEmpty > 0 {
+			idx := ly*sz + lx
+			if idx < len(ch.Tiles) {
+				v = terrainID(ch.Tiles[idx])
+			}
+		}
+		snap[k] = v
+		return v
+	}
+
+	// Compute all masks before writing so edits never disturb neighbor evaluation.
+	masks := make([]uint8, len(targets))
+	for i, k := range targets {
+		masks[i] = set.computeMask(match, k.col, k.row)
+	}
+	for i, k := range targets {
+		m.SetTile(layerIndex, k.col, k.row, set.Tile(masks[i]))
+	}
+}
+
 // SetAutotile places (placed=true) or removes (placed=false) a terrain tile at (col, row) in layerIndex and updates that cell and all 8 surrounding terrain neighbors cleanly.
 //
 // terrainID reports whether a raw tile GID belongs to the terrain (nil treats any non-zero GID as terrain).

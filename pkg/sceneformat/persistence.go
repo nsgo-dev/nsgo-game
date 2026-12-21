@@ -113,7 +113,7 @@ func BuildWithPersistence(doc *SceneDoc, resolver AssetResolver, p *save.Persist
 	if p != nil && scenePath != "" {
 		doc = ApplyPersistence(doc, p, scenePath)
 	}
-	return Build(doc, resolver)
+	return buildScene(doc, resolver, p, scenePath)
 }
 
 // CapturePersistence records into p the current destroyed and moved states of doc's objects from w and spawned (as returned by SpawnEntities / SpawnEntitiesWith) before leaving scenePath. Pass the scene as parsed from its file, not a copy returned by ApplyPersistence, since positions are compared against doc's values.

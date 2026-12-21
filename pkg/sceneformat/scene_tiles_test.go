@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
@@ -619,5 +620,463 @@ layers:
 	}
 	if built.Object("props/1_0/flame") == nil {
 		t.Fatal("props/1_0/flame missing after deferred SetTile sequence")
+	}
+}
+
+func TestSceneTileAlignOffsetOverridesAndAlternatives(t *testing.T) {
+	atlas := &sprite.Atlas{
+		Image: core.ImageSource{URI: "atlas:props.png"},
+		Frames: map[string]sprite.Frame{
+			"torch": {Name: "torch", X: 0, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
+			"chest": {Name: "chest", X: 16, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
+		},
+	}
+	tilesetYAML := `version: 2
+name: dungeon
+tileWidth: 16
+tileHeight: 16
+scenes:
+  - id: 0
+    scene: scenes/torch.scene.yaml
+    align: center
+    offsetX: 2
+    offsetY: -3
+    overrides:
+      flame:
+        name: blue_torch
+        properties:
+          intensityScale: 2.0
+        components:
+          light2d:
+            radius: 96
+  - id: 1
+    scene: scenes/chest.scene.yaml
+    align: bottomCenter
+    offsetX: 1
+    offsetY: -2
+tiles:
+  - id: 0
+    alternatives:
+      - alt: 1
+        flipH: true
+        tint: "#4080c0"
+        z: 5
+        textureOriginX: 4
+        textureOriginY: 6
+      - alt: 2
+        tint: "#ff0000"
+        z: -2
+`
+	torchSceneYAML := `version: 4
+name: torch
+layers:
+  - name: main
+    objects:
+      - id: flame
+        x: 2
+        y: -4
+        z: 1
+        sprite: {atlas: props, frame: torch}
+        components:
+          light2d:
+            radius: 48
+            color: "#ffaa44"
+            intensity: 1.0
+`
+	chestSceneYAML := `version: 4
+name: chest
+layers:
+  - name: main
+    objects:
+      - id: box
+        x: 2
+        y: -6
+        sprite: {atlas: props, frame: chest}
+`
+	levelYAML := `version: 4
+virtualWidth: 64
+virtualHeight: 32
+layers:
+  - name: world
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      width: 4
+      height: 1
+      tilesetFile: tilesets/dungeon.tileset.yaml
+      tileLayers:
+        - name: props
+          rows:
+            - "0 0a1 1 1h"
+`
+	fsys := fstest.MapFS{
+		"tilesets/dungeon.tileset.yaml": {Data: []byte(tilesetYAML)},
+		"scenes/torch.scene.yaml":       {Data: []byte(torchSceneYAML)},
+		"scenes/chest.scene.yaml":       {Data: []byte(chestSceneYAML)},
+	}
+	assets := sceneformat.FSAssets{
+		FS:      fsys,
+		Atlases: sceneformat.AtlasMap{"props": atlas},
+	}
+	doc, err := sceneformat.Parse([]byte(levelYAML))
+	if err != nil {
+		t.Fatalf("Parse level: %v", err)
+	}
+	built, err := sceneformat.Build(doc, assets)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	// Cell (0,0): center align (8,8) + offset (2,-3) => root at (10, 5), flame at (12, 1).
+	root0 := built.Object("props/0_0")
+	flame0 := built.Object("props/0_0/flame")
+	if root0 == nil || flame0 == nil {
+		t.Fatalf("missing props/0_0 or flame")
+	}
+	if root0.World.Tx != 10 || root0.World.Ty != 5 {
+		t.Fatalf("props/0_0 pos = (%v, %v), want (10, 5)", root0.World.Tx, root0.World.Ty)
+	}
+	if flame0.Doc.Name != "blue_torch" {
+		t.Fatalf("override name = %q, want blue_torch", flame0.Doc.Name)
+	}
+	if v, ok := flame0.Doc.Properties["intensityScale"].(float64); !ok || v != 2.0 {
+		t.Fatalf("override properties.intensityScale = %#v, want float64(2)", flame0.Doc.Properties["intensityScale"])
+	}
+	// Component override merged: radius became 96 while color "#ffaa44" was preserved.
+	if built.Lights2D == nil || len(built.Lights2D.Lights) < 1 {
+		t.Fatalf("Lights2D missing overridden torch light")
+	}
+	if built.Lights2D.Lights[0].Radius != 96 {
+		t.Fatalf("light radius = %v, want 96", built.Lights2D.Lights[0].Radius)
+	}
+	lcomp := flame0.Doc.Components["light2d"].(map[string]any)
+	if lcomp["color"] != "#ffaa44" {
+		t.Fatalf("light2d color = %v, want preserved #ffaa44", lcomp["color"])
+	}
+
+	// Cell (1,0): 0a1 => center align (16+8=24, 8) + offset (2,-3) + alt texOrigin (4,6) => root at (30, 11),
+	// flipped horizontally about cell center (sx=-1) so flame local (2,-4) lands at (30-2, 11-4) = (28, 7),
+	// modulate = #4080c0ff, Z = 1 + 5 = 6!
+	root1 := built.Object("props/1_0")
+	flame1 := built.Object("props/1_0/flame")
+	if root1 == nil || flame1 == nil {
+		t.Fatalf("missing props/1_0 or flame")
+	}
+	if math.Abs(float64(root1.World.Tx-30)) > 1e-3 || math.Abs(float64(root1.World.Ty-11)) > 1e-3 {
+		t.Fatalf("props/1_0 pos = (%v, %v), want (30, 11)", root1.World.Tx, root1.World.Ty)
+	}
+	if math.Abs(float64(flame1.World.Tx-28)) > 1e-3 || math.Abs(float64(flame1.World.Ty-7)) > 1e-3 {
+		t.Fatalf("props/1_0/flame flipped pos = (%v, %v), want (28, 7)", flame1.World.Tx, flame1.World.Ty)
+	}
+	if flame1.WorldModulate != core.Color(0x4080c0ff) || flame1.Sprite.Tint != core.Color(0x4080c0ff) {
+		t.Fatalf("props/1_0/flame modulate/tint = (%#x, %#x), want 0x4080c0ff", flame1.WorldModulate, flame1.Sprite.Tint)
+	}
+	if flame1.Doc.Z != 6 || flame1.Sprite.Z != 6 {
+		t.Fatalf("props/1_0/flame Z = (%d, %d), want 6", flame1.Doc.Z, flame1.Sprite.Z)
+	}
+
+	// Cell (2,0): bottomCenter align (32+8=40, 16) + offset (1,-2) => root at (41, 14), box at (43, 8).
+	box2 := built.Object("props/2_0/box")
+	if box2 == nil || math.Abs(float64(box2.World.Tx-43)) > 1e-3 || math.Abs(float64(box2.World.Ty-8)) > 1e-3 {
+		t.Fatalf("props/2_0/box = %+v, want pos (43, 8)", box2)
+	}
+
+	// Cell (3,0): 1h => bottomCenter align flipped horizontally: root stays at (48+8+1=57, 16-2=14) with sx=-1,
+	// so box local (2,-6) maps to (57-2, 14-6) = (55, 8).
+	box3 := built.Object("props/3_0/box")
+	if box3 == nil || math.Abs(float64(box3.World.Tx-55)) > 1e-3 || math.Abs(float64(box3.World.Ty-8)) > 1e-3 {
+		t.Fatalf("props/3_0/box flipped = %+v, want pos (55, 8)", box3)
+	}
+
+	// Runtime SetTileAlt updates cell (0,0) from Alt=0 to Alt=2 (tint #ff0000, z=-2 => flame Z=-1).
+	m := built.Layer("world").Map
+	m.SetTileAlt(0, 0, 0, 1, 2)
+	if err := built.LastSceneTileError(); err != nil {
+		t.Fatalf("LastSceneTileError after SetTileAlt: %v", err)
+	}
+	flame0After := built.Object("props/0_0/flame")
+	if flame0After == nil || flame0After.WorldModulate != core.Color(0xff0000ff) || flame0After.Sprite.Z != -1 {
+		t.Fatalf("props/0_0/flame after SetTileAlt(alt=2) = %+v, want tint 0xff0000ff and Z=-1", flame0After)
+	}
+
+	// Invalid override targeting unknown object fails Build with clear error.
+	badTileset := `version: 2
+tileWidth: 16
+tileHeight: 16
+scenes:
+  - id: 0
+    scene: scenes/chest.scene.yaml
+    overrides:
+      nonexistent:
+        name: bad
+`
+	badFS := fstest.MapFS{
+		"tilesets/dungeon.tileset.yaml": {Data: []byte(badTileset)},
+		"scenes/chest.scene.yaml":       {Data: []byte(chestSceneYAML)},
+	}
+	badLevel := `version: 4
+layers:
+  - name: world
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      width: 1
+      height: 1
+      tilesetFile: tilesets/dungeon.tileset.yaml
+      tileLayers:
+        - name: props
+          rows:
+            - "0"
+`
+	badDoc, err := sceneformat.Parse([]byte(badLevel))
+	if err != nil {
+		t.Fatalf("Parse badLevel: %v", err)
+	}
+	if _, err := sceneformat.Build(badDoc, sceneformat.FSAssets{FS: badFS, Atlases: sceneformat.AtlasMap{"props": atlas}}); err == nil || !strings.Contains(err.Error(), `unknown object "nonexistent"`) {
+		t.Fatalf("Build with unknown override target = %v, want unknown object error", err)
+	}
+}
+
+func TestStreamedSceneTilePersistenceAcrossChunks(t *testing.T) {
+	atlas := &sprite.Atlas{
+		Image: core.ImageSource{URI: "atlas:world.png"},
+		Frames: map[string]sprite.Frame{
+			"chest": {Name: "chest", X: 0, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
+			"enemy": {Name: "enemy", X: 16, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
+			"crate": {Name: "crate", X: 32, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
+		},
+	}
+	tilesetYAML := `version: 2
+name: world_props
+tileWidth: 16
+tileHeight: 16
+scenes:
+  - id: 0
+    scene: scenes/chest.scene.yaml
+    align: center
+  - id: 1
+    scene: scenes/enemy.scene.yaml
+  - id: 2
+    scene: scenes/crate.scene.yaml
+tiles:
+  - id: 0
+    alternatives:
+      - alt: 1
+        tint: "#ffd700"
+        z: 4
+`
+	chestYAML := `version: 4
+name: chest
+layers:
+  - name: main
+    objects:
+      - id: box
+        x: 0
+        y: 0
+        sprite: {atlas: world, frame: chest}
+        components:
+          chest:
+            opened: false
+            gold: 50
+`
+	enemyYAML := `version: 4
+name: enemy
+layers:
+  - name: main
+    objects:
+      - id: goblin
+        x: 4
+        y: 4
+        sprite: {atlas: world, frame: enemy}
+`
+	crateYAML := `version: 4
+name: crate
+layers:
+  - name: main
+    objects:
+      - id: lid
+        x: 0
+        y: 0
+        sprite: {atlas: world, frame: crate}
+      - id: base
+        x: 0
+        y: 8
+        sprite: {atlas: world, frame: crate}
+`
+	levelYAML := `version: 4
+name: overworld
+virtualWidth: 256
+virtualHeight: 256
+layers:
+  - name: world
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      width: 1
+      height: 1
+      tilesetFile: tilesets/world_props.tileset.yaml
+      tileLayers:
+        - name: props
+          rows:
+            - "."
+`
+	fsys := fstest.MapFS{
+		"tilesets/world_props.tileset.yaml": {Data: []byte(tilesetYAML)},
+		"scenes/chest.scene.yaml":           {Data: []byte(chestYAML)},
+		"scenes/enemy.scene.yaml":           {Data: []byte(enemyYAML)},
+		"scenes/crate.scene.yaml":           {Data: []byte(crateYAML)},
+	}
+	assets := sceneformat.FSAssets{
+		FS:      fsys,
+		Atlases: sceneformat.AtlasMap{"world": atlas},
+	}
+	doc, err := sceneformat.Parse([]byte(levelYAML))
+	if err != nil {
+		t.Fatalf("Parse level: %v", err)
+	}
+
+	persist := save.NewPersistence()
+	built, err := sceneformat.BuildWithPersistence(doc, assets, persist, "scenes/overworld.scene.yaml")
+	if err != nil {
+		t.Fatalf("BuildWithPersistence: %v", err)
+	}
+
+	// Replace layer 0 with a sparse chunked layer (keeping the map and its OnTileChange hook intact).
+	m := built.Layer("world").Map
+	m.Infinite = true
+	m.Layers[0] = tilemap.NewChunkedTileLayer("props", 4)
+
+	// Wire ECS world + ComponentRegistry + Signals.
+	reg := sceneformat.NewComponentRegistry()
+	var spawnedOpened []bool
+	reg.MustRegister(sceneformat.ComponentType{
+		Name: "chest",
+		Fields: []sceneformat.Field{
+			{Name: "opened", Kind: sceneformat.FieldBool},
+			{Name: "gold", Kind: sceneformat.FieldInt},
+		},
+		Spawn: func(_ *entities.World, _ entities.Entity, fields map[string]any) error {
+			b, _ := fields["opened"].(bool)
+			spawnedOpened = append(spawnedOpened, b)
+			return nil
+		},
+	})
+	world := entities.NewWorld()
+	_, sig, err := sceneformat.SpawnConnected(built.Doc, world, reg, nil)
+	if err != nil {
+		t.Fatalf("SpawnConnected: %v", err)
+	}
+	built.Signals = sig
+
+	// Stream in chunk (-1, -1) (cols -4..-1, rows -4..-1) with:
+	//   (-4, -4): chest with Alt=1 (GID=1, Alt=1)
+	//   (-3, -4): enemy (GID=2)
+	//   (-2, -4): crate (GID=3)
+	coord := tilemap.ChunkCoord{X: -1, Y: -1}
+	ch := tilemap.NewChunk(coord, 4)
+	ch.SetTileAlt(0, 0, 1, 1) // (-4, -4): golden chest alt=1
+	ch.SetTile(1, 0, 2)       // (-3, -4): enemy
+	ch.SetTile(2, 0, 3)       // (-2, -4): crate (lid + base)
+	if err := m.PutChunk(0, ch); err != nil {
+		t.Fatalf("PutChunk: %v", err)
+	}
+	if err := built.LastSceneTileError(); err != nil {
+		t.Fatalf("LastSceneTileError on initial PutChunk: %v", err)
+	}
+
+	// Verify all three scene tiles spawned with expected initial state and alt=1 on chest.
+	chestBox := built.Object("props/-4_-4/box")
+	if chestBox == nil {
+		t.Fatal("chest props/-4_-4/box did not spawn")
+	}
+	if chestBox.WorldModulate != core.Color(0xffd700ff) || chestBox.Sprite.Z != 4 {
+		t.Fatalf("golden chest alt=1 modulate/Z = (%#x, %d), want (0xffd700ff, 4)", chestBox.WorldModulate, chestBox.Sprite.Z)
+	}
+	if len(spawnedOpened) != 1 || spawnedOpened[0] {
+		t.Fatalf("initial chest Spawn opened = %v, want [false]", spawnedOpened)
+	}
+	if built.Object("props/-3_-4/goblin") == nil || built.Object("props/-2_-4/lid") == nil || built.Object("props/-2_-4/base") == nil {
+		t.Fatal("enemy or crate children missing after initial PutChunk")
+	}
+
+	// Mutate runtime state:
+	// 1. Open chest (component override) + set self switch.
+	chestBox.Doc.Components["chest"].(map[string]any)["opened"] = true
+	persist.SetSwitch("scenes/overworld.scene.yaml", "props/-4_-4/box", "looted", true)
+	// 2. Defeat enemy (free root).
+	built.Free("props/-3_-4")
+	// 3. Break crate lid (free single child), move crate base.
+	built.Free("props/-2_-4/lid")
+	crateBase := built.Object("props/-2_-4/base")
+	crateBase.Doc.X = 12
+	crateBase.Doc.Y = 20
+	crateBase.Sync()
+
+	// Verify mid-session CaptureSceneTileState records live edits before unload.
+	built.CaptureSceneTileState()
+	if !persist.IsDestroyed("scenes/overworld.scene.yaml", "props/-3_-4") {
+		t.Fatal("CaptureSceneTileState did not mark freed enemy root destroyed")
+	}
+
+	// Unload chunk via RemoveChunk, serialize + deserialize through EncodeChunk/DecodeChunk, then reload via PutChunk.
+	removed := m.RemoveChunk(0, coord)
+	if removed == nil {
+		t.Fatal("RemoveChunk returned nil")
+	}
+	if built.Object("props/-4_-4") != nil || built.Object("props/-2_-4") != nil {
+		t.Fatal("scene tile instances were not freed on RemoveChunk")
+	}
+	raw, err := tilemap.EncodeChunk(removed, tilemap.ChunkFormatYAML)
+	if err != nil {
+		t.Fatalf("EncodeChunk: %v", err)
+	}
+	reloaded, err := tilemap.DecodeChunk(raw, tilemap.ChunkFormatYAML)
+	if err != nil {
+		t.Fatalf("DecodeChunk: %v", err)
+	}
+
+	// Reload cycle 1 and cycle 2 to ensure persistence is idempotent across multiple stream cycles.
+	for cycle := 1; cycle <= 2; cycle++ {
+		if err := m.PutChunk(0, reloaded.Clone()); err != nil {
+			t.Fatalf("cycle %d PutChunk: %v", cycle, err)
+		}
+		if err := built.LastSceneTileError(); err != nil {
+			t.Fatalf("cycle %d LastSceneTileError: %v", cycle, err)
+		}
+
+		// Defeated enemy must stay destroyed!
+		if built.Object("props/-3_-4") != nil || built.Object("props/-3_-4/goblin") != nil {
+			t.Fatalf("cycle %d: destroyed enemy respawned", cycle)
+		}
+		// Broken crate lid must stay destroyed, while crate base respawns at moved position (12, 20)!
+		if built.Object("props/-2_-4/lid") != nil {
+			t.Fatalf("cycle %d: destroyed crate lid respawned", cycle)
+		}
+		base2 := built.Object("props/-2_-4/base")
+		if base2 == nil || base2.Doc.X != 12 || base2.Doc.Y != 20 {
+			t.Fatalf("cycle %d: crate base = %+v, want (12, 20)", cycle, base2)
+		}
+		// Opened chest must respawn with alt=1 (gold tint, Z=4), opened=true, gold=50, and switch "looted"=true!
+		box2 := built.Object("props/-4_-4/box")
+		if box2 == nil {
+			t.Fatalf("cycle %d: chest box did not respawn", cycle)
+		}
+		if box2.WorldModulate != core.Color(0xffd700ff) || box2.Sprite.Z != 4 {
+			t.Fatalf("cycle %d: reloaded chest alt=1 lost modulate/Z: (%#x, %d)", cycle, box2.WorldModulate, box2.Sprite.Z)
+		}
+		cm := box2.Doc.Components["chest"].(map[string]any)
+		if cm["opened"] != true || cm["gold"] != 50 {
+			t.Fatalf("cycle %d: chest components = %+v, want opened=true gold=50", cycle, cm)
+		}
+		if !persist.Switch("scenes/overworld.scene.yaml", "props/-4_-4/box", "looted") {
+			t.Fatalf("cycle %d: chest self switch lost", cycle)
+		}
+		if len(spawnedOpened) != cycle+1 || !spawnedOpened[cycle] {
+			t.Fatalf("cycle %d: ComponentType.Spawn opened history = %v, want true at index %d", cycle, spawnedOpened, cycle)
+		}
+
+		if cycle == 1 {
+			m.RemoveChunk(0, coord)
+		}
 	}
 }

@@ -182,6 +182,35 @@
         "displayFrame": {
           "description": "DisplayFrame optionally names an atlas or icon frame shown in tile palettes for this scene tile.",
           "type": "string"
+        },
+        "align": {
+          "description": "Align optionally chooses how the instanced scene's origin aligns inside the tile cell: \"topLeft\" (default when omitted), \"center\", or \"bottomCenter\".",
+          "type": "string",
+          "enum": [
+            "topLeft",
+            "center",
+            "bottomCenter"
+          ]
+        },
+        "offsetX": {
+          "description": "OffsetX and OffsetY add an optional placement offset in points after Align.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "offsetY": {
+          "description": "OffsetX and OffsetY add an optional placement offset in points after Align.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "overrides": {
+          "description": "Overrides optionally overrides fields, properties, or components on objects of Scene, keyed by each target object's ID inside Scene.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {}
+          }
         }
       },
       "required": [

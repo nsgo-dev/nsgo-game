@@ -194,7 +194,7 @@ m.SetTerrainRect(0, 6, 2, 3, 3, ws, water, rng)
 
 - **角点、边线与混合集合**：`WangCorner` 匹配四个角点，`WangEdge` 匹配四条边，`WangMixed` 同时匹配全部八个槽位。共享边或角发生变化的邻格会自动更新，并支持多跳过渡（例如在没有草地直连水域的图块集中向草地绘制水域时，自动生成一圈泥土岸线过渡）。
 - **确定性按概率选型**：当多个瓦片并列最佳匹配时，`SetTerrain` 与 `SetTerrainRect` 会通过 `*random.Stream`（或任意 `TerrainRand`）按瓦片概率加权抽取（相同种子始终选出完全一致的变体）；传入 `rng == nil` 时确定性地选择本地 `TileID` 最小的瓦片。
-- **代码定义的位掩码拼接**：`AutotileSet`、`ApplyAutotile` 与 `SetAutotile` 继续保留，用于代码中定义的 4 位（16 瓦片）与 8 位角点门控（47 瓦片）单地形自动拼接。
+- **代码定义的位掩码拼接**：`AutotileSet`、`ApplyAutotile`、`SetAutotile`、`ApplyAutotileRect` 与 `ReconcileChunkAutotile`（及地形封装 `ApplyTerrainRect`、`ReconcileChunkTerrain`）用于 4 位（16 瓦片）与 8 位角点门控（47 瓦片）单地形自动拼接，并支持分块流式加载/卸载时的 O(chunkSize) 跨分块接缝对缝。
 
 ## YAML 图块集
 
@@ -253,11 +253,11 @@ tiles:
 | `animationMode`（`version: 2`） | 可选的动画相位模式：`default`（所有单元格同步播放）或 `random_start`（按 `(col, row)` 确定性错开起始相位） |
 | `terrain`, `neighbors` | 瓦片所属的 `terrains` 中的地形集，以及同一地形的单元格与它相邻的方向（`north`、`east`、`south`、`west`，`blob` 地形还可以有 `northeast`、`southeast`、`southwest`、`northwest`）；角方向只有在它两侧的边方向都列出时才能列出（`northeast` 需要 `north` 和 `east`），因为只有两侧的边都匹配时角才会匹配 |
 
-版本 2 图块集（`version: 2`，Schema 为 `https://nsgo.games/schemas/tileset.v2.json`）在顶层新增了 `physicsLayers`（`name`、`layer`、`mask`、默认 `material`）、`navigationLayers`（`name`、`flags`）、类型化自定义数据层 `customData`（`name`、`type`、可选 `enum` 与 `default`）以及场景瓦片 `scenes`（`id`、`scene`、可选 `displayFrame`），并在逐瓦片定义中新增 `data`、`ySortOriginY` 与 `alternatives`。既有版本 1 图块集保持完全兼容并拒绝版本 2 字段。仅声明 `scenes` 的版本 2 图块集可以省略 `image` 与 `atlas`。
+版本 2 图块集（`version: 2`，Schema 为 `https://nsgo.games/schemas/tileset.v2.json`）在顶层新增了 `physicsLayers`（`name`、`layer`、`mask`、默认 `material`）、`navigationLayers`（`name`、`flags`）、类型化自定义数据层 `customData`（`name`、`type`、可选 `enum` 与 `default`）以及场景瓦片 `scenes`（`id`、`scene`、可选 `displayFrame`、`align`、`offsetX`/`offsetY`、`overrides`），并在逐瓦片定义中新增 `data`、`ySortOriginY` 与 `alternatives`。既有版本 1 图块集保持完全兼容并拒绝版本 2 字段。仅声明 `scenes` 的版本 2 图块集可以省略 `image` 与 `atlas`。
 
 - **类型化自定义数据**：`m.CustomDataLayers()`、`m.CustomDataLayer(name)`、`m.TileData(gid, name)`（以及类型化查询 `TileDataInt`、`TileDataFloat`、`TileDataBool`、`TileDataString`）、`m.TileCellData(cell, name)` 与 `m.TileDataAt(layerIndex, col, row, name)` 依次解析备选瓦片覆盖、基础瓦片 `data` 与层声明的 `default`。无类型的 `properties` 仍保留用于自由扩展字段。
 - **备选瓦片**：通过 `m.SetTileAlt(layerIndex, col, row, gid, alt)` 或 `m.SetTileCell`（或在场景瓦片层行文本中使用 `12a1` / `12hva1`）放置备选瓦片，或通过 `ts.PickWeightedAlt(localID, rng)` 与 `ts.PickWeightedTile(localID, rng)` 按权重确定性抽取变体（遵循基础瓦片 `TileProbability` 与备选瓦片 `Probability`，排除权重 `0`，兼容 `*random.Stream` / `TerrainRand`）。绘制时按 D4 群合成备选翻转与单元格翻转，将备选 `tint` 与图层着色及场景 `modulate` 相乘，按 `textureOriginX`/`textureOriginY` 偏移绘制位置，按 `z` 排序（在 `sceneformat` 中通过 `m.HasAltZ()` / `m.DistinctZs()` / `m.DrawZ` 与同层对象交错），并在 Y-sort 时生效 `ySortOriginY`（`m.TileCellSortOriginY`、`m.TileCellShapes`）。
-- **场景瓦片**：`m.SceneTile(gid)` 与 `m.HasSceneTiles()` 用于查询已声明的场景瓦片；`m.OnTileChange(fn)` 在 `SetTile`、`SetTileAlt`、`SetTileCell`、`SetPattern`、`FillRect`、`PutChunk` 或 `RemoveChunk` 改动单元格时通知监听者。经由 `sceneformat.Build` 构建时，场景瓦片会以 `<layer>/<col>_<row>` 作为 ID 实例化为瓦片层的子对象，使其组件、2D 光照与连接生效，且运行时调用 `Tilemap.SetTile` 会动态增删对应实例。
+- **场景瓦片**：`m.SceneTile(gid)` 与 `m.HasSceneTiles()` 用于查询已声明的场景瓦片（含可选对齐 `align`：`topLeft`/`center`/`bottomCenter`、`offsetX`/`offsetY` 及逐对象 `overrides`）；`m.OnTileChange(fn)` 在 `SetTile`、`SetTileAlt`、`SetTileCell`、`SetPattern`、`FillRect`、`PutChunk` 或 `RemoveChunk` 改动单元格时通知监听者。经由 `sceneformat.Build` 或 `BuildWithPersistence` 构建时，场景瓦片会以 `<layer>/<col>_<row>` 作为 ID 实例化为瓦片层的子对象，应用对齐、偏移、覆盖及 `TileAlternative` 的着色/Z/翻转/偏移，使其组件、2D 光照与连接生效；运行时 `Tilemap.SetTile`/`SetTileAlt` 会动态更新对应实例，配置 `BuiltScene.Persistence`（及 `BuiltScene.CaptureSceneTileState`）即可在 `RemoveChunk`/`PutChunk` 分块流式卸载与重载间保留 `save.ObjectState`。
 - **物理层与导航层**：调用 `m.AddTilesetDoc(doc, firstGID, assets)` 构建图块集时，可通过 `TilesetAssets.LayerMask` 将命名物理层/掩码解析为 `physics.LayerMask` 位掩码，通过 `TilesetAssets.PhysicsMaterial` 将材质路径解析为 `TileMaterial` 的摩擦与弹性值。运行时，`m.PhysicsLayers()`、`m.PhysicsLayer(name)`、`m.TilePhysics(gid, layer)`、`m.NavigationLayers()`、`m.NavigationLayer(name)` 与 `m.TileNavigation(gid, layer)` 会返回已按 GID 翻转位变换后的形状、多边形与表面速度。
 
 地形的 `mode` 为 `cardinal` 时匹配四条边上的邻居（16 个瓦片，`Autotile4`），为 `blob` 时在角两侧的边都匹配时也匹配该角（47 个瓦片，`Autotile8`）。可选字段 `default` 指定当邻居掩码未映射任何瓦片时使用的局部瓦片 ID；省略时，不列任何邻居（掩码 `0`）的那个瓦片为默认瓦片。同一地形的两个瓦片不能列出相同的邻居。
@@ -385,7 +385,7 @@ rayHit, ok := m.Raycast(from, to, tilemap.TileSolid)
 
 - **无限 Tiled 地图**：`LoadTiled` 会将无限 `.tmj` 图层（`"infinite": true` 或包含 `"chunks"`）直接加载为稀疏分块 `TileLayer`，保留原始负分块坐标，不再平铺为巨型稠密数组。
 - **逐分块静态缓存与脏标记**：通过 `SetTile` 或 `FillRect` 修改瓦片时，仅将受影响的分块标记为 `Dirty` 和 `Modified`，不会使其他分块缓存失效。使用 `m.CacheStaticChunk(layerIndex, coord, images)` 烘焙单个静态分块，或使用 `m.CacheDirtyChunks(layerIndex, images)` 仅重烘脏分块；通过 `ChunkCache`、`InvalidateChunkCache`、`ClearChunkCache`、`layer.DirtyChunks()` 与 `layer.ModifiedChunks()` 检查或失效单个分块。
-- **确定性纯文本分块持久化**：`Chunk.ToDoc()` / `ChunkFromDoc` 以及 `EncodeChunkYAML` / `DecodeChunkYAML`（或 `EncodeChunkJSON` / `DecodeChunkJSON`）以带版本号（`ChunkFormatVersion = 1`）的游程编码 YAML 或 JSON 读写分块，完整保留含翻转位在内的 32 位 GID，且加载与保存按字节完全一致。内置存储提供 `NewMemoryChunkStore()` 与 `NewDirChunkStore(dir, format)`（写出 `chunk_<x>_<y>.yaml` 或 `.json`）。
+- **确定性纯文本分块持久化**：`Chunk.ToDoc()` / `ChunkFromDoc` 以及 `EncodeChunkYAML` / `DecodeChunkYAML`（或 `EncodeChunkJSON` / `DecodeChunkJSON`）以带版本号（`ChunkFormatVersion = 1`）的游程编码 YAML 或 JSON 读写分块，完整保留含翻转位在内的 32 位 GID 以及稀疏逐分块备选瓦片 ID（`Chunk.Alts` / 可选 `ChunkDoc.Alts`），且加载与保存按字节完全一致。内置存储提供 `NewMemoryChunkStore()` 与 `NewDirChunkStore(dir, format)`（写出 `chunk_<x>_<y>.yaml` 或 `.json`）。
 - **有界流式加载**：
   - 使用 `tilemap.NewChunkStream(tilemap.ChunkStreamConfig{...})` 进行同步 2D 流式加载，支持 `Generator` 生成回调、`LoadRadius`/`UnloadRadius` 滞回卸载、`MaxLoadsPerUpdate` 每帧预算，以及通过 `ChunkStore` 自动保存和恢复已修改分块。
   - 如需基于 `world3d.ChunkStreamer` 的多线程后台分块加载，可使用 `game/pkg/world3d/tilemapstream` 中的 `tilemapstream.New(tilemapstream.Config{...})`，获得后台工作协程、过时任务取消、每帧集成预算及修改分块的 YAML/JSON 持久化能力，同时保持 `pkg/world3d` 不依赖 `tilemap` 与 NSGo。

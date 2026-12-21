@@ -120,6 +120,13 @@ type SceneTileDoc struct {
 	Scene string `yaml:"scene" schema:"required,minLength=1"`
 	// DisplayFrame optionally names an atlas or icon frame shown in tile palettes for this scene tile.
 	DisplayFrame string `yaml:"displayFrame,omitempty"`
+	// Align optionally chooses how the instanced scene's origin aligns inside the tile cell: "topLeft" (default when omitted), "center", or "bottomCenter".
+	Align string `yaml:"align,omitempty" schema:"enum=topLeft|center|bottomCenter"`
+	// OffsetX and OffsetY add an optional placement offset in points after Align.
+	OffsetX float32 `yaml:"offsetX,omitempty"`
+	OffsetY float32 `yaml:"offsetY,omitempty"`
+	// Overrides optionally overrides fields, properties, or components on objects of Scene, keyed by each target object's ID inside Scene.
+	Overrides map[string]map[string]any `yaml:"overrides,omitempty"`
 }
 
 // TileAlternativeDoc describes one alternative variant of a tile in a version 2 TilesetDoc:
@@ -350,6 +357,32 @@ func (m *Tilemap) SetTerrainTile(layerIndex, col, row int, terrainName string, p
 	return true
 }
 
+// ApplyTerrainRect updates every cell belonging to the named terrain inside [col, col+w) × [row, row+h) in layerIndex using ApplyAutotileRect, returning false when the terrain is not defined on any tileset of m or layerIndex is out of range.
+func (m *Tilemap) ApplyTerrainRect(layerIndex, col, row, w, h int, terrainName string) bool {
+	if m == nil || layerIndex < 0 || layerIndex >= len(m.Layers) {
+		return false
+	}
+	t := m.Terrain(terrainName)
+	if t == nil {
+		return false
+	}
+	m.ApplyAutotileRect(layerIndex, col, row, w, h, t.Autotile, t.Contains)
+	return true
+}
+
+// ReconcileChunkTerrain stitches autotile seams around coord for the named terrain in layerIndex using ReconcileChunkAutotile, returning false when the terrain is not defined on any tileset of m or layerIndex is out of range.
+func (m *Tilemap) ReconcileChunkTerrain(layerIndex int, coord ChunkCoord, terrainName string) bool {
+	if m == nil || layerIndex < 0 || layerIndex >= len(m.Layers) {
+		return false
+	}
+	t := m.Terrain(terrainName)
+	if t == nil {
+		return false
+	}
+	m.ReconcileChunkAutotile(layerIndex, coord, t.Autotile, t.Contains)
+	return true
+}
+
 // Clone returns a deep copy of doc, or nil when doc is nil.
 func (doc *TilesetDoc) Clone() *TilesetDoc {
 	if doc == nil {
@@ -391,7 +424,13 @@ func (doc *TilesetDoc) Clone() *TilesetDoc {
 		}
 	}
 	if doc.Scenes != nil {
-		cp.Scenes = slices.Clone(doc.Scenes)
+		cp.Scenes = make([]SceneTileDoc, len(doc.Scenes))
+		for i, st := range doc.Scenes {
+			if st.Overrides != nil {
+				st.Overrides = cloneSceneTileOverrides(st.Overrides)
+			}
+			cp.Scenes[i] = st
+		}
 	}
 	if doc.Terrains != nil {
 		cp.Terrains = make([]TerrainDoc, len(doc.Terrains))
@@ -903,6 +942,23 @@ func ValidateTileset(doc *TilesetDoc) error {
 		if st.Scene == "" || !fs.ValidPath(st.Scene) || st.Scene == "." {
 			return loaderr.Errorf(loaderr.Join(sp, "scene"), "write the scene's path from the project root with slashes, such as scenes/torch.scene.yaml", "tilemap: tileset: scene tile %d scene %q must be a slash-separated path relative to the project root", st.ID, st.Scene)
 		}
+		if st.Align != "" && st.Align != SceneTileAlignTopLeft && st.Align != SceneTileAlignCenter && st.Align != SceneTileAlignBottomCenter {
+			return &loaderr.Error{
+				Field:    loaderr.Join(sp, "align"),
+				Problem:  fmt.Sprintf("tilemap: tileset: scene tile %d has unknown align %q", st.ID, st.Align),
+				Expected: `"topLeft", "center", or "bottomCenter"`,
+				Fix:      `set align to "topLeft", "center", or "bottomCenter"`,
+			}
+		}
+		if !finite32(st.OffsetX) {
+			return loaderr.Errorf(loaderr.Join(sp, "offsetX"), "use a finite number", "tilemap: tileset: scene tile %d offsetX is not finite", st.ID)
+		}
+		if !finite32(st.OffsetY) {
+			return loaderr.Errorf(loaderr.Join(sp, "offsetY"), "use a finite number", "tilemap: tileset: scene tile %d offsetY is not finite", st.ID)
+		}
+		if err := validateSceneTileOverrides(loaderr.Join(sp, "overrides"), st.ID, st.Overrides); err != nil {
+			return err
+		}
 		prevScene = st.ID
 		sceneIDs[st.ID] = struct{}{}
 	}
@@ -976,9 +1032,6 @@ func ValidateTileset(doc *TilesetDoc) error {
 		}
 		if tile.YSortOriginY != nil && !finite32(*tile.YSortOriginY) {
 			return loaderr.Errorf(loaderr.Join(tp, "ySortOriginY"), "use a finite number", "tilemap: tileset: tile %d ySortOriginY is not finite", tile.ID)
-		}
-		if len(tile.Alternatives) > 0 && isSceneTile {
-			return loaderr.Errorf(loaderr.Join(tp, "alternatives"), "remove alternatives on scene tiles", "tilemap: tileset: scene tile %d cannot declare alternatives", tile.ID)
 		}
 		prevAlt := 0
 		for j := range tile.Alternatives {
@@ -1437,6 +1490,10 @@ func (m *Tilemap) AddTilesetDoc(doc *TilesetDoc, firstGID uint32, assets Tileset
 				LocalID:      local,
 				Scene:        st.Scene,
 				DisplayFrame: st.DisplayFrame,
+				Align:        st.Align,
+				OffsetX:      st.OffsetX,
+				OffsetY:      st.OffsetY,
+				Overrides:    cloneSceneTileOverrides(st.Overrides),
 			}
 		}
 	}
@@ -1728,6 +1785,19 @@ func tilesetFloatKinds(doc *TilesetDoc) *TilesetDoc {
 			out.CustomData[i] = cd
 		}
 	}
+	if doc.Scenes != nil {
+		out.Scenes = make([]SceneTileDoc, len(doc.Scenes))
+		for i, st := range doc.Scenes {
+			if st.Overrides != nil {
+				ov := make(map[string]map[string]any, len(st.Overrides))
+				for id, fields := range st.Overrides {
+					ov[id] = floatAnyMap(fields)
+				}
+				st.Overrides = ov
+			}
+			out.Scenes[i] = st
+		}
+	}
 	if doc.Tiles != nil {
 		out.Tiles = make([]TileDoc, len(doc.Tiles))
 		for i, t := range doc.Tiles {
@@ -1809,6 +1879,139 @@ func floatProps(m map[string]any) map[string]any {
 		out[k] = floatKindValue(v)
 	}
 	return out
+}
+
+func floatAnyValue(v any) any {
+	switch x := v.(type) {
+	case float64:
+		return floatKindValue(x)
+	case float32:
+		return floatKindValue(float64(x))
+	case map[string]any:
+		return floatAnyMap(x)
+	case []any:
+		cp := make([]any, len(x))
+		for i, e := range x {
+			cp[i] = floatAnyValue(e)
+		}
+		return cp
+	default:
+		return v
+	}
+}
+
+func floatAnyMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = floatAnyValue(v)
+	}
+	return out
+}
+
+func cloneSceneTileOverrides(in map[string]map[string]any) map[string]map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]map[string]any, len(in))
+	for id, fields := range in {
+		out[id] = cloneAnyMap(fields)
+	}
+	return out
+}
+
+func cloneAnyMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = cloneAnyValue(v)
+	}
+	return out
+}
+
+func cloneAnyValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneAnyMap(x)
+	case []any:
+		cp := make([]any, len(x))
+		for i, e := range x {
+			cp[i] = cloneAnyValue(e)
+		}
+		return cp
+	case []string:
+		return slices.Clone(x)
+	default:
+		return v
+	}
+}
+
+func validateSceneTileOverrides(path string, tileID int, overrides map[string]map[string]any) error {
+	for _, objID := range slices.Sorted(maps.Keys(overrides)) {
+		if objID == "" {
+			return loaderr.Errorf(path, "name the target object ID inside the scene", "tilemap: tileset: scene tile %d overrides has an empty object ID", tileID)
+		}
+		fields := overrides[objID]
+		op := loaderr.Join(path, objID)
+		if fields == nil {
+			return loaderr.Errorf(op, "provide a mapping of overridden fields for this object", "tilemap: tileset: scene tile %d override %q must be a mapping", tileID, objID)
+		}
+		if err := validateOverrideMap(op, tileID, fields); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateOverrideMap(path string, tileID int, m map[string]any) error {
+	for _, key := range slices.Sorted(maps.Keys(m)) {
+		if key == "" {
+			return loaderr.Errorf(path, "name every override field", "tilemap: tileset: scene tile %d override has an empty field name", tileID)
+		}
+		if err := validateOverrideValue(loaderr.Join(path, key), tileID, m[key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateOverrideValue(path string, tileID int, v any) error {
+	switch x := v.(type) {
+	case nil, bool, int, string:
+		return nil
+	case float64:
+		if !isFinite64(x) {
+			return loaderr.Errorf(path, "use a finite number", "tilemap: tileset: scene tile %d override value is not finite", tileID)
+		}
+		return nil
+	case float32:
+		if !finite32(x) {
+			return loaderr.Errorf(path, "use a finite number", "tilemap: tileset: scene tile %d override value is not finite", tileID)
+		}
+		return nil
+	case map[string]any:
+		return validateOverrideMap(path, tileID, x)
+	case []any:
+		for i, elem := range x {
+			if err := validateOverrideValue(loaderr.Join(path, i), tileID, elem); err != nil {
+				return err
+			}
+		}
+		return nil
+	case []string:
+		return nil
+	default:
+		return &loaderr.Error{
+			Field:    path,
+			Problem:  fmt.Sprintf("tilemap: tileset: scene tile %d override has unsupported value type %T", tileID, v),
+			Expected: "a scalar, list, or mapping",
+			Fix:      "use YAML scalars, lists, or mappings in overrides",
+		}
+	}
 }
 
 // wholeFloat is a whole-number float, as strconv formats it, that encodes with ".0" appended so that it reads back as a float.

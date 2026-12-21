@@ -3,6 +3,7 @@ package tilemap
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"math/bits"
 	"slices"
@@ -71,6 +72,9 @@ type Chunk struct {
 	Coord ChunkCoord
 	Size  int
 	Tiles []uint32
+	// Alts holds sparse per-cell alternative tile IDs (positive Alt IDs >= 1) keyed by row-major cell index (ly*Size + lx).
+	// Nil or empty when all cells in the chunk use base tiles (Alt == 0).
+	Alts map[int]int
 	// Dirty reports whether this chunk's tiles changed since its static cache was last baked.
 	Dirty bool
 	// Modified reports whether this chunk's tiles were edited after it was generated or loaded.
@@ -103,11 +107,63 @@ func (c *Chunk) TileAt(lx, ly int) uint32 {
 	return c.Tiles[idx]
 }
 
-// SetTile writes gid at chunk-local (lx, ly) and reports whether the cell changed.
+// AltAt returns the alternative tile ID at chunk-local (lx, ly), or 0 for the base tile or an out-of-range cell.
+func (c *Chunk) AltAt(lx, ly int) int {
+	if c == nil || len(c.Alts) == 0 || lx < 0 || ly < 0 || lx >= c.Size || ly >= c.Size {
+		return 0
+	}
+	return c.Alts[ly*c.Size+lx]
+}
+
+func (c *Chunk) altAtIndex(idx int) int {
+	if c == nil || len(c.Alts) == 0 {
+		return 0
+	}
+	return c.Alts[idx]
+}
+
+func (c *Chunk) setAltAtIndex(idx, alt int) bool {
+	if alt <= 0 {
+		if len(c.Alts) == 0 {
+			return false
+		}
+		if _, ok := c.Alts[idx]; !ok {
+			return false
+		}
+		delete(c.Alts, idx)
+		if len(c.Alts) == 0 {
+			c.Alts = nil
+		}
+		return true
+	}
+	if c.Alts == nil {
+		c.Alts = make(map[int]int)
+	}
+	if c.Alts[idx] == alt {
+		return false
+	}
+	c.Alts[idx] = alt
+	return true
+}
+
+// SetTile writes gid (with Alt=0) at chunk-local (lx, ly) and reports whether the cell changed.
 // Changing a cell marks the chunk both Dirty and Modified and invalidates its static cache.
 func (c *Chunk) SetTile(lx, ly int, gid uint32) bool {
+	return c.SetTileAlt(lx, ly, gid, 0)
+}
+
+// SetTileAlt writes gid and alternative ID alt at chunk-local (lx, ly) and reports whether the cell changed.
+// When gid&TileIDMask == 0 or alt <= 0, the alternative ID at (lx, ly) is cleared.
+// Changing a cell marks the chunk both Dirty and Modified and invalidates its static cache.
+func (c *Chunk) SetTileAlt(lx, ly int, gid uint32, alt int) bool {
 	if c == nil || lx < 0 || ly < 0 || lx >= c.Size || ly >= c.Size {
 		return false
+	}
+	if gid&TileIDMask == 0 {
+		gid = 0
+		alt = 0
+	} else if alt < 0 {
+		alt = 0
 	}
 	if len(c.Tiles) < c.Size*c.Size {
 		grown := make([]uint32, c.Size*c.Size)
@@ -116,14 +172,18 @@ func (c *Chunk) SetTile(lx, ly int, gid uint32) bool {
 	}
 	idx := ly*c.Size + lx
 	prev := c.Tiles[idx]
-	if prev == gid {
-		return false
+	gidChanged := prev != gid
+	if gidChanged {
+		c.Tiles[idx] = gid
+		if prev == 0 && gid != 0 {
+			c.nonEmpty++
+		} else if prev != 0 && gid == 0 && c.nonEmpty > 0 {
+			c.nonEmpty--
+		}
 	}
-	c.Tiles[idx] = gid
-	if prev == 0 && gid != 0 {
-		c.nonEmpty++
-	} else if prev != 0 && gid == 0 && c.nonEmpty > 0 {
-		c.nonEmpty--
+	altChanged := c.setAltAtIndex(idx, alt)
+	if !gidChanged && !altChanged {
+		return false
 	}
 	c.Dirty = true
 	c.Modified = true
@@ -166,6 +226,9 @@ func (c *Chunk) Clone() *Chunk {
 		Dirty:    c.Dirty,
 		Modified: c.Modified,
 		nonEmpty: c.nonEmpty,
+	}
+	if len(c.Alts) > 0 {
+		cp.Alts = maps.Clone(c.Alts)
 	}
 	return cp
 }
@@ -354,15 +417,28 @@ func (l *TileLayer) tileAtChunked(col, row int) uint32 {
 	return ch.Tiles[idx]
 }
 
-// setTileChunked writes gid into a chunked layer at (col, row), returning whether the tile changed.
+// setTileChunked writes gid (with Alt=0) into a chunked layer at (col, row), returning whether the tile or alt changed.
 // When markModified is true, the chunk's Modified flag is set (gameplay edit); when false (initial load), Modified is left unchanged.
 func (l *TileLayer) setTileChunked(col, row int, gid uint32, markModified bool) bool {
+	gidChanged, altChanged := l.setTileAltChunked(col, row, gid, 0, markModified)
+	return gidChanged || altChanged
+}
+
+// setTileAltChunked writes gid and alt into a chunked layer at (col, row), returning whether gid and/or alt changed.
+// When markModified is true, the chunk's Modified flag is set on any change; when false (initial load), Modified is left unchanged.
+func (l *TileLayer) setTileAltChunked(col, row int, gid uint32, alt int, markModified bool) (gidChanged, altChanged bool) {
+	if gid&TileIDMask == 0 {
+		gid = 0
+		alt = 0
+	} else if alt < 0 {
+		alt = 0
+	}
 	g := l.ensureChunks()
 	coord, lx, ly := g.tileToChunk(col, row)
 	ch := g.chunks[coord]
 	if ch == nil {
 		if gid == 0 {
-			return false
+			return false, false
 		}
 		ch = NewChunk(coord, g.size)
 		ch.Modified = markModified
@@ -375,14 +451,18 @@ func (l *TileLayer) setTileChunked(col, row int, gid uint32, markModified bool) 
 		ch.Tiles = grown
 	}
 	prev := ch.Tiles[idx]
-	if prev == gid {
-		return false
+	gidChanged = prev != gid
+	if gidChanged {
+		ch.Tiles[idx] = gid
+		if prev == 0 && gid != 0 {
+			ch.nonEmpty++
+		} else if prev != 0 && gid == 0 && ch.nonEmpty > 0 {
+			ch.nonEmpty--
+		}
 	}
-	ch.Tiles[idx] = gid
-	if prev == 0 && gid != 0 {
-		ch.nonEmpty++
-	} else if prev != 0 && gid == 0 && ch.nonEmpty > 0 {
-		ch.nonEmpty--
+	altChanged = ch.setAltAtIndex(idx, alt)
+	if !gidChanged && !altChanged {
+		return false, false
 	}
 	ch.Dirty = true
 	if markModified {
@@ -391,7 +471,7 @@ func (l *TileLayer) setTileChunked(col, row int, gid uint32, markModified bool) 
 	if ch.cache != nil {
 		ch.cache.Dirty = true
 	}
-	return true
+	return gidChanged, altChanged
 }
 
 // hasChunkedLayer reports whether m is unbounded (Infinite is true or at least one tile layer is chunked).
@@ -502,6 +582,20 @@ func (m *Tilemap) PutChunk(layerIndex int, chunk *Chunk) error {
 	if len(chunk.Tiles) != wantLen {
 		return fmt.Errorf("tilemap: put chunk: chunk has %d tiles, want %d (%dx%d)", len(chunk.Tiles), wantLen, g.size, g.size)
 	}
+	for idx, alt := range chunk.Alts {
+		if idx < 0 || idx >= wantLen {
+			return fmt.Errorf("tilemap: put chunk: alt index %d out of range [0, %d)", idx, wantLen)
+		}
+		if alt < 0 {
+			return fmt.Errorf("tilemap: put chunk: alt at index %d must be non-negative, got %d", idx, alt)
+		}
+		if alt == 0 || chunk.Tiles[idx]&TileIDMask == 0 {
+			delete(chunk.Alts, idx)
+		}
+	}
+	if len(chunk.Alts) == 0 {
+		chunk.Alts = nil
+	}
 	prev := g.chunks[chunk.Coord]
 	chunk.recountNonEmpty()
 	chunk.Dirty = true
@@ -514,27 +608,29 @@ func (m *Tilemap) PutChunk(layerIndex int, chunk *Chunk) error {
 			rowOff := lr * g.size
 			r := baseRow + lr
 			for lc := range g.size {
+				idx := rowOff + lc
 				c := baseCol + lc
 				var oldGID uint32
-				if prev != nil && rowOff+lc < len(prev.Tiles) {
-					oldGID = prev.Tiles[rowOff+lc]
+				var oldAlt int
+				if prev != nil {
+					if idx < len(prev.Tiles) {
+						oldGID = prev.Tiles[idx]
+					}
+					oldAlt = prev.altAtIndex(idx)
 				}
-				oldAlt := l.AltAt(c, r)
-				newGID := chunk.Tiles[rowOff+lc]
-				l.setAlt(c, r, 0)
-				if oldGID != newGID || oldAlt != 0 {
-					m.notifyTileChange(layerIndex, c, r, TileCell{GID: oldGID, Alt: oldAlt}, TileCell{GID: newGID})
+				newGID := chunk.Tiles[idx]
+				newAlt := chunk.altAtIndex(idx)
+				if oldGID != newGID || oldAlt != newAlt {
+					m.notifyTileChange(layerIndex, c, r, TileCell{GID: oldGID, Alt: oldAlt}, TileCell{GID: newGID, Alt: newAlt})
 				}
 			}
 		}
-	} else {
-		l.clearAltsInRect(baseCol, baseRow, baseCol+g.size, baseRow+g.size)
 	}
 	m.recordTileRectEdit(baseCol, baseRow, g.size, g.size)
 	return nil
 }
 
-// RemoveChunk unloads and returns the chunk at coord from layerIndex (clearing its static cache),
+// RemoveChunk unloads and returns the chunk at coord from layerIndex (clearing its static cache while preserving its Tiles and Alts),
 // or returns nil if layerIndex is out of range, dense, or coord is not loaded.
 func (m *Tilemap) RemoveChunk(layerIndex int, coord ChunkCoord) *Chunk {
 	if m == nil || layerIndex < 0 || layerIndex >= len(m.Layers) {
@@ -557,20 +653,18 @@ func (m *Tilemap) RemoveChunk(layerIndex int, coord ChunkCoord) *Chunk {
 			rowOff := lr * l.chunks.size
 			r := baseRow + lr
 			for lc := range l.chunks.size {
+				idx := rowOff + lc
 				c := baseCol + lc
 				var oldGID uint32
-				if rowOff+lc < len(ch.Tiles) {
-					oldGID = ch.Tiles[rowOff+lc]
+				if idx < len(ch.Tiles) {
+					oldGID = ch.Tiles[idx]
 				}
-				oldAlt := l.AltAt(c, r)
-				l.setAlt(c, r, 0)
+				oldAlt := ch.altAtIndex(idx)
 				if oldGID != 0 || oldAlt != 0 {
 					m.notifyTileChange(layerIndex, c, r, TileCell{GID: oldGID, Alt: oldAlt}, TileCell{})
 				}
 			}
 		}
-	} else {
-		l.clearAltsInRect(baseCol, baseRow, baseCol+l.chunks.size, baseRow+l.chunks.size)
 	}
 	m.recordTileRectEdit(baseCol, baseRow, l.chunks.size, l.chunks.size)
 	return ch

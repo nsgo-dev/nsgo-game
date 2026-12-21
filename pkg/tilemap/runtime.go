@@ -160,14 +160,8 @@ func (m *Tilemap) SetTile(layerIndex, col, row int, gid uint32) {
 	if l.IsChunked() {
 		oldGID := l.tileAtChunked(col, row)
 		oldAlt := l.AltAt(col, row)
-		gidChanged := l.setTileChunked(col, row, gid, true)
-		altChanged := l.setAlt(col, row, 0)
+		gidChanged, altChanged := l.setTileAltChunked(col, row, gid, 0, true)
 		if gidChanged || altChanged {
-			if altChanged && !gidChanged {
-				if coord, ok := m.ChunkCoordForTile(layerIndex, col, row); ok {
-					m.InvalidateChunkCache(layerIndex, coord)
-				}
-			}
 			m.recordTileEdit(col, row)
 			m.notifyTileChange(layerIndex, col, row, TileCell{GID: oldGID, Alt: oldAlt}, TileCell{GID: gid})
 		}
@@ -245,10 +239,10 @@ func (m *Tilemap) FillRect(layerIndex, col, row, w, h int, gid uint32) {
 						idx := rowOff + lc
 						prev := ch.Tiles[idx]
 						c, r := baseCol+lc, baseRow+lr
-						prevAlt := l.AltAt(c, r)
+						prevAlt := ch.altAtIndex(idx)
 						if prev != gid || prevAlt != 0 {
 							ch.Tiles[idx] = gid
-							l.setAlt(c, r, 0)
+							ch.setAltAtIndex(idx, 0)
 							if prev == 0 && gid != 0 {
 								ch.nonEmpty++
 							} else if prev != 0 && gid == 0 && ch.nonEmpty > 0 {

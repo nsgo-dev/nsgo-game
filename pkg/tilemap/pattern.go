@@ -472,14 +472,8 @@ func (m *Tilemap) SetPattern(layerIndex, originCol, originRow int, pat *TilePatt
 			}
 			oldGID := l.tileAtChunked(c, r)
 			oldAlt := l.AltAt(c, r)
-			gidChanged := l.setTileChunked(c, r, gid, true)
-			altChanged := l.setAlt(c, r, alt)
+			gidChanged, altChanged := l.setTileAltChunked(c, r, gid, alt, true)
 			if gidChanged || altChanged {
-				if altChanged && !gidChanged {
-					if coord, ok := m.ChunkCoordForTile(layerIndex, c, r); ok {
-						m.InvalidateChunkCache(layerIndex, coord)
-					}
-				}
 				recordChanged(c, r)
 				if len(m.onTileChange) > 0 {
 					m.notifyTileChange(layerIndex, c, r, TileCell{GID: oldGID, Alt: oldAlt}, TileCell{GID: gid, Alt: alt})
