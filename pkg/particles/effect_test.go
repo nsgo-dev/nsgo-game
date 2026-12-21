@@ -1,7 +1,9 @@
 package particles_test
 
 import (
+	"bytes"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -172,5 +174,84 @@ func TestEffectSetParam(t *testing.T) {
 	}
 	if back.Params["tint"] != e.Params["tint"] || back.Params["scale"] != e.Params["scale"] {
 		t.Fatalf("set params did not survive a save: %+v", back.Params)
+	}
+}
+
+func TestEffectMarshalRoundTripsBoundInactiveAndConstrainedSections(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "flipbook_columns_default_1",
+			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      flipbook:\n        columns: {param: c}\nparams:\n  c:\n    type: int\n    int: 1\n",
+		},
+		{
+			name: "flipbook_columns_default_1_with_rows_1",
+			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      flipbook:\n        columns: {param: c}\n        rows: 1\nparams:\n  c:\n    type: int\n    int: 1\n",
+		},
+		{
+			name: "flipbook_columns_default_0",
+			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      flipbook:\n        columns: {param: c}\nparams:\n  c:\n    type: int\n    int: 0\n",
+		},
+		{
+			name: "ring_innerRadius_default_0_no_radius",
+			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      shape:\n        kind: ring\n        innerRadius: {param: r}\nparams:\n  r:\n    type: float\n    float: 0\n",
+		},
+		{
+			name: "circle_innerRadius_default_0_no_radius",
+			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      shape:\n        kind: circle\n        innerRadius: {param: r}\nparams:\n  r:\n    type: float\n    float: 0\n",
+		},
+		{
+			name: "turbulence_zero_default",
+			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      turbulence:\n        strength: {param: s}\nparams:\n  s:\n    type: float\n    float: 0\n",
+		},
+		{
+			name: "collision_zero_default",
+			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      collision:\n        bounce: {param: b}\nparams:\n  b:\n    type: float\n    float: 0\n",
+		},
+		{
+			name: "stretchMin_zero_default_below_stretchMax",
+			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      stretchMin: {param: lo}\n      stretchMax: 0.5\nparams:\n  lo:\n    type: float\n    float: 0\n",
+		},
+		{
+			name: "trail_zero_color_default",
+			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      trail:\n        color: {param: c}\nparams:\n  c:\n    type: color\n    color: \"#00000000\"\n",
+		},
+		{
+			name: "subemitter_flipbook_and_ring_innerRadius",
+			yaml: "version: 1\nemitters:\n  - config:\n      subEmitters:\n        - trigger: death\n          config:\n            shape:\n              kind: ring\n              innerRadius: {param: r}\n            flipbook:\n              columns: {param: c}\nparams:\n  c:\n    type: int\n    int: 1\n  r:\n    type: float\n    float: 0\n",
+		},
+		{
+			name: "3d_zero_position_identity_rotation_and_zero_color",
+			yaml: "version: 1\nemitters3d:\n  - config:\n      position:\n        x: {param: px}\n      rotation:\n        x: {param: rx}\n        w: 1\n      color: {param: col}\nparams:\n  col:\n    type: color\n    color: \"#00000000\"\n  px:\n    type: float\n    float: 0\n  rx:\n    type: float\n    float: 0\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e1, err := particles.UnmarshalEffectYAML([]byte(tc.yaml))
+			if err != nil {
+				t.Fatalf("UnmarshalEffectYAML: %v", err)
+			}
+			out1, err := particles.MarshalEffectYAML(e1)
+			if err != nil {
+				t.Fatalf("MarshalEffectYAML: %v", err)
+			}
+			e2, err := particles.UnmarshalEffectYAML(out1)
+			if err != nil {
+				t.Fatalf("second UnmarshalEffectYAML: %v\n%s", err, out1)
+			}
+			if !reflect.DeepEqual(e1, e2) {
+				t.Fatalf("round-trip Effect mismatch:\ne1: %+v\ne2: %+v\nyaml:\n%s", e1, e2, out1)
+			}
+			out2, err := particles.MarshalEffectYAML(e2)
+			if err != nil {
+				t.Fatalf("second MarshalEffectYAML: %v", err)
+			}
+			if !bytes.Equal(out1, out2) {
+				t.Fatalf("save is not deterministic:\n--- 1 ---\n%s--- 2 ---\n%s", out1, out2)
+			}
+		})
 	}
 }

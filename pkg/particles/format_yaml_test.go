@@ -10,6 +10,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -386,5 +387,135 @@ func TestConfigYAMLDocsExampleRoundTrip(t *testing.T) {
 	}
 	if string(out) != docsYAML {
 		t.Fatalf("round trip changed the document:\n--- got ---\n%s--- want ---\n%s", out, docsYAML)
+	}
+}
+
+func TestConfigYAMLParityWithSlowDecoder(t *testing.T) {
+	// Leading-zero integers and floats must decode identically regardless of unrelated keys.
+	a, err := particles.UnmarshalConfigYAML([]byte("version: 1\nmaxParticles: 010\nrate: 010\nseed: 010\nz: -010\n"))
+	if err != nil {
+		t.Fatalf("fast-candidate leading-zero load failed: %v", err)
+	}
+	b, err := particles.UnmarshalConfigYAML([]byte("version: 1\nmaxParticles: 010\nrate: 010\nseed: 010\nz: -010\nblend: additive\n"))
+	if err != nil {
+		t.Fatalf("slow-path leading-zero load failed: %v", err)
+	}
+	if a.MaxParticles != b.MaxParticles || a.Rate != b.Rate || a.Seed != b.Seed || a.Z != b.Z {
+		t.Fatalf("leading-zero mismatch: without blend=%+v, with blend=%+v", a, b)
+	}
+	if a.MaxParticles != 8 || a.Rate != 8 || a.Seed != 8 || a.Z != -8 {
+		t.Fatalf("leading-zero values = (%d, %v, %d, %d), want (8, 8, 8, -8)", a.MaxParticles, a.Rate, a.Seed, a.Z)
+	}
+	// Invalid octal integer like 08 is refused for integer fields both with and without blend.
+	if _, err := particles.UnmarshalConfigYAML([]byte("version: 1\nmaxParticles: 08\n")); err == nil {
+		t.Fatal("UnmarshalConfigYAML accepted maxParticles: 08")
+	}
+	if _, err := particles.UnmarshalConfigYAML([]byte("version: 1\nmaxParticles: 08\nblend: additive\n")); err == nil {
+		t.Fatal("UnmarshalConfigYAML (slow path) accepted maxParticles: 08")
+	}
+
+	// Inconsistent child indentation must be refused in every nested block, with or without unrelated keys.
+	badIndents := []struct {
+		name string
+		body string
+	}{
+		{"shape", "shape:\n  kind: circle\n    radius: 5\n"},
+		{"collision", "collision:\n  mode: bounce\n    bounce: 0.5\n"},
+		{"sizeCurve_deeper", "sizeCurve:\n  - t: 0\n      value: 1\n"},
+		{"sizeCurve_shallower", "sizeCurve:\n  - t: 0\n   value: 1\n"},
+		{"colorCurve", "colorCurve:\n  - t: 0\n      color: \"#ff0000\"\n"},
+		{"bursts", "bursts:\n  - time: 100ms\n      count: 5\n"},
+		{"subEmitters", "subEmitters:\n  - trigger: death\n      burstCount: 2\n"},
+	}
+	for _, tc := range badIndents {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := particles.UnmarshalConfigYAML([]byte("version: 1\n" + tc.body)); err == nil {
+				t.Fatalf("UnmarshalConfigYAML accepted inconsistent indent for %s", tc.name)
+			}
+			if _, err := particles.UnmarshalConfigYAML([]byte("version: 1\nblend: additive\n" + tc.body)); err == nil {
+				t.Fatalf("UnmarshalConfigYAML (slow path) accepted inconsistent indent for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestConfigSubEmitterDepthMatchesRuntime(t *testing.T) {
+	buildChain := func(levels int) particles.Config {
+		cfg := particles.Config{LifetimeMin: time.Second, LifetimeMax: time.Second}
+		for range levels {
+			cfg = particles.Config{
+				LifetimeMin: time.Second,
+				LifetimeMax: time.Second,
+				SubEmitters: []particles.SubEmitterRule{{
+					Trigger:    particles.TriggerOnBirth,
+					BurstCount: 1,
+					Config:     cfg,
+				}},
+			}
+		}
+		return cfg
+	}
+
+	// Depth 4 loads via YAML and JSON and every loaded level fires at runtime.
+	depth4 := buildChain(4)
+	y4, err := particles.MarshalConfigYAML(depth4)
+	if err != nil {
+		t.Fatalf("MarshalConfigYAML(depth 4): %v", err)
+	}
+	loaded4, err := particles.UnmarshalConfigYAML(y4)
+	if err != nil {
+		t.Fatalf("UnmarshalConfigYAML(depth 4): %v", err)
+	}
+	j4, err := particles.MarshalConfigJSON(depth4)
+	if err != nil {
+		t.Fatalf("MarshalConfigJSON(depth 4): %v", err)
+	}
+	if _, err := particles.UnmarshalConfigJSON(j4); err != nil {
+		t.Fatalf("UnmarshalConfigJSON(depth 4): %v", err)
+	}
+	em := particles.NewEmitter(loaded4)
+	em.Burst(1)
+	// Root (1) + 4 child levels (1 each) = 5 live particles total.
+	if em.TotalCount() != 5 {
+		t.Fatalf("depth-4 emitter TotalCount = %d, want 5 (every loaded level fires)", em.TotalCount())
+	}
+
+	// Depth 5 is refused on marshal and load (YAML & JSON) with a subEmitters field path.
+	depth5 := buildChain(5)
+	if _, err := particles.MarshalConfigYAML(depth5); err == nil {
+		t.Fatal("MarshalConfigYAML accepted depth 5 sub-emitters")
+	}
+	if _, err := particles.MarshalConfigJSON(depth5); err == nil {
+		t.Fatal("MarshalConfigJSON accepted depth 5 sub-emitters")
+	}
+
+	depth5YAML := "version: 1\nsubEmitters:\n  - trigger: birth\n    config:\n      subEmitters:\n        - trigger: birth\n          config:\n            subEmitters:\n              - trigger: birth\n                config:\n                  subEmitters:\n                    - trigger: birth\n                      config:\n                        subEmitters:\n                          - trigger: birth\n                            config:\n                              rate: 1\n"
+	_, err = particles.UnmarshalConfigYAML([]byte(depth5YAML))
+	if err == nil {
+		t.Fatal("UnmarshalConfigYAML accepted depth 5 sub-emitters")
+	}
+	le, ok := loaderr.As(err)
+	if !ok || !strings.Contains(le.Field, "subEmitters") {
+		t.Fatalf("depth 5 YAML error = %v (field=%q), want field containing subEmitters", err, fieldOf(le))
+	}
+
+	depth5NoConfigYAML := "version: 1\nsubEmitters:\n  - trigger: birth\n    config:\n      subEmitters:\n        - trigger: birth\n          config:\n            subEmitters:\n              - trigger: birth\n                config:\n                  subEmitters:\n                    - trigger: birth\n                      config:\n                        subEmitters:\n                          - trigger: birth\n"
+	_, err = particles.UnmarshalConfigYAML([]byte(depth5NoConfigYAML))
+	if err == nil {
+		t.Fatal("UnmarshalConfigYAML accepted depth 5 sub-emitter without config")
+	}
+	le, ok = loaderr.As(err)
+	if !ok || !strings.Contains(le.Field, "subEmitters") {
+		t.Fatalf("depth 5 (no config) YAML error = %v (field=%q), want field containing subEmitters", err, fieldOf(le))
+	}
+
+	depth5JSON := `{"version":1,"subEmitters":[{"config":{"subEmitters":[{"config":{"subEmitters":[{"config":{"subEmitters":[{"config":{"subEmitters":[{"config":{"rate":1}}]}}]}}]}}]}}]}`
+	_, err = particles.UnmarshalConfigJSON([]byte(depth5JSON))
+	if err == nil {
+		t.Fatal("UnmarshalConfigJSON accepted depth 5 sub-emitters")
+	}
+	le, ok = loaderr.As(err)
+	if !ok || !strings.Contains(le.Field, "subEmitters") {
+		t.Fatalf("depth 5 JSON error = %v (field=%q), want field containing subEmitters", err, fieldOf(le))
 	}
 }

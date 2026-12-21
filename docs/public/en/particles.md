@@ -167,7 +167,7 @@ fire.ReloadConfig(cfg) // frameNames resolve against fire.Atlas
 
 - `LoadConfigFile`, `LoadConfigFS` and `UnmarshalConfigYAML` read a definition; `SaveConfigFile` and `MarshalConfigYAML` write one.
 - Saving is deterministic: keys keep a fixed order, indentation is two spaces, and a definition loaded and saved again comes back byte for byte when it is already in that form.
-- Loading refuses a `version` other than `FormatVersion` or one inside a sub-emitter's `config`, unknown keys, duplicate keys, a key with no value, a second YAML document, a fraction in an integer field such as `maxParticles: 12.7`, and a shape size that does not apply to its kind, such as `width` on a `circle`.
+- Loading refuses a `version` other than `FormatVersion` or one inside a sub-emitter's `config`, sub-emitter nesting deeper than 4 levels, unknown keys, duplicate keys, a key with no value, a second YAML document, a fraction in an integer field such as `maxParticles: 12.7`, and a shape size that does not apply to its kind, such as `width` on a `circle`.
 - Durations are strings in Go's `time.Duration` form, such as `500ms` or `1m30s`; a bare number is refused because its unit would be ambiguous.
 - Colors are quoted `"#rrggbb"` (opaque) or `"#rrggbbaa"` strings. Quote them: an unquoted `#` starts a YAML comment, and loading reports the key as having no value.
 - `shape.kind` is `point`, `circle`, `ring`, `rect` or `line` (`circle` and `ring` accept optional `innerRadius`, and `line` takes `length`); `space` is `world` or `local`; `blend` is `alpha` (default), `additive`, `multiply` or `screen`; `collision.mode` is `none`, `stop`, `bounce` or `kill`; a sub-emitter's `trigger` is `birth`, `death` or `collision`.
@@ -435,7 +435,7 @@ gpuParticles.Draw(pass) // 1 DrawIndexedInstanced call for all live particles
 
 ### 3D emitter definitions in YAML
 
-`Emitter3DConfig` uses the same versioned YAML (and JSON) conventions as 2D `Config`: `LoadConfig3DFile`, `LoadConfig3DFS`, `UnmarshalConfig3DYAML`, `SaveConfig3DFile`, `MarshalConfig3DYAML`, `UnmarshalConfig3DJSON`, and `MarshalConfig3DJSON`. Saving is deterministic with fixed key order, and loading refuses unknown fields, missing/wrong `version`, nested `version` keys inside sub-emitters, excessive sub-emitter depth (> 4), null values, non-finite floats, negative counts/radii/FPS, and shape parameters that do not apply to `shape.kind`. Its JSON Schema is published at `https://nsgo.games/schemas/particles3d.v1.json` (`particles.Schema3DURL`; see [Schemas for YAML files](schemas.md)).
+`Emitter3DConfig` uses the same versioned YAML (and JSON) conventions as 2D `Config`: `LoadConfig3DFile`, `LoadConfig3DFS`, `UnmarshalConfig3DYAML`, `SaveConfig3DFile`, `MarshalConfig3DYAML`, `UnmarshalConfig3DJSON`, and `MarshalConfig3DJSON`. Saving is deterministic with fixed key order, and loading refuses unknown fields, missing/wrong `version`, nested `version` keys inside sub-emitters, excessive sub-emitter depth (> 4), null values, non-finite floats, negative counts/radii/FPS, shape parameters that do not apply to `shape.kind`, and collider/attractor payloads (`sdf`, `heightGrid`, `vectorField`) that do not match their `kind`. Its JSON Schema is published at `https://nsgo.games/schemas/particles3d.v1.json` (`particles.Schema3DURL`; see [Schemas for YAML files](schemas.md)).
 
 ### 3D emitters in cutscene timelines
 

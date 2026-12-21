@@ -27,8 +27,6 @@ const FormatVersion = 1
 // SchemaURL is where the JSON Schema of version 1 2D particle emitter definitions is published.
 const SchemaURL = "https://nsgo.games/schemas/particles.v1.json"
 
-const maxConfigSubDepth = 8
-
 // Fixes the definition's errors give.
 const (
 	fixConfig   = "correct the emitter definition as https://nsgo.games/docs/particles/ describes it"
@@ -516,8 +514,17 @@ func unmarshalConfigJSON(data []byte) (Config, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return Config{}, errors.New("particles: empty config JSON")
 	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
 	var doc configDoc
-	if err := json.Unmarshal(data, &doc); err != nil {
+	if err := dec.Decode(&doc); err != nil {
+		return Config{}, fmt.Errorf("particles: decode config JSON: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return Config{}, errors.New("particles: unexpected trailing JSON data in config")
+		}
 		return Config{}, fmt.Errorf("particles: decode config JSON: %w", err)
 	}
 	if doc.Version != FormatVersion {
@@ -562,8 +569,8 @@ func LoadConfigFS(fsys fs.FS, name string) (Config, error) {
 }
 
 func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error) {
-	if depth > maxConfigSubDepth {
-		return nil, fmt.Errorf("particles: sub-emitter nesting exceeds max depth %d", maxConfigSubDepth)
+	if depth > maxSubEmitterDepth {
+		return nil, fmt.Errorf("particles: sub-emitter nesting exceeds max depth %d", maxSubEmitterDepth)
 	}
 	if err := validateConfigFloats(cfg); err != nil {
 		return nil, err
@@ -704,8 +711,8 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	if doc == nil {
 		return Config{}, nil
 	}
-	if depth > maxConfigSubDepth {
-		return Config{}, loaderr.Errorf(at, fmt.Sprintf("nest sub-emitters at most %d deep", maxConfigSubDepth), "particles: sub-emitter nesting exceeds max depth %d", maxConfigSubDepth)
+	if depth > maxSubEmitterDepth {
+		return Config{}, loaderr.Errorf(at, fmt.Sprintf("nest sub-emitters at most %d deep", maxSubEmitterDepth), "particles: sub-emitter nesting exceeds max depth %d", maxSubEmitterDepth)
 	}
 	if depth > 0 && doc.Version != 0 {
 		return Config{}, loaderr.Errorf(loaderr.Join(at, "version"), "remove version from the sub-emitter's config; only the top level has one", "particles: version is only allowed at the top level, not in a sub-emitter's config")
@@ -848,6 +855,8 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 				if err != nil {
 					return Config{}, err
 				}
+			} else if depth+1 > maxSubEmitterDepth {
+				return Config{}, loaderr.Errorf(loaderr.Join(at, "subEmitters", i), fmt.Sprintf("nest sub-emitters at most %d deep", maxSubEmitterDepth), "particles: sub-emitter nesting exceeds max depth %d", maxSubEmitterDepth)
 			}
 			cfg.SubEmitters[i] = SubEmitterRule{
 				Trigger:         trig,
@@ -1668,8 +1677,8 @@ func tryMarshalConfigYAMLFast(cfg Config) ([]byte, bool, error) {
 }
 
 func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent int) ([]byte, bool, error) {
-	if depth > maxConfigSubDepth {
-		return nil, false, fmt.Errorf("particles: sub-emitter nesting exceeds max depth %d", maxConfigSubDepth)
+	if depth > maxSubEmitterDepth {
+		return nil, false, fmt.Errorf("particles: sub-emitter nesting exceeds max depth %d", maxSubEmitterDepth)
 	}
 	if cfg.Blend != core.CompositeSourceOver || cfg.AlignToVelocity || cfg.VelocityStretch != 0 ||
 		cfg.StretchMin != 0 || cfg.StretchMax != 0 ||
@@ -2039,6 +2048,16 @@ func (s *particleYAMLScanner) skipIgnorable() bool {
 		}
 		if s.data[p] == '#' {
 			for p < len(s.data) && s.data[p] != '\n' {
+				if s.data[p] == '\r' {
+					if p+1 < len(s.data) && s.data[p+1] == '\n' {
+						p++
+						break
+					}
+					return false
+				}
+				if (s.data[p] < 0x20 && s.data[p] != '\t') || s.data[p] >= 0x7f {
+					return false
+				}
 				p++
 			}
 			if p < len(s.data) {
@@ -2073,6 +2092,9 @@ func (s *particleYAMLScanner) peekLine() (indent int, line []byte, nextPos int, 
 			if p+1 < len(s.data) && s.data[p+1] == '\n' {
 				break
 			}
+			return 0, nil, 0, false
+		}
+		if s.data[p] < 0x20 || s.data[p] >= 0x7f {
 			return 0, nil, 0, false
 		}
 		p++
@@ -2126,7 +2148,7 @@ func splitYAMLKV(line []byte) (key, val []byte, ok bool) {
 	if val[0] == '&' || val[0] == '*' || val[0] == '!' || val[0] == '[' || val[0] == '{' || val[0] == '|' || val[0] == '>' || val[0] == '\'' || val[0] == '#' {
 		return nil, nil, false
 	}
-	if val[0] != '"' && bytes.IndexByte(val, '#') >= 0 {
+	if val[0] != '"' && (bytes.IndexByte(val, '#') >= 0 || bytes.Contains(val, []byte(": ")) || val[len(val)-1] == ':') {
 		return nil, nil, false
 	}
 	return key, val, true
@@ -2144,6 +2166,10 @@ func parseFastInt(val []byte) (int, bool) {
 		if i >= len(val) {
 			return 0, false
 		}
+	}
+	// Decline leading-zero integers (such as 010, -010, 00, 08) so yaml.v3 resolves them identically.
+	if val[i] == '0' && len(val)-i > 1 {
+		return 0, false
 	}
 	var n int64
 	for ; i < len(val); i++ {
@@ -2169,6 +2195,9 @@ func parseFastUint64(val []byte) (uint64, bool) {
 	if len(val) == 0 {
 		return 0, false
 	}
+	if val[0] == '0' && len(val) > 1 {
+		return 0, false
+	}
 	var n uint64
 	for _, c := range val {
 		if c < '0' || c > '9' {
@@ -2186,15 +2215,31 @@ func parseFastFloat32(val []byte) (float32, bool) {
 	if len(val) == 0 {
 		return 0, false
 	}
-	// Reject non-numeric keywords or hex/octal so yaml.v3 handles edge forms.
-	c0 := val[0]
-	if !((c0 >= '0' && c0 <= '9') || c0 == '-' || c0 == '+' || c0 == '.') {
+	body := val
+	if body[0] == '-' || body[0] == '+' {
+		body = body[1:]
+		if len(body) == 0 {
+			return 0, false
+		}
+	}
+	// Decline leading-zero integers/octal/hex/binary (such as 010, 08, 00, 0x10) so yaml.v3 handles them identically.
+	if body[0] == '0' && len(body) > 1 && body[1] != '.' {
 		return 0, false
 	}
-	if len(val) > 1 && val[0] == '0' && (val[1] == 'x' || val[1] == 'X' || val[1] == 'o' || val[1] == 'O') {
+	hasDigit := false
+	for _, c := range body {
+		switch {
+		case c >= '0' && c <= '9':
+			hasDigit = true
+		case c == '.', c == 'e', c == 'E', c == '+', c == '-':
+		default:
+			return 0, false
+		}
+	}
+	if !hasDigit {
 		return 0, false
 	}
-	f, err := strconv.ParseFloat(string(val), 32)
+	f, err := strconv.ParseFloat(string(val), 64)
 	if err != nil {
 		return 0, false
 	}
@@ -2322,7 +2367,13 @@ func (s *particleYAMLScanner) parseFloatCurve(parentIndent int) (FloatCurve, boo
 		s.pos = nextPos
 		var stop FloatStop
 		seenT, seenV := false, false
-		k, v, ok := splitYAMLKV(bytes.TrimLeft(line[2:], " "))
+		rest := line[2:]
+		extra := 0
+		for extra < len(rest) && rest[extra] == ' ' {
+			extra++
+		}
+		keyIndent := itemIndent + 2 + extra
+		k, v, ok := splitYAMLKV(rest[extra:])
 		if !ok || len(v) == 0 {
 			return nil, false
 		}
@@ -2344,7 +2395,7 @@ func (s *particleYAMLScanner) parseFloatCurve(parentIndent int) (FloatCurve, boo
 		default:
 			return nil, false
 		}
-		// Remaining fields of this stop at indent > itemIndent.
+		// Remaining fields of this stop must align with the first key's column.
 		for {
 			cind, cline, cnext, cok := s.peekLine()
 			if !cok {
@@ -2352,6 +2403,9 @@ func (s *particleYAMLScanner) parseFloatCurve(parentIndent int) (FloatCurve, boo
 			}
 			if cind < 0 || cind <= itemIndent {
 				break
+			}
+			if cind != keyIndent {
+				return nil, false
 			}
 			ck, cv, cok := splitYAMLKV(cline)
 			if !cok || len(cv) == 0 {
@@ -2413,7 +2467,13 @@ func (s *particleYAMLScanner) parseColorCurve(parentIndent int) (ColorCurve, boo
 		s.pos = nextPos
 		var stop ColorStop
 		seenT, seenC := false, false
-		k, v, ok := splitYAMLKV(bytes.TrimLeft(line[2:], " "))
+		rest := line[2:]
+		extra := 0
+		for extra < len(rest) && rest[extra] == ' ' {
+			extra++
+		}
+		keyIndent := itemIndent + 2 + extra
+		k, v, ok := splitYAMLKV(rest[extra:])
 		if !ok || len(v) == 0 {
 			return nil, false
 		}
@@ -2442,6 +2502,9 @@ func (s *particleYAMLScanner) parseColorCurve(parentIndent int) (ColorCurve, boo
 			}
 			if cind < 0 || cind <= itemIndent {
 				break
+			}
+			if cind != keyIndent {
+				return nil, false
 			}
 			ck, cv, cok := splitYAMLKV(cline)
 			if !cok || len(cv) == 0 {
@@ -2550,7 +2613,13 @@ func (s *particleYAMLScanner) parseBursts(parentIndent int) ([]Burst, bool) {
 			}
 			return true
 		}
-		k, v, ok := splitYAMLKV(bytes.TrimLeft(line[2:], " "))
+		rest := line[2:]
+		extra := 0
+		for extra < len(rest) && rest[extra] == ' ' {
+			extra++
+		}
+		keyIndent := itemIndent + 2 + extra
+		k, v, ok := splitYAMLKV(rest[extra:])
 		if !ok || len(v) == 0 || !applyField(k, v) {
 			return nil, false
 		}
@@ -2561,6 +2630,9 @@ func (s *particleYAMLScanner) parseBursts(parentIndent int) ([]Burst, bool) {
 			}
 			if cind < 0 || cind <= itemIndent {
 				break
+			}
+			if cind != keyIndent {
+				return nil, false
 			}
 			ck, cv, cok := splitYAMLKV(cline)
 			if !cok || len(cv) == 0 || !applyField(ck, cv) {
@@ -2577,7 +2649,7 @@ func (s *particleYAMLScanner) parseBursts(parentIndent int) ([]Burst, bool) {
 }
 
 func (s *particleYAMLScanner) parseConfig(expectedIndent, depth int, requireVersion bool) (Config, bool) {
-	if depth > maxConfigSubDepth {
+	if depth > maxSubEmitterDepth {
 		return Config{}, false
 	}
 	var cfg Config
@@ -2673,6 +2745,7 @@ func (s *particleYAMLScanner) parseConfig(expectedIndent, depth int, requireVers
 			var sd shapeDoc
 			var sSeen uint8
 			hasChild := false
+			childIndent := -1
 			for {
 				cind, cline, cnext, cok := s.peekLine()
 				if !cok {
@@ -2680,6 +2753,11 @@ func (s *particleYAMLScanner) parseConfig(expectedIndent, depth int, requireVers
 				}
 				if cind < 0 || cind <= actualIndent {
 					break
+				}
+				if childIndent < 0 {
+					childIndent = cind
+				} else if cind != childIndent {
+					return Config{}, false
 				}
 				ck, cv, cok := splitYAMLKV(cline)
 				if !cok || len(cv) == 0 {
@@ -3020,6 +3098,7 @@ func (s *particleYAMLScanner) parseConfig(expectedIndent, depth int, requireVers
 			var col CollisionConfig
 			var cSeen uint8
 			hasChild := false
+			childIndent := -1
 			for {
 				cind, cline, cnext, cok := s.peekLine()
 				if !cok {
@@ -3027,6 +3106,11 @@ func (s *particleYAMLScanner) parseConfig(expectedIndent, depth int, requireVers
 				}
 				if cind < 0 || cind <= actualIndent {
 					break
+				}
+				if childIndent < 0 {
+					childIndent = cind
+				} else if cind != childIndent {
+					return Config{}, false
 				}
 				ck, cv, cok := splitYAMLKV(cline)
 				if !cok || len(cv) == 0 {
@@ -3213,7 +3297,7 @@ func (s *particleYAMLScanner) parseConfig(expectedIndent, depth int, requireVers
 			}
 			cfg.Trail = &tc
 		case "subEmitters":
-			if !checkBit(36) || len(v) != 0 {
+			if !checkBit(36) || len(v) != 0 || depth >= maxSubEmitterDepth {
 				return Config{}, false
 			}
 			var subs []SubEmitterRule
@@ -3289,8 +3373,9 @@ func (s *particleYAMLScanner) parseConfig(expectedIndent, depth int, requireVers
 				for extra < len(rest) && rest[extra] == ' ' {
 					extra++
 				}
+				keyIndent := itemInd + 2 + extra
 				rk, rv, rok := splitYAMLKV(rest[extra:])
-				if !rok || !applySub(rk, rv, itemInd+2+extra) {
+				if !rok || !applySub(rk, rv, keyIndent) {
 					return Config{}, false
 				}
 				for {
@@ -3300,6 +3385,9 @@ func (s *particleYAMLScanner) parseConfig(expectedIndent, depth int, requireVers
 					}
 					if find < 0 || find <= itemInd {
 						break
+					}
+					if find != keyIndent {
+						return Config{}, false
 					}
 					fk, fv, fok := splitYAMLKV(fline)
 					if !fok {

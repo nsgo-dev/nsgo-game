@@ -887,105 +887,173 @@ func validateShapeBindings3D(at string, bindings []EffectBinding, cfg *Emitter3D
 	return nil
 }
 
-// configAtBinding2D walks any subEmitters[i].config prefix of field to return the owning *Config and its leaf field name.
-func configAtBinding2D(cfg *Config, field string) (*Config, string, bool) {
-	parts, err := parseFieldPath(field)
-	if err != nil || len(parts) == 0 {
-		return nil, "", false
-	}
-	leaf := parts[len(parts)-1]
-	if leaf.hasIndex {
-		return nil, "", false
-	}
-	prefix := len(parts) - 1
-	if prefix%2 != 0 {
-		return nil, "", false
-	}
-	cur := cfg
-	for i := 0; i < prefix; i += 2 {
-		if parts[i].name != "subEmitters" || !parts[i].hasIndex || parts[i+1].name != "config" || parts[i+1].hasIndex {
-			return nil, "", false
+// placeholderDocBindings2D ensures every bound config field of a 2D emitter is present and non-zero in doc so YAML marshaling emits a node for replaceNodeValue to swap, without mutating or invalidating the underlying Config.
+func placeholderDocBindings2D(doc *configDoc, cfg *Config, bindings []EffectBinding) error {
+	for _, b := range bindings {
+		if isOffsetField(b.Field) {
+			continue
 		}
-		if parts[i].index < 0 || parts[i].index >= len(cur.SubEmitters) {
-			return nil, "", false
+		if err := placeholderDocBinding2D(doc, cfg, b); err != nil {
+			return err
 		}
-		cur = &cur.SubEmitters[parts[i].index].Config
 	}
-	return cur, leaf.name, true
+	return nil
 }
 
-// placeholderBindingValue writes a nonzero value of the binding's kind when currently zero so the marshalled document carries the field, which replaceNodeValue then swaps for the binding.
-func placeholderBindingValue(cfg *Config, b EffectBinding) error {
-	if owner, leaf, ok := configAtBinding2D(cfg, b.Field); ok && leaf == "stretchMax" && owner.StretchMax == 0 && owner.StretchMin > 1 {
-		owner.StretchMax = owner.StretchMin
-		return nil
+// placeholderDocBindings3D does for a 3D emitter document what placeholderDocBindings2D does for a 2D one.
+func placeholderDocBindings3D(doc *config3DDoc, cfg *Emitter3DConfig, bindings []EffectBinding) error {
+	for _, b := range bindings {
+		if isOffsetField(b.Field) {
+			continue
+		}
+		if err := placeholderDocBinding3D(doc, cfg, b); err != nil {
+			return err
+		}
 	}
-	if sh, size, ok := shapeAtBinding2D(cfg, b.Field); ok && size == "innerRadius" && sh.innerRadius == 0 && sh.radius > 0 && sh.radius < 1 {
-		return setPathValue(reflect.ValueOf(cfg), b.Field, func(v reflect.Value) error {
-			v.SetFloat(float64(sh.radius * 0.5))
-			return nil
-		})
-	}
-	return placeholderBindingOnRoot(reflect.ValueOf(cfg), b)
+	return nil
 }
 
-func placeholderBindingValue3D(cfg *Emitter3DConfig, b EffectBinding) error {
-	if b.Field == "rotation.w" && (cfg.Rotation == (math3d.Quat{}) || cfg.Rotation == math3d.QuatIdentity()) {
-		// quatToDoc omits identity {0,0,0,1}; use 2 so the rotation mapping is emitted for node replacement.
-		cfg.Rotation.W = 2
-		return nil
+func placeholderDocBinding2D(doc *configDoc, cfg *Config, b EffectBinding) error {
+	parts, err := parseFieldPath(b.Field)
+	if err != nil {
+		return err
 	}
-	return placeholderBindingOnRoot(reflect.ValueOf(cfg), b)
+	curDoc := reflect.ValueOf(doc)
+	curCfg := cfg
+	for i, part := range parts {
+		if curDoc.Kind() == reflect.Pointer {
+			if curDoc.IsNil() {
+				return fmt.Errorf("particles: %q reaches a nil %s", b.Field, curDoc.Type().Elem())
+			}
+			curDoc = curDoc.Elem()
+		}
+		if curDoc.Kind() != reflect.Struct {
+			return fmt.Errorf("particles: %q reaches %s, not a struct", b.Field, curDoc.Kind())
+		}
+		fv, ok := structField(curDoc, part.name)
+		if !ok {
+			return fmt.Errorf("particles: %q names no field %q", b.Field, part.name)
+		}
+		if part.hasIndex {
+			if fv.Kind() != reflect.Slice || part.index < 0 || part.index >= fv.Len() {
+				return fmt.Errorf("particles: %q names no item %d of %q", b.Field, part.index, part.name)
+			}
+			fv = fv.Index(part.index)
+			if curCfg != nil && part.name == "subEmitters" && part.index < len(curCfg.SubEmitters) {
+				curCfg = &curCfg.SubEmitters[part.index].Config
+			} else {
+				curCfg = nil
+			}
+		} else if i < len(parts)-1 && fv.Kind() == reflect.Pointer && fv.IsNil() {
+			// Allocate omitted value-backed sections on doc so bound fields inside them marshal and replace cleanly.
+			// Trail is pointer-backed in Config, so a nil Trail stays an error.
+			switch fv.Type() {
+			case reflect.TypeOf((*flipbook2DDoc)(nil)):
+				fb := &flipbook2DDoc{}
+				if curCfg != nil {
+					fb = &flipbook2DDoc{
+						Enabled:     curCfg.Flipbook.Enabled,
+						Columns:     docInt(curCfg.Flipbook.Columns),
+						Rows:        docInt(curCfg.Flipbook.Rows),
+						FPS:         curCfg.Flipbook.FPS,
+						Offset:      curCfg.Flipbook.Offset,
+						Loop:        curCfg.Flipbook.Loop,
+						RandomStart: curCfg.Flipbook.RandomStart,
+						FrameNames:  append([]string(nil), curCfg.Flipbook.FrameNames...),
+					}
+				}
+				fv.Set(reflect.ValueOf(fb))
+			case reflect.TypeOf((*turbulence2DDoc)(nil)), reflect.TypeOf((*collisionDoc)(nil)):
+				fv.Set(reflect.New(fv.Type().Elem()))
+			}
+		}
+		if i == len(parts)-1 {
+			return setDocPlaceholderLeaf(fv, b)
+		}
+		curDoc = fv
+	}
+	return fmt.Errorf("particles: %q names no field", b.Field)
 }
 
-func placeholderBindingOnRoot(root reflect.Value, b EffectBinding) error {
+func placeholderDocBinding3D(doc *config3DDoc, cfg *Emitter3DConfig, b EffectBinding) error {
+	parts, err := parseFieldPath(b.Field)
+	if err != nil {
+		return err
+	}
+	curDoc := reflect.ValueOf(doc)
+	for i, part := range parts {
+		if curDoc.Kind() == reflect.Pointer {
+			if curDoc.IsNil() {
+				return fmt.Errorf("particles: %q reaches a nil %s", b.Field, curDoc.Type().Elem())
+			}
+			curDoc = curDoc.Elem()
+		}
+		if curDoc.Kind() != reflect.Struct {
+			return fmt.Errorf("particles: %q reaches %s, not a struct", b.Field, curDoc.Kind())
+		}
+		fv, ok := structField(curDoc, part.name)
+		if !ok {
+			return fmt.Errorf("particles: %q names no field %q", b.Field, part.name)
+		}
+		if part.hasIndex {
+			if fv.Kind() != reflect.Slice || part.index < 0 || part.index >= fv.Len() {
+				return fmt.Errorf("particles: %q names no item %d of %q", b.Field, part.index, part.name)
+			}
+			fv = fv.Index(part.index)
+		} else if i < len(parts)-1 && fv.Kind() == reflect.Pointer && fv.IsNil() {
+			switch fv.Type() {
+			case reflect.TypeOf((*quatDoc)(nil)):
+				qd := &quatDoc{}
+				if cfg != nil && cfg.Rotation == math3d.QuatIdentity() {
+					qd.W = 1
+				}
+				fv.Set(reflect.ValueOf(qd))
+			case reflect.TypeOf((*vec3Doc)(nil)):
+				fv.Set(reflect.New(fv.Type().Elem()))
+			}
+		}
+		if i == len(parts)-1 {
+			return setDocPlaceholderLeaf(fv, b)
+		}
+		curDoc = fv
+	}
+	return fmt.Errorf("particles: %q names no field", b.Field)
+}
+
+func setDocPlaceholderLeaf(fv reflect.Value, b EffectBinding) error {
 	switch b.Kind {
 	case EffectParamFloat:
-		return setPathValue(root, b.Field, func(v reflect.Value) error {
-			if v.Float() == 0 {
-				v.SetFloat(1)
-			}
-			return nil
-		})
+		if fv.Kind() != reflect.Float32 && fv.Kind() != reflect.Float64 {
+			return fmt.Errorf("particles: %q does not hold a float", b.Field)
+		}
+		if fv.Float() == 0 {
+			fv.SetFloat(1)
+		}
+		return nil
 	case EffectParamInt:
-		return setPathValue(root, b.Field, func(v reflect.Value) error {
-			if v.Int() == 0 {
-				v.SetInt(1)
-			}
-			return nil
-		})
+		if fv.Kind() != reflect.Int {
+			return fmt.Errorf("particles: %q does not hold an int", b.Field)
+		}
+		if fv.Int() == 0 {
+			fv.SetInt(1)
+		}
+		return nil
 	default:
-		return setPathValue(root, b.Field, func(v reflect.Value) error {
-			if v.Uint() == 0 {
-				v.SetUint(0xffffffff)
+		if fv.Kind() == reflect.Pointer && fv.Type().Elem() == reflect.TypeOf(docColor(0)) {
+			if fv.IsNil() {
+				c := docColor(0xffffffff)
+				fv.Set(reflect.ValueOf(&c))
+			} else if fv.Elem().Uint() == 0 {
+				fv.Elem().SetUint(0xffffffff)
 			}
 			return nil
-		})
+		}
+		if fv.Type() == reflect.TypeOf(docColor(0)) {
+			if fv.Uint() == 0 {
+				fv.SetUint(0xffffffff)
+			}
+			return nil
+		}
+		return fmt.Errorf("particles: %q does not hold a color", b.Field)
 	}
-}
-
-// placeholderBindings writes a nonzero value into every bound config field of a 2D emitter, skipping the placement offsets.
-func placeholderBindings(cfg *Config, bindings []EffectBinding) error {
-	for _, b := range bindings {
-		if isOffsetField(b.Field) {
-			continue
-		}
-		if err := placeholderBindingValue(cfg, b); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// placeholderBindings3D does for a 3D emitter config what placeholderBindings does for a 2D one.
-func placeholderBindings3D(cfg *Emitter3DConfig, bindings []EffectBinding) error {
-	for _, b := range bindings {
-		if isOffsetField(b.Field) {
-			continue
-		}
-		if err := placeholderBindingValue3D(cfg, b); err != nil {
-			return err
-		}
-	}
-	return nil
 }
