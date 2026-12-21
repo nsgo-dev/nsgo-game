@@ -195,7 +195,7 @@ loop := &gameloop.Loop{
 - **静动分离的双树结构**：静态非触发器刚体、`TriMeshCollider` 与 `HeightfieldCollider` 存放在静态树中（每个三角网格和高度场仅占一个宽相条目，内部继续使用自身的 BVH 或网格），通过自顶向下划分构建紧凑的空间结构，使静止关卡几何在没有物体靠近时几乎零开销。动态、运动学与触发器刚体存放在动态树中，采用松弛包围盒（fat AABB）、按位移方向的前瞻扩展以及基于表面积启发式（SAH）的树旋转，使休眠或慢速刚体几乎不触发树更新。未发生变化的休眠刚体会跳过每子步的树查询与窄相检测，并按位一致地沿用已有的实体接触记录。
 - **确定性顺序**：候选碰撞对按刚体插入顺序排序，射线与重叠查询遵循与线性扫描一致的确定性决胜规则，因此模拟轨迹、事件与查询命中结果与暴力遍历按位完全一致。
 - **并行岛求解**：将 `World.Workers` 设为大于 1 时，速度求解与位置修正阶段都会把彼此独立的约束岛（由接触或关节连接的清醒动态刚体连通分量）分发到多个工作协程并行求解。由于各岛访问的刚体、接触区间与关节互不相交，结果与 `Workers <= 1` 按位完全一致，且 `Workers` 不计入 `Checksum` 或快照。
-- **自动同步**：`AddBody`、`RemoveBody`、`AddTriMesh`、`RemoveTriMesh`、`AddHeightfield`、`RemoveHeightfield`、`Restore` 与 `Step` 会自动维护宽相结构。如果在两次 `Step` 之间直接修改了刚体的 `Pos`、`Rot`、`Shape`、`Static` 或 `IsTrigger` 并立即执行射线或重叠查询，请先调用 `world.SyncBroadphase()`。
+- **自动同步**：`AddBody`、`RemoveBody`、`AddTriMesh`、`RemoveTriMesh`、`AddHeightfield`、`RemoveHeightfield`、`Restore` 与 `Step` 会自动维护宽相结构。如果在两次 `Step` 之间直接修改了刚体的 `Pos`、`Rot`、`Shape`、`Static` 或 `IsTrigger` 并立即执行 `Raycast*`、`ShapeCast*`、`TestMotion`、`ClosestPoint*` 或重叠查询，请先调用 `world.SyncBroadphase()`。
 
 ## 体素碰撞体
 

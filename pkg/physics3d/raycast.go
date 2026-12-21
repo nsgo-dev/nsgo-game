@@ -129,7 +129,7 @@ func raycastBoxOpt(ray Ray, b Box, hitFromInside bool) (RaycastHit, bool) {
 	hitAxis := false
 
 	slab := func(orig, d, lo, hi float32, negN, posN Vec3) bool {
-		if abs32(d) < 1e-8 {
+		if abs32(d) < 1e-30 {
 			return orig >= lo && orig <= hi
 		}
 		inv := 1 / d

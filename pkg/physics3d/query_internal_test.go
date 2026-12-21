@@ -188,3 +188,34 @@ func TestBroadphaseParityForShapeCastClosestPointAndRaycastWith(t *testing.T) {
 		}
 	}
 }
+
+func TestClosestPointOnTriangle64DegenerateAndBoxIsFiniteOverflow(t *testing.T) {
+	// Coincident vertices, collinear vertices, and zero-length edges must never return NaN.
+	degen := [][3]dv{
+		{{1, 2, 3}, {1, 2, 3}, {1, 2, 3}},
+		{{0, 0, 0}, {2, 0, 0}, {4, 0, 0}},
+		{{0, 0, 0}, {2, 0, 0}, {2, 0, 0}},
+		{{0, 0, 0}, {0, 0, 0}, {2, 0, 0}},
+	}
+	queries := []dv{{0, 0, 0}, {1, 1, 1}, {5, -3, 2}, {-1, 0, 0}}
+	for i, tri := range degen {
+		for _, q := range queries {
+			pt := closestPointOnTriangle64(q, tri[0], tri[1], tri[2])
+			if math.IsNaN(pt.x) || math.IsNaN(pt.y) || math.IsNaN(pt.z) || math.IsInf(pt.x, 0) || math.IsInf(pt.y, 0) || math.IsInf(pt.z, 0) {
+				t.Fatalf("degenerate tri %d q=%+v produced non-finite point %+v", i, q, pt)
+			}
+		}
+	}
+
+	// boxIsFinite must reject boxes whose Center + HalfExtents overflows float32 to +Inf.
+	overflowBox := Box{
+		Center:      Vec3{X: 3e38},
+		HalfExtents: Vec3{X: 3e38, Y: 1, Z: 1},
+	}
+	if boxIsFinite(overflowBox) {
+		t.Fatalf("boxIsFinite accepted overflowing box %+v", overflowBox)
+	}
+	if !boxIsFinite(Box{Center: Vec3{X: 1}, HalfExtents: Vec3{X: 2, Y: 3, Z: 4}}) {
+		t.Fatal("boxIsFinite rejected valid finite box")
+	}
+}
