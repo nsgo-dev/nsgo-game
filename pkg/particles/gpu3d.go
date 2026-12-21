@@ -71,9 +71,101 @@ const (
 	ParticleFlipbookIntensityLocation = 7
 )
 
+// particleColorWGSL declares the color helpers the billboard particle modules share. Instance colors arrive sRGB-encoded and sRGB textures sample as linear, so each module's particle_shade returns linear RGB with straight alpha, and particle_output writes it for the target the way render3d's billboard shader does. particle_output premultiplies after the sRGB encode, so a premultiplied particle blends in the same space as a straight-alpha one on the same target.
+const particleColorWGSL = `
+fn particle_srgb_to_linear_ch(c: f32) -> f32 {
+	let v = clamp(c, 0.0, 1.0);
+	if (v <= 0.04045) {
+		return v / 12.92;
+	}
+	return pow((v + 0.055) / 1.055, 2.4);
+}
+
+fn particle_srgb_to_linear(rgb: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(
+		particle_srgb_to_linear_ch(rgb.x),
+		particle_srgb_to_linear_ch(rgb.y),
+		particle_srgb_to_linear_ch(rgb.z),
+	);
+}
+
+fn particle_linear_to_srgb_ch(c: f32) -> f32 {
+	let x = clamp(c, 0.0, 1.0);
+	if (x <= 0.0031308) {
+		return 12.92 * x;
+	}
+	return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+
+fn particle_linear_to_srgb(rgb: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(
+		particle_linear_to_srgb_ch(rgb.x),
+		particle_linear_to_srgb_ch(rgb.y),
+		particle_linear_to_srgb_ch(rgb.z),
+	);
+}
+
+fn particle_output(c: vec4<f32>, encode_srgb: bool, premultiply: bool) -> vec4<f32> {
+	var rgb = c.rgb;
+	if (encode_srgb) {
+		rgb = particle_linear_to_srgb(rgb);
+	}
+	if (premultiply) {
+		rgb = rgb * c.a;
+	}
+	return vec4<f32>(rgb, c.a);
+}
+`
+
+// particleSolidEntriesWGSL declares the fragment entry points of the untextured billboard modules; see [ParticleWGSL].
+const particleSolidEntriesWGSL = `
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	return particle_output(particle_shade(in), true, false);
+}
+
+@fragment
+fn fs_main_linear(in: VertexOut) -> @location(0) vec4<f32> {
+	return particle_output(particle_shade(in), false, false);
+}
+
+@fragment
+fn fs_main_premul(in: VertexOut) -> @location(0) vec4<f32> {
+	return particle_output(particle_shade(in), true, true);
+}
+
+@fragment
+fn fs_main_premul_linear(in: VertexOut) -> @location(0) vec4<f32> {
+	return particle_output(particle_shade(in), false, true);
+}
+`
+
+// particleTexturedEntriesWGSL declares the fragment entry points of the textured billboard modules; see [ParticleTexturedWGSL].
+const particleTexturedEntriesWGSL = `
+@fragment
+fn fs_textured(in: VertexOut) -> @location(0) vec4<f32> {
+	return particle_output(particle_shade(in), true, false);
+}
+
+@fragment
+fn fs_textured_linear(in: VertexOut) -> @location(0) vec4<f32> {
+	return particle_output(particle_shade(in), false, false);
+}
+
+@fragment
+fn fs_textured_premul(in: VertexOut) -> @location(0) vec4<f32> {
+	return particle_output(particle_shade(in), true, true);
+}
+
+@fragment
+fn fs_textured_premul_linear(in: VertexOut) -> @location(0) vec4<f32> {
+	return particle_output(particle_shade(in), false, true);
+}
+`
+
 // ParticleWGSL is a WGSL shader module for solid-colored instanced 3D billboard particles.
 //
-// Its @group(0) @binding(0) camera uniform block matches render3d.CameraWGSL (view, proj, view_proj, eye) byte for byte, so render3d.CameraBuffer binds directly to it. Entry points are "vs_main" and "fs_main".
+// Its @group(0) @binding(0) camera uniform block matches render3d.CameraWGSL (view, proj, view_proj, eye) byte for byte, so render3d.CameraBuffer binds directly to it. The instance color is sRGB-encoded with straight alpha and is shaded in linear RGB. The vertex entry point is "vs_main". The fragment entry point "fs_main" encodes its output to sRGB for a target that stores encoded values without converting (such as FormatRGBA8Unorm or FormatBGRA8Unorm), "fs_main_linear" writes linear RGB for a linear HDR target or an sRGB format, and "fs_main_premul" and "fs_main_premul_linear" do the same with RGB multiplied by alpha for [BlendPremultiplied]. [NewParticlePipeline] picks the entry point.
 const ParticleWGSL = `struct Camera {
 	view: mat4x4<f32>,
 	proj: mat4x4<f32>,
@@ -108,15 +200,14 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-	return in.color;
+fn particle_shade(in: VertexOut) -> vec4<f32> {
+	return vec4<f32>(particle_srgb_to_linear(in.color.rgb), in.color.a);
 }
-`
+` + particleColorWGSL + particleSolidEntriesWGSL
 
 // ParticleSoftCircleWGSL is a WGSL shader module for soft radial-falloff instanced 3D billboard particles without requiring a texture.
 //
-// It binds the standard camera uniform at @group(0) @binding(0). Entry points are "vs_main" and "fs_main".
+// It binds the standard camera uniform at @group(0) @binding(0) and has the entry points of [ParticleWGSL].
 const ParticleSoftCircleWGSL = `struct Camera {
 	view: mat4x4<f32>,
 	proj: mat4x4<f32>,
@@ -151,17 +242,16 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+fn particle_shade(in: VertexOut) -> vec4<f32> {
 	let d = in.uv * 2.0 - vec2<f32>(1.0, 1.0);
 	let mask = clamp(1.0 - dot(d, d), 0.0, 1.0);
-	return vec4<f32>(in.color.rgb, in.color.a * mask * mask);
+	return vec4<f32>(particle_srgb_to_linear(in.color.rgb), in.color.a * mask * mask);
 }
-`
+` + particleColorWGSL + particleSolidEntriesWGSL
 
 // ParticleTexturedWGSL is a WGSL shader module for textured instanced 3D billboard particles.
 //
-// It binds the standard camera uniform at @group(0) @binding(0), the particle texture at @group(1) @binding(0), and the sampler at @group(1) @binding(1). Entry points are "vs_main" and "fs_textured".
+// It binds the standard camera uniform at @group(0) @binding(0), the particle texture at @group(1) @binding(0), and the sampler at @group(1) @binding(1). The texture's samples are taken as linear RGB, so a color texture should use an sRGB format such as FormatRGBA8UnormSRGB. The vertex entry point is "vs_main", and the fragment entry points "fs_textured", "fs_textured_linear", "fs_textured_premul" and "fs_textured_premul_linear" write the output as [ParticleWGSL]'s "fs_main" variants do.
 const ParticleTexturedWGSL = `struct Camera {
 	view: mat4x4<f32>,
 	proj: mat4x4<f32>,
@@ -198,15 +288,15 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	return out;
 }
 
-@fragment
-fn fs_textured(in: VertexOut) -> @location(0) vec4<f32> {
-	return textureSample(particle_tex, particle_sampler, in.uv) * in.color;
+fn particle_shade(in: VertexOut) -> vec4<f32> {
+	let texel = textureSample(particle_tex, particle_sampler, in.uv);
+	return vec4<f32>(texel.rgb * particle_srgb_to_linear(in.color.rgb), texel.a * in.color.a);
 }
-`
+` + particleColorWGSL + particleTexturedEntriesWGSL
 
 // ParticleFlipbookTexturedWGSL is a WGSL shader module for textured instanced 3D billboard particles with per-instance flipbook UV sub-rectangles.
 //
-// It binds the standard camera uniform at @group(0) @binding(0), the particle atlas texture at @group(1) @binding(0), and the sampler at @group(1) @binding(1). Entry points are "vs_main" and "fs_textured".
+// It binds the standard camera uniform at @group(0) @binding(0), the particle atlas texture at @group(1) @binding(0), and the sampler at @group(1) @binding(1), and has the entry points and texture color handling of [ParticleTexturedWGSL].
 const ParticleFlipbookTexturedWGSL = `struct Camera {
 	view: mat4x4<f32>,
 	proj: mat4x4<f32>,
@@ -244,15 +334,15 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	return out;
 }
 
-@fragment
-fn fs_textured(in: VertexOut) -> @location(0) vec4<f32> {
-	return textureSample(particle_tex, particle_sampler, in.uv) * in.color;
+fn particle_shade(in: VertexOut) -> vec4<f32> {
+	let texel = textureSample(particle_tex, particle_sampler, in.uv);
+	return vec4<f32>(texel.rgb * particle_srgb_to_linear(in.color.rgb), texel.a * in.color.a);
 }
-`
+` + particleColorWGSL + particleTexturedEntriesWGSL
 
 // ParticleMeshWGSL is a WGSL shader module for instanced 3D mesh particles using [ParticleMeshVertexLayouts] (matching render3d.MeshVertexLayout + render3d.InstancedMeshLayout).
 //
-// It binds the standard camera uniform at @group(0) @binding(0). Entry points are "vs_main" and "fs_main".
+// It binds the standard camera uniform at @group(0) @binding(0). Entry points are "vs_main", "fs_main", and "fs_main_premul", which multiplies RGB by alpha for [BlendPremultiplied].
 const ParticleMeshWGSL = `struct Camera {
 	view: mat4x4<f32>,
 	proj: mat4x4<f32>,
@@ -308,18 +398,28 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+fn mesh_shade(in: VertexOut) -> vec4<f32> {
 	let ldir = normalize(vec3<f32>(0.4, 0.8, 0.45));
 	let ndl = max(dot(normalize(in.normal), ldir), 0.0);
 	let shade = 0.35 + 0.65 * ndl;
 	return vec4<f32>(in.color.rgb * shade, in.color.a);
 }
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	return mesh_shade(in);
+}
+
+@fragment
+fn fs_main_premul(in: VertexOut) -> @location(0) vec4<f32> {
+	let c = mesh_shade(in);
+	return vec4<f32>(c.rgb * c.a, c.a);
+}
 `
 
 // ParticleMeshTexturedWGSL is a WGSL shader module for textured instanced 3D mesh particles (supporting per-instance flipbook UV sub-rects in @location(8)).
 //
-// It binds the standard camera uniform at @group(0) @binding(0), the texture at @group(1) @binding(0), and the sampler at @group(1) @binding(1). Entry points are "vs_main" and "fs_textured".
+// It binds the standard camera uniform at @group(0) @binding(0), the texture at @group(1) @binding(0), and the sampler at @group(1) @binding(1). Entry points are "vs_main", "fs_textured", and "fs_textured_premul", which multiplies RGB by alpha for [BlendPremultiplied].
 const ParticleMeshTexturedWGSL = `struct Camera {
 	view: mat4x4<f32>,
 	proj: mat4x4<f32>,
@@ -377,18 +477,28 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	return out;
 }
 
-@fragment
-fn fs_textured(in: VertexOut) -> @location(0) vec4<f32> {
+fn mesh_shade(in: VertexOut) -> vec4<f32> {
 	let tex = textureSample(particle_tex, particle_sampler, in.uv);
 	let ldir = normalize(vec3<f32>(0.4, 0.8, 0.45));
 	let ndl = max(dot(normalize(in.normal), ldir), 0.0);
 	let shade = 0.35 + 0.65 * ndl;
 	return vec4<f32>(tex.rgb * in.color.rgb * shade, tex.a * in.color.a);
 }
+
+@fragment
+fn fs_textured(in: VertexOut) -> @location(0) vec4<f32> {
+	return mesh_shade(in);
+}
+
+@fragment
+fn fs_textured_premul(in: VertexOut) -> @location(0) vec4<f32> {
+	let c = mesh_shade(in);
+	return vec4<f32>(c.rgb * c.a, c.a);
+}
 `
 
 // ParticleMeshUnlitWGSL is an unlit WGSL shader module for untextured instanced 3D mesh particles.
-// It binds the standard camera uniform at @group(0) @binding(0). Entry points are "vs_main" and "fs_main".
+// It binds the standard camera uniform at @group(0) @binding(0). Entry points are "vs_main", "fs_main", and "fs_main_premul", which multiplies RGB by alpha for [BlendPremultiplied].
 const ParticleMeshUnlitWGSL = `struct Camera {
 	view: mat4x4<f32>,
 	proj: mat4x4<f32>,
@@ -431,10 +541,15 @@ fn vs_main(in: VertexIn) -> VertexOut {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	return in.color;
 }
+
+@fragment
+fn fs_main_premul(in: VertexOut) -> @location(0) vec4<f32> {
+	return vec4<f32>(in.color.rgb * in.color.a, in.color.a);
+}
 `
 
 // ParticleMeshUnlitTexturedWGSL is an unlit WGSL shader module for textured instanced 3D mesh particles.
-// It binds the camera uniform at @group(0) @binding(0), texture at @group(1) @binding(0), and sampler at @group(1) @binding(1).
+// It binds the camera uniform at @group(0) @binding(0), texture at @group(1) @binding(0), and sampler at @group(1) @binding(1). Entry points are "vs_main", "fs_textured", and "fs_textured_premul", which multiplies RGB by alpha for [BlendPremultiplied].
 const ParticleMeshUnlitTexturedWGSL = `struct Camera {
 	view: mat4x4<f32>,
 	proj: mat4x4<f32>,
@@ -475,10 +590,20 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	return out;
 }
 
-@fragment
-fn fs_textured(in: VertexOut) -> @location(0) vec4<f32> {
+fn mesh_shade(in: VertexOut) -> vec4<f32> {
 	let tex = textureSample(particle_tex, particle_sampler, in.uv);
 	return vec4<f32>(tex.rgb * in.color.rgb, tex.a * in.color.a);
+}
+
+@fragment
+fn fs_textured(in: VertexOut) -> @location(0) vec4<f32> {
+	return mesh_shade(in);
+}
+
+@fragment
+fn fs_textured_premul(in: VertexOut) -> @location(0) vec4<f32> {
+	let c = mesh_shade(in);
+	return vec4<f32>(c.rgb * c.a, c.a);
 }
 `
 
@@ -567,7 +692,7 @@ fn particle_mesh_shade(world_pos: vec3<f32>, normal_in: vec3<f32>) -> vec3<f32> 
 `
 
 // ParticleMeshLitWGSL is a WGSL shader module for instanced 3D mesh particles lit by the scene's LightRig at @group(1) @binding(0).
-// It binds the camera uniform at @group(0) @binding(0) and lights at @group(1) @binding(0). Entry points are "vs_main" and "fs_main".
+// It binds the camera uniform at @group(0) @binding(0) and lights at @group(1) @binding(0). Entry points are "vs_main", "fs_main", and "fs_main_premul", which multiplies RGB by alpha for [BlendPremultiplied].
 const ParticleMeshLitWGSL = `struct Camera {
 	view: mat4x4<f32>,
 	proj: mat4x4<f32>,
@@ -625,15 +750,25 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+fn mesh_shade(in: VertexOut) -> vec4<f32> {
 	let lighting = particle_mesh_shade(in.world_pos, in.normal);
 	return vec4<f32>(in.color.rgb * lighting, in.color.a);
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	return mesh_shade(in);
+}
+
+@fragment
+fn fs_main_premul(in: VertexOut) -> @location(0) vec4<f32> {
+	let c = mesh_shade(in);
+	return vec4<f32>(c.rgb * c.a, c.a);
 }
 `
 
 // ParticleMeshLitTexturedWGSL is a WGSL shader module for textured instanced 3D mesh particles lit by the scene's LightRig.
-// It binds camera at @group(0), lights at @group(1), and base color texture/sampler at @group(2). Entry points are "vs_main" and "fs_textured".
+// It binds camera at @group(0), lights at @group(1), and base color texture/sampler at @group(2). Entry points are "vs_main", "fs_textured", and "fs_textured_premul", which multiplies RGB by alpha for [BlendPremultiplied].
 const ParticleMeshLitTexturedWGSL = `struct Camera {
 	view: mat4x4<f32>,
 	proj: mat4x4<f32>,
@@ -694,11 +829,21 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	return out;
 }
 
-@fragment
-fn fs_textured(in: VertexOut) -> @location(0) vec4<f32> {
+fn mesh_shade(in: VertexOut) -> vec4<f32> {
 	let tex = textureSample(particle_tex, particle_sampler, in.uv);
 	let lighting = particle_mesh_shade(in.world_pos, in.normal);
 	return vec4<f32>(tex.rgb * in.color.rgb * lighting, tex.a * in.color.a);
+}
+
+@fragment
+fn fs_textured(in: VertexOut) -> @location(0) vec4<f32> {
+	return mesh_shade(in);
+}
+
+@fragment
+fn fs_textured_premul(in: VertexOut) -> @location(0) vec4<f32> {
+	let c = mesh_shade(in);
+	return vec4<f32>(c.rgb * c.a, c.a);
 }
 `
 
@@ -890,27 +1035,23 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	if hdr {
 		b.WriteString("\tout.intensity = in.intensity;\n")
 	}
-	b.WriteString("\treturn out;\n}\n\n@fragment\nfn ")
-	b.WriteString(fragEntry)
-	b.WriteString("(in: VertexOut) -> @location(0) vec4<f32> {\n")
+	b.WriteString("\treturn out;\n}\n\nfn particle_shade(in: VertexOut) -> vec4<f32> {\n")
 	if textured {
-		b.WriteString("\tvar col = textureSample(particle_tex, particle_sampler, in.uv) * in.color;\n")
+		b.WriteString("\tlet texel = textureSample(particle_tex, particle_sampler, in.uv);\n")
+		b.WriteString("\tvar col = vec4<f32>(texel.rgb * particle_srgb_to_linear(in.color.rgb), texel.a * in.color.a);\n")
 	} else if softCircle {
 		b.WriteString("\tlet d = in.uv * 2.0 - vec2<f32>(1.0, 1.0);\n")
 		b.WriteString("\tlet mask = clamp(1.0 - dot(d, d), 0.0, 1.0);\n")
-		b.WriteString("\tvar col = vec4<f32>(in.color.rgb, in.color.a * mask * mask);\n")
+		b.WriteString("\tvar col = vec4<f32>(particle_srgb_to_linear(in.color.rgb), in.color.a * mask * mask);\n")
 	} else {
-		b.WriteString("\tvar col = in.color;\n")
-	}
-	if cutoff {
-		b.WriteString("\tif (col.a < ")
-		b.WriteString(formatWGSLFloat32(alphaCutoff))
-		b.WriteString(") { discard; }\n")
+		b.WriteString("\tvar col = vec4<f32>(particle_srgb_to_linear(in.color.rgb), in.color.a);\n")
 	}
 	if hdr {
 		b.WriteString("\tcol = vec4<f32>(col.rgb * in.intensity, col.a);\n")
 	}
 	b.WriteString("\treturn col;\n}\n")
+	b.WriteString(particleColorWGSL)
+	writeFragmentEntriesWGSL(&b, fragEntry, "particle_shade", true, cutoff, alphaCutoff)
 	return b.String(), fragEntry
 }
 
@@ -989,9 +1130,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	if hdr {
 		b.WriteString("\tout.intensity = in.intensity;\n")
 	}
-	b.WriteString("\treturn out;\n}\n\n@fragment\nfn ")
-	b.WriteString(fragEntry)
-	b.WriteString("(in: VertexOut) -> @location(0) vec4<f32> {\n")
+	b.WriteString("\treturn out;\n}\n\nfn mesh_shade(in: VertexOut) -> vec4<f32> {\n")
 	if textured {
 		b.WriteString("\tlet tex = textureSample(particle_tex, particle_sampler, in.uv);\n")
 	}
@@ -1003,15 +1142,11 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	} else {
 		b.WriteString("\tvar col = vec4<f32>(in.color.rgb * shade, in.color.a);\n")
 	}
-	if cutoff {
-		b.WriteString("\tif (col.a < ")
-		b.WriteString(formatWGSLFloat32(alphaCutoff))
-		b.WriteString(") { discard; }\n")
-	}
 	if hdr {
 		b.WriteString("\tcol = vec4<f32>(col.rgb * in.intensity, col.a);\n")
 	}
 	b.WriteString("\treturn col;\n}\n")
+	writeFragmentEntriesWGSL(&b, fragEntry, "mesh_shade", false, cutoff, alphaCutoff)
 	return b.String(), fragEntry
 }
 
@@ -1064,20 +1199,48 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	b.WriteString(`	return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+fn trail_shade(in: VertexOut) -> vec4<f32> {
 	var col = in.color;
 `)
-	if cutoff {
-		b.WriteString("\tif (col.a < ")
-		b.WriteString(formatWGSLFloat32(alphaCutoff))
-		b.WriteString(") { discard; }\n")
-	}
 	if hdr {
 		b.WriteString("\tcol = vec4<f32>(col.rgb * in.intensity, col.a);\n")
 	}
 	b.WriteString("\treturn col;\n}\n")
+	writeFragmentEntriesWGSL(&b, "fs_main", "trail_shade", false, cutoff, alphaCutoff)
 	return b.String()
+}
+
+// writeFragmentEntriesWGSL writes the fragment entry points [NewParticlePipeline], [NewMeshParticlePipeline] and [NewTrail3DPipeline] select from: base, which returns the shade function's color, and base+"_premul", which multiplies RGB by alpha for [BlendPremultiplied]. A colorManaged module shades in linear RGB and gets the "_linear" and "_premul_linear" variants too, each written through particle_output like the constant billboard modules. With cutoff set, every entry discards fragments whose alpha is below alphaCutoff.
+func writeFragmentEntriesWGSL(b *strings.Builder, base, shade string, colorManaged, cutoff bool, alphaCutoff float32) {
+	type variant struct {
+		suffix         string
+		encode, premul bool
+	}
+	variants := []variant{{"", true, false}, {"_premul", true, true}}
+	if colorManaged {
+		variants = append(variants, variant{"_linear", false, false}, variant{"_premul_linear", false, true})
+	}
+	for _, v := range variants {
+		b.WriteString("\n@fragment\nfn ")
+		b.WriteString(base + v.suffix)
+		b.WriteString("(in: VertexOut) -> @location(0) vec4<f32> {\n\tlet c = ")
+		b.WriteString(shade)
+		b.WriteString("(in);\n")
+		if cutoff {
+			b.WriteString("\tif (c.a < ")
+			b.WriteString(formatWGSLFloat32(alphaCutoff))
+			b.WriteString(") { discard; }\n")
+		}
+		switch {
+		case colorManaged:
+			b.WriteString("\treturn particle_output(c, " + strconv.FormatBool(v.encode) + ", " + strconv.FormatBool(v.premul) + ");\n")
+		case v.premul:
+			b.WriteString("\treturn vec4<f32>(c.rgb * c.a, c.a);\n")
+		default:
+			b.WriteString("\treturn c;\n")
+		}
+		b.WriteString("}\n")
+	}
 }
 
 // BlendState returns the [gpu.BlendState] corresponding to m.
@@ -1116,6 +1279,8 @@ type ParticlePipelineOptions struct {
 	AlphaCutoff float32
 	// HDR enables per-instance intensity multiplication via [ParticleHDRVertexLayouts] or [ParticleFlipbookHDRVertexLayouts].
 	HDR bool
+	// LinearOutput writes linear RGB for a linear HDR target, such as the FormatRGBA16Float target of a bloom or tone-mapping pass. Without it the shader encodes its output to sRGB, unless ColorFormat is an sRGB format, which encodes on store.
+	LinearOutput bool
 	// SoftCircle selects [ParticleSoftCircleWGSL] (smooth radial falloff) when TextureLayout is nil.
 	SoftCircle bool
 	// Flipbook enables per-instance flipbook UV sub-rect sampling ([ParticleFlipbookVertexLayouts] and [ParticleFlipbookTexturedWGSL]) when TextureLayout is non-nil.
@@ -1162,6 +1327,12 @@ func NewParticlePipeline(cx *core.Scope, dev *gpu.Device, opts ParticlePipelineO
 	colorFmt := opts.ColorFormat
 	if colorFmt == gpu.FormatUndefined {
 		colorFmt = dev.SurfaceFormat()
+	}
+	if opts.Blend == BlendPremultiplied {
+		fragEntry += "_premul"
+	}
+	if opts.LinearOutput || colorFmt.IsSRGB() {
+		fragEntry += "_linear"
 	}
 
 	label := opts.Label
@@ -1494,6 +1665,9 @@ func NewMeshParticlePipeline(cx *core.Scope, dev *gpu.Device, opts MeshParticleP
 	vbLayouts := ParticleMeshVertexLayouts()
 	if opts.HDR {
 		vbLayouts = ParticleMeshHDRVertexLayouts()
+	}
+	if opts.Blend == BlendPremultiplied {
+		fragEntry += "_premul"
 	}
 	mod, err := gpu.CompileWGSL(src)
 	if err != nil {

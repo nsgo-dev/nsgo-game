@@ -1349,7 +1349,7 @@ const (
 	BlendAlpha ParticleBlendMode = iota
 	// BlendAdditive uses additive blending (srcAlpha, 1). Order-independent, so depth sorting is unnecessary for fire, sparks and glow effects.
 	BlendAdditive
-	// BlendPremultiplied uses premultiplied alpha blending (1, 1-srcAlpha).
+	// BlendPremultiplied uses premultiplied alpha blending (1, 1-srcAlpha). Color, ColorCurve and AlphaCurve stay straight-alpha inputs as for the other modes: the pipelines from [NewParticlePipeline], [NewMeshParticlePipeline] and [NewTrail3DPipeline] multiply RGB by alpha in the fragment shader, so a particle fading to alpha 0 fades out. Call [Emitter3D.SortByDepth] before packing.
 	BlendPremultiplied
 	// BlendMultiply multiplies the destination color by the source color (dst, 0).
 	BlendMultiply
