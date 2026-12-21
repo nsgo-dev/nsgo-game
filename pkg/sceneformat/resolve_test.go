@@ -715,6 +715,10 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 						e.Set(reflect.ValueOf(sceneformat.SoundEmitterDoc{Sound: "sfx/hum.ogg", Loop: true}))
 					case reflect.TypeFor[sceneformat.SoundZoneDoc]():
 						e.Set(reflect.ValueOf(sceneformat.SoundZoneDoc{Bus: "cave"}))
+					case reflect.TypeFor[sceneformat.SoundPortalDoc]():
+						e.Set(reflect.ValueOf(sceneformat.SoundPortalDoc{ZoneA: "hall", ZoneB: "cave", Size: [2]float32{2, 3}, Openness: sceneformat.Float32(0.5)}))
+					case reflect.TypeFor[sceneformat.AcousticMaterialDoc]():
+						e.Set(reflect.ValueOf(sceneformat.AcousticMaterialDoc{Preset: "concrete"}))
 					case reflect.TypeFor[sceneformat.LightmapDoc]():
 						e.Set(reflect.ValueOf(sceneformat.LightmapDoc{Static: true, TexelScale: 2}))
 					case reflect.TypeFor[sceneformat.VisibilityRangeDoc]():

@@ -159,6 +159,12 @@ type Zone struct {
 	Fade time.Duration
 	// Priority resolves overlapping zones: higher Priority wins, ties broken by registration order.
 	Priority int
+	// Absorption is the average wall absorption coefficient in [0, 1] used when computing
+	// shoebox early-reflection taps for this zone (<= 0 defaults to DefaultEarlyReflectionAbsorption).
+	Absorption float32
+	// EarlyReflectionGain is the target wet early-reflection mix level in [0, 1] while the listener
+	// is inside this zone (<= 0 disables automatic zone early reflections unless configured on AcousticEngine).
+	EarlyReflectionGain float32
 }
 
 func (z Zone) effectiveSendBus() string {
@@ -171,6 +177,8 @@ func (z Zone) effectiveSendBus() string {
 func sanitizeZone(z Zone) Zone {
 	z.ReverbSend = sanitizeDuckAmount(z.ReverbSend)
 	z.Fade = sanitizeDuration(z.Fade)
+	z.Absorption = sanitizeDuckAmount(z.Absorption)
+	z.EarlyReflectionGain = sanitizeDuckAmount(z.EarlyReflectionGain)
 	return z
 }
 
@@ -323,6 +331,26 @@ func (r *ZoneRouter) ActiveZone() (Zone, bool) {
 		return Zone{}, false
 	}
 	return r.zones[r.activeIdx], true
+}
+
+// ZoneAt3D returns the highest-priority zone containing the 3D position pos without mutating router state.
+func (r *ZoneRouter) ZoneAt3D(pos Vec3) (Zone, bool) {
+	if r == nil || !finiteVec3(pos) {
+		return Zone{}, false
+	}
+	best := -1
+	for i, z := range r.zones {
+		if z.Shape == nil || !z.Shape.Contains3D(pos) {
+			continue
+		}
+		if best < 0 || z.Priority > r.zones[best].Priority {
+			best = i
+		}
+	}
+	if best < 0 {
+		return Zone{}, false
+	}
+	return r.zones[best], true
 }
 
 // BusWeight returns the current smoothed crossfade weight in [0, 1] for bus.
@@ -642,8 +670,12 @@ func (m *Mixer) SetZones(defaultBus string, zones ...Zone) *ZoneRouter {
 	if m == nil {
 		return nil
 	}
+	prev := m.zoneRouter
 	r := NewZoneRouter(defaultBus, zones...)
 	m.zoneRouter = r
+	if m.acoustics != nil && (m.acoustics.zoneRouter == nil || m.acoustics.zoneRouter == prev) && len(m.acoustics.zones) == 0 {
+		m.acoustics.SetZoneRouter(r)
+	}
 	m.ClearBusZoneGains()
 	r.ApplyMixer(m)
 	return r

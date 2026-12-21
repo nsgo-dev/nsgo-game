@@ -3306,8 +3306,31 @@
           },
           "additionalProperties": false
         },
+        "SoundOcclusion": {
+          "description": "SoundOcclusion configures optional 3D acoustic occlusion and multi-ray soft-edge sampling for a sound resource.",
+          "type": "object",
+          "properties": {
+            "disabled": {
+              "description": "Disabled opts this sound out of 3D occlusion/obstruction processing when true.",
+              "type": "boolean"
+            },
+            "sourceRadius": {
+              "description": "SourceRadius is the emitter radius in world units for multi-ray soft-edge sampling (>= 0).",
+              "type": "number",
+              "minimum": 0,
+              "maximum": 3.4028234663852886e+38
+            },
+            "sampleRays": {
+              "description": "SampleRays overrides the number of occlusion sample rays in [1, 9] (0 uses the engine default).",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9
+            }
+          },
+          "additionalProperties": false
+        },
         "SoundSpatial": {
-          "description": "SoundSpatial describes optional distance attenuation, distance low-pass cutoff, and a directional cone.",
+          "description": "SoundSpatial describes optional distance attenuation, distance low-pass cutoff, directional cone, and 3D acoustic occlusion settings.",
           "type": "object",
           "properties": {
             "near": {
@@ -3330,6 +3353,9 @@
             },
             "cone": {
               "$ref": "#/definitions/SoundCone"
+            },
+            "occlusion": {
+              "$ref": "#/definitions/SoundOcclusion"
             }
           },
           "additionalProperties": false
@@ -5506,8 +5532,31 @@
       },
       "additionalProperties": false
     },
+    "SoundOcclusion": {
+      "description": "SoundOcclusion configures optional 3D acoustic occlusion and multi-ray soft-edge sampling for a sound resource.",
+      "type": "object",
+      "properties": {
+        "disabled": {
+          "description": "Disabled opts this sound out of 3D occlusion/obstruction processing when true.",
+          "type": "boolean"
+        },
+        "sourceRadius": {
+          "description": "SourceRadius is the emitter radius in world units for multi-ray soft-edge sampling (>= 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sampleRays": {
+          "description": "SampleRays overrides the number of occlusion sample rays in [1, 9] (0 uses the engine default).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9
+        }
+      },
+      "additionalProperties": false
+    },
     "SoundSpatial": {
-      "description": "SoundSpatial describes optional distance attenuation, distance low-pass cutoff, and a directional cone.",
+      "description": "SoundSpatial describes optional distance attenuation, distance low-pass cutoff, directional cone, and 3D acoustic occlusion settings.",
       "type": "object",
       "properties": {
         "near": {
@@ -5530,6 +5579,9 @@
         },
         "cone": {
           "$ref": "#/definitions/SoundCone"
+        },
+        "occlusion": {
+          "$ref": "#/definitions/SoundOcclusion"
         }
       },
       "additionalProperties": false

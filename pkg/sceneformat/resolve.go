@@ -733,6 +733,12 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	}
 	setPointer(&o.Sound, ov.Sound)
 	setPointer(&o.SoundZone, ov.SoundZone)
+	if ov.SoundPortal != nil {
+		o.SoundPortal = ov.SoundPortal.Clone()
+	}
+	if ov.AcousticMaterial != nil {
+		o.AcousticMaterial = ov.AcousticMaterial.Clone()
+	}
 	setPointer(&o.Lightmap, ov.Lightmap)
 	if ov.Decal != nil {
 		o.Decal = cloneScene3D(ov.Decal)
@@ -978,6 +984,8 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.Skin = o.Skin.Clone()
 	out.Sound = clonePtr(o.Sound)
 	out.SoundZone = clonePtr(o.SoundZone)
+	out.SoundPortal = o.SoundPortal.Clone()
+	out.AcousticMaterial = o.AcousticMaterial.Clone()
 	out.Lightmap = clonePtr(o.Lightmap)
 	out.Decal = cloneScene3D(o.Decal)
 	out.Fur = clonePtr(o.Fur)
@@ -1062,6 +1070,8 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.Skin = ov.Skin.Clone()
 		c.Sound = clonePtr(ov.Sound)
 		c.SoundZone = clonePtr(ov.SoundZone)
+		c.SoundPortal = ov.SoundPortal.Clone()
+		c.AcousticMaterial = ov.AcousticMaterial.Clone()
 		c.Lightmap = clonePtr(ov.Lightmap)
 		c.Decal = cloneScene3D(ov.Decal)
 		c.Fur = clonePtr(ov.Fur)

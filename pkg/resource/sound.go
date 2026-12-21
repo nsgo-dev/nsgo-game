@@ -58,13 +58,25 @@ type SoundVariant struct {
 	Weight float32 `yaml:"weight,omitempty"`
 }
 
-// SoundSpatial describes optional distance attenuation, distance low-pass cutoff, and a directional cone.
+// SoundSpatial describes optional distance attenuation, distance low-pass cutoff, directional cone,
+// and 3D acoustic occlusion settings.
 type SoundSpatial struct {
-	Near        float32    `yaml:"near,omitempty"`
-	Far         float32    `yaml:"far,omitempty"`
-	Rolloff     string     `yaml:"rolloff,omitempty"`
-	FarCutoffHz float32    `yaml:"farCutoffHz,omitempty"`
-	Cone        *SoundCone `yaml:"cone,omitempty"`
+	Near        float32         `yaml:"near,omitempty"`
+	Far         float32         `yaml:"far,omitempty"`
+	Rolloff     string          `yaml:"rolloff,omitempty"`
+	FarCutoffHz float32         `yaml:"farCutoffHz,omitempty"`
+	Cone        *SoundCone      `yaml:"cone,omitempty"`
+	Occlusion   *SoundOcclusion `yaml:"occlusion,omitempty"`
+}
+
+// SoundOcclusion configures optional 3D acoustic occlusion and multi-ray soft-edge sampling for a sound resource.
+type SoundOcclusion struct {
+	// Disabled opts this sound out of 3D occlusion/obstruction processing when true.
+	Disabled bool `yaml:"disabled,omitempty"`
+	// SourceRadius is the emitter radius in world units for multi-ray soft-edge sampling (>= 0).
+	SourceRadius float32 `yaml:"sourceRadius,omitempty" schema:"minimum=0"`
+	// SampleRays overrides the number of occlusion sample rays in [1, 9] (0 uses the engine default).
+	SampleRays int `yaml:"sampleRays,omitempty" schema:"minimum=0,maximum=9"`
 }
 
 // SoundCone describes the full inner and outer cone angles in radians.
@@ -125,6 +137,14 @@ func (s *Sound) Validate() error {
 			}
 			if math.IsNaN(float64(c.OuterGain)) || math.IsInf(float64(c.OuterGain), 0) || c.OuterGain < 0 || c.OuterGain > 1 {
 				return loaderr.Errorf("spatial.cone.outerGain", "set outerGain to a finite number in [0, 1]", "resource: sound cone outerGain %v is invalid", c.OuterGain)
+			}
+		}
+		if o := s.Spatial.Occlusion; o != nil {
+			if !finiteNonNegative(o.SourceRadius) {
+				return loaderr.Errorf("spatial.occlusion.sourceRadius", "set sourceRadius to a finite number >= 0", "resource: sound spatial occlusion sourceRadius %v must be finite and non-negative", o.SourceRadius)
+			}
+			if o.SampleRays < 0 || o.SampleRays > sound.MaxAcousticSampleRays {
+				return loaderr.Errorf("spatial.occlusion.sampleRays", "set sampleRays to an integer in [0, 9]", "resource: sound spatial occlusion sampleRays %d must be in [0, %d]", o.SampleRays, sound.MaxAcousticSampleRays)
 			}
 		}
 	}

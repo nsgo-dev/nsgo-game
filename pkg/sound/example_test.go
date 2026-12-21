@@ -203,3 +203,61 @@ func ExampleBinauralVoice() {
 	// Output:
 	// itd=0.66ms rightLouder=true
 }
+
+type wallPlaneOccluder struct {
+	planeZ float32
+	mat    sound.AcousticMaterial
+}
+
+func (w wallPlaneOccluder) TraceOcclusion(from, to sound.Vec3) sound.OcclusionHit {
+	if (from.Z > w.planeZ && to.Z < w.planeZ) || (from.Z < w.planeZ && to.Z > w.planeZ) {
+		frac := (w.planeZ - from.Z) / (to.Z - from.Z)
+		return sound.OcclusionHit{
+			Hit:         true,
+			HitFraction: frac,
+			WallCount:   1,
+			Thickness:   0.5,
+			Material:    w.mat,
+		}
+	}
+	return sound.OcclusionHit{HitFraction: 1}
+}
+
+// AcousticEngine evaluates 3D wall occlusion through an AcousticOccluder, routes behind-wall
+// emitters through open AcousticPortals between Zones, and synthesizes shoebox early reflections.
+func ExampleAcousticEngine() {
+	occ := wallPlaneOccluder{planeZ: -5, mat: sound.AcousticMaterialConcrete}
+	eng := sound.NewAcousticEngine(sound.AcousticConfig{Occluder: occ})
+	eng.SetZones(
+		sound.Zone{Name: "roomA", Shape: sound.BoxZone{Min: sound.V3(-10, -4, -5), Max: sound.V3(10, 4, 5)}},
+		sound.Zone{Name: "roomB", Shape: sound.BoxZone{Min: sound.V3(-10, -4, -15), Max: sound.V3(10, 4, -5)}},
+	)
+	eng.AddPortal(sound.AcousticPortal{
+		ID:       "door",
+		ZoneA:    "roomA",
+		ZoneB:    "roomB",
+		Position: sound.V3(4, 0, -5),
+		Width:    2,
+		Height:   3,
+		Openness: 0,
+	})
+
+	listener := sound.Listener3D{Position: sound.V3(0, 0, 0), Forward: sound.V3(0, 0, -1), Up: sound.V3(0, 1, 0)}
+	emitter := sound.V3(-4, 0, -8)
+
+	closed := eng.Evaluate(listener, emitter, sound.Spatial3DOptions{})
+	eng.SetPortalOpenness("door", 1.0)
+	open := eng.Evaluate(listener, emitter, sound.Spatial3DOptions{})
+
+	taps := sound.ComputeShoeboxEarlyReflections(
+		sound.BoxZone{Min: sound.V3(-3.43, -2.5, -4), Max: sound.V3(3.43, 2.5, 4)},
+		listener, listener.Position, 0.15, sound.DefaultSpeedOfSound,
+	)
+	fmt.Printf("closed: gain=%.2f cutoff=%.0f pan=%.2f\n", closed.DirectGain, closed.CutoffHz, listener.Pan(closed.ApparentPosition))
+	fmt.Printf("open: viaPortal=%v gain=%.2f pan=%.2f\n", open.ViaPortal, open.DirectGain, listener.Pan(open.ApparentPosition))
+	fmt.Printf("earlyReflections: taps=%d firstDelay=%v\n", len(taps), taps[0].Delay.Round(time.Millisecond))
+	// Output:
+	// closed: gain=0.08 cutoff=500 pan=-0.45
+	// open: viaPortal=true gain=0.83 pan=0.45
+	// earlyReflections: taps=6 firstDelay=15ms
+}

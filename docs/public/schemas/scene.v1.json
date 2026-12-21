@@ -107,6 +107,45 @@
   ],
   "additionalProperties": false,
   "definitions": {
+    "AcousticMaterialDoc": {
+      "description": "AcousticMaterialDoc defines how a 3D collider object transmits, absorbs, and low-pass filters sound.",
+      "type": "object",
+      "properties": {
+        "preset": {
+          "description": "Preset optionally selects a built-in acoustic material (\"concrete\", \"brick\", \"wood\", \"glass\", \"metal\", \"drywall\", \"fabric\", \"foliage\") as defaults for unset numeric fields.",
+          "type": "string",
+          "enum": [
+            "concrete",
+            "brick",
+            "wood",
+            "glass",
+            "metal",
+            "drywall",
+            "fabric",
+            "foliage"
+          ]
+        },
+        "transmission": {
+          "description": "Transmission overrides the direct energy transmission fraction in [0, 1] when set.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "absorption": {
+          "description": "Absorption overrides the surface reflection absorption fraction in [0, 1] when set.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "lowPassHz": {
+          "description": "LowPassHz overrides the transmitted low-pass cutoff frequency in hertz (>= 0) when set.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
     "BoundComponent": {
       "description": "Keeps the object clamped inside the scene bounds by its edge box or origin.",
       "type": "object",
@@ -2760,6 +2799,22 @@
             }
           ]
         },
+        "soundPortal": {
+          "description": "SoundPortal optionally makes this object a 3D rectangular acoustic portal connecting two sound zones.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SoundPortalDoc"
+            }
+          ]
+        },
+        "acousticMaterial": {
+          "description": "AcousticMaterial optionally assigns 3D sound transmission, absorption, and low-pass properties to this collider object.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/AcousticMaterialDoc"
+            }
+          ]
+        },
         "lightmap": {
           "description": "Lightmap optionally marks this object's static geometry for baked lightmap sampling.",
           "allOf": [
@@ -3942,6 +3997,60 @@
           "type": "number",
           "minimum": 0,
           "maximum": 1
+        },
+        "disableOcclusion": {
+          "description": "DisableOcclusion opts this emitter out of 3D acoustic occlusion and portal routing when true.",
+          "type": "boolean"
+        },
+        "sourceRadius": {
+          "description": "SourceRadius overrides the 3D emitter radius in world units for multi-ray soft-edge occlusion sampling (0 uses resource or engine default).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
+    "SoundPortalDoc": {
+      "description": "SoundPortalDoc places a rectangular 3D acoustic aperture (doorway or window) connecting two sound zones.",
+      "type": "object",
+      "properties": {
+        "zoneA": {
+          "description": "ZoneA is the name (object ID) of the first connected sound zone; empty represents open space outside all zones.",
+          "type": "string"
+        },
+        "zoneB": {
+          "description": "ZoneB is the name (object ID) of the second connected sound zone; empty represents open space outside all zones.",
+          "type": "string"
+        },
+        "size": {
+          "description": "Size is the optional local aperture [width, height] in world units; zero uses the object's scale or defaults to 2 x 2.5.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "openness": {
+          "description": "Openness is the initial aperture openness in [0, 1] (0 closed, 1 fully open); omitted defaults to 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "closedMaterial": {
+          "description": "ClosedMaterial optionally names the built-in acoustic material applied when closed (\"concrete\", \"brick\", \"wood\", \"glass\", \"metal\", \"drywall\", \"fabric\", \"foliage\").",
+          "type": "string",
+          "enum": [
+            "concrete",
+            "brick",
+            "wood",
+            "glass",
+            "metal",
+            "drywall",
+            "fabric",
+            "foliage"
+          ]
         }
       },
       "additionalProperties": false
@@ -3990,6 +4099,18 @@
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
+        },
+        "absorption": {
+          "description": "Absorption is the average wall absorption coefficient in [0, 1] used for shoebox early reflections; 0 uses default 0.25.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "earlyReflections": {
+          "description": "EarlyReflections is the wet early-reflection mix level in [0, 1] while the listener is inside the zone; 0 disables zone early reflections.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
         }
       },
       "additionalProperties": false

@@ -310,6 +310,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/skeletal` | Experimental | [skeletal](skeletal.md) |
 | `game/pkg/softraster` | Experimental | [softraster](softraster.md) |
 | `game/pkg/sound` | Stable | [sound](sound.md) |
+| `game/pkg/sound/acoustics3d` | Experimental | [sound](sound.md) |
 | `game/pkg/spatial` | Stable | [spatial](spatial.md) |
 | `game/pkg/spatial/index` | Experimental | [spatial](spatial.md) |
 | `game/pkg/spawn` | Experimental | [spawn](spawn.md) |

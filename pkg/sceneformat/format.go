@@ -917,6 +917,10 @@ type SoundEmitterDoc struct {
 	Bus string `yaml:"bus,omitempty"`
 	// Volume scales the emitter's playback volume in [0, 1]; 0 uses 1.
 	Volume float32 `yaml:"volume,omitempty" schema:"minimum=0,maximum=1"`
+	// DisableOcclusion opts this emitter out of 3D acoustic occlusion and portal routing when true.
+	DisableOcclusion bool `yaml:"disableOcclusion,omitempty"`
+	// SourceRadius overrides the 3D emitter radius in world units for multi-ray soft-edge occlusion sampling (0 uses resource or engine default).
+	SourceRadius float32 `yaml:"sourceRadius,omitempty" schema:"minimum=0"`
 }
 
 // SoundZoneDoc changes the active bus while the listener is inside an object region.
@@ -935,6 +939,66 @@ type SoundZoneDoc struct {
 	Size [3]float32 `yaml:"size,omitempty"`
 	// Radius, when positive, shapes the zone as a circle (2D) or sphere (3D) centered on the object instead of a box.
 	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
+	// Absorption is the average wall absorption coefficient in [0, 1] used for shoebox early reflections; 0 uses default 0.25.
+	Absorption float32 `yaml:"absorption,omitempty" schema:"minimum=0,maximum=1"`
+	// EarlyReflections is the wet early-reflection mix level in [0, 1] while the listener is inside the zone; 0 disables zone early reflections.
+	EarlyReflections float32 `yaml:"earlyReflections,omitempty" schema:"minimum=0,maximum=1"`
+}
+
+// SoundPortalDoc places a rectangular 3D acoustic aperture (doorway or window) connecting two sound zones.
+type SoundPortalDoc struct {
+	// ZoneA is the name (object ID) of the first connected sound zone; empty represents open space outside all zones.
+	ZoneA string `yaml:"zoneA,omitempty"`
+	// ZoneB is the name (object ID) of the second connected sound zone; empty represents open space outside all zones.
+	ZoneB string `yaml:"zoneB,omitempty"`
+	// Size is the optional local aperture [width, height] in world units; zero uses the object's scale or defaults to 2 x 2.5.
+	Size [2]float32 `yaml:"size,omitempty"`
+	// Openness is the initial aperture openness in [0, 1] (0 closed, 1 fully open); omitted defaults to 1.
+	Openness *float32 `yaml:"openness,omitempty" schema:"minimum=0,maximum=1"`
+	// ClosedMaterial optionally names the built-in acoustic material applied when closed ("concrete", "brick", "wood", "glass", "metal", "drywall", "fabric", "foliage").
+	ClosedMaterial string `yaml:"closedMaterial,omitempty" schema:"enum=concrete|brick|wood|glass|metal|drywall|fabric|foliage"`
+}
+
+// EffectiveOpenness returns p's openness in [0, 1], defaulting to 1 when p is nil or Openness is omitted.
+func (p *SoundPortalDoc) EffectiveOpenness() float32 {
+	if p == nil || p.Openness == nil {
+		return 1
+	}
+	return *p.Openness
+}
+
+// Clone returns a deep copy of p, or nil when p is nil.
+func (p *SoundPortalDoc) Clone() *SoundPortalDoc {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.Openness = clonePtr(p.Openness)
+	return &cp
+}
+
+// AcousticMaterialDoc defines how a 3D collider object transmits, absorbs, and low-pass filters sound.
+type AcousticMaterialDoc struct {
+	// Preset optionally selects a built-in acoustic material ("concrete", "brick", "wood", "glass", "metal", "drywall", "fabric", "foliage") as defaults for unset numeric fields.
+	Preset string `yaml:"preset,omitempty" schema:"enum=concrete|brick|wood|glass|metal|drywall|fabric|foliage"`
+	// Transmission overrides the direct energy transmission fraction in [0, 1] when set.
+	Transmission *float32 `yaml:"transmission,omitempty" schema:"minimum=0,maximum=1"`
+	// Absorption overrides the surface reflection absorption fraction in [0, 1] when set.
+	Absorption *float32 `yaml:"absorption,omitempty" schema:"minimum=0,maximum=1"`
+	// LowPassHz overrides the transmitted low-pass cutoff frequency in hertz (>= 0) when set.
+	LowPassHz *float32 `yaml:"lowPassHz,omitempty" schema:"minimum=0"`
+}
+
+// Clone returns a deep copy of m, or nil when m is nil.
+func (m *AcousticMaterialDoc) Clone() *AcousticMaterialDoc {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	cp.Transmission = clonePtr(m.Transmission)
+	cp.Absorption = clonePtr(m.Absorption)
+	cp.LowPassHz = clonePtr(m.LowPassHz)
+	return &cp
 }
 
 // LightmapDoc marks static geometry for baked lightmap sampling.
@@ -1268,6 +1332,10 @@ type ObjectDoc struct {
 	Sound *SoundEmitterDoc `yaml:"sound,omitempty"`
 	// SoundZone optionally makes this object's region switch the active audio bus while the listener is inside it.
 	SoundZone *SoundZoneDoc `yaml:"soundZone,omitempty"`
+	// SoundPortal optionally makes this object a 3D rectangular acoustic portal connecting two sound zones.
+	SoundPortal *SoundPortalDoc `yaml:"soundPortal,omitempty"`
+	// AcousticMaterial optionally assigns 3D sound transmission, absorption, and low-pass properties to this collider object.
+	AcousticMaterial *AcousticMaterialDoc `yaml:"acousticMaterial,omitempty"`
 	// Lightmap optionally marks this object's static geometry for baked lightmap sampling.
 	Lightmap *LightmapDoc `yaml:"lightmap,omitempty"`
 	// Decal optionally projects a texture from this object onto nearby geometry.
@@ -1425,6 +1493,10 @@ type ObjectOverride struct {
 	Sound *SoundEmitterDoc `yaml:"sound,omitempty"`
 	// SoundZone replaces the audio bus zone attached to the object.
 	SoundZone *SoundZoneDoc `yaml:"soundZone,omitempty"`
+	// SoundPortal replaces the 3D acoustic portal attached to the object.
+	SoundPortal *SoundPortalDoc `yaml:"soundPortal,omitempty"`
+	// AcousticMaterial replaces the 3D acoustic material attached to the object.
+	AcousticMaterial *AcousticMaterialDoc `yaml:"acousticMaterial,omitempty"`
 	// Lightmap replaces the object's baked lightmap settings.
 	Lightmap *LightmapDoc `yaml:"lightmap,omitempty"`
 	// Decal replaces the decal the object projects.
@@ -2236,6 +2308,8 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		o.Skin != nil ||
 		o.Sound != nil ||
 		o.SoundZone != nil ||
+		o.SoundPortal != nil ||
+		o.AcousticMaterial != nil ||
 		o.Lightmap != nil ||
 		o.Decal != nil ||
 		o.Particles3D != nil ||
@@ -2840,6 +2914,9 @@ func validateSound(p []string, where string, o *ObjectDoc) error {
 		if !isFinite(s.Volume) || s.Volume < 0 || s.Volume > 1 {
 			return fieldErr(at(p, "sound", "volume"), "sceneformat: %s sound volume %v must be in [0, 1]", where, s.Volume)
 		}
+		if !isFinite(s.SourceRadius) || s.SourceRadius < 0 {
+			return fieldErr(at(p, "sound", "sourceRadius"), "sceneformat: %s sound sourceRadius %v must be finite and non-negative", where, s.SourceRadius)
+		}
 	}
 	if z := o.SoundZone; z != nil {
 		if z.Bus == "" {
@@ -2854,13 +2931,67 @@ func validateSound(p []string, where string, o *ObjectDoc) error {
 		if !isFinite(z.Radius) || z.Radius < 0 {
 			return fieldErr(at(p, "soundZone", "radius"), "sceneformat: %s soundZone radius %v must be finite and non-negative", where, z.Radius)
 		}
+		if !isFinite(z.Absorption) || z.Absorption < 0 || z.Absorption > 1 {
+			return fieldErr(at(p, "soundZone", "absorption"), "sceneformat: %s soundZone absorption %v must be in [0, 1]", where, z.Absorption)
+		}
+		if !isFinite(z.EarlyReflections) || z.EarlyReflections < 0 || z.EarlyReflections > 1 {
+			return fieldErr(at(p, "soundZone", "earlyReflections"), "sceneformat: %s soundZone earlyReflections %v must be in [0, 1]", where, z.EarlyReflections)
+		}
 		for i, dim := range z.Size {
 			if !isFinite(dim) || dim < 0 {
 				return fieldErr(at(p, "soundZone", "size", strconv.Itoa(i)), "sceneformat: %s soundZone size[%d] %v must be finite and non-negative", where, i, dim)
 			}
 		}
 	}
+	if sp := o.SoundPortal; sp != nil {
+		for i, dim := range sp.Size {
+			if !isFinite(dim) || dim < 0 {
+				return fieldErr(at(p, "soundPortal", "size", strconv.Itoa(i)), "sceneformat: %s soundPortal size[%d] %v must be finite and non-negative", where, i, dim)
+			}
+		}
+		if sp.Openness != nil {
+			v := *sp.Openness
+			if !isFinite(v) || v < 0 || v > 1 {
+				return fieldErr(at(p, "soundPortal", "openness"), "sceneformat: %s soundPortal openness %v must be in [0, 1]", where, v)
+			}
+		}
+		if sp.ClosedMaterial != "" && !validAcousticMaterialPreset(sp.ClosedMaterial) {
+			return fieldErr(at(p, "soundPortal", "closedMaterial"), "sceneformat: %s soundPortal closedMaterial %q must be concrete, brick, wood, glass, metal, drywall, fabric, or foliage", where, sp.ClosedMaterial)
+		}
+	}
+	if am := o.AcousticMaterial; am != nil {
+		if am.Preset != "" && !validAcousticMaterialPreset(am.Preset) {
+			return fieldErr(at(p, "acousticMaterial", "preset"), "sceneformat: %s acousticMaterial preset %q must be concrete, brick, wood, glass, metal, drywall, fabric, or foliage", where, am.Preset)
+		}
+		if am.Transmission != nil {
+			v := *am.Transmission
+			if !isFinite(v) || v < 0 || v > 1 {
+				return fieldErr(at(p, "acousticMaterial", "transmission"), "sceneformat: %s acousticMaterial transmission %v must be in [0, 1]", where, v)
+			}
+		}
+		if am.Absorption != nil {
+			v := *am.Absorption
+			if !isFinite(v) || v < 0 || v > 1 {
+				return fieldErr(at(p, "acousticMaterial", "absorption"), "sceneformat: %s acousticMaterial absorption %v must be in [0, 1]", where, v)
+			}
+		}
+		if am.LowPassHz != nil {
+			v := *am.LowPassHz
+			if !isFinite(v) || v < 0 {
+				return fieldErr(at(p, "acousticMaterial", "lowPassHz"), "sceneformat: %s acousticMaterial lowPassHz %v must be finite and non-negative", where, v)
+			}
+		}
+	}
 	return nil
+}
+
+func validAcousticMaterialPreset(name string) bool {
+	switch name {
+	case "concrete", "brick", "wood", "glass", "metal", "drywall", "fabric", "foliage":
+		return true
+	default:
+		return false
+	}
 }
 
 func validateCSG(p []string, where string, o *ObjectDoc) error {

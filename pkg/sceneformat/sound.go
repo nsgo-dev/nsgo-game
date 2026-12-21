@@ -9,9 +9,11 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sound"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound/acoustics3d"
 	"github.com/nsgo-dev/nsgo/audio"
 )
 
@@ -42,6 +44,8 @@ func SoundComponent() ComponentType {
 			{Name: "doppler", Kind: FieldBool, Default: false, Doc: "Enables Doppler pitch shifting based on relative velocity to the listener."},
 			{Name: "bus", Kind: FieldString, Default: "", Doc: "Optional mixer bus override (empty uses the sound resource bus)."},
 			{Name: "volume", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Max: Float64(1), Step: 0.05, Doc: "Playback volume multiplier in [0, 1]."},
+			{Name: "disableOcclusion", Kind: FieldBool, Default: false, Doc: "Opts this 3D emitter out of acoustic occlusion and portal routing when true."},
+			{Name: "sourceRadius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.1, Doc: "Optional 3D emitter radius in world units for multi-ray soft-edge occlusion sampling (0 uses resource or engine default)."},
 		},
 	}
 }
@@ -75,15 +79,17 @@ func getBuiltinSoundReg() *ComponentRegistry {
 // SoundEmitterSpec is the validated, resolved configuration of an object's sound emitter, whether
 // authored via ObjectDoc.Sound or via the registered "sound" component.
 type SoundEmitterSpec struct {
-	Sound       string
-	Autoplay    bool
-	Loop        bool
-	Near        float32
-	Far         float32
-	FarCutoffHz float32
-	Doppler     bool
-	Bus         string
-	Volume      float32
+	Sound            string
+	Autoplay         bool
+	Loop             bool
+	Near             float32
+	Far              float32
+	FarCutoffHz      float32
+	Doppler          bool
+	Bus              string
+	Volume           float32
+	DisableOcclusion bool
+	SourceRadius     float32
 }
 
 // SoundAsset is a resolved playable sound returned by SoundResolver for a scene emitter.
@@ -155,15 +161,17 @@ func resolveSoundComponent(objID string, raw any) (SoundEmitterSpec, error) {
 		}
 	}
 	return SoundEmitterSpec{
-		Sound:       pathStr,
-		Autoplay:    resolved["autoplay"].(bool),
-		Loop:        resolved["loop"].(bool),
-		Near:        near,
-		Far:         far,
-		FarCutoffHz: float32(resolved["farCutoffHz"].(float64)),
-		Doppler:     resolved["doppler"].(bool),
-		Bus:         resolved["bus"].(string),
-		Volume:      float32(resolved["volume"].(float64)),
+		Sound:            pathStr,
+		Autoplay:         resolved["autoplay"].(bool),
+		Loop:             resolved["loop"].(bool),
+		Near:             near,
+		Far:              far,
+		FarCutoffHz:      float32(resolved["farCutoffHz"].(float64)),
+		Doppler:          resolved["doppler"].(bool),
+		Bus:              resolved["bus"].(string),
+		Volume:           float32(resolved["volume"].(float64)),
+		DisableOcclusion: resolved["disableOcclusion"].(bool),
+		SourceRadius:     float32(resolved["sourceRadius"].(float64)),
 	}, nil
 }
 
@@ -192,15 +200,17 @@ func ExtractSoundEmitter(o *ObjectDoc) (SoundEmitterSpec, bool, error) {
 		vol = 1
 	}
 	return SoundEmitterSpec{
-		Sound:       o.Sound.Sound,
-		Autoplay:    o.Sound.Autoplay,
-		Loop:        o.Sound.Loop,
-		Near:        o.Sound.Near,
-		Far:         o.Sound.Far,
-		FarCutoffHz: o.Sound.FarCutoffHz,
-		Doppler:     o.Sound.Doppler,
-		Bus:         o.Sound.Bus,
-		Volume:      vol,
+		Sound:            o.Sound.Sound,
+		Autoplay:         o.Sound.Autoplay,
+		Loop:             o.Sound.Loop,
+		Near:             o.Sound.Near,
+		Far:              o.Sound.Far,
+		FarCutoffHz:      o.Sound.FarCutoffHz,
+		Doppler:          o.Sound.Doppler,
+		Bus:              o.Sound.Bus,
+		Volume:           vol,
+		DisableOcclusion: o.Sound.DisableOcclusion,
+		SourceRadius:     o.Sound.SourceRadius,
 	}, true, nil
 }
 
@@ -609,21 +619,35 @@ func (e *SoundEmitter3D) Update(listener sound.Listener3D, dt time.Duration) {
 	}
 
 	spatial := sound.Spatial3DOptions{
-		Near:        near,
-		Far:         far,
-		HasRolloff:  hasRolloff,
-		Rolloff:     rolloff,
-		Velocity:    e.vel,
-		Doppler:     doppler,
-		FarCutoffHz: farCutoffHz,
+		Near:             near,
+		Far:              far,
+		HasRolloff:       hasRolloff,
+		Rolloff:          rolloff,
+		Velocity:         e.vel,
+		Doppler:          doppler,
+		FarCutoffHz:      farCutoffHz,
+		DisableOcclusion: e.Spec.DisableOcclusion,
+		SourceRadius:     e.Spec.SourceRadius,
 	}
-	if e.Asset.Resource != nil && e.Asset.Resource.Spatial != nil && e.Asset.Resource.Spatial.Cone != nil {
-		cone := e.Asset.Resource.Spatial.Cone
-		fwd := wt.Rot.RotateVec3(math3d.Vec3{Z: -1})
-		spatial.SourceForward = sound.Vec3(fwd)
-		spatial.InnerConeAngle = cone.Inner
-		spatial.OuterConeAngle = cone.Outer
-		spatial.OuterGain = cone.OuterGain
+	if e.Asset.Resource != nil && e.Asset.Resource.Spatial != nil {
+		if cone := e.Asset.Resource.Spatial.Cone; cone != nil {
+			fwd := wt.Rot.RotateVec3(math3d.Vec3{Z: -1})
+			spatial.SourceForward = sound.Vec3(fwd)
+			spatial.InnerConeAngle = cone.Inner
+			spatial.OuterConeAngle = cone.Outer
+			spatial.OuterGain = cone.OuterGain
+		}
+		if occ := e.Asset.Resource.Spatial.Occlusion; occ != nil {
+			if occ.Disabled {
+				spatial.DisableOcclusion = true
+			}
+			if spatial.SourceRadius <= 0 && occ.SourceRadius > 0 {
+				spatial.SourceRadius = occ.SourceRadius
+			}
+			if occ.SampleRays > 0 {
+				spatial.SampleRays = occ.SampleRays
+			}
+		}
 	}
 
 	if e.pb != nil && !e.pb.Ended() {
@@ -679,25 +703,69 @@ func (e *SoundEmitter3D) start(pos sound.Vec3, spatial sound.Spatial3DOptions) {
 	}
 }
 
-// SoundScene3D holds the 3D sound emitters and sound zones built from a SceneDoc and its Nodes3D.
-type SoundScene3D struct {
-	Emitters []*SoundEmitter3D
-	ByID     map[string]*SoundEmitter3D
-	Zones    *sound.ZoneRouter
-	Mixer    *sound.Mixer
-	Software *sound.SoftwareMixer
+// SoundPortal3D is a live 3D acoustic portal built from ObjectDoc.SoundPortal and attached to a
+// scene3d.Node under scene3d.AttachmentSoundPortal.
+type SoundPortal3D struct {
+	Node   *scene3d.Node
+	ID     string
+	Portal sound.AcousticPortal
 }
 
-// BuildSoundEmitters3D builds all 3D sound emitters (from ObjectDoc.Sound and components.sound) and
-// sound zones (from ObjectDoc.SoundZone) from doc against the node tree nodes built by BuildNodes3D,
-// attaching each *SoundEmitter3D to its *scene3d.Node under scene3d.AttachmentSoundEmitter and each
-// sound.Zone under scene3d.AttachmentSoundZone.
+// SoundScene3D holds the 3D sound emitters, sound zones, acoustic portals, acoustic materials,
+// and optional AcousticEngine built from a SceneDoc and its Nodes3D.
+type SoundScene3D struct {
+	Emitters    []*SoundEmitter3D
+	ByID        map[string]*SoundEmitter3D
+	Zones       *sound.ZoneRouter
+	Portals     []*SoundPortal3D
+	PortalsByID map[string]*SoundPortal3D
+	Materials   map[string]sound.AcousticMaterial
+	Acoustics   *sound.AcousticEngine
+	Mixer       *sound.Mixer
+	Software    *sound.SoftwareMixer
+}
+
+// Resolve converts m into a sound.AcousticMaterial, starting from Preset (or DefaultAcousticMaterial)
+// and applying any explicitly set Transmission, Absorption, or LowPassHz overrides.
+func (m *AcousticMaterialDoc) Resolve() sound.AcousticMaterial {
+	if m == nil {
+		return sound.DefaultAcousticMaterial()
+	}
+	mat := sound.DefaultAcousticMaterial()
+	if m.Preset != "" {
+		if preset, ok := sound.AcousticMaterialByName(m.Preset); ok {
+			mat = preset
+		}
+	}
+	if m.Transmission != nil {
+		mat.Transmission = *m.Transmission
+	}
+	if m.Absorption != nil {
+		mat.Absorption = *m.Absorption
+	}
+	if m.LowPassHz != nil {
+		mat.LowPassHz = *m.LowPassHz
+	}
+	return mat
+}
+
+// BuildSoundEmitters3D builds all 3D sound emitters (from ObjectDoc.Sound and components.sound),
+// sound zones (from ObjectDoc.SoundZone), acoustic portals (from ObjectDoc.SoundPortal), and
+// collider acoustic materials (from ObjectDoc.AcousticMaterial) from doc against the node tree
+// nodes built by BuildNodes3D, attaching each *SoundEmitter3D, sound.Zone, and *SoundPortal3D to
+// its *scene3d.Node under scene3d.AttachmentSoundEmitter, AttachmentSoundZone, and AttachmentSoundPortal.
 func BuildSoundEmitters3D(doc *SceneDoc, nodes *Nodes3D, resolver SoundResolver) (*SoundScene3D, error) {
 	if doc == nil || nodes == nil {
-		return &SoundScene3D{ByID: map[string]*SoundEmitter3D{}}, nil
+		return &SoundScene3D{
+			ByID:        map[string]*SoundEmitter3D{},
+			PortalsByID: map[string]*SoundPortal3D{},
+			Materials:   map[string]sound.AcousticMaterial{},
+		}, nil
 	}
 	out := &SoundScene3D{
-		ByID: map[string]*SoundEmitter3D{},
+		ByID:        map[string]*SoundEmitter3D{},
+		PortalsByID: map[string]*SoundPortal3D{},
+		Materials:   map[string]sound.AcousticMaterial{},
 	}
 	cache := map[string]SoundAsset{}
 	resolve := func(p string) (SoundAsset, error) {
@@ -749,6 +817,16 @@ func BuildSoundEmitters3D(doc *SceneDoc, nodes *Nodes3D, resolver SoundResolver)
 				node.SetAttachment(scene3d.AttachmentSoundZone, z)
 				zones = append(zones, z)
 			}
+			if o.SoundPortal != nil && node != nil {
+				p := buildSoundPortal3D(o, node.WorldTransform())
+				sp := &SoundPortal3D{Node: node, ID: o.ID, Portal: p}
+				node.SetAttachment(scene3d.AttachmentSoundPortal, sp)
+				out.Portals = append(out.Portals, sp)
+				out.PortalsByID[o.ID] = sp
+			}
+			if o.AcousticMaterial != nil {
+				out.Materials[o.ID] = o.AcousticMaterial.Resolve()
+			}
 			return true
 		})
 		if walkErr != nil {
@@ -761,11 +839,93 @@ func BuildSoundEmitters3D(doc *SceneDoc, nodes *Nodes3D, resolver SoundResolver)
 	return out, nil
 }
 
-// Update refreshes Mixer's 3D listener (when Mixer is set), updates every 3D sound emitter, and
-// steps SoundZones against listener.Position (applying fades to Mixer and Software when set).
+// EnablePhysicsAcoustics installs a physics3d-backed sound.AcousticEngine on s (and on s.Mixer
+// when set), automatically binding s.Zones, s.Portals, and s.Materials (keyed by physics3d.Body.Tag)
+// so Update drives live occlusion, obstruction, doorway portal routing, and early reflections.
+func (s *SoundScene3D) EnablePhysicsAcoustics(world *physics3d.World, layerMask physics3d.LayerMask, cfg sound.AcousticConfig) *sound.AcousticEngine {
+	if s == nil {
+		return nil
+	}
+	var lookup func(physics3d.RaycastHit) sound.AcousticMaterial
+	if len(s.Materials) > 0 {
+		mats := s.Materials
+		lookup = func(h physics3d.RaycastHit) sound.AcousticMaterial {
+			if h.Body != nil && h.Body.Tag != "" {
+				if mat, ok := mats[h.Body.Tag]; ok {
+					return mat
+				}
+			}
+			return sound.DefaultAcousticMaterial()
+		}
+	}
+	cfg.Occluder = acoustics3d.NewPhysics3DOccluder(world, layerMask, lookup)
+	eng := sound.NewAcousticEngine(cfg)
+	if s.Zones != nil {
+		eng.SetZoneRouter(s.Zones)
+	}
+	if len(s.Portals) > 0 {
+		portals := make([]sound.AcousticPortal, len(s.Portals))
+		for i, p := range s.Portals {
+			portals[i] = p.Portal
+		}
+		eng.SetPortals(portals...)
+	}
+	s.Acoustics = eng
+	if s.Mixer != nil {
+		s.Mixer.SetAcoustics(eng)
+	}
+	return eng
+}
+
+// SetPortalOpenness updates the openness in [0, 1] of portal id on both s.PortalsByID and s.Acoustics,
+// returning whether a matching portal was found.
+func (s *SoundScene3D) SetPortalOpenness(id string, openness float32) bool {
+	if s == nil || id == "" {
+		return false
+	}
+	found := false
+	if sp, ok := s.PortalsByID[id]; ok && sp != nil {
+		if openness != openness {
+			openness = 0
+		} else {
+			openness = min(max(openness, 0), 1)
+		}
+		sp.Portal.Openness = openness
+		found = true
+	}
+	if s.Acoustics != nil && s.Acoustics.SetPortalOpenness(id, openness) {
+		found = true
+	}
+	return found
+}
+
+// Update refreshes Mixer's 3D listener (when Mixer is set), updates every 3D sound emitter,
+// steps SoundZones against listener.Position, syncs dynamic SoundPortal transforms, and steps
+// 3D acoustic propagation (occlusion, obstruction, portals, and early reflections) when Acoustics is set.
 func (s *SoundScene3D) Update(listener sound.Listener3D, dt time.Duration) {
 	if s == nil {
 		return
+	}
+	if s.Acoustics != nil {
+		if s.Zones != nil {
+			s.Acoustics.SetZoneRouter(s.Zones)
+		}
+		for _, sp := range s.Portals {
+			if sp == nil || sp.Node == nil {
+				continue
+			}
+			wt := sp.Node.WorldTransform()
+			pos := sound.Vec3(wt.Pos)
+			nrm := sound.Vec3(wt.Rot.RotateVec3(math3d.Vec3{Z: -1}))
+			up := sound.Vec3(wt.Rot.RotateVec3(math3d.Vec3{Y: 1}))
+			sp.Portal.Position = pos
+			sp.Portal.Normal = nrm
+			sp.Portal.Up = up
+			s.Acoustics.SetPortalTransform(sp.ID, pos, nrm, up)
+		}
+		if s.Mixer != nil && s.Mixer.Acoustics() != s.Acoustics {
+			s.Mixer.SetAcoustics(s.Acoustics)
+		}
 	}
 	if s.Mixer != nil {
 		s.Mixer.SetListener3D(listener)
@@ -783,6 +943,18 @@ func (s *SoundScene3D) Update(listener sound.Listener3D, dt time.Duration) {
 		}
 		if s.Software != nil {
 			s.Zones.ApplySoftware(s.Software)
+		}
+	}
+	if s.Acoustics != nil {
+		if s.Mixer != nil {
+			s.Mixer.StepAcoustics(dt)
+			for _, em := range s.Emitters {
+				if em != nil && em.pb != nil && !em.pb.Ended() {
+					em.cutoffHz = em.pb.CutoffHz()
+				}
+			}
+		} else {
+			s.Acoustics.StepListener(listener, dt)
 		}
 	}
 }
@@ -867,13 +1039,15 @@ func buildSoundZone2D(o *ObjectDoc, world math2d.Affine) sound.Zone {
 		}
 	}
 	return sound.Zone{
-		Name:       o.ID,
-		Shape:      shape,
-		Bus:        z.Bus,
-		ReverbSend: z.ReverbSend,
-		SendBus:    z.SendBus,
-		Fade:       time.Duration(float64(z.Fade) * float64(time.Second)),
-		Priority:   z.Priority,
+		Name:                o.ID,
+		Shape:               shape,
+		Bus:                 z.Bus,
+		ReverbSend:          z.ReverbSend,
+		SendBus:             z.SendBus,
+		Fade:                time.Duration(float64(z.Fade) * float64(time.Second)),
+		Priority:            z.Priority,
+		Absorption:          z.Absorption,
+		EarlyReflectionGain: z.EarlyReflections,
 	}
 }
 
@@ -920,14 +1094,105 @@ func buildSoundZone3D(o *ObjectDoc, wt math3d.Transform) sound.Zone {
 		shape = sound.BoxZoneFromCenterSize(pos, sound.V3(w, h, d))
 	}
 	return sound.Zone{
-		Name:       o.ID,
-		Shape:      shape,
-		Bus:        z.Bus,
-		ReverbSend: z.ReverbSend,
-		SendBus:    z.SendBus,
-		Fade:       time.Duration(float64(z.Fade) * float64(time.Second)),
-		Priority:   z.Priority,
+		Name:                o.ID,
+		Shape:               shape,
+		Bus:                 z.Bus,
+		ReverbSend:          z.ReverbSend,
+		SendBus:             z.SendBus,
+		Fade:                time.Duration(float64(z.Fade) * float64(time.Second)),
+		Priority:            z.Priority,
+		Absorption:          z.Absorption,
+		EarlyReflectionGain: z.EarlyReflections,
 	}
+}
+
+func buildSoundPortal3D(o *ObjectDoc, wt math3d.Transform) sound.AcousticPortal {
+	sp := o.SoundPortal
+	sx := float32(math.Abs(float64(wt.Scale.X)))
+	sy := float32(math.Abs(float64(wt.Scale.Y)))
+	if sx == 0 {
+		sx = 1
+	}
+	if sy == 0 {
+		sy = 1
+	}
+	w, h := sp.Size[0], sp.Size[1]
+	if w > 0 || h > 0 {
+		if w <= 0 {
+			w = 2
+		}
+		if h <= 0 {
+			h = 2.5
+		}
+		w *= sx
+		h *= sy
+	} else {
+		w, h = 2*sx, 2.5*sy
+	}
+	var closedMat sound.AcousticMaterial
+	if sp.ClosedMaterial != "" {
+		if mat, ok := sound.AcousticMaterialByName(sp.ClosedMaterial); ok {
+			closedMat = mat
+		}
+	}
+	return sound.AcousticPortal{
+		ID:             o.ID,
+		ZoneA:          sp.ZoneA,
+		ZoneB:          sp.ZoneB,
+		Position:       sound.Vec3(wt.Pos),
+		Normal:         sound.Vec3(wt.Rot.RotateVec3(math3d.Vec3{Z: -1})),
+		Up:             sound.Vec3(wt.Rot.RotateVec3(math3d.Vec3{Y: 1})),
+		Width:          w,
+		Height:         h,
+		Openness:       sp.EffectiveOpenness(),
+		ClosedMaterial: closedMat,
+	}
+}
+
+// ExtractSoundPortals3D extracts all ObjectDoc.SoundPortal apertures from doc in document order.
+func ExtractSoundPortals3D(doc *SceneDoc) []sound.AcousticPortal {
+	if doc == nil {
+		return nil
+	}
+	var out []sound.AcousticPortal
+	var visit func(objs []ObjectDoc, parent math3d.Transform)
+	visit = func(objs []ObjectDoc, parent math3d.Transform) {
+		for i := range objs {
+			o := &objs[i]
+			local := ObjectLocalTransform3D(o)
+			world := composeTransform3D(parent, local)
+			if o.SoundPortal != nil {
+				out = append(out, buildSoundPortal3D(o, world))
+			}
+			if len(o.Children) > 0 {
+				visit(o.Children, world)
+			}
+		}
+	}
+	for li := range doc.Layers {
+		visit(doc.Layers[li].Objects, math3d.TransformIdentity())
+	}
+	return out
+}
+
+// ExtractAcousticMaterials extracts all ObjectDoc.AcousticMaterial entries from doc keyed by object ID.
+func ExtractAcousticMaterials(doc *SceneDoc) map[string]sound.AcousticMaterial {
+	if doc == nil {
+		return nil
+	}
+	out := map[string]sound.AcousticMaterial{}
+	for li := range doc.Layers {
+		WalkObjects(doc.Layers[li].Objects, func(o, _ *ObjectDoc) bool {
+			if o.AcousticMaterial != nil {
+				out[o.ID] = o.AcousticMaterial.Resolve()
+			}
+			return true
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // ExtractSoundZones2D extracts all ObjectDoc.SoundZone regions from doc in document order as 2D sound.Zone values.
