@@ -11,7 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/online/wsclient"
 )
 
-// installStubWebSocket swaps the global WebSocket for a constructor whose socket opens on the next event loop turn, as a browser's does, and whose send adds the message's length to bufferedAmount, as a browser's does while the bytes wait for the network. It returns the sockets made, so a test can set bufferedAmount or fire onclose itself.
+// installStubWebSocket swaps the global WebSocket for a constructor whose socket opens on the next event loop turn, as a browser's does, whose send adds the message's length to bufferedAmount, as a browser's does while the bytes wait for the network, and whose close throws an InvalidAccessError for a code other than 1000 or 3000-4999, as a browser's does. It returns the sockets made, so a test can set bufferedAmount or fire onclose itself.
 func installStubWebSocket(t *testing.T) *[]js.Value {
 	t.Helper()
 	prior := js.Global().Get("WebSocket")
@@ -32,10 +32,12 @@ func installStubWebSocket(t *testing.T) *[]js.Value {
 			ws.Set("bufferedAmount", ws.Get("bufferedAmount").Int()+n)
 			return nil
 		})
-		closeFn := js.FuncOf(func(js.Value, []js.Value) any {
-			ws.Set("readyState", 3)
-			return nil
-		})
+		closeFn := js.Global().Get("Function").New("code", "reason", `
+			if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+				throw new DOMException("close code " + code + " is neither 1000 nor in 3000-4999", "InvalidAccessError");
+			}
+			this.readyState = 3;
+		`)
 		open := js.FuncOf(func(js.Value, []js.Value) any {
 			ws.Set("readyState", 1)
 			if h := ws.Get("onopen"); h.Type() == js.TypeFunction {
@@ -43,7 +45,7 @@ func installStubWebSocket(t *testing.T) *[]js.Value {
 			}
 			return nil
 		})
-		funcs = append(funcs, send, closeFn, open)
+		funcs = append(funcs, send, open)
 		ws.Set("send", send)
 		ws.Set("close", closeFn)
 		js.Global().Call("setTimeout", open, 0)
@@ -118,6 +120,19 @@ func TestBufferedAmountIsZeroOnceThePeerCloses(t *testing.T) {
 	}
 	if n := c.BufferedAmount(); n != 0 {
 		t.Fatalf("BufferedAmount after the peer closed = %d, want 0 though the socket still reports 512", n)
+	}
+}
+
+func TestBrowserCloseWithACodeTheBrowserRefuses(t *testing.T) {
+	c, ws := dialStub(t)
+	if err := c.Close(wsclient.CloseGoingAway, "leaving"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := ws.Get("readyState").Int(); got != 3 {
+		t.Fatalf("readyState after Close = %d, want 3", got)
+	}
+	if code, reason := c.CloseStatus(); code != wsclient.CloseGoingAway || reason != "leaving" {
+		t.Fatalf("CloseStatus = %d %q, want %d %q", code, reason, wsclient.CloseGoingAway, "leaving")
 	}
 }
 

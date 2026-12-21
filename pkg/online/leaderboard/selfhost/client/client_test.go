@@ -575,6 +575,29 @@ func TestRateLimitRetryAfterAndProxyErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("repeated Retry-After uses the first value", func(t *testing.T) {
+		c, err := client.New(client.Options{
+			URL:   "https://scores.example.com",
+			Token: client.StaticToken("tok"),
+			Now:   func() time.Time { return now },
+			Transport: client.HTTPTransport(&http.Client{Transport: handlerRoundTripper{h: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header()["Retry-After"] = []string{"30", "60"}
+				w.WriteHeader(http.StatusTooManyRequests)
+			})}}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Boards(context.Background())
+		var apiErr *client.APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("err = %v, want *APIError", err)
+		}
+		if apiErr.RawRetryAfter != "30" || apiErr.RetryAfter != 30*time.Second {
+			t.Fatalf("RawRetryAfter = %q, RetryAfter = %v, want the first header, 30s", apiErr.RawRetryAfter, apiErr.RetryAfter)
+		}
+	})
+
 	t.Run("Retry-After edge cases", func(t *testing.T) {
 		const maxSecs = int64(^uint64(0)>>1) / int64(time.Second)
 		maxDur := time.Duration(maxSecs) * time.Second

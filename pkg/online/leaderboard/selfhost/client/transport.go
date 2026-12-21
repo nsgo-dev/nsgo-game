@@ -22,7 +22,7 @@ type Request struct {
 type Response struct {
 	// StatusCode is the HTTP status code.
 	StatusCode int
-	// RetryAfter is the raw Retry-After response header value, if present.
+	// RetryAfter is the raw value of the first Retry-After response header, if present. On js/wasm the browser has already combined repeated headers into one value.
 	RetryAfter string
 	// Body is the response body bytes, bounded by the maxBytes argument passed to Transport.Do.
 	Body []byte
@@ -70,9 +70,13 @@ func (f fetchTransport) Do(ctx context.Context, req Request, maxBytes int64) (Re
 	if err != nil {
 		return Response{}, err
 	}
+	var retryAfter string
+	if vs := resp.Header.Values("Retry-After"); len(vs) > 0 {
+		retryAfter = vs[0]
+	}
 	return Response{
 		StatusCode: resp.StatusCode,
-		RetryAfter: resp.Header.Get("Retry-After"),
+		RetryAfter: retryAfter,
 		Body:       resp.Body,
 	}, nil
 }

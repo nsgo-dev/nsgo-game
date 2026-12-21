@@ -10,13 +10,14 @@ Status: implemented
 
 `pkg/online/httpfetch` is the public transport: `Request` (multi-valued `Header map[string][]string`, `Credentials`), `Response` (`StatusCode`, a read-only case-insensitive `ResponseHeader`, `Body`), `Transport`, `TransportFunc`, `DefaultTransport`, the native-only `HTTPTransport(*http.Client)`, `DefaultMaxResponseBytes`, `ErrResponseTooLarge` and `ErrRedirect`. The fetch implementation moved from the leaderboard client unchanged in its rules: `redirect: "manual"`, `cache: "no-store"`, an `AbortController` tied to ctx, the `Content-Length` check and the streamed body cap.
 
-The leaderboard client keeps its own `Request`, `Response`, `Transport` and `TransportFunc`, and its `DefaultTransport` and `HTTPTransport` adapt an `httpfetch.Transport` (single-valued headers in, `Retry-After` out). `client.ErrResponseTooLarge` is `httpfetch.ErrResponseTooLarge`, and `client.DefaultMaxResponseBytes` is `httpfetch.DefaultMaxResponseBytes`, so errors from either layer match one sentinel.
+The leaderboard client keeps its own `Request`, `Response`, `Transport` and `TransportFunc`, and its `DefaultTransport` and `HTTPTransport` adapt an `httpfetch.Transport` (single-valued headers in, the first `Retry-After` value out, as `net/http`'s `Header.Get` gave it before; `Get` would join repeated values into a string that parses as neither seconds nor a date). `client.ErrResponseTooLarge` is `httpfetch.ErrResponseTooLarge`, and `client.DefaultMaxResponseBytes` is `httpfetch.DefaultMaxResponseBytes`, so errors from either layer match one sentinel.
 
 ### Transport contract
 
 - Redirects are never followed. Native returns the 3xx response with its headers (the leaderboard client turns it into an `APIError`, which its redirect test pins); js/wasm sees only an opaque redirect and returns an error wrapping `ErrRedirect`.
 - The zero `Credentials` is `same-origin`, the Fetch default, so the leaderboard client's browser requests are unchanged. An unknown mode fails `Do` on every target before anything is sent, so a typo found natively does not ship to the web.
 - `ResponseHeader.Get` joins a name's values with ", " on both targets, as `Headers.get` does, because the browser combines repeated headers before Go sees them. `Values` keeps them apart where the target can.
+- `NewResponseHeader` merges names that differ only in case in byte order of the source names, so a custom transport's header reads the same on every run rather than in map iteration order.
 - Request header values for one name are sent joined with ", " on js/wasm and as separate lines natively; both are equivalent HTTP.
 
 ### Dependency rule

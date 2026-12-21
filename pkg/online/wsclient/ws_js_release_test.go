@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// fakeWebSocketSource defines a stand-in for the browser's WebSocket constructor. A new socket opens (or, in "drop" mode, closes with 1006 before opening) on the next event-loop turn, as a browser's does, and close only records its arguments, so the tests decide when the peer's close event arrives. Each handler attribute is an accessor that counts how often it was set to null, which is how a test sees that the client detached its callbacks exactly once.
+// fakeWebSocketSource defines a stand-in for the browser's WebSocket constructor. A new socket opens (or, in "drop" mode, closes with 1006 before opening) on the next event-loop turn, as a browser's does, and close only records its arguments, so the tests decide when the peer's close event arrives; like a browser's, close throws an InvalidAccessError for a code other than 1000 or 3000-4999. Each handler attribute is an accessor that counts how often it was set to null, which is how a test sees that the client detached its callbacks exactly once.
 const fakeWebSocketSource = `
 function FakeWebSocket(url, protocols) {
 	const ws = this;
@@ -41,6 +41,9 @@ FakeWebSocket.made = [];
 FakeWebSocket.mode = "open";
 FakeWebSocket.prototype.send = function () {};
 FakeWebSocket.prototype.close = function (code, reason) {
+	if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+		throw new DOMException("close code " + code + " is neither 1000 nor in 3000-4999", "InvalidAccessError");
+	}
 	this.closeCalls.push([code === undefined ? 0 : code, reason === undefined ? "" : reason]);
 	this.readyState = 2;
 };
@@ -144,7 +147,7 @@ func TestJSPeerCloseReleasesTheHandlers(t *testing.T) {
 	}
 }
 
-// An incoming message over MaxMessage closes the socket with 1009 and releases the callbacks there, since the browser's close event that follows no longer reaches the client.
+// An incoming message over MaxMessage closes the socket and releases the callbacks there, since the browser's close event that follows no longer reaches the client. The browser refuses 1009 in close, so the frame carries 1000 and a reason while CloseStatus reports 1009.
 func TestJSOversizedMessageReleasesTheHandlers(t *testing.T) {
 	ctor := installFakeWebSocket(t, "open")
 	c, ws := dialFake(t, ctor, Options{MaxMessage: 4})
@@ -156,10 +159,10 @@ func TestJSOversizedMessageReleasesTheHandlers(t *testing.T) {
 	}
 	assertReleased(t, c, ws)
 	calls := ws.Get("closeCalls")
-	if calls.Length() != 1 || calls.Index(0).Index(0).Int() != CloseMessageTooBig {
-		t.Fatalf("socket close calls = %d, want one with code %d", calls.Length(), CloseMessageTooBig)
+	if calls.Length() != 1 || calls.Index(0).Index(0).Int() != CloseNormal || calls.Index(0).Index(1).String() != "message too big" {
+		t.Fatalf("socket close calls = %d, want one with code %d and a reason", calls.Length(), CloseNormal)
 	}
-	ws.Call("peerClose", CloseMessageTooBig, "")
+	ws.Call("peerClose", CloseNormal, "message too big")
 	if code, _ := c.CloseStatus(); code != CloseMessageTooBig {
 		t.Errorf("CloseStatus code = %d, want %d", code, CloseMessageTooBig)
 	}
@@ -211,5 +214,40 @@ func TestJSFailedDialReleasesOnce(t *testing.T) {
 		if n := ws.Get("nulled").Get(name).Int(); n != 1 {
 			t.Errorf("socket %s was detached %d times, want once", name, n)
 		}
+	}
+}
+
+// Close passes the browser only a code its close accepts: 1000 and 3000-4999 as given, no code for zero, and 1000 with the reason for any other valid code, while CloseStatus reports the code Close was called with.
+func TestJSCloseSendsOnlyCodesTheBrowserAccepts(t *testing.T) {
+	ctor := installFakeWebSocket(t, "open")
+	for _, tc := range []struct {
+		code, sent, status int
+	}{
+		{CloseNormal, CloseNormal, CloseNormal},
+		{4001, 4001, 4001},
+		{0, 0, CloseNoStatus},
+		{CloseGoingAway, CloseNormal, CloseGoingAway},
+		{CloseProtocolError, CloseNormal, CloseProtocolError},
+		{CloseMessageTooBig, CloseNormal, CloseMessageTooBig},
+		{1011, CloseNormal, 1011},
+	} {
+		t.Run(fmt.Sprint(tc.code), func(t *testing.T) {
+			c, ws := dialFake(t, ctor, Options{})
+			reason := ""
+			if tc.code != 0 {
+				reason = "bye"
+			}
+			if err := c.Close(tc.code, reason); err != nil {
+				t.Fatalf("Close(%d): %v", tc.code, err)
+			}
+			calls := ws.Get("closeCalls")
+			if calls.Length() != 1 || calls.Index(0).Index(0).Int() != tc.sent || calls.Index(0).Index(1).String() != reason {
+				t.Fatalf("socket close calls = %d, want one with code %d and reason %q", calls.Length(), tc.sent, reason)
+			}
+			if code, got := c.CloseStatus(); code != tc.status || got != reason {
+				t.Errorf("CloseStatus = %d %q, want %d %q", code, got, tc.status, reason)
+			}
+			assertReleased(t, c, ws)
+		})
 	}
 }
