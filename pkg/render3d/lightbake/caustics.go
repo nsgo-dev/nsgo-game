@@ -1159,7 +1159,7 @@ func (cm *causticMap) gather(pos, geomN, n, fn, v math3d.Vec3, s *surface, ms *m
 						f = ms.evalCos(p.wi).Scale(1 / max(cosI, minCausticGatherCosine))
 					} else {
 						f = s.evalReflect(n, v, p.wi)
-						if s.pSub > 0 {
+						if s.pSub > 0 && !s.randomWalkSub {
 							f = f.Add(s.subEvalCos(n, p.wi).Scale(1 / max(cosI, minCausticGatherCosine)))
 						}
 					}

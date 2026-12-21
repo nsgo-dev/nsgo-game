@@ -17,26 +17,35 @@ type surface struct {
 	ccAlpha float32 // clearcoat GGX alpha
 	f0      math3d.Vec3
 	ccAtten float32 // 1 - clearcoat * F_coat(n.v): the share of light the coat lets through to the base
-	// ss is the subsurface lobe's albedo, Subsurface.Amount of the base color the rasterizer leaves to diffuse light, tinted by Subsurface.Color; ssWrap is its wrap width, or -1 for a thin surface, as render3d.SubsurfaceWrap returns it for the curvature at the hit.
-	ss     math3d.Vec3
-	ssWrap float32
+	// ss is the subsurface lobe's albedo, Subsurface.Amount of the base color the rasterizer leaves to diffuse light, tinted by Subsurface.Color; ssWrap is its wrap width, or -1 for a thin surface, as render3d.SubsurfaceWrap returns it for the curvature at the hit. When randomWalkSub is true, ss holds the clamped target diffuse albedo and ssEntry is the entry transmission share (1 - F) * ccAtten * amount * (1 - metal) * (1 - tr).
+	ss            math3d.Vec3
+	ssWrap        float32
+	ssEntry       float32
+	randomWalkSub bool
+	// lambertExit marks a unit-albedo Lambertian exit vertex for random-walk subsurface scattering (f = 1/pi, no Fresnel or specular).
+	lambertExit bool
 	// Lobe sampling probabilities; they sum to 1, or are all 0 for a surface that reflects and transmits nothing.
 	pDiffuse, pSpec, pCoat, pTrans, pSub float32
 }
 
 // newSurface builds the vertex material from m with base color base (texture applied) for n.v = ndotv. Each lobe is sampled in proportion to the luminance of the energy it carries at that view angle.
 func newSurface(m *Material, base math3d.Vec3, ndotv float32) surface {
+	return newSurfaceWithSubsurface(m, base, ndotv, false)
+}
+
+func newSurfaceWithSubsurface(m *Material, base math3d.Vec3, ndotv float32, randomWalkSub bool) surface {
 	ior := m.IOR
 	if !(ior > 0) || !isFinite32(ior) {
 		ior = 0
 	}
+	base = math3d.Vec3{X: nonNegativeOrZero(base.X), Y: nonNegativeOrZero(base.Y), Z: nonNegativeOrZero(base.Z)}
 	s := surface{pbr: render3d.PBRMaterial{
 		BaseColor:          base,
-		Metallic:           math3d.Clamp(m.Metallic, 0, 1),
+		Metallic:           unitOrZero(m.Metallic),
 		Roughness:          m.Roughness,
-		Clearcoat:          math3d.Clamp(m.Clearcoat, 0, 1),
+		Clearcoat:          unitOrZero(m.Clearcoat),
 		ClearcoatRoughness: m.ClearcoatRoughness,
-		Transmission:       math3d.Clamp(m.Transmission, 0, 1),
+		Transmission:       unitOrZero(m.Transmission),
 		IOR:                ior,
 		Sheen:              m.Sheen,
 		Anisotropy:         m.Anisotropy, Tangent: m.tangent,
@@ -58,13 +67,21 @@ func newSurface(m *Material, base math3d.Vec3, ndotv float32) surface {
 	wCoat := ccF
 	var wSub float32
 	if a := unitOrZero(m.Subsurface.Amount); a > 0 {
-		// render3d.EvaluatePBR keeps 1 - amount of the diffuse lobe; the rest scatters through the subsurface lobe, which the rasterizer neither attenuates by the coat nor scales by Fresnel.
-		k := a * (1 - metal) * (1 - tr)
-		c := m.Subsurface.Color
-		s.ss = math3d.Vec3{X: base.X * nonNegativeOrZero(c[0]) * k, Y: base.Y * nonNegativeOrZero(c[1]) * k, Z: base.Z * nonNegativeOrZero(c[2]) * k}
-		s.ssWrap = render3d.SubsurfaceWrap(m.Subsurface.Radius, m.curvature)
-		wDiff *= 1 - a
-		wSub = max(luminance(s.ss), 0)
+		if randomWalkSub {
+			s.randomWalkSub = true
+			s.ss = math3d.Vec3{X: unitOrZero(base.X), Y: unitOrZero(base.Y), Z: unitOrZero(base.Z)}
+			s.ssEntry = a * (1 - metal) * (1 - tr) * (1 - fv) * s.ccAtten
+			wDiff *= 1 - a
+			wSub = s.ssEntry * max(luminance(s.ss), 0)
+		} else {
+			// render3d.EvaluatePBR keeps 1 - amount of the diffuse lobe; the rest scatters through the subsurface lobe, which the rasterizer neither attenuates by the coat nor scales by Fresnel.
+			k := a * (1 - metal) * (1 - tr)
+			c := m.Subsurface.Color
+			s.ss = math3d.Vec3{X: base.X * nonNegativeOrZero(c[0]) * k, Y: base.Y * nonNegativeOrZero(c[1]) * k, Z: base.Z * nonNegativeOrZero(c[2]) * k}
+			s.ssWrap = render3d.SubsurfaceWrap(m.Subsurface.Radius, m.curvature)
+			wDiff *= 1 - a
+			wSub = max(luminance(s.ss), 0)
+		}
 	}
 	if c := m.Sheen.Color; nonNegativeOrZero(c[0]) > 0 || nonNegativeOrZero(c[1]) > 0 || nonNegativeOrZero(c[2]) > 0 {
 		// The sheen lobe is broad, so the diffuse lobe's cosine sampling covers it.
@@ -170,6 +187,12 @@ func offsetToward(pos, fn, l math3d.Vec3) math3d.Vec3 {
 
 // evalReflect returns render3d.EvaluatePBR for n, v and l: the diffuse, GGX specular and clearcoat reflection the rasterizer shades a light with, before radiance and n.l.
 func (s *surface) evalReflect(n, v, l math3d.Vec3) math3d.Vec3 {
+	if s.lambertExit {
+		if n.Dot(l) <= 0 {
+			return math3d.Vec3{}
+		}
+		return math3d.Vec3{X: invPi, Y: invPi, Z: invPi}
+	}
 	return render3d.EvaluatePBR(n, v, l, s.pbr)
 }
 
