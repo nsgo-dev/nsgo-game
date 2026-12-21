@@ -1716,7 +1716,8 @@ func (q *NavMeshQuery) runPortalAStar(sVec, gVec vec2, filter NavFilter, opts Pa
 }
 
 // FindPathWithFilterAndOptionsInto runs a bounded or partial 2D NavMesh search restricted to filter under opts,
-// writing the resulting waypoints into dst[:0] and reusing q's internal buffers with zero heap allocations after warm-up.
+// writing the resulting waypoints into dst[:0] and reusing q's internal buffers (zero heap allocations after warm-up
+// when post-processing options are zero).
 // The returned res.Links slice reuses q's internal buffer (like dst) and is overwritten on subsequent queries on q.
 func (q *NavMeshQuery) FindPathWithFilterAndOptionsInto(dst []core.Point, start, goal core.Point, filter NavFilter, opts PathOptions) NavPathResult {
 	if q == nil || q.mesh == nil || len(q.mesh.polys) == 0 {
@@ -2102,7 +2103,7 @@ func (m *NavMesh) FindPathWithFilterInto(dst []core.Point, start, goal core.Poin
 }
 
 // FindPathWithFilterAndOptionsInto behaves like FindPathWithFilterAndOptions but writes waypoints into dst[:0]
-// and reuses the mesh's internal search buffers with zero heap allocations after warm-up.
+// and reuses the mesh's internal search buffers (zero heap allocations after warm-up when post-processing options are zero).
 // The returned res.Links slice reuses the mesh's internal query buffer (like dst) and is overwritten on subsequent queries.
 func (m *NavMesh) FindPathWithFilterAndOptionsInto(dst []core.Point, start, goal core.Point, filter NavFilter, opts PathOptions) NavPathResult {
 	if m == nil {
