@@ -5326,7 +5326,7 @@ These formats are JSON: a program writes most of them for itself, and the rest a
 | Inside a save slot | `version: 2` (`version: 1` also read) | `fog.Fog` as JSON | [fog](fog.md) |
 
 ```json
-{"version":2,"width":3,"height":2,"tileWidth":8,"tileHeight":8,"opaque":[".#.","..."],"elevation":[[0,2,0],[0,0,0]],"nextSource":2,"sources":[{"id":1,"team":2,"col":2,"row":1,"radius":1,"angle":0,"spread":1.57,"elevation":1},{"id":2,"team":1,"col":0,"row":0,"radius":0}],"teams":[{"team":1,"explored":["#..","..."]},{"team":2,"explored":[".##",".##"]}]}
+{"version":2,"width":3,"height":2,"tileWidth":8,"tileHeight":8,"opaque":[".#.","..."],"elevation":[[0,2,0],[0,0,0]],"nextSource":2,"sources":[{"id":1,"team":2,"col":2,"row":1,"radius":1,"angle":0.5,"spread":1.57,"elevation":1},{"id":2,"team":1,"col":0,"row":0,"radius":0}],"teams":[{"team":1,"explored":["#..","..."]},{"team":2,"explored":[".##",".##"]}]}
 ```
 
 <!-- format: entities -->

@@ -60,8 +60,9 @@ type MaskOptions struct {
 	// BlurRadius sets the separable Gaussian feathering radius in mask pixels (0 = crisp edges).
 	// Negative values clamp to 0; large values clamp to MaxBlurRadius.
 	BlurRadius int
-	// Scale is the mask texture resolution multiplier per grid cell (>= 1, default 1, capped to MaxMaskScale).
-	// Higher values produce smoother feathered boundaries and finer projected (isometric/staggered/hex) edges.
+	// Scale is the mask texture resolution multiplier per grid cell (default 1 on orthogonal grids,
+	// minimum 4 on projected isometric/staggered/hexagonal grids so every diamond or hexagon has
+	// interior pixel coverage; capped to MaxMaskScale). Higher values produce smoother feathered edges.
 	Scale int
 }
 
@@ -281,7 +282,7 @@ func clampMaskDims(rawW, rawH float64) (int, int) {
 	if rawH > MaxMaskDim {
 		scale = min(scale, MaxMaskDim/rawH)
 	}
-	if area := rawW * rawH * scale * scale; area > MaxMaskPixels {
+	if area := (rawW * scale) * (rawH * scale); area > MaxMaskPixels {
 		scale *= math.Sqrt(MaxMaskPixels / area)
 	}
 	w := max(1, min(MaxMaskDim, int(math.Round(rawW*scale))))
@@ -311,6 +312,8 @@ func boundsIntersect(a, b core.Bounds) bool {
 // FogMask maintains per-team temporally smoothed and optionally feathered fog textures
 // (core.ImageSource) for a grid Fog, rendered via Fog.DrawSoft or FogMask.Draw.
 //
+// A FogMask tracks its attached Fog's grid dimensions and projection fields automatically,
+// resizing and re-baking if the Fog is reloaded via UnmarshalJSON or its projection changes.
 // A FogMask is not safe for concurrent use.
 type FogMask struct {
 	fog        *Fog
@@ -321,6 +324,7 @@ type FogMask struct {
 	kernel     []float32
 	scale      int
 
+	gridW, gridH int
 	maskW, maskH int
 	teams        map[Team]*teamMask
 
@@ -328,10 +332,13 @@ type FogMask struct {
 	unseenVersion uint64
 	unseenDirty   bool
 
-	projKey   projCacheKey
-	pixelCell []int32
-	scratch   []float32
+	projSynced bool
+	projKey    projCacheKey
+	pixelCell  []int32
+	scratch    []float32
 }
+
+const minProjectedMaskScale = 4
 
 type projCacheKey struct {
 	orientation   tilemap.Orientation
@@ -341,7 +348,7 @@ type projCacheKey struct {
 	tileHeight    float32
 	hexSideLength float32
 	origin        core.Point
-	maskW, maskH  int
+	gridW, gridH  int
 }
 
 type teamMask struct {
@@ -356,11 +363,11 @@ type teamMask struct {
 }
 
 // NewFogMask returns a FogMask attached to f using opts.
-// If f is nil or has a zero-sized grid, the returned mask is inactive and its Draw is a no-op.
+// If f is nil or has a zero-sized grid, the returned mask is inactive until f gains cells (e.g. via UnmarshalJSON).
 func NewFogMask(f *Fog, opts MaskOptions) *FogMask {
 	scale := opts.Scale
-	if scale <= 0 {
-		scale = 1
+	if scale < 0 {
+		scale = 0
 	} else if scale > MaxMaskScale {
 		scale = MaxMaskScale
 	}
@@ -376,10 +383,104 @@ func NewFogMask(f *Fog, opts MaskOptions) *FogMask {
 		teams:       make(map[Team]*teamMask),
 		unseenDirty: true,
 	}
-	if f != nil && f.width > 0 && f.height > 0 {
-		m.maskW, m.maskH = clampMaskDims(float64(f.width*scale), float64(f.height*scale))
-	}
+	m.syncFog()
 	return m
+}
+
+func (m *FogMask) effectiveScale() int {
+	if m.fog != nil && m.fog.Orientation != tilemap.OrientationOrthogonal {
+		return max(m.scale, minProjectedMaskScale)
+	}
+	if m.scale <= 0 {
+		return 1
+	}
+	return m.scale
+}
+
+func (m *FogMask) computeMaskSize() (int, int) {
+	f := m.fog
+	if f == nil || f.width <= 0 || f.height <= 0 {
+		return 0, 0
+	}
+	sc := m.effectiveScale()
+	if f.Orientation == tilemap.OrientationOrthogonal {
+		return clampMaskDims(float64(f.width*sc), float64(f.height*sc))
+	}
+	// Size projected masks from the projected world bounds in tile units so non-square
+	// isometric, staggered, and hexagonal maps maintain uniform per-tile sampling without distortion.
+	proj := f.projectionMap()
+	proj.Origin = core.Point{}
+	if !isFinite32(proj.TileWidth) || proj.TileWidth <= 0 || !isFinite32(proj.TileHeight) || proj.TileHeight <= 0 {
+		proj.TileWidth = 1
+		proj.TileHeight = 1
+		proj.HexSideLength = 0
+	} else if !isFinite32(proj.HexSideLength) || proj.HexSideLength < 0 {
+		proj.HexSideLength = 0
+	}
+	wb := proj.WorldBounds()
+	tilesW := float64(wb.Size.Width) / float64(proj.TileWidth)
+	tilesH := float64(wb.Size.Height) / float64(proj.TileHeight)
+	return clampMaskDims(tilesW*float64(sc), tilesH*float64(sc))
+}
+
+func (m *FogMask) syncFog() {
+	if m == nil || m.fog == nil {
+		return
+	}
+	f := m.fog
+	curKey := projCacheKey{
+		orientation:   f.Orientation,
+		staggerAxis:   f.StaggerAxis,
+		staggerIndex:  f.StaggerIndex,
+		tileWidth:     f.TileWidth,
+		tileHeight:    f.TileHeight,
+		hexSideLength: f.HexSideLength,
+		origin:        f.Origin,
+		gridW:         f.width,
+		gridH:         f.height,
+	}
+	if m.projSynced && curKey == m.projKey {
+		return
+	}
+	gridChanged := !m.projSynced || f.width != m.gridW || f.height != m.gridH
+	newW, newH := m.computeMaskSize()
+	sizeChanged := newW != m.maskW || newH != m.maskH
+
+	m.gridW = f.width
+	m.gridH = f.height
+	m.maskW = newW
+	m.maskH = newH
+	m.projKey = curKey
+	m.projSynced = true
+	m.pixelCell = nil
+	m.unseenDirty = true
+	if sizeChanged {
+		m.unseenPixels = nil
+	}
+
+	cells := f.width * f.height
+	for _, tm := range m.teams {
+		if gridChanged {
+			if cells > 0 {
+				tm.expSmooth = make([]float32, cells)
+				tm.visSmooth = make([]float32, cells)
+			} else {
+				tm.expSmooth = nil
+				tm.visSmooth = nil
+			}
+			tm.lastRevision = 0
+			tm.settled = false
+			tm.baked = false
+		}
+		if sizeChanged {
+			if newW > 0 && newH > 0 {
+				tm.pixels = image.NewRGBA(image.Rect(0, 0, newW, newH))
+			} else {
+				tm.pixels = nil
+			}
+		}
+		tm.styleDirty = true
+	}
 }
 
 // MaskSize returns the pixel dimensions of the fog mask texture.
@@ -387,6 +488,7 @@ func (m *FogMask) MaskSize() (width, height int) {
 	if m == nil {
 		return 0, 0
 	}
+	m.syncFog()
 	return m.maskW, m.maskH
 }
 
@@ -431,7 +533,11 @@ func (m *FogMask) ensureTeam(team Team) *teamMask {
 // Non-positive, NaN, and infinite dt values are ignored and return false. Large finite dt values
 // snap smoothly to the target state without overflow.
 func (m *FogMask) Step(dt float64) bool {
-	if m == nil || m.fog == nil || m.maskW == 0 || m.maskH == 0 {
+	if m == nil || m.fog == nil {
+		return false
+	}
+	m.syncFog()
+	if m.maskW == 0 || m.maskH == 0 {
 		return false
 	}
 	if !isFinite64(dt) || dt <= 0 {
@@ -455,7 +561,11 @@ func (m *FogMask) Step(dt float64) bool {
 
 // StepTeam advances a single team's smooth fog mask by dt seconds and reports whether its texture changed.
 func (m *FogMask) StepTeam(team Team, dt float64) bool {
-	if m == nil || m.fog == nil || m.maskW == 0 || m.maskH == 0 {
+	if m == nil || m.fog == nil {
+		return false
+	}
+	m.syncFog()
+	if m.maskW == 0 || m.maskH == 0 {
 		return false
 	}
 	if !isFinite64(dt) || dt <= 0 {
@@ -506,7 +616,11 @@ func (m *FogMask) stepTeam(team Team, dt float64) bool {
 
 // Snap immediately snaps every team's smooth mask to the attached Fog's current state without fading.
 func (m *FogMask) Snap() {
-	if m == nil || m.fog == nil || m.maskW == 0 || m.maskH == 0 {
+	if m == nil || m.fog == nil {
+		return
+	}
+	m.syncFog()
+	if m.maskW == 0 || m.maskH == 0 {
 		return
 	}
 	for team := range m.fog.teams {
@@ -521,7 +635,11 @@ func (m *FogMask) Snap() {
 
 // SnapTeam immediately snaps team's smooth mask to the attached Fog's current state without fading.
 func (m *FogMask) SnapTeam(team Team) {
-	if m == nil || m.fog == nil || m.maskW == 0 || m.maskH == 0 {
+	if m == nil || m.fog == nil {
+		return
+	}
+	m.syncFog()
+	if m.maskW == 0 || m.maskH == 0 {
 		return
 	}
 	tm := m.ensureTeam(team)
@@ -547,7 +665,11 @@ func (m *FogMask) SnapTeam(team Team) {
 
 // VisibilityAt returns team's current smoothed visibility factor in [0, 1] at cell (col, row).
 func (m *FogMask) VisibilityAt(team Team, col, row int) float32 {
-	if m == nil || m.fog == nil || !m.fog.InBounds(col, row) {
+	if m == nil || m.fog == nil {
+		return 0
+	}
+	m.syncFog()
+	if !m.fog.InBounds(col, row) {
 		return 0
 	}
 	tm := m.teams[team]
@@ -559,7 +681,11 @@ func (m *FogMask) VisibilityAt(team Team, col, row int) float32 {
 
 // ExploredAt returns team's current smoothed exploration factor in [0, 1] at cell (col, row).
 func (m *FogMask) ExploredAt(team Team, col, row int) float32 {
-	if m == nil || m.fog == nil || !m.fog.InBounds(col, row) {
+	if m == nil || m.fog == nil {
+		return 0
+	}
+	m.syncFog()
+	if !m.fog.InBounds(col, row) {
 		return 0
 	}
 	tm := m.teams[team]
@@ -586,18 +712,7 @@ func (m *FogMask) ensureProjectionTable() []int32 {
 	if f.Orientation == tilemap.OrientationOrthogonal {
 		return nil
 	}
-	key := projCacheKey{
-		orientation:   f.Orientation,
-		staggerAxis:   f.StaggerAxis,
-		staggerIndex:  f.StaggerIndex,
-		tileWidth:     f.TileWidth,
-		tileHeight:    f.TileHeight,
-		hexSideLength: f.HexSideLength,
-		origin:        f.Origin,
-		maskW:         m.maskW,
-		maskH:         m.maskH,
-	}
-	if len(m.pixelCell) == m.maskW*m.maskH && m.projKey == key {
+	if len(m.pixelCell) == m.maskW*m.maskH {
 		return m.pixelCell
 	}
 	wb := m.worldBounds()
@@ -621,12 +736,14 @@ func (m *FogMask) ensureProjectionTable() []int32 {
 			}
 		}
 	}
-	m.projKey = key
 	m.pixelCell = table
 	return table
 }
 
 func (m *FogMask) bakeTeam(tm *teamMask) {
+	if tm.pixels == nil || tm.pixels.Rect.Dx() != m.maskW || tm.pixels.Rect.Dy() != m.maskH {
+		tm.pixels = image.NewRGBA(image.Rect(0, 0, m.maskW, m.maskH))
+	}
 	u := colorToPremul(m.style.Unseen)
 	e := colorToPremul(m.style.Explored)
 	pix := tm.pixels.Pix
@@ -634,8 +751,8 @@ func (m *FogMask) bakeTeam(tm *teamMask) {
 	gw, gh := m.fog.width, m.fog.height
 
 	if m.fog.Orientation == tilemap.OrientationOrthogonal {
-		if m.maskW == gw*m.scale && m.maskH == gh*m.scale {
-			sc := m.scale
+		sc := m.effectiveScale()
+		if m.maskW == gw*sc && m.maskH == gh*sc {
 			for row := range gh {
 				base := row * gw
 				for col := range gw {
@@ -764,7 +881,11 @@ func (m *FogMask) bakeUnseen() {
 // For a team that has not been stepped or snapped yet, it returns a uniform Unseen fog mask.
 // Returns an empty ImageSource if the mask is inactive.
 func (m *FogMask) ImageSource(team Team) core.ImageSource {
-	if m == nil || m.fog == nil || m.maskW == 0 || m.maskH == 0 {
+	if m == nil || m.fog == nil {
+		return core.ImageSource{}
+	}
+	m.syncFog()
+	if m.maskW == 0 || m.maskH == 0 {
 		return core.ImageSource{}
 	}
 	if tm := m.teams[team]; tm != nil && tm.baked {
@@ -791,7 +912,11 @@ func (m *FogMask) ImageSource(team Team) core.ImageSource {
 // Like Fog.Draw, Draw expects d to carry the camera's transform (cam.Apply(d)) and uses cam
 // only to skip drawing when the grid lies outside cam.VisibleBounds(); a nil cam always draws.
 func (m *FogMask) Draw(d *core.Drawing, team Team, cam *tilemap.Camera) {
-	if m == nil || d == nil || m.fog == nil || m.maskW == 0 || m.maskH == 0 {
+	if m == nil || d == nil || m.fog == nil {
+		return
+	}
+	m.syncFog()
+	if m.maskW == 0 || m.maskH == 0 {
 		return
 	}
 	if m.style.Unseen&0xff == 0 && m.style.Explored&0xff == 0 {
@@ -815,9 +940,9 @@ func (m *FogMask) Draw(d *core.Drawing, team Team, cam *tilemap.Camera) {
 }
 
 // DrawSoft renders team's soft-edge, time-interpolated fog mask onto d aligned to f's world bounds.
-// It is a convenience wrapper around mask.Draw(d, team, cam); nil arguments are ignored.
+// It is a convenience wrapper around mask.Draw(d, team, cam); nil arguments or a mask created for a different Fog are ignored.
 func (f *Fog) DrawSoft(d *core.Drawing, team Team, cam *tilemap.Camera, mask *FogMask) {
-	if f == nil || d == nil || mask == nil {
+	if f == nil || d == nil || mask == nil || mask.fog != f {
 		return
 	}
 	mask.Draw(d, team, cam)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/fog"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 func TestDirectionalConeOrthogonalAndWrapAround(t *testing.T) {
@@ -320,6 +321,128 @@ func TestElevationBlockingAndHighGroundRules(t *testing.T) {
 			t.Fatal("elevated hex source should see over height-2 hex ridge")
 		}
 	})
+
+	t.Run("elevation_on_isometric_and_staggered", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			orient tilemap.Orientation
+		}{
+			{"isometric", tilemap.OrientationIsometric},
+			{"staggered", tilemap.OrientationStaggered},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := fog.New(9, 9, 64, 32)
+				f.Orientation = tc.orient
+				// Ridge dividing col 4 across rows 0..8.
+				f.SetElevationRect(4, 0, 1, 9, 2)
+
+				id := f.AddSource(fog.Source{Team: blue, Col: 2, Row: 4, Radius: 6})
+				f.Update()
+				if f.Visible(blue, 6, 4) {
+					t.Fatalf("%s: low source saw past height-2 ridge", tc.name)
+				}
+
+				f.SetSource(id, fog.Source{Team: blue, Col: 2, Row: 4, Radius: 6, Elevation: 2})
+				f.Update()
+				if !f.Visible(blue, 6, 4) {
+					t.Fatalf("%s: elevated source should see over height-2 ridge", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("set_elevation_rect_overflow_guard", func(t *testing.T) {
+		f := fog.New(4, 4, 16, 16)
+		// Negative w/h with math.MinInt col/row must not underflow and corrupt the grid.
+		f.SetElevationRect(math.MinInt, 0, -1, 1, 5)
+		f.SetElevationRect(0, math.MinInt, 1, -1, 5)
+		f.SetElevationRect(math.MinInt, math.MinInt, 1, 1, 5)
+		for row := range 4 {
+			for col := range 4 {
+				if h := f.Elevation(col, row); h != 0 {
+					t.Fatalf("cell (%d,%d) elevation = %d, want 0", col, row, h)
+				}
+			}
+		}
+	})
+}
+
+func TestDirectionalConeProjectedWallsOriginAndNonFiniteGuards(t *testing.T) {
+	// Cone + wall intersection identity on isometric, staggered, and hexagonal grids.
+	configs := []struct {
+		name   string
+		orient tilemap.Orientation
+		axis   tilemap.StaggerAxis
+		index  tilemap.StaggerIndex
+		tw, th float32
+	}{
+		{"isometric", tilemap.OrientationIsometric, tilemap.StaggerY, tilemap.StaggerOdd, 64, 32},
+		{"staggered", tilemap.OrientationStaggered, tilemap.StaggerY, tilemap.StaggerOdd, 64, 32},
+		{"hexagonal", tilemap.OrientationHexagonal, tilemap.StaggerY, tilemap.StaggerOdd, 32, 36},
+	}
+	for _, tc := range configs {
+		t.Run(tc.name, func(t *testing.T) {
+			makeFog := func(withWalls bool) *fog.Fog {
+				f := fog.New(11, 11, tc.tw, tc.th)
+				f.Orientation = tc.orient
+				f.StaggerAxis = tc.axis
+				f.StaggerIndex = tc.index
+				if withWalls {
+					f.SetOpaque(6, 5, true)
+					f.SetOpaque(6, 4, true)
+					f.SetOpaque(6, 6, true)
+				}
+				return f
+			}
+			fFull := makeFog(true)
+			fOpenCone := makeFog(false)
+			fWallCone := makeFog(true)
+
+			const angle = float32(0)
+			const spread = float32(math.Pi * 0.65)
+			fFull.AddSource(fog.Source{Team: blue, Col: 4, Row: 5, Radius: 5})
+			fOpenCone.AddSource(fog.Source{Team: blue, Col: 4, Row: 5, Radius: 5, Angle: angle, Spread: spread})
+			fWallCone.AddSource(fog.Source{Team: blue, Col: 4, Row: 5, Radius: 5, Angle: angle, Spread: spread})
+			fFull.Update()
+			fOpenCone.Update()
+			fWallCone.Update()
+
+			for row := range 11 {
+				for col := range 11 {
+					got := fWallCone.Visible(blue, col, row)
+					want := fFull.Visible(blue, col, row) && fOpenCone.Visible(blue, col, row)
+					if got != want {
+						t.Fatalf("%s cell (%d,%d): wallCone=%v, want full&&openCone=%v", tc.name, col, row, got, want)
+					}
+				}
+			}
+		})
+	}
+
+	// Large world Origin must not cause float32 cancellation in projected cone math.
+	base := fog.New(9, 9, 32, 36)
+	base.Orientation = tilemap.OrientationHexagonal
+	base.AddSource(fog.Source{Team: blue, Col: 4, Row: 4, Radius: 3, Angle: 0.3, Spread: math.Pi / 2})
+	base.Update()
+
+	shifted := fog.New(9, 9, 32, 36)
+	shifted.Orientation = tilemap.OrientationHexagonal
+	shifted.Origin = core.Point{X: 1e7, Y: 1e7}
+	shifted.AddSource(fog.Source{Team: blue, Col: 4, Row: 4, Radius: 3, Angle: 0.3, Spread: math.Pi / 2})
+	shifted.Update()
+	if picture(shifted, blue) != picture(base, blue) {
+		t.Fatalf("large Origin altered projected cone:\ngot:\n%s\nwant:\n%s", picture(shifted, blue), picture(base, blue))
+	}
+
+	// Non-finite TileWidth / TileHeight / HexSideLength fall back cleanly without panicking or hiding origin.
+	badTile := fog.New(7, 7, float32(math.NaN()), float32(math.Inf(1)))
+	badTile.Orientation = tilemap.OrientationHexagonal
+	badTile.HexSideLength = float32(math.NaN())
+	badTile.AddSource(fog.Source{Team: blue, Col: 3, Row: 3, Radius: 2, Angle: 0, Spread: math.Pi / 2})
+	badTile.Update()
+	if !badTile.Visible(blue, 3, 3) || !badTile.Visible(blue, 4, 3) {
+		t.Fatal("non-finite tile dimensions broke projected cone fallback")
+	}
 }
 
 func TestSnapshotV1BackwardCompatibilityAndV2RoundTrip(t *testing.T) {
@@ -379,6 +502,18 @@ func TestSnapshotV1BackwardCompatibilityAndV2RoundTrip(t *testing.T) {
 		},
 		"v1_with_source_spread": {
 			`{"version":1,"width":2,"height":1,"tileWidth":1,"tileHeight":1,"nextSource":1,"sources":[{"id":1,"team":1,"col":0,"row":0,"radius":1,"spread":1.5}],"teams":[{"team":1,"explored":["#."]}]}`,
+			fog.ErrInvalidSnapshot,
+		},
+		"v1_with_zero_angle": {
+			`{"version":1,"width":2,"height":1,"tileWidth":1,"tileHeight":1,"nextSource":1,"sources":[{"id":1,"team":1,"col":0,"row":0,"radius":1,"angle":0}],"teams":[{"team":1,"explored":["#."]}]}`,
+			fog.ErrInvalidSnapshot,
+		},
+		"v1_with_zero_spread": {
+			`{"version":1,"width":2,"height":1,"tileWidth":1,"tileHeight":1,"nextSource":1,"sources":[{"id":1,"team":1,"col":0,"row":0,"radius":1,"spread":0}],"teams":[{"team":1,"explored":["#."]}]}`,
+			fog.ErrInvalidSnapshot,
+		},
+		"v1_with_zero_elevation": {
+			`{"version":1,"width":2,"height":1,"tileWidth":1,"tileHeight":1,"nextSource":1,"sources":[{"id":1,"team":1,"col":0,"row":0,"radius":1,"elevation":0}],"teams":[{"team":1,"explored":["#."]}]}`,
 			fog.ErrInvalidSnapshot,
 		},
 		"v2_bad_elevation_rows": {

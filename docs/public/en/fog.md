@@ -105,7 +105,8 @@ f.DrawSoft(d, player, cam, mask)
 ```
 
 - `Step(dt)` and `StepTeam(team, dt)` ignore non-positive, `NaN`, and infinite `dt` values and snap cleanly on large finite steps; `Snap()` and `SnapTeam(team)` converge immediately (such as after loading a save).
-- `ImageSource(team)` exposes the cached texture directly, `SetStyle` updates colors without resetting fade progress, and `VisibilityAt` / `ExploredAt` return smoothed `[0, 1]` factors per cell.
+- `FogMask` automatically tracks its attached `Fog`'s grid dimensions and projection fields (resizing and re-baking if `UnmarshalJSON` loads a different grid size or projection fields change). On projected isometric, staggered, and hexagonal maps, mask dimensions are derived from projected world bounds in tile units with at least 4 samples per tile so every tile has interior coverage.
+- `ImageSource(team)` exposes the cached texture directly, `SetStyle` updates colors without resetting fade progress, `VisibilityAt` / `ExploredAt` return smoothed `[0, 1]` factors per cell, and `DrawSoft` ignores nil arguments or a mask belonging to a different `Fog`.
 
 ## Continuous world-space fog (`WorldFog`)
 
