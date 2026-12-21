@@ -64,6 +64,7 @@ type LDtkOptions struct {
 // Entity positions convert LDtk's pivot-relative px to top-left (X, Y) using __pivot (falling back to defs.entities pivotX/pivotY, or (0, 0) when omitted) and store the normalized anchor in Object.PivotX and Object.PivotY.
 // Each tileset's enum tags (enumTags) fill Tileset.TileTags and its custom data (customData) fills Tileset.TileRawData, read per tile with Tilemap.TileTags and Tilemap.TileRawData.
 // For Free and GridVania layouts, the returned Tilemap's Origin is set from the level's (worldX, worldY); LinearHorizontal and LinearVertical levels keep Origin (0, 0), as only LoadLDtkWorld places them contiguously. Neighbours are populated from __neighbours.
+// Layers may have different __gridSize values. The map's cell size is the finest grid among layers that draw tiles (or, in a level with none, the finest IntGrid grid), and its dimensions follow the level's pixel size. A coarser tile layer's tiles go in the bottom-left map cell of their footprint, where the renderer anchors a tile taller than one cell, and each IntGrid cell, shifted by __pxTotalOffsetX and __pxTotalOffsetY, sets the flags of every map cell it overlaps, so a finer collision layer merges its sub-cells into map cells. A grid layer whose grid size is neither a multiple nor a divisor of the map's is a load error.
 //
 // Its errors are *loaderr.Error values that give the line and field of the problem and how to fix it; a caller that read data from a file names it with loaderr.WithFile.
 func LoadLDtk(data []byte, levelIdentifier string, resolveImage func(relPath string) core.ImageSource) (*Tilemap, error) {
@@ -435,16 +436,16 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 		return loaderr.LocateJSON(err, extFile, extData, fixLDtk)
 	}
 
-	gridSize := proj.DefaultGridSize
-	if gridSize <= 0 {
+	defaultGrid := proj.DefaultGridSize
+	if defaultGrid <= 0 {
 		for _, li := range lvl.LayerInstances {
 			if li.GridSize > 0 {
-				gridSize = li.GridSize
+				defaultGrid = li.GridSize
 				break
 			}
 		}
 	}
-	if gridSize <= 0 {
+	if defaultGrid <= 0 {
 		return nil, locateLevelErr(loaderr.Errorf(at, "set the project's default grid size, or a layer's grid size, above 0 in LDtk", "level %q has no positive grid size", lvl.Identifier))
 	}
 	if lvl.PxWid < 0 {
@@ -454,13 +455,15 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 		return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(at, "pxHei"), "set the level's pixel height to 0 or more in LDtk", "level %q pixel height %d must be non-negative", lvl.Identifier, lvl.PxHei))
 	}
 
+	// gridSize is the map's cell size: every layer is converted onto it, so a layer with a different __gridSize keeps its pixel extent instead of its cell count.
+	gridSize := ldtkMapGridSize(lvl.LayerInstances, defaultGrid)
 	mapW := lvl.PxWid / gridSize
 	mapH := lvl.PxHei / gridSize
 	if mapW > 0 && mapH > 0 && mapW > math.MaxInt/mapH {
 		return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(at, "pxWid"), "reduce the level dimensions or increase the grid size in LDtk", "level %q grid size %dx%d overflows", lvl.Identifier, mapW, mapH))
 	}
 
-	// Validate explicit layer dimensions before merging them into the level grid size.
+	// Validate explicit layer dimensions and grid sizes before merging them into the level grid size.
 	for i, li := range lvl.LayerInstances {
 		layerAt := loaderr.Join(at, "layerInstances", i)
 		if li.CWid < 0 {
@@ -469,34 +472,56 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 		if li.CHei < 0 {
 			return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cHei"), "set the layer's grid height to 0 or more in LDtk", "layer %q height %d must be non-negative", li.Identifier, li.CHei))
 		}
-		if isLDtkGridLayer(li.Type) && li.CWid > 0 && li.CHei > 0 {
-			if li.CWid > math.MaxInt/li.CHei {
-				return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer dimensions in LDtk", "layer %q size %dx%d overflows", li.Identifier, li.CWid, li.CHei))
+		lg := ldtkLayerGridSize(li, defaultGrid)
+		if isLDtkGridLayer(li.Type) {
+			if li.CWid > 0 && li.CHei > 0 {
+				if li.CWid > math.MaxInt/li.CHei {
+					return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer dimensions in LDtk", "layer %q size %dx%d overflows", li.Identifier, li.CWid, li.CHei))
+				}
+				if cells := li.CWid * li.CHei; cells > maxLDtkLayerTiles {
+					return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer dimensions in LDtk", "layer %q size %dx%d (%d cells) exceeds maximum allowed layer size (%d cells)", li.Identifier, li.CWid, li.CHei, cells, maxLDtkLayerTiles))
+				}
 			}
-			if cells := li.CWid * li.CHei; cells > maxLDtkLayerTiles {
-				return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer dimensions in LDtk", "layer %q size %dx%d (%d cells) exceeds maximum allowed layer size (%d cells)", li.Identifier, li.CWid, li.CHei, cells, maxLDtkLayerTiles))
+			if lg%gridSize != 0 && gridSize%lg != 0 {
+				return nil, locateLevelErr(&loaderr.Error{
+					Field:    loaderr.Join(layerAt, "__gridSize"),
+					Problem:  fmt.Sprintf("layer %q grid size %d px does not divide evenly into the level's %d px map grid", li.Identifier, lg, gridSize),
+					Expected: fmt.Sprintf("a multiple or a divisor of %d", gridSize),
+					Fix:      fmt.Sprintf("set the layer's grid size in LDtk to a multiple or a divisor of %d px", gridSize),
+				})
 			}
 		}
-		if li.CWid > mapW {
-			mapW = li.CWid
+		cw, okW := ldtkCellsOnGrid(li.CWid, lg, gridSize)
+		ch, okH := ldtkCellsOnGrid(li.CHei, lg, gridSize)
+		if !okW || !okH {
+			return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer dimensions in LDtk", "layer %q size %dx%d at %d px overflows", li.Identifier, li.CWid, li.CHei, lg))
 		}
-		if li.CHei > mapH {
-			mapH = li.CHei
+		if cw > mapW {
+			mapW = cw
+		}
+		if ch > mapH {
+			mapH = ch
 		}
 	}
 
-	// Validate each grid layer's effective dimensions and intGridCsv length before allocating any tile buffers.
+	// Validate each grid layer's effective dimensions, both in its own cells and on the map grid, and its intGridCsv length before allocating any tile buffers.
+	layerGrids := make([]ldtkLayerGrid, len(lvl.LayerInstances))
 	for i, li := range lvl.LayerInstances {
 		if !isLDtkGridLayer(li.Type) {
 			continue
 		}
 		layerAt := loaderr.Join(at, "layerInstances", i)
+		lg := ldtkLayerGridSize(li, defaultGrid)
 		lw, lh := li.CWid, li.CHei
+		okW, okH := true, true
 		if lw == 0 {
-			lw = mapW
+			lw, okW = ldtkCellsOnGrid(mapW, gridSize, lg)
 		}
 		if lh == 0 {
-			lh = mapH
+			lh, okH = ldtkCellsOnGrid(mapH, gridSize, lg)
+		}
+		if !okW || !okH {
+			return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer or level dimensions in LDtk", "layer %q size at %d px overflows", li.Identifier, lg))
 		}
 		if lw <= 0 {
 			return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "give the layer or level a positive grid width in LDtk", "layer %q effective width %d must be positive", li.Identifier, lw))
@@ -514,6 +539,17 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 		if li.Type == "IntGrid" && len(li.IntGridCSV) > cells {
 			return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "intGridCsv"), "re-save the project in LDtk so intGridCsv has at most __cWid * __cHei cells", "layer %q intGridCsv has %d cells, more than %dx%d (%d)", li.Identifier, len(li.IntGridCSV), lw, lh, cells))
 		}
+		// A layer coarser than the map covers scale x scale map cells per layer cell; one at least as fine covers part of one, so it is not scaled.
+		scale := 1
+		if lg > gridSize {
+			scale = lg / gridSize
+		}
+		if scale > 1 {
+			if lw > math.MaxInt/scale || lh > math.MaxInt/scale || lw*scale > math.MaxInt/(lh*scale) || lw*scale*lh*scale > maxLDtkLayerTiles {
+				return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce the layer dimensions in LDtk", "layer %q size %dx%d at %d px covers more than the maximum allowed layer size (%d cells) on the level's %d px map grid", li.Identifier, lw, lh, lg, maxLDtkLayerTiles, gridSize))
+			}
+		}
+		layerGrids[i] = ldtkLayerGrid{grid: lg, w: lw, h: lh, scale: scale}
 	}
 	if mapW > 0 && mapH > 0 && mapW > math.MaxInt/mapH {
 		return nil, locateLevelErr(loaderr.Errorf(at, "reduce the level or layer dimensions in LDtk", "level %q size %dx%d overflows", lvl.Identifier, mapW, mapH))
@@ -562,7 +598,7 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 	for ti, def := range proj.Defs.Tilesets {
 		tw := def.TileGridSize
 		if tw <= 0 {
-			tw = gridSize
+			tw = defaultGrid
 		}
 		cols := def.CWid
 		rows := def.CHei
@@ -630,39 +666,30 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 		if !allocatesTiles && li.Type != "IntGrid" {
 			continue
 		}
-		lw, lh := li.CWid, li.CHei
-		if lw == 0 {
-			lw = mapW
-		}
-		if lh == 0 {
-			lh = mapH
-		}
-		layerGrid := li.GridSize
-		if layerGrid <= 0 {
-			layerGrid = gridSize
-		}
+		lg := layerGrids[i]
+		lw, lh := lg.mapWidth(), lg.mapHeight()
 		depth := 0
 		if allocatesTiles {
 			ts, def := resolveLDtkLayerTileset(li, tilesetsByUID, tilesetDefsByUID)
-			depth = countLDtkTileStackDepth(ldtkLayerTiles(li), lw, lh, layerGrid, ts, def)
+			depth = countLDtkTileStackDepth(ldtkLayerTiles(li), lg, ts, def)
 			layerDepths[i] = depth
 		}
-		// An IntGrid layer also keeps one dense value grid (IntGridLayer.Values).
-		buffers := depth
+		// An IntGrid layer also keeps one dense value grid (IntGridLayer.Values) on its own grid, while tile buffers are on the map grid.
+		valueCells := 0
 		if li.Type == "IntGrid" {
-			buffers++
+			valueCells = lg.w * lg.h
 		}
 		if totalTiles != nil {
 			cells := lw * lh
 			remaining := maxLDtkTotalTiles - *totalTiles
-			if cells > remaining/buffers {
+			if valueCells > remaining || (depth > 0 && cells > (remaining-valueCells)/depth) {
 				layerAt := loaderr.Join(at, "layerInstances", i)
 				if depth > 1 {
 					return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce layer dimensions, tile stack depth, or load levels lazily with LoadLDtkWorld", "layer %q size %dx%d with stack depth %d exceeds maximum total tile allocation (%d cells)", li.Identifier, lw, lh, depth, maxLDtkTotalTiles))
 				}
 				return nil, locateLevelErr(loaderr.Errorf(loaderr.Join(layerAt, "__cWid"), "reduce layer dimensions or load levels lazily with LoadLDtkWorld", "layer %q size %dx%d exceeds maximum total tile allocation (%d cells)", li.Identifier, lw, lh, maxLDtkTotalTiles))
 			}
-			*totalTiles += cells * buffers
+			*totalTiles += cells*depth + valueCells
 		}
 	}
 
@@ -751,21 +778,12 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 			}
 		}
 
-		layerGrid := li.GridSize
-		if layerGrid <= 0 {
-			layerGrid = gridSize
-		}
-		lw, lh := li.CWid, li.CHei
-		if lw == 0 {
-			lw = m.Width
-		}
-		if lh == 0 {
-			lh = m.Height
-		}
+		lg := layerGrids[i]
 
 		addLDtkTileLayers := func(tiles []ldtkTileInstance) {
 			ts, def := resolveLDtkLayerTileset(li, tilesetsByUID, tilesetDefsByUID)
-			layers, alphas := buildLDtkTileLayers(tiles, lw, lh, layerGrid, layerDepths[i], ts, def)
+			layers, alphas := buildLDtkTileLayers(tiles, lg, layerDepths[i], ts, def)
+			lw, lh := lg.mapWidth(), lg.mapHeight()
 			for d, data := range layers {
 				name := li.Identifier
 				if d > 0 {
@@ -815,15 +833,21 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 				if v == 0 {
 					continue
 				}
-				col := idx % lw
-				row := idx / lw
 				entry := valDefs[v]
 				flag := resolveLDtkIntGridFlag(int(v), entry.Identifier, entry.Group, opts.IntGridValueFlags, customNameFlags)
-				if flag != 0 {
-					m.SetCellFlags(col, row, m.FlagsAt(col, row)|flag)
+				if flag == 0 {
+					continue
+				}
+				// The IntGrid cell's pixel rectangle sets every map cell it overlaps: a coarser cell covers several, and finer sub-cells merge into the one they fall in.
+				c0, c1 := ldtkCellSpan(int64(li.PxTotalOffsetX)+int64(idx%lg.w)*int64(lg.grid), lg.grid, gridSize, m.Width)
+				r0, r1 := ldtkCellSpan(int64(li.PxTotalOffsetY)+int64(idx/lg.w)*int64(lg.grid), lg.grid, gridSize, m.Height)
+				for row := r0; row < r1; row++ {
+					for col := c0; col < c1; col++ {
+						m.SetCellFlags(col, row, m.FlagsAt(col, row)|flag)
+					}
 				}
 			}
-			values := make([]int32, lw*lh)
+			values := make([]int32, lg.w*lg.h)
 			copy(values, li.IntGridCSV)
 			var defs map[int32]IntGridValueDef
 			if valDefs != nil {
@@ -832,9 +856,9 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 			}
 			m.IntGrids = append(m.IntGrids, IntGridLayer{
 				Name:     li.Identifier,
-				Width:    lw,
-				Height:   lh,
-				GridSize: layerGrid,
+				Width:    lg.w,
+				Height:   lg.h,
+				GridSize: lg.grid,
 				OffsetX:  ox,
 				OffsetY:  oy,
 				Values:   values,
@@ -990,13 +1014,92 @@ func ldtkTileStep(ts *Tileset, gridSize int) int {
 	return tileStep
 }
 
-func resolveLDtkTile(tile ldtkTileInstance, lw, lh, gridSize int, ts *Tileset, def ldtkTilesetDef, tileStep int) (idx int, gid uint32, ok bool) {
+// ldtkLayerGrid is a grid layer's own cell size in px, its size in its own cells, and how many map cells each of its cells spans along each axis.
+type ldtkLayerGrid struct {
+	grid  int
+	w, h  int
+	scale int
+}
+
+// mapWidth is the layer's width in map cells. It is exact for a layer at least as coarse as the map, which every tile-drawing layer is.
+func (g ldtkLayerGrid) mapWidth() int { return g.w * g.scale }
+
+// mapHeight is the layer's height in map cells, under the same condition as mapWidth.
+func (g ldtkLayerGrid) mapHeight() int { return g.h * g.scale }
+
+// ldtkLayerGridSize is li's __gridSize, or defaultGrid when the layer omits it.
+func ldtkLayerGridSize(li ldtkLayerInstance, defaultGrid int) int {
+	if li.GridSize > 0 {
+		return li.GridSize
+	}
+	return defaultGrid
+}
+
+// ldtkMapGridSize picks a level's map cell size: the finest grid among layers that draw tiles, so each of them lands on whole map cells; else the finest IntGrid grid, so no collision detail is merged away; else defaultGrid.
+func ldtkMapGridSize(layers []ldtkLayerInstance, defaultGrid int) int {
+	finest := func(match func(ldtkLayerInstance) bool) int {
+		grid := 0
+		for _, li := range layers {
+			if !match(li) {
+				continue
+			}
+			if g := ldtkLayerGridSize(li, defaultGrid); grid == 0 || g < grid {
+				grid = g
+			}
+		}
+		return grid
+	}
+	if g := finest(ldtkLayerAllocatesTiles); g > 0 {
+		return g
+	}
+	if g := finest(func(li ldtkLayerInstance) bool { return li.Type == "IntGrid" }); g > 0 {
+		return g
+	}
+	return defaultGrid
+}
+
+// ldtkCellsOnGrid converts n cells of from px into cells of to px, rounding a partial cell up, and reports false on overflow.
+func ldtkCellsOnGrid(n, from, to int) (int, bool) {
+	if n <= 0 || from == to {
+		return n, true
+	}
+	if n > math.MaxInt/from {
+		return 0, false
+	}
+	px := n * from
+	cells := px / to
+	if px%to != 0 {
+		cells++
+	}
+	return cells, true
+}
+
+// ldtkCellSpan returns the half-open range of cells of g px, clipped to [0, n), that the pixel span [start, start+size) overlaps.
+func ldtkCellSpan(start int64, size, g, n int) (lo, hi int) {
+	first := floorDivInt64(start, int64(g))
+	last := floorDivInt64(start+int64(size)-1, int64(g))
+	if last < 0 || first >= int64(n) || last < first {
+		return 0, 0
+	}
+	return int(max(first, 0)), int(min(last+1, int64(n)))
+}
+
+func floorDivInt64(a, b int64) int64 {
+	q := a / b
+	if a%b != 0 && a < 0 {
+		q--
+	}
+	return q
+}
+
+// resolveLDtkTile places tile on its layer's map-grid buffer. A tile of a layer coarser than the map goes in the bottom-left map cell of its footprint, where the renderer anchors a tile taller than one cell.
+func resolveLDtkTile(tile ldtkTileInstance, lg ldtkLayerGrid, ts *Tileset, def ldtkTilesetDef, tileStep int) (idx int, gid uint32, ok bool) {
 	if len(tile.Px) < 2 || tile.Px[0] < 0 || tile.Px[1] < 0 {
 		return 0, 0, false
 	}
-	col := tile.Px[0] / gridSize
-	row := tile.Px[1] / gridSize
-	if col < 0 || row < 0 || col >= lw || row >= lh {
+	col := tile.Px[0] / lg.grid
+	row := tile.Px[1] / lg.grid
+	if col < 0 || row < 0 || col >= lg.w || row >= lg.h {
 		return 0, 0, false
 	}
 	var localID uint32
@@ -1020,18 +1123,18 @@ func resolveLDtkTile(tile ldtkTileInstance, lw, lh, gridSize int, ts *Tileset, d
 	if tile.F&2 != 0 {
 		gid |= FlipVertical
 	}
-	return row*lw + col, gid, true
+	return (row*lg.scale+lg.scale-1)*lg.mapWidth() + col*lg.scale, gid, true
 }
 
-func countLDtkTileStackDepth(tiles []ldtkTileInstance, lw, lh, gridSize int, ts *Tileset, def ldtkTilesetDef) int {
-	if ts == nil || gridSize <= 0 || lw <= 0 || lh <= 0 || len(tiles) <= 1 {
+func countLDtkTileStackDepth(tiles []ldtkTileInstance, lg ldtkLayerGrid, ts *Tileset, def ldtkTilesetDef) int {
+	if ts == nil || lg.grid <= 0 || lg.w <= 0 || lg.h <= 0 || len(tiles) <= 1 {
 		return 1
 	}
-	tileStep := ldtkTileStep(ts, gridSize)
+	tileStep := ldtkTileStep(ts, lg.grid)
 	counts := make(map[int]int, len(tiles))
 	maxDepth := 1
 	for _, tile := range tiles {
-		idx, _, ok := resolveLDtkTile(tile, lw, lh, gridSize, ts, def, tileStep)
+		idx, _, ok := resolveLDtkTile(tile, lg, ts, def, tileStep)
 		if !ok {
 			continue
 		}
@@ -1183,7 +1286,8 @@ func ldtkTileAlpha(tile ldtkTileInstance) float32 {
 	return clampTileAlpha(*tile.A)
 }
 
-func buildLDtkTileLayers(tiles []ldtkTileInstance, lw, lh, gridSize, depth int, ts *Tileset, def ldtkTilesetDef) ([][]uint32, [][]float32) {
+func buildLDtkTileLayers(tiles []ldtkTileInstance, lg ldtkLayerGrid, depth int, ts *Tileset, def ldtkTilesetDef) ([][]uint32, [][]float32) {
+	lw, lh := lg.mapWidth(), lg.mapHeight()
 	if lw <= 0 || lh <= 0 || lw > math.MaxInt/lh || lw*lh > maxLDtkLayerTiles {
 		return nil, nil
 	}
@@ -1195,7 +1299,7 @@ func buildLDtkTileLayers(tiles []ldtkTileInstance, lw, lh, gridSize, depth int, 
 	for d := range depth {
 		layers[d] = make([]uint32, lw*lh)
 	}
-	if ts == nil || gridSize <= 0 {
+	if ts == nil || lg.grid <= 0 {
 		return layers, alphas
 	}
 	setAlpha := func(slot, idx int, a float32) {
@@ -1210,11 +1314,11 @@ func buildLDtkTileLayers(tiles []ldtkTileInstance, lw, lh, gridSize, depth int, 
 			alphas[slot][idx] = a
 		}
 	}
-	tileStep := ldtkTileStep(ts, gridSize)
+	tileStep := ldtkTileStep(ts, lg.grid)
 	if depth == 1 {
 		data := layers[0]
 		for _, tile := range tiles {
-			idx, gid, ok := resolveLDtkTile(tile, lw, lh, gridSize, ts, def, tileStep)
+			idx, gid, ok := resolveLDtkTile(tile, lg, ts, def, tileStep)
 			if !ok {
 				continue
 			}
@@ -1225,7 +1329,7 @@ func buildLDtkTileLayers(tiles []ldtkTileInstance, lw, lh, gridSize, depth int, 
 	}
 	nextSlot := make(map[int]int, len(tiles))
 	for _, tile := range tiles {
-		idx, gid, ok := resolveLDtkTile(tile, lw, lh, gridSize, ts, def, tileStep)
+		idx, gid, ok := resolveLDtkTile(tile, lg, ts, def, tileStep)
 		if !ok {
 			continue
 		}

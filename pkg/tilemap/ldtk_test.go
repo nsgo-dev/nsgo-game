@@ -680,6 +680,24 @@ func TestLoadLDtkMalformedLayerBoundsAndOverflow(t *testing.T) {
 			wantField: "defs.tilesets[0].__cWid",
 			wantSub:   "tile ID range",
 		},
+		{
+			name:      "intgrid grid size that does not divide the map grid (#4119)",
+			json:      `{"defaultGridSize":16,"levels":[{"identifier":"L","pxWid":48,"pxHei":48,"layerInstances":[{"__identifier":"Collisions","__type":"IntGrid","__cWid":4,"__cHei":4,"__gridSize":12,"intGridCsv":[1]},{"__identifier":"T","__type":"Tiles","__cWid":3,"__cHei":3,"__gridSize":16}]}]}`,
+			wantField: "levels[0].layerInstances[0].__gridSize",
+			wantSub:   "does not divide evenly",
+		},
+		{
+			name:      "tile layer grid size that is not a multiple of the map grid (#4119)",
+			json:      `{"defaultGridSize":16,"levels":[{"identifier":"L","pxWid":48,"pxHei":48,"layerInstances":[{"__identifier":"Big","__type":"Tiles","__cWid":2,"__cHei":2,"__gridSize":24},{"__identifier":"T","__type":"Tiles","__cWid":3,"__cHei":3,"__gridSize":16}]}]}`,
+			wantField: "levels[0].layerInstances[0].__gridSize",
+			wantSub:   "does not divide evenly",
+		},
+		{
+			name:      "coarse layer covering too many map cells (#4119)",
+			json:      `{"defaultGridSize":1,"levels":[{"identifier":"L","pxWid":1,"pxHei":1,"layerInstances":[{"__identifier":"Coarse","__type":"IntGrid","__cWid":1,"__cHei":1,"__gridSize":8192,"intGridCsv":[1]},{"__identifier":"T","__type":"Tiles","__cWid":1,"__cHei":1,"__gridSize":1}]}]}`,
+			wantField: "levels[0].layerInstances[0].__cWid",
+			wantSub:   "maximum allowed layer size",
+		},
 	}
 
 	for _, tc := range cases {
