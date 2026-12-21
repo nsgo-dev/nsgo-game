@@ -54,6 +54,10 @@ type ExportOptions struct {
 	Generator string
 	// WeightFormat picks the component type of skinned meshes' WEIGHTS_0 accessors. The default, WeightFloat, writes FLOAT; WeightUnsignedByte and WeightUnsignedShort write normalized integers, a quarter or half the size, as mobile and web targets often ship them.
 	WeightFormat WeightFormat
+	// KeepNodes, when non-nil, is called once on each node under the export roots (the nodes of Built.Layers, else of the topmost Built.Objects, else the topmost Built.Drawables) that IncludeHidden lets through, in document order. Each node it returns true for is exported with its name and transform, and with its ancestors, even when nothing under it draws, so empty socket and attachment nodes a game finds by name survive the export. A kept node that draws is exported as it would be without the option.
+	KeepNodes func(*scene3d.Node) bool
+	// KeepSkeleton exports every node of each exported skin's skeleton as KeepNodes exports a kept node, not only its joints, so a skin listing a subset of a skeleton's joints (a skeleton LOD that drops finger, face or twist joints) writes the same hierarchy as the full skin while the glTF skin still lists only the subset. The skeleton is the nearest common ancestor of the skin's joints and every node under it; when the joints share no ancestor below a Built.Layers node, it is each joint and every node under it. Hidden and disabled skeleton nodes are kept only with IncludeHidden, while the joints themselves are always exported.
+	KeepSkeleton bool
 }
 
 // WeightFormat is the component type [ExportGLB] writes WEIGHTS_0 with.
@@ -101,7 +105,7 @@ type ExportSkipped struct {
 //
 // Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), and KHR_materials_ior when the effective IOR is not glTF's default 1.5. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface and thickness textures of the lobes it writes are embedded as deduplicated PNGs (or KTX2 containers via KHR_texture_basisu when Texture.KTX2 is set) with their glTF samplers and optional KHR_texture_transform for Material.UVTransform, Material.UVRotation, and Material.UVTexCoord. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, anisotropy, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
-// opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras and opts.Lights adds its lights; with all three unset the output is the same as without them.
+// opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras, opts.Lights adds its lights, and opts.KeepNodes and opts.KeepSkeleton keep nodes that would otherwise be pruned, such as sockets and the skeleton joints a coarser skin dropped; with all of them unset the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
 	if b == nil {
 		return errors.New("scenemodel: nil Built")
@@ -925,6 +929,7 @@ func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.No
 			}
 		}
 	}
+	required = e.keepNodes(roots, required)
 	if len(required) == 0 {
 		return roots, nil
 	}
@@ -981,6 +986,85 @@ func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.No
 		}
 	}
 	return roots, nil
+}
+
+// keepNodes marks the nodes opts.KeepNodes selects under roots and, with opts.KeepSkeleton, the skeleton nodes of every exported skin as required, appending each newly marked node to required in document order.
+func (e *glbExporter) keepNodes(roots, required []*scene3d.Node) []*scene3d.Node {
+	// A node that draws is exported anyway, and marking it would change how a skinned one is laid out.
+	keep := func(n *scene3d.Node) {
+		if d := e.drawableByNode[n]; d != nil && len(d.Parts) > 0 {
+			return
+		}
+		if !e.requiredJoints[n] && !e.requiredNodes[n] {
+			e.requiredNodes[n] = true
+			required = append(required, n)
+		}
+	}
+	walked := make(map[*scene3d.Node]bool)
+	var walk func(n *scene3d.Node, pick func(*scene3d.Node) bool)
+	walk = func(n *scene3d.Node, pick func(*scene3d.Node) bool) {
+		if !e.nodeIncluded(n) || walked[n] {
+			return
+		}
+		walked[n] = true
+		if pick(n) {
+			keep(n)
+		}
+		for _, c := range n.Children() {
+			walk(c, pick)
+		}
+	}
+	if e.opts.KeepNodes != nil {
+		for _, r := range roots {
+			walk(r, e.opts.KeepNodes)
+		}
+	}
+	if !e.opts.KeepSkeleton || len(e.exportedSkins) == 0 {
+		return required
+	}
+	// KeepNodes already decided on the nodes walked above, so the skeleton walk starts afresh and keeps every node it reaches.
+	clear(walked)
+	layerTree := make(map[*scene3d.Node]bool)
+	for _, ln := range e.built.Layers {
+		for cur := ln; cur != nil && !layerTree[cur]; cur = cur.Parent() {
+			layerTree[cur] = true
+		}
+	}
+	keepAll := func(*scene3d.Node) bool { return true }
+	for _, s := range e.exportedSkins {
+		if r := jointsCommonAncestor(s.Joints); r != nil && !layerTree[r] {
+			walk(r, keepAll)
+			continue
+		}
+		for _, jn := range s.Joints {
+			walk(jn, keepAll)
+		}
+	}
+	return required
+}
+
+// jointsCommonAncestor returns the nearest node that is an ancestor of, or one of, every joint in joints, or nil when they share none.
+func jointsCommonAncestor(joints []*scene3d.Node) *scene3d.Node {
+	if len(joints) == 0 {
+		return nil
+	}
+	// chain lists the first joint and its ancestors, nearest first; the common ancestors of all joints are a suffix of it.
+	var chain []*scene3d.Node
+	for cur := joints[0]; cur != nil; cur = cur.Parent() {
+		chain = append(chain, cur)
+	}
+	for _, jn := range joints[1:] {
+		lineage := make(map[*scene3d.Node]bool)
+		for cur := jn; cur != nil; cur = cur.Parent() {
+			lineage[cur] = true
+		}
+		i := slices.IndexFunc(chain, func(n *scene3d.Node) bool { return lineage[n] })
+		if i < 0 {
+			return nil
+		}
+		chain = chain[i:]
+	}
+	return chain[0]
 }
 
 func validateExportSkin(d *Drawable) error {
@@ -1646,7 +1730,7 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 		}
 	}
 	hasSkin := drawableHasSkin(drawable)
-	if drawable != nil || e.requiredJoints[n] || e.carriesCameraOrLight(n) {
+	if drawable != nil || e.requiredJoints[n] || e.carriesCameraOrLight(n) || e.requiredNodes[n] {
 		identitySkin := hasSkin && !e.requiredJoints[n]
 		// A skinned mesh node sits at the identity, so a camera or light on the same node keeps the world transform on its own node, named as visitHierarchical names the split.
 		splitMesh := identitySkin && e.carriesCameraOrLight(n)
