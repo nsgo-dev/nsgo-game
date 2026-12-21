@@ -131,7 +131,9 @@ type VBox struct {
 	Drag          *DragSource
 	Drop          *DropTarget
 
-	bounds core.Bounds
+	bounds             core.Bounds
+	screenBG           core.Color
+	screenCornerRadius float32
 }
 
 // Bounds returns the VBox's laid-out rectangle.
@@ -185,7 +187,9 @@ type HBox struct {
 	Drag          *DragSource
 	Drop          *DropTarget
 
-	bounds core.Bounds
+	bounds             core.Bounds
+	screenBG           core.Color
+	screenCornerRadius float32
 }
 
 // Bounds returns the HBox's laid-out rectangle.

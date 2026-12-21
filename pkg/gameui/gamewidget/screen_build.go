@@ -1012,7 +1012,10 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Hidden:    hidden,
 				Children:  make([]Widget, 0, len(n.Children)),
 			}
-			if bgColor != 0 {
+			if n.Material != nil {
+				box.screenBG = bgColor
+				box.screenCornerRadius = n.CornerRadius
+			} else if bgColor != 0 {
 				cr := n.CornerRadius
 				box.DrawBackground = func(d *core.Drawing, b core.Bounds) {
 					d.SetFillColor(bgColor).FillPath(rectPath(float32(b.Origin.X), float32(b.Origin.Y), float32(b.Size.Width), float32(b.Size.Height), max(0, cr)), core.NonZero)
@@ -1037,7 +1040,10 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Hidden:    hidden,
 				Children:  make([]Widget, 0, len(n.Children)),
 			}
-			if bgColor != 0 {
+			if n.Material != nil {
+				box.screenBG = bgColor
+				box.screenCornerRadius = n.CornerRadius
+			} else if bgColor != 0 {
 				cr := n.CornerRadius
 				box.DrawBackground = func(d *core.Drawing, b core.Bounds) {
 					d.SetFillColor(bgColor).FillPath(rectPath(float32(b.Origin.X), float32(b.Origin.Y), float32(b.Size.Width), float32(b.Size.Height), max(0, cr)), core.NonZero)

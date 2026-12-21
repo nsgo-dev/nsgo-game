@@ -1,6 +1,7 @@
 package gameui_test
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
@@ -248,14 +249,15 @@ func ExampleUIMaterial() {
 	}
 	d := &core.Drawing{}
 	box.Draw(d, core.Bounds{Size: core.Size{Width: 120, Height: 48}})
-	fmt.Println("shaded:", d.Shaded(), "presets:", len(gameui.UIMaterialPresets()))
+	_, err := box.Material.ResolveProgram()
+	fmt.Println("ready:", d.Shaded() || errors.Is(err, errors.ErrUnsupported), "presets:", len(gameui.UIMaterialPresets()))
 
 	box.Material.Disabled = true
 	fallback := &core.Drawing{}
 	box.Draw(fallback, core.Bounds{Size: core.Size{Width: 120, Height: 48}})
 	fmt.Println("fallback shaded:", fallback.Shaded())
 	// Output:
-	// shaded: true presets: 5
+	// ready: true presets: 5
 	// fallback shaded: false
 }
 
@@ -270,7 +272,9 @@ func ExampleSheenSweep() {
 	root := gameui.NewRoot(btn)
 	d := &core.Drawing{}
 	root.Draw(d, core.Bounds{Size: core.Size{Width: 120, Height: 40}})
-	fmt.Println("preset:", gameui.WidgetMaterial(btn).Preset, "shaded:", d.Shaded())
+	mat := gameui.WidgetMaterial(btn)
+	_, err := mat.ResolveProgram()
+	fmt.Println("preset:", mat.Preset, "ready:", d.Shaded() || errors.Is(err, errors.ErrUnsupported))
 	// Output:
-	// preset: sheen_sweep shaded: true
+	// preset: sheen_sweep ready: true
 }

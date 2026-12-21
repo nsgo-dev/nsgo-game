@@ -211,27 +211,41 @@ func (b *VBox) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if b.bounds.Size.Width <= 0 || b.bounds.Size.Height <= 0 {
 		return
 	}
+	if drawCustomFrame(d, b.bounds, state, b.DrawBackground, b.FrameDrawer, nil, nil, nil) {
+		return
+	}
+	r := UniformCorners(max(0, b.screenCornerRadius))
+	bg := b.screenBG
 	if b.Material != nil && b.Material.shadersEnabled(theme) {
 		if b.NineSlice != nil && b.Material.Mode != UIMaterialFill {
-			if b.Material.drawShaded(d, b.bounds, state, 0, false, CornerRadii{}, 0, theme, func(d *core.Drawing) {
+			if b.Material.drawShaded(d, b.bounds, state, 0, false, r, bg, theme, func(d *core.Drawing) {
 				b.NineSlice.Draw(d, b.bounds)
 			}) {
 				return
 			}
 		} else if b.Material.Mode != UIMaterialShade {
-			if b.Material.drawFill(d, b.bounds, state, 0, false, CornerRadii{}, 0, theme) {
+			if b.Material.drawFill(d, b.bounds, state, 0, false, r, bg, theme) {
 				return
 			}
 		}
 	}
-	if drawCustomFrame(d, b.bounds, state, b.DrawBackground, b.FrameDrawer, b.NineSlice, nil, nil) {
+	if b.NineSlice != nil {
+		d.Save()
+		b.NineSlice.Draw(d, b.bounds)
+		d.Restore()
 		return
 	}
-	if b.Material != nil && visibleColor(b.Material.FallbackColor) {
-		r := b.Material.effectiveClipRadius(CornerRadii{})
+	if !visibleColor(bg) && b.Material != nil {
+		bg = b.Material.FallbackColor
+	}
+	if visibleColor(bg) {
+		clipR := r
+		if b.Material != nil {
+			clipR = b.Material.effectiveClipRadius(r)
+		}
 		x, y := float32(b.bounds.Origin.X), float32(b.bounds.Origin.Y)
 		w, h := float32(b.bounds.Size.Width), float32(b.bounds.Size.Height)
-		d.SetFillColor(b.Material.FallbackColor).FillPath(boxPath(new(core.Path), x, y, w, h, r), core.NonZero)
+		d.SetFillColor(bg).FillPath(boxPath(new(core.Path), x, y, w, h, clipR), core.NonZero)
 		return
 	}
 	if b.Variation != "" && theme != nil {
@@ -245,27 +259,41 @@ func (b *HBox) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if b.bounds.Size.Width <= 0 || b.bounds.Size.Height <= 0 {
 		return
 	}
+	if drawCustomFrame(d, b.bounds, state, b.DrawBackground, b.FrameDrawer, nil, nil, nil) {
+		return
+	}
+	r := UniformCorners(max(0, b.screenCornerRadius))
+	bg := b.screenBG
 	if b.Material != nil && b.Material.shadersEnabled(theme) {
 		if b.NineSlice != nil && b.Material.Mode != UIMaterialFill {
-			if b.Material.drawShaded(d, b.bounds, state, 0, false, CornerRadii{}, 0, theme, func(d *core.Drawing) {
+			if b.Material.drawShaded(d, b.bounds, state, 0, false, r, bg, theme, func(d *core.Drawing) {
 				b.NineSlice.Draw(d, b.bounds)
 			}) {
 				return
 			}
 		} else if b.Material.Mode != UIMaterialShade {
-			if b.Material.drawFill(d, b.bounds, state, 0, false, CornerRadii{}, 0, theme) {
+			if b.Material.drawFill(d, b.bounds, state, 0, false, r, bg, theme) {
 				return
 			}
 		}
 	}
-	if drawCustomFrame(d, b.bounds, state, b.DrawBackground, b.FrameDrawer, b.NineSlice, nil, nil) {
+	if b.NineSlice != nil {
+		d.Save()
+		b.NineSlice.Draw(d, b.bounds)
+		d.Restore()
 		return
 	}
-	if b.Material != nil && visibleColor(b.Material.FallbackColor) {
-		r := b.Material.effectiveClipRadius(CornerRadii{})
+	if !visibleColor(bg) && b.Material != nil {
+		bg = b.Material.FallbackColor
+	}
+	if visibleColor(bg) {
+		clipR := r
+		if b.Material != nil {
+			clipR = b.Material.effectiveClipRadius(r)
+		}
 		x, y := float32(b.bounds.Origin.X), float32(b.bounds.Origin.Y)
 		w, h := float32(b.bounds.Size.Width), float32(b.bounds.Size.Height)
-		d.SetFillColor(b.Material.FallbackColor).FillPath(boxPath(new(core.Path), x, y, w, h, r), core.NonZero)
+		d.SetFillColor(bg).FillPath(boxPath(new(core.Path), x, y, w, h, clipR), core.NonZero)
 		return
 	}
 	if b.Variation != "" && theme != nil {
@@ -737,7 +765,7 @@ func (p *ProgressBar) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		}
 	}
 	if !fillDrawn && fillW > 0 {
-		if p.FillColor == 0 && p.Material != nil && visibleColor(p.Material.FallbackColor) {
+		if !shadedTrack && p.FillColor == 0 && p.Material != nil && visibleColor(p.Material.FallbackColor) {
 			fill = p.Material.FallbackColor
 		}
 		d.SetFillColor(fill).FillPath(rectPath(x, y, fillW, h, min(radius, fillW/2)), core.NonZero)
@@ -861,8 +889,8 @@ func (p *ImageProgress) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if fill == 0 {
 		fill = theme.Accent
 	}
-	if p.Material != nil && p.Material.Preset == PresetRadialCooldownGlow && p.Material.Mode != UIMaterialShade && p.Material.shadersEnabled(theme) {
-		if p.Progress != nil && p.Material.Mode == UIMaterialAuto {
+	if p.Material != nil && p.Material.Preset == PresetRadialCooldownGlow && p.Material.shadersEnabled(theme) {
+		if p.Progress != nil && p.Material.Mode != UIMaterialFill {
 			if p.Material.drawShaded(d, rect, state, frac, true, CornerRadii{}, fill, theme, func(d *core.Drawing) {
 				p.Progress.Draw(d, rect)
 			}) {
@@ -871,11 +899,13 @@ func (p *ImageProgress) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 				}
 				return
 			}
-		} else if p.Material.drawFill(d, rect, state, frac, true, CornerRadii{}, fill, theme) {
-			if p.Over != nil {
-				p.Over.Draw(d, rect)
+		} else if p.Material.Mode != UIMaterialShade {
+			if p.Material.drawFill(d, rect, state, frac, true, CornerRadii{}, fill, theme) {
+				if p.Over != nil {
+					p.Over.Draw(d, rect)
+				}
+				return
 			}
-			return
 		}
 	}
 	if frac > 0 {

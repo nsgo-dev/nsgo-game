@@ -2,6 +2,8 @@ package gamewidget
 
 import (
 	"maps"
+	"math"
+	"reflect"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -224,21 +226,27 @@ func (m *UIMaterial) buildPaint(
 	if visibleColor(baseColor) && canBindUniform(prog, "BaseColor", baseColor) {
 		u["BaseColor"] = baseColor
 	}
-	if hasProgress && canBindUniform(prog, "Progress", float64(clampf(progress, 0, 1))) {
-		u["Progress"] = float64(clampf(progress, 0, 1))
+	if hasProgress {
+		p := float32(0)
+		if isFinite32(progress) {
+			p = clampf(progress, 0, 1)
+		}
+		if canBindUniform(prog, "Progress", float64(p)) {
+			u["Progress"] = float64(p)
+		}
 	}
-	if cornerRadius > 0 && canBindUniform(prog, "CornerRadius", float64(cornerRadius)) {
+	if isPositiveFinite32(cornerRadius) && canBindUniform(prog, "CornerRadius", float64(cornerRadius)) {
 		u["CornerRadius"] = float64(cornerRadius)
 	}
 	if prog.HasUniform("Bounds") {
-		bv := []float64{
-			float64(bounds.Origin.X),
-			float64(bounds.Origin.Y),
-			float64(bounds.Size.Width),
-			float64(bounds.Size.Height),
-		}
-		if canBindUniform(prog, "Bounds", bv) {
-			u["Bounds"] = bv
+		bx, by := float64(bounds.Origin.X), float64(bounds.Origin.Y)
+		bw, bh := float64(bounds.Size.Width), float64(bounds.Size.Height)
+		if !math.IsNaN(bx) && !math.IsInf(bx, 0) && !math.IsNaN(by) && !math.IsInf(by, 0) &&
+			!math.IsNaN(bw) && !math.IsInf(bw, 0) && !math.IsNaN(bh) && !math.IsInf(bh, 0) {
+			bv := []float64{bx, by, bw, bh}
+			if canBindUniform(prog, "Bounds", bv) {
+				u["Bounds"] = bv
+			}
 		}
 	}
 	for _, flag := range [...]struct {
@@ -266,24 +274,50 @@ func (m *UIMaterial) buildPaint(
 		u["UseImage"] = useImageVal
 	}
 	hasNoiseVal := 0.0
-	if len(m.Images) > 0 {
+	if len(m.Images) > 0 && hasValidImageSource(m.Images[0]) {
 		hasNoiseVal = 1.0
 	}
 	if canBindUniform(prog, "HasNoiseTex", hasNoiseVal) {
 		u["HasNoiseTex"] = hasNoiseVal
 	}
 
+	userKeys := make([]string, 0, len(m.Uniforms))
 	for k, v := range m.Uniforms {
 		if canBindUniform(prog, k, v) {
 			u[k] = v
+			userKeys = append(userKeys, k)
 		}
 	}
 
-	paint := prog.Paint(u, m.Images...)
-	if paint == (core.ShaderPaint{}) {
+	paint, ok := tryProgramPaint(prog, u, m.Images)
+	if !ok && len(userKeys) > 0 {
+		// Drop any user uniform whose concrete type mismatches an unexported slot constraint
+		// (such as a color AnimatedNode bound to a scalar float or a core.Color bound to [3]float).
+		for _, k := range userKeys {
+			if _, singleOK := tryProgramPaint(prog, core.Uniforms{k: u[k]}, nil); !singleOK {
+				delete(u, k)
+			}
+		}
+		paint, ok = tryProgramPaint(prog, u, m.Images)
+	}
+	if !ok || paint == (core.ShaderPaint{}) {
 		return core.ShaderPaint{}, false
 	}
 	return paint, true
+}
+
+func hasValidImageSource(img core.ImageSource) bool {
+	return img.URI != "" || len(img.Data) > 0 || img.Pixels != nil
+}
+
+func tryProgramPaint(prog *core.ShaderProgram, u core.Uniforms, images []core.ImageSource) (paint core.ShaderPaint, ok bool) {
+	defer func() {
+		if recover() != nil {
+			paint = core.ShaderPaint{}
+			ok = false
+		}
+	}()
+	return prog.Paint(u, images...), true
 }
 
 func canBindUniform(prog *core.ShaderProgram, name string, value any) bool {
@@ -298,9 +332,33 @@ func canBindUniform(prog *core.ShaderProgram, name string, value any) bool {
 	return valid && need > 0 && need <= n
 }
 
+func isNilAnimatedNode(n core.AnimatedNode) bool {
+	if n == nil {
+		return true
+	}
+	rv := reflect.ValueOf(n)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
+}
+
 func uniformValueLanes(value any, slotLanes int) (int, bool) {
 	switch x := value.(type) {
-	case float64, float32, int, int32, int64, uint, uint32, uint64, bool, core.Constant:
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return 0, false
+		}
+		return 1, true
+	case float32:
+		if !isFinite32(x) {
+			return 0, false
+		}
+		return 1, true
+	case int, int32, int64, uint, uint32, uint64, bool:
+		return 1, true
+	case core.Constant:
+		f := float64(x)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
 		return 1, true
 	case core.Color:
 		if slotLanes == 3 {
@@ -308,20 +366,36 @@ func uniformValueLanes(value any, slotLanes int) (int, bool) {
 		}
 		return 4, true
 	case core.AnimatedNode:
-		if x == nil {
+		if isNilAnimatedNode(x) {
 			return 0, false
 		}
 		return 1, true
 	case []float64:
-		return len(x), len(x) > 0
+		if len(x) == 0 {
+			return 0, false
+		}
+		for _, f := range x {
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return 0, false
+			}
+		}
+		return len(x), true
 	case []float32:
-		return len(x), len(x) > 0
+		if len(x) == 0 {
+			return 0, false
+		}
+		for _, f := range x {
+			if !isFinite32(f) {
+				return 0, false
+			}
+		}
+		return len(x), true
 	case []int:
 		return len(x), len(x) > 0
 	case []core.AnimatedNode:
 		total := 0
 		for _, e := range x {
-			if e == nil {
+			if isNilAnimatedNode(e) {
 				return 0, false
 			}
 			total++
@@ -342,6 +416,22 @@ func uniformValueLanes(value any, slotLanes int) (int, bool) {
 	}
 }
 
+func sanitizeCornerRadius(v float32) float32 {
+	if !isFinite32(v) || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+func sanitizeCornerRadii(r CornerRadii) CornerRadii {
+	return CornerRadii{
+		TopLeft:     sanitizeCornerRadius(r.TopLeft),
+		TopRight:    sanitizeCornerRadius(r.TopRight),
+		BottomRight: sanitizeCornerRadius(r.BottomRight),
+		BottomLeft:  sanitizeCornerRadius(r.BottomLeft),
+	}
+}
+
 func hasNonZeroCornerRadii(r CornerRadii) bool {
 	return r.TopLeft > 0 || r.TopRight > 0 || r.BottomRight > 0 || r.BottomLeft > 0
 }
@@ -350,19 +440,76 @@ func maxCornerRadius(r CornerRadii) float32 {
 	return max(max(r.TopLeft, r.TopRight), max(r.BottomRight, r.BottomLeft))
 }
 
-func (m *UIMaterial) expandedRect(bounds core.Bounds) (x, y, w, h float32) {
-	x = float32(bounds.Origin.X) - float32(m.Padding.Left)
-	y = float32(bounds.Origin.Y) - float32(m.Padding.Top)
-	w = float32(bounds.Size.Width) + float32(m.Padding.Left+m.Padding.Right)
-	h = float32(bounds.Size.Height) + float32(m.Padding.Top+m.Padding.Bottom)
-	return x, y, w, h
+func sanitizeEdge(p core.Points) float32 {
+	v := float32(p)
+	if !isFinite32(v) {
+		return 0
+	}
+	return v
+}
+
+func (m *UIMaterial) expandedRect(bounds core.Bounds) (x, y, w, h float32, ok bool) {
+	bx, by := float32(bounds.Origin.X), float32(bounds.Origin.Y)
+	bw, bh := float32(bounds.Size.Width), float32(bounds.Size.Height)
+	if !isFinite32(bx) || !isFinite32(by) || !isPositiveFinite32(bw) || !isPositiveFinite32(bh) {
+		return 0, 0, 0, 0, false
+	}
+	pl, pt := sanitizeEdge(m.Padding.Left), sanitizeEdge(m.Padding.Top)
+	pr, pb := sanitizeEdge(m.Padding.Right), sanitizeEdge(m.Padding.Bottom)
+	x = bx - pl
+	y = by - pt
+	w = bw + pl + pr
+	h = bh + pt + pb
+	if !isFinite32(x) || !isFinite32(y) || !isPositiveFinite32(w) || !isPositiveFinite32(h) {
+		return 0, 0, 0, 0, false
+	}
+	return x, y, w, h, true
 }
 
 func (m *UIMaterial) effectiveClipRadius(fallback CornerRadii) CornerRadii {
-	if hasNonZeroCornerRadii(m.ClipRadius) {
-		return m.ClipRadius
+	cr := sanitizeCornerRadii(m.ClipRadius)
+	if hasNonZeroCornerRadii(cr) {
+		return cr
 	}
-	return fallback
+	return sanitizeCornerRadii(fallback)
+}
+
+func (m *UIMaterial) prepareFill(
+	d *core.Drawing,
+	bounds core.Bounds,
+	state WidgetState,
+	progress float32,
+	hasProgress bool,
+	fallbackRadius CornerRadii,
+	baseColor core.Color,
+	theme *Theme,
+) (paint core.ShaderPaint, x, y, w, h float32, clipR CornerRadii, ok bool) {
+	if d == nil || !m.shadersEnabled(theme) {
+		return core.ShaderPaint{}, 0, 0, 0, 0, CornerRadii{}, false
+	}
+	x, y, w, h, ok = m.expandedRect(bounds)
+	if !ok {
+		return core.ShaderPaint{}, 0, 0, 0, 0, CornerRadii{}, false
+	}
+	clipR = m.effectiveClipRadius(fallbackRadius)
+	expandedBounds := core.Bounds{
+		Origin: core.Point{X: core.Points(x), Y: core.Points(y)},
+		Size:   core.Size{Width: core.Points(w), Height: core.Points(h)},
+	}
+	paint, ok = m.buildPaint(expandedBounds, state, progress, hasProgress, false, maxCornerRadius(clipR), baseColor)
+	if !ok {
+		return core.ShaderPaint{}, 0, 0, 0, 0, CornerRadii{}, false
+	}
+	return paint, x, y, w, h, clipR, true
+}
+
+func emitShaderFill(d *core.Drawing, paint core.ShaderPaint, x, y, w, h float32, clipR CornerRadii) {
+	d.Save()
+	if hasNonZeroCornerRadii(clipR) {
+		d.ClipPath(boxPath(new(core.Path), x, y, w, h, clipR), core.NonZero)
+	}
+	d.DrawShader(paint, x, y, w, h)
+	d.Restore()
 }
 
 func (m *UIMaterial) drawFill(
@@ -375,28 +522,11 @@ func (m *UIMaterial) drawFill(
 	baseColor core.Color,
 	theme *Theme,
 ) bool {
-	if d == nil || !m.shadersEnabled(theme) {
-		return false
-	}
-	x, y, w, h := m.expandedRect(bounds)
-	if !(w > 0) || !(h > 0) {
-		return false
-	}
-	clipR := m.effectiveClipRadius(fallbackRadius)
-	expandedBounds := core.Bounds{
-		Origin: core.Point{X: core.Points(x), Y: core.Points(y)},
-		Size:   core.Size{Width: core.Points(w), Height: core.Points(h)},
-	}
-	paint, ok := m.buildPaint(expandedBounds, state, progress, hasProgress, false, maxCornerRadius(clipR), baseColor)
+	paint, x, y, w, h, clipR, ok := m.prepareFill(d, bounds, state, progress, hasProgress, fallbackRadius, baseColor, theme)
 	if !ok {
 		return false
 	}
-	d.Save()
-	if hasNonZeroCornerRadii(clipR) {
-		d.ClipPath(boxPath(new(core.Path), x, y, w, h, clipR), core.NonZero)
-	}
-	d.DrawShader(paint, x, y, w, h)
-	d.Restore()
+	emitShaderFill(d, paint, x, y, w, h, clipR)
 	return true
 }
 
@@ -414,16 +544,17 @@ func (m *UIMaterial) drawShaded(
 	if d == nil || drawFn == nil || !m.shadersEnabled(theme) {
 		return false
 	}
+	clipR := sanitizeCornerRadii(m.ClipRadius)
 	paint, ok := m.buildPaint(bounds, state, progress, hasProgress, true, maxCornerRadius(m.effectiveClipRadius(fallbackRadius)), baseColor)
 	if !ok {
 		return false
 	}
 	d.Save()
-	if hasNonZeroCornerRadii(m.ClipRadius) {
+	if hasNonZeroCornerRadii(clipR) {
 		x, y := float32(bounds.Origin.X), float32(bounds.Origin.Y)
 		w, h := float32(bounds.Size.Width), float32(bounds.Size.Height)
-		if w > 0 && h > 0 {
-			d.ClipPath(boxPath(new(core.Path), x, y, w, h, m.ClipRadius), core.NonZero)
+		if isFinite32(x) && isFinite32(y) && isPositiveFinite32(w) && isPositiveFinite32(h) {
+			d.ClipPath(boxPath(new(core.Path), x, y, w, h, clipR), core.NonZero)
 		}
 	}
 	d.SetShader(paint)

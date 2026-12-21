@@ -59,7 +59,7 @@ Customize visuals with `Theme` fields, `NineSlice` frames (`NineSlice.FrameDrawe
 
 A property resolves state by state: pressed looks in `Pressed`, then `Hover`, then `Normal`; hovered in `Hover`, then `Normal`; disabled in `Disabled`, then `Normal`. Within a state the variation comes before its base, so a `danger_button` that sets only `Normal` still takes the button type's hover and pressed boxes. A `Focus` box is drawn over the focused widget in place of the focus ring.
 
-A `StyleBox` draws a frame of one of three kinds: `StyleBoxFlat` (fill, a border width per side, a radius per corner, a drop shadow), `StyleBoxImage` (a `NineSlice`) and `StyleBoxLine` (a horizontal or vertical line). `Expand` grows any of them past the widget's bounds without changing layout. A widget's own `DrawBackground`, `FrameDrawer`, `NineSlice` or `Background` still wins over the style's box, and the style's box wins over `Theme.ButtonFrame`, `Theme.PanelFrame` and `Theme.FrameDrawer`. A theme without `Styles` draws as before.
+A `StyleBox` draws a frame of one of four kinds: `StyleBoxFlat` (fill, a border width per side, a radius per corner, a drop shadow), `StyleBoxImage` (a `NineSlice`), `StyleBoxLine` (a horizontal or vertical line), and `StyleBoxShader` (a `UIMaterial` drawn via `Drawing.DrawShader` or `Drawing.SetShader`, falling back to `Image`, flat fill/border, or `FallbackColor`). `Expand` grows any of them past the widget's bounds without changing layout. A widget's own `DrawBackground`, `FrameDrawer`, `NineSlice` or `Background` still wins over the style's box, and the style's box wins over `Theme.ButtonFrame`, `Theme.PanelFrame` and `Theme.FrameDrawer`. A theme without `Styles` draws as before.
 
 ```go
 theme := gameui.DefaultTheme()
@@ -73,6 +73,24 @@ quit := &gameui.Button{Text: "Quit", Variation: "danger_button"}
 ```
 
 `Panel.Theme` styles a panel and its whole subtree with another theme, for layout and drawing alike; its zero fields take `DefaultTheme`'s values, and the text scale stays the inherited one. `Theme.WithReload(revision, reload)` lets a live `Root.Theme` or `Panel.Theme` refresh automatically whenever an underlying `resource.Library` revision advances. Theme resource files hold the same styles (see [resources](resources.md#theme)), and screen files name a theme and variations (see [themes and variations](#themes-and-variations)).
+
+### Shader materials (`UIMaterial` and `StyleBoxShader`)
+
+Attach a `*gameui.UIMaterial` to `StyleBox.Material` (with `StyleBoxShader`, `StyleBoxImage`, or `StyleBoxFlat`) or directly to `Panel`, `Button`, `ProgressBar`, `ImageProgress`, `Image`, `ColorRect`, `VBox`, `HBox`, or `ScreenCanvas` to emit `Drawing.DrawShader` (procedural fills and borders) or `Drawing.SetShader`/`Drawing.ClearShader` (shading sprites and nine-slices) inside `Save`/`Restore`. Five built-in Kage presets compile lazily via `PresetShader`: `SheenSweep`, `NeonGlowBorder`, `Dissolve`, `ChromaticGlitch`, and `RadialCooldownGlow`; uniforms also accept `core.AnimatedNode` frame-clock values. Set `UIMaterial.Disabled` or `Theme.DisableShaders` to fall back to flat/image drawing (targets built without shaders fall back automatically).
+
+```go
+cardBox := &gameui.StyleBox{
+	Kind:     gameui.StyleBoxShader,
+	Fill:     core.RGB(0x182436),
+	Radius:   gameui.UniformCorners(8),
+	Material: gameui.NeonGlowBorder(core.Uniforms{"Time": 0.5}),
+}
+equipBtn := &gameui.Button{
+	Text:     "Equip",
+	Material: gameui.SheenSweep(core.Uniforms{"Intensity": 0.8}),
+}
+_, _ = cardBox, equipBtn
+```
 
 `Slider.ValueText` optionally formats a right-aligned value readout. The layout reserves space for the wider of the formatted minimum and maximum values, so the track stays fixed while a value such as `0%` changes to `100%`. The track endpoint is inset by the knob radius and border width, keeping the knob inside the slider at its maximum.
 
@@ -325,22 +343,23 @@ Canvas nodes support `id`, `type`, `anchor`, `offset`, `safeArea`, `width`, `hei
 
 | Node type | Additional supported fields |
 | --- | --- |
-| `vbox`, `hbox` | `children`, `padding`, `spacing`, `cornerRadius` |
+| `vbox`, `hbox` | `children`, `padding`, `spacing`, `cornerRadius`, `material` |
 | `grid` | `children`, `columns`, `padding`, `spacing`, `hSpacing`, `vSpacing`, `cornerRadius` |
 | `flow` | `children`, `direction`, `padding`, `spacing`, `lineSpacing`, `justify`, `cornerRadius` |
 | `aspect_box` | `child`, `ratio`, `stretch`, `padding`, `cornerRadius` |
 | `scroll` | `child`, `vertical`, `horizontal`, `inertia`, `scrollbarVisible`, `padding`, `cornerRadius`, `focusOrder` |
 | `tabs` | `tabs` (`{ textKey, child }`), `tabHeight`, `tabSpacing`, `selected`, `padding`, `spacing`, `cornerRadius`, `focusOrder` |
-| `container` | `children`, `cornerRadius` |
+| `container` | `children`, `cornerRadius`, `material` |
 | `label` | `sizeMode`, `padding`, `textKey`, `fontSize`, `textColor`, `cornerRadius` |
-| `button` | `sizeMode`, `padding`, `textKey`, `fontSize`, `textColor`, `cornerRadius`, `focusOrder`, `touchHitSize` |
+| `button` | `sizeMode`, `padding`, `textKey`, `fontSize`, `textColor`, `cornerRadius`, `focusOrder`, `touchHitSize`, `material` |
 | `rich_label` | `textKey`, `fontSize`, `textColor`, `focusOrder` |
 | `sprite_row` | `spacing`, `sprite`, `spriteFrame`, `spriteCount` |
-| `image` | `sprite`, `spriteFrame`, `scale` |
-| `color_rect` | `cornerRadius` |
+| `image` | `sprite`, `spriteFrame`, `scale`, `material` |
+| `color_rect` | `cornerRadius`, `material` |
 | `touch_stick` | `touchHitSize`, `textColor` (knob color) |
 | `touch_button` | `textKey`, `fontSize`, `textColor`, `focusOrder`, `touchHitSize` |
-| `image_progress` | `under`, `progress`, `over`, `fill`, `startAngle`, `span`, `min`, `max`, `value` |
+| `progress_bar` | `textKey`, `min`, `max`, `value`, `fillColor`, `fontSize`, `textColor`, `material` |
+| `image_progress` | `under`, `progress`, `over`, `fill`, `startAngle`, `span`, `min`, `max`, `value`, `material` |
 | `prompt` | `action`, `label`, `padding`, `spacing`, `fontSize`, `textColor`, `cornerRadius` |
 | `action_bar` | `actions`, `padding`, `spacing`, `fontSize`, `textColor`, `cornerRadius` |
 | `text_field` | `placeholderKey`, `maxLength`, `keyboard`, `secret`, `onSubmit`, `padding`, `fontSize`, `textColor`, `cornerRadius`, `focusOrder` |
@@ -371,7 +390,7 @@ screen, err := gameui.BuildScreen(doc, gameui.ScreenBuildOptions{
 
 Call `screen.Draw(d, bounds)` inside `Canvas.Draw`, switch languages dynamically with `screen.ApplyCatalog(catalog, locale)`, update safe-area insets with `screen.SetSafeArea(insets)`, or switch device filters with `screen.SetDeviceClass(class)`. Use `screen.SetHidden(id, hidden)` to record application-controlled visibility for a node, including while a `deviceClasses` filter hides it. Device filtering is kept separate from each widget's `Hidden` field, so application-controlled visibility survives a device-class update. Direct writes to a restricted widget's `Hidden` field are observed while that node matches the current device class. Use `SetHidden` for writes made while the node is filtered out.
 
-`BuildScreen` validates callback map keys in `ScreenBuildOptions.OnClick` (`button` and `touch_button` node IDs), `OnChange` (`slider` node IDs), `OnToggle` (`toggle` node IDs), `OnLink` (`rich_label` node IDs), and `OnSubmit` (`text_field` `onSubmit` callback IDs or node IDs). If a key names no matching node or names a node whose type does not accept that callback, `BuildScreen` returns a `*loaderr.Error` listing the valid IDs instead of silently dropping the handler. Set `ScreenBuildOptions.IgnoreUnknownCallbacks: true` when intentionally sharing one callback map across multiple screens. For `type: custom` nodes, pass constructors in `ScreenBuildOptions.Custom` keyed by `kind`; `BuildScreen` refuses any unregistered `kind` with a `*loaderr.Error` (and `CheckScreen` / `game check` report `IssueUnknownCustomKind` when `ScreenCheckOptions.Custom`, `assetcheck.Options.Custom`, or `editorcmd.Options.Custom` is supplied).
+`BuildScreen` validates callback map keys in `ScreenBuildOptions.OnClick` (`button` and `touch_button` node IDs), `OnChange` (`slider` node IDs), `OnToggle` (`toggle` node IDs), `OnLink` (`rich_label` node IDs), and `OnSubmit` (`text_field` `onSubmit` callback IDs or node IDs). If a key names no matching node or names a node whose type does not accept that callback, `BuildScreen` returns a `*loaderr.Error` listing the valid IDs instead of silently dropping the handler. Set `ScreenBuildOptions.IgnoreUnknownCallbacks: true` when intentionally sharing one callback map across multiple screens. For `type: custom` nodes, pass constructors in `ScreenBuildOptions.Custom` keyed by `kind`; `BuildScreen` refuses any unregistered `kind` with a `*loaderr.Error` (and `CheckScreen` / `game check` report `IssueUnknownCustomKind` when `ScreenCheckOptions.Custom`, `assetcheck.Options.Custom`, or `editorcmd.Options.Custom` is supplied). For nodes declaring `material` with a custom `shader`, resolve programs through `ScreenBuildOptions.Shaders` and inspect or animate runtime uniforms via `BuiltScreen.Material(id)`.
 
 ### Typed screen bindings (`game generate screen`)
 

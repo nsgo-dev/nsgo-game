@@ -59,7 +59,7 @@ uiRoot.Theme = &theme
 
 每个属性逐状态解析：按下时依次查 `Pressed`、`Hover`、`Normal`；悬停时查 `Hover`、`Normal`；禁用时查 `Disabled`、`Normal`。同一状态内先查变体再查其基础样式，因此只设置了 `Normal` 的 `danger_button` 仍会使用按钮类型的悬停与按下边框。`Focus` 的 `Box` 会画在获得焦点的控件之上，代替焦点框。
 
-`StyleBox` 绘制三类边框：`StyleBoxFlat`（填充色、逐边边框宽度、逐角圆角、投影）、`StyleBoxImage`（一个 `NineSlice`）与 `StyleBoxLine`（水平或垂直线）。`Expand` 让任一类边框超出控件范围绘制，但不改变布局。控件自身的 `DrawBackground`、`FrameDrawer`、`NineSlice` 或 `Background` 仍优先于样式的 `Box`，样式的 `Box` 又优先于 `Theme.ButtonFrame`、`Theme.PanelFrame` 与 `Theme.FrameDrawer`。没有 `Styles` 的主题绘制效果与之前相同。
+`StyleBox` 绘制四类边框：`StyleBoxFlat`（填充色、逐边边框宽度、逐角圆角、投影）、`StyleBoxImage`（一个 `NineSlice`）、`StyleBoxLine`（水平或垂直线）与 `StyleBoxShader`（通过 `Drawing.DrawShader` 或 `Drawing.SetShader` 绘制 `UIMaterial`，着色器不可用时回退到 `Image`、扁平填充/边框或 `FallbackColor`）。`Expand` 让任一类边框超出控件范围绘制，但不改变布局。控件自身的 `DrawBackground`、`FrameDrawer`、`NineSlice` 或 `Background` 仍优先于样式的 `Box`，样式的 `Box` 又优先于 `Theme.ButtonFrame`、`Theme.PanelFrame` 与 `Theme.FrameDrawer`。没有 `Styles` 的主题绘制效果与之前相同。
 
 ```go
 theme := gameui.DefaultTheme()
@@ -73,6 +73,24 @@ quit := &gameui.Button{Text: "Quit", Variation: "danger_button"}
 ```
 
 `Panel.Theme` 用另一个主题为面板及其整个子树进行布局和绘制；它的零值字段取 `DefaultTheme` 的值，文本缩放沿用继承下来的值。`Theme.WithReload(revision, reload)` 让运行中的 `Root.Theme` 或 `Panel.Theme` 在底层 `resource.Library` 修订号递增时自动刷新。主题资源文件可以保存同样的样式（见[资源](resources.md#theme)），屏幕文件可以指定主题和变体（见[主题与变体](#主题与变体)）。
+
+### 着色器材质（`UIMaterial` 与 `StyleBoxShader`）
+
+将 `*gameui.UIMaterial` 绑定到 `StyleBox.Material`（配合 `StyleBoxShader`、`StyleBoxImage` 或 `StyleBoxFlat`）或直接赋给 `Panel`、`Button`、`ProgressBar`、`ImageProgress`、`Image`、`ColorRect`、`VBox`、`HBox`、`ScreenCanvas`，即可在 `Save`/`Restore` 中发出 `Drawing.DrawShader`（过程化填充与边框）或 `Drawing.SetShader`/`Drawing.ClearShader`（着色精灵与九宫格）。内置五个按需经 `PresetShader` 编译的 Kage 预设：`SheenSweep`、`NeonGlowBorder`、`Dissolve`、`ChromaticGlitch` 与 `RadialCooldownGlow`，uniform 同时支持 `core.AnimatedNode` 帧时钟值。设置 `UIMaterial.Disabled` 或 `Theme.DisableShaders` 可回退到纯色/图像绘制（不支持着色器的构建目标会自动回退）。
+
+```go
+cardBox := &gameui.StyleBox{
+	Kind:     gameui.StyleBoxShader,
+	Fill:     core.RGB(0x182436),
+	Radius:   gameui.UniformCorners(8),
+	Material: gameui.NeonGlowBorder(core.Uniforms{"Time": 0.5}),
+}
+equipBtn := &gameui.Button{
+	Text:     "装备",
+	Material: gameui.SheenSweep(core.Uniforms{"Intensity": 0.8}),
+}
+_, _ = cardBox, equipBtn
+```
 
 `Slider.ValueText` 可选地格式化右对齐的数值读数。布局会为格式化后的最小值和最大值中较宽的文本预留空间，因此数值从 `0%` 变成 `100%` 时滑轨不会移动。滑轨末端还会按旋钮半径和边框宽度内缩，最大值时旋钮仍保持在滑块边界内。
 
@@ -325,22 +343,23 @@ overlay.Sync(proj)
 
 | 节点类型 | 额外支持的字段 |
 | --- | --- |
-| `vbox`、`hbox` | `children`、`padding`、`spacing`、`cornerRadius` |
+| `vbox`、`hbox` | `children`、`padding`、`spacing`、`cornerRadius`、`material` |
 | `grid` | `children`、`columns`、`padding`、`spacing`、`hSpacing`、`vSpacing`、`cornerRadius` |
 | `flow` | `children`、`direction`、`padding`、`spacing`、`lineSpacing`、`justify`、`cornerRadius` |
 | `aspect_box` | `child`、`ratio`、`stretch`、`padding`、`cornerRadius` |
 | `scroll` | `child`、`vertical`、`horizontal`、`inertia`、`scrollbarVisible`、`padding`、`cornerRadius`、`focusOrder` |
 | `tabs` | `tabs`（`{ textKey, child }`）、`tabHeight`、`tabSpacing`、`selected`、`padding`、`spacing`、`cornerRadius`、`focusOrder` |
-| `container` | `children`、`cornerRadius` |
+| `container` | `children`、`cornerRadius`、`material` |
 | `label` | `sizeMode`、`padding`、`textKey`、`fontSize`、`textColor`、`cornerRadius` |
-| `button` | `sizeMode`、`padding`、`textKey`、`fontSize`、`textColor`、`cornerRadius`、`focusOrder`、`touchHitSize` |
+| `button` | `sizeMode`、`padding`、`textKey`、`fontSize`、`textColor`、`cornerRadius`、`focusOrder`、`touchHitSize`、`material` |
 | `rich_label` | `textKey`、`fontSize`、`textColor`、`focusOrder` |
 | `sprite_row` | `spacing`、`sprite`、`spriteFrame`、`spriteCount` |
-| `image` | `sprite`、`spriteFrame`、`scale` |
-| `color_rect` | `cornerRadius` |
+| `image` | `sprite`、`spriteFrame`、`scale`、`material` |
+| `color_rect` | `cornerRadius`、`material` |
 | `touch_stick` | `touchHitSize`、`textColor`（摇杆旋钮颜色） |
 | `touch_button` | `textKey`、`fontSize`、`textColor`、`focusOrder`、`touchHitSize` |
-| `image_progress` | `under`、`progress`、`over`、`fill`、`startAngle`、`span`、`min`、`max`、`value` |
+| `progress_bar` | `textKey`、`min`、`max`、`value`、`fillColor`、`fontSize`、`textColor`、`material` |
+| `image_progress` | `under`、`progress`、`over`、`fill`、`startAngle`、`span`、`min`、`max`、`value`、`material` |
 | `prompt` | `action`、`label`、`padding`、`spacing`、`fontSize`、`textColor`、`cornerRadius` |
 | `action_bar` | `actions`、`padding`、`spacing`、`fontSize`、`textColor`、`cornerRadius` |
 | `text_field` | `placeholderKey`、`maxLength`、`keyboard`、`secret`、`onSubmit`、`padding`、`fontSize`、`textColor`、`cornerRadius`、`focusOrder` |
@@ -371,7 +390,7 @@ screen, err := gameui.BuildScreen(doc, gameui.ScreenBuildOptions{
 
 在 `Canvas.Draw` 中调用 `screen.Draw(d, bounds)`，并可通过 `screen.ApplyCatalog(catalog, locale)` 动态切换语言、通过 `screen.SetSafeArea(insets)` 更新安全区边距、通过 `screen.SetDeviceClass(class)` 切换设备类别过滤。使用 `screen.SetHidden(id, hidden)` 记录应用控制的可见性，即使节点当前被 `deviceClasses` 过滤也会保留。设备类别过滤与控件的 `Hidden` 字段分开保存，因此应用控制的可见性不会在切换设备类别时丢失。直接写入受限控件的 `Hidden` 字段会在节点匹配当前设备类别时被记录。节点被过滤时请使用 `SetHidden` 写入可见性。
 
-`BuildScreen` 会校验 `ScreenBuildOptions.OnClick`（`button` 与 `touch_button` 节点 ID）、`OnChange`（`slider` 节点 ID）、`OnToggle`（`toggle` 节点 ID）、`OnLink`（`rich_label` 节点 ID）和 `OnSubmit`（`text_field` 的 `onSubmit` 回调 ID 或节点 ID）中的每个键。若键未匹配任何节点，或指向不支持该回调的节点类型，`BuildScreen` 会返回列出合法 ID 的 `*loaderr.Error`，而不再静默忽略。需要在多个屏幕间刻意共用同一张回调映射时，可将 `ScreenBuildOptions.IgnoreUnknownCallbacks` 设为 `true`。对于 `type: custom` 节点，请通过 `ScreenBuildOptions.Custom` 按 `kind` 传入构造函数；`BuildScreen` 会以 `*loaderr.Error` 拒绝未注册的 `kind`（同时 `CheckScreen` / `game check` 在传入 `ScreenCheckOptions.Custom`、`assetcheck.Options.Custom` 或 `editorcmd.Options.Custom` 时也会报告 `IssueUnknownCustomKind`）。
+`BuildScreen` 会校验 `ScreenBuildOptions.OnClick`（`button` 与 `touch_button` 节点 ID）、`OnChange`（`slider` 节点 ID）、`OnToggle`（`toggle` 节点 ID）、`OnLink`（`rich_label` 节点 ID）和 `OnSubmit`（`text_field` 的 `onSubmit` 回调 ID 或节点 ID）中的每个键。若键未匹配任何节点，或指向不支持该回调的节点类型，`BuildScreen` 会返回列出合法 ID 的 `*loaderr.Error`，而不再静默忽略。需要在多个屏幕间刻意共用同一张回调映射时，可将 `ScreenBuildOptions.IgnoreUnknownCallbacks` 设为 `true`。对于 `type: custom` 节点，请通过 `ScreenBuildOptions.Custom` 按 `kind` 传入构造函数；`BuildScreen` 会以 `*loaderr.Error` 拒绝未注册的 `kind`（同时 `CheckScreen` / `game check` 在传入 `ScreenCheckOptions.Custom`、`assetcheck.Options.Custom` 或 `editorcmd.Options.Custom` 时也会报告 `IssueUnknownCustomKind`）。对于声明了自定义 `shader` 的 `material` 节点，可通过 `ScreenBuildOptions.Shaders` 解析着色器程序，并在运行时通过 `BuiltScreen.Material(id)` 读取或驱动 uniform。
 
 ### 带类型的屏幕绑定（`game generate screen`）
 

@@ -128,9 +128,10 @@ func (b *StyleBox) drawWithState(d *core.Drawing, bounds core.Bounds, state Widg
 	case StyleBoxShader:
 		b.drawShader(d, expanded, x, y, w, h, state, theme)
 	default:
-		if b.Material != nil && b.Material.shadersEnabled(theme) {
-			b.drawFlatShadow(d, x, y, w, h)
-			if b.Material.drawFill(d, expanded, state, 0, false, b.Radius, b.Fill, theme) {
+		if b.Material != nil && b.Material.Mode != UIMaterialShade {
+			if paint, sx, sy, sw, sh, clipR, ok := b.Material.prepareFill(d, expanded, state, 0, false, b.Radius, b.Fill, theme); ok {
+				b.drawFlatShadow(d, x, y, w, h)
+				emitShaderFill(d, paint, sx, sy, sw, sh, clipR)
 				d.Restore()
 				return
 			}
@@ -151,8 +152,9 @@ func (b *StyleBox) drawShader(d *core.Drawing, expanded core.Bounds, x, y, w, h 
 			}
 		}
 		if b.Material.Mode != UIMaterialShade {
-			b.drawFlatShadow(d, x, y, w, h)
-			if b.Material.drawFill(d, expanded, state, 0, false, b.Radius, b.Fill, theme) {
+			if paint, sx, sy, sw, sh, clipR, ok := b.Material.prepareFill(d, expanded, state, 0, false, b.Radius, b.Fill, theme); ok {
+				b.drawFlatShadow(d, x, y, w, h)
+				emitShaderFill(d, paint, sx, sy, sw, sh, clipR)
 				return
 			}
 		}
