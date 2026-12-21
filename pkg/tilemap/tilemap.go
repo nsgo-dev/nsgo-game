@@ -791,6 +791,8 @@ type Tilemap struct {
 	BackgroundColor core.Color
 	// Neighbours lists adjacent or overlapping levels in a multi-level world (populated by LDtk loaders).
 	Neighbours []LevelNeighbour
+	// ParallaxOrigin, when not nil, is the map-local point (relative to Origin) at which parallax layers sit unshifted: a layer moves by (camera center - (Origin + ParallaxOrigin)) * (1 - parallax). When nil, the displacement is measured from world (0, 0). LDtk loaders set it to the level center.
+	ParallaxOrigin *core.Point
 	// Stats, when not nil, counts draw submissions and batch-break reasons for Draw, DrawLayer, DrawImageLayer, and DrawObjectLayer. Draw methods only add to it; call Reset once per frame for per-frame figures. Compiled to nothing under -tags release.
 	Stats *sprite.DrawCounter
 
@@ -1226,7 +1228,7 @@ func (m *Tilemap) DrawObjectLayer(d *core.Drawing, layer *ObjectLayer, cam *Came
 	if layer == nil || !layer.Visible || layer.Opacity <= 0 || isInvisibleTint(layer.TintColor, layer.Tinted) || len(layer.Objects) == 0 {
 		return
 	}
-	offX, offY := effectiveLayerOffset(float32(m.Origin.X)+layer.OffsetX, float32(m.Origin.Y)+layer.OffsetY, layer.ParallaxX, layer.ParallaxY, layer.HasParallax, cam)
+	offX, offY := effectiveLayerOffset(float32(m.Origin.X)+layer.OffsetX, float32(m.Origin.Y)+layer.OffsetY, layer.ParallaxX, layer.ParallaxY, layer.HasParallax, m.parallaxOrigin(), cam)
 
 	hasCam := cam != nil
 	var vbMinX, vbMinY, vbMaxX, vbMaxY float64
@@ -1368,13 +1370,13 @@ func effectiveParallax(px, py float32, hasParallax bool) (float32, float32) {
 	return px, py
 }
 
-func effectiveLayerOffset(ox, oy, px, py float32, hasParallax bool, cam *Camera) (float32, float32) {
+func effectiveLayerOffset(ox, oy, px, py float32, hasParallax bool, parallaxOrigin core.Point, cam *Camera) (float32, float32) {
 	if cam == nil {
 		return ox, oy
 	}
 	px, py = effectiveParallax(px, py, hasParallax)
-	cx := cam.X + cam.shakeX
-	cy := cam.Y + cam.shakeY
+	cx := cam.X + cam.shakeX - float32(parallaxOrigin.X)
+	cy := cam.Y + cam.shakeY - float32(parallaxOrigin.Y)
 	if px != 1 {
 		ox += float32(cx * (1 - px))
 	}
@@ -1382,6 +1384,14 @@ func effectiveLayerOffset(ox, oy, px, py float32, hasParallax bool, cam *Camera)
 		oy += float32(cy * (1 - py))
 	}
 	return ox, oy
+}
+
+// parallaxOrigin returns the world point at which parallax layers sit unshifted: Origin plus ParallaxOrigin when set, or world (0, 0).
+func (m *Tilemap) parallaxOrigin() core.Point {
+	if m.ParallaxOrigin == nil {
+		return core.Point{}
+	}
+	return core.Point{X: m.Origin.X + m.ParallaxOrigin.X, Y: m.Origin.Y + m.ParallaxOrigin.Y}
 }
 
 // DrawImageLayer draws one image layer into d, applying its visibility, opacity, tint, offset, parallax factor, and repeat flags.
@@ -1392,7 +1402,7 @@ func (m *Tilemap) DrawImageLayer(d *core.Drawing, layer *ImageLayer, cam *Camera
 	if layer.Image.URI == "" && len(layer.Image.Data) == 0 && layer.Image.Pixels == nil {
 		return
 	}
-	ox, oy := effectiveLayerOffset(float32(m.Origin.X)+layer.OffsetX, float32(m.Origin.Y)+layer.OffsetY, layer.ParallaxX, layer.ParallaxY, layer.HasParallax, cam)
+	ox, oy := effectiveLayerOffset(float32(m.Origin.X)+layer.OffsetX, float32(m.Origin.Y)+layer.OffsetY, layer.ParallaxX, layer.ParallaxY, layer.HasParallax, m.parallaxOrigin(), cam)
 
 	w, h := layer.Width, layer.Height
 	hasCrop := layer.SourceWidth > 0 && layer.SourceHeight > 0
@@ -1622,7 +1632,7 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 		return
 	}
 	if cache := m.layerCacheFor(layer); cache != nil && !cache.Dirty && cache.Pixels != nil && !layer.IsChunked() {
-		offX, offY := effectiveLayerOffset(float32(m.Origin.X)+layer.OffsetX, float32(m.Origin.Y)+layer.OffsetY, layer.ParallaxX, layer.ParallaxY, layer.HasParallax, cam)
+		offX, offY := effectiveLayerOffset(float32(m.Origin.X)+layer.OffsetX, float32(m.Origin.Y)+layer.OffsetY, layer.ParallaxX, layer.ParallaxY, layer.HasParallax, m.parallaxOrigin(), cam)
 		m.drawCachedLayer(d, layer, cache, cam, offX, offY)
 		return
 	}
@@ -1639,7 +1649,7 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 		return
 	}
 
-	offX, offY := effectiveLayerOffset(float32(m.Origin.X)+layer.OffsetX, float32(m.Origin.Y)+layer.OffsetY, layer.ParallaxX, layer.ParallaxY, layer.HasParallax, cam)
+	offX, offY := effectiveLayerOffset(float32(m.Origin.X)+layer.OffsetX, float32(m.Origin.Y)+layer.OffsetY, layer.ParallaxX, layer.ParallaxY, layer.HasParallax, m.parallaxOrigin(), cam)
 
 	if m.Orientation != OrientationOrthogonal {
 		m.drawProjectedLayer(d, layer, cam, offX, offY)
@@ -1832,7 +1842,7 @@ func (m *Tilemap) drawChunkedLayer(d *core.Drawing, layer *TileLayer, cam *Camer
 	if layer.chunks == nil || len(layer.chunks.chunks) == 0 {
 		return
 	}
-	offX, offY := effectiveLayerOffset(float32(m.Origin.X)+layer.OffsetX, float32(m.Origin.Y)+layer.OffsetY, layer.ParallaxX, layer.ParallaxY, layer.HasParallax, cam)
+	offX, offY := effectiveLayerOffset(float32(m.Origin.X)+layer.OffsetX, float32(m.Origin.Y)+layer.OffsetY, layer.ParallaxX, layer.ParallaxY, layer.HasParallax, m.parallaxOrigin(), cam)
 	if m.Orientation != OrientationOrthogonal {
 		m.drawProjectedLayer(d, layer, cam, offX, offY)
 		return

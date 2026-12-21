@@ -13813,6 +13813,7 @@
 		"Tilemap.BackgroundColor": "BackgroundColor is the optional map or level background color (such as an LDtk level bgColor / __bgColor).",
 		"Tilemap.Neighbours": "Neighbours lists adjacent or overlapping levels in a multi-level world (populated by LDtk loaders).",
 		"Tilemap.Origin": "Origin is the world-space position of the map's local (0, 0) point (typically the top-left corner of cell (0, 0)). Drawing, WorldBounds, TileOrigin, TileToWorld, WorldToTile, TilesInRect, Raycast, and AppendYSortTiles all honor Origin.",
+		"Tilemap.ParallaxOrigin": "ParallaxOrigin, when not nil, is the map-local point (relative to Origin) at which parallax layers sit unshifted: a layer moves by (camera center - (Origin + ParallaxOrigin)) * (1 - parallax). When nil, the displacement is measured from world (0, 0). LDtk loaders set it to the level center.",
 		"Tilemap.Stats": "Stats, when not nil, counts draw submissions and batch-break reasons for Draw, DrawLayer, DrawImageLayer, and DrawObjectLayer. Draw methods only add to it; call Reset once per frame for per-frame figures. Compiled to nothing under -tags release.",
 		"Tileset": "Tileset maps global tile IDs starting at FirstGID to rectangles of a grid image, frames of a sprite.Atlas, or per-tile images of an image-collection tileset.",
 		"Tileset.Animations": "Animations holds tile animations keyed by 0-based local tile ID.",

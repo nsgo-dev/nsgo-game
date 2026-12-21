@@ -140,7 +140,7 @@ func (c *checker) checkTiledTileset(p string) {
 	}
 }
 
-// checkLDtk checks the LDtk project at p: its tileset images and level backgrounds, that no level is saved in a separate file, which tilemap.LoadLDtkAll does not read, and that tilemap.LoadLDtkAll loads it.
+// checkLDtk checks the LDtk project at p: its tileset images, level backgrounds and external level files (.ldtkl), and that tilemap.LoadLDtkAllWith loads it.
 func (c *checker) checkLDtk(p string) {
 	if c.checked[p] {
 		return
@@ -162,15 +162,28 @@ func (c *checker) checkLDtk(p string) {
 			c.imageRef(p, line, dir, rel, "level background")
 		}
 		if rel, line := lvl.str("externalRelPath"); rel != "" {
-			id, _ := lvl.str("identifier")
-			c.problem(p, line, "level %q is saved in a separate file (%q), which tilemap.LoadLDtkAll does not read, so it would load empty; turn off \"Save levels to separate files\" in LDtk", id, rel)
+			c.fileRef(p, line, dir, rel, "external level")
 		}
 	}
 	if c.broken[p] {
 		return
 	}
-	if _, err := tilemap.LoadLDtkAll(data, func(rel string) core.ImageSource { return core.ImageSource{URI: rel} }); err != nil {
+	if _, err := tilemap.LoadLDtkAllWith(data, c.ldtkOptions(dir)); err != nil {
 		c.problem(p, 0, "%v", err)
+	}
+}
+
+// ldtkOptions returns the options to load an LDtk project in dir with: images resolve to their relative paths, and external level files (.ldtkl) are read relative to dir, as LDtk writes them.
+func (c *checker) ldtkOptions(dir string) tilemap.LDtkOptions {
+	return tilemap.LDtkOptions{
+		ResolveImage: func(rel string) core.ImageSource { return core.ImageSource{URI: rel} },
+		LoadExternalLevel: func(rel string) ([]byte, error) {
+			p, err := resolve(dir, rel)
+			if err != nil {
+				return nil, err
+			}
+			return fs.ReadFile(c.fsys, p)
+		},
 	}
 }
 

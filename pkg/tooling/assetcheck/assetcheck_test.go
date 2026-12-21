@@ -327,7 +327,7 @@ func TestBrokenReferencesNameFileAndLine(t *testing.T) {
 		{"map syntax", "maps/level.tmj", `"height": 1,`, `"height": 1,,`, "maps/level.tmj", `"height": 1,,`, "invalid JSON"},
 		{"map does not load", "maps/level.tmj", `"orientation": "orthogonal"`, `"orientation": "round"`, "maps/level.tmj", "", "orientation"},
 		{"ldtk tileset image", "world.ldtk", `"relPath": "atlases/tiles.png"`, `"relPath": "atlases/tile.png"`, "world.ldtk", `"relPath"`, `tileset image "atlases/tile.png": not found`},
-		{"ldtk external level", "world.ldtk", `"identifier": "Level_0",`, `"identifier": "Level_0",` + "\n" + `"externalRelPath": "world/Level_0.ldtkl",`, "world.ldtk", `"externalRelPath"`, `level "Level_0" is saved in a separate file ("world/Level_0.ldtkl"), which tilemap.LoadLDtkAll does not read`},
+		{"ldtk external level", "world.ldtk", `"identifier": "Level_0",`, `"identifier": "Level_0",` + "\n" + `"externalRelPath": "world/Level_0.ldtkl",`, "world.ldtk", `"externalRelPath"`, `external level "world/Level_0.ldtkl": not found`},
 		{"ldtk background", "world.ldtk", `"identifier": "Level_0",`, `"identifier": "Level_0",` + "\n" + `"bgRelPath": "C:/art/bg.png",`, "world.ldtk", `"bgRelPath"`, "is an absolute path"},
 		{"atlas image", "atlases/actors.png", "", "-", "atlases/actors.json", `"image": "actors.png"`, `meta.image "actors.png": not found`},
 		{"atlas image URI", "atlases/actors.json", `"image": "actors.png"`, `"image": "asset:actors.png"`, "atlases/actors.json", `"image": "asset:actors.png"`, "is a URI"},
@@ -560,14 +560,24 @@ func TestUnusableAtlasIsReported(t *testing.T) {
 	}
 }
 
-func TestLDtkExternalLevelIsReported(t *testing.T) {
-	fsys := project(t)
-	fsys["world.ldtk"].Data = []byte(strings.Replace(worldLDtk, `"identifier": "Level_0",`, `"identifier": "Level_0",`+"\n"+`"externalRelPath": "world/Level_0.ldtkl",`, 1))
-	fsys["world/Level_0.ldtkl"] = &fstest.MapFile{Data: []byte(`{"identifier": "Level_0", "layerInstances": []}`)}
-	r := mustCheck(t, fsys)
-	want := lineOf(t, string(fsys["world.ldtk"].Data), "externalRelPath")
-	if len(r.Problems) != 1 || r.Problems[0].File != "world.ldtk" || r.Problems[0].Line != want || !strings.Contains(r.Problems[0].Message, "does not read") {
-		t.Fatalf("want an external level reported at world.ldtk:%d:\n%s", want, problems(r))
+// A project that saves levels in separate .ldtkl files checks clean, including a scene naming one of those levels, and the check reads the .ldtkl file itself.
+func TestLDtkExternalLevelLoads(t *testing.T) {
+	withExternal := func(t *testing.T, ldtkl string) fstest.MapFS {
+		fsys := tilesetProject(t)
+		text := string(fsys["world.ldtk"].Data)
+		if !strings.Contains(text, `"layerInstances": []`) {
+			t.Fatal(`world.ldtk does not contain "layerInstances": []`)
+		}
+		fsys["world.ldtk"].Data = []byte(strings.Replace(text, `"layerInstances": []`, `"externalRelPath": "world/Level_0.ldtkl",`+"\n"+`      "layerInstances": null`, 1))
+		fsys["world/Level_0.ldtkl"] = &fstest.MapFile{Data: []byte(ldtkl)}
+		return fsys
+	}
+	if r := mustCheck(t, withExternal(t, `{"identifier": "Level_0", "pxWid": 32, "pxHei": 16, "layerInstances": []}`)); !r.OK() {
+		t.Fatalf("problems in a project with an external level:\n%s", problems(r))
+	}
+	r := mustCheck(t, withExternal(t, `{"identifier": "Level_0", "layerInstances": [`))
+	if r.OK() || !strings.Contains(problems(r), "Level_0.ldtkl") {
+		t.Fatalf("want the malformed external level reported:\n%s", problems(r))
 	}
 }
 

@@ -29,7 +29,6 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d/csg"
-	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/image/font/sfnt"
 )
@@ -1854,7 +1853,7 @@ func (s *sceneCheck) tilemap(tm *sceneformat.TilemapDoc, steps ...string) {
 			s.checkLDtk(p)
 			if tm.Level != "" && !s.broken[p] {
 				if data, ok := s.readFile(p); ok {
-					if _, err := tilemap.LoadLDtk(data, tm.Level, func(rel string) core.ImageSource { return core.ImageSource{URI: rel} }); err != nil {
+					if _, err := tilemap.LoadLDtkWith(data, tm.Level, s.ldtkOptions(path.Dir(p))); err != nil {
 						// Only a level the project lacks is the level field's fault; any other failure is in the project the source names.
 						field := "source"
 						if errors.Is(err, tilemap.ErrLevelNotFound) {

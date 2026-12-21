@@ -1325,8 +1325,7 @@ func TestLoadLDtkBackgroundAndLayerParallax(t *testing.T) {
 		t.Fatalf("ForegroundEntities parallax = %+v, want (1.5, 0.5, true)", fgEnt)
 	}
 
-	// Verify exact draw ops: background ImageLayer draws first with cropped source rect,
-	// then SkyTiles and FixedLayer shift by cam * (1 - parallax) = cam * ldtkParallaxFactor.
+	// Verify exact draw ops: background ImageLayer draws first with cropped source rect, then SkyTiles and FixedLayer shift by (cam - level center) * ldtkParallaxFactor, with the 64x48 level centered at (32, 24).
 	bgImg := core.ImageSource{URI: "asset:bg/sky.png"}
 	tilesImg := core.ImageSource{URI: "asset:tiles.png"}
 	cam := &tilemap.Camera{X: 100, Y: 40, Width: 400, Height: 400}
@@ -1338,14 +1337,99 @@ func TestLoadLDtkBackgroundAndLayerParallax(t *testing.T) {
 			core.Canvas{TestID: "want", Style: core.Style{Width: core.Pt(400), Height: core.Pt(400)}, Draw: func(d *core.Drawing, _ core.Size) {
 				// Bottom background image layer with cropRect=(4,8,32,24) scaled by (2,1.5) -> (64,36) at (10,20).
 				d.DrawImageFrom(bgImg, 4, 8, 32, 24, 10, 20, 64, 36)
-				// SkyTiles: parallax (0.5, 0.75) -> offset += (100*0.5, 40*0.25) = (50, 10).
-				d.DrawImageFrom(tilesImg, 0, 0, 16, 16, 50, 10, 16, 16)
-				// FixedLayer: parallax (0, 1) -> offset += (100*1, 40*0) = (100, 0).
-				d.DrawImageFrom(tilesImg, 16, 0, 16, 16, 100, 0, 16, 16)
+				// SkyTiles: parallax (0.5, 0.75) -> offset += ((100-32)*0.5, (40-24)*0.25) = (34, 4).
+				d.DrawImageFrom(tilesImg, 0, 0, 16, 16, 34, 4, 16, 16)
+				// FixedLayer: parallax (0, 1) -> offset += ((100-32)*1, (40-24)*0) = (68, 0).
+				d.DrawImageFrom(tilesImg, 16, 0, 16, 16, 68, 0, 16, 16)
 			}},
 		}}
 	})
 	sameOps(t, app.Find("ldtk").Ops, app.Find("want").Ops)
+}
+
+// A parallax layer in a level far from world (0, 0) sits unshifted when the camera centers on that level, as in LDtk, rather than being displaced by the level's distance from the world origin.
+func TestLoadLDtkParallaxIsMeasuredFromLevelCenter(t *testing.T) {
+	raw := []byte(`{
+		"defaultGridSize": 16,
+		"worldLayout": "Free",
+		"defs": {
+			"tilesets": [{"uid": 1, "identifier": "Tiles", "relPath": "tiles.png", "pxWid": 32, "pxHei": 16, "tileGridSize": 16, "__cWid": 2, "__cHei": 1}],
+			"layers": [{"uid": 10, "identifier": "Far", "type": "Tiles", "gridSize": 16, "parallaxFactorX": 0.5, "parallaxFactorY": 0.5, "parallaxScaling": false}]
+		},
+		"levels": [
+			{"identifier": "Start", "uid": 0, "worldX": 0, "worldY": 0, "pxWid": 64, "pxHei": 48, "layerInstances": []},
+			{
+				"identifier": "Far_Level", "uid": 1, "worldX": 4096, "worldY": 512, "pxWid": 64, "pxHei": 48,
+				"layerInstances": [
+					{"__identifier": "Far", "__type": "Tiles", "__cWid": 4, "__cHei": 3, "__gridSize": 16, "__opacity": 1, "__tilesetDefUid": 1, "layerDefUid": 10, "visible": true,
+						"gridTiles": [{"px": [0, 0], "src": [0, 0], "f": 0, "t": 0}]}
+				]
+			}
+		]
+	}`)
+	resolve := func(rel string) core.ImageSource { return core.ImageSource{URI: "asset:" + rel} }
+	m, err := tilemap.LoadLDtk(raw, "Far_Level", resolve)
+	if err != nil {
+		t.Fatalf("LoadLDtk: %v", err)
+	}
+	if m.ParallaxOrigin == nil || *m.ParallaxOrigin != (core.Point{X: 32, Y: 24}) {
+		t.Fatalf("ParallaxOrigin = %v, want (32, 24)", m.ParallaxOrigin)
+	}
+	tilesImg := core.ImageSource{URI: "asset:tiles.png"}
+	centered := &tilemap.Camera{X: 4096 + 32, Y: 512 + 24, Width: 400, Height: 400}
+	right := &tilemap.Camera{X: 4096 + 32 + 20, Y: 512 + 24, Width: 400, Height: 400}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.View{Children: []core.Node{
+			core.Canvas{TestID: "centered", Style: core.Style{Width: core.Pt(200), Height: core.Pt(200)}, Draw: func(d *core.Drawing, _ core.Size) {
+				m.Draw(d, centered)
+			}},
+			core.Canvas{TestID: "right", Style: core.Style{Width: core.Pt(200), Height: core.Pt(200)}, Draw: func(d *core.Drawing, _ core.Size) {
+				m.Draw(d, right)
+			}},
+			core.Canvas{TestID: "wantCentered", Style: core.Style{Width: core.Pt(200), Height: core.Pt(200)}, Draw: func(d *core.Drawing, _ core.Size) {
+				d.DrawImageFrom(tilesImg, 0, 0, 16, 16, 4096, 512, 16, 16)
+			}},
+			core.Canvas{TestID: "wantRight", Style: core.Style{Width: core.Pt(200), Height: core.Pt(200)}, Draw: func(d *core.Drawing, _ core.Size) {
+				// Moving the camera 20 px right moves a factor-0.5 layer 10 px right.
+				d.DrawImageFrom(tilesImg, 0, 0, 16, 16, 4096+10, 512, 16, 16)
+			}},
+		}}
+	})
+	sameOps(t, app.Find("centered").Ops, app.Find("wantCentered").Ops)
+	sameOps(t, app.Find("right").Ops, app.Find("wantRight").Ops)
+}
+
+// LoadLDtk and LoadLDtkAll keep linear-layout levels at Origin (0, 0), as before LoadLDtkWorld learned to place them contiguously.
+func TestLoadLDtkLinearLevelsKeepZeroOrigin(t *testing.T) {
+	for _, layout := range []string{"LinearHorizontal", "LinearVertical"} {
+		t.Run(layout, func(t *testing.T) {
+			raw := []byte(`{
+				"defaultGridSize": 16,
+				"worldLayout": "` + layout + `",
+				"levels": [
+					{"identifier": "Stage_1", "uid": 1, "worldX": -1, "worldY": -1, "pxWid": 640, "pxHei": 480, "layerInstances": []},
+					{"identifier": "Stage_2", "uid": 2, "worldX": -1, "worldY": -1, "pxWid": 640, "pxHei": 480, "layerInstances": []},
+					{"identifier": "Stage_3", "uid": 3, "worldX": -1, "worldY": -1, "pxWid": 320, "pxHei": 240, "layerInstances": []}
+				]
+			}`)
+			m, err := tilemap.LoadLDtk(raw, "Stage_3", nil)
+			if err != nil {
+				t.Fatalf("LoadLDtk: %v", err)
+			}
+			if m.Origin != (core.Point{}) {
+				t.Fatalf("LoadLDtk(Stage_3).Origin = %+v, want (0, 0)", m.Origin)
+			}
+			all, err := tilemap.LoadLDtkAll(raw, nil)
+			if err != nil {
+				t.Fatalf("LoadLDtkAll: %v", err)
+			}
+			for id, lm := range all {
+				if lm.Origin != (core.Point{}) {
+					t.Fatalf("LoadLDtkAll[%s].Origin = %+v, want (0, 0)", id, lm.Origin)
+				}
+			}
+		})
+	}
 }
 
 func TestLoadLDtkEntityIIDAndEntityRef(t *testing.T) {
