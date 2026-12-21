@@ -308,16 +308,7 @@ func BuildNodes3D(doc *SceneDoc, parent *scene3d.Node) (*Nodes3D, error) {
 		layerNodes = append(layerNodes, ln)
 		var linkErr error
 		WalkObjects(l.Objects, func(o, po *ObjectDoc) bool {
-			n := scene3d.NewNode(o.ID)
-			n.Local = ObjectLocalTransform3D(o)
-			n.Visible = o.IsVisible()
-			if o.Layers != 0 {
-				n.Layer = o.Layers
-			}
-			n.UserData = o
-			for _, g := range canonicalGroupList(o.Groups) {
-				n.AddTag(g)
-			}
+			n := NewObjectNode3D(o)
 			out.Objects[o.ID] = n
 			under := ln
 			if po != nil {
@@ -346,6 +337,21 @@ func BuildNodes3D(doc *SceneDoc, parent *scene3d.Node) (*Nodes3D, error) {
 		}
 	}
 	return out, nil
+}
+
+// NewObjectNode3D returns the unattached node BuildNodes3D makes for o alone, without its children: named by o's ID, with o's ObjectLocalTransform3D, visibility and render layers, o's groups as tags, and o as its UserData.
+func NewObjectNode3D(o *ObjectDoc) *scene3d.Node {
+	n := scene3d.NewNode(o.ID)
+	n.Local = ObjectLocalTransform3D(o)
+	n.Visible = o.IsVisible()
+	if o.Layers != 0 {
+		n.Layer = o.Layers
+	}
+	n.UserData = o
+	for _, g := range canonicalGroupList(o.Groups) {
+		n.AddTag(g)
+	}
+	return n
 }
 
 // ObjectLocalTransform3D returns o's 3D transform relative to its parent (or to its layer for a top-level object): position (X, Y, PosZ), rotation RotX then RotY then RotZ about fixed axes (the quaternion Rz * Ry * Rx, matching the editor's 3D viewport), and scale (ScaleX, ScaleY, ScaleZ), clamped to o.Limits when present.

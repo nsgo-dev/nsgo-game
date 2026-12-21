@@ -11,11 +11,16 @@ func (b *Built) AttachMeshColliders() {
 	if b == nil {
 		return
 	}
+	attachMeshColliders(b.Drawables)
+}
+
+// attachMeshColliders gives the node of every drawable in drawables its pick collider, as AttachMeshColliders does.
+func attachMeshColliders(drawables []*Drawable) {
 	soups := make(map[uint32][]math3d.Vec3)
 	uvSoups := make(map[uint32][]math3d.Vec2)
 	var matBuf [render3d.MaxSkinJoints]math3d.Mat4
 	var scratch skinScratch
-	for _, d := range b.Drawables {
+	for _, d := range drawables {
 		if d == nil || d.Node == nil || len(d.Parts) == 0 {
 			continue
 		}

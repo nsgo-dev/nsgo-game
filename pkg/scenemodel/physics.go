@@ -98,6 +98,8 @@ type physicsCheckpoint struct {
 //
 // glTF collider nodes under a skin joint of a body3d object's model, such as a "<bone>-capsulecolonly" capsule per limb, become Hitboxes that follow their joints' animated world transforms (sceneformat.Physics3DHitbox), instead of a part of the object's body frozen in the bind pose.
 //
+// An object its data layers leave loaded but not active gets no body or collider. The world keeps the bodies of the objects active when BuildPhysics runs: build it again after Built.SetDataLayer.
+//
 // settings may be nil (using physics3d defaults, 1/60 s fixed step, and no named layers).
 // resolver may be nil; when non-nil it takes precedence for .physics.yaml materials, glTF models, and *.terrain.yaml heightfields, falling back to any terrains and ModelResolver (such as *Assets) retained on b.
 func BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver sceneformat.AssetResolver) (*Physics, error) {
@@ -134,7 +136,21 @@ func BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver scen
 		builtTerrains: builtTerrains,
 	}
 
-	built3D, err := sceneformat.BuildPhysics3D(&b.Nodes3D, b.objectOrder, settings, compResolver)
+	nodes, order := &b.Nodes3D, b.objectOrder
+	var inactive map[string]bool
+	if b.dataLayers != nil && len(b.dataLayers.inactive) > 0 {
+		// Objects their data layers leave loaded but not active get no body.
+		inactive = b.dataLayers.inactive
+		active := make(map[string]*scene3d.Node, len(b.Objects))
+		for id, n := range b.Objects {
+			if !inactive[id] {
+				active[id] = n
+			}
+		}
+		nodes = &sceneformat.Nodes3D{Layers: b.Layers, Objects: active}
+		order = slices.DeleteFunc(slices.Clone(order), func(id string) bool { return inactive[id] })
+	}
+	built3D, err := sceneformat.BuildPhysics3D(nodes, order, settings, compResolver)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +160,7 @@ func BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver scen
 		b.RefreshCSGColliders()
 		for _, id := range slices.Sorted(maps.Keys(b.CSGColliders)) {
 			tm := b.CSGColliders[id]
-			if tm == nil || len(tm.Triangles) == 0 {
+			if tm == nil || len(tm.Triangles) == 0 || inactive[id] {
 				continue
 			}
 			cp := *tm
