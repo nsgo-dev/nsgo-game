@@ -33,9 +33,12 @@ func TestValidators(t *testing.T) {
 	if err := modsurface.ValidateModModule(validMod); err != nil {
 		t.Fatalf("ValidateModModule(valid): %v", err)
 	}
+	var typedNilFn func() int
 	badMods := []modsurface.ModModule{
 		{Name: "mygame/empty", Capability: "inventory.read"},
 		{Name: "mygame/nonfunc", Capability: "inventory.read", Funcs: map[string]any{"x": 42}},
+		{Name: "mygame/nilfunc", Capability: "inventory.read", Funcs: map[string]any{"x": nil}},
+		{Name: "mygame/typednil", Capability: "inventory.read", Funcs: map[string]any{"x": typedNilFn}},
 		{Name: "mygame/nocap", Funcs: map[string]any{"f": func() {}}},
 		{Name: "mygame/both", Capability: "a.b", Capabilities: []string{"c.d"}, Funcs: map[string]any{"f": func() {}}},
 		{Name: "mygame/dupcaps", Capabilities: []string{"a.b", "a.b"}, Funcs: map[string]any{"f": func() {}}},

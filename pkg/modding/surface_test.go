@@ -324,6 +324,22 @@ func TestSurfaceStageModContributionsAndNames(t *testing.T) {
 		t.Fatalf("Surface mutated after failed staging: %+v", s.HostModules)
 	}
 
+	// Staging a typed-nil function export must fail without mutating s.
+	var typedNilFn func() int
+	_, err = s.StageModContributions(modsurface.Contributions{
+		HostModules: []modding.ModModule{{
+			Name:       "dungeon/typednil",
+			Capability: "inventory.read",
+			Funcs:      map[string]any{"bad": typedNilFn},
+		}},
+	})
+	if !errors.Is(err, modding.ErrInvalidSurface) {
+		t.Fatalf("StageModContributions(typed-nil func) = %v, want ErrInvalidSurface", err)
+	}
+	if len(s.HostModules) != 0 {
+		t.Fatalf("Surface mutated after typed-nil func failure: %+v", s.HostModules)
+	}
+
 	// Staging valid contributions does not mutate s until commit is called.
 	commit, err := s.StageModContributions(modsurface.Contributions{
 		HostCapabilities: []modding.HostCapability{{Name: "quests.read"}},

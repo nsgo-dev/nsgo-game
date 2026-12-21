@@ -727,14 +727,17 @@ func TestStagesMetadata(t *testing.T) {
 	}
 }
 
-// TestNoForbiddenImports verifies that pkg/gameplugin does not directly or transitively import pkg/editor, pkg/mcp, or pkg/tooling/playtest.
+// TestNoForbiddenImports verifies that pkg/gameplugin does not directly or transitively import pkg/editor, pkg/mcp, pkg/tooling/playtest, or pkg/modding (pkg/modding/modsurface is allowed).
 func TestNoForbiddenImports(t *testing.T) {
 	root := filepath.Clean(filepath.Join("..", ".."))
 	const modPrefix = "github.com/nsgo-dev/nsgo-game/"
-	forbidden := []string{
+	forbiddenPrefixes := []string{
 		modPrefix + "pkg/editor",
 		modPrefix + "pkg/mcp",
 		modPrefix + "pkg/tooling/playtest",
+	}
+	forbiddenExact := []string{
+		modPrefix + "pkg/modding",
 	}
 
 	visited := map[string]bool{}
@@ -749,8 +752,13 @@ func TestNoForbiddenImports(t *testing.T) {
 		}
 		visited[pkg] = true
 
-		for _, bad := range forbidden {
+		for _, bad := range forbiddenPrefixes {
 			if pkg == bad || strings.HasPrefix(pkg, bad+"/") {
+				t.Fatalf("pkg/gameplugin transitively imports forbidden package %s", pkg)
+			}
+		}
+		for _, bad := range forbiddenExact {
+			if pkg == bad {
 				t.Fatalf("pkg/gameplugin transitively imports forbidden package %s", pkg)
 			}
 		}

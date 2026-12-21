@@ -187,6 +187,9 @@ func ValidateModModule(mod ModModule) error {
 		if ft == nil || ft.Kind() != reflect.Func {
 			return fmt.Errorf("modding: host module %q export %q is not a function", mod.Name, fnName)
 		}
+		if reflect.ValueOf(fn).IsNil() {
+			return fmt.Errorf("modding: host module %q export %q is a nil function", mod.Name, fnName)
+		}
 	}
 	switch {
 	case mod.Capability != "" && len(mod.Capabilities) > 0:

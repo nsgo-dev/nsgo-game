@@ -506,6 +506,22 @@ func TestInstallModdingConflictsAreAtomic(t *testing.T) {
 				{Name: "dup", API: gameplugin.APIVersion, Components: []sceneformat.ComponentType{{Name: "clean_comp"}}},
 			},
 		},
+		{
+			name: "phase 2 global pixelfx conflict leaves staged ModSurface untouched",
+			fxID: "testmodcol14/fx",
+			plugins: []gameplugin.Plugin{
+				pClean("testmodcol14/fx"),
+				{
+					Name:    "globalcol",
+					API:     gameplugin.APIVersion,
+					PixelFX: map[string]*pixelfx.Effect{"testmodphase2/existing": testModFX("override")},
+				},
+			},
+		},
+	}
+
+	if _, exists := pixelfx.Lookup("testmodphase2/existing"); !exists {
+		pixelfx.Register("testmodphase2/existing", testModFX("existing"))
 	}
 
 	for _, tc := range cases {
@@ -545,6 +561,7 @@ func TestInstallModdingConflictsAreAtomic(t *testing.T) {
 
 func TestInstallModdingValidationErrorsAndCrossPluginCaps(t *testing.T) {
 	noopFn := func() {}
+	var typedNilFn func()
 
 	cases := []struct {
 		name string
@@ -554,6 +571,7 @@ func TestInstallModdingValidationErrorsAndCrossPluginCaps(t *testing.T) {
 		{"reserved module name", gameplugin.Plugin{Name: "ok", API: gameplugin.APIVersion, ModCapabilities: []modding.HostCapability{{Name: "ok.read"}}, ModModules: []modding.ModModule{{Name: "game", Capability: "ok.read", Funcs: map[string]any{"f": noopFn}}}}},
 		{"empty module funcs", gameplugin.Plugin{Name: "ok", API: gameplugin.APIVersion, ModCapabilities: []modding.HostCapability{{Name: "ok.read"}}, ModModules: []modding.ModModule{{Name: "ok/api", Capability: "ok.read"}}}},
 		{"non-func module export", gameplugin.Plugin{Name: "ok", API: gameplugin.APIVersion, ModCapabilities: []modding.HostCapability{{Name: "ok.read"}}, ModModules: []modding.ModModule{{Name: "ok/api", Capability: "ok.read", Funcs: map[string]any{"x": 123}}}}},
+		{"typed-nil func module export", gameplugin.Plugin{Name: "ok", API: gameplugin.APIVersion, ModCapabilities: []modding.HostCapability{{Name: "ok.read"}}, ModModules: []modding.ModModule{{Name: "ok/api", Capability: "ok.read", Funcs: map[string]any{"x": typedNilFn}}}}},
 		{"missing module capability", gameplugin.Plugin{Name: "ok", API: gameplugin.APIVersion, ModModules: []modding.ModModule{{Name: "ok/api", Funcs: map[string]any{"f": noopFn}}}}},
 		{"both capability and capabilities", gameplugin.Plugin{Name: "ok", API: gameplugin.APIVersion, ModCapabilities: []modding.HostCapability{{Name: "ok.a"}, {Name: "ok.b"}}, ModModules: []modding.ModModule{{Name: "ok/api", Capability: "ok.a", Capabilities: []string{"ok.b"}, Funcs: map[string]any{"f": noopFn}}}}},
 		{"undeclared module capability", gameplugin.Plugin{Name: "ok", API: gameplugin.APIVersion, ModModules: []modding.ModModule{{Name: "ok/api", Capability: "missing.cap", Funcs: map[string]any{"f": noopFn}}}}},
