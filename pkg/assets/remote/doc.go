@@ -6,6 +6,5 @@
 // signed, rollback-protected catalogs, HTTP Range resume, and Ed25519
 // verification.
 //
-// Games that load only bundled or local assets through pkg/assets do not import
-// this package and therefore never link net/http or crypto/tls.
+// Games that load only bundled or local assets through pkg/assets do not import this package and therefore never link net/http or crypto/tls. On js/wasm the package itself does not import them either: downloads go through the browser's fetch API, and DLCOptions has no HTTPClient field there.
 package remote

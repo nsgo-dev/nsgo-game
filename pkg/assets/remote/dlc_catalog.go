@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -547,12 +546,11 @@ func (d *DLCManager) FetchCatalog(ctx context.Context, catalogURL string) (*Cata
 				return nil, err
 			}
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, catalogURL, nil)
+		resp, err := d.get(ctx, catalogURL, 0)
 		if err != nil {
-			return nil, fmt.Errorf("assets: dlc: build catalog request: %w", err)
-		}
-		resp, err := d.httpClient.Do(req)
-		if err != nil {
+			if reqErr := (*requestError)(nil); errors.As(err, &reqErr) {
+				return nil, fmt.Errorf("assets: dlc: build catalog request: %w", reqErr.err)
+			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -562,17 +560,17 @@ func (d *DLCManager) FetchCatalog(ctx context.Context, catalogURL string) (*Cata
 			}
 			return d.offlineCatalogFallback(lastErr)
 		}
-		if resp.StatusCode != http.StatusOK {
+		if resp.statusCode != statusOK {
 			statusErr := newHTTPStatusError(resp)
-			_ = resp.Body.Close()
+			_ = resp.body.Close()
 			lastErr = fmt.Errorf("assets: dlc: fetch catalog: %w", statusErr)
 			if statusErr.retryable() && attempt < d.retries {
 				continue
 			}
 			return nil, lastErr
 		}
-		body, err = io.ReadAll(io.LimitReader(resp.Body, maxCatalogBytes+1))
-		_ = resp.Body.Close()
+		body, err = io.ReadAll(io.LimitReader(resp.body, maxCatalogBytes+1))
+		_ = resp.body.Close()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

@@ -42,3 +42,22 @@ func TestParseRetryAfterAndDelayCapping(t *testing.T) {
 		t.Fatalf("retryDelay(10ms, 1, 10h) = %v, want %v", got, maxRetryBackoff)
 	}
 }
+
+// TestParseHTTPDateMatchesNetHTTP pins the local HTTP date parser, which keeps net/http out of web builds, to net/http's ParseTime.
+func TestParseHTTPDateMatchesNetHTTP(t *testing.T) {
+	when := time.Date(2026, 12, 21, 12, 0, 5, 0, time.UTC)
+	for _, s := range []string{
+		when.Format(http.TimeFormat),
+		when.Format(time.RFC850),
+		when.Format(time.ANSIC),
+		"Mon, 21 Dec 2026 12:00:05 UTC",
+		"tomorrow",
+		"",
+	} {
+		want, wantErr := http.ParseTime(s)
+		got, err := parseHTTPDate(s)
+		if !got.Equal(want) || (err == nil) != (wantErr == nil) {
+			t.Errorf("parseHTTPDate(%q) = %v, %v; http.ParseTime = %v, %v", s, got, err, want, wantErr)
+		}
+	}
+}
