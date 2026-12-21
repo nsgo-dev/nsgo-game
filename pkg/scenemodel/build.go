@@ -1260,7 +1260,7 @@ type meshKey struct {
 	subdivide int
 	// csgHash identifies a baked CSG submesh by its subtree hash and prim (material ID).
 	csgHash [32]byte
-	// tangents marks the geometry with the tangents a normal-mapped material needs (#3213).
+	// tangents marks geometry that carries tangents: those a normal-mapped material needs (#3213), or a glTF primitive's TANGENT kept for a material without one (#4101).
 	tangents bool
 	// colors marks a CSG submesh that keeps its vertex colors because its material sets VertexColors (#3705).
 	colors bool
@@ -2668,7 +2668,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 			} else if uvFrom != -1 || len(prim.Normals) == 0 || anyNonZero(primWeights) {
 				written = nil
 			}
-			if mesh, _, err = withNormalMapTangents(mesh, &mat, written); err != nil {
+			if mesh, _, err = withPrimitiveTangents(mesh, &mat, written); err != nil {
 				return nil, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, gm.Name, pi, err)
 			}
 			part := Part{
@@ -2707,7 +2707,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		if uvFrom != -1 || len(prim.Normals) == 0 {
 			written = nil
 		}
-		if mesh, key.tangents, err = withNormalMapTangents(mesh, &mat, written); err != nil {
+		if mesh, key.tangents, err = withPrimitiveTangents(mesh, &mat, written); err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, gm.Name, pi, err)
 		}
 		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Variants: variants, droppedVariants: droppedVariants, Lightmap: plm, meshKey: key, materialKey: matKey, materialName: matName, gltfMatIndexPlus1: gltfMatIdxPlus1}

@@ -20,7 +20,7 @@ Status: implemented
 
 ## Consequences
 
-- A posed, normal-mapped skinned part shades like the same geometry posed rigidly. Posing costs one extra pass over the tangents and one 16-byte-per-vertex buffer write, only for parts that have tangents and only on frames whose joints or morph weights changed. Output stays deterministic: the blend is a fixed sequence of float32 operations.
+- A posed, normal-mapped skinned part shades like the same geometry posed rigidly. Posing costs one extra pass over the tangents and one 16-byte-per-vertex buffer write, only for parts whose material samples a normal or height map (`needsTangents`, so tangents a glTF part keeps without one are not skinned, #4101) and only on frames whose joints or morph weights changed. Output stays deterministic: the blend is a fixed sequence of float32 operations.
 - A node-space (glTF) skin whose joint mirrors still draws with reversed winding, because `partMirrored` consults `partSkinState.mirrored` only for `WorldSpace` skins, so a double-sided material shades it as a back face. The tangent handedness is correct for the vertex data; the winding is a separate issue.
 - Testing: `TestSkinTangentsFollowTheJoints` checks a quarter turn, a mirror and the identity pose directly. `TestSkinnedNormalMapFollowsTheJoint` renders a normal-mapped quad posed by its joint (a quarter turn about its facing axis and a tilt about an oblique axis) and requires it to match the same quad posed rigidly; with the bind-pose tangents, 784 and 675 pixels differed by more than 3.
 - Related: [CPU skinning in scenemodel](../feature/2026-12-05-scenemodel-skinning-3192.md), [skinned vertex colors](../feature/2026-12-07-scenemodel-skinned-vertex-colors-3600.md).
