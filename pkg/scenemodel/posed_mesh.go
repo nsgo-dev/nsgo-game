@@ -5,7 +5,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
-// PosedMesh returns part pi of d as Renderer draws it in the current pose, and the matrix that takes it to world space: the part's Mesh with d's morph weights applied and, when the part is skinned, its vertices moved by the current world transforms of d.Skin's joints, normals and normal-map tangents included. The matrix is d.Node's world matrix, or the identity for a WorldSpace skin, whose posed vertices are already in world space. A rigid part without morph targets, or one at rest, returns its Mesh as is; a posed part gets new position, normal and tangent slices and shares the rest with Mesh. It is for CPU consumers such as an offline path tracer that need the frame the rasterizer draws.
+// PosedMesh returns part pi of d as Renderer draws it in the current pose, and the matrix that takes it to world space: the part's Mesh with d's morph weights applied and, when the part is skinned, its vertices moved by the current world transforms of d.Skin's joints, normals and normal-map tangents included. The matrix is d.Node's world matrix, or the identity for a WorldSpace skin, whose posed vertices are already in world space. A rigid part without morph targets, or one whose current weights and the weights its Mesh was built at are all zero, returns its Mesh as is; a posed part gets new position, normal and tangent slices and shares the rest with Mesh. It is for CPU consumers such as an offline path tracer that need the frame the rasterizer draws.
 func (d *Drawable) PosedMesh(pi int) (render3d.Mesh, math3d.Mat4) {
 	if d == nil || pi < 0 || pi >= len(d.Parts) {
 		return render3d.Mesh{}, math3d.Mat4Identity()
@@ -17,7 +17,8 @@ func (d *Drawable) PosedMesh(pi int) (render3d.Mesh, math3d.Mat4) {
 	p := &d.Parts[pi]
 	m := p.Mesh
 	n := len(m.Positions)
-	if p.morph != nil && anyNonZero(d.morphWeights) {
+	// Mesh holds the shape at the weights the part was built at, so a part built at non-zero weights is evaluated even when the current weights are all zero.
+	if p.morph != nil && (anyNonZero(d.morphWeights) || anyNonZero(p.morph.Weights)) {
 		mm := partMorph(p)
 		pos, nrm := evalMorphMeshCPU(mm, d.morphWeights, nil, nil)
 		if len(pos) == n {
