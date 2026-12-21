@@ -302,11 +302,14 @@ func GuessProfileBoneMap(p BoneProfile, names []string) (BoneMap, []string) {
 // boneRoleAliases lists, per role base (the role without its side, lower case), the bone bases other rig conventions use for it, most specific first. An alias matches only a bone base equal to it, so "leg" names Mixamo's LeftLeg but never LeftUpLeg, and "arm" names LeftArm but never LeftForeArm. Chest prefers the topmost spine bone, the one the neck and shoulders hang from.
 var boneRoleAliases = map[string][]string{
 	"hips":     {"pelvis", "hip"},
-	"chest":    {"upperchest", "spine2", "spine03", "spine02", "spine1"},
-	"upperarm": {"arm"},
-	"lowerarm": {"forearm", "elbow"},
-	"upperleg": {"upleg", "thigh"},
-	"lowerleg": {"leg", "shin", "calf", "knee"},
+	"spine":    {"lowerback", "abdomen", "waist"},
+	"chest":    {"upperchest", "spine2", "spine03", "spine02", "spine1", "upperback", "thorax", "torso"},
+	"upperarm": {"arm", "humerus"},
+	"lowerarm": {"forearm", "elbow", "radius"},
+	"hand":     {"wrist"},
+	"upperleg": {"upleg", "thigh", "femur", "hip"},
+	"lowerleg": {"leg", "shin", "calf", "knee", "tibia"},
+	"foot":     {"ankle"},
 }
 
 // quadrupedRoleAliases is boneRoleAliases for the quadruped profile, keyed by role base without its side ("frontupperleg"): humanoid-style names of the legs, paws and shoulder blades.

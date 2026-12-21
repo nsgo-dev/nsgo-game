@@ -2,6 +2,7 @@ package anim3d
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -271,6 +272,15 @@ func (r *Rig) BoneName(index int) string {
 		return ""
 	}
 	return r.names[index]
+}
+
+// BoneNames returns a copy of every joint's name in joint-index order, ready
+// to pass to GuessBoneMap or GuessProfileBoneMap.
+func (r *Rig) BoneNames() []string {
+	if r == nil {
+		return nil
+	}
+	return slices.Clone(r.names)
 }
 
 // Parent returns the parent joint index of index, or -1 for roots or out-of-range indices.

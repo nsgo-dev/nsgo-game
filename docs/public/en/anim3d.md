@@ -158,6 +158,21 @@ if err != nil {
 graph, err := anim3d.BuildGraphWithLibrary(ag, heroDoc, clips)
 ```
 
+### Loading BVH motion-capture files
+
+`anim3d.LoadBVH(r)` and `anim3d.LoadBVHFS(fsys, path)` (plus `LoadBVHWithOptions` / `LoadBVHFSWithOptions` with `BVHOptions{Scale, ClipName}`) parse Biovision Hierarchy (`.bvh`) captures directly into a `*Rig` and `*Clip` without Blender conversion:
+
+```go
+bvhRig, bvhClip, err := anim3d.LoadBVHFSWithOptions(fsys, "mocap/walk.bvh", anim3d.BVHOptions{Scale: 0.01})
+if err != nil {
+	return err
+}
+bvhMap, _ := anim3d.GuessBoneMap(bvhRig.BoneNames())
+heroClip, err := anim3d.Retarget(bvhClip, bvhRig, heroRig, &bvhMap, &heroMap, anim3d.RetargetOptions{})
+```
+
+Each `ROOT` and `JOINT` becomes a `Rig` bone with its `OFFSET` rest transform (multiplied by `Scale`, default `1`), while `End Site` tips are validated and omitted. Arbitrary `CHANNELS` orders (`ZXY`, `ZYX`, `XYZ`, `YXZ`, `YZX`, `XZY`, partial channels, and 6-channel non-root joints) compose intrinsic degree rotations in exact listed order into shortest-arc hemisphere-continuous `math3d.Quat` keyframes, and position channels add to the joint's `OFFSET`. `LoadBVHFS` defaults `Clip.Name` to the file's base name without its extension so clips plug straight into `Library`, `StateMachine`, and `Retarget`. Malformed, truncated, or out-of-bounds inputs return `*loaderr.Error` values wrapping `ErrBVH`.
+
 ### Spring bones
 
 Simulate secondary motion for hair, tails, ears, capes, and soft accessories after animation and IK using deterministic, zero-allocation fixed-step Verlet integration (`anim3d.NewSpringBones`) or directly from a glTF/VRM model's `VRMC_springBone` 1.0 extension (`anim3d.SpringBonesFromGLTF`):
