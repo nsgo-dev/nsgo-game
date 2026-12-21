@@ -101,7 +101,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/physics3d` | Experimental | NSGo-free 3D rigid bodies, shapes, raycasts, sweeps, deterministic graph-colored parallel XPBD soft bodies (`SoftWorld.Workers`) and character movement |
 | `game/pkg/physics3d/gpuxpbd` | Experimental | Opt-in WGSL GPU compute XPBD cloth/softbody solver (`GPUSoftSim`) writing positions and smooth normals directly into a renderable GPU vertex buffer with zero per-frame CPU readbacks and automatic CPU fallback |
 | `game/pkg/physics3d/physics3ddebug` | Experimental | NSGo `core.Drawing` wireframe/contact/ray/soft-body debug overlay and `Project` for `physics3d` (no-op under `-tags release`) |
-| `game/pkg/physics3d/physics3dgltf` | Experimental | Static colliders, triangle meshes and one body's compound shape built from `gltf` collider nodes for `physics3d` |
+| `game/pkg/physics3d/physics3dgltf` | Experimental | Static colliders, triangle meshes and one body's compound shape built from `gltf` collider nodes for `physics3d`, and the bodies, colliders and joints of `KHR_physics_rigid_bodies` |
 | `game/pkg/world3d` | Experimental | NSGo-free heightmap terrain, 3D `GridMap`, foliage and floating-origin chunk streaming |
 | `game/pkg/world3d/csg` | Experimental | Pure-Go BSP CSG booleans (`union`, `intersection`, `subtract`), parametric shapes, polygon Depth/Spin/Path extrusion, `TriMeshCollider` and `.glb` baking |
 | `game/pkg/world3d/tilemapstream` | Experimental | Bridges `world3d.ChunkStreamer` onto sparse chunked `tilemap.TileLayer`s with background loading and persistence |

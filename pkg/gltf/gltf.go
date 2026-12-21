@@ -366,13 +366,14 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 	if err := doc.ComputeWorldMatrices(); err != nil {
 		return nil, jsonData, loaderr.Errorf("nodes", fixGLTF, "%w", err)
 	}
-	validatedSpringBone := false
+	validatedSpringBone, validatedPhysics := false, false
 	for i, ext := range doc.ExtensionsRequired {
 		switch ext {
 		case "KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_materials_ior", extMaterialsClearcoat, extMaterialsTransmission, extMaterialsSheen, extMaterialsDiffuseTransmission, extMaterialsVolume, ExtVRMCMaterialsMToon, extTextureBasisU, ExtTextureWebP,
 			extTextureTransform, extMaterialsVariants, "KHR_mesh_quantization",
 			extDraco, extMeshoptEXT, extMeshoptKHR, ExtMOZLightmap, ExtLightmap, extLightsPunctual, ExtMSFTLOD,
-			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider, ExtVRMCVRM, ExtMaterialsPBRSpecularGlossiness, ExtAnimationPointer, ExtXMPJSONLD:
+			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider, ExtVRMCVRM, ExtMaterialsPBRSpecularGlossiness, ExtAnimationPointer, ExtXMPJSONLD,
+			ExtPhysicsRigidBodies, ExtImplicitShapes:
 			if (ext == ExtVRMCSpringBone || ext == ExtVRMCSpringBoneExtendedCollider) && !validatedSpringBone {
 				validatedSpringBone = true
 				if _, err := doc.SpringBone(); err != nil {
@@ -381,6 +382,12 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 			}
 			if ext == ExtVRMCVRM && doc.VRM == nil {
 				return nil, jsonData, loaderr.Errorf(loaderr.Path("extensionsRequired", i), fixVRMCVRM, "gltf: %s is listed in extensionsRequired but missing from root extensions", ExtVRMCVRM)
+			}
+			if (ext == ExtPhysicsRigidBodies || ext == ExtImplicitShapes) && !validatedPhysics {
+				validatedPhysics = true
+				if _, err := doc.PhysicsRigidBodies(); err != nil {
+					return nil, jsonData, err
+				}
 			}
 		default:
 			// Loading without it would silently substitute zeros or defaults for the data the extension supplies (other texture or mesh compression…).

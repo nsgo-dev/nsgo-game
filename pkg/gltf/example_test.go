@@ -230,3 +230,35 @@ func ExampleTexture_ImageIndex() {
 	// 1
 	// 2
 }
+
+// PhysicsRigidBodies reads the draft KHR_physics_rigid_bodies extension: which nodes move as rigid bodies, their colliders and the joints between them.
+func ExampleDocument_PhysicsRigidBodies() {
+	doc, err := gltf.Load([]byte(`{
+		"asset": {"version": "2.0"},
+		"extensions": {
+			"KHR_implicit_shapes": {"shapes": [{"type": "box", "box": {"size": [1, 2, 0.05]}}]},
+			"KHR_physics_rigid_bodies": {"physicsJoints": [{"limits": [{"angularAxes": [1], "min": 0, "max": 1.92}]}]}
+		},
+		"nodes": [
+			{"name": "Frame", "extensions": {"KHR_physics_rigid_bodies": {"joint": {"connectedNode": 1, "joint": 0}}}},
+			{"name": "Door", "extensions": {"KHR_physics_rigid_bodies": {
+				"motion": {"mass": 20}, "collider": {"geometry": {"shape": 0}}}}}
+		]
+	}`), nil)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	p, err := doc.PhysicsRigidBodies()
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	door := p.Node(1)
+	fmt.Printf("%s: mass=%.0f shape=%s\n", doc.Nodes[1].Name, door.Motion.Mass, p.Shapes[door.Collider.Geometry.Shape].Type)
+	limit := p.Joints[p.Node(0).Joint.Joint].Limits[0]
+	fmt.Printf("hinge about axis %d from %.2f to %.2f rad\n", limit.AngularAxes[0], limit.Min, limit.Max)
+	// Output:
+	// Door: mass=20 shape=box
+	// hinge about axis 1 from 0.00 to 1.92 rad
+}
