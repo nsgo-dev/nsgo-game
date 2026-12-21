@@ -301,6 +301,10 @@ CSG 根对象（不在组合节点内的组合节点或形状）可以设置 `su
 
 `text` 是要绘制的文字，`\n` 另起一行；`fontSize` 是以世界单位计的字号（em 高度），`depth` 是沿 Z 轴的挤出厚度，以对象为中心；`align` 取 `left`（默认）、`center` 或 `right`，决定每一行相对对象原点的位置，原点位于第一行的基线上；`lineSpacing` 是以世界单位计的行距（基线之间的距离），为 0 时使用字体自身的行高；`segments` 是轮廓上每段曲线被拆成的直线段数（默认 4，最多 16）。`font` 指定项目中的 `.ttf` 或 `.otf` 文件，通过 `scenemodel.BytesResolver`（例如 `scenemodel.Assets`）读取；不设置时使用引擎自带的 Go Regular。字形保留其中的孔洞（O 或 B 的字怀）和字体的字距调整。`sceneformat.Validate` 会在对应字段报告空的 `text`、非正的 `fontSize` 或 `depth`、为负或非有限值的 `lineSpacing`、未知的 `align`，以及不是项目内 `.ttf` 或 `.otf` 相对路径的 `font`；`game check` 还会报告不存在或无法解析的 `font` 文件，并在 `csg.text` 报告字体中没有字形的字符，这些都是 `scenemodel.Build` 会拒绝的情况。修改文字、上述任一字段或字体文件都会重建缓存的网格，字体文件被移动时 `game mv` 会改写 `csg.font`。每个字形各自是一个封闭实体，而 CSG 引擎会把相距小于 0.0001 世界单位的顶点焊接在一起，所以字号很小时可能丢失比这更细的细节：Go Regular 在 `fontSize` 不小于 0.5 时保持封闭。在代码中使用 `csg.Text` 时，`Build` 对无效输入返回 `ErrInvalidInput`（缺少字形时为 `*csg.TextRuneError`），对展平后超过 65,536 个轮廓点的文字返回 `ErrComplexityLimit`。
 
+### 运行时平面切分与 Voronoi 破碎
+
+`csg.SliceMesh` 与 `csg.SliceResult` 可沿任意 `math3d.Plane`（`Normal·p + D = 0`）在 `float64` 精度下将封闭的 `mesh3d.Mesh` 或多材质 `csg.Result` 切分为封闭的 `front` 与 `back` 两半。跨面三角形会插值位置、法线、UV 与线性顶点颜色；切口截面会自动缝合有向边界环、按奇偶嵌套分类外轮廓与孔洞（支持空心或多连通网格）、桥接孔洞并在 `float64` 中耳切三角化，同时赋予平面截面 UV（按 `CapUVScale` 缩放或归一化到 `[0, 1]`）与可配置的 `InteriorMaterialID`。`csg.FractureVoronoi` 与 `csg.FractureVoronoiResult` 将封闭网格按各 Voronoi 单元的垂直平分半空间裁剪为互不重叠的封闭碎片（可配合 `csg.GenerateVoronoiSites` 在 AABB 内按种子确定性生成站位点），返回以体积质心 `Offset` 为局部原点的 `FractureShard`（或通过 `KeepWorldSpace` 保留世界坐标），并附带精确的 `Volume`、`Bounds`、`MaterialIDs` 与 `SiteIndex`。
+
 ## 为实例化渲染提供数据
 
 `FoliageField.CollectVisible` 和 `GridMap.BuildInstances` 返回分组变换。将每组数据写入 `render3d.InstanceBuffer`，再为对应的 `GPUMesh` 绘制一次。植被的 `Fade` 可写入实例自定义 `vec4`，材质无需逐对象更新 uniform 就能淡出远处实例。
