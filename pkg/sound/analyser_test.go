@@ -216,6 +216,7 @@ func TestAnalyserExponentialSmoothing(t *testing.T) {
 		t.Run(fmt.Sprintf("alpha_%.1f", alpha), func(t *testing.T) {
 			a := sound.NewAnalyser(sound.AnalyserOptions{
 				FFTSize:      n,
+				HopSize:      n, // one smoothing step per n-frame Push
 				SampleRate:   sr,
 				Channels:     1,
 				Window:       sound.WindowRect,
@@ -262,6 +263,54 @@ func TestAnalyserExponentialSmoothing(t *testing.T) {
 				prev = gotLin
 			}
 		})
+	}
+}
+
+// The spectrum and its smoothing must advance on fixed HopSize boundaries of the stream, so splitting the same audio into different block sizes yields bit-identical results.
+func TestAnalyserSmoothingIndependentOfBlockSize(t *testing.T) {
+	const sr = 48000
+	const ch = 2
+	const n = 512
+	const total = 8*n + 300
+
+	// Tone that switches frequency and level halfway so smoothing state matters.
+	sig := make([]float32, total*ch)
+	for f := range total {
+		freq, amp := 16.0*sr/n, 0.5
+		if f >= total/2 {
+			freq, amp = 40.0*sr/n, 0.2
+		}
+		s := float32(amp * math.Sin(2*math.Pi*freq*float64(f)/sr))
+		sig[f*ch] = s
+		sig[f*ch+1] = s
+	}
+
+	run := func(chunkFrames int) ([]float32, []float32) {
+		a := sound.NewAnalyser(sound.AnalyserOptions{
+			FFTSize:    n,
+			HopSize:    n / 4,
+			SampleRate: sr,
+			Channels:   ch,
+			Smoothing:  0.8,
+		})
+		for off := 0; off < total; off += chunkFrames {
+			end := min(off+chunkFrames, total)
+			a.Push(sig[off*ch : end*ch])
+		}
+		return a.FrequencyDataDB(nil), a.FrequencyData(nil)
+	}
+
+	wantDB, wantNorm := run(total)
+	if b, _ := peakBinOf(wantDB); b != 40 {
+		t.Fatalf("single-push peak bin = %d, want 40", b)
+	}
+	for _, chunk := range []int{1, 64, 100, 128, 256, 777, 2048} {
+		gotDB, gotNorm := run(chunk)
+		for k := range wantDB {
+			if math.Float32bits(gotDB[k]) != math.Float32bits(wantDB[k]) || math.Float32bits(gotNorm[k]) != math.Float32bits(wantNorm[k]) {
+				t.Fatalf("chunk=%d bin %d: db=%v norm=%v, want db=%v norm=%v (single push)", chunk, k, gotDB[k], gotNorm[k], wantDB[k], wantNorm[k])
+			}
+		}
 	}
 }
 
