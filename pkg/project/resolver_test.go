@@ -31,6 +31,7 @@ var (
 	_ sceneformat.MaterialResolver        = (*project.Resolver)(nil)
 	_ sceneformat.PhysicsMaterialResolver = (*project.Resolver)(nil)
 	_ sceneformat.FileResolver            = (*project.Resolver)(nil)
+	_ sceneformat.ImageResolver           = (*project.Resolver)(nil)
 	_ editor.AtlasLister                  = (*project.Resolver)(nil)
 )
 

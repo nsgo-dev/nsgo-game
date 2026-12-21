@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/internal/projectwalk"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -20,11 +21,11 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// Resolver loads a project's assets from its files, as the scene editor and the game read them: the sprite atlases, scene files, materials, physics materials, YAML tilesets and Tiled and LDtk maps a scene names. It is a sceneformat.AssetResolver that also implements sceneformat.SceneResolver, sceneformat.MaterialResolver, sceneformat.PhysicsMaterialResolver and sceneformat.FileResolver, and it lists the project's atlases (AtlasNames) for the editor's asset browser.
+// Resolver loads a project's assets from its files, as the scene editor and the game read them: the sprite atlases, scene files, materials, physics materials, YAML tilesets and Tiled and LDtk maps a scene names. It is a sceneformat.AssetResolver that also implements sceneformat.SceneResolver, sceneformat.MaterialResolver, sceneformat.PhysicsMaterialResolver, sceneformat.FileResolver and sceneformat.ImageResolver, and it lists the project's atlases (AtlasNames) for the editor's asset browser.
 //
 // A scene names an atlas the way `game check` (package assetcheck) finds it: the name is the path of an atlas JSON file without its .json extension, either from the project root or as the file's base name, and when several atlases match, the one nearest the scene wins (NearestAtlases). An atlas JSON is a JSON file with top-level frames and meta objects, as TexturePacker and Aseprite export them; its meta.image is read from the project relative to the JSON file, so the atlas draws the project's own image. Scene files, materials, tilesets and tilemap sources are paths from the project root.
 //
-// The walk for atlases skips the directories the go command skips (names starting with "." or "_", and testdata) and the directories of other projects, those holding a game.yaml, nsgo.yaml or go.mod of their own. A Resolver lists the atlases and parses each one once, then serves them until Refresh; scene files and the files ReadFile reads are read again on every request, so a scene saved since is seen at once. A Resolver is safe for use by multiple goroutines.
+// The walk for atlases skips the directories the go command skips (names starting with "." or "_", and testdata) and the directories of other projects, those holding a game.yaml, nsgo.yaml or go.mod of their own. A Resolver lists the atlases and parses each one once, then serves them until Refresh; scene files and the files ReadFile reads are read again on every request, and the images Image reads again once their size or modification time changes, so a scene or image saved since is seen at once. A Resolver is safe for use by multiple goroutines.
 type Resolver struct {
 	files *projectFiles
 	// dir is the slash-separated directory, from the project root, that atlases are found nearest to: "." for the root.
@@ -45,6 +46,8 @@ type projectFiles struct {
 	listErr    error
 	// atlases caches each atlas file loaded, or why it did not load, by path.
 	atlases map[string]loadedAtlas
+	// images caches each image Image read, by path, with the file's size and modification time then.
+	images map[string]loadedImage
 	// ldtkLoaded caches LDtkOptions read from game.yaml until Refresh.
 	ldtkLoaded bool
 	ldtkOpts   tilemap.LDtkOptions
@@ -59,12 +62,20 @@ type loadedAtlas struct {
 	err   error
 }
 
+// loadedImage is an image file Image read, with the size and modification time it had then.
+type loadedImage struct {
+	size    int64
+	modTime time.Time
+	src     core.ImageSource
+}
+
 // NewResolver returns a Resolver over fsys, the project's files with paths from its root, such as os.DirFS of the directory holding game.yaml. It finds atlases nearest the project root; ForScene returns one that finds them nearest a scene.
 func NewResolver(fsys fs.FS) *Resolver {
 	return &Resolver{files: &projectFiles{
 		fsys:      fsys,
 		materials: resource.NewLibrary(fsys),
 		atlases:   make(map[string]loadedAtlas),
+		images:    make(map[string]loadedImage),
 	}, dir: "."}
 }
 
@@ -77,7 +88,7 @@ func (r *Resolver) ForScene(scenePath string) *Resolver {
 	return &Resolver{files: r.files, dir: dir}
 }
 
-// Refresh forgets the atlases, materials and physics materials r has listed and loaded, so the next request reads the project's files again: call it after the project's atlases or material files change on disk. It is shared with every Resolver ForScene returned. Until then every scene that names one material file gets the same value.
+// Refresh forgets the atlases, images, materials and physics materials r has listed and loaded, so the next request reads the project's files again: call it after the project's atlases or material files change on disk. It is shared with every Resolver ForScene returned. Until then every scene that names one material file gets the same value.
 func (r *Resolver) Refresh() {
 	f := r.files
 	f.mu.Lock()
@@ -86,6 +97,7 @@ func (r *Resolver) Refresh() {
 	f.ldtkLoaded, f.ldtkOpts = false, tilemap.LDtkOptions{}
 	f.visLoaded, f.visLayers = false, nil
 	clear(f.atlases)
+	clear(f.images)
 	f.materials = resource.NewLibrary(f.fsys)
 }
 
@@ -228,9 +240,45 @@ func (f *projectFiles) library() *resource.Library {
 	return f.materials
 }
 
-// ReadFile reads the file at p, a slash-separated path from the project root, so that sceneformat.Build reads through it the YAML tilesets layered tilemaps name and the Tiled and LDtk maps tilemap sources name, with the tilesets those refer to, and the editor's tile palette lists their tiles, as sceneformat.FSAssets does. Their images are left as URIs, as FSAssets leaves them.
+// ReadFile reads the file at p, a slash-separated path from the project root, so that sceneformat.Build reads through it the YAML tilesets layered tilemaps name and the Tiled and LDtk maps tilemap sources name, with the tilesets those refer to, and the editor's tile palette lists their tiles, as sceneformat.FSAssets does. Image loads their images.
 func (r *Resolver) ReadFile(p string) ([]byte, error) {
 	return fs.ReadFile(r.files.fsys, p)
+}
+
+// Image returns the image file at p, a slash-separated path from the project root, as core.ImageSource{URI: p, Data: its bytes}, implementing sceneformat.ImageResolver: sceneformat.Build loads through it the images of YAML tilesets, Tiled and LDtk maps and the textures of line2d, polygon2d and light2d components, so a headless render of the built scene (sceneformat.RenderBuilt, softraster) draws them without being handed the images, and keeps p as the URI that saving a map writes back. A path that names no file of the project gives core.ImageSource{URI: p}, as a resolver without Image does, so a missing image draws nothing rather than failing the build (`game check` reports it); other errors reading the file are returned.
+//
+// Image reads a file once and returns the same bytes again while the file keeps its size and modification time, until Refresh, so callers that ask every frame, such as the editor's tile palette, neither read the file again nor hand the renderer new bytes to decode.
+func (r *Resolver) Image(p string) (core.ImageSource, error) {
+	uri := core.ImageSource{URI: p}
+	if !fs.ValidPath(p) {
+		return uri, nil
+	}
+	f := r.files
+	info, err := fs.Stat(f.fsys, p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return uri, nil
+	}
+	if err != nil {
+		return core.ImageSource{}, err
+	}
+	f.mu.Lock()
+	l, ok := f.images[p]
+	f.mu.Unlock()
+	if ok && l.size == info.Size() && l.modTime.Equal(info.ModTime()) {
+		return l.src, nil
+	}
+	data, err := fs.ReadFile(f.fsys, p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return uri, nil
+	}
+	if err != nil {
+		return core.ImageSource{}, err
+	}
+	src := core.ImageSource{URI: p, Data: data}
+	f.mu.Lock()
+	f.images[p] = loadedImage{size: info.Size(), modTime: info.ModTime(), src: src}
+	f.mu.Unlock()
+	return src, nil
 }
 
 // LDtkOptions returns the tilemap.LDtkOptions derived from game.yaml's physics.ldtkIntGrid section, if present,
