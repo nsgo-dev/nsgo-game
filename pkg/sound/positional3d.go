@@ -258,8 +258,8 @@ func (l Listener3D) Spatialize(pos Vec3, opts Spatial3DOptions) Spatial3D {
 		}
 	}
 
-	// Rear head-shadow attenuation when behind the listener (skipped in SpatialModeHRTF because
-	// the HRIR transfer function models rear pinna and head-shadow attenuation directly).
+	// Rear head-shadow attenuation when behind the listener (skipped in SpatialModeHRTF or PanningHRTF
+	// because the HRIR transfer function models rear pinna and head-shadow attenuation directly).
 	var front float64
 	rearFactor := 1.0
 	if hasDir {

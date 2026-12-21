@@ -36,6 +36,9 @@ type PanningModel uint8
 
 const (
 	// PanningEqualPower uses equal-power stereo panning with head-shadow rear attenuation (the default).
+	// On Spatial3DOptions (where it is the zero value), PanningEqualPower inherits Listener3D.SpatialMode
+	// and Mixer.SpatialMode (so Spatial3DOptions.PanningModel is opt-in HRTF), whereas
+	// SoftwareVoice.SetPanningModel(PanningEqualPower) selects equal-power stereo directly.
 	PanningEqualPower PanningModel = iota
 	// PanningHRTF uses pure-Go binaural HRTF spatialization with Woodworth-Schlosberg
 	// fractional-delay ITD, frequency-dependent contralateral head-shadow ILD, and

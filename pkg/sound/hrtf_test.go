@@ -1477,3 +1477,356 @@ func TestPlayback3DPerSourcePanningHRTFAndLiveSetListener3DDistanceLowPass(t *te
 		t.Fatalf("realtime render with PanningHRTF + distance LPF allocated %v times/run, want 0", allocs)
 	}
 }
+
+func TestSoftwareVoiceAndPlayback3DLiveModeCrossfadeMuteAndSVFStability(t *testing.T) {
+	const sr = 48000
+	const blockFrames = 128
+
+	// 1. Live PanningHRTF <-> PanningEqualPower transitions on SoftwareVoice: click-free in both
+	//    directions (including mid-crossfade reversal) with zero heap allocations.
+	{
+		sv := sound.NewSoftwareVoice(sr, 2)
+		sv.SetDirection(60, 15)
+		sv.SetPan(0.6)
+		sv.SetGain(0.8)
+		sv.SetPanningModel(sound.PanningEqualPower)
+		sv.Reset()
+
+		phase := 0.0
+		phaseInc := 2.0 * math.Pi * 440.0 / float64(sr)
+		blk := make([]float32, blockFrames*2)
+		fill := func(frames int) {
+			for f := range frames {
+				s := float32(0.5 * math.Sin(phase))
+				blk[f*2], blk[f*2+1] = s, s
+				phase += phaseInc
+			}
+		}
+
+		// Warm up in EqualPower.
+		for range 4 {
+			fill(blockFrames)
+			sv.Process(blk)
+		}
+		prevL, prevR := blk[(blockFrames-1)*2], blk[(blockFrames-1)*2+1]
+		measureTransition := func(label string, blocks int) {
+			t.Helper()
+			var maxJump float64
+			for b := range blocks {
+				fill(blockFrames)
+				sv.Process(blk)
+				for f := range blockFrames {
+					l, r := blk[f*2], blk[f*2+1]
+					if math.IsNaN(float64(l)) || math.IsInf(float64(l), 0) || math.IsNaN(float64(r)) || math.IsInf(float64(r), 0) {
+						t.Fatalf("%s block %d frame %d non-finite (%v, %v)", label, b, f, l, r)
+					}
+					maxJump = max(maxJump, max(math.Abs(float64(l-prevL)), math.Abs(float64(r-prevR))))
+					prevL, prevR = l, r
+				}
+			}
+			if maxJump > 0.12 {
+				t.Fatalf("%s max sample-to-sample jump = %.4f, want <= 0.12", label, maxJump)
+			}
+		}
+
+		// EqualPower -> HRTF (warm ring, no zero gap).
+		sv.SetPanningModel(sound.PanningHRTF)
+		measureTransition("SoftwareVoice EqualPower->HRTF", 6)
+
+		// HRTF -> EqualPower (no dropout to zero).
+		sv.SetPanningModel(sound.PanningEqualPower)
+		measureTransition("SoftwareVoice HRTF->EqualPower", 6)
+
+		// Mid-crossfade reversal (EqualPower -> HRTF -> EqualPower after 32 frames).
+		sv.SetPanningModel(sound.PanningHRTF)
+		fill(32)
+		sv.Process(blk[:32*2])
+		for f := range 32 {
+			l, r := blk[f*2], blk[f*2+1]
+			if jump := max(math.Abs(float64(l-prevL)), math.Abs(float64(r-prevR))); jump > 0.12 {
+				t.Fatalf("mid-fade start frame %d jump = %.4f, want <= 0.12", f, jump)
+			}
+			prevL, prevR = l, r
+		}
+		sv.SetPanningModel(sound.PanningEqualPower)
+		measureTransition("SoftwareVoice mid-fade reversal HRTF->EqualPower", 6)
+
+		// Zero allocations while toggling PanningModel live.
+		var toggle int
+		if allocs := testing.AllocsPerRun(100, func() {
+			toggle++
+			if toggle%2 == 0 {
+				sv.SetPanningModel(sound.PanningHRTF)
+			} else {
+				sv.SetPanningModel(sound.PanningEqualPower)
+			}
+			sv.Process(blk)
+		}); allocs != 0 {
+			t.Fatalf("SoftwareVoice live PanningModel toggle allocated %v times/run, want 0", allocs)
+		}
+	}
+
+	// 2. Realtime Playback3D.SetOptions and Mixer.SetHeadphoneMode live toggling (both directions): click-free.
+	{
+		_, mixer, out := startRealtimeMixer(t, sound.SoftwareOutputOptions{
+			SampleRate:  sr,
+			Channels:    2,
+			BlockFrames: blockFrames,
+		})
+		l := sound.Listener3D{
+			Position: sound.V3(0, 0, 0),
+			Forward:  sound.V3(0, 0, -1),
+			Up:       sound.V3(0, 1, 0),
+		}
+		mixer.SetListener3D(l)
+		toneFX := mixer.PCMEffect(makeSinePCM(480, 0.5, 4800, sr, 1), "sfx", 8)
+		pb := toneFX.Play3D(sound.V3(5, 0, -3), audio.Voice{Loop: true, Volume: 0.8}, sound.Spatial3DOptions{
+			PanningModel: sound.PanningEqualPower,
+		})
+		defer pb.Stop()
+
+		buf := make([]float32, blockFrames*2)
+		for range 4 {
+			out.render(buf)
+		}
+		prevL, prevR := buf[(blockFrames-1)*2], buf[(blockFrames-1)*2+1]
+		checkRT := func(label string) {
+			t.Helper()
+			var maxJump float64
+			for range 6 {
+				out.render(buf)
+				for f := range blockFrames {
+					cl, cr := buf[f*2], buf[f*2+1]
+					maxJump = max(maxJump, max(math.Abs(float64(cl-prevL)), math.Abs(float64(cr-prevR))))
+					prevL, prevR = cl, cr
+				}
+			}
+			if maxJump > 0.12 {
+				t.Fatalf("%s max sample jump = %.4f, want <= 0.12", label, maxJump)
+			}
+		}
+
+		pb.SetOptions(sound.Spatial3DOptions{PanningModel: sound.PanningHRTF})
+		checkRT("Playback3D SetOptions EqualPower->HRTF")
+		pb.SetOptions(sound.Spatial3DOptions{PanningModel: sound.PanningEqualPower})
+		checkRT("Playback3D SetOptions HRTF->EqualPower")
+		mixer.SetHeadphoneMode(true)
+		checkRT("Mixer SetHeadphoneMode(true)")
+		mixer.SetHeadphoneMode(false)
+		checkRT("Mixer SetHeadphoneMode(false)")
+	}
+
+	// 3. Standalone Listener3D.Spatialize rear-gain & PanningModel inheritance semantics.
+	{
+		behind := sound.V3(0, 0, 5)
+		stereoL := sound.Listener3D{Forward: sound.V3(0, 0, -1), Up: sound.V3(0, 1, 0)}
+		if sp := stereoL.Spatialize(behind, sound.Spatial3DOptions{PanningModel: sound.PanningHRTF}); !near(sp.Gain, 1.0) {
+			t.Fatalf("Spatialize(behind, PanningHRTF) Gain = %v, want 1.0", sp.Gain)
+		}
+		if sp := stereoL.Spatialize(behind, sound.Spatial3DOptions{PanningModel: sound.PanningModel(99)}); !near(sp.Gain, sound.DefaultRearGain) {
+			t.Fatalf("Spatialize(behind, PanningModel(99)) Gain = %v, want %v", sp.Gain, sound.DefaultRearGain)
+		}
+		hrtfL := stereoL
+		hrtfL.SpatialMode = sound.SpatialModeHRTF
+		if sp := hrtfL.Spatialize(behind, sound.Spatial3DOptions{PanningModel: sound.PanningEqualPower}); !near(sp.Gain, 1.0) {
+			t.Fatalf("HRTF Listener.Spatialize(behind, PanningEqualPower) Gain = %v, want 1.0 (inherit listener HRTF)", sp.Gain)
+		}
+	}
+
+	// 4. Fading (StealFade) Playback3D with per-source PanningHRTF under SetMono & SetListener3D.
+	{
+		app, mixer, out := startRealtimeMixer(t, sound.SoftwareOutputOptions{
+			SampleRate:  sr,
+			Channels:    2,
+			BlockFrames: blockFrames,
+		})
+		mixer.SetConcurrencyGroup("voice", sound.ConcurrencyGroup{
+			Max:       1,
+			Resolve:   sound.ResolveOldest,
+			StealFade: 200 * time.Millisecond,
+		})
+		l := sound.Listener3D{
+			Position: sound.V3(0, 0, 0),
+			Forward:  sound.V3(0, 0, -1),
+			Up:       sound.V3(0, 1, 0),
+		}
+		mixer.SetListener3D(l)
+		fx := mixer.PCMEffect(makeSinePCM(480, 0.5, 4800, sr, 1), "sfx", 8)
+		fx.Concurrency = "voice"
+
+		pbFading := fx.Play3D(sound.V3(0, 0, 5), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{
+			PanningModel: sound.PanningHRTF,
+		})
+		pbNew := fx.Play3D(sound.V3(5, 0, 0), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{
+			PanningModel: sound.PanningEqualPower,
+		})
+		defer pbNew.Stop()
+		if !pbFading.Playing() || !pbNew.Playing() {
+			t.Fatalf("expected fading=%v and new=%v to both be playing", pbFading.Playing(), pbNew.Playing())
+		}
+		if !near(pbFading.Gain(), 1.0) {
+			t.Fatalf("fading PanningHRTF behind Gain = %v, want 1.0", pbFading.Gain())
+		}
+		mixer.SetMono(true)
+		if !near(pbFading.Gain(), sound.DefaultRearGain) {
+			t.Fatalf("fading PanningHRTF under SetMono(true) Gain = %v, want %v", pbFading.Gain(), sound.DefaultRearGain)
+		}
+		mixer.SetMono(false)
+		if !near(pbFading.Gain(), 1.0) {
+			t.Fatalf("fading PanningHRTF after SetMono(false) Gain = %v, want 1.0", pbFading.Gain())
+		}
+		// Rotate listener 180° via SetListener3D while fading voice is active.
+		lTurned := l
+		lTurned.Forward = sound.V3(0, 0, 1)
+		mixer.SetListener3D(lTurned)
+		buf := renderBlocks(out, 2, blockFrames, 2)
+		for i, s := range buf {
+			if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+				t.Fatalf("fading PanningHRTF render[%d] = %v, want finite", i, s)
+			}
+		}
+		app.Advance(250 * time.Millisecond)
+	}
+
+	// 5. SoftwareVoice mute -> unmute: zero stale HRTF ring burst on unmute, and click-free EqualPower fade-out.
+	{
+		// 5a. HRTF mute -> unmute with silent input must not leak stale pre-mute ring samples.
+		sv := sound.NewSoftwareVoice(sr, 2)
+		sv.SetPanningModel(sound.PanningHRTF)
+		sv.SetDirection(90, 0)
+		sv.Reset()
+		loud := make([]float32, 256*2)
+		for f := range 256 {
+			s := float32(0.8 * math.Sin(2*math.Pi*440*float64(f)/float64(sr)))
+			loud[f*2], loud[f*2+1] = s, s
+		}
+		sv.Process(loud)
+
+		sv.SetGain(0)
+		// Drain 2 ms gain ramp + subsequent silent block (which must clear binaural ring).
+		zeros := make([]float32, 256*2)
+		sv.Process(zeros)
+		clear(zeros)
+		sv.Process(zeros)
+
+		// Unmute with all-zero input: must stay completely silent (zero stale ring leak).
+		sv.SetGain(1)
+		clear(zeros)
+		sv.Process(zeros)
+		if p := peakFloat32(zeros); p > 1e-6 {
+			t.Fatalf("HRTF mute->unmute leaked stale ring audio: peak = %v, want 0", p)
+		}
+
+		// 5b. EqualPower mute ramps smoothly to zero without a 1-sample click, then silences completely.
+		svEq := sound.NewSoftwareVoice(sr, 2)
+		svEq.SetPanningModel(sound.PanningEqualPower)
+		svEq.SetGain(0.8)
+		svEq.Reset()
+		blk := make([]float32, 256*2)
+		for f := range 256 {
+			blk[f*2], blk[f*2+1] = 0.8, 0.8
+		}
+		svEq.Process(blk)
+		prevL := blk[len(blk)-2]
+
+		svEq.SetGain(0)
+		for f := range 256 {
+			blk[f*2], blk[f*2+1] = 0.8, 0.8
+		}
+		svEq.Process(blk)
+		var maxMuteJump float64
+		for f := range 256 {
+			l := blk[f*2]
+			maxMuteJump = max(maxMuteJump, math.Abs(float64(l-prevL)))
+			prevL = l
+		}
+		if maxMuteJump > 0.05 {
+			t.Fatalf("EqualPower SetGain(0) clicked with max sample jump = %.4f, want <= 0.05", maxMuteJump)
+		}
+		// Tail of block after 2 ms ramp (~96 samples) and next block must be exact zero.
+		if p := peakFloat32(blk[128*2:]); p > 1e-6 {
+			t.Fatalf("EqualPower SetGain(0) tail peak = %v, want 0", p)
+		}
+		for f := range 256 {
+			blk[f*2], blk[f*2+1] = 0.8, 0.8
+		}
+		svEq.Process(blk)
+		if p := peakFloat32(blk); p > 1e-6 {
+			t.Fatalf("EqualPower subsequent muted block peak = %v, want 0", p)
+		}
+	}
+
+	// 6. Rapid downward SetCutoffHz jumps (18000 -> 500 -> 100 Hz) stay bounded <= 1.25 (Cytomic TPT SVF).
+	{
+		sv := sound.NewSoftwareVoice(sr, 2)
+		sv.SetPanningModel(sound.PanningEqualPower)
+		sv.SetCutoffHz(18000)
+		sv.Reset()
+
+		phase := 0.0
+		phaseInc := 2.0 * math.Pi * 1000.0 / float64(sr)
+		blk := make([]float32, 256*2)
+		fillSine := func() {
+			for f := range 256 {
+				s := float32(math.Sin(phase))
+				blk[f*2], blk[f*2+1] = s, s
+				phase += phaseInc
+			}
+		}
+		for range 4 {
+			fillSine()
+			sv.Process(blk)
+		}
+
+		for _, nextCut := range []float32{500, 100, 18000, 200, 100} {
+			sv.SetCutoffHz(nextCut)
+			for range 2 {
+				fillSine()
+				sv.Process(blk)
+				if p := peakFloat32(blk); math.IsNaN(p) || math.IsInf(p, 0) || p > 1.25 {
+					t.Fatalf("rapid SetCutoffHz(%v) overshot: peak = %.4f, want <= 1.25", nextCut, p)
+				}
+			}
+		}
+	}
+
+	// 7. Ultra-low positive CutoffHz (1e-12 Hz) stays finite and bounded on both SoftwareVoice and LowPass.
+	{
+		sv := sound.NewSoftwareVoice(sr, 2)
+		sv.SetCutoffHz(1e-12)
+		sv.Reset()
+		blk := make([]float32, 2048*2)
+		for i := range blk {
+			blk[i] = 0.8
+		}
+		sv.Process(blk)
+		for i, s := range blk {
+			if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || math.Abs(float64(s)) > 1.0 {
+				t.Fatalf("SoftwareVoice.SetCutoffHz(1e-12) sample[%d] = %v, want finite in [-1, 1]", i, s)
+			}
+		}
+
+		lp := sound.LowPass(1e-12, 0)
+		samples64 := make([]float64, 2048*2)
+		for i := range samples64 {
+			samples64[i] = 0.8
+		}
+		lp.ProcessSamples(samples64, sr, 2)
+		for i, s := range samples64 {
+			if math.IsNaN(s) || math.IsInf(s, 0) || math.Abs(s) > 1.0 {
+				t.Fatalf("LowPass(1e-12).ProcessSamples[%d] = %v, want finite in [-1, 1]", i, s)
+			}
+		}
+		lpInst := lp.(sound.StatefulBusEffect).Instance(sr, 2)
+		samples32 := make([]float32, 2048*2)
+		for i := range samples32 {
+			samples32[i] = 0.8
+		}
+		lpInst.Process(samples32)
+		for i, s := range samples32 {
+			if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || math.Abs(float64(s)) > 1.0 {
+				t.Fatalf("LowPass(1e-12) stateful sample[%d] = %v, want finite in [-1, 1]", i, s)
+			}
+		}
+	}
+}
