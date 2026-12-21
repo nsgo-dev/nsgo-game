@@ -138,16 +138,18 @@ type TimelinePlayer struct {
 	hadCam      bool
 
 	// Tracks grouped by kind for fast evaluation.
-	actorTracks      map[string]*Track
-	actorOrder       []string
-	camTracks        []*Track
-	activationTracks map[string]*Track
-	activationOrder  []string
-	animCache        map[string]*resource.Animation
-	animClips        []animClipRuntime
-	gltfTracks       []gltfAnimTrackRuntime
-	gltfRestByNode   map[*scene3d.Node]math3d.Transform
-	gltfRestNodes    []gltfRestNode
+	actorTracks            map[string]*Track
+	actorOrder             []string
+	camTracks              []*Track
+	activationTracks       map[string]*Track
+	activationOrder        []string
+	animCache              map[string]*resource.Animation
+	animClips              []animClipRuntime
+	gltfTracks             []gltfAnimTrackRuntime
+	gltfRestByNode         map[*scene3d.Node]math3d.Transform
+	gltfRestNodes          []gltfRestNode
+	gltfPointerRestByModel map[*scenemodel.Model]*gltfModelPointerRest
+	gltfPointerRest        []*gltfModelPointerRest
 	// gltfSources caches the glTF documents gltfSource clips name, by path.
 	gltfSources        map[string]*gltf.Document
 	nestedCutscenes    []nestedCutsceneRuntime

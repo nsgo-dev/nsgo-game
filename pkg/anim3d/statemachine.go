@@ -9,11 +9,15 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
-// Pose holds local joint transforms and sparse node morph weights.
+// Pose holds local joint transforms, sparse node morph weights, and evaluated
+// KHR_animation_pointer property values.
 type Pose struct {
 	Joints []math3d.Transform
 	// Morphs is keyed by glTF node index. A missing entry leaves underlying layers untouched.
 	Morphs map[int]MorphPose
+	// Pointers is keyed by glTF JSON pointer (RFC 6901), such as
+	// "/materials/0/emissiveFactor". A missing entry leaves underlying layers untouched.
+	Pointers map[string]PointerPose
 }
 
 // NewPose returns a Pose with jointCount joints initialized to identity transforms.
@@ -31,13 +35,17 @@ func NewPose(jointCount int) Pose {
 
 // Clone returns a deep copy of p.
 func (p Pose) Clone() Pose {
-	if len(p.Joints) == 0 {
+	if len(p.Joints) == 0 && len(p.Morphs) == 0 && len(p.Pointers) == 0 {
 		return Pose{}
 	}
-	out := make([]math3d.Transform, len(p.Joints))
-	copy(out, p.Joints)
+	var out []math3d.Transform
+	if len(p.Joints) > 0 {
+		out = make([]math3d.Transform, len(p.Joints))
+		copy(out, p.Joints)
+	}
 	result := Pose{Joints: out}
 	result.copyMorphs(p)
+	result.copyPointers(p)
 	return result
 }
 
@@ -47,23 +55,32 @@ func (p Pose) Clone() Pose {
 func BlendPoses(a, b Pose, t float32) Pose {
 	alpha := math3d.Clamp(t, 0, 1)
 	n := max(len(a.Joints), len(b.Joints))
-	if n == 0 {
+	if n == 0 && len(a.Morphs) == 0 && len(b.Morphs) == 0 && len(a.Pointers) == 0 && len(b.Pointers) == 0 {
 		return Pose{}
 	}
-	id := math3d.TransformIdentity()
-	out := make([]math3d.Transform, n)
-	for i := range n {
-		ja := id
-		if i < len(a.Joints) {
-			ja = a.Joints[i]
+	var out []math3d.Transform
+	if n > 0 {
+		id := math3d.TransformIdentity()
+		out = make([]math3d.Transform, n)
+		for i := range n {
+			ja := id
+			if i < len(a.Joints) {
+				ja = a.Joints[i]
+			}
+			jb := id
+			if i < len(b.Joints) {
+				jb = b.Joints[i]
+			}
+			out[i] = ja.Lerp(jb, alpha)
 		}
-		jb := id
-		if i < len(b.Joints) {
-			jb = b.Joints[i]
-		}
-		out[i] = ja.Lerp(jb, alpha)
 	}
-	return Pose{Joints: out, Morphs: blendMorphs([]Pose{a, b}, []float32{1 - alpha, alpha}, 1)}
+	poses := []Pose{a, b}
+	weights := []float32{1 - alpha, alpha}
+	return Pose{
+		Joints:   out,
+		Morphs:   blendMorphs(poses, weights, 1),
+		Pointers: blendPointers(poses, weights, 1),
+	}
 }
 
 // Vec3Keyframe is a timed 3D vector sample for a translation or scale channel.
@@ -88,17 +105,20 @@ type JointTrack struct {
 	Scales       []Vec3Keyframe
 }
 
-// Clip is a keyframed 3D skeletal animation clip.
+// Clip is a keyframed 3D skeletal and property animation clip.
 type Clip struct {
-	Name       string
-	Duration   time.Duration
-	Loop       bool
-	JointCount int
-	Tracks     []JointTrack
-	Events     []ClipEvent
-	morphs     []morphTrack
-	curves     map[int][]gltf.AnimationChannel
-	rest       []math3d.Transform
+	Name        string
+	Duration    time.Duration
+	Loop        bool
+	LoopMode    LoopMode
+	JointCount  int
+	Tracks      []JointTrack
+	Events      []ClipEvent
+	Pointers    []gltf.PointerChannel
+	morphs      []morphTrack
+	curves      map[int][]gltf.AnimationChannel
+	rest        []math3d.Transform
+	pointerRest map[string][]float32
 }
 
 // AddEvent appends ev to the clip's Events slice and keeps Events sorted by Time.
@@ -124,22 +144,28 @@ func (c *Clip) jointCount() int {
 	return n
 }
 
-// NormalizeTime maps t into the clip's playable range: wrapped into [0, Duration)
-// when Loop is true, or clamped to [0, Duration] otherwise.
+// NormalizeTime maps t into the clip's playable range according to its
+// EffectiveLoopMode: wrapped into [0, Duration) for LoopRepeat, folded into
+// [0, Duration] along a triangle wave for LoopPingPong, or clamped to
+// [0, Duration] for LoopOnce.
 func (c *Clip) NormalizeTime(t time.Duration) time.Duration {
 	if c == nil || c.Duration <= 0 {
 		return 0
 	}
-	if c.Loop {
+	switch c.EffectiveLoopMode() {
+	case LoopRepeat:
 		return modDuration(t, c.Duration)
+	case LoopPingPong:
+		return pingPongDuration(t, c.Duration)
+	default:
+		if t < 0 {
+			return 0
+		}
+		if t > c.Duration {
+			return c.Duration
+		}
+		return t
 	}
-	if t < 0 {
-		return 0
-	}
-	if t > c.Duration {
-		return c.Duration
-	}
-	return t
 }
 
 // Sample evaluates the clip at time t and returns the resulting Pose.
@@ -160,22 +186,22 @@ func (c *Clip) sampleClamped(t time.Duration) Pose {
 	n := c.jointCount()
 	pose := NewPose(n)
 	copy(pose.Joints, c.rest)
-	if n == 0 {
-		return pose
-	}
 	if t < 0 {
 		t = 0
 	}
 	if c.Duration > 0 && t > c.Duration {
 		t = c.Duration
 	}
-	for _, tr := range c.Tracks {
-		if tr.JointIndex < 0 || tr.JointIndex >= n {
-			continue
+	if n > 0 {
+		for _, tr := range c.Tracks {
+			if tr.JointIndex < 0 || tr.JointIndex >= n {
+				continue
+			}
+			pose.Joints[tr.JointIndex] = c.sampleTrack(tr, t)
 		}
-		pose.Joints[tr.JointIndex] = c.sampleTrack(tr, t)
 	}
 	c.sampleMorphs(&pose, float32(t.Seconds()))
+	c.samplePointers(&pose, t.Seconds())
 	return pose
 }
 
@@ -755,7 +781,7 @@ func stateNonLoopingClip(st State) *Clip {
 	if st.Blend1D != nil || st.Blend2D != nil || st.Sampler != nil || st.Clip == nil {
 		return nil
 	}
-	if st.Clip.Loop || st.Clip.Duration <= 0 {
+	if st.Clip.EffectiveLoopMode() != LoopOnce || st.Clip.Duration <= 0 {
 		return nil
 	}
 	return st.Clip
@@ -861,7 +887,7 @@ func (sm *StateMachine) advanceState(st State, curr time.Duration, dt time.Durat
 		next := advanceClipTime(st.Clip, curr, scaled)
 		if scaled != 0 && st.Clip.Duration > 0 && len(st.Clip.Events) > 0 && weightPassesThreshold(weight, sm.eventMinWeight) {
 			// Negative speeds play backward and fire the events they cross in reverse order, like forward playback does (#546).
-			for _, ev := range collectDirected(st.Clip.Events, curr.Seconds(), (curr + scaled).Seconds(), st.Clip.Duration.Seconds(), st.Clip.Loop) {
+			for _, ev := range collectDirectedWithMode(st.Clip.Events, curr.Seconds(), (curr + scaled).Seconds(), st.Clip.Duration.Seconds(), st.Clip.EffectiveLoopMode()) {
 				sm.dispatcher.Emit(FiredEvent{Event: ev, State: st.Name, Clip: st.Clip.Name, Weight: weight})
 			}
 		}
@@ -915,6 +941,9 @@ func stateSource(st State) any {
 func advanceClipTime(c *Clip, curr, delta time.Duration) time.Duration {
 	if c == nil || c.Duration <= 0 {
 		return 0
+	}
+	if c.EffectiveLoopMode() == LoopPingPong {
+		return wrapPingPongPhase(curr+delta, c.Duration)
 	}
 	return c.NormalizeTime(curr + delta)
 }

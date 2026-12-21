@@ -426,6 +426,8 @@ type Part struct {
 	morphRawNames []string
 	// materialName is the source glTF material's name, which ExportGLB writes; it is empty for unnamed and default glTF materials and for material files.
 	materialName string
+	// gltfMatIndexPlus1 stores prim.Material+1 for parts built directly from a glTF material (0 for default/non-glTF/overridden materials), so Model.ApplyPointers can target live parts by glTF material index without mutating *gltf.Document.
+	gltfMatIndexPlus1 int
 	// cloth links a deforming cloth3d part back to its *Cloth so Renderer.Prepare detects revision changes.
 	cloth *Cloth
 }
@@ -714,6 +716,12 @@ type Model struct {
 	Nodes []*scene3d.Node
 	// SkinInfluenceLoss reports the weight Build dropped from skinned vertices with more than four non-zero joint influences across their JOINTS_n / WEIGHTS_n sets, each of which keeps its four largest influences (render3d.GLTFSkinInfluences). It counts every vertex of each skinned primitive Build drew once, however many nodes draw it, and is zero when no vertex lost an influence.
 	SkinInfluenceLoss render3d.SkinInfluenceLoss
+
+	drawables           []*Drawable
+	lights              map[int][]*Light
+	cameras             map[int][]*Camera
+	modelLightIntensity float32
+	pointerState        *modelPointerState
 }
 
 // Built is a scene's 3D node tree with the geometry, lights, cameras and environment each scene declares, from Build.
@@ -1757,7 +1765,7 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 			ratios, dists := resolveThresholds(1+len(coarseMeshes), sidecarLODs, nil)
 			attachPartLODs(parts, coarseParts, ratios, dists)
 		}
-		b.attach(o.ID, n, parts)
+		g.attachDrawable(o.ID, n, parts)
 		return nil
 	case o.ModelNode != "":
 		ni := FindNode(doc, o.ModelNode)
@@ -2053,6 +2061,18 @@ type gltfObject struct {
 	// skinLoss sums render3d.GLTFSkinInfluenceLoss over the skinned primitives built so far, each mesh and primitive index pair in skinLossSeen counted once, for Model.SkinInfluenceLoss.
 	skinLoss     render3d.SkinInfluenceLoss
 	skinLossSeen map[[2]int]bool
+	// drawables, lights, and cameras record the built runtime instances belonging to this glTF model so Model.ApplyPointers can animate them without mutating Doc.
+	drawables []*Drawable
+	lights    map[int][]*Light
+	cameras   map[int][]*Camera
+}
+
+func (g *gltfObject) attachDrawable(id string, n *scene3d.Node, parts []Part) *Drawable {
+	d := g.attach(id, n, parts)
+	if d != nil {
+		g.drawables = append(g.drawables, d)
+	}
+	return d
 }
 
 // recordModel stores the object's glTF document and its glTF node-index-to-node slice in Built.Models. A glTF node built on the object's own node objNode (a ModelNode selection that is not a joint) maps to nil, so an animation player never overwrites the object's scene placement with the glTF node's local transform.
@@ -2066,7 +2086,15 @@ func (g *gltfObject) recordModel(objNode *scene3d.Node) {
 	if g.built.Models == nil {
 		g.built.Models = make(map[string]*Model)
 	}
-	g.built.Models[g.object] = &Model{Doc: g.doc, Nodes: nodes, SkinInfluenceLoss: g.skinLoss}
+	g.built.Models[g.object] = &Model{
+		Doc:                 g.doc,
+		Nodes:               nodes,
+		SkinInfluenceLoss:   g.skinLoss,
+		drawables:           g.drawables,
+		lights:              g.lights,
+		cameras:             g.cameras,
+		modelLightIntensity: g.modelLightIntensity,
+	}
 }
 
 // noteSkinLoss adds the influence loss of primitive pi of mesh mi to g.skinLoss the first time that primitive is skinned.
@@ -2136,7 +2164,12 @@ func (g *gltfObject) appendModelCamera(ni int, at *scene3d.Node) error {
 	if err := sceneformat.CheckObjectCamera3D(&sceneformat.ObjectDoc{ID: id, Camera: &doc}); err != nil {
 		return fmt.Errorf("model %q node %d (%q) camera %d: %w", g.modelPath, ni, gn.Name, gn.Camera, err)
 	}
-	g.built.Cameras = append(g.built.Cameras, &Camera{Node: at, Object: id, ModelNode: gn.Name, ModelCamera: true, Doc: doc})
+	cam := &Camera{Node: at, Object: id, ModelNode: gn.Name, ModelCamera: true, Doc: doc}
+	g.built.Cameras = append(g.built.Cameras, cam)
+	if g.cameras == nil {
+		g.cameras = make(map[int][]*Camera)
+	}
+	g.cameras[gn.Camera] = append(g.cameras[gn.Camera], cam)
 	return nil
 }
 
@@ -2172,7 +2205,12 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 			outer := math3d.RadToDeg(gl.OuterCone)
 			ld.OuterCone = &outer
 		}
-		g.built.Lights = append(g.built.Lights, &Light{Node: at, Object: g.object, ModelNode: gn.Name, Doc: ld})
+		light := &Light{Node: at, Object: g.object, ModelNode: gn.Name, Doc: ld}
+		g.built.Lights = append(g.built.Lights, light)
+		if g.lights == nil {
+			g.lights = make(map[int][]*Light)
+		}
+		g.lights[gn.Light] = append(g.lights[gn.Light], light)
 	}
 	if g.nodes == nil {
 		g.nodes = make(map[int]*scene3d.Node)
@@ -2206,7 +2244,7 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 			ratios, dists := resolveThresholds(1+len(coarseNodes), thresholdSidecar, screenCoverage)
 			attachPartLODs(parts, coarseParts, ratios, dists)
 		}
-		if d := g.attach(g.object, at, parts); d != nil {
+		if d := g.attachDrawable(g.object, at, parts); d != nil {
 			g.skinned = append(g.skinned, pendingSkin{drawable: d, skin: gn.Skin})
 		}
 	} else if drawable && gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) {
@@ -2230,7 +2268,7 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 			ratios, dists := resolveThresholds(1+len(coarseNodes), thresholdSidecar, screenCoverage)
 			attachPartLODs(parts, coarseParts, ratios, dists)
 		}
-		g.attach(g.object, at, parts)
+		g.attachDrawable(g.object, at, parts)
 	}
 	if err := g.appendModelCamera(ni, at); err != nil {
 		return err
@@ -2345,11 +2383,26 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 		}
 		// The base color texture may read another UV set or transform it; a material file's texture reads TEXCOORD_0.
+		// When an animation drives KHR_texture_transform pointers on this material, keep mesh UVs un-transformed and seed Material.UVTransform / Material.UVRotation so runtime pointer updates never double-apply the initial transform.
 		var uvRef *gltf.TextureRef
 		uvFrom := -1
+		gltfMatIdxPlus1 := 0
 		if (g.override == "" || g.overlay) && prim.Material >= 0 && prim.Material < len(g.doc.Materials) {
-			if ref := g.doc.Materials[prim.Material].BaseColorTexture; ref != nil && (ref.EffectiveTexCoord() != 0 || ref.Transform != nil) {
-				uvRef, uvFrom = ref, prim.Material
+			gltfMatIdxPlus1 = prim.Material + 1
+			if ref := g.doc.Materials[prim.Material].BaseColorTexture; ref != nil {
+				if hasAnimatedTextureTransform(g.doc, prim.Material) {
+					if ref.Transform != nil {
+						mat.UVTransform = render3d.UVTransform{Scale: ref.Transform.Scale, Offset: ref.Transform.Offset}
+						mat.UVRotation = ref.Transform.Rotation
+					}
+					if ref.EffectiveTexCoord() != 0 {
+						noTransform := *ref
+						noTransform.Transform = nil
+						uvRef, uvFrom = &noTransform, prim.Material
+					}
+				} else if ref.EffectiveTexCoord() != 0 || ref.Transform != nil {
+					uvRef, uvFrom = ref, prim.Material
+				}
 			}
 		}
 		if len(prim.Targets) > 0 {
@@ -2367,16 +2420,17 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				return nil, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, gm.Name, pi, err)
 			}
 			part := Part{
-				Mesh:          mesh,
-				VertexColors:  colors,
-				MeshID:        g.allocUniqueMeshID(),
-				Material:      mat,
-				MaterialID:    matID,
-				Lightmap:      plm,
-				materialKey:   matKey,
-				materialName:  matName,
-				morph:         mm,
-				morphRawNames: rawNames,
+				Mesh:              mesh,
+				VertexColors:      colors,
+				MeshID:            g.allocUniqueMeshID(),
+				Material:          mat,
+				MaterialID:        matID,
+				Lightmap:          plm,
+				materialKey:       matKey,
+				materialName:      matName,
+				gltfMatIndexPlus1: gltfMatIdxPlus1,
+				morph:             mm,
+				morphRawNames:     rawNames,
 			}
 			if skin != nil {
 				if part.Skin, err = primitiveSkin(prim, skin, len(mesh.Positions)); err != nil {
@@ -2402,7 +2456,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		if mesh, key.tangents, err = withNormalMapTangents(mesh, &mat, written); err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, gm.Name, pi, err)
 		}
-		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Lightmap: plm, meshKey: key, materialKey: matKey, materialName: matName}
+		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Lightmap: plm, meshKey: key, materialKey: matKey, materialName: matName, gltfMatIndexPlus1: gltfMatIdxPlus1}
 		if skin != nil {
 			if part.Skin, err = primitiveSkin(prim, skin, len(mesh.Positions)); err != nil {
 				return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)

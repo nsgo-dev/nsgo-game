@@ -1,0 +1,670 @@
+package scenemodel
+
+import (
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+)
+
+type modelMaterialPointerState struct {
+	emissiveFactor   math3d.Vec3
+	emissiveStrength float32
+	uvScale          [2]float32
+	uvOffset         [2]float32
+	uvRotation       float32
+}
+
+type modelLightPointerState struct {
+	color     [3]float32
+	intensity float32
+	innerDeg  float32
+	outerDeg  float32
+	hasOuter  bool
+}
+
+type modelCameraPointerState struct {
+	near      float32
+	far       float32
+	xmag      float32
+	ymag      float32
+	ymagSet   bool
+	origXMag  float32
+	origYMag  float32
+	aspect    float32
+	hasAspect bool
+}
+
+type modelPointerState struct {
+	partsByMat map[int][]*Part
+	mats       map[int]*modelMaterialPointerState
+	lights     map[int]*modelLightPointerState
+	cameras    map[int]*modelCameraPointerState
+}
+
+// hasAnimatedTextureTransform reports whether any animation in doc targets a
+// KHR_texture_transform pointer on material matIdx.
+func hasAnimatedTextureTransform(doc *gltf.Document, matIdx int) bool {
+	if doc == nil || matIdx < 0 {
+		return false
+	}
+	prefix := "/materials/" + strconv.Itoa(matIdx) + "/"
+	for ai := range doc.Animations {
+		for pi := range doc.Animations[ai].Pointers {
+			ptr := doc.Animations[ai].Pointers[pi].Pointer
+			if strings.HasPrefix(ptr, prefix) && strings.Contains(ptr, "/extensions/KHR_texture_transform/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m *Model) ensurePointerState() *modelPointerState {
+	if m.pointerState != nil {
+		return m.pointerState
+	}
+	ps := &modelPointerState{
+		partsByMat: make(map[int][]*Part),
+		mats:       make(map[int]*modelMaterialPointerState),
+		lights:     make(map[int]*modelLightPointerState),
+		cameras:    make(map[int]*modelCameraPointerState),
+	}
+	for _, d := range m.drawables {
+		if d == nil {
+			continue
+		}
+		for pi := range d.Parts {
+			if idx := d.Parts[pi].gltfMatIndexPlus1; idx > 0 {
+				matIdx := idx - 1
+				ps.partsByMat[matIdx] = append(ps.partsByMat[matIdx], &d.Parts[pi])
+			}
+		}
+	}
+	m.pointerState = ps
+	return ps
+}
+
+func (m *Model) materialPointerState(ps *modelPointerState, matIdx int) *modelMaterialPointerState {
+	if st, ok := ps.mats[matIdx]; ok {
+		return st
+	}
+	st := &modelMaterialPointerState{
+		emissiveStrength: 1,
+		uvScale:          [2]float32{1, 1},
+	}
+	if m.Doc != nil && matIdx >= 0 && matIdx < len(m.Doc.Materials) {
+		gm := &m.Doc.Materials[matIdx]
+		st.emissiveFactor = gm.EmissiveFactor
+		if s, err := gm.EmissiveStrength(); err == nil {
+			st.emissiveStrength = s
+		}
+		if gm.BaseColorTexture != nil && gm.BaseColorTexture.Transform != nil {
+			st.uvScale = gm.BaseColorTexture.Transform.Scale
+			st.uvOffset = gm.BaseColorTexture.Transform.Offset
+			st.uvRotation = gm.BaseColorTexture.Transform.Rotation
+		}
+	}
+	if parts := ps.partsByMat[matIdx]; len(parts) > 0 {
+		p := parts[0]
+		uvt := p.Material.UVTransform.Normalized()
+		if uvt != render3d.IdentityUVTransform() {
+			st.uvScale = uvt.Scale
+			st.uvOffset = uvt.Offset
+		}
+		if p.Material.UVRotation != 0 {
+			st.uvRotation = p.Material.UVRotation
+		}
+	}
+	ps.mats[matIdx] = st
+	return st
+}
+
+func (m *Model) lightPointerState(ps *modelPointerState, lightIdx int) *modelLightPointerState {
+	if st, ok := ps.lights[lightIdx]; ok {
+		return st
+	}
+	st := &modelLightPointerState{
+		color:     [3]float32{1, 1, 1},
+		intensity: 1,
+		outerDeg:  45,
+	}
+	if m.Doc != nil && lightIdx >= 0 && lightIdx < len(m.Doc.Lights) {
+		gl := &m.Doc.Lights[lightIdx]
+		st.color = gl.Color
+		st.intensity = gl.Intensity
+		if gl.Type == gltf.LightSpot {
+			st.innerDeg = math3d.RadToDeg(gl.InnerCone)
+			st.outerDeg = math3d.RadToDeg(gl.OuterCone)
+			st.hasOuter = true
+		}
+	}
+	ps.lights[lightIdx] = st
+	return st
+}
+
+func (m *Model) cameraPointerState(ps *modelPointerState, camIdx int) *modelCameraPointerState {
+	if st, ok := ps.cameras[camIdx]; ok {
+		return st
+	}
+	st := &modelCameraPointerState{
+		near: 0.1,
+		far:  1000,
+		xmag: 1,
+		ymag: 1,
+	}
+	if m.Doc != nil && camIdx >= 0 && camIdx < len(m.Doc.Cameras) {
+		gc := &m.Doc.Cameras[camIdx]
+		st.near = gc.ZNear
+		if gc.ZFar > 0 {
+			st.far = gc.ZFar
+		} else if gc.Type == gltf.CameraPerspective && st.near >= st.far {
+			st.far = st.near * 1000
+		}
+		st.xmag = gc.XMag
+		st.ymag = gc.YMag
+		st.origXMag = gc.XMag
+		st.origYMag = gc.YMag
+		st.aspect = gc.AspectRatio
+		st.hasAspect = gc.AspectRatio > 0
+	}
+	ps.cameras[camIdx] = st
+	return st
+}
+
+// ApplyPointers applies evaluated KHR_animation_pointer samples onto the live
+// materials (factors, emissive strength, normal scale, occlusion strength,
+// alpha cutoff, clearcoat/transmission/IOR, and KHR_texture_transform UV
+// offset/scale/rotation), lights, cameras, and nodes built for m without
+// mutating m.Doc.
+//
+// It returns the number of samples applied to at least one live target. Unknown
+// pointers, out-of-range indices, or mismatched value counts are ignored.
+func (m *Model) ApplyPointers(samples []gltf.PointerSample) int {
+	if m == nil || len(samples) == 0 {
+		return 0
+	}
+	ps := m.ensurePointerState()
+	applied := 0
+	var touchedSpotLights map[int]bool
+	var touchedCameras map[int]bool
+
+	for _, s := range samples {
+		if len(s.Values) == 0 || !allFinite32(s.Values) {
+			continue
+		}
+		seg, ok := splitPointerTokens(s.Pointer)
+		if !ok || len(seg) < 3 {
+			continue
+		}
+		switch seg[0] {
+		case "materials":
+			idx, ok := parsePointerIndex(seg[1])
+			if !ok {
+				continue
+			}
+			if m.applyMaterialPointer(ps, idx, seg[2:], s.Values) {
+				applied++
+			}
+		case "extensions":
+			if len(seg) < 5 || seg[1] != "KHR_lights_punctual" || seg[2] != "lights" {
+				continue
+			}
+			idx, ok := parsePointerIndex(seg[3])
+			if !ok {
+				continue
+			}
+			if isSpot, did := m.applyLightPointer(ps, idx, seg[4:], s.Values); did {
+				applied++
+				if isSpot {
+					if touchedSpotLights == nil {
+						touchedSpotLights = make(map[int]bool)
+					}
+					touchedSpotLights[idx] = true
+				}
+			}
+		case "cameras":
+			if len(seg) != 4 {
+				continue
+			}
+			idx, ok := parsePointerIndex(seg[1])
+			if !ok {
+				continue
+			}
+			if m.applyCameraPointer(ps, idx, seg[2], seg[3], s.Values) {
+				applied++
+				if touchedCameras == nil {
+					touchedCameras = make(map[int]bool)
+				}
+				touchedCameras[idx] = true
+			}
+		case "nodes":
+			if len(seg) != 3 {
+				continue
+			}
+			idx, ok := parsePointerIndex(seg[1])
+			if !ok {
+				continue
+			}
+			if m.applyNodePointer(idx, seg[2], s.Values) {
+				applied++
+			}
+		}
+	}
+
+	// Finalize spot light cone invariants after all samples in the batch so
+	// innerConeAngle and outerConeAngle compose regardless of channel order.
+	for li := range touchedSpotLights {
+		st := ps.lights[li]
+		outer := min(max(st.outerDeg, minAnimOuterCone), 90)
+		inner := max(st.innerDeg, 0)
+		if inner >= outer {
+			inner = math.Nextafter32(outer, 0)
+		}
+		for _, l := range m.lights[li] {
+			if l.Doc.Kind != sceneformat.LightSpot {
+				continue
+			}
+			o := outer
+			l.Doc.OuterCone = &o
+			l.Doc.InnerCone = inner
+		}
+	}
+
+	// Finalize camera near/far invariants after all samples in the batch so
+	// znear and zfar compose regardless of channel order.
+	for ci := range touchedCameras {
+		st := ps.cameras[ci]
+		for _, c := range m.cameras[ci] {
+			near := st.near
+			if c.Doc.EffectiveProjection() == sceneformat.ProjectionPerspective {
+				near = max(near, 0.001)
+			}
+			far := max(st.far, near+0.001)
+			nCopy, fCopy := near, far
+			c.Doc.Near = &nCopy
+			c.Doc.Far = &fCopy
+		}
+	}
+
+	return applied
+}
+
+// ApplyPointers applies evaluated KHR_animation_pointer samples to the built
+// glTF model objectID in b without mutating its *gltf.Document. It returns the
+// number of samples applied, or 0 when b is nil or has no model for objectID.
+func (b *Built) ApplyPointers(objectID string, samples []gltf.PointerSample) int {
+	if b == nil || len(b.Models) == 0 {
+		return 0
+	}
+	m := b.Models[objectID]
+	if m == nil {
+		return 0
+	}
+	return m.ApplyPointers(samples)
+}
+
+func (m *Model) applyMaterialPointer(ps *modelPointerState, matIdx int, seg []string, v []float32) bool {
+	parts := ps.partsByMat[matIdx]
+	if len(parts) == 0 {
+		return false
+	}
+	key := strings.Join(seg, "/")
+	switch {
+	case key == "pbrMetallicRoughness/baseColorFactor" && len(v) == 4:
+		col := math3d.Vec4{X: clampUnitF32(v[0]), Y: clampUnitF32(v[1]), Z: clampUnitF32(v[2]), W: clampUnitF32(v[3])}
+		for _, p := range parts {
+			p.Material.BaseColor = col
+		}
+		return true
+	case key == "pbrMetallicRoughness/metallicFactor" && len(v) == 1:
+		f := clampUnitF32(v[0])
+		for _, p := range parts {
+			p.Material.Metallic = f
+		}
+		return true
+	case key == "pbrMetallicRoughness/roughnessFactor" && len(v) == 1:
+		f := clampUnitF32(v[0])
+		for _, p := range parts {
+			p.Material.Roughness = f
+		}
+		return true
+	case key == "emissiveFactor" && len(v) == 3:
+		st := m.materialPointerState(ps, matIdx)
+		st.emissiveFactor = math3d.Vec3{X: max(v[0], 0), Y: max(v[1], 0), Z: max(v[2], 0)}
+		em := st.emissiveFactor.Scale(max(st.emissiveStrength, 0))
+		for _, p := range parts {
+			p.Material.Emissive = em
+		}
+		return true
+	case key == "extensions/KHR_materials_emissive_strength/emissiveStrength" && len(v) == 1:
+		st := m.materialPointerState(ps, matIdx)
+		st.emissiveStrength = max(v[0], 0)
+		em := st.emissiveFactor.Scale(st.emissiveStrength)
+		for _, p := range parts {
+			p.Material.Emissive = em
+		}
+		return true
+	case key == "alphaCutoff" && len(v) == 1:
+		f := max(v[0], 0)
+		for _, p := range parts {
+			p.Material.AlphaCutoff = f
+		}
+		return true
+	case key == "normalTexture/scale" && len(v) == 1:
+		did := false
+		for _, p := range parts {
+			if p.Material.NormalTexture != nil {
+				p.Material.NormalScale = v[0]
+				did = true
+			}
+		}
+		return did
+	case key == "occlusionTexture/strength" && len(v) == 1:
+		f := clampUnitF32(v[0])
+		did := false
+		for _, p := range parts {
+			if p.Material.OcclusionTexture != nil {
+				p.Material.OcclusionStrength = f
+				did = true
+			}
+		}
+		return did
+	case key == "extensions/KHR_materials_ior/ior" && len(v) == 1:
+		f := max(v[0], 0)
+		for _, p := range parts {
+			p.Material.IOR = f
+		}
+		return true
+	case key == "extensions/KHR_materials_transmission/transmissionFactor" && len(v) == 1:
+		f := clampUnitF32(v[0])
+		for _, p := range parts {
+			p.Material.Transmission = f
+		}
+		return true
+	case key == "extensions/KHR_materials_clearcoat/clearcoatFactor" && len(v) == 1:
+		f := clampUnitF32(v[0])
+		for _, p := range parts {
+			p.Material.Clearcoat = f
+		}
+		return true
+	case key == "extensions/KHR_materials_clearcoat/clearcoatRoughnessFactor" && len(v) == 1:
+		f := clampUnitF32(v[0])
+		for _, p := range parts {
+			p.Material.ClearcoatRoughness = f
+		}
+		return true
+	}
+
+	slot, prop, ok := strings.Cut(key, "/extensions/KHR_texture_transform/")
+	if !ok {
+		return false
+	}
+	switch slot {
+	case "pbrMetallicRoughness/baseColorTexture",
+		"pbrMetallicRoughness/metallicRoughnessTexture",
+		"normalTexture",
+		"occlusionTexture",
+		"emissiveTexture":
+	default:
+		return false
+	}
+	st := m.materialPointerState(ps, matIdx)
+	switch {
+	case prop == "offset" && len(v) == 2:
+		st.uvOffset = [2]float32{v[0], v[1]}
+		uvt := render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+		for _, p := range parts {
+			p.Material.UVTransform = uvt
+		}
+		return true
+	case prop == "scale" && len(v) == 2:
+		st.uvScale = [2]float32{v[0], v[1]}
+		uvt := render3d.UVTransform{Scale: st.uvScale, Offset: st.uvOffset}
+		for _, p := range parts {
+			p.Material.UVTransform = uvt
+		}
+		return true
+	case prop == "rotation" && len(v) == 1:
+		st.uvRotation = v[0]
+		for _, p := range parts {
+			p.Material.UVRotation = v[0]
+		}
+		return true
+	}
+	return false
+}
+
+func (m *Model) applyLightPointer(ps *modelPointerState, lightIdx int, seg []string, v []float32) (isSpot, applied bool) {
+	lights := m.lights[lightIdx]
+	if len(lights) == 0 {
+		return false, false
+	}
+	st := m.lightPointerState(ps, lightIdx)
+	intensityScale := m.modelLightIntensity
+	if intensityScale == 0 {
+		intensityScale = 1
+	}
+	syncColorAndIntensity := func() {
+		col, peak := st.color, float32(1)
+		if mx := max(col[0], col[1], col[2]); mx > 1 {
+			peak = mx
+			col[0] /= mx
+			col[1] /= mx
+			col[2] /= mx
+		}
+		hex := linearRGBHex(col)
+		eff := max(st.intensity, 0) * peak * intensityScale
+		for _, l := range lights {
+			l.Doc.Color = hex
+			val := eff
+			l.Doc.Intensity = &val
+		}
+	}
+	switch key := strings.Join(seg, "/"); {
+	case key == "color" && len(v) == 3:
+		st.color = [3]float32{max(v[0], 0), max(v[1], 0), max(v[2], 0)}
+		syncColorAndIntensity()
+		return false, true
+	case key == "intensity" && len(v) == 1:
+		st.intensity = max(v[0], 0)
+		syncColorAndIntensity()
+		return false, true
+	case key == "range" && len(v) == 1:
+		r := max(v[0], 0)
+		did := false
+		for _, l := range lights {
+			if l.Doc.Kind != sceneformat.LightDirectional {
+				l.Doc.Range = r
+				did = true
+			}
+		}
+		return false, did
+	case key == "spot/innerConeAngle" && len(v) == 1:
+		hasSpot := false
+		for _, l := range lights {
+			if l.Doc.Kind == sceneformat.LightSpot {
+				hasSpot = true
+				break
+			}
+		}
+		if !hasSpot {
+			return false, false
+		}
+		st.innerDeg = math3d.RadToDeg(v[0])
+		return true, true
+	case key == "spot/outerConeAngle" && len(v) == 1:
+		hasSpot := false
+		for _, l := range lights {
+			if l.Doc.Kind == sceneformat.LightSpot {
+				hasSpot = true
+				break
+			}
+		}
+		if !hasSpot {
+			return false, false
+		}
+		st.outerDeg = math3d.RadToDeg(v[0])
+		st.hasOuter = true
+		return true, true
+	}
+	return false, false
+}
+
+func (m *Model) applyCameraPointer(ps *modelPointerState, camIdx int, projection, prop string, v []float32) bool {
+	if len(v) != 1 {
+		return false
+	}
+	cams := m.cameras[camIdx]
+	if len(cams) == 0 {
+		return false
+	}
+	wantProj := sceneformat.ProjectionPerspective
+	switch projection {
+	case "perspective":
+		wantProj = sceneformat.ProjectionPerspective
+	case "orthographic":
+		wantProj = sceneformat.ProjectionOrthographic
+	default:
+		return false
+	}
+	matching := false
+	for _, c := range cams {
+		if c.Doc.EffectiveProjection() == wantProj {
+			matching = true
+			break
+		}
+	}
+	if !matching {
+		return false
+	}
+	st := m.cameraPointerState(ps, camIdx)
+	switch projection + "/" + prop {
+	case "perspective/yfov":
+		fov := min(max(math3d.RadToDeg(v[0]), 0.001), 179.999)
+		for _, c := range cams {
+			if c.Doc.EffectiveProjection() == sceneformat.ProjectionPerspective {
+				f := fov
+				c.Doc.FOV = &f
+				c.Doc.FocalLength = nil
+				c.Doc.SensorWidth = nil
+				c.Doc.SensorHeight = nil
+				c.Doc.SensorFit = ""
+			}
+		}
+		return true
+	case "perspective/aspectRatio":
+		if v[0] <= 0 {
+			return false
+		}
+		st.aspect = v[0]
+		st.hasAspect = true
+		return true
+	case "orthographic/ymag":
+		st.ymag = max(v[0], 0.0005)
+		st.ymagSet = true
+		h := 2 * st.ymag
+		for _, c := range cams {
+			if c.Doc.EffectiveProjection() == sceneformat.ProjectionOrthographic {
+				val := h
+				c.Doc.OrthoHeight = &val
+			}
+		}
+		return true
+	case "orthographic/xmag":
+		st.xmag = max(v[0], 0.0005)
+		if !st.ymagSet {
+			ymag := st.xmag
+			if st.origXMag > 0 && st.origYMag > 0 {
+				ymag = st.xmag * (st.origYMag / st.origXMag)
+			}
+			h := max(2*ymag, 0.001)
+			for _, c := range cams {
+				if c.Doc.EffectiveProjection() == sceneformat.ProjectionOrthographic {
+					val := h
+					c.Doc.OrthoHeight = &val
+				}
+			}
+		}
+		return true
+	case "perspective/znear", "orthographic/znear":
+		st.near = v[0]
+		return true
+	case "perspective/zfar", "orthographic/zfar":
+		st.far = v[0]
+		return true
+	}
+	return false
+}
+
+func (m *Model) applyNodePointer(nodeIdx int, prop string, v []float32) bool {
+	if nodeIdx < 0 || nodeIdx >= len(m.Nodes) || m.Nodes[nodeIdx] == nil {
+		return false
+	}
+	n := m.Nodes[nodeIdx]
+	switch {
+	case prop == "translation" && len(v) == 3:
+		tr := n.Local
+		tr.Pos = math3d.Vec3{X: v[0], Y: v[1], Z: v[2]}
+		n.SetLocal(tr)
+		return true
+	case prop == "rotation" && len(v) == 4:
+		tr := n.Local
+		tr.Rot = math3d.Quat{X: v[0], Y: v[1], Z: v[2], W: v[3]}.Norm()
+		n.SetLocal(tr)
+		return true
+	case prop == "scale" && len(v) == 3:
+		tr := n.Local
+		tr.Scale = math3d.Vec3{X: v[0], Y: v[1], Z: v[2]}
+		n.SetLocal(tr)
+		return true
+	case prop == "weights" && len(v) > 0:
+		if d, ok := scene3d.AttachmentAs[*Drawable](n, AttachmentKey); ok && d != nil {
+			if err := d.SetMorphWeights(v); err == nil {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+var pointerTokenUnescaper = strings.NewReplacer("~1", "/", "~0", "~")
+
+func splitPointerTokens(pointer string) ([]string, bool) {
+	if !strings.HasPrefix(pointer, "/") {
+		return nil, false
+	}
+	seg := strings.Split(pointer[1:], "/")
+	for i, s := range seg {
+		for j := 0; j < len(s); j++ {
+			if s[j] == '~' && (j+1 == len(s) || (s[j+1] != '0' && s[j+1] != '1')) {
+				return nil, false
+			}
+		}
+		seg[i] = pointerTokenUnescaper.Replace(s)
+	}
+	return seg, true
+}
+
+func parsePointerIndex(s string) (int, bool) {
+	i, err := strconv.Atoi(s)
+	if err != nil || i < 0 || strconv.Itoa(i) != s {
+		return 0, false
+	}
+	return i, true
+}
+
+func allFinite32(vals []float32) bool {
+	for _, v := range vals {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return false
+		}
+	}
+	return true
+}

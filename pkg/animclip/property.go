@@ -19,6 +19,9 @@ const PropertySpriteFrame = "sprite.frame"
 // PropertyTint is the object color property that multiplies a sprite's RGBA channels and, in 3D, the RGB base color of every part the object draws.
 const PropertyTint = "tint"
 
+// PropertyVisible is the boolean object visibility property (1 visible, 0 hidden).
+const PropertyVisible = "visible"
+
 // Built-in 3D material properties keyed per object in animation tracks.
 const (
 	// PropertyMaterialBaseColor is the sRGB CSS base color of a 3D object's material; its alpha multiplies the material's base alpha.
@@ -33,6 +36,42 @@ const (
 	PropertyMaterialEmissive = "material.emissive"
 	// PropertyMaterialEmissiveStrength is the non-negative multiplier applied to a 3D object's emissive color.
 	PropertyMaterialEmissiveStrength = "material.emissiveStrength"
+	// PropertyMaterialUVOffsetX is the horizontal UV offset of a 3D object's material texture coordinates.
+	PropertyMaterialUVOffsetX = "material.uvOffsetX"
+	// PropertyMaterialUVOffsetY is the vertical UV offset of a 3D object's material texture coordinates.
+	PropertyMaterialUVOffsetY = "material.uvOffsetY"
+	// PropertyMaterialUVScaleX is the horizontal UV scale of a 3D object's material texture coordinates.
+	PropertyMaterialUVScaleX = "material.uvScaleX"
+	// PropertyMaterialUVScaleY is the vertical UV scale of a 3D object's material texture coordinates.
+	PropertyMaterialUVScaleY = "material.uvScaleY"
+	// PropertyMaterialUVRotation is the counter-clockwise UV rotation in radians of a 3D object's material.
+	PropertyMaterialUVRotation = "material.uvRotation"
+)
+
+// Built-in 3D light properties keyed per object in animation tracks.
+const (
+	// PropertyLightColor is the sRGB CSS color of a 3D light.
+	PropertyLightColor = "light.color"
+	// PropertyLightIntensity is the non-negative intensity multiplier of a 3D light.
+	PropertyLightIntensity = "light.intensity"
+	// PropertyLightRange is the non-negative attenuation range in world units of a point, spot, or area 3D light.
+	PropertyLightRange = "light.range"
+	// PropertyLightInnerCone is the inner cone half-angle in degrees of a 3D spot light.
+	PropertyLightInnerCone = "light.innerCone"
+	// PropertyLightOuterCone is the outer cone half-angle in degrees of a 3D spot light.
+	PropertyLightOuterCone = "light.outerCone"
+)
+
+// Built-in 3D camera lens properties keyed per object in animation tracks.
+const (
+	// PropertyCameraFOV is the vertical field of view in degrees of a perspective 3D camera.
+	PropertyCameraFOV = "camera.fov"
+	// PropertyCameraOrthoHeight is the full vertical world height of an orthographic 3D camera.
+	PropertyCameraOrthoHeight = "camera.orthoHeight"
+	// PropertyCameraNear is the near clip plane distance of a 3D camera.
+	PropertyCameraNear = "camera.near"
+	// PropertyCameraFar is the far clip plane distance of a 3D camera.
+	PropertyCameraFar = "camera.far"
 )
 
 // PropertyMorphPrefix is the reserved property prefix for 3D morph target weights ("morph.<targetName>" or "morph.<index>").
@@ -114,6 +153,21 @@ func (p Property) IsMaterial() bool {
 	return !p.IsComponent() && strings.HasPrefix(p.Name, "material.")
 }
 
+// IsLight reports whether the property is one of the built-in 3D light properties ("light.*").
+func (p Property) IsLight() bool {
+	return !p.IsComponent() && strings.HasPrefix(p.Name, "light.")
+}
+
+// IsCamera reports whether the property is one of the built-in 3D camera properties ("camera.*").
+func (p Property) IsCamera() bool {
+	return !p.IsComponent() && strings.HasPrefix(p.Name, "camera.")
+}
+
+// IsMorph reports whether the property targets a 3D morph target weight ("morph.*").
+func (p Property) IsMorph() bool {
+	return !p.IsComponent() && strings.HasPrefix(p.Name, PropertyMorphPrefix)
+}
+
 // ColorValue packs a 32-bit RGBA core.Color into a lossless float64 for Binder callbacks.
 func ColorValue(c core.Color) float64 { return float64(uint32(c)) }
 
@@ -165,6 +219,7 @@ var objectProperties = []Property{
 	{Name: "originY", Kind: KindFloat, Doc: "Pivot's vertical offset inside the sprite's frame."},
 	{Name: "flipX", Kind: KindBool, Doc: "Mirrors the sprite horizontally."},
 	{Name: "flipY", Kind: KindBool, Doc: "Mirrors the sprite vertically."},
+	{Name: PropertyVisible, Kind: KindBool, Doc: "Whether the object and its subtree are visible (1) or hidden (0)."},
 	{Name: PropertySpriteFrame, Kind: KindFrame, Doc: "Atlas frame name the object's sprite draws, stepping discretely without interpolation."},
 	{Name: "posZ", Kind: KindFloat, Doc: "3D depth position."},
 	{Name: "rotX", Kind: KindFloat, Doc: "3D rotation in radians about the X axis."},
@@ -177,6 +232,20 @@ var objectProperties = []Property{
 	{Name: PropertyMaterialRoughness, Kind: KindFloat, Min: ptr(0), Max: ptr(1), Doc: "3D material perceptual roughness from 0 to 1."},
 	{Name: PropertyMaterialEmissive, Kind: KindColor, Doc: "3D material emissive color (sRGB CSS color)."},
 	{Name: PropertyMaterialEmissiveStrength, Kind: KindFloat, Min: ptr(0), Doc: "3D material emissive strength multiplier, 0 or more."},
+	{Name: PropertyMaterialUVOffsetX, Kind: KindFloat, Doc: "3D material horizontal UV offset."},
+	{Name: PropertyMaterialUVOffsetY, Kind: KindFloat, Doc: "3D material vertical UV offset."},
+	{Name: PropertyMaterialUVScaleX, Kind: KindFloat, Doc: "3D material horizontal UV scale."},
+	{Name: PropertyMaterialUVScaleY, Kind: KindFloat, Doc: "3D material vertical UV scale."},
+	{Name: PropertyMaterialUVRotation, Kind: KindFloat, Doc: "3D material counter-clockwise UV rotation in radians."},
+	{Name: PropertyLightColor, Kind: KindColor, Doc: "3D light color (sRGB CSS color)."},
+	{Name: PropertyLightIntensity, Kind: KindFloat, Min: ptr(0), Doc: "3D light intensity multiplier, 0 or more."},
+	{Name: PropertyLightRange, Kind: KindFloat, Min: ptr(0), Doc: "3D point, spot, or area light attenuation range in world units, 0 or more."},
+	{Name: PropertyLightInnerCone, Kind: KindFloat, Min: ptr(0), Max: ptr(90), Doc: "3D spot light inner cone half-angle in degrees, 0 to 90."},
+	{Name: PropertyLightOuterCone, Kind: KindFloat, Min: ptr(0.001), Max: ptr(90), Doc: "3D spot light outer cone half-angle in degrees, above 0 up to 90."},
+	{Name: PropertyCameraFOV, Kind: KindFloat, Min: ptr(0.001), Max: ptr(179.999), Doc: "3D perspective camera vertical field of view in degrees, between 0 and 180."},
+	{Name: PropertyCameraOrthoHeight, Kind: KindFloat, Min: ptr(0.001), Doc: "3D orthographic camera full vertical world height, above 0."},
+	{Name: PropertyCameraNear, Kind: KindFloat, Doc: "3D camera near clip plane distance."},
+	{Name: PropertyCameraFar, Kind: KindFloat, Doc: "3D camera far clip plane distance."},
 }
 
 func ptr(v float64) *float64 { return &v }
@@ -440,13 +509,19 @@ func (p Property) GetColor(o *sceneformat.ObjectDoc, reg *sceneformat.ComponentR
 	if p.Name == PropertyTint {
 		return o.Tint, nil
 	}
+	if p.Name == PropertyLightColor {
+		if o.Light == nil {
+			return "", fmt.Errorf("animclip: property %q: object %q has no 3D light", p.Name, o.ID)
+		}
+		return o.Light.EffectiveColor(), nil
+	}
 	if p.IsMaterial() {
 		return "", fmt.Errorf("animclip: property %q is a 3D material property and cannot be read from a scene object document", p.Name)
 	}
 	return "", fmt.Errorf("animclip: unknown color property %q", p.Name)
 }
 
-// SetColor writes c onto o's tint or FieldColor component field when p is a KindColor property.
+// SetColor writes c onto o's tint, 3D light color, or FieldColor component field when p is a KindColor property.
 func (p Property) SetColor(o *sceneformat.ObjectDoc, c core.Color) {
 	if o == nil || p.Kind != KindColor {
 		return
@@ -464,8 +539,13 @@ func (p Property) SetColor(o *sceneformat.ObjectDoc, c core.Color) {
 		m[p.Field] = formatted
 		return
 	}
-	if p.Name == PropertyTint {
+	switch p.Name {
+	case PropertyTint:
 		o.Tint = formatted
+	case PropertyLightColor:
+		if o.Light != nil {
+			o.Light.Color = formatted
+		}
 	}
 }
 
@@ -531,6 +611,8 @@ func (p Property) Get(o *sceneformat.ObjectDoc, reg *sceneformat.ComponentRegist
 		return boolNumber(o.FlipX), nil
 	case "flipY":
 		return boolNumber(o.FlipY), nil
+	case PropertyVisible:
+		return boolNumber(o.IsVisible()), nil
 	case "posZ":
 		return float64(o.PosZ), nil
 	case "rotX":
@@ -541,6 +623,46 @@ func (p Property) Get(o *sceneformat.ObjectDoc, reg *sceneformat.ComponentRegist
 		return float64(o.RotZ), nil
 	case "scaleZ":
 		return float64(o.EffectiveScaleZ()), nil
+	case PropertyLightIntensity:
+		if o.Light == nil {
+			return 0, fmt.Errorf("animclip: property %q: object %q has no 3D light", p.Name, o.ID)
+		}
+		return float64(o.Light.EffectiveIntensity()), nil
+	case PropertyLightRange:
+		if o.Light == nil {
+			return 0, fmt.Errorf("animclip: property %q: object %q has no 3D light", p.Name, o.ID)
+		}
+		return float64(o.Light.Range), nil
+	case PropertyLightInnerCone:
+		if o.Light == nil {
+			return 0, fmt.Errorf("animclip: property %q: object %q has no 3D light", p.Name, o.ID)
+		}
+		return float64(o.Light.InnerCone), nil
+	case PropertyLightOuterCone:
+		if o.Light == nil {
+			return 0, fmt.Errorf("animclip: property %q: object %q has no 3D light", p.Name, o.ID)
+		}
+		return float64(o.Light.EffectiveOuterCone()), nil
+	case PropertyCameraFOV:
+		if o.Camera == nil {
+			return 0, fmt.Errorf("animclip: property %q: object %q has no 3D camera", p.Name, o.ID)
+		}
+		return float64(o.Camera.EffectiveFOV()), nil
+	case PropertyCameraOrthoHeight:
+		if o.Camera == nil {
+			return 0, fmt.Errorf("animclip: property %q: object %q has no 3D camera", p.Name, o.ID)
+		}
+		return float64(o.Camera.EffectiveOrthoHeight()), nil
+	case PropertyCameraNear:
+		if o.Camera == nil {
+			return 0, fmt.Errorf("animclip: property %q: object %q has no 3D camera", p.Name, o.ID)
+		}
+		return float64(o.Camera.EffectiveNear()), nil
+	case PropertyCameraFar:
+		if o.Camera == nil {
+			return 0, fmt.Errorf("animclip: property %q: object %q has no 3D camera", p.Name, o.ID)
+		}
+		return float64(o.Camera.EffectiveFar()), nil
 	}
 	if p.IsMaterial() {
 		return 0, fmt.Errorf("animclip: property %q is a 3D material property and cannot be read from a scene object document", p.Name)
@@ -610,6 +732,9 @@ func (p Property) Set(o *sceneformat.ObjectDoc, v float64) {
 		o.FlipX = v == 1
 	case "flipY":
 		o.FlipY = v == 1
+	case PropertyVisible:
+		b := v == 1
+		o.Visible = &b
 	case "posZ":
 		o.PosZ = f
 	case "rotX":
@@ -620,6 +745,61 @@ func (p Property) Set(o *sceneformat.ObjectDoc, v float64) {
 		o.RotZ = f
 	case "scaleZ":
 		o.ScaleZ = &f
+	case PropertyLightIntensity:
+		if o.Light != nil {
+			val := max(f, 0)
+			o.Light.Intensity = &val
+		}
+	case PropertyLightRange:
+		if o.Light != nil && o.Light.Kind != sceneformat.LightDirectional {
+			o.Light.Range = max(f, 0)
+		}
+	case PropertyLightInnerCone:
+		if o.Light != nil && o.Light.Kind == sceneformat.LightSpot {
+			o.Light.InnerCone = max(f, 0)
+			if outer := o.Light.EffectiveOuterCone(); o.Light.InnerCone >= outer {
+				o.Light.InnerCone = math.Nextafter32(outer, 0)
+			}
+		}
+	case PropertyLightOuterCone:
+		if o.Light != nil && o.Light.Kind == sceneformat.LightSpot {
+			val := min(max(f, 0.001), 90)
+			o.Light.OuterCone = &val
+			if o.Light.InnerCone >= val {
+				o.Light.InnerCone = math.Nextafter32(val, 0)
+			}
+		}
+	case PropertyCameraFOV:
+		if o.Camera != nil && o.Camera.EffectiveProjection() == sceneformat.ProjectionPerspective {
+			val := min(max(f, 0.001), 179.999)
+			o.Camera.FOV = &val
+			o.Camera.FocalLength = nil
+			o.Camera.SensorWidth = nil
+			o.Camera.SensorHeight = nil
+			o.Camera.SensorFit = ""
+		}
+	case PropertyCameraOrthoHeight:
+		if o.Camera != nil && o.Camera.EffectiveProjection() == sceneformat.ProjectionOrthographic {
+			val := max(f, 0.001)
+			o.Camera.OrthoHeight = &val
+		}
+	case PropertyCameraNear:
+		if o.Camera != nil {
+			val := f
+			if o.Camera.EffectiveProjection() == sceneformat.ProjectionPerspective {
+				val = max(val, 0.001)
+			}
+			o.Camera.Near = &val
+			if o.Camera.EffectiveFar() <= val {
+				far := val + 0.001
+				o.Camera.Far = &far
+			}
+		}
+	case PropertyCameraFar:
+		if o.Camera != nil {
+			val := max(f, o.Camera.EffectiveNear()+0.001)
+			o.Camera.Far = &val
+		}
 	}
 }
 
