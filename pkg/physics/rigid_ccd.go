@@ -7,7 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// Continuous collision. After positions are integrated, a dynamic body that is a Bullet, or any point of whose core moved farther than half its thickness this step, is swept from its start pose to its end pose against the static bodies and tiles its path crosses; a Bullet is swept against dynamic and kinematic bodies too. Conservative advancement finds the time of impact with each: the body advances by the distance to the target shape divided by the fastest the two can approach, which never steps past the surface. The earliest impact moves the body (and a moved dynamic target it struck) back to that pose and removes their relative approach velocity at every point where its face meets the surface there, the tiles of a flat floor included, with restitution as the contact solver applies it, so it stops at the first surface instead of passing through and a box landing flat stays flat; the impact begins a contact that reports the speed it struck at. A static surface the body rests on at the start of the step, one its manifolds name or one within speculativeDistance that the step does not drive it more than half its thickness into, never stops the sweep, and neither does a static piece lying wholly behind such a surface, so a body sliding fast over a tiled floor or a flat chain does not catch on the seams. A body driven deep into a surface it touches but has no contact with yet, such as a shot fired point-blank at a wall, stops where it is. An impact that would leave a body that is not a Bullet only shallowly inside a static shape is left to the regular contacts, which resolve it without losing the step's motion. Non-bullet dynamic bodies are not swept against each other.
+// Continuous collision. After positions are integrated, a dynamic body that is a Bullet, or any point of whose core moved farther than half its thickness this step, is swept from its start pose to its end pose against the static bodies and tiles its path crosses; a Bullet is swept against dynamic and kinematic bodies too. Conservative advancement finds the time of impact with each: the body advances by the distance to the target shape divided by the fastest the two can approach, which never steps past the surface. The earliest impact moves the body (and a moved dynamic target it struck) back to that pose and removes their relative approach velocity at every point where its face meets the surface there, the tiles of a flat floor included, with restitution as the contact solver applies it, so it stops at the first surface instead of passing through and a box landing flat stays flat; the impact begins a contact that reports the speed it struck at. A static surface the body rests on at the start of the step, one its manifolds name or one within speculativeDistance that the step does not drive it more than half its thickness into, never stops the sweep, and neither does a static piece lying wholly behind such a surface, so a body sliding fast over a tiled floor or a flat chain does not catch on the seams. A body touching a surface it has no contact with yet is left to the regular contacts when the step drives it no more than half its thickness in; when the point it touches is driven deeper, such as a shot fired point-blank at a wall, it stops where it is, with that point's approach removed so the next step does not stop it there again; and when only its center is, such as a thin body pivoting on the corner it landed on, it turns until another of its points would pass the surface by a quarter of its half thickness and stops there, so it neither freezes in place nor passes through. An impact that would leave a body that is not a Bullet only shallowly inside a static shape is left to the regular contacts, which resolve it without losing the step's motion. Non-bullet dynamic bodies are not swept against each other.
 
 const (
 	// ccdTargetSeparation is the gap the sweep leaves between a body and the surface it hits.
@@ -730,16 +730,24 @@ func sweepChildAgainst(b *RigidBody, childA int, hasRestA bool, restA float64, t
 			}
 			return
 		}
-		if iter == 0 && sep <= ccdTargetSeparation {
+		if iter == 0 && sep <= ccdTargetSeparation+ccdTolerance {
 			if !ccdOneWayAllows(st, n) {
 				return
 			}
-			// Touching at the start: a body that would go no more than half its thickness into the target is left to the regular contacts, and one driven deeper, like a shot fired point-blank at a wall, stops where it is.
+			// Touching at the start, as close as advancement ever stops: a body that would go no more than half its thickness into the target is left to the regular contacts.
 			if float64(dx*n.x)+float64(dy*n.y)-max(0, sep) <= 0.5*half {
 				return
 			}
-			if t < best.t {
-				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: st, sub: sub, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
+			// One whose touching point is driven deeper, like a shot fired point-blank at a wall, stops where it is.
+			if pointStepMotion(pa, x0, y0, dx, dy, da, n)-max(0, sep) > 0.5*half {
+				if t < best.t {
+					*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: st, sub: sub, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
+				}
+				return
+			}
+			// One pivoting on the point it touches, like a thin body landing on a corner, drives its center toward the target but not that point. Stopping it where it is would stop it there again on every later step, frozen while gravity keeps adding to its velocity and spin, so it turns until another of its points strikes the target, and is otherwise left to the regular contacts.
+			if pt, pp, ok := sweepPivot(b, childA, x0, y0, a0, dx, dy, da, reach, half, n, target, nil, 0, 0, 0, 0, 0, 0, 0, 0); ok && pt < best.t {
+				*best = ccdHit{t: pt, n: n, point: pp, target: st, sub: sub, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
 			}
 			return
 		}
@@ -788,7 +796,7 @@ func sweepChildAgainstMoving(b *RigidBody, childA int, hasRestA bool, restA floa
 		if !ok {
 			return
 		}
-		sep, n, pa, _, ok := hullSeparation(&h, &oh)
+		sep, n, pa, pb, ok := hullSeparation(&h, &oh)
 		if !ok {
 			if havePrev && tPrev < best.t && ccdOneWayAllows(o, lastN) {
 				*best = ccdHit{t: tPrev, n: lastN, point: lastPt, target: o, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
@@ -796,15 +804,22 @@ func sweepChildAgainstMoving(b *RigidBody, childA int, hasRestA bool, restA floa
 			return
 		}
 		relLin := float64(rdx*n.x) + float64(rdy*n.y)
-		if iter == 0 && sep <= ccdTargetSeparation {
+		if iter == 0 && sep <= ccdTargetSeparation+ccdTolerance {
 			if !ccdOneWayAllows(o, n) {
 				return
 			}
+			// As against a static target: left to the regular contacts when shallow, stopped where it is when the touching points close deep, and otherwise turned until another of its points strikes the target.
 			if relLin+spin-max(0, sep) <= 0.5*half {
 				return
 			}
-			if t < best.t {
-				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: o, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
+			if pointStepMotion(pa, x0, y0, dx, dy, da, n)-pointStepMotion(pb, ox0, oy0, odx, ody, oda, n)-max(0, sep) > 0.5*half {
+				if t < best.t {
+					*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: o, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
+				}
+				return
+			}
+			if pt, pp, ok := sweepPivot(b, childA, x0, y0, a0, dx, dy, da, reach, half, n, nil, o, childB, ox0, oy0, oa0, odx, ody, oda, oReach); ok && pt < best.t {
+				*best = ccdHit{t: pt, n: n, point: pp, target: o, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
 			}
 			return
 		}
@@ -891,6 +906,58 @@ func sweepCompoundAgainstMoving(b, o *RigidBody, x0, y0, a0, dx, dy, da, reach, 
 	}
 }
 
+// pointStepMotion returns how far along unit normal n a body's step carries the point at p of its start pose, centered at (x0, y0), to first order: its translation (dx, dy) plus its turn da about the center at p's offset, the distance the point's velocity covers in the step. An impact that removes the point's approach velocity therefore leaves it only what the next step's forces add.
+func pointStepMotion(p vec2, x0, y0, dx, dy, da float64, n vec2) float64 {
+	rx, ry := p.x-x0, p.y-y0
+	return float64(dx*n.x) + float64(dy*n.y) + float64(da*(float64(rx*n.y)-float64(ry*n.x)))
+}
+
+// ccdPivotDepth is how far, as a fraction of its half thickness, sweepPivot lets a body pivoting on a surface it touches pass that surface's near side before it stops the body, well within the overlap the regular contacts resolve.
+const ccdPivotDepth = 0.25
+
+// sweepPivot runs conservative advancement of child childA of b, which touches the target at the start of the step along unit normal n, until the point of its core that reaches farthest along n would pass the target's near side by ccdPivotDepth of its half thickness. The target is the static hull target, or when target is nil child childB of body o, whose core reaches oReach from its center, moving from pose (ox0, oy0, oa0) by (odx, ody, oda). It returns that time and point, or false when no point gets that deep this step or one already is at the start. The point it touches may stay on the surface while it turns, so the sweep measures the depth past the surface's plane rather than the gap to it, and stops the body as its next corner strikes, as a thin body landing on one corner falls onto another.
+func sweepPivot(b *RigidBody, childA int, x0, y0, a0, dx, dy, da, reach, half float64, n vec2, target *hull, o *RigidBody, childB int, ox0, oy0, oa0, odx, ody, oda, oReach float64) (float64, vec2, bool) {
+	spin := float64(math.Abs(da)*reach) + float64(math.Abs(oda)*oReach)
+	approach := float64((dx-odx)*n.x) + float64((dy-ody)*n.y) + spin
+	if !(approach > 0) {
+		return 0, vec2{}, false
+	}
+	level := float64(-ccdPivotDepth * half)
+	t := 0.0
+	for iter := range ccdMaxIterations {
+		h, _, _, ok := b.sweepChildHull(childA, x0+float64(dx*t), y0+float64(dy*t), a0+float64(da*t))
+		if !ok {
+			return 0, vec2{}, false
+		}
+		th := target
+		if o != nil {
+			oh, _, _, ok := o.sweepChildHull(childB, ox0+float64(odx*t), oy0+float64(ody*t), oa0+float64(oda*t))
+			if !ok {
+				return 0, vec2{}, false
+			}
+			th = &oh
+		}
+		far := h.v[0]
+		for _, v := range h.v[1:h.count] {
+			if dot2(n, v) > dot2(n, far) {
+				far = v
+			}
+		}
+		gap := nearOffset(th, n) - dot2(n, far) - h.r
+		if gap <= level+ccdTolerance || iter == ccdMaxIterations-1 {
+			if iter == 0 {
+				return 0, vec2{}, false
+			}
+			return t, vec2{far.x + float64(n.x*h.r), far.y + float64(n.y*h.r)}, true
+		}
+		t += (gap - level) / approach
+		if t >= 1 {
+			return 0, vec2{}, false
+		}
+	}
+	return 0, vec2{}, false
+}
+
 const (
 	// ccdImpactGap is how far apart a body stopped by continuous collision may be from a static piece for that piece to share the impact: the gap the sweep leaves, its tolerance and a margin for rounding the stopped pose.
 	ccdImpactGap = ccdTargetSeparation + ccdTolerance + 0.05
@@ -967,7 +1034,8 @@ func (w *RigidWorld) resolveImpact(b *RigidBody, hit ccdHit, targetPose rigidPos
 			}
 		}
 	}
-	if len(pts) == 0 {
+	// An impact at time 0 always stops the point the sweep struck too: the body has not moved this step, so any approach left there would drive that point into the same surface on the next step and stop the body where it is again, frozen while gravity keeps adding to its velocity.
+	if len(pts) == 0 || hit.t == 0 {
 		pts = append(pts, ccdImpactPoint{p: hit.point, n: hit.n, target: hit.target, bias: e})
 	}
 	w.scratch.ccdManifolds = kept
