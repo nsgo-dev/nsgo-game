@@ -1334,3 +1334,69 @@ layers:
 		t.Fatalf("replayed anvil pose = %+v, want %+v", built.Objects["anvil"].Local, poseAfterBreak)
 	}
 }
+
+func TestBuildPhysicsCollisionIgnore3DPairPassesThroughAndSeeks(t *testing.T) {
+	const raw = `version: 4
+name: Overlapping legs
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: ground
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: box, width: 10, height: 1, depth: 10 }
+      - id: thigh_l
+        x: -0.2
+        y: 1.25
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box, width: 1, height: 1, depth: 1 }
+      - id: thigh_r
+        x: 0.2
+        y: 1.25
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box, width: 1, height: 1, depth: 1 }
+      - id: legs_ignore
+        components:
+          collisionIgnore3d: { version: 1, bodyA: thigh_l, bodyB: thigh_r }
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	phys, err := scenemodel.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	end := 120 * scenemodel.DefaultPhysicsStep
+	if err := phys.SeekTo(end); err != nil {
+		t.Fatalf("SeekTo(%v): %v", end, err)
+	}
+	left, right := built.Objects["thigh_l"].Local.Pos, built.Objects["thigh_r"].Local.Pos
+	// Both thighs rest on the ground while still overlapping each other where they started.
+	for _, c := range []struct {
+		name      string
+		got, want float32
+	}{{"thigh_l Y", left.Y, 1}, {"thigh_r Y", right.Y, 1}, {"thigh_l X", left.X, -0.2}, {"thigh_r X", right.X, 0.2}} {
+		if math.Abs(float64(c.got-c.want)) > 0.05 {
+			t.Fatalf("%s = %v, want %v", c.name, c.got, c.want)
+		}
+	}
+
+	// Seeking back to the start and forward again restores the ignored pair from the world checkpoint.
+	if err := phys.SeekTo(0); err != nil {
+		t.Fatalf("SeekTo(0): %v", err)
+	}
+	if err := phys.SeekTo(end); err != nil {
+		t.Fatalf("SeekTo(%v) replay: %v", end, err)
+	}
+	if built.Objects["thigh_l"].Local.Pos != left || built.Objects["thigh_r"].Local.Pos != right {
+		t.Fatalf("replayed poses = %+v / %+v, want %+v / %+v", built.Objects["thigh_l"].Local.Pos, built.Objects["thigh_r"].Local.Pos, left, right)
+	}
+}

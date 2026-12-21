@@ -1364,6 +1364,7 @@ func generate(root string) ([]schemaFile, error) {
 						{"Trigger2DComponent", sceneformat.Trigger2DComponent()},
 						{"Joint2DComponent", sceneformat.Joint2DComponent()},
 						{"Joint3DComponent", sceneformat.Joint3DComponent()},
+						{"CollisionIgnore3DComponent", sceneformat.CollisionIgnore3DComponent()},
 						{"Cloth3DComponent", sceneformat.Cloth3DComponent()},
 						{"Ragdoll3DComponent", sceneformat.Ragdoll3DComponent()},
 						{"RagdollBone3DComponent", sceneformat.RagdollBone3DComponent()},
