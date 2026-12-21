@@ -208,7 +208,7 @@ An optional `assets.plan.yaml` at the project root records asset work that remai
 version: 1
 batches:
   - id: characters
-    approval: approved-by-ana
+    approval: ana
     assets:
       - id: hero
         kind: model
@@ -217,7 +217,7 @@ batches:
         placeholder: art/hero-placeholder.png
 ```
 
-`project.ParseAssetsPlan` refuses unknown fields, duplicate IDs, absolute targets and unsupported priorities or media kinds. `project.EncodeAssetsPlan` writes the canonical form and the published schema header.
+`project.ParseAssetsPlan` refuses unknown fields, duplicate IDs, absolute targets, unsupported priorities or media kinds, generator lines owned by an unknown tool, and `attempts` above `maxRetries + 1`. `project.EncodeAssetsPlan` writes the canonical form and the published schema header; `project.UpdateAssetsPlanItem` changes one item and keeps the file's comments. [Formats](formats.md#assets-plan) lists the generator syntax and approval states.
 
 ### Runtime memory
 

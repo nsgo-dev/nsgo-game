@@ -481,9 +481,21 @@ var formats = []format{
 		version: project.BriefVersion,
 	},
 	{
-		url:     project.AssetsPlanSchemaURL,
-		title:   "NSGo game assets plan (version 1)",
-		typ:     reflect.TypeFor[project.AssetsPlan](),
+		url:   project.AssetsPlanSchemaURL,
+		title: "NSGo game assets plan (version 1)",
+		// A generator line starts with the tool that owns it, which a struct tag cannot say.
+		build: func(opts jsonschema.Options) (*jsonschema.Schema, error) {
+			s, err := jsonschema.Reflect(reflect.TypeFor[project.AssetsPlan](), opts)
+			if err != nil {
+				return nil, err
+			}
+			gen := s.Definitions["AssetsPlanItem"].Property("generator")
+			if gen == nil {
+				return nil, errors.New("assets plan schema has no generator property")
+			}
+			gen.Pattern = project.AssetsPlanGeneratorPattern
+			return s, nil
+		},
 		pkg:     "project",
 		version: project.AssetsPlanVersion,
 	},

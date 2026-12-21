@@ -2,7 +2,8 @@
 version: 1
 batches:
   - id: characters
-    approval: approved-by-ana
+    approval: ana
+    approvalState: approved
     assets:
       - id: hero
         kind: model
@@ -10,3 +11,12 @@ batches:
         priority: high
         placeholder: art/hero-placeholder.png
         notes: full-body rig
+        status: placeholder
+        generator: editor mesh-gen
+        maxRetries: 2
+        attempts: 1
+      - id: crate
+        kind: texture
+        target: art/crate.png
+        priority: low
+        generator: kiln texwood -seed 3
