@@ -1,0 +1,3 @@
+### Added
+
+- `pkg/vehicle3d`: add selectable sphere and cylinder wheel shape casts (`WheelCastMode`, `WheelConfig.Width`), paired axle anti-roll bars (`AntiRollBarConfig`), per-surface ground friction and `SurfaceResolver` overrides with static collider metadata (`GroundTriMesh`, `GroundHeightfield`, `GroundVoxel`, `MaterialIndex`) and slip telemetry (`SlipAngle`, `SkidIntensity`), Ackermann and speed-sensitive steering (`Ackermann`, `HighSpeedSteerFactor`, `SteerCurve`), slip-curve tire grip (`TireCurveConfig`), and aerodynamic `Downforce` with deterministic snapshot and checksum coverage (#4379).

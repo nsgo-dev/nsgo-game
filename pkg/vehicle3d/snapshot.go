@@ -13,18 +13,24 @@ const SnapshotVersion = 1
 
 // WheelSnapshot captures one wheel's dynamic runtime state.
 type WheelSnapshot struct {
-	Contact          bool           `json:"contact,omitempty"`
-	ContactPoint     physics3d.Vec3 `json:"contactPoint"`
-	ContactNormal    physics3d.Vec3 `json:"contactNormal"`
-	GroundID         int            `json:"groundID,omitempty"`
-	SuspensionLength float32        `json:"suspensionLength"`
-	SuspensionForce  float32        `json:"suspensionForce"`
-	SteerAngle       float32        `json:"steerAngle"`
-	SpinSpeed        float32        `json:"spinSpeed"`
-	SpinAngle        float32        `json:"spinAngle"`
-	Sliding          bool           `json:"sliding,omitempty"`
-	SlipRatio        float32        `json:"slipRatio,omitempty"`
-	DriveImpulse     float32        `json:"driveImpulse,omitempty"`
+	Contact             bool           `json:"contact,omitempty"`
+	ContactPoint        physics3d.Vec3 `json:"contactPoint"`
+	ContactNormal       physics3d.Vec3 `json:"contactNormal"`
+	GroundID            int            `json:"groundID,omitempty"`
+	GroundTriMeshID     int            `json:"groundTriMeshID,omitempty"`
+	GroundHeightfieldID int            `json:"groundHeightfieldID,omitempty"`
+	GroundVoxelID       int            `json:"groundVoxelID,omitempty"`
+	MaterialIndex       int            `json:"materialIndex,omitempty"`
+	SuspensionLength    float32        `json:"suspensionLength"`
+	SuspensionForce     float32        `json:"suspensionForce"`
+	SteerAngle          float32        `json:"steerAngle"`
+	SpinSpeed           float32        `json:"spinSpeed"`
+	SpinAngle           float32        `json:"spinAngle"`
+	Sliding             bool           `json:"sliding,omitempty"`
+	SlipRatio           float32        `json:"slipRatio,omitempty"`
+	SlipAngle           float32        `json:"slipAngle,omitempty"`
+	SkidIntensity       float32        `json:"skidIntensity,omitempty"`
+	DriveImpulse        float32        `json:"driveImpulse,omitempty"`
 }
 
 // Snapshot captures the complete deterministic runtime state of a Vehicle
@@ -82,6 +88,7 @@ func (v *Vehicle) Save() Snapshot {
 			Contact:          w.Contact,
 			ContactPoint:     w.ContactPoint,
 			ContactNormal:    w.ContactNormal,
+			MaterialIndex:    w.MaterialIndex,
 			SuspensionLength: w.SuspensionLength,
 			SuspensionForce:  w.SuspensionForce,
 			SteerAngle:       w.SteerAngle,
@@ -89,10 +96,21 @@ func (v *Vehicle) Save() Snapshot {
 			SpinAngle:        w.SpinAngle,
 			Sliding:          w.Sliding,
 			SlipRatio:        w.SlipRatio,
+			SlipAngle:        w.SlipAngle,
+			SkidIntensity:    w.SkidIntensity,
 			DriveImpulse:     w.DriveImpulse,
 		}
 		if w.Ground != nil {
 			ws.GroundID = w.Ground.ID
+		}
+		if w.GroundTriMesh != nil {
+			ws.GroundTriMeshID = w.GroundTriMesh.ID
+		}
+		if w.GroundHeightfield != nil {
+			ws.GroundHeightfieldID = w.GroundHeightfield.ID
+		}
+		if w.GroundVoxel != nil {
+			ws.GroundVoxelID = w.GroundVoxel.ID
 		}
 		snap.Wheels[i] = ws
 	}
@@ -117,12 +135,39 @@ func (v *Vehicle) Restore(snap Snapshot, world *physics3d.World) error {
 	}
 
 	var bodyByID map[int]*physics3d.Body
+	var triMeshByID map[int]*physics3d.TriMeshCollider
+	var hfByID map[int]*physics3d.HeightfieldCollider
+	var voxelByID map[int]*physics3d.VoxelCollider
 	if world != nil {
 		bodies := world.Bodies()
 		bodyByID = make(map[int]*physics3d.Body, len(bodies))
 		for _, b := range bodies {
 			if b != nil {
 				bodyByID[b.ID] = b
+			}
+		}
+		if meshes := world.TriMeshes(); len(meshes) > 0 {
+			triMeshByID = make(map[int]*physics3d.TriMeshCollider, len(meshes))
+			for _, tm := range meshes {
+				if tm != nil {
+					triMeshByID[tm.ID] = tm
+				}
+			}
+		}
+		if hfs := world.Heightfields(); len(hfs) > 0 {
+			hfByID = make(map[int]*physics3d.HeightfieldCollider, len(hfs))
+			for _, hf := range hfs {
+				if hf != nil {
+					hfByID[hf.ID] = hf
+				}
+			}
+		}
+		if voxels := world.VoxelColliders(); len(voxels) > 0 {
+			voxelByID = make(map[int]*physics3d.VoxelCollider, len(voxels))
+			for _, vc := range voxels {
+				if vc != nil {
+					voxelByID[vc.ID] = vc
+				}
 			}
 		}
 		if snap.BodyID != 0 {
@@ -162,6 +207,22 @@ func (v *Vehicle) Restore(snap Snapshot, world *physics3d.World) error {
 		} else {
 			w.Ground = nil
 		}
+		if triMeshByID != nil && ws.GroundTriMeshID != 0 {
+			w.GroundTriMesh = triMeshByID[ws.GroundTriMeshID]
+		} else {
+			w.GroundTriMesh = nil
+		}
+		if hfByID != nil && ws.GroundHeightfieldID != 0 {
+			w.GroundHeightfield = hfByID[ws.GroundHeightfieldID]
+		} else {
+			w.GroundHeightfield = nil
+		}
+		if voxelByID != nil && ws.GroundVoxelID != 0 {
+			w.GroundVoxel = voxelByID[ws.GroundVoxelID]
+		} else {
+			w.GroundVoxel = nil
+		}
+		w.MaterialIndex = ws.MaterialIndex
 		w.SuspensionLength = ws.SuspensionLength
 		w.SuspensionForce = ws.SuspensionForce
 		w.SteerAngle = ws.SteerAngle
@@ -169,6 +230,8 @@ func (v *Vehicle) Restore(snap Snapshot, world *physics3d.World) error {
 		w.SpinAngle = ws.SpinAngle
 		w.Sliding = ws.Sliding
 		w.SlipRatio = ws.SlipRatio
+		w.SlipAngle = ws.SlipAngle
+		w.SkidIntensity = ws.SkidIntensity
 		w.DriveImpulse = ws.DriveImpulse
 	}
 	return nil
@@ -214,8 +277,23 @@ func (v *Vehicle) validateSnapshot(snap Snapshot) error {
 		}
 	}
 	for i, ws := range snap.Wheels {
+		if ws.GroundTriMeshID < 0 {
+			return fmt.Errorf("vehicle3d: snapshot wheel %d groundTriMeshID must be >= 0, got %d", i, ws.GroundTriMeshID)
+		}
+		if ws.GroundHeightfieldID < 0 {
+			return fmt.Errorf("vehicle3d: snapshot wheel %d groundHeightfieldID must be >= 0, got %d", i, ws.GroundHeightfieldID)
+		}
+		if ws.GroundVoxelID < 0 {
+			return fmt.Errorf("vehicle3d: snapshot wheel %d groundVoxelID must be >= 0, got %d", i, ws.GroundVoxelID)
+		}
 		if !finite(ws.SlipRatio) {
 			return fmt.Errorf("vehicle3d: snapshot wheel %d slipRatio must be finite, got %v", i, ws.SlipRatio)
+		}
+		if !finite(ws.SlipAngle) {
+			return fmt.Errorf("vehicle3d: snapshot wheel %d slipAngle must be finite, got %v", i, ws.SlipAngle)
+		}
+		if !finite(ws.SkidIntensity) || ws.SkidIntensity < 0 || ws.SkidIntensity > 1 {
+			return fmt.Errorf("vehicle3d: snapshot wheel %d skidIntensity must be finite and in [0, 1], got %v", i, ws.SkidIntensity)
 		}
 		if !finite(ws.DriveImpulse) {
 			return fmt.Errorf("vehicle3d: snapshot wheel %d driveImpulse must be finite, got %v", i, ws.DriveImpulse)
@@ -281,7 +359,7 @@ func (v *Vehicle) Checksum() uint64 {
 		h.WriteFloat32(w.SpinAngle)
 		h.WriteBool(w.Sliding)
 	}
-	if v.hasExtendedFeatures() {
+	if v.hasDrivetrainFeatures() {
 		h.WriteString("ext.v1")
 		h.WriteInt(v.gear)
 		h.WriteFloat32(v.rpm)
@@ -300,6 +378,32 @@ func (v *Vehicle) Checksum() uint64 {
 		for i := range v.Wheels {
 			w := &v.Wheels[i]
 			h.WriteFloat32(w.SlipRatio)
+			h.WriteFloat32(w.DriveImpulse)
+		}
+	}
+	if v.hasExtendedDynamics() {
+		h.WriteString("ext.v2")
+		for i := range v.Wheels {
+			w := &v.Wheels[i]
+			if w.GroundTriMesh != nil {
+				h.WriteInt(w.GroundTriMesh.ID)
+			} else {
+				h.WriteInt(0)
+			}
+			if w.GroundHeightfield != nil {
+				h.WriteInt(w.GroundHeightfield.ID)
+			} else {
+				h.WriteInt(0)
+			}
+			if w.GroundVoxel != nil {
+				h.WriteInt(w.GroundVoxel.ID)
+			} else {
+				h.WriteInt(0)
+			}
+			h.WriteInt(w.MaterialIndex)
+			h.WriteFloat32(w.SlipRatio)
+			h.WriteFloat32(w.SlipAngle)
+			h.WriteFloat32(w.SkidIntensity)
 			h.WriteFloat32(w.DriveImpulse)
 		}
 	}
