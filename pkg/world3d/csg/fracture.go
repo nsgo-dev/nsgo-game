@@ -14,6 +14,21 @@ const (
 	// maxVoronoiSites bounds the number of input sites accepted by FractureVoronoi
 	// to prevent quadratic O(N^2) plane-clipping denial of service.
 	maxVoronoiSites = 1024
+	// maxFractureOpBudget bounds total triangle classifications, splits, and cap
+	// operations across a single SliceResult or FractureVoronoiResult call.
+	maxFractureOpBudget = 2_000_000
+	// maxFractureOutputTris bounds total surviving output triangles accumulated
+	// across all shards of one FractureVoronoiResult call.
+	maxFractureOutputTris = 1_000_000
+	// maxCapRingVertices bounds the combined vertex count of any outer loop plus
+	// its bridged holes before passing the ring to O(V^3) ear-clipping.
+	maxCapRingVertices = 4096
+
+	// Dimensionless tolerances in the centered unit-extent working frame ([-0.5, 0.5]^3).
+	workPlaneEps    = 1e-6
+	workWeldEps     = 1e-7
+	workDedupEps    = 1e-6
+	coplanarNormDot = 0.99
 )
 
 // SliceOptions configures [SliceMesh] and [SliceResult].
@@ -83,6 +98,52 @@ func (s FractureShard) Result() Result {
 	return Result{Mesh: s.Mesh, MaterialIDs: s.MaterialIDs}
 }
 
+type fractureBudget struct {
+	ops int
+	err error
+}
+
+func (b *fractureBudget) charge(n int) error {
+	if b == nil {
+		return nil
+	}
+	if b.err != nil {
+		return b.err
+	}
+	b.ops += n
+	if b.ops > maxFractureOpBudget {
+		b.err = fmt.Errorf("%w: fracture exceeded %d triangle operations", ErrComplexityLimit, maxFractureOpBudget)
+		return b.err
+	}
+	return nil
+}
+
+// workFrame maps world-space float64 positions into a centered unit-extent
+// working frame where the input mesh fits inside [-0.5, +0.5]^3. Running plane
+// classification, vertex welding, loop triangulation, T-junction healing, and
+// Voronoi clipping in this frame keeps all tolerances invariant to both mesh
+// scale and world-origin offset.
+type workFrame struct {
+	origin v3
+	ext    float64
+	invExt float64
+}
+
+func (f workFrame) toWork(p v3) v3 {
+	return p.sub(f.origin).scale(f.invExt)
+}
+
+func (f workFrame) toWorld(p v3) v3 {
+	return f.origin.add(p.scale(f.ext))
+}
+
+func (f workFrame) planeToWork(pl plane) plane {
+	return plane{
+		normal: pl.normal,
+		w:      (pl.w - pl.normal.dot(f.origin)) * f.invExt,
+	}
+}
+
 // SliceMesh cuts a closed 3D mesh along plane into front (SignedDist >= 0) and
 // back (SignedDist <= 0) halves, capping the cut cross-section unless
 // opts.SkipCap is true. All source triangles receive material ID 0, and cap
@@ -106,51 +167,49 @@ func SliceResult(r Result, plane math3d.Plane, opts SliceOptions) (front, back R
 	if !isFinite32(opts.CapUVScale) || opts.CapUVScale < 0 {
 		return Result{}, Result{}, fmt.Errorf("%w: cap UV scale %v must be finite and non-negative", ErrInvalidInput, opts.CapUVScale)
 	}
-	pl, err := parseSlicePlane(plane)
+	plWorld, err := parseSlicePlane(plane)
 	if err != nil {
 		return Result{}, Result{}, err
 	}
-	tris, bounds, hasColors, err := extractMeshTris(r.Mesh, r.MaterialIDs)
+	tris, _, frame, hasColors, err := extractMeshTris(r.Mesh, r.MaterialIDs)
 	if err != nil {
 		return Result{}, Result{}, err
 	}
-	scale := boundsScale(bounds)
-	eps := slicePlaneEps(scale)
-	weldEps := sliceWeldEps(scale)
+	pl := frame.planeToWork(plWorld)
 
 	// Fast path when the entire mesh lies strictly on one side of the plane.
 	minS, maxS := trisSignedRange(tris, pl)
-	if minS > eps {
-		front = buildUncutResult(r, tris, hasColors, opts.CenterResult, opts.SkipCap)
+	if minS > workPlaneEps {
+		front = buildUncutResult(r, tris, frame, hasColors, opts.CenterResult, opts.SkipCap)
 		return front, Result{}, nil
 	}
-	if maxS < -eps {
-		back = buildUncutResult(r, tris, hasColors, opts.CenterResult, opts.SkipCap)
+	if maxS < -workPlaneEps {
+		back = buildUncutResult(r, tris, frame, hasColors, opts.CenterResult, opts.SkipCap)
 		return Result{}, back, nil
 	}
 
-	frontTris, backTris := splitTrisByPlane(tris, pl, eps, true, true)
+	var bud fractureBudget
+	frontTris, backTris, err := splitTrisByPlane(tris, pl, workPlaneEps, true, true, &bud)
+	if err != nil {
+		return Result{}, Result{}, err
+	}
 	if !opts.SkipCap {
 		if len(frontTris) > 0 {
-			frontTris, err = capSideTris(frontTris, pl, pl.normal.neg(), opts.InteriorMaterialID, float64(opts.CapUVScale), eps, weldEps)
+			frontTris, err = capSideTris(frontTris, pl, pl.normal.neg(), opts.InteriorMaterialID, float64(opts.CapUVScale), frame, &bud)
 			if err != nil {
 				return Result{}, Result{}, err
 			}
 		}
 		if len(backTris) > 0 {
-			backTris, err = capSideTris(backTris, pl, pl.normal, opts.InteriorMaterialID, float64(opts.CapUVScale), eps, weldEps)
+			backTris, err = capSideTris(backTris, pl, pl.normal, opts.InteriorMaterialID, float64(opts.CapUVScale), frame, &bud)
 			if err != nil {
 				return Result{}, Result{}, err
 			}
 		}
 	}
 
-	if opts.CenterResult {
-		centerTris(frontTris, opts.SkipCap)
-		centerTris(backTris, opts.SkipCap)
-	}
-	front = trisToResult(frontTris, hasColors, !opts.SkipCap)
-	back = trisToResult(backTris, hasColors, !opts.SkipCap)
+	front = packSideResult(frontTris, frame, opts.CenterResult, opts.SkipCap, hasColors)
+	back = packSideResult(backTris, frame, opts.CenterResult, opts.SkipCap, hasColors)
 	return front, back, nil
 }
 
@@ -185,31 +244,30 @@ func FractureVoronoiResult(r Result, sites []math3d.Vec3, opts FractureOptions) 
 		}
 	}
 
-	baseTris, baseBounds, hasColors, err := extractMeshTris(r.Mesh, r.MaterialIDs)
+	baseTris, baseBounds, frame, hasColors, err := extractMeshTris(r.Mesh, r.MaterialIDs)
 	if err != nil {
 		return nil, err
 	}
-	scale := boundsScale(baseBounds)
-	eps := slicePlaneEps(scale)
-	weldEps := sliceWeldEps(scale)
-	baseVol, _ := trisVolumeAndCentroid(baseTris, baseBounds)
 
-	minVol := float64(opts.MinShardVolume)
-	if minVol == 0 {
-		minVol = max(1e-18, math.Abs(baseVol)*1e-9)
+	volScale := frame.ext * frame.ext * frame.ext
+	baseVolWork, baseCentroidWork := trisVolumeAndCentroid(baseTris, baseBounds)
+	minVolWork := max(1e-15, math.Abs(baseVolWork)*1e-9)
+	if opts.MinShardVolume > 0 {
+		minVolWork = float64(opts.MinShardVolume) / volScale
 	}
 
-	// Deduplicate coincident or nearly-coincident sites while preserving the
-	// first site's original index, preventing overlapping duplicate shards.
+	// Deduplicate coincident or nearly-coincident sites in the normalized working
+	// frame while preserving the first site's original index. Because
+	// workDedupEps (1e-6) is far above v3.norm()'s 1e-12 floor, surviving site
+	// pairs always produce valid bisector normals at any mesh scale or offset.
 	type uniqueSite struct {
 		pos     v3
 		origIdx int
 	}
-	dedupEps := 1e-6 * scale
-	dedupEpsSq := dedupEps * dedupEps
+	const dedupEpsSq = workDedupEps * workDedupEps
 	unique := make([]uniqueSite, 0, len(sites))
 	for i, s := range sites {
-		p := v3From32(s)
+		p := frame.toWork(v3From32(s))
 		dup := false
 		for _, prev := range unique {
 			if p.sub(prev.pos).lenSq() <= dedupEpsSq {
@@ -224,23 +282,24 @@ func FractureVoronoiResult(r Result, sites []math3d.Vec3, opts FractureOptions) 
 
 	// Single unique site: return the uncut input mesh as one shard.
 	if len(unique) == 1 {
-		vol, centroid := trisVolumeAndCentroid(baseTris, baseBounds)
-		if vol < minVol {
+		volWorld := baseVolWork * volScale
+		centroidWorld := frame.toWorld(baseCentroidWork)
+		offset32 := centroidWorld.to32()
+		vol32 := float32(volWorld)
+		if !isFinite64(baseVolWork) || !isFinite64(volWorld) || !isFinite32(vol32) ||
+			baseVolWork < minVolWork || !baseCentroidWork.finite() || !centroidWorld.finite() || !offset32.IsFinite() {
 			return nil, nil
 		}
 		shardTris := slices.Clone(baseTris)
-		if !opts.KeepWorldSpace {
-			translateTris(shardTris, centroid.neg())
-		}
-		res := trisToResult(shardTris, hasColors, false)
+		res := trisToResult(shardTris, frame, baseCentroidWork, !opts.KeepWorldSpace, hasColors, false)
 		if len(res.Mesh.Indices) == 0 {
 			return nil, nil
 		}
 		return []FractureShard{{
 			Mesh:        res.Mesh,
 			MaterialIDs: res.MaterialIDs,
-			Offset:      centroid.to32(),
-			Volume:      float32(vol),
+			Offset:      offset32,
+			Volume:      vol32,
 			Bounds:      res.Mesh.Bounds(),
 			SiteIndex:   unique[0].origIdx,
 		}}, nil
@@ -252,8 +311,13 @@ func FractureVoronoiResult(r Result, sites []math3d.Vec3, opts FractureOptions) 
 	}
 	neighbors := make([]neighbor, 0, len(unique)-1)
 	shards := make([]FractureShard, 0, len(unique))
+	var bud fractureBudget
+	totalOutputTris := 0
 
 	for i, si := range unique {
+		if err := bud.charge(len(baseTris)); err != nil {
+			return nil, err
+		}
 		// Sort neighbors by ascending distance so the nearest bisectors shrink
 		// the cell AABB first and distant planes are culled in O(1).
 		neighbors = neighbors[:0]
@@ -284,22 +348,25 @@ func FractureVoronoiResult(r Result, sites []math3d.Vec3, opts FractureOptions) 
 			pl := plane{normal: n, w: n.dot(mid)}
 
 			minS, maxS := aabbSignedRange(cellBounds, pl)
-			if maxS < -eps {
+			if maxS < -workPlaneEps {
 				// Entire cell lies strictly inside this half-space.
 				continue
 			}
-			if minS > eps {
+			if minS > workPlaneEps {
 				// Entire cell lies outside this half-space; shard is empty.
 				cellTris = nil
 				break
 			}
 
-			_, backTris := splitTrisByPlane(cellTris, pl, eps, false, true)
+			_, backTris, err := splitTrisByPlane(cellTris, pl, workPlaneEps, false, true, &bud)
+			if err != nil {
+				return nil, err
+			}
 			if len(backTris) == 0 {
 				cellTris = nil
 				break
 			}
-			capped, err := capSideTris(backTris, pl, pl.normal, opts.InteriorMaterialID, float64(opts.CapUVScale), eps, weldEps)
+			capped, err := capSideTris(backTris, pl, pl.normal, opts.InteriorMaterialID, float64(opts.CapUVScale), frame, &bud)
 			if err != nil {
 				return nil, err
 			}
@@ -314,22 +381,28 @@ func FractureVoronoiResult(r Result, sites []math3d.Vec3, opts FractureOptions) 
 		if len(cellTris) == 0 {
 			continue
 		}
-		vol, centroid := trisVolumeAndCentroid(cellTris, cellBounds)
-		if !isFinite64(vol) || vol < minVol {
+		volWork, centroidWork := trisVolumeAndCentroid(cellTris, cellBounds)
+		volWorld := volWork * volScale
+		centroidWorld := frame.toWorld(centroidWork)
+		offset32 := centroidWorld.to32()
+		vol32 := float32(volWorld)
+		if !isFinite64(volWork) || !isFinite64(volWorld) || !isFinite32(vol32) ||
+			volWork < minVolWork || !centroidWork.finite() || !centroidWorld.finite() || !offset32.IsFinite() {
 			continue
 		}
-		if !opts.KeepWorldSpace {
-			translateTris(cellTris, centroid.neg())
-		}
-		res := trisToResult(cellTris, hasColors, true)
+		res := trisToResult(cellTris, frame, centroidWork, !opts.KeepWorldSpace, hasColors, true)
 		if len(res.Mesh.Indices) == 0 {
 			continue
+		}
+		totalOutputTris += len(res.Mesh.Indices) / 3
+		if totalOutputTris > maxFractureOutputTris {
+			return nil, fmt.Errorf("%w: fracture exceeded %d output triangles", ErrComplexityLimit, maxFractureOutputTris)
 		}
 		shards = append(shards, FractureShard{
 			Mesh:        res.Mesh,
 			MaterialIDs: res.MaterialIDs,
-			Offset:      centroid.to32(),
-			Volume:      float32(vol),
+			Offset:      offset32,
+			Volume:      vol32,
 			Bounds:      res.Mesh.Bounds(),
 			SiteIndex:   si.origIdx,
 		})
@@ -384,9 +457,9 @@ func parseSlicePlane(p math3d.Plane) (plane, error) {
 	return plane{normal: nRaw.scale(inv), w: -dRaw * inv}, nil
 }
 
-func extractMeshTris(m mesh3d.Mesh, matIDs []int) ([]tri64, aabb64, bool, error) {
+func extractMeshTris(m mesh3d.Mesh, matIDs []int) ([]tri64, aabb64, workFrame, bool, error) {
 	if err := m.Validate(); err != nil {
-		return nil, aabb64{}, false, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		return nil, aabb64{}, workFrame{}, false, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	indexed := len(m.Indices) > 0
 	triCount := len(m.Positions) / 3
@@ -394,21 +467,44 @@ func extractMeshTris(m mesh3d.Mesh, matIDs []int) ([]tri64, aabb64, bool, error)
 		triCount = len(m.Indices) / 3
 	}
 	if triCount == 0 {
-		return nil, aabb64{}, false, fmt.Errorf("%w: mesh contains no triangles", ErrInvalidInput)
+		return nil, aabb64{}, workFrame{}, false, fmt.Errorf("%w: mesh contains no triangles", ErrInvalidInput)
 	}
 	if triCount > maxPolygonBudget {
-		return nil, aabb64{}, false, fmt.Errorf("%w: mesh has %d triangles, exceeding limit %d", ErrComplexityLimit, triCount, maxPolygonBudget)
+		return nil, aabb64{}, workFrame{}, false, fmt.Errorf("%w: mesh has %d triangles, exceeding limit %d", ErrComplexityLimit, triCount, maxPolygonBudget)
 	}
 	if len(matIDs) != 0 && len(matIDs) != triCount {
-		return nil, aabb64{}, false, fmt.Errorf("%w: %d material IDs for %d triangles", ErrInvalidInput, len(matIDs), triCount)
+		return nil, aabb64{}, workFrame{}, false, fmt.Errorf("%w: %d material IDs for %d triangles", ErrInvalidInput, len(matIDs), triCount)
+	}
+
+	// Compute world-space AABB over referenced vertices to construct the
+	// centered unit-extent working frame before evaluating triangle normals.
+	var worldBounds aabb64
+	for ti := range triCount {
+		var ia, ib, ic uint32
+		if indexed {
+			ia, ib, ic = m.Indices[ti*3], m.Indices[ti*3+1], m.Indices[ti*3+2]
+		} else {
+			ia, ib, ic = uint32(ti*3), uint32(ti*3+1), uint32(ti*3+2)
+		}
+		worldBounds = expandAABB64(worldBounds, v3From32(m.Positions[ia]))
+		worldBounds = expandAABB64(worldBounds, v3From32(m.Positions[ib]))
+		worldBounds = expandAABB64(worldBounds, v3From32(m.Positions[ic]))
+	}
+	ext := max(worldBounds.max.x-worldBounds.min.x, max(worldBounds.max.y-worldBounds.min.y, worldBounds.max.z-worldBounds.min.z))
+	if !worldBounds.valid || !isFinite64(ext) || ext <= 0 {
+		return nil, aabb64{}, workFrame{}, false, fmt.Errorf("%w: mesh has zero bounding extent", ErrInvalidInput)
+	}
+	frame := workFrame{
+		origin: worldBounds.min.add(worldBounds.max).scale(0.5),
+		ext:    ext,
+		invExt: 1.0 / ext,
 	}
 
 	hasNormals := len(m.Normals) == len(m.Positions)
 	hasUVs := len(m.UVs) == len(m.Positions)
 	hasColors := len(m.LinearColors) == len(m.Positions)
 
-	vertexAt := func(idx uint32, faceN v3) vertex {
-		pos := v3From32(m.Positions[idx])
+	vertexAt := func(idx uint32, workPos, worldPos, faceN v3) vertex {
 		nrm := faceN
 		if hasNormals {
 			if n, ok := v3From32(m.Normals[idx]).norm(); ok {
@@ -419,9 +515,9 @@ func extractMeshTris(m mesh3d.Mesh, matIDs []int) ([]tri64, aabb64, bool, error)
 		if hasUVs {
 			uv = v2From32(m.UVs[idx])
 		} else {
-			uv = boxProjectUV(pos, faceN)
+			uv = boxProjectUV(worldPos, faceN)
 		}
-		v := vertex{pos: pos, nrm: nrm, uv: uv}
+		v := vertex{pos: workPos, nrm: nrm, uv: uv}
 		if hasColors {
 			v.tint = tintFromColor(m.LinearColors[idx])
 		}
@@ -429,7 +525,7 @@ func extractMeshTris(m mesh3d.Mesh, matIDs []int) ([]tri64, aabb64, bool, error)
 	}
 
 	tris := make([]tri64, 0, triCount)
-	var bounds aabb64
+	var workBounds aabb64
 	for ti := range triCount {
 		var ia, ib, ic uint32
 		if indexed {
@@ -437,7 +533,8 @@ func extractMeshTris(m mesh3d.Mesh, matIDs []int) ([]tri64, aabb64, bool, error)
 		} else {
 			ia, ib, ic = uint32(ti*3), uint32(ti*3+1), uint32(ti*3+2)
 		}
-		pa, pb, pc := v3From32(m.Positions[ia]), v3From32(m.Positions[ib]), v3From32(m.Positions[ic])
+		wa, wb, wc := v3From32(m.Positions[ia]), v3From32(m.Positions[ib]), v3From32(m.Positions[ic])
+		pa, pb, pc := frame.toWork(wa), frame.toWork(wb), frame.toWork(wc)
 		pl, ok := planeFromPoints(pa, pb, pc)
 		if !ok {
 			continue
@@ -446,23 +543,22 @@ func extractMeshTris(m mesh3d.Mesh, matIDs []int) ([]tri64, aabb64, bool, error)
 		if len(matIDs) > 0 {
 			mid = matIDs[ti]
 		}
-		t := tri64{
+		tris = append(tris, tri64{
 			v: [3]vertex{
-				vertexAt(ia, pl.normal),
-				vertexAt(ib, pl.normal),
-				vertexAt(ic, pl.normal),
+				vertexAt(ia, pa, wa, pl.normal),
+				vertexAt(ib, pb, wb, pl.normal),
+				vertexAt(ic, pc, wc, pl.normal),
 			},
 			matID: mid,
-		}
-		tris = append(tris, t)
-		for _, p := range [3]v3{pa, pb, pc} {
-			bounds = expandAABB64(bounds, p)
-		}
+		})
+		workBounds = expandAABB64(workBounds, pa)
+		workBounds = expandAABB64(workBounds, pb)
+		workBounds = expandAABB64(workBounds, pc)
 	}
 	if len(tris) == 0 {
-		return nil, aabb64{}, false, fmt.Errorf("%w: mesh contains only degenerate triangles", ErrInvalidInput)
+		return nil, aabb64{}, workFrame{}, false, fmt.Errorf("%w: mesh contains only degenerate triangles", ErrInvalidInput)
 	}
-	return tris, bounds, hasColors, nil
+	return tris, workBounds, frame, hasColors, nil
 }
 
 func expandAABB64(b aabb64, p v3) aabb64 {
@@ -487,21 +583,6 @@ func trisBounds64(tris []tri64) aabb64 {
 	}
 	return b
 }
-
-func boundsScale(b aabb64) float64 {
-	if !b.valid {
-		return 1.0
-	}
-	ext := max(b.max.x-b.min.x, max(b.max.y-b.min.y, b.max.z-b.min.z))
-	coord := max(
-		max(math.Abs(b.min.x), math.Abs(b.max.x)),
-		max(max(math.Abs(b.min.y), math.Abs(b.max.y)), max(math.Abs(b.min.z), math.Abs(b.max.z))),
-	)
-	return max(1e-9, max(ext, coord))
-}
-
-func slicePlaneEps(scale float64) float64 { return 1e-6 * scale }
-func sliceWeldEps(scale float64) float64  { return 1e-7 * scale }
 
 func trisSignedRange(tris []tri64, pl plane) (minS, maxS float64) {
 	minS = math.Inf(1)
@@ -535,7 +616,7 @@ func aabbSignedRange(b aabb64, pl plane) (minS, maxS float64) {
 	return pl.normal.dot(pMin) - pl.w, pl.normal.dot(pMax) - pl.w
 }
 
-func buildUncutResult(r Result, tris []tri64, hasColors, center, skipCap bool) Result {
+func buildUncutResult(r Result, tris []tri64, frame workFrame, hasColors, center, skipCap bool) Result {
 	m := r.Mesh
 	if !center && len(m.Indices) > 0 && len(m.Normals) == len(m.Positions) && len(m.UVs) == len(m.Positions) {
 		triCount := len(m.Indices) / 3
@@ -558,16 +639,33 @@ func buildUncutResult(r Result, tris []tri64, hasColors, center, skipCap bool) R
 		}
 	}
 	cp := slices.Clone(tris)
-	if center {
-		centerTris(cp, skipCap)
+	return packSideResult(cp, frame, center, skipCap, hasColors)
+}
+
+func packSideResult(tris []tri64, frame workFrame, center, skipCap, hasColors bool) Result {
+	if len(tris) == 0 {
+		return Result{}
 	}
-	return trisToResult(cp, hasColors, false)
+	var centerWork v3
+	if center {
+		bounds := trisBounds64(tris)
+		centerWork = bounds.min.add(bounds.max).scale(0.5)
+		if !skipCap {
+			if vol, centroid := trisVolumeAndCentroid(tris, bounds); isFinite64(vol) && vol > 0 && centroid.finite() {
+				centerWork = centroid
+			}
+		}
+	}
+	return trisToResult(tris, frame, centerWork, center, hasColors, !skipCap)
 }
 
 // splitTrisByPlane partitions tris into front (signed distance >= 0) and back
 // (signed distance <= 0) sub-triangles, splitting straddling triangles at exact
 // plane intersections with canonical edge ordering.
-func splitTrisByPlane(tris []tri64, pl plane, eps float64, wantFront, wantBack bool) (front, back []tri64) {
+func splitTrisByPlane(tris []tri64, pl plane, eps float64, wantFront, wantBack bool, bud *fractureBudget) (front, back []tri64, err error) {
+	if err := bud.charge(len(tris)); err != nil {
+		return nil, nil, err
+	}
 	if wantFront {
 		front = make([]tri64, 0, len(tris))
 	}
@@ -576,28 +674,57 @@ func splitTrisByPlane(tris []tri64, pl plane, eps float64, wantFront, wantBack b
 	}
 	for _, t := range tris {
 		v := t.v
+		var d [3]float64
 		var s [3]int
 		var nPos, nNeg int
 		for k := range 3 {
-			d := pl.normal.dot(v[k].pos) - pl.w
-			if d > eps {
+			dk := pl.normal.dot(v[k].pos) - pl.w
+			d[k] = dk
+			if dk > eps {
 				s[k] = 1
 				nPos++
-			} else if d < -eps {
+			} else if dk < -eps {
 				s[k] = -1
 				nNeg++
 			}
 		}
 		if nPos == 0 && nNeg == 0 {
-			// Coplanar face: assign to the side whose outward normal matches it.
-			fn := v[1].pos.sub(v[0].pos).cross(v[2].pos.sub(v[0].pos))
-			dot := fn.dot(pl.normal)
-			if dot > 0 && wantBack {
-				back = append(back, t)
-			} else if dot < 0 && wantFront {
-				front = append(front, t)
+			fnUnit, ok := v[1].pos.sub(v[0].pos).cross(v[2].pos.sub(v[0].pos)).norm()
+			if !ok {
+				continue
 			}
-			continue
+			dot := fnUnit.dot(pl.normal)
+			if math.Abs(dot) > coplanarNormDot {
+				// Genuine coplanar face: assign to the side whose outward normal matches it.
+				if dot > 0 && wantBack {
+					back = append(back, t)
+				} else if dot < 0 && wantFront {
+					front = append(front, t)
+				}
+				continue
+			}
+			// Non-coplanar thin rib or bevel strip fitting inside [-eps, +eps]:
+			// reclassify by exact signed distance so perpendicular faces are split
+			// or routed cleanly instead of being silently dropped.
+			s = [3]int{}
+			nPos, nNeg = 0, 0
+			for k := range 3 {
+				if d[k] > 0 {
+					s[k] = 1
+					nPos++
+				} else if d[k] < 0 {
+					s[k] = -1
+					nNeg++
+				}
+			}
+			if nPos == 0 && nNeg == 0 {
+				if dot >= 0 && wantBack {
+					back = append(back, t)
+				} else if dot < 0 && wantFront {
+					front = append(front, t)
+				}
+				continue
+			}
 		}
 		if nNeg == 0 {
 			if wantFront {
@@ -672,7 +799,7 @@ func splitTrisByPlane(tris []tri64, pl plane, eps float64, wantFront, wantBack b
 			}
 		}
 	}
-	return front, back
+	return front, back, nil
 }
 
 // posWelder interns 3D positions within eps using a 3D spatial hash with
@@ -722,16 +849,20 @@ func (w *posWelder) intern(p v3) int {
 	return id
 }
 
-// capSideTris finds unmatched directed boundary edges of sideTris lying on pl,
-// stitches them into closed 2D loops in a right-handed tangent frame for
-// capNormal, classifies outer loops vs holes, bridges holes, ear-clips in
-// float64, and appends watertight cap triangles facing capNormal.
-func capSideTris(sideTris []tri64, pl plane, capNormal v3, matID int, capUVScale, pEps, wEps float64) ([]tri64, error) {
+// capSideTris finds unmatched directed boundary edges of sideTris lying on pl
+// in the unit-extent working frame, stitches them into closed 2D loops in a
+// right-handed tangent frame for capNormal, classifies outer loops vs holes,
+// bridges holes, ear-clips in float64, and appends watertight cap triangles
+// facing capNormal.
+func capSideTris(sideTris []tri64, pl plane, capNormal v3, matID int, capUVScale float64, frame workFrame, bud *fractureBudget) ([]tri64, error) {
 	if len(sideTris) == 0 {
 		return sideTris, nil
 	}
-	onPlaneTol := pEps * 2
-	welder := newPosWelder(wEps, len(sideTris))
+	if err := bud.charge(len(sideTris)); err != nil {
+		return nil, err
+	}
+	const onPlaneTol = workPlaneEps * 2
+	welder := newPosWelder(workWeldEps, len(sideTris))
 
 	type dirEdge struct{ a, b int }
 	edgeCount := make(map[dirEdge]int, len(sideTris))
@@ -935,9 +1066,11 @@ func capSideTris(sideTris []tri64, pl plane, capNormal v3, matID int, capUVScale
 	if h := maxV - minV; h > 1e-12 {
 		invH = 1.0 / h
 	}
+	originU := frame.origin.dot(capU)
+	originV := frame.origin.dot(capV)
 	capUV := func(p v2) v2 {
 		if capUVScale > 0 {
-			return v2{p.x * capUVScale, p.y * capUVScale}
+			return v2{(originU + p.x*frame.ext) * capUVScale, (originV + p.y*frame.ext) * capUVScale}
 		}
 		return v2{(p.x - minU) * invW, (p.y - minV) * invH}
 	}
@@ -965,10 +1098,15 @@ func capSideTris(sideTris []tri64, pl plane, capNormal v3, matID int, capUVScale
 		}
 		outer := loops[i]
 		var holeLoops []capLoop
+		combinedVerts := len(outer.vids)
 		for j := range loops {
 			if depth[j] == depth[i]+1 && parentOf(j) == i {
 				holeLoops = append(holeLoops, loops[j])
+				combinedVerts += len(loops[j].vids) + 2
 			}
+		}
+		if combinedVerts > maxCapRingVertices {
+			return nil, fmt.Errorf("%w: slice cross-section ring has %d vertices, exceeding limit %d", ErrComplexityLimit, combinedVerts, maxCapRingVertices)
 		}
 
 		// Normalize 2D coordinates to [-1, 1] before hole-bridging and ear-clipping
@@ -1009,7 +1147,10 @@ func capSideTris(sideTris []tri64, pl plane, capNormal v3, matID int, capUVScale
 
 		_, capTris, err := triangulateCapRegion(normOuter, normHoles, 1e-3)
 		if err != nil {
-			return nil, fmt.Errorf("%w: failed to triangulate slice cross-section: %w", ErrInvalidInput, err)
+			return nil, fmt.Errorf("csg: failed to triangulate slice cross-section: %w", err)
+		}
+		if err := bud.charge(len(capTris)); err != nil {
+			return nil, err
 		}
 		for _, ct := range capTris {
 			va, vb, vc := allVids[ct[0]], allVids[ct[1]], allVids[ct[2]]
@@ -1120,18 +1261,33 @@ func cleanLoopVids(raw []int) []int {
 }
 
 // loopInteriorPoint returns a point guaranteed to lie strictly inside the
-// simple polygon pts by taking the centroid of its first valid convex ear.
+// simple polygon pts by normalizing pts to [-1, 1] and taking the centroid of
+// its first valid convex ear, mapped back to pt2D space.
 func loopInteriorPoint(pts []v2, area float64) v2 {
 	n := len(pts)
 	if n < 3 {
 		return v2{}
 	}
-	ccw := pts
-	if area < 0 {
-		ccw = make([]v2, n)
-		for i := range n {
-			ccw[i] = pts[n-1-i]
+	minX, maxX := pts[0].x, pts[0].x
+	minY, maxY := pts[0].y, pts[0].y
+	for _, p := range pts[1:] {
+		minX, maxX = min(minX, p.x), max(maxX, p.x)
+		minY, maxY = min(minY, p.y), max(maxY, p.y)
+	}
+	cx, cy := (minX+maxX)*0.5, (minY+maxY)*0.5
+	halfExt := max(maxX-minX, maxY-minY) * 0.5
+	if halfExt <= 0 || !isFinite64(halfExt) {
+		return pts[0]
+	}
+	invExt := 1.0 / halfExt
+
+	ccw := make([]v2, n)
+	for i := range n {
+		src := pts[i]
+		if area < 0 {
+			src = pts[n-1-i]
 		}
+		ccw[i] = v2{(src.x - cx) * invExt, (src.y - cy) * invExt}
 	}
 	for i := range n {
 		a := ccw[(i+n-1)%n]
@@ -1151,15 +1307,17 @@ func loopInteriorPoint(pts []v2, area float64) v2 {
 			}
 		}
 		if !blocked {
-			return v2{(a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0}
+			mx := (a.x + b.x + c.x) / 3.0
+			my := (a.y + b.y + c.y) / 3.0
+			return v2{cx + mx*halfExt, cy + my*halfExt}
 		}
 	}
 	return pts[0]
 }
 
 // trisVolumeAndCentroid computes the exact signed volume and uniform-density
-// volume centroid of a closed triangle mesh in float64, shifted around bounds'
-// center to avoid cancellation far from the origin.
+// volume centroid of a closed triangle mesh in the unit-extent working frame,
+// shifted around bounds' center to avoid cancellation.
 func trisVolumeAndCentroid(tris []tri64, bounds aabb64) (vol float64, centroid v3) {
 	if len(tris) == 0 {
 		return 0, v3{}
@@ -1184,35 +1342,10 @@ func trisVolumeAndCentroid(tris []tri64, bounds aabb64) (vol float64, centroid v
 	return vol, centroid
 }
 
-func translateTris(tris []tri64, delta v3) {
-	for i := range tris {
-		for k := range 3 {
-			tris[i].v[k].pos = tris[i].v[k].pos.add(delta)
-		}
-	}
-}
-
-func centerTris(tris []tri64, skipCap bool) {
-	if len(tris) == 0 {
-		return
-	}
-	bounds := trisBounds64(tris)
-	if !bounds.valid {
-		return
-	}
-	center := bounds.min.add(bounds.max).scale(0.5)
-	if !skipCap {
-		if vol, centroid := trisVolumeAndCentroid(tris, bounds); vol > 0 && centroid.finite() {
-			center = centroid
-		}
-	}
-	translateTris(tris, center.neg())
-}
-
-// trisToResult heals optional T-junctions and packs float64 triangles into an
-// indexed Result with finite Positions, Normals, UVs, optional LinearColors,
-// Indices, and per-triangle MaterialIDs.
-func trisToResult(tris []tri64, emitColors, heal bool) Result {
+// trisToResult heals optional T-junctions in the unit-extent working frame,
+// transforms vertices back to world space (or centered local space around
+// centerWork when centered is true), and packs them into an indexed Result.
+func trisToResult(tris []tri64, frame workFrame, centerWork v3, centered, emitColors, heal bool) Result {
 	if len(tris) == 0 {
 		return Result{}
 	}
@@ -1267,6 +1400,7 @@ func trisToResult(tris []tri64, emitColors, heal bool) Result {
 	vertMap := make(map[vertKey]uint32, len(tris)*2)
 
 	for _, t := range tris {
+		// Evaluate face normal in working space so small-scale meshes do not underflow.
 		fn64, okFN := t.v[1].pos.sub(t.v[0].pos).cross(t.v[2].pos.sub(t.v[0].pos)).norm()
 		if !okFN {
 			continue
@@ -1276,7 +1410,13 @@ func trisToResult(tris []tri64, emitColors, heal bool) Result {
 		var idx [3]uint32
 		valid := true
 		for k := range 3 {
-			pos := t.v[k].pos.to32()
+			var pos64 v3
+			if centered {
+				pos64 = t.v[k].pos.sub(centerWork).scale(frame.ext)
+			} else {
+				pos64 = frame.toWorld(t.v[k].pos)
+			}
+			pos := pos64.to32()
 			nrm := t.v[k].nrm.to32()
 			uv := t.v[k].uv.to32()
 			if !isFinite32(pos.X) || !isFinite32(pos.Y) || !isFinite32(pos.Z) {
