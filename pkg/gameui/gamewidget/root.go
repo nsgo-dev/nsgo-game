@@ -211,7 +211,7 @@ func (r *Root) layoutWithDrawing(bounds core.Bounds, d *core.Drawing) {
 		r.hovered = nil
 		r.pressed = nil
 		r.dragging = nil
-		r.selectingRich = nil
+		r.clearSelectingRich()
 		if r.scrollDrag != nil {
 			r.scrollDrag.cancelDrag()
 			r.scrollDrag = nil
@@ -1064,8 +1064,7 @@ func (r *Root) syncFocusables() {
 		r.dragging = nil
 	}
 	if r.selectingRich != nil && !r.isInteractiveWidget(r.selectingRich) {
-		r.selectingRich.selecting = false
-		r.selectingRich = nil
+		r.clearSelectingRich()
 	}
 }
 
@@ -1722,6 +1721,14 @@ func (r *Root) cancelCustomPointer() {
 	r.cancelCustomTarget(target)
 }
 
+func (r *Root) clearSelectingRich() {
+	if r == nil || r.selectingRich == nil {
+		return
+	}
+	r.selectingRich.selecting = false
+	r.selectingRich = nil
+}
+
 func (r *Root) clearPointerState() {
 	if r == nil {
 		return
@@ -1732,10 +1739,7 @@ func (r *Root) clearPointerState() {
 	r.hovered = nil
 	r.pressed = nil
 	r.dragging = nil
-	if r.selectingRich != nil {
-		r.selectingRich.selecting = false
-		r.selectingRich = nil
-	}
+	r.clearSelectingRich()
 	if r.scrollDrag != nil {
 		r.scrollDrag.cancelDrag()
 		r.scrollDrag = nil
@@ -2031,6 +2035,7 @@ func (r *Root) OnPointerDown(p core.Point) bool {
 	vp, ok := r.mapPoint(p)
 	r.cancelCustomPointer()
 	clearListPress(r.pressed)
+	r.clearSelectingRich()
 	if r.scrollDrag != nil {
 		r.scrollDrag.cancelDrag()
 		r.scrollDrag = nil
@@ -2195,6 +2200,7 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 	if r.handlePointerDragUp(vp, ok) {
 		r.pressed = nil
 		r.dragging = nil
+		r.clearSelectingRich()
 		r.scrollDrag = nil
 		r.scrollBoxDrag = nil
 		r.capturedCustom = nil

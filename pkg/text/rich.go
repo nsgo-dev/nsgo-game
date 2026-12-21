@@ -110,6 +110,7 @@ type richTableSpan struct {
 	endToken   int
 	cols       int
 	gap        float32
+	hasGap     bool
 	indent     int
 	hasAlign   bool
 	align      Align
@@ -460,26 +461,27 @@ const (
 )
 
 type richParseNode struct {
-	kind      richParseNodeKind
-	rawOpen   string
-	text      string
-	tagKind   richTagKind
-	customTag string
-	color     core.Color
-	bgColor   core.Color
-	scale     float32
-	effect    GlyphEffect
-	effects   TextEffects
-	iconName  string
-	iconW     float32
-	iconH     float32
-	pauseSec  float32
-	linkID    string
-	indentAmt int
-	tableCols int
-	tableGap  float32
-	children  []richParseNode
-	closed    bool
+	kind        richParseNodeKind
+	rawOpen     string
+	text        string
+	tagKind     richTagKind
+	customTag   string
+	color       core.Color
+	bgColor     core.Color
+	scale       float32
+	effect      GlyphEffect
+	effects     TextEffects
+	iconName    string
+	iconW       float32
+	iconH       float32
+	pauseSec    float32
+	linkID      string
+	indentAmt   int
+	tableCols   int
+	tableGap    float32
+	tableHasGap bool
+	children    []richParseNode
+	closed      bool
 }
 
 // ParseRich parses forgiving inline and block rich text markup into a RichText.
@@ -738,7 +740,7 @@ func richNodesStartWithNewline(nodes []richParseNode) bool {
 			if isBlockRichTag(n.tagKind) {
 				return true
 			}
-			if len(n.children) > 0 {
+			if richNodesHaveContent(n.children) {
 				return richNodesStartWithNewline(n.children)
 			}
 		}
@@ -756,7 +758,7 @@ func richNodesHaveContent(nodes []richParseNode) bool {
 		case parseNodeIcon, parseNodePause:
 			return true
 		case parseNodeTag:
-			if !n.closed || len(n.children) > 0 {
+			if !n.closed || richNodesHaveContent(n.children) {
 				return true
 			}
 		}
@@ -1011,6 +1013,7 @@ func (e *richEmitter) emitTable(n richParseNode, style RichStyle, ctx richBlockC
 		endToken:   tableEnd,
 		cols:       n.tableCols,
 		gap:        n.tableGap,
+		hasGap:     n.tableHasGap,
 		indent:     ctx.indent,
 		hasAlign:   ctx.hasAlign,
 		align:      ctx.align,
@@ -1331,7 +1334,7 @@ func parseOpeningTag(inner, rawTag string, stack []*richParseNode, customEffects
 		return richParseNode{kind: parseNodeTag, rawOpen: rawTag, tagKind: richTagLI}, false, true
 
 	case "table":
-		if !hasPrimary || primaryVal == "" {
+		if !hasPrimary || primaryVal == "" || stackHasTag(stack, richTagTable) {
 			return richParseNode{}, false, false
 		}
 		cols, err := strconv.Atoi(primaryVal)
@@ -1360,7 +1363,7 @@ func parseOpeningTag(inner, rawTag string, stack []*richParseNode, customEffects
 				return richParseNode{}, false, false
 			}
 		}
-		return richParseNode{kind: parseNodeTag, rawOpen: rawTag, tagKind: richTagTable, tableCols: cols, tableGap: gap}, false, true
+		return richParseNode{kind: parseNodeTag, rawOpen: rawTag, tagKind: richTagTable, tableCols: cols, tableGap: gap, tableHasGap: seenGap}, false, true
 
 	case "cell":
 		if hasPrimary || !stackHasTag(stack, richTagTable) {
@@ -1853,6 +1856,7 @@ type indexedRichToken struct {
 	sepBefore  bool // true when a table separator preceded this token (blocks grapheme merging)
 	isEllipsis bool // keeps synthetic ellipsis tokens separate from the last text cluster in RTL reordering
 	ligated    bool // an alef that the lam before it draws as a lam-alef ligature in a bitmap layout; it draws nothing
+	rtl        bool // true when this token sits at an odd BiDi embedding level
 }
 
 func indexRichTokens(rt RichText) (items []indexedRichToken, totalUnits int, plainRuneCount int) {
@@ -2118,9 +2122,23 @@ func offsetRichLayoutInto(dst *RichLayout, src RichLayout, dx, dy float32) {
 	}
 }
 
+func tableAutoDirection(cells [][]indexedRichToken) l10n.Direction {
+	var runes []rune
+	for _, cell := range cells {
+		if len(cell) == 0 {
+			continue
+		}
+		runes = append(runes, richRunes(cell)...)
+	}
+	if len(runes) == 0 {
+		return l10n.DirLTR
+	}
+	return l10n.TextDirection(string(runes))
+}
+
 // reorderRichLine puts one wrapped line of tokens in visual order under its paragraph's resolved base direction. The bidirectional levels come from l10n.VisualRuneOrder over the line's runes (an inline icon counts as U+FFFC, a neutral), so each token keeps its own style and reveal index even when the line repeats a letter, and a paired bracket at a right-to-left level draws mirrored as VisualOrder does. Tokens of one grapheme cluster stay together in logical order.
 func reorderRichLine(line []indexedRichToken, base l10n.Direction) []indexedRichToken {
-	if len(line) < 2 {
+	if len(line) == 0 {
 		return line
 	}
 	runes := make([]rune, len(line))
@@ -2131,6 +2149,14 @@ func reorderRichLine(line []indexedRichToken, base l10n.Direction) []indexedRich
 		}
 	}
 	logical := string(runes)
+	levels := l10n.BidiLevels(logical, base)
+	if len(line) == 1 {
+		out := []indexedRichToken{line[0]}
+		if len(levels) > 0 {
+			out[0].rtl = levels[0]%2 == 1
+		}
+		return out
+	}
 	order := l10n.VisualRuneOrder(logical, base)
 	visual := []rune(l10n.VisualOrder(logical, base))
 	if len(order) != len(line) || len(visual) != len(line) {
@@ -2161,6 +2187,9 @@ func reorderRichLine(line []indexedRichToken, base l10n.Direction) []indexedRich
 			it := line[k]
 			if it.token.Kind == TokenGlyph {
 				it.token.Rune = drawn[k]
+			}
+			if k < len(levels) {
+				it.rtl = levels[k]%2 == 1
 			}
 			ordered = append(ordered, it)
 		}
@@ -2788,9 +2817,10 @@ func LayoutRich(font *Font, rt RichText, opts RichOptions) RichLayout {
 	}
 	var curY float32
 	var maxW float32
+	usedLines := 0
 
 	for bi, blk := range blocks {
-		if opts.MaxLines > 0 && len(layout.Lines) >= opts.MaxLines {
+		if opts.MaxLines > 0 && usedLines >= opts.MaxLines {
 			break
 		}
 		if bi > 0 {
@@ -2799,10 +2829,11 @@ func LayoutRich(font *Font, rt RichText, opts RichOptions) RichLayout {
 		if blk.table == nil {
 			subOpts := opts
 			if opts.MaxLines > 0 {
-				subOpts.MaxLines = opts.MaxLines - len(layout.Lines)
+				subOpts.MaxLines = opts.MaxLines - usedLines
 			}
 			sub := layoutRichItemsBitmap(font, blk.items, subOpts, baseScale, indentStep, dir)
 			offsetRichLayoutInto(&layout, sub, 0, curY)
+			usedLines += len(sub.Lines)
 			if float32(sub.Size.Width) > maxW {
 				maxW = float32(sub.Size.Width)
 			}
@@ -2813,7 +2844,7 @@ func LayoutRich(font *Font, rt RichText, opts RichOptions) RichLayout {
 		tbl := blk.table
 		cols := tbl.cols
 		gap := defaultTableGap * baseScale
-		if tbl.gap > 0 {
+		if tbl.hasGap {
 			gap = tbl.gap * baseScale
 		}
 		indentPx := effectiveIndentPx(tbl.indent, indentStep, opts.MaxWidth)
@@ -2851,7 +2882,7 @@ func LayoutRich(font *Font, rt RichText, opts RichOptions) RichLayout {
 		if tbl.hasAlign {
 			tableAlign = tbl.align
 		}
-		tableDir := resolveBaseDirection(dir, l10n.DirLTR)
+		tableDir := resolveBaseDirection(dir, tableAutoDirection(blk.cells))
 		tableOriginX := indentPx + alignedX(0, tableW, availW, resolveAlign(tableAlign, tableDir))
 		if tableDir == l10n.DirRTL && opts.MaxWidth > 0 {
 			tableOriginX = alignedX(0, tableW, availW, resolveAlign(tableAlign, tableDir))
@@ -2877,11 +2908,19 @@ func LayoutRich(font *Font, rt RichText, opts RichOptions) RichLayout {
 
 		rows := (len(blk.cells) + cols - 1) / cols
 		for r := 0; r < rows; r++ {
+			if opts.MaxLines > 0 && usedLines >= opts.MaxLines {
+				break
+			}
 			if r > 0 {
 				curY += opts.LineSpacing + gap*0.5
 			}
+			remRowLines := 0
+			if opts.MaxLines > 0 {
+				remRowLines = opts.MaxLines - usedLines
+			}
 			rowLayouts := make([]RichLayout, cols)
 			rowH := baseLineH
+			rowLines := 1
 			for c := 0; c < cols; c++ {
 				ci := r*cols + c
 				if ci >= len(blk.cells) {
@@ -2889,7 +2928,7 @@ func LayoutRich(font *Font, rt RichText, opts RichOptions) RichLayout {
 				}
 				cellOpts := opts
 				cellOpts.MaxWidth = colW[c]
-				cellOpts.MaxLines = 0
+				cellOpts.MaxLines = remRowLines
 				if colW[c] > 0 && cellOpts.Wrap == WrapDefault {
 					cellOpts.Wrap = WrapWordSmart
 				}
@@ -2897,6 +2936,9 @@ func LayoutRich(font *Font, rt RichText, opts RichOptions) RichLayout {
 				rowLayouts[c] = sub
 				if float32(sub.Size.Height) > rowH {
 					rowH = float32(sub.Size.Height)
+				}
+				if len(sub.Lines) > rowLines {
+					rowLines = len(sub.Lines)
 				}
 			}
 			for c := 0; c < cols; c++ {
@@ -2909,6 +2951,7 @@ func LayoutRich(font *Font, rt RichText, opts RichOptions) RichLayout {
 				}
 				offsetRichLayoutInto(&layout, rowLayouts[c], colX[c], curY)
 			}
+			usedLines += rowLines
 			curY += rowH
 		}
 	}
@@ -3081,24 +3124,20 @@ func layoutRichItemsBitmap(font *Font, items []indexedRichToken, opts RichOption
 		var prevFont *Font
 		var prevScale float32
 		hasPrev := false
-		rtlLine := lineDirs[lineIdx] == l10n.DirRTL
 
 		for _, cl := range groupRichClusters(line) {
 			clusterStartX := startX + penX
 			clusterRuneStart := -1
 			clusterRuneEnd := -1
 			clusterLink := -1
-			clusterUnit := -1
 			clusterIsEllipsis := cl[0].isEllipsis
+			clusterRTL := cl[0].rtl
 
 			for _, it := range cl {
 				tok := it.token
 				itemScale := baseScale * tok.Style.effectiveScale()
 				if it.linkIndex >= 0 && clusterLink < 0 {
 					clusterLink = it.linkIndex
-				}
-				if it.index >= 0 && clusterUnit < 0 {
-					clusterUnit = it.index
 				}
 				if tok.Kind == TokenGlyph && !it.isEllipsis && it.runeStart >= 0 {
 					if clusterRuneStart < 0 || it.runeStart < clusterRuneStart {
@@ -3207,7 +3246,7 @@ func layoutRichItemsBitmap(font *Font, items []indexedRichToken, opts RichOption
 							Origin: core.Point{X: core.Points(clusterStartX), Y: core.Points(curY)},
 							Size:   core.Size{Width: core.Points(clusterW), Height: core.Points(lineH)},
 						},
-						rtl: rtlLine,
+						rtl: clusterRTL,
 					})
 				}
 			}
@@ -3394,9 +3433,10 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 	curY := firstLineOffsetY
 	var maxLineW float32
 	var totalH float32
+	usedLines := 0
 
 	for bi, blk := range blocks {
-		if maxLines > 0 && len(layout.Lines) >= maxLines {
+		if maxLines > 0 && usedLines >= maxLines {
 			break
 		}
 		if bi > 0 {
@@ -3406,10 +3446,11 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 		if blk.table == nil {
 			remLines := 0
 			if maxLines > 0 {
-				remLines = maxLines - len(layout.Lines)
+				remLines = maxLines - usedLines
 			}
 			sub := layoutRichItemsPlatform(d, blk.items, style, opts, baseFont, baseScale, maxWidth, lineSpacing, indentStep, 0, align, dir, baseLineH, baseAsc, baseDesc, wrapMode, lineBreak, overrun, remLines, iconAdvance)
 			offsetRichLayoutInto(&layout, sub, 0, curY)
+			usedLines += len(sub.Lines)
 			if float32(sub.Size.Width) > maxLineW {
 				maxLineW = float32(sub.Size.Width)
 			}
@@ -3421,7 +3462,7 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 		tbl := blk.table
 		cols := tbl.cols
 		gap := defaultTableGap * baseScale
-		if tbl.gap > 0 {
+		if tbl.hasGap {
 			gap = tbl.gap * baseScale
 		}
 		indentPx := effectiveIndentPx(tbl.indent, indentStep, maxWidth)
@@ -3454,7 +3495,7 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 		if tbl.hasAlign {
 			tableAlign = tbl.align
 		}
-		tableDir := resolveBaseDirection(dir, l10n.DirLTR)
+		tableDir := resolveBaseDirection(dir, tableAutoDirection(blk.cells))
 		tableOriginX := indentPx + alignedX(0, tableW, availW, resolveAlign(tableAlign, tableDir))
 		if tableDir == l10n.DirRTL && maxWidth > 0 {
 			tableOriginX = alignedX(0, tableW, availW, resolveAlign(tableAlign, tableDir))
@@ -3480,12 +3521,20 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 
 		rows := (len(blk.cells) + cols - 1) / cols
 		for r := 0; r < rows; r++ {
+			if maxLines > 0 && usedLines >= maxLines {
+				break
+			}
 			if r > 0 {
 				curY += lineSpacing + gap*0.5
 				totalH += lineSpacing + gap*0.5
 			}
+			remRowLines := 0
+			if maxLines > 0 {
+				remRowLines = maxLines - usedLines
+			}
 			rowLayouts := make([]RichLayout, cols)
 			rowH := baseLineH
+			rowLines := 1
 			for c := 0; c < cols; c++ {
 				ci := r*cols + c
 				if ci >= len(blk.cells) {
@@ -3495,10 +3544,13 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 				if colW[c] > 0 && cellWrap == WrapDefault {
 					cellWrap = WrapWordSmart
 				}
-				sub := layoutRichItemsPlatform(d, blk.cells[ci], style, opts, baseFont, baseScale, colW[c], lineSpacing, indentStep, 0, align, dir, baseLineH, baseAsc, baseDesc, cellWrap, lineBreak, overrun, 0, iconAdvance)
+				sub := layoutRichItemsPlatform(d, blk.cells[ci], style, opts, baseFont, baseScale, colW[c], lineSpacing, indentStep, 0, align, dir, baseLineH, baseAsc, baseDesc, cellWrap, lineBreak, overrun, remRowLines, iconAdvance)
 				rowLayouts[c] = sub
 				if float32(sub.Size.Height) > rowH {
 					rowH = float32(sub.Size.Height)
+				}
+				if len(sub.Lines) > rowLines {
+					rowLines = len(sub.Lines)
 				}
 			}
 			for c := 0; c < cols; c++ {
@@ -3511,6 +3563,7 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 				}
 				offsetRichLayoutInto(&layout, rowLayouts[c], colX[c], curY)
 			}
+			usedLines += rowLines
 			curY += rowH
 			totalH += rowH
 		}

@@ -440,3 +440,126 @@ func TestRichLayoutLinkBoundsLinkAtGlyphAtAndSelection(t *testing.T) {
 		t.Fatal("DrawRichSDF emitted no draw ops")
 	}
 }
+
+func TestRichTableNestedRejectedGapZeroAutoRTLAndMaxLines(t *testing.T) {
+	// Nested [table=...] inside a table falls back safely to literal text.
+	nested := "[table=2][cell]A [table=1][cell]in[/cell][/table][/cell][cell]B[/cell][/table]"
+	nRT := text.ParseRich(nested)
+	if !strings.Contains(nRT.PlainText(), "[table=1]") {
+		t.Fatalf("nested table should stay literal, PlainText = %q", nRT.PlainText())
+	}
+	d := &core.Drawing{}
+	nLay := text.LayoutRichPlatform(d, nRT, text.PlatformStyle{Font: core.Font{Size: 10}, MaxWidth: 200, Baseline: core.BaselineTop}, text.RichOptions{})
+	if len(nLay.Lines) < 2 {
+		t.Fatalf("nested table layout lines = %d, want >=2", len(nLay.Lines))
+	}
+
+	// Explicit gap=0 places column 1 immediately after column 0 (no default gap).
+	gap0RT := text.ParseRich("[table=2 gap=0][cell]AA[/cell][cell]BB[/cell][/table]")
+	gap0Lay := text.LayoutRichPlatform(d, gap0RT, text.PlatformStyle{Font: core.Font{Size: 10}, Baseline: core.BaselineTop}, text.RichOptions{})
+	if len(gap0Lay.Lines) != 2 {
+		t.Fatalf("gap=0 lines = %d, want 2", len(gap0Lay.Lines))
+	}
+	if gap0Lay.Lines[1].X != gap0Lay.Lines[0].Width {
+		t.Fatalf("gap=0 col1.X = %v, want col0.Width (%v)", gap0Lay.Lines[1].X, gap0Lay.Lines[0].Width)
+	}
+
+	// DirectionAuto detects RTL table direction from first strong cell character.
+	autoRTL := text.ParseRich("[table=2][cell]אב[/cell][cell]גד[/cell][/table]")
+	autoRTLLay := text.LayoutRichPlatform(d, autoRTL, text.PlatformStyle{
+		Font:      core.Font{Size: 10},
+		MaxWidth:  100,
+		Direction: text.DirectionAuto,
+		Baseline:  core.BaselineTop,
+	}, text.RichOptions{})
+	if len(autoRTLLay.Lines) != 2 || autoRTLLay.Lines[0].X <= autoRTLLay.Lines[1].X {
+		t.Fatalf("DirectionAuto RTL table should put col 0 right of col 1, got %+v", autoRTLLay.Lines)
+	}
+
+	// MaxLines counts visual table rows rather than per-cell RichLine entries.
+	threeRows := text.ParseRich("[table=2][cell]R1A[/cell][cell]R1B[/cell][cell]R2A[/cell][cell]R2B[/cell][cell]R3A[/cell][cell]R3B[/cell][/table]")
+	capped := text.LayoutRichPlatform(d, threeRows, text.PlatformStyle{
+		Font:     core.Font{Size: 10},
+		MaxWidth: 200,
+		MaxLines: 2,
+		Baseline: core.BaselineTop,
+	}, text.RichOptions{})
+	if len(capped.Lines) != 4 {
+		t.Fatalf("MaxLines=2 on 3x2 table should lay out 2 rows (4 cell lines), got %d: %+v", len(capped.Lines), capped.Lines)
+	}
+	for _, p := range capped.Placements {
+		if p.Rune == '3' {
+			t.Fatalf("row 3 should have been omitted by MaxLines=2, found placement %+v", p)
+		}
+	}
+}
+
+func TestRichBitmapMixedBiDiCaretAt(t *testing.T) {
+	bm := makeUniformBitmapFont(t, "abc אבג", 10, 14)
+	rt := text.ParseRich("abc אבג")
+	layout := text.LayoutRich(bm, rt, text.RichOptions{Direction: text.DirectionLTR})
+
+	// Find placements for 'a' (rune 0, LTR) and 'א' (rune 4, RTL).
+	var pA, pAlef text.RichPlacement
+	foundA, foundAlef := false, false
+	for _, p := range layout.Placements {
+		if p.Rune == 'a' {
+			pA = p
+			foundA = true
+		}
+		if p.Rune == 'א' {
+			pAlef = p
+			foundAlef = true
+		}
+	}
+	if !foundA || !foundAlef {
+		t.Fatalf("missing expected placements: a=%v alef=%v", foundA, foundAlef)
+	}
+	// On LTR 'a' (rune 0), left half -> 0, right half -> 1.
+	if got := layout.CaretAt(core.Point{X: core.Points(pA.X + 1), Y: core.Points(pA.Y + 2)}); got != 0 {
+		t.Fatalf("LTR left half of 'a' = %d, want 0", got)
+	}
+	if got := layout.CaretAt(core.Point{X: core.Points(pA.X + pA.W - 0.5), Y: core.Points(pA.Y + 2)}); got != 1 {
+		t.Fatalf("LTR right half of 'a' = %d, want 1", got)
+	}
+	// On RTL 'א' (rune 4), right half -> 4 (logical start), left half -> 5 (logical end).
+	if got := layout.CaretAt(core.Point{X: core.Points(pAlef.X + pAlef.W - 0.5), Y: core.Points(pAlef.Y + 2)}); got != 4 {
+		t.Fatalf("RTL right half of alef = %d, want 4", got)
+	}
+	if got := layout.CaretAt(core.Point{X: core.Points(pAlef.X + 0.5), Y: core.Points(pAlef.Y + 2)}); got != 5 {
+		t.Fatalf("RTL left half of alef = %d, want 5", got)
+	}
+}
+
+func TestRichBlockFollowedByEmptyInlineTags(t *testing.T) {
+	rt := text.ParseRich("[center]Title[/center][b][i][/i][/b]Body")
+	if got := rt.PlainText(); got != "Title\nBody" {
+		t.Fatalf("PlainText = %q, want %q", got, "Title\nBody")
+	}
+}
+
+func TestRichSDFClearsBitmapVariantsAndDrawsDecorationEffects(t *testing.T) {
+	sdf := loadTestSDF(t)
+	bmBold := makeUniformBitmapFont(t, "IO", 20, 20)
+	rt := text.ParseRich("[b][u][s][outline=1 color=#000000][shadow=1,1 color=#00000080]IO[/shadow][/outline][/s][/u][/b]")
+	lay := text.LayoutRichSDF(sdf, rt, text.RichOptions{BoldFont: bmBold})
+	if len(lay.Placements) != 2 {
+		t.Fatalf("SDF placements = %d, want 2", len(lay.Placements))
+	}
+	// BoldFont must have been cleared so FauxBold is used with SDF metrics rather than bmBold's metrics.
+	if !lay.Placements[0].FauxBold {
+		t.Fatal("expected SDF [b] to use FauxBold rather than bitmap BoldFont")
+	}
+	d := &core.Drawing{}
+	text.DrawRichLayout(d, lay, core.Point{}, text.RichOptions{Color: core.RGB(0xffffff)})
+	rectCount := 0
+	for _, op := range d.Ops {
+		if op.Kind == core.DrawRect {
+			rectCount++
+		}
+	}
+	// 2 glyphs * (underline + strike) * 3 passes (shadow, outline, fill) = 12 rects.
+	if rectCount != 12 {
+		t.Fatalf("SDF decoration rect count = %d, want 12 (shadow + outline + fill passes)", rectCount)
+	}
+}
