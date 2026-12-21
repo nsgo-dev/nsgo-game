@@ -12,7 +12,7 @@ Memory in `DecodeWAV` follows the bytes the stream delivers, never the size a he
 
 - **`fmt `**: sizes over `maxWAVChunkSize` are rejected with a size error, like `data`. The decoder reads `min(size, wavExtensibleFmtSize)` bytes (40, the `WAVE_FORMAT_EXTENSIBLE` layout, the longest it reads fields from) into a stack array and discards the remainder with `io.CopyN(io.Discard, ...)`, so a longer `fmt ` chunk with trailing codec bytes still decodes and the chunk walk stays aligned.
 - **`data`**: still capped at `maxWAVChunkSize`, then read by `readWAVChunk`, which starts with at most `wavChunkPrealloc` (64 KiB) and doubles its buffer, never past the declared size, only after the stream has filled it. A truncated chunk returns `io.ErrUnexpectedEOF`.
-- **`smpl`** was already bounded (at most `smplHeaderSize+64*smplLoopSize` bytes buffered, larger chunks skipped) and unknown chunks are skipped with `io.CopyN`, so neither changes.
+- **`smpl`** was already bounded (at most `wavsmpl.MaxSize` (`internal/wavsmpl`) bytes buffered, larger chunks skipped) and unknown chunks are skipped with `io.CopyN`, so neither changes.
 - **Testing**: `TestDecodeWAVHostileChunkSizesAllocateLittle` in `pkg/tooling/audioconv/wav_alloc_test.go` measures `runtime.MemStats.TotalAlloc` around header-only streams and requires under 1 MiB; `FuzzDecodeWAV` asserts allocation within 64 times the input plus 4 MiB and that every decoded buffer passes `Validate`, and runs in the fuzz job of `.github/workflows/quality.yml`.
 
 ## Alternatives considered

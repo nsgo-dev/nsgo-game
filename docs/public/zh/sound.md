@@ -275,6 +275,12 @@ music.PlayLooped(
 
 `PlayLooped` 只创建一个带 `audio.PlayerOptions.LoopStart` 的 `audio.Player`，循环回跳直接在原生播放器内部完成，不会产生双播放器切换的空隙或爆音。无论 `music.Loop` 为何值它都会循环（且不会改动后续 `Play` 所用的 `music.Loop`），与 `Play` 一样支持交叉淡化、暂停与内存 16-bit PCM WAV 的总线效果链；`loopStart <= 0`（或 `>= 音轨时长`）时会循环整首音轨，`src` 为空时则在 `fade` 内停止音乐。
 
+循环点写在文件里时，例如声音导入设置中的 `loop`，`game assets` 会把它写进 WAV 的 `smpl` 块，这时用 `PlayAuthoredLoop(src, fade)` 播放，代码里不再写循环点。它读取内存中 WAV 的 `smpl` 块里第一个正向循环（`sound.WAVLoop` 以时间返回它）；循环终点早于文件结尾时，终点之后的帧不播放；`src` 没有这样的循环或以 URI 给出时，循环整首音轨：
+
+```go
+music.PlayAuthoredLoop(audio.Source{Data: bossWAV}, time.Second)
+```
+
 **拆分文件时使用 `PlaySections` / `PlayWithIntro`**
 
 当前奏和循环段分别位于两个独立文件、不便合并为单文件时，可以使用 `PlaySections(intro, loop, fade)` 或 `PlayWithIntro(sound.SectionedTrack{Intro, Loop}, fade)`：
