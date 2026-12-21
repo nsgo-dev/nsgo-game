@@ -28,6 +28,10 @@ const maxGears = 16
 // maxSteerCurvePoints bounds Config.SteerCurve so a malformed file cannot ask for unbounded interpolation work.
 const maxSteerCurvePoints = 32
 
+// minWheelWidth is the minimum non-zero WheelConfig.Width in meters so cylinder
+// wheel casts always satisfy physics3d's non-degenerate cylinder axis check.
+const minWheelWidth = 1e-3
+
 // WheelCastMode selects the geometry swept from each wheel anchor to find ground contact.
 type WheelCastMode string
 
@@ -275,9 +279,9 @@ type Config struct {
 	SteerCurve []SteerCurvePoint `yaml:"steerCurve,omitempty"`
 	// Wheels lists the wheels in a fixed order (1 to 32, unique names).
 	Wheels []WheelConfig `yaml:"wheels"`
-	// AntiRollBars optionally couples pairs of left/right wheels to resist chassis roll during cornering without stiffening symmetric two-wheel bump compression.
+	// AntiRollBars optionally couples pairs of left/right wheels to resist chassis roll during cornering without stiffening symmetric two-wheel bump compression; mutually exclusive with Motorcycle.
 	AntiRollBars []AntiRollBarConfig `yaml:"antiRollBars,omitempty"`
-	// TireCurve optionally enables slip-ratio and slip-angle dependent tire grip curves.
+	// TireCurve optionally enables slip-ratio and slip-angle dependent tire grip curves; mutually exclusive with Track.
 	TireCurve *TireCurveConfig `yaml:"tireCurve,omitempty"`
 	// Differentials optionally couples pairs of driven wheels with open, limited-slip, or locked torque distribution.
 	Differentials []DifferentialConfig `yaml:"differentials,omitempty"`
@@ -285,9 +289,9 @@ type Config struct {
 	Transmission *TransmissionConfig `yaml:"transmission,omitempty"`
 	// Assists optionally configures ABS, TCS, and ESC electronic driver assists.
 	Assists *AssistsConfig `yaml:"assists,omitempty"`
-	// Track optionally enables the differential-drive tracked (tank) controller; mutually exclusive with Motorcycle, Differentials, and Assists.
+	// Track optionally enables the differential-drive tracked (tank) controller; mutually exclusive with Motorcycle, Differentials, Assists, and TireCurve.
 	Track *TrackConfig `yaml:"track,omitempty"`
-	// Motorcycle optionally enables the two-wheel lean-stabilized motorcycle controller (requires exactly 2 wheels); mutually exclusive with Track.
+	// Motorcycle optionally enables the two-wheel lean-stabilized motorcycle controller (requires exactly 2 wheels); mutually exclusive with Track and AntiRollBars.
 	Motorcycle *MotorcycleConfig `yaml:"motorcycle,omitempty"`
 }
 
@@ -299,7 +303,7 @@ type WheelConfig struct {
 	Anchor [3]float32 `yaml:"anchor,flow"`
 	// Radius is the wheel radius (> 0).
 	Radius float32 `yaml:"radius"`
-	// Width is the wheel tire width in meters used when Config.WheelCast is "cylinder" (>= 0; 0 defaults to 0.6 * Radius).
+	// Width is the wheel tire width in meters used when Config.WheelCast is "cylinder" (0 defaults to 0.6 * Radius; non-zero values must be >= 0.001).
 	Width float32 `yaml:"width,omitempty"`
 	// RestLength is the suspension length with no load (>= 0); the wheel ray is RestLength + Radius long.
 	RestLength float32 `yaml:"restLength"`
@@ -467,6 +471,12 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.Track != nil && cfg.Assists != nil {
 		return loaderr.Errorf("assists", "omit assists when track is set; ABS/TCS/ESC apply only to wheeled vehicles", "vehicle3d: assists cannot be combined with track")
+	}
+	if cfg.Track != nil && cfg.TireCurve != nil {
+		return loaderr.Errorf("tireCurve", "omit tireCurve when track is set; tracked belts use track.lateralGripScale instead of wheeled tire curves", "vehicle3d: tireCurve cannot be combined with track")
+	}
+	if cfg.Motorcycle != nil && len(cfg.AntiRollBars) > 0 {
+		return loaderr.Errorf("antiRollBars", "omit antiRollBars when motorcycle is set; single-track motorcycles have no left-right axles", "vehicle3d: antiRollBars cannot be combined with motorcycle")
 	}
 	if err := validateAntiRollBars(cfg.AntiRollBars, len(cfg.Wheels)); err != nil {
 		return err
@@ -996,11 +1006,13 @@ func (w *WheelConfig) validateAt(wPath string) error {
 	if !finite(w.Stiffness) || w.Stiffness <= 0 {
 		return loaderr.Errorf(loaderr.Join(wPath, "stiffness"), "set stiffness to a finite number > 0", "vehicle3d: wheel %q: stiffness must be finite and > 0, got %v", w.Name, w.Stiffness)
 	}
+	if !finite(w.Width) || w.Width < 0 || (w.Width > 0 && w.Width < minWheelWidth) {
+		return loaderr.Errorf(loaderr.Join(wPath, "width"), fmt.Sprintf("set width to 0 (default) or a finite number >= %g", minWheelWidth), "vehicle3d: wheel %q: width must be 0 or >= %g, got %v", w.Name, minWheelWidth, w.Width)
+	}
 	for _, f := range []struct {
 		name string
 		v    float32
 	}{
-		{"width", w.Width},
 		{"restLength", w.RestLength},
 		{"damping", w.Damping},
 		{"maxForce", w.MaxForce},

@@ -112,9 +112,20 @@ func TestDynamicsConfigValidateRejectsInvalid(t *testing.T) {
 	inf := float32(math.Inf(1))
 
 	cases := map[string]func(*vehicle3d.Config){
-		"bad wheelCast":      func(c *vehicle3d.Config) { c.WheelCast = "box" },
-		"neg width":          func(c *vehicle3d.Config) { c.Wheels[0].Width = -0.1 },
-		"nan width":          func(c *vehicle3d.Config) { c.Wheels[0].Width = nan },
+		"bad wheelCast":   func(c *vehicle3d.Config) { c.WheelCast = "box" },
+		"neg width":       func(c *vehicle3d.Config) { c.Wheels[0].Width = -0.1 },
+		"tiny width 1e-7": func(c *vehicle3d.Config) { c.Wheels[0].Width = 1e-7 },
+		"tiny width 5e-4": func(c *vehicle3d.Config) { c.Wheels[0].Width = 5e-4 },
+		"nan width":       func(c *vehicle3d.Config) { c.Wheels[0].Width = nan },
+		"moto with arb": func(c *vehicle3d.Config) {
+			c.Wheels = c.Wheels[:2]
+			c.Motorcycle = &vehicle3d.MotorcycleConfig{}
+			c.AntiRollBars = []vehicle3d.AntiRollBarConfig{{LeftWheel: 0, RightWheel: 1, Stiffness: 5000}}
+		},
+		"track with tireCurve": func(c *vehicle3d.Config) {
+			c.Track = &vehicle3d.TrackConfig{LeftWheels: []int{0, 2}, RightWheels: []int{1, 3}}
+			c.TireCurve = &vehicle3d.TireCurveConfig{}
+		},
 		"neg downforce":      func(c *vehicle3d.Config) { c.Downforce = -1 },
 		"inf downforce":      func(c *vehicle3d.Config) { c.Downforce = inf },
 		"neg ackermann":      func(c *vehicle3d.Config) { c.Ackermann = -0.1 },
@@ -311,10 +322,11 @@ func TestWheelSphereAndCylinderCastsClimbCurbAndSpanCrack(t *testing.T) {
 		}
 	}
 
-	// 4. Vertical side wall right next to a wheel sphere/cylinder must not generate upward launch force.
+	// 4. Vertical side wall right next to a wheel sphere/cylinder must not generate upward launch force
+	// when no ground exists, AND must not mask the road beneath when ground IS present.
 	for _, mode := range []vehicle3d.WheelCastMode{vehicle3d.WheelCastSphere, vehicle3d.WheelCastCylinder} {
+		// 4a. Side wall only (airborne).
 		w := physics3d.NewWorld()
-		// Vertical wall grazing the left side of the car at x = -1.0 (no ground underneath).
 		w.AddBody(physics3d.NewStaticBody(box(0.2, 5, 20), physics3d.Vec3{X: -1.2, Y: 0, Z: 0}))
 		cfg := vehicle3d.ReferenceConfig()
 		cfg.WheelCast = mode
@@ -327,6 +339,55 @@ func TestWheelSphereAndCylinderCastsClimbCurbAndSpanCrack(t *testing.T) {
 			t.Fatalf("%s treated vertical side wall as ground support: contact=%v force=%v",
 				mode, car.Wheels[0].Contact, car.Wheels[0].SuspensionForce)
 		}
+
+		// 4b. Grazing vertical guardrail WITH flat road underneath: must fall back past the T=0 wall hit
+		// and keep ground contact on the road rather than collapsing the corner airborne.
+		wRoad := physics3d.NewWorld()
+		road := wRoad.AddBody(physics3d.NewStaticBody(box(20, 1, 20), physics3d.Vec3{Y: -1}))
+		guardrail := wRoad.AddBody(physics3d.NewStaticBody(box(0.2, 5, 20), physics3d.Vec3{X: -1.25, Y: 2, Z: 0}))
+		cfgRoad := vehicle3d.ReferenceConfig()
+		cfgRoad.WheelCast = mode
+		for i := range cfgRoad.Wheels {
+			cfgRoad.Wheels[i].Width = 0.6
+		}
+		carRoad, err := vehicle3d.New(wRoad, cfgRoad, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+		if err != nil {
+			t.Fatal(err)
+		}
+		carRoad.Step(wRoad, dt)
+		if !carRoad.Wheels[0].Contact || carRoad.Wheels[0].Ground != road || carRoad.Wheels[0].Ground == guardrail {
+			t.Fatalf("%s grazing vertical guardrail lost road contact: contact=%v ground=%v (want road=%v)",
+				mode, carRoad.Wheels[0].Contact, carRoad.Wheels[0].Ground, road)
+		}
+		if carRoad.Wheels[0].SuspensionForce <= 0 {
+			t.Fatalf("%s grazing vertical guardrail produced zero suspension force", mode)
+		}
+	}
+
+	// 5. Steered cylinder cast rotates the cylinder axle with SteerAngle.
+	// Unsteered cylinder at x=-0.8 (Width=0.40, halfW=0.20) misses a narrow post at dx=+0.26 (spanning [0.24, 0.28]);
+	// steered 45 deg right, post sits at s_axle=0.184 < 0.20 and s_fwd=0.184 with vertical rim reach 0.298 > 0.25.
+	runSteeredCyl := func(steer float32) bool {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(box(0.02, 1, 0.02), physics3d.Vec3{X: -0.8 + 0.26, Y: -1, Z: -1.3}))
+		cfg := vehicle3d.ReferenceConfig()
+		cfg.WheelCast = vehicle3d.WheelCastCylinder
+		cfg.MaxSteerAngle = 45
+		cfg.SteerRate = 3600
+		cfg.Wheels[0].Width = 0.40
+		car, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+		if err != nil {
+			t.Fatal(err)
+		}
+		car.SetInput(vehicle3d.Input{Steer: steer})
+		car.Step(w, dt)
+		return car.Wheels[0].Contact
+	}
+	if runSteeredCyl(0) {
+		t.Fatal("unsteered cylinder unexpectedly hit laterally offset post outside its half-width")
+	}
+	if !runSteeredCyl(1) {
+		t.Fatal("steered cylinder did not rotate its swept shape to hit post under steered tread")
 	}
 }
 
@@ -448,6 +509,28 @@ func TestAntiRollBarsReduceCornerRollWithoutStiffeningSymmetricBump(t *testing.T
 	y1, f1 := runSymmetricBump(30000)
 	if !approx(y0, y1, 1e-4) || !approx(f0, f1, 1e-2) {
 		t.Fatalf("anti-roll bars altered symmetric bump response: noARB=(y=%v, f=%v), withARB=(y=%v, f=%v)", y0, f0, y1, f1)
+	}
+
+	// 3. One wheel airborne on an ARB axle: airborne wheel stays at SuspensionForce == 0
+	// and grounded wheel stays >= 0 (never pulls downward).
+	{
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(box(5, 1, 20), physics3d.Vec3{X: 5.1, Y: -1}))
+		cfg := vehicle3d.ReferenceConfig()
+		cfg.AntiRollBars = []vehicle3d.AntiRollBarConfig{
+			{LeftWheel: 0, RightWheel: 1, Stiffness: 50000},
+		}
+		car, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+		if err != nil {
+			t.Fatal(err)
+		}
+		car.Step(w, dt)
+		if car.Wheels[0].Contact || car.Wheels[0].SuspensionForce != 0 {
+			t.Fatalf("airborne left wheel on ARB axle got force %v (contact=%v)", car.Wheels[0].SuspensionForce, car.Wheels[0].Contact)
+		}
+		if !car.Wheels[1].Contact || car.Wheels[1].SuspensionForce <= 0 {
+			t.Fatalf("grounded right wheel on ARB axle expected positive force, got %v (contact=%v)", car.Wheels[1].SuspensionForce, car.Wheels[1].Contact)
+		}
 	}
 }
 
@@ -641,6 +724,70 @@ func TestSurfaceFrictionMetadataAndSlipTelemetry(t *testing.T) {
 			}
 		})
 	}
+
+	// 4. SurfaceResolver sanitizes negative, NaN, and +Inf FrictionScale and RollingResistance.
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	for name, props := range map[string]vehicle3d.SurfaceProperties{
+		"neg": {FrictionScale: -2, RollingResistance: -1, MaterialIndex: 7},
+		"nan": {FrictionScale: nan, RollingResistance: nan, MaterialIndex: 8},
+		"inf": {FrictionScale: inf, RollingResistance: inf, MaterialIndex: 9},
+	} {
+		t.Run("resolver-sanitize-"+name, func(t *testing.T) {
+			wSan := physics3d.NewWorld()
+			wSan.AddBody(physics3d.NewStaticBody(box(50, 1, 50), physics3d.Vec3{Y: -1}))
+			cSan, err := vehicle3d.New(wSan, vehicle3d.ReferenceConfig(), physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cSan.SurfaceResolver = func(vehicle3d.SurfaceHit) vehicle3d.SurfaceProperties { return props }
+			drive(wSan, cSan, vehicle3d.Input{Throttle: 1, Steer: 0.5}, 10)
+			if math.IsNaN(float64(cSan.Body.Vel.Z)) || math.IsInf(float64(cSan.Body.Vel.Z), 0) {
+				t.Fatalf("non-finite velocity after %s surface properties: %+v", name, cSan.Body.Vel)
+			}
+			if math.Abs(float64(cSan.Speed())) > 0.05 {
+				t.Fatalf("%s FrictionScale did not clamp to 0 grip: speed=%v", name, cSan.Speed())
+			}
+			wh := cSan.Wheels[0]
+			if wh.MaterialIndex != props.MaterialIndex {
+				t.Fatalf("MaterialIndex = %d, want %d", wh.MaterialIndex, props.MaterialIndex)
+			}
+			if math.IsNaN(float64(wh.SlipRatio)) || math.IsNaN(float64(wh.SlipAngle)) || math.IsNaN(float64(wh.SkidIntensity)) {
+				t.Fatalf("non-finite telemetry after %s surface properties: %+v", name, wh)
+			}
+		})
+	}
+
+	// 5. Transitioning airborne clears static ground pointers, MaterialIndex, and all slip/skid telemetry.
+	{
+		wAir := physics3d.NewWorld()
+		tm := physics3d.NewTriMeshCollider([]physics3d.Vec3{
+			{X: -10, Y: 0, Z: -10},
+			{X: 10, Y: 0, Z: -10},
+			{X: 10, Y: 0, Z: 10},
+			{X: -10, Y: 0, Z: 10},
+		}, []uint32{0, 2, 1, 0, 3, 2})
+		wAir.AddTriMesh(tm)
+		cAir, err := vehicle3d.New(wAir, vehicle3d.ReferenceConfig(), physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cAir.SurfaceResolver = func(hit vehicle3d.SurfaceHit) vehicle3d.SurfaceProperties {
+			return vehicle3d.SurfaceProperties{FrictionScale: 0.1, MaterialIndex: 5}
+		}
+		drive(wAir, cAir, vehicle3d.Input{Throttle: 1, Steer: 0.7}, rate/2)
+		if cAir.Wheels[0].GroundTriMesh != tm || cAir.Wheels[0].MaterialIndex != 5 {
+			t.Fatalf("expected grounded TriMesh and MaterialIndex=5 before lift: tm=%v mat=%d", cAir.Wheels[0].GroundTriMesh, cAir.Wheels[0].MaterialIndex)
+		}
+		cAir.Body.Pos.Y = 20
+		cAir.Step(wAir, dt)
+		for i, wh := range cAir.Wheels {
+			if wh.Contact || wh.Ground != nil || wh.GroundTriMesh != nil || wh.GroundHeightfield != nil || wh.GroundVoxel != nil ||
+				wh.MaterialIndex != 0 || wh.SlipRatio != 0 || wh.SlipAngle != 0 || wh.SkidIntensity != 0 || wh.DriveImpulse != 0 {
+				t.Fatalf("airborne wheel %d retained stale state: %+v", i, wh)
+			}
+		}
+	}
 }
 
 func TestAckermannAndSpeedSensitiveSteering(t *testing.T) {
@@ -722,6 +869,46 @@ func TestAckermannAndSpeedSensitiveSteering(t *testing.T) {
 	if got, want := carCurve.Wheels[0].SteerAngle, wantLow*0.4; !approx(got, want, 1e-3) {
 		t.Fatalf("SteerCurve at 20 m/s: got %v rad, want %v rad", got, want)
 	}
+
+	// 4. Reverse speed uses |speed| for SteerCurve attenuation.
+	carCurve.Reset(physics3d.Vec3{X: 10, Y: 0.65}, physics3d.QuatIdentity())
+	carCurve.Body.Vel = physics3d.Vec3{Z: 20} // reversing at 20 m/s
+	carCurve.SetInput(vehicle3d.Input{Steer: -1})
+	carCurve.Step(wLin, dt)
+	if got, want := carCurve.Wheels[0].SteerAngle, wantLow*0.4; !approx(got, want, 1e-3) {
+		t.Fatalf("SteerCurve reversing at 20 m/s: got %v rad, want %v rad", got, want)
+	}
+
+	// 5. Ackermann edge cases: centerline wheel (x == 0) stays unskewed, and extreme MaxSteerAngle=80 stays finite and clamped <= 85 deg.
+	cfgExtreme := vehicle3d.ReferenceConfig()
+	cfgExtreme.Ackermann = 1.0
+	cfgExtreme.MaxSteerAngle = 80
+	cfgExtreme.SteerRate = 7200
+	cfgExtreme.Wheels = append(cfgExtreme.Wheels, vehicle3d.WheelConfig{
+		Name: "center-steer", Anchor: [3]float32{0, -0.1, -1.3},
+		Radius: 0.35, RestLength: 0.3, Stiffness: 30000, Damping: 4000, Friction: 1.2, Steer: true,
+	})
+	carExt, err := vehicle3d.New(wLin, cfgExtreme, physics3d.Vec3{X: 30, Y: 0.65}, physics3d.QuatIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	carExt.SetInput(vehicle3d.Input{Steer: 1})
+	carExt.Step(wLin, dt)
+	centerAngle := carExt.Wheels[4].SteerAngle
+	want80 := -float32(80 * math.Pi / 180)
+	max85 := float32(85 * math.Pi / 180)
+	if !approx(centerAngle, want80, 1e-4) {
+		t.Fatalf("Ackermann center wheel (x==0) angle = %v, want %v", centerAngle, want80)
+	}
+	for i := range 2 {
+		a := carExt.Wheels[i].SteerAngle
+		if math.IsNaN(float64(a)) || math.Abs(float64(a)) > float64(max85)+1e-4 {
+			t.Fatalf("Ackermann extreme angle wheel %d out of bounds: %v", i, a)
+		}
+	}
+	if math.Abs(float64(carExt.Wheels[1].SteerAngle)) <= math.Abs(float64(carExt.Wheels[0].SteerAngle)) {
+		t.Fatalf("Ackermann extreme right turn: inner %v should exceed outer %v", carExt.Wheels[1].SteerAngle, carExt.Wheels[0].SteerAngle)
+	}
 }
 
 func TestTireCurveSlipGripFalloff(t *testing.T) {
@@ -793,6 +980,114 @@ func TestTireCurveSlipGripFalloff(t *testing.T) {
 	})
 	if falloffDriftX <= flatDriftX+0.5 {
 		t.Fatalf("expected TireCurve lateral slide falloff to slide farther sideways: flat=%v m, falloff=%v m", flatDriftX, falloffDriftX)
+	}
+
+	// 3. LongitudinalPeakGrip scaling consistency (< 1 and > 1) across wheelspin, TCS, braking lockup, and differentials.
+	// 3a. LongitudinalPeakGrip = 0.5 lowers effective peak threshold so moderate drive torque triggers TCS.
+	{
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(box(500, 1, 500), physics3d.Vec3{Y: -1}))
+		cfg := vehicle3d.ReferenceConfig()
+		cfg.EngineForce = 4400
+		for i := range cfg.Wheels {
+			cfg.Wheels[i].Friction = 1.0
+		}
+		cfg.TireCurve = &vehicle3d.TireCurveConfig{
+			LongitudinalPeakSlip:  0.12,
+			LongitudinalPeakGrip:  0.5,
+			LongitudinalSlideSlip: 0.6,
+			LongitudinalSlideGrip: 0.35,
+		}
+		cfg.Assists = &vehicle3d.AssistsConfig{TCS: vehicle3d.TCSConfig{Enabled: true, SlipThreshold: 0.12}}
+		car, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+		if err != nil {
+			t.Fatal(err)
+		}
+		drive(w, car, vehicle3d.Input{}, rate)
+		car.SetInput(vehicle3d.Input{Throttle: 1})
+		car.Step(w, dt)
+		if !car.Assists().TCSActive {
+			t.Fatal("TCS did not trigger when drive torque exceeded LongitudinalPeakGrip=0.5 scaled capacity")
+		}
+	}
+
+	// 3b. LongitudinalPeakGrip = 1.5 raises effective peak threshold so drive/braking between 1.0x and 1.5x
+	// does not prematurely spin or lock, and differentials use scaled capacity.
+	{
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(box(500, 1, 500), physics3d.Vec3{Y: -1}))
+		cfg := vehicle3d.ReferenceConfig()
+		cfg.EngineForce = 4600
+		for i := range cfg.Wheels {
+			cfg.Wheels[i].Friction = 0.6
+		}
+		cfg.Differentials = []vehicle3d.DifferentialConfig{{LeftWheel: 2, RightWheel: 3, LimitedSlipRatio: 1}}
+		cfg.TireCurve = &vehicle3d.TireCurveConfig{
+			LongitudinalPeakSlip:  0.12,
+			LongitudinalPeakGrip:  1.5,
+			LongitudinalSlideSlip: 0.6,
+			LongitudinalSlideGrip: 1.0,
+		}
+		car, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+		if err != nil {
+			t.Fatal(err)
+		}
+		drive(w, car, vehicle3d.Input{}, rate)
+		car.SetInput(vehicle3d.Input{Throttle: 1})
+		car.Step(w, dt)
+		if car.Wheels[2].SlipRatio != 0 || car.Wheels[2].Sliding {
+			t.Fatalf("LongitudinalPeakGrip=1.5 prematurely spun/slid below scaled peak cap: slip=%v sliding=%v",
+				car.Wheels[2].SlipRatio, car.Wheels[2].Sliding)
+		}
+
+		cfgBrake := cfg
+		cfgBrake.BrakeForce = 9000
+		wB := physics3d.NewWorld()
+		wB.AddBody(physics3d.NewStaticBody(box(500, 1, 500), physics3d.Vec3{Y: -1}))
+		carB, err := vehicle3d.New(wB, cfgBrake, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+		if err != nil {
+			t.Fatal(err)
+		}
+		drive(wB, carB, vehicle3d.Input{}, rate)
+		carB.Body.Vel = physics3d.Vec3{Z: -15}
+		carB.SetInput(vehicle3d.Input{Brake: 1})
+		carB.Step(wB, dt)
+		if carB.Wheels[0].SlipRatio != 0 {
+			t.Fatalf("LongitudinalPeakGrip=1.5 prematurely locked brakes below scaled peak cap: slip=%v", carB.Wheels[0].SlipRatio)
+		}
+	}
+
+	// 4. Zero-friction ground in extended mode sets SlipRatio = ±1 under throttle/braking, matching legacy path.
+	{
+		w := physics3d.NewWorld()
+		ice := w.AddBody(physics3d.NewStaticBody(box(500, 1, 500), physics3d.Vec3{Y: -1}))
+		ice.Friction = 0
+		cfg := vehicle3d.ReferenceConfig()
+		cfg.TireCurve = &vehicle3d.TireCurveConfig{}
+		car, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+		if err != nil {
+			t.Fatal(err)
+		}
+		drive(w, car, vehicle3d.Input{}, rate/2)
+
+		car.SetInput(vehicle3d.Input{Throttle: 1})
+		car.Step(w, dt)
+		if car.Wheels[2].SlipRatio != 1 {
+			t.Fatalf("zero-friction forward throttle SlipRatio = %v, want 1", car.Wheels[2].SlipRatio)
+		}
+
+		car.SetInput(vehicle3d.Input{Throttle: -1})
+		car.Step(w, dt)
+		if car.Wheels[2].SlipRatio != -1 {
+			t.Fatalf("zero-friction reverse throttle SlipRatio = %v, want -1", car.Wheels[2].SlipRatio)
+		}
+
+		car.Body.Vel = physics3d.Vec3{Z: -10}
+		car.SetInput(vehicle3d.Input{Brake: 1})
+		car.Step(w, dt)
+		if car.Wheels[0].SlipRatio != -1 {
+			t.Fatalf("zero-friction braking SlipRatio = %v, want -1", car.Wheels[0].SlipRatio)
+		}
 	}
 }
 
@@ -990,23 +1285,33 @@ func TestDynamicsSnapshotRestoreDeterminism(t *testing.T) {
 		t.Fatal("Restore did not relink GroundVoxel")
 	}
 
-	// Verify Restore validates new snapshot fields.
+	// Verify Restore validates new snapshot fields and rejects dangling static collider IDs without mutating v.
 	nan := float32(math.NaN())
 	badSnaps := map[string]func(*vehicle3d.Snapshot){
-		"nan slipAngle":     func(s *vehicle3d.Snapshot) { s.Wheels[0].SlipAngle = nan },
-		"neg skidIntensity": func(s *vehicle3d.Snapshot) { s.Wheels[0].SkidIntensity = -0.1 },
-		"skidIntensity > 1": func(s *vehicle3d.Snapshot) { s.Wheels[0].SkidIntensity = 1.1 },
-		"nan skidIntensity": func(s *vehicle3d.Snapshot) { s.Wheels[0].SkidIntensity = nan },
-		"neg triMeshID":     func(s *vehicle3d.Snapshot) { s.Wheels[0].GroundTriMeshID = -1 },
-		"neg heightfieldID": func(s *vehicle3d.Snapshot) { s.Wheels[0].GroundHeightfieldID = -1 },
-		"neg voxelID":       func(s *vehicle3d.Snapshot) { s.Wheels[0].GroundVoxelID = -1 },
+		"nan slipAngle":         func(s *vehicle3d.Snapshot) { s.Wheels[0].SlipAngle = nan },
+		"neg skidIntensity":     func(s *vehicle3d.Snapshot) { s.Wheels[0].SkidIntensity = -0.1 },
+		"skidIntensity > 1":     func(s *vehicle3d.Snapshot) { s.Wheels[0].SkidIntensity = 1.1 },
+		"nan skidIntensity":     func(s *vehicle3d.Snapshot) { s.Wheels[0].SkidIntensity = nan },
+		"neg triMeshID":         func(s *vehicle3d.Snapshot) { s.Wheels[0].GroundTriMeshID = -1 },
+		"neg heightfieldID":     func(s *vehicle3d.Snapshot) { s.Wheels[0].GroundHeightfieldID = -1 },
+		"neg voxelID":           func(s *vehicle3d.Snapshot) { s.Wheels[0].GroundVoxelID = -1 },
+		"unknown triMeshID":     func(s *vehicle3d.Snapshot) { s.Wheels[0].GroundTriMeshID = 99999 },
+		"unknown heightfieldID": func(s *vehicle3d.Snapshot) { s.Wheels[1].GroundHeightfieldID = 99999 },
+		"unknown voxelID":       func(s *vehicle3d.Snapshot) { s.Wheels[2].GroundVoxelID = 99999 },
 	}
 	for name, mutate := range badSnaps {
 		t.Run("reject-"+name, func(t *testing.T) {
+			beforeHash := car.Checksum()
+			beforeSnap := car.Save()
 			s := car.Save()
+			s.Steer = 0.42
+			s.RayMask = physics3d.LayerBit(7)
 			mutate(&s)
 			if err := car.Restore(s, w); err == nil {
 				t.Errorf("Restore accepted invalid snapshot: %s", name)
+			}
+			if car.Checksum() != beforeHash || !reflect.DeepEqual(car.Save(), beforeSnap) {
+				t.Errorf("failed Restore (%s) partially mutated vehicle state", name)
 			}
 		})
 	}

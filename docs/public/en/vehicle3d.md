@@ -112,17 +112,17 @@ wheels:
 | `angularDamping` | The chassis' `physics3d.Body.AngularDamping` |
 | `wheelCast` | Optional wheel cast geometry: `"ray"` (default), `"sphere"` or `"cylinder"` |
 | `wheels` | 1 to 32 wheels with unique names, in a fixed order |
-| `anchor`, `radius`, `width`, `restLength` | Top of the suspension, wheel radius, optional tire width for `"cylinder"` casts (`0` defaults to `0.6 * radius`) and unloaded suspension length |
+| `anchor`, `radius`, `width`, `restLength` | Top of the suspension, wheel radius, optional tire width for `"cylinder"` casts (`0` defaults to `0.6 * radius`, non-zero `>= 0.001`) and unloaded suspension length |
 | `stiffness`, `damping`, `maxForce` | Spring rate in N/m, damper rate in N·s/m and an optional force cap (0 leaves it uncapped) |
 | `friction` | Tire friction coefficient: combined with ground collider friction (or `SurfaceResolver`) to set the tire's traction limit |
 | `steer`, `drive`, `brake`, `handbrake` | Which inputs the wheel receives |
-| `antiRollBars` | Optional paired axle anti-roll bars (`leftWheel`, `rightWheel`, `stiffness`) transferring roll-resisting load without stiffening symmetric two-wheel bumps |
-| `tireCurve` | Optional longitudinal/lateral slip-curve tire model (`longitudinalPeakSlip`, `longitudinalPeakGrip`, `longitudinalSlideSlip`, `longitudinalSlideGrip`, `lateralPeakSlipAngle`, `lateralPeakGrip`, `lateralSlideSlipAngle`, `lateralSlideGrip`) scaling traction smoothly from peak grip to kinetic slide grip |
+| `antiRollBars` | Optional paired axle anti-roll bars (`leftWheel`, `rightWheel`, `stiffness`) transferring roll-resisting load without stiffening symmetric two-wheel bumps; mutually exclusive with `motorcycle` |
+| `tireCurve` | Optional longitudinal/lateral slip-curve tire model (`longitudinalPeakSlip`, `longitudinalPeakGrip`, `longitudinalSlideSlip`, `longitudinalSlideGrip`, `lateralPeakSlipAngle`, `lateralPeakGrip`, `lateralSlideSlipAngle`, `lateralSlideGrip`) scaling traction smoothly from peak grip to kinetic slide grip; mutually exclusive with `track` |
 | `differentials` | Optional axle/center differentials (`leftWheel`, `rightWheel`, `torqueSplit`, `limitedSlipRatio`, `locked`): values `<= 1` act open, `> 1` act as an LSD with that torque-bias ratio, and `locked` locks the axle |
 | `transmission` | Optional multi-gear gearbox (`mode`: `"auto"`/`"manual"`, `gearRatios`, `reverseRatio`, `finalDrive`, `minRPM`, `maxRPM`, `shiftUpRPM`, `shiftDownRPM`, `shiftUpSpeed`, `shiftDownSpeed`, `shiftTime`, `shiftCooldown`, `torqueCurve`, `peakTorque`, `efficiency`) |
 | `assists` | Optional electronic driver assists (`abs`, `tcs`, `esc`) acting on wheel slip and chassis yaw rate |
-| `track` | Optional tracked (tank) controller (`leftWheels`, `rightWheels`, `turnTorqueScale`, `pivotSpeedThreshold`, `trackInertia`, `lateralGripScale`) with coupled belt speeds and neutral-steer pivot turns; mutually exclusive with `motorcycle`, `differentials` and `assists` |
-| `motorcycle` | Optional two-wheel motorcycle controller (`maxLeanAngle`, `leanSpring`, `leanDamping`, `leanSmoothing`, `counterSteerSpeed`, `counterSteerGain`, `minSteerFactor`) requiring exactly 2 wheels, with PD roll stabilization and counter-steering; mutually exclusive with `track` |
+| `track` | Optional tracked (tank) controller (`leftWheels`, `rightWheels`, `turnTorqueScale`, `pivotSpeedThreshold`, `trackInertia`, `lateralGripScale`) with coupled belt speeds and neutral-steer pivot turns; mutually exclusive with `motorcycle`, `differentials`, `assists` and `tireCurve` |
+| `motorcycle` | Optional two-wheel motorcycle controller (`maxLeanAngle`, `leanSpring`, `leanDamping`, `leanSmoothing`, `counterSteerSpeed`, `counterSteerGain`, `minSteerFactor`) requiring exactly 2 wheels, with PD roll stabilization and counter-steering; mutually exclusive with `track` and `antiRollBars` |
 
 `ReferenceConfig()` returns the reference car: a 1200 kg rear-wheel-drive hatchback with about 0.5 g of acceleration, 1 g of braking and a 40 m/s top speed. Its file is `vehicle3d/testdata/reference_car.yaml`.
 

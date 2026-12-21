@@ -17,13 +17,13 @@ All additions must keep `ReferenceConfig()` and `TestVehicleGoldenTrajectory` (`
 
 ### Swept sphere and cylinder wheel casts (`pkg/vehicle3d/dynamics.go`, `pkg/vehicle3d/config.go`)
 
-- `Config.WheelCast` selects `"ray"` (default when empty), `"sphere"` (`WheelCastSphere`), or `"cylinder"` (`WheelCastCylinder`, using `WheelConfig.Width` or `0.6 * Radius` when 0).
-- Sphere and cylinder casts call `physics3d.World.ShapeCastWith` with `IgnoreBody: v.Body` and `IgnoreTriggers: true`, sweeping from `anchor + suspUp * (0.5 * Radius)` downward by `RestLength + 0.5 * Radius` and recovering `SuspensionLength = clamp(hit.Distance - 0.5 * Radius, 0, RestLength)`. Starting half a radius inside the ignored chassis wheel well prevents `T == 0` vertical-face overlaps on climbable curbs while keeping cylinder/sphere hits against vertical side walls (`hit.Normal · suspUp <= 0.05`) rejected as non-ground.
+- `Config.WheelCast` selects `"ray"` (default when empty), `"sphere"` (`WheelCastSphere`), or `"cylinder"` (`WheelCastCylinder`, using `WheelConfig.Width` >= `0.001` when non-zero, or `max(0.6 * Radius, 0.001)` when 0).
+- Sphere and cylinder casts call `physics3d.World.ShapeCastWith` with `IgnoreBody: v.Body` and `IgnoreTriggers: true`, sweeping from `anchor + suspUp * (0.5 * Radius)` downward by `RestLength + 0.5 * Radius` and recovering `SuspensionLength = clamp(hit.Distance - 0.5 * Radius, 0, RestLength)`. Starting half a radius inside the ignored chassis wheel well prevents `T == 0` vertical-face overlaps on climbable curbs; when the earliest hit is a vertical side wall or overhang (`hit.Normal · suspUp <= 0.05`), `shapeCastGround` falls back to `world.ShapeCastAllWith` and selects the earliest upward-facing ground hit so grazing a guardrail never drops the road beneath the wheel.
 - Cylinder casts align the wheel axle along local `X`, oriented by chassis rotation composed with the wheel's steered `SteerAngle` about chassis `Y`.
 
 ### Anti-roll bars (`pkg/vehicle3d/dynamics.go`, `pkg/vehicle3d/config.go`)
 
-- `Config.AntiRollBars` pairs distinct, non-duplicated `(LeftWheel, RightWheel)` indices with `Stiffness` (N/m).
+- `Config.AntiRollBars` pairs distinct, non-duplicated `(LeftWheel, RightWheel)` indices with `Stiffness` (N/m); mutually exclusive with `Motorcycle`.
 - After computing per-wheel spring-damper `SuspensionForce`, `applyAntiRollBars` transfers `Stiffness * (compL - compR)` positively to the more compressed grounded wheel and negatively to the less compressed grounded wheel (clamped to `[0, MaxForce]`), before applying suspension impulses and tire normal loads. Symmetric two-wheel bumps yield `compL - compR == 0` and zero extra vertical stiffness; airborne wheels never receive phantom upward forces.
 
 ### Per-surface friction, static collider metadata, and slip telemetry (`pkg/vehicle3d/dynamics.go`, `pkg/vehicle3d/vehicle.go`, `pkg/vehicle3d/drivetrain.go`)
@@ -36,12 +36,12 @@ All additions must keep `ReferenceConfig()` and `TestVehicleGoldenTrajectory` (`
 
 - `Config.Ackermann` in `[0, 1]` blends parallel steering toward geometric Ackermann per-wheel angles `atan2(wheelbase_i, max(R ± x_i, 0.25))` using `detmath.Tan` and `detmath.Atan2`, precomputing each wheel's wheelbase distance from the non-steered axle in `initExtended`.
 - `Config.HighSpeedSteerFactor` linearly attenuates `MaxSteerAngle` toward that factor at `MaxSpeed`; `Config.SteerCurve` (at least 2 strictly ascending `(Speed, Scale)` points) overrides it with piecewise-linear interpolation.
-- `Config.TireCurve` routes through `stepExtendedTires`, evaluating smoothstep peak-to-slide grip multipliers for longitudinal slip ratio and lateral slip angle and enforcing an elliptical friction limit (with ABS peak capacity scaled by `LongitudinalPeakGrip` and ESC longitudinal priority preserved).
+- `Config.TireCurve` (mutually exclusive with `Track`) routes through `stepExtendedTires`, scaling longitudinal traction thresholds consistently by `LongitudinalPeakGrip` across differentials, TCS, ABS, lockup/wheelspin detection, and fallback slip estimation, then evaluating smoothstep peak-to-slide grip multipliers for longitudinal slip ratio and lateral slip angle inside a combined friction ellipse (preserving ESC longitudinal priority and setting `SlipRatio = ±1` on zero-friction contacts).
 - `Config.Downforce` applies `Downforce * forwardSpeed²` along chassis `down` whenever `forwardSpeed > 0`, increasing suspension compression and normal load at speed without pulling vertically falling airborne vehicles downward.
 
 ### Snapshot, Restore, and Checksum compatibility (`pkg/vehicle3d/snapshot.go`)
 
-- `WheelSnapshot` adds `omitempty` JSON fields `GroundTriMeshID`, `GroundHeightfieldID`, `GroundVoxelID`, `MaterialIndex`, `SlipAngle`, and `SkidIntensity`. `Restore` strictly validates finite floats, `[0, 1]` `SkidIntensity`, and non-negative collider IDs, and relinks static collider pointers from `world.TriMeshes()`, `world.Heightfields()`, and `world.VoxelColliders()`.
+- `WheelSnapshot` adds `omitempty` JSON fields `GroundTriMeshID`, `GroundHeightfieldID`, `GroundVoxelID`, `MaterialIndex`, `SlipAngle`, and `SkidIntensity`. `Restore` strictly validates finite floats, `[0, 1]` `SkidIntensity`, and non-negative collider IDs, verifies every referenced static collider ID exists in `world` before mutating `v`, and relinks static collider pointers from `world.TriMeshes()`, `world.Heightfields()`, and `world.VoxelColliders()`.
 - `Vehicle.Checksum()` preserves the v1 stream and `"ext.v1"` drivetrain stream unchanged, and appends `"ext.v2"` covering static ground collider IDs and all slip/skid telemetry whenever any new dynamics feature or `SurfaceResolver` is active (`hasExtendedDynamics()`).
 
 ## Alternatives considered

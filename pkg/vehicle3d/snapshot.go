@@ -118,8 +118,11 @@ func (v *Vehicle) Save() Snapshot {
 }
 
 // Restore restores v's steering, input, ray mask, and wheel states from snap.
-// When world is non-nil, v.Body and each wheel's Ground pointer are relinked by
-// body ID against world.Bodies().
+// When world is non-nil, v.Body and each wheel's Ground, GroundTriMesh,
+// GroundHeightfield, and GroundVoxel pointers are relinked by ID against
+// world.Bodies(), world.TriMeshes(), world.Heightfields(), and
+// world.VoxelColliders(). If a non-zero static collider ID in snap does not
+// exist in world, Restore returns an error without mutating v.
 func (v *Vehicle) Restore(snap Snapshot, world *physics3d.World) error {
 	if v == nil {
 		return errors.New("vehicle3d: cannot restore nil Vehicle")
@@ -138,6 +141,7 @@ func (v *Vehicle) Restore(snap Snapshot, world *physics3d.World) error {
 	var triMeshByID map[int]*physics3d.TriMeshCollider
 	var hfByID map[int]*physics3d.HeightfieldCollider
 	var voxelByID map[int]*physics3d.VoxelCollider
+	var relinkBody *physics3d.Body
 	if world != nil {
 		bodies := world.Bodies()
 		bodyByID = make(map[int]*physics3d.Body, len(bodies))
@@ -170,11 +174,24 @@ func (v *Vehicle) Restore(snap Snapshot, world *physics3d.World) error {
 				}
 			}
 		}
-		if snap.BodyID != 0 {
-			if b := bodyByID[snap.BodyID]; b != nil {
-				v.Body = b
+		for i, ws := range snap.Wheels {
+			if ws.GroundTriMeshID != 0 && triMeshByID[ws.GroundTriMeshID] == nil {
+				return fmt.Errorf("vehicle3d: snapshot wheel %d references unknown groundTriMeshID %d", i, ws.GroundTriMeshID)
+			}
+			if ws.GroundHeightfieldID != 0 && hfByID[ws.GroundHeightfieldID] == nil {
+				return fmt.Errorf("vehicle3d: snapshot wheel %d references unknown groundHeightfieldID %d", i, ws.GroundHeightfieldID)
+			}
+			if ws.GroundVoxelID != 0 && voxelByID[ws.GroundVoxelID] == nil {
+				return fmt.Errorf("vehicle3d: snapshot wheel %d references unknown groundVoxelID %d", i, ws.GroundVoxelID)
 			}
 		}
+		if snap.BodyID != 0 {
+			relinkBody = bodyByID[snap.BodyID]
+		}
+	}
+
+	if relinkBody != nil {
+		v.Body = relinkBody
 	}
 
 	v.RayMask = snap.RayMask

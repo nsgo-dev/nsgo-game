@@ -457,6 +457,14 @@ func (v *Vehicle) isDrivenWheel(i int) bool {
 	return v.cfg.Wheels[i].Drive
 }
 
+func (v *Vehicle) peakLongCap(baseCap float32) float32 {
+	if v.cfg.TireCurve == nil {
+		return baseCap
+	}
+	_, peakGrip, _, _ := v.cfg.TireCurve.effectiveLongitudinal()
+	return float32(baseCap * peakGrip)
+}
+
 // distributeDifferentials splits totalDriveJ across Config.Differentials according to each differential's
 // TorqueSplit and open / limited-slip (LSD) / locked locking rule.
 func (v *Vehicle) distributeDifferentials(totalDriveJ float32) {
@@ -490,8 +498,8 @@ func (v *Vehicle) distributeDifferentials(totalDriveJ float32) {
 			sign = -1
 			absAxle = -axleJ
 		}
-		capL := v.wheelCap[d.LeftWheel]
-		capR := v.wheelCap[d.RightWheel]
+		capL := v.peakLongCap(v.wheelCap[d.LeftWheel])
+		capR := v.peakLongCap(v.wheelCap[d.RightWheel])
 		half := absAxle * 0.5
 
 		var jL, jR float32
@@ -824,7 +832,7 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 				continue
 			}
 			absReq := abs32(req)
-			capJ := v.wheelCap[i]
+			capJ := v.peakLongCap(v.wheelCap[i])
 			targetJ := float32(capJ * (1 - float32(0.5*slipThresh)))
 			var estSlip float32
 			if absReq > capJ && absReq > 0 {
@@ -879,6 +887,7 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 		r := v.wheelR[i]
 		vf := v.wheelVf[i]
 		maxJ := v.wheelCap[i]
+		peakLongJ := v.peakLongCap(maxJ)
 		stopJ := v.wheelStopJ[i]
 		js := v.wheelSideJ[i]
 		freeSpin := vf / wc.Radius
@@ -910,24 +919,19 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 
 			// ABS checks whether impending or measured braking slip exceeds absSlipThresh above absMinSpeed.
 			absModulated := false
-			if absOn && wc.Brake && effBrake > 0 && abs32(vf) >= absMinSpeed && maxJ > 0 {
-				absBaseJ := maxJ
-				if cfg.TireCurve != nil {
-					_, peakGrip, _, _ := cfg.TireCurve.effectiveLongitudinal()
-					absBaseJ = float32(maxJ * peakGrip)
-				}
+			if absOn && wc.Brake && effBrake > 0 && abs32(vf) >= absMinSpeed && peakLongJ > 0 {
 				reqBrake := min(abs32(stopJ), wheelBrakeJ)
-				availLong := absBaseJ
+				availLong := peakLongJ
 				if absJs := abs32(js); absJs > 0 {
-					latReserve := min(absJs, absBaseJ*0.65)
-					availSq := max(float32(0), float32(absBaseJ*absBaseJ)-float32(latReserve*latReserve))
+					latReserve := min(absJs, peakLongJ*0.65)
+					availSq := max(float32(0), float32(peakLongJ*peakLongJ)-float32(latReserve*latReserve))
 					availLong = float32(math.Sqrt(float64(availSq)))
 				}
 				var estBrakeSlip float32
 				if reqBrake > availLong && reqBrake > 0 {
 					estBrakeSlip = (reqBrake - availLong) / reqBrake
 				}
-				absLimit := min(absBaseJ*absRelFactor, availLong)
+				absLimit := min(peakLongJ*absRelFactor, availLong)
 				if (estBrakeSlip > absSlipThresh || w.SlipRatio < -absSlipThresh) && reqBrake > absLimit {
 					wheelBrakeJ = absLimit
 					absModulated = true
@@ -941,22 +945,22 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 				// ABS holds wheel near optimal braking slip without locking, preserving lateral steering grip.
 				slipRatio = float32(-absSlipThresh * 0.5)
 				w.SpinSpeed = freeSpin * (1 + slipRatio)
-			} else if wheelBrakeJ > maxJ && abs32(vf) > 0.5 && maxJ > 0 && !escActiveOnWheel {
+			} else if wheelBrakeJ > peakLongJ && abs32(vf) > 0.5 && peakLongJ > 0 && !escActiveOnWheel {
 				// Braking exceeds tire grip without ABS: wheel approaches full lock and skids opposite
 				// to its contact velocity vector instead of steering along the wheel heading.
-				lockFrac := clampAxis((wheelBrakeJ-maxJ)/(float32(0.5*maxJ)+1e-4), 0, 1)
+				lockFrac := clampAxis((wheelBrakeJ-peakLongJ)/(float32(0.5*peakLongJ)+1e-4), 0, 1)
 				slipRatio = -lockFrac
 				w.SpinSpeed = freeSpin * (1 - lockFrac)
 				if vMag := hypot(vf, v.wheelVs[i]); vMag > 1e-4 {
-					lockedJf := -(vf / vMag) * maxJ
-					lockedJs := -(v.wheelVs[i] / vMag) * maxJ
+					lockedJf := -(vf / vMag) * peakLongJ
+					lockedJs := -(v.wheelVs[i] / vMag) * peakLongJ
 					jf = float32(jf*(1-lockFrac)) + float32(lockedJf*lockFrac)
 					js = float32(js*(1-lockFrac)) + float32(lockedJs*lockFrac)
 				}
-			} else if abs32(reqDrive) > maxJ && maxJ > 0 {
+			} else if abs32(reqDrive) > peakLongJ && peakLongJ > 0 {
 				// Driven wheel exceeds traction limit: wheelspin.
 				absReq := abs32(reqDrive)
-				excess := clampAxis((absReq-maxJ)/absReq, 0, 1)
+				excess := clampAxis((absReq-peakLongJ)/absReq, 0, 1)
 				sign := float32(1)
 				if reqDrive < 0 {
 					sign = -1
@@ -964,6 +968,21 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 				slipRatio = sign * excess
 				spinBase := max(abs32(freeSpin), 10.0/wc.Radius)
 				w.SpinSpeed = freeSpin + float32(sign*float32(excess*spinBase))
+			} else if peakLongJ <= 0 {
+				// Zero-friction contact: braking locks immediately and drive torque spins freely.
+				switch {
+				case wheelBrakeJ > 0 && abs32(vf) > 0.5:
+					slipRatio = -1
+					w.SpinSpeed = 0
+				case reqDrive > 0:
+					slipRatio = 1
+					spinBase := max(abs32(freeSpin), 10.0/wc.Radius)
+					w.SpinSpeed = freeSpin + spinBase
+				case reqDrive < 0:
+					slipRatio = -1
+					spinBase := max(abs32(freeSpin), 10.0/wc.Radius)
+					w.SpinSpeed = freeSpin - spinBase
+				}
 			}
 		}
 
@@ -974,8 +993,12 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 		effTelCap := maxJ
 		if cfg.TireCurve != nil {
 			curveLongSlip := abs32(slipRatio)
-			if curveLongSlip == 0 && maxJ > 0 && abs32(jf) > maxJ {
-				curveLongSlip = clampAxis((abs32(jf)-maxJ)/abs32(jf), 0, 1)
+			if curveLongSlip == 0 && abs32(jf) > peakLongJ {
+				if peakLongJ > 0 {
+					curveLongSlip = clampAxis((abs32(jf)-peakLongJ)/abs32(jf), 0, 1)
+				} else {
+					curveLongSlip = 1
+				}
 			}
 			longScale, latScale := v.evalTireCurve(curveLongSlip, abs32(w.SlipAngle))
 			maxLongJ := float32(maxJ * longScale)

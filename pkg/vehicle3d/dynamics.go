@@ -120,12 +120,12 @@ func (v *Vehicle) castWheel(world *physics3d.World, wc *WheelConfig, anchor, sus
 		castOrigin := anchor.Add(suspUp.Scale(startOffset))
 		shape := physics3d.SphereShape(physics3d.Sphere{Radius: wc.Radius})
 		delta := suspDown.Scale(wc.RestLength + startOffset)
-		hit, ok := world.ShapeCastWith(shape, castOrigin, physics3d.QuatIdentity(), delta, physics3d.ShapeCastOptions{
+		hit, ok := shapeCastGround(world, shape, castOrigin, physics3d.QuatIdentity(), delta, suspUp, physics3d.ShapeCastOptions{
 			LayerMask:      mask,
 			IgnoreBody:     v.Body,
 			IgnoreTriggers: true,
 		})
-		if !ok || hit.Normal.Dot(suspUp) <= 0.05 {
+		if !ok {
 			return physics3d.RaycastHit{}, wc.RestLength, false
 		}
 		return hit, clampAxis(hit.Distance-startOffset, 0, wc.RestLength), true
@@ -137,7 +137,7 @@ func (v *Vehicle) castWheel(world *physics3d.World, wc *WheelConfig, anchor, sus
 		}
 		width := wc.Width
 		if width == 0 {
-			width = float32(wc.Radius * 0.6)
+			width = max(float32(wc.Radius*0.6), float32(minWheelWidth))
 		}
 		halfW := float32(width * 0.5)
 		startOffset := float32(wc.Radius * 0.5)
@@ -152,17 +152,38 @@ func (v *Vehicle) castWheel(world *physics3d.World, wc *WheelConfig, anchor, sus
 			wheelRot = chassisRot.Mul(physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, steerAngle)).Norm()
 		}
 		delta := suspDown.Scale(wc.RestLength + startOffset)
-		hit, ok := world.ShapeCastWith(shape, castOrigin, wheelRot, delta, physics3d.ShapeCastOptions{
+		hit, ok := shapeCastGround(world, shape, castOrigin, wheelRot, delta, suspUp, physics3d.ShapeCastOptions{
 			LayerMask:      mask,
 			IgnoreBody:     v.Body,
 			IgnoreTriggers: true,
 		})
-		if !ok || hit.Normal.Dot(suspUp) <= 0.05 {
+		if !ok {
 			return physics3d.RaycastHit{}, wc.RestLength, false
 		}
 		return hit, clampAxis(hit.Distance-startOffset, 0, wc.RestLength), true
 	}
 	return physics3d.RaycastHit{}, wc.RestLength, false
+}
+
+// shapeCastGround finds the earliest swept hit with an upward-facing ground normal
+// (Normal · suspUp > 0.05). It uses zero-allocation ShapeCastWith on the fast path
+// and falls back to ShapeCastAllWith only when a vertical side wall or overhang
+// overlaps earlier than the road beneath the wheel.
+func shapeCastGround(world *physics3d.World, shape physics3d.Shape, origin physics3d.Vec3, rot physics3d.Quat, delta, suspUp physics3d.Vec3, opts physics3d.ShapeCastOptions) (physics3d.RaycastHit, bool) {
+	hit, ok := world.ShapeCastWith(shape, origin, rot, delta, opts)
+	if !ok {
+		return physics3d.RaycastHit{}, false
+	}
+	if hit.Normal.Dot(suspUp) > 0.05 {
+		return hit, true
+	}
+	hits := world.ShapeCastAllWith(shape, origin, rot, delta, opts)
+	for i := range hits {
+		if hits[i].Normal.Dot(suspUp) > 0.05 {
+			return hits[i], true
+		}
+	}
+	return physics3d.RaycastHit{}, false
 }
 
 // resolveWheelSurface returns the effective friction multiplier, rolling resistance coefficient,
