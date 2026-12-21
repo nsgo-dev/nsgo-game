@@ -54,6 +54,13 @@ func checkFuzzedLDtkMap(t *testing.T, m *tilemap.Tilemap) int {
 		}
 		total += cells
 	}
+	for _, ts := range m.Tilesets {
+		for id, tags := range ts.TileTags {
+			if len(tags) == 0 || !slices.IsSorted(tags) || len(slices.Compact(slices.Clone(tags))) != len(tags) || tags[0] == "" {
+				t.Fatalf("tileset %q tile %d tags %q are not a sorted set of enum value IDs", ts.Name, id, tags)
+			}
+		}
+	}
 	return total
 }
 
@@ -63,6 +70,7 @@ func FuzzLoadLDtk(f *testing.F) {
 	f.Add([]byte(intGridValuesLDtkJSON))
 	f.Add([]byte(stackedLDtkJSON))
 	f.Add([]byte(pivotEntitiesLDtkJSON))
+	f.Add([]byte(ldtkTileKindsProject(`[{"enumValueId":"Wall","tileIds":[0,3,3]},{"enumValueId":"Damage","tileIds":[3]}]`, `[{"tileId":3,"data":"x"}]`)))
 	f.Add(makeAdjacentLDtkProject("Free", 0, 0, 64, 0))
 	f.Add(makeAdjacentLDtkProject("GridVania", 0, 0, 64, 0))
 	f.Add([]byte(`{"defaultGridSize":16,"worldLayout":null,"levels":[],"worlds":[{"identifier":"Overworld","worldLayout":"Free","levels":[{"identifier":"Meadow","iid":"m1","uid":1,"worldX":0,"worldY":0,"pxWid":64,"pxHei":64,"layerInstances":[]}]}]}`))

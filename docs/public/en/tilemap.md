@@ -155,7 +155,7 @@ m.Layers = append(m.Layers, ground)
 m.SetTile(0, 5, 19, 1) // layer 0, col 5, row 19 -> GID 1
 ```
 
-Look up layers and objects by name with `m.Layer("ground")` and `m.ObjectLayer("spawns")`. Read typed custom properties on maps, layers, tilesets, tiles (`m.TileProperties(gid)`), and objects via `Properties` helpers (`Bool`, `Int`, `Float`, `String`, `Color`, `File`, `ObjectID`, `Has`). For polygon/polyline objects, `obj.WorldPoints()` returns vertices translated by `(obj.X, obj.Y)`.
+Look up layers and objects by name with `m.Layer("ground")` and `m.ObjectLayer("spawns")`. Read typed custom properties on maps, layers, tilesets, tiles (`m.TileProperties(gid)`), and objects via `Properties` helpers (`Bool`, `Int`, `Float`, `String`, `Color`, `File`, `ObjectID`, `Has`). `m.TileClass(gid)` returns a tile's Tiled class (`class`, or `type` from Tiled 1.10 and before 1.9), which `EncodeTiled` writes back; `m.TileTags(gid)` returns a tile's LDtk enum tags, sorted, or its Tiled class as the only tag; and `m.TileRawData(gid)` returns a tile's LDtk `customData` string. For polygon/polyline objects, `obj.WorldPoints()` returns vertices translated by `(obj.X, obj.Y)`.
 
 Objects drawn as collision geometry become [physics](physics.md) shapes with `obj.PhysicsShape()`, and `layer.PhysicsBodies()` returns a static `physics.Body` per object, moved by the layer's offset, with the object's ID, its type as `Tag` and the object itself as `UserData`. Hidden objects count, since collision layers are often hidden:
 

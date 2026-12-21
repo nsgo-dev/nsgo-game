@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -61,6 +62,7 @@ type LDtkOptions struct {
 // Layer parallax is measured from the level center, as in LDtk, through Tilemap.ParallaxOrigin; a layer's parallaxScaling is kept in its Properties and not applied.
 // When multiple tiles occupy the same cell in a Tiles, AutoLayer, or IntGrid auto-layer, additional TileLayers named "<layer>#2", "<layer>#3", ... are emitted in LDtk's draw order so earlier tiles are preserved beneath later ones.
 // Entity positions convert LDtk's pivot-relative px to top-left (X, Y) using __pivot (falling back to defs.entities pivotX/pivotY, or (0, 0) when omitted) and store the normalized anchor in Object.PivotX and Object.PivotY.
+// Each tileset's enum tags (enumTags) fill Tileset.TileTags and its custom data (customData) fills Tileset.TileRawData, read per tile with Tilemap.TileTags and Tilemap.TileRawData.
 // For Free and GridVania layouts, the returned Tilemap's Origin is set from the level's (worldX, worldY); LinearHorizontal and LinearVertical levels keep Origin (0, 0), as only LoadLDtkWorld places them contiguously. Neighbours are populated from __neighbours.
 //
 // Its errors are *loaderr.Error values that give the line and field of the problem and how to fix it; a caller that read data from a file names it with loaderr.WithFile.
@@ -612,6 +614,9 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, le
 			Spacing:    float32(def.Spacing),
 			Margin:     float32(def.Padding),
 		}
+		if err := applyLDtkTileMetadata(ts, def, loaderr.Path("defs", "tilesets", ti)); err != nil {
+			return nil, err
+		}
 		m.Tilesets = append(m.Tilesets, ts)
 		tilesetsByUID[def.UID] = ts
 		tilesetDefsByUID[def.UID] = def
@@ -903,6 +908,47 @@ func ldtkLayerTiles(li ldtkLayerInstance) []ldtkTileInstance {
 	default:
 		return nil
 	}
+}
+
+// applyLDtkTileMetadata copies a tileset definition's enum tags into ts.TileTags and its custom data into ts.TileRawData.
+func applyLDtkTileMetadata(ts *Tileset, def ldtkTilesetDef, at string) error {
+	for i, tag := range def.EnumTags {
+		tagAt := loaderr.Join(at, "enumTags", i)
+		if len(tag.TileIDs) == 0 {
+			continue
+		}
+		if tag.EnumValueID == "" {
+			return loaderr.Errorf(loaderr.Join(tagAt, "enumValueId"), "re-save the project in LDtk so every tile tag names an enum value", "tileset %q tags tiles with an empty enum value", def.Identifier)
+		}
+		for j, id := range tag.TileIDs {
+			if id < 0 || id > int(TileIDMask) {
+				return loaderr.Errorf(loaderr.Join(tagAt, "tileIds", j), "re-save the project in LDtk so tile tags name tiles of the tileset", "tileset %q tags tile ID %d, outside 0..%d", def.Identifier, id, TileIDMask)
+			}
+			if ts.TileTags == nil {
+				ts.TileTags = make(map[uint32][]string)
+			}
+			ts.TileTags[uint32(id)] = append(ts.TileTags[uint32(id)], tag.EnumValueID)
+		}
+	}
+	for id, tags := range ts.TileTags {
+		slices.Sort(tags)
+		ts.TileTags[id] = slices.Compact(tags)
+	}
+	for i, cd := range def.CustomData {
+		cdAt := loaderr.Join(at, "customData", i)
+		if cd.TileID < 0 || cd.TileID > int(TileIDMask) {
+			return loaderr.Errorf(loaderr.Join(cdAt, "tileId"), "re-save the project in LDtk so custom data names tiles of the tileset", "tileset %q has custom data for tile ID %d, outside 0..%d", def.Identifier, cd.TileID, TileIDMask)
+		}
+		id := uint32(cd.TileID)
+		if _, dup := ts.TileRawData[id]; dup {
+			return loaderr.Errorf(loaderr.Join(cdAt, "tileId"), "re-save the project in LDtk so each tile has one custom data entry", "tileset %q has more than one custom data entry for tile ID %d", def.Identifier, id)
+		}
+		if ts.TileRawData == nil {
+			ts.TileRawData = make(map[uint32]string)
+		}
+		ts.TileRawData[id] = cd.Data
+	}
+	return nil
 }
 
 func resolveLDtkLayerTileset(li ldtkLayerInstance, byUID map[int]*Tileset, defsByUID map[int]ldtkTilesetDef) (*Tileset, ldtkTilesetDef) {
@@ -1379,6 +1425,19 @@ type ldtkTilesetDef struct {
 	Padding      int    `json:"padding"`
 	CWid         int    `json:"__cWid"`
 	CHei         int    `json:"__cHei"`
+	// EnumTags lists, per value of the tileset's tag enum (tagsSourceEnumUid), the tiles tagged with it.
+	EnumTags   []ldtkEnumTag        `json:"enumTags"`
+	CustomData []ldtkTileCustomData `json:"customData"`
+}
+
+type ldtkEnumTag struct {
+	EnumValueID string `json:"enumValueId"`
+	TileIDs     []int  `json:"tileIds"`
+}
+
+type ldtkTileCustomData struct {
+	TileID int    `json:"tileId"`
+	Data   string `json:"data"`
 }
 
 type ldtkLayerDef struct {
