@@ -354,28 +354,100 @@ func toMathVec4(label string, v Vec4) (math3d.Vec4, error) {
 	return math3d.Vec4{X: x, Y: y, Z: z, W: w}, nil
 }
 
+func isFinite32(v float32) bool {
+	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
+}
+
+func isFiniteVec3_32(v math3d.Vec3) bool {
+	return isFinite32(v.X) && isFinite32(v.Y) && isFinite32(v.Z)
+}
+
+func isFiniteQuat32(q math3d.Quat) bool {
+	return isFinite32(q.X) && isFinite32(q.Y) && isFinite32(q.Z) && isFinite32(q.W)
+}
+
+func isFiniteMat4_32(m math3d.Mat4) bool {
+	for _, v := range m {
+		if !isFinite32(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeVec3Float64(label string, v Vec3) (math3d.Vec3, error) {
+	if _, err := toMathVec3(label, v); err != nil {
+		return math3d.Vec3{}, err
+	}
+	return normalizeFloat64XYZ(label, v.X, v.Y, v.Z)
+}
+
+func normalizeFloat64XYZ(label string, x, y, z float64) (math3d.Vec3, error) {
+	if err := checkFinite64(label+".x", x); err != nil {
+		return math3d.Vec3{}, err
+	}
+	if err := checkFinite64(label+".y", y); err != nil {
+		return math3d.Vec3{}, err
+	}
+	if err := checkFinite64(label+".z", z); err != nil {
+		return math3d.Vec3{}, err
+	}
+	maxAbs := max(math.Abs(x), math.Abs(y), math.Abs(z))
+	if maxAbs == 0 {
+		return math3d.Vec3{}, fmt.Errorf("modstd: %s must be non-zero", label)
+	}
+	sx, sy, sz := x/maxAbs, y/maxAbs, z/maxAbs
+	scaledNorm := math.Sqrt(sx*sx + sy*sy + sz*sz)
+	mag := maxAbs * scaledNorm
+	if math.IsNaN(mag) || math.IsInf(mag, 0) || mag < 1e-6 {
+		return math3d.Vec3{}, fmt.Errorf("modstd: %s must be non-zero", label)
+	}
+	inv := 1.0 / scaledNorm
+	out := math3d.Vec3{
+		X: float32(sx * inv),
+		Y: float32(sy * inv),
+		Z: float32(sz * inv),
+	}
+	if !isFiniteVec3_32(out) {
+		return math3d.Vec3{}, fmt.Errorf("modstd: %s produced non-finite vector", label)
+	}
+	return out, nil
+}
+
 func toMathQuat(label string, q Quat) (math3d.Quat, error) {
-	x, err := checkFinite32(label+".x", q.X)
-	if err != nil {
+	if _, err := checkFinite32(label+".x", q.X); err != nil {
 		return math3d.Quat{}, err
 	}
-	y, err := checkFinite32(label+".y", q.Y)
-	if err != nil {
+	if _, err := checkFinite32(label+".y", q.Y); err != nil {
 		return math3d.Quat{}, err
 	}
-	z, err := checkFinite32(label+".z", q.Z)
-	if err != nil {
+	if _, err := checkFinite32(label+".z", q.Z); err != nil {
 		return math3d.Quat{}, err
 	}
-	w, err := checkFinite32(label+".w", q.W)
-	if err != nil {
+	if _, err := checkFinite32(label+".w", q.W); err != nil {
 		return math3d.Quat{}, err
 	}
-	lenSq := float64(x)*float64(x) + float64(y)*float64(y) + float64(z)*float64(z) + float64(w)*float64(w)
-	if math.IsNaN(lenSq) || math.IsInf(lenSq, 0) || lenSq < 1e-12 {
+	maxAbs := max(math.Abs(q.X), math.Abs(q.Y), math.Abs(q.Z), math.Abs(q.W))
+	if maxAbs == 0 {
 		return math3d.Quat{}, fmt.Errorf("modstd: %s must have non-zero length", label)
 	}
-	return (math3d.Quat{X: x, Y: y, Z: z, W: w}).Norm(), nil
+	sx, sy, sz, sw := q.X/maxAbs, q.Y/maxAbs, q.Z/maxAbs, q.W/maxAbs
+	scaledNorm := math.Sqrt(sx*sx + sy*sy + sz*sz + sw*sw)
+	mag := maxAbs * scaledNorm
+	if math.IsNaN(mag) || math.IsInf(mag, 0) || mag < 1e-6 {
+		return math3d.Quat{}, fmt.Errorf("modstd: %s must have non-zero length", label)
+	}
+	inv := 1.0 / scaledNorm
+	out := math3d.Quat{
+		X: float32(sx * inv),
+		Y: float32(sy * inv),
+		Z: float32(sz * inv),
+		W: float32(sw * inv),
+	}
+	if !isFiniteQuat32(out) {
+		return math3d.Quat{}, fmt.Errorf("modstd: %s produced non-finite quaternion", label)
+	}
+	return out, nil
 }
 
 func toMathEuler(label string, e EulerAngles) (math3d.Quat, error) {
@@ -512,6 +584,9 @@ func sanitizeJSValue(v any, depth int, nodes *int) (any, error) {
 	case uint32:
 		return x, nil
 	case map[string]any:
+		if len(x) > maxValueNodes-*nodes {
+			return nil, fmt.Errorf("modstd: value exceeds maximum size (%d nodes)", maxValueNodes)
+		}
 		out := make(map[string]any, len(x))
 		for k, val := range x {
 			if len(k) > maxStringBytes {
@@ -525,6 +600,9 @@ func sanitizeJSValue(v any, depth int, nodes *int) (any, error) {
 		}
 		return out, nil
 	case []any:
+		if len(x) > maxValueNodes-*nodes {
+			return nil, fmt.Errorf("modstd: value exceeds maximum size (%d nodes)", maxValueNodes)
+		}
 		out := make([]any, len(x))
 		for i, item := range x {
 			clean, err := sanitizeJSValue(item, depth+1, nodes)
@@ -535,28 +613,28 @@ func sanitizeJSValue(v any, depth int, nodes *int) (any, error) {
 		}
 		return out, nil
 	case []string:
+		if len(x) > maxValueNodes-*nodes {
+			return nil, fmt.Errorf("modstd: value exceeds maximum size (%d nodes)", maxValueNodes)
+		}
 		out := make([]any, len(x))
 		for i, item := range x {
 			if len(item) > maxStringBytes {
 				return nil, fmt.Errorf("modstd: string exceeds maximum length (%d bytes)", maxStringBytes)
 			}
 			*nodes++
-			if *nodes > maxValueNodes {
-				return nil, fmt.Errorf("modstd: value exceeds maximum size (%d nodes)", maxValueNodes)
-			}
 			out[i] = item
 		}
 		return out, nil
 	case []float64:
+		if len(x) > maxValueNodes-*nodes {
+			return nil, fmt.Errorf("modstd: value exceeds maximum size (%d nodes)", maxValueNodes)
+		}
 		out := make([]any, len(x))
 		for i, item := range x {
 			if err := checkFinite64("number", item); err != nil {
 				return nil, err
 			}
 			*nodes++
-			if *nodes > maxValueNodes {
-				return nil, fmt.Errorf("modstd: value exceeds maximum size (%d nodes)", maxValueNodes)
-			}
 			out[i] = item
 		}
 		return out, nil

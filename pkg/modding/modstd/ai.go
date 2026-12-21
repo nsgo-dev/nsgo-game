@@ -126,8 +126,8 @@ func AI(b AIBindings) modding.ModModule {
 				}
 				return blackboardValueToJS(val), nil
 			},
-			"delete": func(cx *core.Scope, boardID, key string) error {
-				if _, err := requireCap(cx, CapAIBlackboard, ModuleAI, "delete"); err != nil {
+			"remove": func(cx *core.Scope, boardID, key string) error {
+				if _, err := requireCap(cx, CapAIBlackboard, ModuleAI, "remove"); err != nil {
 					return err
 				}
 				bb, err := resolveBoard(boardID)

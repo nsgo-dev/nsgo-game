@@ -719,6 +719,9 @@ root:
           - from: idle
             to: jump
             when: jump
+          - from: run
+            to: jump
+            when: jump
 `
 	g, err := anim3d.ParseGraph([]byte(graphYAML), doc)
 	if err != nil {
@@ -755,7 +758,8 @@ fn vs_main(in: VertexIn) -> VertexOut {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	let _t = textureSample(albedo, albedo_sampler, material.uv_scale);
 	let s = select(0.5, 1.0, material.active != 0u);
-	return material.tint * material.intensity * s * f32(material.steps);
+	let l = max(dot(normalize(material.light_dir), vec3<f32>(0.0, 1.0, 0.0)), 0.0);
+	return (material.tint + material.extra) * material.intensity * s * f32(material.steps) * (0.5 + l);
 }
 `
 	mat, err := render3d.NewCustomMaterial(nil, dev, render3d.CustomShaderDesc{
@@ -769,6 +773,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 			{Name: "steps", Kind: render3d.ParamInt, Default: int32(2)},
 			{Name: "active", Kind: render3d.ParamBool, Default: false},
 			{Name: "uv_scale", Kind: render3d.ParamVec2, Default: [2]float32{1, 1}},
+			{Name: "light_dir", Kind: render3d.ParamVec3, Default: [3]float32{0, 1, 0}},
+			{Name: "extra", Kind: render3d.ParamVec4, Default: [4]float32{0, 0, 0, 0}},
 			{Name: "albedo", Kind: render3d.ParamTexture},
 		},
 		DepthFormat: gpu.FormatDepth24Plus,
@@ -800,11 +806,16 @@ import * as ai from "game/ai";
 export function driveAll() {
 	// anim3d
 	a3d.setFloat("hero", "speed", 3.5);
+	a3d.setFloat("hero", "parameters/base/weight", 0.75);
 	a3d.setBool("hero", "grounded", true);
 	a3d.trigger("hero", "jump");
 	const speed = a3d.getFloat("hero", "speed");
+	const weight = a3d.getFloat("hero", "parameters/base/weight");
 	const grounded = a3d.getBool("hero", "grounded");
-	const stateBefore = a3d.currentState("hero", "base");
+	const stateBefore = a3d.currentState("hero");
+	const stateLayer = a3d.currentState("hero", "base");
+	const traveled = a3d.travel("hero", "run");
+	const traveledLayer = a3d.travel("hero", "jump", "base");
 
 	// material
 	const names = mat.paramNames("hero_mat");
@@ -812,10 +823,12 @@ export function driveAll() {
 	mat.setInt("hero_mat", "steps", 4);
 	mat.setBool("hero_mat", "active", true);
 	mat.setVec2("hero_mat", "uv_scale", { x: 2, y: 3 });
+	mat.setVec3("hero_mat", "light_dir", { x: 0.5, y: 1.0, z: -0.25 });
+	mat.setVec4("hero_mat", "extra", { x: 0.1, y: 0.2, z: 0.3, w: 0.4 });
 	mat.setColor("hero_mat", "tint", { r: 0.25, g: 0.5, b: 0.75, a: 1.0 });
 	mat.setParams("hero_mat", { intensity: 4.0, steps: 6 });
 
-	// ai blackboard
+	// ai blackboard (all 7 kinds + missing key + remove)
 	ai.setBool("boss", "enraged", true);
 	ai.setInt("boss", "phase", 2);
 	ai.setFloat("boss", "aggro", 0.85);
@@ -824,20 +837,38 @@ export function driveAll() {
 	ai.setVec3("boss", "targetPos", { x: 3, y: 4, z: 5 });
 	ai.setEntity("boss", "target", "entity:7:3");
 	ai.setEntity("boss", "plainId", "9001");
+	const gotBool = ai.get("boss", "enraged");
+	const gotInt = ai.get("boss", "phase");
+	const gotFloat = ai.get("boss", "aggro");
+	const gotString = ai.get("boss", "stance");
+	const gotVec2 = ai.get("boss", "home2d");
+	const gotVec3 = ai.get("boss", "targetPos");
 	const gotTarget = ai.get("boss", "target");
 	const gotPlain = ai.get("boss", "plainId");
+	const gotMissing = ai.get("boss", "no_such_key");
 	const targetKind = ai.kind("boss", "target");
 	const hasStance = ai.has("boss", "stance");
-	ai.delete("boss", "stance");
+	ai.remove("boss", "stance");
 	const keys = ai.keys("boss");
 
 	return {
 		speed,
+		weight,
 		grounded,
 		stateBefore,
+		stateLayer,
+		traveled,
+		traveledLayer,
 		names,
+		gotBool,
+		gotInt,
+		gotFloat,
+		gotString,
+		gotVec2,
+		gotVec3,
 		gotTarget,
 		gotPlain,
+		gotMissing,
 		targetKind,
 		hasStance,
 		keys,
@@ -858,25 +889,40 @@ export function tryInvalid() {
 	capture("animUnknownParam", () => a3d.setFloat("hero", "nope", 1));
 	capture("animWrongType", () => a3d.setFloat("hero", "grounded", 1));
 	capture("animNaN", () => a3d.setFloat("hero", "speed", Number.NaN));
+	capture("animUnknownNode", () => a3d.setFloat("hero", "parameters/nonexistent/weight", 0.5));
+	capture("animUnsupportedProp", () => a3d.setFloat("hero", "parameters/base/blend_position", 0.5));
+	capture("animTravelTooManyArgs", () => (a3d.travel as any)("hero", "run", "base", "extra"));
+	capture("animStateTooManyArgs", () => (a3d.currentState as any)("hero", "base", "extra"));
 	capture("matUnknown", () => mat.setFloat("nope", "intensity", 1));
 	capture("matUnknownParam", () => mat.setFloat("hero_mat", "nope", 1));
 	capture("matNaN", () => mat.setFloat("hero_mat", "intensity", Number.NaN));
 	capture("matFracInt", () => mat.setInt("hero_mat", "steps", 1.5));
 	capture("matTextureParam", () => mat.setParams("hero_mat", { albedo: null }));
+	capture("matPartialAtomic", () => mat.setParams("hero_mat", { intensity: 99.0, bogus_param: 1 }));
 	capture("aiUnknownBoard", () => ai.setBool("nope", "k", true));
 	capture("aiEmptyKey", () => ai.setBool("boss", "", true));
 	capture("aiNaN", () => ai.setFloat("boss", "aggro", Number.NaN));
+	capture("aiIntOverflow", () => ai.setInt("boss", "phase", 1e20));
+	capture("aiIntFrac", () => ai.setInt("boss", "phase", 1.5));
+	capture("aiIntNaN", () => ai.setInt("boss", "phase", Number.NaN));
 	capture("aiBadEntity", () => ai.setEntity("boss", "target", "not-an-entity"));
 	return errs;
 }
 
-export function tryWriteMaterial() {
-	try {
-		mat.setFloat("hero_mat", "intensity", 1.0);
-		return { ok: true };
-	} catch (e: any) {
-		return { ok: false, code: e.code, permission: e.permission, resource: e.resource };
-	}
+export function tryWriteEach() {
+	const catchCap = (fn: () => void) => {
+		try {
+			fn();
+			return { ok: true };
+		} catch (e: any) {
+			return { ok: false, code: e.code, permission: e.permission, resource: e.resource };
+		}
+	};
+	return {
+		material: catchCap(() => mat.setFloat("hero_mat", "intensity", 1.0)),
+		anim3d: catchCap(() => a3d.setFloat("hero", "speed", 1.0)),
+		ai: catchCap(() => ai.setBool("boss", "enraged", false)),
+	};
 }
 `,
 		"blocked/mod.yaml": `manifestVersion: 1
@@ -922,16 +968,19 @@ export function probe() { setFloat("hero_mat", "intensity", 1); }
 	if sp, _ := asNum(obj["speed"]); !near(sp, 3.5, 1e-4) {
 		t.Fatalf("speed = %v, want 3.5", sp)
 	}
-	if obj["grounded"] != true || obj["stateBefore"] != "idle" {
+	if wt, _ := asNum(obj["weight"]); !near(wt, 0.75, 1e-4) {
+		t.Fatalf("weight = %v, want 0.75", wt)
+	}
+	if obj["grounded"] != true || obj["stateBefore"] != "idle" || obj["stateLayer"] != "idle" || obj["traveled"] != true || obj["traveledLayer"] != true {
 		t.Fatalf("anim state = %#v", obj)
 	}
-	// Stepping anim3d graph consumes the jump trigger / speed transition.
+	// Stepping anim3d graph consumes the jump trigger / travel.
 	graph.Update(16 * time.Millisecond)
 	if st := graph.CurrentState(); st != "run" && st != "jump" {
 		t.Fatalf("graph CurrentState after Update = %q, want run or jump", st)
 	}
 
-	// Verify material uniform bytes were updated (intensity=4.0, steps=6, active=true).
+	// Verify material uniform bytes were updated (intensity=4.0, steps=6, active=true, light_dir, extra).
 	if !mat.Dirty() {
 		t.Fatal("material should be marked dirty after writes")
 	}
@@ -945,13 +994,31 @@ export function probe() { setFloat("hero_mat", "intensity", 1); }
 	if off, ok := mat.ParamOffset("active"); !ok || binary.LittleEndian.Uint32(raw[off:]) != 1 {
 		t.Fatalf("material active uniform not updated to 1")
 	}
+	if off, ok := mat.ParamOffset("light_dir"); !ok || math.Float32frombits(binary.LittleEndian.Uint32(raw[off:])) != 0.5 {
+		t.Fatalf("material light_dir uniform not updated")
+	}
+	if off, ok := mat.ParamOffset("extra"); !ok || !near(float64(math.Float32frombits(binary.LittleEndian.Uint32(raw[off+12:]))), 0.4, 1e-5) {
+		t.Fatalf("material extra vec4 uniform not updated")
+	}
 
-	// Verify AI blackboard entries.
-	if obj["gotTarget"] != "entity:7:3" || obj["gotPlain"] != "9001" || obj["targetKind"] != "entity" || obj["hasStance"] != true {
+	// Verify AI blackboard entries for all 7 kinds + missing key + remove.
+	if obj["gotBool"] != true || obj["gotString"] != "charge" || obj["gotTarget"] != "entity:7:3" || obj["gotPlain"] != "9001" || obj["gotMissing"] != nil || obj["targetKind"] != "entity" || obj["hasStance"] != true {
 		t.Fatalf("ai results = %#v", obj)
 	}
+	if gi, _ := asNum(obj["gotInt"]); gi != 2 {
+		t.Fatalf("ai gotInt = %v, want 2", gi)
+	}
+	if gf, _ := asNum(obj["gotFloat"]); !near(gf, 0.85, 1e-6) {
+		t.Fatalf("ai gotFloat = %v, want 0.85", gf)
+	}
+	if v2 := obj["gotVec2"].(map[string]any); v2["x"] == nil || v2["y"] == nil {
+		t.Fatalf("ai gotVec2 = %#v", v2)
+	}
+	if v3 := obj["gotVec3"].(map[string]any); v3["x"] == nil || v3["y"] == nil || v3["z"] == nil {
+		t.Fatalf("ai gotVec3 = %#v", v3)
+	}
 	if bb.Has("stance") {
-		t.Fatal("stance should have been deleted")
+		t.Fatal("stance should have been removed")
 	}
 	if entID, ok := bb.Entity("target"); !ok || entities.Entity(entID) != entities.MakeEntity(7, 3) {
 		t.Fatalf("bb target entity = (%d, %v), want Entity(7:3)", entID, ok)
@@ -969,21 +1036,44 @@ export function probe() { setFloat("hero_mat", "intensity", 1); }
 			t.Errorf("expected invalid anim3d/material/ai call %q to fail, but succeeded", k)
 		}
 	}
+	// Verify failed mat.setParams was atomic (intensity stayed 4.0, not mutated to 99.0).
+	if off, ok := mat.ParamOffset("intensity"); !ok || math.Float32frombits(binary.LittleEndian.Uint32(mat.UniformBytes()[off:])) != 4.0 {
+		t.Fatalf("failed setParams mutated intensity from 4.0")
+	}
 
-	// Runtime capability revocation returns ACCESS_DENIED for material.write.
+	// Closing material causes subsequent writes to fail cleanly.
+	if err := mat.Close(); err != nil {
+		t.Fatalf("mat.Close: %v", err)
+	}
+	closedRes, err := callMod(t, app, mgr, "mod.driver", "tryWriteEach")
+	if err != nil {
+		t.Fatalf("tryWriteEach after close: %v", err)
+	}
+	if closedMat := closedRes.(map[string]any)["material"].(map[string]any); closedMat["ok"] != false {
+		t.Fatalf("expected closed material write to fail, got %#v", closedMat)
+	}
+
+	// Runtime capability revocation returns ACCESS_DENIED for all three capabilities.
 	app.Post(func() {
-		if err := mgr.SetHostGrant("mod.driver", []string{modstd.CapAnim3DWrite, modstd.CapAIBlackboard}); err != nil {
+		if err := mgr.SetHostGrant("mod.driver", nil); err != nil {
 			t.Errorf("SetHostGrant: %v", err)
 		}
 	})
 	app.Settle()
-	revokedRes, err := callMod(t, app, mgr, "mod.driver", "tryWriteMaterial")
+	revokedRes, err := callMod(t, app, mgr, "mod.driver", "tryWriteEach")
 	if err != nil {
-		t.Fatalf("tryWriteMaterial: %v", err)
+		t.Fatalf("tryWriteEach after revoke: %v", err)
 	}
-	revObj := revokedRes.(map[string]any)
-	if revObj["ok"] != false || revObj["code"] != string(core.CodeAccessDenied) || revObj["permission"] != modstd.CapMaterialWrite {
-		t.Fatalf("revoked material call = %#v, want ACCESS_DENIED for material.write", revObj)
+	revMap := revokedRes.(map[string]any)
+	for key, wantCap := range map[string]string{
+		"material": modstd.CapMaterialWrite,
+		"anim3d":   modstd.CapAnim3DWrite,
+		"ai":       modstd.CapAIBlackboard,
+	} {
+		entry := revMap[key].(map[string]any)
+		if entry["ok"] != false || entry["code"] != string(core.CodeAccessDenied) || entry["permission"] != wantCap {
+			t.Fatalf("revoked %s call = %#v, want ACCESS_DENIED for %s", key, entry, wantCap)
+		}
 	}
 }
 
@@ -1022,7 +1112,7 @@ func TestWriteModAPIDTSAnd2DSpawnCompat(t *testing.T) {
 	expectedFiles := map[string][]string{
 		"game/ecs.d.ts": {
 			"Requires one of capabilities: ecs.read, ecs.write",
-			"export declare function query(",
+			"export declare function query(arg0: (string)[], ...arg1: ((string)[])[]): (string)[];",
 			"export declare function patch(",
 			"export declare function destroy(",
 		},
@@ -1030,18 +1120,20 @@ func TestWriteModAPIDTSAnd2DSpawnCompat(t *testing.T) {
 			"Requires one of capabilities: scene3d.read, scene3d.write, camera3d.control",
 			"export interface Spawn3DOptions",
 			"export interface Transform3D",
-			"export declare function spawn3d(",
-			"export declare function raycast(",
+			"export declare function spawn3d(arg0: string, ...arg1: (Spawn3DOptions | null)[]): string;",
+			"export declare function raycast(arg0: Vec3, arg1: Vec3, ...arg2: (SceneRaycastOptions | null)[]): (SceneRayHit)[];",
+			"export declare function raycastFirst(arg0: Vec3, arg1: Vec3, ...arg2: (SceneRaycastOptions | null)[]): SceneRayHit | null;",
 			"export declare function querySphere(",
 			"export declare function queryAABB(",
-			"export declare function cameraLookAt(",
+			"export declare function cameraLookAt(arg0: Vec3, ...arg1: (Vec3 | null)[]): void;",
 			"export declare function cameraScreenRay(",
 			"export declare function cameraWorldToScreen(",
 		},
 		"game/physics3d.d.ts": {
 			"Requires one of capabilities: physics3d.query, physics3d.force",
 			"export interface PhysicsRayHit",
-			"export declare function raycast(",
+			"export declare function raycast(arg0: Vec3, arg1: Vec3, ...arg2: (PhysicsRaycastOptions | null)[]): (PhysicsRayHit)[];",
+			"export declare function raycastFirst(arg0: Vec3, arg1: Vec3, ...arg2: (PhysicsRaycastOptions | null)[]): PhysicsRayHit | null;",
 			"export declare function applyImpulse(",
 			"export declare function applyForce(",
 		},
@@ -1050,6 +1142,8 @@ func TestWriteModAPIDTSAnd2DSpawnCompat(t *testing.T) {
 			"export declare function setFloat(",
 			"export declare function setBool(",
 			"export declare function trigger(",
+			"export declare function travel(arg0: string, arg1: string, ...arg2: (string)[]): boolean;",
+			"export declare function currentState(arg0: string, ...arg1: (string)[]): string;",
 		},
 		"game/material.d.ts": {
 			"Requires capability: material.write",
@@ -1060,10 +1154,12 @@ func TestWriteModAPIDTSAnd2DSpawnCompat(t *testing.T) {
 		},
 		"game/ai.d.ts": {
 			"Requires capability: ai.blackboard",
+			"export declare function remove(",
 			"export declare function setVec3(",
 			"export declare function setEntity(",
 		},
 	}
+	reservedKeywords := []string{"delete", "default", "class", "function", "return", "import", "export", "switch", "case", "new", "void", "typeof", "in"}
 	for rel, wants := range expectedFiles {
 		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
 		if err != nil {
@@ -1073,6 +1169,24 @@ func TestWriteModAPIDTSAnd2DSpawnCompat(t *testing.T) {
 		for _, w := range wants {
 			if !strings.Contains(text, w) {
 				t.Errorf("%s missing %q\ngot:\n%s", rel, w, text)
+			}
+		}
+		for _, kw := range reservedKeywords {
+			if strings.Contains(text, "export declare function "+kw+"(") {
+				t.Errorf("%s declares invalid reserved-keyword function %q", rel, kw)
+			}
+		}
+	}
+	// Every exported function on every attached ModModule must appear in its .d.ts file.
+	for _, m := range surf.HostModules {
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(m.Name)+".d.ts"))
+		if err != nil {
+			t.Fatalf("read %s.d.ts: %v", m.Name, err)
+		}
+		text := string(data)
+		for fnName := range m.Funcs {
+			if !strings.Contains(text, "export declare function "+fnName+"(") {
+				t.Errorf("%s.d.ts missing declaration for export %q", m.Name, fnName)
 			}
 		}
 	}
@@ -1323,5 +1437,317 @@ export function run() {
 		if v != true {
 			t.Errorf("nil binding %q did not return error", k)
 		}
+	}
+}
+
+func TestAdversarialNumericOverflowBoundsAndReversePermissions(t *testing.T) {
+	type pos struct {
+		X float64 `json:"x"`
+	}
+	w := entities.NewWorld()
+	if err := entities.RegisterCodec[pos](w, "pos"); err != nil {
+		t.Fatal(err)
+	}
+	liveE := w.Spawn()
+	deadE := w.Spawn()
+	entities.Set(w, liveE, pos{X: 1})
+	entities.Set(w, deadE, pos{X: 2})
+	w.Destroy(deadE)
+
+	sc := scene3d.NewScene()
+	crate := scene3d.NewNode("crate")
+	crate.SetPosition(math3d.Vec3{X: 0, Y: 0, Z: -5})
+	crate.SetLocalBounds(math3d.AABB{Min: math3d.Vec3{X: -1, Y: -1, Z: -1}, Max: math3d.Vec3{X: 1, Y: 1, Z: 1}})
+	if err := sc.Add(crate); err != nil {
+		t.Fatal(err)
+	}
+
+	singularParent := scene3d.NewNode("singular")
+	singularParent.SetScale(math3d.Vec3{X: 0, Y: 1, Z: 1})
+	singularChild := scene3d.NewNode("singular_child")
+	singularChild.SetPosition(math3d.Vec3{X: 1, Y: 2, Z: 3})
+	_ = singularParent.AddChild(singularChild)
+	_ = sc.Add(singularParent)
+
+	// Non-uniformly scaled parent with a rotated child produces shear when setting a rotated world transform.
+	shearParent := scene3d.NewNode("shear_parent")
+	shearParent.SetScale(math3d.Vec3{X: 2, Y: 1, Z: 1})
+	shearChild := scene3d.NewNode("shear_child")
+	_ = shearParent.AddChild(shearChild)
+	_ = sc.Add(shearParent)
+
+	// Tiny parent scale causes parentInv * desiredWorld to overflow float32 for huge world positions.
+	tinyParent := scene3d.NewNode("tiny_parent")
+	tinyParent.SetScale(math3d.Vec3{X: 1e-10, Y: 1e-10, Z: 1e-10})
+	tinyChild := scene3d.NewNode("tiny_child")
+	tinyChild.SetPosition(math3d.Vec3{X: 7, Y: 8, Z: 9})
+	_ = tinyParent.AddChild(tinyChild)
+	_ = sc.Add(tinyParent)
+	sc.RebuildBVH()
+
+	cam1 := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 5}, math3d.DegToRad(60), 16.0/9.0, 0.1, 100)
+	cam2 := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 10, Y: 0, Z: 5}, math3d.DegToRad(60), 16.0/9.0, 0.1, 100)
+	activeCam := cam1
+
+	pw := physics3d.NewWorld()
+	sleepBody := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 1, Z: 1}}), physics3d.Vec3{X: 0, Y: 2, Z: 0}, 2)
+	sleepBody.Tag = "sleeper"
+	sleepBody.Sleeping = true
+	sleeper := pw.AddBody(sleepBody)
+
+	lightBody := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 1, Z: 1}}), physics3d.Vec3{X: 5, Y: 2, Z: 0}, 0.01)
+	lightBody.Tag = "light"
+	lightBody.Vel = physics3d.Vec3{X: 1, Y: 2, Z: 3}
+	lightBody.Sleeping = true
+	light := pw.AddBody(lightBody)
+
+	kinBody := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 1, Z: 1}}), physics3d.Vec3{X: -5, Y: 2, Z: 0}, 1)
+	kinBody.Tag = "kin"
+	kinBody.Kinematic = true
+	kin := pw.AddBody(kinBody)
+
+	fsys := modFS(map[string]string{
+		"adv/mod.yaml": `manifestVersion: 1
+id: mod.adv
+name: Adversarial
+version: 1.0.0
+entry: mod.ts
+capabilities: [ecs.read, ecs.write, scene3d.read, scene3d.write, camera3d.control, physics3d.query, physics3d.force]
+`,
+		"adv/mod.ts": `import * as ecs from "game/ecs";
+import * as s3d from "game/scene3d";
+import * as p3d from "game/physics3d";
+
+export function testSceneAndCam(liveRef: string, deadRef: string, sleeperID: number, lightID: number, kinID: number) {
+	// 1. Optional trailing args omitted cleanly.
+	const qOmitted = ecs.query(["pos"]);
+	const spawnedDefault = s3d.spawn3d("bare_node");
+	const rayOmitted = s3d.raycast({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
+	const rayFirstOmitted = s3d.raycastFirst({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
+	const physRayOmitted = p3d.raycast({ x: 0, y: 10, z: 0 }, { x: 0, y: -10, z: 0 });
+	const physFirstOmitted = p3d.raycastFirst({ x: 0, y: 10, z: 0 }, { x: 0, y: -10, z: 0 });
+
+	// 2. setLocalTransform and setEnabled.
+	s3d.setLocalTransform("bare_node", { position: { x: 2, y: 3, z: 4 }, scale: { x: 2, y: 2, z: 2 } });
+	s3d.setEnabled("crate", false);
+	const disabledHit = s3d.raycastFirst({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
+	s3d.setEnabled("crate", true);
+
+	// 3. Large finite quat & ray dir normalize in float64 without float32 overflow!
+	const hugeQuatID = s3d.spawn3d("huge_quat", { rotation: { x: 0, y: 0, z: 0, w: 1e20 } });
+	const hugeQuat = s3d.getLocalTransform(hugeQuatID).rotation;
+	const hugeDirHit = s3d.raycastFirst({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1e20 });
+
+	// 4. cameraLookAt with extreme float32 endpoints & up vector must stay finite (never poison cam.Rot).
+	s3d.cameraSetPosition({ x: -3e38, y: 0, z: 0 });
+	s3d.cameraLookAt({ x: 3e38, y: 0, z: 0 }, { x: 0, y: 1e20, z: 0 });
+	const extremeCam = s3d.cameraGet();
+	s3d.cameraSetPosition({ x: 0, y: 0, z: 5 });
+	s3d.cameraLookAt({ x: 0, y: 0, z: -5 });
+	const behindScreen = s3d.cameraWorldToScreen({ x: 0, y: 0, z: 20 }, 1280, 720);
+
+	// 5. physics3d: applyImpulseAtPoint, applyForceAtPoint, wake sleeping body.
+	p3d.applyImpulseAtPoint(sleeperID, { x: 4, y: 0, z: 0 }, { x: 0, y: 3, z: 0 });
+	p3d.applyForceAtPoint(sleeperID, { x: 0, y: 20, z: 0 }, { x: 1, y: 2, z: 0 }, 0.5);
+	const sleeperAfter = p3d.getBody(sleeperID);
+
+	// 6. ECS dead entity reads & writes.
+	const deadAlive = ecs.alive(deadRef);
+	const deadHas = ecs.has(deadRef, "pos");
+	const deadGet = ecs.get(deadRef, "pos");
+	const deadDestroy = ecs.destroy(deadRef);
+
+	// 7. Capture expected errors.
+	const errs: Record<string, string> = {};
+	const capture = (k: string, fn: () => void) => {
+		try {
+			fn();
+			errs[k] = "OK";
+		} catch (e: any) {
+			errs[k] = String(e?.message ?? e);
+		}
+	};
+	capture("ecsDeadSet", () => ecs.set(deadRef, "pos", { x: 1 }));
+	capture("ecsDeadPatch", () => ecs.patch(deadRef, "pos", { x: 1 }));
+	capture("ecsDeadRemove", () => ecs.remove(deadRef, "pos"));
+	capture("ecsTooManyCodecs", () => ecs.query(new Array(65).fill("pos")));
+	capture("ecsTooManyNodes", () => ecs.set(liveRef, "pos", { arr: new Array(2000).fill(1) }));
+	capture("ecsExtraArgs", () => (ecs.query as any)(["pos"], [], []));
+	capture("spawnExtraArgs", () => (s3d.spawn3d as any)("x", null, null));
+	capture("rayExtraArgs", () => (s3d.raycast as any)({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 }, null, null));
+	capture("lookAtExtraArgs", () => (s3d.cameraLookAt as any)({ x: 0, y: 0, z: 0 }, null, null));
+	capture("physRayExtraArgs", () => (p3d.raycast as any)({ x: 0, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }, null, null));
+	capture("socketWhitespace", () => s3d.spawn3d("x", { parent: "crate", socket: "   " }));
+	capture("socketOversize", () => s3d.spawn3d("x", { parent: "crate", socket: "a".repeat(70000) }));
+	capture("worldSingular", () => s3d.setWorldTransform("singular_child", { position: { x: 1, y: 1, z: 1 } }));
+	capture("worldSheared", () => s3d.setWorldTransform("shear_child", { euler: { x: 0, y: 0, z: Math.PI / 4 }, scale: { x: 1, y: 2, z: 1 } }));
+	capture("worldOverflow", () => s3d.setWorldTransform("tiny_child", { position: { x: 1e38, y: 0, z: 0 } }));
+	capture("physImpulseOverflow", () => p3d.applyImpulse(lightID, { x: 1e38, y: 0, z: 0 }));
+	capture("physForceOverflow", () => p3d.applyForce(lightID, { x: 1e38, y: 0, z: 0 }, 1.0));
+	capture("physKinematicImpulse", () => p3d.applyImpulse(kinID, { x: 1, y: 0, z: 0 }));
+	capture("physKinematicForce", () => p3d.applyForce(kinID, { x: 1, y: 0, z: 0 }, 0.1));
+	capture("physExtremeRay", () => p3d.raycast({ x: -3e38, y: 0, z: 0 }, { x: 3e38, y: 0, z: 0 }));
+
+	return {
+		qOmittedCount: qOmitted.length,
+		spawnedDefault,
+		rayOmittedCount: rayOmitted.length,
+		rayFirstNode: rayFirstOmitted?.nodeName,
+		physRayOmittedCount: physRayOmitted.length,
+		physFirstTag: physFirstOmitted?.bodyTag,
+		disabledHit,
+		hugeQuat,
+		hugeDirNode: hugeDirHit?.nodeName,
+		extremeCam,
+		behindVisible: behindScreen.visible,
+		sleeperSleeping: sleeperAfter?.sleeping,
+		sleeperVel: sleeperAfter?.velocity,
+		sleeperAngVel: sleeperAfter?.angularVelocity,
+		deadAlive,
+		deadHas,
+		deadGet,
+		deadDestroy,
+		errs,
+	};
+}
+
+export function getCamPos() {
+	return s3d.cameraGet().position;
+}
+
+export function probeECS() {
+	return ecs.codecs();
+}
+`,
+		"wonly/mod.yaml": `manifestVersion: 1
+id: mod.wonly
+name: Write Only
+version: 1.0.0
+entry: mod.ts
+capabilities: [ecs.write, scene3d.write, physics3d.force]
+`,
+		"wonly/mod.ts": `import * as ecs from "game/ecs";
+import * as s3d from "game/scene3d";
+import * as p3d from "game/physics3d";
+
+export function checkReverseDenied() {
+	const catchCap = (fn: () => void) => {
+		try {
+			fn();
+			return null;
+		} catch (e: any) {
+			return { code: e.code, permission: e.permission, resource: e.resource };
+		}
+	};
+	return {
+		ecsRead: catchCap(() => ecs.query(["pos"])),
+		sceneRead: catchCap(() => s3d.findNode("crate")),
+		physQuery: catchCap(() => p3d.findBody("sleeper")),
+	};
+}
+`,
+	})
+
+	var mgr *modding.Manager
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		var opts modding.ManagerOptions
+		modstd.AttachOptions(&opts, modstd.Bindings{
+			ECS: &modstd.ECSBindings{World: w},
+			Scene3D: &modstd.Scene3DBindings{
+				Scene:        sc,
+				ActiveCamera: func() *scene3d.Camera { return activeCam },
+			},
+			Physics3D: &modstd.Physics3DBindings{World: pw},
+		})
+		mgr = modding.NewManager(cx, opts)
+		if _, err := mgr.DiscoverFS(fsys); err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.LoadAll(); err != nil {
+			t.Fatal(err)
+		}
+		return core.View{}
+	})
+
+	res, err := callMod(t, app, mgr, "mod.adv", "testSceneAndCam",
+		modstd.FormatEntity(liveE), modstd.FormatEntity(deadE),
+		sleeper.ID, light.ID, kin.ID)
+	if err != nil {
+		t.Fatalf("testSceneAndCam: %v", err)
+	}
+	obj := res.(map[string]any)
+	if obj["disabledHit"] != nil || obj["hugeDirNode"] != "crate" || obj["behindVisible"] != false {
+		t.Fatalf("scene checks = %#v", obj)
+	}
+	// Huge quat {0,0,0,1e20} must normalize to unit {0,0,0,1}, NOT {0,0,0,0}.
+	hq := obj["hugeQuat"].(map[string]any)
+	if qw, _ := asNum(hq["w"]); !near(qw, 1, 1e-4) {
+		t.Fatalf("hugeQuat = %#v, want unit w=1", hq)
+	}
+	// Extreme cameraLookAt must keep finite unit cam.Rot.
+	ec := obj["extremeCam"].(map[string]any)["rotation"].(map[string]any)
+	for _, axis := range []string{"x", "y", "z", "w"} {
+		v, _ := asNum(ec[axis])
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			t.Fatalf("extremeCam rotation poisoned with non-finite %s=%v", axis, v)
+		}
+	}
+	// Sleeper woken and angular velocity imparted by off-center impulse/force.
+	if obj["sleeperSleeping"] != false {
+		t.Fatalf("sleeper should be awake, got sleeping=%v", obj["sleeperSleeping"])
+	}
+	if sleeper.AngVel == (physics3d.Vec3{}) || sleeper.Vel.X == 0 || sleeper.Vel.Y == 0 {
+		t.Fatalf("sleeper Vel=%v AngVel=%v, want non-zero linear and angular velocity", sleeper.Vel, sleeper.AngVel)
+	}
+	// Overflowing impulse/force on light body must have rolled back Vel/AngVel/Sleeping cleanly!
+	if light.Vel != (physics3d.Vec3{X: 1, Y: 2, Z: 3}) || light.AngVel != (physics3d.Vec3{}) || !light.Sleeping {
+		t.Fatalf("light body corrupted after overflow rollback: Vel=%v AngVel=%v Sleeping=%v", light.Vel, light.AngVel, light.Sleeping)
+	}
+	// Failed setWorldTransform on tinyChild must not poison Local!
+	if tinyChild.Local.Pos != (math3d.Vec3{X: 7, Y: 8, Z: 9}) {
+		t.Fatalf("tinyChild Local poisoned after overflow: %+v", tinyChild.Local)
+	}
+	// Dead entity read semantics.
+	if obj["deadAlive"] != false || obj["deadHas"] != false || obj["deadGet"] != nil || obj["deadDestroy"] != false {
+		t.Fatalf("dead entity reads = %#v", obj)
+	}
+	// All expected error cases must have failed.
+	for k, v := range obj["errs"].(map[string]any) {
+		if v == "OK" {
+			t.Errorf("expected adversarial case %q to fail, but succeeded", k)
+		}
+	}
+
+	// ActiveCamera switches dynamically to cam2.
+	activeCam = cam2
+	camPosRes, err := callMod(t, app, mgr, "mod.adv", "getCamPos")
+	if err != nil {
+		t.Fatalf("getCamPos: %v", err)
+	}
+	if cxPos, _ := asNum(camPosRes.(map[string]any)["x"]); !near(cxPos, 10, 1e-4) {
+		t.Fatalf("ActiveCamera pos.x = %v, want 10", cxPos)
+	}
+
+	// Reverse permissions: write-only mod denied read/query capabilities.
+	revRes, err := callMod(t, app, mgr, "mod.wonly", "checkReverseDenied")
+	if err != nil {
+		t.Fatalf("checkReverseDenied: %v", err)
+	}
+	revMap := revRes.(map[string]any)
+	for key, wantCap := range map[string]string{
+		"ecsRead":   modstd.CapECSRead,
+		"sceneRead": modstd.CapScene3DRead,
+		"physQuery": modstd.CapPhysics3DQuery,
+	} {
+		entry := revMap[key].(map[string]any)
+		if entry["code"] != string(core.CodeAccessDenied) || entry["permission"] != wantCap {
+			t.Fatalf("reverse %s = %#v, want ACCESS_DENIED for %s", key, entry, wantCap)
+		}
+	}
+
+	// Disposed ECS world fails cleanly.
+	w.Dispose()
+	if _, err := callMod(t, app, mgr, "mod.adv", "probeECS"); err == nil {
+		t.Fatal("expected error calling ecs.codecs on disposed world")
 	}
 }

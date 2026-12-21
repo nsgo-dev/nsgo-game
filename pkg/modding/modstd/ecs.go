@@ -62,7 +62,7 @@ func ECS(b ECSBindings) modding.ModModule {
 		Capabilities: []string{CapECSRead, CapECSWrite},
 		Doc:          "Dynamic codec-registered ECS queries and component access. Read calls require ecs.read; mutations require ecs.write.",
 		Funcs: map[string]any{
-			"query": func(cx *core.Scope, with []string, without []string) ([]string, error) {
+			"query": func(cx *core.Scope, with []string, without ...[]string) ([]string, error) {
 				if _, err := requireCap(cx, CapECSRead, ModuleECS, "query"); err != nil {
 					return nil, err
 				}
@@ -70,10 +70,17 @@ func ECS(b ECSBindings) modding.ModModule {
 				if err != nil {
 					return nil, err
 				}
-				if len(with) > maxQueryCodecs || len(without) > maxQueryCodecs {
+				if len(without) > 1 {
+					return nil, errors.New("modstd: ecs.query accepts at most 2 arguments (with, without)")
+				}
+				var excl []string
+				if len(without) == 1 {
+					excl = without[0]
+				}
+				if len(with) > maxQueryCodecs || len(excl) > maxQueryCodecs {
 					return nil, fmt.Errorf("modstd: ecs.query accepts at most %d component names per list", maxQueryCodecs)
 				}
-				matched, err := world.QueryCodec(with, without)
+				matched, err := world.QueryCodec(with, excl)
 				if err != nil {
 					return nil, err
 				}

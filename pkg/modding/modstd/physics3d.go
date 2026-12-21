@@ -3,6 +3,7 @@ package modstd
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/modding"
@@ -95,13 +96,20 @@ func Physics3D(b Physics3DBindings) modding.ModModule {
 		Capabilities: []string{CapPhysics3DQuery, CapPhysics3DForce},
 		Doc:          "3D physics raycasts, body inspection, and impulse/force application.",
 		Funcs: map[string]any{
-			"raycast": func(cx *core.Scope, from, to Vec3, opts *PhysicsRaycastOptions) ([]PhysicsRayHit, error) {
+			"raycast": func(cx *core.Scope, from, to Vec3, optsArg ...*PhysicsRaycastOptions) ([]PhysicsRayHit, error) {
 				if _, err := requireCap(cx, CapPhysics3DQuery, ModulePhysics3D, "raycast"); err != nil {
 					return nil, err
 				}
 				w, err := getWorld()
 				if err != nil {
 					return nil, err
+				}
+				if len(optsArg) > 1 {
+					return nil, errors.New("modstd: physics3d.raycast accepts at most 3 arguments (from, to, opts)")
+				}
+				var opts *PhysicsRaycastOptions
+				if len(optsArg) == 1 {
+					opts = optsArg[0]
 				}
 				p0, p1, mask, err := parsePhysicsRay(from, to, opts)
 				if err != nil {
@@ -114,13 +122,20 @@ func Physics3D(b Physics3DBindings) modding.ModModule {
 				}
 				return out, nil
 			},
-			"raycastFirst": func(cx *core.Scope, from, to Vec3, opts *PhysicsRaycastOptions) (*PhysicsRayHit, error) {
+			"raycastFirst": func(cx *core.Scope, from, to Vec3, optsArg ...*PhysicsRaycastOptions) (*PhysicsRayHit, error) {
 				if _, err := requireCap(cx, CapPhysics3DQuery, ModulePhysics3D, "raycastFirst"); err != nil {
 					return nil, err
 				}
 				w, err := getWorld()
 				if err != nil {
 					return nil, err
+				}
+				if len(optsArg) > 1 {
+					return nil, errors.New("modstd: physics3d.raycastFirst accepts at most 3 arguments (from, to, opts)")
+				}
+				var opts *PhysicsRaycastOptions
+				if len(optsArg) == 1 {
+					opts = optsArg[0]
 				}
 				p0, p1, mask, err := parsePhysicsRay(from, to, opts)
 				if err != nil {
@@ -186,8 +201,9 @@ func Physics3D(b Physics3DBindings) modding.ModModule {
 				if err != nil {
 					return err
 				}
-				body.ApplyImpulse(imp)
-				return nil
+				return applyPhysicsWithFiniteCheck(body, func() {
+					body.ApplyImpulse(imp)
+				})
 			},
 			"applyImpulseAtPoint": func(cx *core.Scope, bodyID float64, impulse, worldPoint Vec3) error {
 				if _, err := requireCap(cx, CapPhysics3DForce, ModulePhysics3D, "applyImpulseAtPoint"); err != nil {
@@ -209,8 +225,9 @@ func Physics3D(b Physics3DBindings) modding.ModModule {
 				if err != nil {
 					return err
 				}
-				body.ApplyImpulseAtPoint(imp, pt)
-				return nil
+				return applyPhysicsWithFiniteCheck(body, func() {
+					body.ApplyImpulseAtPoint(imp, pt)
+				})
 			},
 			"applyAngularImpulse": func(cx *core.Scope, bodyID float64, impulse Vec3) error {
 				if _, err := requireCap(cx, CapPhysics3DForce, ModulePhysics3D, "applyAngularImpulse"); err != nil {
@@ -228,8 +245,9 @@ func Physics3D(b Physics3DBindings) modding.ModModule {
 				if err != nil {
 					return err
 				}
-				body.ApplyAngularImpulse(imp)
-				return nil
+				return applyPhysicsWithFiniteCheck(body, func() {
+					body.ApplyAngularImpulse(imp)
+				})
 			},
 			"applyForce": func(cx *core.Scope, bodyID float64, force Vec3, dt float64) error {
 				if _, err := requireCap(cx, CapPhysics3DForce, ModulePhysics3D, "applyForce"); err != nil {
@@ -247,8 +265,9 @@ func Physics3D(b Physics3DBindings) modding.ModModule {
 				if err != nil {
 					return err
 				}
-				body.ApplyImpulse(imp)
-				return nil
+				return applyPhysicsWithFiniteCheck(body, func() {
+					body.ApplyImpulse(imp)
+				})
 			},
 			"applyForceAtPoint": func(cx *core.Scope, bodyID float64, force, worldPoint Vec3, dt float64) error {
 				if _, err := requireCap(cx, CapPhysics3DForce, ModulePhysics3D, "applyForceAtPoint"); err != nil {
@@ -270,8 +289,9 @@ func Physics3D(b Physics3DBindings) modding.ModModule {
 				if err != nil {
 					return err
 				}
-				body.ApplyImpulseAtPoint(imp, pt)
-				return nil
+				return applyPhysicsWithFiniteCheck(body, func() {
+					body.ApplyImpulseAtPoint(imp, pt)
+				})
 			},
 		},
 	}
@@ -302,6 +322,24 @@ func scaleForceToImpulse(force Vec3, dt float64) (physics3d.Vec3, error) {
 	})
 }
 
+func isFinitePhysicsVec3(v physics3d.Vec3) bool {
+	return isFinite32(v.X) && isFinite32(v.Y) && isFinite32(v.Z)
+}
+
+func applyPhysicsWithFiniteCheck(body *physics3d.Body, fn func()) error {
+	prevVel := body.Vel
+	prevAngVel := body.AngVel
+	prevSleeping := body.Sleeping
+	fn()
+	if !isFinitePhysicsVec3(body.Vel) || !isFinitePhysicsVec3(body.AngVel) {
+		body.Vel = prevVel
+		body.AngVel = prevAngVel
+		body.Sleeping = prevSleeping
+		return fmt.Errorf("modstd: physics3d body %d impulse/force overflowed velocity", body.ID)
+	}
+	return nil
+}
+
 func parsePhysicsRay(from, to Vec3, opts *PhysicsRaycastOptions) (physics3d.Vec3, physics3d.Vec3, physics3d.LayerMask, error) {
 	p0, err := toPhysicsVec3("from", from)
 	if err != nil {
@@ -310,6 +348,13 @@ func parsePhysicsRay(from, to Vec3, opts *PhysicsRaycastOptions) (physics3d.Vec3
 	p1, err := toPhysicsVec3("to", to)
 	if err != nil {
 		return physics3d.Vec3{}, physics3d.Vec3{}, 0, err
+	}
+	dx := float64(p1.X) - float64(p0.X)
+	dy := float64(p1.Y) - float64(p0.Y)
+	dz := float64(p1.Z) - float64(p0.Z)
+	dist := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if math.IsNaN(dist) || math.IsInf(dist, 0) || dist > math.MaxFloat32 {
+		return physics3d.Vec3{}, physics3d.Vec3{}, 0, errors.New("modstd: physics3d ray length overflows float32")
 	}
 	mask := physics3d.LayerAll
 	if opts != nil && opts.LayerMask != nil {

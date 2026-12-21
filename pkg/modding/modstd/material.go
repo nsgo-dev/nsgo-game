@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/modding"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -331,6 +330,3 @@ func extractJSVec(name string, val any, n int, allowRGBA bool) ([]float64, error
 		return nil, fmt.Errorf("modstd: parameter %q expects a %d-component vector", name, n)
 	}
 }
-
-// keep math3d import referenced cleanly
-var _ = math3d.Vec2{}

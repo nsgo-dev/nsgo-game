@@ -286,6 +286,9 @@ func (w *World) QueryCodec(with []string, without []string) ([]Entity, error) {
 	dense := driver.denseEntities()
 	out := make([]Entity, 0, len(dense))
 	for _, e := range dense {
+		if !w.Alive(e) {
+			continue
+		}
 		ok := true
 		for i, s := range withStores {
 			if i == driverIdx {

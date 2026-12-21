@@ -9,7 +9,7 @@
 //   - "game/physics3d" (physics3d.query, physics3d.force): raycasts, body lookup, and impulse/force application
 //   - "game/anim3d" (anim3d.write): animation graph float/bool parameters, triggers, and state travel
 //   - "game/material" (material.write): typed parameter updates on render3d.CustomMaterial
-//   - "game/ai" (ai.blackboard): typed reads and writes on ai.Blackboard
+//   - "game/ai" (ai.blackboard): typed reads and writes on ai.Blackboard (has, kind, keys, get, remove, set*)
 //
 // All standard module signatures are pre-registered with [modding.RegisterModule] during
 // package initialization so hosts can attach any subset to [modding.ManagerOptions] or
