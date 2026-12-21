@@ -205,6 +205,13 @@ jobs:
       - name: Test the TypeScript wire codecs against the shared golden vectors
         if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
         run: bun test pkg/online/netplay/wire/testdata/ts examples/ts-replication-client
+      # pkg/online/httpfetch's fetch transport builds only for js/wasm, so its tests run here against Node's fetch, Response and AbortController. go test runs in a minimal environment because the wasm runtime refuses a command line and environment past its size limit.
+      - name: Test the browser fetch transport under WebAssembly
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$HOME" GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)" GOOS=js GOARCH=wasm \
+            go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./pkg/online/httpfetch
       - name: Play the input recordings headless
         if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
         run: go tool game replay ./pkg/replay
