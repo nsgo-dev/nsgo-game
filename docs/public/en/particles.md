@@ -340,7 +340,7 @@ Both `Emitter10kTintedAdditiveStretchedDraw` and `Emitter5000UpdateDraw` run wit
 
 ## 3D GPU-friendly particles
 
-`Emitter3D` shares the 2D emitter model (`Rate`, `RateCurve`/`RateCurveDuration`, `MaxParticles`, `Overflow`, `LifetimeMin`/`Max`, `SpeedMin`/`Max`, `SizeCurve`/`SizeCurveMax`, `AlphaCurve`/`AlphaCurveMax`, `RotationCurve`/`RotationCurveMax`, `ColorCurve`, `StartColor`, `SimulationSpace`, `Seed`, `Burst`, `Emit`, `Clear`, `Reset`) and adds 3D shapes, per-axis `SizeScaleMin`/`SizeScaleMax` for non-square billboards and non-uniform mesh particles, 3D gravity, linear drag, spread, billboard orientation modes, back-to-front depth sorting, and packed instanced GPU upload for `gpu.View`.
+`Emitter3D` shares the 2D emitter model (`Rate`, `RateCurve`/`RateCurveDuration`, `MaxParticles`, `Overflow`, `LifetimeMin`/`Max`, `SpeedMin`/`Max`, `SizeCurve`/`SizeCurveMax`, `AlphaCurve`/`AlphaCurveMax`, `RotationCurve`/`RotationCurveMax`, `ColorCurve`, `StartColor`, `SimulationSpace`, `Seed`, `Burst`, `Emit`, scheduled `Bursts` (YAML key `bursts`, fired by `Step` on both simulators), `Clear`, `Reset`) and adds 3D shapes, per-axis `SizeScaleMin`/`SizeScaleMax` for non-square billboards and non-uniform mesh particles, 3D gravity, linear drag, spread, billboard orientation modes, back-to-front depth sorting, and packed instanced GPU upload for `gpu.View`.
 
 ```go
 sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
@@ -380,6 +380,7 @@ sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
 | `Box(width, height, depth)` | Uniformly inside a `width × height × depth` box centered on `Position`; call `.EmitSurface()` (`emitFrom: surface`) for area-weighted faces or `.Edges()` (`emitFrom: edges`) for length-weighted edges. |
 | `Cone(radius, angle)` | Base disk (`Base`, default), frustum `Volume()`, or lateral `EmitSurface()` with optional `.Length(l)` and `.Arc(radians)` in `(0, 2π]`. |
 | `Ring3D(radius)` | Uniformly on a circle of `radius` perpendicular to `Direction`; supports `.Arc(radians)`. |
+| `RingThick3D(radius, inner)` | Uniformly over the annulus between `inner` and `radius` (YAML `innerRadius`); `inner` 0 fills a disc; supports `.Arc(radians)`. |
 | `Points3D(points)` / `PointsWithNormals3D(points, normals)` | Uniformly picks from explicit local positions (and optional emission normals). |
 | `MeshSurface(surf)` / `EmitFromTriangles(pos, idx)` / `render3d.EmitFromMesh(mesh)` | Area-weighted uniform sampling across triangle surfaces along outward face normals; empty or degenerate meshes safely fall back to the origin. |
 

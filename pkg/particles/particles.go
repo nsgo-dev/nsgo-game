@@ -547,54 +547,17 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 }
 
 func (e *Emitter) fireScheduledBursts() {
-	if len(e.burstFired) < len(e.Bursts) {
-		next := make([]int64, len(e.Bursts))
-		copy(next, e.burstFired)
-		e.burstFired = next
-	} else if len(e.burstFired) > len(e.Bursts) {
-		clear(e.burstFired[len(e.Bursts):])
-		e.burstFired = e.burstFired[:len(e.Bursts)]
-	}
+	e.burstFired = resizeBurstFired(e.burstFired, len(e.Bursts))
 	maxP := e.maxParticles()
 	killOldest := e.Overflow == OverflowKillOldest
 	reduce := e.ReduceFlashes != nil && e.ReduceFlashes()
 	for i, b := range e.Bursts {
-		if b.Count < 0 || (b.Count == 0 && b.CountMax <= 0) || b.Time < 0 || e.elapsed < b.Time {
+		due := takeDueBurstFirings(b, e.elapsed, &e.burstFired[i])
+		if due == 0 {
 			continue
 		}
-		cycles := int64(b.Cycles)
-		if cycles == 0 {
-			cycles = 1
-		}
-		fired := e.burstFired[i]
-		if cycles > 0 && fired >= cycles {
-			continue
-		}
-		var totalDue int64
-		if b.Interval <= 0 {
-			totalDue = 1
-		} else {
-			span := e.elapsed - b.Time
-			steps := int64(span / b.Interval)
-			if steps == math.MaxInt64 {
-				totalDue = math.MaxInt64
-			} else {
-				totalDue = steps + 1
-			}
-			if cycles > 0 && totalDue > cycles {
-				totalDue = cycles
-			}
-		}
-		if totalDue <= fired {
-			continue
-		}
-		due := totalDue - fired
-		e.burstFired[i] = totalDue
 
-		prob := b.Probability
-		if isBadFloat(prob) || prob < 0 {
-			prob = 0
-		}
+		prob := burstProbability(b)
 		hasProb := prob > 0 && prob < 1
 		hasRange := b.CountMax > b.Count
 
@@ -605,31 +568,15 @@ func (e *Emitter) fireScheduledBursts() {
 		// Legacy O(1) fast path when count is fixed, probability always fires, and ReduceFlashes is off.
 		if !reduce && !hasProb && !hasRange {
 			if killOldest {
-				var toSpawn int
-				if due >= int64(maxP) || int64(b.Count) >= int64(maxP) || due*int64(b.Count) >= int64(maxP) {
-					toSpawn = maxP
-				} else {
-					toSpawn = int(due) * b.Count
-				}
-				e.burstWithParams(toSpawn, 0, 0, false, EmitParams{})
+				e.burstWithParams(burstSpawnCount(due, b.Count, maxP), 0, 0, false, EmitParams{})
 				continue
 			}
-			room := maxP - len(e.particles)
-			var toSpawn int
-			if due >= int64(room) || int64(b.Count) >= int64(room) || due*int64(b.Count) >= int64(room) {
-				toSpawn = room
-			} else {
-				toSpawn = int(due) * b.Count
-			}
-			e.burstWithParams(toSpawn, 0, 0, false, EmitParams{})
+			e.burstWithParams(burstSpawnCount(due, b.Count, maxP-len(e.particles)), 0, 0, false, EmitParams{})
 			continue
 		}
 
 		// Bound astronomical due counts from tiny intervals + huge dt so Update never hangs.
-		const maxDueIters = 1_000_000
-		if due > maxDueIters {
-			due = maxDueIters
-		}
+		due = min(due, maxBurstDueIters)
 		for range due {
 			if !killOldest && len(e.particles) >= maxP {
 				break
@@ -643,11 +590,7 @@ func (e *Emitter) fireScheduledBursts() {
 			n := b.Count
 			if hasRange {
 				e.initRNG()
-				if span := b.CountMax - b.Count; span == math.MaxInt {
-					n = b.Count + int(e.rng.Uint64()&uint64(math.MaxInt))
-				} else {
-					n = b.Count + e.rng.IntN(span+1)
-				}
+				n = burstRangeCount(b, e.rng)
 			}
 			if n <= 0 {
 				continue
@@ -658,6 +601,82 @@ func (e *Emitter) fireScheduledBursts() {
 			e.burstWithParams(n, 0, 0, false, EmitParams{})
 		}
 	}
+}
+
+// maxBurstDueIters bounds how many due firings of one scheduled burst are rolled one by one in a single step, so a tiny Interval with a huge step never hangs Update or Step.
+const maxBurstDueIters = 1_000_000
+
+// resizeBurstFired returns fired resized to n entries, keeping the counts of bursts that remain and starting added ones at zero.
+func resizeBurstFired(fired []int64, n int) []int64 {
+	if len(fired) < n {
+		next := make([]int64, n)
+		copy(next, fired)
+		return next
+	}
+	if len(fired) > n {
+		clear(fired[n:])
+		return fired[:n]
+	}
+	return fired
+}
+
+// takeDueBurstFirings returns how many firings of b have come due by elapsed emitter time since *fired, and records them in *fired. A burst first fires at Time and then once every Interval, Cycles times in all (0 or 1 means once, negative repeats indefinitely); a burst with a negative Count or Time, or with neither a positive Count nor a positive CountMax, never fires.
+func takeDueBurstFirings(b Burst, elapsed time.Duration, fired *int64) int64 {
+	if b.Count < 0 || (b.Count == 0 && b.CountMax <= 0) || b.Time < 0 || elapsed < b.Time {
+		return 0
+	}
+	cycles := int64(b.Cycles)
+	if cycles == 0 {
+		cycles = 1
+	}
+	if cycles > 0 && *fired >= cycles {
+		return 0
+	}
+	var totalDue int64
+	if b.Interval <= 0 {
+		totalDue = 1
+	} else {
+		steps := int64((elapsed - b.Time) / b.Interval)
+		if steps == math.MaxInt64 {
+			totalDue = math.MaxInt64
+		} else {
+			totalDue = steps + 1
+		}
+		if cycles > 0 && totalDue > cycles {
+			totalDue = cycles
+		}
+	}
+	if totalDue <= *fired {
+		return 0
+	}
+	due := totalDue - *fired
+	*fired = totalDue
+	return due
+}
+
+// burstSpawnCount returns how many particles due firings of count particles each emit when at most limit fit, without overflowing.
+func burstSpawnCount(due int64, count, limit int) int {
+	if due >= int64(limit) || int64(count) >= int64(limit) || due*int64(count) >= int64(limit) {
+		return limit
+	}
+	return int(due) * count
+}
+
+// burstProbability returns b's per-firing chance with an invalid or negative Probability treated as 0, which always fires.
+func burstProbability(b Burst) float32 {
+	if isBadFloat(b.Probability) || b.Probability < 0 {
+		return 0
+	}
+	return b.Probability
+}
+
+// burstRangeCount draws one firing's particle count uniformly from [b.Count, b.CountMax]; the caller ensures CountMax > Count.
+func burstRangeCount(b Burst, rng *rand.Rand) int {
+	span := b.CountMax - b.Count
+	if span == math.MaxInt {
+		return b.Count + int(rng.Uint64()&uint64(math.MaxInt))
+	}
+	return b.Count + rng.IntN(span+1)
 }
 
 // Burst immediately emits up to count particles without waiting for Update or requiring Rate > 0, respecting MaxParticles and Overflow. When ReduceFlashes reports true, bursts are rate-limited to at most MaxReducedBurstsPerSecond per simulated second.

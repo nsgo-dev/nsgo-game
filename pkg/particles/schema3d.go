@@ -48,6 +48,8 @@ type Emitter3DFieldsDoc struct {
 	RateCurve []FloatStopDoc `yaml:"rateCurve,omitempty"`
 	// RateCurveDuration is the elapsed duration over which rateCurve is evaluated as a Go duration string such as "1s".
 	RateCurveDuration time.Duration `yaml:"rateCurveDuration,omitempty"`
+	// Bursts schedules automatic bursts of particles at elapsed emitter times during Step.
+	Bursts []BurstDoc `yaml:"bursts,omitempty"`
 	// MaxParticles caps how many particles may be live at once (defaults to 256 when 0 or omitted; at most 100000 for CPU and 1000000 for simulation: gpu).
 	MaxParticles int `yaml:"maxParticles,omitempty" schema:"minimum=0,maximum=1000000"`
 	// Overflow controls what happens when emission reaches maxParticles: "drop" (default) or "killOldest".
@@ -164,6 +166,8 @@ type Shape3DDoc struct {
 	Kind string `yaml:"kind,omitempty" schema:"enum=point|sphere|hemisphere|box|cone|ring|points|mesh"`
 	// Radius is the radius in world units for sphere, hemisphere, ring and cone shapes.
 	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
+	// InnerRadius makes a ring shape emit over the annulus between innerRadius and radius (0 fills a disc); omitted, a ring emits on its circumference.
+	InnerRadius float32 `yaml:"innerRadius,omitempty" schema:"minimum=0"`
 	// Angle is the cone half-angle in radians for a cone shape.
 	Angle float32 `yaml:"angle,omitempty" schema:"minimum=0"`
 	// Length is the frustum length in world units along Direction for a cone shape.

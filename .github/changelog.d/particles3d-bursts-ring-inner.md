@@ -1,0 +1,3 @@
+### Added
+
+- `game/particles`: 3D emitters and `particles3d` files schedule bursts with `Emitter3DConfig.Bursts` (`bursts`, including `countMax` and `probability`), fired by `Step` on the CPU and GPU simulators, and `RingThick3D` (`innerRadius`) emits over an annulus or disc (#4115).

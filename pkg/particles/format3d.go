@@ -66,22 +66,24 @@ func quatFromDoc(d *quatDoc) math3d.Quat {
 }
 
 type shape3DDoc struct {
-	Kind      string    `json:"kind,omitempty" yaml:"kind,omitempty"`
-	Radius    float32   `json:"radius,omitempty" yaml:"radius,omitempty"`
-	Angle     float32   `json:"angle,omitempty" yaml:"angle,omitempty"`
-	Length    float32   `json:"length,omitempty" yaml:"length,omitempty"`
-	Width     float32   `json:"width,omitempty" yaml:"width,omitempty"`
-	Height    float32   `json:"height,omitempty" yaml:"height,omitempty"`
-	Depth     float32   `json:"depth,omitempty" yaml:"depth,omitempty"`
-	EmitFrom  string    `json:"emitFrom,omitempty" yaml:"emitFrom,omitempty"`
-	Thickness *float32  `json:"thickness,omitempty" yaml:"thickness,omitempty"`
-	Arc       *float32  `json:"arc,omitempty" yaml:"arc,omitempty"`
-	Offset    *vec3Doc  `json:"offset,omitempty" yaml:"offset,omitempty"`
-	Rotation  *quatDoc  `json:"rotation,omitempty" yaml:"rotation,omitempty"`
-	Scale     *vec3Doc  `json:"scale,omitempty" yaml:"scale,omitempty"`
-	Points    []vec3Doc `json:"points,omitempty" yaml:"points,omitempty"`
-	Normals   []vec3Doc `json:"normals,omitempty" yaml:"normals,omitempty"`
-	MeshPath  string    `json:"meshPath,omitempty" yaml:"meshPath,omitempty"`
+	Kind   string  `json:"kind,omitempty" yaml:"kind,omitempty"`
+	Radius float32 `json:"radius,omitempty" yaml:"radius,omitempty"`
+	// InnerRadius is a pointer so a disc's innerRadius 0 is written and read back, while an omitted key keeps a circumference ring.
+	InnerRadius *float32  `json:"innerRadius,omitempty" yaml:"innerRadius,omitempty"`
+	Angle       float32   `json:"angle,omitempty" yaml:"angle,omitempty"`
+	Length      float32   `json:"length,omitempty" yaml:"length,omitempty"`
+	Width       float32   `json:"width,omitempty" yaml:"width,omitempty"`
+	Height      float32   `json:"height,omitempty" yaml:"height,omitempty"`
+	Depth       float32   `json:"depth,omitempty" yaml:"depth,omitempty"`
+	EmitFrom    string    `json:"emitFrom,omitempty" yaml:"emitFrom,omitempty"`
+	Thickness   *float32  `json:"thickness,omitempty" yaml:"thickness,omitempty"`
+	Arc         *float32  `json:"arc,omitempty" yaml:"arc,omitempty"`
+	Offset      *vec3Doc  `json:"offset,omitempty" yaml:"offset,omitempty"`
+	Rotation    *quatDoc  `json:"rotation,omitempty" yaml:"rotation,omitempty"`
+	Scale       *vec3Doc  `json:"scale,omitempty" yaml:"scale,omitempty"`
+	Points      []vec3Doc `json:"points,omitempty" yaml:"points,omitempty"`
+	Normals     []vec3Doc `json:"normals,omitempty" yaml:"normals,omitempty"`
+	MeshPath    string    `json:"meshPath,omitempty" yaml:"meshPath,omitempty"`
 }
 
 type flipbook3DDoc struct {
@@ -200,6 +202,7 @@ type config3DDoc struct {
 	Rate                 float32           `json:"rate,omitempty" yaml:"rate,omitempty"`
 	RateCurve            []floatStopDoc    `json:"rateCurve,omitempty" yaml:"rateCurve,omitempty"`
 	RateCurveDuration    docDuration       `json:"rateCurveDuration,omitempty" yaml:"rateCurveDuration,omitempty"`
+	Bursts               []burstDoc        `json:"bursts,omitempty" yaml:"bursts,omitempty"`
 	MaxParticles         docInt            `json:"maxParticles,omitempty" yaml:"maxParticles,omitempty"`
 	Overflow             string            `json:"overflow,omitempty" yaml:"overflow,omitempty"`
 	MaxTotalParticles    docInt            `json:"maxTotalParticles,omitempty" yaml:"maxTotalParticles,omitempty"`
@@ -500,6 +503,10 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 	if err != nil {
 		return nil, err
 	}
+	bursts, err := burstsToDoc(cfg.Bursts, at)
+	if err != nil {
+		return nil, err
+	}
 	orbitDoc, err := floatCurveToDoc(cfg.OrbitVelocity, loaderr.Join(at, "orbitVelocity"))
 	if err != nil {
 		return nil, err
@@ -567,6 +574,7 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 		Rate:                 cfg.Rate,
 		RateCurve:            rateCurveDoc,
 		RateCurveDuration:    docDuration(cfg.RateCurveDuration),
+		Bursts:               bursts,
 		MaxParticles:         docInt(cfg.MaxParticles),
 		Overflow:             overflowStr,
 		MaxTotalParticles:    docInt(cfg.MaxTotalParticles),
@@ -813,6 +821,10 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 	if doc.CollisionRadius < 0 {
 		return Emitter3DConfig{}, loaderr.Errorf(loaderr.Join(at, "collisionRadius"), "set collisionRadius to 0 or greater", "particles: collisionRadius must not be negative")
 	}
+	bursts, err := burstsFromDoc(doc.Bursts, at)
+	if err != nil {
+		return Emitter3DConfig{}, err
+	}
 
 	var flipbook Flipbook3D
 	if doc.Flipbook != nil {
@@ -954,6 +966,7 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 		Rate:                 doc.Rate,
 		RateCurve:            rateCurve,
 		RateCurveDuration:    time.Duration(doc.RateCurveDuration),
+		Bursts:               bursts,
 		MaxParticles:         int(doc.MaxParticles),
 		Overflow:             overflow,
 		MaxTotalParticles:    int(doc.MaxTotalParticles),
@@ -1420,7 +1433,7 @@ func validateConfig3DFloats(cfg Emitter3DConfig) error {
 		cfg.AngularVelocityMin.X, cfg.AngularVelocityMin.Y, cfg.AngularVelocityMin.Z,
 		cfg.AngularVelocityMax.X, cfg.AngularVelocityMax.Y, cfg.AngularVelocityMax.Z,
 		cfg.CollisionRadius,
-		cfg.Shape.radius, cfg.Shape.angle, cfg.Shape.coneLength, cfg.Shape.width, cfg.Shape.height, cfg.Shape.depth,
+		cfg.Shape.radius, cfg.Shape.innerRadius, cfg.Shape.angle, cfg.Shape.coneLength, cfg.Shape.width, cfg.Shape.height, cfg.Shape.depth,
 		cfg.Shape.thickness, cfg.Shape.arc,
 		cfg.Shape.Offset.X, cfg.Shape.Offset.Y, cfg.Shape.Offset.Z,
 		cfg.Shape.Rotation.X, cfg.Shape.Rotation.Y, cfg.Shape.Rotation.Z, cfg.Shape.Rotation.W,
@@ -1485,6 +1498,14 @@ func shape3DAllowsArc(kind shape3DKind) bool {
 
 func shape3DAllowsThickness(kind shape3DKind) bool {
 	return kind == shape3DSphere || kind == shape3DHemisphere
+}
+
+// validateRingInner3D refuses a ring inner radius that is not finite, is negative, or exceeds the ring's radius, which sampling would otherwise clamp silently.
+func validateRingInner3D(radius, inner float32, at string) error {
+	if isBadFloat(inner) || inner < 0 || inner > radius {
+		return loaderr.Errorf(loaderr.Join(at, "innerRadius"), "set innerRadius to a finite number between 0 and radius", "particles: ring innerRadius %g must be between 0 and radius %g", inner, radius)
+	}
+	return nil
 }
 
 func shape3DToDoc(s Shape3D, at string) (*shape3DDoc, error) {
@@ -1580,6 +1601,13 @@ func shape3DToDoc(s Shape3D, at string) (*shape3DDoc, error) {
 		}
 		d.Kind = "ring"
 		d.Radius = s.radius
+		if s.hasInnerRadius {
+			if err := validateRingInner3D(s.radius, s.innerRadius, at); err != nil {
+				return nil, err
+			}
+			inner := normalizeZero32(s.innerRadius)
+			d.InnerRadius = &inner
+		}
 	case shape3DPoints:
 		d.Kind = "points"
 		if s.points != nil {
@@ -1633,6 +1661,9 @@ func shape3DFromDoc(d *shape3DDoc, at string) (Shape3D, error) {
 	}
 
 	hasPointsOrMesh := len(d.Points) > 0 || len(d.Normals) > 0 || d.MeshPath != ""
+	if d.InnerRadius != nil && d.Kind != "ring" {
+		return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "innerRadius"), "remove innerRadius or set kind to ring", "particles: a %s shape takes no innerRadius", d.Kind)
+	}
 	var out Shape3D
 	switch d.Kind {
 	case "", "point":
@@ -1658,12 +1689,20 @@ func shape3DFromDoc(d *shape3DDoc, at string) (Shape3D, error) {
 		out = Hemisphere(d.Radius)
 	case "ring":
 		if d.Angle != 0 || d.Length != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || hasPointsOrMesh {
-			return Shape3D{}, shapeErr("particles: a ring shape takes only radius (and optional arc)")
+			return Shape3D{}, shapeErr("particles: a ring shape takes only radius (and optional innerRadius and arc)")
 		}
 		if d.Radius < 0 {
 			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "radius"), "set radius to 0 or greater", "particles: ring radius must not be negative")
 		}
-		out = Ring3D(d.Radius)
+		if d.InnerRadius == nil {
+			out = Ring3D(d.Radius)
+		} else {
+			inner := normalizeZero32(*d.InnerRadius)
+			if err := validateRingInner3D(d.Radius, inner, at); err != nil {
+				return Shape3D{}, err
+			}
+			out = RingThick3D(d.Radius, inner)
+		}
 	case "box":
 		if d.Radius != 0 || d.Angle != 0 || d.Length != 0 || hasPointsOrMesh {
 			return Shape3D{}, shapeErr("particles: a box shape takes width, height and depth (and optional emitFrom)")
