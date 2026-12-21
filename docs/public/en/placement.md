@@ -27,6 +27,9 @@ footprints:
     requires: [soil]
     forbids: [water]
     adjacent: [road]
+    entrances:
+      - cell: {x: 0, "y": 2}
+        requires: [path]
 ```
 
 - `lattice` is `square` or `hex`. Square cells are the columns and rows of orthogonal and isometric tilemaps and the X and Z cells of a 3D grid map; an isometric map is a square lattice drawn as diamonds. Hex cells are axial coordinates, q in `x` and r in `y`.
@@ -34,6 +37,7 @@ footprints:
 - `pivot` is the mask cell, by column and row, that lands on the cell the object is placed at and that it turns about; it defaults to the top-left cell and need not be covered.
 - `rotations` are the clockwise turns the object may take, quarter turns 0 to 3 on the square lattice and sixth turns 0 to 5 on the hex lattice, in increasing order. Leaving it out allows only 0.
 - `requires` are tags every covered cell must have, `forbids` tags no covered cell may have, and `adjacent` tags each of which at least one cell next to the object must have: the four cells that share an edge with a square cell, or the six around a hex cell.
+- `entrances` are particular cells next to the object, each with the tags it `requires`, such as the path in front of a door. An entrance's `cell` is by column and row of the mask, as `pivot` is, and must be a cell the mask does not cover next to one it covers: `{x: 0, "y": 2}` is just below the farmhouse's bottom row. Entrances turn with the object, so where `adjacent` accepts a road on any side, a farmhouse turned with its door away from the path is refused.
 
 `placement.Parse` reads a document and `placement.Encode` writes one; unknown fields, a missing or unsupported version, and every rule above are refused with a `*loaderr.Error` naming the field. The format's reference is on [File formats](formats.md#placement-footprints).
 
@@ -106,11 +110,11 @@ if res.OK() {
 }
 ```
 
-- `CanPlace(footprint, cell, rotation)` returns a `Result`: `Cells`, the cells the object would cover, and `Problems`, every reason it is refused. A problem is a cell outside the terrain (`Outside`), covered by another object (`Occupied`), without a required tag (`MissingTag`) or with a forbidden one (`ForbiddenTag`), and for the object as a whole a missing neighbor (`NotAdjacent`), a rotation the footprint does not allow (`RotationNotAllowed`) or an unknown footprint. `Blocked(c)` reports whether a problem refuses cell `c` itself, so a preview draws it red and the rest green.
+- `CanPlace(footprint, cell, rotation)` returns a `Result`: `Cells`, the cells the object would cover, `Entrances`, its entrance cells in the footprint's order, and `Problems`, every reason it is refused. A problem is a cell outside the terrain (`Outside`), covered by another object (`Occupied`), without a required tag (`MissingTag`) or with a forbidden one (`ForbiddenTag`), an entrance cell off the terrain or without a tag its entrance requires (`EntranceMissingTag`), and for the object as a whole a missing neighbor (`NotAdjacent`), a rotation the footprint does not allow (`RotationNotAllowed`) or an unknown footprint. `Blocked(c)` reports whether a problem refuses cell `c` itself, a covered or an entrance cell, so a preview draws it red and the rest green.
 - A rotation is any integer, counted modulo the lattice's turns, so a rotate button can keep adding one.
 - `CanMove(id, cell, rotation)` checks a move; the cells the object leaves do not block it.
 - `Place`, `Move` and `Remove` change the grid. A refused placement or move returns a `*RefusedError` holding its `Result`; an ID already placed returns `ErrDuplicateID`, and an unknown one `ErrUnknownID`.
-- `At(cell)`, `Get(id)`, `Cells(id)`, `Len()` and `All()`, which yields the objects in order of ID, read the grid.
+- `At(cell)`, `Get(id)`, `Cells(id)`, `Entrances(id)`, the turned entrance cells a game paths to, `Len()` and `All()`, which yields the objects in order of ID, read the grid.
 
 ## Ghosts
 

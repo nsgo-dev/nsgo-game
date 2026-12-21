@@ -1,0 +1,21 @@
+version: 1
+lattice: square
+footprints:
+  - name: house
+    mask:
+      - xxx
+      - xxx
+    rotations: [0, 1, 2, 3]
+    entrances:
+      - cell: {x: 1, "y": 2}
+        requires: [road]
+  - name: shop
+    mask:
+      - xx
+      - x.
+    rotations: [0, 2]
+    forbids: [water]
+    entrances:
+      - cell: {x: 1, "y": 1}
+        requires: [walkway, lit]
+      - cell: {x: -1, "y": 0}

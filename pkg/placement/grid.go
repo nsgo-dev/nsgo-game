@@ -86,6 +86,8 @@ const (
 	UnknownFootprint
 	// UnknownObject is an ID no object on the grid has.
 	UnknownObject
+	// EntranceMissingTag is an entrance cell, next to the object, outside the terrain or without a tag its entrance requires.
+	EntranceMissingTag
 )
 
 var reasonNames = [...]string{
@@ -97,6 +99,7 @@ var reasonNames = [...]string{
 	RotationNotAllowed: "rotation not allowed",
 	UnknownFootprint:   "unknown footprint",
 	UnknownObject:      "unknown object",
+	EntranceMissingTag: "entrance missing tag",
 }
 
 // String returns the reason in words, such as "occupied".
@@ -109,11 +112,11 @@ func (r Reason) String() string {
 
 // Problem is one reason a placement is refused.
 type Problem struct {
-	// Cell is the refused cell. For NotAdjacent, RotationNotAllowed, UnknownFootprint and UnknownObject, which no one cell causes, it is the cell the object is placed at.
+	// Cell is the refused cell: a covered cell, or for EntranceMissingTag the entrance cell. For NotAdjacent, RotationNotAllowed, UnknownFootprint and UnknownObject, which no one cell causes, it is the cell the object is placed at.
 	Cell Cell
 	// Reason is why.
 	Reason Reason
-	// Tag is the tag a MissingTag, ForbiddenTag or NotAdjacent problem is about.
+	// Tag is the tag a MissingTag, ForbiddenTag, NotAdjacent or EntranceMissingTag problem is about.
 	Tag string
 }
 
@@ -129,18 +132,20 @@ func (p Problem) String() string {
 type Result struct {
 	// Cells are the cells the object would cover, in row order, for drawing it; nil when the footprint, rotation or object is unknown.
 	Cells []Cell
-	// Problems are every reason the placement is refused, those of each covered cell in the order of Cells and then those of the footprint as a whole; empty when it is allowed.
+	// Entrances are the entrance cells the object would have, in the order of its footprint's Entrances, for drawing them; nil when it has none or the footprint, rotation or object is unknown.
+	Entrances []Cell
+	// Problems are every reason the placement is refused: those of each covered cell in the order of Cells, then those of each entrance cell in the order of Entrances, then those of the footprint as a whole; empty when it is allowed.
 	Problems []Problem
 }
 
 // OK reports whether the placement is allowed.
 func (r Result) OK() bool { return len(r.Problems) == 0 }
 
-// Blocked reports whether a problem of c itself (Outside, Occupied, MissingTag or ForbiddenTag) refuses c, so a preview can draw c in red and the rest of Cells in green.
+// Blocked reports whether a problem of c itself (Outside, Occupied, MissingTag or ForbiddenTag of a covered cell, or EntranceMissingTag of an entrance cell) refuses c, so a preview can draw c in red and the rest of Cells and Entrances in green.
 func (r Result) Blocked(c Cell) bool {
 	return slices.ContainsFunc(r.Problems, func(p Problem) bool {
 		switch p.Reason {
-		case Outside, Occupied, MissingTag, ForbiddenTag:
+		case Outside, Occupied, MissingTag, ForbiddenTag, EntranceMissingTag:
 			return p.Cell == c
 		}
 		return false
@@ -246,6 +251,15 @@ func (g *Grid[ID]) Cells(id ID) []Cell {
 	return g.cover(p)
 }
 
+// Entrances returns the entrance cells of the object id, turned with it, in the order of its footprint's Entrances, so a game can path to its doors; nil when no object has id or its footprint has no entrances.
+func (g *Grid[ID]) Entrances(id ID) []Cell {
+	p, ok := g.objects[id]
+	if !ok {
+		return nil
+	}
+	return offset(p.At, g.cat.shapes[p.Footprint].doors[p.Rotation])
+}
+
 // Len returns how many objects are placed.
 func (g *Grid[ID]) Len() int { return len(g.objects) }
 
@@ -304,6 +318,15 @@ func (g *Grid[ID]) check(footprint string, at Cell, rotation int, self *ID) Resu
 		for _, tag := range def.Forbids {
 			if g.terrain.HasTag(c, tag) {
 				res.Problems = append(res.Problems, Problem{Cell: c, Reason: ForbiddenTag, Tag: tag})
+			}
+		}
+	}
+	res.Entrances = offset(at, s.doors[r])
+	for i, c := range res.Entrances {
+		on := g.terrain.Contains(c)
+		for _, tag := range def.Entrances[i].Requires {
+			if !on || !g.terrain.HasTag(c, tag) {
+				res.Problems = append(res.Problems, Problem{Cell: c, Reason: EntranceMissingTag, Tag: tag})
 			}
 		}
 	}
@@ -395,10 +418,17 @@ func (g *Grid[ID]) placement(footprint string, at Cell, rotation int) *Placement
 
 // cover returns the cells p covers, in row order.
 func (g *Grid[ID]) cover(p Placement) []Cell {
-	rel := g.cat.shapes[p.Footprint].cells[p.Rotation]
+	return offset(p.At, g.cat.shapes[p.Footprint].cells[p.Rotation])
+}
+
+// offset returns rel moved by at, and nil when rel is empty.
+func offset(at Cell, rel []Cell) []Cell {
+	if len(rel) == 0 {
+		return nil
+	}
 	out := make([]Cell, len(rel))
 	for i, r := range rel {
-		out[i] = p.At.Add(r)
+		out[i] = at.Add(r)
 	}
 	return out
 }

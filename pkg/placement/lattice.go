@@ -4,7 +4,7 @@
 //
 // # Footprints
 //
-// [Parse] reads a footprint document. Each footprint's mask is rows of 'x' (covered) and '.' (empty), and its pivot is the mask cell that lands on the cell an object is placed at. A footprint may require tags on every covered cell (requires), refuse tags on any covered cell (forbids), and require each of a list of tags on at least one cell next to it (adjacent).
+// [Parse] reads a footprint document. Each footprint's mask is rows of 'x' (covered) and '.' (empty), and its pivot is the mask cell that lands on the cell an object is placed at. A footprint may require tags on every covered cell (requires), refuse tags on any covered cell (forbids), require each of a list of tags on at least one cell next to it (adjacent), and require tags on particular cells next to it, such as the road in front of a door, which turn with it (entrances); [Grid.Entrances] returns a placed object's entrance cells.
 //
 // # Grids
 //

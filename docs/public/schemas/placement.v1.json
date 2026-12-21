@@ -43,6 +43,28 @@
       },
       "additionalProperties": false
     },
+    "Entrance": {
+      "description": "Entrance is one cell next to a footprint, such as the cell in front of a door, and the tags it must have.",
+      "type": "object",
+      "properties": {
+        "cell": {
+          "description": "Cell is the entrance cell, by column and row of the mask, as Pivot is: a cell the mask does not cover, next to one it covers. It may lie beyond the mask's rows and columns, so row -1 is just above the mask and a row equal to the mask's height just below it.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Cell"
+            }
+          ]
+        },
+        "requires": {
+          "description": "Requires are tags the entrance cell must have, such as road. Empty marks the cell without a rule, for Grid.Entrances.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "Footprint": {
       "description": "Footprint is the shape of one kind of object and the rules for where it may go.",
       "type": "object",
@@ -94,6 +116,13 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "entrances": {
+          "description": "Entrances are cells next to the object, outside it, that must each have their own tags, such as the road in front of a door. Unlike Adjacent, which any side of the object satisfies, an entrance is one cell, and it turns with the object.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Entrance"
           }
         }
       },
