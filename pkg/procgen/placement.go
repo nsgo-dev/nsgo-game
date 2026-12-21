@@ -28,7 +28,7 @@ const (
 	SamplerShape = "shape"
 	// SamplerTiles places a point on every cell of the input tilemap's layer that holds a tile, or one of the step's tiles when it lists them, optionally keeping count of them.
 	SamplerTiles = "tiles"
-	// SamplerSurface scatters points across the input terrain heightmap's XZ footprint using density, spacing or minDistance, recording each point's terrain height and surface normal.
+	// SamplerSurface scatters points across the input terrain heightmap's XZ footprint using density, spacing or minDistance, recording each point's terrain height and surface normal. With foliageSeed it scatters them as world3d.Scatter does for a foliage layer.
 	SamplerSurface = "surface"
 	// SamplerPath samples points at regular arc-length intervals along a named BezierPath from PlacementInput.Paths, shifted laterally by offset along the path normal.
 	SamplerPath = "path"
@@ -112,8 +112,10 @@ type PlacementStep struct {
 	Values []any `yaml:"values,omitempty,flow"`
 	// Density is the probability in (0, 1] that FilterDensity keeps a point (required there), or the candidate instances per square unit for SamplerSurface (positive).
 	Density float64 `yaml:"density,omitempty"`
-	// DensityMap names a grayscale density map in PlacementInput.DensityMaps (or on PlacementInput.Heightmap.FoliageDensity) that scales FilterDensity's keep probability at each point. Density only.
+	// DensityMap names a grayscale density map in PlacementInput.DensityMaps (or on PlacementInput.Heightmap.FoliageDensity) that scales FilterDensity's keep probability at each point, or that thins a surface step with foliageSeed as a foliage layer's densityMap does. Density filters and surface steps with foliageSeed only.
 	DensityMap string `yaml:"densityMap,omitempty"`
+	// FoliageSeed makes a surface step with density or spacing scatter its points exactly as world3d.Scatter does for a foliage layer with this seed, instead of from the placement's seed: 16-unit chunks from the heightmap's minimum corner, each drawn from its own stream, with each point's rotation in [0, 360) degrees, its scale from the step's scale range, and its densityMap draw taken from the same stream. PlacementFromFoliage sets it so a converted foliage file places the instances the scene renderer draws. Surface only; it cannot be combined with minDistance or rotation.
+	FoliageSeed *uint64 `yaml:"foliageSeed,omitempty"`
 	// NoiseFrequency, when positive, scales FilterDensity's probability at each point by seeded simplex noise sampled at the point times NoiseFrequency and mapped to [0, 1], so points thin out in patches instead of evenly.
 	NoiseFrequency float64 `yaml:"noiseFrequency,omitempty"`
 	// MinSlope is the minimum terrain surface slope in degrees [0, 90] kept by FilterSlope.
@@ -124,9 +126,9 @@ type PlacementStep struct {
 	MinHeight *float64 `yaml:"minHeight,omitempty"`
 	// MaxHeight is the maximum terrain elevation kept by FilterHeight.
 	MaxHeight *float64 `yaml:"maxHeight,omitempty"`
-	// Rotation is a [min, max] range in degrees; each point of the step gets a rotation drawn uniformly from it. Any step.
+	// Rotation is a [min, max] range in degrees; each point of the step gets a rotation drawn uniformly from it. Any step except a surface step with foliageSeed, which draws its own.
 	Rotation []float64 `yaml:"rotation,omitempty,flow"`
-	// Scale is a [min, max] range of positive factors; each point of the step gets a scale drawn uniformly from it. Any step.
+	// Scale is a [min, max] range of positive factors; each point of the step gets a scale drawn uniformly from it, from the foliage stream on a surface step with foliageSeed. Any step.
 	Scale []float64 `yaml:"scale,omitempty,flow"`
 	// Jitter moves each point of the step by a random offset inside a circle of this radius in cells or world units. Any step.
 	Jitter float64 `yaml:"jitter,omitempty"`
@@ -297,6 +299,7 @@ func (s *PlacementStep) kindFields() []stepField {
 		{"shapes", len(s.Shapes) > 0},
 		{"density", s.Density != 0},
 		{"densityMap", s.DensityMap != ""},
+		{"foliageSeed", s.FoliageSeed != nil},
 		{"noiseFrequency", s.NoiseFrequency != 0},
 		{"layer", s.Layer != ""},
 		{"tiles", len(s.Tiles) > 0},
@@ -315,7 +318,7 @@ var kindReads = map[string][]string{
 	SamplerPoisson:   {"minDistance"},
 	SamplerShape:     {"shapes", "count", "minDistance"},
 	SamplerTiles:     {"layer", "tiles", "count"},
-	SamplerSurface:   {"density", "spacing", "minDistance", "count"},
+	SamplerSurface:   {"density", "spacing", "minDistance", "count", "foliageSeed", "densityMap"},
 	SamplerPath:      {"path", "spacing", "offset", "count"},
 	FilterDensity:    {"input", "density", "densityMap", "noiseFrequency"},
 	FilterDistanceTo: {"input", "to", "minDistance", "maxDistance"},
@@ -407,6 +410,15 @@ func (s *PlacementStep) validate(sPath string, earlier map[string]bool) error {
 		}
 		if modes > 1 {
 			return errf(at("density"), "set only one of density, spacing or minDistance on a surface step", "surface sampler sets more than one of density, spacing and minDistance")
+		}
+		if s.FoliageSeed == nil && s.DensityMap != "" {
+			return errf(at("densityMap"), "set foliageSeed to thin the surface step as a foliage layer does, or move densityMap to a density filter", "surface sampler sets densityMap without foliageSeed")
+		}
+		if s.FoliageSeed != nil && s.MinDistance > 0 {
+			return errf(at("foliageSeed"), "use density or spacing with foliageSeed, or remove foliageSeed to sample with minDistance", "surface sampler with foliageSeed sets minDistance")
+		}
+		if s.FoliageSeed != nil && len(s.Rotation) > 0 {
+			return errf(at("rotation"), "remove rotation; a surface step with foliageSeed draws each point's rotation itself", "surface sampler with foliageSeed sets rotation")
 		}
 	case SamplerPath:
 		if s.Path == "" {

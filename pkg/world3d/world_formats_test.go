@@ -377,7 +377,7 @@ func TestFoliageYAMLEquivalentToCodeExample(t *testing.T) {
 		MinScale:        0.8,
 		MaxScale:        1.3,
 		AlignToNormal:   0.6,
-		MaxSlopeDeg:     35,
+		MaxSlopeDeg:     new(float32(35)),
 		BaseMaxDistance: 80,
 		Seed:            42,
 	}, hm.Bounds())
@@ -387,9 +387,9 @@ func TestFoliageYAMLEquivalentToCodeExample(t *testing.T) {
 		Density:         1.0 / (4.0 * 4.0), // spacing: 4
 		MinScale:        0.85,
 		MaxScale:        1.25,
-		MaxSlopeDeg:     28,
-		MinHeight:       2,
-		MaxHeight:       32,
+		MaxSlopeDeg:     new(float32(28)),
+		MinHeight:       new(float32(2)),
+		MaxHeight:       new(float32(32)),
 		DensityMap:      densityMap,
 		BaseMaxDistance: 160,
 		BoundingRadius:  3.5,

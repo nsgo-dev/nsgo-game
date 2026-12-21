@@ -258,7 +258,7 @@ steps:
 | `sampler: poisson` | `minDistance` | 用彼此距离不小于 `minDistance` 的点填满区域 |
 | `sampler: shape` | `shapes`、`count`、`minDistance` | 在 `shapes` 的并集内随机放 `count` 个点，可选地保持不小于 `minDistance` 的间距；形状放满时会少于 `count` |
 | `sampler: tiles` | `layer`、`tiles`、`count` | 在瓦片地图的瓦片图层 `layer` 中，每个放着 `tiles` 所列全局瓦片 ID 之一（`tiles` 为空时为任意瓦片）的格子上放一个点；忽略翻转标志，`count` 为正数时随机保留这么多个 |
-| `sampler: surface` | `density`、`spacing`、`minDistance`、`count` | 在地形高度图的 XZ 范围内按候选密度 `density`（每平方单位）、平均间距 `spacing` 或泊松最小间距 `minDistance`（三选一）散布点，并填充每个点的 `Height` 与 `Normal` |
+| `sampler: surface` | `density`、`spacing`、`minDistance`、`count`、`foliageSeed`、`densityMap` | 在地形高度图的 XZ 范围内按候选密度 `density`（每平方单位）、平均间距 `spacing` 或泊松最小间距 `minDistance`（三选一）散布点，并填充每个点的 `Height` 与 `Normal`；设置 `foliageSeed`（仅限 density 或 spacing，且不能设 `rotation`）时，按 `world3d.Scatter` 对同一种子植被层的方式放置、旋转和缩放这些点，并可用 `densityMap` 稀疏化 |
 | `sampler: path` | `path`、`spacing`、`offset`、`count` | 沿具名 `tween.BezierPath`（例如场景中的 `path2d` 对象）按等弧长 `spacing` 采样，并沿路径法线横向偏移 `offset`（正值向右、负值向左） |
 | `filter: density` | `input`、`density`、`densityMap`、`noiseFrequency` | 以概率 `density` 保留每个点；设置 `densityMap` 时再乘以具名灰度密度图的值，设置 `noiseFrequency` 时再乘以映射到 0–1 的带种子 simplex 噪声 |
 | `filter: distanceTo` | `input`、`to`、`minDistance`、`maxDistance` | 保留到 `to` 中最近点的距离不小于 `minDistance` 且不大于 `maxDistance` 的点 |
@@ -326,7 +326,7 @@ points, err := p.Points(procgen.PlacementInput{
 
 - **按区块运行时流式生成**：调用 `p.PointsForCell(in, procgen.PlacementCell{X, Y, MinX, MinY, MaxX, MaxY})` 或 `sceneformat.RunPlacementForCell(p, in, part, key, opts)`，即可针对流式分区的单个区块确定性地运行同一份放置文件，边界采用半开区间不重复、结果不依赖其他区块的加载状态。`surface` 的密度采样基于世界对齐的 16 单位分块，因此按区块运行与整张地形运行得到完全一致的点坐标。
 - **场景命令行与编辑器预览**：运行 `go tool game placement run <placement.yaml> <scene.yaml>`（或 `sceneformat.ApplyPlacement`）自动提取场景中的瓦片地图、`path2d` 路径和地形，并将生成的对象写入带明确标记的生成分组（`groups: [placement_generated]`、`properties: {generated: true}`），重复运行时幂等替换且不影响手摆对象。在编辑器中，`OpenPlacementPreview` / `SetPlacementPreview` 会在 2D 与 3D 视口绘制预览点与法线标记，在磁盘上的放置文件变更或编辑场景路径/地形时自动重跑，并通过 `ApplyPlacementPreview` 将生成分组纳入撤销栈写入场景。
-- **植被文件兼容**：现有 `*.foliage.yaml` 文件继续通过 `world3d.ParseFoliage` 与 `world3d.Scatter` 正常工作；`procgen.PlacementFromFoliage(doc)` 可将 `world3d.FoliageDoc` 转换为等价的 `Placement` 管线（`surface` 采样器、可选的 `slope`/`height`/`density` 过滤器、`alignToNormal` 与网格生成）。
+- **植被文件兼容**：现有 `*.foliage.yaml` 文件继续通过 `world3d.ParseFoliage` 与 `world3d.Scatter` 正常工作；`procgen.PlacementFromFoliage(doc)` 可将 `world3d.FoliageDoc` 转换为等价的 `Placement` 管线（以各层自身种子作为 `foliageSeed` 的 `surface` 采样器、可选的 `slope`/`height` 过滤器、`alignToNormal` 与网格生成），其点就是 `world3d.Scatter` 为各层放置的实例；层的密度图以层名提供在 `PlacementInput.DensityMaps` 或 `Heightmap.FoliageDensity` 中。
 
 `Points` 按步骤顺序返回生成步骤的点，每个步骤内部先按 Y 再按 X 排序，ID 形如 `trees-0`（按区块运行时为 `trees@1,2-0`）。放置文件无效或缺少/不匹配所需输入（瓦片地图、图层、属性、高度图、密度图或路径）时，它会返回一个指明步骤字段的错误。`ParsePlacement` 与 `EncodePlacement` 以规范的 2 空格缩进 YAML 逐字节往返。
 

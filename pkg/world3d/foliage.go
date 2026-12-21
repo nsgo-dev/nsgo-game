@@ -234,6 +234,8 @@ func EncodeDensityMapPNG(d *DensityMap) ([]byte, error) {
 
 // Sample returns the bilinearly interpolated density weight in [0, 1] at
 // normalized UV coordinates (u, v) in [0, 1]. If d is nil or empty, 1.0 is returned.
+//
+// Each product is rounded before the add or subtract that follows it so arm64 does not fuse them, which keeps FoliageCandidates identical across architectures.
 func (d *DensityMap) Sample(u, v float32) float32 {
 	if d == nil || d.Width <= 0 || d.Height <= 0 || len(d.Data) < d.Width*d.Height {
 		return 1
@@ -241,8 +243,8 @@ func (d *DensityMap) Sample(u, v float32) float32 {
 	u = math3d.Clamp(u, 0, 1)
 	v = math3d.Clamp(v, 0, 1)
 
-	fx := u * float32(d.Width-1)
-	fy := v * float32(d.Height-1)
+	fx := float32(u * float32(d.Width-1))
+	fy := float32(v * float32(d.Height-1))
 	x0 := int(fx)
 	y0 := int(fy)
 	x1 := min(x0+1, d.Width-1)
@@ -255,9 +257,9 @@ func (d *DensityMap) Sample(u, v float32) float32 {
 	v01 := d.Data[y1*d.Width+x0]
 	v11 := d.Data[y1*d.Width+x1]
 
-	top := math3d.Lerp(v00, v10, tx)
-	bot := math3d.Lerp(v01, v11, tx)
-	return math3d.Clamp(math3d.Lerp(top, bot, ty), 0, 1)
+	top := v00 + float32((v10-v00)*tx)
+	bot := v01 + float32((v11-v01)*tx)
+	return math3d.Clamp(top+float32((bot-top)*ty), 0, 1)
 }
 
 // FoliageWind configures GPU vertex wind sway and travelling gust waves for a
@@ -302,10 +304,10 @@ type FoliageLayer struct {
 	MinScale        float32     // minimum uniform instance scale (defaults to 1 if both <= 0)
 	MaxScale        float32     // maximum uniform instance scale
 	AlignToNormal   float32     // 0 = upright (+Y), 1 = fully aligned to terrain normal
-	MinSlopeDeg     float32     // minimum terrain slope in degrees [0, 90]
-	MaxSlopeDeg     float32     // maximum terrain slope in degrees [0, 90]; 0 with MinSlopeDeg==0 allows all slopes
-	MinHeight       float32     // minimum world Y height (unconstrained if MinHeight == 0 && MaxHeight == 0)
-	MaxHeight       float32     // maximum world Y height (unconstrained if MinHeight == 0 && MaxHeight == 0)
+	MinSlopeDeg     *float32    // minimum terrain slope in degrees [0, 90]; nil means 0
+	MaxSlopeDeg     *float32    // maximum terrain slope in degrees [0, 90]; nil means 90, and 0 keeps only flat ground
+	MinHeight       *float32    // minimum world Y height; nil means no lower limit
+	MaxHeight       *float32    // maximum world Y height; nil means no upper limit, and 0 keeps only ground at or below 0
 	DensityMap      *DensityMap // optional normalized density mask across terrain bounds
 	BaseMaxDistance float32     // default maximum draw distance in world units
 	Seed            uint64      // deterministic PRNG seed
@@ -417,76 +419,42 @@ func Scatter(hm *Heightmap, layer FoliageLayer, region math3d.AABB) *FoliageFiel
 		Layer:  layer,
 		bounds: math3d.AABBEmpty(),
 	}
-	if hm == nil || !hm.valid() || layer.Density <= 0 {
+	g, ok := newFoliageGrid(hm, layer, region)
+	if !ok {
 		return field
-	}
-
-	hmBounds := hm.Bounds()
-	minX, maxX := hmBounds.Min.X, hmBounds.Max.X
-	minZ, maxZ := hmBounds.Min.Z, hmBounds.Max.Z
-	if !region.Empty() && region != (math3d.AABB{}) {
-		minX = max(minX, region.Min.X)
-		maxX = min(maxX, region.Max.X)
-		minZ = max(minZ, region.Min.Z)
-		maxZ = min(maxZ, region.Max.Z)
-	}
-	if minX >= maxX || minZ >= maxZ {
-		return field
-	}
-
-	minScale, maxScale := layer.MinScale, layer.MaxScale
-	if minScale <= 0 && maxScale <= 0 {
-		minScale, maxScale = 1, 1
-	} else {
-		if minScale <= 0 {
-			minScale = maxScale
-		}
-		if maxScale < minScale {
-			maxScale = minScale
-		}
 	}
 	align := math3d.Clamp(layer.AlignToNormal, 0, 1)
 
-	// Slope filter: normal.Y == cos(slopeAngle).
-	hasSlopeFilter := layer.MinSlopeDeg > 0 || layer.MaxSlopeDeg > 0
+	// Slope filter: normal.Y == cos(slopeAngle), with the same 1e-6 tolerance as procgen's slope filter so both keep the same ground.
+	hasSlopeFilter := layer.MinSlopeDeg != nil || layer.MaxSlopeDeg != nil
 	var minNormalY, maxNormalY float32 = -1, 1
 	if hasSlopeFilter {
-		loDeg := math3d.Clamp(layer.MinSlopeDeg, 0, 90)
-		hiDeg := layer.MaxSlopeDeg
-		if hiDeg <= 0 {
-			hiDeg = 90
+		var loDeg, hiDeg float32 = 0, 90
+		if layer.MinSlopeDeg != nil {
+			loDeg = math3d.Clamp(*layer.MinSlopeDeg, 0, 90)
 		}
-		hiDeg = math3d.Clamp(hiDeg, 0, 90)
+		if layer.MaxSlopeDeg != nil {
+			hiDeg = math3d.Clamp(*layer.MaxSlopeDeg, 0, 90)
+		}
 		if loDeg > hiDeg {
 			return field
 		}
-		minNormalY = float32(math.Cos(float64(math3d.DegToRad(hiDeg)))) - 1e-5
-		maxNormalY = float32(math.Cos(float64(math3d.DegToRad(loDeg)))) + 1e-5
+		minNormalY = float32(math.Cos(float64(math3d.DegToRad(hiDeg)))) - 1e-6
+		maxNormalY = float32(math.Cos(float64(math3d.DegToRad(loDeg)))) + 1e-6
 	}
 
-	hasHeightFilter := layer.MinHeight != 0 || layer.MaxHeight != 0
-	if hasHeightFilter && layer.MinHeight > layer.MaxHeight {
+	minHeight, maxHeight := float32(math.Inf(-1)), float32(math.Inf(1))
+	if layer.MinHeight != nil {
+		minHeight = *layer.MinHeight
+	}
+	if layer.MaxHeight != nil {
+		maxHeight = *layer.MaxHeight
+	}
+	if minHeight > maxHeight {
 		return field
 	}
 
-	hmSpanX := hmBounds.Max.X - hmBounds.Min.X
-	hmSpanZ := hmBounds.Max.Z - hmBounds.Min.Z
-	invHMSpanX := float32(0)
-	if hmSpanX > 0 {
-		invHMSpanX = 1 / hmSpanX
-	}
-	invHMSpanZ := float32(0)
-	if hmSpanZ > 0 {
-		invHMSpanZ = 1 / hmSpanZ
-	}
-
-	chunkSize := defaultFoliageChunkSize
-	spanX := maxX - minX
-	spanZ := maxZ - minZ
-	nx := max(1, int(math.Ceil(float64(spanX/chunkSize))))
-	nz := max(1, int(math.Ceil(float64(spanZ/chunkSize))))
-
-	estTotal := int(float64(spanX)*float64(spanZ)*float64(layer.Density)) + 16
+	estTotal := int(float64(g.maxX-g.minX)*float64(g.maxZ-g.minZ)*float64(layer.Density)) + 16
 	if estTotal > 2_000_000 {
 		estTotal = 2_000_000
 	}
@@ -498,67 +466,25 @@ func Scatter(hm *Heightmap, layer FoliageLayer, region math3d.AABB) *FoliageFiel
 	if meshRadius <= 0 {
 		meshRadius = 1
 	}
-	field.chunks = make([]foliageChunk, 0, nx*nz)
+	field.chunks = make([]foliageChunk, 0, g.nx*g.nz)
 
 	up := math3d.Vec3Up()
-	for cz := range nz {
-		z0 := minZ + float32(cz)*chunkSize
-		z1 := min(z0+chunkSize, maxZ)
-		dz := z1 - z0
-		if dz <= 0 {
-			continue
-		}
-		for cx := range nx {
-			x0 := minX + float32(cx)*chunkSize
-			x1 := min(x0+chunkSize, maxX)
-			dx := x1 - x0
-			if dx <= 0 {
-				continue
-			}
-
-			rng := newFoliageRNG(layer.Seed, cx, cz)
-			expected := float64(dx) * float64(dz) * float64(layer.Density)
-			candidates := int(math.Floor(expected))
-			if float64(rng.float32()) < expected-float64(candidates) {
-				candidates++
-			}
-			if candidates <= 0 {
-				continue
-			}
-
+	for cz := range g.nz {
+		for cx := range g.nx {
 			start := len(field.transforms)
 			cBounds := math3d.AABBEmpty()
 
-			for range candidates {
-				x := x0 + rng.float32()*dx
-				z := z0 + rng.float32()*dz
-				densitySample := rng.float32()
-				yaw := rng.float32() * (2 * math.Pi)
-				scale := math3d.Lerp(minScale, maxScale, rng.float32())
-
-				if layer.DensityMap != nil {
-					u := (x - hmBounds.Min.X) * invHMSpanX
-					v := (z - hmBounds.Min.Z) * invHMSpanZ
-					w := layer.DensityMap.Sample(u, v)
-					if w <= 0 || densitySample >= w {
-						continue
-					}
+			g.drawChunk(cx, cz, func(c FoliageCandidate, y float32) {
+				if y < minHeight || y > maxHeight {
+					return
 				}
 
-				y, ok := hm.HeightAt(x, z)
-				if !ok {
-					continue
-				}
-				if hasHeightFilter && (y < layer.MinHeight || y > layer.MaxHeight) {
-					continue
-				}
-
-				normal := hm.NormalAt(x, z)
+				normal := hm.NormalAt(c.X, c.Z)
 				if hasSlopeFilter && (normal.Y < minNormalY || normal.Y > maxNormalY) {
-					continue
+					return
 				}
 
-				rot := math3d.QuatFromAxisAngle(up, yaw)
+				rot := math3d.QuatFromAxisAngle(up, c.Yaw)
 				if align > 0 {
 					tilt := shortestArcQuat(up, normal)
 					if align < 1 {
@@ -567,16 +493,16 @@ func Scatter(hm *Heightmap, layer FoliageLayer, region math3d.AABB) *FoliageFiel
 					rot = tilt.Mul(rot).Norm()
 				}
 
-				mat := math3d.TRS(math3d.Vec3{X: x, Y: y, Z: z}, rot, math3d.Vec3{X: scale, Y: scale, Z: scale})
+				p := math3d.Vec3{X: c.X, Y: y, Z: c.Z}
+				mat := math3d.TRS(p, rot, math3d.Vec3{X: c.Scale, Y: c.Scale, Z: c.Scale})
 				field.transforms = append(field.transforms, mat)
-				r := scale * meshRadius
+				r := c.Scale * meshRadius
 				field.radii = append(field.radii, r)
-				field.phases = append(field.phases, foliageInstancePhase(x, z))
+				field.phases = append(field.phases, foliageInstancePhase(c.X, c.Z))
 
-				p := math3d.Vec3{X: x, Y: y, Z: z}
 				pad := math3d.Vec3{X: r, Y: r, Z: r}
 				cBounds = cBounds.ExpandPoint(p.Sub(pad)).ExpandPoint(p.Add(pad))
-			}
+			})
 
 			count := len(field.transforms) - start
 			if count > 0 {
@@ -591,6 +517,160 @@ func Scatter(hm *Heightmap, layer FoliageLayer, region math3d.AABB) *FoliageFiel
 	}
 
 	return field
+}
+
+// FoliageCandidate is an instance Scatter draws for a layer, before the layer's height and slope limits and normal alignment.
+type FoliageCandidate struct {
+	// X and Z are the instance's world position; its Y is the terrain height there.
+	X, Z float32
+	// Yaw is the rotation about +Y in radians, in [0, 2π).
+	Yaw float32
+	// Scale is the uniform instance scale, drawn from the layer's scale range.
+	Scale float32
+}
+
+// FoliageCandidates returns the candidates Scatter(hm, layer, math3d.AABB{}) draws in the chunks that overlap clip's X and Z range, or in every chunk when clip is empty or zero, in Scatter's order: those that lie on hm and that the layer's DensityMap keeps, before its height and slope limits. A caller that applies the same limits gets Scatter's instances, which is how procgen's foliage surface sampler places what the scene renderer draws. It is computed without fused multiply-add, so a layer gives bit-identical candidates on amd64 and arm64.
+func FoliageCandidates(hm *Heightmap, layer FoliageLayer, clip math3d.AABB) []FoliageCandidate {
+	g, ok := newFoliageGrid(hm, layer, math3d.AABB{})
+	if !ok {
+		return nil
+	}
+	cx0, cx1, cz0, cz1 := 0, g.nx-1, 0, g.nz-1
+	if !clip.Empty() && clip != (math3d.AABB{}) {
+		cx0, cx1 = foliageChunkRange(clip.Min.X, clip.Max.X, g.minX, g.nx)
+		cz0, cz1 = foliageChunkRange(clip.Min.Z, clip.Max.Z, g.minZ, g.nz)
+	}
+	var out []FoliageCandidate
+	for cz := cz0; cz <= cz1; cz++ {
+		for cx := cx0; cx <= cx1; cx++ {
+			g.drawChunk(cx, cz, func(c FoliageCandidate, _ float32) {
+				out = append(out, c)
+			})
+		}
+	}
+	return out
+}
+
+// foliageChunkRange returns the first and last of n chunks starting at origin that cover [lo, hi], widened by one chunk on each side so a candidate that rounds onto a chunk edge is not missed. A NaN bound selects every chunk.
+func foliageChunkRange(lo, hi, origin float32, n int) (int, int) {
+	first := math.Floor(float64(lo-origin)/float64(defaultFoliageChunkSize)) - 1
+	last := math.Floor(float64(hi-origin)/float64(defaultFoliageChunkSize)) + 1
+	if !(first >= 0) {
+		first = 0
+	}
+	if !(last <= float64(n-1)) {
+		last = float64(n - 1)
+	}
+	return int(first), int(last)
+}
+
+// foliageGrid is the chunk grid a layer's candidates are drawn on: chunks of defaultFoliageChunkSize from the scattered region's minimum corner, each drawn from its own SplitMix64 stream seeded by the layer's Seed and the chunk's indices.
+type foliageGrid struct {
+	hm                     *Heightmap
+	seed                   uint64
+	density                float32
+	densityMap             *DensityMap
+	minScale, maxScale     float32
+	minX, minZ, maxX, maxZ float32
+	nx, nz                 int
+	// hmMinX, hmMinZ, invSpanX and invSpanZ map world X and Z to density map UV over the whole heightmap.
+	hmMinX, hmMinZ, invSpanX, invSpanZ float32
+}
+
+func newFoliageGrid(hm *Heightmap, layer FoliageLayer, region math3d.AABB) (foliageGrid, bool) {
+	if hm == nil || !hm.valid() || layer.Density <= 0 {
+		return foliageGrid{}, false
+	}
+	// The far corner's product is rounded before the add so arm64 does not fuse them.
+	hmMinX, hmMinZ := hm.Origin.X, hm.Origin.Z
+	hmMaxX := hmMinX + float32(float32(hm.Cols-1)*hm.CellSize)
+	hmMaxZ := hmMinZ + float32(float32(hm.Rows-1)*hm.CellSize)
+	g := foliageGrid{
+		hm:         hm,
+		seed:       layer.Seed,
+		density:    layer.Density,
+		densityMap: layer.DensityMap,
+		minX:       hmMinX,
+		minZ:       hmMinZ,
+		maxX:       hmMaxX,
+		maxZ:       hmMaxZ,
+		hmMinX:     hmMinX,
+		hmMinZ:     hmMinZ,
+	}
+	if !region.Empty() && region != (math3d.AABB{}) {
+		g.minX = max(g.minX, region.Min.X)
+		g.maxX = min(g.maxX, region.Max.X)
+		g.minZ = max(g.minZ, region.Min.Z)
+		g.maxZ = min(g.maxZ, region.Max.Z)
+	}
+	if g.minX >= g.maxX || g.minZ >= g.maxZ {
+		return foliageGrid{}, false
+	}
+
+	g.minScale, g.maxScale = layer.MinScale, layer.MaxScale
+	if g.minScale <= 0 && g.maxScale <= 0 {
+		g.minScale, g.maxScale = 1, 1
+	} else {
+		if g.minScale <= 0 {
+			g.minScale = g.maxScale
+		}
+		if g.maxScale < g.minScale {
+			g.maxScale = g.minScale
+		}
+	}
+
+	if span := hmMaxX - hmMinX; span > 0 {
+		g.invSpanX = 1 / span
+	}
+	if span := hmMaxZ - hmMinZ; span > 0 {
+		g.invSpanZ = 1 / span
+	}
+	g.nx = max(1, int(math.Ceil(float64((g.maxX-g.minX)/defaultFoliageChunkSize))))
+	g.nz = max(1, int(math.Ceil(float64((g.maxZ-g.minZ)/defaultFoliageChunkSize))))
+	return g, true
+}
+
+// drawChunk draws chunk (cx, cz)'s candidates in order and calls keep with each one that the density map keeps and that lies on the heightmap, along with the terrain height there. Every candidate draws its position, density sample, yaw and scale whether it is kept or not, so a chunk's stream does not depend on the map or the terrain. Each product is rounded before its add so arm64 does not fuse them.
+func (g *foliageGrid) drawChunk(cx, cz int, keep func(c FoliageCandidate, y float32)) {
+	z0 := g.minZ + float32(float32(cz)*defaultFoliageChunkSize)
+	z1 := min(z0+defaultFoliageChunkSize, g.maxZ)
+	dz := z1 - z0
+	x0 := g.minX + float32(float32(cx)*defaultFoliageChunkSize)
+	x1 := min(x0+defaultFoliageChunkSize, g.maxX)
+	dx := x1 - x0
+	if dx <= 0 || dz <= 0 {
+		return
+	}
+
+	rng := newFoliageRNG(g.seed, cx, cz)
+	expected := float64(float64(dx) * float64(dz) * float64(g.density))
+	candidates := int(math.Floor(expected))
+	if float64(rng.float32()) < expected-float64(candidates) {
+		candidates++
+	}
+
+	for range candidates {
+		x := x0 + float32(rng.float32()*dx)
+		z := z0 + float32(rng.float32()*dz)
+		densitySample := rng.float32()
+		yaw := rng.float32() * (2 * math.Pi)
+		scale := g.minScale + float32((g.maxScale-g.minScale)*rng.float32())
+
+		if g.densityMap != nil {
+			u := (x - g.hmMinX) * g.invSpanX
+			v := (z - g.hmMinZ) * g.invSpanZ
+			w := g.densityMap.Sample(u, v)
+			if w <= 0 || densitySample >= w {
+				continue
+			}
+		}
+
+		y, ok := g.hm.HeightAt(x, z)
+		if !ok {
+			continue
+		}
+		keep(FoliageCandidate{X: x, Z: z, Yaw: yaw, Scale: scale}, y)
+	}
 }
 
 // TotalCount returns the total number of scattered instances stored in f.

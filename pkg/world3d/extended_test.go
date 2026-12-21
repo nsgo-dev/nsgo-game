@@ -345,10 +345,10 @@ func TestFoliageScatterDeterminismSlopeHeightAndDensityMap(t *testing.T) {
 		MinScale:        0.8,
 		MaxScale:        1.4,
 		AlignToNormal:   1.0,
-		MinSlopeDeg:     0,
-		MaxSlopeDeg:     30,
-		MinHeight:       0,
-		MaxHeight:       5,
+		MinSlopeDeg:     new(float32(0)),
+		MaxSlopeDeg:     new(float32(30)),
+		MinHeight:       new(float32(0)),
+		MaxHeight:       new(float32(5)),
 		DensityMap:      dm,
 		BaseMaxDistance: 100,
 		Seed:            42,
@@ -394,8 +394,8 @@ func TestFoliageScatterDeterminismSlopeHeightAndDensityMap(t *testing.T) {
 		if !inBounds || !math3d.ApproxEqual(pos.Y, wantY, 1e-3) {
 			t.Fatalf("instance %d Y=%v disagrees with HeightAt=%v", i, pos.Y, wantY)
 		}
-		if pos.Y < layer.MinHeight || pos.Y > layer.MaxHeight {
-			t.Fatalf("instance %d height %v outside [%v, %v]", i, pos.Y, layer.MinHeight, layer.MaxHeight)
+		if pos.Y < *layer.MinHeight || pos.Y > *layer.MaxHeight {
+			t.Fatalf("instance %d height %v outside [%v, %v]", i, pos.Y, *layer.MinHeight, *layer.MaxHeight)
 		}
 		// Must satisfy slope limit and normal alignment.
 		n := hm.NormalAt(pos.X, pos.Z)

@@ -59,13 +59,13 @@ type FoliageLayerDoc struct {
 	MaxScale float32 `yaml:"maxScale,omitempty" schema:"exclusiveMinimum=0"`
 	// AlignToNormal blends instance up-axis alignment from upright (0) to terrain surface normal (1).
 	AlignToNormal float32 `yaml:"alignToNormal,omitempty" schema:"minimum=0,maximum=1"`
-	// MinSlopeDeg is the minimum terrain slope in degrees [0, 90] where instances may spawn.
-	MinSlopeDeg float32 `yaml:"minSlopeDeg,omitempty" schema:"minimum=0,maximum=90"`
-	// MaxSlopeDeg is the maximum terrain slope in degrees [0, 90] where instances may spawn; 0 with minSlopeDeg 0 allows all slopes.
-	MaxSlopeDeg float32 `yaml:"maxSlopeDeg,omitempty" schema:"minimum=0,maximum=90"`
-	// MinHeight is the minimum world-space Y elevation where instances may spawn.
+	// MinSlopeDeg is the minimum terrain slope in degrees [0, 90] where instances may spawn; omitted means 0.
+	MinSlopeDeg *float32 `yaml:"minSlopeDeg,omitempty" schema:"minimum=0,maximum=90"`
+	// MaxSlopeDeg is the maximum terrain slope in degrees [0, 90] where instances may spawn; omitted means 90, and 0 keeps only flat ground.
+	MaxSlopeDeg *float32 `yaml:"maxSlopeDeg,omitempty" schema:"minimum=0,maximum=90"`
+	// MinHeight is the minimum world-space Y elevation where instances may spawn; omitted means no lower limit.
 	MinHeight *float32 `yaml:"minHeight,omitempty"`
-	// MaxHeight is the maximum world-space Y elevation where instances may spawn.
+	// MaxHeight is the maximum world-space Y elevation where instances may spawn; omitted means no upper limit, and 0 keeps only ground at or below 0.
 	MaxHeight *float32 `yaml:"maxHeight,omitempty"`
 	// BaseMaxDistance is the default maximum draw distance in world units; 0 means uncapped unless limited by QualityProfile.
 	BaseMaxDistance float32 `yaml:"baseMaxDistance,omitempty" schema:"minimum=0"`
@@ -190,16 +190,6 @@ func (l FoliageLayerDoc) ToLayer(opts FoliageBuildOptions) (FoliageLayer, error)
 		}
 	}
 
-	var minH, maxH float32
-	switch {
-	case l.MinHeight != nil && l.MaxHeight != nil:
-		minH, maxH = *l.MinHeight, *l.MaxHeight
-	case l.MinHeight != nil:
-		minH, maxH = *l.MinHeight, math.MaxFloat32
-	case l.MaxHeight != nil:
-		minH, maxH = -math.MaxFloat32, *l.MaxHeight
-	}
-
 	var wind FoliageWind
 	if l.Wind != nil {
 		wind = FoliageWind{
@@ -237,10 +227,10 @@ func (l FoliageLayerDoc) ToLayer(opts FoliageBuildOptions) (FoliageLayer, error)
 		MinScale:        l.MinScale,
 		MaxScale:        l.MaxScale,
 		AlignToNormal:   l.AlignToNormal,
-		MinSlopeDeg:     l.MinSlopeDeg,
-		MaxSlopeDeg:     l.MaxSlopeDeg,
-		MinHeight:       minH,
-		MaxHeight:       maxH,
+		MinSlopeDeg:     clonePtr(l.MinSlopeDeg),
+		MaxSlopeDeg:     clonePtr(l.MaxSlopeDeg),
+		MinHeight:       clonePtr(l.MinHeight),
+		MaxHeight:       clonePtr(l.MaxHeight),
 		DensityMap:      dm,
 		BaseMaxDistance: l.BaseMaxDistance,
 		Seed:            l.Seed,
@@ -294,21 +284,13 @@ func FoliageLayerToDoc(layer FoliageLayer, meshPath, materialPath, densityMapPat
 		MinScale:        layer.MinScale,
 		MaxScale:        layer.MaxScale,
 		AlignToNormal:   layer.AlignToNormal,
-		MinSlopeDeg:     layer.MinSlopeDeg,
-		MaxSlopeDeg:     layer.MaxSlopeDeg,
+		MinSlopeDeg:     clonePtr(layer.MinSlopeDeg),
+		MaxSlopeDeg:     clonePtr(layer.MaxSlopeDeg),
+		MinHeight:       clonePtr(layer.MinHeight),
+		MaxHeight:       clonePtr(layer.MaxHeight),
 		BaseMaxDistance: layer.BaseMaxDistance,
 		BoundingRadius:  layer.BoundingRadius,
 		Seed:            layer.Seed,
-	}
-	if layer.MinHeight != 0 || layer.MaxHeight != 0 {
-		if layer.MinHeight > -math.MaxFloat32 {
-			v := layer.MinHeight
-			doc.MinHeight = &v
-		}
-		if layer.MaxHeight < math.MaxFloat32 {
-			v := layer.MaxHeight
-			doc.MaxHeight = &v
-		}
 	}
 	if layer.Wind != (FoliageWind{}) {
 		wd := &FoliageWindDoc{
@@ -338,6 +320,15 @@ func FoliageLayerToDoc(layer FoliageLayer, meshPath, materialPath, densityMapPat
 		doc.CastShadows = &v
 	}
 	return doc
+}
+
+// clonePtr returns a pointer to a copy of *p, or nil when p is nil, so a layer and the document it came from never share a limit.
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // ParseFoliage decodes and validates a YAML foliage definition document. Unknown
@@ -514,28 +505,28 @@ func validateFoliageLayers(layers []FoliageLayerDoc, fieldPrefix string) error {
 				Fix:      "set alignToNormal between 0 (upright) and 1 (terrain normal)",
 			}
 		}
-		if !terrainFinite(l.MinSlopeDeg) || l.MinSlopeDeg < 0 || l.MinSlopeDeg > 90 {
+		if l.MinSlopeDeg != nil && (!terrainFinite(*l.MinSlopeDeg) || *l.MinSlopeDeg < 0 || *l.MinSlopeDeg > 90) {
 			return &loaderr.Error{
 				Field:    loaderr.Path(fieldPrefix, i, "minSlopeDeg"),
-				Problem:  fmt.Sprintf("world3d: foliage layer %q minSlopeDeg %v out of range", l.Name, l.MinSlopeDeg),
+				Problem:  fmt.Sprintf("world3d: foliage layer %q minSlopeDeg %v out of range", l.Name, *l.MinSlopeDeg),
 				Expected: "a finite number in [0, 90]",
 				Fix:      "set minSlopeDeg between 0 and 90 degrees",
 			}
 		}
-		if !terrainFinite(l.MaxSlopeDeg) || l.MaxSlopeDeg < 0 || l.MaxSlopeDeg > 90 {
+		if l.MaxSlopeDeg != nil && (!terrainFinite(*l.MaxSlopeDeg) || *l.MaxSlopeDeg < 0 || *l.MaxSlopeDeg > 90) {
 			return &loaderr.Error{
 				Field:    loaderr.Path(fieldPrefix, i, "maxSlopeDeg"),
-				Problem:  fmt.Sprintf("world3d: foliage layer %q maxSlopeDeg %v out of range", l.Name, l.MaxSlopeDeg),
+				Problem:  fmt.Sprintf("world3d: foliage layer %q maxSlopeDeg %v out of range", l.Name, *l.MaxSlopeDeg),
 				Expected: "a finite number in [0, 90]",
-				Fix:      "set maxSlopeDeg between 0 and 90 degrees",
+				Fix:      "set maxSlopeDeg between 0 and 90 degrees, or omit it to allow every slope",
 			}
 		}
-		if l.MinSlopeDeg > 0 && l.MaxSlopeDeg > 0 && l.MinSlopeDeg > l.MaxSlopeDeg {
+		if l.MinSlopeDeg != nil && l.MaxSlopeDeg != nil && *l.MinSlopeDeg > *l.MaxSlopeDeg {
 			return &loaderr.Error{
 				Field:    loaderr.Path(fieldPrefix, i, "maxSlopeDeg"),
-				Problem:  fmt.Sprintf("world3d: foliage layer %q maxSlopeDeg (%v) < minSlopeDeg (%v)", l.Name, l.MaxSlopeDeg, l.MinSlopeDeg),
-				Expected: fmt.Sprintf("number >= %v", l.MinSlopeDeg),
-				Fix:      "set maxSlopeDeg >= minSlopeDeg",
+				Problem:  fmt.Sprintf("world3d: foliage layer %q maxSlopeDeg (%v) < minSlopeDeg (%v)", l.Name, *l.MaxSlopeDeg, *l.MinSlopeDeg),
+				Expected: fmt.Sprintf("number >= %v", *l.MinSlopeDeg),
+				Fix:      "set maxSlopeDeg >= minSlopeDeg, or omit maxSlopeDeg to allow every slope above minSlopeDeg",
 			}
 		}
 		if l.MinHeight != nil && !terrainFinite(*l.MinHeight) {
