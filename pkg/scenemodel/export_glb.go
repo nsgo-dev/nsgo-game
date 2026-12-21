@@ -2762,7 +2762,7 @@ func partsMorphUnexportable(parts []Part, n int) string {
 	return ""
 }
 
-// exportMorphTargets writes each target of mm as POSITION (with the min and max glTF requires), NORMAL and, when mm morphs its base tangents (which exportPartGeometry then writes as the base TANGENT), TANGENT delta accessors for n vertices; a target with no deltas gets a zero POSITION delta, since a glTF target needs an attribute. An accessor whose non-zero deltas are fewer than a third of n is sparse: it has no bufferView, so its other elements are zero, and lists the non-zero ones by vertex index, which face rigs, where each target moves a small region, need to stay small. Byte-identical delta arrays share one accessor across targets and primitives (addMorphDeltaAccessor).
+// exportMorphTargets writes each target of mm as POSITION (with the min and max glTF requires), NORMAL and, when mm morphs its base tangents (which exportPartGeometry then writes as the base TANGENT), TANGENT delta accessors for n vertices; a target with no deltas gets a zero POSITION delta, since a glTF target needs an attribute. An accessor is sparse when that form takes fewer bytes than the dense one (12 per vertex): it has no bufferView, so its other elements are zero, and lists the non-zero ones by vertex index, 12 value bytes plus a 2-byte index each (4 past 65,535 vertices) with the index view padded to 4 bytes, so a target moving up to about 6/7 of a small mesh, or 3/4 of a large one, is smaller sparse (#3886, #4110). Face rigs, where each target moves a small region, and smear ghosts, which move most but not all of a part, need it to stay small. A tie stays dense, which importers read more simply. Byte-identical delta arrays share one accessor across targets and primitives (addMorphDeltaAccessor).
 func (e *glbExporter) exportMorphTargets(mm *render3d.MorphMesh, n int) []map[string]int {
 	vec3Accessor := func(vs []math3d.Vec3, bounds bool) int {
 		var minV, maxV []float32
@@ -2798,18 +2798,20 @@ func (e *glbExporter) exportMorphTargets(mm *render3d.MorphMesh, n int) []map[st
 			Max:           maxV,
 		}
 		var dense, idx, vals []byte
+		idxType, idxSize := gltf.ComponentUnsignedShort, 2
+		if n > math.MaxUint16 {
+			idxType, idxSize = gltf.ComponentUnsignedInt, 4
+		}
+		// Both forms start at a 4-byte boundary and the values end on one, so the only padding they differ by is after the sparse indices.
+		sparseBytes := (len(moved)*idxSize+3)&^3 + len(moved)*12
 		switch {
-		case 3*len(moved) >= n:
+		case sparseBytes >= n*12:
 			dense = make([]byte, n*12)
 			for i, v := range vs {
 				putVec3(dense[i*12:], v)
 			}
 		case len(moved) > 0:
 			// glTF requires a sparse accessor to list at least one element; an all-zero one lists none and has no sparse.
-			idxType, idxSize := gltf.ComponentUnsignedShort, 2
-			if n > math.MaxUint16 {
-				idxType, idxSize = gltf.ComponentUnsignedInt, 4
-			}
 			idx = make([]byte, len(moved)*idxSize)
 			vals = make([]byte, len(moved)*12)
 			for k, i := range moved {

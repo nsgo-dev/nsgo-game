@@ -21,7 +21,7 @@ Status: implemented
 ## Consequences
 
 - **Benefits**: exported face rigs shrink roughly in proportion to the share of vertices each target moves, with the same deltas on re-import.
-- **Costs and known limits**: the third threshold is fixed; consumers that ignore sparse accessors, which glTF 2.0 requires them to read, would see zero deltas.
+- **Costs and known limits**: the third threshold wrote the larger form for targets moving between a third and the byte break-even, so [ExportGLB picks sparse or dense morph accessors by byte size](../bug-fix/2026-12-21-sparse-morph-accessors-by-byte-size-4110.md) replaced it; consumers that ignore sparse accessors, which glTF 2.0 requires them to read, would see zero deltas.
 
 ## Verification
 
