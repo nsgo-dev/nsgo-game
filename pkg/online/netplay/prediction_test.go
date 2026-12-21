@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
 )
 
 type predMoveCmd struct {
@@ -502,5 +503,196 @@ func TestInterpolateBoundedExtrapolationAndSmoothConvergence(t *testing.T) {
 	recDone := cli.Interpolate(16.0) // u = 1.0 -> fully converged to (12, 4).
 	if math.Abs(float64(recDone[0].X-12.0)) > 1e-3 || math.Abs(float64(recDone[0].Y-4.0)) > 1e-3 {
 		t.Fatalf("expected full convergence to (12, 4), got (%f, %f)", recDone[0].X, recDone[0].Y)
+	}
+}
+
+func TestPredictionZeroSentinelDoesNotCorruptWrapAround(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srvTx := hub.AddPeer(1)
+	cliTx := hub.AddPeer(2)
+	srv := netplay.NewServerWorld(srvTx)
+	srv.SetEpoch(7)
+	cli := netplay.NewClientWorld(cliTx, 1)
+
+	hero := srv.Spawn(netplay.EntityState{})
+	srv.SetPeerInputSeq(2, 0xFFFFFFFF)
+	// Sequence 0 is the unset sentinel and must never overwrite 0xFFFFFFFF.
+	srv.SetPeerInputSeq(2, 0)
+	if got, ok := srv.PeerInputSeq(2); !ok || got != 0xFFFFFFFF {
+		t.Fatalf("ServerWorld.PeerInputSeq after 0 sentinel = (%#x, %v), want (0xffffffff, true)", got, ok)
+	}
+	if err := srv.Step(1); err != nil {
+		t.Fatal(err)
+	}
+	cli.Poll()
+	if got, ok := cli.LastProcessedInputSeq(); !ok || got != 0xFFFFFFFF {
+		t.Fatalf("ClientWorld.LastProcessedInputSeq = (%#x, %v), want (0xffffffff, true)", got, ok)
+	}
+
+	apply := func(st *netplay.EntityState, in any) { st.X += in.(float32) }
+	seqPostWrap := cli.PredictInput(hero, 0, float32(5), apply)
+	if seqPostWrap != 1 {
+		t.Fatalf("expected auto-assigned post-wrap seq 1, got %d", seqPostWrap)
+	}
+
+	// Inject a raw v4 snapshot carrying lastInputSeq == 0 while client is at 0xFFFFFFFF:
+	// 0 must be treated as unset and must not advance past 0xFFFFFFFF.
+	raw := wire.AppendReplicationMessage(nil, &wire.ReplicationMessage{
+		Tag:     wire.ReplicationMessageTagFull,
+		Version: netplay.ReplicationVersion,
+		Full: wire.SnapshotFull{
+			Epoch:        7,
+			Tick:         2,
+			LastInputSeq: 0,
+			Entities:     []wire.EntityRecord{{ID: uint32(hero)}},
+		},
+	})
+	if err := srvTx.Send(2, netplay.ChannelUnreliable, raw); err != nil {
+		t.Fatal(err)
+	}
+	if n := cli.Poll(); n != 1 {
+		t.Fatalf("Poll applied %d snapshots, want 1", n)
+	}
+	if got, ok := cli.LastProcessedInputSeq(); !ok || got != 0xFFFFFFFF {
+		t.Fatalf("0 sentinel corrupted LastProcessedInputSeq: got (%#x, %v), want (0xffffffff, true)", got, ok)
+	}
+	if cli.PendingPredictions(hero) != 1 {
+		t.Fatalf("post-wrap pending prediction lost: got %d, want 1", cli.PendingPredictions(hero))
+	}
+}
+
+func TestServerWorldDisablingInterestPreservesPeerInputSeq(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv := netplay.NewServerWorld(hub.AddPeer(1))
+	cli := netplay.NewClientWorld(hub.AddPeer(2), 1)
+
+	srv.Spawn(netplay.EntityState{ComponentState: netplay.ComponentState{Kind: 1, X: 10}})
+	srv.SetInterest(func(peer netplay.PeerID, e netplay.EntityState) bool { return true })
+	srv.SetPeerInputSeq(2, 42)
+	if err := srv.Step(1); err != nil {
+		t.Fatal(err)
+	}
+	cli.Poll()
+
+	// Disabling interest calls resetFilteredPeerBaselines() and must preserve PeerInputSeq.
+	srv.SetInterest(nil)
+	if got, ok := srv.PeerInputSeq(2); !ok || got != 42 {
+		t.Fatalf("PeerInputSeq after SetInterest(nil) = (%d, %v), want (42, true)", got, ok)
+	}
+	if err := srv.Step(2); err != nil {
+		t.Fatal(err)
+	}
+	cli.Poll()
+	if got, ok := cli.LastProcessedInputSeq(); !ok || got != 42 {
+		t.Fatalf("ClientWorld.LastProcessedInputSeq after interest toggle = (%d, %v), want (42, true)", got, ok)
+	}
+}
+
+func TestPredictInputRejectsDuplicateStaleAndOutOfOrderSeq(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv := netplay.NewServerWorld(hub.AddPeer(1))
+	cli := netplay.NewClientWorld(hub.AddPeer(2), 1)
+
+	hero := srv.Spawn(netplay.EntityState{})
+	srv.SetPeerInputSeq(2, 5)
+	_ = srv.Step(1)
+	cli.Poll()
+
+	apply := func(st *netplay.EntityState, in any) { st.X += in.(float32) }
+
+	// Already-acked sequences (<= 5) must be rejected without mutating state.
+	if got := cli.PredictInput(hero, 5, float32(10), apply); got != 0 {
+		t.Fatalf("acked seq 5 accepted: got %d", got)
+	}
+	if got := cli.PredictInput(hero, 4, float32(10), apply); got != 0 {
+		t.Fatalf("stale seq 4 accepted: got %d", got)
+	}
+	if st, _ := cli.PredictedState(hero); st.X != 0 || cli.PendingPredictions(hero) != 0 {
+		t.Fatalf("state mutated on rejected stale seq: X=%f pending=%d", st.X, cli.PendingPredictions(hero))
+	}
+
+	// Accept valid monotonic explicit sequences 6 and 8.
+	if got := cli.PredictInput(hero, 6, float32(2), apply); got != 6 {
+		t.Fatalf("valid seq 6 returned %d", got)
+	}
+	if got := cli.PredictInput(hero, 8, float32(3), apply); got != 8 {
+		t.Fatalf("valid seq 8 returned %d", got)
+	}
+	// Duplicate (8) and out-of-order (7) must be rejected without mutating state.
+	if got := cli.PredictInput(hero, 8, float32(100), apply); got != 0 {
+		t.Fatalf("duplicate seq 8 accepted: got %d", got)
+	}
+	if got := cli.PredictInput(hero, 7, float32(100), apply); got != 0 {
+		t.Fatalf("out-of-order seq 7 accepted: got %d", got)
+	}
+	if st, _ := cli.PredictedState(hero); st.X != 5 || cli.PendingPredictions(hero) != 2 {
+		t.Fatalf("state mutated on duplicate/out-of-order seq: X=%f pending=%d", st.X, cli.PendingPredictions(hero))
+	}
+}
+
+func TestPredictionClearedOnOwnershipLossAndPreservedOnServerOwned(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv := netplay.NewServerWorld(hub.AddPeer(1))
+	cli := netplay.NewClientWorld(hub.AddPeer(2), 1)
+	_ = hub.AddPeer(3)
+
+	serverOwned := srv.Spawn(netplay.EntityState{})
+	clientOwnedToPeer := srv.Spawn(netplay.EntityState{}, netplay.Owner(2))
+	clientOwnedToServer := srv.Spawn(netplay.EntityState{}, netplay.Owner(2))
+	_ = srv.Step(1)
+	cli.Poll()
+
+	apply := func(st *netplay.EntityState, in any) { st.X += in.(float32) }
+	cli.PredictInput(serverOwned, 0, float32(5), apply)
+	cli.PredictInput(clientOwnedToPeer, 0, float32(5), apply)
+	cli.PredictInput(clientOwnedToServer, 0, float32(5), apply)
+
+	// Transfer clientOwnedToPeer to peer 3, return clientOwnedToServer to server (0),
+	// keep serverOwned at Owner 0.
+	srv.SetOwner(clientOwnedToPeer, 3)
+	srv.SetOwner(clientOwnedToServer, 0)
+	_ = srv.Step(2)
+	cli.Poll()
+
+	if cli.PendingPredictions(serverOwned) != 1 {
+		t.Fatalf("server-owned prediction should be preserved, got pending=%d", cli.PendingPredictions(serverOwned))
+	}
+	if cli.PendingPredictions(clientOwnedToPeer) != 0 {
+		t.Fatalf("prediction not cleared after transfer to peer 3, pending=%d", cli.PendingPredictions(clientOwnedToPeer))
+	}
+	if cli.PendingPredictions(clientOwnedToServer) != 0 {
+		t.Fatalf("prediction not cleared after losing ownership to server, pending=%d", cli.PendingPredictions(clientOwnedToServer))
+	}
+}
+
+func TestHermiteNonFiniteVelocityAndSmallDampingPrecision(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv := netplay.NewServerWorld(hub.AddPeer(1))
+	cli := netplay.NewClientWorld(hub.AddPeer(2), 1)
+	cli.SetTickRate(60)
+
+	id := srv.Spawn(netplay.EntityState{ComponentState: netplay.ComponentState{X: 0, VX: float32(math.NaN()), VY: float32(math.Inf(1))}})
+	_ = srv.Step(1)
+	cli.Poll()
+	srv.Update(id, netplay.EntityState{ComponentState: netplay.ComponentState{X: 10, VX: 20, VY: float32(math.NaN())}})
+	_ = srv.Step(2)
+	cli.Poll()
+
+	got := cli.InterpolateHermite(1.5)
+	if math.IsNaN(float64(got[0].X)) || math.IsNaN(float64(got[0].VX)) || math.IsNaN(float64(got[0].VY)) || math.IsInf(float64(got[0].VY), 0) {
+		t.Fatalf("non-finite velocity leaked through InterpolateHermite: %+v", got[0])
+	}
+
+	// Tiny damping should closely match undamped dead-reckoning via -Expm1(-d*dt)/d.
+	srv.Update(id, netplay.EntityState{ComponentState: netplay.ComponentState{X: 100, VX: 60, VY: 0}})
+	_ = srv.Step(3)
+	cli.Poll()
+	cli.SetInterpolationConfig(netplay.InterpolationConfig{
+		MaxExtrapolationTicks:        4,
+		ExtrapolationVelocityDamping: 1e-12,
+	})
+	ex := cli.Interpolate(5.0) // +2 ticks = 2/60s -> +2.0 units
+	if math.Abs(float64(ex[0].X-102.0)) > 1e-4 {
+		t.Fatalf("small damping lost precision: got X=%f, want ~102.0", ex[0].X)
 	}
 }

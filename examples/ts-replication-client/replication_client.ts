@@ -33,6 +33,7 @@ interface PendingParts {
   epoch: number;
   tick: number;
   total: number;
+  lastInputSeq: number;
   received: number;
   parts: Array<EntityRecord[] | undefined>;
 }
@@ -54,7 +55,7 @@ function cloneEntityRecord(src: EntityRecord): EntityRecord {
 }
 
 /**
- * ReplicationStreamClient decodes pkg/online/netplay replication v2 packets
+ * ReplicationStreamClient decodes pkg/online/netplay replication v4 packets
  * (Full, Delta, and split FullPart snapshots) using generated TypeScript codecs
  * and produces SnapshotAck / ResyncRequest replies.
  */
@@ -62,6 +63,7 @@ export class ReplicationStreamClient {
   epoch = 0;
   hasEpoch = false;
   tick = 0;
+  lastInputSeq = 0;
   readonly entities = new Map<number, EntityRecord>();
 
   private readonly reader = new Reader(EMPTY_BYTES);
@@ -73,7 +75,7 @@ export class ReplicationStreamClient {
   private pending: PendingParts | null = null;
 
   /**
-   * Decodes one replication v2 payload (the body inside a TransportFrame).
+   * Decodes one replication v4 payload (the body inside a TransportFrame).
    */
   handlePacket(packet: Uint8Array): StepResult {
     this.reader.reset(packet);
@@ -82,7 +84,7 @@ export class ReplicationStreamClient {
     switch (this.msg.tag) {
       case ReplicationMessageTagFull: {
         const full = this.msg.full;
-        this.applyFullWorld(full.epoch, full.tick, full.entities);
+        this.applyFullWorld(full.epoch, full.tick, full.lastInputSeq, full.entities);
         return {
           kind: "full",
           epoch: this.epoch,
@@ -114,6 +116,9 @@ export class ReplicationStreamClient {
           applyEntityRecord(ent, upd);
         }
         this.tick = delta.tick;
+        if (delta.lastInputSeq !== 0) {
+          this.lastInputSeq = delta.lastInputSeq;
+        }
         return {
           kind: "delta",
           epoch: this.epoch,
@@ -128,15 +133,24 @@ export class ReplicationStreamClient {
           return { kind: "ignored", epoch: this.epoch, tick: this.tick };
         }
         if (
+          this.pending !== null &&
+          this.pending.epoch === part.epoch &&
+          this.pending.tick === part.tick &&
+          (this.pending.total !== part.total || this.pending.lastInputSeq !== part.lastInputSeq)
+        ) {
+          this.pending = null;
+          return { kind: "ignored", epoch: this.epoch, tick: this.tick };
+        }
+        if (
           this.pending === null ||
           this.pending.epoch !== part.epoch ||
-          this.pending.tick !== part.tick ||
-          this.pending.total !== part.total
+          this.pending.tick !== part.tick
         ) {
           this.pending = {
             epoch: part.epoch,
             tick: part.tick,
             total: part.total,
+            lastInputSeq: part.lastInputSeq,
             received: 0,
             parts: new Array(part.total),
           };
@@ -154,8 +168,9 @@ export class ReplicationStreamClient {
             for (const e of chunk) assembled.push(e);
           }
         }
+        const seq = this.pending.lastInputSeq;
         this.pending = null;
-        this.applyFullWorld(part.epoch, part.tick, assembled);
+        this.applyFullWorld(part.epoch, part.tick, seq, assembled);
         return {
           kind: "full_part_complete",
           epoch: this.epoch,
@@ -190,10 +205,16 @@ export class ReplicationStreamClient {
     return w.bytes();
   }
 
-  private applyFullWorld(epoch: number, tick: number, incoming: EntityRecord[]): void {
+  private applyFullWorld(epoch: number, tick: number, lastInputSeq: number, incoming: EntityRecord[]): void {
+    const newEpoch = !this.hasEpoch || this.epoch !== epoch;
     this.epoch = epoch;
     this.hasEpoch = true;
     this.tick = tick;
+    if (newEpoch) {
+      this.lastInputSeq = lastInputSeq;
+    } else if (lastInputSeq !== 0) {
+      this.lastInputSeq = lastInputSeq;
+    }
     this.pending = null;
     this.entities.clear();
     for (const src of incoming) {

@@ -100,19 +100,32 @@ describe("ReplicationStreamClient", () => {
     expect(resyncMsg.tag).toBe(ReplicationMessageTagResync);
     expect(resyncMsg.resync.epoch).toBe(100);
 
-    // Split FullPart in a new epoch (epoch 101).
+    // Split FullPart in a new epoch (epoch 101) with mismatched lastInputSeq drops assembly.
     msg.tag = ReplicationMessageTagFullPart;
-    msg.fullPart = { epoch: 101, tick: 1, index: 0, total: 2, lastInputSeq: 0, entities: [e1] };
+    msg.fullPart = { epoch: 101, tick: 1, index: 0, total: 2, lastInputSeq: 7, entities: [e1] };
     w.reset();
     encodeReplicationMessage(msg, w);
     expect(client.handlePacket(w.bytes().slice()).kind).toBe("full_part_pending");
 
-    msg.fullPart = { epoch: 101, tick: 1, index: 1, total: 2, lastInputSeq: 0, entities: [e3] };
+    msg.fullPart = { epoch: 101, tick: 1, index: 1, total: 2, lastInputSeq: 8, entities: [e3] };
+    w.reset();
+    encodeReplicationMessage(msg, w);
+    expect(client.handlePacket(w.bytes().slice()).kind).toBe("ignored");
+    expect(client.epoch).toBe(100);
+
+    // Matching lastInputSeq across parts assembles cleanly.
+    msg.fullPart = { epoch: 101, tick: 1, index: 0, total: 2, lastInputSeq: 9, entities: [e1] };
+    w.reset();
+    encodeReplicationMessage(msg, w);
+    expect(client.handlePacket(w.bytes().slice()).kind).toBe("full_part_pending");
+
+    msg.fullPart = { epoch: 101, tick: 1, index: 1, total: 2, lastInputSeq: 9, entities: [e3] };
     w.reset();
     encodeReplicationMessage(msg, w);
     const rFullPart = client.handlePacket(w.bytes().slice());
     expect(rFullPart.kind).toBe("full_part_complete");
     expect(client.epoch).toBe(101);
+    expect(client.lastInputSeq).toBe(9);
     expect(client.entities.size).toBe(2);
     expect(client.entities.has(1)).toBe(true);
     expect(client.entities.has(3)).toBe(true);
