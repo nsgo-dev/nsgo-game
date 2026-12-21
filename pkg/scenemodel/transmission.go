@@ -140,11 +140,11 @@ fn sm_pbr_brdf_trans(
 	transmission: f32,
 ) -> vec3<f32> {
 	let ndotl = dot(n, l);
-	let ndotv_raw = dot(n, v);
-	if (ndotl <= 0.0 || ndotv_raw <= 0.0) {
+	if (ndotl <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
-	let ndotv = max(ndotv_raw, 1e-4);
+	// A normal facing away from v shades with dot(n, v) clamped, as pbr_brdf does.
+	let ndotv = max(dot(n, v), 1e-4);
 	let m = clamp(metallic, 0.0, 1.0);
 	let r = clamp(roughness, 0.045, 1.0);
 	let tr = clamp(transmission, 0.0, 1.0);

@@ -415,10 +415,11 @@ fn pbr_brdf_optical(
  transmission: f32,
 ) -> vec3<f32> {
 	let ndotl = dot(n, l);
-	let ndotv_raw = dot(n, v);
-	if (ndotl <= 0.0 || ndotv_raw <= 0.0) {
+	if (ndotl <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
+	// A normal facing away from v shades with dot(n, v) clamped, as pbr_brdf does.
+	let ndotv_raw = dot(n, v);
 	let ndotv = max(ndotv_raw, 1e-4);
 	let m = clamp(metallic, 0.0, 1.0);
 	let r = clamp(roughness, 0.045, 1.0);
@@ -704,7 +705,7 @@ fn area_light_radiance_lobes(light: ClusterLightGPU, world_pos: vec3<f32>, n: ve
 	let ndotv_raw = dot(n, v);
 	let half_w = light.spot_params.w;
 	let half_h = bitcast<f32>(light.mask_pad.y);
-	if (ndotv_raw <= 0.0 || half_w <= 0.0 || half_h <= 0.0) {
+	if (half_w <= 0.0 || half_h <= 0.0) {
 		return lo;
 	}
 	let shape = light.mask_pad.w & 7u;

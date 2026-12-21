@@ -187,13 +187,16 @@ func offsetToward(pos, fn, l math3d.Vec3) math3d.Vec3 {
 	return pos.Add(fn.Scale(rayNormalBias))
 }
 
-// evalReflect returns render3d.EvaluatePBR for n, v and l: the diffuse, GGX specular and clearcoat reflection the rasterizer shades a light with, before radiance and n.l.
+// evalReflect returns render3d.EvaluatePBR for n, v and l: the diffuse, GGX specular and clearcoat reflection the rasterizer shades a light with, before radiance and n.l. A shading normal facing away from v reflects nothing, as pdfReflect samples nothing there: the rasterizer clamps n.v for such a normal instead (#4121), while the tracer bends normal-mapped normals until they face v (ensureValidReflection, microsurface) and keeps light sampling and BSDF sampling on the same support.
 func (s *surface) evalReflect(n, v, l math3d.Vec3) math3d.Vec3 {
 	if s.lambertExit {
 		if n.Dot(l) <= 0 {
 			return math3d.Vec3{}
 		}
 		return math3d.Vec3{X: invPi, Y: invPi, Z: invPi}
+	}
+	if n.Dot(v) <= 0 {
+		return math3d.Vec3{}
 	}
 	if s.matte {
 		return s.evalMatte(n, v, l)

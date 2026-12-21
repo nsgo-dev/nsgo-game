@@ -264,14 +264,16 @@ func TestSpotLightCombinesWithDirectionalAndPointLights(t *testing.T) {
 }
 
 func TestSpotLightOppositeViewerStaysFinite(t *testing.T) {
-	// The light shines up onto the surface while the viewer looks at it from below, so v + l is zero: the back-facing view must add nothing instead of turning the pixel into NaN.
+	// The light shines down onto the surface while the viewer looks at it from below, so v + l is zero: the back-facing view must add the spot's Fresnel-weighted Lambertian light (N·V clamps instead of zeroing, #4121) instead of turning the pixel into NaN.
 	amb := render3d.AmbientLight{Color: math3d.Vec3{X: 0.2, Y: 0.2, Z: 0.2}, Intensity: 1}
 	spot := render3d.SpotLight{Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: -1}, Color: math3d.Vec3One(), Intensity: 10, InnerConeAngle: 0.3, OuterConeAngle: 0.6}
 	mat := render3d.PBRMaterial{BaseColor: math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}, Roughness: 0.3}
 	got := render3d.ShadePoint(math3d.Vec3{}, math3d.Vec3{Y: 1}, math3d.Vec3{Y: -1}, mat, render3d.LightRig{Ambient: amb, Spot: []render3d.SpotLight{spot}})
-	want := math3d.Vec3{X: 0.1, Y: 0.1, Z: 0.1}
-	if !finite3(got) || !nearF32(got.X, want.X, 1e-6) || !nearF32(got.Y, want.Y, 1e-6) || !nearF32(got.Z, want.Z, 1e-6) {
-		t.Fatalf("ShadePoint with the light opposite the viewer = %v, want ambient only %v", got, want)
+	// Ambient 0.2 * 0.5, plus 10 / 2^2 of radiance on the diffuse (1 - F0) * 0.5 / pi.
+	w := 0.1 + 2.5*(1-0.04)*0.5/3.14159265
+	want := math3d.Vec3{X: float32(w), Y: float32(w), Z: float32(w)}
+	if !finite3(got) || !nearF32(got.X, want.X, 1e-5) || !nearF32(got.Y, want.Y, 1e-5) || !nearF32(got.Z, want.Z, 1e-5) {
+		t.Fatalf("ShadePoint with the light opposite the viewer = %v, want ambient plus diffuse %v", got, want)
 	}
 }
 

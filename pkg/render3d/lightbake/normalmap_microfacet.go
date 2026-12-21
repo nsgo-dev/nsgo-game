@@ -332,7 +332,7 @@ func (s *surface) glossyPdf(n, v, l math3d.Vec3) float32 {
 	return pdf / g
 }
 
-// pbrLobes returns render3d.EvaluatePBR(n, v, l, *m) split into its diffuse term and its glossy terms, GGX specular and clearcoat, for the isotropic materials without rim lighting that the tracer shades; the two add up to EvaluatePBR's result.
+// pbrLobes returns render3d.EvaluatePBR(n, v, l, *m) split into its diffuse term and its glossy terms, GGX specular and clearcoat, for the isotropic materials without rim lighting that the tracer shades; the two add up to surface.evalReflect's result, which is zero for a normal facing away from v.
 func pbrLobes(n, v, l math3d.Vec3, m *render3d.PBRMaterial) (diffuse, glossy math3d.Vec3) {
 	ndotl := n.Dot(l)
 	ndotvRaw := n.Dot(v)

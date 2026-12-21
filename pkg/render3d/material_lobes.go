@@ -160,8 +160,7 @@ func areaLightRadianceLobes(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRM
 	scaled := mat
 	scaled.BaseColor = mat.BaseColor.Scale(1 - ssA*(1-clamp01(mat.Metallic)))
 	lo := areaLightRadiance(l, worldPos, n, v, scaled)
-	ndotvRaw := n.Dot(v)
-	if !l.isActive() || ndotvRaw <= 0 || l.HalfWidth <= 0 || l.HalfHeight <= 0 {
+	if !l.isActive() || l.HalfWidth <= 0 || l.HalfHeight <= 0 {
 		return lo
 	}
 	lightN, right := l.normalizedAreaAxes()
@@ -195,7 +194,7 @@ func areaLightRadianceLobes(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRM
 	var extra math3d.Vec3
 	if sheen {
 		sr := sanitizeUnit(mat.Sheen.Roughness)
-		ndotv := max(ndotvRaw, 1e-4)
+		ndotv := max(n.Dot(v), 1e-4)
 		e := sheenAlbedo(ndotv, sr)
 		if ndotl > 0 {
 			e = max(e, sheenAlbedo(ndotl, sr))
