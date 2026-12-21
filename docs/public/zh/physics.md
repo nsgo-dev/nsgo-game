@@ -125,6 +125,7 @@ _ = topDown.OnWall
 - **接触面分类**：`SlideResult` 返回 `OnFloor`、`OnWall`、`OnCeiling`、`OnLeftWall`、`OnRightWall`、`FloorNormal`、`WallNormal`、`CeilingNormal`、`Travel` 以及按碰撞顺序排列的 `Collisions`。可通过 `MoveOptions.UpX`/`UpY` 与 `FloorMaxAngle` 配置自定义重力方向或可行走坡度上限，或设为 `Mode: MotionFloating` 用于俯视角移动（所有接触均视作墙壁）。
 - **零分配缓冲复用**：`World.MoveAndSlide` 与 `World.MoveAndSlideWith` 复用 `World` 内部暂存切片（会在该 `World` 的下一次调用时覆盖），`CharacterBody.Move` 与 `CharacterBody.MoveWorld` 复用 `CharacterBody` 内部暂存切片。若需跨多次调用保留接触列表，请传入自有结果结构体调用 `World.MoveAndSlideInto`、`World.MoveAndSlideWithInto`、`CharacterBody.MoveInto` 或 `CharacterBody.MoveWorldInto`。
 - **单向物体与碰撞豁免**：任意 `Body`（以及 `World.RigidWorld` 中的静态 `RigidBody`）均可设置 `OneWay = true`，并可选配置 `OneWayNormalX`/`OneWayNormalY`（`Body` 默认沿用 `MoveOptions.Up`，`RigidBody` 默认沿用按 `Angle` 旋转后的局部上方 `(0, -1)`）与 `OneWayMargin`，允许角色从背面穿过、落在阻挡面一侧，并在 `Body.OneWayDrop = true` 时向下穿过。可通过 `World.IgnoreCollision(a, b)`、`World.AllowCollision(a, b)` 与 `World.IsCollisionIgnored(a, b)` 为指定 `Body` 对关闭或恢复碰撞。单向配置与豁免对均完整保存在 `WorldSnapshot` 与 `World.Checksum` 中。
+- **非变更运动测试 `TestMotion` 与单次碰撞移动 `MoveAndCollide`**：调用 `World.TestMotion(body, dx, dy, opts...)` 可在不修改 `body` 的前提下执行脱嵌恢复、可选 `MoveOptions.SafeMargin` 安全间距以及针对 `Bodies`、`RigidWorld` 静态刚体、`Tiles` 与 `TileLayers`（遵循 `IgnoreCollision`、`OneWay` 与复合体子夹具层/传感器）的单次扫掠，返回 `(TestMotionResult, bool)`（包含 `Travel`、`Remainder`、`Recovery`、`SafeFraction`、`UnsafeFraction`、接触点与法线及命中目标）。调用 `World.MoveAndCollide(body, dx, dy, opts...)` 会将 `body` 平移 `Recovery + Travel` 并在首个接触处停止（不滑动），返回与 `TestMotion` 完全一致的 `TestMotionResult`。
 - **`CharacterBody` 集成**：设置 `CharacterBody.World = world` 或调用 `CharacterBody.MoveWorld(world, slopes, platforms, dt)` 后，平台角色会在保留斜坡与移动平台的同时，与门、方块、单向物体及静态刚体正常碰撞。
 
 ## World 空间查询与射线检测
@@ -165,7 +166,13 @@ if hit, ok := world.RaycastFirst(gunPos, targetPos, physics.QueryAll); ok {
 
 `World.Raycast` 按归一化距离 `T`（`[0, 1]`）升序返回线段上的所有命中（同距离时物体排在瓦片之前）；`RaycastFirst` 只返回最近的一个命中。射线可从任一侧命中线段或链，法线朝向射线起点；沿线段方向前进的射线不会命中它。使用 `world.Remove(b)` 可移除物体。
 
-`RigidWorld` 对其刚体（按真实位姿）和 `Tiles` 提供同样的查询：`Raycast(from, to, mask, layerMask)`、`RaycastFirst`、`QueryPoint(x, y, mask, layerMask)` 与 `QueryOverlap(shape, mask, layerMask)`，命中结果会设置 `RigidBody`（见 [2D 刚体](physics2d-rigid.md)）。
+可在 `World` 与 `RigidWorld` 上使用 `RaycastWith` / `RaycastFirstWith`（配合 `RaycastOptions`，以及独立函数 `RaycastShapeWith`）和 `QueryOverlapWith` / `QueryPointWith`（配合 `QueryOptions`）来组合 `QueryMask`、`LayerMask`、`IgnoreBody`/`IgnoreRigidBody`、多物体排除 `ExcludeBodies`/`ExcludeRigidBodies` 以及 `RaycastOptions.HitFromInside`。当 `HitFromInside` 为 `false`（`*With` 射线查询的零值默认；原有 `Raycast`/`RaycastFirst` 仍保持 `HitFromInside: true`）时，会跳过包含射线起点的形状及连续起始实心瓦片，同时正常命中射线沿途从外部进入的目标。`World` 与 `RigidWorld` 的全部重叠、射线与形状投射查询均会同时检查 `Tiles` 与 `TileLayers`（遵循 `TileGridLayers`、`TileGridCellLayers` 与 `TileOneWay`）。
+
+`RigidWorld` 对其刚体（按真实位姿）以及 `Tiles` 和 `TileLayers` 提供同样的查询：`Raycast`、`RaycastFirst`、`RaycastWith`、`RaycastFirstWith`、`QueryPoint`、`QueryPointWith`、`QueryOverlap` 与 `QueryOverlapWith`，命中结果会设置 `RigidBody`（见 [2D 刚体](physics2d-rigid.md)）。
+
+### 触发器间与传感器间重叠
+
+`World.StepTriggers` 除了检测触发器与物体重叠（`Trigger.OnEnter`/`OnStay`/`OnExit`）外，还按 `World.Triggers` 的规范索引顺序检测触发器之间的重叠（遵循 `Layer`/`Mask` 与复合触发器子夹具），触发 `Trigger.OnTriggerEnter`/`OnTriggerStay`/`OnTriggerExit` 回调并记录可通过 `World.TriggerAreaEvents()` 读取的 `TriggerEnter`/`TriggerStay`/`TriggerExit` 事件。在 `RigidWorld` 中，在传感器刚体（或含传感器子夹具的刚体）上设置 `RigidBody.DetectSensors = true` 即可在 `SensorEvents()` 中开启对该传感器与其他传感器重叠的确定性检测（同时继续遵循 `Layer`/`Mask`、`IgnoreCollision` 与 `ShouldCollide`）。
 
 ## 来自 Tiled 的关卡几何
 
@@ -182,11 +189,11 @@ for _, ground := range m.ObjectLayer("collision").PhysicsBodies() {
 
 ### 形状投射（Shape Cast）
 
-沿位移 `(dx, dy)` 扫掠 `Box` 或 `Circle`，计算精确解析碰撞时间（针对物体、旋转 `RigidBody` 以及支持 `TileGridOrigin` 的瓦片网格执行闵可夫斯基和扫掠）：
+沿位移 `(dx, dy)` 扫掠任意 2D `Shape`（`Box`、`Circle`、`Polygon`、`Capsule`、`Segment`、`Chain` 或 `Compound`），计算精确碰撞时间、接触点与单位外法线（盒/圆/OBB 解析扫掠加闵可夫斯基差凸包扫掠，支持链内部顶点防幽灵碰撞以及 `TileGridOrigin`/`TileLayers`）：
 
-- **`World`**：`ShapeCast(shape, dx, dy, mask)` 返回最早命中的 `ShapeCastHit`（包含 `Fraction`、`Point`、`NormalX`/`NormalY`、`Body` 或 `Tile`/`Col`/`Row`/`TileFlags`），`ShapeCastAll` 按 `Fraction` 升序返回全部命中（相同分数时按 `World.Bodies` 顺序物体优先于按 `(Row, Col)` 行主序排列的瓦片）。使用 `ShapeCastLayer`/`ShapeCastAllLayer` 按 `LayerMask` 过滤，或使用 `ShapeCastWith`/`ShapeCastAllWith`（`ShapeCastOptions`）组合 `QueryMask`、`LayerMask` 与 `IgnoreBody`。
-- **`RigidWorld`**：`ShapeCast(shape, dx, dy, layerMask)`、`ShapeCastAll`、`ShapeCastWith` 与 `ShapeCastAllWith` 针对静态、运动学与动态 `*RigidBody`（包含通过 2D 运动分离轴定理精确解算的旋转 OBB）以及 `RigidWorld.Tiles` 扫掠，支持通过 `ShapeCastOptions.IgnoreRigidBody` 忽略指定刚体，并填充 `ShapeCastHit.RigidBody` 或瓦片字段。只有当 `ShapeCastOptions.QueryMask` 包含 `QuerySensors` 时才会命中传感器。
-- **独立接口**：`ShapeCastShape(moving, dx, dy, target)` 直接测试单对形状。初始重叠在 `Fraction == 0` 处返回 `TestShapes` 接触；紧贴墙面或地面平行滑过时不会误卡住。
+- **`World`**：`ShapeCast(shape, dx, dy, mask)` 返回最早命中的 `ShapeCastHit`（包含 `Fraction`、`Point`、`NormalX`/`NormalY`、`Body` 或 `Tile`/`Col`/`Row`/`TileFlags`），`ShapeCastAll` 按 `Fraction` 升序返回全部命中（相同分数时按 `World.Bodies` 顺序物体优先于按 `(Row, Col)` 行主序排列的瓦片）。使用 `ShapeCastLayer`/`ShapeCastAllLayer` 按 `LayerMask` 过滤，或使用 `ShapeCastWith`/`ShapeCastAllWith`（`ShapeCastOptions`）组合 `QueryMask`、`LayerMask`、`IgnoreBody`、`ExcludeBodies` 与 `IgnoreInitialOverlap`。
+- **`RigidWorld`**：`ShapeCast(shape, dx, dy, layerMask)`、`ShapeCastAll`、`ShapeCastWith` 与 `ShapeCastAllWith` 针对静态、运动学与动态 `*RigidBody`（含旋转 OBB、多边形、胶囊体、线段、链与复合体）以及 `RigidWorld.Tiles` / `RigidWorld.TileLayers` 扫掠，支持 `ShapeCastOptions.IgnoreRigidBody`、`ExcludeRigidBodies` 与 `IgnoreInitialOverlap`，并填充 `ShapeCastHit.RigidBody` 或瓦片字段。只有当 `ShapeCastOptions.QueryMask` 包含 `QuerySensors` 时才会命中传感器。
+- **独立接口**：`ShapeCastShape(moving, dx, dy, target)` 直接测试任意一对 2D 形状。初始重叠在 `Fraction == 0` 处返回 `TestShapes` 接触；紧贴墙面、地面或链内部顶点平行滑过时不会误卡住。
 
 ```go
 // 让 16x16 盒体沿瓦片走廊向前扫掠，不会在地板或天花板处卡住。
@@ -264,7 +271,7 @@ rigidWorld.AddTrigger(water)
 
 `World` 与 `RigidWorld` 支持完整的世界状态快照以及跨 CPU 架构（amd64 与 arm64）的比特级确定性：
 
-- **`Save() / Restore(snap) / Checksum()`**：`World.Save()` 返回带版本号的 `WorldSnapshot`（`SnapshotVersion`），完整记录重力、瓦片网格、物体（含定向 `OneWay` 字段）、豁免碰撞对、触发器以及逐触发器的 enter/stay/exit 追踪状态。`RigidWorld.Save()` 返回 `RigidWorldSnapshot`，记录重力、求解器配置、刚体（含待结算的力/力矩累加器、重力缩放标记、`LockRotation`、逐刚体 `AllowSleep`、自定义 `CenterOfMass`、`OneWay` 字段、休眠状态与计时，以及求解器为 `Polygon`、`Capsule`、`Segment`、`Chain` 与 `Compound` 形状旋转所用的局部空间几何）、运动学与传感器标记及运动学目标、豁免碰撞对与进行中的单向穿透对、热启动接触缓存（含复合体子夹具索引）、`*Grid` 类型的 `Tiles` 及其瓦片设置、`ContactEvents` 与 `SensorEvents` 所依据的接触与传感器重叠状态、休眠设置、触发器/区域、关节断裂事件，以及所有内置关节（含绳索/区间模式的 `DistanceJoint`、`SpringJoint`、`RevoluteJoint`、`PrismaticJoint`、`WeldJoint`、`WheelJoint`、`MouseJoint`、`MotorJoint`、`FrictionJoint`、`GearJoint` 与 `PulleyJoint`，及其限位、马达、位置伺服驱动、弹簧、反作用冲量和断裂阈值；详见 [2D 刚体与关节](physics2d-rigid.md)）。
+- **`Save() / Restore(snap) / Checksum()`**：`World.Save()` 返回带版本号的 `WorldSnapshot`（`SnapshotVersion`），完整记录重力、瓦片网格、物体（含定向 `OneWay` 字段）、豁免碰撞对、触发器以及逐触发器的物体与触发器间重叠追踪状态。`RigidWorld.Save()` 返回 `RigidWorldSnapshot`，记录重力、求解器配置、刚体（含待结算的力/力矩累加器、重力缩放标记、`LockRotation`、逐刚体 `AllowSleep`、自定义 `CenterOfMass`、`OneWay` 字段、`DetectSensors`、休眠状态与计时，以及求解器为 `Polygon`、`Capsule`、`Segment`、`Chain` 与 `Compound` 形状旋转所用的局部空间几何）、运动学与传感器标记及运动学目标、豁免碰撞对与进行中的单向穿透对、热启动接触缓存（含复合体子夹具索引）、`*Grid` 类型的 `Tiles` 及其瓦片设置、`ContactEvents` 与 `SensorEvents` 所依据的接触与传感器重叠状态、休眠设置、触发器/区域、关节断裂事件，以及所有内置关节（含绳索/区间模式的 `DistanceJoint`、`SpringJoint`、`RevoluteJoint`、`PrismaticJoint`、`WeldJoint`、`WheelJoint`、`MouseJoint`、`MotorJoint`、`FrictionJoint`、`GearJoint` 与 `PulleyJoint`，及其限位、马达、位置伺服驱动、弹簧、反作用冲量和断裂阈值；详见 [2D 刚体与关节](physics2d-rigid.md)）。
 - **纯文本 JSON 序列化**：`WorldSnapshot` 和 `RigidWorldSnapshot` 可直接使用 `encoding/json` 序列化与反序列化，不使用 `encoding/gob` 或自定义二进制格式。
 - **原地保留指针与回调**：`Restore` 仅按身份匹配当前存活的 `*Body`、`*RigidBody`、`*Trigger` 与 `Joint` 指针——优先使用物体或触发器的非零 `ID`，当 `ID` 为 `0` 时（以及对于关节）使用世界在添加或保存时分配的单调递增内部 ID——绝不按切片索引匹配。在 `Save` 与 `Restore` 之间增删物体、触发器或关节均安全：存活指针会保持各自的状态、`UserData` 与触发器回调（`OnEnter`/`OnStay`/`OnExit`）而不会串用到其他实体，快照中不存在的指针会从世界中移除（分离），而快照中找不到存活指针的条目会分配新实例（`UserData == nil`）。若回滚重新创建了此前被移除的物体或触发器，请为其设置稳定的非零 `ID`（或 `Tag`），并在 `Restore` 后遍历 `World.Bodies` / `RigidWorld.Bodies`（或 `Triggers`）为 `UserData == nil` 的实例重新绑定游戏实体。
 - **跨架构确定性**：所有步进求解器、积分、关节、窄相碰撞与区域计算路径，以及 `SoftWorld` 的 XPBD 步进、`CharacterBody` 移动、`MoveAndSlide` 与瓦片查询，都避免了 arm64 融合乘加（`FMADD`/`FMSUB`）收缩及含 FMA 的标准库超越函数，因此在第 100 步保存、推进到第 200 步、恢复并再次推进到第 200 步时，在 amd64 与 arm64 上都会得到比特完全一致的位置、速度、接触、事件与 `Checksum()` 值。

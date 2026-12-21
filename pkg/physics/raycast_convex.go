@@ -79,13 +79,20 @@ func raycastDisk(fx, fy, dx, dy float64, c vec2, r float64) (rayPiece, bool) {
 
 // raycastHull casts the ray from (fx, fy) along (dx, dy) for t in [0, 1] against a rounded hull. A ray starting inside reports T == 0 with a zero normal, as raycastBox does.
 func raycastHull(fx, fy, dx, dy float64, h *hull) (RaycastHit, bool) {
+	return raycastHullOpt(fx, fy, dx, dy, h, true)
+}
+
+func raycastHullOpt(fx, fy, dx, dy float64, h *hull, hitFromInside bool) (RaycastHit, bool) {
 	if h.r > 0 && h.coreDistance(vec2{fx, fy}) < h.r {
+		if !hitFromInside {
+			return RaycastHit{}, false
+		}
 		return rayStartHit(fx, fy), true
 	}
 	var best rayPiece
 	switch {
 	case h.r == 0 && h.count >= 3:
-		return raycastCorePolygon(fx, fy, dx, dy, h)
+		return raycastCorePolygonOpt(fx, fy, dx, dy, h, hitFromInside)
 	case h.r == 0:
 		// A bare segment.
 		if p, ok := raycastLine(fx, fy, dx, dy, h.v[0], h.v[1]); ok {
@@ -118,8 +125,8 @@ func raycastHull(fx, fy, dx, dy float64, h *hull) (RaycastHit, bool) {
 	return rayHitAt(fx, fy, dx, dy, best), true
 }
 
-// raycastCorePolygon clips the ray against every face of a sharp convex polygon (Cyrus-Beck).
-func raycastCorePolygon(fx, fy, dx, dy float64, h *hull) (RaycastHit, bool) {
+// raycastCorePolygonOpt clips the ray against every face of a sharp convex polygon (Cyrus-Beck).
+func raycastCorePolygonOpt(fx, fy, dx, dy float64, h *hull, hitFromInside bool) (RaycastHit, bool) {
 	tNear, tFar := math.Inf(-1), math.Inf(1)
 	var nx, ny float64
 	for i := range h.count {
@@ -145,7 +152,7 @@ func raycastCorePolygon(fx, fy, dx, dy float64, h *hull) (RaycastHit, bool) {
 		return RaycastHit{}, false
 	}
 	if tNear < 0 {
-		if tFar == 0 {
+		if tFar == 0 || !hitFromInside {
 			return RaycastHit{}, false
 		}
 		return rayStartHit(fx, fy), true

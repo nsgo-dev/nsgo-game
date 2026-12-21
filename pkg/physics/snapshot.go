@@ -8,8 +8,8 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// SnapshotVersion is the schema version stored in WorldSnapshot and RigidWorldSnapshot. Version 2 added the kinematic and sensor flags, kinematic targets, Tiles and their settings, the contact and sensor overlap state, tile entries in the contact cache and a grid's origin; version 3 added InternalID on bodies, triggers and joints so Restore matches handles strictly by identity instead of slice index; version 4 added Substeps on RigidWorldSnapshot for the substepped soft-constraint solver; version 5 added EnablePositionCleanup on RigidWorldSnapshot and Softness on distance and revolute joints; version 6 added MotorJoint, FrictionJoint, GearJoint, PulleyJoint, and position spring drives on RevoluteJoint and PrismaticJoint; version 7 added ShapeCompound and per-child warm-start cache indices (ChildA, ChildB) on RigidContactSnapshot; version 8 added RigidBody LockRotation, AllowSleep, custom CenterOfMass, directional OneWay normal/margin (on both RigidBody and Body), pair collision exceptions (IgnoredPairs), and RigidWorld one-way pass-through tracking (OneWayPassThrough). Restore still reads version 1 through 7 snapshots and refuses any other version, so an older build refuses a newer snapshot instead of dropping what it cannot read.
-const SnapshotVersion = 8
+// SnapshotVersion is the schema version stored in WorldSnapshot and RigidWorldSnapshot. Version 2 added the kinematic and sensor flags, kinematic targets, Tiles and their settings, the contact and sensor overlap state, tile entries in the contact cache and a grid's origin; version 3 added InternalID on bodies, triggers and joints so Restore matches handles strictly by identity instead of slice index; version 4 added Substeps on RigidWorldSnapshot for the substepped soft-constraint solver; version 5 added EnablePositionCleanup on RigidWorldSnapshot and Softness on distance and revolute joints; version 6 added MotorJoint, FrictionJoint, GearJoint, PulleyJoint, and position spring drives on RevoluteJoint and PrismaticJoint; version 7 added ShapeCompound and per-child warm-start cache indices (ChildA, ChildB) on RigidContactSnapshot; version 8 added RigidBody LockRotation, AllowSleep, custom CenterOfMass, directional OneWay normal/margin (on both RigidBody and Body), pair collision exceptions (IgnoredPairs), and RigidWorld one-way pass-through tracking (OneWayPassThrough); version 9 added RigidBody.DetectSensors and WorldSnapshot.TriggerAreaActive. Restore still reads version 1 through 8 snapshots and refuses any other version, so an older build refuses a newer snapshot instead of dropping what it cannot read.
+const SnapshotVersion = 9
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
@@ -59,6 +59,13 @@ type WorldTriggerActiveSnapshot struct {
 	TriggerIndex int            `json:"triggerIndex"`
 	BodyIndices  []int          `json:"bodyIndices,omitempty"`
 	Detached     []BodySnapshot `json:"detached,omitempty"`
+}
+
+// WorldTriggerAreaActiveSnapshot records one active trigger-to-trigger overlap pair tracked in World.
+// TriggerAIndex and TriggerBIndex index into WorldSnapshot.Triggers.
+type WorldTriggerAreaActiveSnapshot struct {
+	TriggerAIndex int `json:"triggerAIndex"`
+	TriggerBIndex int `json:"triggerBIndex"`
 }
 
 // GridSnapshot is a JSON-serializable snapshot of a *Grid tile grid.
@@ -115,14 +122,15 @@ func restoreGrid(tiles TileGrid, gs *GridSnapshot) TileGrid {
 // including all bodies, triggers, private trigger enter/stay/exit tracking,
 // gravity, and any *Grid tilemap. It marshals cleanly with encoding/json.
 type WorldSnapshot struct {
-	Version       int                          `json:"version"`
-	GravityX      float32                      `json:"gravityX"`
-	GravityY      float32                      `json:"gravityY"`
-	Bodies        []BodySnapshot               `json:"bodies,omitempty"`
-	Triggers      []TriggerSnapshot            `json:"triggers,omitempty"`
-	TriggerActive []WorldTriggerActiveSnapshot `json:"triggerActive,omitempty"`
-	IgnoredPairs  []IgnoredPairSnapshot        `json:"ignoredPairs,omitempty"`
-	Grid          *GridSnapshot                `json:"grid,omitempty"`
+	Version           int                              `json:"version"`
+	GravityX          float32                          `json:"gravityX"`
+	GravityY          float32                          `json:"gravityY"`
+	Bodies            []BodySnapshot                   `json:"bodies,omitempty"`
+	Triggers          []TriggerSnapshot                `json:"triggers,omitempty"`
+	TriggerActive     []WorldTriggerActiveSnapshot     `json:"triggerActive,omitempty"`
+	TriggerAreaActive []WorldTriggerAreaActiveSnapshot `json:"triggerAreaActive,omitempty"`
+	IgnoredPairs      []IgnoredPairSnapshot            `json:"ignoredPairs,omitempty"`
+	Grid              *GridSnapshot                    `json:"grid,omitempty"`
 }
 
 // RigidBodySnapshot captures the complete public and private simulation state of one RigidBody.
@@ -172,12 +180,13 @@ type RigidBodySnapshot struct {
 	// SleepTime is how long, in seconds, the body has moved slower than the sleep thresholds.
 	SleepTime float64 `json:"sleepTime,omitempty"`
 	// RestValid reports that (RestX, RestY, RestAngle) is the pose the body ended its last step with, which tells the next step whether it was moved by hand.
-	RestValid bool    `json:"restValid,omitempty"`
-	RestX     float32 `json:"restX,omitempty"`
-	RestY     float32 `json:"restY,omitempty"`
-	RestAngle float32 `json:"restAngle,omitempty"`
-	Kinematic bool    `json:"kinematic,omitempty"`
-	Sensor    bool    `json:"sensor,omitempty"`
+	RestValid     bool    `json:"restValid,omitempty"`
+	RestX         float32 `json:"restX,omitempty"`
+	RestY         float32 `json:"restY,omitempty"`
+	RestAngle     float32 `json:"restAngle,omitempty"`
+	Kinematic     bool    `json:"kinematic,omitempty"`
+	Sensor        bool    `json:"sensor,omitempty"`
+	DetectSensors bool    `json:"detectSensors,omitempty"`
 	// TargetPending reports a pose (TargetX, TargetY, TargetAngle) that SetTargetPose asked the next Step to reach.
 	TargetPending bool    `json:"targetPending,omitempty"`
 	TargetX       float32 `json:"targetX,omitempty"`
@@ -484,23 +493,28 @@ func snapshotTrigger(tr *Trigger) TriggerSnapshot {
 }
 
 func applyTriggerSnapshot(dst *Trigger, src TriggerSnapshot) {
-	onEnter, onStay, onExit, ud := dst.OnEnter, dst.OnStay, dst.OnExit, dst.UserData
+	onEnter, onStay, onExit := dst.OnEnter, dst.OnStay, dst.OnExit
+	onTrEnter, onTrStay, onTrExit := dst.OnTriggerEnter, dst.OnTriggerStay, dst.OnTriggerExit
+	ud := dst.UserData
 	var internalID uint64
 	if src.ID == 0 {
 		internalID = src.InternalID
 	}
 	*dst = Trigger{
-		ID:         src.ID,
-		Tag:        src.Tag,
-		Shape:      cloneShape(src.Shape),
-		Layer:      src.Layer,
-		Mask:       src.Mask,
-		OnEnter:    onEnter,
-		OnStay:     onStay,
-		OnExit:     onExit,
-		Area:       src.Area,
-		UserData:   ud,
-		internalID: internalID,
+		ID:             src.ID,
+		Tag:            src.Tag,
+		Shape:          cloneShape(src.Shape),
+		Layer:          src.Layer,
+		Mask:           src.Mask,
+		OnEnter:        onEnter,
+		OnStay:         onStay,
+		OnExit:         onExit,
+		OnTriggerEnter: onTrEnter,
+		OnTriggerStay:  onTrStay,
+		OnTriggerExit:  onTrExit,
+		Area:           src.Area,
+		UserData:       ud,
+		internalID:     internalID,
 	}
 }
 
@@ -527,11 +541,15 @@ func (w *World) Save() WorldSnapshot {
 	}
 
 	trigPtrs := make([]*Trigger, 0, len(w.Triggers))
+	trigIdx := make(map[*Trigger]int, len(w.Triggers))
 	for _, tr := range w.Triggers {
 		if tr == nil {
 			continue
 		}
 		w.ensureTriggerID(tr)
+		if _, dup := trigIdx[tr]; !dup {
+			trigIdx[tr] = len(trigPtrs)
+		}
 		trigPtrs = append(trigPtrs, tr)
 		snap.Triggers = append(snap.Triggers, snapshotTrigger(tr))
 	}
@@ -561,6 +579,19 @@ func (w *World) Save() WorldSnapshot {
 			}
 			if len(entry.BodyIndices) > 0 {
 				snap.TriggerActive = append(snap.TriggerActive, entry)
+			}
+		}
+	}
+
+	if len(w.triggerAreaActive) > 0 {
+		for _, pair := range w.triggerAreaActive {
+			ia, okA := trigIdx[pair[0]]
+			ib, okB := trigIdx[pair[1]]
+			if okA && okB && ia != ib {
+				snap.TriggerAreaActive = append(snap.TriggerAreaActive, WorldTriggerAreaActiveSnapshot{
+					TriggerAIndex: ia,
+					TriggerBIndex: ib,
+				})
 			}
 		}
 	}
@@ -615,6 +646,13 @@ func (w *World) Restore(snap WorldSnapshot) error {
 			if err := validateShapeSnapshot(det.Shape, fmt.Sprintf("triggerActive[%d].detached[%d].shape", i, j)); err != nil {
 				return err
 			}
+		}
+	}
+	for i, taa := range snap.TriggerAreaActive {
+		if taa.TriggerAIndex < 0 || taa.TriggerAIndex >= len(snap.Triggers) ||
+			taa.TriggerBIndex < 0 || taa.TriggerBIndex >= len(snap.Triggers) ||
+			taa.TriggerAIndex == taa.TriggerBIndex {
+			return fmt.Errorf("physics: triggerAreaActive[%d] has out-of-range triggers %d and %d", i, taa.TriggerAIndex, taa.TriggerBIndex)
 		}
 	}
 
@@ -722,6 +760,14 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		}
 	}
 
+	var restoredAreaActive [][2]*Trigger
+	if len(snap.TriggerAreaActive) > 0 {
+		restoredAreaActive = make([][2]*Trigger, len(snap.TriggerAreaActive))
+		for i, taa := range snap.TriggerAreaActive {
+			restoredAreaActive[i] = [2]*Trigger{restoredTriggers[taa.TriggerAIndex], restoredTriggers[taa.TriggerBIndex]}
+		}
+	}
+
 	var restoredIgnored map[[2]*Body]struct{}
 	if len(snap.IgnoredPairs) > 0 {
 		restoredIgnored = make(map[[2]*Body]struct{}, len(snap.IgnoredPairs)*2)
@@ -737,6 +783,8 @@ func (w *World) Restore(snap WorldSnapshot) error {
 	w.Bodies = restoredBodies
 	w.Triggers = restoredTriggers
 	w.triggerActive = restoredActive
+	w.triggerAreaActive = restoredAreaActive
+	w.triggerAreaEvents = w.triggerAreaEvents[:0]
 	w.userIgnored = restoredIgnored
 
 	if snap.Grid != nil {
@@ -871,6 +919,7 @@ func snapshotRigidBody(b *RigidBody) RigidBodySnapshot {
 		RestAngle:          b.restAngle,
 		Kinematic:          b.Kinematic,
 		Sensor:             b.Sensor,
+		DetectSensors:      b.DetectSensors,
 		LockRotation:       b.LockRotation,
 		AllowSleep:         b.AllowSleep,
 		AllowSleepSet:      b.allowSleepSet,
@@ -969,6 +1018,7 @@ func applyRigidBodySnapshot(dst *RigidBody, src RigidBodySnapshot, snapVersion i
 		restAngle:          src.RestAngle,
 		Kinematic:          src.Kinematic,
 		Sensor:             src.Sensor,
+		DetectSensors:      src.DetectSensors,
 		targetPending:      src.TargetPending,
 		targetDriven:       src.TargetDriven,
 		internalID:         internalID,
@@ -3423,6 +3473,10 @@ func hashRigidBody(h *detmath.Hasher, b *RigidBody) {
 		h.WriteFloat32(b.OneWayNormalX)
 		h.WriteFloat32(b.OneWayNormalY)
 		h.WriteFloat32(b.OneWayMargin)
+	}
+	if b.DetectSensors {
+		h.WriteString("rigid.detect-sensors")
+		h.WriteBool(true)
 	}
 	// Shape-derived state is hashed only when it carries information beyond the fields above, so Box and Circle bodies with derived inertia keep the digest they had before free shapes existed.
 	if !b.hasLocal && b.derivedInertia == b.Inertia {

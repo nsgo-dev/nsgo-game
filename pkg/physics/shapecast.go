@@ -33,12 +33,19 @@ type ShapeCastHit struct {
 type ShapeCastOptions struct {
 	// QueryMask selects which target kinds (bodies, solid tiles, one-way tiles, and in a RigidWorld sensors) to inspect. Zero defaults to QueryAll, which leaves sensors out.
 	QueryMask QueryMask
-	// LayerMask filters bodies by their Layer bitmask. Zero defaults to LayerAll.
+	// LayerMask filters bodies and TileLayers by their Layer bitmask. Zero defaults to LayerAll.
 	LayerMask LayerMask
 	// IgnoreBody optionally excludes one World body from the cast.
 	IgnoreBody *Body
 	// IgnoreRigidBody optionally excludes one RigidWorld body from the cast.
 	IgnoreRigidBody *RigidBody
+	// ExcludeBodies optionally excludes additional World bodies from the cast.
+	ExcludeBodies []*Body
+	// ExcludeRigidBodies optionally excludes additional RigidWorld bodies from the cast.
+	ExcludeRigidBodies []*RigidBody
+	// IgnoreInitialOverlap, when true, skips target shapes and tiles that already overlap the cast shape at Fraction == 0
+	// while still reporting targets entered further along the displacement.
+	IgnoreInitialOverlap bool
 }
 
 func shapeValid2D(s Shape) bool {
@@ -142,10 +149,10 @@ func (w *World) ShapeCastWith(shape Shape, dx, dy float32, opts ShapeCastOptions
 
 	if mask&QueryBodies != 0 {
 		for _, b := range w.Bodies {
-			if b == nil || b == opts.IgnoreBody || !shapeValid2D(b.Shape) {
+			if bodyExcludedWith(b, opts.IgnoreBody, opts.ExcludeBodies) || !shapeValid2D(b.Shape) {
 				continue
 			}
-			if h, ok := sweepShapeVsWorldBody(shape, fx, fy, b, layerMask); ok {
+			if h, ok := sweepShapeVsWorldBodyOpt(shape, fx, fy, b, layerMask, opts.IgnoreInitialOverlap); ok {
 				if !hasBest || h.Fraction < best.Fraction {
 					h.Body = b
 					best = h
@@ -156,12 +163,28 @@ func (w *World) ShapeCastWith(shape Shape, dx, dy float32, opts ShapeCastOptions
 		}
 	}
 
-	if w.Tiles != nil && mask&(QueryTiles|QueryOneWay) != 0 {
-		if th, ok := sweepTilesFirst(shape, fx, fy, w.Tiles, mask, maxT); ok {
-			if !hasBest || th.Fraction < best.Fraction {
-				best = th
-				hasBest = true
+	if mask&(QueryTiles|QueryOneWay) != 0 {
+		checkGrid := func(g TileGrid) {
+			if th, ok := sweepTilesFirstOpt(shape, fx, fy, g, layerMask, mask, maxT, opts.IgnoreInitialOverlap); ok {
+				if !hasBest || th.Fraction < best.Fraction {
+					best = th
+					hasBest = true
+					maxT = float64(th.Fraction)
+				}
 			}
+		}
+		if w.Tiles != nil {
+			checkGrid(w.Tiles)
+		}
+		for _, g := range w.TileLayers {
+			if g == nil {
+				continue
+			}
+			gl, _ := tileGridLayers(g, 0, 0)
+			if (effectiveLayer(gl) & layerMask) == 0 {
+				continue
+			}
+			checkGrid(g)
 		}
 	}
 
@@ -170,7 +193,7 @@ func (w *World) ShapeCastWith(shape Shape, dx, dy float32, opts ShapeCastOptions
 
 // ShapeCastAllWith sweeps shape by (dx, dy) against targets in w matching opts and returns
 // every hit sorted by ascending Fraction in [0, 1]. Equal fractions keep bodies (in World.Bodies
-// order) before tiles (in row-major Row, Col order).
+// order) before tiles (from Tiles then TileLayers, in row-major Row, Col order).
 func (w *World) ShapeCastAllWith(shape Shape, dx, dy float32, opts ShapeCastOptions) []ShapeCastHit {
 	if w == nil || !shapeValid2D(shape) || !isFinite32(dx) || !isFinite32(dy) {
 		return nil
@@ -185,19 +208,30 @@ func (w *World) ShapeCastAllWith(shape Shape, dx, dy float32, opts ShapeCastOpti
 	var hits []ShapeCastHit
 	if mask&QueryBodies != 0 {
 		for _, b := range w.Bodies {
-			if b == nil || b == opts.IgnoreBody || !shapeValid2D(b.Shape) {
+			if bodyExcludedWith(b, opts.IgnoreBody, opts.ExcludeBodies) || !shapeValid2D(b.Shape) {
 				continue
 			}
-			if h, ok := sweepShapeVsWorldBody(shape, fx, fy, b, layerMask); ok {
+			if h, ok := sweepShapeVsWorldBodyOpt(shape, fx, fy, b, layerMask, opts.IgnoreInitialOverlap); ok {
 				h.Body = b
 				hits = append(hits, h)
 			}
 		}
 	}
 
-	if w.Tiles != nil && mask&(QueryTiles|QueryOneWay) != 0 {
-		tileHits := sweepTilesAll(shape, fx, fy, w.Tiles, mask)
-		hits = append(hits, tileHits...)
+	if mask&(QueryTiles|QueryOneWay) != 0 {
+		if w.Tiles != nil {
+			hits = append(hits, sweepTilesAllOpt(shape, fx, fy, w.Tiles, layerMask, mask, opts.IgnoreInitialOverlap)...)
+		}
+		for _, g := range w.TileLayers {
+			if g == nil {
+				continue
+			}
+			gl, _ := tileGridLayers(g, 0, 0)
+			if (effectiveLayer(gl) & layerMask) == 0 {
+				continue
+			}
+			hits = append(hits, sweepTilesAllOpt(shape, fx, fy, g, layerMask, mask, opts.IgnoreInitialOverlap)...)
+		}
 	}
 
 	slices.SortStableFunc(hits, func(a, b ShapeCastHit) int {
@@ -216,7 +250,7 @@ func (w *RigidWorld) ShapeCastAll(shape Shape, dx, dy float32, layerMask LayerMa
 	return w.ShapeCastAllWith(shape, dx, dy, ShapeCastOptions{LayerMask: layerMask})
 }
 
-// ShapeCastWith sweeps shape by (dx, dy) against the bodies and tiles of w matching opts and returns the earliest hit. opts.QueryMask selects targets as RigidWorld's other queries do: QueryBodies the bodies that are not sensors, QuerySensors the sensors, and QueryTiles and QueryOneWay the tiles, with zero meaning QueryAll, which leaves sensors out. Ties break in RigidWorld.Bodies order, and a body wins over a tile.
+// ShapeCastWith sweeps shape by (dx, dy) against the bodies and tiles (including TileLayers) of w matching opts and returns the earliest hit. opts.QueryMask selects targets as RigidWorld's other queries do: QueryBodies the bodies that are not sensors, QuerySensors the sensors, and QueryTiles and QueryOneWay the tiles, with zero meaning QueryAll, which leaves sensors out. Ties break in RigidWorld.Bodies order, and a body wins over a tile.
 func (w *RigidWorld) ShapeCastWith(shape Shape, dx, dy float32, opts ShapeCastOptions) (ShapeCastHit, bool) {
 	if w == nil || !shapeValid2D(shape) || !isFinite32(dx) || !isFinite32(dy) {
 		return ShapeCastHit{}, false
@@ -232,10 +266,10 @@ func (w *RigidWorld) ShapeCastWith(shape Shape, dx, dy float32, opts ShapeCastOp
 	hasBest := false
 	maxT := 1.0
 	for _, b := range w.Bodies {
-		if b == opts.IgnoreRigidBody || !queryMatches(b, mask, layerMask) || !shapeValid2D(b.Shape) {
+		if rigidBodyExcludedWith(b, opts.IgnoreRigidBody, opts.ExcludeRigidBodies) || !queryMatches(b, mask, layerMask) || !shapeValid2D(b.Shape) {
 			continue
 		}
-		if h, ok := sweepShapeVsRigidBodyFiltered(shape, fx, fy, b, mask, layerMask); ok {
+		if h, ok := sweepShapeVsRigidBodyFilteredOpt(shape, fx, fy, b, mask, layerMask, opts.IgnoreInitialOverlap); ok {
 			if !hasBest || h.Fraction < best.Fraction {
 				h.RigidBody = b
 				best = h
@@ -244,16 +278,32 @@ func (w *RigidWorld) ShapeCastWith(shape Shape, dx, dy float32, opts ShapeCastOp
 			}
 		}
 	}
-	if w.Tiles != nil && mask&(QueryTiles|QueryOneWay) != 0 {
-		if th, ok := sweepTilesFirst(shape, fx, fy, w.Tiles, mask, maxT); ok && (!hasBest || th.Fraction < best.Fraction) {
-			best = th
-			hasBest = true
+	if mask&(QueryTiles|QueryOneWay) != 0 {
+		checkGrid := func(g TileGrid) {
+			if th, ok := sweepTilesFirstOpt(shape, fx, fy, g, layerMask, mask, maxT, opts.IgnoreInitialOverlap); ok && (!hasBest || th.Fraction < best.Fraction) {
+				best = th
+				hasBest = true
+				maxT = float64(th.Fraction)
+			}
+		}
+		if w.Tiles != nil {
+			checkGrid(w.Tiles)
+		}
+		for _, g := range w.TileLayers {
+			if g == nil {
+				continue
+			}
+			gl, _ := tileGridLayers(g, 0, 0)
+			if (effectiveLayer(gl) & layerMask) == 0 {
+				continue
+			}
+			checkGrid(g)
 		}
 	}
 	return best, hasBest
 }
 
-// ShapeCastAllWith sweeps shape by (dx, dy) against the bodies and tiles of w matching opts, selected as ShapeCastWith selects them, and returns all hits sorted by ascending Fraction in [0, 1]. Equal fractions keep bodies, in RigidWorld.Bodies order, before tiles, in row-major order.
+// ShapeCastAllWith sweeps shape by (dx, dy) against the bodies and tiles (including TileLayers) of w matching opts, selected as ShapeCastWith selects them, and returns all hits sorted by ascending Fraction in [0, 1]. Equal fractions keep bodies, in RigidWorld.Bodies order, before tiles, in row-major order.
 func (w *RigidWorld) ShapeCastAllWith(shape Shape, dx, dy float32, opts ShapeCastOptions) []ShapeCastHit {
 	if w == nil || !shapeValid2D(shape) || !isFinite32(dx) || !isFinite32(dy) {
 		return nil
@@ -267,16 +317,28 @@ func (w *RigidWorld) ShapeCastAllWith(shape Shape, dx, dy float32, opts ShapeCas
 
 	var hits []ShapeCastHit
 	for _, b := range w.Bodies {
-		if b == opts.IgnoreRigidBody || !queryMatches(b, mask, layerMask) || !shapeValid2D(b.Shape) {
+		if rigidBodyExcludedWith(b, opts.IgnoreRigidBody, opts.ExcludeRigidBodies) || !queryMatches(b, mask, layerMask) || !shapeValid2D(b.Shape) {
 			continue
 		}
-		if h, ok := sweepShapeVsRigidBodyFiltered(shape, fx, fy, b, mask, layerMask); ok {
+		if h, ok := sweepShapeVsRigidBodyFilteredOpt(shape, fx, fy, b, mask, layerMask, opts.IgnoreInitialOverlap); ok {
 			h.RigidBody = b
 			hits = append(hits, h)
 		}
 	}
-	if w.Tiles != nil && mask&(QueryTiles|QueryOneWay) != 0 {
-		hits = append(hits, sweepTilesAll(shape, fx, fy, w.Tiles, mask)...)
+	if mask&(QueryTiles|QueryOneWay) != 0 {
+		if w.Tiles != nil {
+			hits = append(hits, sweepTilesAllOpt(shape, fx, fy, w.Tiles, layerMask, mask, opts.IgnoreInitialOverlap)...)
+		}
+		for _, g := range w.TileLayers {
+			if g == nil {
+				continue
+			}
+			gl, _ := tileGridLayers(g, 0, 0)
+			if (effectiveLayer(gl) & layerMask) == 0 {
+				continue
+			}
+			hits = append(hits, sweepTilesAllOpt(shape, fx, fy, g, layerMask, mask, opts.IgnoreInitialOverlap)...)
+		}
 	}
 	slices.SortStableFunc(hits, func(a, b ShapeCastHit) int {
 		return cmp.Compare(a.Fraction, b.Fraction)
@@ -284,7 +346,7 @@ func (w *RigidWorld) ShapeCastAllWith(shape Shape, dx, dy float32, opts ShapeCas
 	return hits
 }
 
-func sweepShapeVsWorldBody(moving Shape, dx, dy float64, b *Body, layerMask LayerMask) (ShapeCastHit, bool) {
+func sweepShapeVsWorldBodyOpt(moving Shape, dx, dy float64, b *Body, layerMask LayerMask, ignoreInitialOverlap bool) (ShapeCastHit, bool) {
 	if b.Shape.Kind == ShapeCompound && b.Shape.Compound != nil {
 		var best ShapeCastHit
 		found := false
@@ -293,7 +355,7 @@ func sweepShapeVsWorldBody(moving Shape, dx, dy float64, b *Body, layerMask Laye
 			if ch.Shape.Empty() || (childEffectiveLayer(ch.Layer, b.Layer)&layerMask) == 0 {
 				continue
 			}
-			if h, ok := sweepShapeVsShape(moving, dx, dy, ch.LocalShape()); ok && (!found || h.Fraction < best.Fraction) {
+			if h, ok := sweepShapeVsShapeOpt(moving, dx, dy, ch.LocalShape(), ignoreInitialOverlap); ok && (!found || h.Fraction < best.Fraction) {
 				best, found = h, true
 			}
 		}
@@ -302,12 +364,19 @@ func sweepShapeVsWorldBody(moving Shape, dx, dy float64, b *Body, layerMask Laye
 	if (b.layer() & layerMask) == 0 {
 		return ShapeCastHit{}, false
 	}
-	return sweepShapeVsShape(moving, dx, dy, b.Shape)
+	return sweepShapeVsShapeOpt(moving, dx, dy, b.Shape, ignoreInitialOverlap)
 }
 
 func sweepShapeVsShape(moving Shape, dx, dy float64, target Shape) (ShapeCastHit, bool) {
+	return sweepShapeVsShapeOpt(moving, dx, dy, target, false)
+}
+
+func sweepShapeVsShapeOpt(moving Shape, dx, dy float64, target Shape, ignoreInitialOverlap bool) (ShapeCastHit, bool) {
 	if moving.Kind == ShapeCompound {
 		if moving.Compound == nil {
+			return ShapeCastHit{}, false
+		}
+		if ignoreInitialOverlap && TestShapes(moving, target).Hit {
 			return ShapeCastHit{}, false
 		}
 		var best ShapeCastHit
@@ -317,7 +386,7 @@ func sweepShapeVsShape(moving Shape, dx, dy float64, target Shape) (ShapeCastHit
 			if ch.Shape.Empty() {
 				continue
 			}
-			if h, ok := sweepShapeVsShape(ch.LocalShape(), dx, dy, target); ok && (!found || h.Fraction < best.Fraction) {
+			if h, ok := sweepShapeVsShapeOpt(ch.LocalShape(), dx, dy, target, ignoreInitialOverlap); ok && (!found || h.Fraction < best.Fraction) {
 				best, found = h, true
 			}
 		}
@@ -334,7 +403,7 @@ func sweepShapeVsShape(moving Shape, dx, dy float64, target Shape) (ShapeCastHit
 			if ch.Shape.Empty() {
 				continue
 			}
-			if h, ok := sweepShapeVsShape(moving, dx, dy, ch.LocalShape()); ok && (!found || h.Fraction < best.Fraction) {
+			if h, ok := sweepShapeVsShapeOpt(moving, dx, dy, ch.LocalShape(), ignoreInitialOverlap); ok && (!found || h.Fraction < best.Fraction) {
 				best, found = h, true
 			}
 		}
@@ -344,23 +413,26 @@ func sweepShapeVsShape(moving Shape, dx, dy float64, target Shape) (ShapeCastHit
 	case ShapeBox:
 		switch target.Kind {
 		case ShapeBox:
-			return sweepBoxVsBox2D(moving.Box, dx, dy, target.Box)
+			return sweepBoxVsBox2D(moving.Box, dx, dy, target.Box, ignoreInitialOverlap)
 		case ShapeCircle:
-			return sweepBoxVsCircle2D(moving.Box, dx, dy, target.Circle)
+			return sweepBoxVsCircle2D(moving.Box, dx, dy, target.Circle, ignoreInitialOverlap)
 		}
 	case ShapeCircle:
 		switch target.Kind {
 		case ShapeBox:
-			return sweepCircleVsBox2D(moving.Circle, dx, dy, target.Box)
+			return sweepCircleVsBox2D(moving.Circle, dx, dy, target.Box, ignoreInitialOverlap)
 		case ShapeCircle:
-			return sweepCircleVsCircle2D(moving.Circle, dx, dy, target.Circle)
+			return sweepCircleVsCircle2D(moving.Circle, dx, dy, target.Circle, ignoreInitialOverlap)
 		}
 	}
-	return sweepGeneralShapeVsShape(moving, dx, dy, target)
+	return sweepGeneralShapeVsShapeOpt(moving, dx, dy, target, ignoreInitialOverlap)
 }
 
-func sweepGeneralShapeVsShape(moving Shape, dx, dy float64, target Shape) (ShapeCastHit, bool) {
+func sweepGeneralShapeVsShapeOpt(moving Shape, dx, dy float64, target Shape, ignoreInitialOverlap bool) (ShapeCastHit, bool) {
 	if c := TestShapes(moving, target); c.Hit {
+		if ignoreInitialOverlap {
+			return ShapeCastHit{}, false
+		}
 		return ShapeCastHit{
 			Fraction: 0,
 			Point:    core.Point{X: core.Points(c.PointX), Y: core.Points(c.PointY)},
@@ -371,6 +443,34 @@ func sweepGeneralShapeVsShape(moving Shape, dx, dy float64, target Shape) (Shape
 	dLen := detmath.Hypot(dx, dy)
 	if dLen == 0 {
 		return ShapeCastHit{}, false
+	}
+	if moving.Kind == ShapeSegment || moving.Kind == ShapeChain {
+		if target.Kind == ShapeSegment || target.Kind == ShapeChain {
+			return ShapeCastHit{}, false
+		}
+		hb, ok := shapeHull(target)
+		if !ok || !hb.hasArea() {
+			return ShapeCastHit{}, false
+		}
+		sh := sweepHullVsShape(&hb, moving, -dx, -dy, dLen, slideOneWaySpec{})
+		if !sh.hit {
+			return ShapeCastHit{}, false
+		}
+		nx, ny := float32(-sh.nx), float32(-sh.ny)
+		if nx == 0 {
+			nx = 0
+		}
+		if ny == 0 {
+			ny = 0
+		}
+		px := sh.posX + float64(dx*sh.t)
+		py := sh.posY + float64(dy*sh.t)
+		return ShapeCastHit{
+			Fraction: float32(sh.t),
+			Point:    core.Point{X: core.Points(px), Y: core.Points(py)},
+			NormalX:  nx,
+			NormalY:  ny,
+		}, true
 	}
 	ha, ok := shapeHull(moving)
 	if !ok || !ha.hasArea() {
@@ -395,7 +495,7 @@ func sweepGeneralShapeVsShape(moving Shape, dx, dy float64, target Shape) (Shape
 	}, true
 }
 
-func sweepShapeVsRigidBodyFiltered(moving Shape, dx, dy float64, b *RigidBody, mask QueryMask, layerMask LayerMask) (ShapeCastHit, bool) {
+func sweepShapeVsRigidBodyFilteredOpt(moving Shape, dx, dy float64, b *RigidBody, mask QueryMask, layerMask LayerMask, ignoreInitialOverlap bool) (ShapeCastHit, bool) {
 	if !isFinite32(b.X) || !isFinite32(b.Y) || !isFinite32(b.Angle) {
 		return ShapeCastHit{}, false
 	}
@@ -412,16 +512,16 @@ func sweepShapeVsRigidBodyFiltered(moving Shape, dx, dy float64, b *RigidBody, m
 				continue
 			}
 			ws := c.WorldShape(float32(px), float32(py), float32(ang))
-			if h, ok := sweepShapeVsShape(moving, dx, dy, ws); ok && (!found || h.Fraction < best.Fraction) {
+			if h, ok := sweepShapeVsShapeOpt(moving, dx, dy, ws, ignoreInitialOverlap); ok && (!found || h.Fraction < best.Fraction) {
 				best, found = h, true
 			}
 		}
 		return best, found
 	}
-	return sweepShapeVsRigidBody(moving, dx, dy, b)
+	return sweepShapeVsRigidBodyOpt(moving, dx, dy, b, ignoreInitialOverlap)
 }
 
-func sweepShapeVsRigidBody(moving Shape, dx, dy float64, b *RigidBody) (ShapeCastHit, bool) {
+func sweepShapeVsRigidBodyOpt(moving Shape, dx, dy float64, b *RigidBody, ignoreInitialOverlap bool) (ShapeCastHit, bool) {
 	if !isFinite32(b.X) || !isFinite32(b.Y) || !isFinite32(b.Angle) {
 		return ShapeCastHit{}, false
 	}
@@ -432,7 +532,7 @@ func sweepShapeVsRigidBody(moving Shape, dx, dy float64, b *RigidBody) (ShapeCas
 			return ShapeCastHit{}, false
 		}
 		c := Circle{X: b.X, Y: b.Y, R: r}
-		return sweepShapeVsShape(moving, dx, dy, CircleShape(c))
+		return sweepShapeVsShapeOpt(moving, dx, dy, CircleShape(c), ignoreInitialOverlap)
 	case ShapeBox:
 		w, h := b.Shape.Box.W, b.Shape.Box.H
 		if !isFinite32(w) || !isFinite32(h) || w <= 0 || h <= 0 {
@@ -440,27 +540,30 @@ func sweepShapeVsRigidBody(moving Shape, dx, dy float64, b *RigidBody) (ShapeCas
 		}
 		if b.Angle == 0 {
 			box := Box{X: b.X - float32(w*0.5), Y: b.Y - float32(h*0.5), W: w, H: h}
-			return sweepShapeVsShape(moving, dx, dy, BoxShape(box))
+			return sweepShapeVsShapeOpt(moving, dx, dy, BoxShape(box), ignoreInitialOverlap)
 		}
 		switch moving.Kind {
 		case ShapeCircle:
-			return sweepCircleVsOBB2D(moving.Circle, dx, dy, float64(b.X), float64(b.Y), float64(w)*0.5, float64(h)*0.5, float64(b.Angle))
+			return sweepCircleVsOBB2D(moving.Circle, dx, dy, float64(b.X), float64(b.Y), float64(w)*0.5, float64(h)*0.5, float64(b.Angle), ignoreInitialOverlap)
 		case ShapeBox:
-			return sweepBoxVsOBB2D(moving.Box, dx, dy, float64(b.X), float64(b.Y), float64(w)*0.5, float64(h)*0.5, float64(b.Angle))
+			return sweepBoxVsOBB2D(moving.Box, dx, dy, float64(b.X), float64(b.Y), float64(w)*0.5, float64(h)*0.5, float64(b.Angle), ignoreInitialOverlap)
 		default:
-			return sweepShapeVsShape(moving, dx, dy, b.WorldShape())
+			return sweepShapeVsShapeOpt(moving, dx, dy, b.WorldShape(), ignoreInitialOverlap)
 		}
 	case ShapePolygon, ShapeCapsule, ShapeSegment, ShapeChain:
-		return sweepShapeVsShape(moving, dx, dy, b.WorldShape())
+		return sweepShapeVsShapeOpt(moving, dx, dy, b.WorldShape(), ignoreInitialOverlap)
 	}
 	return ShapeCastHit{}, false
 }
 
-func sweepBoxVsBox2D(a Box, dx, dy float64, b Box) (ShapeCastHit, bool) {
+func sweepBoxVsBox2D(a Box, dx, dy float64, b Box, ignoreInitialOverlap bool) (ShapeCastHit, bool) {
 	if a.Empty() || b.Empty() {
 		return ShapeCastHit{}, false
 	}
 	if c := TestBoxBox(a, b); c.Hit {
+		if ignoreInitialOverlap {
+			return ShapeCastHit{}, false
+		}
 		return ShapeCastHit{
 			Fraction: 0,
 			Point:    core.Point{X: core.Points(c.PointX), Y: core.Points(c.PointY)},
@@ -560,11 +663,14 @@ func sweepBoxVsBox2D(a Box, dx, dy float64, b Box) (ShapeCastHit, bool) {
 	}, true
 }
 
-func sweepCircleVsCircle2D(a Circle, dx, dy float64, b Circle) (ShapeCastHit, bool) {
+func sweepCircleVsCircle2D(a Circle, dx, dy float64, b Circle, ignoreInitialOverlap bool) (ShapeCastHit, bool) {
 	if a.Empty() || b.Empty() {
 		return ShapeCastHit{}, false
 	}
 	if c := TestCircleCircle(a, b); c.Hit {
+		if ignoreInitialOverlap {
+			return ShapeCastHit{}, false
+		}
 		return ShapeCastHit{
 			Fraction: 0,
 			Point:    core.Point{X: core.Points(c.PointX), Y: core.Points(c.PointY)},
@@ -638,11 +744,14 @@ func sweepPointVsDisk2D(px, py, dx, dy, cx, cy, r float64) (t, nx, ny float64, o
 	return t, nx, ny, true
 }
 
-func sweepCircleVsBox2D(c Circle, dx, dy float64, b Box) (ShapeCastHit, bool) {
+func sweepCircleVsBox2D(c Circle, dx, dy float64, b Box, ignoreInitialOverlap bool) (ShapeCastHit, bool) {
 	if c.Empty() || b.Empty() {
 		return ShapeCastHit{}, false
 	}
 	if ct := TestCircleBox(c, b); ct.Hit {
+		if ignoreInitialOverlap {
+			return ShapeCastHit{}, false
+		}
 		return ShapeCastHit{
 			Fraction: 0,
 			Point:    core.Point{X: core.Points(ct.PointX), Y: core.Points(ct.PointY)},
@@ -736,11 +845,14 @@ func sweepCircleVsBox2D(c Circle, dx, dy float64, b Box) (ShapeCastHit, bool) {
 	}, true
 }
 
-func sweepBoxVsCircle2D(a Box, dx, dy float64, c Circle) (ShapeCastHit, bool) {
+func sweepBoxVsCircle2D(a Box, dx, dy float64, c Circle, ignoreInitialOverlap bool) (ShapeCastHit, bool) {
 	if a.Empty() || c.Empty() {
 		return ShapeCastHit{}, false
 	}
 	if ct := TestBoxCircle(a, c); ct.Hit {
+		if ignoreInitialOverlap {
+			return ShapeCastHit{}, false
+		}
 		return ShapeCastHit{
 			Fraction: 0,
 			Point:    core.Point{X: core.Points(ct.PointX), Y: core.Points(ct.PointY)},
@@ -752,7 +864,7 @@ func sweepBoxVsCircle2D(a Box, dx, dy float64, c Circle) (ShapeCastHit, bool) {
 		return ShapeCastHit{}, false
 	}
 
-	h, ok := sweepCircleVsBox2D(c, -dx, -dy, a)
+	h, ok := sweepCircleVsBox2D(c, -dx, -dy, a, ignoreInitialOverlap)
 	if !ok {
 		return ShapeCastHit{}, false
 	}
@@ -774,7 +886,7 @@ func sweepBoxVsCircle2D(a Box, dx, dy float64, c Circle) (ShapeCastHit, bool) {
 	}, true
 }
 
-func sweepCircleVsOBB2D(c Circle, dx, dy, bx, by, hw, hh, angle float64) (ShapeCastHit, bool) {
+func sweepCircleVsOBB2D(c Circle, dx, dy, bx, by, hw, hh, angle float64, ignoreInitialOverlap bool) (ShapeCastHit, bool) {
 	if c.Empty() || hw <= 0 || hh <= 0 {
 		return ShapeCastHit{}, false
 	}
@@ -790,7 +902,7 @@ func sweepCircleVsOBB2D(c Circle, dx, dy, bx, by, hw, hh, angle float64) (ShapeC
 
 	localCircle := Circle{X: float32(lcx), Y: float32(lcy), R: c.R}
 	localBox := Box{X: float32(-hw), Y: float32(-hh), W: float32(hw * 2), H: float32(hh * 2)}
-	h, ok := sweepCircleVsBox2D(localCircle, ldx, ldy, localBox)
+	h, ok := sweepCircleVsBox2D(localCircle, ldx, ldy, localBox, ignoreInitialOverlap)
 	if !ok {
 		return ShapeCastHit{}, false
 	}
@@ -811,7 +923,7 @@ func sweepCircleVsOBB2D(c Circle, dx, dy, bx, by, hw, hh, angle float64) (ShapeC
 
 // sweepBoxVsOBB2D performs an exact 4-axis moving 2D SAT sweep for axis-aligned box a
 // translating by (dx, dy) against oriented box (bx, by, hw, hh, angle).
-func sweepBoxVsOBB2D(a Box, dx, dy, bx, by, hBx, hBy, angle float64) (ShapeCastHit, bool) {
+func sweepBoxVsOBB2D(a Box, dx, dy, bx, by, hBx, hBy, angle float64, ignoreInitialOverlap bool) (ShapeCastHit, bool) {
 	if a.Empty() || hBx <= 0 || hBy <= 0 {
 		return ShapeCastHit{}, false
 	}
@@ -827,6 +939,9 @@ func sweepBoxVsOBB2D(a Box, dx, dy, bx, by, hBx, hBy, angle float64) (ShapeCastH
 	tmpA := RigidBody{Shape: BoxShape(a), X: float32(aCX), Y: float32(aCY)}
 	tmpB := RigidBody{Shape: BoxShape(Box{W: float32(hBx * 2), H: float32(hBy * 2)}), X: float32(bx), Y: float32(by), Angle: float32(angle)}
 	if m, hit := collideRigidOBBOBB(&tmpA, &tmpB); hit {
+		if ignoreInitialOverlap {
+			return ShapeCastHit{}, false
+		}
 		px, py := m.points[0].px, m.points[0].py
 		if m.count == 2 {
 			px = (m.points[0].px + m.points[1].px) * 0.5
@@ -981,21 +1096,27 @@ func tileHitMatches(flags TileFlags, mask QueryMask, shape Box, dy float64, tile
 	return false
 }
 
-func tileNormalOccluded(grid TileGrid, mask QueryMask, col, row int, nx, ny float32) bool {
+func tileNormalOccluded(grid TileGrid, cellLayers TileGridCellLayers, layerMask LayerMask, mask QueryMask, col, row int, nx, ny float32) bool {
 	if mask&QueryTiles == 0 {
 		return false
 	}
+	solidAt := func(c, r int) bool {
+		if !tileCellLayerOK(cellLayers, c, r, layerMask) {
+			return false
+		}
+		return grid.TileFlagsAt(c, r)&TileSolid != 0
+	}
 	if nx == -1 && ny == 0 {
-		return grid.TileFlagsAt(col-1, row)&TileSolid != 0
+		return solidAt(col-1, row)
 	}
 	if nx == 1 && ny == 0 {
-		return grid.TileFlagsAt(col+1, row)&TileSolid != 0
+		return solidAt(col+1, row)
 	}
 	if nx == 0 && ny == -1 {
-		return grid.TileFlagsAt(col, row-1)&TileSolid != 0
+		return solidAt(col, row-1)
 	}
 	if nx == 0 && ny == 1 {
-		return grid.TileFlagsAt(col, row+1)&TileSolid != 0
+		return solidAt(col, row+1)
 	}
 	return false
 }
@@ -1117,10 +1238,11 @@ func intervalOverlap1D(p0, size, d, cellLo, cellHi float64) (float64, float64) {
 	return tLo, tHi
 }
 
-func sweepTilesFirst(shape Shape, dx, dy float64, grid TileGrid, mask QueryMask, maxT float64) (ShapeCastHit, bool) {
+func sweepTilesFirstOpt(shape Shape, dx, dy float64, grid TileGrid, layerMask LayerMask, mask QueryMask, maxT float64, ignoreInitialOverlap bool) (ShapeCastHit, bool) {
 	tileW, tileH := grid.TileSize()
 	ox, oy := tileGridOrigin(grid)
 	ox32, oy32 := float32(ox), float32(oy)
+	cellLayers, _ := grid.(TileGridCellLayers)
 	bounds := shape.Bounds()
 
 	var best ShapeCastHit
@@ -1130,6 +1252,9 @@ func sweepTilesFirst(shape Shape, dx, dy float64, grid TileGrid, mask QueryMask,
 	forEachSweptTile(bounds, dx, dy, grid, func(col, row int, minPossibleT float64) bool {
 		if minPossibleT > bestT+1e-6 {
 			return false
+		}
+		if !tileCellLayerOK(cellLayers, col, row, layerMask) {
+			return true
 		}
 		flags := grid.TileFlagsAt(col, row)
 		if flags == 0 || !tileMatchesOverlap(flags, mask) {
@@ -1141,14 +1266,14 @@ func sweepTilesFirst(shape Shape, dx, dy float64, grid TileGrid, mask QueryMask,
 			W: tileW,
 			H: tileH,
 		}
-		h, ok := sweepShapeVsShape(shape, dx, dy, BoxShape(tileBox))
+		h, ok := sweepShapeVsShapeOpt(shape, dx, dy, BoxShape(tileBox), ignoreInitialOverlap)
 		if !ok {
 			return true
 		}
 		if !tileHitMatches(flags, mask, bounds, dy, float64(tileBox.Y), h) {
 			return true
 		}
-		if h.Fraction > 0 && tileNormalOccluded(grid, mask, col, row, h.NormalX, h.NormalY) {
+		if h.Fraction > 0 && tileNormalOccluded(grid, cellLayers, layerMask, mask, col, row, h.NormalX, h.NormalY) {
 			return true
 		}
 		if float64(h.Fraction) > bestT {
@@ -1170,14 +1295,18 @@ func sweepTilesFirst(shape Shape, dx, dy float64, grid TileGrid, mask QueryMask,
 	return best, found
 }
 
-func sweepTilesAll(shape Shape, dx, dy float64, grid TileGrid, mask QueryMask) []ShapeCastHit {
+func sweepTilesAllOpt(shape Shape, dx, dy float64, grid TileGrid, layerMask LayerMask, mask QueryMask, ignoreInitialOverlap bool) []ShapeCastHit {
 	tileW, tileH := grid.TileSize()
 	ox, oy := tileGridOrigin(grid)
 	ox32, oy32 := float32(ox), float32(oy)
+	cellLayers, _ := grid.(TileGridCellLayers)
 	bounds := shape.Bounds()
 
 	var hits []ShapeCastHit
 	forEachSweptTile(bounds, dx, dy, grid, func(col, row int, _ float64) bool {
+		if !tileCellLayerOK(cellLayers, col, row, layerMask) {
+			return true
+		}
 		flags := grid.TileFlagsAt(col, row)
 		if flags == 0 || !tileMatchesOverlap(flags, mask) {
 			return true
@@ -1188,14 +1317,14 @@ func sweepTilesAll(shape Shape, dx, dy float64, grid TileGrid, mask QueryMask) [
 			W: tileW,
 			H: tileH,
 		}
-		h, ok := sweepShapeVsShape(shape, dx, dy, BoxShape(tileBox))
+		h, ok := sweepShapeVsShapeOpt(shape, dx, dy, BoxShape(tileBox), ignoreInitialOverlap)
 		if !ok {
 			return true
 		}
 		if !tileHitMatches(flags, mask, bounds, dy, float64(tileBox.Y), h) {
 			return true
 		}
-		if h.Fraction > 0 && tileNormalOccluded(grid, mask, col, row, h.NormalX, h.NormalY) {
+		if h.Fraction > 0 && tileNormalOccluded(grid, cellLayers, layerMask, mask, col, row, h.NormalX, h.NormalY) {
 			return true
 		}
 		h.Tile = true
