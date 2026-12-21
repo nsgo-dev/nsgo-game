@@ -2,6 +2,7 @@ package ai
 
 import (
 	"strconv"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/ai/internal/sense"
 )
@@ -81,6 +82,10 @@ const (
 	SenseSight Sense = iota + 1
 	// SenseHearing is a noise heard within hearing range.
 	SenseHearing
+	// SenseDamage is incoming damage reported by PostDamage.
+	SenseDamage
+	// SenseTouch is physical contact or proximity reported by PostTouch.
+	SenseTouch
 )
 
 // String returns the sense's lower-case name.
@@ -90,6 +95,10 @@ func (s Sense) String() string {
 		return "sight"
 	case SenseHearing:
 		return "hearing"
+	case SenseDamage:
+		return "damage"
+	case SenseTouch:
+		return "touch"
 	}
 	return "sense(" + strconv.Itoa(int(s)) + ")"
 }
@@ -129,8 +138,11 @@ func (k EventKind) String() string {
 type SightConfig struct {
 	// Range is how far the agent sees inside its cone; +Inf sees any finite distance, and zero, less or NaN disables the cone.
 	Range float32
-	// HalfAngle is the half-angle of the sight cone around the facing direction; zero, less or NaN disables the cone.
+	// HalfAngle is the half-angle of the sight cone around the facing direction (horizontal half-angle when VerticalHalfAngle > 0 in 3D); zero, less or NaN disables the cone.
 	HalfAngle float32
+	// VerticalHalfAngle optionally sets a separate vertical half-angle (elevation bound in radians from the horizontal plane) for 3D perception.
+	// Zero uses a symmetric circular cone of HalfAngle; a value of π/2 or more imposes no vertical limit; negative or NaN disables the primary cone in 3D. Ignored in 2D perception.
+	VerticalHalfAngle float32
 	// PeripheralRange is a shorter range seen over PeripheralHalfAngle, so a guard notices a target right beside it.
 	PeripheralRange float32
 	// PeripheralHalfAngle is the half-angle the peripheral range covers; zero means π, all around the agent, and a negative or NaN value disables the peripheral range.
@@ -145,6 +157,53 @@ type HearingConfig struct {
 	Range float32
 	// Detect selects the attitudes hearing detects; zero detects hostile noises only.
 	Detect AttitudeMask
+}
+
+// DamageConfig describes how an agent responds to PostDamage stimuli.
+// The zero DamageConfig accepts any positive damage from hostile attackers at full strength 1.
+type DamageConfig struct {
+	// Disabled ignores all damage stimuli when true.
+	Disabled bool
+	// MinAmount is the minimum damage Amount required to trigger a memory; zero or less accepts any positive Amount, and NaN ignores all damage.
+	MinAmount float32
+	// ReferenceAmount scales memory strength as clamp(Amount/ReferenceAmount, 0, 1); zero, less, or non-finite gives full strength 1 for any accepted damage.
+	ReferenceAmount float32
+	// Detect selects the attitudes damage detects; zero detects hostile attackers only.
+	Detect AttitudeMask
+}
+
+// TouchConfig describes how an agent responds to PostTouch stimuli.
+// The zero TouchConfig accepts direct targeted touches (Touch.Observer == Self) from hostile sources and disables broadcast proximity touches (Range == 0).
+type TouchConfig struct {
+	// Disabled ignores all touch stimuli when true.
+	Disabled bool
+	// Range is the maximum distance from the agent's Pos for broadcast touches (Touch.Observer == 0).
+	// Zero, less, or NaN disables broadcast proximity touches while still accepting targeted touches.
+	Range float32
+	// Detect selects the attitudes touch detects; zero detects hostile sources only.
+	Detect AttitudeMask
+}
+
+// ShareConfig configures squad stimulus propagation in PerceptionSystem.ShareStimuli and perception3d.System.ShareStimuli.
+type ShareConfig struct {
+	// Radius is the maximum distance between sender and receiver positions.
+	// Zero, less, or NaN shares with no allies; +Inf shares with eligible allies at any finite distance.
+	Radius float32
+	// Delay is how long before shared memories are delivered to receivers (advanced by Step).
+	// Zero or less delivers immediately during ShareStimuli.
+	Delay time.Duration
+	// StrengthScale multiplies each shared memory's strength for receivers, clamped to [0, 1].
+	// Zero defaults to 1; negative or NaN shares nothing.
+	StrengthScale float32
+	// MinStrength skips sender memories whose current Strength is below MinStrength.
+	MinStrength float32
+	// OnlyVisible shares only memories that are currently Visible to the sender.
+	OnlyVisible bool
+	// Attitudes selects which memory attitudes are shared; zero shares hostile memories only.
+	Attitudes AttitudeMask
+	// Squad optionally restricts sharing to members of this Squad (matched by Perception.Self).
+	// When nil, sharing targets registered agents the system's Attitude function regards as Friendly to the sender.
+	Squad *Squad
 }
 
 // PerceptionStats reports the line-of-sight work of the last step.

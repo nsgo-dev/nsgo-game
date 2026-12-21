@@ -927,7 +927,14 @@ for _, ev := range guard.Events() {
 
 ### 听觉
 
-`PostNoise` 将一个 `Noise`（位置、`Loudness` 响度、声源 ID 与阵营）加入队列，由下一次 `Step` 处理：声源距智能体眼睛不超过 `Hearing.Range × Loudness` 时即被听见，无需视线。噪声按投递顺序处理，并在该步中被消耗。
+`PostNoise` 将一个 `Noise`（位置、`Loudness` 响度、声源 ID 与阵营）加入队列，由下一次 `Step` 处理：声源距智能体眼睛不超过 `Hearing.Range × Loudness`（若设置了 `SoundOcclusion`，再乘以截断到 `[0, 1]` 的透射系数）时即被听见。噪声按投递顺序处理，并在该步中被消耗。
+
+### 伤害、接触、速度预测与小队共享
+
+- `PostDamage` 将 `Damage` 刺激投递给 `Self` 匹配 `Victim` 的智能体（`Pos` 为零时沿 `Direction` 从眼睛出发定位），由各智能体的 `DamageConfig` 配置阈值与衰减。
+- `PostTouch` 将定向碰撞接触（`Observer == Self`）或广播近距接触（`Observer == 0`，距 `Pos` 不超过 `TouchConfig.Range`）记录为 `SenseTouch`。
+- `Memory.PredictedPos(horizon)` 按 `Pos + Vel * (Age + horizon)` 外推移动目标的位置；速度为零或非有限时直接返回 `Pos`。
+- `ShareStimuli` 与 `ShareStimuliFrom` 按确定性顺序把符合条件的记忆共享给 `ShareConfig.Radius` 内的友方（或 `ShareConfig.Squad` 成员），支持立即生效或在 `ShareConfig.Delay` 后的 `Step` 送达。
 
 ### 记忆与事件
 
@@ -952,7 +959,7 @@ for _, ev := range guard.Events() {
 
 ### 3D
 
-实验性包 `game/ai/perception3d` 在 `math3d.Vec3` 上运行同一个引擎，因此其感官、记忆、事件、阵营与预算的行为与上文完全一致。其 `Perception` 的视锥沿 `Forward` 方向（为零时朝向 -Z），角度在 3D 空间中测量，`EyeOffset` 通常为 +Y 方向的头部高度；`System`、`Target`、`Noise`、`Memory`、`Event` 与 `LineOfSight` 与对应的 2D 类型一一对应，并复用 `ai.SightConfig`、`ai.HearingConfig`、`ai.StimulusID`、`ai.Team` 与事件类型：
+实验性包 `game/ai/perception3d` 在 `math3d.Vec3` 上运行同一个引擎，因此其感官、记忆、事件、阵营与预算的行为与上文完全一致。其 `Perception` 的视锥沿 `Forward` 方向（为零时朝向 -Z），可通过 `SightConfig.VerticalHalfAngle` 与 `Up`（默认 +Y）分别限制水平与垂直视野，`EyeOffset` 通常为 +Y 方向的头部高度；`System`、`Target`、`Noise`、`Damage`、`Touch`、`Memory`、`Event`、`LineOfSight`、`LineOfSightContext` 与 `SoundOcclusion` 与 2D 类型对应，并复用 `ai.SightConfig`、`ai.HearingConfig`、`ai.DamageConfig`、`ai.TouchConfig`、`ai.ShareConfig`、`ai.StimulusID`、`ai.Team` 与事件类型。配合 `Target.SampleOffsets` / `System.SampleOffsets` 与 `PhysicsLineOfSightContext`（或 `PhysicsLineOfSightWithOptions`）可实现多点掩体视线检测与自身/目标刚体排除，配合 `PhysicsSoundOcclusion` / `PhysicsSoundOcclusionWithConfig` 可实现穿墙声学衰减：
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/ai/perception3d"

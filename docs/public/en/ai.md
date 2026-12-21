@@ -927,7 +927,14 @@ A ray that starts inside the agent's body or ends inside the target's hits that 
 
 ### Hearing
 
-`PostNoise` queues a `Noise` with a position, a `Loudness` and its source's ID and team, and the next `Step` hears it: an agent hears a noise within `Hearing.Range × Loudness` of its eye, with no line of sight needed. Noises are heard in the order they were posted, and a step consumes them.
+`PostNoise` queues a `Noise` with a position, a `Loudness` and its source's ID and team, and the next `Step` hears it: an agent hears a noise within `Hearing.Range × Loudness` of its eye, scaled by `SoundOcclusion` when set (clamped to `[0, 1]`). Noises are heard in the order they were posted, and a step consumes them.
+
+### Damage, touch, prediction and squad sharing
+
+- `PostDamage` delivers an incoming `Damage` stimulus to the agent whose `Self` matches `Victim` (using `Direction` from the eye when `Pos` is zero), configured per agent via `DamageConfig`.
+- `PostTouch` delivers physical contact (`Observer == Self`) or broadcast proximity (`Observer == 0`, within `TouchConfig.Range` of `Pos`) as `SenseTouch`.
+- `Memory.PredictedPos(horizon)` extrapolates `Pos + Vel * (Age + horizon)` for moving targets while returning `Pos` when velocity is zero or non-finite.
+- `ShareStimuli` and `ShareStimuliFrom` propagate eligible memories to nearby allies (or members of `ShareConfig.Squad`) within `ShareConfig.Radius`, immediately or after `ShareConfig.Delay` on subsequent `Step` calls.
 
 ### Memory and events
 
@@ -952,7 +959,7 @@ With hundreds of agents, casting a ray for every agent and target on every step 
 
 ### 3D
 
-The experimental package `game/ai/perception3d` runs the same engine on `math3d.Vec3`, so its senses, memory, events, teams and budget behave exactly as above. Its `Perception` points the cone along `Forward` (zero faces -Z), with angles measured in 3D, and `EyeOffset` is typically head height on +Y; `System`, `Target`, `Noise`, `Memory`, `Event` and `LineOfSight` mirror the 2D types, and it reuses `ai.SightConfig`, `ai.HearingConfig`, `ai.StimulusID`, `ai.Team` and the event kinds:
+The experimental package `game/ai/perception3d` runs the same engine on `math3d.Vec3`, so its senses, memory, events, teams and budget behave exactly as above. Its `Perception` points the cone along `Forward` (zero faces -Z) with optional separate vertical bounds via `SightConfig.VerticalHalfAngle` around `Up` (default +Y), and `EyeOffset` is typically head height on +Y; `System`, `Target`, `Noise`, `Damage`, `Touch`, `Memory`, `Event`, `LineOfSight`, `LineOfSightContext` and `SoundOcclusion` mirror the 2D types and reuse `ai.SightConfig`, `ai.HearingConfig`, `ai.DamageConfig`, `ai.TouchConfig`, `ai.ShareConfig`, `ai.StimulusID`, `ai.Team` and the event kinds. Use `Target.SampleOffsets` / `System.SampleOffsets` with `PhysicsLineOfSightContext` (or `PhysicsLineOfSightWithOptions`) for multi-point cover probes and self/target body exclusion, and `PhysicsSoundOcclusion` / `PhysicsSoundOcclusionWithConfig` for wall-attenuated hearing:
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/ai/perception3d"

@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"math"
 	"slices"
 	"time"
 
@@ -10,6 +11,12 @@ import (
 
 // LineOfSight reports whether nothing blocks the segment from an agent's eye at from to a target at to. PhysicsLineOfSight adapts a physics world and lights2d.LineOfSight adapts lighting occluders; a game may supply its own, and it must be deterministic for perception to be.
 type LineOfSight func(from, to core.Point) bool
+
+// SoundOcclusion returns the transmission factor in [0, 1] for a sound traveling from the noise
+// position from to the listener's eye at to. 1 means unobstructed, 0 means blocked, and values in
+// between scale the effective hearing reach. Non-finite or non-positive values are treated as 0;
+// values above 1 are clamped to 1. It must be deterministic for perception to be.
+type SoundOcclusion func(from, to core.Point) float32
 
 // Target is a stimulus that agents can see during one step.
 type Target struct {
@@ -35,6 +42,36 @@ type Noise struct {
 	Loudness float32
 }
 
+// Damage is an incoming damage stimulus posted to a PerceptionSystem and sensed by Victim on its next Step.
+type Damage struct {
+	// Victim is the Self StimulusID of the agent that took damage; zero matches no agent.
+	Victim StimulusID
+	// Attacker identifies what dealt the damage; the victim's memory is kept under this ID.
+	Attacker StimulusID
+	// Team is the attacker's team.
+	Team Team
+	// Pos is the known or estimated world position of the attacker (or hit origin).
+	// When Pos is zero and Direction is non-zero, the memory is placed one unit along Direction from the victim's eye.
+	Pos core.Point
+	// Direction is the optional direction from the victim toward the attacker, used when Pos is zero.
+	Direction core.Point
+	// Amount is the damage magnitude; zero, less, or NaN is ignored.
+	Amount float32
+}
+
+// Touch is a physical contact or proximity stimulus posted to a PerceptionSystem and sensed on its next Step.
+type Touch struct {
+	// Observer is the Self StimulusID of the agent that felt the contact.
+	// When non-zero, only that agent senses the touch; when zero, every agent within TouchConfig.Range of Pos senses it.
+	Observer StimulusID
+	// Source identifies what touched the agent; the memory is kept under this ID.
+	Source StimulusID
+	// Team is the source's team.
+	Team Team
+	// Pos is the contact or source position.
+	Pos core.Point
+}
+
 // Memory is what an agent remembers about one stimulus.
 type Memory struct {
 	// ID is the stimulus's ID.
@@ -55,6 +92,37 @@ type Memory struct {
 	Strength float32
 	// Visible reports whether the stimulus is in sight now.
 	Visible bool
+}
+
+// PredictedPos extrapolates the stimulus's position from Pos and Vel over Age + horizon
+// (clamping negative Age or horizon to zero). When Vel is zero or non-finite, or extrapolation
+// overflows, it returns Pos unchanged.
+func (m Memory) PredictedPos(horizon time.Duration) core.Point {
+	if m.Vel == (core.Point{}) {
+		return m.Pos
+	}
+	if !isFinitePoints(m.Pos.X) || !isFinitePoints(m.Pos.Y) || !isFinitePoints(m.Vel.X) || !isFinitePoints(m.Vel.Y) {
+		return m.Pos
+	}
+	age := max(m.Age, 0)
+	if horizon < 0 {
+		horizon = 0
+	}
+	dt := age.Seconds() + horizon.Seconds()
+	if dt <= 0 {
+		return m.Pos
+	}
+	px := core.Points(float64(m.Pos.X) + float64(m.Vel.X)*dt)
+	py := core.Points(float64(m.Pos.Y) + float64(m.Vel.Y)*dt)
+	if !isFinitePoints(px) || !isFinitePoints(py) {
+		return m.Pos
+	}
+	return core.Point{X: px, Y: py}
+}
+
+func isFinitePoints(v core.Points) bool {
+	f := float64(v)
+	return !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
 // Event reports a change to one memory during the last step.
@@ -81,6 +149,10 @@ type Perception struct {
 	Sight SightConfig
 	// Hearing is the agent's hearing.
 	Hearing HearingConfig
+	// Damage configures how the agent responds to PostDamage stimuli.
+	Damage DamageConfig
+	// Touch configures how the agent responds to PostTouch stimuli.
+	Touch TouchConfig
 	// ForgetAfter is how long a stimulus is remembered after it was last sensed; zero or less forgets it on the step after.
 	ForgetAfter time.Duration
 
@@ -141,17 +213,26 @@ func (p *Perception) memory(m *sense.Memory) Memory {
 }
 
 func (p *Perception) input() sense.Agent {
+	pos := fromPoint2(p.Pos)
 	return sense.Agent{
-		State:      &p.state,
-		Self:       uint64(p.Self),
-		HasSelf:    p.Self != 0,
-		Team:       uint8(p.Team),
-		Eye:        fromPoint2(p.Pos).Add(fromPoint2(p.EyeOffset)),
-		Fwd:        fromPoint2(p.Facing).Norm(sense.Vec{X: 1}),
-		Sight:      p.Sight.resolve(),
-		HearRange:  float64(p.Hearing.Range),
-		HearDetect: uint8(p.Hearing.Detect),
-		Forget:     p.ForgetAfter,
+		State:           &p.state,
+		Self:            uint64(p.Self),
+		HasSelf:         p.Self != 0,
+		Team:            uint8(p.Team),
+		Pos:             pos,
+		Eye:             pos.Add(fromPoint2(p.EyeOffset)),
+		Fwd:             fromPoint2(p.Facing).Norm(sense.Vec{X: 1}),
+		Sight:           p.Sight.resolve(),
+		HearRange:       float64(p.Hearing.Range),
+		HearDetect:      uint8(p.Hearing.Detect),
+		DamageDisabled:  p.Damage.Disabled,
+		DamageMinAmount: float64(p.Damage.MinAmount),
+		DamageRefAmount: float64(p.Damage.ReferenceAmount),
+		DamageDetect:    uint8(p.Damage.Detect),
+		TouchDisabled:   p.Touch.Disabled,
+		TouchRange:      float64(p.Touch.Range),
+		TouchDetect:     uint8(p.Touch.Detect),
+		Forget:          p.ForgetAfter,
 	}
 }
 
@@ -161,6 +242,8 @@ func (p *Perception) input() sense.Agent {
 type PerceptionSystem struct {
 	// LineOfSight decides whether a target in view is seen; nil means nothing blocks sight.
 	LineOfSight LineOfSight
+	// SoundOcclusion optionally attenuates noises between their source and a listener's eye; nil means unobstructed transmission (1).
+	SoundOcclusion SoundOcclusion
 	// Attitude decides how agents regard targets and noises; nil means DefaultAttitude.
 	Attitude AttitudeFunc
 	// Budget caps the LineOfSight calls of one step; zero or less checks every pair in view, and a nil LineOfSight makes no calls, so the budget does not apply and every pair in view is seen at once. When the cap is reached, the remaining pairs are checked first on the next step, round-robin, and keep their previous result until then.
@@ -185,6 +268,7 @@ func (s *PerceptionSystem) Remove(p *Perception) bool {
 		return false
 	}
 	s.agents = slices.Delete(s.agents, i, i+1)
+	s.eng.DropPending(&p.state)
 	p.state.Release()
 	p.events = p.events[:0]
 	return true
@@ -200,7 +284,97 @@ func (s *PerceptionSystem) PostNoise(n Noise) {
 	s.eng.PostNoise(sense.Noise{ID: uint64(n.Source), Team: uint8(n.Team), Pos: fromPoint2(n.Pos), Loudness: float64(n.Loudness)})
 }
 
-// Step advances every agent by dt: memories age, targets in view are checked for line of sight within the budget, posted noises are heard, and memories not sensed for ForgetAfter are forgotten. Each agent's Events then report what changed. targets is read only during the call.
+// PostDamage queues d to be sensed by its Victim on the next Step, in the order posted.
+func (s *PerceptionSystem) PostDamage(d Damage) {
+	s.eng.PostDamage(sense.Damage{
+		Victim:   uint64(d.Victim),
+		Attacker: uint64(d.Attacker),
+		Team:     uint8(d.Team),
+		Pos:      fromPoint2(d.Pos),
+		Dir:      fromPoint2(d.Direction),
+		Amount:   float64(d.Amount),
+	})
+}
+
+// PostTouch queues tc to be sensed on the next Step, in the order posted.
+func (s *PerceptionSystem) PostTouch(tc Touch) {
+	s.eng.PostTouch(sense.Touch{
+		Observer: uint64(tc.Observer),
+		Source:   uint64(tc.Source),
+		Team:     uint8(tc.Team),
+		Pos:      fromPoint2(tc.Pos),
+	})
+}
+
+// ShareStimuli propagates eligible memories between registered agents and their nearby allies
+// (or members of cfg.Squad) in deterministic order. When cfg.Delay <= 0, memories and events are
+// updated immediately; when cfg.Delay > 0, deliveries are queued and applied on the Step where
+// remaining delay reaches zero. Returns the number of deliveries applied or queued.
+func (s *PerceptionSystem) ShareStimuli(cfg ShareConfig) int {
+	return s.shareStimuli(-1, cfg)
+}
+
+// ShareStimuliFrom propagates eligible memories from sender to nearby allies (or members of cfg.Squad).
+// Returns 0 if sender is nil or not registered in s.
+func (s *PerceptionSystem) ShareStimuliFrom(sender *Perception, cfg ShareConfig) int {
+	if sender == nil {
+		return 0
+	}
+	idx := slices.Index(s.agents, sender)
+	if idx < 0 {
+		return 0
+	}
+	return s.shareStimuli(idx, cfg)
+}
+
+func (s *PerceptionSystem) shareStimuli(senderIdx int, cfg ShareConfig) int {
+	n := len(s.agents)
+	if n < 2 {
+		return 0
+	}
+	shareAgents := make([]sense.ShareAgent, n)
+	prevEvents := make([]int, n)
+	for i, p := range s.agents {
+		shareAgents[i] = sense.ShareAgent{
+			State:   &p.state,
+			Self:    uint64(p.Self),
+			HasSelf: p.Self != 0,
+			Team:    uint8(p.Team),
+			Pos:     fromPoint2(p.Pos),
+			Forget:  p.ForgetAfter,
+		}
+		prevEvents[i] = len(p.state.Events)
+	}
+	var allow func(si, ri int) bool
+	if cfg.Squad != nil {
+		sq := cfg.Squad
+		allow = func(si, ri int) bool {
+			a, b := s.agents[si], s.agents[ri]
+			return a.Self != 0 && b.Self != 0 && sq.HasMember(uint64(a.Self)) && sq.HasMember(uint64(b.Self))
+		}
+	}
+	opts := sense.ShareOptions{
+		Radius:        float64(cfg.Radius),
+		Delay:         cfg.Delay,
+		StrengthScale: float64(cfg.StrengthScale),
+		MinStrength:   float64(cfg.MinStrength),
+		OnlyVisible:   cfg.OnlyVisible,
+		Attitudes:     uint8(cfg.Attitudes),
+		Allow:         allow,
+	}
+	count := s.eng.Share(shareAgents, senderIdx, opts, s.Attitude.codes())
+	if cfg.Delay <= 0 && count > 0 {
+		for i, p := range s.agents {
+			for j := prevEvents[i]; j < len(p.state.Events); j++ {
+				ev := &p.state.Events[j]
+				p.events = append(p.events, Event{Kind: EventKind(ev.Kind), Memory: p.memory(&ev.Memory)})
+			}
+		}
+	}
+	return count
+}
+
+// Step advances every agent by dt: memories age, targets in view are checked for line of sight within the budget, posted noises, damage, touch, and due delayed shared stimuli are processed, and memories not sensed for ForgetAfter are forgotten. Each agent's Events then report what changed. targets is read only during the call.
 func (s *PerceptionSystem) Step(dt time.Duration, targets []Target) {
 	s.eng.Agents = s.eng.Agents[:0]
 	for _, p := range s.agents {
@@ -210,11 +384,19 @@ func (s *PerceptionSystem) Step(dt time.Duration, targets []Target) {
 		t := &targets[i]
 		return sense.Target{ID: uint64(t.ID), Team: uint8(t.Team), Pos: fromPoint2(t.Pos), Vel: fromPoint2(t.Vel)}
 	})
-	var los func(from, to sense.Vec) bool
+	var los func(a *sense.Agent, t *sense.Target, from, to sense.Vec) bool
 	if s.LineOfSight != nil {
-		los = func(from, to sense.Vec) bool { return s.LineOfSight(toPoint2(from), toPoint2(to)) }
+		los = func(_ *sense.Agent, _ *sense.Target, from, to sense.Vec) bool {
+			return s.LineOfSight(toPoint2(from), toPoint2(to))
+		}
 	}
-	s.eng.Step(dt, s.Budget, s.Attitude.codes(), los)
+	var soundOcc func(from, to sense.Vec) float64
+	if s.SoundOcclusion != nil {
+		soundOcc = func(from, to sense.Vec) float64 {
+			return float64(s.SoundOcclusion(toPoint2(from), toPoint2(to)))
+		}
+	}
+	s.eng.Step(dt, s.Budget, s.Attitude.codes(), los, soundOcc)
 	for _, p := range s.agents {
 		p.events = p.events[:0]
 		for i := range p.state.Events {
