@@ -132,7 +132,7 @@ type Layer struct {
 	// AutoscrollX and AutoscrollY continuously scroll OffsetX and OffsetY in layer points per second when Step or Scene.Update runs.
 	// When RepeatX / RepeatY are enabled with positive periods, offsets wrap cleanly into [0, period).
 	AutoscrollX, AutoscrollY float32
-	// RepeatX and RepeatY tile a SpaceWorld layer seamlessly across the camera's visible region using RepeatWidth and RepeatHeight as periods.
+	// RepeatX and RepeatY tile a SpaceWorld layer seamlessly across the camera's visible region using RepeatWidth and RepeatHeight as periods, wherever its sprites and tilemaps sit in layer space (see RepeatRanges).
 	RepeatX, RepeatY bool
 	// RepeatWidth and RepeatHeight are the horizontal and vertical repeat periods in layer points when RepeatX / RepeatY are enabled.
 	RepeatWidth, RepeatHeight float32
