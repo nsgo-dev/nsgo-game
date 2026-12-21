@@ -15,6 +15,19 @@ func ExampleQuantizeFloat() {
 	// q=64 v=0.2510
 }
 
+// QuantizeQuat and DequantizeQuat compress unit quaternions with smallest-three encoding into 4 bytes (10 bits/component) or 5 bytes (12 bits/component).
+func ExampleQuantizeQuat() {
+	packed := wire.QuantizeQuat(0, 0.70710677, 0, 0.70710677, wire.DefaultQuatBits)
+	bw := wire.BitWriter{Dst: make([]byte, 0, 4)}
+	bw.WriteBits(packed, wire.QuatBitWidth(wire.DefaultQuatBits))
+	raw := bw.Flush()
+
+	x, y, z, w := wire.DequantizeQuat(packed, wire.DefaultQuatBits)
+	fmt.Printf("bytes=%d x=%.3f y=%.3f z=%.3f w=%.3f\n", len(raw), x, y, z, w)
+	// Output:
+	// bytes=4 x=0.001 y=0.707 z=0.001 w=0.707
+}
+
 // Generated codecs encode into caller-owned slices with AppendX and decode into caller-owned structs with DecodeX, while DiffX and ApplyX compute and apply presence-bitmask deltas.
 func ExampleDiffEntityRecord() {
 	base := wire.EntityRecord{ID: 7, Kind: 1, X: 10, Y: 20}

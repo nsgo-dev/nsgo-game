@@ -94,6 +94,18 @@ type ReplicatorConfig struct {
 	// false restores the previous value and sends an authoritative correction to the owner;
 	// mutating the component on entity and returning true clamps it and sends the clamped value.
 	OnOwnerComponent func(peer netplay.PeerID, id netplay.EntityID, entity entities.Entity, component string) bool
+	// TransformExtractor, when set on a WorldReplicator, extracts each entity's 2D/3D
+	// world position from the ECS world during Spawn, Sync, and validated owner updates.
+	// Extracted X and Y populate netplay.EntityState.X/Y so 2D netplay.GridInterest filters
+	// worldsync entities automatically, and the full (x, y, z) tuple is cached for O(1)
+	// zero-allocation lookup via WorldReplicator.Position3D (for netplay.GridInterest3D)
+	// and WorldReplicator.EntityPosition.
+	TransformExtractor func(w *entities.World, e entities.Entity) (x, y, z float32, ok bool)
+	// WireVersion selects the worldsync Props wire framing version: 0 or WireFormatV1 (1)
+	// writes UTF-8 component names; WireFormatV2 (2) writes compact uvarint component
+	// ordinals verified by a combined prefab-and-component schema hash. Both WorldReplicator
+	// and WorldMirror decode v1 and v2 frames seamlessly.
+	WireVersion uint8
 }
 
 // PrefabsFromDocument builds a ReplicatorConfig from a parsed net/replication.yaml document
@@ -131,11 +143,19 @@ type validatedConfig struct {
 	spawnLimit  int
 	layouts     *netplay.LayoutDocument
 	doc         *netplay.ReplicationDocument
+	wireVersion uint8
 }
 
 func validateConfig(cfg ReplicatorConfig) (validatedConfig, error) {
 	if cfg.SpawnLimit < 0 {
 		return validatedConfig{}, fmt.Errorf("%w: spawn limit must be non-negative", ErrInvalidConfig)
+	}
+	wireVer := cfg.WireVersion
+	if wireVer == 0 {
+		wireVer = WireFormatV1
+	}
+	if wireVer != WireFormatV1 && wireVer != WireFormatV2 {
+		return validatedConfig{}, fmt.Errorf("%w: unsupported wire version %d", ErrInvalidConfig, cfg.WireVersion)
 	}
 	if cfg.Layouts != nil {
 		if err := cfg.Layouts.Validate(); err != nil {
@@ -187,6 +207,7 @@ func validateConfig(cfg ReplicatorConfig) (validatedConfig, error) {
 		spawnLimit:  spawnLimit,
 		layouts:     cfg.Layouts,
 		doc:         cfg.Document,
+		wireVersion: wireVer,
 	}, nil
 }
 
@@ -990,6 +1011,11 @@ type serverRecord struct {
 	lastProps     []byte
 }
 
+type pos3Cache struct {
+	x, y, z float32
+	ok      bool
+}
+
 // WorldReplicator bridges an authoritative entities.World onto a netplay.ServerWorld.
 // It spawns registered prefabs locally and replicates chosen components to connected peers,
 // enforcing ReplicatorConfig.SpawnLimit and per-component owner rules.
@@ -998,14 +1024,17 @@ type WorldReplicator struct {
 	world  *entities.World
 	cfg    validatedConfig
 
-	onOwnerComponent func(peer netplay.PeerID, id netplay.EntityID, entity entities.Entity, component string) bool
+	onOwnerComponent   func(peer netplay.PeerID, id netplay.EntityID, entity entities.Entity, component string) bool
+	transformExtractor func(w *entities.World, e entities.Entity) (x, y, z float32, ok bool)
 
 	specs       []*syncedComponent
 	specsByName map[string]*syncedComponent
 	specsByType map[reflect.Type]*syncedComponent
+	schemaHash  uint64
 
 	byNet      map[netplay.EntityID]*serverRecord
 	byECS      map[entities.Entity]netplay.EntityID
+	positions  map[netplay.EntityID]pos3Cache
 	sortedRecs []*serverRecord
 	recsDirty  bool
 
@@ -1032,16 +1061,18 @@ func NewWorldReplicator(server *netplay.ServerWorld, world *entities.World, cfg 
 		return nil, err
 	}
 	r := &WorldReplicator{
-		server:           server,
-		world:            world,
-		cfg:              vcfg,
-		onOwnerComponent: cfg.OnOwnerComponent,
-		specsByName:      make(map[string]*syncedComponent),
-		specsByType:      make(map[reflect.Type]*syncedComponent),
-		byNet:            make(map[netplay.EntityID]*serverRecord),
-		byECS:            make(map[entities.Entity]netplay.EntityID),
-		compScratch:      make([]byte, 0, 64),
-		propsScratch:     make([]byte, 0, 128),
+		server:             server,
+		world:              world,
+		cfg:                vcfg,
+		onOwnerComponent:   cfg.OnOwnerComponent,
+		transformExtractor: cfg.TransformExtractor,
+		specsByName:        make(map[string]*syncedComponent),
+		specsByType:        make(map[reflect.Type]*syncedComponent),
+		schemaHash:         computeSchemaHash(vcfg.tableHash, nil),
+		byNet:              make(map[netplay.EntityID]*serverRecord),
+		byECS:              make(map[entities.Entity]netplay.EntityID),
+		compScratch:        make([]byte, 0, 64),
+		propsScratch:       make([]byte, 0, 128),
 	}
 	r.unhookDestroy = world.OnDestroy(func(e entities.Entity) {
 		if r.despawning {
@@ -1050,6 +1081,7 @@ func NewWorldReplicator(server *netplay.ServerWorld, world *entities.World, cfg 
 		if id, ok := r.byECS[e]; ok {
 			delete(r.byECS, e)
 			delete(r.byNet, id)
+			delete(r.positions, id)
 			r.recsDirty = true
 			r.server.Despawn(id)
 		}
@@ -1087,6 +1119,7 @@ func (r *WorldReplicator) registerSpec(spec *syncedComponent) error {
 	for i, s := range r.specs {
 		s.ordinal = i
 	}
+	r.schemaHash = computeSchemaHash(r.cfg.tableHash, r.specs)
 	if len(r.byNet) > 0 {
 		for _, rec := range r.byNet {
 			next := make([]compCache, len(r.specs))
@@ -1102,6 +1135,85 @@ func (r *WorldReplicator) registerSpec(spec *syncedComponent) error {
 
 // TableHash returns the deterministic 64-bit fingerprint of the registered prefab table.
 func (r *WorldReplicator) TableHash() uint64 { return r.cfg.tableHash }
+
+// SchemaHash returns the deterministic 64-bit fingerprint combining the prefab
+// table and sorted synced component ordinal table used by WireFormatV2 frames.
+func (r *WorldReplicator) SchemaHash() uint64 { return r.schemaHash }
+
+// SetTransformExtractor sets or replaces the 2D/3D transform extractor hook used
+// to sync ECS positions into netplay.EntityState.X/Y and Position3D / EntityPosition.
+func (r *WorldReplicator) SetTransformExtractor(fn func(w *entities.World, e entities.Entity) (x, y, z float32, ok bool)) {
+	if r == nil {
+		return
+	}
+	r.transformExtractor = fn
+}
+
+// EntityPosition returns the latest extracted 3D world position for netID (from
+// ReplicatorConfig.TransformExtractor or SetTransformExtractor).
+func (r *WorldReplicator) EntityPosition(id netplay.EntityID) (x, y, z float32, ok bool) {
+	if r == nil {
+		return 0, 0, 0, false
+	}
+	if p, exists := r.positions[id]; exists && p.ok {
+		return p.x, p.y, p.z, true
+	}
+	return 0, 0, 0, false
+}
+
+// Position3D extracts e's cached 3D world position for use directly as
+// netplay.GridInterest3D.Position without per-entity allocations.
+func (r *WorldReplicator) Position3D(e netplay.EntityState) (x, y, z float32, ok bool) {
+	return r.EntityPosition(e.ID)
+}
+
+// SetPriority configures entity netID's replication priority on the underlying ServerWorld.
+func (r *WorldReplicator) SetPriority(netID netplay.EntityID, priority float32) bool {
+	if r == nil || r.server == nil {
+		return false
+	}
+	return r.server.SetPriority(netID, priority)
+}
+
+// SetUpdateFrequency caps entity netID's replication update rate in Hz on the underlying ServerWorld.
+func (r *WorldReplicator) SetUpdateFrequency(netID netplay.EntityID, hz float32) bool {
+	if r == nil || r.server == nil {
+		return false
+	}
+	return r.server.SetUpdateFrequency(netID, hz)
+}
+
+// SetDormancy sets entity netID's replication dormancy mode on the underlying ServerWorld.
+func (r *WorldReplicator) SetDormancy(netID netplay.EntityID, d netplay.Dormancy) bool {
+	if r == nil || r.server == nil {
+		return false
+	}
+	return r.server.SetDormancy(netID, d)
+}
+
+// SetDormant marks entity netID dormant (skipping ECS encoding and delta diffing) or wakes it.
+func (r *WorldReplicator) SetDormant(netID netplay.EntityID, dormant bool) bool {
+	if r == nil || r.server == nil {
+		return false
+	}
+	return r.server.SetDormant(netID, dormant)
+}
+
+// FlushDormancy wakes entity netID for one replication Sync+Step and returns it to DormancyDormant.
+func (r *WorldReplicator) FlushDormancy(netID netplay.EntityID) bool {
+	if r == nil || r.server == nil {
+		return false
+	}
+	return r.server.FlushDormancy(netID)
+}
+
+// Dormancy returns entity netID's current dormancy state on the underlying ServerWorld.
+func (r *WorldReplicator) Dormancy(netID netplay.EntityID) (netplay.Dormancy, bool) {
+	if r == nil || r.server == nil {
+		return netplay.DormancyActive, false
+	}
+	return r.server.Dormancy(netID)
+}
 
 // Count returns the number of currently tracked live replicated entities.
 func (r *WorldReplicator) Count() int { return len(r.byNet) }
@@ -1196,15 +1308,30 @@ func (r *WorldReplicator) Spawn(kind uint16, spawnData []byte, opts ...SpawnOpti
 	if params.owner != 0 {
 		netOpts = append(netOpts, netplay.Owner(params.owner))
 	}
+	compState := netplay.ComponentState{
+		Kind:  kind,
+		Props: rec.lastProps,
+	}
+	var cachedPos pos3Cache
+	if r.transformExtractor != nil {
+		if x, y, z, hasPos := r.transformExtractor(r.world, e); hasPos {
+			compState.X = x
+			compState.Y = y
+			cachedPos = pos3Cache{x: x, y: y, z: z, ok: true}
+		}
+	}
 	netID := r.server.Spawn(netplay.EntityState{
-		ComponentState: netplay.ComponentState{
-			Kind:  kind,
-			Props: rec.lastProps,
-		},
+		ComponentState: compState,
 	}, netOpts...)
 	rec.netID = netID
 	r.byNet[netID] = rec
 	r.byECS[e] = netID
+	if cachedPos.ok {
+		if r.positions == nil {
+			r.positions = make(map[netplay.EntityID]pos3Cache)
+		}
+		r.positions[netID] = cachedPos
+	}
 	r.recsDirty = true
 	return e, netID, nil
 }
@@ -1226,6 +1353,7 @@ func (r *WorldReplicator) DespawnID(netID netplay.EntityID) bool {
 	}
 	delete(r.byNet, netID)
 	delete(r.byECS, rec.entity)
+	delete(r.positions, netID)
 	r.recsDirty = true
 	r.server.Despawn(netID)
 	if r.world.Alive(rec.entity) {
@@ -1293,8 +1421,14 @@ func (r *WorldReplicator) buildPropsInto(buf []byte, rec *serverRecord) []byte {
 		flags |= frameHasCorrectionSeq
 	}
 
-	buf = append(buf, frameMagic0, frameMagic1)
-	buf = binary.LittleEndian.AppendUint64(buf, r.cfg.tableHash)
+	useOrdinals := r.cfg.wireVersion == WireFormatV2
+	if useOrdinals {
+		buf = append(buf, frameMagic0, frameMagic1V2)
+		buf = binary.LittleEndian.AppendUint64(buf, r.schemaHash)
+	} else {
+		buf = append(buf, frameMagic0, frameMagic1)
+		buf = binary.LittleEndian.AppendUint64(buf, r.cfg.tableHash)
+	}
 	buf = append(buf, flags)
 
 	if rec.hasClientSeq {
@@ -1325,8 +1459,12 @@ func (r *WorldReplicator) buildPropsInto(buf []byte, rec *serverRecord) []byte {
 				cf |= compFlagClientOwned
 			}
 			buf = append(buf, cf)
-			buf = binary.AppendUvarint(buf, uint64(len(spec.name)))
-			buf = append(buf, spec.name...)
+			if useOrdinals {
+				buf = binary.AppendUvarint(buf, uint64(spec.ordinal))
+			} else {
+				buf = binary.AppendUvarint(buf, uint64(len(spec.name)))
+				buf = append(buf, spec.name...)
+			}
 			if cc.present {
 				buf = binary.AppendUvarint(buf, uint64(len(cc.data)))
 				buf = append(buf, cc.data...)
@@ -1368,16 +1506,39 @@ func (r *WorldReplicator) Sync(tick uint32) error {
 		if !r.world.Alive(rec.entity) {
 			delete(r.byNet, id)
 			delete(r.byECS, rec.entity)
+			delete(r.positions, id)
 			r.recsDirty = true
 			r.server.Despawn(id)
+			continue
+		}
+		if d, ok := r.server.Dormancy(id); ok && d == netplay.DormancyDormant {
+			// Skip ECS component encoding and diffing while entity is dormant.
 			continue
 		}
 		curState, exists := r.server.Entity(id)
 		if !exists {
 			delete(r.byNet, id)
 			delete(r.byECS, rec.entity)
+			delete(r.positions, id)
 			r.recsDirty = true
 			continue
+		}
+
+		posChanged := false
+		if r.transformExtractor != nil {
+			if x, y, z, hasPos := r.transformExtractor(r.world, rec.entity); hasPos {
+				if r.positions == nil {
+					r.positions = make(map[netplay.EntityID]pos3Cache)
+				}
+				r.positions[id] = pos3Cache{x: x, y: y, z: z, ok: true}
+				if math.Float32bits(curState.X) != math.Float32bits(x) || math.Float32bits(curState.Y) != math.Float32bits(y) {
+					curState.X = x
+					curState.Y = y
+					posChanged = true
+				}
+			} else if r.positions != nil {
+				delete(r.positions, id)
+			}
 		}
 
 		changed := false
@@ -1455,16 +1616,20 @@ func (r *WorldReplicator) Sync(tick uint32) error {
 			rec.correctionSeq++
 			changed = true
 		}
-		if !changed {
+		if !changed && !posChanged {
 			continue
 		}
-		r.propsScratch = r.buildPropsInto(r.propsScratch[:0], rec)
-		if bytes.Equal(r.propsScratch, rec.lastProps) {
-			continue
+		if changed {
+			r.propsScratch = r.buildPropsInto(r.propsScratch[:0], rec)
+			if !bytes.Equal(r.propsScratch, rec.lastProps) {
+				rec.lastProps = append(rec.lastProps[:0], r.propsScratch...)
+				curState.Props = rec.lastProps
+				posChanged = true
+			}
 		}
-		rec.lastProps = append(rec.lastProps[:0], r.propsScratch...)
-		curState.Props = rec.lastProps
-		r.server.Update(id, curState)
+		if posChanged {
+			r.server.Update(id, curState)
+		}
 	}
 	return nil
 }
@@ -1502,8 +1667,11 @@ func (r *WorldReplicator) handleOwnerUpdate(peer netplay.PeerID, id netplay.Enti
 		return true
 	}
 
-	err := decodeWireFrameInto(next.Props, &r.frameScratch, r.specsByName, &r.seenEpoch, &r.curEpoch, false)
-	if err != nil || r.frameScratch.tableHash != r.cfg.tableHash || len(r.frameScratch.components) == 0 {
+	if err := checkFrameHeaderHash(next.Props, r.cfg.tableHash, r.schemaHash, id); err != nil {
+		return rejectWithCorrection()
+	}
+	err := decodeWireFrameInto(next.Props, &r.frameScratch, r.specs, r.specsByName, &r.seenEpoch, &r.curEpoch, false)
+	if err != nil || len(r.frameScratch.components) == 0 {
 		return rejectWithCorrection()
 	}
 
@@ -1572,6 +1740,16 @@ func (r *WorldReplicator) handleOwnerUpdate(peer netplay.PeerID, id netplay.Enti
 	}
 	if anyCorrected {
 		rec.correctionSeq++
+	}
+	if r.transformExtractor != nil {
+		if x, y, z, hasPos := r.transformExtractor(r.world, rec.entity); hasPos {
+			if r.positions == nil {
+				r.positions = make(map[netplay.EntityID]pos3Cache)
+			}
+			r.positions[id] = pos3Cache{x: x, y: y, z: z, ok: true}
+			base.X = x
+			base.Y = y
+		}
 	}
 	r.propsScratch = r.buildPropsInto(r.propsScratch[:0], rec)
 	rec.lastProps = append(rec.lastProps[:0], r.propsScratch...)
@@ -1643,6 +1821,7 @@ type WorldMirror struct {
 	hasClientOwnedInterp bool
 	specsByName          map[string]*syncedComponent
 	specsByType          map[reflect.Type]*syncedComponent
+	schemaHash           uint64
 
 	byNet      map[netplay.EntityID]*mirrorRecord
 	byECS      map[entities.Entity]netplay.EntityID
@@ -1700,6 +1879,7 @@ func NewWorldMirror(client *netplay.ClientWorld, world *entities.World, cfg Repl
 		onSpawnData:        cfg.OnSpawnData,
 		specsByName:        make(map[string]*syncedComponent),
 		specsByType:        make(map[reflect.Type]*syncedComponent),
+		schemaHash:         computeSchemaHash(vcfg.tableHash, nil),
 		byNet:              make(map[netplay.EntityID]*mirrorRecord),
 		byECS:              make(map[entities.Entity]netplay.EntityID),
 		pendingSpawns:      make(map[netplay.EntityID]netplay.EntityState),
@@ -1753,6 +1933,7 @@ func (m *WorldMirror) registerSpec(spec *syncedComponent) error {
 	for i, s := range m.specs {
 		s.ordinal = i
 	}
+	m.schemaHash = computeSchemaHash(m.cfg.tableHash, m.specs)
 	addedInterp := false
 	if spec.owner == OwnerClient {
 		m.hasClientOwnedSpec = true
@@ -1804,6 +1985,10 @@ func (m *WorldMirror) newMirrorRecord(id netplay.EntityID, e entities.Entity, st
 
 // TableHash returns the deterministic 64-bit fingerprint of the client's registered prefab table.
 func (m *WorldMirror) TableHash() uint64 { return m.cfg.tableHash }
+
+// SchemaHash returns the deterministic 64-bit fingerprint combining the prefab
+// table and sorted synced component ordinal table used by WireFormatV2 frames.
+func (m *WorldMirror) SchemaHash() uint64 { return m.schemaHash }
 
 // Count returns the number of currently mirrored live entities.
 func (m *WorldMirror) Count() int { return len(m.byNet) }
@@ -1910,12 +2095,12 @@ func (m *WorldMirror) Poll() error {
 				delete(m.pendingOwnerChange, id)
 				continue
 			}
-			if err := decodeWireFrameInto(st.Props, &m.frameScratch, m.specsByName, &m.seenEpoch, &m.curEpoch, false); err != nil {
-				recordErr(fmt.Errorf("entity %d: %w", id, err))
+			if err := checkFrameHeaderHash(st.Props, m.cfg.tableHash, m.schemaHash, id); err != nil {
+				recordErr(err)
 				continue
 			}
-			if m.frameScratch.tableHash != m.cfg.tableHash {
-				recordErr(fmt.Errorf("%w: server table hash 0x%016x != client table hash 0x%016x (entity %d)", ErrPrefabTableMismatch, m.frameScratch.tableHash, m.cfg.tableHash, id))
+			if err := decodeWireFrameInto(st.Props, &m.frameScratch, m.specs, m.specsByName, &m.seenEpoch, &m.curEpoch, false); err != nil {
+				recordErr(fmt.Errorf("entity %d: %w", id, err))
 				continue
 			}
 			ownerChanged := rec.lastOwner != st.Owner
@@ -1973,14 +2158,14 @@ func (m *WorldMirror) Poll() error {
 			continue
 		}
 
-		if err := decodeWireFrameInto(st.Props, &m.frameScratch, m.specsByName, &m.seenEpoch, &m.curEpoch, false); err != nil {
+		if err := checkFrameHeaderHash(st.Props, m.cfg.tableHash, m.schemaHash, id); err != nil {
 			delete(m.pendingSpawns, id)
-			recordErr(fmt.Errorf("entity %d: %w", id, err))
+			recordErr(err)
 			continue
 		}
-		if m.frameScratch.tableHash != m.cfg.tableHash {
+		if err := decodeWireFrameInto(st.Props, &m.frameScratch, m.specs, m.specsByName, &m.seenEpoch, &m.curEpoch, false); err != nil {
 			delete(m.pendingSpawns, id)
-			recordErr(fmt.Errorf("%w: server table hash 0x%016x != client table hash 0x%016x (entity %d)", ErrPrefabTableMismatch, m.frameScratch.tableHash, m.cfg.tableHash, id))
+			recordErr(fmt.Errorf("entity %d: %w", id, err))
 			continue
 		}
 
@@ -2110,7 +2295,7 @@ func (m *WorldMirror) resetEpochState() {
 }
 
 func (m *WorldMirror) applyRaw(rec *mirrorRecord, st netplay.EntityState, isNew, ownerChanged bool, tick uint32, ext int64) error {
-	if err := decodeWireFrameInto(st.Props, &m.frameScratch, m.specsByName, &m.seenEpoch, &m.curEpoch, false); err != nil {
+	if err := decodeWireFrameInto(st.Props, &m.frameScratch, m.specs, m.specsByName, &m.seenEpoch, &m.curEpoch, false); err != nil {
 		return err
 	}
 	return m.applyComponents(rec, st, &m.frameScratch, isNew, ownerChanged, tick, ext)
@@ -2291,6 +2476,7 @@ func (m *WorldMirror) PublishEntity(netID netplay.EntityID) error {
 		if !present {
 			m.publishComps = append(m.publishComps, wireComponent{
 				name:        spec.name,
+				ordinal:     spec.ordinal,
 				removed:     true,
 				binary:      spec.binary,
 				clientOwned: true,
@@ -2301,6 +2487,7 @@ func (m *WorldMirror) PublishEntity(netID netplay.EntityID) error {
 		m.compScratch = append(m.compScratch, data...)
 		m.publishComps = append(m.publishComps, wireComponent{
 			name:        spec.name,
+			ordinal:     spec.ordinal,
 			binary:      spec.binary,
 			clientOwned: true,
 			data:        m.compScratch[start:len(m.compScratch)],
@@ -2310,8 +2497,13 @@ func (m *WorldMirror) PublishEntity(netID netplay.EntityID) error {
 		return nil
 	}
 	rec.clientSeq++
+	frameHash := m.cfg.tableHash
+	if m.cfg.wireVersion == WireFormatV2 {
+		frameHash = m.schemaHash
+	}
 	m.publishBuf = encodeWireFrameInto(m.publishBuf[:0], wireFrame{
-		tableHash:    m.cfg.tableHash,
+		version:      m.cfg.wireVersion,
+		tableHash:    frameHash,
 		hasClientSeq: true,
 		clientSeq:    rec.clientSeq,
 		components:   m.publishComps,

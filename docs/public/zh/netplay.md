@@ -549,11 +549,16 @@ if client.Owns(id) {
 2. **仅服务端字段对客户端不可写**：`ID`、`Kind`、`Owner` 以及布局中未标记 `owner: client` 的全部字段永远不会从客户端数据包中复制，防止客户端伪造实体类型、绕过布局约束或篡改生命值、分数等服务端权威字段。
 3. **玩法不变量必须由服务端校验**：`OnOwnerUpdate` 为 `nil` 时会接受当前所有者对客户端字段的任意值。凡涉及竞技规则、物理边界或反作弊的游戏，都必须设置 `OnOwnerUpdate` 校验或裁剪变化量（速度、瞬移距离、`NaN`/`Inf`、地图边界），并配合 `gameserver.Guard`（`OwnerUpdatesPerSecond` 与 `MaxMessageSize`）限制单个对等端的发包与 CPU 消耗。
 
-### 每个对等端的带宽预算
+### 每个对等端的带宽预算、优先级调度与休眠
 
-默认情况下 `Step` 每个 tick 都给每个对等端发一份快照，还没有确认的对等端每次都会收到整个世界。`server.SetPeerBudget(bytesPerSecond, ticksPerSecond)` 限制每个对等端平均收到的字节数：每个对等端有一个桶，每次 `Step` 补充 `bytesPerSecond/ticksPerSecond`，最多存一秒的量。桶里的量够时快照整份发出，不够时这一份不发，下一次 `Step` 发更新的一份，所以客户端收到的快照变少，但每份仍然完整。大于一秒额度的快照在桶满时发出，桶随之欠账，因此再大的世界也能送到新加入的对等端；新对等端从满桶开始，第一份快照立即发出。`Stats().SnapshotsDeferred` 和 `Stats().BytesDeferred` 统计被压下的快照，每个 tick 计一次。`ticksPerSecond` 为 0 时按 60 计，`bytesPerSecond` 为 0 时取消限制。
+默认情况下 `Step` 每个 tick 都给每个对等端发一份快照，还没有确认的对等端每次都会收到整个世界。`server.SetPeerBudget(bytesPerSecond, ticksPerSecond)` 限制每个对等端平均收到的字节数：每个对等端有一个桶，每次 `Step` 补充 `bytesPerSecond/ticksPerSecond`，最多存一秒的量。完整快照在桶够用时整份发出（大于一秒额度的完整快照在桶满时发出并使桶欠账），新对等端从满桶开始并立即收到第一份快照。
 
-预算按整份快照计算，不会挑选先发哪些实体，所以预算紧张的对等端是所有实体都更新得更少，而不是远处的实体比近处的更新得少。若要彻底避免发送远处或不可见的实体，请配合下面的兴趣管理使用。
+在 `SetPeerBudget` 下发送增量快照时，`ServerWorld` 使用**优先级累加器部分增量打包**，避免整帧饥饿：
+
+- **按实体优先级与动态权重**：调用 `server.SetPriority(id, p)`（默认 `DefaultEntityPriority = 1.0`）以及可选的 `server.SetPriorityFunc(fn)`（例如直接传入 `grid3D.Priority` 或 `grid.Priority` 按距离与视锥加权）。每个 tick 中，发生变化的实体将其有效优先级累加到按对等端维护的累加器中，按降序打包进当前可用预算字节内，同时保留队头预留，避免高优先级大实体被小实体饿死。已打包实体的累加器清零，被延迟的实体继续累积优先级并保留精确的按对等端增量基线，因此低优先级实体同样不会永久饥饿。
+- **按实体更新频率**：调用 `server.SetUpdateFrequency(id, hz)`（可配合 `server.SetTickRate(hz)`，默认 60 Hz 或 `SetPeerBudget` 的 tick 频率）限制远端或慢变实体的稳态更新频率，而新生成、所有者纠偏和休眠刷新仍会立即同步。
+- **实体休眠**：对静止或空闲的世界对象调用 `server.SetDormant(id, true)` / `server.SetDormancy(id, DormancyDormant)`，`Step` 将完全跳过其每 tick 快照克隆与差分对比（零每 tick diff CPU），同时保持客户端存活并在迟到加入者的完整快照中包含其状态。调用 `server.FlushDormancy(id)`（`DormancyFlush`）可刷新同步一次改动并自动回到休眠，调用 `server.SetDormant(id, false)`（`DormancyActive`）则持续唤醒。
+- **诊断统计**：`Stats()` 报告 `SnapshotsDeferred`（整帧无法发出次数）、`PartialSnapshotsSent`、`EntitiesDeferred` 与 `BytesDeferred`。`ticksPerSecond` 为 0 时按 60 计，`bytesPerSecond` 为 0 时取消限制。
 
 ### 兴趣管理
 
@@ -586,7 +591,7 @@ server.SetInterest(func(peer netplay.PeerID, e netplay.EntityState) bool {
 
 - **无需改动协议的按对等端增量基线**：启用过滤后，`ServerWorld` 会在快照历史窗口内为每个对等端记录每个 tick 实际发送给它的有序实体 ID 集合（随世界历史同步裁剪，并在对等端断开或调用 `SetEpoch` 时立即释放）。对等端在已确认 tick 上的增量基线等于该 tick 的权威世界快照裁剪到其已发送 ID 集合：离开视野的实体仅对该对等端生成销毁（despawn），进入或重新进入视野的实体则携带完整状态（所有非零字段相对零值求差）到达。`ReplicationVersion` 与线路字节格式完全不变，`ClientWorld` 无需任何协议改动。
 - **按对等端构建完整快照与基线裁剪回退**：启用过滤时，完整快照（包含受 `SetMaxSnapshotSize` 拆分的多分片快照）按对等端单独编码，不再跨对等端共享。当对等端已确认的基线滑出历史窗口或从未发送给该对等端时，`Step` 会自动为该对等端回退到过滤后的完整快照。
-- **每步一次空间分桶（`GridInterest`）**：将 `*GridInterest` 传给 `SetInterestProvider` 后，每次 `Step` 仅以 `O(entities)` 将实体分桶进均匀的 `X`/`Y` 网格一次，随后每个对等端只需查询 `(2*Radius+1)^2` 个邻近单元加上 `Always` 实体，避免 `O(peers * entities)` 全量扫描。`GridInterest.Visible` 使用完全相同的网格规则，可直接独立调用或在 `SetInterest` 中组合自定义逻辑。负坐标采用向下取整（`int64` 单元键），非有限坐标、无效 `CellSize`（`<= 0`、`NaN`、`Inf`）或负 `Radius` 都会安全回退为仅可见 `Always` 实体，`Focus` 返回 `ok == false` 的对等端也只接收 `Always` 实体。
+- **每步一次空间分桶（`GridInterest` 与 `GridInterest3D`）**：将 `*GridInterest`（2D）或 `*GridInterest3D`（3D）传给 `SetInterestProvider` 后，每次 `Step` 仅以 `O(entities)` 且稳态零分配将实体分桶进均匀网格一次，随后每个对等端只需查询邻近单元加上 `Always` 实体，避免 `O(peers * entities)` 全量扫描。`GridInterest3D` 还支持球形 `MaxDistance`、前向视锥过滤（弧度制 `ConeHalfAngle` 与 360 度近距感知 `CloseRadius`）、自定义 3D `Position` 提取（如 `WorldReplicator.Position3D`）以及可直接传给 `SetPriorityFunc` 的 `Priority` 距离/视锥加权。`Visible` 使用完全相同的规则，可直接独立调用或在 `SetInterest` 中组合自定义逻辑。负坐标采用向下取整（`int64` 单元键），非有限坐标、无效 `CellSize`（`<= 0`、`NaN`、`Inf`）或负 `Radius` 都会安全回退为仅可见 `Always` 实体，`Focus` 返回 `ok == false` 的对等端也只接收 `Always` 实体。
 - **未过滤快速路径**：传入 `SetInterest(nil)` 或 `SetInterestProvider(nil)` 会恢复默认未过滤行为（共享完整快照缓存、与原实现逐字节一致，且无按对等端 ID 历史开销）。在对局中途从已过滤切回未过滤时，`ServerWorld` 会重置对等端基线，确保各对等端先收到一份完整快照再恢复未过滤增量同步。
 
 ### 复制 epoch
@@ -904,7 +909,7 @@ local.Poll()
 
 ## 每个对等端的复制带宽预算
 
-`ServerWorld.SetPeerBudget` 使用每个对等端的令牌桶限制平均每秒字节数，在预算可用前延迟完整快照，并通过 `ReplicationStats` 报告累计延迟字节。`PeerBudget` 可返回配置的速率供诊断使用。
+`ServerWorld.SetPeerBudget` 使用每个对等端的令牌桶限制平均每秒字节数，结合优先级累加器部分增量打包（`SetPriority`、`SetPriorityFunc`、`SetUpdateFrequency`）与实体休眠（`SetDormancy`、`SetDormant`、`FlushDormancy`），并通过 `ReplicationStats` 报告 `PartialSnapshotsSent`、`EntitiesDeferred`、`SnapshotsDeferred` 与 `BytesDeferred`。`PeerBudget` 可返回配置的速率供诊断使用。
 
 ## 实体世界复制（worldsync）
 
@@ -920,7 +925,8 @@ import (
 
 - **预制体表一致性校验**：服务端（`NewWorldReplicator`）与客户端（`NewWorldMirror`）均通过 `worldsync.ReplicatorConfig` 注册非零 `uint16` 种类到 `*entities.Prefab` 的映射（或用 `netplay.ParseReplicationYAML` 与 `worldsync.PrefabsFromDocument` 加载 `net/replication.yaml`）。每个复制实体都携带 64 位 SHA-256 预制体表指纹（`netplay.PrefabTableHash`），客户端表不一致时会返回 `ErrPrefabTableMismatch` 而不是静默生成错误预制体，未注册种类则返回 `ErrUnknownKind`。
 - **生成上限与自定义生成数据**：`WorldReplicator.Spawn(kind, spawnData, opts...)` 在服务端本地生成预制体并复制给对等端，严格执行 `ReplicatorConfig.SpawnLimit`（超出时返回 `ErrSpawnLimitReached`），支持 `WithOwnerPeer(peer)` 与 `WithSetup(...)`，并通过 `ReplicatorConfig.OnSpawnData` 将 `spawnData` 传递给每个客户端（含迟到加入者）。若 `OnSpawnData` 返回错误，`WorldMirror.Poll` 会回滚销毁该实体并返回错误。
-- **按组件选择性同步与编解码**：`worldsync.Sync[T](target, mode, opts...)` 可在 `*WorldReplicator` 和 `*WorldMirror` 上注册同步组件，支持 `Always`、`OnChange`、`OnSpawn`、`Never`、发送间隔 `WithEvery[T](n)` 及插值 `Interpolate[T]()` / `WithInterpolation[T](InterpolateHermite)` / `WithLerp[T](fn)` / `WithHermite[T](fn)` / `WithExtrapolate[T](fn)`。优先使用显式 `WithCodec[T]` 或匹配 `LayoutDocument` 的量化二进制布局编解码器，否则回退到 `entities.RegisterCodec[T]`。未注册同步的组件在两端保持纯本地状态。
+- **按组件选择性同步与紧凑二进制编解码**：`worldsync.Sync[T](target, mode, opts...)` 可在 `*WorldReplicator` 和 `*WorldMirror` 上注册同步组件，支持 `Always`、`OnChange`、`OnSpawn`、`Never`、发送间隔 `WithEvery[T](n)` 及插值 `Interpolate[T]()` / `WithInterpolation[T](InterpolateHermite)` / `WithLerp[T](fn)` / `WithHermite[T](fn)` / `WithExtrapolate[T](fn)`。优先使用显式 `WithCodec[T]` 或匹配 `LayoutDocument` 的量化二进制布局编解码器（通过 `wire.BitWriter` 紧密位打包，其中 `"quat"` 使用 `wire.QuantizeQuat`/`DequantizeQuat` 最小三元四元数压缩，10 位/分量仅占 4 字节、12 位/分量仅占 5 字节），否则回退到 `entities.RegisterCodec[T]`。将 `ReplicatorConfig.WireVersion` 设为 `worldsync.WireFormatV2` 后，每个实体不再重复发送 UTF-8 组件名，而是发送紧凑的 `uvarint` 组件序号并用 64 位组合表指纹（`SchemaHash`）校验；`WorldReplicator` 与 `WorldMirror` 同时无缝兼容解码 v1 和 v2 帧。未注册同步的组件在两端保持纯本地状态。
+- **2D/3D 空间兴趣与休眠集成**：配置 `ReplicatorConfig.TransformExtractor`（或 `WorldReplicator.SetTransformExtractor`）后，`Spawn`、`Sync` 与通过校验的所有者更新会自动同步 `netplay.EntityState.X/Y`（直接适配 2D `netplay.GridInterest`），并缓存 3D 坐标供 `netplay.GridInterest3D` 通过 `WorldReplicator.Position3D` / `EntityPosition` 零分配 O(1) 查询。可直接通过 `rep.SetPriority`、`rep.SetUpdateFrequency`、`rep.SetDormant` 与 `rep.FlushDormancy` 控制调度；休眠实体在唤醒或刷新前会同时跳过 ECS 组件编码与 `ServerWorld` 增量对比。
 - **服务端权威 2D/3D ECS 预测与 Hermite 外推**：服务端通过 `rep.SetPeerInputSeq(peer, seq)` 记录已处理输入序号，客户端使用 `worldsync.PredictInput(mirror, netID, seq, cmd, apply)` 提交并预测本地 ECS 输入，使用 `worldsync.SmoothPredicted[T](mirror)`（或自定义 `WithSmoothOps`）为 2D 或 3D 位置/变换组件开启平滑纠偏，在每帧调用 `mirror.StepPredictionSmoothing(dt)` 后通过 `worldsync.PredictedRenderState[T](mirror, netID)` 读取渲染态，同时 `entities.World` 始终保留精确模拟态。远端实体可通过 `mirror.InterpolateHermite(renderTick)` 与 `mirror.SetInterpolationConfig` 开启三次 Hermite 插值、有界外推与恢复平滑收敛。
 - **按组件所有权规则**：将组件标记为 `WithOwner[T](worldsync.OwnerClient)`（或在 `net/replication.yaml` / `LayoutDocument` 中设置 `owner: client`）后，拥有该实体的客户端可通过 `WorldMirror.Publish()` / `PublishEntity(id)` 发布本地更新。`WorldReplicator` 通过 `ReplicatorConfig.OnOwnerComponent` 校验或钳制更新，拒绝客户端覆盖 `OwnerServer` 组件，并在拒绝或钳制时向所有者发送权威纠偏快照。
 - **双向映射与生命周期清理**：两端均通过 `Entity(netID)` 与 `NetID(e)` 维护 `netplay.EntityID <-> entities.Entity` 映射。通过 `WorldReplicator.Despawn` 或直接 `world.Destroy` 销毁实体都会在客户端干净移除，服务端重启（纪元切换）也会先销毁旧实体再同步新纪元。

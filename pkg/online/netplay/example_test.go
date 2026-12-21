@@ -349,3 +349,71 @@ func ExampleRPCRateLimitMiddleware() {
 	// call 1: code=ok body="shot"
 	// call 2: code=rate limited body=""
 }
+
+// ServerWorld.SetPriority, SetUpdateFrequency, and SetDormant schedule entities under SetPeerBudget so high-priority entities update immediately while dormant objects skip per-tick diffing until FlushDormancy wakes them.
+func ExampleServerWorld_SetPriority() {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv := netplay.NewServerWorld(hub.AddPeer(1))
+	cli := netplay.NewClientWorld(hub.AddPeer(2), 1)
+
+	hero := srv.Spawn(netplay.EntityState{ComponentState: netplay.ComponentState{Kind: 1, X: 1}})
+	crate := srv.Spawn(netplay.EntityState{ComponentState: netplay.ComponentState{Kind: 2, X: 10}})
+	srv.SetPriority(hero, 10)
+	_ = srv.Step(1)
+	cli.Poll()
+
+	srv.SetDormant(crate, true)
+	srv.Update(hero, netplay.EntityState{ComponentState: netplay.ComponentState{Kind: 1, X: 5}})
+	srv.Update(crate, netplay.EntityState{ComponentState: netplay.ComponentState{Kind: 2, X: 99}})
+	_ = srv.Step(2)
+	cli.Poll()
+
+	h, _ := cli.Entity(hero)
+	c, _ := cli.Entity(crate)
+	fmt.Printf("dormant: hero=%.0f crate=%.0f\n", h.X, c.X)
+
+	srv.FlushDormancy(crate)
+	_ = srv.Step(3)
+	cli.Poll()
+	c, _ = cli.Entity(crate)
+	fmt.Printf("flushed: crate=%.0f\n", c.X)
+	// Output:
+	// dormant: hero=5 crate=10
+	// flushed: crate=99
+}
+
+// GridInterest3D filters 3D entities per peer using a uniform 3D cell grid, spherical MaxDistance, forward view cone (ConeHalfAngle), and 360-degree CloseRadius awareness.
+func ExampleGridInterest3D() {
+	positions := map[netplay.EntityID][3]float32{}
+	grid := &netplay.GridInterest3D{
+		CellSize:      50,
+		MaxDistance:   100,
+		ConeHalfAngle: 1.0472, // 60-degree half-angle (120-degree FOV)
+		CloseRadius:   15,
+		Position: func(e netplay.EntityState) (float32, float32, float32, bool) {
+			p, ok := positions[e.ID]
+			return p[0], p[1], p[2], ok
+		},
+		Focus: func(netplay.PeerID) (netplay.PeerView3D, bool) {
+			return netplay.PeerView3D{X: 0, Y: 0, Z: 0, DirX: 0, DirY: 0, DirZ: 1}, true
+		},
+	}
+
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv := netplay.NewServerWorld(hub.AddPeer(1))
+	cli := netplay.NewClientWorld(hub.AddPeer(2), 1)
+	srv.SetInterestProvider(grid)
+
+	ahead := srv.Spawn(netplay.EntityState{ComponentState: netplay.ComponentState{Kind: 1}})
+	behind := srv.Spawn(netplay.EntityState{ComponentState: netplay.ComponentState{Kind: 1}})
+	positions[ahead] = [3]float32{0, 0, 60}
+	positions[behind] = [3]float32{0, 0, -60}
+
+	_ = srv.Step(1)
+	cli.Poll()
+	_, seesAhead := cli.Entity(ahead)
+	_, seesBehind := cli.Entity(behind)
+	fmt.Printf("ahead=%v behind=%v\n", seesAhead, seesBehind)
+	// Output:
+	// ahead=true behind=false
+}

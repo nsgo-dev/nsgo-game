@@ -204,6 +204,7 @@ func TestQuantizeZeroAllocs(t *testing.T) {
 	var sinkF32 float32
 	var sinkI64 int64
 	var sinkF64 float64
+	var sinkU64 uint64
 	gamedebug.AssertZeroAllocs(t, 100, func() {
 		q := wire.QuantizeFloat(12.345, -1024, 1024, 16)
 		sinkU32 = q
@@ -211,6 +212,104 @@ func TestQuantizeZeroAllocs(t *testing.T) {
 		fi := wire.QuantizeFixed(-98.75, 1000, math.MinInt32, math.MaxInt32)
 		sinkI64 = fi
 		sinkF64 = wire.DequantizeFixed(fi, 1000)
+		pq := wire.QuantizeQuat(0.1, 0.2, 0.3, 0.92736185, 10)
+		sinkU64 = pq
+		qx, qy, qz, qw := wire.DequantizeQuat(pq, 10)
+		sinkF32 += qx + qy + qz + qw
 	})
-	_, _, _, _ = sinkU32, sinkF32, sinkI64, sinkF64
+	_, _, _, _, _ = sinkU32, sinkF32, sinkI64, sinkF64, sinkU64
+}
+
+func quatAngularErrorRad(ax, ay, az, aw, bx, by, bz, bw float32) float64 {
+	na := math.Sqrt(float64(ax)*float64(ax) + float64(ay)*float64(ay) + float64(az)*float64(az) + float64(aw)*float64(aw))
+	nb := math.Sqrt(float64(bx)*float64(bx) + float64(by)*float64(by) + float64(bz)*float64(bz) + float64(bw)*float64(bw))
+	dot := math.Abs((float64(ax)*float64(bx) + float64(ay)*float64(by) + float64(az)*float64(bz) + float64(aw)*float64(bw)) / (na * nb))
+	if dot > 1 {
+		dot = 1
+	}
+	return 2 * math.Acos(dot)
+}
+
+func TestQuantizeQuatSmallestThree(t *testing.T) {
+	if got := wire.QuatBitWidth(10); got != 32 {
+		t.Fatalf("QuatBitWidth(10) = %d, want 32", got)
+	}
+	if got := wire.QuatBitWidth(12); got != 38 {
+		t.Fatalf("QuatBitWidth(12) = %d, want 38", got)
+	}
+
+	// Cover all four largest-component indices, sign flips, and arbitrary 3D orientations.
+	quats := [][4]float32{
+		{0, 0, 0, 1},                 // largest = W
+		{0, 0, 0, -1},                // negated W
+		{1, 0, 0, 0},                 // largest = X
+		{0, -1, 0, 0},                // largest = Y (negative)
+		{0, 0, 1, 0},                 // largest = Z
+		{0.5, 0.5, 0.5, 0.5},         // equal magnitudes
+		{-0.5, 0.5, -0.5, 0.5},       // mixed signs
+		{0.2, -0.4, 0.8, 0.4},        // unnormalized, largest = Z
+		{-0.7, 0.3, -0.2, -0.6},      // unnormalized, largest = X
+		{0.15, 0.85, -0.35, 0.36},    // largest = Y
+		{0.123, -0.456, 0.321, 0.82}, // largest = W
+	}
+
+	// Analytical worst-case rotation angle error for smallest-three at b bits:
+	// at q=(0.5,0.5,0.5,0.5), each of the 3 quantized components has error <= step/2
+	// and reconstructed largest has error <= 3*(step/2), giving chord <= sqrt(3)*step
+	// and angle error <= 2*sqrt(3)*step (~3.464*step, where step = sqrt(2)/(2^b-1)).
+	for _, bits := range []int{8, 10, 12, 15, 16, 20} {
+		maxAngleTol := (math.Sqrt2 / float64((uint64(1)<<bits)-1)) * 3.5
+		for i, q := range quats {
+			packed := wire.QuantizeQuat(q[0], q[1], q[2], q[3], bits)
+			// Verify bit-width fits inside QuatBitWidth(bits).
+			bw := wire.BitWriter{Dst: make([]byte, 0, 8)}
+			bw.WriteBits(packed, wire.QuatBitWidth(bits))
+			raw := bw.Flush()
+			wantBytes := (int(wire.QuatBitWidth(bits)) + 7) / 8
+			if len(raw) != wantBytes {
+				t.Fatalf("bits=%d: packed bytes = %d, want %d", bits, len(raw), wantBytes)
+			}
+			br := wire.BitReader{Src: raw}
+			unpacked, err := br.ReadBits(wire.QuatBitWidth(bits))
+			if err != nil {
+				t.Fatalf("bits=%d: ReadBits: %v", bits, err)
+			}
+			if err := br.Align(); err != nil {
+				t.Fatalf("bits=%d: Align: %v", bits, err)
+			}
+			if unpacked != packed {
+				t.Fatalf("bits=%d case %d: bit-packed mismatch 0x%x != 0x%x", bits, i, unpacked, packed)
+			}
+
+			dx, dy, dz, dw := wire.DequantizeQuat(unpacked, bits)
+			norm := math.Sqrt(float64(dx)*float64(dx) + float64(dy)*float64(dy) + float64(dz)*float64(dz) + float64(dw)*float64(dw))
+			if math.Abs(norm-1.0) > 1e-4 {
+				t.Fatalf("bits=%d case %d: dequantized norm = %v, want 1", bits, i, norm)
+			}
+			angErr := quatAngularErrorRad(q[0], q[1], q[2], q[3], dx, dy, dz, dw)
+			if angErr > maxAngleTol {
+				t.Fatalf("bits=%d case %d (%v): angular error = %v rad > tol %v rad (got %v,%v,%v,%v)",
+					bits, i, q, angErr, maxAngleTol, dx, dy, dz, dw)
+			}
+
+			// Antipodal quaternion -q must produce identical packed bits.
+			packedNeg := wire.QuantizeQuat(-q[0], -q[1], -q[2], -q[3], bits)
+			if packedNeg != packed {
+				t.Fatalf("bits=%d case %d: antipodal -q packed 0x%x != 0x%x", bits, i, packedNeg, packed)
+			}
+		}
+	}
+
+	// Non-finite and zero-length inputs deterministically encode as identity (0, 0, 0, 1).
+	ident := wire.QuantizeQuat(0, 0, 0, 1, 10)
+	for _, bad := range [][4]float32{
+		{0, 0, 0, 0},
+		{float32(math.NaN()), 0, 0, 1},
+		{0, float32(math.Inf(1)), 0, 1},
+		{0, 0, float32(math.Inf(-1)), 1},
+	} {
+		if got := wire.QuantizeQuat(bad[0], bad[1], bad[2], bad[3], 10); got != ident {
+			t.Fatalf("QuantizeQuat(%v) = 0x%x, want identity 0x%x", bad, got, ident)
+		}
+	}
 }

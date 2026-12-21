@@ -31,7 +31,7 @@ type gridCellHead struct {
 	gen  uint32
 }
 
-// GridInterest is a ready-made spatial interest filter backed by a uniform grid over EntityState.X and EntityState.Y. A peer sees entities within Radius grid cells of its Focus position (Chebyshev distance <= Radius, a (2*Radius+1)×(2*Radius+1) square of cells), plus any entity matched by Always.
+// GridInterest is a ready-made spatial interest filter backed by a uniform grid over EntityState.X and EntityState.Y (or Position when set). A peer sees entities within Radius grid cells of its Focus position (Chebyshev distance <= Radius, a (2*Radius+1)×(2*Radius+1) square of cells), plus any entity matched by Always.
 //
 // Pass a *GridInterest to ServerWorld.SetInterestProvider to bucket entities once per Step in O(entities) time and query only nearby cells per peer. Visible is read-only and safe for concurrent calls; Prepare and Query reuse internal buffers, so a *GridInterest attached via SetInterestProvider must not be stepped concurrently across multiple ServerWorlds. Visible can also be used directly or composed inside ServerWorld.SetInterest.
 type GridInterest struct {
@@ -39,6 +39,9 @@ type GridInterest struct {
 	Radius   int
 	Focus    func(peer PeerID) (x, y float32, ok bool)
 	Always   func(e EntityState) bool
+	// Position optionally extracts an entity's 2D world coordinates. When nil,
+	// GridInterest reads e.X and e.Y directly.
+	Position func(e EntityState) (x, y float32, ok bool)
 
 	preparedCellSize float32
 	cellHead         map[gridCell]gridCellHead
@@ -95,6 +98,13 @@ func absDiffLE(a, b int64, r uint64) bool {
 	return uint64(b)-uint64(a) <= r
 }
 
+func (g *GridInterest) entityPos(e EntityState) (x, y float32, ok bool) {
+	if g.Position != nil {
+		return g.Position(e)
+	}
+	return e.X, e.Y, true
+}
+
 // Visible reports whether e is visible to peer under g's grid settings.
 // Entities matched by Always are visible regardless of Focus, Radius, or
 // CellSize. If Focus is nil or returns ok == false, if CellSize is not finite
@@ -119,7 +129,11 @@ func (g *GridInterest) Visible(peer PeerID, e EntityState) bool {
 	if !ok {
 		return false
 	}
-	ec, ok := gridCellOf(e.X, e.Y, g.CellSize)
+	ex, ey, ok := g.entityPos(e)
+	if !ok {
+		return false
+	}
+	ec, ok := gridCellOf(ex, ey, g.CellSize)
 	if !ok {
 		return false
 	}
@@ -159,7 +173,11 @@ func (g *GridInterest) Prepare(entities []EntityState) {
 		if !spatial {
 			continue
 		}
-		cell, ok := gridCellOf(e.X, e.Y, cs)
+		ex, ey, ok := g.entityPos(e)
+		if !ok {
+			continue
+		}
+		cell, ok := gridCellOf(ex, ey, cs)
 		if !ok {
 			continue
 		}
@@ -173,6 +191,39 @@ func (g *GridInterest) Prepare(entities []EntityState) {
 		g.nodes = append(g.nodes, gridNode{id: e.ID, next: prev})
 		g.cellHead[cell] = gridCellHead{head: uint32(len(g.nodes)), gen: gen}
 	}
+}
+
+// Priority computes a distance-weighted replication priority for e relative to
+// peer, suitable for passing directly to ServerWorld.SetPriorityFunc.
+func (g *GridInterest) Priority(peer PeerID, e EntityState, base float32) float32 {
+	if base <= 0 || !isFiniteF64(float64(base)) {
+		base = DefaultEntityPriority
+	}
+	if g == nil || g.Focus == nil {
+		return base
+	}
+	if g.Always != nil && g.Always(e) {
+		return base
+	}
+	fx, fy, ok := g.Focus(peer)
+	if !ok || !isFiniteF64(float64(fx)) || !isFiniteF64(float64(fy)) {
+		return base
+	}
+	ex, ey, ok := g.entityPos(e)
+	if !ok || !isFiniteF64(float64(ex)) || !isFiniteF64(float64(ey)) {
+		return base
+	}
+	scale := float64(g.CellSize)
+	if !validCellSize(g.CellSize) {
+		scale = 1.0
+	}
+	dx := float64(ex) - float64(fx)
+	dy := float64(ey) - float64(fy)
+	dist := math.Sqrt(dx*dx + dy*dy)
+	if !isFiniteF64(dist) {
+		return base * 0.01
+	}
+	return float32(float64(base) / (1.0 + dist/scale))
 }
 
 // Query appends the EntityIDs visible to peer from the most recent Prepare call

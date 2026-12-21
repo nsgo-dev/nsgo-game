@@ -106,3 +106,75 @@ func ExamplePredictInput() {
 	// Output:
 	// pending=1 simZ=7.0 renderZ=8.0
 }
+
+func ExampleReplicatorConfig_WireVersion() {
+	type Pos3 struct{ X, Y, Z float32 }
+	type Quat struct{ X, Y, Z, W float32 }
+
+	lo, hi := -500.0, 500.0
+	layouts := &netplay.LayoutDocument{
+		Version: 1,
+		Layouts: []netplay.EntityLayout{{
+			Kind: 1,
+			Name: "drone",
+			Fields: []netplay.LayoutField{
+				{Name: "position_3d", Type: "vec3", Quant: &netplay.LayoutQuantization{Min: &lo, Max: &hi, Bits: 10}},
+				{Name: "orientation", Type: "quat", Quant: &netplay.LayoutQuantization{Bits: 10}},
+			},
+		}},
+	}
+
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srvNet := netplay.NewServerWorld(hub.AddPeer(1))
+	cliNet := netplay.NewClientWorld(hub.AddPeer(2), 1)
+	srvWorld := entities.NewWorld()
+	cliWorld := entities.NewWorld()
+
+	makePrefabs := func() map[uint16]*entities.Prefab {
+		p := entities.NewPrefab("drone")
+		entities.With(p, Pos3{X: 10, Y: 20, Z: 30})
+		entities.With(p, Quat{X: 0, Y: 0, Z: 0, W: 1})
+		return map[uint16]*entities.Prefab{1: p}
+	}
+
+	rep, _ := worldsync.NewWorldReplicator(srvNet, srvWorld, worldsync.ReplicatorConfig{
+		Prefabs:     makePrefabs(),
+		Layouts:     layouts,
+		WireVersion: worldsync.WireFormatV2,
+		TransformExtractor: func(w *entities.World, e entities.Entity) (float32, float32, float32, bool) {
+			p, ok := entities.Get[Pos3](w, e)
+			if !ok {
+				return 0, 0, 0, false
+			}
+			return p.X, p.Y, p.Z, true
+		},
+	})
+	defer rep.Close()
+	mirror, _ := worldsync.NewWorldMirror(cliNet, cliWorld, worldsync.ReplicatorConfig{
+		Prefabs:     makePrefabs(),
+		Layouts:     layouts,
+		WireVersion: worldsync.WireFormatV2,
+	})
+	defer mirror.Close()
+
+	for _, target := range []worldsync.SyncTarget{rep, mirror} {
+		_ = worldsync.Sync[Pos3](target, worldsync.Always, worldsync.WithName[Pos3]("position_3d"))
+		_ = worldsync.Sync[Quat](target, worldsync.Always, worldsync.WithName[Quat]("orientation"))
+	}
+
+	srvNet.SetInterestProvider(&netplay.GridInterest3D{
+		CellSize:    50,
+		MaxDistance: 100,
+		Position:    rep.Position3D,
+		Focus:       func(netplay.PeerID) (netplay.PeerView3D, bool) { return netplay.PeerView3D{}, true },
+	})
+
+	_, id, _ := rep.Spawn(1, nil)
+	_ = rep.Step(1)
+	_ = mirror.Poll()
+
+	st, _ := srvNet.Entity(id)
+	fmt.Printf("mirrored=%d propsBytes=%d\n", mirror.Count(), len(st.Props))
+	// Output:
+	// mirrored=1 propsBytes=26
+}
