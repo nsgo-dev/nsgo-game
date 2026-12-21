@@ -1066,6 +1066,7 @@ func NewWorldReplicator(server *netplay.ServerWorld, world *entities.World, cfg 
 		cfg:                vcfg,
 		onOwnerComponent:   cfg.OnOwnerComponent,
 		transformExtractor: cfg.TransformExtractor,
+		specs:              make([]*syncedComponent, 0),
 		specsByName:        make(map[string]*syncedComponent),
 		specsByType:        make(map[reflect.Type]*syncedComponent),
 		schemaHash:         computeSchemaHash(vcfg.tableHash, nil),
@@ -1749,6 +1750,8 @@ func (r *WorldReplicator) handleOwnerUpdate(peer netplay.PeerID, id netplay.Enti
 			r.positions[id] = pos3Cache{x: x, y: y, z: z, ok: true}
 			base.X = x
 			base.Y = y
+		} else if r.positions != nil {
+			delete(r.positions, id)
 		}
 	}
 	r.propsScratch = r.buildPropsInto(r.propsScratch[:0], rec)
@@ -1877,6 +1880,7 @@ func NewWorldMirror(client *netplay.ClientWorld, world *entities.World, cfg Repl
 		world:              world,
 		cfg:                vcfg,
 		onSpawnData:        cfg.OnSpawnData,
+		specs:              make([]*syncedComponent, 0),
 		specsByName:        make(map[string]*syncedComponent),
 		specsByType:        make(map[reflect.Type]*syncedComponent),
 		schemaHash:         computeSchemaHash(vcfg.tableHash, nil),

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -306,5 +307,179 @@ func TestWorldMirrorRejectsMalformedJSONOnInterpolatedComponent(t *testing.T) {
 				t.Fatalf("malformed JSON leaked entity: mirror=%d world=%d", mirror.Count(), cliWorld.Count())
 			}
 		})
+	}
+}
+
+func TestDecodeWireFrameV2MalformedAndHardeningMatrix(t *testing.T) {
+	specs := []*syncedComponent{
+		{name: "alpha", ordinal: 0},
+		{name: "beta", ordinal: 1},
+	}
+	specsByName := map[string]*syncedComponent{
+		"alpha": specs[0],
+		"beta":  specs[1],
+	}
+
+	buildV2Header := func(compCount uint64) []byte {
+		var b []byte
+		b = append(b, frameMagic0, frameMagic1V2)
+		b = binary.LittleEndian.AppendUint64(b, 0x1122334455667788)
+		b = append(b, frameHasComponents)
+		b = binary.AppendUvarint(b, compCount)
+		return b
+	}
+
+	cases := []struct {
+		name    string
+		data    []byte
+		specs   []*syncedComponent
+		wantSub string
+	}{
+		{
+			name:    "truncated header",
+			data:    []byte{frameMagic0, frameMagic1V2, 1, 2, 3},
+			specs:   specs,
+			wantSub: "truncated header",
+		},
+		{
+			name: "truncated ordinal uvarint",
+			data: func() []byte {
+				b := buildV2Header(1)
+				b = append(b, 0, 0x80) // compFlags=0, unterminated uvarint
+				return b
+			}(),
+			specs:   specs,
+			wantSub: "invalid component ordinal",
+		},
+		{
+			name: "ordinal >= maxFrameComponents",
+			data: func() []byte {
+				b := buildV2Header(1)
+				b = append(b, 0)
+				b = binary.AppendUvarint(b, maxFrameComponents)
+				b = binary.AppendUvarint(b, 1)
+				b = append(b, 0x01)
+				return b
+			}(),
+			specs:   nil,
+			wantSub: "invalid component ordinal",
+		},
+		{
+			name: "trailing bytes after valid v2 frame",
+			data: func() []byte {
+				b := buildV2Header(1)
+				b = append(b, 0)
+				b = binary.AppendUvarint(b, 0)
+				b = binary.AppendUvarint(b, 1)
+				b = append(b, 0x42, 0xFF) // extra trailing byte
+				return b
+			}(),
+			specs:   specs,
+			wantSub: "trailing",
+		},
+		{
+			name: "zero registered specs rejects ordinal 0",
+			data: func() []byte {
+				b := buildV2Header(1)
+				b = append(b, 0)
+				b = binary.AppendUvarint(b, 0)
+				b = binary.AppendUvarint(b, 1)
+				b = append(b, 0x42)
+				return b
+			}(),
+			specs:   make([]*syncedComponent, 0),
+			wantSub: "out of range (0 registered)",
+		},
+		{
+			name: "duplicate v2 ordinal with nil seenEpoch",
+			data: func() []byte {
+				b := buildV2Header(2)
+				for range 2 {
+					b = append(b, 0)
+					b = binary.AppendUvarint(b, 0)
+					b = binary.AppendUvarint(b, 1)
+					b = append(b, 0x42)
+				}
+				return b
+			}(),
+			specs:   specs,
+			wantSub: "duplicate component ordinal",
+		},
+		{
+			name: "duplicate v1 known spec with nil seenEpoch",
+			data: encodeWireFrame(wireFrame{
+				tableHash: 0x1122334455667788,
+				components: []wireComponent{
+					{name: "alpha", data: []byte(`{}`)},
+					{name: "alpha", data: []byte(`{}`)},
+				},
+			}),
+			specs:   specs,
+			wantSub: "duplicate component",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var dst wireFrame
+			err := decodeWireFrameInto(tc.data, &dst, tc.specs, specsByName, nil, nil, false)
+			if !errors.Is(err, ErrMalformedPayload) {
+				t.Fatalf("decodeWireFrameInto(%s) = %v, want ErrMalformedPayload", tc.name, err)
+			}
+			if tc.wantSub != "" && !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("decodeWireFrameInto(%s) error = %q, want substring %q", tc.name, err.Error(), tc.wantSub)
+			}
+		})
+	}
+
+	// Verify quatLayoutFastCodec rejects finite float64 values that overflow float32.
+	type quat64 struct {
+		X, Y, Z, W float64
+	}
+	fc, ok := layoutFastCodecFromField[quat64](netplay.LayoutField{
+		Name:  "q64",
+		Type:  "quat",
+		Quant: &netplay.LayoutQuantization{Bits: 10},
+	})
+	if !ok {
+		t.Fatal("layoutFastCodecFromField[quat64] returned ok=false")
+	}
+	if _, err := fc.encodeAppend(nil, quat64{X: math.MaxFloat32 * 2, Y: 0, Z: 0, W: 1}); !errors.Is(err, ErrMalformedPayload) {
+		t.Fatalf("quat64 overflow float64 encode err = %v, want ErrMalformedPayload", err)
+	}
+
+	// End-to-end: a 0-component WireFormatV2 WorldMirror must reject a forged v2 frame carrying an ordinal.
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srvNet := netplay.NewServerWorld(hub.AddPeer(1))
+	cliNet := netplay.NewClientWorld(hub.AddPeer(2), 1)
+	cliWorld := entities.NewWorld()
+	mirror, err := NewWorldMirror(cliNet, cliWorld, ReplicatorConfig{
+		Prefabs:     map[uint16]*entities.Prefab{1: entities.NewPrefab("empty")},
+		WireVersion: WireFormatV2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mirror.Close()
+
+	// Construct a v2 payload whose SchemaHash matches the 0-spec mirror, but includes ordinal 0.
+	var forged []byte
+	forged = append(forged, frameMagic0, frameMagic1V2)
+	forged = binary.LittleEndian.AppendUint64(forged, mirror.SchemaHash())
+	forged = append(forged, frameHasComponents)
+	forged = binary.AppendUvarint(forged, 1) // 1 component
+	forged = append(forged, 0)               // compFlags
+	forged = binary.AppendUvarint(forged, 0) // ordinal 0 (out of range for 0 registered specs)
+	forged = binary.AppendUvarint(forged, 1)
+	forged = append(forged, 0x01)
+
+	srvNet.Spawn(netplay.EntityState{
+		ComponentState: netplay.ComponentState{Kind: 1, Props: forged},
+	})
+	if err := srvNet.Step(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := mirror.Poll(); !errors.Is(err, ErrMalformedPayload) {
+		t.Fatalf("0-spec WorldMirror Poll on forged ordinal-0 v2 frame = %v, want ErrMalformedPayload", err)
 	}
 }

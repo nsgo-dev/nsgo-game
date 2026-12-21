@@ -300,7 +300,7 @@ func decodeWireFrameInto(
 					}
 					spec = specs[ordinal]
 					name = spec.name
-					if seenEpoch != nil {
+					if seenEpoch != nil && curEpoch != nil {
 						if ordinal >= len(*seenEpoch) {
 							grown := make([]uint32, ordinal+1)
 							copy(grown, *seenEpoch)
@@ -310,6 +310,14 @@ func decodeWireFrameInto(
 							return fmt.Errorf("%w: duplicate component ordinal %d (%q)", ErrMalformedPayload, ordinal, name)
 						}
 						(*seenEpoch)[ordinal] = epoch
+					} else {
+						if ordSeen == nil {
+							ordSeen = make(map[int]struct{}, count)
+						}
+						if _, dup := ordSeen[ordinal]; dup {
+							return fmt.Errorf("%w: duplicate component ordinal %d (%q)", ErrMalformedPayload, ordinal, name)
+						}
+						ordSeen[ordinal] = struct{}{}
 					}
 				} else {
 					if ordSeen == nil {
@@ -334,7 +342,7 @@ func decodeWireFrameInto(
 						spec = s
 						name = s.name
 						ordinal = s.ordinal
-						if seenEpoch != nil {
+						if seenEpoch != nil && curEpoch != nil {
 							if s.ordinal >= len(*seenEpoch) {
 								grown := make([]uint32, s.ordinal+1)
 								copy(grown, *seenEpoch)
@@ -344,6 +352,14 @@ func decodeWireFrameInto(
 								return fmt.Errorf("%w: duplicate component %q", ErrMalformedPayload, name)
 							}
 							(*seenEpoch)[s.ordinal] = epoch
+						} else {
+							if ordSeen == nil {
+								ordSeen = make(map[int]struct{}, count)
+							}
+							if _, dup := ordSeen[s.ordinal]; dup {
+								return fmt.Errorf("%w: duplicate component %q", ErrMalformedPayload, name)
+							}
+							ordSeen[s.ordinal] = struct{}{}
 						}
 					}
 				}
@@ -680,10 +696,11 @@ func quatLayoutFastCodec[T any](fields []floatFieldInfo, bitsPerComp int) layout
 			for i, fi := range fields {
 				if fi.float64 {
 					f := *(*float64)(unsafe.Add(base, fi.offset))
-					if !isFiniteFloat64(f) {
+					f32 := float32(f)
+					if !isFiniteFloat64(f) || !isFiniteFloat32(f32) {
 						return nil, fmt.Errorf("%w: non-finite float64 in quat layout payload", ErrMalformedPayload)
 					}
-					q[i] = float32(f)
+					q[i] = f32
 				} else {
 					f := *(*float32)(unsafe.Add(base, fi.offset))
 					if !isFiniteFloat32(f) {

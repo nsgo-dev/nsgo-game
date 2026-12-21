@@ -455,6 +455,8 @@ type ServerWorld struct {
 	// Reusable scratch buffers for Step passes.
 	stepEntities  []EntityState
 	stepPeerIDs   []EntityID
+	stepPackedIDs []EntityID
+	stepSentIDs   []EntityID
 	deltaDespawns []EntityID
 	deltaUpdates  []encodedDeltaUpdate
 	scoredUpdates []scoredDeltaUpdate
@@ -463,16 +465,18 @@ type ServerWorld struct {
 	connGen       uint64
 
 	// Per-entity replication priority, update frequency, and dormancy tracking.
-	activeIDs       map[EntityID]struct{}
-	dormantCount    int
-	freqCount       int
-	recentDormant   []EntityID
-	despawnLog      []despawnRecord
-	pendingDespawns []pendingDespawn
-	priorityFunc    func(peer PeerID, e EntityState, basePriority float32) float32
-	tickRate        float32
-	hasTick         bool
-	lastStepTick    uint32
+	activeIDs           map[EntityID]struct{}
+	dormantCount        int
+	pendingDormantCount int
+	dormantSpanCount    int
+	freqCount           int
+	recentDormant       []EntityID
+	despawnLog          []despawnRecord
+	pendingDespawns     []pendingDespawn
+	priorityFunc        func(peer PeerID, e EntityState, basePriority float32) float32
+	tickRate            float32
+	hasTick             bool
+	lastStepTick        uint32
 
 	stats     ReplicationStats
 	stepTicks uint64
@@ -586,6 +590,8 @@ func (w *ServerWorld) SetEpoch(epoch uint32) {
 	prevMeta := w.meta
 	w.meta = make(map[EntityID]*entityReplMeta, len(prevMeta))
 	w.dormantCount = 0
+	w.pendingDormantCount = 0
+	w.dormantSpanCount = 0
 	w.freqCount = 0
 	w.activeIDs = nil
 	for id, old := range prevMeta {
@@ -990,6 +996,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 						if schedulingActive || hasDef {
 							schedRes = w.buildScheduledDelta(tick, ps.ackedTick, ps, base, true, baseIDs, curIDs, peerID)
 							if schedRes.deferredWhole {
+								w.commitDeferredScores(ps, schedRes.deferredScores)
 								w.stats.SnapshotsDeferred++
 								w.stats.BytesDeferred += uint64(schedRes.wholeSize)
 								continue
@@ -1008,7 +1015,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 			}
 			if !isDelta {
 				var err error
-				parts, err = w.encodeFullReplicated(tick, ps.lastInputSeq, curIDs)
+				parts, err = w.encodeFullReplicated(tick, ps.lastInputSeq, true, curIDs)
 				if err != nil {
 					if firstErr == nil {
 						firstErr = err
@@ -1024,6 +1031,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 						if schedulingActive || hasDef {
 							schedRes = w.buildScheduledDelta(tick, ps.ackedTick, ps, base, false, nil, nil, peerID)
 							if schedRes.deferredWhole {
+								w.commitDeferredScores(ps, schedRes.deferredScores)
 								w.stats.SnapshotsDeferred++
 								w.stats.BytesDeferred += uint64(schedRes.wholeSize)
 								continue
@@ -1076,7 +1084,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 			if !isDelta {
 				if ps.lastInputSeq == 0 {
 					if fullParts == nil && fullErr == nil {
-						fullParts, fullErr = w.encodeFullReplicated(tick, 0, nil)
+						fullParts, fullErr = w.encodeFullReplicated(tick, 0, false, nil)
 					}
 					if fullErr != nil {
 						if firstErr == nil {
@@ -1087,7 +1095,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 					parts = fullParts
 				} else {
 					var err error
-					parts, err = w.encodeFullReplicated(tick, ps.lastInputSeq, nil)
+					parts, err = w.encodeFullReplicated(tick, ps.lastInputSeq, false, nil)
 					if err != nil {
 						if firstErr == nil {
 							firstErr = err
@@ -1130,10 +1138,16 @@ func (w *ServerWorld) Step(tick uint32) error {
 			continue
 		}
 		if filtered {
-			ps.recordSent(tick, curIDs)
+			if usedScheduled && len(schedRes.deferredDespawns) > 0 {
+				w.stepSentIDs = mergeSortedIDs(curIDs, schedRes.deferredDespawns, w.stepSentIDs)
+				ps.recordSent(tick, w.stepSentIDs)
+			} else {
+				ps.recordSent(tick, curIDs)
+			}
 		}
 		if isDelta {
 			if usedScheduled {
+				w.commitScheduledSend(ps, &schedRes)
 				w.recordPeerDeferred(ps, tick, schedRes.deferred)
 				if schedRes.deferredCount > 0 {
 					w.stats.PartialSnapshotsSent++
@@ -1192,7 +1206,7 @@ func (w *ServerWorld) visibleIDsForPeer(peerID PeerID) []EntityID {
 		}
 		ids = ids[:n]
 	} else if w.interest != nil {
-		if w.dormantCount == 0 {
+		if w.dormantCount == 0 && w.pendingDormantCount == 0 {
 			for id, e := range w.entities {
 				if w.interest(peerID, e) {
 					ids = append(ids, id)

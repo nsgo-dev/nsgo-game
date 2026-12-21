@@ -44,6 +44,7 @@ func (d Dormancy) String() string {
 type dormantSpan struct {
 	startTick uint32
 	endTick   uint32
+	fromEpoch bool
 	state     EntityState
 }
 
@@ -61,8 +62,14 @@ type pendingDespawn struct {
 }
 
 type peerDeferredState struct {
-	existed bool
-	state   EntityState
+	existed     bool
+	flushUrgent bool
+	state       EntityState
+}
+
+type entityScore struct {
+	id    EntityID
+	score float64
 }
 
 type scoredDeltaUpdate struct {
@@ -299,15 +306,23 @@ func (w *ServerWorld) enterDormant(id EntityID) {
 
 	// Entity was newly spawned or mutated since the last Step: flush the
 	// captured pre-dormancy snapshot once on the next Step, then freeze.
-	m.needsDormantFlush = true
+	if !m.needsDormantFlush {
+		m.needsDormantFlush = true
+		w.pendingDormantCount++
+	}
 }
 
 func (w *ServerWorld) freezeEntity(id EntityID, m *entityReplMeta, startTick, changedTick uint32) {
 	if w.dormantCount == 0 {
 		w.ensureActiveIDs()
 	}
+	if m.needsDormantFlush {
+		m.needsDormantFlush = false
+		if w.pendingDormantCount > 0 {
+			w.pendingDormantCount--
+		}
+	}
 	m.dormancy = DormancyDormant
-	m.needsDormantFlush = false
 	m.dirtySinceStep = false
 	if !m.hasFrozen {
 		m.frozen = w.entities[id].Clone()
@@ -337,12 +352,19 @@ func (w *ServerWorld) wakeEntity(id EntityID, target Dormancy) {
 			m.dormantSpans = append(m.dormantSpans, dormantSpan{
 				startTick: m.dormantStartTick,
 				endTick:   spanEnd,
+				fromEpoch: m.dormantFromEpoch,
 				state:     m.frozen,
 			})
+			w.dormantSpanCount++
+		}
+	}
+	if m.needsDormantFlush {
+		m.needsDormantFlush = false
+		if w.pendingDormantCount > 0 {
+			w.pendingDormantCount--
 		}
 	}
 	m.dormancy = target
-	m.needsDormantFlush = false
 	m.hasFrozen = false
 	m.frozen = EntityState{}
 	m.dormantFromEpoch = false
@@ -420,7 +442,7 @@ func (w *ServerWorld) lookupBaselineEntity(baseSnap *serverSnapshot, baselineTic
 	}
 	for i := len(m.dormantSpans) - 1; i >= 0; i-- {
 		sp := m.dormantSpans[i]
-		if tickAtOrAfter(baselineTick, sp.startTick) && tickBefore(baselineTick, sp.endTick) {
+		if (sp.fromEpoch || tickAtOrAfter(baselineTick, sp.startTick)) && tickBefore(baselineTick, sp.endTick) {
 			return sp.state, true
 		}
 	}
@@ -490,6 +512,9 @@ func (w *ServerWorld) pruneSchedulingHistory() {
 				n++
 			} else {
 				sp.state.Props = nil
+				if w.dormantSpanCount > 0 {
+					w.dormantSpanCount--
+				}
 			}
 		}
 		for i := n; i < len(m.dormantSpans); i++ {
@@ -587,16 +612,19 @@ func entityEncodedSize(id EntityID, mask uint16, e EntityState) int {
 }
 
 type scheduledDeltaResult struct {
-	payload       []byte
-	deferred      map[EntityID]peerDeferredState
-	deferredCount int
-	deferredBytes int
+	payload          []byte
+	deferred         map[EntityID]peerDeferredState
+	deferredDespawns []EntityID
+	packedIDs        []EntityID
+	deferredScores   []entityScore
+	deferredCount    int
+	deferredBytes    int
 	// deferredWhole is true when the peer's budget could not cover even a minimal
 	// delta packet on this tick (so nothing should be sent).
 	deferredWhole bool
 	wholeSize     int
 	// overflowMaxSize is true when unbounded/full delta exceeds w.maxSize and
-	// partial packing is not active (fall back to split full snapshot).
+	// partial packing cannot fit even a single item (fall back to split full snapshot).
 	overflowMaxSize bool
 }
 
@@ -620,16 +648,16 @@ func (w *ServerWorld) buildScheduledDelta(
 	candidates := w.scoredUpdates[:0]
 	var freqDeferred map[EntityID]peerDeferredState
 
-	recordFreqDeferred := func(id EntityID, existed bool, base EntityState) {
+	recordFreqDeferred := func(id EntityID, existed bool, base EntityState, flushUrgent bool) {
 		if freqDeferred == nil {
 			freqDeferred = make(map[EntityID]peerDeferredState)
 		}
-		freqDeferred[id] = peerDeferredState{existed: existed, state: base}
+		freqDeferred[id] = peerDeferredState{existed: existed, flushUrgent: flushUrgent, state: base}
 	}
 
 	var zero EntityState
 
-	evalEntity := func(id EntityID, cur EntityState, base EntityState, existedOnPeer bool, ownerCheckPeer PeerID) {
+	evalEntity := func(id EntityID, cur EntityState, base EntityState, existedOnPeer bool, inheritedUrgent bool, ownerCheckPeer PeerID) {
 		m := w.meta[id]
 		if !existedOnPeer {
 			mask := diffEntityMask(zero, cur)
@@ -657,9 +685,11 @@ func (w *ServerWorld) buildScheduledDelta(
 		if mask == 0 {
 			return
 		}
-		urgent := corrected || (m != nil && (m.dormancy == DormancyFlush || m.needsDormantFlush))
+		flushUrgent := inheritedUrgent || (m != nil && (m.dormancy == DormancyFlush || m.needsDormantFlush ||
+			(m.isFrozenDormant() && tickAfter(m.dormantChangedTick, baselineTick))))
+		urgent := corrected || flushUrgent
 		if !w.entityDueForFrequency(ps, id, urgent) {
-			recordFreqDeferred(id, true, base)
+			recordFreqDeferred(id, true, base, flushUrgent)
 			return
 		}
 		candidates = append(candidates, scoredDeltaUpdate{
@@ -669,7 +699,7 @@ func (w *ServerWorld) buildScheduledDelta(
 			existed:   true,
 			baseState: base,
 			wireSize:  entityEncodedSize(id, mask, cur),
-			urgent:    urgent,
+			urgent:    flushUrgent,
 		})
 	}
 
@@ -686,7 +716,7 @@ func (w *ServerWorld) buildScheduledDelta(
 				i++
 			} else if cj < bi {
 				if cur, ok := w.replicatedState(cj); ok {
-					evalEntity(cj, cur, zero, false, peerID)
+					evalEntity(cj, cur, zero, false, false, peerID)
 				}
 				j++
 			} else {
@@ -702,10 +732,10 @@ func (w *ServerWorld) buildScheduledDelta(
 				}
 				if cur, ok := w.replicatedState(cj); ok {
 					if isDef {
-						evalEntity(cj, cur, d.state, d.existed, peerID)
+						evalEntity(cj, cur, d.state, d.existed, d.flushUrgent, peerID)
 					} else {
 						base, existed := w.lookupBaselineEntity(baseSnap, baselineTick, bi)
-						evalEntity(cj, cur, base, existed, peerID)
+						evalEntity(cj, cur, base, existed, false, peerID)
 					}
 				}
 				i++
@@ -722,7 +752,7 @@ func (w *ServerWorld) buildScheduledDelta(
 		for ; j < len(curIDs); j++ {
 			cj := curIDs[j]
 			if cur, ok := w.replicatedState(cj); ok {
-				evalEntity(cj, cur, zero, false, peerID)
+				evalEntity(cj, cur, zero, false, false, peerID)
 			}
 		}
 	} else {
@@ -761,12 +791,16 @@ func (w *ServerWorld) buildScheduledDelta(
 
 		// Evaluate active entities (all entities when dormantCount == 0, only activeIDs otherwise).
 		if w.dormantCount == 0 {
-			for id, cur := range w.entities {
+			for id := range w.entities {
+				cur, ok := w.replicatedState(id)
+				if !ok {
+					continue
+				}
 				if d, isDef := baseDeferred[id]; isDef {
-					evalEntity(id, cur, d.state, d.existed, peerID)
+					evalEntity(id, cur, d.state, d.existed, d.flushUrgent, peerID)
 				} else {
 					base, existed := w.lookupBaselineEntity(baseSnap, baselineTick, id)
-					evalEntity(id, cur, base, existed, peerID)
+					evalEntity(id, cur, base, existed, false, peerID)
 				}
 			}
 		} else {
@@ -776,10 +810,10 @@ func (w *ServerWorld) buildScheduledDelta(
 					continue
 				}
 				if d, isDef := baseDeferred[id]; isDef {
-					evalEntity(id, cur, d.state, d.existed, peerID)
+					evalEntity(id, cur, d.state, d.existed, d.flushUrgent, peerID)
 				} else {
 					base, existed := w.lookupBaselineEntity(baseSnap, baselineTick, id)
-					evalEntity(id, cur, base, existed, peerID)
+					evalEntity(id, cur, base, existed, false, peerID)
 				}
 			}
 			// Check entities that recently became dormant after baselineTick.
@@ -796,7 +830,7 @@ func (w *ServerWorld) buildScheduledDelta(
 					continue
 				}
 				base, existed := w.lookupBaselineEntity(baseSnap, baselineTick, id)
-				evalEntity(id, cur, base, existed, peerID)
+				evalEntity(id, cur, base, existed, true, peerID)
 			}
 			// Check any dormant entity that still had a deferred update at baselineTick.
 			for id, d := range baseDeferred {
@@ -807,12 +841,12 @@ func (w *ServerWorld) buildScheduledDelta(
 				if !ok {
 					continue
 				}
-				evalEntity(id, cur, d.state, d.existed, peerID)
+				evalEntity(id, cur, d.state, d.existed, d.flushUrgent, peerID)
 			}
 		}
 	}
 
-	res := w.packScheduledDelta(tick, baselineTick, ps, baseSnap, despawns, candidates, freqDeferred, peerID)
+	res := w.packScheduledDelta(tick, baselineTick, ps, baseSnap, baseDeferred, despawns, candidates, freqDeferred, peerID)
 
 	clear(candidates)
 	w.deltaDespawns = despawns[:0]
@@ -824,6 +858,7 @@ func (w *ServerWorld) packScheduledDelta(
 	tick, baselineTick uint32,
 	ps *peerReplState,
 	baseSnap *serverSnapshot,
+	baseDeferred map[EntityID]peerDeferredState,
 	despawns []EntityID,
 	candidates []scoredDeltaUpdate,
 	deferred map[EntityID]peerDeferredState,
@@ -849,25 +884,24 @@ func (w *ServerWorld) packScheduledDelta(
 		if fullSize > w.maxSize {
 			return scheduledDeltaResult{overflowMaxSize: true, wholeSize: fullSize}
 		}
-		return w.finishDeltaEncode(tick, baselineTick, ps, despawns, candidates, deferred, 0, 0)
+		return w.finishDeltaEncode(tick, baselineTick, ps, despawns, candidates, deferred, nil, nil, 0, 0)
 	}
 
 	if fullSize <= w.maxSize && float64(fullSize) <= ps.budget {
-		return w.finishDeltaEncode(tick, baselineTick, ps, despawns, candidates, deferred, 0, 0)
+		return w.finishDeltaEncode(tick, baselineTick, ps, despawns, candidates, deferred, nil, nil, 0, 0)
 	}
 
 	// Partial delta packing under SetPeerBudget.
-	// Accumulate priority for every dirty candidate so deferred entities rise
-	// monotonically and never starve.
+	// Compute per-candidate priority scores without mutating ps.accum until the
+	// send or budget deferral actually commits.
 	if len(candidates) > 0 {
-		if ps.accum == nil {
-			ps.accum = make(map[EntityID]float64, len(candidates))
-		}
 		for i := range candidates {
 			prio := w.effectiveEntityPriority(peerID, candidates[i].ent)
-			score := ps.accum[candidates[i].id] + prio
-			ps.accum[candidates[i].id] = score
-			candidates[i].score = score
+			var prev float64
+			if ps.accum != nil {
+				prev = ps.accum[candidates[i].id]
+			}
+			candidates[i].score = prev + prio
 		}
 		slices.SortFunc(candidates, func(a, b scoredDeltaUpdate) int {
 			if a.score > b.score {
@@ -886,6 +920,17 @@ func (w *ServerWorld) packScheduledDelta(
 		})
 	}
 
+	collectDeferredScores := func(from int) []entityScore {
+		if from >= len(candidates) {
+			return nil
+		}
+		scores := make([]entityScore, len(candidates)-from)
+		for i := from; i < len(candidates); i++ {
+			scores[i-from] = entityScore{id: candidates[i].id, score: candidates[i].score}
+		}
+		return scores
+	}
+
 	bucketFull := ps.budget >= w.peerBudget
 	capBytes := int(math.Floor(ps.budget))
 	if capBytes > w.maxSize {
@@ -895,32 +940,49 @@ func (w *ServerWorld) packScheduledDelta(
 	// If bucket is in debt or cannot cover even an empty delta header, defer the tick
 	// unless the bucket is full (to prevent starving an oversized packet).
 	if ps.budget <= 0 && !bucketFull {
-		return scheduledDeltaResult{deferredWhole: true, wholeSize: fullSize}
+		return scheduledDeltaResult{
+			deferredWhole:  true,
+			wholeSize:      fullSize,
+			deferredScores: collectDeferredScores(0),
+		}
 	}
 
-	// Pack despawns first (tiny IDs that clear dead/out-of-interest entities).
-	packedDespawns := despawns
-	despawnCap := capBytes
-	if bucketFull && despawnCap < w.maxSize {
-		despawnCap = w.maxSize
-	}
 	emptyPacketSize := headerBase + 2 // 0 despawns + 0 updates
 	if len(despawns) == 0 && len(candidates) == 0 {
 		if emptyPacketSize > capBytes && !bucketFull {
 			return scheduledDeltaResult{deferredWhole: true, wholeSize: emptyPacketSize}
 		}
-		return w.finishDeltaEncode(tick, baselineTick, ps, nil, nil, deferred, 0, 0)
+		return w.finishDeltaEncode(tick, baselineTick, ps, nil, nil, deferred, nil, nil, 0, 0)
 	}
 
+	// Pack despawns first up to capBytes, allowing a single oversized despawn
+	// when bucketFull (matching head-of-line reservation for updates) so mass
+	// despawns never bypass the peer budget.
+	packedDespawns := despawns
+	var deferredDespawns []EntityID
+	deferredDespawnCount := 0
+	deferredDespawnBytes := 0
 	if len(despawns) > 0 {
 		used := headerBase + 1 // header + 0 updates varint placeholder
 		keep := 0
 		for _, id := range despawns {
 			idBytes := uvarintSize(uint64(id))
 			nextSize := used + uvarintSize(uint64(keep+1)) + idBytes
-			if nextSize > despawnCap {
-				if keep == 0 && !bucketFull {
-					return scheduledDeltaResult{deferredWhole: true, wholeSize: fullSize}
+			if nextSize > capBytes {
+				if keep == 0 {
+					if nextSize > w.maxSize {
+						return scheduledDeltaResult{overflowMaxSize: true, wholeSize: fullSize}
+					}
+					if bucketFull {
+						used += idBytes
+						keep = 1
+						break
+					}
+					return scheduledDeltaResult{
+						deferredWhole:  true,
+						wholeSize:      fullSize,
+						deferredScores: collectDeferredScores(0),
+					}
 				}
 				break
 			}
@@ -928,12 +990,20 @@ func (w *ServerWorld) packScheduledDelta(
 			keep++
 		}
 		if keep < len(despawns) {
+			deferredDespawns = slices.Clone(despawns[keep:])
+			deferredDespawnCount = len(deferredDespawns)
 			if deferred == nil {
-				deferred = make(map[EntityID]peerDeferredState, len(despawns)-keep+len(candidates))
+				deferred = make(map[EntityID]peerDeferredState, deferredDespawnCount+len(candidates))
 			}
-			for _, id := range despawns[keep:] {
-				base, _ := w.lookupBaselineEntity(baseSnap, baselineTick, id)
+			for _, id := range deferredDespawns {
+				var base EntityState
+				if d, ok := baseDeferred[id]; ok && d.existed {
+					base = d.state
+				} else {
+					base, _ = w.lookupBaselineEntity(baseSnap, baselineTick, id)
+				}
 				deferred[id] = peerDeferredState{existed: true, state: base}
+				deferredDespawnBytes += uvarintSize(uint64(id))
 			}
 			packedDespawns = despawns[:keep]
 		}
@@ -960,36 +1030,59 @@ func (w *ServerWorld) packScheduledDelta(
 			continue
 		}
 		if packCount == 0 && len(packedDespawns) == 0 {
-			// Single highest-priority entity does not fit in current bucket.
-			if bucketFull && total <= w.maxSize {
+			// Single highest-priority entity exceeds maxSize: fall back to full
+			// snapshot splitting (or ErrPayloadTooLarge) instead of stalling forever.
+			if total > w.maxSize {
+				return scheduledDeltaResult{overflowMaxSize: true, wholeSize: fullSize}
+			}
+			if bucketFull {
 				// Bucket is full: admit this single oversized entity (leaving bucket in debt) so it never starves.
 				packCount = 1
 				packedUpdateBytes = nextBytes
 			} else {
-				return scheduledDeltaResult{deferredWhole: true, wholeSize: fullSize}
+				return scheduledDeltaResult{
+					deferredWhole:  true,
+					wholeSize:      fullSize,
+					deferredScores: collectDeferredScores(0),
+				}
 			}
 		}
 		break
 	}
 
 	if packCount == 0 && len(packedDespawns) == 0 {
-		return scheduledDeltaResult{deferredWhole: true, wholeSize: fullSize}
+		return scheduledDeltaResult{
+			deferredWhole:  true,
+			wholeSize:      fullSize,
+			deferredScores: collectDeferredScores(0),
+		}
 	}
 
-	deferredCount := len(candidates) - packCount
-	deferredBytes := 0
-	if deferredCount > 0 {
+	deferredUpdateCount := len(candidates) - packCount
+	deferredUpdateBytes := 0
+	if deferredUpdateCount > 0 {
 		if deferred == nil {
-			deferred = make(map[EntityID]peerDeferredState, deferredCount)
+			deferred = make(map[EntityID]peerDeferredState, deferredUpdateCount)
 		}
 		for i := packCount; i < len(candidates); i++ {
 			c := candidates[i]
-			deferred[c.id] = peerDeferredState{existed: c.existed, state: c.baseState}
-			deferredBytes += c.wireSize
+			deferred[c.id] = peerDeferredState{existed: c.existed, flushUrgent: c.urgent, state: c.baseState}
+			deferredUpdateBytes += c.wireSize
 		}
 	}
 
-	return w.finishDeltaEncode(tick, baselineTick, ps, packedDespawns, candidates[:packCount], deferred, deferredCount, deferredBytes)
+	return w.finishDeltaEncode(
+		tick,
+		baselineTick,
+		ps,
+		packedDespawns,
+		candidates[:packCount],
+		deferred,
+		deferredDespawns,
+		collectDeferredScores(packCount),
+		deferredUpdateCount+deferredDespawnCount,
+		deferredUpdateBytes+deferredDespawnBytes,
+	)
 }
 
 func (w *ServerWorld) finishDeltaEncode(
@@ -998,33 +1091,29 @@ func (w *ServerWorld) finishDeltaEncode(
 	despawns []EntityID,
 	packed []scoredDeltaUpdate,
 	deferred map[EntityID]peerDeferredState,
+	deferredDespawns []EntityID,
+	deferredScores []entityScore,
 	deferredCount, deferredBytes int,
 ) scheduledDeltaResult {
-	// Reset priority accumulators and update last-sent step for packed entities.
-	for i := range packed {
-		id := packed[i].id
-		if ps.accum != nil {
-			delete(ps.accum, id)
+	var packedIDs []EntityID
+	if len(packed) > 0 {
+		// Canonical wire order: ascending EntityID.
+		if len(packed) > 1 {
+			slices.SortFunc(packed, func(a, b scoredDeltaUpdate) int {
+				if a.id < b.id {
+					return -1
+				}
+				if a.id > b.id {
+					return 1
+				}
+				return 0
+			})
 		}
-		if w.freqCount > 0 {
-			if ps.entityLastStep == nil {
-				ps.entityLastStep = make(map[EntityID]uint64, len(packed))
-			}
-			ps.entityLastStep[id] = w.stepTicks
+		packedIDs = w.stepPackedIDs[:0]
+		for i := range packed {
+			packedIDs = append(packedIDs, packed[i].id)
 		}
-	}
-
-	// Canonical wire order: ascending EntityID.
-	if len(packed) > 1 {
-		slices.SortFunc(packed, func(a, b scoredDeltaUpdate) int {
-			if a.id < b.id {
-				return -1
-			}
-			if a.id > b.id {
-				return 1
-			}
-			return 0
-		})
+		w.stepPackedIDs = packedIDs
 	}
 
 	updates := w.deltaUpdates[:0]
@@ -1040,11 +1129,64 @@ func (w *ServerWorld) finishDeltaEncode(
 	w.deltaUpdates = updates[:0]
 
 	return scheduledDeltaResult{
-		payload:       payload,
-		deferred:      deferred,
-		deferredCount: deferredCount,
-		deferredBytes: deferredBytes,
+		payload:          payload,
+		deferred:         deferred,
+		deferredDespawns: deferredDespawns,
+		packedIDs:        packedIDs,
+		deferredScores:   deferredScores,
+		deferredCount:    deferredCount,
+		deferredBytes:    deferredBytes,
 	}
+}
+
+func (w *ServerWorld) commitScheduledSend(ps *peerReplState, res *scheduledDeltaResult) {
+	if len(res.packedIDs) > 0 {
+		for _, id := range res.packedIDs {
+			if ps.accum != nil {
+				delete(ps.accum, id)
+			}
+			if w.freqCount > 0 {
+				if ps.entityLastStep == nil {
+					ps.entityLastStep = make(map[EntityID]uint64, len(res.packedIDs))
+				}
+				ps.entityLastStep[id] = w.stepTicks
+			}
+		}
+	}
+	w.commitDeferredScores(ps, res.deferredScores)
+}
+
+func (w *ServerWorld) commitDeferredScores(ps *peerReplState, scores []entityScore) {
+	if len(scores) == 0 {
+		return
+	}
+	if ps.accum == nil {
+		ps.accum = make(map[EntityID]float64, len(scores))
+	}
+	for _, sc := range scores {
+		ps.accum[sc.id] = sc.score
+	}
+}
+
+func mergeSortedIDs(a, b []EntityID, dst []EntityID) []EntityID {
+	dst = dst[:0]
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		if a[i] < b[j] {
+			dst = append(dst, a[i])
+			i++
+		} else if b[j] < a[i] {
+			dst = append(dst, b[j])
+			j++
+		} else {
+			dst = append(dst, a[i])
+			i++
+			j++
+		}
+	}
+	dst = append(dst, a[i:]...)
+	dst = append(dst, b[j:]...)
+	return dst
 }
 
 func (w *ServerWorld) recordPeerDeferred(ps *peerReplState, tick uint32, deferred map[EntityID]peerDeferredState) {
@@ -1060,9 +1202,9 @@ func (w *ServerWorld) recordPeerDeferred(ps *peerReplState, tick uint32, deferre
 	ps.sentDeferred[tick] = deferred
 }
 
-func (w *ServerWorld) encodeFullReplicated(tick, lastInputSeq uint32, ids []EntityID) ([][]byte, error) {
-	if w.dormantCount == 0 {
-		if ids == nil {
+func (w *ServerWorld) encodeFullReplicated(tick, lastInputSeq uint32, filtered bool, ids []EntityID) ([][]byte, error) {
+	if w.dormantCount == 0 && w.pendingDormantCount == 0 {
+		if !filtered {
 			return w.encodeFull(tick, lastInputSeq)
 		}
 		return w.encodeFullSubset(tick, lastInputSeq, ids)
@@ -1079,7 +1221,7 @@ func (w *ServerWorld) encodeFullReplicated(tick, lastInputSeq uint32, ids []Enti
 	if maxSize == 0 {
 		maxSize = DefaultMaxSnapshotSize
 	}
-	if ids == nil {
+	if !filtered {
 		if full := encodeFullSnapshotWithInputSeq(w.epoch, tick, lastInputSeq, ents); len(full) <= maxSize {
 			return [][]byte{full}, nil
 		}
@@ -1096,6 +1238,16 @@ func (w *ServerWorld) cleanupSchedulingForDespawn(id EntityID) {
 	if m != nil {
 		if m.updateFrequency > 0 && w.freqCount > 0 {
 			w.freqCount--
+		}
+		if m.needsDormantFlush && w.pendingDormantCount > 0 {
+			w.pendingDormantCount--
+		}
+		if len(m.dormantSpans) > 0 {
+			if w.dormantSpanCount >= len(m.dormantSpans) {
+				w.dormantSpanCount -= len(m.dormantSpans)
+			} else {
+				w.dormantSpanCount = 0
+			}
 		}
 		if m.isFrozenDormant() {
 			if w.dormantCount > 0 {
@@ -1130,5 +1282,5 @@ func (w *ServerWorld) cleanupSchedulingForDespawn(id EntityID) {
 }
 
 func (w *ServerWorld) hasSchedulingActive() bool {
-	return w.peerBudget > 0 || w.dormantCount > 0 || w.freqCount > 0 || w.priorityFunc != nil || len(w.recentDormant) > 0 || len(w.despawnLog) > 0
+	return w.peerBudget > 0 || w.dormantCount > 0 || w.pendingDormantCount > 0 || w.dormantSpanCount > 0 || w.freqCount > 0 || w.priorityFunc != nil || len(w.recentDormant) > 0 || len(w.despawnLog) > 0
 }
