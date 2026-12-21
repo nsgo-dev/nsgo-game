@@ -19,6 +19,7 @@ The leaderboard client keeps its own `Request`, `Response`, `Transport` and `Tra
 - `ResponseHeader.Get` joins a name's values with ", " on both targets, as `Headers.get` does, because the browser combines repeated headers before Go sees them. `Values` keeps them apart where the target can.
 - `NewResponseHeader` merges names that differ only in case in byte order of the source names, so a custom transport's header reads the same on every run rather than in map iteration order.
 - Request header values for one name are sent joined with ", " on js/wasm and as separate lines natively; both are equivalent HTTP.
+- On js/wasm the response headers are copied through `Headers.entries()`. A fetch shim whose `Headers` has `get()` but not `entries()` gets only `Content-Length`, `Content-Type` and `Retry-After`, read through `get()` as the leaderboard transport read its two (#4547): without them the shim loses the leaderboard client's `RetryAfter` and the declared-size check. Asking `get()` for every name a caller might want is impossible, since nothing enumerates them, so a caller that needs another header on such a shim adds its name to `getHeaderNames`. `TestFetchReadsHeadersThroughGetWithoutEntries` and `TestFetchChecksContentLengthThroughGetWithoutEntries` pin it with a `get`-only stub.
 
 ### Dependency rule
 

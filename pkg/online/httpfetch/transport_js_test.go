@@ -5,6 +5,8 @@ package httpfetch_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall/js"
 	"testing"
@@ -137,6 +139,47 @@ func TestFetchBodyLimit(t *testing.T) {
 	resp, err := tr.Do(context.Background(), httpfetch.Request{URL: "/exact"}, limit)
 	if err != nil || len(resp.Body) != limit {
 		t.Errorf("body at the limit = %d bytes, %v; want %d bytes", len(resp.Body), err, limit)
+	}
+}
+
+// getOnlyResponse is the JavaScript of a fetch shim's response whose Headers object has get() but no entries(), holding headers (a JavaScript object literal keyed by lowercase name) and body.
+func getOnlyResponse(status int, headers, body string) string {
+	return `const h = ` + headers + `;
+return Promise.resolve({
+	type: "basic",
+	status: ` + strconv.Itoa(status) + `,
+	headers: {get(name) { const v = h[String(name).toLowerCase()]; return v === undefined ? null : v; }},
+	body: new Response(` + strconv.Quote(body) + `).body,
+});`
+}
+
+func TestFetchReadsHeadersThroughGetWithoutEntries(t *testing.T) {
+	installFetch(t, getOnlyResponse(429, `{"retry-after": "30", "content-type": "application/json", "x-other": "1"}`, `{"error":"slow down"}`))
+	resp, err := httpfetch.DefaultTransport().Do(context.Background(), httpfetch.Request{URL: "/v1/scores"}, 0)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	if resp.StatusCode != 429 || string(resp.Body) != `{"error":"slow down"}` {
+		t.Fatalf("response = %d %q, want 429 and the body", resp.StatusCode, resp.Body)
+	}
+	// The leaderboard client reads the first Retry-After value into its Response.RetryAfter.
+	if got := resp.Header.Values("Retry-After"); !slices.Equal(got, []string{"30"}) {
+		t.Errorf(`Header.Values("Retry-After") = %q, want [30]`, got)
+	}
+	if got := resp.Header.Get("content-type"); got != "application/json" {
+		t.Errorf(`Header.Get("content-type") = %q, want application/json`, got)
+	}
+	if got := resp.Header.Get("Content-Length"); got != "" {
+		t.Errorf(`Header.Get("Content-Length") = %q, want "" for a header the response lacks`, got)
+	}
+}
+
+func TestFetchChecksContentLengthThroughGetWithoutEntries(t *testing.T) {
+	const limit = 16
+	// The body is under the limit, so only the declared Content-Length can refuse it.
+	installFetch(t, getOnlyResponse(200, `{"content-length": "4096"}`, "x"))
+	if _, err := httpfetch.DefaultTransport().Do(context.Background(), httpfetch.Request{URL: "/declared"}, limit); !errors.Is(err, httpfetch.ErrResponseTooLarge) {
+		t.Fatalf("err = %v, want ErrResponseTooLarge from the declared Content-Length", err)
 	}
 }
 
