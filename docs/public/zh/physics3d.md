@@ -270,7 +270,8 @@ world.AddBody(water)
 - `NewHingeJoint` 的铰链轴使用刚体 A 的局部空间，并按两个刚体当前的旋转把同一条世界轴换算到刚体 B 的局部空间，因此朝向不同的刚体也绕同一条世界轴转动。`HingeJoint.Angle` 会跨步累计，持续转动的铰链会报告超过 ±π 的角度，`MinAngle`/`MaxAngle` 也可以跨越一圈以上。除速度马达（`MotorTargetVel`、`MotorMaxTorque`）外，还支持可选的弹簧与位置驱动（`DriveTargetAngle`、`DriveStiffness`、`DriveDamping`、`DriveMaxTorque`），可将门或主动关节平滑拉回目标角度。
 - `SliderJoint` 除限位与速度马达外，同样支持沿滑轨轴的弹簧与位置驱动（`DriveTargetPos`、`DriveStiffness`、`DriveDamping`、`DriveMaxForce`）。
 - `DistanceJoint` 在距离位于 `[MinDistance, MaxDistance]` 之内时是松弛的；`Stiffness` 和 `Damping` 只让上下限变软，若要静止长度为 `L` 的弹簧，把两个上下限都设为 `L`。
-- `SwingTwistJoint` 为球窝关节提供四象限非对称椭圆摆动锥（`SwingMin1`、`SwingMax1`、`SwingMin2`、`SwingMax2`）与独立的扭转范围（`MinTwist`、`MaxTwist`），并可通过 `SwingAngles()` 和 `TwistAngle()` 读取当前角度；此外支持在限位之前求解的 3D 角速度马达（`MotorTargetVel`、`MotorMaxTorque`）以及最短弧目标朝向 PD 弹簧驱动（`DriveTargetRot`、`DriveStiffness`、`DriveDamping`、`DriveMaxTorque`），用于主动布娃娃。`BuildRagdoll` 对非铰链关节（肩、髋、躯干、头部等）使用 `SwingTwistJoint`，对肘、膝及显式指定 `HingeAxis` 的骨骼使用 `HingeJoint`；`SkeletonJoint` 支持可选的非对称摆动限位以及 `TwistLimit` / `MinTwist` / `MaxTwist`（仅设置 `SwingLimit > 0` 时默认启用 ±π/4 扭转限制，防止四肢绕自身轴自由旋转）。
+- `SwingTwistJoint` 为球窝关节提供四象限非对称椭圆摆动锥（`SwingMin1`、`SwingMax1`、`SwingMin2`、`SwingMax2`）与独立的扭转范围（`MinTwist`、`MaxTwist`），并可通过 `SwingAngles()` 和 `TwistAngle()` 读取当前角度；此外支持在限位之前求解的 3D 角速度马达（`MotorTargetVel`、`MotorMaxTorque`）以及最短弧目标朝向 PD 弹簧驱动（`DriveTargetRot`、`DriveStiffness`、`DriveDamping`、`DriveMaxTorque`），用于主动布娃娃。`BuildRagdoll` 对非铰链关节（肩、髋、躯干、头部等）使用 `SwingTwistJoint`，对肘、膝及显式指定 `HingeAxis` 的骨骼使用 `HingeJoint`；`SkeletonJoint` 支持可选的非对称摆动限位、`TwistLimit` / `MinTwist` / `MaxTwist`（仅设置 `SwingLimit > 0` 时默认启用 ±π/4 扭转限制，防止四肢绕自身轴自由旋转）、逐骨骼主动布娃娃驱动覆写（`DriveStiffness`、`DriveDamping`、`DriveMaxTorque`）以及局部模拟分组名 `Group`。
+- `Ragdoll` 支持四种模拟模式（`RagdollKinematic`、`RagdollDynamic`、`RagdollBlended` 以及由 `HingeJoint` 与 `SwingTwistJoint` 角向 PD 弹簧和按质量缩放的根骨骼世界空间 PD 弹簧驱动的 `RagdollActive`，切离 `RagdollActive` 时自动关闭所有驱动）、逐骨骼与局部身体控制（`SetBoneMode`、`BoneMode`、`SetSubtreeMode`、`SetGroupMode`）、骨骼查询与受击冲量（`BoneIndex`、`BodyByName`、`ApplyBoneImpulse`、`ApplyBoneImpulseByName`）、静止姿态检测（`IsSettled`）以及起身姿态恢复（`RecoveryRootPose` 通过向下射线或显式 `GroundHeight` 区分仰卧 `RagdollFacingUp` 与俯卧 `RagdollFacingDown` 并对齐地面根变换，配合 `WriteLocalPose`、`BlendIntoPose` 与 `BlendIntoLocalPose` 无跳变地平滑过渡回 `anim3d.Pose`）。
 - `SixDOFJoint` 通过 `AxisConfig` 独立配置 3 个线性轴（`Linear[0..2]`）和 3 个旋转轴（`Angular[0..2]`）：支持 `Mode`（`AxisFree`、`AxisLocked`、带 `Min`/`Max` 及可选 `LimitRestitution`/`LimitStiffness`/`LimitDamping` 的 `AxisLimited`）、弹簧刚度与阻尼（`Stiffness`/`Damping`），以及按 `MaxForce` 限幅的 `Drive`（`DriveNone`、`DrivePosition`、`DriveVelocity`，目标为 `TargetPos`/`TargetVel`）。
 - `GearJoint`（`NewGearJoint`）按 `Ratio` 耦合两个刚体的旋转轴（`AngleA() + Ratio * AngleB() = 0`）；`RackAndPinionJoint`（`NewRackAndPinionJoint`）将小齿轮旋转与齿条平移耦合（`RackTranslation() = Ratio * PinionAngle()`）；`PulleyJoint`（`NewPulleyJoint`）通过两个固定世界滑轮锚点（`WorldAnchorA`、`WorldAnchorB`）将加权绳长（`LengthA() + Ratio * LengthB()`）约束在 `[MinLength, MaxLength]` 内；`PathJoint`（`NewPathJoint` / 基于任意 `math3d.Curve3D` 如 `*math3d.CurvePath3D` 的 `NewPathJointFromCurve`）将刚体锚点约束在开放或闭合 3D 折线路径上，支持 `PathRotationFree` / `PathRotationTangent` / `PathRotationFull` 朝向锁定、切向马达、位置弹簧驱动及弧长限位。
 - 所有带限位的关节（`HingeJoint`、`SliderJoint`、`BallJoint`、`SwingTwistJoint`、`SixDOFJoint` 的 `AxisConfig`、`PulleyJoint` 与 `PathJoint`）均支持可选弹性回弹限位（`LimitStiffness == 0` 时 `[0, 1]` 范围的 `LimitRestitution`）与柔性弹簧限位（`LimitStiffness > 0`、`LimitDamping >= 0`）；保持零值时维持原有的刚性零恢复系数限位。
@@ -400,14 +401,19 @@ collider3d:
 
 | 组件 / 字段 | 默认值 | 映射到 `physics3d.SkeletonJoint` / `Ragdoll` |
 |---|---|---|
+| `ragdoll3d.mode` | `"dynamic"` | 初始 `RagdollMode`：`"kinematic"`、`"dynamic"`、`"blended"` 或 `"active"`（由 `RagdollSkeleton.Spawn` 应用）。 |
 | `ragdoll3d.mass` | `60` | 总质量（kg），按各骨骼 `Length` 比例分摊（扣除显式设置了 `ragdollBone3d.mass` 的骨骼后按比例分配剩余质量）。 |
 | `ragdoll3d.radius` | `0.08` | 默认 `SkeletonJoint.Radius`（米）。 |
 | `ragdoll3d.swingLimit` | `0` | 默认 `SkeletonJoint.SwingLimit`（弧度；`0` 或省略表示不限制）。 |
 | `ragdoll3d.twistLimit` | `0` | 默认 `SkeletonJoint.TwistLimit`（弧度；`0` 或省略表示不限制）。 |
+| `ragdoll3d.driveStiffness`、`driveDamping`、`driveMaxTorque` | `0` | 主动布娃娃默认的角向 PD 弹簧刚度（N·m/rad）、阻尼（N·m·s/rad）与最大力矩（N·m；`0` 使用 `physics3d` 默认值或不限力矩）。 |
 | `ragdoll3d.layer`、`ragdoll3d.mask` | `""` / `[]` | 按 `game.yaml` 中的 `physics.layers` 解析，并写入每根骨骼刚体的 `Layer` 和 `Mask`。 |
+| `ragdollBone3d.mode` | `"inherit"` | 单根骨骼的模拟模式覆写（`"inherit"`、`"kinematic"`、`"dynamic"`、`"blended"` 或 `"active"`），由 `RagdollSkeleton.Spawn` 应用。 |
+| `ragdollBone3d.group` | `""` | 局部模拟分组名（须满足 `sceneformat.ValidGroupName`），写入 `SkeletonJoint.Group` 供 `Ragdoll.SetGroupMode` 批量切换。 |
 | `ragdollBone3d.radius`、`length`、`mass` | `0` | 单根骨骼的 `Radius`、`Length` 与 `Mass` 覆写。未设置或为 `0` 时，`Length` 默认为到第一个未排除子骨骼的距离，叶节点骨骼使用 `0.25`。 |
 | `ragdollBone3d.swingLimit`、`twistLimit` | 继承根组件 | 单根骨骼的 `SwingLimit` 与 `TwistLimit` 覆写（显式设为 `0` 可将根组件的限制覆盖为不限制）。 |
 | `ragdollBone3d.hingeAxis` | `[0, 0, 0]` | 非零 `[x, y, z]` 写入 `SkeletonJoint.HingeAxis`，使该关节使用 `HingeJoint` 而非 `SwingTwistJoint`。 |
+| `ragdollBone3d.driveStiffness`、`driveDamping`、`driveMaxTorque` | `0` | 单根骨骼的主动布娃娃驱动参数覆写（`0` 继承 `ragdoll3d`）。 |
 | `ragdollBone3d.exclude` | `false` | 在后代对象上设为 `true` 时，将该对象及其整个子树从骨骼中排除（例如手持道具）。 |
 
 父索引取自场景对象树（根骨骼 `Parent: -1`），`LocalPos`/`LocalRot` 取自各骨骼的相对变换（遵循均匀缩放）。每个被包含的骨骼都必须三轴等比缩放；`game check` 与 `sceneformat.ParseWith` 会按文件、行号与列号报告未知碰撞层名、非均匀骨骼缩放，以及位于 `ragdoll3d` 层级之外的 `ragdollBone3d`。

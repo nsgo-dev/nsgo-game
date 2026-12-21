@@ -4616,6 +4616,22 @@
                   "$ref": "#/definitions/Cloth3DComponent"
                 }
               ]
+            },
+            "ragdoll3d": {
+              "description": "3D ragdoll root placed on the root bone of a 3D object hierarchy whose descendants become simulated bones.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/Ragdoll3DComponent"
+                }
+              ]
+            },
+            "ragdollBone3d": {
+              "description": "Optional per-bone override, partial-simulation group/mode, angular drive profile, or subtree exclusion inside a ragdoll3d hierarchy.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/RagdollBone3DComponent"
+                }
+              ]
             }
           },
           "additionalProperties": {}
@@ -5896,6 +5912,182 @@
           "type": "number",
           "default": 100,
           "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Ragdoll3DComponent": {
+      "description": "3D ragdoll root placed on the root bone of a 3D object hierarchy whose descendants become simulated bones.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "Component schema version (1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        },
+        "mode": {
+          "description": "Initial ragdoll simulation mode: \"kinematic\", \"dynamic\" (default), \"blended\", or \"active\".",
+          "type": "string",
+          "default": "dynamic",
+          "enum": [
+            "kinematic",
+            "dynamic",
+            "blended",
+            "active"
+          ]
+        },
+        "mass": {
+          "description": "Total ragdoll mass in kilograms, split across bones by bone length (default 60).",
+          "type": "number",
+          "default": 60,
+          "minimum": 0
+        },
+        "radius": {
+          "description": "Default capsule radius in meters for bones without a per-bone override (default 0.08).",
+          "type": "number",
+          "default": 0.08,
+          "minimum": 0
+        },
+        "swingLimit": {
+          "description": "Default symmetric joint swing limit in radians (0 or unset means unlimited).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 3.141592653589793
+        },
+        "twistLimit": {
+          "description": "Default symmetric joint twist half-angle limit in radians (0 or unset means unlimited).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 3.141592653589793
+        },
+        "driveStiffness": {
+          "description": "Default active-ragdoll angular PD spring stiffness in N*m/rad (0 uses physics3d.DefaultRagdollDriveStiffness).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "driveDamping": {
+          "description": "Default active-ragdoll angular PD damping in N*m*s/rad (0 uses physics3d.DefaultRagdollDriveDamping).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "driveMaxTorque": {
+          "description": "Default active-ragdoll maximum drive torque in N*m (0 means unlimited).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "layer": {
+          "description": "Named collision layer declared in game.yaml physics.layers (empty matches all).",
+          "type": "string",
+          "default": ""
+        },
+        "mask": {
+          "description": "Named collision layers this ragdoll interacts with (empty matches all).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RagdollBone3DComponent": {
+      "description": "Optional per-bone override, partial-simulation group/mode, angular drive profile, or subtree exclusion inside a ragdoll3d hierarchy.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "Component schema version (1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        },
+        "mode": {
+          "description": "Optional per-bone mode override: \"inherit\" (default, uses ragdoll3d.mode), \"kinematic\", \"dynamic\", \"blended\", or \"active\".",
+          "type": "string",
+          "default": "inherit",
+          "enum": [
+            "inherit",
+            "kinematic",
+            "dynamic",
+            "blended",
+            "active"
+          ]
+        },
+        "group": {
+          "description": "Optional partial-body simulation group name (for example upper_body, left_arm, legs) controlled via physics3d.Ragdoll.SetGroupMode.",
+          "type": "string",
+          "default": ""
+        },
+        "radius": {
+          "description": "Optional capsule radius override in meters (0 inherits ragdoll3d.radius).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "length": {
+          "description": "Optional bone length override in meters (0 defaults to distance to first child bone, or 0.25 for a leaf).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "mass": {
+          "description": "Optional explicit bone mass override in kilograms (0 splits the remaining ragdoll mass by length).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "swingLimit": {
+          "description": "Optional symmetric joint swing limit override in radians (0 or unset inherits ragdoll3d unless explicitly set to 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 3.141592653589793
+        },
+        "twistLimit": {
+          "description": "Optional symmetric joint twist half-angle limit override in radians (0 or unset inherits ragdoll3d unless explicitly set to 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 3.141592653589793
+        },
+        "hingeAxis": {
+          "description": "Optional local hinge axis [x, y, z]; when non-zero, connects this bone with a HingeJoint instead of a SwingTwistJoint.",
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          }
+        },
+        "driveStiffness": {
+          "description": "Optional active-ragdoll angular PD spring stiffness override in N*m/rad (0 inherits ragdoll3d.driveStiffness).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "driveDamping": {
+          "description": "Optional active-ragdoll angular PD damping override in N*m*s/rad (0 inherits ragdoll3d.driveDamping).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "driveMaxTorque": {
+          "description": "Optional active-ragdoll maximum drive torque override in N*m (0 inherits ragdoll3d.driveMaxTorque).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "exclude": {
+          "description": "When true, excludes this object and its entire subtree from the ragdoll skeleton.",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false

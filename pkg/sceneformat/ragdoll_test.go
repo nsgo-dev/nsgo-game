@@ -96,6 +96,60 @@ func TestRagdollComponentFieldValidation(t *testing.T) {
 			want: "must be finite",
 		},
 		{
+			name: "ragdoll3d unknown mode",
+			comp: sceneformat.Ragdoll3DComponentName,
+			data: map[string]any{"mode": "floating"},
+			want: "must be one of",
+		},
+		{
+			name: "ragdoll3d negative driveStiffness",
+			comp: sceneformat.Ragdoll3DComponentName,
+			data: map[string]any{"driveStiffness": -10.0},
+			want: "below the minimum",
+		},
+		{
+			name: "ragdoll3d negative driveDamping",
+			comp: sceneformat.Ragdoll3DComponentName,
+			data: map[string]any{"driveDamping": -1.0},
+			want: "below the minimum",
+		},
+		{
+			name: "ragdoll3d negative driveMaxTorque",
+			comp: sceneformat.Ragdoll3DComponentName,
+			data: map[string]any{"driveMaxTorque": -5.0},
+			want: "below the minimum",
+		},
+		{
+			name: "ragdoll3d NaN driveStiffness",
+			comp: sceneformat.Ragdoll3DComponentName,
+			data: map[string]any{"driveStiffness": math.NaN()},
+			want: "must be finite",
+		},
+		{
+			name: "ragdoll3d Inf driveDamping",
+			comp: sceneformat.Ragdoll3DComponentName,
+			data: map[string]any{"driveDamping": math.Inf(1)},
+			want: "must be finite",
+		},
+		{
+			name: "ragdollBone3d unknown mode",
+			comp: sceneformat.RagdollBone3DComponentName,
+			data: map[string]any{"mode": "powered"},
+			want: "must be one of",
+		},
+		{
+			name: "ragdollBone3d negative driveStiffness",
+			comp: sceneformat.RagdollBone3DComponentName,
+			data: map[string]any{"driveStiffness": -0.5},
+			want: "below the minimum",
+		},
+		{
+			name: "ragdollBone3d NaN driveMaxTorque",
+			comp: sceneformat.RagdollBone3DComponentName,
+			data: map[string]any{"driveMaxTorque": math.NaN()},
+			want: "must be finite",
+		},
+		{
 			name: "ragdollBone3d Inf hingeAxis",
 			comp: sceneformat.RagdollBone3DComponentName,
 			data: map[string]any{"hingeAxis": [3]float64{0, math.Inf(1), 0}},
@@ -200,6 +254,40 @@ layers:
 			t.Fatalf("loc = %s:%d:%d, want scenes/skew.scene.yaml:13:>0 (%v)", le.File, le.Line, le.Column, err)
 		}
 		if !strings.Contains(le.Problem, "non-uniform scale") {
+			t.Fatalf("problem = %q", le.Problem)
+		}
+	})
+
+	t.Run("invalid ragdollBone3d group name", func(t *testing.T) {
+		src := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: hips
+        y: 1.0
+        mesh: sphere
+        components:
+          ragdoll3d: { mode: active }
+        children:
+          - id: spine
+            y: 0.35
+            mesh: capsule
+            components:
+              ragdollBone3d:
+                group: "upper body"
+`
+		_, err := sceneformat.ParseWith([]byte(src), sceneformat.ParseOptions{
+			File:       "scenes/badgroup.scene.yaml",
+			Components: reg,
+		})
+		var le *loaderr.Error
+		if !errors.As(err, &le) {
+			t.Fatalf("expected *loaderr.Error, got %T: %v", err, err)
+		}
+		if le.File != "scenes/badgroup.scene.yaml" || le.Line != 16 || le.Column <= 0 {
+			t.Fatalf("loc = %s:%d:%d, want scenes/badgroup.scene.yaml:16:>0 (%v)", le.File, le.Line, le.Column, err)
+		}
+		if !strings.Contains(le.Problem, "invalid ragdoll group name") {
 			t.Fatalf("problem = %q", le.Problem)
 		}
 	})
@@ -487,4 +575,177 @@ func TestBuildRagdollSkeletonGuards(t *testing.T) {
 			t.Fatalf("BuildRagdollSkeleton NaN transform err = %v, want non-finite transform", err)
 		}
 	})
+
+	t.Run("invalid group name", func(t *testing.T) {
+		root := &sceneformat.ObjectDoc{
+			ID:         "hips",
+			Components: map[string]any{sceneformat.Ragdoll3DComponentName: map[string]any{}},
+			Children: []sceneformat.ObjectDoc{
+				{
+					ID: "spine",
+					Components: map[string]any{
+						sceneformat.RagdollBone3DComponentName: map[string]any{"group": "1bad"},
+					},
+				},
+			},
+		}
+		_, err := sceneformat.BuildRagdollSkeleton(root, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "invalid ragdoll group name") {
+			t.Fatalf("BuildRagdollSkeleton invalid group err = %v, want invalid ragdoll group name", err)
+		}
+	})
+}
+
+func TestRagdollActiveDriveProfilePartialGroupsRoundTripAndSpawn(t *testing.T) {
+	reg := sceneformat.PhysicsComponentRegistry()
+	layers := testPhysicsLayers(t)
+	src := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: hips
+        y: 1.2
+        mesh: sphere
+        components:
+          ragdoll3d:
+            driveDamping: 16
+            driveMaxTorque: 120
+            driveStiffness: 160
+            layer: player
+            mask: [walls]
+            mass: 60
+            mode: active
+            radius: 0.09
+            swingLimit: 0.8
+            version: 1
+          ragdollBone3d:
+            group: root
+            mode: kinematic
+            version: 1
+        children:
+          - id: spine
+            y: 0.35
+            mesh: capsule
+            components:
+              ragdollBone3d:
+                driveDamping: 22
+                driveStiffness: 220
+                group: upper_body
+                version: 1
+            children:
+              - id: upper_arm_l
+                x: -0.25
+                y: 0.3
+                mesh: capsule
+                components:
+                  ragdollBone3d:
+                    driveMaxTorque: 55
+                    driveStiffness: 90
+                    group: left_arm
+                    version: 1
+                children:
+                  - id: elbow_l
+                    x: -0.3
+                    mesh: capsule
+                    components:
+                      ragdollBone3d:
+                        group: left_arm
+                        hingeAxis: [0, 1, 0]
+                        mode: dynamic
+                        version: 1
+`
+	doc, err := sceneformat.ParseWith([]byte(src), sceneformat.ParseOptions{
+		Components:    reg,
+		PhysicsLayers: layers,
+	})
+	if err != nil {
+		t.Fatalf("ParseWith: %v", err)
+	}
+
+	// Verify lossless deterministic YAML round-trip.
+	enc1, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode 1: %v", err)
+	}
+	doc2, err := sceneformat.ParseWith(enc1, sceneformat.ParseOptions{
+		Components:    reg,
+		PhysicsLayers: layers,
+	})
+	if err != nil {
+		t.Fatalf("ParseWith round-trip: %v", err)
+	}
+	enc2, err := sceneformat.Encode(doc2)
+	if err != nil {
+		t.Fatalf("Encode 2: %v", err)
+	}
+	if !bytes.Equal(enc1, enc2) {
+		t.Fatalf("round-trip mismatch:\n--- enc1 ---\n%s\n--- enc2 ---\n%s", enc1, enc2)
+	}
+
+	// Verify JSON schema accepts the authored active ragdoll YAML and rejects invalid mode.
+	schema, err := sceneformat.SceneSchema(nil)
+	if err != nil {
+		t.Fatalf("SceneSchema(nil): %v", err)
+	}
+	if err := schema.ValidateYAML(enc1); err != nil {
+		t.Fatalf("SceneSchema ValidateYAML(enc1): %v", err)
+	}
+	badModeYAML := strings.Replace(src, "mode: active", "mode: bogus", 1)
+	if err := schema.ValidateYAML([]byte(badModeYAML)); err == nil {
+		t.Fatal("SceneSchema should reject invalid ragdoll3d.mode")
+	}
+
+	hips := &doc.Layers[0].Objects[0]
+	skel, err := sceneformat.BuildRagdollSkeleton(hips, nil, layers)
+	if err != nil {
+		t.Fatalf("BuildRagdollSkeleton: %v", err)
+	}
+	if skel.Mode != physics3d.RagdollActive || skel.DriveStiffness != 160 || skel.DriveDamping != 16 || skel.DriveMaxTorque != 120 {
+		t.Fatalf("skeleton defaults = mode:%v drive:(%v,%v,%v), want active (160,16,120)",
+			skel.Mode, skel.DriveStiffness, skel.DriveDamping, skel.DriveMaxTorque)
+	}
+	if len(skel.Bones) != 4 {
+		t.Fatalf("bones = %d, want 4", len(skel.Bones))
+	}
+	// hips: kinematic override, group="root"
+	if !skel.Bones[0].HasModeOverride || skel.Bones[0].Mode != physics3d.RagdollKinematic || skel.Bones[0].Group != "root" {
+		t.Fatalf("hips bone info = %+v", skel.Bones[0])
+	}
+	// spine: inherits active, overrides stiffness=220 damping=22, inherits maxTorque=120
+	if skel.Bones[1].HasModeOverride || skel.Bones[1].Mode != physics3d.RagdollActive ||
+		skel.Joints[1].DriveStiffness != 220 || skel.Joints[1].DriveDamping != 22 || skel.Joints[1].DriveMaxTorque != 120 ||
+		skel.Joints[1].Group != "upper_body" {
+		t.Fatalf("spine joint = %+v", skel.Joints[1])
+	}
+	// upper_arm_l: inherits active, stiffness=90, damping=16 (inherited), maxTorque=55, group="left_arm"
+	if skel.Joints[2].DriveStiffness != 90 || skel.Joints[2].DriveDamping != 16 || skel.Joints[2].DriveMaxTorque != 55 ||
+		skel.Joints[2].Group != "left_arm" {
+		t.Fatalf("upper_arm_l joint = %+v", skel.Joints[2])
+	}
+	// elbow_l: dynamic override, group="left_arm"
+	if !skel.Bones[3].HasModeOverride || skel.Bones[3].Mode != physics3d.RagdollDynamic || skel.Joints[3].Group != "left_arm" {
+		t.Fatalf("elbow_l bone info = %+v", skel.Bones[3])
+	}
+
+	// Spawn live physics3d.Ragdoll and verify per-bone modes, drives, and group switching.
+	w := physics3d.NewWorld()
+	rd := skel.Spawn(w)
+	if rd == nil {
+		t.Fatal("Spawn returned nil")
+	}
+	if rd.BoneMode(0) != physics3d.RagdollKinematic || !rd.Bodies[0].Kinematic {
+		t.Fatalf("spawned hips should be kinematic, mode=%v", rd.BoneMode(0))
+	}
+	if rd.BoneMode(1) != physics3d.RagdollActive || rd.BoneMode(2) != physics3d.RagdollActive {
+		t.Fatalf("spawned spine/upper_arm_l modes = (%v,%v), want Active", rd.BoneMode(1), rd.BoneMode(2))
+	}
+	if rd.BoneMode(3) != physics3d.RagdollDynamic {
+		t.Fatalf("spawned elbow_l mode = %v, want Dynamic", rd.BoneMode(3))
+	}
+	if updated := rd.SetGroupMode("left_arm", physics3d.RagdollActive); updated != 2 {
+		t.Fatalf("SetGroupMode(left_arm) = %d, want 2", updated)
+	}
+	if rd.BoneMode(3) != physics3d.RagdollActive {
+		t.Fatalf("elbow_l mode after SetGroupMode = %v, want Active", rd.BoneMode(3))
+	}
 }

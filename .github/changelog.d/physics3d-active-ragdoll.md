@@ -1,0 +1,4 @@
+### Added
+
+- `pkg/physics3d`: active/powered ragdoll tracking (`RagdollActive`), per-bone/subtree/group partial-body modes (`SetBoneMode`, `BoneMode`, `SetSubtreeMode`, `SetGroupMode`), bone lookup and hit-impulse helpers (`BoneIndex`, `BodyByName`, `ApplyBoneImpulse`, `ApplyBoneImpulseByName`), settled-pose detection (`IsSettled`), and face-up/face-down get-up recovery with pop-free local and world pose blending (`RecoveryRootPose`, `WriteLocalPose`, `BlendIntoPose`, `BlendIntoLocalPose`) (#4378).
+- `pkg/sceneformat`: active-ragdoll drive profiles (`driveStiffness`, `driveDamping`, `driveMaxTorque`), initial/per-bone `mode`, and partial-simulation `group` authoring on `ragdoll3d`/`ragdollBone3d` with strict validation, published JSON Schema definitions, and `RagdollSkeleton.Spawn` (#4378).
