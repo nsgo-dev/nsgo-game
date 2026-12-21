@@ -5850,6 +5850,7 @@ strings:
   viewport3d.overlayStats: Render Stats
   viewport3d.overlayStatsLabel: Toggle RenderStats overlay in the 3D viewport
   viewport3d.overlays3d: 3D Overlays
+  viewport3d.paneLabel: 3D Viewport Pane {index}
   viewport3d.persp: Persp
   viewport3d.perspective: Perspective
   viewport3d.perspectiveKey: Perspective ({key})

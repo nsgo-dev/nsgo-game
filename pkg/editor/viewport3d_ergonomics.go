@@ -43,6 +43,33 @@ func (p GizmoPivot3D) String() string {
 	}
 }
 
+// cancelActive3DInteractions aborts any active 3D gizmo drag, vertex-snap drag, or 3D marquee drag
+// and releases temporary V-hold state so scene mutations, saves, play sessions, and tab/mode switches
+// never leave stale drags or half-applied transforms.
+func (e *Editor) cancelActive3DInteractions() {
+	if e == nil {
+		return
+	}
+	e.CancelGizmoDrag3D()
+	e.CancelVertexSnapDrag3D()
+	e.CancelMarquee3D()
+	e.vertexSnapHold = false
+}
+
+// resetPanes3D clears per-pane 3D camera initialization and resets activePane3D to 0 while preserving
+// mounted GPU readiness and measured pane sizes.
+func (e *Editor) resetPanes3D() {
+	if e == nil {
+		return
+	}
+	for i := range 4 {
+		e.panes3D[i].camera = OrbitCamera3D{}
+		e.panes3D[i].lookThroughCamera3D = false
+		e.panes3D[i].initialized = false
+	}
+	e.activePane3D = 0
+}
+
 // SetGizmoPivot3D switches the multi-object pivot mode for 3D transform gizmos.
 // It cancels any active 3D gizmo drag, is not undoable, and ignores unknown values.
 func (e *Editor) SetGizmoPivot3D(pivot GizmoPivot3D) {
@@ -185,6 +212,9 @@ func (e *Editor) SetViewport3DLayout(layout Viewport3DLayout) {
 		e.activePane3D = 0
 		e.Camera3D = e.panes3D[0].camera
 		e.lookThroughCamera3D = e.panes3D[0].lookThroughCamera3D
+		if e.panes3D[0].width > 0 && e.panes3D[0].height > 0 {
+			e.SetCanvasSize(e.panes3D[0].width, e.panes3D[0].height)
+		}
 	}
 	e.Status = "3D Layout: " + layout.String()
 	e.notify()
@@ -217,6 +247,9 @@ func (e *Editor) SetActiveViewport3DPane(pane int) bool {
 	}
 	e.initPanes3D()
 	if e.activePane3D == pane {
+		if e.panes3D[pane].width > 0 && e.panes3D[pane].height > 0 {
+			e.SetCanvasSize(e.panes3D[pane].width, e.panes3D[pane].height)
+		}
 		return true
 	}
 	e.endCameraGestures3D()
@@ -227,6 +260,9 @@ func (e *Editor) SetActiveViewport3DPane(pane int) bool {
 	e.activePane3D = pane
 	e.Camera3D = e.panes3D[pane].camera
 	e.lookThroughCamera3D = e.panes3D[pane].lookThroughCamera3D
+	if e.panes3D[pane].width > 0 && e.panes3D[pane].height > 0 {
+		e.SetCanvasSize(e.panes3D[pane].width, e.panes3D[pane].height)
+	}
 	e.notify()
 	return true
 }
@@ -430,17 +466,18 @@ func (e *Editor) DrawViewport3DPane(pane int, d *core.Drawing, size core.Size) {
 const minMarquee3DDragPx = 4.0
 
 type marquee3DState struct {
-	active bool
-	pane   int
-	startX float32
-	startY float32
-	curX   float32
-	curY   float32
-	vpW    float32
-	vpH    float32
-	add    bool
-	toggle bool
-	mode   MarqueeMode
+	active   bool
+	pane     int
+	startX   float32
+	startY   float32
+	curX     float32
+	curY     float32
+	vpW      float32
+	vpH      float32
+	add      bool
+	toggle   bool
+	altTouch bool
+	mode     MarqueeMode
 }
 
 // Marquee3DActive reports whether a 3D viewport marquee box selection drag is in progress.
@@ -479,17 +516,18 @@ func (e *Editor) BeginMarquee3DWith(x, y, w, h float32, add, toggle bool, mode M
 		return false
 	}
 	e.marquee3D = marquee3DState{
-		active: true,
-		pane:   e.ActiveViewport3DPane(),
-		startX: x,
-		startY: y,
-		curX:   x,
-		curY:   y,
-		vpW:    w,
-		vpH:    h,
-		add:    add,
-		toggle: toggle,
-		mode:   mode,
+		active:   true,
+		pane:     e.ActiveViewport3DPane(),
+		startX:   x,
+		startY:   y,
+		curX:     x,
+		curY:     y,
+		vpW:      w,
+		vpH:      h,
+		add:      add,
+		toggle:   toggle,
+		altTouch: mode == MarqueeTouch,
+		mode:     mode,
 	}
 	e.drag3D = drag3DState{
 		kind:    drag3DMarquee,
@@ -859,9 +897,12 @@ func (f *marquee3DFrustum) matchBox(worldCorners [8][3]float32, mode MarqueeMode
 				break
 			}
 		}
-		if hit {
-			pHit := add64(ro, scale64(rd, max(tMin, 0)))
-			if pHit[2] >= f.vc.near-eps && pHit[2] <= f.vc.far+eps {
+		if hit && tMax >= 0 {
+			pEnter := add64(ro, scale64(rd, max(tMin, 0)))
+			pExit := add64(ro, scale64(rd, tMax))
+			zEnter := min(pEnter[2], pExit[2])
+			zExit := max(pEnter[2], pExit[2])
+			if zExit >= f.vc.near-eps && zEnter <= f.vc.far+eps {
 				return true
 			}
 		}
@@ -1012,10 +1053,18 @@ func (e *Editor) objectInExcludedSet3D(owner string, exclude map[string]bool) bo
 // excluding any object (or descendant) in exclude and any hidden object/layer, while allowing locked
 // visible surfaces (such as a locked floor or terrain) to catch dropped objects.
 func (e *Editor) rayGround3D(s *scene3DState, orig, dir [3]float64, exclude map[string]bool) (point, normal [3]float64, ok bool) {
+	dirNorm := normalize64(dir)
+	if len64(dirNorm) < 1e-9 {
+		return [3]float64{}, [3]float64{}, false
+	}
+	bestDist := math.Inf(1)
+	var bestPt, bestN [3]float64
+	found := false
+
 	if s != nil && s.world != nil {
 		ray := math3d.Ray{
 			Origin: math3d.Vec3{X: float32(orig[0]), Y: float32(orig[1]), Z: float32(orig[2])},
-			Dir:    math3d.Vec3{X: float32(dir[0]), Y: float32(dir[1]), Z: float32(dir[2])},
+			Dir:    math3d.Vec3{X: float32(dirNorm[0]), Y: float32(dirNorm[1]), Z: float32(dirNorm[2])},
 		}
 		for _, hit := range s.world.Raycast(ray, math.MaxUint32) {
 			var objID string
@@ -1030,6 +1079,11 @@ func (e *Editor) rayGround3D(s *scene3DState, orig, dir [3]float64, exclude map[
 			if owner == "" || e.objectInExcludedSet3D(owner, exclude) || e.objectHiddenInScene3D(owner) {
 				continue
 			}
+			pt := [3]float64{float64(hit.Point.X), float64(hit.Point.Y), float64(hit.Point.Z)}
+			dist := dot64(sub64(pt, orig), dirNorm)
+			if dist < -1e-5 {
+				continue
+			}
 			n := normalize64([3]float64{float64(hit.Normal.X), float64(hit.Normal.Y), float64(hit.Normal.Z)})
 			if len64(n) < 1e-9 {
 				n = [3]float64{0, 1, 0}
@@ -1037,20 +1091,83 @@ func (e *Editor) rayGround3D(s *scene3DState, orig, dir [3]float64, exclude map[
 			if n[1] < 0 {
 				n = scale64(n, -1)
 			}
-			return [3]float64{float64(hit.Point.X), float64(hit.Point.Y), float64(hit.Point.Z)}, n, true
+			if dist < bestDist {
+				bestDist = dist
+				bestPt = pt
+				bestN = n
+				found = true
+			}
+			break
 		}
 	}
 	if e.terrain != nil && e.terrain.hm != nil {
-		if ty, hit := e.terrain.hm.HeightAt(float32(orig[0]), float32(orig[2])); hit {
-			tn := e.terrain.hm.NormalAt(float32(orig[0]), float32(orig[2]))
-			n := normalize64([3]float64{float64(tn.X), float64(tn.Y), float64(tn.Z)})
-			if len64(n) < 1e-9 {
-				n = [3]float64{0, 1, 0}
+		terrObjID := e.terrain.objectID
+		if terrObjID == "" && s != nil && s.built != nil {
+			for _, bt := range s.built.TerrainList {
+				if bt != nil && e.terrainStateMatchesSceneTerrain(e.terrain, bt) {
+					terrObjID = e.docObjectFor(bt.Object)
+					break
+				}
 			}
-			return [3]float64{orig[0], float64(ty), orig[2]}, n, true
+		}
+		terrExcluded := terrObjID != "" &&
+			(e.objectInExcludedSet3D(terrObjID, exclude) || e.objectHiddenInScene3D(terrObjID))
+		if !terrExcluded {
+			localRay := math3d.Ray{
+				Origin: math3d.Vec3{X: float32(orig[0]), Y: float32(orig[1]), Z: float32(orig[2])},
+				Dir:    math3d.Vec3{X: float32(dirNorm[0]), Y: float32(dirNorm[1]), Z: float32(dirNorm[2])},
+			}
+			worldMat := e.activeTerrainWorldMatrix()
+			var inv math3d.Mat4
+			hasTransform := worldMat != math3d.Mat4Identity()
+			canCast := true
+			if hasTransform {
+				var invOK bool
+				inv, invOK = worldMat.Inverse()
+				if !invOK {
+					canCast = false
+				} else {
+					lo := inv.TransformPoint(localRay.Origin)
+					ld := inv.TransformDir(localRay.Dir)
+					l := ld.Len()
+					if l <= 1e-12 {
+						canCast = false
+					} else {
+						localRay = math3d.Ray{Origin: lo, Dir: ld.Scale(1 / l)}
+					}
+				}
+			}
+			if canCast {
+				if hit, hitOK := e.terrain.hm.Raycast(localRay, 50000); hitOK {
+					wp := hit.Point
+					wn := hit.Normal
+					if wn.LenSq() < 1e-9 {
+						wn = e.terrain.hm.NormalAt(hit.Point.X, hit.Point.Z)
+					}
+					if hasTransform {
+						wp = worldMat.TransformPoint(wp)
+						wn = inv.Transpose().TransformDir(wn)
+					}
+					pt := [3]float64{float64(wp.X), float64(wp.Y), float64(wp.Z)}
+					dist := dot64(sub64(pt, orig), dirNorm)
+					if dist >= -1e-5 && dist < bestDist {
+						n := normalize64([3]float64{float64(wn.X), float64(wn.Y), float64(wn.Z)})
+						if len64(n) < 1e-9 {
+							n = [3]float64{0, 1, 0}
+						}
+						if n[1] < 0 {
+							n = scale64(n, -1)
+						}
+						bestDist = dist
+						bestPt = pt
+						bestN = n
+						found = true
+					}
+				}
+			}
 		}
 	}
-	return [3]float64{}, [3]float64{}, false
+	return bestPt, bestN, found
 }
 
 // DropSelectedToGround3D aligns each draggable selected 3D object's bottom bounding box onto the
@@ -1144,7 +1261,6 @@ func (e *Editor) DropSelectedToGround3D(alignNormal bool) error {
 
 		corners := e.objectCorners3DUnder(obj, parentWorld)
 		rawMin, rawMax := rawAABBOfCorners3D(corners)
-		worldPos := vec64(e.worldPosition3D(obj))
 		cx := float64(rawMin[0]+rawMax[0]) * 0.5
 		cy := float64(rawMin[1]+rawMax[1]) * 0.5
 		cz := float64(rawMin[2]+rawMax[2]) * 0.5
@@ -1174,15 +1290,19 @@ func (e *Editor) DropSelectedToGround3D(alignNormal bool) error {
 		rotCorners := e.objectCorners3DUnder(&probe, parentWorld)
 		var worldDelta [3]float64
 		if alignNormal {
+			rotMin, rotMax := rawAABBOfCorners3D(rotCorners)
+			rotCenter := [3]float64{
+				float64(rotMin[0]+rotMax[0]) * 0.5,
+				float64(rotMin[1]+rotMax[1]) * 0.5,
+				float64(rotMin[2]+rotMax[2]) * 0.5,
+			}
 			minProj := math.Inf(1)
 			for i := range 8 {
-				rel := sub64(vec64(rotCorners[i]), worldPos)
+				rel := sub64(vec64(rotCorners[i]), rotCenter)
 				minProj = min(minProj, dot64(rel, hitN))
 			}
-			lift := -minProj
-			centerOffset := [3]float64{cx - worldPos[0], 0, cz - worldPos[2]}
-			targetPos := add64(sub64(hitPt, centerOffset), scale64(hitN, lift))
-			worldDelta = sub64(targetPos, worldPos)
+			targetCenter := add64(hitPt, scale64(hitN, -minProj))
+			worldDelta = sub64(targetCenter, rotCenter)
 		} else {
 			rotMin, _ := rawAABBOfCorners3D(rotCorners)
 			worldDelta = [3]float64{0, hitPt[1] - float64(rotMin[1]), 0}
@@ -1357,6 +1477,57 @@ func (e *Editor) VertexSnapPreview3D() (source, target [3]float32, hasTarget boo
 	return vec32(e.drag3D.vertexSourceWorld), vec32(e.drag3D.vertexTargetWorld), e.drag3D.vertexHasTarget
 }
 
+func (e *Editor) indexDrawablesByObject3D(s3 *scene3DState) map[string][]*scenemodel.Drawable {
+	if s3 == nil || s3.built == nil || len(s3.built.Drawables) == 0 {
+		return nil
+	}
+	byObj := make(map[string][]*scenemodel.Drawable, len(s3.built.Drawables))
+	for _, dr := range s3.built.Drawables {
+		if dr == nil || dr.Node == nil {
+			continue
+		}
+		owner := e.docObjectFor(dr.Object)
+		if owner == "" {
+			continue
+		}
+		byObj[owner] = append(byObj[owner], dr)
+	}
+	return byObj
+}
+
+func worldVerticesFromDrawables3D(drawables []*scenemodel.Drawable) [][3]float32 {
+	total := 0
+	for _, dr := range drawables {
+		for pi := range dr.Parts {
+			total += len(dr.Parts[pi].Mesh.Positions)
+		}
+	}
+	if total == 0 {
+		return nil
+	}
+	stride := 1
+	if total > maxObjectVertices3DSample {
+		stride = (total + maxObjectVertices3DSample - 1) / maxObjectVertices3DSample
+	}
+	out := make([][3]float32, 0, min(total, maxObjectVertices3DSample))
+	idx := 0
+	for _, dr := range drawables {
+		m := dr.Node.WorldMatrix()
+		for pi := range dr.Parts {
+			for _, v := range dr.Parts[pi].Mesh.Positions {
+				if idx%stride == 0 {
+					wp := m.TransformPoint(v)
+					if isFiniteVec3(wp) {
+						out = append(out, [3]float32{wp.X, wp.Y, wp.Z})
+					}
+				}
+				idx++
+			}
+		}
+	}
+	return out
+}
+
 // ObjectWorldVertices3D returns world-space snap vertices for object id: the vertices of its
 // built 3D mesh/model drawables (stride-sampled when very dense), falling back to the 8 world-space
 // oriented bounding-box corners when the object has no built mesh.
@@ -1366,43 +1537,14 @@ func (e *Editor) ObjectWorldVertices3D(id string) [][3]float32 {
 	}
 	s3 := e.scene3D()
 	if s3 != nil && s3.built != nil {
-		total := 0
+		var drawables []*scenemodel.Drawable
 		for _, dr := range s3.built.Drawables {
-			if dr == nil || dr.Node == nil || e.docObjectFor(dr.Object) != id {
-				continue
-			}
-			for pi := range dr.Parts {
-				total += len(dr.Parts[pi].Mesh.Positions)
+			if dr != nil && dr.Node != nil && e.docObjectFor(dr.Object) == id {
+				drawables = append(drawables, dr)
 			}
 		}
-		if total > 0 {
-			stride := 1
-			if total > maxObjectVertices3DSample {
-				stride = (total + maxObjectVertices3DSample - 1) / maxObjectVertices3DSample
-			}
-			out := make([][3]float32, 0, min(total, maxObjectVertices3DSample))
-			idx := 0
-			for _, dr := range s3.built.Drawables {
-				if dr == nil || dr.Node == nil || e.docObjectFor(dr.Object) != id {
-					continue
-				}
-				m := dr.Node.WorldMatrix()
-				for pi := range dr.Parts {
-					pos := dr.Parts[pi].Mesh.Positions
-					for _, v := range pos {
-						if idx%stride == 0 {
-							wp := m.TransformPoint(v)
-							if isFiniteVec3(wp) {
-								out = append(out, [3]float32{wp.X, wp.Y, wp.Z})
-							}
-						}
-						idx++
-					}
-				}
-			}
-			if len(out) > 0 {
-				return out
-			}
+		if out := worldVerticesFromDrawables3D(drawables); len(out) > 0 {
+			return out
 		}
 	}
 	obj, _ := e.FindResolvedObject(id)
@@ -1416,19 +1558,30 @@ func (e *Editor) ObjectWorldVertices3D(id string) [][3]float32 {
 }
 
 func (e *Editor) nearestSourceVertex3D(ids []string, sx, sy, w, h float32) ([3]float64, bool) {
+	s3 := e.scene3D()
+	byObj := e.indexDrawablesByObject3D(s3)
 	vc := e.activeView3DCam(w, h)
 	bestDist := math.Inf(1)
+	bestDepth := math.Inf(1)
 	var best [3]float64
 	found := false
 	for _, id := range ids {
-		for _, v := range e.ObjectWorldVertices3D(id) {
-			px, py, _, vis := vc.project(v, w, h)
+		verts := worldVerticesFromDrawables3D(byObj[id])
+		if len(verts) == 0 {
+			if obj, _ := e.FindResolvedObject(id); obj != nil {
+				corners := e.ObjectCorners3D(obj)
+				verts = corners[:]
+			}
+		}
+		for _, v := range verts {
+			px, py, depth, vis := vc.project(v, w, h)
 			if !vis {
 				continue
 			}
 			d := math.Hypot(float64(px-sx), float64(py-sy))
-			if d < bestDist {
+			if d < bestDist-1e-3 || (math.Abs(d-bestDist) <= 1e-3 && float64(depth) < bestDepth) {
 				bestDist = d
+				bestDepth = float64(depth)
 				best = vec64(v)
 				found = true
 			}
@@ -1448,9 +1601,11 @@ func (e *Editor) nearestTargetSnap3D(exclude map[string]bool, sx, sy, w, h float
 		return [3]float64{}, false, false
 	}
 	s3 := e.scene3D()
+	byObj := e.indexDrawablesByObject3D(s3)
 	vc := e.activeView3DCam(w, h)
 
 	bestDist := vertexSnapPickRadiusPx
+	bestDepth := math.Inf(1)
 	var best [3]float64
 	foundVertex := false
 
@@ -1459,31 +1614,63 @@ func (e *Editor) nearestTargetSnap3D(exclude map[string]bool, sx, sy, w, h float
 		if !layer.IsVisible() || layer.EffectiveSpace() == sceneformat.SpaceScreen {
 			continue
 		}
-		var walk func(objs []sceneformat.ObjectDoc)
-		walk = func(objs []sceneformat.ObjectDoc) {
+		var walk func(objs []sceneformat.ObjectDoc, parent aff3)
+		walk = func(objs []sceneformat.ObjectDoc, parent aff3) {
 			for oi := range objs {
 				o := &objs[oi]
 				if e.hidden[o.ID] {
 					continue
 				}
+				posed := e.posed3D(o)
 				if !e.objectInExcludedSet3D(o.ID, exclude) {
-					for _, v := range e.ObjectWorldVertices3D(o.ID) {
-						px, py, _, vis := vc.project(v, w, h)
-						if !vis {
-							continue
+					corners := e.objectCorners3DUnder(posed, parent)
+					// Screen-AABB pre-cull: skip objects whose projected OBB cannot enter the active pick radius.
+					visCount := 0
+					minSX, maxSX := math.Inf(1), math.Inf(-1)
+					minSY, maxSY := math.Inf(1), math.Inf(-1)
+					for ci := range 8 {
+						px, py, _, vis := vc.project(corners[ci], w, h)
+						if vis {
+							visCount++
+							minSX = min(minSX, float64(px))
+							maxSX = max(maxSX, float64(px))
+							minSY = min(minSY, float64(py))
+							maxSY = max(maxSY, float64(py))
 						}
-						d := math.Hypot(float64(px-sx), float64(py-sy))
-						if d <= bestDist {
-							bestDist = d
-							best = vec64(v)
-							foundVertex = true
+					}
+					cull := visCount == 0
+					if visCount == 8 {
+						if maxSX < float64(sx)-bestDist || minSX > float64(sx)+bestDist ||
+							maxSY < float64(sy)-bestDist || minSY > float64(sy)+bestDist {
+							cull = true
+						}
+					}
+					if !cull {
+						verts := worldVerticesFromDrawables3D(byObj[o.ID])
+						if len(verts) == 0 {
+							verts = corners[:]
+						}
+						for _, v := range verts {
+							px, py, depth, vis := vc.project(v, w, h)
+							if !vis {
+								continue
+							}
+							d := math.Hypot(float64(px-sx), float64(py-sy))
+							if d <= bestDist+1e-3 && (!foundVertex || d < bestDist-1e-3 || (math.Abs(d-bestDist) <= 1e-3 && float64(depth) < bestDepth)) {
+								if d < bestDist {
+									bestDist = d
+								}
+								bestDepth = float64(depth)
+								best = vec64(v)
+								foundVertex = true
+							}
 						}
 					}
 				}
-				walk(o.Children)
+				walk(o.Children, parent.mul(local3(posed)))
 			}
 		}
-		walk(layer.Objects)
+		walk(layer.Objects, ident3)
 	}
 	if foundVertex {
 		return best, false, true

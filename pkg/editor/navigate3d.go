@@ -613,9 +613,7 @@ func (e *Editor) endFly3D() {
 // endCameraGestures3D ends a flight and cancels a gizmo or camera drag before the camera jumps to another view, so no gesture mixes rays from two cameras.
 func (e *Editor) endCameraGestures3D() {
 	e.endFly3D()
-	e.CancelGizmoDrag3D()
-	e.CancelVertexSnapDrag3D()
-	e.CancelMarquee3D()
+	e.cancelActive3DInteractions()
 	e.CancelComponentGizmoDrag3D()
 	e.CancelPluginDrag3D()
 	e.drag3D = drag3DState{}

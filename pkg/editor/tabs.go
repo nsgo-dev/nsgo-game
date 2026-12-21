@@ -68,6 +68,10 @@ type sceneTab struct {
 	view2DFree           bool
 	camera3D             OrbitCamera3D
 	lookThroughCamera3D  bool
+	paneCameras3D        [4]OrbitCamera3D
+	paneLookThrough3D    [4]bool
+	paneInit3D           [4]bool
+	activePane3D         int
 	cameraBookmarks3D    map[int]OrbitCamera3D
 	hidden               map[string]bool
 	locked               map[string]bool
@@ -175,8 +179,23 @@ func (e *Editor) syncActiveTab() {
 	t.sketch = cloneSketchState(e.sketch)
 	t.view2D = e.view2D
 	t.view2DFree = e.view2DFree
-	t.camera3D = e.Camera3D
-	t.lookThroughCamera3D = e.lookThroughCamera3D
+	activePane := e.ActiveViewport3DPane()
+	t.activePane3D = activePane
+	for i := range 4 {
+		t.paneCameras3D[i] = e.panes3D[i].camera
+		t.paneLookThrough3D[i] = e.panes3D[i].lookThroughCamera3D
+		t.paneInit3D[i] = e.panes3D[i].initialized
+	}
+	t.paneCameras3D[activePane] = e.Camera3D
+	t.paneLookThrough3D[activePane] = e.lookThroughCamera3D
+	t.paneInit3D[activePane] = true
+	if activePane == 0 || !t.paneInit3D[0] {
+		t.camera3D = e.Camera3D
+		t.lookThroughCamera3D = e.lookThroughCamera3D
+	} else {
+		t.camera3D = t.paneCameras3D[0]
+		t.lookThroughCamera3D = t.paneLookThrough3D[0]
+	}
 	t.cameraBookmarks3D = maps.Clone(e.cameraBookmarks3D)
 	t.hidden = e.hidden
 	t.locked = e.locked
@@ -249,8 +268,26 @@ func (e *Editor) loadActiveTab() {
 	e.sketch = cloneSketchState(t.sketch)
 	e.view2D = t.view2D
 	e.view2DFree = t.view2DFree
-	e.Camera3D = t.camera3D
-	e.lookThroughCamera3D = t.lookThroughCamera3D
+	for i := range 4 {
+		e.panes3D[i].camera = t.paneCameras3D[i]
+		e.panes3D[i].lookThroughCamera3D = t.paneLookThrough3D[i]
+		e.panes3D[i].initialized = t.paneInit3D[i]
+	}
+	activePane := t.activePane3D
+	if activePane < 0 || activePane >= e.Viewport3DPaneCount() {
+		activePane = 0
+	}
+	e.activePane3D = activePane
+	if t.paneInit3D[activePane] {
+		e.Camera3D = t.paneCameras3D[activePane]
+		e.lookThroughCamera3D = t.paneLookThrough3D[activePane]
+	} else {
+		e.Camera3D = t.camera3D
+		e.lookThroughCamera3D = t.lookThroughCamera3D
+	}
+	if e.panes3D[activePane].width > 0 && e.panes3D[activePane].height > 0 {
+		e.SetCanvasSize(e.panes3D[activePane].width, e.panes3D[activePane].height)
+	}
 	e.cameraBookmarks3D = maps.Clone(t.cameraBookmarks3D)
 	e.hidden = t.hidden
 	e.locked = t.locked
@@ -300,9 +337,7 @@ func (e *Editor) cancelTransientInteraction() {
 	e.CancelHUDTouchDrag()
 	e.CancelSketchDrag()
 	e.cancelBackgroundPreview()
-	e.CancelGizmoDrag3D()
-	e.CancelVertexSnapDrag3D()
-	e.CancelMarquee3D()
+	e.cancelActive3DInteractions()
 	e.CancelHandleDrag3D()
 	e.CancelComponentGizmoDrag3D()
 	e.CancelPluginDrag3D()
@@ -583,7 +618,7 @@ func (e *Editor) SaveTab(index int) error {
 		e.CancelRoomDrag()
 		e.CancelRigDrag()
 		e.CancelHUDTouchDrag()
-		e.CancelGizmoDrag3D()
+		e.cancelActive3DInteractions()
 		e.CancelHandleDrag3D()
 		e.CancelComponentGizmoDrag3D()
 		e.CancelPluginDrag3D()

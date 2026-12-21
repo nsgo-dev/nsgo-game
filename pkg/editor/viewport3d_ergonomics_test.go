@@ -1,6 +1,7 @@
 package editor_test
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -229,10 +231,10 @@ func TestQuadViewAndSplitLayoutPanesAndSync(t *testing.T) {
 	for p := range 4 {
 		d := &core.Drawing{}
 		ed.DrawViewport3DPane(p, d, sz)
-		beforeOps[p] = string(rune(len(d.Ops))) + ed.Viewport3DPaneViewName(p)
 		if len(d.Ops) == 0 {
 			t.Fatalf("pane %d drew 0 ops", p)
 		}
+		beforeOps[p] = fmt.Sprintf("%#v", d.Ops)
 	}
 	ed.SelectObject("crate")
 	if err := ed.SetSelectedX(15); err != nil {
@@ -243,6 +245,9 @@ func TestQuadViewAndSplitLayoutPanesAndSync(t *testing.T) {
 		ed.DrawViewport3DPane(p, d, sz)
 		if len(d.Ops) == 0 {
 			t.Fatalf("pane %d drew 0 ops after edit", p)
+		}
+		if fmt.Sprintf("%#v", d.Ops) == beforeOps[p] {
+			t.Fatalf("pane %d drawing did not update after moving crate", p)
 		}
 	}
 
@@ -662,5 +667,735 @@ func TestCameraBookmarks3DSaveRecallClearAndViewStatePersistence(t *testing.T) {
 	app.Advance(20 * time.Millisecond)
 	if ed3.Camera3D != cam9 {
 		t.Fatalf("alt+shift+9 camera = %+v, want %+v", ed3.Camera3D, cam9)
+	}
+}
+
+func TestSnapVertexDuringGizmoTranslateDrag3DSingleStep(t *testing.T) {
+	const w, h float32 = 640, 360
+	ed := newTest3DEditor(t,
+		sceneformat.ObjectDoc{ID: "src", Name: "Src", Mesh: "box", X: -4, Y: 0, PosZ: 0},
+		sceneformat.ObjectDoc{ID: "dst", Name: "Dst", Mesh: "box", X: 4, Y: 0, PosZ: 0},
+	)
+	ed.Camera3D = editor.OrbitCamera3D{
+		Target:       [3]float32{0, 0, 0},
+		Yaw:          0,
+		Pitch:        0.25,
+		Distance:     20,
+		FOV:          float32(math.Pi / 3),
+		Near:         0.1,
+		Far:          500,
+		Orthographic: true,
+	}
+	ed.SelectObject("src")
+	ed.SetGizmoMode3D(editor.Gizmo3DTranslate)
+	ed.SetSnapVertex(true)
+
+	sx0, sy0, _, vis0 := ed.Camera3D.Project([3]float32{-4, 0, 0}, w, h)
+	// Dst's -X,-Y,+Z corner is at (3.5, -0.5, 0.5).
+	tx, ty, _, vis1 := ed.Camera3D.Project([3]float32{3.5, -0.5, 0.5}, w, h)
+	if !vis0 || !vis1 {
+		t.Fatal("points not visible")
+	}
+
+	if !ed.BeginGizmoDragAxis3D(editor.Axis3DX, sx0, sy0, w, h) {
+		t.Fatal("BeginGizmoDragAxis3D failed")
+	}
+	// Single-step update must use current (tx, ty), not stale st.lastSX/st.lastSY.
+	ed.UpdateGizmoDrag3D(tx, ty)
+	src, _, _ := ed.FindObject("src")
+	assertNear32(t, "src.X snapped on first UpdateGizmoDrag3D", src.X, 3.5, 0.05)
+	assertNear32(t, "src.Y constrained to Axis3DX", src.Y, 0, 1e-4)
+
+	histBefore := ed.History.Len()
+	if !ed.EndGizmoDrag3D() {
+		t.Fatal("EndGizmoDrag3D returned false")
+	}
+	if ed.History.Len() != histBefore+1 {
+		t.Fatalf("History.Len() = %d, want %d", ed.History.Len(), histBefore+1)
+	}
+	if !ed.Undo() {
+		t.Fatal("Undo failed")
+	}
+	src, _, _ = ed.FindObject("src")
+	assertNear32(t, "src.X after Undo", src.X, -4, 1e-3)
+	if !ed.Redo() {
+		t.Fatal("Redo failed")
+	}
+	src, _, _ = ed.FindObject("src")
+	assertNear32(t, "src.X after Redo", src.X, 3.5, 0.05)
+}
+
+func TestDropSelectedToGround3DParentedSelfExclusionFallbackAndTerrain(t *testing.T) {
+	// 1. Parented object (translated, rotated 90 deg around Y, scaled 2x), child-of-selected self-exclusion, and PlaceHeight3D fallback.
+	ed := newTest3DEditor(t,
+		sceneformat.ObjectDoc{
+			ID:     "floor",
+			Mesh:   "box",
+			X:      10,
+			Y:      0,
+			PosZ:   0,
+			ScaleX: sceneformat.Float32(10),
+			ScaleY: sceneformat.Float32(1),
+			ScaleZ: sceneformat.Float32(10),
+		},
+		sceneformat.ObjectDoc{
+			ID:     "parent",
+			X:      10,
+			Y:      2,
+			PosZ:   0,
+			RotY:   float32(math.Pi / 2),
+			ScaleX: sceneformat.Float32(2),
+			ScaleY: sceneformat.Float32(2),
+			ScaleZ: sceneformat.Float32(2),
+			Children: []sceneformat.ObjectDoc{
+				// World pos = (10, 2 + 2*3, 0) = (10, 8, 0), world height = 2 -> half height = 1.
+				{ID: "child_box", Mesh: "box", X: 0, Y: 3, PosZ: 0},
+			},
+		},
+		sceneformat.ObjectDoc{
+			ID:   "sel_parent",
+			Mesh: "box",
+			X:    10,
+			Y:    6,
+			PosZ: 2,
+			Children: []sceneformat.ObjectDoc{
+				// Directly below sel_parent at world Y=3; must be excluded when dropping sel_parent.
+				{ID: "sel_child", Mesh: "box", X: 0, Y: -3, PosZ: 0},
+			},
+		},
+		// Far from floor (X = -80): must fall back to PlaceHeight3D.
+		sceneformat.ObjectDoc{ID: "floating", Mesh: "box", X: -80, Y: 10, PosZ: 0},
+	)
+
+	// Parented child drop onto floor top (Y=0.5): child has world half-height 1.0 -> world Y = 1.5 -> local Y = (1.5 - 2)/2 = -0.25.
+	ed.SelectObject("child_box")
+	if err := ed.DropSelectedToGround3D(false); err != nil {
+		t.Fatalf("parented DropSelectedToGround3D: %v", err)
+	}
+	cb, _, _ := ed.FindObject("child_box")
+	assertNear32(t, "parented child_box local Y", cb.Y, -0.25, 0.02)
+
+	// Child-of-selected self-exclusion: sel_parent drops onto floor (Y=0.5), NOT onto sel_child (Y=3.5).
+	// sel_parent + sel_child combined mesh? Wait: sel_parent's own mesh bottom is at sel_parent.Y - 0.5 -> lands at Y = 1.0.
+	ed.SelectObject("sel_parent")
+	if err := ed.DropSelectedToGround3D(false); err != nil {
+		t.Fatalf("sel_parent DropSelectedToGround3D: %v", err)
+	}
+	sp, _, _ := ed.FindObject("sel_parent")
+	assertNear32(t, "sel_parent dropped past own child onto floor", sp.Y, 1.0, 0.02)
+
+	// PlaceHeight3D fallback when no surface lies below.
+	if err := ed.SetPlaceOptions3D(2.5, false, false); err != nil {
+		t.Fatalf("SetPlaceOptions3D: %v", err)
+	}
+	ed.SelectObject("floating")
+	if err := ed.DropSelectedToGround3D(false); err != nil {
+		t.Fatalf("floating DropSelectedToGround3D: %v", err)
+	}
+	fl, _, _ := ed.FindObject("floating")
+	assertNear32(t, "floating landed on PlaceHeight3D=2.5 (center Y=3.0)", fl.Y, 3.0, 0.02)
+
+	// 2. Transformed terrain drop, downward-only check, hidden terrain exclusion, and cursor-ray surface snap.
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "scenes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "terrain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hm := world3d.NewHeightmap(17, 17, 1, 10)
+	for i := range hm.Heights {
+		hm.Heights[i] = 0.2 // 0.2 * heightScale(10) = 2.0 in terrain local space
+	}
+	hmBytes, err := world3d.EncodeHeightmapPNG(hm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "terrain", "hill.png"), hmBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	terrYAML := "version: 1\nname: Hill\nsize: [17, 17]\nheightmap: terrain/hill.png\ncellSize: 1\nheightScale: 10\nlayers:\n  - name: grass\n"
+	if err := os.WriteFile(filepath.Join(dir, "terrain", "hill.terrain.yaml"), []byte(terrYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gameYAML := "version: 2\nname: TerrDrop\nid: dev.example.terrdrop\nappVersion: 1.0.0\nwindow:\n  width: 640\n  height: 360\nautoload:\n  mainScene: main\n  scenes:\n    - name: main\n      path: scenes/main.scene.yaml\n"
+	// Terrain object translated to (20, 5, 10): world surface sits at Y = 5 + 2 = 7 over X in [20..36], Z in [10..26].
+	sceneYAML := "version: 4\nname: Main\nlayers:\n  - name: world\n    objects:\n      - id: hill\n        x: 20\n        y: 5\n        posZ: 10\n        terrain: terrain/hill.terrain.yaml\n      - id: above_hill\n        mesh: box\n        x: 28\n        y: 15\n        posZ: 18\n      - id: below_hill\n        mesh: box\n        x: 24\n        y: 2\n        posZ: 18\n"
+	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), []byte(gameYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "scenes", "main.scene.yaml"), []byte(sceneYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	edT, err := editor.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := edT.OpenProject(dir); err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	if err := edT.OpenTerrainProjectFile("terrain/hill.terrain.yaml"); err != nil {
+		t.Fatalf("OpenTerrainProjectFile: %v", err)
+	}
+	edT.SetViewMode(editor.ViewMode3D)
+	if err := edT.SetPlaceOptions3D(-10, false, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Object above transformed terrain lands on world surface Y = 7.0 (box center Y = 7.5).
+	edT.SelectObject("above_hill")
+	if err := edT.DropSelectedToGround3D(false); err != nil {
+		t.Fatalf("DropSelectedToGround3D onto transformed terrain: %v", err)
+	}
+	ah, _, _ := edT.FindObject("above_hill")
+	assertNear32(t, "above_hill landed on transformed terrain (Y=7.5)", ah.Y, 7.5, 0.1)
+
+	// Object BELOW transformed terrain must NOT snap upward to terrain; falls back to PlaceHeight3D = -10 (center -9.5).
+	edT.SelectObject("below_hill")
+	if err := edT.DropSelectedToGround3D(false); err != nil {
+		t.Fatalf("below_hill DropSelectedToGround3D: %v", err)
+	}
+	bh, _, _ := edT.FindObject("below_hill")
+	assertNear32(t, "below_hill did not snap up to terrain, fell back to PlaceHeight3D", bh.Y, -9.5, 0.1)
+
+	// Hidden terrain must be ignored by DropSelectedToGround3D (falls back to PlaceHeight3D = -10).
+	edT.Undo() // restore below_hill
+	edT.Undo() // restore above_hill to Y=15
+	edT.SetObjectHidden("hill", true)
+	edT.SelectObject("above_hill")
+	if err := edT.DropSelectedToGround3D(false); err != nil {
+		t.Fatalf("DropSelectedToGround3D with hidden terrain: %v", err)
+	}
+	ah, _, _ = edT.FindObject("above_hill")
+	assertNear32(t, "hidden terrain ignored (fell back to PlaceHeight3D)", ah.Y, -9.5, 0.1)
+}
+
+func TestVertexSnapCancelPlaySaveAndOrthoDepthTieBreak(t *testing.T) {
+	const w, h float32 = 640, 360
+	// 1. CancelVertexSnapDrag3D restores exact transform and leaves History untouched; Play() & SaveTab() cancel mid-drag.
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "scenes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gameYAML := "version: 2\nname: SnapCancel\nid: dev.example.snapcancel\nappVersion: 1.0.0\nwindow:\n  width: 640\n  height: 360\nautoload:\n  mainScene: main\n  scenes:\n    - name: main\n      path: scenes/main.scene.yaml\n"
+	sceneYAML := "version: 4\nname: Main\nlayers:\n  - name: world\n    objects:\n      - id: src\n        mesh: box\n        x: -4\n        y: 0\n        posZ: 0\n      - id: dst\n        mesh: box\n        x: 4\n        y: 0\n        posZ: 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), []byte(gameYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "scenes", "main.scene.yaml"), []byte(sceneYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ed, err := editor.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	ed.SetViewMode(editor.ViewMode3D)
+	ed.Camera3D = editor.OrbitCamera3D{
+		Target:       [3]float32{0, 0, 0},
+		Yaw:          0,
+		Pitch:        0.3,
+		Distance:     20,
+		FOV:          float32(math.Pi / 3),
+		Near:         0.1,
+		Far:          500,
+		Orthographic: true,
+	}
+	ed.SelectObject("src")
+	sx0, sy0, _, _ := ed.Camera3D.Project([3]float32{-3.5, -0.5, 0.5}, w, h)
+	tx, ty, _, _ := ed.Camera3D.Project([3]float32{3.5, -0.5, 0.5}, w, h)
+
+	// CancelVertexSnapDrag3D restores pre-drag transform and adds no history.
+	histBefore := ed.History.Len()
+	if !ed.BeginVertexSnapDrag3D(sx0, sy0, w, h) {
+		t.Fatal("BeginVertexSnapDrag3D failed")
+	}
+	ed.UpdateVertexSnapDrag3D(tx, ty)
+	ed.CancelVertexSnapDrag3D()
+	if ed.VertexSnapDragging3D() {
+		t.Fatal("VertexSnapDragging3D still true after cancel")
+	}
+	src, _, _ := ed.FindObject("src")
+	assertNear32(t, "src.X restored after CancelVertexSnapDrag3D", src.X, -4, 1e-4)
+	if ed.History.Len() != histBefore {
+		t.Fatalf("History polluted after cancel: %d != %d", ed.History.Len(), histBefore)
+	}
+
+	// SaveTab mid-vertex-snap-drag cancels and restores before saving.
+	if !ed.BeginVertexSnapDrag3D(sx0, sy0, w, h) {
+		t.Fatal("BeginVertexSnapDrag3D failed before SaveTab")
+	}
+	ed.UpdateVertexSnapDrag3D(tx, ty)
+	ed.SetVertexSnapHold(true)
+	if err := ed.SaveTab(0); err != nil {
+		t.Fatalf("SaveTab: %v", err)
+	}
+	if ed.VertexSnapDragging3D() || ed.VertexSnapHold() {
+		t.Fatal("SaveTab did not cancel vertex snap drag and V-hold")
+	}
+	src, _, _ = ed.FindObject("src")
+	assertNear32(t, "src.X restored by SaveTab", src.X, -4, 1e-4)
+
+	// Play() mid-vertex-snap-drag and mid-3D-marquee cancels both and clears V-hold.
+	app := start3DViewport(t, ed)
+	var playErr error
+	app.Post(func() {
+		ed.SelectObject("src")
+		if !ed.BeginVertexSnapDrag3D(sx0, sy0, w, h) {
+			t.Errorf("BeginVertexSnapDrag3D failed before Play")
+			return
+		}
+		ed.UpdateVertexSnapDrag3D(tx, ty)
+		ed.SetVertexSnapHold(true)
+		playErr = ed.Play()
+	})
+	app.Settle()
+	if playErr != nil {
+		t.Fatalf("Play: %v", playErr)
+	}
+	if ed.VertexSnapDragging3D() || ed.VertexSnapHold() {
+		t.Fatal("Play did not cancel vertex snap drag / V-hold")
+	}
+	app.Post(func() { ed.Stop() })
+	app.Settle()
+	src, _, _ = ed.FindObject("src")
+	assertNear32(t, "src.X restored before Play", src.X, -4, 1e-4)
+
+	app.Post(func() {
+		if !ed.BeginMarquee3D(10, 10, w, h) {
+			t.Errorf("BeginMarquee3D failed before Play")
+			return
+		}
+		playErr = ed.Play()
+	})
+	app.Settle()
+	if playErr != nil {
+		t.Fatalf("Play during marquee: %v", playErr)
+	}
+	if ed.Marquee3DActive() {
+		t.Fatal("Play did not cancel 3D marquee")
+	}
+	app.Post(func() { ed.Stop() })
+	app.Settle()
+
+	// 2. Orthographic Top view depth tie-breaking: two stacked boxes at identical (X, Z) -> nearest to camera (higher Y) wins.
+	edTop := newTest3DEditor(t,
+		sceneformat.ObjectDoc{ID: "mover", Mesh: "box", X: -4, Y: 0, PosZ: 0},
+		sceneformat.ObjectDoc{ID: "low_target", Mesh: "box", X: 4, Y: 0, PosZ: 0},
+		sceneformat.ObjectDoc{ID: "high_target", Mesh: "box", X: 4, Y: 10, PosZ: 0},
+	)
+	edTop.Camera3D = editor.OrbitCamera3D{
+		Target:       [3]float32{0, 0, 0},
+		Yaw:          0,
+		Pitch:        float32(math.Pi / 2), // Top view looking straight down -Y
+		Distance:     40,
+		FOV:          float32(math.Pi / 3),
+		Near:         0.1,
+		Far:          500,
+		Orthographic: true,
+	}
+	edTop.SelectObject("mover")
+	// Mover top-right corner (-3.5, 0.5, 0.5) projects to same pixel as (-3.5, -0.5, 0.5); top corner (Y=0.5) is nearer.
+	msx, msy, _, _ := edTop.Camera3D.Project([3]float32{-3.5, 0.5, 0.5}, w, h)
+	// Target corner (3.5, 10.5, 0.5) on high_target projects to identical pixel as (3.5, 0.5, 0.5) on low_target.
+	tsx, tsy, _, _ := edTop.Camera3D.Project([3]float32{3.5, 10.5, 0.5}, w, h)
+	if !edTop.BeginVertexSnapDrag3D(msx, msy, w, h) {
+		t.Fatal("Top-view BeginVertexSnapDrag3D failed")
+	}
+	edTop.UpdateVertexSnapDrag3D(tsx, tsy)
+	srcPt, tgtPt, hasTarget := edTop.VertexSnapPreview3D()
+	if !hasTarget {
+		t.Fatal("expected hasTarget=true in Top ortho view")
+	}
+	assertNear32(t, "Top-view nearest source vertex Y (top face, not bottom)", srcPt[1], 0.5, 0.05)
+	assertNear32(t, "Top-view nearest target vertex Y (high_target top face, not low_target)", tgtPt[1], 10.5, 0.05)
+	edTop.CancelVertexSnapDrag3D()
+}
+
+func TestGizmoPivot3DScaleLocalParentChildAndUndo(t *testing.T) {
+	const w, h float32 = 640, 360
+
+	// 1. Multi-object Scale in GizmoPivotMedian vs GizmoPivotActive.
+	runMultiScale := func(t *testing.T, pivot editor.GizmoPivot3D) (a, b sceneformat.ObjectDoc, ed *editor.Editor) {
+		t.Helper()
+		ed = newTest3DEditor(t,
+			sceneformat.ObjectDoc{ID: "a", X: -20, Depth: 10},
+			sceneformat.ObjectDoc{ID: "b", X: 20, Depth: 10},
+		)
+		ed.Camera3D = editor.OrbitCamera3D{
+			Target:       [3]float32{0, 0, 0},
+			Yaw:          0,
+			Pitch:        float32(math.Pi / 2),
+			Distance:     200,
+			FOV:          float32(math.Pi / 3),
+			Near:         0.5,
+			Far:          5000,
+			Orthographic: true,
+		}
+		ed.SelectObjectsWithPrimary([]string{"a", "b"}, "a")
+		ed.SetGizmoMode3D(editor.Gizmo3DScale)
+		ed.SetGizmoPivot3D(pivot)
+		origin := float32(0)
+		if pivot == editor.GizmoPivotActive {
+			origin = -20
+		}
+		sx0, sy0, _, _ := ed.Camera3D.Project([3]float32{origin + 20, 0, 0}, w, h)
+		sx1, sy1, _, _ := ed.Camera3D.Project([3]float32{origin + 40, 0, 0}, w, h)
+		if !ed.BeginGizmoDragAxis3D(editor.Axis3DX, sx0, sy0, w, h) {
+			t.Fatalf("pivot %v scale begin failed", pivot)
+		}
+		ed.UpdateGizmoDrag3D(sx1, sy1)
+		if !ed.EndGizmoDrag3D() {
+			t.Fatalf("pivot %v scale end failed", pivot)
+		}
+		oa, _, _ := ed.FindObject("a")
+		ob, _, _ := ed.FindObject("b")
+		return *oa, *ob, ed
+	}
+
+	medA, medB, edMed := runMultiScale(t, editor.GizmoPivotMedian)
+	if medA.X >= -25 || medB.X <= 25 {
+		t.Fatalf("Median scale should push A left and B right from centroid: A.X=%v B.X=%v", medA.X, medB.X)
+	}
+	if !edMed.Undo() {
+		t.Fatal("Median scale Undo failed")
+	}
+	oa, _, _ := edMed.FindObject("a")
+	ob, _, _ := edMed.FindObject("b")
+	assertNear32(t, "Median scale Undo A.X", oa.X, -20, 1e-3)
+	assertNear32(t, "Median scale Undo B.X", ob.X, 20, 1e-3)
+	if !edMed.Redo() {
+		t.Fatal("Median scale Redo failed")
+	}
+	oa, _, _ = edMed.FindObject("a")
+	assertNear32(t, "Median scale Redo A.X", oa.X, medA.X, 1e-3)
+
+	actA, actB, _ := runMultiScale(t, editor.GizmoPivotActive)
+	assertNear32(t, "Active scale keeps active A.X fixed", actA.X, -20, 1e-3)
+	if actB.X <= 30 {
+		t.Fatalf("Active scale should push B outward from A (-20): B.X=%v", actB.X)
+	}
+
+	// 2. GizmoPivotIndividual + GizmoSpaceLocal rotates each object around its own local axis.
+	edLoc := newTest3DEditor(t,
+		sceneformat.ObjectDoc{ID: "a", X: -20, Y: 0, PosZ: 0, RotY: 0, Depth: 10},
+		sceneformat.ObjectDoc{ID: "b", X: 20, Y: 0, PosZ: 0, RotY: float32(math.Pi / 2), Depth: 10},
+	)
+	edLoc.Camera3D = editor.OrbitCamera3D{
+		Target:       [3]float32{0, 0, 0},
+		Yaw:          float32(math.Pi / 2), // Looking along -X so YZ plane is screen-facing
+		Pitch:        0,
+		Distance:     200,
+		FOV:          float32(math.Pi / 3),
+		Near:         0.5,
+		Far:          5000,
+		Orthographic: true,
+	}
+	edLoc.SelectObjectsWithPrimary([]string{"a", "b"}, "a")
+	edLoc.SetGizmoMode3D(editor.Gizmo3DRotate)
+	edLoc.SetGizmoSpace3D(editor.GizmoSpaceLocal)
+	edLoc.SetGizmoPivot3D(editor.GizmoPivotIndividual)
+	sx0, sy0, _, _ := edLoc.Camera3D.Project([3]float32{0, 30, 0}, w, h)
+	sx1, sy1, _, _ := edLoc.Camera3D.Project([3]float32{0, 0, 30}, w, h)
+	if !edLoc.BeginGizmoDragAxis3D(editor.Axis3DX, sx0, sy0, w, h) {
+		t.Fatal("Individual+Local BeginGizmoDragAxis3D failed")
+	}
+	edLoc.UpdateGizmoDrag3D(sx1, sy1)
+	if !edLoc.EndGizmoDrag3D() {
+		t.Fatal("Individual+Local EndGizmoDrag3D failed")
+	}
+	la, _, _ := edLoc.FindObject("a")
+	lb, _, _ := edLoc.FindObject("b")
+	assertNear32(t, "Individual+Local A.X unchanged", la.X, -20, 1e-3)
+	assertNear32(t, "Individual+Local B.X unchanged", lb.X, 20, 1e-3)
+	// Both A (RotY=0) and B (RotY=pi/2) rotated around their OWN local +X axis -> both have matching RotX change and unchanged RotY!
+	assertNear32(t, "Individual+Local A.RotX", la.RotX, float32(math.Pi/2), 0.1)
+	assertNear32(t, "Individual+Local B.RotX (own local X)", lb.RotX, float32(math.Pi/2), 0.1)
+	assertNear32(t, "Individual+Local B.RotY preserved", lb.RotY, float32(math.Pi/2), 0.1)
+
+	// 3. Selecting both parent and child must not double-transform the child.
+	edPC := newTest3DEditor(t,
+		sceneformat.ObjectDoc{
+			ID: "p", X: 0, Y: 0, PosZ: 0, Depth: 10,
+			Children: []sceneformat.ObjectDoc{
+				{ID: "c", X: 10, Y: 0, PosZ: 0, Depth: 10},
+			},
+		},
+	)
+	edPC.Camera3D = editor.OrbitCamera3D{
+		Target:       [3]float32{0, 0, 0},
+		Yaw:          0,
+		Pitch:        float32(math.Pi / 2),
+		Distance:     200,
+		FOV:          float32(math.Pi / 3),
+		Near:         0.5,
+		Far:          5000,
+		Orthographic: true,
+	}
+	edPC.SelectObjectsWithPrimary([]string{"p", "c"}, "p")
+	edPC.SetGizmoMode3D(editor.Gizmo3DTranslate)
+	px0, py0, _, _ := edPC.Camera3D.Project([3]float32{0, 0, 0}, w, h)
+	px1, py1, _, _ := edPC.Camera3D.Project([3]float32{15, 0, 0}, w, h)
+	if !edPC.BeginGizmoDragAxis3D(editor.Axis3DX, px0, py0, w, h) {
+		t.Fatal("parent+child drag begin failed")
+	}
+	edPC.UpdateGizmoDrag3D(px1, py1)
+	if !edPC.EndGizmoDrag3D() {
+		t.Fatal("parent+child drag end failed")
+	}
+	pObj, _, _ := edPC.FindObject("p")
+	cObj, _, _ := edPC.FindObject("c")
+	assertNear32(t, "parent moved +15", pObj.X, 15, 0.5)
+	assertNear32(t, "child local X unchanged (no double-transform)", cObj.X, 10, 1e-3)
+}
+
+func TestMarquee3DParentHierarchyQuadPaneNearStraddleAndAltTouch(t *testing.T) {
+	const w, h float32 = 640, 360
+
+	// 1. Rotated & scaled parent hierarchy: child at local (10,0,0) under parent RotY=90deg, Scale=2 -> world (0,0,-20).
+	ed := newTest3DEditor(t,
+		sceneformat.ObjectDoc{
+			ID:     "root",
+			X:      0,
+			Y:      0,
+			PosZ:   0,
+			RotY:   float32(math.Pi / 2),
+			ScaleX: sceneformat.Float32(2),
+			ScaleY: sceneformat.Float32(2),
+			ScaleZ: sceneformat.Float32(2),
+			Depth:  4,
+			Children: []sceneformat.ObjectDoc{
+				{ID: "nested", Mesh: "box", X: 10, Y: 0, PosZ: 0},
+			},
+		},
+	)
+	ed.Camera3D = editor.OrbitCamera3D{
+		Target:       [3]float32{0, 0, 0},
+		Yaw:          0,
+		Pitch:        float32(math.Pi / 2), // Top view
+		Distance:     100,
+		FOV:          float32(math.Pi / 3),
+		Near:         0.5,
+		Far:          1000,
+		Orthographic: true,
+	}
+	// Nested child world pos is (0, 0, -20), NOT (10, 0, 0).
+	nx, ny, _, vis := ed.Camera3D.Project([3]float32{0, 0, -20}, w, h)
+	if !vis {
+		t.Fatal("nested child not visible")
+	}
+	hits := ed.SelectMarquee3D(nx-25, ny-25, nx+25, ny+25, w, h, false, false, editor.MarqueeEnclose)
+	if !slices.Equal(hits, []string{"nested"}) {
+		t.Fatalf("rotated/scaled hierarchy marquee selected %v, want [nested]", hits)
+	}
+
+	// 2. Non-primary quad-view pane selection (pane 1 = Top ortho).
+	ed.SetViewport3DLayout(editor.Viewport3DLayoutQuad)
+	if !ed.SetActiveViewport3DPane(1) {
+		t.Fatal("SetActiveViewport3DPane(1) failed")
+	}
+	p1Cam := ed.Viewport3DPaneCamera(1)
+	px, py, _, vis := p1Cam.Project([3]float32{0, 0, -20}, w, h)
+	if !vis {
+		t.Fatal("nested child not visible in pane 1")
+	}
+	ed.ClearSelection()
+	p1Hits := ed.SelectMarquee3D(px-25, py-25, px+25, py+25, w, h, false, false, editor.MarqueeTouch)
+	if !slices.Contains(p1Hits, "nested") {
+		t.Fatalf("pane 1 marquee hits = %v, want to contain nested", p1Hits)
+	}
+
+	// 3. Near-plane straddling OBB: huge box spanning camera's near plane with all 8 corners outside a tiny central rect.
+	edNear := newTest3DEditor(t,
+		sceneformat.ObjectDoc{
+			ID:     "straddler",
+			Mesh:   "box",
+			X:      0,
+			Y:      0,
+			PosZ:   10, // camera eye at Z=20 looking toward -Z; box spans Z in [-20, +40], straddling eye & near plane!
+			ScaleX: sceneformat.Float32(60),
+			ScaleY: sceneformat.Float32(60),
+			ScaleZ: sceneformat.Float32(60),
+		},
+	)
+	edNear.Camera3D = editor.OrbitCamera3D{
+		Target:   [3]float32{0, 0, 0},
+		Yaw:      0,
+		Pitch:    0,
+		Distance: 20,
+		FOV:      float32(math.Pi / 3),
+		Near:     0.5,
+		Far:      500,
+	}
+	nearHits := edNear.SelectMarquee3D(w/2-5, h/2-5, w/2+5, h/2+5, w, h, false, false, editor.MarqueeTouch)
+	if !slices.Equal(nearHits, []string{"straddler"}) {
+		t.Fatalf("near-plane straddling box marquee touch = %v, want [straddler]", nearHits)
+	}
+
+	// 4. Alt touch-marquee stays MarqueeTouch even when dragging left-to-right (sx > startX).
+	edAlt := newTest3DEditor(t,
+		sceneformat.ObjectDoc{ID: "center_box", X: 0, Y: 0, PosZ: 0, Depth: 16},
+	)
+	edAlt.Camera3D = editor.OrbitCamera3D{
+		Target:       [3]float32{0, 0, 0},
+		Yaw:          0,
+		Pitch:        0,
+		Distance:     200,
+		FOV:          float32(math.Pi / 3),
+		Near:         0.5,
+		Far:          500,
+		Orthographic: true,
+	}
+	cx, cy, _, _ := edAlt.Camera3D.Project([3]float32{0, 0, 0}, w, h)
+	if !edAlt.BeginMarquee3DWith(cx-4, cy-4, w, h, false, false, editor.MarqueeTouch) {
+		t.Fatal("BeginMarquee3DWith(MarqueeTouch) failed")
+	}
+	// Drag left-to-right (+8 px) via UpdateViewport3DDrag: must preserve MarqueeTouch!
+	edAlt.UpdateViewport3DDrag(cx+4, cy+4)
+	r, ok := edAlt.Marquee3DRect()
+	if !ok || r.Mode != editor.MarqueeTouch {
+		t.Fatalf("Alt left-to-right drag mode = (%v, %v), want MarqueeTouch", r.Mode, ok)
+	}
+	gotAlt := edAlt.EndMarquee3D()
+	if !slices.Equal(gotAlt, []string{"center_box"}) {
+		t.Fatalf("Alt left-to-right touch marquee selected %v, want [center_box]", gotAlt)
+	}
+}
+
+func TestMultiPaneViewStateTabSwitchingOpenProjectDemoAndSettings(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "scenes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gameYAML := "version: 2\nname: MultiPaneState\nid: dev.example.multipanestate\nappVersion: 1.0.0\nwindow:\n  width: 640\n  height: 360\nautoload:\n  mainScene: main\n  scenes:\n    - name: main\n      path: scenes/main.scene.yaml\n    - name: second\n      path: scenes/second.scene.yaml\n"
+	sceneA := "version: 4\nname: Main\nlayers:\n  - name: world\n    objects:\n      - id: a\n        mesh: box\n"
+	sceneB := "version: 4\nname: Second\nlayers:\n  - name: world\n    objects:\n      - id: b\n        mesh: sphere\n"
+	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), []byte(gameYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "scenes", "main.scene.yaml"), []byte(sceneA), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "scenes", "second.scene.yaml"), []byte(sceneB), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ed, err := editor.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	ed.SetViewMode(editor.ViewMode3D)
+	perspCamA := editor.OrbitCamera3D{Target: [3]float32{3, 4, 5}, Yaw: 0.7, Pitch: 0.35, Distance: 42, FOV: 1.0, Near: 0.5, Far: 2000}
+	ed.Camera3D = perspCamA
+	if !ed.SaveCameraBookmark3D(1) {
+		t.Fatal("SaveCameraBookmark3D(1) failed")
+	}
+
+	// Switch to Quad view and activate pane 2 (Front ortho); SaveViewState must STILL persist pane 0's perspCamA!
+	ed.SetViewport3DLayout(editor.Viewport3DLayoutQuad)
+	if !ed.SetActiveViewport3DPane(2) {
+		t.Fatal("SetActiveViewport3DPane(2) failed")
+	}
+	ed.OrbitViewport3DPane(2, 0.2, 0.1)
+	pane2CamA := ed.Camera3D
+	if err := ed.SaveViewState(); err != nil {
+		t.Fatalf("SaveViewState: %v", err)
+	}
+
+	// Open second scene in a new tab: must NOT leak scene A's bookmarks or pane 2 camera.
+	if err := ed.OpenProjectFile("scenes/second.scene.yaml"); err != nil {
+		t.Fatalf("OpenProjectFile(second): %v", err)
+	}
+	if _, ok := ed.CameraBookmark3D(1); ok {
+		t.Fatal("scene A bookmark leaked into scene B tab")
+	}
+	perspCamB := editor.OrbitCamera3D{Target: [3]float32{-9, 1, 2}, Yaw: -0.4, Pitch: 0.2, Distance: 88, FOV: 1.0, Near: 0.5, Far: 2000}
+	ed.SetActiveViewport3DPane(0)
+	ed.Camera3D = perspCamB
+
+	// Switch back to tab 0 (main): pane 2 active and both pane 0 and pane 2 cameras + bookmark 1 restored cleanly!
+	if err := ed.SelectTab(0); err != nil {
+		t.Fatalf("SelectTab(0): %v", err)
+	}
+	if ed.ActiveViewport3DPane() != 2 {
+		t.Fatalf("tab 0 active pane = %d, want 2", ed.ActiveViewport3DPane())
+	}
+	if ed.Camera3D != pane2CamA {
+		t.Fatalf("tab 0 pane 2 camera = %+v, want %+v", ed.Camera3D, pane2CamA)
+	}
+	if ed.Viewport3DPaneCamera(0) != perspCamA {
+		t.Fatalf("tab 0 pane 0 camera = %+v, want %+v", ed.Viewport3DPaneCamera(0), perspCamA)
+	}
+	if _, ok := ed.CameraBookmark3D(1); !ok {
+		t.Fatal("tab 0 bookmark 1 missing after tab switch")
+	}
+
+	// Reopening project in fresh Editor restores perspCamA (NOT pane 2's ortho camera!).
+	edReopen, err := editor.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := edReopen.OpenProject(dir); err != nil {
+		t.Fatalf("OpenProject reopen: %v", err)
+	}
+	if edReopen.Camera3D != perspCamA {
+		t.Fatalf("reopened scene camera = %+v, want pane 0 perspCamA %+v", edReopen.Camera3D, perspCamA)
+	}
+
+	// OpenDemo clears bookmarks and resets active pane to 0.
+	if err := ed.OpenDemo(); err != nil {
+		t.Fatalf("OpenDemo: %v", err)
+	}
+	if ed.ActiveViewport3DPane() != 0 {
+		t.Fatalf("OpenDemo active pane = %d, want 0", ed.ActiveViewport3DPane())
+	}
+	if len(ed.CameraBookmarks3D()) != 0 {
+		t.Fatalf("OpenDemo leaked bookmarks: %+v", ed.CameraBookmarks3D())
+	}
+
+	// OpenProject on a different project with no viewstate clears bookmarks & resets panes.
+	ed.Camera3D = perspCamA
+	ed.SaveCameraBookmark3D(2)
+	ed.SetViewport3DLayout(editor.Viewport3DLayoutQuad)
+	ed.SetActiveViewport3DPane(3)
+	dir2 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir2, "game.yaml"), []byte("version: 2\nname: EmptyProj\nid: dev.example.empty\nappVersion: 1.0.0\nwindow:\n  width: 640\n  height: 360\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenProject(dir2); err != nil {
+		t.Fatalf("OpenProject(dir2): %v", err)
+	}
+	if ed.ActiveViewport3DPane() != 0 || len(ed.CameraBookmarks3D()) != 0 {
+		t.Fatalf("OpenProject(dir2) leaked pane=%d bookmarks=%v", ed.ActiveViewport3DPane(), ed.CameraBookmarks3D())
+	}
+
+	// ±Inf camera bookmark values are refused.
+	ed.Camera3D.Yaw = float32(math.Inf(1))
+	if ed.SaveCameraBookmark3D(1) {
+		t.Fatal("SaveCameraBookmark3D accepted +Inf yaw")
+	}
+	ed.Camera3D.Yaw = float32(math.Inf(-1))
+	if ed.SaveCameraBookmark3D(1) {
+		t.Fatal("SaveCameraBookmark3D accepted -Inf yaw")
+	}
+
+	// EditorSettings snap.vertex YAML round-trip.
+	s := editor.DefaultEditorSettings()
+	s.Snap = &editor.SnapSettings{Vertex: true}
+	encoded, err := editor.EncodeEditorSettings(&s)
+	if err != nil {
+		t.Fatalf("EncodeEditorSettings: %v", err)
+	}
+	parsed, err := editor.ParseEditorSettings(encoded)
+	if err != nil {
+		t.Fatalf("ParseEditorSettings: %v", err)
+	}
+	if parsed.Snap == nil || !parsed.Snap.Vertex {
+		t.Fatalf("EditorSettings snap.vertex did not round-trip: %+v", parsed.Snap)
 	}
 }

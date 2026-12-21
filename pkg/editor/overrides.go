@@ -1423,7 +1423,7 @@ func (e *Editor) MakeInstanceLocal(objectID string) error {
 	}
 
 	e.CancelDrag2D()
-	e.CancelGizmoDrag3D()
+	e.cancelActive3DInteractions()
 	e.History.Execute(&makeInstanceLocalCmd{
 		ed:              e,
 		targetID:        targetID,

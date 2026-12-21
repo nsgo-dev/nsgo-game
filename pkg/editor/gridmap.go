@@ -185,7 +185,7 @@ func (e *Editor) SetGridMapTool(tool GridMapTool) {
 		return
 	}
 	e.endGridMapStrokeForChange()
-	e.CancelGizmoDrag3D()
+	e.cancelActive3DInteractions()
 	e.CancelComponentGizmoDrag3D()
 	e.CancelPluginDrag3D()
 	e.gridMap.tool = tool

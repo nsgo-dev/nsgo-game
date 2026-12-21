@@ -311,7 +311,9 @@ func (e *Editor) restoreViewState() {
 		return
 	}
 	e.endFly3D()
+	e.cancelActive3DInteractions()
 	e.drag3D = drag3DState{}
+	e.resetPanes3D()
 	e.Camera3D = DefaultOrbitCamera3D()
 	e.cameraBookmarks3D = nil
 	v, err := e.loadViewState()

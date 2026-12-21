@@ -60,7 +60,7 @@ func (e *Editor) Viewport3DOnGPU() bool {
 	return e != nil && e.gpu3D
 }
 
-// Viewport3DError returns why the 3D viewport cannot show the scene's geometry, or nil: the scene's 3D build failed (Scene3D), such as on a model that does not load, or the GPU view failed to draw it.
+// Viewport3DError returns why the 3D viewport cannot show the scene's geometry, or nil: the scene's 3D build failed (Scene3D), such as on a model that does not load, or any active 3D GPU pane failed to draw it.
 func (e *Editor) Viewport3DError() error {
 	if e == nil {
 		return nil
@@ -68,7 +68,16 @@ func (e *Editor) Viewport3DError() error {
 	if e.s3d.err != nil {
 		return e.s3d.err
 	}
-	return e.gpu3DErr
+	if e.gpu3DErr != nil {
+		return e.gpu3DErr
+	}
+	count := e.Viewport3DPaneCount()
+	for i := 0; i < count; i++ {
+		if e.panes3D[i].gpu3DErr != nil {
+			return e.panes3D[i].gpu3DErr
+		}
+	}
+	return nil
 }
 
 // setViewport3DGPU records whether the GPU view draws the scene and, when it does not, why, telling the listeners when that changes so the canvas switches between the overlay and the whole wireframe view.
@@ -224,11 +233,13 @@ func (r *viewport3DRenderer) render(enc renderPassEncoder, w, h int) (bool, erro
 				return fail(err)
 			}
 		}
-		ed.vp3d.gpuStats = stats
-		ed.vp3d.gpuStatsValid = true
-		ed.vp3d.gpuStatsGen = s.gen
-		ed.vp3d.gpuStatsRev = ed.revision
-	} else {
+		if r.pane == 0 {
+			ed.vp3d.gpuStats = stats
+			ed.vp3d.gpuStatsValid = true
+			ed.vp3d.gpuStatsGen = s.gen
+			ed.vp3d.gpuStatsRev = ed.revision
+		}
+	} else if r.pane == 0 {
 		ed.vp3d.gpuStatsValid = false
 		ed.vp3d.gpuStats = render3d.RenderStats{}
 	}
@@ -349,7 +360,7 @@ func (r *viewport3DRenderer) close() error {
 		r.sky = nil
 	}
 	r.hasDrawn, r.failErr = false, nil
-	if r.ed != nil {
+	if r.ed != nil && r.pane == 0 {
 		r.ed.vp3d.gpuStatsValid = false
 		r.ed.vp3d.gpuStats = render3d.RenderStats{}
 	}

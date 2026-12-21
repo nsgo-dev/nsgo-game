@@ -5850,6 +5850,7 @@ strings:
   viewport3d.overlayStats: 渲染统计
   viewport3d.overlayStatsLabel: 切换 3D 视口中的渲染统计叠加层
   viewport3d.overlays3d: 3D 叠加层
+  viewport3d.paneLabel: 3D 视口窗格 {index}
   viewport3d.persp: 透视
   viewport3d.perspective: 透视
   viewport3d.perspectiveKey: 透视（{key}）

@@ -368,7 +368,7 @@ func (e *Editor) revertLiveAgentTurn() error {
 	e.CancelDrag2D()
 	e.CancelShapeDrag2D()
 	e.CancelInspectorScrub()
-	e.CancelGizmoDrag3D()
+	e.cancelActive3DInteractions()
 	e.CancelHandleDrag3D()
 	e.CancelComponentGizmoDrag3D()
 
@@ -466,9 +466,12 @@ func (e *Editor) BeginAgentStep(objectIDs []string, activity string) {
 			}
 		}
 		if cancel3D {
-			if e.drag3D.kind == drag3DHandle {
+			switch e.drag3D.kind {
+			case drag3DHandle:
 				e.CancelHandleDrag3D()
-			} else {
+			case drag3DVertexSnap:
+				e.CancelVertexSnapDrag3D()
+			default:
 				e.CancelGizmoDrag3D()
 			}
 		}

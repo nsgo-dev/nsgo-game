@@ -420,7 +420,7 @@ func (e *Editor) SetTerrainBrush(b TerrainBrush) {
 		} else if obj, _ := e.SelectedObject(); obj != nil && obj.Terrain != "" && !e.TerrainDirty() && (e.terrain.objectID != obj.ID || e.terrain.relPath != obj.Terrain) {
 			e.autoOpenSceneTerrain()
 		}
-		e.CancelGizmoDrag3D()
+		e.cancelActive3DInteractions()
 		e.CancelComponentGizmoDrag3D()
 		e.CancelPluginDrag3D()
 		e.ClearPluginHover3D()
