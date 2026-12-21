@@ -223,6 +223,46 @@ func (v Vec3) ApproxEqual(b Vec3, eps float32) bool {
 	return ApproxEqual(v.X, b.X, eps) && ApproxEqual(v.Y, b.Y, eps) && ApproxEqual(v.Z, b.Z, eps)
 }
 
+// AngleTo returns the unsigned angle in radians [0, pi] between v and b,
+// or 0 if either vector has zero length.
+func (v Vec3) AngleTo(b Vec3) float32 {
+	vx, vy, vz := float64(v.X), float64(v.Y), float64(v.Z)
+	bx, by, bz := float64(b.X), float64(b.Y), float64(b.Z)
+	if (vx == 0 && vy == 0 && vz == 0) || (bx == 0 && by == 0 && bz == 0) {
+		return 0
+	}
+	cx := vy*bz - vz*by
+	cy := vz*bx - vx*bz
+	cz := vx*by - vy*bx
+	crossLen := math.Sqrt(cx*cx + cy*cy + cz*cz)
+	dot := vx*bx + vy*by + vz*bz
+	return float32(math.Atan2(crossLen, dot))
+}
+
+// ProjectOnVector returns the orthogonal projection of v onto onto, or
+// Vec3Zero if onto has zero length.
+func (v Vec3) ProjectOnVector(onto Vec3) Vec3 {
+	denom := onto.LenSq()
+	if denom == 0 {
+		return Vec3{}
+	}
+	return onto.Scale(v.Dot(onto) / denom)
+}
+
+// ProjectOnPlane returns the orthogonal projection of v onto the plane passing
+// through the origin with normal planeNormal. If planeNormal has zero length,
+// v is returned unchanged.
+func (v Vec3) ProjectOnPlane(planeNormal Vec3) Vec3 {
+	return v.Sub(v.ProjectOnVector(planeNormal))
+}
+
+// Reflect reflects incident vector v across the plane with normal normal.
+// Works whether or not normal is unit-length; if normal has zero length, v is
+// returned unchanged.
+func (v Vec3) Reflect(normal Vec3) Vec3 {
+	return v.Sub(v.ProjectOnVector(normal).Scale(2))
+}
+
 // XY returns the X and Y components as a Vec2.
 func (v Vec3) XY() Vec2 { return Vec2{v.X, v.Y} }
 

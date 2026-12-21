@@ -125,3 +125,70 @@ func ExampleTransform_InverseMat4() {
 	// Output:
 	// (1.00, 1.00, -2.00) (1.00, 1.00, 0.00)
 }
+
+// Euler converts intrinsic Euler angles in any of the six rotation orders to and from Quat and Mat4.
+func ExampleEuler() {
+	e := math3d.Euler{X: math3d.DegToRad(30), Y: math3d.DegToRad(45), Z: math3d.DegToRad(60), Order: math3d.EulerZYX}
+	q := math3d.QuatFromEulerOrder(e)
+	back := q.ToEulerOrder(math3d.EulerZYX)
+	fmt.Printf("%s x=%.0f y=%.0f z=%.0f\n", back.Order, math3d.RadToDeg(back.X), math3d.RadToDeg(back.Y), math3d.RadToDeg(back.Z))
+	fmt.Println(q.ToMat4().ApproxEqual(math3d.Mat4FromEulerOrder(e), 1e-4))
+	// Output:
+	// ZYX x=30 y=45 z=60
+	// true
+}
+
+// QuatFromUnitVectors builds the shortest-arc quaternion mapping one direction onto another, including antiparallel opposites.
+func ExampleQuatFromUnitVectors() {
+	q := math3d.QuatFromUnitVectors(math3d.Vec3UnitX(), math3d.Vec3UnitY())
+	fmt.Println(v(q.RotateVec3(math3d.Vec3UnitX())))
+	flip := math3d.QuatFromUnitVectors(math3d.Vec3UnitZ(), math3d.Vec3Forward())
+	fmt.Println(v(flip.RotateVec3(math3d.Vec3UnitZ())))
+	// Output:
+	// (0.00, 1.00, 0.00)
+	// (0.00, 0.00, -1.00)
+}
+
+// Triangle computes normals, areas, barycentric coordinates, and closest points on a 3D triangle.
+func ExampleTriangle() {
+	tri := math3d.Triangle{
+		A: math3d.Vec3Zero(),
+		B: math3d.Vec3{X: 4},
+		C: math3d.Vec3{Y: 3},
+	}
+	bary, _ := tri.Barycoord(tri.Midpoint())
+	fmt.Printf("area=%.1f normal=%s bary=%s\n", tri.Area(), v(tri.Normal()), v(bary))
+	fmt.Println(tri.ContainsPoint(math3d.Vec3{X: 1, Y: 1}), v(tri.ClosestPoint(math3d.Vec3{X: 2, Y: -3})))
+	// Output:
+	// area=6.0 normal=(0.00, 0.00, 1.00) bary=(0.33, 0.33, 0.33)
+	// true (2.00, 0.00, 0.00)
+}
+
+// Line3 represents a 3D line segment and finds closest points along the clamped segment or infinite line.
+func ExampleLine3() {
+	seg := math3d.Line3{Start: math3d.Vec3Zero(), End: math3d.Vec3{X: 4}}
+	fmt.Printf("len=%.1f mid=%s\n", seg.Distance(), v(seg.At(0.5)))
+	fmt.Println(v(seg.ClosestPointToPoint(math3d.Vec3{X: 6, Y: 2}, true)), v(seg.ClosestPointToPoint(math3d.Vec3{X: 6, Y: 2}, false)))
+	// Output:
+	// len=4.0 mid=(2.00, 0.00, 0.00)
+	// (4.00, 0.00, 0.00) (6.00, 0.00, 0.00)
+}
+
+// Spherical converts between right-handed Y-up spherical coordinates and Vec3, with ClampPoles keeping orbit cameras away from the poles.
+func ExampleSpherical() {
+	s := math3d.SphericalFromVec3(math3d.Vec3{X: 3, Z: 0})
+	fmt.Printf("r=%.1f phi=%.0f theta=%.0f %s\n", s.Radius, math3d.RadToDeg(s.Phi), math3d.RadToDeg(s.Theta), v(s.ToVec3()))
+	pole := (math3d.Spherical{Radius: 5, Phi: 0}).ClampPoles()
+	fmt.Println(pole.Phi > 0)
+	// Output:
+	// r=3.0 phi=90 theta=90 (3.00, 0.00, 0.00)
+	// true
+}
+
+// Cylindrical converts between right-handed Y-up cylindrical coordinates and Vec3.
+func ExampleCylindrical() {
+	c := math3d.CylindricalFromVec3(math3d.Vec3{X: 3, Y: 2, Z: 0})
+	fmt.Printf("r=%.1f theta=%.0f y=%.1f %s\n", c.Radius, math3d.RadToDeg(c.Theta), c.Y, v(c.ToVec3()))
+	// Output:
+	// r=3.0 theta=90 y=2.0 (3.00, 2.00, 0.00)
+}
