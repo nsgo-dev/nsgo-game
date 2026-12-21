@@ -76,11 +76,8 @@ type subPlayerEntry struct {
 }
 
 type loadedSound struct {
-	res      *resource.Sound
-	bus      string
-	limit    int
-	seqMode  bool
-	seqIdx   int
+	bus string
+	// cue picks the variant, pitch and volume of each trigger and holds the sound's shared voice limit, which every variant effect, trimmed copies included, joins as it loads.
 	cue      *sound.Cue
 	effects  []*sound.Effect
 	sources  []string
@@ -1039,52 +1036,17 @@ func (p *Player) loadSoundEntry(soundPath string) *loadedSound {
 		}
 	}
 	if res == nil {
-		return &loadedSound{
-			bus:      "effects",
-			sources:  []string{soundPath},
-			effects:  make([]*sound.Effect, 1),
-			rawBytes: make([][]byte, 1),
-			loading:  make([]bool, 1),
-			pending:  make([][]audio.Voice, 1),
-		}
-	}
-	bus := res.Bus
-	if bus == "" {
-		bus = "effects"
+		// A plain audio file plays as a sound of one variant with no limit.
+		res = &resource.Sound{Variants: []resource.SoundVariant{{Source: soundPath}}}
 	}
 	n := len(res.Variants)
 	sources := make([]string, n)
-	clips := make([]sound.Clip, n)
-	weights := make([]float64, n)
-	hasWeight := false
 	for i, v := range res.Variants {
 		sources[i] = v.Source
-		clips[i] = sound.Clip{Name: v.Source}
-		if v.Weight > 0 {
-			weights[i] = float64(v.Weight)
-			hasWeight = true
-		} else {
-			weights[i] = 1
-		}
-	}
-	opts := sound.CueOptions{
-		Clips:       clips,
-		PitchMin:    float64(res.Pitch[0]),
-		PitchMax:    float64(res.Pitch[1]),
-		VolumeMin:   float64(res.Volume[0]),
-		VolumeMax:   float64(res.Volume[1]),
-		AllowRepeat: res.Mode == "random",
-		Caption:     res.Caption.SoundCaption(),
-	}
-	if hasWeight {
-		opts.Weights = weights
 	}
 	return &loadedSound{
-		res:      res,
-		bus:      bus,
-		limit:    res.Limit,
-		seqMode:  res.Mode == "sequential",
-		cue:      sound.NewCue(1, opts),
+		bus:      res.BusName(),
+		cue:      res.NewCue(0),
 		effects:  make([]*sound.Effect, n),
 		sources:  sources,
 		rawBytes: make([][]byte, n),
@@ -1100,17 +1062,10 @@ func (p *Player) playSoundEntry(entry *loadedSound, key resource.SoundKey) {
 	idx := 0
 	pitch := 1.0
 	vol := float32(1)
-	if entry.cue != nil {
-		pick := entry.cue.Pick()
-		if pick.Valid() {
-			idx = pick.Index
-			pitch = pick.Pitch
-			vol = float32(pick.Volume)
-		}
-		if entry.seqMode {
-			idx = entry.seqIdx % len(entry.sources)
-			entry.seqIdx++
-		}
+	if pick := entry.cue.Pick(); pick.Valid() {
+		idx = pick.Index
+		pitch = pick.Pitch
+		vol = float32(pick.Volume)
 	}
 	muted := false
 	if key.Volume != nil {
@@ -1156,7 +1111,7 @@ func (p *Player) playSoundEntry(entry *loadedSound, key resource.SoundKey) {
 	}
 	entry.loading[idx] = true
 	slot := idx
-	p.mixer.LoadEffect(p.resolveAudioSource(entry, idx), entry.bus, entry.limit, func(ef *sound.Effect, err error) {
+	p.mixer.LoadEffect(p.resolveAudioSource(entry, idx), entry.bus, 0, func(ef *sound.Effect, err error) {
 		entry.loading[slot] = false
 		voices := entry.pending[slot]
 		entry.pending[slot] = nil
@@ -1170,6 +1125,7 @@ func (p *Player) playSoundEntry(entry *loadedSound, key resource.SoundKey) {
 		// The player owns this effect, so the sound resource's caption becomes its caption and every play of it reaches the mixer's caption handler.
 		ef.Caption = entry.cue.Caption()
 		entry.effects[slot] = ef
+		entry.cue.SetEffect(slot, ef)
 		for _, v := range voices {
 			ef.Play(v)
 		}
@@ -1213,7 +1169,7 @@ func (p *Player) playSoundOffset(entry *loadedSound, idx int, offsetSec float32,
 		pending: []audio.Voice{voice},
 	}
 	entry.offsetSlots[ck] = os
-	p.mixer.LoadEffect(audio.Source{Data: trimmed}, entry.bus, entry.limit, func(ef *sound.Effect, err error) {
+	p.mixer.LoadEffect(audio.Source{Data: trimmed}, entry.bus, 0, func(ef *sound.Effect, err error) {
 		os.loading = false
 		voices := os.pending
 		os.pending = nil
@@ -1228,6 +1184,7 @@ func (p *Player) playSoundOffset(entry *loadedSound, idx int, offsetSec float32,
 		// A trimmed offset play is the same sound, so it carries the resource's caption like the variant's full effect.
 		ef.Caption = entry.cue.Caption()
 		os.effect = ef
+		entry.cue.JoinLimit(ef)
 		for _, v := range voices {
 			ef.Play(v)
 		}

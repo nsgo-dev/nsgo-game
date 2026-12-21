@@ -457,6 +457,8 @@ door.SetCaption("门吱呀作响", func(label string, pan float32) {
 
 `resource.Sound` 文件（`*.sound.yaml`）定义总线、声音限制、确定性变体模式、音高与音量范围、带权重的音频片段、可选 3D 衰减，以及可选的 `caption`（`key`、`kind: sfx | important | music | chatter`、`minInterval`），可通过 `SoundCaption.SoundCaption()` 转为 `sound.Caption`。`animclip` 的声音关键帧和场景声音发射器会自动应用该字幕；所播放的 `Effect` 或 `Cue` 自身设置的字幕优先。
 
+`limit` 限制整个声音（所有变体合计）同时播放的声音数：达到上限后，新播放会停掉最早的一个。`mode` 可取 `randomNoRepeat`（默认）、`random` 或 `sequential`；`seed` 固定变体、音高与音量的序列，不设时由该文件构建的每个 cue 各自播放不同的序列。`Sound.LoadCue(mixer, open, seed, done)` 通过 `mixer.LoadEffect` 把每个变体加载到声音的总线（未设置时为 `effects`），再把 cue 交给 `done`；cue 持有这些效果，直到调用它的 `Close`。`Sound.NewCue(seed)` 构建同样的 cue 但不加载，供自行加载变体并用 `Cue.SetEffect` 逐个挂上的调用方使用，动画片段的声音关键帧就是这样做的。在 Go 中，`CueOptions.Limit` 为任意 cue 设置同样的共享上限，`Cue.JoinLimit` 让另一个效果也计入该上限，`CueOptions.Sequential` 按顺序选择片段；每个效果自身的 `Limit` 仍然生效。
+
 ### 自适应音乐资源
 
 `resource.Music` 文件（`*.music.yaml`）定义自适应曲目的 `bpm`、`beatsPerBar`、命名 `clips`（每个片段指定单个 `source` 或多条同步 `stems`，以及可选的 `loop` 与 `next`）、切换表 `transitions`（`from`、`to`、`at: immediate | beat | bar | clipEnd`、`enter: start | sameTime | sameBar`、`fadeOut`、`fadeIn` 与可选过渡过门片段 `via`）、叠加在音乐之上的 `stingers`（`clip`、`at: immediate | beat | bar`），以及可选的播放列表 `playlist`（`order: linear | sequential | shuffle`、`crossfade`、`seed`）。音频路径均为项目相对路径，由 `resource.Parse` 校验、由 `game check` 检查文件是否存在，并由 `game mv` 与 `game index` 原地跟踪改写。

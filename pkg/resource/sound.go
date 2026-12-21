@@ -4,26 +4,128 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"math/rand/v2"
 	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/sound"
+	"github.com/nsgo-dev/nsgo/audio"
 )
 
-// Sound describes a deterministic randomized sound cue and optional 3D attenuation.
+// DefaultSoundBus is the mixer group a Sound with no bus plays in.
+const DefaultSoundBus = "effects"
+
+// Sound describes a deterministic randomized sound cue and optional 3D attenuation. NewCue and LoadCue turn it into a sound.Cue.
 type Sound struct {
-	Header   `yaml:",inline"`
-	Name     string         `yaml:"name,omitempty"`
-	Bus      string         `yaml:"bus,omitempty"`
-	Limit    int            `yaml:"limit,omitempty"`
-	Mode     string         `yaml:"mode,omitempty"`
-	Pitch    [2]float32     `yaml:"pitch,omitempty"`
-	Volume   [2]float32     `yaml:"volume,omitempty"`
-	Doppler  bool           `yaml:"doppler,omitempty"`
+	Header `yaml:",inline"`
+	Name   string `yaml:"name,omitempty"`
+	// Bus is the mixer group the sound plays in; empty plays in DefaultSoundBus.
+	Bus string `yaml:"bus,omitempty"`
+	// Limit is the most voices of the whole sound at once, all variants together; with Limit playing, the next stops the oldest. 0 sets no limit.
+	Limit int `yaml:"limit,omitempty"`
+	// Mode picks the variants: randomNoRepeat (the default) at random without playing one twice in a row, random at random with repeats, or sequential in order.
+	Mode    string     `yaml:"mode,omitempty"`
+	Pitch   [2]float32 `yaml:"pitch,omitempty"`
+	Volume  [2]float32 `yaml:"volume,omitempty"`
+	Doppler bool       `yaml:"doppler,omitempty"`
+	// Seed fixes the sequence of variants, pitches and volumes, the same on every run; 0 gives each cue built from the file a sequence of its own.
+	Seed     uint64         `yaml:"seed,omitempty"`
 	Variants []SoundVariant `yaml:"variants"`
 	Spatial  *SoundSpatial  `yaml:"spatial,omitempty"`
 	Caption  *SoundCaption  `yaml:"caption,omitempty"`
+}
+
+// BusName returns the mixer group s plays in: Bus, or DefaultSoundBus when Bus is empty.
+func (s *Sound) BusName() string {
+	if s.Bus == "" {
+		return DefaultSoundBus
+	}
+	return s.Bus
+}
+
+// CueOptions returns the sound.CueOptions s describes: one clip per variant, named by its source and without an effect, the variants' weights (an omitted weight counts as 1), the pitch and volume ranges, the mode, the caption, and Limit as the cue's shared voice limit.
+func (s *Sound) CueOptions() sound.CueOptions {
+	clips := make([]sound.Clip, len(s.Variants))
+	weights := make([]float64, len(s.Variants))
+	weighted := false
+	for i, v := range s.Variants {
+		clips[i] = sound.Clip{Name: v.Source}
+		weights[i] = 1
+		if v.Weight > 0 {
+			weights[i] = float64(v.Weight)
+			weighted = true
+		}
+	}
+	opts := sound.CueOptions{
+		Clips:       clips,
+		PitchMin:    float64(s.Pitch[0]),
+		PitchMax:    float64(s.Pitch[1]),
+		VolumeMin:   float64(s.Volume[0]),
+		VolumeMax:   float64(s.Volume[1]),
+		AllowRepeat: s.Mode == "random",
+		Sequential:  s.Mode == "sequential",
+		Limit:       s.Limit,
+		Caption:     s.Caption.SoundCaption(),
+	}
+	if weighted {
+		opts.Weights = weights
+	}
+	return opts
+}
+
+// CueSeed returns the seed a cue built from s starts from: seed when it is not 0, else s.Seed when that is not 0, else a new random seed, so cues built without either play sequences of their own.
+func (s *Sound) CueSeed(seed uint64) uint64 {
+	if seed != 0 {
+		return seed
+	}
+	if s.Seed != 0 {
+		return s.Seed
+	}
+	for seed == 0 {
+		seed = rand.Uint64()
+	}
+	return seed
+}
+
+// NewCue returns the cue s describes (CueOptions), seeded with CueSeed(seed), with no effects yet: give each variant's effect to the cue with Cue.SetEffect as it loads, or use LoadCue to load them all.
+func (s *Sound) NewCue(seed uint64) *sound.Cue {
+	return sound.NewCue(s.CueSeed(seed), s.CueOptions())
+}
+
+// LoadCue builds the cue s describes, as NewCue does, loads every variant through m.LoadEffect from open(source) into BusName with no per-variant limit, and calls done once with the cue when all have loaded, its clips holding the loaded effects. The cue owns them: call its Close when done with it. When a variant fails to load, done receives the error instead, naming the variant, and the effects already loaded are closed.
+func (s *Sound) LoadCue(m *sound.Mixer, open func(source string) audio.Source, seed uint64, done func(*sound.Cue, error)) {
+	cue := s.NewCue(seed)
+	bus := s.BusName()
+	remaining := len(s.Variants)
+	if remaining == 0 {
+		if done != nil {
+			done(cue, nil)
+		}
+		return
+	}
+	failed := false
+	for i, v := range s.Variants {
+		m.LoadEffect(open(v.Source), bus, 0, func(eff *sound.Effect, err error) {
+			if failed {
+				eff.Close()
+				return
+			}
+			if err != nil {
+				failed = true
+				cue.Close()
+				if done != nil {
+					done(nil, fmt.Errorf("resource: sound variant %d (%s): %w", i, v.Source, err))
+				}
+				return
+			}
+			cue.SetEffect(i, eff)
+			remaining--
+			if remaining == 0 && done != nil {
+				done(cue, nil)
+			}
+		})
+	}
 }
 
 // SoundCaption describes an optional accessibility caption attached to a sound resource.

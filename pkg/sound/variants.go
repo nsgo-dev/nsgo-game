@@ -1,8 +1,10 @@
 package sound
 
 import (
+	"cmp"
 	"math"
 	"math/bits"
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/audio"
@@ -246,6 +248,60 @@ type CueOptions struct {
 	// Caption is the accessibility caption applied to Effects created by Mixer.Cue
 	// and used as a fallback when playing a Clip whose Effect leaves Caption.Key empty.
 	Caption Caption
+
+	// Limit is the most playbacks of all the cue's clip Effects together at once, however they are started (Cue.Play and its positional forms, or the Effect's own Play methods); with Limit of them playing, the next stops the oldest to make room, as Effect.Limit does for one effect. 0 sets no shared limit. Each Effect's own Limit still applies. An Effect counts towards the limit of the last cue with a Limit that took it, through NewCue, Mixer.Cue, SetEffect or JoinLimit, and only playbacks on the same Mixer count together.
+	Limit int
+
+	// Sequential picks the clips in order, wrapping after the last, instead of at random; Weights and the repeat window do not apply.
+	Sequential bool
+}
+
+// voicePool is the voice limit a Cue's Effects share (CueOptions.Limit).
+type voicePool struct {
+	limit   int
+	effects []*Effect
+}
+
+// add moves e into p, out of any pool it shared before.
+func (p *voicePool) add(e *Effect) {
+	if p == nil || e == nil || e.pool == p {
+		return
+	}
+	e.pool.remove(e)
+	e.pool = p
+	p.effects = append(p.effects, e)
+}
+
+// remove takes e out of p.
+func (p *voicePool) remove(e *Effect) {
+	if p == nil || e == nil || e.pool != p {
+		return
+	}
+	p.effects = slices.DeleteFunc(p.effects, func(x *Effect) bool { return x == e })
+	e.pool = nil
+}
+
+// victims returns the oldest live playbacks of p's effects on m, not in excluded, that a new playback must stop to stay within p's limit.
+func (p *voicePool) victims(m *Mixer, excluded map[*playback]struct{}) []voiceRef {
+	if p == nil || p.limit <= 0 {
+		return nil
+	}
+	var live []voiceRef
+	for _, e := range p.effects {
+		if e.m != m {
+			continue
+		}
+		for _, pb := range e.live {
+			if _, skip := excluded[pb]; !skip {
+				live = append(live, voiceRef{effect: e, pb: pb})
+			}
+		}
+	}
+	if len(live) < p.limit {
+		return nil
+	}
+	slices.SortFunc(live, func(a, b voiceRef) int { return cmp.Compare(a.pb.seq, b.pb.seq) })
+	return live[:len(live)-p.limit+1]
 }
 
 // CuePick is the outcome of a single Cue.Pick call.
@@ -287,12 +343,16 @@ type Cue struct {
 	priority       int
 	caption        Caption
 	ownedEffects   []*Effect
+	pool           *voicePool
+	sequential     bool
 
 	seed      uint64
 	rng       xoshiro256ss
 	src       RandSource
 	lastIndex int
 	history   []int
+	// next is the index Pick returns next in sequential mode.
+	next int
 }
 
 // NewCue creates a Cue seeded with seed and configured by opts.
@@ -307,7 +367,7 @@ func NewCue(seed uint64, opts CueOptions) *Cue {
 	if window == 0 && !opts.AllowRepeat {
 		window = 1
 	}
-	if window < 0 || len(clips) <= 1 {
+	if window < 0 || len(clips) <= 1 || opts.Sequential {
 		window = 0
 	} else if window >= len(clips) {
 		window = len(clips) - 1
@@ -341,6 +401,14 @@ func NewCue(seed uint64, opts CueOptions) *Cue {
 		}
 	}
 
+	var pool *voicePool
+	if opts.Limit > 0 {
+		pool = &voicePool{limit: opts.Limit}
+		for _, clip := range clips {
+			pool.add(clip.Effect)
+		}
+	}
+
 	return &Cue{
 		clips:          clips,
 		weights:        weights,
@@ -353,6 +421,8 @@ func NewCue(seed uint64, opts CueOptions) *Cue {
 		concurrency:    opts.Concurrency,
 		priority:       opts.Priority,
 		caption:        opts.Caption,
+		pool:           pool,
+		sequential:     opts.Sequential,
 		seed:           seed,
 		rng:            newXoshiro256ss(seed),
 		src:            opts.Source,
@@ -421,10 +491,40 @@ func (c *Cue) Reset(seed uint64) {
 	c.src = nil
 	c.lastIndex = -1
 	c.history = c.history[:0]
+	c.next = 0
 }
 
 // Len returns the number of clips in the cue.
 func (c *Cue) Len() int { return len(c.clips) }
+
+// Limit returns the most playbacks of the cue's clip Effects together at once (CueOptions.Limit), 0 when they share no limit.
+func (c *Cue) Limit() int {
+	if c == nil || c.pool == nil {
+		return 0
+	}
+	return c.pool.limit
+}
+
+// SetEffect makes eff the Effect of clip i, for an effect loaded after the cue was built, such as by Mixer.LoadEffect, and has it count towards the cue's Limit. The Effect it replaces stops counting unless another clip still holds it. The cue does not take ownership: close eff when done with it. An i out of range does nothing.
+func (c *Cue) SetEffect(i int, eff *Effect) {
+	if c == nil || i < 0 || i >= len(c.clips) {
+		return
+	}
+	old := c.clips[i].Effect
+	c.clips[i].Effect = eff
+	if old != nil && old != eff && !slices.ContainsFunc(c.clips, func(clip Clip) bool { return clip.Effect == old }) {
+		c.pool.remove(old)
+	}
+	c.pool.add(eff)
+}
+
+// JoinLimit has eff's playbacks count towards the cue's Limit, for an effect that plays one of the cue's variants outside its clips, such as a trimmed copy. It does nothing when the cue has no Limit.
+func (c *Cue) JoinLimit(eff *Effect) {
+	if c == nil {
+		return
+	}
+	c.pool.add(eff)
+}
 
 // LastIndex returns the index of the most recent pick, or -1 if Pick has not been called since creation or Reset.
 func (c *Cue) LastIndex() int { return c.lastIndex }
@@ -467,19 +567,24 @@ func (c *Cue) Pick() CuePick {
 	}
 	src := c.source()
 
-	eligible := make([]int, 0, len(c.clips))
-	for i := range c.clips {
-		if !inSlice(c.history, i) {
-			eligible = append(eligible, i)
-		}
-	}
-	if len(eligible) == 0 {
+	var idx int
+	if c.sequential {
+		idx = c.next % len(c.clips)
+		c.next = (idx + 1) % len(c.clips)
+	} else {
+		eligible := make([]int, 0, len(c.clips))
 		for i := range c.clips {
-			eligible = append(eligible, i)
+			if !inSlice(c.history, i) {
+				eligible = append(eligible, i)
+			}
 		}
+		if len(eligible) == 0 {
+			for i := range c.clips {
+				eligible = append(eligible, i)
+			}
+		}
+		idx = c.pickIndex(src, eligible)
 	}
-
-	idx := c.pickIndex(src, eligible)
 	pitch := sampleRange(src, c.pitchMin, c.pitchMax)
 	volume := sampleRange(src, c.volumeMin, c.volumeMax)
 
@@ -661,7 +766,22 @@ func (c *Cue) Stop() {
 	}
 }
 
-// Cue builds a Cue whose sounds play through m in group with per-sound voice limit.
+// Close closes every Effect c's clips hold, as Effect.Close does, and with each the sound it plays, for a cue that owns its effects, such as one resource.Sound.LoadCue loaded. Do not call it while other code still plays those effects.
+func (c *Cue) Close() {
+	if c == nil {
+		return
+	}
+	for i, clip := range c.clips {
+		if clip.Effect == nil {
+			continue
+		}
+		c.pool.remove(clip.Effect)
+		clip.Effect.Close()
+		c.clips[i].Effect = nil
+	}
+}
+
+// Cue builds a Cue whose sounds play through m in group, each at most limit at once (0 for no limit of its own); opts.Limit caps them together.
 // Any nil sounds are skipped; any Clips already present in opts are preserved before sounds.
 func (m *Mixer) Cue(group string, limit int, seed uint64, opts CueOptions, sounds ...*audio.Sound) *Cue {
 	clips := make([]Clip, 0, len(opts.Clips)+len(sounds))

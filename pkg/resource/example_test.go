@@ -84,3 +84,31 @@ func ExampleEncode() {
 	// material <nil>
 	// true
 }
+
+// A sound file builds its cue in one call; a sequential sound picks its variants in order, and its limit caps all of them together.
+func ExampleSound_NewCue() {
+	snd, err := resource.ParseAs[*resource.Sound]([]byte(`type: sound
+version: 1
+limit: 2
+mode: sequential
+variants:
+  - {source: sfx/hit1.wav}
+  - {source: sfx/hit2.wav}
+  - {source: sfx/hit3.wav}
+`))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	cue := snd.NewCue(0)
+	fmt.Println("bus:", snd.BusName(), "limit:", cue.Limit())
+	for range 4 {
+		fmt.Println(cue.Pick().Clip.Name)
+	}
+	// Output:
+	// bus: effects limit: 2
+	// sfx/hit1.wav
+	// sfx/hit2.wav
+	// sfx/hit3.wav
+	// sfx/hit1.wav
+}
