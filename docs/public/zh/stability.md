@@ -166,6 +166,7 @@ order: 204
 | `game/pkg/mergegame` | 实验性 | [mergegame](mergegame.md) |
 | `game/pkg/mesh3d` | 实验性 | [render3d](render3d.md) |
 | `game/pkg/modding` | 实验性 | [modding](modding.md) |
+| `game/pkg/modding/modsurface` | 实验性 | [modding](modding.md) |
 | `game/pkg/modding/modtest` | 实验性 | [modding](modding.md) |
 | `game/pkg/motion` | 实验性 | [scene](scene.md) |
 | `game/pkg/online/accounts` | 实验性 | [accounts](accounts.md) |

@@ -91,6 +91,8 @@ type format struct {
 	build func(jsonschema.Options) (*jsonschema.Schema, error)
 	// pkg is the directory of typ's package relative to the repository root, whose doc comments describe the schema's fields.
 	pkg string
+	// docPkgs lists additional package directories under pkg/ whose doc comments describe aliased types referenced by typ.
+	docPkgs []string
 	// version, when non-zero, is the only value the schema allows for the root's version property.
 	version int
 	// versionField names the root property that holds version; empty defaults to "version".
@@ -757,6 +759,7 @@ var formats = []format{
 		title:     "NSGo game mod kit surface (version 1)",
 		typ:       reflect.TypeFor[modding.Surface](),
 		pkg:       "modding",
+		docPkgs:   []string{"modding/modsurface"},
 		version:   modding.SurfaceVersion,
 		fieldName: modkitField,
 		types:     modManifestTypes,
@@ -1057,6 +1060,17 @@ func generate(root string) ([]schemaFile, error) {
 		docs, err := sourcedocs.PackageDocs(filepath.Join(root, "pkg", filepath.FromSlash(f.pkg)))
 		if err != nil {
 			return nil, err
+		}
+		for _, extra := range f.docPkgs {
+			extraDocs, err := sourcedocs.PackageDocs(filepath.Join(root, "pkg", filepath.FromSlash(extra)))
+			if err != nil {
+				return nil, err
+			}
+			for k, v := range extraDocs {
+				if _, exists := docs[k]; !exists {
+					docs[k] = v
+				}
+			}
 		}
 		types := f.types
 		if types == nil {

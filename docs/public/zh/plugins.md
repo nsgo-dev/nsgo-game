@@ -45,6 +45,7 @@ func Plugin() gameplugin.Plugin {
 - `Host.Scheduler`（`*entities.Scheduler`）：为每个调度器一次性添加四组标准阶段锚点，随后按插件与切片顺序注册各插件的 `Systems`。
 - `Host.DataTables`（`*datatable.Registry`）：按文件路径模式排序依次注册每个插件的 `RowTypes`。
 - `Host.Console`（`gameplugin.Console` 接口，例如 `*gamedebug.Console`）：按切片顺序注册每个插件的 `Console` 命令，拒绝与内置命令或已有命令重名。字段类型是接口，`gameplugin` 因此不会链接 `pkg/tooling/gamedebug`。
+- `Host.ModSurface`（`gameplugin.ModSurface` 接口，例如 `*modding.Surface`）：在用 `Surface.Validate` 预校验合并结果后，按插件与切片顺序合并每个插件的 `ModCapabilities`、`ModModules`、`ModEvents`、`ModPrefabs` 与 `ModState`，使 `Surface.ManagerOptions` 与 `modding.WriteSDK` 自动包含各插件的模组绑定和 `.d.ts` 声明。通过接口与 `pkg/modding/modsurface` 中的共享声明类型（由 `pkg/modding` 以类型别名重新导出），不使用模组的游戏在导入 `gameplugin` 时不会链接 `pkg/modding`。
 - `Host.OnWorld(w)` 按安装顺序在 `w` 上执行每个已安装插件的 `Codecs` 回调。每次游戏创建新的 `entities.World`（包括从存档恢复的新世界）时都应调用 `OnWorld`。
 - `Host.Plugins()` 返回已安装插件的元数据（`Name`、`Module` 以及通过 `runtime/debug.ReadBuildInfo` 读取的 `Version`；本地构建或无版本号的 `replace` 指令返回 `"(devel)"`）。`Host.Has(name)` 报告插件是否已安装。
 
@@ -67,8 +68,8 @@ if err := host.OnWorld(world); err != nil {
 
 ### 校验、确定性与进程全局注册表
 
-- **注册前校验**：`Install` 会先检查 `Plugin.API == gameplugin.APIVersion`、校验插件名与模块路径、拒绝重复插件名，并确认所有组件、系统、像素特效、数据表模式、控制台命令、资源类型与总线效果名均未被占用，之后才会写入任何注册表。出现任何冲突或校验错误时，不会产生半成品注册。
-- **确定性顺序**：按参数顺序处理插件、按声明顺序处理切片字段（`Components`、`Systems`、`Console`、`ResourceKinds`）、按排序后的键顺序处理映射（`PixelFX`、`RowTypes`、`BusEffects`）。`Plugin.Install` 逃生舱（`func(*Host) error`）在所有声明式贡献提交之后最后执行。
+- **注册前校验**：`Install` 会先检查 `Plugin.API == gameplugin.APIVersion`、校验插件名与模块路径、拒绝重复插件名，并确认所有组件、系统、像素特效、数据表模式、控制台命令、资源类型、总线效果，以及模组能力、模块、事件、预制体与状态键名均未被占用，之后才会写入任何注册表。若设置了 `Host.ModSurface`，还会先在副本上通过 `Surface.Validate` 预校验合并后的表面再提交。出现任何冲突或校验错误时，不会产生半成品注册。
+- **确定性顺序**：按参数顺序处理插件、按声明顺序处理切片字段（`Components`、`Systems`、`Console`、`ResourceKinds`、`ModCapabilities`、`ModModules`、`ModEvents`、`ModPrefabs`、`ModState`）、按排序后的键顺序处理映射（`PixelFX`、`RowTypes`、`BusEffects`）。`Plugin.Install` 逃生舱（`func(*Host) error`）在所有声明式贡献提交之后最后执行。
 - **进程全局幂等（`PixelFX`、`ResourceKinds`、`BusEffects`）**：`pixelfx` 特效、自定义 `resource` 资源类型（`resource.RegisterKind`）与自定义 `sound` 总线效果（`sound.RegisterEffect`）均保存在进程全局注册表中。`Install` 会记录每个插件注册条目的归属 `(Name, Module)`，因此在第二个测试或编辑器重载后重复安装同一插件时会自动跳过而不会报错或 panic；若其他插件、内置条目或直接注册的条目已占用该名称，则在写入任何状态前明确报错。
 - **不设 `Version` 字段**：与 `plugin.yaml` 一致，`gameplugin.Plugin` 不包含 `Version` 字段，版本号统一通过 `gameplugin.ModuleVersion(modulePath)` 从 `go.mod` 构建信息读取。`gameplugin.APIVersion` 仅在插件契约发生破坏性变更时递增。
 

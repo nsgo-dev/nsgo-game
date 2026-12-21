@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/modding"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding/modsurface"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -295,5 +296,53 @@ func TestPackDirRejectsOutputInsideSource(t *testing.T) {
 	defer zr.Close()
 	if len(zr.File) != 2 || zr.File[0].Name != "mod.tsx" || zr.File[1].Name != "mod.yaml" {
 		t.Fatalf("unexpected zip entries: %+v", zr.File)
+	}
+}
+
+func TestSurfaceStageModContributionsAndNames(t *testing.T) {
+	s := testGameSurface()
+	names := s.ModSurfaceNames()
+	if len(names.HostCapabilities) != 1 || names.HostCapabilities[0] != "inventory.read" {
+		t.Fatalf("HostCapabilities names = %v", names.HostCapabilities)
+	}
+	if len(names.Modules) != 1 || names.Modules[0] != "dungeon/inventory" {
+		t.Fatalf("Modules names = %v", names.Modules)
+	}
+
+	// Staging a conflicting declarative module must fail without mutating s.
+	_, err := s.StageModContributions(modsurface.Contributions{
+		HostModules: []modding.ModModule{{
+			Name:       "dungeon/inventory",
+			Capability: "inventory.read",
+			Funcs:      map[string]any{"countItem": func() int { return 0 }},
+		}},
+	})
+	if !errors.Is(err, modding.ErrInvalidSurface) {
+		t.Fatalf("StageModContributions(dup module) = %v, want ErrInvalidSurface", err)
+	}
+	if len(s.HostModules) != 0 {
+		t.Fatalf("Surface mutated after failed staging: %+v", s.HostModules)
+	}
+
+	// Staging valid contributions does not mutate s until commit is called.
+	commit, err := s.StageModContributions(modsurface.Contributions{
+		HostCapabilities: []modding.HostCapability{{Name: "quests.read"}},
+		Events:           []modding.EventSpec{{Name: "quest_done"}},
+		Prefabs:          []modding.PrefabSpec{{Name: "quest_board"}},
+		State:            []modding.StateKeySpec{{Key: "quests.count", Type: "number"}},
+	})
+	if err != nil {
+		t.Fatalf("StageModContributions(valid): %v", err)
+	}
+	if len(s.HostCapabilities) != 1 || len(s.Events) != 1 {
+		t.Fatalf("Surface mutated before commit")
+	}
+	commit()
+	if len(s.HostCapabilities) != 2 || len(s.Events) != 2 || len(s.Prefabs) != 2 || len(s.State) != 3 {
+		t.Fatalf("Surface did not receive committed contributions: caps=%d events=%d prefabs=%d state=%d",
+			len(s.HostCapabilities), len(s.Events), len(s.Prefabs), len(s.State))
+	}
+	if err := s.Validate(); err != nil {
+		t.Fatalf("Validate after commit: %v", err)
 	}
 }

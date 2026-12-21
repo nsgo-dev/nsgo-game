@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	rtdebug "runtime/debug"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding/modsurface"
 	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -182,6 +184,16 @@ type Plugin struct {
 	ResourceKinds []resource.KindSpec
 	// BusEffects declares custom sound bus effects registered in the process-global sound registry via sound.RegisterEffect in sorted name order, once per process per owning plugin.
 	BusEffects map[string]sound.EffectFactory
+	// ModCapabilities declares host-defined dotted modding capabilities merged into Host.ModSurface in slice order.
+	ModCapabilities []modsurface.HostCapability
+	// ModModules declares host TSX modules merged into Host.ModSurface in slice order.
+	ModModules []modsurface.ModModule
+	// ModEvents declares modding event specs merged into Host.ModSurface in slice order.
+	ModEvents []modsurface.EventSpec
+	// ModPrefabs declares modding prefab specs merged into Host.ModSurface in slice order.
+	ModPrefabs []modsurface.PrefabSpec
+	// ModState declares modding state key specs merged into Host.ModSurface in slice order.
+	ModState []modsurface.StateKeySpec
 	// Install is an optional escape hatch called last after all declarative contributions have been validated and registered.
 	Install func(*Host) error
 }
@@ -209,6 +221,15 @@ type Console interface {
 	HasCommand(name string) bool
 }
 
+// ModSurface is the modding surface [Host.ModSurface] merges plugin modding contributions into.
+// *modding.Surface implements it; taking an interface keeps this runtime package from linking pkg/modding and its TSX and network stack in games that do not use modding.
+type ModSurface interface {
+	// ModSurfaceNames returns the capability, module, event, prefab, and state key names already declared on the surface.
+	ModSurfaceNames() modsurface.Names
+	// StageModContributions validates merging c into the surface without mutating it and returns a commit function that applies the merge deterministically.
+	StageModContributions(c modsurface.Contributions) (commit func(), err error)
+}
+
 // Host holds the runtime registries that [Install] wires plugins into. Any nil registry field skips that kind of contribution.
 type Host struct {
 	// Components receives plugin scene component types (including ComponentType.Spawn) when non-nil.
@@ -219,6 +240,8 @@ type Host struct {
 	DataTables *datatable.Registry
 	// Console receives plugin console commands when non-nil.
 	Console Console
+	// ModSurface receives plugin modding capabilities, host modules, events, prefabs, and state keys when non-nil.
+	ModSurface ModSurface
 
 	installed    []Installed
 	installedSet map[string]struct{}
@@ -333,6 +356,32 @@ type busEffectItem struct {
 	skip       bool
 }
 
+type modModuleRef struct {
+	pluginName   string
+	modName      string
+	capability   string
+	capabilities []string
+}
+
+func isNilModSurface(ms ModSurface) bool {
+	if ms == nil {
+		return true
+	}
+	v := reflect.ValueOf(ms)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+func stringSet(items []string) map[string]struct{} {
+	if len(items) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		set[item] = struct{}{}
+	}
+	return set
+}
+
 // Install validates every plugin in ps against h and the process-global pixelfx, resource and sound registries before registering anything, then installs their contributions in deterministic order (plugins in argument order, slice fields in declaration order, maps by sorted key) and runs each plugin's Install escape hatch last.
 func Install(h *Host, ps ...Plugin) error {
 	if h == nil {
@@ -352,9 +401,28 @@ func Install(h *Host, ps ...Plugin) error {
 	batchPixelFX := make(map[string]string)
 	batchResourceKinds := make(map[resource.Kind]string)
 	batchBusEffects := make(map[string]string)
+	batchModCaps := make(map[string]string)
+	batchModModules := make(map[string]string)
+	batchModEvents := make(map[string]string)
+	batchModPrefabs := make(map[string]string)
+	batchModState := make(map[string]string)
 	var pixelFXPlan []pixelFXItem
 	var resourceKindPlan []resourceKindItem
 	var busEffectPlan []busEffectItem
+	var modPlan modsurface.Contributions
+	var modModuleRefs []modModuleRef
+	var commitModSurface func()
+
+	hasModSurface := !isNilModSurface(h.ModSurface)
+	var existingModCaps, existingModModules, existingModEvents, existingModPrefabs, existingModState map[string]struct{}
+	if hasModSurface {
+		names := h.ModSurface.ModSurfaceNames()
+		existingModCaps = stringSet(names.HostCapabilities)
+		existingModModules = stringSet(names.Modules)
+		existingModEvents = stringSet(names.Events)
+		existingModPrefabs = stringSet(names.Prefabs)
+		existingModState = stringSet(names.State)
+	}
 
 	// Phase 1: pre-flight validation of all plugins and non-global contributions.
 	for _, p := range ps {
@@ -530,6 +598,107 @@ func Install(h *Host, ps ...Plugin) error {
 				pluginName: p.Name,
 			})
 		}
+
+		// Modding contributions (slice order)
+		for _, hc := range p.ModCapabilities {
+			if !modsurface.ValidHostCapability(hc.Name) {
+				return fmt.Errorf("plugin %q: %w: invalid mod capability %q", p.Name, ErrInvalidPlugin, hc.Name)
+			}
+			if prev, dup := batchModCaps[hc.Name]; dup {
+				return fmt.Errorf("plugin %q: %w: mod capability %q already declared by plugin %q", p.Name, ErrConflict, hc.Name, prev)
+			}
+			if _, exists := existingModCaps[hc.Name]; exists {
+				return fmt.Errorf("plugin %q: %w: mod capability %q is already registered on host", p.Name, ErrConflict, hc.Name)
+			}
+			batchModCaps[hc.Name] = p.Name
+			modPlan.HostCapabilities = append(modPlan.HostCapabilities, hc)
+		}
+
+		for _, mod := range p.ModModules {
+			if err := modsurface.ValidateModModule(mod); err != nil {
+				return fmt.Errorf("plugin %q: %w: %v", p.Name, ErrInvalidPlugin, err)
+			}
+			if prev, dup := batchModModules[mod.Name]; dup {
+				return fmt.Errorf("plugin %q: %w: mod module %q already declared by plugin %q", p.Name, ErrConflict, mod.Name, prev)
+			}
+			if _, exists := existingModModules[mod.Name]; exists {
+				return fmt.Errorf("plugin %q: %w: mod module %q is already registered on host", p.Name, ErrConflict, mod.Name)
+			}
+			batchModModules[mod.Name] = p.Name
+			modModuleRefs = append(modModuleRefs, modModuleRef{
+				pluginName:   p.Name,
+				modName:      mod.Name,
+				capability:   mod.Capability,
+				capabilities: mod.Capabilities,
+			})
+			modPlan.HostModules = append(modPlan.HostModules, mod)
+		}
+
+		for _, ev := range p.ModEvents {
+			if err := modsurface.ValidateEventSpec(ev); err != nil {
+				return fmt.Errorf("plugin %q: %w: %v", p.Name, ErrInvalidPlugin, err)
+			}
+			if prev, dup := batchModEvents[ev.Name]; dup {
+				return fmt.Errorf("plugin %q: %w: mod event %q already declared by plugin %q", p.Name, ErrConflict, ev.Name, prev)
+			}
+			if _, exists := existingModEvents[ev.Name]; exists {
+				return fmt.Errorf("plugin %q: %w: mod event %q is already registered on host", p.Name, ErrConflict, ev.Name)
+			}
+			batchModEvents[ev.Name] = p.Name
+			modPlan.Events = append(modPlan.Events, ev)
+		}
+
+		for _, pf := range p.ModPrefabs {
+			if err := modsurface.ValidatePrefabSpec(pf); err != nil {
+				return fmt.Errorf("plugin %q: %w: %v", p.Name, ErrInvalidPlugin, err)
+			}
+			if prev, dup := batchModPrefabs[pf.Name]; dup {
+				return fmt.Errorf("plugin %q: %w: mod prefab %q already declared by plugin %q", p.Name, ErrConflict, pf.Name, prev)
+			}
+			if _, exists := existingModPrefabs[pf.Name]; exists {
+				return fmt.Errorf("plugin %q: %w: mod prefab %q is already registered on host", p.Name, ErrConflict, pf.Name)
+			}
+			batchModPrefabs[pf.Name] = p.Name
+			modPlan.Prefabs = append(modPlan.Prefabs, pf)
+		}
+
+		for _, st := range p.ModState {
+			if err := modsurface.ValidateStateKeySpec(st); err != nil {
+				return fmt.Errorf("plugin %q: %w: %v", p.Name, ErrInvalidPlugin, err)
+			}
+			if prev, dup := batchModState[st.Key]; dup {
+				return fmt.Errorf("plugin %q: %w: mod state key %q already declared by plugin %q", p.Name, ErrConflict, st.Key, prev)
+			}
+			if _, exists := existingModState[st.Key]; exists {
+				return fmt.Errorf("plugin %q: %w: mod state key %q is already registered on host", p.Name, ErrConflict, st.Key)
+			}
+			batchModState[st.Key] = p.Name
+			modPlan.State = append(modPlan.State, st)
+		}
+	}
+
+	if hasModSurface && !modPlan.Empty() {
+		for _, ref := range modModuleRefs {
+			if ref.capability != "" {
+				_, inHost := existingModCaps[ref.capability]
+				_, inBatch := batchModCaps[ref.capability]
+				if !inHost && !inBatch {
+					return fmt.Errorf("plugin %q: %w: mod module %q requires undeclared capability %q", ref.pluginName, ErrInvalidPlugin, ref.modName, ref.capability)
+				}
+			}
+			for _, capName := range ref.capabilities {
+				_, inHost := existingModCaps[capName]
+				_, inBatch := batchModCaps[capName]
+				if !inHost && !inBatch {
+					return fmt.Errorf("plugin %q: %w: mod module %q requires undeclared capability %q", ref.pluginName, ErrInvalidPlugin, ref.modName, capName)
+				}
+			}
+		}
+		var err error
+		commitModSurface, err = h.ModSurface.StageModContributions(modPlan)
+		if err != nil {
+			return fmt.Errorf("gameplugin: validate mod surface: %w: %w", ErrInvalidPlugin, err)
+		}
 	}
 
 	// Phase 2: validate and commit process-global pixelfx, resource kind, and bus effect registrations atomically under globalRegMu, before mutating any Host registry.
@@ -582,6 +751,9 @@ func Install(h *Host, ps ...Plugin) error {
 				h.Console.RegisterCommand(cmd.Name, cmd.Help, cmd.Fn)
 			}
 		}
+	}
+	if commitModSurface != nil {
+		commitModSurface()
 	}
 
 	if h.installedSet == nil {
