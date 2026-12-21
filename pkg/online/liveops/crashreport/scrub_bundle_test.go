@@ -3,9 +3,11 @@ package crashreport_test
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -455,4 +457,315 @@ func TestExportBundleScrubsDeterministicallyWithoutMutatingCaller(t *testing.T) 
 	if !strings.Contains(entries["stack.txt"], "main.tick") || !strings.Contains(entries["stack.txt"], "<redacted>") {
 		t.Fatalf("unexpected stack.txt:\n%s", entries["stack.txt"])
 	}
+}
+
+func TestScrubPIIEdgeCasesRegression(t *testing.T) {
+	t.Run("v-digit email domains redacted while Go semver tags preserved", func(t *testing.T) {
+		r := crashreport.CrashReport{
+			Message: "notify alice" + "@v2ex.com and bob" + "@v1.io and user" + "@v0.dev",
+			Stack: "goroutine 1 [running]:\n" +
+				"github.com/nsgo-dev/nsgo@v1.2.3/core/view.go\n" +
+				"\t/src/pkg@v0.14.2-alpha.rc/file.go:10 +0x1\n",
+		}
+		crashreport.ScrubPII(&r)
+		for _, leaked := range []string{"alice", "v2ex.com", "bob", "v1.io", "v0.dev"} {
+			if strings.Contains(r.Message, leaked) {
+				t.Errorf("Message leaked %q: %q", leaked, r.Message)
+			}
+		}
+		if strings.Count(r.Message, "<redacted-email>") != 3 {
+			t.Errorf("expected 3 redacted emails, got %q", r.Message)
+		}
+		if !strings.Contains(r.Stack, "@v1.2.3") || !strings.Contains(r.Stack, "@v0.14.2-alpha.rc") {
+			t.Errorf("Go semver tags were corrupted in stack:\n%s", r.Stack)
+		}
+	})
+
+	t.Run("deep and cyclic State redacted at depth limit and JSON/YAML safe", func(t *testing.T) {
+		// Deeply nested map exceeding maxScrubDepth (32).
+		deep := map[string]any{"secret_leaf": "alice" + "@example.com"}
+		for range 40 {
+			deep = map[string]any{"next": deep}
+		}
+		// Cyclic map.
+		cyclic := map[string]any{"msg": "bob" + "@example.com"}
+		cyclic["self"] = cyclic
+
+		r := crashreport.CrashReport{
+			Message: "cyclic state",
+			State:   cyclic,
+			LastSteps: []crashreport.StepRecord{
+				{Step: 1, Summary: "deep", Data: deep},
+			},
+		}
+		crashreport.ScrubPII(&r)
+
+		rawJSON, err := json.Marshal(r)
+		if err != nil {
+			t.Fatalf("json.Marshal after ScrubPII failed on cyclic/deep report: %v", err)
+		}
+		if strings.Contains(string(rawJSON), "alice@example.com") || strings.Contains(string(rawJSON), "bob@example.com") {
+			t.Fatalf("deep/cyclic state leaked email: %s", string(rawJSON))
+		}
+		if !strings.Contains(string(rawJSON), "redacted-depth-limit") {
+			t.Fatalf("expected depth-limit redaction placeholder in %s", string(rawJSON))
+		}
+
+		// ExportBundle must also handle cyclic State cleanly without hanging or mutating caller.
+		var zipBuf bytes.Buffer
+		if err := crashreport.ExportBundle(&zipBuf, crashreport.CrashReport{Message: "cycle", State: cyclic}); err != nil {
+			t.Fatalf("ExportBundle on cyclic State failed: %v", err)
+		}
+	})
+
+	t.Run("typed-nil error does not panic in ScrubPII, MarshalJSON or ExportBundle", func(t *testing.T) {
+		var typedNil *os.PathError
+		r := crashreport.CrashReport{
+			Panic:   typedNil,
+			Message: "typed nil panic",
+			State:   typedNil,
+			LastSteps: []crashreport.StepRecord{
+				{Step: 1, Data: typedNil},
+			},
+		}
+		crashreport.ScrubPII(&r)
+		if r.Panic != nil || r.State != nil || r.LastSteps[0].Data != nil {
+			t.Fatalf("expected nil for typed-nil errors, got panic=%#v state=%#v data=%#v", r.Panic, r.State, r.LastSteps[0].Data)
+		}
+		// Direct MarshalJSON and ExportBundle with unscrubbed typed-nil error must also not panic.
+		raw := crashreport.CrashReport{Panic: typedNil, Message: "typed nil", State: typedNil}
+		if _, err := json.Marshal(raw); err != nil {
+			t.Fatalf("json.Marshal typed-nil error failed: %v", err)
+		}
+		var buf bytes.Buffer
+		if err := crashreport.ExportBundle(&buf, raw); err != nil {
+			t.Fatalf("ExportBundle typed-nil error failed: %v", err)
+		}
+	})
+
+	t.Run("OS home paths with spaces, Unicode, email username, and nested segments", func(t *testing.T) {
+		winSpaces := "C:\\" + "Users\\John Smith\\AppData\\Local\\MyGame\\save.yaml"
+		macUnicode := "/" + "Users/张三/game/main.go"
+		winUnicode := "C:\\" + "Users\\Müller\\AppData\\game.cfg"
+		winEmailUser := "C:\\" + "Users\\alice@corp.com\\AppData\\Local\\save.yaml"
+		nestedUsers := "/" + "Users/alice/" + "Users/bob/file.go"
+		nestedHome := "/" + "home/runner/" + "home/alice/file.go"
+		nonPathTrail := "/" + "Users/alice while reading /etc/hosts"
+
+		r := crashreport.CrashReport{
+			Message: strings.Join([]string{winSpaces, macUnicode, winUnicode, winEmailUser, nestedUsers, nestedHome, nonPathTrail}, "\n"),
+		}
+		crashreport.ScrubPII(&r)
+
+		for _, leaked := range []string{"John", "Smith", "张三", "Müller", "alice", "corp.com", "bob", "runner"} {
+			if strings.Contains(r.Message, leaked) {
+				t.Errorf("home path scrubber leaked %q in:\n%s", leaked, r.Message)
+			}
+		}
+		for _, kept := range []string{
+			`C:\Users\<redacted>\AppData\Local\MyGame\save.yaml`,
+			`/Users/<redacted>/game/main.go`,
+			`C:\Users\<redacted>\AppData\game.cfg`,
+			`C:\Users\<redacted>\AppData\Local\save.yaml`,
+			`/Users/<redacted>/Users/<redacted>/file.go`,
+			`/home/<redacted>/home/<redacted>/file.go`,
+			`/Users/<redacted> while reading /etc/hosts`,
+		} {
+			if !strings.Contains(r.Message, kept) {
+				t.Errorf("missing expected scrubbed path %q in:\n%s", kept, r.Message)
+			}
+		}
+	})
+
+	t.Run("JSON headers, multi-token Authorization, slog escaped JSON, x_api_key, and Basic prose", func(t *testing.T) {
+		awsCred := "AKIA" + "0123456789ABCDEF"
+		basicCred := "Basic " + "YWRtaW46cGFzc3dvcmQ="
+		basicMixed := "Basic " + "dXNlcjpwYXNz"
+		r := crashreport.CrashReport{
+			Logs: []crashreport.LogLine{
+				{
+					Level:    "error " + "alice@example.com",
+					Category: "http",
+					Message:  `{"Authorization": "Token secret123", "Cookie": "session=abc123; theme=dark", "Set-Cookie": "sid=xyz987"}`,
+				},
+				{
+					Level:    "warn",
+					Category: "auth",
+					Message:  `Authorization: Digest username="alice", realm="api", nonce="abc", response="deadbeef1234" status=401`,
+				},
+				{
+					Level:    "warn",
+					Category: "s3",
+					Message:  `Authorization: AWS4-HMAC-SHA256 Credential=` + awsCred + `/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abcdef1234567890 ok=true`,
+				},
+				{
+					Level:    "info",
+					Category: "slog",
+					Message:  `body="{\"token\":\"secret123\",\"Authorization\":\"Token tok999\"}" x_api_key=mysecretkey99`,
+				},
+				{
+					Level:    "info",
+					Category: "render",
+					Message:  "basic renderer initialized; Basic tutorial started; cred1=" + basicCred + " cred2=" + basicMixed,
+				},
+			},
+		}
+		crashreport.ScrubPII(&r)
+
+		if strings.Contains(r.Logs[0].Level, "alice@example.com") {
+			t.Errorf("LogLine.Level was not scrubbed: %q", r.Logs[0].Level)
+		}
+		for _, leaked := range []string{"secret123", "abc123", "xyz987", "deadbeef1234", awsCred, "abcdef1234567890", "tok999", "mysecretkey99", "YWRtaW46cGFzc3dvcmQ=", "dXNlcjpwYXNz"} {
+			for i, line := range r.Logs {
+				if strings.Contains(line.Message, leaked) {
+					t.Errorf("log[%d] leaked %q in %q", i, leaked, line.Message)
+				}
+			}
+		}
+		// Trailing fields after multi-token Authorization headers stay intact.
+		if !strings.Contains(r.Logs[1].Message, "status=401") {
+			t.Errorf("Digest header scrubbing ate trailing status: %q", r.Logs[1].Message)
+		}
+		if !strings.Contains(r.Logs[2].Message, "ok=true") {
+			t.Errorf("AWS4 header scrubbing ate trailing field: %q", r.Logs[2].Message)
+		}
+		// Ordinary English prose with "basic" / "Basic" must NOT be over-redacted.
+		if !strings.Contains(r.Logs[4].Message, "basic renderer initialized") || !strings.Contains(r.Logs[4].Message, "Basic tutorial started") {
+			t.Errorf("ordinary Basic prose was over-redacted: %q", r.Logs[4].Message)
+		}
+	})
+
+	t.Run("camelCase and PascalCase forbidden keys stripped from structs and maps", func(t *testing.T) {
+		type camelState struct {
+			FirstName    string
+			AccessToken  string
+			APIKey       string
+			IPAddress    string
+			ClientSecret string
+			SafeLevel    int
+		}
+		r := crashreport.CrashReport{
+			Metadata: map[string]string{
+				"FirstName":    "Alice",
+				"AccessToken":  "tok",
+				"APIKey":       "key",
+				"IPAddress":    "1.2.3.4",
+				"clientSecret": "sec",
+				"buildId":      "42",
+			},
+			State: camelState{
+				FirstName:    "Alice",
+				AccessToken:  "tok",
+				APIKey:       "key",
+				IPAddress:    "1.2.3.4",
+				ClientSecret: "sec",
+				SafeLevel:    7,
+			},
+		}
+		crashreport.ScrubPII(&r)
+		if len(r.Metadata) != 1 || r.Metadata["buildId"] != "42" {
+			t.Errorf("Metadata retained forbidden camelCase/PascalCase keys: %v", r.Metadata)
+		}
+		st, ok := r.State.(map[string]any)
+		if !ok || len(st) != 1 || st["SafeLevel"] != 7 {
+			t.Errorf("State retained forbidden camelCase/PascalCase fields: %#v", r.State)
+		}
+	})
+
+	t.Run("CrashReport.Clone deep-clones nested State and LastSteps Data", func(t *testing.T) {
+		orig := crashreport.CrashReport{
+			State: map[string]any{
+				"nested": map[string]any{"hp": 10},
+				"tags":   []string{"a", "b"},
+			},
+			LastSteps: []crashreport.StepRecord{
+				{Step: 1, Data: map[string]any{"x": 1}},
+			},
+		}
+		cloned := orig.Clone()
+		cloned.State.(map[string]any)["nested"].(map[string]any)["hp"] = 999
+		cloned.State.(map[string]any)["tags"].([]string)[0] = "mutated"
+		cloned.LastSteps[0].Data.(map[string]any)["x"] = 999
+
+		if orig.State.(map[string]any)["nested"].(map[string]any)["hp"] != 10 {
+			t.Fatal("mutating cloned nested State map mutated original")
+		}
+		if orig.State.(map[string]any)["tags"].([]string)[0] != "a" {
+			t.Fatal("mutating cloned State slice mutated original")
+		}
+		if orig.LastSteps[0].Data.(map[string]any)["x"] != 1 {
+			t.Fatal("mutating cloned LastSteps Data mutated original")
+		}
+	})
+
+	t.Run("ExportBundle normalizes non-UTC LogLine.Time and zero/pre-1980 timestamps deterministically", func(t *testing.T) {
+		jst := time.FixedZone("JST", 9*3600)
+		utcInstant := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+
+		repUTC := crashreport.CrashReport{
+			Timestamp: time.Time{}, // zero timestamp -> defaultZipTime
+			Message:   "tz test",
+			Logs:      []crashreport.LogLine{{Time: utcInstant, Level: "info", Message: "hi"}},
+		}
+		repJST := crashreport.CrashReport{
+			Timestamp: time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC), // pre-1980 -> defaultZipTime
+			Message:   "tz test",
+			Logs:      []crashreport.LogLine{{Time: utcInstant.In(jst), Level: "info", Message: "hi"}},
+		}
+
+		var b1, b2 bytes.Buffer
+		if err := crashreport.ExportBundle(&b1, repUTC); err != nil {
+			t.Fatalf("ExportBundle repUTC: %v", err)
+		}
+		if err := crashreport.ExportBundle(&b2, repJST); err != nil {
+			t.Fatalf("ExportBundle repJST: %v", err)
+		}
+
+		// Inspect crash.yaml from repJST: must contain UTC 'Z' and never '+09:00'.
+		zr, err := zip.NewReader(bytes.NewReader(b2.Bytes()), int64(b2.Len()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range zr.File {
+			if f.Modified.Year() != 2000 {
+				t.Errorf("%s pre-1980 mod time = %v, want 2000-01-01 UTC", f.Name, f.Modified)
+			}
+			if f.Name == "crash.yaml" {
+				rc, err := f.Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, _ := io.ReadAll(rc)
+				_ = rc.Close()
+				if strings.Contains(string(data), "+09:00") {
+					t.Fatalf("crash.yaml leaked local timezone offset:\n%s", string(data))
+				}
+				if !strings.Contains(string(data), "2026-05-01T10:00:00Z") {
+					t.Fatalf("crash.yaml missing UTC log timestamp:\n%s", string(data))
+				}
+			}
+		}
+
+		// Two reports with identical instant in different timezones must produce identical zip bytes.
+		repA := crashreport.CrashReport{
+			Timestamp: utcInstant,
+			Message:   "same",
+			Logs:      []crashreport.LogLine{{Time: utcInstant, Level: "info", Message: "m"}},
+		}
+		repB := crashreport.CrashReport{
+			Timestamp: utcInstant.In(jst),
+			Message:   "same",
+			Logs:      []crashreport.LogLine{{Time: utcInstant.In(jst), Level: "info", Message: "m"}},
+		}
+		var ba, bb bytes.Buffer
+		if err := crashreport.ExportBundle(&ba, repA); err != nil {
+			t.Fatal(err)
+		}
+		if err := crashreport.ExportBundle(&bb, repB); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(ba.Bytes(), bb.Bytes()) {
+			t.Fatal("ExportBundle output differed across equivalent UTC and JST timestamps")
+		}
+	})
 }

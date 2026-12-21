@@ -11,33 +11,49 @@ import (
 )
 
 const (
-	redactedUser  = "<redacted>"
-	redactedEmail = "<redacted-email>"
-	redactedToken = "<redacted-token>"
-	redactedKey   = "<redacted-key>"
+	redactedUser       = "<redacted>"
+	redactedEmail      = "<redacted-email>"
+	redactedToken      = "<redacted-token>"
+	redactedKey        = "<redacted-key>"
+	redactedDepthLimit = "<redacted-depth-limit>"
 )
 
 var (
 	// Matches macOS (/Users/<name>), Linux (/home/<name>) and Windows
 	// (C:\Users\<name>, C:/Users/<name>, C:\\Users\\<name>) home paths.
-	// Group 1 is the user segment to redact, preserving surrounding separators,
-	// leading tabs and newlines so stack frame structure and Fingerprint() stay intact.
-	reUserHomePath = regexp.MustCompile(`(?m)(?:^|[^A-Za-z0-9_.-])(?:/(?:Users|home)/|[A-Za-z]:(?:\\\\|\\|/)[Uu][Ss][Ee][Rr][Ss](?:\\\\|\\|/))([A-Za-z0-9._-]+)`)
+	// Supports Unicode usernames, email-as-username (alice@corp.com), and
+	// multi-word usernames with spaces when bounded by a trailing path separator.
+	// Group 1 (with trailing separator) or group 2 (bare end-of-token) is the
+	// user segment to redact, preserving surrounding separators, leading tabs
+	// and newlines so stack frame structure and Fingerprint() stay intact.
+	reUserHomePath = regexp.MustCompile(`(?m)(?:^|[^A-Za-z0-9_.-])(?:/(?:Users|home)/|[A-Za-z]:(?:\\\\|\\|/)[Uu][Ss][Ee][Rr][Ss](?:\\\\|\\|/))((?:[^\s/\\"'<>|:*?=,;()\[\]{}]+(?: [^\s/\\"'<>|:*?=,;()\[\]{}]+){0,2})(?:(?:/|\\\\|\\))|([^\s/\\"'<>|:*?=,;()\[\]{}]+))`)
 
 	// Matches standard email addresses while skipping Go module semver tags (@v1.2.3-alpha.rc).
 	reEmail = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b`)
 
+	// Matches exact Go module semantic version tags (vMAJOR.MINOR.PATCH with optional pre-release/build).
+	reSemverTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9._-]+)?$`)
+
 	// Matches PEM private key blocks (complete or truncated at end of buffer).
 	rePEMPrivateKey = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)`)
 
-	// Matches HTTP Authorization headers (optional scheme + single token), preserving trailing log fields.
+	// Matches JSON-quoted or slog-escaped JSON Authorization/Cookie headers.
+	reJSONAuthHeader = regexp.MustCompile(`(?i)(\\?")(Authorization|Proxy-Authorization|Cookie|Set-Cookie)(\\?")(\s*:\s*)(\\?")((?:[^"\r\n\\]|\\[^"])*)(\\?")`)
+
+	// Matches multi-parameter HTTP Authorization schemes (Digest, AWS4-HMAC-SHA256) with comma-separated k=v parameters.
+	reMultiParamAuthHeader = regexp.MustCompile(`(?im)\b(Authorization|Proxy-Authorization)(\s*:\s*)(Digest|AWS4-HMAC-SHA256)\s+((?:[A-Za-z0-9_.-]+\s*=\s*(?:"[^"\r\n]*"|[^\s,\r\n]+)(?:\s*,\s*)?)+)`)
+
+	// Matches single-token HTTP Authorization headers (optional scheme + token), preserving trailing log fields.
 	reAuthHeader = regexp.MustCompile(`(?im)\b(Authorization|Proxy-Authorization)(\s*:\s*)(?:(Bearer|Basic|Digest|Token|ApiKey|OAuth)\s+([^\s"',;\]})]+)|([^\s"',;\]})]+))`)
 
 	// Matches HTTP Cookie/Set-Cookie headers.
 	reCookieHeader = regexp.MustCompile(`(?im)\b(Cookie|Set-Cookie)(\s*:\s*)([^\r\n]+)`)
 
-	// Matches Bearer / Basic scheme tokens anywhere in free text.
-	reBearerToken = regexp.MustCompile(`(?i)\b(Bearer|Basic)(\s+)([A-Za-z0-9._~+/=-]{8,})`)
+	// Matches standalone Bearer tokens anywhere in free text.
+	reBearerToken = regexp.MustCompile(`(?i)\b(Bearer)(\s+)([A-Za-z0-9._~+/=-]{8,})`)
+
+	// Matches standalone HTTP Basic base64 tokens (case-sensitive "Basic", filtered by looksLikeBasicAuth so ordinary English prose like "basic renderer initialized" is untouched).
+	reBasicToken = regexp.MustCompile(`\b(Basic)(\s+)([A-Za-z0-9+/]{8,}={0,2})\b`)
 
 	// Matches compact JWT tokens (three base64url segments beginning with eyJ).
 	reJWT = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)
@@ -45,8 +61,8 @@ var (
 	// Matches well-known cloud and API provider key shapes.
 	reProviderAPIKey = regexp.MustCompile(`\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}|(?:sk|rk|pk)_(?:live|test)_[0-9A-Za-z]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35})\b`)
 
-	// Matches key=value or key: value credential assignments in URLs, JSON or logs.
-	reKVSecret = regexp.MustCompile(`(?i)\b(access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|api[_-]?key|x-api-key|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|secret|token)(["']?\s*[:=]\s*)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s&;,\]})'"<>]+))`)
+	// Matches key=value or key: value credential assignments in URLs, JSON, slog-escaped JSON, or logs.
+	reKVSecret = regexp.MustCompile(`(?i)\b(access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|api[_-]?key|x[_-]api[_-]key|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|secret|token)((?:\\?["'])?\s*[:=]\s*)(?:\\"((?:[^"\r\n\\]|\\[^"])*)\\"|"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s&;,\]})'"<>\\]+))`)
 )
 
 // extraForbiddenCrashKeys supplements analytics.IsForbiddenKey with HTTP auth
@@ -85,6 +101,7 @@ func ScrubPII(r *CrashReport) {
 	if len(r.Logs) > 0 {
 		logs := make([]LogLine, len(r.Logs))
 		for i, line := range r.Logs {
+			line.Level = scrubText(line.Level)
 			line.Category = scrubText(line.Category)
 			line.Message = scrubText(line.Message)
 			logs[i] = line
@@ -141,17 +158,46 @@ func isForbiddenKey(key string) bool {
 	if analytics.IsForbiddenKey(key) {
 		return true
 	}
-	norm := strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' {
-			return r + ('a' - 'A')
-		}
-		if r == '-' || r == '.' {
-			return '_'
-		}
-		return r
-	}, key)
-	_, ok := extraForbiddenCrashKeys[norm]
+	snake := normalizeKeyToSnake(key)
+	if analytics.IsForbiddenKey(snake) {
+		return true
+	}
+	_, ok := extraForbiddenCrashKeys[snake]
 	return ok
+}
+
+// normalizeKeyToSnake converts camelCase, PascalCase, acronyms (APIKey, IPAddress),
+// hyphens, dots and spaces into lowercase snake_case so struct field names and
+// mixed-case metadata keys match analytics.IsForbiddenKey consistently.
+func normalizeKeyToSnake(key string) string {
+	var b strings.Builder
+	b.Grow(len(key) + 4)
+	prevUnderscore := true
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		switch {
+		case c == '-' || c == '.' || c == '_' || c == ' ':
+			if !prevUnderscore {
+				b.WriteByte('_')
+				prevUnderscore = true
+			}
+		case c >= 'A' && c <= 'Z':
+			if i > 0 && !prevUnderscore {
+				prev := key[i-1]
+				prevLowerOrDigit := (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')
+				prevUpperNextLower := (prev >= 'A' && prev <= 'Z') && i+1 < len(key) && key[i+1] >= 'a' && key[i+1] <= 'z'
+				if prevLowerOrDigit || prevUpperNextLower {
+					b.WriteByte('_')
+				}
+			}
+			b.WriteByte(c + ('a' - 'A'))
+			prevUnderscore = false
+		default:
+			b.WriteByte(c)
+			prevUnderscore = false
+		}
+	}
+	return b.String()
 }
 
 func scrubStringMap(m map[string]string) map[string]string {
@@ -176,6 +222,7 @@ func scrubText(s string) string {
 	s = scrubUserHomePaths(s)
 	s = scrubAuthHeaders(s)
 	s = reBearerToken.ReplaceAllString(s, "$1$2"+redactedToken)
+	s = scrubBasicTokens(s)
 	s = reJWT.ReplaceAllString(s, redactedToken)
 	s = reProviderAPIKey.ReplaceAllString(s, redactedToken)
 	s = scrubKVSecrets(s)
@@ -184,6 +231,20 @@ func scrubText(s string) string {
 }
 
 func scrubUserHomePaths(s string) string {
+	// Loop to handle adjacent/nested home path segments (e.g. /Users/<user>/Users/<other>/file.go)
+	// where the first redaction introduces '>' before the next /Users/ or /home/ prefix.
+	const maxHomePasses = 16
+	for range maxHomePasses {
+		next := scrubUserHomePathsOnce(s)
+		if next == s {
+			return s
+		}
+		s = next
+	}
+	return s
+}
+
+func scrubUserHomePathsOnce(s string) string {
 	matches := reUserHomePath.FindAllStringSubmatchIndex(s, -1)
 	if len(matches) == 0 {
 		return s
@@ -192,8 +253,23 @@ func scrubUserHomePaths(s string) string {
 	b.Grow(len(s))
 	last := 0
 	for _, m := range matches {
-		userStart, userEnd := m[2], m[3]
-		b.WriteString(s[last:userStart])
+		if m[4] >= 0 {
+			// Group 2: bare end-of-token username without trailing separator.
+			userStart, userEnd := m[4], m[5]
+			b.WriteString(s[last:userStart])
+			b.WriteString(redactedUser)
+			last = userEnd
+			continue
+		}
+		// Group 1: username plus trailing separator ('/', '\', or '\\').
+		segStart, segEnd := m[2], m[3]
+		seg := s[segStart:segEnd]
+		sepLen := 1
+		if strings.HasSuffix(seg, `\\`) {
+			sepLen = 2
+		}
+		userEnd := segEnd - sepLen
+		b.WriteString(s[last:segStart])
 		b.WriteString(redactedUser)
 		last = userEnd
 	}
@@ -202,6 +278,8 @@ func scrubUserHomePaths(s string) string {
 }
 
 func scrubAuthHeaders(s string) string {
+	s = scrubJSONAuthHeaders(s)
+	s = reMultiParamAuthHeader.ReplaceAllString(s, "$1$2$3 "+redactedToken)
 	s = reCookieHeader.ReplaceAllString(s, "$1$2"+redactedToken)
 	matches := reAuthHeader.FindAllStringSubmatchIndex(s, -1)
 	if len(matches) == 0 {
@@ -230,6 +308,92 @@ func scrubAuthHeaders(s string) string {
 	return b.String()
 }
 
+func scrubJSONAuthHeaders(s string) string {
+	matches := reJSONAuthHeader.FindAllStringSubmatchIndex(s, -1)
+	if len(matches) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, m := range matches {
+		name := s[m[4]:m[5]]
+		valStart, valEnd := m[12], m[13]
+		val := s[valStart:valEnd]
+		if val == "" || val == redactedToken {
+			continue
+		}
+		b.WriteString(s[last:valStart])
+		if strings.EqualFold(name, "Authorization") || strings.EqualFold(name, "Proxy-Authorization") {
+			if scheme, _, hasSpace := strings.Cut(strings.TrimSpace(val), " "); hasSpace && isAuthScheme(scheme) {
+				b.WriteString(scheme)
+				b.WriteByte(' ')
+				b.WriteString(redactedToken)
+			} else {
+				b.WriteString(redactedToken)
+			}
+		} else {
+			b.WriteString(redactedToken)
+		}
+		last = valEnd
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func isAuthScheme(s string) bool {
+	switch strings.ToLower(s) {
+	case "bearer", "basic", "digest", "token", "apikey", "oauth", "aws4-hmac-sha256":
+		return true
+	}
+	return false
+}
+
+func scrubBasicTokens(s string) string {
+	matches := reBasicToken.FindAllStringSubmatchIndex(s, -1)
+	if len(matches) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, m := range matches {
+		tokStart, tokEnd := m[6], m[7]
+		if !looksLikeBasicAuth(s[tokStart:tokEnd]) {
+			continue
+		}
+		b.WriteString(s[last:tokStart])
+		b.WriteString(redactedToken)
+		last = tokEnd
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// looksLikeBasicAuth distinguishes Base64-encoded Basic credentials from
+// ordinary English words following "Basic" in log prose.
+func looksLikeBasicAuth(tok string) bool {
+	if strings.ContainsAny(tok, "+/=") {
+		return true
+	}
+	var hasUpper, hasLower, hasDigit bool
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			hasUpper = true
+		case c >= 'a' && c <= 'z':
+			hasLower = true
+		case c >= '0' && c <= '9':
+			hasDigit = true
+		}
+	}
+	if hasDigit && (hasUpper || hasLower) {
+		return true
+	}
+	return len(tok) >= 12 && hasUpper && hasLower
+}
+
 func scrubKVSecrets(s string) string {
 	matches := reKVSecret.FindAllStringSubmatchIndex(s, -1)
 	if len(matches) == 0 {
@@ -247,6 +411,8 @@ func scrubKVSecrets(s string) string {
 			valStart, valEnd = m[8], m[9]
 		case m[10] >= 0:
 			valStart, valEnd = m[10], m[11]
+		case m[12] >= 0:
+			valStart, valEnd = m[12], m[13]
 		}
 		if valStart < 0 || valStart == valEnd {
 			continue
@@ -286,17 +452,17 @@ func scrubEmails(s string) string {
 }
 
 func isSemverTag(domain string) bool {
-	if len(domain) < 3 || domain[0] != 'v' {
-		return false
-	}
-	return domain[1] >= '0' && domain[1] <= '9'
+	return reSemverTag.MatchString(domain)
 }
 
 const maxScrubDepth = 32
 
 func scrubValue(v any, depth int) any {
-	if v == nil || depth >= maxScrubDepth {
-		return v
+	if isTypedNil(v) {
+		return nil
+	}
+	if depth >= maxScrubDepth {
+		return redactedDepthLimit
 	}
 	switch x := v.(type) {
 	case string:
@@ -362,12 +528,8 @@ func scrubValue(v any, depth int) any {
 		}
 		return out
 	case reflect.Struct:
-		if s, ok := v.(fmt.Stringer); ok {
-			// Preserve time.Time and similar scalar stringers cleanly unless string contains PII.
-			if rv.Type().PkgPath() == "time" && rv.Type().Name() == "Time" {
-				return v
-			}
-			_ = s
+		if rv.Type().PkgPath() == "time" && rv.Type().Name() == "Time" {
+			return v
 		}
 		rt := rv.Type()
 		out := make(map[string]any, rt.NumField())

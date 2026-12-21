@@ -294,7 +294,8 @@ func (c *CrashReporter) DeleteMetadata(key string) {
 
 // Log records a release-safe diagnostic log line into the reporter's LogRing,
 // lazily creating a DefaultLogCapacity ring if neither CrashOptions.Logs nor
-// CrashOptions.LogCapacity was provided.
+// CrashOptions.LogCapacity was provided. When CrashOptions.Now is nil, Log
+// delegates to the ring's own clock.
 func (c *CrashReporter) Log(level, category, message string) {
 	c.mu.Lock()
 	logs := c.logs
@@ -308,13 +309,11 @@ func (c *CrashReporter) Log(level, category, message string) {
 	}
 	c.mu.Unlock()
 
-	var ts time.Time
 	if nowFn != nil {
-		ts = nowFn()
-	} else {
-		ts = time.Now()
+		logs.LogAt(nowFn(), level, category, message)
+		return
 	}
-	logs.LogAt(ts, level, category, message)
+	logs.Log(level, category, message)
 }
 
 // LastLogs returns a chronological copy (oldest to newest) of the buffered

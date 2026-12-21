@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -127,16 +128,106 @@ type CrashReport struct {
 	ReplayTail *replay.Recording `json:"replay_tail,omitempty" yaml:"-"`
 }
 
-// Clone returns a deep copy of r's maps, slices and pointer fields so scrubbing
-// or exporting does not mutate the caller's CrashReport.
+// Clone returns a deep copy of r's maps, slices, pointer fields and nested
+// State/Panic/LastSteps Data values so scrubbing or exporting does not mutate
+// the caller's CrashReport.
 func (r CrashReport) Clone() CrashReport {
 	out := r
-	out.LastSteps = slices.Clone(r.LastSteps)
+	out.Panic = cloneValue(r.Panic, 0)
+	if len(r.LastSteps) > 0 {
+		out.LastSteps = make([]StepRecord, len(r.LastSteps))
+		for i, st := range r.LastSteps {
+			st.Data = cloneValue(st.Data, 0)
+			out.LastSteps[i] = st
+		}
+	} else {
+		out.LastSteps = nil
+	}
+	out.State = cloneValue(r.State, 0)
 	out.Metadata = maps.Clone(r.Metadata)
 	out.Logs = slices.Clone(r.Logs)
 	out.Environment = r.Environment.Clone()
 	out.ReplayTail = r.ReplayTail.Clone()
 	return out
+}
+
+const maxCloneDepth = 32
+
+func cloneValue(v any, depth int) any {
+	if isTypedNil(v) {
+		return nil
+	}
+	if depth >= maxCloneDepth {
+		return v
+	}
+	switch x := v.(type) {
+	case string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, time.Time, time.Duration:
+		return x
+	case error:
+		return x
+	case map[string]string:
+		return maps.Clone(x)
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = cloneValue(val, depth+1)
+		}
+		return out
+	case []string:
+		return slices.Clone(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = cloneValue(elem, depth+1)
+		}
+		return out
+	}
+
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Map:
+		out := reflect.MakeMapWithSize(rv.Type(), rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			val := cloneValue(iter.Value().Interface(), depth+1)
+			if val == nil {
+				out.SetMapIndex(iter.Key(), reflect.Zero(rv.Type().Elem()))
+			} else if cv := reflect.ValueOf(val); cv.Type().AssignableTo(rv.Type().Elem()) {
+				out.SetMapIndex(iter.Key(), cv)
+			} else {
+				out.SetMapIndex(iter.Key(), iter.Value())
+			}
+		}
+		return out.Interface()
+	case reflect.Slice:
+		out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+		for i := range rv.Len() {
+			val := cloneValue(rv.Index(i).Interface(), depth+1)
+			if val == nil {
+				continue
+			}
+			if cv := reflect.ValueOf(val); cv.Type().AssignableTo(rv.Type().Elem()) {
+				out.Index(i).Set(cv)
+			} else {
+				out.Index(i).Set(rv.Index(i))
+			}
+		}
+		return out.Interface()
+	default:
+		return v
+	}
+}
+
+func isTypedNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	}
+	return false
 }
 
 // MarshalJSON encodes r as JSON, ensuring Panic values that are plain errors or non-JSON types serialize cleanly as strings rather than empty objects or marshal errors.
@@ -148,7 +239,7 @@ func (r CrashReport) MarshalJSON() ([]byte, error) {
 }
 
 func jsonSafePanic(v any) any {
-	if v == nil {
+	if isTypedNil(v) {
 		return nil
 	}
 	if err, ok := v.(error); ok {

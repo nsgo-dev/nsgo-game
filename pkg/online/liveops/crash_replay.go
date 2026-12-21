@@ -140,6 +140,13 @@ func (r *ReplayTailRecorder) Step() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if r.totalSteps != stepIdx {
+		// Concurrent or re-entrant Reset/Step advanced totalSteps while cpHash ran;
+		// discard the stale hash and re-read stepIdx so events never exceed totalSteps.
+		stepIdx = r.totalSteps
+		needCheckpoint = false
+	}
+
 	if needCheckpoint && hash != "" {
 		if n := len(r.checkpoints); n == 0 || r.checkpoints[n-1].Step < stepIdx {
 			r.checkpoints = append(r.checkpoints, replay.Checkpoint{Step: stepIdx, StateHash: hash})
@@ -295,7 +302,9 @@ func (r *ReplayTailRecorder) Reset(seed uint64) {
 	r.mu.Lock()
 	r.seed = seed
 	r.totalSteps = 0
+	clear(r.events)
 	r.events = r.events[:0]
+	clear(r.checkpoints)
 	r.checkpoints = r.checkpoints[:0]
 	clear(r.prevAction)
 	clear(r.prevAxis)
