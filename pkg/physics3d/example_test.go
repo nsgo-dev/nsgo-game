@@ -172,3 +172,38 @@ func ExampleCompoundShape() {
 	// Output:
 	// mass=4 hit=true child=1
 }
+
+// An AeroSurface turns a cloth into a flag: drag and lift push each triangle by the wind relative to it, and seeded turbulence keeps it fluttering.
+func ExampleAeroSurface() {
+	sw := physics3d.NewSoftWorld()
+	flag := sw.AddCloth(physics3d.ClothConfig{
+		Origin:         physics3d.Vec3{Y: 2},
+		AxisU:          physics3d.Vec3{X: 1},
+		AxisV:          physics3d.Vec3{Y: -1},
+		Width:          1.5,
+		Height:         1,
+		Cols:           12,
+		Rows:           8,
+		TotalMass:      0.3,
+		BendCompliance: 5,
+	})
+	for row := 0; row <= flag.Rows; row++ {
+		sw.PinParticle(flag.Index(0, row))
+	}
+	sw.AeroSurfaces = append(sw.AeroSurfaces, physics3d.AeroSurface{
+		Triangles:           flag.Triangles(),
+		Wind:                physics3d.Vec3{X: 8}, // air velocity in m/s
+		Drag:                1,
+		Lift:                0.6,
+		Turbulence:          2,
+		TurbulenceFrequency: 1.5,
+		Seed:                7,
+	})
+	for range 10 * 60 {
+		sw.Step(time.Second / 60)
+	}
+	tip := sw.Particles[flag.Index(flag.Cols, flag.Rows/2)]
+	fmt.Printf("downwind=%v moving=%v after %v\n", tip.Pos.X > 1, tip.Vel.Len() > 0.05, sw.Elapsed.Round(time.Second))
+	// Output:
+	// downwind=true moving=true after 10s
+}

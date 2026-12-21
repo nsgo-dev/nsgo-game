@@ -1211,7 +1211,7 @@
           "minimum": 1
         },
         "wind": {
-          "description": "Constant world-space wind acceleration [x, y, z] in meters per second squared.",
+          "description": "World-space wind [x, y, z]: a constant acceleration in meters per second squared, or the air velocity in meters per second when drag or lift is positive.",
           "type": "array",
           "default": [
             0,
@@ -1223,6 +1223,42 @@
           "items": {
             "type": "number"
           }
+        },
+        "drag": {
+          "description": "Aerodynamic drag coefficient (>= 0). When drag or lift is positive, each triangle is pushed along its normal by the wind relative to its own velocity, so a sheet facing the wind gets more force than one edge-on to it.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "lift": {
+          "description": "Aerodynamic lift coefficient (>= 0) for the force across the relative wind.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "turbulence": {
+          "description": "Largest per-axis gust added to wind, in wind's units (>= 0; 0 disables gusts).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "turbulenceFrequency": {
+          "description": "Typical gust frequency in Hz (> 0).",
+          "type": "number",
+          "default": 1,
+          "exclusiveMinimum": 0
+        },
+        "seed": {
+          "description": "Gust pattern seed (>= 0).",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0
+        },
+        "damping": {
+          "description": "Linear velocity damping per second for this sheet (>= 0).",
+          "type": "number",
+          "default": 0.02,
+          "minimum": 0
         },
         "rate": {
           "description": "Fixed simulation step rate in Hz (> 0).",

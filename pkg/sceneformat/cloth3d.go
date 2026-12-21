@@ -26,6 +26,10 @@ const (
 	DefaultCloth3DBendCompliance = 0.01
 	// DefaultCloth3DFriction is the default Coulomb friction coefficient for cloth3d.
 	DefaultCloth3DFriction = 0.4
+	// DefaultCloth3DDamping is the default linear velocity damping per second for cloth3d, matching physics3d.NewSoftWorld.
+	DefaultCloth3DDamping = 0.02
+	// DefaultCloth3DTurbulenceFrequency is the default cloth3d gust frequency in Hz.
+	DefaultCloth3DTurbulenceFrequency = 1.0
 )
 
 var cloth3DPinNames = []string{
@@ -70,7 +74,13 @@ func Cloth3DComponent() ComponentType {
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this cloth collides with (empty matches all)."},
 			{Name: "substeps", Kind: FieldInt, Default: physics3d.DefaultSoftSubsteps, Min: Float64(1), Step: 1, Doc: "XPBD substeps per simulation step (>= 1)."},
 			{Name: "iterations", Kind: FieldInt, Default: physics3d.DefaultSoftIterations, Min: Float64(1), Step: 1, Doc: "XPBD constraint solver iterations per substep (>= 1)."},
-			{Name: "wind", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "Constant world-space wind acceleration [x, y, z] in meters per second squared."},
+			{Name: "wind", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "World-space wind [x, y, z]: a constant acceleration in meters per second squared, or the air velocity in meters per second when drag or lift is positive."},
+			{Name: "drag", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.1, Doc: "Aerodynamic drag coefficient (>= 0). When drag or lift is positive, each triangle is pushed along its normal by the wind relative to its own velocity, so a sheet facing the wind gets more force than one edge-on to it."},
+			{Name: "lift", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.1, Doc: "Aerodynamic lift coefficient (>= 0) for the force across the relative wind."},
+			{Name: "turbulence", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.1, Doc: "Largest per-axis gust added to wind, in wind's units (>= 0; 0 disables gusts)."},
+			{Name: "turbulenceFrequency", Kind: FieldFloat, Default: DefaultCloth3DTurbulenceFrequency, ExclusiveMin: Float64(0), Step: 0.1, Doc: "Typical gust frequency in Hz (> 0)."},
+			{Name: "seed", Kind: FieldInt, Default: 0, Min: Float64(0), Step: 1, Doc: "Gust pattern seed (>= 0)."},
+			{Name: "damping", Kind: FieldFloat, Default: DefaultCloth3DDamping, Min: Float64(0), Step: 0.01, Doc: "Linear velocity damping per second for this sheet (>= 0)."},
 			{Name: "rate", Kind: FieldFloat, Default: DefaultCloth3DRate, ExclusiveMin: Float64(0), Step: 1, Doc: "Fixed simulation step rate in Hz (> 0)."},
 		},
 	}
@@ -95,8 +105,15 @@ type Cloth3DConfig struct {
 	Mask              physics3d.LayerMask
 	Substeps          int
 	Iterations        int
-	Wind              physics3d.Vec3
-	Rate              float64
+	// Wind is an acceleration in m/s², or the air velocity in m/s when drag or lift is positive.
+	Wind                physics3d.Vec3
+	Drag                float32
+	Lift                float32
+	Turbulence          float32
+	TurbulenceFrequency float32
+	Seed                uint64
+	Damping             float32
+	Rate                float64
 }
 
 // ResolveCloth3D validates and resolves raw (the map stored under ObjectDoc.Components["cloth3d"])
@@ -145,6 +162,26 @@ func ResolveCloth3D(objID string, raw any, layers *PhysicsLayerTable) (Cloth3DCo
 	if err != nil {
 		return Cloth3DConfig{}, err
 	}
+	drag, err := clothFloat32Field(objID, "drag", resolved["drag"].(float64), false)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	lift, err := clothFloat32Field(objID, "lift", resolved["lift"].(float64), false)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	turbulence, err := clothFloat32Field(objID, "turbulence", resolved["turbulence"].(float64), false)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	turbulenceFrequency, err := clothFloat32Field(objID, "turbulenceFrequency", resolved["turbulenceFrequency"].(float64), true)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	damping, err := clothFloat32Field(objID, "damping", resolved["damping"].(float64), false)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
 	return Cloth3DConfig{
 		Width:             width,
 		Height:            height,
@@ -170,7 +207,13 @@ func ResolveCloth3D(objID string, raw any, layers *PhysicsLayerTable) (Cloth3DCo
 			Y: float32(wind[1]),
 			Z: float32(wind[2]),
 		},
-		Rate: resolved["rate"].(float64),
+		Drag:                drag,
+		Lift:                lift,
+		Turbulence:          turbulence,
+		TurbulenceFrequency: turbulenceFrequency,
+		Seed:                uint64(resolved["seed"].(int)),
+		Damping:             damping,
+		Rate:                resolved["rate"].(float64),
 	}, nil
 }
 

@@ -157,6 +157,41 @@ func TestCloth3DReproParseResolveAndRoundTrip(t *testing.T) {
 		if cfg.Friction != 0.4 || cfg.Substeps != physics3d.DefaultSoftSubsteps || cfg.Iterations != physics3d.DefaultSoftIterations || cfg.Rate != 60 {
 			t.Fatalf("tuning = %+v", cfg)
 		}
+		if cfg.Damping != physics3d.NewSoftWorld().Damping || cfg.Drag != 0 || cfg.Lift != 0 || cfg.Turbulence != 0 || cfg.TurbulenceFrequency != 1 || cfg.Seed != 0 {
+			t.Fatalf("wind and damping defaults = %+v", cfg)
+		}
+	}
+}
+
+func TestCloth3DAerodynamicFieldsResolveAndRoundTrip(t *testing.T) {
+	src := strings.Replace(clothDrapeReproYAML, "            friction: 0.4\n", "            friction: 0.4\n            wind: [4, 0, -1]\n            drag: 1.1\n            lift: 0.3\n            turbulence: 2.5\n            turbulenceFrequency: 0.75\n            seed: 9\n            damping: 1.5\n", 1)
+	doc, err := sceneformat.ParseWith([]byte(src), sceneformat.ParseOptions{File: "scenes/flag.scene.yaml", Components: sceneformat.PhysicsComponentRegistry()})
+	if err != nil {
+		t.Fatalf("ParseWith: %v", err)
+	}
+	out, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	for _, line := range []string{"drag: 1.1", "lift: 0.3", "turbulence: 2.5", "turbulenceFrequency: 0.75", "seed: 9", "damping: 1.5"} {
+		if !bytes.Contains(out, []byte(line)) {
+			t.Fatalf("encoded scene lost %q:\n%s", line, out)
+		}
+	}
+	schema, err := sceneformat.SceneSchema(nil)
+	if err != nil {
+		t.Fatalf("SceneSchema: %v", err)
+	}
+	if err := schema.ValidateYAML([]byte(src)); err != nil {
+		t.Fatalf("SceneSchema rejected the aerodynamic cloth: %v", err)
+	}
+	sheet := doc.Layers[0].Objects[4]
+	cfg, err := sceneformat.ResolveCloth3D(sheet.ID, sheet.Components[sceneformat.Cloth3DComponentName], nil)
+	if err != nil {
+		t.Fatalf("ResolveCloth3D: %v", err)
+	}
+	if cfg.Wind != (physics3d.Vec3{X: 4, Z: -1}) || cfg.Drag != 1.1 || cfg.Lift != 0.3 || cfg.Turbulence != 2.5 || cfg.TurbulenceFrequency != 0.75 || cfg.Seed != 9 || cfg.Damping != 1.5 {
+		t.Fatalf("resolved = %+v", cfg)
 	}
 }
 
@@ -268,6 +303,48 @@ func TestCloth3DValidationReturnsLoadErrWithFileLineColumn(t *testing.T) {
 			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            friction: -0.2\n",
 			wantLine: 8,
 			wantSub:  "below the minimum 0",
+		},
+		{
+			name:     "drag negative",
+			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            drag: -1\n",
+			wantLine: 8,
+			wantSub:  "below the minimum 0",
+		},
+		{
+			name:     "lift negative",
+			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            lift: -0.5\n",
+			wantLine: 8,
+			wantSub:  "below the minimum 0",
+		},
+		{
+			name:     "turbulence negative",
+			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            turbulence: -1\n",
+			wantLine: 8,
+			wantSub:  "below the minimum 0",
+		},
+		{
+			name:     "turbulenceFrequency zero",
+			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            turbulenceFrequency: 0\n",
+			wantLine: 8,
+			wantSub:  "greater than 0",
+		},
+		{
+			name:     "seed negative",
+			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            seed: -1\n",
+			wantLine: 8,
+			wantSub:  "below the minimum 0",
+		},
+		{
+			name:     "damping negative",
+			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            damping: -0.1\n",
+			wantLine: 8,
+			wantSub:  "below the minimum 0",
+		},
+		{
+			name:     "drag overflows float32",
+			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            drag: 1e300\n",
+			wantLine: 8,
+			wantSub:  "overflows float32",
 		},
 		{
 			name:     "substeps below min",

@@ -22,6 +22,7 @@ type Particle struct {
 	PrevPos     Vec3
 	Wind        Vec3 // Extra acceleration for this particle in addition to SoftWorld.Wind.
 	Vel         Vec3
+	Damping     float32 // Extra linear damping per second for this particle in addition to SoftWorld.Damping.
 	InvMass     float32
 	Radius      float32
 	Friction    float32
@@ -310,6 +311,11 @@ type SoftWorld struct {
 	Damping    float32
 	Substeps   int
 	Iterations int
+
+	// AeroSurfaces exposes triangle surfaces to wind with drag, lift and seeded turbulence.
+	AeroSurfaces []AeroSurface
+	// Elapsed is the simulated time Step has advanced. AeroSurface turbulence samples it, so restore it together with the particles to replay a run.
+	Elapsed time.Duration
 
 	// SelfContact separates positive-radius particles unless they share a bilateral distance constraint. Disabled by default.
 	SelfContact bool
@@ -935,6 +941,14 @@ type collisionHit3D struct {
 	rest   float64
 }
 
+// softDampFactor returns the per-substep velocity scale for linear damping d per second, or 1 when d is not positive.
+func softDampFactor(d, h float64) float64 {
+	if d > 0 {
+		return 1.0 / (1.0 + float64(d*h))
+	}
+	return 1.0
+}
+
 // Step advances the 3D XPBD particle and constraint simulation by dt deterministically.
 // Call this on the fixed game loop after World.Step(dt) so two-way rigid attachments stay
 // synchronized without over-stretching.
@@ -1047,10 +1061,22 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 	}
 
 	extAccel := toVec3d(sw.Gravity).add(toVec3d(sw.Wind))
-	dampFactor := 1.0
-	if sw.Damping > 0 {
-		dampFactor = 1.0 / (1.0 + float64(float64(sw.Damping)*h))
+	dampFactor := softDampFactor(float64(sw.Damping), h)
+	// Particles with their own Damping get a factor of their own; the rest share dampFactor.
+	var particleDamp []float64
+	for i := range sw.Particles {
+		if sw.Particles[i].Damping == 0 {
+			continue
+		}
+		if particleDamp == nil {
+			particleDamp = make([]float64, len(sw.Particles))
+			for k := range particleDamp {
+				particleDamp[k] = dampFactor
+			}
+		}
+		particleDamp[i] = softDampFactor(float64(sw.Damping)+float64(sw.Particles[i].Damping), h)
 	}
+	aero := newAeroStep(sw)
 
 	surface := newSurfaceContacts(sw)
 	var contacts softContacts
@@ -1161,6 +1187,9 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 
 		// Contact bias can modify prev during a solve. Preserve the true substep origin for mesh sweeps.
 		copy(surface.start, pos)
+		if aero != nil {
+			aero.accumulate(sw, pos, vel, h)
+		}
 		// Predict particle positions.
 		predictRange := func(lo, hi int) {
 			for i := lo; i < hi; i++ {
@@ -1180,7 +1209,14 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 				}
 				w := p.effectiveInvMass()
 				accel := extAccel.add(toVec3d(p.Wind)).add(p.force.scale(w))
-				vel[i] = vel[i].add(accel.scale(h)).scale(dampFactor)
+				if aero != nil {
+					accel = accel.add(aero.accel[i])
+				}
+				damp := dampFactor
+				if particleDamp != nil {
+					damp = particleDamp[i]
+				}
+				vel[i] = vel[i].add(accel.scale(h)).scale(damp)
 				preHitVel[i] = vel[i]
 				pos[i] = pos[i].add(vel[i].scale(h))
 			}
@@ -1386,6 +1422,7 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 	} else {
 		writeRange(0, len(sw.Particles))
 	}
+	sw.Elapsed += dt
 
 	// Write back two-way coupled rigid bodies and save pose history.
 	invDt := 1.0 / dtSec
