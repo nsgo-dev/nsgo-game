@@ -54,6 +54,8 @@ func sceneShaderVariants(t *testing.T) map[string]string {
 		"terrain depth prepass":      terrainDepthPrepassWGSL,
 		"foliage depth prepass":      foliageDepthPrepassWGSL,
 		"foliage depth mask prepass": foliageDepthMaskPrepassWGSL,
+		"foliage shadow solid":       foliageShadowSolidWGSL,
+		"foliage shadow mask":        foliageShadowMaskWGSL,
 		"lightmap":                   render3d.PBRLightmapWGSL(),
 		"lightmap linear":            render3d.PBRLightmapLinearWGSL(),
 		"lightmap colored":           render3d.PBRLightmapColoredWGSL(),

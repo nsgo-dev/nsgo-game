@@ -2728,27 +2728,49 @@ func (r *Renderer) worldBounds() (math3d.AABB, bool) {
 			if fl == nil || fl.Field == nil {
 				continue
 			}
-			if fb := fl.Field.Bounds(); !fb.Empty() {
-				b = b.Union(fb)
+			swayPad := foliageSwayPad(fl.Field.Layer, r.foliageWind)
+			if fb := fl.Field.Bounds(); !fb.Empty() && aabbFinite(fb) {
+				if swayPad > 0 {
+					fb.Min.X -= swayPad
+					fb.Max.X += swayPad
+					fb.Min.Z -= swayPad
+					fb.Max.Z += swayPad
+				}
+				if aabbFinite(fb) {
+					b = b.Union(fb)
+				}
 			}
 			if len(fl.Field.Layer.Instances) > 0 {
 				rad := fl.Field.Layer.BoundingRadius
-				if rad <= 0 {
+				if !isFinite32(rad) || rad <= 0 {
 					rad = fl.defaultRadius
 				}
-				if rad <= 0 {
+				if !isFinite32(rad) || rad <= 0 {
 					rad = 1
 				}
 				for _, inst := range fl.Field.Layer.Instances {
-					if y, ok := t.Heightmap.HeightAt(inst.Position[0], inst.Position[1]); ok {
+					if !isFinite32(inst.Position[0]) || !isFinite32(inst.Position[1]) {
+						continue
+					}
+					if y, ok := t.Heightmap.HeightAt(inst.Position[0], inst.Position[1]); ok && isFinite32(y) {
 						s := inst.Scale
-						if s <= 0 {
+						if !isFinite32(s) || s <= 0 {
 							s = 1
 						}
 						radS := s * rad
+						if !isFinite32(radS) {
+							continue
+						}
+						padXZ := radS + swayPad
+						if !isFinite32(padXZ) {
+							padXZ = radS
+						}
 						p := math3d.Vec3{X: inst.Position[0], Y: y, Z: inst.Position[1]}
-						pad := math3d.Vec3{X: radS, Y: radS, Z: radS}
-						b = b.ExpandPoint(p.Sub(pad)).ExpandPoint(p.Add(pad))
+						pad := math3d.Vec3{X: padXZ, Y: radS, Z: padXZ}
+						lo, hi := p.Sub(pad), p.Add(pad)
+						if aabbFinite(math3d.AABB{Min: lo, Max: hi}) {
+							b = b.ExpandPoint(lo).ExpandPoint(hi)
+						}
 					}
 				}
 			}

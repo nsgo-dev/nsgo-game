@@ -710,6 +710,128 @@ func (f *FoliageField) CollectVisible(
 	return out
 }
 
+// CollectOutsideFrustum appends scattered instances within effective draw
+// distance of camPos (honoring quality.DensityScale and Fade) that lie outside
+// frustum into out, preserving existing elements already in out.
+//
+// Callers rendering shadows can call CollectVisible followed by
+// CollectOutsideFrustum into the same slice so main-pass draws consume
+// out[:visibleCount] and shadow passes consume out[:len(out)] from one
+// InstanceBuffer without duplicating any in-frustum instance.
+func (f *FoliageField) CollectOutsideFrustum(
+	camPos math3d.Vec3,
+	frustum math3d.Frustum,
+	quality QualityProfile,
+	out []FoliageInstance,
+) []FoliageInstance {
+	if f == nil || len(f.chunks) == 0 {
+		return out
+	}
+
+	densityScale := math3d.Clamp(quality.DensityScale, 0, 1)
+	if densityScale <= 0 {
+		return out
+	}
+
+	maxDist := effectiveMaxDistance(quality.MaxDistance, f.Layer.BaseMaxDistance)
+	hasMaxDist := maxDist > 0
+	maxDistSq := maxDist * maxDist
+
+	fadeRatio := math3d.Clamp(quality.FadeStartRatio, 0, 1)
+	fadeStart := maxDist * fadeRatio
+	fadeStartSq := fadeStart * fadeStart
+	fadeSpan := maxDist - fadeStart
+	invFadeSpan := float32(0)
+	if fadeSpan > 1e-6 {
+		invFadeSpan = 1 / fadeSpan
+	}
+
+	planes := frustum.Planes
+	transforms := f.transforms
+
+	for i := range f.chunks {
+		ch := &f.chunks[i]
+
+		var fullyInsideFade bool
+		if hasMaxDist {
+			minD2, maxD2 := aabbMinMaxDistSq(ch.bounds, camPos)
+			if minD2 > maxDistSq {
+				continue
+			}
+			fullyInsideFade = maxD2 <= fadeStartSq
+		} else {
+			fullyInsideFade = true
+		}
+
+		rel := classifyAABBFrustum(planes, ch.bounds)
+		if rel == frustumInside {
+			// Every instance in this chunk was already emitted by CollectVisible.
+			continue
+		}
+
+		limit := ch.count
+		if densityScale < 1 {
+			limit = int(float32(ch.count)*densityScale + 0.5)
+			if limit <= 0 {
+				continue
+			}
+			if limit > ch.count {
+				limit = ch.count
+			}
+		}
+
+		chunkSlice := transforms[ch.start : ch.start+limit]
+		chunkRadii := f.radii[ch.start : ch.start+limit]
+		chunkPhases := f.phases[ch.start : ch.start+limit]
+
+		// Fast path: entire chunk is outside the frustum and inside fade start distance.
+		if rel == frustumOutside && fullyInsideFade {
+			for j := range chunkSlice {
+				out = append(out, FoliageInstance{
+					Transform: chunkSlice[j],
+					Fade:      1,
+					Phase:     chunkPhases[j],
+				})
+			}
+			continue
+		}
+
+		for j := range chunkSlice {
+			m := &chunkSlice[j]
+			r := chunkRadii[j]
+			px, py, pz := m[12], m[13], m[14]
+
+			fade := float32(1)
+			if hasMaxDist {
+				dx := px - camPos.X
+				dy := py - camPos.Y
+				dz := pz - camPos.Z
+				reach := float32(0)
+				if f.sphereDist {
+					reach = r
+				}
+				var ok bool
+				fade, ok = instanceFade(dx*dx+dy*dy+dz*dz, reach, maxDist, fadeStart, invFadeSpan)
+				if !ok {
+					continue
+				}
+			}
+
+			if rel == frustumIntersect && sphereInFrustumPlanes(planes, px, py, pz, -r) {
+				// Already emitted by CollectVisible.
+				continue
+			}
+			out = append(out, FoliageInstance{
+				Transform: *m,
+				Fade:      fade,
+				Phase:     chunkPhases[j],
+			})
+		}
+	}
+
+	return out
+}
+
 // instanceFade returns the fade of an instance whose pivot is sqrt(d2) from the camera and whose bounding sphere has radius r, measuring from the sphere's nearest point, and whether it is within maxDist at all.
 func instanceFade(d2, r, maxDist, fadeStart, invFadeSpan float32) (float32, bool) {
 	reach := maxDist + r

@@ -1,8 +1,13 @@
 package scenemodel_test
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"testing"
 	"testing/fstest"
@@ -114,19 +119,21 @@ func countGreenPixels(img *image.RGBA, yMin, yMax int) (count int, sumX float64)
 }
 
 // TestFoliageBayerDistanceFadeDither verifies that world3d.FoliageInstance.Fade
-// is wired through InstanceBuffer custom attributes into Bayer 4x4 screen-door
-// dithering on both full GPU and NoGPUCompute profiles: Fade=1 never discards,
-// Fade≈0.5 dissolves cleanly to strictly fewer pixels than Fade=1 and strictly
-// more than Fade≈0, and Fade≈0 discards completely.
+// is wired through InstanceBuffer custom attributes into GPU Bayer 4x4 screen-door
+// dithering on both full GPU and NoGPUCompute profiles:
+//   - midQ keeps the exact same uploaded instance count as fullQ (proving GPU
+//     Bayer discard rather than CPU culling) while reducing lit pixels.
+//   - tinyFadeQ uploads instances with 0 < Fade < 0.03 (< 0.5/16) and proves the
+//     GPU Bayer fragment discard removes 100% of pixels.
 func TestFoliageBayerDistanceFadeDither(t *testing.T) {
 	const w, h = 64, 64
-	hmPNG := flatTerrainHeightmapPNG(t, 9, 1)
+	hmPNG := flatTerrainHeightmapPNG(t, 3, 1)
 
 	terrainYAML := `version: 1
 name: FadeMeadow
 cellSize: 1
 heightScale: 1
-origin: [-4, 0, -4]
+origin: [-1, 0, -1]
 heightmap: worlds/flat.png
 layers:
   - name: ground
@@ -135,10 +142,11 @@ foliage:
   - name: grass
     mesh: models/blade.obj
     material: materials/grass.material.yaml
-    density: 0.4
+    density: 3.0
     minScale: 1.4
     maxScale: 1.4
     baseMaxDistance: 100
+    boundingRadius: 0.5
     seed: 13
 `
 	fsys := fstest.MapFS{
@@ -165,32 +173,73 @@ layers:
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 1.2, Z: 10}, math3d.DegToRad(45), float32(w)/float32(h), 0.1, 100)
 	cam.LookAt(math3d.Vec3{X: 0, Y: 0.8, Z: 0}, math3d.Vec3Up())
 
-	// Pick quality profiles around the camera distance (~6..14 m across [-4, 4] with scaled bounding radius ~2.8 m):
+	// All instances sit within [-1, 1]^2 at sphere distance ~8.3..10.4 m from camPos (0, 1.2, 10):
 	//   - fullQ: every instance at Fade=1.0
-	//   - midQ: instances dissolve across the Bayer 4x4 fade band
-	//   - zeroQ: MaxDistance=2.0 places every instance's bounding sphere beyond MaxDistance (0 pixels)
+	//   - midQ: MaxDistance=14, FadeStart=7 -> EVERY instance stays uploaded (same count as fullQ!)
+	//     with Fade strictly inside (0.1, 0.9), proving pixel reduction comes purely from GPU Bayer dithering.
 	fullQ := world3d.QualityProfile{DensityScale: 1, MaxDistance: 50, FadeStartRatio: 0.8}
-	midQ := world3d.QualityProfile{DensityScale: 1, MaxDistance: 10.5, FadeStartRatio: 0.5}
-	zeroQ := world3d.QualityProfile{DensityScale: 1, MaxDistance: 2.0, FadeStartRatio: 0.5}
+	midQ := world3d.QualityProfile{DensityScale: 1, MaxDistance: 14.0, FadeStartRatio: 0.5}
 
-	runCheck := func(t *testing.T, name string, renderFn func(q world3d.QualityProfile) *image.RGBA) {
+	// Compute tinyFadeQ from the field so at least one instance is uploaded with 0 < Fade < 0.025 (< 0.5/16).
+	buildTinyQ := func(field *world3d.FoliageField) world3d.QualityProfile {
+		visAll := field.CollectVisible(cam.Pos, math3d.FrustumFromMat4(cam.ViewProj()), fullQ, nil)
+		minDist := float32(1e9)
+		for _, inst := range visAll {
+			p := math3d.Vec3{X: inst.Transform[12], Y: inst.Transform[13], Z: inst.Transform[14]}
+			d := p.Sub(cam.Pos).Len() - 0.5*1.4
+			if d < minDist {
+				minDist = d
+			}
+		}
+		// Place minDist at 93% through a 2 m fade span so smoothstep fade is ~0.014 < 0.03125 (0.5/16).
+		return world3d.QualityProfile{DensityScale: 1, MaxDistance: minDist + 0.14, FadeStartRatio: (minDist - 1.86) / (minDist + 0.14)}
+	}
+
+	runCheck := func(t *testing.T, name string, field *world3d.FoliageField, renderFn func(q world3d.QualityProfile) *image.RGBA) {
 		t.Helper()
+		frustum := math3d.FrustumFromMat4(cam.ViewProj())
+		visFull := field.CollectVisible(cam.Pos, frustum, fullQ, nil)
+		visMid := field.CollectVisible(cam.Pos, frustum, midQ, nil)
+		tinyQ := buildTinyQ(field)
+		visTiny := field.CollectVisible(cam.Pos, frustum, tinyQ, nil)
+
+		if len(visFull) == 0 || len(visMid) != len(visFull) {
+			t.Fatalf("%s: expected equal uploaded instance count for fullQ (%d) and midQ (%d) to isolate GPU Bayer discard", name, len(visFull), len(visMid))
+		}
+		partialCount := 0
+		for _, inst := range visMid {
+			if inst.Fade > 0.1 && inst.Fade < 0.9 {
+				partialCount++
+			}
+		}
+		if partialCount == 0 {
+			t.Fatalf("%s: midQ produced 0 instances in (0.1, 0.9) fade band", name)
+		}
+		if len(visTiny) == 0 {
+			t.Fatalf("%s: tinyQ produced 0 uploaded instances; want >0 uploaded with 0 < Fade < 0.03125", name)
+		}
+		for _, inst := range visTiny {
+			if inst.Fade <= 0 || inst.Fade >= 0.03125 {
+				t.Fatalf("%s: tinyQ instance Fade=%v, want in (0, 0.03125) to test GPU Bayer full discard", name, inst.Fade)
+			}
+		}
+
 		imgFull := renderFn(fullQ)
 		imgMid := renderFn(midQ)
-		imgZero := renderFn(zeroQ)
+		imgTiny := renderFn(tinyQ)
 
 		fullPx, _ := countGreenPixels(imgFull, 0, h)
 		midPx, _ := countGreenPixels(imgMid, 0, h)
-		zeroPx, _ := countGreenPixels(imgZero, 0, h)
+		tinyPx, _ := countGreenPixels(imgTiny, 0, h)
 
 		if fullPx < 100 {
 			t.Fatalf("%s: expected >= 100 green foliage pixels at Fade=1, got %d", name, fullPx)
 		}
-		if midPx <= zeroPx || midPx >= fullPx {
-			t.Fatalf("%s: Bayer dither fade failed: fullPx=%d midPx=%d zeroPx=%d (want zeroPx < midPx < fullPx)", name, fullPx, midPx, zeroPx)
+		if midPx <= tinyPx || midPx >= fullPx {
+			t.Fatalf("%s: GPU Bayer dither fade failed (equal %d instances uploaded): fullPx=%d midPx=%d tinyPx=%d", name, len(visFull), fullPx, midPx, tinyPx)
 		}
-		if zeroPx != 0 {
-			t.Fatalf("%s: expected 0 green pixels beyond MaxDistance, got %d", name, zeroPx)
+		if tinyPx != 0 {
+			t.Fatalf("%s: expected 0 green pixels when all %d uploaded instances have Fade < 0.5/16, got %d", name, len(visTiny), tinyPx)
 		}
 	}
 
@@ -204,17 +253,6 @@ layers:
 		if tr == nil || len(tr.Foliage) != 1 || tr.Foliage[0].Field.TotalCount() == 0 {
 			t.Fatalf("expected scattered foliage layer, got %+v", tr)
 		}
-		// Verify midQ actually yields intermediate Fade values in (0, 1).
-		vis := tr.Foliage[0].Field.CollectVisible(cam.Pos, math3d.FrustumFromMat4(cam.ViewProj()), midQ, nil)
-		partialCount := 0
-		for _, inst := range vis {
-			if inst.Fade > 0.05 && inst.Fade < 0.95 {
-				partialCount++
-			}
-		}
-		if partialCount == 0 {
-			t.Fatalf("midQ produced 0 instances in (0.05, 0.95) fade band (visible=%d)", len(vis))
-		}
 
 		sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
 		t.Cleanup(sr.Close)
@@ -227,7 +265,7 @@ layers:
 		}
 		t.Cleanup(func() { _ = r.Close() })
 
-		runCheck(t, "software", func(q world3d.QualityProfile) *image.RGBA {
+		runCheck(t, "software", tr.Foliage[0].Field, func(q world3d.QualityProfile) *image.RGBA {
 			tr.Foliage[0].Quality = q
 			return renderSoftFrame(t, sr, r, cam, core.RGB(0x000000))
 		})
@@ -282,7 +320,7 @@ layers:
 		if initErr != nil {
 			t.Fatalf("NewRenderer: %v", initErr)
 		}
-		runCheck(t, "no-gpu-compute", func(q world3d.QualityProfile) *image.RGBA {
+		runCheck(t, "no-gpu-compute", tr.Foliage[0].Field, func(q world3d.QualityProfile) *image.RGBA {
 			tr.Foliage[0].Quality = q
 			app.Advance(16 * time.Millisecond)
 			shot, err := app.GPUReadPixels("id:fade-view")
@@ -787,3 +825,831 @@ layers:
 
 // Compile-time check that FoliageWind and FoliageInteractor stay usable as value types.
 var _ = render3d.InstanceStride
+
+// buildMultiPartFoliageGLTF builds an embedded glTF with:
+//   - node 0 ("trunk"): vertical quad y in [0, 1.0], identity transform
+//   - node 1 ("canopy"): horizontal/rotated local quad whose vertices live in local XY/XZ
+//     with rotation [-90° around X] and translation [0, 1.0, 0] (mapping local +Z in [0, 1.0]
+//     to instance +Y in [1.0, 2.0]) so local_pos.y == 0 on every canopy vertex while inst_y spans [1, 2]!
+func buildMultiPartFoliageGLTF(t *testing.T) []byte {
+	t.Helper()
+	var bin bytes.Buffer
+	writeFloats := func(vals ...float32) (offset, length int) {
+		offset = bin.Len()
+		for _, v := range vals {
+			_ = binary.Write(&bin, binary.LittleEndian, v)
+		}
+		return offset, bin.Len() - offset
+	}
+	writeU16 := func(vals ...uint16) (offset, length int) {
+		offset = bin.Len()
+		for _, v := range vals {
+			_ = binary.Write(&bin, binary.LittleEndian, v)
+		}
+		for bin.Len()%4 != 0 {
+			bin.WriteByte(0)
+		}
+		return offset, len(vals) * 2
+	}
+
+	// Trunk mesh: x in [-0.3, 0.3], y in [0.0, 1.0], z = 0
+	tPosOff, tPosLen := writeFloats(
+		-0.3, 0.0, 0.0,
+		0.3, 0.0, 0.0,
+		0.3, 1.0, 0.0,
+		-0.3, 1.0, 0.0,
+	)
+	tNormOff, tNormLen := writeFloats(
+		0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1,
+	)
+	tIdxOff, tIdxLen := writeU16(0, 1, 2, 0, 2, 3)
+
+	// Canopy mesh: authored flat in XZ (y == 0 everywhere, z in [0, -1]) and rotated +90 deg around X
+	// so RotateX(+90°) maps (x, 0, -u) -> (x, +u, 0), translated to y = 1.0 -> instance Y spans [1.0, 2.0]!
+	cPosOff, cPosLen := writeFloats(
+		-0.3, 0.0, 0.0,
+		0.3, 0.0, 0.0,
+		0.3, 0.0, -1.0,
+		-0.3, 0.0, -1.0,
+	)
+	cNormOff, cNormLen := writeFloats(
+		0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0,
+	)
+	cIdxOff, cIdxLen := writeU16(0, 1, 2, 0, 2, 3)
+
+	// Quaternion for +90 deg around +X: (sin(pi/4), 0, 0, cos(pi/4)).
+	s := float32(math.Sqrt2 * 0.5)
+	doc := map[string]any{
+		"asset": map[string]any{"version": "2.0"},
+		"scene": 0,
+		"scenes": []any{
+			map[string]any{"nodes": []int{0, 1}},
+		},
+		"nodes": []any{
+			map[string]any{"name": "trunk", "mesh": 0},
+			map[string]any{
+				"name":        "canopy",
+				"mesh":        1,
+				"translation": []float32{0, 1.0, 0},
+				"rotation":    []float32{s, 0, 0, s},
+			},
+		},
+		"meshes": []any{
+			map[string]any{"name": "trunk_mesh", "primitives": []any{map[string]any{
+				"attributes": map[string]any{"POSITION": 0, "NORMAL": 1},
+				"indices":    2,
+			}}},
+			map[string]any{"name": "canopy_mesh", "primitives": []any{map[string]any{
+				"attributes": map[string]any{"POSITION": 3, "NORMAL": 4},
+				"indices":    5,
+			}}},
+		},
+		"buffers": []any{map[string]any{
+			"byteLength": bin.Len(),
+			"uri":        "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(bin.Bytes()),
+		}},
+		"bufferViews": []any{
+			map[string]any{"buffer": 0, "byteOffset": tPosOff, "byteLength": tPosLen},
+			map[string]any{"buffer": 0, "byteOffset": tNormOff, "byteLength": tNormLen},
+			map[string]any{"buffer": 0, "byteOffset": tIdxOff, "byteLength": tIdxLen},
+			map[string]any{"buffer": 0, "byteOffset": cPosOff, "byteLength": cPosLen},
+			map[string]any{"buffer": 0, "byteOffset": cNormOff, "byteLength": cNormLen},
+			map[string]any{"buffer": 0, "byteOffset": cIdxOff, "byteLength": cIdxLen},
+		},
+		"accessors": []any{
+			map[string]any{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": []float32{-0.3, 0, 0}, "max": []float32{0.3, 1, 0}},
+			map[string]any{"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"},
+			map[string]any{"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"},
+			map[string]any{"bufferView": 3, "componentType": 5126, "count": 4, "type": "VEC3", "min": []float32{-0.3, 0, -1}, "max": []float32{0.3, 0, 0}},
+			map[string]any{"bufferView": 4, "componentType": 5126, "count": 4, "type": "VEC3"},
+			map[string]any{"bufferView": 5, "componentType": 5123, "count": 6, "type": "SCALAR"},
+		},
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("json.Marshal glTF: %v", err)
+	}
+	return raw
+}
+
+// TestFoliageMultiPartTransformedGLTFDeformation verifies that multi-part glTF
+// foliage with translated/rotated child nodes (where the canopy has local_pos.y == 0
+// everywhere and relies on LocalMatrix for instance Y in [1, 2]) computes
+// layerMaxY across all parts and keeps trunk and canopy seamlessly joined under wind sway.
+func TestFoliageMultiPartTransformedGLTFDeformation(t *testing.T) {
+	const w, h = 64, 64
+	hmPNG := flatTerrainHeightmapPNG(t, 5, 1)
+	gltfBytes := buildMultiPartFoliageGLTF(t)
+
+	terrainYAML := `version: 1
+name: MultiPartTree
+cellSize: 1
+heightScale: 1
+origin: [-2, 0, -2]
+heightmap: worlds/flat.png
+layers:
+  - name: ground
+    color: [0.05, 0.05, 0.05]
+foliage:
+  - name: tree
+    mesh: models/tree.gltf
+    material: materials/tree.material.yaml
+    density: 0.0001
+    seed: 1
+    wind:
+      direction: [1, 0]
+      speed: 2.0
+      strength: 1.0
+      gustFrequency: 1.5
+      gustScale: 0.5
+      gustStrength: 0.5
+      heightExponent: 1.0
+    instances:
+      - position: [0, 0]
+        scale: 1
+`
+	fsys := fstest.MapFS{
+		"worlds/flat.png":              {Data: hmPNG},
+		"worlds/tree.terrain.yaml":     {Data: []byte(terrainYAML)},
+		"models/tree.gltf":             {Data: gltfBytes},
+		"materials/tree.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: \"#20ee40\"\nroughness: 0.8\ndoubleSided: true\n")},
+	}
+	doc, err := sceneformat.Parse([]byte(`version: 4
+environment:
+  sky: {kind: color, color: "#000000"}
+  ambientColor: "#ffffff"
+  ambientIntensity: 1.0
+layers:
+  - name: world
+    objects:
+      - id: ground
+        terrain: worlds/tree.terrain.yaml
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	world := scene3d.NewScene()
+	built, err := scenemodel.Build(doc, world.Root(), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 1.0, Z: 5.5}, math3d.DegToRad(45), float32(w)/float32(h), 0.1, 50)
+	cam.LookAt(math3d.Vec3{X: 0, Y: 1.0, Z: 0}, math3d.Vec3Up())
+
+	// At t=0.8 (near wind peak), verify the rotated canopy (top third of image) sways
+	// strongly AND stays connected to the trunk top across the middle seam (y=1.0, center row).
+	r.SetFoliageWind(scenemodel.FoliageWind{Time: 0.8})
+	imgWind := renderSoftFrame(t, sr, r, cam, core.RGB(0x000000))
+
+	r.SetFoliageWind(scenemodel.FoliageWind{Time: 0, Strength: 0, GustStrength: 0, Override: true})
+	imgRest := renderSoftFrame(t, sr, r, cam, core.RGB(0x000000))
+
+	topRestCnt, topRestSum := countGreenPixels(imgRest, 0, h/3)
+	topWindCnt, topWindSum := countGreenPixels(imgWind, 0, h/3)
+	if topRestCnt < 8 || topWindCnt < 8 {
+		t.Fatalf("expected rotated canopy pixels rest=%d wind=%d", topRestCnt, topWindCnt)
+	}
+	topRestX := topRestSum / float64(topRestCnt)
+	topWindX := topWindSum / float64(topWindCnt)
+	if math.Abs(topWindX-topRestX) < 3.0 {
+		t.Fatalf("rotated canopy with local_pos.y==0 failed to sway via local_y_row: restX=%.2f windX=%.2f", topRestX, topWindX)
+	}
+
+	// Check continuity at the trunk/canopy seam around image center row (h/2): trunk top
+	// (rows h/2+1..h/2+4) and canopy bottom (rows h/2-4..h/2-1) must stay aligned horizontally.
+	aboveCnt, aboveSum := countGreenPixels(imgWind, h/2-4, h/2)
+	belowCnt, belowSum := countGreenPixels(imgWind, h/2, h/2+4)
+	if aboveCnt < 4 || belowCnt < 4 {
+		t.Fatalf("seam lost continuity under wind: aboveCnt=%d belowCnt=%d", aboveCnt, belowCnt)
+	}
+	aboveX := aboveSum / float64(aboveCnt)
+	belowX := belowSum / float64(belowCnt)
+	if math.Abs(aboveX-belowX) > 2.5 {
+		t.Fatalf("trunk/canopy tore apart at seam: canopyBottomX=%.2f trunkTopX=%.2f", aboveX, belowX)
+	}
+}
+
+// TestFoliageOffFrustumScatteredShadowCasting verifies that scattered (non-explicit)
+// foliage standing BEHIND the camera frustum still casts visible shadows onto the
+// ground in front of the camera without popping out when the camera turns away.
+func TestFoliageOffFrustumScatteredShadowCasting(t *testing.T) {
+	const w, h = 64, 64
+	hmPNG := flatTerrainHeightmapPNG(t, 13, 1)
+
+	// Density map that is white ONLY in the far +Z band (z in [3.5, 5.5], behind the camera at z=2.0).
+	dmImg := image.NewGray(image.Rect(0, 0, 12, 12))
+	for y := range 12 {
+		for x := range 12 {
+			// y=10..11 corresponds to z in [4.0, 6.0]; x=4..7 corresponds to x in [-2.0, 2.0].
+			if y >= 10 && x >= 4 && x <= 7 {
+				dmImg.SetGray(x, y, color.Gray{Y: 255})
+			}
+		}
+	}
+	dmPNG := encodePNG(t, dmImg)
+
+	makeBuilt := func(castShadows bool) *scenemodel.Built {
+		terrainYAML := fmt.Sprintf(`version: 1
+name: BehindCamShadow
+cellSize: 1
+heightScale: 1
+origin: [-6, 0, -6]
+heightmap: worlds/flat.png
+layers:
+  - name: floor
+    color: [0.85, 0.85, 0.85]
+    roughness: 0.9
+foliage:
+  - name: behind_trees
+    mesh: models/canopy.obj
+    material: materials/solid.material.yaml
+    densityMap: worlds/behind_density.png
+    density: 2.5
+    minScale: 1.5
+    maxScale: 1.5
+    baseMaxDistance: 30
+    boundingRadius: 1.5
+    castShadows: %v
+    seed: 5
+`, castShadows)
+		// Directional light pointing along -Z and -Y so canopies behind the camera (z ≈ 5, y = 2.25)
+		// project their shadows forward onto the visible floor in front of the camera (z ≈ -1..+1).
+		sceneYAML := `version: 4
+environment:
+  sky: {kind: color, color: "#000000"}
+  ambientIntensity: 0
+layers:
+  - name: world
+    objects:
+      - id: ground
+        terrain: worlds/shadow.terrain.yaml
+      - id: sun
+        rotX: -0.55
+        light: {kind: directional, intensity: 2.5, shadows: true}
+`
+		fsys := fstest.MapFS{
+			"worlds/flat.png":               {Data: hmPNG},
+			"worlds/behind_density.png":     {Data: dmPNG},
+			"worlds/shadow.terrain.yaml":    {Data: []byte(terrainYAML)},
+			"models/canopy.obj":             {Data: []byte(canopyCardOBJ)},
+			"materials/solid.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: \"#225522\"\nroughness: 0.8\ndoubleSided: true\n")},
+		}
+		doc, err := sceneformat.Parse([]byte(sceneYAML))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		world := scene3d.NewScene()
+		built, err := scenemodel.Build(doc, world.Root(), scenemodel.NewAssets(fsys))
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		return built
+	}
+
+	// Camera at z=2.0 looking strictly forward along -Z so every scattered tree at z>=4 is behind the camera.
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 1.8, Z: 2.0}, math3d.DegToRad(50), float32(w)/float32(h), 0.1, 40)
+	cam.LookAt(math3d.Vec3{X: 0, Y: 0.0, Z: -3.0}, math3d.Vec3Up())
+
+	builtOn := makeBuilt(true)
+	field := builtOn.Terrains["ground"].Foliage[0].Field
+	q := world3d.DefaultQualityProfile(world3d.QualityHigh)
+	frustum := math3d.FrustumFromMat4(cam.ViewProj())
+	visInFrustum := field.CollectVisible(cam.Pos, frustum, q, nil)
+	offFrustum := field.CollectOutsideFrustum(cam.Pos, frustum, q, nil)
+	if len(visInFrustum) != 0 {
+		t.Fatalf("expected 0 scattered instances inside camera frustum, got %d", len(visInFrustum))
+	}
+	if len(offFrustum) == 0 {
+		t.Fatal("expected >0 scattered instances behind the camera via CollectOutsideFrustum")
+	}
+
+	renderOne := func(b *scenemodel.Built) *image.RGBA {
+		sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		r, err := scenemodel.NewRenderer(nil, sr.Device(), b, scenemodel.RendererOptions{
+			ColorFormat:      gpu.FormatRGBA8Unorm,
+			DepthFormat:      gpu.FormatDepth24Plus,
+			ShadowResolution: 128,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		return renderSoftFrame(t, sr, r, cam, core.RGB(0x000000))
+	}
+
+	imgOn := renderOne(builtOn)
+	imgOff := renderOne(makeBuilt(false))
+
+	darkenedPixels := 0
+	for y := h / 2; y < h; y++ {
+		for x := range w {
+			a := imgOn.RGBAAt(x, y)
+			b := imgOff.RGBAAt(x, y)
+			sumOn := int(a.R) + int(a.G) + int(a.B)
+			sumOff := int(b.R) + int(b.G) + int(b.B)
+			if sumOff-sumOn > 100 {
+				darkenedPixels++
+			}
+		}
+	}
+	if darkenedPixels < 40 {
+		t.Fatalf("off-frustum scattered foliage behind camera failed to cast shadow onto visible floor (darkenedPixels=%d, offFrustum=%d)", darkenedPixels, len(offFrustum))
+	}
+}
+
+// TestFoliageWindOverrideMultiLayerAndDirectionFallback verifies multi-layer
+// wind isolation vs Override: true, float32-overflow-safe [1e20, 0] direction,
+// invalid layer direction fallback to global.Direction, and degenerate zero-length capsule.
+func TestFoliageWindOverrideMultiLayerAndDirectionFallback(t *testing.T) {
+	const w, h = 64, 64
+	hmPNG := flatTerrainHeightmapPNG(t, 5, 1)
+
+	terrainYAML := `version: 1
+name: MultiLayer
+cellSize: 1
+heightScale: 1
+origin: [-2, 0, -2]
+heightmap: worlds/flat.png
+layers:
+  - name: ground
+    color: [0.05, 0.05, 0.05]
+foliage:
+  - name: wind_grass
+    mesh: models/blade.obj
+    material: materials/green.material.yaml
+    density: 0.0001
+    seed: 1
+    wind:
+      direction: [1e20, 0]
+      speed: 2.0
+      strength: 0.9
+      heightExponent: 1.0
+      maxHeight: 2.0
+    instances:
+      - position: [-1.0, 0]
+        scale: 1
+  - name: static_rock
+    mesh: models/blade.obj
+    material: materials/red.material.yaml
+    density: 0.0001
+    seed: 2
+    instances:
+      - position: [1.0, 0]
+        scale: 1
+`
+	fsys := fstest.MapFS{
+		"worlds/flat.png":               {Data: hmPNG},
+		"worlds/multi.terrain.yaml":     {Data: []byte(terrainYAML)},
+		"models/blade.obj":              {Data: []byte(verticalBladeOBJ)},
+		"materials/green.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: \"#20ee40\"\nroughness: 0.8\ndoubleSided: true\n")},
+		"materials/red.material.yaml":   {Data: []byte("type: material\nversion: 1\nbaseColor: \"#ee2040\"\nroughness: 0.8\ndoubleSided: true\n")},
+	}
+	doc, err := sceneformat.Parse([]byte(`version: 4
+environment:
+  sky: {kind: color, color: "#000000"}
+  ambientColor: "#ffffff"
+  ambientIntensity: 1.0
+layers:
+  - name: world
+    objects:
+      - id: ground
+        terrain: worlds/multi.terrain.yaml
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	world := scene3d.NewScene()
+	built, err := scenemodel.Build(doc, world.Root(), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 1.0, Z: 6.0}, math3d.DegToRad(50), float32(w)/float32(h), 0.1, 50)
+	cam.LookAt(math3d.Vec3{X: 0, Y: 1.0, Z: 0}, math3d.Vec3Up())
+
+	countRed := func(img *image.RGBA) (int, float64) {
+		var c int
+		var sx float64
+		for y := 0; y < h/2; y++ {
+			for x := range w {
+				px := img.RGBAAt(x, y)
+				if int(px.R) > 120 && int(px.R) > int(px.G)+50 && int(px.R) > int(px.B)+50 {
+					c++
+					sx += float64(x)
+				}
+			}
+		}
+		return c, sx
+	}
+
+	// 1. Silenced baseline (Override: true with strength 0).
+	r.SetFoliageWind(scenemodel.FoliageWind{Time: 0.8, Override: true})
+	imgZero := renderSoftFrame(t, sr, r, cam, core.RGB(0x000000))
+	gCnt0, gSum0 := countGreenPixels(imgZero, 0, h/2)
+	rCnt0, rSum0 := countRed(imgZero)
+	gRestX, rRestX := gSum0/float64(gCnt0), rSum0/float64(rCnt0)
+
+	// 2. Clock advance only (Override: false): green layer with [1e20, 0] direction sways,
+	// while red layer without authored wind stays static.
+	r.SetFoliageWind(scenemodel.FoliageWind{Time: 0.8})
+	imgLayer := renderSoftFrame(t, sr, r, cam, core.RGB(0x000000))
+	gCnt1, gSum1 := countGreenPixels(imgLayer, 0, h/2)
+	rCnt1, rSum1 := countRed(imgLayer)
+	gLayerX, rLayerX := gSum1/float64(gCnt1), rSum1/float64(rCnt1)
+	if math.Abs(gLayerX-gRestX) < 3.0 {
+		t.Fatalf("wind layer with [1e20, 0] direction failed to sway: restX=%.2f layerX=%.2f", gRestX, gLayerX)
+	}
+	if math.Abs(rLayerX-rRestX) > 0.5 {
+		t.Fatalf("static layer unexpectedly moved without global fallback: restX=%.2f layerX=%.2f", rRestX, rLayerX)
+	}
+
+	// 3. Invalid programmatic layer direction (NaN) falls back to global.Direction (-X).
+	built.Terrains["ground"].Foliage[0].Field.Layer.Wind.Direction = math3d.Vec2{X: float32(math.NaN()), Y: 0}
+	r.SetFoliageWind(scenemodel.FoliageWind{Time: 0.8, Direction: math3d.Vec2{X: -1, Y: 0}})
+	imgFallback := renderSoftFrame(t, sr, r, cam, core.RGB(0x000000))
+	gCnt2, gSum2 := countGreenPixels(imgFallback, 0, h/2)
+	gFallbackX := gSum2 / float64(gCnt2)
+	if (gFallbackX-gRestX)*(gLayerX-gRestX) >= 0 {
+		t.Fatalf("invalid layer direction did not fall back to opposite global.Direction: restX=%.2f +X=%.2f fallback-X=%.2f", gRestX, gLayerX, gFallbackX)
+	}
+
+	// 4. Degenerate zero-length capsule (Capsule: true, Position == EndPosition) bends cleanly like a sphere.
+	r.SetFoliageWind(scenemodel.FoliageWind{Override: true})
+	r.SetFoliageInteractors([]scenemodel.FoliageInteractor{{
+		Position:    math3d.Vec3{X: 0.3, Y: 1.5, Z: 0},
+		EndPosition: math3d.Vec3{X: 0.3, Y: 1.5, Z: 0},
+		Capsule:     true,
+		Radius:      2.0,
+		Strength:    1.4,
+	}})
+	imgCap := renderSoftFrame(t, sr, r, cam, core.RGB(0x000000))
+	rCntCap, rSumCap := countRed(imgCap)
+	if rCntCap < 8 {
+		t.Fatalf("degenerate zero-length capsule produced invalid rendering: red pixels=%d", rCntCap)
+	}
+	if rCapX := rSumCap / float64(rCntCap); rCapX <= rRestX+2.0 {
+		t.Fatalf("degenerate zero-length capsule on left of red blade did not push it right: restX=%.2f capX=%.2f", rRestX, rCapX)
+	}
+}
+
+// TestFoliageAuxiliaryShadingsSSAOCustomAlphaBlendAndFadedShadow verifies:
+//   - Auxiliary shadings (Unlit, Depth, Normal, ObjectID) compile and honor Bayer fade/wind.
+//   - RecordDepthPrepass (SSAO) draws deformed/fading foliage cleanly and excludes AlphaBlend & custom-shader foliage.
+//   - Custom-shader and AlphaBlend foliage cast zero phantom shadows.
+//   - Faded foliage casts proportionally lighter dithered shadows.
+//   - worldBounds() ignores non-finite BoundingRadius/Scale and pads horizontally for wind sway.
+func TestFoliageAuxiliaryShadingsSSAOCustomAlphaBlendAndFadedShadow(t *testing.T) {
+	const w, h = 64, 64
+	hmPNG := flatTerrainHeightmapPNG(t, 5, 1)
+
+	const flatCustomWGSL = `
+struct PBRDrawUniform {
+	model: mat4x4<f32>,
+	normal_matrix: mat4x4<f32>,
+	base_color: vec4<f32>,
+	pbr_params: vec4<f32>,
+	emissive: vec4<f32>,
+	visibility: vec4<u32>,
+}
+
+@group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
+
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_main(in: VertexIn) -> @builtin(position) vec4<f32> {
+	return camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));
+}
+
+@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+	return vec4<f32>(1.0, 0.0, 1.0, 1.0);
+}
+`
+	// 1. Custom-material & AlphaBlend foliage must cast ZERO shadows and write ZERO SSAO depth prepass draws.
+	t.Run("custom_and_alphablend_skip_shadow_and_ssao", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			mat  string
+		}{
+			{"alphablend", "materials/blend.material.yaml"},
+			{"custom_shader", "materials/custom.material.yaml"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				terrainYAML := fmt.Sprintf(`version: 1
+name: SkipFloor
+cellSize: 1
+heightScale: 1
+origin: [-2, 0, -2]
+heightmap: worlds/flat.png
+layers:
+  - name: floor
+    color: [0.85, 0.85, 0.85]
+    roughness: 0.9
+foliage:
+  - name: canopy
+    mesh: models/canopy.obj
+    material: %s
+    density: 0.0001
+    seed: 1
+    instances:
+      - position: [0, 0]
+        scale: 1
+`, tc.mat)
+				sceneYAML := `version: 4
+environment:
+  sky: {kind: color, color: "#000000"}
+  ambientIntensity: 0
+  ssao: {radius: 0.6, intensity: 1.2, samples: 4}
+layers:
+  - name: world
+    objects:
+      - id: ground
+        terrain: worlds/skip.terrain.yaml
+      - id: sun
+        rotX: -1.5707963
+        light: {kind: directional, intensity: 2.5, shadows: true}
+`
+				fsys := fstest.MapFS{
+					"worlds/flat.png":                {Data: hmPNG},
+					"worlds/skip.terrain.yaml":       {Data: []byte(terrainYAML)},
+					"models/canopy.obj":              {Data: []byte(canopyCardOBJ)},
+					"shaders/custom.wgsl":            {Data: []byte(flatCustomWGSL)},
+					"materials/blend.material.yaml":  {Data: []byte("type: material\nversion: 1\nbaseColor: \"#33663380\"\ndoubleSided: true\nalpha: {mode: blend}\n")},
+					"materials/custom.material.yaml": {Data: []byte("type: material\nversion: 1\nshader: shaders/custom.wgsl\n")},
+				}
+				doc, err := sceneformat.Parse([]byte(sceneYAML))
+				if err != nil {
+					t.Fatalf("Parse: %v", err)
+				}
+				world := scene3d.NewScene()
+				built, err := scenemodel.Build(doc, world.Root(), scenemodel.NewAssets(fsys))
+				if err != nil {
+					t.Fatalf("Build: %v", err)
+				}
+				sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+				t.Cleanup(sr.Close)
+				r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
+					ColorFormat:      gpu.FormatRGBA8Unorm,
+					DepthFormat:      gpu.FormatDepth24Plus,
+					ShadowResolution: 128,
+				})
+				if err != nil {
+					t.Fatalf("NewRenderer: %v", err)
+				}
+				t.Cleanup(func() { _ = r.Close() })
+
+				cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 1.0, Z: 4.5}, math3d.DegToRad(55), float32(w)/float32(h), 0.1, 40)
+				cam.LookAt(math3d.Vec3{X: 0, Y: 0, Z: 0}, math3d.Vec3Up())
+				r.SetViewport(w, h)
+				if _, err := r.PrepareScene(cam); err != nil {
+					t.Fatalf("PrepareScene: %v", err)
+				}
+				enc := sr.Device().BeginEncoder()
+				r.RecordShadows(enc)
+				if err := r.RecordDepthPrepass(enc); err != nil {
+					t.Fatalf("RecordDepthPrepass: %v", err)
+				}
+				// Only terrain chunk(s) should be drawn in depth prepass — the 1-chunk flat terrain is 1 draw;
+				// skipped foliage must not add a second depth-prepass draw.
+				if got := r.Plan().Stats.DepthPrepassDraws; got != 1 {
+					t.Fatalf("%s: DepthPrepassDraws = %d, want 1 (terrain only; foliage skipped)", tc.name, got)
+				}
+				pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+					ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+					DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+				})
+				r.Draw(pass)
+				pass.End()
+				sr.Device().Submit(enc.Finish())
+				sr.WaitIdle()
+				if err := sr.LastError(); err != nil {
+					t.Fatalf("software renderer: %v", err)
+				}
+				// Floor at (0, 0, 0) must stay brightly lit (no phantom shadow cast by skipped foliage).
+				c := sr.Image().RGBAAt(w/2, h/2)
+				if sum := int(c.R) + int(c.G) + int(c.B); sum < 500 {
+					t.Fatalf("%s: floor center darkened to %d (phantom shadow from skipped foliage)", tc.name, sum)
+				}
+			})
+		}
+	})
+
+	// 2. Auxiliary shadings + SSAO depth prepass + worldBounds non-finite safety & sway padding + faded shadow dithering.
+	t.Run("aux_shadings_ssao_faded_shadow_and_bounds", func(t *testing.T) {
+		terrainYAML := `version: 1
+name: AuxSSAO
+cellSize: 1
+heightScale: 1
+origin: [-2, 0, -2]
+heightmap: worlds/flat.png
+layers:
+  - name: floor
+    color: [0.85, 0.85, 0.85]
+    roughness: 0.9
+foliage:
+  - name: canopy
+    mesh: models/canopy.obj
+    material: materials/solid.material.yaml
+    density: 0.4
+    minScale: 1.0
+    maxScale: 1.0
+    baseMaxDistance: 40
+    boundingRadius: 2.1
+    wind:
+      direction: [1, 0]
+      speed: 2.0
+      strength: 0.4
+      gustStrength: 0.3
+    seed: 11
+`
+		sceneYAML := `version: 4
+environment:
+  sky: {kind: color, color: "#000000"}
+  ambientIntensity: 0
+  ssao: {radius: 0.6, intensity: 1.2, samples: 4}
+layers:
+  - name: world
+    objects:
+      - id: ground
+        terrain: worlds/aux.terrain.yaml
+      - id: sun
+        rotX: -1.5707963
+        light: {kind: directional, intensity: 2.5, shadows: true}
+`
+		fsys := fstest.MapFS{
+			"worlds/flat.png":               {Data: hmPNG},
+			"worlds/aux.terrain.yaml":       {Data: []byte(terrainYAML)},
+			"models/canopy.obj":             {Data: []byte(canopyCardOBJ)},
+			"materials/solid.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: \"#20dd40\"\nroughness: 0.8\ndoubleSided: true\n")},
+		}
+		doc, err := sceneformat.Parse([]byte(sceneYAML))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		world := scene3d.NewScene()
+		built, err := scenemodel.Build(doc, world.Root(), scenemodel.NewAssets(fsys))
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
+			ColorFormat:      gpu.FormatRGBA8Unorm,
+			DepthFormat:      gpu.FormatDepth24Plus,
+			ShadowResolution: 128,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 1.0, Z: 7.5}, math3d.DegToRad(45), float32(w)/float32(h), 0.1, 40)
+		cam.LookAt(math3d.Vec3{X: 0, Y: 0.3, Z: 0}, math3d.Vec3Up())
+		tr := built.Terrains["ground"]
+
+		// SSAO depth prepass with deformed + fading foliage runs cleanly and counts foliage draws.
+		tr.Foliage[0].Quality = world3d.QualityProfile{DensityScale: 1, MaxDistance: 9.0, FadeStartRatio: 0.3}
+		r.SetFoliageWind(scenemodel.FoliageWind{Time: 0.5})
+		r.SetViewport(w, h)
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatalf("PrepareScene(ssao): %v", err)
+		}
+		enc := sr.Device().BeginEncoder()
+		r.RecordShadows(enc)
+		if err := r.RecordDepthPrepass(enc); err != nil {
+			t.Fatalf("RecordDepthPrepass: %v", err)
+		}
+		if got := r.Plan().Stats.DepthPrepassDraws; got < 2 {
+			t.Fatalf("expected terrain + fading foliage in SSAO depth prepass, got DepthPrepassDraws=%d", got)
+		}
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(pass)
+		pass.End()
+		sr.Device().Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("ssao software render: %v", err)
+		}
+
+		// Verify faded shadow dithering: Fade=1 casts strictly darker floor shadow than Fade in (0.05, 0.7)
+		// with the exact same uploaded canopy count.
+		solidQ := world3d.QualityProfile{DensityScale: 1, MaxDistance: 40, FadeStartRatio: 0.8}
+		frustum := math3d.FrustumFromMat4(cam.ViewProj())
+		visSolid := tr.Foliage[0].Field.CollectVisible(cam.Pos, frustum, solidQ, nil)
+		minD, maxD := float32(1e9), float32(0)
+		for _, inst := range visSolid {
+			p := math3d.Vec3{X: inst.Transform[12], Y: inst.Transform[13], Z: inst.Transform[14]}
+			d := p.Sub(cam.Pos).Len() - 2.1
+			minD = min(minD, d)
+			maxD = max(maxD, d)
+		}
+		// Place every instance well into the fade band (Fade in (0.05, 0.7)) while keeping all of them uploaded.
+		fadedMax := maxD + 0.6
+		fadedStart := max(minD-4.0, 0)
+		fadedQ := world3d.QualityProfile{DensityScale: 1, MaxDistance: fadedMax, FadeStartRatio: fadedStart / fadedMax}
+		visFaded := tr.Foliage[0].Field.CollectVisible(cam.Pos, frustum, fadedQ, nil)
+		if len(visSolid) == 0 || len(visFaded) != len(visSolid) {
+			t.Fatalf("expected equal canopy count for faded shadow check: solid=%d faded=%d", len(visSolid), len(visFaded))
+		}
+		for i, inst := range visFaded {
+			if inst.Fade <= 0 || inst.Fade >= 0.75 {
+				t.Fatalf("visFaded[%d].Fade = %v, want in (0, 0.75)", i, inst.Fade)
+			}
+		}
+		tr.Foliage[0].Quality = solidQ
+		imgSolidShadow := renderSoftFrame(t, sr, r, cam, core.RGB(0x000000))
+		tr.Foliage[0].Quality = fadedQ
+		imgFadedShadow := renderSoftFrame(t, sr, r, cam, core.RGB(0x000000))
+		var sumSolid, sumFaded int
+		for y := h / 2; y < h*7/8; y++ {
+			for x := w / 6; x < w*5/6; x++ {
+				a := imgSolidShadow.RGBAAt(x, y)
+				b := imgFadedShadow.RGBAAt(x, y)
+				sumSolid += int(a.R) + int(a.G) + int(a.B)
+				sumFaded += int(b.R) + int(b.G) + int(b.B)
+			}
+		}
+		if sumFaded <= sumSolid+500 {
+			t.Fatalf("expected faded foliage shadow to transmit more light than solid shadow: sumSolid=%d sumFaded=%d", sumSolid, sumFaded)
+		}
+
+		// Auxiliary shadings (Unlit, Depth, Normal, ObjectID) compile and render with wind + fade.
+		for _, sh := range []scenemodel.Shading{
+			scenemodel.ShadingUnlit,
+			scenemodel.ShadingDepth,
+			scenemodel.ShadingNormal,
+			scenemodel.ShadingObjectID,
+		} {
+			if err := r.SetShading(sh); err != nil {
+				t.Fatalf("SetShading(%s): %v", sh, err)
+			}
+			img := renderSoftFrame(t, sr, r, cam, core.RGB(0x000000))
+			nonBlack := 0
+			for i := 0; i < len(img.Pix); i += 4 {
+				if img.Pix[i] != 0 || img.Pix[i+1] != 0 || img.Pix[i+2] != 0 {
+					nonBlack++
+				}
+			}
+			if nonBlack < 50 {
+				t.Fatalf("shading %s rendered only %d non-black pixels", sh, nonBlack)
+			}
+		}
+		if err := r.SetShading(scenemodel.ShadingLit); err != nil {
+			t.Fatalf("SetShading(Lit): %v", err)
+		}
+
+		// worldBounds() non-finite safety & horizontal wind sway padding check via ShadowInfo().
+		r.SetFoliageWind(scenemodel.FoliageWind{Strength: 0, GustStrength: 0, Override: true})
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatalf("PrepareScene(rest): %v", err)
+		}
+		extentRest := r.ShadowInfo().Directional.Extent
+
+		// Poison BoundingRadius and an explicit instance Scale with NaN/+Inf; directional shadow must stay active & finite.
+		tr.Foliage[0].Field.Layer.BoundingRadius = float32(math.NaN())
+		tr.Foliage[0].Field.Layer.Instances = []world3d.FoliageInstanceDoc{
+			{Position: [2]float32{0, 0}, Scale: float32(math.Inf(1))},
+		}
+		r.SetFoliageWind(scenemodel.FoliageWind{Strength: 4.0, GustStrength: 2.0, Override: true})
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatalf("PrepareScene(sway+nonfinite): %v", err)
+		}
+		infoSway := r.ShadowInfo().Directional
+		if !infoSway.Active || math.IsNaN(float64(infoSway.Extent)) || math.IsInf(float64(infoSway.Extent), 0) {
+			t.Fatalf("non-finite BoundingRadius/Scale poisoned directional shadow info: %+v", infoSway)
+		}
+		if infoSway.Extent <= extentRest {
+			t.Fatalf("horizontal wind sway did not expand directional shadow extent: rest=%.3f sway=%.3f", extentRest, infoSway.Extent)
+		}
+	})
+}
