@@ -13,6 +13,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -20,6 +21,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -93,27 +95,37 @@ type nestedCutsceneRuntime struct {
 }
 
 type particleControlRuntime struct {
-	trackIdx     int
-	clipIdx      int
-	target       string
-	clip         Clip
-	emitter      *particles.Emitter
-	simTime      time.Duration
-	hasRemainder bool
-	active       bool
+	trackIdx           int
+	clipIdx            int
+	target             string
+	clip               Clip
+	emitter            *particles.Emitter
+	baseX              float32
+	baseY              float32
+	baseRot            float32
+	frameNames         []string
+	flipbookFrameNames []string
+	resolvedAtlas      *sprite.Atlas
+	resolvedFrames     []sprite.Frame
+	resolvedFlipbook   []sprite.Frame
+	simTime            time.Duration
+	lastTarget         time.Duration
+	stepCount          uint64
+	active             bool
 }
 
 type particle3DControlRuntime struct {
-	trackIdx     int
-	clipIdx      int
-	target       string
-	clip         Clip
-	emitter      *particles.Emitter3D
-	basePos      math3d.Vec3
-	baseRot      math3d.Quat
-	simTime      time.Duration
-	hasRemainder bool
-	active       bool
+	trackIdx   int
+	clipIdx    int
+	target     string
+	clip       Clip
+	emitter    *particles.Emitter3D
+	basePos    math3d.Vec3
+	baseRot    math3d.Quat
+	simTime    time.Duration
+	lastTarget time.Duration
+	stepCount  uint64
+	active     bool
 }
 
 type customClipRuntime struct {
@@ -622,18 +634,28 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 					if cfg.Seed == 0 {
 						cfg.Seed = 1
 					}
-					em := particles.NewEmitter(cfg)
+					var atlas *sprite.Atlas
 					if effTarget != "" {
-						if bo := p.builtObjects[effTarget]; bo != nil && bo.Atlas != nil && em.Atlas == nil {
-							em.Atlas = bo.Atlas
+						if bo := p.builtObjects[effTarget]; bo != nil && bo.Atlas != nil {
+							atlas = bo.Atlas
 						}
 					}
+					em := &particles.Emitter{Atlas: atlas}
+					em.ReloadConfig(cfg)
 					p.controlParticles = append(p.controlParticles, &particleControlRuntime{
-						trackIdx: ti,
-						clipIdx:  ci,
-						target:   effTarget,
-						clip:     cl,
-						emitter:  em,
+						trackIdx:           ti,
+						clipIdx:            ci,
+						target:             effTarget,
+						clip:               cl,
+						emitter:            em,
+						baseX:              cfg.X,
+						baseY:              cfg.Y,
+						baseRot:            cfg.Rotation,
+						frameNames:         slices.Clone(cfg.FrameNames),
+						flipbookFrameNames: slices.Clone(cfg.Flipbook.FrameNames),
+						resolvedAtlas:      em.Atlas,
+						resolvedFrames:     slices.Clone(em.Frames),
+						resolvedFlipbook:   slices.Clone(em.Flipbook.Frames),
 					})
 					continue
 				}
@@ -1812,8 +1834,118 @@ func (p *TimelinePlayer) evalActivations(at time.Duration, notify bool, alphaWri
 	}
 }
 
+func resolveParticleAtlasFrames(atlas *sprite.Atlas, names []string) []sprite.Frame {
+	if atlas == nil || len(names) == 0 {
+		return nil
+	}
+	frames := make([]sprite.Frame, 0, len(names))
+	for _, name := range names {
+		if f, ok := atlas.Frames[name]; ok {
+			frames = append(frames, f)
+		}
+	}
+	return frames
+}
+
+func sameSpriteFrame(a, b sprite.Frame) bool {
+	return a.Name == b.Name &&
+		a.X == b.X && a.Y == b.Y && a.W == b.W && a.H == b.H &&
+		a.OffsetX == b.OffsetX && a.OffsetY == b.OffsetY &&
+		a.Width == b.Width && a.Height == b.Height &&
+		a.PivotX == b.PivotX && a.PivotY == b.PivotY &&
+		a.FlipX == b.FlipX && a.FlipY == b.FlipY
+}
+
+// syncAtlasFrames re-resolves frameNames and flipbook.frameNames when a host binds or swaps emitter.Atlas after construction (for example inside OnControlParticles), preserving any custom Frames the host assigned explicitly.
+func (pc *particleControlRuntime) syncAtlasFrames() {
+	em := pc.emitter
+	if em == nil || em.Atlas == pc.resolvedAtlas {
+		return
+	}
+	pc.resolvedAtlas = em.Atlas
+	if em.Atlas == nil {
+		return
+	}
+	if len(pc.frameNames) > 0 && (len(em.Frames) == 0 || slices.EqualFunc(em.Frames, pc.resolvedFrames, sameSpriteFrame)) {
+		if resolved := resolveParticleAtlasFrames(em.Atlas, pc.frameNames); len(resolved) > 0 {
+			em.Frames = resolved
+			pc.resolvedFrames = slices.Clone(resolved)
+		}
+	}
+	if len(pc.flipbookFrameNames) > 0 && (len(em.Flipbook.Frames) == 0 || slices.EqualFunc(em.Flipbook.Frames, pc.resolvedFlipbook, sameSpriteFrame)) {
+		if resolved := resolveParticleAtlasFrames(em.Atlas, pc.flipbookFrameNames); len(resolved) > 0 {
+			em.Flipbook.Frames = resolved
+			pc.resolvedFlipbook = slices.Clone(resolved)
+		}
+	}
+}
+
+func (p *TimelinePlayer) objectWorldTransform2D(id string) math2d.Affine {
+	if bo := p.builtObjects[id]; bo != nil {
+		return bo.World
+	}
+	return p.docWorldTransform2D(id)
+}
+
+func (p *TimelinePlayer) docWorldTransform2D(id string) math2d.Affine {
+	o := p.docObjects[id]
+	if o == nil {
+		return math2d.Identity()
+	}
+	var stackBuf [8]*sceneformat.ObjectDoc
+	chain := stackBuf[:0]
+	for cur := o; cur != nil; {
+		if slices.Contains(chain, cur) {
+			break
+		}
+		chain = append(chain, cur)
+		if cur.ID == "" {
+			break
+		}
+		cur = p.docParents[cur.ID]
+	}
+	world := math2d.Identity()
+	for i := len(chain) - 1; i >= 0; i-- {
+		world = world.Mul(chain[i].LocalTransform())
+	}
+	return world
+}
+
+func affineRotation2D(m math2d.Affine) float32 {
+	a, b, c, d := float64(m.A), float64(m.B), float64(m.C), float64(m.D)
+	if !math.IsNaN(a) && !math.IsNaN(b) && math.Hypot(a, b) > 1e-12 {
+		if r := math.Atan2(b, a); !math.IsNaN(r) {
+			return float32(r)
+		}
+	}
+	if !math.IsNaN(c) && !math.IsNaN(d) {
+		if scaleY := math.Hypot(c, d); scaleY > 1e-12 {
+			if r := math.Atan2(-c/scaleY, d/scaleY); !math.IsNaN(r) {
+				return float32(r)
+			}
+		}
+	}
+	return 0
+}
+
+func (p *TimelinePlayer) placeParticle2D(pc *particleControlRuntime) {
+	local := math2d.Vec2{X: pc.baseX + pc.clip.OffsetX, Y: pc.baseY + pc.clip.OffsetY}
+	if pc.target == "" {
+		pc.emitter.X = local.X
+		pc.emitter.Y = local.Y
+		pc.emitter.Rotation = pc.baseRot
+		return
+	}
+	world := p.objectWorldTransform2D(pc.target)
+	pos := world.TransformPoint(local)
+	pc.emitter.X = pos.X
+	pc.emitter.Y = pos.Y
+	pc.emitter.Rotation = affineRotation2D(world) + pc.baseRot
+}
+
 func (p *TimelinePlayer) evalControlParticles(at time.Duration, notify bool) {
 	gen := p.gen
+	poseGen := p.poseGen
 	for _, pc := range p.controlParticles {
 		start := time.Duration(pc.clip.Start)
 		dur := time.Duration(pc.clip.Duration)
@@ -1823,50 +1955,45 @@ func (p *TimelinePlayer) evalControlParticles(at time.Duration, notify bool) {
 			if pc.active {
 				pc.emitter.Reset()
 				pc.simTime = 0
-				pc.hasRemainder = false
+				pc.lastTarget = 0
 				pc.active = false
 				if notify && p.target.OnControlParticles != nil {
 					p.target.OnControlParticles(pc.clip, pc.emitter, false)
-					if p.gen != gen {
+					if p.gen != gen || p.poseGen != poseGen {
 						return
 					}
 				}
 			}
 			continue
 		}
-		px, py := pc.clip.OffsetX, pc.clip.OffsetY
-		if pc.target != "" {
-			if o := p.docObjects[pc.target]; o != nil {
-				px += o.X
-				py += o.Y
-			}
-		}
-		pc.emitter.X = px
-		pc.emitter.Y = py
+		p.placeParticle2D(pc)
 
-		simTarget := min(at-start, maxControlParticleSimDuration)
-		if !pc.active || simTarget < pc.simTime || (pc.hasRemainder && simTarget > pc.simTime) {
+		rawTarget := at - start
+		simTarget := min(rawTarget, maxControlParticleSimDuration)
+		if !pc.active {
 			pc.emitter.Reset()
 			pc.simTime = 0
-			pc.hasRemainder = false
-		}
-		for pc.simTime+controlParticleStep <= simTarget {
-			pc.emitter.Update(controlParticleStep)
-			pc.simTime += controlParticleStep
-		}
-		if rem := simTarget - pc.simTime; rem > 0 {
-			pc.emitter.Update(rem)
-			pc.simTime = simTarget
-			pc.hasRemainder = true
-		}
-		if !pc.active {
+			pc.lastTarget = 0
 			pc.active = true
 			if notify && p.target.OnControlParticles != nil {
 				p.target.OnControlParticles(pc.clip, pc.emitter, true)
-				if p.gen != gen {
+				if p.gen != gen || p.poseGen != poseGen {
 					return
 				}
 			}
+			pc.syncAtlasFrames()
+		} else {
+			pc.syncAtlasFrames()
+			if rawTarget < pc.lastTarget {
+				pc.emitter.Reset()
+				pc.simTime = 0
+			}
+		}
+		pc.lastTarget = rawTarget
+		for pc.simTime+controlParticleStep <= simTarget {
+			pc.emitter.Update(controlParticleStep)
+			pc.simTime += controlParticleStep
+			pc.stepCount++
 		}
 	}
 	for _, pc := range p.controlParticles3D {
@@ -1878,11 +2005,11 @@ func (p *TimelinePlayer) evalControlParticles(at time.Duration, notify bool) {
 			if pc.active {
 				pc.emitter.Reset()
 				pc.simTime = 0
-				pc.hasRemainder = false
+				pc.lastTarget = 0
 				pc.active = false
 				if notify && p.target.OnControlParticles3D != nil {
 					p.target.OnControlParticles3D(pc.clip, pc.emitter, false)
-					if p.gen != gen {
+					if p.gen != gen || p.poseGen != poseGen {
 						return
 					}
 				}
@@ -1891,29 +2018,28 @@ func (p *TimelinePlayer) evalControlParticles(at time.Duration, notify bool) {
 		}
 		p.placeParticle3D(pc)
 
-		simTarget := min(at-start, maxControlParticleSimDuration)
-		if !pc.active || simTarget < pc.simTime || (pc.hasRemainder && simTarget > pc.simTime) {
+		rawTarget := at - start
+		simTarget := min(rawTarget, maxControlParticleSimDuration)
+		if !pc.active {
 			pc.emitter.Reset()
 			pc.simTime = 0
-			pc.hasRemainder = false
-		}
-		for pc.simTime+controlParticleStep <= simTarget {
-			pc.emitter.Step(controlParticleStep)
-			pc.simTime += controlParticleStep
-		}
-		if rem := simTarget - pc.simTime; rem > 0 {
-			pc.emitter.Step(rem)
-			pc.simTime = simTarget
-			pc.hasRemainder = true
-		}
-		if !pc.active {
+			pc.lastTarget = 0
 			pc.active = true
 			if notify && p.target.OnControlParticles3D != nil {
 				p.target.OnControlParticles3D(pc.clip, pc.emitter, true)
-				if p.gen != gen {
+				if p.gen != gen || p.poseGen != poseGen {
 					return
 				}
 			}
+		} else if rawTarget < pc.lastTarget {
+			pc.emitter.Reset()
+			pc.simTime = 0
+		}
+		pc.lastTarget = rawTarget
+		for pc.simTime+controlParticleStep <= simTarget {
+			pc.emitter.Step(controlParticleStep)
+			pc.simTime += controlParticleStep
+			pc.stepCount++
 		}
 	}
 }
@@ -2095,7 +2221,7 @@ func (p *TimelinePlayer) resetExtendedTracks() {
 		wasActive := pc.active
 		pc.emitter.Reset()
 		pc.simTime = 0
-		pc.hasRemainder = false
+		pc.lastTarget = 0
 		pc.active = false
 		if wasActive && p.target.OnControlParticles != nil {
 			p.target.OnControlParticles(pc.clip, pc.emitter, false)
@@ -2105,7 +2231,7 @@ func (p *TimelinePlayer) resetExtendedTracks() {
 		wasActive := pc.active
 		pc.emitter.Reset()
 		pc.simTime = 0
-		pc.hasRemainder = false
+		pc.lastTarget = 0
 		pc.active = false
 		if wasActive && p.target.OnControlParticles3D != nil {
 			p.target.OnControlParticles3D(pc.clip, pc.emitter, false)
