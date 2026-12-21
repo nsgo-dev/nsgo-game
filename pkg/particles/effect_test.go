@@ -179,8 +179,9 @@ func TestEffectSetParam(t *testing.T) {
 
 func TestEffectMarshalRoundTripsBoundInactiveAndConstrainedSections(t *testing.T) {
 	cases := []struct {
-		name string
-		yaml string
+		name         string
+		yaml         string
+		forbidSubstr []string
 	}{
 		{
 			name: "flipbook_columns_default_1",
@@ -195,20 +196,23 @@ func TestEffectMarshalRoundTripsBoundInactiveAndConstrainedSections(t *testing.T
 			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      flipbook:\n        columns: {param: c}\nparams:\n  c:\n    type: int\n    int: 0\n",
 		},
 		{
-			name: "ring_innerRadius_default_0_no_radius",
-			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      shape:\n        kind: ring\n        innerRadius: {param: r}\nparams:\n  r:\n    type: float\n    float: 0\n",
+			name:         "ring_innerRadius_default_0_no_radius",
+			yaml:         "version: 1\nemitters:\n  - config:\n      rate: 1\n      shape:\n        kind: ring\n        innerRadius: {param: r}\nparams:\n  r:\n    type: float\n    float: 0\n",
+			forbidSubstr: []string{"radius:"},
 		},
 		{
-			name: "circle_innerRadius_default_0_no_radius",
-			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      shape:\n        kind: circle\n        innerRadius: {param: r}\nparams:\n  r:\n    type: float\n    float: 0\n",
+			name:         "circle_innerRadius_default_0_no_radius",
+			yaml:         "version: 1\nemitters:\n  - config:\n      rate: 1\n      shape:\n        kind: circle\n        innerRadius: {param: r}\nparams:\n  r:\n    type: float\n    float: 0\n",
+			forbidSubstr: []string{"radius:"},
 		},
 		{
 			name: "turbulence_zero_default",
 			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      turbulence:\n        strength: {param: s}\nparams:\n  s:\n    type: float\n    float: 0\n",
 		},
 		{
-			name: "collision_zero_default",
-			yaml: "version: 1\nemitters:\n  - config:\n      rate: 1\n      collision:\n        bounce: {param: b}\nparams:\n  b:\n    type: float\n    float: 0\n",
+			name:         "collision_zero_default",
+			yaml:         "version: 1\nemitters:\n  - config:\n      rate: 1\n      collision:\n        bounce: {param: b}\nparams:\n  b:\n    type: float\n    float: 0\n",
+			forbidSubstr: []string{"mode:"},
 		},
 		{
 			name: "stretchMin_zero_default_below_stretchMax",
@@ -237,6 +241,11 @@ func TestEffectMarshalRoundTripsBoundInactiveAndConstrainedSections(t *testing.T
 			out1, err := particles.MarshalEffectYAML(e1)
 			if err != nil {
 				t.Fatalf("MarshalEffectYAML: %v", err)
+			}
+			for _, forbid := range tc.forbidSubstr {
+				if bytes.Contains(out1, []byte(forbid)) {
+					t.Fatalf("MarshalEffectYAML emitted spurious %q:\n%s", forbid, out1)
+				}
 			}
 			e2, err := particles.UnmarshalEffectYAML(out1)
 			if err != nil {

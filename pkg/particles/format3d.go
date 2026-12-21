@@ -765,43 +765,46 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 }
 
 func validateFlipbook3D(f Flipbook3D, at string) error {
-	if f.Columns < 0 || f.Rows < 0 {
-		return loaderr.Errorf(at, "set columns and rows to non-negative integers", "particles: flipbook columns and rows must not be negative")
+	if f.Columns < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "columns"), "set columns to a non-negative integer", "particles: flipbook columns must not be negative")
+	}
+	if f.Rows < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "rows"), "set rows to a non-negative integer", "particles: flipbook rows must not be negative")
 	}
 	if f.FPS < 0 || isBadFloat(f.FPS) {
-		return loaderr.Errorf(at, "set fps to a finite number >= 0", "particles: flipbook fps must be finite and non-negative")
+		return loaderr.Errorf(loaderr.Join(at, "fps"), "set fps to a finite number >= 0", "particles: flipbook fps must be finite and non-negative")
 	}
 	if f.Offset < 0 || isBadFloat(f.Offset) {
-		return loaderr.Errorf(at, "set offset to a finite number >= 0", "particles: flipbook offset must be finite and non-negative")
+		return loaderr.Errorf(loaderr.Join(at, "offset"), "set offset to a finite number >= 0", "particles: flipbook offset must be finite and non-negative")
 	}
 	return nil
 }
 
 func validateTurbulence3D(t Turbulence3D, at string) error {
 	if t.Strength < 0 || isBadFloat(t.Strength) {
-		return loaderr.Errorf(at, "set strength to a finite number >= 0", "particles: turbulence strength must be finite and non-negative")
+		return loaderr.Errorf(loaderr.Join(at, "strength"), "set strength to a finite number >= 0", "particles: turbulence strength must be finite and non-negative")
 	}
 	if t.Scale < 0 || isBadFloat(t.Scale) {
-		return loaderr.Errorf(at, "set scale to a finite number >= 0", "particles: turbulence scale must be finite and non-negative")
+		return loaderr.Errorf(loaderr.Join(at, "scale"), "set scale to a finite number >= 0", "particles: turbulence scale must be finite and non-negative")
 	}
 	if isBadFloat(t.Speed) {
-		return loaderr.Errorf(at, "set speed to a finite number", "particles: turbulence speed must be finite")
+		return loaderr.Errorf(loaderr.Join(at, "speed"), "set speed to a finite number", "particles: turbulence speed must be finite")
 	}
 	return nil
 }
 
 func collider3DToDoc(c Collider3D, at string) (collider3DDoc, error) {
 	if c.Bounce < 0 || isBadFloat(c.Bounce) {
-		return collider3DDoc{}, loaderr.Errorf(at, "set bounce to a finite number >= 0", "particles: collider bounce must be finite and non-negative")
+		return collider3DDoc{}, loaderr.Errorf(loaderr.Join(at, "bounce"), "set bounce to a finite number >= 0", "particles: collider bounce must be finite and non-negative")
 	}
 	if c.Friction < 0 || c.Friction > 1 || isBadFloat(c.Friction) {
-		return collider3DDoc{}, loaderr.Errorf(at, "set friction to a finite number in [0, 1]", "particles: collider friction must be in [0, 1]")
+		return collider3DDoc{}, loaderr.Errorf(loaderr.Join(at, "friction"), "set friction to a finite number in [0, 1]", "particles: collider friction must be in [0, 1]")
 	}
 	if c.Radius < 0 || isBadFloat(c.Radius) {
-		return collider3DDoc{}, loaderr.Errorf(at, "set radius to a finite number >= 0", "particles: collider radius must be finite and non-negative")
+		return collider3DDoc{}, loaderr.Errorf(loaderr.Join(at, "radius"), "set radius to a finite number >= 0", "particles: collider radius must be finite and non-negative")
 	}
 	if c.Size.X < 0 || c.Size.Y < 0 || c.Size.Z < 0 {
-		return collider3DDoc{}, loaderr.Errorf(at, "set collider size components to >= 0", "particles: collider size must not be negative")
+		return collider3DDoc{}, loaderr.Errorf(loaderr.Join(at, "size"), "set collider size components to >= 0", "particles: collider size must not be negative")
 	}
 	if !c.Position.IsFinite() || !c.Normal.IsFinite() || !c.Size.IsFinite() ||
 		isBadFloat(c.Rotation.X) || isBadFloat(c.Rotation.Y) || isBadFloat(c.Rotation.Z) || isBadFloat(c.Rotation.W) {
@@ -937,19 +940,19 @@ func validateHeightGrid3D(h *HeightGrid3D, at string) error {
 
 func attractor3DToDoc(a Attractor3D, at string) (attractor3DDoc, error) {
 	if a.Radius < 0 || isBadFloat(a.Radius) {
-		return attractor3DDoc{}, loaderr.Errorf(at, "set radius to a finite number >= 0", "particles: attractor radius must be finite and non-negative")
+		return attractor3DDoc{}, loaderr.Errorf(loaderr.Join(at, "radius"), "set radius to a finite number >= 0", "particles: attractor radius must be finite and non-negative")
 	}
 	if a.Size.X < 0 || a.Size.Y < 0 || a.Size.Z < 0 {
-		return attractor3DDoc{}, loaderr.Errorf(at, "set attractor size components to >= 0", "particles: attractor size must not be negative")
+		return attractor3DDoc{}, loaderr.Errorf(loaderr.Join(at, "size"), "set attractor size components to >= 0", "particles: attractor size must not be negative")
 	}
 	if isBadFloat(a.Strength) {
-		return attractor3DDoc{}, loaderr.Errorf(at, "set strength to a finite number", "particles: attractor strength must be finite")
+		return attractor3DDoc{}, loaderr.Errorf(loaderr.Join(at, "strength"), "set strength to a finite number", "particles: attractor strength must be finite")
 	}
 	if a.Attenuation < 0 || isBadFloat(a.Attenuation) {
-		return attractor3DDoc{}, loaderr.Errorf(at, "set attenuation to a finite number >= 0", "particles: attractor attenuation must be finite and non-negative")
+		return attractor3DDoc{}, loaderr.Errorf(loaderr.Join(at, "attenuation"), "set attenuation to a finite number >= 0", "particles: attractor attenuation must be finite and non-negative")
 	}
 	if a.Directionality < 0 || a.Directionality > 1 || isBadFloat(a.Directionality) {
-		return attractor3DDoc{}, loaderr.Errorf(at, "set directionality in [0, 1]", "particles: attractor directionality must be in [0, 1]")
+		return attractor3DDoc{}, loaderr.Errorf(loaderr.Join(at, "directionality"), "set directionality in [0, 1]", "particles: attractor directionality must be in [0, 1]")
 	}
 	if !a.Position.IsFinite() || !a.Size.IsFinite() || !a.Direction.IsFinite() ||
 		isBadFloat(a.Rotation.X) || isBadFloat(a.Rotation.Y) || isBadFloat(a.Rotation.Z) || isBadFloat(a.Rotation.W) {
@@ -1047,28 +1050,28 @@ func validateVectorField3D(f *VectorField3D, at string) error {
 
 func trail3DToDoc(t Trail3DConfig, at string) (*trail3DDoc, error) {
 	if t.MaxPoints < 0 {
-		return nil, loaderr.Errorf(at, "set maxPoints to a non-negative integer", "particles: trail maxPoints must not be negative")
+		return nil, loaderr.Errorf(loaderr.Join(at, "maxPoints"), "set maxPoints to a non-negative integer", "particles: trail maxPoints must not be negative")
 	}
 	if t.Lifetime < 0 {
-		return nil, loaderr.Errorf(at, "set lifetime to 0 or greater", "particles: trail lifetime must not be negative")
+		return nil, loaderr.Errorf(loaderr.Join(at, "lifetime"), "set lifetime to 0 or greater", "particles: trail lifetime must not be negative")
 	}
 	if t.MinDistance < 0 || isBadFloat(t.MinDistance) {
-		return nil, loaderr.Errorf(at, "set minDistance to a finite number >= 0", "particles: trail minDistance must be finite and non-negative")
+		return nil, loaderr.Errorf(loaderr.Join(at, "minDistance"), "set minDistance to a finite number >= 0", "particles: trail minDistance must be finite and non-negative")
 	}
 	if t.Width < 0 || isBadFloat(t.Width) {
-		return nil, loaderr.Errorf(at, "set width to a finite number >= 0", "particles: trail width must be finite and non-negative")
+		return nil, loaderr.Errorf(loaderr.Join(at, "width"), "set width to a finite number >= 0", "particles: trail width must be finite and non-negative")
 	}
 	if t.RadialSegments < 0 {
-		return nil, loaderr.Errorf(at, "set radialSegments to a non-negative integer", "particles: trail radialSegments must not be negative")
+		return nil, loaderr.Errorf(loaderr.Join(at, "radialSegments"), "set radialSegments to a non-negative integer", "particles: trail radialSegments must not be negative")
 	}
 	for _, s := range t.WidthCurve {
 		if isBadFloat(s.T) || isBadFloat(s.Value) {
-			return nil, loaderr.Errorf(at, "use finite numbers in trail widthCurve", "particles: trail widthCurve contains NaN or Inf")
+			return nil, loaderr.Errorf(loaderr.Join(at, "widthCurve"), "use finite numbers in trail widthCurve", "particles: trail widthCurve contains NaN or Inf")
 		}
 	}
 	for _, s := range t.ColorCurve {
 		if isBadFloat(s.T) {
-			return nil, loaderr.Errorf(at, "use finite numbers in trail colorCurve", "particles: trail colorCurve contains NaN or Inf")
+			return nil, loaderr.Errorf(loaderr.Join(at, "colorCurve"), "use finite numbers in trail colorCurve", "particles: trail colorCurve contains NaN or Inf")
 		}
 	}
 	d := &trail3DDoc{
