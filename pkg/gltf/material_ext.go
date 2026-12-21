@@ -14,6 +14,10 @@ const (
 	extMaterialsSheen               = "KHR_materials_sheen"
 	extMaterialsDiffuseTransmission = "KHR_materials_diffuse_transmission"
 	extMaterialsVolume              = "KHR_materials_volume"
+	extMaterialsSpecular            = "KHR_materials_specular"
+	extMaterialsAnisotropy          = "KHR_materials_anisotropy"
+	extMaterialsIridescence         = "KHR_materials_iridescence"
+	extMaterialsDispersion          = "KHR_materials_dispersion"
 )
 
 // Sheen represents the Khronos KHR_materials_sheen material extension, a sheen layer over the base material for cloth-like surfaces.
@@ -50,6 +54,48 @@ type Volume struct {
 	AttenuationDistance float32
 	// AttenuationColor is attenuationColor, linear RGB each in [0, 1] (default 1, 1, 1): the color white light turns after travelling AttenuationDistance.
 	AttenuationColor math3d.Vec3
+}
+
+// Specular represents the Khronos KHR_materials_specular material extension: the strength and color of the specular reflection of the dielectric part of the material.
+type Specular struct {
+	// Factor is specularFactor in [0, 1] (default 1). Multiplied by Texture's alpha channel when present.
+	Factor float32
+	// Texture is specularTexture (optional, linear; alpha modulates Factor).
+	Texture *TextureRef
+	// ColorFactor is specularColorFactor, linear RGB each 0 or more (default 1, 1, 1). Multiplied by ColorTexture's RGB when present.
+	ColorFactor math3d.Vec3
+	// ColorTexture is specularColorTexture (optional, sRGB; RGB modulates ColorFactor).
+	ColorTexture *TextureRef
+}
+
+// Anisotropy represents the Khronos KHR_materials_anisotropy material extension: specular highlights stretched along a direction in the surface's tangent plane, as on brushed metal.
+type Anisotropy struct {
+	// Strength is anisotropyStrength in [0, 1] (default 0, isotropic). Multiplied by Texture's blue channel when present.
+	Strength float32
+	// Rotation is anisotropyRotation in radians (default 0), rotating the direction counter-clockwise from the tangent towards the bitangent.
+	Rotation float32
+	// Texture is anisotropyTexture (optional, linear): red and green hold the direction in tangent space, mapped from [0, 1] to [-1, 1], and blue modulates Strength.
+	Texture *TextureRef
+}
+
+// Iridescence represents the Khronos KHR_materials_iridescence material extension: a thin film over the base material whose interference shifts the reflected hue with the viewing angle, as on soap bubbles.
+type Iridescence struct {
+	// Factor is iridescenceFactor in [0, 1] (default 0, no film). Multiplied by Texture's red channel when present.
+	Factor float32
+	// Texture is iridescenceTexture (optional, linear; red modulates Factor).
+	Texture *TextureRef
+	// IOR is iridescenceIor, the film's index of refraction, 1 or more (default 1.3).
+	IOR float32
+	// ThicknessMinimum and ThicknessMaximum are iridescenceThicknessMinimum and iridescenceThicknessMaximum in nanometers, each 0 or more (defaults 100 and 400). ThicknessTexture's green channel picks the thickness between them; without it the film is ThicknessMaximum thick.
+	ThicknessMinimum, ThicknessMaximum float32
+	// ThicknessTexture is iridescenceThicknessTexture (optional, linear; green interpolates from ThicknessMinimum to ThicknessMaximum).
+	ThicknessTexture *TextureRef
+}
+
+// Dispersion represents the Khronos KHR_materials_dispersion material extension: how much a refracting volume splits light into its colors.
+type Dispersion struct {
+	// Dispersion is dispersion, 20 divided by the Abbe number, 0 or more (default 0, no dispersion).
+	Dispersion float32
 }
 
 // Clearcoat represents the Khronos KHR_materials_clearcoat material extension,
@@ -134,6 +180,32 @@ type rawVolumeExt struct {
 	AttenuationColor    json.RawMessage `json:"attenuationColor"`
 }
 
+type rawSpecularExt struct {
+	SpecularFactor       json.RawMessage `json:"specularFactor"`
+	SpecularTexture      json.RawMessage `json:"specularTexture"`
+	SpecularColorFactor  json.RawMessage `json:"specularColorFactor"`
+	SpecularColorTexture json.RawMessage `json:"specularColorTexture"`
+}
+
+type rawAnisotropyExt struct {
+	AnisotropyStrength json.RawMessage `json:"anisotropyStrength"`
+	AnisotropyRotation json.RawMessage `json:"anisotropyRotation"`
+	AnisotropyTexture  json.RawMessage `json:"anisotropyTexture"`
+}
+
+type rawIridescenceExt struct {
+	IridescenceFactor           json.RawMessage `json:"iridescenceFactor"`
+	IridescenceTexture          json.RawMessage `json:"iridescenceTexture"`
+	IridescenceIOR              json.RawMessage `json:"iridescenceIor"`
+	IridescenceThicknessMinimum json.RawMessage `json:"iridescenceThicknessMinimum"`
+	IridescenceThicknessMaximum json.RawMessage `json:"iridescenceThicknessMaximum"`
+	IridescenceThicknessTexture json.RawMessage `json:"iridescenceThicknessTexture"`
+}
+
+type rawDispersionExt struct {
+	Dispersion json.RawMessage `json:"dispersion"`
+}
+
 type rawTransmissionExt struct {
 	TransmissionFactor  json.RawMessage `json:"transmissionFactor"`
 	TransmissionTexture json.RawMessage `json:"transmissionTexture"`
@@ -178,6 +250,34 @@ func (d *Document) parseMaterialExtensions(mat *Material, matIdx int, exts map[s
 		}
 		mat.Volume = v
 	}
+	if raw, ok := exts[extMaterialsSpecular]; ok {
+		sp, err := d.parseSpecularExt(raw)
+		if err != nil {
+			return fmt.Errorf("gltf: material %d %w", matIdx, err)
+		}
+		mat.Specular = sp
+	}
+	if raw, ok := exts[extMaterialsAnisotropy]; ok {
+		an, err := d.parseAnisotropyExt(raw)
+		if err != nil {
+			return fmt.Errorf("gltf: material %d %w", matIdx, err)
+		}
+		mat.Anisotropy = an
+	}
+	if raw, ok := exts[extMaterialsIridescence]; ok {
+		ir, err := d.parseIridescenceExt(raw)
+		if err != nil {
+			return fmt.Errorf("gltf: material %d %w", matIdx, err)
+		}
+		mat.Iridescence = ir
+	}
+	if raw, ok := exts[extMaterialsDispersion]; ok {
+		dp, err := parseDispersionExt(raw)
+		if err != nil {
+			return fmt.Errorf("gltf: material %d %w", matIdx, err)
+		}
+		mat.Dispersion = dp
+	}
 	if raw, ok := exts[ExtVRMCMaterialsMToon]; ok {
 		mt, err := d.parseMToonExt(raw)
 		if err != nil {
@@ -218,6 +318,130 @@ func parseExtColor(extName, field string, raw json.RawMessage, def math3d.Vec3) 
 		}
 	}
 	return math3d.Vec3{X: c[0], Y: c[1], Z: c[2]}, nil
+}
+
+// parseExtMin parses an optional scalar that must be min or more, returning def when it is absent.
+func parseExtMin(extName, field string, raw json.RawMessage, def, minimum float32) (float32, error) {
+	if len(raw) == 0 {
+		return def, nil
+	}
+	v, err := parseExtScalar(extName, field, raw)
+	if err != nil {
+		return 0, err
+	}
+	if v < minimum {
+		return 0, fmt.Errorf("%s %s %g must be %g or more", extName, field, v, minimum)
+	}
+	return v, nil
+}
+
+func (d *Document) parseSpecularExt(extData json.RawMessage) (*Specular, error) {
+	const name = extMaterialsSpecular
+	if !isJSONObject(extData) {
+		return nil, fmt.Errorf("%s must be a JSON object", name)
+	}
+	var raw rawSpecularExt
+	if err := json.Unmarshal(extData, &raw); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", name, err)
+	}
+	sp := Specular{Factor: 1, ColorFactor: math3d.Vec3{X: 1, Y: 1, Z: 1}}
+	var err error
+	if sp.Factor, err = parseExtUnit(name, "specularFactor", raw.SpecularFactor, sp.Factor); err != nil {
+		return nil, err
+	}
+	if len(raw.SpecularColorFactor) > 0 {
+		// Unlike the other color factors, specularColorFactor has no upper bound: the extension scales the dielectric F0 by it and clamps the product to 1.
+		var c []float32
+		if isJSONNull(raw.SpecularColorFactor) || json.Unmarshal(raw.SpecularColorFactor, &c) != nil || len(c) != 3 {
+			return nil, fmt.Errorf("%s specularColorFactor must be an array of three numbers", name)
+		}
+		for _, v := range c {
+			if !finite32(v) || v < 0 {
+				return nil, fmt.Errorf("%s specularColorFactor channels must be finite and 0 or more", name)
+			}
+		}
+		sp.ColorFactor = math3d.Vec3{X: c[0], Y: c[1], Z: c[2]}
+	}
+	if sp.Texture, err = d.parseExtTextureRef(name, "specularTexture", raw.SpecularTexture, false); err != nil {
+		return nil, err
+	}
+	if sp.ColorTexture, err = d.parseExtTextureRef(name, "specularColorTexture", raw.SpecularColorTexture, false); err != nil {
+		return nil, err
+	}
+	return &sp, nil
+}
+
+func (d *Document) parseAnisotropyExt(extData json.RawMessage) (*Anisotropy, error) {
+	const name = extMaterialsAnisotropy
+	if !isJSONObject(extData) {
+		return nil, fmt.Errorf("%s must be a JSON object", name)
+	}
+	var raw rawAnisotropyExt
+	if err := json.Unmarshal(extData, &raw); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", name, err)
+	}
+	var an Anisotropy
+	var err error
+	if an.Strength, err = parseExtUnit(name, "anisotropyStrength", raw.AnisotropyStrength, 0); err != nil {
+		return nil, err
+	}
+	if len(raw.AnisotropyRotation) > 0 {
+		if an.Rotation, err = parseExtScalar(name, "anisotropyRotation", raw.AnisotropyRotation); err != nil {
+			return nil, err
+		}
+	}
+	if an.Texture, err = d.parseExtTextureRef(name, "anisotropyTexture", raw.AnisotropyTexture, false); err != nil {
+		return nil, err
+	}
+	return &an, nil
+}
+
+func (d *Document) parseIridescenceExt(extData json.RawMessage) (*Iridescence, error) {
+	const name = extMaterialsIridescence
+	if !isJSONObject(extData) {
+		return nil, fmt.Errorf("%s must be a JSON object", name)
+	}
+	var raw rawIridescenceExt
+	if err := json.Unmarshal(extData, &raw); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", name, err)
+	}
+	var ir Iridescence
+	var err error
+	if ir.Factor, err = parseExtUnit(name, "iridescenceFactor", raw.IridescenceFactor, 0); err != nil {
+		return nil, err
+	}
+	if ir.IOR, err = parseExtMin(name, "iridescenceIor", raw.IridescenceIOR, 1.3, 1); err != nil {
+		return nil, err
+	}
+	if ir.ThicknessMinimum, err = parseExtMin(name, "iridescenceThicknessMinimum", raw.IridescenceThicknessMinimum, 100, 0); err != nil {
+		return nil, err
+	}
+	if ir.ThicknessMaximum, err = parseExtMin(name, "iridescenceThicknessMaximum", raw.IridescenceThicknessMaximum, 400, 0); err != nil {
+		return nil, err
+	}
+	if ir.Texture, err = d.parseExtTextureRef(name, "iridescenceTexture", raw.IridescenceTexture, false); err != nil {
+		return nil, err
+	}
+	if ir.ThicknessTexture, err = d.parseExtTextureRef(name, "iridescenceThicknessTexture", raw.IridescenceThicknessTexture, false); err != nil {
+		return nil, err
+	}
+	return &ir, nil
+}
+
+func parseDispersionExt(extData json.RawMessage) (*Dispersion, error) {
+	const name = extMaterialsDispersion
+	if !isJSONObject(extData) {
+		return nil, fmt.Errorf("%s must be a JSON object", name)
+	}
+	var raw rawDispersionExt
+	if err := json.Unmarshal(extData, &raw); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", name, err)
+	}
+	v, err := parseExtMin(name, "dispersion", raw.Dispersion, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	return &Dispersion{Dispersion: v}, nil
 }
 
 func (d *Document) parseSheenExt(extData json.RawMessage) (*Sheen, error) {

@@ -13,6 +13,7 @@ Status: implemented
 - Every other `Material` setting `Renderer` draws and glTF cannot carry is a row in `droppedMaterialProperties` (`export_glb.go`): a material file key (`shading: toon`, `outline`, `rim`, `backlight`, `anisotropy`, `heightMap`, `uv.triplanar`, `alpha.hash`, `blend`, `cull: front`, `depth.write`, `depth.test`) and a predicate. A material that sets one gets `ExportSkipped{Kind: "material_property", Target: <exported material name>, Detail: <key>}`. A new material property adds a row until the exporter writes it, and a property the exporter learns to write leaves the table.
 - A predicate fires only where `Renderer` would draw the setting: toon only on lit, non-transmissive parts without a custom shader; rim, backlight, anisotropy and parallax also not on toon parts (and parallax not on triplanar ones), as their `Material` field docs say. Custom shader materials stay one `shader_material` entry.
 - Clearcoat textures (`clearcoatTexture`, `clearcoatRoughnessTexture`, `clearcoatNormalTexture`) were later added in [glTF WebP, IOR, BasisU, clearcoat maps, and XMP](2026-12-21-gltf-webp-ior-basisu-xmp.md).
+- Anisotropy later left the table when the exporter learned to write `KHR_materials_anisotropy` in [glTF specular, anisotropy, iridescence and dispersion](2026-12-21-gltf-specular-anisotropy-iridescence-dispersion-4088.md).
 
 ## Alternatives considered
 
