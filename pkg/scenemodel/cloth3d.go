@@ -93,6 +93,7 @@ func (c *Cloth) SimulateTo(t time.Duration) {
 	}
 	if target < c.stepCount {
 		copy(c.SoftWorld.Particles, c.restParticles)
+		c.SoftWorld.Elapsed = 0
 		c.stepCount = 0
 	}
 	dt := clothStepDuration(c.Rate)
@@ -375,9 +376,18 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 			sw.World = clothStaticWorld
 			sw.Substeps = cfg.Substeps
 			sw.Iterations = cfg.Iterations
+			if c.group != nil {
+				// Members keep their own damping on their particles.
+				sw.Damping = 0
+			}
 		}
+		// A sheet with drag, lift or turbulence takes its wind from an AeroSurface instead of a constant acceleration.
+		aero := cfg.Drag > 0 || cfg.Lift > 0 || cfg.Turbulence > 0
 		if c.group == nil {
-			sw.Wind = cfg.Wind
+			if !aero {
+				sw.Wind = cfg.Wind
+			}
+			sw.Damping = cfg.Damping
 		} else {
 			c.group.members = append(c.group.members, c)
 		}
@@ -443,8 +453,22 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 				sw.Particles[i].Friction = 0
 			}
 			if c.group != nil {
-				sw.Particles[i].Wind = cfg.Wind
+				if !aero {
+					sw.Particles[i].Wind = cfg.Wind
+				}
+				sw.Particles[i].Damping = cfg.Damping
 			}
+		}
+		if aero {
+			sw.AeroSurfaces = append(sw.AeroSurfaces, physics3d.AeroSurface{
+				Triangles:           grid.Triangles(),
+				Wind:                cfg.Wind,
+				Drag:                cfg.Drag,
+				Lift:                cfg.Lift,
+				Turbulence:          cfg.Turbulence,
+				TurbulenceFrequency: cfg.TurbulenceFrequency,
+				Seed:                cfg.Seed,
+			})
 		}
 		if !cfg.DisableBending && cfg.BendCompliance == 0 {
 			for i := firstBend; i < len(sw.Bendings); i++ {

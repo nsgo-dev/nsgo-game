@@ -349,7 +349,7 @@ rgb := sd.rgb * max(dot(sd.n, lightDir), 0.0)
 | `particleRadius` | `0.04` | 粒子碰撞半径，单位米（`> 0`）。 |
 | `selfContact` | `false` | 分离同一块布料上不相邻的粒子。让粒子直径接近网格间距可以减少空隙。 |
 | `sweptSelfContact` | `false` | 检测子步内的粒子运动路径。可单独启用，计算成本高于只检查子步终点。 |
-| `contactGroup` | `""` | 同一非空组名的布料共享求解器，启用粒子路径和网格碰撞检测。模拟频率、子步数和迭代次数分别取组内最大值。风力、固定点、质量、摩擦和碰撞掩码按布料独立设置。跳转或重置任一成员会同步更新全组。 |
+| `contactGroup` | `""` | 同一非空组名的布料共享求解器，启用粒子路径和网格碰撞检测。模拟频率、子步数和迭代次数分别取组内最大值。风力、阻力、升力、湍流、阻尼、固定点、质量、摩擦和碰撞掩码按布料独立设置。跳转或重置任一成员会同步更新全组。 |
 | `meshSelfContact` | `false` | 开启粒子路径检测和连续的顶点与面、边与边碰撞检测。密集折叠时可增加子步数。 |
 | `stretchCompliance` | `0.0` | 结构与剪切距离约束的柔度（`>= 0`）。 |
 | `bendCompliance` | `0.01` | 二面角弯曲约束的柔度，单位为每条折边 `1 / (N·m)`（`>= 0`，与 `physics3d.ClothConfig.BendCompliance` 一致；较小值表现为硬纸板，柔软织物可使用 `50`–`500` 或设置 `disableBending: true`）。 |
@@ -358,7 +358,10 @@ rgb := sd.rgb * max(dot(sd.n, lightDir), 0.0)
 | `friction` | `0.4` | 与静态碰撞体之间的库仑摩擦系数（`>= 0`）。 |
 | `layer`、`mask` | `""`、`[]` | `game.yaml` `physics.layers` 中的具名碰撞层与掩码（通过 `BuildOptions.PhysicsLayers` 解析）。 |
 | `substeps`、`iterations` | `8`、`6` | 每步 XPBD 子步数与每子步约束迭代次数（`>= 1`）。 |
-| `wind` | `[0, 0, 0]` | 世界空间常风加速度 `[x, y, z]`（m/s²）。 |
+| `wind` | `[0, 0, 0]` | 世界空间风 `[x, y, z]`：默认是恒定加速度（m/s²）；`drag` 或 `lift` 为正时是空气速度（m/s）。 |
+| `drag`、`lift` | `0`、`0` | 空气动力系数（`>= 0`）。任一为正时，每个三角形按风相对自身的速度受力，阻力沿法线、升力垂直于气流，因此正对风的布料比侧对风的受力更大。只有稳定的风时旗帜会顺风展开并静止，加上 `turbulence` 才会持续飘动。 |
+| `turbulence`、`turbulenceFrequency`、`seed` | `0`、`1`、`0` | 叠加到 `wind` 上的每轴最大阵风（与 `wind` 同单位，`>= 0`）、典型频率（Hz，`> 0`）和阵风图案的种子（`>= 0`）。阵风随模拟时间变化，跳转后会精确重放。 |
+| `damping` | `0.02` | 该布料的线性速度阻尼，单位每秒（`>= 0`）；数值越大，厚重织物越快静止。 |
 | `rate` | `60` | 固定模拟步进频率，单位 Hz（`> 0`）。 |
 
 `Build` / `BuildWith` 会将每块布料记录在 `Built.Cloths[objectID]` 以及按深度优先文档顺序排列的 `Built.ClothList` 中（不含 `cloth3d` 的场景中两者均为 `nil`，零额外分配与开销）。每块未分组布料或每个接触组拥有独立的 `physics3d.SoftWorld`，其 `World` 包含场景中所有静态非触发器 `collider3d`（未挂 `body3d` 或 `body3d.kind: static` 的对象）在其构建时变换处的碰撞形状，以及 `Built.CSGColliders`（通过 `Built.AddCSGCollidersToWorld` 加入，它会把碰撞体放在其节点的当前姿态，因此调用方在移动 CSG 对象之后自行创建的 `physics3d.SoftWorld` 会在其新位置上垂落）；不包含动态与运动学刚体。

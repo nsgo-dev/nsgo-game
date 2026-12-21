@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"image"
 	"math"
+	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -779,5 +781,166 @@ layers:
 	fall.SimulateTo(at)
 	if sw.Particles[tip].Pos.Y >= 0 {
 		t.Fatal("masked contact blocked the falling sheet")
+	}
+}
+
+func buildClothYAML(t *testing.T, source string) *scenemodel.Built {
+	t.Helper()
+	doc, err := sceneformat.ParseWith([]byte(source), sceneformat.ParseOptions{Components: sceneformat.PhysicsComponentRegistry()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// clothTravel seeks b from `from` to `to` in 0.1 s samples and returns the mean distance the cloth's particles travelled.
+func clothTravel(b *scenemodel.Built, c *scenemodel.Cloth, from, to time.Duration) float64 {
+	b.SimulateTo(from)
+	prev := make([]physics3d.Vec3, len(c.Grid.Particles))
+	for i, pi := range c.Grid.Particles {
+		prev[i] = c.SoftWorld.Particles[pi].Pos
+	}
+	var sum float64
+	for at := from + 100*time.Millisecond; at <= to; at += 100 * time.Millisecond {
+		b.SimulateTo(at)
+		for i, pi := range c.Grid.Particles {
+			p := c.SoftWorld.Particles[pi].Pos
+			sum += float64(p.Dist(prev[i]))
+			prev[i] = p
+		}
+	}
+	return sum / float64(len(prev))
+}
+
+func TestCloth3DAerodynamicWindKeepsFlagMovingAndIsSeeded(t *testing.T) {
+	flag := func(extra string) string {
+		return `version: 4
+layers:
+  - name: main
+    objects:
+      - id: flag
+        "y": 2
+        rotX: 1.5707964
+        components:
+          cloth3d: {width: 1.5, height: 1, cols: 12, rows: 8, mass: 0.3, bendCompliance: 5, pins: [left], wind: [6, 0, 0]` + extra + `}
+`
+	}
+	const gusty = ", drag: 1, turbulence: 1.5, turbulenceFrequency: 1.5, seed: 3"
+	aero := buildClothYAML(t, flag(gusty))
+	fc := aero.Cloths["flag"]
+	if len(fc.SoftWorld.AeroSurfaces) != 1 || fc.SoftWorld.Wind != (physics3d.Vec3{}) || len(fc.SoftWorld.AeroSurfaces[0].Triangles) != 2*12*8 {
+		t.Fatalf("aerodynamic flag world: wind %+v, surfaces %d", fc.SoftWorld.Wind, len(fc.SoftWorld.AeroSurfaces))
+	}
+	moving := clothTravel(aero, fc, 9*time.Second, 10*time.Second)
+	t.Logf("mean particle travel over 9-10 s with drag and turbulence: %.4f m", moving)
+	if moving < 0.2 {
+		t.Fatalf("aerodynamic flag travelled %.4f m in its tenth second, want it still moving", moving)
+	}
+
+	positions := func(c *scenemodel.Cloth) []physics3d.Vec3 {
+		out := make([]physics3d.Vec3, len(c.Grid.Particles))
+		for i, pi := range c.Grid.Particles {
+			out[i] = c.SoftWorld.Particles[pi].Pos
+		}
+		return out
+	}
+	// Seeking back resets the gust clock with the particles, so a rewound run matches a fresh one.
+	aero.SimulateTo(3 * time.Second)
+	again := buildClothYAML(t, flag(gusty))
+	again.SimulateTo(3 * time.Second)
+	if !slices.Equal(positions(fc), positions(again.Cloths["flag"])) {
+		t.Fatal("same seed: rewound run differs from a fresh run")
+	}
+	other := buildClothYAML(t, flag(strings.Replace(gusty, "seed: 3", "seed: 4", 1)))
+	other.SimulateTo(3 * time.Second)
+	if slices.Equal(positions(fc), positions(other.Cloths["flag"])) {
+		t.Fatal("a different seed produced the same motion")
+	}
+}
+
+func TestCloth3DDragDependsOnOrientation(t *testing.T) {
+	// A curtain hanging in the XY plane faces wind along Z and is edge-on to wind along X.
+	curtain := func(wind string) *scenemodel.Built {
+		return buildClothYAML(t, `version: 4
+layers:
+  - name: main
+    objects:
+      - id: curtain
+        "y": 2
+        rotX: 1.5707964
+        components:
+          cloth3d: {width: 1, height: 1, cols: 8, rows: 8, mass: 0.4, pins: [top], drag: 1.2, wind: `+wind+`}
+`)
+	}
+	deflection := func(b *scenemodel.Built) float32 {
+		c := b.Cloths["curtain"]
+		i := c.Grid.Index(c.Grid.Cols/2, c.Grid.Rows)
+		rest := c.SoftWorld.Particles[i].Pos
+		b.SimulateTo(time.Second)
+		return c.SoftWorld.Particles[i].Pos.Sub(rest).Len()
+	}
+	facing := deflection(curtain("[0, 0, 5]"))
+	edgeOn := deflection(curtain("[5, 0, 0]"))
+	t.Logf("bottom-center deflection after 1 s: facing %.4f m, edge-on %.4f m", facing, edgeOn)
+	if facing < 0.2 || edgeOn > facing/4 {
+		t.Fatalf("deflection facing %.4f m, edge-on %.4f m: want the facing curtain pushed much further", facing, edgeOn)
+	}
+}
+
+func TestCloth3DPerSheetDamping(t *testing.T) {
+	const source = `version: 4
+layers:
+  - name: main
+    objects:
+      - id: pennant
+        "y": 2
+        components:
+          cloth3d: {width: 1, height: 1, cols: 6, rows: 6, pins: [top]}
+      - id: tapestry
+        "y": 2
+        x: 3
+        components:
+          cloth3d: {width: 1, height: 1, cols: 6, rows: 6, pins: [top], damping: 4}
+      - id: groupLight
+        "y": 2
+        x: 6
+        components:
+          cloth3d: {width: 1, height: 1, cols: 6, rows: 6, pins: [top], contactGroup: g}
+      - id: groupHeavy
+        "y": 2
+        x: 9
+        components:
+          cloth3d: {width: 1, height: 1, cols: 6, rows: 6, pins: [top], contactGroup: g, damping: 4}
+`
+	b := buildClothYAML(t, source)
+	if sw := b.Cloths["pennant"].SoftWorld; sw.Damping != sceneformat.DefaultCloth3DDamping || sw.AeroSurfaces != nil {
+		t.Fatalf("default sheet: Damping %v, AeroSurfaces %v", sw.Damping, sw.AeroSurfaces)
+	}
+	if b.Cloths["tapestry"].SoftWorld.Damping != 4 {
+		t.Fatalf("tapestry world damping %v, want 4", b.Cloths["tapestry"].SoftWorld.Damping)
+	}
+	light, heavy := b.Cloths["groupLight"], b.Cloths["groupHeavy"]
+	if gw := light.SoftWorld; gw != heavy.SoftWorld || gw.Damping != 0 || gw.Particles[light.Grid.Particles[0]].Damping != sceneformat.DefaultCloth3DDamping || gw.Particles[heavy.Grid.Particles[0]].Damping != 4 {
+		t.Fatal("grouped sheets did not keep their own damping")
+	}
+
+	speed := func(c *scenemodel.Cloth) float64 {
+		var sum float64
+		for _, pi := range c.Grid.Particles {
+			sum += float64(c.SoftWorld.Particles[pi].Vel.Len())
+		}
+		return sum / float64(len(c.Grid.Particles))
+	}
+	b.SimulateTo(2500 * time.Millisecond)
+	for _, pair := range [][2]string{{"pennant", "tapestry"}, {"groupLight", "groupHeavy"}} {
+		lo, hi := speed(b.Cloths[pair[0]]), speed(b.Cloths[pair[1]])
+		t.Logf("mean speed at 2.5 s: %s %.4f m/s, %s %.4f m/s", pair[0], lo, pair[1], hi)
+		if !(hi < lo/3) {
+			t.Fatalf("%s (damping 4) mean speed %.4f m/s is not well below %s (default) %.4f m/s", pair[1], hi, pair[0], lo)
+		}
 	}
 }

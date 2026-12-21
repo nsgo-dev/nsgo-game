@@ -349,7 +349,7 @@ An object can declare the built-in `cloth3d` component (registered with the phys
 | `particleRadius` | `0.04` | Particle collision radius in meters (`> 0`). |
 | `selfContact` | `false` | Separate non-neighbor particles on this sheet. Use a diameter near the grid spacing to reduce gaps. |
 | `sweptSelfContact` | `false` | Check swept particle paths even when `selfContact` is off. This costs more than checking substep endpoints. |
-| `contactGroup` | `""` | Sheets with the same nonempty name share a solver with swept particle and mesh contact. The group takes the highest rate, substep count and iteration count independently. Wind, pins, mass, friction and collision masks stay per sheet. Seeking or resetting any member updates all members. |
+| `contactGroup` | `""` | Sheets with the same nonempty name share a solver with swept particle and mesh contact. The group takes the highest rate, substep count and iteration count independently. Wind, drag, lift, turbulence, damping, pins, mass, friction and collision masks stay per sheet. Seeking or resetting any member updates all members. |
 | `meshSelfContact` | `false` | Enable swept particle contact and continuous vertex-face and edge-edge tests. Increase substeps for dense folds. |
 | `stretchCompliance` | `0.0` | Structural and shear distance-constraint compliance (`>= 0`). |
 | `bendCompliance` | `0.01` | Dihedral bending constraint compliance in `1 / (N·m)` per hinge (`>= 0`, matching `physics3d.ClothConfig.BendCompliance`; small values behave like stiff card, while soft fabrics use larger values such as `50`–`500` or `disableBending: true`). |
@@ -358,7 +358,10 @@ An object can declare the built-in `cloth3d` component (registered with the phys
 | `friction` | `0.4` | Coulomb friction coefficient against static colliders (`>= 0`). |
 | `layer`, `mask` | `""`, `[]` | Named collision layer and mask from `game.yaml` `physics.layers` (resolved via `BuildOptions.PhysicsLayers`). |
 | `substeps`, `iterations` | `8`, `6` | XPBD substeps per step and constraint iterations per substep (`>= 1`). |
-| `wind` | `[0, 0, 0]` | Constant world-space wind acceleration `[x, y, z]` in m/s². |
+| `wind` | `[0, 0, 0]` | World-space wind `[x, y, z]`: a constant acceleration in m/s², or the air velocity in m/s when `drag` or `lift` is positive. |
+| `drag`, `lift` | `0`, `0` | Aerodynamic coefficients (`>= 0`). When either is positive, each triangle is pushed by the wind relative to its own velocity, drag along its normal and lift across the flow, so a sheet facing the wind gets more force than one edge-on to it. Steady wind alone lets a flag stream and settle; add `turbulence` to keep it fluttering. |
+| `turbulence`, `turbulenceFrequency`, `seed` | `0`, `1`, `0` | Largest per-axis gust added to `wind` in its units (`>= 0`), its typical frequency in Hz (`> 0`), and the seed of the gust pattern (`>= 0`). Gusts follow simulated time, so seeking replays them exactly. |
+| `damping` | `0.02` | Linear velocity damping per second for this sheet (`>= 0`); heavier fabrics settle faster with larger values. |
 | `rate` | `60` | Fixed simulation step rate in Hz (`> 0`). |
 
 `Build` / `BuildWith` records each cloth in `Built.Cloths[objectID]` and in depth-first document order in `Built.ClothList` (both remain `nil` when the scene has no `cloth3d` object, adding zero allocations or work). Each ungrouped cloth or contact group gets its own `physics3d.SoftWorld` whose `World` holds the scene's static non-trigger `collider3d` shapes (objects without `body3d` or with `body3d.kind: static`) at their built transforms plus `Built.CSGColliders` (added with `Built.AddCSGCollidersToWorld`, which places them at their nodes' current pose, so a `physics3d.SoftWorld` a caller builds after moving a CSG object drapes over it where it is now); dynamic and kinematic bodies are not included.
