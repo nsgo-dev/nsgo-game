@@ -315,6 +315,7 @@ type slideConfig struct {
 	cosFloor  float64
 	maxSlides int
 	mask      QueryMask
+	oneWayPad float64
 }
 
 func resolveSlideConfig(opts MoveOptions) slideConfig {
@@ -1157,6 +1158,9 @@ func (w *World) sweepAll(
 				continue
 			}
 			ow := bodySlideOneWaySpec(other, cfg)
+			if ow.enabled {
+				ow.margin += cfg.oneWayPad
+			}
 			pad := max(0.0, ow.margin-slideOneWayEps)
 			oMinX, oMinY, oMaxX, oMaxY := sMinX-pad, sMinY-pad, sMaxX+pad, sMaxY+pad
 			if other.Shape.Kind == ShapeCompound {
@@ -1221,6 +1225,9 @@ func (w *World) sweepAll(
 				return
 			}
 			ow := rigidSlideOneWaySpec(rb, cfg)
+			if ow.enabled {
+				ow.margin += cfg.oneWayPad
+			}
 			pad := max(0.0, ow.margin-slideOneWayEps)
 			rMinX, rMinY, rMaxX, rMaxY := sMinX-pad, sMinY-pad, sMaxX+pad, sMaxY+pad
 			if rb.Shape.Kind == ShapeCompound {
@@ -1342,7 +1349,7 @@ func (w *World) sweepAll(
 					hb := boxHull(tb)
 					var tileOW slideOneWaySpec
 					if isOneWay {
-						tileOW = slideOneWaySpec{enabled: true, nx: cfg.upX, ny: cfg.upY, cosMin: cfg.cosFloor, margin: slideOneWayEps}
+						tileOW = slideOneWaySpec{enabled: true, nx: cfg.upX, ny: cfg.upY, cosMin: cfg.cosFloor, margin: slideOneWayEps + cfg.oneWayPad}
 					}
 					cand := sweepHullVsHull(cur, &hb, dx, dy, dLen, tileOW)
 					if !cand.hit {

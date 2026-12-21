@@ -47,19 +47,21 @@ func TestShapeCastAllShapesAndChainGhostVertices(t *testing.T) {
 		t.Fatalf("polygon vs segment = (%+v, %v), want frac=0.4 normal=(-1,0) x=50", h, ok)
 	}
 
-	// 4. Rounded Polygon swept against rotated Polygon.
+	// 4. Rounded Polygon swept against rotated Polygon (45-deg diamond leftmost vertex at x = 80 - 10*sqrt(2), y = 0;
+	// triangle right edge runs from (0, -10) to (10, 10), so at y=0 its core point is (5, 0) with outward normal (2/sqrt(5), -1/sqrt(5)),
+	// and horizontally its rightmost x at y=0 is 5 + 2*sqrt(5)/2? Exact travel hits the angled face at (80-10*sqrt(2), 0)).
 	triPts := []core.Point{{X: -10, Y: 10}, {X: 10, Y: 10}, {X: 0, Y: -10}}
 	tri, valid := physics.NewPolygon(triPts, 2)
 	if !valid {
 		t.Fatal("NewPolygon failed")
 	}
 	h, ok = physics.ShapeCastShape(physics.PolygonShape(tri), 100, 0, diamond)
-	if !ok || h.Fraction <= 0 || h.Fraction >= 1 {
-		t.Fatalf("rounded polygon vs diamond = (%+v, %v), want hit in (0, 1)", h, ok)
+	if !ok || h.Fraction <= 0.5 || h.Fraction >= 0.7 {
+		t.Fatalf("rounded polygon vs diamond = (%+v, %v), want hit in (0.5, 0.7)", h, ok)
 	}
 	nLen = float32(math.Hypot(float64(h.NormalX), float64(h.NormalY)))
-	if !nearF32(nLen, 1, 1e-4) {
-		t.Fatalf("rounded polygon normal not unit: (%v,%v) len=%v", h.NormalX, h.NormalY, nLen)
+	if !nearF32(nLen, 1, 1e-4) || h.NormalX >= -0.7 || !nearF32(float32(h.Point.X), float32(80-10*math.Sqrt2), 1.5) {
+		t.Fatalf("rounded polygon vs diamond normal/point = (%v,%v) len=%v pt=%+v", h.NormalX, h.NormalY, nLen, h.Point)
 	}
 
 	// 5. Sweeping Segment and Chain against solid shapes (symmetric reverse sweep).
@@ -129,19 +131,41 @@ func TestShapeCastAllShapesAndChainGhostVertices(t *testing.T) {
 	rotSeg := physics.NewStaticRigidBody(physics.SegmentShape(physics.Segment{X1: 160, Y1: -20, X2: 160, Y2: 20}))
 	rotSeg.Layer = physics.LayerBit(2)
 
-	rw.AddBody(rotPoly, rotCap, rotSeg)
+	rotChain := physics.NewStaticRigidBody(physics.ChainShape([]core.Point{
+		{X: 180, Y: -30},
+		{X: 180, Y: 0},
+		{X: 180, Y: 30},
+	}, false))
+	rotChain.Layer = physics.LayerBit(3)
+
+	rotComp := physics.NewStaticRigidBody(physics.CompoundShape(
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: -10, Y: -10, W: 20, H: 20}), OffsetX: 190},
+	))
+	rotComp.Layer = physics.LayerBit(4)
+
+	rw.AddBody(rotPoly, rotCap, rotSeg, rotChain, rotComp)
 
 	h, ok = rw.ShapeCast(capMoving, 200, 0, physics.LayerBit(0))
 	if !ok || h.RigidBody != rotPoly || !nearF32(h.Fraction, float32((75.0-10.0*math.Sqrt2)/200.0), 1e-3) {
 		t.Fatalf("RigidWorld rotated polygon = (%+v, %v), want rotPoly", h, ok)
 	}
 	h, ok = rw.ShapeCast(capMoving, 200, 0, physics.LayerBit(1))
-	if !ok || h.RigidBody != rotCap {
-		t.Fatalf("RigidWorld rotated capsule = (%+v, %v), want rotCap", h, ok)
+	// rotCap is centered at (120,0) rotated 30 deg with half-len 15, r=6; capMoving rightmost x=5.
+	// Contact happens well before x=120 with leftward normal pointing from rotCap toward capMoving.
+	if !ok || h.RigidBody != rotCap || h.Fraction <= 0.4 || h.Fraction >= 0.65 || h.NormalX >= -0.7 || float32(h.Point.X) <= 95 || float32(h.Point.X) >= 120 {
+		t.Fatalf("RigidWorld rotated capsule = (%+v, %v), want rotCap with valid frac/point/normal", h, ok)
 	}
 	h, ok = rw.ShapeCast(capMoving, 200, 0, physics.LayerBit(2))
 	if !ok || h.RigidBody != rotSeg || !nearF32(h.Fraction, float32(155.0/200.0), 1e-3) {
 		t.Fatalf("RigidWorld segment = (%+v, %v), want rotSeg at frac=0.775", h, ok)
+	}
+	h, ok = rw.ShapeCast(capMoving, 200, 0, physics.LayerBit(3))
+	if !ok || h.RigidBody != rotChain || !nearF32(h.Fraction, float32(175.0/200.0), 1e-3) || !nearF32(h.NormalX, -1, 1e-3) {
+		t.Fatalf("RigidWorld chain = (%+v, %v), want rotChain at frac=0.875 normal=(-1,0)", h, ok)
+	}
+	h, ok = rw.ShapeCast(capMoving, 200, 0, physics.LayerBit(4))
+	if !ok || h.RigidBody != rotComp || !nearF32(h.Fraction, float32(175.0/200.0), 1e-3) || !nearF32(h.NormalX, -1, 1e-3) {
+		t.Fatalf("RigidWorld compound = (%+v, %v), want rotComp at frac=0.875 normal=(-1,0)", h, ok)
 	}
 
 	// 8. Zero displacement & NaN/Inf/degenerate shapes.
@@ -197,9 +221,10 @@ func TestQueriesTileLayersWorldAndRigidWorld(t *testing.T) {
 	hazardGrid.FillRect(4, 0, 1, 8, physics.TileSolid)
 
 	// Layer 2: one-way platform row 4 (y=64..80) on layerPlatform, plus cell-level override at (2, 2) on layerCellOnly.
+	// Deliberately omit layerCellOnly from the grid-level layer so TileGridCellLayers override outside the grid's layer is verified!
 	platGrid := &layeredSurfaceGrid{
 		Grid:       physics.NewGrid(12, 8, 16, 16),
-		layer:      layerPlatform | layerCellOnly,
+		layer:      layerPlatform,
 		mask:       physics.LayerAll,
 		cellLayers: map[[2]int][2]physics.LayerMask{},
 	}
@@ -243,7 +268,7 @@ func TestQueriesTileLayersWorldAndRigidWorld(t *testing.T) {
 		t.Fatalf("RigidWorld.QueryOverlap(layerPlatform) should skip cellOnly tile, got %+v", hits)
 	}
 
-	// 2. Raycast & RaycastFirst across Tiles and TileLayers.
+	// 2. Raycast & RaycastFirst across Tiles and TileLayers on both World and RigidWorld.
 	from, to := core.Point{X: 8, Y: 20}, core.Point{X: 160, Y: 20}
 	// With layerHazard: hits hazard col 4 at x=64 before baseTiles col 8 at x=128.
 	rh, ok := rw.RaycastFirst(from, to, physics.QueryTiles, layerHazard)
@@ -254,10 +279,45 @@ func TestQueriesTileLayersWorldAndRigidWorld(t *testing.T) {
 	if len(rhAll) != 2 || rhAll[0].Col != 4 || rhAll[1].Col != 8 {
 		t.Fatalf("RigidWorld.Raycast(layerHazard) = %+v, want cols [4, 8]", rhAll)
 	}
+	// World.Raycast / RaycastFirst / RaycastWith against TileLayers.
+	if wh, ok := w.RaycastFirstLayer(from, to, physics.QueryTiles, layerHazard); !ok || !wh.Tile || wh.Col != 4 {
+		t.Fatalf("World.RaycastFirstLayer(layerHazard) = (%+v, %v), want col 4", wh, ok)
+	}
+	if whAll := w.RaycastLayer(from, to, physics.QueryTiles, layerHazard); len(whAll) != 2 || whAll[0].Col != 4 || whAll[1].Col != 8 {
+		t.Fatalf("World.RaycastLayer(layerHazard) = %+v, want cols [4, 8]", whAll)
+	}
+	if wh, ok := w.RaycastFirstWith(core.Point{X: 16, Y: 40}, core.Point{X: 16, Y: 90}, physics.RaycastOptions{QueryMask: physics.QueryOneWay, LayerMask: layerPlatform}); !ok || !wh.Tile || wh.Row != 4 || wh.TileFlags != physics.TileOneWay {
+		t.Fatalf("World downward one-way TileLayers = (%+v, %v), want row 4", wh, ok)
+	}
+	if wh, ok := w.RaycastFirstWith(core.Point{X: 16, Y: 90}, core.Point{X: 16, Y: 40}, physics.RaycastOptions{QueryMask: physics.QueryOneWay, LayerMask: layerPlatform}); ok {
+		t.Fatalf("World upward one-way TileLayers unexpectedly hit: %+v", wh)
+	}
 	// With layerTerrain: skips hazard col 4, hits baseTiles col 8.
 	rh, ok = rw.RaycastFirst(from, to, physics.QueryTiles, layerTerrain)
 	if !ok || !rh.Tile || rh.Col != 8 {
 		t.Fatalf("RigidWorld.RaycastFirst(layerTerrain) = (%+v, %v), want col 8", rh, ok)
+	}
+
+	// Base w.Tiles with explicit TileLayer filters consistently across World and RigidWorld queries.
+	wLayered := &physics.World{Tiles: baseTiles, TileLayer: layerTerrain}
+	rwLayered := &physics.RigidWorld{Tiles: baseTiles, TileLayer: layerTerrain}
+	if _, ok := wLayered.RaycastFirstLayer(from, to, physics.QueryTiles, layerHazard); ok {
+		t.Fatal("World.Tiles with TileLayer=layerTerrain should be skipped by layerHazard raycast")
+	}
+	if _, ok := wLayered.ShapeCastLayer(physics.BoxShape(physics.Box{X: 8, Y: 16, W: 12, H: 12}), 160, 0, physics.QueryTiles, layerHazard); ok {
+		t.Fatal("World.Tiles with TileLayer=layerTerrain should be skipped by layerHazard shapecast")
+	}
+	if hits := wLayered.QueryOverlapLayer(physics.BoxShape(physics.Box{X: 130, Y: 4, W: 8, H: 8}), physics.QueryTiles, layerHazard); len(hits) != 0 {
+		t.Fatalf("World.Tiles with TileLayer=layerTerrain should be skipped by layerHazard overlap, got %+v", hits)
+	}
+	if _, ok := rwLayered.RaycastFirst(from, to, physics.QueryTiles, layerHazard); ok {
+		t.Fatal("RigidWorld.Tiles with TileLayer=layerTerrain should be skipped by layerHazard raycast")
+	}
+	if _, ok := rwLayered.ShapeCast(physics.BoxShape(physics.Box{X: 8, Y: 16, W: 12, H: 12}), 160, 0, layerHazard); ok {
+		t.Fatal("RigidWorld.Tiles with TileLayer=layerTerrain should be skipped by layerHazard shapecast")
+	}
+	if hits := rwLayered.QueryOverlap(physics.BoxShape(physics.Box{X: 130, Y: 4, W: 8, H: 8}), physics.QueryTiles, layerHazard); len(hits) != 0 {
+		t.Fatalf("RigidWorld.Tiles with TileLayer=layerTerrain should be skipped by layerHazard overlap, got %+v", hits)
 	}
 
 	// One-way tile in TileLayers: downward ray hits, upward ray misses!
@@ -457,16 +517,23 @@ func TestWorldTestMotionAndMoveAndCollide(t *testing.T) {
 	oneWay.OneWay = true
 	w.Add(wall, oneWay)
 
-	// 1. Diagonal sweep into vertical wall: TestMotion leaves body unmodified; MoveAndCollide stops at first contact WITHOUT sliding.
+	// 1. Diagonal sweep into vertical wall: TestMotion leaves body unmodified (including floor/wall flags);
+	// MoveAndCollide stops at first contact WITHOUT sliding and leaves velocity and flags unchanged.
 	mover := physics.NewBoxBody(10, 10, 10, 10)
 	mover.VX = 99
 	mover.VY = 77
+	mover.Grounded = true
+	mover.OnCeiling = true
+	mover.OnLeftWall = true
+	mover.OnRightWall = true
 	w.Add(mover)
 	origShape := mover.Shape
 
 	tmRes, tmHit := w.TestMotion(mover, 80, 40)
-	if mover.Shape != origShape || mover.VX != 99 || mover.VY != 77 {
-		t.Fatalf("TestMotion mutated body: shape=%+v vel=(%v,%v)", mover.Shape, mover.VX, mover.VY)
+	if mover.Shape != origShape || mover.VX != 99 || mover.VY != 77 ||
+		!mover.Grounded || !mover.OnCeiling || !mover.OnLeftWall || !mover.OnRightWall {
+		t.Fatalf("TestMotion mutated body: shape=%+v vel=(%v,%v) flags=(%v,%v,%v,%v)",
+			mover.Shape, mover.VX, mover.VY, mover.Grounded, mover.OnCeiling, mover.OnLeftWall, mover.OnRightWall)
 	}
 	if !tmHit || !tmRes.Hit || tmRes.Body != wall {
 		t.Fatalf("TestMotion = (%+v, %v), want hit wall", tmRes, tmHit)
@@ -487,12 +554,14 @@ func TestWorldTestMotionAndMoveAndCollide(t *testing.T) {
 	if mcHit != tmHit || mcRes != tmRes {
 		t.Fatalf("MoveAndCollide (%+v, %v) != TestMotion (%+v, %v)", mcRes, mcHit, tmRes, tmHit)
 	}
-	// Body moved by (40, 20) to (50, 30) and did NOT slide down to y=50, velocity untouched!
+	// Body moved by (40, 20) to (50, 30) and did NOT slide down to y=50, velocity and flags untouched!
 	if !nearF32(mover.Shape.Box.X, 50, 1e-3) || !nearF32(mover.Shape.Box.Y, 30, 1e-3) {
 		t.Fatalf("MoveAndCollide final pos = (%v,%v), want (50,30)", mover.Shape.Box.X, mover.Shape.Box.Y)
 	}
-	if mover.VX != 99 || mover.VY != 77 {
-		t.Fatalf("MoveAndCollide unexpectedly mutated velocity: (%v,%v)", mover.VX, mover.VY)
+	if mover.VX != 99 || mover.VY != 77 ||
+		!mover.Grounded || !mover.OnCeiling || !mover.OnLeftWall || !mover.OnRightWall {
+		t.Fatalf("MoveAndCollide unexpectedly mutated velocity/flags: (%v,%v) (%v,%v,%v,%v)",
+			mover.VX, mover.VY, mover.Grounded, mover.OnCeiling, mover.OnLeftWall, mover.OnRightWall)
 	}
 
 	// 2. SafeMargin stops short of wall by margin.
@@ -538,10 +607,21 @@ func TestWorldTestMotionAndMoveAndCollide(t *testing.T) {
 		t.Fatalf("TestMotion TileLayers hit = (%+v, %v), want tile (6,1) travel.X=76", tileRes, tileHit)
 	}
 
-	// 5. OneWay body: falling from above hits; rising from below passes through.
+	// 4b. Static RigidBody hit via w.RigidWorld (staticWall at x=[132..148], y=[4..44]).
+	rigidProbe := physics.NewBoxBody(114, 18, 10, 10) // right edge 124 -> travel 8 to x=132
+	if rbRes, rbHit := w.TestMotion(rigidProbe, 40, 0); !rbHit || rbRes.RigidBody != staticWall || !nearF32(float32(rbRes.Travel.X), 8, 1e-3) || rbRes.NormalX != -1 {
+		t.Fatalf("TestMotion static RigidBody hit = (%+v, %v), want staticWall travel.X=8 normal=(-1,0)", rbRes, rbHit)
+	}
+
+	// 5. OneWay body: falling from above hits; rising from below passes through; grazing overlap reports Depth > 0.
 	jumper := physics.NewBoxBody(10, 60, 10, 10) // bottom=70, above oneWay top=80
 	if owRes, owHit := w.TestMotion(jumper, 0, 30); !owHit || owRes.Body != oneWay || !nearF32(float32(owRes.Travel.Y), 10, 1e-3) {
 		t.Fatalf("TestMotion downward one-way = (%+v, %v), want oneWay travel.Y=10", owRes, owHit)
+	}
+	// Grazing one-way top by 0.0005 px (< slideOneWayEps=1e-3) recovers upward and reports Depth > 0.
+	graze := physics.NewBoxBody(10, 70.0005, 10, 10)
+	if gzRes, gzHit := w.TestMotion(graze, 0, 10); !gzHit || gzRes.Body != oneWay || !gzRes.Recovered || gzRes.Depth <= 0 {
+		t.Fatalf("TestMotion grazing one-way = (%+v, %v), want Hit=true Recovered=true Depth>0", gzRes, gzHit)
 	}
 	below := physics.NewBoxBody(10, 95, 10, 10)
 	if owRes, owHit := w.TestMotion(below, 0, -30); owHit {
@@ -562,14 +642,37 @@ func TestWorldTestMotionAndMoveAndCollide(t *testing.T) {
 		t.Fatalf("compound TestMotion = (%+v, %v), want travel.X=40 (sensor child ignored)", cRes, cHit)
 	}
 
-	// 7. Invalid inputs never panic or mutate body.
+	// 7. Invalid inputs (NaN, +/-Inf, negative SafeMargin) never panic or mutate body.
 	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
 	beforePos := mover.Shape
 	if _, ok := w.MoveAndCollide(mover, nan, 0); ok || mover.Shape != beforePos {
 		t.Fatal("MoveAndCollide should reject NaN displacement without mutating body")
 	}
+	if _, ok := w.MoveAndCollide(mover, inf, 0); ok || mover.Shape != beforePos {
+		t.Fatal("MoveAndCollide should reject +Inf displacement without mutating body")
+	}
 	if _, ok := w.TestMotion(mover, 10, 0, physics.MoveOptions{SafeMargin: -1}); ok {
 		t.Fatal("TestMotion should reject negative SafeMargin")
+	}
+	if _, ok := w.TestMotion(mover, 10, 0, physics.MoveOptions{SafeMargin: nan}); ok {
+		t.Fatal("TestMotion should reject NaN SafeMargin")
+	}
+	if _, ok := w.TestMotion(mover, 10, 0, physics.MoveOptions{SafeMargin: inf}); ok {
+		t.Fatal("TestMotion should reject +Inf SafeMargin")
+	}
+
+	// 8. Zero displacement (0, 0): separated vs overlapping.
+	freeBox := physics.NewBoxBody(0, 0, 10, 10)
+	if zRes, zHit := w.TestMotion(freeBox, 0, 0); zHit || zRes.Recovered || zRes.SafeFraction != 1 || zRes.UnsafeFraction != 1 {
+		t.Fatalf("zero-displacement separated = (%+v, %v), want no hit, fracs=1", zRes, zHit)
+	}
+	// stuck is at (55, 42), overlapping wall [60..76] by 5 px.
+	if zRes, zHit := w.TestMotion(stuck, 0, 0); zHit || !zRes.Recovered || !nearF32(float32(zRes.Recovery.X), -5, 1e-3) {
+		t.Fatalf("zero-displacement overlapping (RecoveryAsCollision=false) = (%+v, %v)", zRes, zHit)
+	}
+	if zRes, zHit := w.TestMotion(stuck, 0, 0, physics.MoveOptions{RecoveryAsCollision: true}); !zHit || !zRes.Recovered || zRes.Body != wall || !nearF32(zRes.Depth, 5, 1e-3) {
+		t.Fatalf("zero-displacement overlapping (RecoveryAsCollision=true) = (%+v, %v)", zRes, zHit)
 	}
 }
 
@@ -813,5 +916,392 @@ func TestRigidWorldDetectSensorsAndSnapshotCompatibility(t *testing.T) {
 		if len(dst.Bodies) != 1 || dst.Bodies[0].DetectSensors {
 			t.Fatalf("v%d restored body unexpected: %+v", v, dst.Bodies)
 		}
+	}
+}
+
+func TestShapeCastCompoundIgnoreInitialOverlapAndTileSeams(t *testing.T) {
+	// 1. Compound target with child 0 initially overlapping mover and child 1 ahead:
+	// IgnoreInitialOverlap: true must skip the entire compound target (NOT hit child 1).
+	mover := physics.BoxShape(physics.Box{X: 0, Y: 0, W: 10, H: 10})
+	compTarget := physics.CompoundShape(
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 5, Y: 0, W: 10, H: 10}), Layer: physics.LayerBit(0)},
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 40, Y: 0, W: 10, H: 10}), Layer: physics.LayerBit(1)},
+	)
+
+	// World.ShapeCastWith on compound World.Body.
+	w := &physics.World{}
+	compBody := &physics.Body{Shape: compTarget}
+	w.Add(compBody)
+	if h, ok := w.ShapeCastWith(mover, 80, 0, physics.ShapeCastOptions{IgnoreInitialOverlap: true}); ok {
+		t.Fatalf("World.ShapeCastWith IgnoreInitialOverlap=true hit compound target: %+v", h)
+	}
+	// When the overlapping child is filtered out by LayerMask, the remaining child ahead IS hit!
+	if h, ok := w.ShapeCastWith(mover, 80, 0, physics.ShapeCastOptions{
+		LayerMask:            physics.LayerBit(1),
+		IgnoreInitialOverlap: true,
+	}); !ok || h.Body != compBody || !nearF32(h.Fraction, float32(30.0/80.0), 1e-4) {
+		t.Fatalf("World.ShapeCastWith filtered compound = (%+v, %v), want child 1 at frac=0.375", h, ok)
+	}
+
+	// RigidWorld.ShapeCastWith on compound RigidBody.
+	rw := &physics.RigidWorld{}
+	rbComp := physics.NewStaticRigidBody(compTarget)
+	rw.AddBody(rbComp)
+	if h, ok := rw.ShapeCastWith(mover, 80, 0, physics.ShapeCastOptions{IgnoreInitialOverlap: true}); ok {
+		t.Fatalf("RigidWorld.ShapeCastWith IgnoreInitialOverlap=true hit compound rigid body: %+v", h)
+	}
+	if h, ok := rw.ShapeCastWith(mover, 80, 0, physics.ShapeCastOptions{
+		LayerMask:            physics.LayerBit(1),
+		IgnoreInitialOverlap: true,
+	}); !ok || h.RigidBody != rbComp || !nearF32(h.Fraction, float32(30.0/80.0), 1e-4) {
+		t.Fatalf("RigidWorld.ShapeCastWith filtered compound = (%+v, %v), want child 1 at frac=0.375", h, ok)
+	}
+
+	// Compound mover vs compound target symmetry.
+	compMover := physics.CompoundShape(
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 0, W: 10, H: 10})},
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 30, W: 10, H: 10})},
+	)
+	if h, ok := w.ShapeCastWith(compMover, 80, 0, physics.ShapeCastOptions{IgnoreInitialOverlap: true}); ok {
+		t.Fatalf("compound mover vs compound target IgnoreInitialOverlap=true hit: %+v", h)
+	}
+
+	// 2. Tile interior seam occlusion at Fraction == 0 when IgnoreInitialOverlap == true:
+	// Contiguous solid tiles (0, 0) and (1, 0) (16x16), with air at (2, 0) and a wall at (3, 0).
+	// A box overlapping (0, 0) and flush against the interior seam x=16 of (1, 0) moving right with
+	// IgnoreInitialOverlap: true must NOT snag on the occluded left face of (1, 0) at Fraction == 0.
+	grid := physics.NewGrid(5, 2, 16, 16)
+	grid.Set(0, 0, physics.TileSolid)
+	grid.Set(1, 0, physics.TileSolid)
+	grid.Set(3, 0, physics.TileSolid)
+	wt := &physics.World{Tiles: grid}
+	flushSeamBox := physics.BoxShape(physics.Box{X: 6, Y: 3, W: 10, H: 10}) // right edge flush at x=16, overlapping (0,0)
+	h, ok := wt.ShapeCastWith(flushSeamBox, 60, 0, physics.ShapeCastOptions{
+		QueryMask:            physics.QueryTiles,
+		IgnoreInitialOverlap: true,
+	})
+	if !ok || !h.Tile || h.Col != 3 || !nearF32(h.Fraction, float32(32.0/60.0), 1e-4) {
+		t.Fatalf("ShapeCastWith flush interior tile seam = (%+v, %v), want col 3 at frac=32/60", h, ok)
+	}
+	allHits := wt.ShapeCastAllWith(flushSeamBox, 60, 0, physics.ShapeCastOptions{
+		QueryMask:            physics.QueryTiles,
+		IgnoreInitialOverlap: true,
+	})
+	if len(allHits) != 1 || allHits[0].Col != 3 {
+		t.Fatalf("ShapeCastAllWith flush interior tile seam = %+v, want only col 3", allHits)
+	}
+}
+
+func TestRaycastHitFromInsideExactBoundariesAndTileSeams(t *testing.T) {
+	// 1. Contiguous solid tiles (0,0) and (1,0), air at (2,0), solid at (3,0) (16x16).
+	// Ray starting on the interior seam (16, 8) going right or left with HitFromInside=false must NOT report T==0.
+	grid := physics.NewGrid(5, 2, 16, 16)
+	grid.Set(0, 0, physics.TileSolid)
+	grid.Set(1, 0, physics.TileSolid)
+	grid.Set(3, 0, physics.TileSolid)
+	wt := &physics.World{Tiles: grid}
+
+	// Going right from interior seam (16, 8) -> skips (1, 0), crosses air (2, 0), hits (3, 0) at x=48.
+	rh, ok := wt.RaycastFirstWith(core.Point{X: 16, Y: 8}, core.Point{X: 80, Y: 8}, physics.RaycastOptions{
+		QueryMask:     physics.QueryTiles,
+		HitFromInside: false,
+	})
+	if !ok || !rh.Tile || rh.Col != 3 || rh.NormalX != -1 || !nearF32(float32(rh.Point.X), 48, 1e-3) {
+		t.Fatalf("interior seam ray right HitFromInside=false = (%+v, %v), want col 3 at x=48", rh, ok)
+	}
+	// Going left from interior seam (16, 8) -> skips (0, 0) and exits grid with no hit.
+	if rh, ok := wt.RaycastFirstWith(core.Point{X: 16, Y: 8}, core.Point{X: -16, Y: 8}, physics.RaycastOptions{
+		QueryMask:     physics.QueryTiles,
+		HitFromInside: false,
+	}); ok {
+		t.Fatalf("interior seam ray left HitFromInside=false unexpectedly hit: %+v", rh)
+	}
+	// Starting on exact exterior boundary (48, 8) of tile (3, 0) moving inward -> skipped when HitFromInside=false.
+	if rh, ok := wt.RaycastFirstWith(core.Point{X: 48, Y: 8}, core.Point{X: 80, Y: 8}, physics.RaycastOptions{
+		QueryMask:     physics.QueryTiles,
+		HitFromInside: false,
+	}); ok {
+		t.Fatalf("exterior tile boundary inward HitFromInside=false unexpectedly hit: %+v", rh)
+	}
+
+	// 2. Exact surface boundary on every solid shape kind (matching physics3d HitFromInside=false contract):
+	// Each shape has its left surface passing through (-1, 0) and extends rightward to +1.
+	roundedBox, ok := physics.NewPolygon([]core.Point{
+		{X: -0.5, Y: -0.5}, {X: 0.5, Y: -0.5}, {X: 0.5, Y: 0.5}, {X: -0.5, Y: 0.5},
+	}, 0.5)
+	if !ok {
+		t.Fatal("NewPolygon failed")
+	}
+	cases := []struct {
+		name  string
+		shape physics.Shape
+	}{
+		{"box", physics.BoxShape(physics.Box{X: -1, Y: -1, W: 2, H: 2})},
+		{"circle", physics.CircleShape(physics.Circle{X: 0, Y: 0, R: 1})},
+		{"sharp_polygon", physics.PolygonShape(physics.NewBoxPolygon(0, 0, 2, 2, 0))},
+		{"rounded_polygon", physics.PolygonShape(roundedBox)},
+		{"capsule", physics.CapsuleShape(physics.Capsule{X1: 0, Y1: -1, X2: 0, Y2: 1, R: 1})},
+	}
+	start := core.Point{X: -1, Y: 0}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if h, ok := physics.RaycastShapeWith(start, core.Point{X: 3, Y: 0}, tc.shape, physics.RaycastOptions{HitFromInside: false}); ok {
+				t.Fatalf("inward boundary ray HitFromInside=false hit: %+v", h)
+			}
+			if h, ok := physics.RaycastShapeWith(start, core.Point{X: -5, Y: 0}, tc.shape, physics.RaycastOptions{HitFromInside: false}); ok {
+				t.Fatalf("outward boundary ray HitFromInside=false hit: %+v", h)
+			}
+			if h, ok := physics.RaycastShapeWith(start, start, tc.shape, physics.RaycastOptions{HitFromInside: false}); ok {
+				t.Fatalf("zero-length boundary ray HitFromInside=false hit: %+v", h)
+			}
+			if h, ok := physics.RaycastShapeWith(start, core.Point{X: 3, Y: 0}, tc.shape, physics.RaycastOptions{HitFromInside: true}); !ok || h.T != 0 {
+				t.Fatalf("inward boundary ray HitFromInside=true = (%+v, %v), want T=0", h, ok)
+			}
+			if h, ok := physics.RaycastShapeWith(start, start, tc.shape, physics.RaycastOptions{HitFromInside: true}); !ok || h.T != 0 {
+				t.Fatalf("zero-length boundary ray HitFromInside=true = (%+v, %v), want T=0", h, ok)
+			}
+		})
+	}
+}
+
+func TestTestMotionSafeMarginMonotonicityAndCorridorRecovery(t *testing.T) {
+	// 1. Monotonicity across dx = 37, 38, 39, 40, 80 with SafeMargin = 2 against wall at x = 60.
+	w := &physics.World{}
+	wall := physics.NewBoxBody(60, 0, 16, 60)
+	mover := physics.NewBoxBody(10, 10, 10, 10) // right edge = 20, gap to wall = 40
+	w.Add(wall, mover)
+
+	opt := physics.MoveOptions{SafeMargin: 2}
+	prevTravel := float32(-1)
+	for _, dx := range []float32{37, 38, 39, 40, 80} {
+		res, hit := w.TestMotion(mover, dx, 0, opt)
+		trX := float32(res.Travel.X)
+		if trX < prevTravel-1e-4 {
+			t.Fatalf("SafeMargin non-monotonic at dx=%v: travel=%v < prev=%v", dx, trX, prevTravel)
+		}
+		prevTravel = trX
+		if trX > 38+1e-3 {
+			t.Fatalf("SafeMargin violated at dx=%v: travel=%v > 38 (right edge %v > 58)", dx, trX, 20+trX)
+		}
+		if dx >= 39 && (!hit || !nearF32(trX, 38, 1e-3)) {
+			t.Fatalf("dx=%v with SafeMargin=2 = (%+v, %v), want Hit=true Travel.X=38", dx, res, hit)
+		}
+	}
+	// Specifically verify dx=39 stops at 38 with UnsafeFraction=1 (uninflated didn't reach wall).
+	res39, hit39 := w.TestMotion(mover, 39, 0, opt)
+	if !hit39 || !nearF32(res39.SafeFraction, float32(38.0/39.0), 1e-4) || !nearF32(res39.UnsafeFraction, 1, 1e-4) {
+		t.Fatalf("dx=39 SafeMargin=2 = (%+v, %v), want SafeFrac=38/39 UnsafeFrac=1", res39, hit39)
+	}
+
+	// 2. Corridor recovery without oscillation or false wedging:
+	// 10 px box inside a 12 px corridor (left wall x=[-20..0], right wall x=[12..32]), SafeMargin = 3.
+	// Box starts at x=-1 (overlapping left wall by 1 px); x=0 is completely free!
+	wc := &physics.World{}
+	leftWall := physics.NewBoxBody(-20, -20, 20, 100)
+	rightWall := physics.NewBoxBody(12, -20, 20, 100)
+	corridorBox := physics.NewBoxBody(-1, 10, 10, 10)
+	wc.Add(leftWall, rightWall, corridorBox)
+
+	cRes, cHit := wc.TestMotion(corridorBox, 0, 20, physics.MoveOptions{SafeMargin: 3})
+	if cHit || !cRes.Recovered || !nearF32(float32(cRes.Recovery.X), 1, 1e-3) || !nearF32(float32(cRes.Travel.Y), 20, 1e-3) {
+		t.Fatalf("corridor recovery + vertical motion = (%+v, %v), want Recovered=true Recovery.X=1 Travel.Y=20 Hit=false", cRes, cHit)
+	}
+}
+
+func TestQueryPointWithMaskAndNaN(t *testing.T) {
+	poly := physics.PolygonShape(physics.NewBoxPolygon(10, 10, 20, 20, 0))
+	w := &physics.World{}
+	b := &physics.Body{Shape: poly}
+	w.Add(b)
+
+	// World.QueryPointWith must honor QueryMask: QueryTiles excludes bodies.
+	if hits := w.QueryPointWith(10, 10, physics.QueryOptions{QueryMask: physics.QueryTiles}); len(hits) != 0 {
+		t.Fatalf("World.QueryPointWith(QueryTiles) = %+v, want empty", hits)
+	}
+	if hits := w.QueryPointWith(10, 10, physics.QueryOptions{QueryMask: physics.QueryBodies}); len(hits) != 1 || hits[0] != b {
+		t.Fatalf("World.QueryPointWith(QueryBodies) = %+v, want [b]", hits)
+	}
+
+	// NaN / Inf point must never match Polygon.Contains, World.QueryPointWith, or RigidWorld.QueryPointWith.
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	if poly.Contains(nan, 10) || poly.Contains(10, nan) || poly.Contains(inf, 10) {
+		t.Fatal("Polygon.Contains matched NaN/Inf")
+	}
+	if hits := w.QueryPointWith(nan, 10, physics.QueryOptions{}); len(hits) != 0 {
+		t.Fatalf("World.QueryPointWith(NaN) = %+v, want empty", hits)
+	}
+	rw := &physics.RigidWorld{}
+	rb := physics.NewStaticRigidBody(poly)
+	rw.AddBody(rb)
+	if hits := rw.QueryPointWith(nan, 10, physics.QueryOptions{}); len(hits) != 0 {
+		t.Fatalf("RigidWorld.QueryPointWith(NaN) = %+v, want empty", hits)
+	}
+	if hits := rw.QueryPointWith(10, 10, physics.QueryOptions{QueryMask: physics.QueryTiles}); len(hits) != 0 {
+		t.Fatalf("RigidWorld.QueryPointWith(QueryTiles) = %+v, want empty", hits)
+	}
+}
+
+func TestStepTriggersMutationsReorderSnapshotDedupAndChecksum(t *testing.T) {
+	// 1. Reordering triggers while overlapping still emits TriggerStay (never exit+enter).
+	t1 := &physics.Trigger{ID: 1, Tag: "t1", Shape: physics.BoxShape(physics.Box{X: 0, Y: 0, W: 20, H: 20})}
+	t2 := &physics.Trigger{ID: 2, Tag: "t2", Shape: physics.BoxShape(physics.Box{X: 10, Y: 0, W: 20, H: 20})}
+	w := &physics.World{}
+	w.AddTrigger(t1, t2)
+
+	// World.Checksum distinguishes active vs inactive triggerAreaActive.
+	hashBefore := w.Checksum()
+	w.StepTriggers()
+	hashAfter := w.Checksum()
+	if hashBefore == hashAfter {
+		t.Fatalf("World.Checksum did not change after trigger-to-trigger overlap began: %#016x", hashBefore)
+	}
+
+	// Reorder triggers while overlapping -> must emit TriggerStay (not exit+enter).
+	w.Triggers = []*physics.Trigger{t2, t1}
+	w.StepTriggers()
+	evs := w.TriggerAreaEvents()
+	if len(evs) != 1 || evs[0].Kind != physics.TriggerStay || evs[0].TriggerA != t2 || evs[0].TriggerB != t1 {
+		t.Fatalf("reordered overlap events = %+v, want single TriggerStay(t2, t1)", evs)
+	}
+
+	// 2. Callback mutating w.Triggers (removing a trigger and adding a new one inside OnTriggerStay) is safe.
+	t3 := &physics.Trigger{ID: 3, Tag: "t3", Shape: physics.BoxShape(physics.Box{X: 5, Y: 0, W: 20, H: 20})}
+	mutated := false
+	t2.OnTriggerStay = func(*physics.Trigger) {
+		if !mutated {
+			mutated = true
+			w.RemoveTrigger(t1)
+			w.AddTrigger(t3)
+		}
+	}
+	w.StepTriggers()
+	if !mutated {
+		t.Fatal("OnTriggerStay callback was not invoked")
+	}
+	// Next step sees (t2, t3) enter and (t2, t1) exit.
+	w.StepTriggers()
+	evs = w.TriggerAreaEvents()
+	if len(evs) != 2 || evs[0].Kind != physics.TriggerEnter || evs[1].Kind != physics.TriggerExit {
+		t.Fatalf("post-mutation events = %+v, want [enter(t2,t3), exit(t2,t1)]", evs)
+	}
+
+	// 3. Removing ALL triggers while overlapping emits TriggerExit in TriggerAreaEvents.
+	w.Triggers = nil
+	w.StepTriggers()
+	evs = w.TriggerAreaEvents()
+	if len(evs) != 1 || evs[0].Kind != physics.TriggerExit {
+		t.Fatalf("remove-all-triggers events = %+v, want single TriggerExit", evs)
+	}
+
+	// 4. WorldSnapshot v1..v8 compatibility.
+	for v := 1; v <= 8; v++ {
+		oldSnap := physics.WorldSnapshot{
+			Version: v,
+			Triggers: []physics.TriggerSnapshot{{
+				ID:    1,
+				Shape: physics.BoxShape(physics.Box{X: 0, Y: 0, W: 10, H: 10}),
+			}},
+		}
+		var dst physics.World
+		if err := dst.Restore(oldSnap); err != nil {
+			t.Fatalf("Restore v%d WorldSnapshot failed: %v", v, err)
+		}
+		if len(dst.Triggers) != 1 {
+			t.Fatalf("v%d restored triggers = %d, want 1", v, len(dst.Triggers))
+		}
+	}
+
+	// 5. Duplicate TriggerAreaActive pairs ([0,1] and [1,0]) in WorldSnapshot are deduplicated on Restore
+	// so StepTriggers never emits both TriggerStay and TriggerExit for the same pair.
+	dupSnap := physics.WorldSnapshot{
+		Version: physics.SnapshotVersion,
+		Triggers: []physics.TriggerSnapshot{
+			{ID: 1, Shape: physics.BoxShape(physics.Box{X: 0, Y: 0, W: 20, H: 20})},
+			{ID: 2, Shape: physics.BoxShape(physics.Box{X: 10, Y: 0, W: 20, H: 20})},
+		},
+		TriggerAreaActive: []physics.WorldTriggerAreaActiveSnapshot{
+			{TriggerAIndex: 0, TriggerBIndex: 1},
+			{TriggerAIndex: 1, TriggerBIndex: 0},
+		},
+	}
+	var wDup physics.World
+	if err := wDup.Restore(dupSnap); err != nil {
+		t.Fatalf("Restore duplicate TriggerAreaActive failed: %v", err)
+	}
+	wDup.StepTriggers()
+	evs = wDup.TriggerAreaEvents()
+	if len(evs) != 1 || evs[0].Kind != physics.TriggerStay {
+		t.Fatalf("post-dedup StepTriggers = %+v, want single TriggerStay", evs)
+	}
+}
+
+func TestDetectSensorsToggleSleepAndLayerMask(t *testing.T) {
+	const dt = time.Second / 60
+
+	// 1. Toggling DetectSensors true -> false emits ContactEnd cleanly.
+	rw := &physics.RigidWorld{}
+	s1 := physics.NewStaticRigidBox(50, 50, 20, 20)
+	s1.Sensor = true
+	s1.DetectSensors = true
+	s2 := physics.NewStaticRigidBox(55, 50, 20, 20)
+	s2.Sensor = true
+	rw.AddBody(s1, s2)
+	rw.Step(dt)
+	if evs := rw.SensorEvents(); len(evs) != 1 || evs[0].Kind != physics.ContactBegin {
+		t.Fatalf("initial begin = %+v", evs)
+	}
+	s1.DetectSensors = false
+	rw.Step(dt)
+	if evs := rw.SensorEvents(); len(evs) != 1 || evs[0].Kind != physics.ContactEnd || evs[0].Sensor != s1 || evs[0].Visitor != s2 {
+		t.Fatalf("toggle DetectSensors true->false = %+v, want ContactEnd(s1, s2)", evs)
+	}
+
+	// 2. Sensor-vs-sensor Layer/Mask filtering: incompatible masks emit no event even with DetectSensors=true.
+	rwLayer := &physics.RigidWorld{}
+	la := physics.NewStaticRigidBox(50, 50, 20, 20)
+	la.Sensor = true
+	la.DetectSensors = true
+	la.Layer = physics.LayerBit(0)
+	la.Mask = physics.LayerBit(0)
+	lb := physics.NewStaticRigidBox(55, 50, 20, 20)
+	lb.Sensor = true
+	lb.DetectSensors = true
+	lb.Layer = physics.LayerBit(1)
+	lb.Mask = physics.LayerBit(1)
+	rwLayer.AddBody(la, lb)
+	rwLayer.Step(dt)
+	if evs := rwLayer.SensorEvents(); len(evs) != 0 {
+		t.Fatalf("incompatible Layer/Mask sensors emitted %+v, want empty", evs)
+	}
+
+	// 3. Sleeping dynamic sensor pair with DetectSensors=true retains overlap without spurious ContactEnd
+	// and reports ContactEnd cleanly when separated.
+	rwSleep := &physics.RigidWorld{GravityY: 0, TimeToSleep: 0.1}
+	d1 := physics.NewRigidBox(50, 50, 20, 20, 1)
+	d1.Sensor = true
+	d1.DetectSensors = true
+	d2 := physics.NewRigidBox(55, 50, 20, 20, 1)
+	d2.Sensor = true
+	d2.DetectSensors = true
+	rwSleep.AddBody(d1, d2)
+
+	rwSleep.Step(dt)
+	if evs := rwSleep.SensorEvents(); len(evs) != 2 || evs[0].Kind != physics.ContactBegin || evs[1].Kind != physics.ContactBegin {
+		t.Fatalf("dynamic sensors initial begin = %+v, want 2 ContactBegin", evs)
+	}
+	for range 30 {
+		rwSleep.Step(dt)
+		if evs := rwSleep.SensorEvents(); len(evs) != 0 {
+			t.Fatalf("unexpected sensor events while dynamic sensors sleep: %+v", evs)
+		}
+	}
+	if !d1.Sleeping() || !d2.Sleeping() {
+		t.Fatalf("expected both dynamic sensors to sleep: d1=%v d2=%v", d1.Sleeping(), d2.Sleeping())
+	}
+	d2.X = 200
+	rwSleep.Step(dt)
+	if evs := rwSleep.SensorEvents(); len(evs) != 2 || evs[0].Kind != physics.ContactEnd || evs[1].Kind != physics.ContactEnd {
+		t.Fatalf("separated sleeping dynamic sensors = %+v, want 2 ContactEnd", evs)
 	}
 }

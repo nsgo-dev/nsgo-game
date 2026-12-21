@@ -33,7 +33,7 @@ type OverlapHit struct {
 	Body *Body
 	// RigidBody is non-nil when the hit is a body from RigidWorld.Bodies.
 	RigidBody *RigidBody
-	// Tile is true when the hit is a tile from World.Tiles or RigidWorld.Tiles at (Col, Row).
+	// Tile is true when the hit is a tile from World.Tiles, World.TileLayers, RigidWorld.Tiles, or RigidWorld.TileLayers at (Col, Row).
 	Tile      bool
 	Col, Row  int
 	TileFlags TileFlags
@@ -53,7 +53,7 @@ type RaycastHit struct {
 	Body *Body
 	// RigidBody is non-nil when the hit is a body from RigidWorld.Bodies.
 	RigidBody *RigidBody
-	// Tile is true when the hit is a tile from World.Tiles or RigidWorld.Tiles at (Col, Row).
+	// Tile is true when the hit is a tile from World.Tiles, World.TileLayers, RigidWorld.Tiles, or RigidWorld.TileLayers at (Col, Row).
 	Tile      bool
 	Col, Row  int
 	TileFlags TileFlags
@@ -65,7 +65,7 @@ type RaycastHit struct {
 type RaycastOptions struct {
 	// QueryMask selects which target kinds (bodies, solid tiles, one-way tiles, and in a RigidWorld sensors) to inspect. Zero defaults to QueryAll, which leaves sensors out.
 	QueryMask QueryMask
-	// LayerMask filters bodies and TileLayers by their Layer bitmask. Zero defaults to LayerAll.
+	// LayerMask filters bodies and tile grids (Tiles via TileLayer / TileGridLayers and TileLayers via TileGridLayers / TileGridCellLayers) by their Layer bitmask. Zero defaults to LayerAll.
 	LayerMask LayerMask
 	// HitFromInside, when true, reports a T == 0 hit when a ray starts inside a shape or solid tile.
 	// When false (the zero-value default for *With methods), shapes and contiguous starting solid tiles
@@ -86,7 +86,7 @@ type RaycastOptions struct {
 type QueryOptions struct {
 	// QueryMask selects which target kinds (bodies, solid tiles, one-way tiles, and in a RigidWorld sensors) to inspect. Zero defaults to QueryAll, which leaves sensors out.
 	QueryMask QueryMask
-	// LayerMask filters bodies and TileLayers by their Layer bitmask. Zero defaults to LayerAll.
+	// LayerMask filters bodies and tile grids (Tiles via TileLayer / TileGridLayers and TileLayers via TileGridLayers / TileGridCellLayers) by their Layer bitmask. Zero defaults to LayerAll.
 	LayerMask LayerMask
 	// IgnoreBody optionally excludes one World body from the query.
 	IgnoreBody *Body
@@ -128,6 +128,20 @@ func tileCellLayerOK(cellLayers TileGridCellLayers, col, row int, layerMask Laye
 	}
 	cl, _ := cellLayers.TileLayersAt(col, row)
 	return (effectiveLayer(cl) & layerMask) != 0
+}
+
+// tileGridMatchesLayer reports whether grid can contain any tile matching layerMask.
+// Grids implementing TileGridCellLayers are never culled at the grid level so per-cell
+// layer overrides outside the grid's own TileGridLayers bitmask remain visible.
+func tileGridMatchesLayer(grid TileGrid, fallbackLayer, layerMask LayerMask) bool {
+	if grid == nil {
+		return false
+	}
+	if _, hasCellLayers := grid.(TileGridCellLayers); hasCellLayers {
+		return true
+	}
+	gl, _ := tileGridLayers(grid, fallbackLayer, 0)
+	return (effectiveLayer(gl) & layerMask) != 0
 }
 
 // World holds bodies, triggers, an optional TileGrid, optional per-layer TileLayers and an optional RigidWorld for spatial queries and MoveAndSlide.
@@ -260,13 +274,11 @@ func (w *World) QueryOverlapWith(shape Shape, opts QueryOptions) []OverlapHit {
 		}
 	}
 
-	hits = appendTileOverlapsFiltered(hits, w.Tiles, layerMask, shape, mask)
+	if tileGridMatchesLayer(w.Tiles, w.TileLayer, layerMask) {
+		hits = appendTileOverlapsFiltered(hits, w.Tiles, layerMask, shape, mask)
+	}
 	for _, g := range w.TileLayers {
-		if g == nil {
-			continue
-		}
-		gl, _ := tileGridLayers(g, 0, 0)
-		if (effectiveLayer(gl) & layerMask) == 0 {
+		if !tileGridMatchesLayer(g, 0, layerMask) {
 			continue
 		}
 		hits = appendTileOverlapsFiltered(hits, g, layerMask, shape, mask)
@@ -339,7 +351,14 @@ func (w *World) QueryPointLayer(x, y float32, layerMask LayerMask) []*Body {
 
 // QueryPointWith returns all bodies in World.Bodies matching opts whose shape contains (x, y), in World.Bodies order.
 func (w *World) QueryPointWith(x, y float32, opts QueryOptions) []*Body {
-	if w == nil {
+	if w == nil || !isFinite32(x) || !isFinite32(y) {
+		return nil
+	}
+	mask := opts.QueryMask
+	if mask == 0 {
+		mask = QueryAll
+	}
+	if mask&QueryBodies == 0 {
 		return nil
 	}
 	layerMask := effectiveLayer(opts.LayerMask)
@@ -412,16 +431,12 @@ func (w *World) RaycastWith(from, to core.Point, opts RaycastOptions) []RaycastH
 	}
 
 	if mask&(QueryTiles|QueryOneWay) != 0 {
-		if w.Tiles != nil {
+		if tileGridMatchesLayer(w.Tiles, w.TileLayer, layerMask) {
 			tileHits := raycastTilesOpt(fx, fy, dx, dy, w.Tiles, layerMask, mask, 1.0, false, opts.HitFromInside)
 			hits = append(hits, tileHits...)
 		}
 		for _, g := range w.TileLayers {
-			if g == nil {
-				continue
-			}
-			gl, _ := tileGridLayers(g, 0, 0)
-			if (effectiveLayer(gl) & layerMask) == 0 {
+			if !tileGridMatchesLayer(g, 0, layerMask) {
 				continue
 			}
 			tileHits := raycastTilesOpt(fx, fy, dx, dy, g, layerMask, mask, 1.0, false, opts.HitFromInside)
@@ -496,15 +511,11 @@ func (w *World) RaycastFirstWith(from, to core.Point, opts RaycastOptions) (Rayc
 				}
 			}
 		}
-		if w.Tiles != nil {
+		if tileGridMatchesLayer(w.Tiles, w.TileLayer, layerMask) {
 			checkGrid(w.Tiles)
 		}
 		for _, g := range w.TileLayers {
-			if g == nil {
-				continue
-			}
-			gl, _ := tileGridLayers(g, 0, 0)
-			if (effectiveLayer(gl) & layerMask) == 0 {
+			if !tileGridMatchesLayer(g, 0, layerMask) {
 				continue
 			}
 			checkGrid(g)
@@ -655,6 +666,9 @@ func raycastBoxOpt(fx, fy, dx, dy float64, b Box, hitFromInside bool) (RaycastHi
 			Point: core.Point{X: core.Points(fx), Y: core.Points(fy)},
 		}, true
 	}
+	if tNear == 0 && !hitFromInside {
+		return RaycastHit{}, false
+	}
 	return RaycastHit{
 		T:       float32(tNear),
 		Point:   core.Point{X: core.Points(fx + float64(dx*tNear)), Y: core.Points(fy + float64(dy*tNear))},
@@ -686,7 +700,10 @@ func raycastCircleOpt(fx, fy, dx, dy float64, c Circle, hitFromInside bool) (Ray
 		}, true
 	}
 	if distSq == rSq {
-		if (dx == 0 && dy == 0 && hitFromInside) || float64(ox*dx)+float64(oy*dy) < 0 {
+		if !hitFromInside {
+			return RaycastHit{}, false
+		}
+		if (dx == 0 && dy == 0) || float64(ox*dx)+float64(oy*dy) < 0 {
 			return RaycastHit{
 				T:       0,
 				Point:   core.Point{X: core.Points(fx), Y: core.Points(fy)},
@@ -884,7 +901,7 @@ func raycastTilesOpt(fx, fy, dx, dy float64, grid TileGrid, layerMask LayerMask,
 	if tileCellLayerOK(cellLayers, col, row, layerMask) {
 		flags := grid.TileFlagsAt(col, row)
 		if tileMatchesRay(flags, mask, ny) {
-			if !hitFromInside && tStart == 0 && nx == 0 && ny == 0 {
+			if !hitFromInside && tStart == 0 {
 				if flags&TileSolid != 0 && mask&QueryTiles != 0 {
 					inStartingSolid = true
 				}

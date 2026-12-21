@@ -380,7 +380,7 @@ func TestSnapshotValidation(t *testing.T) {
 func TestGoldenTrajectory2D(t *testing.T) {
 	// Cross-architecture golden trajectory hashes (must match identically on amd64 and arm64).
 	const (
-		wantWorldGolden uint64 = 0x1798e96d103baf55
+		wantWorldGolden uint64 = 0x01853f910261daae
 		wantRigidGolden uint64 = 0xff34804cb37cd7ab
 	)
 

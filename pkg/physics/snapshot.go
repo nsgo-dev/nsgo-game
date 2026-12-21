@@ -122,12 +122,15 @@ func restoreGrid(tiles TileGrid, gs *GridSnapshot) TileGrid {
 // including all bodies, triggers, private trigger enter/stay/exit tracking,
 // gravity, and any *Grid tilemap. It marshals cleanly with encoding/json.
 type WorldSnapshot struct {
-	Version           int                              `json:"version"`
-	GravityX          float32                          `json:"gravityX"`
-	GravityY          float32                          `json:"gravityY"`
-	Bodies            []BodySnapshot                   `json:"bodies,omitempty"`
-	Triggers          []TriggerSnapshot                `json:"triggers,omitempty"`
-	TriggerActive     []WorldTriggerActiveSnapshot     `json:"triggerActive,omitempty"`
+	Version       int                          `json:"version"`
+	GravityX      float32                      `json:"gravityX"`
+	GravityY      float32                      `json:"gravityY"`
+	Bodies        []BodySnapshot               `json:"bodies,omitempty"`
+	Triggers      []TriggerSnapshot            `json:"triggers,omitempty"`
+	TriggerActive []WorldTriggerActiveSnapshot `json:"triggerActive,omitempty"`
+	// TriggerAreaActive records active trigger-to-trigger overlaps the next StepTriggers compares against
+	// to emit TriggerStay or TriggerExit. Entries referencing a trigger removed from Triggers are not saved,
+	// so their pending exit is not reported after Restore.
 	TriggerAreaActive []WorldTriggerAreaActiveSnapshot `json:"triggerAreaActive,omitempty"`
 	IgnoredPairs      []IgnoredPairSnapshot            `json:"ignoredPairs,omitempty"`
 	Grid              *GridSnapshot                    `json:"grid,omitempty"`
@@ -762,9 +765,16 @@ func (w *World) Restore(snap WorldSnapshot) error {
 
 	var restoredAreaActive [][2]*Trigger
 	if len(snap.TriggerAreaActive) > 0 {
-		restoredAreaActive = make([][2]*Trigger, len(snap.TriggerAreaActive))
-		for i, taa := range snap.TriggerAreaActive {
-			restoredAreaActive[i] = [2]*Trigger{restoredTriggers[taa.TriggerAIndex], restoredTriggers[taa.TriggerBIndex]}
+		seenArea := make(map[[2]int]struct{}, len(snap.TriggerAreaActive))
+		restoredAreaActive = make([][2]*Trigger, 0, len(snap.TriggerAreaActive))
+		for _, taa := range snap.TriggerAreaActive {
+			a, b := taa.TriggerAIndex, taa.TriggerBIndex
+			key := [2]int{min(a, b), max(a, b)}
+			if _, dup := seenArea[key]; dup {
+				continue
+			}
+			seenArea[key] = struct{}{}
+			restoredAreaActive = append(restoredAreaActive, [2]*Trigger{restoredTriggers[a], restoredTriggers[b]})
 		}
 	}
 
@@ -819,9 +829,13 @@ func (w *World) Checksum() uint64 {
 		}
 	}
 
+	trigIdx := make(map[*Trigger]int, len(w.Triggers))
 	trigCount := 0
 	for _, tr := range w.Triggers {
 		if tr != nil {
+			if _, dup := trigIdx[tr]; !dup {
+				trigIdx[tr] = trigCount
+			}
 			trigCount++
 		}
 	}
@@ -869,6 +883,24 @@ func (w *World) Checksum() uint64 {
 		for _, p := range pairs {
 			h.WriteInt(p.BodyAIndex)
 			h.WriteInt(p.BodyBIndex)
+		}
+	}
+	if len(w.triggerAreaActive) > 0 {
+		areaPairs := make([][2]int, 0, len(w.triggerAreaActive))
+		for _, pair := range w.triggerAreaActive {
+			ia, okA := trigIdx[pair[0]]
+			ib, okB := trigIdx[pair[1]]
+			if okA && okB && ia != ib {
+				areaPairs = append(areaPairs, [2]int{ia, ib})
+			}
+		}
+		if len(areaPairs) > 0 {
+			h.WriteString("physics.World.trigger-area-active")
+			h.WriteInt(len(areaPairs))
+			for _, p := range areaPairs {
+				h.WriteInt(p[0])
+				h.WriteInt(p[1])
+			}
 		}
 	}
 	return h.Sum64()
@@ -2794,9 +2826,13 @@ func (w *RigidWorld) Checksum() uint64 {
 		h.WriteFloat32(ev.Torque)
 	}
 
+	trigIdx := make(map[*Trigger]int, len(w.Triggers))
 	trigCount := 0
 	for _, tr := range w.Triggers {
 		if tr != nil {
+			if _, dup := trigIdx[tr]; !dup {
+				trigIdx[tr] = trigCount
+			}
 			trigCount++
 		}
 	}
