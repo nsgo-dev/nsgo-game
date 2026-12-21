@@ -21,7 +21,7 @@ order: 112
 | 谁来写 | 游戏的开发者、第三方工具作者 | 玩家 | 任何人 |
 | 何时加载 | 编译进编辑器程序 | 运行时加载，支持热重载（`Manager.Reload`） | 安装进项目 |
 | 信任级别 | 完全信任 | 沙箱隔离，按能力授权 | 不含代码 |
-| 平台 | 全部，包括 iOS 和 Web | 原生平台；Web 仅在设置 `ManagerOptions.WebUnisolated` 后可用 | 全部 |
+| 平台 | 全部，包括 iOS 和 Web | 原生平台；Web 默认使用不透明源 iframe 隔离（或 `ManagerOptions.WebUnisolated`） | 全部 |
 | 扩展编辑器 | 可以 | 不能（目前） | 只能启用内置插件 |
 
 编辑器插件是编辑器程序用 `Editor.RegisterPlugin` 注册、项目再在 `game.yaml` 顶层的 `plugins:` 下启用的 `editor.Plugin`；见[编辑器插件](editor.md#编辑器插件492898)。脚本模组是一份 `mod.yaml` 清单加一个 TSX 入口脚本，由 `modding.Manager` 在沙箱中运行，能做什么仅限于清单申请、宿主授予的能力；见 [modding](modding.md)。库包是 `library.Install` 写入项目并记录在 `game.yaml` 中的一组文件，本页详细说明。包不得包含 Go 源码或模块文件（`.go`、`go.mod` 等都会被拒绝），所以插件包只引用 `game.yaml` 的 `plugins:` 中已列出的插件（由 `game plugin add` 添加），从不携带它们的代码。

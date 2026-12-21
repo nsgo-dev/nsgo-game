@@ -21,7 +21,7 @@ The engine has three ways to extend a game, and they are not interchangeable:
 | Who writes it | the game's developers, third-party tool authors | players | anyone |
 | When it loads | compiled into the editor binary | at run time, with hot reload (`Manager.Reload`) | installed into the project |
 | Trust | full | sandboxed, capability-gated | carries no code |
-| Platforms | all, iOS and the web included | native; the web only with `ManagerOptions.WebUnisolated` | all |
+| Platforms | all, iOS and the web included | native; web via opaque-origin iframe isolation (or `ManagerOptions.WebUnisolated`) | all |
 | Extends the editor | yes | no (today) | turns on built-in plugins only |
 
 An editor plugin is an `editor.Plugin` the editor binary registers with `Editor.RegisterPlugin` and a project enables under top-level `plugins:` in `game.yaml`; see [Editor plugins](editor.md#editor-plugins-492-898). A script mod is a `mod.yaml` manifest plus a TSX entry script that `modding.Manager` runs in a sandbox limited to the capabilities the manifest asks for and the host grants; see [modding](modding.md). A library pack is a set of files `library.Install` writes into the project and records in `game.yaml`, as this page describes. A pack may not hold Go source or module files (`.go`, `go.mod` and the like are refused), so a plugin pack only references plugins already listed under `plugins:` in `game.yaml` (added with `game plugin add`) — it never ships their code.

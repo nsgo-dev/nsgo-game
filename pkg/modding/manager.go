@@ -37,6 +37,11 @@ const (
 // DefaultModLimits are game-loop-oriented sandbox limits applied when [ManagerOptions.Limits] is nil.
 // Compared to [tsx.DefaultLimits], they use a tight per-call budget suited to 60 FPS frame budgets,
 // bound total asynchronous call duration, and tighten node, timer, fetch, sound, and memory caps.
+//
+// Because non-zero CallTotal enables wall-clock deadlines in nsgo-tsx, timers (setTimeout/setInterval)
+// scheduled during module load are bounded by Load (5s) and timers scheduled inside a hook or Call
+// are bounded by CallTotal (250ms). Mods should drive long-lived periodic work from onStep, or hosts
+// that want unbounded async timers can override Limits.CallTotal to 0.
 var DefaultModLimits = tsx.Limits{
 	Load:      5 * time.Second,
 	Call:      DefaultStepBudget,
@@ -1380,8 +1385,7 @@ func (m *Manager) Step(dt time.Duration) {
 		if mod == nil || mod.state != StateLoaded || mod.api == nil {
 			continue
 		}
-		if mod.plugin != nil && mod.plugin.Stopped() {
-			m.failMod(mod, mod.plugin.Err())
+		if m.failIfStopped(mod) {
 			continue
 		}
 		hooks := mod.api.stepHooks
@@ -1394,8 +1398,7 @@ func (m *Manager) Step(dt time.Duration) {
 			if !h.active || mod.state != StateLoaded {
 				continue
 			}
-			if mod.plugin != nil && mod.plugin.Stopped() {
-				m.failMod(mod, mod.plugin.Err())
+			if m.failIfStopped(mod) {
 				break
 			}
 			ranHook = true
@@ -1446,8 +1449,7 @@ func (m *Manager) runStepHook(mod *managedMod, fn func(float64), dtSec float64) 
 	if mod == nil || mod.state != StateLoaded || mod.api == nil {
 		return false
 	}
-	if mod.plugin != nil && mod.plugin.Stopped() {
-		m.failMod(mod, mod.plugin.Err())
+	if m.failIfStopped(mod) {
 		return false
 	}
 	runScope := mod.api.vmScope
@@ -1469,8 +1471,7 @@ func (m *Manager) runStepHook(mod *managedMod, fn func(float64), dtSec float64) 
 	if mod.state != StateLoaded {
 		return false
 	}
-	if mod.plugin != nil && mod.plugin.Stopped() {
-		m.failMod(mod, mod.plugin.Err())
+	if m.failIfStopped(mod) {
 		return false
 	}
 	return true
@@ -1504,8 +1505,7 @@ func (m *Manager) dispatchEvent(ev Event) error {
 		if mod == nil || mod.state != StateLoaded || mod.api == nil {
 			continue
 		}
-		if mod.plugin != nil && mod.plugin.Stopped() {
-			m.failMod(mod, mod.plugin.Err())
+		if m.failIfStopped(mod) {
 			continue
 		}
 		hooks := slices.Clone(mod.api.eventHooks[ev.Name])
@@ -1513,8 +1513,7 @@ func (m *Manager) dispatchEvent(ev Event) error {
 			if !h.active || mod.state != StateLoaded {
 				continue
 			}
-			if mod.plugin != nil && mod.plugin.Stopped() {
-				m.failMod(mod, mod.plugin.Err())
+			if m.failIfStopped(mod) {
 				break
 			}
 			m.runMod(mod, func() { h.fn(ev.Payload) })
@@ -1538,20 +1537,21 @@ func (m *Manager) Call(id, fnName string, args []any, done func(result any, err 
 		}
 		return
 	}
-	if mod.plugin.Stopped() {
-		m.failMod(mod, mod.plugin.Err())
+	if m.failIfStopped(mod) {
 		if done != nil {
-			done(nil, mod.err)
+			if mod.err != nil {
+				done(nil, mod.err)
+			} else {
+				done(nil, fmt.Errorf("modding: mod %q is not loaded (state: %s)", id, mod.state))
+			}
 		}
 		return
 	}
 	plugin := mod.plugin
 	mod.scope.Run(func() {
 		plugin.Call(fnName, args, func(res any, err error) {
-			if mod.plugin == plugin && plugin.Stopped() && mod.state == StateLoaded {
-				if stopErr := plugin.Err(); stopErr != nil && !errors.Is(stopErr, tsx.ErrPluginClosed) && !errors.Is(stopErr, tsx.ErrViewClosed) {
-					m.failMod(mod, stopErr)
-				}
+			if mod.plugin == plugin {
+				m.failIfStopped(mod)
 			}
 			if done != nil {
 				done(res, err)
@@ -1587,7 +1587,10 @@ func (m *Manager) ProvideMod(cx *core.Scope, id string) error {
 	if !ok {
 		return fmt.Errorf("%w: %q", ErrNotFound, id)
 	}
-	if mod.state != StateLoaded || mod.api == nil {
+	if mod.state != StateLoaded || mod.api == nil || m.failIfStopped(mod) {
+		if mod.state == StateFailed && mod.err != nil {
+			return fmt.Errorf("%w: %w", ErrModFailed, mod.err)
+		}
 		return fmt.Errorf("modding: mod %q is not loaded (state: %s)", id, mod.state)
 	}
 	sessionKey.Provide(cx, mod.api)
@@ -1632,8 +1635,8 @@ func (m *Manager) modInfoSnapshot(mod *managedMod) ModInfo {
 		if d, ok := mod.plugin.JSTime(); ok {
 			jsTime = d
 		}
-		if state == StateLoaded && mod.plugin.Stopped() {
-			if stopErr := mod.plugin.Err(); stopErr != nil && !errors.Is(stopErr, tsx.ErrPluginClosed) && !errors.Is(stopErr, tsx.ErrViewClosed) {
+		if state == StateLoaded {
+			if stopErr := pluginStopFault(mod.plugin); stopErr != nil {
 				state = StateFailed
 				err = fmt.Errorf("modding: mod %q failed: %w", mod.manifest.ID, stopErr)
 			}
@@ -1658,10 +1661,7 @@ func (m *Manager) modInfoSnapshot(mod *managedMod) ModInfo {
 // API returns the active [*ModAPI] for a loaded mod.
 func (m *Manager) API(id string) (*ModAPI, bool) {
 	mod, ok := m.mods[id]
-	if !ok || mod.state != StateLoaded || mod.api == nil {
-		return nil, false
-	}
-	if mod.plugin != nil && mod.plugin.Stopped() {
+	if !ok || mod.state != StateLoaded || mod.api == nil || m.failIfStopped(mod) {
 		return nil, false
 	}
 	return mod.api, true
@@ -1693,7 +1693,7 @@ func (m *Manager) Panels(slot string) []Panel {
 	var out []Panel
 	for _, id := range m.order {
 		mod := m.mods[id]
-		if mod == nil || mod.state != StateLoaded || mod.api == nil || (mod.plugin != nil && mod.plugin.Stopped()) {
+		if mod == nil || mod.state != StateLoaded || mod.api == nil || m.failIfStopped(mod) {
 			continue
 		}
 		for _, p := range mod.api.panels {
@@ -1724,7 +1724,7 @@ func (m *Manager) PanelsView(slot string) core.Node {
 		var children []core.Node
 		for _, id := range m.order {
 			mod := m.mods[id]
-			if mod == nil || mod.state != StateLoaded || mod.api == nil || (mod.plugin != nil && mod.plugin.Stopped()) {
+			if mod == nil || mod.state != StateLoaded || mod.api == nil || m.failIfStopped(mod) {
 				continue
 			}
 			for _, p := range mod.api.panels {
@@ -1842,8 +1842,7 @@ func (m *Manager) runMod(mod *managedMod, fn func()) (ok bool) {
 	if mod == nil || mod.state != StateLoaded || mod.api == nil {
 		return false
 	}
-	if mod.plugin != nil && mod.plugin.Stopped() {
-		m.failMod(mod, mod.plugin.Err())
+	if m.failIfStopped(mod) {
 		return false
 	}
 	runScope := mod.api.vmScope
@@ -1873,9 +1872,36 @@ func (m *Manager) runMod(mod *managedMod, fn func()) (ok bool) {
 	if mod.state != StateLoaded {
 		return false
 	}
-	if mod.plugin != nil && mod.plugin.Stopped() {
-		m.failMod(mod, mod.plugin.Err())
+	if m.failIfStopped(mod) {
 		return false
+	}
+	return true
+}
+
+// pluginStopFault returns the stop error when plugin stopped abnormally,
+// ignoring normal disposal reasons (ErrPluginClosed, ErrViewClosed).
+func pluginStopFault(plugin *tsx.Plugin) error {
+	if plugin == nil || !plugin.Stopped() {
+		return nil
+	}
+	err := plugin.Err()
+	if errors.Is(err, tsx.ErrPluginClosed) || errors.Is(err, tsx.ErrViewClosed) {
+		return nil
+	}
+	if err == nil {
+		return tsx.ErrInterrupted
+	}
+	return err
+}
+
+// failIfStopped reports whether mod's plugin has stopped, transitioning mod to
+// StateFailed when the stop was abnormal (not ErrPluginClosed or ErrViewClosed).
+func (m *Manager) failIfStopped(mod *managedMod) bool {
+	if mod == nil || mod.plugin == nil || !mod.plugin.Stopped() {
+		return false
+	}
+	if err := pluginStopFault(mod.plugin); err != nil && mod.state == StateLoaded {
+		m.failMod(mod, err)
 	}
 	return true
 }

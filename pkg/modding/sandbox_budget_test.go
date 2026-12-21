@@ -384,7 +384,9 @@ export function ping() { return "pong"; }`,
 	})
 
 	var mgr *modding.Manager
+	var rootCX *core.Scope
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		rootCX = cx
 		mgr = modding.NewManager(cx, modding.ManagerOptions{})
 		if _, err := mgr.DiscoverFS(fsys); err != nil {
 			t.Fatalf("DiscoverFS: %v", err)
@@ -409,7 +411,15 @@ export function ping() { return "pong"; }`,
 	if err := mgr.Interrupt("worker", why); err != nil {
 		t.Fatalf("Interrupt(worker): %v", err)
 	}
+	// Verify ProvideMod refuses a stopped mod immediately, even before posted OnStop runs.
+	var provideErr error
+	app.Post(func() {
+		provideErr = mgr.ProvideMod(rootCX, "worker")
+	})
 	app.Settle()
+	if !errors.Is(provideErr, modding.ErrModFailed) || !errors.Is(provideErr, why) {
+		t.Fatalf("ProvideMod on interrupted mod = %v, want ErrModFailed wrapping %v", provideErr, why)
+	}
 
 	info, _ := mgr.Info("worker")
 	if info.State != modding.StateFailed || !errors.Is(info.Error, why) {
