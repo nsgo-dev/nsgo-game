@@ -779,3 +779,74 @@ func TestWorldMirrorClearsPredictionOnOwnershipLossAndPreservesServerOwned(t *te
 		t.Fatalf("ECS prediction not cleared after ownership returned to server, pending=%d", mirror.PendingPredictions(toServerID))
 	}
 }
+
+func TestWorldMirrorClearPredictionRestoresAuthoritativeNonInterpolatedComponent(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srvWorld := entities.NewWorld()
+	cliWorld := entities.NewWorld()
+	_ = entities.RegisterCodec[pos2D](srvWorld, "p")
+	_ = entities.RegisterCodec[pos2D](cliWorld, "p")
+	prefab := func() map[uint16]*entities.Prefab {
+		p := entities.NewPrefab("p")
+		entities.With(p, pos2D{})
+		return map[uint16]*entities.Prefab{1: p}
+	}
+	rep, err := worldsync.NewWorldReplicator(netplay.NewServerWorld(hub.AddPeer(1)), srvWorld, worldsync.ReplicatorConfig{Prefabs: prefab()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rep.Close()
+	if err := worldsync.Sync[pos2D](rep, worldsync.Always); err != nil {
+		t.Fatal(err)
+	}
+	mirror, err := worldsync.NewWorldMirror(netplay.NewClientWorld(hub.AddPeer(2), 1), cliWorld, worldsync.ReplicatorConfig{Prefabs: prefab()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mirror.Close()
+	if err := worldsync.Sync[pos2D](mirror, worldsync.Always); err != nil {
+		t.Fatal(err)
+	}
+
+	_, netID, err := rep.Spawn(1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rep.Step(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := mirror.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	cliE, ok := mirror.Entity(netID)
+	if !ok {
+		t.Fatal("entity never spawned on WorldMirror")
+	}
+
+	apply := func(w *entities.World, e entities.Entity, dx float32) {
+		p, _ := entities.Get[pos2D](w, e)
+		entities.Set(w, e, pos2D{X: p.X + dx, Y: p.Y})
+	}
+	worldsync.PredictInput(mirror, netID, 0, float32(4), apply)
+	// The server never processes the input, so its bytes stay at X=0 while the client replays the pending input on top.
+	if err := rep.Step(2); err != nil {
+		t.Fatal(err)
+	}
+	if err := mirror.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := entities.Get[pos2D](cliWorld, cliE); p.X != 4 {
+		t.Fatalf("predicted X = %f, want 4", p.X)
+	}
+
+	mirror.ClearPrediction(netID)
+	if err := rep.Step(3); err != nil {
+		t.Fatal(err)
+	}
+	if err := mirror.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := entities.Get[pos2D](cliWorld, cliE); p.X != 0 {
+		t.Fatalf("X after ClearPrediction = %f, want authoritative 0", p.X)
+	}
+}
