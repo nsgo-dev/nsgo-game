@@ -133,7 +133,7 @@ order: 200
 | `pathfind3d` | `github.com/nsgo-dev/nsgo-game/pkg/pathfind3d` | [pathfind3d](pathfind3d.md) | 带区域、离网连接与可复用查询的多层 3D `NavMesh`，`NavAgent` 群组，以及随 `world3d` 区块流式加载、支持动态障碍物的分块网格 |
 | `pathfind3d/navbake3d` | `github.com/nsgo-dev/nsgo-game/pkg/pathfind3d/navbake3d` | [navbake3d](navbake3d.md) | 按代理类型从 glTF、地形、`GridMap` 和物理关卡几何体烘焙导航网格，保存为场景引用的 YAML，附调试绘制和 `game navmesh` |
 | `voxel` | `github.com/nsgo-dev/nsgo-game/pkg/voxel` | [voxel](voxel.md) | 分块 3D 体素世界：贪婪网格合并、跨区块剔除与 AO、脏区块局部重建、DDA 射线拾取与 YAML 存档 |
-| `mesh3d` | `github.com/nsgo-dev/nsgo-game/pkg/mesh3d` | [render3d](render3d.md) | 3D 几何工具共用的 CPU 三角网格 `Mesh`：校验、顶点与索引编码、法线、切线（MikkTSpace）与 Loop 细分，不依赖 GPU 或音频 |
+| `mesh3d` | `github.com/nsgo-dev/nsgo-game/pkg/mesh3d` | [render3d](render3d.md) | 3D 几何工具共用的 CPU 三角网格 `Mesh`：校验、顶点与索引编码、法线、切线（MikkTSpace）、Loop 细分与程序化/参数化网格生成器，不依赖 GPU 或音频 |
 | `render3d` | `github.com/nsgo-dev/nsgo-game/pkg/render3d` | [render3d](render3d.md) | GPU 网格缓冲、纹理与采样器、相机 uniform、CPU 视锥裁剪、绘制排序、零分配实例化、LOD 滞回、调试线框/手柄、公告板、3D 条带拖尾与 GPU 预算 |
 | `fluid3d` | `github.com/nsgo-dev/nsgo-game/pkg/fluid3d` | [render3d](render3d.md#烟雾与火焰域) | 确定性固定步长 3D 流体：用于烟雾与火焰域的稳定流体气体求解器（浮力、涡度约束、红黑 Gauss-Seidel 压力投影与平行光自阴影），以及带自由液面、入流、网格或 SDF 障碍物与液面 SDF 提取的 FLIP 液体求解器（[液体域](render3d.md#液体域)） |
 | `scenemodel` | `github.com/nsgo-dev/nsgo-game/pkg/scenemodel` | [scenemodel](scenemodel.md) | 在 3D 中绘制场景文件的对象：内置基本形体和可替换材质的 glTF 模型，构建成带包围盒的 `scene3d` 节点树，并由带光照和纹理的渲染器绘制 |
