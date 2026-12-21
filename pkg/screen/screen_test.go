@@ -681,6 +681,94 @@ func TestIntegerScaleAndPixelSnapAcrossScales(t *testing.T) {
 	}
 }
 
+func TestIntegerScaleAndPixelSnapAlignToDevicePixels(t *testing.T) {
+	const tol = 1e-3
+	integral := func(v float64) bool { return math.Abs(v-math.Round(v)) < tol }
+
+	windows := []core.Size{
+		win1280, win1366, win2532, winTall,
+		{Width: 1000, Height: 600},
+		{Width: 844, Height: 390},
+		{Width: 321, Height: 181},
+		{Width: 411, Height: 891},
+		{Width: 1707, Height: 960},
+		{Width: 200, Height: 90},
+		{Width: 100, Height: 50},
+	}
+	ratios := []float32{1, 1.25, 1.5, 2, 2.625}
+	modes := []screen.Mode{screen.ModeFit, screen.ModeFill, screen.ModeStretch, screen.ModeExpand}
+
+	for _, ratio := range ratios {
+		r := float64(ratio)
+		for _, win := range windows {
+			winW, winH := float64(win.Width), float64(win.Height)
+			fitsOneDevicePixel := min(winW/320, winH/180)*r >= 1
+			for _, mode := range modes {
+				for _, integer := range []bool{false, true} {
+					vp := screen.Viewport{Width: 320, Height: 180, Mode: mode, IntegerScale: integer, PixelSnap: true, PixelRatio: ratio}
+					p := vp.Layout(win)
+					name := mode.String()
+					if integer {
+						name += "/integer"
+					}
+					if ox, oy := float64(p.Rect.Origin.X)*r, float64(p.Rect.Origin.Y)*r; !integral(ox) || !integral(oy) {
+						t.Errorf("%s %v at ratio %v: origin %v is (%v, %v) device pixels, want whole", name, win, ratio, p.Rect.Origin, ox, oy)
+					}
+					if !integer || !fitsOneDevicePixel {
+						continue
+					}
+					dx, dy := float64(p.ScaleX)*r, float64(p.ScaleY)*r
+					if !integral(dx) || !integral(dy) || dx < 1 {
+						t.Errorf("%s %v at ratio %v: scale (%v, %v) is (%v, %v) device pixels, want a whole number >= 1", name, win, ratio, p.ScaleX, p.ScaleY, dx, dy)
+						continue
+					}
+					if w, h := 320*float64(p.ScaleX), 180*float64(p.ScaleY); w > winW+tol || h > winH+tol {
+						t.Errorf("%s %v at ratio %v: canvas %vx%v overflows the window", name, win, ratio, w, h)
+					}
+					if next := (math.Round(dx) + 1) / r; 320*next <= winW && 180*next <= winH {
+						t.Errorf("%s %v at ratio %v: scale %v leaves room for %v", name, win, ratio, p.ScaleX, next)
+					}
+				}
+			}
+		}
+	}
+
+	// 320x180 in 1000x600 at 1.25: a point scale of 3 would be 3.75 device pixels, so the scale drops to 3 device pixels (2.4 points) and the canvas starts on device pixel (145, 105).
+	p := screen.Viewport{Width: 320, Height: 180, IntegerScale: true, PixelSnap: true, PixelRatio: 1.25}.Layout(core.Size{Width: 1000, Height: 600})
+	assertNear(t, "1.25 scale", p.ScaleX, 2.4)
+	assertBoundsNear(t, "1.25 rect", p.Rect, core.Bounds{Origin: core.Point{X: 116, Y: 84}, Size: core.Size{Width: 768, Height: 432}})
+
+	// A 0.5-point offset at 1.5 would be 0.75 device pixels; snapping moves it to a whole device pixel instead of a whole point.
+	p = screen.Viewport{Width: 320, Height: 180, PixelSnap: true, PixelRatio: 1.5}.Layout(core.Size{Width: 641, Height: 360})
+	assertNear(t, "1.5 origin X", float32(p.Rect.Origin.X), float32(2.0/3.0))
+
+	// When not even one device pixel per virtual pixel fits, IntegerScale falls back to fractional ModeFit as it does in points.
+	small := core.Size{Width: 100, Height: 50}
+	got := screen.Viewport{Width: 320, Height: 180, IntegerScale: true, PixelRatio: 2}.Layout(small)
+	want := screen.Viewport{Width: 320, Height: 180, IntegerScale: true}.Layout(small)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("fallback at ratio 2 = %+v, want %+v", got, want)
+	}
+
+	// A canvas smaller than the window in points can still cover whole device pixels: at 2, half a point per virtual pixel is one device pixel.
+	p = screen.Viewport{Width: 320, Height: 180, IntegerScale: true, PixelRatio: 2}.Layout(core.Size{Width: 200, Height: 90})
+	assertNear(t, "ratio 2 sub-point scale", p.ScaleX, 0.5)
+
+	// An unset or invalid ratio keeps the point-based layout.
+	for _, ratio := range []float32{0, -1.5, float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1))} {
+		for _, win := range windows {
+			for _, mode := range modes {
+				base := screen.Viewport{Width: 320, Height: 180, Mode: mode, IntegerScale: true, PixelSnap: true}
+				withRatio := base
+				withRatio.PixelRatio = ratio
+				if got, want := withRatio.Layout(win), base.Layout(win); !reflect.DeepEqual(got, want) {
+					t.Errorf("ratio %v %v %v = %+v, want point layout %+v", ratio, mode, win, got, want)
+				}
+			}
+		}
+	}
+}
+
 func TestSafeAreaKeepsHUDClearOfNotchAndEdges(t *testing.T) {
 	insets := core.Edges{Top: 59, Bottom: 34, Left: 44, Right: 44}
 
