@@ -274,6 +274,8 @@ func effectiveFlash(fx *Effect, reduce bool) (active bool, c core.Color, strengt
 // Apply renders frame of src through e into a new premultiplied *image.RGBA,
 // returning the image and the outline padding in source pixels added on each
 // side. It returns (nil, 0) if src is nil or frame has non-positive dimensions.
+// The image holds the frame's trimmed picture upright: a Rotated frame turned
+// back, and a Mesh frame's pixels outside its triangles left transparent.
 func (e *Effect) Apply(src image.Image, frame Frame) (out *image.RGBA, pad int) {
 	if src == nil || frame.W <= 0 || frame.H <= 0 {
 		return nil, 0
@@ -282,12 +284,13 @@ func (e *Effect) Apply(src image.Image, frame Frame) (out *image.RGBA, pad int) 
 	if rgba == nil {
 		return nil, 0
 	}
-	sx0 := int(math.Round(float64(frame.X)))
-	sy0 := int(math.Round(float64(frame.Y)))
-	srcW := int(math.Round(float64(frame.W)))
-	srcH := int(math.Round(float64(frame.H)))
-	if srcW <= 0 || srcH <= 0 {
+	sx0, sy0, srcW, srcH, ok := framePixelRect(&frame, 1, 1)
+	if !ok {
 		return nil, 0
+	}
+	if frame.Rotated || frame.Mesh != nil {
+		rgba = uprightPixels(nil, rgba, &frame, 1, 1, srcW, srcH)
+		sx0, sy0 = 0, 0
 	}
 	fx := e
 	if fx == nil {
@@ -298,6 +301,91 @@ func (e *Effect) Apply(src image.Image, frame Frame) (out *image.RGBA, pad int) 
 	var scratch effectScratch
 	applyEffectInto(dst, &scratch, rgba, sx0, sy0, srcW, srcH, pad, 0, fx, fx.ReduceFlashes != nil && fx.ReduceFlashes(), nil)
 	return dst, pad
+}
+
+// framePixelRect returns where the frame's trimmed picture is in an image of pxPerPtX by pxPerPtY pixels per point, at sx0, sy0 from its top left, and its upright size in pixels; ok is false when the picture has no pixels. A Rotated frame's part of the image is srcH pixels wide and srcW high.
+func framePixelRect(f *Frame, pxPerPtX, pxPerPtY float64) (sx0, sy0, srcW, srcH int, ok bool) {
+	sx0 = int(math.Round(float64(f.X) * pxPerPtX))
+	sy0 = int(math.Round(float64(f.Y) * pxPerPtY))
+	if f.Rotated {
+		srcW = int(math.Round(float64(f.W) * pxPerPtY))
+		srcH = int(math.Round(float64(f.H) * pxPerPtX))
+	} else {
+		srcW = int(math.Round(float64(f.W) * pxPerPtX))
+		srcH = int(math.Round(float64(f.H) * pxPerPtY))
+	}
+	return sx0, sy0, srcW, srcH, srcW > 0 && srcH > 0
+}
+
+// uprightPixels writes the trimmed picture of a Rotated or Mesh frame f, w by h pixels, upright into dst, reusing its storage when it is large enough, and returns it. A rotated frame's part of src is turned back a quarter turn; a mesh frame keeps only the pixels its triangles cover, the rest of its rectangle, which may hold neighbouring frames, staying transparent. Pixels outside src are transparent.
+func uprightPixels(dst, src *image.RGBA, f *Frame, pxPerPtX, pxPerPtY float64, w, h int) *image.RGBA {
+	rect := image.Rect(0, 0, w, h)
+	if dst == nil || cap(dst.Pix) < w*h*4 {
+		dst = image.NewRGBA(rect)
+	} else {
+		dst.Pix, dst.Stride, dst.Rect = dst.Pix[:w*h*4], w*4, rect
+		clear(dst.Pix)
+	}
+	sb := src.Rect
+	copyPixel := func(x, y, sx, sy int) {
+		if sx < 0 || sy < 0 || sx >= sb.Dx() || sy >= sb.Dy() {
+			return
+		}
+		so := src.PixOffset(sb.Min.X+sx, sb.Min.Y+sy)
+		copy(dst.Pix[y*dst.Stride+x*4:y*dst.Stride+x*4+4], src.Pix[so:so+4])
+	}
+	if f.Mesh == nil {
+		// The picture's pixel x, y is stored at column h-1-y, row x of the part, which starts at sx0, sy0.
+		sx0 := int(math.Round(float64(f.X) * pxPerPtX))
+		sy0 := int(math.Round(float64(f.Y) * pxPerPtY))
+		for y := range h {
+			for x := range w {
+				copyPixel(x, y, sx0+h-1-y, sy0+x)
+			}
+		}
+		return dst
+	}
+	// Each pixel centre a triangle covers samples the image where the triangle's UV put it.
+	mesh := f.Mesh
+	n := min(len(mesh.Vertices), len(mesh.UV))
+	for _, t := range mesh.Triangles {
+		if uint(t[0]) >= uint(n) || uint(t[1]) >= uint(n) || uint(t[2]) >= uint(n) {
+			continue
+		}
+		var px, py, u, v [3]float64
+		for k, i := range t {
+			px[k] = (float64(mesh.Vertices[i].X) - float64(f.OffsetX)) * pxPerPtX
+			py[k] = (float64(mesh.Vertices[i].Y) - float64(f.OffsetY)) * pxPerPtY
+			u[k] = float64(mesh.UV[i].X) * pxPerPtX
+			v[k] = float64(mesh.UV[i].Y) * pxPerPtY
+		}
+		area := (px[1]-px[0])*(py[2]-py[0]) - (px[2]-px[0])*(py[1]-py[0])
+		if area == 0 || math.IsNaN(area) || math.IsInf(area, 0) {
+			continue
+		}
+		x0 := max(0, int(math.Floor(min(px[0], px[1], px[2]))))
+		x1 := min(w, int(math.Ceil(max(px[0], px[1], px[2]))))
+		y0 := max(0, int(math.Floor(min(py[0], py[1], py[2]))))
+		y1 := min(h, int(math.Ceil(max(py[0], py[1], py[2]))))
+		for y := y0; y < y1; y++ {
+			cy := float64(y) + 0.5
+			for x := x0; x < x1; x++ {
+				cx := float64(x) + 0.5
+				// Barycentric weights of the pixel centre; all three share the triangle's sign inside it.
+				w0 := ((px[1]-cx)*(py[2]-cy) - (px[2]-cx)*(py[1]-cy)) / area
+				w1 := ((px[2]-cx)*(py[0]-cy) - (px[0]-cx)*(py[2]-cy)) / area
+				w2 := 1 - w0 - w1
+				const eps = -1e-9
+				if w0 < eps || w1 < eps || w2 < eps {
+					continue
+				}
+				su := w0*u[0] + w1*u[1] + w2*u[2]
+				sv := w0*v[0] + w1*v[1] + w2*v[2]
+				copyPixel(x, y, int(math.Floor(su)), int(math.Floor(sv)))
+			}
+		}
+	}
+	return dst
 }
 
 type effectScratch struct {
@@ -374,6 +462,10 @@ func (c *effectNoiseCache) resolve(img image.Image) (core.ImageSource, bool) {
 type effectSlot struct {
 	pixels  *image.RGBA
 	scratch effectScratch
+	// upright holds a Rotated or Mesh frame's picture turned upright for the effect to read.
+	upright *image.RGBA
+	// verts holds a Mesh frame's triangles when the sprite draws without its effect's pixels.
+	verts   []core.CanvasVertex
 	entries []PaletteEntry
 	version uint64
 	key     effectCacheKey
@@ -385,6 +477,10 @@ type effectCacheKey struct {
 	srcVersion     uint64
 	sx0, sy0       int
 	srcW, srcH     int
+	rotated        bool
+	mesh           *FrameMesh
+	meshOffX       float32
+	meshOffY       float32
 	tint           core.Color
 	flashColor     core.Color
 	flashStrength  uint32
@@ -572,12 +668,14 @@ func atlasPixelScale(img core.ImageSource, src *image.RGBA) (pxPerPtX, pxPerPtY 
 // into d. When GPU shaders are available and the effect uses only GPU-supported
 // stages (Custom == nil and len(PaletteSwap.Entries) <= MaxShaderPaletteEntries),
 // it executes via EffectProgram and Drawing.SetShader (working on URI-only atlases
-// too). Otherwise it falls back to the reused CPU effectSlot pixel path.
+// too). Otherwise it falls back to the reused CPU effectSlot pixel path, as does
+// a Rotated or Mesh frame, which the shader would read sideways or with its
+// neighbours: the CPU path reads it upright.
 func (s *Sprite) drawEffect(d *core.Drawing, atlas *Atlas, img core.ImageSource, slot *effectSlot, noiseSlot *effectNoiseCache, batchReduceFlashes bool, cm *ColorMatrix) {
 	if s.hidden() {
 		return
 	}
-	if prog, ok := canRunEffectOnGPU(s.Effect, atlas); ok {
+	if prog, ok := canRunEffectOnGPU(s.Effect, atlas); ok && !s.Frame.Rotated && s.Frame.Mesh == nil {
 		s.drawEffectGPU(d, atlas, img, prog, batchReduceFlashes, cm, noiseSlot)
 		return
 	}
@@ -593,20 +691,17 @@ func (s *Sprite) drawEffectCPU(d *core.Drawing, atlas *Atlas, slot *effectSlot, 
 	src, srcVer, ok := resolveAtlasPixels(atlas)
 	if !ok {
 		if fx != nil {
-			s.drawEffectFallback(d, atlas.Image, reduceFlashes)
+			s.drawEffectFallback(d, atlas.Image, reduceFlashes, &slot.verts)
 		} else {
-			s.drawVisible(d, atlas.Image)
+			s.drawVisible(d, atlas.Image, &slot.verts)
 		}
 		return
 	}
 
 	f := s.Frame
 	pxPerPtX, pxPerPtY := atlasPixelScale(atlas.Image, src)
-	sx0 := int(math.Round(float64(f.X) * pxPerPtX))
-	sy0 := int(math.Round(float64(f.Y) * pxPerPtY))
-	srcW := int(math.Round(float64(f.W) * pxPerPtX))
-	srcH := int(math.Round(float64(f.H) * pxPerPtY))
-	if srcW <= 0 || srcH <= 0 {
+	sx0, sy0, srcW, srcH, ok := framePixelRect(&f, pxPerPtX, pxPerPtY)
+	if !ok {
 		return
 	}
 
@@ -623,6 +718,10 @@ func (s *Sprite) drawEffectCPU(d *core.Drawing, atlas *Atlas, slot *effectSlot, 
 		tint = s.Tint
 	}
 	key, cacheable := makeEffectCacheKey(src, srcVer, sx0, sy0, srcW, srcH, tint, fx, reduceFlashes, cm)
+	key.rotated, key.mesh = f.Rotated, f.Mesh
+	if f.Mesh != nil {
+		key.meshOffX, key.meshOffY = f.OffsetX, f.OffsetY
+	}
 	hit := cacheable && slot.valid && slot.key == key && slices.Equal(slot.entries, swapEntries) &&
 		slot.pixels != nil && slot.pixels.Rect.Dx() == outW && slot.pixels.Rect.Dy() == outH
 	if !hit {
@@ -639,7 +738,12 @@ func (s *Sprite) drawEffectCPU(d *core.Drawing, atlas *Atlas, slot *effectSlot, 
 		if effFX == nil {
 			effFX = &Effect{}
 		}
-		applyEffectInto(slot.pixels, &slot.scratch, src, sx0, sy0, srcW, srcH, pad, tint, effFX, reduceFlashes, cm)
+		pic, px0, py0 := src, sx0, sy0
+		if f.Rotated || f.Mesh != nil {
+			slot.upright = uprightPixels(slot.upright, src, &f, pxPerPtX, pxPerPtY, srcW, srcH)
+			pic, px0, py0 = slot.upright, 0, 0
+		}
+		applyEffectInto(slot.pixels, &slot.scratch, pic, px0, py0, srcW, srcH, pad, tint, effFX, reduceFlashes, cm)
 		slot.version = nextEffectVersion.Add(1)
 		slot.key = key
 		slot.entries = append(slot.entries[:0], swapEntries...)
@@ -717,15 +821,15 @@ func (s *Sprite) drawEffectCPU(d *core.Drawing, atlas *Atlas, slot *effectSlot, 
 // drawEffectFallback draws a sprite whose atlas has no CPU-readable pixels
 // (URI-only). Full dissolve skips drawing; Flash degrades to a per-draw
 // multiply tint (DrawTintedImageFrom) so dark silhouettes remain exact and
-// neighbors are never affected.
-func (s *Sprite) drawEffectFallback(d *core.Drawing, img core.ImageSource, reduceFlashes bool) {
+// neighbors are never affected. A Mesh frame builds its triangles in verts.
+func (s *Sprite) drawEffectFallback(d *core.Drawing, img core.ImageSource, reduceFlashes bool, verts *[]core.CanvasVertex) {
 	fx := s.Effect
 	if fx.Dissolve.fullyDissolved() && fx.Custom == nil {
 		return
 	}
 	hasFlash, flashColor, k := effectiveFlash(fx, reduceFlashes)
 	if !hasFlash {
-		s.draw(d, img)
+		s.draw(d, img, verts)
 		return
 	}
 	fr, fg, fb, _ := flashColor.Components()
@@ -750,7 +854,7 @@ func (s *Sprite) drawEffectFallback(d *core.Drawing, img core.ImageSource, reduc
 	cp := *s
 	cp.Effect = nil
 	cp.Tint = effTint
-	cp.draw(d, img)
+	cp.draw(d, img, verts)
 }
 
 type unpackedPaletteEntry struct {

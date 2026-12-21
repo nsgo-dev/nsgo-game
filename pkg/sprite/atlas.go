@@ -54,7 +54,7 @@ func (a *Atlas) imageSource() core.ImageSource {
 type Frame struct {
 	// Name is the frame's name in the atlas.
 	Name string
-	// X, Y, W and H are the part of the atlas's image the frame draws, in the image's points.
+	// X, Y, W and H are the part of the atlas's image the frame draws, in the image's points: W wide and H high from X, Y, or H wide and W high for a Rotated frame.
 	X, Y, W, H float32
 	// OffsetX and OffsetY are where that part sits in the untrimmed picture, 0 for a frame packed untrimmed.
 	OffsetX, OffsetY float32
@@ -68,6 +68,20 @@ type Frame struct {
 	Points map[string]math2d.Vec2
 	// FlipX and FlipY draw the stored picture mirrored left to right and top to bottom, so a frame can reuse another's pixels, such as a west-facing frame that shares an east-facing one's rectangle. Every other field describes the stored, unmirrored picture: a sprite mirrors the pivot, the shapes, the points and its own origin with the picture, which is the same as mirroring the whole frame about the sprite's origin. A sprite's own FlipX and FlipY mirror on top, so setting one on a flipped frame draws it unmirrored.
 	FlipX, FlipY bool
+	// Rotated says the packer stored the picture turned a quarter turn clockwise to fit it in, as TexturePacker does: its part of the image is H points wide and W high from X, Y, the picture's top left at that part's top right, and sprites turn it back as they draw it. W, H and every other field describe the upright picture.
+	Rotated bool
+	// Mesh, when not nil, is the outline a polygon packer cut the picture to. Sprites then draw only its triangles, so the rest of the frame's rectangle, which in a polygon-packed image may hold parts of neighbouring frames, never shows. Copies of the frame share it, so treat it as read-only.
+	Mesh *FrameMesh
+}
+
+// FrameMesh is the triangle mesh a polygon packer (TexturePacker's Polygon algorithm) cuts a frame's picture to.
+type FrameMesh struct {
+	// Vertices are the mesh's corners in untrimmed frame points from the top left, as the frame's Shapes and Points are.
+	Vertices []math2d.Vec2
+	// UV are where each vertex is in the atlas's image, in its points; a rotated frame's UV point into its turned part of the image.
+	UV []math2d.Vec2
+	// Triangles are the mesh's triangles as indices into Vertices and UV.
+	Triangles [][3]int
 }
 
 // Point returns the named image point in untrimmed frame coordinates, or false when the frame has no point with that name.
@@ -79,8 +93,11 @@ func (f Frame) Point(name string) (math2d.Vec2, bool) {
 	return p, ok
 }
 
-// Rect returns the frame's source rectangle in the atlas image.
+// Rect returns the part of the atlas image the frame draws: W wide and H high, or H wide and W high for a Rotated frame.
 func (f Frame) Rect() math2d.Rect {
+	if f.Rotated {
+		return math2d.Rect{X: f.X, Y: f.Y, W: f.H, H: f.W}
+	}
 	return math2d.Rect{X: f.X, Y: f.Y, W: f.W, H: f.H}
 }
 
@@ -165,7 +182,7 @@ func (f Frame) SubRect(x, y, w, h float32) Frame {
 
 // LoadAtlas reads the JSON atlas data that TexturePacker ("JSON (Hash)" and "JSON (Array)") or Aseprite (json-hash and json-array) exports for img, the image it packed.
 //
-// Its rectangles are in the image's pixels, which it divides by the export's meta.scale, so img measures its points as a 1x image does. TexturePacker's per-frame pivot becomes the frame's PivotX and PivotY, in points of the untrimmed picture, and a frame's flipX and flipY become its FlipX and FlipY. Aseprite's frame tags become Animations, each frame for the duration the export gives it, in the tag's direction, looping unless the tag has a repeat count; nine-slice entries in meta.slices become Slices. Frames a packer rotated are refused: export with rotation off.
+// Its rectangles are in the image's pixels, which it divides by the export's meta.scale, so img measures its points as a 1x image does. TexturePacker's per-frame pivot becomes the frame's PivotX and PivotY, in points of the untrimmed picture, and a frame's flipX and flipY become its FlipX and FlipY. A frame the packer rotated, which TexturePacker stores turned a quarter turn clockwise, becomes a Rotated frame, and the vertices, verticesUV and triangles of TexturePacker's Polygon algorithm become its Mesh. Aseprite's frame tags become Animations, each frame for the duration the export gives it, in the tag's direction, looping unless the tag has a repeat count; nine-slice entries in meta.slices become Slices.
 //
 // Its errors are *loaderr.Error values that give the line and field of the problem and how to fix it; a caller that read data from a file names it with loaderr.WithFile.
 func LoadAtlas(img core.ImageSource, data []byte) (*Atlas, error) {
@@ -223,9 +240,6 @@ func loadAtlas(img core.ImageSource, data []byte) (*Atlas, error) {
 		ordered = make([]Frame, len(frames))
 	}
 	for i, f := range frames {
-		if f.Rotated {
-			return nil, loaderr.Errorf(loaderr.Join(framePath(frames, i, byName), "rotated"), "export the atlas with rotation off", "frame %q is rotated", f.Name)
-		}
 		if _, ok := a.Frames[f.Name]; ok {
 			return nil, loaderr.Errorf(framePath(frames, i, byName), "give each frame a unique name; packers name frames after their image files", "two frames are named %q", f.Name)
 		}
@@ -234,6 +248,7 @@ func loadAtlas(img core.ImageSource, data []byte) (*Atlas, error) {
 			X:    f.Frame.X / scale, Y: f.Frame.Y / scale, W: f.Frame.W / scale, H: f.Frame.H / scale,
 			Width: f.Frame.W / scale, Height: f.Frame.H / scale,
 			FlipX: f.FlipX, FlipY: f.FlipY,
+			Rotated: f.Rotated,
 		}
 		if f.Trimmed {
 			fr.OffsetX, fr.OffsetY = f.SpriteSourceSize.X/scale, f.SpriteSourceSize.Y/scale
@@ -268,6 +283,11 @@ func loadAtlas(img core.ImageSource, data []byte) (*Atlas, error) {
 				fr.Points[name] = math2d.Vec2{X: p.X / scale, Y: p.Y / scale}
 			}
 		}
+		mesh, err := frameMesh(&f, scale, framePath(frames, i, byName))
+		if err != nil {
+			return nil, err
+		}
+		fr.Mesh = mesh
 		a.Frames[f.Name] = fr
 		if needOrdered {
 			ordered[i] = fr
@@ -375,6 +395,58 @@ type packedFrame struct {
 	// FlipX and FlipY say the frame draws its picture mirrored, the rest of the entry describing the stored, unmirrored picture, written by sprite bakers that render one side of a symmetric subject.
 	FlipX bool `json:"flipX"`
 	FlipY bool `json:"flipY"`
+	// Vertices, VerticesUV and Triangles are the mesh of TexturePacker's Polygon algorithm: vertices in untrimmed frame pixels, the same vertices in the image's pixels, and triangles of vertex indices.
+	Vertices   [][]float32 `json:"vertices"`
+	VerticesUV [][]float32 `json:"verticesUV"`
+	Triangles  [][]int     `json:"triangles"`
+}
+
+// frameMesh reads the polygon mesh of f, at path in the export, dividing its pixels by scale, or returns nil when f has none.
+func frameMesh(f *packedFrame, scale float32, path string) (*FrameMesh, error) {
+	if f.Vertices == nil && f.VerticesUV == nil && f.Triangles == nil {
+		return nil, nil
+	}
+	const fix = "export the atlas again from TexturePacker with the Polygon algorithm, which writes vertices, verticesUV and triangles together"
+	switch {
+	case len(f.Vertices) < 3:
+		return nil, loaderr.Errorf(loaderr.Join(path, "vertices"), fix, "frame %q has a mesh of %d vertices", f.Name, len(f.Vertices))
+	case len(f.VerticesUV) != len(f.Vertices):
+		return nil, loaderr.Errorf(loaderr.Join(path, "verticesUV"), fix, "frame %q has %d verticesUV for %d vertices", f.Name, len(f.VerticesUV), len(f.Vertices))
+	case len(f.Triangles) == 0:
+		return nil, loaderr.Errorf(loaderr.Join(path, "triangles"), fix, "frame %q has a mesh with no triangles", f.Name)
+	}
+	m := &FrameMesh{
+		Vertices:  make([]math2d.Vec2, len(f.Vertices)),
+		UV:        make([]math2d.Vec2, len(f.VerticesUV)),
+		Triangles: make([][3]int, len(f.Triangles)),
+	}
+	read := func(field string, src [][]float32, dst []math2d.Vec2) error {
+		for vi, p := range src {
+			if len(p) != 2 || !finite(p[0]) || !finite(p[1]) {
+				return loaderr.Errorf(loaderr.Join(path, field, vi), "write each vertex as a pair of finite numbers, [x, y]", "frame %q %s %d is not an [x, y] pair", f.Name, field, vi)
+			}
+			dst[vi] = math2d.Vec2{X: p[0] / scale, Y: p[1] / scale}
+		}
+		return nil
+	}
+	if err := read("vertices", f.Vertices, m.Vertices); err != nil {
+		return nil, err
+	}
+	if err := read("verticesUV", f.VerticesUV, m.UV); err != nil {
+		return nil, err
+	}
+	for ti, t := range f.Triangles {
+		if len(t) != 3 {
+			return nil, loaderr.Errorf(loaderr.Join(path, "triangles", ti), "write each triangle as three vertex indices, [a, b, c]", "frame %q triangle %d has %d indices", f.Name, ti, len(t))
+		}
+		for k, v := range t {
+			if v < 0 || v >= len(f.Vertices) {
+				return nil, loaderr.Errorf(loaderr.Join(path, "triangles", ti, k), fmt.Sprintf("use vertex indices with 0 <= index < %d, the frame's vertex count", len(f.Vertices)), "frame %q triangle %d names vertex %d of %d", f.Name, ti, v, len(f.Vertices))
+			}
+			m.Triangles[ti][k] = v
+		}
+	}
+	return m, nil
 }
 
 // framePath is where frame i of frames is in the export, for errors: "frames[3]" in an array, `frames["hero.png"]` in an object of frames by name.

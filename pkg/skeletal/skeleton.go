@@ -14,6 +14,7 @@ import (
 
 type frameUVKey struct {
 	x, y, w, h, offsetX, offsetY, width, height float32
+	rotated                                     bool
 }
 
 type slotUVCache struct {
@@ -637,6 +638,7 @@ func (s *Skeleton) remappedMeshUVs(slotIdx int, mesh *MeshAttachment, frame spri
 		offsetY: frame.OffsetY,
 		width:   frame.Width,
 		height:  frame.Height,
+		rotated: frame.Rotated,
 	}
 	if cache.mesh == mesh && cache.frame == key && len(cache.uvs) == nVerts {
 		return cache.uvs
@@ -659,6 +661,11 @@ func (s *Skeleton) remappedMeshUVs(slotIdx int, mesh *MeshAttachment, frame spri
 	for v := range nVerts {
 		lx := min(max(uvs[2*v]*fullW-frame.OffsetX, 0), frame.W)
 		ly := min(max(uvs[2*v+1]*fullH-frame.OffsetY, 0), frame.H)
+		if frame.Rotated {
+			// A rotated frame stores its picture turned a quarter turn clockwise: the picture's lx, ly is at H-ly, lx of its part of the image.
+			out[v] = core.Point{X: core.Points(frame.X + frame.H - ly), Y: core.Points(frame.Y + lx)}
+			continue
+		}
 		out[v] = core.Point{X: core.Points(frame.X + lx), Y: core.Points(frame.Y + ly)}
 	}
 	cache.mesh = mesh

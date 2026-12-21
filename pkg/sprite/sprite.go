@@ -264,6 +264,11 @@ type Batch struct {
 	lone      *Sprite
 	faded     bool
 	runShader core.ShaderPaint
+	// meshVerts are the triangles of the run of mesh-frame sprites that Draw is collecting, meshSprites how many sprites they are, meshFaded whether those sprites have an Alpha below 1, and meshShader the run's shared ShaderPaint.
+	meshVerts   []core.CanvasVertex
+	meshSprites int
+	meshFaded   bool
+	meshShader  core.ShaderPaint
 	// fxPool holds reusable per-slot pixel buffers for CPU Effect / ColorMatrix fallback.
 	fxPool     []effectSlot
 	noiseCache effectNoiseCache
@@ -386,6 +391,8 @@ func (b *Batch) ContentBounds() math2d.Rect {
 // Draw draws the batch's sprites into d, lowest Z first, and leaves d's state (including any active shader) as it found it.
 //
 // Consecutive sprites (in Z order) that are only moved, turned and scaled evenly, with zero skew, the default blend, no tint, no mask, no active effect, no active per-sprite filter, and the same effective ShaderPaint (including identical ColorMatrix or Batch.Shader), draw with one Drawing.DrawAtlas. A run of sprites at full opacity keeps the drawing's alpha, as a lone such sprite does; a run of faded sprites draws between Save and Restore with the alpha set to 1, so that each sprite's Alpha replaces the drawing's, as Sprite.Alpha says. A sprite that is skewed, mirrored, scaled unevenly, tinted, blended, masked, has an active effect or filter, and a run of one, draws on its own, between Save and Restore when it skews, turns, mirrors, fades, blends, clips or shades.
+//
+// Consecutive sprites whose frames have a Mesh, with the default blend, no mask, no active effect or filter and the same effective ShaderPaint, draw with one Drawing.DrawVertices however they are placed or tinted, their opacity split into runs as DrawAtlas's is.
 func (b *Batch) Draw(d *core.Drawing) {
 	if b == nil || b.Atlas == nil || d == nil {
 		return
@@ -446,27 +453,47 @@ func (b *Batch) Draw(d *core.Drawing) {
 				s.drawEffectCPU(d, b.Atlas, b.nextEffectSlot(&fxIdx), batchReduceFlashes, effCM)
 				continue
 			}
+			if s.Frame.Mesh != nil && s.meshRunnable() {
+				b.flushAtlas(d, img)
+				faded := s.Alpha < 1
+				if b.meshSprites > 0 {
+					if paint != b.meshShader {
+						b.recordShaderChange()
+						b.flushMesh(d, img)
+					} else if faded != b.meshFaded {
+						b.recordAlphaChange()
+						b.flushMesh(d, img)
+					}
+				}
+				if b.meshSprites == 0 {
+					b.meshFaded, b.meshShader = faded, paint
+				}
+				b.meshVerts = s.appendMesh(b.meshVerts, s.meshColor(faded, tintBaked))
+				b.meshSprites++
+				continue
+			}
 			t, ok := s.atlasForm()
 			if !ok {
 				b.flush(d, img)
 				b.recordSingleBreak(s)
-				s.drawVisibleShaded(d, img, paint, tintBaked)
+				s.drawVisibleShaded(d, img, paint, tintBaked, &b.meshVerts)
 				continue
 			}
+			b.flushMesh(d, img)
 			faded := s.Alpha < 1
 			if len(b.sprites) > 0 {
 				if paint != b.runShader {
 					b.recordShaderChange()
-					b.flush(d, img)
+					b.flushAtlas(d, img)
 				} else if faded != b.faded {
 					b.recordAlphaChange()
-					b.flush(d, img)
+					b.flushAtlas(d, img)
 				}
 			}
 			if len(b.sprites) == 0 {
 				b.lone, b.faded, b.runShader = s, faded, paint
 			}
-			f := &s.Frame
+			r := s.Frame.Rect()
 			// The zero Color is opaque white, which leaves a sprite at full opacity; a faded run carries each sprite's Alpha in its Color's alpha.
 			var c core.Color
 			if faded {
@@ -474,8 +501,8 @@ func (b *Batch) Draw(d *core.Drawing) {
 			}
 			b.sprites = append(b.sprites, core.AtlasSprite{
 				Rect: core.Bounds{
-					Origin: core.Point{X: core.Points(f.X), Y: core.Points(f.Y)},
-					Size:   core.Size{Width: core.Points(f.W), Height: core.Points(f.H)},
+					Origin: core.Point{X: core.Points(r.X), Y: core.Points(r.Y)},
+					Size:   core.Size{Width: core.Points(r.W), Height: core.Points(r.H)},
 				},
 				Transform: t,
 				Color:     c,
@@ -541,7 +568,7 @@ func (b *Batch) drawFilteredSprite(d *core.Drawing, img core.ImageSource, s *Spr
 			case cpuCM:
 				inner.drawEffectCPU(off, b.Atlas, b.nextEffectSlot(fxIdx), batchReduceFlashes, effCM)
 			default:
-				inner.drawVisibleShaded(off, img, paint, tintBaked)
+				inner.drawVisibleShaded(off, img, paint, tintBaked, &b.meshVerts)
 			}
 		})
 	}
@@ -558,13 +585,48 @@ func (b *Batch) drawFilteredSprite(d *core.Drawing, img core.ImageSource, s *Spr
 // untinted is opaque white, the tint that leaves a picture as it is.
 var untinted = core.RGB(0xffffff)
 
-// flush draws the run Draw has collected and empties it.
+// flush draws the runs Draw has collected and empties them.
 func (b *Batch) flush(d *core.Drawing, img core.ImageSource) {
+	b.flushAtlas(d, img)
+	b.flushMesh(d, img)
+}
+
+// flushMesh draws the run of mesh-frame sprites Draw has collected with one DrawVertices and empties it.
+func (b *Batch) flushMesh(d *core.Drawing, img core.ImageSource) {
+	if b.meshSprites == 0 {
+		return
+	}
+	if b.meshSprites == 1 {
+		b.recordLone()
+	} else {
+		b.recordMesh(b.meshSprites)
+	}
+	shaded := b.meshShader != (core.ShaderPaint{})
+	switch {
+	case shaded:
+		d.Save()
+		if b.meshFaded {
+			d.SetAlpha(1)
+		}
+		d.SetShader(b.meshShader)
+		d.DrawVertices(img, b.meshVerts)
+		d.ClearShader()
+		d.Restore()
+	case b.meshFaded:
+		d.Save().SetAlpha(1).DrawVertices(img, b.meshVerts).Restore()
+	default:
+		d.DrawVertices(img, b.meshVerts)
+	}
+	b.meshVerts, b.meshSprites, b.meshShader = b.meshVerts[:0], 0, core.ShaderPaint{}
+}
+
+// flushAtlas draws the run of DrawAtlas sprites Draw has collected and empties it.
+func (b *Batch) flushAtlas(d *core.Drawing, img core.ImageSource) {
 	shaded := b.runShader != (core.ShaderPaint{})
 	switch {
 	case len(b.sprites) == 1:
 		b.recordLone()
-		b.lone.drawVisibleShaded(d, img, b.runShader, false)
+		b.lone.drawVisibleShaded(d, img, b.runShader, false, &b.meshVerts)
 	case len(b.sprites) > 1 && shaded:
 		b.recordAtlas(len(b.sprites))
 		d.Save()
@@ -623,10 +685,70 @@ func finite(v float32) bool {
 	return (math.Float32bits(v) & 0x7f800000) != 0x7f800000
 }
 
-// atlasForm returns the transform that places the sprite's trimmed rectangle for Drawing.DrawAtlas, and false when the sprite draws on its own: a batch run only moves, turns and scales evenly with no skew, tint, blend, clip or effect of a tile's own.
+// meshRunnable reports whether a sprite with a mesh frame can join a DrawVertices run: it has the default blend and no clip or effect of its own.
+func (s *Sprite) meshRunnable() bool {
+	return s.Blend == core.CompositeSourceOver && (s.Mask == nil || s.Mask.state() != maskActive) && !s.effectActive()
+}
+
+// meshColor returns the vertex color that draws the sprite's mesh with its tint, unless tintBaked says the run's shader already applies it, and with its Alpha too in a faded run, which draws at the drawing's alpha 1.
+func (s *Sprite) meshColor(faded, tintBaked bool) core.Color {
+	var c core.Color
+	if !tintBaked && s.tinted() {
+		c = s.Tint
+	}
+	if !faded {
+		return c
+	}
+	if c == 0 {
+		return core.RGBA(0xffffff, s.Alpha)
+	}
+	c = core.RGBA(uint32(c>>8), float32(c&0xff)/255*s.Alpha)
+	if c == 0 {
+		// The zero vertex color is opaque white; a tint faded to transparent black must stay transparent.
+		return core.Transparent
+	}
+	return c
+}
+
+// appendMesh appends the triangles of the sprite's mesh frame, placed in the drawing and colored c, to verts. It skips triangles whose indices fall outside the mesh, which a hand-written Frame can hold.
+func (s *Sprite) appendMesh(verts []core.CanvasVertex, c core.Color) []core.CanvasVertex {
+	mesh := s.Frame.Mesh
+	m := s.transform()
+	n := min(len(mesh.Vertices), len(mesh.UV))
+	for _, t := range mesh.Triangles {
+		if uint(t[0]) >= uint(n) || uint(t[1]) >= uint(n) || uint(t[2]) >= uint(n) {
+			continue
+		}
+		for _, i := range t {
+			p, uv := m.TransformPoint(mesh.Vertices[i]), mesh.UV[i]
+			verts = append(verts, core.CanvasVertex{
+				Position: core.Point{X: core.Points(p.X), Y: core.Points(p.Y)},
+				TexCoord: core.Point{X: core.Points(uv.X), Y: core.Points(uv.Y)},
+				Color:    c,
+			})
+		}
+	}
+	return verts
+}
+
+// unrotate returns the transform taking a point of a Rotated frame's part of the image, in points from that part's top left, to the untrimmed frame: the part holds the picture turned a quarter turn clockwise, so its top right corner is the picture's top left.
+func (f *Frame) unrotate() math2d.Affine {
+	return math2d.Affine{B: -1, C: 1, Tx: f.OffsetX, Ty: f.OffsetY + f.H}
+}
+
+// atlasForm returns the transform that places the sprite's part of the image for Drawing.DrawAtlas, and false when the sprite draws on its own: a batch run only moves, turns and scales evenly with no skew, tint, blend, clip or effect of a tile's own.
 func (s *Sprite) atlasForm() (core.AtlasTransform, bool) {
 	if s.SkewX != 0 || s.SkewY != 0 || s.tinted() || s.Blend != core.CompositeSourceOver || (s.Mask != nil && s.Mask.state() == maskActive) || s.effectActive() {
 		return core.AtlasTransform{}, false
+	}
+	if s.Frame.Rotated {
+		m := s.transform()
+		// An even scale and a turn, unmirrored, is the matrix [c -s; s c], and stays one turned back a quarter.
+		if m.A != m.D || m.B != -m.C {
+			return core.AtlasTransform{}, false
+		}
+		m = m.Mul(s.Frame.unrotate())
+		return core.AtlasTransform{A: m.A, B: m.B, C: m.C, D: m.D, TX: m.Tx, TY: m.Ty}, true
 	}
 	if s.Rotation == 0 && !s.mirrored() {
 		if s.ScaleX != s.ScaleY {
@@ -653,28 +775,108 @@ func (s *Sprite) atlasForm() (core.AtlasTransform, bool) {
 	return core.AtlasTransform{A: m.A, B: m.B, C: -m.B, D: m.A, TX: m.Tx + m.A*f.OffsetX + m.C*f.OffsetY, TY: m.Ty + m.B*f.OffsetX + m.D*f.OffsetY}, true
 }
 
-func (s *Sprite) draw(d *core.Drawing, img core.ImageSource) {
+// draw draws the sprite on its own, building a mesh frame's triangles in verts, which it leaves empty.
+func (s *Sprite) draw(d *core.Drawing, img core.ImageSource, verts *[]core.CanvasVertex) {
 	if s.hidden() {
 		return
 	}
-	s.drawVisible(d, img)
+	s.drawVisible(d, img, verts)
 }
 
-func (s *Sprite) drawVisible(d *core.Drawing, img core.ImageSource) {
-	s.drawVisibleShaded(d, img, core.ShaderPaint{}, false)
+// drawVisible draws the sprite, which is not hidden, on its own, building a mesh frame's triangles in verts, which it leaves empty.
+func (s *Sprite) drawVisible(d *core.Drawing, img core.ImageSource, verts *[]core.CanvasVertex) {
+	s.drawVisibleShaded(d, img, core.ShaderPaint{}, false, verts)
 }
 
-func (s *Sprite) drawVisibleShaded(d *core.Drawing, img core.ImageSource, paint core.ShaderPaint, tintBaked bool) {
+// drawVisibleShaded draws the sprite, which is not hidden, on its own with paint, building a mesh frame's triangles in verts, which it leaves empty. tintBaked says paint already applies the sprite's Tint.
+func (s *Sprite) drawVisibleShaded(d *core.Drawing, img core.ImageSource, paint core.ShaderPaint, tintBaked bool, verts *[]core.CanvasVertex) {
 	f := &s.Frame
 	tinted := !tintBaked && s.tinted()
 	masked := s.Mask != nil && s.Mask.state() == maskActive
 	offMask := masked && s.Mask.needsOffscreen()
+	blended := s.Blend != core.CompositeSourceOver
+	shaded := paint != (core.ShaderPaint{})
+	if f.Mesh != nil {
+		*verts = s.appendMesh((*verts)[:0], s.meshColor(false, tintBaked))
+		if offMask {
+			outerSaved := blended || s.Alpha < 1
+			if outerSaved {
+				d.Save()
+				if blended {
+					d.SetComposite(s.Blend)
+				}
+				if s.Alpha < 1 {
+					d.SetAlpha(s.Alpha)
+				}
+			}
+			s.Mask.drawOffscreen(d, func(md *core.Drawing) {
+				if shaded {
+					md.Save()
+					md.SetShader(paint)
+				}
+				md.DrawVertices(img, *verts)
+				if shaded {
+					md.ClearShader()
+					md.Restore()
+				}
+			})
+			if outerSaved {
+				d.Restore()
+			}
+			*verts = (*verts)[:0]
+			return
+		}
+		saved := s.Alpha < 1 || blended || masked || shaded
+		if saved {
+			d.Save()
+		}
+		if masked {
+			s.Mask.clip(d)
+		}
+		if blended {
+			d.SetComposite(s.Blend)
+		}
+		if s.Alpha < 1 {
+			d.SetAlpha(s.Alpha)
+		}
+		if shaded {
+			d.SetShader(paint)
+		}
+		d.DrawVertices(img, *verts)
+		if shaded {
+			d.ClearShader()
+		}
+		if saved {
+			d.Restore()
+		}
+		*verts = (*verts)[:0]
+		return
+	}
 	m := s.transform()
 
 	// Unturned and unmirrored, the frame's rectangle is only moved and scaled, and draws with no transform.
-	plain := m.B == 0 && m.C == 0 && m.A > 0 && m.D > 0
-	blended := s.Blend != core.CompositeSourceOver
-	shaded := paint != (core.ShaderPaint{})
+	plain := m.B == 0 && m.C == 0 && m.A > 0 && m.D > 0 && !f.Rotated
+	x, y, w, h := f.OffsetX, f.OffsetY, f.W, f.H
+	sw, sh := f.W, f.H
+	switch {
+	case plain:
+		x, y, w, h = m.Tx+m.A*f.OffsetX, m.Ty+m.D*f.OffsetY, m.A*f.W, m.D*f.H
+	case f.Rotated:
+		// The stored part is H wide and W high; turning it back a quarter puts it over the picture's box.
+		m = m.Mul(f.unrotate())
+		x, y, w, h = 0, 0, f.H, f.W
+		sw, sh = f.H, f.W
+	}
+	drawImage := func(dd *core.Drawing) {
+		if !plain {
+			dd.Transform(m.A, m.B, m.C, m.D, m.Tx, m.Ty)
+		}
+		if tinted {
+			dd.DrawTintedImageFrom(img, s.Tint, f.X, f.Y, sw, sh, x, y, w, h)
+		} else {
+			dd.DrawImageFrom(img, f.X, f.Y, sw, sh, x, y, w, h)
+		}
+	}
 
 	if offMask {
 		outerSaved := blended || s.Alpha < 1
@@ -695,17 +897,7 @@ func (s *Sprite) drawVisibleShaded(d *core.Drawing, img core.ImageSource, paint 
 			if shaded {
 				md.SetShader(paint)
 			}
-			x, y, w, h := f.OffsetX, f.OffsetY, f.W, f.H
-			if plain {
-				x, y, w, h = m.Tx+m.A*f.OffsetX, m.Ty+m.D*f.OffsetY, m.A*f.W, m.D*f.H
-			} else {
-				md.Transform(m.A, m.B, m.C, m.D, m.Tx, m.Ty)
-			}
-			if tinted {
-				md.DrawTintedImageFrom(img, s.Tint, f.X, f.Y, f.W, f.H, x, y, w, h)
-			} else {
-				md.DrawImageFrom(img, f.X, f.Y, f.W, f.H, x, y, w, h)
-			}
+			drawImage(md)
 			if shaded {
 				md.ClearShader()
 			}
@@ -736,17 +928,7 @@ func (s *Sprite) drawVisibleShaded(d *core.Drawing, img core.ImageSource, paint 
 	if shaded {
 		d.SetShader(paint)
 	}
-	x, y, w, h := f.OffsetX, f.OffsetY, f.W, f.H
-	if plain {
-		x, y, w, h = m.Tx+m.A*f.OffsetX, m.Ty+m.D*f.OffsetY, m.A*f.W, m.D*f.H
-	} else {
-		d.Transform(m.A, m.B, m.C, m.D, m.Tx, m.Ty)
-	}
-	if tinted {
-		d.DrawTintedImageFrom(img, s.Tint, f.X, f.Y, f.W, f.H, x, y, w, h)
-	} else {
-		d.DrawImageFrom(img, f.X, f.Y, f.W, f.H, x, y, w, h)
-	}
+	drawImage(d)
 	if shaded {
 		d.ClearShader()
 	}

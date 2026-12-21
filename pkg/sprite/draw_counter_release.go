@@ -8,6 +8,9 @@ func (*DrawCounter) Reset() {}
 // Atlas is a no-op in release builds.
 func (*DrawCounter) Atlas(int) {}
 
+// Mesh is a no-op in release builds.
+func (*DrawCounter) Mesh(int) {}
+
 // Single is a no-op in release builds.
 func (*DrawCounter) Single(string) {}
 
@@ -32,3 +35,4 @@ func (*Batch) recordAlphaChange()        {}
 func (*Batch) recordShaderChange()       {}
 func (*Batch) recordLone()               {}
 func (*Batch) recordAtlas(int)           {}
+func (*Batch) recordMesh(int)            {}

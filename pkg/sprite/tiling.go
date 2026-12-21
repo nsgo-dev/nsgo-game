@@ -24,6 +24,7 @@ type TilingSprite struct {
 	Image core.ImageSource
 	// Frame optionally selects a packed (and possibly trimmed) sub-rectangle of Image.
 	// When Frame.W == 0 && Frame.H == 0, the entire Image is tiled using its Size or Pixels bounds.
+	// A Rotated frame tiles upright; a Mesh frame tiles its whole rectangle.
 	Frame Frame
 	// Width and Height are the bounded local dimensions of the tiled region in points.
 	Width, Height float32
@@ -152,6 +153,14 @@ func (t *TilingSprite) resolveSource() (srcX, srcY, srcW, srcH, offX, offY, cell
 		return 0, 0, 0, 0, 0, 0, 0, 0, false
 	}
 	return f.X, f.Y, f.W, f.H, f.OffsetX, f.OffsetY, cw, ch, true
+}
+
+// packedFrame returns the frame the sprite tiles, or nil when it tiles the whole image.
+func (t *TilingSprite) packedFrame() *Frame {
+	if t.Frame.W == 0 && t.Frame.H == 0 {
+		return nil
+	}
+	return &t.Frame
 }
 
 func (t *TilingSprite) hidden() bool {
@@ -407,7 +416,7 @@ func (t *TilingSprite) drawAxisAligned(d *core.Drawing, tinted bool, srcX, srcY,
 				continue
 			}
 			drawNineSliceImage(
-				d, t.Image, t.Tint, tinted,
+				d, t.Image, t.packedFrame(), t.Tint, tinted,
 				sx32, sy32, sw32, sh32,
 				dx32, dy32, dw32, dh32,
 			)
@@ -486,12 +495,13 @@ func (t *TilingSprite) drawTransformedTiles(d *core.Drawing, tinted bool, srcX, 
 	}
 
 	flipX, flipY := t.Frame.FlipX, t.Frame.FlipY
+	frame := t.packedFrame()
 	for row := minRow; row <= maxRow; row++ {
 		cellY := float32(row) * cellH
 		for col := minCol; col <= maxCol; col++ {
 			cellX := float32(col) * cellW
 			if !flipX && !flipY {
-				drawNineSliceImage(d, t.Image, t.Tint, tinted, srcX, srcY, srcW, srcH, cellX+offX, cellY+offY, srcW, srcH)
+				drawNineSliceImage(d, t.Image, frame, t.Tint, tinted, srcX, srcY, srcW, srcH, cellX+offX, cellY+offY, srcW, srcH)
 				continue
 			}
 			var fx, tx float32 = 1, cellX
@@ -504,7 +514,7 @@ func (t *TilingSprite) drawTransformedTiles(d *core.Drawing, tinted bool, srcX, 
 			}
 			d.Save()
 			d.Transform(fx, 0, 0, fy, tx, ty)
-			drawNineSliceImage(d, t.Image, t.Tint, tinted, srcX, srcY, srcW, srcH, offX, offY, srcW, srcH)
+			drawNineSliceImage(d, t.Image, frame, t.Tint, tinted, srcX, srcY, srcW, srcH, offX, offY, srcW, srcH)
 			d.Restore()
 		}
 	}

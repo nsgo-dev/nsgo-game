@@ -15,6 +15,8 @@ func (c *DrawCounter) Reset() {
 	c.AtlasCalls = 0
 	c.SingleCalls = 0
 	c.AtlasSprites = 0
+	c.MeshCalls = 0
+	c.MeshSprites = 0
 	c.LayerCalls = 0
 	clear(c.Reasons)
 }
@@ -26,6 +28,15 @@ func (c *DrawCounter) Atlas(n int) {
 	}
 	c.AtlasCalls++
 	c.AtlasSprites += n
+}
+
+// Mesh records one Drawing.DrawVertices submission containing n mesh-frame sprites.
+func (c *DrawCounter) Mesh(n int) {
+	if c == nil || n <= 0 {
+		return
+	}
+	c.MeshCalls++
+	c.MeshSprites += n
 }
 
 // Single records one standalone draw submission and, when reason is non-empty, adds it to Reasons.
@@ -58,28 +69,28 @@ func (c *DrawCounter) Break(reason string) {
 	c.Reasons[reason]++
 }
 
-// DrawCalls returns the total number of draw calls recorded (AtlasCalls + SingleCalls + LayerCalls).
+// DrawCalls returns the total number of draw calls recorded (AtlasCalls + MeshCalls + SingleCalls + LayerCalls).
 func (c *DrawCounter) DrawCalls() int {
 	if c == nil {
 		return 0
 	}
-	return c.AtlasCalls + c.SingleCalls + c.LayerCalls
+	return c.AtlasCalls + c.MeshCalls + c.SingleCalls + c.LayerCalls
 }
 
-// Sprites returns the total number of sprites and tiles drawn (AtlasSprites + SingleCalls).
+// Sprites returns the total number of sprites and tiles drawn (AtlasSprites + MeshSprites + SingleCalls).
 func (c *DrawCounter) Sprites() int {
 	if c == nil {
 		return 0
 	}
-	return c.AtlasSprites + c.SingleCalls
+	return c.AtlasSprites + c.MeshSprites + c.SingleCalls
 }
 
-// Batches returns the number of batched DrawAtlas submissions recorded (AtlasCalls).
+// Batches returns the number of batched DrawAtlas and mesh DrawVertices submissions recorded (AtlasCalls + MeshCalls).
 func (c *DrawCounter) Batches() int {
 	if c == nil {
 		return 0
 	}
-	return c.AtlasCalls
+	return c.AtlasCalls + c.MeshCalls
 }
 
 func (b *Batch) recordSingleBreak(s *Sprite) {
@@ -115,6 +126,12 @@ func (b *Batch) recordLone() {
 func (b *Batch) recordAtlas(n int) {
 	if b.Stats != nil {
 		b.Stats.Atlas(n)
+	}
+}
+
+func (b *Batch) recordMesh(n int) {
+	if b.Stats != nil {
+		b.Stats.Mesh(n)
 	}
 }
 
