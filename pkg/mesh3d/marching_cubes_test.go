@@ -883,6 +883,26 @@ func TestMarchingCubesZeroSteadyStateAllocations(t *testing.T) {
 	if allocs := testing.AllocsPerRun(10, extractLiquid); allocs != 0 {
 		t.Fatalf("ExtractLiquidSurfaceInto allocated %.1f times/run, want 0", allocs)
 	}
+
+	// LiquidDomain SurfaceSDF extraction with Colors zero-alloc check.
+	lnx, lny, lnz := dom.Dims()
+	liquidCols := make([]math3d.Vec4, lnx*lny*lnz)
+	for i := range liquidCols {
+		liquidCols[i] = math3d.Vec4{X: 0.2, Y: 0.6, Z: 1, W: 1}
+	}
+	extractLiquidColors := func() {
+		if err := mc.ExtractLiquidSurfaceInto(&liquidDst, dom, 0, mesh3d.MarchingCubesOptions{
+			GenerateUVs: true,
+			Colors:      liquidCols,
+		}); err != nil {
+			t.Fatalf("ExtractLiquidSurfaceInto with colors: %v", err)
+		}
+	}
+	extractLiquidColors()
+	extractLiquidColors()
+	if allocs := testing.AllocsPerRun(10, extractLiquidColors); allocs != 0 {
+		t.Fatalf("ExtractLiquidSurfaceInto (with colors) allocated %.1f times/run, want 0", allocs)
+	}
 }
 
 func TestMarchingCubesValidationErrors(t *testing.T) {
@@ -944,8 +964,17 @@ func TestMarchingCubesValidationErrors(t *testing.T) {
 	}
 
 	// Liquid surface validation errors.
+	if err := nilMC.ExtractLiquidSurfaceInto(&dst, nil, 0, mesh3d.MarchingCubesOptions{}); !errors.Is(err, mesh3d.ErrInvalidMesh) {
+		t.Errorf("nil mc on ExtractLiquidSurfaceInto: err=%v, want ErrInvalidMesh", err)
+	}
+	if err := mc.ExtractLiquidSurfaceInto(nil, nil, 0, mesh3d.MarchingCubesOptions{}); !errors.Is(err, mesh3d.ErrInvalidMesh) {
+		t.Errorf("nil dst on ExtractLiquidSurfaceInto: err=%v, want ErrInvalidMesh", err)
+	}
 	if _, err := mc.ExtractLiquidSurface(nil, 0, mesh3d.MarchingCubesOptions{}); !errors.Is(err, mesh3d.ErrInvalidMesh) {
 		t.Errorf("nil LiquidDomain: err=%v, want ErrInvalidMesh", err)
+	}
+	if _, err := mc.ExtractLiquidSurface(&fluid3d.LiquidDomain{}, 0, mesh3d.MarchingCubesOptions{}); !errors.Is(err, mesh3d.ErrInvalidMesh) {
+		t.Errorf("zero-value LiquidDomain: err=%v, want ErrInvalidMesh", err)
 	}
 	dom, _ := fluid3d.NewLiquidDomain(fluid3d.LiquidConfig{Resolution: 4})
 	if _, err := mc.ExtractLiquidSurface(dom, -0.1, mesh3d.MarchingCubesOptions{}); !errors.Is(err, mesh3d.ErrInvalidMesh) {
@@ -953,6 +982,28 @@ func TestMarchingCubesValidationErrors(t *testing.T) {
 	}
 	if _, err := mc.ExtractLiquidSurface(dom, nan, mesh3d.MarchingCubesOptions{}); !errors.Is(err, mesh3d.ErrInvalidMesh) {
 		t.Errorf("NaN liquid radius: err=%v, want ErrInvalidMesh", err)
+	}
+	if _, err := mc.ExtractLiquidSurface(dom, 0, mesh3d.MarchingCubesOptions{IsoLevel: nan}); !errors.Is(err, mesh3d.ErrInvalidMesh) {
+		t.Errorf("NaN liquid isoLevel: err=%v, want ErrInvalidMesh", err)
+	}
+	if _, err := mc.ExtractLiquidSurface(dom, 0, mesh3d.MarchingCubesOptions{MaxTriangles: -1}); !errors.Is(err, mesh3d.ErrInvalidMesh) {
+		t.Errorf("negative liquid MaxTriangles: err=%v, want ErrInvalidMesh", err)
+	}
+	if _, err := mc.ExtractLiquidSurface(dom, 0, mesh3d.MarchingCubesOptions{MaxTriangles: mesh3d.MaxMarchingCubesTriangles + 1}); !errors.Is(err, mesh3d.ErrInvalidMesh) {
+		t.Errorf("excessive liquid MaxTriangles: err=%v, want ErrInvalidMesh", err)
+	}
+	if _, err := mc.ExtractLiquidSurface(dom, 0, mesh3d.MarchingCubesOptions{Colors: make([]math3d.Vec4, 4)}); !errors.Is(err, mesh3d.ErrInvalidMesh) {
+		t.Errorf("short liquid colors: err=%v, want ErrInvalidMesh", err)
+	}
+	lnx, lny, lnz := dom.Dims()
+	nanLiquidCols := make([]math3d.Vec4, lnx*lny*lnz)
+	nanLiquidCols[3] = math3d.Vec4{X: nan}
+	if _, err := mc.ExtractLiquidSurface(dom, 0, mesh3d.MarchingCubesOptions{Colors: nanLiquidCols}); !errors.Is(err, mesh3d.ErrInvalidMesh) {
+		t.Errorf("NaN liquid colors: err=%v, want ErrInvalidMesh", err)
+	}
+	// Extreme finite IsoLevel must clamp ghost values cleanly without overflowing to Inf.
+	if _, err := mc.ExtractLiquidSurface(dom, 0, mesh3d.MarchingCubesOptions{IsoLevel: 3e38}); err != nil {
+		t.Errorf("extreme finite liquid isoLevel returned error: %v", err)
 	}
 
 	// MetaballField validation errors.
@@ -977,4 +1028,257 @@ func TestMarchingCubesValidationErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMarchingCubesReviewRegressions(t *testing.T) {
+	var mc mesh3d.MarchingCubes
+
+	t.Run("high_aspect_ratio_anisotropic_normals", func(t *testing.T) {
+		// 10x1x2 bounds on an 11x11x11 grid -> dx=1.0, dy=0.1, dz=0.2 (10:1:2 cell aspect).
+		// An index-space gradient would point ~10x off; true world-space gradient matches plane normal.
+		bounds := math3d.AABB{
+			Min: math3d.Vec3{X: -5, Y: -0.5, Z: -1},
+			Max: math3d.Vec3{X: 5, Y: 0.5, Z: 1},
+		}
+		wantN := math3d.Vec3{X: 1, Y: 2, Z: 1}.Norm()
+		vals := sampleFieldGrid(11, 11, 11, bounds, func(p math3d.Vec3) float32 {
+			return p.Dot(wantN)
+		})
+		m, err := mc.Extract(11, 11, 11, vals, bounds, mesh3d.MarchingCubesOptions{})
+		if err != nil {
+			t.Fatalf("Extract anisotropic plane: %v", err)
+		}
+		if err := m.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		for i, nrm := range m.Normals {
+			if dot := nrm.Dot(wantN); dot < 0.999 {
+				t.Fatalf("vertex %d anisotropic normal %v, want %v (dot=%.6f)", i, nrm, wantN, dot)
+			}
+		}
+	})
+
+	t.Run("reuse_across_varying_dims_and_options", func(t *testing.T) {
+		var dst mesh3d.Mesh
+		bounds := math3d.AABB{Min: math3d.Vec3{X: -1.2, Y: -1.2, Z: -1.2}, Max: math3d.Vec3{X: 1.2, Y: 1.2, Z: 1.2}}
+		steps := []struct {
+			nx, ny, nz int
+			uv         bool
+			colors     bool
+			flat       bool
+		}{
+			{16, 16, 16, true, true, false},
+			{8, 12, 6, false, false, true},
+			{24, 10, 18, true, false, false},
+			{10, 14, 12, false, true, false},
+		}
+		for si, step := range steps {
+			vals := sampleFieldGrid(step.nx, step.ny, step.nz, bounds, func(p math3d.Vec3) float32 {
+				return p.Len() - 0.65
+			})
+			opts := mesh3d.MarchingCubesOptions{
+				GenerateUVs: step.uv,
+				FlatNormals: step.flat,
+			}
+			if step.colors {
+				cols := make([]math3d.Vec4, step.nx*step.ny*step.nz)
+				for i := range cols {
+					cols[i] = math3d.Vec4{X: 0.3, Y: 0.6, Z: 0.9, W: 1}
+				}
+				opts.Colors = cols
+			}
+			if err := mc.ExtractInto(&dst, step.nx, step.ny, step.nz, vals, bounds, opts); err != nil {
+				t.Fatalf("step %d ExtractInto: %v", si, err)
+			}
+			st := inspectManifold(t, dst)
+			if !step.flat && (st.boundaryE != 0 || st.nonManifoldE != 0) {
+				t.Fatalf("step %d indexed mesh not watertight: %+v", si, st)
+			}
+			if step.uv != (len(dst.UVs) > 0) {
+				t.Fatalf("step %d UVs present=%v, want %v", si, len(dst.UVs) > 0, step.uv)
+			}
+			if step.colors != (len(dst.LinearColors) > 0) {
+				t.Fatalf("step %d LinearColors present=%v, want %v", si, len(dst.LinearColors) > 0, step.colors)
+			}
+			if step.flat == dst.Indexed() {
+				t.Fatalf("step %d flat=%v but Indexed()=%v", si, step.flat, dst.Indexed())
+			}
+		}
+	})
+
+	t.Run("extreme_opposite_sign_colors_no_overflow", func(t *testing.T) {
+		bounds := math3d.AABB{Min: math3d.Vec3{X: -1, Y: -1, Z: -1}, Max: math3d.Vec3{X: 1, Y: 1, Z: 1}}
+		vals := []float32{-1, 1, 1, 1, 1, 1, 1, 1}
+		cols := make([]math3d.Vec4, 8)
+		cols[0] = math3d.Vec4{X: -2e38, Y: 2e38, Z: -3e38, W: 3e38}
+		for i := 1; i < 8; i++ {
+			cols[i] = math3d.Vec4{X: 2e38, Y: -2e38, Z: 3e38, W: -3e38}
+		}
+		m, err := mc.Extract(2, 2, 2, vals, bounds, mesh3d.MarchingCubesOptions{Colors: cols})
+		if err != nil {
+			t.Fatalf("Extract extreme colors: %v", err)
+		}
+		if err := m.Validate(); err != nil {
+			t.Fatalf("Validate extreme colors: %v", err)
+		}
+		if len(m.LinearColors) != m.VertexCount() || m.VertexCount() == 0 {
+			t.Fatalf("extreme colors produced verts=%d colors=%d", m.VertexCount(), len(m.LinearColors))
+		}
+	})
+
+	t.Run("metaball_small_and_large_radius_and_edge_cases", func(t *testing.T) {
+		// Small radius (0.0005) ball & capsule must extract watertight surfaces (not vanish under unscaled eps).
+		const rSmall = float32(0.0005)
+		smallBounds := math3d.AABB{
+			Min: math3d.Vec3{X: -0.001, Y: -0.001, Z: -0.001},
+			Max: math3d.Vec3{X: 0.001, Y: 0.001, Z: 0.001},
+		}
+		var f mesh3d.MetaballField
+		f.AddBall(math3d.Vec3{}, rSmall, 1)
+		vals, err := f.Evaluate(17, 17, 17, smallBounds, nil)
+		if err != nil {
+			t.Fatalf("Evaluate small ball: %v", err)
+		}
+		mSmallBall, err := mc.Extract(17, 17, 17, vals, smallBounds, mesh3d.MarchingCubesOptions{IsoLevel: 1, InsideGreater: true})
+		if err != nil {
+			t.Fatalf("Extract small ball: %v", err)
+		}
+		stSmall := inspectManifold(t, mSmallBall)
+		if stSmall.tris == 0 || stSmall.boundaryE != 0 || stSmall.nonManifoldE != 0 {
+			t.Fatalf("small ball failed: %+v", stSmall)
+		}
+		for i, p := range mSmallBall.Positions {
+			if math.Abs(float64(p.Len()-rSmall)) > 0.0001 {
+				t.Fatalf("small ball vertex %d radius %.6f, want ≈%.6f", i, p.Len(), rSmall)
+			}
+		}
+
+		// Small capsule with radius 0.0005.
+		f.Reset()
+		f.AddCapsule(math3d.Vec3{X: -0.0002}, math3d.Vec3{X: 0.0002}, rSmall, 1)
+		vals, err = f.Evaluate(17, 17, 17, smallBounds, vals)
+		if err != nil {
+			t.Fatalf("Evaluate small capsule: %v", err)
+		}
+		mSmallCap, err := mc.Extract(17, 17, 17, vals, smallBounds, mesh3d.MarchingCubesOptions{IsoLevel: 1, InsideGreater: true})
+		if err != nil {
+			t.Fatalf("Extract small capsule: %v", err)
+		}
+		stCap := inspectManifold(t, mSmallCap)
+		if stCap.tris == 0 || stCap.boundaryE != 0 || stCap.nonManifoldE != 0 {
+			t.Fatalf("small capsule failed: %+v", stCap)
+		}
+
+		// Zero-length capsule (a == b) matches ball of same center and radius.
+		unitBounds := math3d.AABB{Min: math3d.Vec3{X: -1, Y: -1, Z: -1}, Max: math3d.Vec3{X: 1, Y: 1, Z: 1}}
+		f.Reset()
+		f.AddBall(math3d.Vec3{X: 0.1, Y: -0.1, Z: 0.05}, 0.4, 1)
+		ballVals, err := f.Evaluate(9, 9, 9, unitBounds, nil)
+		if err != nil {
+			t.Fatalf("Evaluate ref ball: %v", err)
+		}
+		f.Reset()
+		f.AddCapsule(math3d.Vec3{X: 0.1, Y: -0.1, Z: 0.05}, math3d.Vec3{X: 0.1, Y: -0.1, Z: 0.05}, 0.4, 1)
+		capVals, err := f.Evaluate(9, 9, 9, unitBounds, nil)
+		if err != nil {
+			t.Fatalf("Evaluate zero-len capsule: %v", err)
+		}
+		for i := range ballVals {
+			if math.Abs(float64(ballVals[i]-capVals[i])) > 1e-5 {
+				t.Fatalf("zero-len capsule sample %d = %v, ball = %v", i, capVals[i], ballVals[i])
+			}
+		}
+
+		// Large radius (1e17) & large strength clamp cleanly to finite float32 (never Inf/NaN).
+		f.Reset()
+		f.AddBall(math3d.Vec3{}, 1e17, 1e35)
+		largeVals, err := f.Evaluate(5, 5, 5, unitBounds, nil)
+		if err != nil {
+			t.Fatalf("Evaluate large ball: %v", err)
+		}
+		for i, v := range largeVals {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				t.Fatalf("large ball sample %d is non-finite: %v", i, v)
+			}
+		}
+		if _, err := mc.Extract(5, 5, 5, largeVals, unitBounds, mesh3d.MarchingCubesOptions{IsoLevel: 1, InsideGreater: true}); err != nil {
+			t.Fatalf("Extract large ball values failed: %v", err)
+		}
+
+		// EvaluateWithColors with negative-strength carving + all-negative primitives (white fallback).
+		f.Reset()
+		f.AddBall(math3d.Vec3{}, 0.6, 1, math3d.Vec4{X: 1, Y: 0, Z: 0, W: 1})
+		f.AddBall(math3d.Vec3{X: 0.4}, 0.3, -0.7, math3d.Vec4{X: 0, Y: 1, Z: 0, W: 1})
+		_, carvedCols, err := f.EvaluateWithColors(9, 9, 9, unitBounds, nil, nil)
+		if err != nil {
+			t.Fatalf("EvaluateWithColors carved: %v", err)
+		}
+		for i, c := range carvedCols {
+			if math.Abs(float64(c.X-1)) > 1e-5 || math.Abs(float64(c.Y)) > 1e-5 || math.Abs(float64(c.W-1)) > 1e-5 {
+				t.Fatalf("carved sample %d color %v, want pure positive red (1,0,0,1)", i, c)
+			}
+		}
+
+		f.Reset()
+		f.AddBall(math3d.Vec3{}, 0.5, -1, math3d.Vec4{X: 0.2, Y: 0.3, Z: 0.4, W: 1})
+		_, negCols, err := f.EvaluateWithColors(5, 5, 5, unitBounds, nil, nil)
+		if err != nil {
+			t.Fatalf("EvaluateWithColors all-negative: %v", err)
+		}
+		for i, c := range negCols {
+			if c != math3d.Vec4One() {
+				t.Fatalf("all-negative sample %d color %v, want white fallback (1,1,1,1)", i, c)
+			}
+		}
+
+		// Oblique non-unit AddPlane normal matches normalized plane orientation and offset.
+		f.Reset()
+		f.AddPlane(math3d.Vec3{X: 2, Y: 3, Z: 6}, 0.1, 1)
+		obliqueVals, err := f.Evaluate(17, 17, 17, unitBounds, nil)
+		if err != nil {
+			t.Fatalf("Evaluate oblique plane: %v", err)
+		}
+		mOblique, err := mc.Extract(17, 17, 17, obliqueVals, unitBounds, mesh3d.MarchingCubesOptions{IsoLevel: 1, InsideGreater: true})
+		if err != nil {
+			t.Fatalf("Extract oblique plane: %v", err)
+		}
+		if err := mOblique.Validate(); err != nil {
+			t.Fatalf("Validate oblique plane: %v", err)
+		}
+		wantPlaneN := math3d.Vec3{X: 2.0 / 7.0, Y: 3.0 / 7.0, Z: 6.0 / 7.0}
+		for i, p := range mOblique.Positions {
+			if dist := math.Abs(float64(p.Dot(wantPlaneN) - 0.1)); dist > 0.02 {
+				t.Fatalf("oblique plane vertex %d signed distance %.5f > 0.02", i, dist)
+			}
+			if dot := mOblique.Normals[i].Dot(wantPlaneN); dot < 0.98 {
+				t.Fatalf("oblique plane vertex %d normal %v, want %v (dot=%.4f)", i, mOblique.Normals[i], wantPlaneN, dot)
+			}
+		}
+
+		// Empty MetaballField returns zeros and white colors.
+		f.Reset()
+		emptyVals, emptyCols, err := f.EvaluateWithColors(4, 4, 4, unitBounds, nil, nil)
+		if err != nil {
+			t.Fatalf("EvaluateWithColors empty: %v", err)
+		}
+		for i := range emptyVals {
+			if emptyVals[i] != 0 || emptyCols[i] != math3d.Vec4One() {
+				t.Fatalf("empty field sample %d = (%v, %v), want (0, (1,1,1,1))", i, emptyVals[i], emptyCols[i])
+			}
+		}
+
+		// Nil MetaballField receiver: safe no-op mutators and ErrInvalidMesh on Evaluate.
+		var nilField *mesh3d.MetaballField
+		nilField.Reset()
+		nilField.AddBall(math3d.Vec3{}, 1, 1)
+		nilField.AddCapsule(math3d.Vec3{}, math3d.Vec3{X: 1}, 1, 1)
+		nilField.AddBox(math3d.Vec3{}, math3d.Vec3{X: 1, Y: 1, Z: 1}, 1)
+		nilField.AddPlane(math3d.Vec3{Y: 1}, 0, 1)
+		if nilField.Len() != 0 {
+			t.Fatalf("nil MetaballField.Len() = %d, want 0", nilField.Len())
+		}
+		if _, err := nilField.Evaluate(4, 4, 4, unitBounds, nil); !errors.Is(err, mesh3d.ErrInvalidMesh) {
+			t.Fatalf("nil MetaballField.Evaluate err=%v, want ErrInvalidMesh", err)
+		}
+	})
 }

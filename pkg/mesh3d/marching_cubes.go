@@ -68,7 +68,7 @@ type MarchingCubes struct {
 	zCur  []uint32
 
 	fallbackFlag  []uint8
-	fallbackAccum []math3d.Vec3
+	fallbackAccum []vec3d
 
 	liquidSDF    []float32
 	liquidPadded []float32
@@ -210,6 +210,9 @@ func (mc *MarchingCubes) ExtractLiquidSurfaceInto(dst *Mesh, d *fluid3d.LiquidDo
 	if !finite(opts.IsoLevel) {
 		return fmt.Errorf("%w: liquid surface isoLevel %v must be finite", ErrInvalidMesh, opts.IsoLevel)
 	}
+	if opts.MaxTriangles < 0 || opts.MaxTriangles > MaxMarchingCubesTriangles {
+		return fmt.Errorf("%w: liquid surface maxTriangles %d must be in [0, %d]", ErrInvalidMesh, opts.MaxTriangles, MaxMarchingCubesTriangles)
+	}
 
 	nx, ny, nz := d.Dims()
 	if nx < 1 || ny < 1 || nz < 1 {
@@ -304,16 +307,32 @@ func (mc *MarchingCubes) ExtractLiquidSurfaceInto(dst *Mesh, d *fluid3d.LiquidDo
 }
 
 func liquidGhostValue(near, iso float32, insideGreater bool, minMargin float32) float32 {
+	n64, iso64, m64 := float64(near), float64(iso), float64(minMargin)
+	var out float64
 	if !insideGreater {
-		if near < iso {
-			return iso + max(iso-near, minMargin)
+		if n64 < iso64 {
+			out = iso64 + max(iso64-n64, m64)
+		} else {
+			out = max(n64, iso64+m64)
 		}
-		return max(near, iso+minMargin)
+	} else {
+		if n64 > iso64 {
+			out = iso64 - max(n64-iso64, m64)
+		} else {
+			out = min(n64, iso64-m64)
+		}
 	}
-	if near > iso {
-		return iso - max(near-iso, minMargin)
+	return clampFloat32(out)
+}
+
+func clampFloat32(v float64) float32 {
+	if v > math.MaxFloat32 {
+		return math.MaxFloat32
 	}
-	return min(near, iso-minMargin)
+	if v < -math.MaxFloat32 {
+		return -math.MaxFloat32
+	}
+	return cleanMeshFloat32(float32(v))
 }
 
 func clampGridIndex(i, n int) int {
@@ -413,8 +432,12 @@ func (g *mcGrid) edgeVertex(i0, j0, k0, i1, j1, k1 int, v0, v1 float32, computeN
 	if g.hasColors {
 		c0 := g.colors[i0+g.nx*j0+g.strideZ*k0]
 		c1 := g.colors[i1+g.nx*j1+g.strideZ*k1]
-		tf := float32(t)
-		col = cleanMeshVec4(c0.Lerp(c1, tf))
+		col = math3d.Vec4{
+			X: clampFloat32(float64(c0.X) + (float64(c1.X)-float64(c0.X))*t),
+			Y: clampFloat32(float64(c0.Y) + (float64(c1.Y)-float64(c0.Y))*t),
+			Z: clampFloat32(float64(c0.Z) + (float64(c1.Z)-float64(c0.Z))*t),
+			W: clampFloat32(float64(c0.W) + (float64(c1.W)-float64(c0.W))*t),
+		}
 	}
 	return pos, nrm, col, normalOK
 }
@@ -624,7 +647,7 @@ func (mc *MarchingCubes) extractIndexed(dst *Mesh, g *mcGrid, maxTris int) error
 func (mc *MarchingCubes) resolveFallbackNormals(dst *Mesh, g *mcGrid) {
 	nVerts := len(dst.Positions)
 	mc.fallbackFlag = ensureUint8Slice(mc.fallbackFlag, nVerts)
-	mc.fallbackAccum = ensureVec3Slice(mc.fallbackAccum, nVerts)
+	mc.fallbackAccum = ensureVec3dSlice(mc.fallbackAccum, nVerts)
 	clear(mc.fallbackFlag)
 	clear(mc.fallbackAccum)
 
@@ -642,22 +665,21 @@ func (mc *MarchingCubes) resolveFallbackNormals(dst *Mesh, g *mcGrid) {
 		if !ok {
 			continue
 		}
-		cv := cross.toVec3()
 		if mc.fallbackFlag[a] != 0 {
-			mc.fallbackAccum[a] = mc.fallbackAccum[a].Add(cv)
+			mc.fallbackAccum[a] = mc.fallbackAccum[a].add(cross)
 		}
 		if mc.fallbackFlag[b] != 0 {
-			mc.fallbackAccum[b] = mc.fallbackAccum[b].Add(cv)
+			mc.fallbackAccum[b] = mc.fallbackAccum[b].add(cross)
 		}
 		if mc.fallbackFlag[c] != 0 {
-			mc.fallbackAccum[c] = mc.fallbackAccum[c].Add(cv)
+			mc.fallbackAccum[c] = mc.fallbackAccum[c].add(cross)
 		}
 	}
 	for i := range nVerts {
 		if mc.fallbackFlag[i] == 0 {
 			continue
 		}
-		if unit, ok := unitVec3d(vec3ToD(mc.fallbackAccum[i])); ok {
+		if unit, ok := unitVec3d(mc.fallbackAccum[i]); ok {
 			dst.Normals[i] = unit.toCleanVec3()
 		} else {
 			dst.Normals[i] = math3d.Vec3{Y: 1}
@@ -884,9 +906,9 @@ func ensureFloat32Slice(s []float32, n int) []float32 {
 	return s[:n]
 }
 
-func ensureVec3Slice(s []math3d.Vec3, n int) []math3d.Vec3 {
+func ensureVec3dSlice(s []vec3d, n int) []vec3d {
 	if cap(s) < n {
-		return make([]math3d.Vec3, n)
+		return make([]vec3d, n)
 	}
 	return s[:n]
 }
