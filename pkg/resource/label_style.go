@@ -8,9 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// LabelStyle is a reusable text appearance for labels and HUD text: font, size,
-// color, and text effects (outline, drop shadow, underline, and strikethrough).
-// Many labels can share one LabelStyle so edits apply everywhere at once.
+// LabelStyle is a reusable text appearance for labels and HUD text: font, size, color, spacing, and text effects (outline, drop shadow, underline, and strikethrough). Many labels can share one LabelStyle so edits apply everywhere at once.
 type LabelStyle struct {
 	Header `yaml:",inline"`
 	// Name is an optional human-readable name.
@@ -21,6 +19,10 @@ type LabelStyle struct {
 	Size float32 `yaml:"size,omitempty"`
 	// Weight is "light", "normal", "medium", "semibold" or "bold".
 	Weight string `yaml:"weight,omitempty"`
+	// LineHeight is the distance between lines as a multiple of the font's own line height, such as 1.5; 0 keeps the font's.
+	LineHeight float32 `yaml:"lineHeight,omitempty"`
+	// LetterSpacing is extra space in pixels between adjacent characters at Size, scaled with the text when it is drawn smaller or larger; negative values tighten and 0 adds none.
+	LetterSpacing float32 `yaml:"letterSpacing,omitempty"`
 	// Italic enables italic rendering when true.
 	Italic bool `yaml:"italic,omitempty"`
 	// Color is the text fill CSS color, parsed with core.ParseColor.
@@ -44,7 +46,7 @@ type LabelStyle struct {
 // Kind returns KindLabelStyle.
 func (s *LabelStyle) Kind() Kind { return KindLabelStyle }
 
-// Validate checks the header, font size and weight, colors, and effect parameters.
+// Validate checks the header, font size and weight, spacing, colors, and effect parameters.
 func (s *LabelStyle) Validate() error {
 	if s == nil {
 		return loaderr.Errorf("", "pass a non-nil *resource.LabelStyle to Validate", "resource: nil labelStyle")
@@ -59,6 +61,12 @@ func (s *LabelStyle) Validate() error {
 		if _, ok := fontWeights[s.Weight]; !ok {
 			return loaderr.Errorf("weight", "set weight to light, normal, medium, semibold, or bold", "resource: labelStyle weight %q must be light, normal, medium, semibold or bold", s.Weight)
 		}
+	}
+	if err := checkNonNegative("lineHeight", "labelStyle lineHeight", s.LineHeight); err != nil {
+		return err
+	}
+	if !isFinite(s.LetterSpacing) {
+		return loaderr.Errorf("letterSpacing", "set letterSpacing to a finite number of pixels", "resource: labelStyle letterSpacing %v must be finite", s.LetterSpacing)
 	}
 	for _, c := range []struct {
 		field, val string
@@ -115,8 +123,7 @@ func (s *LabelStyle) Effects() text.TextEffects {
 	return fx
 }
 
-// ApplyLabel applies s's font, size, color, and text effects onto l.
-// Fields left unset in s preserve l's existing values.
+// ApplyLabel applies s's font, size, color, spacing, and text effects onto l. Fields left unset in s preserve l's existing values.
 func (s *LabelStyle) ApplyLabel(l *gamewidget.Label) {
 	if s == nil || l == nil {
 		return
@@ -137,6 +144,12 @@ func (s *LabelStyle) ApplyLabel(l *gamewidget.Label) {
 		if c, err := csscolor.Parse(s.Color); err == nil {
 			l.Color = c
 		}
+	}
+	if s.LineHeight > 0 {
+		l.LineHeightScale = s.LineHeight
+	}
+	if s.LetterSpacing != 0 {
+		l.LetterSpacing = s.LetterSpacing
 	}
 	fx := s.Effects()
 	if fx.Outline > 0 {
@@ -184,6 +197,12 @@ func (s *LabelStyle) PlatformStyle(base text.PlatformStyle) text.PlatformStyle {
 		if c, err := csscolor.Parse(s.Color); err == nil {
 			out.Color = c
 		}
+	}
+	if s.LineHeight > 0 {
+		out.LineHeightScale = s.LineHeight
+	}
+	if s.LetterSpacing != 0 {
+		out.LetterSpacing = s.LetterSpacing
 	}
 	fx := s.Effects()
 	if fx.Outline > 0 {

@@ -296,6 +296,15 @@ func (b *HBox) widthForHeight(height float32, theme *Theme) float32 {
 	return float32(applySizeConstraints(sumW+padX, height, b.spec()).Width)
 }
 
+// textSpacing returns the label's letter spacing, scaled by the theme's TextScale as its font size is, and its line height scale.
+func (l *Label) textSpacing(theme *Theme) textSpacing {
+	sp := textSpacing{letter: l.LetterSpacing, lineHeight: l.LineHeightScale}
+	if theme != nil && theme.TextScale > 0 {
+		sp.letter *= theme.TextScale
+	}
+	return sp
+}
+
 func (l *Label) measure(theme *Theme) core.Size {
 	return l.measureForWidth(l.Width, theme)
 }
@@ -316,7 +325,7 @@ func (l *Label) measureForWidth(maxW float32, theme *Theme) core.Size {
 			innerH = boxH
 		}
 	}
-	m := measureTextBoxFit(l.Text, font, innerW, innerH, l.Wrap, l.Overrun, l.MaxLines, l.FitToBox, l.MinScale, theme)
+	m := measureTextBoxFit(l.Text, font, innerW, innerH, l.Wrap, l.Overrun, l.MaxLines, l.FitToBox, l.MinScale, l.textSpacing(theme), theme)
 	return applySizeConstraints(m.width+padX, m.height+padY, l.spec())
 }
 
@@ -348,7 +357,7 @@ func (b *Button) measureForWidth(maxW float32, theme *Theme) core.Size {
 			innerH = boxH
 		}
 	}
-	m := measureTextBoxFit(b.Text, font, innerW, innerH, b.Wrap, b.Overrun, b.MaxLines, b.FitToBox, b.MinScale, theme)
+	m := measureTextBoxFit(b.Text, font, innerW, innerH, b.Wrap, b.Overrun, b.MaxLines, b.FitToBox, b.MinScale, textSpacing{}, theme)
 	if hasCustomPad {
 		prefW := m.width + padX
 		prefH := max(m.height+padY, 24)

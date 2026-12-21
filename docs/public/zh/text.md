@@ -204,7 +204,7 @@ text.DrawPlatform(d, "Victory! 胜利！", 40, 24, style)
 _ = boxSize
 ```
 
-`PlatformStyle` 支持 `Font`、`Color`（`0` 表示沿用画布当前填充色）、`Alpha`（`0` 表示 `1`）、`Align`、`Baseline`（默认 `core.BaselineAlphabetic`）、`MaxWidth`、`LineHeight`（`<= 0` 时使用 `d.TextMetrics` 测量的行高）以及 `LineSpacing`。
+`PlatformStyle` 支持 `Font`、`Color`（`0` 表示沿用画布当前填充色）、`Alpha`（`0` 表示 `1`）、`Align`、`Baseline`（默认 `core.BaselineAlphabetic`）、`MaxWidth`、`LineHeight`（`<= 0` 时使用 `d.TextMetrics` 测量的行高）、`LineSpacing`、`LineHeightScale`（行高的倍数；使用 `core.BaselineTop` 时，增加的高度一半放在每行上方）以及 `LetterSpacing`（相邻字素簇之间的点数，随 `FitToBox` 缩放，不作用于制表位两侧以及阿拉伯文等连写文字中相连的字母；`LetterSpacingGaps(line)` 返回它加宽的间隙数，供自定义测量函数保持一致）。
 
 ## 富文本、字素簇与 RTL
 

@@ -65,7 +65,7 @@ roughness: 0.9
 
 ### curve
 
-随时间变化的数值，例如缓动或粒子在生命周期内的大小。关键帧按 `time` 严格递增排列，`interp` 决定从当前关键帧到下一个关键帧的过渡方式：`linear`（默认）、`step`、`smooth`、`bezier`（由可选的 `[dt, dv]` `out` 手柄与下一关键帧的 `in` 手柄控制的三次贝塞尔曲线，要求时间单调），或具名缓动曲线（`sine`、`quad`、`cubic`、`expo`、`back`、`bounce`、`elastic` 与 `_in`、`_out`、`_in_out` 组合，例如 `back_out` 或 `expo_out`）。`resource.Interps()` 返回全部支持的值，`Interp.Eval(t)` 在 `[0, 1]` 上求值，`EvalBezierSegment` 负责贝塞尔手柄求值。`resource.Interp` 是 `pkg/resource/interp` 中 `interp.Interp` 的别名，该包只依赖标准库，因此 `camera` 等运行时包可以直接使用具名缓动，而不必链接所有资源类型。
+随时间变化的数值，例如缓动或粒子在生命周期内的大小。关键帧按 `time` 严格递增排列，`interp` 决定从当前关键帧到下一个关键帧的过渡方式：`linear`（默认）、`step`、`smooth`、`bezier`（由可选的 `[dt, dv]` `out` 手柄与下一关键帧的 `in` 手柄控制的三次贝塞尔曲线，要求时间单调），或具名缓动曲线（`sine`、`quad`、`cubic`、`quart`、`quint`、`expo`、`circ`、`back`、`bounce`、`elastic` 与 `_in`、`_out`、`_in_out` 组合，例如 `back_out` 或 `expo_out`）。`resource.Interps()` 返回全部支持的值，`Interp.Eval(t)` 在 `[0, 1]` 上求值，`EvalBezierSegment` 负责贝塞尔手柄求值。`resource.Interp` 是 `pkg/resource/interp` 中 `interp.Interp` 的别名，该包只依赖标准库，因此 `camera` 等运行时包可以直接使用具名缓动，而不必链接所有资源类型。
 
 ```yaml
 type: curve
@@ -81,7 +81,7 @@ keys:
     value: 0
 ```
 
-`Curve.Eval(t)` 返回 `t` 处的值。可将 `extrapolate` 设为 `constant`（默认）、`linear`、`cycle`、`cycleOffset` 或 `pingPong`，让数值关键帧在范围外继续；`cycleOffset` 每次重复累加首尾差值，`pingPong` 交替改变方向。数值动画轨道也支持此字段，帧轨道和颜色轨道保持端点值。它的方法值可以直接用作 `tween.EaseFunc`。
+`Curve.Eval(t)` 返回 `t` 处的值。可将 `extrapolate` 设为 `constant`（默认）、`linear`、`cycle`、`cycleOffset` 或 `pingPong`，让数值关键帧在范围外继续；`cycleOffset` 每次重复累加首尾差值，`pingPong` 交替改变方向。`extrapolateBefore` 与 `extrapolateAfter` 代替 `extrapolate` 单独设置一侧，因此曲线可以在第一个关键帧之前保持、在最后一个关键帧之后循环。`cyclesBefore` 与 `cyclesAfter` 让循环的一侧在重复指定次数后停止，并保持在最后一次重复结束处的值（`0` 表示无限重复）。`Curve.Extrapolation()` 返回每一侧实际生效的模式。数值动画轨道也支持这些字段，帧轨道和颜色轨道保持端点值。曲线的 `noise` 块与动画轨道的相同，在 `t` 处采样并叠加到关键帧值上，因此相机震动或闪烁可以保留种子并且与采样率无关。它的方法值可以直接用作 `tween.EaseFunc`。
 
 ### gradient
 
@@ -213,7 +213,7 @@ variations:
 
 ### labelStyle
 
-供多个标签共享的可复用文本外观资源：字体族、字号、字重、斜体、颜色以及文本效果（`outline`、`outlineColor`、`shadow`、`shadowColor`、`shadowBlur`、`underline`、`strike`）。
+供多个标签共享的可复用文本外观资源：字体族、字号、字重、斜体、颜色、`lineHeight`（字体行高的倍数）、`letterSpacing`（`size` 字号下相邻字符之间的像素间距，负值收紧）以及文本效果（`outline`、`outlineColor`、`shadow`、`shadowColor`、`shadowBlur`、`underline`、`strike`）。
 
 ```yaml
 type: labelStyle
@@ -222,6 +222,8 @@ name: HUD Title
 font: Inter
 size: 20
 weight: bold
+lineHeight: 1.25
+letterSpacing: 1
 color: '#ffffff'
 outline: 2
 outlineColor: '#000000'
@@ -235,7 +237,7 @@ underline: true
 
 `font` 是字体族名称，与主题中的相同：系统字体族，或应用通过 `nsgo.Fonts` 或 `Scope.RegisterFont` 注册的字体文件的字体族。它不是文件路径；路径不对应任何字体族，标签会使用默认字体，因此当 `font` 看起来像路径时（含有 `/` 或 `\`，或以 `.ttf` 等字体文件扩展名结尾），`game check` 会给出警告。`game check` 也会报告无法加载的 `*.labelstyle.yaml` 文件。
 
-`LabelStyle.Effects()` 返回 `text.TextEffects`，`LabelStyle.ApplyLabel(label)` 将已设置的字段应用到 `*gameui.Label`，`LabelStyle.PlatformStyle(base)` 将其合并到 `text.PlatformStyle`。`Library.LabelStyle(path)` 按路径加载并共享单个 `*LabelStyle`，热重载时原地更新所有持有者。
+`LabelStyle.Effects()` 返回 `text.TextEffects`，`LabelStyle.ApplyLabel(label)` 将已设置的字段应用到 `*gameui.Label`（间距写入 `LineHeightScale` 与 `LetterSpacing`），`LabelStyle.PlatformStyle(base)` 将其合并到 `text.PlatformStyle`。`Library.LabelStyle(path)` 按路径加载并共享单个 `*LabelStyle`，热重载时原地更新所有持有者。
 
 ### busLayout
 

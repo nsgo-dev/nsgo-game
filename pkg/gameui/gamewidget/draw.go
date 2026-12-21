@@ -83,7 +83,7 @@ func drawText(d *core.Drawing, widgetDrawer TextDrawer, theme *Theme, params Tex
 		d.Restore()
 		return
 	}
-	hasLayoutOpts := params.Wrap != text.WrapDefault || params.Overrun != text.OverrunNone || params.MaxLines > 0 || params.FitToBox || params.MaxHeight > 0
+	hasLayoutOpts := params.Wrap != text.WrapDefault || params.Overrun != text.OverrunNone || params.MaxLines > 0 || params.FitToBox || params.MaxHeight > 0 || params.LetterSpacing != 0 || params.LineHeightScale > 0
 	if !params.Effects.IsZero() || hasLayoutOpts {
 		align := text.AlignLeft
 		switch params.Align {
@@ -107,6 +107,8 @@ func drawText(d *core.Drawing, widgetDrawer TextDrawer, theme *Theme, params Tex
 			style.MaxHeight = params.MaxHeight
 			style.FitToBox = params.FitToBox
 			style.MinScale = params.MinScale
+			style.LetterSpacing = params.LetterSpacing
+			style.LineHeightScale = params.LineHeightScale
 			if params.MaxWidth > 0 {
 				style.MaxWidth = params.MaxWidth
 				switch align {
@@ -340,6 +342,7 @@ func (l *Label) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	innerW := max(0, w-float32(l.Padding.Left+l.Padding.Right))
 	innerH := max(0, h-float32(l.Padding.Top+l.Padding.Bottom))
 	font := resolveFont(l.Font, theme.styleFont(StyleTypeLabel, l.Variation), theme.TextScale)
+	sp := l.textSpacing(theme)
 	col := l.Color
 	if col == 0 {
 		col = style.textColor
@@ -381,6 +384,9 @@ func (l *Label) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		Overrun:   l.Overrun,
 		MaxLines:  l.MaxLines,
 		Bounds:    b,
+
+		LetterSpacing:   sp.letter,
+		LineHeightScale: sp.lineHeight,
 	})
 }
 

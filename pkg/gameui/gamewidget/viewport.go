@@ -562,7 +562,7 @@ func NineSliceStateFrame(normal, hover, pressed, disabled *NineSlice) FrameDrawe
 	}
 }
 
-// TextDrawParams carries the text string, anchor position, font, color, effects, alignment, baseline, wrapping, overrun, line limit, and widget bounds
+// TextDrawParams carries the text string, anchor position, font, color, effects, alignment, baseline, wrapping, overrun, line limit, widget bounds, letter spacing, and line height scale
 // passed to a custom TextDrawer hook.
 type TextDrawParams struct {
 	Text     string
@@ -587,6 +587,10 @@ type TextDrawParams struct {
 	// MaxLines caps the number of drawn lines when > 0.
 	MaxLines int
 	Bounds   core.Bounds
+	// LetterSpacing is extra space in points between adjacent characters at Font.Size; a custom TextDrawer adds it to each gap text.LetterSpacingGaps counts so its text matches the widget's measured width.
+	LetterSpacing float32
+	// LineHeightScale multiplies the font's line height when > 0.
+	LineHeightScale float32
 }
 
 // TextDrawer renders widget text into d, allowing custom bitmap or stylized font renderers without circular imports.

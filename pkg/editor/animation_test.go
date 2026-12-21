@@ -638,13 +638,15 @@ func TestEditorInterpPickerListsAndAppliesNamedEases(t *testing.T) {
 	if !app.Exists("id:anim-interp-ease") {
 		t.Fatal("missing named ease picker id:anim-interp-ease")
 	}
-	// Open the ease picker dropdown and check that new named eases (such as Back Out and Expo Out) are listed.
+	// Open the ease picker dropdown and check that named eases (such as Back Out and Expo Out) are listed; the list is longer than the popup, so later eases are scrolled into view first.
 	app.Press("id:anim-interp-ease")
-	for _, label := range []string{"Back Out", "Expo Out", "Bounce Out", "Elastic Out"} {
+	for _, label := range []string{"Quart In Out", "Quint Out", "Circ Out", "Back Out", "Expo Out", "Bounce Out", "Elastic Out"} {
+		app.ScrollIntoView("text:" + label)
 		if !app.Exists("text:" + label) {
 			t.Errorf("interp picker did not list %q", label)
 		}
 	}
+	app.ScrollIntoView("text:Back Out")
 	app.Press("text:Back Out")
 	if got := ed.Clip().Tracks[0].Keys[0].Interp; got != resource.InterpBackOut {
 		t.Fatalf("selected interp = %q, want %q", got, resource.InterpBackOut)

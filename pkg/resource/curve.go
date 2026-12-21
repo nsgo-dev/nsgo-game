@@ -76,12 +76,33 @@ const (
 	// InterpCubicInOut accelerates cubically for the first half and decelerates for the second.
 	InterpCubicInOut = interp.CubicInOut
 
+	// InterpQuartIn accelerates with the fourth power from zero velocity.
+	InterpQuartIn = interp.QuartIn
+	// InterpQuartOut decelerates with the fourth power to zero velocity.
+	InterpQuartOut = interp.QuartOut
+	// InterpQuartInOut accelerates with the fourth power for the first half and decelerates for the second.
+	InterpQuartInOut = interp.QuartInOut
+
+	// InterpQuintIn accelerates with the fifth power from zero velocity.
+	InterpQuintIn = interp.QuintIn
+	// InterpQuintOut decelerates with the fifth power to zero velocity.
+	InterpQuintOut = interp.QuintOut
+	// InterpQuintInOut accelerates with the fifth power for the first half and decelerates for the second.
+	InterpQuintInOut = interp.QuintInOut
+
 	// InterpExpoIn stays near the start and accelerates sharply near the end.
 	InterpExpoIn = interp.ExpoIn
 	// InterpExpoOut shoots out quickly and settles exponentially at the target.
 	InterpExpoOut = interp.ExpoOut
 	// InterpExpoInOut accelerates and decelerates exponentially around the midpoint.
 	InterpExpoInOut = interp.ExpoInOut
+
+	// InterpCircIn starts slowly along a quarter circle and accelerates steeply into the target.
+	InterpCircIn = interp.CircIn
+	// InterpCircOut leaves steeply along a quarter circle and flattens onto the target.
+	InterpCircOut = interp.CircOut
+	// InterpCircInOut follows a quarter circle in for the first half and out for the second.
+	InterpCircInOut = interp.CircInOut
 
 	// InterpBackIn pulls slightly past the start before accelerating toward the target.
 	InterpBackIn = interp.BackIn
@@ -405,17 +426,90 @@ func evalColorKeys(colors []ColorKey, t float32) core.Color {
 	return LerpColor(ca, cb, a.Interp.Eval(u))
 }
 
-// evalKeys returns the value of keys at t using the requested extrapolation mode.
-func evalKeys(keys []Key, mode Extrapolate, t float32) float32 {
+// extrapolates reports whether e continues keys past the keyed range rather than holding the end key's value.
+func (e Extrapolate) extrapolates() bool {
+	return e != "" && e != ExtrapolateConstant && e.Valid()
+}
+
+// cycles reports whether e repeats the keyed range.
+func (e Extrapolate) cycles() bool {
+	return e == ExtrapolateCycle || e == ExtrapolateCycleOffset || e == ExtrapolatePingPong
+}
+
+// keyExtrapolation is how keyed values continue on each side of the keyed range, with each side's repetition limit (0 repeats forever).
+type keyExtrapolation struct {
+	before, after             Extrapolate
+	cyclesBefore, cyclesAfter int
+}
+
+// resolveExtrapolation applies the both-sides shorthand to each side the side's own field leaves empty.
+func resolveExtrapolation(both, before, after Extrapolate, cyclesBefore, cyclesAfter int) keyExtrapolation {
+	if before == "" {
+		before = both
+	}
+	if after == "" {
+		after = both
+	}
+	return keyExtrapolation{before: before, after: after, cyclesBefore: cyclesBefore, cyclesAfter: cyclesAfter}
+}
+
+// sides returns the effective mode on each side, with empty and unknown modes reported as ExtrapolateConstant.
+func (x keyExtrapolation) sides() (before, after Extrapolate) {
+	before, after = ExtrapolateConstant, ExtrapolateConstant
+	if x.before.extrapolates() {
+		before = x.before
+	}
+	if x.after.extrapolates() {
+		after = x.after
+	}
+	return before, after
+}
+
+// validateExtrapolation checks the both-sides mode, the per-side modes, and that each side's repetition limit is non-negative and set only with a cycling mode on that side.
+func validateExtrapolation(base, where string, both, before, after Extrapolate, cyclesBefore, cyclesAfter int) error {
+	const hint = `set %s to "constant", "linear", "cycle", "cycleOffset" or "pingPong"`
+	for _, f := range []struct {
+		field string
+		mode  Extrapolate
+	}{{"extrapolate", both}, {"extrapolateBefore", before}, {"extrapolateAfter", after}} {
+		if !f.mode.Valid() {
+			return loaderr.Errorf(loaderr.Join(base, f.field), fmt.Sprintf(hint, f.field), "resource: %s has unknown %s %q", where, f.field, f.mode)
+		}
+	}
+	x := resolveExtrapolation(both, before, after, cyclesBefore, cyclesAfter)
+	for _, c := range []struct {
+		field, side string
+		n           int
+		mode        Extrapolate
+	}{{"cyclesBefore", "extrapolateBefore", cyclesBefore, x.before}, {"cyclesAfter", "extrapolateAfter", cyclesAfter, x.after}} {
+		if c.n < 0 {
+			return loaderr.Errorf(loaderr.Join(base, c.field), fmt.Sprintf("set %s to 0 (repeat forever) or a positive repetition count", c.field), "resource: %s %s %d must not be negative", where, c.field, c.n)
+		}
+		if c.n > 0 && !c.mode.cycles() {
+			return loaderr.Errorf(loaderr.Join(base, c.field), fmt.Sprintf(`set %s (or extrapolate) to "cycle", "cycleOffset" or "pingPong", or remove %s`, c.side, c.field), "resource: %s %s needs a cycling extrapolation on that side, not %q", where, c.field, c.mode)
+		}
+	}
+	return nil
+}
+
+// evalKeys returns the value of keys at t, continuing past the keyed range on each side as x says.
+func evalKeys(keys []Key, x keyExtrapolation, t float32) float32 {
 	n := len(keys)
 	if n == 0 {
 		return 0
 	}
-	if math.IsNaN(float64(t)) || n == 1 || !mode.Valid() || mode == "" || mode == ExtrapolateConstant {
+	if math.IsNaN(float64(t)) || n == 1 {
 		return evalKeysRange(keys, t)
 	}
 	first, last := keys[0].Time, keys[n-1].Time
 	if t >= first && t <= last {
+		return evalKeysRange(keys, t)
+	}
+	mode, limit := x.after, x.cyclesAfter
+	if t < first {
+		mode, limit = x.before, x.cyclesBefore
+	}
+	if !mode.extrapolates() {
 		return evalKeysRange(keys, t)
 	}
 	period := float64(last - first)
@@ -428,13 +522,25 @@ func evalKeys(keys []Key, mode Extrapolate, t float32) float32 {
 		}
 		return keys[n-1].Value + float32((float64(t)-float64(last))*keySlope(keys, false))
 	}
-	x := (float64(t) - float64(first)) / period
-	cycle := math.Floor(x)
-	local := float64(first) + (x-cycle)*period
-	if mode == ExtrapolatePingPong && int64(math.Abs(cycle))%2 != 0 {
-		local = float64(last) - (local - float64(first))
+	// Repetition k covers [first + k*period, first + (k+1)*period): k = 0 is the keyed range, positive k follow it and negative k precede it.
+	pos := (float64(t) - float64(first)) / period
+	var cycle float64
+	var local float32
+	switch {
+	case limit > 0 && t > last && pos >= float64(limit)+1:
+		// Past the last allowed repetition after the keys: hold where that repetition ends.
+		cycle, local = float64(limit), last
+	case limit > 0 && t < first && pos < -float64(limit):
+		// Before the last allowed repetition before the keys: hold where that repetition starts.
+		cycle, local = -float64(limit), first
+	default:
+		cycle = math.Floor(pos)
+		local = float32(float64(first) + (pos-cycle)*period)
 	}
-	value := float64(evalKeysRange(keys, float32(local)))
+	if mode == ExtrapolatePingPong && int64(math.Abs(cycle))%2 != 0 {
+		local = float32(float64(last) - (float64(local) - float64(first)))
+	}
+	value := float64(evalKeysRange(keys, local))
 	if mode == ExtrapolateCycleOffset {
 		value += cycle * float64(keys[n-1].Value-keys[0].Value)
 	}
@@ -490,16 +596,26 @@ type Curve struct {
 	Header `yaml:",inline"`
 	// Name is an optional human-readable name.
 	Name string `yaml:"name,omitempty"`
-	// Extrapolate controls values outside the first and last key. Empty means constant.
+	// Extrapolate controls values on both sides of the keyed range, unless ExtrapolateBefore or ExtrapolateAfter sets that side. Empty means constant.
 	Extrapolate Extrapolate `yaml:"extrapolate,omitempty" schema:"enum=constant|linear|cycle|cycleOffset|pingPong"`
+	// ExtrapolateBefore controls values before the first key, in place of Extrapolate. Empty uses Extrapolate.
+	ExtrapolateBefore Extrapolate `yaml:"extrapolateBefore,omitempty" schema:"enum=constant|linear|cycle|cycleOffset|pingPong"`
+	// ExtrapolateAfter controls values after the last key, in place of Extrapolate. Empty uses Extrapolate.
+	ExtrapolateAfter Extrapolate `yaml:"extrapolateAfter,omitempty" schema:"enum=constant|linear|cycle|cycleOffset|pingPong"`
+	// CyclesBefore limits a cycling extrapolation before the first key to this many repetitions of the keyed range, before which the value holds at the start of the earliest repetition. 0 repeats forever.
+	CyclesBefore int `yaml:"cyclesBefore,omitempty" schema:"minimum=0"`
+	// CyclesAfter limits a cycling extrapolation after the last key to this many repetitions of the keyed range, after which the value holds at the end of the last repetition. 0 repeats forever.
+	CyclesAfter int `yaml:"cyclesAfter,omitempty" schema:"minimum=0"`
 	// Keys are the curve's keys in strictly increasing Time order; there must be at least one.
 	Keys []Key `yaml:"keys"`
+	// Noise adds deterministic seeded fractal noise, sampled at the evaluated time, to the keyed value.
+	Noise *TrackNoise `yaml:"noise,omitempty"`
 }
 
 // Kind returns KindCurve.
 func (c *Curve) Kind() Kind { return KindCurve }
 
-// Validate checks the header and that the keys are finite, ordered and use a known interp.
+// Validate checks the header, the extrapolation, that the keys are finite, ordered and use a known interp, and the noise parameters.
 func (c *Curve) Validate() error {
 	if c == nil {
 		return loaderr.Errorf("", "pass a non-nil *resource.Curve to Validate", "resource: nil curve")
@@ -507,18 +623,37 @@ func (c *Curve) Validate() error {
 	if err := c.Header.validate(KindCurve); err != nil {
 		return err
 	}
-	if !c.Extrapolate.Valid() {
-		return loaderr.Errorf("extrapolate", `set extrapolate to "constant", "linear", "cycle", "cycleOffset" or "pingPong"`, "resource: curve has unknown extrapolate %q", c.Extrapolate)
+	if err := validateExtrapolation("", "curve", c.Extrapolate, c.ExtrapolateBefore, c.ExtrapolateAfter, c.CyclesBefore, c.CyclesAfter); err != nil {
+		return err
 	}
-	return validateKeys("keys", "curve", c.Keys, -math.MaxFloat32, math.MaxFloat32)
+	if err := validateKeys("keys", "curve", c.Keys, -math.MaxFloat32, math.MaxFloat32); err != nil {
+		return err
+	}
+	return validateNoise("noise", "curve", c.Noise)
 }
 
-// Eval returns the curve's value at t, holding the first and last keys' values before and after them. Its method value fits tween.EaseFunc.
+func (c *Curve) extrapolation() keyExtrapolation {
+	return resolveExtrapolation(c.Extrapolate, c.ExtrapolateBefore, c.ExtrapolateAfter, c.CyclesBefore, c.CyclesAfter)
+}
+
+// Extrapolation returns the effective extrapolation before the first key and after the last, applying Extrapolate to a side that sets no mode of its own; an unset side is ExtrapolateConstant.
+func (c *Curve) Extrapolation() (before, after Extrapolate) {
+	if c == nil {
+		return ExtrapolateConstant, ExtrapolateConstant
+	}
+	return c.extrapolation().sides()
+}
+
+// Eval returns the curve's value at t: the keyed value, continued outside the keys as the extrapolation fields say (holding the end keys' values by default), plus Noise sampled at t when it is set. Its method value fits tween.EaseFunc.
 func (c *Curve) Eval(t float32) float32 {
 	if c == nil {
 		return 0
 	}
-	return evalKeys(c.Keys, c.Extrapolate, t)
+	value := evalKeys(c.Keys, c.extrapolation(), t)
+	if c.Noise == nil {
+		return value
+	}
+	return value + c.Noise.sample(t)
 }
 
 // KeySpan returns the times of the curve's first and last keys. ok is false for a nil curve or one without keys.
@@ -586,8 +721,16 @@ type Event struct {
 type Track struct {
 	// Target names the object the track drives, such as the ID of an object in a scene (animclip binds it that way); empty is the object the clip plays on.
 	Target string `yaml:"target,omitempty"`
-	// Extrapolate controls values outside the first and last numeric key. Empty means constant.
+	// Extrapolate controls values on both sides of the numeric keys, unless ExtrapolateBefore or ExtrapolateAfter sets that side. Empty means constant.
 	Extrapolate Extrapolate `yaml:"extrapolate,omitempty" schema:"enum=constant|linear|cycle|cycleOffset|pingPong"`
+	// ExtrapolateBefore controls values before the first numeric key, in place of Extrapolate. Empty uses Extrapolate.
+	ExtrapolateBefore Extrapolate `yaml:"extrapolateBefore,omitempty" schema:"enum=constant|linear|cycle|cycleOffset|pingPong"`
+	// ExtrapolateAfter controls values after the last numeric key, in place of Extrapolate. Empty uses Extrapolate.
+	ExtrapolateAfter Extrapolate `yaml:"extrapolateAfter,omitempty" schema:"enum=constant|linear|cycle|cycleOffset|pingPong"`
+	// CyclesBefore limits a cycling extrapolation before the first key to this many repetitions of the keyed range, before which the value holds at the start of the earliest repetition. 0 repeats forever.
+	CyclesBefore int `yaml:"cyclesBefore,omitempty" schema:"minimum=0"`
+	// CyclesAfter limits a cycling extrapolation after the last key to this many repetitions of the keyed range, after which the value holds at the end of the last repetition. 0 repeats forever.
+	CyclesAfter int `yaml:"cyclesAfter,omitempty" schema:"minimum=0"`
 	// Capture, when true, reads the target's live runtime property value at play start (when the player has a getter) and interpolates from that value at time 0 into the first key.
 	Capture bool `yaml:"capture,omitempty"`
 	// Property names the property, such as "x", "rotation", "alpha", "tint" or "sprite.frame".
@@ -602,7 +745,7 @@ type Track struct {
 	Noise *TrackNoise `yaml:"noise,omitempty"`
 }
 
-// TrackNoise configures deterministic fractal noise added to a numeric track.
+// TrackNoise configures deterministic fractal noise added to a numeric track or a Curve.
 type TrackNoise struct {
 	Amplitude float32 `yaml:"amplitude"`
 	Frequency float32 `yaml:"frequency"`
@@ -611,6 +754,23 @@ type TrackNoise struct {
 
 	// gen caches the generator built from Seed so sampling does not rebuild its permutation tables. The generator is immutable, so concurrent samplers that race to fill it store equivalent values, and a cached generator whose seed no longer matches Seed is rebuilt.
 	gen atomic.Pointer[random.Noise]
+}
+
+// validateNoise checks a noise block's amplitude, frequency and octaves; a nil block is valid.
+func validateNoise(path, where string, n *TrackNoise) error {
+	if n == nil {
+		return nil
+	}
+	if !isFinite(n.Amplitude) || n.Amplitude <= 0 {
+		return loaderr.Errorf(path+".amplitude", "set amplitude to a finite positive value", "resource: %s noise amplitude %v must be finite and positive", where, n.Amplitude)
+	}
+	if !isFinite(n.Frequency) || n.Frequency <= 0 {
+		return loaderr.Errorf(path+".frequency", "set frequency to a finite positive value", "resource: %s noise frequency %v must be finite and positive", where, n.Frequency)
+	}
+	if n.Octaves < 0 || n.Octaves > 8 {
+		return loaderr.Errorf(path+".octaves", "set octaves to 0..8", "resource: %s noise octaves %d must be between 0 and 8", where, n.Octaves)
+	}
+	return nil
 }
 
 func (n *TrackNoise) generator() *random.Noise {
@@ -666,8 +826,8 @@ func (a *Animation) Validate() error {
 		if tr.Property == "" {
 			return loaderr.Errorf(tPath+".property", "set property to the animated property name such as x, rotation, or sprite.frame", "resource: animation track %d has an empty property", i)
 		}
-		if !tr.Extrapolate.Valid() {
-			return loaderr.Errorf(tPath+".extrapolate", `set extrapolate to "constant", "linear", "cycle", "cycleOffset" or "pingPong"`, "resource: animation track %d has unknown extrapolate %q", i, tr.Extrapolate)
+		if err := validateExtrapolation(tPath, fmt.Sprintf("animation track %d", i), tr.Extrapolate, tr.ExtrapolateBefore, tr.ExtrapolateAfter, tr.CyclesBefore, tr.CyclesAfter); err != nil {
+			return err
 		}
 		p := pair{tr.Target, tr.Property}
 		if _, dup := seen[p]; dup {
@@ -679,14 +839,8 @@ func (a *Animation) Validate() error {
 			if len(tr.Keys) == 0 {
 				return loaderr.Errorf(tPath+".noise", "attach noise to a numeric track with at least one key", "resource: %s noise requires numeric keys", where)
 			}
-			if !isFinite(tr.Noise.Amplitude) || tr.Noise.Amplitude <= 0 {
-				return loaderr.Errorf(tPath+".noise.amplitude", "set amplitude to a finite positive value", "resource: %s noise amplitude %v must be finite and positive", where, tr.Noise.Amplitude)
-			}
-			if !isFinite(tr.Noise.Frequency) || tr.Noise.Frequency <= 0 {
-				return loaderr.Errorf(tPath+".noise.frequency", "set frequency to a finite positive value", "resource: %s noise frequency %v must be finite and positive", where, tr.Noise.Frequency)
-			}
-			if tr.Noise.Octaves < 0 || tr.Noise.Octaves > 8 {
-				return loaderr.Errorf(tPath+".noise.octaves", "set octaves to 0..8", "resource: %s noise octaves %d must be between 0 and 8", where, tr.Noise.Octaves)
+			if err := validateNoise(tPath+".noise", where, tr.Noise); err != nil {
+				return err
 			}
 		}
 		if len(tr.Keys) > 0 && len(tr.Frames) > 0 {
@@ -695,8 +849,21 @@ func (a *Animation) Validate() error {
 		if len(tr.Colors) > 0 && (len(tr.Keys) > 0 || len(tr.Frames) > 0) {
 			return loaderr.Errorf(tPath, "use only one of keys (numeric track), frames (sprite frame track) or colors (color track) on a track", "resource: %s cannot combine colors with keys or frames", where)
 		}
-		if tr.Extrapolate != "" && (len(tr.Frames) > 0 || len(tr.Colors) > 0) {
-			return loaderr.Errorf(tPath+".extrapolate", "leave extrapolate empty on frame and color tracks", "resource: animation track %d cannot extrapolate non-numeric keys", i)
+		if len(tr.Frames) > 0 || len(tr.Colors) > 0 {
+			for _, f := range []struct {
+				field string
+				set   bool
+			}{
+				{"extrapolate", tr.Extrapolate != ""},
+				{"extrapolateBefore", tr.ExtrapolateBefore != ""},
+				{"extrapolateAfter", tr.ExtrapolateAfter != ""},
+				{"cyclesBefore", tr.CyclesBefore != 0},
+				{"cyclesAfter", tr.CyclesAfter != 0},
+			} {
+				if f.set {
+					return loaderr.Errorf(tPath+"."+f.field, fmt.Sprintf("leave %s empty on frame and color tracks", f.field), "resource: animation track %d cannot extrapolate non-numeric keys", i)
+				}
+			}
 		}
 		if tr.Capture && len(tr.Frames) > 0 {
 			return loaderr.Errorf(tPath+".capture", "leave capture false on discrete sprite frame tracks", "resource: animation track %d cannot capture discrete frame keys", i)
@@ -843,7 +1010,7 @@ func (a *Animation) SampleColors(t float32, set func(target, property string, co
 	}
 }
 
-// Eval returns the numeric track's value at clip time t, holding the first and last keys' values before and after them.
+// Eval returns the numeric track's value at clip time t: the keyed value, continued outside the keys as the extrapolation fields say (holding the end keys' values by default), plus Noise when it is set.
 func (tr *Track) Eval(t float32) float32 {
 	if tr == nil {
 		return 0
@@ -851,8 +1018,20 @@ func (tr *Track) Eval(t float32) float32 {
 	return evalTrack(tr, t)
 }
 
+func (tr *Track) extrapolation() keyExtrapolation {
+	return resolveExtrapolation(tr.Extrapolate, tr.ExtrapolateBefore, tr.ExtrapolateAfter, tr.CyclesBefore, tr.CyclesAfter)
+}
+
+// Extrapolation returns the numeric track's effective extrapolation before its first key and after its last, applying Extrapolate to a side that sets no mode of its own; an unset side is ExtrapolateConstant.
+func (tr *Track) Extrapolation() (before, after Extrapolate) {
+	if tr == nil {
+		return ExtrapolateConstant, ExtrapolateConstant
+	}
+	return tr.extrapolation().sides()
+}
+
 func evalTrack(tr *Track, t float32) float32 {
-	value := evalKeys(tr.Keys, tr.Extrapolate, t)
+	value := evalKeys(tr.Keys, tr.extrapolation(), t)
 	if tr.Noise == nil {
 		return value
 	}

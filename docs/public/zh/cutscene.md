@@ -137,7 +137,7 @@ tracks:
         fadeIn: 2s
 ```
 
-片段缓动 `easing` 可取 `linear`（默认）、`easeIn`、`easeOut`、`easeInOut` 或 `hold`，也可取 [curve](resources.md#curve) 中除 `bezier` 以外的任一具名关键帧插值（`bezier` 需要关键帧控制柄，而片段没有）：`smooth`、`step`（与 `hold` 相同），以及 `sine`、`quad`、`cubic`、`expo`、`back`、`bounce`、`elastic` 与 `_in`、`_out`、`_in_out` 的组合，例如 `back_out` 或 `bounce_out`。`back_*` 与 `elastic_*` 会过冲：位置、旋转、偏航角、环绕角度以及 2D 相机的 `x`/`y` 在片段中途会越过终值（或退到起始值之前），并在片段结束时落到终值。过冲会产生无效值的地方会被限制：`dolly` 和带 `path` 的 `move3d` 保持在路径起点与终点之间，3D 相机 `move` 的视场角保持在 1 到 179 度之间（若编写的值超出此范围，则以编写的值为界），`move3d` 的缩放分量不会低于零（或低于为负的端点值），2D 相机的 `zoom` 保持在起止值之间，混合权重保持在 [0, 1] 内。
+片段缓动 `easing` 可取 `linear`（默认）、`easeIn`、`easeOut`、`easeInOut` 或 `hold`，也可取 [curve](resources.md#curve) 中除 `bezier` 以外的任一具名关键帧插值（`bezier` 需要关键帧控制柄，而片段没有）：`smooth`、`step`（与 `hold` 相同），以及 `sine`、`quad`、`cubic`、`quart`、`quint`、`expo`、`circ`、`back`、`bounce`、`elastic` 与 `_in`、`_out`、`_in_out` 的组合，例如 `back_out` 或 `bounce_out`。`back_*` 与 `elastic_*` 会过冲：位置、旋转、偏航角、环绕角度以及 2D 相机的 `x`/`y` 在片段中途会越过终值（或退到起始值之前），并在片段结束时落到终值。过冲会产生无效值的地方会被限制：`dolly` 和带 `path` 的 `move3d` 保持在路径起点与终点之间，3D 相机 `move` 的视场角保持在 1 到 179 度之间（若编写的值超出此范围，则以编写的值为界），`move3d` 的缩放分量不会低于零（或低于为负的端点值），2D 相机的 `zoom` 保持在起止值之间，混合权重保持在 [0, 1] 内。
 
 | 轨道类型 | 轨道字段 | 片段动作与字段 |
 | --- | --- | --- |

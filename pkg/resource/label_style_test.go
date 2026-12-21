@@ -146,3 +146,68 @@ func TestLabelStyleRoundTripApplyAndValidation(t *testing.T) {
 		t.Fatal("Validate accepted NaN shadow offset")
 	}
 }
+
+func TestLabelStyleLineHeightAndLetterSpacingLayOutText(t *testing.T) {
+	const raw = `type: labelStyle
+version: 1
+size: 20
+lineHeight: 1.5
+letterSpacing: 2
+`
+	ls, err := resource.ParseAs[*resource.LabelStyle]([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseAs LabelStyle: %v", err)
+	}
+	if enc, err := resource.Encode(ls); err != nil || !bytes.Equal(enc, []byte(resource.SchemaComment+"\n"+raw)) {
+		t.Fatalf("Encode = %q, %v; want the source back", enc, err)
+	}
+
+	// A measurer 10 pt wide per character and 24 pt tall per line, so the spacing is the only difference between the labels.
+	th := gameui.DefaultTheme()
+	th.TextMeasurer = func(s string, f core.Font) (float32, float32) {
+		return 10 * float32(len([]rune(s))), 24
+	}
+	measure := func(lbl *gameui.Label) core.Size {
+		root := gameui.NewRoot(&gameui.Panel{Align: gameui.AlignStart, Child: lbl})
+		root.Theme = &th
+		root.Layout(core.Bounds{Size: core.Size{Width: 400, Height: 400}})
+		return lbl.Bounds().Size
+	}
+	plain := &gameui.Label{Text: "SCORE\nHI", Font: core.Font{Size: 20}, Wrap: text.WrapWord}
+	styled := &gameui.Label{Text: "SCORE\nHI", Wrap: text.WrapWord}
+	ls.ApplyLabel(styled)
+	if styled.LetterSpacing != 2 || styled.LineHeightScale != 1.5 {
+		t.Fatalf("ApplyLabel spacing = %v, %v; want 2, 1.5", styled.LetterSpacing, styled.LineHeightScale)
+	}
+	p, s := measure(plain), measure(styled)
+	// "SCORE" has 4 gaps between its 5 glyphs, each 2 pt wider; the two lines are 1.5x as far apart.
+	if p.Width != 50 || s.Width != 58 {
+		t.Fatalf("label widths = %v plain, %v styled; want 50 and 58", p.Width, s.Width)
+	}
+	if p.Height != 48 || s.Height != 72 {
+		t.Fatalf("label heights = %v plain, %v styled; want 48 and 72", p.Height, s.Height)
+	}
+
+	// The platform style carries the same spacing into text.DrawPlatform, whose headless engine sets each character 0.6 of the font size wide with 1.2 of it per line.
+	ps := ls.PlatformStyle(text.PlatformStyle{})
+	if ps.LetterSpacing != 2 || ps.LineHeightScale != 1.5 {
+		t.Fatalf("PlatformStyle spacing = %v, %v; want 2, 1.5", ps.LetterSpacing, ps.LineHeightScale)
+	}
+	d := &core.Drawing{}
+	if got := text.MeasurePlatform(d, "SCORE\nHI", ps); got.Width != 5*12+4*2 || got.Height != 2*24*1.5 {
+		t.Fatalf("MeasurePlatform = %+v, want {68 72}", got)
+	}
+
+	for _, doc := range []string{
+		"type: labelStyle\nversion: 1\nlineHeight: -1\n",
+		"type: labelStyle\nversion: 1\nletterSpacing: .nan\n",
+	} {
+		if _, err := resource.Parse([]byte(doc)); err == nil {
+			t.Fatalf("Parse accepted invalid labelStyle:\n%s", doc)
+		}
+	}
+	tight, err := resource.ParseAs[*resource.LabelStyle]([]byte("type: labelStyle\nversion: 1\nletterSpacing: -1\n"))
+	if err != nil || tight.LetterSpacing != -1 {
+		t.Fatalf("negative letterSpacing = %v, %v; want -1 accepted", tight, err)
+	}
+}

@@ -381,6 +381,9 @@ strings:
   anim.interpBounceIn: 弹跳缓入
   anim.interpBounceInOut: 弹跳缓入缓出
   anim.interpBounceOut: 弹跳缓出
+  anim.interpCircIn: 圆形缓入
+  anim.interpCircInOut: 圆形缓入缓出
+  anim.interpCircOut: 圆形缓出
   anim.interpCubicIn: 三次缓入
   anim.interpCubicInOut: 三次缓入缓出
   anim.interpCubicOut: 三次缓出
@@ -396,6 +399,12 @@ strings:
   anim.interpQuadIn: 二次缓入
   anim.interpQuadInOut: 二次缓入缓出
   anim.interpQuadOut: 二次缓出
+  anim.interpQuartIn: 四次缓入
+  anim.interpQuartInOut: 四次缓入缓出
+  anim.interpQuartOut: 四次缓出
+  anim.interpQuintIn: 五次缓入
+  anim.interpQuintInOut: 五次缓入缓出
+  anim.interpQuintOut: 五次缓出
   anim.interpSineIn: 正弦缓入
   anim.interpSineInOut: 正弦缓入缓出
   anim.interpSineOut: 正弦缓出

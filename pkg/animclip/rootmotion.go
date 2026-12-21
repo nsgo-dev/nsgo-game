@@ -150,7 +150,7 @@ func (rm *rootMotionTrack) eval(at time.Duration) float64 {
 	if rm.track.Noise != nil {
 		return rm.prop.Convert(float64(rm.track.Eval(float32(at.Seconds()))))
 	}
-	if rm.track.Extrapolate != "" && rm.track.Extrapolate != resource.ExtrapolateConstant {
+	if before, after := rm.track.Extrapolation(); before != resource.ExtrapolateConstant || after != resource.ExtrapolateConstant {
 		return rm.prop.Convert(KeyValue(rm.track.Eval(float32(at.Seconds()))))
 	}
 	keys := rm.track.Keys

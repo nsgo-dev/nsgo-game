@@ -381,6 +381,9 @@ strings:
   anim.interpBounceIn: Bounce In
   anim.interpBounceInOut: Bounce In Out
   anim.interpBounceOut: Bounce Out
+  anim.interpCircIn: Circ In
+  anim.interpCircInOut: Circ In Out
+  anim.interpCircOut: Circ Out
   anim.interpCubicIn: Cubic In
   anim.interpCubicInOut: Cubic In Out
   anim.interpCubicOut: Cubic Out
@@ -396,6 +399,12 @@ strings:
   anim.interpQuadIn: Quad In
   anim.interpQuadInOut: Quad In Out
   anim.interpQuadOut: Quad Out
+  anim.interpQuartIn: Quart In
+  anim.interpQuartInOut: Quart In Out
+  anim.interpQuartOut: Quart Out
+  anim.interpQuintIn: Quint In
+  anim.interpQuintInOut: Quint In Out
+  anim.interpQuintOut: Quint Out
   anim.interpSineIn: Sine In
   anim.interpSineInOut: Sine In Out
   anim.interpSineOut: Sine Out
