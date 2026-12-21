@@ -403,15 +403,16 @@ README.md: warning: README.md is still template "cards2d"'s; rewrite it for this
 
 CI 工作流会对示例游戏运行 `game check`。要在自己游戏的 CI 中运行它，按上文把命令作为工具加入模块，然后在游戏目录下运行 `go tool game check`。这些检查也是一个包，`github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck`，它的 `Check` 接受一个 `fs.FS`，以值的形式返回问题；它的 `CheckWith` 还接受游戏的组件注册表，便于在测试中直接检查事件和处理函数（例如 `action3d` 模板中的 `TestScenesCheck`），无需编辑器命令。
 
-要检查录制帧或回放中的光敏常规闪烁、高饱和红光闪烁和高对比条纹图案（WCAG 2.3.1 / XAG 118），可运行 `game check flashes`：
+要检查录制帧或回放中的光敏常规闪烁、高饱和红光闪烁和规则条纹图案（WCAG 2.3.1 / ITU-R BT.1702 / XAG 118），可运行 `game check flashes`：
 
 ```sh
 go tool game check flashes path/to/frames/
+go tool game check flashes -viewing desktop -fps 30 path/to/cutscene/
 go tool game check flashes -scene scenes/level.scene.yaml testdata/boss.replay.yaml
 go tool game check flashes -run TestFlashes testdata/boss.replay.yaml
 ```
 
-传入 `.png` 帧目录（按字典序读取）或单张 `.png` 图片时，会直接通过 `gametest.Photosensitivity` 按 `-fps`（默认 `60`）分析；传入 `.replay.yaml` 文件时会先用 `replay.LoadFile` 校验，然后配合 `-scene` 按 `-width`/`-height`（默认 `320×180`）逐帧无头渲染分析，或在未指定 `-scene` 时通过 `go tool nsgo test -run <regexp> <pkg> -count=1` 运行项目测试并设置 `NSGO_FLASH_RECORDING` 与 `NSGO_FLASH_FPS`。每条失败都会打印类型（`flash`、`red_flash` 或 `pattern`）和帧范围，并以 1 退出。
+传入 `.png` 帧目录（按字典序读取）或单张 `.png` 图片时，会直接通过共享的 [`a11y/flash`](a11y.md#闪烁分析) 分析器按 `-fps`（默认 `60`）分析：`-viewing tv`（默认）按整个画面计算面积上限 `-area`（默认 `0.25`），`-viewing desktop` 按最满的 10 度视野计算；`-grid` 设置画面长边上的分析单元数（默认 `160`），`-red wcag20` 改用 WCAG 2.0 的红光闪烁判定而非 WCAG 2.2。这四个参数只用于 PNG 帧和 `-scene` 渲染，检查回放的测试自行设置 `gametest.PhotosensitivityOptions`。传入 `.replay.yaml` 文件时会先用 `replay.LoadFile` 校验，然后配合 `-scene` 按 `-width`/`-height`（默认 `320×180`）逐帧无头渲染分析，或在未指定 `-scene` 时通过 `go tool nsgo test -run <regexp> <pkg> -count=1` 运行项目测试并设置 `NSGO_FLASH_RECORDING` 与 `NSGO_FLASH_FPS`。每个不通过的时间窗都会打印类型（`flash`、`red_flash` 或 `pattern`）、帧范围、闪烁次数或条纹对数以及面积，命令以 1 退出。
 
 ### deps
 

@@ -94,6 +94,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/cmd/game` | Experimental | [Command Line](cli.md) |
 | `game/cmd/nsgo-game` | Experimental | [Command Line](cli.md) |
 | `game/pkg/a11y` | Experimental | [a11y](a11y.md) |
+| `game/pkg/a11y/flash` | Experimental | [a11y](a11y.md) |
 | `game/pkg/ability` | Experimental | [ability](ability.md) |
 | `game/pkg/ai` | Stable | [ai](ai.md) |
 | `game/pkg/ai/cover3d` | Experimental | [ai](ai.md) |

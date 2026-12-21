@@ -94,6 +94,7 @@ order: 204
 | `game/cmd/game` | 实验性 | [Command Line](cli.md) |
 | `game/cmd/nsgo-game` | 实验性 | [Command Line](cli.md) |
 | `game/pkg/a11y` | 实验性 | [a11y](a11y.md) |
+| `game/pkg/a11y/flash` | 实验性 | [a11y](a11y.md) |
 | `game/pkg/ability` | 实验性 | [ability](ability.md) |
 | `game/pkg/ai` | 稳定 | [ai](ai.md) |
 | `game/pkg/ai/cover3d` | 实验性 | [ai](ai.md) |

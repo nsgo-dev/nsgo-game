@@ -197,7 +197,7 @@ func Simulate(c core.Color, mode ColorVision) core.Color {
 	}
 
 	r, g, b, _ := c.Components()
-	lr, lg, lb := srgbToLinear(r), srgbToLinear(g), srgbToLinear(b)
+	lr, lg, lb := SRGBToLinear(r), SRGBToLinear(g), SRGBToLinear(b)
 
 	sr := clamp01(m[0][0]*lr + m[0][1]*lg + m[0][2]*lb)
 	sg := clamp01(m[1][0]*lr + m[1][1]*lg + m[1][2]*lb)
@@ -212,8 +212,8 @@ func ContrastRatio(fg, bg core.Color) float64 {
 	if fg&0xff < 0xff {
 		fg = fg.Over(bg)
 	}
-	l1 := relativeLuminance(fg)
-	l2 := relativeLuminance(bg)
+	l1 := RelativeLuminance(fg)
+	l2 := RelativeLuminance(bg)
 	if l1 < l2 {
 		l1, l2 = l2, l1
 	}
@@ -277,12 +277,14 @@ func searchContrast(fg, target, bg core.Color, minRatio float64) (core.Color, bo
 	return best, true
 }
 
-func relativeLuminance(c core.Color) float64 {
+// RelativeLuminance returns the WCAG 2.2 relative luminance of c's color channels, from 0 for black to 1 for white, ignoring alpha: https://www.w3.org/TR/WCAG22/#dfn-relative-luminance
+func RelativeLuminance(c core.Color) float64 {
 	r, g, b, _ := c.Components()
-	return 0.2126*srgbToLinear(r) + 0.7152*srgbToLinear(g) + 0.0722*srgbToLinear(b)
+	return 0.2126*SRGBToLinear(r) + 0.7152*SRGBToLinear(g) + 0.0722*SRGBToLinear(b)
 }
 
-func srgbToLinear(u float64) float64 {
+// SRGBToLinear decodes one sRGB-encoded channel in [0, 1] to linear light, with the 0.04045 threshold WCAG 2.2's relative luminance definition uses.
+func SRGBToLinear(u float64) float64 {
 	if u <= 0.04045 {
 		return u / 12.92
 	}

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/a11y/flash"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/replay"
@@ -28,8 +29,12 @@ func runCheckFlashes(a *app, args []string) error {
 	height := fs.Int("height", 180, "render height in pixels when -scene is set")
 	pattern := fs.String("run", "Flashes", "test `regexp` to run when checking a .replay.yaml without -scene")
 	pkgPattern := fs.String("pkg", "./...", "Go package `pattern` to test when checking a .replay.yaml without -scene")
+	viewing := fs.String("viewing", string(flash.ViewingTV), "what -area is a share of: tv (the whole frame, ITU-R BT.1702) or desktop (the fullest 10-degree field, WCAG 2.2)")
+	area := fs.Float64("area", flash.DefaultArea, "area limit, a `share` in (0, 1] of the frame or field that flashes or patterns may cover")
+	grid := fs.Int("grid", flash.DefaultGrid, "analysis `cells` along a frame's longer side")
+	red := fs.String("red", string(flash.RedWCAG22), "red flash definition: wcag22 (CIE 1976 u'v' chromaticity) or wcag20 (red excess)")
 	fs.Usage = func() {
-		fmt.Fprint(a.stderr, "usage: game check flashes [flags] <recording>\n\nCheck rendered PNG frames, a single PNG image, or a .replay.yaml input recording for photosensitive general flashes, saturated-red flashes, and high-contrast stripe patterns (WCAG 2.3.1 / XAG 118).\n\nFlags:\n")
+		fmt.Fprint(a.stderr, "usage: game check flashes [flags] <recording>\n\nCheck rendered PNG frames, a single PNG image, or a .replay.yaml input recording for photosensitive general flashes, saturated-red flashes, and regular stripe patterns (WCAG 2.3.1 / ITU-R BT.1702 / XAG 118).\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 
@@ -49,6 +54,24 @@ func runCheckFlashes(a *app, args []string) error {
 		fs.Usage()
 		return errUsageReported
 	}
+	opts := flash.Options{Viewing: flash.Viewing(*viewing), Area: *area, Grid: *grid, Red: flash.RedDefinition(*red)}
+	if *area == 0 || *grid == 0 {
+		fmt.Fprintf(a.stderr, "game check flashes: -area and -grid must be positive, got %v and %d\n", *area, *grid)
+		fs.Usage()
+		return errUsageReported
+	}
+	if err := opts.Validate(); err != nil {
+		fmt.Fprintf(a.stderr, "game check flashes: %v\n", strings.TrimPrefix(err.Error(), "flash: "))
+		fs.Usage()
+		return errUsageReported
+	}
+	var analysisFlags []string
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "viewing", "area", "grid", "red":
+			analysisFlags = append(analysisFlags, "-"+f.Name)
+		}
+	})
 	scene := strings.TrimSpace(*scenePath)
 	if scene != "" && (*width <= 0 || *height <= 0) {
 		fmt.Fprintf(a.stderr, "game check flashes: -width and -height must be positive, got %dx%d\n", *width, *height)
@@ -70,7 +93,8 @@ func runCheckFlashes(a *app, args []string) error {
 		if rate <= 0 {
 			rate = 60
 		}
-		return checkFlashFrameDir(a, target, rate)
+		opts.FrameRate = rate
+		return checkFlashFrameDir(a, target, opts)
 	}
 
 	lower := strings.ToLower(target)
@@ -83,7 +107,8 @@ func runCheckFlashes(a *app, args []string) error {
 		if rate <= 0 {
 			rate = 60
 		}
-		return checkFlashPNGFile(a, target, rate)
+		opts.FrameRate = rate
+		return checkFlashPNGFile(a, target, opts)
 
 	case strings.HasSuffix(lower, recordingExt):
 		rec, err := replay.LoadFile(target)
@@ -98,7 +123,11 @@ func runCheckFlashes(a *app, args []string) error {
 			}
 		}
 		if scene != "" {
-			return checkFlashReplayScene(a, target, rec, scene, *width, *height, rate)
+			opts.FrameRate = rate
+			return checkFlashReplayScene(a, target, rec, scene, *width, *height, opts)
+		}
+		if len(analysisFlags) > 0 {
+			return fmt.Errorf("flashes: %s apply to PNG frames and -scene renders; tests checking %s set their own gametest.PhotosensitivityOptions", strings.Join(analysisFlags, ", "), target)
 		}
 		return checkFlashReplayTests(a, target, rate, *pattern, *pkgPattern)
 
@@ -107,7 +136,7 @@ func runCheckFlashes(a *app, args []string) error {
 	}
 }
 
-func checkFlashFrameDir(a *app, dir string, fps float64) error {
+func checkFlashFrameDir(a *app, dir string, opts flash.Options) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -124,7 +153,10 @@ func checkFlashFrameDir(a *app, dir string, fps float64) error {
 	if len(files) == 0 {
 		return fmt.Errorf("flashes: no .png frames found in %s", dir)
 	}
-	ps := gametest.NewPhotosensitivity(gametest.PhotosensitivityOptions{FrameRate: fps})
+	an, err := flash.New(opts)
+	if err != nil {
+		return err
+	}
 	for _, path := range files {
 		f, err := os.Open(path)
 		if err != nil {
@@ -135,12 +167,14 @@ func checkFlashFrameDir(a *app, dir string, fps float64) error {
 		if err != nil {
 			return fmt.Errorf("flashes: decode %s: %w", path, err)
 		}
-		ps.Add(img)
+		if err := an.Add(img); err != nil {
+			return fmt.Errorf("flashes: %s: %w", path, err)
+		}
 	}
-	return reportFlashResult(a, dir, ps.FrameCount(), fps, ps.Report())
+	return reportFlashResult(a, dir, an.Report(), opts.FrameRate)
 }
 
-func checkFlashPNGFile(a *app, path string, fps float64) error {
+func checkFlashPNGFile(a *app, path string, opts flash.Options) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -150,9 +184,14 @@ func checkFlashPNGFile(a *app, path string, fps float64) error {
 	if err != nil {
 		return fmt.Errorf("flashes: decode %s: %w", path, err)
 	}
-	ps := gametest.NewPhotosensitivity(gametest.PhotosensitivityOptions{FrameRate: fps})
-	ps.Add(img)
-	return reportFlashResult(a, path, ps.FrameCount(), fps, ps.Report())
+	an, err := flash.New(opts)
+	if err != nil {
+		return err
+	}
+	if err := an.Add(img); err != nil {
+		return fmt.Errorf("flashes: %s: %w", path, err)
+	}
+	return reportFlashResult(a, path, an.Report(), opts.FrameRate)
 }
 
 type flashesAssetResolver struct {
@@ -167,7 +206,7 @@ func (r flashesAssetResolver) Image(name string) (core.ImageSource, error) {
 	return core.ImageSource{Data: data}, nil
 }
 
-func checkFlashReplayScene(a *app, recPath string, rec *replay.Recording, scenePath string, width, height int, fps float64) error {
+func checkFlashReplayScene(a *app, recPath string, rec *replay.Recording, scenePath string, width, height int, opts flash.Options) error {
 	sceneBytes, err := os.ReadFile(scenePath)
 	if err != nil {
 		return err
@@ -199,7 +238,10 @@ func checkFlashReplayScene(a *app, recPath string, rec *replay.Recording, sceneP
 
 	player := replay.NewPlayer(rec)
 	dt := rec.StepDuration()
-	ps := gametest.NewPhotosensitivity(gametest.PhotosensitivityOptions{FrameRate: fps})
+	an, err := flash.New(opts)
+	if err != nil {
+		return err
+	}
 
 	steps := rec.TotalSteps
 	if steps <= 0 {
@@ -228,9 +270,11 @@ func checkFlashReplayScene(a *app, recPath string, rec *replay.Recording, sceneP
 		} else {
 			built.Draw(&d)
 		}
-		ps.AddDrawing(width, height, &d, gametest.RenderOptions{Background: bgRGBA})
+		if err := an.Add(gametest.RenderOps(width, height, &d, gametest.RenderOptions{Background: bgRGBA})); err != nil {
+			return fmt.Errorf("flashes: render %s: %w", scenePath, err)
+		}
 	}
-	return reportFlashResult(a, recPath, ps.FrameCount(), fps, ps.Report())
+	return reportFlashResult(a, recPath, an.Report(), opts.FrameRate)
 }
 
 func checkFlashReplayTests(a *app, recPath string, fps float64, pattern, pkgPattern string) error {
@@ -263,20 +307,20 @@ func checkFlashReplayTests(a *app, recPath string, fps float64, pattern, pkgPatt
 	return nil
 }
 
-func reportFlashResult(a *app, target string, frames int, fps float64, rep gametest.PhotosensitivityReport) error {
+func reportFlashResult(a *app, target string, rep flash.Report, fps float64) error {
 	if rep.OK() {
 		noun := "frames"
-		if frames == 1 {
+		if rep.Frames == 1 {
 			noun = "frame"
 		}
-		fmt.Fprintf(a.stdout, "%s: %d %s at %g fps: no photosensitivity failures\n", target, frames, noun, fps)
+		fmt.Fprintf(a.stdout, "%s: %d %s at %g fps: no photosensitivity failures\n", target, rep.Frames, noun, fps)
 		return nil
 	}
-	for _, f := range rep.Failures {
-		fmt.Fprintf(a.stderr, "%s: %s\n", target, f.String())
+	for _, w := range rep.Windows {
+		fmt.Fprintf(a.stderr, "%s: %s\n", target, w.String())
 	}
-	if len(rep.Failures) == 1 {
+	if len(rep.Windows) == 1 {
 		return errors.New("1 photosensitivity failure")
 	}
-	return fmt.Errorf("%d photosensitivity failures", len(rep.Failures))
+	return fmt.Errorf("%d photosensitivity failures", len(rep.Windows))
 }

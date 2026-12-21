@@ -100,7 +100,7 @@ func Daltonize(c core.Color, mode ColorVision, severity float64) core.Color {
 
 func applyLinearMatrixColor(c core.Color, m [3][3]float64) core.Color {
 	r, g, b, _ := c.Components()
-	lr, lg, lb := srgbToLinear(r), srgbToLinear(g), srgbToLinear(b)
+	lr, lg, lb := SRGBToLinear(r), SRGBToLinear(g), SRGBToLinear(b)
 	sr := clamp01(m[0][0]*lr + m[0][1]*lg + m[0][2]*lb)
 	sg := clamp01(m[1][0]*lr + m[1][1]*lg + m[1][2]*lb)
 	sb := clamp01(m[2][0]*lr + m[2][1]*lg + m[2][2]*lb)

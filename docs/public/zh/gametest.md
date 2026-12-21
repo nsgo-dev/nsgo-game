@@ -45,10 +45,12 @@ UPDATE_GOLDEN=1 go tool nsgo test ./pkg/gametest
 
 ## 光敏安全分析
 
-`NewPhotosensitivity(opts)` 与 `AnalyzePhotosensitivity(frames, opts)` 按 WCAG 2.3.1 / XAG 118 标准结合画面面积检查渲染帧序列：
+`NewPhotosensitivity(opts)` 与 `AnalyzePhotosensitivity(frames, opts)` 用 [`a11y/flash`](a11y.md#闪烁分析) 中的共享分析器检查渲染帧，报告每个不通过的时间窗，附带帧范围、闪烁次数（`Flashes`）和覆盖比例（`Area`）：
 
-- **常规闪烁（`flash`）**：相对亮度（sRGB 解码为线性光）一对方向相反、幅度至少 `0.1` 的变化，且较暗状态低于 `0.8`；朝同一方向持续的渐变只算一次变化。任意一秒内覆盖至少 20% 画面面积且超过三次闪烁即不通过（3 Hz 频闪通过，5 Hz 不通过）。
-- **高饱和红光闪烁（`red_flash`）**：涉及高饱和红色（`R/(R+G+B) >= 0.8`）的一对相反变化，其红色过量差 `|max(0, R-G-B)_1 - max(0, R-G-B)_2| >= 20/320`，可检出仅看亮度容易遗漏的等亮度红光频闪。任意一秒内覆盖至少 20% 画面面积且超过三次即不通过。
-- **高对比条纹图案（`pattern`）**：水平或垂直相邻像素的相对亮度差至少 `0.5`，且覆盖至少 20% 画面面积。
+- **常规闪烁（`flash`）**：相对亮度（sRGB 解码为线性光）一对方向相反、幅度至少 `0.1` 的变化，且较暗状态低于 `0.8`；渐变只算一次变化。任意一秒内超过三次闪烁、且覆盖超过面积上限即不通过（3 Hz 频闪通过，5 Hz 不通过）。
+- **高饱和红光闪烁（`red_flash`）**：WCAG 2.2 的红光闪烁，即进入或离开高饱和红色（`R/(R+G+B) >= 0.8`）、且在 CIE 1976 u'v' 色度上移动超过 `0.2` 的变化，因此亮度不变的红光频闪也会不通过。设置 `Red: flash.RedWCAG20` 改用 WCAG 2.0 的红色过量判定。
+- **条纹图案（`pattern`）**：超过五对规则明暗条纹、对比度达到闪烁标准、且覆盖超过面积上限（ITU-R BT.1702、XAG 118）；朝一个方向平滑移动的条纹豁免。
+
+`PhotosensitivityOptions` 即 `flash.Options`：面积上限默认是整个画面的 25%（`Viewing: flash.ViewingTV`，ITU-R BT.1702）；`flash.ViewingDesktop` 改为按最满的 10 度视野计算（WCAG 2.2，宽高各为画面的三分之一），`Area` 调整比例，`Grid` 调整分析精度。尺寸与第一帧不同的帧或无效选项会报告为 `error` 失败。
 
 若帧序列不是以默认的 60 Hz 采集，请设置 `PhotosensitivityOptions.FrameRate`，例如 `PhotosensitivityOptions{FrameRate: 30}`。对于较长的回放循环或黄金图测试，可用 `ps := gametest.NewPhotosensitivity(opts)` 配合 `ps.Add(frame)`、`ps.AddDrawing(w, h, &d)` 或 `ps.AssertGoldenAt(t, goldenPath, got)` 流式分析而无需在内存中保留全部帧，最后调用 `ps.Assert(t)`（对帧切片也可直接调用 `AssertPhotosensitivity(t, frames, opts)`）。在命令行中，`go tool game check flashes <recording>` 支持检查 PNG 帧目录、单张 PNG 图片或 `.replay.yaml` 回放文件（可直接配合 `-scene` 渲染，或通过读取 `gametest.EnvFlashRecording` 的项目测试执行）。

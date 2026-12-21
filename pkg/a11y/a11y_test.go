@@ -276,6 +276,33 @@ func TestPalettesMeetWCAGContrastAndStayDistinguishableUnderSimulation(t *testin
 	}
 }
 
+func TestRelativeLuminanceFollowsWCAG(t *testing.T) {
+	for _, c := range []struct{ in, want float64 }{
+		{0, 0},
+		{0.04045, 0.04045 / 12.92},
+		{0.5, 0.21404114},
+		{1, 1},
+	} {
+		if got := a11y.SRGBToLinear(c.in); math.Abs(got-c.want) > 1e-6 {
+			t.Errorf("SRGBToLinear(%g) = %g, want %g", c.in, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		color core.Color
+		want  float64
+	}{
+		{core.RGB(0x000000), 0},
+		{core.RGB(0xFFFFFF), 1},
+		{core.RGB(0xFF0000), 0.2126},
+		{core.RGB(0x00FF00), 0.7152},
+		{core.RGBA(0x0000FF, 0.25), 0.0722}, // alpha is ignored
+	} {
+		if got := a11y.RelativeLuminance(c.color); math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("RelativeLuminance(%08x) = %g, want %g", uint32(c.color), got, c.want)
+		}
+	}
+}
+
 func TestSimulateContrastRatioAndEnsureContrast(t *testing.T) {
 	black := core.RGB(0x000000)
 	white := core.RGB(0xFFFFFF)
