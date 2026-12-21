@@ -13,3 +13,11 @@ func ExampleHash() {
 	fmt.Println(hits)
 	// Output: [player]
 }
+
+func ExampleDynamicBVH() {
+	bvh := index.NewDynamicBVH[string]()
+	bvh.Insert("wall", index.Bounds{Origin: index.Point{X: 20, Y: 0}, Size: index.Size{Width: 4, Height: 20}})
+	id, dist, normal, ok := bvh.QueryRayFirst(index.Point{X: 0, Y: 10}, index.Point{X: 1, Y: 0}, 100)
+	fmt.Println(id, dist, normal, ok)
+	// Output: wall 20 {-1 0} true
+}

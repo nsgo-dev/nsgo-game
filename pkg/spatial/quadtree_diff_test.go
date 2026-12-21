@@ -53,6 +53,13 @@ func (p quadtreePair) check(t *testing.T, step string, rects []core.Bounds, poin
 	if a, b := p.qt.Len(), p.iq.Len(); a != b {
 		t.Fatalf("%s: Len = %d, index %d", step, a, b)
 	}
+	type pair struct{ a, b int }
+	var qtPairs, iqPairs []pair
+	p.qt.QueryPairs(func(a, b int) { qtPairs = append(qtPairs, pair{a, b}) })
+	p.iq.QueryPairs(func(a, b int) { iqPairs = append(iqPairs, pair{a, b}) })
+	if !slices.Equal(qtPairs, iqPairs) {
+		t.Fatalf("%s: QueryPairs = %v, index %v", step, qtPairs, iqPairs)
+	}
 	for _, r := range rects {
 		if a, b := p.qt.Query(r, nil), p.iq.Query(toIndexBounds(r), nil); !slices.Equal(a, b) {
 			t.Fatalf("%s: Query(%v) = %v, index %v", step, r, a, b)
@@ -82,6 +89,45 @@ func (p quadtreePair) check(t *testing.T, step string, rects []core.Bounds, poin
 				}
 			}
 		}
+	}
+	dirs := []core.Point{{X: 1, Y: 0}, {X: 0, Y: -1}, {X: 1, Y: 1}, {X: -3, Y: 4}}
+	for i := 0; i < min(len(points), 12); i++ {
+		pt := points[i]
+		ip := toIndexPoint(pt)
+		for _, dir := range dirs {
+			idir := toIndexPoint(dir)
+			for _, maxD := range []float32{0, 40, float32(math.Inf(1))} {
+				aHits := p.qt.QueryRay(pt, dir, maxD, nil)
+				bHits := p.iq.QueryRay(ip, idir, float64(maxD), nil)
+				if len(aHits) != len(bHits) {
+					t.Fatalf("%s: QueryRay(%v, %v, %v) len=%d, index %d", step, pt, dir, maxD, len(aHits), len(bHits))
+				}
+				for hi := range aHits {
+					if aHits[hi].ID != bHits[hi].ID || aHits[hi].T != float32(bHits[hi].T) ||
+						aHits[hi].Normal.X != core.Points(bHits[hi].Normal.X) ||
+						aHits[hi].Normal.Y != core.Points(bHits[hi].Normal.Y) {
+						t.Fatalf("%s: QueryRay[%d] = %+v, index %+v", step, hi, aHits[hi], bHits[hi])
+					}
+				}
+				aID, aT, aN, aOK := p.qt.QueryRayFirst(pt, dir, maxD)
+				bID, bT, bN, bOK := p.iq.QueryRayFirst(ip, idir, float64(maxD))
+				if aID != bID || aOK != bOK || aT != float32(bT) || aN.X != core.Points(bN.X) || aN.Y != core.Points(bN.Y) {
+					t.Fatalf("%s: QueryRayFirst = (%d,%v,%v,%v), index (%d,%v,%v,%v)", step, aID, aT, aN, aOK, bID, bT, bN, bOK)
+				}
+			}
+		}
+		if i+1 < len(points) {
+			aSeg := p.qt.QuerySegment(pt, points[i+1], nil)
+			bSeg := p.iq.QuerySegment(ip, toIndexPoint(points[i+1]), nil)
+			if !slices.Equal(aSeg, bSeg) {
+				t.Fatalf("%s: QuerySegment = %v, index %v", step, aSeg, bSeg)
+			}
+		}
+	}
+	poly := []core.Point{{X: -64, Y: -64}, {X: 96, Y: -32}, {X: 32, Y: 96}}
+	ipoly := []index.Point{toIndexPoint(poly[0]), toIndexPoint(poly[1]), toIndexPoint(poly[2])}
+	if a, b := p.qt.QueryConvex(poly, nil), p.iq.QueryConvex(ipoly, nil); !slices.Equal(a, b) {
+		t.Fatalf("%s: QueryConvex = %v, index %v", step, a, b)
 	}
 }
 

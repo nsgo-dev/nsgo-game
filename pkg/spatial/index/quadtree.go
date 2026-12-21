@@ -1,5 +1,7 @@
 package index
 
+import "github.com/nsgo-dev/nsgo-game/pkg/spatial/internal/spatialcore"
+
 // This quadtree has a float32, core.Bounds twin in pkg/spatial/quadtree.go. Port every fix to both files: TestQuadtreeMatchesIndexQuadtree in pkg/spatial/quadtree_diff_test.go fails while the two answer any query differently.
 
 const (
@@ -45,6 +47,8 @@ type Quadtree[ID comparable] struct {
 	count          int
 	nextOrder      uint64
 	nearestScratch []nearestCandidate
+	rayScratch     []spatialcore.RayCandidate
+	polyScratch    []spatialcore.PolyAxis
 }
 
 // NewQuadtree returns a Quadtree covering world. When a leaf exceeds maxItems
@@ -231,6 +235,63 @@ func (qt *Quadtree[ID]) QueryCircle(center Point, radius float64, out []ID) []ID
 	}
 	r2 := radius * radius
 	return qt.queryCircleNode(0, center, r2, out)
+}
+
+// QueryPairs invokes fn once for every unordered pair (a, b) of distinct
+// intersecting items in the quadtree, without duplicates and with zero
+// allocations. Callers must not mutate the quadtree during fn.
+func (qt *Quadtree[ID]) QueryPairs(fn func(a, b ID)) {
+	if fn == nil || qt.count < 2 {
+		return
+	}
+	qt.queryPairsNode(0, fn)
+}
+
+func (qt *Quadtree[ID]) queryPairsNode(nodeIdx int32, fn func(a, b ID)) {
+	n := &qt.nodes[nodeIdx]
+	items := n.items
+	for i := 0; i < len(items); i++ {
+		ea := &qt.entries[items[i]]
+		for j := i + 1; j < len(items); j++ {
+			eb := &qt.entries[items[j]]
+			if Intersects(ea.bounds, eb.bounds) {
+				fn(ea.id, eb.id)
+			}
+		}
+	}
+	if !n.divided {
+		return
+	}
+	if len(items) > 0 {
+		for _, eIdx := range items {
+			ea := qt.entries[eIdx]
+			for _, c := range n.children {
+				if Intersects(ea.bounds, qt.nodes[c].bounds) {
+					qt.queryPairsAgainstSubtree(c, ea.id, ea.bounds, fn)
+				}
+			}
+		}
+	}
+	for _, c := range n.children {
+		qt.queryPairsNode(c, fn)
+	}
+}
+
+func (qt *Quadtree[ID]) queryPairsAgainstSubtree(nodeIdx int32, aID ID, aBounds Bounds, fn func(a, b ID)) {
+	n := &qt.nodes[nodeIdx]
+	for _, otherIdx := range n.items {
+		eb := &qt.entries[otherIdx]
+		if Intersects(aBounds, eb.bounds) {
+			fn(aID, eb.id)
+		}
+	}
+	if n.divided {
+		for _, c := range n.children {
+			if Intersects(aBounds, qt.nodes[c].bounds) {
+				qt.queryPairsAgainstSubtree(c, aID, aBounds, fn)
+			}
+		}
+	}
 }
 
 func (qt *Quadtree[ID]) queryCircleNode(nodeIdx int32, center Point, radiusSquared float64, out []ID) []ID {
