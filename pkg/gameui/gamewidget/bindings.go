@@ -168,7 +168,7 @@ func bindingPropertySupported(nodeType ScreenNodeType, property string) bool {
 	case "visible":
 		return true
 	case "enabled":
-		return nodeType == NodeButton || nodeType == NodeTouchButton || nodeType == NodeSlider || nodeType == NodeToggle || nodeType == NodeTextField
+		return nodeType == NodeButton || nodeType == NodeTouchButton || nodeType == NodeSlider || nodeType == NodeToggle || nodeType == NodeTextField || nodeType == NodeViewport3D
 	case "text":
 		return nodeType == NodeLabel || nodeType == NodeButton || nodeType == NodeTouchButton
 	case "count":

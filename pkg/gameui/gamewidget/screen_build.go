@@ -321,6 +321,8 @@ type ScreenBuildOptions struct {
 	Animations func(screen *BuiltScreen, name, path string) (ScreenClip, error)
 	// Shaders optionally resolves custom shader names declared in ScreenMaterialDoc.Shader into compiled *core.ShaderProgram values.
 	Shaders func(name string) (*core.ShaderProgram, error)
+	// Viewports3D optionally resolves a viewport3d node into a SubViewport3DRenderer (for example, pass scenemodel.ScreenViewports3D to load node.Scene).
+	Viewports3D func(node ScreenNodeDoc) (SubViewport3DRenderer, error)
 	// OnEvent optionally handles named cue events emitted by playing screen animations.
 	OnEvent func(name string)
 }
@@ -1614,6 +1616,13 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Hidden:     hidden,
 				FocusOrder: n.FocusOrder,
 			}
+
+		case NodeViewport3D:
+			vp, err := buildSubViewport3DNode(n, width, bgColor, hidden, opts)
+			if err != nil {
+				return nil, err
+			}
+			w = vp
 		}
 
 		if n.PointerFilter != "" {
@@ -1998,7 +2007,7 @@ func makeAnchoredItem(n ScreenNodeDoc, w Widget) AnchoredItem {
 }
 
 func isFocusableKind(t ScreenNodeType) bool {
-	return t == NodeButton || t == NodeTouchButton || t == NodeRichLabel || t == NodeTextField || t == NodeSlider || t == NodeToggle || t == NodeList || t == NodeScroll || t == NodeTabs || t == NodeCustom
+	return t == NodeButton || t == NodeTouchButton || t == NodeRichLabel || t == NodeTextField || t == NodeSlider || t == NodeToggle || t == NodeList || t == NodeScroll || t == NodeTabs || t == NodeCustom || t == NodeViewport3D
 }
 
 // deviceClassFilter distinguishes an unrestricted node (restricted == false, shown on all devices)
@@ -2103,6 +2112,8 @@ func setWidgetHidden(w Widget, hidden bool) {
 		v.Hidden = hidden
 	case *CustomContainer:
 		v.Hidden = hidden
+	case *SubViewport3D:
+		v.Hidden = hidden
 	}
 }
 
@@ -2163,6 +2174,8 @@ func widgetHidden(w Widget) bool {
 	case *Custom:
 		return v.Hidden
 	case *CustomContainer:
+		return v.Hidden
+	case *SubViewport3D:
 		return v.Hidden
 	default:
 		return false

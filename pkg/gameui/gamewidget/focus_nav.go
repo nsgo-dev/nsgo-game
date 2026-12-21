@@ -823,6 +823,8 @@ func widgetNavOverrides(w Widget) NavOverrides {
 		return v.Nav
 	case *Custom:
 		return v.Nav
+	case *SubViewport3D:
+		return v.Nav
 	default:
 		return NavOverrides{}
 	}

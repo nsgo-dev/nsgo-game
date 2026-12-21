@@ -157,5 +157,7 @@ func setWidgetDisabled(w Widget, disabled bool) {
 		x.Disabled = disabled
 	case *TextArea:
 		x.Disabled = disabled
+	case *SubViewport3D:
+		x.Disabled = disabled
 	}
 }

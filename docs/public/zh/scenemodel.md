@@ -698,3 +698,7 @@ if err := phys.SeekTo(frameTime); err != nil {
 ### 口型变形绑定器
 
 `scenemodel.NewLipSyncBinder`、`NewLipSyncBinderDrawables` 与 `NewLipSyncBinderMorphMesh` 将 `sound.VisemeWeights` 映射到 `*scenemodel.Drawable` 或 `*render3d.GPUMorphMesh` 上的具名变形目标，同时保留眨眼等无关变形目标的权重。`LipSyncOptions` 内置 `LipSyncPresetAuto`、`LipSyncPresetOculus`（`viseme_*`）、`LipSyncPresetVRM`（`aa`/`ih`/`ou`/`ee`/`oh` 及 VRM 0.x 别名）与 `LipSyncPresetARKit`（`jawOpen`、`mouthFunnel`、`mouthPucker` 等）命名预设，支持 `Custom` 自定义映射与可配置的 `AttackMs`/`ReleaseMs` 起音/释放平滑；可通过 `ApplyAnalyzer` 实时驱动、`ApplyTrack` 按预计算曲线驱动，或在时间轴定位时通过 `ApplyImmediate` 确定性瞬时应用。
+
+### 嵌入式 3D UI 视口（`SubViewport3DRenderer`、`ScreenViewports3D`）
+
+`scenemodel.NewSubViewport3DRenderer`（从 `*Built` 构建）与 `NewSceneSubViewport3DRenderer`（从实时 `*scene3d.Scene` 和 `[]*Drawable` 构建）返回可复用的 `*SubViewport3DRenderer`，同时实现 `gamewidget.SubViewport3DRenderer`（基于可复用 `ImageRenderer`，支持 `RenderImageOptions.Lights` 灯光覆盖或在场景无灯光时使用 `DefaultSubViewport3DLights()`）与 `gamewidget.SubViewport3DGPURenderer`（基于可复用硬件 `Renderer`，支持 `TransparentBackground`、MSAA 与 SSR）。将 `scenemodel.ScreenViewports3D(fsys, models, opts)` 传入 `gameui.ScreenBuildOptions.Viewports3D`，即可在构建 `*.screen.yaml` 时直接加载 `viewport3d` 节点的 `scene:` 场景文件。

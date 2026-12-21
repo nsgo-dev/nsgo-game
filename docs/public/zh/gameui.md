@@ -117,6 +117,27 @@ glassRoot.BackdropOverlay = backdrop
 glassRoot.Draw(d, bounds)
 ```
 
+### 嵌入式 3D 视口（`SubViewport3D`、`SubViewport3DOverlay`）
+
+`gameui.SubViewport3D`（以及 `*.screen.yaml` 中的 `viewport3d` 节点）可在常规的 `Panel`、`HBox`、`VBox`、`Grid`、`Scroll` 与 `Tabs` 布局中嵌入有界实时 3D 视图，完整参与焦点、裁剪、`Transform`、`TransparentBackground` 透明合成、MSAA 与 DPR 自适应缩放。通过统一的 `SubViewport3DRenderer`（如 `scenemodel.NewSubViewport3DRenderer` 或 `scenemodel.ScreenViewports3D`）在单一控件 API 下支持两种渲染模式：
+
+- **硬件 GPU 模式**（`SubViewport3DGPU`，或在挂载 `Root.SubViewport3DOverlay` / `Layers.SubViewport3DOverlay` 时的 `SubViewport3DAuto`）：将有界的 `PointerEventsNone` `gpu.View` 同步到经 `Viewport` 映射的物理窗口区域，几何未变时零分配，并在 `Hidden`、完全被裁剪或尺寸为零时自动挂起。
+- **离屏 / 软件回退**（`SubViewport3DSoftware`，或无 GPU 时的 `SubViewport3DAuto`）：按需（`SubViewport3DUpdateOnDemand`）或按固定 `RefreshRate` Hz（`SubViewport3DUpdateAlways`）渲染到缓存的 `core.ImageSource`，适用于无头测试、单画布 UI 与非 GPU 目标。
+
+将 `Interaction` 设为 `SubViewport3DInteractionTurntable` 或 `SubViewport3DInteractionOrbit` 可开启内置指针拖拽、滚轮缩放与手柄环绕/缩放控制（`PointerHandler` / `NavHandler`），消费已处理的输入而不向外部 `Scroll` 或 `Tabs` 泄漏；调用 `UseMinimapPreset`（或 `NewMinimapCamera`）可配置正交俯视 3D 小地图相机预设。
+
+```go
+vp3dOverlay := gameui.NewSubViewport3DOverlay(cx)
+preview := gameui.NewSubViewport3D(nil)
+preview.Width, preview.Height = 240, 240
+preview.TransparentBackground = true
+preview.MSAA = 4
+preview.Interaction = gameui.SubViewport3DInteractionTurntable
+previewRoot := gameui.NewRoot(preview)
+previewRoot.SubViewport3DOverlay = vp3dOverlay
+previewRoot.Draw(d, bounds)
+```
+
 `Slider.ValueText` 可选地格式化右对齐的数值读数。布局会为格式化后的最小值和最大值中较宽的文本预留空间，因此数值从 `0%` 变成 `100%` 时滑轨不会移动。滑轨末端还会按旋钮半径和边框宽度内缩，最大值时旋钮仍保持在滑块边界内。
 
 ```go

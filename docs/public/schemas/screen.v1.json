@@ -134,6 +134,99 @@
       },
       "additionalProperties": false
     },
+    "ScreenCamera3DDoc": {
+      "description": "ScreenCamera3DDoc configures the initial 3D camera, turntable/orbit, or orthographic top-down minimap preset on a viewport3d node in a *.screen.yaml document.",
+      "type": "object",
+      "properties": {
+        "preset": {
+          "description": "Preset selects how the camera is constructed: custom (default), turntable, or minimap (orthographic top-down).",
+          "type": "string",
+          "enum": [
+            "custom",
+            "turntable",
+            "minimap"
+          ]
+        },
+        "target": {
+          "description": "Target is the 3D world point [x, y, z] the camera looks at or orbits around.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "distance": {
+          "description": "Distance is the initial distance from Target in perspective modes (or altitude above Target in minimap mode).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "minDistance": {
+          "description": "MinDistance is the closest zoom distance allowed in perspective modes.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "maxDistance": {
+          "description": "MaxDistance is the farthest zoom distance allowed in perspective modes.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "yaw": {
+          "description": "Yaw is the initial horizontal azimuth angle in radians around +Y.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "pitch": {
+          "description": "Pitch is the initial elevation angle in radians above the XZ plane.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "fov": {
+          "description": "FOV is the vertical field of view in degrees (0..180) for perspective modes (0 defaults to 45 degrees).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38,
+          "exclusiveMaximum": 180
+        },
+        "orthoHeight": {
+          "description": "OrthoHeight is the vertical world span for orthographic minimap cameras (0 defaults to 20).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "near": {
+          "description": "Near is the near clip plane distance (0 defaults to 0.1).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "far": {
+          "description": "Far is the far clip plane distance (0 defaults to 1000).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "autoRotateSpeed": {
+          "description": "AutoRotateSpeed rotates the camera continuously around +Y in radians per second when non-zero.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
     "ScreenMaterialDoc": {
       "description": "ScreenMaterialDoc declares a GPU shader material on a *.screen.yaml node. Exactly one of Preset or Shader must be set.",
       "type": "object",
@@ -234,7 +327,8 @@
             "slider",
             "toggle",
             "list",
-            "custom"
+            "custom",
+            "viewport3d"
           ]
         },
         "kind": {
@@ -784,6 +878,60 @@
               "$ref": "#/definitions/ScreenBackdropDoc"
             }
           ]
+        },
+        "scene": {
+          "description": "Scene optionally names a project-relative *.scene.yaml file rendered by a viewport3d node.",
+          "type": "string"
+        },
+        "camera": {
+          "description": "Camera optionally configures the 3D camera, orbit controls, or orthographic top-down minimap preset of a viewport3d node.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ScreenCamera3DDoc"
+            }
+          ]
+        },
+        "renderMode": {
+          "description": "RenderMode selects how a viewport3d node renders: auto (default), gpu, or software.",
+          "type": "string",
+          "enum": [
+            "auto",
+            "gpu",
+            "software"
+          ]
+        },
+        "updateMode": {
+          "description": "UpdateMode selects how often a viewport3d node re-renders: on_demand (default) or always.",
+          "type": "string",
+          "enum": [
+            "on_demand",
+            "always"
+          ]
+        },
+        "refreshRate": {
+          "description": "RefreshRate caps software re-renders of a viewport3d node in Hz (0 renders immediately when dirty).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "interaction": {
+          "description": "Interaction selects built-in pointer and gamepad camera controls on a viewport3d node: none (default), turntable, or orbit.",
+          "type": "string",
+          "enum": [
+            "none",
+            "turntable",
+            "orbit"
+          ]
+        },
+        "transparentBackground": {
+          "description": "TransparentBackground clears a viewport3d node to transparent alpha so 3D geometry composites over UI panels and frames.",
+          "type": "boolean"
+        },
+        "msaa": {
+          "description": "MSAA sets the multi-sample antialiasing sample count on a viewport3d node (0 or 1 for off, 2 or 4 for MSAA).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
         },
         "states": {
           "description": "States declares named state sets on this node, each overriding fields of nodes in this node's subtree by ID.",

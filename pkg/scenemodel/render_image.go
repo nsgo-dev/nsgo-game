@@ -31,6 +31,8 @@ type RenderImageOptions struct {
 	TransparentBackground bool
 	// Antialiasing overrides the scene's environment.antialiasing (Built.Environment.Antialiasing); nil uses the scene's mode. render3d.AAFXAA runs render3d.ApplyFXAA with render3d.DefaultFXAAOptions on the tone-mapped frame, before the screen effects, in every Shading but ShadingDepth, ShadingNormal and ShadingObjectID; FXAA leaves alpha unchanged, and with Region it clamps its samples at the region's edge, so the region's outermost pixels can differ from the same pixels of a full render. render3d.AAMSAA2x and render3d.AAMSAA4x render with 4 samples per pixel when MSAA is 0, or with 1 when the scene needs a single-sampled target (environment.ssr, fog volumes, smoke domains or a camera with depth of field).
 	Antialiasing *render3d.AAMode
+	// Lights optionally overrides the scene's authored 3D lights with an explicit LightRig (using Renderer.Prepare instead of Renderer.PrepareScene). When nil, the scene's own lights and environment apply.
+	Lights *render3d.LightRig
 }
 
 // LinearImage is a frame of linear RGBA values, as ImageRenderer.RenderLinear reads it back: scene-referred radiance before the tone map, which can exceed 1.
@@ -359,7 +361,13 @@ func (ir *ImageRenderer) draw(cam *scene3d.Camera, dof render3d.DepthOfFieldConf
 		}
 		cam = &regional
 	}
-	stats, err := ir.r.PrepareScene(cam)
+	var stats render3d.RenderStats
+	var err error
+	if ir.opts.Lights != nil {
+		stats, err = ir.r.Prepare(cam, *ir.opts.Lights)
+	} else {
+		stats, err = ir.r.PrepareScene(cam)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

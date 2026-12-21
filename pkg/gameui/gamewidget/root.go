@@ -53,27 +53,34 @@ type Root struct {
 	// BackdropFallback optionally provides CPU downsampled separable-blur rendering for single-canvas
 	// compositions or targets without native backdrop filters.
 	BackdropFallback *BackdropFallback
+	// SubViewport3DOverlay optionally receives synced SubViewport3DRegion bounds on Draw (and SyncSubViewports3D),
+	// mounting bounded native gpu.View surfaces aligned to visible GPU SubViewport3D widgets.
+	SubViewport3DOverlay *SubViewport3DOverlay
+	// DevicePixelRatio optionally sets the display scale factor for SubViewport3D DPR-aware sizing.
+	DevicePixelRatio float32
 
-	bounds          core.Bounds
-	focusables      []Widget
-	focusIdx        int
-	focused         Widget
-	hovered         Widget
-	pressed         Widget
-	dragging        *Slider
-	selectingRich   *RichLabel
-	scrollDrag      *ScrollList
-	scrollBoxDrag   *Scroll
-	capturedCustom  *Custom
-	lastCustomLocal core.Point
-	hasFocus        bool
-	inputBridge     *nativeInputBridge
-	layers          *Layers
-	popup           *popupMenu
-	popupOwner      Widget
-	contextMenus    map[Widget]func(core.Point)
-	measureCache    *textMeasureCache
-	lastDrawing     *core.Drawing
+	bounds            core.Bounds
+	focusables        []Widget
+	focusIdx          int
+	focused           Widget
+	hovered           Widget
+	pressed           Widget
+	dragging          *Slider
+	selectingRich     *RichLabel
+	scrollDrag        *ScrollList
+	scrollBoxDrag     *Scroll
+	capturedCustom    *Custom
+	lastCustomLocal   core.Point
+	capturedViewport  *SubViewport3D
+	lastViewportLocal core.Point
+	hasFocus          bool
+	inputBridge       *nativeInputBridge
+	layers            *Layers
+	popup             *popupMenu
+	popupOwner        Widget
+	contextMenus      map[Widget]func(core.Point)
+	measureCache      *textMeasureCache
+	lastDrawing       *core.Drawing
 
 	// systemKeyboardTarget is the field waiting for SystemKeyboard's result, or nil.
 	systemKeyboardTarget textInputWidget
@@ -107,6 +114,11 @@ type Root struct {
 	backdropIDs map[Widget]string
 	backdropSeq int
 	backdropBuf []BackdropRegion
+
+	drawFrame      uint64
+	subViewportIDs map[Widget]string
+	subViewportSeq int
+	subViewportBuf []SubViewport3DRegion
 }
 
 // NewRoot returns a Root wrapping child with the default theme.
@@ -274,9 +286,13 @@ func (r *Root) Draw(d *core.Drawing, bounds core.Bounds) {
 	if r == nil || d == nil {
 		return
 	}
+	r.drawFrame++
 	if r.Child == nil {
 		if r.BackdropOverlay != nil && (r.layers == nil || !r.layers.drawing) {
 			r.BackdropOverlay.Sync(nil)
+		}
+		if r.SubViewport3DOverlay != nil && (r.layers == nil || !r.layers.drawing) {
+			r.SubViewport3DOverlay.Sync(nil)
 		}
 		return
 	}
@@ -285,17 +301,22 @@ func (r *Root) Draw(d *core.Drawing, bounds core.Bounds) {
 		if r.BackdropOverlay != nil && (r.layers == nil || !r.layers.drawing) {
 			r.BackdropOverlay.Sync(nil)
 		}
+		if r.SubViewport3DOverlay != nil && (r.layers == nil || !r.layers.drawing) {
+			r.SubViewport3DOverlay.Sync(nil)
+		}
 		return
 	}
 	th := r.themeWithDrawing(d)
 	if r.layers != nil && r.layers.drawing {
 		th.nativeBackdrop = r.layers.BackdropOverlay != nil && !r.layers.BackdropOverlay.Disabled
+		th.nativeSubViewport3D = r.layers.SubViewport3DOverlay != nil && !r.layers.SubViewport3DOverlay.Disabled
 		th.backdropFallback = r.layers.BackdropFallback
 		if th.backdropFallback == nil {
 			th.backdropFallback = r.BackdropFallback
 		}
 	} else {
 		th.nativeBackdrop = r.BackdropOverlay != nil && !r.BackdropOverlay.Disabled
+		th.nativeSubViewport3D = r.SubViewport3DOverlay != nil && !r.SubViewport3DOverlay.Disabled
 		th.backdropFallback = r.BackdropFallback
 	}
 	th.backdropRoot = r
@@ -303,12 +324,21 @@ func (r *Root) Draw(d *core.Drawing, bounds core.Bounds) {
 	if r.Viewport != nil {
 		sx, sy := r.Viewport.ScaleXY()
 		vr := r.Viewport.Rect()
+		vis := r.Viewport.VisibleBounds()
 		th.backdropMat = backdropAff2D{
 			a:  float64(sx),
 			d:  float64(sy),
 			tx: float64(bounds.Origin.X) + float64(vr.Origin.X),
 			ty: float64(bounds.Origin.Y) + float64(vr.Origin.Y) - float64(shiftY),
 		}
+		th.activeClip = core.Bounds{
+			Origin: core.Point{
+				X: bounds.Origin.X + vis.Origin.X,
+				Y: bounds.Origin.Y + vis.Origin.Y - core.Points(shiftY),
+			},
+			Size: vis.Size,
+		}
+		th.hasActiveClip = true
 	} else {
 		th.backdropMat = backdropAff2D{
 			a:  1,
@@ -319,6 +349,9 @@ func (r *Root) Draw(d *core.Drawing, bounds core.Bounds) {
 	th.hasBackdropMat = true
 	if r.BackdropOverlay != nil && (r.layers == nil || !r.layers.drawing) {
 		r.SyncBackdrops()
+	}
+	if r.SubViewport3DOverlay != nil && (r.layers == nil || !r.layers.drawing) {
+		r.SyncSubViewports3D()
 	}
 	if r.Viewport != nil {
 		d.Save()
@@ -432,15 +465,34 @@ func (r *Root) drawWidget(d *core.Drawing, w Widget, theme *Theme, parentAlpha f
 	w.draw(d, theme, state)
 	children := w.childWidgets()
 	clipped := false
+	childTheme := theme
 	if cl, ok := w.(childClipper); ok {
 		if cb, cr, want := cl.childClipBounds(); want {
 			d.Save()
 			d.ClipPath(rectPath(float32(cb.Origin.X), float32(cb.Origin.Y), float32(cb.Size.Width), float32(cb.Size.Height), cr), core.NonZero)
 			clipped = true
+			if theme != nil {
+				mapped := cb
+				if theme.hasBackdropMat {
+					mapped = theme.backdropMat.mapAABB(cb)
+				}
+				scoped := *theme
+				if theme.hasActiveClip {
+					if inter, interOK := intersectBounds(theme.activeClip, mapped); interOK {
+						scoped.activeClip = inter
+					} else {
+						scoped.activeClip = core.Bounds{}
+					}
+				} else {
+					scoped.activeClip = mapped
+					scoped.hasActiveClip = true
+				}
+				childTheme = &scoped
+			}
 		}
 	}
 	for _, c := range children {
-		r.drawWidget(d, c, theme, alpha)
+		r.drawWidget(d, c, childTheme, alpha)
 	}
 	if clipped {
 		if cov, ok := w.(clippedOverlayDrawer); ok {
@@ -498,6 +550,8 @@ func isDisabled(w Widget) bool {
 	case *TextArea:
 		return v.Disabled
 	case *Custom:
+		return v.Disabled
+	case *SubViewport3D:
 		return v.Disabled
 	default:
 		return false
@@ -798,6 +852,9 @@ func (r *Root) Update(dt time.Duration) bool {
 	if r.Child != nil && updateScrolls(r.Child, dt) {
 		changed = true
 	}
+	if r.Child != nil && updateSubViewports3D(r.Child, dt) {
+		changed = true
+	}
 	return changed
 }
 
@@ -865,6 +922,10 @@ func dispatchWheelAt(w Widget, p core.Point, ev core.WheelEvent) bool {
 			return sc.OnWheel(ev)
 		}
 	case *Scroll:
+		if !sc.Disabled && sc.bounds.Contains(local) {
+			return sc.OnWheel(ev)
+		}
+	case *SubViewport3D:
 		if !sc.Disabled && sc.bounds.Contains(local) {
 			return sc.OnWheel(ev)
 		}
@@ -961,8 +1022,14 @@ func (r *Root) HandleGamepadButton(btn gamepad.Button) bool {
 			return true
 		}
 	case gamepad.ButtonLB:
+		if r.tryCustomNav(NavPrevTab) {
+			return true
+		}
 		return r.handleTabAction(NavPrevTab)
 	case gamepad.ButtonRB:
+		if r.tryCustomNav(NavNextTab) {
+			return true
+		}
 		return r.handleTabAction(NavNextTab)
 	}
 	return false
@@ -1111,9 +1178,15 @@ func (r *Root) syncFocusables() {
 		if _, ok := r.pressed.(*Custom); ok || r.capturedCustom == r.pressed {
 			r.cancelCustomPointer()
 		}
+		if _, ok := r.pressed.(*SubViewport3D); ok || r.capturedViewport == r.pressed {
+			r.cancelCustomPointer()
+		}
 		r.pressed = nil
 	}
 	if r.capturedCustom != nil && !r.isInteractiveWidget(r.capturedCustom) {
+		r.cancelCustomPointer()
+	}
+	if r.capturedViewport != nil && !r.isInteractiveWidget(r.capturedViewport) {
 		r.cancelCustomPointer()
 	}
 	if r.dragging != nil && !r.isInFocusables(r.dragging) {
@@ -1131,7 +1204,7 @@ func (r *Root) isInteractiveWidget(target Widget) bool {
 	if r.Child == nil || !visibleWidgetContainsTarget(r.Child, target) || isDisabled(target) {
 		return false
 	}
-	return isPointerCustom(target) || EffectivePointerFilter(target) != PointerIgnore
+	return isPointerCustom(target) || isInteractiveSubViewport3D(target) || EffectivePointerFilter(target) != PointerIgnore
 }
 
 func visibleWidgetContainsTarget(root, target Widget) bool {
@@ -1480,6 +1553,11 @@ func activateWidget(w Widget) bool {
 			return nh.OnNav(NavConfirm)
 		}
 		return false
+	case *SubViewport3D:
+		if v.Disabled {
+			return false
+		}
+		return v.OnNav(NavConfirm)
 	default:
 		return false
 	}
@@ -1492,6 +1570,12 @@ func (r *Root) tryCustomNav(action NavAction) bool {
 	r.syncFocusables()
 	if !r.hasFocus || r.focused == nil {
 		return false
+	}
+	if vp, ok := r.focused.(*SubViewport3D); ok {
+		if vp.Disabled {
+			return false
+		}
+		return vp.OnNav(action)
 	}
 	c, ok := r.focused.(*Custom)
 	if !ok || c.Disabled || c.Impl == nil {
@@ -1705,6 +1789,16 @@ func (r *Root) OnKeyDown(ev core.KeyEvent) bool {
 			return true
 		}
 		return r.handleTabAction(NavNextTab)
+	case "+", "=":
+		if vp, ok := r.focused.(*SubViewport3D); ok && r.hasFocus && !vp.Disabled {
+			return vp.OnNav(NavNextTab)
+		}
+		return false
+	case "-":
+		if vp, ok := r.focused.(*SubViewport3D); ok && r.hasFocus && !vp.Disabled {
+			return vp.OnNav(NavPrevTab)
+		}
+		return false
 	default:
 		return false
 	}
@@ -1775,6 +1869,17 @@ func (r *Root) cancelCustomPointer() {
 	}
 	r.capturedCustom = nil
 	r.cancelCustomTarget(target)
+
+	vp := r.capturedViewport
+	if vp == nil {
+		if v, ok := r.pressed.(*SubViewport3D); ok {
+			vp = v
+		}
+	}
+	r.capturedViewport = nil
+	if vp != nil {
+		vp.OnPointer(PointerEvent{Kind: PointerCancel, Position: r.lastViewportLocal})
+	}
 }
 
 func (r *Root) clearSelectingRich() {
@@ -1820,7 +1925,7 @@ func (r *Root) OnPointerCancel() bool {
 		return false
 	}
 	hadDrag := r.dragState.Active() || r.dragState.Pending()
-	had := r.pressed != nil || r.dragging != nil || r.selectingRich != nil || r.scrollDrag != nil || r.scrollBoxDrag != nil || r.capturedCustom != nil || r.hasActiveTouch || hadDrag
+	had := r.pressed != nil || r.dragging != nil || r.selectingRich != nil || r.scrollDrag != nil || r.scrollBoxDrag != nil || r.capturedCustom != nil || r.capturedViewport != nil || r.hasActiveTouch || hadDrag
 	r.hasActiveTouch = false
 	r.touchLongPressed = false
 	r.touchLongPressChecked = false
@@ -1940,6 +2045,8 @@ func dispatchPassPointer(pass []passHit, kind PointerKind) {
 			if handler, isPH := c.Impl.(PointerHandler); isPH {
 				handler.OnPointer(PointerEvent{Kind: kind, Position: c.localPoint(ph.local)})
 			}
+		} else if vp, ok := ph.widget.(*SubViewport3D); ok && !vp.Disabled {
+			vp.OnPointer(PointerEvent{Kind: kind, Position: vp.localPoint(ph.local)})
 		}
 	}
 }
@@ -2007,6 +2114,17 @@ func (r *Root) OnPointerMove(p core.Point) bool {
 		}
 		return true
 	}
+	if r.capturedViewport != nil {
+		r.hovered = r.capturedViewport
+		if pt, mapped := mapPointToWidget(r.Child, r.capturedViewport, vp); mapped {
+			local := r.capturedViewport.localPoint(pt)
+			r.lastViewportLocal = local
+			if !r.capturedViewport.Disabled {
+				r.capturedViewport.OnPointer(PointerEvent{Kind: PointerMove, Position: local})
+			}
+		}
+		return true
+	}
 	if r.scrollDrag != nil {
 		if pt, mapped := mapPointToWidget(r.Child, r.scrollDrag, vp); mapped {
 			if r.scrollDrag.updateDrag(pt) {
@@ -2063,6 +2181,11 @@ func (r *Root) OnPointerMove(p core.Point) bool {
 			r.lastCustomLocal = local
 			ph.OnPointer(PointerEvent{Kind: PointerMove, Position: local})
 		}
+	}
+	if sv, isVP := hit.(*SubViewport3D); isVP && !sv.Disabled {
+		local := sv.localPoint(localPt)
+		r.lastViewportLocal = local
+		sv.OnPointer(PointerEvent{Kind: PointerMove, Position: local})
 	}
 	return true
 }
@@ -2196,6 +2319,25 @@ func (r *Root) OnPointerDown(p core.Point) bool {
 			}
 		}
 	}
+	if sv, isVP := hit.(*SubViewport3D); isVP && !sv.Disabled {
+		local := sv.localPoint(localPt)
+		r.lastViewportLocal = local
+		if sv.OnPointer(PointerEvent{Kind: PointerDown, Position: local}) {
+			r.capturedViewport = sv
+			if r.scrollDrag != nil {
+				r.scrollDrag.cancelDrag()
+				r.scrollDrag = nil
+			}
+			if r.scrollBoxDrag != nil {
+				r.scrollBoxDrag.cancelDrag()
+				r.scrollBoxDrag = nil
+			}
+		} else if !sv.focusable() && sv.PointerFilter != PointerStop && !r.hasPointerDrag() && sl == nil && sc == nil {
+			r.hovered = nil
+			r.pressed = nil
+			return false
+		}
+	}
 	if hit == sl {
 		if idx := sl.ItemAt(slLocal); idx >= 0 {
 			sl.focusedIndex = idx
@@ -2260,6 +2402,7 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 		r.scrollDrag = nil
 		r.scrollBoxDrag = nil
 		r.capturedCustom = nil
+		r.capturedViewport = nil
 		if !ok {
 			clearListHover(r.hovered)
 			r.hovered = nil
@@ -2282,6 +2425,7 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 	wasScrollDrag := r.scrollDrag
 	wasScrollBoxDrag := r.scrollBoxDrag
 	wasCapturedCustom := r.capturedCustom
+	wasCapturedViewport := r.capturedViewport
 	var pressedListIdx int
 	if l, isList := wasPressed.(*List); isList {
 		pressedListIdx = l.pressedOne - 1
@@ -2298,6 +2442,7 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 	r.scrollDrag = nil
 	r.scrollBoxDrag = nil
 	r.capturedCustom = nil
+	r.capturedViewport = nil
 
 	if wasSelectingRich != nil {
 		selPt := vp
@@ -2347,6 +2492,27 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 		}
 		if ph, isPH := wasCapturedCustom.Impl.(PointerHandler); isPH && !wasCapturedCustom.Disabled {
 			ph.OnPointer(PointerEvent{Kind: PointerUp, Position: local})
+		}
+		return true
+	}
+
+	if wasCapturedViewport != nil {
+		if !ok {
+			clearListHover(r.hovered)
+			r.hovered = nil
+		} else {
+			hit, _ := r.hitTestAt(vp)
+			if r.hovered != hit {
+				clearListHover(r.hovered)
+			}
+			r.hovered = hit
+		}
+		local := r.lastViewportLocal
+		if pt, mapped := mapPointToWidget(r.Child, wasCapturedViewport, vp); mapped {
+			local = wasCapturedViewport.localPoint(pt)
+		}
+		if !wasCapturedViewport.Disabled {
+			wasCapturedViewport.OnPointer(PointerEvent{Kind: PointerUp, Position: local})
 		}
 		return true
 	}
@@ -2630,6 +2796,21 @@ func (r *Root) OnPress(ev core.PressEvent) bool {
 				}
 				r.hovered = nil
 				return false
+			}
+		}
+		if w.focusable() || w.PointerFilter == PointerStop {
+			return true
+		}
+		r.hovered = nil
+		return false
+	case *SubViewport3D:
+		if !w.Disabled {
+			local := w.localPoint(localPt)
+			r.lastViewportLocal = local
+			down := w.OnPointer(PointerEvent{Kind: PointerDown, Position: local})
+			up := w.OnPointer(PointerEvent{Kind: PointerUp, Position: local})
+			if down || up || w.focusable() || w.PointerFilter == PointerStop {
+				return true
 			}
 		}
 		if w.focusable() || w.PointerFilter == PointerStop {

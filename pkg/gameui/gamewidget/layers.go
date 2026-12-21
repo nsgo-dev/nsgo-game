@@ -498,6 +498,11 @@ type Layers struct {
 	// BackdropFallback optionally provides CPU downsampled separable-blur rendering for single-canvas
 	// compositions or targets without native backdrop filters.
 	BackdropFallback *BackdropFallback
+	// SubViewport3DOverlay optionally receives synced SubViewport3DRegion bounds for all layers on Draw
+	// (and SyncSubViewports3D), mounting bounded native gpu.View surfaces aligned to visible GPU SubViewport3D widgets.
+	SubViewport3DOverlay *SubViewport3DOverlay
+	// DevicePixelRatio optionally sets the display scale factor for SubViewport3D DPR-aware sizing across layers.
+	DevicePixelRatio float32
 
 	stack        []*Layer
 	bounds       core.Bounds
@@ -508,6 +513,10 @@ type Layers struct {
 	backdropWidgetIDs map[layerWidgetKey]string
 	backdropSeq       int
 	backdropBuf       []BackdropRegion
+
+	subViewportWidgetIDs map[layerWidgetKey]string
+	subViewportSeq       int
+	subViewportBuf       []SubViewport3DRegion
 
 	activeTouchID         int
 	hasActiveTouch        bool
@@ -1154,6 +1163,9 @@ func (l *Layers) Draw(d *core.Drawing, bounds core.Bounds) {
 	}
 	if l.BackdropOverlay != nil {
 		l.SyncBackdrops()
+	}
+	if l.SubViewport3DOverlay != nil {
+		l.SyncSubViewports3D()
 	}
 }
 

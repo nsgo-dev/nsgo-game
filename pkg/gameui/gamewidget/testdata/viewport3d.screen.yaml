@@ -1,0 +1,66 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/screen.v1.json
+version: 1
+name: inspect_modal
+designWidth: 640
+designHeight: 360
+nodes:
+  - id: inspect_frame
+    type: hbox
+    anchor: center
+    width: 480
+    height: 260
+    padding:
+      top: 12
+      right: 12
+      bottom: 12
+      left: 12
+    spacing: 12
+    background: '#181d26e6'
+    cornerRadius: 8
+    children:
+      - id: hero_turntable
+        type: viewport3d
+        width: 220
+        height: 236
+        focusOrder: 1
+        cornerRadius: 6
+        scene: scenes/hero_inspect.scene.yaml
+        camera:
+          preset: turntable
+          target:
+            - 0
+            - 1
+            - 0
+          distance: 3.5
+          minDistance: 1.5
+          maxDistance: 8
+          yaw: 0.35
+          pitch: 0.2
+          fov: 45
+          near: 0.1
+          far: 100
+          autoRotateSpeed: 0.5
+        renderMode: auto
+        updateMode: on_demand
+        refreshRate: 30
+        interaction: turntable
+        transparentBackground: true
+        msaa: 4
+      - id: minimap_view
+        type: viewport3d
+        width: 140
+        height: 140
+        background: '#0f172aff'
+        cornerRadius: 4
+        scene: scenes/world_minimap.scene.yaml
+        camera:
+          preset: minimap
+          target:
+            - 10
+            - 0
+            - -5
+          distance: 40
+          orthoHeight: 32
+        renderMode: software
+        updateMode: always
+        interaction: none

@@ -157,6 +157,8 @@ func widgetInteractionOf(w Widget) (widgetInteraction, bool) {
 		return widgetInteraction{&v.PointerFilter, &v.Tooltip, &v.TooltipText, &v.Drag, &v.Drop}, true
 	case *LevelSelect:
 		return widgetInteraction{&v.PointerFilter, &v.Tooltip, &v.TooltipText, &v.Drag, &v.Drop}, true
+	case *SubViewport3D:
+		return widgetInteraction{&v.PointerFilter, &v.Tooltip, &v.TooltipText, &v.Drag, &v.Drop}, true
 	default:
 		return widgetInteraction{}, false
 	}
@@ -232,7 +234,7 @@ func EffectivePointerFilter(w Widget) PointerFilter {
 	if raw != PointerDefault {
 		return raw
 	}
-	if w.focusable() || isPointerCustom(w) {
+	if w.focusable() || isPointerCustom(w) || isInteractiveSubViewport3D(w) {
 		return PointerStop
 	}
 	if src := widgetDragSource(w); src != nil && src.hasData() {

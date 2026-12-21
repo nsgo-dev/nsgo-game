@@ -117,6 +117,27 @@ glassRoot.BackdropOverlay = backdrop
 glassRoot.Draw(d, bounds)
 ```
 
+### Embedded 3D viewports (`SubViewport3D`, `SubViewport3DOverlay`)
+
+`gameui.SubViewport3D` (and the `viewport3d` node in `*.screen.yaml`) embeds a live, bounded 3D view inside normal `Panel`, `HBox`, `VBox`, `Grid`, `Scroll`, and `Tabs` layouts with focus, clipping, `Transform`, `TransparentBackground` alpha compositing, MSAA, and DPR-aware resizing. Attach a `SubViewport3DRenderer` (such as `scenemodel.NewSubViewport3DRenderer` or `scenemodel.ScreenViewports3D`) behind one widget API supporting two rendering modes:
+
+- **Hardware GPU mode** (`SubViewport3DGPU`, or `SubViewport3DAuto` when `Root.SubViewport3DOverlay` / `Layers.SubViewport3DOverlay` is mounted): syncs bounded `PointerEventsNone` `gpu.View` surfaces aligned to `Viewport`-mapped window bounds with zero steady-state allocations, suspending automatically when `Hidden`, clipped away, or zero-sized.
+- **Offscreen / software fallback** (`SubViewport3DSoftware`, or `SubViewport3DAuto` without GPU): renders into a cached `core.ImageSource` on demand (`SubViewport3DUpdateOnDemand`) or at a fixed `RefreshRate` Hz (`SubViewport3DUpdateAlways`), ideal for headless tests, single-canvas UIs, and non-GPU targets.
+
+Set `Interaction` to `SubViewport3DInteractionTurntable` or `SubViewport3DInteractionOrbit` for built-in pointer drag, wheel zoom, and gamepad orbit/zoom controls (`PointerHandler` / `NavHandler`) that consume handled events without leaking to outer `Scroll` or `Tabs` widgets, or call `UseMinimapPreset` (`NewMinimapCamera`) for orthographic top-down 3D minimaps.
+
+```go
+vp3dOverlay := gameui.NewSubViewport3DOverlay(cx)
+preview := gameui.NewSubViewport3D(nil)
+preview.Width, preview.Height = 240, 240
+preview.TransparentBackground = true
+preview.MSAA = 4
+preview.Interaction = gameui.SubViewport3DInteractionTurntable
+previewRoot := gameui.NewRoot(preview)
+previewRoot.SubViewport3DOverlay = vp3dOverlay
+previewRoot.Draw(d, bounds)
+```
+
 `Slider.ValueText` optionally formats a right-aligned value readout. The layout reserves space for the wider of the formatted minimum and maximum values, so the track stays fixed while a value such as `0%` changes to `100%`. The track endpoint is inset by the knob radius and border width, keeping the knob inside the slider at its maximum.
 
 ```go

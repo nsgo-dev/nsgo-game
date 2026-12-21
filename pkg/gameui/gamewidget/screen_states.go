@@ -946,6 +946,8 @@ func applyWidgetBackground(rec *builtNodeRecord, col core.Color) {
 		w.Background = col
 	case *Tabs:
 		w.Background = col
+	case *SubViewport3D:
+		w.Background = col
 	}
 }
 
@@ -1052,6 +1054,9 @@ func setWidgetSize(w Widget, width, height float32) {
 		v.Width = width
 		v.Height = height
 	case *Custom:
+		v.Width = width
+		v.Height = height
+	case *SubViewport3D:
 		v.Width = width
 		v.Height = height
 	}
