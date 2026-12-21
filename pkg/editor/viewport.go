@@ -232,7 +232,22 @@ func hitTestBuiltObject(bo *sceneformat.BuiltObject, lx, ly float32) bool {
 		dy >= -defaultMarkerHalfSize && dy <= defaultMarkerHalfSize {
 		return true
 	}
-	return hitTestOccluder2D(o, dx, dy) || hitTestNavRegion2D(o, dx, dy) || hitTestMesh2D(bo, dx, dy)
+	return hitTestOccluder2D(o, dx, dy) || hitTestNavRegion2D(o, dx, dy) || hitTestMesh2D(bo, dx, dy) || hitTestTilingAndNineSlice(bo, dx, dy)
+}
+
+// hitTestTilingAndNineSlice reports whether (dx, dy) in bo's own space falls inside the box of its tiling_sprite or nineslice component, which both span [0, width] × [0, height] shifted so the object's origin sits at (0, 0).
+func hitTestTilingAndNineSlice(bo *sceneformat.BuiltObject, dx, dy float32) bool {
+	if bo == nil || bo.Doc == nil {
+		return false
+	}
+	u, v := dx+bo.Doc.OriginX, dy+bo.Doc.OriginY
+	inBox := func(w, h float32) bool {
+		return w > 0 && h > 0 && u >= 0 && u <= w && v >= 0 && v <= h
+	}
+	if bo.TilingSprite != nil && inBox(bo.TilingSprite.Width, bo.TilingSprite.Height) {
+		return true
+	}
+	return bo.NineSlice != nil && inBox(bo.NineSliceWidth, bo.NineSliceHeight)
 }
 
 func hitTestMesh2D(bo *sceneformat.BuiltObject, dx, dy float32) bool {

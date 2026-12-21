@@ -379,8 +379,49 @@ func TestTilingSpriteEdgeCasesAndHugeTileGuard(t *testing.T) {
 		huge.TileRotation = rot
 		var dh core.Drawing
 		huge.Draw(&dh)
-		if n := len(gametest.ImageDraws(&dh)); n > 4096 {
-			t.Fatalf("tiny TileScale (rot=%v) emitted %d draws, want <= 4096", rot, n)
+		if n := len(gametest.ImageDraws(&dh)); n > 1<<16 {
+			t.Fatalf("tiny TileScale (rot=%v) emitted %d draws, want <= %d", rot, n, 1<<16)
+		}
+	}
+}
+
+// drawCoverage returns the axis-aligned extent of the given image draws' corners and the sum of their areas.
+func drawCoverage(draws []gametest.ImageDraw) (minX, minY, maxX, maxY, area float64) {
+	minX, minY = math.Inf(1), math.Inf(1)
+	maxX, maxY = math.Inf(-1), math.Inf(-1)
+	for _, dr := range draws {
+		x0, y0 := float64(dr.Corners[0].X), float64(dr.Corners[0].Y)
+		x1, y1 := float64(dr.Corners[2].X), float64(dr.Corners[2].Y)
+		minX, minY = math.Min(minX, x0), math.Min(minY, y0)
+		maxX, maxY = math.Max(maxX, x1), math.Max(maxY, y1)
+		area += (x1 - x0) * (y1 - y0)
+	}
+	return minX, minY, maxX, maxY, area
+}
+
+func TestTilingSpriteSmallTileFillsFullScreenBox(t *testing.T) {
+	src := core.ImageSource{Pixels: image.NewRGBA(image.Rect(0, 0, 16, 16)), Size: core.Size{Width: 16, Height: 16}}
+	for _, tc := range []struct {
+		name string
+		w, h float32
+	}{
+		{"1080p", 1920, 1080},
+		{"4k", 3840, 2160},
+	} {
+		ts := sprite.NewTilingSprite(src, sprite.Frame{}, tc.w, tc.h)
+		var d core.Drawing
+		ts.Draw(&d)
+		draws := gametest.ImageDraws(&d)
+		wantCount := int(math.Ceil(float64(tc.w)/16) * math.Ceil(float64(tc.h)/16))
+		if len(draws) != wantCount {
+			t.Errorf("%s: %d draws, want %d", tc.name, len(draws), wantCount)
+		}
+		minX, minY, maxX, maxY, area := drawCoverage(draws)
+		if minX != 0 || minY != 0 || maxX != float64(tc.w) || maxY != float64(tc.h) {
+			t.Errorf("%s: tiles cover [%v,%v]x[%v,%v], want [0,%v]x[0,%v]", tc.name, minX, maxX, minY, maxY, tc.w, tc.h)
+		}
+		if want := float64(tc.w) * float64(tc.h); math.Abs(area-want) > 1e-3*want {
+			t.Errorf("%s: tiles cover area %v, want %v", tc.name, area, want)
 		}
 	}
 }
@@ -504,19 +545,19 @@ func TestTilingSpriteNegativeScaleRotationBoundsExtremeOffsetsAndStateRestore(t 
 func TestTilingSpriteSymmetricWideAndTallGridClamping(t *testing.T) {
 	img, frame, _ := makeBleedingSentinelAtlas() // 8x8 frame
 
-	// Wide strip: 200 cols x 30 rows = 6000 > 4096 -> clamped to floor(4096/30)=136 cols x 30 rows = 4080.
-	wide := sprite.NewTilingSprite(img, frame, 200*8, 30*8)
+	// Wide strip: 2000 cols x 40 rows = 80000 > 65536 -> clamped to floor(65536/40)=1638 cols x 40 rows = 65520.
+	wide := sprite.NewTilingSprite(img, frame, 2000*8, 40*8)
 	var dWide core.Drawing
 	wide.Draw(&dWide)
 	wideCount := len(gametest.ImageDraws(&dWide))
 
-	// Tall strip: 30 cols x 200 rows = 6000 > 4096 -> clamped to 30 cols x floor(4096/30)=136 rows = 4080.
-	tall := sprite.NewTilingSprite(img, frame, 30*8, 200*8)
+	// Tall strip: 40 cols x 2000 rows = 80000 > 65536 -> clamped to 40 cols x floor(65536/40)=1638 rows = 65520.
+	tall := sprite.NewTilingSprite(img, frame, 40*8, 2000*8)
 	var dTall core.Drawing
 	tall.Draw(&dTall)
 	tallCount := len(gametest.ImageDraws(&dTall))
 
-	if wideCount != 4080 || tallCount != 4080 {
-		t.Fatalf("asymmetric grid clamping: wide=%d tall=%d, want both 4080", wideCount, tallCount)
+	if wideCount != 65520 || tallCount != 65520 {
+		t.Fatalf("asymmetric grid clamping: wide=%d tall=%d, want both 65520", wideCount, tallCount)
 	}
 }

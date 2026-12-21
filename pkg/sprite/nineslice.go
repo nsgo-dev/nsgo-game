@@ -36,9 +36,10 @@ func (m StretchMode) String() string {
 	}
 }
 
+// maxNineSliceTotalTiles bounds the tiles one cell emits so a degenerate source span cannot hang or exhaust memory; at 256×256 it still covers a 16-point tile across a 4K panel.
 const (
 	maxNineSliceTilesPerAxis = 4096
-	maxNineSliceTotalTiles   = 4096
+	maxNineSliceTotalTiles   = 1 << 16
 )
 
 // NineSlice draws a frame into any rectangle while keeping its four corners unscaled and filling its edges and center according to HorizontalStretch and VerticalStretch.
@@ -228,7 +229,7 @@ func capTileCounts(cols, rows int) (int, int) {
 	if cols*rows <= maxNineSliceTotalTiles {
 		return cols, rows
 	}
-	const max2DAxis = 64 // 64 * 64 == maxNineSliceTotalTiles
+	const max2DAxis = 256 // 256 * 256 == maxNineSliceTotalTiles
 	if cols > max2DAxis && rows > max2DAxis {
 		return max2DAxis, max2DAxis
 	}

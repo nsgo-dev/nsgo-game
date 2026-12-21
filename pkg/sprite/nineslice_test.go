@@ -324,8 +324,37 @@ func TestNineSliceHideCenterAlphaTintBlendAndGuards(t *testing.T) {
 	}
 	var dHuge core.Drawing
 	nsHuge.Draw(&dHuge, 0, 0, 1e6, 1e6)
-	if n := len(gametest.ImageDraws(&dHuge)); n > 4+5*4096 {
-		t.Fatalf("huge nine-slice emitted %d draws, expected <= %d", n, 4+5*4096)
+	if n := len(gametest.ImageDraws(&dHuge)); n > 4+4*4096+1<<16 {
+		t.Fatalf("huge nine-slice emitted %d draws, expected <= %d", n, 4+4*4096+1<<16)
+	}
+}
+
+func TestNineSliceTiledCenterFillsFullScreenPanel(t *testing.T) {
+	src := core.ImageSource{Pixels: image.NewRGBA(image.Rect(0, 0, 24, 24)), Size: core.Size{Width: 24, Height: 24}}
+	ns := sprite.NineSlice{
+		Image:      src,
+		Frame:      sprite.Frame{W: 24, H: 24, Width: 24, Height: 24},
+		Insets:     sprite.Insets{Left: 4, Top: 4, Right: 4, Bottom: 4},
+		TileCenter: true,
+	}
+	var d core.Drawing
+	ns.Draw(&d, 0, 0, 1920, 1080)
+	var center []gametest.ImageDraw
+	for _, dr := range gametest.ImageDraws(&d) {
+		if dr.SX == 4 && dr.SY == 4 {
+			center = append(center, dr)
+		}
+	}
+	// The 16x16 center tile repeats across 1912x1072: 120 columns by 67 rows.
+	if len(center) != 120*67 {
+		t.Fatalf("center drew %d tiles, want %d", len(center), 120*67)
+	}
+	minX, minY, maxX, maxY, area := drawCoverage(center)
+	if minX != 4 || minY != 4 || maxX != 1916 || maxY != 1076 {
+		t.Fatalf("center tiles cover [%v,%v]x[%v,%v], want [4,1916]x[4,1076]", minX, maxX, minY, maxY)
+	}
+	if want := 1912.0 * 1072.0; math.Abs(area-want) > 1e-3*want {
+		t.Fatalf("center tiles cover area %v, want %v", area, want)
 	}
 }
 

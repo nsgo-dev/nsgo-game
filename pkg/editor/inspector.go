@@ -382,6 +382,9 @@ var builtinEditorComponents = func() *sceneformat.ComponentRegistry {
 	if err := sceneformat.RegisterMesh2DComponents(reg); err != nil {
 		panic(err)
 	}
+	if err := sceneformat.RegisterSpriteComponents(reg); err != nil {
+		panic(err)
+	}
 	if err := sceneformat.RegisterSmartObjectComponent(reg); err != nil {
 		panic(err)
 	}
