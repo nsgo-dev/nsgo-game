@@ -122,7 +122,8 @@ if frustum.IntersectsAABB(worldBounds) {
 
 ## 曲线
 
-`QuadraticBezier3D`、`CubicBezier3D`、`CubicHermite3D`、`HermiteSpline3D` 和 `CatmullRom3D` 共用 `Curve3D` 接口：`Point`、`Tangent`、`Length`、按弧长查找（`DistanceToT`、`PointAtDistance`），以及供沿路径移动的相机和物体使用的旋转最小化标架（`FrameAt`、`FrameAtDistance`）。
+`LineCurve3D`、`EllipseCurve3D`（含 `NewArcCurve3D`）、`QuadraticBezier3D`、`CubicBezier3D`、`CubicHermite3D`、`HermiteSpline3D`、`CatmullRom3D` 和 `CurvePath3D` 共用 `Curve3D` 接口：`Point`、`Tangent`、`Length`、按弧长查找（`DistanceToT`、`PointAtDistance`），以及供沿路径移动的相机和物体使用的旋转最小化标架（`FrameAt`、`FrameAtDistance`）。
 
+- `CurvePath3D` 将异构 `Curve3D` 曲线段拼接为统一的弧长参数化曲线（`Point(t)` 跨段匀速前进），在段连接处连续执行双反射 RMF 平行输运，并在闭合回路上施加和乐扭转校正。
 - `NewHermiteSpline3D` 对 `tangents` 中没有对应项的点使用均匀 Catmull-Rom 切线 `(next - previous) / 2`；希望曲线在某点停住时，显式传入零切线。
 - `NewCatmullRom3DAlpha` 的 `alpha` 为 0 时是均匀样条，即使相邻点重合，节点间距也保持均匀；默认的 `NewCatmullRom3D` 是向心参数化（`alpha` 为 0.5）。

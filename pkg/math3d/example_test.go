@@ -2,6 +2,7 @@ package math3d_test
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -191,4 +192,33 @@ func ExampleCylindrical() {
 	fmt.Printf("r=%.1f theta=%.0f y=%.1f %s\n", c.Radius, math3d.RadToDeg(c.Theta), c.Y, v(c.ToVec3()))
 	// Output:
 	// r=3.0 theta=90 y=2.0 (3.00, 2.00, 0.00)
+}
+
+// LineCurve3D implements Curve3D for a straight 3D segment.
+func ExampleLineCurve3D() {
+	line := math3d.NewLineCurve3D(math3d.Vec3Zero(), math3d.Vec3{X: 3, Y: 4})
+	fmt.Printf("len=%.1f mid=%s\n", line.Length(), v(line.PointAtDistance(2.5)))
+	// Output:
+	// len=5.0 mid=(1.50, 2.00, 0.00)
+}
+
+// EllipseCurve3D evaluates 3D circular and elliptical arcs in any plane with Gauss-Legendre arc-length parameterization.
+func ExampleEllipseCurve3D() {
+	arc := math3d.NewArcCurve3D(math3d.Vec3Zero(), math3d.Vec3UnitX(), math3d.Vec3UnitY(), 2, 0, math.Pi/2, false)
+	fmt.Printf("len=%.2f end=%s closed=%v\n", arc.Length(), v(arc.Point(1)), arc.Closed())
+	// Output:
+	// len=3.14 end=(0.00, 2.00, 0.00) closed=false
+}
+
+// CurvePath3D joins heterogeneous Curve3D segments with uniform arc-length lookup and continuous Rotation-Minimizing Frames across joins.
+func ExampleCurvePath3D() {
+	path := math3d.NewCurvePath3D([]math3d.Curve3D{
+		math3d.NewLineCurve3D(math3d.Vec3Zero(), math3d.Vec3{X: 2}),
+		math3d.NewArcCurve3D(math3d.Vec3{X: 2, Y: 1}, math3d.Vec3UnitX(), math3d.Vec3UnitY(), 1, -math.Pi/2, 0, false),
+		math3d.NewLineCurve3D(math3d.Vec3{X: 3, Y: 1}, math3d.Vec3{X: 3, Y: 3}),
+	}, false)
+	f := path.FrameAt(1, math3d.Vec3Up())
+	fmt.Printf("segs=%d len=%.2f end=%s up=%s\n", path.SegmentCount(), path.Length(), v(f.Position), v(f.Up))
+	// Output:
+	// segs=3 len=5.57 end=(3.00, 3.00, 0.00) up=(-1.00, 0.00, 0.00)
 }

@@ -85,3 +85,10 @@ _, _, _ = worldBox, back, ok
 ```
 
 Use `Identity()`, `Translate(x, y)`, `Scale(sx, sy)`, `Rotate(rad)`, `RotateAround(rad, cx, cy)`, `TRS(pos, rot, scale)`, and `m.Mul(other)` (right-to-left composition: `other` applied first, then `m`). `TransformVector(v)` applies only the linear part without translation.
+
+## Curves, paths, shapes, and triangulation
+
+`LineCurve2D`, `QuadraticBezier2D`, `CubicBezier2D`, `EllipseCurve2D` (and `NewArcCurve2D`), `SplineCurve2D`, `Path2D`, and `Shape2D` implement the `Curve2D` interface with Gauss–Legendre arc-length parameterization (`Point`, `Tangent`, `Length`, `DistanceToT`, `PointAtDistance`, `TangentAtDistance`, `Closed`).
+
+- Build composite 2D contours fluently with `Path2D` and `Shape2D` (`MoveTo`, `LineTo`, `QuadraticCurveTo`, `BezierCurveTo`, `SplineThru`, `Arc`, `Ellipse`, `ClosePath`, `AddHole` / `Holes`), sample them via `Points`, `SpacedPoints`, or `ExtractPoints`, and pass shapes directly into `csg.PolygonFromShape` for 3D extrusion.
+- `TriangulatePolygon(outer, holes)` normalizes contour winding (outer CCW, holes CW), bridges holes via rightmost-vertex visibility, and ear-clips the region into counter-clockwise triangles without fused multiply-add so results match across arm64 and amd64.

@@ -122,7 +122,8 @@ if frustum.IntersectsAABB(worldBounds) {
 
 ## Curves
 
-`QuadraticBezier3D`, `CubicBezier3D`, `CubicHermite3D`, `HermiteSpline3D` and `CatmullRom3D` share the `Curve3D` interface: `Point`, `Tangent`, `Length`, arc-length lookups (`DistanceToT`, `PointAtDistance`) and rotation-minimizing frames (`FrameAt`, `FrameAtDistance`) for cameras and objects that follow a path.
+`LineCurve3D`, `EllipseCurve3D` (including `NewArcCurve3D`), `QuadraticBezier3D`, `CubicBezier3D`, `CubicHermite3D`, `HermiteSpline3D`, `CatmullRom3D`, and `CurvePath3D` share the `Curve3D` interface: `Point`, `Tangent`, `Length`, arc-length lookups (`DistanceToT`, `PointAtDistance`) and rotation-minimizing frames (`FrameAt`, `FrameAtDistance`) for cameras and objects that follow a path.
 
+- `CurvePath3D` joins heterogeneous `Curve3D` segments into one arc-length-parameterized curve (`Point(t)` moves at uniform speed across segments) with continuous Double Reflection RMF transport across segment junctions and closed-loop holonomy twist correction.
 - `NewHermiteSpline3D` uses the uniform Catmull-Rom tangent `(next - previous) / 2` for points without an entry in `tangents`; pass a zero tangent explicitly where the curve should stop.
 - `NewCatmullRom3DAlpha` with `alpha` 0 is the uniform spline, whose knots are evenly spaced even when neighboring points coincide; the default `NewCatmullRom3D` is centripetal (`alpha` 0.5).
