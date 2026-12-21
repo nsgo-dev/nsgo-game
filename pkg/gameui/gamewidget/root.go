@@ -66,6 +66,8 @@ type Root struct {
 	hovered           Widget
 	pressed           Widget
 	dragging          *Slider
+	splitDrag         *SplitContainer
+	colorDrag         *ColorPicker
 	selectingRich     *RichLabel
 	scrollDrag        *ScrollList
 	scrollBoxDrag     *Scroll
@@ -78,6 +80,8 @@ type Root struct {
 	layers            *Layers
 	popup             *popupMenu
 	popupOwner        Widget
+	colorPopup        *ColorButton
+	colorPopupBounds  core.Bounds
 	contextMenus      map[Widget]func(core.Point)
 	measureCache      *textMeasureCache
 	lastDrawing       *core.Drawing
@@ -234,6 +238,15 @@ func (r *Root) layoutWithDrawing(bounds core.Bounds, d *core.Drawing) {
 		r.hovered = nil
 		r.pressed = nil
 		r.dragging = nil
+		if r.splitDrag != nil {
+			r.splitDrag.cancelDrag()
+			r.splitDrag = nil
+		}
+		if r.colorDrag != nil {
+			r.colorDrag.cancelDrag()
+			r.colorDrag = nil
+		}
+		r.closeColorPopup()
 		r.clearSelectingRich()
 		if r.scrollDrag != nil {
 			r.scrollDrag.cancelDrag()
@@ -276,6 +289,9 @@ func (r *Root) layoutWithDrawing(bounds core.Bounds, d *core.Drawing) {
 	}
 	if r.popupOpen() {
 		r.popup.layout(bounds)
+	}
+	if r.colorPopupOpen() {
+		r.layoutColorPopup(bounds, d)
 	}
 }
 
@@ -401,6 +417,9 @@ func (r *Root) Draw(d *core.Drawing, bounds core.Bounds) {
 		}
 		r.popup.draw(d, bounds)
 	}
+	if r.colorPopupOpen() {
+		r.drawColorPopup(d, bounds)
+	}
 }
 
 // DrawWithViewport renders the UI tree using vp without permanently replacing r.Viewport.
@@ -418,6 +437,39 @@ func (r *Root) DrawWithViewport(d *core.Drawing, vp Viewport) {
 
 type childClipper interface {
 	childClipBounds() (bounds core.Bounds, cornerRadius float32, ok bool)
+}
+
+func pointInClipBounds(b core.Bounds, cornerRadius float32, p core.Point) bool {
+	if !b.Contains(p) {
+		return false
+	}
+	r := cornerRadius
+	if r <= 0 {
+		return true
+	}
+	w, h := float32(b.Size.Width), float32(b.Size.Height)
+	maxR := min(w, h) / 2
+	if r > maxR {
+		r = maxR
+	}
+	x0, y0 := float32(b.Origin.X), float32(b.Origin.Y)
+	x1, y1 := x0+w, y0+h
+	px, py := float32(p.X), float32(p.Y)
+	var cx, cy float32
+	switch {
+	case px < x0+r && py < y0+r:
+		cx, cy = x0+r, y0+r
+	case px > x1-r && py < y0+r:
+		cx, cy = x1-r, y0+r
+	case px < x0+r && py > y1-r:
+		cx, cy = x0+r, y1-r
+	case px > x1-r && py > y1-r:
+		cx, cy = x1-r, y1-r
+	default:
+		return true
+	}
+	dx, dy := px-cx, py-cy
+	return dx*dx+dy*dy <= r*r
 }
 
 type clippedOverlayDrawer interface {
@@ -516,7 +568,7 @@ func (r *Root) StateOf(w Widget) WidgetState {
 	disabled := isDisabled(w)
 	return WidgetState{
 		Hovered:   !disabled && r.hovered == w,
-		Pressed:   !disabled && (r.pressed == w || (r.dragging != nil && Widget(r.dragging) == w)),
+		Pressed:   !disabled && (r.pressed == w || (r.dragging != nil && Widget(r.dragging) == w) || (r.splitDrag != nil && Widget(r.splitDrag) == w) || (r.colorDrag != nil && Widget(r.colorDrag) == w)),
 		Focused:   !disabled && r.hasFocus && r.focused == w,
 		Disabled:  disabled,
 		DropHover: !disabled && r.dragState.Active() && r.dragTargetAccepted && r.dragTargetWidget == w,
@@ -553,6 +605,16 @@ func isDisabled(w Widget) bool {
 		return v.Disabled
 	case *SubViewport3D:
 		return v.Disabled
+	case *SplitContainer:
+		return v.Disabled
+	case *Tree:
+		return v.Disabled
+	case *SpinBox:
+		return v.Disabled
+	case *ColorPicker:
+		return v.Disabled
+	case *ColorButton:
+		return v.Disabled
 	default:
 		return false
 	}
@@ -564,6 +626,107 @@ func (r *Root) oskOpen() bool {
 
 func (r *Root) popupOpen() bool {
 	return r != nil && r.popup != nil
+}
+
+func (r *Root) colorPopupOpen() bool {
+	return r != nil && r.colorPopup != nil && r.colorPopup.open
+}
+
+func (r *Root) openColorPopup(cb *ColorButton) {
+	if r == nil || cb == nil {
+		return
+	}
+	r.closeLocalPopup()
+	r.DismissTooltip()
+	r.CancelDrag()
+	r.clearPointerState()
+	if r.colorPopup != nil && r.colorPopup != cb {
+		r.closeColorPopup()
+	}
+	r.colorPopup = cb
+	cb.open = true
+	if r.bounds.Size.Width > 0 && r.bounds.Size.Height > 0 {
+		r.layoutColorPopup(r.bounds, r.lastDrawing)
+	}
+}
+
+func (r *Root) closeColorPopup() {
+	if r == nil || r.colorPopup == nil {
+		return
+	}
+	cb := r.colorPopup
+	r.colorPopup = nil
+	r.colorPopupBounds = core.Bounds{}
+	if cb.picker != nil {
+		if r.colorDrag == cb.picker {
+			r.colorDrag = nil
+		}
+		cb.picker.cancelDrag()
+		cb.picker.cancelHexEdit()
+	}
+	cb.open = false
+	if r.Child != nil {
+		r.SetFocus(cb)
+	}
+}
+
+func (r *Root) layoutColorPopup(bounds core.Bounds, d *core.Drawing) {
+	if !r.colorPopupOpen() {
+		r.colorPopupBounds = core.Bounds{}
+		return
+	}
+	th := r.themeWithDrawing(d)
+	picker := r.colorPopup.Picker()
+	sz := picker.measure(&th)
+	pw := float32(sz.Width)
+	ph := float32(sz.Height)
+	if pw <= 0 {
+		pw = 240
+	}
+	if ph <= 0 {
+		ph = 220
+	}
+	anchor := r.widgetWindowBounds(r.colorPopup.Bounds())
+	bx, by, bw, bh := sanitizeBounds(bounds)
+	px := float32(anchor.Origin.X)
+	py := float32(anchor.Origin.Y) + float32(anchor.Size.Height) + 4
+	if bh > 0 && py+ph > by+bh {
+		above := float32(anchor.Origin.Y) - ph - 4
+		if above >= by {
+			py = above
+		} else {
+			py = max(by, by+bh-ph)
+		}
+	}
+	if bw > 0 && px+pw > bx+bw {
+		px = max(bx, bx+bw-pw)
+	}
+	if px < bx {
+		px = bx
+	}
+	if py < by {
+		py = by
+	}
+	r.colorPopupBounds = core.Bounds{
+		Origin: core.Point{X: core.Points(px), Y: core.Points(py)},
+		Size:   core.Size{Width: core.Points(pw), Height: core.Points(ph)},
+	}
+	picker.layout(r.colorPopupBounds, &th)
+}
+
+func (r *Root) drawColorPopup(d *core.Drawing, bounds core.Bounds) {
+	if !r.colorPopupOpen() || d == nil {
+		return
+	}
+	r.layoutColorPopup(bounds, d)
+	if r.colorPopupBounds.Size.Width <= 0 || r.colorPopupBounds.Size.Height <= 0 {
+		return
+	}
+	th := r.themeWithDrawing(d)
+	picker := r.colorPopup.Picker()
+	d.Save()
+	picker.draw(d, &th, WidgetState{Focused: true, Pressed: r.colorDrag == picker})
+	d.Restore()
 }
 
 func (r *Root) openLocalPopup(menu Menu, opts MenuOptions, owner Widget, onSelect func(id string)) *popupMenu {
@@ -867,6 +1030,9 @@ func (r *Root) OnWheel(ev core.WheelEvent) bool {
 	if r.popupOpen() {
 		return r.popup.opts.Modal
 	}
+	if r.colorPopupOpen() {
+		return true
+	}
 	if r.oskOpen() {
 		return true
 	}
@@ -904,7 +1070,7 @@ func dispatchWheelAt(w Widget, p core.Point, ev core.WheelEvent) bool {
 	}
 	skipChildren := false
 	if cl, ok := w.(childClipper); ok {
-		if cb, _, want := cl.childClipBounds(); want && !cb.Contains(local) {
+		if cb, cr, want := cl.childClipBounds(); want && !pointInClipBounds(cb, cr, local) {
 			skipChildren = true
 		}
 	}
@@ -926,6 +1092,14 @@ func dispatchWheelAt(w Widget, p core.Point, ev core.WheelEvent) bool {
 			return sc.OnWheel(ev)
 		}
 	case *SubViewport3D:
+		if !sc.Disabled && sc.bounds.Contains(local) {
+			return sc.OnWheel(ev)
+		}
+	case *Tree:
+		if !sc.Disabled && sc.bounds.Contains(local) {
+			return sc.OnWheel(ev)
+		}
+	case *SpinBox:
 		if !sc.Disabled && sc.bounds.Contains(local) {
 			return sc.OnWheel(ev)
 		}
@@ -1013,6 +1187,41 @@ func (r *Root) HandleGamepadButton(btn gamepad.Button) bool {
 			return r.popup.opts.Modal
 		}
 	}
+	if r.colorPopupOpen() {
+		p := r.colorPopup.Picker()
+		switch btn {
+		case gamepad.ButtonDPadUp:
+			return p.adjustActive(0, -1, false)
+		case gamepad.ButtonDPadDown:
+			return p.adjustActive(0, 1, false)
+		case gamepad.ButtonDPadLeft:
+			return p.adjustActive(-1, 0, false)
+		case gamepad.ButtonDPadRight:
+			return p.adjustActive(1, 0, false)
+		case gamepad.ButtonSouth:
+			if p.editingHex {
+				p.commitHexEdit()
+			} else {
+				p.cyclePart(1)
+			}
+			return true
+		case gamepad.ButtonEast:
+			if p.editingHex {
+				p.cancelHexEdit()
+			} else {
+				r.closeColorPopup()
+			}
+			return true
+		case gamepad.ButtonLB:
+			p.cyclePart(-1)
+			return true
+		case gamepad.ButtonRB:
+			p.cyclePart(1)
+			return true
+		default:
+			return true
+		}
+	}
 	if r.oskOpen() {
 		return r.OnScreenKeyboard.HandleGamepadButton(btn)
 	}
@@ -1025,10 +1234,22 @@ func (r *Root) HandleGamepadButton(btn gamepad.Button) bool {
 		if r.tryCustomNav(NavPrevTab) {
 			return true
 		}
+		if r.hasFocus {
+			if cp, ok := r.focused.(*ColorPicker); ok && !cp.Disabled {
+				cp.cyclePart(-1)
+				return true
+			}
+		}
 		return r.handleTabAction(NavPrevTab)
 	case gamepad.ButtonRB:
 		if r.tryCustomNav(NavNextTab) {
 			return true
+		}
+		if r.hasFocus {
+			if cp, ok := r.focused.(*ColorPicker); ok && !cp.Disabled {
+				cp.cyclePart(1)
+				return true
+			}
 		}
 		return r.handleTabAction(NavNextTab)
 	}
@@ -1067,6 +1288,12 @@ func (r *Root) notifyFocusChange(prev, next Widget) {
 	if prevTF, ok := prev.(textInputWidget); ok {
 		prevTF.textFieldState().composition = core.Composition{}
 		prevTF.fireBlur()
+	}
+	if prevSpin, ok := prev.(*SpinBox); ok && prevSpin.editing {
+		prevSpin.commitEdit()
+	}
+	if prevCP, ok := prev.(*ColorPicker); ok && prevCP.editingHex {
+		prevCP.commitHexEdit()
 	}
 	if nextTF, ok := next.(textInputWidget); ok {
 		nextTF.attachRoot(r)
@@ -1191,6 +1418,20 @@ func (r *Root) syncFocusables() {
 	}
 	if r.dragging != nil && !r.isInFocusables(r.dragging) {
 		r.dragging = nil
+	}
+	if r.splitDrag != nil && (!r.isInFocusables(r.splitDrag) || !r.splitDrag.IsDraggable()) {
+		r.splitDrag.cancelDrag()
+		r.splitDrag = nil
+	}
+	if r.colorPopup != nil && !r.isInFocusables(r.colorPopup) {
+		r.closeColorPopup()
+	}
+	if r.colorDrag != nil {
+		inPopup := r.colorPopupOpen() && r.colorPopup.picker == r.colorDrag
+		if !inPopup && !r.isInFocusables(r.colorDrag) {
+			r.colorDrag.cancelDrag()
+			r.colorDrag = nil
+		}
 	}
 	if r.selectingRich != nil && !r.isInteractiveWidget(r.selectingRich) {
 		r.clearSelectingRich()
@@ -1404,6 +1645,16 @@ func (r *Root) MoveFocus(dx, dy int) bool {
 			return true
 		}
 	}
+	if tr, ok := cur.(*Tree); ok {
+		if tr.stepFocus(dx, dy) {
+			return true
+		}
+	}
+	if cp, ok := cur.(*ColorPicker); ok {
+		if cp.adjustActive(float32(dx), float32(dy), false) {
+			return true
+		}
+	}
 	if rl, ok := cur.(*RichLabel); ok && len(rl.Links) > 1 {
 		curLink := rl.focusedLinkIndex()
 		if (dx > 0 || (dx == 0 && dy > 0)) && curLink+1 < len(rl.Links) {
@@ -1435,6 +1686,15 @@ func (r *Root) MoveFocus(dx, dy int) bool {
 func (r *Root) Activate() bool {
 	if r.popupOpen() {
 		return r.popup.handleAction(NavConfirm)
+	}
+	if r.colorPopupOpen() {
+		p := r.colorPopup.Picker()
+		if p.editingHex {
+			p.commitHexEdit()
+		} else {
+			p.cyclePart(1)
+		}
+		return true
 	}
 	if r.oskOpen() {
 		return r.OnScreenKeyboard.HandleAction(NavConfirm)
@@ -1558,6 +1818,34 @@ func activateWidget(w Widget) bool {
 			return false
 		}
 		return v.OnNav(NavConfirm)
+	case *Tree:
+		return v.activateFocused()
+	case *SpinBox:
+		if v.Disabled {
+			return false
+		}
+		if v.editing {
+			v.commitEdit()
+			return true
+		}
+		if v.IsEditable() {
+			v.editing = true
+			v.editBuf = ""
+			return true
+		}
+		return false
+	case *ColorPicker:
+		if v.Disabled {
+			return false
+		}
+		if v.editingHex {
+			v.commitHexEdit()
+			return true
+		}
+		v.cyclePart(1)
+		return true
+	case *ColorButton:
+		return v.toggleOpen()
 	default:
 		return false
 	}
@@ -1591,6 +1879,12 @@ func (r *Root) tryCustomNav(action NavAction) bool {
 // For a Slider, Value moves by delta * step within [Min, Max]. For a Toggle, delta > 0 checks it and delta < 0 unchecks it.
 // For a List, Selected steps by delta clamped to the available items.
 func (r *Root) Adjust(delta float32) bool {
+	if r.colorPopupOpen() {
+		if delta == 0 {
+			return false
+		}
+		return r.colorPopup.Picker().adjustActive(delta, 0, false)
+	}
 	r.syncFocusables()
 	if !r.hasFocus || r.focused == nil || delta == 0 {
 		return false
@@ -1603,6 +1897,32 @@ func (r *Root) Adjust(delta float32) bool {
 		step := v.effectiveStep()
 		v.SetValue(v.Value + delta*step)
 		return true
+	case *SplitContainer:
+		return v.StepSplit(delta)
+	case *SpinBox:
+		if v.Disabled {
+			return false
+		}
+		v.StepBy(float64(delta))
+		return true
+	case *Tree:
+		if v.Disabled {
+			return false
+		}
+		step := int(delta)
+		if step == 0 {
+			if delta > 0 {
+				step = 1
+			} else {
+				step = -1
+			}
+		}
+		return v.stepFocus(0, step)
+	case *ColorPicker:
+		if v.Disabled {
+			return false
+		}
+		return v.adjustActive(delta, 0, false)
 	case *Toggle:
 		if v.Disabled {
 			return false
@@ -1672,6 +1992,18 @@ func (r *Root) OnKeyDown(ev core.KeyEvent) bool {
 		handled := r.popup.onKeyDown(ev)
 		return handled || r.popup.opts.Modal
 	}
+	if r.colorPopupOpen() {
+		p := r.colorPopup.Picker()
+		key := strings.ToLower(strings.TrimSpace(ev.Key))
+		if (key == "escape" || key == "esc") && !p.editingHex {
+			r.closeColorPopup()
+			return true
+		}
+		if p.handleKeyDown(ev) {
+			return true
+		}
+		return true
+	}
 	if r.oskOpen() {
 		return r.OnScreenKeyboard.OnKeyDown(ev)
 	}
@@ -1719,6 +2051,28 @@ func (r *Root) OnKeyDown(ev core.KeyEvent) bool {
 				}
 			}
 		}
+		if sb, ok := r.focused.(*SpinBox); ok && !sb.Disabled {
+			if key == "tab" {
+				if ev.Modifiers.Shift {
+					return r.FocusPrev()
+				}
+				return r.FocusNext()
+			}
+			if sb.handleKeyDown(ev) {
+				return true
+			}
+		}
+		if cp, ok := r.focused.(*ColorPicker); ok && !cp.Disabled {
+			if key == "tab" {
+				if ev.Modifiers.Shift {
+					return r.FocusPrev()
+				}
+				return r.FocusNext()
+			}
+			if cp.handleKeyDown(ev) {
+				return true
+			}
+		}
 	}
 	switch key {
 	case "tab":
@@ -1730,26 +2084,50 @@ func (r *Root) OnKeyDown(ev core.KeyEvent) bool {
 		if r.tryCustomNav(NavUp) {
 			return true
 		}
+		if sc, ok := r.focused.(*SplitContainer); ok && r.hasFocus && sc.Orientation == SplitVertical && sc.IsDraggable() {
+			return sc.StepSplit(-1)
+		}
 		return r.MoveFocus(0, -1)
 	case "down", "arrowdown":
 		if r.tryCustomNav(NavDown) {
 			return true
+		}
+		if sc, ok := r.focused.(*SplitContainer); ok && r.hasFocus && sc.Orientation == SplitVertical && sc.IsDraggable() {
+			return sc.StepSplit(1)
 		}
 		return r.MoveFocus(0, 1)
 	case "left", "arrowleft":
 		if r.tryCustomNav(NavLeft) {
 			return true
 		}
-		if _, ok := r.focused.(*Slider); ok && r.hasFocus {
-			return r.Adjust(-1)
+		if r.hasFocus {
+			switch w := r.focused.(type) {
+			case *Slider:
+				return r.Adjust(-1)
+			case *SpinBox:
+				return r.Adjust(-1)
+			case *SplitContainer:
+				if w.Orientation == SplitHorizontal && w.IsDraggable() {
+					return w.StepSplit(-1)
+				}
+			}
 		}
 		return r.MoveFocus(-1, 0)
 	case "right", "arrowright":
 		if r.tryCustomNav(NavRight) {
 			return true
 		}
-		if _, ok := r.focused.(*Slider); ok && r.hasFocus {
-			return r.Adjust(1)
+		if r.hasFocus {
+			switch w := r.focused.(type) {
+			case *Slider:
+				return r.Adjust(1)
+			case *SpinBox:
+				return r.Adjust(1)
+			case *SplitContainer:
+				if w.Orientation == SplitHorizontal && w.IsDraggable() {
+					return w.StepSplit(1)
+				}
+			}
 		}
 		return r.MoveFocus(1, 0)
 	case "escape", "esc":
@@ -1763,6 +2141,13 @@ func (r *Root) OnKeyDown(ev core.KeyEvent) bool {
 			s.SetValue(minV)
 			return true
 		}
+		if sc, ok := r.focused.(*SplitContainer); ok && r.hasFocus && sc.IsDraggable() {
+			sc.SetSplitRatio(0)
+			return true
+		}
+		if tr, ok := r.focused.(*Tree); ok && r.hasFocus && !tr.Disabled {
+			return tr.jumpEdge(false)
+		}
 		if len(r.focusables) > 0 {
 			return r.SetFocusIndex(0)
 		}
@@ -1773,6 +2158,13 @@ func (r *Root) OnKeyDown(ev core.KeyEvent) bool {
 			s.SetValue(maxV)
 			return true
 		}
+		if sc, ok := r.focused.(*SplitContainer); ok && r.hasFocus && sc.IsDraggable() {
+			sc.SetSplitRatio(1)
+			return true
+		}
+		if tr, ok := r.focused.(*Tree); ok && r.hasFocus && !tr.Disabled {
+			return tr.jumpEdge(true)
+		}
 		if len(r.focusables) > 0 {
 			return r.SetFocusIndex(len(r.focusables) - 1)
 		}
@@ -1780,13 +2172,35 @@ func (r *Root) OnKeyDown(ev core.KeyEvent) bool {
 	case "enter", "return", "space", " ":
 		return r.Activate()
 	case "[", "pageup":
+		if key == "pageup" && r.hasFocus {
+			if tr, ok := r.focused.(*Tree); ok && !tr.Disabled {
+				return tr.pageStep(-1)
+			}
+		}
 		if r.tryCustomNav(NavPrevTab) {
 			return true
 		}
+		if r.hasFocus {
+			if cp, ok := r.focused.(*ColorPicker); ok && !cp.Disabled {
+				cp.cyclePart(-1)
+				return true
+			}
+		}
 		return r.handleTabAction(NavPrevTab)
 	case "]", "pagedown":
+		if key == "pagedown" && r.hasFocus {
+			if tr, ok := r.focused.(*Tree); ok && !tr.Disabled {
+				return tr.pageStep(1)
+			}
+		}
 		if r.tryCustomNav(NavNextTab) {
 			return true
+		}
+		if r.hasFocus {
+			if cp, ok := r.focused.(*ColorPicker); ok && !cp.Disabled {
+				cp.cyclePart(1)
+				return true
+			}
 		}
 		return r.handleTabAction(NavNextTab)
 	case "+", "=":
@@ -1826,6 +2240,12 @@ func clearListHover(w Widget) {
 	if rl, ok := w.(*RichLabel); ok {
 		rl.setHoveredLink(-1)
 	}
+	if tr, ok := w.(*Tree); ok {
+		tr.hoveredRow = -1
+	}
+	if sb, ok := w.(*SpinBox); ok {
+		sb.hoveredPart = spinPartNone
+	}
 }
 
 func clearListPress(w Widget) {
@@ -1834,6 +2254,13 @@ func clearListPress(w Widget) {
 	}
 	if rl, ok := w.(*RichLabel); ok {
 		rl.pressedLinkOne = 0
+	}
+	if tr, ok := w.(*Tree); ok {
+		tr.pressedRow = -1
+		tr.pressedDis = false
+	}
+	if sb, ok := w.(*SpinBox); ok {
+		sb.pressedPart = spinPartNone
 	}
 }
 
@@ -1900,6 +2327,14 @@ func (r *Root) clearPointerState() {
 	r.hovered = nil
 	r.pressed = nil
 	r.dragging = nil
+	if r.splitDrag != nil {
+		r.splitDrag.cancelDrag()
+		r.splitDrag = nil
+	}
+	if r.colorDrag != nil {
+		r.colorDrag.cancelDrag()
+		r.colorDrag = nil
+	}
 	r.clearSelectingRich()
 	if r.scrollDrag != nil {
 		r.scrollDrag.cancelDrag()
@@ -1925,7 +2360,7 @@ func (r *Root) OnPointerCancel() bool {
 		return false
 	}
 	hadDrag := r.dragState.Active() || r.dragState.Pending()
-	had := r.pressed != nil || r.dragging != nil || r.selectingRich != nil || r.scrollDrag != nil || r.scrollBoxDrag != nil || r.capturedCustom != nil || r.capturedViewport != nil || r.hasActiveTouch || hadDrag
+	had := r.pressed != nil || r.dragging != nil || r.splitDrag != nil || r.colorDrag != nil || r.selectingRich != nil || r.scrollDrag != nil || r.scrollBoxDrag != nil || r.capturedCustom != nil || r.capturedViewport != nil || r.hasActiveTouch || hadDrag
 	r.hasActiveTouch = false
 	r.touchLongPressed = false
 	r.touchLongPressChecked = false
@@ -2005,7 +2440,7 @@ func hitTestCollect(w Widget, p core.Point, pass *[]passHit) (Widget, core.Point
 	children := w.childWidgets()
 	skipChildren := false
 	if cl, ok := w.(childClipper); ok {
-		if cb, _, want := cl.childClipBounds(); want && !cb.Contains(local) {
+		if cb, cr, want := cl.childClipBounds(); want && !pointInClipBounds(cb, cr, local) {
 			skipChildren = true
 		}
 	}
@@ -2081,6 +2516,14 @@ func (r *Root) OnPointerMove(p core.Point) bool {
 		handled := r.popup.onPointerMove(p)
 		return handled || r.popup.opts.Modal
 	}
+	if r.colorPopupOpen() {
+		picker := r.colorPopup.Picker()
+		if r.colorDrag == picker {
+			picker.updateDrag(p)
+			return true
+		}
+		return r.colorPopupBounds.Contains(p)
+	}
 	if r.oskOpen() {
 		return r.OnScreenKeyboard.OnPointerMove(p)
 	}
@@ -2093,6 +2536,20 @@ func (r *Root) OnPointerMove(p core.Point) bool {
 		r.hovered = r.dragging
 		if pt, mapped := mapPointToWidget(r.Child, r.dragging, vp); mapped {
 			r.dragging.setFromX(float32(pt.X))
+		}
+		return true
+	}
+	if r.splitDrag != nil {
+		r.hovered = r.splitDrag
+		if pt, mapped := mapPointToWidget(r.Child, r.splitDrag, vp); mapped {
+			r.splitDrag.updateDrag(pt)
+		}
+		return true
+	}
+	if r.colorDrag != nil {
+		r.hovered = r.colorDrag
+		if pt, mapped := mapPointToWidget(r.Child, r.colorDrag, vp); mapped {
+			r.colorDrag.updateDrag(pt)
 		}
 		return true
 	}
@@ -2175,6 +2632,13 @@ func (r *Root) OnPointerMove(p core.Point) bool {
 	if rl, isRich := hit.(*RichLabel); isRich {
 		rl.setHoveredLink(rl.LinkAt(localPt))
 	}
+	if tr, isTree := hit.(*Tree); isTree {
+		idx, _ := tr.rowIndexAt(localPt)
+		tr.hoveredRow = idx
+	}
+	if sb, isSpin := hit.(*SpinBox); isSpin {
+		sb.handlePointerMove(localPt)
+	}
 	if c, isCustom := hit.(*Custom); isCustom && !c.Disabled && c.Impl != nil {
 		if ph, ok := c.Impl.(PointerHandler); ok {
 			local := c.localPoint(localPt)
@@ -2203,6 +2667,17 @@ func (r *Root) OnPointerDown(p core.Point) bool {
 			return true
 		}
 	}
+	if r.colorPopupOpen() {
+		picker := r.colorPopup.Picker()
+		if r.colorPopupBounds.Contains(p) {
+			if picker.beginPointer(p) {
+				r.colorDrag = picker
+			}
+			return true
+		}
+		r.closeColorPopup()
+		return true
+	}
 	if r.oskOpen() {
 		return r.OnScreenKeyboard.OnPointerDown(p)
 	}
@@ -2215,6 +2690,14 @@ func (r *Root) OnPointerDown(p core.Point) bool {
 	r.cancelCustomPointer()
 	clearListPress(r.pressed)
 	r.clearSelectingRich()
+	if r.splitDrag != nil {
+		r.splitDrag.cancelDrag()
+		r.splitDrag = nil
+	}
+	if r.colorDrag != nil {
+		r.colorDrag.cancelDrag()
+		r.colorDrag = nil
+	}
 	if r.scrollDrag != nil {
 		r.scrollDrag.cancelDrag()
 		r.scrollDrag = nil
@@ -2351,6 +2834,34 @@ func (r *Root) OnPointerDown(p core.Point) bool {
 	case *Slider:
 		r.dragging = w
 		w.setFromX(float32(localPt.X))
+	case *SplitContainer:
+		if w.beginDrag(localPt) {
+			r.splitDrag = w
+			if r.scrollDrag != nil {
+				r.scrollDrag.cancelDrag()
+				r.scrollDrag = nil
+			}
+			if r.scrollBoxDrag != nil {
+				r.scrollBoxDrag.cancelDrag()
+				r.scrollBoxDrag = nil
+			}
+		}
+	case *ColorPicker:
+		if w.beginPointer(localPt) {
+			r.colorDrag = w
+			if r.scrollDrag != nil {
+				r.scrollDrag.cancelDrag()
+				r.scrollDrag = nil
+			}
+			if r.scrollBoxDrag != nil {
+				r.scrollBoxDrag.cancelDrag()
+				r.scrollBoxDrag = nil
+			}
+		}
+	case *Tree:
+		w.handlePointerDown(localPt)
+	case *SpinBox:
+		w.handlePointerDown(localPt)
 	case *List:
 		if idx := w.ItemAt(localPt); idx >= 0 {
 			w.hoveredOne = idx + 1
@@ -2390,6 +2901,16 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 		handled := r.popup.onPointerUp(p)
 		return handled || r.popup.opts.Modal
 	}
+	if r.colorPopupOpen() {
+		picker := r.colorPopup.Picker()
+		if r.colorDrag == picker {
+			picker.updateDrag(p)
+			picker.cancelDrag()
+			r.colorDrag = nil
+			return true
+		}
+		return r.colorPopupBounds.Contains(p)
+	}
 	if r.oskOpen() {
 		return r.OnScreenKeyboard.OnPointerUp(p)
 	}
@@ -2399,6 +2920,14 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 		r.cancelCustomPointer()
 		r.pressed = nil
 		r.dragging = nil
+		if r.splitDrag != nil {
+			r.splitDrag.cancelDrag()
+			r.splitDrag = nil
+		}
+		if r.colorDrag != nil {
+			r.colorDrag.cancelDrag()
+			r.colorDrag = nil
+		}
 		r.clearSelectingRich()
 		r.scrollDrag = nil
 		r.scrollBoxDrag = nil
@@ -2420,6 +2949,8 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 	}
 	wasPressed := r.pressed
 	wasDragging := r.dragging
+	wasSplitDrag := r.splitDrag
+	wasColorDrag := r.colorDrag
 	wasSelectingRich := r.selectingRich
 	wasScrollDrag := r.scrollDrag
 	wasScrollBoxDrag := r.scrollBoxDrag
@@ -2437,11 +2968,57 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 	}
 	r.pressed = nil
 	r.dragging = nil
+	r.splitDrag = nil
+	r.colorDrag = nil
 	r.selectingRich = nil
 	r.scrollDrag = nil
 	r.scrollBoxDrag = nil
 	r.capturedCustom = nil
 	r.capturedViewport = nil
+
+	if wasSplitDrag != nil {
+		if pt, mapped := mapPointToWidget(r.Child, wasSplitDrag, vp); mapped {
+			wasSplitDrag.updateDrag(pt)
+		}
+		wasSplitDrag.cancelDrag()
+		if !ok {
+			clearListHover(r.hovered)
+			r.hovered = nil
+		} else {
+			hit, _, pass := r.hitTestWithPass(vp)
+			hovered := hit
+			if hovered == nil && len(pass) > 0 {
+				hovered = pass[0].widget
+			}
+			if r.hovered != hovered {
+				clearListHover(r.hovered)
+			}
+			r.hovered = hovered
+		}
+		return true
+	}
+
+	if wasColorDrag != nil {
+		if pt, mapped := mapPointToWidget(r.Child, wasColorDrag, vp); mapped {
+			wasColorDrag.updateDrag(pt)
+		}
+		wasColorDrag.cancelDrag()
+		if !ok {
+			clearListHover(r.hovered)
+			r.hovered = nil
+		} else {
+			hit, _, pass := r.hitTestWithPass(vp)
+			hovered := hit
+			if hovered == nil && len(pass) > 0 {
+				hovered = pass[0].widget
+			}
+			if r.hovered != hovered {
+				clearListHover(r.hovered)
+			}
+			r.hovered = hovered
+		}
+		return true
+	}
 
 	if wasSelectingRich != nil {
 		selPt := vp
@@ -2642,6 +3219,13 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 	if rl, isRich := hit.(*RichLabel); isRich {
 		rl.setHoveredLink(rl.LinkAt(localPt))
 	}
+	if tr, isTree := hit.(*Tree); isTree {
+		idx, _ := tr.rowIndexAt(localPt)
+		tr.hoveredRow = idx
+	}
+	if sb, isSpin := hit.(*SpinBox); isSpin {
+		sb.handlePointerMove(localPt)
+	}
 
 	if wasDragging != nil {
 		if pt, mapped := mapPointToWidget(r.Child, wasDragging, vp); mapped {
@@ -2672,9 +3256,21 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 			}
 			return true
 		}
+		if tr, isTree := wasPressed.(*Tree); isTree {
+			tr.handlePointerUp(localPt)
+			return true
+		}
+		if sb, isSpin := wasPressed.(*SpinBox); isSpin {
+			sb.handlePointerUp(localPt)
+			return true
+		}
+		if _, isCP := wasPressed.(*ColorPicker); isCP {
+			return true
+		}
 		activateWidget(wasPressed)
 		return true
 	}
+	clearListPress(wasPressed)
 	if c, isCustom := wasPressed.(*Custom); isCustom {
 		r.cancelCustomTarget(c)
 	}
@@ -2692,6 +3288,19 @@ func (r *Root) OnPress(ev core.PressEvent) bool {
 		if modal {
 			return true
 		}
+	}
+	if r.colorPopupOpen() {
+		if ev.Keyboard {
+			return r.Activate()
+		}
+		picker := r.colorPopup.Picker()
+		if r.colorPopupBounds.Contains(ev.Position) {
+			picker.beginPointer(ev.Position)
+			picker.cancelDrag()
+			return true
+		}
+		r.closeColorPopup()
+		return true
 	}
 	if r.oskOpen() {
 		return r.OnScreenKeyboard.OnPress(ev)
@@ -2758,6 +3367,20 @@ func (r *Root) OnPress(ev core.PressEvent) bool {
 	switch w := hit.(type) {
 	case *Slider:
 		w.setFromX(float32(localPt.X))
+		return true
+	case *Tree:
+		w.handlePointerDown(localPt)
+		w.handlePointerUp(localPt)
+		return true
+	case *SpinBox:
+		w.handlePointerDown(localPt)
+		w.handlePointerUp(localPt)
+		return true
+	case *ColorPicker:
+		w.beginPointer(localPt)
+		w.cancelDrag()
+		return true
+	case *SplitContainer:
 		return true
 	case *List:
 		if idx := w.ItemAt(localPt); idx >= 0 {

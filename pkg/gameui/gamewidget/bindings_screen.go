@@ -66,6 +66,8 @@ func applyBindingValue(rec *builtNodeRecord, property string, value any) {
 			x.Text = valueText
 		case *TouchButton:
 			x.Text = valueText
+		case *ColorButton:
+			x.Text = valueText
 		}
 	case "visible":
 		if visible, ok := value.(bool); ok {
@@ -88,6 +90,8 @@ func applyBindingValue(rec *builtNodeRecord, property string, value any) {
 				x.Value = n
 			case *Slider:
 				x.SetValue(n)
+			case *SpinBox:
+				x.SetValue(float64(n))
 			}
 		}
 	case "enabled":
@@ -158,6 +162,16 @@ func setWidgetDisabled(w Widget, disabled bool) {
 	case *TextArea:
 		x.Disabled = disabled
 	case *SubViewport3D:
+		x.Disabled = disabled
+	case *SplitContainer:
+		x.Disabled = disabled
+	case *Tree:
+		x.Disabled = disabled
+	case *SpinBox:
+		x.Disabled = disabled
+	case *ColorPicker:
+		x.Disabled = disabled
+	case *ColorButton:
 		x.Disabled = disabled
 	}
 }

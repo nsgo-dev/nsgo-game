@@ -737,6 +737,8 @@ func (s *BuiltScreen) applyNodeStateFields(targetID string, mask overrideFieldMa
 			w.Label = txt
 		case *Toggle:
 			w.Label = txt
+		case *ColorButton:
+			w.Text = txt
 		}
 	}
 
@@ -797,6 +799,12 @@ func (s *BuiltScreen) applyNodeStateFields(targetID string, mask overrideFieldMa
 		case *Tabs:
 			w.Variation = variation
 		case *ScreenCanvas:
+			w.Variation = variation
+		case *SplitContainer:
+			w.Variation = variation
+		case *SpinBox:
+			w.Variation = variation
+		case *ColorButton:
 			w.Variation = variation
 		}
 	}
@@ -882,6 +890,10 @@ func applyWidgetTextColor(rec *builtNodeRecord, col core.Color) {
 		w.TextColor = col
 	case *Toggle:
 		w.TextColor = col
+	case *SpinBox:
+		w.TextColor = col
+	case *ColorButton:
+		w.TextColor = col
 	case *HBox:
 		for _, pr := range rec.nodePrompts {
 			if pr.text != nil {
@@ -948,6 +960,12 @@ func applyWidgetBackground(rec *builtNodeRecord, col core.Color) {
 		w.Background = col
 	case *SubViewport3D:
 		w.Background = col
+	case *SplitContainer:
+		w.Background = col
+	case *SpinBox:
+		w.Background = col
+	case *ColorButton:
+		w.Color = col
 	}
 }
 
@@ -1057,6 +1075,15 @@ func setWidgetSize(w Widget, width, height float32) {
 		v.Width = width
 		v.Height = height
 	case *SubViewport3D:
+		v.Width = width
+		v.Height = height
+	case *SplitContainer:
+		v.Width = width
+		v.Height = height
+	case *SpinBox:
+		v.Width = width
+		v.Height = height
+	case *ColorButton:
 		v.Width = width
 		v.Height = height
 	}

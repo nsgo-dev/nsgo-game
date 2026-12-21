@@ -93,6 +93,15 @@ type CaptionPreviewLine = gamewidget.CaptionPreviewLine
 // CaptionPreviewState is [gamewidget.CaptionPreviewState].
 type CaptionPreviewState = gamewidget.CaptionPreviewState
 
+// ColorButton is [gamewidget.ColorButton].
+type ColorButton = gamewidget.ColorButton
+
+// ColorPicker is [gamewidget.ColorPicker].
+type ColorPicker = gamewidget.ColorPicker
+
+// ColorPickerPart is [gamewidget.ColorPickerPart].
+type ColorPickerPart = gamewidget.ColorPickerPart
+
 // ColorRect is [gamewidget.ColorRect].
 type ColorRect = gamewidget.ColorRect
 
@@ -489,6 +498,15 @@ type Spacer = gamewidget.Spacer
 // SpatialNavigator is [gamewidget.SpatialNavigator].
 type SpatialNavigator = gamewidget.SpatialNavigator
 
+// SpinBox is [gamewidget.SpinBox].
+type SpinBox = gamewidget.SpinBox
+
+// SplitContainer is [gamewidget.SplitContainer].
+type SplitContainer = gamewidget.SplitContainer
+
+// SplitOrientation is [gamewidget.SplitOrientation].
+type SplitOrientation = gamewidget.SplitOrientation
+
 // SpriteRow is [gamewidget.SpriteRow].
 type SpriteRow = gamewidget.SpriteRow
 
@@ -599,6 +617,12 @@ type TouchStick = gamewidget.TouchStick
 
 // Transform is [gamewidget.Transform].
 type Transform = gamewidget.Transform
+
+// Tree is [gamewidget.Tree].
+type Tree = gamewidget.Tree
+
+// TreeItem is [gamewidget.TreeItem].
+type TreeItem = gamewidget.TreeItem
 
 // UIMaterial is [gamewidget.UIMaterial].
 type UIMaterial = gamewidget.UIMaterial
@@ -783,6 +807,21 @@ const ChinaHealthAdvisoryText = gamewidget.ChinaHealthAdvisoryText
 // ChinaHealthAdvisoryTitle is [gamewidget.ChinaHealthAdvisoryTitle].
 const ChinaHealthAdvisoryTitle = gamewidget.ChinaHealthAdvisoryTitle
 
+// ColorPartAlpha is [gamewidget.ColorPartAlpha].
+const ColorPartAlpha = gamewidget.ColorPartAlpha
+
+// ColorPartHex is [gamewidget.ColorPartHex].
+const ColorPartHex = gamewidget.ColorPartHex
+
+// ColorPartHue is [gamewidget.ColorPartHue].
+const ColorPartHue = gamewidget.ColorPartHue
+
+// ColorPartPresets is [gamewidget.ColorPartPresets].
+const ColorPartPresets = gamewidget.ColorPartPresets
+
+// ColorPartSV is [gamewidget.ColorPartSV].
+const ColorPartSV = gamewidget.ColorPartSV
+
 // ConflictClear is [gamewidget.ConflictClear].
 const ConflictClear = gamewidget.ConflictClear
 
@@ -924,6 +963,15 @@ const FirstLaunchSettingsKey = gamewidget.FirstLaunchSettingsKey
 // Horizontal is [gamewidget.Horizontal].
 const Horizontal = gamewidget.Horizontal
 
+// ImageScaleKeepAspect is [gamewidget.ImageScaleKeepAspect].
+const ImageScaleKeepAspect = gamewidget.ImageScaleKeepAspect
+
+// ImageScaleKeepAspectCentered is [gamewidget.ImageScaleKeepAspectCentered].
+const ImageScaleKeepAspectCentered = gamewidget.ImageScaleKeepAspectCentered
+
+// ImageScaleKeepAspectCovered is [gamewidget.ImageScaleKeepAspectCovered].
+const ImageScaleKeepAspectCovered = gamewidget.ImageScaleKeepAspectCovered
+
 // ImageScaleNineSlice is [gamewidget.ImageScaleNineSlice].
 const ImageScaleNineSlice = gamewidget.ImageScaleNineSlice
 
@@ -1059,6 +1107,9 @@ const NodeAspectBox = gamewidget.NodeAspectBox
 // NodeButton is [gamewidget.NodeButton].
 const NodeButton = gamewidget.NodeButton
 
+// NodeColorButton is [gamewidget.NodeColorButton].
+const NodeColorButton = gamewidget.NodeColorButton
+
 // NodeColorRect is [gamewidget.NodeColorRect].
 const NodeColorRect = gamewidget.NodeColorRect
 
@@ -1109,6 +1160,12 @@ const NodeScroll = gamewidget.NodeScroll
 
 // NodeSlider is [gamewidget.NodeSlider].
 const NodeSlider = gamewidget.NodeSlider
+
+// NodeSpinBox is [gamewidget.NodeSpinBox].
+const NodeSpinBox = gamewidget.NodeSpinBox
+
+// NodeSplitContainer is [gamewidget.NodeSplitContainer].
+const NodeSplitContainer = gamewidget.NodeSplitContainer
 
 // NodeSpriteRow is [gamewidget.NodeSpriteRow].
 const NodeSpriteRow = gamewidget.NodeSpriteRow
@@ -1230,6 +1287,9 @@ const PresetRadialCooldownGlow = gamewidget.PresetRadialCooldownGlow
 // PresetSheenSweep is [gamewidget.PresetSheenSweep].
 const PresetSheenSweep = gamewidget.PresetSheenSweep
 
+// ScaleExpand is [gamewidget.ScaleExpand].
+const ScaleExpand = gamewidget.ScaleExpand
+
 // ScaleFill is [gamewidget.ScaleFill].
 const ScaleFill = gamewidget.ScaleFill
 
@@ -1268,6 +1328,9 @@ const ScreenOrientationLandscape = gamewidget.ScreenOrientationLandscape
 
 // ScreenOrientationPortrait is [gamewidget.ScreenOrientationPortrait].
 const ScreenOrientationPortrait = gamewidget.ScreenOrientationPortrait
+
+// ScreenScaleExpand is [gamewidget.ScreenScaleExpand].
+const ScreenScaleExpand = gamewidget.ScreenScaleExpand
 
 // ScreenScaleFill is [gamewidget.ScreenScaleFill].
 const ScreenScaleFill = gamewidget.ScreenScaleFill
@@ -1353,6 +1416,12 @@ const SizeFitText = gamewidget.SizeFitText
 
 // SizeFixed is [gamewidget.SizeFixed].
 const SizeFixed = gamewidget.SizeFixed
+
+// SplitHorizontal is [gamewidget.SplitHorizontal].
+const SplitHorizontal = gamewidget.SplitHorizontal
+
+// SplitVertical is [gamewidget.SplitVertical].
+const SplitVertical = gamewidget.SplitVertical
 
 // StyleBoxFlat is [gamewidget.StyleBoxFlat].
 const StyleBoxFlat = gamewidget.StyleBoxFlat
@@ -1473,6 +1542,11 @@ func ApplySettingsResolution(v *screen.Video, s save.Settings, resolutions ...ga
 // BitmapFontMeasurer calls [gamewidget.BitmapFontMeasurer].
 func BitmapFontMeasurer(font *text.Font) gamewidget.TextMeasurer {
 	return gamewidget.BitmapFontMeasurer(font)
+}
+
+// Bool calls [gamewidget.Bool].
+func Bool(v bool) *bool {
+	return gamewidget.Bool(v)
 }
 
 // BuildScreen calls [gamewidget.BuildScreen].
@@ -1740,6 +1814,16 @@ func NewCanvasQuitConfirmation(opts gamewidget.CanvasQuitConfirmationOptions) *g
 	return gamewidget.NewCanvasQuitConfirmation(opts)
 }
 
+// NewColorButton calls [gamewidget.NewColorButton].
+func NewColorButton(initial core.Color) *gamewidget.ColorButton {
+	return gamewidget.NewColorButton(initial)
+}
+
+// NewColorPicker calls [gamewidget.NewColorPicker].
+func NewColorPicker(initial core.Color) *gamewidget.ColorPicker {
+	return gamewidget.NewColorPicker(initial)
+}
+
 // NewConsentScreen calls [gamewidget.NewConsentScreen].
 func NewConsentScreen(cfg gamewidget.ConsentScreenConfig) *gamewidget.ConsentScreen {
 	return gamewidget.NewConsentScreen(cfg)
@@ -1803,6 +1887,21 @@ func NewShaderMaterial(program *core.ShaderProgram, uniforms core.Uniforms, imag
 // NewSpatialNavigator calls [gamewidget.NewSpatialNavigator].
 func NewSpatialNavigator(root *gamewidget.Root) *gamewidget.SpatialNavigator {
 	return gamewidget.NewSpatialNavigator(root)
+}
+
+// NewSpinBox calls [gamewidget.NewSpinBox].
+func NewSpinBox(minVal float64, maxVal float64, step float64) *gamewidget.SpinBox {
+	return gamewidget.NewSpinBox(minVal, maxVal, step)
+}
+
+// NewSplitContainer calls [gamewidget.NewSplitContainer].
+func NewSplitContainer(orientation gamewidget.SplitOrientation, first gamewidget.Widget, second gamewidget.Widget) *gamewidget.SplitContainer {
+	return gamewidget.NewSplitContainer(orientation, first, second)
+}
+
+// NewTree calls [gamewidget.NewTree].
+func NewTree(items ...*gamewidget.TreeItem) *gamewidget.Tree {
+	return gamewidget.NewTree(items...)
 }
 
 // NewViewport calls [gamewidget.NewViewport].
@@ -1913,6 +2012,11 @@ func ParseScrollbarVisibility(s string) (gamewidget.ScrollbarVisibility, bool) {
 // ParseSettingsResolution calls [gamewidget.ParseSettingsResolution].
 func ParseSettingsResolution(id string) (int, int, bool) {
 	return gamewidget.ParseSettingsResolution(id)
+}
+
+// ParseSplitOrientation calls [gamewidget.ParseSplitOrientation].
+func ParseSplitOrientation(s string) (gamewidget.SplitOrientation, bool) {
+	return gamewidget.ParseSplitOrientation(s)
 }
 
 // ParseToggleStyle calls [gamewidget.ParseToggleStyle].

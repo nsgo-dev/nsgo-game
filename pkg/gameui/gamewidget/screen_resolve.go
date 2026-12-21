@@ -348,8 +348,8 @@ func validateScreenOverrideForType(nodeID, targetID string, effType ScreenNodeTy
 			return loaderr.Errorf(ovPath(rf.name), fmt.Sprintf("remove %s; only image_progress, progress_bar, and slider nodes support %s", rf.name, rf.name), "gameui: node %q override %q of type %q does not support %s", nodeID, targetID, effType, rf.name)
 		}
 	}
-	if ov.Step != nil && effType != NodeSlider {
-		return loaderr.Errorf(ovPath("step"), "remove step; only slider nodes support step", "gameui: node %q override %q of type %q does not support step", nodeID, targetID, effType)
+	if ov.Step != nil && effType != NodeSlider && effType != NodeSpinBox {
+		return loaderr.Errorf(ovPath("step"), "remove step; only slider and spin_box nodes support step", "gameui: node %q override %q of type %q does not support step", nodeID, targetID, effType)
 	}
 	if ov.Variation != nil && !nodeSupportsVariation(effType) {
 		return loaderr.Errorf(ovPath("variation"), "remove variation; only styled widget and container nodes support variation", "gameui: node %q override %q of type %q does not support variation", nodeID, targetID, effType)
@@ -431,6 +431,9 @@ func validateScreenOverrideForType(nodeID, targetID string, effType ScreenNodeTy
 				return loaderr.Errorf(ovPath(vf.name), fmt.Sprintf("remove %s; only viewport3d nodes support %s", vf.name, vf.name), "gameui: node %q override %q of type %q does not support %s", nodeID, targetID, effType, vf.name)
 			}
 		}
+	}
+	if ov.ClipContents != nil && !nodeSupportsClipContents(effType) {
+		return loaderr.Errorf(ovPath("clipContents"), "remove clipContents; only vbox, hbox, grid, flow, container, and split_container nodes support clipContents", "gameui: node %q override %q of type %q does not support clipContents", nodeID, targetID, effType)
 	}
 	return nil
 }
@@ -615,6 +618,9 @@ func (ov *ScreenNodeOverride) applyTo(n *ScreenNodeDoc) {
 	}
 	if ov.TransparentBackground != nil {
 		n.TransparentBackground = *ov.TransparentBackground
+	}
+	if ov.ClipContents != nil {
+		n.ClipContents = *ov.ClipContents
 	}
 	if ov.MSAA != nil {
 		n.MSAA = *ov.MSAA

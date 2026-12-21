@@ -36,19 +36,21 @@ func ParseJustify(s string) (Justify, bool) {
 // Vertical wraps into columns), breaking onto a new line whenever the next child would exceed
 // the available main-axis space.
 type Flow struct {
-	Children     []Widget
-	Direction    ScrollDirection
-	Spacing      float32
-	LineSpacing  float32
-	Justify      Justify
-	Align        Align
-	Padding      core.Edges
-	Width        float32
-	Height       float32
-	MinWidth     float32
-	MinHeight    float32
-	Flex         float32
-	Hidden       bool
+	Children    []Widget
+	Direction   ScrollDirection
+	Spacing     float32
+	LineSpacing float32
+	Justify     Justify
+	Align       Align
+	Padding     core.Edges
+	Width       float32
+	Height      float32
+	MinWidth    float32
+	MinHeight   float32
+	Flex        float32
+	Hidden      bool
+	// ClipContents clips child drawing and pointer hit-testing to the flow container's bounds.
+	ClipContents bool
 	Background   core.Color
 	Border       core.Color
 	CornerRadius float32
@@ -67,7 +69,21 @@ type Flow struct {
 	Drag          *DragSource
 	Drop          *DropTarget
 
-	bounds core.Bounds
+	bounds            core.Bounds
+	themeCornerRadius float32
+}
+
+func (f *Flow) childClipBounds() (core.Bounds, float32, bool) {
+	if !f.ClipContents || f.bounds.Size.Width <= 0 || f.bounds.Size.Height <= 0 {
+		return core.Bounds{}, 0, false
+	}
+	var r float32
+	if f.CornerRadius > 0 {
+		r = f.CornerRadius
+	} else if f.CornerRadius == 0 && (f.Background != 0 || f.Border != 0 || f.Backdrop.Active()) {
+		r = max(0, f.themeCornerRadius)
+	}
+	return f.bounds, r, true
 }
 
 // Bounds returns the flow container's laid-out rectangle.
@@ -253,6 +269,11 @@ func (f *Flow) widthForHeight(height float32, theme *Theme) float32 {
 
 func (f *Flow) layout(bounds core.Bounds, theme *Theme) {
 	f.bounds = bounds
+	if theme != nil {
+		f.themeCornerRadius = theme.CornerRadius
+	} else {
+		f.themeCornerRadius = 0
+	}
 	bx, by, bw, bh := sanitizeBounds(bounds)
 	padL := nonNegFinite32(float32(f.Padding.Left))
 	padR := nonNegFinite32(float32(f.Padding.Right))

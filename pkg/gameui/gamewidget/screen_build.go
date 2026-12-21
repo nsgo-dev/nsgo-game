@@ -437,12 +437,15 @@ func (s *BuiltScreen) SetValue(id string, v float32) bool {
 	case *Slider:
 		w.SetValue(v)
 		return true
+	case *SpinBox:
+		w.SetValue(float64(v))
+		return true
 	default:
 		return false
 	}
 }
 
-// Value returns the current value of a progress_bar, image_progress, or slider node with id.
+// Value returns the current value of a progress_bar, image_progress, slider, or spin_box node with id.
 func (s *BuiltScreen) Value(id string) (float32, bool) {
 	if s == nil {
 		return 0, false
@@ -454,6 +457,8 @@ func (s *BuiltScreen) Value(id string) (float32, bool) {
 		return w.Value, true
 	case *Slider:
 		return w.Value, true
+	case *SpinBox:
+		return float32(w.clampedValue()), true
 	default:
 		return 0, false
 	}
@@ -686,6 +691,8 @@ func (s *BuiltScreen) SetTextLookup(fn func(key string) string) {
 			w.Label = txt
 		case *Toggle:
 			w.Label = txt
+		case *ColorButton:
+			w.Text = txt
 		}
 	}
 }
@@ -1011,17 +1018,18 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 		switch n.Type {
 		case NodeVBox:
 			box := &VBox{
-				Spacing:   n.Spacing,
-				Padding:   pad,
-				Variation: n.Variation,
-				Width:     width,
-				Height:    n.Height,
-				Hidden:    hidden,
-				Children:  make([]Widget, 0, len(n.Children)),
+				Spacing:            n.Spacing,
+				Padding:            pad,
+				Variation:          n.Variation,
+				Width:              width,
+				Height:             n.Height,
+				Hidden:             hidden,
+				ClipContents:       n.ClipContents,
+				screenCornerRadius: n.CornerRadius,
+				Children:           make([]Widget, 0, len(n.Children)),
 			}
 			if n.Material != nil || n.Backdrop != nil {
 				box.screenBG = bgColor
-				box.screenCornerRadius = n.CornerRadius
 			} else if bgColor != 0 {
 				cr := n.CornerRadius
 				box.DrawBackground = func(d *core.Drawing, b core.Bounds) {
@@ -1039,17 +1047,18 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 
 		case NodeHBox:
 			box := &HBox{
-				Spacing:   n.Spacing,
-				Padding:   pad,
-				Variation: n.Variation,
-				Width:     width,
-				Height:    n.Height,
-				Hidden:    hidden,
-				Children:  make([]Widget, 0, len(n.Children)),
+				Spacing:            n.Spacing,
+				Padding:            pad,
+				Variation:          n.Variation,
+				Width:              width,
+				Height:             n.Height,
+				Hidden:             hidden,
+				ClipContents:       n.ClipContents,
+				screenCornerRadius: n.CornerRadius,
+				Children:           make([]Widget, 0, len(n.Children)),
 			}
 			if n.Material != nil || n.Backdrop != nil {
 				box.screenBG = bgColor
-				box.screenCornerRadius = n.CornerRadius
 			} else if bgColor != 0 {
 				cr := n.CornerRadius
 				box.DrawBackground = func(d *core.Drawing, b core.Bounds) {
@@ -1075,6 +1084,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Width:        width,
 				Height:       n.Height,
 				Hidden:       hidden,
+				ClipContents: n.ClipContents,
 				Background:   bgColor,
 				CornerRadius: n.CornerRadius,
 				Variation:    n.Variation,
@@ -1104,6 +1114,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Width:        width,
 				Height:       n.Height,
 				Hidden:       hidden,
+				ClipContents: n.ClipContents,
 				Background:   bgColor,
 				CornerRadius: n.CornerRadius,
 				Variation:    n.Variation,
@@ -1212,6 +1223,48 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 			tb.Refresh()
 			w = tb
 
+		case NodeSplitContainer:
+			orient := SplitHorizontal
+			if n.Direction != "" {
+				orient, _ = ParseSplitOrientation(n.Direction)
+			}
+			var first, second Widget
+			if len(n.Children) > 0 {
+				cw, err := buildNode(n.Children[0], effClasses, nil, -1)
+				if err != nil {
+					return nil, err
+				}
+				first = cw
+			}
+			if len(n.Children) > 1 {
+				cw, err := buildNode(n.Children[1], effClasses, nil, -1)
+				if err != nil {
+					return nil, err
+				}
+				second = cw
+			}
+			sc := &SplitContainer{
+				First:        first,
+				Second:       second,
+				Orientation:  orient,
+				SplitRatio:   n.SplitRatio,
+				MinFirst:     n.MinFirst,
+				MinSecond:    n.MinSecond,
+				GrabberWidth: n.GrabberWidth,
+				Draggable:    clonePtrVal(n.Draggable),
+				Collapsed:    n.Collapsed,
+				ClipContents: n.ClipContents,
+				Padding:      pad,
+				FocusOrder:   n.FocusOrder,
+				Width:        width,
+				Height:       n.Height,
+				Hidden:       hidden,
+				Background:   bgColor,
+				CornerRadius: n.CornerRadius,
+				Variation:    n.Variation,
+			}
+			w = sc
+
 		case NodeContainer:
 			sub := &ScreenCanvas{
 				Background:   bgColor,
@@ -1220,6 +1273,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Width:        width,
 				Height:       n.Height,
 				Hidden:       hidden,
+				ClipContents: n.ClipContents,
 				Items:        make([]AnchoredItem, 0, len(n.Children)),
 			}
 			for _, ch := range n.Children {
@@ -1483,6 +1537,54 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Effects:      textFX,
 				TextColor:    textColor,
 				Background:   bgColor,
+				FocusOrder:   n.FocusOrder,
+				TouchHitSize: n.TouchHitSize,
+				Width:        width,
+				Height:       n.Height,
+				Hidden:       hidden,
+			}
+
+		case NodeSpinBox:
+			var onChange func(float64)
+			if fn := opts.OnChange[n.ID]; fn != nil {
+				onChange = func(v float64) { fn(float32(v)) }
+			}
+			w = &SpinBox{
+				Value:        float64(n.Value),
+				Min:          float64(n.Min),
+				Max:          float64(n.Max),
+				Step:         float64(n.Step),
+				Precision:    n.Precision,
+				Prefix:       n.Prefix,
+				Suffix:       n.Suffix,
+				Editable:     clonePtrVal(n.Editable),
+				OnChange:     onChange,
+				Variation:    n.Variation,
+				Font:         font,
+				Effects:      textFX,
+				TextColor:    textColor,
+				Background:   bgColor,
+				CornerRadius: n.CornerRadius,
+				Padding:      pad,
+				FocusOrder:   n.FocusOrder,
+				Width:        width,
+				Height:       n.Height,
+				Hidden:       hidden,
+			}
+
+		case NodeColorButton:
+			w = &ColorButton{
+				Color:        bgColor,
+				Text:         textFor(n.TextKey),
+				ShowAlpha:    n.ShowAlpha,
+				ShowHex:      n.ShowHex,
+				OnClick:      opts.OnClick[n.ID],
+				Variation:    n.Variation,
+				Font:         font,
+				Effects:      textFX,
+				TextColor:    textColor,
+				CornerRadius: n.CornerRadius,
+				Padding:      pad,
 				FocusOrder:   n.FocusOrder,
 				TouchHitSize: n.TouchHitSize,
 				Width:        width,
@@ -1789,9 +1891,9 @@ func validateScreenCallbacks(doc *ScreenDoc, opts ScreenBuildOptions) error {
 		for _, n := range nodes {
 			nodeTypes[n.ID] = n.Type
 			switch n.Type {
-			case NodeButton, NodeTouchButton:
+			case NodeButton, NodeTouchButton, NodeColorButton:
 				clickIDs[n.ID] = true
-			case NodeSlider:
+			case NodeSlider, NodeSpinBox:
 				changeIDs[n.ID] = true
 			case NodeToggle:
 				toggleIDs[n.ID] = true
@@ -2007,7 +2109,7 @@ func makeAnchoredItem(n ScreenNodeDoc, w Widget) AnchoredItem {
 }
 
 func isFocusableKind(t ScreenNodeType) bool {
-	return t == NodeButton || t == NodeTouchButton || t == NodeRichLabel || t == NodeTextField || t == NodeSlider || t == NodeToggle || t == NodeList || t == NodeScroll || t == NodeTabs || t == NodeCustom || t == NodeViewport3D
+	return t == NodeButton || t == NodeTouchButton || t == NodeColorButton || t == NodeRichLabel || t == NodeTextField || t == NodeSlider || t == NodeSpinBox || t == NodeToggle || t == NodeList || t == NodeScroll || t == NodeTabs || t == NodeSplitContainer || t == NodeCustom || t == NodeViewport3D
 }
 
 // deviceClassFilter distinguishes an unrestricted node (restricted == false, shown on all devices)
@@ -2114,6 +2216,16 @@ func setWidgetHidden(w Widget, hidden bool) {
 		v.Hidden = hidden
 	case *SubViewport3D:
 		v.Hidden = hidden
+	case *SplitContainer:
+		v.Hidden = hidden
+	case *Tree:
+		v.Hidden = hidden
+	case *SpinBox:
+		v.Hidden = hidden
+	case *ColorPicker:
+		v.Hidden = hidden
+	case *ColorButton:
+		v.Hidden = hidden
 	}
 }
 
@@ -2176,6 +2288,16 @@ func widgetHidden(w Widget) bool {
 	case *CustomContainer:
 		return v.Hidden
 	case *SubViewport3D:
+		return v.Hidden
+	case *SplitContainer:
+		return v.Hidden
+	case *Tree:
+		return v.Hidden
+	case *SpinBox:
+		return v.Hidden
+	case *ColorPicker:
+		return v.Hidden
+	case *ColorButton:
 		return v.Hidden
 	default:
 		return false

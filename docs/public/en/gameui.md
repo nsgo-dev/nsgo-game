@@ -21,7 +21,7 @@ Everything in `gameui` except its desktop integrations lives in `game/pkg/gameui
 
 ## Layout containers, widgets, and `Root`
 
-Compose a widget tree from layout containers (`Panel`, `VBox`, `HBox`, `Grid`, `Flow`, `AspectBox`, `Scroll`, `Tabs`) and widgets (`Label`, `Button`, `Toggle`, `Slider`, `List`, `ProgressBar`, `ImageProgress`, `Spacer`), then wrap it in a `Root`:
+Compose a widget tree from layout containers (`Panel`, `VBox`, `HBox`, `Grid`, `Flow`, `AspectBox`, `Scroll`, `Tabs`, `SplitContainer`) and widgets (`Label`, `Button`, `Toggle`, `Slider`, `SpinBox`, `List`, `Tree`, `ColorPicker`, `ColorButton`, `ProgressBar`, `ImageProgress`, `Spacer`), then wrap it in a `Root`:
 
 ```go
 theme := gameui.DefaultTheme()
@@ -55,7 +55,16 @@ Customize visuals with `Theme` fields, `NineSlice` frames (`NineSlice.FrameDrawe
 
 ### Theme styles
 
-`Theme.Styles` gives widgets a look per state, keyed by widget type (`StyleTypeButton`, `StyleTypeLabel`, `StyleTypePanel`, `StyleTypeToggle`, `StyleTypeSlider`, `StyleTypeList`, `StyleTypeProgressBar`, `StyleTypeTextField`) and by variation name. A `WidgetStyle` holds a `StateStyle` for `Normal`, `Hover`, `Pressed`, `Disabled` and `Focus` (a `Box`, a `TextColor` and a text `Offset`) and a `Font` merged over `Theme.Font`. A widget's `Variation` field picks a named style whose `Base` names the type or another variation it extends: `Button`, `Dropdown` and `MenuButton` resolve through `StyleTypeButton`; `Label` and `RichLabel` through `StyleTypeLabel`; `Toggle` through `StyleTypeToggle`; `Slider` through `StyleTypeSlider`; `List` (per row) and `ScrollList` through `StyleTypeList`; `ProgressBar` through `StyleTypeProgressBar`; `TextField` and `TextArea` through `StyleTypeTextField`; and `Panel` and `Tabs` through `StyleTypePanel`. Transparent layout containers (`VBox`, `HBox`, `Grid`, `Flow`, `AspectBox`, `Scroll`, `ScreenCanvas`) remain unframed until their `Variation` is set, at which point they draw through `StyleTypePanel`.
+`Theme.Styles` gives widgets a look per state, keyed by widget type (`StyleTypeButton`, `StyleTypeLabel`, `StyleTypePanel`, `StyleTypeToggle`, `StyleTypeSlider`, `StyleTypeList`, `StyleTypeProgressBar`, `StyleTypeTextField`) and by variation name. A `WidgetStyle` holds a `StateStyle` for `Normal`, `Hover`, `Pressed`, `Disabled` and `Focus` (a `Box`, a `TextColor` and a text `Offset`) and a `Font` merged over `Theme.Font`. A widget's `Variation` field picks a named style whose `Base` names the type or another variation it extends: `Button`, `Dropdown`, `MenuButton` and `ColorButton` resolve through `StyleTypeButton`; `Label` and `RichLabel` through `StyleTypeLabel`; `Toggle` through `StyleTypeToggle`; `Slider` through `StyleTypeSlider`; `List` (per row), `ScrollList` and `Tree` through `StyleTypeList`; `ProgressBar` through `StyleTypeProgressBar`; `TextField`, `TextArea` and `SpinBox` through `StyleTypeTextField`; and `Panel`, `Tabs`, `SplitContainer` and `ColorPicker` through `StyleTypePanel`. Transparent layout containers (`VBox`, `HBox`, `Grid`, `Flow`, `AspectBox`, `Scroll`, `ScreenCanvas`) remain unframed until their `Variation` is set, at which point they draw through `StyleTypePanel`.
+
+Set `ClipContents: true` on `Panel`, `VBox`, `HBox`, `Flow`, `Grid`, `ScreenCanvas`, or `SplitContainer` (`clipContents: true` in `*.screen.yaml`) to clip both overflowing child drawing and pointer hit-testing to the container's bounds (respecting `CornerRadius` on rounded panels).
+
+### Additional interactive controls (`SplitContainer`, `Tree`, `SpinBox`, `ColorPicker`, `ColorButton`)
+
+- **`SplitContainer`**: arranges two panes (`First`, `Second`) horizontally (`SplitHorizontal`) or vertically (`SplitVertical`) with a draggable divider (`SplitRatio`, `SplitOffset`, `MinFirst`, `MinSecond`, `GrabberWidth`, `Draggable`, `Collapsed`, `OnSplitChanged`). Supports pointer grabber drag (canceling cleanly if hidden, disabled, or canceled mid-drag) and keyboard/gamepad divider adjustment when focused.
+- **`Tree`**: renders collapsible hierarchical rows (`TreeItem` with `ID`, `Text`, `Icon`, `Expanded`, `Selectable`, `Disabled`, `Children`, and optional `Columns`/`ColumnTitles`) with disclosure toggles (`OnToggle`), selection (`SelectedID`, `OnSelect`), activation (`OnActivate`), wheel scrolling, clipping, cycle-safe traversal, and keyboard/gamepad Left/Right expand-collapse plus Up/Down navigation.
+- **`SpinBox`**: numeric stepper (`Value`, `Min`, `Max`, `Step`, `Precision`, `Prefix`, `Suffix`, `Wrap`, `Editable`, `OnChange`) with `-`/`+` buttons, wheel stepping, direct keyboard entry (`Enter` commits, `Escape` reverts), gamepad Left/Right stepping, and NaN/Inf/min-max clamping.
+- **`ColorPicker` and `ColorButton`**: interactive HSV/RGB(A) picker (`Color`, `ShowAlpha`, `ShowHex`, `Presets`, `OnChange`) with SV square drag, hue and optional alpha bar drag, `#RGB`/`#RRGGBB`/`#RRGGBBAA` hex display/edit, preset swatches, and keyboard/gamepad fine adjustment (`Shift` fine step, Confirm/LB/RB part cycling). `ColorButton` draws a compact swatch trigger that opens an anchored floating `ColorPicker` popup and restores focus on close.
 
 A property resolves state by state: pressed looks in `Pressed`, then `Hover`, then `Normal`; hovered in `Hover`, then `Normal`; disabled in `Disabled`, then `Normal`. Within a state the variation comes before its base, so a `danger_button` that sets only `Normal` still takes the button type's hover and pressed boxes. A `Focus` box is drawn over the focused widget in place of the focus ring.
 
@@ -172,7 +181,7 @@ bossBar := &gameui.ImageProgress{
 Attach a `Viewport` to `Root.Viewport` (or call `Root.DrawWithViewport`) so menus author against a fixed virtual resolution and scale cleanly across aspect ratios:
 
 ```go
-vp := gameui.NewViewport(1280, 720, gameui.ScaleFit) // ScaleFit, ScaleFill, ScaleStretch, ScaleInteger
+vp := gameui.NewViewport(1280, 720, gameui.ScaleFit) // ScaleFit, ScaleFill, ScaleStretch, ScaleInteger, ScaleExpand
 vp.LetterboxColor = core.RGB(0x080a10)
 uiRoot.Viewport = &vp
 
@@ -181,7 +190,7 @@ vp.SetWindowSize(canvasBounds.Size)
 uiRoot.Draw(d, canvasBounds)
 ```
 
-`Root` automatically converts window-space pointer coordinates through `Viewport.WindowToVirtual` during hit-testing and draws letterbox bars when `ScaleFit` or `ScaleInteger` leaves margins.
+`Root` automatically converts window-space pointer coordinates through `Viewport.WindowToVirtual` during hit-testing and draws letterbox bars when `ScaleFit` or `ScaleInteger` leaves margins. `ScaleExpand` matches `screen.ModeExpand`, keeping uniform scale and expanding the virtual canvas width or height to fill the host window without letterboxing or cropping.
 
 ## Spatial action focus navigation (`SpatialNavigator`)
 
@@ -379,13 +388,13 @@ Mount `overlay.View(cx)` above your `Canvas` inside a `core.Stack`. Anchors that
 
 Author HUDs and menus as plain-text versioned YAML files (`*.screen.yaml`, published schemas `https://nsgo.games/schemas/screen.v1.json` and `https://nsgo.games/schemas/screen.v2.json`) rather than hand-coding every widget in Go. `ParseScreen`, `LoadScreenFS`, and `EncodeScreen` refuse unknown fields, duplicate node IDs or focus orders, YAML anchors/aliases, and unsupported versions, and round-trip losslessly in canonical 2-space YAML.
 
-A screen defines a `designWidth` × `designHeight` reference canvas (such as `640 × 360`), an optional `scaleMode` (`fit`, `fill`, `stretch`, or `integer`), an optional `orientation` (`any` by default, `landscape`, or `portrait`), and a tree of nodes (`vbox`, `hbox`, `grid`, `flow`, `aspect_box`, `scroll`, `tabs`, `label`, `button`, `rich_label`, `sprite_row`, `image`, `color_rect`, `touch_stick`, `touch_button`, `container`, `image_progress`, `prompt`, `action_bar`, `text_field`, `progress_bar`, `slider`, `toggle`, `list`, `custom`):
+A screen defines a `designWidth` × `designHeight` reference canvas (such as `640 × 360`), an optional `scaleMode` (`fit`, `fill`, `stretch`, `integer`, or `expand`), an optional `orientation` (`any` by default, `landscape`, or `portrait`), and a tree of nodes (`vbox`, `hbox`, `grid`, `flow`, `aspect_box`, `scroll`, `tabs`, `split_container`, `label`, `button`, `rich_label`, `sprite_row`, `image`, `color_rect`, `touch_stick`, `touch_button`, `container`, `image_progress`, `prompt`, `action_bar`, `text_field`, `progress_bar`, `slider`, `spin_box`, `color_button`, `toggle`, `list`, `custom`):
 
 - **Anchors and safe areas:** set `anchor` to one of nine points (`top_left`, `top_center`, `top_right`, `center_left`, `center`, `center_right`, `bottom_left`, `bottom_center`, `bottom_right`) or `fill`, `offset` (`x`, `y` inset inward from right/bottom edges), and `safeArea` (defaults to `true` for non-fill anchors and `false` for `fill`).
 - **Sizing and localized text:** store localization keys in `textKey` (never literal strings), use `sizeMode: fixed` with `width` or `sizeMode: fit_text` to grow with localized text on `label` and `button` nodes, and style nodes with the fields their type supports (listed below).
 - **Focus order, touch areas, and device classes:** declare explicit 1-based `focusOrder` for keyboard/gamepad traversal (`button`, `rich_label`, `touch_button`, `text_field`, `slider`, `toggle`, `scroll`, `tabs`), `touchHitSize` for expanded touch targets (`button`, `touch_stick`, `touch_button`, `slider`, `toggle`), and `deviceClasses` (`phone`, `tablet`, `desktop`, `ultrawide`) to show controls only on matching devices. Nested `deviceClasses` intersect with their parent's allowed classes and must share at least one class with the parent; `ParseScreen` and `ValidateScreen` refuse disjoint combinations and unsupported fields per node type.
 - **Containers, scroll clipping, and tabs:** `grid` lays out `children` in `columns` with `hSpacing`/`vSpacing` (or `spacing`); `flow` wraps `children` along `direction` (`horizontal` or `vertical`) with `spacing`, `lineSpacing`, and `justify` (`start`, `center`, `end`, `space_between`); `aspect_box` maintains `ratio` on a single `child` under `stretch` (`fit`, `cover`, `width_controls_height`, `height_controls_width`); `scroll` clips and scrolls a single `child` along `vertical`/`horizontal` axes with optional `inertia` and `scrollbarVisible` (`auto`, `always`, `never`); `tabs` arranges labeled `tabs` (`textKey` + `child`) with `tabHeight`, `tabSpacing`, `spacing`, and initial `selected`. Captured on macOS: [equipment tab with `aspect_box`, `scroll`, and `grid`](../../screenshots/gameui-containers/before.png), [build tags tab with wrapping `flow` chips](../../screenshots/gameui-containers/after.png).
-- **Images, nine-slice panels, and tiled frames:** an `image` node renders a `sprite` (and optional atlas `spriteFrame`) with `scale: simple` (the default stretch), `scale: nine_slice` (keeping corners unscaled from `ScreenBuildOptions.SpriteInsets`, typically fed from `sprite.Atlas.Slices`), or `scale: tile` (repeating the frame at its natural size and clipping the trailing row and column). Author nine-slice insets beside a source PNG in its `*.import.yaml` sidecar (`image.nineSlice`, see [Assets](assets.md#nine-slice-images)) or as Aseprite `meta.slices`; both load into `sprite.Atlas.Slices` the same way. Captured on macOS (48×48 ornate panel resized to 460×210 over a tiled background): [before (`scale: simple`)](../../screenshots/nine-slice/before.png), [after (`scale: nine_slice`)](../../screenshots/nine-slice/after.png).
+- **Images, aspect modes, nine-slice panels, and tinting:** an `image` node renders a `sprite` (and optional atlas `spriteFrame`) with `scale: simple` (the default stretch), `scale: nine_slice` (keeping corners unscaled from `ScreenBuildOptions.SpriteInsets`, typically fed from `sprite.Atlas.Slices`), `scale: tile` (repeating the frame at its natural size and clipping the trailing row and column), `scale: keep_aspect` (uniform aspect-preserving fit aligned top-left), `scale: keep_aspect_centered` (uniform aspect-preserving fit centered inside the box), or `scale: keep_aspect_covered` (uniform aspect-preserving fill clipped to the box). Setting `background` on an `image` (or `Image.Color != 0` in Go) multiplicatively tints textured draws across every scale mode. Author nine-slice insets beside a source PNG in its `*.import.yaml` sidecar (`image.nineSlice`, see [Assets](assets.md#nine-slice-images)) or as Aseprite `meta.slices`; both load into `sprite.Atlas.Slices` the same way. Captured on macOS (48×48 ornate panel resized to 460×210 over a tiled background): [before (`scale: simple`)](../../screenshots/nine-slice/before.png), [after (`scale: nine_slice`)](../../screenshots/nine-slice/after.png).
 - **Image-filled progress:** an `image_progress` node layers `under`, `progress`, and `over` image paths into an `ImageProgress`, with `fill` (`left_to_right`, `right_to_left`, `top_to_bottom`, `bottom_to_top`, `center_h`, `center_v`, `clockwise`, `counter_clockwise`), `startAngle` and `span` for the radial fills, and `min`/`max`/`value` as the starting range. Game code updates the widget's `Value` at runtime.
 
 #### Supported fields by node type
@@ -394,15 +403,17 @@ Canvas nodes support `id`, `type`, `anchor`, `offset`, `safeArea`, `width`, `hei
 
 | Node type | Additional supported fields |
 | --- | --- |
-| `vbox`, `hbox` | `children`, `padding`, `spacing`, `cornerRadius`, `material`, `backdrop` |
-| `grid` | `children`, `columns`, `padding`, `spacing`, `hSpacing`, `vSpacing`, `cornerRadius`, `backdrop` |
-| `flow` | `children`, `direction`, `padding`, `spacing`, `lineSpacing`, `justify`, `cornerRadius`, `backdrop` |
+| `vbox`, `hbox` | `children`, `padding`, `spacing`, `cornerRadius`, `clipContents`, `material`, `backdrop` |
+| `grid` | `children`, `columns`, `padding`, `spacing`, `hSpacing`, `vSpacing`, `cornerRadius`, `clipContents`, `backdrop` |
+| `flow` | `children`, `direction`, `padding`, `spacing`, `lineSpacing`, `justify`, `cornerRadius`, `clipContents`, `backdrop` |
 | `aspect_box` | `child`, `ratio`, `stretch`, `padding`, `cornerRadius`, `backdrop` |
 | `scroll` | `child`, `vertical`, `horizontal`, `inertia`, `scrollbarVisible`, `padding`, `cornerRadius`, `focusOrder`, `backdrop` |
 | `tabs` | `tabs` (`{ textKey, child }`), `tabHeight`, `tabSpacing`, `selected`, `padding`, `spacing`, `cornerRadius`, `focusOrder`, `backdrop` |
-| `container` | `children`, `cornerRadius`, `material`, `backdrop` |
+| `split_container` | `children` (up to 2), `direction` (`horizontal`/`vertical`), `splitRatio`, `minFirst`, `minSecond`, `grabberWidth`, `draggable`, `collapsed`, `clipContents`, `cornerRadius`, `focusOrder`, `backdrop` |
+| `container` | `children`, `cornerRadius`, `clipContents`, `material`, `backdrop` |
 | `label` | `sizeMode`, `padding`, `textKey`, `fontSize`, `textColor`, `cornerRadius` |
 | `button` | `sizeMode`, `padding`, `textKey`, `fontSize`, `textColor`, `cornerRadius`, `focusOrder`, `touchHitSize`, `material`, `backdrop` |
+| `color_button` | `textKey`, `showAlpha`, `showHex`, `fontSize`, `textColor`, `cornerRadius`, `focusOrder`, `touchHitSize`, `backdrop` |
 | `rich_label` | `textKey`, `fontSize`, `textColor`, `focusOrder` |
 | `sprite_row` | `spacing`, `sprite`, `spriteFrame`, `spriteCount` |
 | `image` | `sprite`, `spriteFrame`, `scale`, `material` |
@@ -410,6 +421,7 @@ Canvas nodes support `id`, `type`, `anchor`, `offset`, `safeArea`, `width`, `hei
 | `touch_stick` | `touchHitSize`, `textColor` (knob color) |
 | `touch_button` | `textKey`, `fontSize`, `textColor`, `focusOrder`, `touchHitSize` |
 | `progress_bar` | `textKey`, `min`, `max`, `value`, `fillColor`, `fontSize`, `textColor`, `material` |
+| `spin_box` | `min`, `max`, `value`, `step`, `precision`, `prefix`, `suffix`, `editable`, `fontSize`, `textColor`, `cornerRadius`, `focusOrder`, `backdrop` |
 | `image_progress` | `under`, `progress`, `over`, `fill`, `startAngle`, `span`, `min`, `max`, `value`, `material` |
 | `prompt` | `action`, `label`, `padding`, `spacing`, `fontSize`, `textColor`, `cornerRadius` |
 | `action_bar` | `actions`, `padding`, `spacing`, `fontSize`, `textColor`, `cornerRadius` |

@@ -1560,7 +1560,7 @@ func scrollListAt(w Widget, p core.Point) (*ScrollList, core.Point) {
 		local = inv
 	}
 	if cl, ok := w.(childClipper); ok {
-		if cb, _, want := cl.childClipBounds(); want && !cb.Contains(local) {
+		if cb, cr, want := cl.childClipBounds(); want && !pointInClipBounds(cb, cr, local) {
 			// Outside clipped children; still check self below if bounds contain local.
 			if sl, isSL := w.(*ScrollList); isSL && !sl.Disabled && sl.PointerFilter != PointerIgnore && sl.bounds.Contains(local) {
 				return sl, local

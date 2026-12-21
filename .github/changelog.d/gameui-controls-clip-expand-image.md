@@ -1,0 +1,3 @@
+### Added
+
+- `gameui`: container `ClipContents` clipping for both drawing (respecting `CornerRadius`) and pointer hit-testing on `Panel`, `VBox`, `HBox`, `Flow`, `Grid`, `ScreenCanvas`, and `SplitContainer` (with `clipContents` in `*.screen.yaml`), themed keyboard/gamepad-navigable `SplitContainer`, `Tree`, `SpinBox`, `ColorPicker`, and `ColorButton` controls (with `split_container`, `spin_box`, and `color_button` in `*.screen.yaml`), `Viewport` `ScaleExpand` (`scaleMode: expand`) matching `screen.ModeExpand`, and `Image` aspect modes (`ImageScaleKeepAspect`, `ImageScaleKeepAspectCentered`, `ImageScaleKeepAspectCovered`) plus `Color` tinting on textured draws (#4362).

@@ -23,7 +23,7 @@ type ScreenBackdropDoc struct {
 
 func nodeSupportsBackdrop(t ScreenNodeType) bool {
 	switch t {
-	case NodeContainer, NodeVBox, NodeHBox, NodeGrid, NodeFlow, NodeAspectBox, NodeScroll, NodeTabs, NodeButton, NodeColorRect:
+	case NodeContainer, NodeVBox, NodeHBox, NodeGrid, NodeFlow, NodeAspectBox, NodeScroll, NodeTabs, NodeSplitContainer, NodeButton, NodeColorButton, NodeSpinBox, NodeColorRect:
 		return true
 	default:
 		return false
@@ -128,6 +128,16 @@ func setWidgetBackdrop(w Widget, eff *BackdropEffect) {
 	case *ColorRect:
 		v.Backdrop = eff
 	case *ScreenCanvas:
+		v.Backdrop = eff
+	case *SplitContainer:
+		v.Backdrop = eff
+	case *Tree:
+		v.Backdrop = eff
+	case *SpinBox:
+		v.Backdrop = eff
+	case *ColorPicker:
+		v.Backdrop = eff
+	case *ColorButton:
 		v.Backdrop = eff
 	}
 }

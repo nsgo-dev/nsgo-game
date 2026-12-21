@@ -159,6 +159,16 @@ func widgetInteractionOf(w Widget) (widgetInteraction, bool) {
 		return widgetInteraction{&v.PointerFilter, &v.Tooltip, &v.TooltipText, &v.Drag, &v.Drop}, true
 	case *SubViewport3D:
 		return widgetInteraction{&v.PointerFilter, &v.Tooltip, &v.TooltipText, &v.Drag, &v.Drop}, true
+	case *SplitContainer:
+		return widgetInteraction{&v.PointerFilter, &v.Tooltip, &v.TooltipText, &v.Drag, &v.Drop}, true
+	case *Tree:
+		return widgetInteraction{&v.PointerFilter, &v.Tooltip, &v.TooltipText, &v.Drag, &v.Drop}, true
+	case *SpinBox:
+		return widgetInteraction{&v.PointerFilter, &v.Tooltip, &v.TooltipText, &v.Drag, &v.Drop}, true
+	case *ColorPicker:
+		return widgetInteraction{&v.PointerFilter, &v.Tooltip, &v.TooltipText, &v.Drag, &v.Drop}, true
+	case *ColorButton:
+		return widgetInteraction{&v.PointerFilter, &v.Tooltip, &v.TooltipText, &v.Drag, &v.Drop}, true
 	default:
 		return widgetInteraction{}, false
 	}

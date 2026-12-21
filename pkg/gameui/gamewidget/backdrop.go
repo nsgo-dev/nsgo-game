@@ -1053,6 +1053,26 @@ func resolveWidgetBackdrop(w Widget, theme *Theme, state WidgetState) (BackdropE
 				return *box.Backdrop, styleBoxBackdropRect(box, v.bounds), box.Radius, true
 			}
 		}
+	case *SplitContainer:
+		if v.Backdrop.Active() {
+			return *v.Backdrop, v.bounds, UniformCorners(resolveRadius(v.CornerRadius, baseRadius)), true
+		}
+	case *Tree:
+		if v.Backdrop.Active() {
+			return *v.Backdrop, v.bounds, UniformCorners(resolveRadius(v.CornerRadius, baseRadius)), true
+		}
+	case *SpinBox:
+		if v.Backdrop.Active() {
+			return *v.Backdrop, v.bounds, UniformCorners(resolveRadius(v.CornerRadius, baseRadius)), true
+		}
+	case *ColorPicker:
+		if v.Backdrop.Active() {
+			return *v.Backdrop, v.bounds, UniformCorners(resolveRadius(v.CornerRadius, baseRadius)), true
+		}
+	case *ColorButton:
+		if v.Backdrop.Active() {
+			return *v.Backdrop, v.bounds, UniformCorners(resolveRadius(v.CornerRadius, baseRadius)), true
+		}
 	}
 	return BackdropEffect{}, core.Bounds{}, CornerRadii{}, false
 }

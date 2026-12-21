@@ -21,7 +21,7 @@ import (
 
 ## 布局容器、控件与 `Root`
 
-用布局容器（`Panel`、`VBox`、`HBox`、`Grid`、`Flow`、`AspectBox`、`Scroll`、`Tabs`）和控件（`Label`、`Button`、`Toggle`、`Slider`、`List`、`ProgressBar`、`ImageProgress`、`Spacer`）组装控件树，再用 `Root` 包装：
+用布局容器（`Panel`、`VBox`、`HBox`、`Grid`、`Flow`、`AspectBox`、`Scroll`、`Tabs`、`SplitContainer`）和控件（`Label`、`Button`、`Toggle`、`Slider`、`SpinBox`、`List`、`Tree`、`ColorPicker`、`ColorButton`、`ProgressBar`、`ImageProgress`、`Spacer`）组装控件树，再用 `Root` 包装：
 
 ```go
 theme := gameui.DefaultTheme()
@@ -55,7 +55,16 @@ uiRoot.Theme = &theme
 
 ### 主题样式
 
-`Theme.Styles` 为各类控件提供逐状态的外观，键是控件类型（`StyleTypeButton`、`StyleTypeLabel`、`StyleTypePanel`、`StyleTypeToggle`、`StyleTypeSlider`、`StyleTypeList`、`StyleTypeProgressBar`、`StyleTypeTextField`）或变体名。`WidgetStyle` 为 `Normal`、`Hover`、`Pressed`、`Disabled` 与 `Focus` 各保存一个 `StateStyle`（`Box`、`TextColor` 和文本偏移 `Offset`），以及合并到 `Theme.Font` 之上的 `Font`。控件的 `Variation` 字段选用一个具名样式，该样式的 `Base` 指向它所扩展的类型或另一个变体：`Button`、`Dropdown` 与 `MenuButton` 按 `StyleTypeButton` 解析；`Label` 与 `RichLabel` 按 `StyleTypeLabel`；`Toggle` 按 `StyleTypeToggle`；`Slider` 按 `StyleTypeSlider`；`List`（逐行）与 `ScrollList` 按 `StyleTypeList`；`ProgressBar` 按 `StyleTypeProgressBar`；`TextField` 与 `TextArea` 按 `StyleTypeTextField`；`Panel` 与 `Tabs` 按 `StyleTypePanel`。透明布局容器（`VBox`、`HBox`、`Grid`、`Flow`、`AspectBox`、`Scroll`、`ScreenCanvas`）默认不绘制边框，设置 `Variation` 后按 `StyleTypePanel` 绘制。
+`Theme.Styles` 为各类控件提供逐状态的外观，键是控件类型（`StyleTypeButton`、`StyleTypeLabel`、`StyleTypePanel`、`StyleTypeToggle`、`StyleTypeSlider`、`StyleTypeList`、`StyleTypeProgressBar`、`StyleTypeTextField`）或变体名。`WidgetStyle` 为 `Normal`、`Hover`、`Pressed`、`Disabled` 与 `Focus` 各保存一个 `StateStyle`（`Box`、`TextColor` 和文本偏移 `Offset`），以及合并到 `Theme.Font` 之上的 `Font`。控件的 `Variation` 字段选用一个具名样式，该样式的 `Base` 指向它所扩展的类型或另一个变体：`Button`、`Dropdown`、`MenuButton` 与 `ColorButton` 按 `StyleTypeButton` 解析；`Label` 与 `RichLabel` 按 `StyleTypeLabel`；`Toggle` 按 `StyleTypeToggle`；`Slider` 按 `StyleTypeSlider`；`List`（逐行）、`ScrollList` 与 `Tree` 按 `StyleTypeList`；`ProgressBar` 按 `StyleTypeProgressBar`；`TextField`、`TextArea` 与 `SpinBox` 按 `StyleTypeTextField`；`Panel`、`Tabs`、`SplitContainer` 与 `ColorPicker` 按 `StyleTypePanel`。透明布局容器（`VBox`、`HBox`、`Grid`、`Flow`、`AspectBox`、`Scroll`、`ScreenCanvas`）默认不绘制边框，设置 `Variation` 后按 `StyleTypePanel` 绘制。
+
+在 `Panel`、`VBox`、`HBox`、`Flow`、`Grid`、`ScreenCanvas` 或 `SplitContainer` 上设置 `ClipContents: true`（在 `*.screen.yaml` 中为 `clipContents: true`），即可将溢出的子控件绘制与指针命中测试同时裁剪在容器边界内（圆角面板会同步遵循 `CornerRadius`）。
+
+### 更多交互控件（`SplitContainer`、`Tree`、`SpinBox`、`ColorPicker`、`ColorButton`）
+
+- **`SplitContainer`**：按水平（`SplitHorizontal`）或垂直（`SplitVertical`）方向排布两个窗格（`First`、`Second`）及可拖拽分隔条（`SplitRatio`、`SplitOffset`、`MinFirst`、`MinSecond`、`GrabberWidth`、`Draggable`、`Collapsed`、`OnSplitChanged`），支持指针拖拽（中途隐藏、禁用或取消时自动解除捕获）与聚焦时的键盘/手柄调节。
+- **`Tree`**：绘制可折叠的层级树列表（`TreeItem` 包含 `ID`、`Text`、`Icon`、`Expanded`、`Selectable`、`Disabled`、`Children` 以及可选的 `Columns`/`ColumnTitles`），支持展开/折叠箭头切换（`OnToggle`）、选中（`SelectedID`、`OnSelect`）、激活（`OnActivate`）、滚轮滚动与裁剪、防环遍历以及键盘/手柄左/右展开折叠和上/下导航。
+- **`SpinBox`**：数值步进输入框（`Value`、`Min`、`Max`、`Step`、`Precision`、`Prefix`、`Suffix`、`Wrap`、`Editable`、`OnChange`），支持 `-`/`+` 按钮、滚轮步进、直接键盘输入（`Enter` 提交、`Escape` 还原）、手柄左右步进以及 NaN/Inf/上下界钳位。
+- **`ColorPicker` 与 `ColorButton`**：交互式 HSV/RGB(A) 取色器（`Color`、`ShowAlpha`、`ShowHex`、`Presets`、`OnChange`），支持 SV 选色板拖拽、色相条与可选透明度条拖拽、`#RGB`/`#RRGGBB`/`#RRGGBBAA` 十六进制显示与编辑、预设色块，以及键盘/手柄微调（按住 `Shift` 细调，Confirm/LB/RB 切换编辑区域）。`ColorButton` 绘制紧凑色块按钮，激活后弹出锚定浮动 `ColorPicker`，关闭时自动恢复焦点。
 
 每个属性逐状态解析：按下时依次查 `Pressed`、`Hover`、`Normal`；悬停时查 `Hover`、`Normal`；禁用时查 `Disabled`、`Normal`。同一状态内先查变体再查其基础样式，因此只设置了 `Normal` 的 `danger_button` 仍会使用按钮类型的悬停与按下边框。`Focus` 的 `Box` 会画在获得焦点的控件之上，代替焦点框。
 
@@ -172,7 +181,7 @@ bossBar := &gameui.ImageProgress{
 将 `Viewport` 赋给 `Root.Viewport`（或调用 `Root.DrawWithViewport`），即可按固定虚拟分辨率排版菜单并在各种屏幕比例下稳定缩放：
 
 ```go
-vp := gameui.NewViewport(1280, 720, gameui.ScaleFit) // ScaleFit、ScaleFill、ScaleStretch、ScaleInteger
+vp := gameui.NewViewport(1280, 720, gameui.ScaleFit) // ScaleFit、ScaleFill、ScaleStretch、ScaleInteger、ScaleExpand
 vp.LetterboxColor = core.RGB(0x080a10)
 uiRoot.Viewport = &vp
 
@@ -181,7 +190,7 @@ vp.SetWindowSize(canvasBounds.Size)
 uiRoot.Draw(d, canvasBounds)
 ```
 
-`Root` 会在命中测试时自动通过 `Viewport.WindowToVirtual` 转换窗口坐标，并在 `ScaleFit` 或 `ScaleInteger` 存在留边时绘制信箱黑边。
+`Root` 会在命中测试时自动通过 `Viewport.WindowToVirtual` 转换窗口坐标，并在 `ScaleFit` 或 `ScaleInteger` 存在留边时绘制信箱黑边。`ScaleExpand` 与 `screen.ModeExpand` 数学一致：保持等比缩放并将虚拟画布的宽或高扩展至填满宿主窗口，不留黑边也不裁切。
 
 ## 空间动作焦点导航（`SpatialNavigator`）
 
@@ -379,13 +388,13 @@ overlay.Sync(proj)
 
 可将 HUD 与菜单编写为带版本号的纯文本 YAML 文件（`*.screen.yaml`，已发布 Schema 为 `https://nsgo.games/schemas/screen.v1.json` 与 `https://nsgo.games/schemas/screen.v2.json`），而不必在 Go 代码中手写所有控件。`ParseScreen`、`LoadScreenFS` 与 `EncodeScreen` 会拒绝未知字段、重复的节点 ID 或焦点顺序、YAML 锚点/别名以及不支持的版本号，并以规范的 2 空格缩进 YAML 无损往返。
 
-屏幕文件声明 `designWidth` × `designHeight` 设计画布尺寸（例如 `640 × 360`）、可选的 `scaleMode`（`fit`、`fill`、`stretch`、`integer`）、可选的 `orientation`（默认为 `any`，也可设为 `landscape` 或 `portrait`）以及节点树（`vbox`、`hbox`、`grid`、`flow`、`aspect_box`、`scroll`、`tabs`、`label`、`button`、`rich_label`、`sprite_row`、`image`、`color_rect`、`touch_stick`、`touch_button`、`container`、`image_progress`、`prompt`、`action_bar`、`text_field`、`progress_bar`、`slider`、`toggle`、`list`、`custom`）：
+屏幕文件声明 `designWidth` × `designHeight` 设计画布尺寸（例如 `640 × 360`）、可选的 `scaleMode`（`fit`、`fill`、`stretch`、`integer`、`expand`）、可选的 `orientation`（默认为 `any`，也可设为 `landscape` 或 `portrait`）以及节点树（`vbox`、`hbox`、`grid`、`flow`、`aspect_box`、`scroll`、`tabs`、`split_container`、`label`、`button`、`rich_label`、`sprite_row`、`image`、`color_rect`、`touch_stick`、`touch_button`、`container`、`image_progress`、`prompt`、`action_bar`、`text_field`、`progress_bar`、`slider`、`spin_box`、`color_button`、`toggle`、`list`、`custom`）：
 
 - **锚点与安全区**：通过 `anchor` 指定九宫格锚点（`top_left`、`top_center`、`top_right`、`center_left`、`center`、`center_right`、`bottom_left`、`bottom_center`、`bottom_right`）或 `fill`，通过 `offset`（右侧/底部锚点的正值向内缩进）设置偏移，并用 `safeArea` 控制是否保持在安全区内（非 `fill` 默认为 `true`，`fill` 默认为 `false`）。
 - **尺寸与本地化文本**：在 `textKey` 中存放本地化键而非字面文本，在 `label` 与 `button` 节点上使用 `sizeMode: fixed` 搭配 `width` 或 `sizeMode: fit_text` 随翻译文本自适应宽度，并按节点类型支持的属性（见下表）设置样式。
 - **焦点顺序、触控热区与设备类别**：在 `button`、`rich_label`、`touch_button`、`text_field`、`slider`、`toggle`、`scroll` 与 `tabs` 上使用从 1 开始的 `focusOrder` 声明键盘/手柄焦点遍历顺序，在 `button`、`touch_stick`、`touch_button`、`slider` 与 `toggle` 上使用 `touchHitSize` 设置扩展触控热区，并使用 `deviceClasses`（`phone`、`tablet`、`desktop`、`ultrawide`）按设备类别条件显示控件。嵌套节点的 `deviceClasses` 会与父节点取交集，且必须与父节点至少有一个重叠的设备类别；`ParseScreen` 与 `ValidateScreen` 会拒绝无交集的嵌套设备类别以及各节点类型不支持的字段。
 - **容器、滚动裁剪与选项卡**：`grid` 按 `columns` 与 `hSpacing`/`vSpacing`（或 `spacing`）排布 `children`；`flow` 沿 `direction`（`horizontal` 或 `vertical`）按 `spacing`、`lineSpacing` 和 `justify`（`start`、`center`、`end`、`space_between`）自动换行/换列排布 `children`；`aspect_box` 按 `stretch`（`fit`、`cover`、`width_controls_height`、`height_controls_width`）为单个 `child` 保持宽高比 `ratio`；`scroll` 沿 `vertical`/`horizontal` 方向裁剪并滚动单个 `child`，支持 `inertia` 与 `scrollbarVisible`（`auto`、`always`、`never`）；`tabs` 使用 `tabHeight`、`tabSpacing`、`spacing` 与初始 `selected` 排布带标签的 `tabs`（`textKey` + `child`）。macOS 实机截图：[包含 `aspect_box`、`scroll` 与 `grid` 的装备选项卡](../../screenshots/gameui-containers/before.png)、[切换至自动换行 `flow` 标签的构建选项卡](../../screenshots/gameui-containers/after.png)。
-- **图像、九宫格面板与平铺帧**：`image` 节点绘制 `sprite`（及可选的图集帧 `spriteFrame`），支持 `scale: simple`（默认拉伸）、`scale: nine_slice`（按 `ScreenBuildOptions.SpriteInsets` 提供的边距保持四角不缩放，通常来自 `sprite.Atlas.Slices`）以及 `scale: tile`（按原始尺寸平铺并裁切末尾行列）。源 PNG 可在旁的 `*.import.yaml` 伴随文件中声明 `image.nineSlice`（见[资源文档](assets.md#九宫格图像)），或直接由 Aseprite 导出 `meta.slices`，两者以相同方式加载到 `sprite.Atlas.Slices`。以下 macOS 截图展示了将 48×48 装饰面板在平铺背景上缩放至 460×210 的对比：[修改前（`scale: simple`）](../../screenshots/nine-slice/before.png)、[修改后（`scale: nine_slice`）](../../screenshots/nine-slice/after.png)。
+- **图像、宽高比模式、九宫格面板与着色**：`image` 节点绘制 `sprite`（及可选的图集帧 `spriteFrame`），支持 `scale: simple`（默认拉伸）、`scale: nine_slice`（按 `ScreenBuildOptions.SpriteInsets` 提供的边距保持四角不缩放，通常来自 `sprite.Atlas.Slices`）、`scale: tile`（按原始尺寸平铺并裁切末尾行列）、`scale: keep_aspect`（保持宽高比等比缩放并左上对齐）、`scale: keep_aspect_centered`（保持宽高比居中缩放）以及 `scale: keep_aspect_covered`（保持宽高比铺满并裁剪至边界内）。在 `image` 上设置 `background`（或在 Go 中设置 `Image.Color != 0`）会对所有缩放模式的纹理绘制执行乘法着色。源 PNG 可在旁的 `*.import.yaml` 伴随文件中声明 `image.nineSlice`（见[资源文档](assets.md#九宫格图像)），或直接由 Aseprite 导出 `meta.slices`，两者以相同方式加载到 `sprite.Atlas.Slices`。以下 macOS 截图展示了将 48×48 装饰面板在平铺背景上缩放至 460×210 的对比：[修改前（`scale: simple`）](../../screenshots/nine-slice/before.png)、[修改后（`scale: nine_slice`）](../../screenshots/nine-slice/after.png)。
 - **图像填充进度条**：`image_progress` 节点将 `under`、`progress`、`over` 三个图像路径叠加为 `ImageProgress`，支持 `fill`（`left_to_right`、`right_to_left`、`top_to_bottom`、`bottom_to_top`、`center_h`、`center_v`、`clockwise`、`counter_clockwise`）、径向填充的 `startAngle` 与 `span`，以及初始量程 `min`/`max`/`value`。游戏代码在运行时更新控件的 `Value`。
 
 #### 各节点类型支持的字段
@@ -394,15 +403,17 @@ overlay.Sync(proj)
 
 | 节点类型 | 额外支持的字段 |
 | --- | --- |
-| `vbox`、`hbox` | `children`、`padding`、`spacing`、`cornerRadius`、`material`、`backdrop` |
-| `grid` | `children`、`columns`、`padding`、`spacing`、`hSpacing`、`vSpacing`、`cornerRadius`、`backdrop` |
-| `flow` | `children`、`direction`、`padding`、`spacing`、`lineSpacing`、`justify`、`cornerRadius`、`backdrop` |
+| `vbox`、`hbox` | `children`、`padding`、`spacing`、`cornerRadius`、`clipContents`、`material`、`backdrop` |
+| `grid` | `children`、`columns`、`padding`、`spacing`、`hSpacing`、`vSpacing`、`cornerRadius`、`clipContents`、`backdrop` |
+| `flow` | `children`、`direction`、`padding`、`spacing`、`lineSpacing`、`justify`、`cornerRadius`、`clipContents`、`backdrop` |
 | `aspect_box` | `child`、`ratio`、`stretch`、`padding`、`cornerRadius`、`backdrop` |
 | `scroll` | `child`、`vertical`、`horizontal`、`inertia`、`scrollbarVisible`、`padding`、`cornerRadius`、`focusOrder`、`backdrop` |
 | `tabs` | `tabs`（`{ textKey, child }`）、`tabHeight`、`tabSpacing`、`selected`、`padding`、`spacing`、`cornerRadius`、`focusOrder`、`backdrop` |
-| `container` | `children`、`cornerRadius`、`material`、`backdrop` |
+| `split_container` | `children`（最多 2 个）、`direction`（`horizontal`/`vertical`）、`splitRatio`、`minFirst`、`minSecond`、`grabberWidth`、`draggable`、`collapsed`、`clipContents`、`cornerRadius`、`focusOrder`、`backdrop` |
+| `container` | `children`、`cornerRadius`、`clipContents`、`material`、`backdrop` |
 | `label` | `sizeMode`、`padding`、`textKey`、`fontSize`、`textColor`、`cornerRadius` |
 | `button` | `sizeMode`、`padding`、`textKey`、`fontSize`、`textColor`、`cornerRadius`、`focusOrder`、`touchHitSize`、`material`、`backdrop` |
+| `color_button` | `textKey`、`showAlpha`、`showHex`、`fontSize`、`textColor`、`cornerRadius`、`focusOrder`、`touchHitSize`、`backdrop` |
 | `rich_label` | `textKey`、`fontSize`、`textColor`、`focusOrder` |
 | `sprite_row` | `spacing`、`sprite`、`spriteFrame`、`spriteCount` |
 | `image` | `sprite`、`spriteFrame`、`scale`、`material` |
@@ -410,6 +421,7 @@ overlay.Sync(proj)
 | `touch_stick` | `touchHitSize`、`textColor`（摇杆旋钮颜色） |
 | `touch_button` | `textKey`、`fontSize`、`textColor`、`focusOrder`、`touchHitSize` |
 | `progress_bar` | `textKey`、`min`、`max`、`value`、`fillColor`、`fontSize`、`textColor`、`material` |
+| `spin_box` | `min`、`max`、`value`、`step`、`precision`、`prefix`、`suffix`、`editable`、`fontSize`、`textColor`、`cornerRadius`、`focusOrder`、`backdrop` |
 | `image_progress` | `under`、`progress`、`over`、`fill`、`startAngle`、`span`、`min`、`max`、`value`、`material` |
 | `prompt` | `action`、`label`、`padding`、`spacing`、`fontSize`、`textColor`、`cornerRadius` |
 | `action_bar` | `actions`、`padding`、`spacing`、`fontSize`、`textColor`、`cornerRadius` |
