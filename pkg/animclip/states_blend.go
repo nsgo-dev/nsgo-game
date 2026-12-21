@@ -17,7 +17,6 @@ type trackKey struct {
 }
 
 type boundChannel struct {
-	key  trackKey
 	prop Property
 	set  func(float64)
 }
@@ -26,7 +25,6 @@ type poseValue struct {
 	prop     Property
 	val      float64
 	frameSet func(float64)
-	frame    string
 }
 
 // poseBuffer stores a deterministic snapshot of evaluated property values from one clip, blend space, nested machine, or composed layer pass.
@@ -99,7 +97,6 @@ func (c *poseCompositor) binderFor(buf *poseBuffer) Binder {
 					prop:     pCopy,
 					val:      v,
 					frameSet: realSet,
-					frame:    pCopy.Frame(v),
 				})
 			}, nil
 		}
@@ -112,7 +109,6 @@ func (c *poseCompositor) binderFor(buf *poseBuffer) Binder {
 				return nil, fmt.Errorf("binder returned no setter for %q", prop.Name)
 			}
 			c.channels[k] = &boundChannel{
-				key:  k,
 				prop: cloneProperty(prop),
 				set:  realSet,
 			}
@@ -482,6 +478,7 @@ type blendSpaceRuntime struct {
 	activeIdx int
 	phase     float64
 	played    float64
+	edgeFired bool
 	playing   bool
 	hasActive bool
 	onEvent   func(event string)
@@ -650,13 +647,10 @@ func (bs *blendSpaceRuntime) setPlaying(playing bool) {
 	}
 }
 
-func (bs *blendSpaceRuntime) enter(getFloat func(string) float64, playing bool) {
-	bs.enterSynced(0, getFloat, playing)
-}
-
 func (bs *blendSpaceRuntime) enterSynced(phase float64, getFloat func(string) float64, playing bool) {
 	bs.playing = playing
 	bs.hasActive = false
+	bs.edgeFired = false
 	x := getFloat(bs.paramX)
 	y := 0.0
 	if bs.is2D {
@@ -732,7 +726,7 @@ func (bs *blendSpaceRuntime) update(dt time.Duration, getFloat func(string) floa
 			if bs.sampleLoop(nextIdx) {
 				targetPhase = wrapUnit(curPhase)
 			} else {
-				targetPhase = clampUnit(bs.played)
+				targetPhase = clampUnit(curPhase)
 			}
 			t := time.Duration(math.Round(targetPhase * float64(nextPlayer.Length())))
 			nextPlayer.Seek(t)
@@ -746,7 +740,7 @@ func (bs *blendSpaceRuntime) update(dt time.Duration, getFloat func(string) floa
 		prevTime := p.Time()
 		length := p.Length()
 		if dt > 0 && bs.playing {
-			if p.Loop() && length > 0 && prevTime+dt >= length {
+			if p.Loop() && length > 0 && dt >= length-prevTime {
 				loopWrapped = true
 			}
 			p.Update(dt)
@@ -754,6 +748,7 @@ func (bs *blendSpaceRuntime) update(dt time.Duration, getFloat func(string) floa
 		if length > 0 {
 			if p.Loop() {
 				bs.phase = wrapUnit(float64(p.Time()) / float64(length))
+				bs.played = bs.phase
 			} else {
 				bs.played = clampUnit(float64(p.Time()) / float64(length))
 				bs.phase = bs.played
@@ -793,11 +788,15 @@ func (bs *blendSpaceRuntime) update(dt time.Duration, getFloat func(string) floa
 			bs.played = clampUnit(prevPlayed + deltaPhase)
 			bs.phase = bs.played
 		}
-		if bs.onEvent != nil && deltaPhase > 0 {
+		if deltaPhase > 0 {
 			domSample := bs.samples[dom]
 			durSec := domSample.player.Length().Seconds()
-			if durSec > 0 && len(domSample.clip.Events) > 0 {
-				firePhaseEvents(domSample.clip, prevPhase, prevPlayed, deltaPhase, looping, bs.onEvent)
+			if durSec > 0 {
+				var emit func(string)
+				if bs.onEvent != nil && len(domSample.clip.Events) > 0 {
+					emit = bs.onEvent
+				}
+				bs.edgeFired = firePhaseEvents(domSample.clip, prevPhase, prevPlayed, deltaPhase, looping, bs.edgeFired, emit)
 			}
 		}
 	}
@@ -929,49 +928,63 @@ func dominantWeightIndex(weights []float64) int {
 	return best
 }
 
-func firePhaseEvents(clip *resource.Animation, prevPhase, prevPlayed, deltaPhase float64, loop bool, emit func(string)) {
+func firePhaseEvents(clip *resource.Animation, prevPhase, prevPlayed, deltaPhase float64, loop bool, edgeFired bool, emit func(string)) bool {
 	durSec := Seconds(clip.Length).Seconds()
 	if durSec <= 0 {
-		return
+		return edgeFired
 	}
 	if !loop {
 		if prevPlayed >= 1 {
-			return
+			return edgeFired
 		}
 		startSec := prevPlayed * durSec
 		endSec := math.Min(prevPlayed+deltaPhase, 1) * durSec
-		for _, ev := range clip.Events {
-			t := Seconds(ev.Time).Seconds()
-			if (prevPlayed == 0 && t >= 0 && t <= endSec) || (t > startSec && t <= endSec) {
-				emit(ev.Name)
+		includeStart := prevPlayed == 0 && !edgeFired
+		edgeFired = true
+		if emit != nil {
+			for _, ev := range clip.Events {
+				t := Seconds(ev.Time).Seconds()
+				if (includeStart && t >= 0 && t <= endSec) || (t > startSec && t <= endSec) {
+					emit(ev.Name)
+				}
 			}
 		}
-		return
+		return edgeFired
 	}
-	// Looping: walk phase intervals including any wrap boundaries.
+	// Looping: walk phase intervals including any wrap boundaries, resetting edgeFired on each wrap so Time: 0 cues fire once per loop like Player/tween.Timeline.
 	rem := deltaPhase
 	cur := wrapUnit(prevPhase)
-	first := prevPlayed == 0 && prevPhase == 0
 	for rem > 0 {
 		step := rem
+		wrapped := false
 		if cur+step >= 1 {
 			step = 1 - cur
+			wrapped = true
 		}
 		startSec := cur * durSec
 		endSec := (cur + step) * durSec
-		for _, ev := range clip.Events {
-			t := Seconds(ev.Time).Seconds()
-			if (first && t >= 0 && t <= endSec) || (t > startSec && t <= endSec) {
-				emit(ev.Name)
+		includeStart := cur == 0 && !edgeFired
+		edgeFired = true
+		if emit != nil {
+			for _, ev := range clip.Events {
+				t := Seconds(ev.Time).Seconds()
+				if (includeStart && t >= 0 && t <= endSec) || (t > startSec && t <= endSec) {
+					emit(ev.Name)
+				}
 			}
 		}
-		first = false
 		rem -= step
-		cur = wrapUnit(cur + step)
+		if wrapped {
+			cur = 0
+			edgeFired = false
+		} else {
+			cur = wrapUnit(cur + step)
+		}
 		if step <= 0 {
 			break
 		}
 	}
+	return edgeFired
 }
 
 // --- 2D Delaunay triangulation and barycentric/hull-edge weight evaluation ---
@@ -982,6 +995,7 @@ type vec2 struct {
 
 type blendVertex2 struct {
 	p       vec2
+	normP   vec2
 	samples []int
 }
 
@@ -997,21 +1011,37 @@ type delaunayMesh2 struct {
 	verts     []blendVertex2
 	tris      []tri2
 	hullEdges []edge2
+	mid       vec2
+	invSpan   float64
 	// Collinear fallback line when all unique vertices lie on a single line.
 	collinear  bool
 	lineOrigin vec2
 	lineDir    vec2
+	lineSpan   float64
 	lineOrder  []int
 	lineProj   []float64
 }
 
 func buildDelaunayMesh2(pts []vec2) *delaunayMesh2 {
-	const eps = 1e-9
+	if len(pts) == 0 {
+		return &delaunayMesh2{}
+	}
+	minX, maxX := pts[0].x, pts[0].x
+	minY, maxY := pts[0].y, pts[0].y
+	for i := 1; i < len(pts); i++ {
+		minX = min(minX, pts[i].x)
+		maxX = max(maxX, pts[i].x)
+		minY = min(minY, pts[i].y)
+		maxY = max(maxY, pts[i].y)
+	}
+	rawSpan := max(maxX-minX, maxY-minY)
+	dedupEps := max(1e-12, 1e-9*rawSpan)
+
 	var verts []blendVertex2
 	for i, p := range pts {
 		found := -1
 		for vi := range verts {
-			if math.Hypot(p.x-verts[vi].p.x, p.y-verts[vi].p.y) <= eps {
+			if math.Hypot(p.x-verts[vi].p.x, p.y-verts[vi].p.y) <= dedupEps {
 				found = vi
 				break
 			}
@@ -1050,10 +1080,11 @@ func buildDelaunayMesh2(pts []vec2) *delaunayMesh2 {
 			maxPerp = perp
 		}
 	}
-	if len(verts) == 2 || maxPerp <= 1e-6*math.Max(1, maxDist) {
+	if len(verts) == 2 || maxPerp <= 1e-6*maxDist {
 		m.collinear = true
 		m.lineOrigin = verts[0].p
 		m.lineDir = dir
+		m.lineSpan = maxDist
 		m.lineOrder = make([]int, len(verts))
 		m.lineProj = make([]float64, len(verts))
 		for i := range verts {
@@ -1066,28 +1097,26 @@ func buildDelaunayMesh2(pts []vec2) *delaunayMesh2 {
 		return m
 	}
 
-	// Bowyer-Watson Delaunay triangulation on verts[0..n-1].
+	// Normalize unique vertices into [-0.5, 0.5]^2 so Bowyer-Watson orientation, circumcircle, and barycentric predicates are scale-invariant.
 	n := len(verts)
-	minX, maxX := verts[0].p.x, verts[0].p.x
-	minY, maxY := verts[0].p.y, verts[0].p.y
-	for i := 1; i < n; i++ {
-		minX = min(minX, verts[i].p.x)
-		maxX = max(maxX, verts[i].p.x)
-		minY = min(minY, verts[i].p.y)
-		maxY = max(maxY, verts[i].p.y)
-	}
-	span := max(max(maxX-minX, maxY-minY), 1)
-	midX := (minX + maxX) * 0.5
-	midY := (minY + maxY) * 0.5
+	mid := vec2{x: (minX + maxX) * 0.5, y: (minY + maxY) * 0.5}
+	invSpan := 1 / rawSpan
+	m.mid = mid
+	m.invSpan = invSpan
 
-	// Append 3 super-triangle vertices (CCW) at indices n, n+1, n+2.
+	// Append 3 super-triangle vertices (CCW) at indices n, n+1, n+2 in normalized unit space.
 	allPts := make([]vec2, n+3)
 	for i := range n {
-		allPts[i] = verts[i].p
+		np := vec2{
+			x: (verts[i].p.x - mid.x) * invSpan,
+			y: (verts[i].p.y - mid.y) * invSpan,
+		}
+		verts[i].normP = np
+		allPts[i] = np
 	}
-	allPts[n] = vec2{x: midX - 20*span, y: midY - 10*span}
-	allPts[n+1] = vec2{x: midX + 20*span, y: midY - 10*span}
-	allPts[n+2] = vec2{x: midX, y: midY + 20*span}
+	allPts[n] = vec2{x: -20, y: -10}
+	allPts[n+1] = vec2{x: 20, y: -10}
+	allPts[n+2] = vec2{x: 0, y: 20}
 
 	tris := []tri2{{a: n, b: n + 1, c: n + 2}}
 	for vi := range n {
@@ -1250,15 +1279,14 @@ func (m *delaunayMesh2) weights(x, y float64, out []float64) {
 		return
 	}
 	p := vec2{x: x, y: y}
-	const hitEps = 1e-6
-	for vi, v := range m.verts {
-		if math.Hypot(p.x-v.p.x, p.y-v.p.y) <= hitEps {
-			m.assignVertexWeight(vi, 1, out)
-			return
-		}
-	}
-
 	if m.collinear {
+		hitEps := max(1e-12, 1e-6*m.lineSpan)
+		for vi, v := range m.verts {
+			if math.Hypot(p.x-v.p.x, p.y-v.p.y) <= hitEps {
+				m.assignVertexWeight(vi, 1, out)
+				return
+			}
+		}
 		proj := (p.x-m.lineOrigin.x)*m.lineDir.x + (p.y-m.lineOrigin.y)*m.lineDir.y
 		n := len(m.lineOrder)
 		if proj <= m.lineProj[m.lineOrder[0]] {
@@ -1289,8 +1317,20 @@ func (m *delaunayMesh2) weights(x, y float64, out []float64) {
 		return
 	}
 
+	np := vec2{
+		x: (p.x - m.mid.x) * m.invSpan,
+		y: (p.y - m.mid.y) * m.invSpan,
+	}
+	const hitEps = 1e-6
+	for vi, v := range m.verts {
+		if math.Hypot(np.x-v.normP.x, np.y-v.normP.y) <= hitEps {
+			m.assignVertexWeight(vi, 1, out)
+			return
+		}
+	}
+
 	for _, tr := range m.tris {
-		if u, v, w, ok := barycentric2(p, m.verts[tr.a].p, m.verts[tr.b].p, m.verts[tr.c].p); ok {
+		if u, v, w, ok := barycentric2(np, m.verts[tr.a].normP, m.verts[tr.b].normP, m.verts[tr.c].normP); ok {
 			m.assignVertexWeight(tr.a, u, out)
 			m.assignVertexWeight(tr.b, v, out)
 			m.assignVertexWeight(tr.c, w, out)
@@ -1304,15 +1344,15 @@ func (m *delaunayMesh2) weights(x, y float64, out []float64) {
 		bestEdge := m.hullEdges[0]
 		bestT := 0.0
 		for _, e := range m.hullEdges {
-			a, b := m.verts[e.a].p, m.verts[e.b].p
+			a, b := m.verts[e.a].normP, m.verts[e.b].normP
 			abx, aby := b.x-a.x, b.y-a.y
 			abLenSq := abx*abx + aby*aby
 			t := 0.0
 			if abLenSq > 0 {
-				t = clampUnit(((p.x-a.x)*abx + (p.y-a.y)*aby) / abLenSq)
+				t = clampUnit(((np.x-a.x)*abx + (np.y-a.y)*aby) / abLenSq)
 			}
 			qx, qy := a.x+abx*t, a.y+aby*t
-			dx, dy := p.x-qx, p.y-qy
+			dx, dy := np.x-qx, np.y-qy
 			d2 := dx*dx + dy*dy
 			if d2 < bestDistSq {
 				bestDistSq = d2
@@ -1329,7 +1369,7 @@ func (m *delaunayMesh2) weights(x, y float64, out []float64) {
 	var sum float64
 	invD := make([]float64, len(m.verts))
 	for i, v := range m.verts {
-		dx, dy := p.x-v.p.x, p.y-v.p.y
+		dx, dy := np.x-v.normP.x, np.y-v.normP.y
 		d2 := dx*dx + dy*dy
 		if d2 <= 1e-12 {
 			m.assignVertexWeight(i, 1, out)

@@ -644,7 +644,7 @@ func collectGraphParams(states []StateDoc, transitions []TransitionDoc, params m
 	}
 }
 
-// UnusedParameters returns the indices into doc.Parameters of parameters that no transition condition reads.
+// UnusedParameters returns the indices into doc.Parameters of parameters that no transition condition, blend space axis, or layer weightParam reads.
 func (doc *StateMachineDoc) UnusedParameters() []int {
 	if doc == nil {
 		return nil

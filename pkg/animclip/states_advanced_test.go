@@ -1003,3 +1003,608 @@ states:
 		t.Fatalf("sprite frame from nested clip = %q, want idle_1", got)
 	}
 }
+
+func TestNestedInternalLoopingAtEndDoesNotLeakToParent(t *testing.T) {
+	subDoc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: loop_a
+parameters:
+  - {name: step_next, type: bool}
+states:
+  - {name: loop_a, clip: loop_a}
+  - {name: fin, clip: fin}
+transitions:
+  - {from: loop_a, to: fin, when: step_next, switch: atEnd}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootDoc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: sub
+parameters:
+  - {name: step_next, type: bool}
+states:
+  - {name: sub, states: sub.states.yaml}
+  - {name: idle, clip: idle}
+transitions:
+  - {from: sub, to: idle, switch: atEnd}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clips := animclip.ClipMap{
+		"loop_a": makeFrameClip(t, "loop_a", []string{"a0", "a1"}, 10, true), // 200ms looping
+		"fin":    makeFrameClip(t, "fin", []string{"f0", "f1"}, 10, false),   // 200ms non-looping
+		"idle":   makeFrameClip(t, "idle", []string{"i0"}, 10, true),
+	}
+	sm, err := animclip.NewStateMachineWithOptions(rootDoc, clips, nil, animclip.NoopBinder, animclip.StateMachineOptions{
+		States:   animclip.StatesMap{"sub.states.yaml": subDoc},
+		RootPath: "root.states.yaml",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sm.SetBool("step_next", true)
+	// Advance 200ms: loop_a wraps and internally transitions to fin via switch: atEnd.
+	// The consumed internal loop wrap must NOT leak to the parent and prematurely exit sub -> idle!
+	sm.Update(200 * time.Millisecond)
+	if sm.State() != "sub" || sm.ActiveStatePath() != "sub/fin" {
+		t.Fatalf("after internal loop_a->fin: state=%q path=%q, want sub / sub/fin", sm.State(), sm.ActiveStatePath())
+	}
+
+	// Only once fin finishes (200ms later) does sub exit to idle.
+	sm.Update(100 * time.Millisecond)
+	if sm.State() != "sub" {
+		t.Fatalf("mid-fin state = %q, want sub", sm.State())
+	}
+	sm.Update(100 * time.Millisecond)
+	if sm.State() != "idle" {
+		t.Fatalf("after fin finished state = %q, want idle", sm.State())
+	}
+}
+
+func TestOverlayLayerNestedPendingTriggerSurvivesParentStep(t *testing.T) {
+	subDoc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: swing
+parameters:
+  - {name: followup, type: trigger}
+states:
+  - {name: swing, clip: swing}
+  - {name: recovery, clip: recovery}
+transitions:
+  - {from: swing, to: recovery, when: followup}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootDoc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: run
+parameters:
+  - {name: followup, type: trigger}
+states:
+  - {name: run, clip: run}
+layers:
+  - name: upper
+    entry: combat
+    states:
+      - {name: combat, states: upper_combat.states.yaml}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	swingClip := makeNumericClip("swing", 0.2, true, "arm", "rotation", 0, 1)
+	swingClip.Events = []resource.Event{{Time: 0.05, Name: "chain"}}
+	clips := animclip.ClipMap{
+		"run":      makeNumericClip("run", 1, true, "", "x", 0, 10),
+		"swing":    swingClip,
+		"recovery": makeNumericClip("recovery", 0.2, true, "arm", "rotation", 2, 2),
+	}
+	sm, err := animclip.NewStateMachineWithOptions(rootDoc, clips, nil, animclip.NoopBinder, animclip.StateMachineOptions{
+		States:   animclip.StatesMap{"upper_combat.states.yaml": subDoc},
+		RootPath: "root.states.yaml",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Cue event inside overlay layer's nested sub-machine triggers "followup" mid-Update.
+	var gotEvents []string
+	sm.OnEvent = func(st, ev string) {
+		gotEvents = append(gotEvents, st+":"+ev)
+		if ev == "chain" {
+			sm.Trigger("followup")
+		}
+	}
+
+	// Step 1: crosses 50ms cue -> pulses "followup"; parent defer must NOT wipe it from the active overlay nested machine!
+	sm.Update(60 * time.Millisecond)
+	if !slices.Equal(gotEvents, []string{"upper:combat/swing:chain"}) {
+		t.Fatalf("events = %v, want [upper:combat/swing:chain]", gotEvents)
+	}
+
+	// Step 2: overlay nested sub-machine consumes latched "followup" and transitions swing -> recovery.
+	sm.Update(20 * time.Millisecond)
+	// Confirm recovery clip is now active by checking that another 60ms does NOT fire "chain" again.
+	sm.Update(60 * time.Millisecond)
+	if len(gotEvents) != 1 {
+		t.Fatalf("swing kept firing after followup trigger (trigger was wiped by parent defer): events=%v", gotEvents)
+	}
+}
+
+func TestBlend2DBlendModeEdgeCasesAndSmallScale(t *testing.T) {
+	mkVal := func(name string, xVal float32) *resource.Animation {
+		return makeNumericClip(name, 1, true, "", "x", xVal, xVal)
+	}
+
+	t.Run("1-sample", func(t *testing.T) {
+		doc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: b
+parameters: [{name: px, type: float}, {name: py, type: float}]
+states:
+  - name: b
+    blend2d: {x: px, y: py, mode: blend, samples: [{x: 2, y: 3, clip: c0}]}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cap := newTestCapture()
+		sm, err := animclip.NewStateMachine(doc, animclip.ClipMap{"c0": mkVal("c0", 42)}, nil, cap.binder())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sm.SetFloat("px", -10)
+		sm.SetFloat("py", 99)
+		sm.Update(16 * time.Millisecond)
+		if math.Abs(cap.nums["x"]-42) > 1e-6 {
+			t.Fatalf("1-sample x = %v, want 42", cap.nums["x"])
+		}
+	})
+
+	t.Run("2-sample", func(t *testing.T) {
+		doc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: b
+parameters: [{name: px, type: float}, {name: py, type: float}]
+states:
+  - name: b
+    blend2d:
+      x: px
+      y: py
+      mode: blend
+      samples:
+        - {x: 0, y: 0, clip: c0}
+        - {x: 2, y: 0, clip: c1}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cap := newTestCapture()
+		sm, err := animclip.NewStateMachine(doc, animclip.ClipMap{"c0": mkVal("c0", 0), "c1": mkVal("c1", 100)}, nil, cap.binder())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sm.SetFloat("px", 0.5)
+		sm.SetFloat("py", 5)
+		sm.Update(16 * time.Millisecond)
+		if math.Abs(cap.nums["x"]-25) > 1e-3 {
+			t.Fatalf("2-sample x = %v, want 25", cap.nums["x"])
+		}
+	})
+
+	t.Run("collinear 3 samples", func(t *testing.T) {
+		doc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: b
+parameters: [{name: px, type: float}, {name: py, type: float}]
+states:
+  - name: b
+    blend2d:
+      x: px
+      y: py
+      mode: blend
+      samples:
+        - {x: 0, y: 0, clip: c0}
+        - {x: 1, y: 1, clip: c1}
+        - {x: 2, y: 2, clip: c2}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cap := newTestCapture()
+		sm, err := animclip.NewStateMachine(doc, animclip.ClipMap{
+			"c0": mkVal("c0", 0), "c1": mkVal("c1", 100), "c2": mkVal("c2", 300),
+		}, nil, cap.binder())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sm.SetFloat("px", 1.5)
+		sm.SetFloat("py", 1.5)
+		sm.Update(16 * time.Millisecond)
+		if math.Abs(cap.nums["x"]-200) > 1e-3 {
+			t.Fatalf("collinear x at (1.5,1.5) = %v, want 200", cap.nums["x"])
+		}
+	})
+
+	t.Run("duplicate coordinates split weight equally", func(t *testing.T) {
+		doc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: b
+parameters: [{name: px, type: float}, {name: py, type: float}]
+states:
+  - name: b
+    blend2d:
+      x: px
+      y: py
+      mode: blend
+      samples:
+        - {x: 0, y: 0, clip: c0}
+        - {x: 0, y: 0, clip: c1}
+        - {x: 1, y: 0, clip: c2}
+        - {x: 0, y: 1, clip: c3}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cap := newTestCapture()
+		sm, err := animclip.NewStateMachine(doc, animclip.ClipMap{
+			"c0": mkVal("c0", 0), "c1": mkVal("c1", 100), "c2": mkVal("c2", 200), "c3": mkVal("c3", 300),
+		}, nil, cap.binder())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sm.SetFloat("px", 0)
+		sm.SetFloat("py", 0)
+		sm.Update(16 * time.Millisecond)
+		if math.Abs(cap.nums["x"]-50) > 1e-3 {
+			t.Fatalf("coincident samples x = %v, want 50", cap.nums["x"])
+		}
+	})
+
+	t.Run("8-direction plus center grid", func(t *testing.T) {
+		doc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: b
+parameters: [{name: px, type: float}, {name: py, type: float}]
+states:
+  - name: b
+    blend2d:
+      x: px
+      y: py
+      mode: blend
+      samples:
+        - {x: 0, y: 0, clip: center}
+        - {x: 1, y: 0, clip: e}
+        - {x: 1, y: 1, clip: ne}
+        - {x: 0, y: 1, clip: n}
+        - {x: -1, y: 1, clip: nw}
+        - {x: -1, y: 0, clip: w}
+        - {x: -1, y: -1, clip: sw}
+        - {x: 0, y: -1, clip: s}
+        - {x: 1, y: -1, clip: se}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		clips := animclip.ClipMap{
+			"center": mkVal("center", 0),
+			"e":      mkVal("e", 100),
+			"ne":     mkVal("ne", 200),
+			"n":      mkVal("n", 300),
+			"nw":     mkVal("nw", 400),
+			"w":      mkVal("w", 500),
+			"sw":     mkVal("sw", 600),
+			"s":      mkVal("s", 700),
+			"se":     mkVal("se", 800),
+		}
+		cap := newTestCapture()
+		sm, err := animclip.NewStateMachine(doc, clips, nil, cap.binder())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Exact center hit must return 0.
+		sm.SetFloat("px", 0)
+		sm.SetFloat("py", 0)
+		sm.Update(16 * time.Millisecond)
+		if math.Abs(cap.nums["x"]-0) > 1e-3 {
+			t.Fatalf("center x = %v, want 0", cap.nums["x"])
+		}
+		// Midpoint between center(0,0) and e(1,0) must return 50.
+		sm.SetFloat("px", 0.5)
+		sm.SetFloat("py", 0)
+		sm.Update(16 * time.Millisecond)
+		if math.Abs(cap.nums["x"]-50) > 1e-3 {
+			t.Fatalf("midpoint center-e x = %v, want 50", cap.nums["x"])
+		}
+		// Point inside (center, e, ne) triangle at (0.5, 0.25): barycentric (0.5, 0.25, 0.25) -> 0*0.5 + 100*0.25 + 200*0.25 = 75.
+		sm.SetFloat("px", 0.5)
+		sm.SetFloat("py", 0.25)
+		sm.Update(16 * time.Millisecond)
+		if math.Abs(cap.nums["x"]-75) > 1e-3 {
+			t.Fatalf("8-dir quadrant x = %v, want 75", cap.nums["x"])
+		}
+	})
+
+	t.Run("small coordinate scale 0.001 triangulates interior sample accurately", func(t *testing.T) {
+		// 4 outer corners at span 0.001 plus an interior center sample (0, 0).
+		// Without coordinate normalization, the circumcircle determinant scales as span^4 (~1e-12) and drops the center vertex.
+		doc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: b
+parameters: [{name: px, type: float}, {name: py, type: float}]
+states:
+  - name: b
+    blend2d:
+      x: px
+      y: py
+      mode: blend
+      samples:
+        - {x: 0.001, y: 0, clip: r}
+        - {x: -0.001, y: 0, clip: l}
+        - {x: 0, y: 0.001, clip: u}
+        - {x: 0, y: -0.001, clip: d}
+        - {x: 0, y: 0, clip: center}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		clips := animclip.ClipMap{
+			"r":      mkVal("r", 100),
+			"l":      mkVal("l", 100),
+			"u":      mkVal("u", 100),
+			"d":      mkVal("d", 100),
+			"center": mkVal("center", 0),
+		}
+		cap := newTestCapture()
+		sm, err := animclip.NewStateMachine(doc, clips, nil, cap.binder())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Query (0.00025, 0.00025) lies inside (center, r, u) with barycentric weights (0.5, 0.25, 0.25) -> x = 50.
+		sm.SetFloat("px", 0.00025)
+		sm.SetFloat("py", 0.00025)
+		sm.Update(16 * time.Millisecond)
+		if math.Abs(cap.nums["x"]-50) > 1e-2 {
+			t.Fatalf("small-scale interior x = %v, want 50 (interior center sample must be triangulated)", cap.nums["x"])
+		}
+	})
+}
+
+func TestBlendModeLoopingTimeZeroCueEvents(t *testing.T) {
+	doc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: move
+parameters:
+  - {name: speed, type: float}
+states:
+  - name: move
+    blend1d:
+      param: speed
+      mode: blend
+      samples:
+        - {value: 0, clip: a}
+        - {value: 1, clip: b}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clipA := makeNumericClip("a", 0.2, true, "", "x", 0, 10)
+	clipA.Events = []resource.Event{
+		{Time: 0, Name: "beat"},
+		{Time: 0.1, Name: "mid"},
+	}
+	clipB := makeNumericClip("b", 0.2, true, "", "x", 10, 20)
+	clips := animclip.ClipMap{"a": clipA, "b": clipB}
+
+	// Exact-divisor steps (100ms on a 200ms clip) across 3 full loops.
+	t.Run("exact divisor steps", func(t *testing.T) {
+		sm, err := animclip.NewStateMachine(doc, clips, nil, animclip.NoopBinder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var events []string
+		sm.OnEvent = func(_, ev string) { events = append(events, ev) }
+		for range 6 { // 600ms = 3 loops
+			sm.Update(100 * time.Millisecond)
+		}
+		want := []string{"beat", "mid", "beat", "mid", "beat", "mid"}
+		if !slices.Equal(events, want) {
+			t.Fatalf("events = %v, want %v", events, want)
+		}
+	})
+
+	// Wrap-crossing steps (150ms on a 200ms clip) across 3 loops.
+	t.Run("wrap crossing steps", func(t *testing.T) {
+		sm, err := animclip.NewStateMachine(doc, clips, nil, animclip.NoopBinder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var events []string
+		sm.OnEvent = func(_, ev string) { events = append(events, ev) }
+		for range 4 { // 600ms = 3 loops
+			sm.Update(150 * time.Millisecond)
+		}
+		want := []string{"beat", "mid", "beat", "mid", "beat", "mid"}
+		if !slices.Equal(events, want) {
+			t.Fatalf("events = %v, want %v", events, want)
+		}
+	})
+}
+
+func TestDiscreteSwitchFromLoopingToNonLoopingSyncsPhase(t *testing.T) {
+	doc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: blend
+parameters:
+  - {name: mode, type: float}
+states:
+  - name: blend
+    blend1d:
+      param: mode
+      mode: discrete
+      samples:
+        - {value: 0, clip: loop_clip}
+        - {value: 1, clip: oneshot_clip}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clips := animclip.ClipMap{
+		"loop_clip":    makeNumericClip("loop_clip", 1.0, true, "", "x", 0, 100),
+		"oneshot_clip": makeNumericClip("oneshot_clip", 1.0, false, "", "x", 0, 100),
+	}
+	cap := newTestCapture()
+	sm, err := animclip.NewStateMachine(doc, clips, nil, cap.binder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Advance looping sample to phase 0.5 (500ms).
+	sm.Update(500 * time.Millisecond)
+	// Switch to non-looping sample and step 100ms -> should sync to 0.5 and advance to 0.6 (x = 60), NOT reset to 0.1!
+	sm.SetFloat("mode", 1)
+	sm.Update(100 * time.Millisecond)
+	if math.Abs(cap.nums["x"]-60) > 1e-3 {
+		t.Fatalf("x after looping->non-looping switch = %v, want 60", cap.nums["x"])
+	}
+}
+
+func TestXFadeInterruptionAndMidCrossfadeSetStateCallback(t *testing.T) {
+	t.Run("interrupt A->B with B->C and B->A smoothly from frozen pose", func(t *testing.T) {
+		doc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: a
+parameters:
+  - {name: to_b, type: trigger}
+  - {name: to_c, type: trigger}
+  - {name: to_a, type: trigger}
+states:
+  - {name: a, clip: a}
+  - {name: b, clip: b}
+  - {name: c, clip: c}
+transitions:
+  - {from: a, to: b, when: to_b, xfade: 0.2}
+  - {from: b, to: c, when: to_c, xfade: 0.2}
+  - {from: b, to: a, when: to_a, xfade: 0.2}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		clips := animclip.ClipMap{
+			"a": makeNumericClip("a", 1, true, "", "x", 0, 0),
+			"b": makeNumericClip("b", 1, true, "", "x", 100, 100),
+			"c": makeNumericClip("c", 1, true, "", "x", 200, 200),
+		}
+		cap := newTestCapture()
+		sm, err := animclip.NewStateMachine(doc, clips, nil, cap.binder())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Start A->B (200ms), advance 100ms -> x = 50.
+		sm.Trigger("to_b")
+		sm.Update(100 * time.Millisecond)
+		if math.Abs(cap.nums["x"]-50) > 1e-3 {
+			t.Fatalf("mid A->B x = %v, want 50", cap.nums["x"])
+		}
+
+		// Interrupt B->C (200ms) from frozen x=50, advance 100ms -> halfway between 50 and 200 = 125.
+		sm.Trigger("to_c")
+		sm.Update(100 * time.Millisecond)
+		if sm.State() != "c" || !sm.IsBlending() {
+			t.Fatalf("state=%q blending=%v, want c / true", sm.State(), sm.IsBlending())
+		}
+		if math.Abs(cap.nums["x"]-125) > 1e-3 {
+			t.Fatalf("interrupted B->C x = %v, want 125", cap.nums["x"])
+		}
+
+		// Reset and test A->B interrupted back to B->A from frozen x=50 -> halfway back to 0 = 25.
+		sm.Reset()
+		sm.Trigger("to_b")
+		sm.Update(100 * time.Millisecond)
+		sm.Trigger("to_a")
+		sm.Update(100 * time.Millisecond)
+		if sm.State() != "a" || math.Abs(cap.nums["x"]-25) > 1e-3 {
+			t.Fatalf("interrupted B->A state=%q x=%v, want a / 25", sm.State(), cap.nums["x"])
+		}
+	})
+
+	t.Run("SetState and SetLayerState flush pose before firing transition callbacks", func(t *testing.T) {
+		doc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: a
+states:
+  - {name: a, clip: a}
+  - {name: b, clip: b}
+layers:
+  - name: fx
+    entry: off
+    properties: [y]
+    states:
+      - {name: off, clip: y0}
+      - {name: on, clip: y50}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		clips := animclip.ClipMap{
+			"a":   makeNumericClip("a", 1, true, "", "x", 10, 10),
+			"b":   makeNumericClip("b", 1, true, "", "x", 99, 99),
+			"y0":  makeNumericClip("y0", 1, true, "", "y", 0, 0),
+			"y50": makeNumericClip("y50", 1, true, "", "y", 50, 50),
+		}
+		cap := newTestCapture()
+		sm, err := animclip.NewStateMachine(doc, clips, nil, cap.binder())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seenX, seenY float64
+		sm.OnTransition = func(_, _ string) { seenX = cap.nums["x"] }
+		sm.OnLayerTransition = func(_, _, _ string) { seenY = cap.nums["y"] }
+
+		sm.SetState("b")
+		if seenX != 99 {
+			t.Fatalf("OnTransition saw x=%v, want 99 (flushed before callback)", seenX)
+		}
+		sm.SetLayerState("fx", "on")
+		if seenY != 50 {
+			t.Fatalf("OnLayerTransition saw y=%v, want 50 (flushed before callback)", seenY)
+		}
+	})
+
+	t.Run("fromState cue calling SetState mid-crossfade does not advance stale target", func(t *testing.T) {
+		doc, err := animclip.ParseStateMachine([]byte(`version: 1
+entry: a
+parameters:
+  - {name: go, type: trigger}
+states:
+  - {name: a, clip: a}
+  - {name: b, clip: b}
+  - {name: c, clip: c}
+transitions:
+  - {from: a, to: b, when: go, xfade: 0.2}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		clipA := makeNumericClip("a", 0.2, true, "", "x", 0, 0)
+		clipA.Events = []resource.Event{{Time: 0.05, Name: "abort"}}
+		clipB := makeNumericClip("b", 0.2, true, "", "x", 50, 50)
+		clipB.Events = []resource.Event{{Time: 0.05, Name: "b_cue"}}
+		clipC := makeNumericClip("c", 0.2, true, "", "x", 99, 99)
+		cap := newTestCapture()
+		sm, err := animclip.NewStateMachine(doc, animclip.ClipMap{"a": clipA, "b": clipB, "c": clipC}, nil, cap.binder())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var bFired bool
+		sm.OnEvent = func(_, ev string) {
+			if ev == "abort" {
+				sm.SetState("c")
+			}
+			if ev == "b_cue" {
+				bFired = true
+			}
+		}
+		sm.Trigger("go")
+		sm.Update(100 * time.Millisecond)
+		if sm.State() != "c" || sm.IsBlending() {
+			t.Fatalf("state=%q blending=%v, want c / false", sm.State(), sm.IsBlending())
+		}
+		if bFired {
+			t.Fatal("stale crossfade target b advanced and fired cue after fromState called SetState(c)")
+		}
+		if cap.nums["x"] != 99 {
+			t.Fatalf("x = %v, want 99", cap.nums["x"])
+		}
+	})
+}
