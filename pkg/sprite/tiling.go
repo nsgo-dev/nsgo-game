@@ -7,9 +7,10 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
+// maxTilingTotal bounds the tiles one Draw emits so a degenerate TileScale cannot hang or exhaust memory; at 256×256 it still covers a 16-point tile across a 4K box.
 const (
 	maxTilingPerAxis = 4096
-	maxTilingTotal   = 4096
+	maxTilingTotal   = 1 << 16
 )
 
 // TilingSprite repeats a standalone image or a packed/trimmed atlas frame across a bounded
@@ -263,7 +264,7 @@ func clampTileGrid(minCol, maxCol, minRow, maxRow int) (int, int, int, int) {
 	if cols*rows <= maxTilingTotal {
 		return minCol, maxCol, minRow, maxRow
 	}
-	const max2DAxis = 64 // 64 * 64 == maxTilingTotal
+	const max2DAxis = 256 // 256 * 256 == maxTilingTotal
 	if cols > max2DAxis && rows > max2DAxis {
 		c := minCol + cols/2
 		minCol = c - max2DAxis/2
