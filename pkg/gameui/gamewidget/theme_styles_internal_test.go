@@ -227,3 +227,45 @@ func TestRGBAColor(t *testing.T) {
 		})
 	}
 }
+
+func TestPartBoxResolution(t *testing.T) {
+	boxes := map[string]*StyleBox{
+		"thumb":      {Fill: core.RGB(0x101010)},
+		"thumbHover": {Fill: core.RGB(0x202020)},
+		"thumbOff":   {Fill: core.RGB(0x303030)},
+		"bigThumb":   {Fill: core.RGB(0x404040)},
+		"track":      {Fill: core.RGB(0x505050)},
+	}
+	th := DefaultTheme()
+	th.Styles = map[string]WidgetStyle{
+		StyleTypeSlider: {Parts: map[string]PartStyle{
+			StylePartThumb: {Normal: boxes["thumb"], Hover: boxes["thumbHover"], Disabled: boxes["thumbOff"]},
+			StylePartTrack: {Normal: boxes["track"]},
+		}},
+		"big_slider": {Base: StyleTypeSlider, Parts: map[string]PartStyle{StylePartThumb: {Normal: boxes["bigThumb"]}}},
+	}
+	for _, tc := range []struct {
+		name, vari, part string
+		state            WidgetState
+		want             *StyleBox
+	}{
+		{name: "Normal", part: StylePartThumb, want: boxes["thumb"]},
+		{name: "Hover", part: StylePartThumb, state: WidgetState{Hovered: true}, want: boxes["thumbHover"]},
+		{name: "PressedFallsBackToHover", part: StylePartThumb, state: WidgetState{Pressed: true}, want: boxes["thumbHover"]},
+		{name: "Disabled", part: StylePartThumb, state: WidgetState{Disabled: true, Hovered: true}, want: boxes["thumbOff"]},
+		{name: "VariationOverBase", vari: "big_slider", part: StylePartThumb, want: boxes["bigThumb"]},
+		{name: "BaseStateBeforeVariationFallback", vari: "big_slider", part: StylePartThumb, state: WidgetState{Hovered: true}, want: boxes["thumbHover"]},
+		{name: "VariationInheritsPart", vari: "big_slider", part: StylePartTrack, state: WidgetState{Pressed: true}, want: boxes["track"]},
+		{name: "UnsetPart", part: StylePartFill},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := th.partBox(StyleTypeSlider, tc.vari, tc.part, tc.state); got != tc.want {
+				t.Fatalf("partBox = %p, want %p", got, tc.want)
+			}
+		})
+	}
+	var nilTheme *Theme
+	if got := nilTheme.partBox(StyleTypeScrollbar, "", StylePartThumb, WidgetState{}); got != nil {
+		t.Fatalf("nil theme partBox = %p, want nil", got)
+	}
+}

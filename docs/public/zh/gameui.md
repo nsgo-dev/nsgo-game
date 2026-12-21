@@ -55,7 +55,7 @@ uiRoot.Theme = &theme
 
 ### 主题样式
 
-`Theme.Styles` 为各类控件提供逐状态的外观，键是控件类型（`StyleTypeButton`、`StyleTypeLabel`、`StyleTypePanel`、`StyleTypeToggle`、`StyleTypeSlider`、`StyleTypeList`、`StyleTypeProgressBar`、`StyleTypeTextField`）或变体名。`WidgetStyle` 为 `Normal`、`Hover`、`Pressed`、`Disabled` 与 `Focus` 各保存一个 `StateStyle`（`Box`、`TextColor` 和文本偏移 `Offset`），以及合并到 `Theme.Font` 之上的 `Font`。控件的 `Variation` 字段选用一个具名样式，该样式的 `Base` 指向它所扩展的类型或另一个变体：`Button`、`Dropdown`、`MenuButton` 与 `ColorButton` 按 `StyleTypeButton` 解析；`Label` 与 `RichLabel` 按 `StyleTypeLabel`；`Toggle` 按 `StyleTypeToggle`；`Slider` 按 `StyleTypeSlider`；`List`（逐行）、`ScrollList` 与 `Tree` 按 `StyleTypeList`；`ProgressBar` 按 `StyleTypeProgressBar`；`TextField`、`TextArea` 与 `SpinBox` 按 `StyleTypeTextField`；`Panel`、`Tabs`、`SplitContainer` 与 `ColorPicker` 按 `StyleTypePanel`。透明布局容器（`VBox`、`HBox`、`Grid`、`Flow`、`AspectBox`、`Scroll`、`ScreenCanvas`）默认不绘制边框，设置 `Variation` 后按 `StyleTypePanel` 绘制。
+`Theme.Styles` 为各类控件提供逐状态的外观，键是控件类型（`StyleTypeButton`、`StyleTypeLabel`、`StyleTypePanel`、`StyleTypeToggle`、`StyleTypeSlider`、`StyleTypeList`、`StyleTypeProgressBar`、`StyleTypeTextField`、`StyleTypeScrollbar`）或变体名。`WidgetStyle` 为 `Normal`、`Hover`、`Pressed`、`Disabled` 与 `Focus` 各保存一个 `StateStyle`（`Box`、`TextColor` 和文本偏移 `Offset`），以及合并到 `Theme.Font` 之上的 `Font`。控件的 `Variation` 字段选用一个具名样式，该样式的 `Base` 指向它所扩展的类型或另一个变体：`Button`、`Dropdown`、`MenuButton` 与 `ColorButton` 按 `StyleTypeButton` 解析；`Label` 与 `RichLabel` 按 `StyleTypeLabel`；`Toggle` 按 `StyleTypeToggle`；`Slider` 按 `StyleTypeSlider`；`List`（逐行）、`ScrollList` 与 `Tree` 按 `StyleTypeList`；`ProgressBar` 按 `StyleTypeProgressBar`；`TextField`、`TextArea` 与 `SpinBox` 按 `StyleTypeTextField`；`Panel`、`Tabs`、`SplitContainer` 与 `ColorPicker` 按 `StyleTypePanel`。透明布局容器（`VBox`、`HBox`、`Grid`、`Flow`、`AspectBox`、`Scroll`、`ScreenCanvas`）默认不绘制边框，设置 `Variation` 后按 `StyleTypePanel` 绘制。
 
 在 `Panel`、`VBox`、`HBox`、`Flow`、`Grid`、`ScreenCanvas` 或 `SplitContainer` 上设置 `ClipContents: true`（在 `*.screen.yaml` 中为 `clipContents: true`），即可将溢出的子控件绘制与指针命中测试同时裁剪在容器边界内（圆角面板会同步遵循 `CornerRadius`）。
 
@@ -67,6 +67,8 @@ uiRoot.Theme = &theme
 - **`ColorPicker` 与 `ColorButton`**：交互式 HSV/RGB(A) 取色器（`Color`、`ShowAlpha`、`ShowHex`、`Presets`、`OnChange`），支持 SV 选色板拖拽、色相条与可选透明度条拖拽、`#RGB`/`#RRGGBB`/`#RRGGBBAA` 十六进制显示与编辑、预设色块，以及键盘/手柄微调（按住 `Shift` 细调，Confirm/LB/RB 切换编辑区域）。`ColorButton` 绘制紧凑色块按钮，激活后弹出锚定浮动 `ColorPicker`，关闭时自动恢复焦点。
 
 每个属性逐状态解析：按下时依次查 `Pressed`、`Hover`、`Normal`；悬停时查 `Hover`、`Normal`；禁用时查 `Disabled`、`Normal`。同一状态内先查变体再查其基础样式，因此只设置了 `Normal` 的 `danger_button` 仍会使用按钮类型的悬停与按下边框。`Focus` 的 `Box` 会画在获得焦点的控件之上，代替焦点框。
+
+`WidgetStyle.Parts` 为控件在边框之外绘制的各个部件提供 `PartStyle`（每个状态一个边框），键是 `StyleParts` 列出的名称：滑块有 `StylePartTrack`、`StylePartFill` 与 `StylePartThumb`；开关与复选框有 `StylePartTrack`、`StylePartKnob`（开关）与 `StylePartCheck`（选中时画在轨道之上）；进度条有 `StylePartFill`；`StyleTypeScrollbar` 有 `StylePartTrack` 与 `StylePartThumb`，用于 `Scroll` 的滚动条，或 `Scroll.ScrollbarVariation` 指定的变体。部件按 `Box` 的规则解析；没有边框的部件，以及设置了自身 `FillColor` 的进度条，沿用主题颜色。
 
 `StyleBox` 绘制四类边框：`StyleBoxFlat`（填充色、逐边边框宽度、逐角圆角、投影）、`StyleBoxImage`（一个 `NineSlice`）、`StyleBoxLine`（水平或垂直线）与 `StyleBoxShader`（通过 `Drawing.DrawShader` 或 `Drawing.SetShader` 绘制 `UIMaterial`，着色器不可用时回退到 `Image`、扁平填充/边框或 `FallbackColor`）。`Expand` 让任一类边框超出控件范围绘制，但不改变布局。控件自身的 `DrawBackground`、`FrameDrawer`、`NineSlice` 或 `Background` 仍优先于样式的 `Box`，样式的 `Box` 又优先于 `Theme.ButtonFrame`、`Theme.PanelFrame` 与 `Theme.FrameDrawer`。没有 `Styles` 的主题绘制效果与之前相同。
 

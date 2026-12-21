@@ -572,47 +572,59 @@ func (t *Toggle) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		accent = theme.AccentHover
 	}
 
+	trackBox := theme.partBox(StyleTypeToggle, t.Variation, StylePartTrack, state)
+	var checkBox *StyleBox
+	if t.Checked {
+		checkBox = theme.partBox(StyleTypeToggle, t.Variation, StylePartCheck, state)
+	}
 	var indicatorRight float32
 	if t.Style == ToggleSwitch {
 		tw := min(boxSize*1.8, max(w-2*pad, boxSize))
 		th := boxSize
 		tx := x + pad
 		ty := cy - float32(th/2)
-		pill := rectPath(tx, ty, tw, th, th/2)
-		fill := trackColor
-		if t.Checked {
-			fill = accent
+		if !drawPart(d, trackBox, tx, ty, tw, th) {
+			pill := rectPath(tx, ty, tw, th, th/2)
+			fill := trackColor
+			if t.Checked {
+				fill = accent
+			}
+			d.SetFillColor(fill).FillPath(pill, core.NonZero)
+			if theme.BorderWidth > 0 {
+				d.SetStrokeColor(theme.Border).SetLineWidth(theme.BorderWidth).StrokePath(pill)
+			}
 		}
-		d.SetFillColor(fill).FillPath(pill, core.NonZero)
-		if theme.BorderWidth > 0 {
-			d.SetStrokeColor(theme.Border).SetLineWidth(theme.BorderWidth).StrokePath(pill)
-		}
+		drawPart(d, checkBox, tx, ty, tw, th)
 		knobR := max(float32(th/2)-2.5, 2)
 		knobX := tx + float32(th/2)
 		if t.Checked {
 			knobX = tx + tw - float32(th/2)
 		}
-		knob := new(core.Path).Arc(knobX, cy, knobR, 0, 2*math.Pi, false)
-		d.SetFillColor(textColor).FillPath(knob, core.NonZero)
+		if !drawPart(d, theme.partBox(StyleTypeToggle, t.Variation, StylePartKnob, state), knobX-knobR, cy-knobR, 2*knobR, 2*knobR) {
+			knob := new(core.Path).Arc(knobX, cy, knobR, 0, 2*math.Pi, false)
+			d.SetFillColor(textColor).FillPath(knob, core.NonZero)
+		}
 		indicatorRight = tx + tw
 	} else {
 		bx := x + pad
 		by := cy - float32(boxSize/2)
-		boxR := min(radius*0.6, boxSize/4)
-		box := rectPath(bx, by, boxSize, boxSize, boxR)
-		fill := trackColor
-		border := theme.Border
-		if t.Checked {
-			fill = accent
-			if !state.Disabled {
-				border = accent
+		if !drawPart(d, trackBox, bx, by, boxSize, boxSize) {
+			boxR := min(radius*0.6, boxSize/4)
+			box := rectPath(bx, by, boxSize, boxSize, boxR)
+			fill := trackColor
+			border := theme.Border
+			if t.Checked {
+				fill = accent
+				if !state.Disabled {
+					border = accent
+				}
+			}
+			d.SetFillColor(fill).FillPath(box, core.NonZero)
+			if theme.BorderWidth > 0 {
+				d.SetStrokeColor(border).SetLineWidth(theme.BorderWidth).StrokePath(box)
 			}
 		}
-		d.SetFillColor(fill).FillPath(box, core.NonZero)
-		if theme.BorderWidth > 0 {
-			d.SetStrokeColor(border).SetLineWidth(theme.BorderWidth).StrokePath(box)
-		}
-		if t.Checked {
+		if t.Checked && !drawPart(d, checkBox, bx, by, boxSize, boxSize) {
 			check := new(core.Path).
 				MoveTo(bx+float32(boxSize*0.22), by+float32(boxSize*0.52)).
 				LineTo(bx+float32(boxSize*0.44), by+float32(boxSize*0.74)).
@@ -732,16 +744,21 @@ func (s *Slider) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	barY := cy - float32(barH/2)
 	barR := barH / 2
 
-	d.SetFillColor(trackColor).FillPath(rectPath(tx, barY, tw, barH, barR), core.NonZero)
+	if !drawPart(d, theme.partBox(StyleTypeSlider, s.Variation, StylePartTrack, state), tx, barY, tw, barH) {
+		d.SetFillColor(trackColor).FillPath(rectPath(tx, barY, tw, barH, barR), core.NonZero)
+	}
 
 	frac := s.Fraction()
 	fillW := float32(tw * frac)
-	if fillW > 0 {
+	if fillW > 0 && !drawPart(d, theme.partBox(StyleTypeSlider, s.Variation, StylePartFill, state), tx, barY, fillW, barH) {
 		d.SetFillColor(fillColor).FillPath(rectPath(tx, barY, fillW, barH, min(barR, fillW/2)), core.NonZero)
 	}
 
 	knobR := clampf(h*0.36, 6, 12)
 	knobX := tx + fillW
+	if drawPart(d, theme.partBox(StyleTypeSlider, s.Variation, StylePartThumb, state), knobX-knobR, cy-knobR, 2*knobR, 2*knobR) {
+		return
+	}
 	knob := new(core.Path).Arc(knobX, cy, knobR, 0, 2*math.Pi, false)
 	d.SetFillColor(textColor).FillPath(knob, core.NonZero)
 
@@ -805,10 +822,15 @@ func (p *ProgressBar) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		}
 	}
 	if !fillDrawn && fillW > 0 {
+		// The widget's own FillColor or material fallback colour wins over the theme's fill part.
+		ownFill := p.FillColor != 0
 		if !shadedTrack && p.FillColor == 0 && p.Material != nil && visibleColor(p.Material.FallbackColor) {
 			fill = p.Material.FallbackColor
+			ownFill = true
 		}
-		d.SetFillColor(fill).FillPath(rectPath(x, y, fillW, h, min(radius, fillW/2)), core.NonZero)
+		if ownFill || !drawPart(d, theme.partBox(StyleTypeProgressBar, p.Variation, StylePartFill, state), x, y, fillW, h) {
+			d.SetFillColor(fill).FillPath(rectPath(x, y, fillW, h, min(radius, fillW/2)), core.NonZero)
+		}
 	}
 
 	if p.Label != "" {

@@ -81,10 +81,12 @@ type Scroll struct {
 	Border           core.Color
 	CornerRadius     float32
 	// Variation names a panel variation in Theme.Styles drawn as this container's frame; empty leaves it transparent.
-	Variation      string
-	DrawBackground func(*core.Drawing, core.Bounds)
-	FrameDrawer    FrameDrawer
-	NineSlice      *NineSlice
+	Variation string
+	// ScrollbarVariation names a Theme.Styles entry that styles this container's scrollbars in place of the StyleTypeScrollbar style.
+	ScrollbarVariation string
+	DrawBackground     func(*core.Drawing, core.Bounds)
+	FrameDrawer        FrameDrawer
+	NineSlice          *NineSlice
 	// Backdrop optionally applies real-time backdrop blur and frosted-glass styling behind this scroll container.
 	Backdrop      *BackdropEffect
 	Transform     Transform
@@ -763,12 +765,18 @@ func (s *Scroll) drawOverlay(d *core.Drawing, theme *Theme, state WidgetState) {
 				thumbCol = theme.Accent
 			}
 		}
+		// The scrollbar is pressed while the content is dragged, matching the accent thumb color above.
+		barState := WidgetState{Hovered: state.Hovered, Pressed: s.dragging, Disabled: state.Disabled}
+		trackBox := theme.partBox(StyleTypeScrollbar, s.ScrollbarVariation, StylePartTrack, barState)
+		thumbBox := theme.partBox(StyleTypeScrollbar, s.ScrollbarVariation, StylePartThumb, barState)
 
 		if showV && vh > 2*scrollbarInset+cornerReserve {
 			trackX := vx + vw - scrollbarThickness - scrollbarInset
 			trackY := vy + scrollbarInset
 			trackH := vh - 2*scrollbarInset - cornerReserve
-			d.SetFillColor(trackCol).FillPath(rectPath(trackX, trackY, scrollbarThickness, trackH, scrollbarThickness/2), core.NonZero)
+			if !drawPart(d, trackBox, trackX, trackY, scrollbarThickness, trackH) {
+				d.SetFillColor(trackCol).FillPath(rectPath(trackX, trackY, scrollbarThickness, trackH, scrollbarThickness/2), core.NonZero)
+			}
 
 			thumbH := trackH
 			thumbY := trackY
@@ -777,14 +785,18 @@ func (s *Scroll) drawOverlay(d *core.Drawing, theme *Theme, state WidgetState) {
 				progress := clampf(s.axisY.offset/maxY, 0, 1)
 				thumbY = trackY + float32(progress*(trackH-thumbH))
 			}
-			d.SetFillColor(thumbCol).FillPath(rectPath(trackX, thumbY, scrollbarThickness, thumbH, scrollbarThickness/2), core.NonZero)
+			if !drawPart(d, thumbBox, trackX, thumbY, scrollbarThickness, thumbH) {
+				d.SetFillColor(thumbCol).FillPath(rectPath(trackX, thumbY, scrollbarThickness, thumbH, scrollbarThickness/2), core.NonZero)
+			}
 		}
 
 		if showH && vw > 2*scrollbarInset+cornerReserve {
 			trackX := vx + scrollbarInset
 			trackY := vy + vh - scrollbarThickness - scrollbarInset
 			trackW := vw - 2*scrollbarInset - cornerReserve
-			d.SetFillColor(trackCol).FillPath(rectPath(trackX, trackY, trackW, scrollbarThickness, scrollbarThickness/2), core.NonZero)
+			if !drawPart(d, trackBox, trackX, trackY, trackW, scrollbarThickness) {
+				d.SetFillColor(trackCol).FillPath(rectPath(trackX, trackY, trackW, scrollbarThickness, scrollbarThickness/2), core.NonZero)
+			}
 
 			thumbW := trackW
 			thumbX := trackX
@@ -793,7 +805,9 @@ func (s *Scroll) drawOverlay(d *core.Drawing, theme *Theme, state WidgetState) {
 				progress := clampf(s.axisX.offset/maxX, 0, 1)
 				thumbX = trackX + float32(progress*(trackW-thumbW))
 			}
-			d.SetFillColor(thumbCol).FillPath(rectPath(thumbX, trackY, thumbW, scrollbarThickness, scrollbarThickness/2), core.NonZero)
+			if !drawPart(d, thumbBox, thumbX, trackY, thumbW, scrollbarThickness) {
+				d.SetFillColor(thumbCol).FillPath(rectPath(thumbX, trackY, thumbW, scrollbarThickness, scrollbarThickness/2), core.NonZero)
+			}
 		}
 	}
 

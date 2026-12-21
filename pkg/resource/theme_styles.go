@@ -85,6 +85,16 @@ type WidgetStyle struct {
 	Focus *ThemeStateStyle `yaml:"focus,omitempty"`
 	// Font overrides the theme's font field by field.
 	Font *ThemeFont `yaml:"font,omitempty"`
+	// Parts styles the parts a widget draws besides its frame, by part name: track, fill and thumb for slider; track, knob and check for toggle; fill for progress_bar; track and thumb for scrollbar. A part left out keeps the theme's colors.
+	Parts map[string]ThemePartStyle `yaml:"parts,omitempty"`
+}
+
+// ThemePartStyle is the style box of one widget part, such as a slider's thumb, in each state. Each names one of the theme's styleBoxes, and a state left out resolves like a state's box.
+type ThemePartStyle struct {
+	Normal   string `yaml:"normal,omitempty"`
+	Hover    string `yaml:"hover,omitempty"`
+	Pressed  string `yaml:"pressed,omitempty"`
+	Disabled string `yaml:"disabled,omitempty"`
 }
 
 // ThemeStateStyle is a widget style's look in one state.
@@ -99,7 +109,7 @@ type ThemeStateStyle struct {
 
 // ThemeVariation is a named style that extends Base, a widget type or another variation: every state and font field it sets overrides Base's.
 type ThemeVariation struct {
-	// Base names a styled widget type (button, label, panel, toggle, slider, list, progress_bar or text_field) or the variation this one extends.
+	// Base names a styled widget type (button, label, panel, toggle, slider, list, progress_bar, text_field or scrollbar) or the variation this one extends.
 	Base        string `yaml:"base" schema:"required"`
 	WidgetStyle `yaml:",inline"`
 }
@@ -135,7 +145,7 @@ func (t *Theme) validateStyles() error {
 		if !slices.Contains(types, name) {
 			return loaderr.Errorf(path, "style one of the widget types "+strings.Join(types, ", "), "resource: theme type %q is not a styled widget type", name)
 		}
-		if err := t.validateWidgetStyle(path, t.Types[name]); err != nil {
+		if err := t.validateWidgetStyle(path, name, t.Types[name]); err != nil {
 			return err
 		}
 	}
@@ -149,7 +159,8 @@ func (t *Theme) validateStyles() error {
 			return loaderr.Errorf(path+".base", "set base to the widget type or variation the variation extends, such as button", "resource: theme variation %q has no base", name)
 		}
 		seen := []string{name}
-		for base := v.Base; !slices.Contains(types, base); {
+		base := v.Base
+		for !slices.Contains(types, base) {
 			next, ok := t.Variations[base]
 			if !ok {
 				return loaderr.Errorf(path+".base", "set base to a widget type ("+strings.Join(types, ", ")+") or another variation", "resource: theme variation %q extends unknown style %q", name, base)
@@ -160,14 +171,28 @@ func (t *Theme) validateStyles() error {
 			seen = append(seen, base)
 			base = next.Base
 		}
-		if err := t.validateWidgetStyle(path, v.WidgetStyle); err != nil {
+		if err := t.validateWidgetStyle(path, base, v.WidgetStyle); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (t *Theme) validateWidgetStyle(path string, ws WidgetStyle) error {
+// validateWidgetStyle checks the style at path of a widget of typeName: its states, its font and its parts.
+func (t *Theme) validateWidgetStyle(path, typeName string, ws WidgetStyle) error {
+	if typeName == gamewidget.StyleTypeScrollbar {
+		for _, f := range []struct {
+			name string
+			set  bool
+		}{{"normal", ws.Normal != nil}, {"hover", ws.Hover != nil}, {"pressed", ws.Pressed != nil}, {"disabled", ws.Disabled != nil}, {"focus", ws.Focus != nil}, {"font", ws.Font != nil}} {
+			if f.set {
+				return loaderr.Errorf(path+"."+f.name, "remove "+f.name+"; a scrollbar style takes only parts (track and thumb)", "resource: theme style %s of a scrollbar cannot have %s", path, f.name)
+			}
+		}
+	}
+	if err := t.validateParts(path, typeName, ws.Parts); err != nil {
+		return err
+	}
 	for _, s := range []struct {
 		name string
 		st   *ThemeStateStyle
@@ -194,6 +219,30 @@ func (t *Theme) validateWidgetStyle(path string, ws WidgetStyle) error {
 		}
 	}
 	return validateThemeFont(path+".font", ws.Font)
+}
+
+// validateParts checks that every part at path is one a widget of typeName draws and that its boxes name the theme's styleBoxes.
+func (t *Theme) validateParts(path, typeName string, parts map[string]ThemePartStyle) error {
+	allowed := gamewidget.StyleParts(typeName)
+	for _, name := range slices.Sorted(maps.Keys(parts)) {
+		pp := path + ".parts." + name
+		if !slices.Contains(allowed, name) {
+			if len(allowed) == 0 {
+				return loaderr.Errorf(path+".parts", "remove parts; only slider, toggle, progress_bar and scrollbar styles take parts", "resource: theme style %s cannot have parts; the %s type draws none", path, typeName)
+			}
+			return loaderr.Errorf(pp, "name one of the "+typeName+" parts "+strings.Join(allowed, ", "), "resource: theme style %s has unknown part %q", path, name)
+		}
+		p := parts[name]
+		for _, s := range []struct{ state, box string }{{"normal", p.Normal}, {"hover", p.Hover}, {"pressed", p.Pressed}, {"disabled", p.Disabled}} {
+			if s.box == "" {
+				continue
+			}
+			if _, ok := t.StyleBoxes[s.box]; !ok {
+				return loaderr.Errorf(pp+"."+s.state, "set "+s.state+" to the name of one of the theme's styleBoxes", "resource: theme part %s names unknown style box %q", pp+"."+s.state, s.box)
+			}
+		}
+	}
+	return nil
 }
 
 // validate checks the kind, the fields the kind takes, the colors, the sizes and the image path of the style box at path.
@@ -376,6 +425,17 @@ func gameuiStateStyle(s *ThemeStateStyle, boxes map[string]*gamewidget.StyleBox)
 	return out
 }
 
+func gameuiParts(parts map[string]ThemePartStyle, boxes map[string]*gamewidget.StyleBox) map[string]gamewidget.PartStyle {
+	if len(parts) == 0 {
+		return nil
+	}
+	out := make(map[string]gamewidget.PartStyle, len(parts))
+	for name, p := range parts {
+		out[name] = gamewidget.PartStyle{Normal: boxes[p.Normal], Hover: boxes[p.Hover], Pressed: boxes[p.Pressed], Disabled: boxes[p.Disabled]}
+	}
+	return out
+}
+
 func gameuiWidgetStyle(base string, ws WidgetStyle, boxes map[string]*gamewidget.StyleBox) gamewidget.WidgetStyle {
 	return gamewidget.WidgetStyle{
 		Base:     base,
@@ -385,6 +445,7 @@ func gameuiWidgetStyle(base string, ws WidgetStyle, boxes map[string]*gamewidget
 		Disabled: gameuiStateStyle(ws.Disabled, boxes),
 		Focus:    gameuiStateStyle(ws.Focus, boxes),
 		Font:     gameuiFont(ws.Font),
+		Parts:    gameuiParts(ws.Parts, boxes),
 	}
 }
 

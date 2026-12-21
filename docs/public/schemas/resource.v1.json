@@ -1612,6 +1612,25 @@
           },
           "additionalProperties": false
         },
+        "ThemePartStyle": {
+          "description": "ThemePartStyle is the style box of one widget part, such as a slider's thumb, in each state. Each names one of the theme's styleBoxes, and a state left out resolves like a state's box.",
+          "type": "object",
+          "properties": {
+            "normal": {
+              "type": "string"
+            },
+            "hover": {
+              "type": "string"
+            },
+            "pressed": {
+              "type": "string"
+            },
+            "disabled": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
         "ThemeStateStyle": {
           "description": "ThemeStateStyle is a widget style's look in one state.",
           "type": "object",
@@ -1640,7 +1659,7 @@
           "type": "object",
           "properties": {
             "base": {
-              "description": "Base names a styled widget type (button, label, panel, toggle, slider, list, progress_bar or text_field) or the variation this one extends.",
+              "description": "Base names a styled widget type (button, label, panel, toggle, slider, list, progress_bar, text_field or scrollbar) or the variation this one extends.",
               "type": "string"
             },
             "normal": {
@@ -1670,6 +1689,13 @@
                   "$ref": "#/definitions/ThemeFont"
                 }
               ]
+            },
+            "parts": {
+              "description": "Parts styles the parts a widget draws besides its frame, by part name: track, fill and thumb for slider; track, knob and check for toggle; fill for progress_bar; track and thumb for scrollbar. A part left out keeps the theme's colors.",
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/definitions/ThemePartStyle"
+              }
             }
           },
           "required": [
@@ -1708,6 +1734,13 @@
                   "$ref": "#/definitions/ThemeFont"
                 }
               ]
+            },
+            "parts": {
+              "description": "Parts styles the parts a widget draws besides its frame, by part name: track, fill and thumb for slider; track, knob and check for toggle; fill for progress_bar; track and thumb for scrollbar. A part left out keeps the theme's colors.",
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/definitions/ThemePartStyle"
+              }
             }
           },
           "additionalProperties": false
@@ -5993,6 +6026,25 @@
       },
       "additionalProperties": false
     },
+    "ThemePartStyle": {
+      "description": "ThemePartStyle is the style box of one widget part, such as a slider's thumb, in each state. Each names one of the theme's styleBoxes, and a state left out resolves like a state's box.",
+      "type": "object",
+      "properties": {
+        "normal": {
+          "type": "string"
+        },
+        "hover": {
+          "type": "string"
+        },
+        "pressed": {
+          "type": "string"
+        },
+        "disabled": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "ThemeStateStyle": {
       "description": "ThemeStateStyle is a widget style's look in one state.",
       "type": "object",
@@ -6021,7 +6073,7 @@
       "type": "object",
       "properties": {
         "base": {
-          "description": "Base names a styled widget type (button, label, panel, toggle, slider, list, progress_bar or text_field) or the variation this one extends.",
+          "description": "Base names a styled widget type (button, label, panel, toggle, slider, list, progress_bar, text_field or scrollbar) or the variation this one extends.",
           "type": "string"
         },
         "normal": {
@@ -6051,6 +6103,13 @@
               "$ref": "#/definitions/ThemeFont"
             }
           ]
+        },
+        "parts": {
+          "description": "Parts styles the parts a widget draws besides its frame, by part name: track, fill and thumb for slider; track, knob and check for toggle; fill for progress_bar; track and thumb for scrollbar. A part left out keeps the theme's colors.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/ThemePartStyle"
+          }
         }
       },
       "required": [
@@ -6310,6 +6369,13 @@
               "$ref": "#/definitions/ThemeFont"
             }
           ]
+        },
+        "parts": {
+          "description": "Parts styles the parts a widget draws besides its frame, by part name: track, fill and thumb for slider; track, knob and check for toggle; fill for progress_bar; track and thumb for scrollbar. A part left out keeps the theme's colors.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/ThemePartStyle"
+          }
         }
       },
       "additionalProperties": false

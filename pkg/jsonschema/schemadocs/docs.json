@@ -4719,6 +4719,7 @@
 		"ParentalGateConfig.Text": "Text optionally overrides localized or default strings.",
 		"ParentalGateConfig.Theme": "Theme restyles the dialog surface, typography, keypad and buttons. Nil uses DefaultTheme.",
 		"ParentalGateText": "ParentalGateText holds user-visible copy for ParentalGate. Empty fields are resolved from Catalog before falling back to DefaultParentalGateText.",
+		"PartStyle": "PartStyle is the box of one part of a widget, such as a slider's thumb, in each state. A nil box is unset and resolves as a StateStyle's Box does; a part with no box in any state keeps the theme's colors.",
 		"Pivot": "Pivot is a normalized anchor inside a widget's laid-out bounds used as the origin for Scale and Rotation. (0, 0) is the top-left corner, (0.5, 0.5) is the center, and (1, 1) is the bottom-right corner.",
 		"Pivot.X": "X is the normalized horizontal pivot coordinate inside the node's bounds (0 = left, 0.5 = center, 1 = right).",
 		"Pivot.Y": "Y is the normalized vertical pivot coordinate inside the node's bounds (0 = top, 0.5 = center, 1 = bottom).",
@@ -5105,6 +5106,7 @@
 		"ScreenTabDoc.TextKey": "TextKey names a localized string in the project's l10n tables for the tab button label.",
 		"Scroll": "Scroll clips and scrolls an arbitrary single Child widget vertically, horizontally, or both, supporting pointer/touch drag with optional inertia and edge bounce, mouse wheel / touchpad events, ScrollTo(widget), and keeping focused descendants visible during SpatialNavigator traversal.",
 		"Scroll.Backdrop": "Backdrop optionally applies real-time backdrop blur and frosted-glass styling behind this scroll container.",
+		"Scroll.ScrollbarVariation": "ScrollbarVariation names a Theme.Styles entry that styles this container's scrollbars in place of the StyleTypeScrollbar style.",
 		"Scroll.Variation": "Variation names a panel variation in Theme.Styles drawn as this container's frame; empty leaves it transparent.",
 		"ScrollAlign": "ScrollAlign controls where ScrollList.ScrollTo places the target item inside the viewport.",
 		"ScrollDirection": "ScrollDirection selects the primary scrolling axis of a ScrollList.",
@@ -5506,6 +5508,7 @@
 		"WidgetStyle.Font": "Font overrides the theme's Font field by field, the variation's over its base's; a widget's own Font overrides the result.",
 		"WidgetStyle.Hover": "Normal, Hover, Pressed, Disabled and Focus are the looks of each state.",
 		"WidgetStyle.Normal": "Normal, Hover, Pressed, Disabled and Focus are the looks of each state.",
+		"WidgetStyle.Parts": "Parts styles the parts the widget draws besides its frame, keyed by the part names StyleParts lists for its type; a part resolves state by state and variation before base, like Box.",
 		"WidgetStyle.Pressed": "Normal, Hover, Pressed, Disabled and Focus are the looks of each state.",
 		"WorldAnchor": "WorldAnchor binds a native NSGo View (such as a name tag, speech bubble, or text input) to a 2D world position with optional screen-space pixel offset and normalized anchor pivot.",
 		"WorldAnchor.AnchorX": "AnchorX and AnchorY position the view relative to the projected point as fractions of the view's own size: (0, 0) = top-left at point, (0.5, 0.5) = centered on point, (0.5, 1.0) = centered directly above point.",
@@ -5541,7 +5544,8 @@
 		"screenPart.text": "literal text, placeholder name, target key, or plural/select arg name",
 		"screenPrompt": "screenPrompt renders a binding using a sprite when available and the prompt's readable label otherwise. The enclosing screen refreshes it before layout.",
 		"scrollAxisPhysics": "scrollAxisPhysics stores the offset and velocity of one scrollable axis.",
-		"starRow": "starRow draws MaxStars vector five-point stars so star ratings render crisply regardless of font glyph coverage."
+		"starRow": "starRow draws MaxStars vector five-point stars so star ratings render crisply regardless of font glyph coverage.",
+		"styleState": "styleState indexes the states a WidgetStyle or PartStyle holds."
 	},
 	"importsettings": {
 		"AssetSource": "AssetSource records the provenance, generation parameters, license, and approval of an asset generated through an MCP generator server. It is written beside the picked asset as <file>.source.yaml in deterministic YAML.",
@@ -13010,12 +13014,13 @@
 		"ThemeFont.Italic": "Italic sets the italic style when true; nil keeps the base theme's.",
 		"ThemeFont.Size": "Size is the font size in points; 0 keeps the base theme's.",
 		"ThemeFont.Weight": "Weight is \"light\", \"normal\", \"medium\", \"semibold\" or \"bold\".",
+		"ThemePartStyle": "ThemePartStyle is the style box of one widget part, such as a slider's thumb, in each state. Each names one of the theme's styleBoxes, and a state left out resolves like a state's box.",
 		"ThemeStateStyle": "ThemeStateStyle is a widget style's look in one state.",
 		"ThemeStateStyle.Box": "Box names one of the theme's styleBoxes.",
 		"ThemeStateStyle.Offset": "Offset moves the text, in points.",
 		"ThemeStateStyle.TextColor": "TextColor is the text's CSS color.",
 		"ThemeVariation": "ThemeVariation is a named style that extends Base, a widget type or another variation: every state and font field it sets overrides Base's.",
-		"ThemeVariation.Base": "Base names a styled widget type (button, label, panel, toggle, slider, list, progress_bar or text_field) or the variation this one extends.",
+		"ThemeVariation.Base": "Base names a styled widget type (button, label, panel, toggle, slider, list, progress_bar, text_field or scrollbar) or the variation this one extends.",
 		"ToonFaceShadowSettings": "ToonFaceShadowSettings draws a toon face's shadow from a threshold map, as anime faces are, so the nose, lips and cheeks do not break the shadow into fragments as the light moves.",
 		"ToonFaceShadowSettings.Forward": "Forward is the direction the head faces, in the space of Node, or of the object's own node when Node is empty; unset, a glTF character's +Z.",
 		"ToonFaceShadowSettings.Node": "Node names the node whose axes Forward and Right are given in, such as a skinned face's head bone: the nearest node of that name, searched below the node that draws the face, then below each of its ancestors.",
@@ -13051,7 +13056,8 @@
 		"UVSettings.Triplanar": "Triplanar projects textures along the three object-space axes instead of reading texture coordinates.",
 		"WidgetStyle": "WidgetStyle is the look of a widget type in its normal, hover, pressed, disabled and focus states, and its font. A field a state leaves out resolves as gameui.WidgetStyle describes.",
 		"WidgetStyle.Focus": "Focus takes only box, drawn over the focused widget in place of the focus ring.",
-		"WidgetStyle.Font": "Font overrides the theme's font field by field."
+		"WidgetStyle.Font": "Font overrides the theme's font field by field.",
+		"WidgetStyle.Parts": "Parts styles the parts a widget draws besides its frame, by part name: track, fill and thumb for slider; track, knob and check for toggle; fill for progress_bar; track and thumb for scrollbar. A part left out keeps the theme's colors."
 	},
 	"rhythm": {
 		"BeatMap": "BeatMap is a track's tempo map, as written in a versioned YAML file next to the track: where beat 0 falls in the audio, the tempo from each beat on, and optionally the meter from each bar on.\n\nversion: 1 title: Opening offsetMs: 120 tempos: - beat: 0 bpm: 120 - beat: 64 bpm: 140 meters: - beat: 0 beatsPerBar: 4\n\nA beat is the unit the tempo counts, so a tempo change can start between beats (beat: 62.5) while a meter change starts on a whole bar of the meter before it. Parse and Encode keep the fields in this order and round-trip a valid map unchanged; Timing turns it into times.",
