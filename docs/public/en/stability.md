@@ -245,6 +245,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/online/storeverify/wechatpay/sqlitestore` | Experimental | [liveops](liveops.md) |
 | `game/pkg/online/storeverify/wechatpay/sqlstore` | Experimental | [liveops](liveops.md) |
 | `game/pkg/online/storeverify/wechatpay/storetest` | Experimental | [liveops](liveops.md) |
+| `game/pkg/online/voice` | Experimental | [voice](voice.md) |
 | `game/pkg/online/wsclient` | Experimental | [wsclient](wsclient.md) |
 | `game/pkg/particles` | Experimental | [particles](particles.md) |
 | `game/pkg/pathfind` | Stable | [pathfind](pathfind.md) |

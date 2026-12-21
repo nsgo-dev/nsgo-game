@@ -169,6 +169,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/online/netplay/roomstate` | Experimental | Schema-driven replicated room state (`*.roomstate.yaml`), Go codegen (`game roomstate`), per-player view-filtered automatic binary deltas (`Server`/`Client`), deterministic client callbacks, late-join snapshots, and flat JSON deltas (`State`) |
 | `game/pkg/online/netplay/wire` | Experimental | YAML wire message schemas (`*.wire.yaml`), integer-only `qfloat`/`fixed` quantization, bit packing and zero-allocation Go codec generation |
 | `game/pkg/online/netplay/worldsync` | Experimental | Replicates `entities.World` over `netplay` (`WorldReplicator`, `WorldMirror`, `Sync[T]`) with prefab table verification, layout/component codecs, interpolation, and per-component owner rules |
+| `game/pkg/online/voice` | Experimental | Pure-Go real-time VoIP voice chat (`CaptureSource`, `VAD`, `NoiseGate`, `IMAADPCMCodec`/`PCM16Codec`, adaptive `JitterBuffer` with PLC, authoritative `Server` channel/proximity relay, and 2D/3D spatial `sound` playback) |
 | `game/pkg/online/wsclient` | Experimental | Plain RFC 6455 WebSocket client for third-party servers, same API on native and web |
 | `game/pkg/online/httpfetch` | Experimental | HTTP client `Transport` for a game's own server (`net/http` native, browser `fetch` on `js/wasm` without linking `net/http` or TLS) |
 | `game/pkg/online/gameserver` | Experimental | Headless fixed-step `Runner` for dedicated game servers with multiple match loops |

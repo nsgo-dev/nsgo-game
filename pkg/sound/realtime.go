@@ -346,6 +346,20 @@ func (m *Mixer) PCMEffect(pcm PCM, group string, limit int) *Effect {
 	}
 }
 
+// StreamEffect returns an Effect backed by a live PCMStream played through m's real-time software
+// output in group, at most limit at once (0 for no per-effect limit). Playing the effect with
+// Effect.Play, Effect.Play2D, or Effect.Play3D streams live samples through the mixer's spatializer,
+// distance/occlusion low-pass filters, bus DSP chains, and auxiliary sends with zero steady-state
+// heap allocations on the audio render thread.
+func (m *Mixer) StreamEffect(stream *PCMStream, group string, limit int) *Effect {
+	return &Effect{
+		Group:  group,
+		Limit:  limit,
+		m:      m,
+		stream: stream,
+	}
+}
+
 // SetBusSend configures an auxiliary post-effect send from bus to sendBus at amount in [0, 1]
 // for m's real-time software output. Setting amount <= 0 or NaN removes the send; self-sends
 // (bus == sendBus) are ignored to prevent feedback loops.
@@ -828,6 +842,7 @@ type rtCommand struct {
 	slot           int
 	gen            uint64
 	pcm            *rtPCM
+	stream         *PCMStream
 	busID          int
 	loop           bool
 	loopStartFrame int
@@ -907,13 +922,19 @@ type rtAudioBus struct {
 }
 
 type rtVoiceAudioState struct {
-	gen       uint64
-	pcm       *rtPCM
-	busID     int
-	pos       float64
-	loop      bool
-	loopStart float64
-	sv        *SoftwareVoice
+	gen           uint64
+	pcm           *rtPCM
+	stream        *PCMStream
+	busID         int
+	pos           float64
+	loop          bool
+	loopStart     float64
+	streamPhase   float64
+	streamPrev    [2]float32
+	streamNext    [2]float32
+	streamHasPrev bool
+	streamHasNext bool
+	sv            *SoftwareVoice
 }
 
 type rtVoiceSlot struct {
@@ -1346,6 +1367,48 @@ func (rt *rtEngine) startVoiceSpatial(pcm *rtPCM, bus string, gain, pan, rate, c
 	return &rtPlayback{slot: slot, gen: gen}
 }
 
+func (rt *rtEngine) startStreamSpatial(stream *PCMStream, bus string, gain, pan, rate, cutoffHz float32, mode SpatialMode, azimuthDeg, elevationDeg float32) *rtPlayback {
+	if rt == nil || stream == nil {
+		return nil
+	}
+	busID := rt.ensureBus(bus)
+	slotIdx := rt.findFreeSlot()
+	if slotIdx < 0 {
+		return nil
+	}
+
+	if mode != SpatialModeHRTF {
+		mode = SpatialModeStereo
+	}
+
+	rt.nextGen++
+	gen := rt.nextGen
+	slot := &rt.slots[slotIdx]
+	slot.engineGen = gen
+	slot.gain.Store(math.Float32bits(sanitizeGain32(gain)))
+	slot.pan.Store(math.Float32bits(clampPan(pan)))
+	slot.rate.Store(math.Float32bits(voiceRate(rate)))
+	slot.cutoffHz.Store(math.Float32bits(sanitizeCutoff32(cutoffHz)))
+	slot.spatialMode.Store(uint32(mode))
+	slot.azimuthDeg.Store(math.Float32bits(sanitizeAzimuthDeg(azimuthDeg)))
+	slot.elevationDeg.Store(math.Float32bits(sanitizeElevationDeg(elevationDeg)))
+	slot.wetSendGain.Store(0)
+	slot.wetSendBusID.Store(-1)
+	slot.paused.Store(false)
+
+	if !rt.ring.push(rtCommand{
+		kind:   rtCmdStartVoice,
+		slot:   slotIdx,
+		gen:    gen,
+		stream: stream,
+		busID:  busID,
+	}) {
+		slot.engineGen = slot.doneGen.Load()
+		return nil
+	}
+	return &rtPlayback{slot: slot, gen: gen}
+}
+
 func (rt *rtEngine) findFreeSlot() int {
 	n := len(rt.slots)
 	for i := range n {
@@ -1584,22 +1647,29 @@ func (rt *rtEngine) drainCommands() {
 		}
 		switch cmd.kind {
 		case rtCmdStartVoice:
-			if cmd.slot < 0 || cmd.slot >= len(rt.slots) || cmd.pcm == nil || cmd.pcm.frames <= 0 {
+			if cmd.slot < 0 || cmd.slot >= len(rt.slots) || (cmd.stream == nil && (cmd.pcm == nil || cmd.pcm.frames <= 0)) {
 				continue
 			}
 			slot := &rt.slots[cmd.slot]
 			if slot.stopReq.Load() >= cmd.gen {
 				slot.audio.gen = 0
 				slot.audio.pcm = nil
+				slot.audio.stream = nil
 				slot.doneGen.Store(cmd.gen)
 				continue
 			}
 			slot.audio.gen = cmd.gen
 			slot.audio.pcm = cmd.pcm
+			slot.audio.stream = cmd.stream
 			slot.audio.busID = cmd.busID
 			slot.audio.pos = 0
 			slot.audio.loop = cmd.loop
 			slot.audio.loopStart = float64(cmd.loopStartFrame)
+			slot.audio.streamPhase = 0
+			slot.audio.streamPrev = [2]float32{}
+			slot.audio.streamNext = [2]float32{}
+			slot.audio.streamHasPrev = false
+			slot.audio.streamHasNext = false
 			slot.audio.sv.Reset()
 		}
 	}
@@ -1608,10 +1678,14 @@ func (rt *rtEngine) drainCommands() {
 func (rt *rtEngine) finishSlotAudio(slot *rtVoiceSlot, gen uint64) {
 	slot.audio.gen = 0
 	slot.audio.pcm = nil
+	slot.audio.stream = nil
 	slot.doneGen.Store(gen)
 }
 
 func (rt *rtEngine) resampleVoice(v *rtVoiceAudioState, dst []float32, nFrames int, rate float32) (finished bool) {
+	if v.stream != nil {
+		return rt.resampleStreamVoice(v, dst, nFrames, rate)
+	}
 	pcm := v.pcm
 	if pcm == nil || pcm.frames <= 0 || pcm.channels <= 0 {
 		clear(dst)
@@ -1693,6 +1767,78 @@ func (rt *rtEngine) resampleVoice(v *rtVoiceAudioState, dst []float32, nFrames i
 	v.pos = pos
 	if !loop && pos >= srcFramesF {
 		return true
+	}
+	return false
+}
+
+func (rt *rtEngine) resampleStreamVoice(v *rtVoiceAudioState, dst []float32, nFrames int, rate float32) (finished bool) {
+	st := v.stream
+	if st == nil || st.sampleRate <= 0 || st.channels <= 0 {
+		clear(dst)
+		return true
+	}
+	if !(rate > 0) || rate != rate || math.IsInf(float64(rate), 0) {
+		rate = 1
+	}
+	step := (float64(st.sampleRate) / float64(rt.sampleRate)) * float64(rate)
+	if !(step > 0) || math.IsNaN(step) || math.IsInf(step, 0) {
+		step = 1
+	}
+	outCh := rt.channels
+	if !v.streamHasPrev {
+		l, r, ok := st.readOne()
+		if !ok {
+			clear(dst)
+			st.underflows.Add(uint64(nFrames))
+			return st.Closed()
+		}
+		v.streamPrev[0], v.streamPrev[1] = l, r
+		v.streamHasPrev = true
+		v.streamPhase = 0
+	}
+
+	for f := range nFrames {
+		for v.streamPhase >= 1.0 {
+			if v.streamHasNext {
+				v.streamPrev = v.streamNext
+				v.streamHasNext = false
+				v.streamPhase -= 1.0
+				continue
+			}
+			l, r, ok := st.readOne()
+			if !ok {
+				clear(dst[f*outCh:])
+				st.underflows.Add(uint64(nFrames - f))
+				v.streamHasPrev = false
+				v.streamPhase = 0
+				return st.Closed() && st.BufferedFrames() == 0
+			}
+			v.streamPrev[0], v.streamPrev[1] = l, r
+			v.streamPhase -= 1.0
+		}
+
+		if v.streamPhase > 0 && !v.streamHasNext {
+			if l, r, ok := st.readOne(); ok {
+				v.streamNext[0], v.streamNext[1] = l, r
+				v.streamHasNext = true
+			}
+		}
+
+		l, r := v.streamPrev[0], v.streamPrev[1]
+		if v.streamHasNext && v.streamPhase > 0 {
+			frac := float32(v.streamPhase)
+			l += (v.streamNext[0] - l) * frac
+			r += (v.streamNext[1] - r) * frac
+		}
+
+		outOff := f * outCh
+		if outCh == 2 {
+			dst[outOff] = l
+			dst[outOff+1] = r
+		} else {
+			dst[outOff] = 0.5 * (l + r)
+		}
+		v.streamPhase += step
 	}
 	return false
 }

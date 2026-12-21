@@ -526,7 +526,7 @@ func (s *Effect) PlayAt3DWith(l Listener3D, pos Vec3, v audio.Voice, opts PlayOp
 	if !s.playable() {
 		return false
 	}
-	effL := s.m.effectiveListener3DFor(l, s.pcm != nil)
+	effL := s.m.effectiveListener3DFor(l, s.isSoftware())
 	sp := effL.Spatialize(pos, Spatial3DOptions{})
 	v.Volume = voiceVolume(v.Volume) * sp.Gain
 	if !(v.Volume > 0) {
@@ -588,7 +588,7 @@ func (m *Mixer) SetListener3D(l Listener3D) {
 			continue
 		}
 		g := m.gain(s.Group)
-		effL := m.effectiveListener3DFor(l, s.pcm != nil)
+		effL := m.effectiveListener3DFor(l, s.isSoftware())
 		for _, p := range s.live {
 			if p.spatial == nil {
 				continue
@@ -610,7 +610,7 @@ func (m *Mixer) SetListener3D(l Listener3D) {
 		if f.spatial == nil || ended(m.cx, f.playback) {
 			continue
 		}
-		effL := m.effectiveListener3DFor(l, f.effect.pcm != nil)
+		effL := m.effectiveListener3DFor(l, f.effect.isSoftware())
 		f.spatial.recompute(effL)
 		g := m.gain(f.effect.Group)
 		f.playback.SetVolume(f.effectiveVolume(g))
@@ -686,7 +686,7 @@ func (s *Effect) Play3DWith(pos Vec3, v audio.Voice, opts Spatial3DOptions, play
 		st, _ := s.m.acoustics.evaluateInternal(s.m.listener3D, pos, opts, s.m.zoneRouter, 0)
 		pb.acoustic.snap(st, pos)
 	}
-	pb.recompute(s.m.effectiveListener3DFor(s.m.listener3D, s.pcm != nil))
+	pb.recompute(s.m.effectiveListener3DFor(s.m.listener3D, s.isSoftware()))
 	_, ok := s.playInternal(v, pb.spatial.Distance, pb, nil, playOpts)
 	if ok {
 		s.emitCaption(pb.spatial.Pan)
@@ -1024,7 +1024,7 @@ func (p *Playback3D) refresh() {
 	if p == nil || p.effect == nil || p.effect.m == nil {
 		return
 	}
-	effL := p.effect.m.effectiveListener3DFor(p.effect.m.listener3D, p.effect.pcm != nil)
+	effL := p.effect.m.effectiveListener3DFor(p.effect.m.listener3D, p.effect.isSoftware())
 	p.recompute(effL)
 	if p.entry != nil {
 		p.entry.distance = p.spatial.Distance
