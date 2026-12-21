@@ -52,10 +52,11 @@ Call `Vehicle.Step` once per fixed step, before `World.Step`. `Input` holds `Thr
 To read the car's state:
 
 - `Speed()` is the signed speed along `Forward()`, negative while reversing; `Up()` is the chassis' up axis, such as to detect a roll-over.
-- `Grounded()` counts the wheels touching the ground, and each `Wheels[i]` reports `Contact`, `ContactPoint`, `ContactNormal`, `Ground`, `SuspensionLength`, `SuspensionForce`, `SteerAngle`, `SpinSpeed`, `SpinAngle` and `Sliding`.
+- `Grounded()` counts the wheels touching the ground, and each `Wheels[i]` reports `Contact`, `ContactPoint`, `ContactNormal`, `Ground`, `SuspensionLength`, `SuspensionForce`, `SteerAngle`, `SpinSpeed`, `SpinAngle`, `Sliding`, `SlipRatio` and `DriveImpulse`.
 - `WheelTransform(i)` returns wheel `i`'s world-space center and orientation, including steering and spin, for drawing its mesh, whose axle is its local X axis.
-- `Reset(pos, rot)` teleports the car, stops it and clears its wheels, such as to respawn at a checkpoint.
+- `Reset(pos, rot)` teleports the car, stops it and clears its wheels, drivetrain, assists and controller state, such as to respawn at a checkpoint.
 - `Config()` returns a copy of the car's tuning. The tuning is fixed for the car's lifetime, and each `Wheels[i].Config` is a copy for reading; to drive with different tuning, create a new `Vehicle`.
+- When optional subsystems are configured, `Gear()`, `EngineRPM()`, `Clutch()`, `Shifting()`, `SetGear(g)`, `ShiftUp()` and `ShiftDown()` control and inspect the transmission; `Assists()` reports active ABS/TCS/ESC interventions; `TrackSpeeds()` returns coupled left/right track belt angular velocities; `LeanAngle()` and `TargetLeanAngle()` report motorcycle lean.
 
 `RayMask` selects the layers wheel rays hit; trigger bodies and the chassis itself are always skipped, so checkpoints do not hold a car up. A settled car sleeps like any other body and wakes when `SetInput` gives it throttle, brake, steering or handbrake. A held throttle keeps it awake, such as while pushing against a wall, while a held brake or handbrake lets it sleep.
 
@@ -112,6 +113,11 @@ wheels:
 | `stiffness`, `damping`, `maxForce` | Spring rate in N/m, damper rate in N·s/m and an optional force cap (0 leaves it uncapped) |
 | `friction` | Tire friction coefficient: the combined tire force stays within `friction` times the wheel's load |
 | `steer`, `drive`, `brake`, `handbrake` | Which inputs the wheel receives |
+| `differentials` | Optional axle/center differentials (`leftWheel`, `rightWheel`, `torqueSplit`, `limitedSlipRatio`, `locked`): values `<= 1` act open, `> 1` act as an LSD with that torque-bias ratio, and `locked` locks the axle |
+| `transmission` | Optional multi-gear gearbox (`mode`: `"auto"`/`"manual"`, `gearRatios`, `reverseRatio`, `finalDrive`, `minRPM`, `maxRPM`, `shiftUpRPM`, `shiftDownRPM`, `shiftUpSpeed`, `shiftDownSpeed`, `shiftTime`, `shiftCooldown`, `torqueCurve`, `peakTorque`, `efficiency`) |
+| `assists` | Optional electronic driver assists (`abs`, `tcs`, `esc`) acting on wheel slip and chassis yaw rate |
+| `track` | Optional tracked (tank) controller (`leftWheels`, `rightWheels`, `turnTorqueScale`, `pivotSpeedThreshold`, `trackInertia`, `lateralGripScale`) with coupled belt speeds and neutral-steer pivot turns; mutually exclusive with `motorcycle` |
+| `motorcycle` | Optional two-wheel motorcycle controller (`maxLeanAngle`, `leanSpring`, `leanDamping`, `leanSmoothing`, `counterSteerSpeed`, `counterSteerGain`, `minSteerFactor`) with PD roll stabilization and counter-steering; mutually exclusive with `track` |
 
 `ReferenceConfig()` returns the reference car: a 1200 kg rear-wheel-drive hatchback with about 0.5 g of acceleration, 1 g of braking and a 40 m/s top speed. Its file is `vehicle3d/testdata/reference_car.yaml`.
 
@@ -187,6 +193,6 @@ To reproduce a drive exactly, such as for a bug report, record the car's input i
 
 ## Limits
 
-- The chassis collides as one box, and `physics3d` treats its inertia as isotropic, so pitch, roll and yaw respond alike to the same torque; tune `rollInfluence`, `chassisOffset` and `angularDamping` for handling.
-- Tires use a friction circle rather than a slip-curve tire model such as Pacejka's, and the engine is a force that fades with speed rather than a torque curve with gears.
+- The chassis collides as one box; tune `chassisHalfExtents`, `chassisOffset`, `rollInfluence` and `angularDamping` for handling.
+- Tires use a friction circle rather than a slip-curve tire model such as Pacejka's; leave `transmission` unset for the simpler speed-fading engine force, or configure `transmission` for a multi-gear torque curve.
 - Wheel rays test every body in the world in turn, as `physics3d` raycasts do; keep large static scenery in triangle meshes or heightfields.

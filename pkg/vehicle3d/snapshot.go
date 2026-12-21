@@ -23,11 +23,13 @@ type WheelSnapshot struct {
 	SpinSpeed        float32        `json:"spinSpeed"`
 	SpinAngle        float32        `json:"spinAngle"`
 	Sliding          bool           `json:"sliding,omitempty"`
+	SlipRatio        float32        `json:"slipRatio,omitempty"`
+	DriveImpulse     float32        `json:"driveImpulse,omitempty"`
 }
 
 // Snapshot captures the complete deterministic runtime state of a Vehicle
-// (steering, input, ray mask, and every wheel's suspension and spin state).
-// Pair it with physics3d.World.Save/Restore to save and restore the full car
+// (steering, input, ray mask, drivetrain, assists, track/motorcycle state, and every wheel's suspension and spin state).
+// Pair it with physics3d.World.Save/Restore to save and restore the full vehicle
 // simulation cleanly as JSON.
 type Snapshot struct {
 	Version int                 `json:"version"`
@@ -36,6 +38,17 @@ type Snapshot struct {
 	Input   Input               `json:"input"`
 	Steer   float32             `json:"steer"`
 	Wheels  []WheelSnapshot     `json:"wheels,omitempty"`
+
+	Gear            int         `json:"gear,omitempty"`
+	EngineRPM       float32     `json:"engineRPM,omitempty"`
+	Clutch          float32     `json:"clutch,omitempty"`
+	ShiftTimer      float32     `json:"shiftTimer,omitempty"`
+	ShiftCooldown   float32     `json:"shiftCooldown,omitempty"`
+	Assists         AssistState `json:"assists,omitzero"`
+	LeftTrackSpeed  float32     `json:"leftTrackSpeed,omitempty"`
+	RightTrackSpeed float32     `json:"rightTrackSpeed,omitempty"`
+	LeanAngle       float32     `json:"leanAngle,omitempty"`
+	TargetLean      float32     `json:"targetLean,omitempty"`
 }
 
 // Save captures a deep, deterministic, JSON-serializable snapshot of v.
@@ -44,11 +57,21 @@ func (v *Vehicle) Save() Snapshot {
 		return Snapshot{Version: SnapshotVersion}
 	}
 	snap := Snapshot{
-		Version: SnapshotVersion,
-		RayMask: v.RayMask,
-		Input:   v.input,
-		Steer:   v.steer,
-		Wheels:  make([]WheelSnapshot, len(v.Wheels)),
+		Version:         SnapshotVersion,
+		RayMask:         v.RayMask,
+		Input:           v.input,
+		Steer:           v.steer,
+		Wheels:          make([]WheelSnapshot, len(v.Wheels)),
+		Gear:            v.gear,
+		EngineRPM:       v.rpm,
+		Clutch:          v.clutch,
+		ShiftTimer:      v.shiftTimer,
+		ShiftCooldown:   v.shiftCooldown,
+		Assists:         v.assistState,
+		LeftTrackSpeed:  v.leftTrackSpeed,
+		RightTrackSpeed: v.rightTrackSpeed,
+		LeanAngle:       v.leanAngle,
+		TargetLean:      v.targetLean,
 	}
 	if v.Body != nil {
 		snap.BodyID = v.Body.ID
@@ -65,6 +88,8 @@ func (v *Vehicle) Save() Snapshot {
 			SpinSpeed:        w.SpinSpeed,
 			SpinAngle:        w.SpinAngle,
 			Sliding:          w.Sliding,
+			SlipRatio:        w.SlipRatio,
+			DriveImpulse:     w.DriveImpulse,
 		}
 		if w.Ground != nil {
 			ws.GroundID = w.Ground.ID
@@ -107,6 +132,16 @@ func (v *Vehicle) Restore(snap Snapshot, world *physics3d.World) error {
 	v.RayMask = snap.RayMask
 	v.input = snap.Input
 	v.steer = snap.Steer
+	v.gear = snap.Gear
+	v.rpm = snap.EngineRPM
+	v.clutch = snap.Clutch
+	v.shiftTimer = snap.ShiftTimer
+	v.shiftCooldown = snap.ShiftCooldown
+	v.assistState = snap.Assists
+	v.leftTrackSpeed = snap.LeftTrackSpeed
+	v.rightTrackSpeed = snap.RightTrackSpeed
+	v.leanAngle = snap.LeanAngle
+	v.targetLean = snap.TargetLean
 	for i := range v.Wheels {
 		ws := snap.Wheels[i]
 		w := &v.Wheels[i]
@@ -124,6 +159,8 @@ func (v *Vehicle) Restore(snap Snapshot, world *physics3d.World) error {
 		w.SpinSpeed = ws.SpinSpeed
 		w.SpinAngle = ws.SpinAngle
 		w.Sliding = ws.Sliding
+		w.SlipRatio = ws.SlipRatio
+		w.DriveImpulse = ws.DriveImpulse
 	}
 	return nil
 }
@@ -184,6 +221,28 @@ func (v *Vehicle) Checksum() uint64 {
 		h.WriteFloat32(w.SpinSpeed)
 		h.WriteFloat32(w.SpinAngle)
 		h.WriteBool(w.Sliding)
+	}
+	if v.hasExtendedFeatures() {
+		h.WriteString("ext.v1")
+		h.WriteInt(v.gear)
+		h.WriteFloat32(v.rpm)
+		h.WriteFloat32(v.clutch)
+		h.WriteFloat32(v.shiftTimer)
+		h.WriteFloat32(v.shiftCooldown)
+		h.WriteBool(v.assistState.ABSActive)
+		h.WriteBool(v.assistState.TCSActive)
+		h.WriteBool(v.assistState.ESCActive)
+		h.WriteFloat32(v.assistState.TCSCut)
+		h.WriteFloat32(v.assistState.ESCYawError)
+		h.WriteFloat32(v.leftTrackSpeed)
+		h.WriteFloat32(v.rightTrackSpeed)
+		h.WriteFloat32(v.leanAngle)
+		h.WriteFloat32(v.targetLean)
+		for i := range v.Wheels {
+			w := &v.Wheels[i]
+			h.WriteFloat32(w.SlipRatio)
+			h.WriteFloat32(w.DriveImpulse)
+		}
 	}
 	return h.Sum64()
 }

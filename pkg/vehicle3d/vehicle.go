@@ -60,9 +60,15 @@ type Wheel struct {
 	SpinAngle float32
 	// Sliding reports whether the tire force hit its friction limit on the last step, such as for skid marks or tire squeal.
 	Sliding bool
+	// SlipRatio is the longitudinal slip ratio in [-1, 1] (positive = wheelspin, negative = braking lockup).
+	// Populated when differentials, transmission, assists, track, or motorcycle modes are configured.
+	SlipRatio float32
+	// DriveImpulse is the longitudinal drive impulse in N·s delivered to the ground by this wheel on the last step.
+	// Populated when differentials, transmission, assists, track, or motorcycle modes are configured.
+	DriveImpulse float32
 }
 
-// Vehicle is a raycast car: a dynamic chassis body in a physics3d.World and the wheels that hold it up.
+// Vehicle is a raycast vehicle: a dynamic chassis body in a physics3d.World and the wheels that hold it up.
 type Vehicle struct {
 	// Body is the chassis; its Pos is the center of mass.
 	Body *physics3d.Body
@@ -77,6 +83,34 @@ type Vehicle struct {
 	nDrive int
 	nBrake int
 	tires  []tireImpulse
+
+	// Precomputed geometry & scratch buffers for zero-allocation extended simulation.
+	wheelbase      float32
+	avgFriction    float32
+	avgDriveRadius float32
+	wheelTrack     []int8
+	wheelCap       []float32
+	wheelVf        []float32
+	wheelVs        []float32
+	wheelF         []physics3d.Vec3
+	wheelSide      []physics3d.Vec3
+	wheelR         []physics3d.Vec3
+	wheelStopJ     []float32
+	wheelSideJ     []float32
+	driveJ         []float32
+	escBrakeJ      []float32
+
+	// Extended dynamic state (included in Snapshot / Restore / Checksum).
+	gear            int
+	rpm             float32
+	clutch          float32
+	shiftTimer      float32
+	shiftCooldown   float32
+	assistState     AssistState
+	leftTrackSpeed  float32
+	rightTrackSpeed float32
+	leanAngle       float32
+	targetLean      float32
 }
 
 // tireImpulse is one wheel's tire impulse for the current step, applied after every wheel's is computed.
@@ -91,7 +125,7 @@ func New(world *physics3d.World, cfg Config, pos physics3d.Vec3, rot physics3d.Q
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	cfg.Wheels = append([]WheelConfig(nil), cfg.Wheels...)
+	cfg = cloneConfig(cfg)
 	body := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{
 		Center:      vec(cfg.ChassisOffset),
 		HalfExtents: vec(cfg.ChassisHalfExtents),
@@ -115,6 +149,7 @@ func New(world *physics3d.World, cfg Config, pos physics3d.Vec3, rot physics3d.Q
 			v.nBrake++
 		}
 	}
+	v.initExtended()
 	return v, nil
 }
 
@@ -124,9 +159,7 @@ func vec(a [3]float32) physics3d.Vec3 {
 
 // Config returns a copy of the car's tuning, as passed to New. The tuning is fixed for the Vehicle's lifetime; to drive with different tuning, remove the chassis from the world and create a new Vehicle.
 func (v *Vehicle) Config() Config {
-	cfg := v.cfg
-	cfg.Wheels = append([]WheelConfig(nil), v.cfg.Wheels...)
-	return cfg
+	return cloneConfig(v.cfg)
 }
 
 // SetInput sets the input the next Step applies, clamping each axis to its range and treating NaN as 0. Input stays in effect until it is set again.
@@ -181,6 +214,7 @@ func (v *Vehicle) Reset(pos physics3d.Vec3, rot physics3d.Quat) {
 		wc := &v.cfg.Wheels[i]
 		*w = Wheel{Config: *wc, SuspensionLength: wc.RestLength}
 	}
+	v.resetExtendedState()
 }
 
 // WheelTransform returns wheel i's world-space center and orientation, including steering and spin, for drawing its mesh. The mesh's axle is its local X axis.
@@ -206,15 +240,37 @@ func (v *Vehicle) Step(world *physics3d.World, dt time.Duration) {
 	cfg := &v.cfg
 	in := v.input
 
-	// Steering eases toward the requested angle at SteerRate.
-	target := float32(-in.Steer * deg2rad(cfg.MaxSteerAngle))
-	maxDelta := float32(deg2rad(cfg.SteerRate) * h)
-	v.steer += clampAxis(target-v.steer, -maxDelta, maxDelta)
-
 	rot := b.Rot
 	up := rot.RotateVec(physics3d.Vec3{Y: 1})
 	fwd := rot.RotateVec(physics3d.Vec3{Z: -1})
 	down := up.Neg()
+
+	// Steering eases toward the requested angle at SteerRate.
+	var target float32
+	switch {
+	case cfg.Track != nil:
+		target = 0
+	case cfg.Motorcycle != nil:
+		right := rot.RotateVec(physics3d.Vec3{X: 1})
+		target = v.stepMotorcycleSteering(b, up, fwd, right, h, b.Vel.Dot(fwd), in)
+	default:
+		target = float32(-in.Steer * deg2rad(cfg.MaxSteerAngle))
+	}
+	maxDelta := float32(deg2rad(cfg.SteerRate) * h)
+	v.steer += clampAxis(target-v.steer, -maxDelta, maxDelta)
+
+	// Motorcycle suspension casts along the pitch-only (unleaned) vertical while upright so leaning
+	// through corners keeps round motorcycle tires in ground contact.
+	suspUp := up
+	suspDown := down
+	if cfg.Motorcycle != nil && up.Y > 0.25 {
+		worldUp := physics3d.Vec3{Y: 1}
+		unleaned := worldUp.Sub(fwd.Scale(worldUp.Dot(fwd))).Norm()
+		if unleaned.LenSq() > 0 {
+			suspUp = unleaned
+			suspDown = unleaned.Neg()
+		}
+	}
 
 	// 1. Wheel rays and suspension forces.
 	grounded := 0
@@ -222,13 +278,13 @@ func (v *Vehicle) Step(world *physics3d.World, dt time.Duration) {
 		w := &v.Wheels[i]
 		wc := &v.cfg.Wheels[i]
 		w.SteerAngle = 0
-		if wc.Steer {
+		if wc.Steer && cfg.Track == nil {
 			w.SteerAngle = v.steer
 		}
 		w.Sliding = false
 		anchor := b.Pos.Add(rot.RotateVec(vec(wc.Anchor)))
 		rayLen := wc.RestLength + wc.Radius
-		hit, ok := v.castRay(world, anchor, anchor.Add(down.Scale(rayLen)))
+		hit, ok := v.castRay(world, anchor, anchor.Add(suspDown.Scale(rayLen)))
 		if !ok {
 			w.Contact = false
 			w.Ground = nil
@@ -246,7 +302,7 @@ func (v *Vehicle) Step(world *physics3d.World, dt time.Duration) {
 		w.SuspensionLength = clampAxis(hit.Distance-wc.Radius, 0, wc.RestLength)
 		compression := wc.RestLength - w.SuspensionLength
 		// Positive relative speed means the anchor is moving away from the ground (extending).
-		rel := pointVel(b, anchor).Sub(groundVel(w.Ground, hit.Point)).Dot(up)
+		rel := pointVel(b, anchor).Sub(groundVel(w.Ground, hit.Point)).Dot(suspUp)
 		force := float32(wc.Stiffness*compression) - float32(wc.Damping*rel)
 		if force < 0 {
 			force = 0
@@ -257,8 +313,8 @@ func (v *Vehicle) Step(world *physics3d.World, dt time.Duration) {
 		w.SuspensionForce = force
 	}
 
-	// Throttle is the only input that moves a resting car, so a throttle set once and held, such as against a wall, keeps the chassis awake; a held brake or handbrake lets it sleep.
-	if b.Sleeping && in.Throttle != 0 {
+	// Throttle (or steering on a tracked vehicle) wakes a sleeping chassis; a held brake or handbrake lets it sleep.
+	if b.Sleeping && (in.Throttle != 0 || (cfg.Track != nil && in.Steer != 0)) {
 		b.Wake()
 	}
 	if b.Sleeping {
@@ -275,102 +331,100 @@ func (v *Vehicle) Step(world *physics3d.World, dt time.Duration) {
 			continue
 		}
 		anchor := b.Pos.Add(rot.RotateVec(vec(wc.Anchor)))
-		j := up.Scale(w.SuspensionForce * h)
+		j := suspUp.Scale(w.SuspensionForce * h)
 		applyAt(b, j, anchor.Sub(com))
 		pushGround(w.Ground, j.Neg(), w.ContactPoint)
 	}
 
 	// 2. Tire forces at each contact, limited by a friction circle of Friction * load.
 	speed := b.Vel.Dot(fwd)
-	var drive float32
-	switch {
-	case in.Throttle > 0 && v.nDrive > 0:
-		drive = cfg.EngineForce * in.Throttle * max(0, 1-max(speed, 0)/cfg.MaxSpeed) / float32(v.nDrive)
-	case in.Throttle < 0 && v.nDrive > 0:
-		drive = cfg.ReverseForce * in.Throttle * max(0, 1-max(-speed, 0)/cfg.MaxReverseSpeed) / float32(v.nDrive)
-	}
-	var brake float32
-	if v.nBrake > 0 {
-		brake = cfg.BrakeForce * in.Brake / float32(v.nBrake)
-	}
-
-	for i := range v.Wheels {
-		v.tires[i] = tireImpulse{}
-		w := &v.Wheels[i]
-		wc := &v.cfg.Wheels[i]
-		if !w.Contact {
-			continue
+	if v.hasExtendedFeatures() {
+		v.stepExtendedTires(b, suspUp, fwd, com, h, speed, in, grounded)
+		if cfg.Motorcycle != nil {
+			v.applyMotorcycleLeanStabilizer(b, fwd, h, grounded)
 		}
-		n := w.ContactNormal
-		wheelFwd := fwd
-		if w.SteerAngle != 0 {
-			wheelFwd = physics3d.QuatFromAxisAngle(up, w.SteerAngle).RotateVec(fwd)
-		}
-		f := wheelFwd.Sub(n.Scale(wheelFwd.Dot(n))).Norm()
-		if f.LenSq() == 0 {
-			continue
-		}
-		side := f.Cross(n)
-		r := w.ContactPoint.Sub(com)
-		vel := pointVel(b, w.ContactPoint).Sub(groundVel(w.Ground, w.ContactPoint))
-		vf := vel.Dot(f)
-		vs := vel.Dot(side)
-		w.SpinSpeed = vf / wc.Radius
-		maxJ := wc.Friction * w.SuspensionForce * h
-
-		// Longitudinal: drive, brakes and rolling resistance. Braking can at most stop the wheel's share of the car.
-		stopJ := -vf * effMass(b, r, f) / float32(grounded)
-		var jf float32
-		if wc.Drive {
-			jf += float32(drive * h)
-		}
-		locked := in.Handbrake && wc.Handbrake
+	} else {
+		var drive float32
 		switch {
-		case locked:
-			jf = stopJ
-			w.SpinSpeed = 0
-		default:
-			resist := float32(float32(cfg.RollingResistance*w.SuspensionForce) * h)
-			if wc.Brake {
-				resist += float32(brake * h)
+		case in.Throttle > 0 && v.nDrive > 0:
+			drive = cfg.EngineForce * in.Throttle * max(0, 1-max(speed, 0)/cfg.MaxSpeed) / float32(v.nDrive)
+		case in.Throttle < 0 && v.nDrive > 0:
+			drive = cfg.ReverseForce * in.Throttle * max(0, 1-max(-speed, 0)/cfg.MaxReverseSpeed) / float32(v.nDrive)
+		}
+		var brake float32
+		if v.nBrake > 0 {
+			brake = cfg.BrakeForce * in.Brake / float32(v.nBrake)
+		}
+
+		for i := range v.Wheels {
+			v.tires[i] = tireImpulse{}
+			w := &v.Wheels[i]
+			wc := &v.cfg.Wheels[i]
+			if !w.Contact {
+				continue
 			}
-			jf += towardZero(stopJ, resist)
-		}
-
-		// Lateral: cancel this wheel's share of the sideways slip.
-		js := -vs * effMass(b, r, side) / float32(grounded)
-		if locked {
-			js *= cfg.HandbrakeGrip
-		}
-
-		if mag := hypot(jf, js); mag > maxJ {
-			if mag > 0 {
-				s := maxJ / mag
-				jf *= s
-				js *= s
+			n := w.ContactNormal
+			wheelFwd := fwd
+			if w.SteerAngle != 0 {
+				wheelFwd = physics3d.QuatFromAxisAngle(up, w.SteerAngle).RotateVec(fwd)
 			}
-			w.Sliding = true
-		}
+			f := wheelFwd.Sub(n.Scale(wheelFwd.Dot(n))).Norm()
+			if f.LenSq() == 0 {
+				continue
+			}
+			side := f.Cross(n)
+			r := w.ContactPoint.Sub(com)
+			vel := pointVel(b, w.ContactPoint).Sub(groundVel(w.Ground, w.ContactPoint))
+			vf := vel.Dot(f)
+			vs := vel.Dot(side)
+			w.SpinSpeed = vf / wc.Radius
+			maxJ := wc.Friction * w.SuspensionForce * h
 
-		// Lateral force rolls the chassis only by RollInfluence of the contact's height below the center of mass.
-		v.tires[i] = tireImpulse{
-			long:   f.Scale(jf),
-			side:   side.Scale(js),
-			r:      r,
-			rSide:  r.Sub(up.Scale(r.Dot(up) * (1 - cfg.RollInfluence))),
-			active: true,
+			// Longitudinal: drive, brakes and rolling resistance. Braking can at most stop the wheel's share of the car.
+			stopJ := -vf * effMass(b, r, f) / float32(grounded)
+			var jf float32
+			if wc.Drive {
+				jf += float32(drive * h)
+			}
+			locked := in.Handbrake && wc.Handbrake
+			switch {
+			case locked:
+				jf = stopJ
+				w.SpinSpeed = 0
+			default:
+				resist := float32(float32(cfg.RollingResistance*w.SuspensionForce) * h)
+				if wc.Brake {
+					resist += float32(brake * h)
+				}
+				jf += towardZero(stopJ, resist)
+			}
+
+			// Lateral: cancel this wheel's share of the sideways slip.
+			js := -vs * effMass(b, r, side) / float32(grounded)
+			if locked {
+				js *= cfg.HandbrakeGrip
+			}
+
+			if mag := hypot(jf, js); mag > maxJ {
+				if mag > 0 {
+					s := maxJ / mag
+					jf *= s
+					js *= s
+				}
+				w.Sliding = true
+			}
+
+			// Lateral force rolls the chassis only by RollInfluence of the contact's height below the center of mass.
+			v.tires[i] = tireImpulse{
+				long:   f.Scale(jf),
+				side:   side.Scale(js),
+				r:      r,
+				rSide:  r.Sub(up.Scale(r.Dot(up) * (1 - cfg.RollInfluence))),
+				active: true,
+			}
 		}
-	}
-	// Every wheel's impulse is computed from the same chassis state and applied afterwards, so the result does not depend on wheel order and a symmetric car drives straight.
-	for i := range v.Wheels {
-		t := &v.tires[i]
-		if !t.active {
-			continue
-		}
-		w := &v.Wheels[i]
-		applyAt(b, t.long, t.r)
-		applyAt(b, t.side, t.rSide)
-		pushGround(w.Ground, t.long.Add(t.side).Neg(), w.ContactPoint)
+		// Every wheel's impulse is computed from the same chassis state and applied afterwards, so the result does not depend on wheel order and a symmetric car drives straight.
+		v.applyTireImpulses(b)
 	}
 
 	// 3. Aerodynamic drag.
@@ -388,13 +442,14 @@ func (v *Vehicle) Step(world *physics3d.World, dt time.Duration) {
 
 // spinWheels advances each wheel's rolling angle; airborne wheels keep spinning and slowly coast down.
 func (v *Vehicle) spinWheels(h float32) {
+	isTrack := v.cfg.Track != nil
 	for i := range v.Wheels {
 		w := &v.Wheels[i]
 		wc := &v.cfg.Wheels[i]
-		if !w.Contact {
+		if !w.Contact && !(isTrack && v.wheelTrack[i] != 0) {
 			w.SpinSpeed *= 1 / (1 + h)
 		}
-		if v.input.Handbrake && wc.Handbrake {
+		if !isTrack && v.input.Handbrake && wc.Handbrake {
 			w.SpinSpeed = 0
 		}
 		w.SpinAngle = float32(math.Remainder(float64(w.SpinAngle+float32(w.SpinSpeed*h)), 2*math.Pi))

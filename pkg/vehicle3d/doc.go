@@ -1,6 +1,6 @@
 // Package vehicle3d is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package vehicle3d simulates raycast cars on a physics3d.World: wheel colliders cast from the chassis, spring-damper suspension, longitudinal and lateral tire friction inside a friction circle, and engine, brake, steering and handbrake input. It also tracks race checkpoints and laps on trigger bodies and records ghost replays of a lap as YAML.
+// Package vehicle3d simulates raycast vehicles on a physics3d.World: wheel colliders cast from the chassis, spring-damper suspension, longitudinal and lateral tire friction inside a friction circle, engine, brake, steering and handbrake input, optional axle/center differentials (open, limited-slip, locked), multi-gear transmissions with torque curves, ABS/TCS/ESC driver assists, and tracked (tank) or lean-stabilized two-wheel motorcycle controllers. It also tracks race checkpoints and laps on trigger bodies and records ghost replays of a lap as YAML.
 //
 // # Model
 //
