@@ -16,8 +16,9 @@ import (
 // Version 4 added BodySnapshot.Bullet for per-body continuous collision against dynamic bodies.
 // Version 5 added WorldSnapshot.Substeps and EnablePositionCleanup for the substepped solver, and the per-substep peak impulses in JointReactionSnapshot.
 // Version 6 added GearJoint, RackAndPinionJoint, PulleyJoint, and PathJoint snapshots, SwingTwistJoint angular motors and target-orientation drives, and soft/bouncy joint limit fields.
-// Restore still reads version 1 through 5 snapshots and refuses any other version.
-const SnapshotVersion = 6
+// Version 7 added per-triangle and per-cell material tables (MaterialIndices, TriangleMaterials, CellMaterials) on TriMeshSnapshot and HeightfieldSnapshot.
+// Restore still reads version 1 through 6 snapshots and refuses any other version.
+const SnapshotVersion = 7
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
@@ -326,28 +327,32 @@ type JointBreakEventSnapshot struct {
 
 // TriMeshSnapshot captures a static TriMeshCollider.
 type TriMeshSnapshot struct {
-	ID          int        `json:"id"`
-	Tag         string     `json:"tag,omitempty"`
-	Layer       LayerMask  `json:"layer"`
-	Mask        LayerMask  `json:"mask"`
-	Friction    float32    `json:"friction"`
-	Restitution float32    `json:"restitution"`
-	Triangles   []Triangle `json:"triangles,omitempty"`
+	ID                int        `json:"id"`
+	Tag               string     `json:"tag,omitempty"`
+	Layer             LayerMask  `json:"layer"`
+	Mask              LayerMask  `json:"mask"`
+	Friction          float32    `json:"friction"`
+	Restitution       float32    `json:"restitution"`
+	MaterialIndices   []int      `json:"materialIndices,omitempty"`
+	TriangleMaterials []uint16   `json:"triangleMaterials,omitempty"`
+	Triangles         []Triangle `json:"triangles,omitempty"`
 }
 
 // HeightfieldSnapshot captures a static HeightfieldCollider.
 type HeightfieldSnapshot struct {
-	ID          int       `json:"id"`
-	Tag         string    `json:"tag,omitempty"`
-	Layer       LayerMask `json:"layer"`
-	Mask        LayerMask `json:"mask"`
-	Friction    float32   `json:"friction"`
-	Restitution float32   `json:"restitution"`
-	Cols        int       `json:"cols"`
-	Rows        int       `json:"rows"`
-	CellSize    float32   `json:"cellSize"`
-	Origin      Vec3      `json:"origin"`
-	Heights     []float32 `json:"heights,omitempty"`
+	ID              int       `json:"id"`
+	Tag             string    `json:"tag,omitempty"`
+	Layer           LayerMask `json:"layer"`
+	Mask            LayerMask `json:"mask"`
+	Friction        float32   `json:"friction"`
+	Restitution     float32   `json:"restitution"`
+	MaterialIndices []int     `json:"materialIndices,omitempty"`
+	CellMaterials   []uint16  `json:"cellMaterials,omitempty"`
+	Cols            int       `json:"cols"`
+	Rows            int       `json:"rows"`
+	CellSize        float32   `json:"cellSize"`
+	Origin          Vec3      `json:"origin"`
+	Heights         []float32 `json:"heights,omitempty"`
 }
 
 // VoxelColliderSnapshot captures the metadata of a VoxelCollider (its backing
@@ -1263,23 +1268,33 @@ func (w *World) Save() WorldSnapshot {
 		NextColliderID:        w.nextColliderID,
 	}
 
+	var matIndexByPtr map[*PhysicsMaterial]int
+	internMaterial := func(m *PhysicsMaterial) int {
+		if m == nil {
+			return -1
+		}
+		if matIndexByPtr == nil {
+			matIndexByPtr = make(map[*PhysicsMaterial]int)
+		}
+		idx, ok := matIndexByPtr[m]
+		if !ok {
+			idx = len(snap.Materials)
+			matIndexByPtr[m] = idx
+			snap.Materials = append(snap.Materials, *m)
+		}
+		return idx
+	}
+
 	if len(w.bodies) > 0 {
 		snap.Bodies = make([]BodySnapshot, 0, len(w.bodies))
-		matIndexByPtr := make(map[*PhysicsMaterial]int)
 		for _, b := range w.bodies {
 			if b == nil {
 				continue
 			}
 			var matIdx *int
 			if b.Material != nil {
-				idx, ok := matIndexByPtr[b.Material]
-				if !ok {
-					idx = len(snap.Materials)
-					matIndexByPtr[b.Material] = idx
-					snap.Materials = append(snap.Materials, *b.Material)
-				}
-				i := idx
-				matIdx = &i
+				idx := internMaterial(b.Material)
+				matIdx = &idx
 			}
 			snap.Bodies = append(snap.Bodies, snapshotBody3D(b, matIdx))
 		}
@@ -1411,14 +1426,28 @@ func (w *World) Save() WorldSnapshot {
 			}
 			tris := make([]Triangle, len(tm.Triangles))
 			copy(tris, tm.Triangles)
+			var matIndices []int
+			if len(tm.Materials) > 0 {
+				matIndices = make([]int, len(tm.Materials))
+				for i, m := range tm.Materials {
+					matIndices[i] = internMaterial(m)
+				}
+			}
+			var triMats []uint16
+			if len(tm.TriangleMaterials) > 0 {
+				triMats = make([]uint16, len(tm.TriangleMaterials))
+				copy(triMats, tm.TriangleMaterials)
+			}
 			snap.TriMeshes = append(snap.TriMeshes, TriMeshSnapshot{
-				ID:          tm.ID,
-				Tag:         tm.Tag,
-				Layer:       tm.Layer,
-				Mask:        tm.Mask,
-				Friction:    tm.Friction,
-				Restitution: tm.Restitution,
-				Triangles:   tris,
+				ID:                tm.ID,
+				Tag:               tm.Tag,
+				Layer:             tm.Layer,
+				Mask:              tm.Mask,
+				Friction:          tm.Friction,
+				Restitution:       tm.Restitution,
+				MaterialIndices:   matIndices,
+				TriangleMaterials: triMats,
+				Triangles:         tris,
 			})
 		}
 	}
@@ -1431,18 +1460,32 @@ func (w *World) Save() WorldSnapshot {
 			}
 			heights := make([]float32, len(hf.Heights))
 			copy(heights, hf.Heights)
+			var matIndices []int
+			if len(hf.Materials) > 0 {
+				matIndices = make([]int, len(hf.Materials))
+				for i, m := range hf.Materials {
+					matIndices[i] = internMaterial(m)
+				}
+			}
+			var cellMats []uint16
+			if len(hf.CellMaterials) > 0 {
+				cellMats = make([]uint16, len(hf.CellMaterials))
+				copy(cellMats, hf.CellMaterials)
+			}
 			snap.Heightfields = append(snap.Heightfields, HeightfieldSnapshot{
-				ID:          hf.ID,
-				Tag:         hf.Tag,
-				Layer:       hf.Layer,
-				Mask:        hf.Mask,
-				Friction:    hf.Friction,
-				Restitution: hf.Restitution,
-				Cols:        hf.Cols,
-				Rows:        hf.Rows,
-				CellSize:    hf.CellSize,
-				Origin:      hf.Origin,
-				Heights:     heights,
+				ID:              hf.ID,
+				Tag:             hf.Tag,
+				Layer:           hf.Layer,
+				Mask:            hf.Mask,
+				Friction:        hf.Friction,
+				Restitution:     hf.Restitution,
+				MaterialIndices: matIndices,
+				CellMaterials:   cellMats,
+				Cols:            hf.Cols,
+				Rows:            hf.Rows,
+				CellSize:        hf.CellSize,
+				Origin:          hf.Origin,
+				Heights:         heights,
 			})
 		}
 	}
@@ -1643,6 +1686,20 @@ func (w *World) Restore(snap WorldSnapshot) error {
 			return fmt.Errorf("physics3d: bodies[%d] has out-of-range materialIndex %d (materials len %d)", i, *bs.MaterialIndex, len(snap.Materials))
 		}
 	}
+	for i, tms := range snap.TriMeshes {
+		for j, idx := range tms.MaterialIndices {
+			if idx < -1 || idx >= len(snap.Materials) {
+				return fmt.Errorf("physics3d: triMeshes[%d].materialIndices[%d] has out-of-range materialIndex %d (materials len %d)", i, j, idx, len(snap.Materials))
+			}
+		}
+	}
+	for i, hfs := range snap.Heightfields {
+		for j, idx := range hfs.MaterialIndices {
+			if idx < -1 || idx >= len(snap.Materials) {
+				return fmt.Errorf("physics3d: heightfields[%d].materialIndices[%d] has out-of-range materialIndex %d (materials len %d)", i, j, idx, len(snap.Materials))
+			}
+		}
+	}
 	for i, js := range snap.Joints {
 		if err := validateJointSnapshot(fmt.Sprintf("joints[%d]", i), js); err != nil {
 			return err
@@ -1683,6 +1740,48 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		if existing != nil && existing.Material != nil && !claimedMaterials[existing.Material] && *existing.Material == snap.Materials[idx] {
 			resolvedMaterials[idx] = existing.Material
 			claimedMaterials[existing.Material] = true
+		}
+	}
+	existingTriByID := make(map[int]*TriMeshCollider, len(w.triMeshes))
+	for _, tm := range w.triMeshes {
+		if tm != nil {
+			existingTriByID[tm.ID] = tm
+		}
+	}
+	existingHFByID := make(map[int]*HeightfieldCollider, len(w.heightfields))
+	for _, hf := range w.heightfields {
+		if hf != nil {
+			existingHFByID[hf.ID] = hf
+		}
+	}
+	for _, tms := range snap.TriMeshes {
+		existing := existingTriByID[tms.ID]
+		if existing == nil {
+			continue
+		}
+		for j, idx := range tms.MaterialIndices {
+			if idx < 0 || resolvedMaterials[idx] != nil || j >= len(existing.Materials) {
+				continue
+			}
+			if em := existing.Materials[j]; em != nil && !claimedMaterials[em] && *em == snap.Materials[idx] {
+				resolvedMaterials[idx] = em
+				claimedMaterials[em] = true
+			}
+		}
+	}
+	for _, hfs := range snap.Heightfields {
+		existing := existingHFByID[hfs.ID]
+		if existing == nil {
+			continue
+		}
+		for j, idx := range hfs.MaterialIndices {
+			if idx < 0 || resolvedMaterials[idx] != nil || j >= len(existing.Materials) {
+				continue
+			}
+			if em := existing.Materials[j]; em != nil && !claimedMaterials[em] && *em == snap.Materials[idx] {
+				resolvedMaterials[idx] = em
+				claimedMaterials[em] = true
+			}
 		}
 	}
 	for i := range resolvedMaterials {
@@ -1829,67 +1928,82 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		}
 	}
 
-	existingTriByID := make(map[int]*TriMeshCollider, len(w.triMeshes))
-	for _, tm := range w.triMeshes {
-		if tm != nil {
-			existingTriByID[tm.ID] = tm
+	restoreMaterialTable := func(indices []int) []*PhysicsMaterial {
+		if len(indices) == 0 {
+			return nil
 		}
+		mats := make([]*PhysicsMaterial, len(indices))
+		for j, idx := range indices {
+			if idx >= 0 {
+				mats[j] = resolvedMaterials[idx]
+			}
+		}
+		return mats
 	}
+
 	var restoredTriMeshes []*TriMeshCollider
+	keptTriMeshes := make(map[*TriMeshCollider]bool, len(snap.TriMeshes))
 	if len(snap.TriMeshes) > 0 {
 		restoredTriMeshes = make([]*TriMeshCollider, len(snap.TriMeshes))
 		for i, tms := range snap.TriMeshes {
+			var tm *TriMeshCollider
 			if existing, ok := existingTriByID[tms.ID]; ok && slices.Equal(existing.Triangles, tms.Triangles) {
-				existing.Tag = tms.Tag
-				existing.Layer = tms.Layer
-				existing.Mask = tms.Mask
-				existing.Friction = tms.Friction
-				existing.Restitution = tms.Restitution
-				restoredTriMeshes[i] = existing
-				continue
+				tm = existing
+			} else {
+				tm = newTriMeshFromTriangles(tms.Triangles)
+				tm.ID = tms.ID
 			}
-			tm := newTriMeshFromTriangles(tms.Triangles)
-			tm.ID = tms.ID
 			tm.Tag = tms.Tag
 			tm.Layer = tms.Layer
 			tm.Mask = tms.Mask
 			tm.Friction = tms.Friction
 			tm.Restitution = tms.Restitution
+			tm.Materials = restoreMaterialTable(tms.MaterialIndices)
+			if len(tms.TriangleMaterials) > 0 {
+				tm.TriangleMaterials = make([]uint16, len(tms.TriangleMaterials))
+				copy(tm.TriangleMaterials, tms.TriangleMaterials)
+			} else {
+				tm.TriangleMaterials = nil
+			}
+			tm.attachWorld(w)
+			keptTriMeshes[tm] = true
 			restoredTriMeshes[i] = tm
 		}
 	}
-
-	existingHFByID := make(map[int]*HeightfieldCollider, len(w.heightfields))
-	for _, hf := range w.heightfields {
-		if hf != nil {
-			existingHFByID[hf.ID] = hf
+	for _, tm := range w.triMeshes {
+		if tm != nil && !keptTriMeshes[tm] {
+			tm.detachWorld(w)
 		}
 	}
+
 	var restoredHFs []*HeightfieldCollider
 	if len(snap.Heightfields) > 0 {
 		restoredHFs = make([]*HeightfieldCollider, len(snap.Heightfields))
 		for i, hfs := range snap.Heightfields {
+			var hf *HeightfieldCollider
 			if existing, ok := existingHFByID[hfs.ID]; ok &&
 				existing.Cols == hfs.Cols &&
 				existing.Rows == hfs.Rows &&
 				existing.CellSize == hfs.CellSize &&
 				existing.Origin == hfs.Origin &&
 				slices.Equal(existing.Heights, hfs.Heights) {
-				existing.Tag = hfs.Tag
-				existing.Layer = hfs.Layer
-				existing.Mask = hfs.Mask
-				existing.Friction = hfs.Friction
-				existing.Restitution = hfs.Restitution
-				restoredHFs[i] = existing
-				continue
+				hf = existing
+			} else {
+				hf = NewHeightfieldCollider(hfs.Cols, hfs.Rows, hfs.CellSize, hfs.Origin, hfs.Heights)
+				hf.ID = hfs.ID
 			}
-			hf := NewHeightfieldCollider(hfs.Cols, hfs.Rows, hfs.CellSize, hfs.Origin, hfs.Heights)
-			hf.ID = hfs.ID
 			hf.Tag = hfs.Tag
 			hf.Layer = hfs.Layer
 			hf.Mask = hfs.Mask
 			hf.Friction = hfs.Friction
 			hf.Restitution = hfs.Restitution
+			hf.Materials = restoreMaterialTable(hfs.MaterialIndices)
+			if len(hfs.CellMaterials) > 0 {
+				hf.CellMaterials = make([]uint16, len(hfs.CellMaterials))
+				copy(hf.CellMaterials, hfs.CellMaterials)
+			} else {
+				hf.CellMaterials = nil
+			}
 			restoredHFs[i] = hf
 		}
 	}
@@ -2122,6 +2236,14 @@ func (w *World) Checksum() uint64 {
 			hashVec3(&h, tri.B)
 			hashVec3(&h, tri.C)
 		}
+		if len(tm.Materials) > 0 || len(tm.TriangleMaterials) > 0 {
+			h.WriteUint8(1)
+			hashMaterialTable(&h, tm.Materials)
+			h.WriteInt(len(tm.TriangleMaterials))
+			for _, idx := range tm.TriangleMaterials {
+				h.WriteInt(int(idx))
+			}
+		}
 	}
 
 	h.WriteInt(len(w.heightfields))
@@ -2144,6 +2266,14 @@ func (w *World) Checksum() uint64 {
 		h.WriteInt(len(hf.Heights))
 		for _, v := range hf.Heights {
 			h.WriteFloat32(v)
+		}
+		if len(hf.Materials) > 0 || len(hf.CellMaterials) > 0 {
+			h.WriteUint8(1)
+			hashMaterialTable(&h, hf.Materials)
+			h.WriteInt(len(hf.CellMaterials))
+			for _, idx := range hf.CellMaterials {
+				h.WriteInt(int(idx))
+			}
 		}
 	}
 
@@ -2170,6 +2300,21 @@ func hashVec3(h *detmath.Hasher, v Vec3) {
 	h.WriteFloat32(v.X)
 	h.WriteFloat32(v.Y)
 	h.WriteFloat32(v.Z)
+}
+
+func hashMaterialTable(h *detmath.Hasher, mats []*PhysicsMaterial) {
+	h.WriteInt(len(mats))
+	for _, m := range mats {
+		if m == nil {
+			h.WriteBool(false)
+			continue
+		}
+		h.WriteBool(true)
+		h.WriteFloat32(m.Friction)
+		h.WriteFloat32(m.Restitution)
+		h.WriteFloat32(m.LinearDamping)
+		h.WriteFloat32(m.AngularDamping)
+	}
 }
 
 func hashQuat(h *detmath.Hasher, q Quat) {

@@ -530,11 +530,12 @@ func raycastTaperedCapsuleOpt(ray Ray, c TaperedCapsule, hitFromInside bool) (Ra
 			return RaycastHit{}, false
 		}
 		return RaycastHit{
-			ChildIndex: -1,
-			T:          0,
-			Distance:   0,
-			Point:      ray.Origin,
-			Normal:     dir.Neg(),
+			ChildIndex:    -1,
+			MaterialIndex: -1,
+			T:             0,
+			Distance:      0,
+			Point:         ray.Origin,
+			Normal:        dir.Neg(),
 		}, true
 	}
 
@@ -674,11 +675,12 @@ func raycastTaperedCapsuleOpt(ray Ray, c TaperedCapsule, hitFromInside bool) (Ra
 	}
 	dist := float32(bestT)
 	return RaycastHit{
-		ChildIndex: -1,
-		T:          clamp32(dist/ray.MaxDist, 0, 1),
-		Distance:   dist,
-		Point:      ray.Origin.Add(dir.Scale(dist)),
-		Normal:     bestN.vec3().Norm(),
+		ChildIndex:    -1,
+		MaterialIndex: -1,
+		T:             clamp32(dist/ray.MaxDist, 0, 1),
+		Distance:      dist,
+		Point:         ray.Origin.Add(dir.Scale(dist)),
+		Normal:        bestN.vec3().Norm(),
 	}, true
 }
 
@@ -706,11 +708,12 @@ func raycastTaperedCylinderOpt(ray Ray, c TaperedCylinder, hitFromInside bool) (
 			return RaycastHit{}, false
 		}
 		return RaycastHit{
-			ChildIndex: -1,
-			T:          0,
-			Distance:   0,
-			Point:      ray.Origin,
-			Normal:     dir.Neg(),
+			ChildIndex:    -1,
+			MaterialIndex: -1,
+			T:             0,
+			Distance:      0,
+			Point:         ray.Origin,
+			Normal:        dir.Neg(),
 		}, true
 	}
 
@@ -842,11 +845,12 @@ func raycastTaperedCylinderOpt(ray Ray, c TaperedCylinder, hitFromInside bool) (
 	}
 	dist := float32(bestT)
 	return RaycastHit{
-		ChildIndex: -1,
-		T:          clamp32(dist/ray.MaxDist, 0, 1),
-		Distance:   dist,
-		Point:      ray.Origin.Add(dir.Scale(dist)),
-		Normal:     bestN.vec3().Norm(),
+		ChildIndex:    -1,
+		MaterialIndex: -1,
+		T:             clamp32(dist/ray.MaxDist, 0, 1),
+		Distance:      dist,
+		Point:         ray.Origin.Add(dir.Scale(dist)),
+		Normal:        bestN.vec3().Norm(),
 	}, true
 }
 

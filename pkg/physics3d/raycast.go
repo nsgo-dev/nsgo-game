@@ -24,6 +24,10 @@ type RaycastHit struct {
 	Heightfield *HeightfieldCollider
 	// Voxel is the hit voxel collider when the ray struck voxel terrain.
 	Voxel *VoxelCollider
+	// MaterialIndex is the zero-based per-triangle or per-cell material index
+	// when the hit struck a TriMeshCollider with TriangleMaterials or a
+	// HeightfieldCollider with CellMaterials, or -1 otherwise.
+	MaterialIndex int
 	// T is the normalized hit fraction in [0, 1] along the ray's MaxDist
 	// (or along the segment from -> to for World.Raycast).
 	T float32
@@ -166,11 +170,12 @@ func raycastBoxOpt(ray Ray, b Box, hitFromInside bool) (RaycastHit, bool) {
 	}
 
 	return RaycastHit{
-		ChildIndex: -1,
-		T:          clamp32(tMin/ray.MaxDist, 0, 1),
-		Distance:   tMin,
-		Point:      ray.Origin.Add(dir.Scale(tMin)),
-		Normal:     hitNormal,
+		ChildIndex:    -1,
+		MaterialIndex: -1,
+		T:             clamp32(tMin/ray.MaxDist, 0, 1),
+		Distance:      tMin,
+		Point:         ray.Origin.Add(dir.Scale(tMin)),
+		Normal:        hitNormal,
 	}, true
 }
 
@@ -200,11 +205,12 @@ func raycastSphereOpt(ray Ray, s Sphere, hitFromInside bool) (RaycastHit, bool) 
 		}
 		// Origin is inside or on the sphere surface: report it like RaycastBox does, facing the ray (#546).
 		return RaycastHit{
-			ChildIndex: -1,
-			T:          0,
-			Distance:   0,
-			Point:      ray.Origin,
-			Normal:     dir.Neg(),
+			ChildIndex:    -1,
+			MaterialIndex: -1,
+			T:             0,
+			Distance:      0,
+			Point:         ray.Origin,
+			Normal:        dir.Neg(),
 		}, true
 	}
 	if b > 0 {
@@ -227,11 +233,12 @@ func raycastSphereOpt(ray Ray, s Sphere, hitFromInside bool) (RaycastHit, bool) 
 		normal = dir.Neg()
 	}
 	return RaycastHit{
-		ChildIndex: -1,
-		T:          clamp32(dist/ray.MaxDist, 0, 1),
-		Distance:   dist,
-		Point:      point,
-		Normal:     normal,
+		ChildIndex:    -1,
+		MaterialIndex: -1,
+		T:             clamp32(dist/ray.MaxDist, 0, 1),
+		Distance:      dist,
+		Point:         point,
+		Normal:        normal,
 	}, true
 }
 
@@ -267,11 +274,12 @@ func raycastCapsuleOpt(ray Ray, c Capsule, hitFromInside bool) (RaycastHit, bool
 		}
 		// Inside: report like RaycastBox and RaycastSphere, facing the ray (#546).
 		return RaycastHit{
-			ChildIndex: -1,
-			T:          0,
-			Distance:   0,
-			Point:      ray.Origin,
-			Normal:     dir.Neg(),
+			ChildIndex:    -1,
+			MaterialIndex: -1,
+			T:             0,
+			Distance:      0,
+			Point:         ray.Origin,
+			Normal:        dir.Neg(),
 		}, true
 	}
 
@@ -300,11 +308,12 @@ func raycastCapsuleOpt(ray Ray, c Capsule, hitFromInside bool) (RaycastHit, bool
 					axisPt := c.A.Add(abNorm.Scale(h))
 					normal := point.Sub(axisPt).Norm()
 					best = RaycastHit{
-						ChildIndex: -1,
-						T:          clamp32(dist/ray.MaxDist, 0, 1),
-						Distance:   dist,
-						Point:      point,
-						Normal:     normal,
+						ChildIndex:    -1,
+						MaterialIndex: -1,
+						T:             clamp32(dist/ray.MaxDist, 0, 1),
+						Distance:      dist,
+						Point:         point,
+						Normal:        normal,
 					}
 					bestDist = dist
 					hit = true

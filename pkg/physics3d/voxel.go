@@ -629,12 +629,13 @@ func (vc *VoxelCollider) raycastOpt(ray Ray, hitFromInside bool) (RaycastHit, bo
 		} else {
 			dist := float32(tStart)
 			return RaycastHit{
-				ChildIndex: -1,
-				Voxel:      vc,
-				T:          clamp32(dist/ray.MaxDist, 0, 1),
-				Distance:   dist,
-				Point:      ray.Origin.Add(unitDir.Scale(dist)),
-				Normal:     unitDir.Neg(),
+				ChildIndex:    -1,
+				MaterialIndex: -1,
+				Voxel:         vc,
+				T:             clamp32(dist/ray.MaxDist, 0, 1),
+				Distance:      dist,
+				Point:         ray.Origin.Add(unitDir.Scale(dist)),
+				Normal:        unitDir.Neg(),
 			}, true
 		}
 	}
@@ -685,12 +686,13 @@ func (vc *VoxelCollider) raycastOpt(ray Ray, hitFromInside bool) (RaycastHit, bo
 				dist = 0
 			}
 			return RaycastHit{
-				ChildIndex: -1,
-				Voxel:      vc,
-				T:          clamp32(dist/ray.MaxDist, 0, 1),
-				Distance:   dist,
-				Point:      ray.Origin.Add(unitDir.Scale(dist)),
-				Normal:     normal,
+				ChildIndex:    -1,
+				MaterialIndex: -1,
+				Voxel:         vc,
+				T:             clamp32(dist/ray.MaxDist, 0, 1),
+				Distance:      dist,
+				Point:         ray.Origin.Add(unitDir.Scale(dist)),
+				Normal:        normal,
 			}, true
 		}
 		inSolid = false
@@ -1038,7 +1040,8 @@ func (w *World) WakeInBox(bounds Box) {
 		return
 	}
 	w.bp.ensureInit(w)
-	var woken []*Body
+	var wokenBuf [16]*Body
+	woken := wokenBuf[:0]
 	w.bp.queryDynamicAABB(bounds, func(p *bpProxy) bool {
 		b := p.body
 		if b == nil || b.Static || b.Kinematic || !b.Sleeping {

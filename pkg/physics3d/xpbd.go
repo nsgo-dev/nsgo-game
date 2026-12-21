@@ -1525,12 +1525,13 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 		if !aabbOverlap(pBounds, tm.Bounds) {
 			continue
 		}
-		tm.QueryTriangles(pBounds, func(tri Triangle) {
+		tm.queryTrianglesIndexed(pBounds, func(triIdx int, tri Triangle) {
 			if !aabbOverlap(pBounds, tri.Bounds()) {
 				return
 			}
 			if c := TestSphereTriangle(pShape.Sphere, tri); c.Hit {
-				applySurface(toVec3d(c.Normal), float64(c.Depth), float64(tm.Friction), float64(tm.Restitution))
+				triFriction, triRestitution := tm.triangleSurface(triIdx)
+				applySurface(toVec3d(c.Normal), float64(c.Depth), float64(triFriction), float64(triRestitution))
 				pShape, pBounds = makeParticleShape()
 			}
 		})
@@ -1544,12 +1545,13 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 		if !aabbOverlap(pBounds, hf.Bounds) {
 			continue
 		}
-		hf.QueryTriangles(pBounds, func(tri Triangle) {
+		hf.queryCellTriangles(pBounds, func(cx, cz int, tri Triangle) {
 			if !aabbOverlap(pBounds, tri.Bounds()) {
 				return
 			}
 			if c := testShapeHeightfieldTriangle(pShape, tri); c.Hit {
-				applySurface(toVec3d(c.Normal), float64(c.Depth), float64(hf.Friction), float64(hf.Restitution))
+				cellFriction, cellRestitution := hf.cellSurface(cx, cz)
+				applySurface(toVec3d(c.Normal), float64(c.Depth), float64(cellFriction), float64(cellRestitution))
 				pShape, pBounds = makeParticleShape()
 			}
 		})

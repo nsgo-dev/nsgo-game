@@ -2,6 +2,8 @@ package physics3d
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
 	"math"
 	"slices"
 )
@@ -94,11 +96,12 @@ func raycastTriangleNormOpt(origin, dir Vec3, maxDist float32, tri Triangle, bac
 		n = n.Neg()
 	}
 	return RaycastHit{
-		ChildIndex: -1,
-		T:          clamp32(dist/maxDist, 0, 1),
-		Distance:   dist,
-		Point:      origin.Add(dir.Scale(dist)),
-		Normal:     n,
+		ChildIndex:    -1,
+		MaterialIndex: -1,
+		T:             clamp32(dist/maxDist, 0, 1),
+		Distance:      dist,
+		Point:         origin.Add(dir.Scale(dist)),
+		Normal:        n,
 	}, true
 }
 
@@ -450,7 +453,13 @@ func rayIntersectsBoxDist(origin, dir Vec3, maxDist float32, b Box) (float32, fl
 	return tMin, tMax, true
 }
 
-const bvhLeafSize = 4
+const (
+	bvhLeafSize = 4
+	// triMeshRefitWakePad expands the union of old and new mesh bounds when
+	// waking sleeping bodies on Refit so resting bodies sitting slightly above
+	// a flat surface by positionSlop still wake reliably.
+	triMeshRefitWakePad float32 = 0.05
+)
 
 type bvhNode struct {
 	bounds   Box
@@ -469,11 +478,23 @@ type TriMeshCollider struct {
 	Mask        LayerMask
 	Friction    float32
 	Restitution float32
-	Triangles   []Triangle
-	Bounds      Box
+	// Materials is an optional per-triangle physics material table indexed by
+	// TriangleMaterials. Entries may be shared with Body.Material pointers.
+	// When Materials is empty or a triangle's index is out of range (or nil),
+	// contact resolution falls back to Friction and Restitution.
+	Materials []*PhysicsMaterial
+	// TriangleMaterials maps each triangle in Triangles to an index into
+	// Materials (or a caller-defined surface ID when Materials is empty).
+	// Missing or out-of-range entries fall back to Friction and Restitution.
+	TriangleMaterials []uint16
+	Triangles         []Triangle
+	Bounds            Box
 
-	nodes    []bvhNode
-	triOrder []int
+	vertexCount int
+	triIndices  [][3]uint32
+	nodes       []bvhNode
+	triOrder    []int
+	worlds      []*World
 }
 
 // NewTriMeshCollider builds a TriMeshCollider and its AABB BVH from indexed
@@ -481,6 +502,7 @@ type TriMeshCollider struct {
 func NewTriMeshCollider(vertices []Vec3, indices []uint32) *TriMeshCollider {
 	triCount := len(indices) / 3
 	tris := make([]Triangle, 0, triCount)
+	triIdx := make([][3]uint32, 0, triCount)
 	for i := 0; i+2 < len(indices); i += 3 {
 		ia, ib, ic := int(indices[i]), int(indices[i+1]), int(indices[i+2])
 		if ia < 0 || ia >= len(vertices) || ib < 0 || ib >= len(vertices) || ic < 0 || ic >= len(vertices) {
@@ -491,11 +513,14 @@ func NewTriMeshCollider(vertices []Vec3, indices []uint32) *TriMeshCollider {
 			continue
 		}
 		tris = append(tris, tri)
+		triIdx = append(triIdx, [3]uint32{uint32(ia), uint32(ib), uint32(ic)})
 	}
 
 	tm := &TriMeshCollider{
-		Friction:  0.5,
-		Triangles: tris,
+		Friction:    0.5,
+		Triangles:   tris,
+		vertexCount: len(vertices),
+		triIndices:  triIdx,
 	}
 	if len(tris) == 0 {
 		return tm
@@ -515,6 +540,148 @@ func NewTriMeshCollider(vertices []Vec3, indices []uint32) *TriMeshCollider {
 	tm.buildBVH(0, n, triBounds, triCentroids)
 	tm.Bounds = tm.nodes[0].bounds
 	return tm
+}
+
+func (tm *TriMeshCollider) attachWorld(w *World) {
+	if tm == nil || w == nil || slices.Contains(tm.worlds, w) {
+		return
+	}
+	tm.worlds = append(tm.worlds, w)
+}
+
+func (tm *TriMeshCollider) detachWorld(w *World) {
+	if tm == nil || w == nil {
+		return
+	}
+	for i, existing := range tm.worlds {
+		if existing == w {
+			last := len(tm.worlds) - 1
+			copy(tm.worlds[i:], tm.worlds[i+1:])
+			tm.worlds[last] = nil
+			tm.worlds = tm.worlds[:last]
+			return
+		}
+	}
+}
+
+func (tm *TriMeshCollider) triangleMaterialIndex(triIdx int) int {
+	if tm == nil || triIdx < 0 || triIdx >= len(tm.TriangleMaterials) {
+		return -1
+	}
+	idx := int(tm.TriangleMaterials[triIdx])
+	if len(tm.Materials) > 0 && (idx >= len(tm.Materials) || tm.Materials[idx] == nil) {
+		return -1
+	}
+	return idx
+}
+
+func (tm *TriMeshCollider) triangleSurface(triIdx int) (friction, restitution float32) {
+	if tm == nil {
+		return 0, 0
+	}
+	if triIdx >= 0 && triIdx < len(tm.TriangleMaterials) {
+		idx := int(tm.TriangleMaterials[triIdx])
+		if idx < len(tm.Materials) && tm.Materials[idx] != nil {
+			m := tm.Materials[idx]
+			return clampNonNegative32(m.Friction), clampUnit32(m.Restitution)
+		}
+	}
+	return clampNonNegative32(tm.Friction), clampUnit32(tm.Restitution)
+}
+
+// UpdateVertices updates tm's triangle positions in place from a vertex buffer
+// matching the vertex count passed to NewTriMeshCollider and refits the BVH
+// bottom-up without rebuilding tree topology. If positions has a mismatched
+// length or contains any non-finite coordinate, UpdateVertices returns an error
+// without mutating tm.
+func (tm *TriMeshCollider) UpdateVertices(positions []Vec3) error {
+	if tm == nil {
+		return errors.New("physics3d: cannot update vertices of nil TriMeshCollider")
+	}
+	if len(tm.Triangles) > 0 && len(tm.triIndices) != len(tm.Triangles) {
+		return errors.New("physics3d: TriMeshCollider has no indexed vertex topology for UpdateVertices")
+	}
+	if len(positions) != tm.vertexCount {
+		return fmt.Errorf("physics3d: vertex count mismatch: got %d, want %d", len(positions), tm.vertexCount)
+	}
+	for i, p := range positions {
+		if !isFiniteVec(p) {
+			return fmt.Errorf("physics3d: vertex %d is not finite", i)
+		}
+	}
+	for i, idx := range tm.triIndices {
+		tm.Triangles[i] = Triangle{
+			A: positions[idx[0]],
+			B: positions[idx[1]],
+			C: positions[idx[2]],
+		}
+	}
+	tm.Refit()
+	return nil
+}
+
+// Refit recomputes tm's BVH node AABBs bottom-up in O(N) time and zero heap
+// allocations without changing tree topology, updates tm.Bounds and broadphase
+// proxy bounds on every attached World, and wakes sleeping dynamic bodies
+// overlapping the padded union of old and new bounds.
+func (tm *TriMeshCollider) Refit() {
+	if tm == nil {
+		return
+	}
+	hadOld := len(tm.nodes) > 0 && boxIsFinite(tm.Bounds)
+	oldBounds := tm.Bounds
+
+	if len(tm.nodes) == 0 || len(tm.Triangles) == 0 {
+		tm.Bounds = Box{}
+	} else {
+		// buildBVH allocates each parent before its children, so every internal
+		// node has left > i and right > i; a single reverse pass refits bottom-up
+		// in place with zero allocations.
+		for i := len(tm.nodes) - 1; i >= 0; i-- {
+			node := &tm.nodes[i]
+			if node.triCount > 0 {
+				b := tm.Triangles[tm.triOrder[node.firstTri]].Bounds()
+				for k := 1; k < node.triCount; k++ {
+					b = unionBounds(b, tm.Triangles[tm.triOrder[node.firstTri+k]].Bounds())
+				}
+				node.bounds = b
+			} else {
+				node.bounds = unionBounds(tm.nodes[node.left].bounds, tm.nodes[node.right].bounds)
+			}
+		}
+		tm.Bounds = tm.nodes[0].bounds
+	}
+
+	if len(tm.worlds) == 0 {
+		return
+	}
+	hasNew := len(tm.nodes) > 0 && boxIsFinite(tm.Bounds)
+	var wakeBox Box
+	hasWake := false
+	if hadOld && hasNew {
+		wakeBox = unionBounds(oldBounds, tm.Bounds)
+		hasWake = true
+	} else if hadOld {
+		wakeBox = oldBounds
+		hasWake = true
+	} else if hasNew {
+		wakeBox = tm.Bounds
+		hasWake = true
+	}
+	if hasWake {
+		wakeBox.HalfExtents = Vec3{
+			X: wakeBox.HalfExtents.X + triMeshRefitWakePad,
+			Y: wakeBox.HalfExtents.Y + triMeshRefitWakePad,
+			Z: wakeBox.HalfExtents.Z + triMeshRefitWakePad,
+		}
+	}
+	for _, w := range tm.worlds {
+		w.allSleepingStable = false
+		w.bp.updateTriMesh(w, tm)
+		if hasWake {
+			w.WakeInBox(wakeBox)
+		}
+	}
 }
 
 func unionBounds(a, b Box) Box {
@@ -623,6 +790,7 @@ func (tm *TriMeshCollider) raycastOpt(ray Ray, backfaceCulling bool) (RaycastHit
 
 	var best RaycastHit
 	bestDist := ray.MaxDist
+	bestTriIdx := -1
 	found := false
 
 	for len(stack) > 0 {
@@ -630,11 +798,14 @@ func (tm *TriMeshCollider) raycastOpt(ray Ray, backfaceCulling bool) (RaycastHit
 		stack = stack[:len(stack)-1]
 		if node.triCount > 0 {
 			for i := 0; i < node.triCount; i++ {
-				tri := tm.Triangles[tm.triOrder[node.firstTri+i]]
+				triIdx := tm.triOrder[node.firstTri+i]
+				tri := tm.Triangles[triIdx]
 				if h, ok := raycastTriangleNormOpt(ray.Origin, dir, bestDist, tri, backfaceCulling); ok {
-					if !found || h.Distance < bestDist {
+					if !found || h.Distance < bestDist || (h.Distance == bestDist && triIdx < bestTriIdx) {
 						bestDist = h.Distance
+						bestTriIdx = triIdx
 						h.T = clamp32(h.Distance/ray.MaxDist, 0, 1)
+						h.MaterialIndex = tm.triangleMaterialIndex(triIdx)
 						best = h
 						found = true
 					}
@@ -665,7 +836,13 @@ func (tm *TriMeshCollider) raycastOpt(ray Ray, backfaceCulling bool) (RaycastHit
 
 // QueryTriangles visits every triangle in tm whose leaf BVH node overlaps bounds.
 func (tm *TriMeshCollider) QueryTriangles(bounds Box, visit func(tri Triangle)) {
-	if len(tm.nodes) == 0 || !aabbOverlap(bounds, tm.nodes[0].bounds) {
+	tm.queryTrianglesIndexed(bounds, func(_ int, tri Triangle) {
+		visit(tri)
+	})
+}
+
+func (tm *TriMeshCollider) queryTrianglesIndexed(bounds Box, visit func(triIdx int, tri Triangle)) {
+	if tm == nil || len(tm.nodes) == 0 || !aabbOverlap(bounds, tm.nodes[0].bounds) {
 		return
 	}
 	var buf [64]int
@@ -675,7 +852,8 @@ func (tm *TriMeshCollider) QueryTriangles(bounds Box, visit func(tri Triangle)) 
 		stack = stack[:len(stack)-1]
 		if node.triCount > 0 {
 			for i := 0; i < node.triCount; i++ {
-				visit(tm.Triangles[tm.triOrder[node.firstTri+i]])
+				triIdx := tm.triOrder[node.firstTri+i]
+				visit(triIdx, tm.Triangles[triIdx])
 			}
 			continue
 		}
@@ -691,19 +869,29 @@ func (tm *TriMeshCollider) QueryTriangles(bounds Box, visit func(tri Triangle)) 
 // TestShape returns the deepest Contact between s and tm (normal pointing from
 // tm toward s).
 func (tm *TriMeshCollider) TestShape(s Shape) Contact {
+	c, _ := tm.testShapeWithMaterial(s)
+	return c
+}
+
+func (tm *TriMeshCollider) testShapeWithMaterial(s Shape) (Contact, int) {
 	var best Contact
+	bestTriIdx := -1
 	sb := s.Bounds()
-	tm.QueryTriangles(sb, func(tri Triangle) {
+	tm.queryTrianglesIndexed(sb, func(triIdx int, tri Triangle) {
 		if !aabbOverlap(sb, tri.Bounds()) {
 			return
 		}
 		if c := TestShapeTriangle(s, tri); c.Hit {
-			if !best.Hit || c.Depth > best.Depth {
+			if !best.Hit || c.Depth > best.Depth || (c.Depth == best.Depth && triIdx < bestTriIdx) {
 				best = c
+				bestTriIdx = triIdx
 			}
 		}
 	})
-	return best
+	if !best.Hit {
+		return Contact{}, -1
+	}
+	return best, tm.triangleMaterialIndex(bestTriIdx)
 }
 
 // CollectContacts appends all overlapping triangle contacts for s to dst.
@@ -734,12 +922,22 @@ type HeightfieldCollider struct {
 	Mask        LayerMask
 	Friction    float32
 	Restitution float32
-	Cols        int
-	Rows        int
-	CellSize    float32
-	Origin      Vec3
-	Heights     []float32
-	Bounds      Box
+	// Materials is an optional per-cell physics material table indexed by
+	// CellMaterials. Entries may be shared with Body.Material pointers.
+	// When Materials is empty or a cell's index is out of range (or nil),
+	// contact resolution falls back to Friction and Restitution.
+	Materials []*PhysicsMaterial
+	// CellMaterials maps each terrain cell (cz*(Cols-1) + cx, with 0 <= cx < Cols-1
+	// and 0 <= cz < Rows-1) to an index into Materials (or a caller-defined
+	// surface ID when Materials is empty). Missing or out-of-range entries fall
+	// back to Friction and Restitution.
+	CellMaterials []uint16
+	Cols          int
+	Rows          int
+	CellSize      float32
+	Origin        Vec3
+	Heights       []float32
+	Bounds        Box
 }
 
 // NewHeightfieldCollider constructs a HeightfieldCollider matching world3d.Heightmap
@@ -781,6 +979,42 @@ func NewHeightfieldCollider(cols, rows int, cellSize float32, origin Vec3, heigh
 
 func (hf *HeightfieldCollider) valid() bool {
 	return hf != nil && hf.Cols >= 2 && hf.Rows >= 2 && hf.CellSize > 0 && len(hf.Heights) >= hf.Cols*hf.Rows
+}
+
+func (hf *HeightfieldCollider) cellIndex(cx, cz int) int {
+	return cz*(hf.Cols-1) + cx
+}
+
+func (hf *HeightfieldCollider) cellMaterialIndex(cx, cz int) int {
+	if !hf.valid() || cx < 0 || cx >= hf.Cols-1 || cz < 0 || cz >= hf.Rows-1 {
+		return -1
+	}
+	cellIdx := hf.cellIndex(cx, cz)
+	if cellIdx < 0 || cellIdx >= len(hf.CellMaterials) {
+		return -1
+	}
+	idx := int(hf.CellMaterials[cellIdx])
+	if len(hf.Materials) > 0 && (idx >= len(hf.Materials) || hf.Materials[idx] == nil) {
+		return -1
+	}
+	return idx
+}
+
+func (hf *HeightfieldCollider) cellSurface(cx, cz int) (friction, restitution float32) {
+	if hf == nil {
+		return 0, 0
+	}
+	if hf.valid() && cx >= 0 && cx < hf.Cols-1 && cz >= 0 && cz < hf.Rows-1 {
+		cellIdx := hf.cellIndex(cx, cz)
+		if cellIdx >= 0 && cellIdx < len(hf.CellMaterials) {
+			idx := int(hf.CellMaterials[cellIdx])
+			if idx < len(hf.Materials) && hf.Materials[idx] != nil {
+				m := hf.Materials[idx]
+				return clampNonNegative32(m.Friction), clampUnit32(m.Restitution)
+			}
+		}
+	}
+	return clampNonNegative32(hf.Friction), clampUnit32(hf.Restitution)
 }
 
 func (hf *HeightfieldCollider) vertex(cx, cz int) Vec3 {
@@ -909,10 +1143,12 @@ func (hf *HeightfieldCollider) raycastOpt(ray Ray, backfaceCulling bool) (Raycas
 
 	testCell := func(x, z int) {
 		t0, t1 := hf.cellTriangles(x, z)
+		matIdx := hf.cellMaterialIndex(x, z)
 		if h, ok := raycastTriangleNormOpt(ray.Origin, dir, bestDist, t0, backfaceCulling); ok {
 			if !found || h.Distance < bestDist {
 				bestDist = h.Distance
 				h.T = clamp32(h.Distance/ray.MaxDist, 0, 1)
+				h.MaterialIndex = matIdx
 				best = h
 				found = true
 			}
@@ -921,6 +1157,7 @@ func (hf *HeightfieldCollider) raycastOpt(ray Ray, backfaceCulling bool) (Raycas
 			if !found || h.Distance < bestDist {
 				bestDist = h.Distance
 				h.T = clamp32(h.Distance/ray.MaxDist, 0, 1)
+				h.MaterialIndex = matIdx
 				best = h
 				found = true
 			}
@@ -990,6 +1227,12 @@ func (hf *HeightfieldCollider) raycastOpt(ray Ray, backfaceCulling bool) (Raycas
 
 // QueryTriangles visits every terrain triangle overlapping the XZ footprint of bounds.
 func (hf *HeightfieldCollider) QueryTriangles(bounds Box, visit func(tri Triangle)) {
+	hf.queryCellTriangles(bounds, func(_, _ int, tri Triangle) {
+		visit(tri)
+	})
+}
+
+func (hf *HeightfieldCollider) queryCellTriangles(bounds Box, visit func(cx, cz int, tri Triangle)) {
 	if !hf.valid() || !aabbOverlap(bounds, hf.Bounds) {
 		return
 	}
@@ -1015,8 +1258,8 @@ func (hf *HeightfieldCollider) QueryTriangles(bounds Box, visit func(tri Triangl
 	for cz := cz0; cz <= cz1; cz++ {
 		for cx := cx0; cx <= cx1; cx++ {
 			t0, t1 := hf.cellTriangles(cx, cz)
-			visit(t0)
-			visit(t1)
+			visit(cx, cz, t0)
+			visit(cx, cz, t1)
 		}
 	}
 }
@@ -1170,19 +1413,29 @@ func shapeMinAlongOpt(s Shape, n Vec3, solidOnly bool) float32 {
 // TestShape returns the deepest Contact between s and hf (normal pointing from
 // terrain upward toward s).
 func (hf *HeightfieldCollider) TestShape(s Shape) Contact {
+	c, _ := hf.testShapeWithMaterial(s)
+	return c
+}
+
+func (hf *HeightfieldCollider) testShapeWithMaterial(s Shape) (Contact, int) {
 	var best Contact
+	bestCX, bestCZ := -1, -1
 	sb := s.Bounds()
-	hf.QueryTriangles(sb, func(tri Triangle) {
+	hf.queryCellTriangles(sb, func(cx, cz int, tri Triangle) {
 		if !aabbOverlap(sb, tri.Bounds()) {
 			return
 		}
 		if c := testShapeHeightfieldTriangle(s, tri); c.Hit {
 			if !best.Hit || c.Depth > best.Depth {
 				best = c
+				bestCX, bestCZ = cx, cz
 			}
 		}
 	})
-	return best
+	if !best.Hit {
+		return Contact{}, -1
+	}
+	return best, hf.cellMaterialIndex(bestCX, bestCZ)
 }
 
 // CollectContacts appends all overlapping heightfield triangle contacts for s to dst.
@@ -1211,17 +1464,11 @@ func (w *World) AddTriMesh(tm *TriMeshCollider) *TriMeshCollider {
 	} else if tm.ID >= w.nextColliderID {
 		w.nextColliderID = tm.ID
 	}
-	if tm.Friction < 0 {
-		tm.Friction = 0
-	}
-	if tm.Restitution < 0 {
-		tm.Restitution = 0
-	}
-	if tm.Restitution > 1 {
-		tm.Restitution = 1
-	}
+	tm.Friction = clampNonNegative32(tm.Friction)
+	tm.Restitution = clampUnit32(tm.Restitution)
 	w.allSleepingStable = false
 	w.triMeshes = append(w.triMeshes, tm)
+	tm.attachWorld(w)
 	w.bp.addTriMesh(w, tm)
 	return tm
 }
@@ -1233,6 +1480,7 @@ func (w *World) RemoveTriMesh(id int) bool {
 			w.allSleepingStable = false
 			w.triMeshes = append(w.triMeshes[:i], w.triMeshes[i+1:]...)
 			w.bp.removeTriMesh(w, i)
+			tm.detachWorld(w)
 			w.wakeAllDynamic()
 			return true
 		}
@@ -1257,15 +1505,8 @@ func (w *World) AddHeightfield(hf *HeightfieldCollider) *HeightfieldCollider {
 	} else if hf.ID >= w.nextColliderID {
 		w.nextColliderID = hf.ID
 	}
-	if hf.Friction < 0 {
-		hf.Friction = 0
-	}
-	if hf.Restitution < 0 {
-		hf.Restitution = 0
-	}
-	if hf.Restitution > 1 {
-		hf.Restitution = 1
-	}
+	hf.Friction = clampNonNegative32(hf.Friction)
+	hf.Restitution = clampUnit32(hf.Restitution)
 	w.allSleepingStable = false
 	w.heightfields = append(w.heightfields, hf)
 	w.bp.addHeightfield(w, hf)

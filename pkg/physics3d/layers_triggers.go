@@ -489,7 +489,7 @@ func (w *World) OverlapLayer(shape Shape, mask LayerMask) []OverlapHit {
 							kind:  bpKindBody,
 							order: p.order,
 							child: ci,
-							hit:   OverlapHit{Body: b, ChildIndex: ci, Contact: ct},
+							hit:   OverlapHit{Body: b, ChildIndex: ci, MaterialIndex: -1, Contact: ct},
 						})
 					}
 				}
@@ -503,7 +503,7 @@ func (w *World) OverlapLayer(shape Shape, mask LayerMask) []OverlapHit {
 					kind:  bpKindBody,
 					order: p.order,
 					child: -1,
-					hit:   OverlapHit{Body: b, ChildIndex: -1, Contact: c},
+					hit:   OverlapHit{Body: b, ChildIndex: -1, MaterialIndex: -1, Contact: c},
 				})
 			}
 		case bpKindTriMesh:
@@ -514,12 +514,12 @@ func (w *World) OverlapLayer(shape Shape, mask LayerMask) []OverlapHit {
 			if !aabbOverlap(queryBounds, tm.Bounds) {
 				return true
 			}
-			if c := tm.TestShape(shape); c.Hit {
+			if c, matIdx := tm.testShapeWithMaterial(shape); c.Hit {
 				ordered = append(ordered, orderedHit{
 					kind:  bpKindTriMesh,
 					order: p.order,
 					child: -1,
-					hit:   OverlapHit{TriMesh: tm, ChildIndex: -1, Contact: c},
+					hit:   OverlapHit{TriMesh: tm, ChildIndex: -1, MaterialIndex: matIdx, Contact: c},
 				})
 			}
 		case bpKindHeightfield:
@@ -530,12 +530,12 @@ func (w *World) OverlapLayer(shape Shape, mask LayerMask) []OverlapHit {
 			if !aabbOverlap(queryBounds, hf.Bounds) {
 				return true
 			}
-			if c := hf.TestShape(shape); c.Hit {
+			if c, matIdx := hf.testShapeWithMaterial(shape); c.Hit {
 				ordered = append(ordered, orderedHit{
 					kind:  bpKindHeightfield,
 					order: p.order,
 					child: -1,
-					hit:   OverlapHit{Heightfield: hf, ChildIndex: -1, Contact: c},
+					hit:   OverlapHit{Heightfield: hf, ChildIndex: -1, MaterialIndex: matIdx, Contact: c},
 				})
 			}
 		}
@@ -564,7 +564,7 @@ func (w *World) OverlapLayer(shape Shape, mask LayerMask) []OverlapHit {
 			continue
 		}
 		if c := vc.TestShape(shape); c.Hit {
-			hits = append(hits, OverlapHit{Voxel: vc, ChildIndex: -1, Contact: c})
+			hits = append(hits, OverlapHit{Voxel: vc, ChildIndex: -1, MaterialIndex: -1, Contact: c})
 		}
 	}
 	return hits

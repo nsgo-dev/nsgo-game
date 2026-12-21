@@ -335,6 +335,8 @@ func equalRaycastHit(a, b RaycastHit) bool {
 	ak, aid := hitTieOrder(a)
 	bk, bid := hitTieOrder(b)
 	return ak == bk && aid == bid &&
+		a.ChildIndex == b.ChildIndex &&
+		a.MaterialIndex == b.MaterialIndex &&
 		math.Float32bits(a.T) == math.Float32bits(b.T) &&
 		math.Float32bits(a.Distance) == math.Float32bits(b.Distance) &&
 		math.Float32bits(a.Point.X) == math.Float32bits(b.Point.X) &&

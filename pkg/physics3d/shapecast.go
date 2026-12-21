@@ -440,12 +440,13 @@ func (vc *VoxelCollider) shapeCastHit(shape Shape, delta Vec3) (RaycastHit, bool
 	// Report any strict initial penetration at T == 0 (consistent with body/mesh casts).
 	if c := vc.TestShape(shape); c.Hit {
 		return RaycastHit{
-			Voxel:      vc,
-			ChildIndex: -1,
-			T:          0,
-			Distance:   0,
-			Point:      c.Point,
-			Normal:     c.Normal,
+			Voxel:         vc,
+			ChildIndex:    -1,
+			MaterialIndex: -1,
+			T:             0,
+			Distance:      0,
+			Point:         c.Point,
+			Normal:        c.Normal,
 		}, true
 	}
 	dist := delta.Len()
@@ -537,6 +538,7 @@ func (vc *VoxelCollider) shapeCastHit(shape Shape, delta Vec3) (RaycastHit, bool
 						best = h
 						best.Voxel = vc
 						best.ChildIndex = -1
+						best.MaterialIndex = -1
 						bestX, bestY, bestZ = x, y, z
 						found = true
 					}
@@ -649,6 +651,7 @@ func (tm *TriMeshCollider) ShapeCast(shape Shape, delta Vec3) (RaycastHit, bool)
 
 	if found {
 		best.ChildIndex = -1
+		best.MaterialIndex = tm.triangleMaterialIndex(bestTriIdx)
 	}
 	return best, found
 }
@@ -688,15 +691,17 @@ func (hf *HeightfieldCollider) ShapeCast(shape Shape, delta Vec3) (RaycastHit, b
 	}
 
 	var best RaycastHit
+	bestCX, bestCZ := -1, -1
 	found := false
 
-	hf.QueryTriangles(swept, func(tri Triangle) {
+	hf.queryCellTriangles(swept, func(cx, cz int, tri Triangle) {
 		if !aabbOverlap(swept, tri.Bounds()) {
 			return
 		}
 		if h, ok := sweepShapeVsHeightfieldTriangle3D(shape, delta, tri); ok {
 			if !found || h.T < best.T {
 				best = h
+				bestCX, bestCZ = cx, cz
 				found = true
 			}
 		}
@@ -704,6 +709,7 @@ func (hf *HeightfieldCollider) ShapeCast(shape Shape, delta Vec3) (RaycastHit, b
 
 	if found {
 		best.ChildIndex = -1
+		best.MaterialIndex = hf.cellMaterialIndex(bestCX, bestCZ)
 	}
 	return best, found
 }
@@ -767,6 +773,7 @@ func sweepShapeVsShapeOpt(moving Shape, delta Vec3, target Shape, ignoreTargetTr
 	h, ok := sweepPrimitiveVsPrimitive3D(moving, delta, target)
 	if ok {
 		h.ChildIndex = -1
+		h.MaterialIndex = -1
 	}
 	return h, ok
 }
