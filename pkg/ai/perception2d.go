@@ -84,11 +84,11 @@ type Memory struct {
 	Sense Sense
 	// Pos is the last known position.
 	Pos core.Point
-	// Vel is the last known velocity: the target's velocity when seen, zero when heard.
+	// Vel is the last known velocity: the target's velocity when seen (or preserved when shared), and zero when refreshed by hearing, damage, or touch.
 	Vel core.Point
 	// Age is the time since the stimulus was last sensed; zero while it is in sight.
 	Age time.Duration
-	// Strength is 1 when seen, and hearing raises it to at least 1 - distance/reach (1 for an infinite reach); it falls linearly to 0 over ForgetAfter; it ranks memories by how fresh and certain they are.
+	// Strength is 1 when seen or touched, scaled by ReferenceAmount when damaged, raised to at least 1 - distance/reach when heard (1 for an infinite reach), and scaled by StrengthScale when shared; it falls linearly to 0 over ForgetAfter and ranks memories by how fresh and certain they are.
 	Strength float32
 	// Visible reports whether the stimulus is in sight now.
 	Visible bool
@@ -188,7 +188,7 @@ func (p *Perception) Sees(id StimulusID) bool {
 	return ok && p.state.Mems[i].Visible
 }
 
-// Events returns the events of the last Step, in order: per memory as sight, hearing and forgetting reached it. The slice is reused by the next Step.
+// Events returns the events of the last Step (plus any immediate ShareStimuli deliveries since then), in order: per memory as sight, hearing, damage, touch, delayed shares, and forgetting reached it. The slice is reused by the next Step.
 func (p *Perception) Events() []Event {
 	return p.events
 }

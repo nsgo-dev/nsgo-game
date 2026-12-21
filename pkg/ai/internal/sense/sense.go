@@ -1,6 +1,6 @@
-// Package sense is the perception engine behind ai.PerceptionSystem and perception3d.System: sight cones, a round-robin line-of-sight budget, hearing, and per-stimulus memory, all on float64 3D vectors so the 2D and 3D front ends share one implementation.
+// Package sense is the perception engine behind ai.PerceptionSystem and perception3d.System: sight cones/frustums, multi-point probes, a round-robin line-of-sight budget, hearing with acoustic occlusion, damage, touch, squad sharing, and per-stimulus memory, all on float64 3D vectors so the 2D and 3D front ends share one implementation.
 //
-// Its numeric codes match the public types in package ai: attitudes are 0 hostile, 1 neutral and 2 friendly; senses are 1 sight and 2 hearing; event kinds are 1 gained, 2 updated, 3 lost and 4 forgotten.
+// Its numeric codes match the public types in package ai: attitudes are 0 hostile, 1 neutral and 2 friendly; senses are 1 sight, 2 hearing, 3 damage and 4 touch; event kinds are 1 gained, 2 updated, 3 lost and 4 forgotten.
 package sense
 
 import (
@@ -288,8 +288,8 @@ func (p *Sight) inView(fwd, right, up, d Vec) bool {
 			z := fwd.dot(d)
 			x := right.dot(d)
 			hSq := z*z + x*x
-			if hSq == 0 {
-				// Point lies directly on ±up; yaw is 0 and vertical bound already passed.
+			if hSq <= dsq*1e-24 {
+				// Point lies directly on ±up (within floating-point tolerance); yaw is 0 and vertical bound already passed.
 				return true
 			}
 			if p.cosHalf >= 0 {
@@ -413,8 +413,8 @@ type pendingShare struct {
 	pos, vel  Vec
 	srcAge    time.Duration
 	strength  float64
+	srcBase   float64
 	remaining time.Duration
-	delayed   bool
 }
 
 // Stats is the line-of-sight work of a step.
@@ -1368,8 +1368,8 @@ func (e *Engine) Share(agents []ShareAgent, senderIdx int, cfg ShareOptions, att
 					vel:       m.Vel,
 					srcAge:    m.Age,
 					strength:  scaled,
+					srcBase:   m.base * scale,
 					remaining: cfg.Delay,
-					delayed:   delayed,
 				})
 			}
 		}
@@ -1402,11 +1402,11 @@ func applyShared(st *State, self uint64, hasSelf bool, team uint8, forget time.D
 	att := attitude(team, ps.team)
 	vel := ps.vel.finite()
 
-	// Compute the receiver-side age and base strength so that:
-	// - immediate shares preserve source age when within forget (preventing infinite refresh loops),
-	// - delayed shares or ForgetAfter <= 0 arrive at Age 0 with strength == ps.strength.
+	// Preserve source age (including transit delay) when ForgetAfter > 0 so shared intel
+	// reflects true staleness for PredictedPos, rejects expired in-flight intel, and prevents
+	// A<->B echo loops.
 	age := ps.srcAge
-	if age < 0 || ps.delayed || forget <= 0 {
+	if age < 0 || forget <= 0 {
 		age = 0
 	} else if age >= forget {
 		return false
@@ -1440,11 +1440,16 @@ func applyShared(st *State, self uint64, hasSelf bool, team uint8, forget time.D
 	}
 	curStrength := float64(m.Strength(forget))
 	// Never let stale or identical shared intel overwrite a fresher or already-identical memory.
-	if ps.srcAge > m.Age {
+	if age > m.Age {
 		return false
 	}
-	if ps.srcAge == m.Age && m.Pos == ps.pos && m.Vel == vel && m.Team == ps.team && m.Attitude == att && ps.strength <= curStrength+1e-6 {
-		return false
+	if age == m.Age && m.Pos == ps.pos && m.Vel == vel && m.Team == ps.team && m.Attitude == att && m.Sense == ps.sense {
+		// Require both current strength and scaled base strength to strictly exceed the receiver's
+		// existing memory so repeated shares with 0 < StrengthScale < 1 never inflate m.base or
+		// emit spurious EventUpdated notifications as memories decay.
+		if ps.strength <= curStrength+1e-6 || ps.srcBase <= m.base+1e-6 {
+			return false
+		}
 	}
 	effStrength := max(curStrength, ps.strength)
 	if age > 0 && forget > 0 {
