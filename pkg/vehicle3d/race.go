@@ -16,7 +16,7 @@ func AddCheckpoint(world *physics3d.World, shape physics3d.Shape, pos physics3d.
 }
 
 // AddCheckpointAt adds a static trigger body with shape at pos and orientation rot to world and returns it, ready to pass to NewRace.
-// A zero or non-finite rot defaults to physics3d.QuatIdentity(), and non-unit finite rotations are normalized.
+// A zero, degenerate (near-zero or norm-overflowing), or non-finite rot defaults to physics3d.QuatIdentity(), and other non-unit finite rotations are normalized.
 // Returns nil when world is nil.
 func AddCheckpointAt(world *physics3d.World, shape physics3d.Shape, pos physics3d.Vec3, rot physics3d.Quat) *physics3d.Body {
 	if world == nil {

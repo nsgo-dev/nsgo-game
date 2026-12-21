@@ -223,6 +223,32 @@ func TestAddCheckpointAt(t *testing.T) {
 		t.Fatalf("normalized rot LenSq = %v, want 1", normed.Rot.LenSq())
 	}
 
+	// Negative-W identity is canonicalized to QuatIdentity().
+	negIdent := vehicle3d.AddCheckpointAt(w, gate, pos, physics3d.Quat{W: -1})
+	if negIdent.Rot != physics3d.QuatIdentity() {
+		t.Fatalf("AddCheckpointAt Quat{W: -1} rot = %v, want identity", negIdent.Rot)
+	}
+
+	// Negative-W non-identity rotation preserves the same 45-degree orientation.
+	negRot45 := physics3d.Quat{Y: -rot45.Y, W: -rot45.W}
+	negRotated := vehicle3d.AddCheckpointAt(w, gate, pos, negRot45)
+	if negRotated.Rot != negRot45 {
+		t.Fatalf("AddCheckpointAt negative-W rot = %v, want %v", negRotated.Rot, negRot45)
+	}
+	if angle := negRotated.Rot.AngleTo(rot45); angle > 1e-5 {
+		t.Fatalf("negative-W rot angular diff from rot45 = %v, want ~0", angle)
+	}
+
+	// 180-degree rotation with W == 0 is preserved.
+	rot180 := physics3d.Quat{Y: 1}
+	halfTurn := vehicle3d.AddCheckpointAt(w, gate, pos, rot180)
+	if halfTurn.Rot != rot180 {
+		t.Fatalf("AddCheckpointAt 180-deg rot = %v, want %v", halfTurn.Rot, rot180)
+	}
+	if got := halfTurn.Rot.RotateVec(physics3d.Vec3{Z: -1}); got.Sub(physics3d.Vec3{Z: 1}).Len() > 1e-5 {
+		t.Fatalf("180-deg rot transformed -Z to %v, want (0, 0, 1)", got)
+	}
+
 	// Zero, tiny, overflowing, and non-finite rotations fall back to identity.
 	nan := float32(math.NaN())
 	posInf := float32(math.Inf(1))
