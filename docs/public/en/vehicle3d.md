@@ -152,6 +152,52 @@ Checkpoint 0 is the start/finish line, and each checkpoint must be a different t
 
 Each `Racer` reports `Laps`, `Next`, `LastLap`, `BestLap`, `Finished` and `FinishStep`; `OnLap` receives a `LapEvent` for every completed lap, with whether it was the racer's best and final. `Standings()` orders racers: finished racers by finish step, then the rest by laps and checkpoints passed, ties in the order they were added. `Observe` ignores events that are not a checkpoint entry, so it can sit behind other trigger handlers.
 
+## Track files
+
+A circuit's checkpoint gates, optional default lap count and optional AI racing line can be stored as a versioned YAML `Track` (`version: 1`, JSON Schema `https://nsgo.games/schemas/vehicle3d-track.v1.json`). `ParseTrack` decodes and validates the file, refusing unknown fields, trailing documents, explicit `laps: 0`, and degenerate or explicit zero rotations; `EncodeTrack` and `(*Track).Encode` write deterministic 2-space YAML prefixed with `TrackSchemaComment` that `ParseTrack` reads back unchanged.
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/vehicle3d-track.v1.json
+version: 1
+name: stadium
+laps: 2
+checkpoints:
+  - name: start-finish
+    center: [0, 1, 10]
+    halfExtents: [7, 2, 0.5]
+  - name: far-hairpin
+    center: [15, 1, -35]
+    halfExtents: [7, 2, 0.5]
+    rotation: [0, 0.70710677, 0, 0.70710677]
+racingLine:
+  - position: [0, 0, 20]
+    targetSpeed: 22
+  - position: [15, 0, -35]
+    targetSpeed: 13
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Optional track label |
+| `laps` | Optional default lap count (`>= 1` when present; omitted defaults to `1` in `NewRaceFromTrack`) |
+| `checkpoints` | 2 to 256 ordered box trigger gates; index 0 is the start/finish line |
+| `checkpoints[].name` | Optional gate label |
+| `checkpoints[].center`, `halfExtents` | Gate center `[x, y, z]` and positive box half-sizes `[hx, hy, hz]` in meters |
+| `checkpoints[].rotation` | Optional orientation quaternion `[x, y, z, w]` (omitted defaults to identity `[0, 0, 0, 1]`) |
+| `racingLine` | Optional ordered AI waypoints (up to 16384), each with `position` `[x, y, z]` in meters and optional `targetSpeed` in m/s (`>= 0`) |
+
+`NewRaceFromTrack` validates a `Track`, spawns its rotated box triggers into the world via `(*Track).AddToWorld` (using `AddCheckpointAt`), and returns a `Race` configured for `track.Laps` (defaulting to `1` when omitted):
+
+```go
+track, err := vehicle3d.ParseTrack(data)
+if err != nil { ... }
+race, err := vehicle3d.NewRaceFromTrack(world, track)
+if err != nil { ... }
+world.OnTrigger = race.Observe
+```
+
+To override the lap count or inspect the trigger bodies directly, call `cps := track.AddToWorld(world)` and pass `cps...` to `NewRace`.
+
 ## Ghosts
 
 A `Ghost` is a recorded lap: the chassis pose sampled every `Interval` steps, played back as a translucent rival. It is pose data, so playing it needs no physics.

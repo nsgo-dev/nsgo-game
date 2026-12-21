@@ -379,6 +379,7 @@ var formatVersions = map[string]string{
 	"undo.LogVersion":                               "undo",
 	"vehicle3d.ConfigVersion":                       "vehicle3d",
 	"vehicle3d.GhostVersion":                        "vehicle3d#ghost",
+	"vehicle3d.TrackVersion":                        "vehicle3d#track",
 	"render3d.FrameCaptureVersion":                  "",
 	"vehicle3d.SnapshotVersion":                     "",
 	"sceneformat.PartitionManifestVersion":          "",

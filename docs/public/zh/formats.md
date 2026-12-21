@@ -3479,6 +3479,33 @@ wheels:
     brake: true
 ```
 
+<!-- format: vehicle3d#track -->
+### 载具赛道
+
+| 文件 | 版本 | 读写函数 | 字段 |
+| --- | --- | --- | --- |
+| 游戏加载的任意 `.yaml` 文件，如 `stadium.track.yaml` | `version: 1` | `vehicle3d.ParseTrack`、`vehicle3d.EncodeTrack`、`vehicle3d.Track.Encode` | [vehicle3d](vehicle3d.md#赛道文件)；Schema 为 `https://nsgo.games/schemas/vehicle3d-track.v1.json` |
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/vehicle3d-track.v1.json
+version: 1
+name: stadium
+laps: 2
+checkpoints:
+  - name: start-finish
+    center: [0, 1, 10]
+    halfExtents: [7, 2, 0.5]
+  - name: far-hairpin
+    center: [15, 1, -35]
+    halfExtents: [7, 2, 0.5]
+    rotation: [0, 0.70710677, 0, 0.70710677]
+racingLine:
+  - position: [0, 0, 20]
+    targetSpeed: 22
+  - position: [15, 0, -35]
+    targetSpeed: 13
+```
+
 <!-- format: bullets -->
 ### 弹幕模式
 

@@ -24,4 +24,12 @@ func TestFormatConformance(t *testing.T) {
 			Doc:    "vehicle3d#ghost",
 		})
 	})
+	t.Run("track", func(t *testing.T) {
+		formattest.Run(t, formattest.Format[*vehicle3d.Track]{
+			Decode: vehicle3d.ParseTrack,
+			Encode: vehicle3d.EncodeTrack,
+			Files:  []string{"testdata/*.track.yaml"},
+			Doc:    "vehicle3d#track",
+		})
+	})
 }

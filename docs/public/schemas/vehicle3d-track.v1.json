@@ -1,0 +1,123 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nsgo.games/schemas/vehicle3d-track.v1.json",
+  "title": "NSGo game vehicle3d track (version 1)",
+  "description": "Track is a versioned racing circuit document: an ordered list of box checkpoint gates (checkpoint 0 is the start/finish line), an optional default lap count, and an optional AI racing line of waypoints with target speeds. Lengths are in meters and speeds in m/s.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "description": "Version is the schema version; it must equal TrackVersion (1).",
+      "type": "integer",
+      "const": 1
+    },
+    "name": {
+      "description": "Name optionally labels the track.",
+      "type": "string"
+    },
+    "laps": {
+      "description": "Laps is the optional default number of laps for a race on this track (omitted or 0 defaults to 1 in NewRaceFromTrack; when set in YAML it must be >= 1).",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854776000
+    },
+    "checkpoints": {
+      "description": "Checkpoints lists the checkpoint gates in track order (2 to 256 entries); index 0 is the start/finish line.",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 256,
+      "items": {
+        "$ref": "#/definitions/CheckpointGate"
+      }
+    },
+    "racingLine": {
+      "description": "RacingLine optionally lists ordered waypoints along the track with target speeds for AI drivers (at most 16384 entries).",
+      "type": "array",
+      "maxItems": 16384,
+      "items": {
+        "$ref": "#/definitions/Waypoint"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "checkpoints"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "CheckpointGate": {
+      "description": "CheckpointGate describes one static box trigger gate along a Track. Checkpoint 0 is the start/finish line.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Name optionally labels the gate, such as \"start-finish\" or \"sector-1\".",
+          "type": "string"
+        },
+        "center": {
+          "description": "Center is the gate's world-space center [x, y, z] in meters.",
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "halfExtents": {
+          "description": "HalfExtents are the box trigger's half-sizes [hx, hy, hz] in meters along its local axes (each > 0).",
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "rotation": {
+          "description": "Rotation is the gate's optional orientation quaternion [x, y, z, w]. Omitted (or zero in Go) defaults to the identity quaternion [0, 0, 0, 1].",
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        }
+      },
+      "required": [
+        "center",
+        "halfExtents"
+      ],
+      "additionalProperties": false
+    },
+    "Waypoint": {
+      "description": "Waypoint is one sample on a Track's AI racing line.",
+      "type": "object",
+      "properties": {
+        "position": {
+          "description": "Position is the waypoint's world-space coordinates [x, y, z] in meters.",
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "targetSpeed": {
+          "description": "TargetSpeed is the desired vehicle speed in m/s at this waypoint (>= 0; 0 leaves the target speed unspecified).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "required": [
+        "position"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
