@@ -38,6 +38,8 @@ const (
 	KindRoomState MessageID = 8
 	// KindHostMigration is the reserved message ID for HostMigrator checkpoint, election, and handover traffic.
 	KindHostMigration MessageID = 9
+	// KindSignaling is the reserved message ID for P2P and WebRTC signaling messages (SDP offers, answers, and ICE/UDP candidates).
+	KindSignaling MessageID = 10
 
 	// ReservedMessageIDMax is the highest message ID reserved for pkg/online/netplay's built-in consumers.
 	// Application messages must use explicit IDs strictly greater than ReservedMessageIDMax (>= 16).

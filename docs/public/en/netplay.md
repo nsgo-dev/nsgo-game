@@ -21,6 +21,8 @@ Every transport implements the same non-blocking `Transport` interface (`Send`, 
 | `WebSocketServer` / `WebSocketTransport` | `ListenWebSocket`, `ListenWebSocketTLS`, `ServeWebSocket`, `ServeWebSocketWith`, `DialWebSocket` | Native + browser (`js/wasm`); works across NATs, TCP-only networks, and older browsers. Every channel shares one ordered TCP stream (`ChannelUnreliableSequenced` arrives in send order like reliable while staying droppable on inbox/outbox pressure). Clients authenticate with a token and the server assigns their IDs (see below). |
 | `UDPServer` / `UDPClient` | `ListenUDPServer`, `NewUDPServer`, `DialUDP`, `DialUDPWith` | Native targets (desktop/mobile) for low-latency encrypted datagrams to a server, using an address-checking cookie round trip, a Noise NK key exchange (handshake version 3), ChaCha20-Poly1305 AEAD, end-to-end reliable ordered delivery (with selective ACKs and independent lanes), sequenced delivery, and below-MTU fragmentation. |
 | `UDPTransport` | `ListenUDP` + `AddPeerKey` / `AddPeer` | Native peer-to-peer unreliable and sequenced datagrams between endpoints that know each other's addresses: `AddPeerKey` authenticates and encrypts with a pre-shared key; plain `AddPeer` is unauthenticated for LAN use and tests. Refuses reliable channels with `ErrUnsupportedChannel`. |
+| `P2PTransport` | `DialP2P` | Native peer-to-peer encrypted UDP via pure-Go RFC 5389 STUN discovery and simultaneous ICE-lite hole-punching over a shared bound socket, supporting reliable ordered, extra lanes, unreliable, and sequenced channels with automatic `RelayFallback` behind symmetric NATs. |
+| `WebRTCTransport` | `DialWebRTC` | Browser (`js/wasm`) peer-to-peer `RTCPeerConnection` with dual `RTCDataChannel`s (`nsgo-reliable` ordered and `nsgo-unreliable` unordered with `maxRetransmits: 0`), SDP/trickle-ICE negotiation over `Signaler`, and automatic `RelayFallback`. |
 | `Relay` / `RelayTransport` | `NewRelay`, `NewRelayTransport` | Peer-to-peer sessions between players who cannot reach each other: each connects to a relay over WebTransport, WebSocket, or UDP, and the relay forwards between members of the same session (see [the server guide](gameserver.md#peer-to-peer-relay)). |
 | `LoopbackHub` / `LoopbackTransport` | `NewLoopbackHub` + `AddPeer` | In-memory deterministic tests with configurable `Latency`, `Jitter`, `LossRate`, `DuplicateRate`, `Channels`, and `Seed`. |
 | `ListenHost` / `ListenServerTransport` / `ListenLocalTransport` | `NewListenHost` | Wraps any server `Transport` (`UDPServer`, `WebSocketServer`, `WebTransportServer`, or loopback) with an in-process local player peer so the host plays on its own server with no socket overhead. |
@@ -1068,4 +1070,55 @@ Reusing destination slices with `*Into` methods (`Raycast2DInto`, `ShapeCast2DIn
 
 - **Anti-ghosting spectators**: Register spectators with `AddSpectator`, `AddSpectatorWithDelay`, or `AddSpectatorWithDelayTicks`, then call `StepSpectators(transport)` each tick. Delayed spectators receive standard `ClientWorld`-compatible full snapshots in strictly ascending tick order delayed by `Delay`/`DelayTicks` (30–180 s typical for competitive play) and never receive live ticks before the delay window has elapsed.
 - **Killcam replay streams**: Call `StartKillcam(peer, KillcamOptions{Duration: 5 * time.Second, Speed: 0.5})` (or `CaptureKillcam`) to copy an immutable `KillcamClip` of the trailing K seconds stamped with a dedicated non-live replay epoch, then drive playback with `StepKillcam` / `StepAllKillcams`, `SetKillcamPaused`, `SetKillcamSpeed`, `SeekKillcam`, and `StopKillcam`. Because `SnapshotBroadcaster` never mutates `ServerWorld` peer ack or input-sequence state, killcam streaming does not interfere with live gameplay replication; route killcam packets to a dedicated replay `ClientWorld` (or call `ClientWorld.Reset()` when resuming live snapshots).
+
+## Peer-to-peer NAT traversal (`P2PTransport` and `WebRTCTransport`)
+
+Direct peer-to-peer matches run without router port forwarding across native and WebAssembly builds using one pluggable `Signaler` interface (`SignalMessage`, version `SignalVersion = 1`) and automatic fallback to `RelayTransport` when symmetric NATs or firewalls block direct connectivity:
+
+- **Signaling adapters (`Signaler`)**:
+  - `NewTransportSignaler(tx, TransportSignalerConfig{...})` sends versioned JSON `SignalMessage` frames over `ChannelReliableOrdered` on any `Transport` (such as a `gameserver` lobby connection or `router.Sub(netplay.KindSignaling)`).
+  - `NewRealtimeSignaler(RealtimeSignalerConfig{Sender: rtClient, Target: remoteAccount, Session: matchID})` bridges `pkg/online/realtime/client.Client` directly (without importing `realtime` into `netplay`): outbound envelopes use `RealtimeSignalType` (`"signal"`), and the game loop passes incoming notification bodies into `Push`.
+  - `NewMemorySignalerPair()` pairs two in-process endpoints for deterministic tests.
+- **Native STUN and UDP hole-punching (`DialP2P` / `P2PTransport`, `!js`)**:
+  - `DiscoverReflexiveAddr(ctx, conn, STUNConfig{...})` speaks RFC 5389 STUN (`XOR-MAPPED-ADDRESS` for IPv4/IPv6 with `MAPPED-ADDRESS` fallback and exponential retransmission backoff) directly on the bound `net.PacketConn` so the discovered public port matches the socket's active NAT mapping.
+  - `DialP2P` exchanges ephemeral X25519 public keys and local/reflexive candidates via `Signaler`, derives directional ChaCha20-Poly1305 AEAD keys and an HMAC-SHA256 probe key (bound to optional `SessionToken`), and sends concurrent authenticated ICE-lite connectivity probes (`0xD0`/`0xD1`, demultiplexed from STUN and AEAD game packets) while learning peer-reflexive addresses.
+  - Once punched (`Path() == PathDirect`), `P2PTransport` supports `ChannelReliableOrdered`, extra reliable lanes, `ChannelUnreliable`, `ChannelUnreliableSequenced`, below-MTU fragmentation, congestion pacing, `InboxReporter`, `LinkReporter`, and `AddrReporter`. If punching times out (such as behind symmetric NATs), `DialP2P` closes its temporary UDP socket and switches transparently to `RelayFallback` (`Path() == PathRelay`).
+- **Browser WebRTC (`DialWebRTC` / `WebRTCTransport`, `js/wasm`)**:
+  - Wraps `RTCPeerConnection` with two `RTCDataChannel`s: `nsgo-reliable` (`ordered: true`) for `ChannelReliableOrdered`, extra reliable lanes, and RTT ping/pong probes, and `nsgo-unreliable` (`ordered: false, maxRetransmits: 0`) for `ChannelUnreliable` and `ChannelUnreliableSequenced`.
+  - `WebRTCRoleAuto` picks offerer (`LocalID < RemoteID`) and answerer (`LocalID > RemoteID`) deterministically, buffers trickle ICE candidates that arrive before `SetRemoteDescription`, queues early `Send` calls while `ConnConnecting`, switches to `RelayFallback` if ICE fails or `ConnectTimeout` expires, and detaches and `.Release()`s every `js.Func` callback on `Close()`.
+
+```go
+sig, err := netplay.NewRealtimeSignaler(netplay.RealtimeSignalerConfig{
+	Sender:  rtSender,
+	Target:  "peer-account",
+	Session: "match-1",
+})
+if err != nil {
+	return err
+}
+defer func() { _ = sig.Close() }()
+
+tx, err := netplay.DialP2P(ctx, netplay.P2PConfig{
+	LocalID:      1,
+	RemoteID:     2,
+	Session:      "match-1",
+	SessionToken: matchSecret,
+	STUN:         netplay.STUNConfig{Servers: []string{"stun:stun.example.com:3478"}},
+	Signaler:     sig,
+	PunchTimeout: 3 * time.Second,
+	RelayFallback: func(ctx context.Context) (netplay.Transport, error) {
+		ws, err := netplay.DialWebSocket("wss://relay.example.com/game", relayToken)
+		if err != nil {
+			return nil, err
+		}
+		return netplay.NewRelayTransport(ws, netplay.RelayTransportConfig{}), nil
+	},
+})
+if err != nil {
+	return err
+}
+defer func() { _ = tx.Close() }()
+_ = tx.Path() // PathDirect or PathRelay
+```
+
 

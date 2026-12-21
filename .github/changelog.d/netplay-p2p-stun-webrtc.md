@@ -1,0 +1,3 @@
+### Added
+
+- `online/netplay`: add pure-Go RFC 5389 STUN client (`DiscoverReflexiveAddr`, `EncodeSTUNBindingRequest`/`DecodeSTUNBindingResponse` with IPv4/IPv6 `XOR-MAPPED-ADDRESS` and `MAPPED-ADDRESS` fallback), simultaneous ICE-lite UDP NAT hole-punching (`DialP2P`, `P2PTransport`) with ChaCha20-Poly1305 AEAD, reliable/unreliable channels, and automatic `RelayFallback` behind symmetric NATs, browser `js/wasm` `WebRTCTransport` (`DialWebRTC`, `WebRTCSupported`) wrapping `RTCPeerConnection` and dual `RTCDataChannel`s with `js.Func` cleanup and `RelayFallback`, and pluggable signaling (`Signaler`, `SignalMessage`, `KindSignaling`, `TransportSignaler`, `RealtimeSignaler`, `MemorySignaler`) (#4411).
