@@ -111,18 +111,32 @@ func lodCameraForLevel(t *testing.T, items []render3d.DrawItem, want int) float3
 	return 0
 }
 
-// lodColorCounts renders built from z with a software Renderer and counts the pixels whose dominant channel is red, green and blue.
-func lodColorCounts(t *testing.T, built *scenemodel.Built, z float32) (red, green, blue, draws int) {
+const lodColorWidth, lodColorHeight = 96, 72
+
+// newLODColorRenderer returns a software Renderer for built, sized for lodFrameColorCounts.
+func newLODColorRenderer(t *testing.T, built *scenemodel.Built) (*gpu.SoftwareRenderer, *scenemodel.Renderer) {
 	t.Helper()
-	const width, height = 96, 72
-	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
-	defer sr.Close()
+	sr := gpu.NewSoftwareRenderer(lodColorWidth, lodColorHeight, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
 	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "lod-material"})
 	if err != nil {
 		t.Fatalf("NewRenderer: %v", err)
 	}
-	defer func() { _ = r.Close() }()
-	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: z}, math3d.DegToRad(45), float32(width)/height, 0.1, 200)
+	t.Cleanup(func() { _ = r.Close() })
+	return sr, r
+}
+
+// lodColorCounts renders built from z with a software Renderer and counts the pixels whose dominant channel is red, green and blue.
+func lodColorCounts(t *testing.T, built *scenemodel.Built, z float32) (red, green, blue, draws int) {
+	t.Helper()
+	sr, r := newLODColorRenderer(t, built)
+	return lodFrameColorCounts(t, sr, r, z)
+}
+
+// lodFrameColorCounts renders a frame of r from z and counts the pixels whose dominant channel is red, green and blue.
+func lodFrameColorCounts(t *testing.T, sr *gpu.SoftwareRenderer, r *scenemodel.Renderer, z float32) (red, green, blue, draws int) {
+	t.Helper()
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: z}, math3d.DegToRad(45), float32(lodColorWidth)/lodColorHeight, 0.1, 200)
 	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
 	if _, err := r.Prepare(cam, levelLights); err != nil {
 		t.Fatalf("Prepare: %v", err)
@@ -200,6 +214,16 @@ func TestCoarserLODLevelDrawsWithItsOwnMaterial(t *testing.T) {
 	}
 	if red, _, blue, draws := lodColorCounts(t, built, farZ); draws != 1 || blue == 0 || red != 0 {
 		t.Errorf("far statue: %d draws, %d red and %d blue pixels, want one blue draw", draws, red, blue)
+	}
+
+	// A Renderer draws the level's own material as edited after registration, as it does a part's Material, so cutscene material tracks reach it.
+	sr, r := newLODColorRenderer(t, built)
+	if _, _, blue, _ := lodFrameColorCounts(t, sr, r, farZ); blue == 0 {
+		t.Fatal("far statue before the edit has no blue pixels")
+	}
+	lv.Material.BaseColor = math3d.Vec4{X: 0.05, Y: 1, Z: 0.05, W: 1}
+	if _, green, blue, _ := lodFrameColorCounts(t, sr, r, farZ); green == 0 || blue != 0 {
+		t.Errorf("far statue after editing LOD 1's material green: %d green and %d blue pixels, want only green", green, blue)
 	}
 }
 

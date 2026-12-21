@@ -4,4 +4,4 @@
 
 ### Fixed
 
-- `scenemodel`: a coarser LOD level draws with its own material (`PartLOD.Material`, `Part.LODMaterial`), a level with fewer parts, such as a billboard card, hides the drawable's other parts there instead of pairing with level 0 by part index, every part of the drawable switches level together, and `ExportGLB` with `ExportOptions.LODs` writes each level's own materials (#4076).
+- `scenemodel`: a coarser LOD level draws with its own material (`PartLOD.Material`, `Part.LODMaterial`), which cutscene material tracks animate with the part, a level with fewer parts, such as a billboard card, hides the drawable's other parts there instead of pairing with level 0 by part index, every part of the drawable switches level together, and `ExportGLB` with `ExportOptions.LODs` writes each level's own materials (#4076).

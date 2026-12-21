@@ -1745,7 +1745,8 @@ func (r *Renderer) prepareDecals() error {
 		for pi := range he.parts {
 			pr := &he.parts[pi]
 			node := pr.drawable.Node
-			if node == nil {
+			// A record hidden at level 0 draws only a coarser level with its own material (lodItemPart); the overlay projects onto level 0 meshes, so such a record receives no decal, which would otherwise float where its level does not draw.
+			if node == nil || len(pr.lodLevels) > 0 && pr.lodLevels[0].Hidden {
 				continue
 			}
 			world := drawableWorldMatrix(pr.drawable)
@@ -4585,6 +4586,11 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				continue
 			}
 			p := pr.part
+			if pr.lodSrc != nil && pr.lodLevel < len(pr.lodSrc.LODs) {
+				if m := pr.lodSrc.LODs[pr.lodLevel].Material; m != nil {
+					p.Material = *m
+				}
+			}
 			if pr.cloth != nil && pr.clothRev != pr.cloth.revision {
 				if writeGPU && int(pr.meshSlot) < len(r.meshes) {
 					if sm := r.meshes[pr.meshSlot]; sm != nil && sm.gpu != nil && sm.gpu.Valid() {

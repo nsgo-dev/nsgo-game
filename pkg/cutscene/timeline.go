@@ -212,7 +212,7 @@ type TimelinePlayer struct {
 	paths3D            map[string]*path3DCurve
 	cameras3D          map[string]*scenemodel.Camera
 	lights3D           map[string]*scenemodel.Light
-	parts3D            map[string][]*scenemodel.Part
+	materials3D        map[string][]*scenemodel.Material // each built part's Material and its coarser LOD levels' own (scenemodel.PartLOD.Material), which material tracks animate alike
 	initMaterials3D    map[string][]scenemodel.Material
 	materialTouchOrder []string
 	drawables3D        map[string][]*scenemodel.Drawable
