@@ -1034,6 +1034,7 @@ func (g *Graph) buildMachine(
 			To:            tr.To,
 			BlendDuration: graphDurationFromSeconds(tr.XFade),
 			When:          whenFn,
+			ExitTime:      tr.ExitTime,
 		})
 	}
 

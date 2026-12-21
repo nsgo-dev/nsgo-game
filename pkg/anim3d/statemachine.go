@@ -1,6 +1,7 @@
 package anim3d
 
 import (
+	"math"
 	"reflect"
 	"slices"
 	"sort"
@@ -336,11 +337,14 @@ type State struct {
 
 // Transition defines a conditional crossfade between two states in a StateMachine.
 // An empty From string matches any state other than To.
+//
+// Update follows a transition automatically when it has a When condition, an ExitTime, or both; one with neither is only followed by Travel. A positive ExitTime holds the transition back until the source state's NormalizedTime reaches it, so 0.9 leaves after 90% of the clip and 2.5 halfway through its third loop. With When also set both must hold, which opens a window from ExitTime onward in which When is checked every step. An ExitTime of 0 means none.
 type Transition struct {
 	From          string
 	To            string
 	BlendDuration time.Duration
 	When          func() bool
+	ExitTime      float32
 }
 
 type travelHop struct {
@@ -357,6 +361,8 @@ type StateMachine struct {
 
 	current     string
 	currentTime time.Duration
+	// currentCycles is the current state's NormalizedTime: cycles of its pose source played since it was entered.
+	currentCycles float64
 
 	blending      bool
 	blendElapsed  time.Duration
@@ -479,6 +485,7 @@ func (sm *StateMachine) AddState(state State) {
 	if sm.current == "" {
 		sm.current = state.Name
 		sm.currentTime = initialStateTime(state)
+		sm.currentCycles = 0
 		return
 	}
 	if state.Name != sm.current {
@@ -486,6 +493,7 @@ func (sm *StateMachine) AddState(state State) {
 	}
 	if !existed {
 		sm.currentTime = initialStateTime(state)
+		sm.currentCycles = 0
 		return
 	}
 	if clip := stateNonLoopingClip(state); clip != nil {
@@ -699,6 +707,9 @@ func (sm *StateMachine) PreviousState() string {
 // CurrentTime returns the playback time of the current state's clip.
 func (sm *StateMachine) CurrentTime() time.Duration { return sm.currentTime }
 
+// NormalizedTime returns how many cycles of the current state's clip or blend space have played since the state was entered: 0.5 is halfway through the first play and 2.5 halfway through the third loop. It does not wrap for a looping state, keeps counting after a non-looping clip ends, counts backward playback as progress, and is the value Transition.ExitTime is compared with. A state whose length is unknown, one with a custom Sampler or a zero-length clip, stays at 0.
+func (sm *StateMachine) NormalizedTime() float32 { return float32(sm.currentCycles) }
+
 // IsBlending reports whether a crossfade transition is currently in progress.
 func (sm *StateMachine) IsBlending() bool { return sm.blending }
 
@@ -717,6 +728,8 @@ func (sm *StateMachine) BlendProgress() float32 {
 //
 // Update(0) is a paused step: it re-evaluates the pose but neither advances time nor starts conditional transitions, so a paused character does not change state.
 //
+// When no transition started at the beginning of a step and the current state reaches a transition's ExitTime during it, that transition is checked and can start at the end of the same step, so the returned pose is the first of its crossfade. At most one automatic transition starts per step.
+//
 // Ranged notifies fire in pairs: every EventBegin the machine delivers is followed by exactly one EventEnd, and an EventEnd whose EventBegin was not delivered (the state started inside the range, or its weight was below the event weight threshold when playback entered the range) is dropped. When a state stops playing inside a range, because an instant transition replaced it, an interrupting crossfade froze it into a snapshot, or its crossfade out finished, the machine fires the range's EventEnd at Weight 0 right away.
 //
 // During a crossfade both states fire events at their crossfade weights at the midpoint of the part of the step that lies inside the crossfade, so the step that completes a crossfade still fires the outgoing state's events. When both states of a crossfade are driven by the same blend space or sampler, it is advanced once per step, not twice.
@@ -728,27 +741,12 @@ func (sm *StateMachine) Update(dt time.Duration) Pose {
 		return sm.Pose()
 	}
 
-	if sm.travelTarget == "" {
+	autoTransitions := sm.travelTarget == ""
+	transitioned := false
+	if autoTransitions {
 		// Evaluate conditional transitions before advancing dt so a transition with
 		// BlendDuration D completes after exactly D of Update steps.
-		for _, tr := range sm.transitions {
-			if tr.When == nil {
-				continue
-			}
-			if tr.From != "" && tr.From != sm.current {
-				continue
-			}
-			if tr.To == sm.current {
-				continue
-			}
-			if _, ok := sm.states[tr.To]; !ok {
-				continue
-			}
-			if tr.When() {
-				sm.beginTransition(tr.To, tr.BlendDuration)
-				break
-			}
-		}
+		transitioned = sm.autoTransition(0, false)
 	} else if !sm.blending && len(sm.travelQueue) > 0 {
 		hop := sm.travelQueue[0]
 		sm.travelQueue = sm.travelQueue[1:]
@@ -770,8 +768,10 @@ func (sm *StateMachine) Update(dt time.Duration) Pose {
 	}
 
 	st, hasCurr := sm.states[sm.current]
+	cyclesBefore := sm.currentCycles
 	if hasCurr {
 		sm.currentTime = sm.advanceState(st, slotCurrent, sm.currentTime, dt, currWeight)
+		sm.currentCycles += stateCycles(st, scaleDuration(dt, st.Speed))
 	}
 
 	if sm.blending {
@@ -808,7 +808,117 @@ func (sm *StateMachine) Update(dt time.Duration) Pose {
 		}
 	}
 
+	if autoTransitions && !transitioned && hasCurr {
+		// A state that reaches an exit time during this step leaves on this step instead of stalling until the next one.
+		sm.autoTransition(cyclesBefore, true)
+	}
+
 	return sm.Pose()
+}
+
+// autoTransition starts the first transition, in registration order, that Update may follow from the current state now and reports whether it started one. With crossedOnly set it considers only the transitions whose ExitTime the current state reached during the step that began at cyclesBefore, as the others were already checked at the start of that step.
+func (sm *StateMachine) autoTransition(cyclesBefore float64, crossedOnly bool) bool {
+	for _, tr := range sm.transitions {
+		if tr.When == nil && tr.ExitTime <= 0 {
+			continue
+		}
+		if tr.From != "" && tr.From != sm.current {
+			continue
+		}
+		if tr.To == sm.current {
+			continue
+		}
+		if _, ok := sm.states[tr.To]; !ok {
+			continue
+		}
+		if tr.ExitTime > 0 {
+			if !exitTimeReached(sm.currentCycles, tr.ExitTime) {
+				continue
+			}
+			if crossedOnly && exitTimeReached(cyclesBefore, tr.ExitTime) {
+				continue
+			}
+		} else if crossedOnly {
+			continue
+		}
+		if tr.When != nil && !tr.When() {
+			continue
+		}
+		sm.beginTransition(tr.To, tr.BlendDuration)
+		return true
+	}
+	return false
+}
+
+// exitTimeReached reports whether cycles has reached exitTime at exitTime's float32 precision, which absorbs the rounding that summing fixed steps leaves (nine 100ms steps of a 1s clip sum to 0.8999999999999999).
+func exitTimeReached(cycles float64, exitTime float32) bool {
+	return float32(cycles) >= exitTime
+}
+
+// stateCycles returns how many cycles of st's pose source a step of scaled playback advances, for NormalizedTime. A clip counts backward playback too; blend spaces and wrapped samplers stand still at a negative speed, as they do in advanceState.
+func stateCycles(st State, scaled time.Duration) float64 {
+	switch {
+	case st.Blend1D != nil:
+		return samplerCycles(st.Blend1D, scaled)
+	case st.Blend2D != nil:
+		return samplerCycles(st.Blend2D, scaled)
+	case st.Sampler != nil:
+		return samplerCycles(st.Sampler, scaled)
+	case st.Clip != nil:
+		if scaled < 0 {
+			scaled = -scaled
+		}
+		return clipCycles(st.Clip, scaled)
+	default:
+		return 0
+	}
+}
+
+// samplerCycles returns how many cycles s advances in an Update of dt, looking through the TimeScale and TimeSeek nodes a graph wraps clips and blend spaces in. It returns 0 for a sampler whose length is unknown.
+func samplerCycles(s PoseSampler, dt time.Duration) float64 {
+	if dt <= 0 {
+		return 0
+	}
+	switch n := s.(type) {
+	case *BlendSpace1D:
+		if n == nil {
+			return 0
+		}
+		return math.Abs(float64(n.CycleSpeed(n.param)) * scaleDuration(dt, n.Speed).Seconds())
+	case *BlendSpace2D:
+		if n == nil {
+			return 0
+		}
+		return math.Abs(float64(n.CycleSpeed(n.x, n.y)) * scaleDuration(dt, n.Speed).Seconds())
+	case *clipSampler:
+		if n == nil {
+			return 0
+		}
+		return clipCycles(n.clip, dt)
+	case *TimeScale:
+		if n == nil {
+			return 0
+		}
+		return samplerCycles(n.Source, scaleNonNegDuration(dt, n.Scale, false))
+	case *TimeSeek:
+		if n == nil {
+			return 0
+		}
+		if n.Clip != nil {
+			return clipCycles(n.Clip, dt)
+		}
+		return samplerCycles(n.Source, dt)
+	default:
+		return 0
+	}
+}
+
+// clipCycles returns d as a fraction of c's length, or 0 when c has no length.
+func clipCycles(c *Clip, d time.Duration) float64 {
+	if c == nil || c.Duration <= 0 {
+		return 0
+	}
+	return float64(d) / float64(c.Duration)
 }
 
 // Pose evaluates the current state's pose (or blended pose during a crossfade)
@@ -839,6 +949,7 @@ func (sm *StateMachine) beginTransition(to string, blendDuration time.Duration) 
 		}
 	}
 	startTime := initialStateTime(sm.states[to])
+	sm.currentCycles = 0
 	if blendDuration <= 0 {
 		sm.current = to
 		sm.currentTime = startTime

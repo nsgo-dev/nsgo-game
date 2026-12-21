@@ -85,6 +85,10 @@ root:
             to: locomotion
             when: '!airborne'
             xfade: 0.15
+          - from: jump
+            to: locomotion
+            exitTime: 0.9
+            xfade: 0.1
     - name: upper
       oneShot:
         clip: Slash
@@ -166,6 +170,8 @@ func TestAnimGraphRefusesInconsistentGraphs(t *testing.T) {
 		{"StateWithoutClip", head + "    - name: base\n      machine:\n        entry: idle\n        states:\n          - {name: idle}\n", "root.layers[0].machine.states[0]"},
 		{"StateTwoSources", head + "    - name: base\n      machine:\n        entry: idle\n        states:\n          - {name: idle, clip: Idle, blend1d: {param: speed, samples: [{at: 0, clip: Idle}]}}\n", "root.layers[0].machine.states[0]"},
 		{"TransitionToUnknownState", head + base + "        transitions:\n          - {from: idle, to: jump}\n", "root.layers[0].machine.transitions[0].to"},
+		{"TransitionNegativeExitTime", head + base + "        transitions:\n          - {from: idle, to: idle, exitTime: -0.5}\n", "root.layers[0].machine.transitions[0].exitTime"},
+		{"TransitionInfiniteExitTime", head + base + "        transitions:\n          - {from: idle, to: idle, exitTime: .inf}\n", "root.layers[0].machine.transitions[0].exitTime"},
 		{"BlendByTrigger", head + "    - name: base\n      machine:\n        entry: move\n        states:\n          - {name: move, blend1d: {param: attack, samples: [{at: 0, clip: Idle}]}}\n", "root.layers[0].machine.states[0].blend1d.param"},
 		{"SamplesOutOfOrder", head + "    - name: base\n      machine:\n        entry: move\n        states:\n          - {name: move, blend1d: {param: speed, samples: [{at: 2, clip: Walk}, {at: 0, clip: Idle}]}}\n", "root.layers[0].machine.states[0].blend1d.samples[1].at"},
 		{"Blend2DBadParamX", head + "    - name: base\n      blend2d: {paramX: attack, paramY: speed, samples: [{x: 0, y: 0, clip: Idle}]}\n", "root.layers[0].blend2d.paramX"},
