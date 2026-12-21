@@ -3,6 +3,7 @@ package lights2d_test
 import (
 	"errors"
 	"image"
+	"image/color"
 	"math"
 	"testing"
 
@@ -861,6 +862,534 @@ func TestShadowFilterBlendModesShadowColorAndOverlay(t *testing.T) {
 	pSubBehind := imgSub.RGBAAt(130, 70) // world (150, 80): behind wall -> still bright ambient
 	if int(pSubFront.R) >= int(pSubBehind.R)-40 {
 		t.Errorf("BlendSubtract spotlight PCF5: front=%+v behind=%+v, want front darker than shadowed behind", pSubFront, pSubBehind)
+	}
+}
+
+// TestDirectionalDownwindOccludersAndLargeWorldEvaluateAt verifies:
+//  1. Offscreen downwind occluders never falsely shadow sunlit in-bounds pixels
+//     when MaxDistance > 0 (clipDownwind = true).
+//  2. EvaluateAtMask on a 10000x10000 world keeps full perpendicular resolution
+//     around the query point so thin walls still cast accurate shadows.
+func TestDirectionalDownwindOccludersAndLargeWorldEvaluateAt(t *testing.T) {
+	const W, H = 200, 120
+	bounds := core.Bounds{Size: core.Size{Width: W, Height: H}}
+
+	// Upwind wall at x=40..50, y=40..80 with MaxDistance=60 -> shadows [40..110].
+	// Offscreen downwind wall at x=600..620, y=40..80 must NOT extend the in-bounds
+	// shadow to x=150 or inflate bias!
+	upwindWall := lights2d.RectOccluder(core.Bounds{
+		Origin: core.Point{X: 40, Y: 40},
+		Size:   core.Size{Width: 10, Height: 40},
+	})
+	farDownwindWall := lights2d.RectOccluder(core.Bounds{
+		Origin: core.Point{X: 600, Y: 40},
+		Size:   core.Size{Width: 20, Height: 40},
+	})
+	dl := &lights2d.DirectionalLight{
+		Angle:              0, // shines +X
+		Color:              core.RGB(0xffffff),
+		Energy:             0.9,
+		MaxDistance:        60,
+		CastShadows:        true,
+		ShadowFilter:       lights2d.ShadowFilterPCF5,
+		ShadowFilterSmooth: 1.5,
+	}
+	sc := &lights2d.Scene{
+		Mode:              lights2d.Multiply,
+		Ambient:           core.RGB(0x101010),
+		DirectionalLights: []*lights2d.DirectionalLight{dl},
+		Occluders:         []lights2d.Occluder{upwindWall, farDownwindWall},
+	}
+
+	d := core.NewDrawing(nil)
+	d.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, W, H)
+	sc.Draw(d, bounds)
+	img := renderSceneOrSkip(t, d, W, H)
+
+	// Upwind of upwindWall (20, 60): lit.
+	if p := img.RGBAAt(20, 60); p.R < 180 {
+		t.Errorf("upwind pixel = %+v, want bright lit", p)
+	}
+	// Behind upwindWall within MaxDistance (80, 60): shadowed.
+	if p := img.RGBAAt(80, 60); p.R > 45 {
+		t.Errorf("in-shadow pixel = %+v, want dark shadow", p)
+	}
+	// Beyond upwindWall MaxDistance (50+60=110 -> x=150, y=60): MUST be sunlit
+	// despite farDownwindWall at x=600!
+	if p := img.RGBAAt(150, 60); p.R < 180 {
+		t.Errorf("sunlit pixel with offscreen downwind occluder = %+v, want bright lit (clipDownwind bug)", p)
+	}
+
+	// Large 10000x10000 world: thin 4px tall wall at (500, 500) + distant walls at
+	// (9800, 9800) and (-5000, -5000). EvaluateAtMask must retain crisp local
+	// perpendicular resolution without collapsing to distant occluder span.
+	thinWall := lights2d.RectOccluder(core.Bounds{
+		Origin: core.Point{X: 500, Y: 498},
+		Size:   core.Size{Width: 6, Height: 4},
+	})
+	distantA := lights2d.RectOccluder(core.Bounds{
+		Origin: core.Point{X: 9800, Y: 9800},
+		Size:   core.Size{Width: 50, Height: 50},
+	})
+	distantB := lights2d.RectOccluder(core.Bounds{
+		Origin: core.Point{X: -5000, Y: -5000},
+		Size:   core.Size{Width: 50, Height: 50},
+	})
+	largeScene := &lights2d.Scene{
+		Ambient: core.RGB(0x080808),
+		DirectionalLights: []*lights2d.DirectionalLight{
+			{
+				Angle:              0,
+				Color:              core.RGB(0xffffff),
+				Energy:             0.9,
+				CastShadows:        true,
+				ShadowFilter:       lights2d.ShadowFilterPCF5,
+				ShadowFilterSmooth: 0.5,
+			},
+		},
+		Occluders: []lights2d.Occluder{thinWall, distantA, distantB},
+	}
+	rShad, _, _ := largeScene.EvaluateAt(530, 500)
+	rLit, _, _ := largeScene.EvaluateAt(530, 512)
+	if rShad > 0.25 {
+		t.Errorf("10000x10000 world behind thin 4px wall EvaluateAt = %.3f, want dark shadow (<= 0.25)", rShad)
+	}
+	if rLit < 0.85 {
+		t.Errorf("10000x10000 world beside thin 4px wall EvaluateAt = %.3f, want full lit (>= 0.85)", rLit)
+	}
+}
+
+// TestNormalSpriteDoubleDrawImmutableShadowAtlas verifies that drawing the same
+// NormalSprite twice into one core.Drawing at different positions (or after
+// moving occluders) allocates fresh immutable shadow atlases on cache miss and
+// never mutates draw 1's backing pixels in place.
+func TestNormalSpriteDoubleDrawImmutableShadowAtlas(t *testing.T) {
+	const W, H = 160, 80
+	diffuse, normalMap := makeHemisphereSprite(32)
+	ns := lights2d.NewNormalSprite(diffuse, normalMap)
+
+	// Wall sits at x=60..66. Light is on the left at (12, 36).
+	wall := lights2d.RectOccluder(core.Bounds{
+		Origin: core.Point{X: 60, Y: 10},
+		Size:   core.Size{Width: 6, Height: 60},
+	})
+	light := lights2d.NewLight(12, 36, 150, core.RGB(0xffffff))
+	light.Height = 24
+	light.CastShadows = true
+	light.ShadowFilter = lights2d.ShadowFilterPCF5
+
+	sc := &lights2d.Scene{
+		Ambient:   core.RGB(0x141414),
+		Lights:    []*lights2d.Light{light},
+		Occluders: []lights2d.Occluder{wall},
+	}
+
+	d := core.NewDrawing(nil)
+	d.SetFillColor(core.RGB(0x000000)).FillRect(0, 0, W, H)
+
+	// Draw 1: sprite at (20, 20) — UNSHADOWED (in front of wall).
+	ns.X, ns.Y = 20, 20
+	ns.Draw(d, sc)
+
+	// Shift light to force a shadow-atlas cache miss on the SAME NormalSprite
+	// before draw 2 at (80, 20) — SHADOWED (behind wall).
+	light.X = 14
+	ns.X, ns.Y = 80, 20
+	ns.Draw(d, sc)
+
+	img := renderSceneOrSkip(t, d, W, H)
+	// Local (8, 16) is opaque and faces the left light (-X normal): world (28, 36) vs (88, 36).
+	p1 := img.RGBAAt(28, 36)
+	p2 := img.RGBAAt(88, 36)
+	if p1.R < 100 {
+		t.Errorf("draw 1 (lit) pixel = %+v, want bright lit (R >= 100)", p1)
+	}
+	if p2.R > 35 {
+		t.Errorf("draw 2 (shadowed) pixel = %+v, want dark ambient (R <= 35)", p2)
+	}
+
+	// Second check: move occluder in front of x=24 between draw 1 (unblocked) and
+	// draw 2 (blocked) in the same Drawing. Compare draw 1 against a single-draw
+	// baseline; if draw 2 mutated draw 1's atlas in place, draw 1 would turn dark!
+	wall2 := lights2d.RectOccluder(core.Bounds{
+		Origin: core.Point{X: 16, Y: 10},
+		Size:   core.Size{Width: 4, Height: 60},
+	})
+	sc2 := &lights2d.Scene{
+		Ambient:   core.RGB(0x141414),
+		Lights:    []*lights2d.Light{lights2d.NewLight(6, 36, 150, core.RGB(0xffffff))},
+		Occluders: []lights2d.Occluder{wall},
+	}
+	sc2.Lights[0].CastShadows = true
+	sc2.Lights[0].Height = 24
+
+	d2 := core.NewDrawing(nil)
+	d2.SetFillColor(core.RGB(0x000000)).FillRect(0, 0, W, H)
+	ns.X, ns.Y = 24, 20
+	ns.Draw(d2, sc2) // Draw 1: lit!
+
+	sc2.Occluders = []lights2d.Occluder{wall2}
+	ns.X, ns.Y = 84, 20
+	ns.Draw(d2, sc2) // Draw 2: shadowed!
+
+	img2 := renderSceneOrSkip(t, d2, W, H)
+	pFirst := img2.RGBAAt(32, 36)
+	pSecond := img2.RGBAAt(92, 36)
+	if pFirst.R < 100 {
+		t.Errorf("retained draw 1 pixel was corrupted by draw 2 cache miss: got %+v, want R >= 100", pFirst)
+	}
+	if pSecond.R > 35 {
+		t.Errorf("draw 2 shadowed pixel = %+v, want dark ambient (R <= 35)", pSecond)
+	}
+}
+
+// TestDirectionalEmptyColumnSentinelBeyondFMax verifies that unoccluded columns
+// (encoded with fStart = 1.0) remain lit even when MaxDistance == 0 and a
+// fragment has fNorm > 1.0 + bias (such as NormalMapPaint with unknown spriteW).
+func TestDirectionalEmptyColumnSentinelBeyondFMax(t *testing.T) {
+	_, shaderErr := lights2d.NormalMapShader()
+	if errors.Is(shaderErr, errors.ErrUnsupported) {
+		return
+	}
+
+	const W, H = 220, 48
+	sprite := image.NewRGBA(image.Rect(0, 0, 200, 32))
+	for y := range 32 {
+		for x := range 200 {
+			sprite.SetRGBA(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	spriteSrc := core.ImageSource{
+		Pixels:  sprite,
+		Version: 1,
+		Frozen:  true,
+		Size:    core.Size{Width: 200, Height: 32},
+	}
+
+	// Wall only covers top strip y=8..18 at x=30..36; bottom strip y=24..38 is unoccluded.
+	topWall := lights2d.RectOccluder(core.Bounds{
+		Origin: core.Point{X: 30, Y: 8},
+		Size:   core.Size{Width: 6, Height: 10},
+	})
+	sc := &lights2d.Scene{
+		Ambient: core.RGB(0x101010),
+		DirectionalLights: []*lights2d.DirectionalLight{
+			{
+				Angle:       0, // shines +X, MaxDistance == 0 (unbounded)
+				Color:       core.RGB(0xffffff),
+				Energy:      0.9,
+				Height:      1.0,
+				CastShadows: true,
+			},
+		},
+		Occluders: []lights2d.Occluder{topWall},
+	}
+
+	paint, ok := sc.NormalMapPaint(core.ImageSource{}, 10, 8, 0, 0, 32, 0)
+	if !ok {
+		t.Fatal("NormalMapPaint failed")
+	}
+	d := core.NewDrawing(nil)
+	d.SetFillColor(core.RGB(0x000000)).FillRect(0, 0, W, H)
+	d.SetShader(paint)
+	d.DrawImage(spriteSrc, 10, 8)
+	d.ClearShader()
+
+	img := renderSceneOrSkip(t, d, W, H)
+	// Behind topWall at x=180, y=12 (fNorm > 1.0, occluded column): shadowed.
+	pShad := img.RGBAAt(180, 12)
+	// Below topWall at x=180, y=30 (fNorm > 1.0, EMPTY column sentinel fStart=1.0): MUST stay lit!
+	pUnoccluded := img.RGBAAt(180, 30)
+	if pShad.R > 35 {
+		t.Errorf("occluded column at fNorm>1 pixel = %+v, want shadowed (R <= 35)", pShad)
+	}
+	if pUnoccluded.R < 120 {
+		t.Errorf("unoccluded column at fNorm>1 pixel = %+v, want bright lit (empty-column sentinel bug)", pUnoccluded)
+	}
+}
+
+// TestShadowFilterHighIntensityAndEnergy verifies Intensity > 1 and Energy > 1
+// produce brighter output than 1.0 under both BlendAdd and BlendMix on both GPU
+// and nsgo_noshader CPU fallback paths.
+func TestShadowFilterHighIntensityAndEnergy(t *testing.T) {
+	const W, H = 180, 120
+	bounds := core.Bounds{Size: core.Size{Width: W, Height: H}}
+	wall := lights2d.RectOccluder(core.Bounds{
+		Origin: core.Point{X: 90, Y: 70},
+		Size:   core.Size{Width: 10, Height: 40},
+	})
+
+	// 1. Point light: Intensity=2.5 vs Intensity=1.0 at mid-radius (atten ~ 0.29).
+	for _, blend := range []lights2d.BlendMode{lights2d.BlendAdd, lights2d.BlendMix} {
+		renderPt := func(intensity float32) color.RGBA {
+			l := lights2d.NewLight(40, 50, 120, core.RGB(0xffffff))
+			l.Falloff = 2
+			l.Intensity = intensity
+			l.Blend = blend
+			l.CastShadows = true
+			l.ShadowFilter = lights2d.ShadowFilterPCF5
+			sc := &lights2d.Scene{
+				Mode:      lights2d.Multiply,
+				Ambient:   core.RGB(0x101010),
+				Lights:    []*lights2d.Light{l},
+				Occluders: []lights2d.Occluder{wall},
+			}
+			d := core.NewDrawing(nil)
+			d.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, W, H)
+			sc.Draw(d, bounds)
+			img := renderSceneOrSkip(t, d, W, H)
+			return img.RGBAAt(95, 50)
+		}
+		p1 := renderPt(1.0)
+		pHigh := renderPt(2.5)
+		if int(pHigh.R) <= int(p1.R)+60 {
+			t.Errorf("point light %s Intensity=2.5 (%+v) not much brighter than Intensity=1.0 (%+v)", blend, pHigh, p1)
+		}
+	}
+
+	// 2. Directional light: Energy=2.5 vs Energy=1.0 in PCF5 penumbra (vis ~ 0.5).
+	for _, blend := range []lights2d.BlendMode{lights2d.BlendAdd, lights2d.BlendMix} {
+		renderDir := func(energy float32) color.RGBA {
+			dl := &lights2d.DirectionalLight{
+				Angle:              0,
+				Color:              core.RGB(0xffffff),
+				Energy:             energy,
+				Blend:              blend,
+				CastShadows:        true,
+				ShadowFilter:       lights2d.ShadowFilterPCF5,
+				ShadowFilterSmooth: 3.0,
+			}
+			sc := &lights2d.Scene{
+				Mode:              lights2d.Multiply,
+				Ambient:           core.RGB(0x101010),
+				DirectionalLights: []*lights2d.DirectionalLight{dl},
+				Occluders:         []lights2d.Occluder{wall},
+			}
+			d := core.NewDrawing(nil)
+			d.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, W, H)
+			sc.Draw(d, bounds)
+			img := renderSceneOrSkip(t, d, W, H)
+			return img.RGBAAt(130, 70)
+		}
+		p1 := renderDir(1.0)
+		pHigh := renderDir(2.5)
+		if int(pHigh.R) <= int(p1.R)+40 {
+			t.Errorf("directional light %s Energy=2.5 (%+v) not brighter than Energy=1.0 (%+v) in penumbra", blend, pHigh, p1)
+		}
+	}
+}
+
+// TestShadowFilterShadowMaskAndOccluderLightMask verifies ShadowMask /
+// Occluder.LightMask isolation with PCF5/PCF13 on both Scene.Draw and GPU
+// NormalSprite.Draw.
+func TestShadowFilterShadowMaskAndOccluderLightMask(t *testing.T) {
+	const W, H = 180, 100
+	bounds := core.Bounds{Size: core.Size{Width: W, Height: H}}
+
+	wallBit0 := lights2d.RectOccluder(core.Bounds{
+		Origin: core.Point{X: 70, Y: 20},
+		Size:   core.Size{Width: 8, Height: 60},
+	})
+	wallBit0.LightMask = 1 << 0
+
+	redMasked := lights2d.NewLight(40, 50, 130, core.RGB(0xff0000))
+	redMasked.CastShadows = true
+	redMasked.ShadowMask = 1 << 0
+	redMasked.ShadowFilter = lights2d.ShadowFilterPCF5
+
+	greenBypass := lights2d.NewLight(40, 50, 130, core.RGB(0x00ff00))
+	greenBypass.CastShadows = true
+	greenBypass.ShadowMask = 1 << 1
+	greenBypass.ShadowFilter = lights2d.ShadowFilterPCF13
+
+	sc := &lights2d.Scene{
+		Mode:      lights2d.Multiply,
+		Ambient:   core.RGB(0x080808),
+		Lights:    []*lights2d.Light{redMasked, greenBypass},
+		Occluders: []lights2d.Occluder{wallBit0},
+	}
+
+	d := core.NewDrawing(nil)
+	d.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, W, H)
+	sc.Draw(d, bounds)
+	img := renderSceneOrSkip(t, d, W, H)
+	p := img.RGBAAt(105, 50)
+	if p.R > 25 || p.G < 50 {
+		t.Errorf("Scene.Draw PCF ShadowMask behind wallBit0 = %+v, want red blocked (R<=25) and green lit (G>=50)", p)
+	}
+
+	diffuse, normalMap := makeHemisphereSprite(32)
+	ns := lights2d.NewNormalSprite(diffuse, normalMap)
+	ns.X, ns.Y = 92, 34
+	dNS := core.NewDrawing(nil)
+	dNS.SetFillColor(core.RGB(0x000000)).FillRect(0, 0, W, H)
+	ns.Draw(dNS, sc)
+	imgNS := renderSceneOrSkip(t, dNS, W, H)
+	pNS := imgNS.RGBAAt(102, 50)
+	if pNS.R > 25 || pNS.G < 45 {
+		t.Errorf("NormalSprite.Draw PCF ShadowMask behind wallBit0 = %+v, want red blocked and green lit", pNS)
+	}
+}
+
+// TestShadowFilterCookieTextureRotationAndGuards verifies rotated cookie
+// textures with PCF5 shadows, NaN ConeAngle safety, and non-Pixels cookie
+// fallback on nsgo_noshader builds.
+func TestShadowFilterCookieTextureRotationAndGuards(t *testing.T) {
+	const W, H = 180, 140
+	bounds := core.Bounds{Size: core.Size{Width: W, Height: H}}
+
+	cookie := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	for y := range 32 {
+		for x := 16; x < 32; x++ {
+			cookie.SetRGBA(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	cookieSrc := core.ImageSource{
+		Pixels:  cookie,
+		Version: 1,
+		Frozen:  true,
+		Size:    core.Size{Width: 32, Height: 32},
+	}
+
+	wall := lights2d.RectOccluder(core.Bounds{
+		Origin: core.Point{X: 60, Y: 95},
+		Size:   core.Size{Width: 60, Height: 8},
+	})
+
+	l := &lights2d.Light{
+		X:                  90,
+		Y:                  70,
+		Color:              core.RGB(0xffffff),
+		Intensity:          1,
+		ConeAngle:          math.Pi / 2,
+		Texture:            cookieSrc,
+		TextureScale:       3,
+		CastShadows:        true,
+		ShadowFilter:       lights2d.ShadowFilterPCF5,
+		ShadowFilterSmooth: 1.5,
+		Enabled:            true,
+	}
+	sc := &lights2d.Scene{
+		Mode:      lights2d.Multiply,
+		Ambient:   core.RGB(0x0c0c0c),
+		Lights:    []*lights2d.Light{l},
+		Occluders: []lights2d.Occluder{wall},
+	}
+	d := core.NewDrawing(nil)
+	d.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, W, H)
+	sc.Draw(d, bounds)
+	img := renderSceneOrSkip(t, d, W, H)
+
+	if p := img.RGBAAt(90, 48); p.R > 30 {
+		t.Errorf("rotated cookie dark half (90,48) = %+v, want dark", p)
+	}
+	if p := img.RGBAAt(90, 84); p.R < 200 {
+		t.Errorf("rotated cookie lit half (90,84) = %+v, want bright", p)
+	}
+	if p := img.RGBAAt(90, 110); p.R > 35 {
+		t.Errorf("rotated cookie behind wall (90,110) = %+v, want shadowed", p)
+	}
+
+	// NaN ConeAngle must default cleanly to angle 0 (+X half lit).
+	l.ConeAngle = float32(math.NaN())
+	dNaN := core.NewDrawing(nil)
+	dNaN.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, W, H)
+	sc.Draw(dNaN, bounds)
+	imgNaN := renderSceneOrSkip(t, dNaN, W, H)
+	if p := imgNaN.RGBAAt(110, 70); p.R < 200 {
+		t.Errorf("NaN ConeAngle cookie +X pixel (110,70) = %+v, want bright fallback at angle 0", p)
+	}
+
+	// Non-Pixels (Offscreen) cookie texture must render cleanly on both GPU and nsgo_noshader.
+	offDraw := core.NewDrawing(nil)
+	offDraw.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, 32, 32)
+	offCookie := core.ImageSource{
+		Offscreen: &core.OffscreenCanvas{
+			ID:      9001,
+			Version: 1,
+			Size:    core.Size{Width: 32, Height: 32},
+			Scale:   1,
+			Drawing: offDraw,
+		},
+		Version: 1,
+		Size:    core.Size{Width: 32, Height: 32},
+	}
+	lOff := &lights2d.Light{
+		X:            90,
+		Y:            70,
+		Color:        core.RGB(0xffffff),
+		Intensity:    1,
+		Texture:      offCookie,
+		TextureScale: 3,
+		CastShadows:  true,
+		ShadowFilter: lights2d.ShadowFilterPCF5,
+		Enabled:      true,
+	}
+	scOff := &lights2d.Scene{
+		Mode:      lights2d.Multiply,
+		Ambient:   core.RGB(0x0c0c0c),
+		Lights:    []*lights2d.Light{lOff},
+		Occluders: []lights2d.Occluder{wall},
+	}
+	dOff := core.NewDrawing(nil)
+	dOff.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, W, H)
+	scOff.Draw(dOff, bounds)
+	imgOff := renderSceneOrSkip(t, dOff, W, H)
+	if p := imgOff.RGBAAt(90, 50); p.R < 180 {
+		t.Errorf("Offscreen cookie light (90,50) = %+v, want bright lit on both GPU and noshader", p)
+	}
+}
+
+// TestBuildOccluderSDFNegativeOriginWindingAndConcave verifies BuildOccluderSDF
+// with negative non-zero bounds.Origin, CW vs CCW polygon winding parity, and
+// concave L-shaped polygon interior/exterior classification.
+func TestBuildOccluderSDFNegativeOriginWindingAndConcave(t *testing.T) {
+	bounds := core.Bounds{
+		Origin: core.Point{X: -100, Y: -80},
+		Size:   core.Size{Width: 200, Height: 160},
+	}
+
+	// Concave L-shaped polygon in negative coordinates:
+	// [-60..-20] x [-40..40] union [-20..20] x [0..40], leaving concave notch [-20..20] x [-40..0] OUTSIDE.
+	ccwL := []core.Point{
+		{X: -60, Y: -40},
+		{X: -20, Y: -40},
+		{X: -20, Y: 0},
+		{X: 20, Y: 0},
+		{X: 20, Y: 40},
+		{X: -60, Y: 40},
+	}
+	cwL := make([]core.Point, len(ccwL))
+	for i := range ccwL {
+		cwL[i] = ccwL[len(ccwL)-1-i]
+	}
+
+	sdfCCW := (&lights2d.Scene{Occluders: []lights2d.Occluder{lights2d.PolygonOccluder(ccwL...)}}).BuildOccluderSDF(bounds, 200)
+	sdfCW := (&lights2d.Scene{Occluders: []lights2d.Occluder{lights2d.PolygonOccluder(cwL...)}}).BuildOccluderSDF(bounds, 200)
+	if sdfCCW == nil || sdfCW == nil {
+		t.Fatal("BuildOccluderSDF returned nil for negative-origin concave polygon")
+	}
+
+	for _, pt := range []struct {
+		name      string
+		x, y      float32
+		wantExact float64
+		tol       float64
+	}{
+		{"vertical_arm_interior", -40, -20, -20, 0.8},
+		{"horizontal_arm_interior", 0, 20, -20, 0.8},
+		{"concave_notch_exterior", 0, -20, +20, 0.8},
+		{"concave_corner_edge", -20, 0, 0, 0.8},
+		{"far_exterior", 60, -40, math.Hypot(40, 40), 1.0},
+	} {
+		dCCW := sdfCCW.SampleSDF(pt.x, pt.y)
+		dCW := sdfCW.SampleSDF(pt.x, pt.y)
+		if math.Abs(float64(dCCW-dCW)) > 1e-4 {
+			t.Errorf("%s: CW (%.4f) != CCW (%.4f)", pt.name, dCW, dCCW)
+		}
+		if math.Abs(float64(dCCW)-pt.wantExact) > pt.tol {
+			t.Errorf("%s (%v,%v): SampleSDF = %.3f, want %.3f ± %.2f", pt.name, pt.x, pt.y, dCCW, pt.wantExact, pt.tol)
+		}
 	}
 }
 

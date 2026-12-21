@@ -87,7 +87,7 @@ lighting.Occluders = []lights2d.Occluder{
 对于瓦片地图，[`tileshape.View`](tileshape.md) 会把实心格子与逐瓦片碰撞形状合并为遮挡体，投下相同的阴影而线段少得多：设置 `lighting.Occluders = view.Occluders()`，地图改变后再设置一次。
 
 - **柔化阴影（`ShadowSoftness`）与 GPU 1D 阴影贴图滤波（`ShadowFilter`）**：
-  - 将 `Light.ShadowFilter` 或 `DirectionalLight.ShadowFilter` 设为 `ShadowFilterPCF5`（5 采样加权 PCF）或 `ShadowFilterPCF13`（13 采样高斯 PCF），并通过 `ShadowFilterSmooth` 控制半影宽度（`Light` 为极坐标阴影贴图每步纹素数，`DirectionalLight` 为世界点数；`<= 0` 默认为 `1`）。两者均使用紧凑的 16 位 RG8 1D 阴影距离贴图在 Kage 着色器中采样，呈现无色带伪影的平滑半影（点/聚光灯在 `±π` 接缝处无缝环绕，方向光无需分配整视口离屏画布），并在 `nsgo_noshader` 构建上保留确定性 CPU 回退。
+  - 将 `Light.ShadowFilter` 或 `DirectionalLight.ShadowFilter` 设为 `ShadowFilterPCF5`（5 采样加权 PCF）或 `ShadowFilterPCF13`（13 采样高斯 PCF），并通过 `ShadowFilterSmooth` 控制半影宽度（`Light` 为极坐标阴影贴图每步纹素数，`DirectionalLight` 为世界点数；`<= 0` 默认为 `1`）。两者均使用紧凑的 16 位 RG8 1D 阴影距离贴图在 Kage 着色器中采样，呈现无色带伪影的平滑半影（点/聚光灯在 `±π` 接缝处无缝环绕，方向光无需分配整视口离屏画布），并在 `nsgo_noshader` 构建上保留确定性 CPU 回退。对于启用了 `MaxDistance > 0` 的 `DirectionalLight`，每个 1D 列记录单个 `[fStart, fEnd + MaxDistance]` 阴影区间（单面墙或重叠墙完全精确；同一射线方向上相距较远的多面墙会合并为一个区间）。
   - 当 `ShadowFilter` 为 `ShadowFilterNone` 时，原有的 `ShadowSoftness` 保持向后兼容（`Light` 采样 7 个偏移可见多边形，`DirectionalLight` 采样 5 个偏移方向）。
 - **阴影着色（`ShadowColor`）**：将 `Light.ShadowColor` 或 `DirectionalLight.ShadowColor` 设为非透明色，即可为光源覆盖范围内的受遮挡区域着色，而不是只留下纯黑阴影。
 - **全局关闭阴影**：设置 `Scene.DisableShadows` 可以让所有光源跳过遮挡计算而不改动各自的 `CastShadows`，低画质预设就是这样做的（`lights.DisableShadows = !preset.Shadows`，见 [quality](quality.md)）。`Draw`、`DrawMask`、`EvaluateAt`、`EvaluateAtMask`、`ShadeNormalMap` 与 `NormalSprite` 都会遵循它。

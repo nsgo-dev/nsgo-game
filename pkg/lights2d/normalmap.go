@@ -710,9 +710,9 @@ func (ns *NormalSprite) ImageSource(scene *Scene) core.ImageSource {
 			ns.shaded = image.NewNRGBA(rect)
 		}
 		rgbaRect := image.Rect(0, 0, w, h)
-		if ns.pixels == nil || ns.pixels.Rect != rgbaRect {
-			ns.pixels = image.NewRGBA(rgbaRect)
-		}
+		// Allocate a fresh immutable RGBA buffer on cache miss so earlier
+		// DrawImage ops recorded into the same Drawing are never mutated.
+		pixels := image.NewRGBA(rgbaRect)
 		var ambient core.Color
 		var lights []*Light
 		var dirLights []*DirectionalLight
@@ -724,7 +724,8 @@ func (ns *NormalSprite) ImageSource(scene *Scene) core.ImageSource {
 			occluders = scene.shadowOccluders()
 		}
 		shadeNormalMapWithNormals(ns.shaded, ns.Diffuse, ns.NormalMap, ns.ensureDecodedNormals(rect), ns.X, ns.Y, ambient, lights, dirLights, ns.LightZ, occluders, ns.effectiveItemMask())
-		nrgbaToPremultipliedRGBA(ns.pixels, ns.shaded)
+		nrgbaToPremultipliedRGBA(pixels, ns.shaded)
+		ns.pixels = pixels
 		ns.version++
 		ns.lastKey = key
 		ns.valid = true
@@ -733,6 +734,7 @@ func (ns *NormalSprite) ImageSource(scene *Scene) core.ImageSource {
 	return core.ImageSource{
 		Pixels:  ns.pixels,
 		Version: ns.version,
+		Frozen:  true,
 		Size:    core.Size{Width: core.Points(w), Height: core.Points(h)},
 	}
 }
