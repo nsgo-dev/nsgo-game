@@ -995,7 +995,27 @@ err = renderer.RenderFrame(frame, render3d.SurfaceDesc{HasDepth: true}, views, f
 - **独立相机 uniform 与宽高比**：每个活跃视图拥有独立的保留 uniform 缓冲槽位，在录制渲染通道前统一上传并绑定到 `CameraGroup`，避免同一 `gpu.Frame` 或 `gpu.Encoder` 中的多个相机相互覆盖矩阵。除非设置 `CameraView.PreserveAspect`，否则会复制一份 `Camera` 并将 `Projection.Aspect` 调整为解析后的 `PixelViewport` 宽高比，不修改调用方的 `*scene3d.Camera`。这些槽位在每次调用间复用，因此每个提交的帧或命令缓冲最多调用一次 `RenderFrame` 或 `RenderEncoder`（后者需传入开启该编码器的设备）；同一次提交中需要多次调用时，每次调用各用一个 `ViewportRenderer`。
 - **每相机图层掩码**：`CameraView.LayerMask` 遵循 `scene3d.Node.Layer` 位掩码约定（零值默认等同于 `scene3d.LayerAll`）。`LayerMatches`、`FilterLayeredItems` 与 `FilterNodesByLayer` 支持复用目标切片以零稳态分配按图层筛选 `LayeredDrawItem` 和 `*scene3d.Node`。这些函数与 `scene3d.Decal.LayerMask` 一样，零掩码不匹配任何对象，因此请传入 `ViewportContext.LayerMask`（已是生效掩码）；不渲染任何内容的相机请设置 `CameraView.Disabled`。`FilterNodesByLayer` 只检查图层，隐藏或禁用的节点也会保留。
 - **分屏接缝与重叠视口**：`SplitScreenHorizontal`（`SplitScreenSideBySide`）、`SplitScreenVertical`（`SplitScreenStacked`）、`SplitScreenQuad` 与 `ViewportFromPixels` 生成归一化 `[0, 1]` 的 `ViewportRect`。`ViewportRect.Resolve` 对左右/上下边界分别取整，使相邻分屏视口严丝合缝且无像素重叠；`PixelViewport.Apply` 同时设置 `SetViewport` 与 `SetScissor`，杜绝跨分屏边界溢色。`PixelViewport` 以物理像素为单位；`PixelViewport.Bounds(pixelsPerPoint)` 除以表面的内容缩放比（像素宽度除以视图的点宽度），得到 `DebugDraw.Flush`、`Gizmo.DrawGizmo` 与 `BillboardRenderer.Draw` 所需的逻辑点 `core.Bounds`。同一目标上的连续视口共享单个 GPU 渲染通道，且只有开启通道的视口会清除，之后的视口会忽略自身的 `ClearColor`（需要不同背景时先绘制一个铺满视口的四边形）；若重叠画中画视口需要独立深度测试，设置 `CameraView.ResetDepth` 可在保留已有颜色的前提下清零深度缓冲。若某个视口在其他目标之后重新回到同一离屏目标（例如按 `Priority` 排序时，同一图集的左右两半之间夹着另一个目标），该目标的颜色与深度会被加载而不是再次清除，之前视口的输出得以保留。
+- **Mipmap 与纹理数组**：设置 `RenderTextureDesc.MipLevels`（或 `GenerateMipmaps: true` 自动分配完整 mip 链）可消除场景内监控屏、镜面与传送门在缩小时的闪烁走样；设置 `Layers > 1` 可创建 `gpu.Dim2DArray` 数组目标（用于级联或分层渲染通道）。通过 `PassDescFor(mip, layer, ...)` / `BeginPassFor` 渲染指定层级与切片（`mip > 0` 时自动省略全分辨率深度附件），使用 `RenderTexture.Sampler(dev)`（默认 `MipmapFilter: gpu.FilterLinear`，可通过 `RenderTextureDesc.Sampler` 覆盖）进行采样，并通过 `RenderTexture.GenerateMipmaps(dev)`（设备支持 `Features.MipmapGeneration` 时调用 `gpu.Device.GenerateMipmaps`，否则回退到按通道顺序执行的全屏 2x2 盒式降采样着色器）或编码器内的 `RenderTexture.GenerateMipmapsPass(dev, target)` 生成各级 mip。
+- **GPU 像素回读（`ReadPixels`）**：调用 `RenderTexture.ReadPixels(dev, ...)`（非预乘 `*image.NRGBA`）或 `RenderTexture.ReadPixelsFloat32(dev, ...)`（保留 `FormatRGBA16Float`/`FormatRGBA32Float` 上 `> 1.0` 和 `< 0.0` 的未截断 HDR 浮点值），支持可选 `ReadPixelsRegion` 指定 `(X, Y, Width, Height, MipLevel, ArrayLayer)` 子区域。在异步 GPU 设备（流水线化渲染器、`gpu.HardwareRenderer` 或运行中的 `gpu.View`）上请使用 `ReadPixelsAsync` 与 `ReadPixelsFloat32Async`。
+- **帧中颜色快照（`FramebufferSnapshot`、`CopyColorPass`）**：`NewFramebufferSnapshot` 在当前 `gpu.Encoder` 或 `gpu.Frame` 内按渲染通道顺序执行全屏拷贝（`Capture`、`CaptureRenderTexture`、`CapturePassDesc`），绕开 `gpu.Encoder.CopyTextureToTexture` 在渲染通道之前执行的问题（`nsgo-dev/nsgo#3286`），使同一编码器中的后续通道可以安全采样 `snap.Texture()` 实现折射、热浪扭曲或反馈着色器（支持可选 `Scale`、`Filter` 与 `GenerateMipmaps`，尺寸或格式变化时自动重建并递增 `Generation()`）。`NewCopyColorPass`（`Copy`、`CopySubresource`）直接暴露底层的按通道顺序拷贝能力，可将任意可采样的 2D 或 2D 数组子资源复制到调用方持有的渲染目标中。
 - **尺寸调整与设备丢失**：`RenderTexture.Resize` 在尺寸未变时为空操作，尺寸变化时原子替换目标并递增 `Generation()`，方便调用方感知并重建 `BindTexture` 绑定组。开启 `Retained: true` 后，`RenderTexture` 与 `ViewportRenderer` 均可在 GPU 设备丢失恢复后继续工作，并在所属 `core.Scope` 销毁或调用 `Close()` 时释放。
+
+```go
+mipRT, err := render3d.NewRenderTexture(cx, dev, render3d.RenderTextureDesc{
+	Label:           "monitor",
+	Width:           256,
+	Height:          256,
+	GenerateMipmaps: true,
+})
+snap, err := render3d.NewFramebufferSnapshot(cx, dev, render3d.FramebufferSnapshotOptions{
+	Label: "refraction-bg",
+})
+// 在同一个 gpu.Encoder 内，于半透明/折射绘制前捕获帧中颜色：
+err = snap.CaptureRenderTexture(enc, mipRT)
+// 提交 mip 0 后，生成各级 mip 并回读指定子矩形：
+err = mipRT.GenerateMipmaps(dev)
+pixels, err := mipRT.ReadPixels(dev, render3d.ReadPixelsRegion{X: 0, Y: 0, Width: 64, Height: 64})
+```
 
 ## 3D 调试线框与变换手柄（Gizmo）
 

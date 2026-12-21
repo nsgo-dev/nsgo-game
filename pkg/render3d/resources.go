@@ -132,15 +132,37 @@ func subResourceBytesLocked(kind GPUResourceKind, n uint64) {
 
 // trackRenderTargetAttachments tracks a render target's color (including MSAA resolve) and optional depth attachments with exact per-attachment formats and byte sizes matching RenderTexture.ByteSize.
 func trackRenderTargetAttachments(cx *core.Scope, label, owner string, width, height uint32, colorFmt, depthFmt gpu.TextureFormat, sampleCount int) (colorID, depthID uint64) {
+	return trackRenderTextureAttachments(cx, label, owner, width, height, 1, 1, colorFmt, depthFmt, sampleCount)
+}
+
+func renderTextureAttachmentBytes(width, height, mipLevels, layers uint32, colorFmt, depthFmt gpu.TextureFormat, sampleCount int) (colorBytes, depthBytes uint64) {
 	if width == 0 || height == 0 {
 		return 0, 0
 	}
 	samples := uint64(max(sampleCount, 1))
+	mips := max(mipLevels, 1)
+	layerCount := uint64(max(layers, 1))
 	if colorFmt != gpu.FormatUndefined {
-		colorBytes := colorFmt.ByteSize(width, height) * samples
-		if samples > 1 {
-			colorBytes += colorFmt.ByteSize(width, height)
+		var mipChainBytes uint64
+		for lvl := range mips {
+			mw, mh := gpu.MipSize(width, height, lvl)
+			mipChainBytes += colorFmt.ByteSize(mw, mh)
 		}
+		if samples > 1 {
+			colorBytes = colorFmt.ByteSize(width, height)*samples + mipChainBytes*layerCount
+		} else {
+			colorBytes = mipChainBytes * layerCount
+		}
+	}
+	if depthFmt != gpu.FormatUndefined {
+		depthBytes = depthFmt.ByteSize(width, height) * samples
+	}
+	return colorBytes, depthBytes
+}
+
+func trackRenderTextureAttachments(cx *core.Scope, label, owner string, width, height, mipLevels, layers uint32, colorFmt, depthFmt gpu.TextureFormat, sampleCount int) (colorID, depthID uint64) {
+	colorBytes, depthBytes := renderTextureAttachmentBytes(width, height, mipLevels, layers, colorFmt, depthFmt, sampleCount)
+	if colorBytes > 0 {
 		colorLabel := label
 		if depthFmt != gpu.FormatUndefined && label != "" {
 			colorLabel = label + ".color"
@@ -153,8 +175,7 @@ func trackRenderTargetAttachments(cx *core.Scope, label, owner string, width, he
 			Owner:  owner,
 		})
 	}
-	if depthFmt != gpu.FormatUndefined {
-		depthBytes := depthFmt.ByteSize(width, height) * samples
+	if depthBytes > 0 {
 		depthLabel := label
 		if colorFmt != gpu.FormatUndefined && label != "" {
 			depthLabel = label + ".depth"
