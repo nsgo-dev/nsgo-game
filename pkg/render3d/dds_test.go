@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"io"
 	"math"
 	"runtime"
 	"testing"
@@ -235,6 +236,20 @@ func TestDecodeDDSDX9AndDX10Formats(t *testing.T) {
 		if got24.NRGBAAt(0, 0) != (color.NRGBA{200, 100, 50, 255}) {
 			t.Fatalf("BGR24 = %v, want {200 100 50 255}", got24.NRGBAAt(0, 0))
 		}
+
+		// L8 luminance (DDPF_LUMINANCE) -> R8, A8 alpha (DDPF_ALPHA) -> R8, L8A8 -> RG8.
+		l8 := buildDDS(ddsBuildSpec{width: 1, height: 1, mipCount: 1, pfFlags: 0x20000, bitCount: 8, rMask: 0xFF, payload: []byte{177}})
+		if dL8, err := render3d.DecodeDDSBytes(l8); err != nil || dL8.Format != render3d.DDSFormatR8 {
+			t.Fatalf("L8: d=%+v err=%v", dL8, err)
+		}
+		a8 := buildDDS(ddsBuildSpec{width: 1, height: 1, mipCount: 1, pfFlags: 0x2, bitCount: 8, aMask: 0xFF, payload: []byte{99}})
+		if dA8, err := render3d.DecodeDDSBytes(a8); err != nil || dA8.Format != render3d.DDSFormatR8 {
+			t.Fatalf("A8: d=%+v err=%v", dA8, err)
+		}
+		l8a8 := buildDDS(ddsBuildSpec{width: 1, height: 1, mipCount: 1, pfFlags: 0x20001, bitCount: 16, rMask: 0x00FF, aMask: 0xFF00, payload: []byte{10, 200}})
+		if dLA, err := render3d.DecodeDDSBytes(l8a8); err != nil || dLA.Format != render3d.DDSFormatRG8 {
+			t.Fatalf("L8A8: d=%+v err=%v", dLA, err)
+		}
 	})
 
 	t.Run("DX9 and DX10 BC1 BC2 BC3 BC4 BC5 BC7", func(t *testing.T) {
@@ -302,6 +317,27 @@ func TestDecodeDDSDX9AndDX10Formats(t *testing.T) {
 		}
 		if p := imgBC2.NRGBAAt(2, 2); p != (color.NRGBA{0, 0, 255, 136}) {
 			t.Fatalf("BC2 pixel = %v, want {0 0 255 136}", p)
+		}
+
+		// DX9 DXT2 (premultiplied BC2): premultiplied RGB=(0, 0, ~136) with alpha=0x88 (136) unpremultiplies back to straight (0, 0, 255, 136).
+		var dxt2Block [16]byte
+		binary.LittleEndian.PutUint64(dxt2Block[0:8], 0x8888888888888888)
+		// RGB565 for (0, 0, 136): b5 = 16 -> 0x0010 -> expands to 132.
+		binary.LittleEndian.PutUint16(dxt2Block[8:10], 0x0010)
+		binary.LittleEndian.PutUint16(dxt2Block[10:12], 0x0010)
+		dDXT2, err := render3d.DecodeDDSBytes(buildDDS(ddsBuildSpec{
+			width: 4, height: 4, mipCount: 1,
+			pfFlags: 0x4, fourCC: makeFourCC("DXT2"), payload: dxt2Block[:],
+		}))
+		if err != nil || !dDXT2.Premultiplied {
+			t.Fatalf("DXT2: d=%+v err=%v", dDXT2, err)
+		}
+		imgDXT2, err := dDXT2.DecodeRGBA(0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := imgDXT2.NRGBAAt(1, 1); p.A != 136 || p.B < 240 {
+			t.Fatalf("DXT2 unpremultiplied pixel = %v, want B>=240 A=136", p)
 		}
 
 		// DX9 ATI1 (BC4) & ATI2 (BC5): constant endpoints (200, 200) and (200, 200)+(100, 100).
@@ -465,10 +501,76 @@ func TestUploadDDS2DNativeAndFallbackDraw(t *testing.T) {
 	srNoExt := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, noExt)
 	t.Cleanup(srNoExt.Close)
 
-	f32DDS := buildDDS(ddsBuildSpec{width: 2, height: 2, mipCount: 1, dx10: true, dxgiFmt: 2, payload: make([]byte, 2*2*16)})
+	// RGBA32F with negative values preserves signs when falling back to RGBA16Float without ExtendedFormats.
+	var negF32 bytes.Buffer
+	for range 4 {
+		_ = binary.Write(&negF32, binary.LittleEndian, float32(-0.75))
+		_ = binary.Write(&negF32, binary.LittleEndian, float32(0.5))
+		_ = binary.Write(&negF32, binary.LittleEndian, float32(math.NaN()))
+		_ = binary.Write(&negF32, binary.LittleEndian, float32(1.0))
+	}
+	f32DDS := buildDDS(ddsBuildSpec{width: 2, height: 2, mipCount: 1, dx10: true, dxgiFmt: 2, payload: negF32.Bytes()})
 	tex32F, err := render3d.LoadDDSFromBytes(nil, srNoExt.Device(), f32DDS, render3d.DDSUpload{})
 	if err != nil || tex32F.Format() != gpu.FormatRGBA16Float {
 		t.Fatalf("RGBA32F fallback without ExtendedFormats: tex=%v err=%v", tex32F, err)
+	}
+	// Sample the uploaded RGBA16Float texture in a shader that maps negative R -> bright red so we prove negative float values survived downcast.
+	{
+		dev := srNoExt.Device()
+		layout, err := render3d.TextureBindingLayout(nil, dev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mod, err := gpu.CompileWGSL(`
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+struct VIn { @location(0) pos: vec3<f32>, @location(1) n: vec3<f32>, @location(2) uv: vec2<f32> }
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
+@vertex fn vs_main(v: VIn) -> VOut { var o: VOut; o.pos = vec4<f32>(v.pos, 1.0); o.uv = v.uv; return o; }
+@fragment fn fs_main(in: VOut) -> @location(0) vec4<f32> {
+	let s = textureSample(tex, samp, in.uv);
+	return vec4<f32>(max(-s.r, 0.0), max(s.g, 0.0), max(s.b, 0.0), 1.0);
+}
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pipe, err := dev.CreatePipeline(nil, gpu.PipelineDesc{
+			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+			Layouts:       []*gpu.BindGroupLayout{layout},
+			VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout()},
+			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullNone},
+			Targets:       []gpu.ColorTargetState{{Format: dev.SurfaceFormat(), WriteMask: gpu.ColorWriteAll}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		samp, err := render3d.NewGPUSampler(nil, dev, render3d.SamplerNearestClamp())
+		if err != nil {
+			t.Fatal(err)
+		}
+		bg, err := render3d.BindTexture(nil, dev, layout, tex32F, samp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gm, err := render3d.UploadMesh(nil, dev, texturedQuadMesh(-1, -1, 1, 1, 0, 0, 1, 1), render3d.MeshUpload{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0)}}})
+		pass.SetPipeline(pipe)
+		pass.SetBindGroup(0, bg)
+		gm.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		srNoExt.WaitIdle()
+		px := srNoExt.Image().RGBAAt(4, 4)
+		// -(-0.75) = 0.75 (~191), g = 0.5 (~128), NaN -> 0
+		if px.R < 175 || px.R > 205 || px.G < 115 || px.G > 140 || px.B > 5 {
+			t.Fatalf("signed float32->16F fallback pixel = %v, want ~{191 128 0 255}", px)
+		}
 	}
 	tex32F.Close()
 
@@ -479,9 +581,57 @@ func TestUploadDDS2DNativeAndFallbackDraw(t *testing.T) {
 	}
 	texBGRA.Close()
 
-	// Cross-kind rejection: cubemap to UploadDDS and 2D to UploadDDSCubemap.
+	// Cross-kind rejection: 2D to UploadDDSCubemap AND cubemap to UploadDDS.
 	if _, err := render3d.LoadDDSCubeFromBytes(nil, sr.Device(), oddDDS, render3d.DDSUpload{}); !errors.Is(err, render3d.ErrInvalidCubemap) {
 		t.Fatalf("2D to LoadDDSCubeFromBytes: err=%v, want ErrInvalidCubemap", err)
+	}
+	cubeImg := &render3d.DDSImage{
+		Width: 4, Height: 4, MipCount: 1, FaceCount: 6, IsCubemap: true, Format: render3d.DDSFormatRGBA8,
+		Faces: make([][]render3d.DDSMip, 6),
+	}
+	for i := range 6 {
+		cubeImg.Faces[i] = []render3d.DDSMip{{Width: 4, Height: 4, Data: make([]byte, 64)}}
+	}
+	if _, err := render3d.UploadDDS(nil, sr.Device(), cubeImg, render3d.DDSUpload{}); !errors.Is(err, render3d.ErrInvalidTexture) {
+		t.Fatalf("cubemap to UploadDDS: err=%v, want ErrInvalidTexture", err)
+	}
+
+	// UploadDDS / UploadDDSCubemap reject hand-crafted mismatched mip dimensions, excessive mips, and CPU decode budget overflow.
+	badMipDim := &render3d.DDSImage{
+		Width: 8, Height: 8, MipCount: 2, FaceCount: 1, Format: render3d.DDSFormatRGBA8,
+		Faces: [][]render3d.DDSMip{{{Width: 8, Height: 8, Data: make([]byte, 256)}, {Width: 8, Height: 8, Data: make([]byte, 256)}}},
+	}
+	if _, err := render3d.UploadDDS(nil, sr.Device(), badMipDim, render3d.DDSUpload{}); !errors.Is(err, render3d.ErrInvalidTexture) {
+		t.Fatalf("mismatched mip dim to UploadDDS: err=%v, want ErrInvalidTexture", err)
+	}
+	if _, err := (&render3d.DDSImage{
+		Width: 4, Height: 4, MipCount: 1, FaceCount: 6, IsCubemap: true, Format: render3d.DDSFormatRGBA8,
+		Faces: [][]render3d.DDSMip{
+			{{Width: 4, Height: 4, Data: make([]byte, 64)}, {Width: 2, Height: 2, Data: make([]byte, 16)}},
+			{{Width: 4, Height: 4, Data: make([]byte, 64)}},
+			{{Width: 4, Height: 4, Data: make([]byte, 64)}},
+			{{Width: 4, Height: 4, Data: make([]byte, 64)}},
+			{{Width: 4, Height: 4, Data: make([]byte, 64)}},
+			{{Width: 4, Height: 4, Data: make([]byte, 64)}},
+		},
+	}).ToCubemap(); !errors.Is(err, render3d.ErrInvalidCubemap) {
+		t.Fatalf("mismatched face mip counts to ToCubemap: err=%v, want ErrInvalidCubemap", err)
+	}
+
+	// 6-face 4096x4096 BC1 cubemap (48 MiB compressed) expands to 384 MiB RGBA8 > 256 MiB limit; must fail before decoding.
+	bigFace := render3d.DDSMip{Width: 4096, Height: 4096, Data: make([]byte, 4096*4096/2)}
+	bigCube := &render3d.DDSImage{
+		Width: 4096, Height: 4096, MipCount: 1, FaceCount: 6, IsCubemap: true, Format: render3d.DDSFormatBC1,
+		Faces: [][]render3d.DDSMip{{bigFace}, {bigFace}, {bigFace}, {bigFace}, {bigFace}, {bigFace}},
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := render3d.UploadDDSCubemap(nil, srNoExt.Device(), bigCube, render3d.DDSUpload{}); !errors.Is(err, render3d.ErrInvalidCubemap) {
+		t.Fatalf("oversized CPU decode cubemap: err=%v, want ErrInvalidCubemap", err)
+	}
+	runtime.ReadMemStats(&after)
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 4<<20 {
+		t.Fatalf("oversized CPU decode cubemap allocated %d bytes before failing", grew)
 	}
 }
 
@@ -581,6 +731,8 @@ func TestDecodeDDSRejectsMalformedAndOversized(t *testing.T) {
 		"zero dims":          buildDDS(ddsBuildSpec{width: 0, height: 4, mipCount: 1, dx10: true, dxgiFmt: 28}),
 		"too large dims":     buildDDS(ddsBuildSpec{width: 32768, height: 32768, mipCount: 1, dx10: true, dxgiFmt: 28}),
 		"too many mips":      buildDDS(ddsBuildSpec{width: 4, height: 4, mipCount: 10, dx10: true, dxgiFmt: 28, payload: make([]byte, 1024)}),
+		"int32 wrap mips":    buildDDS(ddsBuildSpec{width: 4, height: 4, mipCount: 0x80000001, dx10: true, dxgiFmt: 28, payload: make([]byte, 1024)}),
+		"16bit rgb with a":   buildDDS(ddsBuildSpec{width: 2, height: 2, mipCount: 1, pfFlags: 0x41, bitCount: 16, rMask: 0x00FF, gMask: 0xFF00, bMask: 0, aMask: 0xF000, payload: make([]byte, 8)}),
 		"incomplete cubemap": buildDDS(ddsBuildSpec{width: 4, height: 4, mipCount: 1, caps2: 0x200 | 0x400, pfFlags: 0x4, fourCC: makeFourCC("DXT1"), payload: make([]byte, 64)}),
 		"non-square cubemap": buildDDS(ddsBuildSpec{width: 8, height: 4, mipCount: 1, cubemap: true, dx10: true, dxgiFmt: 28, payload: make([]byte, 1024)}),
 		"3d volume":          buildDDS(ddsBuildSpec{width: 4, height: 4, mipCount: 1, caps2: 0x200000, pfFlags: 0x4, fourCC: makeFourCC("DXT1"), payload: make([]byte, 64)}),
@@ -604,6 +756,20 @@ func TestDecodeDDSRejectsMalformedAndOversized(t *testing.T) {
 				t.Fatalf("allocated %d bytes before failing", grew)
 			}
 		})
+	}
+
+	// Opaque streaming reader (no Len/Size) with huge valid-under-budget header (16384x4096 RGBA8 = 256 MiB)
+	// truncated after header must read incrementally and fail without pre-allocating 256 MiB.
+	hugeOpaque := buildDDS(ddsBuildSpec{width: 16384, height: 4096, mipCount: 1, dx10: true, dxgiFmt: 28, payload: make([]byte, 256)})
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := render3d.DecodeDDS(io.NopCloser(bytes.NewReader(hugeOpaque)))
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, render3d.ErrInvalidTexture) {
+		t.Fatalf("opaque truncated DDS: err = %v, want ErrInvalidTexture", err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 4<<20 {
+		t.Fatalf("opaque truncated DDS allocated %d bytes before failing", grew)
 	}
 }
 

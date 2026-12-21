@@ -41,6 +41,11 @@ type UltraHDRMetadata struct {
 	HDRCapacityMin     float64
 	HDRCapacityMax     float64
 	BaseRenditionIsHDR bool
+	// isoBaseToAlt is true when GainMapMin/GainMapMax come from ISO/TS 21496-1
+	// (always base->alternate direction). Adobe XMP hdrgm:* always encodes
+	// GainMapMin/GainMapMax in the SDR->HDR direction, so when BaseRenditionIsHDR
+	// is true the reconstruction applies a negative weight in [-1, 0].
+	isoBaseToAlt bool
 }
 
 // Validate verifies that every gain-map parameter is finite and within safe
@@ -128,6 +133,9 @@ func DecodeUltraHDRWithOptions(r io.Reader, opts UltraHDROptions) (*HDRImage, er
 // DecodeUltraHDRBytesWithOptions decodes an UltraHDR / ISO 21496-1 GainMap JPEG
 // from data into a linear floating-point [*HDRImage] using opts.
 func DecodeUltraHDRBytesWithOptions(data []byte, opts UltraHDROptions) (*HDRImage, error) {
+	if len(data) > maxUltraHDRFileBytes {
+		return nil, fmt.Errorf("%w: UltraHDR file exceeds %d bytes", ErrInvalidCubemap, maxUltraHDRFileBytes)
+	}
 	if math.IsNaN(opts.DisplayHDRHeadroom) || math.IsInf(opts.DisplayHDRHeadroom, 0) || opts.DisplayHDRHeadroom < 0 {
 		return nil, fmt.Errorf("%w: invalid DisplayHDRHeadroom %v", ErrInvalidCubemap, opts.DisplayHDRHeadroom)
 	}
@@ -152,10 +160,15 @@ func DecodeUltraHDRBytesWithOptions(data []byte, opts UltraHDROptions) (*HDRImag
 		return nil, err
 	}
 
-	// Bound decoded footprint before jpeg.Decode allocates full framebuffers.
-	decodedEst := int64(baseCfg.Width)*int64(baseCfg.Height)*16 + int64(gainCfg.Width)*int64(gainCfg.Height)*4
-	if decodedEst > ultraHDRExpansionFloor && decodedEst > int64(len(data))*ultraHDRMaxExpansionRatio {
-		return nil, fmt.Errorf("%w: UltraHDR expansion ratio exceeds %dx (%d bytes estimated from %d bytes)", ErrInvalidCubemap, ultraHDRMaxExpansionRatio, decodedEst, len(data))
+	// Bound each JPEG's decoded footprint against its own encoded byte length so
+	// trailing container padding or a large sibling stream cannot mask a JPEG bomb.
+	baseEst := int64(baseCfg.Width) * int64(baseCfg.Height) * 16
+	if baseEst > ultraHDRExpansionFloor && baseEst > int64(len(primaryBytes))*ultraHDRMaxExpansionRatio {
+		return nil, fmt.Errorf("%w: UltraHDR base JPEG expansion ratio exceeds %dx (%d bytes estimated from %d bytes)", ErrInvalidCubemap, ultraHDRMaxExpansionRatio, baseEst, len(primaryBytes))
+	}
+	gainEst := int64(gainCfg.Width) * int64(gainCfg.Height) * 4
+	if gainEst > ultraHDRExpansionFloor && gainEst > int64(len(gainMapBytes))*ultraHDRMaxExpansionRatio {
+		return nil, fmt.Errorf("%w: UltraHDR gain-map JPEG expansion ratio exceeds %dx (%d bytes estimated from %d bytes)", ErrInvalidCubemap, ultraHDRMaxExpansionRatio, gainEst, len(gainMapBytes))
 	}
 
 	baseImg, err := jpeg.Decode(bytes.NewReader(primaryBytes))
@@ -248,6 +261,15 @@ func DecodeUltraHDRBytesWithOptions(data []byte, opts UltraHDROptions) (*HDRImag
 				}
 			}
 
+			if weight == 0 {
+				out[pIdx] = [3]float32{
+					clampFiniteFloat32(sdrLin[0]),
+					clampFiniteFloat32(sdrLin[1]),
+					clampFiniteFloat32(sdrLin[2]),
+				}
+				continue
+			}
+
 			var res [3]float32
 			for ch := range 3 {
 				g := clamp64(gv[ch], 0, 1)
@@ -273,6 +295,10 @@ func DecodeUltraHDRBytesWithOptions(data []byte, opts UltraHDROptions) (*HDRImag
 }
 
 func computeUltraHDRWeight(meta UltraHDRMetadata, displayHeadroom float64) float64 {
+	if meta.HDRCapacityMax <= meta.HDRCapacityMin {
+		// Per ISO/TS 21496-1, when base and alternate headrooms are equal the gain map has zero weight.
+		return 0.0
+	}
 	if displayHeadroom == 0 {
 		if meta.BaseRenditionIsHDR {
 			return 0.0
@@ -281,22 +307,16 @@ func computeUltraHDRWeight(meta UltraHDRMetadata, displayHeadroom float64) float
 	}
 	targetLog2 := math.Log2(displayHeadroom)
 	if !meta.BaseRenditionIsHDR {
-		if meta.HDRCapacityMax <= meta.HDRCapacityMin {
-			if targetLog2 >= meta.HDRCapacityMax {
-				return 1.0
-			}
-			return 0.0
-		}
 		return clamp64((targetLog2-meta.HDRCapacityMin)/(meta.HDRCapacityMax-meta.HDRCapacityMin), 0, 1)
 	}
 	// Base rendition is HDR (baseHeadroom = HDRCapacityMax, altHeadroom = HDRCapacityMin).
-	if meta.HDRCapacityMax <= meta.HDRCapacityMin {
-		if targetLog2 <= meta.HDRCapacityMin {
-			return 1.0
-		}
-		return 0.0
+	// ISO/TS 21496-1 encodes GainMapMin/Max in base->alternate direction (so weight is in [0, 1]).
+	// Adobe XMP hdrgm:* encodes GainMapMin/Max in SDR->HDR direction (so weight is in [-1, 0]).
+	wToAlt := clamp64((meta.HDRCapacityMax-targetLog2)/(meta.HDRCapacityMax-meta.HDRCapacityMin), 0, 1)
+	if meta.isoBaseToAlt {
+		return wToAlt
 	}
-	return clamp64((meta.HDRCapacityMax-targetLog2)/(meta.HDRCapacityMax-meta.HDRCapacityMin), 0, 1)
+	return -wToAlt
 }
 
 func extractSRGBBytes(img image.Image) []byte {
@@ -391,7 +411,10 @@ func scanJPEGSegments(data []byte) (jpegScanResult, error) {
 			res.endOffset = pos
 			return res, nil
 		}
-		if marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+		if marker == 0xD8 {
+			return res, fmt.Errorf("%w: unexpected JPEG SOI marker inside stream", ErrInvalidCubemap)
+		}
+		if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
 			continue
 		}
 
@@ -497,7 +520,7 @@ func parseMPF(tiff []byte, tiffFileStart, totalFileLen int) ([]mpfImageRange, er
 		return nil, fmt.Errorf("MPF MPEntry out of bounds")
 	}
 	maxEntries := int(mpEntryCount / 16)
-	if numImages > 0 && int(numImages) < maxEntries {
+	if numImages > 0 && uint64(numImages) < uint64(maxEntries) {
 		maxEntries = int(numImages)
 	}
 	if maxEntries > 64 {
@@ -528,9 +551,14 @@ func parseUltraHDRContainer(data []byte) (primary, gainMap []byte, meta UltraHDR
 	primary = data[:primaryScan.endOffset]
 
 	// Collect candidate secondary JPEGs in preference order:
-	// 1) MPF secondary entries, 2) XMP Container:Directory GainMap item length, 3) post-EOI SOI scan.
+	// 1) MPF secondary entries starting at or after primaryScan.endOffset,
+	// 2) XMP Container:Directory GainMap item located sequentially from primaryScan.endOffset,
+	// 3) post-EOI SOI scan (up to 8 embedded JPEGs after primaryScan.endOffset).
 	var candidates [][]byte
 	for _, r := range primaryScan.mpfImages {
+		if r.offset < primaryScan.endOffset {
+			continue
+		}
 		slice := data[r.offset : r.offset+r.size]
 		if len(slice) >= 4 && slice[0] == 0xFF && slice[1] == 0xD8 {
 			candidates = append(candidates, slice)
@@ -538,18 +566,33 @@ func parseUltraHDRContainer(data []byte) (primary, gainMap []byte, meta UltraHDR
 	}
 	if len(candidates) == 0 {
 		for _, xmp := range primaryScan.xmpBlocks {
-			if gmLen, ok := parseXMPGainMapItemLength(xmp); ok && gmLen >= 4 && gmLen <= len(data)-primaryScan.endOffset {
-				slice := data[len(data)-gmLen:]
-				if slice[0] == 0xFF && slice[1] == 0xD8 {
+			if start, length, ok := parseXMPGainMapRange(xmp, primaryScan.endOffset, len(data)); ok {
+				slice := data[start : start+length]
+				if len(slice) >= 4 && slice[0] == 0xFF && slice[1] == 0xD8 {
 					candidates = append(candidates, slice)
+					break
 				}
 			}
 		}
 	}
 	if len(candidates) == 0 && primaryScan.endOffset < len(data) {
-		rest := data[primaryScan.endOffset:]
-		if idx := bytes.Index(rest, []byte{0xFF, 0xD8}); idx >= 0 {
-			candidates = append(candidates, rest[idx:])
+		pos := primaryScan.endOffset
+		for range 8 {
+			if pos >= len(data) {
+				break
+			}
+			idx := bytes.Index(data[pos:], []byte{0xFF, 0xD8})
+			if idx < 0 {
+				break
+			}
+			start := pos + idx
+			cand := data[start:]
+			candidates = append(candidates, cand)
+			if sec, secErr := scanJPEGSegments(cand); secErr == nil && sec.endOffset > 0 {
+				pos = start + sec.endOffset
+			} else {
+				pos = start + 2
+			}
 		}
 	}
 	if len(candidates) == 0 {
@@ -656,7 +699,7 @@ func parseISO21496Metadata(b []byte) (UltraHDRMetadata, bool) {
 		return UltraHDRMetadata{}, false
 	}
 
-	meta := UltraHDRMetadata{Version: "1.0"}
+	meta := UltraHDRMetadata{Version: "1.0", isoBaseToAlt: true}
 	if baseHeadroom > altHeadroom {
 		meta.BaseRenditionIsHDR = true
 		meta.HDRCapacityMin = altHeadroom
@@ -887,7 +930,11 @@ func parseXMPGainMapMetadata(xmp []byte) (UltraHDRMetadata, bool) {
 			}
 		case xml.EndElement:
 			if inLI && t.Name.Local == "li" {
-				seqItems = append(seqItems, strings.TrimSpace(liBuf.String()))
+				if len(seqItems) >= 3 {
+					hadError = true
+				} else {
+					seqItems = append(seqItems, strings.TrimSpace(liBuf.String()))
+				}
 				inLI = false
 			}
 			if activeField != "" && depth == activeDepth {
@@ -912,24 +959,40 @@ func parseXMPGainMapMetadata(xmp []byte) (UltraHDRMetadata, bool) {
 	return meta, true
 }
 
-func parseXMPGainMapItemLength(xmp []byte) (int, bool) {
+type xmpContainerItem struct {
+	semantic string
+	length   int
+	padding  int
+}
+
+// parseXMPGainMapRange parses Google Container:Directory items sequentially from
+// primaryEnd, accounting for Item:Padding and any preceding or trailing items
+// (such as MotionPhoto videos), and returns the GainMap [start, start+length) range.
+func parseXMPGainMapRange(xmp []byte, primaryEnd, totalLen int) (start, length int, ok bool) {
 	xmp = bytes.TrimRight(xmp, "\x00")
 	if len(xmp) == 0 || len(xmp) > maxUltraHDRXMPBytes || !bytes.Contains(xmp, []byte("GainMap")) {
-		return 0, false
+		return 0, 0, false
 	}
 	dec := xml.NewDecoder(bytes.NewReader(xmp))
 	dec.Strict = true
 	dec.Entity = map[string]string{}
 
 	var (
+		items    []xmpContainerItem
 		inItem   bool
-		semantic string
-		length   int
-		hasLen   bool
-		inSemEl  bool
-		inLenEl  bool
+		cur      xmpContainerItem
+		inField  string
 		textBuf  strings.Builder
+		badValue bool
 	)
+
+	parseNonNeg := func(s string) (int, bool) {
+		v, err := strconv.Atoi(strings.TrimSpace(s))
+		if err != nil || v < 0 {
+			return 0, false
+		}
+		return v, true
+	}
 
 	for {
 		tok, err := dec.Token()
@@ -938,57 +1001,97 @@ func parseXMPGainMapItemLength(xmp []byte) (int, bool) {
 		}
 		switch t := tok.(type) {
 		case xml.Directive:
-			return 0, false
+			return 0, 0, false
 		case xml.StartElement:
 			if t.Name.Local == "Item" {
+				if len(items) >= 64 {
+					return 0, 0, false
+				}
 				inItem = true
-				semantic = ""
-				length = 0
-				hasLen = false
+				cur = xmpContainerItem{}
+				inField = ""
 				for _, a := range t.Attr {
 					switch a.Name.Local {
 					case "Semantic":
-						semantic = strings.TrimSpace(a.Value)
+						cur.semantic = strings.TrimSpace(a.Value)
 					case "Length":
-						if v, err := strconv.Atoi(strings.TrimSpace(a.Value)); err == nil && v > 0 {
-							length = v
-							hasLen = true
+						if v, valid := parseNonNeg(a.Value); valid {
+							cur.length = v
+						} else {
+							badValue = true
+						}
+					case "Padding":
+						if v, valid := parseNonNeg(a.Value); valid {
+							cur.padding = v
+						} else {
+							badValue = true
 						}
 					}
 				}
 			} else if inItem {
 				switch t.Name.Local {
-				case "Semantic":
-					inSemEl = true
-					textBuf.Reset()
-				case "Length":
-					inLenEl = true
+				case "Semantic", "Length", "Padding":
+					inField = t.Name.Local
 					textBuf.Reset()
 				}
 			}
 		case xml.CharData:
-			if inSemEl || inLenEl {
+			if inField != "" {
 				textBuf.Write(t)
 			}
 		case xml.EndElement:
-			if inSemEl && t.Name.Local == "Semantic" {
-				semantic = strings.TrimSpace(textBuf.String())
-				inSemEl = false
-			}
-			if inLenEl && t.Name.Local == "Length" {
-				if v, err := strconv.Atoi(strings.TrimSpace(textBuf.String())); err == nil && v > 0 {
-					length = v
-					hasLen = true
+			if inField != "" && t.Name.Local == inField {
+				val := strings.TrimSpace(textBuf.String())
+				switch inField {
+				case "Semantic":
+					cur.semantic = val
+				case "Length":
+					if v, valid := parseNonNeg(val); valid {
+						cur.length = v
+					} else {
+						badValue = true
+					}
+				case "Padding":
+					if v, valid := parseNonNeg(val); valid {
+						cur.padding = v
+					} else {
+						badValue = true
+					}
 				}
-				inLenEl = false
+				inField = ""
 			}
 			if inItem && t.Name.Local == "Item" {
-				if semantic == "GainMap" && hasLen {
-					return length, true
-				}
+				items = append(items, cur)
 				inItem = false
 			}
 		}
 	}
-	return 0, false
+	if badValue || len(items) == 0 {
+		return 0, 0, false
+	}
+
+	cursor := uint64(primaryEnd)
+	uTotal := uint64(totalLen)
+	for i, it := range items {
+		if i == 0 || it.semantic == "Primary" {
+			// Primary image occupies [0, primaryEnd); only its trailing Padding advances past primaryEnd.
+			if uint64(it.padding) > uTotal-cursor {
+				return 0, 0, false
+			}
+			cursor += uint64(it.padding)
+			continue
+		}
+		if uint64(it.length) > uTotal-cursor {
+			return 0, 0, false
+		}
+		if it.semantic == "GainMap" && it.length >= 4 {
+			return int(cursor), it.length, true
+		}
+		cursor += uint64(it.length)
+		if uint64(it.padding) > uTotal-cursor {
+			return 0, 0, false
+		}
+		cursor += uint64(it.padding)
+	}
+	return 0, 0, false
 }
