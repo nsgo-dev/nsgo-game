@@ -52,6 +52,7 @@ type Particle struct {
 	anchorX         float32
 	anchorY         float32
 	hasAnchor       bool
+	inContact       bool
 }
 
 // Burst schedules an automatic burst of particles during Emitter.Update.
@@ -341,14 +342,18 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 			}
 			hit, hitX, hitY, nx, ny := e.Collision.Collider.ResolveParticle(wPrevX, wPrevY, wx, wy, e.Collision.Radius)
 			if hit {
+				wasInContact := p.inContact
+				p.inContact = true
 				var wvx, wvy float32
 				if hasEvents || hasSubs {
 					wvx, wvy = e.localVelToWorld(p.VX, p.VY)
-					if hasEvents {
-						events = append(events, ParticleEvent{Kind: ParticleEventCollision, X: hitX, Y: hitY, VX: wvx, VY: wvy})
-					}
-					if hasSubs {
-						e.triggerSubEmitters(TriggerOnCollision, hitX, hitY, wvx, wvy)
+					if !wasInContact || e.Collision.Mode == CollideKill {
+						if hasEvents {
+							events = append(events, ParticleEvent{Kind: ParticleEventCollision, X: hitX, Y: hitY, VX: wvx, VY: wvy})
+						}
+						if hasSubs {
+							e.triggerSubEmitters(TriggerOnCollision, hitX, hitY, wvx, wvy)
+						}
 					}
 				}
 				switch e.Collision.Mode {
@@ -400,7 +405,11 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 						p.VY = ty + vnNew*lny
 					}
 				}
+			} else {
+				p.inContact = false
 			}
+		} else {
+			p.inContact = false
 		}
 
 		e.evalCurves(&p)

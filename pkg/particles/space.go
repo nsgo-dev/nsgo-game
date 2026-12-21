@@ -39,7 +39,7 @@ const (
 	TriggerOnBirth SubEmitterTrigger = iota
 	// TriggerOnDeath fires when a parent particle expires (or is killed by CollideKill).
 	TriggerOnDeath
-	// TriggerOnCollision fires when a parent particle hits a Collider.
+	// TriggerOnCollision fires when a parent particle enters contact with a Collider.
 	TriggerOnCollision
 )
 
