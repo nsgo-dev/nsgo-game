@@ -1,6 +1,7 @@
 package vehicle3d_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
@@ -177,4 +178,207 @@ func TestRaceThroughWorldTriggers(t *testing.T) {
 	if tt.racer.Laps != 1 {
 		t.Fatalf("no lap in 20 s: %+v", tt.racer)
 	}
+}
+
+func TestAddCheckpointAt(t *testing.T) {
+	gate := box(7, 2, 0.5)
+	pos := physics3d.Vec3{X: 3, Y: 1, Z: -4}
+
+	if got := vehicle3d.AddCheckpoint(nil, gate, pos); got != nil {
+		t.Fatalf("AddCheckpoint(nil, ...) = %+v, want nil", got)
+	}
+	if got := vehicle3d.AddCheckpointAt(nil, gate, pos, physics3d.QuatIdentity()); got != nil {
+		t.Fatalf("AddCheckpointAt(nil, ...) = %+v, want nil", got)
+	}
+
+	w := physics3d.NewWorld()
+
+	// AddCheckpoint remains backward compatible and creates an axis-aligned trigger body.
+	aligned := vehicle3d.AddCheckpoint(w, gate, pos)
+	if aligned == nil || !aligned.Static || !aligned.IsTrigger || aligned.Tag != "checkpoint" {
+		t.Fatalf("AddCheckpoint returned %+v", aligned)
+	}
+	if aligned.Pos != pos || aligned.Rot != physics3d.QuatIdentity() {
+		t.Fatalf("AddCheckpoint pose = (%v, %v), want (%v, %v)", aligned.Pos, aligned.Rot, pos, physics3d.QuatIdentity())
+	}
+
+	// AddCheckpointAt preserves normalized orientations.
+	rot45 := physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, float32(math.Pi/4))
+	rotated := vehicle3d.AddCheckpointAt(w, gate, pos, rot45)
+	if rotated == nil || !rotated.Static || !rotated.IsTrigger || rotated.Tag != "checkpoint" {
+		t.Fatalf("AddCheckpointAt returned %+v", rotated)
+	}
+	if rotated.Pos != pos || rotated.Rot != rot45 {
+		t.Fatalf("AddCheckpointAt pose = (%v, %v), want (%v, %v)", rotated.Pos, rotated.Rot, pos, rot45)
+	}
+
+	// Non-unit finite rotations are normalized.
+	unnorm := physics3d.Quat{Y: 2, W: 2}
+	wantNorm := unnorm.Norm()
+	normed := vehicle3d.AddCheckpointAt(w, gate, pos, unnorm)
+	if normed.Rot != wantNorm {
+		t.Fatalf("AddCheckpointAt unnormalized rot = %v, want %v", normed.Rot, wantNorm)
+	}
+	if math.Abs(float64(normed.Rot.LenSq()-1)) > 1e-5 {
+		t.Fatalf("normalized rot LenSq = %v, want 1", normed.Rot.LenSq())
+	}
+
+	// Zero, tiny, overflowing, and non-finite rotations fall back to identity.
+	nan := float32(math.NaN())
+	posInf := float32(math.Inf(1))
+	negInf := float32(math.Inf(-1))
+	badRots := []struct {
+		name string
+		rot  physics3d.Quat
+	}{
+		{"zero", physics3d.Quat{}},
+		{"tiny", physics3d.Quat{Y: 1e-10}},
+		{"overflow", physics3d.Quat{Y: 1e30, W: 1e30}},
+		{"nan-x", physics3d.Quat{X: nan, W: 1}},
+		{"nan-y", physics3d.Quat{Y: nan, W: 1}},
+		{"nan-z", physics3d.Quat{Z: nan, W: 1}},
+		{"nan-w", physics3d.Quat{W: nan}},
+		{"pos-inf", physics3d.Quat{Y: posInf, W: 1}},
+		{"neg-inf", physics3d.Quat{Z: negInf, W: 1}},
+	}
+	for _, tc := range badRots {
+		cp := vehicle3d.AddCheckpointAt(w, gate, pos, tc.rot)
+		if cp == nil || !cp.Static || !cp.IsTrigger || cp.Tag != "checkpoint" {
+			t.Fatalf("%s: AddCheckpointAt returned %+v", tc.name, cp)
+		}
+		if cp.Rot != physics3d.QuatIdentity() {
+			t.Fatalf("%s: rot = %v, want identity", tc.name, cp.Rot)
+		}
+	}
+}
+
+// TestAddCheckpointAtRotatedGateRace verifies that rotated gates on a 45-degree track trigger
+// exactly once per lap for Race lap counting, trigger at the rotated gate plane near the edge,
+// and do not trigger when a car drives parallel just outside the rotated box.
+func TestAddCheckpointAtRotatedGateRace(t *testing.T) {
+	gate := box(7, 2, 0.5)
+	rot45 := physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, float32(math.Pi/4))
+	rot90 := physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, float32(math.Pi/2))
+
+	t.Run("rotated_45_degree_race", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(box(120, 1, 120), physics3d.Vec3{Y: -1}))
+
+		// Rotate the entire stadium track by 45 degrees so both straights run at 45 degrees.
+		// Start/finish (cp 0) sits just behind the spawn point so lap 1 crosses cp 1 -> 2 -> 3 -> 0
+		// without an extra initial trigger on cp 0.
+		cps := []*physics3d.Body{
+			vehicle3d.AddCheckpointAt(w, gate, rot45.RotateVec(physics3d.Vec3{Y: 1, Z: 17}), rot45),
+			vehicle3d.AddCheckpointAt(w, gate, rot45.RotateVec(physics3d.Vec3{Y: 1, Z: 0}), rot45),
+			vehicle3d.AddCheckpointAt(w, gate, rot45.RotateVec(physics3d.Vec3{X: trackRadius, Y: 1, Z: -trackHalf - trackRadius}), rot45.Mul(rot90)),
+			vehicle3d.AddCheckpointAt(w, gate, rot45.RotateVec(physics3d.Vec3{X: 2 * trackRadius, Y: 1, Z: 0}), rot45),
+		}
+		race, err := vehicle3d.NewRace(2, cps...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		car, err := vehicle3d.New(w, vehicle3d.ReferenceConfig(), rot45.RotateVec(physics3d.Vec3{Y: 0.62, Z: 14}), rot45)
+		if err != nil {
+			t.Fatal(err)
+		}
+		enterCounts := make([]int, len(cps))
+		w.OnTrigger = func(ev physics3d.ContactEvent) {
+			if ev.Kind == physics3d.ContactEnter && ev.IsTrigger {
+				for i, cp := range cps {
+					if (ev.BodyA == car.Body && ev.BodyB == cp) || (ev.BodyB == car.Body && ev.BodyA == cp) {
+						enterCounts[i]++
+					}
+				}
+			}
+			race.Observe(ev)
+		}
+
+		var lapEvents []vehicle3d.LapEvent
+		race.OnLap = func(ev vehicle3d.LapEvent) { lapEvents = append(lapEvents, ev) }
+
+		racer := race.AddRacer(car.Body, "rotated")
+
+		baseWaypoints := stadium()
+		rotWaypoints := make([]physics3d.Vec3, len(baseWaypoints))
+		for i, p := range baseWaypoints {
+			rotWaypoints[i] = rot45.RotateVec(p)
+		}
+		tt := &testTrack{
+			world:     w,
+			car:       car,
+			race:      race,
+			racer:     racer,
+			waypoints: rotWaypoints,
+		}
+		d := newDriver(car, rotWaypoints)
+
+		for i := 0; i < 40*rate && !racer.Finished; i++ {
+			tt.step(d)
+		}
+		if !racer.Finished || racer.Laps != 2 {
+			t.Fatalf("did not finish 2 laps in 40 s: %+v (enterCounts=%v)", racer, enterCounts)
+		}
+		if len(lapEvents) != 2 || lapEvents[0].Lap != 1 || lapEvents[1].Lap != 2 || !lapEvents[1].Finished {
+			t.Fatalf("unexpected lap events: %+v", lapEvents)
+		}
+		for i, count := range enterCounts {
+			if count != 2 {
+				t.Errorf("checkpoint %d ContactEnter count = %d over 2 laps, want 2", i, count)
+			}
+		}
+	})
+
+	t.Run("straight_edge_and_parallel_miss", func(t *testing.T) {
+		fwd := rot45.RotateVec(physics3d.Vec3{Z: -1})
+		right := rot45.RotateVec(physics3d.Vec3{X: 1})
+
+		driveStraight := func(lateralOffset float32) (enters int, triggerLocalZ []float32, endForward float32) {
+			w := physics3d.NewWorld()
+			w.AddBody(physics3d.NewStaticBody(box(80, 1, 80), physics3d.Vec3{Y: -1}))
+			cp := vehicle3d.AddCheckpointAt(w, gate, physics3d.Vec3{Y: 1}, rot45)
+			start := right.Scale(lateralOffset).Add(fwd.Scale(-14))
+			start.Y = 0.62
+			car, err := vehicle3d.New(w, vehicle3d.ReferenceConfig(), start, rot45)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.OnTrigger = func(ev physics3d.ContactEvent) {
+				if ev.Kind == physics3d.ContactEnter && ev.IsTrigger &&
+					((ev.BodyA == car.Body && ev.BodyB == cp) || (ev.BodyB == car.Body && ev.BodyA == cp)) {
+					enters++
+					// Local Z in the gate's frame is the signed distance along -fwd from the gate plane.
+					triggerLocalZ = append(triggerLocalZ, -fwd.Dot(car.Body.Pos))
+				}
+			}
+			car.SetInput(vehicle3d.Input{Throttle: 0.8})
+			for range 5 * rate {
+				car.Step(w, dt)
+				w.Step(dt)
+			}
+			return enters, triggerLocalZ, fwd.Dot(car.Body.Pos)
+		}
+
+		// Inside the rotated gate near its edge (offset 5.5 + chassis half-width 0.9 < gate half-width 7.0):
+		// triggers once right at the rotated gate plane (not at world Z == 0, which would be localZ ≈ 5.5).
+		inEnters, inLocalZ, inEnd := driveStraight(5.5)
+		if inEnd <= 10 {
+			t.Fatalf("inside car only reached forward=%v, expected > 10", inEnd)
+		}
+		if inEnters != 1 {
+			t.Fatalf("inside rotated gate ContactEnter count = %d, want 1 (localZ=%v)", inEnters, inLocalZ)
+		}
+		if math.Abs(float64(inLocalZ[0])) > 2.8 {
+			t.Fatalf("inside rotated gate triggered at localZ=%v, expected near gate plane (<= 2.8)", inLocalZ[0])
+		}
+
+		// Parallel just outside the rotated gate (offset 8.5 > gate half-width 7.0 + chassis half-width 0.9):
+		// must not trigger the gate even though the car passes alongside it.
+		outEnters, outLocalZ, outEnd := driveStraight(8.5)
+		if outEnd <= 10 {
+			t.Fatalf("outside car only reached forward=%v, expected > 10", outEnd)
+		}
+		if outEnters != 0 {
+			t.Fatalf("parallel outside rotated gate ContactEnter count = %d (localZ=%v), want 0", outEnters, outLocalZ)
+		}
+	})
 }

@@ -128,13 +128,14 @@ wheels:
 
 ## 比赛与圈数
 
-一场比赛是一组有序的检查点触发器。`AddCheckpoint` 向世界添加一个静态触发器刚体，`NewRace` 按指定圈数跟踪各车手依次通过它们：
+一场比赛是一组有序的检查点触发器。`AddCheckpoint` 向世界添加一个轴对齐的静态触发器刚体，`AddCheckpointAt` 可指定朝向以使门框准确横跨斜向直道，`NewRace` 按指定圈数跟踪各车手依次通过它们：
 
 ```go
 gate := physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 7, Y: 2, Z: 0.5}})
+angled := physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, math.Pi/4)
 race, err := vehicle3d.NewRace(3,
 	vehicle3d.AddCheckpoint(world, gate, start),
-	vehicle3d.AddCheckpoint(world, gate, sector1),
+	vehicle3d.AddCheckpointAt(world, gate, sector1, angled),
 	vehicle3d.AddCheckpoint(world, gate, sector2),
 )
 world.OnTrigger = race.Observe
