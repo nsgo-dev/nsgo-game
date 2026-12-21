@@ -46,7 +46,7 @@ type PlacementInput struct {
 
 // Points runs p's steps over in and returns the points of the steps that spawn (those with a prefab, mesh, tile or a spawn list): the steps' points in step order, and each step's points ordered by Y and then X.
 //
-// Every step samples from a random.Stream forked from Seed by the step's ID and draws the rest of its randomness from children of that stream forked by purpose (density, noise, transform, spawn), so the same file and input give the same points on every machine, and adding a transform or a spawn list to a step does not move its points. Grid and poisson steps sample the area, tiles steps their layer, surface steps the heightmap footprint, path steps their BezierPath, and shape steps their shapes wherever they lie.
+// Every step samples from a random.Stream forked from Seed by the step's ID and draws the rest of its randomness from children of that stream forked by purpose (density, noise, transform, spawn), so the same file and input give the same points on every machine, and adding a transform or a spawn list to a step does not move its points. Grid and poisson steps sample the area, tiles steps their layer, surface steps the heightmap footprint, path steps their BezierPath, and shape steps their shapes wherever they lie. A surface step with foliageSeed draws its points' positions, rotations and scales from world3d.FoliageCandidates seeded by it rather than from its stream.
 //
 // Points follows the steps' arithmetic without fused multiply-add, so a file gives bit-identical points on amd64 and arm64.
 //
@@ -98,6 +98,8 @@ func (p *Placement) run(in PlacementInput, cell *PlacementCell) ([]PlacementPoin
 			}
 		case s.Sampler == SamplerTiles:
 			pts, err = sampleTiles(stream, s, i, in.Tilemap, cell)
+		case s.Sampler == SamplerSurface && s.FoliageSeed != nil:
+			pts, err = sampleFoliageSurface(stream, s, i, in, cell)
 		case s.Sampler == SamplerSurface:
 			pts, err = sampleSurface(root.Fork(s.ID), stream, s, i, in.Heightmap, cell)
 		case s.Sampler == SamplerPath:
@@ -516,7 +518,8 @@ func transform(stream *random.Stream, s *PlacementStep, in []placed, hm *world3d
 		if len(s.Rotation) == 2 {
 			pt.rot = stream.Range(s.Rotation[0], s.Rotation[1])
 		}
-		if len(s.Scale) == 2 {
+		// A surface step with foliageSeed already drew each point's scale from its scale range.
+		if len(s.Scale) == 2 && s.FoliageSeed == nil {
 			pt.scale = stream.Range(s.Scale[0], s.Scale[1])
 		}
 		if s.Jitter > 0 {

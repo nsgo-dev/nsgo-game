@@ -137,7 +137,7 @@ field := world3d.Scatter(hm, world3d.FoliageLayer{
 	MinScale:        0.8,
 	MaxScale:        1.3,
 	AlignToNormal:   0.6,
-	MaxSlopeDeg:     35,
+	MaxSlopeDeg:     new(float32(35)),
 	BaseMaxDistance: 80,
 	Seed:            42,
 }, hm.Bounds())
@@ -146,7 +146,7 @@ quality := world3d.DefaultQualityProfile(world3d.QualityHigh)
 visible = field.CollectVisible(camPos, frustum, quality, visible[:0])
 ```
 
-植被层也可以用第 1 版 YAML 定义（`*.foliage.yaml`，Schema 为 `https://nsgo.games/schemas/foliage.v1.json`），声明每层的 `mesh`、可选的 `material` 与 `densityMap`、`density`（每平方米候选实例数）或 `spacing`（平均世界间距，等价于 `density = 1 / spacing²`，二者择一）、缩放范围（`minScale`、`maxScale`）、`alignToNormal`、坡度范围（`minSlopeDeg`、`maxSlopeDeg`）、海拔范围（`minHeight`、`maxHeight`）、`baseMaxDistance`、`boundingRadius`、`seed`，以及可选的 `wind`（`direction`、`speed`、`strength`、`gustFrequency`、`gustScale`、`gustStrength`、`heightExponent`、`maxHeight`）、`interactiveBend`（`radius`、`stiffness`、`strength`）和 `castShadows`（默认 `true`）：
+植被层也可以用第 1 版 YAML 定义（`*.foliage.yaml`，Schema 为 `https://nsgo.games/schemas/foliage.v1.json`），声明每层的 `mesh`、可选的 `material` 与 `densityMap`、`density`（每平方米候选实例数）或 `spacing`（平均世界间距，等价于 `density = 1 / spacing²`，二者择一）、缩放范围（`minScale`、`maxScale`）、`alignToNormal`、坡度范围（`minSlopeDeg`、`maxSlopeDeg`）、海拔范围（`minHeight`、`maxHeight`）、`baseMaxDistance`、`boundingRadius`、`seed`，以及可选的 `wind`（`direction`、`speed`、`strength`、`gustFrequency`、`gustScale`、`gustStrength`、`heightExponent`、`maxHeight`）、`interactiveBend`（`radius`、`stiffness`、`strength`）和 `castShadows`（默认 `true`）。省略的坡度或海拔上下限表示该端不受限，显式写 `0` 则是真实边界，因此 `maxHeight: 0` 只保留海平面及以下的地面，`maxSlopeDeg: 0` 只保留平地；`FoliageLayer` 用 `*float32` 保存这些限制，含义相同：
 
 ```go
 foliageDoc, err := world3d.LoadFoliageFS(projectFS, "terrain/meadow.foliage.yaml")

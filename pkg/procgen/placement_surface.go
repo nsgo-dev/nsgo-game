@@ -189,6 +189,75 @@ func sampleSurface(baseStream, stepStream *random.Stream, s *PlacementStep, step
 	return pts, nil
 }
 
+// sampleFoliageSurface places a surface step with foliageSeed where world3d.Scatter places a foliage layer with that seed, density or spacing, scale range and density map, clipped to cell when non-nil, then optionally keeps Count of them. Each point's rotation and scale come from the candidate.
+func sampleFoliageSurface(stepStream *random.Stream, s *PlacementStep, stepIdx int, pin PlacementInput, cell *PlacementCell) ([]placed, error) {
+	hm := pin.Heightmap
+	if err := requireHeightmap(s, stepIdx, "sampler", hm); err != nil {
+		return nil, err
+	}
+	layer := world3d.FoliageLayer{
+		Density: world3d.FoliageLayerDoc{Density: float32(s.Density), Spacing: float32(s.Spacing)}.EffectiveDensity(),
+		Seed:    *s.FoliageSeed,
+	}
+	if len(s.Scale) == 2 {
+		layer.MinScale, layer.MaxScale = float32(s.Scale[0]), float32(s.Scale[1])
+	}
+	if s.DensityMap != "" {
+		dm, err := resolveDensityMap(s, stepIdx, pin)
+		if err != nil {
+			return nil, err
+		}
+		layer.DensityMap = dm
+	}
+	var clip math3d.AABB
+	if cell != nil {
+		clip.Min = math3d.Vec3{X: float32Below(cell.MinX), Z: float32Below(cell.MinY)}
+		clip.Max = math3d.Vec3{X: float32Above(cell.MaxX), Z: float32Above(cell.MaxY)}
+	}
+	var pts []placed
+	for _, c := range world3d.FoliageCandidates(hm, layer, clip) {
+		x, z := float64(c.X), float64(c.Z)
+		if cell != nil && !cell.contains(x, z) {
+			continue
+		}
+		pt := newPlaced(x, z)
+		pt.rot = float64(c.Yaw) * (180 / math.Pi)
+		pt.scale = float64(c.Scale)
+		pts = append(pts, pt)
+	}
+	if s.Count > 0 && s.Count < len(pts) {
+		random.Shuffle(stepStream, pts)
+		pts = pts[:s.Count]
+	}
+	for j := range pts {
+		h, n, ok := sampleHeightmap64(hm, pts[j].x, pts[j].y)
+		if ok {
+			pts[j].height = h
+			pts[j].normal = n
+		}
+	}
+	sortPlaced(pts)
+	return pts, nil
+}
+
+// float32Below returns the largest float32 at or below v.
+func float32Below(v float64) float32 {
+	f := float32(v)
+	if float64(f) > v {
+		f = math.Nextafter32(f, float32(math.Inf(-1)))
+	}
+	return f
+}
+
+// float32Above returns the smallest float32 at or above v.
+func float32Above(v float64) float32 {
+	f := float32(v)
+	if float64(f) < v {
+		f = math.Nextafter32(f, float32(math.Inf(1)))
+	}
+	return f
+}
+
 // filterSlope keeps points whose terrain surface slope angle in degrees lies within [MinSlope, MaxSlope]. Points outside the heightmap are dropped.
 func filterSlope(s *PlacementStep, stepIdx int, hm *world3d.Heightmap, in []placed) ([]placed, error) {
 	if err := requireHeightmap(s, stepIdx, "filter", hm); err != nil {

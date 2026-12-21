@@ -137,7 +137,7 @@ field := world3d.Scatter(hm, world3d.FoliageLayer{
 	MinScale:        0.8,
 	MaxScale:        1.3,
 	AlignToNormal:   0.6,
-	MaxSlopeDeg:     35,
+	MaxSlopeDeg:     new(float32(35)),
 	BaseMaxDistance: 80,
 	Seed:            42,
 }, hm.Bounds())
@@ -146,7 +146,7 @@ quality := world3d.DefaultQualityProfile(world3d.QualityHigh)
 visible = field.CollectVisible(camPos, frustum, quality, visible[:0])
 ```
 
-Foliage layers can also be authored in version 1 YAML (`*.foliage.yaml`, schema `https://nsgo.games/schemas/foliage.v1.json`) specifying each layer's `mesh`, optional `material` and `densityMap`, either `density` (instances/m²) or `spacing` (average distance in meters, where `density = 1 / spacing²`), scale range (`minScale`, `maxScale`), `alignToNormal`, slope limits (`minSlopeDeg`, `maxSlopeDeg`), height limits (`minHeight`, `maxHeight`), `baseMaxDistance`, `boundingRadius`, `seed`, optional `wind` (`direction`, `speed`, `strength`, `gustFrequency`, `gustScale`, `gustStrength`, `heightExponent`, `maxHeight`), optional `interactiveBend` (`radius`, `stiffness`, `strength`), and optional `castShadows` (defaults to `true`):
+Foliage layers can also be authored in version 1 YAML (`*.foliage.yaml`, schema `https://nsgo.games/schemas/foliage.v1.json`) specifying each layer's `mesh`, optional `material` and `densityMap`, either `density` (instances/m²) or `spacing` (average distance in meters, where `density = 1 / spacing²`), scale range (`minScale`, `maxScale`), `alignToNormal`, slope limits (`minSlopeDeg`, `maxSlopeDeg`), height limits (`minHeight`, `maxHeight`), `baseMaxDistance`, `boundingRadius`, `seed`, optional `wind` (`direction`, `speed`, `strength`, `gustFrequency`, `gustScale`, `gustStrength`, `heightExponent`, `maxHeight`), optional `interactiveBend` (`radius`, `stiffness`, `strength`), and optional `castShadows` (defaults to `true`). An omitted slope or height limit leaves that end open, and an explicit `0` is a real bound, so `maxHeight: 0` keeps only ground at or below sea level and `maxSlopeDeg: 0` only flat ground; `FoliageLayer` holds the limits as `*float32` with the same meaning:
 
 ```go
 foliageDoc, err := world3d.LoadFoliageFS(projectFS, "terrain/meadow.foliage.yaml")

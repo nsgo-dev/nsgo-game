@@ -148,25 +148,25 @@
           "maximum": 1
         },
         "minSlopeDeg": {
-          "description": "MinSlopeDeg is the minimum terrain slope in degrees [0, 90] where instances may spawn.",
+          "description": "MinSlopeDeg is the minimum terrain slope in degrees [0, 90] where instances may spawn; omitted means 0.",
           "type": "number",
           "minimum": 0,
           "maximum": 90
         },
         "maxSlopeDeg": {
-          "description": "MaxSlopeDeg is the maximum terrain slope in degrees [0, 90] where instances may spawn; 0 with minSlopeDeg 0 allows all slopes.",
+          "description": "MaxSlopeDeg is the maximum terrain slope in degrees [0, 90] where instances may spawn; omitted means 90, and 0 keeps only flat ground.",
           "type": "number",
           "minimum": 0,
           "maximum": 90
         },
         "minHeight": {
-          "description": "MinHeight is the minimum world-space Y elevation where instances may spawn.",
+          "description": "MinHeight is the minimum world-space Y elevation where instances may spawn; omitted means no lower limit.",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
         "maxHeight": {
-          "description": "MaxHeight is the maximum world-space Y elevation where instances may spawn.",
+          "description": "MaxHeight is the maximum world-space Y elevation where instances may spawn; omitted means no upper limit, and 0 keeps only ground at or below 0.",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
