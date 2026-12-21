@@ -20,3 +20,11 @@ func PollWalkCount(w *Watcher) int64 {
 	}
 	return w.walkCount.Load()
 }
+
+// WaitStopped blocks until w's background poll goroutine has exited.
+func WaitStopped(w *Watcher) {
+	if w == nil {
+		return
+	}
+	<-w.doneCh
+}

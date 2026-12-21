@@ -420,6 +420,14 @@ func TestReloadCustomSizedAndSteppedAssets(t *testing.T) {
 	})
 	app.WaitUntil(time.Second, func() bool { return mgr.Group("world").Done() && mgr.Group("dlc").Done() })
 
+	// Capture initial memory tracker accounting before reloads.
+	worldBefore := tracker.GroupBytes("world")
+	totalBefore := tracker.TotalBytes()
+	wantMeshDelta := int64(len("MESH-v2-longer")-len("MESH-v1")) * 100
+	if worldBefore <= 0 || totalBefore <= 0 {
+		t.Fatalf("expected positive tracked memory before reload: world=%d total=%d", worldBefore, totalBefore)
+	}
+
 	var (
 		names                   []string
 		err                     error
@@ -465,6 +473,13 @@ func TestReloadCustomSizedAndSteppedAssets(t *testing.T) {
 	if rev != 3 {
 		t.Fatalf("Revision = %d, want 3", rev)
 	}
+	// Verify memory tracker reflects the exact sizedLoader delta (plus crate/albedo raw byte deltas = 0).
+	if got := tracker.GroupBytes("world"); got != worldBefore+wantMeshDelta {
+		t.Fatalf("tracker.GroupBytes(world) = %d, want %d (before=%d + delta=%d)", got, worldBefore+wantMeshDelta, worldBefore, wantMeshDelta)
+	}
+	if got := tracker.TotalBytes(); got != totalBefore+wantMeshDelta {
+		t.Fatalf("tracker.TotalBytes() = %d, want %d", got, totalBefore+wantMeshDelta)
+	}
 	mu.Lock()
 	gotReleased := slices.Clone(released)
 	mu.Unlock()
@@ -504,6 +519,9 @@ func TestReloadCustomSizedAndSteppedAssets(t *testing.T) {
 	mu.Unlock()
 	if afterCorrupt != 3 {
 		t.Fatalf("corrupt reloads invoked release hook (%d total, want 3)", afterCorrupt)
+	}
+	if got := tracker.TotalBytes(); got != totalBefore+wantMeshDelta {
+		t.Fatalf("corrupt reloads mutated tracker.TotalBytes() = %d, want %d", got, totalBefore+wantMeshDelta)
 	}
 }
 
@@ -622,5 +640,342 @@ func TestReloadSoundAsyncSwapCleanupAndErrorPreservation(t *testing.T) {
 	}
 	if rev != 2 {
 		t.Fatalf("Revision after ReloadGroup sound = %d, want 2", rev)
+	}
+}
+
+// TestReloadCancelMidCustomFetchReleasesUnusedValue exercises disposing a scope
+// while Manager.Reload is blocked inside an off-thread kindCustom loader, verifying
+// no data race and that the fetched value is released once the loader unblocks.
+func TestReloadCancelMidCustomFetchReleasesUnusedValue(t *testing.T) {
+	const modelURI = "asset:models/statue.glb"
+	fsys := fstest.MapFS{"models/statue.glb": {Data: []byte("v1")}}
+	var (
+		mu       sync.Mutex
+		released []string
+		calls    int
+	)
+	started := make(chan struct{})
+	unblock := make(chan struct{})
+
+	posted := make(chan func(), 64)
+	root := core.NewRoot(core.RootOptions{Post: func(fn func()) { posted <- fn }})
+	mgr := assets.NewManager(root, assets.WithFS(fsys))
+	mgr.Group("world").AddCustomLoader("statue", modelURI, func(_ context.Context, data []byte) (any, error) {
+		mu.Lock()
+		calls++
+		c := calls
+		mu.Unlock()
+		if c == 2 {
+			close(started)
+			<-unblock
+		}
+		return "statue:" + string(data), nil
+	}, func(v any) {
+		mu.Lock()
+		released = append(released, v.(string))
+		mu.Unlock()
+	})
+	done := false
+	mgr.LoadGroup("world", func(err error) {
+		if err != nil {
+			t.Errorf("LoadGroup: %v", err)
+		}
+		done = true
+	})
+	for !done {
+		(<-posted)()
+	}
+
+	reloadDone := make(chan error, 1)
+	go func() {
+		_, err := mgr.Reload(modelURI, []byte("v2"))
+		reloadDone <- err
+	}()
+	<-started
+
+	// Dispose the manager scope while the worker is blocked inside the custom loader.
+	root.Dispose()
+	select {
+	case err := <-reloadDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Reload after dispose = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Reload did not unblock after scope disposal")
+	}
+
+	// Unblock the worker; the abandoned v2 value must be released cleanly with no race.
+	close(unblock)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		hasV2 := slices.Contains(released, "statue:v2")
+		mu.Unlock()
+		if hasV2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			mu.Lock()
+			t.Fatalf("abandoned v2 custom value was not released; released=%v", released)
+			mu.Unlock()
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestReloadCustomReentrantReleaseAndPostSteppedGroupChange verifies that
+// g.custom is swapped before old.release runs (preventing double-release or nil-map
+// panics on re-entrant Release/Get) and that a stepped loader mutating the group
+// releases its newly produced value cleanly.
+func TestReloadCustomReentrantReleaseAndPostSteppedGroupChange(t *testing.T) {
+	const (
+		reentrantURI = "asset:data/reentrant.bin"
+		steppedURI   = "asset:data/stepped.ktx2"
+	)
+	fsys := fstest.MapFS{
+		"data/reentrant.bin": {Data: []byte("v1")},
+		"data/stepped.ktx2":  {Data: []byte("s1")},
+	}
+	var (
+		mgr             *assets.Manager
+		mu              sync.Mutex
+		released        []string
+		seenDuringClose any
+		triggerRelease  bool
+		stepRelease     bool
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = assets.NewManager(cx, assets.WithFS(fsys), assets.WithStepBudget(0))
+		mgr.Group("reentrant").AddCustom("item", reentrantURI, func(b []byte) (any, error) {
+			return "item:" + string(b), nil
+		}, func(v any) {
+			s := v.(string)
+			mu.Lock()
+			released = append(released, s)
+			mu.Unlock()
+			if triggerRelease && s == "item:v1" {
+				// Re-entrantly inspect the new value and release the group inside old.release.
+				seenDuringClose, _ = mgr.Get("item")
+				mgr.ReleaseGroup("reentrant")
+			}
+		})
+		mgr.Group("stepped").AddStepped("tex", steppedURI, func(_ context.Context, b []byte) (assets.Stepper, error) {
+			return &reloadTestStepper{steps: 1, val: "tex:" + string(b)}, nil
+		}, func(v any) {
+			mu.Lock()
+			released = append(released, v.(string))
+			mu.Unlock()
+		})
+		mgr.LoadGroup("reentrant", func(err error) {
+			if err != nil {
+				t.Errorf("LoadGroup(reentrant): %v", err)
+			}
+		})
+		mgr.LoadGroup("stepped", func(err error) {
+			if err != nil {
+				t.Errorf("LoadGroup(stepped): %v", err)
+			}
+		})
+		return core.View{}
+	})
+	app.WaitUntil(time.Second, func() bool {
+		return mgr.Group("reentrant").Done() && mgr.Group("stepped").Done()
+	})
+
+	// 1. Re-entrant Get + ReleaseGroup inside old.release sees v2 and releases v2 cleanly without double-releasing v1.
+	app.Post(func() {
+		triggerRelease = true
+		_, err := mgr.Reload(reentrantURI, []byte("v2"))
+		if err != nil {
+			t.Errorf("Reload(reentrant): %v", err)
+		}
+	})
+	app.Settle()
+	if seenDuringClose != "item:v2" {
+		t.Fatalf("Get during old.release = %v, want item:v2", seenDuringClose)
+	}
+	mu.Lock()
+	relCopy := slices.Clone(released)
+	mu.Unlock()
+	v1Count, v2Count := 0, 0
+	for _, r := range relCopy {
+		switch r {
+		case "item:v1":
+			v1Count++
+		case "item:v2":
+			v2Count++
+		}
+	}
+	if v1Count != 1 || v2Count != 1 {
+		t.Fatalf("release counts = v1:%d v2:%d (released=%v), want 1 each", v1Count, v2Count, relCopy)
+	}
+
+	// 2. Group released during steppedLoader execution must release the produced value and return an error.
+	var stepErr error
+	app.Post(func() {
+		mgr.Group("stepped").Release()
+		mgr.Group("stepped").AddStepped("tex", steppedURI, func(_ context.Context, b []byte) (assets.Stepper, error) {
+			if stepRelease {
+				mgr.ReleaseGroup("stepped")
+			}
+			return &reloadTestStepper{steps: 1, val: "tex:" + string(b)}, nil
+		}, func(v any) {
+			mu.Lock()
+			released = append(released, v.(string))
+			mu.Unlock()
+		})
+		mgr.LoadGroup("stepped", func(err error) {
+			if err != nil {
+				t.Errorf("reload stepped LoadGroup: %v", err)
+			}
+		})
+	})
+	app.WaitUntil(time.Second, func() bool { return mgr.Group("stepped").Done() })
+
+	app.Post(func() {
+		stepRelease = true
+		_, stepErr = mgr.Reload(steppedURI, []byte("s2"))
+	})
+	app.Settle()
+	if stepErr == nil || !strings.Contains(stepErr.Error(), "changed during the reload") {
+		t.Fatalf("Reload when steppedLoader released group = %v, want group changed error", stepErr)
+	}
+	mu.Lock()
+	hasS2Released := slices.Contains(released, "tex:s2")
+	mu.Unlock()
+	if !hasS2Released {
+		t.Fatalf("produced stepped value tex:s2 was not released after group change; released=%v", released)
+	}
+}
+
+// TestReloadSkipsNonLoadedGroups verifies Reload and ReloadAsset skip groups in
+// stateFailed or stateLoading rather than running loaders or discarding sounds.
+func TestReloadSkipsNonLoadedGroups(t *testing.T) {
+	const (
+		okURI   = "asset:data/ok.txt"
+		failURI = "asset:data/missing.txt"
+	)
+	var (
+		mgr       *assets.Manager
+		loadCalls int
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = assets.NewManager(cx, assets.WithRetry(0, 0), assets.WithReadAsset(func(_ context.Context, uri string) ([]byte, error) {
+			if uri == failURI {
+				return nil, errors.New("intentional missing file")
+			}
+			return []byte("ok-v1"), nil
+		}))
+		mgr.Group("broken").
+			AddCustom("ok", okURI, func(b []byte) (any, error) {
+				loadCalls++
+				return string(b), nil
+			}, nil).
+			AddBytes("bad", failURI)
+		mgr.LoadGroup("broken", nil)
+		return core.View{}
+	})
+	app.WaitUntil(time.Second, func() bool { return mgr.Group("broken").Err() != nil })
+
+	callsBefore := loadCalls
+	var (
+		names []string
+		items []assets.ReloadedAsset
+		err   error
+	)
+	app.Post(func() {
+		names, err = mgr.Reload(okURI, []byte("ok-v2"))
+		if err != nil {
+			return
+		}
+		items, err = mgr.ReloadAsset(context.Background(), "broken", "ok")
+	})
+	app.Settle()
+	if err != nil || len(names) != 0 || len(items) != 0 || loadCalls != callsBefore {
+		t.Fatalf("non-loaded group reload ran unexpectedly: names=%v items=%+v err=%v calls=%d->%d", names, items, err, callsBefore, loadCalls)
+	}
+}
+
+// TestReloadSoundStaleGenerationGuards covers overlapping rapid reloads,
+// ReleaseGroup while a sound decode is in flight, and spec replacement via AddSound.
+func TestReloadSoundStaleGenerationGuards(t *testing.T) {
+	var mgr *assets.Manager
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = assets.NewManager(cx)
+		mgr.Group("sfx").AddSound("click", audio.Source{URI: clickURI})
+		mgr.LoadGroup("sfx", func(err error) {
+			if err != nil {
+				t.Errorf("LoadGroup: %v", err)
+			}
+		})
+		return core.View{}
+	},
+		nsgotest.Environment(playsAudio),
+		func(a *nsgotest.App) {
+			a.AudioDurations = map[string]time.Duration{
+				clickURI: 100 * time.Millisecond,
+				"wav-v2": 200 * time.Millisecond,
+				"wav-v3": 350 * time.Millisecond,
+				"wav-v4": 450 * time.Millisecond,
+			}
+		},
+	)
+	app.WaitUntil(time.Second, func() bool { return mgr.Group("sfx").Done() })
+
+	// 1. Overlapping reloads in the same engine turn: v2 is superseded by v3.
+	var rev int
+	app.Post(func() {
+		_, _ = mgr.Reload(clickURI, []byte("wav-v2"))
+		_, _ = mgr.Reload(clickURI, []byte("wav-v3"))
+	})
+	app.Settle()
+	var snd *audio.Sound
+	app.Post(func() {
+		snd, _ = mgr.Sound("click")
+		rev = mgr.Revision()
+	})
+	app.Settle()
+	if snd == nil || snd.Duration() != 350*time.Millisecond || rev != 1 {
+		t.Fatalf("overlapping sound reload: snd=%v dur=%v rev=%d, want 350ms rev=1", snd, snd.Duration(), rev)
+	}
+
+	// 2. ReleaseGroup while sound reload is in flight must not resurrect the sound or bump Revision.
+	app.Post(func() {
+		_, _ = mgr.Reload(clickURI, []byte("wav-v4"))
+		mgr.ReleaseGroup("sfx")
+	})
+	app.Settle()
+	var ok bool
+	app.Post(func() {
+		snd, ok = mgr.Sound("click")
+		rev = mgr.Revision()
+	})
+	app.Settle()
+	if ok || snd != nil || rev != 1 {
+		t.Fatalf("in-flight sound reload resurrected released group: ok=%v snd=%v rev=%d", ok, snd, rev)
+	}
+
+	// 3. Re-loading and replacing the spec with AddSound while a reload is in flight invalidates soundReloadGen.
+	app.Post(func() {
+		mgr.LoadGroup("sfx", func(err error) {
+			if err != nil {
+				t.Errorf("reload sfx: %v", err)
+			}
+		})
+	})
+	app.WaitUntil(time.Second, func() bool { return mgr.Group("sfx").Done() })
+	app.Post(func() {
+		_, _ = mgr.Reload(clickURI, []byte("wav-v2"))
+		// Replacing the spec invokes releaseSpecValue, bumping soundReloadGen.
+		mgr.Group("sfx").AddSound("click", audio.Source{URI: clickURI})
+	})
+	app.Settle()
+	app.Post(func() {
+		snd, ok = mgr.Sound("click")
+		rev = mgr.Revision()
+	})
+	app.Settle()
+	if ok || snd != nil || rev != 1 {
+		t.Fatalf("in-flight sound reload resurrected replaced spec: ok=%v snd=%v rev=%d", ok, snd, rev)
 	}
 }

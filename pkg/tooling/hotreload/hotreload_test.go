@@ -5,6 +5,7 @@ package hotreload_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -556,21 +557,6 @@ func TestPollCoalescesMultiplePatternWatchesIntoSingleWalk(t *testing.T) {
 		return core.View{}
 	})
 
-	// Wait until one poll completes, then verify each poll tick does exactly ONE WalkDir across all 5 pattern watches.
-	clock.awaitPoll(app)
-	walksBefore := hotreload.PollWalkCount(w)
-	readsBefore := clock.reads.Load()
-	clock.awaitPoll(app)
-	walksAfter := hotreload.PollWalkCount(w)
-	readsAfter := clock.reads.Load()
-
-	// Each poll calls clock.now() once, so walk delta must be <= read delta (1 walk per poll, never 5 per poll).
-	walkDelta := walksAfter - walksBefore
-	readDelta := readsAfter - readsBefore
-	if walkDelta == 0 || walkDelta > readDelta {
-		t.Fatalf("expected 1 WalkDir per poll across 5 patterns; got walkDelta=%d for readDelta=%d polls", walkDelta, readDelta)
-	}
-
 	// Modifying files matching different patterns delivers to every matching pattern on the shared walk.
 	if err := os.WriteFile(filepath.Join(dir, "a.json"), []byte(`{"v":2}`), 0o644); err != nil {
 		t.Fatal(err)
@@ -586,6 +572,15 @@ func TestPollCoalescesMultiplePatternWatchesIntoSingleWalk(t *testing.T) {
 
 	// 3 specific pattern callbacks + 3 wildcard ("") callbacks = 6 deliveries.
 	app.WaitUntil(5*time.Second, func() bool { return totalCalls.Load() >= 6 })
+	// Stop the watcher and wait for its loop goroutine to exit so counters are quiescent.
+	w.Stop()
+	hotreload.WaitStopped(w)
+	const patternCount = 5
+	pollTicks := clock.reads.Load() - patternCount
+	walks := hotreload.PollWalkCount(w)
+	if walks == 0 || walks > pollTicks {
+		t.Fatalf("expected at most 1 WalkDir per poll across %d patterns; got walks=%d for pollTicks=%d", patternCount, walks, pollTicks)
+	}
 	if got, _ := jsonSeen.Load().(string); got != `a.json={"v":2}` {
 		t.Fatalf("jsonSeen = %q", got)
 	}
@@ -597,5 +592,86 @@ func TestPollCoalescesMultiplePatternWatchesIntoSingleWalk(t *testing.T) {
 	}
 	if allCount.Load() != 3 {
 		t.Fatalf("wildcard pattern deliveries = %d, want 3", allCount.Load())
+	}
+}
+
+func TestPollCoalescedHandlesDeleteRecreatePermissionErrorAndMissingRoot(t *testing.T) {
+	dir := t.TempDir()
+	jsonPath := filepath.Join(dir, "item.json")
+	yamlPath := filepath.Join(dir, "other.yaml")
+	if err := os.WriteFile(jsonPath, []byte(`{"k":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(yamlPath, []byte("a: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const debounce = 20 * time.Millisecond
+	clock := newWatchClock()
+	var (
+		jsonCount atomic.Int32
+		allCount  atomic.Int32
+		yamlSeen  atomic.Value
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		w := hotreload.NewWatcher(cx, dir,
+			hotreload.WithPollInterval(20*time.Millisecond),
+			hotreload.WithDebounce(debounce),
+			hotreload.WithClock(clock.now),
+		)
+		w.WatchPattern(".json", func(string, []byte) { jsonCount.Add(1) })
+		w.WatchPattern(".yaml", func(rel string, data []byte) { yamlSeen.Store(rel + "=" + string(data)) })
+		w.WatchPattern("", func(string, []byte) { allCount.Add(1) })
+		return core.View{}
+	})
+
+	// 1. Delete item.json, poll so unseen reset runs, then recreate with IDENTICAL bytes:
+	//    both .json and wildcard patterns must deliver the recreated file.
+	if err := os.Remove(jsonPath); err != nil {
+		t.Fatal(err)
+	}
+	clock.awaitPoll(app)
+	if err := os.WriteFile(jsonPath, []byte(`{"k":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clock.awaitPoll(app)
+	clock.advance(debounce)
+	app.WaitUntil(5*time.Second, func() bool { return jsonCount.Load() >= 1 && allCount.Load() >= 1 })
+
+	// 2. Unreadable file in the same directory must not block other matching patterns on the shared walk.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		secretPath := filepath.Join(dir, "unreadable.json")
+		if err := os.WriteFile(secretPath, []byte(`{"s":1}`), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(secretPath, 0o644) })
+		if err := os.WriteFile(yamlPath, []byte("a: 2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		clock.awaitPoll(app)
+		clock.advance(debounce)
+		app.WaitUntil(5*time.Second, func() bool {
+			v, _ := yamlSeen.Load().(string)
+			return v == "other.yaml=a: 2\n"
+		})
+	}
+
+	// 3. Watching a missing root directory does not panic across polls.
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+	missingClock := newWatchClock()
+	var missingWatcher *hotreload.Watcher
+	appMissing := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		missingWatcher = hotreload.NewWatcher(cx, missingDir,
+			hotreload.WithPollInterval(20*time.Millisecond),
+			hotreload.WithDebounce(debounce),
+			hotreload.WithClock(missingClock.now),
+		)
+		missingWatcher.WatchPattern(".json", func(string, []byte) {})
+		missingWatcher.WatchPattern(".yaml", func(string, []byte) {})
+		return core.View{}
+	})
+	missingClock.awaitPoll(appMissing)
+	if hotreload.PollWalkCount(missingWatcher) == 0 {
+		t.Fatal("expected watcher on missing root to complete at least one walk without panicking")
 	}
 }
