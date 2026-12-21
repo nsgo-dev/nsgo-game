@@ -95,8 +95,10 @@ type renderPassEncoder interface {
 
 // viewport3DRenderer draws the editor's 3D build (Scene3D) on a gpu.Device with scenemodel.Renderer: the sky, then the geometry. It uploads the geometry again only when the build changes, and records a frame only when the editor, the size or the build changed since the last one it recorded. Use it from the engine goroutine, like the device.
 type viewport3DRenderer struct {
-	ed  *Editor
-	dev *gpu.Device
+	ed     *Editor
+	dev    *gpu.Device
+	pane   int
+	closed bool
 
 	sky      *render3d.SkyboxPipeline
 	skyCube  *render3d.GPUCubemap
@@ -119,18 +121,27 @@ type viewport3DRenderer struct {
 	failErr error
 }
 
-// viewport3DFrame is what decides a frame's pixels: the editor's revision, the surface's size and the build's generation.
+// viewport3DFrame is what decides a frame's pixels: the editor's revision, the surface's size, the build's generation, and the pane's camera.
 type viewport3DFrame struct {
 	rev  uint64
 	w, h int
 	gen  uint64
+	cam  OrbitCamera3D
 }
 
 // newViewport3DRenderer creates the sky on dev; the scene's geometry uploads on the first render.
 func newViewport3DRenderer(ed *Editor, dev *gpu.Device) (*viewport3DRenderer, error) {
-	r := &viewport3DRenderer{ed: ed, dev: dev}
+	return newViewport3DPaneRenderer(ed, dev, 0)
+}
+
+func newViewport3DPaneRenderer(ed *Editor, dev *gpu.Device, pane int) (*viewport3DRenderer, error) {
+	r := &viewport3DRenderer{ed: ed, dev: dev, pane: pane}
+	if ed != nil {
+		ed.gpuRenderers3D++
+	}
 	var err error
 	if r.sky, err = render3d.NewSkyboxPipeline(nil, dev, render3d.SkyboxPipelineDesc{Label: "editor.viewport3d.sky", DepthFormat: viewport3DDepthFormat}); err != nil {
+		_ = r.close()
 		return nil, fmt.Errorf("editor: 3D viewport sky: %w", err)
 	}
 	cube, err := render3d.GradientSkyCubemap(skyZenith3D, skyHorizon3D, skyGround3D, 16)
@@ -151,7 +162,7 @@ func newViewport3DRenderer(ed *Editor, dev *gpu.Device) (*viewport3DRenderer, er
 func (r *viewport3DRenderer) render(enc renderPassEncoder, w, h int) (bool, error) {
 	ed := r.ed
 	s := ed.scene3D()
-	frame := viewport3DFrame{rev: ed.revision, w: w, h: h, gen: s.gen}
+	frame := viewport3DFrame{rev: ed.revision, w: w, h: h, gen: s.gen, cam: ed.Viewport3DPaneCamera(r.pane)}
 	if r.failErr != nil && frame == r.failed {
 		return false, r.failErr
 	}
@@ -174,7 +185,7 @@ func (r *viewport3DRenderer) render(enc renderPassEncoder, w, h int) (bool, erro
 		}
 		r.scene, r.gen = scene, s.gen
 	}
-	cam := ed.EffectiveCamera3D(float32(w), float32(h))
+	cam := ed.effectiveCamera3DForPane(r.pane, float32(w), float32(h))
 	useSceneLighting := ed.Lights3D == nil && s.built != nil && s.built.HasSceneLighting()
 	lights, defaultSky := DefaultLights3D(), true
 	if ed.Lights3D != nil {
@@ -310,6 +321,12 @@ func (r *viewport3DRenderer) close() error {
 	if r == nil {
 		return nil
 	}
+	if !r.closed {
+		r.closed = true
+		if r.ed != nil && r.ed.gpuRenderers3D > 0 {
+			r.ed.gpuRenderers3D--
+		}
+	}
 	var err error
 	if r.ssrRT != nil {
 		err = errors.Join(err, r.ssrRT.Close())
@@ -341,15 +358,19 @@ func (r *viewport3DRenderer) close() error {
 
 // viewport3DView is the 3D viewport's GPU view: it draws the scene's geometry with a viewport3DRenderer and shows overlay, the canvas of grid, boxes and gizmo, over it. On a target without GPU support it is a plain view holding overlay, which then draws the whole wireframe view.
 func viewport3DView(cx *core.Scope, ed *Editor, overlay core.Node) core.Node {
+	return viewport3DPaneGPUView(cx, ed, 0, "editor-viewport-3d", overlay)
+}
+
+func viewport3DPaneGPUView(cx *core.Scope, ed *Editor, pane int, testID string, overlay core.Node) core.Node {
 	var r *viewport3DRenderer
 	drop := func(err error) {
 		_ = r.close()
 		r = nil
-		ed.setViewport3DGPU(false, err)
+		ed.setViewport3DPaneGPU(pane, false, err)
 	}
 	cx.Cleanup(func() { drop(nil) })
 	return gpu.View(cx, gpu.ViewProps{
-		TestID:      "editor-viewport-3d",
+		TestID:      testID,
 		Label:       "3D Scene Viewport",
 		DepthFormat: viewport3DDepthFormat,
 		Style:       core.Style{FlexGrow: 1},
@@ -357,7 +378,7 @@ func viewport3DView(cx *core.Scope, ed *Editor, overlay core.Node) core.Node {
 		OnReady: func(dev *gpu.Device) {
 			_ = r.close()
 			var err error
-			if r, err = newViewport3DRenderer(ed, dev); err != nil {
+			if r, err = newViewport3DPaneRenderer(ed, dev, pane); err != nil {
 				drop(err)
 			}
 		},
@@ -371,7 +392,7 @@ func viewport3DView(cx *core.Scope, ed *Editor, overlay core.Node) core.Node {
 			drew, err := r.render(f, w, h)
 			if err != nil {
 				before := ed.revision
-				ed.setViewport3DGPU(false, err)
+				ed.setViewport3DPaneGPU(pane, false, err)
 				if ed.revision == before+1 {
 					// Reporting the error changes nothing the failed frame would draw, so it does not count as a change to try the frame again for.
 					r.failed.rev = ed.revision
@@ -380,8 +401,8 @@ func viewport3DView(cx *core.Scope, ed *Editor, overlay core.Node) core.Node {
 			}
 			if drew {
 				before := ed.revision
-				ed.setViewport3DGPU(true, nil)
-				if ed.revision == before && ed.ShowRenderStats && (ed.vp3d.gpuStatsValid != prevStatsValid ||
+				ed.setViewport3DPaneGPU(pane, true, nil)
+				if ed.revision == before && pane == 0 && ed.ShowRenderStats && (ed.vp3d.gpuStatsValid != prevStatsValid ||
 					ed.vp3d.gpuStats.TotalDrawCalls != prevStats.TotalDrawCalls ||
 					ed.vp3d.gpuStats.VisibleItems != prevStats.VisibleItems ||
 					ed.vp3d.gpuStats.TotalItems != prevStats.TotalItems ||
@@ -405,7 +426,7 @@ func viewport3DView(cx *core.Scope, ed *Editor, overlay core.Node) core.Node {
 				drop(nil)
 				return
 			}
-			ed.setViewport3DGPU(ed.gpu3D, err)
+			ed.setViewport3DPaneGPU(pane, ed.paneOnGPU3D(pane), err)
 		},
 	})
 }

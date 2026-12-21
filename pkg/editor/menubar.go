@@ -104,6 +104,9 @@ func (e *Editor) ApplicationMenu() []desktop.MenuItem {
 			cmdItem(CmdGroup, e.T("menu.group"), false),
 			cmdItem(CmdUngroup, e.T("menu.ungroup"), false),
 			sep,
+			cmdItem(CmdDropToGround3D, e.T("cmd.dropToGround3d.label"), false),
+			cmdItem(CmdDropToGroundAlign3D, e.T("cmd.dropToGroundAlign3d.label"), false),
+			sep,
 			cmdItem(CmdRevertOverrides, e.T("menu.revertOverrides"), false),
 			cmdItem(CmdApplyOverridesToSource, e.T("menu.applyOverridesToSource"), false),
 			cmdItem(CmdMakeInstanceLocal, e.T("menu.makeInstanceLocal"), false),
@@ -176,6 +179,10 @@ func (e *Editor) ApplicationMenu() []desktop.MenuItem {
 		cmdItem(CmdGizmoCollider, e.T("menu.collider"), true),
 		sep,
 		cmdItem(CmdGizmoSpace3D, e.T("cmd.gizmoSpace3d.label"), false),
+		sep,
+		cmdItem(CmdGizmoPivotMedian3D, e.T("cmd.gizmoPivotMedian3d.label"), true),
+		cmdItem(CmdGizmoPivotIndividual3D, e.T("cmd.gizmoPivotIndividual3d.label"), true),
+		cmdItem(CmdGizmoPivotActive3D, e.T("cmd.gizmoPivotActive3d.label"), true),
 	}
 
 	// View > 3D Shading submenu
@@ -260,6 +267,7 @@ func (e *Editor) ApplicationMenu() []desktop.MenuItem {
 			cmdItem(CmdView2D, e.T("menu.view2d"), true),
 			cmdItem(CmdView3D, e.T("menu.view3d"), true),
 			cmdItem(CmdView3DCamera, e.T("menu.view3dCamera"), false),
+			cmdItem(CmdViewport3DLayout, e.T("cmd.viewport3dLayout.label"), false),
 			cmdItem(CmdEnvironmentPanel, e.T("menu.environmentPanel"), false),
 			cmdItem(CmdBakeExport3D, e.T("menu.bakeExport3d"), false),
 			cmdItem(CmdFrameSelection, e.T("menu.frameSelection"), false),
@@ -301,6 +309,7 @@ func (e *Editor) ApplicationMenu() []desktop.MenuItem {
 			cmdItem(CmdToggleSnapPixel, e.T("menu.toggleSnapPixel"), false),
 			cmdItem(CmdToggleSnapRotation, e.T("menu.toggleSnapRotation"), false),
 			cmdItem(CmdToggleSnapScale, e.T("menu.toggleSnapScale"), false),
+			cmdItem(CmdToggleSnapVertex, e.T("cmd.toggleSnapVertex.label"), false),
 			cmdItem(CmdSnapSettings, e.T("menu.snapSettings"), false),
 			sep,
 			{Label: e.T("menu.tools"), Items: toolItems},
@@ -489,7 +498,7 @@ func (e *Editor) bindApplicationMenu(cx *core.Scope, rev *core.Signal[uint64]) {
 			e.TerrainOpen(),
 			e.RigOpen(),
 		)
-		fmt.Fprintf(&b, "|%v", e.BakeExport3DOpen())
+		fmt.Fprintf(&b, "|%v|%v|%d|%d", e.BakeExport3DOpen(), e.SnapVertex, e.GizmoPivot3D, e.Viewport3DLayout())
 		for _, info := range e.Panels() {
 			b.WriteByte('|')
 			b.WriteString(info.Key)

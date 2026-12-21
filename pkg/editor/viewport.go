@@ -1556,6 +1556,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 	shiftHeld := func() bool { return core.Untracked(cx, func() bool { return core.KeyHeld(cx, "shift") }) }
 	modHeld := func() bool { return core.Untracked(cx, func() bool { return core.KeyHeld(cx, "mod") }) }
 	altHeld := func() bool { return core.Untracked(cx, func() bool { return core.KeyHeld(cx, "alt") }) }
+	vHeld := func() bool { return core.Untracked(cx, func() bool { return core.KeyHeld(cx, "v") }) }
 	snapInvertHeld := func() bool {
 		return core.Untracked(cx, func() bool { return core.KeyHeld(cx, "ctrl") || core.KeyHeld(cx, "mod") })
 	}
@@ -1564,6 +1565,8 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 	g.snapInvert = snapInvertHeld
 	g3.scope = cx
 	g3.snapInvert = snapInvertHeld
+	g3.modHeld = modHeld
+	g3.vHeld = vHeld
 	in2D := func() bool { return ed.ViewMode == ViewMode2D && !ed.Playing() }
 	in3DGridMap := func() bool { return ed.ViewMode == ViewMode3D && ed.GridMapTool() != GridMapToolNone && !ed.Playing() }
 	// strokeTookPress says the tile or GridMap stroke that a pointer drew has ended, so the press its button or finger completes, which may come after it, edits nothing more. Every pointer-down clears it, so a stroke that no press followed, such as a drag the frame's pan took or a right-button drag, cannot swallow the next click.
@@ -1832,7 +1835,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 					_, strokeActive := ed.TileStrokeActive()
 					selVisible := ed.ViewMode == ViewMode2D && isTileTool(ed.Tool) && ed.hasTileSel
 					navPreview := ed.Tool == ToolNavTestPath && (ed.nav2D.preview.HasStart || ed.nav2D.preview.HasEnd)
-					activeOp := ed.Dragging2D() != Handle2DNone || ed.MarqueeActive() || ed.AssetDragActive() || ed.DraggingGizmo3D() || ed.DraggingHandle3D() || ed.DraggingComponentGizmo3D() || ed.PluginDragging3D() || ed.DraggingShape2D() || ed.PluginDragging2D() || ed.cameraDrag.active || ed.cameraBoundsDrag.active || ed.roomDrag.active || ed.SketchDragging() || gmActive || (ed.terrain != nil && ed.terrain.stroke != nil) || strokeActive || selVisible || navPreview
+					activeOp := ed.Dragging2D() != Handle2DNone || ed.MarqueeActive() || ed.Marquee3DActive() || ed.VertexSnapDragging3D() || ed.AssetDragActive() || ed.DraggingGizmo3D() || ed.DraggingHandle3D() || ed.DraggingComponentGizmo3D() || ed.PluginDragging3D() || ed.DraggingShape2D() || ed.PluginDragging2D() || ed.cameraDrag.active || ed.cameraBoundsDrag.active || ed.roomDrag.active || ed.SketchDragging() || gmActive || (ed.terrain != nil && ed.terrain.stroke != nil) || strokeActive || selVisible || navPreview
 					return activeOp || ed.SketchActive() || (!ed.Playing() && ed.SelectionCount() > 0)
 				},
 				Then: func(cx *core.Scope) core.Node {
@@ -1853,7 +1856,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 						_, strokeActive := ed.TileStrokeActive()
 						selVisible := ed.ViewMode == ViewMode2D && isTileTool(ed.Tool) && ed.hasTileSel
 						navPreview := ed.Tool == ToolNavTestPath && (ed.nav2D.preview.HasStart || ed.nav2D.preview.HasEnd)
-						activeOp := ed.Dragging2D() != Handle2DNone || ed.MarqueeActive() || ed.AssetDragActive() || ed.DraggingGizmo3D() || ed.DraggingHandle3D() || ed.DraggingComponentGizmo3D() || ed.PluginDragging3D() || ed.DraggingShape2D() || ed.PluginDragging2D() || ed.cameraDrag.active || ed.cameraBoundsDrag.active || ed.roomDrag.active || gmActive || (ed.terrain != nil && ed.terrain.stroke != nil) || strokeActive || selVisible
+						activeOp := ed.Dragging2D() != Handle2DNone || ed.MarqueeActive() || ed.Marquee3DActive() || ed.VertexSnapDragging3D() || ed.AssetDragActive() || ed.DraggingGizmo3D() || ed.DraggingHandle3D() || ed.DraggingComponentGizmo3D() || ed.PluginDragging3D() || ed.DraggingShape2D() || ed.PluginDragging2D() || ed.cameraDrag.active || ed.cameraBoundsDrag.active || ed.roomDrag.active || gmActive || (ed.terrain != nil && ed.terrain.stroke != nil) || strokeActive || selVisible
 						if activeOp {
 							ed.CancelPluginDrag2D()
 							ed.CancelShapeDrag2D()
@@ -1868,6 +1871,8 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 							}
 							ed.CancelDrag2D()
 							ed.CancelMarquee2D()
+							ed.CancelMarquee3D()
+							ed.CancelVertexSnapDrag3D()
 							ed.CancelGizmoDrag3D()
 							ed.CancelCameraDrag()
 							ed.CancelGridMapStroke()
@@ -1956,6 +1961,9 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 					Style:      core.Style{FlexGrow: 1},
 					OnFileDrop: func(uris []string) { ed.dropModelFiles(uris) },
 					OnWheel: func(ev core.WheelEvent) {
+						if ed.ViewMode == ViewMode3D && ed.Viewport3DLayout() != Viewport3DLayoutSingle {
+							return
+						}
 						if ed.remoteFreeCam3DActive() {
 							g3.wheel(ed, ev)
 							return
@@ -1971,6 +1979,9 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 						g.wheel(ed, ev)
 					},
 					OnPinch: func(ev core.GestureEvent) {
+						if ed.ViewMode == ViewMode3D && ed.Viewport3DLayout() != Viewport3DLayoutSingle {
+							return
+						}
 						if ed.remoteFreeCam2DActive() {
 							g.pinch(ed, ev)
 							return
@@ -1984,6 +1995,9 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 					},
 					OnPointerDelta: func(dx, dy float64) { g3.pointerDelta(ed, dx, dy) },
 					OnMouseDown: func(ev core.MouseButtonEvent) {
+						if ed.ViewMode == ViewMode3D && ed.Viewport3DLayout() != Viewport3DLayoutSingle {
+							return
+						}
 						if !isFiniteCoord(float32(ev.Position.X), float32(ev.Position.Y)) {
 							return
 						}
@@ -2078,6 +2092,9 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 						}
 					},
 					OnMouseMove: func(ev core.MouseEvent) {
+						if ed.ViewMode == ViewMode3D && ed.Viewport3DLayout() != Viewport3DLayoutSingle {
+							return
+						}
 						lastPointer, lastPointerMode, hasPointer = ev.Position, ed.ViewMode, true
 						if g3.fly && ed.RemoteFlying3D() {
 							g3.mouseMove(ed, ev)
@@ -2187,6 +2204,9 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 						g.middleLast = ev.Position
 					},
 					OnMouseUp: func(ev core.MouseButtonEvent) {
+						if ed.ViewMode == ViewMode3D && ed.Viewport3DLayout() != Viewport3DLayoutSingle {
+							return
+						}
 						// A pan or flight that began in 3D ends whatever the view is now.
 						g3.mouseUp(ed, ev)
 						if ed.ViewMode == ViewMode3D {
@@ -2244,6 +2264,9 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 						ed.ClearTerrainHover()
 					},
 					OnTouch: func(ev core.TouchEvent) {
+						if ed.ViewMode == ViewMode3D && ed.Viewport3DLayout() != Viewport3DLayoutSingle {
+							return
+						}
 						if ed.ViewMode != ViewMode3D {
 							g.touch(ed, ev)
 							switch ev.Phase {
@@ -2264,6 +2287,9 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 						g3.touch(ed, ev)
 					},
 					OnPan: func(ev core.PanEvent) {
+						if ed.ViewMode == ViewMode3D && ed.Viewport3DLayout() != Viewport3DLayoutSingle {
+							return
+						}
 						if ed.remoteFreeCam2DActive() || ed.ViewMode != ViewMode3D {
 							g.pan(ed, ev, spaceHeld, shiftHeld, modHeld, altHeld)
 							return
@@ -2284,19 +2310,29 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 							},
 							// In 3D the canvas draws its overlays over the GPU view that draws the scene's geometry, or the whole wireframe view where the target has no GPU.
 							Then: func(cx *core.Scope) core.Node {
-								return viewport3DView(cx, ed, core.View{
-									Style: core.Style{FlexGrow: 1},
-									Children: append([]core.Node{
-										canvas,
-										viewport3DErrorView(cx, ed, rev),
-										core.Show{
-											When: func() bool {
-												_ = rev.Get()
-												return ed.Flying3D() || ed.RemoteFlying3D()
-											},
-											Then: func(cx *core.Scope) core.Node { return flyView3D(cx, ed) },
-										},
-									}, viewport3DOverlay(cx, ed, rev)...),
+								layoutMemo := core.NewMemo(cx, func() Viewport3DLayout {
+									_ = rev.Get()
+									return ed.Viewport3DLayout()
+								})
+								return core.Dynamic(func(cx *core.Scope) core.Node {
+									layout := layoutMemo.Get()
+									if layout == Viewport3DLayoutSingle {
+										return viewport3DView(cx, ed, core.View{
+											Style: core.Style{FlexGrow: 1},
+											Children: append([]core.Node{
+												canvas,
+												viewport3DErrorView(cx, ed, rev),
+												core.Show{
+													When: func() bool {
+														_ = rev.Get()
+														return ed.Flying3D() || ed.RemoteFlying3D()
+													},
+													Then: func(cx *core.Scope) core.Node { return flyView3D(cx, ed) },
+												},
+											}, viewport3DOverlay(cx, ed, rev)...),
+										})
+									}
+									return viewport3DMultiPaneView(cx, ed, rev, tileAnimRev, agentPulseRev, overlayAnimRev, layout, shiftHeld, modHeld, altHeld, vHeld, snapInvertHeld)
 								})
 							},
 							Else: func(cx *core.Scope) core.Node {

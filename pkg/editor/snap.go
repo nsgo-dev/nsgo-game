@@ -39,6 +39,8 @@ type SnapSettings struct {
 	Scale bool `yaml:"scale,omitempty"`
 	// ScaleStep is the scale snap step (defaults to 0.25 when <= 0).
 	ScaleStep float32 `yaml:"scaleStep,omitempty"`
+	// Vertex snaps 3D translate and vertex-snap drags onto target mesh vertices or AABB corners.
+	Vertex bool `yaml:"vertex,omitempty"`
 	// ShowGrid draws a 2D grid overlay at the active snap step in the 2D edit viewport, following View2D.
 	ShowGrid bool `yaml:"showGrid,omitempty"`
 }
@@ -73,6 +75,7 @@ func (s SnapSettings) normalizedForViewState() *SnapSettings {
 		Pixel:    s.Pixel,
 		Rotation: s.Rotation,
 		Scale:    s.Scale,
+		Vertex:   s.Vertex,
 		ShowGrid: s.ShowGrid,
 	}
 	if isFiniteFloat32(s.GridSize) && s.GridSize > 0 {
@@ -103,6 +106,7 @@ func (e *Editor) SnapSettings() SnapSettings {
 		RotationStepDeg: e.EffectiveRotationSnapDeg(),
 		Scale:           e.SnapScale,
 		ScaleStep:       e.EffectiveScaleSnapStep(),
+		Vertex:          e.SnapVertex,
 		ShowGrid:        e.ShowGrid,
 	}
 }
@@ -129,6 +133,7 @@ func (e *Editor) SetSnapSettings(s SnapSettings) bool {
 		e.RotationSnapDeg == rotStep &&
 		e.SnapScale == s.Scale &&
 		e.ScaleSnapStep == scaleStep &&
+		e.SnapVertex == s.Vertex &&
 		e.ShowGrid == s.ShowGrid {
 		return true
 	}
@@ -139,6 +144,7 @@ func (e *Editor) SetSnapSettings(s SnapSettings) bool {
 	e.RotationSnapDeg = rotStep
 	e.SnapScale = s.Scale
 	e.ScaleSnapStep = scaleStep
+	e.SnapVertex = s.Vertex
 	e.ShowGrid = s.ShowGrid
 	e.persistSnapToSettings()
 	e.notify()
@@ -155,6 +161,7 @@ func (e *Editor) applyViewStateSnap(s *SnapSettings) {
 		e.RotationSnapDeg = def.RotationStepDeg
 		e.SnapScale = def.Scale
 		e.ScaleSnapStep = def.ScaleStep
+		e.SnapVertex = def.Vertex
 		e.ShowGrid = def.ShowGrid
 		return
 	}
@@ -173,6 +180,7 @@ func (e *Editor) applyViewStateSnap(s *SnapSettings) {
 	} else {
 		e.ScaleSnapStep = defaultScaleStep
 	}
+	e.SnapVertex = s.Vertex
 	e.ShowGrid = s.ShowGrid
 }
 
@@ -845,6 +853,17 @@ func snapSettingsPopover(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], t
 						},
 					},
 				},
+			},
+			ui.Checkbox{
+				TestID:   "snap-vertex-toggle",
+				Text:     ed.T("snap.vertex"),
+				Label:    ed.T("snap.vertex"),
+				Disabled: disabled,
+				Checked: func() bool {
+					_ = rev.Get()
+					return ed.SnapVertex
+				},
+				OnChange: ed.SetSnapVertex,
 			},
 			core.Text{
 				Content: ed.T("snap.modifierHint"),

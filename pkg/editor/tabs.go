@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -67,6 +68,7 @@ type sceneTab struct {
 	view2DFree           bool
 	camera3D             OrbitCamera3D
 	lookThroughCamera3D  bool
+	cameraBookmarks3D    map[int]OrbitCamera3D
 	hidden               map[string]bool
 	locked               map[string]bool
 	layerLocked          map[string]bool
@@ -175,6 +177,7 @@ func (e *Editor) syncActiveTab() {
 	t.view2DFree = e.view2DFree
 	t.camera3D = e.Camera3D
 	t.lookThroughCamera3D = e.lookThroughCamera3D
+	t.cameraBookmarks3D = maps.Clone(e.cameraBookmarks3D)
 	t.hidden = e.hidden
 	t.locked = e.locked
 	t.layerLocked = e.layerLocked
@@ -248,6 +251,7 @@ func (e *Editor) loadActiveTab() {
 	e.view2DFree = t.view2DFree
 	e.Camera3D = t.camera3D
 	e.lookThroughCamera3D = t.lookThroughCamera3D
+	e.cameraBookmarks3D = maps.Clone(t.cameraBookmarks3D)
 	e.hidden = t.hidden
 	e.locked = t.locked
 	e.layerLocked = t.layerLocked
@@ -297,6 +301,8 @@ func (e *Editor) cancelTransientInteraction() {
 	e.CancelSketchDrag()
 	e.cancelBackgroundPreview()
 	e.CancelGizmoDrag3D()
+	e.CancelVertexSnapDrag3D()
+	e.CancelMarquee3D()
 	e.CancelHandleDrag3D()
 	e.CancelComponentGizmoDrag3D()
 	e.CancelPluginDrag3D()

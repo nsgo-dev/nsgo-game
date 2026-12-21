@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -45,6 +46,8 @@ type viewport3DGestures struct {
 	pinchLast     float32
 	suppressPress bool
 	snapInvert    func() bool
+	modHeld       func() bool
+	vHeld         func() bool
 }
 
 // mouseEventModifiers combines the modifiers carried on a mouse button event with live held keys from cx.
@@ -60,13 +63,16 @@ func mouseEventModifiers(cx *core.Scope, mods core.Modifiers) core.Modifiers {
 	}
 }
 
-func (g *viewport3DGestures) primaryModifiers(shiftHeld, altHeld func() bool) core.Modifiers {
+func (g *viewport3DGestures) primaryModifiers(shiftHeld, modHeld, altHeld func() bool) core.Modifiers {
 	var mods core.Modifiers
 	if g.hasLeftMods {
 		mods = g.leftMods
 	}
 	if shiftHeld != nil && shiftHeld() {
 		mods.Shift = true
+	}
+	if modHeld != nil && modHeld() {
+		mods.Platform = true
 	}
 	if altHeld != nil && altHeld() {
 		mods.Alt = true
@@ -289,6 +295,8 @@ func (g *viewport3DGestures) touch(ed *Editor, ev core.TouchEvent) {
 		if ev.Phase == core.TouchCancel {
 			g.hasLeftMods = false
 			ed.CancelGizmoDrag3D()
+			ed.CancelVertexSnapDrag3D()
+			ed.CancelMarquee3D()
 			ed.CancelComponentGizmoDrag3D()
 			ed.CancelPluginDrag3D()
 		}
@@ -305,6 +313,8 @@ func (g *viewport3DGestures) touch(ed *Editor, ev core.TouchEvent) {
 		g.hasPress = false
 		g.hasLeftMods = false
 		ed.CancelGizmoDrag3D()
+		ed.CancelVertexSnapDrag3D()
+		ed.CancelMarquee3D()
 		ed.CancelComponentGizmoDrag3D()
 		ed.CancelPluginDrag3D()
 		if g.began {
@@ -342,7 +352,7 @@ func (g *viewport3DGestures) pan(ed *Editor, ev core.PanEvent, shiftHeld, altHel
 			g.began = false
 			return
 		}
-		mods := g.primaryModifiers(shiftHeld, altHeld)
+		mods := g.primaryModifiers(shiftHeld, g.modHeld, altHeld)
 		action := ed.Navigation3D().Resolve(Navigation3DInputPrimaryDrag, mods)
 		allowTools := action == Navigation3DActionNone || (!mods.Shift && !mods.Alt)
 		g.began = g.hasPress
@@ -356,9 +366,10 @@ func (g *viewport3DGestures) pan(ed *Editor, ev core.PanEvent, shiftHeld, altHel
 		}
 		if g.began {
 			invert := g.snapInvert != nil && g.snapInvert()
+			vertexHold := g.vHeld != nil && g.vHeld()
 			var started bool
 			ed.withSnapInvert(invert, func() {
-				started = ed.beginViewport3DDragAction(float32(g.pressPos.X), float32(g.pressPos.Y), cw, ch, action, allowTools)
+				started = ed.beginViewport3DDragWithModifiers(float32(g.pressPos.X), float32(g.pressPos.Y), cw, ch, action, allowTools, mods, vertexHold)
 			})
 			g.began = started
 			return
@@ -394,7 +405,7 @@ func (g *viewport3DGestures) pan(ed *Editor, ev core.PanEvent, shiftHeld, altHel
 		}
 	case core.GestureEnded:
 		if g.began {
-			if ed.PluginDragging3D() || ed.DraggingComponentGizmo3D() || ed.DraggingGizmo3D() || ed.ActiveHandle3D() != Handle3DNone {
+			if ed.PluginDragging3D() || ed.DraggingComponentGizmo3D() || ed.DraggingGizmo3D() || ed.ActiveHandle3D() != Handle3DNone || ed.Marquee3DActive() || ed.VertexSnapDragging3D() {
 				g.suppressPress = true
 			}
 			invert := g.snapInvert != nil && g.snapInvert()
@@ -820,6 +831,163 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 		BorderColor:  p.LineRaised,
 	}
 
+	layoutMenu := ui.Menu{
+		TestID: "view3d-layout",
+		Label:  ed.T("viewport3d.layoutMenuLabel"),
+		Face: core.View{
+			Style: core.Style{
+				Width:          core.Pt(28),
+				Height:         core.Pt(28),
+				CornerRadius:   6,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifyCenter,
+				Hover:          &core.Style{Background: p.LineRaised},
+				FocusVisible:   focusRing,
+			},
+			Children: []core.Node{
+				core.Icon{
+					SVG: lucide.LayoutGrid(),
+					StyleFunc: func() core.Style {
+						_ = rev.Get()
+						col := p.TextMuted
+						if ed.Viewport3DLayout() != Viewport3DLayoutSingle {
+							col = p.Accent.Fg
+						}
+						return core.Style{
+							Width:  core.Pt(13),
+							Height: core.Pt(13),
+							Color:  col,
+						}
+					},
+				},
+			},
+		},
+		Children: []core.Node{
+			ui.MenuItem{
+				TestID:   "view3d-layout-single",
+				Text:     ed.T("viewport3d.layoutSingle"),
+				OnSelect: func() { ed.SetViewport3DLayout(Viewport3DLayoutSingle) },
+			},
+			ui.MenuItem{
+				TestID:   "view3d-layout-split",
+				Text:     ed.T("viewport3d.layoutSplit"),
+				OnSelect: func() { ed.SetViewport3DLayout(Viewport3DLayoutSplit) },
+			},
+			ui.MenuItem{
+				TestID:   "view3d-layout-quad",
+				Text:     ed.T("viewport3d.layoutQuad"),
+				OnSelect: func() { ed.SetViewport3DLayout(Viewport3DLayoutQuad) },
+			},
+		},
+	}
+
+	bookmarkItems := make([]core.Node, 0, CameraBookmark3DCount*2+1)
+	for slot := 1; slot <= CameraBookmark3DCount; slot++ {
+		s := slot
+		bookmarkItems = append(bookmarkItems, ui.MenuItem{
+			TestID: fmt.Sprintf("view3d-bookmark-recall-%d", s),
+			Text:   ed.T("viewport3d.bookmarkRecallSlot", l10n.Param("slot", fmt.Sprintf("%d", s))),
+			Disabled: func() bool {
+				_ = rev.Get()
+				_, ok := ed.CameraBookmark3D(s)
+				return !ok
+			},
+			OnSelect: func() { ed.RecallCameraBookmark3D(s) },
+		})
+	}
+	bookmarkItems = append(bookmarkItems, ui.MenuSeparator{})
+	for slot := 1; slot <= CameraBookmark3DCount; slot++ {
+		s := slot
+		bookmarkItems = append(bookmarkItems, ui.MenuItem{
+			TestID:   fmt.Sprintf("view3d-bookmark-save-%d", s),
+			Text:     ed.T("viewport3d.bookmarkSaveSlot", l10n.Param("slot", fmt.Sprintf("%d", s))),
+			OnSelect: func() { ed.SaveCameraBookmark3D(s) },
+		})
+	}
+	bookmarksMenu := ui.Menu{
+		TestID: "view3d-bookmarks",
+		Label:  ed.T("viewport3d.bookmarksMenuLabel"),
+		Face: core.View{
+			Style: core.Style{
+				Width:          core.Pt(28),
+				Height:         core.Pt(28),
+				CornerRadius:   6,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifyCenter,
+				Hover:          &core.Style{Background: p.LineRaised},
+				FocusVisible:   focusRing,
+			},
+			Children: []core.Node{
+				core.Icon{
+					SVG: lucide.Bookmark(),
+					StyleFunc: func() core.Style {
+						_ = rev.Get()
+						col := p.TextMuted
+						if len(ed.cameraBookmarks3D) > 0 {
+							col = p.Accent.Fg
+						}
+						return core.Style{
+							Width:  core.Pt(13),
+							Height: core.Pt(13),
+							Color:  col,
+						}
+					},
+				},
+			},
+		},
+		Children: bookmarkItems,
+	}
+
+	pivotMenu := ui.Menu{
+		TestID: "view3d-pivot",
+		Label:  ed.T("viewport3d.pivotMenuLabel"),
+		Face: core.View{
+			Style: core.Style{
+				Width:          core.Pt(28),
+				Height:         core.Pt(28),
+				CornerRadius:   6,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifyCenter,
+				Hover:          &core.Style{Background: p.LineRaised},
+				FocusVisible:   focusRing,
+			},
+			Children: []core.Node{
+				core.Icon{
+					SVG: lucide.Crosshair(),
+					StyleFunc: func() core.Style {
+						_ = rev.Get()
+						col := p.TextMuted
+						if ed.GizmoPivot3D != GizmoPivotMedian {
+							col = p.Accent.Fg
+						}
+						return core.Style{
+							Width:  core.Pt(13),
+							Height: core.Pt(13),
+							Color:  col,
+						}
+					},
+				},
+			},
+		},
+		Children: []core.Node{
+			ui.MenuItem{
+				TestID:   "view3d-pivot-median",
+				Text:     ed.T("gizmo.pivotMedian"),
+				OnSelect: func() { ed.SetGizmoPivot3D(GizmoPivotMedian) },
+			},
+			ui.MenuItem{
+				TestID:   "view3d-pivot-individual",
+				Text:     ed.T("gizmo.pivotIndividual"),
+				OnSelect: func() { ed.SetGizmoPivot3D(GizmoPivotIndividual) },
+			},
+			ui.MenuItem{
+				TestID:   "view3d-pivot-active",
+				Text:     ed.T("gizmo.pivotActive"),
+				OnSelect: func() { ed.SetGizmoPivot3D(GizmoPivotActive) },
+			},
+		},
+	}
+
 	shadingMenu := ui.Menu{
 		TestID: "view3d-shading",
 		Label:  ed.T("viewport3d.shadingMenuLabel"),
@@ -1124,6 +1292,8 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 							},
 						},
 						iconBtn("view3d-reset", lucide.House, ed.T("viewport3d.resetView"), ed.ResetView3D),
+						layoutMenu,
+						bookmarksMenu,
 						divider3D(p),
 						segBtn("view3d-camera", staticText(ed.T("viewport3d.camera")), camLabel, func() bool {
 							_ = rev.Get()
@@ -1392,6 +1562,7 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 										}),
 									},
 								},
+								pivotMenu,
 								divider3D(p),
 								snapSettingsPopover(cx, ed, rev, "view3d-snap-settings", playing),
 								overlays3DPopover,
@@ -1541,5 +1712,196 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 				}
 			},
 		},
+	}
+}
+
+// viewport3DMultiPaneView renders a 2-pane (Split) or 4-pane (Quad) 3D viewport grid where each
+// pane owns its own GPU view, overlay canvas, independent camera, and gesture controller, sharing
+// the live 3D scene build so edits in any pane synchronize across all panes immediately.
+func viewport3DMultiPaneView(
+	cx *core.Scope,
+	ed *Editor,
+	rev, tileAnimRev, agentPulseRev, overlayAnimRev *core.Signal[uint64],
+	layout Viewport3DLayout,
+	shiftHeld, modHeld, altHeld, vHeld, snapInvertHeld func() bool,
+) core.Node {
+	p := ed.Palette(cx)
+	makePane := func(paneIdx int) core.Node {
+		var pg viewport3DGestures
+		var paneRef core.Ref
+		pg.scope = cx
+		pg.snapInvert = snapInvertHeld
+		pg.modHeld = modHeld
+		pg.vHeld = vHeld
+		gpuTestID := "editor-viewport-3d"
+		if paneIdx > 0 {
+			gpuTestID = fmt.Sprintf("editor-viewport-3d-pane-%d", paneIdx)
+		}
+		paneCanvas := core.Canvas{
+			TestID: fmt.Sprintf("editor-viewport-pane-%d", paneIdx),
+			Label:  fmt.Sprintf("3D Viewport Pane %d", paneIdx+1),
+			Style:  core.Style{FlexGrow: 1},
+			OnLayout: func(b core.Bounds) {
+				ed.setViewport3DPaneSize(paneIdx, float32(b.Size.Width), float32(b.Size.Height))
+			},
+			OnPress: func(ev core.PressEvent) {
+				if pg.suppressPress {
+					pg.suppressPress = false
+					return
+				}
+				ed.SetActiveViewport3DPane(paneIdx)
+				pw, ph := ed.viewport3DPaneSize(paneIdx)
+				shift := ev.Modifiers.Shift || shiftHeld()
+				mod := ev.Modifiers.Platform || ev.Modifiers.Control || modHeld()
+				alt := ev.Modifiers.Alt || altHeld()
+				ed.withSnapInvert(ev.Modifiers.Control || ev.Modifiers.Platform || snapInvertHeld(), func() {
+					ed.HandleViewport3DPressWithModifiers(float32(ev.Position.X), float32(ev.Position.Y), pw, ph, shift, mod, alt)
+				})
+			},
+			Draw: func(d *core.Drawing, size core.Size) {
+				_ = rev.Get()
+				_ = tileAnimRev.Get()
+				_ = agentPulseRev.Get()
+				_ = overlayAnimRev.Get()
+				ed.DrawViewport3DPane(paneIdx, d, size)
+			},
+		}
+		paneOverlay := core.View{
+			Style: core.Style{FlexGrow: 1},
+			Children: []core.Node{
+				paneCanvas,
+				core.View{
+					TestID:        fmt.Sprintf("view3d-pane-%d-label", paneIdx),
+					PointerEvents: core.PointerEventsNone,
+					Style: core.Style{
+						Position:     core.Absolute,
+						Left:         core.Pt(8),
+						Bottom:       core.Pt(8),
+						Padding:      core.Symmetric(2, 6),
+						CornerRadius: 5,
+						Background:   p.PillBg,
+						BorderWidth:  1,
+						BorderColor:  p.LineRaised,
+					},
+					Children: []core.Node{
+						core.Text{
+							ContentFunc: func() string {
+								_ = rev.Get()
+								return ed.Viewport3DPaneViewName(paneIdx)
+							},
+							StyleFunc: func() core.Style {
+								_ = rev.Get()
+								col := p.TextMuted
+								if ed.ActiveViewport3DPane() == paneIdx {
+									col = p.TextPrimary
+								}
+								return core.Style{
+									FontSize:   11,
+									FontWeight: 500,
+									Color:      col,
+								}
+							},
+						},
+					},
+				},
+			},
+		}
+		return core.View{
+			TestID: fmt.Sprintf("view3d-pane-%d", paneIdx),
+			Ref:    &paneRef,
+			StyleFunc: func() core.Style {
+				_ = rev.Get()
+				borderCol := p.LineRaised
+				if ed.ActiveViewport3DPane() == paneIdx {
+					borderCol = p.Accent.Edge
+				}
+				return core.Style{
+					FlexGrow:    1,
+					FlexBasis:   core.Pt(0),
+					Position:    core.Relative,
+					BorderWidth: 1.5,
+					BorderColor: borderCol,
+					Overflow:    core.Hidden,
+				}
+			},
+			OnWheel: func(ev core.WheelEvent) {
+				ed.SetActiveViewport3DPane(paneIdx)
+				pg.wheel(ed, ev)
+			},
+			OnPinch: func(ev core.GestureEvent) {
+				ed.SetActiveViewport3DPane(paneIdx)
+				pg.pinch(ed, ev)
+			},
+			OnPointerDelta: func(dx, dy float64) {
+				pg.pointerDelta(ed, dx, dy)
+			},
+			OnMouseDown: func(ev core.MouseButtonEvent) {
+				ed.SetActiveViewport3DPane(paneIdx)
+				pg.mouseDown(cx, ed, &paneRef, ev)
+			},
+			OnMouseMove: func(ev core.MouseEvent) {
+				pg.mouseMove(ed, ev)
+			},
+			OnMouseUp: func(ev core.MouseButtonEvent) {
+				pg.mouseUp(ed, ev)
+			},
+			OnTouch: func(ev core.TouchEvent) {
+				if ev.Phase == core.TouchStart {
+					ed.SetActiveViewport3DPane(paneIdx)
+				}
+				pg.touch(ed, ev)
+			},
+			OnPan: func(ev core.PanEvent) {
+				if ev.Phase == core.GestureBegan {
+					ed.SetActiveViewport3DPane(paneIdx)
+				}
+				pg.pan(ed, ev, shiftHeld, altHeld)
+			},
+			Children: []core.Node{
+				viewport3DPaneGPUView(cx, ed, paneIdx, gpuTestID, paneOverlay),
+			},
+		}
+	}
+
+	var grid core.Node
+	if layout == Viewport3DLayoutSplit {
+		grid = core.View{
+			TestID: "view3d-pane-grid",
+			Style:  core.Style{FlexGrow: 1, Direction: core.Row, Gap: 2},
+			Children: []core.Node{
+				makePane(0),
+				makePane(1),
+			},
+		}
+	} else {
+		grid = core.View{
+			TestID: "view3d-pane-grid",
+			Style:  core.Style{FlexGrow: 1, Direction: core.Column, Gap: 2},
+			Children: []core.Node{
+				core.View{
+					Style:    core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Direction: core.Row, Gap: 2},
+					Children: []core.Node{makePane(0), makePane(1)},
+				},
+				core.View{
+					Style:    core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Direction: core.Row, Gap: 2},
+					Children: []core.Node{makePane(2), makePane(3)},
+				},
+			},
+		}
+	}
+
+	return core.View{
+		Style: core.Style{FlexGrow: 1, Position: core.Relative},
+		Children: append([]core.Node{
+			grid,
+			viewport3DErrorView(cx, ed, rev),
+			core.Show{
+				When: func() bool {
+					_ = rev.Get()
+					return ed.Flying3D() || ed.RemoteFlying3D()
+				},
+				Then: func(cx *core.Scope) core.Node { return flyView3D(cx, ed) },
+			},
+		}, viewport3DOverlay(cx, ed, rev)...),
 	}
 }
