@@ -86,7 +86,7 @@ func buildSpotCookies(lights []StaticLight) []*spotCookie {
 		})
 		var buf render3d.PixelBuffer
 		var err error
-		comparable := reflect.TypeOf(l.Projector).Comparable()
+		comparable := reflect.ValueOf(l.Projector).Comparable()
 		if comparable {
 			var cached bool
 			buf, cached = pixCache[l.Projector]

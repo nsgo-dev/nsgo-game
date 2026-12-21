@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -365,7 +366,6 @@ layers:
 		"textures/half.png": {Data: bwPNG},
 		"textures/rgb.png":  {Data: rgbPNG},
 		"textures/rgb.ktx2": {Data: ktxBytes},
-		"textures/bad.ktx2": {Data: []byte("not-a-valid-ktx2")},
 	}
 	assets := scenemodel.NewAssets(mfs)
 
@@ -517,6 +517,88 @@ layers:
 		pR := res.ProbeGrid.Probes[1].Evaluate(math3d.Vec3Up())
 		if !(pL[0] > pL[2]*5 && pR[2] > pR[0]*5) {
 			t.Errorf("KTX2 projector BakeScene probes: left=%v right=%v, want red left / blue right", pL, pR)
+		}
+
+		// Corrupt KTX2 payload on a built light returns a structured error naming the light and texture.
+		builtKTX.Lights[0].Projector = &scenemodel.Texture{
+			Name: "textures/bad.ktx2",
+			KTX2: &scenemodel.KTX2Data{Bytes: []byte("not-a-valid-ktx2")},
+		}
+		if _, err := lightbake.RenderCamera(builtKTX, cam, lightbake.CameraRenderOptions{
+			Width: 8, Height: 8, Samples: 1, DirectOnly: true,
+		}); err == nil || !strings.Contains(err.Error(), "spot") || !strings.Contains(err.Error(), "textures/bad.ktx2") {
+			t.Errorf("RenderCamera corrupt KTX2 projector err = %v, want error naming light and texture", err)
+		}
+	})
+
+	t.Run("parent rotated and non-uniformly scaled spot node matches scenemodel Up", func(t *testing.T) {
+		const parentYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: box
+        y: -0.1
+        scaleX: 6
+        scaleY: 0.2
+        scaleZ: 6
+      - id: rig
+        y: 3
+        rotY: 1.5707963
+        scaleX: 2
+        scaleY: 0.5
+        scaleZ: 3
+        children:
+          - id: spot
+            rotX: -1.5707963
+            light:
+              kind: spot
+              color: "#ffffff"
+              intensity: 24
+              innerCone: 25
+              outerCone: 45
+              projector: textures/half.png
+      - id: cam
+        y: 4
+        rotX: -1.5707963
+        camera:
+          projection: orthographic
+          orthoHeight: 4
+          current: true
+`
+		doc, err := sceneformat.Parse([]byte(parentYAML))
+		if err != nil {
+			t.Fatal(err)
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewNode(""), assets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cam, ok := built.ActiveCamera(1)
+		if !ok {
+			t.Fatal("missing active camera")
+		}
+		// Parent rig rotates +90 deg around world Y, then child spot pitches -90 deg around local X:
+		// local -Z points straight down (0, -1, 0), and local +X (right) rotates to (0, 0, -1) (top of image, y < 16).
+		rig := built.LightRig()
+		if len(rig.Spot) != 1 {
+			t.Fatalf("expected 1 spot light in LightRig, got %d", len(rig.Spot))
+		}
+		if rig.Spot[0].Direction.Sub(math3d.Vec3{Y: -1}).Len() > 1e-4 {
+			t.Fatalf("unexpected spot direction %v", rig.Spot[0].Direction)
+		}
+		img, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{
+			Width: 32, Height: 32, Samples: 4, DirectOnly: true, Seed: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Top half (z < 0, pixel y = 8) is lit; bottom half (z > 0, pixel y = 24) is dark, matching rig.Spot[0].Up.
+		if img.At(16, 24) != (math3d.Vec3{}) {
+			t.Errorf("parent-rotated dark half = %v, want (0,0,0)", img.At(16, 24))
+		}
+		if img.At(16, 8).X < 0.3 {
+			t.Errorf("parent-rotated lit half = %v, want bright", img.At(16, 8))
 		}
 	})
 }

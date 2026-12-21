@@ -206,6 +206,10 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 				writeTag(h, "angle")
 				writeFloat32(h, l.Angle)
 			}
+			if l.Projector != "" {
+				writeTag(h, "projector")
+				writeString(h, l.Projector)
+			}
 		}
 		if o.LightProbeGrid != nil {
 			g := o.LightProbeGrid

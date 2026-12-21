@@ -55,6 +55,12 @@ func (n nonComparableImage) ColorModel() color.Model { return color.NRGBAModel }
 func (n nonComparableImage) Bounds() image.Rectangle { return image.Rect(0, 0, n.w, n.h) }
 func (n nonComparableImage) At(x, y int) color.Color { return n.pix[y*n.w+x] }
 
+// wrappedImage embeds image.Image so reflect.TypeOf(wrappedImage{}).Comparable() is true
+// even when its dynamic field holds a non-comparable image value (like nonComparableImage).
+type wrappedImage struct {
+	image.Image
+}
+
 func TestSpotCookieMatchesRender3DEvaluateSpotCookie(t *testing.T) {
 	sr := gpu.NewSoftwareRenderer(4, 4, gpu.FormatUndefined)
 	t.Cleanup(sr.Close)
@@ -74,6 +80,26 @@ func TestSpotCookieMatchesRender3DEvaluateSpotCookie(t *testing.T) {
 	}
 	sub := grad.SubImage(image.Rect(2, 1, 7, 5))
 
+	// Premultiplied *image.RGBA with opaque, semi-transparent (alpha < 255), and zero-alpha pixels.
+	rgbaAlpha := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for y := range 4 {
+		for x := range 4 {
+			switch (x + y) % 4 {
+			case 0:
+				rgbaAlpha.SetRGBA(x, y, color.RGBA{R: 255, G: 128, B: 64, A: 255})
+			case 1:
+				// Semi-transparent premultiplied pixel (alpha < 255).
+				rgbaAlpha.SetRGBA(x, y, color.RGBA{R: 100, G: 40, B: 20, A: 128})
+			case 2:
+				// Nearly transparent premultiplied pixel.
+				rgbaAlpha.SetRGBA(x, y, color.RGBA{R: 16, G: 32, B: 48, A: 64})
+			default:
+				// Zero-alpha pixel.
+				rgbaAlpha.SetRGBA(x, y, color.RGBA{R: 0, G: 0, B: 0, A: 0})
+			}
+		}
+	}
+
 	cookies := []struct {
 		name string
 		img  image.Image
@@ -82,6 +108,7 @@ func TestSpotCookieMatchesRender3DEvaluateSpotCookie(t *testing.T) {
 		{"stained_glass", stainedGlassCookie(16, 16)},
 		{"gradient", grad},
 		{"subimage", sub},
+		{"rgba_alpha", rgbaAlpha},
 	}
 
 	configs := []struct {
@@ -207,16 +234,41 @@ func TestSpotCookieEdgeCases(t *testing.T) {
 		}
 		lights := []StaticLight{
 			{Kind: LightSpot, Position: math3d.Vec3{Z: 3}, Direction: math3d.Vec3{Z: -1}, Up: math3d.Vec3Up(), OuterConeAngle: math3d.DegToRad(40), Projector: nc},
+			{Kind: LightSpot, Position: math3d.Vec3{Z: 3}, Direction: math3d.Vec3{Z: -1}, Up: math3d.Vec3Up(), OuterConeAngle: math3d.DegToRad(40), Projector: wrappedImage{nc}},
 		}
 		cookies := buildSpotCookies(lights)
-		if len(cookies) != 1 || cookies[0] == nil {
-			t.Fatalf("expected cookie for nonComparableImage")
+		if len(cookies) != 2 || cookies[0] == nil || cookies[1] == nil {
+			t.Fatalf("expected cookies for nonComparableImage and wrappedImage")
 		}
 		// Spot at Z=3 facing -Z with Up=+Y has right = dir x up = +X.
-		left := cookies[0].eval(math3d.Vec3{X: -1.5, Y: 0, Z: 0})
-		right := cookies[0].eval(math3d.Vec3{X: 1.5, Y: 0, Z: 0})
-		if left.X > 0.01 || right.X < 0.99 {
-			t.Errorf("nonComparableImage left=%v right=%v, want left~0 right~1", left, right)
+		for idx, ck := range cookies {
+			left := ck.eval(math3d.Vec3{X: -1.5, Y: 0, Z: 0})
+			right := ck.eval(math3d.Vec3{X: 1.5, Y: 0, Z: 0})
+			if left.X > 0.01 || right.X < 0.99 {
+				t.Errorf("cookie[%d] left=%v right=%v, want left~0 right~1", idx, left, right)
+			}
+		}
+	})
+
+	t.Run("multiple spot lights sharing one projector reuse decoded pixels", func(t *testing.T) {
+		shared := halfWhiteBlackCookie(16, 16)
+		lights := []StaticLight{
+			{Kind: LightSpot, Position: math3d.Vec3{Z: 3}, Direction: math3d.Vec3{Z: -1}, Up: math3d.Vec3Up(), OuterConeAngle: math3d.DegToRad(40), Projector: shared},
+			{Kind: LightSpot, Position: math3d.Vec3{Z: 3}, Direction: math3d.Vec3{Z: -1}, Up: math3d.Vec3{Y: -1}, OuterConeAngle: math3d.DegToRad(40), Projector: shared},
+		}
+		cookies := buildSpotCookies(lights)
+		if len(cookies) != 2 || cookies[0] == nil || cookies[1] == nil {
+			t.Fatalf("expected two spotCookie evaluators")
+		}
+		if len(cookies[0].pixels) == 0 || &cookies[0].pixels[0] != &cookies[1].pixels[0] {
+			t.Fatalf("expected shared projector to reuse cached pixel slice")
+		}
+		// Opposite Up vectors invert which half (+X vs -X) is lit.
+		if cookies[0].eval(math3d.Vec3{X: 1, Z: 0}).X < 0.99 || cookies[0].eval(math3d.Vec3{X: -1, Z: 0}).X > 0.01 {
+			t.Errorf("spot 0 cookie mismatch")
+		}
+		if cookies[1].eval(math3d.Vec3{X: -1, Z: 0}).X < 0.99 || cookies[1].eval(math3d.Vec3{X: 1, Z: 0}).X > 0.01 {
+			t.Errorf("spot 1 cookie mismatch")
 		}
 	})
 
