@@ -151,7 +151,7 @@ retired: [3002]
 
 `union` 先编码前导判别头（`u8`、`u16`、`uvarint` 或 `nibble`），再编码选中的分支消息。生成的 Go 结构体包含 `Tag`（`nibble` 还会包含高位字段）以及各分支的值类型字段，不做接口装箱或堆分配。
 
-使用 `discriminator.type: nibble` 时，首字节拆分为高 `highBits` 位（默认 4，默认字段名 `version`）与低 `8 - highBits` 位 tag（默认 4）。复制协议 v2 使用 `highBits: 4`、`highValue: 2` 及分支 tag `1..5`：`DecodeReplicationMessage` 会先校验低 4 位 tag（未知返回 `ErrInvalidTag`），再校验高 4 位版本（不匹配返回 `ErrInvalidVersion`，同时把收到的版本号写入 `m.Version`）。
+使用 `discriminator.type: nibble` 时，首字节拆分为高 `highBits` 位（默认 4，默认字段名 `version`）与低 `8 - highBits` 位 tag（默认 4）。复制协议 v4 使用 `highBits: 4`、`highValue: 4` 及分支 tag `1..6`：`DecodeReplicationMessage` 会先校验低 4 位 tag（未知返回 `ErrInvalidTag`），再校验高 4 位版本（不匹配返回 `ErrInvalidVersion`，同时把收到的版本号写入 `m.Version`）。
 
 ## 纯整数浮点量化（`qfloat` 与 `fixed`）
 
@@ -235,6 +235,6 @@ CI 会运行 `go run ./cmd/game wire -in pkg/online/netplay/wire -out pkg/online
 | `udp_sealed.wire.yaml` | `be` | `UDPDatagramType`（`0xB1`..`0xC1`）、`UDPSealedDatagram`（`type(1) peer(4) seq(4) channel(1) sealed`，ChaCha20-Poly1305 密文 + 16 字节认证标签）、`UDPReliablePayload`、`UDPAckPayload`、`UDPFragmentPayload`、`UDPPackedAck`、`UDPPackedItem`、`UDPPackedPayload` |
 | `handshake.wire.yaml` | `be` | `HandshakeMessage`（`0xA1` `HandshakeHello`、`0xA2` `HandshakeWelcome`、`0xA3` `HandshakeReject`，版本 2） |
 | `relay.wire.yaml` | `be` | `RelayFrame`（版本 1）、`RelayMembers`（`0x01`）、`RelayBody`（`0x01` `RelayUnreliable`、`0x02` `RelayReliable`、`0x03` `RelayAck`、`0x04` `RelayPacked` 及 `RelayPackedItem`） |
-| `replication.wire.yaml` | `le` | `EntityRecord`（增量位掩码字段）、`ReplicationMessage`（半字节版本 2 + 类型 `1..5`：`SnapshotFull`、`SnapshotDelta`、`SnapshotAck`、`ResyncRequest`、`SnapshotFullPart`） |
+| `replication.wire.yaml` | `le` | `EntityRecord`（增量位掩码字段）、`ReplicationMessage`（半字节版本 4 + 类型 `1..6`：`SnapshotFull`、`SnapshotDelta`、`SnapshotAck`、`ResyncRequest`、`SnapshotFullPart`、`OwnerUpdate`） |
 | `rollback.wire.yaml` | `be` | `InputFrame`（20 字节）、`RollbackMessage`（tag `10..12`：`SingleInput`、`InputBundle`、`ChecksumMsg`） |
 | `membership.wire.yaml` | `be` | `MemberChangeKind`、`MatchMember`、`JoinState`、`MembershipMessage`（tag `13..14`：`MemberChange`、`JoinStatePart`） |

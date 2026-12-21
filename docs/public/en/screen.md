@@ -77,7 +77,7 @@ return core.Canvas{
 }
 ```
 
-`IntegerScale` then picks the largest scale at which each virtual pixel covers a whole number of device pixels (at 1.25 in a 1000×600 window, 2.4 points, which is 3 device pixels, rather than 3 points, which is 3.75), still falling back to fractional Fit when not even one device pixel fits, and `PixelSnap` rounds offsets to whole device pixels. Reading the ratio inside `Draw` redraws the canvas when it changes, for example when the window moves to another display. Zero keeps both in points.
+`IntegerScale` then picks the largest scale at which each virtual pixel covers a whole number of device pixels (at 1.25 in a 1000×600 window, 2.4 points, which is 3 device pixels, rather than 3 points, which is 3.75), still falling back to fractional Fit when not even one device pixel fits, and `PixelSnap` rounds offsets to whole device pixels. Reading the ratio inside `Draw` redraws the canvas when it changes, for example when the window moves to another display. Zero keeps both in points. Offsets are aligned in the `core.Canvas`'s own coordinates, so the game lands on device pixels only while the canvas itself does: layout places views on device pixels, but a transform or animation that moves or scales the canvas can take it off the grid.
 
 `IntegerScale` takes precedence over `Mode`, so every mode lays out as an integer-scaled `ModeFit`. `PixelSnap` moves the offsets of `ModeFit`, `ModeFill` and `IntegerScale`; `ModeStretch` and `ModeExpand` always start at the window's origin.
 
