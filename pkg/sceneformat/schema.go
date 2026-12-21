@@ -254,6 +254,15 @@ func fieldSchema(f Field) *jsonschema.Schema {
 	case FieldColliderShapes3D:
 		fs.Types = []jsonschema.Type{jsonschema.TypeArray}
 		fs.Items = ComponentTypeSchema(colliderShape3DType())
+	case FieldVec3List:
+		three := 3
+		fs.Types = []jsonschema.Type{jsonschema.TypeArray}
+		fs.Items = &jsonschema.Schema{
+			Types:    []jsonschema.Type{jsonschema.TypeArray},
+			MinItems: &three,
+			MaxItems: &three,
+			Items:    &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeNumber}},
+		}
 	}
 	return fs
 }
@@ -353,6 +362,15 @@ func schemaDefault(f Field) any {
 		return v
 	case [3]float64:
 		return [3]float64{normZero64(v[0]), normZero64(v[1]), normZero64(v[2])}
+	case [][3]float64:
+		if len(v) == 0 {
+			return nil
+		}
+		out := make([][3]float64, len(v))
+		for i, pt := range v {
+			out[i] = [3]float64{normZero64(pt[0]), normZero64(pt[1]), normZero64(pt[2])}
+		}
+		return out
 	default:
 		return norm
 	}

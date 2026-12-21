@@ -1280,7 +1280,7 @@
       "additionalProperties": false
     },
     "Joint3DComponent": {
-      "description": "3D physics joint connecting two 3D bodies (hinge, ball, slider, fixed, distance, swingTwist, or sixDof).",
+      "description": "3D physics joint connecting two 3D bodies (hinge, ball, slider, fixed, distance, swingTwist, sixDof, gear, rackAndPinion, pulley, or path).",
       "type": "object",
       "properties": {
         "version": {
@@ -1291,7 +1291,7 @@
           "maximum": 1
         },
         "kind": {
-          "description": "Joint kind: \"hinge\", \"ball\", \"slider\", \"fixed\", \"distance\", \"swingTwist\", or \"sixDof\".",
+          "description": "Joint kind: \"hinge\", \"ball\", \"slider\", \"fixed\", \"distance\", \"swingTwist\", \"sixDof\", \"gear\", \"rackAndPinion\", \"pulley\", or \"path\".",
           "type": "string",
           "default": "hinge",
           "enum": [
@@ -1301,7 +1301,11 @@
             "fixed",
             "distance",
             "swingTwist",
-            "sixDof"
+            "sixDof",
+            "gear",
+            "rackAndPinion",
+            "pulley",
+            "path"
           ]
         },
         "bodyA": {
@@ -1328,34 +1332,72 @@
           "default": 0
         },
         "axisX": {
-          "description": "Local joint axis X component (normalized; defaults to +Y for hinge and swingTwist, +X for slider when axisX/Y/Z are omitted).",
+          "description": "Local joint axis X component (normalized; defaults to +Y for hinge, swingTwist, gear, and rackAndPinion pinion, +X for slider when axisX/Y/Z are omitted).",
           "type": "number",
           "default": 0
         },
         "axisY": {
-          "description": "Local joint axis Y component (normalized; defaults to +Y for hinge and swingTwist, +X for slider when axisX/Y/Z are omitted).",
+          "description": "Local joint axis Y component (normalized; defaults to +Y for hinge, swingTwist, gear, and rackAndPinion pinion, +X for slider when axisX/Y/Z are omitted).",
           "type": "number",
           "default": 0
         },
         "axisZ": {
-          "description": "Local joint axis Z component (normalized; defaults to +Y for hinge and swingTwist, +X for slider when axisX/Y/Z are omitted).",
+          "description": "Local joint axis Z component (normalized; defaults to +Y for hinge, swingTwist, gear, and rackAndPinion pinion, +X for slider when axisX/Y/Z are omitted).",
           "type": "number",
           "default": 0
         },
+        "axisB": {
+          "description": "Local secondary axis [x, y, z] for gear (BodyB hinge axis) or rackAndPinion (BodyB slide axis); zero defaults to primary axis for gear and +X for rackAndPinion.",
+          "type": "array",
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          }
+        },
+        "ratio": {
+          "description": "Kinematic coupling ratio for gear (non-zero), rackAndPinion (meters per radian, non-zero), or pulley (> 0).",
+          "type": "number",
+          "default": 1
+        },
         "limits": {
-          "description": "Enable angular (hinge, ball cone, swingTwist) or linear (slider) limits.",
+          "description": "Enable angular (hinge, ball cone, swingTwist) or linear (slider, path) limits.",
           "type": "boolean",
           "default": false
         },
         "min": {
-          "description": "Lower limit: radians for hinge, units for slider.",
+          "description": "Lower limit: radians for hinge, units for slider or path.",
           "type": "number",
           "default": 0
         },
         "max": {
-          "description": "Upper limit: radians for hinge (or cone half-angle for ball), units for slider.",
+          "description": "Upper limit: radians for hinge (or cone half-angle for ball), units for slider or path.",
           "type": "number",
           "default": 0
+        },
+        "limitRestitution": {
+          "description": "Joint limit bounce restitution in [0, 1] for hinge, ball, slider, swingTwist, pulley, or path (used when limitStiffness is 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 1
+        },
+        "limitStiffness": {
+          "description": "Soft joint limit spring stiffness (> 0 enables soft limits) for hinge, ball, slider, swingTwist, pulley, or path.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "limitDamping": {
+          "description": "Soft joint limit damping coefficient (>= 0) for hinge, ball, slider, swingTwist, pulley, or path.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
         },
         "minDistance": {
           "description": "Minimum allowed distance for a distance joint (>= 0).",
@@ -1381,36 +1423,173 @@
           "default": 0,
           "minimum": 0
         },
+        "anchorB": {
+          "description": "Optional attachment anchor [x, y, z] on bodyB in this object's local space for a pulley joint.",
+          "type": "array",
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          }
+        },
+        "pulleyAnchorA": {
+          "description": "First pulley sheave position [x, y, z] in this object's local space for a pulley joint.",
+          "type": "array",
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          }
+        },
+        "pulleyAnchorB": {
+          "description": "Second pulley sheave position [x, y, z] in this object's local space for a pulley joint.",
+          "type": "array",
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          }
+        },
+        "minLength": {
+          "description": "Minimum weighted rope length (lengthA + ratio*lengthB) for a pulley joint (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "maxLength": {
+          "description": "Maximum weighted rope length (lengthA + ratio*lengthB) for a pulley joint (>= minLength; omitted uses the initial weighted length).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "pathPoints": {
+          "description": "Ordered 3D waypoints [[x, y, z], ...] in this object's local space for a path joint (at least 2 points with positive total length).",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "pathClosed": {
+          "description": "When true, closes a path joint into a continuous loop.",
+          "type": "boolean",
+          "default": false
+        },
+        "pathRotation": {
+          "description": "Orientation constraint along a path joint: \"free\", \"tangent\", or \"full\".",
+          "type": "string",
+          "default": "free",
+          "enum": [
+            "free",
+            "tangent",
+            "full"
+          ]
+        },
+        "localForward": {
+          "description": "BodyB local forward axis [x, y, z] aligned with the path tangent for pathRotation tangent or full.",
+          "type": "array",
+          "default": [
+            0,
+            0,
+            -1
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          }
+        },
+        "localUp": {
+          "description": "BodyB local up axis [x, y, z] aligned with the path frame up vector for pathRotation full.",
+          "type": "array",
+          "default": [
+            0,
+            1,
+            0
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          }
+        },
         "motorTargetVel": {
-          "description": "Motor target velocity (rad/s for hinge, units/s for slider).",
+          "description": "Motor target velocity (rad/s for hinge, units/s for slider or path).",
           "type": "number",
           "default": 0
         },
+        "motorTargetVelVec": {
+          "description": "3D angular velocity motor target [wx, wy, wz] in rad/s for a swingTwist joint.",
+          "type": "array",
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          }
+        },
         "motorMax": {
-          "description": "Maximum motor torque (hinge, N*m) or force (slider, N); active when > 0.",
+          "description": "Maximum motor torque (hinge or swingTwist, N*m) or force (slider or path, N); active when > 0.",
           "type": "number",
           "default": 0,
           "minimum": 0
         },
         "driveTarget": {
-          "description": "Position drive target (radians for hinge, units for slider).",
+          "description": "Position drive target (radians for hinge, units for slider or path).",
           "type": "number",
           "default": 0
         },
+        "driveTargetRot": {
+          "description": "Target relative Euler rotation [rx, ry, rz] in radians (Rz * Ry * Rx) for a swingTwist orientation drive.",
+          "type": "array",
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          }
+        },
         "driveStiffness": {
-          "description": "Position drive spring stiffness (>= 0).",
+          "description": "Position/orientation drive spring stiffness (>= 0).",
           "type": "number",
           "default": 0,
           "minimum": 0
         },
         "driveDamping": {
-          "description": "Position drive damping coefficient (>= 0).",
+          "description": "Position/orientation drive damping coefficient (>= 0).",
           "type": "number",
           "default": 0,
           "minimum": 0
         },
         "driveMax": {
-          "description": "Maximum drive torque (hinge, N*m) or force (slider, N); 0 means unlimited.",
+          "description": "Maximum drive torque (hinge or swingTwist, N*m) or force (slider or path, N); 0 means unlimited.",
           "type": "number",
           "default": 0,
           "minimum": 0
@@ -1470,6 +1649,22 @@
               "max": {
                 "description": "Upper limit in units (linear) or radians (angular) when mode is limited.",
                 "type": "number"
+              },
+              "limitRestitution": {
+                "description": "Limit bounce restitution in [0, 1] when limitStiffness is 0.",
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "limitStiffness": {
+                "description": "Soft limit spring stiffness (> 0 enables soft limits; >= 0).",
+                "type": "number",
+                "minimum": 0
+              },
+              "limitDamping": {
+                "description": "Soft limit damping coefficient (>= 0).",
+                "type": "number",
+                "minimum": 0
               },
               "drive": {
                 "description": "Axis drive mode: \"none\", \"position\", or \"velocity\".",
@@ -1533,6 +1728,22 @@
               "max": {
                 "description": "Upper limit in units (linear) or radians (angular) when mode is limited.",
                 "type": "number"
+              },
+              "limitRestitution": {
+                "description": "Limit bounce restitution in [0, 1] when limitStiffness is 0.",
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "limitStiffness": {
+                "description": "Soft limit spring stiffness (> 0 enables soft limits; >= 0).",
+                "type": "number",
+                "minimum": 0
+              },
+              "limitDamping": {
+                "description": "Soft limit damping coefficient (>= 0).",
+                "type": "number",
+                "minimum": 0
               },
               "drive": {
                 "description": "Axis drive mode: \"none\", \"position\", or \"velocity\".",
@@ -3100,7 +3311,7 @@
               ]
             },
             "joint3d": {
-              "description": "3D physics joint connecting two 3D bodies (hinge, ball, slider, fixed, distance, swingTwist, or sixDof).",
+              "description": "3D physics joint connecting two 3D bodies (hinge, ball, slider, fixed, distance, swingTwist, sixDof, gear, rackAndPinion, pulley, or path).",
               "allOf": [
                 {
                   "$ref": "#/definitions/Joint3DComponent"

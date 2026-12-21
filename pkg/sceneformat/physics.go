@@ -37,7 +37,7 @@ const (
 	Collider3DComponentName = "collider3d"
 	// Trigger3DComponentName is the built-in 3D non-solid trigger sensor component (box, sphere, capsule, cylinder, taperedCapsule, taperedCylinder, cone, or convex).
 	Trigger3DComponentName = "trigger3d"
-	// Joint3DComponentName is the built-in 3D physics joint component (hinge, ball, slider, fixed, distance, swingTwist, or sixDof).
+	// Joint3DComponentName is the built-in 3D physics joint component (hinge, ball, slider, fixed, distance, swingTwist, sixDof, gear, rackAndPinion, pulley, or path).
 	Joint3DComponentName = "joint3d"
 	// Ragdoll3DComponentName is the built-in 3D ragdoll root component placed on the root bone of a 3D object hierarchy.
 	Ragdoll3DComponentName = "ragdoll3d"

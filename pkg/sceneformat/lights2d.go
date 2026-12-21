@@ -293,11 +293,17 @@ func canonicalComponentMap(comps map[string]any) map[string]any {
 			var wrapped any
 			if pts, ok := fv.([][2]float64); ok {
 				wrapped = flowPointList(pts)
+			} else if pts, ok := fv.([][3]float64); ok {
+				wrapped = flowVec3List(pts)
 			} else if pts, ok := fv.([]PathPoint2D); ok {
 				wrapped = flowPathPoint2DList(pts)
 			} else if isFlowPointListField(cn, fk) && fv != nil {
 				if pts, msg := checkPointList(fv); msg == "" {
 					wrapped = flowPointList(pts)
+				}
+			} else if cn == Joint3DComponentName && fk == "pathPoints" && fv != nil {
+				if pts, msg := checkVec3List(fv); msg == "" {
+					wrapped = flowVec3List(pts)
 				}
 			} else if slots, ok := fv.([]SmartSlotDoc); ok {
 				wrapped = canonicalSmartSlotList(slots)
@@ -372,6 +378,28 @@ func (pts flowPointList) MarshalYAML() (any, error) {
 			},
 		}
 		seq.Content[i] = pair
+	}
+	return seq, nil
+}
+
+// flowVec3List marshals a slice of 3D [x, y, z] points as a compact deterministic YAML flow sequence [[x, y, z], ...].
+type flowVec3List [][3]float64
+
+func (pts flowVec3List) MarshalYAML() (any, error) {
+	seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
+	seq.Content = make([]*yaml.Node, len(pts))
+	for i, p := range pts {
+		triple := &yaml.Node{
+			Kind:  yaml.SequenceNode,
+			Tag:   "!!seq",
+			Style: yaml.FlowStyle,
+			Content: []*yaml.Node{
+				pointScalarNode(p[0]),
+				pointScalarNode(p[1]),
+				pointScalarNode(p[2]),
+			},
+		}
+		seq.Content[i] = triple
 	}
 	return seq, nil
 }

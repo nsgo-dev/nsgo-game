@@ -1849,3 +1849,362 @@ layers:
 		t.Fatalf("joint_first not rebuilt when reactivated ahead of body in YAML")
 	}
 }
+
+func TestJoint3DMechanicalPathDrivesAndSoftLimits(t *testing.T) {
+	tests := []struct {
+		name      string
+		jointYAML string
+		verify    func(t *testing.T, ps *sceneformat.PhysicsScene)
+	}{
+		{
+			name: "gear",
+			jointYAML: `
+                version: 1
+                kind: gear
+                bodyA: a
+                bodyB: b
+                axisX: 0
+                axisY: 0
+                axisZ: 1
+                axisB: [0, 1, 0]
+                ratio: -1.5
+                breakTorque: 45.0
+                collideConnected: true
+`,
+			verify: func(t *testing.T, ps *sceneformat.PhysicsScene) {
+				got, ok := ps.Joints3D["j"].(*physics3d.GearJoint)
+				if !ok {
+					t.Fatalf("joint type = %T, want *physics3d.GearJoint", ps.Joints3D["j"])
+				}
+				assertVec3Near(t, "LocalAxisA", got.LocalAxisA, physics3d.Vec3{Z: 1}, 1e-5)
+				assertVec3Near(t, "LocalAxisB", got.LocalAxisB, physics3d.Vec3{Y: 1}, 1e-5)
+				if got.Ratio != -1.5 || got.BreakTorque != 45.0 || !got.CollideConnected {
+					t.Fatalf("gear fields mismatch: %+v", got)
+				}
+			},
+		},
+		{
+			name: "rackAndPinion",
+			jointYAML: `
+                version: 1
+                kind: rackAndPinion
+                bodyA: a
+                bodyB: b
+                axisX: 0
+                axisY: 0
+                axisZ: 1
+                axisB: [1, 0, 0]
+                ratio: 0.5
+                breakForce: 120.0
+`,
+			verify: func(t *testing.T, ps *sceneformat.PhysicsScene) {
+				got, ok := ps.Joints3D["j"].(*physics3d.RackAndPinionJoint)
+				if !ok {
+					t.Fatalf("joint type = %T, want *physics3d.RackAndPinionJoint", ps.Joints3D["j"])
+				}
+				assertVec3Near(t, "LocalAxisA", got.LocalAxisA, physics3d.Vec3{Z: 1}, 1e-5)
+				assertVec3Near(t, "LocalAxisB", got.LocalAxisB, physics3d.Vec3{X: 1}, 1e-5)
+				if got.Ratio != 0.5 || got.BreakForce != 120.0 {
+					t.Fatalf("rackAndPinion fields mismatch: %+v", got)
+				}
+			},
+		},
+		{
+			name: "pulley",
+			jointYAML: `
+                version: 1
+                kind: pulley
+                bodyA: a
+                bodyB: b
+                pulleyAnchorA: [0, 5, 0]
+                pulleyAnchorB: [2, 5, 0]
+                ratio: 2.0
+                minLength: 3.0
+                maxLength: 15.0
+                limitRestitution: 0.6
+                limitStiffness: 40.0
+                limitDamping: 5.0
+                breakForce: 300.0
+`,
+			verify: func(t *testing.T, ps *sceneformat.PhysicsScene) {
+				got, ok := ps.Joints3D["j"].(*physics3d.PulleyJoint)
+				if !ok {
+					t.Fatalf("joint type = %T, want *physics3d.PulleyJoint", ps.Joints3D["j"])
+				}
+				assertVec3Near(t, "WorldAnchorA", got.WorldAnchorA, physics3d.Vec3{X: 0, Y: 5, Z: 0}, 1e-5)
+				assertVec3Near(t, "WorldAnchorB", got.WorldAnchorB, physics3d.Vec3{X: 2, Y: 5, Z: 0}, 1e-5)
+				if got.Ratio != 2.0 || got.MinLength != 3.0 || got.MaxLength != 15.0 ||
+					got.LimitRestitution != 0.6 || got.LimitStiffness != 40.0 || got.LimitDamping != 5.0 || got.BreakForce != 300.0 {
+					t.Fatalf("pulley fields mismatch: %+v", got)
+				}
+			},
+		},
+		{
+			name: "path",
+			jointYAML: `
+                version: 1
+                kind: path
+                bodyA: a
+                bodyB: b
+                pathPoints: [[0, 0, 0], [3, 0, 0], [3, 0, 3]]
+                pathClosed: true
+                pathRotation: full
+                localForward: [1, 0, 0]
+                localUp: [0, 1, 0]
+                limits: true
+                min: 0.5
+                max: 5.5
+                limitRestitution: 0.4
+                limitStiffness: 25.0
+                limitDamping: 3.0
+                motorTargetVel: 2.0
+                motorMax: 15.0
+                driveTarget: 3.0
+                driveStiffness: 30.0
+                driveDamping: 4.0
+                driveMax: 20.0
+                breakForce: 150.0
+`,
+			verify: func(t *testing.T, ps *sceneformat.PhysicsScene) {
+				got, ok := ps.Joints3D["j"].(*physics3d.PathJoint)
+				if !ok {
+					t.Fatalf("joint type = %T, want *physics3d.PathJoint", ps.Joints3D["j"])
+				}
+				if len(got.Points) != 3 || !got.Closed || got.RotationMode != physics3d.PathRotationFull {
+					t.Fatalf("path geometry/mode mismatch: %+v", got)
+				}
+				assertVec3Near(t, "LocalForwardB", got.LocalForwardB, physics3d.Vec3{X: 1}, 1e-5)
+				assertVec3Near(t, "LocalUpB", got.LocalUpB, physics3d.Vec3{Y: 1}, 1e-5)
+				if !got.EnableLimits || got.MinDistance != 0.5 || got.MaxDistance != 5.5 ||
+					got.LimitRestitution != 0.4 || got.LimitStiffness != 25.0 || got.LimitDamping != 3.0 ||
+					got.MotorTargetVel != 2.0 || got.MotorMaxForce != 15.0 ||
+					got.DriveTargetPos != 3.0 || got.DriveStiffness != 30.0 || got.DriveDamping != 4.0 || got.DriveMaxForce != 20.0 {
+					t.Fatalf("path drive/limit fields mismatch: %+v", got)
+				}
+			},
+		},
+		{
+			name: "swingTwist_drives_and_soft_limits",
+			jointYAML: `
+                version: 1
+                kind: swingTwist
+                bodyA: a
+                bodyB: b
+                limits: true
+                swingMin1: -0.4
+                swingMax1: 0.7
+                swingMin2: -0.3
+                swingMax2: 0.6
+                minTwist: -0.5
+                maxTwist: 0.5
+                limitRestitution: 0.5
+                limitStiffness: 35.0
+                limitDamping: 4.0
+                motorTargetVelVec: [1.0, 2.0, -0.5]
+                motorMax: 10.0
+                driveTargetRot: [0.3, 0.2, 0.1]
+                driveStiffness: 40.0
+                driveDamping: 6.0
+                driveMax: 18.0
+`,
+			verify: func(t *testing.T, ps *sceneformat.PhysicsScene) {
+				got, ok := ps.Joints3D["j"].(*physics3d.SwingTwistJoint)
+				if !ok {
+					t.Fatalf("joint type = %T, want *physics3d.SwingTwistJoint", ps.Joints3D["j"])
+				}
+				assertVec3Near(t, "MotorTargetVel", got.MotorTargetVel, physics3d.Vec3{X: 1.0, Y: 2.0, Z: -0.5}, 1e-5)
+				if got.MotorMaxTorque != 10.0 || got.DriveStiffness != 40.0 || got.DriveDamping != 6.0 || got.DriveMaxTorque != 18.0 ||
+					got.LimitRestitution != 0.5 || got.LimitStiffness != 35.0 || got.LimitDamping != 4.0 || got.DriveTargetRot.IsIdentity() {
+					t.Fatalf("swingTwist drive/limit fields mismatch: %+v", got)
+				}
+			},
+		},
+		{
+			name: "sixDof_soft_and_bouncy_axis_limits",
+			jointYAML: `
+                version: 1
+                kind: sixDof
+                bodyA: a
+                bodyB: b
+                linear:
+                  - { mode: limited, min: -1, max: 1, limitStiffness: 30, limitDamping: 4 }
+                  - { mode: locked }
+                  - { mode: free }
+                angular:
+                  - { mode: locked }
+                  - { mode: limited, min: -0.5, max: 0.5, limitRestitution: 0.75 }
+                  - { mode: locked }
+`,
+			verify: func(t *testing.T, ps *sceneformat.PhysicsScene) {
+				got, ok := ps.Joints3D["j"].(*physics3d.SixDOFJoint)
+				if !ok {
+					t.Fatalf("joint type = %T, want *physics3d.SixDOFJoint", ps.Joints3D["j"])
+				}
+				if got.Linear[0].LimitStiffness != 30 || got.Linear[0].LimitDamping != 4 || got.Angular[1].LimitRestitution != 0.75 {
+					t.Fatalf("sixDof soft/bouncy limit fields mismatch: lin0=%+v ang1=%+v", got.Linear[0], got.Angular[1])
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `version: 2
+name: Joint3D Test
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: a
+        x: 0
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box }
+      - id: b
+        x: 2
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box }
+      - id: j
+        components:
+          joint3d:` + tc.jointYAML
+			_, ps := buildPhysicsFromYAML(t, raw, nil)
+			tc.verify(t, ps)
+		})
+	}
+}
+
+func TestJoint3DNewKindsYAMLRoundTrip(t *testing.T) {
+	const raw = `version: 2
+name: Mechanical Joints RoundTrip
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: a
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box }
+      - id: b
+        x: 2
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box }
+      - id: j_path
+        components:
+          joint3d:
+            version: 1
+            kind: path
+            bodyA: a
+            bodyB: b
+            pathPoints: [[0, 0, 0], [2, 0, 0], [2, 1, 0]]
+            pathClosed: false
+            pathRotation: tangent
+            limits: true
+            min: 0.25
+            max: 2.5
+            limitRestitution: 0.5
+            limitStiffness: 20
+            limitDamping: 3
+      - id: j_six
+        components:
+          joint3d:
+            version: 1
+            kind: sixDof
+            bodyA: a
+            bodyB: b
+            linear:
+              - { mode: limited, min: -1, max: 1, limitRestitution: 0.4, limitStiffness: 15, limitDamping: 2 }
+              - { mode: locked }
+              - { mode: free }
+`
+	opts := sceneformat.ParseOptions{File: "scenes/mech.scene.yaml", Components: sceneformat.PhysicsComponentRegistry()}
+	doc1, err := sceneformat.ParseWith([]byte(raw), opts)
+	if err != nil {
+		t.Fatalf("ParseWith 1: %v", err)
+	}
+	enc1, err := sceneformat.Encode(doc1)
+	if err != nil {
+		t.Fatalf("Encode 1: %v", err)
+	}
+	doc2, err := sceneformat.ParseWith(enc1, opts)
+	if err != nil {
+		t.Fatalf("ParseWith 2: %v", err)
+	}
+	enc2, err := sceneformat.Encode(doc2)
+	if err != nil {
+		t.Fatalf("Encode 2: %v", err)
+	}
+	if !bytes.Equal(enc1, enc2) {
+		t.Fatalf("YAML round-trip not idempotent:\n--- enc1 ---\n%s\n--- enc2 ---\n%s", enc1, enc2)
+	}
+}
+
+func TestJoint3DNewKindsAndIncompatibleFieldsValidation(t *testing.T) {
+	base := func(jointLine string) string {
+		return `version: 2
+name: Validation
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: a
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box }
+      - id: b
+        x: 2
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 1 }
+          collider3d: { version: 1, shape: box }
+      - id: j
+        components:
+          joint3d: ` + jointLine + "\n"
+	}
+
+	cases := []struct {
+		name       string
+		jointLine  string
+		wantField  string
+		wantSubstr string
+	}{
+		{"gear zero ratio", `{ version: 1, kind: gear, bodyA: a, bodyB: b, ratio: 0 }`, "ratio", "non-zero"},
+		{"gear zero axisB", `{ version: 1, kind: gear, bodyA: a, bodyB: b, axisB: [0, 0, 0] }`, "axisB", "non-zero"},
+		{"rack zero ratio", `{ version: 1, kind: rackAndPinion, bodyA: a, bodyB: b, ratio: 0 }`, "ratio", "non-zero"},
+		{"pulley negative ratio", `{ version: 1, kind: pulley, bodyA: a, bodyB: b, ratio: -1, pulleyAnchorA: [0, 4, 0], pulleyAnchorB: [2, 4, 0] }`, "ratio", "positive"},
+		{"pulley min > max", `{ version: 1, kind: pulley, bodyA: a, bodyB: b, minLength: 8, maxLength: 5 }`, "minLength", "must not exceed maxLength"},
+		{"pulley zero maxLength", `{ version: 1, kind: pulley, bodyA: a, bodyB: b, maxLength: 0 }`, "maxLength", "positive"},
+		{"path missing points", `{ version: 1, kind: path, bodyA: a, bodyB: b }`, "pathPoints", "at least 2"},
+		{"path zero length", `{ version: 1, kind: path, bodyA: a, bodyB: b, pathPoints: [[1, 1, 1], [1, 1, 1]] }`, "pathPoints", "positive total length"},
+		{"path parallel forward up", `{ version: 1, kind: path, bodyA: a, bodyB: b, pathPoints: [[0, 0, 0], [2, 0, 0]], pathRotation: full, localForward: [0, 1, 0], localUp: [0, 1, 0] }`, "localUp", "parallel"},
+		{"incompatible ratio on hinge", `{ version: 1, kind: hinge, bodyA: a, bodyB: b, ratio: 2 }`, "ratio", "not valid"},
+		{"incompatible pathPoints on slider", `{ version: 1, kind: slider, bodyA: a, bodyB: b, pathPoints: [[0, 0, 0], [1, 0, 0]] }`, "pathPoints", "not valid"},
+		{"incompatible pulleyAnchorA on gear", `{ version: 1, kind: gear, bodyA: a, bodyB: b, pulleyAnchorA: [0, 5, 0] }`, "pulleyAnchorA", "not valid"},
+		{"incompatible driveTargetRot on ball", `{ version: 1, kind: ball, bodyA: a, bodyB: b, driveTargetRot: [0.1, 0, 0] }`, "driveTargetRot", "not valid"},
+		{"incompatible limitStiffness on fixed", `{ version: 1, kind: fixed, bodyA: a, bodyB: b, limitStiffness: 10 }`, "limitStiffness", "not valid"},
+		{"incompatible limitRestitution on sixDof", `{ version: 1, kind: sixDof, bodyA: a, bodyB: b, limitRestitution: 0.5 }`, "limitRestitution", "not valid"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := sceneformat.ParseWith([]byte(base(tc.jointLine)), sceneformat.ParseOptions{
+				File:       "scenes/bad_joint.scene.yaml",
+				Components: sceneformat.PhysicsComponentRegistry(),
+			})
+			if err == nil {
+				built, buildErr := sceneformat.Build(doc, nil)
+				if buildErr != nil {
+					t.Fatalf("Build: %v", buildErr)
+				}
+				_, err = sceneformat.BuildPhysics(built, nil, nil)
+			}
+			var ce *sceneformat.ComponentError
+			if !errors.As(err, &ce) {
+				t.Fatalf("err = %v (%T), want *ComponentError", err, err)
+			}
+			if ce.Field != tc.wantField || !strings.Contains(ce.Msg, tc.wantSubstr) {
+				t.Fatalf("ComponentError = %+v, want field=%q msg containing %q", ce, tc.wantField, tc.wantSubstr)
+			}
+		})
+	}
+}

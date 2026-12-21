@@ -14,9 +14,10 @@ import (
 )
 
 var (
-	physicsJoint3DKinds = []string{"hinge", "ball", "slider", "fixed", "distance", "swingTwist", "sixDof"}
+	physicsJoint3DKinds = []string{"hinge", "ball", "slider", "fixed", "distance", "swingTwist", "sixDof", "gear", "rackAndPinion", "pulley", "path"}
 	jointAxisModes      = []string{"free", "locked", "limited"}
 	jointAxisDrives     = []string{"none", "position", "velocity"}
+	jointPathRotations  = []string{"free", "tangent", "full"}
 )
 
 // JointAxisDoc is one authored linear or angular axis entry inside a "joint3d" component's
@@ -28,6 +29,12 @@ type JointAxisDoc struct {
 	Min float64 `yaml:"min,omitempty"`
 	// Max is the upper limit in units (linear) or radians (angular) when Mode is "limited".
 	Max float64 `yaml:"max,omitempty"`
+	// LimitRestitution is the limit bounce coefficient in [0, 1] when LimitStiffness is 0.
+	LimitRestitution float64 `yaml:"limitRestitution,omitempty"`
+	// LimitStiffness is the soft limit spring stiffness (> 0 enables soft limits; >= 0).
+	LimitStiffness float64 `yaml:"limitStiffness,omitempty"`
+	// LimitDamping is the soft limit damping coefficient (>= 0).
+	LimitDamping float64 `yaml:"limitDamping,omitempty"`
 	// Drive selects how the axis drive operates: "none" (default), "position", or "velocity".
 	Drive string `yaml:"drive,omitempty"`
 	// Stiffness is the spring stiffness (N/m for linear, N*m/rad for angular; >= 0).
@@ -55,31 +62,48 @@ func ParseJointAxes(v any) ([]JointAxisDoc, error) {
 func Joint3DComponent() ComponentType {
 	return ComponentType{
 		Name: Joint3DComponentName,
-		Doc:  "3D physics joint connecting two 3D bodies (hinge, ball, slider, fixed, distance, swingTwist, or sixDof).",
+		Doc:  "3D physics joint connecting two 3D bodies (hinge, ball, slider, fixed, distance, swingTwist, sixDof, gear, rackAndPinion, pulley, or path).",
 		Fields: []Field{
 			{Name: "version", Kind: FieldInt, Default: PhysicsComponentVersion, Min: Float64(PhysicsComponentVersion), Max: Float64(PhysicsComponentVersion), Step: 1, Doc: "Component schema version (1)."},
-			{Name: "kind", Kind: FieldString, Default: "hinge", Enum: physicsJoint3DKinds, Doc: `Joint kind: "hinge", "ball", "slider", "fixed", "distance", "swingTwist", or "sixDof".`},
+			{Name: "kind", Kind: FieldString, Default: "hinge", Enum: physicsJoint3DKinds, Doc: `Joint kind: "hinge", "ball", "slider", "fixed", "distance", "swingTwist", "sixDof", "gear", "rackAndPinion", "pulley", or "path".`},
 			{Name: "bodyA", Kind: FieldObject, Default: "", Doc: "Object ID of the first 3D body; empty uses this object."},
 			{Name: "bodyB", Kind: FieldObject, Default: "", Doc: "Object ID of the second 3D body (required)."},
 			{Name: "anchorX", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Joint anchor X coordinate in this object's local space."},
 			{Name: "anchorY", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Joint anchor Y coordinate in this object's local space."},
 			{Name: "anchorZ", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Joint anchor Z coordinate in this object's local space."},
-			{Name: "axisX", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local joint axis X component (normalized; defaults to +Y for hinge and swingTwist, +X for slider when axisX/Y/Z are omitted)."},
-			{Name: "axisY", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local joint axis Y component (normalized; defaults to +Y for hinge and swingTwist, +X for slider when axisX/Y/Z are omitted)."},
-			{Name: "axisZ", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local joint axis Z component (normalized; defaults to +Y for hinge and swingTwist, +X for slider when axisX/Y/Z are omitted)."},
-			{Name: "limits", Kind: FieldBool, Default: false, Doc: "Enable angular (hinge, ball cone, swingTwist) or linear (slider) limits."},
-			{Name: "min", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Lower limit: radians for hinge, units for slider."},
-			{Name: "max", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Upper limit: radians for hinge (or cone half-angle for ball), units for slider."},
+			{Name: "axisX", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local joint axis X component (normalized; defaults to +Y for hinge, swingTwist, gear, and rackAndPinion pinion, +X for slider when axisX/Y/Z are omitted)."},
+			{Name: "axisY", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local joint axis Y component (normalized; defaults to +Y for hinge, swingTwist, gear, and rackAndPinion pinion, +X for slider when axisX/Y/Z are omitted)."},
+			{Name: "axisZ", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local joint axis Z component (normalized; defaults to +Y for hinge, swingTwist, gear, and rackAndPinion pinion, +X for slider when axisX/Y/Z are omitted)."},
+			{Name: "axisB", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "Local secondary axis [x, y, z] for gear (BodyB hinge axis) or rackAndPinion (BodyB slide axis); zero defaults to primary axis for gear and +X for rackAndPinion."},
+			{Name: "ratio", Kind: FieldFloat, Default: 1.0, Step: 0.1, Doc: "Kinematic coupling ratio for gear (non-zero), rackAndPinion (meters per radian, non-zero), or pulley (> 0)."},
+			{Name: "limits", Kind: FieldBool, Default: false, Doc: "Enable angular (hinge, ball cone, swingTwist) or linear (slider, path) limits."},
+			{Name: "min", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Lower limit: radians for hinge, units for slider or path."},
+			{Name: "max", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Upper limit: radians for hinge (or cone half-angle for ball), units for slider or path."},
+			{Name: "limitRestitution", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(1), Step: 0.05, Doc: "Joint limit bounce restitution in [0, 1] for hinge, ball, slider, swingTwist, pulley, or path (used when limitStiffness is 0)."},
+			{Name: "limitStiffness", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1.0, Doc: "Soft joint limit spring stiffness (> 0 enables soft limits) for hinge, ball, slider, swingTwist, pulley, or path."},
+			{Name: "limitDamping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.5, Doc: "Soft joint limit damping coefficient (>= 0) for hinge, ball, slider, swingTwist, pulley, or path."},
 			{Name: "minDistance", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.25, Doc: "Minimum allowed distance for a distance joint (>= 0)."},
 			{Name: "maxDistance", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.25, Doc: "Maximum allowed distance for a distance joint (>= minDistance)."},
 			{Name: "stiffness", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1.0, Doc: "Spring stiffness for a distance joint (0 = rigid, > 0 = soft spring)."},
 			{Name: "damping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.5, Doc: "Damping coefficient for a distance joint (>= 0)."},
-			{Name: "motorTargetVel", Kind: FieldFloat, Default: 0.0, Step: 0.5, Doc: "Motor target velocity (rad/s for hinge, units/s for slider)."},
-			{Name: "motorMax", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1.0, Doc: "Maximum motor torque (hinge, N*m) or force (slider, N); active when > 0."},
-			{Name: "driveTarget", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Position drive target (radians for hinge, units for slider)."},
-			{Name: "driveStiffness", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1.0, Doc: "Position drive spring stiffness (>= 0)."},
-			{Name: "driveDamping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.5, Doc: "Position drive damping coefficient (>= 0)."},
-			{Name: "driveMax", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1.0, Doc: "Maximum drive torque (hinge, N*m) or force (slider, N); 0 means unlimited."},
+			{Name: "anchorB", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "Optional attachment anchor [x, y, z] on bodyB in this object's local space for a pulley joint."},
+			{Name: "pulleyAnchorA", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "First pulley sheave position [x, y, z] in this object's local space for a pulley joint."},
+			{Name: "pulleyAnchorB", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "Second pulley sheave position [x, y, z] in this object's local space for a pulley joint."},
+			{Name: "minLength", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.25, Doc: "Minimum weighted rope length (lengthA + ratio*lengthB) for a pulley joint (>= 0)."},
+			{Name: "maxLength", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.25, Doc: "Maximum weighted rope length (lengthA + ratio*lengthB) for a pulley joint (>= minLength; omitted uses the initial weighted length)."},
+			{Name: "pathPoints", Kind: FieldVec3List, Doc: "Ordered 3D waypoints [[x, y, z], ...] in this object's local space for a path joint (at least 2 points with positive total length)."},
+			{Name: "pathClosed", Kind: FieldBool, Default: false, Doc: "When true, closes a path joint into a continuous loop."},
+			{Name: "pathRotation", Kind: FieldString, Default: "free", Enum: jointPathRotations, Doc: `Orientation constraint along a path joint: "free", "tangent", or "full".`},
+			{Name: "localForward", Kind: FieldVec3, Default: [3]float64{0, 0, -1}, Doc: "BodyB local forward axis [x, y, z] aligned with the path tangent for pathRotation tangent or full."},
+			{Name: "localUp", Kind: FieldVec3, Default: [3]float64{0, 1, 0}, Doc: "BodyB local up axis [x, y, z] aligned with the path frame up vector for pathRotation full."},
+			{Name: "motorTargetVel", Kind: FieldFloat, Default: 0.0, Step: 0.5, Doc: "Motor target velocity (rad/s for hinge, units/s for slider or path)."},
+			{Name: "motorTargetVelVec", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "3D angular velocity motor target [wx, wy, wz] in rad/s for a swingTwist joint."},
+			{Name: "motorMax", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1.0, Doc: "Maximum motor torque (hinge or swingTwist, N*m) or force (slider or path, N); active when > 0."},
+			{Name: "driveTarget", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Position drive target (radians for hinge, units for slider or path)."},
+			{Name: "driveTargetRot", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "Target relative Euler rotation [rx, ry, rz] in radians (Rz * Ry * Rx) for a swingTwist orientation drive."},
+			{Name: "driveStiffness", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1.0, Doc: "Position/orientation drive spring stiffness (>= 0)."},
+			{Name: "driveDamping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.5, Doc: "Position/orientation drive damping coefficient (>= 0)."},
+			{Name: "driveMax", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1.0, Doc: "Maximum drive torque (hinge or swingTwist, N*m) or force (slider or path, N); 0 means unlimited."},
 			{Name: "swingMin1", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Lower swing limit around PlaneAxisA in radians (swingTwist)."},
 			{Name: "swingMax1", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Upper swing limit around PlaneAxisA in radians (swingTwist)."},
 			{Name: "swingMin2", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Lower swing limit around TwistAxisA x PlaneAxisA in radians (swingTwist)."},
@@ -174,6 +198,24 @@ func decodeJointAxisAny(elem any, idx int) (JointAxisDoc, string) {
 				return JointAxisDoc{}, fmt.Sprintf("axis %d max: want float, got %s", idx, describeValue(v))
 			}
 			ax.Max = x
+		case "limitRestitution":
+			x, ok := toFloat(v)
+			if !ok {
+				return JointAxisDoc{}, fmt.Sprintf("axis %d limitRestitution: want float, got %s", idx, describeValue(v))
+			}
+			ax.LimitRestitution = x
+		case "limitStiffness":
+			x, ok := toFloat(v)
+			if !ok {
+				return JointAxisDoc{}, fmt.Sprintf("axis %d limitStiffness: want float, got %s", idx, describeValue(v))
+			}
+			ax.LimitStiffness = x
+		case "limitDamping":
+			x, ok := toFloat(v)
+			if !ok {
+				return JointAxisDoc{}, fmt.Sprintf("axis %d limitDamping: want float, got %s", idx, describeValue(v))
+			}
+			ax.LimitDamping = x
 		case "drive":
 			s, ok := v.(string)
 			if !ok {
@@ -211,7 +253,7 @@ func decodeJointAxisAny(elem any, idx int) (JointAxisDoc, string) {
 			}
 			ax.MaxForce = x
 		default:
-			return JointAxisDoc{}, fmt.Sprintf("axis %d: unknown field %q (allowed: mode, min, max, drive, stiffness, damping, targetPos, targetVel, maxForce)", idx, k)
+			return JointAxisDoc{}, fmt.Sprintf("axis %d: unknown field %q (allowed: mode, min, max, limitRestitution, limitStiffness, limitDamping, drive, stiffness, damping, targetPos, targetVel, maxForce)", idx, k)
 		}
 	}
 	return ax, ""
@@ -241,6 +283,9 @@ func normalizeJointAxisDoc(ax JointAxisDoc, idx int) (JointAxisDoc, string) {
 	}{
 		{"min", ax.Min},
 		{"max", ax.Max},
+		{"limitRestitution", ax.LimitRestitution},
+		{"limitStiffness", ax.LimitStiffness},
+		{"limitDamping", ax.LimitDamping},
 		{"stiffness", ax.Stiffness},
 		{"damping", ax.Damping},
 		{"targetPos", ax.TargetPos},
@@ -250,6 +295,15 @@ func normalizeJointAxisDoc(ax JointAxisDoc, idx int) (JointAxisDoc, string) {
 		if msg := checkFinite(nf.name, nf.val); msg != "" {
 			return JointAxisDoc{}, msg
 		}
+	}
+	if ax.LimitRestitution < 0 || ax.LimitRestitution > 1 {
+		return JointAxisDoc{}, fmt.Sprintf("axis %d limitRestitution: value %v must be in [0, 1]", idx, ax.LimitRestitution)
+	}
+	if ax.LimitStiffness < 0 {
+		return JointAxisDoc{}, fmt.Sprintf("axis %d limitStiffness: value %v must be non-negative", idx, ax.LimitStiffness)
+	}
+	if ax.LimitDamping < 0 {
+		return JointAxisDoc{}, fmt.Sprintf("axis %d limitDamping: value %v must be non-negative", idx, ax.LimitDamping)
 	}
 	if ax.Stiffness < 0 {
 		return JointAxisDoc{}, fmt.Sprintf("axis %d stiffness: value %v must be non-negative", idx, ax.Stiffness)
@@ -264,15 +318,18 @@ func normalizeJointAxisDoc(ax JointAxisDoc, idx int) (JointAxisDoc, string) {
 		return JointAxisDoc{}, fmt.Sprintf("axis %d min (%v) must not exceed max (%v)", idx, ax.Min, ax.Max)
 	}
 	return JointAxisDoc{
-		Mode:      ax.Mode,
-		Min:       normZero64(ax.Min),
-		Max:       normZero64(ax.Max),
-		Drive:     ax.Drive,
-		Stiffness: normZero64(ax.Stiffness),
-		Damping:   normZero64(ax.Damping),
-		TargetPos: normZero64(ax.TargetPos),
-		TargetVel: normZero64(ax.TargetVel),
-		MaxForce:  normZero64(ax.MaxForce),
+		Mode:             ax.Mode,
+		Min:              normZero64(ax.Min),
+		Max:              normZero64(ax.Max),
+		LimitRestitution: normZero64(ax.LimitRestitution),
+		LimitStiffness:   normZero64(ax.LimitStiffness),
+		LimitDamping:     normZero64(ax.LimitDamping),
+		Drive:            ax.Drive,
+		Stiffness:        normZero64(ax.Stiffness),
+		Damping:          normZero64(ax.Damping),
+		TargetPos:        normZero64(ax.TargetPos),
+		TargetVel:        normZero64(ax.TargetVel),
+		MaxForce:         normZero64(ax.MaxForce),
 	}, ""
 }
 
@@ -300,6 +357,22 @@ func jointAxisSchema() *jsonschema.Schema {
 			{Name: "max", Schema: &jsonschema.Schema{
 				Types:       []jsonschema.Type{jsonschema.TypeNumber},
 				Description: "Upper limit in units (linear) or radians (angular) when mode is limited.",
+			}},
+			{Name: "limitRestitution", Schema: &jsonschema.Schema{
+				Types:       []jsonschema.Type{jsonschema.TypeNumber},
+				Minimum:     Float64(0),
+				Maximum:     Float64(1),
+				Description: "Limit bounce restitution in [0, 1] when limitStiffness is 0.",
+			}},
+			{Name: "limitStiffness", Schema: &jsonschema.Schema{
+				Types:       []jsonschema.Type{jsonschema.TypeNumber},
+				Minimum:     Float64(0),
+				Description: "Soft limit spring stiffness (> 0 enables soft limits; >= 0).",
+			}},
+			{Name: "limitDamping", Schema: &jsonschema.Schema{
+				Types:       []jsonschema.Type{jsonschema.TypeNumber},
+				Minimum:     Float64(0),
+				Description: "Soft limit damping coefficient (>= 0).",
 			}},
 			{Name: "drive", Schema: &jsonschema.Schema{
 				Types:       []jsonschema.Type{jsonschema.TypeString},
@@ -360,6 +433,15 @@ func (axes canonicalJointAxisList) MarshalYAML() (any, error) {
 		if ax.Max != 0 {
 			addKV("max", pointScalarNode(ax.Max))
 		}
+		if ax.LimitRestitution != 0 {
+			addKV("limitRestitution", pointScalarNode(ax.LimitRestitution))
+		}
+		if ax.LimitStiffness != 0 {
+			addKV("limitStiffness", pointScalarNode(ax.LimitStiffness))
+		}
+		if ax.LimitDamping != 0 {
+			addKV("limitDamping", pointScalarNode(ax.LimitDamping))
+		}
 		if ax.Drive != "" && ax.Drive != "none" {
 			addKV("drive", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: ax.Drive})
 		}
@@ -403,15 +485,18 @@ func jointAxisConfig(ax JointAxisDoc) physics3d.AxisConfig {
 		drive = physics3d.DriveNone
 	}
 	return physics3d.AxisConfig{
-		Mode:      mode,
-		Min:       float32(ax.Min),
-		Max:       float32(ax.Max),
-		Drive:     drive,
-		Stiffness: float32(ax.Stiffness),
-		Damping:   float32(ax.Damping),
-		TargetPos: float32(ax.TargetPos),
-		TargetVel: float32(ax.TargetVel),
-		MaxForce:  float32(ax.MaxForce),
+		Mode:             mode,
+		Min:              float32(ax.Min),
+		Max:              float32(ax.Max),
+		LimitRestitution: float32(ax.LimitRestitution),
+		LimitStiffness:   float32(ax.LimitStiffness),
+		LimitDamping:     float32(ax.LimitDamping),
+		Drive:            drive,
+		Stiffness:        float32(ax.Stiffness),
+		Damping:          float32(ax.Damping),
+		TargetPos:        float32(ax.TargetPos),
+		TargetVel:        float32(ax.TargetVel),
+		MaxForce:         float32(ax.MaxForce),
 	}
 }
 
@@ -441,16 +526,42 @@ func resolveJoint3DComponent(objID string, raw any) (resolved map[string]any, ra
 	rawMap, _ = raw.(map[string]any)
 
 	for _, f := range Joint3DComponent().Fields {
-		if f.Kind != FieldFloat {
-			continue
-		}
-		v := resolved[f.Name].(float64)
-		if !isFinite64(v) || !isFinite64(float64(float32(v))) {
-			return nil, nil, "", "", &ComponentError{
-				Object:    objID,
-				Component: Joint3DComponentName,
-				Field:     f.Name,
-				Msg:       fmt.Sprintf("value %v must be finite", v),
+		switch f.Kind {
+		case FieldFloat:
+			v := resolved[f.Name].(float64)
+			if !isFinite64(v) || !isFinite64(float64(float32(v))) {
+				return nil, nil, "", "", &ComponentError{
+					Object:    objID,
+					Component: Joint3DComponentName,
+					Field:     f.Name,
+					Msg:       fmt.Sprintf("value %v must be finite", v),
+				}
+			}
+		case FieldVec3:
+			v := resolved[f.Name].([3]float64)
+			for i, c := range v {
+				if !isFinite64(c) || !isFinite64(float64(float32(c))) {
+					return nil, nil, "", "", &ComponentError{
+						Object:    objID,
+						Component: Joint3DComponentName,
+						Field:     f.Name,
+						Msg:       fmt.Sprintf("element %d value %v must be finite", i, c),
+					}
+				}
+			}
+		case FieldVec3List:
+			pts, _ := resolved[f.Name].([][3]float64)
+			for pi, pt := range pts {
+				for ci, c := range pt {
+					if !isFinite64(c) || !isFinite64(float64(float32(c))) {
+						return nil, nil, "", "", &ComponentError{
+							Object:    objID,
+							Component: Joint3DComponentName,
+							Field:     f.Name,
+							Msg:       fmt.Sprintf("point %d element %d value %v must be finite", pi, ci, c),
+						}
+					}
+				}
 			}
 		}
 	}
@@ -541,12 +652,148 @@ func resolveJoint3DComponent(objID string, raw any) (resolved map[string]any, ra
 		}
 	}
 
-	if resolved["kind"].(string) == "ball" && resolved["limits"].(bool) && maxV < 0 {
+	kind := resolved["kind"].(string)
+	if kind == "ball" && resolved["limits"].(bool) && maxV < 0 {
 		return nil, nil, "", "", &ComponentError{
 			Object:    objID,
 			Component: Joint3DComponentName,
 			Field:     "max",
 			Msg:       fmt.Sprintf("max cone limit (%v) must be non-negative for ball joint", maxV),
+		}
+	}
+
+	fieldErr := func(field, msg string) (map[string]any, map[string]any, string, string, error) {
+		return nil, nil, "", "", &ComponentError{
+			Object:    objID,
+			Component: Joint3DComponentName,
+			Field:     field,
+			Msg:       msg,
+		}
+	}
+	disallowUnless := func(field string, allowed ...string) error {
+		if !hasKey(rawMap, field) {
+			return nil
+		}
+		if slices.Contains(allowed, kind) {
+			return nil
+		}
+		return &ComponentError{
+			Object:    objID,
+			Component: Joint3DComponentName,
+			Field:     field,
+			Msg:       fmt.Sprintf("%s is not valid for joint3d kind %q", field, kind),
+		}
+	}
+
+	for _, check := range []struct {
+		field   string
+		allowed []string
+	}{
+		{"ratio", []string{"gear", "rackAndPinion", "pulley"}},
+		{"axisB", []string{"gear", "rackAndPinion"}},
+		{"anchorB", []string{"pulley"}},
+		{"pulleyAnchorA", []string{"pulley"}},
+		{"pulleyAnchorB", []string{"pulley"}},
+		{"minLength", []string{"pulley"}},
+		{"maxLength", []string{"pulley"}},
+		{"pathPoints", []string{"path"}},
+		{"pathClosed", []string{"path"}},
+		{"pathRotation", []string{"path"}},
+		{"localForward", []string{"path"}},
+		{"localUp", []string{"path"}},
+		{"driveTargetRot", []string{"swingTwist"}},
+		{"motorTargetVelVec", []string{"swingTwist"}},
+		{"limitRestitution", []string{"hinge", "ball", "slider", "swingTwist", "pulley", "path"}},
+		{"limitStiffness", []string{"hinge", "ball", "slider", "swingTwist", "pulley", "path"}},
+		{"limitDamping", []string{"hinge", "ball", "slider", "swingTwist", "pulley", "path"}},
+		{"linear", []string{"sixDof"}},
+		{"angular", []string{"sixDof"}},
+		{"swingMin1", []string{"swingTwist"}},
+		{"swingMax1", []string{"swingTwist"}},
+		{"swingMin2", []string{"swingTwist"}},
+		{"swingMax2", []string{"swingTwist"}},
+		{"minTwist", []string{"swingTwist"}},
+		{"maxTwist", []string{"swingTwist"}},
+		{"minDistance", []string{"distance"}},
+		{"maxDistance", []string{"distance"}},
+		{"stiffness", []string{"distance"}},
+		{"damping", []string{"distance"}},
+		{"motorTargetVel", []string{"hinge", "slider", "path"}},
+		{"motorMax", []string{"hinge", "slider", "swingTwist", "path"}},
+		{"driveTarget", []string{"hinge", "slider", "path"}},
+		{"driveStiffness", []string{"hinge", "slider", "swingTwist", "path"}},
+		{"driveDamping", []string{"hinge", "slider", "swingTwist", "path"}},
+		{"driveMax", []string{"hinge", "slider", "swingTwist", "path"}},
+	} {
+		if err := disallowUnless(check.field, check.allowed...); err != nil {
+			return nil, nil, "", "", err
+		}
+	}
+
+	switch kind {
+	case "gear", "rackAndPinion":
+		ratio := resolved["ratio"].(float64)
+		if math.Abs(ratio) <= 1e-8 {
+			return fieldErr("ratio", fmt.Sprintf("ratio (%v) must be non-zero for %s joint", ratio, kind))
+		}
+		if hasKey(rawMap, "axisB") {
+			ab := resolved["axisB"].([3]float64)
+			if ab[0]*ab[0]+ab[1]*ab[1]+ab[2]*ab[2] <= 1e-12 {
+				return fieldErr("axisB", "axisB must have non-zero length")
+			}
+		}
+	case "pulley":
+		ratio := resolved["ratio"].(float64)
+		if ratio <= 1e-8 {
+			return fieldErr("ratio", fmt.Sprintf("ratio (%v) must be positive for pulley joint", ratio))
+		}
+		minL := resolved["minLength"].(float64)
+		maxL := resolved["maxLength"].(float64)
+		if hasKey(rawMap, "maxLength") {
+			if maxL <= 0 {
+				return fieldErr("maxLength", fmt.Sprintf("maxLength (%v) must be positive for pulley joint", maxL))
+			}
+			if minL > maxL {
+				return fieldErr("minLength", fmt.Sprintf("minLength (%v) must not exceed maxLength (%v)", minL, maxL))
+			}
+		}
+	case "path":
+		pts, _ := resolved["pathPoints"].([][3]float64)
+		if len(pts) < 2 {
+			return fieldErr("pathPoints", fmt.Sprintf("path joint requires at least 2 pathPoints, got %d", len(pts)))
+		}
+		closed := resolved["pathClosed"].(bool)
+		numSegs := len(pts) - 1
+		if closed {
+			numSegs = len(pts)
+		}
+		var total float64
+		for i := range numSegs {
+			a := pts[i]
+			b := pts[(i+1)%len(pts)]
+			dx, dy, dz := b[0]-a[0], b[1]-a[1], b[2]-a[2]
+			total += math.Sqrt(dx*dx + dy*dy + dz*dz)
+		}
+		if total <= 1e-6 {
+			return fieldErr("pathPoints", "pathPoints must have positive total length")
+		}
+		fwd := resolved["localForward"].([3]float64)
+		fwdLenSq := fwd[0]*fwd[0] + fwd[1]*fwd[1] + fwd[2]*fwd[2]
+		if fwdLenSq <= 1e-12 {
+			return fieldErr("localForward", "localForward must have non-zero length")
+		}
+		up := resolved["localUp"].([3]float64)
+		upLenSq := up[0]*up[0] + up[1]*up[1] + up[2]*up[2]
+		if upLenSq <= 1e-12 {
+			return fieldErr("localUp", "localUp must have non-zero length")
+		}
+		if resolved["pathRotation"].(string) == "full" {
+			cx := fwd[1]*up[2] - fwd[2]*up[1]
+			cy := fwd[2]*up[0] - fwd[0]*up[2]
+			cz := fwd[0]*up[1] - fwd[1]*up[0]
+			if (cx*cx+cy*cy+cz*cz)/(fwdLenSq*upLenSq) <= 1e-10 {
+				return fieldErr("localUp", "localForward and localUp must not be parallel when pathRotation is full")
+			}
 		}
 	}
 
@@ -653,6 +900,25 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 	breakForce := float32(resolved["breakForce"].(float64))
 	breakTorque := float32(resolved["breakTorque"].(float64))
 	collideConnected := resolved["collideConnected"].(bool)
+	limitRestitution := float32(resolved["limitRestitution"].(float64))
+	limitStiffness := float32(resolved["limitStiffness"].(float64))
+	limitDamping := float32(resolved["limitDamping"].(float64))
+	hasAnchor := hasKey(rawMap, "anchorX") || hasKey(rawMap, "anchorY") || hasKey(rawMap, "anchorZ")
+
+	resolveAxisB := func(defaultAxis physics3d.Vec3) physics3d.Vec3 {
+		localAxis := defaultAxis
+		if hasKey(rawMap, "axisB") {
+			ab := resolved["axisB"].([3]float64)
+			invLen := 1 / math.Sqrt(ab[0]*ab[0]+ab[1]*ab[1]+ab[2]*ab[2])
+			localAxis = physics3d.Vec3{
+				X: float32(ab[0] * invLen),
+				Y: float32(ab[1] * invLen),
+				Z: float32(ab[2] * invLen),
+			}
+		}
+		worldAxis := jointRot.RotateVec(localAxis).Norm()
+		return rotB.Conjugate().RotateVec(worldAxis).Norm()
+	}
 
 	switch kind {
 	case "hinge":
@@ -674,6 +940,9 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 		j.EnableLimits = resolved["limits"].(bool)
 		j.MinAngle = float32(resolved["min"].(float64))
 		j.MaxAngle = float32(resolved["max"].(float64))
+		j.LimitRestitution = limitRestitution
+		j.LimitStiffness = limitStiffness
+		j.LimitDamping = limitDamping
 		j.MotorTargetVel = float32(resolved["motorTargetVel"].(float64))
 		j.MotorMaxTorque = float32(resolved["motorMax"].(float64))
 		j.DriveTargetAngle = float32(resolved["driveTarget"].(float64))
@@ -691,6 +960,9 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 		if resolved["limits"].(bool) {
 			j.ConeLimit = float32(resolved["max"].(float64))
 		}
+		j.LimitRestitution = limitRestitution
+		j.LimitStiffness = limitStiffness
+		j.LimitDamping = limitDamping
 		j.BreakForce = breakForce
 		j.BreakTorque = breakTorque
 		j.CollideConnected = collideConnected
@@ -702,6 +974,9 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 		j.EnableLimits = resolved["limits"].(bool)
 		j.MinTranslation = float32(resolved["min"].(float64))
 		j.MaxTranslation = float32(resolved["max"].(float64))
+		j.LimitRestitution = limitRestitution
+		j.LimitStiffness = limitStiffness
+		j.LimitDamping = limitDamping
 		j.MotorTargetVel = float32(resolved["motorTargetVel"].(float64))
 		j.MotorMaxForce = float32(resolved["motorMax"].(float64))
 		j.DriveTargetPos = float32(resolved["driveTarget"].(float64))
@@ -756,6 +1031,28 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 			j.EnableSwingLimits = hasSwing
 			j.EnableTwistLimits = hasTwist
 		}
+		j.LimitRestitution = limitRestitution
+		j.LimitStiffness = limitStiffness
+		j.LimitDamping = limitDamping
+		if hasKey(rawMap, "motorTargetVelVec") {
+			mv := resolved["motorTargetVelVec"].([3]float64)
+			worldMV := jointRot.RotateVec(physics3d.Vec3{X: float32(mv[0]), Y: float32(mv[1]), Z: float32(mv[2])})
+			j.MotorTargetVel = rotA.Conjugate().RotateVec(worldMV)
+		}
+		j.MotorMaxTorque = float32(resolved["motorMax"].(float64))
+		if hasKey(rawMap, "driveTargetRot") {
+			dr := resolved["driveTargetRot"].([3]float64)
+			qEuler := eulerXYZToQuat3D(float32(dr[0]), float32(dr[1]), float32(dr[2]))
+			if rotA == jointRot {
+				j.DriveTargetRot = qEuler
+			} else {
+				relFrame := rotA.Conjugate().Mul(jointRot).Norm()
+				j.DriveTargetRot = relFrame.Mul(qEuler).Mul(relFrame.Conjugate()).Norm()
+			}
+		}
+		j.DriveStiffness = float32(resolved["driveStiffness"].(float64))
+		j.DriveDamping = float32(resolved["driveDamping"].(float64))
+		j.DriveMaxTorque = float32(resolved["driveMax"].(float64))
 		j.BreakForce = breakForce
 		j.BreakTorque = breakTorque
 		j.CollideConnected = collideConnected
@@ -782,6 +1079,161 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 		j.BreakForce = breakForce
 		j.BreakTorque = breakTorque
 		j.CollideConnected = collideConnected
+		return j, bodyAID, bodyBID, nil
+
+	case "gear":
+		axA, defaultB := resolveLocalAxes(physics3d.Vec3{Y: 1})
+		axB := defaultB
+		if hasKey(rawMap, "axisB") {
+			axB = resolveAxisB(physics3d.Vec3{Y: 1})
+		}
+		ratio := float32(resolved["ratio"].(float64))
+		j, err := physics3d.NewGearJoint(bodyA, bodyB, axA, axB, ratio)
+		if err != nil {
+			return nil, "", "", &ComponentError{
+				Object:    o.ID,
+				Component: Joint3DComponentName,
+				Field:     "ratio",
+				Msg:       err.Error(),
+			}
+		}
+		j.BreakForce = breakForce
+		j.BreakTorque = breakTorque
+		j.CollideConnected = collideConnected
+		return j, bodyAID, bodyBID, nil
+
+	case "rackAndPinion":
+		axA, _ := resolveLocalAxes(physics3d.Vec3{Y: 1})
+		axB := resolveAxisB(physics3d.Vec3{X: 1})
+		ratio := float32(resolved["ratio"].(float64))
+		j, err := physics3d.NewRackAndPinionJoint(bodyA, bodyB, axA, axB, ratio)
+		if err != nil {
+			return nil, "", "", &ComponentError{
+				Object:    o.ID,
+				Component: Joint3DComponentName,
+				Field:     "ratio",
+				Msg:       err.Error(),
+			}
+		}
+		j.BreakForce = breakForce
+		j.BreakTorque = breakTorque
+		j.CollideConnected = collideConnected
+		return j, bodyAID, bodyBID, nil
+
+	case "pulley":
+		pa := resolved["pulleyAnchorA"].([3]float64)
+		pb := resolved["pulleyAnchorB"].([3]float64)
+		wPA := world3D.TransformPoint(math3d.Vec3{X: float32(pa[0]), Y: float32(pa[1]), Z: float32(pa[2])})
+		wPB := world3D.TransformPoint(math3d.Vec3{X: float32(pb[0]), Y: float32(pb[1]), Z: float32(pb[2])})
+		worldAnchorA := physics3d.Vec3{X: wPA.X, Y: wPA.Y, Z: wPA.Z}
+		worldAnchorB := physics3d.Vec3{X: wPB.X, Y: wPB.Y, Z: wPB.Z}
+		var locA, locB physics3d.Vec3
+		if hasAnchor {
+			locA = localAnchorA
+		}
+		if hasKey(rawMap, "anchorB") {
+			ab := resolved["anchorB"].([3]float64)
+			wAB := world3D.TransformPoint(math3d.Vec3{X: float32(ab[0]), Y: float32(ab[1]), Z: float32(ab[2])})
+			locB = rotB.Conjugate().RotateVec(physics3d.Vec3{X: wAB.X, Y: wAB.Y, Z: wAB.Z}.Sub(bodyB.Pos))
+		}
+		ratio := float32(resolved["ratio"].(float64))
+		minLen := float32(resolved["minLength"].(float64))
+		maxLen := float32(resolved["maxLength"].(float64))
+		if !hasKey(rawMap, "maxLength") {
+			attachA := bodyA.Pos.Add(rotA.RotateVec(locA))
+			attachB := bodyB.Pos.Add(rotB.RotateVec(locB))
+			initLen := attachA.Dist(worldAnchorA) + ratio*attachB.Dist(worldAnchorB)
+			if initLen <= 1e-6 {
+				return nil, "", "", &ComponentError{
+					Object:    o.ID,
+					Component: Joint3DComponentName,
+					Field:     "maxLength",
+					Msg:       "initial pulley rope length is zero; set maxLength or separate bodies from pulley anchors",
+				}
+			}
+			if initLen < minLen {
+				return nil, "", "", &ComponentError{
+					Object:    o.ID,
+					Component: Joint3DComponentName,
+					Field:     "minLength",
+					Msg:       fmt.Sprintf("minLength (%v) exceeds initial pulley rope length (%v)", minLen, initLen),
+				}
+			}
+			maxLen = initLen
+		}
+		j, err := physics3d.NewPulleyJoint(bodyA, bodyB, locA, locB, worldAnchorA, worldAnchorB, ratio, minLen, maxLen)
+		if err != nil {
+			return nil, "", "", &ComponentError{
+				Object:    o.ID,
+				Component: Joint3DComponentName,
+				Field:     "maxLength",
+				Msg:       err.Error(),
+			}
+		}
+		j.LimitRestitution = limitRestitution
+		j.LimitStiffness = limitStiffness
+		j.LimitDamping = limitDamping
+		j.BreakForce = breakForce
+		j.BreakTorque = breakTorque
+		j.CollideConnected = collideConnected
+		return j, bodyAID, bodyBID, nil
+
+	case "path":
+		rawPts, _ := resolved["pathPoints"].([][3]float64)
+		pts := make([]physics3d.Vec3, len(rawPts))
+		for i, pt := range rawPts {
+			wp := world3D.TransformPoint(math3d.Vec3{X: float32(pt[0]), Y: float32(pt[1]), Z: float32(pt[2])})
+			pts[i] = rotA.Conjugate().RotateVec(physics3d.Vec3{X: wp.X, Y: wp.Y, Z: wp.Z}.Sub(bodyA.Pos))
+		}
+		var locB physics3d.Vec3
+		if hasAnchor {
+			locB = localAnchorB
+		}
+		closed := resolved["pathClosed"].(bool)
+		j, err := physics3d.NewPathJoint(bodyA, bodyB, locB, pts, closed)
+		if err != nil {
+			return nil, "", "", &ComponentError{
+				Object:    o.ID,
+				Component: Joint3DComponentName,
+				Field:     "pathPoints",
+				Msg:       err.Error(),
+			}
+		}
+		switch resolved["pathRotation"].(string) {
+		case "tangent":
+			j.RotationMode = physics3d.PathRotationTangent
+		case "full":
+			j.RotationMode = physics3d.PathRotationFull
+		default:
+			j.RotationMode = physics3d.PathRotationFree
+		}
+		fwd := resolved["localForward"].([3]float64)
+		j.LocalForwardB = physics3d.Vec3{X: float32(fwd[0]), Y: float32(fwd[1]), Z: float32(fwd[2])}.Norm()
+		up := resolved["localUp"].([3]float64)
+		j.LocalUpB = physics3d.Vec3{X: float32(up[0]), Y: float32(up[1]), Z: float32(up[2])}.Norm()
+		j.EnableLimits = resolved["limits"].(bool)
+		j.MinDistance = float32(resolved["min"].(float64))
+		j.MaxDistance = float32(resolved["max"].(float64))
+		j.LimitRestitution = limitRestitution
+		j.LimitStiffness = limitStiffness
+		j.LimitDamping = limitDamping
+		j.MotorTargetVel = float32(resolved["motorTargetVel"].(float64))
+		j.MotorMaxForce = float32(resolved["motorMax"].(float64))
+		j.DriveTargetPos = float32(resolved["driveTarget"].(float64))
+		j.DriveStiffness = float32(resolved["driveStiffness"].(float64))
+		j.DriveDamping = float32(resolved["driveDamping"].(float64))
+		j.DriveMaxForce = float32(resolved["driveMax"].(float64))
+		j.BreakForce = breakForce
+		j.BreakTorque = breakTorque
+		j.CollideConnected = collideConnected
+		if err := j.Validate(); err != nil {
+			return nil, "", "", &ComponentError{
+				Object:    o.ID,
+				Component: Joint3DComponentName,
+				Field:     "pathPoints",
+				Msg:       err.Error(),
+			}
+		}
 		return j, bodyAID, bodyBID, nil
 
 	default:

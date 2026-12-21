@@ -15,8 +15,9 @@ import (
 // Version 3 added WorldSnapshot sleep settings (DisableSleep, SleepLinearThreshold, SleepAngularThreshold, TimeToSleep) and BodySnapshot.AllowSleep / AllowSleepSet.
 // Version 4 added BodySnapshot.Bullet for per-body continuous collision against dynamic bodies.
 // Version 5 added WorldSnapshot.Substeps and EnablePositionCleanup for the substepped solver, and the per-substep peak impulses in JointReactionSnapshot.
-// Restore still reads version 1 through 4 snapshots and refuses any other version.
-const SnapshotVersion = 5
+// Version 6 added GearJoint, RackAndPinionJoint, PulleyJoint, and PathJoint snapshots, SwingTwistJoint angular motors and target-orientation drives, and soft/bouncy joint limit fields.
+// Restore still reads version 1 through 5 snapshots and refuses any other version.
+const SnapshotVersion = 6
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
@@ -184,6 +185,8 @@ type JointReactionSnapshot struct {
 type SixDOFAxisStateSnapshot struct {
 	LimitState   int     `json:"limitState,omitempty"`
 	LimitImpulse float32 `json:"limitImpulse,omitempty"`
+	LimitGamma   float32 `json:"limitGamma,omitempty"`
+	LimitBias    float32 `json:"limitBias,omitempty"`
 	DriveImpulse float32 `json:"driveImpulse,omitempty"`
 	DriveGamma   float32 `json:"driveGamma,omitempty"`
 	DriveBias    float32 `json:"driveBias,omitempty"`
@@ -193,7 +196,7 @@ type SixDOFAxisStateSnapshot struct {
 
 // JointSnapshot captures the complete public and private solver state of any built-in Joint3D.
 type JointSnapshot struct {
-	Kind             string                `json:"kind"` // "distance", "ball", "hinge", "slider", "fixed", "swingtwist", "sixdof"
+	Kind             string                `json:"kind"` // "distance", "ball", "hinge", "slider", "fixed", "swingtwist", "sixdof", "gear", "rackandpinion", "pulley", "path"
 	BodyAID          int                   `json:"bodyAID"`
 	BodyBID          int                   `json:"bodyBID"`
 	LocalAnchorA     Vec3                  `json:"localAnchorA"`
@@ -214,7 +217,7 @@ type JointSnapshot struct {
 	Gamma       float32 `json:"gamma,omitempty"`
 	Bias        float32 `json:"bias,omitempty"`
 
-	// BallJoint / HingeJoint / SliderJoint fields
+	// BallJoint / HingeJoint / SliderJoint / PulleyJoint / PathJoint fields
 	ConeLimit        float32 `json:"coneLimit,omitempty"`
 	LocalAxisA       Vec3    `json:"localAxisA"`
 	LocalAxisB       Vec3    `json:"localAxisB"`
@@ -223,6 +226,9 @@ type JointSnapshot struct {
 	MaxAngle         float32 `json:"maxAngle,omitempty"`
 	MinTranslation   float32 `json:"minTranslation,omitempty"`
 	MaxTranslation   float32 `json:"maxTranslation,omitempty"`
+	LimitRestitution float32 `json:"limitRestitution,omitempty"`
+	LimitStiffness   float32 `json:"limitStiffness,omitempty"`
+	LimitDamping     float32 `json:"limitDamping,omitempty"`
 	MotorTargetVel   float32 `json:"motorTargetVel,omitempty"`
 	MotorMaxTorque   float32 `json:"motorMaxTorque,omitempty"`
 	MotorMaxForce    float32 `json:"motorMaxForce,omitempty"`
@@ -244,6 +250,8 @@ type JointSnapshot struct {
 	DriveBias      float32 `json:"driveBias,omitempty"`
 	DriveActive    bool    `json:"driveActive,omitempty"`
 	LimitImpulse   float32 `json:"limitImpulse,omitempty"`
+	LimitGamma     float32 `json:"limitGamma,omitempty"`
+	LimitBias      float32 `json:"limitBias,omitempty"`
 	LimitState     int     `json:"limitState,omitempty"`
 	Angle          float32 `json:"angle,omitempty"`
 	SwingImpulse   float32 `json:"swingImpulse,omitempty"`
@@ -263,6 +271,15 @@ type JointSnapshot struct {
 	MaxTwist          float32 `json:"maxTwist,omitempty"`
 	TwistImpulse      float32 `json:"twistImpulse,omitempty"`
 	TwistLimitState   int     `json:"twistLimitState,omitempty"`
+	SwingLimitGamma   float32 `json:"swingLimitGamma,omitempty"`
+	SwingLimitBias    float32 `json:"swingLimitBias,omitempty"`
+	TwistLimitGamma   float32 `json:"twistLimitGamma,omitempty"`
+	TwistLimitBias    float32 `json:"twistLimitBias,omitempty"`
+	MotorTargetVelVec Vec3    `json:"motorTargetVelVec,omitzero"`
+	MotorImpulseVec   Vec3    `json:"motorImpulseVec,omitzero"`
+	DriveTargetRot    Quat    `json:"driveTargetRot,omitzero"`
+	DriveImpulseVec   Vec3    `json:"driveImpulseVec,omitzero"`
+	DriveBiasVec      Vec3    `json:"driveBiasVec,omitzero"`
 
 	// SixDOFJoint fields
 	LocalFrameA     Quat                       `json:"localFrameA"`
@@ -273,6 +290,28 @@ type JointSnapshot struct {
 	AngState        [3]SixDOFAxisStateSnapshot `json:"angState"`
 	SingleAxisAngle float32                    `json:"singleAxisAngle,omitempty"`
 	SingleAxisIdx   int                        `json:"singleAxisIdx,omitempty"`
+
+	// GearJoint / RackAndPinionJoint / PulleyJoint fields
+	Ratio         float32 `json:"ratio,omitempty"`
+	RefWorldPerpA Vec3    `json:"refWorldPerpA,omitzero"`
+	RefWorldPerpB Vec3    `json:"refWorldPerpB,omitzero"`
+	AngleA        float32 `json:"angleA,omitempty"`
+	AngleB        float32 `json:"angleB,omitempty"`
+	RefPosB       Vec3    `json:"refPosB,omitzero"`
+	WorldAnchorA  Vec3    `json:"worldAnchorA,omitzero"`
+	WorldAnchorB  Vec3    `json:"worldAnchorB,omitzero"`
+	MinLength     float32 `json:"minLength,omitempty"`
+	MaxLength     float32 `json:"maxLength,omitempty"`
+
+	// PathJoint fields
+	PathPoints      []Vec3           `json:"pathPoints,omitempty"`
+	PathClosed      bool             `json:"pathClosed,omitempty"`
+	RotationMode    PathRotationMode `json:"rotationMode,omitempty"`
+	LocalForwardB   Vec3             `json:"localForwardB,omitzero"`
+	LocalUpB        Vec3             `json:"localUpB,omitzero"`
+	PathDistance    float32          `json:"pathDistance,omitempty"`
+	PathParam       float32          `json:"pathParam,omitempty"`
+	PathInitialized bool             `json:"pathInitialized,omitempty"`
 }
 
 // JointBreakEventSnapshot captures one JointBreakEvent from the last Step.
@@ -482,6 +521,8 @@ func snapshotAxisStates(src [3]sixDOFAxisState) [3]SixDOFAxisStateSnapshot {
 		out[i] = SixDOFAxisStateSnapshot{
 			LimitState:   src[i].limitState,
 			LimitImpulse: src[i].limitImpulse,
+			LimitGamma:   src[i].limitGamma,
+			LimitBias:    src[i].limitBias,
 			DriveImpulse: src[i].driveImpulse,
 			DriveGamma:   src[i].driveGamma,
 			DriveBias:    src[i].driveBias,
@@ -498,6 +539,8 @@ func restoreAxisStates(src [3]SixDOFAxisStateSnapshot) [3]sixDOFAxisState {
 		out[i] = sixDOFAxisState{
 			limitState:   src[i].LimitState,
 			limitImpulse: src[i].LimitImpulse,
+			limitGamma:   src[i].LimitGamma,
+			limitBias:    src[i].LimitBias,
 			driveImpulse: src[i].DriveImpulse,
 			driveGamma:   src[i].DriveGamma,
 			driveBias:    src[i].DriveBias,
@@ -541,11 +584,16 @@ func snapshotJoint3D(j Joint3D) (JointSnapshot, bool) {
 			ConeLimit:        jt.ConeLimit,
 			LocalAxisA:       jt.LocalAxisA,
 			LocalAxisB:       jt.LocalAxisB,
+			LimitRestitution: jt.LimitRestitution,
+			LimitStiffness:   jt.LimitStiffness,
+			LimitDamping:     jt.LimitDamping,
 			BreakForce:       jt.BreakForce,
 			BreakTorque:      jt.BreakTorque,
 			CollideConnected: jt.CollideConnected,
 			Reaction:         snapshotReaction(jt.jointReaction),
 			SwingImpulse:     jt.swingImpulse,
+			LimitGamma:       jt.limitGamma,
+			LimitBias:        jt.limitBias,
 		}, true
 	case *HingeJoint:
 		return JointSnapshot{
@@ -559,6 +607,9 @@ func snapshotJoint3D(j Joint3D) (JointSnapshot, bool) {
 			EnableLimits:     jt.EnableLimits,
 			MinAngle:         jt.MinAngle,
 			MaxAngle:         jt.MaxAngle,
+			LimitRestitution: jt.LimitRestitution,
+			LimitStiffness:   jt.LimitStiffness,
+			LimitDamping:     jt.LimitDamping,
 			MotorTargetVel:   jt.MotorTargetVel,
 			MotorMaxTorque:   jt.MotorMaxTorque,
 			DriveTargetAngle: jt.DriveTargetAngle,
@@ -578,6 +629,8 @@ func snapshotJoint3D(j Joint3D) (JointSnapshot, bool) {
 			DriveBias:        jt.driveBias,
 			DriveActive:      jt.driveActive,
 			LimitImpulse:     jt.limitImpulse,
+			LimitGamma:       jt.limitGamma,
+			LimitBias:        jt.limitBias,
 			LimitState:       jt.limitState,
 			Angle:            jt.angle,
 		}, true
@@ -592,6 +645,9 @@ func snapshotJoint3D(j Joint3D) (JointSnapshot, bool) {
 			EnableLimits:     jt.EnableLimits,
 			MinTranslation:   jt.MinTranslation,
 			MaxTranslation:   jt.MaxTranslation,
+			LimitRestitution: jt.LimitRestitution,
+			LimitStiffness:   jt.LimitStiffness,
+			LimitDamping:     jt.LimitDamping,
 			MotorTargetVel:   jt.MotorTargetVel,
 			MotorMaxForce:    jt.MotorMaxForce,
 			DriveTargetPos:   jt.DriveTargetPos,
@@ -610,6 +666,8 @@ func snapshotJoint3D(j Joint3D) (JointSnapshot, bool) {
 			DriveBias:        jt.driveBias,
 			DriveActive:      jt.driveActive,
 			LimitImpulse:     jt.limitImpulse,
+			LimitGamma:       jt.limitGamma,
+			LimitBias:        jt.limitBias,
 			LimitState:       jt.limitState,
 		}, true
 	case *FixedJoint:
@@ -645,6 +703,15 @@ func snapshotJoint3D(j Joint3D) (JointSnapshot, bool) {
 			EnableTwistLimits: jt.EnableTwistLimits,
 			MinTwist:          jt.MinTwist,
 			MaxTwist:          jt.MaxTwist,
+			LimitRestitution:  jt.LimitRestitution,
+			LimitStiffness:    jt.LimitStiffness,
+			LimitDamping:      jt.LimitDamping,
+			MotorTargetVelVec: jt.MotorTargetVel,
+			MotorMaxTorque:    jt.MotorMaxTorque,
+			DriveTargetRot:    jt.DriveTargetRot,
+			DriveStiffness:    jt.DriveStiffness,
+			DriveDamping:      jt.DriveDamping,
+			DriveMaxTorque:    jt.DriveMaxTorque,
 			BreakForce:        jt.BreakForce,
 			BreakTorque:       jt.BreakTorque,
 			CollideConnected:  jt.CollideConnected,
@@ -653,6 +720,15 @@ func snapshotJoint3D(j Joint3D) (JointSnapshot, bool) {
 			SwingImpulse:      jt.swingImpulse,
 			TwistImpulse:      jt.twistImpulse,
 			TwistLimitState:   jt.twistLimitState,
+			SwingLimitGamma:   jt.swingLimitGamma,
+			SwingLimitBias:    jt.swingLimitBias,
+			TwistLimitGamma:   jt.twistLimitGamma,
+			TwistLimitBias:    jt.twistLimitBias,
+			MotorImpulseVec:   jt.motorImpulse,
+			DriveImpulseVec:   jt.driveImpulse,
+			DriveGamma:        jt.driveGamma,
+			DriveBiasVec:      jt.driveBias,
+			DriveActive:       jt.driveActive,
 		}, true
 	case *SixDOFJoint:
 		return JointSnapshot{
@@ -674,6 +750,109 @@ func snapshotJoint3D(j Joint3D) (JointSnapshot, bool) {
 			AngState:         snapshotAxisStates(jt.angState),
 			SingleAxisAngle:  jt.singleAxisAngle,
 			SingleAxisIdx:    jt.singleAxisIdx,
+		}, true
+	case *GearJoint:
+		return JointSnapshot{
+			Kind:             "gear",
+			BodyAID:          bodyIDOrZero(jt.BodyA),
+			BodyBID:          bodyIDOrZero(jt.BodyB),
+			LocalAxisA:       jt.LocalAxisA,
+			LocalAxisB:       jt.LocalAxisB,
+			Ratio:            jt.Ratio,
+			BreakForce:       jt.BreakForce,
+			BreakTorque:      jt.BreakTorque,
+			CollideConnected: jt.CollideConnected,
+			Reaction:         snapshotReaction(jt.jointReaction),
+			RefInitialized:   jt.refInitialized,
+			RefPerpA:         jt.refPerpA,
+			RefWorldPerpA:    jt.refWorldPerpA,
+			RefPerpB:         jt.refPerpB,
+			RefWorldPerpB:    jt.refWorldPerpB,
+			AngleA:           jt.angleA,
+			AngleB:           jt.angleB,
+		}, true
+	case *RackAndPinionJoint:
+		return JointSnapshot{
+			Kind:             "rackandpinion",
+			BodyAID:          bodyIDOrZero(jt.BodyA),
+			BodyBID:          bodyIDOrZero(jt.BodyB),
+			LocalAxisA:       jt.LocalAxisA,
+			LocalAxisB:       jt.LocalAxisB,
+			Ratio:            jt.Ratio,
+			BreakForce:       jt.BreakForce,
+			BreakTorque:      jt.BreakTorque,
+			CollideConnected: jt.CollideConnected,
+			Reaction:         snapshotReaction(jt.jointReaction),
+			RefInitialized:   jt.refInitialized,
+			RefPerpA:         jt.refPerpA,
+			RefWorldPerpA:    jt.refWorldPerpA,
+			RefPosB:          jt.refPosB,
+			AngleA:           jt.angleA,
+		}, true
+	case *PulleyJoint:
+		return JointSnapshot{
+			Kind:             "pulley",
+			BodyAID:          bodyIDOrZero(jt.BodyA),
+			BodyBID:          bodyIDOrZero(jt.BodyB),
+			LocalAnchorA:     jt.LocalAnchorA,
+			LocalAnchorB:     jt.LocalAnchorB,
+			WorldAnchorA:     jt.WorldAnchorA,
+			WorldAnchorB:     jt.WorldAnchorB,
+			Ratio:            jt.Ratio,
+			MinLength:        jt.MinLength,
+			MaxLength:        jt.MaxLength,
+			LimitRestitution: jt.LimitRestitution,
+			LimitStiffness:   jt.LimitStiffness,
+			LimitDamping:     jt.LimitDamping,
+			BreakForce:       jt.BreakForce,
+			BreakTorque:      jt.BreakTorque,
+			CollideConnected: jt.CollideConnected,
+			Reaction:         snapshotReaction(jt.jointReaction),
+			LimitImpulse:     jt.limitImpulse,
+			LimitGamma:       jt.limitGamma,
+			LimitBias:        jt.limitBias,
+			LimitState:       jt.limitState,
+		}, true
+	case *PathJoint:
+		return JointSnapshot{
+			Kind:             "path",
+			BodyAID:          bodyIDOrZero(jt.BodyA),
+			BodyBID:          bodyIDOrZero(jt.BodyB),
+			LocalAnchorA:     jt.LocalAnchorA,
+			LocalAnchorB:     jt.LocalAnchorB,
+			PathPoints:       slices.Clone(jt.Points),
+			PathClosed:       jt.Closed,
+			RotationMode:     jt.RotationMode,
+			LocalForwardB:    jt.LocalForwardB,
+			LocalUpB:         jt.LocalUpB,
+			EnableLimits:     jt.EnableLimits,
+			MinDistance:      jt.MinDistance,
+			MaxDistance:      jt.MaxDistance,
+			LimitRestitution: jt.LimitRestitution,
+			LimitStiffness:   jt.LimitStiffness,
+			LimitDamping:     jt.LimitDamping,
+			MotorTargetVel:   jt.MotorTargetVel,
+			MotorMaxForce:    jt.MotorMaxForce,
+			DriveTargetPos:   jt.DriveTargetPos,
+			DriveStiffness:   jt.DriveStiffness,
+			DriveDamping:     jt.DriveDamping,
+			DriveMaxForce:    jt.DriveMaxForce,
+			BreakForce:       jt.BreakForce,
+			BreakTorque:      jt.BreakTorque,
+			CollideConnected: jt.CollideConnected,
+			Reaction:         snapshotReaction(jt.jointReaction),
+			PathInitialized:  jt.pathInitialized,
+			PathParam:        jt.pathParam,
+			PathDistance:     jt.pathDistance,
+			MotorImpulse:     jt.motorImpulse,
+			DriveImpulse:     jt.driveImpulse,
+			DriveGamma:       jt.driveGamma,
+			DriveBias:        jt.driveBias,
+			DriveActive:      jt.driveActive,
+			LimitImpulse:     jt.limitImpulse,
+			LimitGamma:       jt.limitGamma,
+			LimitBias:        jt.limitBias,
+			LimitState:       jt.limitState,
 		}, true
 	default:
 		return JointSnapshot{}, false
@@ -722,11 +901,16 @@ func restoreJoint3D(js JointSnapshot, existing Joint3D, lookup func(int) *Body) 
 			ConeLimit:        js.ConeLimit,
 			LocalAxisA:       js.LocalAxisA,
 			LocalAxisB:       js.LocalAxisB,
+			LimitRestitution: js.LimitRestitution,
+			LimitStiffness:   js.LimitStiffness,
+			LimitDamping:     js.LimitDamping,
 			BreakForce:       js.BreakForce,
 			BreakTorque:      js.BreakTorque,
 			CollideConnected: js.CollideConnected,
 			jointReaction:    restoreReaction(js.Reaction),
 			swingImpulse:     js.SwingImpulse,
+			limitGamma:       js.LimitGamma,
+			limitBias:        js.LimitBias,
 		}
 		return dst, nil
 	case "hinge":
@@ -744,6 +928,9 @@ func restoreJoint3D(js JointSnapshot, existing Joint3D, lookup func(int) *Body) 
 			EnableLimits:     js.EnableLimits,
 			MinAngle:         js.MinAngle,
 			MaxAngle:         js.MaxAngle,
+			LimitRestitution: js.LimitRestitution,
+			LimitStiffness:   js.LimitStiffness,
+			LimitDamping:     js.LimitDamping,
 			MotorTargetVel:   js.MotorTargetVel,
 			MotorMaxTorque:   js.MotorMaxTorque,
 			DriveTargetAngle: js.DriveTargetAngle,
@@ -763,6 +950,8 @@ func restoreJoint3D(js JointSnapshot, existing Joint3D, lookup func(int) *Body) 
 			driveBias:        js.DriveBias,
 			driveActive:      js.DriveActive,
 			limitImpulse:     js.LimitImpulse,
+			limitGamma:       js.LimitGamma,
+			limitBias:        js.LimitBias,
 			limitState:       js.LimitState,
 			angle:            js.Angle,
 		}
@@ -781,6 +970,9 @@ func restoreJoint3D(js JointSnapshot, existing Joint3D, lookup func(int) *Body) 
 			EnableLimits:     js.EnableLimits,
 			MinTranslation:   js.MinTranslation,
 			MaxTranslation:   js.MaxTranslation,
+			LimitRestitution: js.LimitRestitution,
+			LimitStiffness:   js.LimitStiffness,
+			LimitDamping:     js.LimitDamping,
 			MotorTargetVel:   js.MotorTargetVel,
 			MotorMaxForce:    js.MotorMaxForce,
 			DriveTargetPos:   js.DriveTargetPos,
@@ -799,6 +991,8 @@ func restoreJoint3D(js JointSnapshot, existing Joint3D, lookup func(int) *Body) 
 			driveBias:        js.DriveBias,
 			driveActive:      js.DriveActive,
 			limitImpulse:     js.LimitImpulse,
+			limitGamma:       js.LimitGamma,
+			limitBias:        js.LimitBias,
 			limitState:       js.LimitState,
 		}
 		return dst, nil
@@ -842,6 +1036,15 @@ func restoreJoint3D(js JointSnapshot, existing Joint3D, lookup func(int) *Body) 
 			EnableTwistLimits: js.EnableTwistLimits,
 			MinTwist:          js.MinTwist,
 			MaxTwist:          js.MaxTwist,
+			LimitRestitution:  js.LimitRestitution,
+			LimitStiffness:    js.LimitStiffness,
+			LimitDamping:      js.LimitDamping,
+			MotorTargetVel:    js.MotorTargetVelVec,
+			MotorMaxTorque:    js.MotorMaxTorque,
+			DriveTargetRot:    js.DriveTargetRot,
+			DriveStiffness:    js.DriveStiffness,
+			DriveDamping:      js.DriveDamping,
+			DriveMaxTorque:    js.DriveMaxTorque,
 			BreakForce:        js.BreakForce,
 			BreakTorque:       js.BreakTorque,
 			CollideConnected:  js.CollideConnected,
@@ -850,6 +1053,15 @@ func restoreJoint3D(js JointSnapshot, existing Joint3D, lookup func(int) *Body) 
 			swingImpulse:      js.SwingImpulse,
 			twistImpulse:      js.TwistImpulse,
 			twistLimitState:   js.TwistLimitState,
+			swingLimitGamma:   js.SwingLimitGamma,
+			swingLimitBias:    js.SwingLimitBias,
+			twistLimitGamma:   js.TwistLimitGamma,
+			twistLimitBias:    js.TwistLimitBias,
+			motorImpulse:      js.MotorImpulseVec,
+			driveImpulse:      js.DriveImpulseVec,
+			driveGamma:        js.DriveGamma,
+			driveBias:         js.DriveBiasVec,
+			driveActive:       js.DriveActive,
 		}
 		return dst, nil
 	case "sixdof":
@@ -876,6 +1088,126 @@ func restoreJoint3D(js JointSnapshot, existing Joint3D, lookup func(int) *Body) 
 			singleAxisAngle:  js.SingleAxisAngle,
 			singleAxisIdx:    js.SingleAxisIdx,
 		}
+		return dst, nil
+	case "gear":
+		dst, _ := existing.(*GearJoint)
+		if dst == nil {
+			dst = new(GearJoint)
+		}
+		*dst = GearJoint{
+			BodyA:            bodyA,
+			BodyB:            bodyB,
+			LocalAxisA:       js.LocalAxisA,
+			LocalAxisB:       js.LocalAxisB,
+			Ratio:            js.Ratio,
+			BreakForce:       js.BreakForce,
+			BreakTorque:      js.BreakTorque,
+			CollideConnected: js.CollideConnected,
+			jointReaction:    restoreReaction(js.Reaction),
+			refInitialized:   js.RefInitialized,
+			refPerpA:         js.RefPerpA,
+			refWorldPerpA:    js.RefWorldPerpA,
+			refPerpB:         js.RefPerpB,
+			refWorldPerpB:    js.RefWorldPerpB,
+			angleA:           js.AngleA,
+			angleB:           js.AngleB,
+		}
+		return dst, nil
+	case "rackandpinion":
+		dst, _ := existing.(*RackAndPinionJoint)
+		if dst == nil {
+			dst = new(RackAndPinionJoint)
+		}
+		*dst = RackAndPinionJoint{
+			BodyA:            bodyA,
+			BodyB:            bodyB,
+			LocalAxisA:       js.LocalAxisA,
+			LocalAxisB:       js.LocalAxisB,
+			Ratio:            js.Ratio,
+			BreakForce:       js.BreakForce,
+			BreakTorque:      js.BreakTorque,
+			CollideConnected: js.CollideConnected,
+			jointReaction:    restoreReaction(js.Reaction),
+			refInitialized:   js.RefInitialized,
+			refPerpA:         js.RefPerpA,
+			refWorldPerpA:    js.RefWorldPerpA,
+			refPosB:          js.RefPosB,
+			angleA:           js.AngleA,
+		}
+		return dst, nil
+	case "pulley":
+		dst, _ := existing.(*PulleyJoint)
+		if dst == nil {
+			dst = new(PulleyJoint)
+		}
+		*dst = PulleyJoint{
+			BodyA:            bodyA,
+			BodyB:            bodyB,
+			LocalAnchorA:     js.LocalAnchorA,
+			LocalAnchorB:     js.LocalAnchorB,
+			WorldAnchorA:     js.WorldAnchorA,
+			WorldAnchorB:     js.WorldAnchorB,
+			Ratio:            js.Ratio,
+			MinLength:        js.MinLength,
+			MaxLength:        js.MaxLength,
+			LimitRestitution: js.LimitRestitution,
+			LimitStiffness:   js.LimitStiffness,
+			LimitDamping:     js.LimitDamping,
+			BreakForce:       js.BreakForce,
+			BreakTorque:      js.BreakTorque,
+			CollideConnected: js.CollideConnected,
+			jointReaction:    restoreReaction(js.Reaction),
+			limitImpulse:     js.LimitImpulse,
+			limitGamma:       js.LimitGamma,
+			limitBias:        js.LimitBias,
+			limitState:       js.LimitState,
+		}
+		return dst, nil
+	case "path":
+		dst, _ := existing.(*PathJoint)
+		if dst == nil {
+			dst = new(PathJoint)
+		}
+		*dst = PathJoint{
+			BodyA:            bodyA,
+			BodyB:            bodyB,
+			LocalAnchorA:     js.LocalAnchorA,
+			LocalAnchorB:     js.LocalAnchorB,
+			Points:           slices.Clone(js.PathPoints),
+			Closed:           js.PathClosed,
+			RotationMode:     js.RotationMode,
+			LocalForwardB:    js.LocalForwardB,
+			LocalUpB:         js.LocalUpB,
+			EnableLimits:     js.EnableLimits,
+			MinDistance:      js.MinDistance,
+			MaxDistance:      js.MaxDistance,
+			LimitRestitution: js.LimitRestitution,
+			LimitStiffness:   js.LimitStiffness,
+			LimitDamping:     js.LimitDamping,
+			MotorTargetVel:   js.MotorTargetVel,
+			MotorMaxForce:    js.MotorMaxForce,
+			DriveTargetPos:   js.DriveTargetPos,
+			DriveStiffness:   js.DriveStiffness,
+			DriveDamping:     js.DriveDamping,
+			DriveMaxForce:    js.DriveMaxForce,
+			BreakForce:       js.BreakForce,
+			BreakTorque:      js.BreakTorque,
+			CollideConnected: js.CollideConnected,
+			jointReaction:    restoreReaction(js.Reaction),
+			pathInitialized:  js.PathInitialized,
+			pathParam:        js.PathParam,
+			pathDistance:     js.PathDistance,
+			motorImpulse:     js.MotorImpulse,
+			driveImpulse:     js.DriveImpulse,
+			driveGamma:       js.DriveGamma,
+			driveBias:        js.DriveBias,
+			driveActive:      js.DriveActive,
+			limitImpulse:     js.LimitImpulse,
+			limitGamma:       js.LimitGamma,
+			limitBias:        js.LimitBias,
+			limitState:       js.LimitState,
+		}
+		dst.ensurePathCache()
 		return dst, nil
 	default:
 		return nil, fmt.Errorf("physics3d: unknown joint kind %q", js.Kind)
@@ -1153,7 +1485,7 @@ func (w *World) Restore(snap WorldSnapshot) error {
 	}
 	for i, js := range snap.Joints {
 		switch js.Kind {
-		case "distance", "ball", "hinge", "slider", "fixed", "swingtwist", "sixdof":
+		case "distance", "ball", "hinge", "slider", "fixed", "swingtwist", "sixdof", "gear", "rackandpinion", "pulley", "path":
 		default:
 			return fmt.Errorf("physics3d: joints[%d] has unknown kind %q", i, js.Kind)
 		}
@@ -1161,7 +1493,7 @@ func (w *World) Restore(snap WorldSnapshot) error {
 	for i, ev := range snap.JointBreakEvents {
 		if ev.Joint != nil {
 			switch ev.Joint.Kind {
-			case "distance", "ball", "hinge", "slider", "fixed", "swingtwist", "sixdof":
+			case "distance", "ball", "hinge", "slider", "fixed", "swingtwist", "sixdof", "gear", "rackandpinion", "pulley", "path":
 			default:
 				return fmt.Errorf("physics3d: jointBreakEvents[%d] has unknown joint kind %q", i, ev.Joint.Kind)
 			}
@@ -1849,6 +2181,12 @@ func hashAxisConfig(h *detmath.Hasher, c AxisConfig) {
 	h.WriteFloat32(c.TargetPos)
 	h.WriteFloat32(c.TargetVel)
 	h.WriteFloat32(c.MaxForce)
+	if c.LimitRestitution != 0 || c.LimitStiffness != 0 || c.LimitDamping != 0 {
+		h.WriteUint8(1)
+		h.WriteFloat32(c.LimitRestitution)
+		h.WriteFloat32(c.LimitStiffness)
+		h.WriteFloat32(c.LimitDamping)
+	}
 }
 
 func hashAxisState(h *detmath.Hasher, s SixDOFAxisStateSnapshot) {
@@ -1859,6 +2197,11 @@ func hashAxisState(h *detmath.Hasher, s SixDOFAxisStateSnapshot) {
 	h.WriteFloat32(s.DriveBias)
 	h.WriteInt(s.DriveMode)
 	h.WriteFloat32(s.DriveVel)
+	if s.LimitGamma != 0 || s.LimitBias != 0 {
+		h.WriteUint8(1)
+		h.WriteFloat32(s.LimitGamma)
+		h.WriteFloat32(s.LimitBias)
+	}
 }
 
 func hashJointSnapshot(h *detmath.Hasher, js *JointSnapshot) {
@@ -1893,6 +2236,14 @@ func hashJointSnapshot(h *detmath.Hasher, js *JointSnapshot) {
 		hashVec3(h, js.LocalAxisA)
 		hashVec3(h, js.LocalAxisB)
 		h.WriteFloat32(js.SwingImpulse)
+		if js.LimitRestitution != 0 || js.LimitStiffness != 0 || js.LimitDamping != 0 || js.LimitGamma != 0 || js.LimitBias != 0 {
+			h.WriteUint8(1)
+			h.WriteFloat32(js.LimitRestitution)
+			h.WriteFloat32(js.LimitStiffness)
+			h.WriteFloat32(js.LimitDamping)
+			h.WriteFloat32(js.LimitGamma)
+			h.WriteFloat32(js.LimitBias)
+		}
 	case "hinge":
 		hashVec3(h, js.LocalAxisA)
 		hashVec3(h, js.LocalAxisB)
@@ -1916,6 +2267,14 @@ func hashJointSnapshot(h *detmath.Hasher, js *JointSnapshot) {
 		h.WriteFloat32(js.LimitImpulse)
 		h.WriteInt(js.LimitState)
 		h.WriteFloat32(js.Angle)
+		if js.LimitRestitution != 0 || js.LimitStiffness != 0 || js.LimitDamping != 0 || js.LimitGamma != 0 || js.LimitBias != 0 {
+			h.WriteUint8(1)
+			h.WriteFloat32(js.LimitRestitution)
+			h.WriteFloat32(js.LimitStiffness)
+			h.WriteFloat32(js.LimitDamping)
+			h.WriteFloat32(js.LimitGamma)
+			h.WriteFloat32(js.LimitBias)
+		}
 	case "slider":
 		hashVec3(h, js.LocalAxisA)
 		h.WriteBool(js.EnableLimits)
@@ -1936,6 +2295,14 @@ func hashJointSnapshot(h *detmath.Hasher, js *JointSnapshot) {
 		h.WriteBool(js.DriveActive)
 		h.WriteFloat32(js.LimitImpulse)
 		h.WriteInt(js.LimitState)
+		if js.LimitRestitution != 0 || js.LimitStiffness != 0 || js.LimitDamping != 0 || js.LimitGamma != 0 || js.LimitBias != 0 {
+			h.WriteUint8(1)
+			h.WriteFloat32(js.LimitRestitution)
+			h.WriteFloat32(js.LimitStiffness)
+			h.WriteFloat32(js.LimitDamping)
+			h.WriteFloat32(js.LimitGamma)
+			h.WriteFloat32(js.LimitBias)
+		}
 	case "fixed":
 		hashQuat(h, js.RefRelRot)
 		h.WriteBool(js.RefInitialized)
@@ -1956,6 +2323,34 @@ func hashJointSnapshot(h *detmath.Hasher, js *JointSnapshot) {
 		h.WriteFloat32(js.SwingImpulse)
 		h.WriteFloat32(js.TwistImpulse)
 		h.WriteInt(js.TwistLimitState)
+		if js.LimitRestitution != 0 || js.LimitStiffness != 0 || js.LimitDamping != 0 ||
+			js.SwingLimitGamma != 0 || js.SwingLimitBias != 0 || js.TwistLimitGamma != 0 || js.TwistLimitBias != 0 {
+			h.WriteUint8(1)
+			h.WriteFloat32(js.LimitRestitution)
+			h.WriteFloat32(js.LimitStiffness)
+			h.WriteFloat32(js.LimitDamping)
+			h.WriteFloat32(js.SwingLimitGamma)
+			h.WriteFloat32(js.SwingLimitBias)
+			h.WriteFloat32(js.TwistLimitGamma)
+			h.WriteFloat32(js.TwistLimitBias)
+		}
+		if js.MotorMaxTorque != 0 || js.MotorTargetVelVec != (Vec3{}) || js.MotorImpulseVec != (Vec3{}) ||
+			js.DriveStiffness != 0 || js.DriveDamping != 0 || js.DriveMaxTorque != 0 ||
+			js.DriveTargetRot != (Quat{}) || js.DriveActive || js.DriveGamma != 0 ||
+			js.DriveImpulseVec != (Vec3{}) || js.DriveBiasVec != (Vec3{}) {
+			h.WriteUint8(2)
+			hashVec3(h, js.MotorTargetVelVec)
+			h.WriteFloat32(js.MotorMaxTorque)
+			hashVec3(h, js.MotorImpulseVec)
+			hashQuat(h, js.DriveTargetRot)
+			h.WriteFloat32(js.DriveStiffness)
+			h.WriteFloat32(js.DriveDamping)
+			h.WriteFloat32(js.DriveMaxTorque)
+			hashVec3(h, js.DriveImpulseVec)
+			h.WriteFloat32(js.DriveGamma)
+			hashVec3(h, js.DriveBiasVec)
+			h.WriteBool(js.DriveActive)
+		}
 	case "sixdof":
 		hashQuat(h, js.LocalFrameA)
 		hashQuat(h, js.LocalFrameB)
@@ -1968,5 +2363,71 @@ func hashJointSnapshot(h *detmath.Hasher, js *JointSnapshot) {
 		h.WriteBool(js.RefInitialized)
 		h.WriteFloat32(js.SingleAxisAngle)
 		h.WriteInt(js.SingleAxisIdx)
+	case "gear":
+		hashVec3(h, js.LocalAxisA)
+		hashVec3(h, js.LocalAxisB)
+		h.WriteFloat32(js.Ratio)
+		h.WriteBool(js.RefInitialized)
+		hashVec3(h, js.RefPerpA)
+		hashVec3(h, js.RefWorldPerpA)
+		hashVec3(h, js.RefPerpB)
+		hashVec3(h, js.RefWorldPerpB)
+		h.WriteFloat32(js.AngleA)
+		h.WriteFloat32(js.AngleB)
+	case "rackandpinion":
+		hashVec3(h, js.LocalAxisA)
+		hashVec3(h, js.LocalAxisB)
+		h.WriteFloat32(js.Ratio)
+		h.WriteBool(js.RefInitialized)
+		hashVec3(h, js.RefPerpA)
+		hashVec3(h, js.RefWorldPerpA)
+		hashVec3(h, js.RefPosB)
+		h.WriteFloat32(js.AngleA)
+	case "pulley":
+		hashVec3(h, js.WorldAnchorA)
+		hashVec3(h, js.WorldAnchorB)
+		h.WriteFloat32(js.Ratio)
+		h.WriteFloat32(js.MinLength)
+		h.WriteFloat32(js.MaxLength)
+		h.WriteFloat32(js.LimitRestitution)
+		h.WriteFloat32(js.LimitStiffness)
+		h.WriteFloat32(js.LimitDamping)
+		h.WriteFloat32(js.LimitImpulse)
+		h.WriteFloat32(js.LimitGamma)
+		h.WriteFloat32(js.LimitBias)
+		h.WriteInt(js.LimitState)
+	case "path":
+		h.WriteInt(len(js.PathPoints))
+		for _, pt := range js.PathPoints {
+			hashVec3(h, pt)
+		}
+		h.WriteBool(js.PathClosed)
+		h.WriteInt(int(js.RotationMode))
+		hashVec3(h, js.LocalForwardB)
+		hashVec3(h, js.LocalUpB)
+		h.WriteBool(js.EnableLimits)
+		h.WriteFloat32(js.MinDistance)
+		h.WriteFloat32(js.MaxDistance)
+		h.WriteFloat32(js.LimitRestitution)
+		h.WriteFloat32(js.LimitStiffness)
+		h.WriteFloat32(js.LimitDamping)
+		h.WriteFloat32(js.MotorTargetVel)
+		h.WriteFloat32(js.MotorMaxForce)
+		h.WriteFloat32(js.DriveTargetPos)
+		h.WriteFloat32(js.DriveStiffness)
+		h.WriteFloat32(js.DriveDamping)
+		h.WriteFloat32(js.DriveMaxForce)
+		h.WriteBool(js.PathInitialized)
+		h.WriteFloat32(js.PathParam)
+		h.WriteFloat32(js.PathDistance)
+		h.WriteFloat32(js.MotorImpulse)
+		h.WriteFloat32(js.DriveImpulse)
+		h.WriteFloat32(js.DriveGamma)
+		h.WriteFloat32(js.DriveBias)
+		h.WriteBool(js.DriveActive)
+		h.WriteFloat32(js.LimitImpulse)
+		h.WriteFloat32(js.LimitGamma)
+		h.WriteFloat32(js.LimitBias)
+		h.WriteInt(js.LimitState)
 	}
 }
