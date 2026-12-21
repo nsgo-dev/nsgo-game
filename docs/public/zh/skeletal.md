@@ -184,7 +184,7 @@ animations:
 ### 动画后 IK、约束与弹簧次级运动
 
 - `Modifiers() *ModifierStack` 与 `SetModifiers(stack *ModifierStack)` 用于查看或替换动画后修改器栈（`NewSkeleton` 会自动根据 `SkeletonData.Constraints` 构建）。内置修改器包括 `*TwoBoneIK`、`*ChainIK`（`FABRIK` / `CCD`）、`*AimConstraint`、`*TransformConstraint`、`*PathConstraint`（支持任意 `tween.Curve` 或 YAML `points`）、`*SpringBone` 以及自定义 `ModifierFunc`。
-- `SetConstraintTarget(name string, x, y float32) error`、`ClearConstraintTarget(name string)`、`SetConstraintMix(name string, weight float32) error` 与 `SetConstraintCurve(name string, curve tween.Curve) error` 在运行时驱动具名约束，并校验名称、有限值与范围。
+- `SetConstraintTarget(name string, x, y float32) error`、`ClearConstraintTarget(name string)`、`SetConstraintMix(name string, weight float32) error` 与 `SetConstraintCurve(name string, curve tween.Curve) error` 在运行时驱动具名约束，并校验名称、有限值与范围（对 `PathConstraint`，`SetConstraintTarget` 以 `x` 覆盖起始弧长 `Position` 并忽略 `y`）。
 - `LocalBone(name string) (BoneTransform, bool)` 与 `SetLocalBone(name string, tr BoneTransform) error` 读取或覆盖骨骼在约束前的局部变换。
 - `SpringBone` 在 `Update(dt)` 中使用固定步长隐式欧拉子步确定性推进，重复调用 `UpdateWorldTransforms()` / `Draw()` 不会重复步进，并在 `ResetToBindPose()` 时完整复位。
 

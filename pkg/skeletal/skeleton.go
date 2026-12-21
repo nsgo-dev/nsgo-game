@@ -68,6 +68,7 @@ type Skeleton struct {
 	worldCos         []float32
 	skinMatrices     []affine2D
 	modifiers        *ModifierStack
+	lastModRev       uint64
 	lastRoot         BoneTransform
 	worldValid       bool
 	slotAlpha        []float32
@@ -299,8 +300,9 @@ func (s *Skeleton) SetModifiers(stack *ModifierStack) {
 }
 
 // SetConstraintTarget sets a runtime world-space target (x, y) for the named
-// constraint, overriding any TargetBone configured on it. Returns an error if
-// name is unknown or (x, y) is non-finite.
+// constraint, overriding any TargetBone configured on it. For a PathConstraint,
+// x overrides the starting arc-length Position along the curve and y is ignored.
+// Returns an error if name is unknown or (x, y) is non-finite.
 func (s *Skeleton) SetConstraintTarget(name string, x, y float32) error {
 	if s == nil || s.modifiers == nil {
 		return fmt.Errorf("skeletal: unknown constraint %q", name)
@@ -498,11 +500,17 @@ func (s *Skeleton) updateWorldTransforms(dt time.Duration) {
 		}
 	}
 	s.lastRoot = root
+	if s.modifiers != nil {
+		s.lastModRev = s.modifiers.rev
+	} else {
+		s.lastModRev = 0
+	}
 	s.worldValid = true
 }
 
 func (s *Skeleton) ensureWorldTransforms() {
-	if !s.worldValid || s.rootTransform() != s.lastRoot {
+	modDirty := s.modifiers != nil && s.modifiers.rev != s.lastModRev
+	if !s.worldValid || s.rootTransform() != s.lastRoot || modDirty {
 		s.UpdateWorldTransforms()
 	}
 }

@@ -394,6 +394,7 @@ func makeSkinnedChainRig(t *testing.T, constraints []skeletal.ConstraintData) *s
 		t.Fatalf("Compile: %v", err)
 	}
 	atlas := &sprite.Atlas{
+		Image: core.ImageSource{URI: "asset:ribbon.png"},
 		Frames: map[string]sprite.Frame{
 			"ribbon": {Name: "ribbon", X: 0, Y: 0, W: 64, H: 16, Width: 64, Height: 16},
 		},
@@ -856,6 +857,7 @@ func TestConstraintsValidationErrors(t *testing.T) {
 		{"chain_ik negative iterations", "  - {name: x, kind: chain_ik, chainIK: {root: a, tip: c, iterations: -1}}\n", "iterations"},
 		{"chain_ik negative tolerance", "  - {name: x, kind: chain_ik, chainIK: {root: a, tip: c, tolerance: -0.1}}\n", "tolerance"},
 		{"chain_ik limit bone outside chain", "  - {name: x, kind: chain_ik, chainIK: {root: a, tip: c, limits: [{bone: other, minAngle: -1, maxAngle: 1}]}}\n", "not in chain"},
+		{"chain_ik limit on tip bone", "  - {name: x, kind: chain_ik, chainIK: {root: a, tip: c, limits: [{bone: c, minAngle: -1, maxAngle: 1}]}}\n", "cannot target tip bone"},
 		{"chain_ik limit min > max", "  - {name: x, kind: chain_ik, chainIK: {root: a, tip: c, limits: [{bone: a, minAngle: 1, maxAngle: -1}]}}\n", "invalid angle range"},
 		{"chain_ik duplicate limit bone", "  - {name: x, kind: chain_ik, chainIK: {root: a, tip: c, limits: [{bone: a, minAngle: -1, maxAngle: 1}, {bone: a, minAngle: -0.5, maxAngle: 0.5}]}}\n", "duplicate limit"},
 		{"aim min > max", "  - {name: x, kind: aim, aim: {bone: a, minAngle: 0.5, maxAngle: -0.5}}\n", "angle range"},
@@ -1022,17 +1024,404 @@ func TestPathConstraintClosedLoopAndWorldSpace(t *testing.T) {
 }
 
 func TestConstraintsZeroAllocsPerStep(t *testing.T) {
-	skel := makeSkinnedChainRig(t, []skeletal.ConstraintData{
-		{TwoBoneIK: &skeletal.TwoBoneIK{Name: "ik", Root: "b0", Mid: "b1", Tip: "b2", TargetBone: "ctrl", Mix: 1}},
-		{Aim: &skeletal.AimConstraint{Name: "aim", Bone: "b2", TargetBone: "ctrl", Mix: 1}},
-		{Spring: &skeletal.SpringBone{Name: "spr", Bone: "b2", Stiffness: 100, Damping: 10, GravityY: 200, Inertia: 1, Mix: 1}},
-	})
+	sd := &skeletal.SkeletonData{
+		Version: skeletal.FormatVersion,
+		Name:    "all_zero_alloc",
+		Bones: []skeletal.BoneData{
+			{Name: "root", ScaleX: 1, ScaleY: 1},
+			{Name: "u", Parent: "root", ScaleX: 1, ScaleY: 1, Length: 20},
+			{Name: "m", Parent: "u", X: 20, ScaleX: 1, ScaleY: 1, Length: 20},
+			{Name: "t", Parent: "m", X: 20, ScaleX: 1, ScaleY: 1},
+			{Name: "f0", Parent: "root", ScaleX: 1, ScaleY: 1, Length: 15},
+			{Name: "f1", Parent: "f0", X: 15, ScaleX: 1, ScaleY: 1, Length: 15},
+			{Name: "f2", Parent: "f1", X: 15, ScaleX: 1, ScaleY: 1},
+			{Name: "c0", Parent: "root", ScaleX: 1, ScaleY: 1, Length: 15},
+			{Name: "c1", Parent: "c0", X: 15, ScaleX: 1, ScaleY: 1, Length: 15},
+			{Name: "c2", Parent: "c1", X: 15, ScaleX: 1, ScaleY: 1},
+			{Name: "aim", Parent: "root", ScaleX: 1, ScaleY: 1, Length: 10},
+			{Name: "tr", Parent: "root", ScaleX: 1, ScaleY: 1},
+			{Name: "p0", Parent: "root", ScaleX: 1, ScaleY: 1, Length: 15},
+			{Name: "p1", Parent: "p0", X: 15, ScaleX: 1, ScaleY: 1, Length: 15},
+			{Name: "spr", Parent: "root", ScaleX: 1, ScaleY: 1, Length: 20},
+			{Name: "ctrl", Parent: "root", X: 25, Y: 15, Rotation: 0.3, ScaleX: 1.2, ScaleY: 0.9},
+		},
+		Constraints: []skeletal.ConstraintData{
+			{TwoBoneIK: &skeletal.TwoBoneIK{Name: "ik", Root: "u", Mid: "m", Tip: "t", TargetBone: "ctrl", Softness: 4, Stretch: true, Mix: 1}},
+			{ChainIK: &skeletal.ChainIK{Name: "fab", Root: "f0", Tip: "f2", TargetBone: "ctrl", Solver: skeletal.FABRIK, Iterations: 10, Mix: 1}},
+			{ChainIK: &skeletal.ChainIK{Name: "ccd", Root: "c0", Tip: "c2", TargetBone: "ctrl", Solver: skeletal.CCD, Iterations: 10, Mix: 1}},
+			{Aim: &skeletal.AimConstraint{Name: "aim", Bone: "aim", TargetBone: "ctrl", MinAngle: -1, MaxAngle: 1, Mix: 1}},
+			{Transform: &skeletal.TransformConstraint{Name: "tr", Bone: "tr", TargetBone: "ctrl", TranslateMix: 1, RotateMix: 1, ScaleMix: 1, Mix: 1}},
+			{Path: &skeletal.PathConstraint{Name: "path", Bones: []string{"p0", "p1"}, Points: []float32{0, 0, 20, 10, 40, 0}, Smooth: true, TranslateMix: 1, RotateMix: 1, Mix: 1}},
+			{Spring: &skeletal.SpringBone{Name: "spr", Bone: "spr", Stiffness: 100, Damping: 10, GravityY: 200, Inertia: 1, MinAngle: -0.5, MaxAngle: 0.5, Mix: 1}},
+		},
+	}
+	skel := skeletal.NewSkeleton(sd, nil)
 	step := time.Second / 60
 	skel.Update(step)
 	allocs := testing.AllocsPerRun(50, func() {
 		skel.Update(step)
 	})
 	if allocs != 0 {
-		t.Fatalf("Skeleton.Update with constraints allocated %.1f allocs/run, want 0", allocs)
+		t.Fatalf("Skeleton.Update with all constraint kinds allocated %.1f allocs/run, want 0", allocs)
+	}
+}
+
+func TestTwoBoneIKSoftnessStretchContinuityDiagonalAndNegativeParent(t *testing.T) {
+	// 1. Softness > 0 + Stretch: verify C0/C1 continuity across softStart (40) and maxDist (50).
+	_, skel := newTwoBoneArmRig(t, skeletal.Clockwise, true, 0, 10)
+	prevDist := float32(-1)
+	prevMidX := float32(0)
+	for i := 0; i <= 40; i++ {
+		tx := float32(38.0 + float64(i)*0.5) // 38 .. 58, spanning softStart=40 and maxDist=50
+		if err := skel.SetConstraintTarget("arm_ik", tx, 0); err != nil {
+			t.Fatal(err)
+		}
+		skel.UpdateWorldTransforms()
+		hand, _ := skel.WorldBone("hand")
+		mid, _ := skel.WorldBone("lower")
+		if errDist := dist2D(hand.X, hand.Y, tx, 0); errDist > 1e-4 {
+			t.Fatalf("tx=%v: hand=(%v,%v), want (%v,0), err=%v", tx, hand.X, hand.Y, tx, errDist)
+		}
+		if prevDist >= 0 {
+			// Adjacent 0.5pt target steps must not cause a discontinuous jump in mid joint.
+			jump := float32(math.Abs(float64(mid.X - prevMidX)))
+			if jump > 1.5 {
+				t.Fatalf("discontinuous jump in mid.X at tx=%v: prev=%v cur=%v jump=%v", tx, prevMidX, mid.X, jump)
+			}
+		}
+		prevDist = tx
+		prevMidX = mid.X
+	}
+
+	// 2. Non-zero child.Y offsets (diagonal/Y-axis bones) and negative non-root parent scale.
+	sd := &skeletal.SkeletonData{
+		Version: skeletal.FormatVersion,
+		Bones: []skeletal.BoneData{
+			{Name: "root", ScaleX: 1, ScaleY: 1},
+			{Name: "torso", Parent: "root", X: 10, Y: 5, ScaleX: -1, ScaleY: 1},
+			{Name: "upper", Parent: "torso", ScaleX: 1, ScaleY: 1},
+			{Name: "lower", Parent: "upper", X: 6, Y: 24, ScaleX: 1, ScaleY: 1},
+			{Name: "hand", Parent: "lower", X: -4, Y: 18, ScaleX: 1, ScaleY: 1},
+		},
+		Constraints: []skeletal.ConstraintData{
+			{TwoBoneIK: &skeletal.TwoBoneIK{Name: "arm", Root: "upper", Mid: "lower", Tip: "hand", Bend: skeletal.Clockwise, Mix: 1}},
+		},
+	}
+	sDiag := skeletal.NewSkeleton(sd, nil)
+	if err := sDiag.SetConstraintTarget("arm", -5, 30); err != nil {
+		t.Fatal(err)
+	}
+	sDiag.UpdateWorldTransforms()
+	h, _ := sDiag.WorldBone("hand")
+	if errDist := dist2D(h.X, h.Y, -5, 30); errDist > 1e-4 {
+		t.Fatalf("diagonal/reflected-parent TwoBoneIK hand=(%v,%v), want (-5,30), dist=%v", h.X, h.Y, errDist)
+	}
+}
+
+func TestPathConstraintRootScaleAndFlipOrientation(t *testing.T) {
+	// 1. Root scale (2, 2) with local-space path and natural spacing must not double-scale bone spacings.
+	skel := makeSkinnedChainRig(t, []skeletal.ConstraintData{
+		{
+			Path: &skeletal.PathConstraint{
+				Name:         "p",
+				Bones:        []string{"b0", "b1", "b2"},
+				Points:       []float32{0, 0, 60, 0},
+				WorldSpace:   false,
+				TranslateMix: 1,
+				RotateMix:    1,
+				Mix:          1,
+			},
+		},
+	})
+	skel.ScaleX, skel.ScaleY = 2, 2
+	skel.UpdateWorldTransforms()
+	b0, _ := skel.WorldBone("b0")
+	b1, _ := skel.WorldBone("b1")
+	b2, _ := skel.WorldBone("b2")
+	// Local bones are length 20 each, scaled by 2 => world spacing 40 (NOT 80!).
+	if !near(b0.X, 0, 1e-3) || !near(b1.X, 40, 1e-3) || !near(b2.X, 80, 1e-3) {
+		t.Fatalf("scaled path X = (%v, %v, %v), want (0, 40, 80)", b0.X, b1.X, b2.X)
+	}
+
+	// 2. FlipX/FlipY/FlipXY orientation & OffsetRotation handedness.
+	// Path goes along local +X -> under FlipX it goes along world -X; local +X of each bone must point along world -X (not +X!).
+	mkOffset := func(offsetRot float32) *skeletal.Skeleton {
+		return makeSkinnedChainRig(t, []skeletal.ConstraintData{
+			{
+				Path: &skeletal.PathConstraint{
+					Name:           "p",
+					Bones:          []string{"b0", "b1", "b2"},
+					Points:         []float32{0, 0, 60, 0},
+					OffsetRotation: offsetRot,
+					TranslateMix:   1,
+					RotateMix:      1,
+					Mix:            1,
+				},
+			},
+		})
+	}
+	sFlipX := mkOffset(0)
+	sFlipX.FlipX = true
+	sFlipX.UpdateWorldTransforms()
+	fb0, _ := sFlipX.WorldBone("b0")
+	// Under FlipX, worldRot=0 points local +X in world (-1, 0), matching the mirrored curve (0,0)->(-60,0).
+	if !near(float32(math.Cos(float64(fb0.Rotation))), 1, 1e-3) || !near(float32(math.Sin(float64(fb0.Rotation))), 0, 1e-3) {
+		t.Fatalf("FlipX path b0.Rotation = %v, want 0 (not pi)", fb0.Rotation)
+	}
+	// Mesh vertex 3 at bind (60, 0) weighted to b2 must land at (-60, 0), not (+60, 0) or (+20, 0).
+	verts, _, ok := sFlipX.DeformedMesh("ribbon", nil)
+	if !ok {
+		t.Fatal("DeformedMesh failed")
+	}
+	if !near(verts[6], -60, 1e-2) || !near(verts[7], 0, 1e-2) {
+		t.Fatalf("FlipX path deformed vertex 3 = (%v,%v), want (-60,0)", verts[6], verts[7])
+	}
+
+	// With OffsetRotation = +0.4: unflipped gives worldRot=+0.4; FlipX mirrors it to worldRot=-0.4.
+	sBase := mkOffset(0.4)
+	sBase.UpdateWorldTransforms()
+	baseB0, _ := sBase.WorldBone("b0")
+	sMirr := mkOffset(0.4)
+	sMirr.FlipX = true
+	sMirr.UpdateWorldTransforms()
+	mirrB0, _ := sMirr.WorldBone("b0")
+	if !near(baseB0.Rotation, 0.4, 1e-3) || !near(mirrB0.Rotation, -0.4, 1e-3) {
+		t.Fatalf("OffsetRotation reflection: base=%v (want 0.4), FlipX=%v (want -0.4)", baseB0.Rotation, mirrB0.Rotation)
+	}
+}
+
+func TestTransformConstraintOffsetsUnderFlip(t *testing.T) {
+	mk := func() *skeletal.Skeleton {
+		return makeSkinnedChainRig(t, []skeletal.ConstraintData{
+			{
+				Transform: &skeletal.TransformConstraint{
+					Name:           "follow",
+					Bone:           "b0",
+					TargetBone:     "ctrl",
+					OffsetRotation: 0.3,
+					OffsetScaleX:   1.0,
+					OffsetScaleY:   0.5,
+					TranslateMix:   1,
+					RotateMix:      1,
+					ScaleMix:       1,
+					Mix:            1,
+				},
+			},
+		})
+	}
+	base := mk()
+	base.UpdateWorldTransforms()
+	baseB0, _ := base.WorldBone("b0")
+
+	flipX := mk()
+	flipX.FlipX = true
+	flipX.UpdateWorldTransforms()
+	fxB0, _ := flipX.WorldBone("b0")
+	// Under FlipX, ctrl has ScaleX=-1.5, Rotation=-0.5.
+	// OffsetRotation=+0.3 mirrors to -0.3 => wantRot = -0.8 (exact negation of base +0.8).
+	// OffsetScaleX=+1.0 preserves negative sign => wantSX = -1.5 - 1.0 = -2.5 (exact negation of base +2.5).
+	if !near(fxB0.Rotation, -baseB0.Rotation, 1e-4) {
+		t.Fatalf("FlipX TransformConstraint Rotation=%v, want %v", fxB0.Rotation, -baseB0.Rotation)
+	}
+	if !near(fxB0.ScaleX, -baseB0.ScaleX, 1e-4) || !near(fxB0.ScaleY, baseB0.ScaleY, 1e-4) {
+		t.Fatalf("FlipX TransformConstraint Scale=(%v,%v), want (%v,%v)", fxB0.ScaleX, fxB0.ScaleY, -baseB0.ScaleX, baseB0.ScaleY)
+	}
+
+	flipY := mk()
+	flipY.FlipY = true
+	flipY.UpdateWorldTransforms()
+	fyB0, _ := flipY.WorldBone("b0")
+	if !near(fyB0.Rotation, -baseB0.Rotation, 1e-4) || !near(fyB0.ScaleX, baseB0.ScaleX, 1e-4) || !near(fyB0.ScaleY, -baseB0.ScaleY, 1e-4) {
+		t.Fatalf("FlipY TransformConstraint = %+v, want Rot=%v Scale=(%v,%v)", fyB0, -baseB0.Rotation, baseB0.ScaleX, -baseB0.ScaleY)
+	}
+}
+
+func TestSpringBoneSpawnLagSpikeMixZeroToOneAndLimits(t *testing.T) {
+	step := time.Second / 60
+
+	// 1. Spawn at (200, 300) before first Update(dt) must NOT inject a velocity/acceleration spike.
+	sdNoGrav := &skeletal.SkeletonData{
+		Version: skeletal.FormatVersion,
+		Bones: []skeletal.BoneData{
+			{Name: "root", ScaleX: 1, ScaleY: 1},
+			{Name: "cape", Parent: "root", ScaleX: 1, ScaleY: 1, Length: 20},
+		},
+		Constraints: []skeletal.ConstraintData{
+			{Spring: &skeletal.SpringBone{Name: "spr", Bone: "cape", AxisY: 1, Length: 20, Stiffness: 80, Damping: 6, Inertia: 1, Mix: 1}},
+		},
+	}
+	spawn := skeletal.NewSkeleton(sdNoGrav, nil)
+	spawn.X, spawn.Y = 200, 300
+	spawn.Update(step)
+	capeSpawn, _ := spawn.WorldBone("cape")
+	if !near(capeSpawn.Rotation, 0, 1e-6) {
+		t.Fatalf("spawn at (200,300) spiked SpringBone rotation to %v, want 0", capeSpawn.Rotation)
+	}
+
+	// 2. Lag spike (dt = 1s) while moving at constant speed (60 pts/s) must use unclamped rawDtSec for vx
+	// (constant velocity => acc == 0 => no artificial kick!).
+	lag := skeletal.NewSkeleton(sdNoGrav, nil)
+	lag.Update(step) // init at X=0
+	lag.X = 1        // 1 pt in 1/60s = 60 pts/s
+	lag.Update(step)
+	lag.X = 61 // 60 pts in 1s = still 60 pts/s!
+	lag.Update(time.Second)
+	capeLag, _ := lag.WorldBone("cape")
+	if math.Abs(float64(capeLag.Rotation)) > 0.3 {
+		t.Fatalf("constant-velocity 1s lag spike over-amplified acceleration: rot=%v", capeLag.Rotation)
+	}
+
+	// 3. Fading mix 0 -> 1 after teleporting must NOT inject a velocity spike.
+	mSkel := skeletal.NewSkeleton(sdNoGrav, nil)
+	mSkel.Update(step)
+	_ = mSkel.SetConstraintMix("spr", 0)
+	mSkel.X = 500
+	mSkel.Update(step)
+	_ = mSkel.SetConstraintMix("spr", 1)
+	mSkel.Update(step)
+	capeMix, _ := mSkel.WorldBone("cape")
+	if !near(capeMix.Rotation, 0, 1e-6) {
+		t.Fatalf("mix 0->1 after teleport injected spike: rot=%v, want 0", capeMix.Rotation)
+	}
+
+	// 4. Equal non-zero angle limits lock both SpringBone and AimConstraint cleanly.
+	sdLock := &skeletal.SkeletonData{
+		Version: skeletal.FormatVersion,
+		Bones: []skeletal.BoneData{
+			{Name: "root", ScaleX: 1, ScaleY: 1},
+			{Name: "s", Parent: "root", ScaleX: 1, ScaleY: 1, Length: 20},
+			{Name: "a", Parent: "root", ScaleX: 1, ScaleY: 1, Length: 20},
+		},
+		Constraints: []skeletal.ConstraintData{
+			{Spring: &skeletal.SpringBone{Name: "spr_lock", Bone: "s", Stiffness: 100, Damping: 10, GravityY: 400, MinAngle: 0.3, MaxAngle: 0.3, Mix: 1}},
+			{Aim: &skeletal.AimConstraint{Name: "aim_lock", Bone: "a", MinAngle: 0.4, MaxAngle: 0.4, Mix: 1}},
+		},
+	}
+	locked := skeletal.NewSkeleton(sdLock, nil)
+	_ = locked.SetConstraintTarget("aim_lock", 0, -50)
+	locked.Update(step)
+	sb, _ := locked.WorldBone("s")
+	ab, _ := locked.WorldBone("a")
+	if !near(sb.Rotation, 0.3, 1e-4) {
+		t.Fatalf("SpringBone equal non-zero limit [0.3,0.3] gave rot=%v, want 0.3", sb.Rotation)
+	}
+	if !near(ab.Rotation, 0.4, 1e-4) {
+		t.Fatalf("AimConstraint equal non-zero limit [0.4,0.4] gave rot=%v, want 0.4", ab.Rotation)
+	}
+
+	// 5. Asymmetric [MinAngle, MaxAngle] under FlipX: local displacement hand*sb.angle stays in [-0.2, 0.8].
+	sdAsym := &skeletal.SkeletonData{
+		Version: skeletal.FormatVersion,
+		Bones: []skeletal.BoneData{
+			{Name: "root", ScaleX: 1, ScaleY: 1},
+			{Name: "hair", Parent: "root", ScaleX: 1, ScaleY: 1, Length: 20},
+		},
+		Constraints: []skeletal.ConstraintData{
+			{Spring: &skeletal.SpringBone{Name: "asym", Bone: "hair", AxisX: 1, Length: 20, Stiffness: 10, Damping: 1, GravityY: 2000, Inertia: 1, MinAngle: -0.2, MaxAngle: 0.8, Mix: 1}},
+		},
+	}
+	asym := skeletal.NewSkeleton(sdAsym, nil)
+	asym.FlipX = true
+	for range 40 {
+		asym.Update(step)
+	}
+	// Under FlipX, world gravity +Y pulls local +X (which points left) counter-clockwise (world angle < 0),
+	// which corresponds to positive local rotation (+0.8 in [MinAngle=-0.2, MaxAngle=0.8]).
+	// worldRot = 0 - localRot => worldRot must clamp at -0.8 (localRot == +0.8), NOT -0.2!
+	hw, _ := asym.WorldBone("hair")
+	localRot := -hw.Rotation
+	if localRot < -0.2001 || localRot > 0.8001 || localRot < 0.5 {
+		t.Fatalf("FlipX asymmetric SpringBone localRot=%v (worldRot=%v), want clamped near +0.8 within [-0.2, 0.8]", localRot, hw.Rotation)
+	}
+}
+
+func TestChainIKCollinearWithLockedAndOneSidedLimits(t *testing.T) {
+	for _, solver := range []skeletal.IKSolver{skeletal.FABRIK, skeletal.CCD} {
+		t.Run(solver.String(), func(t *testing.T) {
+			sd := &skeletal.SkeletonData{
+				Version: skeletal.FormatVersion,
+				Bones: []skeletal.BoneData{
+					{Name: "b0", ScaleX: 1, ScaleY: 1, Length: 20},
+					{Name: "b1", Parent: "b0", X: 20, ScaleX: 1, ScaleY: 1, Length: 20},
+					{Name: "b2", Parent: "b1", X: 20, ScaleX: 1, ScaleY: 1, Length: 20},
+					{Name: "tip", Parent: "b2", X: 20, ScaleX: 1, ScaleY: 1},
+				},
+				Constraints: []skeletal.ConstraintData{
+					{
+						ChainIK: &skeletal.ChainIK{
+							Name:       "tail",
+							Root:       "b0",
+							Tip:        "tip",
+							Solver:     solver,
+							Iterations: 300,
+							Tolerance:  1e-3,
+							Mix:        1,
+							Limits: []skeletal.BoneAngleLimit{
+								// Joint 1 is completely locked at 0; joint 2 only bends in [-2.5, 0] (one-sided).
+								{Bone: "b1", MinAngle: 0, MaxAngle: 0},
+								{Bone: "b2", MinAngle: -2.5, MaxAngle: 0},
+							},
+						},
+					},
+				},
+			}
+			skel := skeletal.NewSkeleton(sd, nil)
+			// Collinear target strictly inside reach: (30, 0) along initial straight chain (0,0)->(60,0).
+			if err := skel.SetConstraintTarget("tail", 30, 0); err != nil {
+				t.Fatal(err)
+			}
+			skel.UpdateWorldTransforms()
+			tip, _ := skel.WorldBone("tip")
+			if errDist := dist2D(tip.X, tip.Y, 30, 0); errDist > 1e-1 {
+				t.Fatalf("%s failed to break collinearity with locked b1 & one-sided b2: tip=(%v,%v) dist=%v", solver, tip.X, tip.Y, errDist)
+			}
+			b0, _ := skel.WorldBone("b0")
+			b1, _ := skel.WorldBone("b1")
+			b2, _ := skel.WorldBone("b2")
+			if !near(b1.Rotation-b0.Rotation, 0, 1e-4) {
+				t.Fatalf("%s violated locked b1 limit [0,0]: delta=%v", solver, b1.Rotation-b0.Rotation)
+			}
+			d2 := b2.Rotation - b1.Rotation
+			if d2 < -2.501 || d2 > 0.001 {
+				t.Fatalf("%s violated one-sided b2 limit [-2.5,0]: delta=%v", solver, d2)
+			}
+		})
+	}
+}
+
+func TestModifiersDirectMutationInvalidatesEnsureWorldTransforms(t *testing.T) {
+	skel := makeSkinnedChainRig(t, nil)
+	bindVerts, _, ok := skel.DeformedMesh("ribbon", nil)
+	if !ok {
+		t.Fatal("DeformedMesh bind failed")
+	}
+	bindTipY := bindVerts[7]
+
+	// Add a modifier directly via skel.Modifiers().Add(...) and immediately call DeformedMesh/Bounds/Draw
+	// without manually calling UpdateWorldTransforms().
+	skel.Modifiers().Add(&skeletal.AimConstraint{
+		Name:  "aim_direct",
+		Bone:  "b0",
+		AxisX: 1,
+		Mix:   1,
+	})
+	if err := skel.Modifiers().SetTarget("aim_direct", 0, 60); err != nil {
+		t.Fatal(err)
+	}
+	afterVerts, _, ok := skel.DeformedMesh("ribbon", nil)
+	if !ok {
+		t.Fatal("DeformedMesh after Modifiers().Add failed")
+	}
+	if near(afterVerts[7], bindTipY, 1.0) {
+		t.Fatalf("DeformedMesh did not invalidate after direct Modifiers().Add/SetTarget: tipY=%v bindTipY=%v", afterVerts[7], bindTipY)
+	}
+	bounds := skel.Bounds()
+	if bounds.H < 30 {
+		t.Fatalf("Bounds did not reflect direct Modifiers() mutation: %+v", bounds)
+	}
+	d := core.NewDrawing(nil)
+	skel.Draw(d)
+	if len(d.Ops) == 0 {
+		t.Fatal("Draw produced no ops")
 	}
 }

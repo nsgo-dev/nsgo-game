@@ -446,6 +446,7 @@ type ModifierStack struct {
 	targets   map[string]targetPoint
 	mixes     map[string]float32
 	curves    map[string]tween.Curve
+	rev       uint64
 	ctx       ModifierContext
 }
 
@@ -481,6 +482,7 @@ func (st *ModifierStack) Add(m Modifier) {
 		}
 	}
 	st.modifiers = append(st.modifiers, m)
+	st.rev++
 }
 
 // Len returns the number of modifiers in the stack.
@@ -509,7 +511,8 @@ func (st *ModifierStack) HasConstraint(name string) bool {
 }
 
 // SetTarget assigns a runtime world-space target position to the named
-// constraint, overriding any TargetBone configured on it.
+// constraint, overriding any TargetBone configured on it. For a PathConstraint,
+// x overrides the starting arc-length Position along the curve and y is ignored.
 func (st *ModifierStack) SetTarget(name string, x, y float32) error {
 	if st == nil || !st.HasConstraint(name) {
 		return fmt.Errorf("skeletal: unknown constraint %q", name)
@@ -521,6 +524,7 @@ func (st *ModifierStack) SetTarget(name string, x, y float32) error {
 		st.targets = make(map[string]targetPoint)
 	}
 	st.targets[name] = targetPoint{x: x, y: y}
+	st.rev++
 	return nil
 }
 
@@ -529,7 +533,10 @@ func (st *ModifierStack) ClearTarget(name string) {
 	if st == nil || st.targets == nil {
 		return
 	}
-	delete(st.targets, name)
+	if _, ok := st.targets[name]; ok {
+		delete(st.targets, name)
+		st.rev++
+	}
 }
 
 // SetMix sets the runtime blend weight in [0, 1] for the named constraint.
@@ -544,6 +551,7 @@ func (st *ModifierStack) SetMix(name string, weight float32) error {
 		st.mixes = make(map[string]float32)
 	}
 	st.mixes[name] = weight
+	st.rev++
 	return nil
 }
 
@@ -558,12 +566,14 @@ func (st *ModifierStack) SetCurve(name string, curve tween.Curve) error {
 	}
 	if curve == nil {
 		delete(st.curves, name)
+		st.rev++
 		return nil
 	}
 	if st.curves == nil {
 		st.curves = make(map[string]tween.Curve)
 	}
 	st.curves[name] = curve
+	st.rev++
 	return nil
 }
 
@@ -578,6 +588,7 @@ func (st *ModifierStack) Reset() {
 			bm.reset()
 		}
 	}
+	st.rev++
 }
 
 func (st *ModifierStack) bind(data *SkeletonData) {
@@ -599,6 +610,7 @@ func (st *ModifierStack) bind(data *SkeletonData) {
 			}
 		}
 	}
+	st.rev++
 }
 
 func (st *ModifierStack) apply(s *Skeleton, root BoneTransform, rootAff affine2D, rootSin, rootCos float32, dt time.Duration) {
@@ -803,9 +815,10 @@ func (ik *TwoBoneIK) Apply(ctx *ModifierContext) {
 	if !finite(ik.Softness) || softness < 0 {
 		softness = 0
 	}
+	softStart := maxDist
 	if softness > 0 && maxDist > minDist+constraintEps {
 		s := math.Min(softness, maxDist-minDist)
-		softStart := maxDist - s
+		softStart = maxDist - s
 		if d > softStart {
 			excess := d - softStart
 			d = softStart + s*(1.0-math.Exp(-excess/s))
@@ -816,7 +829,7 @@ func (ik *TwoBoneIK) Apply(ctx *ModifierContext) {
 	}
 
 	stretchFactor := 1.0
-	if ik.Stretch && dist > maxDist && d > constraintEps {
+	if ik.Stretch && dist > softStart && d > constraintEps {
 		stretchFactor = dist / d
 		if finite(ik.MaxStretch) && ik.MaxStretch >= 1 && stretchFactor > float64(ik.MaxStretch) {
 			stretchFactor = float64(ik.MaxStretch)
@@ -939,7 +952,7 @@ func (c *ChainIK) bind(data *SkeletonData) {
 		if !ok {
 			continue
 		}
-		for pos, ci := range chain {
+		for pos, ci := range chain[:m-1] {
 			if ci == bi {
 				c.limits[pos] = resolvedBoneLimit{
 					has:      true,
@@ -1027,6 +1040,68 @@ func (c *ChainIK) updateChainFK(ctx *ModifierContext, from int) {
 	}
 }
 
+func (c *ChainIK) nudgeCollinear(ctx *ModifierContext) bool {
+	m := len(c.chain)
+	bendIdx := -1
+	var bendStep float32
+	for k := 1; k < m-1; k++ {
+		bi := c.chain[k]
+		orig := ctx.posedBones[bi].Rotation
+		for _, step := range [2]float32{0.05, -0.05} {
+			cand := orig + step
+			if c.limits[k].has {
+				cand = clampRelativeAngle(cand, ctx.data.Bones[bi].Rotation, c.limits[k].minAngle, c.limits[k].maxAngle)
+			}
+			if math.Abs(float64(shortestAngleDelta(orig, cand))) >= 1e-4 {
+				bendIdx = k
+				bendStep = step
+				break
+			}
+		}
+		if bendIdx >= 0 {
+			break
+		}
+	}
+	if bendIdx < 0 {
+		return false
+	}
+	// Nudge an ancestor joint opposite the hinge's allowed bend direction so the
+	// hinge joint itself moves off the origin-to-target line (essential for FABRIK,
+	// whose backward pass immediately replaces tip with target).
+	moved := false
+	for k := 0; k < bendIdx; k++ {
+		bi := c.chain[k]
+		orig := ctx.posedBones[bi].Rotation
+		for _, step := range [2]float32{-bendStep, bendStep} {
+			cand := orig + step
+			if c.limits[k].has {
+				cand = clampRelativeAngle(cand, ctx.data.Bones[bi].Rotation, c.limits[k].minAngle, c.limits[k].maxAngle)
+			}
+			if math.Abs(float64(shortestAngleDelta(orig, cand))) >= 1e-4 {
+				ctx.posedBones[bi].Rotation = cand
+				c.updateChainFK(ctx, k)
+				moved = true
+				break
+			}
+		}
+		if moved {
+			break
+		}
+	}
+	bi := c.chain[bendIdx]
+	orig := ctx.posedBones[bi].Rotation
+	cand := orig + bendStep
+	if c.limits[bendIdx].has {
+		cand = clampRelativeAngle(cand, ctx.data.Bones[bi].Rotation, c.limits[bendIdx].minAngle, c.limits[bendIdx].maxAngle)
+	}
+	if math.Abs(float64(shortestAngleDelta(orig, cand))) >= 1e-4 {
+		ctx.posedBones[bi].Rotation = cand
+		c.updateChainFK(ctx, bendIdx)
+		moved = true
+	}
+	return moved
+}
+
 func (c *ChainIK) applyCCD(ctx *ModifierContext, tx, ty float32, iters int, tol float32) {
 	m := len(c.chain)
 	tipIdx := c.chain[m-1]
@@ -1048,17 +1123,7 @@ func (c *ChainIK) applyCCD(ctx *ModifierContext, tx, ty float32, iters int, tol 
 		distRoot := math.Hypot(float64(tx-rootPos.X), float64(ty-rootPos.Y))
 		distTip := math.Hypot(float64(tx-tipPos.X), float64(ty-tipPos.Y))
 		if distRoot < totalLen-1e-5 && distTip > float64(tol) && c.isCollinearWorld(ctx, tx, ty) {
-			bi := c.chain[1]
-			orig := ctx.posedBones[bi].Rotation
-			cand := orig + 0.05
-			if c.limits[1].has {
-				cand = clampRelativeAngle(cand, ctx.data.Bones[bi].Rotation, c.limits[1].minAngle, c.limits[1].maxAngle)
-				if math.Abs(float64(cand-orig)) < 1e-4 {
-					cand = clampRelativeAngle(orig-0.05, ctx.data.Bones[bi].Rotation, c.limits[1].minAngle, c.limits[1].maxAngle)
-				}
-			}
-			ctx.posedBones[bi].Rotation = cand
-			c.updateChainFK(ctx, 1)
+			c.nudgeCollinear(ctx)
 		}
 	}
 
@@ -1153,19 +1218,11 @@ func (c *ChainIK) applyFABRIK(ctx *ModifierContext, tx, ty float32, iters int, t
 	if m >= 3 && distTarget < totalLen-1e-5 {
 		tipDist := math.Hypot(float64(tx-c.pts[m-1].x), float64(ty-c.pts[m-1].y))
 		if tipDist > tol64 && c.isCollinearWorld(ctx, tx, ty) {
-			var ax, ay float64
-			if distTarget > constraintEps {
-				ax, ay = dxTarget/distTarget, dyTarget/distTarget
-			} else {
-				a := float64(ctx.worldBones[c.chain[0]].Rotation + c.offsets[0])
-				ax, ay = math.Cos(a), math.Sin(a)
-			}
-			// Deterministic perpendicular nudge.
-			px, py := -ay, ax
-			nudge := float32(totalLen * 0.05)
-			for k := 1; k < m-1; k++ {
-				c.pts[k].x += float32(px) * nudge
-				c.pts[k].y += float32(py) * nudge
+			if c.nudgeCollinear(ctx) {
+				for k := range m {
+					wb := ctx.worldBones[c.chain[k]]
+					c.pts[k] = vec2f{x: wb.X, y: wb.Y}
+				}
 			}
 		}
 	}
@@ -1359,7 +1416,7 @@ func (a *AimConstraint) Apply(ctx *ModifierContext) {
 	hand := parentHandedness(ctx.parentWorld(a.boneIdx))
 	curLocal := ctx.posedBones[a.boneIdx].Rotation
 	targetLocal := curLocal + hand*deltaWorld
-	if finite(a.MinAngle) && finite(a.MaxAngle) && a.MinAngle < a.MaxAngle {
+	if hasAngleLimits(a.MinAngle, a.MaxAngle) {
 		targetLocal = clampRelativeAngle(targetLocal, ctx.data.Bones[a.boneIdx].Rotation, a.MinAngle, a.MaxAngle)
 	}
 	ctx.posedBones[a.boneIdx].Rotation = lerpAngle(curLocal, targetLocal, mix)
@@ -1449,9 +1506,15 @@ func (tc *TransformConstraint) Apply(ctx *ModifierContext) {
 
 	wantX := tAff.tx + tAff.a*tc.OffsetX + tAff.c*tc.OffsetY
 	wantY := tAff.ty + tAff.b*tc.OffsetX + tAff.d*tc.OffsetY
-	wantRot := tw.Rotation + tc.OffsetRotation
+	wantRot := tw.Rotation + boneHandedness(tw)*tc.OffsetRotation
 	wantSX := tw.ScaleX + tc.OffsetScaleX
+	if tw.ScaleX < 0 {
+		wantSX = tw.ScaleX - tc.OffsetScaleX
+	}
 	wantSY := tw.ScaleY + tc.OffsetScaleY
+	if tw.ScaleY < 0 {
+		wantSY = tw.ScaleY - tc.OffsetScaleY
+	}
 
 	tm := clamp01(tc.TranslateMix) * mix
 	rm := clamp01(tc.RotateMix) * mix
@@ -1589,7 +1652,12 @@ func (pc *PathConstraint) Apply(ctx *ModifierContext) {
 	ctx.ensureWorld()
 	n := len(pc.boneIndices)
 
-	// Precompute natural bone spacings before moving any bones.
+	// Precompute natural bone spacings in the curve's coordinate space before moving any bones.
+	hasInvRoot := !pc.WorldSpace && ctx.root.ScaleX != 0 && ctx.root.ScaleY != 0
+	var invRoot affine2D
+	if hasInvRoot {
+		invRoot = invertBoneAffine(ctx.root)
+	}
 	for i := range n - 1 {
 		if finite(pc.Spacing) && pc.Spacing > 0 {
 			pc.segLens[i] = pc.Spacing
@@ -1601,11 +1669,24 @@ func (pc *PathConstraint) Apply(ctx *ModifierContext) {
 		if ctx.data.boneParent[nextBi] == bi {
 			p0 := ctx.worldBones[bi]
 			p1 := ctx.worldBones[nextBi]
-			seg = float32(math.Hypot(float64(p1.X-p0.X), float64(p1.Y-p0.Y)))
+			dx, dy := p1.X-p0.X, p1.Y-p0.Y
+			if hasInvRoot {
+				lx := invRoot.a*dx + invRoot.c*dy
+				ly := invRoot.b*dx + invRoot.d*dy
+				seg = float32(math.Hypot(float64(lx), float64(ly)))
+			} else {
+				seg = float32(math.Hypot(float64(dx), float64(dy)))
+			}
 		}
 		if seg <= constraintEps && ctx.data.Bones[bi].Length > 0 {
 			bAff := ctx.worldAffs[bi]
-			seg = ctx.data.Bones[bi].Length * float32(math.Hypot(float64(bAff.a), float64(bAff.b)))
+			if hasInvRoot {
+				lx := invRoot.a*bAff.a + invRoot.c*bAff.b
+				ly := invRoot.b*bAff.a + invRoot.d*bAff.b
+				seg = ctx.data.Bones[bi].Length * float32(math.Hypot(float64(lx), float64(ly)))
+			} else {
+				seg = ctx.data.Bones[bi].Length * float32(math.Hypot(float64(bAff.a), float64(bAff.b)))
+			}
 		}
 		if seg <= constraintEps {
 			seg = curveLen / float32(max(1, n-1))
@@ -1714,7 +1795,10 @@ func (pc *PathConstraint) Apply(ctx *ModifierContext) {
 				dirY = float64(pc.sampleTan[i].y)
 			}
 			if math.Hypot(dirX, dirY) >= constraintEps {
-				wantAngle := float32(math.Atan2(dirY, dirX)) + pc.OffsetRotation
+				wantAngle := float32(math.Atan2(dirY, dirX)) + boneHandedness(curW)*pc.OffsetRotation
+				if curW.ScaleX < 0 {
+					wantAngle -= float32(math.Pi)
+				}
 				blendedWorldRot := lerpAngle(origW.Rotation, wantAngle, rm)
 				deltaWorld := shortestAngleDelta(curW.Rotation, blendedWorldRot)
 				ctx.posedBones[bi].Rotation += parentHandedness(pW) * deltaWorld
@@ -1827,9 +1911,6 @@ func (sb *SpringBone) Apply(ctx *ModifierContext) {
 		return
 	}
 	mix := ctx.resolveMix(sb.Name, sb.Mix)
-	if mix <= 0 {
-		return
-	}
 	ctx.ensureWorld()
 
 	bw := ctx.worldBones[sb.boneIdx]
@@ -1843,17 +1924,31 @@ func (sb *SpringBone) Apply(ctx *ModifierContext) {
 	baseAngle := math.Atan2(dirY, dirX)
 	posX, posY := float64(bw.X), float64(bw.Y)
 
-	dtSec := ctx.dt.Seconds()
-	firstStep := !sb.initialized
-	if firstStep {
+	if mix <= 0 {
+		// Clear stale kinematics so fading Mix back up after movement never injects a velocity spike.
+		sb.initialized = false
+		sb.angle = 0
+		sb.angVel = 0
 		sb.prevX, sb.prevY = posX, posY
 		sb.prevVX, sb.prevVY = 0, 0
 		sb.prevBaseAngle = baseAngle
-		sb.angle = 0
-		sb.angVel = 0
-		sb.initialized = true
+		return
 	}
-	if !math.IsNaN(dtSec) && !math.IsInf(dtSec, 0) && dtSec > 0 {
+
+	hand := parentHandedness(ctx.parentWorld(sb.boneIdx))
+	rawDtSec := ctx.dt.Seconds()
+	if !math.IsNaN(rawDtSec) && !math.IsInf(rawDtSec, 0) && rawDtSec > 0 {
+		firstStep := !sb.initialized
+		if firstStep {
+			sb.prevX, sb.prevY = posX, posY
+			sb.prevVX, sb.prevVY = 0, 0
+			sb.prevBaseAngle = baseAngle
+			sb.angle = 0
+			sb.angVel = 0
+			sb.initialized = true
+		}
+
+		dtSec := rawDtSec
 		maxDt := float64(maxSpringSubsteps) * springFixedStepSeconds
 		if dtSec > maxDt {
 			dtSec = maxDt
@@ -1869,11 +1964,12 @@ func (sb *SpringBone) Apply(ctx *ModifierContext) {
 
 		var vx, vy, accX, accY float64
 		if !firstStep {
-			// Compute pivot linear velocity and acceleration over this step.
-			vx = (posX - sb.prevX) / dtSec
-			vy = (posY - sb.prevY) / dtSec
-			accX = (vx - sb.prevVX) / dtSec
-			accY = (vy - sb.prevVY) / dtSec
+			// Compute pivot linear velocity and acceleration using unclamped rawDtSec so
+			// frame hitches do not artificially amplify acceleration.
+			vx = (posX - sb.prevX) / rawDtSec
+			vy = (posY - sb.prevY) / rawDtSec
+			accX = (vx - sb.prevVX) / rawDtSec
+			accY = (vy - sb.prevVY) / rawDtSec
 
 			// Carry parent angular motion as an inertial lag on the spring angle.
 			deltaBase := float64(shortestAngleDelta(float32(sb.prevBaseAngle), float32(baseAngle)))
@@ -1907,8 +2003,11 @@ func (sb *SpringBone) Apply(ctx *ModifierContext) {
 			lever = float64(sb.effLength)
 		}
 
-		hasLimits := finite(sb.MinAngle) && finite(sb.MaxAngle) && sb.MinAngle < sb.MaxAngle
+		hasLimits := hasAngleLimits(sb.MinAngle, sb.MaxAngle)
 		minA, maxA := float64(sb.MinAngle), float64(sb.MaxAngle)
+		if hand < 0 {
+			minA, maxA = -maxA, -minA
+		}
 		denom := 1.0 + h*c + h*h*k
 
 		for range steps {
@@ -1945,7 +2044,6 @@ func (sb *SpringBone) Apply(ctx *ModifierContext) {
 	}
 
 	if sb.angle != 0 {
-		hand := parentHandedness(ctx.parentWorld(sb.boneIdx))
 		ctx.posedBones[sb.boneIdx].Rotation += hand * float32(sb.angle) * mix
 		ctx.MarkDirty()
 	}
@@ -1987,6 +2085,10 @@ func clampFloat64(v, lo, hi float64) float64 {
 
 func finiteTransform(tr BoneTransform) bool {
 	return finite(tr.X) && finite(tr.Y) && finite(tr.Rotation) && finite(tr.ScaleX) && finite(tr.ScaleY)
+}
+
+func hasAngleLimits(minA, maxA float32) bool {
+	return finite(minA) && finite(maxA) && (minA != 0 || maxA != 0) && minA <= maxA
 }
 
 // clampRelativeAngle clamps rot into [bindRot+minA, bindRot+maxA] choosing the
