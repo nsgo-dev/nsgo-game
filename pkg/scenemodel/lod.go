@@ -16,7 +16,7 @@ import (
 
 // PartLOD is one level of detail of a Part, ordered from finest (index 0) to coarsest.
 type PartLOD struct {
-	// Mesh is the triangle geometry in the space of the node that draws it.
+	// Mesh is the triangle geometry in the space of the node that draws it. An empty Mesh (no positions) hides the part at this level: the coarser level authored for the part's drawable has fewer parts, which replace all of the drawable's parts there, so this part draws nothing.
 	Mesh render3d.Mesh
 	// MeshID identifies Mesh among the meshes of one Built, matching render3d.LODLevel.MeshID.
 	MeshID uint32
@@ -31,11 +31,56 @@ type PartLOD struct {
 	Vertices  uint32
 	// Skin holds the level's joint influences, indexing the drawable's Skin.Joints like the base part's, when the part is skinned; a skinned part has only skinned levels.
 	Skin *PartSkin
+	// Material, when not nil, is the surface a coarser level draws with instead of the part's Material: Build sets it to the coarser glTF part's own material when that differs from the part's, such as the alpha-cutout material of a billboard card or the atlas material of a level that merges materials. Renderer and AppendDrawItems draw such a level as an item of its own, hidden at the part's other levels, and ExportGLB with ExportOptions.LODs writes it as the level's material. Level 0 always draws with the part's Material.
+	Material *Material
+	// MaterialID identifies Material among the materials of one Built, as Part.MaterialID does; it is unused when Material is nil.
+	MaterialID uint32
 
 	// meshKey carries the canonical mesh cache key from Build/BuildObject/BuildPrefab.
 	meshKey meshKey
 	// morph carries the base mesh and morph targets when this LOD level has morph targets, from the model, from SetMorphTargets on level 0 or from Drawable.SetLODMorphTargets on a coarser level.
 	morph *render3d.MorphMesh
+	// materialKey and materialName are Material's resource key and source glTF material name, as Part's are.
+	materialKey  materialKey
+	materialName string
+	// drawLevels is the prebuilt render3d.LODLevel chain AppendDrawItems hands out with the item of a rigid part's level that has its own Material: every other level is hidden.
+	drawLevels []render3d.LODLevel
+}
+
+// hidden reports whether the part draws nothing at the level (PartLOD.Mesh).
+func (lv *PartLOD) hidden() bool {
+	return len(lv.Mesh.Positions) == 0
+}
+
+// ownMaterial reports whether coarser level lv draws with its own Material, as an item separate from its part's.
+func (lv *PartLOD) ownMaterial() bool {
+	return lv.Material != nil && !lv.hidden()
+}
+
+// lodItemPart returns the part Renderer registers to draw coarser level k of p, which has its own material, as a record of its own: the level's geometry, skin, morph targets and material, with p's LODs so the record's levels index the same chain.
+func lodItemPart(p *Part, k int) *Part {
+	lv := &p.LODs[k]
+	return &Part{
+		Mesh:         lv.Mesh,
+		VertexColors: lv.VertexColors,
+		MeshID:       lv.MeshID,
+		Material:     *lv.Material,
+		MaterialID:   lv.MaterialID,
+		LODs:         p.LODs,
+		Skin:         lv.Skin,
+		meshKey:      lv.meshKey,
+		materialKey:  lv.materialKey,
+		morph:        lv.morph,
+		materialName: lv.materialName,
+	}
+}
+
+// LODMaterial returns the material and material ID that LOD level k of p draws with: the level's own Material for a coarser level that has one (PartLOD.Material), and p's Material and MaterialID otherwise.
+func (p *Part) LODMaterial(k int) (*Material, uint32) {
+	if k > 0 && k < len(p.LODs) && p.LODs[k].Material != nil {
+		return p.LODs[k].Material, p.LODs[k].MaterialID
+	}
+	return &p.Material, p.MaterialID
 }
 
 // defaultLODMinScreenRatios are the viewport-height fractions used when LOD levels
@@ -81,7 +126,7 @@ func partLODEntry(p Part, minScreenRatio, maxDistance float32) PartLOD {
 	}
 }
 
-// GeometryChanged tells b that the geometry of d's parts changed after Build: a part's Mesh or VertexColors, or the Mesh, VertexColors or thresholds of its LODs, or which levels it has. Each part and each level gets a fresh MeshID and stops sharing a GPU mesh with other parts and Built instances, level 0 takes the part's Mesh, MeshID and VertexColors, each level's Triangles and Vertices are counted again, and the levels AppendDrawItems hands out for a rigid part are rebuilt; a rigid drawable's node bounds are set to its parts' bounds, and a skinned one's are left to UpdateSkinBounds. Morph targets hold one delta per vertex, so a part whose Mesh no longer has as many vertices as its targets' base loses them, as SetMorphTargets(i, nil) removes them (read them first with MorphTargets and set new ones afterwards to keep a face rig), and a coarser level whose Mesh changed vertex count loses its own; a part or level that kept its vertex count keeps its targets over the edited Mesh. Call it before passing b to NewRenderer or Renderer.Add: a Built added with Renderer.Add must be removed and added again, and the Built passed to NewRenderer needs a new Renderer.
+// GeometryChanged tells b that the geometry of d's parts changed after Build: a part's Mesh or VertexColors, or the Mesh, VertexColors or thresholds of its LODs, or which levels it has. Each part and each level gets a fresh MeshID and stops sharing a GPU mesh with other parts and Built instances, level 0 takes the part's Mesh, MeshID and VertexColors, each level's Triangles and Vertices are counted again, and the levels AppendDrawItems hands out for a rigid part are rebuilt, including which levels draw nothing (an empty Mesh) or with their own Material; a rigid drawable's node bounds are set to its parts' bounds, and a skinned one's are left to UpdateSkinBounds. Morph targets hold one delta per vertex, so a part whose Mesh no longer has as many vertices as its targets' base loses them, as SetMorphTargets(i, nil) removes them (read them first with MorphTargets and set new ones afterwards to keep a face rig), and a coarser level whose Mesh changed vertex count loses its own; a part or level that kept its vertex count keeps its targets over the edited Mesh. Call it before passing b to NewRenderer or Renderer.Add: a Built added with Renderer.Add must be removed and added again, and the Built passed to NewRenderer needs a new Renderer.
 func (b *Built) GeometryChanged(d *Drawable) {
 	if b == nil || d == nil {
 		return
@@ -118,7 +163,7 @@ func (b *Built) GeometryChanged(d *Drawable) {
 	}
 }
 
-// refreshPartGeometry gives p and its LODs fresh MeshIDs from alloc, drops their shared mesh keys, syncs level 0 with p, recounts each level and rebuilds p.lodLevels, which only a rigid part keeps (as attachPartLODs does).
+// refreshPartGeometry gives p and its LODs fresh MeshIDs from alloc, drops their shared mesh keys, syncs level 0 with p, recounts each level and rebuilds the level chains of a rigid part (setPartLODLevels).
 func refreshPartGeometry(p *Part, alloc func() uint32) {
 	p.MeshID = alloc()
 	p.meshKey = meshKey{}
@@ -132,42 +177,76 @@ func refreshPartGeometry(p *Part, alloc func() uint32) {
 		lv.meshKey = meshKey{}
 		lv.Triangles, lv.Vertices = meshTriCount(lv.Mesh), uint32(len(lv.Mesh.Positions))
 	}
+	setPartLODLevels(p)
+}
+
+// setPartLODLevels rebuilds the render3d.LODLevel chains AppendDrawItems hands out for rigid part p: p.lodLevels draws level 0 and the coarser levels drawn with p's Material and hides the others, and each coarser level with its own Material gets drawLevels that draw only that level, so the items of one part switch level together. A skinned part, whose levels only Renderer skins, keeps none.
+func setPartLODLevels(p *Part) {
 	p.lodLevels = nil
+	for k := range p.LODs {
+		p.LODs[k].drawLevels = nil
+	}
 	if p.Skin != nil || len(p.LODs) == 0 {
 		return
 	}
-	p.lodLevels = make([]render3d.LODLevel, len(p.LODs))
-	for k, lv := range p.LODs {
-		p.lodLevels[k] = render3d.LODLevel{
+	p.lodLevels = lodLevelChain(p.LODs, func(k int) bool {
+		return k == 0 || !p.LODs[k].hidden() && p.LODs[k].Material == nil
+	})
+	for k := 1; k < len(p.LODs); k++ {
+		if p.LODs[k].ownMaterial() {
+			p.LODs[k].drawLevels = lodLevelChain(p.LODs, func(i int) bool { return i == k })
+		}
+	}
+}
+
+// lodLevelChain returns the render3d.LODLevel of each of lods, hidden where draws reports false.
+func lodLevelChain(lods []PartLOD, draws func(k int) bool) []render3d.LODLevel {
+	levels := make([]render3d.LODLevel, len(lods))
+	for k := range lods {
+		lv := &lods[k]
+		levels[k] = render3d.LODLevel{
 			MeshID:         lv.MeshID,
 			MaxDistance:    lv.MaxDistance,
 			MinScreenRatio: lv.MinScreenRatio,
 			Triangles:      lv.Triangles,
 			Vertices:       lv.Vertices,
+			Hidden:         !draws(k),
 		}
 	}
+	return levels
 }
 
+// attachPartLODs gives each of baseParts, the parts of one drawable, its LOD chain from coarseParts, the parts of each coarser level in order. Levels pair with the drawable rather than with each part on its own: coarser part i becomes level k of base part i, drawn with its own material when that differs from the base part's (PartLOD.Material), and a level with fewer parts than the base, such as one billboard card replacing a trunk and a canopy, hides the base parts beyond them there. A level with no parts is left out.
 func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, dists []float32) {
 	if len(baseParts) == 0 || len(coarseParts) == 0 {
 		return
 	}
 	for pi := range baseParts {
+		base := &baseParts[pi]
 		// A skinned part takes only skinned levels, which matchLODSkins has bound to its joints; a rigid level would not follow them.
-		skinned := baseParts[pi].Skin != nil
+		skinned := base.Skin != nil
 		lods := make([]PartLOD, 0, 1+len(coarseParts))
-		lods = append(lods, partLODEntry(baseParts[pi], ratios[0], dists[0]))
+		lods = append(lods, partLODEntry(*base, ratios[0], dists[0]))
 		droppedCoarsest := false
 		for k, cparts := range coarseParts {
+			if len(cparts) > 0 && pi >= len(cparts) {
+				lods = append(lods, PartLOD{MinScreenRatio: ratios[k+1], MaxDistance: dists[k+1]})
+				continue
+			}
 			if pi >= len(cparts) || skinned && (cparts[pi].Skin == nil || len(cparts[pi].Skin.Joints) != len(cparts[pi].Mesh.Positions)) {
 				if k == len(coarseParts)-1 {
 					droppedCoarsest = true
 				}
 				continue
 			}
-			lv := partLODEntry(cparts[pi], ratios[k+1], dists[k+1])
+			cp := &cparts[pi]
+			lv := partLODEntry(*cp, ratios[k+1], dists[k+1])
 			if !skinned {
 				lv.Skin = nil
+			}
+			if cp.MaterialID != base.MaterialID {
+				m := cp.Material
+				lv.Material, lv.MaterialID, lv.materialKey, lv.materialName = &m, cp.MaterialID, cp.materialKey, cp.materialName
 			}
 			lods = append(lods, lv)
 		}
@@ -179,21 +258,9 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 			lods[len(lods)-1].MinScreenRatio = 0
 			lods[len(lods)-1].MaxDistance = 0
 		}
-		levels := make([]render3d.LODLevel, len(lods))
-		for i, lv := range lods {
-			levels[i] = render3d.LODLevel{
-				MeshID:         lv.MeshID,
-				MaxDistance:    lv.MaxDistance,
-				MinScreenRatio: lv.MinScreenRatio,
-				Triangles:      lv.Triangles,
-				Vertices:       lv.Vertices,
-			}
-		}
-		baseParts[pi].LODs = lods
+		base.LODs = lods
 		// AppendDrawItems hands lodLevels to renderers that draw a level's mesh as it is, so a skinned part, whose levels only Renderer skins, keeps none there.
-		if !skinned {
-			baseParts[pi].lodLevels = levels
-		}
+		setPartLODLevels(base)
 	}
 }
 

@@ -4751,6 +4751,10 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 	var featureGroups, featureColoredGroups, featureNormalGroups, featureNormalColoredGroups uint16
 	var featureLobeGroups [4]uint16
 	var clearcoatMapGroups [4]uint16
+	var (
+		syncDrawable *Drawable
+		syncBounds   math3d.AABB
+	)
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
 		he.preparedSeq = r.planSeq
@@ -4800,6 +4804,12 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 				}
 			}
 			bounds := r.partBounds(pr)
+			if pr.lodSync {
+				if d != syncDrawable {
+					syncDrawable, syncBounds = d, r.lodSyncBounds(he.parts, pi)
+				}
+				bounds = syncBounds
+			}
 			gBit := uint16(1) << pipelineGroup(pipeline)
 			if pipeline&coloredPipelineBit != 0 {
 				coloredGroups |= gBit

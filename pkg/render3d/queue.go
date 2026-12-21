@@ -55,7 +55,7 @@ type DrawItem struct {
 	Visibility      VisibilityRange // optional distance culling & screen-door fade (#1370)
 	Triangles       uint32
 	Vertices        uint32
-	LODs            []LODLevel // optional; ordered from finest (index 0) to coarsest
+	LODs            []LODLevel // optional; ordered from finest (index 0) to coarsest; a [LODLevel.Hidden] level draws nothing
 }
 
 // EffectiveLayer returns d.Layer, defaulting zero to [scene3d.LayerDefault].
@@ -207,15 +207,16 @@ func (q *Queue) Visible(id uint64) bool {
 
 // BuildShadowCasters filters items for a shadow pass with light frustum
 // lightViewProj and caster layer mask shadowMask (0 meaning all layers),
-// skipping [ShadowOff] items and layers excluded by shadowMask, and returns
-// the visible casters in reusable internal storage (0 steady-state allocs).
+// skipping [ShadowOff] items, items hidden at their finest LOD level and
+// layers excluded by shadowMask, and returns the visible casters in reusable
+// internal storage (0 steady-state allocs).
 func (q *Queue) BuildShadowCasters(lightViewProj math3d.Mat4, shadowMask uint32, items []DrawItem) []ResolvedDraw {
 	q.shadowCasters = q.shadowCasters[:0]
 	frustum := math3d.FrustumFromMat4NO(lightViewProj)
 	effMask := EffectiveLightMask(shadowMask)
 	for i := range items {
 		item := &items[i]
-		if !item.Shadow.CastsShadow() {
+		if !item.Shadow.CastsShadow() || len(item.LODs) > 0 && item.LODs[0].Hidden {
 			continue
 		}
 		layer := item.EffectiveLayer()
@@ -424,6 +425,11 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 					}
 					q.prevLOD[item.ID] = lodIdx
 					q.lodSeen[item.ID] = struct{}{}
+				}
+				// The level history is kept above, so the item comes back with hysteresis when a finer level is selected again.
+				if lv.Hidden {
+					stats.CulledItems++
+					continue
 				}
 			}
 		}

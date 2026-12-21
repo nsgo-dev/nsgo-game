@@ -248,10 +248,9 @@ func LightMatchesLayer(lightMask, layer uint32) bool {
 	return EffectiveLightMask(lightMask)&EffectiveLayer(layer) != 0
 }
 
-// ShouldCastShadow reports whether item should be rendered into a shadow map
-// whose light has caster mask shadowMask (0 meaning [scene3d.LayerAll]).
+// ShouldCastShadow reports whether item should be rendered into a shadow map whose light has caster mask shadowMask (0 meaning [scene3d.LayerAll]). Shadow maps draw an item's finest level, so an item whose first LOD level is [LODLevel.Hidden] casts none.
 func ShouldCastShadow(item DrawItem, shadowMask uint32) bool {
-	if !item.Shadow.CastsShadow() {
+	if !item.Shadow.CastsShadow() || len(item.LODs) > 0 && item.LODs[0].Hidden {
 		return false
 	}
 	return LightMatchesLayer(shadowMask, item.Layer)

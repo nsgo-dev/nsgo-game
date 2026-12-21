@@ -358,6 +358,8 @@ type partRecord struct {
 	// faceNode is the node whose axes the part's toon face shadow reads its head axes from (toonFaceNode), resolved for faceName, the face shadow's Node it was resolved for.
 	faceNode *scene3d.Node
 	faceName string
+	// lodSync reports that a part of the record's drawable is hidden at some LOD level, because a coarser level has fewer parts or draws with its own material as a record of its own: every record of the drawable then takes the box around all of them as its draw item's WorldBounds, so render3d.Queue culls them together and selects the same level for all of them.
+	lodSync bool
 }
 
 type handleEntry struct {
@@ -607,8 +609,21 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 		}
 		drawableCount++
 		objIdx := r.internObjectName(d.Object)
-		for pi := range d.Parts {
+		firstRecord := len(r.handles[slot].parts)
+		// A part registers one record for its own material and one for each coarser level with a material of its own (lodItemPart), each drawing its levels and hidden at the others.
+		for _, pl := range partRecordLevels(d) {
+			pi, level := pl[0], pl[1]
 			p := &d.Parts[pi]
+			if level > 0 {
+				p = lodItemPart(p, level)
+			}
+			// draws reports whether the record draws LOD level li of p.
+			draws := func(li int) bool {
+				if level > 0 {
+					return li == level
+				}
+				return li == 0 || !p.LODs[li].hidden() && p.LODs[li].Material == nil
+			}
 			if !p.meshKey.valid && b.Meshes > 0 && int(p.MeshID) >= b.Meshes {
 				return rollback(fmt.Errorf("scenemodel: object %q mesh ID %d is out of range for %d meshes", d.Object, p.MeshID, b.Meshes))
 			}
@@ -666,7 +681,8 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 						lErr     error
 					)
 					switch {
-					case li == 0:
+					case li == level || !draws(li):
+						// The record's own level is its Mesh, posed as the part; a level it does not draw is hidden, so it holds the same slot.
 						lSlot = meshSlot
 						r.meshes[meshSlot].refs++
 						if hasOutline {
@@ -693,6 +709,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 						MinScreenRatio: lv.MinScreenRatio,
 						Triangles:      lv.Triangles,
 						Vertices:       lv.Vertices,
+						Hidden:         !draws(li),
 					}
 					r.handles[slot].pending += lPending
 				}
@@ -701,6 +718,16 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				lodLevels = make([]render3d.LODLevel, len(p.LODs))
 				for li := range p.LODs {
 					lv := &p.LODs[li]
+					if !draws(li) {
+						// A level the record does not draw is hidden, so it holds the record's own slot.
+						lodSlots = append(lodSlots, meshSlot)
+						r.meshes[meshSlot].refs++
+						if hasOutline {
+							r.meshes[meshSlot].outlineRefs++
+						}
+						lodLevels[li] = render3d.LODLevel{MeshID: meshSlot, MaxDistance: lv.MaxDistance, MinScreenRatio: lv.MinScreenRatio, Hidden: true}
+						continue
+					}
 					if !lv.meshKey.valid && b.Meshes > 0 && int(lv.MeshID) >= b.Meshes {
 						for _, ls := range lodSlots {
 							r.releaseMesh(ls, hasOutline)
@@ -715,7 +742,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 						lErr     error
 					)
 					if lv.morph != nil {
-						if li == 0 && p.morph != nil && lv.MeshID == p.MeshID {
+						if li == level && p.morph != nil && lv.MeshID == p.MeshID {
 							lSlot = meshSlot
 							r.meshes[meshSlot].refs++
 							if hasOutline {
@@ -840,6 +867,17 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				faceNode:   faceNode,
 				faceName:   p.Material.Toon.FaceShadow.Node,
 			})
+		}
+		// The records of a drawable with a part hidden at some level switch level together (lodSync).
+		records := r.handles[slot].parts[firstRecord:]
+		synced := false
+		for i := range records {
+			for _, lv := range records[i].lodLevels {
+				synced = synced || lv.Hidden
+			}
+		}
+		for i := range records {
+			records[i].lodSync = synced
 		}
 	}
 
@@ -2589,6 +2627,30 @@ func (r *Renderer) failHandleWaiter(w handleRef, err error) {
 }
 
 // partBounds returns pr's mesh bounds in its drawable's draw space (node space, or world space when Skin.WorldSpace is true): posed bounds for a skinned part, or the box its vertices lie in for the frame's joints when the frame culled it or poseSkinnedParts asks for it (partSkinState.reach), live morphed bounds for a morphed part, or the static mesh bounds.
+// partRecordLevels returns, as [part index, LOD level] pairs in order, the records Renderer registers for the parts of d: level 0 for each part, drawing it with its own material, and each coarser level with a material of its own (PartLOD.Material) right after its part.
+func partRecordLevels(d *Drawable) [][2]int {
+	out := make([][2]int, 0, len(d.Parts))
+	for pi := range d.Parts {
+		out = append(out, [2]int{pi, 0})
+		for k := 1; k < len(d.Parts[pi].LODs); k++ {
+			if d.Parts[pi].LODs[k].ownMaterial() {
+				out = append(out, [2]int{pi, k})
+			}
+		}
+	}
+	return out
+}
+
+// lodSyncBounds returns the union of the bounds of parts[i] and the records after it that belong to the same drawable, the box every lodSync record of the drawable is culled and LOD-selected with, starting from its first record.
+func (r *Renderer) lodSyncBounds(parts []partRecord, i int) math3d.AABB {
+	d := parts[i].drawable
+	bounds := math3d.AABBEmpty()
+	for ; i < len(parts) && parts[i].drawable == d; i++ {
+		bounds = bounds.Union(r.partBounds(&parts[i]))
+	}
+	return bounds
+}
+
 func (r *Renderer) partBounds(pr *partRecord) math3d.AABB {
 	if pr.skin != nil && (pr.skin.culled || r.skinBoundsReach && pr.skin.reachOK) {
 		return pr.skin.reach
