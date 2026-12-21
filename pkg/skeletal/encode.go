@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
+	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -74,11 +75,21 @@ func encodeRaw(sd *SkeletonData) (*rawSkeleton, error) {
 	if len(sd.Slots) > 0 {
 		raw.Slots = make([]rawSlot, len(sd.Slots))
 		for i, s := range sd.Slots {
+			blend, err := formatSlotBlend(s.Blend)
+			if err != nil {
+				return nil, fmt.Errorf("skeletal: slot %q: %w", s.Name, err)
+			}
+			var colorStr string
+			if s.Color != 0 && s.Color != core.RGB(0xffffff) {
+				colorStr = formatHexColor(s.Color)
+			}
 			raw.Slots[i] = rawSlot{
 				Name:       s.Name,
 				Bone:       s.Bone,
 				Attachment: s.Attachment,
 				Alpha:      omitDefault(s.Alpha, 1),
+				Color:      colorStr,
+				Blend:      blend,
 			}
 		}
 	}
@@ -97,6 +108,9 @@ func encodeRaw(sd *SkeletonData) (*rawSkeleton, error) {
 					OriginX:  a.OriginX,
 					OriginY:  a.OriginY,
 				}
+				if a.Mesh != nil && a.Clipping != nil {
+					return nil, fmt.Errorf("skeletal: skin %q slot %q cannot define both mesh and clipping", skinName, slotName)
+				}
 				if a.Mesh != nil {
 					if err := a.Mesh.validateGeometry(); err != nil {
 						return nil, fmt.Errorf("skeletal: skin %q slot %q mesh: %w", skinName, slotName, err)
@@ -110,6 +124,22 @@ func encodeRaw(sd *SkeletonData) (*rawSkeleton, error) {
 						}
 					}
 					ra.Mesh = rm
+				}
+				if a.Clipping != nil {
+					if err := a.Clipping.validateGeometry(); err != nil {
+						return nil, fmt.Errorf("skeletal: skin %q slot %q clipping: %w", skinName, slotName, err)
+					}
+					rc := &rawClipping{EndSlot: a.Clipping.EndSlot, Vertices: a.Clipping.Vertices}
+					if len(a.Clipping.Weights) > 0 {
+						rc.Weights = make([][]rawMeshWeight, len(a.Clipping.Weights))
+						for i, weights := range a.Clipping.Weights {
+							rc.Weights[i] = make([]rawMeshWeight, len(weights))
+							for j, weight := range weights {
+								rc.Weights[i][j] = rawMeshWeight(weight)
+							}
+						}
+					}
+					ra.Clipping = rc
 				}
 				slots[slotName] = ra
 			}
@@ -207,6 +237,16 @@ func encodeAnimation(name string, anim *Animation) (rawAnimation, error) {
 					rst.Alpha[i] = rawAlphaKeyframe{Time: durationToSeconds(k.Time), Value: k.Value, Curve: curve, Bezier: bezier}
 				}
 			}
+			if len(st.Color) > 0 {
+				rst.Color = make([]rawColorKeyframe, len(st.Color))
+				for i, k := range st.Color {
+					curve, bezier, err := encodeCurve(k.Curve, k.Bezier)
+					if err != nil {
+						return rawAnimation{}, fmt.Errorf("skeletal: animation %q slot %q color[%d]: %w", name, slotName, i, err)
+					}
+					rst.Color[i] = rawColorKeyframe{Time: durationToSeconds(k.Time), Color: formatHexColor(k.Color), Curve: curve, Bezier: bezier}
+				}
+			}
 			if len(st.Deform) > 0 {
 				rst.Deform = make([]rawDeformKeyframe, len(st.Deform))
 				for i, k := range st.Deform {
@@ -222,6 +262,16 @@ func encodeAnimation(name string, anim *Animation) (rawAnimation, error) {
 				}
 			}
 			ra.Slots[slotName] = rst
+		}
+	}
+	if len(anim.DrawOrder) > 0 {
+		ra.DrawOrder = make([]rawDrawOrderKeyframe, len(anim.DrawOrder))
+		for i, dk := range anim.DrawOrder {
+			offsets := make([]rawDrawOrderOffset, len(dk.Offsets))
+			for j, off := range dk.Offsets {
+				offsets[j] = rawDrawOrderOffset(off)
+			}
+			ra.DrawOrder[i] = rawDrawOrderKeyframe{Time: durationToSeconds(dk.Time), Offsets: offsets}
 		}
 	}
 	if len(anim.Events) > 0 {
@@ -360,16 +410,29 @@ func (b rawBone) MarshalYAML() (any, error) {
 	return flowNode(plain(b))
 }
 
-// MarshalYAML writes a slot as a one-line flow mapping.
+// MarshalYAML writes a slot as a one-line flow mapping, double-quoting hex colors.
 func (s rawSlot) MarshalYAML() (any, error) {
 	type plain rawSlot
-	return flowNode(plain(s))
+	n, err := flowNode(plain(s))
+	if err != nil {
+		return nil, err
+	}
+	quoteColorField(n)
+	return n, nil
 }
 
-// MarshalYAML writes a rigid skin attachment as a one-line flow mapping and a mesh attachment as a readable block mapping.
+func quoteColorField(n *yaml.Node) {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == "color" && n.Content[i+1].Kind == yaml.ScalarNode {
+			n.Content[i+1].Style = yaml.DoubleQuotedStyle
+		}
+	}
+}
+
+// MarshalYAML writes a rigid skin attachment as a one-line flow mapping and a mesh or clipping attachment as a readable block mapping.
 func (a rawAttach) MarshalYAML() (any, error) {
 	type plain rawAttach
-	if a.Mesh == nil {
+	if a.Mesh == nil && a.Clipping == nil {
 		return flowNode(plain(a))
 	}
 	var n yaml.Node
@@ -386,6 +449,26 @@ func (a rawAttach) MarshalYAML() (any, error) {
 		out = append(out, k, v)
 	}
 	n.Content = out
+	return &n, nil
+}
+
+// MarshalYAML writes a clipping attachment with compact flow lists for vertices and one flow line per vertex weight list.
+func (c rawClipping) MarshalYAML() (any, error) {
+	type plain rawClipping
+	var n yaml.Node
+	if err := n.Encode(plain(c)); err != nil {
+		return nil, err
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == "weights" && n.Content[i+1].Kind == yaml.SequenceNode {
+			for _, row := range n.Content[i+1].Content {
+				row.Style = yaml.FlowStyle
+				for _, item := range row.Content {
+					item.Style = yaml.FlowStyle
+				}
+			}
+		}
+	}
 	return &n, nil
 }
 
@@ -443,6 +526,35 @@ func (e rawEvent) MarshalYAML() (any, error) {
 func (k rawAlphaKeyframe) MarshalYAML() (any, error) {
 	type plain rawAlphaKeyframe
 	return flowNode(plain(k))
+}
+
+// MarshalYAML writes a color keyframe as a one-line flow mapping, double-quoting hex colors.
+func (k rawColorKeyframe) MarshalYAML() (any, error) {
+	type plain rawColorKeyframe
+	n, err := flowNode(plain(k))
+	if err != nil {
+		return nil, err
+	}
+	quoteColorField(n)
+	return n, nil
+}
+
+// MarshalYAML writes a draw-order keyframe as a one-line flow mapping.
+func (k rawDrawOrderKeyframe) MarshalYAML() (any, error) {
+	type plain rawDrawOrderKeyframe
+	n, err := flowNode(plain(k))
+	if err != nil {
+		return nil, err
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == "offsets" && n.Content[i+1].Kind == yaml.SequenceNode {
+			n.Content[i+1].Style = yaml.FlowStyle
+			for _, item := range n.Content[i+1].Content {
+				item.Style = yaml.FlowStyle
+			}
+		}
+	}
+	return n, nil
 }
 
 // MarshalYAML writes a mesh deform keyframe as a one-line flow mapping.

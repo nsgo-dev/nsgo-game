@@ -3,6 +3,8 @@ package skeletal
 import (
 	"fmt"
 	"math"
+
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // MeshAttachment is a CPU-deformed weighted triangle mesh in attachment space.
@@ -283,10 +285,214 @@ type compiledMesh struct {
 	weightOffsets []int
 }
 
+type compiledClipping struct {
+	clip          *ClippingAttachment
+	endSlotIdx    int // -1 when EndSlot is empty
+	weighted      bool
+	bindSlot      affine2D
+	weights       []compiledWeight
+	weightOffsets []int
+}
+
 type compiledSlotAttach struct {
-	present bool
-	att     Attachment
-	mesh    *compiledMesh
+	present  bool
+	att      Attachment
+	mesh     *compiledMesh
+	clipping *compiledClipping
+}
+
+// ClippingAttachment defines a closed polygon mask in attachment space that
+// clips subsequent slots in draw order through EndSlot (or through the last
+// slot when EndSlot is empty). When Weights is empty, Vertices transform
+// rigidly with the slot's bone and attachment transform; when Weights is
+// non-empty, Vertices deform with linear blend skinning like MeshAttachment.
+type ClippingAttachment struct {
+	// EndSlot names the last slot clipped by this polygon; empty clips through the end of the draw order.
+	EndSlot string
+	// Vertices holds bind-pose x/y coordinates in attachment space, one pair per polygon vertex.
+	Vertices []float32
+	// Weights optionally holds one to four bone-weight entries per vertex summing to 1.
+	Weights [][]MeshWeight
+}
+
+// Validate reports an error unless Vertices holds finite x/y pairs and, when
+// Weights is non-empty, Weights holds one to four finite non-negative weights
+// per vertex on bones in bones that sum to 1.
+func (c ClippingAttachment) Validate(bones map[string]bool) error {
+	if err := c.validateGeometry(); err != nil {
+		return err
+	}
+	for _, ws := range c.Weights {
+		if len(ws) == 0 || len(ws) > 4 {
+			return fmt.Errorf("skeletal: clipping vertices need one to four weights")
+		}
+		var sum float32
+		for _, w := range ws {
+			if !bones[w.Bone] || !finite(w.Weight) || w.Weight < 0 {
+				return fmt.Errorf("skeletal: invalid clipping weight %q", w.Bone)
+			}
+			sum += w.Weight
+		}
+		if sum < .999 || sum > 1.001 {
+			return fmt.Errorf("skeletal: clipping weights must sum to 1")
+		}
+	}
+	return nil
+}
+
+func (c ClippingAttachment) validateGeometry() error {
+	if len(c.Vertices)%2 != 0 {
+		return fmt.Errorf("skeletal: clipping vertices must be x/y pairs")
+	}
+	for i, v := range c.Vertices {
+		if !finite(v) {
+			return fmt.Errorf("skeletal: clipping vertex value %d is not finite", i)
+		}
+	}
+	if len(c.Weights) != 0 && len(c.Weights) != len(c.Vertices)/2 {
+		return fmt.Errorf("skeletal: clipping weights must match vertices")
+	}
+	return nil
+}
+
+func deformCompiledClipping(dst []float32, cc *compiledClipping, skin []affine2D) []float32 {
+	verts := cc.clip.Vertices
+	n := len(verts) / 2
+	out := dst[:len(verts)]
+	if n == 0 {
+		return out
+	}
+	bs := cc.bindSlot
+	weights := cc.weights
+	wOffs := cc.weightOffsets
+	_ = verts[2*n-1]
+	_ = out[2*n-1]
+	_ = wOffs[n]
+	for i := range n {
+		lx, ly := verts[2*i], verts[2*i+1]
+		bx := bs.a*lx + bs.c*ly + bs.tx
+		by := bs.b*lx + bs.d*ly + bs.ty
+		start, end := wOffs[i], wOffs[i+1]
+		if end-start == 1 {
+			cw := weights[start]
+			m := skin[cw.boneIdx]
+			out[2*i] = cw.weight * (m.a*bx + m.c*by + m.tx)
+			out[2*i+1] = cw.weight * (m.b*bx + m.d*by + m.ty)
+			continue
+		}
+		var wx, wy float32
+		for _, cw := range weights[start:end] {
+			m := skin[cw.boneIdx]
+			wx += cw.weight * (m.a*bx + m.c*by + m.tx)
+			wy += cw.weight * (m.b*bx + m.d*by + m.ty)
+		}
+		out[2*i] = wx
+		out[2*i+1] = wy
+	}
+	return out
+}
+
+func transformRigidPolygon(dst []float32, verts []float32, wAff affine2D) []float32 {
+	n := len(verts) / 2
+	out := dst[:len(verts)]
+	if n == 0 {
+		return out
+	}
+	_ = verts[2*n-1]
+	_ = out[2*n-1]
+	for i := range n {
+		lx, ly := verts[2*i], verts[2*i+1]
+		out[2*i] = wAff.a*lx + wAff.c*ly + wAff.tx
+		out[2*i+1] = wAff.b*lx + wAff.d*ly + wAff.ty
+	}
+	return out
+}
+
+// pointInPolygon reports whether (px, py) lies inside the closed polygon verts
+// (flat x/y pairs) under the nonzero winding rule, matching core.Drawing.Clip.
+func pointInPolygon(px, py float32, verts []float32) bool {
+	n := len(verts) / 2
+	if n < 3 {
+		return false
+	}
+	winding := 0
+	x0, y0 := float64(verts[2*(n-1)]), float64(verts[2*(n-1)+1])
+	qx, qy := float64(px), float64(py)
+	for i := range n {
+		x1, y1 := float64(verts[2*i]), float64(verts[2*i+1])
+		if y0 <= qy {
+			if y1 > qy && (x1-x0)*(qy-y0)-(qx-x0)*(y1-y0) > 0 {
+				winding++
+			}
+		} else {
+			if y1 <= qy && (x1-x0)*(qy-y0)-(qx-x0)*(y1-y0) < 0 {
+				winding--
+			}
+		}
+		x0, y0 = x1, y1
+	}
+	return winding != 0
+}
+
+type rgbaColor struct {
+	r, g, b, a float32
+}
+
+var whiteRGBA = rgbaColor{r: 1, g: 1, b: 1, a: 1}
+
+func unpackColor(c core.Color) rgbaColor {
+	return rgbaColor{
+		r: float32((c>>24)&0xff) / 255,
+		g: float32((c>>16)&0xff) / 255,
+		b: float32((c>>8)&0xff) / 255,
+		a: float32(c&0xff) / 255,
+	}
+}
+
+func unpackSlotBindColor(c core.Color) rgbaColor {
+	if c == 0 || c == core.RGB(0xffffff) {
+		return whiteRGBA
+	}
+	return unpackColor(c)
+}
+
+func decomposeTint(tint core.Color) (r, g, b, a float32, visible bool) {
+	if tint == 0 || tint == core.RGB(0xffffff) {
+		return 1, 1, 1, 1, true
+	}
+	if tint&0xff == 0 {
+		return 0, 0, 0, 0, false
+	}
+	c := unpackColor(tint)
+	return c.r, c.g, c.b, c.a, true
+}
+
+func combineRGBTint(r, g, b float32) core.Color {
+	rr := uint8(math.Round(float64(clamp01(r)) * 255))
+	gg := uint8(math.Round(float64(clamp01(g)) * 255))
+	bb := uint8(math.Round(float64(clamp01(b)) * 255))
+	if rr == 0xff && gg == 0xff && bb == 0xff {
+		return 0
+	}
+	return core.Color(uint32(rr)<<24 | uint32(gg)<<16 | uint32(bb)<<8 | 0xff)
+}
+
+func lerpRGBA(a, b rgbaColor, t float32) rgbaColor {
+	return rgbaColor{
+		r: clamp01(lerp(a.r, b.r, t)),
+		g: clamp01(lerp(a.g, b.g, t)),
+		b: clamp01(lerp(a.b, b.b, t)),
+		a: clamp01(lerp(a.a, b.a, t)),
+	}
+}
+
+func addRGBA(base, bind, track rgbaColor, w float32) rgbaColor {
+	return rgbaColor{
+		r: clamp01(base.r + (track.r-bind.r)*w),
+		g: clamp01(base.g + (track.g-bind.g)*w),
+		b: clamp01(base.b + (track.b-bind.b)*w),
+		a: clamp01(base.a + (track.a-bind.a)*w),
+	}
 }
 
 func deformCompiledMesh(dst []float32, cm *compiledMesh, skin []affine2D, offsets []float32) []float32 {

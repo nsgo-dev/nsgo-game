@@ -24,7 +24,7 @@ func exported(sd *skeletal.SkeletonData) skeletal.SkeletonData {
 	if sd.Animations != nil {
 		out.Animations = make(map[string]*skeletal.Animation, len(sd.Animations))
 		for name, a := range sd.Animations {
-			out.Animations[name] = &skeletal.Animation{Name: a.Name, Duration: a.Duration, Loop: a.Loop, Bones: a.Bones, Slots: a.Slots}
+			out.Animations[name] = &skeletal.Animation{Name: a.Name, Duration: a.Duration, Loop: a.Loop, Bones: a.Bones, Slots: a.Slots, DrawOrder: a.DrawOrder, Events: a.Events}
 		}
 	}
 	return out

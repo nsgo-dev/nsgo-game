@@ -135,7 +135,7 @@
       "additionalProperties": false
     },
     "rawAnimation": {
-      "description": "rawAnimation holds the bone and slot timelines of one named motion.",
+      "description": "rawAnimation holds the bone, slot, draw-order and event timelines of one named motion.",
       "type": "object",
       "properties": {
         "duration": {
@@ -154,10 +154,17 @@
           }
         },
         "slots": {
-          "description": "Slots maps slot names to their attachment and alpha timelines.",
+          "description": "Slots maps slot names to their attachment, alpha, color and deform timelines.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/definitions/rawSlotTimeline"
+          }
+        },
+        "drawOrder": {
+          "description": "DrawOrder holds optional step-interpolated slot draw-order keyframes.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/rawDrawOrderKeyframe"
           }
         },
         "events": {
@@ -171,7 +178,7 @@
       "additionalProperties": false
     },
     "rawAttach": {
-      "description": "rawAttach places one atlas frame or weighted mesh on a slot, relative to the slot's bone.",
+      "description": "rawAttach places one atlas frame, weighted mesh or clipping polygon on a slot, relative to the slot's bone.",
       "type": "object",
       "properties": {
         "frame": {
@@ -225,6 +232,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/rawMesh"
+            }
+          ]
+        },
+        "clipping": {
+          "description": "Clipping is an optional rigid or weighted polygon clipping mask in attachment space.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/rawClipping"
             }
           ]
         }
@@ -404,6 +419,68 @@
       ],
       "additionalProperties": false
     },
+    "rawClipping": {
+      "description": "rawClipping describes a rigid or bone-weighted clipping polygon attachment in bind-pose attachment space.",
+      "type": "object",
+      "properties": {
+        "endSlot": {
+          "description": "EndSlot names the last slot clipped by this polygon; empty clips through the end of the draw order.",
+          "type": "string"
+        },
+        "vertices": {
+          "description": "Vertices holds bind-pose x/y coordinates in attachment space, one pair per polygon vertex.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "weights": {
+          "description": "Weights optionally holds one to four bone-weight entries per vertex summing to 1; omit for a rigid polygon.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/rawMeshWeight"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "rawColorKeyframe": {
+      "description": "rawColorKeyframe is a slot tint color keyframe.",
+      "type": "object",
+      "properties": {
+        "time": {
+          "description": "Time is the keyframe's time in seconds, from 0 to the animation's duration.",
+          "type": "number"
+        },
+        "color": {
+          "description": "Color is the slot's tint as \"#rrggbb\" or \"#rrggbbaa\".",
+          "type": "string"
+        },
+        "curve": {
+          "description": "Curve is how the value interpolates to the next keyframe: linear, stepped or bezier; empty is linear.",
+          "type": "string"
+        },
+        "bezier": {
+          "description": "Bezier holds the cubic Bezier control points cx1, cy1, cx2, cy2 when curve is bezier.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        }
+      },
+      "required": [
+        "time",
+        "color"
+      ],
+      "additionalProperties": false
+    },
     "rawConstraint": {
       "description": "rawConstraint defines one post-animation constraint entry; exactly one payload matching Kind must be set.",
       "type": "object",
@@ -510,6 +587,48 @@
       },
       "required": [
         "time"
+      ],
+      "additionalProperties": false
+    },
+    "rawDrawOrderKeyframe": {
+      "description": "rawDrawOrderKeyframe changes the slot draw order starting at Time.",
+      "type": "object",
+      "properties": {
+        "time": {
+          "description": "Time is when the slot draw order changes in seconds, from 0 to the animation's duration.",
+          "type": "number"
+        },
+        "offsets": {
+          "description": "Offsets shifts named slots relative to their bind-pose indices; empty restores bind order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/rawDrawOrderOffset"
+          }
+        }
+      },
+      "required": [
+        "time"
+      ],
+      "additionalProperties": false
+    },
+    "rawDrawOrderOffset": {
+      "description": "rawDrawOrderOffset shifts one slot relative to its bind-pose index.",
+      "type": "object",
+      "properties": {
+        "slot": {
+          "description": "Slot is the name of the slot to shift.",
+          "type": "string"
+        },
+        "offset": {
+          "description": "Offset is the signed shift relative to the slot's bind-pose index.",
+          "type": "integer",
+          "minimum": -9223372036854776000,
+          "maximum": 9223372036854776000
+        }
+      },
+      "required": [
+        "slot",
+        "offset"
       ],
       "additionalProperties": false
     },
@@ -760,6 +879,20 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "color": {
+          "description": "Color is the slot's optional bind-pose tint as \"#rrggbb\" or \"#rrggbbaa\"; empty is opaque white.",
+          "type": "string"
+        },
+        "blend": {
+          "description": "Blend selects how the slot composites over earlier slots: normal (default), additive, multiply or screen.",
+          "type": "string",
+          "enum": [
+            "normal",
+            "additive",
+            "multiply",
+            "screen"
+          ]
         }
       },
       "required": [
@@ -769,7 +902,7 @@
       "additionalProperties": false
     },
     "rawSlotTimeline": {
-      "description": "rawSlotTimeline holds the optional attachment, opacity and mesh deform tracks for one slot.",
+      "description": "rawSlotTimeline holds the optional attachment, opacity, color and mesh deform tracks for one slot.",
       "type": "object",
       "properties": {
         "attachment": {
@@ -784,6 +917,13 @@
           "type": "array",
           "items": {
             "$ref": "#/definitions/rawAlphaKeyframe"
+          }
+        },
+        "color": {
+          "description": "Color tints the slot's RGB and optional alpha channels.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/rawColorKeyframe"
           }
         },
         "deform": {

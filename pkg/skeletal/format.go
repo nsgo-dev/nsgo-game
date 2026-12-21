@@ -14,6 +14,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // FormatVersion is the schema version that Load reads and Encode writes.
@@ -46,12 +47,16 @@ type SkeletonData struct {
 	boneParent        []int
 	boneOrder         []int
 	slotBone          []int
+	slotBindColor     []rgbaColor
 	bindBones         []BoneTransform
 	bindBoneInv       []affine2D
 	compiledSkins     map[string][]compiledSlotAttach
 	slotMaxMeshFloats []int
 	maxMeshVertFloats int
 	totalMeshTriVerts int
+	hasClipping       bool
+	hasWeightedClip   bool
+	maxClipVertFloats int
 }
 
 // BoneData describes one bone's bind pose relative to its parent.
@@ -80,6 +85,13 @@ type SlotData struct {
 	Attachment string
 	// Alpha is the slot's bind-pose opacity in [0, 1], 1 when omitted in the file.
 	Alpha float32
+	// Color is the slot's optional bind-pose tint color (0xRRGGBBAA). The zero value
+	// and opaque white (0xffffffff) leave the slot untinted.
+	Color core.Color
+	// Blend is how the slot composites onto earlier slots (zero is core.CompositeSourceOver, "normal").
+	// Supported values are CompositeSourceOver ("normal"), CompositeLighter ("additive"),
+	// CompositeMultiply ("multiply"), and CompositeScreen ("screen").
+	Blend core.CompositeOp
 }
 
 // Skin maps slot names to their attachments.
@@ -100,6 +112,9 @@ type Attachment struct {
 	// Mesh is an optional weighted triangle mesh. When present, Frame supplies
 	// its atlas texture and the mesh is drawn through Drawing.DrawVertices.
 	Mesh *MeshAttachment
+	// Clipping is an optional polygon clipping mask that clips subsequent slots
+	// in draw order through Clipping.EndSlot. Mutually exclusive with Mesh.
+	Clipping *ClippingAttachment
 }
 
 // CurveType selects how a keyframe interpolates to the next keyframe.
@@ -122,7 +137,7 @@ type AnimationEvent struct {
 	Name string
 }
 
-// Animation holds the bone and slot timelines for one named motion.
+// Animation holds the bone, slot, draw-order and event timelines for one named motion.
 type Animation struct {
 	// Name is the animation's key in SkeletonData.Animations.
 	Name string
@@ -132,13 +147,16 @@ type Animation struct {
 	Loop bool
 	// Bones maps bone names to their transform timelines.
 	Bones map[string]BoneTimeline
-	// Slots maps slot names to their attachment and alpha timelines.
+	// Slots maps slot names to their attachment, alpha, color and deform timelines.
 	Slots map[string]SlotTimeline
+	// DrawOrder holds optional step-interpolated slot draw-order keyframes.
+	DrawOrder []DrawOrderKeyframe
 	// Events are the animation's event markers, in non-decreasing Time order.
 	Events []AnimationEvent
 
-	boneTimelines []indexedBoneTimeline
-	slotTimelines []indexedSlotTimeline
+	boneTimelines     []indexedBoneTimeline
+	slotTimelines     []indexedSlotTimeline
+	drawOrderCompiled [][]int
 }
 
 type indexedBoneTimeline struct {
@@ -159,11 +177,33 @@ type BoneTimeline struct {
 	Scale     []Vec2Keyframe
 }
 
-// SlotTimeline holds the optional attachment, opacity and mesh deform tracks for one slot.
+// SlotTimeline holds the optional attachment, opacity, color and mesh deform tracks for one slot.
 type SlotTimeline struct {
 	Attachment []AttachmentKeyframe
 	Alpha      []FloatKeyframe
+	Color      []ColorKeyframe
 	Deform     []DeformKeyframe
+}
+
+// ColorKeyframe tints a slot at Time; Color is packed as 0xRRGGBBAA.
+type ColorKeyframe struct {
+	Time   time.Duration
+	Color  core.Color
+	Curve  CurveType
+	Bezier [4]float32
+}
+
+// DrawOrderOffset shifts one slot by Offset positions relative to its bind-pose index.
+type DrawOrderOffset struct {
+	Slot   string
+	Offset int
+}
+
+// DrawOrderKeyframe changes the slot draw order starting at Time (step-interpolated).
+// Empty Offsets restores the bind-pose slot order.
+type DrawOrderKeyframe struct {
+	Time    time.Duration
+	Offsets []DrawOrderOffset
 }
 
 // DeformKeyframe offsets a mesh attachment's vertices in attachment space at Time.
@@ -260,11 +300,30 @@ func load(data []byte) (*SkeletonData, error) {
 		if !(alpha >= 0 && alpha <= 1) {
 			return nil, loaderr.Errorf(loaderr.Path("slots", i, "alpha"), "use an alpha from 0 (transparent) to 1 (opaque)", "slot %q alpha %v out of range [0, 1]", rs.Name, alpha)
 		}
+		var slotColor core.Color
+		if rs.Color != "" {
+			c, err := parseHexColor(rs.Color)
+			if err != nil {
+				return nil, loaderr.Errorf(loaderr.Path("slots", i, "color"), `use hex color "#rrggbb" or "#rrggbbaa"`, "slot %q: %w", rs.Name, err)
+			}
+			if c == 0 {
+				return nil, loaderr.Errorf(loaderr.Path("slots", i, "color"), `use alpha: 0 to hide a slot; "#00000000" is reserved for the zero core.Color`, "slot %q color %q is reserved for unset white", rs.Name, rs.Color)
+			}
+			if c != core.RGB(0xffffff) {
+				slotColor = c
+			}
+		}
+		blend, err := parseSlotBlend(rs.Blend)
+		if err != nil {
+			return nil, loaderr.Errorf(loaderr.Path("slots", i, "blend"), `use blend "normal", "additive", "multiply" or "screen"`, "slot %q: %w", rs.Name, err)
+		}
 		sd.Slots[i] = SlotData{
 			Name:       rs.Name,
 			Bone:       rs.Bone,
 			Attachment: rs.Attachment,
 			Alpha:      alpha,
+			Color:      slotColor,
+			Blend:      blend,
 		}
 	}
 
@@ -286,6 +345,9 @@ func load(data []byte) (*SkeletonData, error) {
 					OriginX:  ra.OriginX,
 					OriginY:  ra.OriginY,
 				}
+				if ra.Mesh != nil && ra.Clipping != nil {
+					return nil, loaderr.Errorf(loaderr.Path("skins", skinName, slotName), "set at most one of mesh or clipping on an attachment", "skin %q slot %q cannot define both mesh and clipping", skinName, slotName)
+				}
 				if ra.Mesh != nil {
 					mesh := MeshAttachment{Frame: ra.Mesh.Frame, UVs: ra.Mesh.UVs, Vertices: ra.Mesh.Vertices, Triangles: ra.Mesh.Triangles}
 					mesh.Weights = make([][]MeshWeight, len(ra.Mesh.Weights))
@@ -299,6 +361,25 @@ func load(data []byte) (*SkeletonData, error) {
 						return nil, loaderr.Errorf(loaderr.Path("skins", skinName, slotName, "mesh"), "provide matching vertices, UVs, triangles and weights", "%w", err)
 					}
 					att.Mesh = &mesh
+				}
+				if ra.Clipping != nil {
+					clip := ClippingAttachment{
+						EndSlot:  ra.Clipping.EndSlot,
+						Vertices: slices.Clone(ra.Clipping.Vertices),
+					}
+					if len(ra.Clipping.Weights) > 0 {
+						clip.Weights = make([][]MeshWeight, len(ra.Clipping.Weights))
+						for i, weights := range ra.Clipping.Weights {
+							clip.Weights[i] = make([]MeshWeight, len(weights))
+							for j, weight := range weights {
+								clip.Weights[i][j] = MeshWeight(weight)
+							}
+						}
+					}
+					if err := clip.validateGeometry(); err != nil {
+						return nil, loaderr.Errorf(loaderr.Path("skins", skinName, slotName, "clipping"), "provide finite x/y vertices and matching optional weights", "%w", err)
+					}
+					att.Clipping = &clip
 				}
 				skin[slotName] = att
 			}
@@ -405,6 +486,7 @@ func (sd *SkeletonData) compile() error {
 
 	sd.slotIndex = make(map[string]int, len(sd.Slots))
 	sd.slotBone = make([]int, len(sd.Slots))
+	sd.slotBindColor = make([]rgbaColor, len(sd.Slots))
 	for i, s := range sd.Slots {
 		if s.Name == "" {
 			return loaderr.Errorf(loaderr.Path("slots", i), `give the slot a "name"`, "slot %d has no name", i)
@@ -416,8 +498,12 @@ func (sd *SkeletonData) compile() error {
 		if !ok {
 			return loaderr.Errorf(loaderr.Path("slots", i, "bone"), "name a bone defined in bones", "slot %q references unknown bone %q", s.Name, s.Bone)
 		}
+		if _, err := formatSlotBlend(s.Blend); err != nil {
+			return loaderr.Errorf(loaderr.Path("slots", i, "blend"), `use blend "normal", "additive", "multiply" or "screen"`, "slot %q: %w", s.Name, err)
+		}
 		sd.slotIndex[s.Name] = i
 		sd.slotBone[i] = bi
+		sd.slotBindColor[i] = unpackSlotBindColor(s.Color)
 	}
 
 	// Compute bind-pose world bone transforms and their inverses for linear blend skinning.
@@ -445,6 +531,9 @@ func (sd *SkeletonData) compile() error {
 	slotMaxTriVerts := make([]int, len(sd.Slots))
 	sd.maxMeshVertFloats = 0
 	sd.totalMeshTriVerts = 0
+	sd.hasClipping = false
+	sd.hasWeightedClip = false
+	sd.maxClipVertFloats = 0
 	type skinMesh struct {
 		skin string
 		mesh *MeshAttachment
@@ -461,6 +550,9 @@ func (sd *SkeletonData) compile() error {
 				return loaderr.Errorf(loaderr.Path("skins", skinName, slotName), "key the skin's attachments by slot names defined in slots", "skin %q references unknown slot %q", skinName, slotName)
 			}
 			att := skin[slotName]
+			if att.Mesh != nil && att.Clipping != nil {
+				return loaderr.Errorf(loaderr.Path("skins", skinName, slotName), "set at most one of mesh or clipping on an attachment", "skin %q slot %q cannot define both mesh and clipping", skinName, slotName)
+			}
 			entry := compiledSlotAttach{present: true, att: att}
 			if mesh := att.Mesh; mesh != nil {
 				if err := mesh.Validate(knownBones); err != nil {
@@ -495,6 +587,49 @@ func (sd *SkeletonData) compile() error {
 				}
 				if len(mesh.Triangles) > slotMaxTriVerts[si] {
 					slotMaxTriVerts[si] = len(mesh.Triangles)
+				}
+			}
+			if clip := att.Clipping; clip != nil {
+				if err := clip.Validate(knownBones); err != nil {
+					return loaderr.Errorf(loaderr.Path("skins", skinName, slotName, "clipping"), "provide valid clipping polygon vertices and optional bone weights", "%w", err)
+				}
+				endIdx := -1
+				if clip.EndSlot != "" {
+					ei, ok := sd.slotIndex[clip.EndSlot]
+					if !ok {
+						return loaderr.Errorf(loaderr.Path("skins", skinName, slotName, "clipping", "endSlot"), "name a slot defined in slots, or omit endSlot to clip through the end", "clipping attachment references unknown endSlot %q", clip.EndSlot)
+					}
+					endIdx = ei
+				}
+				cc := &compiledClipping{
+					clip:       clip,
+					endSlotIdx: endIdx,
+					weighted:   len(clip.Weights) > 0,
+				}
+				if cc.weighted {
+					totalW := 0
+					for _, ws := range clip.Weights {
+						totalW += len(ws)
+					}
+					cw := make([]compiledWeight, 0, totalW)
+					offsets := make([]int, len(clip.Weights)+1)
+					for vi, ws := range clip.Weights {
+						offsets[vi] = len(cw)
+						for _, w := range ws {
+							cw = append(cw, compiledWeight{boneIdx: sd.boneIndex[w.Bone], weight: w.Weight})
+						}
+					}
+					offsets[len(clip.Weights)] = len(cw)
+					slotBind := composeTransform(sd.bindBones[sd.slotBone[si]], att.X, att.Y, att.Rotation, att.ScaleX, att.ScaleY)
+					cc.bindSlot = affineFromBone(slotBind)
+					cc.weights = cw
+					cc.weightOffsets = offsets
+					sd.hasWeightedClip = true
+				}
+				entry.clipping = cc
+				sd.hasClipping = true
+				if len(clip.Vertices) > sd.maxClipVertFloats {
+					sd.maxClipVertFloats = len(clip.Vertices)
 				}
 			}
 			compiled[si] = entry
@@ -559,6 +694,57 @@ func (sd *SkeletonData) compile() error {
 				}
 			}
 			anim.slotTimelines = append(anim.slotTimelines, indexedSlotTimeline{slotIdx: si, tl: st})
+		}
+
+		anim.drawOrderCompiled = anim.drawOrderCompiled[:0]
+		if len(anim.DrawOrder) > 0 {
+			anim.drawOrderCompiled = make([][]int, len(anim.DrawOrder))
+			nSlots := len(sd.Slots)
+			for i, dk := range anim.DrawOrder {
+				at := loaderr.Path("animations", animName, "drawOrder", i)
+				if dk.Time < 0 {
+					return loaderr.Errorf(loaderr.Join(at, "time"), fixKeyTime, "keyframe %d has invalid time %v", i, dk.Time)
+				}
+				if i > 0 && dk.Time < anim.DrawOrder[i-1].Time {
+					return loaderr.Errorf(loaderr.Join(at, "time"), fixKeyTime, "keyframe %d time %v precedes previous keyframe %v", i, dk.Time, anim.DrawOrder[i-1].Time)
+				}
+				order := make([]int, nSlots)
+				for j := range order {
+					order[j] = -1
+				}
+				moved := make([]bool, nSlots)
+				for j, off := range dk.Offsets {
+					oat := loaderr.Join(at, "offsets", j)
+					si, ok := sd.slotIndex[off.Slot]
+					if !ok {
+						return loaderr.Errorf(loaderr.Join(oat, "slot"), "name a slot defined in slots", "animation %q drawOrder[%d] references unknown slot %q", animName, i, off.Slot)
+					}
+					if moved[si] {
+						return loaderr.Errorf(loaderr.Join(oat, "slot"), "list each slot at most once per drawOrder keyframe", "animation %q drawOrder[%d] lists duplicate slot %q", animName, i, off.Slot)
+					}
+					target := si + off.Offset
+					if target < 0 || target >= nSlots {
+						return loaderr.Errorf(loaderr.Join(oat, "offset"), "keep slot index + offset within [0, len(slots)-1]", "animation %q drawOrder[%d] slot %q offset %d lands at %d outside [0, %d]", animName, i, off.Slot, off.Offset, target, nSlots-1)
+					}
+					if order[target] != -1 {
+						return loaderr.Errorf(loaderr.Join(oat, "offset"), "give shifted slots distinct destination indices", "animation %q drawOrder[%d] slots %q and %q both target draw-order index %d", animName, i, sd.Slots[order[target]].Name, off.Slot, target)
+					}
+					moved[si] = true
+					order[target] = si
+				}
+				pos := 0
+				for si := range nSlots {
+					if moved[si] {
+						continue
+					}
+					for order[pos] != -1 {
+						pos++
+					}
+					order[pos] = si
+					pos++
+				}
+				anim.drawOrderCompiled[i] = order
+			}
 		}
 	}
 
@@ -800,9 +986,13 @@ type rawSlot struct {
 	Attachment string `yaml:"attachment,omitempty"`
 	// Alpha is the slot's bind-pose opacity in [0, 1]; nil is 1.
 	Alpha *float32 `yaml:"alpha,omitempty"`
+	// Color is the slot's optional bind-pose tint as "#rrggbb" or "#rrggbbaa"; empty is opaque white.
+	Color string `yaml:"color,omitempty"`
+	// Blend selects how the slot composites over earlier slots: normal (default), additive, multiply or screen.
+	Blend string `yaml:"blend,omitempty" schema:"enum=normal|additive|multiply|screen"`
 }
 
-// rawAttach places one atlas frame or weighted mesh on a slot, relative to the slot's bone.
+// rawAttach places one atlas frame, weighted mesh or clipping polygon on a slot, relative to the slot's bone.
 type rawAttach struct {
 	// Frame is the atlas frame name to draw; empty hides a rigid slot or defers to mesh.frame.
 	Frame string `yaml:"frame"`
@@ -822,6 +1012,18 @@ type rawAttach struct {
 	OriginY float32 `yaml:"originY,omitempty"`
 	// Mesh is an optional weighted triangle mesh in attachment space.
 	Mesh *rawMesh `yaml:"mesh,omitempty"`
+	// Clipping is an optional rigid or weighted polygon clipping mask in attachment space.
+	Clipping *rawClipping `yaml:"clipping,omitempty"`
+}
+
+// rawClipping describes a rigid or bone-weighted clipping polygon attachment in bind-pose attachment space.
+type rawClipping struct {
+	// EndSlot names the last slot clipped by this polygon; empty clips through the end of the draw order.
+	EndSlot string `yaml:"endSlot,omitempty"`
+	// Vertices holds bind-pose x/y coordinates in attachment space, one pair per polygon vertex.
+	Vertices []float32 `yaml:"vertices,omitempty,flow"`
+	// Weights optionally holds one to four bone-weight entries per vertex summing to 1; omit for a rigid polygon.
+	Weights [][]rawMeshWeight `yaml:"weights,omitempty"`
 }
 
 // rawMesh describes a weighted triangle mesh attachment in bind-pose attachment space.
@@ -846,7 +1048,7 @@ type rawMeshWeight struct {
 	Weight float32 `yaml:"w" schema:"required"`
 }
 
-// rawAnimation holds the bone and slot timelines of one named motion.
+// rawAnimation holds the bone, slot, draw-order and event timelines of one named motion.
 type rawAnimation struct {
 	// Duration is the length of one pass of the animation in seconds.
 	Duration *float64 `yaml:"duration,omitempty"`
@@ -854,10 +1056,28 @@ type rawAnimation struct {
 	Loop bool `yaml:"loop,omitempty"`
 	// Bones maps bone names to their transform timelines.
 	Bones sortedMap[rawBoneTimeline] `yaml:"bones,omitempty"`
-	// Slots maps slot names to their attachment and alpha timelines.
+	// Slots maps slot names to their attachment, alpha, color and deform timelines.
 	Slots sortedMap[rawSlotTimeline] `yaml:"slots,omitempty"`
+	// DrawOrder holds optional step-interpolated slot draw-order keyframes.
+	DrawOrder []rawDrawOrderKeyframe `yaml:"drawOrder,omitempty"`
 	// Events are the animation's event markers, in non-decreasing time order.
 	Events []rawEvent `yaml:"events,omitempty"`
+}
+
+// rawDrawOrderKeyframe changes the slot draw order starting at Time.
+type rawDrawOrderKeyframe struct {
+	// Time is when the slot draw order changes in seconds, from 0 to the animation's duration.
+	Time float64 `yaml:"time" schema:"required"`
+	// Offsets shifts named slots relative to their bind-pose indices; empty restores bind order.
+	Offsets []rawDrawOrderOffset `yaml:"offsets,flow"`
+}
+
+// rawDrawOrderOffset shifts one slot relative to its bind-pose index.
+type rawDrawOrderOffset struct {
+	// Slot is the name of the slot to shift.
+	Slot string `yaml:"slot" schema:"required"`
+	// Offset is the signed shift relative to the slot's bind-pose index.
+	Offset int `yaml:"offset" schema:"required"`
 }
 
 // rawEvent marks a moment in an animation at which Skeleton.OnEvent is called.
@@ -878,14 +1098,28 @@ type rawBoneTimeline struct {
 	Scale []rawScaleKeyframe `yaml:"scale,omitempty"`
 }
 
-// rawSlotTimeline holds the optional attachment, opacity and mesh deform tracks for one slot.
+// rawSlotTimeline holds the optional attachment, opacity, color and mesh deform tracks for one slot.
 type rawSlotTimeline struct {
 	// Attachment swaps the slot's atlas frame.
 	Attachment []rawAttachKeyframe `yaml:"attachment,omitempty"`
 	// Alpha changes the slot's opacity.
 	Alpha []rawAlphaKeyframe `yaml:"alpha,omitempty"`
+	// Color tints the slot's RGB and optional alpha channels.
+	Color []rawColorKeyframe `yaml:"color,omitempty"`
 	// Deform offsets the slot's weighted mesh vertices in attachment space.
 	Deform []rawDeformKeyframe `yaml:"deform,omitempty"`
+}
+
+// rawColorKeyframe is a slot tint color keyframe.
+type rawColorKeyframe struct {
+	// Time is the keyframe's time in seconds, from 0 to the animation's duration.
+	Time float64 `yaml:"time" schema:"required"`
+	// Color is the slot's tint as "#rrggbb" or "#rrggbbaa".
+	Color string `yaml:"color" schema:"required"`
+	// Curve is how the value interpolates to the next keyframe: linear, stepped or bezier; empty is linear.
+	Curve string `yaml:"curve,omitempty"`
+	// Bezier holds the cubic Bezier control points cx1, cy1, cx2, cy2 when curve is bezier.
+	Bezier []float32 `yaml:"bezier,flow,omitempty"`
 }
 
 // rawDeformKeyframe offsets a mesh attachment's vertices at Time.
@@ -1077,6 +1311,25 @@ func decodeAnimation(name string, ra rawAnimation) (*Animation, error) {
 					trackMax(t)
 				}
 			}
+			if len(rst.Color) > 0 {
+				st.Color = make([]ColorKeyframe, len(rst.Color))
+				for i, rk := range rst.Color {
+					t, err := decodeTime(rk.Time, i, st.Color, func(k ColorKeyframe) time.Duration { return k.Time })
+					if err != nil {
+						return nil, loaderr.Errorf(loaderr.Join(at, "color", i, "time"), fixKeyTime, "%w", err)
+					}
+					col, err := parseHexColor(rk.Color)
+					if err != nil {
+						return nil, loaderr.Errorf(loaderr.Join(at, "color", i, "color"), `use hex color "#rrggbb" or "#rrggbbaa"`, "%w", err)
+					}
+					c, bz, err := decodeCurve(rk.Curve, rk.Bezier)
+					if err != nil {
+						return nil, loaderr.Errorf(loaderr.Join(at, "color", i, "curve"), fixCurve, "%w", err)
+					}
+					st.Color[i] = ColorKeyframe{Time: t, Color: col, Curve: c, Bezier: bz}
+					trackMax(t)
+				}
+			}
 			if len(rst.Deform) > 0 {
 				st.Deform = make([]DeformKeyframe, len(rst.Deform))
 				for i, rk := range rst.Deform {
@@ -1103,6 +1356,25 @@ func decodeAnimation(name string, ra rawAnimation) (*Animation, error) {
 				}
 			}
 			anim.Slots[slotName] = st
+		}
+	}
+
+	if len(ra.DrawOrder) > 0 {
+		anim.DrawOrder = make([]DrawOrderKeyframe, len(ra.DrawOrder))
+		for i, rk := range ra.DrawOrder {
+			t, err := decodeTime(rk.Time, i, anim.DrawOrder, func(k DrawOrderKeyframe) time.Duration { return k.Time })
+			if err != nil {
+				return nil, loaderr.Errorf(loaderr.Path("animations", name, "drawOrder", i, "time"), fixKeyTime, "%w", err)
+			}
+			var offsets []DrawOrderOffset
+			if len(rk.Offsets) > 0 {
+				offsets = make([]DrawOrderOffset, len(rk.Offsets))
+				for j, ro := range rk.Offsets {
+					offsets[j] = DrawOrderOffset(ro)
+				}
+			}
+			anim.DrawOrder[i] = DrawOrderKeyframe{Time: t, Offsets: offsets}
+			trackMax(t)
 		}
 	}
 
@@ -1186,6 +1458,86 @@ func defaultFloat32(p *float32, fallback float32) float32 {
 		return fallback
 	}
 	return *p
+}
+
+func parseHexColor(s string) (core.Color, error) {
+	if len(s) != 7 && len(s) != 9 || s[0] != '#' {
+		return 0, fmt.Errorf("invalid color %q: expected #rrggbb or #rrggbbaa", s)
+	}
+	var vals [4]byte
+	vals[3] = 0xff
+	pairs := (len(s) - 1) / 2
+	for i := range pairs {
+		hi, ok1 := hexNibble(s[1+i*2])
+		lo, ok2 := hexNibble(s[2+i*2])
+		if !ok1 || !ok2 {
+			return 0, fmt.Errorf("invalid color %q: expected #rrggbb or #rrggbbaa", s)
+		}
+		vals[i] = hi<<4 | lo
+	}
+	return core.Color(uint32(vals[0])<<24 | uint32(vals[1])<<16 | uint32(vals[2])<<8 | uint32(vals[3])), nil
+}
+
+func hexNibble(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func formatHexColor(c core.Color) string {
+	const digits = "0123456789abcdef"
+	v := uint32(c)
+	if v&0xff == 0xff {
+		var buf [7]byte
+		buf[0] = '#'
+		for i := range 6 {
+			buf[1+i] = digits[(v>>uint((7-i)*4))&0xf]
+		}
+		return string(buf[:])
+	}
+	var buf [9]byte
+	buf[0] = '#'
+	for i := range 8 {
+		buf[1+i] = digits[(v>>uint((7-i)*4))&0xf]
+	}
+	return string(buf[:])
+}
+
+func parseSlotBlend(s string) (core.CompositeOp, error) {
+	switch s {
+	case "", "normal":
+		return core.CompositeSourceOver, nil
+	case "additive":
+		return core.CompositeLighter, nil
+	case "multiply":
+		return core.CompositeMultiply, nil
+	case "screen":
+		return core.CompositeScreen, nil
+	default:
+		return core.CompositeSourceOver, fmt.Errorf("unknown slot blend mode %q", s)
+	}
+}
+
+func formatSlotBlend(op core.CompositeOp) (string, error) {
+	switch op {
+	case core.CompositeSourceOver:
+		return "", nil
+	case core.CompositeLighter:
+		return "additive", nil
+	case core.CompositeMultiply:
+		return "multiply", nil
+	case core.CompositeScreen:
+		return "screen", nil
+	default:
+		return "", fmt.Errorf("unsupported slot blend mode %v", op)
+	}
 }
 
 const (
