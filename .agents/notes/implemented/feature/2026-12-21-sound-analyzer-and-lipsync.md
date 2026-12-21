@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-Implement a pure-Go, zero-allocation real-time analyzer in `pkg/sound` and connect its live and offline viseme curves across `pkg/scenemodel`, `pkg/vn`, and `pkg/cutscene` without introducing new third-party dependencies or import cycles:
+Implement a pure-Go, zero-allocation real-time analyzer in `pkg/sound` (complemented by the lightweight Web Audio-style `sound.Analyser` in [Real-time FFT Analyser in pkg/sound](2026-12-21-sound-realtime-fft-analyser-4294.md)) and connect its live and offline viseme curves across `pkg/scenemodel`, `pkg/vn`, and `pkg/cutscene` without introducing new third-party dependencies or import cycles:
 
 1. **Real-time `sound.Analyzer` and offline `sound.AnalyzeVisemes` (`pkg/sound/analyzer.go`, `pkg/sound/software.go`)**:
    - `Analyzer` implements `BusEffect`, `StatefulBusEffect`, and `EffectInstance` as a non-destructive passthrough tap, and attaches per voice via `SoftwareVoice.SetAnalyzer`.

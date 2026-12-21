@@ -187,6 +187,8 @@ type SoftwareVoice struct {
 	binaural      BinauralVoice
 	analyzer      *Analyzer
 	analyzerInst  EffectInstance
+	analyser      *Analyser
+	analyserInst  EffectInstance
 }
 
 // NewSoftwareVoice creates a stateful per-playback voice processor for sampleRate and channels.
@@ -405,6 +407,28 @@ func (v *SoftwareVoice) Analyzer() *Analyzer {
 	return v.analyzer
 }
 
+// SetAnalyser attaches or detaches a real-time FFT Analyser tap on v so every processed voice block
+// is analyzed post-gain/filter without modifying samples or allocating heap memory. Passing nil detaches the tap.
+func (v *SoftwareVoice) SetAnalyser(a *Analyser) {
+	if v == nil {
+		return
+	}
+	v.analyser = a
+	if a == nil {
+		v.analyserInst = nil
+		return
+	}
+	v.analyserInst = a.Instance(v.sampleRate, v.channels)
+}
+
+// Analyser returns the real-time FFT Analyser tap attached to v, or nil when none is set.
+func (v *SoftwareVoice) Analyser() *Analyser {
+	if v == nil {
+		return nil
+	}
+	return v.analyser
+}
+
 // Reset clears the voice's internal filter, binaural delay memory, and any attached analyzer tap state.
 func (v *SoftwareVoice) Reset() {
 	if v == nil {
@@ -421,6 +445,9 @@ func (v *SoftwareVoice) Reset() {
 	}
 	if v.analyzer != nil {
 		v.analyzer.Reset()
+	}
+	if v.analyser != nil {
+		v.analyser.Reset()
 	}
 }
 
@@ -456,6 +483,9 @@ func (v *SoftwareVoice) process(block []float32, forceMono bool) {
 		v.curMonoG = 0
 		if v.analyzerInst != nil {
 			v.analyzerInst.Process(block)
+		}
+		if v.analyserInst != nil {
+			v.analyserInst.Process(block)
 		}
 		return
 	}
@@ -601,6 +631,9 @@ func (v *SoftwareVoice) process(block []float32, forceMono bool) {
 	}
 	if v.analyzerInst != nil {
 		v.analyzerInst.Process(block)
+	}
+	if v.analyserInst != nil {
+		v.analyserInst.Process(block)
 	}
 }
 
