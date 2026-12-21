@@ -34,7 +34,7 @@ type PartLOD struct {
 
 	// meshKey carries the canonical mesh cache key from Build/BuildObject/BuildPrefab.
 	meshKey meshKey
-	// morph carries the base mesh and morph targets when this LOD level has morph targets.
+	// morph carries the base mesh and morph targets when this LOD level has morph targets, from the model, from SetMorphTargets on level 0 or from Drawable.SetLODMorphTargets on a coarser level.
 	morph *render3d.MorphMesh
 }
 
