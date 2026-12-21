@@ -36,34 +36,38 @@ func (c PlacementCell) contains(x, y float64) bool {
 
 // PointsForCell runs p deterministically for a single streamed world cell [cell.MinX, cell.MaxX) × [cell.MinY, cell.MaxY).
 //
-// Each cell depends only on p, cell and the input data inside cell, never on which other cells are loaded or the order they stream in. Adjacent cells share half-open boundaries [Min, Max) so border coordinates never duplicate across cells, and every point's ID includes the cell coordinates (such as "trees@2,-1-0") so IDs are unique across the whole world.
+// Each cell depends only on p, cell and the input data, never on which other cells are loaded or the order they stream in, and adjacent cells share half-open boundaries [Min, Max) so no point lands in two of them.
+//
+// A seamless step returns exactly the points of the unbounded world that fall inside the cell, with the IDs, transforms and spawns Points gives them, so cells that tile Points' area together return Points' points. A step is seamless when it reads only seamless steps and its sampler is grid, poisson, tiles, surface or path without a count: such a sampler places each point at a world anchor (a lattice or tile cell, a world-aligned poisson tile or surface chunk, a sample index along a path) and every point draws its rotation, scale, jitter, tilt, height offset, density roll and spawn from a stream forked by that anchor. Poisson steps (and surface steps with minDistance) fill a world-anchored tiling, so minDistance holds across cell borders, and each step is evaluated beyond the cell as far as the distanceTo filters and jitter downstream reach, so a filter near the border sees the neighbouring cells' points.
+//
+// Shape steps and steps that keep count of their points are not seamless: they sample inside the cell alone, draw from a stream forked by the cell, and name their points with the cell's coordinates (such as "trees@2,-1-0"), as do the filters that read them.
 func (p *Placement) PointsForCell(in PlacementInput, cell PlacementCell) ([]PlacementPoint, error) {
 	return p.run(in, &cell)
 }
 
-// sampleGridCell places points at integer multiples of spacing inside [cell.MinX, cell.MaxX) × [cell.MinY, cell.MaxY).
-func sampleGridCell(stream *random.Stream, s *PlacementStep, cell PlacementCell) []placed {
-	spacing := max(int(s.Spacing), 1)
-	ceilDiv := func(v float64, d int) int {
-		return int(math.Ceil(v / float64(d)))
+// sampleGridRect places points at integer multiples of spacing inside r, keyed by their coordinates, then keeps Count of them chosen with the step's own stream.
+func sampleGridRect(stream *random.Stream, s *PlacementStep, r rect) []placed {
+	if r.empty() {
+		return nil
 	}
-	kx0 := ceilDiv(cell.MinX, spacing)
-	ky0 := ceilDiv(cell.MinY, spacing)
+	spacing := max(int(s.Spacing), 1)
+	kx0 := int(math.Ceil(r.minX / float64(spacing)))
+	ky0 := int(math.Ceil(r.minY / float64(spacing)))
 	var cells [][2]int
 	for ky := ky0; ; ky++ {
 		y := ky * spacing
-		if float64(y) >= cell.MaxY {
+		if float64(y) >= r.maxY {
 			break
 		}
-		if float64(y) < cell.MinY {
+		if float64(y) < r.minY {
 			continue
 		}
 		for kx := kx0; ; kx++ {
 			x := kx * spacing
-			if float64(x) >= cell.MaxX {
+			if float64(x) >= r.maxX {
 				break
 			}
-			if float64(x) < cell.MinX {
+			if float64(x) < r.minX {
 				continue
 			}
 			cells = append(cells, [2]int{x, y})
@@ -76,21 +80,9 @@ func sampleGridCell(stream *random.Stream, s *PlacementStep, cell PlacementCell)
 	pts := make([]placed, len(cells))
 	for i, c := range cells {
 		pts[i] = newPlaced(float64(c[0]), float64(c[1]))
+		pts[i].key = fmt.Sprintf("%d,%d", c[0], c[1])
 	}
 	sortPlaced(pts)
-	return pts
-}
-
-// samplePoissonOffset fills [minX, minX+w) × [minY, minY+h) with Bridson's algorithm without FMA.
-func samplePoissonOffset(stream *random.Stream, d, minX, minY, w, h float64) []placed {
-	pts := samplePoisson(stream, d, w, h)
-	if minX == 0 && minY == 0 {
-		return pts
-	}
-	for i := range pts {
-		pts[i].x += minX
-		pts[i].y += minY
-	}
 	return pts
 }
 

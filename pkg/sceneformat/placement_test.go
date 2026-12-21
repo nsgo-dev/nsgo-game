@@ -1,7 +1,13 @@
 package sceneformat_test
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"math"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -305,5 +311,112 @@ steps:
 		if seen[o.ID] {
 			t.Errorf("duplicate ID %q across cells", o.ID)
 		}
+	}
+}
+
+// halfDensityPNG encodes an 8×8 grayscale density map whose five western columns are white and three eastern columns black.
+func halfDensityPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewGray(image.Rect(0, 0, 8, 8))
+	for y := range 8 {
+		for x := range 5 {
+			img.SetGray(x, y, color.Gray{Y: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// objectUpAngle returns the angle in degrees between world up and o's local +Y axis under its fixed-axis Rz * Ry * Rx rotation.
+func objectUpAngle(o sceneformat.ObjectDoc) float64 {
+	x, y, z := float64(o.RotX), float64(o.RotY), float64(o.RotZ)
+	upY := math.Sin(x)*math.Sin(y)*math.Sin(z) + math.Cos(x)*math.Cos(z)
+	return math.Acos(max(-1, min(1, upY))) * 180 / math.Pi
+}
+
+func TestRunPlacementForCellLoadsDensityMapsBesideThePlacement(t *testing.T) {
+	hm := world3d.NewHeightmap(17, 17, 2, 1)
+	for i := range hm.Heights {
+		hm.Heights[i] = 2
+	}
+	part := &sceneformat.Partition{CellSize: 16, LoadRadius: 1, UnloadRadius: 2, Plane: sceneformat.PartitionPlaneXZ}
+	p, err := procgen.ParsePlacement([]byte(`version: 1
+seed: 3
+steps:
+  - id: ground
+    sampler: grid
+    spacing: 2
+  - id: rocks
+    filter: density
+    input: ground
+    density: 1
+    densityMap: trees.density.png
+    rotation: [0, 360]
+    tilt: [0, 20]
+    heightOffset: [-0.3, -0.1]
+    mesh: box
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys := fstest.MapFS{"worlds/trees.density.png": {Data: halfDensityPNG(t)}}
+	opts := sceneformat.PlacementSceneOptions{FS: fsys, Source: "worlds/forest.placement.yaml"}
+	in := procgen.PlacementInput{Heightmap: hm}
+
+	west, objs, err := sceneformat.RunPlacementForCell(p, in, part, sceneformat.CellKey{Coord: sceneformat.CellCoord{X: 0, Y: 0}}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(west) != 64 || len(objs) != 64 {
+		t.Fatalf("west cell placed %d points and %d objects, want all 64 grid points under the white columns", len(west), len(objs))
+	}
+	for _, o := range objs {
+		if o.Y < 2-0.3-1e-6 || o.Y > 2-0.1+1e-6 {
+			t.Errorf("%s stands at %v, want 0.1 to 0.3 below the terrain at 2", o.ID, o.Y)
+		}
+		if a := objectUpAngle(o); a > 20+1e-3 {
+			t.Errorf("%s leans %v° from world up, want at most 20°", o.ID, a)
+		}
+	}
+	east, _, err := sceneformat.RunPlacementForCell(p, in, part, sceneformat.CellKey{Coord: sceneformat.CellCoord{X: 1, Y: 0}}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pt := range east {
+		if pt.X > 23 {
+			t.Errorf("east cell kept %s at x %v under the black columns", pt.ID, pt.X)
+		}
+	}
+
+	// A map the game passes in overrides the file, which then need not exist.
+	blank := world3d.NewDensityMap(2, 2)
+	in.DensityMaps = map[string]*world3d.DensityMap{"trees.density.png": blank}
+	pts, _, err := sceneformat.RunPlacementForCell(p, in, part, sceneformat.CellKey{}, sceneformat.PlacementSceneOptions{FS: fstest.MapFS{}, Source: opts.Source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pts) != 0 {
+		t.Errorf("a blank density map the game passed kept %d points, want 0", len(pts))
+	}
+
+	// A missing file is an error naming the step and the map.
+	in.DensityMaps = nil
+	_, _, err = sceneformat.RunPlacementForCell(p, in, part, sceneformat.CellKey{}, sceneformat.PlacementSceneOptions{FS: fstest.MapFS{}, Source: opts.Source})
+	if err == nil || !strings.Contains(err.Error(), `"rocks"`) || !strings.Contains(err.Error(), "trees.density.png") {
+		t.Errorf("missing density map file: err = %v, want one naming step rocks and trees.density.png", err)
+	}
+
+	// ApplyPlacement resolves the same file.
+	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Name: "forest", Layers: []sceneformat.LayerDoc{{Name: "world", Space: sceneformat.SpaceWorld}}}
+	res, err := sceneformat.ApplyPlacement(doc, p, sceneformat.PlacementSceneOptions{FS: fsys, Source: opts.Source, Heightmap: hm, Width: 32, Height: 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Columns x 0 to 18 lie fully under white and x 20 and 22 under the blend into black, 16 rows each.
+	if res.ObjectsPlaced < 160 || res.ObjectsPlaced > 192 {
+		t.Errorf("ApplyPlacement placed %d objects, want 160 to 192", res.ObjectsPlaced)
 	}
 }
