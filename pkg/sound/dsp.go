@@ -163,10 +163,14 @@ func floatToPCM16(x float64) int16 {
 }
 
 // SetGroupEffects configures the DSP bus effect chain for group, replacing any previous chain. Passing no effects clears group's chain.
+// When real-time software output is enabled on m, the updated chain takes effect live on the next audio render block without re-baking sources.
 func (m *Mixer) SetGroupEffects(group string, effects ...BusEffect) {
 	delete(m.dryLogged, group)
 	if len(effects) == 0 {
 		delete(m.effects, group)
+		if m.rt != nil {
+			m.rt.setBusEffects(group, nil)
+		}
 		return
 	}
 	if m.effects == nil {
@@ -175,6 +179,9 @@ func (m *Mixer) SetGroupEffects(group string, effects ...BusEffect) {
 	chain := make(EffectChain, len(effects))
 	copy(chain, effects)
 	m.effects[group] = chain
+	if m.rt != nil {
+		m.rt.setBusEffects(group, chain)
+	}
 }
 
 // GroupEffects returns a copy of the DSP bus effect chain configured for group, or nil when none is set.

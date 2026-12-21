@@ -502,7 +502,8 @@ func moveToward(cur, target, step float32, immediate bool) float32 {
 }
 
 // ApplyMixer writes every tracked zone bus's current crossfade weight to m as a transient zone gain
-// multiplier (without modifying persisted core.Storage volumes).
+// multiplier (without modifying persisted core.Storage volumes) and updates m's auxiliary reverb
+// sends for tracked zone buses (or mixer-wide fallback reverb sends when zones configure no bus names).
 func (r *ZoneRouter) ApplyMixer(m *Mixer) {
 	if r == nil || m == nil {
 		return
@@ -515,6 +516,45 @@ func (r *ZoneRouter) ApplyMixer(m *Mixer) {
 	}
 	if changed {
 		m.apply()
+	}
+	r.ApplyMixerSends(m)
+}
+
+// ApplyMixerSends writes every tracked zone's current auxiliary reverb send levels onto m for each
+// bus in sourceBuses. When sourceBuses is empty, applies sends to DefaultBus and every zone's Bus
+// (or as fallback zone reverb sends on m when no zone names a bus).
+func (r *ZoneRouter) ApplyMixerSends(m *Mixer, sourceBuses ...string) {
+	if r == nil || m == nil {
+		return
+	}
+	if len(sourceBuses) == 0 && len(r.busWeights) == 0 {
+		m.setZoneDefaultSends(r.sendLevels)
+		return
+	}
+	buses := sourceBuses
+	if len(buses) == 0 {
+		seen := make(map[string]struct{}, len(r.busWeights))
+		for bus := range r.busWeights {
+			if bus == "" {
+				continue
+			}
+			if _, ok := seen[bus]; !ok {
+				seen[bus] = struct{}{}
+				buses = append(buses, bus)
+			}
+		}
+		slices.Sort(buses)
+	}
+	for _, srcBus := range buses {
+		if srcBus == "" {
+			continue
+		}
+		for sendBus, amt := range r.sendLevels {
+			if sendBus == srcBus {
+				continue
+			}
+			m.SetBusSend(srcBus, sendBus, amt)
+		}
 	}
 }
 

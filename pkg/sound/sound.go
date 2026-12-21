@@ -66,6 +66,14 @@ type Mixer struct {
 	syncingDuck bool
 	// captionHandler receives CaptionEvents when captioned effects play on the mixer.
 	captionHandler func(CaptionEvent)
+	// rt is the optional lock-free real-time software mixing engine enabled via EnableSoftwareOutput.
+	rt *rtEngine
+	// busSends holds per-bus auxiliary post-effect sends configured via SetBusSend.
+	busSends map[string][]busSend
+	// zoneSends holds fallback zone reverb sends used when a ZoneRouter defines reverb-only zones without named buses.
+	zoneSends map[string]float32
+	// interruptionWired ensures audio.OnInterruption is registered at most once per Mixer.
+	interruptionWired bool
 }
 
 // NewMixer returns a mixer that keeps its volumes in cx's storage under keys starting with key, such as "sound", and lives as long as cx.
@@ -291,7 +299,7 @@ func (m *Mixer) effectivePan(pan float32) float32 {
 	return clampPan(clampPan(pan) + m.balance)
 }
 
-func setPlaybackPan(p *audio.Playback, pan float32) {
+func setPlaybackPan(p voicePlayback, pan float32) {
 	if p != nil {
 		p.SetPan(pan)
 	}
@@ -317,6 +325,9 @@ func (m *Mixer) Unblock() {
 				im.apply()
 			}
 		}
+	}
+	if m.rt != nil && m.rt.interrupted {
+		_ = m.ResumeSoftwareOutput()
 	}
 }
 
@@ -375,6 +386,9 @@ func (m *Mixer) apply() {
 			im.apply()
 		}
 	}
+	if m.rt != nil {
+		m.rt.syncOutputState(m)
+	}
 	m.syncBusDucking()
 }
 
@@ -403,6 +417,7 @@ type Effect struct {
 	Caption Caption
 	m       *Mixer
 	sound   *audio.Sound
+	pcm     *rtPCM
 	// live are the active non-fading playbacks that have not ended, oldest first.
 	live []*playback
 	// caption and captionLabel are the optional callback SetCaption installs for positional plays.
@@ -418,6 +433,10 @@ func (s *Effect) SetCaption(label string, callback func(label string, pan float3
 	s.captionLabel, s.caption = label, callback
 }
 
+func (s *Effect) playable() bool {
+	return s != nil && s.m != nil && (s.sound != nil || (s.pcm != nil && s.m.rt != nil))
+}
+
 func (s *Effect) emitCaption(pan float32) {
 	if s.caption != nil {
 		s.caption(s.captionLabel, pan)
@@ -427,7 +446,7 @@ func (s *Effect) emitCaption(pan float32) {
 // playback is a playback of an effect and its voice's own volume, base pan, concurrency metadata, and duck envelope.
 // When spatial or spatial2D is non-nil, the playback is tracked live and supplies its live Gain, Distance, and base Pan.
 type playback struct {
-	playback    *audio.Playback
+	playback    voicePlayback
 	volume      float32
 	pan         float32
 	distance    float32
@@ -481,14 +500,33 @@ func (m *Mixer) Effect(s *audio.Sound, group string, limit int) *Effect {
 	return &Effect{Group: group, Limit: limit, m: m, sound: s}
 }
 
-// LoadEffect loads src as an effect played through the mixer in group, at most limit at once, as Effect does for a sound already loaded, applying group's bus effect chain (SetGroupEffects) first: a source holding in-memory 16-bit PCM WAV data is processed through the chain before loading, and any other source loads unchanged, with one log line per group saying its effects are skipped for it. done receives the effect or why it did not load, as audio.LoadSound's callback does.
+// LoadEffect loads src as an effect played through the mixer in group, at most limit at once, as Effect does for a sound already loaded. When real-time software output is enabled on m, WAV sources (and sources decoded by SoftwareOutputOptions.DecodeSource) decode directly into memory for live software DSP without offline WAV baking; otherwise a source holding in-memory 16-bit PCM WAV data is processed through group's bus effect chain (SetGroupEffects) before loading, and any other source loads unchanged, with one log line per group saying its effects are skipped for it. done receives the effect or why it did not load, as audio.LoadSound's callback does.
 func (m *Mixer) LoadEffect(src audio.Source, group string, limit int, done func(*Effect, error)) {
-	audio.LoadSound(m.cx, m.process(group, src), func(s *audio.Sound, err error) {
-		if err != nil {
-			done(nil, err)
+	if m.rt != nil {
+		pcm, err := m.decodeSourcePCM(src)
+		if err == nil {
+			if done != nil {
+				done(&Effect{Group: group, Limit: limit, m: m, pcm: pcm}, nil)
+			}
 			return
 		}
-		done(m.Effect(s, group, limit), nil)
+		if !errors.Is(err, audio.NotSupported) {
+			if done != nil {
+				done(nil, err)
+			}
+			return
+		}
+	}
+	audio.LoadSound(m.cx, m.process(group, src), func(s *audio.Sound, err error) {
+		if err != nil {
+			if done != nil {
+				done(nil, err)
+			}
+			return
+		}
+		if done != nil {
+			done(m.Effect(s, group, limit), nil)
+		}
 	})
 }
 
@@ -499,7 +537,7 @@ func (s *Effect) Play(v audio.Voice) bool {
 
 // PlayWith behaves like Play while applying per-call concurrency, owner, and priority overrides from opts.
 func (s *Effect) PlayWith(v audio.Voice, opts PlayOptions) bool {
-	if s == nil || s.m == nil || s.sound == nil {
+	if !s.playable() {
 		return false
 	}
 	_, ok := s.playInternal(v, 0, nil, nil, opts)
@@ -632,26 +670,29 @@ func (s *Effect) playInternal(v audio.Voice, dist float32, spatial3D *Playback3D
 		return nil, false
 	}
 
-	// Ensure hardware slot headroom below platformMaxVoices (32) before starting backend playback.
-	m.freeHardwareHeadroom(1)
-	if m.totalLiveHardwareVoices() >= platformMaxVoices {
-		// Hard-stop planned immediate victims first if we are right at the 32-voice platform ceiling.
-		for _, ev := range effectVictims {
-			m.stealVoice(ev, 0)
-		}
-		effectVictims = nil
-		for _, gv := range globalVictims {
-			m.stealVoice(gv, 0)
-		}
-		globalVictims = nil
-		if m.totalLiveHardwareVoices() >= platformMaxVoices && len(groupVictims) > 0 {
-			for _, gv := range groupVictims {
-				m.stealVoice(gv, 0)
-				if hasGroup {
-					cState.stolen++
-				}
+	useSoftware := s.pcm != nil && m.rt != nil
+	if !useSoftware {
+		// Ensure hardware slot headroom below platformMaxVoices (32) before starting backend playback.
+		m.freeHardwareHeadroom(1)
+		if m.totalLiveHardwareVoices() >= platformMaxVoices {
+			// Hard-stop planned immediate victims first if we are right at the 32-voice platform ceiling.
+			for _, ev := range effectVictims {
+				m.stealVoice(ev, 0)
 			}
-			groupVictims = nil
+			effectVictims = nil
+			for _, gv := range globalVictims {
+				m.stealVoice(gv, 0)
+			}
+			globalVictims = nil
+			if m.totalLiveHardwareVoices() >= platformMaxVoices && len(groupVictims) > 0 {
+				for _, gv := range groupVictims {
+					m.stealVoice(gv, 0)
+					if hasGroup {
+						cState.stolen++
+					}
+				}
+				groupVictims = nil
+			}
 		}
 	}
 
@@ -661,7 +702,20 @@ func (s *Effect) playInternal(v audio.Voice, dist float32, spatial3D *Playback3D
 		v.Muted = true
 	}
 	v.Pan = m.effectivePan(basePan)
-	p := s.sound.Play(v)
+	var cutoffHz float32
+	if spatial3D != nil {
+		cutoffHz = spatial3D.cutoffHz
+	} else if spatial2D != nil {
+		cutoffHz = spatial2D.cutoffHz
+	}
+	var p voicePlayback
+	if useSoftware {
+		if rp := m.rt.startVoice(s.pcm, s.Group, v.Volume, v.Pan, v.Rate, cutoffHz, v.Loop, 0); rp != nil {
+			p = rp
+		}
+	} else {
+		p = wrapHWPlayback(s.sound.Play(v))
+	}
 	if spatial3D != nil {
 		spatial3D.playback = p
 	}
@@ -752,6 +806,9 @@ func (s *Effect) Stop() {
 		s.sound.Stop()
 	}
 	for _, p := range s.live {
+		if p.playback != nil && p.playback.audioPlayback() == nil {
+			p.playback.Stop()
+		}
 		p.cleanup()
 	}
 	clear(s.live)
@@ -760,6 +817,9 @@ func (s *Effect) Stop() {
 	n := 0
 	for _, f := range s.m.fading {
 		if f.effect == s {
+			if f.playback != nil && f.playback.audioPlayback() == nil {
+				f.playback.Stop()
+			}
 			f.cleanup()
 			continue
 		}
@@ -774,7 +834,14 @@ func (s *Effect) Stop() {
 
 // Close lets the effect's sound go, as audio.Sound.Close does for a sound passed to Effect or loaded by LoadEffect: the decoded audio goes, ending its playbacks, once no other sound holds it. A closed effect plays nothing. Calling it again does nothing.
 func (s *Effect) Close() {
-	if s == nil || s.sound == nil {
+	if s == nil {
+		return
+	}
+	if s.pcm != nil {
+		s.Stop()
+		s.pcm = nil
+	}
+	if s.sound == nil {
 		return
 	}
 	s.sound.Close()
@@ -798,8 +865,11 @@ func (s *Effect) prune() int {
 }
 
 // ended reports whether p ended, without subscribing the running computation to it.
-func ended(cx *core.Scope, p *audio.Playback) bool {
-	return core.Untracked(cx, p.Ended)
+func ended(cx *core.Scope, p voicePlayback) bool {
+	if p == nil {
+		return true
+	}
+	return p.endedUntracked(cx)
 }
 
 // voiceVolume is a voice's volume as audio plays it: from 0 to 1, 1 for 0.
@@ -861,8 +931,12 @@ func (e *MusicError) Unwrap() error {
 
 // track is a player of music and how loud it plays within its group.
 type track struct {
-	p      *audio.Player
-	source audio.Source
+	p           *audio.Player
+	rtVoice     *rtPlayback
+	rtPCM       *rtPCM
+	rtLoop      bool
+	rtLoopStart int
+	source      audio.Source
 	// level is from 0 to 1, and from is where a fade out started.
 	level, from float32
 	// playing says the track was asked to play and not to pause since; done that it ended or failed permanently, so it plays no more; blocked that playback was refused with audio.NotAllowed and waits for Mixer.Unblock.
@@ -874,6 +948,29 @@ type track struct {
 	stopHandoff func() bool
 	// prev is a two-file intro finishing its remaining samples after an early handoff into this track, closed when its OnEnd runs or when this track stops or fades out.
 	prev *track
+}
+
+func (t *track) close() {
+	if t == nil {
+		return
+	}
+	if t.rtVoice != nil {
+		t.rtVoice.Stop()
+		t.rtVoice = nil
+	}
+	if t.p != nil {
+		t.p.Close()
+	}
+}
+
+func (t *track) isActive() bool {
+	if t == nil || !t.playing || t.done || t.blocked {
+		return false
+	}
+	if t.rtVoice != nil && t.rtVoice.endedUntracked(nil) {
+		return false
+	}
+	return true
 }
 
 // Music returns music played through the mixer in group, which plays nothing until Play.
@@ -950,11 +1047,11 @@ func (mu *Music) activeForDucking() bool {
 	if mu == nil {
 		return false
 	}
-	if mu.current != nil && mu.current.playing && !mu.current.done && !mu.current.blocked {
+	if mu.current.isActive() {
 		return true
 	}
 	for _, o := range mu.out {
-		if o.playing && !o.done && !o.blocked {
+		if o.isActive() {
 			return true
 		}
 	}
@@ -963,9 +1060,8 @@ func (mu *Music) activeForDucking() bool {
 
 // Play plays src, fading it in over fade as the tracks playing fade out, by the display's frames (core.Scope.Animate), and closing them as they reach silence; it switches at once when fade is 0. A track that fails with audio.NotAllowed stays current and blocked until Mixer.Unblock retries it; any other failure, such as a track the platform cannot decode, ends the track and plays nothing.
 //
-// When the music's group has a bus effect chain (SetGroupEffects), a src holding in-memory 16-bit PCM WAV data is processed through the chain before playing, as ProcessSource does; any other source, such as an MP3 or AAC file or a URI, plays unchanged, with one log line per group saying its effects are skipped for it.
+// When real-time software output is enabled on the mixer, decodable sources (WAV or SoftwareOutputOptions.DecodeSource) route live through the group's stateful DSP chain without offline baking. Otherwise, when the music's group has a bus effect chain (SetGroupEffects), a src holding in-memory 16-bit PCM WAV data is processed through the chain before playing, as ProcessSource does; any other source, such as an MP3 or AAC file or a URI, plays unchanged, with one log line per group saying its effects are skipped for it.
 func (mu *Music) Play(src audio.Source, fade time.Duration) {
-	src = mu.m.process(mu.Group, src)
 	mu.playSingle(src, mu.Loop, 0, fade)
 }
 
@@ -1005,10 +1101,10 @@ func (mu *Music) fadeTo(t *track, fade time.Duration) {
 			for _, o := range mu.out {
 				o.cancelNext()
 				if o.prev != nil {
-					o.prev.p.Close()
+					o.prev.close()
 					o.prev = nil
 				}
-				o.p.Close()
+				o.close()
 			}
 			mu.out = nil
 			mu.stopFade = nil
@@ -1029,23 +1125,58 @@ func (mu *Music) apply() {
 	g := mu.m.baseGain(mu.Group)
 	duck := mu.m.busDuckGain(mu.Group) * mu.m.busZoneGain(mu.Group)
 	if mu.current != nil {
-		resumed := mu.current.apply(g, duck)
-		if resumed && mu.current.next != nil {
+		resumed := mu.current.apply(mu.m, mu.Group, g, duck)
+		if resumed && mu.current.next != nil && mu.current.p != nil {
 			mu.scheduleHandoff(mu.current, mu.current.p.Position(), mu.current.p.Duration())
 		}
 	}
 	for _, o := range mu.out {
-		o.apply(g, duck)
+		o.apply(mu.m, mu.Group, g, duck)
 	}
 	mu.m.syncBusDucking()
 }
 
 // apply plays the track at gain times its level times duck, muted at a level or duck of 0, such as a track a crossfade starts or a fully ducked bus, as an audio.Player takes a volume of 0 for 1; it pauses the track while base gain is 0, so music in a group that cannot be heard waits for it to be.
-func (t *track) apply(gain, duck float32) (started bool) {
+func (t *track) apply(m *Mixer, group string, gain, duck float32) (started bool) {
 	if t.prev != nil {
-		t.prev.apply(gain, duck)
+		t.prev.apply(m, group, gain, duck)
 	}
-	if t.done {
+	if t.rtPCM != nil {
+		if t.rtVoice != nil && !t.rtLoop && t.rtVoice.endedUntracked(nil) {
+			t.playing, t.done = false, true
+			return false
+		}
+		if t.done || m == nil || m.rt == nil {
+			return false
+		}
+		if gain <= 0 {
+			if t.playing && t.rtVoice != nil {
+				t.rtVoice.SetPaused(true)
+				t.rtVoice.SetVolume(0)
+				t.playing = false
+			}
+			return false
+		}
+		v := gain * t.level * duck
+		pan := m.effectivePan(0)
+		if t.rtVoice == nil {
+			t.rtVoice = m.rt.startVoice(t.rtPCM, group, v, pan, 1, 0, t.rtLoop, t.rtLoopStart)
+			if t.rtVoice != nil {
+				t.playing = true
+				return true
+			}
+			return false
+		}
+		t.rtVoice.SetVolume(v)
+		t.rtVoice.SetPan(pan)
+		if !t.playing {
+			t.rtVoice.SetPaused(false)
+			t.playing = true
+			return true
+		}
+		return false
+	}
+	if t.done || t.p == nil {
 		return false
 	}
 	if gain <= 0 {
@@ -1069,7 +1200,7 @@ func (t *track) apply(gain, duck float32) (started bool) {
 		t.playing = true
 		started = true
 	}
-	if t.next != nil && !t.next.preloaded {
+	if t.next != nil && !t.next.preloaded && t.next.p != nil {
 		t.next.p.Preload()
 		t.next.preloaded = true
 	}

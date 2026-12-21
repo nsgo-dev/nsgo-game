@@ -6,7 +6,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/audio"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -190,7 +189,7 @@ type busDuckState struct {
 
 type fadingPlayback struct {
 	effect     *Effect
-	playback   *audio.Playback
+	playback   voicePlayback
 	volume     float32
 	pan        float32
 	spatial    *Playback3D
@@ -759,17 +758,32 @@ func (m *Mixer) collectAllActiveExcluding(excluded map[*playback]struct{}) []voi
 }
 
 func (m *Mixer) totalLiveHardwareVoices() int {
-	n := len(m.fading)
+	n := 0
+	for _, f := range m.fading {
+		if f.playback != nil && f.playback.audioPlayback() != nil {
+			n++
+		}
+	}
 	for s := range m.sounds {
-		n += len(s.live)
+		for _, p := range s.live {
+			if p.playback != nil && p.playback.audioPlayback() != nil {
+				n++
+			}
+		}
 	}
 	return n
 }
 
 func (m *Mixer) freeHardwareHeadroom(wantFree int) {
-	for len(m.fading) > 0 && m.totalLiveHardwareVoices()+wantFree > platformMaxVoices {
-		f := m.fading[0]
-		m.fading = slices.Delete(m.fading, 0, 1)
+	for m.totalLiveHardwareVoices()+wantFree > platformMaxVoices {
+		idx := slices.IndexFunc(m.fading, func(f *fadingPlayback) bool {
+			return f.playback != nil && f.playback.audioPlayback() != nil
+		})
+		if idx < 0 {
+			return
+		}
+		f := m.fading[idx]
+		m.fading = slices.Delete(m.fading, idx, idx+1)
 		f.cleanup()
 		f.playback.Stop()
 	}
@@ -888,11 +902,15 @@ func (m *Mixer) attachWatcher(pb *playback) {
 	if m == nil || pb == nil || pb.stopWatch != nil || pb.playback == nil {
 		return
 	}
+	ap := pb.playback.audioPlayback()
+	if ap == nil {
+		return
+	}
 	stopped := false
 	var stop func()
 	m.cx.Run(func() {
 		stop = m.cx.Effect(func() {
-			if pb.playback.Ended() {
+			if ap.Ended() {
 				if !stopped {
 					stopped = true
 					if stop != nil {

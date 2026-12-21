@@ -480,7 +480,7 @@ func (l Listener3D) captionAngle(pos Vec3) (float32, bool) {
 // PlayAt3DWith behaves like PlayAt3D while applying per-call concurrency, owner, and priority overrides from opts.
 // Distance from l.Position to pos is recorded for ResolveFarthest concurrency groups.
 func (s *Effect) PlayAt3DWith(l Listener3D, pos Vec3, v audio.Voice, opts PlayOptions) bool {
-	if s == nil || s.m == nil || s.sound == nil {
+	if !s.playable() {
 		return false
 	}
 	sp := l.Spatialize(pos, Spatial3DOptions{})
@@ -547,6 +547,7 @@ func (m *Mixer) SetListener3D(l Listener3D) {
 			p.distance = p.spatial.spatial.Distance
 			p.playback.SetVolume(p.effectiveVolume(g))
 			setPlaybackPan(p.playback, m.effectivePan(p.spatial.spatial.Pan))
+			p.playback.SetCutoffHz(p.spatial.cutoffHz)
 			if p.spatial.opts.Doppler {
 				p.playback.SetRate(p.spatial.effectiveRate())
 			}
@@ -560,6 +561,7 @@ func (m *Mixer) SetListener3D(l Listener3D) {
 		g := m.gain(f.effect.Group)
 		f.playback.SetVolume(f.effectiveVolume(g))
 		setPlaybackPan(f.playback, m.effectivePan(f.spatial.spatial.Pan))
+		f.playback.SetCutoffHz(f.spatial.cutoffHz)
 		if f.spatial.opts.Doppler {
 			f.playback.SetRate(f.spatial.effectiveRate())
 		}
@@ -579,7 +581,7 @@ func (m *Mixer) Listener3D() Listener3D { return m.listener3D }
 // All methods on a nil or ended Playback3D are safe no-ops.
 type Playback3D struct {
 	effect      *Effect
-	playback    *audio.Playback
+	playback    voicePlayback
 	entry       *playback
 	fading      *fadingPlayback
 	baseVolume  float32
@@ -603,7 +605,7 @@ func (s *Effect) Play3D(pos Vec3, v audio.Voice, opts Spatial3DOptions) *Playbac
 
 // Play3DWith behaves like Play3D while applying per-call concurrency, owner, and priority overrides from playOpts.
 func (s *Effect) Play3DWith(pos Vec3, v audio.Voice, opts Spatial3DOptions, playOpts PlayOptions) *Playback3D {
-	if s == nil || s.m == nil || s.sound == nil {
+	if !s.playable() {
 		return &Playback3D{pos: pos, vel: opts.Velocity, opts: opts, baseRate: voiceRate(v.Rate), dopplerRate: 1}
 	}
 	baseVol := voiceVolume(v.Volume)
@@ -834,6 +836,7 @@ func (p *Playback3D) refresh() {
 	}
 	p.playback.SetVolume(vol)
 	setPlaybackPan(p.playback, p.effect.m.effectivePan(p.spatial.Pan))
+	p.playback.SetCutoffHz(p.cutoffHz)
 	if p.opts.Doppler {
 		p.playback.SetRate(p.effectiveRate())
 	}

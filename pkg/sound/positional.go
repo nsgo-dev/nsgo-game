@@ -167,7 +167,7 @@ func (s *Effect) PlayAt(l Listener2D, pos math2d.Vec2, v audio.Voice) bool {
 // PlayAtWith behaves like PlayAt while applying per-call concurrency, owner, and priority overrides from opts.
 // Distance from l.Position to pos is recorded for ResolveFarthest concurrency groups.
 func (s *Effect) PlayAtWith(l Listener2D, pos math2d.Vec2, v audio.Voice, opts PlayOptions) bool {
-	if s == nil || s.m == nil || s.sound == nil {
+	if !s.playable() {
 		return false
 	}
 	v = l.Voice(pos, v)
@@ -237,6 +237,7 @@ func (m *Mixer) SetListener2D(l Listener2D) {
 			p.distance = p.spatial2D.dist
 			p.playback.SetVolume(p.effectiveVolume(g))
 			setPlaybackPan(p.playback, m.effectivePan(p.spatial2D.pan))
+			p.playback.SetCutoffHz(p.spatial2D.cutoffHz)
 			if p.spatial2D.opts.Doppler {
 				p.playback.SetRate(p.spatial2D.effectiveRate())
 			}
@@ -251,6 +252,7 @@ func (m *Mixer) SetListener2D(l Listener2D) {
 		g := m.gain(f.effect.Group)
 		f.playback.SetVolume(f.effectiveVolume(g))
 		setPlaybackPan(f.playback, m.effectivePan(f.spatial2D.pan))
+		f.playback.SetCutoffHz(f.spatial2D.cutoffHz)
 		if f.spatial2D.opts.Doppler {
 			f.playback.SetRate(f.spatial2D.effectiveRate())
 		}
@@ -274,7 +276,7 @@ func (m *Mixer) Listener2D() Listener2D {
 // All methods on a nil or ended Playback2D are safe no-ops.
 type Playback2D struct {
 	effect      *Effect
-	playback    *audio.Playback
+	playback    voicePlayback
 	entry       *playback
 	fading      *fadingPlayback
 	listener    Listener2D
@@ -306,7 +308,7 @@ func (s *Effect) Play2DWith(l Listener2D, pos math2d.Vec2, v audio.Voice, opts P
 // Play2DOptions behaves like Play2DWith while also applying per-source 2D spatialization options
 // such as distance attenuation overrides, Doppler tracking, and a distance low-pass cutoff.
 func (s *Effect) Play2DOptions(l Listener2D, pos math2d.Vec2, v audio.Voice, spatial Spatial2DOptions, opts PlayOptions) *Playback2D {
-	if s == nil || s.m == nil || s.sound == nil {
+	if !s.playable() {
 		return &Playback2D{listener: l, pos: pos, vel: spatial.Velocity, opts: spatial, baseRate: voiceRate(v.Rate), dopplerRate: 1}
 	}
 	baseVol := voiceVolume(v.Volume)
@@ -663,6 +665,7 @@ func (p *Playback2D) refresh() {
 	}
 	p.playback.SetVolume(vol)
 	setPlaybackPan(p.playback, p.effect.m.effectivePan(p.pan))
+	p.playback.SetCutoffHz(p.cutoffHz)
 	if p.opts.Doppler {
 		p.playback.SetRate(p.effectiveRate())
 	}

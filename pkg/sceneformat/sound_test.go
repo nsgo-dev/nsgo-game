@@ -546,3 +546,151 @@ layers:
 		t.Fatalf("ActiveVoices after Free = %d, want 0", snap.ActiveVoices)
 	}
 }
+
+type noopScenePCMOutput struct {
+	render func([]float32) int
+}
+
+func (n *noopScenePCMOutput) Start() error { return nil }
+func (n *noopScenePCMOutput) Pause()       {}
+func (n *noopScenePCMOutput) Close()       {}
+
+func TestSoundScene3DRealtimeCutoffAndReverbSend(t *testing.T) {
+	const sr = 48000
+	var mixer *sound.Mixer
+	var pcmOut *noopScenePCMOutput
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		var err error
+		mixer, err = sound.NewRealtimeMixer(cx, "scene3d_rt", sound.SoftwareOutputOptions{
+			SampleRate: sr,
+			Channels:   2,
+			OpenOutput: func(_ *core.Scope, cfg audio.OutputConfig) (sound.PCMOutput, error) {
+				pcmOut = &noopScenePCMOutput{render: cfg.Render}
+				return pcmOut, nil
+			},
+		})
+		if err != nil {
+			t.Errorf("NewRealtimeMixer: %v", err)
+		}
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{Audio: true}))
+	_ = app
+
+	// 6 kHz tone for distance low-pass verification, and impulse for cave reverb verification.
+	hiSamples := make([]float64, 4096)
+	for i := range hiSamples {
+		hiSamples[i] = 0.8 * math.Sin(2*math.Pi*6000*float64(i)/sr)
+	}
+	hiFX := mixer.PCMEffect(sound.PCM{Samples: hiSamples, SampleRate: sr, Channels: 1}, "ambient", 4)
+
+	impSamples := make([]float64, 64*2)
+	impSamples[0], impSamples[1] = 1, 1
+	impFX := mixer.PCMEffect(sound.PCM{Samples: impSamples, SampleRate: sr, Channels: 2}, "ambient", 4)
+	mixer.SetGroupEffects("reverb", sound.Reverb(0.8, 0.3, 1.0))
+
+	raw := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: emitter
+        x: 0
+        y: 0
+        posZ: -2
+        components:
+          sound:
+            sound: sounds/hi.sound.yaml
+            autoplay: true
+            loop: true
+            near: 2
+            far: 100
+            farCutoffHz: 500
+      - id: cave
+        x: 30
+        y: 0
+        posZ: 0
+        soundZone:
+          bus: cave
+          fade: 0.1
+          reverbSend: 0.85
+          size: [10, 10, 10]
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	sc3 := scene3d.NewScene()
+	nodes, err := sceneformat.BuildNodes3D(doc, sc3.Root())
+	if err != nil {
+		t.Fatalf("BuildNodes3D: %v", err)
+	}
+	soundScene, err := sceneformat.BuildSoundEmitters3D(doc, nodes, sceneformat.SoundMap{
+		"sounds/hi.sound.yaml": {Effect: hiFX},
+	})
+	if err != nil {
+		t.Fatalf("BuildSoundEmitters3D: %v", err)
+	}
+	soundScene.Mixer = mixer
+	soundScene.Zones.SetDefaultBus("outdoor")
+
+	rms := func(blocks int) float64 {
+		buf := make([]float32, 256*2)
+		var sum float64
+		var count int
+		for b := range blocks {
+			clear(buf)
+			pcmOut.render(buf)
+			if b >= blocks/2 {
+				for _, s := range buf {
+					sum += float64(s) * float64(s)
+					count++
+				}
+			}
+		}
+		return math.Sqrt(sum / float64(count))
+	}
+
+	// 1. Near listener: 6 kHz emitter plays full-bandwidth (cutoff bypassed).
+	l := sound.Listener3D{
+		Position: sound.V3(0, 0, 0),
+		Forward:  sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Near:     2,
+		Far:      100,
+	}
+	soundScene.Update(l, 16*time.Millisecond)
+	em := soundScene.ByID["emitter"]
+	if !em.Playing() || em.CutoffHz() != 0 {
+		t.Fatalf("near emitter: playing=%v cutoff=%v, want true and 0", em.Playing(), em.CutoffHz())
+	}
+	nearRMS := rms(8)
+
+	// 2. Move emitter far away (z = -80): SoundEmitter3D.cutoffHz automatically filters live output!
+	nodes.Objects["emitter"].SetPosition(math3d.Vec3{X: 0, Y: 0, Z: -80})
+	soundScene.Update(l, 16*time.Millisecond)
+	if !(em.CutoffHz() > 500 && em.CutoffHz() < 1200) {
+		t.Fatalf("far emitter CutoffHz = %v, want in (500, 1200)", em.CutoffHz())
+	}
+	farRMS := rms(12)
+	expectedGainOnly := nearRMS * float64(em.Playback().Gain())
+	if !(farRMS < expectedGainOnly*0.25) {
+		t.Fatalf("far emitter 6 kHz RMS = %v not filtered below gain-only %v", farRMS, expectedGainOnly)
+	}
+	soundScene.StopAll()
+
+	// 3. Move listener into cave soundZone: SoundZoneDoc.ReverbSend modulates live playback automatically!
+	l.Position = sound.V3(30, 0, 0)
+	soundScene.Update(l, 200*time.Millisecond)
+	if !near32(mixer.BusSend("ambient", "reverb"), 0.85) {
+		t.Fatalf("ambient->reverb send inside cave = %v, want 0.85", mixer.BusSend("ambient", "reverb"))
+	}
+	if !impFX.Play(audio.Voice{Volume: 1}) {
+		t.Fatal("impFX.Play did not start")
+	}
+	// Render impulse + silent tail blocks -> audible reverb tail!
+	rms(2)
+	tailRMS := rms(12)
+	if !(tailRMS > 1e-3) {
+		t.Fatalf("expected audible reverb tail in cave zone via SoundScene3D, got RMS=%v", tailRMS)
+	}
+}

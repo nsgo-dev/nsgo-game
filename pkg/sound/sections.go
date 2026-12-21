@@ -1,6 +1,7 @@
 package sound
 
 import (
+	"errors"
 	"slices"
 	"time"
 
@@ -32,7 +33,6 @@ func (mu *Music) PlayLooped(src audio.Source, loopStart, fade time.Duration) {
 		mu.Stop(fade)
 		return
 	}
-	src = mu.m.process(mu.Group, src)
 	mu.playSingle(src, true, max(0, loopStart), fade)
 }
 
@@ -119,6 +119,33 @@ func (mu *Music) PlaySections(intro, loop audio.Source, fade time.Duration) {
 }
 
 func (mu *Music) playSingle(src audio.Source, loop bool, loopStart, fade time.Duration) {
+	if mu.m.rt != nil {
+		pcm, err := mu.m.decodeSourcePCM(src)
+		if err == nil {
+			loopFrame := 0
+			if loopStart > 0 {
+				loopFrame = int(loopStart.Seconds() * float64(pcm.sampleRate))
+				if loopFrame < 0 || loopFrame >= pcm.frames {
+					loopFrame = 0
+				}
+			}
+			t := &track{
+				source:      src,
+				rtPCM:       pcm,
+				rtLoop:      loop,
+				rtLoopStart: loopFrame,
+			}
+			mu.fadeTo(t, fade)
+			return
+		}
+		if !errors.Is(err, audio.NotSupported) {
+			t := &track{source: src}
+			mu.fadeTo(t, fade)
+			mu.handleError(t, err, false)
+			return
+		}
+	}
+	src = mu.m.process(mu.Group, src)
 	var t *track
 	mu.m.cx.Run(func() {
 		t = &track{source: src}
@@ -172,7 +199,7 @@ func (mu *Music) handoff(intro *track) {
 		return
 	}
 	if mu.current != intro {
-		next.p.Close()
+		next.close()
 		next.done = true
 		return
 	}
@@ -180,7 +207,7 @@ func (mu *Music) handoff(intro *track) {
 	mu.current = next
 	mu.syncBlocked()
 	if intro.done {
-		intro.p.Close()
+		intro.close()
 	} else {
 		// Early handoff: keep intro alive for its remaining samples so OnEnd closes it cleanly, while linking it to next so volume, pause and Stop affect both.
 		next.prev = intro
@@ -202,7 +229,7 @@ func (mu *Music) finishPrev(intro *track) {
 		}
 	}
 	if detached || slices.Contains(mu.out, intro) {
-		intro.p.Close()
+		intro.close()
 	}
 }
 
@@ -220,7 +247,7 @@ func (t *track) cancelNext() {
 	if t.next == nil {
 		return
 	}
-	t.next.p.Close()
+	t.next.close()
 	t.next.done = true
 	t.next = nil
 }
