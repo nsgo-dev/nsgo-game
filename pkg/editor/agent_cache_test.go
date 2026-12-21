@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -301,4 +302,79 @@ func TestRunnerAndCacheAcceptTheSameModelIDs(t *testing.T) {
 	if err := validateCLIModelValue("model", "vendor/model@2025+beta"); err != nil {
 		t.Errorf("runner refused vendor/model@2025+beta: %v", err)
 	}
+}
+
+// TestFirstRunDetectionReprobesWhenAskedDuringAPass covers a re-scan that finds an agent at another path while a probe pass is still running: the newer pass waits for the running one and then fills in the version, instead of being dropped.
+func TestFirstRunDetectionReprobesWhenAskedDuringAPass(t *testing.T) {
+	isolateUserConfig(t)
+	oldBin, _ := fakeAgentDir(t, "2.1.0 (Claude Code)", 0)
+	newBin, _ := fakeAgentDir(t, "2.2.0 (Claude Code)", 0)
+	defs, err := UserAgentDefinitions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cachePath, err := defaultAgentCachePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var binMu sync.Mutex
+	bin := oldBin
+	release := make(chan struct{})
+	prev := newLocalAgentProbe
+	newLocalAgentProbe = func() localAgentProbe {
+		binMu.Lock()
+		dir := bin
+		binMu.Unlock()
+		return localAgentProbe{
+			defs: defs,
+			resolve: func(name string) (string, bool) {
+				return searchBinaryInDirs(name, []string{dir}, []string{""}, runtime.GOOS)
+			},
+			probe: func(ctx context.Context, name, path string) (agentdir.Info, error) {
+				<-release
+				return agentdir.Probe(ctx, name, path)
+			},
+			cachePath: cachePath,
+			now:       time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC),
+		}
+	}
+	t.Cleanup(func() { newLocalAgentProbe = prev })
+	ed, err := NewDemo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ed.RunHeadless(func() { _ = ed.Close() }) })
+
+	claude := func(opts []FirstRunAgentOption) FirstRunAgentOption {
+		t.Helper()
+		for _, opt := range opts {
+			if opt.Kind == "claude" {
+				return opt
+			}
+		}
+		t.Fatal("no claude option")
+		return FirstRunAgentOption{}
+	}
+	var opt FirstRunAgentOption
+	ed.RunHeadless(func() { opt = claude(ed.RefreshDetectedLocalAgents()) })
+	if opt.ExecutablePath != filepath.Join(oldBin, "claude") || opt.Version != "" {
+		t.Fatalf("first detection = %+v", opt)
+	}
+	binMu.Lock()
+	bin = newBin
+	binMu.Unlock()
+	ed.RunHeadless(func() { opt = claude(ed.RefreshDetectedLocalAgents()) })
+	if opt.ExecutablePath != filepath.Join(newBin, "claude") || opt.Version != "" {
+		t.Fatalf("re-scan during the first pass = %+v", opt)
+	}
+	close(release)
+	waitUntil(t, "the re-scan's pass to fill in the new agent's version", func() bool {
+		ed.RunHeadless(func() { opt = claude(ed.DetectedLocalAgents()) })
+		return opt.Version == "2.2.0"
+	})
+	waitUntil(t, "both passes to finish", func() bool {
+		ed.firstRun.mu.Lock()
+		defer ed.firstRun.mu.Unlock()
+		return !ed.firstRun.agentProbing && ed.firstRun.agentProbeNext == nil
+	})
 }

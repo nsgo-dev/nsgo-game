@@ -434,7 +434,8 @@ type firstRunState struct {
 	connectCancel          context.CancelFunc
 	connectSeq             uint64
 	connectDone            chan struct{}
-	agentProbing           bool // a background pass is asking the local agents for their versions
+	agentProbing           bool             // a background pass is asking the local agents for their versions
+	agentProbeNext         *localAgentProbe // the latest pass asked for while one was running, started when that one ends
 
 	// Plan state (no project folder created until Approve).
 	plan         *FirstRunPlan
@@ -784,10 +785,11 @@ func (e *Editor) detectAgentOptions() (opts []FirstRunAgentOption, probe func())
 	return firstRunAgentOptions(found), probe
 }
 
-// probeLocalAgentVersions runs p on a background goroutine, at most one pass at a time, so the agents' --version calls never block the UI thread, then fills the versions into the listed agent options on the UI thread and notifies listeners when one changed.
+// probeLocalAgentVersions runs p on a background goroutine, at most one pass at a time, so the agents' --version calls never block the UI thread, then fills the versions into the listed agent options on the UI thread and notifies listeners when one changed. A pass asked for while one is running replaces any earlier waiting one and starts when the running pass ends, so an agent the newer detection found, or found at another path, still gets its version; it rereads the cache the finished pass wrote, so it only probes what is still missing.
 func (e *Editor) probeLocalAgentVersions(p localAgentProbe) {
 	e.firstRun.mu.Lock()
 	if e.firstRun.agentProbing {
+		e.firstRun.agentProbeNext = &p
 		e.firstRun.mu.Unlock()
 		return
 	}
@@ -798,10 +800,15 @@ func (e *Editor) probeLocalAgentVersions(p localAgentProbe) {
 		e.firstRunPostOrRun(func() {
 			e.firstRun.mu.Lock()
 			e.firstRun.agentProbing = false
+			next := e.firstRun.agentProbeNext
+			e.firstRun.agentProbeNext = nil
 			changed := applyAgentVersions(e.firstRun.agentOptions, probed)
 			e.firstRun.mu.Unlock()
 			if changed {
 				e.notify()
+			}
+			if next != nil {
+				e.probeLocalAgentVersions(*next)
 			}
 		})
 	}()
