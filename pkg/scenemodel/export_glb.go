@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"image"
 	"image/png"
 	"io"
@@ -465,6 +466,9 @@ type glbExporter struct {
 	texCache     map[exportTexKey]int
 	skinCache    map[*Skin]int
 	roughMRCache map[*Texture]*Texture
+	// morphDeltaCache maps a morphDeltaHash sum of a morph delta accessor's content to the accessors written with that sum, in the order they were added.
+	morphDeltaCache map[uint64][]int
+	morphDeltaHash  maphash.Hash
 	// materialNames holds the names given to exported materials so far.
 	materialNames map[string]bool
 	// variantsUsed reports whether an exported primitive has KHR_materials_variants mappings, so write lists Built.Variants.
@@ -519,6 +523,7 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		texCache:            make(map[exportTexKey]int),
 		skinCache:           make(map[*Skin]int),
 		roughMRCache:        make(map[*Texture]*Texture),
+		morphDeltaCache:     make(map[uint64][]int),
 		requiredJoints:      make(map[*scene3d.Node]bool),
 		requiredNodes:       make(map[*scene3d.Node]bool),
 		requiredAncestors:   make(map[*scene3d.Node]bool),
@@ -2606,7 +2611,7 @@ func partsMorphUnexportable(parts []Part, n int) string {
 	return ""
 }
 
-// exportMorphTargets writes each target of mm as POSITION (with the min and max glTF requires), NORMAL and, when mm morphs its base tangents (which exportPartGeometry then writes as the base TANGENT), TANGENT delta accessors for n vertices; a target with no deltas gets a zero POSITION delta, since a glTF target needs an attribute. An accessor whose non-zero deltas are fewer than a third of n is sparse: it has no bufferView, so its other elements are zero, and lists the non-zero ones by vertex index, which face rigs, where each target moves a small region, need to stay small.
+// exportMorphTargets writes each target of mm as POSITION (with the min and max glTF requires), NORMAL and, when mm morphs its base tangents (which exportPartGeometry then writes as the base TANGENT), TANGENT delta accessors for n vertices; a target with no deltas gets a zero POSITION delta, since a glTF target needs an attribute. An accessor whose non-zero deltas are fewer than a third of n is sparse: it has no bufferView, so its other elements are zero, and lists the non-zero ones by vertex index, which face rigs, where each target moves a small region, need to stay small. Byte-identical delta arrays share one accessor across targets and primitives (addMorphDeltaAccessor).
 func (e *glbExporter) exportMorphTargets(mm *render3d.MorphMesh, n int) []map[string]int {
 	vec3Accessor := func(vs []math3d.Vec3, bounds bool) int {
 		var minV, maxV []float32
@@ -2641,21 +2646,21 @@ func (e *glbExporter) exportMorphTargets(mm *render3d.MorphMesh, n int) []map[st
 			Min:           minV,
 			Max:           maxV,
 		}
+		var dense, idx, vals []byte
 		switch {
 		case 3*len(moved) >= n:
-			buf := make([]byte, n*12)
+			dense = make([]byte, n*12)
 			for i, v := range vs {
-				putVec3(buf[i*12:], v)
+				putVec3(dense[i*12:], v)
 			}
-			acc.BufferView = e.addBufferView(buf, 34962)
 		case len(moved) > 0:
 			// glTF requires a sparse accessor to list at least one element; an all-zero one lists none and has no sparse.
 			idxType, idxSize := gltf.ComponentUnsignedShort, 2
 			if n > math.MaxUint16 {
 				idxType, idxSize = gltf.ComponentUnsignedInt, 4
 			}
-			idx := make([]byte, len(moved)*idxSize)
-			vals := make([]byte, len(moved)*12)
+			idx = make([]byte, len(moved)*idxSize)
+			vals = make([]byte, len(moved)*12)
 			for k, i := range moved {
 				if idxSize == 2 {
 					binary.LittleEndian.PutUint16(idx[k*2:], uint16(i))
@@ -2664,13 +2669,10 @@ func (e *glbExporter) exportMorphTargets(mm *render3d.MorphMesh, n int) []map[st
 				}
 				putVec3(vals[k*12:], vs[i])
 			}
-			sp := &exportGLTFAccessorSparse{Count: len(moved)}
-			sp.Indices.BufferView = e.addBufferView(idx, 0)
-			sp.Indices.ComponentType = int(idxType)
-			sp.Values.BufferView = e.addBufferView(vals, 0)
-			acc.Sparse = sp
+			acc.Sparse = &exportGLTFAccessorSparse{Count: len(moved)}
+			acc.Sparse.Indices.ComponentType = int(idxType)
 		}
-		return e.addAccessor(acc)
+		return e.addMorphDeltaAccessor(acc, dense, idx, vals)
 	}
 	tangents := hasTangentDeltas(mm)
 	targets := make([]map[string]int, len(mm.Targets))
@@ -3672,6 +3674,58 @@ func (e *glbExporter) addAccessor(a exportGLTFAccessor) int {
 	idx := len(e.accessors)
 	e.accessors = append(e.accessors, a)
 	return idx
+}
+
+// addMorphDeltaAccessor adds acc, a morph target delta accessor, writing dense as its bufferView or, when acc.Sparse is set, idx and vals as its sparse indices and values. An accessor already added with the same count, bounds and bytes is returned instead, so copies of a part or targets with the same normal deltas store them once (#4111); with no such accessor the output is what writing acc directly gives.
+func (e *glbExporter) addMorphDeltaAccessor(acc exportGLTFAccessor, dense, idx, vals []byte) int {
+	h := &e.morphDeltaHash
+	h.Reset()
+	var hdr [32]byte
+	binary.LittleEndian.PutUint64(hdr[0:], uint64(acc.Count))
+	binary.LittleEndian.PutUint64(hdr[8:], uint64(len(dense)))
+	binary.LittleEndian.PutUint64(hdr[16:], uint64(len(idx)))
+	binary.LittleEndian.PutUint64(hdr[24:], uint64(len(vals)))
+	h.Write(hdr[:])
+	h.Write(dense)
+	h.Write(idx)
+	h.Write(vals)
+	sum := h.Sum64()
+	for _, ai := range e.morphDeltaCache[sum] {
+		if e.sameMorphDelta(e.accessors[ai], acc, dense, idx, vals) {
+			return ai
+		}
+	}
+	switch {
+	case acc.Sparse != nil:
+		acc.Sparse.Indices.BufferView = e.addBufferView(idx, 0)
+		acc.Sparse.Values.BufferView = e.addBufferView(vals, 0)
+	case dense != nil:
+		acc.BufferView = e.addBufferView(dense, 34962)
+	}
+	ai := e.addAccessor(acc)
+	e.morphDeltaCache[sum] = append(e.morphDeltaCache[sum], ai)
+	return ai
+}
+
+// sameMorphDelta reports whether the written accessor a holds exactly what addMorphDeltaAccessor would write for b with dense, idx and vals, comparing bounds bit for bit and data against the BIN chunk.
+func (e *glbExporter) sameMorphDelta(a, b exportGLTFAccessor, dense, idx, vals []byte) bool {
+	sameBits := func(x, y float32) bool { return math.Float32bits(x) == math.Float32bits(y) }
+	if a.Count != b.Count || a.Type != b.Type || a.ComponentType != b.ComponentType || !slices.EqualFunc(a.Min, b.Min, sameBits) || !slices.EqualFunc(a.Max, b.Max, sameBits) {
+		return false
+	}
+	if (a.Sparse != nil) != (b.Sparse != nil) || (a.BufferView >= 0) != (b.Sparse == nil && dense != nil) {
+		return false
+	}
+	if a.Sparse != nil {
+		return a.Sparse.Count == b.Sparse.Count && a.Sparse.Indices.ComponentType == b.Sparse.Indices.ComponentType && bytes.Equal(e.bufferViewBytes(a.Sparse.Indices.BufferView), idx) && bytes.Equal(e.bufferViewBytes(a.Sparse.Values.BufferView), vals)
+	}
+	return a.BufferView < 0 || bytes.Equal(e.bufferViewBytes(a.BufferView), dense)
+}
+
+// bufferViewBytes returns the bytes bufferView i holds in the BIN chunk written so far.
+func (e *glbExporter) bufferViewBytes(i int) []byte {
+	v := e.bufferViews[i]
+	return e.bin.Bytes()[v.ByteOffset : v.ByteOffset+v.ByteLength]
 }
 
 func isIdentityTransform(t math3d.Transform) bool {

@@ -332,7 +332,7 @@ type gltfValidatorFileItem struct {
 	NumWarnings int    `json:"numWarnings"`
 }
 
-// TestExportGLBDeterminismGoldenAndValidatorReport verifies byte-identical deterministic output across repeated exports and fresh builds, checks golden GLB fixtures covering primitives, CSG, glTF model, GridMap, code-built morph targets (#3806), sparse morph target accessors (#3886), three UV sets (#4075) and KHR_materials_variants (#4077), and verifies the committed Khronos glTF-Validator report matches their SHA-256 hashes with zero errors and zero warnings.
+// TestExportGLBDeterminismGoldenAndValidatorReport verifies byte-identical deterministic output across repeated exports and fresh builds, checks golden GLB fixtures covering primitives, CSG, glTF model, GridMap, code-built morph targets (#3806), sparse morph target accessors (#3886), three UV sets (#4075), KHR_materials_variants (#4077) and morph delta accessors shared between targets and meshes (#4111), and verifies the committed Khronos glTF-Validator report matches their SHA-256 hashes with zero errors and zero warnings.
 func TestExportGLBDeterminismGoldenAndValidatorReport(t *testing.T) {
 	reproDoc, err := sceneformat.Parse([]byte(exportReproSceneYAML))
 	if err != nil {
@@ -366,12 +366,14 @@ func TestExportGLBDeterminismGoldenAndValidatorReport(t *testing.T) {
 	}
 
 	sparseBuilt, _ := buildSparseMorphScene(t, render3d.Mesh{})
+	sharedBuilt, _, _ := buildSharedMorphScene(t)
 
 	fixtures := map[string][]byte{
 		"repro.glb":         reproGLB1,
 		"composite.glb":     compGLB1,
 		"morph_targets.glb": exportBytes(t, morphBuilt, scenemodel.ExportOptions{}),
 		"morph_sparse.glb":  exportBytes(t, sparseBuilt, scenemodel.ExportOptions{}),
+		"morph_shared.glb":  exportBytes(t, sharedBuilt, scenemodel.ExportOptions{}),
 		"meshopt.glb":       exportBytes(t, compBuilt1, scenemodel.ExportOptions{Meshopt: &gltf.MeshoptOptions{}}),
 		"uv_sets.glb":       exportBytes(t, uvSetsBuilt("quad", uvSetQuad(0, 1, 2)), scenemodel.ExportOptions{}),
 		"variants.glb":      exportBytes(t, buildVariantsScene(t, variantsGLB(t), ""), scenemodel.ExportOptions{}),
