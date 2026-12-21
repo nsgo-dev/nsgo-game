@@ -334,6 +334,18 @@ func buildTiledMap(raw tiledMap, resolve TilesetLoader) (*Tilemap, error) {
 	if err != nil {
 		return nil, tiledErr(raw.line, raw.col, "staggerindex", err.Error(), `"odd" or "even"`, "set the map's stagger index to odd or even in Tiled", err)
 	}
+	renderOrder, err := parseTiledRenderOrder(raw.RenderOrder)
+	if err != nil {
+		return nil, tiledErr(raw.line, raw.col, "renderorder", err.Error(), `"right-down", "right-up", "left-down" or "left-up"`, "set the map's render order to one of those in Tiled's map properties", err)
+	}
+	var bgColor core.Color
+	if raw.BackgroundColor != "" {
+		c, ok := parseTiledColor(raw.BackgroundColor)
+		if !ok {
+			return nil, tiledErr(raw.line, raw.col, "backgroundcolor", "invalid backgroundcolor "+strconv.Quote(raw.BackgroundColor), `"#RRGGBB" or "#AARRGGBB"`, "set a valid hex backgroundcolor on the map in Tiled", nil)
+		}
+		bgColor = c
+	}
 	if raw.Width < 0 || raw.Height < 0 {
 		field := "width"
 		if raw.Width >= 0 {
@@ -358,16 +370,18 @@ func buildTiledMap(raw tiledMap, resolve TilesetLoader) (*Tilemap, error) {
 	}
 
 	m := &Tilemap{
-		Width:         raw.Width,
-		Height:        raw.Height,
-		TileWidth:     raw.TileWidth,
-		TileHeight:    raw.TileHeight,
-		Orientation:   orientation,
-		StaggerAxis:   staggerAxis,
-		StaggerIndex:  staggerIndex,
-		HexSideLength: raw.HexSideLength,
-		Infinite:      raw.Infinite,
-		Properties:    props,
+		Width:           raw.Width,
+		Height:          raw.Height,
+		TileWidth:       raw.TileWidth,
+		TileHeight:      raw.TileHeight,
+		Orientation:     orientation,
+		StaggerAxis:     staggerAxis,
+		StaggerIndex:    staggerIndex,
+		HexSideLength:   raw.HexSideLength,
+		RenderOrder:     renderOrder,
+		Infinite:        raw.Infinite,
+		Properties:      props,
+		BackgroundColor: bgColor,
 	}
 	if raw.ParallaxOrgX != 0 || raw.ParallaxOrgY != 0 {
 		m.ParallaxOrigin = &core.Point{X: core.Points(raw.ParallaxOrgX), Y: core.Points(raw.ParallaxOrgY)}
@@ -443,6 +457,28 @@ func parseTiledStaggerIndex(s string) (StaggerIndex, error) {
 		return StaggerEven, nil
 	default:
 		return 0, fmt.Errorf("tilemap: tiled: staggerindex %q is not supported", s)
+	}
+}
+
+func parseTiledRenderOrder(s string) (string, error) {
+	switch s {
+	case "", "right-down":
+		return "right-down", nil
+	case "right-up", "left-down", "left-up":
+		return s, nil
+	default:
+		return "", fmt.Errorf("tilemap: tiled: renderorder %q is not supported", s)
+	}
+}
+
+func parseTiledDrawOrder(s, defaultOrder string) (string, error) {
+	switch s {
+	case "":
+		return defaultOrder, nil
+	case "topdown", "index":
+		return s, nil
+	default:
+		return "", fmt.Errorf("tilemap: tiled: draworder %q is not supported", s)
 	}
 }
 
@@ -544,7 +580,7 @@ func buildTileset(m *Tilemap, firstGID uint32, raw tiledTileset, baseDir string,
 		if tile.Probability != nil {
 			p := *tile.Probability
 			if p < 0 || math.IsNaN(p) || math.IsInf(p, 0) {
-				return nil, tiledErr(0, 0, idxPath("tiles", ti, "probability"), "invalid tile probability", "", "give the tile a probability of 0 or more in Tiled", nil)
+				return nil, tiledErr(int(tile.line), int(tile.col), idxPath("tiles", ti, "probability"), "invalid tile probability", "", "give the tile a probability of 0 or more in Tiled", nil)
 			}
 			if ts.TileProbabilities == nil {
 				ts.TileProbabilities = make(map[uint32]float64)
@@ -730,6 +766,11 @@ func parseTileCollisionGroup(raw *tiledLayer) (ObjectLayer, error) {
 	if py == 0 {
 		py = 0
 	}
+	drawOrder, err := parseTiledDrawOrder(raw.DrawOrder, "index")
+	if err != nil {
+		line, col := raw.pos()
+		return ObjectLayer{}, tiledErr(line, col, "draworder", err.Error(), `"topdown" or "index"`, "set draworder to topdown or index on the tile collision group in Tiled", err)
+	}
 	var tint core.Color
 	tinted := false
 	if raw.TintColor != "" {
@@ -798,6 +839,7 @@ func parseTileCollisionGroup(raw *tiledLayer) (ObjectLayer, error) {
 	}
 	return ObjectLayer{
 		Name:        raw.Name,
+		DrawOrder:   drawOrder,
 		OffsetX:     raw.OffsetX,
 		OffsetY:     raw.OffsetY,
 		ParallaxX:   px,
@@ -824,10 +866,10 @@ func parseTiledWangSets(raw []tiledWangSet, firstGID uint32, tileProbs map[uint3
 		case "mixed":
 			typ = WangMixed
 		default:
-			return nil, tiledErr(0, 0, idxPath("wangsets", wi, "type"), "unsupported wang set type "+rws.Type, `"corner", "edge" or "mixed"`, "set the Wang set type to corner, edge or mixed in Tiled", nil)
+			return nil, tiledErr(int(rws.line), int(rws.col), idxPath("wangsets", wi, "type"), "unsupported wang set type "+rws.Type, `"corner", "edge" or "mixed"`, "set the Wang set type to corner, edge or mixed in Tiled", nil)
 		}
 		if len(rws.Colors) > 255 {
-			return nil, tiledErr(0, 0, idxPath("wangsets", wi, "colors"), "wang set exceeds 255 colors", "", "keep a Wang set to at most 255 colors in Tiled", nil)
+			return nil, tiledErr(int(rws.line), int(rws.col), idxPath("wangsets", wi, "colors"), "wang set exceeds 255 colors", "", "keep a Wang set to at most 255 colors in Tiled", nil)
 		}
 		wsProps, err := parseProperties(rws.Properties)
 		if err != nil {
@@ -843,7 +885,7 @@ func parseTiledWangSets(raw []tiledWangSet, firstGID uint32, tileProbs map[uint3
 			if rc.Color != "" {
 				parsed, ok := parseTiledColor(rc.Color)
 				if !ok {
-					return nil, tiledErr(0, 0, idxPath2("wangsets", wi, "colors", ci, "color"), "invalid wang color "+rc.Color, "#RRGGBB or #AARRGGBB", "set a valid hex color on the terrain in Tiled", nil)
+					return nil, tiledErr(int(rc.line), int(rc.col), idxPath2("wangsets", wi, "colors", ci, "color"), "invalid wang color "+rc.Color, "#RRGGBB or #AARRGGBB", "set a valid hex color on the terrain in Tiled", nil)
 				}
 				col = parsed
 			}
@@ -852,7 +894,7 @@ func parseTiledWangSets(raw []tiledWangSet, firstGID uint32, tileProbs map[uint3
 			if rc.Probability != nil {
 				p := *rc.Probability
 				if p < 0 || math.IsNaN(p) || math.IsInf(p, 0) {
-					return nil, tiledErr(0, 0, idxPath2("wangsets", wi, "colors", ci, "probability"), "invalid wang color probability", "", "give the terrain a probability of 0 or more in Tiled", nil)
+					return nil, tiledErr(int(rc.line), int(rc.col), idxPath2("wangsets", wi, "colors", ci, "probability"), "invalid wang color probability", "", "give the terrain a probability of 0 or more in Tiled", nil)
 				}
 				prob = p
 				zeroProb = p == 0
@@ -879,15 +921,15 @@ func parseTiledWangSets(raw []tiledWangSet, firstGID uint32, tileProbs map[uint3
 		wtiles := make([]WangTile, len(rws.WangTiles))
 		for wti, rwt := range rws.WangTiles {
 			if len(rwt.WangID) != 8 {
-				return nil, tiledErr(0, 0, idxPath2("wangsets", wi, "wangtiles", wti, "wangid"), "wangid must have 8 entries", "8 entries [Top, TopRight, Right, BottomRight, Bottom, BottomLeft, Left, TopLeft]", "export the tileset again from Tiled so each wangtile has an 8-element wangid", nil)
+				return nil, tiledErr(int(rwt.line), int(rwt.col), idxPath2("wangsets", wi, "wangtiles", wti, "wangid"), "wangid must have 8 entries", "8 entries [Top, TopRight, Right, BottomRight, Bottom, BottomLeft, Left, TopLeft]", "export the tileset again from Tiled so each wangtile has an 8-element wangid", nil)
 			}
 			var wid WangID
 			for si, v := range rwt.WangID {
 				if v < 0 || v > 255 {
-					return nil, tiledErr(0, 0, idxPath2("wangsets", wi, "wangtiles", wti, "wangid"), "wangid index out of range 0..255", "", "use terrain color indices between 0 and 255 in Tiled", nil)
+					return nil, tiledErr(int(rwt.line), int(rwt.col), idxPath2("wangsets", wi, "wangtiles", wti, "wangid"), "wangid index out of range 0..255", "", "use terrain color indices between 0 and 255 in Tiled", nil)
 				}
 				if len(colors) > 0 && v > len(colors) {
-					return nil, tiledErr(0, 0, idxPath2("wangsets", wi, "wangtiles", wti, "wangid"), "wangid index exceeds color count", "", "keep every wangid index within the Wang set's colors list in Tiled", nil)
+					return nil, tiledErr(int(rwt.line), int(rwt.col), idxPath2("wangsets", wi, "wangtiles", wti, "wangid"), "wangid index exceeds color count", "", "keep every wangid index within the Wang set's colors list in Tiled", nil)
 				}
 				wid[si] = uint8(v)
 			}
@@ -1219,6 +1261,11 @@ func loadTiledLayers(ctx *tiledLoadCtx, layers []tiledLayer, parentOX, parentOY,
 			})
 
 		case "objectgroup":
+			drawOrder, err := parseTiledDrawOrder(raw.DrawOrder, "topdown")
+			if err != nil {
+				ll, lc := raw.pos()
+				return tiledErr(ll, lc, idxPath("", li, "draworder"), err.Error(), `"topdown" or "index"`, "set the object layer's draw order to topdown or index in Tiled", err)
+			}
 			objs := make([]Object, len(raw.Objects))
 			for i, ro := range raw.Objects {
 				op, err := parseProperties(ro.Properties)
@@ -1350,6 +1397,7 @@ func loadTiledLayers(ctx *tiledLoadCtx, layers []tiledLayer, parentOX, parentOY,
 			}
 			m.addObjectLayer(ObjectLayer{
 				Name:        raw.Name,
+				DrawOrder:   drawOrder,
 				OffsetX:     ox,
 				OffsetY:     oy,
 				ParallaxX:   px,
@@ -1789,22 +1837,24 @@ func typeName(typ string) string {
 }
 
 type tiledMap struct {
-	Width         int               `json:"width"`
-	Height        int               `json:"height"`
-	TileWidth     float32           `json:"tilewidth"`
-	TileHeight    float32           `json:"tileheight"`
-	Orientation   string            `json:"orientation"`
-	StaggerAxis   string            `json:"staggeraxis"`
-	StaggerIndex  string            `json:"staggerindex"`
-	HexSideLength float32           `json:"hexsidelength"`
-	Infinite      bool              `json:"infinite"`
-	ParallaxOrgX  float32           `json:"parallaxoriginx"`
-	ParallaxOrgY  float32           `json:"parallaxoriginy"`
-	Layers        []tiledLayer      `json:"layers"`
-	Tilesets      []tiledTilesetRef `json:"tilesets"`
-	Properties    []tiledProperty   `json:"properties"`
-	line          int
-	col           int
+	Width           int               `json:"width"`
+	Height          int               `json:"height"`
+	TileWidth       float32           `json:"tilewidth"`
+	TileHeight      float32           `json:"tileheight"`
+	Orientation     string            `json:"orientation"`
+	StaggerAxis     string            `json:"staggeraxis"`
+	StaggerIndex    string            `json:"staggerindex"`
+	HexSideLength   float32           `json:"hexsidelength"`
+	RenderOrder     string            `json:"renderorder"`
+	BackgroundColor string            `json:"backgroundcolor"`
+	Infinite        bool              `json:"infinite"`
+	ParallaxOrgX    float32           `json:"parallaxoriginx"`
+	ParallaxOrgY    float32           `json:"parallaxoriginy"`
+	Layers          []tiledLayer      `json:"layers"`
+	Tilesets        []tiledTilesetRef `json:"tilesets"`
+	Properties      []tiledProperty   `json:"properties"`
+	line            int
+	col             int
 }
 
 type tiledTilesetRef struct {
@@ -1865,6 +1915,8 @@ type tiledWangSet struct {
 	Colors     []tiledWangColor `json:"colors"`
 	WangTiles  []tiledWangTile  `json:"wangtiles"`
 	Properties []tiledProperty  `json:"properties"`
+	line       int32
+	col        int32
 }
 
 type tiledWangColor struct {
@@ -1874,11 +1926,15 @@ type tiledWangColor struct {
 	Probability *float64        `json:"probability"`
 	Class       string          `json:"class"`
 	Properties  []tiledProperty `json:"properties"`
+	line        int32
+	col         int32
 }
 
 type tiledWangTile struct {
 	TileID uint32 `json:"tileid"`
 	WangID []int  `json:"wangid"`
+	line   int32
+	col    int32
 }
 
 type tiledTemplate struct {
@@ -1941,6 +1997,7 @@ type xmlLayerMeta struct {
 type tiledLayer struct {
 	Name        string          `json:"name"`
 	Type        string          `json:"type"`
+	DrawOrder   string          `json:"draworder"`
 	TintColor   string          `json:"tintcolor"`
 	Encoding    string          `json:"encoding"`
 	Compression string          `json:"compression"`

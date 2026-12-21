@@ -44,7 +44,7 @@ type TilemapResolver interface {
 	Tilemap(source string) (*TilemapDoc, error)
 }
 
-// FileResolver may optionally be implemented by an AssetResolver to read the project's files by their slash-separated paths from the project root. Build reads through it the YAML tilesets that layered grids name (TilemapDoc.TilesetFile) and, with no TilemapResolver, the Tiled (.tmj, .tmx) and LDtk (.ldtk) maps that tilemap sources name, with the tilesets and images those refer to, so a scene uses them with no code of the game's own. FSAssets implements it.
+// FileResolver may optionally be implemented by an AssetResolver to read the project's files by their slash-separated paths from the project root. Build reads through it the YAML tilesets that layered grids name (TilemapDoc.TilesetFile) and, with no TilemapResolver, the Tiled (.tmj, .tmx) and LDtk (.ldtk) maps that tilemap sources name, with the tilesets, object templates (.tx, .tj), and images those refer to, so a scene uses them with no code of the game's own. FSAssets implements it.
 type FileResolver interface {
 	ReadFile(path string) ([]byte, error)
 }
@@ -1199,7 +1199,18 @@ func (b *tilemapBuilder) external(where string, tm *TilemapDoc) (*tilemap.Tilema
 	} else {
 		m, err = tilemap.LoadTiled(data, tilemap.TilesetLoader{
 			LoadTileset: func(source string) ([]byte, error) {
-				return b.readFile(where, path.Join(dir, source))
+				p, perr := joinProjectRelPath(dir, source)
+				if perr != nil {
+					return nil, perr
+				}
+				return b.readFile(where, p)
+			},
+			LoadTemplate: func(source string) ([]byte, error) {
+				p, perr := joinProjectRelPath(dir, source)
+				if perr != nil {
+					return nil, perr
+				}
+				return b.readFile(where, p)
 			},
 			LoadImage: func(p string) (core.ImageSource, error) {
 				return b.image(path.Join(dir, p))

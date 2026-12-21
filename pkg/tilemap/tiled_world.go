@@ -2,6 +2,8 @@ package tilemap
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"path"
 	"regexp"
 	"slices"
@@ -246,14 +248,14 @@ func (w *TiledWorld) Resolve(fileNames []string) []TiledWorldMap {
 	return out
 }
 
-// TiledWorldLoader configures how LoadTiledWorld reads .tmj map files and discovers pattern-matched filenames.
+// TiledWorldLoader configures how LoadTiledWorld reads .tmj/.tmx map files and discovers pattern-matched filenames.
 type TiledWorldLoader struct {
-	// LoadMap reads the raw .tmj JSON bytes for fileName (as written in the .world file or returned by ListFiles).
+	// LoadMap reads the raw .tmj JSON or .tmx XML bytes for fileName (as written in the .world file or returned by ListFiles).
 	LoadMap func(fileName string) ([]byte, error)
 	// ListFiles returns candidate map filenames (relative to the .world file) to match against Patterns.
 	// Optional when the .world file defines no patterns.
 	ListFiles func() ([]string, error)
-	// Tilesets resolves external .tsj tilesets and images for each map when ResolveTilesets is nil.
+	// Tilesets resolves external .tsj/.tsx tilesets, .tj/.tx templates, and images for each map when ResolveTilesets is nil.
 	Tilesets TilesetLoader
 	// ResolveTilesets optionally builds a map-specific TilesetLoader for fileName (for example when maps live in subdirectories).
 	ResolveTilesets func(fileName string) TilesetLoader
@@ -262,7 +264,7 @@ type TiledWorldLoader struct {
 // LoadTiledWorld parses a Tiled .world JSON file and builds a LevelWorld whose levels load lazily through loader.
 //
 // Each loaded *Tilemap has its Origin set to the map's (x, y) placement from the .world file.
-// When an explicit map entry omits width or height, LoadTiledWorld reads the map's header via loader.LoadMap
+// When an explicit map entry omits width or height, LoadTiledWorld reads the map's header (.tmj JSON or .tmx XML) via loader.LoadMap
 // to populate exact world bounds for streaming; entries with explicit dimensions remain completely lazy until loaded.
 func LoadTiledWorld(data []byte, loader TiledWorldLoader) (*LevelWorld, error) {
 	tw, err := ParseTiledWorld(data)
@@ -270,7 +272,7 @@ func LoadTiledWorld(data []byte, loader TiledWorldLoader) (*LevelWorld, error) {
 		return nil, err
 	}
 	if loader.LoadMap == nil {
-		return nil, loaderr.Errorf("", "set TiledWorldLoader.LoadMap to read the .tmj maps referenced by the world", "LoadTiledWorld requires TiledWorldLoader.LoadMap")
+		return nil, loaderr.Errorf("", "set TiledWorldLoader.LoadMap to read the .tmj or .tmx maps referenced by the world", "LoadTiledWorld requires TiledWorldLoader.LoadMap")
 	}
 
 	var files []string
@@ -340,20 +342,73 @@ func peekTiledMapBounds(data []byte, origin core.Point) (core.Bounds, error) {
 		StaggerIndex  string  `json:"staggerindex"`
 		HexSideLength float32 `json:"hexsidelength"`
 	}
-	if err := json.Unmarshal(data, &hdr); err != nil {
-		return core.Bounds{}, loaderr.LocateJSON(err, "", data, fixTiled)
+	var (
+		line, col int
+		locData   = data
+		fix       = fixTiled
+	)
+	if isXML(data) {
+		locData = nil
+		fix = fixTiledXML
+		_, se, l, c, err := parseXMLRoot(data, "map", "empty TMX document", fixTiledXML)
+		if err != nil {
+			return core.Bounds{}, loaderr.LocateJSON(err, "", nil, fixTiledXML)
+		}
+		line, col = l, c
+		for _, a := range se.Attr {
+			var err error
+			switch a.Name.Local {
+			case "width":
+				hdr.Width, err = parseXMLInt(a.Value, line, col, "width", fixTiledXML)
+			case "height":
+				hdr.Height, err = parseXMLInt(a.Value, line, col, "height", fixTiledXML)
+			case "tilewidth":
+				hdr.TileWidth, err = parseXMLFloat32(a.Value, line, col, "tilewidth", fixTiledXML)
+			case "tileheight":
+				hdr.TileHeight, err = parseXMLFloat32(a.Value, line, col, "tileheight", fixTiledXML)
+			case "orientation":
+				hdr.Orientation = a.Value
+			case "staggeraxis":
+				hdr.StaggerAxis = a.Value
+			case "staggerindex":
+				hdr.StaggerIndex = a.Value
+			case "hexsidelength":
+				hdr.HexSideLength, err = parseXMLFloat32(a.Value, line, col, "hexsidelength", fixTiledXML)
+			}
+			if err != nil {
+				return core.Bounds{}, loaderr.LocateJSON(err, "", nil, fixTiledXML)
+			}
+		}
+	} else {
+		if err := json.Unmarshal(data, &hdr); err != nil {
+			return core.Bounds{}, loaderr.LocateJSON(err, "", data, fixTiled)
+		}
+	}
+	if hdr.Width < 0 || hdr.Height < 0 {
+		field := "width"
+		if hdr.Width >= 0 {
+			field = "height"
+		}
+		return core.Bounds{}, loaderr.LocateJSON(tiledErr(line, col, field, fmt.Sprintf("map size %dx%d must be non-negative", hdr.Width, hdr.Height), "", "give the map a width and height of 0 or more tiles", nil), "", locData, fix)
+	}
+	if hdr.TileWidth <= 0 || hdr.TileHeight <= 0 || math.IsNaN(float64(hdr.TileWidth)) || math.IsInf(float64(hdr.TileWidth), 0) || math.IsNaN(float64(hdr.TileHeight)) || math.IsInf(float64(hdr.TileHeight), 0) {
+		field := "tilewidth"
+		if hdr.TileWidth > 0 && !math.IsNaN(float64(hdr.TileWidth)) && !math.IsInf(float64(hdr.TileWidth), 0) {
+			field = "tileheight"
+		}
+		return core.Bounds{}, loaderr.LocateJSON(tiledErr(line, col, field, fmt.Sprintf("tile size %gx%g must be positive", hdr.TileWidth, hdr.TileHeight), "", "give the map a tile size above 0 in Tiled's map properties", nil), "", locData, fix)
 	}
 	orient, err := parseTiledOrientation(hdr.Orientation)
 	if err != nil {
-		return core.Bounds{}, loaderr.LocateJSON(&loaderr.Error{Field: "orientation", Problem: err.Error(), Expected: `"orthogonal", "isometric", "staggered" or "hexagonal"`, Fix: "set the map's orientation to one of those in Tiled's map properties", Err: err}, "", data, fixTiled)
+		return core.Bounds{}, loaderr.LocateJSON(tiledErr(line, col, "orientation", err.Error(), `"orthogonal", "isometric", "staggered" or "hexagonal"`, "set the map's orientation to one of those in Tiled's map properties", err), "", locData, fix)
 	}
 	axis, err := parseTiledStaggerAxis(hdr.StaggerAxis)
 	if err != nil {
-		return core.Bounds{}, loaderr.LocateJSON(&loaderr.Error{Field: "staggeraxis", Problem: err.Error(), Expected: `"x" or "y"`, Fix: "set the map's stagger axis to x or y in Tiled", Err: err}, "", data, fixTiled)
+		return core.Bounds{}, loaderr.LocateJSON(tiledErr(line, col, "staggeraxis", err.Error(), `"x" or "y"`, "set the map's stagger axis to x or y in Tiled", err), "", locData, fix)
 	}
 	idx, err := parseTiledStaggerIndex(hdr.StaggerIndex)
 	if err != nil {
-		return core.Bounds{}, loaderr.LocateJSON(&loaderr.Error{Field: "staggerindex", Problem: err.Error(), Expected: `"odd" or "even"`, Fix: "set the map's stagger index to odd or even in Tiled", Err: err}, "", data, fixTiled)
+		return core.Bounds{}, loaderr.LocateJSON(tiledErr(line, col, "staggerindex", err.Error(), `"odd" or "even"`, "set the map's stagger index to odd or even in Tiled", err), "", locData, fix)
 	}
 	m := Tilemap{
 		Width:         hdr.Width,

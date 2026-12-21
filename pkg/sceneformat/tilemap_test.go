@@ -3,6 +3,7 @@ package sceneformat_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"reflect"
 	"slices"
@@ -373,6 +374,147 @@ func TestTiledSourceBuildsWithoutAResolver(t *testing.T) {
 	}
 	if _, err := sceneformat.Build(unknown, sceneformat.FSAssets{FS: fsys}); err == nil || !strings.Contains(err.Error(), "is not a Tiled map") {
 		t.Fatalf("Build of an unknown source: %v", err)
+	}
+}
+
+func TestTiledSourceLoadsObjectTemplatesTXAndTJ(t *testing.T) {
+	propsTSX := `<?xml version="1.0" encoding="UTF-8"?>
+<tileset version="1.10" name="props" tilewidth="16" tileheight="16" tilecount="2" columns="2">
+ <image source="props.png" width="32" height="16"/>
+</tileset>`
+
+	chestTX := `<?xml version="1.0" encoding="UTF-8"?>
+<template>
+ <tileset firstgid="1" source="../tilesets/props.tsx"/>
+ <object name="Chest" type="container" gid="2" width="16" height="16">
+  <properties>
+   <property name="loot" value="gold"/>
+   <property name="value" type="int" value="100"/>
+  </properties>
+ </object>
+</template>`
+
+	crateTJ := `{
+		"type": "template",
+		"tileset": {"firstgid": 1, "source": "../tilesets/props.tsj"},
+		"object": {
+			"name": "Crate",
+			"type": "prop",
+			"gid": 1,
+			"width": 16,
+			"height": 16,
+			"properties": [{"name": "breakable", "type": "bool", "value": true}]
+		}
+	}`
+
+	mapTMJ := `{
+		"width": 2, "height": 2, "tilewidth": 16, "tileheight": 16,
+		"orientation": "orthogonal",
+		"tilesets": [{"firstgid": 1, "source": "../tilesets/props.tsj"}],
+		"layers": [{
+			"name": "objs", "type": "objectgroup", "opacity": 1, "visible": true,
+			"objects": [
+				{"id": 1, "template": "../templates/chest.tx", "x": 16, "y": 32, "properties": [{"name": "value", "type": "int", "value": 250}]},
+				{"id": 2, "template": "../templates/crate.tj", "x": 32, "y": 32}
+			]
+		}]
+	}`
+
+	mapTMX := `<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.10" orientation="orthogonal" width="2" height="2" tilewidth="16" tileheight="16">
+ <tileset firstgid="1" source="../tilesets/props.tsx"/>
+ <objectgroup name="objs" opacity="1" visible="1">
+  <object id="1" template="../templates/chest.tx" x="16" y="32">
+   <properties>
+    <property name="value" type="int" value="250"/>
+   </properties>
+  </object>
+  <object id="2" template="../templates/crate.tj" x="32" y="32"/>
+ </objectgroup>
+</map>`
+
+	fsys := fstest.MapFS{
+		"maps/level.tmj":        {Data: []byte(mapTMJ)},
+		"maps/level.tmx":        {Data: []byte(mapTMX)},
+		"tilesets/props.tsj":    {Data: []byte(propsTSJ)},
+		"tilesets/props.tsx":    {Data: []byte(propsTSX)},
+		"templates/chest.tx":    {Data: []byte(chestTX)},
+		"templates/crate.tj":    {Data: []byte(crateTJ)},
+		"scenes/tmj.scene.yaml": {Data: []byte("version: 1\nlayers:\n  - name: ground\n    tilemap:\n      source: maps/level.tmj\n")},
+		"scenes/tmx.scene.yaml": {Data: []byte("version: 1\nlayers:\n  - name: ground\n    tilemap:\n      source: maps/level.tmx\n")},
+	}
+
+	for _, scenePath := range []string{"scenes/tmj.scene.yaml", "scenes/tmx.scene.yaml"} {
+		t.Run(scenePath, func(t *testing.T) {
+			doc, err := sceneformat.Parse(fsys[scenePath].Data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			built, err := sceneformat.Build(doc, sceneformat.FSAssets{FS: fsys})
+			if err != nil {
+				t.Fatalf("Build(%s): %v", scenePath, err)
+			}
+			m := built.Layer("ground").Map
+			if m == nil {
+				t.Fatal("built map is nil")
+			}
+			ol := m.ObjectLayer("objs")
+			if ol == nil || len(ol.Objects) != 2 {
+				t.Fatalf("object layer = %+v, want 2 objects", ol)
+			}
+			chest, crate := ol.Objects[0], ol.Objects[1]
+			if chest.Name != "Chest" || chest.Type != "container" || chest.Shape != tilemap.ObjectTile || chest.GID == 0 {
+				t.Fatalf("chest = %+v", chest)
+			}
+			if loot, ok := chest.Properties.String("loot"); !ok || loot != "gold" {
+				t.Fatalf("chest.loot = (%q, %v), want (gold, true)", loot, ok)
+			}
+			if val, ok := chest.Properties.Int("value"); !ok || val != 250 {
+				t.Fatalf("chest.value = (%d, %v), want (250, true)", val, ok)
+			}
+			if crate.Name != "Crate" || crate.Type != "prop" || crate.Shape != tilemap.ObjectTile || crate.GID == 0 {
+				t.Fatalf("crate = %+v", crate)
+			}
+			if brk, ok := crate.Properties.Bool("breakable"); !ok || !brk {
+				t.Fatalf("crate.breakable = (%v, %v), want (true, true)", brk, ok)
+			}
+			tsChest, _ := m.TilesetForGID(chest.GID)
+			if tsChest == nil || tsChest.Image.URI != "tilesets/props.png" {
+				t.Fatalf("chest tileset image = %+v, want tilesets/props.png", tsChest)
+			}
+		})
+	}
+
+	// Path traversal in template path is refused without escaping project root.
+	for _, badPath := range []string{"../../outside.tx", "/etc/passwd", `..\templates\chest.tx`} {
+		t.Run("reject_"+badPath, func(t *testing.T) {
+			badMap := fmt.Sprintf(`{"width":1,"height":1,"tilewidth":16,"tileheight":16,"layers":[{"name":"o","type":"objectgroup","objects":[{"id":1,"template":%q,"x":0,"y":0}]}]}`, badPath)
+			badFS := fstest.MapFS{
+				"maps/bad.tmj": {Data: []byte(badMap)},
+			}
+			doc, err := sceneformat.Parse([]byte("version: 1\nlayers:\n  - name: ground\n    tilemap:\n      source: maps/bad.tmj\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sceneformat.Build(doc, sceneformat.FSAssets{FS: badFS}); err == nil {
+				t.Fatalf("expected error for traversal template path %q", badPath)
+			}
+		})
+	}
+
+	// Broken template file names the template's project-relative path in the error.
+	brokenFS := fstest.MapFS{
+		"maps/level.tmj":     {Data: []byte(mapTMJ)},
+		"tilesets/props.tsj": {Data: []byte(propsTSJ)},
+		"templates/chest.tx": {Data: []byte(`<?xml version="1.0"?><template></template>`)},
+		"templates/crate.tj": {Data: []byte(crateTJ)},
+	}
+	doc, err := sceneformat.Parse(fsys["scenes/tmj.scene.yaml"].Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sceneformat.Build(doc, sceneformat.FSAssets{FS: brokenFS}); err == nil || !strings.Contains(err.Error(), "templates/chest.tx") {
+		t.Fatalf("broken template error = %v, want path templates/chest.tx", err)
 	}
 }
 
