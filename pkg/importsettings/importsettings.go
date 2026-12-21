@@ -94,7 +94,7 @@ type Credit struct {
 	Notice string `yaml:"notice,omitempty"`
 }
 
-// Image holds how an image is imported. A texture target (and a model target with textureFormat) reads Filter, Format, Mipmaps, SRGB, MaxSize and Targets[platform]; an atlas target reads Slice, NineSlice, Pivot, Collision, Points and CellPoints. Each field left out keeps the target's setting in game.yaml.
+// Image holds how an image is imported. A texture target (and a model target with textureFormat) reads Filter, Format, Mipmaps, SRGB, MaxSize and Targets[platform], and a texture target also reads Array; an atlas target reads Slice, NineSlice, Pivot, Collision, Points and CellPoints. Each field left out keeps the target's setting in game.yaml.
 type Image struct {
 	// Filter is the sampling filter written into the texture's KTX2 key/value data under FilterKey, which render3d.LoadKTX2 sets the sampler's filters from: "linear" or "nearest".
 	Filter string `yaml:"filter,omitempty" schema:"enum=linear|nearest"`
@@ -108,6 +108,8 @@ type Image struct {
 	MaxSize int `yaml:"maxSize,omitempty" schema:"minimum=0,maximum=16384"`
 	// Targets maps an export platform name of project.Platforms, such as ios or web, to the settings that replace these on that platform.
 	Targets map[string]ImageOverride `yaml:"targets,omitempty"`
+	// Array cuts the image into a grid of equal cells that a texture target writes as the layers of one KTX2 2D texture array, for a shader to sample by layer index; nil writes the whole image as one 2D texture.
+	Array *TextureArray `yaml:"array,omitempty"`
 	// Slice cuts a sprite sheet into frames on a grid before an atlas packs them; nil packs the image as one frame.
 	Slice *Slice `yaml:"slice,omitempty"`
 	// NineSlice sets the unscaled pixel insets around the edges of a nine-slice image (or each sliced cell), written to packed atlas meta.slices entries so sprite.LoadAtlas loads them into Atlas.Slices.
@@ -244,6 +246,57 @@ func (im *Image) ForPlatform(platform string) ImageOverride {
 
 // MaxImageSize is the largest Image.MaxSize a sidecar may set.
 const MaxImageSize = 16384
+
+// TextureArray cuts an image into Columns x Rows cells of equal size, which become the layers of a texture array row by row from the top-left cell: the cell in column c of row r is layer r*Columns + c.
+type TextureArray struct {
+	// Columns is how many cells the image is cut into across; its width must divide by it.
+	Columns int `yaml:"columns" schema:"required,minimum=1,maximum=2048"`
+	// Rows is how many cells the image is cut into down; its height must divide by it.
+	Rows int `yaml:"rows" schema:"required,minimum=1,maximum=2048"`
+}
+
+// MaxTextureArrayLayers is the most layers a TextureArray may cut an image into, the most a KTX2 texture array of package ktx2 holds.
+const MaxTextureArrayLayers = 2048
+
+func (a TextureArray) validate() error {
+	if a.Columns <= 0 || a.Rows <= 0 {
+		field := "image.array.columns"
+		if a.Columns > 0 {
+			field = "image.array.rows"
+		}
+		return loaderr.Errorf(field, "set both image.array.columns and image.array.rows to positive cell counts", "importsettings: image: array: columns %d and rows %d must be positive", a.Columns, a.Rows)
+	}
+	if a.Columns > MaxTextureArrayLayers || a.Rows > MaxTextureArrayLayers || a.Columns*a.Rows > MaxTextureArrayLayers {
+		return loaderr.Errorf("image.array", fmt.Sprintf("cut the image into at most %d cells", MaxTextureArrayLayers), "importsettings: image: array: %d columns x %d rows is more than %d layers", a.Columns, a.Rows, MaxTextureArrayLayers)
+	}
+	return nil
+}
+
+// Layers cuts img into a's cells, layer 0 first. It returns an error pointing at image.array when a is invalid or img's width or height does not divide into a's columns or rows, and an error when img cannot be cut, as it can be when it has a SubImage method like every image the image package decodes.
+func (a TextureArray) Layers(img image.Image) ([]image.Image, error) {
+	if err := a.validate(); err != nil {
+		return nil, err
+	}
+	b := img.Bounds()
+	if b.Dx()%a.Columns != 0 || b.Dy()%a.Rows != 0 || b.Dx() < a.Columns || b.Dy() < a.Rows {
+		return nil, loaderr.Errorf("image.array", fmt.Sprintf("use columns and rows that divide the %dx%d image evenly", b.Dx(), b.Dy()), "importsettings: image: array: a %dx%d image does not divide into %d columns and %d rows", b.Dx(), b.Dy(), a.Columns, a.Rows)
+	}
+	sub, ok := img.(interface {
+		SubImage(image.Rectangle) image.Image
+	})
+	if !ok {
+		return nil, fmt.Errorf("importsettings: image: array: cannot cut a %T image into layers", img)
+	}
+	cw, ch := b.Dx()/a.Columns, b.Dy()/a.Rows
+	layers := make([]image.Image, 0, a.Columns*a.Rows)
+	for r := range a.Rows {
+		for c := range a.Columns {
+			x, y := b.Min.X+c*cw, b.Min.Y+r*ch
+			layers = append(layers, sub.SubImage(image.Rect(x, y, x+cw, y+ch)))
+		}
+	}
+	return layers, nil
+}
 
 // PivotPoint is a normalized [x, y] pivot coordinate as fractions of the untrimmed frame's width and height: [0, 0] is the top-left corner, [0.5, 0.5] is the center, and [0.5, 1] is bottom-center.
 type PivotPoint [2]float64
@@ -872,6 +925,11 @@ func (im *Image) validate() error {
 			return loaderr.Errorf(field+".format", fmt.Sprintf("set format to one of %s", strings.Join(assetformat.TextureFormats, ", ")), "importsettings: image: targets: %s: format %q must be %s", platform, o.Format, strings.Join(assetformat.TextureFormats, ", "))
 		}
 		if err := validateMaxSize(field+".maxSize", o.MaxSize); err != nil {
+			return err
+		}
+	}
+	if a := im.Array; a != nil {
+		if err := a.validate(); err != nil {
 			return err
 		}
 	}

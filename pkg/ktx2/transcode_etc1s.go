@@ -2,7 +2,6 @@ package ktx2
 
 import (
 	"encoding/binary"
-	"fmt"
 	"math"
 	"sync"
 )
@@ -139,43 +138,28 @@ type etc1sLevelBlocks struct {
 	etc1EpHdr   []uint64
 }
 
+// decodeETC1SLevelBlocks decodes the block references of every layer of level back to back, as the level's transcoded blocks lie, with alpha blocks only when every layer has an alpha slice.
 func (t *Texture) decodeETC1SLevelBlocks(level int) (*etc1sLevelBlocks, error) {
 	ensureETC1STables()
-	gd := t.etc1s
-	if gd == nil {
-		var err error
-		gd, err = parseBasisLZSGD(t.SGD, len(t.Levels), t.HasAlpha)
+	gd, err := t.etc1sGlobal()
+	if err != nil {
+		return nil, err
+	}
+	var rgbBlocks, alphaBlocks []etc1sBlockRef
+	for layer := range t.LayerCount() {
+		rgb, alpha, err := t.etc1sImageBlocks(gd, level, layer)
 		if err != nil {
 			return nil, err
 		}
-		t.etc1s = gd
-	}
-	if level < 0 || level >= len(gd.imageDescs) {
-		return nil, fmt.Errorf("ktx2: BasisLZ level %d out of range [0, %d)", level, len(gd.imageDescs))
-	}
-	lvl := t.Levels[level]
-	desc := gd.imageDescs[level]
-	if !rangeInBounds(uint64(desc.rgbSliceByteOffset), uint64(desc.rgbSliceByteLength), len(lvl.Data)) {
-		return nil, fmt.Errorf("ktx2: BasisLZ level %d RGB slice out of bounds", level)
-	}
-	rgbSlice := lvl.Data[desc.rgbSliceByteOffset : desc.rgbSliceByteOffset+desc.rgbSliceByteLength]
-
-	bw := (lvl.Width + 3) / 4
-	bh := (lvl.Height + 3) / 4
-	rgbBlocks, err := gd.decodeSliceBlocks(rgbSlice, bw, bh)
-	if err != nil {
-		return nil, fmt.Errorf("ktx2: BasisLZ level %d RGB: %w", level, err)
-	}
-
-	var alphaBlocks []etc1sBlockRef
-	if desc.alphaSliceByteLength > 0 {
-		if !rangeInBounds(uint64(desc.alphaSliceByteOffset), uint64(desc.alphaSliceByteLength), len(lvl.Data)) {
-			return nil, fmt.Errorf("ktx2: BasisLZ level %d alpha slice out of bounds", level)
+		if layer == 0 {
+			rgbBlocks, alphaBlocks = rgb, alpha
+			continue
 		}
-		alphaSlice := lvl.Data[desc.alphaSliceByteOffset : desc.alphaSliceByteOffset+desc.alphaSliceByteLength]
-		alphaBlocks, err = gd.decodeSliceBlocks(alphaSlice, bw, bh)
-		if err != nil {
-			return nil, fmt.Errorf("ktx2: BasisLZ level %d alpha: %w", level, err)
+		rgbBlocks = append(rgbBlocks, rgb...)
+		if alphaBlocks != nil && alpha != nil {
+			alphaBlocks = append(alphaBlocks, alpha...)
+		} else {
+			alphaBlocks = nil
 		}
 	}
 

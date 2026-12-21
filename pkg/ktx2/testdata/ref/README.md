@@ -16,5 +16,10 @@ Small 32x32 (and one 16x16) `.ktx2` textures and expected RGBA `.png` images gen
 - **Arm ASTC Encoder (`astcenc` v6.0.0, Apache-2.0)** — https://github.com/ARM-software/astc-encoder
   - `astc4x4_opaque_linear.ktx2` + `.png`: `astcenc -cl ... 4x4 -thorough` decoded with `astcenc -dl` (void-extent, 1/2/3 partitions, dual-plane, BISE trits/quints) and wrapped in KTX2.
   - `astc4x4_alpha_srgb.ktx2` + `.png`: `astcenc -cs ... 4x4 -thorough` decoded with `astcenc -ds` (void-extent, multi-partition, dual-plane, alpha CEMs) and wrapped in KTX2.
+- **KTX-Software (`ktx` v4.4.2, Apache-2.0)** — https://github.com/KhronosGroup/KTX-Software
+  - `array_rgba8_layers4.ktx2`: `ktx create --format R8G8B8A8_UNORM --assign-tf linear --layers 4 --generate-mipmap array_layer0.png ... array_layer3.png` (16x16 2D texture array, 4 layers, 5 mip levels)
+  - `array_rgba8_zstd_layers4.ktx2`: `ktx create --format R8G8B8A8_SRGB --layers 4 --generate-mipmap --zstd 5` from the same layers (Zstandard-supercompressed)
+  - `array_uastc_layers4.ktx2`: `ktx create --format R8G8B8A8_SRGB --layers 4 --generate-mipmap --encode uastc` from the layers made opaque
+  - `array_etc1s_alpha_layers4.ktx2`: `ktx create --format R8G8B8A8_SRGB --layers 4 --generate-mipmap --encode basis-lz --qlevel 255` from the same layers (alpha slices)
 
 All source inputs are synthetic procedurally generated patterns authored in this repository.

@@ -123,6 +123,9 @@ func (b *Builder) model(t project.ModelTarget) (prepared, error) {
 						return prepared{}, err
 					}
 				}
+				if im.Array != nil && b.readers[path.Clean(rel)]&readByTexture == 0 {
+					return prepared{}, fmt.Errorf("%s: array cuts the image into a texture array's layers, and no texture target reads %s; a model target encodes the whole image", importsettings.Path(rel), rel)
+				}
 				eff := im.ForPlatform(b.Platform)
 				if eff.Format != "" {
 					if err := project.ValidateModelTextureFormat(eff.Format); err != nil {

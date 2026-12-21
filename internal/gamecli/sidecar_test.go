@@ -76,9 +76,39 @@ func TestTexReadsTheSidecarBesideItsInput(t *testing.T) {
 		t.Fatalf("with flags over the sidecar: %s srgb=%v %d levels filter %q", format, srgb, levels, filter)
 	}
 
+	// The sidecar's array writes the image's cells as the layers of a texture array.
+	if err := os.WriteFile(in+importsettings.Suffix, []byte("version: 1\nimage:\n  array: {columns: 2, rows: 4}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := tex(in); !strings.Contains(got, "array=2x4") {
+		t.Fatalf("stdout = %q", got)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arr, err := ktx2.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arr.Layers != 8 || arr.Width != 4 || arr.Height != 2 {
+		t.Fatalf("with an array sidecar: %d layers of %dx%d, want 8 of 4x2", arr.Layers, arr.Width, arr.Height)
+	}
+	src := makeTestImage(8, 8)
+	for layer := range 8 {
+		img, err := arr.DecodeLayerRGBA(0, layer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if img.NRGBAAt(3, 1) != src.NRGBAAt(layer%2*4+3, layer/2*2+1) {
+			t.Fatalf("layer %d is not its cell of the image", layer)
+		}
+	}
+
 	for name, data := range map[string]string{
-		"audio settings": "version: 1\naudio: {rate: 8000}\n",
-		"invalid":        "version: 1\nimage: {filter: cubic}\n",
+		"audio settings":    "version: 1\naudio: {rate: 8000}\n",
+		"invalid":           "version: 1\nimage: {filter: cubic}\n",
+		"indivisible array": "version: 1\nimage: {array: {columns: 3, rows: 1}}\n",
 	} {
 		if err := os.WriteFile(in+importsettings.Suffix, []byte(data), 0o644); err != nil {
 			t.Fatal(err)

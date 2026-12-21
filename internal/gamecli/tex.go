@@ -130,13 +130,14 @@ func defineTex(a *app, fs *flag.FlagSet) func() error {
 			return nil
 		}
 
-		// The sidecar beside the input sets what the flags given leave alone, as game assets applies it to a texture target. slice is an atlas's setting, and a texture holds the whole image, so it is not read here.
+		// The sidecar beside the input sets what the flags given leave alone, as game assets applies it to a texture target, its array cutting the image into a texture array's layers. slice is an atlas's setting, and a texture holds the whole image, so it is not read here.
 		side, err := readSidecar(inPath, "image")
 		if err != nil {
 			return err
 		}
 		set := setFlags(fs)
 		var filter string
+		var array *importsettings.TextureArray
 		if side != nil {
 			im := side.Image
 			if im.Format != "" && !set["format"] {
@@ -149,6 +150,7 @@ func defineTex(a *app, fs *flag.FlagSet) func() error {
 				*srgb = *im.SRGB
 			}
 			filter = im.Filter
+			array = im.Array
 		}
 		format, err := ktx2.ParseFormat(*formatFlag)
 		if err != nil {
@@ -169,12 +171,44 @@ func defineTex(a *app, fs *flag.FlagSet) func() error {
 			opts.KVD = map[string]string{importsettings.FilterKey: filter}
 			summary += " filter=" + filter
 		}
-		if err := ktx2.EncodeFile(inPath, dest, opts); err != nil {
+		if array != nil {
+			if err := encodeTexArray(inPath, dest, *array, opts); err != nil {
+				return err
+			}
+			summary += fmt.Sprintf(" array=%dx%d", array.Columns, array.Rows)
+		} else if err := ktx2.EncodeFile(inPath, dest, opts); err != nil {
 			return err
 		}
 		fmt.Fprintf(a.stdout, "wrote %s (%s)\n", dest, summary)
 		return nil
 	}
+}
+
+// encodeTexArray cuts the image at inPath into the cells of array and writes them to outPath as the layers of a KTX2 texture array, as game assets writes a texture target whose sidecar sets image.array.
+func encodeTexArray(inPath, outPath string, array importsettings.TextureArray, opts ktx2.Options) error {
+	f, err := os.Open(inPath)
+	if err != nil {
+		return err
+	}
+	img, _, err := image.Decode(f)
+	f.Close()
+	if err != nil {
+		return fmt.Errorf("decode image %q: %w", inPath, err)
+	}
+	layers, err := array.Layers(img)
+	if err != nil {
+		return fmt.Errorf("%s: %w", importsettings.Path(inPath), err)
+	}
+	data, err := ktx2.EncodeArray(layers, opts)
+	if err != nil {
+		return err
+	}
+	if dir := filepath.Dir(outPath); dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(outPath, data, 0o644)
 }
 
 // texDerivedPath returns the path game tex writes beside inPath for a derived output with suffix, or the input path itself when suffix is empty.

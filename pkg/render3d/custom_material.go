@@ -1414,6 +1414,14 @@ func (m *CustomMaterial) SetTexture(name string, tex *GPUTexture, samp *GPUSampl
 			Err:      ErrInvalidTexture,
 		}
 	}
+	if tex.IsArray() {
+		return &CustomMaterialError{
+			Material: m.label,
+			Param:    name,
+			Message:  "a texture array cannot be bound to a texture_2d parameter",
+			Err:      ErrInvalidTexture,
+		}
+	}
 	if tex != nil && tex.Format().IsDepthStencil() {
 		return &CustomMaterialError{
 			Material: m.label,
@@ -1835,6 +1843,14 @@ func (m *CustomMaterial) parseParamOps(values map[string]any) ([]customParamOp, 
 						Material: m.label,
 						Param:    p.Name,
 						Message:  "texture is not valid",
+						Err:      ErrInvalidTexture,
+					}
+				}
+				if tex.IsArray() {
+					return nil, &CustomMaterialError{
+						Material: m.label,
+						Param:    p.Name,
+						Message:  "a texture array cannot be bound to a texture_2d parameter",
 						Err:      ErrInvalidTexture,
 					}
 				}
