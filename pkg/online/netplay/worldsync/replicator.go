@@ -509,8 +509,7 @@ func WithInterpolation[T any](mode InterpolationMode) SyncOption[T] {
 	}
 }
 
-// WithLerp enables client-side interpolation with a custom blend function (for example
-// quaternion slerp or custom shortest-arc blending).
+// WithLerp enables client-side interpolation with a custom blend function (for example quaternion slerp or custom shortest-arc blending). Hermite rendering keeps using fn unless WithHermite is also given, and extrapolation holds the latest snapshot unless WithExtrapolate is also given.
 func WithLerp[T any](fn func(a, b T, alpha float32) T) SyncOption[T] {
 	return func(o *syncOptions[T]) {
 		o.lerp = fn
@@ -531,13 +530,7 @@ func WithHermite[T any](fn func(a, b T, dtSec float64, alpha float32) T) SyncOpt
 	}
 }
 
-// WithExtrapolate sets a custom dead-reckoning function used when
-// InterpolationConfig.MaxExtrapolationTicks > 0 and renderTick advances beyond
-// the latest buffered snapshot. If no interpolation option was specified,
-// WithExtrapolate enables default InterpolateLinear tracking so snapshot
-// samples are recorded for extrapolation. If omitted, float scalars and
-// 2D/3D/N-D float structs extrapolate automatically from their recent snapshot
-// velocity when interpolation is enabled.
+// WithExtrapolate sets a custom dead-reckoning function used when InterpolationConfig.MaxExtrapolationTicks > 0 and renderTick advances beyond the latest buffered snapshot. If no interpolation option was specified, WithExtrapolate enables default InterpolateLinear tracking so snapshot samples are recorded for extrapolation. If omitted, float scalars and 2D/3D/N-D float structs without a WithLerp blend extrapolate automatically from their recent snapshot velocity when interpolation is enabled.
 func WithExtrapolate[T any](fn func(latest T, dtSec float64) T) SyncOption[T] {
 	return func(o *syncOptions[T]) {
 		o.extrapolate = fn
