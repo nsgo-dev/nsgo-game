@@ -55,13 +55,13 @@ const maxEdgeSamples = 32
 type AgentType struct {
 	// Name uniquely identifies the agent type, such as "humanoid".
 	Name string `yaml:"name" schema:"required,minLength=1"`
-	// Radius is how far the mesh keeps from walls and ledges; 0 uses DefaultAgentRadius.
+	// Radius is how far the mesh keeps from walls and ledges. Bake reads 0 as DefaultAgentRadius; in a File, which records the value a mesh was baked with, 0 means the mesh reaches walls and ledges, as a mesh baked without erosion does.
 	Radius float32 `yaml:"radius" schema:"minimum=0"`
 	// Height is the clearance the agent needs; spaces under ceilings lower than it are left out. 0 uses DefaultAgentHeight.
 	Height float32 `yaml:"height" schema:"minimum=0"`
 	// MaxSlope is the steepest surface the agent walks on, in degrees from horizontal, below 90; 0 uses DefaultAgentMaxSlope.
 	MaxSlope float32 `yaml:"maxSlope" schema:"minimum=0,exclusiveMaximum=90"`
-	// MaxClimb is the highest step, such as a stair's riser, the agent walks up or down; 0 uses DefaultAgentMaxClimb.
+	// MaxClimb is the highest step, such as a stair's riser, the agent walks up or down. Bake reads 0 as DefaultAgentMaxClimb; in a File, 0 means the agent steps up and down nothing, as a mesh baked without step-up does.
 	MaxClimb float32 `yaml:"maxClimb" schema:"minimum=0"`
 }
 
@@ -224,7 +224,7 @@ func (s Settings) validate(field string) error {
 	return nil
 }
 
-// validate checks an agent type whose defaults are already applied.
+// validate checks an agent type whose defaults are already applied. A File's radius and maxClimb may be 0, for a mesh baked without erosion or step-up; its height and maxSlope must be positive, as no agent stands in no clearance or walks on no slope.
 func (a AgentType) validate(field string) error {
 	if a.Name == "" || strings.TrimSpace(a.Name) != a.Name || strings.IndexFunc(a.Name, unicode.IsControl) >= 0 {
 		return fieldError(field+".name", "navbake3d: agent name %q must be non-empty without surrounding spaces or control characters", a.Name)
@@ -232,7 +232,15 @@ func (a AgentType) validate(field string) error {
 	for _, c := range []struct {
 		name string
 		v    float32
-	}{{"radius", a.Radius}, {"height", a.Height}, {"maxSlope", a.MaxSlope}, {"maxClimb", a.MaxClimb}} {
+	}{{"radius", a.Radius}, {"maxClimb", a.MaxClimb}} {
+		if !nonNegative(c.v) {
+			return fieldError(field+"."+c.name, "navbake3d: agent %q %s %v must be a finite non-negative number", a.Name, c.name, c.v)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		v    float32
+	}{{"height", a.Height}, {"maxSlope", a.MaxSlope}} {
 		if !positive(c.v) {
 			return fieldError(field+"."+c.name, "navbake3d: agent %q %s %v must be a finite positive number", a.Name, c.name, c.v)
 		}

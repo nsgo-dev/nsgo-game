@@ -83,6 +83,10 @@ settings:
   detailSampleDistance: 1.8
   detailSampleMaxError: 0.2
   layerMask: 4294967295
+areas:
+  - id: 1
+    name: road
+    cost: 0.25
 meshes:
   - agent:
       name: humanoid
@@ -97,6 +101,7 @@ meshes:
       - [4, 1, 0]
     polygons:
       - vertices: [0, 1, 2, 3]
+        area: 1
         detail:
           - [2, 0.75, 2]
         triangles:
@@ -110,9 +115,11 @@ meshes:
 | --- | --- |
 | `version` | Schema version, `1` |
 | `settings` | The `Settings` the meshes were baked with, every field written |
-| `meshes[].agent` | The `AgentType` the mesh was baked for, every field written; names are unique |
+| `areas` | Optional navigation areas: a unique `id` (0 to 255, 0 the default area) and `name`, a `cost` multiplying travel through the area (0 or omitted is 1), and `excluded: true` to forbid it |
+| `meshes[].agent` | The `AgentType` the mesh was baked for, every field written; names are unique. `radius` 0 records a mesh baked without erosion and `maxClimb` 0 one without step-up; `height` and `maxSlope` are positive |
 | `meshes[].vertices` | The polygons' corners in world space, `[x, y, z]`, shared between neighbouring polygons |
 | `meshes[].polygons[].vertices` | Indices of the polygon's corners in `vertices`, 3 to `maxVertsPerPoly` of them, around the polygon |
+| `meshes[].polygons[].area`, `flags` | Optional `pathfind3d.NavArea` ID (0 the default area) and `NavFlags` bits (0 is `NavFlagWalk`) |
 | `meshes[].polygons[].detail` | Extra vertices sampled on the polygon's edges and inside it where the ground is uneven |
 | `meshes[].polygons[].triangles` | The triangles covering the polygon, counter-clockwise seen from above; index `i` below the polygon's vertex count names its `i`th corner, and index `n + i` names `detail[i]` |
 | `meshes[].links` | Optional point-to-point off-mesh links (`id`, `start: [x, y, z]`, `end: [x, y, z]`, `radius`, `bidirectional`, `cost`, `area`, `flags`, `userData`) registered on the `pathfind3d.NavMesh` by `Mesh.NavMesh` |
@@ -136,7 +143,9 @@ nav := mesh.NavMesh()
 path, ok := nav.FindPath(start, goal)
 ```
 
-`Mesh.NavMesh` turns each coarse convex `Polygon` into one walkable `NavPoly` linked across shared edges, attaching its baked height triangulation as a `pathfind3d.PolyDetail` whenever the surface is non-planar so A\* stays compact while `HeightAt`, `GetPolyHeight`, `MoveAlongSurface`, and `FindPath` follow ramps, stairs, and terrain at the exact baked heights and keep stacked floors apart. Its `VerticalTolerance` is the larger of the agent's height and climb, so `FindPolygon` snaps a point to the surface under or over it within that distance. For dynamic obstacles and chunk streaming, call `Mesh.TiledNavMesh(tileSize)` to build a `*pathfind3d.TiledNavMesh`, or call `navbake3d.BakeTile(g, settings, agent, coord, tileSize, origin)` to voxel-bake a single `*pathfind3d.NavTile` aligned to a `world3d.ChunkCoord` with an erosion border.
+`File.NavFilter` returns the `pathfind3d.NavFilter` the file's `areas` describe, and `File.NavMeshSet` and `File.TiledNavMeshSet` install it as the set's `Filter`, so `NavMeshSet.FindPath` and the agents `NavMeshSet.NewAgent` creates without a filter of their own prefer a road at cost 0.25 and never enter an excluded area. With a single mesh, pass it in `NavAgentConfig.Filter` or to `FindPathWithFilter`.
+
+`Mesh.NavMesh` turns each coarse convex `Polygon` into one `NavPoly` with its area and flags, linked across shared edges, attaching its baked height triangulation as a `pathfind3d.PolyDetail` whenever the surface is non-planar so A\* stays compact while `HeightAt`, `GetPolyHeight`, `MoveAlongSurface`, and `FindPath` follow ramps, stairs, and terrain at the exact baked heights and keep stacked floors apart. Its `VerticalTolerance` is the larger of the agent's height and climb, so `FindPolygon` snaps a point to the surface under or over it within that distance. For dynamic obstacles and chunk streaming, call `Mesh.TiledNavMesh(tileSize)` to build a `*pathfind3d.TiledNavMesh`, or call `navbake3d.BakeTile(g, settings, agent, coord, tileSize, origin)` to voxel-bake a single `*pathfind3d.NavTile` aligned to a `world3d.ChunkCoord` with an erosion border.
 
 ## Debug drawing
 

@@ -18,6 +18,13 @@
         }
       ]
     },
+    "areas": {
+      "description": "Areas optionally name the navigation area IDs the meshes' polygons and links use and give each a default traversal cost; NavFilter builds the filter agents get from them.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Area"
+      }
+    },
     "meshes": {
       "description": "Meshes holds one mesh per agent type, in the order the agent types were baked.",
       "type": "array",
@@ -41,7 +48,7 @@
           "minLength": 1
         },
         "radius": {
-          "description": "Radius is how far the mesh keeps from walls and ledges; 0 uses DefaultAgentRadius.",
+          "description": "Radius is how far the mesh keeps from walls and ledges. Bake reads 0 as DefaultAgentRadius; in a File, which records the value a mesh was baked with, 0 means the mesh reaches walls and ledges, as a mesh baked without erosion does.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
@@ -60,13 +67,45 @@
           "exclusiveMaximum": 90
         },
         "maxClimb": {
-          "description": "MaxClimb is the highest step, such as a stair's riser, the agent walks up or down; 0 uses DefaultAgentMaxClimb.",
+          "description": "MaxClimb is the highest step, such as a stair's riser, the agent walks up or down. Bake reads 0 as DefaultAgentMaxClimb; in a File, 0 means the agent steps up and down nothing, as a mesh baked without step-up does.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         }
       },
       "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "Area": {
+      "description": "Area names one navigation area ID of a File and gives its default traversal cost, so agents prefer some ground, such as roads, and avoid or never enter other ground, such as water or hazards.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "ID is the pathfind3d.NavArea polygons and links of this area carry; 0 is the default area.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "name": {
+          "description": "Name uniquely names the area, such as \"road\" or \"water\".",
+          "type": "string",
+          "minLength": 1
+        },
+        "cost": {
+          "description": "Cost multiplies the cost of travelling through the area, such as 0.25 for a road agents prefer or 4 for shallow water they avoid; 0 or omitted is 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "excluded": {
+          "description": "Excluded forbids agents from travelling through the area at all, such as a hazard.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
         "name"
       ],
       "additionalProperties": false
@@ -226,6 +265,18 @@
             "minimum": -9223372036854776000,
             "maximum": 9223372036854776000
           }
+        },
+        "area": {
+          "description": "Area is the polygon's navigation area ID, which File.Areas may name and give a cost; 0 is the default area.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "flags": {
+          "description": "Flags holds the polygon's pathfind3d.NavFlags bits; 0 is pathfind3d.NavFlagWalk.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
         },
         "detail": {
           "description": "Detail holds the extra vertices sampled on the polygon's edges and inside it where the ground is uneven.",

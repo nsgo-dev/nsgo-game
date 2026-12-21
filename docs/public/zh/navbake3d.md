@@ -83,6 +83,10 @@ settings:
   detailSampleDistance: 1.8
   detailSampleMaxError: 0.2
   layerMask: 4294967295
+areas:
+  - id: 1
+    name: road
+    cost: 0.25
 meshes:
   - agent:
       name: humanoid
@@ -97,6 +101,7 @@ meshes:
       - [4, 1, 0]
     polygons:
       - vertices: [0, 1, 2, 3]
+        area: 1
         detail:
           - [2, 0.75, 2]
         triangles:
@@ -110,9 +115,11 @@ meshes:
 | --- | --- |
 | `version` | Schema 版本，`1` |
 | `settings` | 烘焙这些网格时使用的 `Settings`，每个字段都会写出 |
-| `meshes[].agent` | 该网格对应的 `AgentType`，每个字段都会写出；名称唯一 |
+| `areas` | 可选的导航区域：唯一的 `id`（0 到 255，0 为默认区域）和 `name`，`cost` 为穿过该区域的代价倍数（0 或省略为 1），`excluded: true` 禁止进入 |
+| `meshes[].agent` | 该网格对应的 `AgentType`，每个字段都会写出；名称唯一。`radius` 为 0 表示网格烘焙时未做侵蚀，`maxClimb` 为 0 表示不能上下台阶；`height` 和 `maxSlope` 必须为正 |
 | `meshes[].vertices` | 多边形在世界空间中的拐角 `[x, y, z]`，由相邻多边形共享 |
 | `meshes[].polygons[].vertices` | 多边形各拐角在 `vertices` 中的索引，3 到 `maxVertsPerPoly` 个，沿多边形排列 |
+| `meshes[].polygons[].area`、`flags` | 可选的 `pathfind3d.NavArea` 区域 ID（0 为默认区域）和 `NavFlags` 标志位（0 即 `NavFlagWalk`） |
 | `meshes[].polygons[].detail` | 在地面起伏处于多边形的边上和内部采样得到的额外顶点 |
 | `meshes[].polygons[].triangles` | 覆盖该多边形的三角形，从上方看为逆时针；小于多边形顶点数的索引 `i` 指它的第 `i` 个拐角，索引 `n + i` 指 `detail[i]` |
 | `meshes[].links` | 可选的点对点离网连接（`id`、`start: [x, y, z]`、`end: [x, y, z]`、`radius`、`bidirectional`、`cost`、`area`、`flags`、`userData`），由 `Mesh.NavMesh` 自动注册到 `pathfind3d.NavMesh` |
@@ -136,7 +143,9 @@ nav := mesh.NavMesh()
 path, ok := nav.FindPath(start, goal)
 ```
 
-`Mesh.NavMesh` 将每个粗粒度凸 `Polygon` 转为 `NavMesh` 的一个可行走 `NavPoly` 并通过共享边连接，仅在表面非共面时将烘焙出的高度三角剖分作为 `pathfind3d.PolyDetail` 附加其上，使 A\* 图保持紧凑的同时，让 `HeightAt`、`GetPolyHeight`、`MoveAlongSurface` 与 `FindPath` 按精确烘焙高度沿坡道、台阶和地形行进并保持叠层分离。其 `VerticalTolerance` 取代理身高与可攀爬高度中的较大者，所以 `FindPolygon` 会把一个点吸附到其上方或下方该距离以内的表面上。如需运行时动态障碍物与区块流式加载，可调用 `Mesh.TiledNavMesh(tileSize)` 构建 `*pathfind3d.TiledNavMesh`，或调用 `navbake3d.BakeTile(g, settings, agent, coord, tileSize, origin)` 按 `world3d.ChunkCoord` 带边界外扩地独立体素烘焙单个 `*pathfind3d.NavTile`。
+`File.NavFilter` 返回文件 `areas` 描述的 `pathfind3d.NavFilter`，`File.NavMeshSet` 和 `File.TiledNavMeshSet` 把它设为集合的 `Filter`，因此 `NavMeshSet.FindPath` 以及 `NavMeshSet.NewAgent` 创建的未自带过滤器的代理会优先走代价 0.25 的道路，并且从不进入被排除的区域。只用单个网格时，把它传给 `NavAgentConfig.Filter` 或 `FindPathWithFilter`。
+
+`Mesh.NavMesh` 将每个粗粒度凸 `Polygon` 转为 `NavMesh` 中带有其区域和标志的一个 `NavPoly` 并通过共享边连接，仅在表面非共面时将烘焙出的高度三角剖分作为 `pathfind3d.PolyDetail` 附加其上，使 A\* 图保持紧凑的同时，让 `HeightAt`、`GetPolyHeight`、`MoveAlongSurface` 与 `FindPath` 按精确烘焙高度沿坡道、台阶和地形行进并保持叠层分离。其 `VerticalTolerance` 取代理身高与可攀爬高度中的较大者，所以 `FindPolygon` 会把一个点吸附到其上方或下方该距离以内的表面上。如需运行时动态障碍物与区块流式加载，可调用 `Mesh.TiledNavMesh(tileSize)` 构建 `*pathfind3d.TiledNavMesh`，或调用 `navbake3d.BakeTile(g, settings, agent, coord, tileSize, origin)` 按 `world3d.ChunkCoord` 带边界外扩地独立体素烘焙单个 `*pathfind3d.NavTile`。
 
 ## 调试绘制
 

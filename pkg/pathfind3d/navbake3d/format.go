@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"math"
 	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -29,6 +31,8 @@ type File struct {
 	Version int `yaml:"version" schema:"required"`
 	// Settings are the values the meshes were baked with, every field set.
 	Settings Settings `yaml:"settings"`
+	// Areas optionally name the navigation area IDs the meshes' polygons and links use and give each a default traversal cost; NavFilter builds the filter agents get from them.
+	Areas []Area `yaml:"areas,omitempty"`
 	// Meshes holds one mesh per agent type, in the order the agent types were baked.
 	Meshes []Mesh `yaml:"meshes,omitempty"`
 }
@@ -68,10 +72,26 @@ type OffMeshLink struct {
 	UserData string `yaml:"userData,omitempty"`
 }
 
+// Area names one navigation area ID of a File and gives its default traversal cost, so agents prefer some ground, such as roads, and avoid or never enter other ground, such as water or hazards.
+type Area struct {
+	// ID is the pathfind3d.NavArea polygons and links of this area carry; 0 is the default area.
+	ID pathfind3d.NavArea `yaml:"id" schema:"required"`
+	// Name uniquely names the area, such as "road" or "water".
+	Name string `yaml:"name" schema:"required,minLength=1"`
+	// Cost multiplies the cost of travelling through the area, such as 0.25 for a road agents prefer or 4 for shallow water they avoid; 0 or omitted is 1.
+	Cost float32 `yaml:"cost,omitempty" schema:"minimum=0"`
+	// Excluded forbids agents from travelling through the area at all, such as a hazard.
+	Excluded bool `yaml:"excluded,omitempty"`
+}
+
 // Polygon is one convex walkable polygon of a Mesh with its height detail.
 type Polygon struct {
 	// Vertices index Mesh.Vertices, from 3 to Settings.MaxVertsPerPoly of them, in order around the polygon.
 	Vertices []int `yaml:"vertices,flow"`
+	// Area is the polygon's navigation area ID, which File.Areas may name and give a cost; 0 is the default area.
+	Area pathfind3d.NavArea `yaml:"area,omitempty"`
+	// Flags holds the polygon's pathfind3d.NavFlags bits; 0 is pathfind3d.NavFlagWalk.
+	Flags uint32 `yaml:"flags,omitempty"`
 	// Detail holds the extra vertices sampled on the polygon's edges and inside it where the ground is uneven.
 	Detail []Point `yaml:"detail,omitempty"`
 	// Triangles cover the polygon, winding counter-clockwise seen from above. An index below len(Vertices) names that polygon vertex, and index len(Vertices)+i names Detail[i].
@@ -180,7 +200,7 @@ func finite32(v float32) bool {
 	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
 }
 
-// Validate checks that f conforms to the version 1 schema: positive settings, distinct valid agent types, finite coordinates, and polygons and triangles whose indices are in range.
+// Validate checks that f conforms to the version 1 schema: positive settings, areas with distinct IDs and names and non-negative costs, distinct valid agent types, finite coordinates, and polygons and triangles whose indices are in range.
 func Validate(f *File) error {
 	if f == nil {
 		return &loaderr.Error{Problem: "navbake3d: nil navigation mesh file", Fix: fixNavMeshDoc}
@@ -194,6 +214,9 @@ func Validate(f *File) error {
 		}
 	}
 	if err := f.Settings.validate("settings"); err != nil {
+		return err
+	}
+	if err := validateAreas(f.Areas); err != nil {
 		return err
 	}
 	seen := make(map[string]int, len(f.Meshes))
@@ -224,6 +247,46 @@ func Validate(f *File) error {
 		}
 	}
 	return nil
+}
+
+func validateAreas(areas []Area) error {
+	ids := make(map[pathfind3d.NavArea]int, len(areas))
+	names := make(map[string]int, len(areas))
+	for i, a := range areas {
+		at := loaderr.Path("areas", i)
+		if prev, dup := ids[a.ID]; dup {
+			return fieldError(at+".id", "navbake3d: area id %d is already named by areas[%d]", a.ID, prev)
+		}
+		ids[a.ID] = i
+		if a.Name == "" || strings.TrimSpace(a.Name) != a.Name || strings.IndexFunc(a.Name, unicode.IsControl) >= 0 {
+			return fieldError(at+".name", "navbake3d: area name %q must be non-empty without surrounding spaces or control characters", a.Name)
+		}
+		if prev, dup := names[a.Name]; dup {
+			return fieldError(at+".name", "navbake3d: area name %q is already used by areas[%d]", a.Name, prev)
+		}
+		names[a.Name] = i
+		if !nonNegative(a.Cost) {
+			return fieldError(at+".cost", "navbake3d: area %q cost %v must be a finite non-negative number", a.Name, a.Cost)
+		}
+	}
+	return nil
+}
+
+// NavFilter returns the query filter the areas of f describe: pathfind3d.DefaultNavFilter with each area's cost, and its excluded areas forbidden. An area f does not name costs 1. File.NavMeshSet and File.TiledNavMeshSet give it to the agents and paths of the sets they build.
+func (f *File) NavFilter() pathfind3d.NavFilter {
+	filter := pathfind3d.DefaultNavFilter()
+	if f == nil {
+		return filter
+	}
+	for _, a := range f.Areas {
+		if a.Excluded {
+			filter.ExcludeArea(a.ID)
+		}
+		if a.Cost != 0 {
+			filter.SetAreaCost(a.ID, float64(a.Cost))
+		}
+	}
+	return filter
 }
 
 func validateOffMeshLink(l *OffMeshLink, at string) error {
@@ -359,10 +422,11 @@ func (m *Mesh) polygonInputs() []pathfind3d.NavPolygonInput {
 				Triangles: tris,
 			}
 		}
+		// A zero Flags builds as pathfind3d.NavFlagWalk.
 		inputs = append(inputs, pathfind3d.NavPolygonInput{
 			Vertices: verts,
-			Area:     pathfind3d.NavAreaDefault,
-			Flags:    pathfind3d.NavFlagWalk,
+			Area:     p.Area,
+			Flags:    pathfind3d.NavFlags(p.Flags),
 			Detail:   detail,
 		})
 	}
@@ -405,13 +469,7 @@ func polygonNeedsDetail(verts []math3d.Vec3, p *Polygon) bool {
 	return false
 }
 
-// NavMesh builds the pathfind3d.NavMesh agents path find on from m: each coarse convex Polygon
-// becomes one walkable NavPoly linked across shared edges, carrying its baked height triangulation
-// as an attached pathfind3d.PolyDetail when non-planar so A* stays compact while HeightAt,
-// MoveAlongSurface, and FindPath follow ramps, stairs, and terrain at the exact baked heights and
-// keep stacked floors apart. Any OffMeshLinks stored in m.Links are registered via AddOffMeshLink.
-// The bake already decided what is walkable, so no polygon is dropped for its slope. m must be valid,
-// as Parse and Bake return it.
+// NavMesh builds the pathfind3d.NavMesh agents path find on from m: each coarse convex Polygon becomes one NavPoly with the polygon's area and flags, linked across shared edges, carrying its baked height triangulation as an attached pathfind3d.PolyDetail when non-planar so A* stays compact while HeightAt, MoveAlongSurface, and FindPath follow ramps, stairs, and terrain at the exact baked heights and keep stacked floors apart. Any OffMeshLinks stored in m.Links are registered via AddOffMeshLink. The bake already decided what is walkable, so no polygon is dropped for its slope. m must be valid, as Parse and Bake return it.
 func (m *Mesh) NavMesh() *pathfind3d.NavMesh {
 	nm := pathfind3d.BuildNavMeshWithAreas(m.polygonInputs(), math.Pi/2)
 	if m != nil {
