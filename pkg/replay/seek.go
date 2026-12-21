@@ -97,6 +97,7 @@ func (p *SeekablePlayer[S]) Seek(target int) error {
 	kf := p.nearestKeyframe(target)
 	if target < cur || kf.step > cur {
 		if err := p.sim.Restore(kf.simSnap); err != nil {
+			p.lastSeekSteps = 0
 			return fmt.Errorf("replay: restore keyframe at step %d: %w", kf.step, err)
 		}
 		p.player.restore(kf.playerSnap)
@@ -104,11 +105,14 @@ func (p *SeekablePlayer[S]) Seek(target int) error {
 
 	steps := 0
 	for p.player.StepIndex() < target {
-		if err := p.advanceOne(); err != nil {
+		stepped, err := p.advanceOne()
+		if stepped {
+			steps++
+		}
+		if err != nil {
 			p.lastSeekSteps = steps
 			return err
 		}
-		steps++
 	}
 	p.lastSeekSteps = steps
 	return nil
@@ -119,7 +123,8 @@ func (p *SeekablePlayer[S]) Step() error {
 	if p.Done() {
 		return nil
 	}
-	return p.advanceOne()
+	_, err := p.advanceOne()
+	return err
 }
 
 // Reset restores the simulation and input player to step 0 using the initial keyframe.
@@ -151,18 +156,18 @@ func (p *SeekablePlayer[S]) KeyframeCount() int { return len(p.keyframes) }
 // LastSeekSteps returns the number of simulation steps executed during the most recent Seek call.
 func (p *SeekablePlayer[S]) LastSeekSteps() int { return p.lastSeekSteps }
 
-func (p *SeekablePlayer[S]) advanceOne() error {
+func (p *SeekablePlayer[S]) advanceOne() (bool, error) {
 	want := p.player.StepIndex() + 1
 	p.sim.Step(p.dt)
 	if got := p.player.StepIndex(); got != want {
-		return fmt.Errorf("replay: simulation stepped ActionSource to %d, want %d", got, want)
+		return true, fmt.Errorf("replay: simulation stepped ActionSource to %d, want %d", got, want)
 	}
 	if want%p.interval == 0 {
 		if err := p.captureKeyframe(want); err != nil {
-			return fmt.Errorf("replay: capture keyframe at step %d: %w", want, err)
+			return true, fmt.Errorf("replay: capture keyframe at step %d: %w", want, err)
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func (p *SeekablePlayer[S]) nearestKeyframe(target int) keyframe[S] {
