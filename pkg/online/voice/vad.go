@@ -38,12 +38,14 @@ func resolveVADConfig(cfg VADConfig) VADConfig {
 	if !(cfg.ReleaseThreshold > 0) || cfg.ReleaseThreshold >= cfg.EnergyThreshold || math.IsNaN(float64(cfg.ReleaseThreshold)) {
 		cfg.ReleaseThreshold = cfg.EnergyThreshold * 0.7
 	}
-	if math.IsNaN(float64(cfg.MinZeroCrossRate)) || cfg.MinZeroCrossRate == 0 {
+	if math.IsNaN(float64(cfg.MinZeroCrossRate)) || math.IsInf(float64(cfg.MinZeroCrossRate), 0) || cfg.MinZeroCrossRate == 0 {
 		cfg.MinZeroCrossRate = 0.002
 	} else if cfg.MinZeroCrossRate < 0 {
 		cfg.MinZeroCrossRate = 0
+	} else if cfg.MinZeroCrossRate > 1 {
+		cfg.MinZeroCrossRate = 1
 	}
-	if math.IsNaN(float64(cfg.MaxZeroCrossRate)) || cfg.MaxZeroCrossRate <= 0 {
+	if math.IsNaN(float64(cfg.MaxZeroCrossRate)) || math.IsInf(float64(cfg.MaxZeroCrossRate), 0) || cfg.MaxZeroCrossRate <= 0 {
 		cfg.MaxZeroCrossRate = 0.45
 	} else if cfg.MaxZeroCrossRate > 1 {
 		cfg.MaxZeroCrossRate = 1

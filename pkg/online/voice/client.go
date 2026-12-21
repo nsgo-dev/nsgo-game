@@ -11,6 +11,10 @@ import (
 	"github.com/nsgo-dev/nsgo/audio"
 )
 
+// DefaultMaxPeers is the default upper bound on distinct remote peers tracked by a Client
+// to prevent unbounded memory growth from forged or spoofed speaker IDs.
+const DefaultMaxPeers = 128
+
 // EventKind identifies a speaking-state notification emitted by Client.
 type EventKind uint8
 
@@ -61,7 +65,9 @@ type ClientConfig struct {
 	// or a direct transport).
 	Transport netplay.Transport
 	// ServerPeer is the destination PeerID for outgoing voice datagrams (such as the relay server's
-	// PeerID). When 0, packets are sent to netplay.PeerBroadcast (suitable for direct P2P or 2-peer loopback).
+	// PeerID). When non-zero, PollRecv also drops datagrams whose transport sender does not match
+	// ServerPeer. When 0, packets are sent to netplay.PeerBroadcast and accepted from any peer
+	// (suitable for direct P2P or 2-peer loopback).
 	ServerPeer netplay.PeerID
 	// Capture is the optional local microphone CaptureSource. Leave nil for receive-only clients.
 	Capture CaptureSource
@@ -84,8 +90,11 @@ type ClientConfig struct {
 	Jitter JitterConfig
 	// SpatialMode controls how remote peer voices are spatialized in pkg/sound (default SpatialAuto).
 	SpatialMode SpatialMode
-	// Now provides a deterministic monotonic clock for jitter buffer arrival timestamps.
-	// When nil, time.Since(start) is used.
+	// MaxPeers caps the number of simultaneous remote speakers tracked by Client
+	// (defaults to DefaultMaxPeers, 128, when <= 0).
+	MaxPeers int
+	// Now provides a deterministic monotonic clock for jitter buffer arrival timestamps and
+	// Update() stream pumping. When nil, time.Since(start) is used.
 	Now func() time.Duration
 	// SpeakingHoldFrames is the number of consecutive silent playout frames after voice audio
 	// before EventSpeakingStop is emitted (default 4).
@@ -107,6 +116,7 @@ const clientEventRingSize = 64
 
 type remotePeer struct {
 	id          netplay.PeerID
+	removed     bool
 	jitter      *JitterBuffer
 	lastChannel ChannelKind
 	codecRate   int
@@ -129,6 +139,8 @@ type remotePeer struct {
 	endOfTalkSeen bool
 
 	// Direct SoftwareMixer rendering state (pre-allocated for 0-alloc MixInto).
+	// frameBuf holds FrameSamples+1 samples: index 0 carries the previous frame's final sample
+	// so linear interpolation across 20 ms boundaries is continuous.
 	voice         *sound.SoftwareVoice
 	voiceRate     int
 	voiceChannels int
@@ -143,7 +155,7 @@ type remotePeer struct {
 	effect     *sound.Effect
 	pb2D       *sound.Playback2D
 	pb3D       *sound.Playback3D
-	pbPlain    bool
+	pbNone     *sound.Playback2D
 	streamMode SpatialMode
 }
 
@@ -172,18 +184,25 @@ type Client struct {
 	noiseGate    *NoiseGate
 	localActive  bool
 
-	jitterCfg    JitterConfig
-	spatialMode  SpatialMode
-	listener2D   sound.Listener2D
-	listener3D   sound.Listener3D
-	acoustics    *sound.AcousticEngine
-	speakingHold int
-	now          func() time.Duration
-	startTime    time.Time
-	onEvent      func(Event)
+	jitterCfg     JitterConfig
+	spatialMode   SpatialMode
+	maxPeers      int
+	hasListener2D bool
+	listener2D    sound.Listener2D
+	hasListener3D bool
+	listener3D    sound.Listener3D
+	acoustics     *sound.AcousticEngine
+	speakingHold  int
+	now           func() time.Duration
+	startTime     time.Time
+	onEvent       func(Event)
 
-	// Pre-allocated capture & packetization buffers.
+	// Pre-allocated capture, resampling, and packetization buffers.
 	capRawBuf     []float32
+	capInBuf      []float32
+	capInLen      int
+	capPhase      float64
+	capInRate     int
 	capMonoBuf    []float32
 	capFill       int
 	encodePayload []byte
@@ -193,13 +212,18 @@ type Client struct {
 	txTimestamp   uint32
 
 	// Remote peers keyed by PeerID plus sorted slice for deterministic zero-alloc iteration.
-	peers    map[netplay.PeerID]*remotePeer
-	peerList []*remotePeer
+	peers          map[netplay.PeerID]*remotePeer
+	peerList       []*remotePeer
+	iterDepth      int
+	pendingRemoves []netplay.PeerID
 
 	// Attached sound.Mixer (optional, for live StreamEffect + Playback2D/Playback3D).
 	attachedMixer *sound.Mixer
 	attachedGroup string
 	pumpBuf       []float32
+	pumpClockInit bool
+	lastPumpTime  time.Duration
+	pumpAccum     time.Duration
 
 	// Bounded speaking event ring.
 	events    [clientEventRingSize]Event
@@ -243,6 +267,10 @@ func NewClient(cfg ClientConfig) *Client {
 	if !ch.Valid() {
 		ch = ChannelGlobal
 	}
+	maxPeers := cfg.MaxPeers
+	if maxPeers <= 0 {
+		maxPeers = DefaultMaxPeers
+	}
 
 	c := &Client{
 		tx:            cfg.Transport,
@@ -257,11 +285,13 @@ func NewClient(cfg ClientConfig) *Client {
 		noiseGate:     NewNoiseGate(gateCfg),
 		jitterCfg:     jCfg,
 		spatialMode:   cfg.SpatialMode,
+		maxPeers:      maxPeers,
 		speakingHold:  hold,
 		now:           cfg.Now,
 		startTime:     time.Now(),
 		onEvent:       cfg.OnEvent,
-		capRawBuf:     make([]float32, fs*2),
+		capRawBuf:     make([]float32, fs*6),
+		capInBuf:      make([]float32, fs*4),
 		capMonoBuf:    make([]float32, fs),
 		encodePayload: make([]byte, MaxPacketPayloadBytes),
 		wireBuf:       make([]byte, PacketHeaderSize+MaxPacketPayloadBytes),
@@ -297,6 +327,9 @@ func (c *Client) SetCapture(src CaptureSource) {
 	}
 	c.capture = src
 	c.capFill = 0
+	c.capInLen = 0
+	c.capPhase = 0
+	c.capInRate = 0
 }
 
 // SetMuted mutes or unmutes local microphone transmission.
@@ -385,6 +418,7 @@ func (c *Client) SetListener2D(l sound.Listener2D) {
 	if c == nil {
 		return
 	}
+	c.hasListener2D = true
 	c.listener2D = l
 	if c.attachedMixer != nil {
 		c.attachedMixer.SetListener2D(l)
@@ -410,6 +444,7 @@ func (c *Client) SetListener3D(l sound.Listener3D) {
 	if c == nil {
 		return
 	}
+	c.hasListener3D = true
 	c.listener3D = l
 	if c.attachedMixer != nil {
 		c.attachedMixer.SetListener3D(l)
@@ -464,7 +499,7 @@ func (c *Client) ensurePeer(id netplay.PeerID) *remotePeer {
 		gain:          1,
 		acousticDirty: true,
 		acousticCache: sound.AcousticState{DirectGain: 1, WetSendGain: 1},
-		frameBuf:      make([]float32, c.jitterCfg.FrameSamples),
+		frameBuf:      make([]float32, c.jitterCfg.FrameSamples+1),
 	}
 	c.peers[id] = p
 	c.peerList = append(c.peerList, p)
@@ -481,24 +516,45 @@ func (c *Client) ensurePeer(id netplay.PeerID) *remotePeer {
 }
 
 // RemovePeer drops all jitter buffer, spatial, and playback resources for peer.
+// Safe to call re-entrantly from an OnEvent callback.
 func (c *Client) RemovePeer(peer netplay.PeerID) {
 	if c == nil {
 		return
 	}
 	p := c.peers[peer]
-	if p == nil {
+	if p == nil || p.removed {
 		return
 	}
+	p.removed = true
 	if p.speaking {
 		p.speaking = false
 		c.emitEvent(Event{Kind: EventSpeakingStop, Peer: peer, Channel: p.lastChannel})
 	}
 	c.stopPeerAttached(p)
+	if c.iterDepth > 0 {
+		c.pendingRemoves = append(c.pendingRemoves, peer)
+		return
+	}
+	c.deletePeerNow(peer)
+}
+
+func (c *Client) deletePeerNow(peer netplay.PeerID) {
 	delete(c.peers, peer)
 	idx := slices.IndexFunc(c.peerList, func(r *remotePeer) bool { return r.id == peer })
 	if idx >= 0 {
 		c.peerList = slices.Delete(c.peerList, idx, idx+1)
 	}
+}
+
+func (c *Client) finishPeerIter() {
+	c.iterDepth--
+	if c.iterDepth > 0 || len(c.pendingRemoves) == 0 {
+		return
+	}
+	for _, id := range c.pendingRemoves {
+		c.deletePeerNow(id)
+	}
+	c.pendingRemoves = c.pendingRemoves[:0]
 }
 
 // SetPeerMuted locally mutes or unmutes a specific remote peer.
@@ -626,7 +682,7 @@ func (c *Client) IsSpeaking(peer netplay.PeerID) bool {
 	if c == nil {
 		return false
 	}
-	if p := c.peers[peer]; p != nil {
+	if p := c.peers[peer]; p != nil && !p.removed {
 		return p.speaking
 	}
 	return false
@@ -642,7 +698,7 @@ func (c *Client) PeerJitterStats(peer netplay.PeerID) (JitterStats, bool) {
 	if c == nil {
 		return JitterStats{}, false
 	}
-	if p := c.peers[peer]; p != nil {
+	if p := c.peers[peer]; p != nil && !p.removed {
 		return p.jitter.Stats(), true
 	}
 	return JitterStats{}, false
@@ -684,7 +740,7 @@ func (c *Client) emitEvent(ev Event) {
 
 // AttachMixer attaches a real-time sound.Mixer (with EnableSoftwareOutput active) so Client
 // feeds each remote peer's decoded audio into a live sound.PCMStream backed by Playback2D,
-// Playback3D, or non-spatial StreamEffect playback in group. Passing nil detaches.
+// Playback3D, or centered StreamEffect playback in group. Passing nil detaches.
 func (c *Client) AttachMixer(mixer *sound.Mixer, group string) {
 	if c == nil {
 		return
@@ -697,8 +753,18 @@ func (c *Client) AttachMixer(mixer *sound.Mixer, group string) {
 		group = "voice"
 	}
 	c.attachedGroup = group
-	if mixer != nil && c.acoustics != nil {
-		mixer.SetAcoustics(c.acoustics)
+	c.pumpClockInit = false
+	c.pumpAccum = 0
+	if mixer != nil {
+		if c.hasListener2D {
+			mixer.SetListener2D(c.listener2D)
+		}
+		if c.hasListener3D {
+			mixer.SetListener3D(c.listener3D)
+		}
+		if c.acoustics != nil {
+			mixer.SetAcoustics(c.acoustics)
+		}
 	}
 }
 
@@ -707,7 +773,7 @@ func (c *Client) PeerPlayback2D(peer netplay.PeerID) *sound.Playback2D {
 	if c == nil {
 		return nil
 	}
-	if p := c.peers[peer]; p != nil {
+	if p := c.peers[peer]; p != nil && !p.removed {
 		return p.pb2D
 	}
 	return nil
@@ -718,7 +784,7 @@ func (c *Client) PeerPlayback3D(peer netplay.PeerID) *sound.Playback3D {
 	if c == nil {
 		return nil
 	}
-	if p := c.peers[peer]; p != nil {
+	if p := c.peers[peer]; p != nil && !p.removed {
 		return p.pb3D
 	}
 	return nil
@@ -734,7 +800,7 @@ func (c *Client) Close() {
 	}
 }
 
-func (c *Client) stopPeerAttached(p *remotePeer) {
+func (c *Client) stopPeerPlaybackOnly(p *remotePeer) {
 	if p.pb2D != nil {
 		p.pb2D.Stop()
 		p.pb2D = nil
@@ -743,6 +809,14 @@ func (c *Client) stopPeerAttached(p *remotePeer) {
 		p.pb3D.Stop()
 		p.pb3D = nil
 	}
+	if p.pbNone != nil {
+		p.pbNone.Stop()
+		p.pbNone = nil
+	}
+}
+
+func (c *Client) stopPeerAttached(p *remotePeer) {
+	c.stopPeerPlaybackOnly(p)
 	if p.effect != nil {
 		p.effect.Close()
 		p.effect = nil
@@ -751,7 +825,6 @@ func (c *Client) stopPeerAttached(p *remotePeer) {
 		p.stream.Close()
 		p.stream = nil
 	}
-	p.pbPlain = false
 }
 
 func (c *Client) effectivePeerSpatialMode(p *remotePeer) SpatialMode {
@@ -768,31 +841,52 @@ func (c *Client) effectivePeerSpatialMode(p *remotePeer) SpatialMode {
 	}
 }
 
-func (c *Client) ensurePeerAttached(p *remotePeer) {
+func (c *Client) peerAttachedPlaying(p *remotePeer, mode SpatialMode) bool {
+	switch mode {
+	case Spatial2D:
+		return p.pb2D != nil && !p.pb2D.Ended()
+	case Spatial3D:
+		return p.pb3D != nil && !p.pb3D.Ended()
+	default:
+		return p.pbNone != nil && !p.pbNone.Ended()
+	}
+}
+
+// ensurePeerAttached starts or maintains a live StreamEffect playback for p without
+// reallocating p.stream when the mixer is temporarily paused/silenced or refuses admission.
+// Playback voices always start at Volume: 1 so p.gain is applied exactly once in PumpStreams.
+func (c *Client) ensurePeerAttached(p *remotePeer) bool {
 	if c.attachedMixer == nil || !c.attachedMixer.SoftwareOutputEnabled() {
-		return
+		return false
 	}
-	mode := c.effectivePeerSpatialMode(p)
-	if p.stream != nil && p.streamMode == mode {
-		if (mode == Spatial2D && p.pb2D != nil && !p.pb2D.Ended()) ||
-			(mode == Spatial3D && p.pb3D != nil && !p.pb3D.Ended()) ||
-			(mode == SpatialNone && p.pbPlain) {
-			return
-		}
-	}
-	c.stopPeerAttached(p)
-
-	capFrames := max(p.codecRate/2, c.jitterCfg.FrameSamples*8)
-	p.stream = sound.NewPCMStream(p.codecRate, 1, capFrames)
-	p.effect = c.attachedMixer.StreamEffect(p.stream, c.attachedGroup, 1)
-	p.streamMode = mode
-
-	vol := p.gain
 	if c.deafened || p.muted {
-		vol = 0
+		if p.stream != nil {
+			c.stopPeerAttached(p)
+		}
+		return false
 	}
-	v := audio.Voice{Volume: vol, Muted: vol <= 0}
 
+	mode := c.effectivePeerSpatialMode(p)
+	rate := p.codecRate
+	if rate <= 0 {
+		rate = c.jitterCfg.SampleRate
+	}
+
+	// Recreate the PCMStream only when absent, closed, or the peer's codec sample rate changed.
+	if p.stream == nil || p.stream.Closed() || p.stream.SampleRate() != rate {
+		c.stopPeerAttached(p)
+		capFrames := max(rate/2, c.jitterCfg.FrameSamples*8)
+		p.stream = sound.NewPCMStream(rate, 1, capFrames)
+		p.effect = c.attachedMixer.StreamEffect(p.stream, c.attachedGroup, 1)
+	} else if p.streamMode == mode && c.peerAttachedPlaying(p, mode) {
+		return true
+	} else {
+		// Spatial mode switched or previous voice was stolen/ended: stop old handle and reuse p.stream.
+		c.stopPeerPlaybackOnly(p)
+	}
+
+	p.streamMode = mode
+	v := audio.Voice{Volume: 1}
 	switch mode {
 	case Spatial2D:
 		opts := p.opts2D
@@ -802,15 +896,22 @@ func (c *Client) ensurePeerAttached(p *remotePeer) {
 	case Spatial3D:
 		p.pb3D = p.effect.Play3D(p.pos3D, v, p.opts3D)
 	default:
-		p.pbPlain = p.effect.Play(v)
+		// Zero Listener2D plays centered at unity gain while giving a tracked playback handle
+		// whose Ended() reports steals or pauses for automatic recovery.
+		p.pbNone = p.effect.Play2D(sound.Listener2D{}, math2d.Vec2{}, v)
 	}
+	return c.peerAttachedPlaying(p, mode)
 }
 
 func (c *Client) syncPeerAttached(p *remotePeer) {
-	if c.attachedMixer == nil || p.stream == nil {
+	if c.attachedMixer == nil {
 		return
 	}
-	// If muted/deafened or gain changed, recreate/update the live voice cleanly.
+	if c.deafened || p.muted {
+		// Immediately stop attached playback so already-buffered stream samples fall silent at once.
+		c.stopPeerAttached(p)
+		return
+	}
 	if p.pb2D != nil {
 		p.pb2D.SetPosition(p.pos2D)
 		p.pb2D.SetOcclusion(p.occ2D, p.occCutoff2D)
@@ -829,26 +930,50 @@ func (c *Client) syncAttachedVolumes() {
 	}
 }
 
-// StepCapture drains all complete speech frames available from CaptureSource, applies the
-// optional noise gate, mute/deafen/PTT/VAD gating, encodes each active frame, and transmits
-// it over Transport on netplay.ChannelUnreliable. Returns the number of packets sent.
+// StepCapture drains all complete speech frames available from CaptureSource (resampling from
+// CaptureSource.SampleRate() to Codec.SampleRate() when they differ), applies the optional
+// noise gate, mute/deafen/PTT/VAD gating, encodes each active frame, and transmits it over
+// Transport on netplay.ChannelUnreliable. Returns the number of audio packets sent.
 // Steady-state calls perform zero heap allocations.
 func (c *Client) StepCapture() int {
-	if c == nil || c.capture == nil || c.tx == nil || c.codec == nil {
+	if c == nil || c.tx == nil || c.codec == nil {
+		return 0
+	}
+
+	// Emit FlagEndOfTalk promptly when muted, deafened, or PTT released even if capture is idle.
+	canTransmit := !c.muted && !c.deafened && (!c.pttEnabled || c.pttActive)
+	if !canTransmit && c.localActive {
+		c.sendEndOfTalk()
+		c.localActive = false
+	}
+
+	if c.capture == nil {
 		return 0
 	}
 	ch := c.capture.Channels()
 	if ch <= 0 {
 		ch = 1
 	}
+	outSR := c.codec.SampleRate()
+	inSR := c.capture.SampleRate()
+	if inSR <= 0 {
+		inSR = outSR
+	}
 	fs := c.codec.FrameSamples()
 	if len(c.capMonoBuf) < fs {
 		c.capMonoBuf = make([]float32, fs)
 	}
+
+	if inSR == outSR {
+		return c.stepCaptureDirect(ch, fs)
+	}
+	return c.stepCaptureResampled(ch, inSR, outSR, fs)
+}
+
+func (c *Client) stepCaptureDirect(ch, fs int) int {
 	if len(c.capRawBuf) < fs*ch {
 		c.capRawBuf = make([]float32, fs*ch)
 	}
-
 	sent := 0
 	for {
 		need := fs - c.capFill
@@ -864,85 +989,158 @@ func (c *Client) StepCapture() int {
 		if readFrames > need {
 			readFrames = need
 		}
-		// Downmix interleaved capture samples to mono into capMonoBuf.
-		if ch == 1 {
-			copy(c.capMonoBuf[c.capFill:c.capFill+readFrames], rawDst[:readFrames])
-		} else {
-			invCh := float32(1.0) / float32(ch)
-			for f := range readFrames {
-				var sum float32
-				base := f * ch
-				for k := range ch {
-					sum += rawDst[base+k]
-				}
-				c.capMonoBuf[c.capFill+f] = sum * invCh
-			}
-		}
+		downmixToMono(c.capMonoBuf[c.capFill:c.capFill+readFrames], rawDst, readFrames, ch)
 		c.capFill += readFrames
 		if c.capFill < fs {
 			break
 		}
 		c.capFill = 0
+		sent += c.processCaptureFrame(c.capMonoBuf[:fs])
+	}
+	return sent
+}
 
-		frame := c.capMonoBuf[:fs]
-		c.txTimestamp += uint32(fs)
+func (c *Client) stepCaptureResampled(ch, inSR, outSR, fs int) int {
+	if c.capInRate != inSR {
+		c.capInRate = inSR
+		c.capInLen = 0
+		c.capPhase = 0
+	}
+	step := float64(inSR) / float64(outSR)
+	chunkFrames := max(fs, int(math.Ceil(float64(fs)*step))+2)
+	if len(c.capRawBuf) < chunkFrames*ch {
+		c.capRawBuf = make([]float32, chunkFrames*ch)
+	}
+	if len(c.capInBuf) < chunkFrames+4 {
+		grown := make([]float32, chunkFrames+4)
+		copy(grown, c.capInBuf[:c.capInLen])
+		c.capInBuf = grown
+	}
 
-		// Local mute or deafen suppresses transmission completely.
-		if c.muted || c.deafened {
-			if c.localActive {
-				c.sendEndOfTalk()
-				c.localActive = false
+	sent := 0
+	for {
+		availSpace := len(c.capInBuf) - c.capInLen
+		readMax := min(chunkFrames, availSpace)
+		if readMax <= 0 {
+			break
+		}
+		rawDst := c.capRawBuf[:readMax*ch]
+		readFrames, err := c.capture.Read(rawDst)
+		if err != nil || readFrames <= 0 {
+			break
+		}
+		if readFrames > readMax {
+			readFrames = readMax
+		}
+		downmixToMono(c.capInBuf[c.capInLen:c.capInLen+readFrames], rawDst, readFrames, ch)
+		c.capInLen += readFrames
+
+		for int(c.capPhase)+1 < c.capInLen {
+			i0 := int(c.capPhase)
+			frac := c.capPhase - float64(i0)
+			s0 := float64(c.capInBuf[i0])
+			s1 := float64(c.capInBuf[i0+1])
+			c.capMonoBuf[c.capFill] = float32(s0*(1.0-frac) + s1*frac)
+			c.capFill++
+			c.capPhase += step
+			if c.capFill == fs {
+				c.capFill = 0
+				sent += c.processCaptureFrame(c.capMonoBuf[:fs])
 			}
-			continue
 		}
 
-		if c.useNoiseGate {
-			c.noiseGate.Process(frame)
-		}
-
-		var transmit bool
-		if c.pttEnabled {
-			transmit = c.pttActive
-		} else if c.disableVAD {
-			transmit = true
-		} else {
-			transmit = c.vad.Process(frame)
-		}
-
-		if !transmit {
-			if c.localActive {
-				c.sendEndOfTalk()
-				c.localActive = false
+		drop := int(c.capPhase)
+		if drop > 0 {
+			if drop >= c.capInLen {
+				c.capPhase -= float64(c.capInLen)
+				c.capInLen = 0
+			} else {
+				rem := copy(c.capInBuf, c.capInBuf[drop:c.capInLen])
+				c.capInLen = rem
+				c.capPhase -= float64(drop)
 			}
-			continue
 		}
-
-		c.localActive = true
-		nPayload, err := c.codec.Encode(c.encodePayload, frame)
-		if err != nil {
-			continue
-		}
-		pkt := Packet{
-			Version:   PacketVersion,
-			Codec:     c.codec.ID(),
-			Channel:   c.channel,
-			Speaker:   c.tx.LocalID(),
-			Sequence:  c.txSeq,
-			Timestamp: c.txTimestamp,
-			GroupID:   c.groupID,
-			Payload:   c.encodePayload[:nPayload],
-		}
-		nWire, err := EncodePacket(c.wireBuf, pkt)
-		if err != nil {
-			continue
-		}
-		c.txSeq++
-		if err := c.tx.Send(c.serverPeer, netplay.ChannelUnreliable, c.wireBuf[:nWire]); err == nil {
-			c.stats.PacketsSent++
-			sent++
+		if readFrames < readMax {
+			break
 		}
 	}
 	return sent
+}
+
+func downmixToMono(dst, raw []float32, frames, ch int) {
+	if ch == 1 {
+		copy(dst[:frames], raw[:frames])
+		return
+	}
+	invCh := float32(1.0) / float32(ch)
+	for f := range frames {
+		var sum float32
+		base := f * ch
+		for k := range ch {
+			sum += raw[base+k]
+		}
+		dst[f] = sum * invCh
+	}
+}
+
+func (c *Client) processCaptureFrame(frame []float32) int {
+	c.txTimestamp += uint32(len(frame))
+
+	// Local mute or deafen suppresses transmission completely.
+	if c.muted || c.deafened {
+		if c.localActive {
+			c.sendEndOfTalk()
+			c.localActive = false
+		}
+		return 0
+	}
+
+	if c.useNoiseGate {
+		c.noiseGate.Process(frame)
+	}
+
+	var transmit bool
+	if c.pttEnabled {
+		transmit = c.pttActive
+	} else if c.disableVAD {
+		transmit = true
+	} else {
+		transmit = c.vad.Process(frame)
+	}
+
+	if !transmit {
+		if c.localActive {
+			c.sendEndOfTalk()
+			c.localActive = false
+		}
+		return 0
+	}
+
+	c.localActive = true
+	nPayload, err := c.codec.Encode(c.encodePayload, frame)
+	if err != nil {
+		return 0
+	}
+	pkt := Packet{
+		Version:   PacketVersion,
+		Codec:     c.codec.ID(),
+		Channel:   c.channel,
+		Speaker:   c.tx.LocalID(),
+		Sequence:  c.txSeq,
+		Timestamp: c.txTimestamp,
+		GroupID:   c.groupID,
+		Payload:   c.encodePayload[:nPayload],
+	}
+	nWire, err := EncodePacket(c.wireBuf, pkt)
+	if err != nil {
+		return 0
+	}
+	c.txSeq++
+	if err := c.tx.Send(c.serverPeer, netplay.ChannelUnreliable, c.wireBuf[:nWire]); err == nil {
+		c.stats.PacketsSent++
+		return 1
+	}
+	return 0
 }
 
 func (c *Client) sendEndOfTalk() {
@@ -966,9 +1164,10 @@ func (c *Client) sendEndOfTalk() {
 	}
 }
 
-// PollRecv drains all waiting voice datagrams from Transport, decodes them into per-peer
-// jitter buffers, and returns the number of valid packets processed.
-// Steady-state calls perform zero heap allocations once remote peers have been registered.
+// PollRecv drains all waiting voice datagrams from Transport, validates source/codec/payload
+// before creating peer state, decodes into bounded per-peer jitter buffers, and returns the
+// number of valid packets accepted. Steady-state calls perform zero heap allocations once
+// remote peers have been registered.
 func (c *Client) PollRecv() int {
 	if c == nil || c.tx == nil {
 		return 0
@@ -981,6 +1180,10 @@ func (c *Client) PollRecv() int {
 		raw, ok := c.tx.Recv()
 		if !ok {
 			break
+		}
+		if c.serverPeer != 0 && raw.From != 0 && raw.From != c.serverPeer {
+			c.stats.PacketsDropped++
+			continue
 		}
 		pkt, err := DecodePacket(raw.Payload)
 		if err != nil {
@@ -996,25 +1199,41 @@ func (c *Client) PollRecv() int {
 		}
 		c.stats.PacketsReceived++
 
-		peer := c.ensurePeer(speaker)
-		peer.lastChannel = pkt.Channel
-
+		// Empty FlagEndOfTalk packets never allocate new peer state.
 		if pkt.Flags&FlagEndOfTalk != 0 && len(pkt.Payload) == 0 {
-			peer.endOfTalkSeen = true
-			accepted++
+			if peer := c.peers[speaker]; peer != nil && !peer.removed {
+				peer.lastChannel = pkt.Channel
+				peer.endOfTalkSeen = true
+				peer.jitter.MarkEndOfTalk(pkt.Sequence)
+				accepted++
+			}
 			continue
 		}
 
+		// Validate codec and decode payload BEFORE allocating per-peer state.
 		codec := c.codecs[pkt.Codec]
 		if codec == nil {
 			c.stats.DecodeErrors++
 			continue
 		}
 		nSamples, err := codec.Decode(c.decodeBuf, pkt.Payload)
-		if err != nil || nSamples != peer.jitter.cfg.FrameSamples {
+		if err != nil || nSamples != c.jitterCfg.FrameSamples {
 			c.stats.DecodeErrors++
 			continue
 		}
+
+		peer := c.peers[speaker]
+		if peer == nil {
+			if len(c.peers) >= c.maxPeers {
+				c.stats.PacketsDropped++
+				continue
+			}
+			peer = c.ensurePeer(speaker)
+		} else if peer.removed {
+			c.stats.PacketsDropped++
+			continue
+		}
+		peer.lastChannel = pkt.Channel
 		peer.codecRate = codec.SampleRate()
 		peer.endOfTalkSeen = false
 		res := peer.jitter.Push(pkt.Sequence, pkt.Timestamp, now, c.decodeBuf[:nSamples])
@@ -1034,18 +1253,29 @@ func (c *Client) PumpStreams() int {
 		return 0
 	}
 	pumped := 0
-	for _, p := range c.peerList {
-		c.ensurePeerAttached(p)
-		if p.stream == nil {
+	c.iterDepth++
+	for i := 0; i < len(c.peerList); i++ {
+		p := c.peerList[i]
+		if p.removed {
 			continue
 		}
 		kind := p.jitter.Pop(c.pumpBuf)
 		c.updateSpeaking(p, kind)
+		if p.removed {
+			continue
+		}
 		if c.deafened || p.muted {
-			clear(c.pumpBuf)
-		} else if p.gain != 1 {
-			for i := range c.pumpBuf {
-				c.pumpBuf[i] *= p.gain
+			if p.stream != nil {
+				c.stopPeerAttached(p)
+			}
+			continue
+		}
+		if !c.ensurePeerAttached(p) || p.stream == nil {
+			continue
+		}
+		if p.gain != 1 {
+			for k := range c.pumpBuf {
+				c.pumpBuf[k] *= p.gain
 			}
 		}
 		if kind != PopSilence || p.stream.BufferedFrames() > 0 {
@@ -1053,11 +1283,13 @@ func (c *Client) PumpStreams() int {
 			pumped++
 		}
 	}
+	c.finishPeerIter()
 	return pumped
 }
 
 // Update runs StepCapture, PollRecv, and (when a sound.Mixer is attached via AttachMixer)
-// PumpStreams, returning the number of voice packets sent and received.
+// clock-paced PumpStreams so game loops running at any tick rate (30/60/120 Hz) drain the
+// jitter buffer at the codec's real-time frame cadence. Returns packets sent and received.
 func (c *Client) Update() (sent, received int) {
 	if c == nil {
 		return 0, 0
@@ -1065,7 +1297,29 @@ func (c *Client) Update() (sent, received int) {
 	sent = c.StepCapture()
 	received = c.PollRecv()
 	if c.attachedMixer != nil {
-		c.PumpStreams()
+		now := c.currentTime()
+		frameDur := time.Duration(int64(c.jitterCfg.FrameSamples) * int64(time.Second) / int64(c.jitterCfg.SampleRate))
+		if frameDur <= 0 {
+			frameDur = 20 * time.Millisecond
+		}
+		if !c.pumpClockInit {
+			c.pumpClockInit = true
+			c.lastPumpTime = now
+			c.PumpStreams()
+		} else {
+			dt := now - c.lastPumpTime
+			c.lastPumpTime = now
+			if dt < 0 {
+				dt = 0
+			} else if maxDT := frameDur * 4; dt > maxDT {
+				dt = maxDT
+			}
+			c.pumpAccum += dt
+			for c.pumpAccum >= frameDur {
+				c.pumpAccum -= frameDur
+				c.PumpStreams()
+			}
+		}
 	}
 	return sent, received
 }
@@ -1088,7 +1342,12 @@ func (c *Client) MixInto(mixer *sound.SoftwareMixer, dst []float32, bus string) 
 	outFrames := len(dst) / outCh
 	outSamples := outFrames * outCh
 
-	for _, p := range c.peerList {
+	c.iterDepth++
+	for i := 0; i < len(c.peerList); i++ {
+		p := c.peerList[i]
+		if p.removed {
+			continue
+		}
 		if p.voice == nil || p.voiceRate != outSR || p.voiceChannels != outCh {
 			p.voice = mixer.NewVoice()
 			p.voiceRate = outSR
@@ -1099,7 +1358,7 @@ func (c *Client) MixInto(mixer *sound.SoftwareMixer, dst []float32, bus string) 
 		}
 		scratch := p.mixScratch[:outSamples]
 		hasAudio := c.fillPeerBlock(p, scratch, outFrames, outSR, outCh)
-		if !hasAudio {
+		if p.removed || !hasAudio {
 			continue
 		}
 
@@ -1145,16 +1404,20 @@ func (c *Client) MixInto(mixer *sound.SoftwareMixer, dst []float32, bus string) 
 					directGain = min(max(p.acousticCache.DirectGain, 0), 1)
 					acousticCut = p.acousticCache.CutoffHz
 				}
-				sp := c.listener3D.Spatialize(evalPos, p.opts3D)
+				l3 := c.listener3D
+				if mixer.SpatialMode() == sound.SpatialModeHRTF && !mixer.Mono() {
+					l3.SpatialMode = sound.SpatialModeHRTF
+					spatialMode = sound.SpatialModeHRTF
+				} else if l3.SpatialMode == sound.SpatialModeHRTF && !mixer.Mono() {
+					spatialMode = sound.SpatialModeHRTF
+				}
+				sp := l3.Spatialize(evalPos, p.opts3D)
 				gain *= sp.Gain * directGain
 				pan = sp.Pan
 				azDeg = sp.AzimuthDeg
 				elDeg = sp.ElevationDeg
-				if c.listener3D.SpatialMode == sound.SpatialModeHRTF || mixer.SpatialMode() == sound.SpatialModeHRTF {
-					spatialMode = sound.SpatialModeHRTF
-				}
 				var distCut float32
-				near, far := c.listener3D.Near, c.listener3D.Far
+				near, far := l3.Near, l3.Far
 				if p.opts3D.Near > 0 {
 					near = p.opts3D.Near
 				}
@@ -1179,6 +1442,7 @@ func (c *Client) MixInto(mixer *sound.SoftwareMixer, dst []float32, bus string) 
 		v.SetCutoffHz(cutoffHz)
 		mixer.MixVoice(dst, scratch, bus, v)
 	}
+	c.finishPeerIter()
 	return outFrames
 }
 
@@ -1188,21 +1452,32 @@ func (c *Client) fillPeerBlock(p *remotePeer, dst []float32, outFrames, outSR, o
 		inSR = c.jitterCfg.SampleRate
 	}
 	step := float64(inSR) / float64(outSR)
+	frameSamples := c.jitterCfg.FrameSamples
+	if len(p.frameBuf) < frameSamples+1 {
+		p.frameBuf = make([]float32, frameSamples+1)
+	}
 	anyNonSilent := false
 
 	for f := range outFrames {
 		if !p.hasFrame || int(p.framePos) >= p.frameLen {
 			if p.hasFrame && p.frameLen > 0 {
+				// Carry the previous frame's last sample into index 0 for seamless boundary interpolation.
+				p.frameBuf[0] = p.frameBuf[p.frameLen]
 				p.framePos -= float64(p.frameLen)
 				if p.framePos < 0 {
 					p.framePos = 0
 				}
 			} else {
+				p.frameBuf[0] = 0
 				p.framePos = 0
 			}
-			kind := p.jitter.Pop(p.frameBuf)
+			kind := p.jitter.Pop(p.frameBuf[1 : frameSamples+1])
 			c.updateSpeaking(p, kind)
-			p.frameLen = len(p.frameBuf)
+			if p.removed {
+				clear(dst[f*outCh:])
+				return false
+			}
+			p.frameLen = frameSamples
 			p.hasFrame = true
 			if kind != PopSilence {
 				anyNonSilent = true
@@ -1213,12 +1488,10 @@ func (c *Client) fillPeerBlock(p *remotePeer, dst []float32, outFrames, outSR, o
 		if idx0 >= p.frameLen {
 			idx0 = p.frameLen - 1
 		}
-		idx1 := idx0 + 1
-		if idx1 >= p.frameLen {
-			idx1 = idx0
-		}
-		frac := float32(p.framePos - float64(idx0))
-		s := p.frameBuf[idx0] + (p.frameBuf[idx1]-p.frameBuf[idx0])*frac
+		frac := p.framePos - float64(idx0)
+		s0 := float64(p.frameBuf[idx0])
+		s1 := float64(p.frameBuf[idx0+1])
+		s := float32(s0*(1.0-frac) + s1*frac)
 		if s != 0 {
 			anyNonSilent = true
 		}

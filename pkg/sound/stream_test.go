@@ -260,3 +260,135 @@ func TestStreamEffectPlayback2DAnd3DWithOcclusionAndZeroAllocs(t *testing.T) {
 		t.Fatal("Playback3D did not end after PCMStream.Close drained")
 	}
 }
+
+func TestStreamEffectSingleConsumerOwnershipAndRaceFreeDoublePlay(t *testing.T) {
+	_, mixer, _ := startRealtimeMixer(t, sound.SoftwareOutputOptions{
+		SampleRate: 48000,
+		Channels:   2,
+	})
+	mixer.SetConcurrencyGroup("voice_grp", sound.ConcurrencyGroup{
+		Max:       1,
+		Resolve:   sound.ResolveOldest,
+		StealFade: 50 * time.Millisecond,
+	})
+
+	st := sound.NewPCMStream(16000, 1, 4096)
+	fx1 := mixer.StreamEffect(st, "voice", 4) // limit must clamp to 1
+	fx1.Concurrency = "voice_grp"
+	fx2 := mixer.StreamEffect(st, "voice", 4)
+	fx2.Concurrency = "voice_grp"
+	if fx1.Limit != 1 || fx2.Limit != 1 {
+		t.Fatalf("StreamEffect Limit = (%d, %d), want (1, 1)", fx1.Limit, fx2.Limit)
+	}
+
+	var stopProd sync.WaitGroup
+	done := make(chan struct{})
+	stopProd.Add(1)
+	go func() {
+		defer stopProd.Done()
+		chunk := make([]float32, 160)
+		for i := range chunk {
+			chunk[i] = 0.4
+		}
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				st.Write(chunk)
+			}
+		}
+	}()
+
+	l2d := sound.Listener2D{Near: 1, Far: 20}
+	pb1 := fx1.Play2D(l2d, math2d.Vec2{}, audio.Voice{Volume: 1})
+	if pb1.Ended() {
+		t.Fatal("first Play2D did not start")
+	}
+	// Starting a second playback from a DIFFERENT StreamEffect wrapping the same PCMStream
+	// must hard-stop pb1 immediately (ignoring StealFade) so two slots never read st concurrently.
+	pb2 := fx2.Play2D(l2d, math2d.Vec2{}, audio.Voice{Volume: 1})
+	if pb2.Ended() {
+		t.Fatal("second Play2D did not start")
+	}
+	if !pb1.Ended() {
+		t.Fatal("first playback was not hard-stopped when second playback claimed the same PCMStream")
+	}
+
+	renderBuf := make([]float32, 256*2)
+	for range 20 {
+		mixer.RenderSoftware(renderBuf)
+	}
+	pb2.Stop()
+	close(done)
+	stopProd.Wait()
+}
+
+func TestPCMStreamStereoWraparoundExtremeFloatClampAndCloseDrain(t *testing.T) {
+	// Huge capacityFrames must clamp cleanly without hanging.
+	huge := sound.NewPCMStream(48000, 1, math.MaxInt)
+	if huge.CapacityFrames() <= 0 || huge.CapacityFrames() > 1<<20 {
+		t.Fatalf("huge CapacityFrames = %d, want clamped in (0, 1<<20]", huge.CapacityFrames())
+	}
+
+	// Stereo PCMStream wraparound & 24 kHz -> 48 kHz resampling preserving distinct L/R channels.
+	_, mixer, _ := startRealtimeMixer(t, sound.SoftwareOutputOptions{
+		SampleRate: 48000,
+		Channels:   2,
+	})
+	st := sound.NewPCMStream(24000, 2, 128)
+	// Advance read/write pointers past ring wraparound first.
+	seed := make([]float32, 100*2)
+	st.Write(seed)
+	st.Read(seed)
+
+	// Write 80 stereo frames (wrapping across 128-frame boundary): left=+0.6, right=-0.3.
+	stereoIn := make([]float32, 80*2)
+	for f := range 80 {
+		stereoIn[f*2] = 0.6
+		stereoIn[f*2+1] = -0.3
+	}
+	if n := st.Write(stereoIn); n != 80 {
+		t.Fatalf("stereo Write = %d, want 80", n)
+	}
+	// Close immediately after writing: final samples must still drain before ending.
+	st.Close()
+
+	fx := mixer.StreamEffect(st, "voice", 1)
+	pb := fx.Play2D(sound.Listener2D{}, math2d.Vec2{}, audio.Voice{Volume: 1})
+	if pb.Ended() {
+		t.Fatal("Play2D on closed-with-buffered PCMStream unexpectedly failed")
+	}
+	buf := make([]float32, 160*2)
+	mixer.RenderSoftware(buf)
+	// Mid-block check: L ≈ +0.6, R ≈ -0.3 (and finite).
+	midL, midR := buf[80*2], buf[80*2+1]
+	if math.Abs(float64(midL-0.6)) > 0.05 || math.Abs(float64(midR+0.3)) > 0.05 {
+		t.Fatalf("stereo resampled mid-block = (%v, %v), want (~0.6, ~-0.3)", midL, midR)
+	}
+	// Drain remaining frames -> playback finishes cleanly.
+	for range 8 {
+		mixer.RenderSoftware(buf)
+		if pb.Ended() {
+			break
+		}
+	}
+	if !pb.Ended() {
+		t.Fatal("playback did not finish after draining closed stereo stream")
+	}
+
+	// Extreme finite float32 samples must not overflow to ±Inf during linear interpolation.
+	stExt := sound.NewPCMStream(16000, 1, 64)
+	big := float32(math.MaxFloat32 * 0.75)
+	stExt.Write([]float32{-big, big, -big, big, -big, big})
+	fxExt := mixer.StreamEffect(stExt, "voice", 1)
+	pbExt := fxExt.Play2D(sound.Listener2D{}, math2d.Vec2{}, audio.Voice{Volume: 1})
+	outExt := make([]float32, 64*2)
+	mixer.RenderSoftware(outExt)
+	for i, s := range outExt {
+		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+			t.Fatalf("extreme interpolation produced non-finite sample[%d] = %v", i, s)
+		}
+	}
+	pbExt.Stop()
+}

@@ -86,9 +86,7 @@ type Packet struct {
 	Payload   []byte
 }
 
-// EncodePacket writes pkt into dst without allocating and returns the number of bytes written.
-// If pkt.Version is 0, PacketVersion is written.
-func EncodePacket(dst []byte, pkt Packet) (int, error) {
+func validatePacket(pkt Packet) (uint8, error) {
 	ver := pkt.Version
 	if ver == 0 {
 		ver = PacketVersion
@@ -102,10 +100,22 @@ func EncodePacket(dst []byte, pkt Packet) (int, error) {
 	if len(pkt.Payload) == 0 && pkt.Flags&FlagEndOfTalk == 0 {
 		return 0, ErrInvalidPacket
 	}
+	return ver, nil
+}
+
+// EncodePacket writes pkt into dst without allocating and returns the number of bytes written.
+// If pkt.Version is 0, PacketVersion is written. Overlapping dst and pkt.Payload slices are safe.
+func EncodePacket(dst []byte, pkt Packet) (int, error) {
+	ver, err := validatePacket(pkt)
+	if err != nil {
+		return 0, err
+	}
 	total := PacketHeaderSize + len(pkt.Payload)
 	if len(dst) < total {
 		return 0, ErrShortBuffer
 	}
+	// Copy payload before writing header bytes so overlapping dst/pkt.Payload slices are preserved.
+	copy(dst[PacketHeaderSize:total], pkt.Payload)
 	dst[0] = ver
 	dst[1] = byte(pkt.Codec)
 	dst[2] = byte(pkt.Channel)
@@ -114,13 +124,16 @@ func EncodePacket(dst []byte, pkt Packet) (int, error) {
 	binary.BigEndian.PutUint32(dst[8:12], pkt.Sequence)
 	binary.BigEndian.PutUint32(dst[12:16], pkt.Timestamp)
 	binary.BigEndian.PutUint32(dst[16:20], pkt.GroupID)
-	copy(dst[PacketHeaderSize:total], pkt.Payload)
 	return total, nil
 }
 
 // AppendPacket appends pkt's binary wire encoding onto dst, reusing dst's capacity when
-// large enough so steady-state framing allocates zero bytes.
+// large enough so steady-state framing allocates zero bytes. Invalid or oversized packets
+// are rejected before allocating.
 func AppendPacket(dst []byte, pkt Packet) ([]byte, error) {
+	if _, err := validatePacket(pkt); err != nil {
+		return dst, err
+	}
 	total := PacketHeaderSize + len(pkt.Payload)
 	start := len(dst)
 	if cap(dst)-start < total {

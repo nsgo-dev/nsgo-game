@@ -42,7 +42,7 @@ capSrc.WriteInt16(micChunk[:])
 
 ## 自适应抖动缓冲与丢包隐藏
 
-每个远端对端拥有有界的 `JitterBuffer`：支持回绕安全的 `uint32` 序号排序、重复/迟到/过远包丢弃、RFC 3550 到达间隔抖动估计，以及基音同步丢包隐藏（PLC）——连续丢包时按帧平滑衰减直至达到 `MaxPLCFrames` 后切入干净静音，真实语音恢复时做短交叉淡化以消除爆音。
+每个远端对端拥有有界的 `JitterBuffer`（由 `ClientConfig.MaxPeers` 限制最大对端数，默认 `128`）：支持回绕安全的 `uint32` 序号排序、重复/迟到/过远包丢弃、RFC 3550 到达间隔抖动估计、`MarkEndOfTalk` 显式话语结束同步，以及基音同步丢包隐藏（PLC）——连续丢包时按帧平滑衰减直至达到 `MaxPLCFrames` 后切入干净静音，真实语音恢复时做短交叉淡化以消除爆音。
 
 说话状态变化通过 `ClientConfig.OnEvent` 回调与 `Client.NextEvent()` 队列发送 `EventSpeakingStart` / `EventSpeakingStop`，也可用 `Client.IsSpeaking(peer)` 查询。
 

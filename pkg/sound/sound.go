@@ -860,6 +860,55 @@ func (s *Effect) playInternalWithOneShot3D(v audio.Voice, dist float32, spatial3
 	} else if spatial2D != nil {
 		cutoffHz = spatial2D.cutoffHz
 	}
+	// For live SPSC PCMStream effects, hard-stop any existing live or fading playback bound
+	// to the same stream BEFORE starting a new voice so the audio render thread never reads
+	// one SPSC PCMStream from two slots concurrently.
+	if s.stream != nil {
+		for other := range m.sounds {
+			if other.stream != s.stream {
+				continue
+			}
+			for _, lp := range other.live {
+				if lp.playback != nil {
+					lp.playback.Stop()
+				}
+				lp.cleanup()
+			}
+			clear(other.live)
+			other.live = other.live[:0]
+			delete(m.sounds, other)
+		}
+		nf := 0
+		for _, fp := range m.fading {
+			if fp.effect != nil && fp.effect.stream == s.stream {
+				if fp.playback != nil {
+					fp.playback.Stop()
+				}
+				fp.cleanup()
+				continue
+			}
+			m.fading[nf] = fp
+			nf++
+		}
+		clear(m.fading[nf:])
+		m.fading = m.fading[:nf]
+		// Drop any now-stale references to already-stopped stream playbacks from victim lists.
+		filterStreamVictims := func(vs []voiceRef) []voiceRef {
+			k := 0
+			for _, vr := range vs {
+				if vr.effect != nil && vr.effect.stream == s.stream {
+					continue
+				}
+				vs[k] = vr
+				k++
+			}
+			return vs[:k]
+		}
+		groupVictims = filterStreamVictims(groupVictims)
+		effectVictims = filterStreamVictims(effectVictims)
+		globalVictims = filterStreamVictims(globalVictims)
+	}
+
 	var p voicePlayback
 	if useSoftware {
 		initMode := SpatialModeStereo

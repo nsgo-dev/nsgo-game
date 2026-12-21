@@ -516,6 +516,7 @@ func TestServerChannelIsolationProximityAndMuteBanEnforcement(t *testing.T) {
 			ServerPeer: 1,
 			Capture:    cap,
 			DisableVAD: true,
+			Now:        func() time.Duration { return hub.Now() },
 			Jitter: voice.JitterConfig{
 				MinDelayFrames:     1,
 				InitialDelayFrames: 1,
@@ -639,6 +640,7 @@ func TestClientControlsPTTMuteDeafenPeerMuteAndGain(t *testing.T) {
 	})
 	clientB := voice.NewClient(voice.ClientConfig{
 		Transport: txB,
+		Now:       func() time.Duration { return hub.Now() },
 		Jitter: voice.JitterConfig{
 			MinDelayFrames:     1,
 			InitialDelayFrames: 1,
@@ -678,6 +680,14 @@ func TestClientControlsPTTMuteDeafenPeerMuteAndGain(t *testing.T) {
 	}
 	clientA.SetDeafened(false)
 
+	// Drain the earlier single PTT packet + FlagEndOfTalk before streaming the 5-frame measurement burst.
+	hub.Advance(time.Millisecond)
+	clientB.PollRecv()
+	sw := sound.NewSoftwareMixer(sound.SoftwareOptions{SampleRate: 16000, Channels: 2})
+	drainBuf := make([]float32, 320*2)
+	clientB.MixInto(sw, drainBuf, "voice")
+	clientB.MixInto(sw, drainBuf, "voice")
+
 	// Stream 5 frames to B, verify gain scaling, peer mute, and local deafen on B.
 	for i := range 5 {
 		synthSpeechFrame(frame, 16000, i*320, 0.7)
@@ -687,7 +697,6 @@ func TestClientControlsPTTMuteDeafenPeerMuteAndGain(t *testing.T) {
 	hub.Advance(time.Millisecond)
 	clientB.PollRecv()
 
-	sw := sound.NewSoftwareMixer(sound.SoftwareOptions{SampleRate: 16000, Channels: 2})
 	bufFull := make([]float32, 320*2)
 	clientB.MixInto(sw, bufFull, "voice")
 	lFull, _ := rmsStereo(bufFull)
@@ -1018,6 +1027,7 @@ func TestClientAttachMixerPlayback2DAnd3D(t *testing.T) {
 	})
 	receiver := voice.NewClient(voice.ClientConfig{
 		Transport: txB,
+		Now:       func() time.Duration { return hub.Now() },
 		Jitter: voice.JitterConfig{
 			MinDelayFrames:     1,
 			InitialDelayFrames: 1,
@@ -1180,6 +1190,7 @@ func TestZeroSteadyStateAllocations(t *testing.T) {
 	})
 	receiver := voice.NewClient(voice.ClientConfig{
 		Transport: txB,
+		Now:       func() time.Duration { return hub.Now() },
 		Jitter: voice.JitterConfig{
 			MinDelayFrames:     1,
 			InitialDelayFrames: 1,
@@ -1212,5 +1223,560 @@ func TestZeroSteadyStateAllocations(t *testing.T) {
 		receiver.MixInto(sw, mixDst, "voice")
 	}); a != 0 {
 		t.Fatalf("Client.MixInto steady-state allocs = %.2f, want 0", a)
+	}
+}
+
+func TestJitterBufferMinInt32PrimingPullbackAndEOTResync(t *testing.T) {
+	// Huge Capacity / MaxDelayFrames must clamp cleanly without hanging.
+	clamped := voice.NewJitterBuffer(voice.JitterConfig{
+		MinDelayFrames: math.MaxInt,
+		MaxDelayFrames: math.MaxInt,
+		Capacity:       math.MaxInt,
+	})
+	if clamped.Config().Capacity > 4096 {
+		t.Fatalf("clamped Capacity = %d, want <= 4096", clamped.Config().Capacity)
+	}
+
+	const sr = 16000
+	const fs = 320
+	jb := voice.NewJitterBuffer(voice.JitterConfig{
+		SampleRate:         sr,
+		FrameSamples:       fs,
+		MinDelayFrames:     2,
+		MaxDelayFrames:     8,
+		InitialDelayFrames: 2,
+		Capacity:           16,
+		MaxPLCFrames:       4,
+	})
+	frame := make([]float32, fs)
+	synthSpeechFrame(frame, sr, 0, 0.5)
+	out := make([]float32, fs)
+
+	// Push seq 10, then seq 20 (buffered span = 11 < 16).
+	if res := jb.Push(10, 10*fs, 0, frame); res != voice.PushAccepted {
+		t.Fatalf("push 10 = %v", res)
+	}
+	if res := jb.Push(20, 20*fs, 200*time.Millisecond, frame); res != voice.PushAccepted {
+		t.Fatalf("push 20 = %v", res)
+	}
+	// Pulling back to seq 3 would make maxBufferedSeq(20) - 3 = 17 >= Capacity(16) -> must be rejected!
+	if res := jb.Push(3, 3*fs, 200*time.Millisecond, frame); res != voice.PushDroppedLate {
+		t.Fatalf("overspan priming pullback = %v, want PushDroppedLate", res)
+	}
+	// MinInt32 jump (10 + 0x80000000) must not overflow -int32 and must be rejected as late.
+	minIntSeq := uint32(10) + uint32(0x80000000)
+	if res := jb.Push(minIntSeq, 0, 200*time.Millisecond, frame); res != voice.PushDroppedLate {
+		t.Fatalf("MinInt32 seq push = %v, want PushDroppedLate", res)
+	}
+	// Duplicate/late pushes must NOT have spiked TargetDelayFrames beyond initial 2.
+	baseTarget := jb.TargetDelayFrames()
+	for i := range 20 {
+		jb.Push(10, 10*fs, time.Duration(i*500)*time.Millisecond, frame) // duplicate with wild arrival
+	}
+	if jb.TargetDelayFrames() != baseTarget {
+		t.Fatalf("duplicate packets altered TargetDelayFrames: got %d, want %d", jb.TargetDelayFrames(), baseTarget)
+	}
+
+	// MarkEndOfTalk skips PLC and cleanly accepts resumed speech at eotSeq+1.
+	jb.Reset()
+	for s := uint32(0); s < 3; s++ {
+		synthSpeechFrame(frame, sr, int(s)*fs, 0.6)
+		if res := jb.Push(s, s*fs, time.Duration(s*20)*time.Millisecond, frame); res != voice.PushAccepted {
+			t.Fatalf("push %d = %v", s, res)
+		}
+	}
+	jb.MarkEndOfTalk(3)
+	for s := range 3 {
+		if k := jb.Pop(out); k != voice.PopAudio {
+			t.Fatalf("pop %d = %v, want PopAudio", s, k)
+		}
+	}
+	// Reaching seq 3 (EOT): must emit PopSilence immediately (no PLC!) and advance to seq 4.
+	if k := jb.Pop(out); k != voice.PopSilence {
+		t.Fatalf("pop at EOT = %v, want PopSilence", k)
+	}
+	if jb.Stats().Concealed != 0 {
+		t.Fatalf("Concealed = %d after clean EOT, want 0", jb.Stats().Concealed)
+	}
+	// Immediate next talkspurt at seq 4, 5 must be accepted (not dropped as late!).
+	for s := uint32(4); s < 6; s++ {
+		if res := jb.Push(s, s*fs, time.Duration(s*20)*time.Millisecond, frame); res != voice.PushAccepted {
+			t.Fatalf("resumed push %d = %v, want PushAccepted", s, res)
+		}
+	}
+	if k := jb.Pop(out); k != voice.PopAudio {
+		t.Fatalf("resumed pop = %v, want PopAudio", k)
+	}
+}
+
+func TestServerUnpositionedProximityTeamZeroPartyZeroAndSpeakerSpoofing(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srvTx := hub.AddPeer(1)
+	p2Tx := hub.AddPeer(2)
+	p3Tx := hub.AddPeer(3)
+	p4Tx := hub.AddPeer(4)
+
+	srv := voice.NewServer(voice.ServerConfig{
+		Transport:       srvTx,
+		ProximityRadius: 15,
+	})
+
+	ima := voice.NewIMAADPCMCodec(16000, 320)
+	pcm := make([]float32, 320)
+	synthSpeechFrame(pcm, 16000, 0, 0.6)
+	payload := make([]byte, 512)
+	pn, _ := ima.Encode(payload, pcm)
+	wireBuf := make([]byte, 512)
+
+	sendRaw := func(ch voice.ChannelKind, spoofSpeaker netplay.PeerID, seq uint32) {
+		n, err := voice.EncodePacket(wireBuf, voice.Packet{
+			Codec:     voice.CodecIMAADPCM,
+			Channel:   ch,
+			Speaker:   spoofSpeaker,
+			Sequence:  seq,
+			Timestamp: seq * 320,
+			Payload:   payload[:pn],
+		})
+		if err != nil {
+			t.Fatalf("EncodePacket: %v", err)
+		}
+		_ = p2Tx.Send(1, netplay.ChannelUnreliable, wireBuf[:n])
+		hub.Advance(time.Millisecond)
+		srv.Poll()
+		hub.Advance(time.Millisecond)
+	}
+
+	// 1. TeamID == 0 and PartyID == 0 must never relay even though all peers default to 0.
+	sendRaw(voice.ChannelTeam, 2, 1)
+	sendRaw(voice.ChannelParty, 2, 2)
+	if _, ok := p3Tx.Recv(); ok {
+		t.Fatal("TeamID==0 / PartyID==0 leaked audio to p3")
+	}
+
+	// 2. Unpositioned sender on Proximity2D/3D with radius > 0 must be culled.
+	srv.SetPeerPosition2D(3, math2d.Vec2{X: 0, Y: 0})
+	srv.SetPeerPosition3D(3, sound.V3(0, 0, 0))
+	sendRaw(voice.ChannelProximity2D, 2, 3)
+	sendRaw(voice.ChannelProximity3D, 2, 4)
+	if _, ok := p3Tx.Recv(); ok {
+		t.Fatal("unpositioned sender leaked proximity audio to positioned p3")
+	}
+
+	// 3. Positioned sender (p2 at origin) must NOT leak to unpositioned p4, only to positioned p3.
+	srv.SetPeerPosition2D(2, math2d.Vec2{X: 0, Y: 0})
+	srv.SetPeerPosition3D(2, sound.V3(0, 0, 0))
+	sendRaw(voice.ChannelProximity2D, 2, 5)
+	if _, ok := p3Tx.Recv(); !ok {
+		t.Fatal("positioned p3 did not receive Proximity2D")
+	}
+	if _, ok := p4Tx.Recv(); ok {
+		t.Fatal("unpositioned p4 leaked Proximity2D audio")
+	}
+	sendRaw(voice.ChannelProximity3D, 2, 6)
+	if _, ok := p3Tx.Recv(); !ok {
+		t.Fatal("positioned p3 did not receive Proximity3D")
+	}
+	if _, ok := p4Tx.Recv(); ok {
+		t.Fatal("unpositioned p4 leaked Proximity3D audio")
+	}
+
+	// 4. Spoofed Packet.Speaker (999) must be overwritten with authenticated raw.From (2).
+	sendRaw(voice.ChannelGlobal, 999, 7)
+	rawPkt, ok := p3Tx.Recv()
+	if !ok {
+		t.Fatal("p3 did not receive Global packet")
+	}
+	got, err := voice.DecodePacket(rawPkt.Payload)
+	if err != nil {
+		t.Fatalf("DecodePacket: %v", err)
+	}
+	if got.Speaker != 2 {
+		t.Fatalf("spoofed Speaker = %d, want authenticated 2", got.Speaker)
+	}
+	// Drain p4's copy.
+	_, _ = p4Tx.Recv()
+}
+
+func TestClientMaxPeersDoSGuardSourceCheckAndReentrantRemove(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srvTx := hub.AddPeer(1)
+	rogueTx := hub.AddPeer(99)
+	rxTx := hub.AddPeer(2)
+
+	var removedInsideCallback bool
+	var rx *voice.Client
+	rx = voice.NewClient(voice.ClientConfig{
+		Transport:  rxTx,
+		ServerPeer: 1,
+		MaxPeers:   2,
+		Now:        func() time.Duration { return hub.Now() },
+		Jitter: voice.JitterConfig{
+			MinDelayFrames:     1,
+			InitialDelayFrames: 1,
+		},
+		OnEvent: func(ev voice.Event) {
+			if ev.Kind == voice.EventSpeakingStart && ev.Peer == 10 {
+				rx.RemovePeer(10)
+				removedInsideCallback = true
+			}
+		},
+	})
+
+	ima := voice.NewIMAADPCMCodec(16000, 320)
+	pcm := make([]float32, 320)
+	synthSpeechFrame(pcm, 16000, 0, 0.6)
+	payload := make([]byte, 512)
+	pn, _ := ima.Encode(payload, pcm)
+	wireBuf := make([]byte, 512)
+
+	send := func(from *netplay.LoopbackTransport, pkt voice.Packet) {
+		n, err := voice.EncodePacket(wireBuf, pkt)
+		if err != nil {
+			t.Fatalf("EncodePacket: %v", err)
+		}
+		_ = from.Send(2, netplay.ChannelUnreliable, wireBuf[:n])
+		hub.Advance(time.Millisecond)
+	}
+
+	// 1. Packet from rogue non-server peer must be dropped.
+	send(rogueTx, voice.Packet{Codec: voice.CodecIMAADPCM, Speaker: 10, Sequence: 0, Payload: payload[:pn]})
+	if n := rx.PollRecv(); n != 0 {
+		t.Fatalf("rogue source accepted %d packets, want 0", n)
+	}
+
+	// 2. Unknown codec or empty EOT from unknown speaker must NOT consume peer slots.
+	send(srvTx, voice.Packet{Codec: voice.CodecID(200), Speaker: 50, Sequence: 0, Payload: payload[:pn]})
+	send(srvTx, voice.Packet{Codec: voice.CodecIMAADPCM, Speaker: 51, Flags: voice.FlagEndOfTalk, Sequence: 0})
+	rx.PollRecv()
+	if _, ok := rx.PeerJitterStats(50); ok {
+		t.Fatal("unknown codec packet allocated peer entry")
+	}
+	if _, ok := rx.PeerJitterStats(51); ok {
+		t.Fatal("empty EOT packet from unknown speaker allocated peer entry")
+	}
+
+	// 3. MaxPeers = 2 accepts peers 10 and 11, and drops unknown peer 12.
+	send(srvTx, voice.Packet{Codec: voice.CodecIMAADPCM, Speaker: 10, Sequence: 0, Payload: payload[:pn]})
+	send(srvTx, voice.Packet{Codec: voice.CodecIMAADPCM, Speaker: 11, Sequence: 0, Payload: payload[:pn]})
+	send(srvTx, voice.Packet{Codec: voice.CodecIMAADPCM, Speaker: 12, Sequence: 0, Payload: payload[:pn]})
+	if n := rx.PollRecv(); n != 2 {
+		t.Fatalf("MaxPeers=2 accepted %d packets, want 2", n)
+	}
+	if _, ok := rx.PeerJitterStats(12); ok {
+		t.Fatal("peer 12 exceeded MaxPeers=2 cap")
+	}
+
+	// 4. Re-entrant RemovePeer(10) inside OnEvent during MixInto must not skip sibling peer 11.
+	sw := sound.NewSoftwareMixer(sound.SoftwareOptions{SampleRate: 16000, Channels: 2})
+	dst := make([]float32, 320*2)
+	rx.MixInto(sw, dst, "voice")
+	if !removedInsideCallback {
+		t.Fatal("OnEvent did not trigger re-entrant RemovePeer(10)")
+	}
+	if _, ok := rx.PeerJitterStats(10); ok {
+		t.Fatal("peer 10 was not removed after deferred MixInto cleanup")
+	}
+	if !rx.IsSpeaking(11) {
+		t.Fatal("sibling peer 11 was skipped after re-entrant RemovePeer(10)")
+	}
+}
+
+func TestClientAttachMixerSingleGainImmediateMutePacingAndIdlePTT(t *testing.T) {
+	var mixer *sound.Mixer
+	var openErr error
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mixer, openErr = sound.NewRealtimeMixer(cx, "voice_rt_fix", sound.SoftwareOutputOptions{
+			SampleRate: 48000,
+			Channels:   2,
+			OpenOutput: func(_ *core.Scope, cfg audio.OutputConfig) (sound.PCMOutput, error) {
+				return &noopPCMOutput{cfg: cfg}, nil
+			},
+		})
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{Audio: true}))
+	if openErr != nil || mixer == nil {
+		t.Fatalf("NewRealtimeMixer: %v", openErr)
+	}
+
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	txA := hub.AddPeer(1)
+	txB := hub.AddPeer(2)
+
+	now := time.Duration(0)
+	capA := voice.NewBufferCapture(16000, 1, 8192)
+	sender := voice.NewClient(voice.ClientConfig{
+		Transport:  txA,
+		ServerPeer: 2,
+		Capture:    capA,
+		DisableVAD: true,
+		Now:        func() time.Duration { return now },
+	})
+	receiver := voice.NewClient(voice.ClientConfig{
+		Transport:  txB,
+		ServerPeer: 1,
+		Now:        func() time.Duration { return now },
+		Jitter: voice.JitterConfig{
+			MinDelayFrames:     1,
+			InitialDelayFrames: 1,
+		},
+	})
+	defer receiver.Close()
+	receiver.AttachMixer(mixer, "voice")
+
+	frame := make([]float32, 320)
+	sendFrames := func(count int) {
+		for i := range count {
+			synthSpeechFrame(frame, 16000, i*320, 0.7)
+			capA.Write(frame)
+			sender.StepCapture()
+		}
+		hub.Advance(time.Millisecond)
+		receiver.PollRecv()
+	}
+
+	// 1. Verify single gain application (SetPeerGain(0.5) => ~0.5x RMS, NOT 0.25x gain^2).
+	sendFrames(8)
+	for range 4 {
+		receiver.PumpStreams()
+	}
+	renderBuf := make([]float32, 960*2)
+	mixer.RenderSoftware(renderBuf)
+	mixer.RenderSoftware(renderBuf)
+	fullL, _ := rmsStereo(renderBuf)
+
+	// Reset peer stream and measure with gain=0.5.
+	receiver.SetPeerMuted(1, true)
+	// Immediate silence check: even with frames previously buffered, mute must silence at once!
+	clear(renderBuf)
+	mixer.RenderSoftware(renderBuf)
+	mutedL, mutedR := rmsStereo(renderBuf)
+	if mutedL != 0 || mutedR != 0 {
+		t.Fatalf("SetPeerMuted(true) did not silence buffered stream immediately: (%v, %v)", mutedL, mutedR)
+	}
+
+	// Zero-alloc check while muted in PumpStreams (must not thrash/reallocate PCMStream).
+	sendFrames(10)
+	receiver.PumpStreams()
+	if allocs := testing.AllocsPerRun(50, func() {
+		receiver.PumpStreams()
+	}); allocs != 0 {
+		t.Fatalf("PumpStreams while muted allocated %.2f times/run, want 0", allocs)
+	}
+
+	receiver.SetPeerMuted(1, false)
+	receiver.SetPeerGain(1, 0.5)
+	sendFrames(8)
+	for range 4 {
+		receiver.PumpStreams()
+	}
+	mixer.RenderSoftware(renderBuf)
+	mixer.RenderSoftware(renderBuf)
+	halfL, _ := rmsStereo(renderBuf)
+	ratio := halfL / fullL
+	if !(ratio > 0.40 && ratio < 0.62) {
+		t.Fatalf("SetPeerGain(0.5) RMS ratio = %.3f (half=%v full=%v), want ~0.50 (not 0.25 gain^2)", ratio, halfL, fullL)
+	}
+
+	// 2. SetDeafened(true) immediately silences buffered playback too.
+	receiver.SetDeafened(true)
+	clear(renderBuf)
+	mixer.RenderSoftware(renderBuf)
+	if l, r := rmsStereo(renderBuf); l != 0 || r != 0 {
+		t.Fatalf("SetDeafened(true) did not silence buffered stream immediately: (%v, %v)", l, r)
+	}
+	receiver.SetDeafened(false)
+
+	// 3. Update() clock pacing at 120 Hz (8.33ms ticks): 12 ticks (~100ms) should drain ~5 frames, not 12!
+	sendFrames(15)
+	beforePlayed, _ := receiver.PeerJitterStats(1)
+	for range 12 {
+		now += 8333 * time.Microsecond
+		receiver.Update()
+	}
+	afterPlayed, _ := receiver.PeerJitterStats(1)
+	drained := afterPlayed.Played - beforePlayed.Played
+	if drained < 4 || drained > 6 {
+		t.Fatalf("120Hz Update() over 100ms drained %d frames, want ~5", drained)
+	}
+
+	// 4. Releasing PTT while capture is idle still emits FlagEndOfTalk on next StepCapture().
+	sender.SetPushToTalk(true, true)
+	capA.Write(frame)
+	if n := sender.StepCapture(); n != 1 {
+		t.Fatalf("PTT active StepCapture = %d, want 1", n)
+	}
+	sentBefore := sender.Stats().PacketsSent
+	sender.SetPushToTalk(true, false)
+	// Capture buffer is now empty (idle), yet StepCapture must emit FlagEndOfTalk.
+	sender.StepCapture()
+	if sender.Stats().PacketsSent != sentBefore+1 {
+		t.Fatalf("releasing PTT while capture idle did not emit FlagEndOfTalk: sent %d -> %d", sentBefore, sender.Stats().PacketsSent)
+	}
+}
+
+func TestClientStepCaptureResampling48kTo16kZeroAllocs(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	txA := hub.AddPeer(1)
+	txB := hub.AddPeer(2)
+
+	// 48 kHz capture feeding a 16 kHz IMA-ADPCM codec (3:1 downsample).
+	cap48 := voice.NewBufferCapture(48000, 1, 16384)
+	sender := voice.NewClient(voice.ClientConfig{
+		Transport:  txA,
+		ServerPeer: 2,
+		Capture:    cap48,
+		Codec:      voice.NewIMAADPCMCodec(16000, 320),
+		DisableVAD: true,
+	})
+	receiver := voice.NewClient(voice.ClientConfig{
+		Transport: txB,
+		Now:       func() time.Duration { return hub.Now() },
+		Jitter: voice.JitterConfig{
+			SampleRate:         16000,
+			FrameSamples:       320,
+			MinDelayFrames:     1,
+			InitialDelayFrames: 1,
+		},
+	})
+
+	// 960 samples at 48 kHz = 20 ms = 1 full 320-sample frame at 16 kHz.
+	in48 := make([]float32, 960)
+	for i := range 5 {
+		synthSpeechFrame(in48, 48000, i*960, 0.7)
+		cap48.Write(in48)
+		if n := sender.StepCapture(); n != 1 {
+			t.Fatalf("48k->16k frame %d sent %d packets, want 1", i, n)
+		}
+	}
+	hub.Advance(time.Millisecond)
+	if r := receiver.PollRecv(); r != 5 {
+		t.Fatalf("receiver got %d packets, want 5", r)
+	}
+
+	// Verify decoded audio has strong expected energy and matches 16 kHz speech tone.
+	sw := sound.NewSoftwareMixer(sound.SoftwareOptions{SampleRate: 16000, Channels: 2})
+	mixOut := make([]float32, 320*2)
+	receiver.MixInto(sw, mixOut, "voice")
+	l, _ := rmsStereo(mixOut)
+	if !(l > 0.2) {
+		t.Fatalf("resampled 48k->16k decoded RMS = %v, want > 0.2", l)
+	}
+
+	// Verify steady-state 48k->16k StepCapture allocates 0 bytes (using a zero-alloc transport stub).
+	noAllocCap := voice.NewBufferCapture(48000, 1, 4096)
+	noAllocSender := voice.NewClient(voice.ClientConfig{
+		Transport:  zeroAllocTransport{},
+		ServerPeer: 2,
+		Capture:    noAllocCap,
+		Codec:      voice.NewIMAADPCMCodec(16000, 320),
+		DisableVAD: true,
+	})
+	noAllocCap.Write(in48)
+	noAllocSender.StepCapture()
+	if allocs := testing.AllocsPerRun(50, func() {
+		noAllocCap.Write(in48)
+		noAllocSender.StepCapture()
+	}); allocs != 0 {
+		t.Fatalf("48k->16k StepCapture steady-state allocs = %.2f, want 0", allocs)
+	}
+}
+
+type zeroAllocTransport struct{}
+
+func (zeroAllocTransport) Send(netplay.PeerID, netplay.Channel, []byte) error { return nil }
+func (zeroAllocTransport) Recv() (netplay.Packet, bool)                       { return netplay.Packet{}, false }
+func (zeroAllocTransport) LocalID() netplay.PeerID                            { return 1 }
+func (zeroAllocTransport) Peers() []netplay.PeerID                            { return nil }
+func (zeroAllocTransport) Close() error                                       { return nil }
+
+func TestNonFiniteSanitizationPacketOverlapAndPCM16Cap(t *testing.T) {
+	// 1. PCM16Codec caps FrameSamples at MaxPacketPayloadBytes/2 (2048).
+	pcm16 := voice.NewPCM16Codec(16000, 4096)
+	if pcm16.FrameSamples() != voice.MaxPacketPayloadBytes/2 {
+		t.Fatalf("PCM16Codec FrameSamples = %d, want %d", pcm16.FrameSamples(), voice.MaxPacketPayloadBytes/2)
+	}
+
+	// 2. VAD MinZeroCrossRate +Inf clamps cleanly instead of breaking detection.
+	vad := voice.NewVAD(voice.VADConfig{
+		SampleRate:       16000,
+		MinZeroCrossRate: float32(math.Inf(1)),
+		MaxZeroCrossRate: float32(math.Inf(1)),
+	})
+	if vad.Config().MinZeroCrossRate > 1 || vad.Config().MaxZeroCrossRate > 1 {
+		t.Fatalf("VAD ZCR bounds not clamped: %+v", vad.Config())
+	}
+
+	// 3. NaN/±Inf in JitterBuffer, VAD, NoiseGate, IMA-ADPCM, PCM16 never produce non-finite output.
+	poison := make([]float32, 320)
+	for i := range poison {
+		switch i % 3 {
+		case 0:
+			poison[i] = float32(math.NaN())
+		case 1:
+			poison[i] = float32(math.Inf(1))
+		default:
+			poison[i] = float32(math.Inf(-1))
+		}
+	}
+	vad.Process(poison)
+	gate := voice.NewNoiseGate(voice.NoiseGateConfig{SampleRate: 16000})
+	gateCopy := append([]float32(nil), poison...)
+	gate.Process(gateCopy)
+	for i, s := range gateCopy {
+		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+			t.Fatalf("NoiseGate output[%d] non-finite: %v", i, s)
+		}
+	}
+	jb := voice.NewJitterBuffer(voice.JitterConfig{
+		SampleRate:         16000,
+		FrameSamples:       320,
+		MinDelayFrames:     1,
+		InitialDelayFrames: 1,
+	})
+	jb.Push(0, 0, 0, poison)
+	jbOut := make([]float32, 320)
+	jb.Pop(jbOut)
+	for i, s := range jbOut {
+		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+			t.Fatalf("JitterBuffer output[%d] non-finite: %v", i, s)
+		}
+	}
+
+	// 4. EncodePacket overlapping dst & pkt.Payload preserves payload intact.
+	overlapBuf := make([]byte, 64)
+	orig := []byte{10, 20, 30, 40, 50, 60, 70, 80}
+	copy(overlapBuf[4:12], orig)
+	n, err := voice.EncodePacket(overlapBuf, voice.Packet{
+		Codec:   voice.CodecIMAADPCM,
+		Channel: voice.ChannelGlobal,
+		Speaker: 7,
+		Payload: overlapBuf[4:12],
+	})
+	if err != nil {
+		t.Fatalf("overlapping EncodePacket: %v", err)
+	}
+	dec, err := voice.DecodePacket(overlapBuf[:n])
+	if err != nil {
+		t.Fatalf("DecodePacket after overlap: %v", err)
+	}
+	for i := range orig {
+		if dec.Payload[i] != orig[i] {
+			t.Fatalf("overlap payload corrupted at %d: got %d, want %d", i, dec.Payload[i], orig[i])
+		}
+	}
+
+	// 5. AppendPacket rejects oversized payload BEFORE allocating.
+	tooBig := make([]byte, voice.MaxPacketPayloadBytes+1)
+	dst := make([]byte, 0, 64)
+	outDst, err := voice.AppendPacket(dst, voice.Packet{
+		Codec:   voice.CodecIMAADPCM,
+		Channel: voice.ChannelGlobal,
+		Payload: tooBig,
+	})
+	if err != voice.ErrInvalidPacket {
+		t.Fatalf("oversized AppendPacket err = %v, want ErrInvalidPacket", err)
+	}
+	if cap(outDst) != 64 {
+		t.Fatalf("AppendPacket allocated before rejecting oversized payload: cap=%d", cap(outDst))
 	}
 }

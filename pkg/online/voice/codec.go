@@ -350,6 +350,7 @@ type PCM16Codec struct {
 }
 
 // NewPCM16Codec creates an uncompressed 16-bit PCM codec for mono speech frames.
+// FrameSamples is capped at MaxPacketPayloadBytes/2 (2048) so encoded frames always fit in a single Packet.
 func NewPCM16Codec(sampleRate, frameSamples int) *PCM16Codec {
 	if sampleRate <= 0 {
 		sampleRate = DefaultSampleRate
@@ -357,8 +358,9 @@ func NewPCM16Codec(sampleRate, frameSamples int) *PCM16Codec {
 	if frameSamples <= 0 {
 		frameSamples = DefaultFrameSamples
 	}
-	if frameSamples > MaxFrameSamples {
-		frameSamples = MaxFrameSamples
+	maxPCM16Samples := MaxPacketPayloadBytes / 2
+	if frameSamples > maxPCM16Samples {
+		frameSamples = maxPCM16Samples
 	}
 	return &PCM16Codec{
 		sampleRate:   sampleRate,
