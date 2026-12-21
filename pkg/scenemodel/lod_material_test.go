@@ -243,8 +243,11 @@ func TestBillboardLODReplacesEveryPart(t *testing.T) {
 		}
 		if level == 2 {
 			_, p, ok := built.Part(draws[0].ID)
+			if !ok || p != trunk {
+				t.Fatalf("level 2 draw %+v names part %p, want the trunk", draws[0], p)
+			}
 			mat, id := p.LODMaterial(draws[0].LODIndex)
-			if !ok || p != trunk || mat != card || draws[0].MaterialID != id || draws[0].MeshID != trunk.LODs[2].MeshID {
+			if mat != card || draws[0].MaterialID != id || draws[0].MeshID != trunk.LODs[2].MeshID {
 				t.Fatalf("level 2 draw %+v, want the card with material %d", draws[0], id)
 			}
 		}

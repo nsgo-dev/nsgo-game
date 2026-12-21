@@ -228,12 +228,26 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 		lods := make([]PartLOD, 0, 1+len(coarseParts))
 		lods = append(lods, partLODEntry(*base, ratios[0], dists[0]))
 		droppedCoarsest := false
+		// usable reports whether coarser part cp can be a level of base.
+		usable := func(cp *Part) bool {
+			return !skinned || cp.Skin != nil && len(cp.Skin.Joints) == len(cp.Mesh.Positions)
+		}
+		// levelUsable reports whether every part of a coarser level can be a level of base.
+		levelUsable := func(cparts []Part) bool {
+			for i := range cparts {
+				if !usable(&cparts[i]) {
+					return false
+				}
+			}
+			return true
+		}
 		for k, cparts := range coarseParts {
-			if len(cparts) > 0 && pi >= len(cparts) {
+			// A level with fewer parts hides base parts beyond them only when it is a level of the drawable at all: a skinned drawable leaves out a level that matchLODSkins could not bind, rather than hiding some of its parts there.
+			if pi >= len(cparts) && len(cparts) > 0 && levelUsable(cparts) {
 				lods = append(lods, PartLOD{MinScreenRatio: ratios[k+1], MaxDistance: dists[k+1]})
 				continue
 			}
-			if pi >= len(cparts) || skinned && (cparts[pi].Skin == nil || len(cparts[pi].Skin.Joints) != len(cparts[pi].Mesh.Positions)) {
+			if pi >= len(cparts) || !usable(&cparts[pi]) {
 				if k == len(coarseParts)-1 {
 					droppedCoarsest = true
 				}

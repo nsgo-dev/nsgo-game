@@ -2626,7 +2626,6 @@ func (r *Renderer) failHandleWaiter(w handleRef, err error) {
 	}
 }
 
-// partBounds returns pr's mesh bounds in its drawable's draw space (node space, or world space when Skin.WorldSpace is true): posed bounds for a skinned part, or the box its vertices lie in for the frame's joints when the frame culled it or poseSkinnedParts asks for it (partSkinState.reach), live morphed bounds for a morphed part, or the static mesh bounds.
 // partRecordLevels returns, as [part index, LOD level] pairs in order, the records Renderer registers for the parts of d: level 0 for each part, drawing it with its own material, and each coarser level with a material of its own (PartLOD.Material) right after its part.
 func partRecordLevels(d *Drawable) [][2]int {
 	out := make([][2]int, 0, len(d.Parts))
@@ -2651,6 +2650,7 @@ func (r *Renderer) lodSyncBounds(parts []partRecord, i int) math3d.AABB {
 	return bounds
 }
 
+// partBounds returns pr's mesh bounds in its drawable's draw space (node space, or world space when Skin.WorldSpace is true): posed bounds for a skinned part, or the box its vertices lie in for the frame's joints when the frame culled it or poseSkinnedParts asks for it (partSkinState.reach), live morphed bounds for a morphed part, or the static mesh bounds.
 func (r *Renderer) partBounds(pr *partRecord) math3d.AABB {
 	if pr.skin != nil && (pr.skin.culled || r.skinBoundsReach && pr.skin.reachOK) {
 		return pr.skin.reach
