@@ -1,0 +1,29 @@
+# Agent Note: Raster BRDFs clamp N·V for shading normals that face away from the viewer
+
+Status: implemented
+
+## Problem
+
+Every raster BRDF returned zero when the shading normal faced away from the viewer (`n·v <= 0`), so the pixel kept only its ambient and image-based light (#4121). A front-facing triangle's geometric normal always sees the camera, but its shading normal need not: a normal map baked from a bumpy high-poly mesh tilts the bumps' far slopes past 90 degrees from a grazing view, and an interpolated vertex normal near a silhouette can do the same. Kiln's `lodgen -material-lod` LOD3 crate lid showed dark wedges from its default camera that no change to the bake, the normal map or the shadows removed.
+
+## Decision
+
+- Only `n·l <= 0` zeroes a light's contribution. `n·v` is clamped to `1e-4` wherever the BRDF reads it, as Filament's `clampNoV` does and as `lightbake`'s `newSurface` already did, and the rim term keeps reading the unclamped value, so a normal facing away gets full rim.
+- The rule holds in every raster copy of the BRDF, which must agree with their CPU references: `pbr_brdf` and `pbr_apply_clearcoat` in `render3d.PBRReflectWGSL` with `render3d.EvaluatePBR`; `pbr_brdf_optical` in `render3d.MaterialBRDFWGSL` (feature materials); `sm_pbr_brdf_trans` in `pkg/scenemodel/transmission.go`; and the rectangular area light, `area_light_radiance`, `area_light_radiance_lobes` and the coat branch of `cluster_light_radiance_clearcoat_shadowed` with `areaLightRadiance` and `areaLightRadianceLobes`. Whatever lights the shading normal faces still light it, and its diffuse share is unchanged.
+- The shading normal is not bent toward the viewer. A normal with `n·v > 0` takes exactly the arithmetic it took before, so front-facing shading is unchanged; only pixels whose shading normal faces away from the camera change.
+- The path tracer keeps its own handling (#3801) and renders bit-identically to before. It bends a normal-mapped normal with `ensureValidReflection` or a microsurface until it faces the viewer, and `pdfReflect` samples nothing where `n·v <= 0`, so `surface.evalReflect` returns zero there instead of calling `EvaluatePBR`, and the GPU lighting pass in `camera_lighting.go` skips `pbr_brdf_optical` and `pbr_brdf_clearcoat` for such normals the same way. Light sampling and BSDF sampling therefore keep one support, and microsurface lobes (`pbrLobes`) still sum to `evalReflect`.
+
+## Alternatives considered
+
+- **Bend the perturbed normal toward the viewer, `n = normalize(n + v * max(0, eps - n·v))`** (Unreal's and Filament's variant for normal maps): leaves the BRDF untouched, but it has to be repeated after every normal-map perturbation (scene, terrain, decal, triplanar and lightmapped shaders) with a CPU twin for each, it also changes `n·l`, which moves the shading of slopes facing the light, and interpolated silhouette normals would still go dark.
+- **Clamp and bend both**: the bend adds nothing the clamp needs for direct light, at the cost above.
+- **Let `lightbake` follow the clamp through `EvaluatePBR`**: one rule for both renderers, but the tracer's microsurface lobes, its GPU lighting pass and its MIS weights all assume `n·v > 0`, and the extra light lifted the floor under fur that casts no shadow to 5% above the floor without fur, past its 3% check; #3801 already made the trace correct for normal maps by bending.
+
+## Consequences
+
+- Normal-mapped LODs, impostors and low-poly assets viewed at grazing angles keep their direct light, and smooth-shaded silhouettes no longer lose a thin rim of direct light where interpolated normals turn away. Any custom shader that calls `pbr_brdf` inherits the change.
+- The goldens that had baked in the dark wedges were regenerated: `normal_map_box`, `normal_map_csg`, `parallax_bricks` and `obj_mtl_pbr` in `pkg/scenemodel` (the far bevels of grazing brick and groove normal maps), `morph_anim_2s` in `pkg/cutscene` (a morphed face whose normals turn away from the camera, black before) and `fur_actor_track_2s` (silhouette strands whose roots face the light but not the camera).
+- A view from below a single surface's normal (only reachable by passing such a normal to the CPU API, since back faces are culled or flipped) now returns the Fresnel-weighted Lambertian instead of zero; `TestEvaluatePBRPhysics` and `TestSpotLightOppositeViewerStaysFinite` pin that value.
+- Specular for a normal facing away from the viewer uses `n·v = 1e-4` in the Smith visibility term, as Filament does; at low roughness this can show a small highlight on the far slope, which the zeroed BRDF hid.
+- Testing: `TestEvaluatePBRShadingNormalFacingAwayKeepsDirectLight` and `TestAreaLightShadingNormalFacingAwayKeepsDirectLight` check the CPU references for a normal 100 degrees from a 10-degree grazing view; `TestPBRBRDFWGSLMatchesCPUForShadingNormalFacingAway` runs `pbr_brdf`, `pbr_brdf_clearcoat` and `pbr_brdf_optical` on the software device against `EvaluatePBR` for normals facing toward and away from that view; `TestNormalMapFacingAwayFromGrazingCameraKeepsDirectLight` renders the issue's repro through `scenemodel.Renderer` and checks the plain, toward-tilted, away-tilted and rim-and-sheen sheets against `ShadePoint` within 4 levels. The away-tilted checks fail without the change.
+- Fur is the one place the two renderers now differ: a strand whose root normal faces away from the camera but toward a light is lit by the rasterizer and not by the trace, which [shades fur through the root normal](2026-12-10-pathtrace-fur-shadow-normal-3816.md) under its own rule. Lighting it in the trace would need a strand flag in the GPU lighting batch and would make light sampling cover a direction BSDF sampling never picks, and the parity test, which lights the ball from the camera, does not reach this case.

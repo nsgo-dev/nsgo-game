@@ -868,3 +868,72 @@ func TestNormalMapMikkTSpaceBakeRendersSourceNormals(t *testing.T) {
 		t.Errorf("the comparison does not discriminate: the flipped-handedness field differs in %d pixels and the unmapped sheet in %d, want at least %d each", pxWrong, pxPlain, w*h/10)
 	}
 }
+
+// TestNormalMapFacingAwayFromGrazingCameraKeepsDirectLight is issue #4121's repro: a sheet seen from 10 degrees above, whose normal map tilts every normal 20 degrees away from the camera, 100 degrees from the view, as a baked LOD's bump slopes do. Those pixels must keep their direct light instead of going black without ambient light, and every variant, the unmapped sheet and a normal tilted toward the camera included, must match the CPU reference.
+func TestNormalMapFacingAwayFromGrazingCameraKeepsDirectLight(t *testing.T) {
+	const size = 33
+	sin20, cos20 := float32(math.Sin(20*math.Pi/180)), float32(math.Cos(20*math.Pi/180))
+	// The plane's tangent runs along +X and its image-up along -Z, so a tangent-space normal leaning up the image leans away from a camera on +Z.
+	away := tiltedNormalMap(math3d.Vec3{Y: sin20, Z: cos20})
+	toward := tiltedNormalMap(math3d.Vec3{Y: -sin20, Z: cos20})
+	var awayPNG, towardPNG bytes.Buffer
+	writePNG(t, &awayPNG, away)
+	writePNG(t, &towardPNG, toward)
+	const grey = "type: material\nversion: 1\nname: Grey\nbaseColor: '#b0b0b0'\nroughness: 0.6\n"
+	const velvet = "type: material\nversion: 1\nname: Velvet\nbaseColor: '#7a3f5d'\nroughness: 0.7\nrim: {amount: 0.5, tint: 0.3}\nsheen: {color: '#806070', roughness: 0.5}\n"
+	fsys := fstest.MapFS{
+		"textures/away.png":              {Data: awayPNG.Bytes()},
+		"textures/toward.png":            {Data: towardPNG.Bytes()},
+		"materials/plain.material.yaml":  {Data: []byte(grey)},
+		"materials/away.material.yaml":   {Data: []byte(grey + "normalMap:\n  texture: textures/away.png\n")},
+		"materials/toward.material.yaml": {Data: []byte(grey + "normalMap:\n  texture: textures/toward.png\n")},
+		"materials/velvet.material.yaml": {Data: []byte(velvet + "normalMap:\n  texture: textures/away.png\n")},
+	}
+	eye := math3d.Vec3{Y: 3 * float32(math.Sin(10*math.Pi/180)), Z: 3 * float32(math.Cos(10*math.Pi/180))}
+	cam := scene3d.NewPerspectiveCamera(eye, math3d.DegToRad(30), 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	v := eye.Norm()
+	rig := normalMapLight(math3d.Vec3{Y: -1})
+	// decode turns a normal map texel back into the sheet's world normal, as the shader does.
+	decode := func(img *image.NRGBA) math3d.Vec3 {
+		c := img.NRGBAAt(0, 0)
+		ch := func(b uint8) float32 { return float32(b)/255*2 - 1 }
+		return math3d.Vec3{X: ch(c.R), Y: ch(c.B), Z: -ch(c.G)}.Norm()
+	}
+	for _, tc := range []struct {
+		material string
+		n        math3d.Vec3
+		away     bool
+	}{
+		{"plain", math3d.Vec3Up(), false},
+		{"toward", decode(toward), false},
+		{"away", decode(away), true},
+		{"velvet", decode(away), true},
+	} {
+		if d := tc.n.Dot(v); (d < -0.15) != tc.away {
+			t.Fatalf("%s: N·V = %v, the test geometry is wrong", tc.material, d)
+		}
+		built := buildYAML(t, fmt.Sprintf(`version: 4
+name: GrazingNormalMap
+environment:
+  iblIntensity: 0
+  tonemapping: none
+layers:
+  - name: level
+    objects:
+      - id: sheet
+        mesh: plane
+        scaleX: 8
+        scaleZ: 8
+        material: materials/%s.material.yaml
+`, tc.material), fsys)
+		img := renderView(t, built, cam, rig, size, size)
+		mat := built.Drawables[0].Parts[0].Material
+		cpuMat := render3d.PBRMaterial{BaseColor: mat.BaseColor.XYZ(), Metallic: mat.Metallic, Roughness: mat.Roughness, Rim: mat.Rim, Sheen: mat.Sheen}
+		got := img.RGBAAt(size/2, size/2)
+		if got.G < 60 {
+			t.Errorf("%s: center pixel %v is close to black, want direct light", tc.material, got)
+		}
+		checkChannelClose(t, tc.material, got, render3d.ShadePoint(math3d.Vec3{}, tc.n, v, cpuMat, rig), 4)
+	}
+}

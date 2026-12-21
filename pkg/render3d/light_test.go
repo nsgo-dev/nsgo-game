@@ -256,12 +256,12 @@ func TestEvaluatePBRPhysics(t *testing.T) {
 	redPlastic := render3d.PBRMaterial{BaseColor: math3d.Vec3{X: 0.8, Y: 0.1, Z: 0.1}, Metallic: 0, Roughness: 0.5}
 	gold := render3d.PBRMaterial{BaseColor: math3d.Vec3{X: 1.0, Y: 0.76, Z: 0.33}, Metallic: 1, Roughness: 0.5}
 
-	// Back-facing light or view yields zero BRDF.
+	// A back-facing light yields zero BRDF, while a back-facing view clamps N·V and keeps the light (#4121): with v opposite l the half vector vanishes, leaving the Fresnel-weighted Lambertian.
 	if got := render3d.EvaluatePBR(n, v, lDown, redPlastic); got != math3d.Vec3Zero() {
 		t.Errorf("back-facing light BRDF = %v, want zero", got)
 	}
-	if got := render3d.EvaluatePBR(n, lDown, lUp, redPlastic); got != math3d.Vec3Zero() {
-		t.Errorf("back-facing view BRDF = %v, want zero", got)
+	if got, want := render3d.EvaluatePBR(n, lDown, lUp, redPlastic), redPlastic.BaseColor.Scale((1-0.04)/3.14159265); !got.ApproxEqual(want, 1e-6) {
+		t.Errorf("back-facing view BRDF = %v, want Lambertian %v", got, want)
 	}
 
 	// At normal incidence (N = V = L = H): D = 1/(pi*a^2), V = 0.25, F = F0.

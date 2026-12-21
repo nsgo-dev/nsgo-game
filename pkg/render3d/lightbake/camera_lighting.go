@@ -166,7 +166,8 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
      let ss = rays[base+6u];
      let amount = rays[base+7u].w;
      let cosine = dot(n.xyz,l.xyz);
-     if(weight.w>0.0 && cosine>0.0){
+     // As surface.evalReflect, a normal facing away from v reflects nothing; the rasterizer's BRDF clamps n.v there instead.
+     if(weight.w>0.0 && cosine>0.0 && dot(n.xyz,v.xyz)>0.0){
       let brdf = pbr_brdf_optical(n.xyz,t.xyz,v.xyz,l.xyz,color.xyz,n.w,v.w,0.0,0.0,t.w,sheen,amount,optical.x,optical.y);
       f = pbr_apply_clearcoat(brdf,n.xyz,v.xyz,l.xyz,color.w,ray.y);
      }
@@ -176,7 +177,7 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
        f = f + ss.xyz * (material_subsurface_term(cosine,ss.w)/3.14159265);
       }
      }
-    }else{
+    }else if(dot(n.xyz,v.xyz)>0.0){
      f = pbr_brdf_clearcoat(n.xyz,n.xyz,v.xyz,l.xyz,color.xyz,n.w,v.w,color.w,ray.y);
     }
     sum = sum + f*weight.xyz;

@@ -1437,10 +1437,6 @@ func areaLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMateri
 	if !l.isActive() {
 		return math3d.Vec3{}
 	}
-	ndotvRaw := n.Dot(v)
-	if ndotvRaw <= 0 {
-		return math3d.Vec3{}
-	}
 	halfW := l.HalfWidth
 	halfH := l.HalfHeight
 	if l.Shape == AreaShapeSphere && halfH <= 0 {
@@ -1452,7 +1448,8 @@ func areaLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMateri
 
 	lightN, right := l.normalizedAreaAxes()
 	toCenter := l.Position.Sub(worldPos)
-	ndotv := max(ndotvRaw, 1e-4)
+	// A normal facing away from v shades with n·v clamped, as EvaluatePBR does.
+	ndotv := max(n.Dot(v), 1e-4)
 	m := math3d.Clamp(mat.Metallic, 0, 1)
 	r := math3d.Clamp(mat.Roughness, minPerceptualRoughness, 1)
 	a := r * r
@@ -2097,10 +2094,6 @@ fn area_ggx_rep_point(n: vec3<f32>, v: vec3<f32>, l_spec: vec3<f32>, f0: vec3<f3
 }
 
 fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
-	let ndotv_raw = dot(n, v);
-	if (ndotv_raw <= 0.0) {
-		return vec3<f32>(0.0, 0.0, 0.0);
-	}
 	let half_w = light.spot_params.w;
 	let half_h = bitcast<f32>(light.mask_pad.y);
 	if (half_w <= 0.0 || half_h <= 0.0) {
@@ -2116,7 +2109,8 @@ fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32
 	let right = light.spot_params.xyz;
 	let to_center = light_pos - world_pos;
 
-	let ndotv = max(ndotv_raw, 1e-4);
+	// A normal facing away from v shades with dot(n, v) clamped, as pbr_brdf does.
+	let ndotv = max(dot(n, v), 1e-4);
 	let m = clamp(metallic, 0.0, 1.0);
 	let r = clamp(roughness, 0.045, 1.0);
 	let a = r * r;
@@ -2445,11 +2439,10 @@ fn cluster_light_radiance_clearcoat_shadowed(light: ClusterLightGPU, world_pos: 
 		}
 		let base_area = area_light_radiance(light, world_pos, n, v, base_color, metallic, roughness) * area_vis;
 		let cc = clamp(clearcoat, 0.0, 1.0);
-		let ndotv_cc = dot(nc, v);
-		if (cc <= 0.0 || ndotv_cc <= 0.0) {
+		if (cc <= 0.0) {
 			return base_area;
 		}
-		let tv_cc = clamp(1.0 - max(ndotv_cc, 1e-4), 0.0, 1.0);
+		let tv_cc = clamp(1.0 - max(dot(nc, v), 1e-4), 0.0, 1.0);
 		let tv_cc2 = tv_cc * tv_cc;
 		let f_cc = 0.04 + (1.0 - 0.04) * (tv_cc2 * tv_cc2 * tv_cc);
 		// The coat is a GGX lobe with F0 = 0.04 and no diffuse, which is area_light_radiance for a black dielectric at the coat roughness on the coat normal.

@@ -28,7 +28,7 @@ Status: implemented
 ## Consequences
 
 - `castShadow: off` and `only` fur match the rasterizer in the trace; `on` and `double_sided` are unchanged.
-- Strands whose root faces away from the camera are darker than before and match the rasterizer: in `TestRenderCameraFurLitThroughRootNormal` the fur past a ball's silhouette reflects 189 traced against 182 rasterized.
+- Strands whose root faces away from the camera are darker than before and match the rasterizer: in `TestRenderCameraFurLitThroughRootNormal` the fur past a ball's silhouette reflects 189 traced against 182 rasterized. Since the rasterizer [clamps N·V](2026-12-21-raster-shading-normal-facing-away-4121.md), a strand whose root faces away from the camera but toward a light is lit there and not in the trace.
 - Fur on the far side of a root normal gathers no bounced light either, since BSDF sampling needs `n·v > 0`; the rasterizer's image-based lighting still reaches it, so fur in a scene lit mostly by the sky can be darker in the trace.
 - Light bounced off other surfaces is not light sampled, so the path's own visibility carries it: fur that casts no shadow still reflects and blocks it as visible geometry, and shadow-only fur does neither. Emitters a sampled ray reaches through an effect surface are no longer composited through it in scenes with such fur, matching `Occluded`, which passes effects.
 - Other meshes still ignore their own `castShadow` in `RenderCamera`; `Material.shadow` is the hook for that if it is ever needed.

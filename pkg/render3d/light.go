@@ -266,11 +266,11 @@ fn sample_point_cookie(world_dir: vec3<f32>, inv_rot: vec4<f32>, cookie_uv_rect:
 // PBRReflectWGSL provides the metallic-roughness and clearcoat BRDF functions without scene bindings.
 const PBRReflectWGSL = `fn pbr_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
 	let ndotl = dot(n, l);
-	let ndotv_raw = dot(n, v);
-	if (ndotl <= 0.0 || ndotv_raw <= 0.0) {
+	if (ndotl <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
-	let ndotv = max(ndotv_raw, 1e-4);
+	// A shading normal facing away from v (a normal map's far slope, or an interpolated normal at a silhouette) still shades, with dot(n, v) clamped as Filament does, instead of losing all direct light.
+	let ndotv = max(dot(n, v), 1e-4);
 	let m = clamp(metallic, 0.0, 1.0);
 	let r = clamp(roughness, 0.045, 1.0);
 	let a = r * r;
@@ -309,11 +309,10 @@ fn pbr_apply_clearcoat(base: vec3<f32>, nc: vec3<f32>, v: vec3<f32>, l: vec3<f32
 		return base;
 	}
 	let ndotl = dot(nc, l);
-	let ndotv_raw = dot(nc, v);
-	if (ndotl <= 0.0 || ndotv_raw <= 0.0) {
+	if (ndotl <= 0.0) {
 		return base;
 	}
-	let ndotv = max(ndotv_raw, 1e-4);
+	let ndotv = max(dot(nc, v), 1e-4);
 	let tv = clamp(1.0 - ndotv, 0.0, 1.0);
 	let tv2 = tv * tv;
 	let f_cc_view = 0.04 + (1.0 - 0.04) * (tv2 * tv2 * tv);
@@ -2109,12 +2108,14 @@ func PointLightAttenuation(distSq, lightRange float32) float32 {
 // It uses dielectric F0 = 0.04, Schlick Fresnel, Trowbridge-Reitz GGX normal distribution,
 // height-correlated Smith-GGX visibility, and energy-conserving Lambertian diffuse, matching
 // pbr_brdf in [LightWGSL].
+//
+// Only a light below the surface (n·l <= 0) yields zero. A normal facing away from v, as a normal map's far slope or an interpolated normal at a silhouette can, shades with n·v clamped to 1e-4 instead of losing all direct light.
 func EvaluatePBR(n, v, l math3d.Vec3, mat PBRMaterial) math3d.Vec3 {
 	ndotl := n.Dot(l)
-	ndotvRaw := n.Dot(v)
-	if ndotl <= 0 || ndotvRaw <= 0 {
+	if ndotl <= 0 {
 		return math3d.Vec3Zero()
 	}
+	ndotvRaw := n.Dot(v)
 	ndotv := max(ndotvRaw, float32(1e-4))
 	m := clamp01(mat.Metallic)
 	r := clampRange(mat.Roughness, minPerceptualRoughness, 1)
