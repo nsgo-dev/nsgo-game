@@ -523,21 +523,42 @@ func (tw *Typewriter) Elapsed() float32 {
 // keeping the full wrapped layout stable while evaluating per-glyph effects at
 // the typewriter's Elapsed time.
 //
-// When font is nil and opts.Platform is set, platform-text rendering is used.
+// When font is nil and opts.SDFFont is set, signed-distance-field rendering is
+// used; otherwise when opts.Platform is set, platform-text rendering is used.
 func (tw *Typewriter) Draw(d *core.Drawing, font *Font, pos core.Point, opts RichOptions) {
-	if tw == nil || d == nil || tw.visible <= 0 || len(tw.rt.Tokens) == 0 || opts.Scale < 0 || opts.Alpha < 0 {
+	if tw == nil || d == nil || tw.visible <= 0 || len(tw.rt.Tokens) == 0 || !finite32(opts.Scale) || opts.Scale < 0 || !finite32(opts.Alpha) || opts.Alpha < 0 {
 		return
 	}
 	if opts.Elapsed == 0 {
 		opts.Elapsed = tw.Elapsed()
 	}
 	if font == nil {
+		if opts.SDFFont != nil {
+			tw.DrawSDF(d, opts.SDFFont, pos, opts)
+			return
+		}
 		if opts.Platform != nil {
 			tw.DrawPlatform(d, pos, *opts.Platform, opts)
 		}
 		return
 	}
 	layout := LayoutRich(font, tw.rt, opts)
+	drawRichLayoutLimit(d, layout, pos, opts, tw.visible)
+}
+
+// DrawSDF draws only the currently revealed glyphs and inline icons at pos
+// into d using a signed-distance-field font, keeping the full wrapped layout stable.
+func (tw *Typewriter) DrawSDF(d *core.Drawing, font *SDFFont, pos core.Point, opts RichOptions) {
+	if font == nil {
+		font = opts.SDFFont
+	}
+	if tw == nil || d == nil || font == nil || tw.visible <= 0 || len(tw.rt.Tokens) == 0 || !finite32(opts.Scale) || opts.Scale < 0 || !finite32(opts.Alpha) || opts.Alpha < 0 || !finite32(opts.SDFSize) || opts.SDFSize < 0 {
+		return
+	}
+	if opts.Elapsed == 0 {
+		opts.Elapsed = tw.Elapsed()
+	}
+	layout := LayoutRichSDF(font, tw.rt, opts)
 	drawRichLayoutLimit(d, layout, pos, opts, tw.visible)
 }
 

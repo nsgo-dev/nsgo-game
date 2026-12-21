@@ -130,11 +130,24 @@ func (f *SDFFont) MissingRunes(s string) []rune {
 	if f == nil {
 		return (*Font)(nil).MissingRunes(s)
 	}
+	if f.dyn != nil {
+		return f.dyn.MissingRunes(s)
+	}
 	return f.layoutFont().MissingRunes(s)
 }
 
 // Measure returns the bounding width and height, in points, of s laid out with opts.
 func (f *SDFFont) Measure(s string, opts SDFOptions) core.Size {
+	if f == nil {
+		return core.Size{}
+	}
+	if f.dyn != nil {
+		return f.dyn.Measure(s, opts)
+	}
+	return f.measureUnlocked(s, opts)
+}
+
+func (f *SDFFont) measureUnlocked(s string, opts SDFOptions) core.Size {
 	if f == nil || !finite32(opts.Size) || opts.Size < 0 {
 		return core.Size{}
 	}
@@ -143,6 +156,16 @@ func (f *SDFFont) Measure(s string, opts SDFOptions) core.Size {
 
 // Layout computes the placements, in points, of all visible glyphs in s starting at (x, y), the top left of its first line.
 func (f *SDFFont) Layout(s string, x, y float32, opts SDFOptions) []GlyphPlacement {
+	if f == nil {
+		return nil
+	}
+	if f.dyn != nil {
+		return f.dyn.Layout(s, x, y, opts)
+	}
+	return f.layoutUnlocked(s, x, y, opts)
+}
+
+func (f *SDFFont) layoutUnlocked(s string, x, y float32, opts SDFOptions) []GlyphPlacement {
 	if f == nil || !finite32(opts.Size) || opts.Size < 0 {
 		return nil
 	}
@@ -169,6 +192,17 @@ func sdfPlacementAffine(p GlyphPlacement, scale, dx, dy float32) math2d.Affine {
 //
 // The current transform of d is not known to Draw: under a scaling transform, set PixelScale to the device pixels a point then covers.
 func (f *SDFFont) Draw(d *core.Drawing, s string, x, y float32, opts SDFOptions) {
+	if f == nil {
+		return
+	}
+	if f.dyn != nil {
+		f.dyn.Draw(d, s, x, y, opts)
+		return
+	}
+	f.drawUnlocked(d, s, x, y, opts)
+}
+
+func (f *SDFFont) drawUnlocked(d *core.Drawing, s string, x, y float32, opts SDFOptions) {
 	if f == nil || d == nil || s == "" || !finite32(opts.Size) || !finite32(opts.Alpha) || opts.Size < 0 || opts.Alpha < 0 {
 		return
 	}

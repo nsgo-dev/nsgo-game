@@ -91,8 +91,18 @@ const minClipW = 1e-5
 //
 // FacingBillboard text is hidden as a whole when its anchor is outside the camera's near and far planes. FacingFixed text is hidden glyph by glyph: a glyph reaching behind the near plane or past the far plane is left out. Glyphs wholly outside the viewport are left out of both.
 func (f *SDFFont) LayoutWorld(view WorldView, viewport core.Bounds, t WorldText) (WorldLayout, bool) {
+	if f == nil {
+		return WorldLayout{Options: t.Options}, false
+	}
+	if f.dyn != nil {
+		return f.dyn.LayoutWorld(view, viewport, t)
+	}
+	return f.layoutWorldUnlocked(view, viewport, t)
+}
+
+func (f *SDFFont) layoutWorldUnlocked(view WorldView, viewport core.Bounds, t WorldText) (WorldLayout, bool) {
 	out := WorldLayout{Options: t.Options}
-	if f == nil || view == (WorldView{}) || t.Text == "" || t.Options.Alpha < 0 || viewport.Size.Width <= 0 || viewport.Size.Height <= 0 {
+	if f == nil || view == (WorldView{}) || t.Text == "" || !finite32(t.Options.Alpha) || t.Options.Alpha < 0 || viewport.Size.Width <= 0 || viewport.Size.Height <= 0 {
 		return out, false
 	}
 	screenSized := t.Facing == FacingBillboard && t.ScreenSize > 0
@@ -212,7 +222,18 @@ func (f *SDFFont) LayoutWorld(view WorldView, viewport core.Bounds, t WorldText)
 
 // DrawLayout draws world-space text that LayoutWorld projected into d.
 func (f *SDFFont) DrawLayout(d *core.Drawing, l WorldLayout) {
-	if f == nil || d == nil || len(l.Glyphs) == 0 || l.Options.Alpha < 0 {
+	if f == nil {
+		return
+	}
+	if f.dyn != nil {
+		f.dyn.DrawLayout(d, l)
+		return
+	}
+	f.drawLayoutUnlocked(d, l)
+}
+
+func (f *SDFFont) drawLayoutUnlocked(d *core.Drawing, l WorldLayout) {
+	if f == nil || d == nil || len(l.Glyphs) == 0 || !finite32(l.Options.Alpha) || l.Options.Alpha < 0 {
 		return
 	}
 	emSize := l.emSize
@@ -243,8 +264,15 @@ func (f *SDFFont) DrawLayout(d *core.Drawing, l WorldLayout) {
 
 // DrawWorld projects t through view onto viewport, as LayoutWorld does, and draws it into d. To draw overlapping labels back to front, lay them out with LayoutWorld, sort them by Depth and draw them with DrawLayout instead.
 func (f *SDFFont) DrawWorld(d *core.Drawing, view WorldView, viewport core.Bounds, t WorldText) {
-	if l, ok := f.LayoutWorld(view, viewport, t); ok {
-		f.DrawLayout(d, l)
+	if f == nil {
+		return
+	}
+	if f.dyn != nil {
+		f.dyn.DrawWorld(d, view, viewport, t)
+		return
+	}
+	if l, ok := f.layoutWorldUnlocked(view, viewport, t); ok {
+		f.drawLayoutUnlocked(d, l)
 	}
 }
 
@@ -285,6 +313,16 @@ type WorldQuad struct {
 // FacingFixed text with CullBackFace set is skipped, unless view is the zero WorldView, when seen from behind, matching [SDFFont.LayoutWorld].
 // The existing [SDFFont.DrawWorld] remains available for 2D overlays.
 func (f *SDFFont) AppendWorldQuads(dst []WorldQuad, view WorldView, t WorldText) []WorldQuad {
+	if f == nil {
+		return dst
+	}
+	if f.dyn != nil {
+		return f.dyn.AppendWorldQuads(dst, view, t)
+	}
+	return f.appendWorldQuadsUnlocked(dst, view, t)
+}
+
+func (f *SDFFont) appendWorldQuadsUnlocked(dst []WorldQuad, view WorldView, t WorldText) []WorldQuad {
 	if f == nil || t.Text == "" || !finite32(t.Options.Alpha) || t.Options.Alpha < 0 ||
 		!finite32(t.AnchorX) || !finite32(t.AnchorY) || !finite32(t.Options.MaxWidth) ||
 		!(f.Size > 0) || !finite32(f.Size) || !(f.DistanceRange > 0) || !finite32(f.DistanceRange) ||

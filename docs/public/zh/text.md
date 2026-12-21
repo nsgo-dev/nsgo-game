@@ -122,6 +122,28 @@ NSGo 的 `core.Drawing` 没有逐次绘制的着色器，因此阈值处理在 C
 
 `GenerateSDF` 将确定性的 alpha 掩码转换为单通道有符号距离场，可用于生成字体图集。距离范围显式指定，输出字节在多次运行间保持稳定。
 
+### 运行时动态 TTF/OTF SDF 字体（`DynamicSDFFont`）
+
+当需要在不提前离线烘焙全部字形的情况下显示中日韩文字、阿拉伯文或玩家输入的动态文本时，使用 `NewDynamicSDFFont(fontData, cfg)` 以纯 Go 按需将 TrueType/OpenType 字形光栅化到有界的正方形 SDF 图集页中：
+
+```go
+df, err := text.NewDynamicSDFFont(ttfBytes, text.DynamicSDFConfig{
+	GlyphSize: 48,
+	Spread:    8,
+	PageSize:  512,
+	MaxPages:  4,
+	Fallbacks: [][]byte{cjkTTFBytes},
+})
+if err != nil {
+	return err
+}
+df.Draw(d, "Score: 1200 中文", 24, 24, text.SDFOptions{Size: 28, Color: core.RGB(0xffffff)})
+```
+
+- **按需扩展、字距与连写**：`Measure`、`Layout`、`Draw`、`LayoutWorld`、`DrawWorld`、`AppendWorldQuads` 以及富文本布局/绘制会按需光栅化缺失字符，懒查询并缓存 `sfnt.Font.Kern` 字距对；主字体缺少字符时按顺序回退到 `Fallbacks` / `AddFallback`（也可开启 `FallbackNotdef` 使用 `.notdef`），并为共用的阿拉伯文/RTL 塑形器预填充阿拉伯文表现形式与 lam-alef 合字。
+- **有界 LRU 淘汰与页版本号**：字形通过确定性货架打包器排入正方形页面，最多增长至 `MaxPages`；写满后淘汰并重置最近最少使用的页面，递增其 `PageRevision` 与 `PageImageSource` 的 `Version`，被淘汰的字符在下次使用时无缝重新光栅化。
+- **共享 `*SDFFont` 视图与并发安全**：`DynamicSDFFont` 支持多协程并发调用；`df.SDFFont()` 返回由 `df` 驱动的 `*SDFFont`，可直接用于 `RichOptions`、`render3d.GPUSDFTextAtlas` 和 `scenemodel.Label3D`。
+
 ## 3D 世界空间中的文字
 
 `font.DrawWorld(d, view, viewport, t)` 通过 `text.WorldView` 把 `WorldText` 绘制到画布中，`viewport` 是相机视图在画布中的范围（单位为点，与 `render3d.ProjectSegment` 相同）。`WorldView` 携带相机的视图投影矩阵、投影矩阵、位置、朝向以及是否为正交投影，因此 `text` 不链接任何 3D 包；`render3d.TextView(cam)` 由 `scene3d.Camera` 构造它：
@@ -192,7 +214,9 @@ _ = boxSize
 
 `LayoutRichPlatform` 与 `DrawRichPlatform` 会把整段文本运行交给平台：每行中字体相同、双向层级相同的字素簇按逻辑顺序组成一段，由平台完成阿拉伯字母连写、天城文与泰文音节组合以及 emoji 序列绘制。只有颜色或效果变化时才会拆分文本运行；带 `[wave]`、`[shake]` 等逐字效果的字素簇单独绘制，并在与相邻字母相连的一侧加零宽连接符（ZWJ），让阿拉伯字母在移动时仍保持连写字形。平台布局中的每个 `RichPlacement` 对应一个字素簇，`Text` 字段保存该字素簇，位置由文本运行的逻辑前缀测量得出；位图与 SDF 布局逐字形绘制，仍是每个字符一个放置项。打字机按逻辑顺序显示字素簇，因此从右向左的行会从右侧开始出现。
 
-位图与 SDF 字体每个字符绘制一个字形，因此通过 Unicode 为阿拉伯字母编码的表现形式（阿拉伯文表现形式-A 与 -B）完成连写。`Draw`、`Layout`、`Measure` 与 `LayoutRich` 在对换行后的每一行排序之前，把每个阿拉伯字母替换为它的独立、词尾、词首或词中形式，并把 lam 后接 alef 替换为二者的合字，前提是字体有这些字形；此时放置项的 `Rune` 是该表现形式，合字放在 lam 的显示序号上，alef 的序号没有放置项。字母之间的附加符号不会打断连写，字母会跨越 `[color]` 等标签相连，一行最后一个字母不与下一行相连。字体缺少某个字母的词尾、词首或词中形式时，该字母照旧绘制，并且不与两侧相连。字符中包含阿拉伯字母时，`go tool game assets` 会把这些表现形式一并烘焙进字体（见[命令行](cli.md#assets)）；SDF 字体请把 `text.ArabicPresentationForms(chars)` 列出的表现形式加入生成工具的字符集。天城文、泰文等需要音节塑形的文字仍只有平台文本能正确绘制。
+`LayoutRichSDF` 与 `DrawRichSDF` 支持使用离线烘焙的 `*SDFFont` 或 `*DynamicSDFFont` 的 `df.SDFFont()` 布局并绘制富文本。配置 `RichOptions.SDFFont`（以及可选的 `SDFBoldFont`、`SDFItalicFont`、`SDFBoldItalicFont`、`SDFSize` 和 `SDFPixelScale`）后，`MeasureRich`、`DrawRich` 与 `Typewriter.Draw`（或 `Typewriter.DrawSDF`）在位图 `*Font` 为空时也会直接以 SDF 字体渲染 `[color]`、`[scale]`、`[b]`、`[i]`、`[outline]`、`[shadow]`、`[wave]`、`[shake]` 和 `[icon]`。
+
+位图与 SDF 字体每个字符绘制一个字形，因此通过 Unicode 为阿拉伯字母编码的表现形式（阿拉伯文表现形式-A 与 -B）完成连写。`Draw`、`Layout`、`Measure` 与 `LayoutRich` 在对换行后的每一行排序之前，把每个阿拉伯字母替换为它的独立、词尾、词首或词中形式，并把 lam 后接 alef 替换为二者的合字，前提是字体有这些字形；此时放置项的 `Rune` 是该表现形式，合字放在 lam 的显示序号上，alef 的序号没有放置项。字母之间的附加符号不会打断连写，字母会跨越 `[color]` 等标签相连，一行最后一个字母不与下一行相连。字体缺少某个字母的词尾、词首或词中形式时，该字母照旧绘制，并且不与两侧相连。字符中包含阿拉伯字母时，`go tool game assets` 会把这些表现形式一并烘焙进字体（见[命令行](cli.md#assets)）；预烘焙的 SDF 字体请把 `text.ArabicPresentationForms(chars)` 列出的表现形式加入生成工具的字符集（`DynamicSDFFont` 会按需光栅化它们）。天城文、泰文等需要音节塑形的文字仍只有平台文本能正确绘制。
 
 ## 文本效果
 

@@ -297,6 +297,21 @@ type RichOptions struct {
 	BoldFont       *Font
 	ItalicFont     *Font
 	BoldItalicFont *Font
+	// SDFFont, SDFBoldFont, SDFItalicFont, and SDFBoldItalicFont optionally supply
+	// signed-distance-field fonts for rich text rendering when MeasureRich, DrawRich,
+	// or Typewriter.Draw is called with a nil bitmap Font, and provide bold/italic
+	// SDF variants for LayoutRichSDF and DrawRichSDF. For a *DynamicSDFFont, pass
+	// df.SDFFont().
+	SDFFont           *SDFFont
+	SDFBoldFont       *SDFFont
+	SDFItalicFont     *SDFFont
+	SDFBoldItalicFont *SDFFont
+	// SDFSize sets the target em size in points when rendering rich text with an
+	// SDFFont; 0 uses the font's own Size (multiplied by Options.Scale).
+	SDFSize float32
+	// SDFPixelScale is the device pixels per point used when resolving SDF glyphs in
+	// rich text; 0 defaults to 1.
+	SDFPixelScale float32
 	// Elapsed is the animation time in seconds used when evaluating per-glyph
 	// effects ([wave], [shake], or EffectCustom).
 	Elapsed float32
@@ -332,6 +347,9 @@ type RichPlacement struct {
 	Glyph Glyph
 	// Font is the resolved bitmap font for this glyph (base or Bold/Italic variant).
 	Font *Font
+	// SDFFont is the resolved signed-distance-field font for this glyph when laid out
+	// via LayoutRichSDF (base or SDFBold/SDFItalic/SDFBoldItalic variant).
+	SDFFont *SDFFont
 	// Icon is the resolved inline icon when Kind == TokenIcon.
 	Icon Icon
 	// Style is the active RichStyle on this placement.
@@ -2830,7 +2848,11 @@ func fontBase(f *Font) float32 {
 }
 
 // MeasureRich returns the bounding width and height of rt laid out with font and opts.
+// When font is nil and opts.SDFFont is set, signed-distance-field rich layout is measured.
 func MeasureRich(font *Font, rt RichText, opts RichOptions) core.Size {
+	if font == nil && opts.SDFFont != nil {
+		return LayoutRichSDF(opts.SDFFont, rt, opts).Size
+	}
 	return LayoutRich(font, rt, opts).Size
 }
 
@@ -4190,12 +4212,17 @@ func layoutRichItemsPlatform(
 // When font is non-nil, bitmap glyph rendering is used (with cached pixel
 // tinting for colored spans when the page image provides Pixels or Data, and
 // sprite.Batch grouping for glyphs and inline icons). When font is nil and
-// opts.Platform is set, platform-text rich span rendering is used.
+// opts.SDFFont is set, signed-distance-field rich rendering is used; otherwise
+// when opts.Platform is set, platform-text rich span rendering is used.
 func DrawRich(d *core.Drawing, font *Font, rt RichText, pos core.Point, opts RichOptions) {
-	if d == nil || len(rt.Tokens) == 0 || opts.Scale < 0 || opts.Alpha < 0 {
+	if d == nil || len(rt.Tokens) == 0 || !finite32(opts.Scale) || opts.Scale < 0 || !finite32(opts.Alpha) || opts.Alpha < 0 {
 		return
 	}
 	if font == nil {
+		if opts.SDFFont != nil {
+			DrawRichSDF(d, opts.SDFFont, rt, pos, opts)
+			return
+		}
 		if opts.Platform != nil {
 			DrawRichPlatform(d, rt, pos, *opts.Platform, opts)
 		}
@@ -4265,7 +4292,7 @@ func AppendRichToBatch(batch *sprite.Batch, layout RichLayout, pos core.Point, o
 }
 
 func drawRichLayoutLimit(d *core.Drawing, layout RichLayout, pos core.Point, opts RichOptions, visibleLimit int) {
-	if d == nil || (len(layout.Placements) == 0 && len(layout.bgRects) == 0) || opts.Alpha < 0 || opts.Scale < 0 {
+	if d == nil || (len(layout.Placements) == 0 && len(layout.bgRects) == 0) || !finite32(opts.Alpha) || opts.Alpha < 0 || !finite32(opts.Scale) || opts.Scale < 0 {
 		return
 	}
 	if layout.sdfFont != nil {
