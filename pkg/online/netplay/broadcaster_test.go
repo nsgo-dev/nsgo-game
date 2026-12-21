@@ -435,3 +435,201 @@ func TestSnapshotBroadcasterSplitPartsEpochResetAndUnderrun(t *testing.T) {
 	}
 }
 
+func TestSnapshotBroadcasterReviewRegressions(t *testing.T) {
+	// 1. Extreme finite Speed (1e19, MaxFloat64) must never overflow int conversion or panic.
+	b := netplay.NewSnapshotBroadcaster(netplay.SnapshotBroadcasterConfig{
+		TickRate:        60,
+		MaxTicks:        128,
+		MaxSnapshotSize: -100, // negative falls back to DefaultMaxSnapshotSize
+		Epoch:           5,
+	})
+	props := []byte("original")
+	for tick := uint32(1); tick <= 10; tick++ {
+		if err := b.Record(tick, []netplay.EntityState{{ID: 1, ComponentState: netplay.ComponentState{X: float32(tick), Props: props}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Mutating caller's Props slice after Record must not affect buffered frames.
+	props[0] = 'X'
+	clipCheck, err := b.CaptureKillcam(netplay.KillcamOptions{Ticks: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(clipCheck.Frames[0].Entities[0].Props) != "original" {
+		t.Fatalf("caller Props mutation leaked into broadcaster: %q", clipCheck.Frames[0].Entities[0].Props)
+	}
+
+	for _, spd := range []float64{1e19, math.MaxFloat64} {
+		if _, err := b.StartKillcam(2, netplay.KillcamOptions{Ticks: 5, Speed: spd}); err != nil {
+			t.Fatalf("StartKillcam speed=%g: %v", spd, err)
+		}
+		frame, ok, err := b.StepKillcam(2, nil)
+		if err != nil || !ok || !frame.Done {
+			t.Fatalf("extreme speed %g StepKillcam = (done=%v, ok=%v, err=%v), want done=true ok=true err=nil", spd, frame.Done, ok, err)
+		}
+		if b.KillcamActive(2) {
+			t.Fatalf("extreme speed %g left killcam active", spd)
+		}
+	}
+
+	// StartKillcam & SetKillcamSpeed & SeekKillcam input validation.
+	if _, err := b.StartKillcam(0, netplay.KillcamOptions{Ticks: 3}); !errors.Is(err, netplay.ErrInvalidKillcam) {
+		t.Fatalf("peer=0 StartKillcam = %v, want ErrInvalidKillcam", err)
+	}
+	for _, bad := range []float64{-1, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if _, err := b.StartKillcam(2, netplay.KillcamOptions{Ticks: 3, Speed: bad}); !errors.Is(err, netplay.ErrInvalidKillcam) {
+			t.Fatalf("bad speed %v StartKillcam = %v, want ErrInvalidKillcam", bad, err)
+		}
+	}
+	returnedClip, err := b.StartKillcam(3, netplay.KillcamOptions{Ticks: 5, Speed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []float64{0, -0.5, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if b.SetKillcamSpeed(3, bad) {
+			t.Fatalf("SetKillcamSpeed accepted invalid speed %v", bad)
+		}
+	}
+	if b.SeekKillcam(3, -1) || b.SeekKillcam(3, 5) || b.SeekKillcam(999, 0) {
+		t.Fatal("SeekKillcam accepted out-of-range index or unknown peer")
+	}
+
+	// Mutating the returned *KillcamClip concurrently with StepKillcam must not race or corrupt playback.
+	var kcWg sync.WaitGroup
+	kcWg.Add(1)
+	go func() {
+		defer kcWg.Done()
+		for i := range returnedClip.Frames {
+			returnedClip.Frames[i].Tick = 999999
+			if len(returnedClip.Frames[i].Payloads) > 0 && len(returnedClip.Frames[i].Payloads[0]) > 0 {
+				returnedClip.Frames[i].Payloads[0][0] = 0xFF
+			}
+			if len(returnedClip.Frames[i].Entities) > 0 {
+				returnedClip.Frames[i].Entities[0].X = -1
+			}
+		}
+		returnedClip.Frames = nil
+	}()
+	var gotTicks []uint32
+	for {
+		f, ok, err := b.StepKillcam(3, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			break
+		}
+		gotTicks = append(gotTicks, f.Tick)
+		if f.Done {
+			break
+		}
+	}
+	kcWg.Wait()
+	if !slices.Equal(gotTicks, []uint32{6, 7, 8, 9, 10}) {
+		t.Fatalf("mutated returned clip affected playback: got %v, want [6 7 8 9 10]", gotTicks)
+	}
+
+	// CaptureKillcam with opts.Ticks > math.MaxUint32/2 must return all buffered frames without wrapping.
+	hugeClip, err := b.CaptureKillcam(netplay.KillcamOptions{Ticks: int(math.MaxUint32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hugeClip.Len() != 10 || hugeClip.StartTick != 1 || hugeClip.EndTick != 10 {
+		t.Fatalf("huge opts.Ticks clip = start:%d end:%d len:%d, want 1..10 (10)", hugeClip.StartTick, hugeClip.EndTick, hugeClip.Len())
+	}
+
+	// Extreme BufferDuration / DelayTicks must clamp maxTicks cleanly without OOM.
+	bHuge := netplay.NewSnapshotBroadcaster(netplay.SnapshotBroadcasterConfig{
+		TickRate:       60,
+		BufferDuration: 100000 * time.Hour,
+		DelayTicks:     math.MaxUint32 / 2,
+		MaxBytes:       4096,
+	})
+	if err := bHuge.Record(1, []netplay.EntityState{{ID: 1}}); err != nil {
+		t.Fatalf("bHuge Record: %v", err)
+	}
+
+	// Bounded catch-up when a spectator falls far behind + concurrent StepSpectator serialization.
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	serverTx := hub.AddPeer(1)
+	specTx := hub.AddPeer(2)
+	bCatch := netplay.NewSnapshotBroadcaster(netplay.SnapshotBroadcasterConfig{
+		TickRate:   60,
+		MaxTicks:   200,
+		DelayTicks: 5,
+		Epoch:      1,
+	})
+	bCatch.AddSpectator(2)
+	for tick := uint32(1); tick <= 10; tick++ {
+		_ = bCatch.Record(tick, []netplay.EntityState{{ID: 1, ComponentState: netplay.ComponentState{X: float32(tick)}}})
+	}
+	// First step delivers tick 5.
+	if tick, sent, err := bCatch.StepSpectator(2, serverTx); err != nil || !sent || tick != 5 {
+		t.Fatalf("initial StepSpectator = (%d, %v, %v), want (5, true, nil)", tick, sent, err)
+	}
+	hub.Advance(0)
+	for _, ok := specTx.Recv(); ok; _, ok = specTx.Recv() {
+	}
+
+	// Advance 60 ticks without stepping spectator 2: must fast-forward in 1 frame (tick 65) instead of bursting 60 frames.
+	for tick := uint32(11); tick <= 70; tick++ {
+		_ = bCatch.Record(tick, []netplay.EntityState{{ID: 1, ComponentState: netplay.ComponentState{X: float32(tick)}}})
+	}
+	beforeFrames := bCatch.Stats().SpectatorFramesSent
+	if tick, sent, err := bCatch.StepSpectator(2, serverTx); err != nil || !sent || tick != 65 {
+		t.Fatalf("far-behind StepSpectator = (%d, %v, %v), want (65, true, nil)", tick, sent, err)
+	}
+	if sentDelta := bCatch.Stats().SpectatorFramesSent - beforeFrames; sentDelta != 1 {
+		t.Fatalf("far-behind StepSpectator sent %d frames, want 1 fast-forward frame", sentDelta)
+	}
+
+	// Concurrent StepSpectator on the same peer must never send duplicate ticks or regress cursor.
+	var stepWg sync.WaitGroup
+	var tickMu sync.Mutex
+	seenTicks := make(map[uint32]int)
+	for tick := uint32(71); tick <= 90; tick++ {
+		_ = bCatch.Record(tick, []netplay.EntityState{{ID: 1, ComponentState: netplay.ComponentState{X: float32(tick)}}})
+		for range 4 {
+			stepWg.Add(1)
+			go func() {
+				defer stepWg.Done()
+				if last, ok, err := bCatch.StepSpectator(2, serverTx); err == nil && ok {
+					tickMu.Lock()
+					seenTicks[last]++
+					tickMu.Unlock()
+				}
+			}()
+		}
+		stepWg.Wait()
+	}
+	for tick, count := range seenTicks {
+		if count != 1 {
+			t.Fatalf("concurrent StepSpectator sent tick %d %d times, want 1", tick, count)
+		}
+	}
+
+	// Active spectator underrun increments SpectatorUnderruns when eviction drops frames past cutoffTick.
+	bUnderrun := netplay.NewSnapshotBroadcaster(netplay.SnapshotBroadcasterConfig{
+		TickRate:   60,
+		MaxTicks:   2,
+		DelayTicks: 1,
+		Epoch:      1,
+	})
+	bUnderrun.AddSpectator(2)
+	_ = bUnderrun.Record(1, []netplay.EntityState{{ID: 1}})
+	_ = bUnderrun.Record(2, []netplay.EntityState{{ID: 1}})
+	if tick, sent, err := bUnderrun.StepSpectator(2, serverTx); err != nil || !sent || tick != 1 {
+		t.Fatalf("active spectator initial step = (%d, %v, %v)", tick, sent, err)
+	}
+	// Raise spectator delay past MaxTicks so eviction leaves no frame <= cutoffTick.
+	bUnderrun.AddSpectatorWithDelayTicks(2, 5)
+	for tick := uint32(3); tick <= 10; tick++ {
+		_ = bUnderrun.Record(tick, []netplay.EntityState{{ID: 1}})
+	}
+	if _, sent, err := bUnderrun.StepSpectator(2, serverTx); err != nil || sent {
+		t.Fatalf("active spectator underrun leaked live tick: sent=%v err=%v", sent, err)
+	}
+	if st := bUnderrun.Stats(); st.SpectatorUnderruns != 1 {
+		t.Fatalf("active SpectatorUnderruns = %d, want 1", st.SpectatorUnderruns)
+	}
+}

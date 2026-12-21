@@ -159,17 +159,48 @@ func TestGlicko2InactiveClampingExtremeAndGuards(t *testing.T) {
 		t.Fatalf("clamped MinRD = %v, want 60", clamped.RD)
 	}
 
-	// Extreme rating gap must stay finite and terminate within MaxIterations.
+	// Extreme rating gap must stay finite, converge cleanly, and update volatility.
 	extreme, err := gameserver.UpdateGlicko2(
 		gameserver.Glicko2Rating{Rating: 1500, RD: 200, Volatility: 0.06},
 		[]gameserver.Glicko2Match{{OpponentRating: 50000, OpponentRD: 30, Score: 1.0}},
-		gameserver.Glicko2Config{MaxIterations: 50},
+		gameserver.Glicko2Config{MaxIterations: 100},
 	)
 	if err != nil {
 		t.Fatalf("extreme gap error: %v", err)
 	}
 	if math.IsNaN(extreme.Rating) || math.IsInf(extreme.Rating, 0) || math.IsNaN(extreme.RD) || math.IsNaN(extreme.Volatility) {
 		t.Fatalf("extreme gap produced non-finite output: %+v", extreme)
+	}
+	if extreme.Volatility <= 0.06 {
+		t.Fatalf("extreme upset volatility did not increase cleanly: got %v, want > 0.06", extreme.Volatility)
+	}
+
+	// Elo edge cases: kFactor == 0, NaN/Inf K, empty teams, extreme finite ratings in UpdateEloTeams, multiplayer bounds.
+	a0, b0, err := gameserver.UpdateElo(1500, 1600, 1.0, 0)
+	if err != nil || a0 != 1500 || b0 != 1600 {
+		t.Fatalf("kFactor=0 UpdateElo = (%v, %v, %v), want (1500, 1600, nil)", a0, b0, err)
+	}
+	if _, _, err := gameserver.UpdateElo(1500, 1500, 1, math.NaN()); !errors.Is(err, gameserver.ErrInvalidRating) {
+		t.Fatalf("NaN K = %v", err)
+	}
+	if _, _, err := gameserver.UpdateElo(1500, 1500, 1, math.Inf(1)); !errors.Is(err, gameserver.ErrInvalidRating) {
+		t.Fatalf("Inf K = %v", err)
+	}
+	if _, _, err := gameserver.UpdateEloTeams(nil, []float64{1500}, 1, 32); !errors.Is(err, gameserver.ErrInvalidRating) {
+		t.Fatalf("empty teamA = %v", err)
+	}
+	if _, _, err := gameserver.UpdateEloTeams([]float64{1500}, nil, 1, 32); !errors.Is(err, gameserver.ErrInvalidRating) {
+		t.Fatalf("empty teamB = %v", err)
+	}
+	tBigA, tBigB, err := gameserver.UpdateEloTeams([]float64{math.MaxFloat64, math.MaxFloat64}, []float64{math.MaxFloat64, math.MaxFloat64}, 0.5, 32)
+	if err != nil || math.IsNaN(tBigA[0]) || math.IsInf(tBigA[0], 0) || math.IsNaN(tBigB[0]) || math.IsInf(tBigB[0], 0) {
+		t.Fatalf("extreme finite UpdateEloTeams overflowed: (%v, %v, %v)", tBigA, tBigB, err)
+	}
+	if _, err := gameserver.UpdateEloMultiplayer([]float64{1500}, []int{1}, 32); !errors.Is(err, gameserver.ErrInvalidRating) {
+		t.Fatalf("n<2 UpdateEloMultiplayer = %v", err)
+	}
+	if _, err := gameserver.UpdateEloMultiplayer([]float64{1500, 1600}, []int{1}, 32); !errors.Is(err, gameserver.ErrInvalidRating) {
+		t.Fatalf("mismatched UpdateEloMultiplayer = %v", err)
 	}
 
 	// Invalid inputs rejected.
@@ -180,10 +211,15 @@ func TestGlicko2InactiveClampingExtremeAndGuards(t *testing.T) {
 		cfg     gameserver.Glicko2Config
 	}{
 		{"zero RD", gameserver.Glicko2Rating{Rating: 1500, RD: 0, Volatility: 0.06}, nil, gameserver.Glicko2Config{}},
+		{"Inf RD", gameserver.Glicko2Rating{Rating: 1500, RD: math.Inf(1), Volatility: 0.06}, nil, gameserver.Glicko2Config{}},
 		{"zero vol", gameserver.Glicko2Rating{Rating: 1500, RD: 200, Volatility: 0}, nil, gameserver.Glicko2Config{}},
 		{"NaN rating", gameserver.Glicko2Rating{Rating: math.NaN(), RD: 200, Volatility: 0.06}, nil, gameserver.Glicko2Config{}},
 		{"negative tau", def, nil, gameserver.Glicko2Config{Tau: -0.5}},
-		{"bad score", def, []gameserver.Glicko2Match{{OpponentRating: 1500, OpponentRD: 100, Score: 2.0}}, gameserver.Glicko2Config{}},
+		{"negative epsilon", def, nil, gameserver.Glicko2Config{Epsilon: -1e-6}},
+		{"NaN epsilon", def, nil, gameserver.Glicko2Config{Epsilon: math.NaN()}},
+		{"negative maxIter", def, nil, gameserver.Glicko2Config{MaxIterations: -1}},
+		{"score > 1", def, []gameserver.Glicko2Match{{OpponentRating: 1500, OpponentRD: 100, Score: 2.0}}, gameserver.Glicko2Config{}},
+		{"score < 0", def, []gameserver.Glicko2Match{{OpponentRating: 1500, OpponentRD: 100, Score: -0.1}}, gameserver.Glicko2Config{}},
 		{"bad opp RD", def, []gameserver.Glicko2Match{{OpponentRating: 1500, OpponentRD: -10, Score: 1.0}}, gameserver.Glicko2Config{}},
 		{"MinRD > MaxRD", def, nil, gameserver.Glicko2Config{MinRD: 200, MaxRD: 100}},
 	}

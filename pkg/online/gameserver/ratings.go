@@ -272,7 +272,7 @@ func UpdateGlicko2(player Glicko2Rating, matches []Glicko2Match, cfg Glicko2Conf
 		scoreSum += gJ * (m.Score - eJ)
 	}
 
-	// Guard against complete floating-point underflow when rating gaps are extreme.
+	// Guard against floating-point overflow/underflow when rating gaps are extreme.
 	if invV <= 0 || !isFinite(invV) {
 		phiNew := math.Hypot(phi, sigma)
 		return Glicko2Rating{
@@ -289,6 +289,14 @@ func UpdateGlicko2(player Glicko2Rating, matches []Glicko2Match, cfg Glicko2Conf
 	phiSq := phi * phi
 	deltaSq := delta * delta
 	tauSq := tau * tau
+	if !isFinite(v) || !isFinite(delta) || !isFinite(deltaSq) {
+		phiNew := math.Hypot(phi, sigma)
+		return Glicko2Rating{
+			Rating:     player.Rating,
+			RD:         clampRD(phiNew*glicko2Scale, cfg.MinRD, cfg.MaxRD),
+			Volatility: sigma,
+		}, nil
+	}
 
 	f := func(x float64) float64 {
 		ex := math.Exp(x)
@@ -297,7 +305,11 @@ func UpdateGlicko2(player Glicko2Rating, matches []Glicko2Match, cfg Glicko2Conf
 			return -0.5 - (x-a)/tauSq
 		}
 		denom := phiSq + v + ex
-		return (ex*(deltaSq-phiSq-v-ex))/(2.0*denom*denom) - (x-a)/tauSq
+		if math.IsInf(denom, 0) {
+			return -(x - a) / tauSq
+		}
+		r := ex / denom
+		return 0.5*r*((deltaSq-phiSq-v)/denom-r) - (x-a)/tauSq
 	}
 
 	A := a
@@ -314,7 +326,7 @@ func UpdateGlicko2(player Glicko2Rating, matches []Glicko2Match, cfg Glicko2Conf
 
 	fA := f(A)
 	fB := f(B)
-	for iter := 0; iter < maxIter && math.Abs(B-A) > eps; iter++ {
+	for iter := 0; iter < maxIter && math.Abs(B-A) > eps && isFinite(fA) && isFinite(fB); iter++ {
 		if fB == fA {
 			break
 		}
@@ -323,6 +335,9 @@ func UpdateGlicko2(player Glicko2Rating, matches []Glicko2Match, cfg Glicko2Conf
 			break
 		}
 		fC := f(C)
+		if !isFinite(fC) {
+			break
+		}
 		if fC*fB <= 0 {
 			A = B
 			fA = fB
@@ -382,12 +397,16 @@ func isFinite(v float64) bool {
 }
 
 func meanFinite(vals []float64) (float64, bool) {
-	sum := 0.0
+	n := float64(len(vals))
+	mean := 0.0
 	for _, v := range vals {
 		if !isFinite(v) {
 			return 0, false
 		}
-		sum += v
+		mean += v / n
 	}
-	return sum / float64(len(vals)), true
+	if !isFinite(mean) {
+		return 0, false
+	}
+	return mean, true
 }

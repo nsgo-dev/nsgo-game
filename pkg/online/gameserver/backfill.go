@@ -252,13 +252,16 @@ func (m *Matchmaker) MatchBackfill() []BackfillAssignment {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.backfills) == 0 || len(m.queue) == 0 {
+	if len(m.backfills) == 0 {
 		return nil
 	}
 	now := m.now()
-	m.expireLocked(now)
 	m.expireBackfillLocked(now)
 	if len(m.backfills) == 0 || len(m.queue) == 0 {
+		return nil
+	}
+	m.expireLocked(now)
+	if len(m.queue) == 0 {
 		return nil
 	}
 
@@ -552,7 +555,17 @@ func copyBackfillRequest(r *BackfillRequest) BackfillRequest {
 	cp.Strings = cloneStrings(r.Strings)
 	cp.Numbers = cloneNumbers(r.Numbers)
 	if len(r.Query) > 0 {
-		cp.Query = append(Query(nil), r.Query...)
+		cp.Query = make(Query, len(r.Query))
+		for i, term := range r.Query {
+			if len(term.In) > 0 {
+				term.In = append([]string(nil), term.In...)
+			}
+			if term.Range != nil {
+				rng := *term.Range
+				term.Range = &rng
+			}
+			cp.Query[i] = term
+		}
 	} else {
 		cp.Query = nil
 	}

@@ -7977,6 +7977,8 @@
 		"sessionTable.idle": "UDP only; zero disables idle drops",
 		"sessionTable.reserved": "IDs held by in-process peers (such as ListenHost), skipped by reserve()",
 		"snapshotAssembly": "snapshotAssembly is a full snapshot whose parts are still arriving.",
+		"spectatorStream.peer": "serializes per-peer StepSpectator sends (lock order: sendMu -> b.mu)",
+		"spectatorStream.sendMu": "serializes per-peer StepSpectator sends (lock order: sendMu -> b.mu)",
 		"tokenBucketTable.head": "oldest / LRU",
 		"tokenBucketTable.tail": "newest / MRU",
 		"udpCipher": "udpCipher seals and opens UDP datagrams with ChaCha20-Poly1305. Keeping the 12-byte nonce array inside the struct avoids escaping a stack nonce across the cipher.AEAD interface on every packet, keeping both hot paths allocation-free.",
