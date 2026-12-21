@@ -106,8 +106,8 @@ type SplineStampOptions struct {
 }
 
 func validateSplineStampOptions(hm *Heightmap, splat *TerrainSplatMap, curve math3d.Curve3D, opts SplineStampOptions) error {
-	if hm == nil || !hm.valid() {
-		return fmt.Errorf("%w: invalid or nil heightmap", ErrInvalidSplineStamp)
+	if err := validateHeightmapFinite(hm, ErrInvalidSplineStamp); err != nil {
+		return err
 	}
 	if curve == nil {
 		return fmt.Errorf("%w: nil curve", ErrInvalidSplineStamp)
@@ -140,11 +140,18 @@ func validateSplineStampOptions(hm *Heightmap, splat *TerrainSplatMap, curve mat
 		return fmt.Errorf("%w: SplatFalloff = %v must be finite and >= 0", ErrInvalidSplineStamp, opts.SplatFalloff)
 	}
 	if splat != nil && opts.SplatLayer >= 0 {
-		if splat.LayerCount() == 0 || splat.Width() <= 0 || splat.Height() <= 0 {
-			return fmt.Errorf("%w: splat map is empty", ErrInvalidSplineStamp)
+		sw, sh := splat.Width(), splat.Height()
+		if splat.LayerCount() == 0 || sw <= 0 || sh <= 0 || len(splat.splat0.rgba) < sw*sh*4 {
+			return fmt.Errorf("%w: splat map is empty or truncated", ErrInvalidSplineStamp)
 		}
 		if opts.SplatLayer >= splat.LayerCount() {
 			return fmt.Errorf("%w: SplatLayer %d out of range [0, %d)", ErrInvalidSplineStamp, opts.SplatLayer, splat.LayerCount())
+		}
+		if splat.LayerCount() > 4 {
+			if !splat.hasSplat1 || splat.splat1.width != sw || splat.splat1.height != sh || len(splat.splat1.rgba) < sw*sh*4 {
+				return fmt.Errorf("%w: splat1 (%dx%d) must exist and match splat0 dimensions (%dx%d) for %d layers",
+					ErrInvalidSplineStamp, splat.splat1.width, splat.splat1.height, sw, sh, splat.LayerCount())
+			}
 		}
 	}
 	if !terrainFinite(opts.FoliageClearMargin) || opts.FoliageClearMargin < 0 {
@@ -473,15 +480,8 @@ func StampSpline(hm *Heightmap, splat *TerrainSplatMap, curve math3d.Curve3D, op
 						splat.splat0.rgba[off+c] = q[c]
 					}
 					if layerCount > 4 && splat.hasSplat1 {
-						// Guard against mismatched splat1 dimensions if caller constructed them separately.
-						if splat.splat1.width == sw && splat.splat1.height == sh {
-							for c := 4; c < layerCount; c++ {
-								splat.splat1.rgba[off+(c-4)] = q[c]
-							}
-						} else {
-							for c := 4; c < layerCount; c++ {
-								splat.SetTexelWeight(c, px, py, float32(q[c])/255.0)
-							}
+						for c := 4; c < layerCount; c++ {
+							splat.splat1.rgba[off+(c-4)] = q[c]
 						}
 					}
 					dirty.expand(hmMinX+(float32(px)+0.5)/float32(sw)*spanX, wz)

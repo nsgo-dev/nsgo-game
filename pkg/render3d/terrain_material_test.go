@@ -1025,7 +1025,9 @@ func TestTerrainMaterialStochasticAntiTilingBreaksGridPeriodicityAndMatchesCPU(t
 	// Strong seamless periodic asymmetric albedo pattern + sloped normal map so
 	// tile repetition is obvious without stochastic blending and rotation/offset
 	// differences are unmistakable with stochastic blending enabled.
-	const texSize = 16
+	// Seamless periodicity at 32x32 also bounds the NSGo software renderer's
+	// repeat-border bilinear clamp bug (https://github.com/nsgo-dev/nsgo/issues/5247).
+	const texSize = 32
 	albTex := image.NewNRGBA(image.Rect(0, 0, texSize, texSize))
 	normTex := image.NewNRGBA(image.Rect(0, 0, texSize, texSize))
 	for y := range texSize {
@@ -1268,6 +1270,288 @@ func TestTerrainMaterialDistanceMacroBlendingAndVariationParity(t *testing.T) {
 				t.Fatalf("%s macro pixel (%d,%d): got RGBA(%d,%d,%d), want (%d,%d,%d)",
 					tc.name, pt[0], pt[1], got.R, got.G, got.B, wantR, wantG, wantB)
 			}
+		}
+	}
+}
+
+// TestTerrainMaterialStochasticNormalAnalyticSign verifies that stochastic
+// tangent-space normal un-rotation matches the true analytical geometric normal
+// of a rotated heightfield (catching any sign inversion shared by GPU and CPU).
+func TestTerrainMaterialStochasticNormalAnalyticSign(t *testing.T) {
+	// Periodic heightfield H(u', v') = amp * (sin(2*pi*u') + 0.7*cos(2*pi*v')).
+	// Normal map follows glTF/OpenGL (+U, -V, +N) convention:
+	//   n'_x = -dH/du', n'_y = +dH/dv', n'_z = 1 (normalized).
+	const amp = 0.04
+	const texSize = 64
+	evalH := func(u, v float64) float64 {
+		return amp * (math.Sin(2*math.Pi*u) + 0.7*math.Cos(2*math.Pi*v))
+	}
+	normTex := image.NewNRGBA(image.Rect(0, 0, texSize, texSize))
+	for y := range texSize {
+		v := (float64(y) + 0.5) / float64(texSize)
+		for x := range texSize {
+			u := (float64(x) + 0.5) / float64(texSize)
+			dhdu := amp * 2 * math.Pi * math.Cos(2*math.Pi*u)
+			dhdv := -amp * 0.7 * 2 * math.Pi * math.Sin(2*math.Pi*v)
+			n := math3d.Vec3{X: float32(-dhdu), Y: float32(dhdv), Z: 1}.Norm()
+			normTex.SetNRGBA(x, y, color.NRGBA{
+				R: uint8(math.Round(float64(n.X*0.5+0.5) * 255)),
+				G: uint8(math.Round(float64(n.Y*0.5+0.5) * 255)),
+				B: uint8(math.Round(float64(n.Z*0.5+0.5) * 255)),
+				A: 255,
+			})
+		}
+	}
+
+	// Exact uint32 integer hash matching terrain_stochastic_hash in WGSL and CPU.
+	hashU32 := func(x uint32) uint32 {
+		x = (x ^ (x >> 16)) * 0x45d9f3b
+		x = (x ^ (x >> 16)) * 0x45d9f3b
+		return x ^ (x >> 16)
+	}
+	stochHash := func(px, py float32) (hx, hy, hz float32) {
+		ix := uint32(int32(px))
+		iy := uint32(int32(py))
+		h0 := hashU32(ix*0x9e3779b1 ^ iy*0x85ebca77 ^ 0x27d4eb2d)
+		h1 := hashU32(h0 ^ 0x165667b1)
+		h2 := hashU32(h1 ^ 0x94d049bb)
+		const inv = float32(1.0 / 16777216.0)
+		return float32(h0>>8) * inv, float32(h1>>8) * inv, float32(h2>>8) * inv
+	}
+
+	lyr := render3d.DefaultTerrainLayer("analytic")
+	lyr.NormalImage = normTex
+	lyr.NormalScale = 1.0
+	lyr.UVScale = math3d.Vec2{X: 1, Y: 1}
+	lyr.StochasticAntiTiling = true
+	lyr.StochasticScale = 1.0
+	mat := render3d.TerrainMaterial{Layers: []render3d.TerrainLayer{lyr}}
+
+	// Test multiple hex lattice vertices (m, n) where barycentric weight w0 = 1
+	// and the vertex hash selects distinct non-zero rotation angles.
+	// Inverse of grid = (u - v/sqrt(3), 2*v/sqrt(3)): u = m + 0.5*n, v = n*sqrt(3)/2.
+	sqrt3Half := float32(math.Sqrt(3) * 0.5)
+	for _, cell := range [][2]float32{{1, 0}, {0, 1}, {2, 1}, {3, 2}, {1, 3}} {
+		m, nv := cell[0], cell[1]
+		u := m + 0.5*nv
+		v := nv * sqrt3Half
+		hx, hy, hz := stochHash(m, nv)
+		ang := float64(hz) * 6.2831853
+		cs, sn := math.Cos(ang), math.Sin(ang)
+
+		// Finite-difference geometric normal of rotated heightfield h(u, v) = H(R(ang)*(u, v) + off)
+		// on a flat +Y surface where +U = +X and +V = +Z (so surface is (u, h(u,v), v)).
+		const eps = 1e-4
+		hAt := func(uu, vv float64) float64 {
+			uRot := cs*uu - sn*vv + float64(hx)
+			vRot := sn*uu + cs*vv + float64(hy)
+			return evalH(uRot, vRot)
+		}
+		dhdu := (hAt(float64(u)+eps, float64(v)) - hAt(float64(u)-eps, float64(v))) / (2 * eps)
+		dhdv := (hAt(float64(u), float64(v)+eps) - hAt(float64(u), float64(v)-eps)) / (2 * eps)
+		wantN := math3d.Vec3{X: float32(-dhdu), Y: 1, Z: float32(-dhdv)}.Norm()
+
+		ev := render3d.EvaluateTerrainMaterial(render3d.TerrainEvalInput{
+			Material:               mat,
+			Splat0:                 [4]float32{1, 0, 0, 0},
+			UV:                     math3d.Vec2{X: u, Y: v},
+			WorldPos:               math3d.Vec3{X: u, Y: 0, Z: v},
+			Normal:                 math3d.Vec3Up(),
+			Tangent:                math3d.Vec3UnitX(),
+			Bitangent:              math3d.Vec3{Z: -1},
+			ViewDir:                math3d.Vec3Up(),
+			SampleMaterialTextures: true,
+		})
+		if ev.Normal.Dist(wantN) > 0.03 {
+			t.Fatalf("hex vertex (%v,%v) angle=%.2f rad: got normal %v, want analytical %v (dist=%.4f)",
+				m, nv, ang, ev.Normal, wantN, ev.Normal.Dist(wantN))
+		}
+	}
+}
+
+// TestTerrainMaterialStochasticTriplanarPerspectiveAndMacroEdgeCases covers:
+// 1. Stochastic anti-tiling combined with slope-driven triplanar projection.
+// 2. Perspective camera distance macro blending (camera.eye.w > 0.5).
+// 3. Macro.Enabled=true with nil variation images acting as identity fallbacks.
+// 4. EvaluateTerrainMacroFactor NaN / ±Inf edge cases.
+func TestTerrainMaterialStochasticTriplanarPerspectiveAndMacroEdgeCases(t *testing.T) {
+	// 1. EvaluateTerrainMacroFactor NaN / ±Inf guards.
+	mc := render3d.TerrainMacro{Enabled: true, StartDistance: 10, EndDistance: 50, BlendWeight: 0.75}
+	nan := float32(math.NaN())
+	posInf := float32(math.Inf(1))
+	negInf := float32(math.Inf(-1))
+	if got := render3d.EvaluateTerrainMacroFactor(nan, mc); got != 0 {
+		t.Fatalf("EvaluateTerrainMacroFactor(NaN) = %v, want 0", got)
+	}
+	if got := render3d.EvaluateTerrainMacroFactor(posInf, mc); !math3d.ApproxEqual(got, 0.75, 1e-6) {
+		t.Fatalf("EvaluateTerrainMacroFactor(+Inf) = %v, want 0.75", got)
+	}
+	if got := render3d.EvaluateTerrainMacroFactor(negInf, mc); got != 0 {
+		t.Fatalf("EvaluateTerrainMacroFactor(-Inf) = %v, want 0", got)
+	}
+	if got := render3d.EvaluateTerrainMacroFactor(30, render3d.TerrainMacro{Enabled: true, StartDistance: nan, EndDistance: 50, BlendWeight: 0.5}); got != 0 {
+		t.Fatalf("EvaluateTerrainMacroFactor(NaN start) = %v, want 0", got)
+	}
+	if got := render3d.EvaluateTerrainMacroFactor(30, render3d.TerrainMacro{Enabled: true, StartDistance: 10, EndDistance: posInf, BlendWeight: 0.5}); got != 0 {
+		t.Fatalf("EvaluateTerrainMacroFactor(+Inf end) = %v, want 0", got)
+	}
+
+	// 2. Macro.Enabled=true with nil variation images and distance < StartDistance
+	// must render identically to Macro.Enabled=false (identity 1x1 fallback textures).
+	rig := render3d.LightRig{
+		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 0.25, Y: 0.25, Z: 0.25}, Intensity: 1},
+		Directional: []render3d.DirectionalLight{
+			{Direction: math3d.Vec3{X: -0.4, Y: -0.9, Z: -0.2}.Norm(), Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 2.0},
+		},
+	}
+	camOrtho := scene3d.NewOrthographicCamera(math3d.Vec3{Y: 5}, 4, 1, 0.1, 30)
+	camOrtho.LookAt(math3d.Vec3Zero(), math3d.Vec3{Z: -1})
+	plane := terrainPlaneMesh(4)
+
+	solidLayer := render3d.DefaultTerrainLayer("plain")
+	solidLayer.BaseColorFactor = [3]float32{0.4, 0.6, 0.35}
+	imgNoMacro := renderTerrainSoftware(t, 24, 24, plane, render3d.TerrainMaterial{
+		Layers: []render3d.TerrainLayer{solidLayer},
+	}, rig, camOrtho)
+	imgNilVarMacro := renderTerrainSoftware(t, 24, 24, plane, render3d.TerrainMaterial{
+		Layers: []render3d.TerrainLayer{solidLayer},
+		Macro:  render3d.TerrainMacro{Enabled: true, StartDistance: 50, EndDistance: 100, BlendWeight: 0.6},
+	}, rig, camOrtho)
+	cA := imgNoMacro.RGBAAt(12, 12)
+	cB := imgNilVarMacro.RGBAAt(12, 12)
+	if absDiffU8(cA.R, cB.R) > 1 || absDiffU8(cA.G, cB.G) > 1 || absDiffU8(cA.B, cB.B) > 1 {
+		t.Fatalf("nil-variation macro fallback mismatch: disabled=%+v enabled=%+v", cA, cB)
+	}
+
+	// 3. Perspective camera distance macro blending (camera.eye.w > 0.5).
+	const texSize = 32
+	waveTex := image.NewNRGBA(image.Rect(0, 0, texSize, texSize))
+	for y := range texSize {
+		fy := float64(y) / float64(texSize) * 2 * math.Pi
+		for x := range texSize {
+			fx := float64(x) / float64(texSize) * 2 * math.Pi
+			r := uint8(math.Round((0.55 + 0.35*math.Sin(fx)) * 255))
+			g := uint8(math.Round((0.50 + 0.35*math.Cos(fy)) * 255))
+			b := uint8(math.Round((0.45 - 0.30*math.Sin(fx+fy)) * 255))
+			waveTex.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: 255})
+		}
+	}
+	// Choose scales (5.0 and 1.5) so UV (0.5, 0.5) lands in the texture interior
+	// (0.5 and 0.75) away from the wrap seam affected by https://github.com/nsgo-dev/nsgo/issues/5247.
+	perspLayer := render3d.DefaultTerrainLayer("ground")
+	perspLayer.AlbedoImage = waveTex
+	perspLayer.UVScale = math3d.Vec2{X: 5, Y: 5}
+	perspLayer.MacroUVScale = math3d.Vec2{X: 1.5, Y: 1.5}
+	perspMat := render3d.TerrainMaterial{
+		Layers: []render3d.TerrainLayer{perspLayer},
+		Macro: render3d.TerrainMacro{
+			Enabled:       true,
+			StartDistance: 4.0,
+			EndDistance:   12.0,
+			BlendWeight:   0.85,
+		},
+	}
+	nearEye := math3d.Vec3{X: 0, Y: 2.5, Z: 0}
+	farEye := math3d.Vec3{X: 0, Y: 16.0, Z: 0}
+	nearPersp := scene3d.NewPerspectiveCamera(nearEye, math3d.DegToRad(50), 1, 0.1, 60)
+	nearPersp.LookAt(math3d.Vec3Zero(), math3d.Vec3{Z: -1})
+	farPersp := scene3d.NewPerspectiveCamera(farEye, math3d.DegToRad(50), 1, 0.1, 60)
+	farPersp.LookAt(math3d.Vec3Zero(), math3d.Vec3{Z: -1})
+
+	// Use odd 49x49 viewport so pixel (24, 24) lands at exact NDC (0, 0) -> world (0, 0, 0), UV (0.5, 0.5).
+	nearPerspImg := renderTerrainSoftware(t, 49, 49, terrainPlaneMesh(20), perspMat, rig, nearPersp)
+	farPerspImg := renderTerrainSoftware(t, 49, 49, terrainPlaneMesh(20), perspMat, rig, farPersp)
+	// At UV (0.5, 0.5), micro UV=(2.5, 2.5) (sin=0, cos=-1) vs macro UV=(0.75, 0.75) (sin=-1, cos=0) differ strongly in R and G.
+	nearC := nearPerspImg.RGBAAt(24, 24)
+	farC := farPerspImg.RGBAAt(24, 24)
+	if absDiffU8(nearC.R, farC.R) < 30 || absDiffU8(nearC.G, farC.G) < 30 {
+		t.Fatalf("expected perspective distance macro blend to shift center color: near=%+v far=%+v", nearC, farC)
+	}
+	for _, tc := range []struct {
+		name string
+		img  *image.RGBA
+		dist float32
+	}{
+		{"perspective_near", nearPerspImg, 2.5},
+		{"perspective_far", farPerspImg, 16.0},
+	} {
+		got := tc.img.RGBAAt(24, 24)
+		ev := render3d.EvaluateTerrainMaterial(render3d.TerrainEvalInput{
+			Material:               perspMat,
+			Splat0:                 [4]float32{1, 0, 0, 0},
+			UV:                     math3d.Vec2{X: 0.5, Y: 0.5},
+			CameraDistance:         tc.dist,
+			WorldPos:               math3d.Vec3Zero(),
+			Normal:                 math3d.Vec3Up(),
+			ViewDir:                math3d.Vec3Up(),
+			Rig:                    rig,
+			SampleMaterialTextures: true,
+		})
+		wantR := uint8(math.Round(float64(ev.SRGB.X) * 255))
+		wantG := uint8(math.Round(float64(ev.SRGB.Y) * 255))
+		wantB := uint8(math.Round(float64(ev.SRGB.Z) * 255))
+		if absDiffU8(got.R, wantR) > 4 || absDiffU8(got.G, wantG) > 4 || absDiffU8(got.B, wantB) > 4 {
+			t.Fatalf("%s center pixel: got RGBA(%d,%d,%d), want (%d,%d,%d)",
+				tc.name, got.R, got.G, got.B, wantR, wantG, wantB)
+		}
+	}
+
+	// 4. Stochastic anti-tiling combined with slope-driven triplanar on a vertical cliff.
+	cliffN := math3d.Vec3{Z: 1}
+	cliff := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -2, Y: -2, Z: 0},
+			{X: 2, Y: -2, Z: 0},
+			{X: 2, Y: 2, Z: 0},
+			{X: -2, Y: 2, Z: 0},
+		},
+		Normals: []math3d.Vec3{cliffN, cliffN, cliffN, cliffN},
+		UVs:     []math3d.Vec2{{X: 0.2, Y: 0.2}, {X: 0.2, Y: 0.2}, {X: 0.2, Y: 0.2}, {X: 0.2, Y: 0.2}},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+	cliffLayer := render3d.DefaultTerrainLayer("cliff")
+	cliffLayer.AlbedoImage = waveTex
+	cliffLayer.UVScale = math3d.Vec2{X: 2, Y: 2}
+	cliffLayer.StochasticAntiTiling = true
+	cliffLayer.StochasticScale = 1.0
+	cliffMat := render3d.TerrainMaterial{
+		Layers: []render3d.TerrainLayer{cliffLayer},
+		Triplanar: render3d.TerrainTriplanar{
+			Enabled:        true,
+			SlopeThreshold: 0.7,
+			SlopeBlend:     0.15,
+			Sharpness:      4,
+			Scale:          0.5,
+		},
+	}
+	cliffCam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 4, 1, 0.1, 20)
+	cliffCam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	cliffRig := render3d.LightRig{
+		Ambient:     render3d.AmbientLight{Color: math3d.Vec3{X: 0.3, Y: 0.3, Z: 0.3}, Intensity: 1},
+		Directional: []render3d.DirectionalLight{{Direction: math3d.Vec3{Z: -1}, Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 2.0}},
+	}
+	cliffImg := renderTerrainSoftware(t, 48, 48, cliff, cliffMat, cliffRig, cliffCam)
+
+	for _, pt := range [][2]int{{14, 16}, {28, 22}, {34, 34}} {
+		wx := -2 + (float32(pt[0])+0.5)/48.0*4
+		wy := 2 - (float32(pt[1])+0.5)/48.0*4
+		ev := render3d.EvaluateTerrainMaterial(render3d.TerrainEvalInput{
+			Material:               cliffMat,
+			Splat0:                 [4]float32{1, 0, 0, 0},
+			UV:                     math3d.Vec2{X: 0.2, Y: 0.2},
+			WorldPos:               math3d.Vec3{X: wx, Y: wy, Z: 0},
+			Normal:                 cliffN,
+			ViewDir:                math3d.Vec3{Z: 1},
+			Rig:                    cliffRig,
+			SampleMaterialTextures: true,
+		})
+		got := cliffImg.RGBAAt(pt[0], pt[1])
+		wantR := uint8(math.Round(float64(ev.SRGB.X) * 255))
+		wantG := uint8(math.Round(float64(ev.SRGB.Y) * 255))
+		wantB := uint8(math.Round(float64(ev.SRGB.Z) * 255))
+		if absDiffU8(got.R, wantR) > 4 || absDiffU8(got.G, wantG) > 4 || absDiffU8(got.B, wantB) > 4 {
+			t.Fatalf("stochastic+triplanar cliff (%d,%d): got RGBA(%d,%d,%d), want (%d,%d,%d)",
+				pt[0], pt[1], got.R, got.G, got.B, wantR, wantG, wantB)
 		}
 	}
 }

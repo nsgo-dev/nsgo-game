@@ -216,4 +216,87 @@ func TestGenerateAutoSplatMapValidationErrors(t *testing.T) {
 			t.Fatalf("badRules[%d] (%+v): got err=%v, want ErrInvalidAutoSplat", i, r, err)
 		}
 	}
+
+	// Non-finite Heightmap fields and samples must be rejected with ErrInvalidAutoSplat.
+	badHMs := []*world3d.Heightmap{
+		{Cols: 3, Rows: 3, CellSize: inf, HeightScale: 10, Heights: make([]float32, 9)},
+		{Cols: 3, Rows: 3, CellSize: 1, HeightScale: nan, Heights: make([]float32, 9)},
+		{Cols: 3, Rows: 3, CellSize: 1, HeightScale: 10, Origin: math3d.Vec3{X: nan}, Heights: make([]float32, 9)},
+		{Cols: 3, Rows: 3, CellSize: 1, HeightScale: 10, Heights: []float32{0, 0, 0, 0, nan, 0, 0, 0, 0}},
+		{Cols: 3, Rows: 3, CellSize: 1, HeightScale: 10, Heights: []float32{0, 0, 0, 0, inf, 0, 0, 0, 0}},
+	}
+	for i, bhm := range badHMs {
+		if _, err := world3d.GenerateAutoSplatMap(bhm, []world3d.AutoSplatRule{{LayerIndex: 0}}); !errors.Is(err, world3d.ErrInvalidAutoSplat) {
+			t.Fatalf("badHMs[%d]: got err=%v, want ErrInvalidAutoSplat", i, err)
+		}
+	}
+}
+
+func TestGenerateAutoSplatMapFallbackAspectWrapAndBoundaryCurvature(t *testing.T) {
+	// 1. All rules evaluate to 0 -> deterministic fallback to layer 0 = 255 (1.0).
+	hmFlat := world3d.NewHeightmap(7, 7, 1, 10)
+	smFallback, err := world3d.GenerateAutoSplatMap(hmFlat, []world3d.AutoSplatRule{
+		{LayerIndex: 0, Name: "grass", UseHeight: true, MinHeight: 100, MaxHeight: 200},
+		{LayerIndex: 1, Name: "snow", UseHeight: true, MinHeight: 300, MaxHeight: 400},
+	})
+	if err != nil {
+		t.Fatalf("GenerateAutoSplatMap(fallback): %v", err)
+	}
+	for y := range 7 {
+		for x := range 7 {
+			if w0, w1 := smFallback.TexelWeight(0, x, y), smFallback.TexelWeight(1, x, y); w0 != 1 || w1 != 0 {
+				t.Fatalf("fallback texel (%d,%d) = (%v, %v), want (1, 0)", x, y, w0, w1)
+			}
+		}
+	}
+
+	// 2. Flat tilted ramp facing +Z (south, azimuth = 0° / 360°):
+	//    - Tests aspect wrap-around across 0°/360° (AspectDeg=350 with spread 20 matches 0°).
+	//    - Tests zero perimeter curvature artifact along ALL 4 boundaries!
+	//    - Tests CellSize scale invariance when CellSize and HeightScale scale proportionally.
+	for _, scale := range []float32{1.0, 4.0} {
+		const cols, rows = 9, 9
+		ramp := world3d.NewHeightmap(cols, rows, scale, 10*scale)
+		for r := range rows {
+			// Slope descending toward +Z so surface normal points (+Z, +Y) -> azimuth 0°.
+			h := float32(rows-1-r) / float32(rows-1)
+			for c := range cols {
+				ramp.Heights[r*cols+c] = h
+			}
+		}
+
+		// Aspect wrap-around across 0°/360°.
+		smWrap, err := world3d.GenerateAutoSplatMap(ramp, []world3d.AutoSplatRule{
+			{LayerIndex: 0, Name: "other", Weight: 0.01},
+			{LayerIndex: 1, Name: "south_wrap", Weight: 2.0, AspectDeg: 350, AspectSpreadDeg: 20, AspectFalloff: 5},
+		})
+		if err != nil {
+			t.Fatalf("GenerateAutoSplatMap(wrap scale=%v): %v", scale, err)
+		}
+		for y := range rows {
+			for x := range cols {
+				if smWrap.TexelWeight(1, x, y) < 0.95 {
+					t.Fatalf("scale=%v aspect wrap texel (%d,%d) south weight = %v, want > 0.95", scale, x, y, smWrap.TexelWeight(1, x, y))
+				}
+			}
+		}
+
+		// Curvature on a flat tilted plane MUST be 0 everywhere including all boundary texels.
+		smCurv, err := world3d.GenerateAutoSplatMap(ramp, []world3d.AutoSplatRule{
+			{LayerIndex: 0, Name: "flat_plane", Weight: 1.0, UseCurvature: true, MinCurvature: -0.001, MaxCurvature: 0.001},
+			{LayerIndex: 1, Name: "convex_artifact", Weight: 10.0, UseCurvature: true, MinCurvature: 0.01, MaxCurvature: 100},
+			{LayerIndex: 2, Name: "concave_artifact", Weight: 10.0, UseCurvature: true, MinCurvature: -100, MaxCurvature: -0.01},
+		})
+		if err != nil {
+			t.Fatalf("GenerateAutoSplatMap(boundary curvature scale=%v): %v", scale, err)
+		}
+		for y := range rows {
+			for x := range cols {
+				if smCurv.TexelWeight(0, x, y) != 1.0 {
+					t.Fatalf("scale=%v boundary curvature artifact at (%d,%d): weights=[%v, %v, %v], want [1, 0, 0]",
+						scale, x, y, smCurv.TexelWeight(0, x, y), smCurv.TexelWeight(1, x, y), smCurv.TexelWeight(2, x, y))
+				}
+			}
+		}
+	}
 }

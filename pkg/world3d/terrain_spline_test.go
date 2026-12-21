@@ -2,6 +2,7 @@ package world3d_test
 
 import (
 	"errors"
+	"image"
 	"math"
 	"testing"
 
@@ -315,5 +316,101 @@ func TestStampSplineEdgeCasesAndValidationErrors(t *testing.T) {
 				t.Fatalf("got err=%v, want ErrInvalidSplineStamp", err)
 			}
 		})
+	}
+
+	// Mismatched splat0/splat1 dimensions must be rejected with ErrInvalidSplineStamp.
+	mismatchedLayers := make([]world3d.TerrainLayerInfo, 6)
+	for i := range mismatchedLayers {
+		mismatchedLayers[i] = world3d.TerrainLayerInfo{Name: string(rune('a' + i))}
+	}
+	badSplat, err := world3d.LoadTerrainSplatMap(
+		mismatchedLayers,
+		image.NewNRGBA(image.Rect(0, 0, 8, 8)),
+		image.NewNRGBA(image.Rect(0, 0, 4, 4)),
+	)
+	if err != nil {
+		t.Fatalf("LoadTerrainSplatMap(mismatched): %v", err)
+	}
+	if _, err := world3d.StampSpline(hm, badSplat, validCurve, world3d.SplineStampOptions{Width: 2, SplatLayer: 5}); !errors.Is(err, world3d.ErrInvalidSplineStamp) {
+		t.Fatalf("mismatched splat1 dims err = %v, want ErrInvalidSplineStamp", err)
+	}
+
+	// Non-finite Heightmap fields/samples must be rejected with ErrInvalidSplineStamp.
+	inf := float32(math.Inf(1))
+	for i, bhm := range []*world3d.Heightmap{
+		{Cols: 3, Rows: 3, CellSize: inf, HeightScale: 10, Heights: make([]float32, 9)},
+		{Cols: 3, Rows: 3, CellSize: 1, HeightScale: 10, Origin: math3d.Vec3{Y: nan}, Heights: make([]float32, 9)},
+		{Cols: 3, Rows: 3, CellSize: 1, HeightScale: 10, Heights: []float32{0, 0, 0, 0, nan, 0, 0, 0, 0}},
+	} {
+		if _, err := world3d.StampSpline(bhm, nil, validCurve, world3d.SplineStampOptions{Width: 2}); !errors.Is(err, world3d.ErrInvalidSplineStamp) {
+			t.Fatalf("non-finite hm[%d] err = %v, want ErrInvalidSplineStamp", i, err)
+		}
+	}
+}
+
+func TestStampSplinePartialStrengthSelfIntersectingAndClippedRect(t *testing.T) {
+	// 1. Partial SplatStrength=0.5 over multi-layer weights [0.6, 0.4, 0] -> [0.3, 0.2, 0.5] and sum == 1.0.
+	hm := world3d.NewHeightmap(11, 11, 1.0, 10.0)
+	layers := []world3d.TerrainLayerInfo{{Name: "grass"}, {Name: "rock"}, {Name: "dirt"}}
+	rgba := make([]byte, 11*11*4)
+	for i := 0; i < len(rgba); i += 4 {
+		rgba[i] = 153   // 0.6
+		rgba[i+1] = 102 // 0.4
+		rgba[i+2] = 0
+		rgba[i+3] = 0
+	}
+	splat, err := world3d.NewTerrainSplatMapFromRGBA(11, 11, layers, rgba, nil)
+	if err != nil {
+		t.Fatalf("NewTerrainSplatMapFromRGBA: %v", err)
+	}
+	line := math3d.NewLineCurve3D(math3d.Vec3{X: 2, Y: 0, Z: 5}, math3d.Vec3{X: 8, Y: 0, Z: 5})
+	if _, err := world3d.StampSpline(hm, splat, line, world3d.SplineStampOptions{
+		Width:         2.0,
+		HeightMode:    world3d.SplineHeightNone,
+		SplatLayer:    2,
+		SplatStrength: 0.5,
+	}); err != nil {
+		t.Fatalf("StampSpline(partial strength): %v", err)
+	}
+	w0, w1, w2 := splat.TexelWeight(0, 5, 5), splat.TexelWeight(1, 5, 5), splat.TexelWeight(2, 5, 5)
+	if !math3d.ApproxEqual(w0, 0.3, 0.01) || !math3d.ApproxEqual(w1, 0.2, 0.01) || !math3d.ApproxEqual(w2, 0.5, 0.01) {
+		t.Fatalf("partial splat weights at (5,5) = [%v, %v, %v], want [0.3, 0.2, 0.5]", w0, w1, w2)
+	}
+	if !math3d.ApproxEqual(w0+w1+w2, 1.0, 1e-5) {
+		t.Fatalf("partial splat weight sum = %v, want 1.0", w0+w1+w2)
+	}
+
+	// 2. Self-intersecting X-crossing spline applies HeightStrength=0.5 ONCE at the intersection (no double-blending).
+	hmCross := world3d.NewHeightmap(21, 21, 1.0, 10.0)
+	cross := math3d.NewCurvePath3D([]math3d.Curve3D{
+		math3d.NewLineCurve3D(math3d.Vec3{X: 2, Y: 4, Z: 2}, math3d.Vec3{X: 18, Y: 4, Z: 18}),
+		math3d.NewLineCurve3D(math3d.Vec3{X: 18, Y: 4, Z: 18}, math3d.Vec3{X: 18, Y: 4, Z: 2}),
+		math3d.NewLineCurve3D(math3d.Vec3{X: 18, Y: 4, Z: 2}, math3d.Vec3{X: 2, Y: 4, Z: 18}),
+	}, false)
+	if _, err := world3d.StampSpline(hmCross, nil, cross, world3d.SplineStampOptions{
+		Width:          3.0,
+		ShoulderWidth:  1.0,
+		HeightMode:     world3d.SplineHeightConform,
+		HeightStrength: 0.5,
+	}); err != nil {
+		t.Fatalf("StampSpline(self-intersecting): %v", err)
+	}
+	// At intersection (10, 10), starting from Y=0 toward target Y=4 with strength 0.5 must be 2.0 (NOT 3.0 from double-blending!).
+	if y, _ := hmCross.HeightAt(10, 10); !math3d.ApproxEqual(y, 2.0, 0.02) {
+		t.Fatalf("self-intersecting center HeightAt(10,10) = %v, want 2.0 (no double-blending)", y)
+	}
+
+	// 3. Spline extending far past terrain bounds clips dirty TerrainWorldRect strictly to terrain footprint.
+	hmClip := world3d.NewHeightmap(11, 11, 2.0, 10.0) // footprint [0, 20] x [0, 20]
+	longRoad := math3d.NewLineCurve3D(math3d.Vec3{X: -50, Y: 3, Z: 10}, math3d.Vec3{X: 80, Y: 3, Z: 10})
+	dirty, err := world3d.StampSpline(hmClip, nil, longRoad, world3d.SplineStampOptions{
+		Width:         4.0,
+		ShoulderWidth: 2.0,
+	})
+	if err != nil || !dirty.Valid {
+		t.Fatalf("StampSpline(extending past bounds): dirty=%+v err=%v", dirty, err)
+	}
+	if dirty.MinX < 0 || dirty.MaxX > 20 || dirty.MinZ < 0 || dirty.MaxZ > 20 {
+		t.Fatalf("dirty rect %+v exceeded terrain bounds [0,20]x[0,20]", dirty)
 	}
 }
