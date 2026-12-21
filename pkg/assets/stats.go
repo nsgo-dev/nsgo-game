@@ -18,6 +18,8 @@ const (
 )
 
 // AssetStats describes one registered asset inside a Group and its estimated in-memory size.
+//
+// A sound's Bytes counts only its current *audio.Sound, not the sounds a hot reload replaced, which stay open until the group is released: NSGo shares one decoded buffer among sounds made from the same bytes without saying which, so adding them up could count a buffer twice.
 type AssetStats struct {
 	Name     string
 	Kind     string // "atlas", "sound", "image", "bytes", "custom"
@@ -79,7 +81,7 @@ func (m *Manager) GroupStats() []GroupStats {
 	return out
 }
 
-// Stats returns a read-only snapshot of g's load state, registered assets, and estimated memory usage in bytes. Calling Stats does not subscribe the caller to reactive signals.
+// Stats returns a read-only snapshot of g's load state, registered assets, and estimated memory usage in bytes, leaving out the sounds a hot reload replaced (see AssetStats). Calling Stats does not subscribe the caller to reactive signals.
 func (g *Group) Stats() GroupStats {
 	if g == nil {
 		return GroupStats{State: StateUnloaded}
