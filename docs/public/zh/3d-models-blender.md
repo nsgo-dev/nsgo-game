@@ -5,7 +5,7 @@ group: 3D 与实时渲染
 order: 94
 ---
 
-在 Blender 4.x 中准备静态、蒙皮和带动画的 3D 模型，或将 FBX 资产转换为符合 NSGo 3D 约定的 glTF 2.0（`.glb`/`.gltf`）。场景文件与 `gltf.LoadModelFS` 也可以直接加载 OBJ+MTL、STL、PLY 和 FBX，且 `pkg/gltf` 提供纯 Go 的 `ExportOBJ`、`ExportSTL` 与 `ExportPLY` 导出器；发布时仍推荐使用 `.glb`。
+在 Blender 4.x 中准备静态、蒙皮和带动画的 3D 模型，或将 FBX 资产转换为符合 NSGo 3D 约定的 glTF 2.0（`.glb`/`.gltf`）。场景文件与 `gltf.LoadModelFS` 也可以直接加载 OBJ+MTL、STL、PLY、FBX、3MF、Collada（`.dae`）与 PCD 点云，`pkg/gltf` 提供纯 Go 的 `ExportOBJ`、`ExportSTL` 与 `ExportPLY` 导出器，`pkg/render3d` 提供 PCD 点云加载器（`render3d.LoadPCD`）与 NRRD 3D 标量体数据加载器（`render3d.LoadNRRD`）；发布时仍推荐使用 `.glb`。
 
 > NSGo 的 3D 渲染层位于[概览](index.md)中的阶段 2（[nsgo#1059](https://github.com/nsgo-dev/nsgo/issues/1059)）。本页给出统一的坐标、导出与 glTF 2.0 资产约定，便于提前制作、批量转换与校验 3D 模型，避免后续返工重导。
 
@@ -124,7 +124,14 @@ Blender 合成器中由 Ellipse Mask、Blur 和 Mix 组成的暗角，可以映�
 
 ## 从其他工具转换 FBX 与 OBJ
 
-来自 Maya、3ds Max、ZBrush、Mixamo 或素材商店的模型通常是 `.fbx` 或 `.obj`，经常带有**厘米单位**（放大了 `100×`）或 **Z-up 朝向**。条件允许时，发布前把它们转换为 `.glb`。`gltf.LoadModelFS` 可以用纯 Go 直接解析 OBJ+MTL、STL、PLY（ASCII 及二进制小端/大端网格与点云）和 FBX（支持含 zlib 压缩数组的二进制 v7100–v7700 及 ASCII 格式，也可直接调用 `gltf.LoadFBX`、`LoadFBXBytes`、`LoadFBXFS`）。
+来自 Maya、3ds Max、ZBrush、Mixamo、CAD/3D 打印工具或机器人/科学可视化管线的资产通常是 `.fbx`、`.obj`、`.3mf`、`.dae`、`.pcd` 或 `.nrrd`，经常带有**厘米单位**（放大了 `100×`）或 **Z-up 朝向**。条件允许时，发布前把网格转换为 `.glb`。`gltf.LoadModelFS` 可以用纯 Go 直接解析 OBJ+MTL、STL、PLY（ASCII 及二进制小端/大端网格与点云）、FBX（支持含 zlib 压缩数组的二进制 v7100–v7700 及 ASCII 格式，也可直接调用 `gltf.LoadFBX`、`LoadFBXBytes`、`LoadFBXFS`）、3MF（`gltf.Load3MF`、`Load3MFBytes`、`Load3MFFS`）、Collada `.dae`（`gltf.LoadCollada`、`LoadColladaBytes`、`LoadColladaFS`）以及 PCD（`gltf.LoadPCD`、`LoadPCDBytes`、`LoadPCDFS`）。
+
+面向 CAD、机器人、激光雷达与科学体渲染流程：
+
+- **3MF（`.3mf`）**：读取 Open Packaging Conventions ZIP 容器（解析 `_rels/.rels` 并回退到 `3D/3dmodel.model`），按 `<model unit>`（`micron`、`millimeter`、`centimeter`、`inch`、`foot`、`meter`，默认毫米）缩放到米，组合多层 `<components>` 层级与外部 `p:path` 模型部件及 3×4 行向量仿射变换，转换 `<basematerials>`（`displaycolor` sRGB → 线性）和 `<m:colorgroup>` 顶点色，并生成平面法线。
+- **Collada（`.dae`）**：将 `<asset>` 单位缩放与 `<up_axis>`（`Y_UP`、`Z_UP`、`X_UP`）转换为右手 Y-up 米制坐标，对 `<triangles>`、`<polylist>` 与 `<polygons>` 做三角剖分（并将 `<lines>` 映射为 `ModeLines`），解码多输入 `POSITION`、`NORMAL`、V 轴翻转的 `TEXCOORD_0`/`TEXCOORD_1` 与 `COLOR_0`，映射 Lambert/Phong/Blinn/Constant 材质效果（含透明度与安全的 `fs.FS` 纹理加载），并展开带环检测的嵌套 `<node>` 与 `<instance_node>` 层级。
+- **PCD（`.pcd`）**：解码 PCL 的 ASCII、binary（AoS）与 `binary_compressed`（LZF 压缩的 SoA 布局）点云（`x/y/z`、打包 `rgb`/`rgba`、`normal_x/y/z`、`intensity`、`VIEWPOINT`，自动跳过非有限点），可通过 `gltf.LoadPCD*` 加载为 `ModePoints` glTF 文档，或通过 `render3d.LoadPCD`、`LoadPCDBytes`、`LoadPCDFS` 与 `PCDCloudFromGLTF` 加载为 `render3d.PCDCloud`。
+- **NRRD（`.nrrd`/`.nhdr`）**：`render3d.LoadNRRD`、`LoadNRRDBytes` 与 `LoadNRRDFS` 解码 NRRD0001–NRRD0005 3D 标量体数据（`int8`、`uint8`、`int16`、`uint16`、`int32`、`uint32`、`float32`、`float64`；`raw`、`gzip` 与 `ascii`；大小端；内嵌或分离数据文件；`spacings`/`space origin`/`space directions` 与 `key:=value` 元数据）为 `*render3d.NRRDVolume`，并提供 `ToR8`、`ToR16F`、`ToRGBA16F`、`ToR32F`、`ToDensityGrid` 以及上传到 `gpu.Dim3D` 体纹理的 `render3d.UploadNRRDTexture3D`。
 
 直接加载 FBX 时，导入器会读取 `GlobalSettings`（`UpAxis`、`FrontAxis`、`CoordAxis`、符号与 `UnitScaleFactor`，默认 `1.0` 厘米 → `0.01` 米）并将场景归一化为 glTF 右手 Y-up 米制坐标（左手系导出会自动翻转三角形绕序），同时遵循 `PreRotation`、`PostRotation`、`RotationOrder`、旋转/缩放枢轴以及 `GeometricTranslation`/`GeometricRotation`/`GeometricScaling`。导入器会对四边形和凹多边形做三角剖分，保留显式法线或在缺省时按 `LayerElementSmoothing` 生成面积加权平滑/平面法线，对多套 UV（`TEXCOORD_0`/`TEXCOORD_1`）翻转 V 轴，读取 `COLOR_0` 与多材质面映射，转换 Phong/Lambert/PBR 材质参数及内嵌 `Video` `Content` 或外部 PNG/JPEG/WebP 贴图（支持 `EXT_texture_webp` 与 `KHR_texture_transform`），将骨骼 `Skin`/`Cluster` 权重归一化为每顶点最多 4 根骨骼，并将 `BlendShape` 变形目标及 `AnimationStack` 的 TRS/`DeformPercent` 轨道转为 glTF 动画。
 
