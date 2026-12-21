@@ -291,6 +291,9 @@ func TestCompileRefusesWhatTheChainCannotFuse(t *testing.T) {
 		{"type", "package main\n\nfunc Effect(pos vec2) vec4 {\n\treturn Input(pos).xy\n}\n", "4:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "type" && !hasShaderCompiler {
+				t.Skip("type checking requires shader compiler")
+			}
 			_, err := postfx.Compile(invert, postfx.Effect{Name: "bad", Source: tc.src})
 			if err == nil {
 				t.Fatal("it compiled")
@@ -336,14 +339,19 @@ func TestUniformsTakeEachEffectsNames(t *testing.T) {
 			chain.Uniforms(per)
 		})
 	}
-	for _, name := range []string{"P0_Amount", "P1_Offset"} {
-		if !chain.Program().HasUniform(name) {
-			t.Fatalf("the program has no uniform %s", name)
+	if hasShaderCompiler {
+		for _, name := range []string{"P0_Amount", "P1_Offset"} {
+			if !chain.Program().HasUniform(name) {
+				t.Fatalf("the program has no uniform %s", name)
+			}
 		}
 	}
 }
 
 func TestTheViewDrawsTheFrameThroughTheChainWithUniformsOnTheFrameClock(t *testing.T) {
+	if !hasShaderCompiler {
+		t.Skip("shaders unavailable under nsgo_noshader")
+	}
 	chain := postfx.MustCompile(invert, blur)
 	frame := testFrame()
 	var clock *core.AnimatedValue
@@ -378,6 +386,9 @@ func TestTheViewDrawsTheFrameThroughTheChainWithUniformsOnTheFrameClock(t *testi
 }
 
 func TestTheViewFollowsItsFrameAndUniformsFuncs(t *testing.T) {
+	if !hasShaderCompiler {
+		t.Skip("shaders unavailable under nsgo_noshader")
+	}
 	chain := postfx.MustCompile(invert)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		amount := core.NewSignal(cx, 0.25)
@@ -434,7 +445,7 @@ func TestTheViewsFrameIsItsShadersImage(t *testing.T) {
 			t.Fatalf("ImagesFunc() = %v, want the frame at version %d", got, want)
 		}
 	}
-	if plain := (postfx.View{Frame: core.ImageSource{Pixels: frame}}).Render(nil).(core.Shader); plain.Program == nil || len(plain.Images) != 1 || plain.Images[0].Pixels != frame {
+	if plain := (postfx.View{Frame: core.ImageSource{Pixels: frame}}).Render(nil).(core.Shader); (hasShaderCompiler && plain.Program == nil) || len(plain.Images) != 1 || plain.Images[0].Pixels != frame {
 		t.Fatalf("a nil chain gave program %v and images %v", plain.Program, plain.Images)
 	}
 }

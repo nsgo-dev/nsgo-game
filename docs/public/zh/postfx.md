@@ -315,6 +315,66 @@ got, err := chain.Reference(frame, 640, 360, []core.Uniforms{{"Amount": 0.6}, {"
 
 [`examples/features/effects-chain`](../../../examples/features/effects-chain/README.md) 串联 `VignetteEffect` 与 `FlashEffect`，不用任何素材即可绘制它们的参考图。
 
-## 读取屏幕的扭曲区域
+## 多通道管线（`Pipeline`）
 
-`postfx.NewDistortion` 保存有界的视图空间 `DistortRegion`，用于冲击波、热浪、法线贴图折射和镜像带。`Set` 会复制并确定性限制区域数量，渲染器可读取而不会改变模拟状态。本包目前还没有读取这些区域的效果，因此它们本身不会产生扭曲。
+将 `Effect.Barrier` 设为 `true`（第 0 个效果之后）或将 `Effect.ResolutionScale` 设在 `(0, 1]` 内，会把效果链切分为多个离屏渲染通道，而不是把所有通道融合进单个着色器。跨通道屏障串联两个 N 次采样的通道只需 `2N` 次采样，而不是融合后的 `N^2` 次，且每个阶段拥有独立的 3 个附加纹理槽位。未请求屏障且缩放为 1 的效果链保持原有的零开销单通道融合行为。
+
+使用 `CompilePipeline` / `MustCompilePipeline`（或 `NewPipeline(chain)`）即可通过可复用的 `core.OffscreenCanvas` 中间目标与 `Drawing.DrawShader` 运行多通道阶段，并在 `Pipeline.Reference` 中通过中间 `*image.RGBA` 缓冲保证 CPU 像素一致：
+
+```go
+blurH := postfx.BlurEffect()
+blurV := postfx.BlurEffect()
+blurV.Barrier = true
+
+pipe := postfx.MustCompilePipeline(blurH, blurV)
+defer pipe.Dispose()
+
+uniforms := []core.Uniforms{
+	{"Radius": float32(6), "Direction": []float32{1, 0}},
+	{"Radius": float32(6), "Direction": []float32{0, 1}},
+}
+pipe.Draw(d, frameSrc, bounds, uniforms, nil)
+```
+
+- `Pipeline.Dispose()` 具有幂等性，会释放缓存的离屏目标元数据；输出 `bounds` 尺寸变化时会自动重建中间目标。
+- 在关闭着色器编译的构建（`nsgo_noshader`）下，`Compile` 会使 `Program()` 为 nil，`Reference` 仍可正常使用，`Pipeline.Draw` 会平滑回退而不记录着色器操作。
+
+## 可分离高斯模糊与 Dual-Kawase 模糊
+
+- `BlurEffect()` 沿 `Direction`（默认 `[1, 0]`）执行 13 采样点一维可分离高斯模糊，半径由 `Radius`（像素，裁剪到 `[0, 64]`；`0` 或非有限值为恒等透传）控制。
+- `KawaseDownEffect()` 与 `KawaseUpEffect()` 分别执行 5 采样点降采样与 8 采样点帐篷滤波升采样 Dual-Kawase 通道，由 `Offset`（裁剪到 `[0, 64]`）控制。
+- `BlurPasses(cfg)` 与 `NewBlurPipeline(cfg)` 根据 `BlurConfig{Mode, Radius, Passes, ResolutionScale}` 构造带通道屏障的多通道高斯（`BlurGaussian`）或 Dual-Kawase 金字塔（`BlurKawase`）管线。
+
+## 多通道 Mip 链泛光（`BloomPipeline`）
+
+`NewBloomPipeline(cfg)` / `MustNewBloomPipeline(cfg)` 实现真正的多通道 2D Mip 链泛光：高光阈值提取（`BloomExtractEffect`）→ Dual-Kawase 降采样模糊金字塔（`KawaseDownEffect`）→ 帐篷滤波升采样累加（`BloomUpsampleEffect`）→ 双线性叠加合成回原始画面（`BloomCompositeEffect`）。
+
+```go
+bloom := postfx.MustNewBloomPipeline(postfx.DefaultBloomConfig())
+defer bloom.Dispose()
+
+bloom.Draw(d, frameSrc, bounds)
+```
+
+- 可配置 `Threshold`、`SoftKnee`、`Intensity`、`Radius`、`Scatter` 与 `MipLevels`（`1..6`，默认 `4`）。调用 `SetConfig` 可在不重新编译着色器的情况下更新运行参数；`Intensity <= 0` 或 `NaN` 时原样输出画面。
+- 原有的单通道 `Bloom()` 保持向后兼容，适合无需屏障的融合效果链。
+
+## 颜色矩阵与 LUT 调色
+
+- `ColorMatrixEffect()` 执行 4×5 非预乘 RGBA `ColorMatrix` 变换，同时正确保持预乘 alpha 并支持 `Amount`（`[0, 1]`）混合。可用 `IdentityColorMatrix`、`BrightnessColorMatrix`、`ContrastColorMatrix`、`SaturationColorMatrix`、`HueRotateColorMatrix`、`GrayscaleColorMatrix`、`SepiaColorMatrix`、`InvertColorMatrix` 构造矩阵，用 `ColorMatrix.Mul` 组合，并通过 `ColorMatrix.Uniforms()` 或 `UniformsWithAmount` 打包 uniform。
+- `ColorLUTEffect(lut)` 支持 2D 水平条带 LUT（`N*N x N`，如 `256x16` 或 `1024x32`）以及方形 Hald CLUT（`L^3 x L^3`，如 `64x64` 或 `512x512`），执行精确三线性插值并由 `Intensity`（`[0, 1]`）混合。可用 `ValidateColorLUT`、`IdentityStripLUT` 与 `IdentityHaldLUT` 校验或生成 LUT；空或非法尺寸的 LUT 会安全透传输入画面。
+
+## 读取屏幕的扭曲区域（`DistortionEffect`）
+
+`postfx.NewDistortion` 保存有界的视图空间 `DistortRegion`，支持冲击波（`DistortRing`）、热浪（`DistortNoise`）、法线贴图折射（`DistortNormal`）与水面/镜像反射带（`DistortMirror`）。`Set` 会确定性复制并限制区域数量，不会修改模拟状态。
+
+`DistortionEffect(d)` 在单个 Kage 通道中消费最多 `MaxDistortionRegions`（16）个区域，带 UV 边界裁剪与 CPU `Reference` 一致性。每帧传入 `d.Uniforms(timeSec)`（若法线贴图变化，同时通过 `Textures` / `TexturesFunc` 传入 `d.Texture()`）：
+
+```go
+dist := postfx.NewDistortion(4)
+dist.Set([]postfx.DistortRegion{
+	{Kind: postfx.DistortRing, Center: core.Point{X: 160, Y: 90}, Radius: 36, Width: 10, Strength: 6},
+	{Kind: postfx.DistortMirror, Center: core.Point{X: 160, Y: 140}, Width: 40, Strength: 1.5},
+})
+chain := postfx.MustCompile(postfx.DistortionEffect(dist))
+```

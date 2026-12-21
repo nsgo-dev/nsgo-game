@@ -315,6 +315,66 @@ got, err := chain.Reference(frame, 640, 360, []core.Uniforms{{"Amount": 0.6}, {"
 
 [`examples/features/effects-chain`](../../../examples/features/effects-chain/README.md) chains `VignetteEffect` and `FlashEffect` and draws their reference picture without assets.
 
-## Screen-reading distortion regions
+## Multi-pass pipelines (`Pipeline`)
 
-`postfx.NewDistortion` stores bounded view-space `DistortRegion` values for shockwaves, heat haze, normal-map refraction, and mirror bands. `Set` copies and caps regions deterministically so a renderer can consume them without mutating simulation state. No effect in this package reads the regions yet, so they distort nothing on their own.
+Setting `Effect.Barrier = true` (for effects after index 0) or `Effect.ResolutionScale` in `(0, 1]` partitions a chain into multiple offscreen render passes instead of fusing every pass into one shader. Chaining two N-tap passes across a barrier evaluates `2N` taps instead of `N^2` fused taps, and each stage receives its own 3-texture budget. Chains with no barriers and scale 1 retain the original zero-overhead single fused program.
+
+Use `CompilePipeline` / `MustCompilePipeline` (or `NewPipeline(chain)`) to run multi-pass stages via reusable `core.OffscreenCanvas` targets and `Drawing.DrawShader`, with matching intermediate `*image.RGBA` buffers in `Pipeline.Reference`:
+
+```go
+blurH := postfx.BlurEffect()
+blurV := postfx.BlurEffect()
+blurV.Barrier = true
+
+pipe := postfx.MustCompilePipeline(blurH, blurV)
+defer pipe.Dispose()
+
+uniforms := []core.Uniforms{
+	{"Radius": float32(6), "Direction": []float32{1, 0}},
+	{"Radius": float32(6), "Direction": []float32{0, 1}},
+}
+pipe.Draw(d, frameSrc, bounds, uniforms, nil)
+```
+
+- `Pipeline.Dispose()` is idempotent and releases cached offscreen target metadata; resizing `bounds` recreates intermediate targets automatically.
+- On builds without shader compilation (`nsgo_noshader`), `Compile` leaves `Program()` nil while `Reference` stays available and `Pipeline.Draw` falls back cleanly without recording shader operations.
+
+## Separable Gaussian and Dual-Kawase blur
+
+- `BlurEffect()` runs a 13-tap 1D separable Gaussian blur along `Direction` (`[1, 0]` default) with `Radius` in pixels (clamped to `[0, 64]`; `0` or non-finite is identity).
+- `KawaseDownEffect()` and `KawaseUpEffect()` run 5-tap downsample and 8-tap tent-filter upsample Dual-Kawase passes driven by `Offset` (clamped to `[0, 64]`).
+- `BlurPasses(cfg)` and `NewBlurPipeline(cfg)` build barrier-separated multi-pass Gaussian (`BlurGaussian`) or Dual-Kawase pyramid (`BlurKawase`) pipelines from `BlurConfig{Mode, Radius, Passes, ResolutionScale}`.
+
+## Multi-pass mip-chain bloom (`BloomPipeline`)
+
+`NewBloomPipeline(cfg)` / `MustNewBloomPipeline(cfg)` run true multi-pass 2D mip-chain bloom: bright threshold extraction (`BloomExtractEffect`) -> downsampled Dual-Kawase blur pyramid (`KawaseDownEffect`) -> tent-filter upsample accumulation (`BloomUpsampleEffect`) -> bilinear additive composite over the original scene (`BloomCompositeEffect`).
+
+```go
+bloom := postfx.MustNewBloomPipeline(postfx.DefaultBloomConfig())
+defer bloom.Dispose()
+
+bloom.Draw(d, frameSrc, bounds)
+```
+
+- Configure `Threshold`, `SoftKnee`, `Intensity`, `Radius`, `Scatter`, and `MipLevels` (`1..6`, default `4`). Call `SetConfig` to update runtime parameters without recompiling shaders; `Intensity <= 0` or `NaN` leaves the frame unchanged.
+- Existing single-pass `Bloom()` remains unchanged for zero-barrier fused chains.
+
+## Color matrix and LUT color grading
+
+- `ColorMatrixEffect()` applies a 4×5 straight-alpha RGBA `ColorMatrix` with premultiplied alpha preservation and `Amount` blending (`[0, 1]`). Build matrices with `IdentityColorMatrix`, `BrightnessColorMatrix`, `ContrastColorMatrix`, `SaturationColorMatrix`, `HueRotateColorMatrix`, `GrayscaleColorMatrix`, `SepiaColorMatrix`, `InvertColorMatrix`, compose them with `ColorMatrix.Mul`, and pack uniforms with `ColorMatrix.Uniforms()` or `UniformsWithAmount`.
+- `ColorLUTEffect(lut)` grades RGB through either a 2D horizontal strip LUT (`N*N x N`, e.g. `256x16` or `1024x32`) or a square Hald CLUT (`L^3 x L^3`, e.g. `64x64` or `512x512`) with exact trilinear interpolation and `Intensity` blend (`[0, 1]`). Use `ValidateColorLUT`, `IdentityStripLUT`, and `IdentityHaldLUT` to validate or author LUT images; nil or invalid LUTs safely pass the frame through unchanged.
+
+## Screen-reading distortion regions (`DistortionEffect`)
+
+`postfx.NewDistortion` stores bounded view-space `DistortRegion` values for shockwaves (`DistortRing`), heat haze (`DistortNoise`), normal-map refraction (`DistortNormal`), and water/mirror bands (`DistortMirror`). `Set` copies and caps regions deterministically without mutating simulation state.
+
+`DistortionEffect(d)` actively consumes up to `MaxDistortionRegions` (16) regions in a single Kage pass with UV clamping and CPU `Reference` parity. Pass `d.Uniforms(timeSec)` each frame (and `d.Texture()` via `Textures` / `TexturesFunc` when normal maps change):
+
+```go
+dist := postfx.NewDistortion(4)
+dist.Set([]postfx.DistortRegion{
+	{Kind: postfx.DistortRing, Center: core.Point{X: 160, Y: 90}, Radius: 36, Width: 10, Strength: 6},
+	{Kind: postfx.DistortMirror, Center: core.Point{X: 160, Y: 140}, Width: 40, Strength: 1.5},
+})
+chain := postfx.MustCompile(postfx.DistortionEffect(dist))
+```

@@ -324,9 +324,11 @@ func TestPaletteCompilesChainedAssignsImageSlotsAndEnforcesLimit(t *testing.T) {
 			t.Errorf("fused source lacks %q:\n%s", want, chain.Source())
 		}
 	}
-	for _, name := range []string{"P1_Amount", "P1_Row", "P1_Tolerance", "P2_Amount", "P2_Row"} {
-		if !chain.Program().HasUniform(name) {
-			t.Errorf("program lacks uniform %s", name)
+	if hasShaderCompiler {
+		for _, name := range []string{"P1_Amount", "P1_Row", "P1_Tolerance", "P2_Amount", "P2_Row"} {
+			if !chain.Program().HasUniform(name) {
+				t.Errorf("program lacks uniform %s", name)
+			}
 		}
 	}
 
@@ -452,13 +454,15 @@ func TestViewBindsPaletteTextureAndReactsToTexturesFunc(t *testing.T) {
 			}},
 		}}
 	})
-	if app.FindMounted("id:palview").Shader == nil {
-		t.Fatal("palette view mounted no shader")
-	}
-	app.Press("id:toggle")
-	app.Advance(250 * time.Millisecond)
-	if app.FindMounted("id:palview").Shader == nil {
-		t.Fatal("palette view lost shader after toggle")
+	if hasShaderCompiler {
+		if app.FindMounted("id:palview").Shader == nil {
+			t.Fatal("palette view mounted no shader")
+		}
+		app.Press("id:toggle")
+		app.Advance(250 * time.Millisecond)
+		if app.FindMounted("id:palview").Shader == nil {
+			t.Fatal("palette view lost shader after toggle")
+		}
 	}
 }
 

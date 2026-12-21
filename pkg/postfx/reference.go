@@ -137,6 +137,9 @@ func (c *Chain) ReferenceWithTextures(frame *image.RGBA, width, height int, perE
 	if width <= 0 || height <= 0 {
 		return out, nil
 	}
+	if len(c.stages) > 0 {
+		return c.referenceMultiPass(frame, width, height, perEffect, textures)
+	}
 	var fw, fh float64
 	if frame != nil {
 		fw, fh = float64(frame.Rect.Dx()), float64(frame.Rect.Dy())

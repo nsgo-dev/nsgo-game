@@ -184,9 +184,11 @@ func TestBloomKeepsColorsPremultiplied(t *testing.T) {
 
 func TestBloomChainsAfterAnotherEffect(t *testing.T) {
 	chain := postfx.MustCompile(invert, postfx.Bloom())
-	for _, name := range []string{"P1_Threshold", "P1_Intensity", "P1_Radius"} {
-		if !chain.Program().HasUniform(name) {
-			t.Errorf("the program has no uniform %s", name)
+	if hasShaderCompiler {
+		for _, name := range []string{"P1_Threshold", "P1_Intensity", "P1_Radius"} {
+			if !chain.Program().HasUniform(name) {
+				t.Errorf("the program has no uniform %s", name)
+			}
 		}
 	}
 	if !strings.Contains(chain.Source(), "p1_bright(p0_Effect(") {

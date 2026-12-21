@@ -136,6 +136,12 @@ func TestOverCompilesAndTranslatesAllChains(t *testing.T) {
 			if !ok {
 				t.Fatalf("Over rendered %T, want core.ShaderEffect", (postfx.Over{Chain: chain}).Render(nil))
 			}
+			if !hasShaderCompiler {
+				if se.Program != nil {
+					t.Fatalf("Over Program = %v, want nil under nsgo_noshader", se.Program)
+				}
+				return
+			}
 			if se.Program != chain.Program() || se.Program == nil {
 				t.Fatalf("Over Program = %v, want chain's compiled Kage program %v", se.Program, chain.Program())
 			}
@@ -448,6 +454,12 @@ func TestOverSpriteBatchCanvasMatchesReferenceAndPreservesTouches(t *testing.T) 
 			}
 
 			sh := app.FindMounted("id:world-over").Shader
+			if !hasShaderCompiler {
+				if sh != nil {
+					t.Fatalf("expected nil Shader under nsgo_noshader, got %+v", sh)
+				}
+				return
+			}
 			if sh == nil {
 				t.Fatal("Over mounted no shader")
 			}
@@ -587,6 +599,12 @@ func TestOverAnimatedUniformsUniformsFuncTexturesFuncAndOnError(t *testing.T) {
 		}}
 	})
 
+	if !hasShaderCompiler {
+		if app.FindMounted("id:animated-over").Shader != nil {
+			t.Fatal("expected nil Shader under nsgo_noshader")
+		}
+		return
+	}
 	sh := app.FindMounted("id:animated-over").Shader
 	if sh == nil || sh.Role != nsgotest.ShaderEffect || sh.WGSL {
 		t.Fatalf("animated Over shader = %+v, want Kage ShaderEffect", sh)
@@ -704,6 +722,12 @@ func TestOverScreenMountsKageAuxTexturesAndUniformsFunc(t *testing.T) {
 		return nil
 	}
 
+	if !hasShaderCompiler {
+		if findScreenShader() != nil {
+			t.Fatal("expected nil OverScreen Shader under nsgo_noshader")
+		}
+		return
+	}
 	sh := findScreenShader()
 	if sh == nil || sh.WGSL || sh.Pictures == 0 {
 		t.Fatalf("OverScreen shader = %+v, want Kage ShaderScreen with content picture", sh)

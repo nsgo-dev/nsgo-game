@@ -66,3 +66,63 @@ func (w *laneFiller) put(v any) {
 		panic(fmt.Sprintf("postfx: the shader's uniform %s is set to a %T, not numbers, constants or a Color", w.name, v))
 	}
 }
+
+// floats reads up to n scalar lanes from uniform name into dst (padded with 0), matching core.Uniforms' packing for array uniforms such as [16]vec4.
+func floats(u core.Uniforms, name string, n int) []float64 {
+	if n <= 0 {
+		return nil
+	}
+	w := sliceFiller{lanes: make([]float64, n), name: name}
+	w.put(u[name])
+	return w.lanes
+}
+
+type sliceFiller struct {
+	lanes []float64
+	at    int
+	name  string
+}
+
+func (w *sliceFiller) lane(x float64) {
+	if w.at >= len(w.lanes) {
+		panic(fmt.Sprintf("postfx: the shader's uniform %s has fewer lanes than its value", w.name))
+	}
+	w.lanes[w.at] = x
+	w.at++
+}
+
+func (w *sliceFiller) put(v any) {
+	switch x := v.(type) {
+	case nil:
+	case core.Color:
+		r, g, b, a := x.Components()
+		w.lane(r)
+		w.lane(g)
+		w.lane(b)
+		w.lane(a)
+	case float64, float32, int, int32, int64, uint, uint32, uint64, bool, core.Constant:
+		w.lane(Float(core.Uniforms{w.name: x}, w.name))
+	case []float64:
+		for _, e := range x {
+			w.lane(e)
+		}
+	case []float32:
+		for _, e := range x {
+			w.lane(float64(e))
+		}
+	case []int:
+		for _, e := range x {
+			w.lane(float64(e))
+		}
+	case []core.AnimatedNode:
+		for _, e := range x {
+			w.put(e)
+		}
+	case []any:
+		for _, e := range x {
+			w.put(e)
+		}
+	default:
+		panic(fmt.Sprintf("postfx: the shader's uniform %s is set to a %T, not numbers, constants or a Color", w.name, v))
+	}
+}

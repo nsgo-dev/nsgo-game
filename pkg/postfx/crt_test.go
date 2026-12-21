@@ -191,9 +191,11 @@ func TestCRTCurvatureWorksWithoutScanlines(t *testing.T) {
 
 func TestCRTChainsAfterOtherEffectsWithOneTap(t *testing.T) {
 	chain := postfx.MustCompile(postfx.ShakeEffect(), postfx.Bloom(), postfx.VignetteEffect(), postfx.CRT(), postfx.FlashEffect())
-	for _, name := range []string{"P3_Curvature", "P3_Scanlines", "P3_Lines"} {
-		if !chain.Program().HasUniform(name) {
-			t.Errorf("the program has no uniform %s", name)
+	if hasShaderCompiler {
+		for _, name := range []string{"P3_Curvature", "P3_Scanlines", "P3_Lines"} {
+			if !chain.Program().HasUniform(name) {
+				t.Errorf("the program has no uniform %s", name)
+			}
 		}
 	}
 	// CRT calls its upstream effect once in the fused source so it does not multiply Bloom's taps.
@@ -216,6 +218,9 @@ func TestCRTChainsAfterOtherEffectsWithOneTap(t *testing.T) {
 }
 
 func TestCRTViewMountsWithAnimatedUniform(t *testing.T) {
+	if !hasShaderCompiler {
+		t.Skip("shaders unavailable under nsgo_noshader")
+	}
 	chain := postfx.MustCompile(postfx.CRT())
 	var clock *core.AnimatedValue
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

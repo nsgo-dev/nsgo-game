@@ -291,6 +291,9 @@ func TestLensEffectsTranslateToAllShaderBackendsAndMountOnView(t *testing.T) {
 		},
 	}
 
+	if !hasShaderCompiler {
+		t.Skip("shaders unavailable under nsgo_noshader")
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			chain := postfx.MustCompile(tc.effs...)
