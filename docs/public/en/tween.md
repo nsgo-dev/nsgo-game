@@ -83,7 +83,7 @@ group.Update(dt)
 
 - `With` starts at the same time as the last `Then`'s step; the cursor advances to the end of the longer of the parallel steps.
 - `Loops(n)`: `n <= 0` wraps forever, `n == 1` plays once, larger `n` wraps `n-1` more times. A looping run replays every step identically, so it stays deterministic.
-- `Timeline.SetLoops(n)` does the same on any timeline, and `Timeline.SetSpeed(s)` scales its steps; `Group.SetSpeed` and `Group.SetPaused` scale or freeze every tween and timeline in the group together (for slow motion or pausing with the game). `Group.Bind(cx)` clears the group when the scope ends.
+- `Timeline.SetLoops(n)` does the same on any timeline, and `Timeline.SetSpeed(s)` scales its steps; `Group.SetSpeed` and `Group.SetPaused` scale or freeze every tween, timeline, and spring in the group together (for slow motion or pausing with the game). `Group.Bind(cx)` clears the group when the scope ends.
 
 ## Coordinating cutscenes with Timeline
 

@@ -64,8 +64,9 @@ func SpringByFreq(freqHz, dampingRatio float64) SpringConfig {
 	}
 }
 
-// SpringStepper is implemented by Spring, Spring2D, and SpringAngle so a Group
-// can step all spring types together alongside tweens and timelines.
+// SpringStepper is implemented by *Spring, *Spring2D, and *SpringAngle so a Group
+// can step all spring types together alongside tweens and timelines. Implementations
+// registered in a Group must be comparable (typically pointer receivers).
 type SpringStepper interface {
 	Update(dt time.Duration) bool
 	Done() bool
@@ -96,10 +97,8 @@ func resolveSpringConfig(cfg SpringConfig) springParams {
 	if stiffnessDefaulted {
 		k = defaultSpringStiffness
 	}
+	dampingDefaulted := !isFinite(cfg.Damping) || cfg.Damping < 0 || (stiffnessDefaulted && cfg.Damping == 0)
 	c := cfg.Damping
-	if !isFinite(c) || c < 0 || (stiffnessDefaulted && c == 0) {
-		c = 2 * math.Sqrt(k) * math.Sqrt(mass)
-	}
 	restEps := cfg.RestEpsilon
 	if !isFinite(restEps) || restEps <= 0 {
 		restEps = defaultSpringRestEpsilon
@@ -114,25 +113,27 @@ func resolveSpringConfig(cfg SpringConfig) springParams {
 	if !isFinite(omega02) || !isFinite(omega0) || omega0 <= 0 {
 		k = defaultSpringStiffness
 		mass = defaultSpringMass
-		c = 2 * math.Sqrt(k*mass)
+		dampingDefaulted = true
 		omega02 = k / mass
 		omega0 = math.Sqrt(omega02)
 	}
 
-	denom := 2 * math.Sqrt(k) * math.Sqrt(mass)
-	var zeta float64
-	if denom > 0 && isFinite(denom) {
-		zeta = c / denom
-	} else {
-		zeta = c / (2 * mass * omega0)
-	}
-	if !isFinite(zeta) || zeta < 0 {
-		zeta = 1
-	}
-	alpha := zeta * omega0
-	if !isFinite(alpha) {
+	var zeta, alpha float64
+	switch {
+	case dampingDefaulted:
 		zeta = 1
 		alpha = omega0
+	case c == 0:
+		zeta = 0
+		alpha = 0
+	default:
+		// Divide before multiplying so huge k and mass (e.g. 1e308) do not overflow the denominator.
+		zeta = (0.5 * c / math.Sqrt(k)) / math.Sqrt(mass)
+		alpha = 0.5 * c / mass
+		if !isFinite(zeta) || zeta < 0 || !isFinite(alpha) || alpha < 0 {
+			zeta = 1
+			alpha = omega0
+		}
 	}
 
 	p := springParams{
@@ -151,13 +152,19 @@ func resolveSpringConfig(cfg SpringConfig) springParams {
 		// Factor (1 - zeta^2) = (1 - zeta)*(1 + zeta) to preserve precision near zeta == 1.
 		p.omegaD = omega0 * math.Sqrt((1-zeta)*(1+zeta))
 	case zeta > 1:
-		s := math.Sqrt((zeta - 1) * (zeta + 1))
+		var s float64
+		if zeta >= 1e8 {
+			// For zeta >= 1e8, sqrt(zeta^2 - 1) == zeta to full float64 precision and
+			// avoids (zeta-1)*(zeta+1) overflow for zeta > 1.34e154.
+			s = zeta
+		} else {
+			s = math.Sqrt((zeta - 1) * (zeta + 1))
+		}
 		sum := zeta + s
 		gamma := omega0 * s
 		r1 := -omega0 / sum
 		r2 := -omega0 * sum
-		if !isFinite(gamma) || !isFinite(r1) || !isFinite(r2) {
-			// Extreme damping ratio fallback: keep critically damped finite params.
+		if !isFinite(gamma) || !isFinite(r1) || !isFinite(r2) || gamma <= 0 {
 			p.zeta = 1
 			p.alpha = omega0
 		} else {
@@ -181,8 +188,16 @@ func (p *springParams) step(d0, v0, dtSec float64) (d, v float64) {
 		}
 		cosU := math.Cos(u)
 		s := dtSec * sinc(u)
+		// Associate omega02 with s (= omega0 * sin(u)) before multiplying by d0 to avoid
+		// intermediate omega02 * d0 overflow at extreme stiffness.
+		var omega02S float64
+		if math.Abs(u) < 1e-4 {
+			omega02S = p.omega0 * (u * sinc(u))
+		} else {
+			omega02S = p.omega0 * math.Sin(u)
+		}
 		d = d0*cosU + v0*s
-		v = v0*cosU - p.omega02*d0*s
+		v = v0*cosU - omega02S*d0
 
 	case p.zeta < 1:
 		e := math.Exp(-p.alpha * dtSec)
@@ -195,8 +210,10 @@ func (p *springParams) step(d0, v0, dtSec float64) (d, v float64) {
 		}
 		c := e * math.Cos(u)
 		s := e * dtSec * sinc(u)
-		d = d0*c + (v0+p.alpha*d0)*s
-		v = v0*c - (p.omega02*d0+p.alpha*v0)*s
+		alphaS := p.alpha * s
+		omega02S := p.omega0 * (p.omega0 * s)
+		d = d0*c + alphaS*d0 + s*v0
+		v = v0*c - omega02S*d0 - alphaS*v0
 
 	case p.zeta == 1:
 		e := math.Exp(-p.omega0 * dtSec)
@@ -204,8 +221,10 @@ func (p *springParams) step(d0, v0, dtSec float64) (d, v float64) {
 			return 0, 0
 		}
 		s := e * dtSec
-		d = d0*e + (v0+p.omega0*d0)*s
-		v = v0*e - p.omega0*(v0+p.omega0*d0)*s
+		omega0S := p.omega0 * s
+		omega02S := p.omega0 * omega0S
+		d = d0*e + omega0S*d0 + s*v0
+		v = v0*e - omega02S*d0 - omega0S*v0
 
 	default: // p.zeta > 1 (overdamped)
 		e1 := math.Exp(p.r1 * dtSec)
@@ -214,12 +233,13 @@ func (p *springParams) step(d0, v0, dtSec float64) (d, v float64) {
 		}
 		e2 := math.Exp(p.r2 * dtSec)
 		if p.zeta >= 1.01 && p.gamma > 0 {
-			// Eigenmode form avoids fast/slow mode cancellation at high damping ratios.
+			// Eigenmode form avoids fast/slow mode cancellation at high damping ratios;
+			// associate inv2g with r1/r2 before d0 to prevent r2*d0 overflow.
 			inv2g := 0.5 / p.gamma
-			c1 := (v0 - p.r2*d0) * inv2g
-			c2 := (p.r1*d0 - v0) * inv2g
+			c1 := v0*inv2g - d0*(p.r2*inv2g)
+			c2 := d0*(p.r1*inv2g) - v0*inv2g
 			d = c1*e1 + c2*e2
-			v = c1*p.r1*e1 + c2*p.r2*e2
+			v = c1*(p.r1*e1) + c2*(p.r2*e2)
 		} else {
 			// Near-critical (C, S) form avoids 0/0 cancellation as zeta -> 1+.
 			c := 0.5 * (e1 + e2)
@@ -230,8 +250,10 @@ func (p *springParams) step(d0, v0, dtSec float64) (d, v float64) {
 			} else {
 				s = -e1 * math.Expm1(-w) / (2 * p.gamma)
 			}
-			d = d0*c + (v0+p.alpha*d0)*s
-			v = v0*c - (p.omega02*d0+p.alpha*v0)*s
+			alphaS := p.alpha * s
+			omega02S := p.omega0 * (p.omega0 * s)
+			d = d0*c + alphaS*d0 + s*v0
+			v = v0*c - omega02S*d0 - alphaS*v0
 		}
 	}
 
@@ -295,13 +317,15 @@ func lerpAngle(a, b float32, t float64) float32 {
 
 // Spring animates a scalar float64 value with an unconditionally stable, step-rate
 // independent closed-form damped harmonic oscillator. Retargeting mid-motion via
-// SetTarget preserves instantaneous velocity without C1 discontinuity.
+// SetTarget preserves instantaneous velocity without C1 discontinuity. Its zero value
+// is ready to use and starts settled at 0 with default critically damped parameters.
 type Spring struct {
 	params   springParams
-	val      float64
 	target   float64
+	disp     float64 // signed displacement value - target
 	vel      float64
-	settled  bool
+	gen      uint64
+	active   bool
 	set      func(float64)
 	onSettle []func()
 }
@@ -314,11 +338,9 @@ func NewSpring(initial float64, cfg SpringConfig, set func(float64)) *Spring {
 		initial = 0
 	}
 	return &Spring{
-		params:  resolveSpringConfig(cfg),
-		val:     initial,
-		target:  initial,
-		settled: true,
-		set:     set,
+		params: resolveSpringConfig(cfg),
+		target: initial,
+		set:    set,
 	}
 }
 
@@ -346,9 +368,14 @@ func (s *Spring) SetTarget(target float64) {
 		return
 	}
 	s.ensureParams()
+	cur := s.Value()
 	s.target = target
-	if s.val != s.target || s.vel != 0 {
-		s.settled = false
+	s.disp = cur - target
+	s.gen++
+	if s.disp != 0 || s.vel != 0 {
+		s.active = true
+	} else if s.params.zeta == 0 {
+		s.active = false
 	}
 }
 
@@ -365,7 +392,10 @@ func (s *Spring) Value() float64 {
 	if s == nil {
 		return 0
 	}
-	return s.val
+	if s.disp == 0 {
+		return s.target
+	}
+	return s.target + s.disp
 }
 
 // Velocity returns the spring's current velocity in units per second.
@@ -388,7 +418,8 @@ func (s *Spring) Impulse(deltaVel float64) {
 		return
 	}
 	s.vel = next
-	s.settled = false
+	s.gen++
+	s.active = s.disp != 0 || s.vel != 0
 }
 
 // Snap immediately moves the spring to rest at value (setting Value and Target to value
@@ -399,12 +430,13 @@ func (s *Spring) Snap(value float64) {
 		return
 	}
 	s.ensureParams()
-	s.val = value
 	s.target = value
+	s.disp = 0
 	s.vel = 0
-	s.settled = true
+	s.active = false
+	s.gen++
 	if s.set != nil {
-		s.set(s.val)
+		s.set(s.target)
 	}
 }
 
@@ -413,7 +445,7 @@ func (s *Spring) Done() bool {
 	if s == nil {
 		return true
 	}
-	return s.settled
+	return !s.active
 }
 
 // OnSettle registers fn to run once each time Update transitions the spring from active
@@ -437,27 +469,28 @@ func (s *Spring) Update(dt time.Duration) bool {
 		return true
 	}
 	s.ensureParams()
-	if s.settled || dt <= 0 {
-		return s.settled
+	if !s.active || dt <= 0 {
+		return !s.active
 	}
-	d, v := s.params.step(s.val-s.target, s.vel, dt.Seconds())
+	d, v := s.params.step(s.disp, s.vel, dt.Seconds())
 	justSettled := false
 	if s.params.zeta > 0 && math.Abs(d) <= s.params.restEps && math.Abs(v) <= s.params.velEps {
-		s.val = s.target
+		s.disp = 0
 		s.vel = 0
-		s.settled = true
+		s.active = false
 		justSettled = true
 	} else {
-		s.val = s.target + d
+		s.disp = d
 		s.vel = v
 	}
+	gen := s.gen
 	if s.set != nil {
-		s.set(s.val)
+		s.set(s.Value())
 	}
-	if justSettled && s.settled {
+	if justSettled && !s.active && s.gen == gen {
 		s.fireSettle()
 	}
-	return s.settled
+	return !s.active
 }
 
 func (s *Spring) fireSettle() {
@@ -467,18 +500,20 @@ func (s *Spring) fireSettle() {
 	}
 }
 
-// Spring2D animates a 2D core.Point with two coupled analytical damped harmonic
-// oscillators sharing cfg. Internal state is integrated in float64 for step-rate
-// independence and converted to core.Point at the API boundary.
+// Spring2D animates a 2D core.Point with independent X and Y analytical damped harmonic
+// oscillators sharing cfg and coupled in the Euclidean settle threshold. Internal state
+// is integrated in float64 for step-rate independence and converted to core.Point at the
+// API boundary. Its zero value is ready to use and starts settled at (0, 0).
 type Spring2D struct {
 	params   springParams
-	valX     float64
-	valY     float64
 	targetX  float64
 	targetY  float64
+	dispX    float64
+	dispY    float64
 	velX     float64
 	velY     float64
-	settled  bool
+	gen      uint64
+	active   bool
 	set      func(core.Point)
 	onSettle []func()
 }
@@ -496,11 +531,8 @@ func NewSpring2D(initial core.Point, cfg SpringConfig, set func(core.Point)) *Sp
 	}
 	return &Spring2D{
 		params:  resolveSpringConfig(cfg),
-		valX:    x,
-		valY:    y,
 		targetX: x,
 		targetY: y,
-		settled: true,
 		set:     set,
 	}
 }
@@ -522,10 +554,16 @@ func (s *Spring2D) SetTarget(target core.Point) {
 		return
 	}
 	s.ensureParams()
+	curX, curY := s.targetX+s.dispX, s.targetY+s.dispY
 	s.targetX = tx
 	s.targetY = ty
-	if s.valX != tx || s.valY != ty || s.velX != 0 || s.velY != 0 {
-		s.settled = false
+	s.dispX = curX - tx
+	s.dispY = curY - ty
+	s.gen++
+	if s.dispX != 0 || s.dispY != 0 || s.velX != 0 || s.velY != 0 {
+		s.active = true
+	} else if s.params.zeta == 0 {
+		s.active = false
 	}
 }
 
@@ -542,7 +580,14 @@ func (s *Spring2D) Value() core.Point {
 	if s == nil {
 		return core.Point{}
 	}
-	return core.Point{X: core.Points(s.valX), Y: core.Points(s.valY)}
+	x, y := s.targetX, s.targetY
+	if s.dispX != 0 {
+		x += s.dispX
+	}
+	if s.dispY != 0 {
+		y += s.dispY
+	}
+	return core.Point{X: core.Points(x), Y: core.Points(y)}
 }
 
 // Velocity returns the spring's current velocity in points per second.
@@ -570,7 +615,8 @@ func (s *Spring2D) Impulse(deltaVel core.Point) {
 	}
 	s.velX = nx
 	s.velY = ny
-	s.settled = false
+	s.gen++
+	s.active = s.dispX != 0 || s.dispY != 0 || s.velX != 0 || s.velY != 0
 }
 
 // Snap immediately moves the spring to rest at value, invokes the setter if present,
@@ -584,10 +630,11 @@ func (s *Spring2D) Snap(value core.Point) {
 		return
 	}
 	s.ensureParams()
-	s.valX, s.valY = x, y
 	s.targetX, s.targetY = x, y
+	s.dispX, s.dispY = 0, 0
 	s.velX, s.velY = 0, 0
-	s.settled = true
+	s.active = false
+	s.gen++
 	if s.set != nil {
 		s.set(s.Value())
 	}
@@ -598,7 +645,7 @@ func (s *Spring2D) Done() bool {
 	if s == nil {
 		return true
 	}
-	return s.settled
+	return !s.active
 }
 
 // OnSettle registers fn to run once each time Update transitions the spring from active
@@ -621,12 +668,12 @@ func (s *Spring2D) Update(dt time.Duration) bool {
 		return true
 	}
 	s.ensureParams()
-	if s.settled || dt <= 0 {
-		return s.settled
+	if !s.active || dt <= 0 {
+		return !s.active
 	}
 	dtSec := dt.Seconds()
-	dx, vx := s.params.step(s.valX-s.targetX, s.velX, dtSec)
-	dy, vy := s.params.step(s.valY-s.targetY, s.velY, dtSec)
+	dx, vx := s.params.step(s.dispX, s.velX, dtSec)
+	dy, vy := s.params.step(s.dispY, s.velY, dtSec)
 
 	justSettled := false
 	if s.params.zeta > 0 &&
@@ -634,25 +681,26 @@ func (s *Spring2D) Update(dt time.Duration) bool {
 		math.Abs(vx) <= s.params.velEps && math.Abs(vy) <= s.params.velEps &&
 		dx*dx+dy*dy <= s.params.restEps*s.params.restEps &&
 		vx*vx+vy*vy <= s.params.velEps*s.params.velEps {
-		s.valX = s.targetX
-		s.valY = s.targetY
+		s.dispX = 0
+		s.dispY = 0
 		s.velX = 0
 		s.velY = 0
-		s.settled = true
+		s.active = false
 		justSettled = true
 	} else {
-		s.valX = s.targetX + dx
-		s.valY = s.targetY + dy
+		s.dispX = dx
+		s.dispY = dy
 		s.velX = vx
 		s.velY = vy
 	}
+	gen := s.gen
 	if s.set != nil {
 		s.set(s.Value())
 	}
-	if justSettled && s.settled {
+	if justSettled && !s.active && s.gen == gen {
 		s.fireSettle()
 	}
-	return s.settled
+	return !s.active
 }
 
 func (s *Spring2D) fireSettle() {
@@ -664,13 +712,15 @@ func (s *Spring2D) fireSettle() {
 
 // SpringAngle animates an angle in radians with an analytical damped harmonic oscillator
 // along the shortest arc across ±π. Calling SetTarget wraps the angular displacement into
-// [-π, π] while preserving instantaneous angular velocity.
+// [-π, π] while preserving instantaneous angular velocity. Its zero value is ready to use
+// and starts settled at 0.
 type SpringAngle struct {
 	params   springParams
 	target   float64 // wrapped target in [-pi, pi]
 	disp     float64 // signed displacement from target; wrapped on SetTarget, continuous during Update
 	vel      float64 // angular velocity in rad/s
-	settled  bool
+	gen      uint64
+	active   bool
 	set      func(float64)
 	onSettle []func()
 }
@@ -681,22 +731,28 @@ type SpringAngle struct {
 func NewSpringAngle(initial float64, cfg SpringConfig, set func(float64)) *SpringAngle {
 	a := wrapPi(initial)
 	return &SpringAngle{
-		params:  resolveSpringConfig(cfg),
-		target:  a,
-		disp:    0,
-		settled: true,
-		set:     set,
+		params: resolveSpringConfig(cfg),
+		target: a,
+		set:    set,
 	}
 }
 
 // NewSpringAngle32 returns an angular spring starting at rest at initial that converts
-// updated angles to float32 before invoking set.
+// updated angles to float32 before invoking set. Exact float32(±math.Pi) initial values
+// preserve their sign without flipping across the ±π seam.
 func NewSpringAngle32(initial float32, cfg SpringConfig, set func(float32)) *SpringAngle {
 	var set64 func(float64)
 	if set != nil {
 		set64 = func(v float64) { set(float32(v)) }
 	}
-	return NewSpringAngle(float64(initial), cfg, set64)
+	init64 := float64(initial)
+	switch initial {
+	case float32(math.Pi):
+		init64 = math.Pi
+	case float32(-math.Pi):
+		init64 = -math.Pi
+	}
+	return NewSpringAngle(init64, cfg, set64)
 }
 
 func (s *SpringAngle) ensureParams() {
@@ -724,8 +780,11 @@ func (s *SpringAngle) SetTarget(target float64) {
 	disp := wrapPi(cur - newTarget)
 	s.target = newTarget
 	s.disp = disp
+	s.gen++
 	if s.disp != 0 || s.vel != 0 {
-		s.settled = false
+		s.active = true
+	} else if s.params.zeta == 0 {
+		s.active = false
 	}
 }
 
@@ -766,7 +825,8 @@ func (s *SpringAngle) Impulse(deltaVel float64) {
 		return
 	}
 	s.vel = next
-	s.settled = false
+	s.gen++
+	s.active = s.disp != 0 || s.vel != 0
 }
 
 // Snap immediately moves the spring to rest at value (wrapped to [-π, π]), invokes the
@@ -781,7 +841,8 @@ func (s *SpringAngle) Snap(value float64) {
 	s.target = a
 	s.disp = 0
 	s.vel = 0
-	s.settled = true
+	s.active = false
+	s.gen++
 	if s.set != nil {
 		s.set(a)
 	}
@@ -792,7 +853,7 @@ func (s *SpringAngle) Done() bool {
 	if s == nil {
 		return true
 	}
-	return s.settled
+	return !s.active
 }
 
 // OnSettle registers fn to run once each time Update transitions the spring from active
@@ -815,27 +876,28 @@ func (s *SpringAngle) Update(dt time.Duration) bool {
 		return true
 	}
 	s.ensureParams()
-	if s.settled || dt <= 0 {
-		return s.settled
+	if !s.active || dt <= 0 {
+		return !s.active
 	}
 	d, v := s.params.step(s.disp, s.vel, dt.Seconds())
 	justSettled := false
 	if s.params.zeta > 0 && math.Abs(d) <= s.params.restEps && math.Abs(v) <= s.params.velEps {
 		s.disp = 0
 		s.vel = 0
-		s.settled = true
+		s.active = false
 		justSettled = true
 	} else {
 		s.disp = d
 		s.vel = v
 	}
+	gen := s.gen
 	if s.set != nil {
 		s.set(s.currentAngle())
 	}
-	if justSettled && s.settled {
+	if justSettled && !s.active && s.gen == gen {
 		s.fireSettle()
 	}
-	return s.settled
+	return !s.active
 }
 
 func (s *SpringAngle) fireSettle() {
