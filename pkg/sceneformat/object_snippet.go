@@ -22,7 +22,12 @@ const objectSnippetLayer = "snippet"
 //
 // Errors are *loaderr.Error or *ComponentError values with lines and fields relative to data and File set to opts.File; opts.Vars and opts.Funcs are not used.
 func ParseObjectYAML(data []byte, opts ParseOptions) (*ObjectDoc, error) {
-	obj, err := parseObjectSnippet(data, opts)
+	return ParseObjectYAMLWithChildren(data, nil, opts)
+}
+
+// ParseObjectYAMLWithChildren is ParseObjectYAML for the YAML of an object that leaves out the children it keeps, such as an editor's view of one object's own fields. When data gives no children, the object is checked and returned with a deep copy of children, so a CSG combiner whose children were left out is not refused for having none; when data gives children, they replace children.
+func ParseObjectYAMLWithChildren(data []byte, children []ObjectDoc, opts ParseOptions) (*ObjectDoc, error) {
+	obj, err := parseObjectSnippet(data, children, opts)
 	if err != nil {
 		var ce *ComponentError
 		if errors.As(err, &ce) {
@@ -36,7 +41,7 @@ func ParseObjectYAML(data []byte, opts ParseOptions) (*ObjectDoc, error) {
 
 var objectSnippetFix = fmt.Sprintf("correct the object to match the scene schema at %s", SchemaURLFor(CurrentVersion))
 
-func parseObjectSnippet(data []byte, opts ParseOptions) (*ObjectDoc, error) {
+func parseObjectSnippet(data []byte, children []ObjectDoc, opts ParseOptions) (*ObjectDoc, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, &loaderr.Error{Problem: "sceneformat: empty object document", Fix: "write the object's fields as a YAML mapping, such as id: door"}
 	}
@@ -91,6 +96,12 @@ func parseObjectSnippet(data []byte, opts ParseOptions) (*ObjectDoc, error) {
 		return nil, fmt.Errorf("sceneformat: decode: %w", err)
 	}
 
+	if len(obj.Children) == 0 && len(children) > 0 {
+		obj.Children = make([]ObjectDoc, len(children))
+		for i := range children {
+			obj.Children[i] = children[i].Clone()
+		}
+	}
 	id := obj.ID
 	if id == "" {
 		obj.ID = unusedSnippetID(obj.Children)

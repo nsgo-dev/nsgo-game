@@ -1,6 +1,6 @@
 ### Added
 
-- `sceneformat`: `ParseObjectYAML` parses one object written as a mapping or a one-item sequence with the same checks `ParseWith` gives a scene's objects, reporting lines relative to the snippet (#4199).
+- `sceneformat`: `ParseObjectYAML` parses one object written as a mapping or a one-item sequence with the same checks `ParseWith` gives a scene's objects, reporting lines relative to the snippet, and `ParseObjectYAMLWithChildren` checks an object whose YAML leaves out the children it keeps (#4199).
 
 ### Fixed
 

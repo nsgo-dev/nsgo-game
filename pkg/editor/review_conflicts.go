@@ -1243,7 +1243,12 @@ func parseReviewObjectYAML(raw string, startLine int, expectedID string, baseObj
 		return nil, fixErr
 	}
 
-	parsed, err := sceneformat.ParseObjectYAML([]byte(raw), opts)
+	// The YAML leaves out the base object's children (encodeReviewObjectYAML), so they are kept unless the edit gives others.
+	var kept []sceneformat.ObjectDoc
+	if baseObj != nil {
+		kept = baseObj.Children
+	}
+	parsed, err := sceneformat.ParseObjectYAMLWithChildren([]byte(raw), kept, opts)
 	if err != nil {
 		return nil, reviewObjectYAMLError(rawLines, startLine, err)
 	}
@@ -1260,10 +1265,6 @@ func parseReviewObjectYAML(raw string, startLine int, expectedID string, baseObj
 		}
 	}
 
-	// Preserve existing children if not explicitly edited.
-	if len(obj.Children) == 0 && baseObj != nil && len(baseObj.Children) > 0 {
-		obj.Children = cloneObjectSlice(baseObj.Children)
-	}
 	return &obj, nil
 }
 
