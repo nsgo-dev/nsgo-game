@@ -70,6 +70,8 @@ type Loop struct {
 	dirty        bool
 	wakeStep     bool
 	lastPaused   bool
+	pauseHolds   int
+	gamePaused   bool
 	steps        uint64
 	segRate      int
 	segSteps     uint64
@@ -77,6 +79,11 @@ type Loop struct {
 	activeRun    *loopRun
 	stopped      bool
 }
+
+// pauseMu guards Loop pause state (Paused, gamePaused, pauseHolds, lastPaused,
+// wakeStep, pendingSteps, activeRun) across SetPaused, HoldPause, release, and
+// syncPause without embedding a non-copyable sync.Mutex inside Loop.
+var pauseMu sync.Mutex
 
 // Stop aborts an in-progress StepNow call so Update can halt synchronous stepping without calling Draw.
 func (l *Loop) Stop() {
@@ -87,31 +94,105 @@ func (l *Loop) Stop() {
 }
 
 // SetPaused pauses or resumes the loop's updates without accumulating a catch-up backlog, calling OnPause if the paused state changed.
+//
+// While one or more pause holds acquired with HoldPause are active, SetPaused records the game's pause state without clearing Paused; the loop resumes once both the game unpauses and every hold has been released.
 func (l *Loop) SetPaused(paused bool) {
-	l.Paused = paused
-	if paused {
+	if l == nil {
+		return
+	}
+	pauseMu.Lock()
+	l.gamePaused = paused
+	l.Paused = l.gamePaused || l.pauseHolds > 0
+	if l.Paused {
 		l.wakeStep = false
 	} else {
 		l.pendingSteps = 0
 	}
+	pauseMu.Unlock()
 	l.syncPause()
-	if r := l.activeRun; r != nil {
+	pauseMu.Lock()
+	r := l.activeRun
+	pauseMu.Unlock()
+	if r != nil {
 		r.syncFrameRate()
 	}
 }
 
+// HoldPause acquires a pause hold on the loop and returns an idempotent release function.
+//
+// The loop remains paused while at least one hold is active or while the game itself has paused it (via SetPaused, or by setting Paused directly before the first hold). Releasing the last hold resumes the loop only when the game itself is not paused, calling OnPause whenever the effective paused state changes.
+func (l *Loop) HoldPause() (release func()) {
+	if l == nil {
+		return func() {}
+	}
+	pauseMu.Lock()
+	if l.pauseHolds == 0 {
+		l.gamePaused = l.Paused
+	}
+	l.pauseHolds++
+	l.Paused = true
+	l.wakeStep = false
+	pauseMu.Unlock()
+	l.syncPause()
+	pauseMu.Lock()
+	r := l.activeRun
+	pauseMu.Unlock()
+	if r != nil {
+		r.syncFrameRate()
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			pauseMu.Lock()
+			if l.pauseHolds > 0 {
+				if !l.Paused {
+					l.gamePaused = false
+				}
+				l.pauseHolds--
+			}
+			l.Paused = l.gamePaused || l.pauseHolds > 0
+			if !l.Paused {
+				l.pendingSteps = 0
+			}
+			pauseMu.Unlock()
+			l.syncPause()
+			pauseMu.Lock()
+			r := l.activeRun
+			pauseMu.Unlock()
+			if r != nil {
+				r.syncFrameRate()
+			}
+		})
+	}
+}
+
 func (l *Loop) syncPause() {
-	if l.Paused == l.lastPaused {
+	pauseMu.Lock()
+	if l.pauseHolds == 0 {
+		l.gamePaused = l.Paused
+	} else if !l.Paused {
+		l.gamePaused = false
+		l.Paused = true
+	}
+	paused := l.Paused
+	if paused == l.lastPaused {
+		pauseMu.Unlock()
 		return
 	}
-	l.lastPaused = l.Paused
-	if r := l.activeRun; r != nil {
+	l.lastPaused = paused
+	r := l.activeRun
+	onPause := l.OnPause
+	pauseMu.Unlock()
+	if r != nil {
 		r.awakeIdle = 0
 	}
-	if l.OnPause != nil {
-		l.OnPause(l.Paused)
+	if onPause != nil {
+		onPause(paused)
 	}
-	if r := l.activeRun; r != nil {
+	pauseMu.Lock()
+	r = l.activeRun
+	pauseMu.Unlock()
+	if r != nil {
 		r.syncAwake(false)
 		r.syncFrameRate()
 	}
@@ -294,7 +375,9 @@ func (l *Loop) Run(cx *core.Scope) (stop func()) {
 	l.stopped = false
 	l.syncPause()
 	r := &loopRun{loop: l, cx: cx, env: cx.Env()}
+	pauseMu.Lock()
 	l.activeRun = r
+	pauseMu.Unlock()
 	r.unregisterWeb = l.attachWebBridge(cx)
 	stopEffect := cx.Effect(func() {
 		lc := cx.Env().Lifecycle()
@@ -466,9 +549,11 @@ func (r *loopRun) end() {
 		r.unregisterWeb()
 		r.unregisterWeb = nil
 	}
+	pauseMu.Lock()
 	if r.loop.activeRun == r {
 		r.loop.activeRun = nil
 	}
+	pauseMu.Unlock()
 	r.syncImmersive()
 }
 

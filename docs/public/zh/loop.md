@@ -41,6 +41,7 @@ type Loop struct {
 
 func (l *Loop) Run(cx *core.Scope) (stop func())
 func (l *Loop) SetPaused(paused bool)
+func (l *Loop) HoldPause() (release func())
 func (l *Loop) SetTimeScale(scale float64)
 func (l *Loop) Step(n int)
 func (l *Loop) StepOnce()
@@ -143,6 +144,7 @@ loop.Run(cx)
 ```
 
 - 暂停状态变化时，`SetPaused` 会立即调用 `OnPause`（重复设置相同值不会再次触发）。
+- `HoldPause` 获取一个带引用计数的暂停保持并返回幂等释放函数。暂停保持与 `SetPaused` 相互组合：只要仍有保持生效或游戏自身处于暂停状态，循环就保持暂停，直到两者全部解除才恢复。
 - 直接修改 `Paused` 字段会在下一帧触发 `OnPause`（若在 `Update` 中修改，则在同一帧触发）。
 - 如果调用 `Run` 时 `Paused` 已经为 `true`，`Run` 会先调用一次 `OnPause(true)`。
 - 在默认的 `PauseOnLeave: LeaveNone` 下，应用切入后台不会触发 `OnPause`；`Loop.Run` 和 `sound.NewMixer` 都直接监听 `core.Env.Lifecycle`，因此在切入后台和切回前台时两者同步暂停和恢复，且不会清除仍然打开的暂停菜单状态。设置为 `LeaveBackground` 或 `LeaveInactive` 时，匹配的离开事件会调用 `SetPaused(true)`，从而触发一次 `OnPause(true)`。

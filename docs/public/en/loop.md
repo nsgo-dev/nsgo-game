@@ -41,6 +41,7 @@ type Loop struct {
 
 func (l *Loop) Run(cx *core.Scope) (stop func())
 func (l *Loop) SetPaused(paused bool)
+func (l *Loop) HoldPause() (release func())
 func (l *Loop) SetTimeScale(scale float64)
 func (l *Loop) Step(n int)
 func (l *Loop) StepOnce()
@@ -143,6 +144,7 @@ loop.Run(cx)
 ```
 
 - `SetPaused` calls `OnPause` immediately whenever the paused state changes (repeating the same value does nothing).
+- `HoldPause` acquires a reference-counted pause hold and returns an idempotent release function. Holds compose with `SetPaused`: the loop stays paused while any hold is active or the game itself is paused, and resumes only once both clear.
 - Editing `Paused` directly calls `OnPause` on the next frame, or in the same frame when `Update` changes it.
 - If `Paused` is already `true` when `Run` starts, `Run` calls `OnPause(true)`.
 - With the default `PauseOnLeave: LeaveNone`, backgrounding does not call `OnPause`; both `Loop.Run` and `sound.NewMixer` watch `core.Env.Lifecycle` directly so backgrounding pauses and resumes everything in sync without clearing an open pause menu. With `LeaveBackground` or `LeaveInactive`, a matching leave transition calls `SetPaused(true)`, which calls `OnPause(true)` once.

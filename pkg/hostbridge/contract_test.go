@@ -456,3 +456,214 @@ func TestBridgeHostInterleavingAndSelfUnsubscribe(t *testing.T) {
 		t.Fatalf("re-entrant OnEvent calls: self=%d other=%d, want 1/2", selfCalls, otherCalls)
 	}
 }
+
+func TestBridgeHoldPauseComposesWithGamePause(t *testing.T) {
+	t.Run("game_set_paused_during_hold_survives_release", func(t *testing.T) {
+		var pauses []bool
+		loop := &gameloop.Loop{OnPause: func(p bool) { pauses = append(pauses, p) }}
+		bridge := hostbridge.Attach(nil, loop, nil)
+
+		rel := bridge.HoldPause()
+		if !loop.Paused {
+			t.Fatal("HoldPause did not pause loop")
+		}
+		loop.SetPaused(true)
+		rel()
+		if !loop.Paused {
+			t.Fatal("releasing last hold canceled game pause set during the hold")
+		}
+		if !slices.Equal(pauses, []bool{true}) {
+			t.Fatalf("OnPause = %v, want [true]", pauses)
+		}
+		loop.SetPaused(false)
+		if loop.Paused {
+			t.Fatal("game SetPaused(false) after release did not resume loop")
+		}
+		if !slices.Equal(pauses, []bool{true, false}) {
+			t.Fatalf("OnPause = %v, want [true false]", pauses)
+		}
+	})
+
+	t.Run("hold_without_game_pause_resumes", func(t *testing.T) {
+		loop := &gameloop.Loop{}
+		bridge := hostbridge.Attach(nil, loop, nil)
+		rel := bridge.HoldPause()
+		if !loop.Paused {
+			t.Fatal("HoldPause did not pause loop")
+		}
+		rel()
+		if loop.Paused {
+			t.Fatal("releasing hold with no game pause did not resume loop")
+		}
+	})
+
+	t.Run("game_paused_before_hold_survives_release", func(t *testing.T) {
+		loop := &gameloop.Loop{}
+		bridge := hostbridge.Attach(nil, loop, nil)
+		loop.SetPaused(true)
+		rel := bridge.HoldPause()
+		rel()
+		if !loop.Paused {
+			t.Fatal("game pause set before hold did not survive release")
+		}
+		loop.SetPaused(false)
+		if loop.Paused {
+			t.Fatal("SetPaused(false) did not resume loop")
+		}
+	})
+
+	t.Run("game_unpauses_while_hold_active_waits_for_release", func(t *testing.T) {
+		var pauses []bool
+		loop := &gameloop.Loop{OnPause: func(p bool) { pauses = append(pauses, p) }}
+		bridge := hostbridge.Attach(nil, loop, nil)
+
+		loop.SetPaused(true)
+		rel := bridge.HoldPause()
+		loop.SetPaused(false)
+		if !loop.Paused {
+			t.Fatal("SetPaused(false) resumed loop while host hold was still active")
+		}
+		if !slices.Equal(pauses, []bool{true}) {
+			t.Fatalf("OnPause while hold active = %v, want [true]", pauses)
+		}
+		rel()
+		if loop.Paused {
+			t.Fatal("releasing last hold did not resume after game unpaused")
+		}
+		if !slices.Equal(pauses, []bool{true, false}) {
+			t.Fatalf("OnPause after release = %v, want [true false]", pauses)
+		}
+	})
+
+	t.Run("nested_holds_double_release_toggle_and_direct_paused", func(t *testing.T) {
+		// Backward compatibility: direct loop.Paused = true before first hold.
+		loop := &gameloop.Loop{Paused: true}
+		bridge := hostbridge.Attach(nil, loop, nil)
+		r1 := bridge.HoldPause()
+		r2 := bridge.HoldPause()
+		r1()
+		r1() // idempotent
+		if !loop.Paused {
+			t.Fatal("second hold did not keep loop paused")
+		}
+		r2()
+		if !loop.Paused {
+			t.Fatal("direct loop.Paused = true before first hold did not survive release")
+		}
+		loop.SetPaused(false)
+		if loop.Paused {
+			t.Fatal("SetPaused(false) did not resume loop")
+		}
+
+		// SetPaused(true) then SetPaused(false) during nested holds.
+		r3 := bridge.HoldPause()
+		r4 := bridge.HoldPause()
+		loop.SetPaused(true)
+		loop.SetPaused(false)
+		if !loop.Paused {
+			t.Fatal("SetPaused(false) cleared active holds")
+		}
+		r3()
+		r3() // idempotent
+		if !loop.Paused {
+			t.Fatal("releasing one of two holds resumed loop early")
+		}
+		r4()
+		if loop.Paused {
+			t.Fatal("releasing last hold did not resume loop")
+		}
+	})
+
+	t.Run("concurrent_holds_and_set_paused_under_race", func(t *testing.T) {
+		loop := &gameloop.Loop{}
+		bridge := hostbridge.Attach(nil, loop, nil)
+
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 25 {
+					rel := bridge.HoldPause()
+					rel()
+					rel()
+				}
+			}()
+		}
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 25 {
+					loop.SetPaused(true)
+					loop.SetPaused(false)
+				}
+			}()
+		}
+		wg.Wait()
+		loop.SetPaused(false)
+		if loop.Paused {
+			t.Fatal("loop stayed paused after all concurrent holds and game pauses cleared")
+		}
+	})
+
+	t.Run("host_events_and_scope_cleanup_preserve_game_pause", func(t *testing.T) {
+		host := core.NewHost()
+		log := &eventLog{}
+		loop := &gameloop.Loop{OnPause: log.paused}
+		var (
+			shown *core.Signal[bool]
+			mixer *sound.Mixer
+		)
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			mixer = sound.NewMixer(cx, "hostbridge.cleanup")
+			shown = core.NewSignal(cx, true)
+			return core.Show{When: shown.Get, Then: func(sub *core.Scope) core.Node {
+				hostbridge.Attach(sub, loop, mixer)
+				listen(sub, log, hostbridge.EventPause, hostbridge.EventResume, hostbridge.EventMute)
+				return core.View{}
+			}}
+		}, nsgotest.Host(host))
+
+		// Host pauses; game pauses during the host pause; host resumes -> stays paused.
+		host.Send(hostbridge.EventPause, nil)
+		app.WaitUntil(time.Second, func() bool {
+			events, _ := log.snapshot()
+			return len(events) == 1
+		})
+		app.Post(func() { loop.SetPaused(true) })
+		app.Settle()
+		host.Send(hostbridge.EventResume, nil)
+		app.WaitUntil(time.Second, func() bool {
+			events, _ := log.snapshot()
+			return len(events) == 2
+		})
+		var paused bool
+		app.Post(func() { paused = loop.Paused })
+		app.Settle()
+		if !paused {
+			t.Fatal("host EventResume canceled game pause set during host pause")
+		}
+		app.Post(func() { loop.SetPaused(false) })
+		app.Settle()
+
+		// Disposing the bridge's scope releases active host pause and mute holds cleanly.
+		host.Send(hostbridge.EventPause, nil)
+		host.Send(hostbridge.EventMute, nil)
+		app.WaitUntil(time.Second, func() bool {
+			events, _ := log.snapshot()
+			return len(events) == 4
+		})
+		app.Post(func() { shown.Set(false) })
+		app.Settle()
+		var suspended bool
+		app.Post(func() {
+			paused = loop.Paused
+			suspended = mixer.Suspended()
+		})
+		app.Settle()
+		if paused || suspended {
+			t.Fatalf("scope disposal leaked host holds: paused=%v suspended=%v, want false/false", paused, suspended)
+		}
+	})
+}
