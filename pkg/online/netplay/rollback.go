@@ -250,6 +250,27 @@ func (s *LockstepSession) Active() bool {
 	return s.joined && s.activeAt(s.localID, s.tick)
 }
 
+// Host returns the PeerID of the peer currently authorized to admit and remove members.
+func (s *LockstepSession) Host() PeerID {
+	return s.host
+}
+
+// SetHost updates the session's membership host PeerID after a host migration.
+// It returns ErrUnknownPeer when host is 0 or is not an active member of a joined session.
+func (s *LockstepSession) SetHost(host PeerID) error {
+	if host == 0 {
+		return ErrUnknownPeer
+	}
+	if s.joined {
+		mm := s.member(host)
+		if mm == nil || (mm.hasLeave && !tickBefore(s.tick, mm.until)) {
+			return ErrUnknownPeer
+		}
+	}
+	s.host = host
+	return nil
+}
+
 // Desyncs returns a copy of the most recent DesyncEvents observed, up to maxDesyncHistory of them; OnDesync still sees every one.
 func (s *LockstepSession) Desyncs() []DesyncEvent {
 	out := make([]DesyncEvent, len(s.desyncs))
@@ -1426,6 +1447,27 @@ func (s *RollbackSession) Members() []PeerID {
 // Active reports whether the local peer takes part in the current tick: false while a joining peer waits for its join state, and from the tick the host removed the local peer at.
 func (s *RollbackSession) Active() bool {
 	return s.joined && s.activeAt(s.localID, s.currentTick)
+}
+
+// Host returns the PeerID of the peer currently authorized to admit and remove members.
+func (s *RollbackSession) Host() PeerID {
+	return s.host
+}
+
+// SetHost updates the session's membership host PeerID after a host migration.
+// It returns ErrUnknownPeer when host is 0 or is not an active member of a joined session.
+func (s *RollbackSession) SetHost(host PeerID) error {
+	if host == 0 {
+		return ErrUnknownPeer
+	}
+	if s.joined {
+		mm := s.member(host)
+		if mm == nil || (mm.hasLeave && !tickBefore(s.currentTick, mm.until)) {
+			return ErrUnknownPeer
+		}
+	}
+	s.host = host
+	return nil
 }
 
 // Stats returns a snapshot of the rollback session's metrics.

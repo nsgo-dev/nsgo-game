@@ -1,0 +1,3 @@
+### Added
+
+- `online/netplay`: add `HostMigrator` host migration protocol (`KindHostMigration`, bounded binary `MigrationCheckpoint` replication, deterministic `ElectNextHost` policies, `LeaveGracefully`/`TransferHost`, `RestoreServerWorld`, and `RebindClientWorld`), `ListenHost` migration helpers (`NewListenHostWithLocalID`, `CloseWithReason`, `Detach`), `ServerWorld.Restore`/`NextEntityID`/`Rebind`, `ClientWorld.Rebind`/`RetireEpoch`/`ServerID`, `LockstepSession`/`RollbackSession` `Host`/`SetHost`, and `roomstate` migration helpers (`Server.RestoreSnapshot`, `Client.Rebind`/`RetireEpoch`/`ServerID`, `State.MarshalSnapshot`/`UnmarshalSnapshot`) (#4413).

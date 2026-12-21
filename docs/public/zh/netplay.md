@@ -409,7 +409,7 @@ r.Poll()
 _, _ = world, lockstep
 ```
 
-- **线路信封**：每条经路由器发送的包均以 `uvarint` 编码的 `MessageID` 开头，紧跟原始负载字节（`AppendEnvelope` / `DecodeEnvelope`）。ID `0` 非法（计入 `Stats().Malformed`）。ID `1`–`15`（`ReservedMessageIDMax`）保留给 `pkg/online/netplay` 内置消费者（`KindReplication = 1`、`KindLockstep = 2`、`KindRollback = 3`、`KindMembership = 4`、`KindRelay = 5`、`KindRPCRequest = 6`、`KindRPCResponse = 7`）；应用 Schema 在 `*.wire.yaml` 中通过 `module.base` 声明 `>= 16` 的显式 ID（见 [netplay/wire](netplay-wire.md#路由模块与显式消息-id)），`game check` 会拒绝重复、越界、保留区间及已退役的 ID。
+- **线路信封**：每条经路由器发送的包均以 `uvarint` 编码的 `MessageID` 开头，紧跟原始负载字节（`AppendEnvelope` / `DecodeEnvelope`）。ID `0` 非法（计入 `Stats().Malformed`）。ID `1`–`15`（`ReservedMessageIDMax`）保留给 `pkg/online/netplay` 内置消费者（`KindReplication = 1`、`KindLockstep = 2`、`KindRollback = 3`、`KindMembership = 4`、`KindRelay = 5`、`KindRPCRequest = 6`、`KindRPCResponse = 7`、`KindRoomState = 8`、`KindHostMigration = 9`）；应用 Schema 在 `*.wire.yaml` 中通过 `module.base` 声明 `>= 16` 的显式 ID（见 [netplay/wire](netplay-wire.md#路由模块与显式消息-id)），`game check` 会拒绝重复、越界、保留区间及已退役的 ID。
 - **消费者 `Transport` 视图（`Sub`）**：`r.Sub(id)` 返回实现 `Transport`、`Multicaster`、`InboxReporter` 与 `LinkReporter` 的 `*SubTransport`。发送时自动加前缀 `uvarint(id)`，接收时剥离信封后进入该视图收件箱，从而让 `ServerWorld`、`ClientWorld`、`LockstepSession`、`RollbackSession`、`Relay` 与 `RelayTransport` 共享同一连接而互不抢包。关闭单个 `SubTransport` 仅关闭该视图，不会关闭路由器或底层传输；`r.Close()` 才会关闭全部视图及底层传输。
 - **零分配类型化分发（`Handle` / `Send`）**：`netplay.Handle(r, msgID, fn)` 接受任何实现 `WireDecoder` 的指针类型（`game wire` 会自动生成 `DecodeWire` / `AppendWire` 方法），为每个处理器复用同一消息实例，使稳态下的 `Poll` 与 `Send` 零堆分配。处理器若需在返回后保留切片内容，必须自行拷贝。
 - **中间件（`Use`）**：`r.Use(mw...)` 按注册顺序从外到内包装所有处理器与 `Sub` 视图（先注册的在最外层），且不受 `Use` 与 `Handle`/`Sub` 调用先后顺序影响。中间件不调用 `next` 直接返回错误即可拦截该包、累加 `Stats().HandlerErrors` 并触发 `SetOnError`，同时不中断 `Poll` 对其余数据包的分发。
@@ -885,7 +885,41 @@ _ = world.Step(1)
 local.Poll()
 ```
 
-将 `NewListenHost` 与 [`pkg/online/lan`](lan.md) 配合使用，即可通过 DNS-SD 广播监听主机，让同一局域网下的玩家无需输入地址直接发现并加入对局。
+将 `NewListenHost` 与 [`pkg/online/lan`](lan.md) 配合使用，即可通过 DNS-SD 广播监听主机，让同一局域网下的玩家无需输入地址直接发现并加入对局。在点对点或 `RelayTransport` 会话中，如需让房主在主机迁移过程中保留自身传输 `PeerID`，可用 `NewListenHostWithLocalID(srv, srv.LocalID())` 包装传输；优雅交接关闭时可调用 `CloseWithReason(ReasonHostMigrating)`，交接主机权但继续以客户端留在对局中时可调用 `Detach()`。
+
+### 主机迁移（`HostMigrator`）
+
+`HostMigrator` 支持玩家自建的 `ListenHost` 与 `RelayTransport` 会话在房主优雅退出（`LeaveGracefully` / `TransferHost`）以及意外掉线时无缝迁移并继续对局：
+
+- **权威状态检查点**：活跃房主按周期（以及在 `CheckpointNow`、`LeaveGracefully`、`TransferHost` 时立即）通过 `ChannelReliableOrdered`（经 `router.Sub(netplay.KindHostMigration)` 复用）向对等端同步受大小上限约束的二进制 `MigrationCheckpoint`，包含 `ServerWorld` 实体与 `NextEntityID`、可选的 `RoomState` 与 `SimState` 字节、复制纪元、tick 以及附带房主观测 RTT 的有序 `RosterEntry` 名单。超过 `MaxPartSize`（默认 `48000` 字节）的检查点会自动分片并严格执行 `MaxCheckpointSize`（默认 `4 MiB`）与线格式校验（`EncodeCheckpoint` / `DecodeCheckpoint`）。
+- **确定性无脑裂选举**：`ElectNextHost` 根据 `ElectJoinOrder`（默认）、`ElectLowestPeerID` 或 `ElectLowestRTT`（基于共享检查点中房主记录的 RTT 并按最低 `PeerID` 打破平局）在所有存活对等端上确定性地选出同一继任者；支持连续多跳掉线、选举中途继任者掉线重选（`ElectionTimeout`）、单人存活晋升以及零存活终止（`MigrationEnded`），并严格拒绝旧纪元与非房主伪造报文。
+- **晋升与客户端无缝重绑**：在 `OnPromote` 回调中，当选者通过 `migrator.RestoreServerWorld(world, promo.Checkpoint)` 恢复 `ServerWorld`（按 `OwnershipReleaseToServer`、`OwnershipTransferToNewHost` 或 `OwnershipDespawn` 处理原房主实体并递增 `SetEpoch(promo.NewEpoch)`），按需调用 `roomstate.Server.RestoreSnapshot`，再通过 `migrator.RebindClientWorld` 重绑本地 `ClientWorld`。其余存活客户端在 `OnHostChanged` 中调用 `migrator.RebindClientWorld`（以及 `roomstate.Client.RetireEpoch` / `Rebind`，或锁步/回滚会话的 `SetHost`），在新纪元下无缝恢复同步并拒绝旧纪元延迟快照。
+
+```go
+r := netplay.NewRouter(relayTx)
+replSub := r.Sub(netplay.KindReplication)
+migSub := r.Sub(netplay.KindHostMigration)
+
+client := netplay.NewClientWorld(replSub, initialHost)
+var migrator *netplay.HostMigrator
+migrator = netplay.NewHostMigrator(netplay.HostMigrationConfig{
+	Transport:       migSub,
+	InitialHost:     initialHost,
+	InitialEpoch:    1,
+	ElectionPolicy:  netplay.ElectJoinOrder,
+	OwnershipPolicy: netplay.OwnershipReleaseToServer,
+	OnPromote: func(p netplay.MigrationPromotion) {
+		lh := netplay.NewListenHostWithLocalID(replSub, migrator.LocalID())
+		sw := netplay.NewServerWorld(lh.Server())
+		_ = migrator.RestoreServerWorld(sw, p.Checkpoint)
+		migrator.AttachServerWorld(sw)
+		_ = migrator.RebindClientWorld(client, lh.Local())
+	},
+	OnHostChanged: func(h netplay.MigrationHandover) {
+		_ = migrator.RebindClientWorld(client, nil)
+	},
+})
+```
 
 ## 复制实体布局文件
 
