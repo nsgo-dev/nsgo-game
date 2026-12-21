@@ -124,7 +124,8 @@ knight.Draw(d, lighting)
 ```
 
 - **GPU Kage 着色器（默认）**：`NormalSprite.Draw` 默认通过 `NormalMapShader()` 与 `Drawing.SetShader` 在 GPU 上单通道评估最多 `MaxGPUNormalLights`（`32`）个重叠点/聚光灯（遵循逐光源 `Height`、`ConeAngle`、`ConeSpread`、`Falloff`、`Blend`、`ItemMask` 及支持 `ShadowFilterPCF5`/`ShadowFilterPCF13` 的 1D 阴影贴图）与 `MaxGPUDirectionalLights`（`4`）个平行方向光（含 1D 线性阴影贴图），通过绑定到 `image2` 的紧凑 1D 阴影距离图集在阴影激活时保持 GPU 渲染，仅在像素或阴影输入变动、或调用 `Invalidate()` 时重新上传纹理。也可以直接用 `scene.NormalMapPaint(normalSrc, x, y, w, h, lightZ, itemMask)` 为图集精灵或 `core.ImageSource` 绑定同一 Kage 着色器。
-- **自动 CPU 回退**：在不支持着色器的构建（`nsgo_noshader`）、设置 `NormalSprite.PreferCPU = true`，或直接调用 `NormalSprite.ImageSource(scene)` / `ShadeNormalMap` / `ShadeNormalMapWithOccluders` / `scene.ShadeNormalMap` / `scene.ShadeNormalMapMask` 时，会自动走带缓存的 CPU 着色路径（支持精确射线硬阴影与 PCF5/PCF13 1D 阴影贴图滤波）。
+- **光照贴图、阴影着色与高光**：光源的 `Texture` 贴图（cookie）像在光照缓冲中一样塑造并着色法线贴图光照（`ConeAngle` 旋转、`TextureScale` 缩放、`TextureOffset` 平移），被遮挡的像素向 `ShadowColor` 混合。设置 `NormalSprite.SpecularMap`（RGB 乘以 alpha 决定强度）与 `Shininess`（默认 `DefaultShininess`，即 `32`）即可获得来自 `BlendAdd` 光源的 Blinn-Phong 高光；`ShadeNormalMapSpecular` 与 `scene.ShadeNormalMapSpecular` 在 CPU 上接受同样的输入。着色器每次绘制只绑定一张光照贴图；CPU 路径只采样贴图的 `Pixels`，URI 或数据形式的贴图按半径为 `Radius` 的普通光源着色。
+- **自动 CPU 回退**：在不支持着色器的构建（`nsgo_noshader`）、设置 `NormalSprite.PreferCPU = true`、照到该精灵的贴图光源使用不同的光照贴图，或直接调用 `NormalSprite.ImageSource(scene)` / `ShadeNormalMap` / `ShadeNormalMapWithOccluders` / `scene.ShadeNormalMap` / `scene.ShadeNormalMapMask` 时，会自动走带缓存的 CPU 着色路径（支持精确射线硬阴影与 PCF5/PCF13 1D 阴影贴图滤波）。
 
 ## 在场景文件中编排光源与遮挡体
 

@@ -3,6 +3,7 @@ package lights2d
 import (
 	"image"
 	"math"
+	"reflect"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -10,6 +11,8 @@ import (
 const (
 	defaultLightZ            = 32
 	defaultDirectionalHeight = 0.5
+	// DefaultShininess is the Blinn-Phong exponent normal-map shading uses when a shininess argument or NormalSprite.Shininess is not positive.
+	DefaultShininess = 32
 )
 
 // ShadeNormalMap computes tangent-space normal-mapped lighting for diffuse
@@ -22,21 +25,26 @@ const (
 // pixel toward (light.X, light.Y, effectiveHeight). Alpha is preserved from
 // diffuse.
 //
+// A light with a Texture is shaped by its cookie the way the light buffer draws it: centered at (X, Y) plus TextureOffset, rotated by ConeAngle, scaled by TextureScale, and tinting the light per channel, in place of the radial falloff and cone. The CPU path samples Texture.Pixels; a Texture without Pixels (a URI, Data, Compressed, or Offscreen source) shades here as an untextured light of Radius.
+//
 // If diffuse is nil, ShadeNormalMap returns nil. If normalMap is nil, a flat
 // forward-facing normal (0, 0, 1) is used.
 func ShadeNormalMap(diffuse, normalMap *image.NRGBA, spriteX, spriteY float32, ambient core.Color, lights []*Light, lightZ float32) *image.NRGBA {
 	return ShadeNormalMapWithOccluders(diffuse, normalMap, spriteX, spriteY, ambient, lights, lightZ, nil)
 }
 
-// ShadeNormalMapWithOccluders behaves like ShadeNormalMap and also tests
-// line-of-sight shadow occlusion against occluders for lights with CastShadows
-// enabled.
+// ShadeNormalMapWithOccluders behaves like ShadeNormalMap and also tests line-of-sight shadow occlusion against occluders for lights with CastShadows enabled. Where a pixel is occluded from a light, it blends toward the light's ShadowColor by (1 - visibility) times the light's radial attenuation and the ShadowColor alpha, as the light buffer tints occluded regions.
 func ShadeNormalMapWithOccluders(diffuse, normalMap *image.NRGBA, spriteX, spriteY float32, ambient core.Color, lights []*Light, lightZ float32, occluders []Occluder) *image.NRGBA {
+	return ShadeNormalMapSpecular(diffuse, normalMap, nil, 0, spriteX, spriteY, ambient, lights, lightZ, occluders)
+}
+
+// ShadeNormalMapSpecular behaves like ShadeNormalMapWithOccluders and adds a Blinn-Phong highlight weighted by specularMap, an image aligned with diffuse as normalMap is. Each specularMap pixel's RGB, scaled by its alpha, sets the highlight's strength per channel; a nil specularMap adds none. The highlight is pow(max(0, N·H), shininess) for each BlendAdd light facing the pixel, with H halfway between the light direction and the viewer straight above the plane, scaled by the light's color, intensity, attenuation or cookie, and visibility. A shininess that is not positive uses DefaultShininess.
+func ShadeNormalMapSpecular(diffuse, normalMap, specularMap *image.NRGBA, shininess, spriteX, spriteY float32, ambient core.Color, lights []*Light, lightZ float32, occluders []Occluder) *image.NRGBA {
 	if diffuse == nil {
 		return nil
 	}
 	out := image.NewNRGBA(diffuse.Bounds())
-	shadeNormalMapInto(out, diffuse, normalMap, spriteX, spriteY, ambient, lights, nil, lightZ, occluders, ^uint32(0))
+	shadeNormalMapWithNormals(out, diffuse, normalMap, nil, specularMap, shininess, spriteX, spriteY, ambient, lights, nil, lightZ, occluders, ^uint32(0), RangeFilter{})
 	return out
 }
 
@@ -51,6 +59,11 @@ func (s *Scene) ShadeNormalMap(diffuse, normalMap *image.NRGBA, spriteX, spriteY
 // directional lights matching itemMask. An itemMask of 0 returns an unlit copy
 // of diffuse.
 func (s *Scene) ShadeNormalMapMask(diffuse, normalMap *image.NRGBA, spriteX, spriteY, lightZ float32, itemMask uint32) *image.NRGBA {
+	return s.ShadeNormalMapSpecular(diffuse, normalMap, nil, 0, spriteX, spriteY, lightZ, itemMask)
+}
+
+// ShadeNormalMapSpecular behaves like ShadeNormalMapMask and adds the Blinn-Phong highlight that the package-level ShadeNormalMapSpecular describes, weighted by specularMap with exponent shininess. An itemMask of 0 returns an unlit copy of diffuse; pass ^uint32(0) to match every light.
+func (s *Scene) ShadeNormalMapSpecular(diffuse, normalMap, specularMap *image.NRGBA, shininess, spriteX, spriteY, lightZ float32, itemMask uint32) *image.NRGBA {
 	if diffuse == nil {
 		return nil
 	}
@@ -60,16 +73,89 @@ func (s *Scene) ShadeNormalMapMask(diffuse, normalMap *image.NRGBA, spriteX, spr
 		return out
 	}
 	if s == nil {
-		shadeNormalMapInto(out, diffuse, normalMap, spriteX, spriteY, 0, nil, nil, lightZ, nil, itemMask)
+		shadeNormalMapWithNormals(out, diffuse, normalMap, nil, specularMap, shininess, spriteX, spriteY, 0, nil, nil, lightZ, nil, itemMask, RangeFilter{})
 		return out
 	}
-	shadeNormalMapInto(out, diffuse, normalMap, spriteX, spriteY, s.Ambient, s.Lights, s.DirectionalLights, lightZ, s.shadowOccluders(), itemMask)
+	shadeNormalMapWithNormals(out, diffuse, normalMap, nil, specularMap, shininess, spriteX, spriteY, s.Ambient, s.Lights, s.DirectionalLights, lightZ, s.shadowOccluders(), itemMask, RangeFilter{})
 	return out
 }
 
+func effectiveShininess(shininess float32) float64 {
+	if isFinite32(shininess) && shininess > 0 {
+		return float64(shininess)
+	}
+	return DefaultShininess
+}
+
+// cpuCookie returns the premultiplied pixels the CPU path samples for l's cookie, or nil when l has no Texture, its Texture carries no Pixels, or the cookie has no area.
+func (l *Light) cpuCookie() *image.RGBA {
+	px := l.Texture.Pixels
+	if px == nil || px.Rect.Empty() {
+		return nil
+	}
+	if w, h := l.textureDimensions(); !isFinite32(w) || !isFinite32(h) || w <= 0 || h <= 0 {
+		return nil
+	}
+	return px
+}
+
+// cookieAngle returns the rotation drawTexturedLight applies to l's cookie: ConeAngle, or 0 when it is not finite.
+func (l *Light) cookieAngle() float64 {
+	if isFinite32(l.ConeAngle) {
+		return float64(l.ConeAngle)
+	}
+	return 0
+}
+
+// cookieFrame describes how drawTexturedLight places l's cookie: a world offset (dx, dy) from the light maps to cookie coordinates u = (cos*dx + sin*dy - offX)*invW + 0.5 and v = (cos*dy - sin*dx - offY)*invH + 0.5, where invW and invH are the inverse world width and height, (cos, sin) the rotation, and (offX, offY) the light-local TextureOffset.
+func (l *Light) cookieFrame() (invW, invH, cos, sin, offX, offY float64) {
+	w, h := l.textureDimensions()
+	sin, cos = math.Sincos(l.cookieAngle())
+	tx, ty := l.effectiveTextureOffset()
+	return 1 / float64(w), 1 / float64(h), cos, sin, float64(tx), float64(ty)
+}
+
+// sampleCookie bilinearly samples the premultiplied cookie px at normalized coordinates (u, v), treating texels outside px as transparent, as the Kage shader's cookieAt does.
+func sampleCookie(px *image.RGBA, u, v float64) (r, g, b, a float64) {
+	w, h := px.Rect.Dx(), px.Rect.Dy()
+	fx := u*float64(w) - 0.5
+	fy := v*float64(h) - 0.5
+	if !(fx > -1) || !(fy > -1) || !(fx < float64(w)) || !(fy < float64(h)) {
+		return 0, 0, 0, 0
+	}
+	x0f, y0f := math.Floor(fx), math.Floor(fy)
+	tx, ty := fx-x0f, fy-y0f
+	x0, y0 := int(x0f), int(y0f)
+	texel := func(x, y int) (float64, float64, float64, float64) {
+		if x < 0 || y < 0 || x >= w || y >= h {
+			return 0, 0, 0, 0
+		}
+		i := y*px.Stride + x*4
+		p := px.Pix[i : i+4 : i+4]
+		return float64(p[0]), float64(p[1]), float64(p[2]), float64(p[3])
+	}
+	r00, g00, b00, a00 := texel(x0, y0)
+	r10, g10, b10, a10 := texel(x0+1, y0)
+	r01, g01, b01, a01 := texel(x0, y0+1)
+	r11, g11, b11, a11 := texel(x0+1, y0+1)
+	w00 := (1 - tx) * (1 - ty)
+	w10 := tx * (1 - ty)
+	w01 := (1 - tx) * ty
+	w11 := tx * ty
+	const inv255 = 1.0 / 255.0
+	r = (r00*w00 + r10*w10 + r01*w01 + r11*w11) * inv255
+	g = (g00*w00 + g10*w10 + g01*w01 + g11*w11) * inv255
+	b = (b00*w00 + b10*w10 + b01*w01 + b11*w11) * inv255
+	a = (a00*w00 + a10*w10 + a01*w01 + a11*w11) * inv255
+	return r, g, b, a
+}
+
 type activeNormalLight struct {
-	lx, ly             float64
-	r, invR, rSq       float64
+	lx, ly float64
+	// r, invR, and rSq describe the radial falloff shape: Radius, or the cookie's reach for a textured light whose Radius is not positive (the shape its shadow tint uses).
+	r, invR, rSq float64
+	// cullRSq bounds the pixels the light can affect: rSq, or the cookie's reach squared for a textured light.
+	cullRSq            float64
 	falloff            float64
 	isSpot             bool
 	coneAngle          float64
@@ -88,12 +174,21 @@ type activeNormalLight struct {
 	shadowFilter       ShadowFilter
 	shadowFilterSmooth float32
 	polarShadow        polarShadowRow
+
+	cookie                 *image.RGBA
+	cookieInvW, cookieInvH float64
+	cookieCos, cookieSin   float64
+	cookieOffX, cookieOffY float64
+
+	hasTint        bool
+	tr, tg, tb, ta float64
 }
 
 type activeNormalDirLight struct {
 	lr, lg, lb         float64
 	scale              float64
 	lx, ly, lz         float64
+	hx, hy, hz         float64
 	blend              BlendMode
 	maxDist            float64
 	occStart           int
@@ -106,13 +201,12 @@ type activeNormalDirLight struct {
 	shadowFilter       ShadowFilter
 	shadowFilterSmooth float32
 	dirShadow          dirShadowData
+
+	hasTint        bool
+	tr, tg, tb, ta float64
 }
 
-func shadeNormalMapInto(dst, diffuse, normalMap *image.NRGBA, spriteX, spriteY float32, ambient core.Color, lights []*Light, dirLights []*DirectionalLight, lightZ float32, occluders []Occluder, itemMask uint32) {
-	shadeNormalMapWithNormals(dst, diffuse, normalMap, nil, spriteX, spriteY, ambient, lights, dirLights, lightZ, occluders, itemMask, RangeFilter{})
-}
-
-func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNormals []float64, spriteX, spriteY float32, ambient core.Color, lights []*Light, dirLights []*DirectionalLight, lightZ float32, occluders []Occluder, itemMask uint32, rf RangeFilter) {
+func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNormals []float64, specularMap *image.NRGBA, shininess, spriteX, spriteY float32, ambient core.Color, lights []*Light, dirLights []*DirectionalLight, lightZ float32, occluders []Occluder, itemMask uint32, rf RangeFilter) {
 	rect := diffuse.Bounds()
 	w, h := rect.Dx(), rect.Dy()
 	if w <= 0 || h <= 0 {
@@ -152,7 +246,7 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 
 	for _, l := range lights {
 		if l == nil || !l.Enabled || !isFinite32(l.X) || !isFinite32(l.Y) ||
-			!isFinite32(l.Radius) || !isFinite32(l.Intensity) || l.Radius <= 0 || l.Intensity <= 0 {
+			!isFinite32(l.Radius) || !isFinite32(l.Intensity) || l.Intensity <= 0 {
 			continue
 		}
 		if !itemMatchesMask(itemMask, l.ItemMask) || !l.MatchesRange(rf) {
@@ -162,8 +256,20 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 		if la <= 0 {
 			continue
 		}
-		lx, ly, r := float64(l.X), float64(l.Y), float64(l.Radius)
-		if lx+r < sx0 || lx-r > sx1 || ly+r < sy0 || ly-r > sy1 {
+		cookie := l.cpuCookie()
+		r := float64(l.Radius)
+		reach := r
+		if cookie != nil {
+			reach = float64(l.effectiveReach())
+			if r <= 0 {
+				r = reach
+			}
+		}
+		if r <= 0 || reach <= 0 {
+			continue
+		}
+		lx, ly := float64(l.X), float64(l.Y)
+		if lx+reach < sx0 || lx-reach > sx1 || ly+reach < sy0 || ly-reach > sy1 {
 			continue
 		}
 		lz := float64(lightZ)
@@ -182,6 +288,7 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 			r:             r,
 			invR:          1.0 / r,
 			rSq:           r * r,
+			cullRSq:       reach * reach,
 			falloff:       l.effectiveFalloff(),
 			isSpot:        isSpot,
 			coneAngle:     float64(l.ConeAngle),
@@ -196,12 +303,14 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 		}
 		if l.CastShadows && len(occluders) > 0 {
 			if effectiveShadowFilter(l.ShadowFilter) != ShadowFilterNone {
-				shadowSegs := appendOccluderSegmentsForMaskInBox(nil, occluders, l.ShadowMask, lx-r, ly-r, lx+r, ly+r)
+				shadowSegs := appendOccluderSegmentsForMaskInBox(nil, occluders, l.ShadowMask, lx-reach, ly-reach, lx+reach, ly+reach)
 				if len(shadowSegs) > 0 {
 					al.hasPolarShadow = true
 					al.shadowFilter = l.ShadowFilter
 					al.shadowFilterSmooth = l.ShadowFilterSmooth
-					al.polarShadow = buildPolarShadowRow(lx, ly, r, shadowSegs)
+					al.polarShadow = buildPolarShadowRow(lx, ly, reach, shadowSegs)
+					al.tr, al.tg, al.tb, al.ta = l.ShadowColor.Components()
+					al.hasTint = al.ta > 0
 				}
 			} else {
 				var pad float64
@@ -220,8 +329,14 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 					al.softSamples = softPointSampleCount(l.ShadowSoftness)
 					al.invSamples = 1.0 / float64(al.softSamples)
 					al.softOrigins = softPointOffsets(l.X, l.Y, l.ShadowSoftness)
+					al.tr, al.tg, al.tb, al.ta = l.ShadowColor.Components()
+					al.hasTint = al.ta > 0
 				}
 			}
+		}
+		if cookie != nil {
+			al.cookie = cookie
+			al.cookieInvW, al.cookieInvH, al.cookieCos, al.cookieSin, al.cookieOffX, al.cookieOffY = l.cookieFrame()
 		}
 		active = append(active, al)
 	}
@@ -256,6 +371,10 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 		if !isFinite64(maxDist) {
 			maxDist = 0
 		}
+		hx, hy, hz := lx, ly, lz+1
+		if hLen := math.Sqrt(hx*hx + hy*hy + hz*hz); hLen > 1e-6 {
+			hx, hy, hz = hx/hLen, hy/hLen, hz/hLen
+		}
 		ad := activeNormalDirLight{
 			lr:      lr,
 			lg:      lg,
@@ -264,6 +383,9 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 			lx:      lx,
 			ly:      ly,
 			lz:      lz,
+			hx:      hx,
+			hy:      hy,
+			hz:      hz,
 			blend:   dl.Blend,
 			maxDist: maxDist,
 		}
@@ -275,6 +397,8 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 					ad.shadowFilter = dl.ShadowFilter
 					ad.shadowFilterSmooth = dl.ShadowFilterSmooth
 					ad.dirShadow = buildDirectionalShadowData(float64(dl.Angle), maxDist, sx0, sy0, sx1, sy1, dirSegs, true)
+					ad.tr, ad.tg, ad.tb, ad.ta = dl.ShadowColor.Components()
+					ad.hasTint = ad.ta > 0
 				}
 			} else {
 				angles, count := softDirectionalAngles(dl.Angle, dl.ShadowSoftness)
@@ -296,6 +420,8 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 				if len(occPool) > occStart {
 					ad.occStart = occStart
 					ad.occEnd = len(occPool)
+					ad.tr, ad.tg, ad.tb, ad.ta = dl.ShadowColor.Components()
+					ad.hasTint = ad.ta > 0
 				}
 			}
 		}
@@ -311,6 +437,12 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 		nmPix = normalMap.Pix
 		nmStride = normalMap.Stride
 	}
+
+	var spRect image.Rectangle
+	if specularMap != nil {
+		spRect = specularMap.Bounds()
+	}
+	shine := effectiveShininess(shininess)
 
 	diffPix := diffuse.Pix
 	dstPix := dst.Pix
@@ -328,6 +460,11 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 		var nmRow int
 		if nmYValid {
 			nmRow = (y - nmRect.Min.Y) * nmStride
+		}
+		spYValid := specularMap != nil && y >= spRect.Min.Y && y < spRect.Max.Y
+		var spRow int
+		if spYValid {
+			spRow = (y - spRect.Min.Y) * specularMap.Stride
 		}
 
 		for x := diffMinX; x < rect.Max.X; x++ {
@@ -367,65 +504,96 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 				}
 			}
 
+			// Specular weight per channel: the specular map's straight RGB scaled by its alpha.
+			var kr, kg, kb float64
+			hasSpec := false
+			if spYValid && x >= spRect.Min.X && x < spRect.Max.X {
+				si := spRow + (x-spRect.Min.X)*4
+				sp := specularMap.Pix[si : si+4 : si+4]
+				if sp[3] > 0 {
+					sa := float64(sp[3]) * (1.0 / (255.0 * 255.0))
+					kr = float64(sp[0]) * sa
+					kg = float64(sp[1]) * sa
+					kb = float64(sp[2]) * sa
+					hasSpec = kr > 0 || kg > 0 || kb > 0
+				}
+			}
+
 			px := spriteX + float32(relX) + 0.5
 			px64 := float64(px)
 
 			tr, tg, tb := ambR, ambG, ambB
+			var sr, sg, sb float64
 			for i := range active {
 				al := &active[i]
 				dx := float64(px - float32(al.lx))
 				dy := float64(py - float32(al.ly))
 				distSq := dx*dx + dy*dy
-				if distSq >= al.rSq {
+				if distSq >= al.cullRSq {
 					continue
 				}
 				dist := math.Sqrt(distSq)
-				u := 1.0 - dist*al.invR
-				var atten64 float64
-				switch al.falloff {
-				case 2.0:
-					atten64 = u * u
-				case 1.0:
-					atten64 = u
-				default:
-					atten64 = math.Pow(u, al.falloff)
-				}
-				if al.isSpot && dist > 1e-6 {
-					angle := math.Atan2(dy, dx)
-					diff := math.Abs(wrapAngle64(angle - al.coneAngle))
-					if diff >= al.halfSpread {
-						continue
+
+				// shape is the radial and cone attenuation: it shapes an untextured light and every light's shadow tint.
+				var shape float64
+				if distSq < al.rSq && (al.cookie == nil || al.hasTint) {
+					u := 1.0 - dist*al.invR
+					var atten64 float64
+					switch al.falloff {
+					case 2.0:
+						atten64 = u * u
+					case 1.0:
+						atten64 = u
+					default:
+						atten64 = math.Pow(u, al.falloff)
 					}
-					atten64 *= smoothstepCone(diff * al.invHalfSpread)
+					if al.isSpot && dist > 1e-6 {
+						angle := math.Atan2(dy, dx)
+						diff := math.Abs(wrapAngle64(angle - al.coneAngle))
+						if diff >= al.halfSpread {
+							atten64 = 0
+						} else {
+							atten64 *= smoothstepCone(diff * al.invHalfSpread)
+						}
+					}
+					shape = float64(float32(atten64))
 				}
-				atten := float64(float32(atten64))
-				if atten <= 0 {
+
+				// Per-channel light weight: the premultiplied cookie sample, or shape for an untextured light.
+				wr, wg, wb, wa := shape, shape, shape, shape
+				if al.cookie != nil {
+					cu := (al.cookieCos*dx+al.cookieSin*dy-al.cookieOffX)*al.cookieInvW + 0.5
+					cv := (al.cookieCos*dy-al.cookieSin*dx-al.cookieOffY)*al.cookieInvH + 0.5
+					wr, wg, wb, wa = sampleCookie(al.cookie, cu, cv)
+				}
+				lit := wa > 0 || wr > 0 || wg > 0 || wb > 0
+				tinted := al.hasTint && shape > 0
+				if !lit && !tinted {
 					continue
 				}
 
 				lx := al.lx - px64
 				ly := al.ly - py64
-				dot := nx*lx + ny*ly + nz*al.lz
-				if dot <= 0 {
-					continue
+				var ndotl, lLen float64
+				if lit {
+					dot := nx*lx + ny*ly + nz*al.lz
+					if dot > 0 {
+						lLen = math.Sqrt(lx*lx + ly*ly + al.lz*al.lz)
+						if lLen > 1e-6 {
+							ndotl = dot / lLen
+						} else {
+							ndotl = nz
+						}
+					}
+					lit = ndotl > 0
 				}
-				lLen := math.Sqrt(lx*lx + ly*ly + al.lz*al.lz)
-				var ndotl float64
-				if lLen > 1e-6 {
-					ndotl = dot / lLen
-				} else {
-					ndotl = nz
-				}
-				if ndotl <= 0 {
+				if !lit && !tinted {
 					continue
 				}
 
 				vis := 1.0
 				if al.hasPolarShadow {
 					vis = samplePolarShadowCPU(&al.polarShadow, px64-al.lx, py64-al.ly, al.shadowFilter, al.shadowFilterSmooth)
-					if vis <= 0 {
-						continue
-					}
 				} else if al.occEnd > al.occStart {
 					segs := occPool[al.occStart:al.occEnd]
 					hits := 0
@@ -434,42 +602,80 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 							hits++
 						}
 					}
-					if hits == 0 {
-						continue
-					}
 					vis = float64(hits) * al.invSamples
 				}
 
-				contrib := al.scale * atten * ndotl * vis
-				switch al.blend {
-				case BlendSubtract:
-					tr = max(0, tr-al.lr*contrib)
-					tg = max(0, tg-al.lg*contrib)
-					tb = max(0, tb-al.lb*contrib)
-				case BlendMix:
-					m := clamp01(contrib)
-					tr = tr*(1-m) + al.lr*m
-					tg = tg*(1-m) + al.lg*m
-					tb = tb*(1-m) + al.lb*m
-				default:
-					tr += al.lr * contrib
-					tg += al.lg * contrib
-					tb += al.lb * contrib
+				if lit && vis > 0 {
+					if al.cookie == nil {
+						contrib := al.scale * shape * ndotl * vis
+						switch al.blend {
+						case BlendSubtract:
+							tr = max(0, tr-al.lr*contrib)
+							tg = max(0, tg-al.lg*contrib)
+							tb = max(0, tb-al.lb*contrib)
+						case BlendMix:
+							m := clamp01(contrib)
+							tr = tr*(1-m) + al.lr*m
+							tg = tg*(1-m) + al.lg*m
+							tb = tb*(1-m) + al.lb*m
+						default:
+							tr += al.lr * contrib
+							tg += al.lg * contrib
+							tb += al.lb * contrib
+						}
+					} else {
+						contrib := al.scale * ndotl * vis
+						switch al.blend {
+						case BlendSubtract:
+							tr = max(0, tr-al.lr*wr*contrib)
+							tg = max(0, tg-al.lg*wg*contrib)
+							tb = max(0, tb-al.lb*wb*contrib)
+						case BlendMix:
+							// Source-over of the tinted cookie, as the light buffer draws it.
+							e := clamp01(contrib)
+							keep := 1 - wa*e
+							tr = tr*keep + al.lr*wr*e
+							tg = tg*keep + al.lg*wg*e
+							tb = tb*keep + al.lb*wb*e
+						default:
+							tr += al.lr * wr * contrib
+							tg += al.lg * wg * contrib
+							tb += al.lb * wb * contrib
+						}
+					}
+					if hasSpec && lLen > 1e-6 && al.blend != BlendSubtract && al.blend != BlendMix {
+						inv := 1.0 / lLen
+						hx, hy, hz := lx*inv, ly*inv, al.lz*inv+1
+						if hLen := math.Sqrt(hx*hx + hy*hy + hz*hz); hLen > 1e-6 {
+							ndoth := (nx*hx + ny*hy + nz*hz) / hLen
+							if ndoth > 0 {
+								s := math.Pow(ndoth, shine) * al.scale * vis
+								sr += al.lr * wr * s
+								sg += al.lg * wg * s
+								sb += al.lb * wb * s
+							}
+						}
+					}
+				}
+
+				if tinted && vis < 1 {
+					sf := clamp01((1 - vis) * shape * al.ta)
+					tr = tr*(1-sf) + al.tr*sf
+					tg = tg*(1-sf) + al.tg*sf
+					tb = tb*(1-sf) + al.tb*sf
 				}
 			}
 
 			for i := range activeDirs {
 				ad := &activeDirs[i]
 				ndotl := nx*ad.lx + ny*ad.ly + nz*ad.lz
-				if ndotl <= 0 {
+				lit := ndotl > 0
+				if !lit && !ad.hasTint {
 					continue
 				}
 				vis := 1.0
 				if ad.hasDirShadow {
 					vis = sampleDirectionalShadowCPU(&ad.dirShadow, px64, py64, ad.shadowFilter, ad.shadowFilterSmooth)
-					if vis <= 0 {
-						continue
-					}
 				} else if ad.occEnd > ad.occStart {
 					segs := occPool[ad.occStart:ad.occEnd]
 					hits := 0
@@ -478,33 +684,47 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 							hits++
 						}
 					}
-					if hits == 0 {
-						continue
-					}
 					vis = float64(hits) * ad.invSoftCount
 				}
-				contrib := ad.scale * ndotl * vis
-				switch ad.blend {
-				case BlendSubtract:
-					tr = max(0, tr-ad.lr*contrib)
-					tg = max(0, tg-ad.lg*contrib)
-					tb = max(0, tb-ad.lb*contrib)
-				case BlendMix:
-					m := clamp01(contrib)
-					tr = tr*(1-m) + ad.lr*m
-					tg = tg*(1-m) + ad.lg*m
-					tb = tb*(1-m) + ad.lb*m
-				default:
-					tr += ad.lr * contrib
-					tg += ad.lg * contrib
-					tb += ad.lb * contrib
+				if lit && vis > 0 {
+					contrib := ad.scale * ndotl * vis
+					switch ad.blend {
+					case BlendSubtract:
+						tr = max(0, tr-ad.lr*contrib)
+						tg = max(0, tg-ad.lg*contrib)
+						tb = max(0, tb-ad.lb*contrib)
+					case BlendMix:
+						m := clamp01(contrib)
+						tr = tr*(1-m) + ad.lr*m
+						tg = tg*(1-m) + ad.lg*m
+						tb = tb*(1-m) + ad.lb*m
+					default:
+						tr += ad.lr * contrib
+						tg += ad.lg * contrib
+						tb += ad.lb * contrib
+						if hasSpec {
+							if ndoth := nx*ad.hx + ny*ad.hy + nz*ad.hz; ndoth > 0 {
+								s := math.Pow(ndoth, shine) * ad.scale * vis
+								sr += ad.lr * s
+								sg += ad.lg * s
+								sb += ad.lb * s
+							}
+						}
+					}
+				}
+				if ad.hasTint && vis < 1 {
+					sf := clamp01((1 - vis) * ad.ta)
+					tr = tr*(1-sf) + ad.tr*sf
+					tg = tg*(1-sf) + ad.tg*sf
+					tb = tb*(1-sf) + ad.tb*sf
 				}
 			}
 
-			dstPix[oi+0] = clampByte(float64(diffPix[di+0]) * tr)
-			dstPix[oi+1] = clampByte(float64(diffPix[di+1]) * tg)
-			dstPix[oi+2] = clampByte(float64(diffPix[di+2]) * tb)
+			dstPix[oi+0] = clampByte(float64(diffPix[di+0])*tr + 255*kr*sr)
+			dstPix[oi+1] = clampByte(float64(diffPix[di+1])*tg + 255*kg*sg)
+			dstPix[oi+2] = clampByte(float64(diffPix[di+2])*tb + 255*kb*sb)
 			dstPix[oi+3] = da
+
 		}
 	}
 }
@@ -553,6 +773,8 @@ func nrgbaToPremultipliedRGBA(dst *image.RGBA, src *image.NRGBA) {
 type normalSpriteKey struct {
 	diffuse       *image.NRGBA
 	normalMap     *image.NRGBA
+	specularMap   *image.NRGBA
+	shininess     float32
 	x, y, lightZ  float32
 	lightMask     uint32
 	ambient       core.Color
@@ -564,12 +786,7 @@ type normalSpriteKey struct {
 
 // NormalSprite shades a diffuse/normal-map sprite pair against a lighting Scene.
 //
-// Draw uses the GPU Kage normal-map shader (NormalMapShader) against up to
-// MaxGPUNormalLights point/spot lights and MaxGPUDirectionalLights directional
-// lights when shaders are available and PreferCPU is false, uploading Diffuse
-// and NormalMap pixels only when they change. Where shaders are unavailable or
-// PreferCPU is true (or when calling ImageSource directly), it falls back to
-// cached CPU ShadeNormalMap shading.
+// Draw uses the GPU Kage normal-map shader (NormalMapShader) against up to MaxGPUNormalLights point/spot lights and MaxGPUDirectionalLights directional lights when shaders are available and PreferCPU is false, uploading Diffuse, NormalMap, and SpecularMap pixels only when they change. Where shaders are unavailable or PreferCPU is true (or when calling ImageSource directly), it falls back to cached CPU ShadeNormalMapSpecular shading. Both paths shape lights by their Texture cookies, tint shadows with ShadowColor, and add the SpecularMap highlight.
 type NormalSprite struct {
 	// Diffuse is the unlit straight-alpha sprite image.
 	Diffuse *image.NRGBA
@@ -583,6 +800,10 @@ type NormalSprite struct {
 	// LightMask is a 32-bit bitmask matched against Light.ItemMask and
 	// DirectionalLight.ItemMask. Zero matches every light.
 	LightMask uint32
+	// SpecularMap optionally weights a Blinn-Phong highlight per pixel, aligned with Diffuse as NormalMap is: its RGB, scaled by its alpha, sets the highlight's strength per channel (see ShadeNormalMapSpecular). Nil adds no highlight.
+	SpecularMap *image.NRGBA
+	// Shininess is the Blinn-Phong exponent of the SpecularMap highlight. Values <= 0 use DefaultShininess.
+	Shininess float32
 	// PreferCPU forces Draw to use the cached CPU ShadeNormalMap path even when
 	// GPU Kage shaders are available.
 	PreferCPU bool
@@ -618,9 +839,7 @@ func (ns *NormalSprite) effectiveItemMask() uint32 {
 	return ns.LightMask
 }
 
-// Invalidate marks both the cached CPU shaded image and uploaded GPU source
-// textures stale so the next ImageSource or Draw call recomputes/re-uploads
-// them. Call this after mutating Diffuse or NormalMap pixels in place.
+// Invalidate marks both the cached CPU shaded image and uploaded GPU source textures stale so the next ImageSource or Draw call recomputes/re-uploads them. Call this after mutating Diffuse, NormalMap, or SpecularMap pixels in place.
 func (ns *NormalSprite) Invalidate() {
 	if ns != nil {
 		ns.valid = false
@@ -725,7 +944,7 @@ func (ns *NormalSprite) ImageSource(scene *Scene) core.ImageSource {
 			occluders = scene.shadowOccluders()
 			rf = scene.currentRange()
 		}
-		shadeNormalMapWithNormals(ns.shaded, ns.Diffuse, ns.NormalMap, ns.ensureDecodedNormals(rect), ns.X, ns.Y, ambient, lights, dirLights, ns.LightZ, occluders, ns.effectiveItemMask(), rf)
+		shadeNormalMapWithNormals(ns.shaded, ns.Diffuse, ns.NormalMap, ns.ensureDecodedNormals(rect), ns.SpecularMap, ns.Shininess, ns.X, ns.Y, ambient, lights, dirLights, ns.LightZ, occluders, ns.effectiveItemMask(), rf)
 		nrgbaToPremultipliedRGBA(pixels, ns.shaded)
 		ns.pixels = pixels
 		ns.version++
@@ -741,12 +960,7 @@ func (ns *NormalSprite) ImageSource(scene *Scene) core.ImageSource {
 	}
 }
 
-// Draw shades and draws the sprite into d at (ns.X, ns.Y). When GPU shaders are
-// available and PreferCPU is false, Draw runs the Kage normal-map shader on the
-// GPU via Drawing.SetShader (including 1D shadow-map shadows with optional
-// PCF5/PCF13 filtering for up to MaxGPUNormalLights point/spot lights and
-// MaxGPUDirectionalLights directional lights); otherwise it falls back to the
-// cached CPU ImageSource path.
+// Draw shades and draws the sprite into d at (ns.X, ns.Y). When GPU shaders are available, PreferCPU is false, and the textured lights reaching the sprite share one Texture, Draw runs the Kage normal-map shader on the GPU via Drawing.SetShader (including 1D shadow-map shadows with optional PCF5/PCF13 filtering and ShadowColor tints for up to MaxGPUNormalLights point/spot lights and MaxGPUDirectionalLights directional lights); otherwise it falls back to the cached CPU ImageSource path, which samples every light's cookie Pixels (the shader binds one cookie per draw).
 func (ns *NormalSprite) Draw(d *core.Drawing, scene *Scene) {
 	if ns == nil || d == nil {
 		return
@@ -767,10 +981,11 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 		fnvPrime  = 1099511628211
 	)
 	h := uint64(fnvOffset)
-	mix32 := func(v uint32) {
-		h ^= uint64(v)
+	mix64 := func(v uint64) {
+		h ^= v
 		h *= fnvPrime
 	}
+	mix32 := func(v uint32) { mix64(uint64(v)) }
 	mixF32 := func(v float32) {
 		// Normalize -0 to +0 so keys match identically.
 		if v == 0 {
@@ -798,14 +1013,23 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 		mix32(uint32(nr.Max.X))
 		mix32(uint32(nr.Max.Y))
 	}
+	if ns.SpecularMap != nil {
+		sr := ns.SpecularMap.Bounds()
+		mix32(uint32(sr.Min.X))
+		mix32(uint32(sr.Min.Y))
+		mix32(uint32(sr.Max.X))
+		mix32(uint32(sr.Max.Y))
+	}
 
 	key := normalSpriteKey{
-		diffuse:   ns.Diffuse,
-		normalMap: ns.NormalMap,
-		x:         ns.X,
-		y:         ns.Y,
-		lightZ:    ns.LightZ,
-		lightMask: ns.LightMask,
+		diffuse:     ns.Diffuse,
+		normalMap:   ns.NormalMap,
+		specularMap: ns.SpecularMap,
+		shininess:   ns.Shininess,
+		x:           ns.X,
+		y:           ns.Y,
+		lightZ:      ns.LightZ,
+		lightMask:   ns.LightMask,
 	}
 	if scene != nil {
 		itemMask := ns.effectiveItemMask()
@@ -826,7 +1050,7 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 		if finiteSprite {
 			for _, l := range scene.Lights {
 				if l == nil || !l.Enabled || !isFinite32(l.X) || !isFinite32(l.Y) ||
-					!isFinite32(l.Radius) || !isFinite32(l.Intensity) || l.Radius <= 0 || l.Intensity <= 0 {
+					!isFinite32(l.Radius) || !isFinite32(l.Intensity) || l.Intensity <= 0 {
 					continue
 				}
 				if !itemMatchesMask(itemMask, l.ItemMask) || !l.MatchesRange(rf) {
@@ -835,7 +1059,15 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 				if uint32(l.Color)&0xff == 0 {
 					continue
 				}
-				lx, ly, rad := float64(l.X), float64(l.Y), float64(l.Radius)
+				rad := float64(l.Radius)
+				cookie := l.cpuCookie()
+				if cookie != nil {
+					rad = float64(l.effectiveReach())
+				}
+				if rad <= 0 {
+					continue
+				}
+				lx, ly := float64(l.X), float64(l.Y)
 				if lx+rad < sx0 || lx-rad > sx1 || ly+rad < sy0 || ly-rad > sy1 {
 					continue
 				}
@@ -855,6 +1087,22 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 				mixF32(l.ShadowFilterSmooth)
 				mixF32(l.Height)
 				mix32(l.ShadowMask)
+				mix32(uint32(l.ShadowColor))
+				// The CPU path samples only a cookie's Pixels, so they, their Version, and the cookie's placement are what change its shading.
+				if cookie != nil {
+					mix32(1)
+					mix64(uint64(reflect.ValueOf(cookie).Pointer()))
+					mix64(l.Texture.Version)
+					mix32(uint32(cookie.Rect.Dx()))
+					mix32(uint32(cookie.Rect.Dy()))
+					mixF32(float32(l.Texture.Size.Width))
+					mixF32(float32(l.Texture.Size.Height))
+					mixF32(l.TextureScale)
+					mixF32(float32(l.TextureOffset.X))
+					mixF32(float32(l.TextureOffset.Y))
+				} else {
+					mix32(0)
+				}
 				if l.CastShadows {
 					anyLightShadow = true
 					if l.ShadowMask == 0 {
@@ -904,6 +1152,7 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 				mixF32(dl.ShadowFilterSmooth)
 				mixF32(dl.Height)
 				mix32(dl.ShadowMask)
+				mix32(uint32(dl.ShadowColor))
 				if dl.CastShadows {
 					anyDirShadow = true
 					if dl.ShadowMask == 0 {
