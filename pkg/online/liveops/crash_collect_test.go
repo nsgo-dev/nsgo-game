@@ -323,3 +323,132 @@ func TestCrashReporterPanickingCallbacksAndScrubOption(t *testing.T) {
 		t.Fatalf("json.Marshal failed: %v", err)
 	}
 }
+
+func TestCrashReporterLogRespectsLogRingClockWhenNowNil(t *testing.T) {
+	ringTime := time.Date(2026, 10, 2, 15, 4, 5, 0, time.UTC)
+	ring := liveops.NewLogRing(4)
+	ring.SetClock(func() time.Time { return ringTime })
+
+	cr := liveops.NewCrashReporter(liveops.CrashOptions{
+		Logs: ring, // Now is nil -> must delegate to ring's clock.
+	})
+	cr.Log("info", "net", "connected")
+
+	logs := cr.LastLogs()
+	if len(logs) != 1 || !logs[0].Time.Equal(ringTime) {
+		t.Fatalf("logs = %+v, want timestamp %v from LogRing clock", logs, ringTime)
+	}
+}
+
+func TestCrashUploaderCustomScrubOverridesDefault(t *testing.T) {
+	dir := t.TempDir()
+	cr := liveops.NewCrashReporter(liveops.CrashOptions{
+		QueueDir: dir,
+		Metadata: map[string]string{"version": "1.0", "email": "keep-or-custom" + "@example.com"},
+	})
+	cr.RunSafe(func() { panic("custom scrub panic") })
+
+	var got []liveops.CrashReport
+	uploader := liveops.CrashUploader{
+		QueueDir: dir,
+		Scrub: func(r *liveops.CrashReport) {
+			liveops.ScrubCrashReport(r)
+			r.Metadata["custom"] = "applied"
+		},
+		Upload: func(r liveops.CrashReport) error {
+			got = append(got, r)
+			return nil
+		},
+	}
+	if err := uploader.Flush(); err != nil || len(got) != 1 {
+		t.Fatalf("Flush err=%v got=%d", err, len(got))
+	}
+	if got[0].Metadata["custom"] != "applied" {
+		t.Fatalf("custom scrub did not run: %v", got[0].Metadata)
+	}
+	if _, hasEmail := got[0].Metadata["email"]; hasEmail {
+		t.Fatalf("email remained after ScrubCrashReport: %v", got[0].Metadata)
+	}
+}
+
+func TestReplayTailRecorderEdgeCasesResetDuringCheckpointAndLongRunBound(t *testing.T) {
+	// maxSteps <= 0 defaults to DefaultReplayTailSteps, src == nil is safe, empty recording is valid.
+	nilSrc := liveops.NewReplayTailRecorder(nil, 11, 0, 0, []string{"jump"}, []string{"move_x"})
+	if nilSrc.MaxSteps() != liveops.DefaultReplayTailSteps || nilSrc.Rate() != 60 {
+		t.Fatalf("defaults = maxSteps:%d rate:%d, want %d/60", nilSrc.MaxSteps(), nilSrc.Rate(), liveops.DefaultReplayTailSteps)
+	}
+	if empty := nilSrc.Recording(); empty.TotalSteps != 0 || empty.Validate() != nil {
+		t.Fatalf("empty recording invalid: %+v err=%v", empty, empty.Validate())
+	}
+	if nilSrc.Pressed("jump") || nilSrc.JustPressed("jump") || nilSrc.JustReleased("jump") || nilSrc.Axis("move_x") != 0 {
+		t.Fatal("nil src returned non-zero input")
+	}
+	nilSrc.Step()
+	if nilSrc.TotalSteps() != 1 || nilSrc.Recording().TotalSteps != 1 {
+		t.Fatalf("nil src step failed: total=%d", nilSrc.TotalSteps())
+	}
+
+	// maxSteps == 1 keeps only the latest tick accurately.
+	src1 := newSyntheticActionSource()
+	win1 := liveops.NewReplayTailRecorder(src1, 5, 60, 1, []string{"fire"}, []string{"aim"})
+	src1.next["fire"] = true
+	src1.nextAxis["aim"] = 0.8
+	win1.Step()
+	src1.nextAxis["aim"] = -0.4
+	win1.Step()
+	rec1 := win1.Recording()
+	if err := rec1.Validate(); err != nil || rec1.TotalSteps != 1 {
+		t.Fatalf("maxSteps=1 recording err=%v total=%d", err, rec1.TotalSteps)
+	}
+	p1 := replay.NewPlayer(rec1)
+	p1.Step()
+	if !p1.Pressed("fire") || p1.Axis("aim") != -0.4 {
+		t.Fatalf("maxSteps=1 playback got fire=%v aim=%v, want true/-0.4", p1.Pressed("fire"), p1.Axis("aim"))
+	}
+
+	// Re-entrant Reset invoked inside cpHash callback must not produce out-of-range StepEvent/Checkpoint.
+	srcR := newSyntheticActionSource()
+	var recR *liveops.ReplayTailRecorder
+	resetOnce := false
+	recR = liveops.NewReplayTailRecorder(srcR, 1, 60, 16, []string{"jump"}, nil)
+	recR.SetCheckpointInterval(4, func() string {
+		if !resetOnce && recR.TotalSteps() == 4 {
+			resetOnce = true
+			recR.Reset(2)
+			return "stale-hash"
+		}
+		return "ok-hash"
+	})
+	for i := range 8 {
+		srcR.next["jump"] = i%2 == 0
+		recR.Step()
+		snap := recR.Recording()
+		if err := snap.Validate(); err != nil {
+			t.Fatalf("tick %d invalid after re-entrant Reset in cpHash: %v (snap=%+v)", i, err, snap)
+		}
+	}
+
+	// Long run (10,500 ticks) with toggling every tick stays bounded to maxSteps events.
+	srcLong := newSyntheticActionSource()
+	recLong := liveops.NewReplayTailRecorder(srcLong, 3, 60, 60, []string{"a", "b"}, []string{"x"})
+	recLong.SetCheckpointInterval(10, func() string { return "h" })
+	for i := range 10500 {
+		srcLong.next["a"] = i%2 == 0
+		srcLong.next["b"] = i%3 == 0
+		srcLong.nextAxis["x"] = float64(i%5-2) * 0.5
+		recLong.Step()
+	}
+	longSnap := recLong.Recording()
+	if err := longSnap.Validate(); err != nil {
+		t.Fatalf("10,500-tick tail Validate failed: %v", err)
+	}
+	if longSnap.TotalSteps != 60 {
+		t.Fatalf("10,500-tick TotalSteps = %d, want 60", longSnap.TotalSteps)
+	}
+	if len(longSnap.Events) > 60 {
+		t.Fatalf("10,500-tick Events = %d, exceeds bound 60", len(longSnap.Events))
+	}
+	if len(longSnap.Checkpoints) > 7 {
+		t.Fatalf("10,500-tick Checkpoints = %d, exceeds expected window bound", len(longSnap.Checkpoints))
+	}
+}

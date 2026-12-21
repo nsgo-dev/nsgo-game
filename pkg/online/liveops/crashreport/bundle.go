@@ -53,6 +53,14 @@ func ExportBundle(w io.Writer, rep CrashReport) error {
 	ScrubPII(&scrubbed)
 
 	modTime := bundleModTime(scrubbed.Timestamp)
+	var docLogs []LogLine
+	if len(scrubbed.Logs) > 0 {
+		docLogs = make([]LogLine, len(scrubbed.Logs))
+		for i, line := range scrubbed.Logs {
+			line.Time = utcOrZero(line.Time)
+			docLogs[i] = line
+		}
+	}
 	doc := bundleDoc{
 		Fingerprint: scrubbed.Fingerprint(),
 		Timestamp:   utcOrZero(scrubbed.Timestamp),
@@ -63,7 +71,7 @@ func ExportBundle(w io.Writer, rep CrashReport) error {
 		Metadata:    scrubbed.Metadata,
 		LastSteps:   scrubbed.LastSteps,
 		State:       scrubbed.State,
-		Logs:        scrubbed.Logs,
+		Logs:        docLogs,
 	}
 
 	var yamlBuf bytes.Buffer
