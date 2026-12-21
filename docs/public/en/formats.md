@@ -2051,7 +2051,7 @@ frameNames:
   - spark_0
 ```
 
-A 3D emitter definition (`particles.UnmarshalConfig3DYAML`, `MarshalConfig3DYAML`) shares `version: 1` and adds 3D fields; `simulation` is `cpu` (the default) or `gpu`, which runs the effect in compute shaders where the device has them, and `fallbackMaxParticles` replaces `maxParticles` when a `gpu` definition falls back to the CPU ([GPU simulation](particles.md#gpu-simulation-for-large-3d-effects)).
+A 3D emitter definition (`particles.UnmarshalConfig3DYAML`, `MarshalConfig3DYAML`) shares `version: 1` and adds 3D fields; `simulation` is `cpu` (the default) or `gpu`, which runs the effect in compute shaders where the device has them, `fallbackMaxParticles` replaces `maxParticles` whenever a `gpu` definition runs on the CPU (without compute, and in scenes, effects and cutscenes), and a `gpu` definition may not set the fields only the CPU simulator runs ([GPU simulation](particles.md#gpu-simulation-for-large-3d-effects)).
 
 <!-- format: particles#effect -->
 ### Particle effect
