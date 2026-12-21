@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -714,51 +713,6 @@ func (w *memPartWriter) Close() error {
 	return nil
 }
 
-// DLCOptions configures a DLCManager created by NewDLCManager.
-type DLCOptions struct {
-	// AppBuild is the running application's build number, checked against each
-	// PackSpec's MinBuild and MaxBuild range.
-	AppBuild int
-	// PublicKey is the Ed25519 public key used to verify pack signatures over
-	// each pack's 32-byte SHA-256 digest. Without it every pack is refused with ErrInvalidSignature unless AllowUnsigned is set.
-	PublicKey ed25519.PublicKey
-	// AllowUnsigned accepts packs without a signature when PublicKey is empty, checking only their size and SHA-256 from the PackSpec. Whoever supplies the PackSpec then chooses what is mounted, so set it only for development or when the specs ship inside the app (#546).
-	AllowUnsigned bool
-	// Cache stores completed packs and resumable .part downloads. When nil, a
-	// new MemoryPackCache is used.
-	Cache PackCache
-	// HTTPClient performs pack downloads. When nil, http.DefaultClient is used.
-	HTTPClient *http.Client
-	// ChunkSize sets the buffer size for streaming reads and progress updates.
-	// When <= 0, DefaultDLCChunkSize (32 KiB) is used.
-	ChunkSize int
-	// Limits caps how large a pack may be and what it may contain; zero fields use DefaultPackLimits. A pack over any limit is refused before it is mounted, a download stops as soon as it would pass MaxPackBytes, and a mounted pack reads each file as it decompresses, failing with ErrPackTooLarge past MaxFileBytes, so the caps also bound what reading an asset can allocate.
-	Limits PackLimits
-	// CatalogStore persists the last accepted signed DLC catalog for rollback
-	// protection and offline starts. When nil and Storage is non-zero,
-	// CoreCatalogStore(Storage, CatalogKey) is used; when both are unset, an
-	// in-memory CatalogStore is used.
-	CatalogStore CatalogStore
-	// Storage is an optional NSGo core.Storage used to persist the last
-	// accepted DLC catalog when CatalogStore is nil.
-	Storage core.Storage
-	// CatalogKey is the core.Storage key used with Storage. When empty,
-	// DefaultCatalogStorageKey is used.
-	CatalogKey string
-	// BytesPerSecond caps download throughput in bytes per second using a
-	// token bucket shared across downloads on this manager. Zero or negative
-	// disables throttling.
-	BytesPerSecond int64
-	// Retries is the number of additional attempts after a transient download
-	// error (network failure, HTTP 429 or 5xx). Integrity mismatches and other
-	// 4xx responses are never retried. Zero disables retries.
-	Retries int
-	// RetryBackoff is the initial delay before the first retry (doubled on
-	// each subsequent attempt, honoring HTTP Retry-After when present). When
-	// <= 0, DefaultRetryBackoff is used.
-	RetryBackoff time.Duration
-}
-
 // PackLimits bounds the size and structure of a DLC pack ZIP.
 type PackLimits struct {
 	// MaxEntries is the largest number of files a pack may hold.
@@ -801,7 +755,7 @@ type DLCManager struct {
 	allowUnsigned bool
 	cache         PackCache
 	catalogStore  CatalogStore
-	httpClient    *http.Client
+	get           getFunc
 	chunkSize     int
 	limits        PackLimits
 	limiter       *rateLimiter
@@ -839,10 +793,6 @@ func NewDLCManager(opts DLCOptions) *DLCManager {
 			catalogStore = NewMemoryCatalogStore()
 		}
 	}
-	client := opts.HTTPClient
-	if client == nil {
-		client = http.DefaultClient
-	}
 	chunkSize := opts.ChunkSize
 	if chunkSize <= 0 {
 		chunkSize = DefaultDLCChunkSize
@@ -865,7 +815,7 @@ func NewDLCManager(opts DLCOptions) *DLCManager {
 		allowUnsigned:        opts.AllowUnsigned,
 		cache:                cache,
 		catalogStore:         catalogStore,
-		httpClient:           client,
+		get:                  opts.get(),
 		chunkSize:            chunkSize,
 		limits:               opts.Limits.withDefaults(),
 		limiter:              newRateLimiter(opts.BytesPerSecond),
@@ -1273,16 +1223,11 @@ func (d *DLCManager) downloadToPart(
 
 		var attemptErr error
 		for rangeAttempt := 0; rangeAttempt < 2; rangeAttempt++ {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+			resp, err := d.get(ctx, rawURL, offset)
 			if err != nil {
-				return fmt.Errorf("assets: dlc %q: build request: %w", label, err)
-			}
-			if offset > 0 {
-				req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
-			}
-
-			resp, err := d.httpClient.Do(req)
-			if err != nil {
+				if reqErr := (*requestError)(nil); errors.As(err, &reqErr) {
+					return fmt.Errorf("assets: dlc %q: build request: %w", label, reqErr.err)
+				}
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
@@ -1291,7 +1236,7 @@ func (d *DLCManager) downloadToPart(
 			}
 
 			retryFromZero, err := d.handleDownloadResponse(ctx, key, label, expectedSize, limit, offset, resp, verifyCompleteOn416, onProgress)
-			_ = resp.Body.Close()
+			_ = resp.body.Close()
 			if retryFromZero && rangeAttempt == 0 {
 				_ = d.cache.RemovePart(key)
 				offset = 0
@@ -1319,7 +1264,7 @@ func (d *DLCManager) handleDownloadResponse(
 	expectedSize int64,
 	limit int64,
 	offset int64,
-	resp *http.Response,
+	resp *response,
 	verifyCompleteOn416 func() bool,
 	onProgress func(downloaded, total int64),
 ) (retryFromZero bool, err error) {
@@ -1332,13 +1277,13 @@ func (d *DLCManager) handleDownloadResponse(
 		totalSize = expectedSize
 	}
 
-	switch resp.StatusCode {
-	case http.StatusPartialContent:
+	switch resp.statusCode {
+	case statusPartialContent:
 		if offset == 0 {
 			return false, fmt.Errorf("assets: dlc %q: unexpected 206 Partial Content without Range request", label)
 		}
 		// Appending a body whose range the server does not state could splice the wrong bytes onto the partial download, so a 206 without Content-Range starts over (#546).
-		cr := resp.Header.Get("Content-Range")
+		cr := resp.contentRange
 		if cr == "" {
 			return true, nil
 		}
@@ -1365,22 +1310,22 @@ func (d *DLCManager) handleDownloadResponse(
 		appendMode = true
 		downloaded = offset
 
-	case http.StatusOK:
-		if expectedSize > 0 && resp.ContentLength >= 0 && resp.ContentLength != expectedSize {
+	case statusOK:
+		if expectedSize > 0 && resp.contentLength >= 0 && resp.contentLength != expectedSize {
 			_ = d.cache.RemovePart(key)
-			return false, fmt.Errorf("%w: server content-length %d != spec size %d", ErrSizeMismatch, resp.ContentLength, expectedSize)
+			return false, fmt.Errorf("%w: server content-length %d != spec size %d", ErrSizeMismatch, resp.contentLength, expectedSize)
 		}
-		if resp.ContentLength > limit {
+		if resp.contentLength > limit {
 			_ = d.cache.RemovePart(key)
-			return false, fmt.Errorf("%w: server content-length %d is more than %d", ErrPackTooLarge, resp.ContentLength, limit)
+			return false, fmt.Errorf("%w: server content-length %d is more than %d", ErrPackTooLarge, resp.contentLength, limit)
 		}
-		if totalSize < 0 && resp.ContentLength >= 0 {
-			totalSize = resp.ContentLength
+		if totalSize < 0 && resp.contentLength >= 0 {
+			totalSize = resp.contentLength
 		}
 		appendMode = false
 		downloaded = 0
 
-	case http.StatusRequestedRangeNotSatisfiable:
+	case statusRequestedRangeNotSatisfiable:
 		if offset > 0 {
 			if verifyCompleteOn416 != nil && verifyCompleteOn416() {
 				return false, nil
@@ -1408,7 +1353,7 @@ func (d *DLCManager) handleDownloadResponse(
 			return false, ctxErr
 		}
 		readCap := d.limiter.readChunkSize(len(buf))
-		n, readErr := resp.Body.Read(buf[:readCap])
+		n, readErr := resp.body.Read(buf[:readCap])
 		if n > 0 {
 			if downloaded+int64(n) > limit {
 				_ = w.Close()

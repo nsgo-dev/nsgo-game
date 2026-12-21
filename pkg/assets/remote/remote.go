@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -38,7 +37,7 @@ type Options struct {
 	Base string
 	// Fetch retrieves url and returns its response body and expected content
 	// length (-1 if unknown). The caller closes the returned io.ReadCloser.
-	// When nil, net/http with http.DefaultClient is used.
+	// When nil, a GET is sent through net/http with http.DefaultClient on native targets and through the browser's fetch API on js/wasm.
 	Fetch func(ctx context.Context, url string) (io.ReadCloser, int64, error)
 	// Cache stores verified remote files keyed by SHA-256 and enforces a byte
 	// quota with LRU eviction. When nil, a MemoryCache with DefaultCacheQuota
@@ -510,17 +509,13 @@ func verifyRemoteBytes(data []byte, entry Entry) error {
 }
 
 func defaultRemoteFetch(ctx context.Context, rawURL string) (io.ReadCloser, int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	resp, err := defaultGet(ctx, rawURL, 0)
 	if err != nil {
 		return nil, -1, err
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, -1, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		_ = resp.Body.Close()
+	if resp.statusCode != statusOK {
+		_ = resp.body.Close()
 		return nil, -1, newHTTPStatusError(resp)
 	}
-	return resp.Body, resp.ContentLength, nil
+	return resp.body, resp.contentLength, nil
 }

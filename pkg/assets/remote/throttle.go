@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,14 +36,14 @@ func (e *remoteHTTPStatusError) HTTPStatus() int {
 }
 
 func (e *remoteHTTPStatusError) retryable() bool {
-	return e.statusCode == http.StatusTooManyRequests || e.statusCode >= 500
+	return e.statusCode == statusTooManyRequests || e.statusCode >= 500
 }
 
-func newHTTPStatusError(resp *http.Response) *remoteHTTPStatusError {
+func newHTTPStatusError(resp *response) *remoteHTTPStatusError {
 	return &remoteHTTPStatusError{
-		statusCode: resp.StatusCode,
-		status:     resp.Status,
-		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+		statusCode: resp.statusCode,
+		status:     resp.status,
+		retryAfter: parseRetryAfter(resp.retryAfter, time.Now()),
 	}
 }
 
@@ -70,7 +69,7 @@ func parseRetryAfter(header string, now time.Time) time.Duration {
 		}
 		return time.Duration(secs) * time.Second
 	}
-	if when, err := http.ParseTime(h); err == nil {
+	if when, err := parseHTTPDate(h); err == nil {
 		d := when.Sub(now)
 		if d <= 0 {
 			return 0

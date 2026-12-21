@@ -251,7 +251,7 @@ go tool game dlc build packs/forest.pack.yaml -root resources -out dist/packs -u
 go tool game dlc verify dist/packs/catalog.json -key "$GAME_PACK_PUBLIC_KEY"
 ```
 
-`github.com/nsgo-dev/nsgo-game/pkg/assets/remote` 中的 `remote.NewDLCManager(remote.DLCOptions{...})` 拉取并校验已签名目录（`FetchCatalog`），检查哪些包需要下载以及剩余下载字节数（`Updates`），下载由 `PackSpec` 描述的 ZIP 资源包（来自 `Catalog` 或通过 `ParsePackManifest` 解析的独立清单），用 HTTP Range 请求续传中断的下载，校验大小、SHA-256 以及 Ed25519 签名，缓存在 `PackCache` 中，并清理已过时的旧版本（`Prune`）。`Fetch` 以 `fs.FS` 返回校验通过的资源包；`FetchGroup` 还会把它挂载到 `assets.Group` 并完成加载。将远程加载与 DLC 放在 `pkg/assets/remote` 中，使仅加载随包资源的游戏通过核心 `pkg/assets` 运行时不会链接 `net/http` 与 `crypto/tls`。
+`github.com/nsgo-dev/nsgo-game/pkg/assets/remote` 中的 `remote.NewDLCManager(remote.DLCOptions{...})` 拉取并校验已签名目录（`FetchCatalog`），检查哪些包需要下载以及剩余下载字节数（`Updates`），下载由 `PackSpec` 描述的 ZIP 资源包（来自 `Catalog` 或通过 `ParsePackManifest` 解析的独立清单），用 HTTP Range 请求续传中断的下载，校验大小、SHA-256 以及 Ed25519 签名，缓存在 `PackCache` 中，并清理已过时的旧版本（`Prune`）。`Fetch` 以 `fs.FS` 返回校验通过的资源包；`FetchGroup` 还会把它挂载到 `assets.Group` 并完成加载。将远程加载与 DLC 放在 `pkg/assets/remote` 中，使仅加载随包资源的游戏通过核心 `pkg/assets` 运行时不会链接 `net/http` 与 `crypto/tls`；在 Web 上 `pkg/assets/remote` 自身也通过浏览器的 `fetch` 下载而不链接它们，因此 `DLCOptions.HTTPClient` 只在原生目标上存在。
 
 ```go
 dlc := remote.NewDLCManager(remote.DLCOptions{
@@ -400,7 +400,7 @@ mgr := assets.NewManager(cx, remote.With(remote.Options{
 - 凡在 `Manifest` 中列出的 URI（原始字节、自定义资源、图片、图集 JSON/图片与音效）都会通过 `Base`（省略时取 `Manifest.Base`）拼接内容哈希路径拉取，严格校验字节大小与 SHA-256（`remote.ErrSizeMismatch` / `remote.ErrHashMismatch`）并写入 `Cache`。未列入 `Manifest` 的 URI 会继续回退到本地来源（`WithReadAsset`、`WithFS` 或应用打包的 `resources/`）。
 - 缓存中已存在且大小与 SHA-256 相符的文件无需发起网络请求，因此缓存预热后可支持离线启动；损坏或截断的缓存条目会被自动清理并重新拉取。
 - 对同一内容哈希的并发加载会合并为单次在途请求；取消其中一个等待者不影响其他等待者，只有最后一个等待者取消时才会中止底层请求。
-- `remote.Options.Fetch`（`func(ctx context.Context, url string) (io.ReadCloser, int64, error)`）是传输扩展点，默认使用 `net/http`，小游戏等不使用 `net/http` 的目标可直接接入宿主请求接口。
+- `remote.Options.Fetch`（`func(ctx context.Context, url string) (io.ReadCloser, int64, error)`）是传输扩展点，原生目标默认使用 `net/http`，Web 上默认使用浏览器的 `fetch`，小游戏等不使用 `net/http` 的目标可直接接入宿主请求接口。
 - 设置 `remote.Options.BytesPerSecond` 可通过共享令牌桶限制下载速率。使用 `remote.SignManifest` 为 `remote.yaml` 签名，并传入 `Options.PublicKey`、`Options.MinSerial` 与 `Options.ManifestStore`（或 `Options.Storage`）以拒绝被篡改或回滚的清单（`ErrInvalidSignature` / `ErrManifestRollback`）。
 - `remote.DirCache` 按 `Quota`（默认 200 MiB，对齐小游戏本地文件系统上限）执行最近最少使用（LRU）淘汰，且绝不移除正在加载或已加载的 `Group` 所固定的文件；它通过临时文件原子写入，将访问时间持久化在紧凑的 `index.yaml` 文本索引中，并提供 `Usage()`（`Bytes`、`Quota`、`Files`、`PinnedBytes`）与 `Clear()` 供设置界面展示与清理（可通过 `remote.CacheOf(mgr)` 获取已挂载的缓存）。在没有本地磁盘的目标（如 Web）上可使用 `remote.MemoryCache`。
 
