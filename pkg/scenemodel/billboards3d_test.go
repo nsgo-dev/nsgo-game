@@ -19,6 +19,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"golang.org/x/image/font/gofont/gobold"
 )
 
 // billboardSheetColors are the cells of the 2x2 test sprite sheet, left to right and top to bottom.
@@ -313,6 +314,22 @@ layers:
 	src = strings.ReplaceAll(src, "font: fonts/missing.ttf", "font: sprites/sheet.png")
 	if _, err := scenemodel.Build(parseBillboardScene(t, src), scene3d.NewScene().Root(), scenemodel.NewAssets(billboardAssets(t))); err == nil {
 		t.Fatal("Build with a PNG as the label font succeeded, want an error")
+	}
+
+	// Custom TTF file builds cleanly through text.DynamicSDFFont and fails when no rune exists in the font.
+	fs := billboardAssets(t)
+	fs["fonts/bold.ttf"] = &fstest.MapFile{Data: gobold.TTF}
+	customSrc := strings.ReplaceAll(src, "font: sprites/sheet.png", "font: fonts/bold.ttf")
+	built, err := scenemodel.Build(parseBillboardScene(t, customSrc), scene3d.NewScene().Root(), scenemodel.NewAssets(fs))
+	if err != nil {
+		t.Fatalf("Build with custom TTF failed: %v", err)
+	}
+	if len(built.Labels3D) != 1 || built.Labels3D[0].Font == nil || built.Labels3D[0].Font.PageCount() != 1 {
+		t.Fatalf("custom TTF label font state unexpected: %+v", built.Labels3D)
+	}
+	noGlyphSrc := strings.ReplaceAll(customSrc, `text: "x"`, `text: "★"`)
+	if _, err := scenemodel.Build(parseBillboardScene(t, noGlyphSrc), scene3d.NewScene().Root(), scenemodel.NewAssets(fs)); err == nil {
+		t.Fatal("Build with character absent from TTF succeeded, want an error")
 	}
 }
 

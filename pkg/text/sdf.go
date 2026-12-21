@@ -8,6 +8,9 @@ import (
 	"image/color"
 	"math"
 	"slices"
+	"sync"
+
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // FieldType is how a signed-distance-field atlas stores the distance to a glyph's outline.
@@ -91,8 +94,10 @@ type SDFFont struct {
 	CacheBytes int
 
 	pages   map[int]*fieldPage
+	cacheMu sync.Mutex
 	cache   glyphCache
 	missing missingGlyphState
+	dyn     *DynamicSDFFont
 }
 
 // layoutFont returns the bitmap-font view of f's metrics that lays its text out, in atlas pixels.
@@ -105,11 +110,18 @@ type fieldPage struct {
 	w, h     int
 	channels int
 	pix      []uint8
+	rev      uint64
 }
 
 // Kerning returns the horizontal kerning adjustment, in atlas pixels, when second follows first, or 0 if no kerning pair is defined.
 func (f *SDFFont) Kerning(first, second rune) float32 {
-	if f == nil || len(f.Kernings) == 0 {
+	if f == nil {
+		return 0
+	}
+	if f.dyn != nil {
+		return f.dyn.Kerning(first, second)
+	}
+	if len(f.Kernings) == 0 {
 		return 0
 	}
 	return f.Kernings[KerningPair{First: first, Second: second}]
@@ -120,6 +132,9 @@ func (f *SDFFont) PageCount() int {
 	if f == nil {
 		return 0
 	}
+	if f.dyn != nil {
+		return f.dyn.PageCount()
+	}
 	return len(f.pages)
 }
 
@@ -129,11 +144,34 @@ func (f *SDFFont) PageSize(page int) (w, h int, ok bool) {
 	if f == nil {
 		return 0, 0, false
 	}
+	if f.dyn != nil {
+		return f.dyn.PageSize(page)
+	}
 	fp, ok := f.pages[page]
 	if !ok || fp == nil || fp.w <= 0 || fp.h <= 0 {
 		return 0, 0, false
 	}
 	return fp.w, fp.h, true
+}
+
+// PageRevision returns the monotonic revision number of page, or 0 when f is nil or has no such page.
+// Static loaded pages have revision 1; dynamic pages increment their revision whenever a glyph is added
+// or the page is evicted and reset.
+func (f *SDFFont) PageRevision(page int) uint64 {
+	if f == nil {
+		return 0
+	}
+	if f.dyn != nil {
+		return f.dyn.PageRevision(page)
+	}
+	fp, ok := f.pages[page]
+	if !ok || fp == nil || fp.w <= 0 || fp.h <= 0 {
+		return 0
+	}
+	if fp.rev == 0 {
+		return 1
+	}
+	return fp.rev
 }
 
 // PageImage returns an uncompressed straight-alpha *image.NRGBA copy of page's
@@ -146,6 +184,13 @@ func (f *SDFFont) PageImage(page int) *image.NRGBA {
 	if f == nil {
 		return nil
 	}
+	if f.dyn != nil {
+		return f.dyn.PageImage(page)
+	}
+	return f.pageImageUnlocked(page)
+}
+
+func (f *SDFFont) pageImageUnlocked(page int) *image.NRGBA {
 	fp, ok := f.pages[page]
 	if !ok || fp == nil || fp.w <= 0 || fp.h <= 0 || fp.channels <= 0 || len(fp.pix) < fp.w*fp.h*fp.channels {
 		return nil
@@ -170,6 +215,27 @@ func (f *SDFFont) PageImage(page int) *image.NRGBA {
 		}
 	}
 	return img
+}
+
+// PageImageSource returns a core.ImageSource for page whose Version tracks page modifications
+// and evictions, or (zero, false) when f is nil or has no such page.
+func (f *SDFFont) PageImageSource(page int) (core.ImageSource, bool) {
+	if f == nil {
+		return core.ImageSource{}, false
+	}
+	if f.dyn != nil {
+		return f.dyn.PageImageSource(page)
+	}
+	nrgba := f.pageImageUnlocked(page)
+	if nrgba == nil {
+		return core.ImageSource{}, false
+	}
+	rgba := &image.RGBA{Pix: nrgba.Pix, Stride: nrgba.Stride, Rect: nrgba.Rect}
+	return core.ImageSource{
+		Pixels:  rgba,
+		Version: f.PageRevision(page),
+		Size:    core.Size{Width: core.Points(rgba.Rect.Dx()), Height: core.Points(rgba.Rect.Dy())},
+	}, true
 }
 
 // LoadSDFFont parses a signed-distance-field font in any of the forms the common generators write:
@@ -582,7 +648,7 @@ func readFieldPage(img image.Image, field FieldType) (*fieldPage, error) {
 		return nil, fmt.Errorf("empty image")
 	}
 	ch := field.channels()
-	fp := &fieldPage{w: w, h: h, channels: ch, pix: make([]uint8, w*h*ch)}
+	fp := &fieldPage{w: w, h: h, channels: ch, pix: make([]uint8, w*h*ch), rev: 1}
 	i := 0
 	put := func(c color.NRGBA) {
 		switch ch {

@@ -122,6 +122,28 @@ NSGo's `core.Drawing` has no per-draw shader, so the threshold runs on the CPU: 
 
 `GenerateSDF` converts a deterministic alpha mask into a single-channel signed-distance field for generated font atlases. The range is explicit and output bytes are stable across runs.
 
+### Dynamic runtime TTF/OTF SDF fonts (`DynamicSDFFont`)
+
+When shipping CJK, Arabic, or user-generated text without pre-baking every glyph offline, use `NewDynamicSDFFont(fontData, cfg)` to rasterize TrueType/OpenType glyphs lazily in pure Go into bounded square SDF atlas pages:
+
+```go
+df, err := text.NewDynamicSDFFont(ttfBytes, text.DynamicSDFConfig{
+	GlyphSize: 48,
+	Spread:    8,
+	PageSize:  512,
+	MaxPages:  4,
+	Fallbacks: [][]byte{cjkTTFBytes},
+})
+if err != nil {
+	return err
+}
+df.Draw(d, "Score: 1200 中文", 24, 24, text.SDFOptions{Size: 28, Color: core.RGB(0xffffff)})
+```
+
+- **Lazy growth, kerning, and shaping**: `Measure`, `Layout`, `Draw`, `LayoutWorld`, `DrawWorld`, `AppendWorldQuads`, and rich-text layout/draw lazily rasterize missing runes, query and cache `sfnt.Font.Kern` pairs, walk `Fallbacks` / `AddFallback` when the primary font lacks a glyph (optionally falling back to `.notdef` via `FallbackNotdef`), and pre-populate Arabic presentation forms and lam-alef ligatures for the shared Arabic/RTL shaper.
+- **Bounded LRU eviction and page revisions**: glyphs pack into square pages via a deterministic shelf packer up to `MaxPages`; when full, the least-recently-used page is evicted and cleared, its `PageRevision` and `PageImageSource` `Version` advance, and evicted runes re-rasterize seamlessly on demand.
+- **Shared `*SDFFont` view and concurrency**: `DynamicSDFFont` is safe for concurrent use, and `df.SDFFont()` returns a `*SDFFont` backed by `df` so `RichOptions`, `render3d.GPUSDFTextAtlas`, and `scenemodel.Label3D` use it directly.
+
 ## Text in 3D world space
 
 `font.DrawWorld(d, view, viewport, t)` draws a `WorldText` through a `text.WorldView` into a canvas, with `viewport` the camera's view in the canvas's points (as `render3d.ProjectSegment`'s). A `WorldView` carries the camera's view-projection and projection matrices, position, forward direction and whether it is orthographic, so `text` links no 3D package; `render3d.TextView(cam)` builds one from a `scene3d.Camera`:
@@ -192,7 +214,9 @@ Set `RichOptions.Direction` (or `Options.Direction`, `SDFOptions.Direction`, `Pl
 
 `LayoutRichPlatform` and `DrawRichPlatform` hand the platform whole runs: on each line, the clusters that share a font and a bidirectional level, in logical order, so the platform joins Arabic letters, forms Devanagari and Thai syllables and draws emoji sequences. A run is split only where its color or effects change, and a cluster with `[wave]`, `[shake]` or another per-glyph effect draws on its own with zero width joiners on the sides where it joins its neighbors, so an Arabic letter keeps its joined form while it moves. Each `RichPlacement` of a platform layout is one cluster, with the cluster in `Text` and its position measured from the run's logical prefixes; a bitmap or SDF layout, which draws glyph by glyph, still places one rune per placement. The typewriter reveals clusters in logical order, so a right-to-left line fills in from the right.
 
-Bitmap and SDF fonts draw one glyph per character, so they join Arabic letters through the presentation forms Unicode encodes for them (Arabic Presentation Forms-A and -B). Before ordering a wrapped line, `Draw`, `Layout`, `Measure` and `LayoutRich` replace each Arabic letter with its isolated, final, initial or medial form, and a lam followed by an alef with their ligature, when the font has those glyphs; the placement's `Rune` is then the form, and a ligature is placed at the lam's reveal index with nothing at the alef's. Marks between letters do not break joining, letters join across `[color]` and other tags, and the last letter of a line draws unjoined. A letter whose final, initial or medial forms the font lacks draws as before and joins neither neighbor. `go tool game assets` bakes the forms into a font whose characters include Arabic letters ([Command Line](cli.md#assets)); for an SDF font, include the forms that `text.ArabicPresentationForms(chars)` lists in its generator's character set. Devanagari, Thai and other scripts whose syllables need shaping still draw correctly only as platform text.
+`LayoutRichSDF` and `DrawRichSDF` lay out and render rich text with pre-baked `*SDFFont` or `df.SDFFont()` from a `*DynamicSDFFont`. Setting `RichOptions.SDFFont` (alongside optional `SDFBoldFont`, `SDFItalicFont`, `SDFBoldItalicFont`, `SDFSize`, and `SDFPixelScale`) also lets `MeasureRich`, `DrawRich`, and `Typewriter.Draw` (or `Typewriter.DrawSDF`) render `[color]`, `[scale]`, `[b]`, `[i]`, `[outline]`, `[shadow]`, `[wave]`, `[shake]`, and `[icon]` directly with SDF fonts when the bitmap `*Font` argument is nil.
+
+Bitmap and SDF fonts draw one glyph per character, so they join Arabic letters through the presentation forms Unicode encodes for them (Arabic Presentation Forms-A and -B). Before ordering a wrapped line, `Draw`, `Layout`, `Measure` and `LayoutRich` replace each Arabic letter with its isolated, final, initial or medial form, and a lam followed by an alef with their ligature, when the font has those glyphs; the placement's `Rune` is then the form, and a ligature is placed at the lam's reveal index with nothing at the alef's. Marks between letters do not break joining, letters join across `[color]` and other tags, and the last letter of a line draws unjoined. A letter whose final, initial or medial forms the font lacks draws as before and joins neither neighbor. `go tool game assets` bakes the forms into a font whose characters include Arabic letters ([Command Line](cli.md#assets)); for a pre-baked SDF font, include the forms that `text.ArabicPresentationForms(chars)` lists in its generator's character set (`DynamicSDFFont` rasterizes them on demand). Devanagari, Thai and other scripts whose syllables need shaping still draw correctly only as platform text.
 
 ## Text effects
 

@@ -23,6 +23,7 @@ const (
 type glyphKey struct {
 	r            rune
 	page         int
+	pageRev      uint64
 	frame        [4]float32 // the glyph's rectangle in its page: x, y, w, h
 	step         int32
 	color        core.Color
@@ -80,11 +81,27 @@ func (c *glyphCache) put(e *glyphEntry, limit int) {
 	}
 }
 
+func (c *glyphCache) deletePage(page int) {
+	if c.entries == nil {
+		return
+	}
+	for k, el := range c.entries {
+		if k.page == page {
+			old := el.Value.(*glyphEntry)
+			c.lru.Remove(el)
+			delete(c.entries, k)
+			c.bytes -= old.bytes
+		}
+	}
+}
+
 // CachedGlyphs returns how many resolved glyph images the font keeps and their size in bytes.
 func (f *SDFFont) CachedGlyphs() (count, bytes int) {
 	if f == nil {
 		return 0, 0
 	}
+	f.cacheMu.Lock()
+	defer f.cacheMu.Unlock()
 	return len(f.cache.entries), f.cache.bytes
 }
 
@@ -93,7 +110,15 @@ func (f *SDFFont) ClearCache() {
 	if f == nil {
 		return
 	}
+	f.cacheMu.Lock()
+	defer f.cacheMu.Unlock()
 	f.cache = glyphCache{}
+}
+
+func (f *SDFFont) invalidatePageCache(page int) {
+	f.cacheMu.Lock()
+	f.cache.deletePage(page)
+	f.cacheMu.Unlock()
 }
 
 func (f *SDFFont) cacheLimit() int {
@@ -129,16 +154,25 @@ func (f *SDFFont) glyphImage(g Glyph, scale float32, st sdfStyle) (*glyphEntry, 
 	}
 	step, q := quantizeScale(scale, g)
 	key := glyphKey{
-		r: g.ID, page: g.Page, frame: [4]float32{g.Frame.X, g.Frame.Y, g.Frame.W, g.Frame.H},
+		r: g.ID, page: g.Page, pageRev: fp.rev, frame: [4]float32{g.Frame.X, g.Frame.Y, g.Frame.W, g.Frame.H},
 		step: step, color: st.color, outlineColor: st.outlineColor, outline: math.Float32bits(st.outline),
 		field: f.Field, size: math.Float32bits(f.Size), rng: math.Float32bits(f.DistanceRange), middle: math.Float32bits(f.DistanceRangeMiddle),
 	}
+	f.cacheMu.Lock()
 	if e, ok := f.cache.get(key); ok {
+		f.cacheMu.Unlock()
 		return e, true
 	}
+	f.cacheMu.Unlock()
 	img := f.resolve(fp, g, q, st)
 	e := &glyphEntry{key: key, img: core.ImageSource{Pixels: img}, scale: q, bytes: len(img.Pix)}
+	f.cacheMu.Lock()
+	if existing, ok := f.cache.get(key); ok {
+		f.cacheMu.Unlock()
+		return existing, true
+	}
 	f.cache.put(e, f.cacheLimit())
+	f.cacheMu.Unlock()
 	return e, true
 }
 
@@ -219,7 +253,7 @@ func (f *SDFFont) glyphImageGradient(g Glyph, scale float32, st sdfStyle, t0, dt
 	qDtX := dtX * scaleRatio
 	qDtY := dtY * scaleRatio
 	key := glyphKey{
-		r: g.ID, page: g.Page, frame: [4]float32{g.Frame.X, g.Frame.Y, g.Frame.W, g.Frame.H},
+		r: g.ID, page: g.Page, pageRev: fp.rev, frame: [4]float32{g.Frame.X, g.Frame.Y, g.Frame.W, g.Frame.H},
 		step: step, outlineColor: st.outlineColor, outline: math.Float32bits(st.outline),
 		field: f.Field, size: math.Float32bits(f.Size), rng: math.Float32bits(f.DistanceRange), middle: math.Float32bits(f.DistanceRangeMiddle),
 		gradHash: ng.hash,
@@ -227,12 +261,21 @@ func (f *SDFFont) glyphImageGradient(g Glyph, scale float32, st sdfStyle, t0, dt
 		gradDtX:  quantizeGradParam(qDtX),
 		gradDtY:  quantizeGradParam(qDtY),
 	}
+	f.cacheMu.Lock()
 	if e, ok := f.cache.get(key); ok {
+		f.cacheMu.Unlock()
 		return e, true
 	}
+	f.cacheMu.Unlock()
 	img := f.resolveGradient(fp, g, q, st, t0, qDtX, qDtY, ng)
 	e := &glyphEntry{key: key, img: core.ImageSource{Pixels: img}, scale: q, bytes: len(img.Pix)}
+	f.cacheMu.Lock()
+	if existing, ok := f.cache.get(key); ok {
+		f.cacheMu.Unlock()
+		return existing, true
+	}
 	f.cache.put(e, f.cacheLimit())
+	f.cacheMu.Unlock()
 	return e, true
 }
 
