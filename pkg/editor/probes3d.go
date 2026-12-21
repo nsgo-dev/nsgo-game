@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
@@ -468,10 +469,7 @@ func (e *Editor) buildScene3DForProbeBake() (*scenemodel.Built, error) {
 	return built, nil
 }
 
-// BakeReflectionProbe3D renders the open 3D scene from object id's reflection probe position into
-// a 6-face Radiance HDR cubemap strip, writes it atomically to disk, links ReflectionProbe.Cubemap
-// via History when unset or changed, and refreshes the 3D scene build so the viewport shows the
-// baked reflection immediately. Returns the slash-separated output path relative to the project root.
+// BakeReflectionProbe3D renders the open 3D scene from object id's reflection probe position into a 6-face Radiance HDR cubemap strip, or, when ReflectionProbe.Cubemap names a .ktx2 file, into an RGBA16F KTX2 cubemap already prefiltered with scenemodel.PrefilterReflectionProbe's defaults, writes it atomically to disk, links ReflectionProbe.Cubemap via History when unset or changed, and refreshes the 3D scene build so the viewport shows the baked reflection immediately. Returns the slash-separated output path relative to the project root.
 func (e *Editor) BakeReflectionProbe3D(id string) (string, error) {
 	return e.bakeReflectionProbe3DWith(id, nil)
 }
@@ -495,8 +493,8 @@ func (e *Editor) bakeReflectionProbe3DWith(id string, prebuilt *scenemodel.Built
 	if outPath == "" {
 		outPath = e.derivedReflectionProbePath(id)
 	}
-	if !sceneformat.IsHDRPath(outPath) {
-		return "", fmt.Errorf("editor: reflection probe cubemap path %q must end with .hdr or .pic", outPath)
+	if !sceneformat.IsReflectionProbeCubemapPath(outPath) {
+		return "", fmt.Errorf("editor: reflection probe cubemap path %q must end with .hdr, .pic or .ktx2", outPath)
 	}
 	rel, abs, err := resolveProbeOutputPath(rootDir, outPath)
 	if err != nil {
@@ -526,14 +524,14 @@ func (e *Editor) bakeReflectionProbe3DWith(id string, prebuilt *scenemodel.Built
 	if err != nil {
 		return "", err
 	}
-	var buf bytes.Buffer
-	if err := render3d.EncodeCubemapHDR(&buf, cube); err != nil {
+	data, err := encodeBakedReflectionProbe(outPath, cube)
+	if err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return "", err
 	}
-	if err := writeFileAtomic(abs, buf.Bytes()); err != nil {
+	if err := writeFileAtomic(abs, data); err != nil {
 		return "", err
 	}
 
@@ -552,6 +550,22 @@ func (e *Editor) bakeReflectionProbe3DWith(id string, prebuilt *scenemodel.Built
 	e.Status = fmt.Sprintf("Baked reflection probe %q -> %s", id, rel)
 	e.notify()
 	return rel, nil
+}
+
+// encodeBakedReflectionProbe encodes a freshly baked probe cubemap for outPath: a Radiance strip for .hdr or .pic, or the prefiltered RGBA16F KTX2 cubemap scenemodel loads without prefiltering for .ktx2.
+func encodeBakedReflectionProbe(outPath string, cube *render3d.HDRCubemap) ([]byte, error) {
+	if sceneformat.IsKTX2Path(outPath) {
+		pref, err := scenemodel.PrefilterReflectionProbe(cube, scenemodel.DefaultReflectionProbePrefilterOptions())
+		if err != nil {
+			return nil, err
+		}
+		return render3d.EncodeCubemapKTX2(pref, ktx2.FloatOptions{Format: ktx2.FormatRGBA16F})
+	}
+	var buf bytes.Buffer
+	if err := render3d.EncodeCubemapHDR(&buf, cube); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // BakeLightProbeGrid3D renders the open 3D scene at every sample point of object id's light probe

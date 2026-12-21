@@ -2048,7 +2048,7 @@ func (s *sceneCheck) colorLUT(ref string, steps ...string) {
 	}
 }
 
-// reflectionProbeCubemap checks that a reflection probe's baked HDR cubemap exists and decodes as a valid cubemap strip or equirectangular HDR image.
+// reflectionProbeCubemap checks that a reflection probe's baked cubemap exists and decodes: a Radiance cubemap strip or equirectangular image, or a prefiltered float KTX2 cubemap.
 func (s *sceneCheck) reflectionProbeCubemap(ref string, steps ...string) {
 	line := s.line(steps...)
 	p, ok := s.fileRef(s.path, line, s.project, ref, "reflection probe cubemap")
@@ -2065,7 +2065,13 @@ func (s *sceneCheck) reflectionProbeCubemap(ref string, steps ...string) {
 		s.problem(p, 0, "%v", err)
 		return
 	}
-	if _, err := render3d.DecodeCubemapHDR(bytes.NewReader(data)); err != nil {
+	var err error
+	if sceneformat.IsKTX2Path(p) {
+		_, err = render3d.DecodeCubemapKTX2(data)
+	} else {
+		_, err = render3d.DecodeCubemapHDR(bytes.NewReader(data))
+	}
+	if err != nil {
 		s.problem(p, 0, "%v", err)
 	}
 }

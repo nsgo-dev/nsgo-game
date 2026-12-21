@@ -7698,7 +7698,7 @@
           "maximum": 1024
         },
         "cubemap": {
-          "description": "Cubemap optionally names the baked cubemap image file by its slash-separated path from the project root, such as \"probes/room_refl.hdr\" (Radiance .hdr or .pic).",
+          "description": "Cubemap optionally names the baked cubemap file by its slash-separated path from the project root: a Radiance .hdr or .pic image such as \"probes/room_refl.hdr\", prefiltered into roughness mips when the scene loads, or a KTX2 RGBA16F or RGBA32F cubemap such as \"probes/room_refl.ktx2\", whose mip levels are already the prefiltered roughness levels.",
           "type": "string"
         }
       },

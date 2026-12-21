@@ -927,7 +927,7 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
 
 - **放置与检查器**：通过 `AddReflectionProbe3D` / `AddLightProbeGrid3D`（或命令面板 `CmdAddReflectionProbe` / `CmdAddLightProbeGrid`）放置探针，并在检查器（`REFLECTION PROBE` 经由 `SetObjectReflectionProbe`，`LIGHT PROBE GRID` 经由 `SetObjectLightProbeGrid`）中以可撤销步骤编辑局部边界盒（`center`、`size`）、混合距离、强度、优先级、盒投影、立方体贴图分辨率、网格采样数与烘焙文件路径。
 - **视口图标、线框与 3D 边界手柄**：反射探针绘制青色镜面球图标、外层影响范围线框与内层混合线框；光照探针网格绘制琥珀色点阵图标、边界线框与采样点。选中探针后显示 6 个可拖拽的面中心边界手柄（`Handle3DProbeBoundsPosX`..`Handle3DProbeBoundsNegZ`），拖拽时固定对面调整边界并在松手时合并为单个可撤销步骤（`EndHandleDrag3D`），按 Escape 可取消恢复原值（`CancelHandleDrag3D`）。
-- **烘焙**：点击检查器中的 **Bake Cubemap** / **Bake Probes**、场景环境面板中的 **Bake Probes**，或执行 `CmdBakeProbes3D`（`BakeReflectionProbe3D`、`BakeLightProbeGrid3D`、`BakeAllProbes3D`）。反射探针从探针中心渲染 3D 场景并写出 6×1 Radiance `.hdr` 立方体贴图长条（`render3d.EncodeCubemapHDR`）；光照探针网格在每个采样点渲染并把 L2 球谐辐照度系数写出为确定性的带版本 YAML（`*.probes.yaml`，`render3d.EncodeLightProbeGrid`，Schema `https://nsgo.games/schemas/lightprobes.v1.json`）。输出路径校验路径穿越、符号链接与保留文件名后原子写入，以可撤销步骤链接回探针对象，并由 `scenemodel.Build` 与 `scenemodel.Renderer` 加载，使游戏与编辑器着色完全一致。
+- **烘焙**：点击检查器中的 **Bake Cubemap** / **Bake Probes**、场景环境面板中的 **Bake Probes**，或执行 `CmdBakeProbes3D`（`BakeReflectionProbe3D`、`BakeLightProbeGrid3D`、`BakeAllProbes3D`）。反射探针从探针中心渲染 3D 场景并写出 6×1 Radiance `.hdr` 立方体贴图长条（`render3d.EncodeCubemapHDR`），探针的立方体贴图路径以 `.ktx2` 结尾时则写出已预过滤为各粗糙度 mip 的 RGBA16F KTX2 立方体贴图（`scenemodel.PrefilterReflectionProbe`、`render3d.EncodeCubemapKTX2`），加载时无需再预过滤；光照探针网格在每个采样点渲染并把 L2 球谐辐照度系数写出为确定性的带版本 YAML（`*.probes.yaml`，`render3d.EncodeLightProbeGrid`，Schema `https://nsgo.games/schemas/lightprobes.v1.json`）。输出路径校验路径穿越、符号链接与保留文件名后原子写入，以可撤销步骤链接回探针对象，并由 `scenemodel.Build` 与 `scenemodel.Renderer` 加载，使游戏与编辑器着色完全一致。
 
 ## 瓦片调色板（#874）
 

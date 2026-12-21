@@ -8,6 +8,7 @@ import (
 	"testing/fstest"
 
 	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -162,5 +163,69 @@ func TestHalfToFloat32(t *testing.T) {
 		if got := render3d.HalfToFloat32(tc.half); got != tc.want {
 			t.Errorf("HalfToFloat32(0x%04X) = %v, want %v", tc.half, got, tc.want)
 		}
+	}
+}
+
+func TestCubemapKTX2RoundTripsMipChain(t *testing.T) {
+	cm, err := render3d.NewHDRCubemap(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.Mips = make([][6][][3]float32, 3)
+	for face := range 6 {
+		for i := range cm.Faces[face] {
+			cm.Faces[face][i] = [3]float32{float32(face) * 100, float32(i) / 4, 1000} // HDR values half floats hold exactly
+		}
+		for m, size := range []int{4, 2, 1} {
+			pix := make([][3]float32, size*size)
+			for i := range pix {
+				pix[i] = [3]float32{float32(m + 1), float32(face), 0.5}
+			}
+			cm.Mips[m][face] = pix
+		}
+	}
+	for _, format := range []ktx2.Format{ktx2.FormatRGBA16F, ktx2.FormatRGBA32F} {
+		data, err := render3d.EncodeCubemapKTX2(cm, ktx2.FloatOptions{Format: format})
+		if err != nil {
+			t.Fatalf("%s: EncodeCubemapKTX2: %v", format, err)
+		}
+		if err := ktx2.Validate(data); err != nil {
+			t.Fatalf("%s: Validate: %v", format, err)
+		}
+		got, err := render3d.DecodeCubemapKTX2(data)
+		if err != nil {
+			t.Fatalf("%s: DecodeCubemapKTX2: %v", format, err)
+		}
+		if got.Size != 8 || got.MipLevels() != 4 {
+			t.Fatalf("%s: decoded %dx%d with %d mips, want 8x8 with 4", format, got.Size, got.Size, got.MipLevels())
+		}
+		for face := range 6 {
+			for i, want := range cm.Faces[face] {
+				if got.Faces[face][i] != want {
+					t.Fatalf("%s: face %d texel %d = %v, want %v", format, face, i, got.Faces[face][i], want)
+				}
+			}
+			for m := range cm.Mips {
+				for i, want := range cm.Mips[m][face] {
+					if got.Mips[m][face][i] != want {
+						t.Fatalf("%s: mip %d face %d texel %d = %v, want %v", format, m+1, face, i, got.Mips[m][face][i], want)
+					}
+				}
+			}
+		}
+	}
+
+	// Negative radiance, which HDRCubemap.Validate refuses, cannot come back from a file either.
+	neg := ktx2.NewFloatImage(1, 1)
+	neg.Pix[0] = -1
+	data, err := ktx2.EncodeFloatCubemap([][6]*ktx2.FloatImage{{neg, neg, neg, neg, neg, neg}}, ktx2.FloatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := render3d.DecodeCubemapKTX2(data); !errors.Is(err, render3d.ErrInvalidCubemap) {
+		t.Fatalf("negative KTX2 cubemap err = %v, want ErrInvalidCubemap", err)
+	}
+	if _, err := render3d.EncodeCubemapKTX2(nil, ktx2.FloatOptions{}); !errors.Is(err, render3d.ErrInvalidCubemap) {
+		t.Fatalf("EncodeCubemapKTX2(nil) err = %v, want ErrInvalidCubemap", err)
 	}
 }
