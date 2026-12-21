@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"maps"
 	"math"
 	"strings"
 	"testing"
@@ -529,5 +530,37 @@ func TestCheckToonFaceShadowMap(t *testing.T) {
 	}
 	if got := problems(r); !strings.Contains(got, "textures/face_sdf.png") {
 		t.Fatalf("missing toon faceShadow texture not reported:\n%s", got)
+	}
+}
+
+// TestCheckToonRampAndLayerMaps checks that a material file's toon ramp and clearcoat, transmission and sheen maps are checked like its other textures (#4233).
+func TestCheckToonRampAndLayerMaps(t *testing.T) {
+	scene := []byte("version: 2\nlayers:\n  - name: world\n    objects:\n      - id: ball\n        mesh: sphere\n        material: materials/ball.material.yaml\n")
+	material := []byte("type: material\nversion: 1\nshading: toon\ntoon:\n  ramp: textures/ramp.png\nclearcoat: 1\nclearcoatMap:\n  texture: textures/flakes.png\nclearcoatRoughnessMap:\n  texture: textures/wear.png\ntransmissionMap:\n  texture: textures/mask.png\nsheen:\n  colorMap:\n    texture: textures/weave.png\n  roughnessMap:\n    texture: textures/weave_rough.png\n")
+	images := []string{"textures/ramp.png", "textures/flakes.png", "textures/wear.png", "textures/mask.png", "textures/weave.png", "textures/weave_rough.png"}
+	fsys := fstest.MapFS{
+		"scenes/level.scene.yaml":      {Data: scene},
+		"materials/ball.material.yaml": {Data: material},
+	}
+	for _, img := range images {
+		fsys[img] = &fstest.MapFile{Data: pngBytes(t, 4, 4)}
+	}
+	r, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.OK() {
+		t.Fatalf("unexpected problems:\n%s", problems(r))
+	}
+	for _, img := range images {
+		missing := maps.Clone(fsys)
+		delete(missing, img)
+		r, err := assetcheck.Check(missing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := problems(r); !strings.Contains(got, img) {
+			t.Fatalf("missing %s not reported:\n%s", img, got)
+		}
 	}
 }

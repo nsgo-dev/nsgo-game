@@ -63,6 +63,7 @@ func cloneTextureMap(m *TextureMap) *TextureMap {
 		Texture:  m.Texture,
 		Scale:    clonePtr(m.Scale),
 		Strength: clonePtr(m.Strength),
+		Repeat:   clonePtr(m.Repeat),
 	}
 }
 
@@ -104,6 +105,9 @@ func cloneMaterial(m *Material) *Material {
 	}
 	out.NormalMap = cloneTextureMap(m.NormalMap)
 	out.EmissiveMap = cloneTextureMap(m.EmissiveMap)
+	out.ClearcoatMap = cloneTextureMap(m.ClearcoatMap)
+	out.ClearcoatRoughnessMap = cloneTextureMap(m.ClearcoatRoughnessMap)
+	out.TransmissionMap = cloneTextureMap(m.TransmissionMap)
 	if m.HeightMap != nil {
 		h := *m.HeightMap
 		h.Scale = clonePtr(m.HeightMap.Scale)
@@ -123,6 +127,8 @@ func cloneMaterial(m *Material) *Material {
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)
 	out.Toon.Threshold = clonePtr(m.Toon.Threshold)
+	out.Toon.RimThreshold = clonePtr(m.Toon.RimThreshold)
+	out.Toon.RimSmoothness = clonePtr(m.Toon.RimSmoothness)
 	if f := m.Toon.FaceShadow; f != nil {
 		c := *f
 		c.Forward, c.Right = clonePtr(f.Forward), clonePtr(f.Right)
@@ -133,7 +139,7 @@ func cloneMaterial(m *Material) *Material {
 	out.Backlight = cloneBacklightSettings(m.Backlight)
 	out.Anisotropy = clonePtr(m.Anisotropy)
 	if m.Sheen != nil {
-		out.Sheen = &SheenSettings{Color: m.Sheen.Color, Strength: clonePtr(m.Sheen.Strength), Roughness: clonePtr(m.Sheen.Roughness)}
+		out.Sheen = &SheenSettings{Color: m.Sheen.Color, Strength: clonePtr(m.Sheen.Strength), Roughness: clonePtr(m.Sheen.Roughness), ColorMap: cloneTextureMap(m.Sheen.ColorMap), RoughnessMap: cloneTextureMap(m.Sheen.RoughnessMap)}
 	}
 	out.Subsurface = clonePtr(m.Subsurface)
 	out.Bevel = clonePtr(m.Bevel)

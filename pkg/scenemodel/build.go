@@ -150,6 +150,12 @@ type ToonShading struct {
 	Bands int
 	// Rim is the Fresnel rim highlight strength, from 0 to 1.
 	Rim float32
+	// CelRimColor is the linear RGB color of the cel rim Rim draws, times Rim, from a material file's toon.rimColor; zero is white, as the rim drew before it had a color (#4233). It does not apply where RimColor or RimMultiplyTexture draws MToon's parametric rim instead.
+	CelRimColor math3d.Vec3
+	// RimThreshold, when not nil, is the 1 - N·V the rim's edge is centered on, from 0 to 1, and RimSmoothness its softness on each side, from 0 (hard) to 0.5; nil takes resource.DefaultToonRimThreshold (0.65) and resource.DefaultToonRimSmoothness (0.04). The renderer clamps both and treats NaN as nil.
+	RimThreshold, RimSmoothness *float32
+	// Ramp, when not nil, is an sRGB ramp image each light's share is read from instead of the bands (#4233): the color of its middle row at U = clamp(N·L, 0, 1), times the cast shadow's share (toonShadowStep), or at the face shadow map's lit share when FaceShadow has one, so Bands, Threshold, ShadowColor and ShadowColorKeyOnly do not apply to the diffuse light. Renderer binds it, clamped, in place of the metallic-roughness texture, which toon parts do not sample.
+	Ramp *Texture
 	// Smoothness softens each band edge, and the edge of a cast shadow, as render3d.ToonQuantizeBand's smoothness does: 0 draws hard steps, 0.5 blends across a whole band; the renderer clamps it to [0, 0.5].
 	Smoothness float32
 	// Threshold, when not nil, is the N·L, in [-1, 1), at which the darkest band ends, the other edges spacing the rest of the range evenly; nil puts the edges at N·L = 1/Bands, 2/Bands and so on, as render3d.ToonQuantizeBand does. 0 puts the first edge on the terminator.
@@ -2389,6 +2395,8 @@ type gltfObject struct {
 	overrideKey   materialKey
 	// sidecarLODs holds threshold-only LOD entries from the model's *.import.yaml sidecar, if any.
 	sidecarLODs []importsettings.ModelLOD
+	// sidecarModel is the model whose import settings' model.materials replace its glTF materials when modelPath is empty, as for terrain foliage, whose material keys do not carry the model path.
+	sidecarModel string
 	// morphWeights holds per-object morph target overrides from ObjectDoc.MorphWeights.
 	morphWeights map[string]float32
 	// matchedMorphKeys records which keys of morphWeights matched at least one mesh built for this object.
@@ -2763,8 +2771,12 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		var uvRef *gltf.TextureRef
 		var variantUVRef *gltf.TextureRef
 		uvFrom := -1
+		mapped, err := g.sidecarMaterial(prim.Material)
+		if err != nil {
+			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
+		}
 		gltfMatIdxPlus1 := 0
-		if (g.override == "" || g.overlay) && prim.Material >= 0 && prim.Material < len(g.doc.Materials) {
+		if (g.override == "" || g.overlay) && mapped == "" && prim.Material >= 0 && prim.Material < len(g.doc.Materials) {
 			gltfMatIdxPlus1 = prim.Material + 1
 			ref := g.doc.Materials[prim.Material].BaseColorTexture
 			if hasAnimatedTextureTransform(g.doc, prim.Material) || hasVRMTextureTransformBind(g.doc, prim.Material) {
@@ -3367,10 +3379,39 @@ func mtoonToToonShading(mt *gltf.MToon, baseColor math3d.Vec4) ToonShading {
 	}
 }
 
-// gltfMaterial returns the glTF material mi of the model, or glTF's default material for -1.
+// sidecarMaterial returns the material file the model's import settings map glTF material mi to by its name (importsettings.Model.Materials), or "" when they map none. It reports a mapped name no material of the model has, so a misspelt name does not silently keep the glTF material.
+func (g *gltfObject) sidecarMaterial(mi int) (string, error) {
+	model := g.modelPath
+	if model == "" {
+		model = g.sidecarModel
+	}
+	if model == "" || mi < 0 || mi >= len(g.doc.Materials) {
+		return "", nil
+	}
+	f, err := g.loadImportSettings(model)
+	if err != nil {
+		return "", err
+	}
+	if f == nil || f.Model == nil || len(f.Model.Materials) == 0 {
+		return "", nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.Model.Materials)) {
+		if !slices.ContainsFunc(g.doc.Materials, func(m gltf.Material) bool { return m.Name == name }) {
+			return "", fmt.Errorf("import settings %q model.materials: model %q has no material named %q", importsettings.Path(model), model, name)
+		}
+	}
+	return f.Model.Materials[g.doc.Materials[mi].Name], nil
+}
+
+// gltfMaterial returns the glTF material mi of the model, or glTF's default material for -1, or, when the model's import settings map mi's name to a material file (sidecarMaterial), that file's material.
 func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error) {
 	if mi < 0 || mi >= len(g.doc.Materials) {
 		mi = -1
+	}
+	if path, err := g.sidecarMaterial(mi); err != nil {
+		return Material{}, 0, materialKey{}, err
+	} else if path != "" {
+		return g.fileMaterial(path)
 	}
 	unlit := mi >= 0 && g.doc.Materials[mi].Unlit && g.doc.Materials[mi].MToon == nil
 	key := makeGLTFMaterialKey(g.modelPath, g.doc, mi, unlit)
@@ -3777,7 +3818,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the emissive color times emissiveStrength, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) subsurface (its amount, its color converted to linear light, defaulting to white, and its radius) and tintMask's colors (sRGB converted to linear light, white for a region without one) as TintMask.Colors (Build loads its texture), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness, toon.specularStrands and toon.faceShadow's axes, node and smoothness (Build loads its texture) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen, and outline.widthVertexChannel and outline.widthMap.channel as OutlineWidthSource's channels. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the emissive color times emissiveStrength, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) subsurface (its amount, its color converted to linear light, defaulting to white, and its radius) and tintMask's colors (sRGB converted to linear light, white for a region without one) as TintMask.Colors (Build loads its texture), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness, toon.specularStrands, toon.rimColor (sRGB converted to linear light, as CelRimColor), toon.rimThreshold, toon.rimSmoothness and toon.faceShadow's axes, node and smoothness (Build loads its texture and toon.ramp's) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen, and outline.widthVertexChannel and outline.widthMap.channel as OutlineWidthSource's channels. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -3884,6 +3925,20 @@ func MaterialFromFile(rm *resource.Material) Material {
 			}
 		}
 		m.Toon.SpecularSize, m.Toon.SpecularSmoothness, m.Toon.SpecularStrands = rm.Toon.SpecularSize, rm.Toon.SpecularSmoothness, rm.Toon.SpecularStrands
+		if rm.Toon.RimColor != "" {
+			if c, err := core.ParseColor(rm.Toon.RimColor); err == nil {
+				cr, cg, cb, _ := c.Components()
+				m.Toon.CelRimColor = math3d.Vec3{X: srgbToLinear(cr), Y: srgbToLinear(cg), Z: srgbToLinear(cb)}
+			}
+		}
+		if v := rm.Toon.RimThreshold; v != nil {
+			t := *v
+			m.Toon.RimThreshold = &t
+		}
+		if v := rm.Toon.RimSmoothness; v != nil {
+			s := *v
+			m.Toon.RimSmoothness = &s
+		}
 		if f := rm.Toon.FaceShadow; f != nil {
 			m.Toon.FaceShadow = ToonFaceShadow{Node: f.Node, Smoothness: f.Smoothness}
 			if f.Forward != nil {
@@ -4028,7 +4083,7 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 		m.BaseColorTexture = tex
 	}
 	if rm.NormalMap != nil {
-		tex, err := b.fileTexture(rm.NormalMap.Texture, opts, mips, explicitFilter)
+		tex, err := b.fileTexture(rm.NormalMap.Texture, mapSampler(opts, rm.NormalMap), mips, explicitFilter)
 		if err != nil {
 			return Material{}, fmt.Errorf("normalMap %q: %w", rm.NormalMap.Texture, err)
 		}
@@ -4098,8 +4153,37 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 		}
 		m.Toon.FaceShadow.Map = tex
 	}
+	if ramp := rm.Toon.Ramp; ramp != "" && m.Shading == MaterialToon {
+		clamped := opts
+		clamped.AddressU, clamped.AddressV = gpu.AddressClampToEdge, gpu.AddressClampToEdge
+		tex, err := b.fileTexture(ramp, clamped, false, explicitFilter)
+		if err != nil {
+			return Material{}, fmt.Errorf("toon.ramp %q: %w", ramp, err)
+		}
+		m.Toon.Ramp = tex
+	}
+	for _, lm := range []struct {
+		field string
+		src   *resource.TextureMap
+		dst   **Texture
+	}{
+		{"clearcoatMap", rm.ClearcoatMap, &m.ClearcoatTexture},
+		{"clearcoatRoughnessMap", rm.ClearcoatRoughnessMap, &m.ClearcoatRoughnessTexture},
+		{"transmissionMap", rm.TransmissionMap, &m.TransmissionTexture},
+		{"sheen.colorMap", sheenMap(rm.Sheen, false), &m.SheenColorTexture},
+		{"sheen.roughnessMap", sheenMap(rm.Sheen, true), &m.SheenRoughnessTexture},
+	} {
+		if lm.src == nil {
+			continue
+		}
+		tex, err := b.fileTexture(lm.src.Texture, mapSampler(opts, lm.src), mips, explicitFilter)
+		if err != nil {
+			return Material{}, fmt.Errorf("%s %q: %w", lm.field, lm.src.Texture, err)
+		}
+		*lm.dst = tex
+	}
 	if rm.EmissiveMap != nil {
-		tex, err := b.fileTexture(rm.EmissiveMap.Texture, opts, mips, explicitFilter)
+		tex, err := b.fileTexture(rm.EmissiveMap.Texture, mapSampler(opts, rm.EmissiveMap), mips, explicitFilter)
 		if err != nil {
 			return Material{}, fmt.Errorf("emissiveMap %q: %w", rm.EmissiveMap.Texture, err)
 		}
@@ -4113,6 +4197,30 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 		}
 	}
 	return m, nil
+}
+
+// mapSampler returns the material's sampler opts with the address modes of tm's repeat override, opts unchanged when tm leaves repeat unset.
+func mapSampler(opts render3d.SamplerOptions, tm *resource.TextureMap) render3d.SamplerOptions {
+	if tm == nil || tm.Repeat == nil {
+		return opts
+	}
+	mode := gpu.AddressRepeat
+	if !*tm.Repeat {
+		mode = gpu.AddressClampToEdge
+	}
+	opts.AddressU, opts.AddressV = mode, mode
+	return opts
+}
+
+// sheenMap returns the sheen block's roughness map when roughness is set, its color map otherwise, nil when s is nil.
+func sheenMap(s *resource.SheenSettings, roughness bool) *resource.TextureMap {
+	if s == nil {
+		return nil
+	}
+	if roughness {
+		return s.RoughnessMap
+	}
+	return s.ColorMap
 }
 
 func (b *builder) fileTexture(texPath string, baseOpts render3d.SamplerOptions, baseMips, explicitFilter bool) (*Texture, error) {

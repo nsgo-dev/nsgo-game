@@ -48,6 +48,8 @@ type TextureMap struct {
 	Scale *float32 `yaml:"scale,omitempty"`
 	// Strength scales an emission map's output, 0 or more; nil is 1.
 	Strength *float32 `yaml:"strength,omitempty"`
+	// Repeat wraps this map's texture coordinates outside [0, 1] when true and clamps them when false, so a tiling detail map and a clamped decal can share a material; nil takes the material's repeat.
+	Repeat *bool `yaml:"repeat,omitempty"`
 }
 
 // Parallax layer counts a HeightMap takes when it leaves them unset, and the most it may ask for.
@@ -289,12 +291,26 @@ type UVSettings struct {
 // IsZero reports whether u sets nothing, so a material without UV settings writes no uv block. yaml.v3's omitempty never omits arrays such as Scale and Offset by itself.
 func (u UVSettings) IsZero() bool { return u == UVSettings{} }
 
+// The toon rim's edge a material file's toon block draws when it leaves rimThreshold and rimSmoothness unset: the 1 - N·V it is centered on and its softness on each side.
+const (
+	DefaultToonRimThreshold  float32 = 0.65
+	DefaultToonRimSmoothness float32 = 0.04
+)
+
 // ToonSettings contains the optional toon shading controls.
 type ToonSettings struct {
 	// Bands is the number of lighting bands, 0 or more; 0 is unset.
 	Bands float32 `yaml:"bands,omitempty"`
 	// Rim is the rim light amount from 0 to 1.
 	Rim float32 `yaml:"rim,omitempty"`
+	// RimColor is a CSS color the rim light takes, times Rim; empty is white.
+	RimColor string `yaml:"rimColor,omitempty"`
+	// RimThreshold is the 1 - N·V the rim's edge is centered on, from 0 (the whole surface facing away from the view) to 1 (only the silhouette); nil is DefaultToonRimThreshold.
+	RimThreshold *float32 `yaml:"rimThreshold,omitempty"`
+	// RimSmoothness softens the rim's edge, in 1 - N·V on each side of RimThreshold, from 0 (hard) to 0.5; nil is DefaultToonRimSmoothness.
+	RimSmoothness *float32 `yaml:"rimSmoothness,omitempty"`
+	// Ramp is the slash-separated path, relative to the project root, of an sRGB ramp image, such as a 256x1 gradient, that each light's share is read from instead of the bands: the color of its middle row at U = clamp(N·L, 0, 1), from its left end where the light grazes or misses the surface to its right end facing the light, always clamped. A cast shadow moves the lookup to the left end (softened by smoothness) and a face shadow map's lit share takes the place of N·L, so bands, threshold, shadowColor and shadowColorKeyOnly do not apply; empty draws bands.
+	Ramp string `yaml:"ramp,omitempty"`
 	// Smoothness softens each edge between two bands, and the edge of a cast shadow, from 0 (hard steps) to 0.5 (a blend as wide as a band), measured in bands on each side of the edge.
 	Smoothness float32 `yaml:"smoothness,omitempty"`
 	// Threshold is the N·L at which the darkest band ends, from -1 up to but not including 1, the brighter bands sharing the rest of the range evenly; unset spaces every edge evenly, the first at 1/bands. 0 puts it on the terminator, where a light stops reaching the surface.
@@ -331,7 +347,23 @@ type ToonFaceShadowSettings struct {
 
 // isZero reports whether t sets nothing.
 func (t ToonSettings) isZero() bool {
-	return t.Threshold == nil && t.FaceShadow == nil && t == ToonSettings{}
+	return t.Threshold == nil && t.FaceShadow == nil && t.RimThreshold == nil && t.RimSmoothness == nil && t == ToonSettings{}
+}
+
+// EffectiveRimThreshold returns RimThreshold, DefaultToonRimThreshold when it is nil.
+func (t ToonSettings) EffectiveRimThreshold() float32 {
+	if t.RimThreshold == nil {
+		return DefaultToonRimThreshold
+	}
+	return *t.RimThreshold
+}
+
+// EffectiveRimSmoothness returns RimSmoothness, DefaultToonRimSmoothness when it is nil.
+func (t ToonSettings) EffectiveRimSmoothness() float32 {
+	if t.RimSmoothness == nil {
+		return DefaultToonRimSmoothness
+	}
+	return *t.RimSmoothness
 }
 
 // OutlineSettings controls the optional inverted-hull silhouette outline drawn around a 3D surface.
@@ -439,6 +471,10 @@ type SheenSettings struct {
 	Strength *float32 `yaml:"strength,omitempty"`
 	// Roughness is the sheen roughness from 0 to 1, from a tight rim (0) to a broad haze (1); nil is DefaultSheenRoughness.
 	Roughness *float32 `yaml:"roughness,omitempty"`
+	// ColorMap is an optional sRGB image whose RGB multiplies the sheen color, as glTF's sheenColorTexture, such as a fabric's woven pattern.
+	ColorMap *TextureMap `yaml:"colorMap,omitempty"`
+	// RoughnessMap is an optional linear image whose alpha multiplies the sheen roughness, as glTF's sheenRoughnessTexture.
+	RoughnessMap *TextureMap `yaml:"roughnessMap,omitempty"`
 }
 
 // EffectiveStrength returns Strength, 1 when it is nil.
@@ -557,10 +593,16 @@ type Material struct {
 	Clearcoat float32 `yaml:"clearcoat,omitempty"`
 	// ClearcoatRoughness is the clearcoat layer roughness from 0 to 1.
 	ClearcoatRoughness float32 `yaml:"clearcoatRoughness,omitempty"`
+	// ClearcoatMap is an optional linear image whose red channel multiplies Clearcoat, as glTF's clearcoatTexture, such as a car paint's flake or wear mask.
+	ClearcoatMap *TextureMap `yaml:"clearcoatMap,omitempty"`
+	// ClearcoatRoughnessMap is an optional linear image whose green channel multiplies ClearcoatRoughness, as glTF's clearcoatRoughnessTexture.
+	ClearcoatRoughnessMap *TextureMap `yaml:"clearcoatRoughnessMap,omitempty"`
 	// Roughness is the PBR roughness from 0 to 1; nil is 1.
 	Roughness *float32 `yaml:"roughness,omitempty"`
 	// Transmission is the fraction of light transmitted through the surface, from 0 to 1.
 	Transmission float32 `yaml:"transmission,omitempty"`
+	// TransmissionMap is an optional linear image whose red channel multiplies Transmission, as glTF's transmissionTexture.
+	TransmissionMap *TextureMap `yaml:"transmissionMap,omitempty"`
 	// IOR is the index of refraction; zero uses the renderer default (1.5), otherwise it must be at least 1.
 	IOR float32 `yaml:"ior,omitempty"`
 	// Emissive is an optional CSS color the surface gives off; empty is none.
@@ -571,7 +613,7 @@ type Material struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, clearcoatMap, clearcoatRoughnessMap, roughness, transmission, transmissionMap, ior, emissive, emissiveStrength, unlit, the maps, heightMap, displacement, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).
 	Shader string `yaml:"shader,omitempty"`
 	// Params contains typed values for Shader uniforms; it requires Shader.
 	Params ShaderParams `yaml:"params,omitempty"`
@@ -702,6 +744,7 @@ func (m *Material) Validate() error {
 			set  bool
 		}{
 			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"clearcoat", m.Clearcoat != 0}, {"clearcoatRoughness", m.ClearcoatRoughness != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"emissiveStrength", m.EmissiveStrength != nil}, {"unlit", m.Unlit},
+			{"clearcoatMap", m.ClearcoatMap != nil}, {"clearcoatRoughnessMap", m.ClearcoatRoughnessMap != nil}, {"transmissionMap", m.TransmissionMap != nil},
 			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil}, {"heightMap", m.HeightMap != nil}, {"displacement", m.Displacement != nil}, {"tintMask", m.TintMask != nil},
 			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", !m.Toon.isZero()}, {"outline", m.Outline != nil},
 			{"rim", m.Rim != nil}, {"backlight", m.Backlight != nil}, {"anisotropy", m.Anisotropy != nil}, {"sheen", m.Sheen != nil}, {"subsurface", m.Subsurface != nil},
@@ -787,6 +830,14 @@ func (m *Material) Validate() error {
 			return err
 		}
 	}
+	for _, f := range []struct {
+		field string
+		m     *TextureMap
+	}{{"clearcoatMap", m.ClearcoatMap}, {"clearcoatRoughnessMap", m.ClearcoatRoughnessMap}, {"transmissionMap", m.TransmissionMap}} {
+		if err := validateLayerMap(f.field, f.m); err != nil {
+			return err
+		}
+	}
 	if m.HeightMap != nil {
 		if err := validateHeightMap(m.HeightMap); err != nil {
 			return err
@@ -855,6 +906,12 @@ func (m *Material) Validate() error {
 			return err
 		}
 	}
+	if err := validateToonRim(&m.Toon); err != nil {
+		return err
+	}
+	if r := m.Toon.Ramp; r != "" && (!fs.ValidPath(r) || r == ".") {
+		return loaderr.Errorf("toon.ramp", "set toon.ramp to a slash-separated image path relative to the project root", "resource: material toon ramp %q is invalid", r)
+	}
 	if m.Outline != nil {
 		if err := validateOutline(m.Outline); err != nil {
 			return err
@@ -903,6 +960,12 @@ func (m *Material) Validate() error {
 			if err := checkUnit("sheen.roughness", "material sheen roughness", *m.Sheen.Roughness); err != nil {
 				return err
 			}
+		}
+		if err := validateLayerMap("sheen.colorMap", m.Sheen.ColorMap); err != nil {
+			return err
+		}
+		if err := validateLayerMap("sheen.roughnessMap", m.Sheen.RoughnessMap); err != nil {
+			return err
 		}
 	}
 	if m.Subsurface != nil {
@@ -1161,6 +1224,38 @@ func validateTintMask(t *TintMask) error {
 		if _, err := core.ParseColor(c); err != nil {
 			return loaderr.Errorf(fmt.Sprintf("tintMask.colors[%d]", i), "set each tint color to a valid CSS color such as #c03030, or #ffffff to leave its region untinted", "resource: material tintMask color %d %q: %w", i, c, err)
 		}
+	}
+	return nil
+}
+
+// validateLayerMap checks an optional map of a clearcoat, transmission or sheen layer: a valid texture path and no scale or strength, which only normal and emission maps take.
+func validateLayerMap(field string, m *TextureMap) error {
+	if m == nil {
+		return nil
+	}
+	if m.Scale != nil {
+		return loaderr.Errorf(field+".scale", "remove "+field+".scale: only normalMap takes a scale", "resource: material %s takes no scale", field)
+	}
+	if m.Strength != nil {
+		return loaderr.Errorf(field+".strength", "remove "+field+".strength: only emissiveMap takes a strength", "resource: material %s takes no strength", field)
+	}
+	return validateTextureMap(field, m)
+}
+
+// validateToonRim checks toon.rimColor, toon.rimThreshold in [0, 1] and toon.rimSmoothness in [0, 0.5].
+func validateToonRim(t *ToonSettings) error {
+	if t.RimColor != "" {
+		if _, err := core.ParseColor(t.RimColor); err != nil {
+			return loaderr.Errorf("toon.rimColor", "set toon.rimColor to a valid CSS color such as #ff4040", "resource: material toon rimColor %q: %w", t.RimColor, err)
+		}
+	}
+	if v := t.RimThreshold; v != nil {
+		if err := checkUnit("toon.rimThreshold", "material toon rimThreshold", *v); err != nil {
+			return err
+		}
+	}
+	if v := t.RimSmoothness; v != nil && (!isFinite(*v) || *v < 0 || *v > 0.5) {
+		return loaderr.Errorf("toon.rimSmoothness", "set toon.rimSmoothness to a finite number in [0, 0.5], or remove it", "resource: material toon rimSmoothness %v must be in [0, 0.5]", *v)
 	}
 	return nil
 }

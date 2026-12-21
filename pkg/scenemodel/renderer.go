@@ -1466,7 +1466,7 @@ type Renderer struct {
 	// fogUploaded is the Built.Environment.Fog last written to fogBuf, so Prepare rewrites the buffer only after a game changes the fog.
 	fogUploaded            render3d.Fog
 	envScratch             [sceneEnvUniformSize]byte
-	drawScratch            [render3d.PBRDrawUniformSize]byte
+	drawScratch            [sceneToonDrawUniformSize]byte
 	transDrawScratch       [sceneTransDrawUniformSize]byte
 	tintDrawScratch        [tintDrawUniformSize]byte
 	probeScratch           [render3d.ProbeIBLUniformSize]byte

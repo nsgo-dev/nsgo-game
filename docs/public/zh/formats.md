@@ -483,7 +483,7 @@ credit:
   source: https://kenney.nl/assets/kenney-fonts
 ```
 
-图像的 `format` 可以是 `project.TextureFormats` 中的任意格式（`rgba8`、`bc1`、`bc3`、`bc7`、`etc2`、`etc2-rgba`、`astc4x4`、`uastc`），`maxSize` 是 1 到 16384 像素的最长边（0 保持原尺寸），`targets` 把导出平台名映射到在该平台上替换图像设置的 `filter`、`format`、`maxSize`、`mipmaps` 和 `srgb`。模型可以列出 `clips`（每个源动画列一次，可以重命名，或按帧切成多个命名且互不重叠的 `slices`，并设置 `loop`）、`fps`、把 glTF 材质名映射到材质文件的 `materials`，以及 `skipNodes`。`Parse` 会拒绝未知平台或格式、超出范围的尺寸、为空或重叠的切片、重复使用的动画名，以及指向项目之外的材质路径。这些图像和模型字段目前只做记录和校验：`game assets` 与 `scenemodel` 尚不会应用它们。第 2 版为编辑器插件资源导入器新增了可选的 `plugin` 小节（`importer: "<plugin>.<id>"` 与按 key 排序的 `settings`）；第 1 版旁注文件保持不变并拒绝 `plugin`：
+图像的 `format` 可以是 `project.TextureFormats` 中的任意格式（`rgba8`、`bc1`、`bc3`、`bc7`、`etc2`、`etc2-rgba`、`astc4x4`、`uastc`），`maxSize` 是 1 到 16384 像素的最长边（0 保持原尺寸），`targets` 把导出平台名映射到在该平台上替换图像设置的 `filter`、`format`、`maxSize`、`mipmaps` 和 `srgb`。模型可以列出 `clips`（每个源动画列一次，可以重命名，或按帧切成多个命名且互不重叠的 `slices`，并设置 `loop`）、`fps`、把 glTF 材质名映射到材质文件的 `materials`，以及 `skipNodes`。`Parse` 会拒绝未知平台或格式、超出范围的尺寸、为空或重叠的切片、重复使用的动画名，以及指向项目之外的材质路径。`scenemodel` 会应用 `materials`，用对应的材质文件绘制每个被映射的 glTF 材质；其他图像和模型字段目前只做记录和校验：`game assets` 与 `scenemodel` 尚不会应用它们。第 2 版为编辑器插件资源导入器新增了可选的 `plugin` 小节（`importer: "<plugin>.<id>"` 与按 key 排序的 `settings`）；第 1 版旁注文件保持不变并拒绝 `plugin`：
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/import.v2.json
