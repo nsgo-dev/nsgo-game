@@ -154,6 +154,7 @@ func TestGenerateAllNodeTypesMatchBuildScreenRuntimeTypes(t *testing.T) {
 				{TextKey: "t1", Child: &gameui.ScreenNodeDoc{ID: "n_tab_child", Type: gameui.NodeButton, TextKey: "b1"}},
 			}},
 			{ID: "n_custom", Type: gameui.NodeCustom, Kind: "minimap", Width: 64, Height: 64},
+			{ID: "n_viewport3d", Type: gameui.NodeViewport3D, Width: 64, Height: 64},
 			{ID: "n_reconnect", Type: gameui.NodeControllerReconnect},
 		},
 	}

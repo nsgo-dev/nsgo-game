@@ -158,21 +158,25 @@ const (
 	SubViewport3DPresetTurntable
 	// SubViewport3DPresetMinimap derives an orthographic top-down camera looking along -Y onto Orbit.Target.
 	SubViewport3DPresetMinimap
+	// SubViewport3DPresetScene leaves SubViewport3DRenderConfig.Camera nil so the renderer draws from the scene's own camera (for scenemodel, SubViewport3DOptions.CameraID or the scene's active camera). Orbit, Camera, and Interaction do not move it.
+	SubViewport3DPresetScene
 )
 
-// String returns the canonical lowercase name of p ("custom", "turntable", or "minimap").
+// String returns the canonical lowercase name of p ("custom", "turntable", "minimap", or "scene").
 func (p SubViewport3DCameraPreset) String() string {
 	switch p {
 	case SubViewport3DPresetTurntable:
 		return "turntable"
 	case SubViewport3DPresetMinimap:
 		return "minimap"
+	case SubViewport3DPresetScene:
+		return "scene"
 	default:
 		return "custom"
 	}
 }
 
-// ParseSubViewport3DCameraPreset parses a screen-file camera preset name ("custom", "turntable", or "minimap").
+// ParseSubViewport3DCameraPreset parses a screen-file camera preset name ("custom", "turntable", "minimap", or "scene").
 func ParseSubViewport3DCameraPreset(s string) (SubViewport3DCameraPreset, bool) {
 	switch s {
 	case "", "custom":
@@ -181,6 +185,8 @@ func ParseSubViewport3DCameraPreset(s string) (SubViewport3DCameraPreset, bool) 
 		return SubViewport3DPresetTurntable, true
 	case "minimap":
 		return SubViewport3DPresetMinimap, true
+	case "scene":
+		return SubViewport3DPresetScene, true
 	default:
 		return SubViewport3DPresetCustom, false
 	}
@@ -190,7 +196,7 @@ func ParseSubViewport3DCameraPreset(s string) (SubViewport3DCameraPreset, bool) 
 type SubViewport3DRenderConfig struct {
 	// Width and Height are the physical render target dimensions in pixels (DPR-scaled, >= 1).
 	Width, Height int
-	// Camera is the resolved 3D camera with Projection.Aspect matched to the viewport.
+	// Camera is the resolved 3D camera with Projection.Aspect matched to the viewport, or nil under SubViewport3DPresetScene, where the renderer uses the scene's own camera.
 	Camera *scene3d.Camera
 	// TransparentBackground clears the frame to transparent black {0, 0, 0, 0} and suppresses sky rendering.
 	TransparentBackground bool
@@ -230,8 +236,7 @@ type SubViewport3DOrbit struct {
 	Yaw float32
 	// Pitch is the elevation angle in radians above the XZ plane (positive looks down from above).
 	Pitch float32
-	// Distance is the camera distance from Target in perspective modes (or altitude above Target in minimap mode).
-	// Zero defaults to 3 (or 20 in minimap preset).
+	// Distance is the camera distance from Target in perspective modes (or altitude above Target in minimap mode). Zero defaults to 3 (or 20 in minimap preset); UseMinimapPreset and a screen minimap camera without distance set it to max(20, OrthoHeight).
 	Distance float32
 	// MinDistance and MaxDistance clamp perspective Distance during zoom. Zero values use defaults (0.5 and 50).
 	MinDistance float32
@@ -550,7 +555,7 @@ type SubViewport3D struct {
 	// Camera optionally overrides the camera when Preset is SubViewport3DPresetCustom and Interaction is None.
 	// Its Projection.Aspect is automatically updated on a copy to match the laid-out viewport dimensions.
 	Camera *scene3d.Camera
-	// Preset selects custom, perspective turntable/orbit, or orthographic top-down minimap camera projection.
+	// Preset selects custom, perspective turntable/orbit, orthographic top-down minimap, or the scene's own camera.
 	Preset SubViewport3DCameraPreset
 	// Orbit configures turntable/orbit/zoom and minimap camera parameters.
 	Orbit SubViewport3DOrbit
@@ -829,8 +834,7 @@ func (v *SubViewport3D) PixelSize() (width, height int) {
 	return v.pixelW, v.pixelH
 }
 
-// UseMinimapPreset configures the viewport as an orthographic top-down 3D minimap centered on target
-// with vertical world extent orthoHeight.
+// UseMinimapPreset configures the viewport as an orthographic top-down 3D minimap centered on target with vertical world extent orthoHeight. When Orbit.Distance is unset or still the perspective default, the camera altitude becomes max(20, orthoHeight); set Orbit.Distance afterwards to choose another altitude.
 func (v *SubViewport3D) UseMinimapPreset(target math3d.Vec3, orthoHeight float32) {
 	if v == nil {
 		return
@@ -842,10 +846,19 @@ func (v *SubViewport3D) UseMinimapPreset(target math3d.Vec3, orthoHeight float32
 	} else {
 		v.Orbit.OrthoHeight = defaultSubViewportOrthoHeight
 	}
-	if !isPositiveFinite32(v.Orbit.Distance) {
-		v.Orbit.Distance = max(defaultSubViewportOrthoHeight, v.Orbit.OrthoHeight)
+	// The perspective default distance (set by NewSubViewport3D) is far too low for a top-down altitude: anything taller would sit behind the camera and be clipped.
+	if !isPositiveFinite32(v.Orbit.Distance) || v.Orbit.Distance == defaultSubViewportDistance {
+		v.Orbit.Distance = minimapAltitude(v.Orbit.OrthoHeight)
 	}
 	v.Invalidate()
+}
+
+// minimapAltitude is the default camera height above Orbit.Target for a minimap whose vertical world span is orthoHeight.
+func minimapAltitude(orthoHeight float32) float32 {
+	if !isPositiveFinite32(orthoHeight) {
+		return defaultSubViewportOrthoHeight
+	}
+	return max(defaultSubViewportOrthoHeight, orthoHeight)
 }
 
 // ResetOrbit restores Orbit to its initial pose captured before the first interactive drag/zoom
@@ -863,7 +876,12 @@ func (v *SubViewport3D) ResetOrbit() {
 	v.notifyCameraChanged()
 }
 
-// EffectiveCamera returns the active scene3d.Camera with its aspect ratio adjusted to aspect (width/height).
+// movesCamera reports whether built-in pointer, wheel, and gamepad controls drive v's camera: Interaction is set and the renderer is not drawing from the scene's own camera.
+func (v *SubViewport3D) movesCamera() bool {
+	return v.Interaction != SubViewport3DInteractionNone && v.Preset != SubViewport3DPresetScene
+}
+
+// EffectiveCamera returns the active scene3d.Camera with its aspect ratio adjusted to aspect (width/height). Under SubViewport3DPresetScene the renderer draws from the scene's camera instead and EffectiveCamera returns the Orbit-derived perspective camera.
 func (v *SubViewport3D) EffectiveCamera(aspect float32) *scene3d.Camera {
 	if !isPositiveFinite32(aspect) {
 		aspect = 1
@@ -990,10 +1008,14 @@ func (v *SubViewport3D) renderConfig(pw, ph int, aspect float32) SubViewport3DRe
 	if !v.TransparentBackground && visibleColor(v.Background) {
 		clearCol = v.Background
 	}
+	var cam *scene3d.Camera
+	if v.Preset != SubViewport3DPresetScene {
+		cam = v.EffectiveCamera(aspect)
+	}
 	return SubViewport3DRenderConfig{
 		Width:                 pw,
 		Height:                ph,
-		Camera:                v.EffectiveCamera(aspect),
+		Camera:                cam,
 		TransparentBackground: v.TransparentBackground,
 		ClearColor:            clearCol,
 		MSAA:                  v.effectiveMSAA(),
@@ -1221,7 +1243,7 @@ func (v *SubViewport3D) OnPointer(ev PointerEvent) bool {
 		v.dragging = false
 		return true
 	}
-	if v.Hidden || v.Disabled || v.Interaction == SubViewport3DInteractionNone {
+	if v.Hidden || v.Disabled || !v.movesCamera() {
 		v.dragging = false
 		return false
 	}
@@ -1259,7 +1281,7 @@ func (v *SubViewport3D) OnPointer(ev PointerEvent) bool {
 // OnWheel zooms the sub-viewport camera when Interaction is enabled and DisableZoom is false.
 // Returns true when consumed so the wheel event does not leak to outer Scroll or ScrollList containers.
 func (v *SubViewport3D) OnWheel(ev core.WheelEvent) bool {
-	if v == nil || v.Hidden || v.Disabled || v.Interaction == SubViewport3DInteractionNone || v.DisableZoom {
+	if v == nil || v.Hidden || v.Disabled || !v.movesCamera() || v.DisableZoom {
 		return false
 	}
 	dy := float32(ev.Delta.Y)
@@ -1283,7 +1305,7 @@ func (v *SubViewport3D) OnWheel(ev core.WheelEvent) bool {
 // OnNav handles gamepad and keyboard navigation actions while this SubViewport3D holds focus.
 // Returning true consumes the action inside the viewport instead of leaking focus or tab switches to outer widgets.
 func (v *SubViewport3D) OnNav(action NavAction) bool {
-	if v == nil || v.Hidden || v.Disabled || v.Interaction == SubViewport3DInteractionNone {
+	if v == nil || v.Hidden || v.Disabled || !v.movesCamera() {
 		return false
 	}
 	yawStep := v.Orbit.GamepadYawStep
@@ -1364,7 +1386,7 @@ func (v *SubViewport3D) OnNav(action NavAction) bool {
 // HandleGamepadAxes applies continuous analog stick orbit (rx, ry in [-1, 1]) and trigger zoom
 // (zoom in [-1, 1], positive zooms in) scaled by dt. Returns true if the camera changed.
 func (v *SubViewport3D) HandleGamepadAxes(rx, ry, zoom float32, dt time.Duration) bool {
-	if v == nil || v.Hidden || v.Disabled || v.Interaction == SubViewport3DInteractionNone || dt <= 0 {
+	if v == nil || v.Hidden || v.Disabled || !v.movesCamera() || dt <= 0 {
 		return false
 	}
 	sec := float32(dt.Seconds())
@@ -2116,6 +2138,9 @@ func (r *Root) appendSubViewports3DForLayer(dst []SubViewport3DRegion, layers *L
 	if r == nil || r.Child == nil || r.Child.spec().Hidden {
 		return dst
 	}
+	if r.subViewports3DCovered(layers, layer) {
+		return dst
+	}
 	mat := identityAff2D()
 	var clip core.Bounds
 	hasClip := false
@@ -2312,6 +2337,44 @@ func (r *Root) collectWidgetSubViewports3D(
 	return dst
 }
 
+// subViewports3DCovered reports whether canvas content paints over r's whole area: an open popup menu or on-screen keyboard on r, or a modal, dimmed, backdrop-blurred, or popup-menu layer above r's layer. Native gpu.View surfaces sit above the canvas, so a covered root's viewports leave the overlay (GPU mode shows Background, Auto falls back to software) instead of hiding that content.
+func (r *Root) subViewports3DCovered(layers *Layers, layer *Layer) bool {
+	if r.popupOpen() || r.oskOpen() {
+		return true
+	}
+	if layers == nil {
+		layers = r.layers
+	}
+	if layers == nil {
+		return false
+	}
+	if layer == nil {
+		for _, cur := range layers.stack {
+			if cur != nil && cur.root == r {
+				layer = cur
+				break
+			}
+		}
+		if layer == nil {
+			return false
+		}
+	}
+	above := false
+	for _, cur := range layers.stack {
+		if cur == layer {
+			above = true
+			continue
+		}
+		if !above || cur == nil || cur.closed || cur.tooltipLayer {
+			continue
+		}
+		if cur.opts.Modal || cur.popupMenu != nil || visibleColor(cur.opts.Dim) || cur.opts.Backdrop.Active() {
+			return true
+		}
+	}
+	return false
+}
+
 func (l *Layers) subViewport3DIDForWidget(layer *Layer, w Widget) string {
 	if l.subViewportWidgetIDs == nil {
 		l.subViewportWidgetIDs = make(map[layerWidgetKey]string)
@@ -2362,7 +2425,7 @@ func (l *Layers) AppendSubViewports3D(dst []SubViewport3DRegion) []SubViewport3D
 
 func isInteractiveSubViewport3D(w Widget) bool {
 	vp, ok := w.(*SubViewport3D)
-	return ok && !vp.Hidden && !vp.Disabled && vp.Interaction != SubViewport3DInteractionNone
+	return ok && !vp.Hidden && !vp.Disabled && vp.movesCamera()
 }
 
 func parseSubViewport3DMSAA(n int) bool {

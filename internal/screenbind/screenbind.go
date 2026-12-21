@@ -480,6 +480,8 @@ func widgetGoType(t gameui.ScreenNodeType) (string, bool) {
 		return "*gameui.Tabs", true
 	case gameui.NodeCustom:
 		return "*gameui.Custom", true
+	case gameui.NodeViewport3D:
+		return "*gameui.SubViewport3D", true
 	default:
 		return "", false
 	}

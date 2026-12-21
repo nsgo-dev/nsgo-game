@@ -1480,6 +1480,9 @@ const SubViewport3DPresetCustom = gamewidget.SubViewport3DPresetCustom
 // SubViewport3DPresetMinimap is [gamewidget.SubViewport3DPresetMinimap].
 const SubViewport3DPresetMinimap = gamewidget.SubViewport3DPresetMinimap
 
+// SubViewport3DPresetScene is [gamewidget.SubViewport3DPresetScene].
+const SubViewport3DPresetScene = gamewidget.SubViewport3DPresetScene
+
 // SubViewport3DPresetTurntable is [gamewidget.SubViewport3DPresetTurntable].
 const SubViewport3DPresetTurntable = gamewidget.SubViewport3DPresetTurntable
 

@@ -798,7 +798,8 @@ nodes:
 		v2VP.Preset != gamewidget.SubViewport3DPresetMinimap ||
 		!v2VP.TransparentBackground ||
 		v2VP.MSAA != 4 ||
-		v2VP.Orbit.OrthoHeight != 24 {
+		v2VP.Orbit.OrthoHeight != 24 ||
+		v2VP.Orbit.Distance != 24 {
 		t.Fatalf("v2 override SubViewport3D mismatch: %+v", v2VP)
 	}
 
@@ -1362,4 +1363,140 @@ func TestSubViewport3DPitchBoundsAndUpdateOverflow(t *testing.T) {
 	if stub.callCount() != 2 {
 		t.Fatalf("huge dt RefreshRate redraw calls = %d, want 2", stub.callCount())
 	}
+}
+
+func TestSubViewport3DMinimapPresetAltitudeClearsTallGeometry(t *testing.T) {
+	vp := gamewidget.NewSubViewport3D(nil)
+	vp.UseMinimapPreset(math3d.Vec3{}, 64)
+	if cam := vp.EffectiveCamera(1); !almostEq32(cam.Pos.Y, 64, 1e-3) {
+		t.Fatalf("minimap altitude after NewSubViewport3D = %v, want max(20, orthoHeight) = 64", cam.Pos.Y)
+	}
+
+	small := gamewidget.NewSubViewport3D(nil)
+	small.UseMinimapPreset(math3d.Vec3{Y: 5}, 8)
+	if cam := small.EffectiveCamera(1); !almostEq32(cam.Pos.Y, 25, 1e-3) {
+		t.Fatalf("minimap altitude for orthoHeight 8 = %v, want target.Y + 20 = 25", cam.Pos.Y)
+	}
+
+	// An altitude chosen before the preset is kept.
+	chosen := gamewidget.NewSubViewport3D(nil)
+	chosen.Orbit.Distance = 120
+	chosen.UseMinimapPreset(math3d.Vec3{}, 40)
+	if chosen.Orbit.Distance != 120 {
+		t.Fatalf("UseMinimapPreset replaced an explicit altitude: %v", chosen.Orbit.Distance)
+	}
+
+	doc, err := gamewidget.ParseScreen([]byte("version: 1\ndesignWidth: 320\ndesignHeight: 180\nnodes:\n  - id: map\n    type: viewport3d\n    width: 100\n    height: 100\n    camera:\n      preset: minimap\n"))
+	if err != nil {
+		t.Fatalf("ParseScreen: %v", err)
+	}
+	built, err := gamewidget.BuildScreen(doc, gamewidget.ScreenBuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildScreen: %v", err)
+	}
+	if d := built.Widget("map").(*gamewidget.SubViewport3D).Orbit.Distance; d != 20 {
+		t.Fatalf("screen minimap without distance has altitude %v, want 20", d)
+	}
+}
+
+func TestSubViewport3DScenePresetUsesRendererCamera(t *testing.T) {
+	stub := &stubViewport3DRenderer{}
+	vp := gamewidget.NewSubViewport3D(stub)
+	vp.Width = 64
+	vp.Height = 64
+	vp.Mode = gamewidget.SubViewport3DSoftware
+	vp.Preset = gamewidget.SubViewport3DPresetScene
+	vp.Interaction = gamewidget.SubViewport3DInteractionOrbit
+
+	root := gamewidget.NewRoot(vp)
+	root.Draw(core.NewDrawing(nil), core.Bounds{Size: core.Size{Width: 64, Height: 64}})
+	if stub.callCount() != 1 {
+		t.Fatalf("render calls = %d, want 1", stub.callCount())
+	}
+	if cam := stub.config().Camera; cam != nil {
+		t.Fatalf("scene preset passed camera %+v, want nil so the renderer uses the scene camera", cam)
+	}
+	if vp.OnWheel(core.WheelEvent{Delta: core.Point{Y: -120}}) {
+		t.Fatal("scene preset should not consume wheel zoom")
+	}
+
+	doc, err := gamewidget.ParseScreen([]byte("version: 1\ndesignWidth: 320\ndesignHeight: 180\nnodes:\n  - id: hero\n    type: viewport3d\n    width: 100\n    height: 100\n    camera:\n      preset: scene\n"))
+	if err != nil {
+		t.Fatalf("ParseScreen preset scene: %v", err)
+	}
+	enc, err := gamewidget.EncodeScreen(doc)
+	if err != nil {
+		t.Fatalf("EncodeScreen: %v", err)
+	}
+	if !strings.Contains(string(enc), "preset: scene") {
+		t.Fatalf("preset scene did not round-trip:\n%s", enc)
+	}
+	built, err := gamewidget.BuildScreen(doc, gamewidget.ScreenBuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildScreen: %v", err)
+	}
+	if p := built.Widget("hero").(*gamewidget.SubViewport3D).Preset; p != gamewidget.SubViewport3DPresetScene {
+		t.Fatalf("built preset = %v, want scene", p)
+	}
+}
+
+func TestSubViewport3DGPUSurfaceLeavesOverlayWhenCovered(t *testing.T) {
+	t.Run("root on-screen keyboard", func(t *testing.T) {
+		gpuStub := &stubGPUViewport3DRenderer{}
+		vp := gamewidget.NewSubViewport3D(gpuStub)
+		vp.Width = 100
+		vp.Height = 60
+		field := &gamewidget.TextField{Width: 100, Height: 30}
+		root := gamewidget.NewRoot(&gamewidget.VBox{Children: []gamewidget.Widget{vp, field}})
+		root.SubViewport3DOverlay = gamewidget.NewSubViewport3DOverlay(nil)
+		bounds := core.Bounds{Size: core.Size{Width: 320, Height: 240}}
+		root.Layout(bounds)
+
+		root.Draw(core.NewDrawing(nil), bounds)
+		if n := len(root.SubViewport3DRegions()); n != 1 {
+			t.Fatalf("regions before keyboard = %d, want 1", n)
+		}
+		if gpuStub.callCount() != 0 {
+			t.Fatalf("Auto viewport rendered in software while its GPU surface was free: %d", gpuStub.callCount())
+		}
+
+		root.OpenOnScreenKeyboard(field)
+		if n := len(root.SubViewport3DRegions()); n != 0 {
+			t.Fatalf("regions with on-screen keyboard open = %d, want 0", n)
+		}
+		root.Draw(core.NewDrawing(nil), bounds)
+		if gpuStub.callCount() != 1 {
+			t.Fatalf("covered Auto viewport software renders = %d, want 1", gpuStub.callCount())
+		}
+
+		root.OnScreenKeyboard.Close(false)
+		if n := len(root.SubViewport3DRegions()); n != 1 {
+			t.Fatalf("regions after keyboard closed = %d, want 1", n)
+		}
+	})
+
+	t.Run("layers", func(t *testing.T) {
+		vp := gamewidget.NewSubViewport3D(&stubGPUViewport3DRenderer{})
+		vp.Width = 100
+		vp.Height = 60
+		layers := gamewidget.NewLayers(gamewidget.NewRoot(vp))
+		layers.Layout(core.Bounds{Size: core.Size{Width: 320, Height: 240}})
+		if n := len(layers.SubViewport3DRegions()); n != 1 {
+			t.Fatalf("base regions = %d, want 1", n)
+		}
+
+		layers.Push(gamewidget.NewRoot(&gamewidget.Label{Text: "HUD", Width: 60, Height: 20}), gamewidget.LayerOptions{})
+		if n := len(layers.SubViewport3DRegions()); n != 1 {
+			t.Fatalf("regions under a plain HUD layer = %d, want 1", n)
+		}
+
+		layers.Push(gamewidget.NewRoot(&gamewidget.Label{Text: "Paused", Width: 60, Height: 20}), gamewidget.LayerOptions{Modal: true})
+		if n := len(layers.SubViewport3DRegions()); n != 0 {
+			t.Fatalf("regions under a modal layer = %d, want 0", n)
+		}
+		layers.Pop()
+		if n := len(layers.SubViewport3DRegions()); n != 1 {
+			t.Fatalf("regions after popping the modal layer = %d, want 1", n)
+		}
+	})
 }

@@ -336,6 +336,9 @@ func (r *Root) Draw(d *core.Drawing, bounds core.Bounds) {
 		th.nativeSubViewport3D = r.SubViewport3DOverlay != nil && !r.SubViewport3DOverlay.Disabled
 		th.backdropFallback = r.BackdropFallback
 	}
+	if th.nativeSubViewport3D && r.subViewports3DCovered(nil, nil) {
+		th.nativeSubViewport3D = false
+	}
 	th.backdropRoot = r
 	shiftY := float32(r.KeyboardOffset())
 	if r.Viewport != nil {
