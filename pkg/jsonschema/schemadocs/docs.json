@@ -16451,6 +16451,7 @@
 		"builtinHandlerFunc": "builtinHandlerFunc executes a built-in scene.* or game handler and reports any runtime error.",
 		"canonicalJointAxisList": "canonicalJointAxisList marshals []JointAxisDoc with deterministic key order so load/save round-trips produce identical bytes.",
 		"canonicalSmartSlotList": "canonicalSmartSlotList marshals []SmartSlotDoc with deterministic key order, flow [x, y] offsets, and sorted parameter keys so load/save round-trips produce identical bytes.",
+		"collisionIgnoreBinding3D": "collisionIgnoreBinding3D records one collisionIgnore3d component registered in a PhysicsScene, so the pair can be ignored again when either body is removed and re-added at runtime.",
 		"dataLayerBlueprint": "dataLayerBlueprint records a scene object managed by BuiltScene's standalone data-layer lifecycle (when not owned by a Streamer cell), so unloading and reloading a data layer preserves its original layer, parent, and source doc.",
 		"dataLayerBlueprint.path": "path is the document path of doc in the scene Build was given, such as [\"layers\", \"1\", \"objects\", \"0\"], so a failure to build it later carries a *FieldError.",
 		"fileResolverFS": "fileResolverFS adapts a sceneformat.FileResolver to an fs.FS so gltf.LoadFS and world3d.LoadTerrainFS can read project files through project.Resolver or FSAssets.",

@@ -41,6 +41,8 @@ const (
 	Trigger3DComponentName = "trigger3d"
 	// Joint3DComponentName is the built-in 3D physics joint component (hinge, ball, slider, fixed, distance, swingTwist, sixDof, gear, rackAndPinion, pulley, or path).
 	Joint3DComponentName = "joint3d"
+	// CollisionIgnore3DComponentName is the built-in component that turns off collision between two 3D bodies.
+	CollisionIgnore3DComponentName = "collisionIgnore3d"
 	// Ragdoll3DComponentName is the built-in 3D ragdoll root component placed on the root bone of a 3D object hierarchy.
 	Ragdoll3DComponentName = "ragdoll3d"
 	// RagdollBone3DComponentName is the built-in 3D ragdoll per-bone override and subtree exclusion component.
@@ -75,6 +77,7 @@ func PhysicsComponentNames() []string {
 		Collider3DComponentName,
 		Trigger3DComponentName,
 		Joint3DComponentName,
+		CollisionIgnore3DComponentName,
 		Cloth3DComponentName,
 		Ragdoll3DComponentName,
 		RagdollBone3DComponentName,
@@ -86,7 +89,7 @@ func IsPhysicsComponent(name string) bool {
 	switch name {
 	case Body2DComponentName, Collider2DComponentName, Trigger2DComponentName, Joint2DComponentName,
 		Body3DComponentName, Collider3DComponentName, Trigger3DComponentName,
-		Joint3DComponentName, Cloth3DComponentName,
+		Joint3DComponentName, CollisionIgnore3DComponentName, Cloth3DComponentName,
 		Ragdoll3DComponentName, RagdollBone3DComponentName:
 		return true
 	default:
@@ -522,7 +525,7 @@ func RagdollBone3DComponent() ComponentType {
 	}
 }
 
-// RegisterPhysicsComponents registers all built-in 2D and 3D physics component types (including joint2d, joint3d, cloth3d, ragdoll3d and ragdollBone3d) on reg.
+// RegisterPhysicsComponents registers all built-in 2D and 3D physics component types (including joint2d, joint3d, collisionIgnore3d, cloth3d, ragdoll3d and ragdollBone3d) on reg.
 func RegisterPhysicsComponents(reg *ComponentRegistry) error {
 	for _, ct := range []ComponentType{
 		Body2DComponent(),
@@ -533,6 +536,7 @@ func RegisterPhysicsComponents(reg *ComponentRegistry) error {
 		Collider3DComponent(),
 		Trigger3DComponent(),
 		Joint3DComponent(),
+		CollisionIgnore3DComponent(),
 		Cloth3DComponent(),
 		Ragdoll3DComponent(),
 		RagdollBone3DComponent(),
@@ -1031,6 +1035,7 @@ type PhysicsScene struct {
 	bindings3D    []*physicsBinding3D
 	joints2D      []*physicsJointBinding2D
 	joints3D      []*physicsJointBinding3D
+	ignores3D     []collisionIgnoreBinding3D
 	bodyID3D      map[int]string
 	jointID2D     map[physics.Joint]string
 	jointID3D     map[physics3d.Joint3D]string
@@ -1059,7 +1064,7 @@ func (ps *PhysicsScene) TriggerEvents() []PhysicsTriggerEvent {
 }
 
 // BuildPhysics constructs 2D and 3D physics worlds from scene's built-in physics components
-// (body2d, collider2d, trigger2d, joint2d, body3d, collider3d, trigger3d, joint3d).
+// (body2d, collider2d, trigger2d, joint2d, body3d, collider3d, trigger3d, joint3d, collisionIgnore3d).
 // settings may be nil (using default gravity, default solver iterations, and no named layers).
 // resolver may be nil unless a body component specifies a shared .physics.yaml material path.
 func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetResolver) (*PhysicsScene, error) {
@@ -1121,6 +1126,7 @@ func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetRe
 
 	var pendingJoints2D []*BuiltObject
 	var pendingJoints []pendingJoint3D
+	var pendingIgnores []*BuiltObject
 	var walk func(objs []*BuiltObject, parentWorld3D math3d.Transform) error
 	walk = func(objs []*BuiltObject, parentWorld3D math3d.Transform) error {
 		for _, bo := range objs {
@@ -1139,6 +1145,9 @@ func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetRe
 			}
 			if _, hasJoint := bo.Doc.Components[Joint3DComponentName]; hasJoint {
 				pendingJoints = append(pendingJoints, pendingJoint3D{bo: bo, world3D: world3D})
+			}
+			if _, hasIgnore := bo.Doc.Components[CollisionIgnore3DComponentName]; hasIgnore {
+				pendingIgnores = append(pendingIgnores, bo)
 			}
 			if len(bo.Children) > 0 {
 				if err := walk(bo.Children, world3D); err != nil {
@@ -1162,6 +1171,11 @@ func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetRe
 	}
 	for _, pj := range pendingJoints {
 		if err := ps.registerJoint3D(pj.bo, pj.world3D); err != nil {
+			return nil, err
+		}
+	}
+	for _, bo := range pendingIgnores {
+		if err := ps.registerCollisionIgnore3D(bo); err != nil {
 			return nil, err
 		}
 	}
@@ -2808,6 +2822,7 @@ func (ps *PhysicsScene) removeObject3D(objectID string) {
 		return
 	}
 	ps.removeJointsForObject3D(objectID)
+	ps.removeCollisionIgnoresForObject3D(objectID)
 	kept := ps.bindings3D[:0]
 	for _, b3 := range ps.bindings3D {
 		if b3.bo == nil || b3.bo.ID != objectID {
@@ -2893,6 +2908,7 @@ func (ps *PhysicsScene) addSubtree(root *BuiltObject, parentWorld3D math3d.Trans
 	var added []string
 	var pendingJoints2D []*BuiltObject
 	var pendingJoints []pendingJoint3D
+	var pendingIgnores []*BuiltObject
 	var walk func(bo *BuiltObject, pw3D math3d.Transform) error
 	walk = func(bo *BuiltObject, pw3D math3d.Transform) error {
 		if bo == nil || bo.Doc == nil {
@@ -2911,6 +2927,9 @@ func (ps *PhysicsScene) addSubtree(root *BuiltObject, parentWorld3D math3d.Trans
 		}
 		if _, hasJoint := bo.Doc.Components[Joint3DComponentName]; hasJoint {
 			pendingJoints = append(pendingJoints, pendingJoint3D{bo: bo, world3D: world3D})
+		}
+		if _, hasIgnore := bo.Doc.Components[CollisionIgnore3DComponentName]; hasIgnore {
+			pendingIgnores = append(pendingIgnores, bo)
 		}
 		for _, child := range bo.Children {
 			if err := walk(child, world3D); err != nil {
@@ -2941,6 +2960,12 @@ func (ps *PhysicsScene) addSubtree(root *BuiltObject, parentWorld3D math3d.Trans
 			return err
 		}
 	}
+	for _, bo := range pendingIgnores {
+		if err := ps.registerCollisionIgnore3D(bo); err != nil {
+			rollback()
+			return err
+		}
+	}
 	for _, id := range added {
 		if ps.RigidBodies2D[id] != nil {
 			if err := ps.rebuildDetachedJoints2D(id); err != nil {
@@ -2953,6 +2978,7 @@ func (ps *PhysicsScene) addSubtree(root *BuiltObject, parentWorld3D math3d.Trans
 				rollback()
 				return err
 			}
+			ps.reapplyCollisionIgnores3D(id)
 		}
 	}
 	return nil
@@ -3016,12 +3042,20 @@ func (ps *PhysicsScene) addSingleObject(bo *BuiltObject, parentWorld3D math3d.Tr
 			return err
 		}
 	}
+	if _, hasIgnore := bo.Doc.Components[CollisionIgnore3DComponentName]; hasIgnore {
+		if err := ps.registerSingleCollisionIgnore3D(bo); err != nil {
+			ps.removeObject2D(bo.ID)
+			ps.removeObject3D(bo.ID)
+			return err
+		}
+	}
 	if ps.Bodies3D[bo.ID] != nil {
 		if err := ps.rebuildDetachedJoints3D(bo.ID); err != nil {
 			ps.removeObject2D(bo.ID)
 			ps.removeObject3D(bo.ID)
 			return err
 		}
+		ps.reapplyCollisionIgnores3D(bo.ID)
 	}
 	return nil
 }

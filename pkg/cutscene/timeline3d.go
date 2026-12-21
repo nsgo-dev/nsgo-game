@@ -148,7 +148,8 @@ func objectHas3DFeatures(o *sceneformat.ObjectDoc) bool {
 		o.Components[sceneformat.Body3DComponentName] != nil ||
 		o.Components[sceneformat.Collider3DComponentName] != nil ||
 		o.Components[sceneformat.Trigger3DComponentName] != nil ||
-		o.Components[sceneformat.Joint3DComponentName] != nil
+		o.Components[sceneformat.Joint3DComponentName] != nil ||
+		o.Components[sceneformat.CollisionIgnore3DComponentName] != nil
 }
 
 // path3DCurve adapts a sceneformat.Path3DDoc transformed into world space to arc-length parameterized Bezier evaluation.

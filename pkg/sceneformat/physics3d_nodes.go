@@ -62,7 +62,7 @@ type Physics3DHitbox struct {
 	Body *physics3d.Body
 }
 
-// BuildPhysics3D constructs a physics3d.World directly from the body3d, collider3d, trigger3d, and joint3d components of nodes, using each node's WorldTransform without requiring a 2D BuiltScene.
+// BuildPhysics3D constructs a physics3d.World directly from the body3d, collider3d, trigger3d, joint3d, and collisionIgnore3d components of nodes, using each node's WorldTransform without requiring a 2D BuiltScene.
 // Each node in nodes.Objects is expected to store its *ObjectDoc in Node.UserData, as BuildNodes3D sets it.
 // When objectOrder is non-empty, objects are visited in that order; otherwise BuildPhysics3D walks nodes.Layers in sorted layer-name order (depth-first through node children) followed by any remaining nodes.Objects in sorted ID order.
 // Collider nodes under a skin joint of an object's model become Hitboxes instead of joining the object's body.
@@ -111,6 +111,7 @@ func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSetti
 		world3D math3d.Transform
 	}
 	var pendingJoints []pendingNodeJoint3D
+	var pendingIgnores []*ObjectDoc
 
 	for _, id := range order {
 		node := nodes.Objects[id]
@@ -149,6 +150,9 @@ func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSetti
 		if _, hasJoint := o.Components[Joint3DComponentName]; hasJoint {
 			pendingJoints = append(pendingJoints, pendingNodeJoint3D{doc: o, world3D: world3D})
 		}
+		if _, hasIgnore := o.Components[CollisionIgnore3DComponentName]; hasIgnore {
+			pendingIgnores = append(pendingIgnores, o)
+		}
 	}
 
 	for _, pj := range pendingJoints {
@@ -161,6 +165,13 @@ func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSetti
 			out.Joints[pj.doc.ID] = j
 			out.JointOrder = append(out.JointOrder, pj.doc.ID)
 		}
+	}
+	for _, o := range pendingIgnores {
+		bodyAID, bodyBID, err := resolveCollisionIgnore3DBodies(out.Bodies, o.ID, o.Components[CollisionIgnore3DComponentName])
+		if err != nil {
+			return nil, err
+		}
+		w3.IgnoreCollision(out.Bodies[bodyAID], out.Bodies[bodyBID])
 	}
 
 	return out, nil
