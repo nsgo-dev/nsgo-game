@@ -27,11 +27,13 @@ const (
 	DependencySound     = "sound"
 	DependencySkeleton  = "skeleton"
 	DependencyScript    = "script"
+	// DependencyChunks is the directory a streamed tilemap (TilemapDoc.Chunks) reads its chunk files from, one folder per tile layer, which a game streams in as it runs rather than loading up front.
+	DependencyChunks = "chunks"
 )
 
 // Dependency is one resource a scene depends on, directly or through scenes it instances or inherits.
 type Dependency struct {
-	// Kind identifies the dependency kind: "atlas", "image", "tilemap", "tileset", "material", "particles", "scene", "model", "sound", "skeleton", or "script".
+	// Kind identifies the dependency kind: "atlas", "image", "tilemap", "tileset", "chunks", "material", "particles", "scene", "model", "sound", "skeleton", or "script".
 	Kind string `json:"kind"`
 	// Path is the slash-separated path relative to the project root, or for an atlas, the atlas name written in the scene.
 	Path string `json:"path"`
@@ -259,6 +261,9 @@ func collectTilemapDeps(
 		return nil
 	}
 
+	if tm.IsStreamed() {
+		add(DependencyChunks, tm.Chunks.Dir)
+	}
 	if tm.HasTilesetFile() {
 		add(DependencyTileset, tm.TilesetFile)
 		if !hasFiles || readTilesets[tm.TilesetFile] {

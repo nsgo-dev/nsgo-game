@@ -157,13 +157,18 @@ func NewDirChunkStore(dir string, format ChunkFormat) *DirChunkStore {
 	return &DirChunkStore{Dir: dir, Format: format}
 }
 
-// Path returns the file path for coord inside s.Dir.
-func (s *DirChunkStore) Path(coord ChunkCoord) string {
+// ChunkFileName returns the name DirChunkStore gives coord's chunk file in format: "chunk_<x>_<y>.yaml", or ".json" for ChunkFormatJSON.
+func ChunkFileName(coord ChunkCoord, format ChunkFormat) string {
 	ext := ".yaml"
-	if s.Format == ChunkFormatJSON {
+	if format == ChunkFormatJSON {
 		ext = ".json"
 	}
-	return filepath.Join(s.Dir, fmt.Sprintf("chunk_%d_%d%s", coord.X, coord.Y, ext))
+	return fmt.Sprintf("chunk_%d_%d%s", coord.X, coord.Y, ext)
+}
+
+// Path returns the file path for coord inside s.Dir.
+func (s *DirChunkStore) Path(coord ChunkCoord) string {
+	return filepath.Join(s.Dir, ChunkFileName(coord, s.Format))
 }
 
 // LoadChunk reads coord's file from s.Dir, returning found=false if the file does not exist.
@@ -258,13 +263,35 @@ type ChunkStream struct {
 
 // NewChunkStream constructs a ChunkStream from cfg.
 func NewChunkStream(cfg ChunkStreamConfig) *ChunkStream {
-	if cfg.LoadRadius < 0 {
-		cfg.LoadRadius = 0
-	}
-	if cfg.UnloadRadius < cfg.LoadRadius {
-		cfg.UnloadRadius = cfg.LoadRadius + 1
-	}
+	cfg.LoadRadius, cfg.UnloadRadius = chunkStreamRadii(cfg.LoadRadius, cfg.UnloadRadius)
 	return &ChunkStream{cfg: cfg}
+}
+
+// chunkStreamRadii clamps a negative load radius to 0 and an unload radius smaller than it to load + 1.
+func chunkStreamRadii(load, unload int) (int, int) {
+	if load < 0 {
+		load = 0
+	}
+	if unload < load {
+		unload = load + 1
+	}
+	return load, unload
+}
+
+// SetRadius changes the stream's LoadRadius and UnloadRadius for the next Update, normalized as NewChunkStream normalizes them, such as when the view the stream follows zooms out.
+func (s *ChunkStream) SetRadius(loadRadius, unloadRadius int) {
+	if s == nil {
+		return
+	}
+	s.cfg.LoadRadius, s.cfg.UnloadRadius = chunkStreamRadii(loadRadius, unloadRadius)
+}
+
+// Radius returns the stream's current LoadRadius and UnloadRadius.
+func (s *ChunkStream) Radius() (loadRadius, unloadRadius int) {
+	if s == nil {
+		return 0, 0
+	}
+	return s.cfg.LoadRadius, s.cfg.UnloadRadius
 }
 
 func (s *ChunkStream) layer() (*TileLayer, *chunkGrid, bool) {

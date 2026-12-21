@@ -7813,8 +7813,44 @@
       },
       "additionalProperties": false
     },
+    "TilemapChunksDoc": {
+      "description": "TilemapChunksDoc names the chunk files a streamed layered grid (TilemapDoc.Chunks) reads its tiles from. Each tile layer reads the folder named after it inside Dir, which holds one tilemap chunk document (tilemap.ChunkDoc, as tilemap.DirChunkStore and tilemap.EncodeChunkYAML write it) per chunk, named chunk_<x>_<y>.yaml (or .json) after its chunk coordinates. A chunk's tiles are GIDs whose tileset starts at GID 1: 0 is empty, and local tile n of TilesetFile is n + 1 with tilemap's flip bits. A chunk with no file is empty. The tileset's flags and collision shapes stream with the tiles; the scene's objects, lights and navigation regions stay in the scene and are not streamed.",
+      "type": "object",
+      "properties": {
+        "dir": {
+          "description": "Dir is the slash-separated path from the project root of the directory holding one folder of chunk files per tile layer, named after the layer.",
+          "type": "string",
+          "minLength": 1
+        },
+        "size": {
+          "description": "Size is every chunk's edge length in tiles, a power of two from 2 to 256 that each chunk file's size must equal.",
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 256
+        },
+        "format": {
+          "description": "Format is the chunk files' encoding: \"yaml\" (the default) or \"json\".",
+          "type": "string",
+          "enum": [
+            "yaml",
+            "json"
+          ]
+        },
+        "radius": {
+          "description": "Radius is how many chunks beyond those the view covers stay loaded on each side of it, up to MaxChunkRadius, so tiles are in memory before they scroll into view; 0 loads only the chunks the view covers. A chunk unloads once it is more than one chunk beyond that.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 32
+        }
+      },
+      "required": [
+        "dir",
+        "size"
+      ],
+      "additionalProperties": false
+    },
     "TilemapDoc": {
-      "description": "TilemapDoc describes a tilemap in one of three modes: a reference to a named top-level tilemap (Ref), an external Tiled or LDtk map (Source), or an inline grid. An inline grid is either a single grid of atlas frame numbers (Tileset and Data) or, in version 2, a layered grid that places the tiles of a YAML tileset (TilesetFile and TileLayers).",
+      "description": "TilemapDoc describes a tilemap in one of three modes: a reference to a named top-level tilemap (Ref), an external Tiled or LDtk map (Source), or an inline grid. An inline grid is either a single grid of atlas frame numbers (Tileset and Data) or, in version 2, a layered grid that places the tiles of a YAML tileset (TilesetFile and TileLayers), holding them in its layers' rows or streaming them from chunk files (Chunks).",
       "type": "object",
       "properties": {
         "ref": {
@@ -7881,6 +7917,14 @@
             "minimum": -9223372036854776000,
             "maximum": 9223372036854776000
           }
+        },
+        "chunks": {
+          "description": "Chunks makes a layered grid stream its tiles from chunk files instead of holding them in its tile layers' rows, for a map too large to load at once. Such a grid is unbounded: it leaves Width, Height and every tile layer's Rows empty. Version 2.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TilemapChunksDoc"
+            }
+          ]
         },
         "tileLayers": {
           "description": "TileLayers are a layered grid's tile layers, drawn in order, each Width by Height cells, at most MaxTileLayers of them. Version 2.",

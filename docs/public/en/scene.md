@@ -167,7 +167,7 @@ mgr.SwitchWhenLoaded(levelGroup, func() *scene.Controller {
 
 Call `mgr.Reload(transition)` to restart the active top controller: it exits the top controller (disposing its child `*core.Scope`) and re-enters it in a fresh child scope, optionally across a transition, without disturbing any scenes underneath it on the stack.
 
-To inspect every resource a YAML scene file needs (including instanced and inherited scenes, tilemaps, tilesets, images, atlases, materials, particles, models, sounds, and skeletal rigs) in deterministic sorted order, call `sceneformat.Dependencies(doc, scenes)` or run `go tool game deps <scene>`. For 3D scenes built with [`game/scenemodel`](scenemodel.md), material files may reference `.ktx2` textures and glTF models may use `KHR_texture_basisu` so textures upload compressed through `render3d.LoadKTX2` instead of CPU-decoding PNG or JPEG.
+To inspect every resource a YAML scene file needs (including instanced and inherited scenes, tilemaps, tilesets, chunk folders, images, atlases, materials, particles, models, sounds, and skeletal rigs) in deterministic sorted order, call `sceneformat.Dependencies(doc, scenes)` or run `go tool game deps <scene>`. For 3D scenes built with [`game/scenemodel`](scenemodel.md), material files may reference `.ktx2` textures and glTF models may use `KHR_texture_basisu` so textures upload compressed through `render3d.LoadKTX2` instead of CPU-decoding PNG or JPEG.
 
 ## 2D layers over a 3D view (`Overlay3D`)
 

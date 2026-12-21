@@ -259,6 +259,9 @@ type BuiltScene struct {
 	sceneTileInstances map[sceneTileKey]*sceneTileInstance
 	pendingSceneTiles  []pendingSceneTile
 	lastSceneTileErr   error
+
+	// lastChunkErr is the most recent chunk file that failed to stream in during Update.
+	lastChunkErr error
 }
 
 const builtSceneLitOffscreenBase uint64 = (1 << 62) | (1 << 61)
@@ -367,6 +370,8 @@ type BuiltLayer struct {
 	Tilemap *sprite.Batch
 	// Map is the tilemap built from the layer's tilemap when it is a layered grid (TilemapDoc.TileLayers) or a Tiled or LDtk source, or nil. It holds the tileset's flags, properties, shapes, animations and terrains, so in the layer's coordinates it answers FlagsAt, TileProperties, TilesInRect and Raycast and serves tileshape.New; Draw draws only its tiles inside the view, and BuiltScene.Update animates them.
 	Map *tilemap.Tilemap
+	// ChunkStreams stream the tile layers of Map from the chunk files its tilemap names (TilemapDoc.Chunks), one per tile layer in order, or are nil when the tilemap holds its own tiles. Build loads the chunks the scene's view of the layer covers, and BuiltScene.Update loads and unloads them as that view moves; a chunk the game edits keeps its edits when it unloads and loads again.
+	ChunkStreams []*tilemap.ChunkStream
 	// Batches are the sprite batches for the layer's sprite objects, grouped in exact Z order.
 	Batches []*sprite.Batch
 	// Emitters are the layer's built objects that carry a live 2D particle emitter (ObjectDoc.Particles), in document order.
@@ -403,6 +408,8 @@ type BuiltLayer struct {
 	ysortDrawer       tilemap.YSortDrawer
 	ysortEntries      []layerYSortEntry
 	ysortSprites      []*sprite.Sprite
+	// chunks is the streaming state shared by ChunkStreams, or nil.
+	chunks *layerChunks
 }
 
 type layerDrawItem struct {
@@ -883,6 +890,11 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 			tmW, tmH, err := tiles.build(bl, ld.Tilemap, []string{"layers", smallItoa(idx), "tilemap"})
 			if err != nil {
 				return nil, err
+			}
+			if bl.chunks != nil {
+				if err := built.streamChunks(bl); err != nil {
+					return nil, bl.chunks.loc.err(err, "chunks", "dir")
+				}
 			}
 			if bl.RepeatX && bl.RepeatWidth == 0 {
 				bl.RepeatWidth = tmW
@@ -1426,6 +1438,10 @@ func (b *tilemapBuilder) build(bl *BuiltLayer, tm *TilemapDoc, path []string) (f
 			bl.Map = m
 			return float32(m.Width) * m.TileWidth, float32(m.Height) * m.TileHeight, nil
 		}
+	}
+	if resolved.IsStreamed() {
+		// A streamed map is unbounded, so it has no size to repeat by.
+		return 0, 0, b.streamed(bl, resolved, loc)
 	}
 	if resolved.IsLayered() {
 		m, err := b.layered(bl.Name, resolved, loc)
@@ -2422,7 +2438,7 @@ func (s *BuiltScene) drawIsolatedLitRun(d *core.Drawing, w, h float32, runIdx in
 	d.Restore()
 }
 
-// Update advances any built-in "path_follow2d" followers (BuiltScene.PathFollowers), the animated tiles of every layer's map (BuiltLayer.Map), every placed particle emitter (BuiltLayer.Emitters), and every placed 2D skeletal rig (BuiltLayer.Skeletons) by dt, so the next Draw shows their current positions, frames and poses. An emitter or rig whose object carries an "on_screen" component pausing it is skipped while the notifier is off-screen and resumes where it stopped when the object comes back into view.
+// Update advances any built-in "path_follow2d" followers (BuiltScene.PathFollowers), streams the chunks of every streamed map (BuiltLayer.ChunkStreams) in and out around the scene's view, advances the animated tiles of every layer's map (BuiltLayer.Map), every placed particle emitter (BuiltLayer.Emitters), and every placed 2D skeletal rig (BuiltLayer.Skeletons) by dt, so the next Draw shows their current positions, frames and poses. An emitter or rig whose object carries an "on_screen" component pausing it is skipped while the notifier is off-screen and resumes where it stopped when the object comes back into view.
 func (s *BuiltScene) Update(dt time.Duration) {
 	s.UpdateWithViews(dt)
 }
@@ -2468,6 +2484,11 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 	}
 	for _, l := range s.Layers {
 		l.Step(dt)
+		if l.chunks != nil {
+			if err := s.streamChunks(l); err != nil {
+				s.lastChunkErr = err
+			}
+		}
 		if l.Map != nil {
 			l.Map.Update(dt)
 		}

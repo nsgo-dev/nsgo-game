@@ -1290,6 +1290,10 @@ func cloneTilemap(tm *TilemapDoc) *TilemapDoc {
 	}
 	out := *tm
 	out.Data = slices.Clone(tm.Data)
+	if tm.Chunks != nil {
+		chunks := *tm.Chunks
+		out.Chunks = &chunks
+	}
 	if tm.TileLayers != nil {
 		out.TileLayers = make([]TileLayerDoc, len(tm.TileLayers))
 		for i, l := range tm.TileLayers {

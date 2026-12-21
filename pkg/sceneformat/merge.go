@@ -1363,6 +1363,37 @@ func (m *sceneMerger) mergeTilemap(st *sideTracker, ctx conflictCtx, prefix stri
 		Tileset:     mergeScalar(m, st, ctx, fieldName("tileset"), b.Tileset, ours.Tileset, theirs.Tileset),
 		TilesetFile: mergeScalar(m, st, ctx, fieldName("tilesetFile"), b.TilesetFile, ours.TilesetFile, theirs.TilesetFile),
 	}
+	// Merge Chunks atomically: its dir, size, format and radius describe one set of chunk files together.
+	switch {
+	case chunksEqual(ours.Chunks, theirs.Chunks):
+		if !chunksEqual(ours.Chunks, b.Chunks) {
+			st.mark(true, true)
+		}
+		out.Chunks = cloneChunks(ours.Chunks)
+	case chunksEqual(ours.Chunks, b.Chunks):
+		st.mark(false, true)
+		out.Chunks = cloneChunks(theirs.Chunks)
+	case chunksEqual(theirs.Chunks, b.Chunks):
+		st.mark(true, false)
+		out.Chunks = cloneChunks(ours.Chunks)
+	default:
+		var baseVal any = cloneChunks(b.Chunks)
+		if !m.hasBase || base == nil {
+			baseVal = nil
+		}
+		m.addConflict(MergeConflict{
+			Kind:   ConflictField,
+			Scope:  ctx.scope,
+			Layer:  ctx.layer,
+			Object: ctx.object,
+			Target: ctx.target,
+			Field:  fieldName("chunks"),
+			Base:   toYAMLValue(baseVal),
+			Ours:   toYAMLValue(ours.Chunks),
+			Theirs: toYAMLValue(theirs.Chunks),
+		})
+		out.Chunks = cloneChunks(ours.Chunks)
+	}
 	// Merge Data slice atomically.
 	switch {
 	case slices.Equal(ours.Data, theirs.Data):
@@ -4483,7 +4514,23 @@ func tilemapEqual(a, b *TilemapDoc) bool {
 		a.TileWidth == b.TileWidth && a.TileHeight == b.TileHeight &&
 		a.Width == b.Width && a.Height == b.Height &&
 		a.Tileset == b.Tileset && a.TilesetFile == b.TilesetFile &&
-		slices.Equal(a.Data, b.Data) && tileLayersEqual(a.TileLayers, b.TileLayers)
+		slices.Equal(a.Data, b.Data) && tileLayersEqual(a.TileLayers, b.TileLayers) &&
+		chunksEqual(a.Chunks, b.Chunks)
+}
+
+func chunksEqual(a, b *TilemapChunksDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func cloneChunks(c *TilemapChunksDoc) *TilemapChunksDoc {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	return &out
 }
 
 func tileLayersEqual(a, b []TileLayerDoc) bool {
