@@ -990,15 +990,28 @@ func TestChunkAltsEncodeDecodeAndChunkStreamRoundTrip(t *testing.T) {
 				t.Fatalf("PutChunk did not emit newCell.Alt=3 for (-10,-3); events=%+v", events)
 			}
 
-			// PutChunk refuses out-of-range and negative alt entries.
+			// PutChunk refuses out-of-range and negative alt entries without mutating caller's Alts on failure.
 			badCh := tilemap.NewChunk(tilemap.ChunkCoord{X: 9, Y: 9}, 8)
-			badCh.Alts = map[int]int{999: 1}
+			badCh.Alts = map[int]int{0: 1, 999: 1} // idx 0 is empty tile, idx 999 is OOB
 			if err := m.PutChunk(0, badCh); err == nil {
 				t.Fatal("PutChunk accepted out-of-range alt index")
 			}
-			badCh.Alts = map[int]int{0: -1}
+			if badCh.Alts[0] != 1 {
+				t.Fatalf("failed PutChunk mutated caller's Alts: %v", badCh.Alts)
+			}
+			badCh.Alts = map[int]int{0: 1, 1: -1}
 			if err := m.PutChunk(0, badCh); err == nil {
 				t.Fatal("PutChunk accepted negative alt value")
+			}
+			if badCh.Alts[0] != 1 {
+				t.Fatalf("failed PutChunk (negative alt) mutated caller's Alts: %v", badCh.Alts)
+			}
+
+			// SetTile with flip-only GID (gid&TileIDMask == 0) emits normalized newCell.GID == 0 in OnTileChange.
+			events = nil
+			m.SetTile(0, -16, -8, tilemap.FlipHorizontal)
+			if len(events) != 1 || events[0].newCell != (tilemap.TileCell{}) {
+				t.Fatalf("SetTile(flip-only GID) events = %+v, want single event with normalized zero newCell", events)
 			}
 			_ = stream.Close()
 		})
@@ -1253,6 +1266,37 @@ tiles:
 		}
 		if m.ApplyTerrainRect(0, 0, 0, 2, 2, "unknown") || m.ReconcileChunkTerrain(0, tilemap.ChunkCoord{}, "unknown") {
 			t.Fatal("unknown terrain should return false")
+		}
+	})
+
+	// 4. Verify ApplyAutotileRect and ReconcileChunkAutotile preserve Alt > 0 and clean flags on unchanged tiles.
+	t.Run("preserve_alt_and_clean_on_unchanged_tiles", func(t *testing.T) {
+		set := makeSet(tilemap.Autotile4)
+		m := tilemap.NewInfinite(16, 16)
+		m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("ground", 4)}
+		// Chunk (0,0) has a single isolated terrain tile at (0,0) already holding its exact mask-0 GID (100) with Alt=2.
+		// Chunk (1,0) is adjacent on the east with no touching tile at (4,0), so (0,0) and (3,0) stay unchanged.
+		m.SetTileAlt(0, 0, 0, 100, 2)
+		m.SetTileAlt(0, 5, 0, 100, 3)
+		ch0 := m.ChunkAt(0, tilemap.ChunkCoord{X: 0, Y: 0})
+		ch1 := m.ChunkAt(0, tilemap.ChunkCoord{X: 1, Y: 0})
+		ch0.Dirty, ch0.Modified = false, false
+		ch1.Dirty, ch1.Modified = false, false
+
+		m.ApplyAutotileRect(0, 0, 0, 4, 4, set, isTerr)
+		if got := m.TileCellAt(0, 0, 0); got != (tilemap.TileCell{GID: 100, Alt: 2}) {
+			t.Fatalf("ApplyAutotileRect wiped alt on unchanged cell (0,0): got %+v", got)
+		}
+		if ch0.Dirty || ch0.Modified {
+			t.Fatalf("ApplyAutotileRect dirtied unchanged chunk (0,0): Dirty=%v Modified=%v", ch0.Dirty, ch0.Modified)
+		}
+
+		m.ReconcileChunkAutotile(0, tilemap.ChunkCoord{X: 1, Y: 0}, set, isTerr)
+		if got := m.TileCellAt(0, 0, 0); got != (tilemap.TileCell{GID: 100, Alt: 2}) {
+			t.Fatalf("ReconcileChunkAutotile wiped alt on unchanged cell (0,0): got %+v", got)
+		}
+		if ch0.Dirty || ch0.Modified {
+			t.Fatalf("ReconcileChunkAutotile dirtied unchanged neighbor chunk (0,0): Dirty=%v Modified=%v", ch0.Dirty, ch0.Modified)
 		}
 	})
 }

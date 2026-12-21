@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 	"github.com/nsgo-dev/nsgo-game/pkg/save"
@@ -23,10 +24,17 @@ type sceneTileKey struct {
 	row            int
 }
 
+type sceneTileTransform struct {
+	x        float32
+	y        float32
+	rotation float32
+}
+
 type sceneTileInstance struct {
-	id           string
-	origByID     map[string]*ObjectDoc
-	expectedLive map[string]struct{}
+	id               string
+	origByID         map[string]*ObjectDoc
+	spawnedTransform map[string]sceneTileTransform
+	expectedLive     map[string]struct{}
 }
 
 type pendingSceneTile struct {
@@ -35,6 +43,7 @@ type pendingSceneTile struct {
 	col            int
 	row            int
 	cell           tilemap.TileCell
+	usePersistence bool
 }
 
 // LastSceneTileError returns the most recent error produced while instancing a scene tile at run time via Tilemap.SetTile, or nil.
@@ -96,12 +105,64 @@ func docHasTilesetFile(doc *SceneDoc) bool {
 	return false
 }
 
-func sceneTileObjectID(bl *BuiltLayer, tileLayerIndex, col, row int) string {
-	prefix := ""
+func (s *BuiltScene) sceneTileObjectID(bl *BuiltLayer, tileLayerIndex, col, row int) string {
+	multiMap := false
+	if s != nil {
+		mapLayers := 0
+		for _, l := range s.Layers {
+			if l != nil && l.Map != nil {
+				mapLayers++
+				if mapLayers > 1 {
+					multiMap = true
+					break
+				}
+			}
+		}
+	}
+	var layerName, tlName string
+	tileLayerCount := 0
+	sameNameCount := 0
 	if bl != nil {
-		prefix = bl.Name
-		if bl.Map != nil && tileLayerIndex >= 0 && tileLayerIndex < len(bl.Map.Layers) && bl.Map.Layers[tileLayerIndex].Name != "" {
-			prefix = bl.Map.Layers[tileLayerIndex].Name
+		layerName = bl.Name
+		if bl.Map != nil {
+			tileLayerCount = len(bl.Map.Layers)
+			if tileLayerIndex >= 0 && tileLayerIndex < tileLayerCount {
+				tlName = bl.Map.Layers[tileLayerIndex].Name
+			}
+			for i := range bl.Map.Layers {
+				if bl.Map.Layers[i].Name == tlName {
+					sameNameCount++
+				}
+			}
+		}
+	}
+	dupName := sameNameCount > 1
+	var prefix string
+	if multiMap {
+		switch {
+		case tlName == "":
+			if tileLayerCount <= 1 {
+				prefix = layerName
+			} else {
+				prefix = fmt.Sprintf("%s/%d", layerName, tileLayerIndex)
+			}
+		case dupName:
+			prefix = fmt.Sprintf("%s/%s#%d", layerName, tlName, tileLayerIndex)
+		default:
+			prefix = fmt.Sprintf("%s/%s", layerName, tlName)
+		}
+	} else {
+		switch {
+		case tlName == "":
+			if tileLayerCount <= 1 {
+				prefix = layerName
+			} else {
+				prefix = fmt.Sprintf("%s#%d", layerName, tileLayerIndex)
+			}
+		case dupName:
+			prefix = fmt.Sprintf("%s#%d", tlName, tileLayerIndex)
+		default:
+			prefix = tlName
 		}
 	}
 	return fmt.Sprintf("%s/%d_%d", prefix, col, row)
@@ -224,7 +285,7 @@ func (s *BuiltScene) initSceneTiles() error {
 							}
 							if _, ok := m.SceneTile(gid); ok {
 								cell := tilemap.TileCell{GID: gid, Alt: ch.AltAt(lc, lr)}
-								if err := s.instantiateSceneTile(bl, li, baseCol+lc, row, cell); err != nil {
+								if err := s.instantiateSceneTile(bl, li, baseCol+lc, row, cell, true); err != nil {
 									return err
 								}
 							}
@@ -253,7 +314,7 @@ func (s *BuiltScene) initSceneTiles() error {
 					}
 					if _, ok := m.SceneTile(gid); ok {
 						cell := tilemap.TileCell{GID: gid, Alt: tl.AltAt(col, row)}
-						if err := s.instantiateSceneTile(bl, li, col, row, cell); err != nil {
+						if err := s.instantiateSceneTile(bl, li, col, row, cell, true); err != nil {
 							return err
 						}
 					}
@@ -269,7 +330,27 @@ func (s *BuiltScene) initSceneTiles() error {
 	return nil
 }
 
-func (s *BuiltScene) instantiateSceneTile(bl *BuiltLayer, tileLayerIndex, col, row int, cell tilemap.TileCell) error {
+func (s *BuiltScene) clearSceneTilePersistence(id string) {
+	if s == nil || s.Persistence == nil || id == "" {
+		return
+	}
+	sp := s.persistenceScenePath()
+	if sp == "" {
+		return
+	}
+	states := s.Persistence.Scene(sp)
+	if len(states) == 0 {
+		return
+	}
+	subPrefix := id + "/"
+	for objID := range states {
+		if objID == id || strings.HasPrefix(objID, subPrefix) {
+			s.Persistence.ClearObject(sp, objID)
+		}
+	}
+}
+
+func (s *BuiltScene) instantiateSceneTile(bl *BuiltLayer, tileLayerIndex, col, row int, cell tilemap.TileCell, usePersistence bool) error {
 	if s == nil || bl == nil || bl.Map == nil {
 		return nil
 	}
@@ -277,10 +358,10 @@ func (s *BuiltScene) instantiateSceneTile(bl *BuiltLayer, tileLayerIndex, col, r
 	if !ok {
 		return nil
 	}
-	id := sceneTileObjectID(bl, tileLayerIndex, col, row)
+	id := s.sceneTileObjectID(bl, tileLayerIndex, col, row)
 
 	var states map[string]save.ObjectState
-	if s.Persistence != nil {
+	if usePersistence && s.Persistence != nil {
 		if sp := s.persistenceScenePath(); sp != "" {
 			states = s.Persistence.Scene(sp)
 		}
@@ -315,21 +396,6 @@ func (s *BuiltScene) instantiateSceneTile(bl *BuiltLayer, tileLayerIndex, col, r
 		shiftSceneDocZ(workingDoc, alt.Z)
 	}
 
-	// Snapshot pre-persistence baseline object docs so unload/capture diffs against authored defaults.
-	origByID := make(map[string]*ObjectDoc)
-	for li := range workingDoc.Layers {
-		WalkObjects(workingDoc.Layers[li].Objects, func(o, _ *ObjectDoc) bool {
-			cp := o.Clone()
-			cp.ID = id + "/" + o.ID
-			origByID[cp.ID] = &cp
-			return true
-		})
-	}
-
-	if len(states) > 0 {
-		applySceneTilePersistence(workingDoc, id, states)
-	}
-
 	orig := bl.Map.TileOrigin(col, row)
 	var layerOffX, layerOffY float32
 	visible := true
@@ -350,7 +416,50 @@ func (s *BuiltScene) instantiateSceneTile(bl *BuiltLayer, tileLayerIndex, col, r
 	tx := cellX + ax + extraX
 	ty := cellY + ay + extraY
 
-	inst, err := s.Instantiate(workingDoc, resolver, InstanceOptions{
+	var altFlags uint32
+	if hasAlt {
+		altFlags = alt.FlipFlags
+	}
+	flags := composeSceneTileFlipFlags(altFlags, cell.GID&tilemap.FlipMask)
+	applyRootBaseline := func(root *ObjectDoc) {
+		if flags != 0 {
+			applySceneTileFlipAligned(root, cellX, cellY, tw, th, ax, ay, extraX, extraY, flags)
+		}
+		if hasAlt && alt.Tinted {
+			root.Modulate = formatHexColor(alt.Tint)
+		}
+		if hasAlt && alt.Z != 0 {
+			root.Z += alt.Z
+		}
+		if !visible {
+			root.Visible = Bool(false)
+		}
+	}
+
+	// Snapshot pre-persistence prefixed baseline docs (matching buildPrefixedInstanceDoc's rewritten FieldObject refs)
+	// so unmodified objects produce zero diff during captureSceneTileState.
+	baseOrigIDs := collectDocObjectIDs(workingDoc)
+	baseRootDoc, _ := buildPrefixedInstanceDoc(workingDoc, id, tx, ty, baseOrigIDs, compReg)
+	applyRootBaseline(&baseRootDoc)
+	origByID := make(map[string]*ObjectDoc, 1+len(baseOrigIDs))
+	WalkObjects([]ObjectDoc{baseRootDoc}, func(o, _ *ObjectDoc) bool {
+		cp := o.Clone()
+		origByID[cp.ID] = &cp
+		return true
+	})
+
+	if len(states) > 0 {
+		applySceneTilePersistence(workingDoc, id, states)
+	}
+
+	configureRoot := func(root *ObjectDoc) {
+		applyRootBaseline(root)
+		if rootSt, ok := states[id]; ok {
+			applyObjectStateToDoc(root, rootSt)
+		}
+	}
+
+	inst, err := s.instantiateWithRootTransform(workingDoc, resolver, InstanceOptions{
 		Layer:      bl.Name,
 		X:          tx,
 		Y:          ty,
@@ -359,57 +468,13 @@ func (s *BuiltScene) instantiateSceneTile(bl *BuiltLayer, tileLayerIndex, col, r
 		World:      world,
 		Signals:    sig,
 		Components: compReg,
-	})
+	}, configureRoot)
 	if err != nil {
 		return fmt.Errorf("sceneformat: scene tile %q at %s: %w", st.Scene, id, err)
 	}
 
-	var altFlags uint32
-	if hasAlt {
-		altFlags = alt.FlipFlags
-	}
-	flags := composeSceneTileFlipFlags(altFlags, cell.GID&tilemap.FlipMask)
-	needSync := false
-	if inst.Root != nil && inst.Root.Doc != nil {
-		if flags != 0 {
-			applySceneTileFlipAligned(inst.Root.Doc, cellX, cellY, tw, th, ax, ay, extraX, extraY, flags)
-			needSync = true
-		}
-		if hasAlt && alt.Tinted {
-			inst.Root.Doc.Modulate = formatHexColor(alt.Tint)
-			needSync = true
-		}
-		if hasAlt && alt.Z != 0 {
-			inst.Root.Doc.Z += alt.Z
-		}
-		if !visible {
-			inst.Root.Doc.Visible = Bool(false)
-			needSync = true
-		}
-		baselineRoot := inst.Root.Doc.Clone()
-		origByID[id] = &baselineRoot
-
-		if rootSt, ok := states[id]; ok {
-			applyObjectStateToDoc(inst.Root.Doc, rootSt)
-			needSync = true
-		}
-		if needSync {
-			inst.Root.Sync()
-			if world != nil && inst.Root.entity != entities.Zero && world.Alive(inst.Root.entity) {
-				h := world.Hierarchy2D()
-				var next entities.Transform2D
-				if tr, ok := entities.Get[entities.Transform2D](world, inst.Root.entity); ok && tr != nil {
-					next = *tr
-				}
-				next.X = inst.Root.Doc.X
-				next.Y = inst.Root.Doc.Y
-				next.Rotation = inst.Root.Doc.Rotation
-				h.SetLocal(inst.Root.entity, next)
-			}
-		}
-	}
-
 	expectedLive := make(map[string]struct{})
+	spawnedTransform := make(map[string]sceneTileTransform)
 	if inst.Root != nil {
 		var collectLive func(bo *BuiltObject)
 		collectLive = func(bo *BuiltObject) {
@@ -417,6 +482,13 @@ func (s *BuiltScene) instantiateSceneTile(bl *BuiltLayer, tileLayerIndex, col, r
 				return
 			}
 			expectedLive[bo.ID] = struct{}{}
+			if bo.Doc != nil {
+				spawnedTransform[bo.ID] = sceneTileTransform{
+					x:        bo.Doc.X,
+					y:        bo.Doc.Y,
+					rotation: bo.Doc.Rotation,
+				}
+			}
 			for _, c := range bo.Children {
 				collectLive(c)
 			}
@@ -433,9 +505,10 @@ func (s *BuiltScene) instantiateSceneTile(bl *BuiltLayer, tileLayerIndex, col, r
 		col:            col,
 		row:            row,
 	}] = &sceneTileInstance{
-		id:           id,
-		origByID:     origByID,
-		expectedLive: expectedLive,
+		id:               id,
+		origByID:         origByID,
+		spawnedTransform: spawnedTransform,
+		expectedLive:     expectedLive,
 	}
 	return nil
 }
@@ -617,6 +690,30 @@ func applySceneTilePersistenceObjects(objs []ObjectDoc, prefix string, states ma
 	return kept
 }
 
+func (s *BuiltScene) resolveObjectEntity(id string, bo *BuiltObject) (*entities.World, entities.Entity) {
+	if bo != nil && bo.entity != entities.Zero && bo.world != nil {
+		return bo.world, bo.entity
+	}
+	if s.Signals != nil && s.Signals.world != nil {
+		if e, ok := s.Signals.Entity(id); ok && e != entities.Zero {
+			return s.Signals.world, e
+		}
+	}
+	if s.ScreenSignals != nil && s.ScreenSignals.world != nil {
+		if e, ok := s.ScreenSignals.Entity(id); ok && e != entities.Zero {
+			return s.ScreenSignals.world, e
+		}
+	}
+	for _, sig := range s.boundSignals {
+		if sig != nil && sig.world != nil {
+			if e, ok := sig.Entity(id); ok && e != entities.Zero {
+				return sig.world, e
+			}
+		}
+	}
+	return nil, entities.Zero
+}
+
 func (s *BuiltScene) captureSceneTileState(rec *sceneTileInstance) {
 	if s == nil || s.Persistence == nil || rec == nil {
 		return
@@ -625,11 +722,11 @@ func (s *BuiltScene) captureSceneTileState(rec *sceneTileInstance) {
 	if sp == "" {
 		return
 	}
-	world, _, _ := s.activeSceneTileRuntime()
 
 	// If the root instance itself was freed/destroyed before unload, mark the root destroyed and skip child diffs.
 	rootBO := s.Objects[rec.id]
-	if rootBO.isDead() || (world != nil && rootBO.entity != entities.Zero && !world.Alive(rootBO.entity)) {
+	rootWorld, rootEnt := s.resolveObjectEntity(rec.id, rootBO)
+	if rootBO.isDead() || (rootWorld != nil && rootEnt != entities.Zero && !rootWorld.Alive(rootEnt)) {
 		s.Persistence.MarkDestroyed(sp, rec.id)
 		return
 	}
@@ -640,19 +737,21 @@ func (s *BuiltScene) captureSceneTileState(rec *sceneTileInstance) {
 			continue
 		}
 		bo := s.Objects[objID]
-		if bo.isDead() || (world != nil && bo.entity != entities.Zero && !world.Alive(bo.entity)) {
+		entWorld, ent := s.resolveObjectEntity(objID, bo)
+		if bo.isDead() || (entWorld != nil && ent != entities.Zero && !entWorld.Alive(ent)) {
 			s.Persistence.MarkDestroyed(sp, objID)
 			continue
 		}
 		existing, _ := s.Persistence.Object(sp, objID)
 		liveDoc := bo.Doc.Clone()
-		if world != nil && bo.entity != entities.Zero && world.Alive(bo.entity) {
-			if tr, ok := entities.Get[entities.Transform2D](world, bo.entity); ok && tr != nil {
-				if tr.X != orig.X || tr.Y != orig.Y {
+		if entWorld != nil && ent != entities.Zero && entWorld.Alive(ent) {
+			if tr, ok := entities.Get[entities.Transform2D](entWorld, ent); ok && tr != nil {
+				spTr, hasSpawned := rec.spawnedTransform[objID]
+				if !hasSpawned || tr.X != spTr.x || tr.Y != spTr.y {
 					liveDoc.X = tr.X
 					liveDoc.Y = tr.Y
 				}
-				if tr.Rotation != orig.Rotation {
+				if !hasSpawned || tr.Rotation != spTr.rotation {
 					liveDoc.Rotation = tr.Rotation
 				}
 			}
@@ -711,10 +810,18 @@ func (s *BuiltScene) onSceneTileChange(bl *BuiltLayer, tileLayerIndex, col, row 
 		col:            col,
 		row:            row,
 	}
+	replacingTile := oldCell.GID&tilemap.TileIDMask != 0 &&
+		newCell.GID&tilemap.TileIDMask != 0 &&
+		oldCell.GID&tilemap.TileIDMask != newCell.GID&tilemap.TileIDMask
 	if rec, ok := s.sceneTileInstances[key]; ok {
-		s.captureSceneTileState(rec)
+		if !replacingTile {
+			s.captureSceneTileState(rec)
+		}
 		delete(s.sceneTileInstances, key)
 		s.Free(rec.id)
+	}
+	if replacingTile {
+		s.clearSceneTilePersistence(s.sceneTileObjectID(bl, tileLayerIndex, col, row))
 	}
 	if newCell.GID&tilemap.TileIDMask == 0 {
 		return
@@ -729,10 +836,11 @@ func (s *BuiltScene) onSceneTileChange(bl *BuiltLayer, tileLayerIndex, col, row 
 			col:            col,
 			row:            row,
 			cell:           newCell,
+			usePersistence: !replacingTile,
 		})
 		return
 	}
-	if err := s.instantiateSceneTile(bl, tileLayerIndex, col, row, newCell); err != nil {
+	if err := s.instantiateSceneTile(bl, tileLayerIndex, col, row, newCell, !replacingTile); err != nil {
 		s.lastSceneTileErr = err
 	}
 }
@@ -764,7 +872,7 @@ func (s *BuiltScene) flushPendingSceneTiles() {
 		if cur := pt.layer.Map.TileCellAt(pt.tileLayerIndex, pt.col, pt.row); cur != pt.cell {
 			continue
 		}
-		if err := s.instantiateSceneTile(pt.layer, pt.tileLayerIndex, pt.col, pt.row, pt.cell); err != nil {
+		if err := s.instantiateSceneTile(pt.layer, pt.tileLayerIndex, pt.col, pt.row, pt.cell, pt.usePersistence); err != nil {
 			s.lastSceneTileErr = err
 		}
 	}

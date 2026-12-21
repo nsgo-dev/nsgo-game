@@ -686,4 +686,29 @@ tiles:
 	if !ok || alt.FlipFlags != tilemap.FlipHorizontal || !alt.Tinted || alt.Tint != core.Color(0xff8844ff) || alt.Z != 3 || alt.TextureOriginX != 2 || alt.TextureOriginY != -1 {
 		t.Fatalf("runtime TileAlternative(1, 1) = %+v, %v", alt, ok)
 	}
+
+	// Programmatic TilesetDoc with integer scalar variants (int32/int64/uint/uint32/uint64) in Overrides validates cleanly.
+	progDoc := &tilemap.TilesetDoc{
+		Version:    tilemap.TilesetCurrentVersion,
+		TileWidth:  16,
+		TileHeight: 16,
+		Scenes: []tilemap.SceneTileDoc{{
+			ID:    0,
+			Scene: "scenes/chest.scene.yaml",
+			Overrides: map[string]map[string]any{
+				"box": {
+					"properties": map[string]any{
+						"i32": int32(1),
+						"i64": int64(2),
+						"u":   uint(3),
+						"u32": uint32(4),
+						"u64": uint64(5),
+					},
+				},
+			},
+		}},
+	}
+	if err := tilemap.ValidateTileset(progDoc); err != nil {
+		t.Fatalf("ValidateTileset refused Go integer scalar variants in Overrides: %v", err)
+	}
 }

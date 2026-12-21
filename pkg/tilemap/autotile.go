@@ -388,7 +388,9 @@ func (m *Tilemap) ApplyAutotileRect(layerIndex, col, row, w, h int, set Autotile
 					continue
 				}
 				mask := set.computeMask(match, c, r)
-				m.SetTile(layerIndex, c, r, set.Tile(mask))
+				if nextGID := set.Tile(mask); m.TileAt(layerIndex, c, r) != nextGID {
+					m.SetTile(layerIndex, c, r, nextGID)
+				}
 			}
 		}
 		return
@@ -562,7 +564,9 @@ func (m *Tilemap) ReconcileChunkAutotile(layerIndex int, coord ChunkCoord, set A
 		masks[i] = set.computeMask(match, k.col, k.row)
 	}
 	for i, k := range targets {
-		m.SetTile(layerIndex, k.col, k.row, set.Tile(masks[i]))
+		if nextGID := set.Tile(masks[i]); m.TileAt(layerIndex, k.col, k.row) != nextGID {
+			m.SetTile(layerIndex, k.col, k.row, nextGID)
+		}
 	}
 }
 
