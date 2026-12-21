@@ -372,3 +372,101 @@ func TestStereoCameraEdgeCasesAndParentedScaledNode(t *testing.T) {
 		t.Fatalf("parented scaled node eye axis = %v, want (0, 0, -1)", eyeDir)
 	}
 }
+
+func TestStereoCameraCustomShiftRegionAndGuards(t *testing.T) {
+	const (
+		viewW = float32(640)
+		viewH = float32(480)
+		ipd   = float32(0.08)
+		focus = float32(6.0)
+	)
+
+	// 1. CustomProjection converges exactly at Focus without mutating center.
+	customM := math3d.PerspectiveOffCenter(-0.08, 0.06, -0.05, 0.07, 0.1, 100)
+	centerCustom := &scene3d.Camera{
+		Pos:        math3d.Vec3{X: 1, Y: 2, Z: 5},
+		Rot:        math3d.QuatFromEuler(0.1, -0.3, 0.05).Norm(),
+		Projection: scene3d.CustomProjection(customM, 0.1, 100, false),
+	}
+	origCustom := *centerCustom
+	scCustom := scene3d.NewStereoCamera()
+	scCustom.EyeSeparation = ipd
+	scCustom.Focus = focus
+	scCustom.Update(centerCustom)
+	if *centerCustom != origCustom {
+		t.Fatalf("StereoCamera.Update mutated center camera: got %+v, want %+v", *centerCustom, origCustom)
+	}
+	focusPt := centerCustom.Pos.Add(centerCustom.Forward().Scale(focus)).Add(centerCustom.Right().Scale(0.6))
+	ls, _, lv := scCustom.Left.WorldToScreen(focusPt, viewW, viewH)
+	rs, _, rv := scCustom.Right.WorldToScreen(focusPt, viewW, viewH)
+	if !lv || !rv || math.Abs(float64(ls.X-rs.X)) > 1e-3 || math.Abs(float64(ls.Y-rs.Y)) > 1e-3 {
+		t.Fatalf("CustomProjection stereo zero-parallax failed: L=%v(%v) R=%v(%v)", ls, lv, rs, rv)
+	}
+
+	// 2. ShiftX/ShiftY and Region compose cleanly with StereoCamera (exact zero parallax at Focus, Region preserved).
+	centerShift := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 5}, math3d.DegToRad(50), viewW/viewH, 0.1, 100)
+	centerShift.Projection.ShiftX = 0.12
+	centerShift.Projection.ShiftY = -0.08
+	centerShift.Projection.Region = scene3d.ProjectionRegion{MinX: 0.1, MinY: 0.15, MaxX: 0.9, MaxY: 0.85}
+	origShift := *centerShift
+	scShift := scene3d.NewStereoCamera()
+	scShift.EyeSeparation = ipd
+	scShift.Focus = focus
+	scShift.Update(centerShift)
+	if *centerShift != origShift {
+		t.Fatal("StereoCamera.Update mutated shifted center camera")
+	}
+	if scShift.Left.Projection.Region != origShift.Projection.Region || scShift.Right.Projection.Region != origShift.Projection.Region {
+		t.Fatalf("Region not preserved: L=%+v R=%+v", scShift.Left.Projection.Region, scShift.Right.Projection.Region)
+	}
+	ptShift := centerShift.Pos.Add(centerShift.Forward().Scale(focus))
+	ls, _, _ = scShift.Left.WorldToScreen(ptShift, viewW, viewH)
+	rs, _, _ = scShift.Right.WorldToScreen(ptShift, viewW, viewH)
+	if math.Abs(float64(ls.X-rs.X)) > 1e-3 || math.Abs(float64(ls.Y-rs.Y)) > 1e-3 {
+		t.Fatalf("shifted+region stereo zero-parallax failed: L=%v R=%v", ls, rs)
+	}
+
+	// 3. Negative-scaled parent node and NaN local transform in UpdateFromNode stay finite and do not mutate center.
+	scene := scene3d.NewScene()
+	negParent := scene3d.NewNode("neg")
+	negParent.Local.Scale = math3d.Vec3{X: -1, Y: 1, Z: 1}
+	negParent.Local.Rot = math3d.QuatFromAxisAngle(math3d.Vec3Up(), math3d.DegToRad(30))
+	scene.Root().AddChild(negParent)
+	camNode := scene3d.NewNode("cam")
+	negParent.AddChild(camNode)
+
+	scNeg := scene3d.NewStereoCamera()
+	scNeg.EyeSeparation = ipd
+	scNeg.UpdateFromNode(camNode, centerShift)
+	if *centerShift != origShift {
+		t.Fatal("UpdateFromNode mutated center camera")
+	}
+	if sep := scNeg.Right.Pos.Sub(scNeg.Left.Pos).Len(); !math3d.ApproxEqual(sep, ipd, 1e-5) {
+		t.Fatalf("negative-scaled parent eye separation = %v, want %v", sep, ipd)
+	}
+
+	nanNode := scene3d.NewNode("nan")
+	nanNode.Local.Scale = math3d.Vec3{X: float32(math.NaN()), Y: 1, Z: 1}
+	nanNode.Local.Rot = math3d.QuatIdentity()
+	scene.Root().AddChild(nanNode)
+	scNaN := scene3d.NewStereoCamera()
+	scNaN.UpdateFromNode(nanNode, nil)
+	for _, v := range []float32{scNaN.Left.Rot.X, scNaN.Left.Rot.Y, scNaN.Left.Rot.Z, scNaN.Left.Rot.W} {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			t.Fatalf("UpdateFromNode with NaN scale produced non-finite rotation %+v", scNaN.Left.Rot)
+		}
+	}
+
+	// 4. Extreme tangent overflow in FullMatrix falls back cleanly to a finite invertible matrix.
+	overflowProj := scene3d.AsymmetricPerspectiveProjection(-1e38, 1e38, -1e38, 1e38, 10, 100)
+	overflowProj.ShiftX = 1e5
+	m := overflowProj.FullMatrix()
+	for i, v := range m {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			t.Fatalf("overflow asymmetric FullMatrix[%d] = %v, want finite fallback", i, v)
+		}
+	}
+	if _, ok := m.Inverse(); !ok {
+		t.Fatalf("overflow asymmetric FullMatrix is singular: %v", m)
+	}
+}

@@ -359,6 +359,42 @@ func (t *VisibilityTracker) UpdateIDs(visibleIDs []uint64) {
 	t.endUpdate()
 }
 
+// MergeIDs unions non-zero IDs from an additional view of the same frame (such
+// as the second eye of a stereoscopic render) into the current frame's visible
+// set and recomputes Entered and Exited against the frozen prior frame without
+// advancing frame history. Steady-state calls perform zero heap allocations.
+func (t *VisibilityTracker) MergeIDs(visibleIDs []uint64) {
+	if t == nil {
+		return
+	}
+	if t.prev == nil {
+		t.prev = make(map[uint64]struct{})
+	}
+	if t.curr == nil {
+		t.curr = make(map[uint64]struct{})
+	}
+	for _, id := range visibleIDs {
+		if id == 0 {
+			continue
+		}
+		t.prev[id] = struct{}{}
+	}
+	t.entered = t.entered[:0]
+	for id := range t.prev {
+		if _, was := t.curr[id]; !was {
+			t.entered = append(t.entered, id)
+		}
+	}
+	t.exited = t.exited[:0]
+	for id := range t.curr {
+		if _, now := t.prev[id]; !now {
+			t.exited = append(t.exited, id)
+		}
+	}
+	slices.Sort(t.entered)
+	slices.Sort(t.exited)
+}
+
 func (t *VisibilityTracker) beginUpdate() {
 	if t.prev == nil {
 		t.prev = make(map[uint64]struct{})

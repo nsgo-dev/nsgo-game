@@ -222,3 +222,249 @@ func TestStereoCompositeLifecycleAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func makeGradientTexture(t *testing.T, dev *gpu.Device, w, h uint32, leftEye bool) *gpu.Texture {
+	t.Helper()
+	tex, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label:  "stereo-grad",
+		Width:  w,
+		Height: h,
+		Format: gpu.FormatRGBA8Unorm,
+		Usage:  gpu.TextureSampled | gpu.TextureCopyDst | gpu.TextureCopySrc,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture gradient: %v", err)
+	}
+	t.Cleanup(func() { _ = tex.Close() })
+	img := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
+	for y := range int(h) {
+		for x := range int(w) {
+			u := uint8(x * 255 / max(int(w)-1, 1))
+			v := uint8(y * 255 / max(int(h)-1, 1))
+			if leftEye {
+				// Left eye: R rises left->right, G rises top->bottom, B = 20.
+				img.SetRGBA(x, y, color.RGBA{R: u, G: v, B: 20, A: 255})
+			} else {
+				// Right eye: R = 20, G rises top->bottom, B rises left->right.
+				img.SetRGBA(x, y, color.RGBA{R: 20, G: v, B: u, A: 255})
+			}
+		}
+	}
+	dev.WriteTextureRGBA(tex, 0, 0, img)
+	return tex
+}
+
+func TestStereoCompositeDrawGradientOrientationAndCacheInvalidation(t *testing.T) {
+	const (
+		eyeW = 16
+		eyeH = 16
+		outW = 32
+		outH = 32
+	)
+	sr := gpu.NewSoftwareRendererWithConfig(outW, outH, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	defer sr.Close()
+	dev := sr.Device()
+
+	leftGrad := makeGradientTexture(t, dev, eyeW, eyeH, true)
+	rightGrad := makeGradientTexture(t, dev, eyeW, eyeH, false)
+	dst := makeOutputTarget(t, dev, outW, outH, gpu.FormatRGBA8Unorm)
+
+	pass, err := render3d.NewStereoCompositePass(nil, dev, render3d.StereoCompositePassDesc{
+		Label:        "test.stereo.draw",
+		TargetFormat: gpu.FormatRGBA8Unorm,
+		Mode:         render3d.StereoSideBySide,
+	})
+	if err != nil {
+		t.Fatalf("NewStereoCompositePass: %v", err)
+	}
+	defer func() { _ = pass.Close() }()
+
+	// 1. Direct Draw inside caller-owned render pass with gradient textures (SideBySide).
+	enc := dev.BeginEncoder()
+	rp := enc.BeginRenderPass(gpu.RenderPassDesc{
+		Label: "caller-stereo",
+		ColorAttachments: []gpu.ColorAttachment{{
+			Texture: dst,
+			LoadOp:  gpu.LoadClear,
+			StoreOp: gpu.StoreStore,
+		}},
+	})
+	if err := pass.Draw(rp, leftGrad, rightGrad); err != nil {
+		t.Fatalf("Draw(SideBySide): %v", err)
+	}
+	rp.End()
+	dev.Submit(enc.Finish())
+	dev.WaitIdle()
+
+	sbs := readTextureRGBA(t, dev, dst)
+	// Verify UV orientation & crisp center seam:
+	// Left half x=0..15 maps left eye u=0..1 (R rises from ~0 at x=0 to ~255 at x=15, B=20).
+	// Right half x=16..31 maps right eye u=0..1 (B rises from ~0 at x=16 to ~255 at x=31, R=20).
+	// Top->bottom y=0..31 maps v=0..1 (G rises from ~0 at y=0 to ~255 at y=31).
+	pLeftSeam := sbs.RGBAAt(15, 16)
+	pRightSeam := sbs.RGBAAt(16, 16)
+	if pLeftSeam.R < 220 || pLeftSeam.B > 35 {
+		t.Fatalf("SideBySide left-of-seam (15,16) = %v, want high R (~255) and low B (~20)", pLeftSeam)
+	}
+	if pRightSeam.R > 35 || pRightSeam.B > 40 {
+		t.Fatalf("SideBySide right-of-seam (16,16) = %v, want low R (~20) and low B (~0)", pRightSeam)
+	}
+	pTopLeft := sbs.RGBAAt(1, 1)
+	pBotRight := sbs.RGBAAt(30, 30)
+	if pTopLeft.G > 30 || pBotRight.G < 220 || pBotRight.B < 220 {
+		t.Fatalf("SideBySide UV orientation wrong: topLeft=%v botRight=%v", pTopLeft, pBotRight)
+	}
+
+	// 2. OverUnder UV orientation & horizontal center seam.
+	pass.SetMode(render3d.StereoOverUnder)
+	enc2 := dev.BeginEncoder()
+	if err := pass.Encode(enc2, leftGrad, rightGrad, dst); err != nil {
+		t.Fatalf("Encode(OverUnder): %v", err)
+	}
+	dev.Submit(enc2.Finish())
+	dev.WaitIdle()
+
+	ou := readTextureRGBA(t, dev, dst)
+	pAboveSeam := ou.RGBAAt(28, 15) // left eye, u~0.9, v~1.0 -> high R, high G, low B
+	pBelowSeam := ou.RGBAAt(28, 16) // right eye, u~0.9, v~0.0 -> low R, low G, high B
+	if pAboveSeam.R < 200 || pAboveSeam.G < 220 || pAboveSeam.B > 35 {
+		t.Fatalf("OverUnder above seam (28,15) = %v, want high R/G, low B", pAboveSeam)
+	}
+	if pBelowSeam.R > 35 || pBelowSeam.G > 40 || pBelowSeam.B < 200 {
+		t.Fatalf("OverUnder below seam (28,16) = %v, want low R/G, high B", pBelowSeam)
+	}
+
+	// 3. Encode destination texture validation: mismatched format, multisampled, closed dst.
+	wrongFmtDst, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "wrong-fmt", Width: outW, Height: outH,
+		Format: gpu.FormatRGBA8UnormSRGB, Usage: gpu.TextureRenderAttachment,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture wrongFmtDst: %v", err)
+	}
+	defer func() { _ = wrongFmtDst.Close() }()
+	encBad := dev.BeginEncoder()
+	if err := pass.Encode(encBad, leftGrad, rightGrad, wrongFmtDst); err == nil {
+		t.Fatal("Encode should reject dst with mismatched TextureFormat")
+	}
+	closedDst, err := dev.CreateTexture(nil, gpu.TextureDesc{
+		Label: "closed-dst", Width: outW, Height: outH,
+		Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureRenderAttachment,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture closedDst: %v", err)
+	}
+	_ = closedDst.Close()
+	if err := pass.Encode(encBad, leftGrad, rightGrad, closedDst); err == nil {
+		t.Fatal("Encode should reject closed dst texture")
+	}
+	if dev.Features().MSAA4x {
+		msaaDst, err := dev.CreateTexture(nil, gpu.TextureDesc{
+			Label: "msaa-dst", Width: outW, Height: outH, SampleCount: 4,
+			Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureRenderAttachment,
+		})
+		if err != nil {
+			t.Fatalf("CreateTexture msaaDst: %v", err)
+		}
+		defer func() { _ = msaaDst.Close() }()
+		if err := pass.Encode(encBad, leftGrad, rightGrad, msaaDst); err == nil {
+			t.Fatal("Encode should reject multisampled dst texture")
+		}
+	}
+	_ = encBad.Finish()
+
+	// 4. Bind-group cache invalidation when eye textures are closed and replaced.
+	leftSolid1 := makeSolidTexture(t, dev, eyeW, eyeH, color.RGBA{R: 250, G: 10, B: 10, A: 255}, gpu.FormatRGBA8Unorm)
+	rightSolid1 := makeSolidTexture(t, dev, eyeW, eyeH, color.RGBA{R: 10, G: 250, B: 10, A: 255}, gpu.FormatRGBA8Unorm)
+	pass.SetMode(render3d.StereoSideBySide)
+	enc3 := dev.BeginEncoder()
+	if err := pass.Encode(enc3, leftSolid1, rightSolid1, dst); err != nil {
+		t.Fatalf("Encode solid1: %v", err)
+	}
+	dev.Submit(enc3.Finish())
+	dev.WaitIdle()
+	_ = leftSolid1.Close()
+	_ = rightSolid1.Close()
+
+	// Closed source textures must fail, while fresh replacement textures succeed and render new colors.
+	encClosedSrc := dev.BeginEncoder()
+	if err := pass.Encode(encClosedSrc, leftSolid1, rightSolid1, dst); err == nil {
+		t.Fatal("Encode should fail with closed source textures")
+	}
+	_ = encClosedSrc.Finish()
+
+	leftSolid2 := makeSolidTexture(t, dev, eyeW, eyeH, color.RGBA{R: 10, G: 20, B: 240, A: 255}, gpu.FormatRGBA8Unorm)
+	rightSolid2 := makeSolidTexture(t, dev, eyeW, eyeH, color.RGBA{R: 240, G: 230, B: 10, A: 255}, gpu.FormatRGBA8Unorm)
+	enc4 := dev.BeginEncoder()
+	if err := pass.Encode(enc4, leftSolid2, rightSolid2, dst); err != nil {
+		t.Fatalf("Encode solid2 after replacement: %v", err)
+	}
+	dev.Submit(enc4.Finish())
+	dev.WaitIdle()
+	img2 := readTextureRGBA(t, dev, dst)
+	if px := img2.RGBAAt(outW/4, outH/2); !approxChannel(px.B, 240, 2) || !approxChannel(px.R, 10, 2) {
+		t.Fatalf("after replacement left pixel = %v, want ~(10, 20, 240)", px)
+	}
+	if px := img2.RGBAAt(3*outW/4, outH/2); !approxChannel(px.R, 240, 2) || !approxChannel(px.G, 230, 2) {
+		t.Fatalf("after replacement right pixel = %v, want ~(240, 230, 10)", px)
+	}
+
+	// 5. Draw and Encode after Close return errors.
+	if err := pass.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	enc5 := dev.BeginEncoder()
+	if err := pass.Encode(enc5, leftSolid2, rightSolid2, dst); err == nil {
+		t.Fatal("Encode after Close should fail")
+	}
+	rp5 := enc5.BeginRenderPass(gpu.RenderPassDesc{
+		Label: "after-close",
+		ColorAttachments: []gpu.ColorAttachment{{
+			Texture: dst,
+			LoadOp:  gpu.LoadClear,
+			StoreOp: gpu.StoreStore,
+		}},
+	})
+	if err := pass.Draw(rp5, leftSolid2, rightSolid2); err == nil {
+		t.Fatal("Draw after Close should fail")
+	}
+	rp5.End()
+	_ = enc5.Finish()
+}
+
+func TestVisibilityTrackerMergeIDs(t *testing.T) {
+	var vt render3d.VisibilityTracker
+
+	// Frame 1: eye 0 sees 1, eye 1 sees 2 -> entered=[1, 2], exited=[].
+	vt.UpdateIDs([]uint64{1})
+	vt.MergeIDs([]uint64{2})
+	if got := vt.Entered(); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("frame 1 Entered = %v, want [1 2]", got)
+	}
+	if got := vt.Exited(); len(got) != 0 {
+		t.Fatalf("frame 1 Exited = %v, want []", got)
+	}
+
+	// Frame 2: same views (eye 0 sees 1, eye 1 sees 2) -> zero oscillation!
+	vt.UpdateIDs([]uint64{1})
+	vt.MergeIDs([]uint64{2})
+	if got := vt.Entered(); len(got) != 0 {
+		t.Fatalf("frame 2 Entered = %v, want []", got)
+	}
+	if got := vt.Exited(); len(got) != 0 {
+		t.Fatalf("frame 2 Exited = %v, want []", got)
+	}
+
+	// Frame 3: 1 exits, 2 stays in eye 1, 3 enters in eye 1 -> entered=[3], exited=[1].
+	vt.UpdateIDs(nil)
+	vt.MergeIDs([]uint64{2, 3})
+	if got := vt.Entered(); len(got) != 1 || got[0] != 3 {
+		t.Fatalf("frame 3 Entered = %v, want [3]", got)
+	}
+	if got := vt.Exited(); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("frame 3 Exited = %v, want [1]", got)
+	}
+	if vt.Visible(1) || !vt.Visible(2) || !vt.Visible(3) {
+		t.Fatalf("frame 3 Visible: 1=%v 2=%v 3=%v", vt.Visible(1), vt.Visible(2), vt.Visible(3))
+	}
+}
