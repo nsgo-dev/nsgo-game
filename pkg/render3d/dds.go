@@ -280,14 +280,15 @@ type DDSMip struct {
 // Direct3D / WebGPU face order (+X, -X, +Y, -Y, +Z, -Z). Each face contains
 // MipCount levels ordered from mip 0 (base) to MipCount-1 (smallest).
 type DDSImage struct {
-	Width     int
-	Height    int
-	MipCount  int
-	FaceCount int
-	IsCubemap bool
-	Format    DDSFormat
-	DX10      bool
-	Faces     [][]DDSMip
+	Width         int
+	Height        int
+	MipCount      int
+	FaceCount     int
+	IsCubemap     bool
+	Format        DDSFormat
+	DX10          bool
+	Premultiplied bool // true for legacy DX9 DXT2/DXT4 premultiplied-alpha containers
+	Faces         [][]DDSMip
 }
 
 // DDSColorSpace selects whether [UploadDDS] and [UploadDDSCubemap] preserve the
@@ -373,12 +374,13 @@ func DecodeDDS(r io.Reader) (*DDSImage, error) {
 	}
 
 	var (
-		format       DDSFormat
-		isDX10       bool
-		isCubemap    bool
-		pack24BGR    bool
-		pack24RGB    bool
-		forceOpaqueA bool
+		format        DDSFormat
+		isDX10        bool
+		isCubemap     bool
+		premultiplied bool
+		pack24BGR     bool
+		pack24RGB     bool
+		forceOpaqueA  bool
 	)
 
 	if pfFlags&ddsPixelFormatFourCC != 0 && pfFourCC == ddsFourCC("DX10") {
@@ -412,7 +414,7 @@ func DecodeDDS(r io.Reader) (*DDSImage, error) {
 			isCubemap = true
 		}
 		var err error
-		format, pack24BGR, pack24RGB, forceOpaqueA, err = ddsFormatFromDX9(pfFlags, pfFourCC, pfBitCount, pfRMask, pfGMask, pfBMask, pfAMask)
+		format, premultiplied, pack24BGR, pack24RGB, forceOpaqueA, err = ddsFormatFromDX9(pfFlags, pfFourCC, pfBitCount, pfRMask, pfGMask, pfBMask, pfAMask)
 		if err != nil {
 			return nil, err
 		}
@@ -422,14 +424,14 @@ func DecodeDDS(r io.Reader) (*DDSImage, error) {
 		return nil, fmt.Errorf("%w: DDS cubemap faces must be square, got %dx%d", ErrInvalidTexture, dwWidth, dwHeight)
 	}
 
+	if dwMipMapCount == 0 {
+		dwMipMapCount = 1
+	}
+	maxMips := gpu.MaxMipLevels(dwWidth, dwHeight)
+	if dwMipMapCount > maxDDSMipCount || dwMipMapCount > maxMips {
+		return nil, fmt.Errorf("%w: DDS mip count %d exceeds maximum %d for %dx%d", ErrInvalidTexture, dwMipMapCount, min(uint32(maxDDSMipCount), maxMips), dwWidth, dwHeight)
+	}
 	mipCount := int(dwMipMapCount)
-	if mipCount == 0 {
-		mipCount = 1
-	}
-	maxMips := int(gpu.MaxMipLevels(dwWidth, dwHeight))
-	if mipCount > maxDDSMipCount || mipCount > maxMips {
-		return nil, fmt.Errorf("%w: DDS mip count %d exceeds maximum %d for %dx%d", ErrInvalidTexture, mipCount, min(maxDDSMipCount, maxMips), dwWidth, dwHeight)
-	}
 
 	faceCount := 1
 	if isCubemap {
@@ -470,7 +472,8 @@ func DecodeDDS(r io.Reader) (*DDSImage, error) {
 	}
 	totalDiskBytes *= uint64(faceCount)
 
-	if rem, ok := remainingReaderBytes(r, br); ok && uint64(rem) < totalDiskBytes {
+	rem, hasRem := remainingReaderBytes(r, br)
+	if hasRem && uint64(rem) < totalDiskBytes {
 		return nil, fmt.Errorf("%w: truncated DDS payload: need %d bytes, have %d", ErrInvalidTexture, totalDiskBytes, rem)
 	}
 
@@ -484,12 +487,21 @@ func DecodeDDS(r io.Reader) (*DDSImage, error) {
 			outSz := int(levelOutBytes[lvl])
 			var payload []byte
 			if pack24BGR || pack24RGB {
-				if cap(raw24) < diskSz {
-					raw24 = make([]byte, diskSz)
-				}
-				src := raw24[:diskSz]
-				if _, err := io.ReadFull(br, src); err != nil {
-					return nil, fmt.Errorf("%w: truncated DDS face %d mip %d: %w", ErrInvalidTexture, face, lvl, err)
+				var src []byte
+				if hasRem {
+					if cap(raw24) < diskSz {
+						raw24 = make([]byte, diskSz)
+					}
+					src = raw24[:diskSz]
+					if _, err := io.ReadFull(br, src); err != nil {
+						return nil, fmt.Errorf("%w: truncated DDS face %d mip %d: %w", ErrInvalidTexture, face, lvl, err)
+					}
+				} else {
+					var err error
+					src, err = readExactIncremental(br, diskSz)
+					if err != nil {
+						return nil, fmt.Errorf("%w: truncated DDS face %d mip %d: %w", ErrInvalidTexture, face, lvl, err)
+					}
 				}
 				payload = make([]byte, outSz)
 				nPix := int(mw) * int(mh)
@@ -506,9 +518,17 @@ func DecodeDDS(r io.Reader) (*DDSImage, error) {
 					payload[i*4+3] = 255
 				}
 			} else {
-				payload = make([]byte, outSz)
-				if _, err := io.ReadFull(br, payload); err != nil {
-					return nil, fmt.Errorf("%w: truncated DDS face %d mip %d: %w", ErrInvalidTexture, face, lvl, err)
+				if hasRem {
+					payload = make([]byte, outSz)
+					if _, err := io.ReadFull(br, payload); err != nil {
+						return nil, fmt.Errorf("%w: truncated DDS face %d mip %d: %w", ErrInvalidTexture, face, lvl, err)
+					}
+				} else {
+					var err error
+					payload, err = readExactIncremental(br, outSz)
+					if err != nil {
+						return nil, fmt.Errorf("%w: truncated DDS face %d mip %d: %w", ErrInvalidTexture, face, lvl, err)
+					}
 				}
 				if forceOpaqueA {
 					for i := 3; i < len(payload); i += 4 {
@@ -526,15 +546,49 @@ func DecodeDDS(r io.Reader) (*DDSImage, error) {
 	}
 
 	return &DDSImage{
-		Width:     int(dwWidth),
-		Height:    int(dwHeight),
-		MipCount:  mipCount,
-		FaceCount: faceCount,
-		IsCubemap: isCubemap,
-		Format:    format,
-		DX10:      isDX10,
-		Faces:     faces,
+		Width:         int(dwWidth),
+		Height:        int(dwHeight),
+		MipCount:      mipCount,
+		FaceCount:     faceCount,
+		IsCubemap:     isCubemap,
+		Format:        format,
+		DX10:          isDX10,
+		Premultiplied: premultiplied,
+		Faces:         faces,
 	}, nil
+}
+
+// readExactIncremental reads exactly n bytes from r while growing its buffer in
+// bounded chunks so a truncated opaque stream declaring a huge payload fails on
+// EOF without pre-allocating n bytes.
+func readExactIncremental(r io.Reader, n int) ([]byte, error) {
+	if n == 0 {
+		return nil, nil
+	}
+	const initCap = 64 << 10
+	buf := make([]byte, 0, min(n, initCap))
+	for len(buf) < n {
+		rem := n - len(buf)
+		if cap(buf)-len(buf) == 0 {
+			nextCap := min(n, max(cap(buf)*2, initCap))
+			next := make([]byte, len(buf), nextCap)
+			copy(next, buf)
+			buf = next
+		}
+		step := min(rem, cap(buf)-len(buf))
+		k, err := r.Read(buf[len(buf) : len(buf)+step])
+		buf = buf[:len(buf)+k]
+		if err != nil {
+			if err == io.EOF && len(buf) == n {
+				break
+			}
+			if err == io.EOF {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+	}
+	return buf, nil
 }
 
 func ddsFormatFromDXGI(dxgi uint32) (DDSFormat, bool) {
@@ -580,25 +634,29 @@ func ddsFormatFromDXGI(dxgi uint32) (DDSFormat, bool) {
 	}
 }
 
-func ddsFormatFromDX9(flags, fourCC, bitCount, rMask, gMask, bMask, aMask uint32) (format DDSFormat, pack24BGR, pack24RGB, forceOpaqueA bool, err error) {
+func ddsFormatFromDX9(flags, fourCC, bitCount, rMask, gMask, bMask, aMask uint32) (format DDSFormat, premultiplied, pack24BGR, pack24RGB, forceOpaqueA bool, err error) {
 	if flags&ddsPixelFormatFourCC != 0 {
 		switch fourCC {
 		case ddsFourCC("DXT1"):
-			return DDSFormatBC1, false, false, false, nil
-		case ddsFourCC("DXT2"), ddsFourCC("DXT3"):
-			return DDSFormatBC2, false, false, false, nil
-		case ddsFourCC("DXT4"), ddsFourCC("DXT5"):
-			return DDSFormatBC3, false, false, false, nil
+			return DDSFormatBC1, false, false, false, false, nil
+		case ddsFourCC("DXT2"):
+			return DDSFormatBC2, true, false, false, false, nil
+		case ddsFourCC("DXT3"):
+			return DDSFormatBC2, false, false, false, false, nil
+		case ddsFourCC("DXT4"):
+			return DDSFormatBC3, true, false, false, false, nil
+		case ddsFourCC("DXT5"):
+			return DDSFormatBC3, false, false, false, false, nil
 		case ddsFourCC("ATI1"), ddsFourCC("BC4U"):
-			return DDSFormatBC4, false, false, false, nil
+			return DDSFormatBC4, false, false, false, false, nil
 		case ddsFourCC("ATI2"), ddsFourCC("BC5U"):
-			return DDSFormatBC5, false, false, false, nil
+			return DDSFormatBC5, false, false, false, false, nil
 		case ddsD3DFMT_A16B16G16R16F:
-			return DDSFormatRGBA16F, false, false, false, nil
+			return DDSFormatRGBA16F, false, false, false, false, nil
 		case ddsD3DFMT_A32B32G32R32F:
-			return DDSFormatRGBA32F, false, false, false, nil
+			return DDSFormatRGBA32F, false, false, false, false, nil
 		default:
-			return DDSFormatUnknown, false, false, false, fmt.Errorf("%w: unsupported DDS FourCC 0x%08x", ErrInvalidTexture, fourCC)
+			return DDSFormatUnknown, false, false, false, false, fmt.Errorf("%w: unsupported DDS FourCC 0x%08x", ErrInvalidTexture, fourCC)
 		}
 	}
 
@@ -608,40 +666,46 @@ func ddsFormatFromDX9(flags, fourCC, bitCount, rMask, gMask, bMask, aMask uint32
 		case 32:
 			if rMask == 0x000000FF && gMask == 0x0000FF00 && bMask == 0x00FF0000 {
 				if hasAlpha && aMask != 0xFF000000 {
-					return DDSFormatUnknown, false, false, false, fmt.Errorf("%w: unsupported 32-bit DDS alpha mask 0x%08x", ErrInvalidTexture, aMask)
+					return DDSFormatUnknown, false, false, false, false, fmt.Errorf("%w: unsupported 32-bit DDS alpha mask 0x%08x", ErrInvalidTexture, aMask)
 				}
-				return DDSFormatRGBA8, false, false, !hasAlpha, nil
+				return DDSFormatRGBA8, false, false, false, !hasAlpha, nil
 			}
 			if rMask == 0x00FF0000 && gMask == 0x0000FF00 && bMask == 0x000000FF {
 				if hasAlpha && aMask != 0xFF000000 {
-					return DDSFormatUnknown, false, false, false, fmt.Errorf("%w: unsupported 32-bit DDS alpha mask 0x%08x", ErrInvalidTexture, aMask)
+					return DDSFormatUnknown, false, false, false, false, fmt.Errorf("%w: unsupported 32-bit DDS alpha mask 0x%08x", ErrInvalidTexture, aMask)
 				}
-				return DDSFormatBGRA8, false, false, !hasAlpha, nil
+				return DDSFormatBGRA8, false, false, false, !hasAlpha, nil
 			}
 		case 24:
 			if rMask == 0x00FF0000 && gMask == 0x0000FF00 && bMask == 0x000000FF {
-				return DDSFormatRGBA8, true, false, false, nil
+				return DDSFormatRGBA8, false, true, false, false, nil
 			}
 			if rMask == 0x000000FF && gMask == 0x0000FF00 && bMask == 0x00FF0000 {
-				return DDSFormatRGBA8, false, true, false, nil
+				return DDSFormatRGBA8, false, false, true, false, nil
 			}
 		case 16:
-			if rMask == 0x000000FF && gMask == 0x0000FF00 && bMask == 0 {
-				return DDSFormatRG8, false, false, false, nil
+			if rMask == 0x000000FF && gMask == 0x0000FF00 && bMask == 0 && aMask == 0 {
+				return DDSFormatRG8, false, false, false, false, nil
 			}
 		}
-		return DDSFormatUnknown, false, false, false, fmt.Errorf("%w: unsupported DDS RGB layout (%d-bit R=0x%x G=0x%x B=0x%x A=0x%x)", ErrInvalidTexture, bitCount, rMask, gMask, bMask, aMask)
+		return DDSFormatUnknown, false, false, false, false, fmt.Errorf("%w: unsupported DDS RGB layout (%d-bit R=0x%x G=0x%x B=0x%x A=0x%x)", ErrInvalidTexture, bitCount, rMask, gMask, bMask, aMask)
 	}
 
-	if flags&(ddsPixelFormatLuminance|ddsPixelFormatAlpha) != 0 {
-		if bitCount == 8 && (rMask == 0xFF || aMask == 0xFF) {
-			return DDSFormatR8, false, false, false, nil
+	if flags&ddsPixelFormatLuminance != 0 {
+		// Map single-channel L8 luminance to R8 and L8A8 to RG8.
+		if bitCount == 8 && rMask == 0xFF && aMask == 0 {
+			return DDSFormatR8, false, false, false, false, nil
 		}
-		if bitCount == 16 && rMask == 0x00FF && aMask == 0xFF00 {
-			return DDSFormatRG8, false, false, false, nil
+		if bitCount == 16 && flags&ddsPixelFormatAlphaPixels != 0 && rMask == 0x00FF && aMask == 0xFF00 {
+			return DDSFormatRG8, false, false, false, false, nil
 		}
 	}
-	return DDSFormatUnknown, false, false, false, fmt.Errorf("%w: unsupported DDS pixel format (flags=0x%x, bits=%d)", ErrInvalidTexture, flags, bitCount)
+	if flags&ddsPixelFormatAlpha != 0 {
+		if bitCount == 8 && rMask == 0 && aMask == 0xFF {
+			return DDSFormatR8, false, false, false, false, nil
+		}
+	}
+	return DDSFormatUnknown, false, false, false, false, fmt.Errorf("%w: unsupported DDS pixel format (flags=0x%x, bits=%d)", ErrInvalidTexture, flags, bitCount)
 }
 
 func (d *DDSImage) validateLevel(face, mip int) (DDSMip, error) {
@@ -665,27 +729,29 @@ func (d *DDSImage) validateLevel(face, mip int) (DDSMip, error) {
 // DecodeRGBA decodes the specified face and mip level of d into a straight-alpha
 // [*image.NRGBA]. Block-compressed BC1, BC3, and BC7 levels reuse pkg/ktx2's
 // pure-Go block decoders; BC2, BC4, BC5, BGRA8, R8, RG8, and float HDR levels
-// are decoded directly in pure Go.
+// are decoded directly in pure Go. Legacy DXT2/DXT4 premultiplied-alpha surfaces
+// are unpremultiplied to straight alpha.
 func (d *DDSImage) DecodeRGBA(face, mip int) (*image.NRGBA, error) {
 	m, err := d.validateLevel(face, mip)
 	if err != nil {
 		return nil, err
 	}
-	if uint64(m.Width)*uint64(m.Height)*4 > maxDDSTotalBytes {
-		return nil, fmt.Errorf("%w: DDS %dx%d RGBA decode exceeds %d-byte limit", ErrInvalidTexture, m.Width, m.Height, maxDDSTotalBytes)
-	}
-	return decodeDDSLevelRGBA(d.Format, m)
+	return decodeDDSLevelRGBA(d.Format, d.Premultiplied, m)
 }
 
-func decodeDDSLevelRGBA(format DDSFormat, m DDSMip) (*image.NRGBA, error) {
+func decodeDDSLevelRGBA(format DDSFormat, premultiplied bool, m DDSMip) (*image.NRGBA, error) {
 	w, h := m.Width, m.Height
+	if w <= 0 || h <= 0 || w > maxDDSDimension || h > maxDDSDimension || uint64(w)*uint64(h)*4 > maxDDSTotalBytes {
+		return nil, fmt.Errorf("%w: DDS %dx%d RGBA decode exceeds %d-byte limit", ErrInvalidTexture, w, h, maxDDSTotalBytes)
+	}
+	var dst *image.NRGBA
+	var err error
 	switch format {
 	case DDSFormatRGBA8, DDSFormatRGBA8SRGB:
-		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
 		copy(dst.Pix, m.Data[:w*h*4])
-		return dst, nil
 	case DDSFormatBGRA8, DDSFormatBGRA8SRGB:
-		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
 		n := w * h
 		for i := range n {
 			off := i * 4
@@ -694,9 +760,8 @@ func decodeDDSLevelRGBA(format DDSFormat, m DDSMip) (*image.NRGBA, error) {
 			dst.Pix[off+2] = m.Data[off+0]
 			dst.Pix[off+3] = m.Data[off+3]
 		}
-		return dst, nil
 	case DDSFormatR8:
-		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
 		n := w * h
 		for i := range n {
 			off := i * 4
@@ -705,9 +770,8 @@ func decodeDDSLevelRGBA(format DDSFormat, m DDSMip) (*image.NRGBA, error) {
 			dst.Pix[off+2] = 0
 			dst.Pix[off+3] = 255
 		}
-		return dst, nil
 	case DDSFormatRG8:
-		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
 		n := w * h
 		for i := range n {
 			off := i * 4
@@ -716,9 +780,8 @@ func decodeDDSLevelRGBA(format DDSFormat, m DDSMip) (*image.NRGBA, error) {
 			dst.Pix[off+2] = 0
 			dst.Pix[off+3] = 255
 		}
-		return dst, nil
 	case DDSFormatRGBA16F:
-		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
 		n := w * h
 		for i := range n {
 			sOff := i * 8
@@ -728,9 +791,8 @@ func decodeDDSLevelRGBA(format DDSFormat, m DDSMip) (*image.NRGBA, error) {
 			dst.Pix[dOff+2] = floatToByte(float64(exrRadiance(float16ToFloat32(binary.LittleEndian.Uint16(m.Data[sOff+4:])))))
 			dst.Pix[dOff+3] = floatToByte(float64(exrRadiance(float16ToFloat32(binary.LittleEndian.Uint16(m.Data[sOff+6:])))))
 		}
-		return dst, nil
 	case DDSFormatRGBA32F:
-		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
 		n := w * h
 		for i := range n {
 			sOff := i * 16
@@ -740,21 +802,43 @@ func decodeDDSLevelRGBA(format DDSFormat, m DDSMip) (*image.NRGBA, error) {
 			dst.Pix[dOff+2] = floatToByte(float64(exrRadiance(math.Float32frombits(binary.LittleEndian.Uint32(m.Data[sOff+8:])))))
 			dst.Pix[dOff+3] = floatToByte(float64(exrRadiance(math.Float32frombits(binary.LittleEndian.Uint32(m.Data[sOff+12:])))))
 		}
-		return dst, nil
 	case DDSFormatBC1, DDSFormatBC1SRGB:
-		return decodeKTX2BlockLevel(ktx2.FormatBC1, format.IsSRGB(), m)
+		dst, err = decodeKTX2BlockLevel(ktx2.FormatBC1, format.IsSRGB(), m)
 	case DDSFormatBC3, DDSFormatBC3SRGB:
-		return decodeKTX2BlockLevel(ktx2.FormatBC3, format.IsSRGB(), m)
+		dst, err = decodeKTX2BlockLevel(ktx2.FormatBC3, format.IsSRGB(), m)
 	case DDSFormatBC7, DDSFormatBC7SRGB:
-		return decodeKTX2BlockLevel(ktx2.FormatBC7, format.IsSRGB(), m)
+		dst, err = decodeKTX2BlockLevel(ktx2.FormatBC7, format.IsSRGB(), m)
 	case DDSFormatBC2, DDSFormatBC2SRGB:
-		return decodeDDSBC2(m.Data, w, h), nil
+		dst = decodeDDSBC2(m.Data, w, h)
 	case DDSFormatBC4:
-		return decodeDDSBC4RGBA(m.Data, w, h), nil
+		dst = decodeDDSBC4RGBA(m.Data, w, h)
 	case DDSFormatBC5:
-		return decodeDDSBC5RGBA(m.Data, w, h), nil
+		dst = decodeDDSBC5RGBA(m.Data, w, h)
 	default:
 		return nil, fmt.Errorf("%w: unsupported DDS decode format %s", ErrInvalidTexture, format)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if premultiplied {
+		unpremultiplyNRGBA(dst.Pix)
+	}
+	return dst, nil
+}
+
+func unpremultiplyNRGBA(pix []byte) {
+	for i := 0; i+3 < len(pix); i += 4 {
+		a := pix[i+3]
+		switch a {
+		case 0xff:
+		case 0:
+			pix[i+0], pix[i+1], pix[i+2] = 0, 0, 0
+		default:
+			au := uint32(a)
+			pix[i+0] = uint8(min(255, (uint32(pix[i+0])*0xffff/au)>>8))
+			pix[i+1] = uint8(min(255, (uint32(pix[i+1])*0xffff/au)>>8))
+			pix[i+2] = uint8(min(255, (uint32(pix[i+2])*0xffff/au)>>8))
+		}
 	}
 }
 
@@ -829,21 +913,60 @@ func (d *DDSImage) ToHDRImage(face, mip int) (*HDRImage, error) {
 	}, nil
 }
 
+func (d *DDSImage) validateFaceMipChain(face int) error {
+	if d == nil {
+		return fmt.Errorf("%w: nil DDS image", ErrInvalidTexture)
+	}
+	if d.Width <= 0 || d.Width > maxDDSDimension || d.Height <= 0 || d.Height > maxDDSDimension {
+		return fmt.Errorf("%w: invalid DDS dimensions %dx%d", ErrInvalidTexture, d.Width, d.Height)
+	}
+	if face < 0 || face >= len(d.Faces) {
+		return fmt.Errorf("%w: DDS face %d out of range [0, %d)", ErrInvalidTexture, face, len(d.Faces))
+	}
+	levels := d.Faces[face]
+	if len(levels) == 0 {
+		return fmt.Errorf("%w: DDS face %d has no mip levels", ErrInvalidTexture, face)
+	}
+	maxMips := int(min(uint32(maxDDSMipCount), gpu.MaxMipLevels(uint32(d.Width), uint32(d.Height))))
+	if len(levels) > maxMips {
+		return fmt.Errorf("%w: DDS face %d has %d mip levels, max %d for %dx%d", ErrInvalidTexture, face, len(levels), maxMips, d.Width, d.Height)
+	}
+	for lvl, m := range levels {
+		wantW, wantH := gpu.MipSize(uint32(d.Width), uint32(d.Height), uint32(lvl))
+		if m.Width != int(wantW) || m.Height != int(wantH) {
+			return fmt.Errorf("%w: DDS face %d mip %d has dimensions %dx%d, want %dx%d", ErrInvalidTexture, face, lvl, m.Width, m.Height, wantW, wantH)
+		}
+		if _, err := d.validateLevel(face, lvl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ToHDRCubemap converts a 6-face cubemap DDSImage (including all mip levels)
 // into a linear floating-point [*HDRCubemap], preserving HDR radiance above 1.0
 // for RGBA16F and RGBA32F containers.
 func (d *DDSImage) ToHDRCubemap() (*HDRCubemap, error) {
-	if d == nil || !d.IsCubemap || len(d.Faces) != 6 {
+	if d == nil || !d.IsCubemap || len(d.Faces) != 6 || len(d.Faces[0]) == 0 {
 		return nil, fmt.Errorf("%w: DDS image is not a 6-face cubemap", ErrInvalidCubemap)
 	}
 	if d.Width <= 0 || d.Width != d.Height {
 		return nil, fmt.Errorf("%w: DDS cubemap faces must be square, got %dx%d", ErrInvalidCubemap, d.Width, d.Height)
 	}
-	cm := &HDRCubemap{Size: d.Width}
-	if d.MipCount > 1 {
-		cm.Mips = make([][6][][3]float32, d.MipCount-1)
+	mipCount := len(d.Faces[0])
+	for face := range 6 {
+		if len(d.Faces[face]) != mipCount {
+			return nil, fmt.Errorf("%w: DDS cubemap face %d has %d mips, want %d", ErrInvalidCubemap, face, len(d.Faces[face]), mipCount)
+		}
+		if err := d.validateFaceMipChain(face); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidCubemap, err)
+		}
 	}
-	for mip := range d.MipCount {
+	cm := &HDRCubemap{Size: d.Width}
+	if mipCount > 1 {
+		cm.Mips = make([][6][][3]float32, mipCount-1)
+	}
+	for mip := range mipCount {
 		var faces [6][][3]float32
 		for face := range 6 {
 			hdr, err := d.ToHDRImage(face, mip)
@@ -867,17 +990,26 @@ func (d *DDSImage) ToHDRCubemap() (*HDRCubemap, error) {
 // ToCubemap converts a 6-face cubemap DDSImage (including all mip levels) into
 // an 8-bit [*Cubemap].
 func (d *DDSImage) ToCubemap() (*Cubemap, error) {
-	if d == nil || !d.IsCubemap || len(d.Faces) != 6 {
+	if d == nil || !d.IsCubemap || len(d.Faces) != 6 || len(d.Faces[0]) == 0 {
 		return nil, fmt.Errorf("%w: DDS image is not a 6-face cubemap", ErrInvalidCubemap)
 	}
 	if d.Width <= 0 || d.Width != d.Height {
 		return nil, fmt.Errorf("%w: DDS cubemap faces must be square, got %dx%d", ErrInvalidCubemap, d.Width, d.Height)
 	}
-	cm := &Cubemap{SRGB: d.Format.IsSRGB()}
-	if d.MipCount > 1 {
-		cm.Mips = make([][6]*image.RGBA, d.MipCount-1)
+	mipCount := len(d.Faces[0])
+	for face := range 6 {
+		if len(d.Faces[face]) != mipCount {
+			return nil, fmt.Errorf("%w: DDS cubemap face %d has %d mips, want %d", ErrInvalidCubemap, face, len(d.Faces[face]), mipCount)
+		}
+		if err := d.validateFaceMipChain(face); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidCubemap, err)
+		}
 	}
-	for mip := range d.MipCount {
+	cm := &Cubemap{SRGB: d.Format.IsSRGB()}
+	if mipCount > 1 {
+		cm.Mips = make([][6]*image.RGBA, mipCount-1)
+	}
+	for mip := range mipCount {
 		var faces [6]*image.RGBA
 		for face := range 6 {
 			nrgba, err := d.DecodeRGBA(face, mip)
@@ -914,9 +1046,10 @@ func resolveDDSFormat(base DDSFormat, cs DDSColorSpace) (DDSFormat, error) {
 }
 
 type ddsUploadPlan struct {
-	gpuFmt    gpu.TextureFormat
-	mode      ddsUploadMode
-	effective DDSFormat
+	gpuFmt        gpu.TextureFormat
+	mode          ddsUploadMode
+	effective     DDSFormat
+	premultiplied bool
 }
 
 type ddsUploadMode uint8
@@ -929,7 +1062,40 @@ const (
 	ddsUploadFloat32To16F                      // downcast RGBA32F to RGBA16Float
 )
 
-func planDDSUpload(dev *gpu.Device, srcFormat DDSFormat, width, height int, opts DDSUpload) (ddsUploadPlan, error) {
+func (p ddsUploadPlan) decodedBytesPerPixel() uint64 {
+	switch p.mode {
+	case ddsUploadDecodeRGBA8:
+		return 4
+	case ddsUploadDecodeR8:
+		return 1
+	case ddsUploadDecodeRG8:
+		return 2
+	case ddsUploadFloat32To16F:
+		return 8
+	default:
+		return 0
+	}
+}
+
+func checkDDSUploadDecodeBudget(plan ddsUploadPlan, faces [][]DDSMip) error {
+	bpp := plan.decodedBytesPerPixel()
+	if bpp == 0 {
+		return nil
+	}
+	var total uint64
+	for _, levels := range faces {
+		for _, m := range levels {
+			sz := uint64(m.Width) * uint64(m.Height) * bpp
+			if sz > maxDDSTotalBytes-total {
+				return fmt.Errorf("%w: DDS CPU decode across %d face(s) exceeds %d-byte limit", ErrInvalidTexture, len(faces), maxDDSTotalBytes)
+			}
+			total += sz
+		}
+	}
+	return nil
+}
+
+func planDDSUpload(dev *gpu.Device, srcFormat DDSFormat, premultiplied bool, width, height int, opts DDSUpload) (ddsUploadPlan, error) {
 	eff, err := resolveDDSFormat(srcFormat, opts.ColorSpace)
 	if err != nil {
 		return ddsUploadPlan{}, err
@@ -938,8 +1104,8 @@ func planDDSUpload(dev *gpu.Device, srcFormat DDSFormat, width, height int, opts
 	if eff.IsSRGB() {
 		rgbaFmt = gpu.FormatRGBA8UnormSRGB
 	}
-	if opts.ForceRGBA8 {
-		return ddsUploadPlan{gpuFmt: rgbaFmt, mode: ddsUploadDecodeRGBA8, effective: eff}, nil
+	if opts.ForceRGBA8 || premultiplied {
+		return ddsUploadPlan{gpuFmt: rgbaFmt, mode: ddsUploadDecodeRGBA8, effective: eff, premultiplied: premultiplied}, nil
 	}
 
 	switch eff {
@@ -980,6 +1146,20 @@ func planDDSUpload(dev *gpu.Device, srcFormat DDSFormat, width, height int, opts
 	}
 }
 
+// float32ToHalfSignedFinite converts any float32 to a finite IEEE 754 binary16
+// value preserving negative signs (mapping NaN to 0 and clamping magnitude to
+// [-maxHDRChannel, +maxHDRChannel]) so signed float textures such as normal or
+// velocity maps do not lose negative values on RGBA16Float fallback.
+func float32ToHalfSignedFinite(f float32) uint16 {
+	if math.IsNaN(float64(f)) || f == 0 {
+		return 0
+	}
+	if f < 0 {
+		return 0x8000 | float32ToHalfFinite(-f)
+	}
+	return float32ToHalfFinite(f)
+}
+
 func prepareDDSMipBytes(plan ddsUploadPlan, m DDSMip) ([]byte, uint32, error) {
 	switch plan.mode {
 	case ddsUploadRaw:
@@ -1003,12 +1183,12 @@ func prepareDDSMipBytes(plan ddsUploadPlan, m DDSMip) ([]byte, uint32, error) {
 			dOff := i * 8
 			for ch := range 4 {
 				f := math.Float32frombits(binary.LittleEndian.Uint32(m.Data[sOff+ch*4:]))
-				binary.LittleEndian.PutUint16(out[dOff+ch*2:], float32ToHalfFinite(exrRadiance(f)))
+				binary.LittleEndian.PutUint16(out[dOff+ch*2:], float32ToHalfSignedFinite(f))
 			}
 		}
 		return out, uint32(m.Width * 8), nil
 	default: // ddsUploadDecodeRGBA8
-		img, err := decodeDDSLevelRGBA(plan.effective, m)
+		img, err := decodeDDSLevelRGBA(plan.effective, plan.premultiplied, m)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1029,25 +1209,24 @@ func UploadDDS(cx *core.Scope, dev *gpu.Device, img *DDSImage, opts DDSUpload) (
 	if img.IsCubemap {
 		return nil, fmt.Errorf("%w: DDS image is a cubemap (use UploadDDSCubemap)", ErrInvalidTexture)
 	}
-	if img.Width <= 0 || img.Height <= 0 {
-		return nil, fmt.Errorf("%w: invalid DDS dimensions %dx%d", ErrInvalidTexture, img.Width, img.Height)
+	if err := img.validateFaceMipChain(0); err != nil {
+		return nil, err
 	}
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
-	plan, err := planDDSUpload(dev, img.Format, img.Width, img.Height, opts)
+	plan, err := planDDSUpload(dev, img.Format, img.Premultiplied, img.Width, img.Height, opts)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkDDSUploadDecodeBudget(plan, img.Faces[:1]); err != nil {
 		return nil, err
 	}
 
 	levels := img.Faces[0]
 	prepared := make([][]byte, len(levels))
 	strides := make([]uint32, len(levels))
-	for lvl := range levels {
-		m, err := img.validateLevel(0, lvl)
-		if err != nil {
-			return nil, err
-		}
+	for lvl, m := range levels {
 		data, bpr, err := prepareDDSMipBytes(plan, m)
 		if err != nil {
 			return nil, err
@@ -1117,26 +1296,30 @@ func UploadDDSCubemap(cx *core.Scope, dev *gpu.Device, img *DDSImage, opts DDSUp
 	if img.Width <= 0 || img.Width != img.Height {
 		return nil, fmt.Errorf("%w: DDS cubemap faces must be square, got %dx%d", ErrInvalidCubemap, img.Width, img.Height)
 	}
-	if dev == nil {
-		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
-	}
-	plan, err := planDDSUpload(dev, img.Format, img.Width, img.Height, opts)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidCubemap, err)
-	}
-
 	mipCount := len(img.Faces[0])
-	prepared := make([][6][]byte, mipCount)
-	strides := make([][6]uint32, mipCount)
 	for face := range 6 {
 		if len(img.Faces[face]) != mipCount {
 			return nil, fmt.Errorf("%w: DDS cubemap face %d has %d mips, want %d", ErrInvalidCubemap, face, len(img.Faces[face]), mipCount)
 		}
-		for lvl := range mipCount {
-			m, err := img.validateLevel(face, lvl)
-			if err != nil {
-				return nil, fmt.Errorf("%w: %w", ErrInvalidCubemap, err)
-			}
+		if err := img.validateFaceMipChain(face); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidCubemap, err)
+		}
+	}
+	if dev == nil {
+		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	}
+	plan, err := planDDSUpload(dev, img.Format, img.Premultiplied, img.Width, img.Height, opts)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCubemap, err)
+	}
+	if err := checkDDSUploadDecodeBudget(plan, img.Faces); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCubemap, err)
+	}
+
+	prepared := make([][6][]byte, mipCount)
+	strides := make([][6]uint32, mipCount)
+	for face := range 6 {
+		for lvl, m := range img.Faces[face] {
 			data, bpr, err := prepareDDSMipBytes(plan, m)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %w", ErrInvalidCubemap, err)

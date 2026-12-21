@@ -319,27 +319,109 @@ func TestDecodeUltraHDRXMPAndISO21496(t *testing.T) {
 		}
 	})
 
-	t.Run("BaseRenditionIsHDR and trailing NUL in XMP", func(t *testing.T) {
-		// Base is HDR (baseHeadroom=3, altHeadroom=0), gain map encodes negative logBoost [-3, 0].
-		xmp := "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\" hdrgm:Version=\"1.0\" hdrgm:GainMapMin=\"-3.0\" hdrgm:GainMapMax=\"0.0\" hdrgm:OffsetSDR=\"0\" hdrgm:OffsetHDR=\"0\" hdrgm:HDRCapacityMin=\"0.0\" hdrgm:HDRCapacityMax=\"3.0\" hdrgm:BaseRenditionIsHDR=\"True\"/></rdf:RDF></x:xmpmeta>\x00\x00\x00"
-		gm := injectJPEGSegments(encodeJPEGBytes(t, uhdrSolidGray(16, 8, 0), 100), makeXMPApp1(xmp))
+	t.Run("BaseRenditionIsHDR (Adobe XMP positive bounds and ISO 21496-1 negative bounds) and trailing NUL", func(t *testing.T) {
+		// Adobe XMP 1.0: GainMapMin/Max are ALWAYS in SDR->HDR direction (positive [0, 3]) even when BaseRenditionIsHDR="True".
+		// With Gamma=2.0 and gainMap pixel=128 (~0.50196): logBoost = 3.0 * sqrt(128/255) ~= 2.1255.
+		// Full HDR (headroom=0): weight=0 -> exact base (1.0), even with OffsetSDR != OffsetHDR (no offset bias!).
+		// SDR headroom (headroom=1.0): weight=-1 -> exp2(-logBoost) ~= 0.2292.
+		xmp := "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\" hdrgm:Version=\"1.0\" hdrgm:GainMapMin=\"0.0\" hdrgm:GainMapMax=\"3.0\" hdrgm:Gamma=\"2.0\" hdrgm:OffsetSDR=\"0.015625\" hdrgm:OffsetHDR=\"0.0\" hdrgm:HDRCapacityMin=\"0.0\" hdrgm:HDRCapacityMax=\"3.0\" hdrgm:BaseRenditionIsHDR=\"True\"/></rdf:RDF></x:xmpmeta>\x00\x00\x00"
+		gm := injectJPEGSegments(encodeJPEGBytes(t, uhdrSolidGray(16, 8, 128), 100), makeXMPApp1(xmp))
 		uhdr := buildUltraHDRMPF(baseWhite, gm, false)
 
-		// Default headroom=0 keeps base HDR (weight=0 -> 1.0).
+		// Default headroom=0 -> weight=0 -> exact base 1.0 (no OffsetSDR - OffsetHDR bias).
 		hdrFull, err := render3d.DecodeUltraHDRBytes(uhdr)
 		if err != nil {
-			t.Fatalf("BaseRenditionIsHDR full: %v", err)
+			t.Fatalf("Adobe XMP BaseRenditionIsHDR full: %v", err)
 		}
-		if math.Abs(float64(hdrFull.At(4, 4)[0])-1.0) > 0.05 {
-			t.Fatalf("BaseRenditionIsHDR full = %v, want ~1.0", hdrFull.At(4, 4)[0])
+		if math.Abs(float64(hdrFull.At(4, 4)[0])-1.0) > 1e-3 {
+			t.Fatalf("Adobe XMP BaseRenditionIsHDR full = %v, want exact ~1.0 (no offset bias)", hdrFull.At(4, 4)[0])
 		}
-		// Headroom=1.0 (SDR display) applies weight=1.0 * -3.0 -> 2^-3 = 0.125.
+		// Headroom=1.0 (SDR) -> (1.0 + 0.0) * exp2(-3.0 * sqrt(128/255)) - 1/64
+		wantSDR := math.Exp2(-3.0*math.Sqrt(128.0/255.0)) - 1.0/64.0
 		hdrSDR, err := render3d.DecodeUltraHDRBytesWithOptions(uhdr, render3d.UltraHDROptions{DisplayHDRHeadroom: 1.0})
 		if err != nil {
-			t.Fatalf("BaseRenditionIsHDR SDR headroom: %v", err)
+			t.Fatalf("Adobe XMP BaseRenditionIsHDR SDR headroom: %v", err)
 		}
-		if math.Abs(float64(hdrSDR.At(4, 4)[0])-0.125) > 0.03 {
-			t.Fatalf("BaseRenditionIsHDR SDR = %v, want ~0.125", hdrSDR.At(4, 4)[0])
+		if math.Abs(float64(hdrSDR.At(4, 4)[0])-wantSDR) > 0.03 {
+			t.Fatalf("Adobe XMP BaseRenditionIsHDR SDR = %v, want ~%v", hdrSDR.At(4, 4)[0], wantSDR)
+		}
+
+		// ISO/TS 21496-1: baseHeadroom=3, altHeadroom=0, gain_map_min=-3, gain_map_max=0 (base->alt direction), Gamma=2.0.
+		iso := makeISO21496App2(false, 3.0, 0.0, [3]float64{-3.0}, [3]float64{0.0}, [3]float64{2.0}, [3]float64{0}, [3]float64{0})
+		uhdrISO := buildUltraHDRMPF(baseWhite, injectJPEGSegments(encodeJPEGBytes(t, uhdrSolidGray(16, 8, 0), 100), iso), false)
+		isoFull, err := render3d.DecodeUltraHDRBytes(uhdrISO)
+		if err != nil {
+			t.Fatalf("ISO BaseRenditionIsHDR full: %v", err)
+		}
+		if math.Abs(float64(isoFull.At(4, 4)[0])-1.0) > 1e-3 {
+			t.Fatalf("ISO BaseRenditionIsHDR full = %v, want ~1.0", isoFull.At(4, 4)[0])
+		}
+		isoSDR, err := render3d.DecodeUltraHDRBytesWithOptions(uhdrISO, render3d.UltraHDROptions{DisplayHDRHeadroom: 1.0})
+		if err != nil {
+			t.Fatalf("ISO BaseRenditionIsHDR SDR: %v", err)
+		}
+		if math.Abs(float64(isoSDR.At(4, 4)[0])-0.125) > 0.03 {
+			t.Fatalf("ISO BaseRenditionIsHDR SDR = %v, want ~0.125", isoSDR.At(4, 4)[0])
+		}
+	})
+
+	t.Run("Weight zero with asymmetric offsets and degenerate capacity", func(t *testing.T) {
+		// OffsetSDR=0.25, OffsetHDR=0.0; DisplayHDRHeadroom=1.0 (weight=0) must return exact base 1.0 (not 1.25!).
+		xmp := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="1.0" hdrgm:GainMapMax="3.0" hdrgm:OffsetSDR="0.25" hdrgm:OffsetHDR="0.0" hdrgm:HDRCapacityMin="0.0" hdrgm:HDRCapacityMax="3.0"/></rdf:RDF></x:xmpmeta>`
+		gm := injectJPEGSegments(gainMaxGray, makeXMPApp1(xmp))
+		uhdr := buildUltraHDRMPF(baseWhite, gm, false)
+		sdrOut, err := render3d.DecodeUltraHDRBytesWithOptions(uhdr, render3d.UltraHDROptions{DisplayHDRHeadroom: 1.0})
+		if err != nil {
+			t.Fatalf("weight=0: %v", err)
+		}
+		if math.Abs(float64(sdrOut.At(4, 4)[0])-1.0) > 1e-3 {
+			t.Fatalf("weight=0 with asymmetric offsets = %v, want 1.0", sdrOut.At(4, 4)[0])
+		}
+
+		// Degenerate HDRCapacityMin == HDRCapacityMax == 0 -> weight = 0 -> base unchanged.
+		xmpDegen := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="1.0" hdrgm:GainMapMax="3.0" hdrgm:HDRCapacityMin="0.0" hdrgm:HDRCapacityMax="0.0"/></rdf:RDF></x:xmpmeta>`
+		uhdrDegen := buildUltraHDRMPF(baseWhite, injectJPEGSegments(gainMaxGray, makeXMPApp1(xmpDegen)), false)
+		degenOut, err := render3d.DecodeUltraHDRBytes(uhdrDegen)
+		if err != nil {
+			t.Fatalf("degenerate capacity: %v", err)
+		}
+		if math.Abs(float64(degenOut.At(4, 4)[0])-1.0) > 1e-3 {
+			t.Fatalf("degenerate capacity = %v, want 1.0", degenOut.At(4, 4)[0])
+		}
+	})
+
+	t.Run("Container Directory sequential padding with trailing MotionPhoto and post-EOI multi-JPEG fallback", func(t *testing.T) {
+		secXMP := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="1.0" hdrgm:GainMapMax="2.0" hdrgm:OffsetSDR="0" hdrgm:OffsetHDR="0"/></rdf:RDF></x:xmpmeta>`
+		gm := injectJPEGSegments(gainMaxGray, makeXMPApp1(secXMP))
+		const primaryPadding = 16
+		motionPhoto := []byte("ftypmp42-fake-trailing-motion-photo-video-payload-1234567890")
+		primXMP := fmt.Sprintf(`<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:Container="http://ns.google.com/photos/1.0/container/" xmlns:Item="http://ns.google.com/photos/1.0/container/item/"><Container:Directory><rdf:Seq><rdf:li rdf:parseType="Resource"><Container:Item Item:Semantic="Primary" Item:Mime="image/jpeg" Item:Padding="%d"/></rdf:li><rdf:li rdf:parseType="Resource"><Container:Item Item:Semantic="GainMap" Item:Mime="image/jpeg" Item:Length="%d"/></rdf:li><rdf:li rdf:parseType="Resource"><Container:Item Item:Semantic="MotionPhoto" Item:Mime="video/mp4" Item:Length="%d"/></rdf:li></rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>`, primaryPadding, len(gm), len(motionPhoto))
+		var full bytes.Buffer
+		full.Write(injectJPEGSegments(baseWhite, makeXMPApp1(primXMP)))
+		full.Write(make([]byte, primaryPadding))
+		full.Write(gm)
+		full.Write(motionPhoto)
+
+		hdr, err := render3d.DecodeUltraHDRBytes(full.Bytes())
+		if err != nil {
+			t.Fatalf("Container:Directory with Padding+MotionPhoto: %v", err)
+		}
+		if math.Abs(float64(hdr.At(4, 4)[0])-4.0) > 0.1 {
+			t.Fatalf("Container:Directory HDR = %v, want ~4.0", hdr.At(4, 4)[0])
+		}
+
+		// Post-EOI multi-JPEG fallback: an unrelated secondary JPEG (e.g. depth map) precedes the actual GainMap JPEG.
+		dummyDepth := encodeJPEGBytes(t, uhdrSolidGray(4, 4, 64), 90)
+		var multi bytes.Buffer
+		multi.Write(baseWhite)
+		multi.Write(dummyDepth)
+		multi.Write(gm)
+		hdrMulti, err := render3d.DecodeUltraHDRBytes(multi.Bytes())
+		if err != nil {
+			t.Fatalf("post-EOI multi-JPEG fallback: %v", err)
+		}
+		if math.Abs(float64(hdrMulti.At(4, 4)[0])-4.0) > 0.1 {
+			t.Fatalf("post-EOI multi-JPEG HDR = %v, want ~4.0", hdrMulti.At(4, 4)[0])
 		}
 	})
 
@@ -411,6 +493,8 @@ func TestDecodeUltraHDRRejectsMalformedAndAdversarial(t *testing.T) {
 		"max < min":        makeBadXMP(`<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:GainMapMin="4.0" hdrgm:GainMapMax="2.0"/></rdf:RDF></x:xmpmeta>`),
 		"bad version":      makeBadXMP(`<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="9.9" hdrgm:GainMapMax="2.0"/></rdf:RDF></x:xmpmeta>`),
 		"xxe doctype":      makeBadXMP(`<!DOCTYPE foo [<!ENTITY xxe "boom">]><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:GainMapMax="2.0"/></rdf:RDF></x:xmpmeta>`),
+		"seq > 3 items":    makeBadXMP(`<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/"><hdrgm:GainMapMax><rdf:Seq><rdf:li>1</rdf:li><rdf:li>2</rdf:li><rdf:li>3</rdf:li><rdf:li>4</rdf:li></rdf:Seq></hdrgm:GainMapMax></rdf:Description></rdf:RDF></x:xmpmeta>`),
+		"mid-stream SOI":   []byte{0xFF, 0xD8, 0xFF, 0xD8, 0xFF, 0xD9},
 		"iso zero denom": func() []byte {
 			iso := makeISO21496App2(false, 0, 2, [3]float64{0}, [3]float64{2}, [3]float64{1}, [3]float64{0}, [3]float64{0})
 			// Corrupt baseHeadroom denominator to 0 (offset: 2 marker + 2 len + 28 prefix + 4 ver + 1 flags + 4 num = 41).
@@ -449,6 +533,33 @@ func TestDecodeUltraHDRRejectsMalformedAndAdversarial(t *testing.T) {
 		}
 		if grew := after.TotalAlloc - before.TotalAlloc; grew > 4<<20 {
 			t.Fatalf("forged SOF allocated %d bytes before failing", grew)
+		}
+	})
+
+	// Container padding (e.g. 2 MiB trailing bytes) must NOT bypass independent per-JPEG expansion ratio checks.
+	t.Run("container padding does not bypass expansion ratio", func(t *testing.T) {
+		forged := bytes.Clone(baseWhite)
+		idx := bytes.Index(forged, []byte{0xFF, 0xC0})
+		if idx < 0 || idx+9 >= len(forged) {
+			t.Fatal("SOF0 marker not found in base JPEG")
+		}
+		// 4096x4096 (16M pixels -> 256 MiB est) passes validateHDRDimensions (<=64M) but exceeds 512x of ~600-byte primary JPEG!
+		binary.BigEndian.PutUint16(forged[idx+5:idx+7], 4096)
+		binary.BigEndian.PutUint16(forged[idx+7:idx+9], 4096)
+		xmp := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:GainMapMax="2.0"/></rdf:RDF></x:xmpmeta>`
+		uhdr := buildUltraHDRMPF(forged, injectJPEGSegments(gainGray, makeXMPApp1(xmp)), false)
+		// Append 2 MiB of trailing padding (would make 2 MiB * 512 = 1 GiB > 256 MiB if checked against len(data)).
+		padded := append(uhdr, make([]byte, 2<<20)...)
+
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := render3d.DecodeUltraHDRBytes(padded)
+		runtime.ReadMemStats(&after)
+		if !errors.Is(err, render3d.ErrInvalidCubemap) {
+			t.Fatalf("padded forged SOF err = %v, want ErrInvalidCubemap", err)
+		}
+		if grew := after.TotalAlloc - before.TotalAlloc; grew > 4<<20 {
+			t.Fatalf("padded forged SOF allocated %d bytes before failing", grew)
 		}
 	})
 }

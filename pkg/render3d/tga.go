@@ -71,6 +71,9 @@ func DecodeTGA(r io.Reader) (*image.NRGBA, error) {
 	if colorMapType != 0 && colorMapType != 1 {
 		return nil, fmt.Errorf("%w: unsupported TGA color map type %d", ErrInvalidTexture, colorMapType)
 	}
+	if descriptor&0xC0 != 0 {
+		return nil, fmt.Errorf("%w: interleaved TGA storage (descriptor 0x%02x) is not supported", ErrInvalidTexture, descriptor)
+	}
 
 	var isRLE, isColorMap, isGray bool
 	switch imageType {
@@ -189,6 +192,11 @@ func DecodeTGA(r io.Reader) (*image.NRGBA, error) {
 		case isGray:
 			if bytesPerPixel == 1 {
 				v := raw[0]
+				return [4]uint8{v, v, v, 255}, nil
+			}
+			if alphaBits == 0 {
+				// 16-bit opaque grayscale (little-endian): use the high 8 bits and opaque alpha.
+				v := raw[1]
 				return [4]uint8{v, v, v, 255}, nil
 			}
 			v := raw[0]
@@ -330,6 +338,9 @@ func decodeTGATrueColor(raw []byte, depth int, alphaBits uint8) [4]uint8 {
 	case 24:
 		return [4]uint8{raw[2], raw[1], raw[0], 255}
 	default: // 32-bit BGRA
+		// Preserve raw[3] even when alphaBits == 0: many legacy TGA exporters omit
+		// the descriptor's attribute-bit count while still writing valid alpha bytes
+		// (matching stb_image and Three.js TGALoader).
 		return [4]uint8{raw[2], raw[1], raw[0], raw[3]}
 	}
 }

@@ -250,6 +250,17 @@ func TestDecodeTGAFormatsAndOrigins(t *testing.T) {
 		if got16.NRGBAAt(0, 0) != (color.NRGBA{120, 120, 120, 64}) || got16.NRGBAAt(1, 0) != (color.NRGBA{240, 240, 240, 255}) {
 			t.Fatalf("gray16 pixels mismatch: %v", got16.Pix)
 		}
+
+		// 16-bit grayscale with alphaBits=0 is opaque 16-bit luminance (high byte used, A=255).
+		raw16Opaque := []byte{0x00, 0x80, 0xFF, 0x40}
+		data16Opaque := buildTGA(tgaSpec{imageType: 3, width: 2, height: 1, pixelDepth: 16, descriptor: 0x20, pixels: raw16Opaque})
+		got16Opaque, err := render3d.DecodeTGABytes(data16Opaque)
+		if err != nil {
+			t.Fatalf("gray16 opaque: %v", err)
+		}
+		if got16Opaque.NRGBAAt(0, 0) != (color.NRGBA{0x80, 0x80, 0x80, 255}) || got16Opaque.NRGBAAt(1, 0) != (color.NRGBA{0x40, 0x40, 0x40, 255}) {
+			t.Fatalf("gray16 opaque mismatch: %v", got16Opaque.Pix)
+		}
 	})
 
 	// Color-mapped 8-bit and 16-bit with non-zero first entry, raw + RLE.
@@ -259,11 +270,11 @@ func TestDecodeTGAFormatsAndOrigins(t *testing.T) {
 			0, 255, 0, 180, // entry 11: green a=180
 			255, 0, 0, 255, // entry 12: blue
 		}
-		rawIdx := []byte{10, 11, 11, 12}
+		rawIdx8 := []byte{10, 11, 11, 12}
 		for _, imgType := range []byte{1, 9} {
-			payload := rawIdx
+			payload := rawIdx8
 			if imgType == 9 {
-				payload = encodeTGARLE(rawIdx, 1)
+				payload = encodeTGARLE(rawIdx8, 1)
 			}
 			data := buildTGA(tgaSpec{
 				cmType:     1,
@@ -280,10 +291,44 @@ func TestDecodeTGAFormatsAndOrigins(t *testing.T) {
 			})
 			got, err := render3d.DecodeTGABytes(data)
 			if err != nil {
-				t.Fatalf("colormap type %d: %v", imgType, err)
+				t.Fatalf("colormap 8-bit type %d: %v", imgType, err)
 			}
 			if got.NRGBAAt(0, 0) != (color.NRGBA{255, 0, 0, 255}) || got.NRGBAAt(1, 0) != (color.NRGBA{0, 255, 0, 180}) || got.NRGBAAt(1, 1) != (color.NRGBA{0, 0, 255, 255}) {
-				t.Fatalf("colormap type %d mismatch: %v", imgType, got.Pix)
+				t.Fatalf("colormap 8-bit type %d mismatch: %v", imgType, got.Pix)
+			}
+		}
+
+		// 16-bit palette indices with cmFirst=300 (above uint8 range).
+		var rawIdx16 []byte
+		for _, v := range []uint16{300, 301, 301, 302} {
+			var b [2]byte
+			binary.LittleEndian.PutUint16(b[:], v)
+			rawIdx16 = append(rawIdx16, b[:]...)
+		}
+		for _, imgType := range []byte{1, 9} {
+			payload := rawIdx16
+			if imgType == 9 {
+				payload = encodeTGARLE(rawIdx16, 2)
+			}
+			data := buildTGA(tgaSpec{
+				cmType:     1,
+				cmFirst:    300,
+				cmLen:      3,
+				cmDepth:    32,
+				colorMap:   cm,
+				imageType:  imgType,
+				width:      2,
+				height:     2,
+				pixelDepth: 16,
+				descriptor: 0x28,
+				pixels:     payload,
+			})
+			got, err := render3d.DecodeTGABytes(data)
+			if err != nil {
+				t.Fatalf("colormap 16-bit type %d: %v", imgType, err)
+			}
+			if got.NRGBAAt(0, 0) != (color.NRGBA{255, 0, 0, 255}) || got.NRGBAAt(1, 0) != (color.NRGBA{0, 255, 0, 180}) || got.NRGBAAt(1, 1) != (color.NRGBA{0, 0, 255, 255}) {
+				t.Fatalf("colormap 16-bit type %d mismatch: %v", imgType, got.Pix)
 			}
 		}
 	})
@@ -392,6 +437,8 @@ func TestDecodeTGARejectsMalformedAndOversized(t *testing.T) {
 		"bad cm type":    buildTGA(tgaSpec{cmType: 3, imageType: 2, width: 2, height: 2, pixelDepth: 24, pixels: make([]byte, 12)}),
 		"truncated id":   buildTGA(tgaSpec{id: []byte("abcd"), imageType: 2, width: 1, height: 1, pixelDepth: 24})[:19],
 		"over pixel cap": buildTGA(tgaSpec{imageType: 3, width: 16384, height: 8192, pixelDepth: 8}),
+		"interleaved 2w": buildTGA(tgaSpec{imageType: 2, width: 2, height: 2, pixelDepth: 24, descriptor: 0x40, pixels: make([]byte, 12)}),
+		"interleaved 4w": buildTGA(tgaSpec{imageType: 2, width: 2, height: 2, pixelDepth: 24, descriptor: 0x80, pixels: make([]byte, 12)}),
 	}
 	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {
