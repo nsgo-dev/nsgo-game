@@ -217,7 +217,7 @@ func (r *GhostRecorder) Reset() {
 	r.steps = 0
 }
 
-// Ghost returns a copy of the recorded frames as a Ghost at rate steps per second, with LapSteps set to lapSteps: the step of the last frame, which is Steps() - 1 after Finish, or 0 when unknown.
+// Ghost returns a copy of the recorded frames as a Ghost at rate steps per second, with LapSteps set to lapSteps: the step of the last frame, which is Steps() - 1 after Finish, or 0 when unknown. Recording is uncapped, so callers targeting Validate or EncodeGhost should choose Interval (or check len(g.Frames)) to keep the resulting Ghost within MaxGhostFrames frames.
 func (r *GhostRecorder) Ghost(rate, lapSteps int) *Ghost {
 	return &Ghost{
 		Version:  GhostVersion,
