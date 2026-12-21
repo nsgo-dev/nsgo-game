@@ -3,6 +3,7 @@ package spriteframes_test
 import (
 	"image"
 	"image/color"
+	"math"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/spriteframes"
@@ -83,9 +84,124 @@ func TestChromaKeyWithoutDespillKeepsTint(t *testing.T) {
 	}
 }
 
+// antiAliased is a 40x40 frame on a green screen that brightens from left to right, with a red disc and a slanted purple bar drawn at 4x4 supersampling, so their edges blend with the screen two pixels deep, as a renderer's anti-aliasing leaves them.
+func antiAliased() *image.NRGBA {
+	const size, ss = 40, 4
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	for y := range size {
+		for x := range size {
+			screen := [3]float64{12 - 12*float64(x)/(size-1), 205 + 50*float64(x)/(size-1), 8}
+			var sum [3]float64
+			for sy := range ss {
+				for sx := range ss {
+					fx, fy := float64(x)+(float64(sx)+0.5)/ss, float64(y)+(float64(sy)+0.5)/ss
+					c := screen
+					switch {
+					case (fx-13)*(fx-13)+(fy-20)*(fy-20) < 9*9:
+						c = [3]float64{float64(red.R), float64(red.G), float64(red.B)}
+					case fx > 25+0.2*fy && fx < 33+0.2*fy && fy > 6.3 && fy < 34.6:
+						c = [3]float64{float64(purple.R), float64(purple.G), float64(purple.B)}
+					}
+					for i := range 3 {
+						sum[i] += c[i]
+					}
+				}
+			}
+			img.SetNRGBA(x, y, color.NRGBA{R: uint8(math.Round(sum[0] / ss / ss)), G: uint8(math.Round(sum[1] / ss / ss)), B: uint8(math.Round(sum[2] / ss / ss)), A: 255})
+		}
+	}
+	return img
+}
+
+var purple = color.NRGBA{R: 120, G: 40, B: 160, A: 255}
+
+func TestChromaKeyRemovesAntiAliasedFringe(t *testing.T) {
+	out, err := spriteframes.ChromaKey([]*image.NRGBA{antiAliased()}, spriteframes.KeyOptions{Color: green, Tolerance: 56, Softness: 48, Despill: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := out[0]
+	soft := 0
+	for y := range 40 {
+		for x := range 40 {
+			p := f.NRGBAAt(x, y)
+			switch {
+			case p.A == 0:
+				if p != (color.NRGBA{}) {
+					t.Errorf("transparent pixel (%d, %d) = %v keeps colour that filtering would bleed", x, y, p)
+				}
+				continue
+			case p.A < 255:
+				soft++
+			}
+			if p.G > max(p.R, p.B) {
+				t.Errorf("visible pixel (%d, %d) = %v keeps a green fringe", x, y, p)
+			}
+			// Edges keep their subject's hue: red stays red rather than olive, purple stays purple rather than teal.
+			if x < 24 && p.R <= max(p.G, p.B) {
+				t.Errorf("red disc edge (%d, %d) = %v lost its hue", x, y, p)
+			}
+			if x >= 24 && p.B <= max(p.R, p.G) {
+				t.Errorf("purple bar edge (%d, %d) = %v lost its hue", x, y, p)
+			}
+		}
+	}
+	if soft == 0 {
+		t.Error("no partly transparent pixel left, want soft anti-aliased edges")
+	}
+	if got := f.NRGBAAt(13, 20); got != red {
+		t.Errorf("disc centre = %v, want %v untouched", got, red)
+	}
+}
+
+func TestChromaKeyThinLineKeepsHue(t *testing.T) {
+	// A one-pixel line half purple, half screen has no interior colour to unmix against, so despill pulls green to the mean of red and blue, not to blue, which would turn it teal.
+	src := filled(8, 8, green)
+	rect(src, image.Rect(1, 4, 7, 5), color.NRGBA{R: 60, G: 148, B: 80, A: 255})
+	out, err := spriteframes.ChromaKey([]*image.NRGBA{src}, spriteframes.KeyOptions{Color: green, Tolerance: 40, Softness: 120, Despill: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out[0].NRGBAAt(3, 4); got.R != 60 || got.G != 70 || got.B != 80 || got.A == 0 || got.A == 255 {
+		t.Fatalf("thin line pixel = %v, want {60 70 80} with a soft alpha", got)
+	}
+}
+
+func TestChromaKeyKeepsHardEdgedPixelArt(t *testing.T) {
+	black := color.NRGBA{A: 255}
+	shade := color.NRGBA{R: 200, G: 36, B: 27, A: 255}
+	yellow := color.NRGBA{R: 255, G: 255, A: 255}
+	src := filled(16, 16, green)
+	rect(src, image.Rect(2, 2, 13, 14), black)
+	rect(src, image.Rect(3, 3, 14, 13), red)
+	rect(src, image.Rect(3, 5, 4, 7), shade)
+	rect(src, image.Rect(3, 8, 4, 9), yellow)
+	rect(src, image.Rect(7, 7, 9, 9), green)
+	for _, width := range []int{0, 1, 3} {
+		out, err := spriteframes.ChromaKey([]*image.NRGBA{src}, spriteframes.KeyOptions{Color: green, Tolerance: 40, Softness: 120, Despill: 1, EdgeWidth: width})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for y := range 16 {
+			for x := range 16 {
+				want := src.NRGBAAt(x, y)
+				if want == green {
+					want = color.NRGBA{}
+				}
+				if got := out[0].NRGBAAt(x, y); got != want {
+					t.Errorf("edge width %d: pixel (%d, %d) = %v, want %v", width, x, y, got, want)
+				}
+			}
+		}
+	}
+}
+
 func TestChromaKeyRefusesBadDespill(t *testing.T) {
 	if _, err := spriteframes.ChromaKey([]*image.NRGBA{filled(1, 1, red)}, spriteframes.KeyOptions{Despill: 1.5}); err == nil {
 		t.Fatal("despill 1.5 accepted")
+	}
+	if _, err := spriteframes.ChromaKey([]*image.NRGBA{filled(1, 1, red)}, spriteframes.KeyOptions{EdgeWidth: -1}); err == nil {
+		t.Fatal("edge width -1 accepted")
 	}
 	if _, err := spriteframes.ChromaKey(nil, spriteframes.KeyOptions{}); err == nil {
 		t.Fatal("no frames accepted")

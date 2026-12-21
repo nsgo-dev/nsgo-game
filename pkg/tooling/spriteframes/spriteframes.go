@@ -15,21 +15,36 @@ import (
 type KeyOptions struct {
 	// Color is the background colour to remove; its alpha is ignored.
 	Color color.NRGBA
-	// Tolerance is the RGB Euclidean distance from Color at or below which a pixel becomes fully transparent.
+	// Tolerance is the RGB Euclidean distance from Color at or below which a pixel becomes fully transparent. It is also how far the screen may stray from Color, so it bounds how far an edge pixel may miss the blend between its interior colour and Color and still be unmixed.
 	Tolerance uint8
 	// Softness is the width of the linear alpha ramp above Tolerance, so pixels between Tolerance and Tolerance+Softness keep part of their alpha.
 	Softness uint8
-	// Despill is the strength, from 0 (off) to 1, with which the key's dominant channel is pulled down to the larger of the other two channels on edge pixels: pixels left partly transparent and opaque pixels next to a removed one.
+	// Despill is the strength, from 0 (off) to 1, with which the key colour is removed from edge pixels (see EdgeWidth). An edge pixel that lies on the blend between its interior colour and Color, with the key's dominant channel above the interior colour's, is unmixed: it takes the interior colour and loses alpha by the key's share. Any other edge pixel whose largest channel is the key's has that channel pulled down to the mean of the other two.
 	Despill float64
+	// EdgeWidth is how many pixels deep into the opaque subject, from a removed or partly transparent pixel, Despill reaches (2 when 0); partly transparent pixels are always edge pixels. Opaque pixels deeper than that are interior, and an edge pixel's interior colour is that of the nearest interior pixel at most 2*EdgeWidth+1 steps away through edge pixels.
+	EdgeWidth int
 }
 
-// ChromaKey returns copies of frames with the key colour made transparent. Each pixel is keyed on its own, so key-coloured holes enclosed by the subject (between an arm and the body, say) are cleared as well as the background around it.
+// defaultEdgeWidth is the EdgeWidth used when it is 0: an anti-aliased edge is usually two pixels deep.
+const defaultEdgeWidth = 2
+
+// unmixSlack is added to Tolerance as the RGB distance by which an edge pixel may miss the blend between its interior colour and the key and still be unmixed; it absorbs 8-bit rounding in the source.
+const unmixSlack = 8
+
+// ChromaKey returns copies of frames with the key colour made transparent. Each pixel is keyed on its own, so key-coloured holes enclosed by the subject (between an arm and the body, say) are cleared as well as the background around it. Fully transparent pixels come out as transparent black, so filtering or mipmapping the frames never picks up the key colour.
 func ChromaKey(frames []*image.NRGBA, opts KeyOptions) ([]*image.NRGBA, error) {
 	if err := checkFrames(frames); err != nil {
 		return nil, err
 	}
 	if math.IsNaN(opts.Despill) || opts.Despill < 0 || opts.Despill > 1 {
 		return nil, fmt.Errorf("spriteframes: despill %v must be between 0 and 1", opts.Despill)
+	}
+	if opts.EdgeWidth < 0 {
+		return nil, fmt.Errorf("spriteframes: edge width %d must not be negative", opts.EdgeWidth)
+	}
+	width := opts.EdgeWidth
+	if width == 0 {
+		width = defaultEdgeWidth
 	}
 	out := make([]*image.NRGBA, len(frames))
 	for fi, src := range frames {
@@ -46,51 +61,155 @@ func ChromaKey(frames []*image.NRGBA, opts KeyOptions) ([]*image.NRGBA, error) {
 				case d < cut+soft:
 					p.A = uint8(math.Round(float64(p.A) * (d - cut) / soft))
 				}
+				if p.A == 0 {
+					p = color.NRGBA{}
+				}
 				dst.SetNRGBA(x, y, p)
 			}
 		}
 		if opts.Despill > 0 {
-			despill(dst, opts.Color, opts.Despill)
+			despill(dst, src, opts, width)
 		}
 		out[fi] = dst
 	}
 	return out, nil
 }
 
-// despill pulls the key's dominant channel down on dst's edge pixels, judged from the alpha ChromaKey just computed.
-func despill(dst *image.NRGBA, key color.NRGBA, strength float64) {
-	k := dominantChannel(key)
+// despill removes the key colour from dst's edge pixels, judged from the alpha ChromaKey just computed; src supplies each pixel's alpha before keying. Only edge pixels change and their interior references never do, so the result does not depend on the order pixels are visited in.
+func despill(dst, src *image.NRGBA, opts KeyOptions, width int) {
 	b := dst.Bounds()
-	edge := make([]bool, b.Dx()*b.Dy())
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			a := dst.NRGBAAt(x, y).A
-			if a == 0 {
-				continue
+	w, h := b.Dx(), b.Dy()
+	n := w * h
+	band := int32(min(width, w+h))
+	alpha := func(i int) uint8 { return dst.Pix[i*4+3] }
+	neighbors := func(i int) (out [4]int) {
+		out = [4]int{-1, -1, -1, -1}
+		x, y := i%w, i/w
+		if x > 0 {
+			out[0] = i - 1
+		}
+		if x < w-1 {
+			out[1] = i + 1
+		}
+		if y > 0 {
+			out[2] = i - w
+		}
+		if y < h-1 {
+			out[3] = i + w
+		}
+		return out
+	}
+
+	// depth is each pixel's 4-neighbour distance from a pixel that is not fully opaque, counted up to band; deeper pixels stay at -1.
+	depth := make([]int32, n)
+	queue := make([]int, 0, n)
+	for i := range n {
+		depth[i] = -1
+		if alpha(i) < 255 {
+			depth[i] = 0
+			queue = append(queue, i)
+		}
+	}
+	for head := 0; head < len(queue); head++ {
+		i := queue[head]
+		if depth[i] == band {
+			continue
+		}
+		for _, j := range neighbors(i) {
+			if j >= 0 && depth[j] < 0 {
+				depth[j] = depth[i] + 1
+				queue = append(queue, j)
 			}
-			e := a < 255
-			for _, q := range [4]image.Point{{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}} {
-				if !e && q.In(b) && dst.NRGBAAt(q.X, q.Y).A == 0 {
-					e = true
+		}
+	}
+	edge := func(i int) bool { return alpha(i) > 0 && depth[i] >= 0 }
+
+	// ref is, for each edge pixel, the nearest interior pixel reached through edge pixels within reach steps, or -1.
+	reach := 2*band + 1
+	ref := make([]int, n)
+	steps := make([]int32, n)
+	queue = queue[:0]
+	for i := range n {
+		ref[i] = -1
+		if alpha(i) == 255 && depth[i] < 0 {
+			ref[i] = i
+			queue = append(queue, i)
+		}
+	}
+	for head := 0; head < len(queue); head++ {
+		i := queue[head]
+		if steps[i] == reach {
+			continue
+		}
+		for _, j := range neighbors(i) {
+			if j >= 0 && ref[j] < 0 && edge(j) {
+				ref[j], steps[j] = ref[i], steps[i]+1
+				queue = append(queue, j)
+			}
+		}
+	}
+
+	k := dominantChannel(opts.Color)
+	key := [3]float64{float64(opts.Color.R), float64(opts.Color.G), float64(opts.Color.B)}
+	miss := float64(opts.Tolerance) + unmixSlack
+	s := opts.Despill
+	for i := range n {
+		if !edge(i) {
+			continue
+		}
+		px := dst.Pix[i*4 : i*4+4 : i*4+4]
+		p := [3]float64{float64(px[0]), float64(px[1]), float64(px[2])}
+		if r := ref[i]; r >= 0 {
+			q := [3]float64{float64(dst.Pix[r*4]), float64(dst.Pix[r*4+1]), float64(dst.Pix[r*4+2])}
+			if cover, ok := unmix(p, q, key, k, miss); ok {
+				srcA := float64(src.NRGBAAt(b.Min.X+i%w, b.Min.Y+i/w).A)
+				a := float64(px[3])
+				a += s * (min(a, cover*srcA) - a)
+				if px[3] = uint8(math.Round(a)); px[3] == 0 {
+					px[0], px[1], px[2] = 0, 0, 0
+					continue
 				}
-			}
-			edge[(y-b.Min.Y)*b.Dx()+x-b.Min.X] = e
-		}
-	}
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			if !edge[(y-b.Min.Y)*b.Dx()+x-b.Min.X] {
+				for c := range 3 {
+					px[c] = uint8(math.Round(p[c] + s*(q[c]-p[c])))
+				}
 				continue
 			}
-			p := dst.NRGBAAt(x, y)
-			ch := [3]*uint8{&p.R, &p.G, &p.B}
-			limit := max(*ch[(k+1)%3], *ch[(k+2)%3])
-			if *ch[k] > limit {
-				*ch[k] -= uint8(math.Round(float64(*ch[k]-limit) * strength))
-				dst.SetNRGBA(x, y, p)
-			}
+		}
+		o1, o2 := p[(k+1)%3], p[(k+2)%3]
+		if p[k] > max(o1, o2) {
+			px[k] = uint8(math.Round(p[k] - s*(p[k]-(o1+o2)/2)))
 		}
 	}
+}
+
+// unmix reads p as a blend of the interior colour q and key and returns q's share of it. It refuses a p that is not greener (in the key's dominant channel k) than q, so a darker shade or an outline is never taken for spill, and one that lies farther than miss from the blend line.
+func unmix(p, q, key [3]float64, k int, miss float64) (cover float64, ok bool) {
+	if p[k] <= q[k] {
+		return 0, false
+	}
+	var v, pk [3]float64
+	var vv, dot float64
+	for c := range 3 {
+		v[c], pk[c] = q[c]-key[c], p[c]-key[c]
+		vv += v[c] * v[c]
+		dot += pk[c] * v[c]
+	}
+	if vv < 1 {
+		return 0, false
+	}
+	cover = min(max(dot/vv, 0), 1)
+	if cover == 1 {
+		return 0, false
+	}
+	var off float64
+	for c := range 3 {
+		e := pk[c] - cover*v[c]
+		off += e * e
+	}
+	if math.Sqrt(off) > miss {
+		return 0, false
+	}
+	return cover, true
 }
 
 // dominantChannel is the index (0 red, 1 green, 2 blue) of c's largest channel, the first on a tie.
