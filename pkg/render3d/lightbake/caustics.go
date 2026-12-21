@@ -771,6 +771,14 @@ func (rt *rayTracer) traceCausticPhoton(l *StaticLight, job *causticJob, tgt *ca
 	if !ok || hit.MatIdx != tgt.matIdx {
 		return
 	}
+	if l.Kind == LightSpot {
+		if cookie, hasCookie := rt.evalSpotCookie(job.lightIdx, hit.Pos); hasCookie {
+			if !(cookie.X > 0 || cookie.Y > 0 || cookie.Z > 0) {
+				return
+			}
+			flux = mulVec3(flux, cookie)
+		}
+	}
 	pathDist := hit.T
 	specularBounces := 0
 

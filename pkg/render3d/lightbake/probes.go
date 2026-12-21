@@ -45,6 +45,7 @@ func BakeLightProbeGrid(bvh *BVH, scene *Scene, bounds math3d.AABB, counts [3]in
 		maps:              maps,
 		triData:           triData,
 		lights:            scene.Lights,
+		spotCookies:       buildSpotCookies(scene.Lights),
 		sky:               &scene.Sky,
 		emissives:         emissives,
 		totalEmissiveFlux: totalFlux,
@@ -92,7 +93,7 @@ func (rt *rayTracer) bakeSingleProbe(pos math3d.Vec3, rng *texelRNG) render3d.Ir
 	// 1. Add direct static lights visible from the probe position into SH.
 	for i := range rt.lights {
 		l := &rt.lights[i]
-		if l.Intensity <= 0 {
+		if !(l.Intensity > 0) || !isFinite32(l.Intensity) || !isFiniteVec3(l.Color) {
 			continue
 		}
 		var toLight math3d.Vec3
@@ -148,11 +149,18 @@ func (rt *rayTracer) bakeSingleProbe(pos math3d.Vec3, rng *texelRNG) render3d.Ir
 			}
 			maxT = max(dist-rayNormalBias, shadowTMin)
 		}
+		cookie, hasCookie := rt.evalSpotCookie(i, pos)
+		if hasCookie && !(cookie.X > 0 || cookie.Y > 0 || cookie.Z > 0) {
+			continue
+		}
 		if rt.bvh != nil && rt.bvh.Occluded(Ray{Origin: pos, Dir: toLight}, shadowTMin, maxT) {
 			continue
 		}
 		// Directional delta light radiance integrated against cosine lobe: ProjectDirectionIrradianceSH(toLight, E).
 		e := l.Color.Scale(l.Intensity * atten)
+		if hasCookie {
+			e = mulVec3(e, cookie)
+		}
 		sh = sh.Add(render3d.ProjectDirectionIrradianceSH(toLight, [3]float32{e.X, e.Y, e.Z}))
 	}
 
