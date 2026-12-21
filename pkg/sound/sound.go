@@ -40,7 +40,7 @@ type Mixer struct {
 	defaults map[string]float32
 	// listener2D is the active 2D listener used by Mixer.SetListener2D to refresh live Playback2D handles.
 	listener2D Listener2D
-	// listener3D is the active 3D listener used by Effect.Play3D and Cue.Play3D; SetListener3D refreshes live Playback3D volume, pan, and Doppler rate.
+	// listener3D is the active 3D listener used by Effect.Play3D and Cue.Play3D; SetListener3D refreshes live Playback3D volume, pan, Doppler rate, and (on software-mixed voices) HRTF mode/direction and distance low-pass cutoff.
 	listener3D Listener3D
 	// zoneGains holds transient per-bus crossfade multipliers in [0, 1] driven by sound zones without modifying core.Storage.
 	zoneGains map[string]float32
@@ -290,8 +290,9 @@ func (m *Mixer) Balance() float32 {
 }
 
 // SetSpatialMode sets the mixer-wide 3D spatialization mode (SpatialModeStereo or SpatialModeHRTF).
-// When SpatialModeHRTF is set on either the mixer or its Listener3D, software-mixed 3D voices use
-// binaural HRTF rendering unless mono accessibility mode (Mixer.Mono) is active.
+// When SpatialModeHRTF is set on the mixer or its Listener3D, or PanningHRTF is set on a source's
+// Spatial3DOptions.PanningModel, software-mixed 3D voices use binaural HRTF rendering unless mono
+// accessibility mode (Mixer.Mono) is active.
 func (m *Mixer) SetSpatialMode(mode SpatialMode) {
 	if m == nil {
 		return

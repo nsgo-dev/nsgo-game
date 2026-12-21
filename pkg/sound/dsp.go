@@ -365,12 +365,22 @@ func computeBiquadCoeffs(b biquadEffect, sampleRate int) biquadCoeffs {
 	cosW0 := math.Cos(w0)
 	sinW0 := math.Sin(w0)
 	alpha := sinW0 / (2 * q)
+	if alpha < 5e-8 {
+		if b.kind == biquadLowPass {
+			return biquadCoeffs{zero: true}
+		}
+		if alpha < 1e-12 {
+			return biquadCoeffs{bypass: true}
+		}
+	}
+	halfSin := math.Sin(0.5 * w0)
+	oneMinusCos := 2 * halfSin * halfSin
 
 	var b0, b1, b2, a0, a1, a2 float64
 	switch b.kind {
 	case biquadLowPass:
-		b0 = (1 - cosW0) / 2
-		b1 = 1 - cosW0
+		b0 = 0.5 * oneMinusCos
+		b1 = oneMinusCos
 		b2 = b0
 		a0 = 1 + alpha
 		a1 = -2 * cosW0

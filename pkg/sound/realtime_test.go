@@ -498,8 +498,9 @@ func TestRealtimeMixerLifecyclePauseSuspendInterruptMonoAndDecodeHook(t *testing
 		t.Fatal("SetPaused should keep output running for pause-exempt groups")
 	}
 	pausedBuf := renderBlocks(out, 2, 256, 2)
-	if peakFloat32(pausedBuf) > 1e-6 {
-		t.Fatalf("gameplay sfx was not silenced during SetPaused(true): peak=%v", peakFloat32(pausedBuf))
+	// First ~2 ms smoothly ramps to zero (no pause click); subsequent block must be completely silent.
+	if peakFloat32(pausedBuf[len(pausedBuf)/2:]) > 1e-6 {
+		t.Fatalf("gameplay sfx was not silenced during SetPaused(true): peak=%v", peakFloat32(pausedBuf[len(pausedBuf)/2:]))
 	}
 	if !uiFX.Play(audio.Voice{Loop: true, Volume: 1}) {
 		t.Fatal("pause-exempt ui effect did not play while paused")

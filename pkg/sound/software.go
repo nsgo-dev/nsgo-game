@@ -163,9 +163,30 @@ func (m *SoftwareMixer) Mono() bool {
 	return m != nil && m.mono
 }
 
+// svfLowPassCoeffs holds Andrew Simper's Cytomic TPT SVF coefficients for a 2-pole Butterworth
+// low-pass filter (Q = 1/sqrt(2), damping k = sqrt(2)). Unlike Direct-Form biquads, TPT SVF
+// capacitor integrator states stay strictly bounded with zero overshoot under arbitrary instant
+// cutoff jumps and remain unconditionally stable down to arbitrarily small positive cutoffs.
+type svfLowPassCoeffs struct {
+	a1, a2, a3 float64
+}
+
+func computeSVFLowPassCoeffs(cutoffHz float64, sampleRate int) svfLowPassCoeffs {
+	norm := cutoffHz / float64(sampleRate)
+	if norm > 0.499 {
+		norm = 0.499
+	}
+	g := math.Tan(math.Pi * norm)
+	const k = math.Sqrt2
+	a1 := 1.0 / (1.0 + g*(g+k))
+	a2 := g * a1
+	a3 := g * a2
+	return svfLowPassCoeffs{a1: a1, a2: a2, a3: a3}
+}
+
 // SoftwareVoice applies per-playback gain, equal-power stereo panning or pure-Go binaural HRTF
-// spatialization, and a live stateful distance low-pass filter to interleaved float32 PCM blocks
-// with zero per-block heap allocations.
+// spatialization, and a live modulation-safe stateful distance low-pass filter to interleaved
+// float32 PCM blocks with zero per-block heap allocations.
 type SoftwareVoice struct {
 	sampleRate  int
 	channels    int
@@ -176,14 +197,18 @@ type SoftwareVoice struct {
 	cutoffHz    float32
 	filterOn    bool
 	zeroOut     bool
-	coeffs      biquadCoeffs
-	z1, z2      []float64
-	// Voice parameter smoothing state for click-free live stereo gain/pan transitions.
+	svf         svfLowPassCoeffs
+	ic1eq       []float64
+	ic2eq       []float64
+	// Voice parameter smoothing and SpatialMode crossfade state for click-free live transitions.
 	primed        bool
 	smoothSamples int
 	curL          float32
 	curR          float32
 	curMonoG      float32
+	modeFadePos   int
+	modeFadeLen   int
+	modeFromHRTF  bool
 	binaural      BinauralVoice
 	analyzer      *Analyzer
 	analyzerInst  EffectInstance
@@ -207,8 +232,8 @@ func NewSoftwareVoice(sampleRate, channels int) *SoftwareVoice {
 		channels:      channels,
 		gain:          1,
 		smoothSamples: defaultVoiceSmoothSamples(sampleRate),
-		z1:            make([]float64, channels),
-		z2:            make([]float64, channels),
+		ic1eq:         make([]float64, channels),
+		ic2eq:         make([]float64, channels),
 	}
 	if channels == 2 {
 		v.binaural.init(DefaultHRTFDataset(sampleRate))
@@ -229,6 +254,7 @@ func (m *SoftwareMixer) NewVoice() *SoftwareVoice {
 
 // SetSpatialMode selects how v spatializes 2-channel audio: SpatialModeStereo (default equal-power
 // panning) or SpatialModeHRTF (pure-Go binaural HRTF with ITD and elevation/pinna cues).
+// Live mode changes on an active stereo voice crossfade smoothly without clicks or allocations.
 func (v *SoftwareVoice) SetSpatialMode(mode SpatialMode) {
 	if v == nil {
 		return
@@ -239,9 +265,44 @@ func (v *SoftwareVoice) SetSpatialMode(mode SpatialMode) {
 	if v.spatialMode == mode {
 		return
 	}
+	prevMode := v.spatialMode
 	v.spatialMode = mode
-	if mode == SpatialModeHRTF && v.channels == 2 {
-		v.binaural.Reset()
+	if v.channels != 2 {
+		return
+	}
+	if !v.primed {
+		v.modeFadePos = 0
+		v.modeFadeLen = 0
+		if mode == SpatialModeHRTF {
+			v.binaural.Reset()
+			v.binaural.SetGain(v.gain)
+			v.binaural.SetMono(v.mono)
+		}
+		return
+	}
+	if v.modeFadePos < v.modeFadeLen {
+		// Reversing direction mid-crossfade: invert progress continuously without a click.
+		v.modeFadePos = v.modeFadeLen - v.modeFadePos
+		v.modeFromHRTF = (prevMode == SpatialModeHRTF)
+		return
+	}
+	v.modeFromHRTF = (prevMode == SpatialModeHRTF)
+	v.modeFadePos = 0
+	fadeLen := v.binaural.CrossfadeSamples()
+	if fadeLen < v.smoothSamples {
+		fadeLen = v.smoothSamples
+	}
+	if fadeLen < 16 {
+		fadeLen = 16
+	}
+	v.modeFadeLen = fadeLen
+	if mode == SpatialModeHRTF {
+		// Keep the warm binaural input ring intact so HRTF convolution starts immediately
+		// without a zero-delay gap, while snapping filter/gain/mono to the live targets.
+		v.binaural.primed = false
+		v.binaural.fadePos = 0
+		v.binaural.fadeLen = 0
+		v.binaural.dirty = true
 		v.binaural.SetGain(v.gain)
 		v.binaural.SetMono(v.mono)
 	}
@@ -351,46 +412,29 @@ func (v *SoftwareVoice) Pan() float32 {
 }
 
 // SetCutoffHz updates the voice's live low-pass filter cutoff frequency in hertz without resetting
-// filter delay state, so distance low-pass filtering sweeps smoothly as a source moves.
-// Setting hz <= 0, non-finite, or >= Nyquist bypasses the filter cleanly.
+// filter delay state, so distance low-pass filtering sweeps smoothly as a source moves without
+// modulation overshoot. Setting hz <= 0, non-finite, or >= Nyquist bypasses the filter cleanly.
 func (v *SoftwareVoice) SetCutoffHz(hz float32) {
 	if v == nil {
 		return
 	}
 	f := float64(hz)
-	if !(f > 0) || math.IsNaN(f) || math.IsInf(f, 0) {
+	nyquist := 0.5 * float64(v.sampleRate)
+	if !(f > 0) || math.IsNaN(f) || math.IsInf(f, 0) || f >= nyquist {
 		if v.filterOn || v.zeroOut {
-			clear(v.z1)
-			clear(v.z2)
+			clear(v.ic1eq)
+			clear(v.ic2eq)
 		}
 		v.cutoffHz = 0
 		v.filterOn = false
 		v.zeroOut = false
 		return
 	}
-	if v.cutoffHz == hz && (v.filterOn || v.zeroOut) {
-		return
-	}
-	c := computeBiquadCoeffs(biquadEffect{kind: biquadLowPass, cutoffHz: f, q: 0}, v.sampleRate)
-	if c.bypass {
-		if v.filterOn || v.zeroOut {
-			clear(v.z1)
-			clear(v.z2)
-		}
-		v.cutoffHz = 0
-		v.filterOn = false
-		v.zeroOut = false
+	if v.cutoffHz == hz && v.filterOn {
 		return
 	}
 	v.cutoffHz = hz
-	if c.zero {
-		clear(v.z1)
-		clear(v.z2)
-		v.filterOn = false
-		v.zeroOut = true
-		return
-	}
-	v.coeffs = c
+	v.svf = computeSVFLowPassCoeffs(f, v.sampleRate)
 	v.filterOn = true
 	v.zeroOut = false
 }
@@ -452,12 +496,15 @@ func (v *SoftwareVoice) Reset() {
 	if v == nil {
 		return
 	}
-	clear(v.z1)
-	clear(v.z2)
+	clear(v.ic1eq)
+	clear(v.ic2eq)
 	v.primed = false
 	v.curL = 0
 	v.curR = 0
 	v.curMonoG = 0
+	v.modeFadePos = 0
+	v.modeFadeLen = 0
+	v.modeFromHRTF = false
 	if v.channels == 2 {
 		v.binaural.Reset()
 	}
@@ -489,18 +536,44 @@ func (v *SoftwareVoice) Process(block []float32) {
 	v.process(block, false)
 }
 
+func (v *SoftwareVoice) stereoTargetGains() (targetL, targetR float32) {
+	if v.pan != 0 {
+		// Equal-power stereo panning with center-unity normalization (sqrt(2) * cos/sin at pan=0 => 1).
+		angle := (float64(v.pan) + 1) * (math.Pi * 0.25)
+		return float32(math.Cos(angle)*math.Sqrt2) * v.gain, float32(math.Sin(angle)*math.Sqrt2) * v.gain
+	}
+	return v.gain, v.gain
+}
+
 func (v *SoftwareVoice) process(block []float32, forceMono bool) {
 	if v == nil || len(block) == 0 || v.channels <= 0 || len(block)%v.channels != 0 {
 		return
 	}
 	mono := v.mono || forceMono
-	if v.zeroOut || (v.gain == 0 && (v.spatialMode != SpatialModeHRTF || (v.binaural.curGain == 0 && v.binaural.gainLeft == 0))) {
+	inModeFade := v.channels == 2 && v.modeFadePos < v.modeFadeLen
+	silentNow := v.zeroOut
+	if !silentNow && v.gain == 0 && !inModeFade {
+		if !v.primed {
+			silentNow = true
+		} else if v.channels == 2 && v.spatialMode == SpatialModeHRTF {
+			silentNow = v.binaural.curGain == 0 && v.binaural.gainLeft == 0
+		} else {
+			silentNow = v.curL == 0 && v.curR == 0 && v.curMonoG == 0
+		}
+	}
+	if silentNow {
 		clear(block)
-		clear(v.z1)
-		clear(v.z2)
+		clear(v.ic1eq)
+		clear(v.ic2eq)
 		v.curL = 0
 		v.curR = 0
 		v.curMonoG = 0
+		v.modeFadePos = 0
+		v.modeFadeLen = 0
+		if v.channels == 2 {
+			clear(v.binaural.ring[:])
+			v.binaural.writePos = 0
+		}
 		if v.analyzerInst != nil {
 			v.analyzerInst.Process(block)
 		}
@@ -510,142 +583,242 @@ func (v *SoftwareVoice) process(block []float32, forceMono bool) {
 		return
 	}
 	frames := len(block) / v.channels
-	if v.channels == 2 && v.spatialMode == SpatialModeHRTF {
+	startFrame := 0
+
+	// Smoothly crossfade live SpatialModeHRTF <-> SpatialModeStereo transitions over modeFadeLen samples.
+	if inModeFade {
 		if mono != v.binaural.Mono() {
 			v.binaural.SetMono(mono)
 		}
-		v.binaural.Process(block)
-		v.primed = true
-	} else if v.channels == 2 && mono {
-		targetG := 0.5 * v.gain
-		if !v.primed {
-			v.curMonoG = targetG
-			v.curL = v.gain
-			v.curR = v.gain
-			v.primed = true
-		}
-		if v.curMonoG == targetG {
-			for f := range frames {
-				i := f * 2
-				m := (block[i] + block[i+1]) * targetG
-				block[i] = m
-				block[i+1] = m
+		if !v.binaural.primed {
+			if v.binaural.dirty {
+				v.binaural.snapFilters()
 			}
-		} else {
-			ramp := min(frames, max(v.smoothSamples, 1))
-			startG := v.curMonoG
-			inv := float32(1) / float32(ramp)
-			for f := range frames {
-				g := targetG
-				if f < ramp {
-					g = startG + (targetG-startG)*float32(f+1)*inv
+			v.binaural.primed = true
+		} else if v.binaural.dirty && v.binaural.fadePos >= v.binaural.fadeLen {
+			v.binaural.beginTransitionIfNeeded()
+		}
+		targetL, targetR := v.stereoTargetGains()
+		targetMonoG := 0.5 * v.gain
+		if v.modeFromHRTF && v.modeFadePos == 0 {
+			// Entering equal-power/mono from HRTF: snap target stereo gains so the crossfade
+			// itself smoothly blends from the continuing HRTF signal to the stereo signal.
+			v.curL = targetL
+			v.curR = targetR
+			v.curMonoG = targetMonoG
+		}
+		remFade := v.modeFadeLen - v.modeFadePos
+		fadeFrames := min(frames, remFade)
+		invFade := float32(1) / float32(v.modeFadeLen)
+		ramp := max(v.smoothSamples, 1)
+		invRamp := float32(1) / float32(ramp)
+		for f := range fadeFrames {
+			i := f * 2
+			inL, inR := block[i], block[i+1]
+			monoIn := 0.5 * (inL + inR)
+			hrtfL, hrtfR := v.binaural.stepSample(monoIn)
+
+			var eqL, eqR float32
+			if mono {
+				if v.curMonoG != targetMonoG {
+					v.curMonoG += (targetMonoG - v.curMonoG) * invRamp
+					if math.Abs(float64(targetMonoG-v.curMonoG)) < 1e-6 {
+						v.curMonoG = targetMonoG
+					}
 				}
-				i := f * 2
-				m := (block[i] + block[i+1]) * g
-				block[i] = m
-				block[i+1] = m
-			}
-			if frames >= ramp {
-				v.curMonoG = targetG
+				m := (inL + inR) * v.curMonoG
+				eqL, eqR = m, m
+				v.curL = targetL
+				v.curR = targetR
 			} else {
-				v.curMonoG = startG + (targetG-startG)*float32(frames)*inv
+				if v.curL != targetL {
+					v.curL += (targetL - v.curL) * invRamp
+					if math.Abs(float64(targetL-v.curL)) < 1e-6 {
+						v.curL = targetL
+					}
+				}
+				if v.curR != targetR {
+					v.curR += (targetR - v.curR) * invRamp
+					if math.Abs(float64(targetR-v.curR)) < 1e-6 {
+						v.curR = targetR
+					}
+				}
+				eqL = inL * v.curL
+				eqR = inR * v.curR
+				v.curMonoG = targetMonoG
 			}
+
+			t := float32(v.modeFadePos+1) * invFade
+			oneMinusT := 1.0 - t
+			if v.modeFromHRTF {
+				block[i] = oneMinusT*hrtfL + t*eqL
+				block[i+1] = oneMinusT*hrtfR + t*eqR
+			} else {
+				block[i] = oneMinusT*eqL + t*hrtfL
+				block[i+1] = oneMinusT*eqR + t*hrtfR
+			}
+			v.modeFadePos++
 		}
-		v.curL = v.gain
-		v.curR = v.gain
-	} else if v.channels == 2 {
-		var targetL, targetR float32
-		if v.pan != 0 {
-			// Equal-power stereo panning with center-unity normalization (sqrt(2) * cos/sin at pan=0 => 1).
-			angle := (float64(v.pan) + 1) * (math.Pi * 0.25)
-			targetL = float32(math.Cos(angle)*math.Sqrt2) * v.gain
-			targetR = float32(math.Sin(angle)*math.Sqrt2) * v.gain
-		} else {
-			targetL = v.gain
-			targetR = v.gain
+		if v.modeFadePos >= v.modeFadeLen {
+			v.modeFadePos = 0
+			v.modeFadeLen = 0
+			v.curL = targetL
+			v.curR = targetR
+			v.curMonoG = targetMonoG
 		}
-		if !v.primed {
+		startFrame = fadeFrames
+	}
+
+	if startFrame < frames {
+		remBlock := block[startFrame*v.channels:]
+		remFrames := frames - startFrame
+		if v.channels == 2 && v.spatialMode == SpatialModeHRTF {
+			if mono != v.binaural.Mono() {
+				v.binaural.SetMono(mono)
+			}
+			v.binaural.Process(remBlock)
+			targetL, targetR := v.stereoTargetGains()
 			v.curL = targetL
 			v.curR = targetR
 			v.curMonoG = 0.5 * v.gain
 			v.primed = true
-		}
-		if v.curL == targetL && v.curR == targetR {
-			if targetL != 1 || targetR != 1 {
-				for f := range frames {
+		} else if v.channels == 2 && mono {
+			targetG := 0.5 * v.gain
+			if !v.primed {
+				v.curMonoG = targetG
+				v.curL = v.gain
+				v.curR = v.gain
+				v.primed = true
+			}
+			if v.curMonoG == targetG {
+				for f := range remFrames {
 					i := f * 2
-					block[i] *= targetL
-					block[i+1] *= targetR
+					inL, inR := remBlock[i], remBlock[i+1]
+					v.binaural.ring[v.binaural.writePos] = sanitizeSample32(0.5 * (inL + inR))
+					v.binaural.writePos = (v.binaural.writePos + 1) & hrtfRingMask
+					m := (inL + inR) * targetG
+					remBlock[i] = m
+					remBlock[i+1] = m
+				}
+			} else {
+				ramp := min(remFrames, max(v.smoothSamples, 1))
+				startG := v.curMonoG
+				inv := float32(1) / float32(ramp)
+				for f := range remFrames {
+					g := targetG
+					if f < ramp {
+						g = startG + (targetG-startG)*float32(f+1)*inv
+					}
+					i := f * 2
+					inL, inR := remBlock[i], remBlock[i+1]
+					v.binaural.ring[v.binaural.writePos] = sanitizeSample32(0.5 * (inL + inR))
+					v.binaural.writePos = (v.binaural.writePos + 1) & hrtfRingMask
+					m := (inL + inR) * g
+					remBlock[i] = m
+					remBlock[i+1] = m
+				}
+				if remFrames >= ramp {
+					v.curMonoG = targetG
+				} else {
+					v.curMonoG = startG + (targetG-startG)*float32(remFrames)*inv
 				}
 			}
-		} else {
-			ramp := min(frames, max(v.smoothSamples, 1))
-			startL, startR := v.curL, v.curR
-			inv := float32(1) / float32(ramp)
-			for f := range frames {
-				lg, rg := targetL, targetR
-				if f < ramp {
-					t := float32(f+1) * inv
-					lg = startL + (targetL-startL)*t
-					rg = startR + (targetR-startR)*t
-				}
-				i := f * 2
-				block[i] *= lg
-				block[i+1] *= rg
-			}
-			if frames >= ramp {
+			v.curL = v.curMonoG * 2
+			v.curR = v.curMonoG * 2
+		} else if v.channels == 2 {
+			targetL, targetR := v.stereoTargetGains()
+			if !v.primed {
 				v.curL = targetL
 				v.curR = targetR
-			} else {
-				t := float32(frames) * inv
-				v.curL = startL + (targetL-startL)*t
-				v.curR = startR + (targetR-startR)*t
+				v.curMonoG = 0.5 * v.gain
+				v.primed = true
 			}
-		}
-		v.curMonoG = 0.5 * v.gain
-	} else {
-		targetG := v.gain
-		if !v.primed {
-			v.curMonoG = targetG
-			v.primed = true
-		}
-		if v.curMonoG == targetG {
-			if targetG != 1 {
-				for i := range block {
-					block[i] *= targetG
+			if v.curL == targetL && v.curR == targetR {
+				for f := range remFrames {
+					i := f * 2
+					inL, inR := remBlock[i], remBlock[i+1]
+					v.binaural.ring[v.binaural.writePos] = sanitizeSample32(0.5 * (inL + inR))
+					v.binaural.writePos = (v.binaural.writePos + 1) & hrtfRingMask
+					remBlock[i] = inL * targetL
+					remBlock[i+1] = inR * targetR
+				}
+			} else {
+				ramp := min(remFrames, max(v.smoothSamples, 1))
+				startL, startR := v.curL, v.curR
+				inv := float32(1) / float32(ramp)
+				for f := range remFrames {
+					lg, rg := targetL, targetR
+					if f < ramp {
+						t := float32(f+1) * inv
+						lg = startL + (targetL-startL)*t
+						rg = startR + (targetR-startR)*t
+					}
+					i := f * 2
+					inL, inR := remBlock[i], remBlock[i+1]
+					v.binaural.ring[v.binaural.writePos] = sanitizeSample32(0.5 * (inL + inR))
+					v.binaural.writePos = (v.binaural.writePos + 1) & hrtfRingMask
+					remBlock[i] = inL * lg
+					remBlock[i+1] = inR * rg
+				}
+				if remFrames >= ramp {
+					v.curL = targetL
+					v.curR = targetR
+				} else {
+					t := float32(remFrames) * inv
+					v.curL = startL + (targetL-startL)*t
+					v.curR = startR + (targetR-startR)*t
 				}
 			}
+			v.curMonoG = 0.25 * (v.curL + v.curR)
 		} else {
-			ramp := min(frames, max(v.smoothSamples, 1))
-			startG := v.curMonoG
-			inv := float32(1) / float32(ramp)
-			for f := range frames {
-				g := targetG
-				if f < ramp {
-					g = startG + (targetG-startG)*float32(f+1)*inv
-				}
-				base := f * v.channels
-				for ch := range v.channels {
-					block[base+ch] *= g
-				}
-			}
-			if frames >= ramp {
+			targetG := v.gain
+			if !v.primed {
 				v.curMonoG = targetG
+				v.primed = true
+			}
+			if v.curMonoG == targetG {
+				if targetG != 1 {
+					for i := range remBlock {
+						remBlock[i] *= targetG
+					}
+				}
 			} else {
-				v.curMonoG = startG + (targetG-startG)*float32(frames)*inv
+				ramp := min(remFrames, max(v.smoothSamples, 1))
+				startG := v.curMonoG
+				inv := float32(1) / float32(ramp)
+				for f := range remFrames {
+					g := targetG
+					if f < ramp {
+						g = startG + (targetG-startG)*float32(f+1)*inv
+					}
+					base := f * v.channels
+					for ch := range v.channels {
+						remBlock[base+ch] *= g
+					}
+				}
+				if remFrames >= ramp {
+					v.curMonoG = targetG
+				} else {
+					v.curMonoG = startG + (targetG-startG)*float32(remFrames)*inv
+				}
 			}
 		}
 	}
+
 	if v.filterOn {
-		c := v.coeffs
+		a1, a2, a3 := v.svf.a1, v.svf.a2, v.svf.a3
 		for f := range frames {
 			base := f * v.channels
 			for ch := range v.channels {
 				x := float64(sanitizeSample32(block[base+ch]))
-				y := c.b0*x + v.z1[ch]
-				v.z1[ch] = flushDenormal(c.b1*x - c.a1*y + v.z2[ch])
-				v.z2[ch] = flushDenormal(c.b2*x - c.a2*y)
-				block[base+ch] = float32(y)
+				ic1 := v.ic1eq[ch]
+				ic2 := v.ic2eq[ch]
+				v3 := x - ic2
+				v1 := a1*ic1 + a2*v3
+				v2 := ic2 + a2*ic1 + a3*v3
+				v.ic1eq[ch] = flushDenormal(2*v1 - ic1)
+				v.ic2eq[ch] = flushDenormal(2*v2 - ic2)
+				block[base+ch] = float32(v2)
 			}
 		}
 	}
