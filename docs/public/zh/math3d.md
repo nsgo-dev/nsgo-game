@@ -103,9 +103,11 @@ mvp := proj.Mul(view).Mul(model)
 ## 包围体、射线、平面与视锥体
 
 - **`AABB`**：轴对齐包围盒 `{Min, Max}`。通过 `AABBEmpty()` 创建空包围盒并用 `ExpandPoint` / `Union` 扩展，支持 `Intersect`、`ClampPoint` / `ClosestPoint`、`BoundingSphere` 与紧凑世界空间变换 `Transform(m)`。
+- **`OBB`**：有向包围盒 `{Center, HalfSize, Rotation}`，可直接构造或通过 `OBBFromAABB(aabb, m)` 创建，支持 `ContainsPoint`、`ClosestPoint`、精确 15 轴 SAT `IntersectsOBB` / `IntersectsAABB`、`IntersectsSphere`、`IntersectRay`、`Transform`、`Corners` 及紧凑世界空间 `AABB()`。零值或非有限旋转会自动归一化为单位四元数；在切变或透视矩阵下，`Transform` 会正交归一化标架并保守包围变换后的全部 8 个顶点。
+- **`Capsule`**：胶囊体 `{Start, End, Radius}`（`Start == End` 时退化为球体），支持 `ContainsPoint`、`ClosestPoint`、`IntersectsSphere`、`IntersectsCapsule`、精确分段二次 `IntersectsAABB`、圆柱与双半球端盖 `IntersectRay` 及紧凑 `AABB()`。
 - **`Sphere`**：包围球 `{Center, Radius}`，支持 `Contains`、`IntersectsSphere`、`IntersectsAABB`、`ExpandPoint`、`Union` 与 `Transform`。
 - **`Plane`**：平面 `{Normal, D}`，满足 `Normal · p + D = 0`，可由 `PlaneFromPointNormal` 或逆时针三点 `PlaneFromCoplanarPoints` 构造。经 `Normalized()` 归一化后，`SignedDist(p)` 返回有符号欧氏距离（法线指向的一侧为正），并提供 `ProjectPoint`、`IntersectLine` 与 `Transform`。
-- **`Ray`**：射线 `P(t) = Origin + t * Dir`（`t >= 0`），提供 `IntersectAABB`（slab 算法）、`IntersectSphere`、`IntersectPlane`、`IntersectTriangle`（双面 Möller–Trumbore 算法，返回 `(t, u, v, hit)`）、`ClosestPointToPoint`、`DistanceSqToSegment` 以及保持参数 `t` 不变的仿射 `Transform`。平行判定按向量长度取相对阈值，很小的三角形和很短的射线方向也能命中。
+- **`Ray`**：射线 `P(t) = Origin + t * Dir`（`t >= 0`），提供 `IntersectAABB`（slab 算法）、`IntersectOBB`、`IntersectCapsule`、`IntersectSphere`、`IntersectPlane`、`IntersectTriangle`（双面 Möller–Trumbore 算法，返回 `(t, u, v, hit)`）、`ClosestPointToPoint`、`DistanceSqToSegment` 以及保持参数 `t` 不变的仿射 `Transform`。平行判定按向量长度取相对阈值，很小的三角形和很短的射线方向也能命中。
 - **`Triangle` 与 `Line3`**：`Triangle{A, B, C}` 采用逆时针正面绕序（`Normal`、`Area`、`Midpoint`、`IsFrontFacing`、`Barycoord`、投影到平面的 `ContainsPoint` 与 `ClosestPoint`）。`Line3{Start, End}` 提供 `Delta`、`Distance`、`At` 以及可选钳制到线段的 `ClosestPointToPoint` / `ClosestPointToPointParameter`。
 - **`Spherical` 与 `Cylindrical`**：右手 Y 轴向上的球坐标与柱坐标转换（`SphericalFromVec3`/`ToVec3`、`CylindricalFromVec3`/`ToVec3`）。`Spherical{Radius, Phi, Theta}` 中极角 `Phi` 从 `+Y` 起算、范围为 `[0, π]`，方位角 `Theta` 绕 `+Y` 从 `+Z` 转向 `+X`，`ClampPoles()` 可避免轨道相机贴近 ±Y 极点。`Cylindrical{Radius, Theta, Y}` 中 `Radius` 为 XZ 平面内的水平半径，方位角 `Theta` 从 `+Z` 转向 `+X`，`Y` 为高度。
 - **`Frustum`**：由 6 个指向内部、已归一化的平面（`FrustumLeft` 至 `FrustumFar`）组成的视锥体，使用 Gribb–Hartmann 算法从任意透视或正交视图投影矩阵提取（`[0, 1]` 用 `FrustumFromMat4`，`[-1, 1]` 用 `FrustumFromMat4NO`），支持 `ContainsPoint`、`IntersectsSphere` 与 `IntersectsAABB`。恰好落在平面上的点视为在内部，并按平面到原点的距离留出少量余量，避免浮点舍入把远处远平面上的几何体剔除。
@@ -120,10 +122,12 @@ if frustum.IntersectsAABB(worldBounds) {
 }
 ```
 
-## 曲线
+## 曲线与曲面
 
-`LineCurve3D`、`EllipseCurve3D`（含 `NewArcCurve3D`）、`QuadraticBezier3D`、`CubicBezier3D`、`CubicHermite3D`、`HermiteSpline3D`、`CatmullRom3D` 和 `CurvePath3D` 共用 `Curve3D` 接口：`Point`、`Tangent`、`Length`、按弧长查找（`DistanceToT`、`PointAtDistance`），以及供沿路径移动的相机和物体使用的旋转最小化标架（`FrameAt`、`FrameAtDistance`）。
+`LineCurve3D`、`EllipseCurve3D`（含 `NewArcCurve3D`）、`QuadraticBezier3D`、`CubicBezier3D`、`CubicHermite3D`、`HermiteSpline3D`、`CatmullRom3D`、`NURBSCurve` 和 `CurvePath3D` 共用 `Curve3D` 接口：`Point`、`Tangent`、`Length`、按弧长查找（`DistanceToT`、`PointAtDistance`），以及供沿路径移动的相机和物体使用的旋转最小化标架（`FrameAt`、`FrameAtDistance`）。
 
 - `CurvePath3D` 将异构 `Curve3D` 曲线段拼接为统一的弧长参数化曲线（`Point(t)` 跨段匀速前进），在段连接处连续执行双反射 RMF 平行输运，并在闭合回路上施加和乐扭转校正。
+- `NURBSCurve`（`NewNURBSCurve`）由未预乘权重的 3D 控制点与正标量权重（权重为 `nil` 时默认为 `1`）定义非均匀有理 B 样条曲线，将有效节点区间 `[knots[degree], knots[len(controlPoints)]]` 线性映射到 `t ∈ [0, 1]`，内部以 `float64` 执行 Cox–de Boor 基函数与精确解析有理导数计算。
+- `NURBSSurface`（`NewNURBSSurface`）对 `[numU][numV]` 控制网格执行张量积有理曲面求值，提供 `Point(u, v)`（签名匹配 `func(u, v float32) Vec3`）、`DerivativeU` / `DerivativeV`、单位切向 `TangentU` / `TangentV` 与单位法向 `Normal(u, v)`（在极点或捏合角点处自动向内微步恢复极限法线）。
 - `NewHermiteSpline3D` 对 `tangents` 中没有对应项的点使用均匀 Catmull-Rom 切线 `(next - previous) / 2`；希望曲线在某点停住时，显式传入零切线。
 - `NewCatmullRom3DAlpha` 的 `alpha` 为 0 时是均匀样条，即使相邻点重合，节点间距也保持均匀；默认的 `NewCatmullRom3D` 是向心参数化（`alpha` 为 0.5）。
