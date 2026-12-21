@@ -493,15 +493,19 @@ func (w *World) runPreSolve(contacts []solverContact, currentPairs map[contactKe
 			if evSwapped {
 				evA, evB, evChildA, evChildB, evNorm = c0.b, c0.a, c0.childB, c0.childA, c0.normal.Neg()
 			}
+			// Within a substepped Step the record already holds the impulses of earlier substeps.
+			prev := currentPairs[key]
 			currentPairs[key] = activeContactRecord{
-				a:         evA,
-				b:         evB,
-				childA:    evChildA,
-				childB:    evChildB,
-				point:     c0.pairPoint,
-				normal:    evNorm,
-				depth:     c0.pairDepth,
-				isTrigger: false,
+				a:              evA,
+				b:              evB,
+				childA:         evChildA,
+				childB:         evChildB,
+				point:          c0.pairPoint,
+				normal:         evNorm,
+				depth:          c0.pairDepth,
+				normalImpulse:  prev.normalImpulse,
+				tangentImpulse: prev.tangentImpulse,
+				isTrigger:      false,
 			}
 		}
 		start = end
