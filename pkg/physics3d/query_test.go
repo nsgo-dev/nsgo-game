@@ -1072,3 +1072,462 @@ func TestAdversarialQueryInputs(t *testing.T) {
 		t.Fatalf("zero-delta disjoint TestMotion = %+v", res)
 	}
 }
+
+type sparseEmptyBoundedGrid struct {
+	size float32
+	minB physics3d.Vec3
+	maxB physics3d.Vec3
+}
+
+func (g *sparseEmptyBoundedGrid) VoxelSize() float32       { return g.size }
+func (g *sparseEmptyBoundedGrid) IsSolid(x, y, z int) bool { return false }
+func (g *sparseEmptyBoundedGrid) VoxelBounds() (physics3d.Vec3, physics3d.Vec3, bool) {
+	return g.minB, g.maxB, true
+}
+
+func TestShapeCastFlushAndNearMissFloorSeamSlides(t *testing.T) {
+	// Two adjacent 10m floor tiles forming a 20m floor with top face at y = 0 and seam at x = 0.
+	w := physics3d.NewWorld()
+	w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 5, Y: 0.5, Z: 2}}), physics3d.Vec3{X: -5, Y: -0.5}))
+	w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 5, Y: 0.5, Z: 2}}), physics3d.Vec3{X: 5, Y: -0.5}))
+
+	shapes := []struct {
+		name  string
+		shape physics3d.Shape
+	}{
+		{"convex_hull", physics3d.ConvexHullShape(makeQueryHull(t, 0.5, 1.0, 0.5))},
+		{"cylinder", physics3d.CylinderShape(physics3d.VerticalCylinder(physics3d.Vec3{}, 0.5, 2.0))},
+		{"tapered_capsule", physics3d.TaperedCapsuleShape(physics3d.VerticalTaperedCapsule(physics3d.Vec3{}, 0.5, 0.3, 2.0))},
+		{"tapered_cylinder", physics3d.TaperedCylinderShape(physics3d.VerticalTaperedCylinder(physics3d.Vec3{}, 0.5, 0.25, 2.0))},
+	}
+
+	// Half-height is 1.0 for every shape, so y = 1.0 is flush with y = 0 and y = 1.0001 is 1e-4 above.
+	for _, sc := range shapes {
+		for _, y := range []float32{1.0, 1.0001} {
+			t.Run(sc.name, func(t *testing.T) {
+				if h, ok := w.ShapeCast(sc.shape, physics3d.Vec3{X: -9, Y: y}, physics3d.QuatIdentity(), physics3d.Vec3{X: 18}); ok {
+					t.Fatalf("%s at y=%v snagged while sliding across 20m floor seam: %+v", sc.name, y, h)
+				}
+			})
+		}
+	}
+}
+
+func TestShapeCastTouchingAtZeroShortDelta(t *testing.T) {
+	// Target box spans x in [0, 2]; cast shapes have X half-extent 0.5, so center x = -0.5 is flush at x = 0.
+	targets := []struct {
+		name  string
+		shape physics3d.Shape
+	}{
+		{"box", physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 1, Z: 1}})},
+		{"hull", physics3d.ConvexHullShape(makeQueryHull(t, 1, 1, 1))},
+	}
+	casts := []struct {
+		name  string
+		shape physics3d.Shape
+	}{
+		{"convex_hull", physics3d.ConvexHullShape(makeQueryHull(t, 0.5, 0.5, 0.5))},
+		{"cylinder", physics3d.CylinderShape(physics3d.VerticalCylinder(physics3d.Vec3{}, 0.5, 1.0))},
+		{"tapered_capsule", physics3d.TaperedCapsuleShape(physics3d.VerticalTaperedCapsule(physics3d.Vec3{}, 0.5, 0.3, 1.4))},
+		{"tapered_cylinder", physics3d.TaperedCylinderShape(physics3d.VerticalTaperedCylinder(physics3d.Vec3{}, 0.5, 0.25, 1.0))},
+	}
+
+	for _, tg := range targets {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(tg.shape, physics3d.Vec3{X: 1}))
+		for _, sc := range casts {
+			t.Run(sc.name+"_vs_"+tg.name, func(t *testing.T) {
+				// Short inward sweep must detect immediate T == 0 contact.
+				h, ok := w.ShapeCast(sc.shape, physics3d.Vec3{X: -0.5}, physics3d.QuatIdentity(), physics3d.Vec3{X: 0.01})
+				if !ok {
+					t.Fatalf("short touching inward sweep missed")
+				}
+				if h.T > 1e-3 {
+					t.Fatalf("T = %v, want ~0", h.T)
+				}
+				if h.Normal.X > -0.9 {
+					t.Fatalf("Normal = %v, want (-1,0,0)", h.Normal)
+				}
+				// Short outward sweep separating from the touching surface must NOT hit.
+				if hOut, okOut := w.ShapeCast(sc.shape, physics3d.Vec3{X: -0.5}, physics3d.QuatIdentity(), physics3d.Vec3{X: -0.01}); okOut {
+					t.Fatalf("short separating sweep unexpectedly hit: %+v", hOut)
+				}
+			})
+		}
+	}
+}
+
+func TestVoxelShapeCastAndClosestPointOverflowAndLargeMaxDist(t *testing.T) {
+	// 1. VoxelCollider.shapeCastHit with huge deltas on an unbounded grid must not overflow or hang.
+	unbounded := &testVoxelGrid{
+		size:   1,
+		blocks: map[[3]int]bool{{3, 0, 0}: true},
+	}
+	w := physics3d.NewWorld()
+	vcUnbounded := w.AddVoxelCollider(physics3d.NewVoxelCollider(unbounded))
+	sphere := physics3d.SphereShape(physics3d.Sphere{Radius: 0.4})
+	for _, delta := range []physics3d.Vec3{{X: 1e10, Y: 1e10, Z: 1e10}, {X: 1e20, Y: 0, Z: 0}} {
+		_, _ = w.ShapeCast(sphere, physics3d.Vec3{}, physics3d.QuatIdentity(), delta)
+	}
+
+	// 2. VoxelCollider.ClosestPoint with huge finite maxDist on VoxelBoundsGrid must find nearby block.
+	bounded := &boundedVoxelGrid{
+		size:   1,
+		blocks: map[[3]int]bool{{3, 0, 0}: true},
+	}
+	vcBounded := physics3d.NewVoxelCollider(bounded)
+	for _, md := range []float32{1e10, math.MaxFloat32, float32(math.Inf(1))} {
+		hit, ok := vcBounded.ClosestPoint(physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}, md)
+		if !ok {
+			t.Fatalf("bounded VoxelCollider.ClosestPoint(maxDist=%v) missed block", md)
+		}
+		if !scNear32(hit.Distance, 2.5, 1e-4) || !scNearVec3(hit.Point, physics3d.Vec3{X: 3, Y: 0.5, Z: 0.5}, 1e-4) {
+			t.Fatalf("bounded VoxelCollider.ClosestPoint(maxDist=%v) = %+v, want dist=2.5 pt=(3,0.5,0.5)", md, hit)
+		}
+	}
+
+	// 3. Unbounded VoxelCollider.ClosestPoint with huge finite maxDist clamps to 64-voxel ring and still finds nearby block.
+	for _, md := range []float32{1e10, math.MaxFloat32} {
+		hit, ok := vcUnbounded.ClosestPoint(physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}, md)
+		if !ok {
+			t.Fatalf("unbounded VoxelCollider.ClosestPoint(maxDist=%v) missed nearby block", md)
+		}
+		if !scNear32(hit.Distance, 2.5, 1e-4) {
+			t.Fatalf("unbounded VoxelCollider.ClosestPoint(maxDist=%v) dist=%v, want 2.5", md, hit.Distance)
+		}
+	}
+
+	// 4. Huge empty bounded grid must terminate quickly via visit guard without hanging.
+	hugeEmpty := physics3d.NewVoxelCollider(&sparseEmptyBoundedGrid{
+		size: 1,
+		minB: physics3d.Vec3{X: -100000, Y: -100000, Z: -100000},
+		maxB: physics3d.Vec3{X: 100000, Y: 100000, Z: 100000},
+	})
+	if hit, ok := hugeEmpty.ClosestPoint(physics3d.Vec3{}, math.MaxFloat32); ok {
+		t.Fatalf("empty bounded grid unexpectedly hit: %+v", hit)
+	}
+}
+
+func TestWorldTestMotionReviewRegressions(t *testing.T) {
+	sphere := physics3d.SphereShape(physics3d.Sphere{Radius: 0.5})
+
+	// 1. Embedded in Wall A (x in [-2, 0]), sweeping +X into Wall B (x in [4, 6]).
+	t.Run("embedded_wall_a_sweep_into_wall_b", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 3, Z: 3}}), physics3d.Vec3{X: -1}))
+		wallB := w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 3, Z: 3}}), physics3d.Vec3{X: 5}))
+
+		// Start at x = 0.3 (0.2m embedded into Wall A), sweep +5 along +X.
+		// After recovering to x = 0.5, distance to Wall B (x = 4, sphere radius 0.5 => center x = 3.5) is 3.0m => UnsafeFraction = 0.6.
+		res := w.TestMotion(sphere, physics3d.Vec3{X: 0.3}, physics3d.QuatIdentity(), physics3d.Vec3{X: 5}, physics3d.TestMotionOptions{
+			Recovery: true,
+			Margin:   1e-3,
+		})
+		if !res.Recovered || res.Recovery.X < 0.19 {
+			t.Fatalf("expected recovery out of Wall A, got %+v", res)
+		}
+		if !res.Hit || res.Body != wallB {
+			t.Fatalf("expected hit on Wall B, got %+v", res)
+		}
+		if !scNear32(res.UnsafeFraction, 0.6, 5e-3) {
+			t.Fatalf("UnsafeFraction = %v, want ~0.6", res.UnsafeFraction)
+		}
+		if res.SafeFraction > res.UnsafeFraction || res.SafeFraction < 0.55 {
+			t.Fatalf("SafeFraction = %v, UnsafeFraction = %v", res.SafeFraction, res.UnsafeFraction)
+		}
+	})
+
+	// 2. Pure depenetration with delta == 0.
+	t.Run("pure_depenetration_zero_delta", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 2, Z: 2}}), physics3d.Vec3{X: -1}))
+		res := w.TestMotion(sphere, physics3d.Vec3{X: 0.35}, physics3d.QuatIdentity(), physics3d.Vec3{}, physics3d.TestMotionOptions{
+			Recovery: true,
+		})
+		if res.Hit || !res.Recovered || res.Recovery.X < 0.14 || res.SafeFraction != 1 {
+			t.Fatalf("pure depenetration = %+v, want Hit=false Recovered=true Recovery.X>=0.15", res)
+		}
+	})
+
+	// 3. Tiny initial overlap Depth = 5e-7 must be resolved by Recovery (not rejected by post-recovery overlap check).
+	t.Run("tiny_overlap_5e-7_recovery", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 2, Z: 2}}), physics3d.Vec3{X: -1}))
+		// Wall face is at x = 0; sphere radius = 0.5 => center x = 0.5 - 5e-7 embeds by 5e-7.
+		from := physics3d.Vec3{X: 0.5 - 5e-7}
+		res := w.TestMotion(sphere, from, physics3d.QuatIdentity(), physics3d.Vec3{X: 2}, physics3d.TestMotionOptions{
+			Recovery: true,
+		})
+		if res.Hit || !res.Recovered || res.SafeFraction != 1 {
+			t.Fatalf("tiny 5e-7 overlap recovery = %+v, want Hit=false Recovered=true SafeFraction=1", res)
+		}
+	})
+
+	// 4. Compound cast shape with a Trigger child: IgnoreTriggers must be consistent across Body, TriMesh, Heightfield, Voxel in both TestMotion and ShapeCastWith.
+	t.Run("compound_cast_trigger_child_consistency", func(t *testing.T) {
+		// Child 0 (Trigger) sits at +X=2 (reaches target at x=4 when cast starts at x=0, delta=(2,0,0)).
+		// Child 1 (solid) sits at -X=2 (never reaches target at x=4).
+		castComp := physics3d.CompoundShape(
+			physics3d.CompoundChild{Shape: physics3d.SphereShape(physics3d.Sphere{Radius: 0.5}), Offset: physics3d.Vec3{X: 2}, Trigger: true},
+			physics3d.CompoundChild{Shape: physics3d.SphereShape(physics3d.Sphere{Radius: 0.5}), Offset: physics3d.Vec3{X: -2}},
+		)
+
+		type targetCase struct {
+			name  string
+			build func() *physics3d.World
+			from  physics3d.Vec3
+			delta physics3d.Vec3
+		}
+		cases := []targetCase{
+			{
+				name: "body",
+				build: func() *physics3d.World {
+					w := physics3d.NewWorld()
+					w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 2, Z: 2}}), physics3d.Vec3{X: 4}))
+					return w
+				},
+				from:  physics3d.Vec3{},
+				delta: physics3d.Vec3{X: 2.5},
+			},
+			{
+				name: "trimesh",
+				build: func() *physics3d.World {
+					w := physics3d.NewWorld()
+					w.AddTriMesh(physics3d.NewTriMeshCollider(
+						[]physics3d.Vec3{{X: 4, Y: -2, Z: -2}, {X: 4, Y: 2, Z: -2}, {X: 4, Y: 2, Z: 2}, {X: 4, Y: -2, Z: 2}},
+						[]uint32{0, 1, 2, 0, 2, 3},
+					))
+					return w
+				},
+				from:  physics3d.Vec3{},
+				delta: physics3d.Vec3{X: 2.5},
+			},
+			{
+				name: "heightfield",
+				build: func() *physics3d.World {
+					w := physics3d.NewWorld()
+					heights := []float32{0, 0, 0, 0, 0, 0, 0, 0, 0}
+					w.AddHeightfield(physics3d.NewHeightfieldCollider(3, 3, 2, physics3d.Vec3{X: 2, Y: 0, Z: -2}, heights))
+					return w
+				},
+				from:  physics3d.Vec3{X: 2, Y: 1.2},
+				delta: physics3d.Vec3{Y: -1.5},
+			},
+			{
+				name: "voxel",
+				build: func() *physics3d.World {
+					w := physics3d.NewWorld()
+					w.AddVoxelCollider(physics3d.NewVoxelCollider(&boundedVoxelGrid{
+						size:   1,
+						blocks: map[[3]int]bool{{4, 0, 0}: true},
+					}))
+					return w
+				},
+				from:  physics3d.Vec3{Y: 0.5, Z: 0.5},
+				delta: physics3d.Vec3{X: 2.5},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				w := tc.build()
+				// IgnoreTriggers: true skips the cast trigger child in BOTH ShapeCastWith and TestMotion.
+				if h, ok := w.ShapeCastWith(castComp, tc.from, physics3d.QuatIdentity(), tc.delta, physics3d.ShapeCastOptions{IgnoreTriggers: true}); ok {
+					t.Fatalf("ShapeCastWith(IgnoreTriggers=true) unexpectedly hit via cast trigger child: %+v", h)
+				}
+				if res := w.TestMotion(castComp, tc.from, physics3d.QuatIdentity(), tc.delta, physics3d.TestMotionOptions{IgnoreTriggers: true, Recovery: true}); res.Hit || res.Recovered {
+					t.Fatalf("TestMotion(IgnoreTriggers=true) unexpectedly hit/recovered via cast trigger child: %+v", res)
+				}
+				// IgnoreTriggers: false includes the cast trigger child in BOTH ShapeCastWith and TestMotion.
+				if _, ok := w.ShapeCastWith(castComp, tc.from, physics3d.QuatIdentity(), tc.delta, physics3d.ShapeCastOptions{IgnoreTriggers: false}); !ok {
+					t.Fatalf("ShapeCastWith(IgnoreTriggers=false) missed with cast trigger child")
+				}
+				if res := w.TestMotion(castComp, tc.from, physics3d.QuatIdentity(), tc.delta, physics3d.TestMotionOptions{IgnoreTriggers: false}); !res.Hit {
+					t.Fatalf("TestMotion(IgnoreTriggers=false) missed with cast trigger child: %+v", res)
+				}
+			})
+		}
+	})
+}
+
+func TestLongNearAxisAlignedRayAndShapeCast(t *testing.T) {
+	// Direction (5, 1e9, 0) has normalized X component ~5e-9 (below the old 1e-8 slab cutoff).
+	w := physics3d.NewWorld()
+	target := w.AddBody(physics3d.NewStaticBody(
+		physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 100, Z: 1}}),
+		physics3d.Vec3{X: 2.5, Y: 5e8, Z: 0},
+	))
+
+	from := physics3d.Vec3{}
+	to := physics3d.Vec3{X: 5, Y: 1e9, Z: 0}
+	rh, ok := w.RaycastFirstWith(from, to, physics3d.RaycastOptions{})
+	if !ok || rh.Body != target {
+		t.Fatalf("long near-axis RaycastFirstWith = (%+v, %v), want hit on target", rh, ok)
+	}
+	if !scNear32(rh.T, 0.5, 1e-3) {
+		t.Fatalf("long near-axis RaycastFirstWith T = %v, want ~0.5", rh.T)
+	}
+
+	sh, ok := w.ShapeCast(physics3d.SphereShape(physics3d.Sphere{Radius: 0.5}), from, physics3d.QuatIdentity(), to)
+	if !ok || sh.Body != target {
+		t.Fatalf("long near-axis ShapeCast = (%+v, %v), want hit on target", sh, ok)
+	}
+	if !scNear32(sh.T, 0.5, 1e-3) {
+		t.Fatalf("long near-axis ShapeCast T = %v, want ~0.5", sh.T)
+	}
+}
+
+func TestRaycastFirstWithExactSurfaceBoundary(t *testing.T) {
+	// Place each shape centered at origin with surface passing through x = -1, y = 0, z = 0.
+	cases := []struct {
+		name  string
+		shape physics3d.Shape
+	}{
+		{"box", physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 1, Z: 1}})},
+		{"sphere", physics3d.SphereShape(physics3d.Sphere{Radius: 1})},
+		{"capsule", physics3d.CapsuleShape(physics3d.VerticalCapsule(physics3d.Vec3{}, 1, 3))},
+		{"cylinder", physics3d.CylinderShape(physics3d.VerticalCylinder(physics3d.Vec3{}, 1, 2))},
+		{"convex_hull", physics3d.ConvexHullShape(makeQueryHull(t, 1, 1, 1))},
+		{"tapered_capsule", physics3d.TaperedCapsuleShape(physics3d.VerticalTaperedCapsule(physics3d.Vec3{}, 1, 1, 3))},
+		{"tapered_cylinder", physics3d.TaperedCylinderShape(physics3d.VerticalTaperedCylinder(physics3d.Vec3{}, 1, 1, 2))},
+	}
+
+	start := physics3d.Vec3{X: -1}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := physics3d.NewWorld()
+			w.AddBody(physics3d.NewStaticBody(tc.shape, physics3d.Vec3{}))
+
+			// HitFromInside: false must NOT produce a T == 0 self-hit when starting on the exact surface,
+			// whether moving inward or outward.
+			if h, ok := w.RaycastFirstWith(start, physics3d.Vec3{X: 3}, physics3d.RaycastOptions{HitFromInside: false}); ok {
+				t.Fatalf("inward surface ray hit with HitFromInside=false: %+v", h)
+			}
+			if h, ok := w.RaycastFirstWith(start, physics3d.Vec3{X: -5}, physics3d.RaycastOptions{HitFromInside: false}); ok {
+				t.Fatalf("outward surface ray hit with HitFromInside=false: %+v", h)
+			}
+			// HitFromInside: true reports T == 0 when moving inward from the surface.
+			if h, ok := w.RaycastFirstWith(start, physics3d.Vec3{X: 3}, physics3d.RaycastOptions{HitFromInside: true}); !ok || h.T != 0 {
+				t.Fatalf("inward surface ray with HitFromInside=true = (%+v, %v), want T=0", h, ok)
+			}
+		})
+	}
+}
+
+func TestClosestPointDegenerateMeshExactMaxDistAndShapeEdges(t *testing.T) {
+	// 1. Degenerate (zero-area, collinear, coincident) triangles in TriMeshCollider.ClosestPoint must not produce NaN.
+	tmDeg := physics3d.NewTriMeshCollider(
+		[]physics3d.Vec3{
+			{X: 1, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, // coincident point
+			{X: 2, Y: 0, Z: 0}, {X: 3, Y: 0, Z: 0}, {X: 4, Y: 0, Z: 0}, // collinear segment
+			{X: 0, Y: 5, Z: 0}, {X: 1, Y: 5, Z: 0}, {X: 0, Y: 5, Z: 1}, // valid triangle
+		},
+		[]uint32{0, 1, 2, 3, 4, 5, 6, 7, 8},
+	)
+	hit, ok := tmDeg.ClosestPoint(physics3d.Vec3{X: 0, Y: 4, Z: 0}, 10)
+	if !ok || math.IsNaN(float64(hit.Distance)) || math.IsNaN(float64(hit.Point.X)) || math.IsNaN(float64(hit.Normal.Y)) {
+		t.Fatalf("degenerate TriMesh ClosestPoint = (%+v, %v)", hit, ok)
+	}
+	if !scNear32(hit.Distance, 1.0, 1e-4) {
+		t.Fatalf("degenerate TriMesh ClosestPoint dist = %v, want 1.0", hit.Distance)
+	}
+
+	// 2. Exact maxDist hits on TriMesh, Heightfield, and Voxel (no 1-ULP drop).
+	tmExact := physics3d.NewTriMeshCollider(
+		[]physics3d.Vec3{{X: -2, Y: 0, Z: -2}, {X: 2, Y: 0, Z: -2}, {X: 2, Y: 0, Z: 2}},
+		[]uint32{0, 1, 2},
+	)
+	if h, ok := tmExact.ClosestPoint(physics3d.Vec3{X: 0.3, Y: 1.7, Z: -0.3}, 1.7); !ok || !scNear32(h.Distance, 1.7, 1e-5) {
+		t.Fatalf("TriMesh exact maxDist=1.7 failed: (%+v, %v)", h, ok)
+	}
+	hfExact := physics3d.NewHeightfieldCollider(2, 2, 2, physics3d.Vec3{}, []float32{0, 0, 0, 0})
+	if h, ok := hfExact.ClosestPoint(physics3d.Vec3{X: 1, Y: 1.7, Z: 1}, 1.7); !ok || !scNear32(h.Distance, 1.7, 1e-5) {
+		t.Fatalf("Heightfield exact maxDist=1.7 failed: (%+v, %v)", h, ok)
+	}
+	vcExact := physics3d.NewVoxelCollider(&boundedVoxelGrid{
+		size:   1,
+		blocks: map[[3]int]bool{{0, 0, 0}: true},
+	})
+	if h, ok := vcExact.ClosestPoint(physics3d.Vec3{X: 0.5, Y: 2.7, Z: 0.5}, 1.7); !ok || !scNear32(h.Distance, 1.7, 1e-5) {
+		t.Fatalf("Voxel exact maxDist=1.7 failed: (%+v, %v)", h, ok)
+	}
+
+	// 3. Cylinder cap boundary normal: point slightly outside top/bottom flat cap must yield +/-Y normal.
+	wCyl := physics3d.NewWorld()
+	wCyl.AddBody(physics3d.NewStaticBody(physics3d.CylinderShape(physics3d.VerticalCylinder(physics3d.Vec3{}, 1.0, 2.0)), physics3d.Vec3{}))
+	// Top cap is at y = 1.0, bottom cap at y = -1.0.
+	hTop, ok := wCyl.ClosestPoint(physics3d.Vec3{X: 0.3, Y: float32(math.Nextafter32(1.0, 2.0)), Z: 0}, 5)
+	if !ok || !scNearVec3(hTop.Normal, physics3d.Vec3{Y: 1}, 1e-3) {
+		t.Fatalf("cylinder top cap boundary normal = (%+v, %v), want (0,1,0)", hTop, ok)
+	}
+	hBot, ok := wCyl.ClosestPoint(physics3d.Vec3{X: 0.3, Y: float32(math.Nextafter32(-1.0, -2.0)), Z: 0}, 5)
+	if !ok || !scNearVec3(hBot.Normal, physics3d.Vec3{Y: -1}, 1e-3) {
+		t.Fatalf("cylinder bottom cap boundary normal = (%+v, %v), want (0,-1,0)", hBot, ok)
+	}
+
+	// 4. Thin exterior shell (5e-7 outside surface): Distance must match |p - Point| for ConvexHull, TaperedCapsule, TaperedCylinder.
+	thinShapes := []struct {
+		name  string
+		shape physics3d.Shape
+		query physics3d.Vec3
+	}{
+		{"convex_hull", physics3d.ConvexHullShape(makeQueryHull(t, 1, 1, 1)), physics3d.Vec3{X: 1 + 5e-7}},
+		{"tapered_capsule", physics3d.TaperedCapsuleShape(physics3d.VerticalTaperedCapsule(physics3d.Vec3{}, 1, 0.5, 3)), physics3d.Vec3{Y: 1.5 + 5e-7}},
+		{"tapered_cylinder", physics3d.TaperedCylinderShape(physics3d.VerticalTaperedCylinder(physics3d.Vec3{}, 1, 0.5, 2)), physics3d.Vec3{Y: 1 + 5e-7}},
+	}
+	for _, ts := range thinShapes {
+		t.Run("thin_shell_"+ts.name, func(t *testing.T) {
+			w := physics3d.NewWorld()
+			w.AddBody(physics3d.NewStaticBody(ts.shape, physics3d.Vec3{}))
+			h, ok := w.ClosestPoint(ts.query, 5)
+			if !ok {
+				t.Fatalf("thin shell ClosestPoint missed")
+			}
+			if h.Inside {
+				t.Fatalf("exterior point at 5e-7 reported Inside=true: %+v", h)
+			}
+			actualDist := ts.query.Sub(h.Point).Len()
+			if !scNear32(h.Distance, actualDist, 1e-5) || !scNear32(h.Distance, 5e-7, 2e-7) {
+				t.Fatalf("thin shell dist=%v |p-Point|=%v, want ~5e-7", h.Distance, actualDist)
+			}
+		})
+	}
+}
+
+func TestWorldSyncBroadphaseAfterDirectPosMutation(t *testing.T) {
+	w := physics3d.NewWorld()
+	b := w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}), physics3d.Vec3{X: 5}))
+	sphere := physics3d.SphereShape(physics3d.Sphere{Radius: 0.3})
+
+	// Directly mutate b.Pos and call SyncBroadphase (without calling Step).
+	b.Pos = physics3d.Vec3{X: 20}
+	w.SyncBroadphase()
+
+	// Old location around x = 5 must miss across all 4 query APIs.
+	if h, ok := w.RaycastFirstWith(physics3d.Vec3{X: 0}, physics3d.Vec3{X: 10}, physics3d.RaycastOptions{}); ok {
+		t.Fatalf("RaycastFirstWith still hit old position: %+v", h)
+	}
+	if h, ok := w.ShapeCast(sphere, physics3d.Vec3{X: 0}, physics3d.QuatIdentity(), physics3d.Vec3{X: 10}); ok {
+		t.Fatalf("ShapeCast still hit old position: %+v", h)
+	}
+	if res := w.TestMotion(sphere, physics3d.Vec3{X: 0}, physics3d.QuatIdentity(), physics3d.Vec3{X: 10}, physics3d.TestMotionOptions{}); res.Hit {
+		t.Fatalf("TestMotion still hit old position: %+v", res)
+	}
+	if h, ok := w.ClosestPoint(physics3d.Vec3{X: 5}, 2); ok {
+		t.Fatalf("ClosestPoint still hit old position: %+v", h)
+	}
+
+	// New location around x = 20 must hit across all 4 query APIs.
+	if h, ok := w.RaycastFirstWith(physics3d.Vec3{X: 15}, physics3d.Vec3{X: 25}, physics3d.RaycastOptions{}); !ok || h.Body != b {
+		t.Fatalf("RaycastFirstWith missed new position: (%+v, %v)", h, ok)
+	}
+	if h, ok := w.ShapeCast(sphere, physics3d.Vec3{X: 15}, physics3d.QuatIdentity(), physics3d.Vec3{X: 10}); !ok || h.Body != b {
+		t.Fatalf("ShapeCast missed new position: (%+v, %v)", h, ok)
+	}
+	if res := w.TestMotion(sphere, physics3d.Vec3{X: 15}, physics3d.QuatIdentity(), physics3d.Vec3{X: 10}, physics3d.TestMotionOptions{}); !res.Hit || res.Body != b {
+		t.Fatalf("TestMotion missed new position: %+v", res)
+	}
+	if h, ok := w.ClosestPoint(physics3d.Vec3{X: 19}, 2); !ok || h.Body != b || !scNear32(h.Distance, 0.5, 1e-4) {
+		t.Fatalf("ClosestPoint missed new position: (%+v, %v)", h, ok)
+	}
+}

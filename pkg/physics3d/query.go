@@ -17,7 +17,8 @@ type TestMotionOptions struct {
 	IgnoreBodyID int
 	// ExcludeBodies optionally excludes additional bodies from the test.
 	ExcludeBodies []*Body
-	// IgnoreTriggers excludes trigger bodies and trigger compound children when set.
+	// IgnoreTriggers excludes target trigger bodies, target compound trigger
+	// children, and any Trigger children on a compound cast shape when set.
 	IgnoreTriggers bool
 	// Margin is an optional non-negative skin separation distance kept between
 	// the swept shape and blocking obstacles so SafeFraction stops short of
@@ -53,7 +54,9 @@ type TestMotionResult struct {
 	// Recovery is the depenetration offset applied at the starting pose when
 	// TestMotionOptions.Recovery is true (zero when disabled or not overlapping).
 	Recovery Vec3
-	// Recovered reports whether Recovery resolved an initial overlap.
+	// Recovered reports whether Recovery applied at least one depenetration
+	// offset at the starting pose (true even if residual overlap remains when
+	// squeezed between opposing colliders).
 	Recovered bool
 	// Body is the blocking body when Hit is true and a body was struck.
 	Body *Body
@@ -91,7 +94,11 @@ func (w *World) TestMotion(shape Shape, from Vec3, rot Quat, delta Vec3, opts Te
 	if w == nil || !isFiniteVec(from) || !isFiniteQuat(rot) || !isFiniteVec(delta) || !isFinite32(delta.Len()) || !isFinite32(opts.Margin) || opts.Margin < 0 {
 		return invalid
 	}
-	ws0 := shape.Transformed(from, rot)
+	effectiveShape := shape
+	if opts.IgnoreTriggers {
+		effectiveShape = stripTriggerChildren(effectiveShape)
+	}
+	ws0 := effectiveShape.Transformed(from, rot)
 	if !shapeValid(ws0) {
 		return invalid
 	}
@@ -111,8 +118,8 @@ func (w *World) TestMotion(shape Shape, from Vec3, rot Quat, delta Vec3, opts Te
 		var prevNormal Vec3
 		hasPrevNormal := false
 		for range maxIter {
-			ov, ok := w.deepestOverlapFiltered(shape.Transformed(curOrigin, rot), mask, opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies, opts.IgnoreTriggers)
-			if !ok || ov.Contact.Depth <= 1e-6 {
+			ov, ok := w.deepestOverlapFiltered(effectiveShape.Transformed(curOrigin, rot), mask, opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies, opts.IgnoreTriggers)
+			if !ok || ov.Contact.Depth <= 0 {
 				break
 			}
 			n := ov.Contact.Normal
@@ -129,7 +136,11 @@ func (w *World) TestMotion(shape Shape, from Vec3, rot Quat, delta Vec3, opts Te
 					}
 				}
 			}
-			curOrigin = curOrigin.Add(push)
+			nextOrigin := curOrigin.Add(push)
+			if !isFiniteVec(push) || !isFiniteVec(nextOrigin) {
+				break
+			}
+			curOrigin = nextOrigin
 			prevNormal = n
 			hasPrevNormal = true
 			recovered = true
@@ -138,7 +149,7 @@ func (w *World) TestMotion(shape Shape, from Vec3, rot Quat, delta Vec3, opts Te
 	recovery := curOrigin.Sub(from)
 
 	// Check for remaining overlap at the starting (post-recovery) pose.
-	if ov, hasOverlap := w.deepestOverlapFiltered(shape.Transformed(curOrigin, rot), mask, opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies, opts.IgnoreTriggers); hasOverlap {
+	if ov, hasOverlap := w.deepestOverlapFiltered(effectiveShape.Transformed(curOrigin, rot), mask, opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies, opts.IgnoreTriggers); hasOverlap {
 		return TestMotionResult{
 			Hit:            true,
 			SafeFraction:   0,
@@ -175,7 +186,7 @@ func (w *World) TestMotion(shape Shape, from Vec3, rot Quat, delta Vec3, opts Te
 		}
 	}
 
-	hit, ok := w.shapeCastFirst(shape, curOrigin, rot, delta, mask, opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies, opts.IgnoreTriggers)
+	hit, ok := w.shapeCastFirst(effectiveShape, curOrigin, rot, delta, mask, opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies, opts.IgnoreTriggers)
 	if !ok {
 		return TestMotionResult{
 			Hit:            false,
@@ -200,11 +211,11 @@ func (w *World) TestMotion(shape Shape, from Vec3, rot Quat, delta Vec3, opts Te
 	}
 	safeFrac := clamp32(unsafeFrac-dtBack, 0, unsafeFrac)
 	if safeFrac > 0 {
-		if _, overlaps := w.deepestOverlapFiltered(shape.Transformed(curOrigin.Add(delta.Scale(safeFrac)), rot), mask, opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies, opts.IgnoreTriggers); overlaps {
+		if _, overlaps := w.deepestOverlapFiltered(effectiveShape.Transformed(curOrigin.Add(delta.Scale(safeFrac)), rot), mask, opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies, opts.IgnoreTriggers); overlaps {
 			lo, hi := float32(0), safeFrac
 			for range 10 {
 				mid := (lo + hi) * 0.5
-				if _, ov := w.deepestOverlapFiltered(shape.Transformed(curOrigin.Add(delta.Scale(mid)), rot), mask, opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies, opts.IgnoreTriggers); ov {
+				if _, ov := w.deepestOverlapFiltered(effectiveShape.Transformed(curOrigin.Add(delta.Scale(mid)), rot), mask, opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies, opts.IgnoreTriggers); ov {
 					hi = mid
 				} else {
 					lo = mid
@@ -355,11 +366,27 @@ func (w *World) deepestOverlapFiltered(ws Shape, mask LayerMask, ignore *Body, i
 		if vc == nil || (effectiveLayer(vc.Layer)&mask) == 0 {
 			continue
 		}
-		if ct := vc.TestShape(ws); ct.Hit {
+		if ct := testVoxelOverlapAllChildren(vc, ws, ignoreTriggers); ct.Hit {
 			consider(OverlapHit{Voxel: vc, ChildIndex: -1, Contact: ct})
 		}
 	}
 	return best, found
+}
+
+func testVoxelOverlapAllChildren(vc *VoxelCollider, s Shape, ignoreTriggers bool) Contact {
+	if s.Kind == ShapeCompound {
+		var best Contact
+		for _, c := range s.Children {
+			if ignoreTriggers && c.Trigger {
+				continue
+			}
+			if ct := testVoxelOverlapAllChildren(vc, c.LocalShape(), ignoreTriggers); ct.Hit && (!best.Hit || ct.Depth > best.Depth) {
+				best = ct
+			}
+		}
+		return best
+	}
+	return vc.TestShape(s)
 }
 
 // --- ClosestPoint queries ---
@@ -381,7 +408,8 @@ type ClosestPointOptions struct {
 	IgnoreBodyID int
 	// ExcludeBodies optionally excludes additional bodies from the query.
 	ExcludeBodies []*Body
-	// IgnoreTriggers excludes trigger bodies and trigger compound children when set.
+	// IgnoreTriggers excludes target trigger bodies, target compound trigger
+	// children, and any Trigger children on a compound cast shape when set.
 	IgnoreTriggers bool
 }
 
@@ -649,7 +677,11 @@ func closestPointOnTriangle64(p, a, b, c dv) dv {
 
 	vc := float64(d1*d4) - float64(d3*d2)
 	if vc <= 0 && d1 >= 0 && d3 <= 0 {
-		v := d1 / (d1 - d3)
+		den := d1 - d3
+		if den == 0 {
+			return a
+		}
+		v := d1 / den
 		return a.add(ab.scale(v))
 	}
 
@@ -662,13 +694,21 @@ func closestPointOnTriangle64(p, a, b, c dv) dv {
 
 	vb := float64(d5*d2) - float64(d1*d6)
 	if vb <= 0 && d2 >= 0 && d6 <= 0 {
-		w := d2 / (d2 - d6)
+		den := d2 - d6
+		if den == 0 {
+			return a
+		}
+		w := d2 / den
 		return a.add(ac.scale(w))
 	}
 
 	va := float64(d3*d6) - float64(d5*d4)
 	if va <= 0 && (d4-d3) >= 0 && (d5-d6) >= 0 {
-		w := (d4 - d3) / ((d4 - d3) + (d5 - d6))
+		den := (d4 - d3) + (d5 - d6)
+		if den == 0 {
+			return b
+		}
+		w := (d4 - d3) / den
 		return b.add(c.sub(b).scale(w))
 	}
 
@@ -711,9 +751,6 @@ func (tm *TriMeshCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHi
 	stack := append(buf[:0], bvhDistItem{node: 0, distSq: dRoot})
 
 	bestDistSq := math.Inf(1)
-	if !math.IsInf(bestDist, 1) {
-		bestDistSq = float64(bestDist * bestDist)
-	}
 	var bestQ dv
 	bestTriIdx := -1
 	found := false
@@ -810,9 +847,6 @@ func (hf *HeightfieldCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPoi
 	cz0 := int(math.Floor(min(max(gz, 0.0), float64(maxCZ))))
 
 	bestDistSq := math.Inf(1)
-	if !math.IsInf(bestDist, 1) {
-		bestDistSq = float64(bestDist * bestDist)
-	}
 	var bestQ dv
 	var bestTri Triangle
 	found := false
@@ -911,12 +945,9 @@ func (vc *VoxelCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit,
 	vx0, okVX := safeVoxelFloor(float64(p.X-vc.Origin.X) * invVS)
 	vy0, okVY := safeVoxelFloor(float64(p.Y-vc.Origin.Y) * invVS)
 	vz0, okVZ := safeVoxelFloor(float64(p.Z-vc.Origin.Z) * invVS)
-	if !okVX || !okVY || !okVZ {
-		return none, false
-	}
 
 	g := vc.Grid
-	if g.IsSolid(vx0, vy0, vz0) {
+	if okVX && okVY && okVZ && g.IsSolid(vx0, vy0, vz0) {
 		vb := vc.voxelBox(vx0, vy0, vz0)
 		mask := vc.solidNeighborMask(vx0, vy0, vz0)
 		pt, n := closestPointInsideVoxel(p, vb, mask)
@@ -942,6 +973,9 @@ func (vc *VoxelCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit,
 			return none, false
 		}
 		worldBounds := BoxFromMinMax(bMin.Add(vc.Origin), bMax.Add(vc.Origin))
+		if !boxIsFinite(worldBounds) {
+			return none, false
+		}
 		if pointAABBDistSq64(toDV(p), toDV(worldBounds.Min()), toDV(worldBounds.Max())) > distPruneLimitSq(float64(maxDist)) {
 			return none, false
 		}
@@ -953,40 +987,57 @@ func (vc *VoxelCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit,
 		hasBounds = true
 	}
 
-	if math.IsInf(float64(maxDist), 1) && !hasBounds {
-		return none, false
-	}
-
+	const maxUnboundedRing = 64
 	var xLo, yLo, zLo, xHi, yHi, zHi int
-	cx, cy, cz := vx0, vy0, vz0
-	if !math.IsInf(float64(maxDist), 1) {
-		searchBox := Box{Center: p, HalfExtents: Vec3{X: maxDist, Y: maxDist, Z: maxDist}}
-		var okRange bool
-		xLo, yLo, zLo, xHi, yHi, zHi, okRange = vc.voxelRange(searchBox)
-		if !okRange {
+	var cx, cy, cz int
+	if hasBounds {
+		clampAxis := func(coord, orig float32, loG, hiG int) (int, int, int, bool) {
+			pLoc := float64((float64(coord) - float64(orig)) * invVS)
+			var lo, hi int
+			if math.IsInf(float64(maxDist), 1) {
+				lo, hi = loG, hiG
+			} else {
+				rCells := float64(float64(maxDist) * invVS)
+				const eps = 1e-6
+				fLo := math.Floor((pLoc - rCells) - eps)
+				fHi := math.Floor((pLoc + rCells) + eps)
+				if fHi < float64(loG) || fLo > float64(hiG) {
+					return 0, 0, 0, false
+				}
+				lo = int(max(fLo, float64(loG)))
+				hi = int(min(fHi, float64(hiG)))
+			}
+			if lo > hi {
+				return 0, 0, 0, false
+			}
+			c := int(min(max(math.Floor(pLoc), float64(lo)), float64(hi)))
+			return lo, hi, c, true
+		}
+		var okA, okB, okC bool
+		xLo, xHi, cx, okA = clampAxis(p.X, vc.Origin.X, gx0, gx1)
+		yLo, yHi, cy, okB = clampAxis(p.Y, vc.Origin.Y, gy0, gy1)
+		zLo, zHi, cz, okC = clampAxis(p.Z, vc.Origin.Z, gz0, gz1)
+		if !okA || !okB || !okC {
 			return none, false
 		}
-		if hasBounds {
-			xLo = max(xLo, gx0)
-			yLo = max(yLo, gy0)
-			zLo = max(zLo, gz0)
-			xHi = min(xHi, gx1)
-			yHi = min(yHi, gy1)
-			zHi = min(zHi, gz1)
-			if xLo > xHi || yLo > yHi || zLo > zHi {
-				return none, false
-			}
-		}
 	} else {
-		xLo, yLo, zLo, xHi, yHi, zHi = gx0, gy0, gz0, gx1, gy1, gz1
+		if !okVX || !okVY || !okVZ || math.IsInf(float64(maxDist), 1) {
+			return none, false
+		}
+		rCells := float64(float64(maxDist)*invVS) + 1.0
+		var ring int
+		if rCells >= maxUnboundedRing {
+			ring = maxUnboundedRing
+		} else {
+			ring = int(math.Ceil(rCells))
+		}
+		xLo, xHi = vx0-ring, vx0+ring
+		yLo, yHi = vy0-ring, vy0+ring
+		zLo, zHi = vz0-ring, vz0+ring
+		cx, cy, cz = vx0, vy0, vz0
 	}
 
-	cx = min(max(cx, xLo), xHi)
-	cy = min(max(cy, yLo), yHi)
-	cz = min(max(cz, zLo), zHi)
-
 	maxRing := max(max(cx-xLo, xHi-cx), max(max(cy-yLo, yHi-cy), max(cz-zLo, zHi-cz)))
-	const maxUnboundedRing = 64
 	if !hasBounds && maxRing > maxUnboundedRing {
 		maxRing = maxUnboundedRing
 	}
@@ -994,16 +1045,16 @@ func (vc *VoxelCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit,
 	pd := toDV(p)
 	bestDist := float64(maxDist)
 	bestDistSq := math.Inf(1)
-	if !math.IsInf(bestDist, 1) {
-		bestDistSq = float64(bestDist * bestDist)
-	}
 	var bestPt, bestN Vec3
 	var bestX, bestY, bestZ int
 	found := false
+	visited := 0
+	const maxVoxelClosestVisits = 1 << 18
 
-	testBlock := func(x, y, z int) {
+	testBlock := func(x, y, z int) bool {
+		visited++
 		if !g.IsSolid(x, y, z) {
-			return
+			return visited < maxVoxelClosestVisits
 		}
 		vb := vc.voxelBox(x, y, z)
 		pt, n, dSq := closestPointBoxOutside64(pd, vb)
@@ -1015,14 +1066,18 @@ func (vc *VoxelCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit,
 			found = true
 			bestDist = math.Sqrt(dSq)
 		}
+		return visited < maxVoxelClosestVisits
 	}
 
-	for r := 0; r <= maxRing; r++ {
+	aborted := false
+	for r := 0; r <= maxRing && !aborted; r++ {
 		if r >= 2 && float64(r-1)*vs > bestDist+max(1e-4, float64(bestDist*1e-5)) {
 			break
 		}
 		if r == 0 {
-			testBlock(cx, cy, cz)
+			if !testBlock(cx, cy, cz) {
+				aborted = true
+			}
 			continue
 		}
 		ryLo := max(yLo, cy-r)
@@ -1031,20 +1086,25 @@ func (vc *VoxelCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit,
 		rzHi := min(zHi, cz+r)
 		rxLo := max(xLo, cx-r)
 		rxHi := min(xHi, cx+r)
-		for y := ryLo; y <= ryHi; y++ {
+		for y := ryLo; y <= ryHi && !aborted; y++ {
 			yEdge := y == cy-r || y == cy+r
-			for z := rzLo; z <= rzHi; z++ {
+			for z := rzLo; z <= rzHi && !aborted; z++ {
 				zEdge := z == cz-r || z == cz+r
 				if yEdge || zEdge {
 					for x := rxLo; x <= rxHi; x++ {
-						testBlock(x, y, z)
+						if !testBlock(x, y, z) {
+							aborted = true
+							break
+						}
 					}
 				} else {
-					if cx-r >= xLo {
-						testBlock(cx-r, y, z)
+					if cx-r >= xLo && !testBlock(cx-r, y, z) {
+						aborted = true
+						break
 					}
-					if cx+r <= xHi {
-						testBlock(cx+r, y, z)
+					if cx+r <= xHi && !testBlock(cx+r, y, z) {
+						aborted = true
+						break
 					}
 				}
 			}
@@ -1326,7 +1386,19 @@ func closestPointShapeOpt(p Vec3, s Shape, ignoreTriggers bool) (point, normal V
 		diff := pd.sub(pt)
 		l := diff.length()
 		if l <= 1e-12 {
-			return pt.vec3(), rHat.vec3().Norm(), 0, true, true
+			n := rHat
+			if rho <= r {
+				if z > h {
+					n = u
+				} else if z < 0 {
+					n = u.neg()
+				}
+			} else if z > h {
+				n = rHat.add(u).norm()
+			} else if z < 0 {
+				n = rHat.sub(u).norm()
+			}
+			return pt.vec3(), n.vec3().Norm(), 0, true, true
 		}
 		return pt.vec3(), diff.scale(1.0 / l).vec3().Norm(), float32(l), false, true
 
@@ -1356,19 +1428,18 @@ func closestPointShapeOpt(p Vec3, s Shape, ignoreTriggers bool) (point, normal V
 			wN := c.axes[0].scale(f.n.x).add(c.axes[1].scale(f.n.y)).add(c.axes[2].scale(f.n.z))
 			return wPt.vec3(), wN.vec3().Norm(), 0, true, true
 		}
-		ptCvx := cvx{kind: cvxPoint, p: [3]dv{pd}}
-		_, pb, gap, _, okC := closestConvex(ptCvx, c)
+		pt, n, surfDist, onBoundary, okC := closestPointConvex64(pd, c)
 		if !okC {
 			return Vec3{}, Vec3{}, 0, false, false
 		}
-		diff := pd.sub(pb)
-		l := diff.length()
-		if l <= 1e-12 {
+		if onBoundary {
 			f := c.hull.faces[bestFace]
+			projLoc := pLoc.add(f.n.scale(f.d - f.n.dot(pLoc)))
+			wPt := c.world(projLoc)
 			wN := c.axes[0].scale(f.n.x).add(c.axes[1].scale(f.n.y)).add(c.axes[2].scale(f.n.z))
-			return pb.vec3(), wN.vec3().Norm(), 0, true, true
+			return wPt.vec3(), wN.vec3().Norm(), 0, true, true
 		}
-		return pb.vec3(), diff.scale(1.0 / l).vec3().Norm(), float32(max(gap, 0.0)), false, true
+		return pt.vec3(), n.vec3().Norm(), float32(surfDist), false, true
 
 	case ShapeTaperedCapsule:
 		g := analyzeTaperedCapsule(s.TaperedCapsule)
@@ -1382,18 +1453,15 @@ func closestPointShapeOpt(p Vec3, s Shape, ignoreTriggers bool) (point, normal V
 			pt, n := closestPointInsideTaperedCapsule(pd, g)
 			return pt.vec3(), n.vec3().Norm(), 0, true, true
 		}
-		ptCvx := cvx{kind: cvxPoint, p: [3]dv{pd}}
-		_, pb, gap, _, okC := closestConvex(ptCvx, toCvx(s))
+		pt, n, surfDist, onBoundary, okC := closestPointConvex64(pd, toCvx(s))
 		if !okC {
 			return Vec3{}, Vec3{}, 0, false, false
 		}
-		diff := pd.sub(pb)
-		l := diff.length()
-		if l <= 1e-12 {
-			pt, n := closestPointInsideTaperedCapsule(pd, g)
-			return pt.vec3(), n.vec3().Norm(), 0, true, true
+		if onBoundary {
+			ptIn, nIn := closestPointInsideTaperedCapsule(pd, g)
+			return ptIn.vec3(), nIn.vec3().Norm(), 0, true, true
 		}
-		return pb.vec3(), diff.scale(1.0 / l).vec3().Norm(), float32(max(gap, 0.0)), false, true
+		return pt.vec3(), n.vec3().Norm(), float32(surfDist), false, true
 
 	case ShapeTaperedCylinder:
 		g := analyzeTaperedCylinder(s.TaperedCylinder)
@@ -1404,18 +1472,15 @@ func closestPointShapeOpt(p Vec3, s Shape, ignoreTriggers bool) (point, normal V
 			pt, n := closestPointInsideTaperedCylinder(pd, g)
 			return pt.vec3(), n.vec3().Norm(), 0, true, true
 		}
-		ptCvx := cvx{kind: cvxPoint, p: [3]dv{pd}}
-		_, pb, gap, _, okC := closestConvex(ptCvx, toCvx(s))
+		pt, n, surfDist, onBoundary, okC := closestPointConvex64(pd, toCvx(s))
 		if !okC {
 			return Vec3{}, Vec3{}, 0, false, false
 		}
-		diff := pd.sub(pb)
-		l := diff.length()
-		if l <= 1e-12 {
-			pt, n := closestPointInsideTaperedCylinder(pd, g)
-			return pt.vec3(), n.vec3().Norm(), 0, true, true
+		if onBoundary {
+			ptIn, nIn := closestPointInsideTaperedCylinder(pd, g)
+			return ptIn.vec3(), nIn.vec3().Norm(), 0, true, true
 		}
-		return pb.vec3(), diff.scale(1.0 / l).vec3().Norm(), float32(max(gap, 0.0)), false, true
+		return pt.vec3(), n.vec3().Norm(), float32(surfDist), false, true
 
 	case ShapeCompound:
 		bestDist := float32(math.Inf(1))
@@ -1442,6 +1507,29 @@ func closestPointShapeOpt(p Vec3, s Shape, ignoreTriggers bool) (point, normal V
 	default:
 		return Vec3{}, Vec3{}, 0, false, false
 	}
+}
+
+func closestPointConvex64(pd dv, c cvx) (pt, n dv, dist float64, onBoundary, ok bool) {
+	if !c.valid() {
+		return dv{}, dv{}, 0, false, false
+	}
+	ptCvx := cvx{kind: cvxPoint, p: [3]dv{pd}}
+	_, _, pb, overlap := gjk(&ptCvx, &c, 1e-12)
+	if overlap {
+		return dv{}, dv{}, 0, true, true
+	}
+	diff := pd.sub(pb)
+	coreDist := diff.length()
+	if coreDist <= 1e-12 {
+		return dv{}, dv{}, 0, true, true
+	}
+	n = diff.scale(1.0 / coreDist)
+	surfDist := coreDist - c.margin
+	if surfDist <= 1e-12 {
+		return dv{}, dv{}, 0, true, true
+	}
+	pt = pb.add(n.scale(c.margin))
+	return pt, n, surfDist, false, true
 }
 
 func closestPointInsideTaperedCapsule(pd dv, g taperedCapsuleGeom) (dv, dv) {

@@ -18,9 +18,32 @@ type ShapeCastOptions struct {
 	IgnoreBodyID int
 	// ExcludeBodies optionally excludes additional bodies from the cast.
 	ExcludeBodies []*Body
-	// IgnoreTriggers excludes bodies with IsTrigger == true and compound children
-	// with Trigger == true when set.
+	// IgnoreTriggers excludes target trigger bodies, target compound trigger
+	// children, and any Trigger children on a compound cast shape when set.
 	IgnoreTriggers bool
+}
+
+func stripTriggerChildren(s Shape) Shape {
+	if s.Kind != ShapeCompound {
+		return s
+	}
+	if !shapeHasTriggerChild(s) {
+		return s
+	}
+	var kept []CompoundChild
+	for _, c := range s.Children {
+		if c.Trigger {
+			continue
+		}
+		if c.Shape.Kind == ShapeCompound {
+			c.Shape = stripTriggerChildren(c.Shape)
+			if len(c.Shape.Children) == 0 {
+				continue
+			}
+		}
+		kept = append(kept, c)
+	}
+	return Shape{Kind: ShapeCompound, Children: kept}
 }
 
 func bodyExcluded(b, ignore *Body, ignoreID int, exclude []*Body) bool {
@@ -142,6 +165,9 @@ func (w *World) shapeCastFirst(shape Shape, origin Vec3, rot Quat, delta Vec3, m
 		return RaycastHit{}, false
 	}
 	ws := shape.Transformed(origin, rot)
+	if ignoreTriggers {
+		ws = stripTriggerChildren(ws)
+	}
 	if !shapeValid(ws) {
 		return RaycastHit{}, false
 	}
@@ -272,6 +298,9 @@ func (w *World) shapeCastAll(shape Shape, origin Vec3, rot Quat, delta Vec3, mas
 		return nil
 	}
 	ws := shape.Transformed(origin, rot)
+	if ignoreTriggers {
+		ws = stripTriggerChildren(ws)
+	}
 	if !shapeValid(ws) {
 		return nil
 	}
@@ -454,10 +483,12 @@ func (vc *VoxelCollider) shapeCastHit(shape Shape, delta Vec3) (RaycastHit, bool
 	vs := vc.Grid.VoxelSize()
 	chunkLen := max(float64(vs)*4.0, 1.0)
 	spanDist := float64(dist) * (fEnd - fStart)
-	chunks := max(1, int(math.Ceil(spanDist/chunkLen)))
 	const maxVoxelSweepChunks = 4096
-	if chunks > maxVoxelSweepChunks {
+	var chunks int
+	if spanDist/chunkLen >= maxVoxelSweepChunks {
 		chunks = maxVoxelSweepChunks
+	} else {
+		chunks = max(1, int(math.Ceil(spanDist/chunkLen)))
 	}
 
 	g := vc.Grid
@@ -478,7 +509,10 @@ func (vc *VoxelCollider) shapeCastHit(shape Shape, delta Vec3) (RaycastHit, bool
 		}
 		// Guard against astronomically huge single-chunk voxel spans on unbounded grids.
 		const maxChunkCells = 1 << 16
-		if int64(x1-x0+1)*int64(y1-y0+1)*int64(z1-z0+1) > maxChunkCells {
+		dx := int64(x1) - int64(x0) + 1
+		dy := int64(y1) - int64(y0) + 1
+		dz := int64(z1) - int64(z0) + 1
+		if dx > maxChunkCells || dy > maxChunkCells || dz > maxChunkCells || dx*dy > maxChunkCells || (dx*dy)*dz > maxChunkCells {
 			break
 		}
 		for y := y0; y <= y1; y++ {
@@ -1504,6 +1538,28 @@ func sweepCvxVsCvx3D(moving Shape, delta Vec3, dist float32, target *cvx) (Rayca
 	}
 	tol := convexTol(&c0, target)
 	hitTol := max(float64(1e-5*(1+c0.extent()+target.extent())), 1e-6)
+	normalNeed := max(float64(tol*20), 1e-4)
+	maxProbeStep := max(float64(c0.extent()*0.25), 1e-3)
+
+	// verifyPenetration probes slightly past tHit along delta to confirm real
+	// penetration rather than a flush or near-miss grazing slide along a seam.
+	verifyPenetration := func(tHit, approach float64) (Contact, float64, bool) {
+		if approach <= float64(1e-6*dLen) {
+			return Contact{}, tHit, false
+		}
+		stepLen := min(normalNeed/(approach/dLen), min(dLen, maxProbeStep))
+		stepT := min(max(stepLen/dLen, 1e-9), 1.0)
+		tCheck := tHit + stepT
+		if tHit < 1.0 && tCheck > 1.0 {
+			tCheck = 1.0
+		}
+		cCheck := c0.translated(dVec.scale(tCheck))
+		if c := testConvex(cCheck, *target); c.Hit && -dVec.dot(toDV(c.Normal)) > float64(1e-6*dLen) {
+			return c, tCheck, true
+		}
+		return Contact{}, tCheck, false
+	}
+
 	t := 0.0
 	tPrev := 0.0
 	var lastN, lastPt dv
@@ -1530,9 +1586,10 @@ func sweepCvxVsCvx3D(moving Shape, delta Vec3, dist float32, target *cvx) (Rayca
 		if !ok {
 			if !havePrev {
 				// Shapes are touching (zero depth, within GJK tolerance) at t == 0:
-				// probe a tiny step along delta to distinguish approaching contact from
-				// separating or tangential grazing motion.
-				eps := min(max(1e-4/max(dLen, 1.0), 1e-6), 0.01)
+				// probe a physical distance along delta (at least 20*tol / 1e-4,
+				// capped by dLen) so short sweeps still clear EPA tolerance.
+				probeDist := min(dLen, normalNeed)
+				eps := min(max(probeDist/dLen, 1e-9), 1.0)
 				cProbe := c0.translated(dVec.scale(eps))
 				if c := testConvex(cProbe, *target); c.Hit && -dVec.dot(toDV(c.Normal)) > float64(1e-6*dLen) {
 					return RaycastHit{
@@ -1562,6 +1619,10 @@ func sweepCvxVsCvx3D(moving Shape, delta Vec3, dist float32, target *cvx) (Rayca
 				}
 				hi = mid
 			}
+			bApp := -dVec.dot(bn)
+			if _, _, penetrated := verifyPenetration(hi, bApp); !penetrated {
+				return RaycastHit{}, false
+			}
 			tf := clamp32(float32(lo), 0, 1)
 			return RaycastHit{
 				T:        tf,
@@ -1575,13 +1636,26 @@ func sweepCvxVsCvx3D(moving Shape, delta Vec3, dist float32, target *cvx) (Rayca
 			if approach <= float64(1e-6*dLen) {
 				return RaycastHit{}, false
 			}
-			tf := clamp32(float32(t), 0, 1)
-			return RaycastHit{
-				T:        tf,
-				Distance: tf * dist,
-				Point:    pt.vec3(),
-				Normal:   n.vec3().Norm(),
-			}, true
+			if _, tCheck, penetrated := verifyPenetration(t, approach); penetrated {
+				tf := clamp32(float32(t), 0, 1)
+				return RaycastHit{
+					T:        tf,
+					Distance: tf * dist,
+					Point:    pt.vec3(),
+					Normal:   n.vec3().Norm(),
+				}, true
+			} else if tCheck >= 1.0 {
+				return RaycastHit{}, false
+			} else {
+				// Near-miss grazing contact: advance past the graze and verify
+				// whether separation is still closing.
+				tPrev = t
+				lastN = n
+				lastPt = pt
+				havePrev = true
+				t = tCheck
+				continue
+			}
 		}
 		if approach <= float64(1e-7*dLen) {
 			return RaycastHit{}, false
@@ -1602,14 +1676,17 @@ func sweepCvxVsCvx3D(moving Shape, delta Vec3, dist float32, target *cvx) (Rayca
 		if coreDist := diff.length(); coreDist > tol {
 			n := diff.scale(1.0 / coreDist)
 			sep := (coreDist - ca.margin) - target.margin
-			if sep <= max(float64(1e-4*(1+c0.extent()+target.extent())), 1e-4) && -dVec.dot(n) > float64(1e-6*dLen) && t <= 1 {
-				tf := clamp32(float32(t), 0, 1)
-				return RaycastHit{
-					T:        tf,
-					Distance: tf * dist,
-					Point:    pb.add(n.scale(target.margin)).vec3(),
-					Normal:   n.vec3().Norm(),
-				}, true
+			approach := -dVec.dot(n)
+			if sep <= max(float64(1e-4*(1+c0.extent()+target.extent())), 1e-4) && approach > float64(1e-6*dLen) && t <= 1 {
+				if _, _, penetrated := verifyPenetration(t, approach); penetrated {
+					tf := clamp32(float32(t), 0, 1)
+					return RaycastHit{
+						T:        tf,
+						Distance: tf * dist,
+						Point:    pb.add(n.scale(target.margin)).vec3(),
+						Normal:   n.vec3().Norm(),
+					}, true
+				}
 			}
 		}
 	}

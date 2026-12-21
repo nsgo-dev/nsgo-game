@@ -424,7 +424,7 @@ func rayIntersectsBoxDist(origin, dir Vec3, maxDist float32, b Box) (float32, fl
 	tMax := maxDist
 
 	slab := func(orig, d, lo, hi float32) bool {
-		if abs32(d) < 1e-8 {
+		if abs32(d) < 1e-30 {
 			return orig >= lo && orig <= hi
 		}
 		inv := 1 / d

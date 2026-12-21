@@ -31,7 +31,7 @@ const (
 )
 
 func boxIsFinite(b Box) bool {
-	return isFiniteVec(b.Center) && isFiniteVec(b.HalfExtents)
+	return isFiniteVec(b.Center) && isFiniteVec(b.HalfExtents) && isFiniteVec(b.Min()) && isFiniteVec(b.Max())
 }
 
 func pointAABBDistSq64(p, bMin, bMax dv) float64 {
@@ -717,15 +717,15 @@ func newRaySlab(origin, delta Vec3) (raySlab, bool) {
 		return raySlab{}, false
 	}
 	r := raySlab{origin: origin, dir: dir}
-	if abs32(dir.X) >= 1e-8 {
+	if abs32(dir.X) >= 1e-30 {
 		r.axisOk[0] = true
 		r.invDir.X = 1 / dir.X
 	}
-	if abs32(dir.Y) >= 1e-8 {
+	if abs32(dir.Y) >= 1e-30 {
 		r.axisOk[1] = true
 		r.invDir.Y = 1 / dir.Y
 	}
-	if abs32(dir.Z) >= 1e-8 {
+	if abs32(dir.Z) >= 1e-30 {
 		r.axisOk[2] = true
 		r.invDir.Z = 1 / dir.Z
 	}
@@ -767,9 +767,18 @@ func (r *raySlab) test(b aabbBounds, maxDist float32) (float32, bool) {
 }
 
 func (r *raySlab) testExpanded(b aabbBounds, he Vec3, maxDist float32) (float32, bool) {
+	maxCoord := max(
+		abs32(b.min.X), abs32(b.min.Y), abs32(b.min.Z),
+		abs32(b.max.X), abs32(b.max.Y), abs32(b.max.Z),
+		he.X, he.Y, he.Z,
+	)
+	eps := max(float32(1e-4), float32(maxCoord*1e-5))
+	ex := he.X + eps
+	ey := he.Y + eps
+	ez := he.Z + eps
 	return r.test(aabbBounds{
-		min: Vec3{X: b.min.X - he.X, Y: b.min.Y - he.Y, Z: b.min.Z - he.Z},
-		max: Vec3{X: b.max.X + he.X, Y: b.max.Y + he.Y, Z: b.max.Z + he.Z},
+		min: Vec3{X: b.min.X - ex, Y: b.min.Y - ey, Z: b.min.Z - ez},
+		max: Vec3{X: b.max.X + ex, Y: b.max.Y + ey, Z: b.max.Z + ez},
 	}, maxDist)
 }
 
