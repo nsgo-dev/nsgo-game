@@ -36,6 +36,12 @@
       "byteLength": 1500,
       "numErrors": 0,
       "numWarnings": 0
+    },
+    "variants.glb": {
+      "sha256": "0a43cfb4fd26de2f7585f996e7ca35011f2cde79669bedf443a364ab4f81dae7",
+      "byteLength": 4852,
+      "numErrors": 0,
+      "numWarnings": 0
     }
   }
 }
