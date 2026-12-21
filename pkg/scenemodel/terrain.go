@@ -18,6 +18,50 @@ import (
 // scene3d.AttachmentAs.
 const TerrainAttachmentKey = "scenemodel.terrain"
 
+// MaxFoliageInteractors is the maximum number of active world-space actor
+// spheres or capsules evaluated per foliage vertex in the GPU foliage shader.
+const MaxFoliageInteractors = 8
+
+// FoliageWind configures global runtime wind animation for instanced terrain
+// foliage rendered by [Renderer]. When Override is false, Time advances
+// authored per-layer world3d.FoliageWind settings and non-zero fields act as
+// fallbacks for layers that left them unset. When Override is true, the global
+// wind parameters replace authored per-layer wind values.
+type FoliageWind struct {
+	// Time is the simulation clock in seconds driving wind sway and travelling gusts.
+	Time float32
+	// Direction is the horizontal XZ wind direction vector; a zero vector falls back to the layer's direction (or (1, 0)).
+	Direction math3d.Vec2
+	// Speed is the angular sway oscillation rate in radians per second (non-negative).
+	Speed float32
+	// Strength is the horizontal sway displacement amplitude in world units (non-negative).
+	Strength float32
+	// GustFrequency is the temporal rate of travelling gust waves in radians per second (non-negative).
+	GustFrequency float32
+	// GustScale is the spatial frequency of travelling gust waves in radians per world unit (non-negative).
+	GustScale float32
+	// GustStrength is the additional horizontal sway amplitude from travelling gust peaks in world units (non-negative).
+	GustStrength float32
+	// Override replaces authored per-layer wind parameters with this global configuration.
+	Override bool
+}
+
+// FoliageInteractor describes a world-space actor sphere or capsule (such as a
+// character, vehicle, or shockwave) that radially bends and tramples nearby
+// terrain foliage in the GPU vertex shader.
+type FoliageInteractor struct {
+	// Position is the sphere center (or capsule segment start point) in world space.
+	Position math3d.Vec3
+	// EndPosition is the capsule segment end point in world space when Capsule is true; ignored for spheres.
+	EndPosition math3d.Vec3
+	// Capsule selects capsule bending along the segment [Position, EndPosition] instead of a sphere at Position.
+	Capsule bool
+	// Radius is the radial influence distance in world units (non-negative), added to each layer's InteractiveBend.Radius.
+	Radius float32
+	// Strength scales the radial bend displacement (non-negative; 0 disables the interactor).
+	Strength float32
+}
+
 // FoliagePart is one mesh/material part of a TerrainFoliage layer with its
 // model-local transform baked relative to the foliage instance origin.
 type FoliagePart struct {

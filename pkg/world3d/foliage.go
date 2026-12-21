@@ -260,6 +260,38 @@ func (d *DensityMap) Sample(u, v float32) float32 {
 	return math3d.Clamp(math3d.Lerp(top, bot, ty), 0, 1)
 }
 
+// FoliageWind configures GPU vertex wind sway and travelling gust waves for a
+// foliage layer. Zero values disable layer-specific wind displacement unless
+// overridden at runtime on scenemodel.Renderer.
+type FoliageWind struct {
+	// Direction is the horizontal XZ wind direction vector; zero defaults to (1, 0).
+	Direction math3d.Vec2
+	// Speed is the angular wind sway rate in radians per second.
+	Speed float32
+	// Strength is the peak horizontal sway displacement in world units at full blade height.
+	Strength float32
+	// GustFrequency is the temporal frequency of travelling gust waves in radians per second.
+	GustFrequency float32
+	// GustScale is the world-space spatial frequency of travelling gust waves in radians per world unit.
+	GustScale float32
+	// GustStrength is the additional horizontal sway amplitude from travelling gust peaks in world units.
+	GustStrength float32
+	// HeightExponent shapes the vertical stiffness curve pow(clamp(localY / MaxHeight, 0, 1), HeightExponent); zero defaults to 2.
+	HeightExponent float32
+	// MaxHeight is the local +Y reference height where wind bend reaches full amplitude; zero derives it from mesh bounds.
+	MaxHeight float32
+}
+
+// FoliageBend configures per-layer interactive radial actor bending and trampling.
+type FoliageBend struct {
+	// Radius is the foliage canopy interaction radius in world units added to each runtime interactor's radius.
+	Radius float32
+	// Stiffness controls resistance to interactive bending in [0, 1]: 0 bends freely, 1 is completely rigid.
+	Stiffness float32
+	// Strength scales bend displacement in world units; zero defaults to 1.
+	Strength float32
+}
+
 // FoliageLayer configures deterministic procedural scattering of a foliage or
 // prop mesh across a Heightmap.
 type FoliageLayer struct {
@@ -279,11 +311,22 @@ type FoliageLayer struct {
 	Seed            uint64      // deterministic PRNG seed
 	// BoundingRadius is the radius, at scale 1, of a sphere around the mesh pivot that encloses the mesh. When > 0, frustum culling uses each instance's scaled sphere and the draw distance and fade are measured from the sphere's nearest point, so a large tree is kept while any part of it is within range (#546). When <= 0, culling assumes a unit-radius mesh and distances are measured from the pivot.
 	BoundingRadius float32
+	// Wind configures procedural GPU vertex wind sway and travelling gusts for this layer.
+	Wind FoliageWind
+	// InteractiveBend configures interactive radial actor bending and trampling for this layer.
+	InteractiveBend FoliageBend
+	// CastShadows controls whether instances in this layer cast shadows; nil defaults to true.
+	CastShadows *bool
 	// Instances are the layer's hand-placed instances, which ExplicitInstances resolves; Scatter does not include them.
 	Instances []FoliageInstanceDoc
 }
 
-// ExplicitInstances returns l.Instances as transforms standing on hm, in their listed order, with Fade 1. It depends only on the records and the heightmap, never on Seed or the procedural settings. An instance outside hm is skipped, and hm nil returns nil.
+// CastsShadows reports whether instances in l cast shadows (true when CastShadows is nil or *CastShadows is true).
+func (l FoliageLayer) CastsShadows() bool {
+	return l.CastShadows == nil || *l.CastShadows
+}
+
+// ExplicitInstances returns l.Instances as transforms standing on hm, in their listed order, with Fade 1 and a deterministic Phase derived from position. It depends only on the records and the heightmap, never on Seed or the procedural settings. An instance outside hm is skipped, and hm nil returns nil.
 func (l FoliageLayer) ExplicitInstances(hm *Heightmap) []FoliageInstance {
 	if hm == nil || len(l.Instances) == 0 {
 		return nil
@@ -299,7 +342,11 @@ func (l FoliageLayer) ExplicitInstances(hm *Heightmap) []FoliageInstance {
 			s = 1
 		}
 		tr := math3d.Transform{Pos: math3d.Vec3{X: p.Position[0], Y: y, Z: p.Position[1]}, Rot: math3d.QuatFromEuler(0, p.Yaw, 0), Scale: math3d.Vec3{X: s, Y: s, Z: s}}
-		out = append(out, FoliageInstance{Transform: tr.ToMat4(), Fade: 1})
+		out = append(out, FoliageInstance{
+			Transform: tr.ToMat4(),
+			Fade:      1,
+			Phase:     foliageInstancePhase(p.Position[0], p.Position[1]),
+		})
 	}
 	return out
 }
@@ -308,6 +355,7 @@ func (l FoliageLayer) ExplicitInstances(hm *Heightmap) []FoliageInstance {
 type FoliageInstance struct {
 	Transform math3d.Mat4
 	Fade      float32 // 1.0 inside fade start distance, smoothly transitioning to 0.0 at MaxDistance
+	Phase     float32 // deterministic per-instance wind phase offset in [0, 2*pi)
 }
 
 type foliageChunk struct {
@@ -323,6 +371,7 @@ type FoliageField struct {
 	chunks     []foliageChunk
 	transforms []math3d.Mat4
 	radii      []float32 // per-instance world bounding radius, parallel to transforms
+	phases     []float32 // deterministic per-instance wind phase in [0, 2*pi), parallel to transforms
 	sphereDist bool      // measure draw distance from the bounding sphere (Layer.BoundingRadius > 0)
 	bounds     math3d.AABB
 }
@@ -415,6 +464,7 @@ func Scatter(hm *Heightmap, layer FoliageLayer, region math3d.AABB) *FoliageFiel
 	}
 	field.transforms = make([]math3d.Mat4, 0, estTotal)
 	field.radii = make([]float32, 0, estTotal)
+	field.phases = make([]float32, 0, estTotal)
 	meshRadius := layer.BoundingRadius
 	field.sphereDist = meshRadius > 0
 	if meshRadius <= 0 {
@@ -493,6 +543,7 @@ func Scatter(hm *Heightmap, layer FoliageLayer, region math3d.AABB) *FoliageFiel
 				field.transforms = append(field.transforms, mat)
 				r := scale * meshRadius
 				field.radii = append(field.radii, r)
+				field.phases = append(field.phases, foliageInstancePhase(x, z))
 
 				p := math3d.Vec3{X: x, Y: y, Z: z}
 				pad := math3d.Vec3{X: r, Y: r, Z: r}
@@ -609,6 +660,7 @@ func (f *FoliageField) CollectVisible(
 
 		chunkSlice := transforms[ch.start : ch.start+limit]
 		chunkRadii := f.radii[ch.start : ch.start+limit]
+		chunkPhases := f.phases[ch.start : ch.start+limit]
 
 		// Fast path: entire chunk is inside frustum and inside fade start distance.
 		if rel == frustumInside && fullyInsideFade {
@@ -616,6 +668,7 @@ func (f *FoliageField) CollectVisible(
 				out = append(out, FoliageInstance{
 					Transform: chunkSlice[j],
 					Fade:      1,
+					Phase:     chunkPhases[j],
 				})
 			}
 			continue
@@ -649,6 +702,7 @@ func (f *FoliageField) CollectVisible(
 			out = append(out, FoliageInstance{
 				Transform: *m,
 				Fade:      fade,
+				Phase:     chunkPhases[j],
 			})
 		}
 	}
@@ -809,4 +863,24 @@ func (r *foliageRNG) nextUint64() uint64 {
 // float32 returns a uniform value in [0, 1).
 func (r *foliageRNG) float32() float32 {
 	return float32(r.nextUint64()>>40) * (1.0 / (1 << 24))
+}
+
+// foliageInstancePhase derives a deterministic per-instance wind phase offset
+// in [0, 2*pi) from world XZ coordinates without perturbing Scatter's RNG stream.
+func foliageInstancePhase(x, z float32) float32 {
+	var hx, hz uint64
+	if x != 0 {
+		hx = uint64(math.Float32bits(x))
+	}
+	if z != 0 {
+		hz = uint64(math.Float32bits(z))
+	}
+	h := hx*0x9e3779b97f4a7c15 ^ (hz+0xbf58476d1ce4e5b9)*0x94d049bb133111eb
+	h ^= h >> 30
+	h *= 0xbf58476d1ce4e5b9
+	h ^= h >> 27
+	h *= 0x94d049bb133111eb
+	h ^= h >> 31
+	u := float32(h>>40) * (1.0 / (1 << 24))
+	return u * (2 * math.Pi)
 }

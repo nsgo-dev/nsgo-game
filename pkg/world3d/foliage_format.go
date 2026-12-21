@@ -73,8 +73,49 @@ type FoliageLayerDoc struct {
 	BoundingRadius float32 `yaml:"boundingRadius,omitempty" schema:"minimum=0"`
 	// Seed is the deterministic PRNG seed for repeatable scattering.
 	Seed uint64 `yaml:"seed,omitempty"`
+	// Wind configures procedural GPU vertex wind sway and travelling gusts for this layer.
+	Wind *FoliageWindDoc `yaml:"wind,omitempty"`
+	// InteractiveBend configures interactive radial actor bending and trampling for this layer.
+	InteractiveBend *FoliageBendDoc `yaml:"interactiveBend,omitempty"`
+	// CastShadows controls whether instances in this layer cast shadows; omitted defaults to true.
+	CastShadows *bool `yaml:"castShadows,omitempty"`
 	// Instances lists hand-placed landmark instances in world X and Z, which seed, density and the density map do not move.
 	Instances []FoliageInstanceDoc `yaml:"instances,omitempty"`
+}
+
+// FoliageWindDoc configures GPU vertex wind sway and travelling gust waves for a [FoliageLayerDoc].
+type FoliageWindDoc struct {
+	// Direction is the horizontal world-space wind direction [x, z]; omitted defaults to [1, 0].
+	Direction *[2]float32 `yaml:"direction,omitempty"`
+	// Speed is the angular oscillation rate of wind sway in radians per second.
+	Speed float32 `yaml:"speed,omitempty" schema:"minimum=0"`
+	// Strength is the peak horizontal sway displacement in world units at full blade height.
+	Strength float32 `yaml:"strength,omitempty" schema:"minimum=0"`
+	// GustFrequency is the temporal frequency of travelling gust waves in radians per second.
+	GustFrequency float32 `yaml:"gustFrequency,omitempty" schema:"minimum=0"`
+	// GustScale is the world-space spatial frequency of travelling gust waves in radians per world unit.
+	GustScale float32 `yaml:"gustScale,omitempty" schema:"minimum=0"`
+	// GustStrength is the additional horizontal sway amplitude contributed by travelling gust peaks in world units.
+	GustStrength float32 `yaml:"gustStrength,omitempty" schema:"minimum=0"`
+	// HeightExponent shapes the vertical bend curve pow(clamp(localY / maxHeight, 0, 1), heightExponent); omitted defaults to 2.
+	HeightExponent float32 `yaml:"heightExponent,omitempty" schema:"exclusiveMinimum=0"`
+	// MaxHeight is the reference mesh height in local +Y units at which wind bend reaches full amplitude; omitted derives the height from mesh bounds.
+	MaxHeight float32 `yaml:"maxHeight,omitempty" schema:"exclusiveMinimum=0"`
+}
+
+// FoliageBendDoc configures interactive radial actor bending and trampling for a [FoliageLayerDoc].
+type FoliageBendDoc struct {
+	// Radius is the foliage canopy interaction radius in world units added to each runtime interactor's radius.
+	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
+	// Stiffness controls resistance to interactive bending in [0, 1]: 0 yields freely to interactors, 1 is completely rigid.
+	Stiffness float32 `yaml:"stiffness,omitempty" schema:"minimum=0,maximum=1"`
+	// Strength scales bend displacement in world units; omitted defaults to 1.
+	Strength float32 `yaml:"strength,omitempty" schema:"minimum=0"`
+}
+
+// CastsShadows reports whether instances in l cast shadows (true when CastShadows is nil or *CastShadows is true).
+func (l FoliageLayerDoc) CastsShadows() bool {
+	return l.CastShadows == nil || *l.CastShadows
 }
 
 // FoliageInstanceDoc is one deterministic hand-placed foliage transform.
@@ -159,6 +200,35 @@ func (l FoliageLayerDoc) ToLayer(opts FoliageBuildOptions) (FoliageLayer, error)
 		minH, maxH = -math.MaxFloat32, *l.MaxHeight
 	}
 
+	var wind FoliageWind
+	if l.Wind != nil {
+		wind = FoliageWind{
+			Speed:          l.Wind.Speed,
+			Strength:       l.Wind.Strength,
+			GustFrequency:  l.Wind.GustFrequency,
+			GustScale:      l.Wind.GustScale,
+			GustStrength:   l.Wind.GustStrength,
+			HeightExponent: l.Wind.HeightExponent,
+			MaxHeight:      l.Wind.MaxHeight,
+		}
+		if l.Wind.Direction != nil {
+			wind.Direction = math3d.Vec2{X: l.Wind.Direction[0], Y: l.Wind.Direction[1]}
+		}
+	}
+	var bend FoliageBend
+	if l.InteractiveBend != nil {
+		bend = FoliageBend{
+			Radius:    l.InteractiveBend.Radius,
+			Stiffness: l.InteractiveBend.Stiffness,
+			Strength:  l.InteractiveBend.Strength,
+		}
+	}
+	var castShadows *bool
+	if l.CastShadows != nil {
+		v := *l.CastShadows
+		castShadows = &v
+	}
+
 	return FoliageLayer{
 		Name:            l.Name,
 		MeshID:          meshID,
@@ -175,6 +245,9 @@ func (l FoliageLayerDoc) ToLayer(opts FoliageBuildOptions) (FoliageLayer, error)
 		BaseMaxDistance: l.BaseMaxDistance,
 		Seed:            l.Seed,
 		BoundingRadius:  l.BoundingRadius,
+		Wind:            wind,
+		InteractiveBend: bend,
+		CastShadows:     castShadows,
 		Instances:       append([]FoliageInstanceDoc(nil), l.Instances...),
 	}, nil
 }
@@ -236,6 +309,33 @@ func FoliageLayerToDoc(layer FoliageLayer, meshPath, materialPath, densityMapPat
 			v := layer.MaxHeight
 			doc.MaxHeight = &v
 		}
+	}
+	if layer.Wind != (FoliageWind{}) {
+		wd := &FoliageWindDoc{
+			Speed:          layer.Wind.Speed,
+			Strength:       layer.Wind.Strength,
+			GustFrequency:  layer.Wind.GustFrequency,
+			GustScale:      layer.Wind.GustScale,
+			GustStrength:   layer.Wind.GustStrength,
+			HeightExponent: layer.Wind.HeightExponent,
+			MaxHeight:      layer.Wind.MaxHeight,
+		}
+		if layer.Wind.Direction != (math3d.Vec2{}) {
+			dir := [2]float32{layer.Wind.Direction.X, layer.Wind.Direction.Y}
+			wd.Direction = &dir
+		}
+		doc.Wind = wd
+	}
+	if layer.InteractiveBend != (FoliageBend{}) {
+		doc.InteractiveBend = &FoliageBendDoc{
+			Radius:    layer.InteractiveBend.Radius,
+			Stiffness: layer.InteractiveBend.Stiffness,
+			Strength:  layer.InteractiveBend.Strength,
+		}
+	}
+	if layer.CastShadows != nil {
+		v := *layer.CastShadows
+		doc.CastShadows = &v
 	}
 	return doc
 }
@@ -476,6 +576,103 @@ func validateFoliageLayers(layers []FoliageLayerDoc, fieldPrefix string) error {
 				Problem:  fmt.Sprintf("world3d: foliage layer %q invalid boundingRadius %v", l.Name, l.BoundingRadius),
 				Expected: "a finite non-negative number",
 				Fix:      "set boundingRadius >= 0",
+			}
+		}
+		if l.Wind != nil {
+			w := l.Wind
+			if w.Direction != nil {
+				dx, dz := w.Direction[0], w.Direction[1]
+				if !terrainFinite(dx) || !terrainFinite(dz) || dx*dx+dz*dz <= 1e-12 {
+					return &loaderr.Error{
+						Field:    loaderr.Path(fieldPrefix, i, "wind", "direction"),
+						Problem:  fmt.Sprintf("world3d: foliage layer %q invalid wind direction %v", l.Name, *w.Direction),
+						Expected: "two finite numbers [x, z] with non-zero length",
+						Fix:      "set wind.direction to a non-zero horizontal vector such as [1, 0]",
+					}
+				}
+			}
+			if !terrainFinite(w.Speed) || w.Speed < 0 {
+				return &loaderr.Error{
+					Field:    loaderr.Path(fieldPrefix, i, "wind", "speed"),
+					Problem:  fmt.Sprintf("world3d: foliage layer %q invalid wind speed %v", l.Name, w.Speed),
+					Expected: "a finite non-negative number",
+					Fix:      "set wind.speed >= 0",
+				}
+			}
+			if !terrainFinite(w.Strength) || w.Strength < 0 {
+				return &loaderr.Error{
+					Field:    loaderr.Path(fieldPrefix, i, "wind", "strength"),
+					Problem:  fmt.Sprintf("world3d: foliage layer %q invalid wind strength %v", l.Name, w.Strength),
+					Expected: "a finite non-negative number",
+					Fix:      "set wind.strength >= 0",
+				}
+			}
+			if !terrainFinite(w.GustFrequency) || w.GustFrequency < 0 {
+				return &loaderr.Error{
+					Field:    loaderr.Path(fieldPrefix, i, "wind", "gustFrequency"),
+					Problem:  fmt.Sprintf("world3d: foliage layer %q invalid wind gustFrequency %v", l.Name, w.GustFrequency),
+					Expected: "a finite non-negative number",
+					Fix:      "set wind.gustFrequency >= 0",
+				}
+			}
+			if !terrainFinite(w.GustScale) || w.GustScale < 0 {
+				return &loaderr.Error{
+					Field:    loaderr.Path(fieldPrefix, i, "wind", "gustScale"),
+					Problem:  fmt.Sprintf("world3d: foliage layer %q invalid wind gustScale %v", l.Name, w.GustScale),
+					Expected: "a finite non-negative number",
+					Fix:      "set wind.gustScale >= 0",
+				}
+			}
+			if !terrainFinite(w.GustStrength) || w.GustStrength < 0 {
+				return &loaderr.Error{
+					Field:    loaderr.Path(fieldPrefix, i, "wind", "gustStrength"),
+					Problem:  fmt.Sprintf("world3d: foliage layer %q invalid wind gustStrength %v", l.Name, w.GustStrength),
+					Expected: "a finite non-negative number",
+					Fix:      "set wind.gustStrength >= 0",
+				}
+			}
+			if !terrainFinite(w.HeightExponent) || w.HeightExponent < 0 {
+				return &loaderr.Error{
+					Field:    loaderr.Path(fieldPrefix, i, "wind", "heightExponent"),
+					Problem:  fmt.Sprintf("world3d: foliage layer %q invalid wind heightExponent %v", l.Name, w.HeightExponent),
+					Expected: "a finite positive number",
+					Fix:      "set wind.heightExponent > 0 or omit it to use 2",
+				}
+			}
+			if !terrainFinite(w.MaxHeight) || w.MaxHeight < 0 {
+				return &loaderr.Error{
+					Field:    loaderr.Path(fieldPrefix, i, "wind", "maxHeight"),
+					Problem:  fmt.Sprintf("world3d: foliage layer %q invalid wind maxHeight %v", l.Name, w.MaxHeight),
+					Expected: "a finite positive number",
+					Fix:      "set wind.maxHeight > 0 or omit it to derive from mesh bounds",
+				}
+			}
+		}
+		if l.InteractiveBend != nil {
+			b := l.InteractiveBend
+			if !terrainFinite(b.Radius) || b.Radius < 0 {
+				return &loaderr.Error{
+					Field:    loaderr.Path(fieldPrefix, i, "interactiveBend", "radius"),
+					Problem:  fmt.Sprintf("world3d: foliage layer %q invalid interactiveBend radius %v", l.Name, b.Radius),
+					Expected: "a finite non-negative number",
+					Fix:      "set interactiveBend.radius >= 0",
+				}
+			}
+			if !terrainFinite(b.Stiffness) || b.Stiffness < 0 || b.Stiffness > 1 {
+				return &loaderr.Error{
+					Field:    loaderr.Path(fieldPrefix, i, "interactiveBend", "stiffness"),
+					Problem:  fmt.Sprintf("world3d: foliage layer %q interactiveBend stiffness %v out of range", l.Name, b.Stiffness),
+					Expected: "a finite number in [0, 1]",
+					Fix:      "set interactiveBend.stiffness between 0 (flexible) and 1 (rigid)",
+				}
+			}
+			if !terrainFinite(b.Strength) || b.Strength < 0 {
+				return &loaderr.Error{
+					Field:    loaderr.Path(fieldPrefix, i, "interactiveBend", "strength"),
+					Problem:  fmt.Sprintf("world3d: foliage layer %q invalid interactiveBend strength %v", l.Name, b.Strength),
+					Expected: "a finite non-negative number",
+					Fix:      "set interactiveBend.strength >= 0",
+				}
 			}
 		}
 		for j, inst := range l.Instances {

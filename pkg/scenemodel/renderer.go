@@ -1099,11 +1099,20 @@ type Renderer struct {
 	clearcoatNormalTexLayout *gpu.BindGroupLayout
 	terrainLayout            *gpu.BindGroupLayout
 	// terrainIDLayout is the terrainObjectIDGroup layout of the ShadingObjectID terrain pipeline (ensureTerrainObjectIDGroups).
-	terrainIDLayout    *gpu.BindGroupLayout
-	outlineEnvLayout   *gpu.BindGroupLayout
-	outlineViewportBuf *gpu.Buffer
-	outlineEnvGroup    *gpu.BindGroup
-	outlineMatLayout   *gpu.BindGroupLayout
+	terrainIDLayout *gpu.BindGroupLayout
+	// foliageDrawLayout extends drawLayout with binding 6 (FoliageAnimUniform) for instanced foliage vertex deformation.
+	foliageDrawLayout      *gpu.BindGroupLayout
+	foliageShadowVPLayout  *gpu.BindGroupLayout
+	foliageShadowVPBuf     *gpu.Buffer
+	foliageShadowVPGroup   *gpu.BindGroup
+	foliageShadowVPAlign   uint64
+	foliageShadowSlot      uint32
+	foliageShadowPipes     [3]*gpu.Pipeline
+	foliageShadowMaskPipes [3]*gpu.Pipeline
+	outlineEnvLayout       *gpu.BindGroupLayout
+	outlineViewportBuf     *gpu.Buffer
+	outlineEnvGroup        *gpu.BindGroup
+	outlineMatLayout       *gpu.BindGroupLayout
 	// pipes holds the pipeline of each PipelineID (bits 0-6, without normalMapPipelineBit, coloredPipelineBit or featurePipelineBit) for each Shading, in groups of eight that share every bit above alpha, sidedness and unlit (pipelineGroup): group 0 (IDs 0-7: 0-3 lit, 4-7 unlit) made with the shading (the ones of a shading other than lit on the first SetShading to it), and every other group (mirroredPipeline and the cull and depth bits of DrawPipeline) on the first part drawn with it.
 	pipes [shadingCount][pipelineIDs]*gpu.Pipeline
 	// coloredPipes holds the vertex-colored (render3d.ColoredVertexLayout) variants of pipes, compiled lazily per pipeline group only when a part with COLOR_0 is prepared.
@@ -1180,9 +1189,14 @@ type Renderer struct {
 	transmissive []render3d.ResolvedDraw
 	blended      []render3d.ResolvedDraw
 
-	foliageScratch    []world3d.FoliageInstance
-	foliageMatScratch []math3d.Mat4
-	furVertScratch    []byte
+	foliageScratch         []world3d.FoliageInstance
+	foliageMatScratch      []math3d.Mat4
+	foliageCustomScratch   []math3d.Vec4
+	foliageAnimScratch     [foliageAnimUniformSize]byte
+	foliageShadowVPScratch [64]byte
+	foliageWind            FoliageWind
+	foliageInteractors     []FoliageInteractor
+	furVertScratch         []byte
 
 	// PBR lightmap resources shared by every Built carrying baked lightmaps, allocated by ensureLightmapPipelines on the first one; each handle owns its lightmap meshes, materials and textures.
 	lmLightBuf     *render3d.GPULightBuffer
@@ -4816,6 +4830,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 	}
 	pushDebugGroup(target, "render3d.shadows")
 	defer popDebugGroup(target)
+	r.foliageShadowSlot = 0
 	passTarget := target
 	if r.gpuTimer != nil {
 		r.shadowTarget = timedShadowTarget{target: target, timer: r.gpuTimer, label: "shadows"}
@@ -4896,6 +4911,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				}
 			}
 			r.recordFurShadows(pass, r.dirShadowMask, r.dirShadow.DrawCasterWithMode)
+			r.recordFoliageShadows(pass, r.dirShadow.Uniforms().LightViewProj, r.dirShadowMask)
 			pass.End()
 			if fc != nil {
 				fc.EndPass()
@@ -4947,6 +4963,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				}
 			}
 			r.recordFurShadows(pass, r.dirShadowMask, drawCaster)
+			r.recordFoliageShadows(pass, r.csm.Frame().Cascades[cascade].LightViewProj, r.dirShadowMask)
 			pass.End()
 			if fc != nil {
 				fc.EndPass()
@@ -4991,6 +5008,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					}
 				}
 				r.recordFurShadows(pass, r.spotShadowMasks[tile], r.spotShadow.DrawCasterWithMode)
+				r.recordFoliageShadows(pass, r.spotShadow.TileViewProj(tile), r.spotShadowMasks[tile])
 				pass.End()
 				if fc != nil {
 					fc.EndPass()
@@ -5036,6 +5054,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					}
 				}
 				r.recordFurShadows(pass, r.ptShadowMask, r.pointShadow.DrawCasterWithMode)
+				r.recordFoliageShadows(pass, r.pointShadow.FaceViewProj(face), r.ptShadowMask)
 				pass.End()
 				if fc != nil {
 					fc.EndPass()
