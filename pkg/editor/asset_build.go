@@ -499,6 +499,7 @@ func (e *Editor) ReloadAssets() (ReloadAssetsResult, error) {
 	if e.Project.Assets == nil {
 		e.filesRev++
 		e.assetsRev++
+		e.reloadThumbCache()
 		e.invalidateProjectIndex()
 		e.Rebuild()
 		e.notify()
@@ -606,6 +607,7 @@ func (e *Editor) ReloadAssets() (ReloadAssetsResult, error) {
 
 	e.filesRev++
 	e.assetsRev++
+	e.reloadThumbCache()
 	e.invalidate3DBuild()
 	e.invalidateProjectIndex()
 	e.keepTileInPalette()

@@ -29,6 +29,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/internal/profiler"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/keychain"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/thumbcache"
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo-game/pkg/input"
@@ -977,9 +978,14 @@ type Editor struct {
 	connPick *connPickState
 	// s3d is the open scene built in 3D, which the 3D viewport draws and picks by (Scene3D).
 	s3d scene3DState
-	// modelFiles caches the project's model files ProjectModels lists, and thumbs the asset browser's model thumbnails (ModelThumbnail).
-	modelFiles modelFileCache
-	thumbs     modelThumbs
+	// modelFiles caches the project's model files ProjectModels lists, and thumbs/thumbCache serve off-thread disk-cached thumbnails.
+	modelFiles     modelFileCache
+	thumbs         modelThumbs
+	thumbCache     *thumbcache.Service
+	thumbCacheRoot string
+	thumbReadyRev  atomic.Uint64
+	thumbPostMu    sync.Mutex
+	thumbPost      func(func())
 	// gpu3D says the 3D viewport's GPU view drew the scene's geometry the last frame (Viewport3DOnGPU), and gpu3DErr why it could not, when it could not.
 	gpu3D    bool
 	gpu3DErr error
@@ -1333,6 +1339,7 @@ func (e *Editor) AttachScope(cx *core.Scope) {
 
 func (e *Editor) applyScope(cx *core.Scope) {
 	e.scope = cx
+	e.setThumbPost(cx)
 	e.problems.setScope(cx)
 	e.gameRun.setScope(cx)
 	e.assetBuild.setScope(cx)

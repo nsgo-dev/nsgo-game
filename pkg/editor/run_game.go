@@ -342,6 +342,8 @@ func (e *Editor) Close() error {
 	e.stopStatesLoop()
 	e.stopCutsceneLoop()
 	e.closeModelPreview()
+	e.closeAssetLivePreview()
+	e.closeThumbCache()
 	e.stopAudioAudition()
 	e.stopChangedAudioPlayback()
 	e.cancelChangesOps()

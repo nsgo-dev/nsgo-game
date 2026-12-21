@@ -604,6 +604,7 @@ func TestAssetDrawerSecurityContainmentAndBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = ed.Close() })
 	ed.ProjectAssets = true
 	if err := ed.OpenProject(dir); err != nil {
 		t.Fatal(err)
@@ -619,6 +620,8 @@ func TestAssetDrawerSecurityContainmentAndBounds(t *testing.T) {
 	}
 
 	// 2. Scan skips symlinked files/dirs escaping root and refuses decompression-bomb thumbnails.
+	_ = ed.AssetDrawerSnapshot()
+	ed.WaitAssetThumbnails()
 	snap := ed.AssetDrawerSnapshot()
 	for _, it := range snap.AllItems {
 		if it.Path == "art/props/sym_escape.png" || it.Path == "audio/sfx/sym_escape.wav" || strings.HasPrefix(it.Path, "art/sym_out_dir/") {
@@ -850,12 +853,14 @@ export default function () { return <View><Text>Boss</Text></View>; }
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = ed.Close() })
 	ed.ProjectAssets = true
 	if err := ed.OpenProject(dir); err != nil {
 		t.Fatal(err)
 	}
 
 	snap := ed.AssetDrawerSnapshot()
+	ed.WaitAssetThumbnails()
 	var sawTiledTSX bool
 	for _, it := range snap.AllItems {
 		if it.Path == "mods/boss/mod.tsx" {
