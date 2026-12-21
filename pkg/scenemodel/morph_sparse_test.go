@@ -21,8 +21,8 @@ layers:
         mesh: sphere
 `
 
-// buildSparseMorphScene builds a sphere with mesh in place of its geometry when mesh has vertices, and gives it three targets: "blink" moves the vertices near the top, with normal deltas, "inflate" moves every vertex, and "rest" moves none. It returns the targets it set.
-func buildSparseMorphScene(t *testing.T, mesh render3d.Mesh) (*scenemodel.Built, []scenemodel.MorphTarget) {
+// buildMorphTargetScene builds a sphere with mesh in place of its geometry when mesh has vertices, and gives its part the targets made from its final mesh. It returns those targets.
+func buildMorphTargetScene(t *testing.T, mesh render3d.Mesh, makeTargets func(render3d.Mesh) []scenemodel.MorphTarget) (*scenemodel.Built, []scenemodel.MorphTarget) {
 	t.Helper()
 	doc, err := sceneformat.Parse([]byte(sparseMorphSceneYAML))
 	if err != nil {
@@ -39,23 +39,49 @@ func buildSparseMorphScene(t *testing.T, mesh render3d.Mesh) (*scenemodel.Built,
 	if len(mesh.Positions) > 0 {
 		d.Parts[0].Mesh = mesh
 	}
-	m := d.Parts[0].Mesh
-	n := len(m.Positions)
-	blink := scenemodel.MorphTarget{Name: "blink", Positions: make([]math3d.Vec3, n), Normals: make([]math3d.Vec3, n)}
-	inflate := scenemodel.MorphTarget{Name: "inflate", Positions: make([]math3d.Vec3, n)}
-	top := m.Bounds().Max.Y
-	for i, p := range m.Positions {
-		if p.Y > 0.99*top {
-			blink.Positions[i] = math3d.Vec3{Y: -0.25, Z: 0.125}
-			blink.Normals[i] = math3d.Vec3{Z: 0.5}
-		}
-		inflate.Positions[i] = p.Scale(0.1)
-	}
-	targets := []scenemodel.MorphTarget{blink, inflate, {Name: "rest", Positions: make([]math3d.Vec3, n)}}
+	targets := makeTargets(d.Parts[0].Mesh)
 	if err := d.SetMorphTargets(0, targets); err != nil {
 		t.Fatal(err)
 	}
 	return built, targets
+}
+
+// buildSparseMorphScene builds a sphere with mesh in place of its geometry when mesh has vertices, and gives it five targets: "blink" moves the vertices near the top, with normal deltas, "inflate" moves every vertex, "rest" moves none, "smear" moves 7 of every 10 vertices and "bulge" 9 of every 10. It returns the targets it set.
+func buildSparseMorphScene(t *testing.T, mesh render3d.Mesh) (*scenemodel.Built, []scenemodel.MorphTarget) {
+	t.Helper()
+	return buildMorphTargetScene(t, mesh, func(m render3d.Mesh) []scenemodel.MorphTarget {
+		n := len(m.Positions)
+		blink := scenemodel.MorphTarget{Name: "blink", Positions: make([]math3d.Vec3, n), Normals: make([]math3d.Vec3, n)}
+		inflate := scenemodel.MorphTarget{Name: "inflate", Positions: make([]math3d.Vec3, n)}
+		smear := scenemodel.MorphTarget{Name: "smear", Positions: make([]math3d.Vec3, n)}
+		bulge := scenemodel.MorphTarget{Name: "bulge", Positions: make([]math3d.Vec3, n)}
+		top := m.Bounds().Max.Y
+		for i, p := range m.Positions {
+			if p.Y > 0.99*top {
+				blink.Positions[i] = math3d.Vec3{Y: -0.25, Z: 0.125}
+				blink.Normals[i] = math3d.Vec3{Z: 0.5}
+			}
+			inflate.Positions[i] = p.Scale(0.1)
+			if i%10 < 7 {
+				smear.Positions[i] = math3d.Vec3{X: 0.375, Y: -0.0625}
+			}
+			if i%10 < 9 {
+				bulge.Positions[i] = math3d.Vec3{Z: 0.25}
+			}
+		}
+		return []scenemodel.MorphTarget{blink, inflate, {Name: "rest", Positions: make([]math3d.Vec3, n)}, smear, bulge}
+	})
+}
+
+// movedCount is the number of non-zero deltas in ds.
+func movedCount(ds []math3d.Vec3) int {
+	moved := 0
+	for _, d := range ds {
+		if d != (math3d.Vec3{}) {
+			moved++
+		}
+	}
+	return moved
 }
 
 type sparseTestAccessor struct {
@@ -73,7 +99,7 @@ type sparseTestAccessor struct {
 	} `json:"sparse"`
 }
 
-// TestExportGLBSparseMorphTargets checks a target moving few vertices is written as a sparse accessor without a bufferView, one moving every vertex stays dense, one moving none has neither, and re-importing reproduces every delta exactly, with 16-bit indices on a small mesh and 32-bit ones past 65535 vertices (#3886).
+// TestExportGLBSparseMorphTargets checks a target moving few vertices is written as a sparse accessor without a bufferView, one moving every vertex stays dense, one moving none has neither, one moving 70% is sparse and smaller than the dense form, one moving 90% stays dense, and re-importing reproduces every delta exactly, with 16-bit indices on a small mesh and 32-bit ones past 65535 vertices (#3886, #4110).
 func TestExportGLBSparseMorphTargets(t *testing.T) {
 	big := render3d.Mesh{}
 	for i := range 70002 {
@@ -94,14 +120,13 @@ func TestExportGLBSparseMorphTargets(t *testing.T) {
 			built, targets := buildSparseMorphScene(t, c.mesh)
 			data := exportBytes(t, built, scenemodel.ExportOptions{})
 			n := len(targets[0].Positions)
-			moved := 0
-			for _, d := range targets[0].Positions {
-				if d != (math3d.Vec3{}) {
-					moved++
-				}
-			}
+			moved := movedCount(targets[0].Positions)
 			if moved == 0 || 10*moved >= n {
 				t.Fatalf("blink moves %d of %d vertices, want under 10%%", moved, n)
+			}
+			smeared, bulged := movedCount(targets[3].Positions), movedCount(targets[4].Positions)
+			if 3*smeared < n || 4*smeared >= 3*n || 10*bulged < 9*n-10 {
+				t.Fatalf("smear moves %d and bulge %d of %d vertices, want between a third and three quarters, and about 90%%", smeared, bulged, n)
 			}
 
 			jsonLen := binary.LittleEndian.Uint32(data[12:16])
@@ -120,8 +145,8 @@ func TestExportGLBSparseMorphTargets(t *testing.T) {
 				t.Fatal(err)
 			}
 			pt := doc.Meshes[0].Primitives[0].Targets
-			if len(pt) != 3 {
-				t.Fatalf("%d targets, want 3", len(pt))
+			if len(pt) != 5 {
+				t.Fatalf("%d targets, want 5", len(pt))
 			}
 			for _, attr := range []string{"POSITION", "NORMAL"} {
 				a := doc.Accessors[pt[0][attr]]
@@ -145,6 +170,16 @@ func TestExportGLBSparseMorphTargets(t *testing.T) {
 					t.Fatalf("blink %s takes %d bytes, want %d for %d of %d vertices", attr, got, moved*(idxSize+12), moved, n)
 				}
 			}
+			a := doc.Accessors[pt[3]["POSITION"]]
+			if a.BufferView != nil || a.Sparse == nil || a.Sparse.Count != smeared || gltf.ComponentType(a.Sparse.Indices.ComponentType) != c.idxType {
+				t.Fatalf("smear POSITION accessor = %+v, want sparse with %d elements and index type %d", a, smeared, c.idxType)
+			}
+			if got := doc.BufferViews[a.Sparse.Indices.BufferView].ByteLength + doc.BufferViews[a.Sparse.Values.BufferView].ByteLength; got >= 12*n {
+				t.Fatalf("smear POSITION takes %d bytes sparse, want under the %d of the dense form", got, 12*n)
+			}
+			if a := doc.Accessors[pt[4]["POSITION"]]; a.BufferView == nil || a.Sparse != nil {
+				t.Fatalf("bulge POSITION accessor = %+v, want dense", a)
+			}
 
 			loaded, err := gltf.Load(data, nil)
 			if err != nil {
@@ -162,5 +197,66 @@ func TestExportGLBSparseMorphTargets(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestExportGLBMorphAccessorFormBreakEven checks the dense or sparse choice at the byte break-even of 16-bit indices: on 7 vertices, 5 moved (72 sparse bytes against 84) is sparse and 6 moved (84 against 84) stays dense; on 6 vertices, 5 moved stays dense because the 10 index bytes pad to 12, making the sparse form 72 bytes like the dense one (#4110).
+func TestExportGLBMorphAccessorFormBreakEven(t *testing.T) {
+	strip := func(n int) render3d.Mesh {
+		var m render3d.Mesh
+		for i := range n {
+			m.Positions = append(m.Positions, math3d.Vec3{X: float32(i % 2), Y: float32(i / 2)})
+			m.Normals = append(m.Normals, math3d.Vec3{Z: 1})
+		}
+		for i := 0; i+2 < n; i++ {
+			m.Indices = append(m.Indices, uint32(i), uint32(i+1), uint32(i+2))
+		}
+		return m
+	}
+	for _, c := range []struct {
+		vertices, moved int
+		sparse          bool
+	}{
+		{7, 5, true},
+		{7, 6, false},
+		{6, 4, true},
+		{6, 5, false},
+	} {
+		built, targets := buildMorphTargetScene(t, strip(c.vertices), func(m render3d.Mesh) []scenemodel.MorphTarget {
+			d := make([]math3d.Vec3, len(m.Positions))
+			for i := range c.moved {
+				d[i] = math3d.Vec3{Y: 0.5}
+			}
+			return []scenemodel.MorphTarget{{Name: "stretch", Positions: d}}
+		})
+		data := exportBytes(t, built, scenemodel.ExportOptions{})
+		jsonLen := binary.LittleEndian.Uint32(data[12:16])
+		var doc struct {
+			Accessors []sparseTestAccessor `json:"accessors"`
+			Meshes    []struct {
+				Primitives []struct {
+					Targets []map[string]int `json:"targets"`
+				} `json:"primitives"`
+			} `json:"meshes"`
+		}
+		if err := json.Unmarshal(data[20:20+jsonLen], &doc); err != nil {
+			t.Fatal(err)
+		}
+		a := doc.Accessors[doc.Meshes[0].Primitives[0].Targets[0]["POSITION"]]
+		if c.sparse && (a.BufferView != nil || a.Sparse == nil || a.Sparse.Count != c.moved) {
+			t.Fatalf("%d of %d moved: accessor = %+v, want sparse with %d elements", c.moved, c.vertices, a, c.moved)
+		}
+		if !c.sparse && (a.BufferView == nil || a.Sparse != nil) {
+			t.Fatalf("%d of %d moved: accessor = %+v, want dense", c.moved, c.vertices, a)
+		}
+		loaded, err := gltf.Load(data, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for v, want := range targets[0].Positions {
+			if got := loaded.Meshes[0].Primitives[0].Targets[0].Positions[v]; got != want {
+				t.Fatalf("%d of %d moved: position delta %d = %v, want %v", c.moved, c.vertices, v, got, want)
+			}
+		}
 	}
 }
