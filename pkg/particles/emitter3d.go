@@ -1432,10 +1432,10 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 			age[i] = a
 			i++
 		}
-		e.count = n
 		if len(e.inContact) > 0 {
-			clear(e.inContact[:min(n, len(e.inContact))])
+			clear(e.inContact[:min(e.count, len(e.inContact))])
 		}
+		e.count = n
 
 		// Phase 2: every surviving particle is independent; run fast specialized or parallel update.
 		if n > 0 {

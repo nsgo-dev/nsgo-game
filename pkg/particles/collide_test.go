@@ -562,6 +562,96 @@ func TestRestingParticleCollisionContact2D(t *testing.T) {
 			t.Fatalf("CollideKill two particles: count=%d collisions=%d deaths=%d, want 0, 2, 2", ek.Count(), killCollisions, killDeaths)
 		}
 	})
+
+	t.Run("RuntimeMutationsAndReverseCompaction", func(t *testing.T) {
+		// (a) Toggling Collision.Enabled or Collider off clears contact so re-enabling fires once again.
+		collisions, deaths := 0, 0
+		e := &particles.Emitter{
+			X:           0,
+			Y:           0,
+			GravityY:    500,
+			LifetimeMin: 5 * time.Second,
+			LifetimeMax: 5 * time.Second,
+			Collision: particles.CollisionConfig{
+				Enabled:  true,
+				Mode:     particles.CollideStop,
+				Collider: floor,
+			},
+			OnParticleEvent: func(ev particles.ParticleEvent) {
+				switch ev.Kind {
+				case particles.ParticleEventCollision:
+					collisions++
+				case particles.ParticleEventDeath:
+					deaths++
+				}
+			},
+		}
+		e.Burst(1)
+		for range 30 {
+			e.Update(step)
+		}
+		if collisions != 1 {
+			t.Fatalf("initial landing collisions = %d, want 1", collisions)
+		}
+
+		e.Collision.Enabled = false
+		e.Update(step)
+		e.Collision.Enabled = true
+		for range 15 {
+			e.Update(step)
+		}
+		if collisions != 2 {
+			t.Fatalf("collisions after Enabled toggle = %d, want 2", collisions)
+		}
+
+		e.Collision.Collider = nil
+		e.Update(step)
+		e.Collision.Collider = floor
+		for range 15 {
+			e.Update(step)
+		}
+		if collisions != 3 {
+			t.Fatalf("collisions after Collider nil toggle = %d, want 3", collisions)
+		}
+
+		// (b) Switching a resting CollideStop particle's mode to CollideKill fires collision + death once and removes it.
+		e.Collision.Mode = particles.CollideKill
+		e.Update(step)
+		if e.Count() != 0 || collisions != 4 || deaths != 1 {
+			t.Fatalf("after switching resting particle to CollideKill: count=%d collisions=%d deaths=%d, want 0, 4, 1", e.Count(), collisions, deaths)
+		}
+
+		// (c) Reverse compaction: airborne slot 0 expires while resting slot 1 compacts into slot 0 without re-firing.
+		revCollisions := 0
+		er := &particles.Emitter{
+			X:           0,
+			Y:           -500,
+			GravityY:    500,
+			LifetimeMin: 200 * time.Millisecond,
+			LifetimeMax: 200 * time.Millisecond,
+			Collision: particles.CollisionConfig{
+				Enabled:  true,
+				Mode:     particles.CollideStop,
+				Collider: floor,
+			},
+			OnParticleEvent: func(ev particles.ParticleEvent) {
+				if ev.Kind == particles.ParticleEventCollision {
+					revCollisions++
+				}
+			},
+		}
+		er.Burst(1) // slot 0: airborne, expires before reaching floor
+		er.Y = 8
+		er.LifetimeMin = 5 * time.Second
+		er.LifetimeMax = 5 * time.Second
+		er.Burst(1) // slot 1: lands immediately and rests
+		for range 60 {
+			er.Update(step)
+		}
+		if er.Count() != 1 || revCollisions != 1 {
+			t.Fatalf("reverse compaction: count=%d collisions=%d, want 1 and 1", er.Count(), revCollisions)
+		}
+	})
 }
 
 func TestCollisionZeroAllocs(t *testing.T) {

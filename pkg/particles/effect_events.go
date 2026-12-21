@@ -37,7 +37,7 @@ type EffectEventKind = ParticleEventKind
 const (
 	// EventDeath reports a particle whose lifetime ended or that a CollideKill impact removed.
 	EventDeath = ParticleEventDeath
-	// EventCollision reports a particle that hit a collider.
+	// EventCollision reports a particle that entered contact with a collider.
 	EventCollision = ParticleEventCollision
 )
 
@@ -57,7 +57,7 @@ type Event struct {
 type EffectEvents struct {
 	// Death reports particle deaths.
 	Death bool
-	// Collision reports particles hitting a collider.
+	// Collision reports particles entering contact with a collider.
 	Collision bool
 	// MaxPerSecond caps the events this emitter reports per second; zero reports every event.
 	MaxPerSecond int

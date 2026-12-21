@@ -345,15 +345,13 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 				wasInContact := p.inContact
 				p.inContact = true
 				var wvx, wvy float32
-				if hasEvents || hasSubs {
+				if (hasEvents || hasSubs) && (!wasInContact || e.Collision.Mode == CollideKill) {
 					wvx, wvy = e.localVelToWorld(p.VX, p.VY)
-					if !wasInContact || e.Collision.Mode == CollideKill {
-						if hasEvents {
-							events = append(events, ParticleEvent{Kind: ParticleEventCollision, X: hitX, Y: hitY, VX: wvx, VY: wvy})
-						}
-						if hasSubs {
-							e.triggerSubEmitters(TriggerOnCollision, hitX, hitY, wvx, wvy)
-						}
+					if hasEvents {
+						events = append(events, ParticleEvent{Kind: ParticleEventCollision, X: hitX, Y: hitY, VX: wvx, VY: wvy})
+					}
+					if hasSubs {
+						e.triggerSubEmitters(TriggerOnCollision, hitX, hitY, wvx, wvy)
 					}
 				}
 				switch e.Collision.Mode {

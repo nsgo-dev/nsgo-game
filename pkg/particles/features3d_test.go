@@ -679,6 +679,163 @@ func TestEmitter3DRestingParticleCollisionContact(t *testing.T) {
 			t.Fatalf("after Clear and re-emit: count=%d children=%d, want 1 and 1", ek.Count(), ek.Children()[0].Count())
 		}
 	})
+
+	t.Run("runtime_mutations_and_kill_switch", func(t *testing.T) {
+		plane := particles.PlaneCollider3D(math3d.Vec3{}, math3d.Vec3Up(), 0, 0)
+
+		// (a) Dynamically attaching Colliders (direct assignment and ReloadConfig) after particles are already live with inContact == nil.
+		e := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Position:     math3d.Vec3{Y: 0.2},
+			Gravity:      math3d.Vec3{Y: -9.8},
+			MaxParticles: 16,
+			LifetimeMin:  5 * time.Second,
+			LifetimeMax:  5 * time.Second,
+			SubEmitters: []particles.SubEmitterRule3D{
+				{Mode: particles.SubEmitterAtCollision, Amount: 1, Config: subCfg},
+				{Mode: particles.SubEmitterAtEnd, Amount: 1, Config: subCfg},
+			},
+			Seed: 49,
+		})
+		e.Burst(1)
+		e.Step(step) // live particle while Colliders == nil (inContact == nil)
+		e.Colliders = []particles.Collider3D{plane}
+		for range 30 {
+			e.Step(step)
+		}
+		if got := e.Children()[0].Count(); got != 1 {
+			t.Fatalf("direct Colliders attach after Burst: children=%d, want 1", got)
+		}
+
+		eReload := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Position:     math3d.Vec3{Y: 0.2},
+			Gravity:      math3d.Vec3{Y: -9.8},
+			MaxParticles: 16,
+			LifetimeMin:  5 * time.Second,
+			LifetimeMax:  5 * time.Second,
+			SubEmitters: []particles.SubEmitterRule3D{
+				{Mode: particles.SubEmitterAtCollision, Amount: 1, Config: subCfg},
+			},
+			Seed: 50,
+		})
+		eReload.Burst(1)
+		cfgWithCol := eReload.Config()
+		cfgWithCol.Colliders = []particles.Collider3D{plane}
+		eReload.ReloadConfig(cfgWithCol)
+		for range 30 {
+			eReload.Step(step)
+		}
+		if got := eReload.Children()[0].Count(); got != 1 {
+			t.Fatalf("ReloadConfig attaching Colliders after Burst: children=%d, want 1", got)
+		}
+
+		// (b) Removing Colliders clears inContact on both slow path (with SubEmitters) and fast path (without SubEmitters, including expiry).
+		e.Colliders = nil
+		e.Step(step) // slow path (hasSubs == true, hasColliders == false)
+		e.Colliders = []particles.Collider3D{plane}
+		for range 15 {
+			e.Step(step)
+		}
+		if got := e.Children()[0].Count(); got != 2 {
+			t.Fatalf("slow-path Colliders toggle re-entry: children=%d, want 2", got)
+		}
+
+		// Fast path: 2 resting particles, one short-lived that expires on fast path while Colliders == nil and SubEmitters == nil.
+		ef := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Position:     math3d.Vec3{Y: 0.05},
+			Gravity:      math3d.Vec3{Y: -9.8},
+			MaxParticles: 16,
+			LifetimeMin:  200 * time.Millisecond,
+			LifetimeMax:  200 * time.Millisecond,
+			Colliders:    []particles.Collider3D{plane},
+			SubEmitters: []particles.SubEmitterRule3D{
+				{Mode: particles.SubEmitterAtCollision, Amount: 1, Config: subCfg},
+			},
+			Seed: 51,
+		})
+		ef.Burst(1) // slot 0: short-lived
+		ef.LifetimeMin = 5 * time.Second
+		ef.LifetimeMax = 5 * time.Second
+		ef.Burst(1) // slot 1: long-lived
+		for range 10 {
+			ef.Step(step) // both land and rest (inContact = [true, true])
+		}
+		if got := ef.Children()[0].Count(); got != 2 {
+			t.Fatalf("fast-path setup initial children = %d, want 2", got)
+		}
+		savedSubs := ef.SubEmitters
+		ef.Colliders = nil
+		ef.SubEmitters = nil
+		for range 10 {
+			ef.Step(step) // fast path: slot 0 expires, dead tail slot 1 must also be cleared
+		}
+		if ef.Count() != 1 {
+			t.Fatalf("fast-path expected 1 survivor, got %d", ef.Count())
+		}
+		ef.Colliders = []particles.Collider3D{plane}
+		ef.SubEmitters = savedSubs
+		// Spawn a new particle into recycled slot 1; both survivor (cleared on fast path) and new particle fire once on contact entry.
+		ef.Position = math3d.Vec3{Y: 0.2}
+		ef.Burst(1)
+		for range 30 {
+			ef.Step(step)
+		}
+		if got := ef.Children()[0].Count(); got != 4 {
+			t.Fatalf("after fast-path clear + re-attach + recycled slot: children=%d, want 4", got)
+		}
+
+		// (c) ReloadConfig shrinking MaxParticles while resting clears dropped slots for future re-emission.
+		es := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Position:     math3d.Vec3{Y: 0.05},
+			Gravity:      math3d.Vec3{Y: -9.8},
+			MaxParticles: 4,
+			LifetimeMin:  5 * time.Second,
+			LifetimeMax:  5 * time.Second,
+			Colliders:    []particles.Collider3D{plane},
+			SubEmitters: []particles.SubEmitterRule3D{
+				{Mode: particles.SubEmitterAtCollision, Amount: 1, Config: subCfg},
+			},
+			Seed: 52,
+		})
+		es.Burst(3)
+		for range 15 {
+			es.Step(step)
+		}
+		if es.Count() != 3 || es.Children()[0].Count() != 3 {
+			t.Fatalf("shrink setup: count=%d children=%d, want 3 and 3", es.Count(), es.Children()[0].Count())
+		}
+		shrunk := es.Config()
+		shrunk.MaxParticles = 1
+		es.ReloadConfig(shrunk)
+		if es.Count() != 1 {
+			t.Fatalf("count after shrink = %d, want 1", es.Count())
+		}
+		grown := es.Config()
+		grown.MaxParticles = 4
+		es.ReloadConfig(grown)
+		es.Position = math3d.Vec3{Y: 0.2}
+		es.Burst(2) // reuses truncated slots 1 and 2
+		for range 30 {
+			es.Step(step)
+		}
+		if es.Count() != 3 || es.Children()[0].Count() != 5 {
+			t.Fatalf("after shrink + regrow + re-emit: count=%d children=%d, want 3 and 5", es.Count(), es.Children()[0].Count())
+		}
+
+		// (d) Resting particle switched to a Kill: true collider fires atCollision + atEnd once and dies cleanly.
+		killPlane := plane
+		killPlane.Kill = true
+		e.Colliders = []particles.Collider3D{killPlane}
+		e.Step(step)
+		if e.Count() != 0 {
+			t.Fatalf("resting particle switched to Kill collider: count=%d, want 0", e.Count())
+		}
+		if got := e.Children()[0].Count(); got != 3 {
+			t.Fatalf("atCollision count after switching resting particle to Kill = %d, want 3", got)
+		}
+		if got := e.Children()[1].Count(); got != 1 {
+			t.Fatalf("atEnd count after switching resting particle to Kill = %d, want 1", got)
+		}
+	})
 }
 
 func TestEmitter3DAttractorsAndTurbulence(t *testing.T) {
