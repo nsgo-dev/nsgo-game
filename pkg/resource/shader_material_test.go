@@ -164,3 +164,57 @@ params:
 		})
 	}
 }
+
+// TestShaderTextureColorSpace checks params.texture's two forms: a path alone, and a path/colorSpace mapping, which decode to ShaderTexture and encode back to the same form, a mapping without a color space being written as its path.
+func TestShaderTextureColorSpace(t *testing.T) {
+	data := []byte("type: material\nversion: 1\nshader: shaders/team.wgsl\nparams:\n  texture:\n    albedo:\n      path: textures/albedo.png\n      colorSpace: srgb\n    data:\n      path: textures/data.png\n    mask:\n      path: textures/mask.png\n      colorSpace: linear\n    noise: textures/noise.png\n")
+	m, err := resource.ParseAs[*resource.Material](data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]resource.ShaderTexture{
+		"albedo": {Path: "textures/albedo.png", ColorSpace: resource.TextureColorSpaceSRGB},
+		"data":   {Path: "textures/data.png"},
+		"mask":   {Path: "textures/mask.png", ColorSpace: resource.TextureColorSpaceLinear},
+		"noise":  {Path: "textures/noise.png"},
+	}
+	for name, w := range want {
+		if got := m.Params.Textures[name]; got != w {
+			t.Errorf("params.texture.%s = %+v, want %+v", name, got, w)
+		}
+	}
+	out, err := resource.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"    albedo:\n      path: textures/albedo.png\n      colorSpace: srgb\n", "    data: textures/data.png\n", "    mask:\n      path: textures/mask.png\n      colorSpace: linear\n", "    noise: textures/noise.png\n"} {
+		if !bytes.Contains(out, []byte(line)) {
+			t.Errorf("Encode output lacks %q:\n%s", line, out)
+		}
+	}
+	again, err := resource.ParseAs[*resource.Material](out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second, err := resource.Encode(again); err != nil || !bytes.Equal(out, second) {
+		t.Fatalf("encode is not stable (%v):\n%s\n---\n%s", err, out, second)
+	}
+}
+
+func TestShaderTextureRefusesInvalidForms(t *testing.T) {
+	for _, tc := range []struct{ name, texture string }{
+		{"unknown color space", "{path: textures/a.png, colorSpace: rec2020}"},
+		{"unknown key", "{path: textures/a.png, srgb: true}"},
+		{"missing path", "{colorSpace: srgb}"},
+		{"duplicate key", "{path: textures/a.png, path: textures/b.png}"},
+		{"sequence", "[textures/a.png]"},
+		{"path outside the project", "{path: ../a.png, colorSpace: srgb}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte("type: material\nversion: 1\nshader: shaders/water.wgsl\nparams:\n  texture:\n    albedo: " + tc.texture + "\n")
+			if _, err := resource.Parse(data); err == nil {
+				t.Fatalf("Parse accepted params.texture.albedo: %s", tc.texture)
+			}
+		})
+	}
+}

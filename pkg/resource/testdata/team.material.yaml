@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/resource.v1.json
+type: material
+version: 1
+uid: mat0000000012
+name: Team colors
+shader: shaders/team.wgsl
+params:
+  color:
+    team: '#d03030'
+  texture:
+    albedo:
+      path: textures/knight.png
+      colorSpace: srgb
+    mask: textures/knight_mask.png

@@ -155,8 +155,8 @@ func collectMaterialDeps(data []byte, add func(string)) {
 		add(mat.TintMask.Texture)
 	}
 	for _, tex := range mat.Params.Textures {
-		if tex != "" {
-			add(tex)
+		if tex.Path != "" {
+			add(tex.Path)
 		}
 	}
 }

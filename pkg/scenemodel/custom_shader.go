@@ -38,6 +38,8 @@ type ShaderParam struct {
 	Color core.Color
 	// Texture is the resolved image or KTX2 texture when Kind is render3d.ParamTexture.
 	Texture *Texture
+	// SRGB decodes Texture's sRGB-encoded color to linear light when the shader samples it (params.texture colorSpace: srgb); otherwise the shader samples the stored values.
+	SRGB bool
 }
 
 // CustomShader holds the custom shader source, language and typed parameters of a Material that names a .wgsl or .kage shader file. Its face culling and depth state come from the Material's DoubleSided, CullFront, DepthWrite and NoDepthTest, as for built-in materials.
@@ -240,7 +242,7 @@ func buildCustomShaderParams(p resource.ShaderParams, loadTex func(texPath strin
 		if err := claim("texture", name); err != nil {
 			return nil, err
 		}
-		texPath := p.Textures[name]
+		texPath := p.Textures[name].Path
 		var precision render3d.TexturePrecision
 		switch v := p.TexturePrecision[name]; v {
 		case "":
@@ -259,6 +261,7 @@ func buildCustomShaderParams(p resource.ShaderParams, loadTex func(texPath strin
 			Name:    name,
 			Kind:    render3d.ParamTexture,
 			Texture: tex,
+			SRGB:    p.Textures[name].ColorSpace == resource.TextureColorSpaceSRGB,
 		})
 	}
 	return out, nil
@@ -295,6 +298,20 @@ func (b *builder) customShaderFromFile(rm *resource.Material, m *Material, opts 
 	}
 	m.Shader = cs
 	desc := customShaderDescFromMaterial(cs.Path, m, &compileCheckBindGroupLayout, &compileCheckBindGroupLayout, gpu.FrontCCW, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1, false)
+	if customShaderUsesScene(cs) {
+		// A shader that calls the scene include is checked with the include for both kinds of clustered light bindings and, when it calls scene_decals, with the decals a renderer with lit decals gives it, so a name that clashes with the include's declarations fails here rather than in NewRenderer.
+		for _, v := range []struct{ fallback, litDecals bool }{{false, false}, {true, false}, {false, true}} {
+			if v.litDecals && !customShaderCallsSceneDecals(cs) {
+				continue
+			}
+			check := desc
+			withCustomScene(&check, cs, &compileCheckBindGroupLayout, v.fallback, v.litDecals)
+			if err := render3d.CompileCheckDesc(check); err != nil {
+				return fmt.Errorf("shader %q: %w", rm.Shader, err)
+			}
+		}
+		return nil
+	}
 	// A shader that calls scene_decals is checked as it compiles without lit decals and, for the shader alone, as it compiles with them, so a name that clashes with the decal declarations fails here rather than in NewRenderer.
 	stub, lit := desc, desc
 	lines := withCustomSceneDecals(&stub, cs, nil)
@@ -487,6 +504,10 @@ func customShaderKeyHash(m *Material) [32]byte {
 			} else {
 				h.Write([]byte{2})
 				writeU64(uint64(reflect.ValueOf(p.Texture).Pointer()))
+			}
+			// Written only when set, so materials without an sRGB texture keep the hash they had before ShaderParam.SRGB.
+			if p.SRGB {
+				h.Write([]byte{3})
 			}
 		}
 	}

@@ -493,8 +493,8 @@ func collectMaterialImageDeps(mat *resource.Material, add func(kind, p string)) 
 		add(DependencyImage, mat.Toon.FaceShadow.Texture)
 	}
 	for _, tex := range mat.Params.Textures {
-		if tex != "" {
-			add(DependencyImage, tex)
+		if tex.Path != "" {
+			add(DependencyImage, tex.Path)
 		}
 	}
 }

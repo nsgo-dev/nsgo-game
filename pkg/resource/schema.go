@@ -137,7 +137,22 @@ func kindArm(kind Kind, typ reflect.Type, opts jsonschema.Options) (*jsonschema.
 		return nil, fmt.Errorf("resource: %s schema has no version property", kind)
 	}
 	sub.Required = appendRequired(sub.Required, "type", "version")
+	shaderTextureForms(sub.Definitions)
 	return sub, nil
+}
+
+// shaderTextureForms lets a params.texture value be the image path alone, as ShaderTexture.UnmarshalYAML reads it, besides the path/colorSpace mapping Reflect describes.
+func shaderTextureForms(defs map[string]*jsonschema.Schema) {
+	def := defs["ShaderTexture"]
+	if def == nil {
+		return
+	}
+	mapping := *def
+	mapping.Description = ""
+	*def = jsonschema.Schema{
+		Description: def.Description,
+		OneOf:       []*jsonschema.Schema{{Types: []jsonschema.Type{jsonschema.TypeString}}, &mapping},
+	}
 }
 
 // appendRequired returns required with each name that is not already in it.

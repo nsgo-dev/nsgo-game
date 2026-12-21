@@ -332,7 +332,19 @@ pass.End()
 
 对于未自行声明 `@group(1)` 绑定的 `.wgsl` 着色器，`render3d` 会自动在前面生成 `MaterialParams` 与纹理/采样器声明；若 `.wgsl` 源码显式声明了 `@group(1)`，则会被识别为手动绑定（`CustomShader.ManualBindings = true`），源码中的声明顺序应与上述参数顺序一致。
 
-`Renderer` 通过 `render3d.NewCustomMaterial`（经过渲染器的 `PipelineCache`）为每个不同的着色器材质编译管线，将渲染器的相机布局作为 `@group(0)`（`CameraLayout`）、逐绘制布局作为 `@group(2)`（`DrawLayout`，即 `render3d.PBRDrawGroup`）传入，因此 Kage `Surface` 着色器会收到世界空间的 `worldPos` 与 `normal`，WGSL 着色器也可以在 `@group(2) @binding(0)` 声明 `PBRDrawUniform`。渲染状态将 `doubleSided` / `cull` 映射到 `Cull`，将 `opacity < 1` 或 `alpha.mode: blend` 映射到透明混合（`gpu.BlendAlpha()` 且关闭深度写入），将 `blend: lighter`、`multiply` 或 `screen` 映射到对应混合模式的状态（`gpu.BlendAdditive()`、`gpu.BlendMultiply()` 或滤色，且关闭深度写入），将 `depth.write` / `depth.test` 映射到深度状态，并匹配渲染器的颜色格式（包括 `LinearOutput`）、深度格式与 `SampleCount`。使用自定义材质的部件仍会参与现有的阴影深度通道。场景光源、曝光与色调映射不会作用于自定义着色器的输出：着色器返回的颜色会原样写入渲染目标。例外是设置了 `environment.glow` 的场景：它的受光照部件绘制到渲染器的线性 HDR 目标中，因此在 `ShadingLit` 下自定义着色器的输出会像其他受光照部件一样经过泛光、曝光与色调映射。`ShadingUnlit` 用各自的着色器把自定义部件绘制到调用方的目标（当它与受光照目标不同时，例如泛光场景，会为它编译一个变体），`ShadingDepth`、`ShadingNormal` 与 `ShadingObjectID` 则像内置部件一样绘制它们，写入深度、法线或 `ObjectIDColor`，而不是着色器的颜色。屏幕空间反射不作用于自定义部件。
+`Renderer` 通过 `render3d.NewCustomMaterial`（经过渲染器的 `PipelineCache`）为每个不同的着色器材质编译管线，将渲染器的相机布局作为 `@group(0)`（`CameraLayout`）、逐绘制布局作为 `@group(2)`（`DrawLayout`，即 `render3d.PBRDrawGroup`）传入，因此 Kage `Surface` 着色器会收到世界空间的 `worldPos` 与 `normal`，WGSL 着色器也可以在 `@group(2) @binding(0)` 声明 `PBRDrawUniform`。渲染状态将 `doubleSided` / `cull` 映射到 `Cull`，将 `opacity < 1` 或 `alpha.mode: blend` 映射到透明混合（`gpu.BlendAlpha()` 且关闭深度写入），将 `blend: lighter`、`multiply` 或 `screen` 映射到对应混合模式的状态（`gpu.BlendAdditive()`、`gpu.BlendMultiply()` 或滤色，且关闭深度写入），将 `depth.write` / `depth.test` 映射到深度状态，并匹配渲染器的颜色格式（包括 `LinearOutput`）、深度格式与 `SampleCount`。使用自定义材质的部件仍会参与现有的阴影深度通道。除非着色器调用了场景引入函数（见下文），场景光源、曝光与色调映射不会作用于自定义着色器的输出：着色器返回的颜色会原样写入渲染目标。例外是设置了 `environment.glow` 的场景：它的受光照部件绘制到渲染器的线性 HDR 目标中，因此在 `ShadingLit` 下自定义着色器的输出会像其他受光照部件一样经过泛光、曝光与色调映射。`ShadingUnlit` 用各自的着色器把自定义部件绘制到调用方的目标（当它与受光照目标不同时，例如泛光场景，会为它编译一个变体），`ShadingDepth`、`ShadingNormal` 与 `ShadingObjectID` 则像内置部件一样绘制它们，写入深度、法线或 `ObjectIDColor`，而不是着色器的颜色。屏幕空间反射不作用于自定义部件。
+
+`.wgsl` 着色器在片元阶段调用场景引入函数，即可用场景光照自身。`scene_light_pbr(world_pos, n, base_rgb, metallic, roughness, frag_coord, visibility)` 返回内置 PBR 材质在相同输入下的颜色，包括场景光源及其阴影、环境光与天空光、探针光照、SSAO 与雾，其中 `frag_coord` 是片元的 `@builtin(position)`，`visibility` 是其 `PBRDrawUniform` 字段；`scene_lighting` 参数相同但不加雾，雾由 `scene_fog(rgb, world_pos)` 添加，因此可以在两者之间加入自发光。`scene_output(rgb)` 像内置部件那样把线性颜色写入当前目标：`ShadingLit` 下在 8 位目标上做曝光、色调映射与 sRGB 编码，在写入时自行编码的 sRGB 目标上不编码，在 `LinearOutput` 或 `environment.glow` 下保持线性且不做映射，由其后处理通道映射；`ShadingUnlit` 下只做 sRGB 编码，此时 `scene_lighting` 与 `scene_fog` 原样返回颜色。`scene_output_linear()` 告诉自行编码的着色器目标是否需要线性颜色，`scene_srgb_to_linear` 用于解码 `params.color`，它以 sRGB 分量传入着色器：
+
+```wgsl
+let base = scene_srgb_to_linear(material.tint.rgb);
+let rgb = scene_light_pbr(in.world_pos, n, base, material.metallic, material.roughness, in.clip, pbr_draw.visibility);
+return scene_output(rgb);
+```
+
+`scenemodel` 只在调用了这些函数之一的 WGSL 源码中声明这段引入代码（裁剪到着色器用到的函数），并为它在 `@group(3)` 绑定内置受光照部件所用的场景绑定组。这样的着色器只能在片元阶段读取场景，使用 `render3d` 的相机块，因此不能自行声明 group 0 或 group 3，也不能复用引入代码声明的名称：`render3d` 的光源、分簇光源、雾、阴影、探针与色调映射声明，以及以 `scene_` 开头的名称，`Build` 的编译检查会拒绝冲突。它的 `scene_decals` 与 `scene_decals_draw` 从同一组读取贴花。Kage 着色器没有对应功能。
+
+`params.texture` 的值是图片路径，或 `{path, colorSpace}` 映射：`colorSpace: srgb` 会把图片解码到线性光再采样，与内置基础色贴图相同；不设置或设为 `linear` 时着色器采样存储的原值，适用于遮罩等数据。
 
 `.wgsl` 着色器在自身光照之前调用 `scene_decals_draw`，传入世界位置、世界法线、线性基础色及其 `PBRDrawUniform` 的 `visibility` 字段，再用返回的颜色和法线计算光照，即可接受场景的受光贴花；`scene_decals(world_pos, n, fade_n, rgb, layer, owner)` 另取一个几何法线用于角度淡出。此后贴花随着色器自身的光照而明暗、落入阴影，覆盖层不再在这些部件上绘制它们：
 

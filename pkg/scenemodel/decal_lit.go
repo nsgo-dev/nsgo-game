@@ -42,10 +42,10 @@ const (
 )
 
 // sceneDecalsWGSL declares the decal atlas in the scene bind group and the decal functions, sampling with ssao_samp, which filters linearly and clamps.
-var sceneDecalsWGSL = fmt.Sprintf("@group(%d) @binding(%d) var scene_decal_atlas: texture_2d<f32>;\n\n", render3d.LightGroup, sceneDecalAtlasBinding) + sceneDecalFuncsWGSL("ssao_samp")
+var sceneDecalsWGSL = fmt.Sprintf("@group(%d) @binding(%d) var scene_decal_atlas: texture_2d<f32>;\n\n", render3d.LightGroup, sceneDecalAtlasBinding) + sceneDecalFuncsWGSL("ssao_samp", "scene_env.decal_count.x")
 
-// sceneDecalFuncsWGSL returns scene_decals, which blends every decal whose box holds world_pos into the base color rgb and the shading normal n, in document order, and its helpers, which sample scene_decal_atlas with sampler. fade_n is the geometric normal the angle fade compares with the projection axis; layer and owner are the receiver's render layer and decal owner tag (the bits of visibility.y from decalOwnerShift), so a decal skips receivers outside its layer mask and the object that declares it. It samples at mip level 0 since it runs in non-uniform control flow, and clamps each lookup to its texture's rectangle.
-func sceneDecalFuncsWGSL(sampler string) string {
+// sceneDecalFuncsWGSL returns scene_decals, which blends every decal whose box holds world_pos into the base color rgb and the shading normal n, in document order, and its helpers, which sample scene_decal_atlas with sampler. count is the u32 expression of how many of the environment's decals it reads, scene_env.decal_count.x for all of them. fade_n is the geometric normal the angle fade compares with the projection axis; layer and owner are the receiver's render layer and decal owner tag (the bits of visibility.y from decalOwnerShift), so a decal skips receivers outside its layer mask and the object that declares it. It samples at mip level 0 since it runs in non-uniform control flow, and clamps each lookup to its texture's rectangle.
+func sceneDecalFuncsWGSL(sampler, count string) string {
 	return fmt.Sprintf(`fn scene_decal_fetch(rect: vec4<f32>, uv: vec2<f32>, half_texel: vec2<f32>) -> vec4<f32> {
 	return textureSampleLevel(scene_decal_atlas, %s, rect.xy + clamp(uv * rect.zw, half_texel, rect.zw - half_texel), 0.0);
 }
@@ -65,7 +65,7 @@ fn scene_decals(world_pos: vec3<f32>, n: vec3<f32>, fade_n: vec3<f32>, rgb: vec3
 	s.n = n;
 	let half_texel = vec2<f32>(0.5) / vec2<f32>(textureDimensions(scene_decal_atlas));
 	let face = normalize(fade_n);
-	let count = min(scene_env.decal_count.x, %du);
+	let count = min(%s, %du);
 	for (var i = 0u; i < count; i = i + 1u) {
 		let d = scene_env.decals[i];
 		if ((d.mask.x & layer) == 0u || d.mask.y == owner) {
@@ -99,7 +99,7 @@ fn scene_decals(world_pos: vec3<f32>, n: vec3<f32>, fade_n: vec3<f32>, rgb: vec3
 	return s;
 }
 
-`, sampler, maxSceneDecals)
+`, sampler, count, maxSceneDecals)
 }
 
 // sceneDecalTypesWGSL declares a decal as scene_decals reads it from SceneEnvUniform, before that struct, since NSGo's WGSL needs a type declared before its use.
@@ -352,7 +352,7 @@ func blitDecalTexture(dst *image.NRGBA, r image.Rectangle, s *image.NRGBA) {
 func (r *Renderer) litDecalReceiver(pr *partRecord) bool {
 	m := &pr.part.Material
 	if m.Shader != nil {
-		return int(pr.matSlot) < len(r.materials) && r.materials[pr.matSlot] != nil && r.materials[pr.matSlot].customDesc.ExtraLayout != nil
+		return int(pr.matSlot) < len(r.materials) && r.materials[pr.matSlot] != nil && r.materials[pr.matSlot].customDecals
 	}
 	return !m.Unlit
 }
@@ -506,7 +506,7 @@ func withSceneDecalsLightmapWGSL(src string) (string, error) {
 	}
 	call := "\tlet sd = scene_decals(in.world_pos, n, geom_n, base_color.rgb, scene_decal_draw.visibility.x, (scene_decal_draw.visibility.y & 0x7fffffffu) >> " + decalOwnerShiftWGSL + ");\n\tn = sd.n;\n"
 	stages++
-	return src[:stages] + sceneDecalTypesWGSL + lightmapDecalBindingsWGSL + sceneDecalFuncsWGSL("scene_decal_samp") + src[stages:i] + call + strings.ReplaceAll(rest, "base_color.rgb", "sd.rgb"), nil
+	return src[:stages] + sceneDecalTypesWGSL + lightmapDecalBindingsWGSL + sceneDecalFuncsWGSL("scene_decal_samp", "scene_env.decal_count.x") + src[stages:i] + call + strings.ReplaceAll(rest, "base_color.rgb", "sd.rgb"), nil
 }
 
 // ensureLightmapDecalLayout creates, on a renderer with lit decals, the render3d.PBRLightmapGroup layout of the lit decal lightmap pipelines: render3d.PBRLightmapBindGroupLayout's entries followed by the decal bindings.
@@ -679,7 +679,7 @@ var customSceneDecalsWGSL = sceneDecalTypesWGSL + sceneDecalEnvUniformWGSL + fmt
 
 `, customDecalGroup, customDecalEnvBinding,
 	customDecalGroup, customDecalAtlasBinding,
-	customDecalGroup, customDecalSamplerBinding) + sceneDecalFuncsWGSL("scene_decal_samp") + sceneDecalsDrawWGSL
+	customDecalGroup, customDecalSamplerBinding) + sceneDecalFuncsWGSL("scene_decal_samp", "scene_env.decal_count.x") + sceneDecalsDrawWGSL
 
 // customSceneDecalsStubWGSL declares the decal types, scene_decals and scene_decals_draw for a custom shader without lit decals: both return rgb and n unchanged.
 var customSceneDecalsStubWGSL = sceneDecalTypesWGSL + `fn scene_decals(world_pos: vec3<f32>, n: vec3<f32>, fade_n: vec3<f32>, rgb: vec3<f32>, layer: u32, owner: u32) -> SceneDecalSurface {
@@ -774,8 +774,12 @@ func (r *Renderer) customDecalLayoutFor(cs *CustomShader) (*gpu.BindGroupLayout,
 	return layout, nil
 }
 
-// bindCustomDecals binds, before a custom material of sm draws, the decals at customDecalGroup when sm's shader takes them: the scene's in ShadingLit, where the shaders apply them, and none in the other shadings, where the overlay draws them.
-func (r *Renderer) bindCustomDecals(pass *gpu.RenderPass, sm *sharedMaterial) {
+// bindCustomExtraGroup binds, before a custom material of sm draws, its group 3: the scene bind group at customSceneGroup when sm's shader calls the scene include, which skips the decals outside ShadingLit itself; otherwise the decals at customDecalGroup when sm's shader takes them, the scene's in ShadingLit, where the shaders apply them, and none in the other shadings, where the overlay draws them.
+func (r *Renderer) bindCustomExtraGroup(pass *gpu.RenderPass, sm *sharedMaterial) {
+	if sm.customScene {
+		pass.SetBindGroup(customSceneGroup, r.sceneGroup)
+		return
+	}
 	if sm.customDesc.ExtraLayout == nil || r.customDecalGroup == nil {
 		return
 	}

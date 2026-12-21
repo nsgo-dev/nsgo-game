@@ -330,11 +330,13 @@ type sharedMaterial struct {
 	thickness sharedMaterialMap
 	// outlineMap is the outline width map (OutlineWidthSource.Texture) and its sampler, nil when using r.white and r.defaultSampler.
 	outlineMap sharedMaterialMap
-	// custom is the render3d.CustomMaterial of a custom shader material, built for the lit shading target; customMirrored its front-face-flipped twin for mirrored transforms (created on first use); customTargets the variants for a shading whose color target differs from the lit one (ShadingUnlit on a bloom-enabled renderer, created on first use); customDesc the description all of them are built from, customTex the parameter textures they bind and customPending how many of those are still uploading. A custom material also has a group of default textures so that the auxiliary shadings can draw its parts with their built-in pipelines.
+	// custom is the render3d.CustomMaterial of a custom shader material, built for the lit shading target; customMirrored its front-face-flipped twin for mirrored transforms (created on first use); customTargets the variants for a shading whose color target differs from the lit one (ShadingUnlit on a bloom-enabled renderer, created on first use); customDesc the description all of them are built from, customScene whether its shader calls the scene include and so binds the scene bind group at customSceneGroup, customDecals whether it applies the scene's lit decals itself in ShadingLit, customTex the parameter textures they bind and customPending how many of those are still uploading. A custom material also has a group of default textures so that the auxiliary shadings can draw its parts with their built-in pipelines.
 	custom         *render3d.CustomMaterial
 	customMirrored *render3d.CustomMaterial
 	customTargets  map[customTargetKey]*render3d.CustomMaterial
 	customDesc     render3d.CustomShaderDesc
+	customScene    bool
+	customDecals   bool
 	customTex      []customTexBinding
 	customPending  int
 	refs           int
@@ -2410,11 +2412,15 @@ func (r *Renderer) acquireCustomMaterial(obj string, key materialResKey, mat *Ma
 		label = r.label + ".custom." + cs.Path
 	}
 	desc := customShaderDescFromMaterial(label, mat, r.frame.Layout(), r.drawLayout, gpu.FrontCCW, colorFmt, depthFmt, r.sampleCountFor(ShadingLit), r.opts.Retained)
-	decalLayout, err := r.customDecalLayoutFor(cs)
-	if err != nil {
-		return 0, false, fmt.Errorf("scenemodel: object %q custom material %q: %w", obj, cs.Path, err)
+	usesScene := withCustomScene(&desc, cs, r.sceneLayout, r.clustered != nil && r.clustered.IsFallback(), r.litDecals)
+	decalLines := 0
+	if !usesScene {
+		decalLayout, err := r.customDecalLayoutFor(cs)
+		if err != nil {
+			return 0, false, fmt.Errorf("scenemodel: object %q custom material %q: %w", obj, cs.Path, err)
+		}
+		decalLines = withCustomSceneDecals(&desc, cs, decalLayout)
 	}
-	decalLines := withCustomSceneDecals(&desc, cs, decalLayout)
 	cm, err := render3d.NewCustomMaterial(nil, r.dev, desc)
 	if err = customSceneDecalsErr(err, decalLines); err != nil {
 		return 0, false, fmt.Errorf("scenemodel: object %q custom material %q: %w", obj, cs.Path, err)
@@ -2453,7 +2459,7 @@ func (r *Renderer) acquireCustomMaterial(obj string, key materialResKey, mat *Ma
 		if err != nil {
 			return rollback(fmt.Errorf("scenemodel: object %q shader texture %s sampler: %w", obj, p.Name, err))
 		}
-		st, err := r.acquireTexture(obj, p.Texture, false, 0, allowAsync)
+		st, err := r.acquireTexture(obj, p.Texture, p.SRGB, 0, allowAsync)
 		if err != nil {
 			r.releaseSampler(ss)
 			return rollback(err)
@@ -2485,6 +2491,8 @@ func (r *Renderer) acquireCustomMaterial(obj string, key materialResKey, mat *Ma
 		group:         group,
 		custom:        cm,
 		customDesc:    desc,
+		customScene:   usesScene,
+		customDecals:  r.litDecals && customShaderCallsSceneDecals(cs),
 		customTex:     bindings,
 		customPending: pendingCount,
 		refs:          1,
