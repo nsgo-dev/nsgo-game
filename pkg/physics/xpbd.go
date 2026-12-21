@@ -1540,6 +1540,47 @@ func collideParticleRigidBody2D(x, y, r float64, rb *RigidBody) (nx, ny, depth f
 			return m.nx, m.ny, d, true
 		}
 		return 0, 0, 0, false
+	case ShapeCompound:
+		if rb.Sensor {
+			return 0, 0, 0, false
+		}
+		children, px, py, ang, ok := rb.rigidCompoundChildren()
+		if !ok {
+			return 0, 0, 0, false
+		}
+		p := pointHull(x, y, r)
+		var best hullManifold
+		bestDepth := 0.0
+		for i := range children {
+			c := children[i]
+			if c.Sensor || c.Shape.Empty() {
+				continue
+			}
+			if c.Shape.Kind == ShapeChain {
+				wx, wy, wa := composeChildPose(px, py, ang, float64(c.OffsetX), float64(c.OffsetY), float64(c.Angle))
+				ch := c.Shape.transformed(wx, wy, wa).Chain
+				var buf [4]hullManifold
+				for _, cm := range chainManifolds(ch, &p, buf[:0], 0) {
+					if d := cm.maxDepth(); d > bestDepth {
+						best, bestDepth = cm, d
+					}
+				}
+				continue
+			}
+			h, valid := childHullAt(c, px, py, ang)
+			if !valid {
+				continue
+			}
+			if m := collideHulls(&h, &p); m.count > 0 {
+				if d := m.maxDepth(); d > bestDepth {
+					best, bestDepth = m, d
+				}
+			}
+		}
+		if bestDepth > 0 {
+			return best.nx, best.ny, bestDepth, true
+		}
+		return 0, 0, 0, false
 	}
 	return 0, 0, 0, false
 }

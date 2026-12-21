@@ -139,9 +139,9 @@ func NewStaticRigidBody(s Shape) *RigidBody {
 	return NewRigidBody(s, 0)
 }
 
-// hasFreeShape reports whether s is a kind the body stores in local space and rotates: a Polygon, Capsule, Segment or Chain.
+// hasFreeShape reports whether s is a kind the body stores in local space and rotates: a Polygon, Capsule, Segment, Chain or Compound.
 func hasFreeShape(k ShapeKind) bool {
-	return k == ShapePolygon || k == ShapeCapsule || k == ShapeSegment || k == ShapeChain
+	return k == ShapePolygon || k == ShapeCapsule || k == ShapeSegment || k == ShapeChain || k == ShapeCompound
 }
 
 // ensureLocal re-derives the local shape when Shape was assigned since the last synchronization.
@@ -153,7 +153,7 @@ func (b *RigidBody) ensureLocal() {
 	if b.hasLocal && b.Shape == b.synced {
 		return
 	}
-	if (b.Shape.Kind == ShapePolygon || b.Shape.Kind == ShapeCapsule) && !b.Shape.Empty() {
+	if (b.Shape.Kind == ShapePolygon || b.Shape.Kind == ShapeCapsule || (b.Shape.Kind == ShapeCompound && compoundHasSolidMass(b.Shape))) && !b.Shape.Empty() {
 		// The solver rotates the body about (X, Y) with an inertia taken about the shape's centroid, so the two must coincide.
 		b.X, b.Y = b.Shape.Centroid()
 		if b.Inertia == b.derivedInertia {
@@ -396,6 +396,17 @@ func (b *RigidBody) prepareMass() {
 		b.torque = 0
 		return
 	}
+	if b.InvMass == 0 && b.Mass == 0 && b.Shape.Kind == ShapeCompound && b.Shape.Compound != nil {
+		if props := ComputeCompoundMassProperties(b.Shape.Compound.Children, 0); props.Mass > 0 {
+			b.Mass = props.Mass
+			b.InvMass = 1 / b.Mass
+			if b.Inertia == 0 && props.Inertia > 0 {
+				b.Inertia = props.Inertia
+				b.InvInertia = 1 / b.Inertia
+				b.derivedInertia = b.Inertia
+			}
+		}
+	}
 	if b.InvMass == 0 && b.Mass > 0 {
 		b.InvMass = 1 / b.Mass
 	}
@@ -458,6 +469,33 @@ func (b *RigidBody) worldAABB() (minX, minY, maxX, maxY float64) {
 		ex := float64(hw*c) + float64(hh*s)
 		ey := float64(hw*s) + float64(hh*c)
 		return cx - ex, cy - ey, cx + ex, cy + ey
+	case ShapeCompound:
+		children, px, py, ang, ok := b.rigidCompoundChildren()
+		if !ok || len(children) == 0 {
+			return cx, cy, cx, cy
+		}
+		hasAny := false
+		minX, minY = math.Inf(1), math.Inf(1)
+		maxX, maxY = math.Inf(-1), math.Inf(-1)
+		for i := range children {
+			cMinX, cMinY, cMaxX, cMaxY, valid := childBoundsAt(children[i], px, py, ang)
+			if !valid {
+				continue
+			}
+			if !hasAny {
+				minX, minY, maxX, maxY = cMinX, cMinY, cMaxX, cMaxY
+				hasAny = true
+			} else {
+				minX = min(minX, cMinX)
+				minY = min(minY, cMinY)
+				maxX = max(maxX, cMaxX)
+				maxY = max(maxY, cMaxY)
+			}
+		}
+		if !hasAny {
+			return cx, cy, cx, cy
+		}
+		return minX, minY, maxX, maxY
 	default:
 		if !b.hasLocal {
 			return cx, cy, cx, cy
@@ -694,12 +732,22 @@ type rigidContactPoint struct {
 
 type rigidManifold struct {
 	a, b *RigidBody
-	// sub numbers the manifolds of one pair: the chain segment index against a Chain, 0 otherwise.
-	sub         int
-	nx, ny      float64 // unit normal pointing from A toward B
-	friction    float64
-	restitution float64
-	// Per-tile material overrides and surface velocity flag.
+	// sub numbers the manifolds of one pair: the chain segment index against a Chain, tile cell for Tiles, 0 otherwise.
+	sub int
+	// childA and childB identify the compound child indices on a and b (0 for non-compound bodies).
+	childA, childB int
+	nx, ny         float64 // unit normal pointing from A toward B
+	friction       float64
+	restitution    float64
+	// Per-fixture and per-tile material overrides and surface velocity flag.
+	hasFrictionA       bool
+	frictionA          float64
+	hasRestitutionA    bool
+	restitutionA       float64
+	hasFrictionB       bool
+	frictionB          float64
+	hasRestitutionB    bool
+	restitutionB       float64
 	hasTileFriction    bool
 	tileFriction       float64
 	hasTileRestitution bool
@@ -1295,16 +1343,28 @@ func prepareManifold(m *rigidManifold, h, subH float64) {
 	m.cacheRevA = ^uint32(0)
 	m.cacheRevB = ^uint32(0)
 	a, b := m.a, m.b
+	aFriction := float64(a.Friction)
+	if m.hasFrictionA {
+		aFriction = m.frictionA
+	}
 	bFriction := float64(b.Friction)
 	if m.hasTileFriction {
 		bFriction = m.tileFriction
+	} else if m.hasFrictionB {
+		bFriction = m.frictionB
+	}
+	aRestitution := float64(a.Restitution)
+	if m.hasRestitutionA {
+		aRestitution = m.restitutionA
 	}
 	bRestitution := float64(b.Restitution)
 	if m.hasTileRestitution {
 		bRestitution = m.tileRestitution
+	} else if m.hasRestitutionB {
+		bRestitution = m.restitutionB
 	}
-	m.friction = math.Sqrt(max(0, float64(a.Friction)) * max(0, bFriction))
-	m.restitution = max(0, max(float64(a.Restitution), bRestitution))
+	m.friction = math.Sqrt(max(0, aFriction) * max(0, bFriction))
+	m.restitution = max(0, max(aRestitution, bRestitution))
 	if subH > 0 {
 		hertz := contactSubstepHertzFraction / subH
 		m.biasRate, m.massScale, m.impulseScale = makeContactSoftness(hertz, contactDampingRatio, subH)
@@ -2280,9 +2340,12 @@ func applyManifoldRestitution(m *rigidManifold, deltas []rigidBodyDelta, restitu
 	}
 }
 
-// collideRigidPair appends the contact manifolds of a and b to out, with normals pointing from a toward b: one for convex shapes, and one per touching segment against a Chain.
+// collideRigidPair appends the contact manifolds of a and b to out, with normals pointing from a toward b: one for convex shapes, one per touching segment against a Chain, and one per touching solid child pair for a Compound.
 func collideRigidPair(a, b *RigidBody, out []rigidManifold) []rigidManifold {
 	ak, bk := a.Shape.Kind, b.Shape.Kind
+	if ak == ShapeCompound || bk == ShapeCompound {
+		return collideRigidCompoundPair(a, b, out)
+	}
 	if (ak == ShapeBox || ak == ShapeCircle) && (bk == ShapeBox || bk == ShapeCircle) {
 		if m, hit := collideRigidBodies(a, b); hit {
 			out = append(out, m)

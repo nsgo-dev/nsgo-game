@@ -89,17 +89,20 @@ const (
 	ShapeSegment
 	// ShapeChain holds a Chain.
 	ShapeChain
+	// ShapeCompound holds a Compound of child fixtures.
+	ShapeCompound
 )
 
-// Shape holds one of Box, Circle, Polygon, Capsule, Segment or Chain, selected by Kind, so bodies, triggers and queries handle every shape uniformly. Shapes are comparable with ==; a chain compares by its pointer.
+// Shape holds one of Box, Circle, Polygon, Capsule, Segment, Chain or Compound, selected by Kind, so bodies, triggers and queries handle every shape uniformly. Shapes are comparable with ==; a chain or compound compares by its pointer.
 type Shape struct {
-	Kind    ShapeKind
-	Box     Box
-	Circle  Circle
-	Polygon Polygon
-	Capsule Capsule
-	Segment Segment
-	Chain   *Chain
+	Kind     ShapeKind
+	Box      Box
+	Circle   Circle
+	Polygon  Polygon
+	Capsule  Capsule
+	Segment  Segment
+	Chain    *Chain
+	Compound *Compound
 }
 
 // BoxShape returns a Shape wrapping b.
@@ -123,6 +126,8 @@ func (s Shape) Empty() bool {
 		return s.Segment.Empty()
 	case ShapeChain:
 		return s.Chain.Empty()
+	case ShapeCompound:
+		return s.Compound.Empty()
 	default:
 		return true
 	}
@@ -146,6 +151,8 @@ func (s Shape) Bounds() Box {
 		return s.Segment.Bounds()
 	case ShapeChain:
 		return s.Chain.Bounds()
+	case ShapeCompound:
+		return s.Compound.Bounds()
 	default:
 		return Box{}
 	}
@@ -162,12 +169,22 @@ func (s Shape) Contains(x, y float32) bool {
 		return s.Polygon.Contains(x, y)
 	case ShapeCapsule:
 		return s.Capsule.Contains(x, y)
+	case ShapeCompound:
+		if s.Compound == nil {
+			return false
+		}
+		for i := range s.Compound.Children {
+			if s.Compound.Children[i].LocalShape().Contains(x, y) {
+				return true
+			}
+		}
+		return false
 	default:
 		return false
 	}
 }
 
-// Translated returns a copy of s shifted by (dx, dy). A chain is copied into a new Chain.
+// Translated returns a copy of s shifted by (dx, dy). A chain or compound is copied into a new value.
 func (s Shape) Translated(dx, dy float32) Shape {
 	switch s.Kind {
 	case ShapeBox:
@@ -182,6 +199,8 @@ func (s Shape) Translated(dx, dy float32) Shape {
 		s.Segment = s.Segment.Translated(dx, dy)
 	case ShapeChain:
 		s.Chain = s.Chain.Translated(dx, dy)
+	case ShapeCompound:
+		s.Compound = s.Compound.Translated(dx, dy)
 	}
 	return s
 }
@@ -388,6 +407,9 @@ func TestBoxCircle(a Box, b Circle) Contact {
 //
 // Pairs of boxes and circles use TestBoxBox, TestBoxCircle, TestCircleBox and TestCircleCircle. Every pair involving a Polygon, Capsule, Segment or Chain uses the separating axis test on the shapes' cores plus their rounding radii, reporting the contact point between the two surfaces. Segments and chains collide with every shape with area but never with each other; a chain reports its deepest segment contact, using only normals its neighbouring segments allow at interior vertices.
 func TestShapes(a, b Shape) Contact {
+	if a.Kind == ShapeCompound || b.Kind == ShapeCompound {
+		return testCompoundShapes(a, b)
+	}
 	switch a.Kind {
 	case ShapeBox:
 		switch b.Kind {

@@ -699,10 +699,11 @@ func (bp *rigidBroadphase2D) sync(w *RigidWorld) {
 		}
 
 		wantTree := bpTreeActive
-		if (b.Static || b.sleeping) && !b.Sensor {
+		hasSensor := b.hasAnySensor()
+		if (b.Static || b.sleeping) && !hasSensor {
 			wantTree = bpTreeStatic
 		}
-		if b.Sensor {
+		if hasSensor {
 			bp.sensorList = append(bp.sensorList, i)
 		}
 
@@ -1023,7 +1024,7 @@ func (bp *rigidBroadphase2D) collectPairs(w *RigidWorld, dst []uint64) []uint64 
 			continue
 		}
 		a, b := bodies[i], bodies[j]
-		if !rigidPairCandidate(a, b) || !CanCollideRigid(a, b) {
+		if !rigidPairCandidate(a, b) || !bodiesMayCollide(a, b) {
 			continue
 		}
 		pairs = append(pairs, key)
@@ -1045,7 +1046,7 @@ func (bp *rigidBroadphase2D) collectPairs(w *RigidWorld, dst []uint64) []uint64 
 					if lo > hi {
 						lo, hi = hi, lo
 					}
-					if rigidPairCandidate(bodies[lo], bodies[hi]) && CanCollideRigid(bodies[lo], bodies[hi]) {
+					if rigidPairCandidate(bodies[lo], bodies[hi]) && bodiesMayCollide(bodies[lo], bodies[hi]) {
 						pairs = append(pairs, uint64(lo)<<32|uint64(hi))
 					}
 				}
@@ -1056,7 +1057,7 @@ func (bp *rigidBroadphase2D) collectPairs(w *RigidWorld, dst []uint64) []uint64 
 					if lo > hi {
 						lo, hi = hi, lo
 					}
-					if rigidPairCandidate(bodies[lo], bodies[hi]) && CanCollideRigid(bodies[lo], bodies[hi]) {
+					if rigidPairCandidate(bodies[lo], bodies[hi]) && bodiesMayCollide(bodies[lo], bodies[hi]) {
 						pairs = append(pairs, uint64(lo)<<32|uint64(hi))
 					}
 				}
@@ -1087,7 +1088,10 @@ func (bp *rigidBroadphase2D) collectSensorPairs(w *RigidWorld) []uint64 {
 			i, j = j, i
 		}
 		a, b := bodies[i], bodies[j]
-		if a.Sensor == b.Sensor || !CanCollideRigid(a, b) {
+		if (!a.hasAnySensor() || !b.hasAnySolid()) && (!b.hasAnySensor() || !a.hasAnySolid()) {
+			return
+		}
+		if !bodiesMayCollide(a, b) {
 			return
 		}
 		if !aabbOverlapStrict2D(entries[i].tight, entries[j].tight) {
@@ -1117,9 +1121,9 @@ func (bp *rigidBroadphase2D) collectSensorPairs(w *RigidWorld) []uint64 {
 		}
 		for _, wi := range bp.wildList {
 			bw := bodies[wi]
-			if bw.Sensor {
+			if bw.hasAnySensor() {
 				for j, b := range bodies {
-					if j == wi || b == nil || b.Shape.Empty() || b.Sensor || !CanCollideRigid(bw, b) {
+					if j == wi || b == nil || b.Shape.Empty() || !b.hasAnySolid() || !bodiesMayCollide(bw, b) {
 						continue
 					}
 					if !culled(wi, j) {
@@ -1130,9 +1134,10 @@ func (bp *rigidBroadphase2D) collectSensorPairs(w *RigidWorld) []uint64 {
 						pairs = append(pairs, uint64(lo)<<32|uint64(hi))
 					}
 				}
-			} else {
+			}
+			if bw.hasAnySolid() {
 				for _, si := range bp.sensorList {
-					if si == wi || !CanCollideRigid(bw, bodies[si]) {
+					if si == wi || !bodiesMayCollide(bw, bodies[si]) {
 						continue
 					}
 					if !culled(wi, si) {

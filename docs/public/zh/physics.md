@@ -5,7 +5,7 @@ group: 2D 游戏
 order: 49
 ---
 
-`game/physics` 提供 2D 碰撞形状（`Box`、`Circle`、凸多边形 `Polygon`、`Capsule`、`Segment` 与 `Chain`）、精确重叠接触计算、防穿墙瓦片滑动解析 `MoveAndSlide`，以及 `World` 上的确定性空间查询与射线检测。
+`game/physics` 提供 2D 碰撞形状（`Box`、`Circle`、凸多边形 `Polygon`、`Capsule`、`Segment`、`Chain` 与多夹具复合体 `Compound`）、精确重叠接触计算、凹多边形凸分解（`DecomposePolygon`、`ConcavePolygonShape`）、防穿墙瓦片滑动解析 `MoveAndSlide`，以及 `World` 上的确定性空间查询与射线检测。
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/physics"
@@ -40,8 +40,11 @@ if c := physics.TestBoxCircle(playerBox, coin); c.Hit {
 | `Capsule` | `CapsuleShape(Capsule{X1, Y1, X2, Y2, R})` | 线段按半径扫掠而成，适合不应卡在瓦片接缝或台阶边缘的角色 |
 | `Segment` | `SegmentShape(Segment{X1, Y1, X2, Y2})` | 没有厚度的线段，适合边沿和墙 |
 | `Chain` | `ChainShape(points, loop)` | 折线或闭合环，适合静态地形 |
+| `Compound` | `CompoundShape(children...)`、`ConcavePolygonShape(points, radius)` | 由多个局部子形状组合而成的多夹具或凹形碰撞体，支持逐夹具偏移、转角、质量/密度、材质覆盖、碰撞层与 `Sensor` 标记 |
 
-`NewPolygon` 会对任意点求凸包，合并几乎重合的点，去掉共线顶点，并使结果在屏幕上按顺时针环绕；凸包顶点少于 3 个或多于 8 个时返回 `false`。只有在多边形已是凸的且按此方向环绕时，才手写 `Polygon`。
+`NewPolygon` 会对任意点求凸包，合并几乎重合的点，去掉共线顶点，并使结果在屏幕上按顺时针环绕；凸包顶点少于 3 个或多于 8 个时返回 `false`。只有在多边形已是凸的且按此方向环绕时，才手写 `Polygon`。对于凹简单多边形或超过 8 个顶点的多边形，可调用 `DecomposePolygon(points, radius)`（确定性切耳三角剖分与 Hertel-Mehlhorn 凸合并，每块最多 8 个顶点；会拒绝自相交、共线或非有限输入）或 `ConcavePolygonShape(points, radius)` 直接构建 `ShapePolygon` 或 `ShapeCompound`。
+
+`CompoundShape(children...)` 将多个 `CompoundChild` 夹具（嵌套复合体会在 `MaxCompoundDepth` 与 `MaxCompoundChildren` 限制内自动展平）合并为单个 `Shape`。每个子夹具可分别配置 `OffsetX`/`OffsetY`、`Angle`、`Mass` 或 `Density`、`Friction`/`HasFriction`、`Restitution`/`HasRestitution`、`Layer`/`Mask`（零值继承刚体自身的层与掩码）以及 `Sensor`（传感器子夹具在 `RigidWorld` 中触发 `SensorEvent`，但不产生实体碰撞接触，也不贡献质量）。`ComputeCompoundMassProperties(children, defaultDensity)` 按平行轴定理汇总所有实体子夹具的总质量、质心与转动惯量，并排除传感器。
 
 ```go
 ramp, _ := physics.NewPolygon([]core.Point{{X: 0, Y: 200}, {X: 300, Y: 200}, {X: 300, Y: 50}}, 0)
@@ -58,7 +61,7 @@ if c := physics.TestShapes(hero, physics.PolygonShape(ramp)); c.Hit {
 
 `Shape.Area`、`Shape.Centroid` 与 `Shape.MomentOfInertia(mass)` 给出刚体所用的质量属性；圆角多边形按 Box2D 的做法，把顶点向外推出来近似。
 
-`MoveAndSlide` 用物体的包围盒与瓦片求解，因此多边形或胶囊体 `Body` 按其包围盒移动并保持自身形状。`World.MoveAndSlide` 与 `World.MoveAndSlideWith` 则会按物体的真实形状（`Box`、`Circle`、`Polygon` 或 `Capsule`）对物体、瓦片和静态刚体做连续扫掠滑动。`DrawShape` 以 `PolygonColor`、`CapsuleColor` 与 `SegmentColor` 绘制多边形（含圆角）、带中轴的胶囊体、线段与链的轮廓。
+`MoveAndSlide` 用物体的包围盒与瓦片求解，因此多边形、胶囊体或复合体 `Body` 按其包围盒移动并保持自身形状。`World.MoveAndSlide` 与 `World.MoveAndSlideWith` 则会按物体的真实形状（`Box`、`Circle`、`Polygon`、`Capsule` 或 `Compound`）对物体、瓦片和静态刚体做连续扫掠滑动。`DrawShape` 以 `PolygonColor`、`CapsuleColor` 与 `SegmentColor` 绘制多边形（含圆角）、带中轴的胶囊体、线段、链以及复合体的每一个子形状轮廓。
 
 `RigidWorld` 会把高速动态刚体对各种形状的静态刚体（包括线段和链）做扫掠，并把 `RigidBody.Bullet` 刚体额外对动态与运动学刚体做扫掠，因此在一步之内会越过薄表面的刚体会停在表面上（见 [2D 刚体](physics2d-rigid.md)）。非 `Bullet` 的动态刚体之间不做扫掠。
 
@@ -94,7 +97,7 @@ if moveRes.Grounded && actions.JustPressed("jump") {
 
 ## World.MoveAndSlide（物体、形状与瓦片滑动）
 
-`World.MoveAndSlide(body, dt)` 与 `World.MoveAndSlideWith(body, dt, opts)` 按物体的真实形状（`Box`、`Circle`、`Polygon` 或 `Capsule`）对 `World.Bodies` 中的静态与运动学物体（含 `OneWay` 单向物体）、`World.Tiles` 与 `World.TileLayers` 中的实心与单向瓦片，以及 `World.RigidWorld`（或 `MoveOptions.RigidBodies`）中的静态 `RigidBody` 碰撞体做扫掠碰撞，并按 `Layer` 与 `Mask`（以及 `TileGridLayers`/`TileGridCellLayers` 或可选的 `World.TileLayer` / `World.TileMask`）过滤。
+`World.MoveAndSlide(body, dt)` 与 `World.MoveAndSlideWith(body, dt, opts)` 按物体的真实形状（`Box`、`Circle`、`Polygon`、`Capsule` 或 `Compound`）对 `World.Bodies` 中的静态与运动学物体（含 `OneWay` 单向物体）、`World.Tiles` 与 `World.TileLayers` 中的实心与单向瓦片，以及 `World.RigidWorld`（或 `MoveOptions.RigidBodies`）中的静态 `RigidBody` 碰撞体做扫掠碰撞，并按 `Layer` 与 `Mask`（以及 `TileGridLayers`/`TileGridCellLayers` 或可选的 `World.TileLayer` / `World.TileMask`）过滤。
 
 每次碰撞都会将剩余位移与速度沿接触法线投影滑动，最多迭代 `MaxSlides` 次（默认 `DefaultMaxSlides` = 4），支持任意非轴对齐法线（例如斜墙、凸多边形、线段与链）：
 
@@ -250,7 +253,7 @@ rigidWorld.AddTrigger(water)
 
 `World` 与 `RigidWorld` 支持完整的世界状态快照以及跨 CPU 架构（amd64 与 arm64）的比特级确定性：
 
-- **`Save() / Restore(snap) / Checksum()`**：`World.Save()` 返回带版本号的 `WorldSnapshot`（`SnapshotVersion`），完整记录重力、瓦片网格、刚体、触发器以及逐触发器的 enter/stay/exit 追踪状态。`RigidWorld.Save()` 返回 `RigidWorldSnapshot`，记录重力、求解器配置、刚体（含待结算的力/力矩累加器、重力缩放标记、休眠状态与计时，以及求解器为 `Polygon`、`Capsule`、`Segment` 与 `Chain` 形状旋转所用的局部空间几何）、运动学与传感器标记及运动学目标、热启动接触缓存、`*Grid` 类型的 `Tiles` 及其瓦片设置、`ContactEvents` 与 `SensorEvents` 所依据的接触与传感器重叠状态、休眠设置、触发器/区域、关节断裂事件，以及所有内置关节（含绳索/区间模式的 `DistanceJoint`、`SpringJoint`、`RevoluteJoint`、`PrismaticJoint`、`WeldJoint`、`WheelJoint`、`MouseJoint`、`MotorJoint`、`FrictionJoint`、`GearJoint` 与 `PulleyJoint`，及其限位、马达、位置伺服驱动、弹簧、反作用冲量和断裂阈值；详见 [2D 刚体与关节](physics2d-rigid.md)）。
+- **`Save() / Restore(snap) / Checksum()`**：`World.Save()` 返回带版本号的 `WorldSnapshot`（`SnapshotVersion`），完整记录重力、瓦片网格、刚体、触发器以及逐触发器的 enter/stay/exit 追踪状态。`RigidWorld.Save()` 返回 `RigidWorldSnapshot`，记录重力、求解器配置、刚体（含待结算的力/力矩累加器、重力缩放标记、休眠状态与计时，以及求解器为 `Polygon`、`Capsule`、`Segment`、`Chain` 与 `Compound` 形状旋转所用的局部空间几何）、运动学与传感器标记及运动学目标、热启动接触缓存（含复合体子夹具索引）、`*Grid` 类型的 `Tiles` 及其瓦片设置、`ContactEvents` 与 `SensorEvents` 所依据的接触与传感器重叠状态、休眠设置、触发器/区域、关节断裂事件，以及所有内置关节（含绳索/区间模式的 `DistanceJoint`、`SpringJoint`、`RevoluteJoint`、`PrismaticJoint`、`WeldJoint`、`WheelJoint`、`MouseJoint`、`MotorJoint`、`FrictionJoint`、`GearJoint` 与 `PulleyJoint`，及其限位、马达、位置伺服驱动、弹簧、反作用冲量和断裂阈值；详见 [2D 刚体与关节](physics2d-rigid.md)）。
 - **纯文本 JSON 序列化**：`WorldSnapshot` 和 `RigidWorldSnapshot` 可直接使用 `encoding/json` 序列化与反序列化，不使用 `encoding/gob` 或自定义二进制格式。
 - **原地保留指针与回调**：`Restore` 仅按身份匹配当前存活的 `*Body`、`*RigidBody`、`*Trigger` 与 `Joint` 指针——优先使用物体或触发器的非零 `ID`，当 `ID` 为 `0` 时（以及对于关节）使用世界在添加或保存时分配的单调递增内部 ID——绝不按切片索引匹配。在 `Save` 与 `Restore` 之间增删物体、触发器或关节均安全：存活指针会保持各自的状态、`UserData` 与触发器回调（`OnEnter`/`OnStay`/`OnExit`）而不会串用到其他实体，快照中不存在的指针会从世界中移除（分离），而快照中找不到存活指针的条目会分配新实例（`UserData == nil`）。若回滚重新创建了此前被移除的物体或触发器，请为其设置稳定的非零 `ID`（或 `Tag`），并在 `Restore` 后遍历 `World.Bodies` / `RigidWorld.Bodies`（或 `Triggers`）为 `UserData == nil` 的实例重新绑定游戏实体。
 - **跨架构确定性**：所有步进求解器、积分、关节、窄相碰撞与区域计算路径，以及 `SoftWorld` 的 XPBD 步进、`CharacterBody` 移动、`MoveAndSlide` 与瓦片查询，都避免了 arm64 融合乘加（`FMADD`/`FMSUB`）收缩及含 FMA 的标准库超越函数，因此在第 100 步保存、推进到第 200 步、恢复并再次推进到第 200 步时，在 amd64 与 arm64 上都会得到比特完全一致的位置、速度、接触、事件与 `Checksum()` 值。

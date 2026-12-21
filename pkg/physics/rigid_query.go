@@ -33,10 +33,38 @@ func (b *RigidBody) WorldShape() Shape {
 
 // queryMatches reports whether a query with mask and layerMask (already defaulted) sees b.
 func queryMatches(b *RigidBody, mask QueryMask, layerMask LayerMask) bool {
-	if b == nil || b.Shape.Empty() || effectiveLayer(b.Layer)&layerMask == 0 {
+	if b == nil || b.Shape.Empty() {
+		return false
+	}
+	if b.Shape.Kind == ShapeCompound {
+		children, _, _, _, ok := b.rigidCompoundChildren()
+		if !ok {
+			return false
+		}
+		for i := range children {
+			if childMatchesQuery(b, children[i], mask, layerMask) {
+				return true
+			}
+		}
+		return false
+	}
+	if effectiveLayer(b.Layer)&layerMask == 0 {
 		return false
 	}
 	if b.Sensor {
+		return mask&QuerySensors != 0
+	}
+	return mask&QueryBodies != 0
+}
+
+func childMatchesQuery(b *RigidBody, c CompoundChild, mask QueryMask, layerMask LayerMask) bool {
+	if c.Shape.Empty() {
+		return false
+	}
+	if childEffectiveLayer(c.Layer, b.Layer)&layerMask == 0 {
+		return false
+	}
+	if b.Sensor || c.Sensor {
 		return mask&QuerySensors != 0
 	}
 	return mask&QueryBodies != 0
@@ -53,6 +81,23 @@ func (w *RigidWorld) QueryPoint(x, y float32, mask QueryMask, layerMask LayerMas
 	layerMask = effectiveLayer(layerMask)
 	var hits []*RigidBody
 	for _, b := range w.Bodies {
+		if b == nil || b.Shape.Empty() {
+			continue
+		}
+		if b.Shape.Kind == ShapeCompound {
+			children, px, py, ang, ok := b.rigidCompoundChildren()
+			if !ok {
+				continue
+			}
+			for i := range children {
+				c := children[i]
+				if childMatchesQuery(b, c, mask, layerMask) && c.WorldShape(float32(px), float32(py), float32(ang)).Contains(x, y) {
+					hits = append(hits, b)
+					break
+				}
+			}
+			continue
+		}
 		if queryMatches(b, mask, layerMask) && b.WorldShape().Contains(x, y) {
 			hits = append(hits, b)
 		}
@@ -71,6 +116,29 @@ func (w *RigidWorld) QueryOverlap(shape Shape, mask QueryMask, layerMask LayerMa
 	layerMask = effectiveLayer(layerMask)
 	var hits []OverlapHit
 	for _, b := range w.Bodies {
+		if b == nil || b.Shape.Empty() {
+			continue
+		}
+		if b.Shape.Kind == ShapeCompound {
+			children, px, py, ang, ok := b.rigidCompoundChildren()
+			if !ok {
+				continue
+			}
+			var best Contact
+			for i := range children {
+				c := children[i]
+				if !childMatchesQuery(b, c, mask, layerMask) {
+					continue
+				}
+				if ct := TestShapes(shape, c.WorldShape(float32(px), float32(py), float32(ang))); ct.Hit && (!best.Hit || ct.Depth > best.Depth) {
+					best = ct
+				}
+			}
+			if best.Hit {
+				hits = append(hits, OverlapHit{RigidBody: b, Contact: best})
+			}
+			continue
+		}
 		if !queryMatches(b, mask, layerMask) {
 			continue
 		}
@@ -79,6 +147,34 @@ func (w *RigidWorld) QueryOverlap(shape Shape, mask QueryMask, layerMask LayerMa
 		}
 	}
 	return appendTileOverlaps(hits, w.Tiles, shape, mask)
+}
+
+func raycastRigidBodyFiltered(fx, fy, dx, dy float64, b *RigidBody, mask QueryMask, layerMask LayerMask) (RaycastHit, bool) {
+	if b == nil || b.Shape.Empty() {
+		return RaycastHit{}, false
+	}
+	if b.Shape.Kind == ShapeCompound {
+		children, px, py, ang, ok := b.rigidCompoundChildren()
+		if !ok {
+			return RaycastHit{}, false
+		}
+		var best RaycastHit
+		found := false
+		for i := range children {
+			c := children[i]
+			if !childMatchesQuery(b, c, mask, layerMask) {
+				continue
+			}
+			if h, ok := raycastShape(fx, fy, dx, dy, c.WorldShape(float32(px), float32(py), float32(ang))); ok && (!found || h.T < best.T) {
+				best, found = h, true
+			}
+		}
+		return best, found
+	}
+	if !queryMatches(b, mask, layerMask) {
+		return RaycastHit{}, false
+	}
+	return raycastShape(fx, fy, dx, dy, b.WorldShape())
 }
 
 // Raycast casts the segment from from to to against the bodies and tiles of w matching mask and layerMask and returns every hit sorted by ascending T in [0, 1]. Equal distances keep bodies, in RigidWorld.Bodies order, before tiles, in the order the ray crosses them. A segment with an end that is not finite hits nothing.
@@ -94,10 +190,7 @@ func (w *RigidWorld) Raycast(from, to core.Point, mask QueryMask, layerMask Laye
 	dx, dy := float64(to.X)-fx, float64(to.Y)-fy
 	var hits []RaycastHit
 	for _, b := range w.Bodies {
-		if !queryMatches(b, mask, layerMask) {
-			continue
-		}
-		if h, ok := raycastShape(fx, fy, dx, dy, b.WorldShape()); ok {
+		if h, ok := raycastRigidBodyFiltered(fx, fy, dx, dy, b, mask, layerMask); ok {
 			h.RigidBody = b
 			hits = append(hits, h)
 		}
@@ -125,10 +218,7 @@ func (w *RigidWorld) RaycastFirst(from, to core.Point, mask QueryMask, layerMask
 	var best RaycastHit
 	found := false
 	for _, b := range w.Bodies {
-		if !queryMatches(b, mask, layerMask) {
-			continue
-		}
-		if h, ok := raycastShape(fx, fy, dx, dy, b.WorldShape()); ok && (!found || h.T < best.T) {
+		if h, ok := raycastRigidBodyFiltered(fx, fy, dx, dy, b, mask, layerMask); ok && (!found || h.T < best.T) {
 			h.RigidBody = b
 			best, found = h, true
 		}

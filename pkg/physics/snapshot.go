@@ -8,8 +8,8 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// SnapshotVersion is the schema version stored in WorldSnapshot and RigidWorldSnapshot. Version 2 added the kinematic and sensor flags, kinematic targets, Tiles and their settings, the contact and sensor overlap state, tile entries in the contact cache and a grid's origin; version 3 added InternalID on bodies, triggers and joints so Restore matches handles strictly by identity instead of slice index; version 4 added Substeps on RigidWorldSnapshot for the substepped soft-constraint solver; version 5 added EnablePositionCleanup on RigidWorldSnapshot and Softness on distance and revolute joints; version 6 added MotorJoint, FrictionJoint, GearJoint, PulleyJoint, and position spring drives on RevoluteJoint and PrismaticJoint. Restore still reads version 1 through 5 snapshots and refuses any other version, so an older build refuses a newer snapshot instead of dropping what it cannot read.
-const SnapshotVersion = 6
+// SnapshotVersion is the schema version stored in WorldSnapshot and RigidWorldSnapshot. Version 2 added the kinematic and sensor flags, kinematic targets, Tiles and their settings, the contact and sensor overlap state, tile entries in the contact cache and a grid's origin; version 3 added InternalID on bodies, triggers and joints so Restore matches handles strictly by identity instead of slice index; version 4 added Substeps on RigidWorldSnapshot for the substepped soft-constraint solver; version 5 added EnablePositionCleanup on RigidWorldSnapshot and Softness on distance and revolute joints; version 6 added MotorJoint, FrictionJoint, GearJoint, PulleyJoint, and position spring drives on RevoluteJoint and PrismaticJoint; version 7 added ShapeCompound and per-child warm-start cache indices (ChildA, ChildB) on RigidContactSnapshot. Restore still reads version 1 through 6 snapshots and refuses any other version, so an older build refuses a newer snapshot instead of dropping what it cannot read.
+const SnapshotVersion = 7
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
@@ -187,10 +187,12 @@ type RigidContactPointSnapshot struct {
 	TangentImpulse float64 `json:"tangentImpulse"`
 }
 
-// RigidContactSnapshot captures one cached contact manifold of a RigidWorld: the pair of bodies, as indices into RigidWorldSnapshot.Bodies, the manifold's index within the pair (the chain segment against a Chain, 0 otherwise) and its points. A contact with the world's Tiles has Tile set, BodyBIndex -1 and the tile's row*cols + col in Sub.
+// RigidContactSnapshot captures one cached contact manifold of a RigidWorld: the pair of bodies, as indices into RigidWorldSnapshot.Bodies, optional compound child indices (ChildA, ChildB), the manifold's index within the pair (the chain segment against a Chain, 0 otherwise) and its points. A contact with the world's Tiles has Tile set, BodyBIndex -1 and the tile's row*cols + col in Sub.
 type RigidContactSnapshot struct {
 	BodyAIndex int                         `json:"bodyAIndex"`
 	BodyBIndex int                         `json:"bodyBIndex"`
+	ChildA     int                         `json:"childA,omitempty"`
+	ChildB     int                         `json:"childB,omitempty"`
 	Tile       bool                        `json:"tile,omitempty"`
 	Sub        int                         `json:"sub,omitempty"`
 	Points     []RigidContactPointSnapshot `json:"points,omitempty"`
@@ -548,6 +550,16 @@ func (w *World) Restore(snap WorldSnapshot) error {
 	if snap.Version < oldestSnapshotVersion || snap.Version > SnapshotVersion {
 		return fmt.Errorf("physics: unsupported WorldSnapshot version %d (want %d to %d)", snap.Version, oldestSnapshotVersion, SnapshotVersion)
 	}
+	for i, bs := range snap.Bodies {
+		if err := validateShapeSnapshot(bs.Shape, fmt.Sprintf("bodies[%d].shape", i)); err != nil {
+			return err
+		}
+	}
+	for i, ts := range snap.Triggers {
+		if err := validateShapeSnapshot(ts.Shape, fmt.Sprintf("triggers[%d].shape", i)); err != nil {
+			return err
+		}
+	}
 	for i, ta := range snap.TriggerActive {
 		if ta.TriggerIndex < 0 || ta.TriggerIndex >= len(snap.Triggers) {
 			return fmt.Errorf("physics: triggerActive[%d] has out-of-range trigger index %d", i, ta.TriggerIndex)
@@ -555,6 +567,11 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		for _, bi := range ta.BodyIndices {
 			if bi >= len(snap.Bodies) || (bi < 0 && (-1-bi) >= len(ta.Detached)) {
 				return fmt.Errorf("physics: triggerActive[%d] has out-of-range body index %d", i, bi)
+			}
+		}
+		for j, det := range ta.Detached {
+			if err := validateShapeSnapshot(det.Shape, fmt.Sprintf("triggerActive[%d].detached[%d].shape", i, j)); err != nil {
+				return err
 			}
 		}
 	}
@@ -887,14 +904,79 @@ func applyRigidBodySnapshot(dst *RigidBody, src RigidBodySnapshot) {
 	}
 }
 
-// cloneShape returns s with its Chain copied, so a snapshot and the live world never share chain points.
+// cloneShape returns s with its Chain and Compound deep-copied, so a snapshot and the live world never alias slices.
 func cloneShape(s Shape) Shape {
 	if s.Chain != nil {
 		c := *s.Chain
 		c.Points = append([]core.Point(nil), s.Chain.Points...)
 		s.Chain = &c
 	}
+	if s.Compound != nil {
+		comp := &Compound{Children: make([]CompoundChild, len(s.Compound.Children))}
+		for i, ch := range s.Compound.Children {
+			ch.Shape = cloneShape(ch.Shape)
+			comp.Children[i] = ch
+		}
+		s.Compound = comp
+	}
 	return s
+}
+
+func validateShapeSnapshot(s Shape, label string) error {
+	total := 0
+	return validateShapeSnapshotDepth(s, 0, &total, label)
+}
+
+func validateShapeSnapshotDepth(s Shape, depth int, total *int, label string) error {
+	if s.Kind > ShapeCompound {
+		return fmt.Errorf("physics: %s has unknown shape kind %d", label, s.Kind)
+	}
+	if s.Kind != ShapeCompound {
+		return nil
+	}
+	if depth > MaxCompoundDepth {
+		return fmt.Errorf("physics: %s exceeds maximum compound nesting depth %d", label, MaxCompoundDepth)
+	}
+	if s.Compound == nil {
+		return nil
+	}
+	for i, c := range s.Compound.Children {
+		*total++
+		if *total > MaxCompoundChildren {
+			return fmt.Errorf("physics: %s exceeds maximum compound child count %d", label, MaxCompoundChildren)
+		}
+		if !compoundChildMetaValid(c) {
+			return fmt.Errorf("physics: %s.children[%d] has invalid or non-finite parameters", label, i)
+		}
+		if c.Shape.Kind > ShapeCompound {
+			return fmt.Errorf("physics: %s.children[%d] has unknown shape kind %d", label, i, c.Shape.Kind)
+		}
+		if c.Shape.Kind == ShapeCompound {
+			if err := validateShapeSnapshotDepth(c.Shape, depth+1, total, fmt.Sprintf("%s.children[%d]", label, i)); err != nil {
+				return err
+			}
+			continue
+		}
+		if c.Shape.Kind != ShapeNone && !c.Shape.Empty() && !primitiveShapeFinite(c.Shape) {
+			return fmt.Errorf("physics: %s.children[%d] has non-finite geometry", label, i)
+		}
+		if c.Shape.Kind == ShapePolygon && (c.Shape.Polygon.Count < 0 || c.Shape.Polygon.Count > MaxPolygonVertices || !isFinite32(c.Shape.Polygon.Radius) || c.Shape.Polygon.Radius < 0) {
+			return fmt.Errorf("physics: %s.children[%d] has invalid polygon metadata", label, i)
+		}
+	}
+	return nil
+}
+
+func validateRigidBodySnapshot(bs RigidBodySnapshot, label string) error {
+	if err := validateShapeSnapshot(bs.Shape, label+".shape"); err != nil {
+		return err
+	}
+	if bs.Local != nil {
+		if err := validateShapeSnapshot(*bs.Local, label+".local"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Save captures a deep, deterministic, JSON-serializable snapshot of w.
@@ -1012,7 +1094,7 @@ func (w *RigidWorld) Save() RigidWorldSnapshot {
 		if !ok {
 			continue
 		}
-		cs := RigidContactSnapshot{BodyAIndex: ia, BodyBIndex: ib, Tile: tile, Sub: c.key.sub}
+		cs := RigidContactSnapshot{BodyAIndex: ia, BodyBIndex: ib, ChildA: c.key.childA, ChildB: c.key.childB, Tile: tile, Sub: c.key.sub}
 		for _, p := range c.points[:c.count] {
 			cs.Points = append(cs.Points, RigidContactPointSnapshot{Feature: p.id, NormalImpulse: p.pn, TangentImpulse: p.pt})
 		}
@@ -2124,9 +2206,29 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 	if snap.Version < oldestSnapshotVersion || snap.Version > SnapshotVersion {
 		return fmt.Errorf("physics: unsupported RigidWorldSnapshot version %d (want %d to %d)", snap.Version, oldestSnapshotVersion, SnapshotVersion)
 	}
+	for i, bs := range snap.Bodies {
+		if err := validateRigidBodySnapshot(bs, fmt.Sprintf("bodies[%d]", i)); err != nil {
+			return err
+		}
+	}
+	for i, ts := range snap.Triggers {
+		if err := validateShapeSnapshot(ts.Shape, fmt.Sprintf("triggers[%d].shape", i)); err != nil {
+			return err
+		}
+	}
 	for i, js := range snap.Joints {
 		if err := validateRigidJointSnapshot(js, len(snap.Bodies), snap.Joints, i, true, fmt.Sprintf("joints[%d]", i)); err != nil {
 			return err
+		}
+		if js.DetachedA != nil {
+			if err := validateRigidBodySnapshot(*js.DetachedA, fmt.Sprintf("joints[%d].detachedA", i)); err != nil {
+				return err
+			}
+		}
+		if js.DetachedB != nil {
+			if err := validateRigidBodySnapshot(*js.DetachedB, fmt.Sprintf("joints[%d].detachedB", i)); err != nil {
+				return err
+			}
 		}
 	}
 	for i, ev := range snap.JointBreakEvents {
@@ -2140,6 +2242,16 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 		}
 		if ev.BodyBIndex < -1 || ev.BodyBIndex >= len(snap.Bodies) {
 			return fmt.Errorf("physics: jointBreakEvents[%d] has out-of-range bodyB index %d", i, ev.BodyBIndex)
+		}
+		if ev.DetachedA != nil {
+			if err := validateRigidBodySnapshot(*ev.DetachedA, fmt.Sprintf("jointBreakEvents[%d].detachedA", i)); err != nil {
+				return err
+			}
+		}
+		if ev.DetachedB != nil {
+			if err := validateRigidBodySnapshot(*ev.DetachedB, fmt.Sprintf("jointBreakEvents[%d].detachedB", i)); err != nil {
+				return err
+			}
 		}
 	}
 	if snap.Grid != nil && snap.CustomTiles {
@@ -2155,7 +2267,7 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 		return b >= 0 && b < len(snap.Bodies) && a != b
 	}
 	for i, cs := range snap.Contacts {
-		if !validPair(cs.BodyAIndex, cs.BodyBIndex, cs.Tile) || (cs.Tile && cs.Sub < 0) {
+		if !validPair(cs.BodyAIndex, cs.BodyBIndex, cs.Tile) || (cs.Tile && cs.Sub < 0) || cs.ChildA < 0 || cs.ChildB < 0 {
 			return fmt.Errorf("physics: contacts[%d] has out-of-range bodies %d and %d", i, cs.BodyAIndex, cs.BodyBIndex)
 		}
 		if len(cs.Points) > 2 {
@@ -2353,7 +2465,7 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 	contacts := make([]rigidCachedManifold, 0, len(snap.Contacts))
 	for _, cs := range snap.Contacts {
 		c := rigidCachedManifold{
-			key:   rigidPairKey{a: restoredBodies[cs.BodyAIndex], b: pairBody(cs.BodyBIndex, cs.Tile), sub: cs.Sub},
+			key:   rigidPairKey{a: restoredBodies[cs.BodyAIndex], b: pairBody(cs.BodyBIndex, cs.Tile), sub: cs.Sub, childA: cs.ChildA, childB: cs.ChildB},
 			count: len(cs.Points),
 		}
 		for k, p := range cs.Points {
@@ -2522,6 +2634,11 @@ func (w *RigidWorld) Checksum() uint64 {
 		h.WriteInt(ia)
 		h.WriteInt(ib)
 		h.WriteInt(c.key.sub)
+		if c.key.childA != 0 || c.key.childB != 0 {
+			h.WriteString("compound.child")
+			h.WriteInt(c.key.childA)
+			h.WriteInt(c.key.childB)
+		}
 		h.WriteInt(c.count)
 		for _, p := range c.points[:c.count] {
 			h.WriteUint32(p.id)
@@ -2995,6 +3112,29 @@ func hashShape(h *detmath.Hasher, s Shape) {
 		for _, p := range s.Chain.Points {
 			h.WriteFloat32(float32(p.X))
 			h.WriteFloat32(float32(p.Y))
+		}
+	case ShapeCompound:
+		if s.Compound == nil {
+			h.WriteBool(false)
+			return
+		}
+		h.WriteBool(true)
+		h.WriteInt(len(s.Compound.Children))
+		for i := range s.Compound.Children {
+			c := &s.Compound.Children[i]
+			hashShape(h, c.Shape)
+			h.WriteFloat32(c.OffsetX)
+			h.WriteFloat32(c.OffsetY)
+			h.WriteFloat32(c.Angle)
+			h.WriteFloat32(c.Mass)
+			h.WriteFloat32(c.Density)
+			h.WriteBool(c.HasFriction)
+			h.WriteFloat32(c.Friction)
+			h.WriteBool(c.HasRestitution)
+			h.WriteFloat32(c.Restitution)
+			h.WriteBool(c.Sensor)
+			h.WriteUint32(uint32(c.Layer))
+			h.WriteUint32(uint32(c.Mask))
 		}
 	}
 }
