@@ -244,8 +244,7 @@ type HitQuery struct {
 	// values never hit.
 	MaxDistance float64
 	// ShotTime is the timestamp when the client claims the shot was fired.
-	// When zero, VerifyHitAt evaluates at now (or now minus peer RTT bound if
-	// ShotTime is omitted? Zero uses now).
+	// When zero, VerifyHitAt evaluates at now.
 	ShotTime time.Time
 	// ExtraOccluders are optional per-query occluders checked in addition to
 	// static occluders registered on LagCompensator.
@@ -355,15 +354,14 @@ func (c *LagCompensator) AddOccluder(o Occluder) {
 	c.mu.Unlock()
 }
 
-// SetPeerRTT records peer's measured round-trip time so subsequent hit queries
-// from peer cannot rewind past rtt + JitterMargin (capped by MaxRewind).
+// SetPeerRTT records peer's measured round-trip time (clamped to [0, MaxRewind])
+// so subsequent hit queries from peer cannot rewind past rtt + JitterMargin
+// (capped by MaxRewind).
 func (c *LagCompensator) SetPeerRTT(peer netplay.PeerID, rtt time.Duration) {
 	if c == nil {
 		return
 	}
-	if rtt < 0 {
-		rtt = 0
-	}
+	rtt = clampDuration(rtt, c.maxRewind)
 	c.mu.Lock()
 	c.peerBound[peer] = rtt
 	c.mu.Unlock()
@@ -371,15 +369,17 @@ func (c *LagCompensator) SetPeerRTT(peer netplay.PeerID, rtt time.Duration) {
 
 // SetPeerLinkStats updates peer's rewind bound from transport LinkStats and
 // client interpolation delay using RFC 6298 variance margin
-// (RTT + 4*RTTVar + interpDelay, still capped by MaxRewind).
+// (RTT + 4*RTTVar + interpDelay, clamped to [0, MaxRewind] without int64 overflow).
 func (c *LagCompensator) SetPeerLinkStats(peer netplay.PeerID, stats netplay.LinkStats, interpDelay time.Duration) {
 	if c == nil {
 		return
 	}
-	bound := stats.RTT + 4*stats.RTTVar + interpDelay
-	if bound < 0 {
-		bound = 0
-	}
+	rtt := clampDuration(stats.RTT, c.maxRewind)
+	rttVar := clampDuration(stats.RTTVar, c.maxRewind)
+	interp := clampDuration(interpDelay, c.maxRewind)
+	twoVar := addClampedDuration(rttVar, rttVar, c.maxRewind)
+	fourVar := addClampedDuration(twoVar, twoVar, c.maxRewind)
+	bound := addClampedDuration(addClampedDuration(rtt, fourVar, c.maxRewind), interp, c.maxRewind)
 	c.mu.Lock()
 	c.peerBound[peer] = bound
 	c.mu.Unlock()
@@ -418,11 +418,14 @@ func (c *LagCompensator) VerifyHitAt(q HitQuery, now time.Time) HitResult {
 		return HitResult{}
 	}
 	dir := q.Direction.Scale(1.0 / dirLen)
+	if !dir.IsFinite() {
+		return HitResult{}
+	}
 
 	c.mu.RLock()
 	allowedRewind := c.maxRewind
 	if bound, ok := c.peerBound[q.Peer]; ok {
-		peerCap := bound + c.jitterMargin
+		peerCap := addClampedDuration(bound, c.jitterMargin, c.maxRewind)
 		if peerCap < allowedRewind {
 			allowedRewind = peerCap
 		}
@@ -435,11 +438,12 @@ func (c *LagCompensator) VerifyHitAt(q HitQuery, now time.Time) HitResult {
 	if targetTime.IsZero() {
 		targetTime = now
 	}
+	earliestAllowed := now.Add(-allowedRewind)
 	if targetTime.After(now) {
 		targetTime = now
 		clamped = true
-	} else if rewind := now.Sub(targetTime); rewind > allowedRewind {
-		targetTime = now.Add(-allowedRewind)
+	} else if targetTime.Before(earliestAllowed) {
+		targetTime = earliestAllowed
 		clamped = true
 	}
 
@@ -499,16 +503,44 @@ func (c *LagCompensator) HasLineOfSight(from, to Vec3, extraOccluders ...Occlude
 		return false
 	}
 	delta := to.Sub(from)
+	if !delta.IsFinite() {
+		return false
+	}
 	dist := delta.Len()
+	if !isFinite64(dist) {
+		return false
+	}
 	if dist == 0 {
 		return true
 	}
 	dir := delta.Scale(1.0 / dist)
+	if !dir.IsFinite() {
+		return false
+	}
 	c.mu.RLock()
 	staticOccluders := c.occluders
 	c.mu.RUnlock()
 	_, blocked := nearestOccluderHit(from, dir, dist, staticOccluders, extraOccluders)
 	return !blocked
+}
+
+func clampDuration(d, limit time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	if d > limit {
+		return limit
+	}
+	return d
+}
+
+func addClampedDuration(a, b, limit time.Duration) time.Duration {
+	a = clampDuration(a, limit)
+	b = clampDuration(b, limit)
+	if b >= limit-a {
+		return limit
+	}
+	return a + b
 }
 
 func nearestOccluderHit(origin, dir Vec3, maxDist float64, staticOcc, extraOcc []Occluder) (float64, bool) {
@@ -547,17 +579,23 @@ func rayIntersectHitbox(origin, dir Vec3, maxDist float64, b Hitbox) (float64, b
 
 func rayIntersectSphere(origin, dir Vec3, maxDist float64, center Vec3, radius float64) (float64, bool) {
 	oc := origin.Sub(center)
+	if !oc.IsFinite() {
+		return 0, false
+	}
 	b := oc.Dot(dir)
 	c := oc.Dot(oc) - radius*radius
 	disc := b*b - c
-	if disc < 0 {
+	if !isFinite64(b) || !isFinite64(c) || !isFinite64(disc) || disc < 0 {
 		return 0, false
 	}
 	sqrtDisc := math.Sqrt(disc)
 	t := -b - sqrtDisc
+	if !isFinite64(t) {
+		return 0, false
+	}
 	if t < 0 {
 		t = -b + sqrtDisc
-		if t < 0 {
+		if !isFinite64(t) || t < 0 {
 			return 0, false
 		}
 		// Origin lies inside the sphere.
@@ -597,6 +635,9 @@ func rayIntersectAABB(origin, dir Vec3, maxDist float64, boxMin, boxMax Vec3) (f
 		invD := 1.0 / ax.d
 		t1 := (ax.lo - ax.o) * invD
 		t2 := (ax.hi - ax.o) * invD
+		if !isFinite64(t1) || !isFinite64(t2) {
+			return 0, false
+		}
 		if t1 > t2 {
 			t1, t2 = t2, t1
 		}

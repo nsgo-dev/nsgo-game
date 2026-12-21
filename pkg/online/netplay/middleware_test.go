@@ -2,6 +2,7 @@ package netplay_test
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -215,5 +216,126 @@ func TestMaxPayloadMiddlewareRejectsOversizedMessagesAndRPCs(t *testing.T) {
 	}
 	if !rpcDone || netplay.StatusCode(rpcErr) != netplay.CodeInvalidArgument {
 		t.Fatalf("oversized RPC result: done=%v err=%v, want CodeInvalidArgument", rpcDone, rpcErr)
+	}
+}
+
+func TestMiddlewareNaNBurstCannotBypassRateLimit(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv := netplay.NewRouter(hub.AddPeer(1))
+	cli := netplay.NewRouter(hub.AddPeer(2))
+	defer func() {
+		_ = srv.Close()
+		_ = cli.Close()
+	}()
+
+	const msgID netplay.MessageID = 40
+	const rpcID netplay.MessageID = 41
+
+	srv.Use(
+		netplay.RateLimitMiddleware(netplay.RateLimitConfig{
+			PacketsPerSecond: 1,
+			Burst:            math.NaN(),
+			MessageIDs:       []netplay.MessageID{msgID},
+			Now:              srv.Now,
+		}),
+		netplay.RPCRateLimitMiddleware(netplay.RPCRateLimitConfig{
+			Methods: map[netplay.MessageID]netplay.RPCRateLimit{
+				rpcID: {RequestsPerSecond: 1, Burst: math.NaN()},
+			},
+			Now: srv.Now,
+		}),
+	)
+
+	var msgCalls, rpcCalls int
+	srv.HandleRaw(msgID, func(_ netplay.MessageID, _ netplay.Packet) error {
+		msgCalls++
+		return nil
+	})
+	srv.ServeRaw(rpcID, func(_ netplay.PeerID, body []byte) ([]byte, error) {
+		rpcCalls++
+		return body, nil
+	})
+
+	for range 3 {
+		_ = cli.SendRaw(1, netplay.ChannelReliableOrdered, msgID, []byte("x"))
+	}
+	var codes []netplay.Code
+	for range 3 {
+		cli.CallRaw(1, rpcID, []byte("y"), netplay.CallOptions{}, func(_ []byte, err error) {
+			codes = append(codes, netplay.StatusCode(err))
+		})
+	}
+	srv.Poll()
+	cli.Poll()
+
+	if msgCalls != 1 {
+		t.Fatalf("RateLimitMiddleware with NaN burst allowed %d calls, want 1", msgCalls)
+	}
+	if rpcCalls != 1 {
+		t.Fatalf("RPCRateLimitMiddleware with NaN burst allowed %d calls, want 1", rpcCalls)
+	}
+	if len(codes) != 3 || codes[0] != netplay.CodeOK || codes[1] != netplay.CodeRateLimited || codes[2] != netplay.CodeRateLimited {
+		t.Fatalf("RPC codes = %v, want [ok rate_limited rate_limited]", codes)
+	}
+}
+
+func TestRPCRateLimitHeterogeneousRateEvictionPreservesExhaustedSlowBucket(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{})
+	srv := netplay.NewRouter(hub.AddPeer(1))
+	cli2 := netplay.NewRouter(hub.AddPeer(2))
+	cli3 := netplay.NewRouter(hub.AddPeer(3))
+	defer func() {
+		_ = srv.Close()
+		_ = cli2.Close()
+		_ = cli3.Close()
+	}()
+
+	const methodSlow netplay.MessageID = 50
+	const methodFast netplay.MessageID = 51
+
+	var slowCalls int
+	srv.Use(netplay.RPCRateLimitMiddleware(netplay.RPCRateLimitConfig{
+		MaxTrackedKeys: 2,
+		Methods: map[netplay.MessageID]netplay.RPCRateLimit{
+			methodSlow: {RequestsPerSecond: 0.1, Burst: 1}, // 10s per request
+			methodFast: {RequestsPerSecond: 1000, Burst: 1},
+		},
+		Now: srv.Now,
+	}))
+	srv.ServeRaw(methodSlow, func(_ netplay.PeerID, body []byte) ([]byte, error) {
+		slowCalls++
+		return body, nil
+	})
+	srv.ServeRaw(methodFast, func(_ netplay.PeerID, body []byte) ([]byte, error) {
+		return body, nil
+	})
+
+	// Peer 2 exhausts its slow bucket and touches the fast bucket at t=0 (table holds 2/2 keys).
+	cli2.CallRaw(1, methodSlow, []byte("s1"), netplay.CallOptions{}, nil)
+	cli2.CallRaw(1, methodFast, []byte("f1"), netplay.CallOptions{}, nil)
+	srv.Poll()
+	cli2.Poll()
+	if slowCalls != 1 {
+		t.Fatalf("initial slowCalls = %d, want 1", slowCalls)
+	}
+
+	// After 5ms, peer 2's fast bucket (1000/s) is full while its slow bucket (0.1/s) is still exhausted.
+	// Peer 3 calling methodFast triggers eviction: it must evict peer 2's full fast bucket, not its exhausted slow bucket.
+	hub.Advance(5 * time.Millisecond)
+	cli3.CallRaw(1, methodFast, []byte("f2"), netplay.CallOptions{}, nil)
+	srv.Poll()
+	cli3.Poll()
+
+	// Peer 2 retrying methodSlow must still be rate-limited.
+	var secondErr error
+	var done bool
+	cli2.CallRaw(1, methodSlow, []byte("s2"), netplay.CallOptions{}, func(_ []byte, err error) {
+		done = true
+		secondErr = err
+	})
+	srv.Poll()
+	cli2.Poll()
+	if !done || netplay.StatusCode(secondErr) != netplay.CodeRateLimited || slowCalls != 1 {
+		t.Fatalf("slow bucket was falsely evicted: done=%v err=%v slowCalls=%d", done, secondErr, slowCalls)
 	}
 }

@@ -278,143 +278,169 @@ func NewGuard(limits Limits, policy LimitPolicy) *Guard {
 }
 
 // Check accounts packet for peer and returns what the caller should do. It
-// rejects an oversized packet before any buffering and runs Validate only for
-// an admitted packet; a rejected input never reaches the caller's simulation.
+// rejects an oversized packet before any buffering and runs Validate (without
+// holding Guard's internal lock) only for an admitted packet; a rejected input
+// never reaches the caller's simulation.
 func (g *Guard) Check(peer netplay.PeerID, packet netplay.Packet) (GuardAction, error) {
 	if g == nil {
 		return GuardAllow, nil
 	}
-	var (
-		ev          ViolationEvent
-		emitEvent   bool
-		onViolation func(ViolationEvent)
-		action      GuardAction
-		retErr      error
-	)
-
-	g.mu.Lock()
-	pg := g.peer(peer)
-	if !pg.connected {
-		g.mu.Unlock()
-		return GuardDisconnect, ErrPeerDisconnected
-	}
 	now := g.now()
 	size := len(packet.Payload)
+
+	action, ev, onViolation, validate, err := g.checkPreValidate(peer, packet, now, size)
+	if validate == nil {
+		if onViolation != nil {
+			onViolation(ev)
+		}
+		return action, err
+	}
+
+	// Run Validate without holding g.mu so callbacks may inspect Guard state
+	// (such as Score or Stats) and a panic in Validate never deadlocks Guard.
+	verr := validate(peer, packet)
+	action, ev, onViolation, err = g.finishValidate(peer, packet, now, size, verr)
+	if onViolation != nil {
+		onViolation(ev)
+	}
+	return action, err
+}
+
+func (g *Guard) checkPreValidate(peer netplay.PeerID, packet netplay.Packet, now time.Time, size int) (
+	action GuardAction,
+	ev ViolationEvent,
+	onViolation func(ViolationEvent),
+	validate func(netplay.PeerID, netplay.Packet) error,
+	retErr error,
+) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	pg := g.peerLocked(peer, now)
+	if !pg.connected {
+		return GuardDisconnect, ViolationEvent{}, nil, nil, ErrPeerDisconnected
+	}
 	if g.Limits.MaxMessageSize > 0 && size > g.Limits.MaxMessageSize {
 		pg.stats.Dropped++
 		action, ev = g.recordStrikeLocked(peer, pg, now, ViolationMessageTooLarge, defaultOversizedViolationWeight, ErrMessageTooLarge.Error(), size, packet.Channel)
-		onViolation = g.OnViolation
-		emitEvent = onViolation != nil
-		retErr = ErrMessageTooLarge
-		g.mu.Unlock()
-		if emitEvent {
-			onViolation(ev)
-		}
-		return action, retErr
+		return action, ev, g.OnViolation, nil, ErrMessageTooLarge
 	}
+
+	isOwnerUpdate, rateKind, rateErr := g.refillAndCheckRatesLocked(pg, packet.Payload, now, size)
+	if rateErr != nil {
+		pg.stats.Dropped++
+		action, ev = g.recordStrikeLocked(peer, pg, now, rateKind, defaultRateViolationWeight, rateErr.Error(), size, packet.Channel)
+		return action, ev, g.OnViolation, nil, rateErr
+	}
+
+	if g.Validate != nil {
+		return GuardAllow, ViolationEvent{}, nil, g.Validate, nil
+	}
+
+	g.consumeAdmittedLocked(pg, size, isOwnerUpdate)
+	return GuardAllow, ViolationEvent{}, nil, nil, nil
+}
+
+func (g *Guard) finishValidate(peer netplay.PeerID, packet netplay.Packet, now time.Time, size int, verr error) (
+	action GuardAction,
+	ev ViolationEvent,
+	onViolation func(ViolationEvent),
+	retErr error,
+) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	pg := g.peerLocked(peer, now)
+	if !pg.connected {
+		return GuardDisconnect, ViolationEvent{}, nil, ErrPeerDisconnected
+	}
+	if verr != nil {
+		pg.stats.Dropped++
+		kind := ViolationInvalidInput
+		weight := defaultInputViolationWeight
+		reason := verr.Error()
+		var ve *ViolationError
+		if errors.As(verr, &ve) && ve != nil {
+			if ve.Kind != "" {
+				kind = ve.Kind
+			}
+			if ve.Weight > 0 && isFinite64(ve.Weight) {
+				weight = ve.Weight
+			}
+			if r := ve.Error(); r != "" {
+				reason = r
+			}
+		}
+		if errors.Is(verr, ErrInvalidInput) {
+			retErr = verr
+		} else {
+			retErr = fmt.Errorf("%w: %w", ErrInvalidInput, verr)
+		}
+		action, ev = g.recordStrikeLocked(peer, pg, now, kind, weight, reason, size, packet.Channel)
+		return action, ev, g.OnViolation, retErr
+	}
+
+	// Re-check buckets in case a concurrent Check for the same peer consumed
+	// tokens while Validate ran off-lock.
+	isOwnerUpdate, rateKind, rateErr := g.refillAndCheckRatesLocked(pg, packet.Payload, now, size)
+	if rateErr != nil {
+		pg.stats.Dropped++
+		action, ev = g.recordStrikeLocked(peer, pg, now, rateKind, defaultRateViolationWeight, rateErr.Error(), size, packet.Channel)
+		return action, ev, g.OnViolation, rateErr
+	}
+
+	g.consumeAdmittedLocked(pg, size, isOwnerUpdate)
+	return GuardAllow, ViolationEvent{}, nil, nil
+}
+
+func (g *Guard) refillAndCheckRatesLocked(pg *peerGuard, payload []byte, now time.Time, size int) (isOwnerUpdate bool, kind ViolationKind, err error) {
 	elapsed := now.Sub(pg.last).Seconds()
-	if elapsed < 0 {
+	if elapsed > 0 {
+		pg.last = now
+	} else {
 		elapsed = 0
 	}
-	pg.last = now
-	if g.Limits.PacketsPerSecond > 0 {
-		pg.packets += g.Limits.PacketsPerSecond * elapsed
+	if pps := nonNegFinite(g.Limits.PacketsPerSecond); pps > 0 {
+		pg.packets += pps * elapsed
 		burst := g.burstPackets()
 		if pg.packets > burst {
 			pg.packets = burst
 		}
 		if pg.packets < 1 {
-			pg.stats.Dropped++
-			retErr = errors.New("gameserver: packet rate limited")
-			action, ev = g.recordStrikeLocked(peer, pg, now, ViolationPacketRate, defaultRateViolationWeight, retErr.Error(), size, packet.Channel)
-			onViolation = g.OnViolation
-			emitEvent = onViolation != nil
-			g.mu.Unlock()
-			if emitEvent {
-				onViolation(ev)
-			}
-			return action, retErr
+			return false, ViolationPacketRate, errors.New("gameserver: packet rate limited")
 		}
 	}
-	if g.Limits.BytesPerSecond > 0 {
-		pg.bytes += g.Limits.BytesPerSecond * elapsed
+	if bps := nonNegFinite(g.Limits.BytesPerSecond); bps > 0 {
+		pg.bytes += bps * elapsed
 		burst := g.burstBytes()
 		if pg.bytes > burst {
 			pg.bytes = burst
 		}
 		if float64(size) > pg.bytes {
-			pg.stats.Dropped++
-			retErr = errors.New("gameserver: byte rate limited")
-			action, ev = g.recordStrikeLocked(peer, pg, now, ViolationByteRate, defaultRateViolationWeight, retErr.Error(), size, packet.Channel)
-			onViolation = g.OnViolation
-			emitEvent = onViolation != nil
-			g.mu.Unlock()
-			if emitEvent {
-				onViolation(ev)
-			}
-			return action, retErr
+			return false, ViolationByteRate, errors.New("gameserver: byte rate limited")
 		}
 	}
-	isOwnerUpdate := false
-	if g.Limits.OwnerUpdatesPerSecond > 0 {
-		pg.ownerUpdates += g.Limits.OwnerUpdatesPerSecond * elapsed
+	if oups := nonNegFinite(g.Limits.OwnerUpdatesPerSecond); oups > 0 {
+		pg.ownerUpdates += oups * elapsed
 		burst := g.burstOwnerUpdates()
 		if pg.ownerUpdates > burst {
 			pg.ownerUpdates = burst
 		}
-		if netplay.IsOwnerUpdatePacket(packet.Payload) {
+		if netplay.IsOwnerUpdatePacket(payload) {
 			isOwnerUpdate = true
 			if pg.ownerUpdates < 1 {
-				pg.stats.Dropped++
-				retErr = ErrOwnerUpdateRateLimited
-				action, ev = g.recordStrikeLocked(peer, pg, now, ViolationOwnerUpdateRate, defaultRateViolationWeight, retErr.Error(), size, packet.Channel)
-				onViolation = g.OnViolation
-				emitEvent = onViolation != nil
-				g.mu.Unlock()
-				if emitEvent {
-					onViolation(ev)
-				}
-				return action, retErr
+				return true, ViolationOwnerUpdateRate, ErrOwnerUpdateRateLimited
 			}
 		}
 	}
-	if g.Validate != nil {
-		if err := g.Validate(peer, packet); err != nil {
-			pg.stats.Dropped++
-			kind := ViolationInvalidInput
-			weight := defaultInputViolationWeight
-			reason := err.Error()
-			var ve *ViolationError
-			if errors.As(err, &ve) && ve != nil {
-				if ve.Kind != "" {
-					kind = ve.Kind
-				}
-				if ve.Weight > 0 && !math.IsNaN(ve.Weight) && !math.IsInf(ve.Weight, 0) {
-					weight = ve.Weight
-				}
-				if r := ve.Error(); r != "" {
-					reason = r
-				}
-			}
-			if errors.Is(err, ErrInvalidInput) {
-				retErr = err
-			} else {
-				retErr = fmt.Errorf("%w: %w", ErrInvalidInput, err)
-			}
-			action, ev = g.recordStrikeLocked(peer, pg, now, kind, weight, reason, size, packet.Channel)
-			onViolation = g.OnViolation
-			emitEvent = onViolation != nil
-			g.mu.Unlock()
-			if emitEvent {
-				onViolation(ev)
-			}
-			return action, retErr
-		}
-	}
-	if g.Limits.PacketsPerSecond > 0 {
+	return isOwnerUpdate, "", nil
+}
+
+func (g *Guard) consumeAdmittedLocked(pg *peerGuard, size int, isOwnerUpdate bool) {
+	if nonNegFinite(g.Limits.PacketsPerSecond) > 0 {
 		pg.packets--
 	}
-	if g.Limits.BytesPerSecond > 0 {
+	if nonNegFinite(g.Limits.BytesPerSecond) > 0 {
 		pg.bytes -= float64(size)
 	}
 	if isOwnerUpdate {
@@ -422,8 +448,6 @@ func (g *Guard) Check(peer netplay.PeerID, packet netplay.Packet) (GuardAction, 
 	}
 	pg.stats.Packets++
 	pg.stats.Bytes += uint64(size)
-	g.mu.Unlock()
-	return GuardAllow, nil
 }
 
 // RecordViolation applies an external anti-cheat or gameplay strike (such as
@@ -437,23 +461,26 @@ func (g *Guard) RecordViolation(peer netplay.PeerID, kind ViolationKind, weight 
 	if kind == "" {
 		kind = ViolationCustom
 	}
-	if weight <= 0 || math.IsNaN(weight) || math.IsInf(weight, 0) {
+	if weight <= 0 || !isFinite64(weight) {
 		weight = 1.0
 	}
-	g.mu.Lock()
-	pg := g.peer(peer)
-	if !pg.connected {
-		g.mu.Unlock()
-		return GuardDisconnect
-	}
 	now := g.now()
-	action, ev := g.recordStrikeLocked(peer, pg, now, kind, weight, reason, 0, 0)
-	onViolation := g.OnViolation
-	g.mu.Unlock()
+	action, ev, onViolation := g.recordViolationLocked(peer, kind, weight, reason, now)
 	if onViolation != nil {
 		onViolation(ev)
 	}
 	return action
+}
+
+func (g *Guard) recordViolationLocked(peer netplay.PeerID, kind ViolationKind, weight float64, reason string, now time.Time) (GuardAction, ViolationEvent, func(ViolationEvent)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pg := g.peerLocked(peer, now)
+	if !pg.connected {
+		return GuardDisconnect, ViolationEvent{}, nil
+	}
+	action, ev := g.recordStrikeLocked(peer, pg, now, kind, weight, reason, 0, 0)
+	return action, ev, g.OnViolation
 }
 
 // Score returns peer's current violation score after applying ViolationDecay
@@ -462,39 +489,59 @@ func (g *Guard) Score(peer netplay.PeerID) float64 {
 	if g == nil {
 		return 0
 	}
+	now := g.now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	pg, ok := g.peers[peer]
 	if !ok {
 		return 0
 	}
-	return g.decayedScoreLocked(pg, g.now())
+	return g.decayedScoreLocked(pg, now)
+}
+
+func nonNegFinite(v float64) float64 {
+	if !isFinite64(v) || v <= 0 {
+		return 0
+	}
+	return v
 }
 
 func (g *Guard) decayedScoreLocked(pg *peerGuard, now time.Time) float64 {
 	score := pg.score
-	if score <= 0 || g.Limits.ViolationDecay <= 0 || pg.scoreLast.IsZero() {
+	if !isFinite64(score) || score <= 0 {
+		return 0
+	}
+	decay := nonNegFinite(g.Limits.ViolationDecay)
+	if decay <= 0 || pg.scoreLast.IsZero() {
 		return score
 	}
 	elapsed := now.Sub(pg.scoreLast).Seconds()
 	if elapsed <= 0 {
 		return score
 	}
-	score -= g.Limits.ViolationDecay * elapsed
-	if score < 0 {
-		score = 0
+	score -= decay * elapsed
+	if !isFinite64(score) || score < 0 {
+		return 0
 	}
 	return score
 }
 
 func (g *Guard) recordStrikeLocked(peer netplay.PeerID, pg *peerGuard, now time.Time, kind ViolationKind, weight float64, reason string, pktSize int, ch netplay.Channel) (GuardAction, ViolationEvent) {
-	pg.score = g.decayedScoreLocked(pg, now) + weight
+	if !isFinite64(weight) || weight <= 0 {
+		weight = 1.0
+	}
+	nextScore := g.decayedScoreLocked(pg, now) + weight
+	if !isFinite64(nextScore) {
+		nextScore = math.MaxFloat64
+	}
+	pg.score = nextScore
 	pg.scoreLast = now
 	pg.stats.Violations++
 
+	threshold := nonNegFinite(g.Limits.MaxViolationScore)
 	action := GuardThrottle
 	if g.Policy == LimitDisconnect {
-		if g.Limits.MaxViolationScore <= 0 || pg.score >= g.Limits.MaxViolationScore {
+		if threshold <= 0 || pg.score >= threshold {
 			pg.connected = false
 			action = GuardDisconnect
 		}
@@ -507,7 +554,7 @@ func (g *Guard) recordStrikeLocked(peer netplay.PeerID, pg *peerGuard, now time.
 		Reason:     reason,
 		Weight:     weight,
 		Score:      pg.score,
-		Threshold:  g.Limits.MaxViolationScore,
+		Threshold:  threshold,
 		Action:     action,
 		Stats:      pg.stats,
 		PacketSize: pktSize,
@@ -522,9 +569,10 @@ func (g *Guard) ReserveReliable(peer netplay.PeerID, n int) error {
 	if g == nil || n <= 0 {
 		return nil
 	}
+	now := g.now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	pg := g.peer(peer)
+	pg := g.peerLocked(peer, now)
 	if g.Limits.MaxPendingReliable > 0 && pg.stats.PendingBytes+n > g.Limits.MaxPendingReliable {
 		return ErrPendingLimit
 	}
@@ -537,9 +585,10 @@ func (g *Guard) ReleaseReliable(peer netplay.PeerID, n int) {
 	if g == nil || n <= 0 {
 		return
 	}
+	now := g.now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	pg := g.peer(peer)
+	pg := g.peerLocked(peer, now)
 	pg.stats.PendingBytes -= n
 	if pg.stats.PendingBytes < 0 {
 		pg.stats.PendingBytes = 0
@@ -596,21 +645,20 @@ func (g *Guard) Reset(peer netplay.PeerID) {
 	}
 }
 
-func (g *Guard) peer(peer netplay.PeerID) *peerGuard {
+func (g *Guard) peerLocked(peer netplay.PeerID, now time.Time) *peerGuard {
 	if g.peers == nil {
 		g.peers = make(map[netplay.PeerID]*peerGuard)
 	}
 	pg := g.peers[peer]
 	if pg == nil {
-		now := g.now()
 		pg = &peerGuard{connected: true, last: now, scoreLast: now}
-		if g.Limits.PacketsPerSecond > 0 {
+		if nonNegFinite(g.Limits.PacketsPerSecond) > 0 {
 			pg.packets = g.burstPackets()
 		}
-		if g.Limits.BytesPerSecond > 0 {
+		if nonNegFinite(g.Limits.BytesPerSecond) > 0 {
 			pg.bytes = g.burstBytes()
 		}
-		if g.Limits.OwnerUpdatesPerSecond > 0 {
+		if nonNegFinite(g.Limits.OwnerUpdatesPerSecond) > 0 {
 			pg.ownerUpdates = g.burstOwnerUpdates()
 		}
 		g.peers[peer] = pg
@@ -619,33 +667,24 @@ func (g *Guard) peer(peer netplay.PeerID) *peerGuard {
 }
 
 func (g *Guard) burstPackets() float64 {
-	if g.Limits.BurstPackets > 0 {
-		return g.Limits.BurstPackets
+	if b := nonNegFinite(g.Limits.BurstPackets); b > 0 {
+		return b
 	}
-	if g.Limits.PacketsPerSecond > 0 {
-		return g.Limits.PacketsPerSecond
-	}
-	return 0
+	return nonNegFinite(g.Limits.PacketsPerSecond)
 }
 
 func (g *Guard) burstBytes() float64 {
-	if g.Limits.BurstBytes > 0 {
-		return g.Limits.BurstBytes
+	if b := nonNegFinite(g.Limits.BurstBytes); b > 0 {
+		return b
 	}
-	if g.Limits.BytesPerSecond > 0 {
-		return g.Limits.BytesPerSecond
-	}
-	return 0
+	return nonNegFinite(g.Limits.BytesPerSecond)
 }
 
 func (g *Guard) burstOwnerUpdates() float64 {
-	if g.Limits.BurstOwnerUpdates > 0 {
-		return g.Limits.BurstOwnerUpdates
+	if b := nonNegFinite(g.Limits.BurstOwnerUpdates); b > 0 {
+		return b
 	}
-	if g.Limits.OwnerUpdatesPerSecond > 0 {
-		return g.Limits.OwnerUpdatesPerSecond
-	}
-	return 0
+	return nonNegFinite(g.Limits.OwnerUpdatesPerSecond)
 }
 
 func (g *Guard) now() time.Time {

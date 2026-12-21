@@ -332,3 +332,104 @@ func TestLagCompensatorRewindsWithinRTTAndRejectsOccludedShots(t *testing.T) {
 		t.Fatalf("sphere hit = %+v, want Hit=true Entity=9 Distance=4", res)
 	}
 }
+
+func TestClockSkewMonitorOverflowAndBackwardClock(t *testing.T) {
+	base := time.Unix(1000, 0)
+
+	// Huge dtTicks with low TickRate must saturate instead of overflowing int64 negative.
+	lowRate := gameserver.NewClockSkewMonitor(gameserver.ClockSkewConfig{
+		TickRate:        0.1,
+		MaxSkewRatio:    0.05,
+		JitterAllowance: 200 * time.Millisecond,
+	})
+	lowRate.ObserveAt(1, 1, base)
+	res := lowRate.ObserveAt(1, 1+math.MaxInt32, base.Add(time.Second))
+	if !res.Flagged {
+		t.Fatalf("huge tick jump evaded detection due to int64 overflow: %+v", res)
+	}
+
+	// A backward timestamp must not shift lastTime backwards and grant free future budget.
+	mon := gameserver.NewClockSkewMonitor(gameserver.ClockSkewConfig{
+		TickRate:        60,
+		MaxSkewRatio:    0.05,
+		JitterAllowance: 100 * time.Millisecond,
+	})
+	mon.ObserveAt(2, 1, base)
+	// Backward timestamp (-10s) must not reset lastTime to base-10s.
+	mon.ObserveAt(2, 2, base.Add(-10*time.Second))
+	// Immediately advancing +20 ticks at base+16ms must flag (would evade if lastTime moved to base-10s).
+	if r := mon.ObserveAt(2, 22, base.Add(16*time.Millisecond)); !r.Flagged {
+		t.Fatalf("backward timestamp inflated serverDelta and hid tick jump: %+v", r)
+	}
+}
+
+func TestMovementValidatorNaNConfigCannotBypassSpeedCheck(t *testing.T) {
+	now := time.Unix(1000, 0)
+	v := gameserver.NewMovementValidator(gameserver.MovementConfig{
+		MaxSpeed:       10,
+		SpeedTolerance: math.NaN(),
+		BurstDuration:  50 * time.Millisecond,
+		Now:            func() time.Time { return now },
+	})
+	v.SetPosition(1, gameserver.Vec3{}, now)
+	now = now.Add(100 * time.Millisecond)
+	// Moving 5 units in 100ms (50 u/s vs MaxSpeed 10) must be rejected despite NaN SpeedTolerance.
+	if res := v.Check(1, 1, gameserver.Vec3{X: 5}, gameserver.Vec3{}); res.Allowed || res.Violation != gameserver.MovementSpeed {
+		t.Fatalf("NaN SpeedTolerance bypassed speed check: %+v", res)
+	}
+
+	// NaN vertical bound fails closed when HasVerticalBounds is enabled.
+	vBounds := gameserver.NewMovementValidator(gameserver.MovementConfig{
+		MinY:              math.NaN(),
+		MaxY:              10,
+		HasVerticalBounds: true,
+	})
+	if res := vBounds.Validate(1, 2, gameserver.Vec3{Y: 5}, gameserver.Vec3{}, now); res.Allowed || res.Violation != gameserver.MovementOutOfBounds {
+		t.Fatalf("NaN MinY failed open: %+v", res)
+	}
+}
+
+func TestLagCompensatorOverflowAndHugeCoords(t *testing.T) {
+	base := time.Unix(1000, 0)
+	lc := gameserver.NewLagCompensator(gameserver.LagCompensatorConfig{
+		MaxRewind:    250 * time.Millisecond,
+		JitterMargin: 50 * time.Millisecond,
+	})
+	lc.Record(base, 1, []gameserver.Hitbox{
+		{Entity: 2, Center: gameserver.Vec3{X: 1e200, Y: 0, Z: 0}, Radius: 1},
+	})
+	now := base.Add(100 * time.Millisecond)
+
+	// Extreme RTT/RTTVar/interpDelay must saturate to MaxRewind and never wrap targetTime into the future.
+	lc.SetPeerLinkStats(1, netplay.LinkStats{
+		RTT:    math.MaxInt64 / 2,
+		RTTVar: math.MaxInt64 / 2,
+	}, math.MaxInt64/2)
+	res := lc.VerifyHitAt(gameserver.HitQuery{
+		Peer:        1,
+		Origin:      gameserver.Vec3{X: 0, Y: 0, Z: 0},
+		Direction:   gameserver.Vec3{X: 1, Y: 0, Z: 0},
+		MaxDistance: 100,
+		ShotTime:    now.Add(-5 * time.Second),
+	}, now)
+	if res.RewindTime.After(now) || res.RewindAmount > 250*time.Millisecond || res.RewindAmount < 0 {
+		t.Fatalf("overflowed rewind bounds: %+v", res)
+	}
+
+	// Large finite coordinates (1e200) must not cause rayIntersectSphere to return (NaN, true).
+	hugeRes := lc.VerifyHitAt(gameserver.HitQuery{
+		Peer:        1,
+		Origin:      gameserver.Vec3{X: -1e200, Y: 0, Z: 0},
+		Direction:   gameserver.Vec3{X: 1, Y: 0, Z: 0},
+		MaxDistance: 1e201,
+		ShotTime:    base,
+	}, now)
+	if hugeRes.Hit || math.IsNaN(hugeRes.Distance) {
+		t.Fatalf("rayIntersectSphere returned NaN/false hit on 1e200 coords: %+v", hugeRes)
+	}
+
+	// HasLineOfSight with overflowing segment length (1e200) must fail closed (false).
+	if lc.HasLineOfSight(gameserver.Vec3{X: -1e200}, gameserver.Vec3{X: 1e200}) {
+		t.Fatal("HasLineOfSight returned true on overflowing 1e200 segment")
+	}
+}

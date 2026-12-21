@@ -834,9 +834,14 @@ func listenWebTransportConn(pc stdnet.PacketConn, serverID PeerID, auth Auth, cf
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
+		handedOff := false
+		defer func() {
+			if !handedOff {
+				s.preAuth.releaseSlot()
+			}
+		}()
 		sess, err := wtSrv.Upgrade(w, r)
 		if err != nil {
-			s.preAuth.releaseSlot()
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -845,7 +850,12 @@ func listenWebTransportConn(pc stdnet.PacketConn, serverID PeerID, auth Auth, cf
 		if !peerAddr.IsValid() {
 			peerAddr = addrPortFromNetAddr(sess.RemoteAddr())
 			remoteAddr = resolveForwardedAddr(peerAddr, s.trustedProxies, r.Header.Values("Forwarded"), r.Header.Values("X-Forwarded-For"))
+			if s.preAuth.checkResolvedClient(remoteAddr.Addr()) != preAuthAllow {
+				_ = sess.CloseWithError(0, "rejected")
+				return
+			}
 		}
+		handedOff = true
 		go s.handleSession(sess, prefix, remoteAddr)
 	})
 	s.wtSrv = wtSrv

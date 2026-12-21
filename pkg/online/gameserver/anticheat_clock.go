@@ -142,19 +142,20 @@ func (m *ClockSkewMonitor) ObserveAt(peer netplay.PeerID, clientTick uint32, now
 	}
 
 	ps.lastTick = clientTick
-	clientDelta := time.Duration(math.Round(float64(dtTicks) / m.tickRate * float64(time.Second)))
+	clientNs := float64(dtTicks) / m.tickRate * float64(time.Second)
 	serverDelta := now.Sub(ps.lastTime)
-	if serverDelta < 0 {
+	if serverDelta > 0 {
+		ps.lastTime = now
+	} else {
 		serverDelta = 0
 	}
-	ps.lastTime = now
 
-	allowed := time.Duration(float64(serverDelta) * (1.0 + m.maxSkewRatio))
-	ps.lead += clientDelta - allowed
-	if ps.lead < 0 {
-		// Never allow idle pauses to bank negative lead for a future speedhack.
-		ps.lead = 0
-	}
+	allowedNs := float64(serverDelta) * (1.0 + m.maxSkewRatio)
+	leadNs := float64(ps.lead) + (clientNs - allowedNs)
+	// Clamp negative lead to 0 so idle pauses cannot bank credit for a future
+	// speedhack, and saturate large positive jumps before converting to
+	// time.Duration so int64 overflow cannot wrap negative and evade detection.
+	ps.lead = saturatingDuration(leadNs)
 
 	winServer := now.Sub(ps.windowStartTime)
 	if winServer >= clockSkewRatioWindowMin {
@@ -196,4 +197,18 @@ func (m *ClockSkewMonitor) Reset(peer netplay.PeerID) {
 	m.mu.Lock()
 	delete(m.peers, peer)
 	m.mu.Unlock()
+}
+
+// maxDurationFloat stays strictly below 2^63 so float64-to-int64 conversion
+// never overflows into negative time.Duration.
+const maxDurationFloat = float64(math.MaxInt64 - 1024)
+
+func saturatingDuration(ns float64) time.Duration {
+	if math.IsNaN(ns) || ns <= 0 {
+		return 0
+	}
+	if ns >= maxDurationFloat {
+		return math.MaxInt64
+	}
+	return time.Duration(math.Round(ns))
 }

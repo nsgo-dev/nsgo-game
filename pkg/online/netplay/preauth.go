@@ -100,9 +100,14 @@ const (
 	preAuthActiveLimit
 )
 
+const preAuthEvictSample = 8
+
 type preAuthBucket struct {
+	ip     netip.Addr
 	tokens float64
 	last   time.Time
+	prev   *preAuthBucket
+	next   *preAuthBucket
 }
 
 type preAuthLimiter struct {
@@ -112,6 +117,8 @@ type preAuthLimiter struct {
 	bannedExact       map[netip.Addr]struct{}
 	bannedPrefixes    []netip.Prefix
 	buckets           map[netip.Addr]*preAuthBucket
+	bucketHead        *preAuthBucket // oldest / LRU bucket
+	bucketTail        *preAuthBucket // newest / MRU bucket
 	activeByIP        map[netip.Addr]int
 	activeHandshakes  int
 	rateLimited       uint64
@@ -255,8 +262,9 @@ func (p *preAuthLimiter) checkBanned(addr netip.Addr) bool {
 	return false
 }
 
-// setLimits updates rate, concurrency, and active-per-IP caps, and merges any
-// BannedIPs entries into the dynamic banlist.
+// setLimits updates rate, concurrency, and active-per-IP caps, merges any
+// BannedIPs entries into the dynamic banlist, and trims excess per-IP buckets
+// if MaxTrackedIPs was lowered.
 func (p *preAuthLimiter) setLimits(l PreAuthLimits) error {
 	if err := l.Validate(); err != nil {
 		return err
@@ -266,6 +274,15 @@ func (p *preAuthLimiter) setLimits(l PreAuthLimits) error {
 	p.limits = l
 	for _, raw := range l.BannedIPs {
 		_ = p.banLocked(raw)
+	}
+	capLimit := p.maxTrackedLocked()
+	if len(p.buckets) > capLimit {
+		now := p.now()
+		rate := p.limits.HandshakesPerSecondPerIP
+		burst := p.burstLocked()
+		for len(p.buckets) > capLimit {
+			p.evictOneBucketLocked(now, rate, burst)
+		}
 	}
 	return nil
 }
@@ -278,11 +295,11 @@ func (p *preAuthLimiter) maxTrackedLocked() int {
 }
 
 func (p *preAuthLimiter) burstLocked() float64 {
-	if p.limits.BurstHandshakesPerIP > 0 {
-		return p.limits.BurstHandshakesPerIP
+	if b := p.limits.BurstHandshakesPerIP; b > 0 && !math.IsNaN(b) && !math.IsInf(b, 0) {
+		return b
 	}
-	if p.limits.HandshakesPerSecondPerIP > 0 {
-		return max(1.0, p.limits.HandshakesPerSecondPerIP)
+	if r := p.limits.HandshakesPerSecondPerIP; r > 0 && !math.IsNaN(r) && !math.IsInf(r, 0) {
+		return max(1.0, r)
 	}
 	return 0
 }
@@ -389,36 +406,89 @@ func (p *preAuthLimiter) bucketLocked(ip netip.Addr, now time.Time) *preAuthBuck
 			}
 			b.last = now
 		}
+		p.moveBucketToTailLocked(b)
 		return b
 	}
 	if capLimit := p.maxTrackedLocked(); len(p.buckets) >= capLimit {
 		p.evictOneBucketLocked(now, rate, burst)
 	}
-	b := &preAuthBucket{tokens: burst, last: now}
+	b := &preAuthBucket{ip: ip, tokens: burst, last: now}
 	p.buckets[ip] = b
+	p.appendBucketLocked(b)
 	return b
 }
 
+func (p *preAuthLimiter) appendBucketLocked(b *preAuthBucket) {
+	b.prev = p.bucketTail
+	b.next = nil
+	if p.bucketTail != nil {
+		p.bucketTail.next = b
+	} else {
+		p.bucketHead = b
+	}
+	p.bucketTail = b
+}
+
+func (p *preAuthLimiter) moveBucketToTailLocked(b *preAuthBucket) {
+	if b == p.bucketTail {
+		return
+	}
+	if b.prev != nil {
+		b.prev.next = b.next
+	} else {
+		p.bucketHead = b.next
+	}
+	if b.next != nil {
+		b.next.prev = b.prev
+	}
+	b.prev = p.bucketTail
+	b.next = nil
+	if p.bucketTail != nil {
+		p.bucketTail.next = b
+	} else {
+		p.bucketHead = b
+	}
+	p.bucketTail = b
+}
+
+func (p *preAuthLimiter) removeBucketLocked(b *preAuthBucket) {
+	if b == nil {
+		return
+	}
+	if b.prev != nil {
+		b.prev.next = b.next
+	} else {
+		p.bucketHead = b.next
+	}
+	if b.next != nil {
+		b.next.prev = b.prev
+	} else {
+		p.bucketTail = b.prev
+	}
+	b.prev = nil
+	b.next = nil
+	delete(p.buckets, b.ip)
+}
+
+// evictOneBucketLocked runs in O(1) bounded time by scanning at most
+// preAuthEvictSample oldest entries from the LRU head, preferring an idle full
+// bucket and falling back to the LRU head.
 func (p *preAuthLimiter) evictOneBucketLocked(now time.Time, rate, burst float64) {
-	var oldestKey netip.Addr
-	var oldestTime time.Time
-	hasOldest := false
-	for k, b := range p.buckets {
-		elapsed := now.Sub(b.last).Seconds()
-		if elapsed > 0 && b.tokens+rate*elapsed >= burst {
-			// Full idle bucket carries no state beyond default; evict it immediately.
-			delete(p.buckets, k)
-			return
-		}
-		if !hasOldest || b.last.Before(oldestTime) {
-			oldestKey = k
-			oldestTime = b.last
-			hasOldest = true
-		}
+	if p.bucketHead == nil {
+		return
 	}
-	if hasOldest {
-		delete(p.buckets, oldestKey)
+	cur := p.bucketHead
+	for checked := 0; cur != nil && checked < preAuthEvictSample; checked++ {
+		if rate > 0 {
+			elapsed := now.Sub(cur.last).Seconds()
+			if elapsed > 0 && cur.tokens+rate*elapsed >= burst {
+				p.removeBucketLocked(cur)
+				return
+			}
+		}
+		cur = cur.next
 	}
+	p.removeBucketLocked(p.bucketHead)
 }
 
 // canAdmitActive checks whether addr is below MaxActivePerIP. When at or above
