@@ -1,6 +1,7 @@
 package fog_test
 
 import (
+	"encoding/json"
 	"image/color"
 	"math"
 	"testing"
@@ -249,5 +250,178 @@ func TestFogMaskZeroSizeAndProjectedAndCaps(t *testing.T) {
 	// FadeMode.String coverage.
 	if fog.FadeExponential.String() != "exponential" || fog.FadeLinear.String() != "linear" {
 		t.Fatalf("unexpected FadeMode strings: %q, %q", fog.FadeExponential.String(), fog.FadeLinear.String())
+	}
+
+	// DrawSoft ignores a FogMask attached to a different Fog receiver.
+	f1 := fog.New(4, 4, 16, 16)
+	f2 := fog.New(4, 4, 16, 16)
+	m2 := fog.NewFogMask(f2, fog.MaskOptions{})
+	m2.Snap()
+	var mismatch core.Drawing
+	f1.DrawSoft(&mismatch, blue, nil, m2)
+	if len(mismatch.Ops) != 0 {
+		t.Fatalf("mismatched DrawSoft emitted %d ops, want 0", len(mismatch.Ops))
+	}
+}
+
+func TestFogMaskProjectedAlignmentDefaultScale(t *testing.T) {
+	configs := []struct {
+		name        string
+		w, h        int
+		tw, th      float32
+		orientation tilemap.Orientation
+		axis        tilemap.StaggerAxis
+		index       tilemap.StaggerIndex
+		hexSide     float32
+	}{
+		{"iso_5x5", 5, 5, 48, 24, tilemap.OrientationIsometric, tilemap.StaggerY, tilemap.StaggerOdd, 0},
+		{"iso_20x4_nonsquare", 20, 4, 32, 16, tilemap.OrientationIsometric, tilemap.StaggerY, tilemap.StaggerOdd, 0},
+		{"staggered_y_odd", 6, 5, 48, 24, tilemap.OrientationStaggered, tilemap.StaggerY, tilemap.StaggerOdd, 0},
+		{"staggered_x_even", 6, 5, 48, 24, tilemap.OrientationStaggered, tilemap.StaggerX, tilemap.StaggerEven, 0},
+		{"hex_pointy_odd", 6, 5, 32, 36, tilemap.OrientationHexagonal, tilemap.StaggerY, tilemap.StaggerOdd, 18},
+		{"hex_flat_even", 6, 5, 36, 32, tilemap.OrientationHexagonal, tilemap.StaggerX, tilemap.StaggerEven, 18},
+	}
+
+	bg := color.RGBA{R: 120, G: 200, B: 140, A: 255}
+	for _, tc := range configs {
+		t.Run(tc.name, func(t *testing.T) {
+			m := tilemap.New(tc.w, tc.h, tc.tw, tc.th)
+			m.Orientation = tc.orientation
+			m.StaggerAxis = tc.axis
+			m.StaggerIndex = tc.index
+			m.HexSideLength = tc.hexSide
+
+			f := fog.NewFromTilemap(m, 0)
+			scout := f.AddSource(fog.Source{Team: blue, Col: 1, Row: 1, Radius: 1})
+			f.Update()
+			f.Move(scout, tc.w/2, tc.h/2)
+			f.Update()
+
+			// Default Scale: 0, BlurRadius: 0 — verify every single tile center renders accurately.
+			mask := fog.NewFogMask(f, fog.MaskOptions{})
+			mask.Snap()
+
+			wb := m.WorldBounds()
+			const pad = 8
+			rw := int(math.Ceil(float64(wb.Size.Width))) + pad*2
+			rh := int(math.Ceil(float64(wb.Size.Height))) + pad*2
+			tx := float32(pad) - float32(wb.Origin.X)
+			ty := float32(pad) - float32(wb.Origin.Y)
+
+			var d core.Drawing
+			d.Save()
+			d.Translate(tx, ty)
+			f.DrawSoft(&d, blue, nil, mask)
+			d.Restore()
+
+			img := gametest.RenderOps(rw, rh, &d, gametest.RenderOptions{Background: bg})
+			for row := range tc.h {
+				for col := range tc.w {
+					center := m.TileToWorld(col, row)
+					px := int(math.Floor(float64(center.X) + float64(tx)))
+					py := int(math.Floor(float64(center.Y) + float64(ty)))
+					got := img.RGBAAt(px, py)
+					switch f.State(blue, col, row) {
+					case fog.Visible:
+						if got != bg {
+							t.Fatalf("%s visible (%d,%d) pixel (%d,%d) = %+v, want backdrop %+v", tc.name, col, row, px, py, got, bg)
+						}
+					case fog.Explored:
+						// Default Explored is 0.55 black over bg -> G ~ 200 * 0.45 = 90.
+						if got.G < 65 || got.G > 115 {
+							t.Fatalf("%s explored (%d,%d) pixel (%d,%d) = %+v, want dimmed backdrop", tc.name, col, row, px, py, got)
+						}
+					case fog.Unseen:
+						if got != (color.RGBA{R: 0, G: 0, B: 0, A: 255}) {
+							t.Fatalf("%s unseen (%d,%d) pixel (%d,%d) = %+v, want opaque black", tc.name, col, row, px, py, got)
+						}
+					}
+				}
+			}
+			// Exterior corner pixel outside the projected silhouette must remain untouched backdrop.
+			if got := img.RGBAAt(1, 1); got != bg {
+				t.Fatalf("%s exterior corner = %+v, want backdrop %+v", tc.name, got, bg)
+			}
+		})
+	}
+}
+
+func TestFogMaskUnmarshalResizeAndProjectionMutation(t *testing.T) {
+	// 1. FogMask created on a 0x0 Fog, then UnmarshalJSON loads an 8x8 Fog in place.
+	fZero := fog.New(0, 0, 16, 16)
+	mZero := fog.NewFogMask(fZero, fog.MaskOptions{FadeSpeed: 10})
+	if w, h := mZero.MaskSize(); w != 0 || h != 0 {
+		t.Fatalf("initial 0x0 mask size = %dx%d, want 0x0", w, h)
+	}
+
+	src8 := fog.New(8, 8, 16, 16)
+	src8.AddSource(fog.Source{Team: blue, Col: 3, Row: 3, Radius: 2})
+	src8.Update()
+	raw8, err := json.Marshal(src8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw8, fZero); err != nil {
+		t.Fatal(err)
+	}
+	if w, h := mZero.MaskSize(); w != 8 || h != 8 {
+		t.Fatalf("after 0x0->8x8 UnmarshalJSON, MaskSize = %dx%d, want 8x8", w, h)
+	}
+	mZero.Snap()
+	if mZero.VisibilityAt(blue, 3, 3) != 1 || mZero.ImageSource(blue).Pixels.RGBAAt(3, 3).A != 0 {
+		t.Fatal("0x0->8x8 resized mask failed to Snap visible cell")
+	}
+
+	// 2. FogMask created on a 4x4 Fog, stepped & settled, then UnmarshalJSON loads a 12x12 Fog in place.
+	fSmall := fog.New(4, 4, 16, 16)
+	fSmall.AddSource(fog.Source{Team: blue, Col: 1, Row: 1, Radius: 1})
+	fSmall.Update()
+	mSmall := fog.NewFogMask(fSmall, fog.MaskOptions{FadeSpeed: 10})
+	mSmall.Snap()
+
+	src12 := fog.New(12, 12, 16, 16)
+	src12.AddSource(fog.Source{Team: blue, Col: 10, Row: 10, Radius: 1})
+	src12.Update()
+	raw12, err := json.Marshal(src12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw12, fSmall); err != nil {
+		t.Fatal(err)
+	}
+	if !mSmall.Step(10.0) {
+		t.Fatal("Step after 4x4->12x12 UnmarshalJSON should report change")
+	}
+	if mSmall.VisibilityAt(blue, 10, 10) != 1 || mSmall.ExploredAt(blue, 10, 10) != 1 {
+		t.Fatal("4x4->12x12 resized mask lost visibility at (10,10)")
+	}
+	if w, h := mSmall.MaskSize(); w != 12 || h != 12 {
+		t.Fatalf("4x4->12x12 MaskSize = %dx%d, want 12x12", w, h)
+	}
+
+	// 3. Mutating Fog's exported projection fields after FogMask is settled invalidates and re-bakes both team and unseen masks.
+	fMut := fog.New(5, 5, 32, 16)
+	fMut.AddSource(fog.Source{Team: blue, Col: 2, Row: 2, Radius: 1})
+	fMut.Update()
+	mMut := fog.NewFogMask(fMut, fog.MaskOptions{})
+	mMut.Snap()
+	verBefore := mMut.ImageSource(blue).Version
+	unseenBefore := mMut.ImageSource(red).Version
+
+	fMut.Orientation = tilemap.OrientationIsometric
+	mw, mh := mMut.MaskSize()
+	if mw != 20 || mh != 20 {
+		t.Fatalf("after switching to isometric, MaskSize = %dx%d, want 20x20", mw, mh)
+	}
+	// Settled team and unseen team both re-bake automatically with the new silhouette!
+	srcAfter := mMut.ImageSource(blue)
+	unseenAfter := mMut.ImageSource(red)
+	if srcAfter.Version == verBefore || unseenAfter.Version == unseenBefore {
+		t.Fatal("projection mutation did not invalidate cached team/unseen textures")
+	}
+	// Exterior corner (0,0) of isometric diamond silhouette must now be transparent (alpha 0) on both baked & unseen!
+	if srcAfter.Pixels.RGBAAt(0, 0).A != 0 || unseenAfter.Pixels.RGBAAt(0, 0).A != 0 {
+		t.Fatalf("isometric exterior corner alphas = (%d, %d), want (0, 0)",
+			srcAfter.Pixels.RGBAAt(0, 0).A, unseenAfter.Pixels.RGBAAt(0, 0).A)
 	}
 }

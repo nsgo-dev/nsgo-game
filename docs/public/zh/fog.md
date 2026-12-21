@@ -105,7 +105,8 @@ f.DrawSoft(d, player, cam, mask)
 ```
 
 - `Step(dt)` 与 `StepTeam(team, dt)` 会安全忽略非正数、`NaN` 与无穷大 `dt`，并在大步长时干净地收敛到目标状态；`Snap()` 与 `SnapTeam(team)` 立即对齐当前状态（例如读档后）。
-- `ImageSource(team)` 直接返回缓存纹理，`SetStyle` 更新配色而不重置过渡进度，`VisibilityAt` / `ExploredAt` 返回每格平滑后的 `[0, 1]` 系数。
+- `FogMask` 会自动跟踪所绑定 `Fog` 的网格尺寸与投影字段（当 `UnmarshalJSON` 加载不同尺寸的网格或投影字段在运行时修改时自动调整尺寸并重新烘焙）。在等距、交错等距与六边形投影地图上，遮罩尺寸按投影世界边界的瓦片单位计算且每瓦片至少采样 4 像素，确保每个瓦片都有内部像素覆盖。
+- `ImageSource(team)` 直接返回缓存纹理，`SetStyle` 更新配色而不重置过渡进度，`VisibilityAt` / `ExploredAt` 返回每格平滑后的 `[0, 1]` 系数，`DrawSoft` 会忽略 nil 参数或属于其他 `Fog` 实例的遮罩。
 
 ## 连续世界空间迷雾（`WorldFog`）
 

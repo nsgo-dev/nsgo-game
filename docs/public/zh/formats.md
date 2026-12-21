@@ -5326,7 +5326,7 @@ runs:
 | 存档槽内 | `version: 2`（兼容读取 `version: 1`） | `fog.Fog` 的 JSON 形式 | [fog](fog.md) |
 
 ```json
-{"version":2,"width":3,"height":2,"tileWidth":8,"tileHeight":8,"opaque":[".#.","..."],"elevation":[[0,2,0],[0,0,0]],"nextSource":2,"sources":[{"id":1,"team":2,"col":2,"row":1,"radius":1,"angle":0,"spread":1.57,"elevation":1},{"id":2,"team":1,"col":0,"row":0,"radius":0}],"teams":[{"team":1,"explored":["#..","..."]},{"team":2,"explored":[".##",".##"]}]}
+{"version":2,"width":3,"height":2,"tileWidth":8,"tileHeight":8,"opaque":[".#.","..."],"elevation":[[0,2,0],[0,0,0]],"nextSource":2,"sources":[{"id":1,"team":2,"col":2,"row":1,"radius":1,"angle":0.5,"spread":1.57,"elevation":1},{"id":2,"team":1,"col":0,"row":0,"radius":0}],"teams":[{"team":1,"explored":["#..","..."]},{"team":2,"explored":[".##",".##"]}]}
 ```
 
 <!-- format: entities -->

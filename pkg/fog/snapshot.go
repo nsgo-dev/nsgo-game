@@ -55,9 +55,9 @@ type sourceJSON struct {
 	Col       int      `json:"col"`
 	Row       int      `json:"row"`
 	Radius    int      `json:"radius"`
-	Angle     float32  `json:"angle,omitempty"`
-	Spread    float32  `json:"spread,omitempty"`
-	Elevation int      `json:"elevation,omitempty"`
+	Angle     *float32 `json:"angle,omitempty"`
+	Spread    *float32 `json:"spread,omitempty"`
+	Elevation *int     `json:"elevation,omitempty"`
 }
 
 type teamJSON struct {
@@ -114,24 +114,26 @@ func (f Fog) MarshalJSON() ([]byte, error) {
 		if !isFinite32(src.Angle) || !isFinite32(src.Spread) {
 			return nil, fmt.Errorf("fog: source %d has non-finite cone (%v, %v)", id, src.Angle, src.Spread)
 		}
-		ang := src.Angle
-		if ang == 0 {
-			ang = 0
+		sj := sourceJSON{
+			ID:     id,
+			Team:   src.Team,
+			Col:    src.Col,
+			Row:    src.Row,
+			Radius: src.Radius,
 		}
-		spr := src.Spread
-		if spr <= 0 {
-			spr = 0
+		if src.Angle != 0 {
+			ang := src.Angle
+			sj.Angle = &ang
 		}
-		s.Sources = append(s.Sources, sourceJSON{
-			ID:        id,
-			Team:      src.Team,
-			Col:       src.Col,
-			Row:       src.Row,
-			Radius:    src.Radius,
-			Angle:     ang,
-			Spread:    spr,
-			Elevation: src.Elevation,
-		})
+		if src.Spread > 0 {
+			spr := src.Spread
+			sj.Spread = &spr
+		}
+		if src.Elevation != 0 {
+			elev := src.Elevation
+			sj.Elevation = &elev
+		}
+		s.Sources = append(s.Sources, sj)
 	}
 	for _, team := range f.Teams() {
 		s.Teams = append(s.Teams, teamJSON{Team: team, Explored: f.rows(f.teams[team].explored)})
@@ -269,6 +271,20 @@ func (f *Fog) UnmarshalJSON(data []byte) error {
 	}
 	n.nextID = s.NextSource
 	for i, src := range s.Sources {
+		if s.Version < 2 && (src.Angle != nil || src.Spread != nil || src.Elevation != nil) {
+			return fmt.Errorf("%w: source %d directional/elevation fields require snapshot version 2", ErrInvalidSnapshot, src.ID)
+		}
+		var ang, spr float32
+		var elev int
+		if src.Angle != nil {
+			ang = *src.Angle
+		}
+		if src.Spread != nil {
+			spr = *src.Spread
+		}
+		if src.Elevation != nil {
+			elev = *src.Elevation
+		}
 		switch {
 		case src.ID == 0 || src.ID > s.NextSource:
 			return fmt.Errorf("%w: source ID %d outside 1..%d", ErrInvalidSnapshot, src.ID, s.NextSource)
@@ -276,12 +292,9 @@ func (f *Fog) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("%w: source %d out of order", ErrInvalidSnapshot, src.ID)
 		case n.teams[src.Team] == nil:
 			return fmt.Errorf("%w: source %d has team %d with no explored grid", ErrInvalidSnapshot, src.ID, src.Team)
-		case s.Version < 2 && (src.Angle != 0 || src.Spread != 0 || src.Elevation != 0):
-			return fmt.Errorf("%w: source %d directional/elevation fields require snapshot version 2", ErrInvalidSnapshot, src.ID)
-		case !isFinite32(src.Angle) || !isFinite32(src.Spread) || src.Spread < 0:
-			return fmt.Errorf("%w: source %d invalid cone (%v, %v)", ErrInvalidSnapshot, src.ID, src.Angle, src.Spread)
+		case !isFinite32(ang) || !isFinite32(spr) || spr < 0:
+			return fmt.Errorf("%w: source %d invalid cone (%v, %v)", ErrInvalidSnapshot, src.ID, ang, spr)
 		}
-		ang := src.Angle
 		if ang == 0 {
 			ang = 0
 		}
@@ -291,8 +304,8 @@ func (f *Fog) UnmarshalJSON(data []byte) error {
 			Row:       src.Row,
 			Radius:    src.Radius,
 			Angle:     ang,
-			Spread:    src.Spread,
-			Elevation: src.Elevation,
+			Spread:    spr,
+			Elevation: elev,
 		}
 		n.teams[src.Team].dirty = true
 	}

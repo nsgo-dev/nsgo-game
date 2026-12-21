@@ -330,3 +330,137 @@ func TestWorldFogSegmentOccludersExteriorSourceAndLinearFade(t *testing.T) {
 		t.Fatalf("after ResetAllExplored, red state = %v, want Unseen", wf.StateAt(red, 50, 50))
 	}
 }
+
+func TestWorldFogAdversarialGeometryIsolationAndHugeBounds(t *testing.T) {
+	t.Run("occluders_defensive_copy", func(t *testing.T) {
+		bounds := core.Bounds{Size: core.Size{Width: 100, Height: 100}}
+		wf := fog.NewWorldFog(bounds, fog.WorldFogOptions{Resolution: 1})
+		occs := []lights2d.Occluder{
+			lights2d.RectOccluder(core.Bounds{Origin: core.Point{X: 45, Y: 20}, Size: core.Size{Width: 10, Height: 60}}),
+		}
+		wf.SetOccluders(occs)
+		// Mutate caller's slice and vertex coordinates after SetOccluders.
+		occs[0].Vertices[0] = core.Point{X: 999, Y: 999}
+		occs[0] = lights2d.Occluder{}
+
+		wf.AddSource(fog.WorldSource{Team: blue, X: 25, Y: 50, Radius: 60})
+		wf.Update()
+		if wf.VisibleAt(blue, 70, 50) {
+			t.Fatal("mutating caller's occluder slice altered WorldFog internal occluders")
+		}
+	})
+
+	t.Run("source_inside_closed_rect_and_on_edge", func(t *testing.T) {
+		bounds := core.Bounds{Size: core.Size{Width: 120, Height: 120}}
+		wf := fog.NewWorldFog(bounds, fog.WorldFogOptions{Resolution: 1})
+		box := lights2d.RectOccluder(core.Bounds{Origin: core.Point{X: 40, Y: 40}, Size: core.Size{Width: 40, Height: 40}})
+		wf.SetOccluders([]lights2d.Occluder{box})
+
+		// Source trapped inside box sees inside [40,80]^2, never leaks outside.
+		wf.AddSource(fog.WorldSource{Team: blue, X: 60, Y: 60, Radius: 50})
+		// Source placed directly on an occluder edge does not panic and sees its own cell.
+		wf.AddSource(fog.WorldSource{Team: red, X: 40, Y: 60, Radius: 30})
+		wf.Update()
+
+		if !wf.VisibleAt(blue, 60, 60) || !wf.VisibleAt(blue, 50, 50) {
+			t.Fatal("source inside closed rect should see interior")
+		}
+		if wf.VisibleAt(blue, 25, 60) || wf.VisibleAt(blue, 95, 60) || wf.VisibleAt(blue, 60, 25) || wf.VisibleAt(blue, 60, 95) {
+			t.Fatal("source inside closed rect leaked visibility outside box")
+		}
+		if !wf.VisibleAt(red, 40, 60) {
+			t.Fatal("source on occluder edge should at least see its own position")
+		}
+	})
+
+	t.Run("multi_pillar_concave_scanlines", func(t *testing.T) {
+		// Two pillars side-by-side cast two distinct shadow corridors on the same horizontal scanline
+		// (forcing len(xs) >= 4 scanline intersections across a single row).
+		bounds := core.Bounds{Size: core.Size{Width: 200, Height: 140}}
+		wf := fog.NewWorldFog(bounds, fog.WorldFogOptions{Resolution: 1})
+		wf.SetOccluders([]lights2d.Occluder{
+			lights2d.RectOccluder(core.Bounds{Origin: core.Point{X: 55, Y: 55}, Size: core.Size{Width: 20, Height: 15}}),
+			lights2d.RectOccluder(core.Bounds{Origin: core.Point{X: 125, Y: 55}, Size: core.Size{Width: 20, Height: 15}}),
+		})
+		wf.AddSource(fog.WorldSource{Team: blue, X: 100, Y: 20, Radius: 120})
+		wf.Update()
+
+		// Center corridor between the two pillars at y=95 is lit, outer flanks are lit,
+		// while points directly behind each pillar at y=95 are shadowed.
+		if !wf.VisibleAt(blue, 100, 95) {
+			t.Fatal("center corridor between pillars should be visible")
+		}
+		if wf.VisibleAt(blue, 40, 95) {
+			t.Fatal("point in shadow behind left pillar should be hidden")
+		}
+		if wf.VisibleAt(blue, 160, 95) {
+			t.Fatal("point in shadow behind right pillar should be hidden")
+		}
+	})
+
+	t.Run("negative_origin_step_team_snap_team_and_set_style", func(t *testing.T) {
+		bounds := core.Bounds{
+			Origin: core.Point{X: -100, Y: -80},
+			Size:   core.Size{Width: 100, Height: 80},
+		}
+		wf := fog.NewWorldFog(bounds, fog.WorldFogOptions{Resolution: 1, FadeSpeed: 4})
+		wf.AddSource(fog.WorldSource{Team: blue, X: -70, Y: -40, Radius: 20})
+		wf.AddSource(fog.WorldSource{Team: red, X: -25, Y: -40, Radius: 20})
+		wf.Update()
+
+		if !wf.VisibleAt(blue, -70, -40) || wf.VisibleAt(blue, -25, -40) {
+			t.Fatal("negative origin blue visibility mismatch")
+		}
+		// StepTeam / SnapTeam isolate teams cleanly.
+		if !wf.StepTeam(blue, 0.1) {
+			t.Fatal("StepTeam(blue) should report change")
+		}
+		// Red has not stepped yet, so its ImageSource stays uniform Unseen (opaque black at red's source).
+		redPix := wf.ImageSource(red).Pixels.RGBAAt(75, 40) // world (-25, -40) -> pixel (75, 40)
+		if redPix.A != 255 {
+			t.Fatalf("unstepped red team pixel alpha = %d, want 255", redPix.A)
+		}
+		wf.SnapTeam(red)
+		if a := wf.ImageSource(red).Pixels.RGBAAt(75, 40).A; a != 0 {
+			t.Fatalf("snapped red center alpha = %d, want 0", a)
+		}
+		// SetStyle re-bakes pixels on demand without resetting SnapTeam progress.
+		wf.SetStyle(fog.Style{Unseen: core.RGB(0x102030), Explored: core.RGBA(0x102030, 0.5)})
+		if got := wf.ImageSource(red).Pixels.RGBAAt(5, 5); got != (color.RGBA{R: 0x10, G: 0x20, B: 0x30, A: 255}) {
+			t.Fatalf("after SetStyle unseen pixel = %+v, want (16,32,48,255)", got)
+		}
+		if got := wf.ImageSource(red).Pixels.RGBAAt(75, 40); got.A != 0 {
+			t.Fatalf("after SetStyle visible center alpha = %d, want 0", got.A)
+		}
+
+		// RenderOps verification with negative bounds translated into canvas viewport.
+		bg := color.RGBA{R: 90, G: 180, B: 100, A: 255}
+		var d core.Drawing
+		d.Save()
+		d.Translate(100, 80)
+		wf.Draw(&d, red, nil)
+		d.Restore()
+		img := gametest.RenderOps(100, 80, &d, gametest.RenderOptions{Background: bg})
+		if got := img.RGBAAt(75, 40); got != bg {
+			t.Fatalf("negative-origin rendered visible pixel = %+v, want backdrop %+v", got, bg)
+		}
+		if got := img.RGBAAt(5, 5); got != (color.RGBA{R: 0x10, G: 0x20, B: 0x30, A: 255}) {
+			t.Fatalf("negative-origin rendered unseen pixel = %+v, want tinted unseen", got)
+		}
+	})
+
+	t.Run("huge_bounds_and_huge_radius_no_overflow", func(t *testing.T) {
+		// Huge bounds (1e20 x 1e20) + huge finite Radius (1e30):
+		// must clamp float64 pixel indices safely before int conversion and cap polyRadius <= MaxFloat32.
+		bounds := core.Bounds{
+			Origin: core.Point{X: 0, Y: 0},
+			Size:   core.Size{Width: 1e20, Height: 1e20},
+		}
+		wf := fog.NewWorldFog(bounds, fog.WorldFogOptions{MaskWidth: 32, MaskHeight: 32})
+		wf.AddSource(fog.WorldSource{Team: blue, X: 5e19, Y: 5e19, Radius: 1e30})
+		wf.Update()
+		if !wf.VisibleAt(blue, 1e19, 1e19) || !wf.VisibleAt(blue, 9e19, 9e19) {
+			t.Fatal("huge bounds + huge radius failed to illuminate mask cleanly")
+		}
+	})
+}

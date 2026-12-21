@@ -416,8 +416,17 @@ func (w *WorldFog) seeSource(s WorldSource, vis []uint64) {
 		}
 	}
 	polyRadius := min(r, maxCornerDist+1)
+	if polyRadius > math.MaxFloat32 {
+		polyRadius = math.MaxFloat32
+	}
 	if !isFinite64(polyRadius) || polyRadius <= 0 {
 		return
+	}
+
+	// Always reveal the pixel containing the source origin when inside bounds,
+	// even if the source sits directly on an occluder edge where VisibilityPolygon degenerates.
+	if px, py, ok := w.worldToPixel(s.X, s.Y); ok {
+		setBit(vis, py*w.maskW+px)
 	}
 
 	poly := lights2d.VisibilityPolygon(core.Point{X: core.Points(s.X), Y: core.Points(s.Y)}, float32(polyRadius), w.occluders)
@@ -425,15 +434,11 @@ func (w *WorldFog) seeSource(s WorldSource, vis []uint64) {
 		return
 	}
 
-	// Always reveal the pixel containing the source origin when inside bounds.
-	if px, py, ok := w.worldToPixel(s.X, s.Y); ok {
-		setBit(vis, py*w.maskW+px)
-	}
-
-	minPY := max(0, int(math.Floor((sy-r-oy)/w.cellH)))
-	maxPY := min(w.maskH-1, int(math.Floor((sy+r-oy)/w.cellH)))
-	minPX := max(0, int(math.Floor((sx-r-ox)/w.cellW)))
-	maxPX := min(w.maskW-1, int(math.Floor((sx+r-ox)/w.cellW)))
+	// Clamp float64 pixel bounds BEFORE casting to int to avoid float64->int overflow UB on x86_64.
+	minPY := clampFloatToInt(math.Floor((sy-r-oy)/w.cellH), 0, w.maskH)
+	maxPY := clampFloatToInt(math.Floor((sy+r-oy)/w.cellH), -1, w.maskH-1)
+	minPX := clampFloatToInt(math.Floor((sx-r-ox)/w.cellW), 0, w.maskW)
+	maxPX := clampFloatToInt(math.Floor((sx+r-ox)/w.cellW), -1, w.maskW-1)
 	if minPX > maxPX || minPY > maxPY {
 		return
 	}
@@ -487,8 +492,8 @@ func (w *WorldFog) seeSource(s WorldSource, vis []uint64) {
 				continue
 			}
 			// Pixel center wx = ox + (px+0.5)*cellW lies in [x0, x1].
-			p0 := max(minPX, int(math.Ceil((x0-ox)/w.cellW-0.5)))
-			p1 := min(maxPX, int(math.Floor((x1-ox)/w.cellW-0.5)))
+			p0 := clampFloatToInt(math.Ceil((x0-ox)/w.cellW-0.5), minPX, maxPX+1)
+			p1 := clampFloatToInt(math.Floor((x1-ox)/w.cellW-0.5), minPX-1, maxPX)
 			if p0 > p1 {
 				continue
 			}
@@ -510,6 +515,16 @@ func (w *WorldFog) seeSource(s WorldSource, vis []uint64) {
 	}
 }
 
+func clampFloatToInt(v float64, lo, hi int) int {
+	if math.IsNaN(v) || v <= float64(lo) {
+		return lo
+	}
+	if v >= float64(hi) {
+		return hi
+	}
+	return int(v)
+}
+
 func (w *WorldFog) worldToPixel(x, y float32) (px, py int, ok bool) {
 	if w == nil || w.maskW == 0 || w.maskH == 0 || !isFinite32(x) || !isFinite32(y) {
 		return 0, 0, false
@@ -519,8 +534,8 @@ func (w *WorldFog) worldToPixel(x, y float32) (px, py int, ok bool) {
 	if lx < 0 || ly < 0 || lx >= float64(w.bounds.Size.Width) || ly >= float64(w.bounds.Size.Height) {
 		return 0, 0, false
 	}
-	px = min(w.maskW-1, max(0, int(math.Floor(lx/w.cellW))))
-	py = min(w.maskH-1, max(0, int(math.Floor(ly/w.cellH))))
+	px = clampFloatToInt(math.Floor(lx/w.cellW), 0, w.maskW-1)
+	py = clampFloatToInt(math.Floor(ly/w.cellH), 0, w.maskH-1)
 	return px, py, true
 }
 

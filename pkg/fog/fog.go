@@ -262,6 +262,9 @@ func (f *Fog) SetElevation(col, row, h int) {
 
 // SetElevationRect sets the terrain elevation of the cells from (col, row) spanning w columns and h rows to elev, clipped to the grid, and marks every team dirty if any cell changed.
 func (f *Fog) SetElevationRect(col, row, w, h, elev int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
 	if col < 0 {
 		w, col = w+col, 0
 	}
@@ -485,9 +488,13 @@ func (f *Fog) makeFovCone(s Source) (fovCone, bool) {
 	}
 	if f.Orientation != tilemap.OrientationOrthogonal {
 		proj := f.projectionMap()
-		if proj.TileWidth <= 0 || proj.TileHeight <= 0 {
+		// Relative cell vectors are translation-invariant; zero Origin to avoid float32 cancellation at large world coordinates.
+		proj.Origin = core.Point{}
+		if !isFinite32(proj.TileWidth) || proj.TileWidth <= 0 || !isFinite32(proj.TileHeight) || proj.TileHeight <= 0 {
 			proj.TileWidth = 1
 			proj.TileHeight = 1
+			proj.HexSideLength = 0
+		} else if !isFinite32(proj.HexSideLength) || proj.HexSideLength < 0 {
 			proj.HexSideLength = 0
 		}
 		orig := proj.TileToWorld(s.Col, s.Row)
