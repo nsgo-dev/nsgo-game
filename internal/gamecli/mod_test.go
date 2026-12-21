@@ -319,4 +319,17 @@ func TestModPackSignedAndCheckContentConflicts(t *testing.T) {
 	if manifest.ID != "com.example.a" {
 		t.Fatalf("verified manifest ID = %q, want com.example.a", manifest.ID)
 	}
+
+	// game mod pack -sign must refuse a private key stored inside modDir so the secret key is never bundled.
+	insideKey := filepath.Join(modA, "secret.key")
+	if err := os.WriteFile(insideKey, []byte("ed25519-secret:"+base64.StdEncoding.EncodeToString(priv.Seed())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"mod", "pack", "-sign", insideKey, "-out", filepath.Join(work, "refused.zip"), modA}, a); code == 0 {
+		t.Fatalf("mod pack -sign with key inside modDir should fail")
+	}
+	if !strings.Contains(stderr.String(), "cannot be inside mod directory") {
+		t.Fatalf("stderr = %q, want key-inside-mod-dir refusal", stderr.String())
+	}
 }

@@ -114,6 +114,9 @@ func parseL10nYAMLForMerge(data []byte) (*parsedL10nLayer, error) {
 				if ek.Kind != yaml.ScalarNode || ev.Kind != yaml.ScalarNode || ev.ShortTag() == "!!null" {
 					return nil, errors.New("strings entries must map scalar keys to non-null scalar strings")
 				}
+				if err := validateL10nMergeKey(ek.Value); err != nil {
+					return nil, err
+				}
 				if _, dup := out.strings[ek.Value]; dup {
 					return nil, fmt.Errorf("duplicate strings key %q", ek.Value)
 				}
@@ -130,6 +133,9 @@ func parseL10nYAMLForMerge(data []byte) (*parsedL10nLayer, error) {
 				ek, ev := vn.Content[j], vn.Content[j+1]
 				if ek.Kind != yaml.ScalarNode || ev.Kind != yaml.MappingNode {
 					return nil, errors.New("plurals entries must map scalar keys to form mappings")
+				}
+				if err := validateL10nMergeKey(ek.Value); err != nil {
+					return nil, err
 				}
 				if _, dup := out.plurals[ek.Value]; dup {
 					return nil, fmt.Errorf("duplicate plurals key %q", ek.Value)
@@ -148,6 +154,9 @@ func parseL10nYAMLForMerge(data []byte) (*parsedL10nLayer, error) {
 					}
 					forms[fk.Value] = fv.Value
 				}
+				if len(forms) == 0 {
+					return nil, fmt.Errorf("plural key %q has no plural forms", ek.Value)
+				}
 				out.plurals[ek.Value] = forms
 			}
 		default:
@@ -157,7 +166,24 @@ func parseL10nYAMLForMerge(data []byte) (*parsedL10nLayer, error) {
 	if !hasVersion || out.locale == "" {
 		return nil, errors.New("l10n YAML requires version: 1 and locale")
 	}
+	for k := range out.plurals {
+		if _, overlap := out.strings[k]; overlap {
+			return nil, fmt.Errorf("key %q defined in both strings and plurals", k)
+		}
+	}
 	return out, nil
+}
+
+func validateL10nMergeKey(k string) error {
+	if k == "" || strings.TrimSpace(k) != k {
+		return fmt.Errorf("invalid l10n key %q", k)
+	}
+	for i := 0; i < len(k); i++ {
+		if k[i] < 0x20 || k[i] == 0x7f {
+			return fmt.Errorf("invalid l10n key %q: contains control character", k)
+		}
+	}
+	return nil
 }
 
 func mergeL10nYAML(layers []namedYAML) ([]byte, []yamlConflict, error) {
@@ -398,6 +424,7 @@ func mergeDataTableYAML(layers []namedYAML, keyCol string) ([]byte, []yamlConfli
 		if err != nil {
 			return nil, nil, err
 		}
+		seenInLayer := make(map[string]struct{}, len(rows))
 		for _, row := range rows {
 			cloned := cloneYAMLNode(row)
 			key, hasKey := dataTableRowKey(cloned, keyCol)
@@ -405,6 +432,10 @@ func mergeDataTableYAML(layers []namedYAML, keyCol string) ([]byte, []yamlConfli
 				mergedRows = append(mergedRows, cloned)
 				continue
 			}
+			if _, dup := seenInLayer[key]; dup {
+				return nil, nil, fmt.Errorf("duplicate datatable row key %q in mod %q", key, layer.modID)
+			}
+			seenInLayer[key] = struct{}{}
 			if idx, exists := rowIdx[key]; exists {
 				mergedRows[idx] = cloned
 				if !slices.Contains(rowOwners[key], layer.modID) {

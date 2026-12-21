@@ -122,7 +122,15 @@ func indexContentLayer(layer *contentLayer) {
 	}
 	entries := make(map[string]indexedEntry)
 	dirs := map[string]struct{}{"": {}}
-	if !walkIndexLayer(layer.modFS, layer.rlfs, layer.contribDir, "", layer.contribDir, entries, dirs) {
+	activeDirs := map[string]struct{}{}
+	if layer.rlfs != nil {
+		resolved, err := resolveConfinedPath(layer.rlfs, layer.contribDir)
+		if err != nil {
+			return
+		}
+		activeDirs[resolved] = struct{}{}
+	}
+	if !walkIndexLayer(layer.modFS, layer.rlfs, layer.contribDir, "", layer.contribDir, 0, activeDirs, entries, dirs) {
 		return
 	}
 	layer.entries = entries
@@ -130,7 +138,10 @@ func indexContentLayer(layer *contentLayer) {
 	layer.indexed = true
 }
 
-func walkIndexLayer(modFS fs.FS, rlfs fs.ReadLinkFS, contribDir, dirRel, dirDisk string, entries map[string]indexedEntry, dirs map[string]struct{}) bool {
+func walkIndexLayer(modFS fs.FS, rlfs fs.ReadLinkFS, contribDir, dirRel, dirDisk string, depth int, activeDirs map[string]struct{}, entries map[string]indexedEntry, dirs map[string]struct{}) bool {
+	if depth > maxSymlinkHops {
+		return false
+	}
 	dirEntries, err := fs.ReadDir(modFS, dirDisk)
 	if err != nil {
 		return false
@@ -148,7 +159,8 @@ func walkIndexLayer(modFS fs.FS, rlfs fs.ReadLinkFS, contribDir, dirRel, dirDisk
 				return false
 			}
 			if linfo.Mode()&fs.ModeSymlink != 0 {
-				if err := checkConfinedPath(modFS, childDisk); err != nil {
+				resolved, err := resolveConfinedPath(rlfs, childDisk)
+				if err != nil {
 					entries[childRel] = indexedEntry{modRel: childDisk}
 					continue
 				}
@@ -158,16 +170,37 @@ func walkIndexLayer(modFS fs.FS, rlfs fs.ReadLinkFS, contribDir, dirRel, dirDisk
 					continue
 				}
 				if fi.IsDir() {
-					// Fall back to live checks for layers containing symlinked directories.
-					return false
+					if _, cyclic := activeDirs[resolved]; cyclic {
+						// Fall back to live checks if a confined symlinked directory cycles back to an ancestor.
+						return false
+					}
+					entries[childRel] = indexedEntry{modRel: childDisk, isDir: true}
+					dirs[childRel] = struct{}{}
+					activeDirs[resolved] = struct{}{}
+					ok := walkIndexLayer(modFS, rlfs, contribDir, childRel, childDisk, depth+1, activeDirs, entries, dirs)
+					delete(activeDirs, resolved)
+					if !ok {
+						return false
+					}
+					continue
 				}
 				entries[childRel] = indexedEntry{modRel: childDisk}
 				continue
 			}
 			if linfo.IsDir() {
+				resolved, err := resolveConfinedPath(rlfs, childDisk)
+				if err != nil {
+					return false
+				}
+				if _, cyclic := activeDirs[resolved]; cyclic {
+					return false
+				}
 				entries[childRel] = indexedEntry{modRel: childDisk, isDir: true}
 				dirs[childRel] = struct{}{}
-				if !walkIndexLayer(modFS, rlfs, contribDir, childRel, childDisk, entries, dirs) {
+				activeDirs[resolved] = struct{}{}
+				ok := walkIndexLayer(modFS, rlfs, contribDir, childRel, childDisk, depth+1, activeDirs, entries, dirs)
+				delete(activeDirs, resolved)
+				if !ok {
 					return false
 				}
 				continue
@@ -178,7 +211,7 @@ func walkIndexLayer(modFS fs.FS, rlfs fs.ReadLinkFS, contribDir, dirRel, dirDisk
 		if entry.IsDir() {
 			entries[childRel] = indexedEntry{modRel: childDisk, isDir: true}
 			dirs[childRel] = struct{}{}
-			if !walkIndexLayer(modFS, rlfs, contribDir, childRel, childDisk, entries, dirs) {
+			if !walkIndexLayer(modFS, rlfs, contribDir, childRel, childDisk, depth+1, activeDirs, entries, dirs) {
 				return false
 			}
 			continue
@@ -1005,6 +1038,11 @@ func checkConfinedPath(modFS fs.FS, rel string) error {
 }
 
 func checkConfinedPathSlow(rlfs fs.ReadLinkFS, rel string) error {
+	_, err := resolveConfinedPath(rlfs, rel)
+	return err
+}
+
+func resolveConfinedPath(rlfs fs.ReadLinkFS, rel string) (string, error) {
 	remaining := strings.Split(rel, "/")
 	var resolved []string
 	hops := 0
@@ -1016,7 +1054,7 @@ func checkConfinedPathSlow(rlfs fs.ReadLinkFS, rel string) error {
 		}
 		if seg == ".." {
 			if len(resolved) == 0 {
-				return fmt.Errorf("%w: path %q escapes mod directory", ErrUnsafePath, rel)
+				return "", fmt.Errorf("%w: path %q escapes mod directory", ErrUnsafePath, rel)
 			}
 			resolved = resolved[:len(resolved)-1]
 			continue
@@ -1025,21 +1063,21 @@ func checkConfinedPathSlow(rlfs fs.ReadLinkFS, rel string) error {
 		fi, err := rlfs.Lstat(candidate)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				return nil
+				return strings.Join(append(resolved, append([]string{seg}, remaining...)...), "/"), nil
 			}
-			return err
+			return "", err
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
 			hops++
 			if hops > maxSymlinkHops {
-				return fmt.Errorf("%w: symlink loop at %q", ErrUnsafePath, candidate)
+				return "", fmt.Errorf("%w: symlink loop at %q", ErrUnsafePath, candidate)
 			}
 			target, err := rlfs.ReadLink(candidate)
 			if err != nil {
-				return err
+				return "", err
 			}
 			if isAbsoluteLinkTarget(target) {
-				return fmt.Errorf("%w: symlink %q points outside mod directory (%q)", ErrUnsafePath, candidate, target)
+				return "", fmt.Errorf("%w: symlink %q points outside mod directory (%q)", ErrUnsafePath, candidate, target)
 			}
 			targetSlash := strings.ReplaceAll(target, "\\", "/")
 			targetParts := strings.Split(targetSlash, "/")
@@ -1051,7 +1089,10 @@ func checkConfinedPathSlow(rlfs fs.ReadLinkFS, rel string) error {
 		}
 		resolved = append(resolved, seg)
 	}
-	return nil
+	if len(resolved) == 0 {
+		return ".", nil
+	}
+	return strings.Join(resolved, "/"), nil
 }
 
 // checkNoEscapingSymlinksInDir verifies that dir inside modFS exists, is a directory, and

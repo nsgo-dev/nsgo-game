@@ -585,6 +585,9 @@ func runModPack(a *app, f modFlags, args []string) error {
 	}
 	var packOpts modding.PackOptions
 	if keyPath := strings.TrimSpace(f.sign); keyPath != "" {
+		if pathInsideDir(modDir, keyPath) {
+			return fmt.Errorf("signing key %q cannot be inside mod directory %q", keyPath, modDir)
+		}
 		keyData, err := os.ReadFile(keyPath)
 		if err != nil {
 			return fmt.Errorf("read signing key %s: %w", keyPath, err)
@@ -604,6 +607,33 @@ func runModPack(a *app, f modFlags, args []string) error {
 		fmt.Fprintf(a.stdout, "packed %s (%s %s)\n", outPath, rep.Manifest.ID, rep.Manifest.Version)
 	}
 	return nil
+}
+
+func pathInsideDir(dir, target string) bool {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	if rel, err := filepath.Rel(absDir, absTarget); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return true
+	}
+	if realDir, err := filepath.EvalSymlinks(absDir); err == nil {
+		if realTarget, err := filepath.EvalSymlinks(absTarget); err == nil {
+			if rel, err := filepath.Rel(realDir, realTarget); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return true
+			}
+		} else if realParent, err := filepath.EvalSymlinks(filepath.Dir(absTarget)); err == nil {
+			resolved := filepath.Join(realParent, filepath.Base(absTarget))
+			if rel, err := filepath.Rel(realDir, resolved); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func runModRun(a *app, f modFlags, args []string) error {

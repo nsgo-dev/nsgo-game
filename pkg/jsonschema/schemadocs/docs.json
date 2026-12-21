@@ -6654,7 +6654,7 @@
 		"HostCapability": "HostCapability defines a host-owned capability that mods can request in mod.yaml and that gates host-registered TSX modules or individual host module functions.",
 		"InstallInfo": "InstallInfo describes a locally downloaded Steam Workshop item on disk.",
 		"InstallZipOptions": "InstallZipOptions configures signature verification, zip-bomb bounds, and optional extraction for [Manager.InstallZip], [Manager.InstallZipReader], [VerifyZip], and [VerifyZipReader].",
-		"InstallZipOptions.DestDir": "DestDir, when non-empty, extracts the verified mod files into DestDir using [os.OpenRoot] and installs the mod from disk. When empty, the mod is installed from an in-memory [fs.FS].",
+		"InstallZipOptions.DestDir": "DestDir, when non-empty, stages verified mod files into a sibling temporary directory using [os.OpenRoot] and atomically swaps it into DestDir (removing stale files on upgrade and rolling back on failure). When empty, the mod is installed from an in-memory [fs.FS].",
 		"InstallZipOptions.MaxBytes": "MaxBytes caps the total uncompressed bytes read across all entries (defaults to [DefaultMaxZipBytes] when <= 0).",
 		"InstallZipOptions.MaxFileBytes": "MaxFileBytes caps the uncompressed size of any single file entry (defaults to [DefaultMaxZipFileBytes] when <= 0).",
 		"InstallZipOptions.MaxFiles": "MaxFiles caps the total number of entries in the zip archive (defaults to [DefaultMaxZipFiles] when <= 0).",
@@ -6799,7 +6799,7 @@
 		"managedMod.hostGrant": "optional per-mod host capability grant override",
 		"managedMod.jsTime": "preserved across unload/failure for inspection",
 		"managedMod.logs": "preserved across unload/failure for inspection",
-		"zipMemFS": "zipMemFS is a lightweight, concurrency-safe, read-only in-memory fs.FS backed by verified zip file contents.",
+		"zipMemFS": "zipMemFS is a lightweight, concurrency-safe, read-only in-memory fs.FS backed by verified zip file contents and explicit directory entries.",
 		"zipMemFS.dirs": "dir path (\".\" for root) -> sorted child basenames"
 	},
 	"modding/modtest": {
