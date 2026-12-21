@@ -2,6 +2,7 @@ package remote_test
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
@@ -73,7 +74,7 @@ func FuzzParsePackManifest(f *testing.F) {
 			t.Fatalf("reparse has %d packs, want %d", len(again), len(packs))
 		}
 		for i := range packs {
-			if again[i] != packs[i] {
+			if !reflect.DeepEqual(again[i], packs[i]) {
 				t.Fatalf("pack %d = %+v, want %+v", i, again[i], packs[i])
 			}
 		}

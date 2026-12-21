@@ -3,6 +3,7 @@ package remote
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -50,6 +51,28 @@ type Options struct {
 	// RetryBackoff is the initial delay before the first retry (doubled on
 	// each subsequent attempt). When <= 0, DefaultRetryBackoff is used.
 	RetryBackoff time.Duration
+	// BytesPerSecond caps download throughput in bytes per second using a
+	// token bucket shared across downloads on this loader. Zero or negative
+	// disables throttling.
+	BytesPerSecond int64
+	// PublicKey is an optional Ed25519 public key used to verify
+	// Manifest.Signature over Manifest.CanonicalBytes(). When set, an unsigned
+	// or tampered manifest is refused with ErrInvalidSignature.
+	PublicKey ed25519.PublicKey
+	// MinSerial is an optional lower bound for Manifest.Serial. When positive,
+	// any manifest whose Serial is lower than MinSerial is refused with
+	// ErrManifestRollback.
+	MinSerial uint64
+	// ManifestStore persists the last accepted remote manifest across launches
+	// for monotonic Serial rollback protection. When nil and Storage is
+	// non-zero, CoreManifestStore(Storage, ManifestKey) is used.
+	ManifestStore ManifestStore
+	// Storage is an optional NSGo core.Storage used to persist the last
+	// accepted remote manifest when ManifestStore is nil.
+	Storage core.Storage
+	// ManifestKey is the core.Storage key used with Storage. When empty,
+	// DefaultManifestStorageKey is used.
+	ManifestKey string
 }
 
 // With configures an assets.Manager to load any asset URI listed in
@@ -84,6 +107,7 @@ type remoteLoader struct {
 	cache        Cache
 	retries      int
 	retryBackoff time.Duration
+	limiter      *rateLimiter
 	entries      map[string]Entry
 	initErr      error
 
@@ -99,25 +123,6 @@ type remoteCall struct {
 	nextID    int
 	data      []byte
 	err       error
-}
-
-type remoteHTTPStatusError struct {
-	statusCode int
-	status     string
-}
-
-func (e *remoteHTTPStatusError) Error() string {
-	return fmt.Sprintf("unexpected HTTP status %s", e.status)
-}
-
-// HTTPStatus implements pkg/assets's structural HTTP status check for
-// player-facing error classification and per-item retry decisions.
-func (e *remoteHTTPStatusError) HTTPStatus() int {
-	return e.statusCode
-}
-
-func (e *remoteHTTPStatusError) retryable() bool {
-	return e.statusCode == http.StatusTooManyRequests || e.statusCode >= 500
 }
 
 func newRemoteLoader(opts Options, parentCtx context.Context) *remoteLoader {
@@ -146,13 +151,23 @@ func newRemoteLoader(opts Options, parentCtx context.Context) *remoteLoader {
 		cache:        cache,
 		retries:      retries,
 		retryBackoff: backoff,
+		limiter:      newRateLimiter(opts.BytesPerSecond),
 		entries:      map[string]Entry{},
 		inFlight:     map[string]*remoteCall{},
 	}
 	if opts.Manifest == nil {
 		return rl
 	}
-	if err := validateManifest(opts.Manifest); err != nil {
+	manifestStore := opts.ManifestStore
+	if manifestStore == nil && opts.Storage != (core.Storage{}) {
+		manifestStore = CoreManifestStore(opts.Storage, opts.ManifestKey)
+	}
+	if len(opts.PublicKey) > 0 || opts.MinSerial > 0 || manifestStore != nil {
+		if err := AcceptManifest(opts.Manifest, opts.PublicKey, opts.MinSerial, manifestStore); err != nil {
+			rl.initErr = err
+			return rl
+		}
+	} else if err := validateManifest(opts.Manifest); err != nil {
 		rl.initErr = err
 		return rl
 	}
@@ -390,14 +405,10 @@ func (r *remoteLoader) runCall(ctx context.Context, call *remoteCall, entry Entr
 	)
 	for attempt := 0; attempt <= r.retries; attempt++ {
 		if attempt > 0 {
-			delay := r.retryBackoff << (attempt - 1)
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				call.err = ctx.Err()
+			delay := retryDelay(r.retryBackoff, attempt, retryAfterFromError(lastErr))
+			if err := sleepWithContext(ctx, delay); err != nil {
+				call.err = err
 				return
-			case <-timer.C:
 			}
 		}
 		data, lastErr = r.fetchAndVerifyOnce(ctx, call, fullURL, entry)
@@ -444,7 +455,8 @@ func (r *remoteLoader) fetchAndVerifyOnce(ctx context.Context, call *remoteCall,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		n, readErr := limited.Read(chunk)
+		readCap := r.limiter.readChunkSize(len(chunk))
+		n, readErr := limited.Read(chunk[:readCap])
 		if n > 0 {
 			total += int64(n)
 			if total > entry.Size {
@@ -454,6 +466,9 @@ func (r *remoteLoader) fetchAndVerifyOnce(ctx context.Context, call *remoteCall,
 			_, _ = buf.Write(chunk[:n])
 			_, _ = h.Write(chunk[:n])
 			r.notifyProgress(call, total)
+			if err := r.limiter.wait(ctx, n); err != nil {
+				return nil, err
+			}
 		}
 		if readErr == io.EOF {
 			break
@@ -494,23 +509,6 @@ func verifyRemoteBytes(data []byte, entry Entry) error {
 	return nil
 }
 
-func isRetryableRemoteError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
-	if errors.Is(err, ErrHashMismatch) || errors.Is(err, ErrSizeMismatch) {
-		return false
-	}
-	var statusErr *remoteHTTPStatusError
-	if errors.As(err, &statusErr) {
-		return statusErr.retryable()
-	}
-	return true
-}
-
 func defaultRemoteFetch(ctx context.Context, rawURL string) (io.ReadCloser, int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -522,10 +520,7 @@ func defaultRemoteFetch(ctx context.Context, rawURL string) (io.ReadCloser, int6
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
-		return nil, -1, &remoteHTTPStatusError{
-			statusCode: resp.StatusCode,
-			status:     resp.Status,
-		}
+		return nil, -1, newHTTPStatusError(resp)
 	}
 	return resp.Body, resp.ContentLength, nil
 }

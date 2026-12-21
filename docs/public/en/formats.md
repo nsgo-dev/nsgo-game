@@ -5726,7 +5726,7 @@ chains:
 | --- | --- | --- | --- |
 | `catalog.json`, written by `game dlc build` and fetched by `DLCManager.FetchCatalog` | `version: 1` | `remote.ParseCatalog`, `remote.EncodeCatalog`, `remote.SignCatalog`, `remote.VerifyCatalog` | [assets](assets.md#downloadable-packs-dlc) |
 
-`serial` is a strictly positive integer that increases on every update for rollback protection; `signature` is a hex- or base64-encoded Ed25519 signature over `Catalog.CanonicalBytes()` (`version`, `serial`, and `packs` sorted by `id`, covering each pack's `id`, `group`, `url`, `version`, `min_build`, `max_build`, `size`, and lowercase `sha256`). Unknown fields, duplicate keys, trailing data, a zero `serial`, duplicate pack IDs, and malformed hashes or signatures are refused.
+`serial` is a strictly positive integer that increases on every update for rollback protection; `signature` is a hex- or base64-encoded Ed25519 signature over `Catalog.CanonicalBytes()` (`version`, `serial`, and `packs` sorted by `id`, covering each pack's `id`, `group`, `url`, `version`, `min_build`, `max_build`, `size`, lowercase `sha256`, and optional `deltas`). Unknown fields, duplicate keys, trailing data, a zero `serial`, duplicate pack IDs, duplicate delta base versions, and malformed hashes or signatures are refused.
 
 ```json
 {
@@ -5771,7 +5771,9 @@ exclude: ['**/*.psd']
 
 | Files | Version | Read and written by | Fields |
 | --- | --- | --- | --- |
-| `remote.yaml`, written by `game assets` when `assets.remote` is configured | `version: 1` | `remote.ParseManifest`, `remote.EncodeManifest` | [assets](assets.md#remote-assets) |
+| `remote.yaml`, written by `game assets` when `assets.remote` is configured | `version: 1` | `remote.ParseManifest`, `remote.EncodeManifest`, `remote.SignManifest`, `remote.VerifyManifest`, `remote.AcceptManifest` | [assets](assets.md#remote-assets) |
+
+Optional `serial` (monotonic revision counter) and `signature` (hex- or base64-encoded Ed25519 signature over `Manifest.CanonicalBytes()`) enable cryptographic integrity and rollback protection when `Options.PublicKey`, `Options.MinSerial`, or `Options.ManifestStore`/`Options.Storage` are configured.
 
 ```yaml
 version: 1

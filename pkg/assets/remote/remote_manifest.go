@@ -2,17 +2,24 @@ package remote
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -23,17 +30,32 @@ const ManifestVersion = 1
 // remote assets by `game assets`.
 const ManifestFile = "remote.yaml"
 
+// DefaultManifestStorageKey is the core.Storage key used when Options.Storage
+// is set and Options.ManifestKey is empty.
+const DefaultManifestStorageKey = "assets.remote.manifest"
+
+// ErrManifestRollback reports that a remote.yaml manifest's Serial is lower
+// than (or conflicts with) the highest Serial previously accepted.
+var ErrManifestRollback = errors.New("assets: remote manifest serial is lower than last accepted serial")
+
 // Manifest maps logical asset URIs (such as "asset:music/theme.m4a") to
 // content-hashed paths on a remote origin, with each file's exact byte size
-// and SHA-256 digest.
+// and SHA-256 digest. It may optionally carry a monotonic Serial and an
+// Ed25519 Signature over CanonicalBytes().
 type Manifest struct {
 	// Version is the schema version; must equal ManifestVersion (1).
 	Version int `yaml:"version"`
+	// Serial is an optional monotonically increasing revision number enforced
+	// against rollback when rollback protection is configured.
+	Serial uint64 `yaml:"serial,omitempty"`
 	// Base is the default origin URL prefix (for example "https://cdn.example.com/game/")
 	// joined with each entry's Path when Options.Base is empty.
 	Base string `yaml:"base,omitempty"`
 	// Files lists the remotely delivered assets, sorted by URI in canonical output.
 	Files []Entry `yaml:"files,omitempty"`
+	// Signature is an optional hex- or base64-encoded Ed25519 signature over
+	// CanonicalBytes(). Required when Options.PublicKey is set.
+	Signature string `yaml:"signature,omitempty"`
 }
 
 // Entry describes one loose asset file served from a remote origin.
@@ -76,8 +98,10 @@ func EncodeManifest(m *Manifest) ([]byte, error) {
 		return nil, err
 	}
 	out := Manifest{
-		Version: m.Version,
-		Base:    m.Base,
+		Version:   m.Version,
+		Serial:    m.Serial,
+		Base:      m.Base,
+		Signature: m.Signature,
 	}
 	if len(m.Files) > 0 {
 		out.Files = slices.Clone(m.Files)
@@ -167,6 +191,11 @@ func validateManifest(m *Manifest) error {
 	if m.Base != "" {
 		if _, err := parseRemoteBaseURL(m.Base); err != nil {
 			return loaderr.Errorf("base", "set base to an http:// or https:// URL without query or fragment", "assets: remote manifest: base: %w", err)
+		}
+	}
+	if strings.TrimSpace(m.Signature) != "" {
+		if _, err := decodeSignature(m.Signature); err != nil {
+			return loaderr.Errorf("signature", "set signature to a hex- or base64-encoded 64-byte Ed25519 signature", "assets: remote manifest: signature: %v", err)
 		}
 	}
 	seen := make(map[string]string, len(m.Files))
@@ -274,4 +303,297 @@ func encodeYAML(v any) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+type canonicalManifest struct {
+	Version int              `json:"version"`
+	Serial  uint64           `json:"serial,omitempty"`
+	Base    string           `json:"base,omitempty"`
+	Files   []canonicalEntry `json:"files"`
+}
+
+type canonicalEntry struct {
+	URI    string `json:"uri"`
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+// CanonicalBytes returns the deterministic JSON bytes covered by
+// Manifest.Signature: Version, Serial, Base, and Files sorted by URI (excluding
+// Signature).
+func (m *Manifest) CanonicalBytes() ([]byte, error) {
+	if m == nil {
+		return nil, errors.New("assets: remote manifest is nil")
+	}
+	if err := validateManifest(m); err != nil {
+		return nil, err
+	}
+	files := make([]canonicalEntry, len(m.Files))
+	for i, f := range m.Files {
+		files[i] = canonicalEntry(f)
+	}
+	slices.SortFunc(files, func(a, b canonicalEntry) int {
+		return strings.Compare(a.URI, b.URI)
+	})
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(canonicalManifest{
+		Version: m.Version,
+		Serial:  m.Serial,
+		Base:    m.Base,
+		Files:   files,
+	}); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+// SignManifest signs m.CanonicalBytes() with priv, stores the lowercase hex
+// Ed25519 signature in m.Signature, and returns it.
+func SignManifest(priv ed25519.PrivateKey, m *Manifest) (string, error) {
+	if len(priv) != ed25519.PrivateKeySize {
+		return "", fmt.Errorf("assets: remote manifest: invalid ed25519 private key length %d", len(priv))
+	}
+	canonical, err := m.CanonicalBytes()
+	if err != nil {
+		return "", err
+	}
+	sigHex := hex.EncodeToString(ed25519.Sign(priv, canonical))
+	m.Signature = sigHex
+	return sigHex, nil
+}
+
+// VerifyManifest validates m and verifies m.Signature over m.CanonicalBytes()
+// using pub. Failures return an error wrapping ErrInvalidSignature when the key
+// or signature is missing, malformed, or invalid.
+func VerifyManifest(pub ed25519.PublicKey, m *Manifest) error {
+	if len(pub) != ed25519.PublicKeySize {
+		return fmt.Errorf("%w: public key missing or invalid length", ErrInvalidSignature)
+	}
+	if m == nil {
+		return fmt.Errorf("%w: remote manifest is nil", ErrInvalidSignature)
+	}
+	canonical, err := m.CanonicalBytes()
+	if err != nil {
+		return err
+	}
+	sigBytes, err := decodeSignature(m.Signature)
+	if err != nil {
+		return fmt.Errorf("%w: remote manifest signature: %v", ErrInvalidSignature, err)
+	}
+	if !ed25519.Verify(pub, canonical, sigBytes) {
+		return fmt.Errorf("%w: remote manifest signature verification failed", ErrInvalidSignature)
+	}
+	return nil
+}
+
+// ManifestStore persists the last accepted remote.yaml manifest across launches
+// for monotonic Serial rollback protection. Implementations must be safe for
+// concurrent use.
+type ManifestStore interface {
+	// LoadManifest returns the persisted manifest bytes, or (nil, fs.ErrNotExist)
+	// when no manifest has been saved yet.
+	LoadManifest() ([]byte, error)
+	// SaveManifest atomically persists manifest bytes.
+	SaveManifest(data []byte) error
+}
+
+type coreManifestStore struct {
+	mu    sync.Mutex
+	store core.Storage
+	key   string
+}
+
+// CoreManifestStore adapts an NSGo core.Storage to ManifestStore under key
+// (DefaultManifestStorageKey when empty). It returns nil for a zero core.Storage.
+func CoreManifestStore(store core.Storage, key string) ManifestStore {
+	if store == (core.Storage{}) {
+		return nil
+	}
+	if strings.TrimSpace(key) == "" {
+		key = DefaultManifestStorageKey
+	}
+	return &coreManifestStore{store: store, key: key}
+}
+
+func (s *coreManifestStore) LoadManifest() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.store.GetItem(s.key)
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return []byte(v), nil
+}
+
+func (s *coreManifestStore) SaveManifest(data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.store.SetItem(s.key, string(data))
+}
+
+// MemoryManifestStore is an in-memory ManifestStore safe for concurrent use.
+type MemoryManifestStore struct {
+	mu   sync.RWMutex
+	data []byte
+	ok   bool
+}
+
+// NewMemoryManifestStore returns an empty in-memory ManifestStore.
+func NewMemoryManifestStore() *MemoryManifestStore {
+	return &MemoryManifestStore{}
+}
+
+// LoadManifest implements ManifestStore.
+func (s *MemoryManifestStore) LoadManifest() ([]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.ok {
+		return nil, fs.ErrNotExist
+	}
+	return slices.Clone(s.data), nil
+}
+
+// SaveManifest implements ManifestStore.
+func (s *MemoryManifestStore) SaveManifest(data []byte) error {
+	s.mu.Lock()
+	s.data = slices.Clone(data)
+	s.ok = true
+	s.mu.Unlock()
+	return nil
+}
+
+// FileManifestStore persists the last accepted remote.yaml manifest as a file
+// using atomic temp-file writes and os.Rename.
+type FileManifestStore struct {
+	path string
+	mu   sync.Mutex
+}
+
+// NewFileManifestStore returns a filesystem-backed ManifestStore that reads and
+// writes path. Parent directories are created lazily on first save.
+func NewFileManifestStore(path string) *FileManifestStore {
+	return &FileManifestStore{path: path}
+}
+
+// LoadManifest implements ManifestStore.
+func (s *FileManifestStore) LoadManifest() ([]byte, error) {
+	if strings.TrimSpace(s.path) == "" {
+		return nil, errors.New("assets: remote: manifest store path is empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fs.ErrNotExist
+		}
+		return nil, err
+	}
+	return data, nil
+}
+
+// SaveManifest implements ManifestStore.
+func (s *FileManifestStore) SaveManifest(data []byte) error {
+	if strings.TrimSpace(s.path) == "" {
+		return errors.New("assets: remote: manifest store path is empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".remote-manifest-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, s.path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// AcceptManifest validates m, verifies its Ed25519 signature when pub is
+// non-empty, enforces monotonic Serial rollback protection against minSerial
+// and any verified manifest previously persisted in store, and saves m to store
+// when store is non-nil.
+func AcceptManifest(m *Manifest, pub ed25519.PublicKey, minSerial uint64, store ManifestStore) error {
+	if m == nil {
+		return errors.New("assets: remote manifest is nil")
+	}
+	if len(pub) > 0 {
+		if err := VerifyManifest(pub, m); err != nil {
+			return err
+		}
+	} else if err := validateManifest(m); err != nil {
+		return err
+	}
+
+	floor := minSerial
+	var refCanonical []byte
+	if store != nil {
+		if m.Serial == 0 {
+			return fmt.Errorf("%w: serial must be greater than 0 when rollback protection is enabled", ErrManifestRollback)
+		}
+		if raw, err := store.LoadManifest(); err == nil {
+			if stored, parseErr := ParseManifest(raw); parseErr == nil {
+				validStored := len(pub) == 0 || VerifyManifest(pub, stored) == nil
+				if validStored {
+					if stored.Serial > floor {
+						floor = stored.Serial
+						refCanonical, _ = stored.CanonicalBytes()
+					} else if stored.Serial == floor && floor > 0 && len(refCanonical) == 0 {
+						refCanonical, _ = stored.CanonicalBytes()
+					}
+				}
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("assets: remote manifest: load stored manifest: %w", err)
+		}
+	}
+
+	if floor > 0 {
+		if m.Serial < floor {
+			return fmt.Errorf("%w: got serial %d, last accepted %d", ErrManifestRollback, m.Serial, floor)
+		}
+		if m.Serial == floor && len(refCanonical) > 0 {
+			curCanonical, err := m.CanonicalBytes()
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(curCanonical, refCanonical) {
+				return fmt.Errorf("%w: serial %d differs from previously accepted manifest", ErrManifestRollback, m.Serial)
+			}
+		}
+	}
+
+	if store != nil {
+		encoded, err := EncodeManifest(m)
+		if err != nil {
+			return fmt.Errorf("assets: remote manifest: encode: %w", err)
+		}
+		if err := store.SaveManifest(encoded); err != nil {
+			return fmt.Errorf("assets: remote manifest: save stored manifest: %w", err)
+		}
+	}
+	return nil
 }

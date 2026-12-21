@@ -66,18 +66,39 @@ type canonicalCatalog struct {
 }
 
 type canonicalPack struct {
-	ID       string `json:"id"`
-	Group    string `json:"group,omitempty"`
-	URL      string `json:"url,omitempty"`
-	Version  string `json:"version"`
-	MinBuild int    `json:"min_build,omitempty"`
-	MaxBuild int    `json:"max_build,omitempty"`
-	Size     int64  `json:"size,omitempty"`
-	SHA256   string `json:"sha256"`
+	ID       string           `json:"id"`
+	Group    string           `json:"group,omitempty"`
+	URL      string           `json:"url,omitempty"`
+	Version  string           `json:"version"`
+	MinBuild int              `json:"min_build,omitempty"`
+	MaxBuild int              `json:"max_build,omitempty"`
+	Size     int64            `json:"size,omitempty"`
+	SHA256   string           `json:"sha256"`
+	Deltas   []canonicalDelta `json:"deltas,omitempty"`
+}
+
+type canonicalDelta struct {
+	BaseVersion string `json:"base_version"`
+	BaseSHA256  string `json:"base_sha256"`
+	URL         string `json:"url,omitempty"`
+	Size        int64  `json:"size,omitempty"`
+	SHA256      string `json:"sha256"`
+}
+
+func (a canonicalPack) equal(b canonicalPack) bool {
+	return a.ID == b.ID &&
+		a.Group == b.Group &&
+		a.URL == b.URL &&
+		a.Version == b.Version &&
+		a.MinBuild == b.MinBuild &&
+		a.MaxBuild == b.MaxBuild &&
+		a.Size == b.Size &&
+		a.SHA256 == b.SHA256 &&
+		slices.Equal(a.Deltas, b.Deltas)
 }
 
 func toCanonicalPack(p PackSpec) canonicalPack {
-	return canonicalPack{
+	cp := canonicalPack{
 		ID:       p.ID,
 		Group:    p.Group,
 		URL:      p.URL,
@@ -87,6 +108,25 @@ func toCanonicalPack(p PackSpec) canonicalPack {
 		Size:     p.Size,
 		SHA256:   strings.ToLower(strings.TrimSpace(p.SHA256)),
 	}
+	if len(p.Deltas) > 0 {
+		cp.Deltas = make([]canonicalDelta, len(p.Deltas))
+		for i, d := range p.Deltas {
+			cp.Deltas[i] = canonicalDelta{
+				BaseVersion: d.BaseVersion,
+				BaseSHA256:  strings.ToLower(strings.TrimSpace(d.BaseSHA256)),
+				URL:         d.URL,
+				Size:        d.Size,
+				SHA256:      strings.ToLower(strings.TrimSpace(d.SHA256)),
+			}
+		}
+		slices.SortFunc(cp.Deltas, func(a, b canonicalDelta) int {
+			if c := strings.Compare(a.BaseVersion, b.BaseVersion); c != 0 {
+				return c
+			}
+			return strings.Compare(a.BaseSHA256, b.BaseSHA256)
+		})
+	}
+	return cp
 }
 
 // Lookup returns the PackSpec with the given ID, if present.
@@ -161,7 +201,18 @@ func EncodeCatalog(c *Catalog) ([]byte, error) {
 		return nil, err
 	}
 	packs := make([]PackSpec, len(c.Packs))
-	copy(packs, c.Packs)
+	for i, p := range c.Packs {
+		if len(p.Deltas) > 0 {
+			p.Deltas = slices.Clone(p.Deltas)
+			slices.SortFunc(p.Deltas, func(a, b PackDelta) int {
+				if cmp := strings.Compare(a.BaseVersion, b.BaseVersion); cmp != 0 {
+					return cmp
+				}
+				return strings.Compare(a.BaseSHA256, b.BaseSHA256)
+			})
+		}
+		packs[i] = p
+	}
 	slices.SortFunc(packs, func(a, b PackSpec) int {
 		return strings.Compare(a.ID, b.ID)
 	})
@@ -263,6 +314,26 @@ func validateCatalog(c *Catalog) error {
 		if strings.TrimSpace(p.Signature) != "" {
 			if _, err := decodeSignature(p.Signature); err != nil {
 				return loaderr.Errorf(prefix+".signature", "set signature to a hex- or base64-encoded 64-byte Ed25519 signature", "assets: dlc catalog: %s (%s): %v", prefix, p.ID, err)
+			}
+		}
+		seenDeltas := make(map[string]struct{}, len(p.Deltas))
+		for j, delta := range p.Deltas {
+			dPrefix := fmt.Sprintf("%s.deltas[%d]", prefix, j)
+			if strings.TrimSpace(delta.BaseVersion) == "" {
+				return loaderr.Errorf(dPrefix+".base_version", "set base_version to the cached base pack version", "assets: dlc catalog: %s (%s): base_version is required", dPrefix, p.ID)
+			}
+			if _, dup := seenDeltas[delta.BaseVersion]; dup {
+				return loaderr.Errorf(dPrefix+".base_version", "list each delta base_version once per pack", "assets: dlc catalog: %s (%s): duplicate base_version %q", dPrefix, p.ID, delta.BaseVersion)
+			}
+			seenDeltas[delta.BaseVersion] = struct{}{}
+			if delta.Size < 0 {
+				return loaderr.Errorf(dPrefix+".size", "set size to a non-negative byte count", "assets: dlc catalog: %s (%s): negative delta size %d", dPrefix, p.ID, delta.Size)
+			}
+			if _, err := decodeSHA256(delta.BaseSHA256); err != nil {
+				return loaderr.Errorf(dPrefix+".base_sha256", "set base_sha256 to the 64-character hex SHA-256 digest of the base pack archive", "assets: dlc catalog: %s (%s): base_sha256: %v", dPrefix, p.ID, err)
+			}
+			if _, err := decodeSHA256(delta.SHA256); err != nil {
+				return loaderr.Errorf(dPrefix+".sha256", "set sha256 to the 64-character hex SHA-256 digest of the delta patch archive", "assets: dlc catalog: %s (%s): sha256: %v", dPrefix, p.ID, err)
 			}
 		}
 	}
@@ -427,6 +498,10 @@ type PackUpdate struct {
 	// PartialBytes is the number of resumable .part bytes currently cached for
 	// Spec (0 when Cached is true or no valid partial download exists).
 	PartialBytes int64
+	// Delta is non-nil when a locally cached base pack matches one of
+	// Spec.Deltas and Fetch can download the smaller delta patch instead of
+	// the full archive. DownloadBytes and PartialBytes then reflect the delta.
+	Delta *PackDelta
 }
 
 // CachedCatalog returns the last accepted catalog from CatalogStore after
@@ -460,28 +535,66 @@ func (d *DLCManager) FetchCatalog(ctx context.Context, catalogURL string) (*Cata
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, catalogURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("assets: dlc: build catalog request: %w", err)
-	}
-	resp, err := d.httpClient.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	var (
+		body    []byte
+		lastErr error
+		httpErr bool
+	)
+	for attempt := 0; attempt <= d.retries; attempt++ {
+		if attempt > 0 {
+			delay := retryDelay(d.retryBackoff, attempt, retryAfterFromError(lastErr))
+			if err := sleepWithContext(ctx, delay); err != nil {
+				return nil, err
+			}
 		}
-		return d.offlineCatalogFallback(fmt.Errorf("assets: dlc: fetch catalog: %w", err))
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("assets: dlc: fetch catalog: unexpected HTTP status %s", resp.Status)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalogBytes+1))
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, catalogURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("assets: dlc: build catalog request: %w", err)
 		}
-		return d.offlineCatalogFallback(fmt.Errorf("assets: dlc: read catalog body: %w", err))
+		resp, err := d.httpClient.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			lastErr = fmt.Errorf("assets: dlc: fetch catalog: %w", err)
+			httpErr = false
+			if attempt < d.retries {
+				continue
+			}
+			return d.offlineCatalogFallback(lastErr)
+		}
+		if resp.StatusCode != http.StatusOK {
+			statusErr := newHTTPStatusError(resp)
+			_ = resp.Body.Close()
+			lastErr = fmt.Errorf("assets: dlc: fetch catalog: %w", statusErr)
+			httpErr = true
+			if statusErr.retryable() && attempt < d.retries {
+				continue
+			}
+			return nil, lastErr
+		}
+		body, err = io.ReadAll(io.LimitReader(resp.Body, maxCatalogBytes+1))
+		_ = resp.Body.Close()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			lastErr = fmt.Errorf("assets: dlc: read catalog body: %w", err)
+			httpErr = false
+			if attempt < d.retries {
+				continue
+			}
+			return d.offlineCatalogFallback(lastErr)
+		}
+		lastErr = nil
+		httpErr = false
+		break
+	}
+	if lastErr != nil {
+		if httpErr {
+			return nil, lastErr
+		}
+		return d.offlineCatalogFallback(lastErr)
 	}
 	if len(body) > maxCatalogBytes {
 		return nil, fmt.Errorf("%w: catalog exceeds %d bytes", ErrPackTooLarge, maxCatalogBytes)
@@ -556,11 +669,31 @@ func (d *DLCManager) Updates(c *Catalog) []PackUpdate {
 			})
 			continue
 		}
-		var partial, remaining int64
+		var (
+			partial   int64
+			remaining int64
+			chosen    *PackDelta
+		)
 		if spec.Size > 0 {
 			if p, err := d.cache.PartSize(key); err == nil && p > 0 && p <= spec.Size {
 				partial = p
 			}
+		}
+		if partial == 0 && len(spec.Deltas) > 0 {
+			if delta, baseR, _, ok := d.findMatchingDelta(spec); ok {
+				closeReader(baseR)
+				dCopy := delta
+				chosen = &dCopy
+				if delta.Size > 0 {
+					dKey := deltaCacheKey(key, delta)
+					if p, err := d.cache.PartSize(dKey); err == nil && p > 0 && p <= delta.Size {
+						partial = p
+					}
+					remaining = delta.Size - partial
+				}
+			}
+		}
+		if chosen == nil && spec.Size > 0 {
 			remaining = spec.Size - partial
 		}
 		updates = append(updates, PackUpdate{
@@ -568,6 +701,7 @@ func (d *DLCManager) Updates(c *Catalog) []PackUpdate {
 			Cached:        false,
 			DownloadBytes: remaining,
 			PartialBytes:  partial,
+			Delta:         chosen,
 		})
 	}
 	return updates
@@ -725,7 +859,7 @@ func (d *DLCManager) isCatalogVerified(spec PackSpec) bool {
 	if !ok {
 		return false
 	}
-	return cp == toCanonicalPack(spec)
+	return cp.equal(toCanonicalPack(spec))
 }
 
 func (d *DLCManager) isPackCached(key string, spec PackSpec) bool {
