@@ -812,7 +812,7 @@ func clampUnit32(v float32) float32 {
 
 // ObjectColliderSummary3D summarizes an object's 3D collider and physics body kind for the 3D inspector's COLLIDER section.
 type ObjectColliderSummary3D struct {
-	// ShapeKey is the canonical component shape value (e.g. "convex", "box", "sphere", "capsule", "cylinder", "trimesh", "heightfield").
+	// ShapeKey is the canonical component shape value (e.g. "convex", "box", "sphere", "capsule", "cylinder", "taperedCapsule", "taperedCylinder", "cone", "trimesh", "heightfield").
 	ShapeKey string
 	// Shape is the localized human-readable shape name (e.g. "Convex hull", "Box").
 	Shape string
@@ -885,6 +885,12 @@ func (e *Editor) colliderShapeLabel3D(shapeKey string) string {
 		return e.T("inspector.collider.capsule")
 	case "cylinder":
 		return e.T("inspector.collider.cylinder")
+	case "taperedCapsule":
+		return e.T("inspector.collider.taperedCapsule")
+	case "taperedCylinder":
+		return e.T("inspector.collider.taperedCylinder")
+	case "cone":
+		return e.T("inspector.collider.cone")
 	case "trimesh":
 		return e.T("inspector.collider.trimesh")
 	case "heightfield":

@@ -2779,10 +2779,13 @@ strings:
   inspector.clearBackground: Clear background color
   inspector.collider.box: Box
   inspector.collider.capsule: Capsule
+  inspector.collider.cone: Cone
   inspector.collider.convex: Convex hull
   inspector.collider.cylinder: Cylinder
   inspector.collider.heightfield: Heightfield
   inspector.collider.sphere: Sphere
+  inspector.collider.taperedCapsule: Tapered capsule
+  inspector.collider.taperedCylinder: Tapered cylinder
   inspector.collider.trimesh: Triangle mesh
   inspector.componentMenu: Component actions for {name}
   inspector.connect: Connect

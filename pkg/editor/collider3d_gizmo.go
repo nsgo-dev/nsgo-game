@@ -36,9 +36,9 @@ const (
 type ColliderHandle3D struct {
 	// Component is "collider3d" or "trigger3d".
 	Component string
-	// Shape is "box", "sphere", "capsule", or "cylinder".
+	// Shape is "box", "sphere", "capsule", "cylinder", "taperedCapsule", "taperedCylinder", or "cone".
 	Shape string
-	// Field is the component field adjusted by dragging this handle: "width", "height", "depth", or "radius".
+	// Field is the component field adjusted by dragging this handle: "width", "height", "depth", "radius", or "topRadius".
 	Field string
 	// Axis is the 3D gizmo axis (Axis3DX, Axis3DY, or Axis3DZ) mapped to this handle.
 	Axis GizmoAxis3D
@@ -125,7 +125,7 @@ func (e *Editor) editableCollider3DFrame(o *sceneformat.ObjectDoc) (collider3DFr
 	}
 	shape, _ := resolved["shape"].(string)
 	switch shape {
-	case "box", "sphere", "capsule", "cylinder":
+	case "box", "sphere", "capsule", "cylinder", "taperedCapsule", "taperedCylinder", "cone":
 	default:
 		return collider3DFrame{}, false
 	}
@@ -188,9 +188,9 @@ func (e *Editor) ColliderHandles3D(o *sceneformat.ObjectDoc) []ColliderHandle3D 
 	uy := frame.rot.RotateVec(physics3d.Vec3{Y: 1})
 	uz := frame.rot.RotateVec(physics3d.Vec3{Z: 1})
 
-	makeHandle := func(field string, axis GizmoAxis3D, basis physics3d.Vec3, sign, reach float32) ColliderHandle3D {
+	makeHandleAt := func(base physics3d.Vec3, field string, axis GizmoAxis3D, basis physics3d.Vec3, sign, reach float32) ColliderHandle3D {
 		dir := basis.Scale(sign)
-		pos := frame.center.Add(dir.Scale(reach))
+		pos := base.Add(dir.Scale(reach))
 		return ColliderHandle3D{
 			Component: frame.comp,
 			Shape:     frame.shape,
@@ -199,6 +199,19 @@ func (e *Editor) ColliderHandles3D(o *sceneformat.ObjectDoc) []ColliderHandle3D 
 			Sign:      sign,
 			Pos:       [3]float32{pos.X, pos.Y, pos.Z},
 			Dir:       [3]float32{dir.X, dir.Y, dir.Z},
+		}
+	}
+	makeHandle := func(field string, axis GizmoAxis3D, basis physics3d.Vec3, sign, reach float32) ColliderHandle3D {
+		return makeHandleAt(frame.center, field, axis, basis, sign, reach)
+	}
+	// ringHandles returns the radius handles of a circle of radius r centered on the shape's axis at height y.
+	ringHandles := func(field string, y, r float32) []ColliderHandle3D {
+		base := frame.center.Add(uy.Scale(y))
+		return []ColliderHandle3D{
+			makeHandleAt(base, field, Axis3DX, ux, +1, r),
+			makeHandleAt(base, field, Axis3DX, ux, -1, r),
+			makeHandleAt(base, field, Axis3DZ, uz, +1, r),
+			makeHandleAt(base, field, Axis3DZ, uz, -1, r),
 		}
 	}
 
@@ -247,6 +260,33 @@ func (e *Editor) ColliderHandles3D(o *sceneformat.ObjectDoc) []ColliderHandle3D 
 			makeHandle("radius", Axis3DZ, uz, +1, r),
 			makeHandle("radius", Axis3DZ, uz, -1, r),
 		}
+	case "taperedCapsule", "taperedCylinder", "cone":
+		rScale := max(frame.sx, frame.sz)
+		rA := float32(frame.resolved["radius"].(float64)) * rScale
+		rB := float32(0)
+		if frame.shape != "cone" {
+			rB = float32(frame.resolved["topRadius"].(float64)) * rScale
+		}
+		hy := float32(frame.resolved["height"].(float64)) * frame.sy * 0.5
+		// The radius rings sit where each end is widest: the cap circles of a frustum, the end sphere centers of a tapered capsule.
+		yA, yB := -hy, hy
+		if frame.shape == "taperedCapsule" {
+			hy = max(hy, rA, rB)
+			yA, yB = -hy+rA, hy-rB
+			if hy <= max(rA, rB) {
+				yA, yB = 0, 0
+			}
+		}
+		// Height handles come first so they win the pick when a zero top radius puts its handles on the apex.
+		handles := []ColliderHandle3D{
+			makeHandle("height", Axis3DY, uy, +1, hy),
+			makeHandle("height", Axis3DY, uy, -1, hy),
+		}
+		handles = append(handles, ringHandles("radius", yA, rA)...)
+		if frame.shape != "cone" {
+			handles = append(handles, ringHandles("topRadius", yB, rB)...)
+		}
+		return handles
 	default:
 		return nil
 	}
@@ -291,7 +331,7 @@ func (e *Editor) beginColliderDrag3D(obj *sceneformat.ObjectDoc, handle Collider
 	startVal, _ := frame.resolved[handle.Field].(float64)
 
 	var axisScale float64
-	isRadius := handle.Field == "radius"
+	isRadius := handle.Field == "radius" || handle.Field == "topRadius"
 	switch {
 	case handle.Field == "width":
 		axisScale = float64(frame.sx)
@@ -301,7 +341,7 @@ func (e *Editor) beginColliderDrag3D(obj *sceneformat.ObjectDoc, handle Collider
 		axisScale = float64(frame.sz)
 	case handle.Shape == "sphere":
 		axisScale = float64(max(frame.sx, max(frame.sy, frame.sz)))
-	default: // capsule or cylinder radius
+	default: // capsule, cylinder, tapered, or cone radius
 		axisScale = float64(max(frame.sx, frame.sz))
 	}
 	if axisScale <= 1e-6 {
@@ -310,13 +350,25 @@ func (e *Editor) beginColliderDrag3D(obj *sceneformat.ObjectDoc, handle Collider
 
 	minVal := minColliderSize3D
 	maxVal := 0.0
-	if handle.Shape == "capsule" {
+	switch handle.Shape {
+	case "capsule":
 		switch handle.Field {
 		case "height":
 			if r, ok := frame.resolved["radius"].(float64); ok && 2*r > minVal {
 				minVal = 2 * r
 			}
 		case "radius":
+			if hh, ok := frame.resolved["height"].(float64); ok && hh > 0 {
+				maxVal = max(minColliderSize3D, hh*0.5)
+			}
+		}
+	case "taperedCapsule":
+		switch handle.Field {
+		case "height":
+			rA, _ := frame.resolved["radius"].(float64)
+			rB, _ := frame.resolved["topRadius"].(float64)
+			minVal = max(minVal, 2*max(rA, rB))
+		case "radius", "topRadius":
 			if hh, ok := frame.resolved["height"].(float64); ok && hh > 0 {
 				maxVal = max(minColliderSize3D, hh*0.5)
 			}
@@ -637,6 +689,38 @@ func (e *Editor) FitCollider3DToBounds(objectID string) error {
 	case "cylinder":
 		nextMap["radius"] = clampDim(max(size.X, size.Z) * 0.5)
 		nextMap["height"] = clampDim(size.Y)
+		setOrClearZero("offsetX", float64(center.X))
+		setOrClearZero("offsetY", float64(center.Y))
+		setOrClearZero("offsetZ", float64(center.Z))
+		setOrClearZero("rotX", 0)
+		setOrClearZero("rotY", 0)
+		setOrClearZero("rotZ", 0)
+	case "cone":
+		nextMap["radius"] = clampDim(max(size.X, size.Z) * 0.5)
+		nextMap["height"] = clampDim(size.Y)
+		setOrClearZero("offsetX", float64(center.X))
+		setOrClearZero("offsetY", float64(center.Y))
+		setOrClearZero("offsetZ", float64(center.Z))
+		setOrClearZero("rotX", 0)
+		setOrClearZero("rotY", 0)
+		setOrClearZero("rotZ", 0)
+	case "taperedCapsule", "taperedCylinder":
+		// The wider end spans the horizontal bounds and the other end keeps its ratio to it, so the taper survives the fit.
+		r := clampDim(max(size.X, size.Z) * 0.5)
+		rA, _ := resolved["radius"].(float64)
+		rB, _ := resolved["topRadius"].(float64)
+		if wide := max(rA, rB); wide > 0 {
+			rA, rB = r*rA/wide, r*rB/wide
+		} else {
+			rA, rB = r, 0
+		}
+		h := clampDim(size.Y)
+		if shape == "taperedCapsule" && h < 2*r {
+			h = 2 * r
+		}
+		nextMap["radius"] = rA
+		setOrClearZero("topRadius", rB)
+		nextMap["height"] = h
 		setOrClearZero("offsetX", float64(center.X))
 		setOrClearZero("offsetY", float64(center.Y))
 		setOrClearZero("offsetZ", float64(center.Z))

@@ -30,7 +30,7 @@ const (
 // DecomposeOptions configures approximate 3D convex decomposition in
 // DecomposeMesh and CompoundFromMesh. Zero fields select sensible defaults.
 type DecomposeOptions struct {
-	// MaxHulls caps the number of output convex hulls (default 16, max 64).
+	// MaxHulls caps the number of output convex hulls (default 16, max 64). When the mesh has more separate solid pieces than MaxHulls, each extra piece joins the hull of the nearest kept piece instead of being dropped.
 	MaxHulls int
 	// MaxVerticesPerHull caps the vertices of each output hull as
 	// NewConvexHull's maxVertices does (default DefaultHullVertices, max MaxHullVertices).
@@ -726,14 +726,41 @@ func (ws *decompWorkspace) splitComponents(p decompPart, maxOut int, minVolRatio
 	})
 
 	minVox := max(1, int(math.Floor(float64(minVolRatio*float64(len(vg.solid))))))
-	var out []decompPart
+	// The largest maxOut components become parts. Every further component above the sliver threshold joins the kept part whose voxel bounds center is nearest, so a full hull budget widens a hull instead of dropping solid geometry.
+	var kept, extra [][]voxelCoord
 	for i, c := range comps {
 		if i > 0 && len(c) < minVox {
 			continue
 		}
-		if len(out) >= maxOut {
-			break
+		if len(kept) < maxOut {
+			kept = append(kept, c)
+		} else {
+			extra = append(extra, c)
 		}
+	}
+	if len(extra) > 0 {
+		keptCenters := make([][3]int, len(kept))
+		for i, c := range kept {
+			keptCenters[i] = voxelBoundsCenter2(c)
+		}
+		for _, c := range extra {
+			ec := voxelBoundsCenter2(c)
+			best, bestD := 0, int64(-1)
+			for i, kc := range keptCenters {
+				var d int64
+				for ax := range 3 {
+					diff := int64(ec[ax] - kc[ax])
+					d += diff * diff
+				}
+				if bestD < 0 || d < bestD {
+					best, bestD = i, d
+				}
+			}
+			kept[best] = append(kept[best], c...)
+		}
+	}
+	var out []decompPart
+	for _, c := range kept {
 		if cp, ok := ws.makePart(c, 32); ok {
 			out = append(out, cp)
 		}
@@ -742,6 +769,19 @@ func (ws *decompWorkspace) splitComponents(p decompPart, maxOut int, minVolRatio
 		return []decompPart{p}
 	}
 	return out
+}
+
+// voxelBoundsCenter2 returns twice the center of voxels' bounding box in voxel coordinates, kept integral so nearest-part merging is exact and deterministic.
+func voxelBoundsCenter2(voxels []voxelCoord) [3]int {
+	lo := [3]int{int(voxels[0].x), int(voxels[0].y), int(voxels[0].z)}
+	hi := lo
+	for _, v := range voxels[1:] {
+		for ax := range 3 {
+			c := v.axis(ax)
+			lo[ax], hi[ax] = min(lo[ax], c), max(hi[ax], c)
+		}
+	}
+	return [3]int{lo[0] + hi[0], lo[1] + hi[1], lo[2] + hi[2]}
 }
 
 func (ws *decompWorkspace) expandDisconnected(parts []decompPart, maxHulls int, minVolRatio float64) []decompPart {

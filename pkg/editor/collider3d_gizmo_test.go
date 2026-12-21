@@ -676,3 +676,94 @@ func TestCollider3DCapsuleDragClampsHeightAndRadius(t *testing.T) {
 	gotR := obj.Components["collider3d"].(map[string]any)["radius"].(float64)
 	assertNear32(t, "clamped capsule radius", float32(gotR), 1.0, 1e-3)
 }
+
+func TestCollider3DTaperedShapesDrawHandlesAndFit(t *testing.T) {
+	newEd := func(t *testing.T, collider map[string]any) *editor.Editor {
+		t.Helper()
+		doc := &sceneformat.SceneDoc{
+			Version: 3,
+			Layers: []sceneformat.LayerDoc{{
+				Name:  "world",
+				Space: "world",
+				Objects: []sceneformat.ObjectDoc{{
+					ID:         "obj",
+					Mesh:       "cylinder",
+					Components: map[string]any{"collider3d": collider},
+				}},
+			}},
+		}
+		ed, err := editor.New(doc, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ed.SetViewMode(editor.ViewMode3D)
+		ed.Camera3D.Target = [3]float32{0, 0, 0}
+		ed.Camera3D.Yaw = 0.5
+		ed.Camera3D.Pitch = 0.25
+		ed.Camera3D.Distance = 8
+		return ed
+	}
+	cases := []struct {
+		name    string
+		col     map[string]any
+		handles int
+	}{
+		{"cone", map[string]any{"version": 1, "shape": "cone", "radius": 0.4, "height": 2.0}, 6},
+		{"taperedCapsule", map[string]any{"version": 1, "shape": "taperedCapsule", "radius": 0.4, "topRadius": 0.2, "height": 2.0}, 10},
+		{"taperedCylinder", map[string]any{"version": 1, "shape": "taperedCylinder", "radius": 0.4, "topRadius": 0.2, "height": 2.0}, 10},
+		{"compound", map[string]any{"version": 1, "shapes": []any{
+			map[string]any{"shape": "cone", "radius": 0.4, "height": 1.0},
+			map[string]any{"shape": "taperedCapsule", "radius": 0.3, "topRadius": 0.1, "height": 1.0, "offsetY": 1.0},
+		}}, -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ed := newEd(t, tc.col)
+			var withDebug, withoutDebug core.Drawing
+			ed.SetShowPhysicsDebug(true)
+			ed.DrawViewport3D(&withDebug, core.Size{Width: 640, Height: 360})
+			ed.SetShowPhysicsDebug(false)
+			ed.DrawViewport3D(&withoutDebug, core.Size{Width: 640, Height: 360})
+			if len(withDebug.Ops) <= len(withoutDebug.Ops) {
+				t.Fatalf("%s collider drew no outline: %d ops with debug, %d without", tc.name, len(withDebug.Ops), len(withoutDebug.Ops))
+			}
+			if tc.handles < 0 {
+				return
+			}
+			obj, _, _ := ed.FindObject("obj")
+			handles := ed.ColliderHandles3D(obj)
+			if len(handles) != tc.handles {
+				t.Fatalf("%s handles = %d, want %d", tc.name, len(handles), tc.handles)
+			}
+			topRadius := 0
+			for _, hh := range handles {
+				if hh.Field == "topRadius" {
+					topRadius++
+				}
+			}
+			if wantTop := tc.handles - 6; topRadius != wantTop {
+				t.Fatalf("%s topRadius handles = %d, want %d", tc.name, topRadius, wantTop)
+			}
+		})
+	}
+
+	// Fit to bounds of the unit cylinder mesh (radius 0.5, height 1): a cone takes the full radius, and a frustum keeps its taper ratio.
+	ed := newEd(t, map[string]any{"version": 1, "shape": "cone", "radius": 0.1, "height": 0.2})
+	if err := ed.FitCollider3DToBounds("obj"); err != nil {
+		t.Fatal(err)
+	}
+	obj, _, _ := ed.FindObject("obj")
+	col := obj.Components["collider3d"].(map[string]any)
+	assertNear32(t, "cone radius", float32(col["radius"].(float64)), 0.5, 1e-3)
+	assertNear32(t, "cone height", float32(col["height"].(float64)), 1.0, 1e-3)
+
+	ed = newEd(t, map[string]any{"version": 1, "shape": "taperedCylinder", "radius": 0.2, "topRadius": 0.4, "height": 0.2})
+	if err := ed.FitCollider3DToBounds("obj"); err != nil {
+		t.Fatal(err)
+	}
+	obj, _, _ = ed.FindObject("obj")
+	col = obj.Components["collider3d"].(map[string]any)
+	assertNear32(t, "frustum radius", float32(col["radius"].(float64)), 0.25, 1e-3)
+	assertNear32(t, "frustum topRadius", float32(col["topRadius"].(float64)), 0.5, 1e-3)
+	assertNear32(t, "frustum height", float32(col["height"].(float64)), 1.0, 1e-3)
+}

@@ -684,6 +684,52 @@ func TestLagCompensator3DShapesOBBSlerpAndQueries(t *testing.T) {
 	}
 }
 
+func TestLagCompensator3DTaperedShapesInterpolateAndQuery(t *testing.T) {
+	l := NewLagCompensator(LagCompensationConfig{MaxTicks: 4})
+
+	// A tapered limb swinging 90 degrees about the origin, from +Y at tick 1 to +X at tick 2, and a cone that grows and moves.
+	limbA := physics3d.TaperedCapsuleShape(physics3d.TaperedCapsule{B: physics3d.Vec3{Y: 2}, RadiusA: 0.3, RadiusB: 0.15})
+	limbB := physics3d.TaperedCapsuleShape(physics3d.TaperedCapsule{B: physics3d.Vec3{X: 2}, RadiusA: 0.3, RadiusB: 0.15})
+	coneA := physics3d.TaperedCylinderShape(physics3d.VerticalCone(physics3d.Vec3{X: 10}, 0.5, 1))
+	coneB := physics3d.TaperedCylinderShape(physics3d.VerticalCone(physics3d.Vec3{X: 12}, 1.5, 3))
+	target := physics3d.SphereShape(physics3d.Sphere{Center: physics3d.Vec3{X: 20}, Radius: 0.5})
+	l.Record(1, nil, []HitVolume3D{{Entity: 1, Shape: limbA}, {Entity: 2, Shape: coneA}, {Entity: 3, Shape: target}})
+	l.Record(2, nil, []HitVolume3D{{Entity: 1, Shape: limbB}, {Entity: 2, Shape: coneB}, {Entity: 3, Shape: target}})
+
+	vols := l.Rewind(1, 1, 0.5).Volumes3DInto(nil, 0)
+	if len(vols) != 3 {
+		t.Fatalf("Volumes3DInto = %+v, want 3 volumes", vols)
+	}
+	limb := vols[0].Shape.TaperedCapsule
+	if vols[0].Shape.Kind != physics3d.ShapeTaperedCapsule || math.Abs(float64(limb.B.X-1)) > 1e-5 || math.Abs(float64(limb.B.Y-1)) > 1e-5 {
+		t.Fatalf("rewound limb = %+v, want tip at (1, 1, 0)", vols[0].Shape)
+	}
+	cone := vols[1].Shape.TaperedCylinder
+	if vols[1].Shape.Kind != physics3d.ShapeTaperedCylinder || math.Abs(float64(cone.RadiusA-1)) > 1e-5 || cone.RadiusB != 0 || math.Abs(float64(cone.A.X-11)) > 1e-5 {
+		t.Fatalf("rewound cone = %+v, want base radius 1 at X=11", vols[1].Shape)
+	}
+
+	// The limb at 45 degrees covers (0.9, 0.9, 0); translating the tick-1 pose would put it at X=0.5 and miss.
+	_, ov := l.Overlap3D(1, 1, 0.5, 99, physics3d.SphereShape(physics3d.Sphere{Center: physics3d.Vec3{X: 0.9, Y: 0.9}, Radius: 0.05}))
+	if len(ov) != 1 || ov[0].Entity != 1 {
+		t.Fatalf("overlap at the swinging limb = %+v, want Entity 1", ov)
+	}
+
+	// Tapered shapes are valid query shapes, alone and inside a compound.
+	meleeCone := physics3d.TaperedCylinderShape(physics3d.VerticalCone(physics3d.Vec3{X: 20, Y: -0.2}, 0.5, 1))
+	if _, ov := l.Overlap3D(1, 1, 0.5, 99, meleeCone); len(ov) != 1 || ov[0].Entity != 3 {
+		t.Fatalf("cone overlap = %+v, want Entity 3", ov)
+	}
+	compound := physics3d.CompoundShape(physics3d.CompoundChild{Offset: physics3d.Vec3{X: 20}, Shape: physics3d.TaperedCapsuleShape(physics3d.VerticalTaperedCapsule(physics3d.Vec3{}, 0.3, 0.1, 1))})
+	if _, ov := l.Overlap3D(1, 1, 0.5, 99, compound); len(ov) != 1 || ov[0].Entity != 3 {
+		t.Fatalf("compound tapered overlap = %+v, want Entity 3", ov)
+	}
+	projectile := physics3d.TaperedCapsuleShape(physics3d.TaperedCapsule{A: physics3d.Vec3{X: 16}, B: physics3d.Vec3{X: 16.5}, RadiusA: 0.2, RadiusB: 0.1})
+	if _, hits := l.ShapeCast3D(1, 1, 0.5, 99, projectile, physics3d.Vec3{X: 6}); len(hits) == 0 || hits[0].Entity != 3 {
+		t.Fatalf("tapered shape cast = %+v, want first hit Entity 3", hits)
+	}
+}
+
 func TestLagCompensatorNilZeroAndInvalidInputs(t *testing.T) {
 	// Nil receiver must never panic.
 	var nilComp *LagCompensator

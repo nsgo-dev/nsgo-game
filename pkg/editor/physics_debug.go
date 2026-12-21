@@ -166,28 +166,7 @@ func (e *Editor) drawPhysicsShape3D(d *core.Drawing, item sceneformat.PhysicsDeb
 	case item.Heightfield != nil:
 		edges = heightfieldDebugEdges(item.Heightfield, 32)
 	default:
-		switch item.Shape.Kind {
-		case physics3d.ShapeBox:
-			var boxEdges [12][2]physics3d.Vec3
-			if !item.Shape.Rot.IsIdentity() {
-				boxEdges = physics3d.OrientedBoxEdges(item.Shape.Box, item.Shape.Rot)
-			} else {
-				boxEdges = physics3d.BoxEdges(item.Shape.Box)
-			}
-			edges = boxEdges[:]
-		case physics3d.ShapeSphere:
-			edges = physics3d.SphereEdges(item.Shape.Sphere, 16)
-		case physics3d.ShapeCapsule:
-			edges = physics3d.CapsuleEdges(item.Shape.Capsule, 16)
-		case physics3d.ShapeCylinder:
-			edges = physics3d.CylinderEdges(item.Shape.Cylinder, 16)
-		case physics3d.ShapeTaperedCapsule:
-			edges = physics3d.TaperedCapsuleEdges(item.Shape.TaperedCapsule, 16)
-		case physics3d.ShapeTaperedCylinder:
-			edges = physics3d.TaperedCylinderEdges(item.Shape.TaperedCylinder, 16)
-		case physics3d.ShapeConvexHull:
-			edges = physics3d.ConvexHullEdges(item.Shape.Hull, item.Shape.Rot)
-		}
+		edges = appendShapeDebugEdges3D(nil, item.Shape)
 	}
 	if len(edges) == 0 {
 		return
@@ -207,6 +186,42 @@ func (e *Editor) drawPhysicsShape3D(d *core.Drawing, item sceneformat.PhysicsDeb
 		d.Stroke()
 	}
 	d.Restore()
+}
+
+// appendShapeDebugEdges3D appends the wireframe edges of s to dst, outlining each child of a compound.
+func appendShapeDebugEdges3D(dst [][2]physics3d.Vec3, s physics3d.Shape) [][2]physics3d.Vec3 {
+	switch s.Kind {
+	case physics3d.ShapeBox:
+		var boxEdges [12][2]physics3d.Vec3
+		if !s.Rot.IsIdentity() {
+			boxEdges = physics3d.OrientedBoxEdges(s.Box, s.Rot)
+		} else {
+			boxEdges = physics3d.BoxEdges(s.Box)
+		}
+		return append(dst, boxEdges[:]...)
+	case physics3d.ShapeSphere:
+		return append(dst, physics3d.SphereEdges(s.Sphere, 16)...)
+	case physics3d.ShapeCapsule:
+		return append(dst, physics3d.CapsuleEdges(s.Capsule, 16)...)
+	case physics3d.ShapeCylinder:
+		return append(dst, physics3d.CylinderEdges(s.Cylinder, 16)...)
+	case physics3d.ShapeTaperedCapsule:
+		return append(dst, physics3d.TaperedCapsuleEdges(s.TaperedCapsule, 16)...)
+	case physics3d.ShapeTaperedCylinder:
+		return append(dst, physics3d.TaperedCylinderEdges(s.TaperedCylinder, 16)...)
+	case physics3d.ShapeConvexHull:
+		return append(dst, physics3d.ConvexHullEdges(s.Hull, s.Rot)...)
+	case physics3d.ShapeCompound:
+		for _, c := range s.Children {
+			if len(dst) >= maxPhysicsDebugEdges3D {
+				break
+			}
+			dst = appendShapeDebugEdges3D(dst, c.LocalShape())
+		}
+		return dst
+	default:
+		return dst
+	}
 }
 
 func triMeshDebugEdges(tm *physics3d.TriMeshCollider, limit int) [][2]physics3d.Vec3 {

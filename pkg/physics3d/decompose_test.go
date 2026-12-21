@@ -398,3 +398,47 @@ func TestDecomposeMeshExtremeOptionsIslandsAndTightCaps(t *testing.T) {
 		}
 	}
 }
+
+func TestDecomposeMeshKeepsEveryPieceWhenHullBudgetRunsOut(t *testing.T) {
+	// Five disjoint unit cubes with MaxHulls 2: the extra cubes must still be covered by a hull.
+	var pos []math3d.Vec3
+	var idx []uint32
+	var centers []physics3d.Vec3
+	for i := range 5 {
+		x := float32(i) * 3
+		pos, idx = appendBoxMesh(pos, idx, math3d.Vec3{X: x}, math3d.Vec3{X: x + 1, Y: 1, Z: 1})
+		centers = append(centers, physics3d.Vec3{X: x + 0.5, Y: 0.5, Z: 0.5})
+	}
+	comp, err := physics3d.CompoundFromMesh(pos, idx, physics3d.DecomposeOptions{MaxHulls: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(comp.Children); n != 2 {
+		t.Fatalf("hull count = %d, want 2", n)
+	}
+	for i, c := range centers {
+		probe := physics3d.SphereShape(physics3d.Sphere{Center: c, Radius: 0.05})
+		if !physics3d.TestShapes(comp, probe).Hit {
+			t.Errorf("cube %d center %v hits no hull", i, c)
+		}
+	}
+
+	// A comb (base plus three teeth) split with MaxHulls 3: after the cut separates the teeth, every tooth must stay covered.
+	pos, idx = appendBoxMesh(nil, nil, math3d.Vec3{}, math3d.Vec3{X: 5, Y: 1, Z: 1})
+	var tips []physics3d.Vec3
+	for i := range 3 {
+		x := float32(i) * 2
+		pos, idx = appendBoxMesh(pos, idx, math3d.Vec3{X: x, Y: 1}, math3d.Vec3{X: x + 1, Y: 4, Z: 1})
+		tips = append(tips, physics3d.Vec3{X: x + 0.5, Y: 3.5, Z: 0.5})
+	}
+	comb, err := physics3d.CompoundFromMesh(pos, idx, physics3d.DecomposeOptions{MaxHulls: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range tips {
+		probe := physics3d.SphereShape(physics3d.Sphere{Center: c, Radius: 0.05})
+		if !physics3d.TestShapes(comb, probe).Hit {
+			t.Errorf("comb tooth %d tip %v hits no hull (%d hulls)", i, c, len(comb.Children))
+		}
+	}
+}
