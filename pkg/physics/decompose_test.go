@@ -234,3 +234,74 @@ func TestDecomposePolygonRejectsInvalidInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestDecomposePolygonAdversarialEdgeCases(t *testing.T) {
+	// 1. Extreme aspect-ratio crossing: very long edge (~1e6) crossed near its endpoint
+	// by a tiny edge (~0.01) must be detected and rejected as self-intersecting.
+	extremeCrossing := []core.Point{
+		{X: 0, Y: 0},
+		{X: 1e6, Y: 0},
+		{X: 1e6, Y: 10},
+		{X: 0.5, Y: 0.005},
+		{X: 0.5, Y: -0.005},
+		{X: 0, Y: -10},
+	}
+	if polys, ok := physics.DecomposePolygon(extremeCrossing, 0); ok || len(polys) != 0 {
+		t.Fatalf("extreme aspect-ratio crossing should be rejected, got ok=%v len=%d", ok, len(polys))
+	}
+
+	// 2. T-junction: a non-adjacent vertex touches the interior of another edge.
+	tJunction := []core.Point{
+		{X: 0, Y: 0},
+		{X: 100, Y: 0},
+		{X: 100, Y: 100},
+		{X: 50, Y: 0}, // touches edge (0,0)-(100,0)
+		{X: 0, Y: 100},
+	}
+	if polys, ok := physics.DecomposePolygon(tJunction, 0); ok || len(polys) != 0 {
+		t.Fatalf("T-junction polygon should be rejected, got ok=%v len=%d", ok, len(polys))
+	}
+
+	// 3. Collinear overlapping non-adjacent edges.
+	collinearOverlap := []core.Point{
+		{X: 0, Y: 0},
+		{X: 60, Y: 0},
+		{X: 60, Y: 40},
+		{X: 40, Y: 40},
+		{X: 40, Y: 0},
+		{X: 20, Y: 0}, // overlaps (0,0)-(60,0)
+		{X: 20, Y: 40},
+		{X: 0, Y: 40},
+	}
+	if polys, ok := physics.DecomposePolygon(collinearOverlap, 0); ok || len(polys) != 0 {
+		t.Fatalf("collinear overlapping non-adjacent edges should be rejected, got ok=%v len=%d", ok, len(polys))
+	}
+
+	// 4. Reflex vertex lying directly on a candidate ear diagonal:
+	// Square (0,0)-(100,0)-(100,100)-(0,100) with a notch from (100,50) to (50,50) to (50,100),
+	// so the reflex vertex (50,50) lies directly on the diagonal from (0,0) to (100,100)
+	// and from (100,0) to (0,100).
+	reflexOnDiag := []core.Point{
+		{X: 0, Y: 0},
+		{X: 100, Y: 0},
+		{X: 100, Y: 50},
+		{X: 50, Y: 50},
+		{X: 50, Y: 100},
+		{X: 0, Y: 100},
+	}
+	polys, ok := physics.DecomposePolygon(reflexOnDiag, 0)
+	if !ok || len(polys) == 0 {
+		t.Fatalf("reflex-on-diagonal simple L-polygon failed: ok=%v len=%d", ok, len(polys))
+	}
+	wantArea := math.Abs(signedAreaPoints(reflexOnDiag)) // 7500
+	var gotArea float64
+	for i, p := range polys {
+		if p.Empty() || p.Count > physics.MaxPolygonVertices {
+			t.Fatalf("piece %d invalid: count=%d", i, p.Count)
+		}
+		gotArea += float64(physics.PolygonShape(p).Area())
+	}
+	if math.Abs(gotArea-wantArea) > 1e-1 {
+		t.Fatalf("reflex-on-diagonal area sum = %v, want %v", gotArea, wantArea)
+	}
+}

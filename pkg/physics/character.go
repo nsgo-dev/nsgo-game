@@ -518,7 +518,7 @@ func (c *CharacterBody) moveInto(world *World, grid TileGrid, slopes []Slope, pl
 		}
 		if hasWorldColliders && hasBaseHull {
 			cur := translateHull(&baseHull, tx-startX, ty-startY)
-			if c, ok := world.deepestSolidOverlap(b, &cur, QueryBodies, nil, nil, exclude); ok && c.depth > 1e-4 {
+			if c, ok := world.deepestSolidOverlap(b, b.Layer, b.Mask, &cur, QueryBodies, nil, nil, exclude); ok && c.depth > 1e-4 {
 				return true
 			}
 		}

@@ -860,3 +860,523 @@ func TestCompoundKinematicWorldQueriesAndMoveAndSlide(t *testing.T) {
 		t.Fatal("failed World.Restore mutated live World")
 	}
 }
+
+func TestCompoundMassPropertiesExtended(t *testing.T) {
+	// 1. Rotated box child (90 degrees): offset (10, 0), box 20x4 rotated 90 deg ->
+	// inertia about its own center is invariant: m*(20^2 + 4^2)/12.
+	rotChild := physics.CompoundChild{
+		Shape:   physics.BoxShape(physics.Box{X: -10, Y: -2, W: 20, H: 4}),
+		OffsetX: 10,
+		OffsetY: 5,
+		Angle:   float32(math.Pi * 0.5),
+		Mass:    6,
+	}
+	rotProps := physics.ComputeCompoundMassProperties([]physics.CompoundChild{rotChild}, 0)
+	wantRotI := float32(6.0 * (20.0*20.0 + 4.0*4.0) / 12.0)
+	if !almostEqual32(rotProps.Mass, 6, 1e-4) ||
+		!almostEqual32(float32(rotProps.CenterOfMass.X), 10, 1e-3) ||
+		!almostEqual32(float32(rotProps.CenterOfMass.Y), 5, 1e-3) ||
+		!almostEqual32(rotProps.Inertia, wantRotI, 1e-2) {
+		t.Fatalf("rotated box props = %+v, want mass=6 com=(10,5) I=%v", rotProps, wantRotI)
+	}
+
+	// Two rotated capsules at +/- 20 on X: verify parallel-axis inertia matches capsule MomentOfInertia + m*d^2.
+	capShape := physics.CapsuleShape(physics.Capsule{X1: -8, Y1: 0, X2: 8, Y2: 0, R: 4})
+	capProps := physics.ComputeCompoundMassProperties([]physics.CompoundChild{
+		{Shape: capShape, OffsetX: -20, Angle: float32(math.Pi * 0.25), Mass: 3},
+		{Shape: capShape, OffsetX: 20, Angle: float32(-math.Pi * 0.25), Mass: 3},
+	}, 0)
+	wantCapI := 2 * (capShape.MomentOfInertia(3) + 3*20*20)
+	if !almostEqual32(capProps.Mass, 6, 1e-4) || !almostEqual32(capProps.Inertia, wantCapI, 1e-1) {
+		t.Fatalf("rotated capsules props = %+v, want mass=6 I=%v", capProps, wantCapI)
+	}
+
+	// 2. Rounded polygon (Radius > 0) child matches PolygonShape.MomentOfInertia + parallel-axis shift.
+	tri, ok := physics.NewPolygon([]core.Point{{X: -10, Y: -6}, {X: 10, Y: -6}, {X: 0, Y: 12}}, 3)
+	if !ok {
+		t.Fatal("NewPolygon failed")
+	}
+	triShape := physics.PolygonShape(tri)
+	tcx, tcy := triShape.Centroid()
+	polyProps := physics.ComputeCompoundMassProperties([]physics.CompoundChild{
+		{Shape: triShape, OffsetX: -tcx - 15, OffsetY: -tcy, Mass: 4},
+		{Shape: triShape, OffsetX: -tcx + 15, OffsetY: -tcy, Mass: 4},
+	}, 0)
+	wantPolyI := 2 * (triShape.MomentOfInertia(4) + 4*15*15)
+	if !almostEqual32(polyProps.Inertia, wantPolyI, 1e-1) {
+		t.Fatalf("rounded polygon props I = %v, want %v", polyProps.Inertia, wantPolyI)
+	}
+
+	// 3. ShapeSegment rod inertia (m * L^2 / 12) + parallel-axis shift, and ShapeChain rod sum.
+	seg := physics.SegmentShape(physics.Segment{X1: -12, Y1: 0, X2: 12, Y2: 0}) // L = 24
+	segProps := physics.ComputeCompoundMassProperties([]physics.CompoundChild{
+		{Shape: seg, OffsetY: 5, Mass: 12},
+	}, 0)
+	wantSegI := float32(12.0 * (24.0 * 24.0) / 12.0) // 576
+	if !almostEqual32(segProps.Mass, 12, 1e-4) || !almostEqual32(segProps.Inertia, wantSegI, 1e-2) {
+		t.Fatalf("segment rod props = %+v, want mass=12 I=%v", segProps, wantSegI)
+	}
+	// Two equal collinear segments in a Chain of total length 24 -> same rod inertia 576.
+	chain := physics.ChainShape([]core.Point{{X: -12, Y: 0}, {X: 0, Y: 0}, {X: 12, Y: 0}}, false)
+	chainProps := physics.ComputeCompoundMassProperties([]physics.CompoundChild{
+		{Shape: chain, Mass: 12},
+	}, 0)
+	if !almostEqual32(chainProps.Inertia, wantSegI, 1e-1) {
+		t.Fatalf("chain rod props = %+v, want I=%v", chainProps, wantSegI)
+	}
+
+	// 4. Nested ShapeCompound with explicit Mass distributes proportionally by solid area.
+	sub := physics.CompoundShape(
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 0, W: 10, H: 10})},  // area 100, center (5, 5)
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 10, Y: 0, W: 30, H: 10})}, // area 300, center (25, 5)
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 0, W: 200, H: 200}), Sensor: true},
+	)
+	rawNested := []physics.CompoundChild{{Shape: sub, Mass: 20}}
+	flatShape := physics.CompoundShape(rawNested...)
+	rawProps := physics.ComputeCompoundMassProperties(rawNested, 0)
+	flatProps := physics.ComputeCompoundMassProperties(flatShape.Compound.Children, 0)
+	// Weighted CoM X = (5*5 + 15*25)/20 = 400/20 = 20.
+	if !almostEqual32(rawProps.Mass, 20, 1e-3) || !almostEqual32(flatProps.Mass, 20, 1e-3) {
+		t.Fatalf("nested explicit Mass: raw=%v flat=%v, want 20", rawProps.Mass, flatProps.Mass)
+	}
+	if !almostEqual32(float32(flatProps.CenterOfMass.X), 20, 1e-3) || !almostEqual32(rawProps.Inertia, flatProps.Inertia, 1e-2) {
+		t.Fatalf("nested explicit Mass mismatch: raw=%+v flat=%+v", rawProps, flatProps)
+	}
+
+	// 5. All-Sensor compound: zero solid mass properties, NewRigidBody stays valid/finite and fires SensorEvent.
+	allSensor := physics.CompoundShape(
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 0, W: 20, H: 20}), Sensor: true},
+		physics.CompoundChild{Shape: physics.CircleShape(physics.Circle{X: 30, Y: 10, R: 8}), Sensor: true},
+	)
+	sp := physics.ComputeCompoundMassProperties(allSensor.Compound.Children, 1)
+	if sp.Mass != 0 || sp.Inertia != 0 || sp.Area != 0 {
+		t.Fatalf("all-sensor mass props = %+v, want zero", sp)
+	}
+	sb := physics.NewRigidBody(allSensor, 5)
+	if sb.Inertia != 0 || sb.InvInertia != 0 || math.IsNaN(float64(sb.X)) || math.IsNaN(float64(sb.Y)) {
+		t.Fatalf("NewRigidBody(allSensor, 5): X=%v Y=%v I=%v InvI=%v", sb.X, sb.Y, sb.Inertia, sb.InvInertia)
+	}
+	solid := physics.NewStaticRigidBox(10, 10, 16, 16)
+	rw := &physics.RigidWorld{}
+	rw.AddBody(sb, solid)
+	rw.Step(time.Second / 60)
+	if len(rw.SensorEvents()) == 0 || rw.SensorEvents()[0].Kind != physics.ContactBegin {
+		t.Fatalf("all-sensor compound SensorEvents = %+v, want ContactBegin", rw.SensorEvents())
+	}
+}
+
+func TestCompoundPartialWeightConsistency(t *testing.T) {
+	// Child 0 has explicit Mass=10 (area 100 -> density 0.1) at x=-20;
+	// Child 1 has unspecified Mass/Density (area 200 -> filled at average explicit density 0.1 -> mass 20) at x=+25.
+	comp := physics.CompoundShape(
+		physics.CompoundChild{
+			Shape:   physics.BoxShape(physics.Box{X: -5, Y: -5, W: 10, H: 10}),
+			OffsetX: -20,
+			Mass:    10,
+		},
+		physics.CompoundChild{
+			Shape:   physics.BoxShape(physics.Box{X: -10, Y: -5, W: 20, H: 10}),
+			OffsetX: 25,
+		},
+	)
+	wantCX, wantCY := comp.Centroid()
+	wantMass := float32(30) // 10 + 0.1*200
+	wantI := comp.MomentOfInertia(wantMass)
+
+	// Struct literal with Mass=0, Inertia=0 triggers ensureLocal + prepareMass on Step.
+	rb := &physics.RigidBody{Shape: comp}
+	rw := &physics.RigidWorld{}
+	rw.AddBody(rb)
+	rw.Step(time.Second / 60)
+
+	if !almostEqual32(rb.Mass, wantMass, 1e-3) {
+		t.Fatalf("partial-weight RigidBody Mass = %v, want %v", rb.Mass, wantMass)
+	}
+	if !almostEqual32(rb.X, wantCX, 1e-3) || !almostEqual32(rb.Y, wantCY, 1e-3) {
+		t.Fatalf("partial-weight RigidBody CoM = (%v, %v), want (%v, %v)", rb.X, rb.Y, wantCX, wantCY)
+	}
+	if !almostEqual32(rb.Inertia, wantI, 1e-2) {
+		t.Fatalf("partial-weight RigidBody Inertia = %v, want %v", rb.Inertia, wantI)
+	}
+}
+
+func TestCompoundShapeReassignmentBeforeStep(t *testing.T) {
+	c1 := physics.CompoundShape(
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 0, W: 20, H: 20})},
+	)
+	c2 := physics.CompoundShape(
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 200, Y: 200, W: 20, H: 20})},
+	)
+	rb := physics.NewStaticRigidBody(c1)
+	rw := &physics.RigidWorld{}
+	rw.AddBody(rb)
+	rw.Step(time.Second / 60) // synchronizes rb.local and rb.synced
+
+	// Reassign Shape without calling Step; queries MUST immediately see c2, not stale c1.
+	rb.Shape = c2
+	if hits := rw.QueryPoint(10, 10, physics.QueryAll, 0); len(hits) != 0 {
+		t.Fatalf("QueryPoint at old c1 location returned %d hits, want 0", len(hits))
+	}
+	if hits := rw.QueryPoint(210, 210, physics.QueryAll, 0); len(hits) != 1 || hits[0] != rb {
+		t.Fatalf("QueryPoint at new c2 location = %v, want [rb]", hits)
+	}
+	if _, ok := rw.RaycastFirst(core.Point{X: -10, Y: 10}, core.Point{X: 30, Y: 10}, physics.QueryAll, 0); ok {
+		t.Fatal("RaycastFirst hit stale c1 geometry after Shape reassignment")
+	}
+	if hit, ok := rw.RaycastFirst(core.Point{X: 180, Y: 210}, core.Point{X: 230, Y: 210}, physics.QueryAll, 0); !ok || hit.RigidBody != rb {
+		t.Fatalf("RaycastFirst at new c2 = (%+v, %v), want hit on rb", hit, ok)
+	}
+	if hit, ok := rw.ShapeCast(physics.CircleShape(physics.Circle{X: 170, Y: 210, R: 5}), 60, 0, 0); !ok || hit.RigidBody != rb {
+		t.Fatalf("ShapeCast at new c2 = (%+v, %v), want hit on rb", hit, ok)
+	}
+}
+
+func TestCompoundCCDPerChildSupportAndOneWayTile(t *testing.T) {
+	const dt = time.Second / 60
+
+	// (a) Upper child slides on a horizontal ledge while lower child flies at a thin vertical wall.
+	// Per-child supports ensure upper child's ledge contact does not hide the wall from the lower child.
+	rw := &physics.RigidWorld{GravityY: 0}
+	ledge := physics.NewStaticRigidBox(100, 105, 400, 10) // top at y=100
+	wall := physics.NewStaticRigidBox(120, 130, 8, 40)    // x in [116, 124], y in [110, 150]
+	lShape := physics.CompoundShape(
+		// Upper child resting right on the ledge (y in [80, 100])
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 80, W: 30, H: 20})},
+		// Lower child hanging down at y in [112, 132], directly aimed at wall
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 112, W: 12, H: 20})},
+	)
+	mover := physics.NewRigidBody(lShape, 2)
+	mover.Friction = 0
+	mover.VX = 4800 // 80 px per step -> would jump straight through 8px wall without CCD!
+	mover.Bullet = true
+	rw.AddBody(ledge, wall, mover)
+
+	// Step once to establish resting ledge contact on upper child (while far from wall), then launch.
+	mover.VX = 0
+	rw.Step(dt)
+	mover.VX = 4800
+	for range 3 {
+		rw.Step(dt)
+	}
+	lowerBounds := mover.WorldShape().Compound.Children[1].LocalShape().Bounds()
+	if lowerBounds.Right() > 116.5 {
+		t.Fatalf("compound lower child tunneled through vertical wall at x=116: lowerBounds=%+v", lowerBounds)
+	}
+
+	// (b) Compound straddling a TileOneWay row: lower child starts below the one-way top,
+	// upper child starts above it -> upper child must catch on the one-way platform.
+	grid := physics.NewGrid(20, 20, 16, 16)
+	grid.FillRect(0, 6, 20, 1, physics.TileOneWay) // top at y = 96
+	rw2 := &physics.RigidWorld{GravityY: 0, Tiles: grid}
+	straddle := physics.CompoundShape(
+		// Upper child strictly above y=96: y in [60, 80]
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 80, Y: 60, W: 20, H: 20})},
+		// Lower child already below y=96: y in [104, 124]
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 110, Y: 104, W: 20, H: 20})},
+	)
+	b2 := physics.NewRigidBody(straddle, 2)
+	b2.VY = 3600 // 60 px/step -> would skip past y=96 without per-child startBottom CCD
+	b2.Bullet = true
+	rw2.AddBody(b2)
+	rw2.Step(dt)
+
+	upperBounds := b2.WorldShape().Compound.Children[0].LocalShape().Bounds()
+	if upperBounds.Bottom() > 100 {
+		t.Fatalf("upper compound child tunneled past TileOneWay at y=96: upperBounds=%+v", upperBounds)
+	}
+}
+
+func TestCompoundSleepingMixedSensorWokenByKinematic(t *testing.T) {
+	const dt = time.Second / 60
+	rw := &physics.RigidWorld{GravityY: 500}
+	floor := physics.NewStaticRigidBox(100, 150, 400, 20) // top at y=140
+	mixed := physics.NewRigidBody(physics.CompoundShape(
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 90, Y: 120, W: 20, H: 20})},
+		physics.CompoundChild{Shape: physics.CircleShape(physics.Circle{X: 100, Y: 110, R: 12}), Sensor: true},
+	), 2)
+	pusher := physics.NewRigidBox(40, 130, 16, 16, 1)
+	pusher.Kinematic = true
+	rw.AddBody(floor, mixed, pusher)
+
+	for range 120 {
+		rw.Step(dt)
+	}
+	if !mixed.Sleeping() {
+		t.Fatal("expected mixed solid+sensor compound to fall asleep on floor")
+	}
+
+	// Move kinematic pusher into mixed's solid box in one step; wakePostStep must wake it immediately!
+	pusher.SetTargetPose(84, 130, 0)
+	rw.Step(dt)
+	if mixed.Sleeping() {
+		t.Fatal("sleeping mixed solid+sensor compound was not woken by kinematic contact in one step")
+	}
+}
+
+func TestCompoundSnapshotValidationAndBackwardCompat(t *testing.T) {
+	const dt = time.Second / 60
+
+	// 1. Backward-compatible restore of snapshots tagged with versions 1..6 into version 7.
+	base := &physics.RigidWorld{GravityY: 400}
+	base.AddBody(
+		physics.NewStaticRigidBox(100, 140, 300, 20),
+		physics.NewRigidBox(100, 80, 20, 20, 1),
+	)
+	for range 10 {
+		base.Step(dt)
+	}
+	for v := 1; v <= 6; v++ {
+		snap := base.Save()
+		snap.Version = v
+		if v == 1 {
+			snap.Touching = nil
+			snap.Sensing = nil
+		}
+		target := &physics.RigidWorld{}
+		if err := target.Restore(snap); err != nil {
+			t.Fatalf("Restore version %d snapshot failed: %v", v, err)
+		}
+	}
+
+	// 2. Atomic rejection of nested ShapeCompound, out-of-range ChildA/ChildB, and NaN inside empty children.
+	rw := &physics.RigidWorld{GravityY: 400}
+	floor := physics.NewStaticRigidBox(100, 160, 300, 20)
+	comp := physics.NewRigidBody(physics.CompoundShape(
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 90, Y: 120, W: 20, H: 20})},
+		physics.CompoundChild{Shape: physics.CircleShape(physics.Circle{X: 110, Y: 130, R: 8})},
+	), 2)
+	rw.AddBody(floor, comp)
+	for range 10 {
+		rw.Step(dt)
+	}
+	good := rw.Save()
+	raw, err := json.Marshal(good)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	beforeHash := rw.Checksum()
+
+	badCases := []struct {
+		name   string
+		mutate func(*physics.RigidWorldSnapshot)
+	}{
+		{
+			name: "nested ShapeCompound",
+			mutate: func(s *physics.RigidWorldSnapshot) {
+				s.Bodies[1].Shape.Compound.Children[0].Shape = physics.Shape{
+					Kind:     physics.ShapeCompound,
+					Compound: &physics.Compound{Children: []physics.CompoundChild{{Shape: physics.CircleShape(physics.Circle{R: 5})}}},
+				}
+			},
+		},
+		{
+			name: "ChildA out of range for compound",
+			mutate: func(s *physics.RigidWorldSnapshot) {
+				s.Contacts = []physics.RigidContactSnapshot{{BodyAIndex: 1, BodyBIndex: 0, ChildA: 2, ChildB: 0}}
+			},
+		},
+		{
+			name: "ChildA nonzero for non-compound",
+			mutate: func(s *physics.RigidWorldSnapshot) {
+				s.Contacts = []physics.RigidContactSnapshot{{BodyAIndex: 0, BodyBIndex: 1, ChildA: 1, ChildB: 0}}
+			},
+		},
+		{
+			name: "ChildB nonzero for tile contact",
+			mutate: func(s *physics.RigidWorldSnapshot) {
+				s.Contacts = []physics.RigidContactSnapshot{{BodyAIndex: 1, BodyBIndex: -1, Tile: true, ChildA: 0, ChildB: 1}}
+			},
+		},
+		{
+			name: "NaN in empty Box child",
+			mutate: func(s *physics.RigidWorldSnapshot) {
+				s.Bodies[1].Shape.Compound.Children[0].Shape = physics.BoxShape(physics.Box{X: float32(math.NaN()), W: 0, H: 0})
+			},
+		},
+		{
+			name: "NaN in empty Circle child",
+			mutate: func(s *physics.RigidWorldSnapshot) {
+				s.Bodies[1].Shape.Compound.Children[0].Shape = physics.CircleShape(physics.Circle{Y: float32(math.NaN()), R: 0})
+			},
+		},
+		{
+			name: "NaN in empty 1-point Chain child",
+			mutate: func(s *physics.RigidWorldSnapshot) {
+				s.Bodies[1].Shape.Compound.Children[0].Shape = physics.Shape{
+					Kind:  physics.ShapeChain,
+					Chain: &physics.Chain{Points: []core.Point{{X: core.Points(math.NaN()), Y: 0}}},
+				}
+			},
+		},
+	}
+
+	for _, tc := range badCases {
+		var bad physics.RigidWorldSnapshot
+		if err := json.Unmarshal(raw, &bad); err != nil {
+			t.Fatalf("%s: Unmarshal: %v", tc.name, err)
+		}
+		tc.mutate(&bad)
+		if err := rw.Restore(bad); err == nil {
+			t.Fatalf("%s: expected Restore error, got nil", tc.name)
+		}
+		if rw.Checksum() != beforeHash {
+			t.Fatalf("%s: failed Restore mutated RigidWorld", tc.name)
+		}
+	}
+}
+
+func TestCompoundPerChildLayersAndSensorsAcrossSlideAreaTriggerXPBD(t *testing.T) {
+	const (
+		layer1 physics.LayerMask = 1 << 0
+		layer2 physics.LayerMask = 1 << 1
+		dt                       = time.Second / 60
+	)
+
+	// 1. World.MoveAndSlide: compound mover & compound target honor per-child Layer/Mask and skip Sensor children.
+	w := &physics.World{}
+	// Target obstacle has: a Sensor box at x=[40, 60] (must be ignored), a Layer 1 box at x=[60, 80], and a Layer 2 box at x=[90, 110].
+	target := &physics.Body{
+		Layer: layer1,
+		Mask:  layer1,
+		Shape: physics.CompoundShape(
+			physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 40, Y: 0, W: 20, H: 40}), Sensor: true},
+			physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 60, Y: 0, W: 20, H: 40}), Layer: layer1, Mask: layer1},
+			physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 90, Y: 0, W: 20, H: 40}), Layer: layer2, Mask: layer2},
+		),
+	}
+	// Mover's body layer is layer1, but its only solid child overrides Layer/Mask to layer2!
+	mover := &physics.Body{
+		Layer: layer1,
+		Mask:  layer1,
+		Shape: physics.CompoundShape(
+			physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 10, W: 20, H: 20}), Layer: layer2, Mask: layer2},
+			physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 15, Y: 10, W: 20, H: 20}), Sensor: true, Layer: layer1, Mask: layer1},
+		),
+		VX: 600,
+	}
+	w.Add(target, mover)
+	for range 20 {
+		mover.VX = 600
+		w.MoveAndSlide(mover, dt)
+	}
+	// Solid child started at x=[0,20]; it must pass through Sensor (x=40) and Layer 1 (x=60) and stop cleanly at Layer 2 (x=90).
+	solidRight := mover.Shape.Compound.Children[0].LocalShape().Bounds().Right()
+	if !almostEqual32(solidRight, 90, 0.5) {
+		t.Fatalf("MoveAndSlide compound per-child layer/sensor: solidRight=%v, want ~90", solidRight)
+	}
+
+	// 2. World.UpdateTriggers: Sensor child ignored; solid child with Layer 2 triggers Mask 2 trigger even though body Layer is Layer 1.
+	wTrig := &physics.World{}
+	bodyWithChildLayers := &physics.Body{
+		Layer: layer1,
+		Mask:  layer1,
+		Shape: physics.CompoundShape(
+			physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 0, W: 20, H: 20}), Sensor: true, Layer: layer1, Mask: layer1},
+			physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 50, Y: 0, W: 20, H: 20}), Layer: layer2, Mask: layer2},
+		),
+	}
+	var hitSensorTrig, hitLayer2Trig bool
+	trSensor := &physics.Trigger{
+		Shape:   physics.BoxShape(physics.Box{X: 0, Y: 0, W: 20, H: 20}),
+		Layer:   layer1,
+		Mask:    layer1,
+		OnEnter: func(*physics.Body) { hitSensorTrig = true },
+	}
+	trLayer2 := &physics.Trigger{
+		Shape:   physics.BoxShape(physics.Box{X: 50, Y: 0, W: 20, H: 20}),
+		Layer:   layer2,
+		Mask:    layer2,
+		OnEnter: func(*physics.Body) { hitLayer2Trig = true },
+	}
+	wTrig.Add(bodyWithChildLayers)
+	wTrig.AddTrigger(trSensor)
+	wTrig.AddTrigger(trLayer2)
+	wTrig.StepTriggers()
+	if hitSensorTrig {
+		t.Fatal("World.StepTriggers fired on compound Sensor child")
+	}
+	if !hitLayer2Trig {
+		t.Fatal("World.StepTriggers missed compound solid child with Layer 2 override")
+	}
+
+	// 3. RigidWorld Area: skips Sensor child and honors solid child's Layer 2 override.
+	rw := &physics.RigidWorld{GravityY: 100}
+	rbArea := physics.NewRigidBody(physics.CompoundShape(
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 0, W: 20, H: 20}), Sensor: true, Layer: layer1, Mask: layer1},
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 50, Y: 0, W: 20, H: 20}), Layer: layer2, Mask: layer2},
+	), 2)
+	rbArea.Layer = layer1
+	rbArea.Mask = layer1
+	rw.AddBody(rbArea)
+	// Area on layer1 overlapping only the sensor child must NOT invert gravity.
+	rw.AddTrigger(&physics.Trigger{
+		Shape: physics.BoxShape(physics.Box{X: -10, Y: -10, W: 40, H: 40}),
+		Layer: layer1,
+		Mask:  layer1,
+		Area:  physics.AreaSettings{GravityMode: physics.AreaOverrideReplace, GravityY: -900},
+	})
+	rw.Step(dt)
+	if rbArea.VY <= 0 {
+		t.Fatalf("Area fired on compound Sensor child: VY=%v, want > 0", rbArea.VY)
+	}
+	// Area on layer2 overlapping the Layer 2 solid child MUST replace gravity with upward -900.
+	rw.AddTrigger(&physics.Trigger{
+		Shape: physics.BoxShape(physics.Box{X: 40, Y: -10, W: 40, H: 60}),
+		Layer: layer2,
+		Mask:  layer2,
+		Area:  physics.AreaSettings{GravityMode: physics.AreaOverrideReplace, GravityY: -900},
+	})
+	rw.Step(dt)
+	if rbArea.VY >= 0 {
+		t.Fatalf("Area missed compound solid child Layer 2 override: VY=%v, want < 0", rbArea.VY)
+	}
+
+	// 4. SoftWorld (XPBD): particle skips Sensor child, ignores non-matching Layer 1 child,
+	// collides with Layer 2 child and honors its per-child Restitution override.
+	rwSoft := &physics.RigidWorld{}
+	plat := physics.NewStaticRigidBody(physics.CompoundShape(
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 30, W: 100, H: 10}), Sensor: true, Layer: layer2, Mask: layer2},
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 50, W: 100, H: 10}), Layer: layer1, Mask: layer1},
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 0, Y: 80, W: 100, H: 10}), Layer: layer2, Mask: layer2, HasRestitution: true, Restitution: 0.85},
+	))
+	plat.Layer = layer1
+	plat.Mask = layer1
+	plat.Restitution = 0
+	rwSoft.AddBody(plat)
+
+	sw := physics.NewSoftWorld()
+	sw.RigidWorld = rwSoft
+	sw.GravityY = 400
+	pi := sw.AddParticle(physics.Particle{
+		X:           50,
+		Y:           10,
+		InvMass:     1,
+		Radius:      4,
+		Layer:       layer2,
+		Mask:        layer2,
+		Restitution: 0,
+	})
+
+	bounced := false
+	passedMid := false
+	for range 60 {
+		sw.Step(dt)
+		py := sw.Particles[pi].Y
+		if py > 62 {
+			passedMid = true
+		}
+		if passedMid && sw.Particles[pi].VY < -40 {
+			bounced = true
+			break
+		}
+		if py > 86 {
+			t.Fatalf("XPBD particle tunneled through Layer 2 solid child at y=80: y=%v", py)
+		}
+	}
+	if !passedMid {
+		t.Fatalf("XPBD particle was blocked by Sensor or non-matching Layer 1 child: y=%v", sw.Particles[pi].Y)
+	}
+	if !bounced {
+		t.Fatalf("XPBD particle did not bounce with per-child Restitution=0.85: y=%v vy=%v", sw.Particles[pi].Y, sw.Particles[pi].VY)
+	}
+}

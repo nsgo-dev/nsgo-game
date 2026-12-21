@@ -414,6 +414,12 @@ func translateBodyExact(b *Body, dx, dy float64) {
 	}
 }
 
+type compoundSlideChild struct {
+	h     hull
+	layer LayerMask
+	mask  LayerMask
+}
+
 func (w *World) moveAndSlideCompound(
 	body *Body,
 	secs, totalDX, totalDY, vx, vy float64,
@@ -430,17 +436,21 @@ func (w *World) moveAndSlideCompound(
 		}
 		return
 	}
-	hulls := make([]hull, 0, len(body.Shape.Compound.Children))
+	children := make([]compoundSlideChild, 0, len(body.Shape.Compound.Children))
 	for i := range body.Shape.Compound.Children {
 		ch := body.Shape.Compound.Children[i]
 		if ch.Sensor || ch.Shape.Empty() || ch.Shape.Kind == ShapeChain {
 			continue
 		}
 		if h, ok := childHullAt(ch, 0, 0, 0); ok && h.hasArea() {
-			hulls = append(hulls, h)
+			children = append(children, compoundSlideChild{
+				h:     h,
+				layer: childEffectiveLayer(ch.Layer, body.Layer),
+				mask:  childEffectiveMask(ch.Mask, body.Mask),
+			})
 		}
 	}
-	if len(hulls) == 0 {
+	if len(children) == 0 {
 		translateBodyExact(body, totalDX, totalDY)
 		if res != nil {
 			res.Travel = core.Point{X: core.Points(totalDX), Y: core.Points(totalDY)}
@@ -455,11 +465,12 @@ func (w *World) moveAndSlideCompound(
 		dst = &scratch
 	}
 	var carry slideFloorCarry
-	offX, offY, outVX, outVY, _ := w.sweepAndSlideCompoundWithCarry(body, hulls, totalDX, totalDY, vx, vy, cfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &carry)
+	offX, offY, outVX, outVY, _ := w.sweepAndSlideCompoundWithCarry(body, children, totalDX, totalDY, vx, vy, cfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &carry)
 	if snap := float64(opts.FloorSnapLength); snap > 0 && !math.IsInf(snap, 0) && wasGrounded && !dst.OnFloor && cfg.mode != MotionFloating && float64(vx*cfg.upX)+float64(vy*cfg.upY) <= 0 {
-		moved := make([]hull, len(hulls))
-		for i := range hulls {
-			moved[i] = translateHull(&hulls[i], offX, offY)
+		moved := make([]compoundSlideChild, len(children))
+		for i := range children {
+			moved[i] = children[i]
+			moved[i].h = translateHull(&children[i].h, offX, offY)
 		}
 		probeCfg := cfg
 		probeCfg.maxSlides = 1
@@ -480,9 +491,10 @@ func (w *World) moveAndSlideCompound(
 			*dst = before
 		}
 	} else if !dst.OnFloor && wasGrounded && cfg.mode != MotionFloating && float64(vx*cfg.upX)+float64(vy*cfg.upY) <= 0 {
-		moved := make([]hull, len(hulls))
-		for i := range hulls {
-			moved[i] = translateHull(&hulls[i], offX, offY)
+		moved := make([]compoundSlideChild, len(children))
+		for i := range children {
+			moved[i] = children[i]
+			moved[i].h = translateHull(&children[i].h, offX, offY)
 		}
 		probeCfg := cfg
 		probeCfg.maxSlides = 1
@@ -505,9 +517,10 @@ func (w *World) moveAndSlideCompound(
 		carryDX := float64(float64(carry.vx*secs) * carry.remFrac)
 		carryDY := float64(float64(carry.vy*secs) * carry.remFrac)
 		if (carryDX != 0 || carryDY != 0) && !math.IsNaN(carryDX) && !math.IsInf(carryDX, 0) && !math.IsNaN(carryDY) && !math.IsInf(carryDY, 0) {
-			moved := make([]hull, len(hulls))
-			for i := range hulls {
-				moved[i] = translateHull(&hulls[i], offX, offY)
+			moved := make([]compoundSlideChild, len(children))
+			for i := range children {
+				moved[i] = children[i]
+				moved[i].h = translateHull(&children[i].h, offX, offY)
 			}
 			var carryRes SlideResult
 			cOffX, cOffY, _, _, _ := w.sweepAndSlideCompoundWithCarry(body, moved, carryDX, carryDY, 0, 0, cfg, grid, opts.RigidBodies, opts.Exclude, &carryRes, false, nil)
@@ -547,7 +560,7 @@ func (w *World) moveAndSlideCompound(
 
 func (w *World) sweepAndSlideCompoundWithCarry(
 	body *Body,
-	baseHulls []hull,
+	baseChildren []compoundSlideChild,
 	totalDX, totalDY float64,
 	vx, vy float64,
 	cfg slideConfig,
@@ -563,9 +576,9 @@ func (w *World) sweepAndSlideCompoundWithCarry(
 	for range slideDepenIters {
 		var best overlapRes
 		found := false
-		for i := range baseHulls {
-			cur := translateHull(&baseHulls[i], offX, offY)
-			if c, ok := w.deepestSolidOverlap(body, &cur, cfg.mask, grid, extraRigid, exclude); ok && c.depth > best.depth {
+		for i := range baseChildren {
+			cur := translateHull(&baseChildren[i].h, offX, offY)
+			if c, ok := w.deepestSolidOverlap(body, baseChildren[i].layer, baseChildren[i].mask, &cur, cfg.mask, grid, extraRigid, exclude); ok && c.depth > best.depth {
 				best, found = c, true
 			}
 		}
@@ -594,9 +607,9 @@ func (w *World) sweepAndSlideCompoundWithCarry(
 			break
 		}
 		var hit sweepHit
-		for i := range baseHulls {
-			cur := translateHull(&baseHulls[i], offX, offY)
-			cand := w.sweepAll(body, &cur, remX, remY, cfg, grid, extraRigid, exclude)
+		for i := range baseChildren {
+			cur := translateHull(&baseChildren[i].h, offX, offY)
+			cand := w.sweepAll(body, baseChildren[i].layer, baseChildren[i].mask, &cur, remX, remY, cfg, grid, extraRigid, exclude)
 			if cand.hit && (!hit.hit || cand.t < hit.t) {
 				hit = cand
 			}
@@ -777,7 +790,7 @@ func (w *World) sweepAndSlideWithCarry(
 	// from a previous step or an encroaching collider does not leave the mover stuck inside.
 	for range slideDepenIters {
 		cur := translateHull(baseHull, offX, offY)
-		c, found := w.deepestSolidOverlap(body, &cur, cfg.mask, grid, extraRigid, exclude)
+		c, found := w.deepestSolidOverlap(body, body.Layer, body.Mask, &cur, cfg.mask, grid, extraRigid, exclude)
 		if !found || c.depth <= 0 {
 			break
 		}
@@ -804,7 +817,7 @@ func (w *World) sweepAndSlideWithCarry(
 			break
 		}
 		cur := translateHull(baseHull, offX, offY)
-		hit := w.sweepAll(body, &cur, remX, remY, cfg, grid, extraRigid, exclude)
+		hit := w.sweepAll(body, body.Layer, body.Mask, &cur, remX, remY, cfg, grid, extraRigid, exclude)
 		if !hit.hit {
 			offX += remX
 			offY += remY
@@ -897,6 +910,7 @@ type overlapRes struct {
 
 func (w *World) deepestSolidOverlap(
 	body *Body,
+	moverLayer, moverMask LayerMask,
 	cur *hull,
 	mask QueryMask,
 	grid TileGrid,
@@ -919,7 +933,31 @@ func (w *World) deepestSolidOverlap(
 			if other == nil || other == body || other.OneWay || other.Shape.Empty() || bodyExcluded(other, exclude) {
 				continue
 			}
-			if !CanCollide(body, other) {
+			if other.Shape.Kind == ShapeCompound {
+				if other.Shape.Compound == nil || !boundsOverlap(aMinX, aMinY, aMaxX, aMaxY, other.Shape.Bounds()) {
+					continue
+				}
+				for i := range other.Shape.Compound.Children {
+					c := other.Shape.Compound.Children[i]
+					if c.Sensor || c.Shape.Empty() {
+						continue
+					}
+					cl := childEffectiveLayer(c.Layer, other.Layer)
+					cm := childEffectiveMask(c.Mask, other.Mask)
+					if !layersInteract(moverLayer, moverMask, cl, cm) {
+						continue
+					}
+					ls := c.LocalShape()
+					if !boundsOverlap(aMinX, aMinY, aMaxX, aMaxY, ls.Bounds()) {
+						continue
+					}
+					if nx, ny, depth, ok := overlapHullShape(cur, ls); ok {
+						consider(nx, ny, depth)
+					}
+				}
+				continue
+			}
+			if !layersInteract(moverLayer, moverMask, other.Layer, other.Mask) {
 				continue
 			}
 			if !boundsOverlap(aMinX, aMinY, aMaxX, aMaxY, other.Shape.Bounds()) {
@@ -938,7 +976,7 @@ func (w *World) deepestSolidOverlap(
 			}
 			if rb.Shape.Kind == ShapeCompound {
 				ul, um := bodyAggregateLayers(rb)
-				if !layersInteract(body.Layer, body.Mask, ul, um) {
+				if !layersInteract(moverLayer, moverMask, ul, um) {
 					return
 				}
 				children, px, py, ang, ok := rb.rigidCompoundChildren()
@@ -952,7 +990,7 @@ func (w *World) deepestSolidOverlap(
 					}
 					cl := childEffectiveLayer(c.Layer, rb.Layer)
 					cm := childEffectiveMask(c.Mask, rb.Mask)
-					if !layersInteract(body.Layer, body.Mask, cl, cm) {
+					if !layersInteract(moverLayer, moverMask, cl, cm) {
 						continue
 					}
 					ws := c.WorldShape(float32(px), float32(py), float32(ang))
@@ -965,7 +1003,7 @@ func (w *World) deepestSolidOverlap(
 				}
 				return
 			}
-			if !layersInteract(body.Layer, body.Mask, rb.Layer, rb.Mask) {
+			if !layersInteract(moverLayer, moverMask, rb.Layer, rb.Mask) {
 				return
 			}
 			if rb.Shape.Kind == ShapeChain {
@@ -1009,7 +1047,7 @@ func (w *World) deepestSolidOverlap(
 				return
 			}
 			gl, gm := tileGridLayers(g, fbLayer, fbMask)
-			if !layersInteract(body.Layer, body.Mask, gl, gm) {
+			if !layersInteract(moverLayer, moverMask, gl, gm) {
 				return
 			}
 			tileW, tileH := g.TileSize()
@@ -1028,7 +1066,7 @@ func (w *World) deepestSolidOverlap(
 				for col := minCol; col <= maxCol; col++ {
 					if hasCellLayers {
 						cl, cm := cellLayers.TileLayersAt(col, row)
-						if !layersInteract(body.Layer, body.Mask, cl, cm) {
+						if !layersInteract(moverLayer, moverMask, cl, cm) {
 							continue
 						}
 					}
@@ -1050,7 +1088,7 @@ func (w *World) deepestSolidOverlap(
 					if d <= 0 {
 						continue
 					}
-					nx, ny, ok := clampTileNormal(g, cellLayers, body.Layer, body.Mask, col, row, cols, rows, -m.nx, -m.ny)
+					nx, ny, ok := clampTileNormal(g, cellLayers, moverLayer, moverMask, col, row, cols, rows, -m.nx, -m.ny)
 					if !ok {
 						continue
 					}
@@ -1077,6 +1115,7 @@ func (w *World) deepestSolidOverlap(
 
 func (w *World) sweepAll(
 	body *Body,
+	moverLayer, moverMask LayerMask,
 	cur *hull,
 	dx, dy float64,
 	cfg slideConfig,
@@ -1113,7 +1152,39 @@ func (w *World) sweepAll(
 			if other.OneWay && body.OneWayDrop {
 				continue
 			}
-			if !CanCollide(body, other) {
+			if other.Shape.Kind == ShapeCompound {
+				if other.Shape.Compound == nil || !boundsOverlap(sMinX, sMinY, sMaxX, sMaxY, other.Shape.Bounds()) {
+					continue
+				}
+				for i := range other.Shape.Compound.Children {
+					c := other.Shape.Compound.Children[i]
+					if c.Sensor || c.Shape.Empty() {
+						continue
+					}
+					cl := childEffectiveLayer(c.Layer, other.Layer)
+					cm := childEffectiveMask(c.Mask, other.Mask)
+					if !layersInteract(moverLayer, moverMask, cl, cm) {
+						continue
+					}
+					ls := c.LocalShape()
+					if !boundsOverlap(sMinX, sMinY, sMaxX, sMaxY, ls.Bounds()) {
+						continue
+					}
+					cand := sweepHullVsShape(cur, ls, dx, dy, dLen, other.OneWay, cfg)
+					if cand.hit {
+						cand.body = other
+						if isFinite32(other.VX) {
+							cand.surfVX = float64(other.VX)
+						}
+						if isFinite32(other.VY) {
+							cand.surfVY = float64(other.VY)
+						}
+						keep(cand)
+					}
+				}
+				continue
+			}
+			if !layersInteract(moverLayer, moverMask, other.Layer, other.Mask) {
 				continue
 			}
 			if !boundsOverlap(sMinX, sMinY, sMaxX, sMaxY, other.Shape.Bounds()) {
@@ -1141,7 +1212,7 @@ func (w *World) sweepAll(
 			}
 			if rb.Shape.Kind == ShapeCompound {
 				ul, um := bodyAggregateLayers(rb)
-				if !layersInteract(body.Layer, body.Mask, ul, um) {
+				if !layersInteract(moverLayer, moverMask, ul, um) {
 					return
 				}
 				children, px, py, ang, ok := rb.rigidCompoundChildren()
@@ -1155,7 +1226,7 @@ func (w *World) sweepAll(
 					}
 					cl := childEffectiveLayer(c.Layer, rb.Layer)
 					cm := childEffectiveMask(c.Mask, rb.Mask)
-					if !layersInteract(body.Layer, body.Mask, cl, cm) {
+					if !layersInteract(moverLayer, moverMask, cl, cm) {
 						continue
 					}
 					ws := c.WorldShape(float32(px), float32(py), float32(ang))
@@ -1171,7 +1242,7 @@ func (w *World) sweepAll(
 				}
 				return
 			}
-			if !layersInteract(body.Layer, body.Mask, rb.Layer, rb.Mask) {
+			if !layersInteract(moverLayer, moverMask, rb.Layer, rb.Mask) {
 				return
 			}
 			if rb.Shape.Kind == ShapeChain {
@@ -1219,7 +1290,7 @@ func (w *World) sweepAll(
 				return
 			}
 			gl, gm := tileGridLayers(g, fbLayer, fbMask)
-			if !layersInteract(body.Layer, body.Mask, gl, gm) {
+			if !layersInteract(moverLayer, moverMask, gl, gm) {
 				return
 			}
 			tileW, tileH := g.TileSize()
@@ -1239,7 +1310,7 @@ func (w *World) sweepAll(
 				for col := minCol; col <= maxCol; col++ {
 					if hasCellLayers {
 						cl, cm := cellLayers.TileLayersAt(col, row)
-						if !layersInteract(body.Layer, body.Mask, cl, cm) {
+						if !layersInteract(moverLayer, moverMask, cl, cm) {
 							continue
 						}
 					}
@@ -1261,7 +1332,7 @@ func (w *World) sweepAll(
 						continue
 					}
 					if isSolid {
-						nx, ny, ok := clampTileNormal(g, cellLayers, body.Layer, body.Mask, col, row, cols, rows, cand.nx, cand.ny)
+						nx, ny, ok := clampTileNormal(g, cellLayers, moverLayer, moverMask, col, row, cols, rows, cand.nx, cand.ny)
 						if !ok {
 							continue
 						}
@@ -2026,7 +2097,7 @@ func (w *World) checkFloorRest(
 	if dLen == 0 {
 		return 0, 0, false
 	}
-	hit := w.sweepAll(body, cur, dx, dy, cfg, grid, extraRigid, exclude)
+	hit := w.sweepAll(body, body.Layer, body.Mask, cur, dx, dy, cfg, grid, extraRigid, exclude)
 	if !hit.hit {
 		return 0, 0, false
 	}

@@ -934,8 +934,8 @@ func validateShapeSnapshotDepth(s Shape, depth int, total *int, label string) er
 	if s.Kind != ShapeCompound {
 		return nil
 	}
-	if depth > MaxCompoundDepth {
-		return fmt.Errorf("physics: %s exceeds maximum compound nesting depth %d", label, MaxCompoundDepth)
+	if depth > 0 {
+		return fmt.Errorf("physics: %s cannot nest ShapeCompound in snapshot", label)
 	}
 	if s.Compound == nil {
 		return nil
@@ -952,16 +952,10 @@ func validateShapeSnapshotDepth(s Shape, depth int, total *int, label string) er
 			return fmt.Errorf("physics: %s.children[%d] has unknown shape kind %d", label, i, c.Shape.Kind)
 		}
 		if c.Shape.Kind == ShapeCompound {
-			if err := validateShapeSnapshotDepth(c.Shape, depth+1, total, fmt.Sprintf("%s.children[%d]", label, i)); err != nil {
-				return err
-			}
-			continue
+			return fmt.Errorf("physics: %s.children[%d] cannot nest ShapeCompound in snapshot", label, i)
 		}
-		if c.Shape.Kind != ShapeNone && !c.Shape.Empty() && !primitiveShapeFinite(c.Shape) {
-			return fmt.Errorf("physics: %s.children[%d] has non-finite geometry", label, i)
-		}
-		if c.Shape.Kind == ShapePolygon && (c.Shape.Polygon.Count < 0 || c.Shape.Polygon.Count > MaxPolygonVertices || !isFinite32(c.Shape.Polygon.Radius) || c.Shape.Polygon.Radius < 0) {
-			return fmt.Errorf("physics: %s.children[%d] has invalid polygon metadata", label, i)
+		if !primitiveShapeFieldsFinite(c.Shape) {
+			return fmt.Errorf("physics: %s.children[%d] has invalid or non-finite geometry", label, i)
 		}
 	}
 	return nil
@@ -2266,9 +2260,28 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 		}
 		return b >= 0 && b < len(snap.Bodies) && a != b
 	}
+	validChild := func(bodyIdx, childIdx int) bool {
+		if childIdx < 0 {
+			return false
+		}
+		bs := snap.Bodies[bodyIdx]
+		if bs.Shape.Kind != ShapeCompound {
+			return childIdx == 0
+		}
+		n := 0
+		if bs.Local != nil && bs.Local.Kind == ShapeCompound && bs.Local.Compound != nil {
+			n = len(bs.Local.Compound.Children)
+		} else if bs.Shape.Compound != nil {
+			n = len(bs.Shape.Compound.Children)
+		}
+		return childIdx < n
+	}
 	for i, cs := range snap.Contacts {
 		if !validPair(cs.BodyAIndex, cs.BodyBIndex, cs.Tile) || (cs.Tile && cs.Sub < 0) || cs.ChildA < 0 || cs.ChildB < 0 {
 			return fmt.Errorf("physics: contacts[%d] has out-of-range bodies %d and %d", i, cs.BodyAIndex, cs.BodyBIndex)
+		}
+		if !validChild(cs.BodyAIndex, cs.ChildA) || (cs.Tile && cs.ChildB != 0) || (!cs.Tile && !validChild(cs.BodyBIndex, cs.ChildB)) {
+			return fmt.Errorf("physics: contacts[%d] has out-of-range compound child indices %d and %d", i, cs.ChildA, cs.ChildB)
 		}
 		if len(cs.Points) > 2 {
 			return fmt.Errorf("physics: contacts[%d] has %d points (at most 2)", i, len(cs.Points))
