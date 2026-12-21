@@ -126,6 +126,109 @@ func TestTrackRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(minGot, minimal) {
 		t.Fatalf("minimal round trip mismatch:\n got %+v\nwant %+v", minGot, minimal)
 	}
+
+	// Unnormalized finite rotation round-trips losslessly.
+	unnorm := &vehicle3d.Track{
+		Version: vehicle3d.TrackVersion,
+		Checkpoints: []vehicle3d.CheckpointGate{
+			{Center: [3]float32{0, 1, 0}, HalfExtents: [3]float32{5, 2, 0.5}, Rotation: [4]float32{0, 2, 0, 2}},
+			{Center: [3]float32{0, 1, -20}, HalfExtents: [3]float32{5, 2, 0.5}},
+		},
+	}
+	unnormBytes, err := unnorm.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	unnormGot, err := vehicle3d.ParseTrack(unnormBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(unnormGot, unnorm) {
+		t.Fatalf("unnormalized rotation round trip mismatch:\n got %+v\nwant %+v", unnormGot, unnorm)
+	}
+
+	// Negative zero (-0.0) normalizes to +0.0 on center, rotation, position, and targetSpeed.
+	negZero := float32(math.Copysign(0, -1))
+	nzTrack := &vehicle3d.Track{
+		Version: vehicle3d.TrackVersion,
+		Checkpoints: []vehicle3d.CheckpointGate{
+			{
+				Center:      [3]float32{negZero, 1, negZero},
+				HalfExtents: [3]float32{5, 2, 0.5},
+				Rotation:    [4]float32{negZero, 0, negZero, 1},
+			},
+			{
+				Center:      [3]float32{0, 1, -20},
+				HalfExtents: [3]float32{5, 2, 0.5},
+			},
+		},
+		RacingLine: []vehicle3d.Waypoint{
+			{Position: [3]float32{negZero, negZero, 10}, TargetSpeed: negZero},
+		},
+	}
+	nzBytes, err := nzTrack.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(nzBytes), "-0") {
+		t.Fatalf("encoded track kept negative zero:\n%s", nzBytes)
+	}
+	nzParsed, err := vehicle3d.ParseTrack([]byte("version: 1\ncheckpoints:\n  - center: [-0.0, 1, -0.0]\n    halfExtents: [5, 2, 0.5]\n    rotation: [-0.0, 0, -0.0, 1]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\nracingLine:\n  - position: [-0.0, -0.0, 10]\n    targetSpeed: -0.0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []float32{
+		nzParsed.Checkpoints[0].Center[0],
+		nzParsed.Checkpoints[0].Center[2],
+		nzParsed.Checkpoints[0].Rotation[0],
+		nzParsed.Checkpoints[0].Rotation[2],
+		nzParsed.RacingLine[0].Position[0],
+		nzParsed.RacingLine[0].Position[1],
+		nzParsed.RacingLine[0].TargetSpeed,
+	} {
+		if math.Signbit(float64(f)) {
+			t.Fatalf("parsed track preserved negative zero: %v", f)
+		}
+	}
+	nzReencoded, err := nzParsed.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(nzReencoded) != string(nzBytes) {
+		t.Fatalf("-0.0 normalization round-trip mismatch:\ngot:\n%s\nwant:\n%s", nzReencoded, nzBytes)
+	}
+}
+
+func TestCheckpointGateQuat(t *testing.T) {
+	nan := float32(math.NaN())
+	posInf := float32(math.Inf(1))
+	negInf := float32(math.Inf(-1))
+	wantNorm := (physics3d.Quat{Y: 2, W: 2}).Norm()
+
+	for _, tc := range []struct {
+		name string
+		rot  [4]float32
+		want physics3d.Quat
+	}{
+		{"zero", [4]float32{0, 0, 0, 0}, physics3d.QuatIdentity()},
+		{"identity", [4]float32{0, 0, 0, 1}, physics3d.QuatIdentity()},
+		{"neg-identity", [4]float32{0, 0, 0, -1}, physics3d.QuatIdentity()},
+		{"unnormalized", [4]float32{0, 2, 0, 2}, wantNorm},
+		{"tiny", [4]float32{0, 1e-10, 0, 0}, physics3d.QuatIdentity()},
+		{"overflow", [4]float32{1e30, 0, 0, 1e30}, physics3d.QuatIdentity()},
+		{"nan-x", [4]float32{nan, 0, 0, 1}, physics3d.QuatIdentity()},
+		{"nan-w", [4]float32{0, 0, 0, nan}, physics3d.QuatIdentity()},
+		{"pos-inf", [4]float32{0, posInf, 0, 1}, physics3d.QuatIdentity()},
+		{"neg-inf", [4]float32{0, 0, negInf, 1}, physics3d.QuatIdentity()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := vehicle3d.CheckpointGate{Rotation: tc.rot}
+			got := g.Quat()
+			if got != tc.want {
+				t.Fatalf("Quat(%v) = %v, want %v", tc.rot, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestParseTrackRejects(t *testing.T) {
@@ -134,32 +237,67 @@ func TestParseTrackRejects(t *testing.T) {
 		name      string
 		doc       string
 		wantField string
+		wantLine  int
 	}{
-		{"empty", "  \n", ""},
-		{"not yaml", "{", ""},
-		{"trailing doc", base + "---\nversion: 1\n", ""},
-		{"no version", "checkpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "version"},
-		{"bad version", strings.Replace(base, "version: 1", "version: 2", 1), "version"},
-		{"unknown top field", base + "surface: asphalt\n", ""},
-		{"unknown checkpoint field", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    width: 10", 1), ""},
-		{"unknown waypoint field", base + "racingLine:\n  - position: [0, 0, 0]\n    banking: 5\n", ""},
-		{"zero laps", "version: 1\nlaps: 0\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "laps"},
-		{"negative laps", "version: 1\nlaps: -2\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "laps"},
-		{"no checkpoints", "version: 1\ncheckpoints: []\n", "checkpoints"},
-		{"one checkpoint", "version: 1\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n", "checkpoints"},
-		{"short center", strings.Replace(base, "center: [0, 1, 0]", "center: [0, 1]", 1), ""},
-		{"nan center", strings.Replace(base, "center: [0, 1, 0]", "center: [.nan, 1, 0]", 1), "checkpoints[0].center[0]"},
-		{"inf center", strings.Replace(base, "center: [0, 1, -20]", "center: [0, .inf, -20]", 1), "checkpoints[1].center[1]"},
-		{"zero halfExtent", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 0, 0.5]", 1), "checkpoints[0].halfExtents[1]"},
-		{"neg halfExtent", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [-5, 2, 0.5]", 1), "checkpoints[0].halfExtents[0]"},
-		{"short rotation", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    rotation: [0, 0, 1]", 1), ""},
-		{"explicit zero rotation", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    rotation: [0, 0, 0, 0]", 1), "checkpoints[0].rotation"},
-		{"tiny rotation", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    rotation: [0, 1e-6, 0, 0]", 1), "checkpoints[0].rotation"},
-		{"overflow rotation", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    rotation: [1e30, 0, 0, 1e30]", 1), "checkpoints[0].rotation"},
-		{"nan rotation", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    rotation: [0, .nan, 0, 1]", 1), "checkpoints[0].rotation[1]"},
-		{"nan waypoint position", base + "racingLine:\n  - position: [0, 0, .nan]\n", "racingLine[0].position[2]"},
-		{"negative targetSpeed", base + "racingLine:\n  - position: [0, 0, 0]\n    targetSpeed: -1\n", "racingLine[0].targetSpeed"},
-		{"inf targetSpeed", base + "racingLine:\n  - position: [0, 0, 0]\n    targetSpeed: .inf\n", "racingLine[0].targetSpeed"},
+		{"empty", "  \n", "", 0},
+		{"comments only", "# just a comment\n# another\n", "", 0},
+		{"top-level null", "null\n", "", 1},
+		{"top-level tilde", "~\n", "", 1},
+		{"not yaml", "{", "", 0},
+		{"trailing doc", base + "---\nversion: 1\n", "", 0},
+		{"duplicate key", base + "laps: 2\nlaps: 3\n", "", 0},
+		{"no version", "checkpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "version", 0},
+		{"bad version", strings.Replace(base, "version: 1", "version: 2", 1), "version", 1},
+		{"fractional version 1.5", strings.Replace(base, "version: 1", "version: 1.5", 1), "version", 1},
+		{"fractional version 0.5", strings.Replace(base, "version: 1", "version: 0.5", 1), "version", 1},
+		{"string version", strings.Replace(base, "version: 1", `version: "1"`, 1), "version", 1},
+		{"unknown top field", base + "surface: asphalt\n", "", 7},
+		{"unknown checkpoint field", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    width: 10", 1), "", 5},
+		{"unknown waypoint field", base + "racingLine:\n  - position: [0, 0, 0]\n    banking: 5\n", "", 9},
+		{"zero laps", "version: 1\nlaps: 0\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "laps", 2},
+		{"negative laps", "version: 1\nlaps: -2\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "laps", 2},
+		{"fractional laps 2.7", "version: 1\nlaps: 2.7\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "laps", 2},
+		{"fractional laps -0.5", "version: 1\nlaps: -0.5\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "laps", 2},
+		{"null laps", "version: 1\nlaps: null\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "laps", 2},
+		{"full-uri null laps", "version: 1\nlaps: !<tag:yaml.org,2002:null> \"\"\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "laps", 2},
+		{"string laps", "version: 1\nlaps: \"two\"\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "laps", 2},
+		{"no checkpoints", "version: 1\ncheckpoints: []\n", "checkpoints", 2},
+		{"one checkpoint", "version: 1\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n", "checkpoints", 2},
+		{"null checkpoint item", "version: 1\ncheckpoints:\n  - null\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "checkpoints[0]", 3},
+		{"omitted center", "version: 1\ncheckpoints:\n  - halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "checkpoints[0].center", 3},
+		{"null center", "version: 1\ncheckpoints:\n  - center: null\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "checkpoints[0].center", 3},
+		{"omitted halfExtents", "version: 1\ncheckpoints:\n  - center: [0, 1, 0]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "checkpoints[0].halfExtents", 3},
+		{"null halfExtents", "version: 1\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: null\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "checkpoints[0].halfExtents", 4},
+		{"short center", strings.Replace(base, "center: [0, 1, 0]", "center: [0, 1]", 1), "checkpoints[0].center", 3},
+		{"short halfExtents", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2]", 1), "checkpoints[0].halfExtents", 4},
+		{"nan center", strings.Replace(base, "center: [0, 1, 0]", "center: [.nan, 1, 0]", 1), "checkpoints[0].center[0]", 3},
+		{"inf center", strings.Replace(base, "center: [0, 1, -20]", "center: [0, .inf, -20]", 1), "checkpoints[1].center[1]", 5},
+		{"float32 overflow center", strings.Replace(base, "center: [0, 1, 0]", "center: [1e39, 1, 1]", 1), "", 0},
+		{"float32 overflow halfExtents", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [1e39, 1, 1]", 1), "", 0},
+		{"zero halfExtent", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 0, 0.5]", 1), "checkpoints[0].halfExtents[1]", 4},
+		{"neg halfExtent", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [-5, 2, 0.5]", 1), "checkpoints[0].halfExtents[0]", 4},
+		{"short rotation", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    rotation: [0, 0, 1]", 1), "checkpoints[0].rotation", 5},
+		{"5-element rotation", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    rotation: [0, 0, 0, 1, 0]", 1), "checkpoints[0].rotation", 5},
+		{"null rotation", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    rotation: null", 1), "checkpoints[0].rotation", 5},
+		{"full-uri null rotation", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    rotation: !<tag:yaml.org,2002:null> \"\"", 1), "checkpoints[0].rotation", 5},
+		{"explicit zero rotation", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    rotation: [0, 0, 0, 0]", 1), "checkpoints[0].rotation", 5},
+		{"tiny rotation", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    rotation: [0, 1e-6, 0, 0]", 1), "checkpoints[0].rotation", 5},
+		{"overflow rotation", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    rotation: [1e30, 0, 0, 1e30]", 1), "checkpoints[0].rotation", 5},
+		{"nan rotation", strings.Replace(base, "halfExtents: [5, 2, 0.5]", "halfExtents: [5, 2, 0.5]\n    rotation: [0, .nan, 0, 1]", 1), "checkpoints[0].rotation[1]", 5},
+		{"null racingLine", base + "racingLine: null\n", "racingLine", 7},
+		{"empty waypoint mapping", base + "racingLine:\n  - {}\n", "racingLine[0].position", 8},
+		{"null waypoint item", base + "racingLine:\n  - null\n", "racingLine[0]", 8},
+		{"omitted waypoint position", base + "racingLine:\n  - targetSpeed: 10\n", "racingLine[0].position", 8},
+		{"null waypoint position", base + "racingLine:\n  - position: null\n", "racingLine[0].position", 8},
+		{"short waypoint position", base + "racingLine:\n  - position: [0, 0]\n", "racingLine[0].position", 8},
+		{"nan waypoint position", base + "racingLine:\n  - position: [0, 0, .nan]\n", "racingLine[0].position[2]", 8},
+		{"negative targetSpeed", base + "racingLine:\n  - position: [0, 0, 0]\n    targetSpeed: -1\n", "racingLine[0].targetSpeed", 9},
+		{"inf targetSpeed", base + "racingLine:\n  - position: [0, 0, 0]\n    targetSpeed: .inf\n", "racingLine[0].targetSpeed", 9},
+		{"float32 overflow targetSpeed", base + "racingLine:\n  - position: [0, 0, 0]\n    targetSpeed: 1e39\n", "", 0},
+		{"merge zero rotation", "version: 1\ncheckpoints:\n  - &g0\n    center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n    rotation: [0, 0, 0, 0]\n  - <<: *g0\n    center: [0, 1, -20]\n", "checkpoints[0].rotation", 6},
+		{"merge inherited zero rotation", "version: 1\ncheckpoints:\n  - &g0\n    center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n    rotation: [0, 0, 0, 1]\n  - &g1\n    center: [0, 1, -10]\n    halfExtents: [5, 2, 0.5]\n    rotation: [0, 0, 0, 0]\n  - <<: *g1\n    center: [0, 1, -20]\n", "checkpoints[1].rotation", 10},
+		{"merge root zero laps", "<<: {laps: 0}\nversion: 1\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "laps", 1},
+		{"merge sequence zero laps", "<<: [{name: oval}, {laps: 0}]\nversion: 1\ncheckpoints:\n  - center: [0, 1, 0]\n    halfExtents: [5, 2, 0.5]\n  - center: [0, 1, -20]\n    halfExtents: [5, 2, 0.5]\n", "laps", 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -177,8 +315,31 @@ func TestParseTrackRejects(t *testing.T) {
 			if tc.wantField != "" && le.Field != tc.wantField {
 				t.Fatalf("Field = %q, want %q (err: %v)", le.Field, tc.wantField, err)
 			}
+			if tc.wantLine > 0 && le.Line != tc.wantLine {
+				t.Fatalf("Line = %d, want %d (err: %v)", le.Line, tc.wantLine, err)
+			}
 		})
 	}
+
+	// Merge precedence: direct key overrides merged zero; earlier merge source overrides later merge source.
+	t.Run("merge precedence valid override", func(t *testing.T) {
+		doc := `version: 1
+<<: [{laps: 3}, {laps: 0}]
+checkpoints:
+  - &base
+    center: [0, 1, 0]
+    halfExtents: [5, 2, 0.5]
+  - <<: *base
+    center: [0, 1, -20]
+`
+		tr, err := vehicle3d.ParseTrack([]byte(doc))
+		if err != nil {
+			t.Fatalf("expected valid merge precedence track, got: %v", err)
+		}
+		if tr.Laps != 3 || len(tr.Checkpoints) != 2 || tr.Checkpoints[1].HalfExtents != [3]float32{5, 2, 0.5} {
+			t.Fatalf("unexpected merged track: %+v", tr)
+		}
+	})
 }
 
 func TestTrackValidateBoundsAndNil(t *testing.T) {
