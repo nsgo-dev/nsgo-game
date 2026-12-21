@@ -11,8 +11,10 @@ import (
 type Buffer struct {
 	// SampleRate is the number of frames per second, such as 44100 or 22050.
 	SampleRate int
-	// Channels is 1 for mono or 2 for stereo.
+	// Channels is the number of interleaved channels, from 1 to MaxChannels: 1 for mono, 2 for stereo (left, right).
 	Channels int
+	// ChannelMask places the channels of a buffer with more than two of them on speakers, as a WAVE_FORMAT_EXTENSIBLE channel mask of Speaker bits: the channels take the positions set in it in increasing bit order, and channels past the last set bit have no position. It is 0 for mono and stereo, and 0 for more channels means no positions are known. DecodeWAV reads it and EncodeWAV writes it; ConvertChannels downmixes by it.
+	ChannelMask uint32
 	// Samples stores interleaved channel samples of length Frames() * Channels.
 	Samples []float64
 	// Loop is the region a player repeats, or nil for none. EncodeWAV writes it in a smpl chunk and DecodeWAV reads the first forward loop of one; Resample scales it to the new rate, and ConvertChannels, Process and Clone keep it.
@@ -27,7 +29,7 @@ type Loop struct {
 	End int
 }
 
-// Validate checks that b describes a supported mono or stereo PCM buffer.
+// Validate checks that b describes a supported PCM buffer of 1 to MaxChannels channels.
 func (b *Buffer) Validate() error {
 	if b == nil {
 		return errors.New("audioconv: nil audio buffer")
@@ -35,8 +37,11 @@ func (b *Buffer) Validate() error {
 	if b.SampleRate <= 0 {
 		return fmt.Errorf("audioconv: invalid sample rate %d", b.SampleRate)
 	}
-	if b.Channels != 1 && b.Channels != 2 {
-		return fmt.Errorf("audioconv: unsupported channel count %d (want 1 or 2)", b.Channels)
+	if b.Channels < 1 || b.Channels > MaxChannels {
+		return fmt.Errorf("audioconv: unsupported channel count %d (want 1 to %d)", b.Channels, MaxChannels)
+	}
+	if err := validateChannelMask(b.ChannelMask, b.Channels); err != nil {
+		return err
 	}
 	if l := b.Loop; l != nil && (l.Start < 0 || l.End <= l.Start || l.End > b.Frames()) {
 		return fmt.Errorf("audioconv: loop [%d, %d) is not a non-empty region of the %d frames", l.Start, l.End, b.Frames())
@@ -71,10 +76,11 @@ func (b *Buffer) Clone() *Buffer {
 	cp := make([]float64, len(b.Samples))
 	copy(cp, b.Samples)
 	return &Buffer{
-		SampleRate: b.SampleRate,
-		Channels:   b.Channels,
-		Samples:    cp,
-		Loop:       b.Loop.clone(),
+		SampleRate:  b.SampleRate,
+		Channels:    b.Channels,
+		ChannelMask: b.ChannelMask,
+		Samples:     cp,
+		Loop:        b.Loop.clone(),
 	}
 }
 

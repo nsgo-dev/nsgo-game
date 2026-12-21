@@ -62,7 +62,7 @@ func WriteWAVFile(path string, buf *Buffer) error {
 	return os.WriteFile(path, out.Bytes(), 0o644)
 }
 
-// DecodeWAV reads a RIFF/WAVE stream containing 8-bit unsigned, 16-bit signed, 24-bit signed, 32-bit signed, or 32-bit/64-bit IEEE float PCM audio (mono or stereo). The first forward loop of a smpl chunk becomes the Buffer's Loop when it lies inside the audio. A stream that is a Git LFS pointer whose content was not fetched is reported as lfs.ContentError reports it, rather than as a stream that is not RIFF/WAVE.
+// DecodeWAV reads a RIFF/WAVE stream containing 8-bit unsigned, 16-bit signed, 24-bit signed, 32-bit signed, or 32-bit/64-bit IEEE float PCM audio of 1 to MaxChannels channels. A signed n-bit sample v becomes v / 2^(n-1), so EncodeWAV writes every sample of a 16-bit stream back as the value it was read from. The channel mask of a WAVE_FORMAT_EXTENSIBLE stream of more than two channels becomes the Buffer's ChannelMask, keeping its defined speaker bits and no more of them than there are channels. The first forward loop of a smpl chunk becomes the Buffer's Loop when it lies inside the audio. A stream that is a Git LFS pointer whose content was not fetched is reported as lfs.ContentError reports it, rather than as a stream that is not RIFF/WAVE.
 func DecodeWAV(r io.Reader) (*Buffer, error) {
 	var header [12]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
@@ -83,6 +83,7 @@ func DecodeWAV(r io.Reader) (*Buffer, error) {
 		channels      uint16
 		sampleRate    uint32
 		bitsPerSample uint16
+		channelMask   uint32
 
 		hasData bool
 		rawData []byte
@@ -124,11 +125,13 @@ func DecodeWAV(r io.Reader) (*Buffer, error) {
 			channels = binary.LittleEndian.Uint16(chunk[2:4])
 			sampleRate = binary.LittleEndian.Uint32(chunk[4:8])
 			bitsPerSample = binary.LittleEndian.Uint16(chunk[14:16])
+			channelMask = 0
 
 			if audioFormat == waveFormatExtensible {
 				if len(chunk) < wavExtensibleFmtSize {
 					return nil, fmt.Errorf("audioconv: extensible fmt chunk too small (%d bytes)", len(chunk))
 				}
+				channelMask = binary.LittleEndian.Uint32(chunk[20:24])
 				var subGUID [16]byte
 				copy(subGUID[:], chunk[24:40])
 				switch subGUID {
@@ -191,8 +194,8 @@ func DecodeWAV(r io.Reader) (*Buffer, error) {
 	if sampleRate == 0 {
 		return nil, errors.New("audioconv: wav sample rate is 0")
 	}
-	if channels != 1 && channels != 2 {
-		return nil, fmt.Errorf("audioconv: unsupported channel count %d (want 1 or 2)", channels)
+	if channels < 1 || channels > MaxChannels {
+		return nil, fmt.Errorf("audioconv: unsupported channel count %d (want 1 to %d)", channels, MaxChannels)
 	}
 
 	samples, err := decodePCMSamples(rawData, audioFormat, bitsPerSample, int(channels))
@@ -200,9 +203,10 @@ func DecodeWAV(r io.Reader) (*Buffer, error) {
 		return nil, err
 	}
 	out := &Buffer{
-		SampleRate: int(sampleRate),
-		Channels:   int(channels),
-		Samples:    samples,
+		SampleRate:  int(sampleRate),
+		Channels:    int(channels),
+		ChannelMask: fileChannelMask(channelMask, int(channels)),
+		Samples:     samples,
 	}
 	if hasLoop && loop.Within(out.Frames()) {
 		out.Loop = &Loop{Start: loop.Start, End: loop.End}
@@ -299,14 +303,14 @@ func decodePCMSamples(raw []byte, audioFormat, bitsPerSample uint16, channels in
 	return out, nil
 }
 
-// EncodeWAV writes buf as a standard 16-bit signed little-endian PCM RIFF/WAVE stream, followed by a smpl chunk holding buf.Loop as a forward loop that repeats forever when it is set. It is EncodeWAVBits with 16 bits.
+// EncodeWAV writes buf as a 16-bit signed little-endian PCM RIFF/WAVE stream, followed by a smpl chunk holding buf.Loop as a forward loop that repeats forever when it is set. It is EncodeWAVBits with 16 bits: mono and stereo use the plain PCM fmt chunk, more channels use WAVE_FORMAT_EXTENSIBLE with buf.ChannelMask, and a sample s becomes round(s * 32768), clamped to [-32768, 32767], the inverse of DecodeWAV's scale.
 func EncodeWAV(w io.Writer, buf *Buffer) error {
 	return EncodeWAVBits(w, buf, 16)
 }
 
-// EncodeWAVBits writes buf as an integer PCM RIFF/WAVE stream with bits bits per sample, followed by a smpl chunk holding buf.Loop as a forward loop that repeats forever when it is set. bits is 8 (unsigned, silence at 128), 16, 24 or 32 (signed little-endian), the integer widths DecodeWAV reads.
+// EncodeWAVBits writes buf as an integer PCM RIFF/WAVE stream with bits bits per sample, followed by a smpl chunk holding buf.Loop as a forward loop that repeats forever when it is set. bits is 8 (unsigned, silence at 128), 16, 24 or 32 (signed little-endian), the integer widths DecodeWAV reads. Mono and stereo use the plain PCM fmt chunk; more channels use WAVE_FORMAT_EXTENSIBLE with buf.ChannelMask.
 //
-// The 8-, 24- and 32-bit encoders scale a sample s to round(s * 2^(bits-1)), the inverse of DecodeWAV's scale for that width, so decoding such a file and encoding it again at the same width returns the same bytes. 16 bits scales by 32767, as EncodeWAV always has. Samples outside [-1, 1], including infinities, clamp to the width's lowest or highest code instead of wrapping, and NaN writes silence. A data chunk of odd length, which 8- and 24-bit mono audio of an odd frame count has, is followed by the pad byte RIFF requires.
+// Every width scales a sample s to round(s * 2^(bits-1)), the inverse of DecodeWAV's scale for that width, so decoding such a file and encoding it again at the same width returns the same bytes. Samples outside [-1, 1], including infinities, clamp to the width's lowest or highest code instead of wrapping, and NaN writes silence. A data chunk of odd length, which 8- and 24-bit mono audio of an odd frame count has, is followed by the pad byte RIFF requires.
 func EncodeWAVBits(w io.Writer, buf *Buffer, bits int) error {
 	switch bits {
 	case 8, 16, 24, 32:
@@ -318,38 +322,53 @@ func EncodeWAVBits(w io.Writer, buf *Buffer, bits int) error {
 	}
 	bytesPerSample := bits / 8
 
+	extensible := buf.Channels > 2
+	fmtSize := 16
+	if extensible {
+		fmtSize = wavExtensibleFmtSize
+	}
+	hdr := make([]byte, 12+8+fmtSize+8)
+
 	var smpl []byte
 	if buf.Loop != nil {
 		smpl = wavsmpl.Chunk(buf.SampleRate, wavsmpl.Loop{Start: buf.Loop.Start, End: buf.Loop.End})
 	}
 	dataSize64 := uint64(len(buf.Samples)) * uint64(bytesPerSample)
 	pad := dataSize64 % 2
-	if dataSize64 > math.MaxUint32-36-pad-uint64(len(smpl)) {
+	if dataSize64 > math.MaxUint32-uint64(len(hdr)-8)-pad-uint64(len(smpl)) {
 		return errors.New("audioconv: audio buffer exceeds 4 GiB RIFF WAV limit")
 	}
 	dataSize := uint32(dataSize64)
-	riffSize := 36 + dataSize + uint32(pad) + uint32(len(smpl))
+	riffSize := uint32(len(hdr)-8) + dataSize + uint32(pad) + uint32(len(smpl))
 	blockAlign := uint16(buf.Channels * bytesPerSample)
 	byteRate := uint32(buf.SampleRate) * uint32(blockAlign)
 
-	var hdr [44]byte
 	copy(hdr[0:4], "RIFF")
 	binary.LittleEndian.PutUint32(hdr[4:8], riffSize)
 	copy(hdr[8:12], "WAVE")
 
 	copy(hdr[12:16], "fmt ")
-	binary.LittleEndian.PutUint32(hdr[16:20], 16)
-	binary.LittleEndian.PutUint16(hdr[20:22], waveFormatPCM)
-	binary.LittleEndian.PutUint16(hdr[22:24], uint16(buf.Channels))
-	binary.LittleEndian.PutUint32(hdr[24:28], uint32(buf.SampleRate))
-	binary.LittleEndian.PutUint32(hdr[28:32], byteRate)
-	binary.LittleEndian.PutUint16(hdr[32:34], blockAlign)
-	binary.LittleEndian.PutUint16(hdr[34:36], uint16(bits))
+	binary.LittleEndian.PutUint32(hdr[16:20], uint32(fmtSize))
+	f := hdr[20 : 20+fmtSize]
+	binary.LittleEndian.PutUint16(f[0:2], waveFormatPCM)
+	binary.LittleEndian.PutUint16(f[2:4], uint16(buf.Channels))
+	binary.LittleEndian.PutUint32(f[4:8], uint32(buf.SampleRate))
+	binary.LittleEndian.PutUint32(f[8:12], byteRate)
+	binary.LittleEndian.PutUint16(f[12:14], blockAlign)
+	binary.LittleEndian.PutUint16(f[14:16], uint16(bits))
+	if extensible {
+		binary.LittleEndian.PutUint16(f[0:2], waveFormatExtensible)
+		binary.LittleEndian.PutUint16(f[16:18], wavExtensibleFmtSize-18) // cbSize: the extension's length
+		binary.LittleEndian.PutUint16(f[18:20], uint16(bits))            // valid bits per sample
+		binary.LittleEndian.PutUint32(f[20:24], buf.ChannelMask)
+		copy(f[24:40], guidSubformatPCM[:])
+	}
 
-	copy(hdr[36:40], "data")
-	binary.LittleEndian.PutUint32(hdr[40:44], dataSize)
+	d := hdr[20+fmtSize:]
+	copy(d[0:4], "data")
+	binary.LittleEndian.PutUint32(d[4:8], dataSize)
 
-	if _, err := w.Write(hdr[:]); err != nil {
+	if _, err := w.Write(hdr); err != nil {
 		return fmt.Errorf("audioconv: write wav header: %w", err)
 	}
 
@@ -395,24 +414,12 @@ func EncodeWAVBits(w io.Writer, buf *Buffer, bits int) error {
 	return nil
 }
 
+// quantizeInt16 maps s to a 16-bit sample on DecodeWAV's scale, round(s * 32768) clamped to [-32768, 32767], so every sample decoded from 16-bit PCM encodes back to the value it came from. NaN becomes 0.
 func quantizeInt16(s float64) int16 {
 	if math.IsNaN(s) {
 		return 0
 	}
-	if s >= 1.0 {
-		return math.MaxInt16
-	}
-	if s <= -1.0 {
-		return math.MinInt16
-	}
-	scaled := math.Round(s * 32767.0)
-	if scaled > math.MaxInt16 {
-		return math.MaxInt16
-	}
-	if scaled < math.MinInt16 {
-		return math.MinInt16
-	}
-	return int16(scaled)
+	return int16(min(max(math.Round(s*32768), math.MinInt16), math.MaxInt16))
 }
 
 // quantizePCM returns round(s * scale) clamped to the signed integer range [-scale, scale-1], where scale is 2^(bits-1) for a bits-wide sample; NaN is 0.

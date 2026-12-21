@@ -146,8 +146,9 @@ func Resample(buf *Buffer, targetRate int) (*Buffer, error) {
 	srcFrames := buf.Frames()
 	if srcFrames == 0 {
 		return &Buffer{
-			SampleRate: targetRate,
-			Channels:   buf.Channels,
+			SampleRate:  targetRate,
+			Channels:    buf.Channels,
+			ChannelMask: buf.ChannelMask,
 		}, nil
 	}
 
@@ -166,6 +167,7 @@ func Resample(buf *Buffer, targetRate int) (*Buffer, error) {
 	invRadius := 1.0 / float64(radius)
 
 	channels := buf.Channels
+	acc := make([]float64, channels)
 	for i := range outFrames {
 		srcPos := float64(i) / ratio
 		center := int(math.Floor(srcPos))
@@ -173,7 +175,7 @@ func Resample(buf *Buffer, targetRate int) (*Buffer, error) {
 		kMax := min(srcFrames-1, center+radius)
 
 		var wSum float64
-		var acc [2]float64
+		clear(acc)
 		for k := kMin; k <= kMax; k++ {
 			d := srcPos - float64(k)
 			if math.Abs(d) >= float64(radius) {
@@ -199,10 +201,11 @@ func Resample(buf *Buffer, targetRate int) (*Buffer, error) {
 	}
 
 	return &Buffer{
-		SampleRate: targetRate,
-		Channels:   channels,
-		Samples:    out,
-		Loop:       buf.Loop.scale(ratio, outFrames),
+		SampleRate:  targetRate,
+		Channels:    channels,
+		ChannelMask: buf.ChannelMask,
+		Samples:     out,
+		Loop:        buf.Loop.scale(ratio, outFrames),
 	}, nil
 }
 
@@ -214,12 +217,12 @@ func sinc(x float64) float64 {
 	return math.Sin(px) / px
 }
 
-// ConvertChannels returns a copy of b converted to targetChannels (1 for mono, 2 for stereo).
+// ConvertChannels returns a copy of b converted to targetChannels (1 for mono, 2 for stereo), as the ConvertChannels function does.
 func (b *Buffer) ConvertChannels(targetChannels int) (*Buffer, error) {
 	return ConvertChannels(b, targetChannels)
 }
 
-// ConvertChannels converts buf between mono (1) and stereo (2), returning a new Buffer.
+// ConvertChannels converts buf to mono (1) or stereo (2), returning a new Buffer. Mono becomes stereo by copying it to both channels, and stereo becomes mono as the mean of its two channels. A buffer of more than two channels whose ChannelMask places every channel on a front left, right or centre, low-frequency, back or side speaker, as 5.1 and 7.1 do, is downmixed with the ITU-R BS.775 gains, the low-frequency channel left out: mono is 0.7071 (L + R) + C + 0.5 (Ls + Rs), and stereo is L + 0.7071 (C + Ls) and R + 0.7071 (C + Rs). These gains can sum past full scale, so normalize the result when that matters. Any other buffer of more than two channels becomes mono as the mean of its channels and has no stereo downmix.
 func ConvertChannels(buf *Buffer, targetChannels int) (*Buffer, error) {
 	if err := buf.Validate(); err != nil {
 		return nil, err
@@ -232,18 +235,43 @@ func ConvertChannels(buf *Buffer, targetChannels int) (*Buffer, error) {
 	}
 
 	frames := buf.Frames()
+	channels := buf.Channels
 	out := make([]float64, frames*targetChannels)
-	if buf.Channels == 2 && targetChannels == 1 {
+	if gains, ok := speakerDownmix(channels, buf.ChannelMask); ok {
 		for i := range frames {
-			out[i] = 0.5 * (buf.Samples[i*2] + buf.Samples[i*2+1])
+			frame := buf.Samples[i*channels : (i+1)*channels]
+			var mono, left, right float64
+			for ch, s := range frame {
+				g := gains[ch]
+				mono += g.mono * s
+				left += g.left * s
+				right += g.right * s
+			}
+			if targetChannels == 1 {
+				out[i] = mono
+			} else {
+				out[i*2] = left
+				out[i*2+1] = right
+			}
 		}
-	} else {
-		// 1 -> 2: duplicate mono to both channels.
+	} else if targetChannels == 1 {
+		// Without speaker positions, every channel weighs the same.
+		inv := 1.0 / float64(channels)
+		for i := range frames {
+			var sum float64
+			for _, s := range buf.Samples[i*channels : (i+1)*channels] {
+				sum += s
+			}
+			out[i] = inv * sum
+		}
+	} else if channels == 1 {
 		for i := range frames {
 			s := buf.Samples[i]
 			out[i*2] = s
 			out[i*2+1] = s
 		}
+	} else {
+		return nil, fmt.Errorf("audioconv: no stereo downmix for %d channels without a 5.1 or 7.1 style channel mask (have %#x)", channels, buf.ChannelMask)
 	}
 
 	return &Buffer{
