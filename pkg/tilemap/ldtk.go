@@ -57,9 +57,10 @@ type LDtkOptions struct {
 //
 // Tiles (gridTiles), AutoLayer (autoLayerTiles), IntGrid (intGridCsv mapped to TileSolid/TileFlags plus optional autoLayerTiles), Entities (entityInstances mapped to ObjectLayer with IID and fieldInstances properties including typed EntityRef values), level backgrounds (bgRelPath, __bgPos, bgColor), layer parallax factors (defs.layers parallaxFactorX/Y), and per-tile alpha (a) are supported, including LDtk flip bits (bit 0 = FlipHorizontal, bit 1 = FlipVertical).
 // Projects that store levels in separate .ldtkl files (externalLevels: true) require LoadLDtkWith and LDtkOptions.LoadExternalLevel.
+// Layer parallax is measured from the level center, as in LDtk, through Tilemap.ParallaxOrigin; a layer's parallaxScaling is kept in its Properties and not applied.
 // When multiple tiles occupy the same cell in a Tiles, AutoLayer, or IntGrid auto-layer, additional TileLayers named "<layer>#2", "<layer>#3", ... are emitted in LDtk's draw order so earlier tiles are preserved beneath later ones.
 // Entity positions convert LDtk's pivot-relative px to top-left (X, Y) using __pivot (falling back to defs.entities pivotX/pivotY, or (0, 0) when omitted) and store the normalized anchor in Object.PivotX and Object.PivotY.
-// For Free and GridVania layouts, the returned Tilemap's Origin is set from the level's (worldX, worldY); for LinearHorizontal and LinearVertical layouts, levels are placed contiguously from (0, 0); Neighbours are populated from __neighbours.
+// For Free and GridVania layouts, the returned Tilemap's Origin is set from the level's (worldX, worldY); LinearHorizontal and LinearVertical levels keep Origin (0, 0), as only LoadLDtkWorld places them contiguously. Neighbours are populated from __neighbours.
 //
 // Its errors are *loaderr.Error values that give the line and field of the problem and how to fix it; a caller that read data from a file names it with loaderr.WithFile.
 func LoadLDtk(data []byte, levelIdentifier string, resolveImage func(relPath string) core.ImageSource) (*Tilemap, error) {
@@ -96,7 +97,7 @@ func loadLDtk(data []byte, levelIdentifier string, opts LDtkOptions) (*Tilemap, 
 			}
 		}
 		var totalTiles int
-		return buildLDtkLevel(&proj, proj.Levels, proj.WorldLayout, "levels", index, opts, &totalTiles)
+		return buildLDtkLevel(&proj, proj.Levels, ldtkTilemapOrigin(&proj.Levels[index], proj.WorldLayout), "levels", index, opts, &totalTiles)
 	}
 	if len(proj.Worlds) > 0 {
 		for wi := range proj.Worlds {
@@ -104,7 +105,7 @@ func loadLDtk(data []byte, levelIdentifier string, opts LDtkOptions) (*Tilemap, 
 			for li := range w.Levels {
 				if levelIdentifier == "" || w.Levels[li].Identifier == levelIdentifier {
 					var totalTiles int
-					return buildLDtkLevel(&proj, w.Levels, w.WorldLayout, loaderr.Path("worlds", wi, "levels"), li, opts, &totalTiles)
+					return buildLDtkLevel(&proj, w.Levels, ldtkTilemapOrigin(&w.Levels[li], w.WorldLayout), loaderr.Path("worlds", wi, "levels"), li, opts, &totalTiles)
 				}
 			}
 		}
@@ -142,7 +143,7 @@ func loadLDtkAll(data []byte, opts LDtkOptions) (map[string]*Tilemap, error) {
 	if len(proj.Levels) > 0 {
 		out := make(map[string]*Tilemap, len(proj.Levels))
 		for i := range proj.Levels {
-			m, err := buildLDtkLevel(&proj, proj.Levels, proj.WorldLayout, "levels", i, opts, &totalTiles)
+			m, err := buildLDtkLevel(&proj, proj.Levels, ldtkTilemapOrigin(&proj.Levels[i], proj.WorldLayout), "levels", i, opts, &totalTiles)
 			if err != nil {
 				return nil, err
 			}
@@ -155,7 +156,7 @@ func loadLDtkAll(data []byte, opts LDtkOptions) (map[string]*Tilemap, error) {
 		w := &proj.Worlds[wi]
 		levelsPath := loaderr.Path("worlds", wi, "levels")
 		for li := range w.Levels {
-			m, err := buildLDtkLevel(&proj, w.Levels, w.WorldLayout, levelsPath, li, opts, &totalTiles)
+			m, err := buildLDtkLevel(&proj, w.Levels, ldtkTilemapOrigin(&w.Levels[li], w.WorldLayout), levelsPath, li, opts, &totalTiles)
 			if err != nil {
 				return nil, err
 			}
@@ -293,7 +294,7 @@ func loadLDtkWorld(data []byte, worldIdentifier string, opts LDtkOptions) (*Leve
 			Neighbours: neighbours,
 			Load: func() (*Tilemap, error) {
 				var totalTiles int
-				m, err := buildLDtkLevel(&proj, levels, layout, levelsPath, idx, opts, &totalTiles)
+				m, err := buildLDtkLevel(&proj, levels, origin, levelsPath, idx, opts, &totalTiles)
 				return m, loaderr.LocateJSON(err, "", rawCopy, fixLDtk)
 			},
 		}
@@ -313,41 +314,12 @@ func isSupportedLDtkWorldLayout(layout *string) bool {
 	}
 }
 
-func ldtkLevelOrigin(levels []ldtkLevel, layout *string, index int) core.Point {
-	layoutName := "Free"
-	if layout != nil && *layout != "" {
-		layoutName = *layout
+// ldtkTilemapOrigin is the Origin LoadLDtk and LoadLDtkAll give lvl: its (worldX, worldY) for Free and GridVania (or omitted) layouts, and (0, 0) for linear layouts, which only LoadLDtkWorld places contiguously.
+func ldtkTilemapOrigin(lvl *ldtkLevel, layout *string) core.Point {
+	if layout == nil || *layout == "" || *layout == "Free" || *layout == "GridVania" {
+		return core.Point{X: core.Points(lvl.WorldX), Y: core.Points(lvl.WorldY)}
 	}
-	switch layoutName {
-	case "LinearHorizontal":
-		var x int64
-		for k := range index {
-			if w := levels[k].PxWid; w > 0 {
-				if int64(w) <= math.MaxInt64-x {
-					x += int64(w)
-				} else {
-					x = math.MaxInt64
-				}
-			}
-		}
-		return core.Point{X: core.Points(x), Y: 0}
-	case "LinearVertical":
-		var y int64
-		for k := range index {
-			if h := levels[k].PxHei; h > 0 {
-				if int64(h) <= math.MaxInt64-y {
-					y += int64(h)
-				} else {
-					y = math.MaxInt64
-				}
-			}
-		}
-		return core.Point{X: 0, Y: core.Points(y)}
-	case "Free", "GridVania":
-		return core.Point{X: core.Points(levels[index].WorldX), Y: core.Points(levels[index].WorldY)}
-	default:
-		return core.Point{}
-	}
+	return core.Point{}
 }
 
 func resolveLDtkNeighbours(levels []ldtkLevel, lvl *ldtkLevel) []LevelNeighbour {
@@ -398,7 +370,7 @@ func isLDtkGridLayer(typ string) bool {
 }
 
 // buildLDtkLevel builds levels[index].
-func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, levelsPath string, index int, opts LDtkOptions, totalTiles *int) (*Tilemap, error) {
+func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, origin core.Point, levelsPath string, index int, opts LDtkOptions, totalTiles *int) (*Tilemap, error) {
 	resolveImage := opts.ResolveImage
 	resolvedLvl := levels[index]
 	lvl := &resolvedLvl
@@ -563,7 +535,6 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 		}
 	}
 
-	origin := ldtkLevelOrigin(levels, layout, index)
 	m := &Tilemap{
 		Width:           mapW,
 		Height:          mapH,
@@ -573,6 +544,8 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 		Properties:      props,
 		BackgroundColor: bgColor,
 		Neighbours:      resolveLDtkNeighbours(levels, lvl),
+		// LDtk measures parallax from the level center: a layer sits unshifted when the camera centers on its level.
+		ParallaxOrigin: &core.Point{X: core.Points(lvl.PxWid) / 2, Y: core.Points(lvl.PxHei) / 2},
 	}
 
 	if lvl.BgRelPath != "" {
