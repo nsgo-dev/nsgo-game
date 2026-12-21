@@ -859,6 +859,7 @@ func (b *Builder) texture(t project.TextureTarget) (prepared, error) {
 	}
 	var filter string
 	var maxSize int
+	var array *importsettings.TextureArray
 	if im != nil {
 		if b.readers[path.Clean(t.In)]&readByAtlas == 0 {
 			if err := rejectAtlasImageSettings(t.In, im, "a texture target encodes the whole image"); err != nil {
@@ -877,6 +878,7 @@ func (b *Builder) texture(t project.TextureTarget) (prepared, error) {
 		}
 		filter = eff.Filter
 		maxSize = eff.MaxSize
+		array = im.Array
 	}
 	format, err := ktx2.ParseFormat(t.Format)
 	if err != nil {
@@ -910,12 +912,33 @@ func (b *Builder) texture(t project.TextureTarget) (prepared, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("decode %s: %w", t.In, err)
 		}
-		if maxSize > 0 {
-			img = downscaleMaxSize(img, maxSize, opts.SRGB)
-		}
-		out, err := ktx2.Encode(img, opts)
-		if err != nil {
-			return nil, nil, err
+		var out []byte
+		if array != nil {
+			// The sidecar is an input of the key, so the grid it sets rebuilds the target when it changes.
+			layers, err := array.Layers(img)
+			if err != nil {
+				// Locate the error in the sidecar file as written, not in its re-encoded form.
+				scRel := importsettings.Path(t.In)
+				raw, _ := os.ReadFile(b.abs(scRel))
+				return nil, nil, loaderr.Locate(err, scRel, raw, "")
+			}
+			// maxSize bounds each layer, which is what the texture array's width and height are, and scaling the cut cells keeps neighbouring cells from bleeding into each other.
+			if maxSize > 0 {
+				for i, l := range layers {
+					layers[i] = downscaleMaxSize(l, maxSize, opts.SRGB)
+				}
+			}
+			out, err = ktx2.EncodeArray(layers, opts)
+			if err != nil {
+				return nil, nil, err
+			}
+		} else {
+			if maxSize > 0 {
+				img = downscaleMaxSize(img, maxSize, opts.SRGB)
+			}
+			if out, err = ktx2.Encode(img, opts); err != nil {
+				return nil, nil, err
+			}
 		}
 		dest := under(root, t.Out)
 		if err := writeFile(dest, out); err != nil {
@@ -1369,6 +1392,9 @@ func textureSettings(im *importsettings.Image) []string {
 	}
 	if len(im.Targets) > 0 {
 		set = append(set, "targets")
+	}
+	if im.Array != nil {
+		set = append(set, "array")
 	}
 	return set
 }

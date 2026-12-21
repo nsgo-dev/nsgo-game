@@ -319,7 +319,7 @@
       "additionalProperties": false
     },
     "Image": {
-      "description": "Image holds how an image is imported. A texture target (and a model target with textureFormat) reads Filter, Format, Mipmaps, SRGB, MaxSize and Targets[platform]; an atlas target reads Slice, NineSlice, Pivot, Collision, Points and CellPoints. Each field left out keeps the target's setting in game.yaml.",
+      "description": "Image holds how an image is imported. A texture target (and a model target with textureFormat) reads Filter, Format, Mipmaps, SRGB, MaxSize and Targets[platform], and a texture target also reads Array; an atlas target reads Slice, NineSlice, Pivot, Collision, Points and CellPoints. Each field left out keeps the target's setting in game.yaml.",
       "type": "object",
       "properties": {
         "filter": {
@@ -364,6 +364,14 @@
           "additionalProperties": {
             "$ref": "#/definitions/ImageOverride"
           }
+        },
+        "array": {
+          "description": "Array cuts the image into a grid of equal cells that a texture target writes as the layers of one KTX2 2D texture array, for a shader to sample by layer index; nil writes the whole image as one 2D texture.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TextureArray"
+            }
+          ]
         },
         "slice": {
           "description": "Slice cuts a sprite sheet into frames on a grid before an atlas packs them; nil packs the image as one frame.",
@@ -731,6 +739,29 @@
       "required": [
         "width",
         "height"
+      ],
+      "additionalProperties": false
+    },
+    "TextureArray": {
+      "description": "TextureArray cuts an image into Columns x Rows cells of equal size, which become the layers of a texture array row by row from the top-left cell: the cell in column c of row r is layer r*Columns + c.",
+      "type": "object",
+      "properties": {
+        "columns": {
+          "description": "Columns is how many cells the image is cut into across; its width must divide by it.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "rows": {
+          "description": "Rows is how many cells the image is cut into down; its height must divide by it.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        }
+      },
+      "required": [
+        "columns",
+        "rows"
       ],
       "additionalProperties": false
     }

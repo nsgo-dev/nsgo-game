@@ -55,16 +55,18 @@ func validateTargetFormat(target Format) (Format, error) {
 	}
 }
 
+// transcodeLevelDirect transcodes every layer of level block by block: the layers' blocks lie back to back in the source and the target alike, so one run over all of them converts the whole level.
 func (t *Texture) transcodeLevelDirect(level int, target Format) (Level, error) {
 	lvl := t.Levels[level]
+	layers := t.LayerCount()
 	bw := (lvl.Width + 3) / 4
 	bh := (lvl.Height + 3) / 4
-	totalBlocks := bw * bh
-	dst := make([]byte, target.LevelByteSize(lvl.Width, lvl.Height))
+	totalBlocks := bw * bh * layers
+	dst := make([]byte, target.LevelByteSize(lvl.Width, lvl.Height)*layers)
 
 	switch t.Format {
 	case FormatUASTC:
-		wantLen := FormatUASTC.LevelByteSize(lvl.Width, lvl.Height)
+		wantLen := FormatUASTC.LevelByteSize(lvl.Width, lvl.Height) * layers
 		if len(lvl.Data) < wantLen {
 			return Level{}, fmt.Errorf("ktx2: transcode level %d: ktx2: level truncated (%d bytes, need %d for %dx%d %s)", level, len(lvl.Data), wantLen, lvl.Width, lvl.Height, FormatUASTC)
 		}
@@ -110,10 +112,7 @@ func (t *Texture) transcodeLevelDirect(level int, target Format) (Level, error) 
 	}
 }
 
-// Transcoder incrementally transcodes every mip level of a [Texture] into a
-// target format across multiple time-budgeted [Transcoder.Step] calls, so
-// single-threaded targets such as js/wasm can spread work over several frames
-// without freezing the page.
+// Transcoder incrementally transcodes every mip level of a [Texture], with every layer of a texture array, into a target format across multiple time-budgeted [Transcoder.Step] calls, so single-threaded targets such as js/wasm can spread work over several frames without freezing the page.
 type Transcoder struct {
 	tex       *Texture
 	target    Format
@@ -161,16 +160,17 @@ func (t *Texture) NewTranscoder(target Format) (*Transcoder, error) {
 
 	var total uint64
 	direct := canDirectTranscode(t.Format, target)
+	layers := t.LayerCount()
 	totalWork := 0
 	for i, lvl := range t.Levels {
 		if err := checkRGBALevelSize(lvl.Width, lvl.Height); err != nil {
 			return nil, fmt.Errorf("ktx2: transcode level %d: %w", i, err)
 		}
-		total += uint64(target.LevelByteSize(lvl.Width, lvl.Height))
+		total += uint64(target.LevelByteSize(lvl.Width, lvl.Height)) * uint64(layers)
 		if direct {
 			bw := (lvl.Width + 3) / 4
 			bh := (lvl.Height + 3) / 4
-			totalWork += bw * bh
+			totalWork += bw * bh * layers
 		} else {
 			totalWork++
 		}
@@ -269,13 +269,14 @@ func (tr *Transcoder) Step(budget time.Duration) bool {
 
 func (tr *Transcoder) beginDirectLevel(level int) error {
 	lvl := tr.tex.Levels[level]
+	layers := tr.tex.LayerCount()
 	bw := (lvl.Width + 3) / 4
 	bh := (lvl.Height + 3) / 4
-	tr.curLevelBlks = bw * bh
+	tr.curLevelBlks = bw * bh * layers
 
 	switch tr.tex.Format {
 	case FormatUASTC:
-		wantLen := FormatUASTC.LevelByteSize(lvl.Width, lvl.Height)
+		wantLen := FormatUASTC.LevelByteSize(lvl.Width, lvl.Height) * layers
 		if len(lvl.Data) < wantLen {
 			return fmt.Errorf("ktx2: transcode level %d: ktx2: level truncated (%d bytes, need %d for %dx%d %s)", level, len(lvl.Data), wantLen, lvl.Width, lvl.Height, FormatUASTC)
 		}
@@ -290,7 +291,7 @@ func (tr *Transcoder) beginDirectLevel(level int) error {
 	tr.out[level] = Level{
 		Width:  lvl.Width,
 		Height: lvl.Height,
-		Data:   make([]byte, tr.target.LevelByteSize(lvl.Width, lvl.Height)),
+		Data:   make([]byte, tr.target.LevelByteSize(lvl.Width, lvl.Height)*layers),
 	}
 	return nil
 }

@@ -736,45 +736,63 @@ func (gd *basisLZGlobalData) decodeSliceBlocks(sliceData []byte, bw, bh int) ([]
 	return out, nil
 }
 
-func (t *Texture) decodeETC1SLevelRGBA(level int) (*image.NRGBA, error) {
-	gd := t.etc1s
-	if gd == nil {
-		var err error
-		gd, err = parseBasisLZSGD(t.SGD, len(t.Levels), t.HasAlpha)
+// etc1sGlobal returns t's BasisLZ global data, parsing it on first use.
+func (t *Texture) etc1sGlobal() (*basisLZGlobalData, error) {
+	if t.etc1s == nil {
+		gd, err := parseBasisLZSGD(t.SGD, len(t.Levels)*t.LayerCount(), t.HasAlpha)
 		if err != nil {
 			return nil, err
 		}
 		t.etc1s = gd
 	}
-	if level < 0 || level >= len(gd.imageDescs) {
-		return nil, fmt.Errorf("ktx2: BasisLZ level %d out of range [0, %d)", level, len(gd.imageDescs))
-	}
+	return t.etc1s, nil
+}
 
+// etc1sImageBlocks decodes the RGB slice, and the alpha slice when it has one, of the image of layer in level. KTX2 orders BasisLZ image descriptors by level, then by layer.
+func (t *Texture) etc1sImageBlocks(gd *basisLZGlobalData, level, layer int) (rgbBlocks, alphaBlocks []etc1sBlockRef, err error) {
+	idx := level*t.LayerCount() + layer
+	if level < 0 || layer < 0 || layer >= t.LayerCount() || idx >= len(gd.imageDescs) {
+		return nil, nil, fmt.Errorf("ktx2: BasisLZ level %d layer %d out of range", level, layer)
+	}
 	lvl := t.Levels[level]
-	desc := gd.imageDescs[level]
+	desc := gd.imageDescs[idx]
 	if !rangeInBounds(uint64(desc.rgbSliceByteOffset), uint64(desc.rgbSliceByteLength), len(lvl.Data)) {
-		return nil, fmt.Errorf("ktx2: BasisLZ level %d RGB slice out of bounds", level)
+		return nil, nil, fmt.Errorf("ktx2: BasisLZ level %d RGB slice out of bounds", level)
 	}
 	rgbSlice := lvl.Data[desc.rgbSliceByteOffset : desc.rgbSliceByteOffset+desc.rgbSliceByteLength]
 
 	bw := (lvl.Width + 3) / 4
 	bh := (lvl.Height + 3) / 4
-	rgbBlocks, err := gd.decodeSliceBlocks(rgbSlice, bw, bh)
+	rgbBlocks, err = gd.decodeSliceBlocks(rgbSlice, bw, bh)
 	if err != nil {
-		return nil, fmt.Errorf("ktx2: BasisLZ level %d RGB: %w", level, err)
+		return nil, nil, fmt.Errorf("ktx2: BasisLZ level %d RGB: %w", level, err)
 	}
 
-	var alphaBlocks []etc1sBlockRef
 	if desc.alphaSliceByteLength > 0 {
 		if !rangeInBounds(uint64(desc.alphaSliceByteOffset), uint64(desc.alphaSliceByteLength), len(lvl.Data)) {
-			return nil, fmt.Errorf("ktx2: BasisLZ level %d alpha slice out of bounds", level)
+			return nil, nil, fmt.Errorf("ktx2: BasisLZ level %d alpha slice out of bounds", level)
 		}
 		alphaSlice := lvl.Data[desc.alphaSliceByteOffset : desc.alphaSliceByteOffset+desc.alphaSliceByteLength]
 		alphaBlocks, err = gd.decodeSliceBlocks(alphaSlice, bw, bh)
 		if err != nil {
-			return nil, fmt.Errorf("ktx2: BasisLZ level %d alpha: %w", level, err)
+			return nil, nil, fmt.Errorf("ktx2: BasisLZ level %d alpha: %w", level, err)
 		}
 	}
+	return rgbBlocks, alphaBlocks, nil
+}
+
+func (t *Texture) decodeETC1SImageRGBA(level, layer int) (*image.NRGBA, error) {
+	gd, err := t.etc1sGlobal()
+	if err != nil {
+		return nil, err
+	}
+	rgbBlocks, alphaBlocks, err := t.etc1sImageBlocks(gd, level, layer)
+	if err != nil {
+		return nil, err
+	}
+	lvl := t.Levels[level]
+	bw := (lvl.Width + 3) / 4
+	bh := (lvl.Height + 3) / 4
 
 	dst := image.NewNRGBA(image.Rect(0, 0, lvl.Width, lvl.Height))
 	for by := range bh {

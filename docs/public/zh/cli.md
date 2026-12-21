@@ -126,7 +126,7 @@ go tool game tex -format bc1 -mipmaps -srgb -out assets/albedo.ktx2 art/albedo.p
 
 把位置参数（或 `-in`）指定的图片编码为 `-out`（简写 `-o`）处的 KTX2 文件，默认路径是输入路径换成 `.ktx2` 扩展名。`-format` 可选 `bc1`、`bc3`、`bc7`、`etc2`、`etc2-rgba`、`astc4x4`、`uastc` 或 `rgba8`，`-mipmaps` 写出直到 1x1 的完整 mipmap 链，`-srgb` 把纹理标为 sRGB，并在线性光空间中过滤 mipmap。
 
-输入旁边有[导入设置附属文件](#资源旁的导入设置)时（例如 `art/albedo.png.import.yaml`），它的 `image` 设置与对 `assets` 的纹理目标一样生效：`format`、`mipmaps` 和 `srgb` 在命令行给出的参数之下生效（参数优先），`filter` 以 `game.filter` 写入 KTX2 文件。`slice` 和 `pivot` 是图集的设置，这里不读取，因为纹理包含整张图片；附属文件含有其他种类资源的设置时会被拒绝。
+输入旁边有[导入设置附属文件](#资源旁的导入设置)时（例如 `art/albedo.png.import.yaml`），它的 `image` 设置与对 `assets` 的纹理目标一样生效：`format`、`mipmaps` 和 `srgb` 在命令行给出的参数之下生效（参数优先），`filter` 以 `game.filter` 写入 KTX2 文件，`array` 把图片的各格写成纹理数组的各层。`slice` 和 `pivot` 是图集的设置，这里不读取，因为纹理包含整张图片；附属文件含有其他种类资源的设置时会被拒绝。
 
 ### editor
 
@@ -633,7 +633,7 @@ credit:
     Licensed under the SIL Open Font License, Version 1.1.
 ```
 
-- 纹理目标读取 `filter`、`format`、`mipmaps` 和 `srgb`。`filter` 存放在 KTX2 文件键值数据的 `game.filter` 键下，[`render3d.LoadKTX2`](render3d.md) 加载纹理时据此设置采样器的过滤方式：`nearest` 让它绘制得清晰锐利，适合像素画；`linear` 混合相邻纹素。`slice` 和 `pivot` 会被拒绝，因为纹理包含整张图片，除非还有图集读取这张图片。
+- 纹理目标读取 `filter`、`format`、`mipmaps`、`srgb` 和 `array`。`filter` 存放在 KTX2 文件键值数据的 `game.filter` 键下，[`render3d.LoadKTX2`](render3d.md) 加载纹理时据此设置采样器的过滤方式：`nearest` 让它绘制得清晰锐利，适合像素画；`linear` 混合相邻纹素。`array: {columns: 4, rows: 2}` 把图片切成这样一格格大小相同的网格，从左上角起逐行写成一个 KTX2 2D 纹理数组的各层，例如由着色器按索引采样的地形混合层或序列帧动画；图片的宽和高必须能被列数和行数整除，网格最多 2048 格。`slice` 和 `pivot` 会被拒绝，因为纹理包含整张图片，除非还有图集读取这张图片。
 - 图集目标从它文件夹里每张图片的附属文件中读取 `slice` 和 `pivot`：`slice` 把图片切成 `width` × `height` 像素的格子，距上边和左边 `margin` 像素，格子之间相隔 `spacing` 像素，逐行取出，`run.png` 的第 `i` 个格子作为帧 `run_i.png` 打包；`count` 只保留前若干个格子，省略时每个放得下的格子都是一帧。`pivot` 以未裁剪帧尺寸的比例设置归一化 `[x, y]` 枢轴坐标（`[0, 0]` 为左上角，`[0.5, 1]` 为底部中心），写入打包后每帧的 TexturePacker `pivot` 字段，由 `sprite.LoadAtlas` 读入 `Frame.PivotX` 和 `Frame.PivotY`：`default` 适用于未切分图片以及切分精灵表中未单独覆盖的每个格子，`cells` 按 0 起始格子序号升序列出单格 `{cell, pivot}` 覆盖（需同时设置 `slice`）。纹理设置（包括 `filter`）在这里会被拒绝，因为图集页面是打包进去的所有图片共用的一张纹理，除非还有纹理目标读取这张图片：同时被两者读取的图片可以同时带两类设置，每个目标各取所需。与文件夹里另一张图片同名的帧会被拒绝。
 - 字体目标读取全部 `font` 设置：`size`、`chars` 和 `padding`。以另一种顺序列出同样的字符不会改变任何东西。
 - 模型目标读取 `scale`、`animations` 和 `textureFormat`（`uastc`，可将模型的 PNG/JPEG 纹理转为带 `KHR_texture_basisu` 的 UASTC KTX2；外部图片还会遵循自身图片附属文件的 `filter`、`mipmaps` 与 `srgb`）。

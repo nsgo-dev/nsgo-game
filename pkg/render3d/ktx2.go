@@ -39,6 +39,8 @@ type KTX2Upload struct {
 	ForceRGBA8 bool
 	// ColorSpace overrides the KTX2 file's sRGB/linear flag when non-zero; [KTX2ColorSpaceAuto] (zero) uses the file's own transfer function.
 	ColorSpace KTX2ColorSpace
+	// Array uploads the file as a [gpu.Dim2DArray] texture with one layer per layer of the KTX2 texture array, a file that is not an array becoming a one-layer array, for a shader that samples it as a texture_2d_array. Without it a texture array of more than one layer is refused, since a texture_2d binding, which every material of this package samples, cannot hold one.
+	Array bool
 }
 
 func resolveKTX2SRGB(fileSRGB bool, cs KTX2ColorSpace) (bool, error) {
@@ -54,17 +56,17 @@ func resolveKTX2SRGB(fileSRGB bool, cs KTX2ColorSpace) (bool, error) {
 	}
 }
 
-// LoadKTX2 uploads the 2D texture in data, a KTX2 file such as game assets and game tex write or a Basis Universal UASTC or BasisLZ/ETC1S file, to dev, scoped to cx, and returns it with the sampler to draw it with: opts.Sampler with its filters set from the file's [KTX2FilterKey], as [KTX2Sampler] sets them, so an image's import settings decide whether it is drawn sharp or smooth.
+// LoadKTX2 uploads the 2D texture in data, a KTX2 file such as game assets and game tex write or a Basis Universal UASTC or BasisLZ/ETC1S file, to dev, scoped to cx, or with [KTX2Upload].Array the 2D texture array in it, and returns it with the sampler to draw it with: opts.Sampler with its filters set from the file's [KTX2FilterKey], as [KTX2Sampler] sets them, so an image's import settings decide whether it is drawn sharp or smooth.
 //
 // Every mip level the file holds is uploaded, in its sRGB or linear format, after undoing the file's BasisLZ, Zstandard or ZLIB supercompression. A block-compressed level (BC1, BC3, BC7, ETC2 RGB8 or RGBA8, or ASTC 4x4) is uploaded compressed when dev supports its format ([gpu.Device.SupportsCompressedFormat]) and otherwise decoded to RGBA8 on the CPU, so the texture loads on every backend. A BC4, BC5, EAC R11 or EAC RG11 level has no GPU format and is always decoded to RGBA8 on the CPU, with its red (and green) channel as stored, the other color channels 0 and alpha 255, so a level larger than 8192x8192 in one of them does not load. A UASTC or BasisLZ/ETC1S level is transcoded directly to the best block format dev supports, in the order BC7, BC1 for an opaque texture, BC3, ETC2 (linear only) and ASTC 4x4, and decoded to RGBA8 when dev supports none of them or the base level's width or height is not a multiple of 4. To spread transcoding across several frames on single-threaded targets such as js/wasm, use [StartLoadKTX2] (or pass it to assets.Group.AddStepped).
 //
-// A file that is not a valid 2D KTX2 texture in one of those formats, such as a linear RGBA16F or RGBA32F file, or whose filter is unknown, returns an error wrapping [ErrInvalidTexture] before anything is created; a device error is returned as the [gpu.Error] NSGo reports.
+// A file that is not a valid 2D KTX2 texture or texture array in one of those formats, such as a linear RGBA16F or RGBA32F file, a texture array without [KTX2Upload].Array, or a file whose filter is unknown returns an error wrapping [ErrInvalidTexture] before anything is created; a device error is returned as the [gpu.Error] NSGo reports.
 func LoadKTX2(cx *core.Scope, dev *gpu.Device, data []byte, opts KTX2Upload) (*GPUTexture, SamplerOptions, error) {
 	sampler, err := KTX2Sampler(data, opts.Sampler)
 	if err != nil {
 		return nil, SamplerOptions{}, err
 	}
-	t, err := decodeKTX2Texture(data)
+	t, err := decodeKTX2Texture(data, opts)
 	if err != nil {
 		return nil, SamplerOptions{}, err
 	}
@@ -83,7 +85,7 @@ func LoadKTX2(cx *core.Scope, dev *gpu.Device, data []byte, opts KTX2Upload) (*G
 			return nil, SamplerOptions{}, fmt.Errorf("%w: %w", ErrInvalidTexture, err)
 		}
 	}
-	gt, err := uploadKTX2Levels(cx, dev, t.Width, t.Height, levels, format, opts)
+	gt, err := uploadKTX2Levels(cx, dev, t.Width, t.Height, t.LayerCount(), levels, format, opts)
 	if err != nil {
 		return nil, SamplerOptions{}, err
 	}
@@ -126,7 +128,7 @@ func StartLoadKTX2(cx *core.Scope, dev *gpu.Device, data []byte, opts KTX2Upload
 	if err != nil {
 		return nil, err
 	}
-	t, err := decodeKTX2Texture(data)
+	t, err := decodeKTX2Texture(data, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +182,7 @@ func (l *KTX2Loader) Step(budget time.Duration) bool {
 	} else {
 		levels = l.ktxTex.Levels
 	}
-	gt, err := uploadKTX2Levels(l.cx, l.dev, l.ktxTex.Width, l.ktxTex.Height, levels, l.format, l.opts)
+	gt, err := uploadKTX2Levels(l.cx, l.dev, l.ktxTex.Width, l.ktxTex.Height, l.ktxTex.LayerCount(), levels, l.format, l.opts)
 	l.ktxTex = nil
 	l.tr = nil
 	l.done = true
@@ -251,13 +253,14 @@ func (l *KTX2Loader) Close() error {
 	return nil
 }
 
-func uploadKTX2Levels(cx *core.Scope, dev *gpu.Device, width, height int, levels []ktx2.Level, format gpu.TextureFormat, opts KTX2Upload) (*GPUTexture, error) {
+// uploadKTX2Levels uploads levels, each holding the image of every one of layers back to back, as a 2D texture, or as a 2D texture array when opts.Array is set.
+func uploadKTX2Levels(cx *core.Scope, dev *gpu.Device, width, height, layers int, levels []ktx2.Level, format gpu.TextureFormat, opts KTX2Upload) (*GPUTexture, error) {
 	w, ht := uint32(width), uint32(height)
 	label := opts.Label
 	if label == "" {
 		label = "render3d.ktx2"
 	}
-	tex, err := dev.CreateTexture(cx, gpu.TextureDesc{
+	desc := gpu.TextureDesc{
 		Label:     label,
 		Dimension: gpu.Dim2D,
 		Width:     w,
@@ -266,7 +269,13 @@ func uploadKTX2Levels(cx *core.Scope, dev *gpu.Device, width, height int, levels
 		Format:    format,
 		Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
 		Retained:  opts.Retained,
-	})
+	}
+	var arrayLayers uint32
+	if opts.Array {
+		arrayLayers = uint32(layers)
+		desc.Dimension, desc.Layers = gpu.Dim2DArray, arrayLayers
+	}
+	tex, err := dev.CreateTexture(cx, desc)
 	if err != nil {
 		return nil, err
 	}
@@ -276,9 +285,12 @@ func uploadKTX2Levels(cx *core.Scope, dev *gpu.Device, width, height int, levels
 			bw, _ := format.BlockSize()
 			bytesPerRow = (uint32(l.Width) + bw - 1) / bw * format.BytesPerBlock()
 		}
-		dev.WriteTextureMip(tex, uint32(lvl), 0, l.Data, bytesPerRow)
+		n := len(l.Data) / layers
+		for layer := range layers {
+			dev.WriteTextureMip(tex, uint32(lvl), uint32(layer), l.Data[layer*n:(layer+1)*n], bytesPerRow)
+		}
 	}
-	gt := &GPUTexture{tex: tex, width: w, height: ht, mipLevels: uint32(len(levels)), format: format}
+	gt := &GPUTexture{tex: tex, width: w, height: ht, mipLevels: uint32(len(levels)), layers: max(arrayLayers, 1), format: format}
 	gt.trackID = trackGPUResource(cx, GPUResource{
 		Label:  label,
 		Kind:   GPUResourceTexture,
@@ -322,11 +334,14 @@ func KTX2Sampler(data []byte, base SamplerOptions) (SamplerOptions, error) {
 	return base, nil
 }
 
-// decodeKTX2Texture decodes data as a 2D KTX2 texture LoadKTX2 and StartLoadKTX2 can upload, refusing a linear float (RGBA16F or RGBA32F) file: no 2D texture path uploads float levels, and decoding them to RGBA8 would clamp their range and, under a forced sRGB color space, darken them.
-func decodeKTX2Texture(data []byte) (*ktx2.Texture, error) {
+// decodeKTX2Texture decodes data as a 2D KTX2 texture or texture array LoadKTX2 and StartLoadKTX2 can upload with opts, refusing a texture array opts does not upload as one and a linear float (RGBA16F or RGBA32F) file: no 2D texture path uploads float levels, and decoding them to RGBA8 would clamp their range and, under a forced sRGB color space, darken them.
+func decodeKTX2Texture(data []byte, opts KTX2Upload) (*ktx2.Texture, error) {
 	t, err := ktx2.Decode(data)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidTexture, err)
+	}
+	if t.LayerCount() > 1 && !opts.Array {
+		return nil, fmt.Errorf("%w: KTX2 texture array of %d layers needs KTX2Upload.Array and a texture_2d_array binding", ErrInvalidTexture, t.LayerCount())
 	}
 	if t.Format.IsFloat() {
 		return nil, fmt.Errorf("%w: KTX2 float format %s is not a 2D texture format", ErrInvalidTexture, t.Format)

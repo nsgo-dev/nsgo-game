@@ -1,8 +1,11 @@
 package assetbuild_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"image"
 	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -114,6 +117,56 @@ func TestEditingASidecarReimportsTheTexture(t *testing.T) {
 	}
 }
 
+// TestSidecarArrayWritesATextureArray holds issue #4095's import shape: an image sidecar's array cuts the image into a grid whose cells a texture target writes, row by row, as the layers of one KTX2 texture array.
+func TestSidecarArrayWritesATextureArray(t *testing.T) {
+	root := newProject(t)
+	sheet := image.NewNRGBA(image.Rect(0, 0, 16, 8))
+	for y := range 8 {
+		for x := range 16 {
+			sheet.SetNRGBA(x, y, color.NRGBA{R: uint8(x / 4 * 60), G: uint8(y / 4 * 200), B: 7, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, sheet); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "art/albedo.png"), buf.Bytes())
+	writeFile(t, filepath.Join(root, "art/albedo.png.import.yaml"), []byte("version: 1\nimage:\n  format: rgba8\n  array: {columns: 4, rows: 2}\n"))
+	build(t, root, assetbuild.Builder{})
+
+	data, err := os.ReadFile(filepath.Join(root, "assets/albedo.ktx2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tex, err := ktx2.Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tex.Layers != 8 || tex.Width != 4 || tex.Height != 4 || len(tex.Levels) != 3 {
+		t.Fatalf("texture: %d layers of %dx%d with %d levels; want 8 layers of 4x4 with game.yaml's mipmaps", tex.Layers, tex.Width, tex.Height, len(tex.Levels))
+	}
+	for layer := range 8 {
+		img, err := tex.DecodeLayerRGBA(0, layer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := img.NRGBAAt(1, 1), sheet.NRGBAAt(layer%4*4+1, layer/4*4+1); got != want {
+			t.Errorf("layer %d = %v, want its cell's %v", layer, got, want)
+		}
+	}
+
+	writeFile(t, filepath.Join(root, "art/albedo.png.import.yaml"), []byte("version: 1\nimage:\n  format: rgba8\n  array: {columns: 2, rows: 2}\n"))
+	wantGrid := only("texture assets/albedo.ktx2", assetbuild.Built)
+	wantGrid["manifest gen/assets_gen.go"] = assetbuild.Built
+	wantStatuses(t, build(t, root, assetbuild.Builder{}), wantGrid)
+	if data, err = os.ReadFile(filepath.Join(root, "assets/albedo.ktx2")); err != nil {
+		t.Fatal(err)
+	}
+	if h, _, err := ktx2.DecodeHeader(data); err != nil || h.LayerCount != 4 || h.PixelWidth != 8 {
+		t.Fatalf("after editing the grid: %d layers of width %d (%v), want 4 of width 8", h.LayerCount, h.PixelWidth, err)
+	}
+}
+
 func TestSidecarSlicesASpriteSheet(t *testing.T) {
 	root := newProject(t)
 	// A 34x18 sheet with a margin of 1 and spacing of 0 holds two rows of two 16x8 cells; count takes three of them.
@@ -222,6 +275,8 @@ func TestSidecarRefusals(t *testing.T) {
 		{"texture settings in an atlas", "art/ui/button.png", "version: 1\nimage: {filter: nearest, mipmaps: true}\n", "filter, mipmaps are for a texture target"},
 		{"slice that does not fit", "art/ui/button.png", "version: 1\nimage: {slice: {width: 16, height: 4}}\n", "no 16x4 cell fits the 12x6 image"},
 		{"slice count", "art/ui/button.png", "version: 1\nimage: {slice: {width: 4, height: 6, count: 4}}\n", "count 4 is more than the 3 cells"},
+		{"array in an atlas", "art/ui/button.png", "version: 1\nimage: {array: {columns: 2, rows: 1}}\n", "array is for a texture target"},
+		{"array that does not divide the image", "art/albedo.png", "version: 1\nimage:\n  array: {columns: 3, rows: 2}\n", "art/albedo.png.import.yaml:3:3: image.array: importsettings: image: array: a 16x16 image does not divide into 3 columns and 2 rows"},
 		{"loop with lossy output", "sfx/jump.wav", "version: 1\naudio: {loop: {start: 0}}\n", ""},
 		{"loop past the end", "sfx/jump.wav", "version: 1\naudio: {loop: {start: 0, end: 5000}}\n", "not inside sfx/jump.wav's 1600 frames"},
 	} {

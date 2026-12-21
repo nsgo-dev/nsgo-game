@@ -932,6 +932,11 @@ func (t *GPUTexture) Layers() uint32 {
 	return max(t.layers, 1)
 }
 
+// IsArray reports whether t is a valid [gpu.Dim2DArray] texture, such as one [LoadKTX2] uploads with [KTX2Upload].Array, which a shader samples as a texture_2d_array even when it has one layer.
+func (t *GPUTexture) IsArray() bool {
+	return t.Valid() && t.tex.Desc().Dimension == gpu.Dim2DArray
+}
+
 // Format returns the GPU texture format, or [gpu.FormatUndefined] for a nil receiver.
 func (t *GPUTexture) Format() gpu.TextureFormat {
 	if t == nil {

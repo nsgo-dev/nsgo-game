@@ -22,6 +22,7 @@ func TestParseEncodeRoundTrip(t *testing.T) {
 		{Version: 1, Image: &importsettings.Image{Slice: &importsettings.Slice{Width: 16, Height: 16, Count: 4}, Pivot: &importsettings.Pivot{Default: ptr(importsettings.PivotPoint{0.5, 0.5}), Cells: []importsettings.CellPivot{{Cell: 0, Pivot: importsettings.PivotPoint{0, 0}}, {Cell: 2, Pivot: importsettings.PivotPoint{0.25, 0.75}}}}}},
 		{Version: 1, Image: &importsettings.Image{Slice: &importsettings.Slice{Width: 8, Height: 8}, Pivot: &importsettings.Pivot{Cells: []importsettings.CellPivot{{Cell: 1, Pivot: importsettings.PivotPoint{1, 0.5}}}}}},
 		{Version: 1, Image: &importsettings.Image{NineSlice: &importsettings.NineSlice{Left: 12, Top: 7, Right: 12, Bottom: 7}}},
+		{Version: 1, Image: &importsettings.Image{Format: "bc7", Mipmaps: ptr(true), Array: &importsettings.TextureArray{Columns: 4, Rows: 2}}},
 		{Version: 1, Image: &importsettings.Image{Slice: &importsettings.Slice{Width: 32, Height: 24}, NineSlice: &importsettings.NineSlice{Left: 8, Top: 6, Right: 8, Bottom: 6}}},
 		{Version: 1, Audio: &importsettings.Audio{}},
 		{Version: 1, Audio: &importsettings.Audio{Format: "wav", Rate: 22050, Channels: 1, RMSDB: ptr(-14.5), Bitrate: 96, Loop: &importsettings.Loop{Start: 0, End: 4410}}},
@@ -140,6 +141,10 @@ func TestParseRefuses(t *testing.T) {
 		{"filter", "version: 1\nimage: {filter: cubic}\n", `filter "cubic"`},
 		{"texture format", "version: 1\nimage: {format: astc}\n", `format "astc"`},
 		{"slice size", "version: 1\nimage: {slice: {width: 0, height: 4}}\n", "width 0"},
+		{"array columns", "version: 1\nimage: {array: {columns: 0, rows: 2}}\n", "columns 0"},
+		{"array rows missing", "version: 1\nimage: {array: {columns: 4}}\n", "rows 0"},
+		{"array too many layers", "version: 1\nimage: {array: {columns: 64, rows: 33}}\n", "more than 2048 layers"},
+		{"array field", "version: 1\nimage: {array: {cols: 4, rows: 1}}\n", "cols"},
 		{"slice margin", "version: 1\nimage: {slice: {width: 4, height: 4, margin: -1}}\n", "margin -1"},
 		{"slice count", "version: 1\nimage: {slice: {width: 4, height: 4, count: -2}}\n", "count -2"},
 		{"pivot empty", "version: 1\nimage: {pivot: {}}\n", "must set default or at least one cell"},
@@ -704,5 +709,47 @@ model:
 				t.Errorf("expected non-empty Fix on %v", err)
 			}
 		})
+	}
+}
+
+func TestTextureArrayLayers(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(10, 20, 22, 28))
+	for y := img.Rect.Min.Y; y < img.Rect.Max.Y; y++ {
+		for x := img.Rect.Min.X; x < img.Rect.Max.X; x++ {
+			img.Pix[img.PixOffset(x, y)] = uint8(x*16 + y)
+		}
+	}
+	layers, err := importsettings.TextureArray{Columns: 3, Rows: 2}.Layers(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(layers) != 6 {
+		t.Fatalf("%d layers, want 6", len(layers))
+	}
+	// Layers run row by row from the top-left cell, each 4x4.
+	for i, l := range layers {
+		want := image.Rect(10+i%3*4, 20+i/3*4, 14+i%3*4, 24+i/3*4)
+		if l.Bounds() != want {
+			t.Fatalf("layer %d bounds %v, want %v", i, l.Bounds(), want)
+		}
+		if c := l.(*image.NRGBA).NRGBAAt(want.Min.X, want.Min.Y); c.R != uint8(want.Min.X*16+want.Min.Y) {
+			t.Fatalf("layer %d does not show its cell of the image", i)
+		}
+	}
+
+	data := []byte("version: 1\nimage:\n  array:\n    columns: 5\n    rows: 2\n")
+	f, err := importsettings.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.Image.Array.Layers(img)
+	if err == nil || !strings.Contains(err.Error(), "does not divide into 5 columns and 2 rows") {
+		t.Fatalf("12x8 image cut into 5x2: error %v", err)
+	}
+	if le, ok := loaderr.As(loaderr.Locate(err, "a.png.import.yaml", data, "")); !ok || le.Field != "image.array" || le.Line != 3 {
+		t.Fatalf("located error %+v, want field image.array at line 3", le)
+	}
+	if _, err := (importsettings.TextureArray{Columns: 16, Rows: 1}).Layers(img); err == nil {
+		t.Fatal("cutting a 12-pixel-wide image into 16 columns succeeded")
 	}
 }
