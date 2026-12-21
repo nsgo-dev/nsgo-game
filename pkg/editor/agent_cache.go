@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/agentdir"
 )
 
@@ -159,34 +160,12 @@ func loadAgentCache(path string) ([]byte, map[string]agentdir.Info) {
 	return data, out
 }
 
-// writeAgentCache replaces the file at path with data through a temporary file beside it, so a reader never sees half a cache, creating its directory with mode 0700 and the file with mode 0600.
+// writeAgentCache replaces the file at path with data through atomicfile.Write, so a reader never sees half a cache, creating its directory with mode 0700 and the file with mode 0600.
 func writeAgentCache(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".agents-cache-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return replaceAtomicFile(tmp, path)
+	return atomicfile.Write(path, data, 0o600)
 }
 
 // agentVersionLabel shortens what an agent's --version printed to its version number: the first word of the first line that starts with a digit, or with v and a digit (so "2.1.0 (Claude Code)" and "codex-cli 0.46.0" give "2.1.0" and "0.46.0"). It returns "" when there is none.
