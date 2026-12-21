@@ -21,18 +21,21 @@ import (
 type Cloth struct {
 	// Object is the ID of the scene object that declared the cloth3d component.
 	Object string
-	// Node is the scene3d node the cloth draws on.
+	// Node is the scene3d node the cloth draws on: the cloth3d object's node for a grid cloth, and the drawing node cloth3d mesh names for a mesh cloth.
 	Node *scene3d.Node
 	// Drawable is the cloth's single-part drawable whose mesh vertices deform as the cloth simulates.
 	Drawable *Drawable
-	// SoftWorld holds the group's XPBD particles, constraints and static collision world. Use Grid to index this sheet.
+	// SoftWorld holds the group's XPBD particles, constraints and static collision world. Use Grid or Particles to index this cloth.
 	SoftWorld *physics3d.SoftWorld
-	// Grid maps (col, row) grid coordinates to particle indices in SoftWorld.Particles.
+	// Grid maps (col, row) grid coordinates to particle indices in SoftWorld.Particles. It is empty for a mesh cloth.
 	Grid physics3d.ClothGrid
+	// Particles maps each vertex of Drawable's mesh to its particle index in SoftWorld.Particles: Grid.Particles for a grid cloth, and for a mesh cloth one entry per mesh vertex, vertices at the same rest position sharing a particle.
+	Particles []int
 	// Rate is the effective simulation rate in Hz, shared by all group members.
 	Rate float64
 
 	group            *clothGroup
+	mesh             *clothMesh
 	ownedStaticWorld *physics3d.World
 	restParticles    []physics3d.Particle
 	worldToLocal     math3d.Mat4
@@ -70,12 +73,16 @@ func (c *Cloth) Reset() {
 // reaching floor(t * Rate) steps from the rest pose.
 // Requesting a time earlier than the current step count resets to rest and resimulates from step 0;
 // requesting the same step count is a no-op; monotonically advancing calls reuse the current state.
+// A mesh cloth with per-vertex constraints reads its mesh's current skinned pose once per call and moves its anchors linearly from the pose of the previous call that stepped to this one across the steps taken; a reset puts its particles on the current pose.
 func (c *Cloth) SimulateTo(t time.Duration) {
 	if c == nil || c.SoftWorld == nil || math.IsNaN(c.Rate) || math.IsInf(c.Rate, 0) || c.Rate <= 0 {
 		return
 	}
+	single := [1]*Cloth{c}
+	members := single[:]
 	if c.group != nil {
 		c = c.group.members[0]
+		members = c.group.members
 	}
 	var target int64
 	if t > 0 {
@@ -91,15 +98,39 @@ func (c *Cloth) SimulateTo(t time.Duration) {
 	if target == c.stepCount {
 		return
 	}
+	sw := c.SoftWorld
 	if target < c.stepCount {
-		copy(c.SoftWorld.Particles, c.restParticles)
-		c.SoftWorld.Elapsed = 0
+		copy(sw.Particles, c.restParticles)
+		sw.Elapsed = 0
 		c.stepCount = 0
+		for _, m := range members {
+			if m.mesh != nil {
+				m.mesh.reseat(sw)
+			}
+		}
+		sw.SnapAnchors()
+	}
+	for _, m := range members {
+		if m.mesh != nil && m.mesh.anchors >= 0 {
+			m.mesh.poseTarget()
+		}
 	}
 	dt := clothStepDuration(c.Rate)
+	start, steps := c.stepCount, float64(target-c.stepCount)
 	for c.stepCount < target {
-		c.SoftWorld.Step(dt)
+		frac := float64(c.stepCount-start+1) / steps
+		for _, m := range members {
+			if m.mesh != nil && m.mesh.anchors >= 0 {
+				m.mesh.setAnchors(sw, frac)
+			}
+		}
+		sw.Step(dt)
 		c.stepCount++
+	}
+	for _, m := range members {
+		if m.mesh != nil && m.mesh.anchors >= 0 {
+			m.mesh.from, m.mesh.to = m.mesh.to, m.mesh.from
+		}
 	}
 	if c.group == nil {
 		c.syncMesh()
@@ -142,6 +173,10 @@ func clothStepDuration(rate float64) time.Duration {
 // recomputes smooth area-weighted vertex normals in place, and updates Node's LocalBounds.
 func (c *Cloth) syncMesh() {
 	if c == nil || c.SoftWorld == nil || c.Drawable == nil || len(c.Drawable.Parts) == 0 {
+		return
+	}
+	if c.mesh != nil {
+		c.mesh.sync(c)
 		return
 	}
 	mesh := &c.Drawable.Parts[0].Mesh
@@ -237,6 +272,11 @@ func buildClothRestMesh(width, height float32, cols, rows int) render3d.Mesh {
 type pendingCloth struct {
 	cloth *Cloth
 	cfg   sceneformat.Cloth3DConfig
+	// material replaces a mesh cloth's own material when the cloth3d object names one (hasMaterial).
+	material    Material
+	materialID  uint32
+	materialKey materialKey
+	hasMaterial bool
 }
 
 func hasCloth3DComponent(o *sceneformat.ObjectDoc) bool {
@@ -252,6 +292,17 @@ func (b *builder) cloth3d(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	cfg, err := sceneformat.ResolveCloth3D(o.ID, raw, b.physicsLayers)
 	if err != nil {
 		return &objectFieldError{field: "components", path: []string{sceneformat.Cloth3DComponentName}, err: err}
+	}
+	if cfg.Mesh != "" {
+		// The mesh's drawing node may be built after this object, so finalizeCloths takes it over, keeping its material unless this object names one.
+		pc := pendingCloth{cloth: &Cloth{Object: o.ID, Rate: cfg.Rate}, cfg: cfg, hasMaterial: o.Material != ""}
+		if pc.hasMaterial {
+			if pc.material, pc.materialID, pc.materialKey, err = b.primitiveMaterial(o.Material); err != nil {
+				return &objectFieldError{field: "material", err: err}
+			}
+		}
+		b.pendingCloths = append(b.pendingCloths, pc)
+		return nil
 	}
 	mat, matID, matKey, err := b.primitiveMaterial(o.Material)
 	if err != nil {
@@ -337,6 +388,20 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 	for _, pc := range b.pendingCloths {
 		c := pc.cloth
 		cfg := pc.cfg
+		if cfg.Mesh != "" {
+			mesh, err := b.takeOverClothMesh(pc)
+			if err != nil {
+				return err
+			}
+			sw := b.clothSoftWorld(c, cfg, groups, clothStaticWorld)
+			c.SoftWorld, c.mesh = sw, mesh
+			c.ownedStaticWorld = clothStaticWorld
+			mesh.addParticles(c, sw, cfg)
+			c.syncMesh()
+			b.built.Cloths[c.Object] = c
+			b.built.ClothList = append(b.built.ClothList, c)
+			continue
+		}
 		worldMat := c.Node.WorldMatrix()
 		invWorld, ok := worldMat.Inverse()
 		if !ok {
@@ -358,41 +423,8 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 		uAxis := uVec.Scale(1 / worldWidth)
 		vAxis := vVec.Scale(1 / worldHeight)
 
-		if name := cfg.ContactGroup; name != "" {
-			if groups[name] == nil {
-				groups[name] = &clothGroup{}
-			}
-			c.group = groups[name]
-		}
-		var sw *physics3d.SoftWorld
-		if c.group != nil && len(c.group.members) > 0 {
-			leader := c.group.members[0]
-			sw = leader.SoftWorld
-			leader.Rate = max(leader.Rate, c.Rate)
-			sw.Substeps = max(sw.Substeps, cfg.Substeps)
-			sw.Iterations = max(sw.Iterations, cfg.Iterations)
-		} else {
-			sw = physics3d.NewSoftWorld()
-			sw.World = clothStaticWorld
-			sw.Substeps = cfg.Substeps
-			sw.Iterations = cfg.Iterations
-			if c.group != nil {
-				// Members keep their own damping on their particles.
-				sw.Damping = 0
-			}
-		}
-		// A sheet with drag, lift or turbulence takes its wind from an AeroSurface instead of a constant acceleration.
-		aero := cfg.Drag > 0 || cfg.Lift > 0 || cfg.Turbulence > 0
-		if c.group == nil {
-			if !aero {
-				sw.Wind = cfg.Wind
-			}
-			sw.Damping = cfg.Damping
-		} else {
-			c.group.members = append(c.group.members, c)
-		}
-		sw.SelfContact = sw.SelfContact || cfg.SelfContact
-		sw.SweptSelfContact = cfg.SweptSelfContact || cfg.MeshSelfContact || c.group != nil
+		sw := b.clothSoftWorld(c, cfg, groups, clothStaticWorld)
+		aero := clothAero(cfg)
 
 		clothCfg := physics3d.ClothConfig{
 			Origin:            physics3d.Vec3{X: p00.X, Y: p00.Y, Z: p00.Z},
@@ -460,15 +492,7 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 			}
 		}
 		if aero {
-			sw.AeroSurfaces = append(sw.AeroSurfaces, physics3d.AeroSurface{
-				Triangles:           grid.Triangles(),
-				Wind:                cfg.Wind,
-				Drag:                cfg.Drag,
-				Lift:                cfg.Lift,
-				Turbulence:          cfg.Turbulence,
-				TurbulenceFrequency: cfg.TurbulenceFrequency,
-				Seed:                cfg.Seed,
-			})
+			sw.AeroSurfaces = append(sw.AeroSurfaces, clothAeroSurface(cfg, grid.Triangles()))
 		}
 		if !cfg.DisableBending && cfg.BendCompliance == 0 {
 			for i := firstBend; i < len(sw.Bendings); i++ {
@@ -479,6 +503,7 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 		c.SoftWorld = sw
 		c.ownedStaticWorld = clothStaticWorld
 		c.Grid = grid
+		c.Particles = grid.Particles
 		c.worldToLocal = invWorld
 
 		c.syncMesh()
@@ -532,4 +557,60 @@ func cloneTriMeshCollider(src *physics3d.TriMeshCollider) *physics3d.TriMeshColl
 	dst.SurfaceVel = src.SurfaceVel
 	dst.SurfaceAngularVel = src.SurfaceAngularVel
 	return dst
+}
+
+// clothSoftWorld returns the SoftWorld cloth c simulates in: its contact group's, which takes the highest rate, substeps and iterations of its members, or a new one colliding with staticWorld, the scene's static colliders shared by every cloth of Built.
+func (b *builder) clothSoftWorld(c *Cloth, cfg sceneformat.Cloth3DConfig, groups map[string]*clothGroup, staticWorld *physics3d.World) *physics3d.SoftWorld {
+	if name := cfg.ContactGroup; name != "" {
+		if groups[name] == nil {
+			groups[name] = &clothGroup{}
+		}
+		c.group = groups[name]
+	}
+	var sw *physics3d.SoftWorld
+	if c.group != nil && len(c.group.members) > 0 {
+		leader := c.group.members[0]
+		sw = leader.SoftWorld
+		leader.Rate = max(leader.Rate, c.Rate)
+		sw.Substeps = max(sw.Substeps, cfg.Substeps)
+		sw.Iterations = max(sw.Iterations, cfg.Iterations)
+	} else {
+		sw = physics3d.NewSoftWorld()
+		sw.World = staticWorld
+		sw.Substeps = cfg.Substeps
+		sw.Iterations = cfg.Iterations
+		if c.group != nil {
+			// Members keep their own damping on their particles.
+			sw.Damping = 0
+		}
+	}
+	if c.group == nil {
+		if !clothAero(cfg) {
+			sw.Wind = cfg.Wind
+		}
+		sw.Damping = cfg.Damping
+	} else {
+		c.group.members = append(c.group.members, c)
+	}
+	sw.SelfContact = sw.SelfContact || cfg.SelfContact
+	sw.SweptSelfContact = cfg.SweptSelfContact || cfg.MeshSelfContact || c.group != nil
+	return sw
+}
+
+// clothAero reports whether a cloth with cfg takes its wind from an AeroSurface (drag, lift or turbulence) instead of a constant acceleration.
+func clothAero(cfg sceneformat.Cloth3DConfig) bool {
+	return cfg.Drag > 0 || cfg.Lift > 0 || cfg.Turbulence > 0
+}
+
+// clothAeroSurface returns the AeroSurface that blows cfg's wind over tris, SoftWorld particle index triples.
+func clothAeroSurface(cfg sceneformat.Cloth3DConfig, tris [][3]int) physics3d.AeroSurface {
+	return physics3d.AeroSurface{
+		Triangles:           tris,
+		Wind:                cfg.Wind,
+		Drag:                cfg.Drag,
+		Lift:                cfg.Lift,
+		Turbulence:          cfg.Turbulence,
+		TurbulenceFrequency: cfg.TurbulenceFrequency,
+		Seed:                cfg.Seed,
+	}
 }

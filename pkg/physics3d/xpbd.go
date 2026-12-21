@@ -117,6 +117,24 @@ type RigidAttachment struct {
 	lambda float64
 }
 
+// AnchorConstraint ties particle Particle to an animated anchor point, such as the skinned position of a garment vertex. A pinned particle moves with the anchor; a free one is kept within MaxDistance of it and, with Backstop, in front of a plane behind it, MaxDistance winning where the two disagree. Before each Step, set Anchor and Normal to the anchor's pose at the end of that step: Step moves the anchor linearly from the pose the previous Step ended at across its substeps, so a moving anchor drags its particles without jumps. The first Step after AddAnchor or SnapAnchors starts from the current pose.
+type AnchorConstraint struct {
+	Particle int
+	// Anchor is the anchor's world position at the end of the next Step.
+	Anchor Vec3
+	// Normal is the outward unit surface normal at Anchor at the end of the next Step, which the backstop plane faces along. A zero Normal disables the backstop.
+	Normal Vec3
+	// MaxDistance is the radius around Anchor a free particle stays within; a negative value leaves the distance unlimited.
+	MaxDistance float32
+	// Backstop keeps a free particle on the outer side of the plane perpendicular to Normal that lies BackstopDistance behind Anchor.
+	Backstop bool
+	// BackstopDistance is how far behind Anchor, against Normal, the backstop plane lies; a negative value places it in front of Anchor.
+	BackstopDistance float32
+
+	from, fromNormal Vec3
+	started          bool
+}
+
 // vec3d is an internal float64 3-vector used inside the XPBD constraint solver for precision.
 type vec3d struct {
 	x, y, z float64
@@ -300,6 +318,8 @@ type SoftWorld struct {
 	Pressures      []PressureConstraint
 	ShapeMatchings []ShapeMatchingConstraint
 	Attachments    []RigidAttachment
+	// Anchors tie particles to animated anchor points (see AnchorConstraint).
+	Anchors []AnchorConstraint
 
 	// World provides optional 3D bodies, triangle meshes, and heightfields to collide against.
 	World *World
@@ -496,6 +516,26 @@ func (sw *SoftWorld) AttachBody(particleIdx int, body *Body, localAnchor Vec3, c
 		Compliance:  compliance,
 	})
 	return idx
+}
+
+// AddAnchor ties particleIdx to an anchor at anchor with outward surface normal normal, keeping it within maxDistance of the anchor when the particle is free (a negative maxDistance leaves it unlimited) and moving it with the anchor when it is pinned, and returns the constraint's index in sw.Anchors. Set the returned constraint's Backstop fields to add a backstop.
+func (sw *SoftWorld) AddAnchor(particleIdx int, anchor, normal Vec3, maxDistance float32) int {
+	idx := len(sw.Anchors)
+	sw.Anchors = append(sw.Anchors, AnchorConstraint{
+		Particle:    particleIdx,
+		Anchor:      anchor,
+		Normal:      normal,
+		MaxDistance: maxDistance,
+	})
+	return idx
+}
+
+// SnapAnchors makes the next Step start every anchor at its current Anchor and Normal instead of moving it from where the previous Step left it, for a teleport or a reset.
+func (sw *SoftWorld) SnapAnchors() {
+	for i := range sw.Anchors {
+		a := &sw.Anchors[i]
+		a.from, a.fromNormal, a.started = a.Anchor, a.Normal, true
+	}
 }
 
 // RopeLength returns the total Euclidean polyline length along the ordered particle indices.
@@ -1094,6 +1134,27 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 	hits := make([]collisionHit3D, len(sw.Particles))
 	preHitVel := make([]vec3d, len(sw.Particles))
 
+	// Anchors move from the pose the previous Step ended at to their current pose over the substeps; anchorOf gives each particle its first anchor so a pinned particle can follow it.
+	var anchorOf []int
+	var anchorPos, anchorNrm []vec3d
+	if len(sw.Anchors) > 0 {
+		anchorOf = make([]int, len(sw.Particles))
+		for i := range anchorOf {
+			anchorOf[i] = -1
+		}
+		for k := range sw.Anchors {
+			a := &sw.Anchors[k]
+			if !a.started {
+				a.from, a.fromNormal, a.started = a.Anchor, a.Normal, true
+			}
+			if sw.validParticle(a.Particle) && anchorOf[a.Particle] < 0 {
+				anchorOf[a.Particle] = k
+			}
+		}
+		anchorPos = make([]vec3d, len(sw.Anchors))
+		anchorNrm = make([]vec3d, len(sw.Anchors))
+	}
+
 	// Precompute world body shapes and bounds once for the step if World is set.
 	var worldBodies []*Body
 	var bodyShapes []Shape
@@ -1143,7 +1204,7 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		sw.ensureColoring(rigidAttachForParticle, attachToTracked, len(tracked))
 	}
 
-	for range substeps {
+	for s := range substeps {
 		// Advance attached rigid bodies smoothly through their per-substep motion.
 		for ti := range tracked {
 			tracked[ti].curPos = tracked[ti].curPos.add(tracked[ti].stepDPos)
@@ -1184,6 +1245,9 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 				db.refreshBodyShape(&bodyShapes[bi], &bodyBounds[bi])
 			}
 		}
+		if anchorOf != nil {
+			sw.interpolateAnchors3D(float64(s+1)/float64(substeps), anchorPos, anchorNrm)
+		}
 
 		// Contact bias can modify prev during a solve. Preserve the true substep origin for mesh sweeps.
 		copy(surface.start, pos)
@@ -1199,6 +1263,9 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 
 				if p.IsPinned() {
 					vel[i] = vec3d{}
+					if anchorOf != nil && anchorOf[i] >= 0 {
+						pos[i] = anchorPos[anchorOf[i]]
+					}
 					continue
 				}
 				if ai := rigidAttachForParticle[i]; ai >= 0 {
@@ -1335,6 +1402,10 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 
 			syncRigidAttached()
 
+			if anchorOf != nil {
+				sw.solveAnchors3D(pos, anchorPos, anchorNrm, rigidAttachForParticle)
+			}
+
 			if contacts.diameter > 0 {
 				contacts.solve(sw, pos, prev, rigidAttachForParticle)
 			}
@@ -1374,6 +1445,10 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 				}
 			}
 		}
+		// Anchor limits are hard: collisions and contacts solved after them in the last iteration must not leave a particle past its max distance or behind its backstop.
+		if anchorOf != nil {
+			sw.solveAnchors3D(pos, anchorPos, anchorNrm, rigidAttachForParticle)
+		}
 		// Derive XPBD velocities from constrained displacements.
 		velRange := func(lo, hi int) {
 			for i := lo; i < hi; i++ {
@@ -1405,6 +1480,11 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		if hasDynamicBodies {
 			finishDynSubstep(sw, dynBodies, dynRestHits, vel, extAccel, h, invH)
 		}
+	}
+
+	for k := range sw.Anchors {
+		a := &sw.Anchors[k]
+		a.from, a.fromNormal = a.Anchor, a.Normal
 	}
 
 	// Write back particle state and clear accumulated forces.
@@ -1450,6 +1530,56 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		applyDynBodyWriteback(sw, dynBodies)
 	}
 	sw.pruneBodyHistory(worldBodies, tracked)
+}
+
+// interpolateAnchors3D writes each anchor's pose at fraction t of the way from where the previous Step left it to its current Anchor and Normal into pos and nrm, exactly Anchor at t = 1, the normal renormalized (falling back to Normal where the blend vanishes, or zero when both do).
+func (sw *SoftWorld) interpolateAnchors3D(t float64, pos, nrm []vec3d) {
+	for k := range sw.Anchors {
+		a := &sw.Anchors[k]
+		from, to := toVec3d(a.from), toVec3d(a.Anchor)
+		nFrom, nTo := toVec3d(a.fromNormal), toVec3d(a.Normal)
+		if t >= 1 {
+			from, nFrom = to, nTo
+		}
+		pos[k] = from.add(to.sub(from).scale(t))
+		n := nFrom.add(nTo.sub(nFrom).scale(t))
+		if l := n.len(); l > 1e-9 {
+			nrm[k] = n.scale(1 / l)
+		} else if l := nTo.len(); l > 1e-9 {
+			nrm[k] = nTo.scale(1 / l)
+		} else {
+			nrm[k] = vec3d{}
+		}
+	}
+}
+
+// solveAnchors3D projects every free particle with an anchor in front of its backstop plane and then inside its max-distance sphere, at the anchor poses pos and nrm. Pinned particles follow their anchors in prediction, and rigidly attached ones follow their bodies.
+func (sw *SoftWorld) solveAnchors3D(pos, anchorPos, anchorNrm []vec3d, rigidAttachForParticle []int) {
+	for k := range sw.Anchors {
+		a := &sw.Anchors[k]
+		i := a.Particle
+		if !sw.validParticle(i) || sw.Particles[i].IsPinned() || rigidAttachForParticle[i] >= 0 {
+			continue
+		}
+		ap := anchorPos[k]
+		if n := anchorNrm[k]; a.Backstop && n.lenSq() > 0 {
+			plane := ap.sub(n.scale(float64(a.BackstopDistance)))
+			if d := pos[i].sub(plane).dot(n); d < 0 {
+				pos[i] = pos[i].sub(n.scale(d))
+			}
+		}
+		if a.MaxDistance >= 0 {
+			d := pos[i].sub(ap)
+			r := float64(a.MaxDistance)
+			if l := d.len(); l > r {
+				if l > 1e-12 {
+					pos[i] = ap.add(d.scale(r / l))
+				} else {
+					pos[i] = ap
+				}
+			}
+		}
+	}
 }
 
 func (sw *SoftWorld) solveDistance3D(

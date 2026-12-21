@@ -1055,7 +1055,7 @@
       "additionalProperties": false
     },
     "Cloth3DComponent": {
-      "description": "3D XPBD cloth grid centered in the object's local XZ plane (row 0 on -Z, column 0 on -X) that simulates deterministically and draws as a double-sided deforming mesh.",
+      "description": "3D XPBD cloth that simulates deterministically and draws as a double-sided deforming mesh: a grid centered in the object's local XZ plane (row 0 on -Z, column 0 on -X), or with mesh, the mesh of a drawing node, which follows its skin through per-vertex max distances and backstops.",
       "type": "object",
       "properties": {
         "version": {
@@ -1156,6 +1156,33 @@
               "right"
             ]
           }
+        },
+        "mesh": {
+          "description": "Drawing node whose one triangle primitive the cloth simulates instead of a grid: a scene object ID or \"<objectID>/<glTF node name>\". Vertices at the same rest position share a particle; width, height, cols, rows and pins do not apply.",
+          "type": "string",
+          "default": ""
+        },
+        "maxDistanceAttribute": {
+          "description": "Mesh cloth vertex attribute giving each vertex's max distance from its skinned position: \"COLOR_0.r\" (or .g, .b, .a), or an underscore attribute such as \"_MAX_DISTANCE\" with an optional .x, .y, .z or .w component. 0 keeps a vertex skinned; empty leaves every vertex free.",
+          "type": "string",
+          "default": ""
+        },
+        "maxDistanceScale": {
+          "description": "Meters of max distance per unit of maxDistanceAttribute (>= 0).",
+          "type": "number",
+          "default": 1,
+          "minimum": 0
+        },
+        "backstopAttribute": {
+          "description": "Mesh cloth vertex attribute, written like maxDistanceAttribute, giving how far behind its skinned position, against the skinned normal, a vertex may move; empty disables the backstop.",
+          "type": "string",
+          "default": ""
+        },
+        "backstopScale": {
+          "description": "Meters of backstop distance per unit of backstopAttribute (>= 0).",
+          "type": "number",
+          "default": 1,
+          "minimum": 0
         },
         "friction": {
           "description": "Coulomb friction coefficient against static colliders (>= 0).",
@@ -5138,7 +5165,7 @@
               ]
             },
             "cloth3d": {
-              "description": "3D XPBD cloth grid centered in the object's local XZ plane (row 0 on -Z, column 0 on -X) that simulates deterministically and draws as a double-sided deforming mesh.",
+              "description": "3D XPBD cloth that simulates deterministically and draws as a double-sided deforming mesh: a grid centered in the object's local XZ plane (row 0 on -Z, column 0 on -X), or with mesh, the mesh of a drawing node, which follows its skin through per-vertex max distances and backstops.",
               "allOf": [
                 {
                   "$ref": "#/definitions/Cloth3DComponent"

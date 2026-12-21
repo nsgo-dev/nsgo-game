@@ -379,6 +379,9 @@ rgb := sd.rgb * max(dot(sd.n, lightDir), 0.0)
 | `bendCompliance` | `0.01` | 二面角弯曲约束的柔度，单位为每条折边 `1 / (N·m)`（`>= 0`，与 `physics3d.ClothConfig.BendCompliance` 一致；较小值表现为硬纸板，柔软织物可使用 `50`–`500` 或设置 `disableBending: true`）。 |
 | `disableBending` | `false` | 为 `true` 时省略二面角弯曲约束。 |
 | `pins` | `[]` | 固定角点（`topLeft`、`topRight`、`bottomLeft`、`bottomRight`）或整条边（`top`、`bottom`、`left`、`right`）。 |
+| `mesh` | `""` | 代替网格平面进行模拟的绘制节点，该节点只绘制一个三角形图元：对象 ID 或 `<objectID>/<glTF 节点名>`。设置后不接受 `width`、`height`、`cols`、`rows` 与 `pins`。 |
+| `maxDistanceAttribute`、`maxDistanceScale` | `""`、`1.0` | 仅用于网格布料：给出每个顶点与其蒙皮位置最大距离的顶点属性（`COLOR_0.r` 到 `.a`，或带可选 `.x` 到 `.w` 分量的下划线属性，如 `_MAX_DISTANCE`），乘以该系数得到米数。`0` 让顶点保持蒙皮位置；留空则所有顶点自由。 |
+| `backstopAttribute`、`backstopScale` | `""`、`1.0` | 仅用于网格布料：给出顶点可沿蒙皮法线反方向退到蒙皮位置之后多远的顶点属性，乘以该系数得到米数；留空则不启用背挡。 |
 | `friction` | `0.4` | 与静态碰撞体之间的库仑摩擦系数（`>= 0`）。 |
 | `layer`、`mask` | `""`、`[]` | `game.yaml` `physics.layers` 中的具名碰撞层与掩码（通过 `BuildOptions.PhysicsLayers` 解析）。 |
 | `substeps`、`iterations` | `8`、`6` | 每步 XPBD 子步数与每子步约束迭代次数（`>= 1`）。 |
@@ -390,7 +393,9 @@ rgb := sd.rgb * max(dot(sd.n, lightDir), 0.0)
 
 `Build` / `BuildWith` 会将每块布料记录在 `Built.Cloths[objectID]` 以及按深度优先文档顺序排列的 `Built.ClothList` 中（不含 `cloth3d` 的场景中两者均为 `nil`，零额外分配与开销）。每块未分组布料或每个接触组拥有独立的 `physics3d.SoftWorld`，其 `World` 包含场景中所有静态非触发器 `collider3d`（未挂 `body3d` 或 `body3d.kind: static` 的对象）在其构建时变换处的碰撞形状，以及 `Built.CSGColliders`（通过 `Built.AddCSGCollidersToWorld` 加入，它会把碰撞体放在其节点的当前姿态，因此调用方在移动 CSG 对象之后自行创建的 `physics3d.SoftWorld` 会在其新位置上垂落）；不包含动态与运动学刚体。
 
-**确定性时间 API**：调用 `(*Cloth).SimulateTo(t time.Duration)` 或 `(*Built).SimulateTo(t)` 将布料确定性地模拟到任意时刻 `t`。求解器从初始静止态以固定步长 `1/rate` 推进到 `floor(t × rate)` 步：请求早于当前步数的时刻时会自动重置回静止态并从第 0 步重新模拟，请求相同步数时为空操作，单调递增的调用则直接复用当前状态。最终粒子位置和渲染像素只取决于场景本身和 `t`，与调用历史无关。
+**网格布料**：设置 `mesh` 后，布料接管所指节点的 drawable，该节点必须只绘制一个来自 glTF 蒙皮网格或刚性网格的图元（不接受通过 `skin` 做包络蒙皮的对象）。静止位置相同的顶点共用一个粒子，因此 UV 与法线接缝不会撕开；每条边生成一个距离约束，每条由两个三角形共享的边生成一个弯曲约束。设置任一属性后，每个粒子在其蒙皮位置获得一个 `physics3d.AnchorConstraint`，由蒙皮关节摆放，刚性网格则由其节点摆放；焊接在一起的顶点取最小值。最大距离为 `0` 的顶点固定在锚点上，其余顶点保持在最大距离之内并位于背挡平面外侧。该部件保留其材质（`cloth3d` 对象指定了 `material` 时改用该材质）、UV 与顶点色（作为约束数据读取的 `COLOR_0` 除外）；它双面绘制，不再使用法线贴图、变形目标与 LOD，并写在其节点的当前空间中，因此节点移动时布料随之移动。`cloth3d` 对象本身不绘制任何内容。
+
+**确定性时间 API**：调用 `(*Cloth).SimulateTo(t time.Duration)` 或 `(*Built).SimulateTo(t)` 将布料确定性地模拟到任意时刻 `t`。求解器从初始静止态以固定步长 `1/rate` 推进到 `floor(t × rate)` 步：请求早于当前步数的时刻时会自动重置回静止态并从第 0 步重新模拟，请求相同步数时为空操作，单调递增的调用则直接复用当前状态。最终粒子位置和渲染像素只取决于场景本身和 `t`，与调用历史无关。带锚点的网格布料还取决于传给它的姿态：每次推进步数的调用读取一次蒙皮的当前姿态，并在本次推进的各步中把锚点从上一次推进调用时的姿态线性移动过去；重置会把粒子放到当前姿态上。
 
 **变形网格上传**：每块布料独占一份不共享的 `render3d.Mesh`，顶点位置取自粒子、平滑顶点法线在每次姿态变化时按面面积加权重算、UV 覆盖 `0..1`。`SimulateTo` 推进布料修订号后，`Renderer.Prepare` / `PrepareScene` 会通过 `render3d.GPUMesh.UpdateVertices` 原地重写该布料的 GPU 顶点缓冲区（不销毁也不重建 drawable），并刷新包围盒以供视锥剔除与阴影贴图拟合使用。
 
