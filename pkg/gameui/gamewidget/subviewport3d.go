@@ -1545,9 +1545,7 @@ type subViewport3DLastGPUFrame struct {
 // inside a non-blocking absolute overlay (PointerEventsNone so pointer, touch, and wheel events pass
 // straight through to the gameui core.Canvas).
 //
-// Mount View(cx) / Node(cx) above the gameui core.Canvas so transparent 3D surfaces composite over
-// canvas-drawn panel frames (note that canvas borders, tooltips, or overlays meant to appear over
-// the 3D surface should either live in a higher overlay layer or use SubViewport3DSoftware mode).
+// Mount View(cx) / Node(cx) above the gameui core.Canvas so transparent 3D surfaces composite over canvas-drawn panel frames, or below a canvas with transparent cutouts (and set BelowCanvas) so canvas borders, tooltips, and modal layers paint over the 3D surface.
 // Call Sync (or attach to Root.SubViewport3DOverlay / Layers.SubViewport3DOverlay) each frame.
 // Hidden, zero-sized, or clipped-away widgets are removed from the overlay and automatically suspended.
 // Changing a viewport's effective MSAA remounts its gpu.View so swapchain and pipeline sample counts stay matched.
@@ -1561,6 +1559,8 @@ type SubViewport3DOverlay struct {
 	// DevicePixelRatio optionally sets the display scale factor when Root.DevicePixelRatio is unset.
 	// Zero reads cx.Env().PixelRatio when bound to a scope, defaulting to 1.
 	DevicePixelRatio float32
+	// BelowCanvas declares that Node is mounted below a gameui core.Canvas with transparent cutouts, so canvas content already paints over the surfaces. Viewports then stay on the overlay while a popup menu, on-screen keyboard, or modal, dimmed, backdrop-blurred, or popup-menu layer is open. When false (mounted above the canvas), a covered root's viewports leave the overlay instead of hiding that content.
+	BelowCanvas bool
 
 	cx      *core.Scope
 	order   *core.Signal[[]string]
@@ -1585,6 +1585,11 @@ func NewSubViewport3DOverlay(cx *core.Scope) *SubViewport3DOverlay {
 		o.order = core.NewSignalFunc(cx, []string(nil), slices.Equal)
 	}
 	return o
+}
+
+// mountedBelowCanvas reports whether o is set up below the canvas, where canvas content already paints over its surfaces. A nil overlay counts as mounted above.
+func (o *SubViewport3DOverlay) mountedBelowCanvas() bool {
+	return o != nil && o.BelowCanvas
 }
 
 func (o *SubViewport3DOverlay) effectiveDPR() float32 {
@@ -1799,7 +1804,7 @@ func (o *SubViewport3DOverlay) SyncRoot(root *Root) {
 		o.Sync(nil)
 		return
 	}
-	o.scratch = root.AppendSubViewports3D(o.scratch[:0])
+	o.scratch = root.appendSubViewports3DForLayer(o.scratch[:0], nil, nil, o)
 	o.Sync(o.scratch)
 }
 
@@ -1813,7 +1818,7 @@ func (o *SubViewport3DOverlay) SyncLayers(layers *Layers) {
 		o.Sync(nil)
 		return
 	}
-	o.scratch = layers.AppendSubViewports3D(o.scratch[:0])
+	o.scratch = layers.appendSubViewports3D(o.scratch[:0], o)
 	o.Sync(o.scratch)
 }
 
@@ -2131,14 +2136,25 @@ func (r *Root) SyncSubViewports3D() {
 // AppendSubViewports3D appends every visible GPU-eligible SubViewport3DRegion in r in physical window
 // coordinates (honoring Viewport scaling, KeyboardOffset, Transform, Scroll clipping, and Hidden) to dst.
 func (r *Root) AppendSubViewports3D(dst []SubViewport3DRegion) []SubViewport3DRegion {
-	return r.appendSubViewports3DForLayer(dst, nil, nil)
+	if r == nil {
+		return dst
+	}
+	return r.appendSubViewports3DForLayer(dst, nil, nil, r.subViewport3DOverlay())
 }
 
-func (r *Root) appendSubViewports3DForLayer(dst []SubViewport3DRegion, layers *Layers, layer *Layer) []SubViewport3DRegion {
+// subViewport3DOverlay returns the overlay r's GPU viewports sync into: r.SubViewport3DOverlay, else its Layers' overlay.
+func (r *Root) subViewport3DOverlay() *SubViewport3DOverlay {
+	if r.SubViewport3DOverlay == nil && r.layers != nil {
+		return r.layers.SubViewport3DOverlay
+	}
+	return r.SubViewport3DOverlay
+}
+
+func (r *Root) appendSubViewports3DForLayer(dst []SubViewport3DRegion, layers *Layers, layer *Layer, overlay *SubViewport3DOverlay) []SubViewport3DRegion {
 	if r == nil || r.Child == nil || r.Child.spec().Hidden {
 		return dst
 	}
-	if r.subViewports3DCovered(layers, layer) {
+	if !overlay.mountedBelowCanvas() && r.subViewports3DCovered(layers, layer) {
 		return dst
 	}
 	mat := identityAff2D()
@@ -2337,7 +2353,7 @@ func (r *Root) collectWidgetSubViewports3D(
 	return dst
 }
 
-// subViewports3DCovered reports whether canvas content paints over r's whole area: an open popup menu or on-screen keyboard on r, or a modal, dimmed, backdrop-blurred, or popup-menu layer above r's layer. Native gpu.View surfaces sit above the canvas, so a covered root's viewports leave the overlay (GPU mode shows Background, Auto falls back to software) instead of hiding that content.
+// subViewports3DCovered reports whether canvas content paints over r's whole area: an open popup menu or on-screen keyboard on r, or a modal, dimmed, backdrop-blurred, or popup-menu layer above r's layer. Native gpu.View surfaces mounted above the canvas would hide that content, so callers drop a covered root's viewports from such an overlay (GPU mode shows Background, Auto falls back to software); an overlay with BelowCanvas skips this check.
 func (r *Root) subViewports3DCovered(layers *Layers, layer *Layer) bool {
 	if r.popupOpen() || r.oskOpen() {
 		return true
@@ -2414,11 +2430,15 @@ func (l *Layers) AppendSubViewports3D(dst []SubViewport3DRegion) []SubViewport3D
 	if l == nil {
 		return dst
 	}
+	return l.appendSubViewports3D(dst, l.SubViewport3DOverlay)
+}
+
+func (l *Layers) appendSubViewports3D(dst []SubViewport3DRegion, overlay *SubViewport3DOverlay) []SubViewport3DRegion {
 	for _, layer := range l.stack {
 		if layer == nil || layer.closed || layer.tooltipLayer || layer.root == nil {
 			continue
 		}
-		dst = layer.root.appendSubViewports3DForLayer(dst, l, layer)
+		dst = layer.root.appendSubViewports3DForLayer(dst, l, layer, overlay)
 	}
 	return dst
 }

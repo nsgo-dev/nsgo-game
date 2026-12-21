@@ -324,7 +324,9 @@ func (r *Root) Draw(d *core.Drawing, bounds core.Bounds) {
 		return
 	}
 	th := r.themeWithDrawing(d)
+	vpOverlay := r.SubViewport3DOverlay
 	if r.layers != nil && r.layers.drawing {
+		vpOverlay = r.layers.SubViewport3DOverlay
 		th.nativeBackdrop = r.layers.BackdropOverlay != nil && !r.layers.BackdropOverlay.Disabled
 		th.nativeSubViewport3D = r.layers.SubViewport3DOverlay != nil && !r.layers.SubViewport3DOverlay.Disabled
 		th.backdropFallback = r.layers.BackdropFallback
@@ -336,7 +338,7 @@ func (r *Root) Draw(d *core.Drawing, bounds core.Bounds) {
 		th.nativeSubViewport3D = r.SubViewport3DOverlay != nil && !r.SubViewport3DOverlay.Disabled
 		th.backdropFallback = r.BackdropFallback
 	}
-	if th.nativeSubViewport3D && r.subViewports3DCovered(nil, nil) {
+	if th.nativeSubViewport3D && !vpOverlay.mountedBelowCanvas() && r.subViewports3DCovered(nil, nil) {
 		th.nativeSubViewport3D = false
 	}
 	th.backdropRoot = r

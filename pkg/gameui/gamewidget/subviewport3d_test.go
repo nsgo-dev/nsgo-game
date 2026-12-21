@@ -1499,4 +1499,55 @@ func TestSubViewport3DGPUSurfaceLeavesOverlayWhenCovered(t *testing.T) {
 			t.Fatalf("regions after popping the modal layer = %d, want 1", n)
 		}
 	})
+
+	t.Run("overlay below canvas keeps root surfaces", func(t *testing.T) {
+		gpuStub := &stubGPUViewport3DRenderer{}
+		vp := gamewidget.NewSubViewport3D(gpuStub)
+		vp.Width = 100
+		vp.Height = 60
+		field := &gamewidget.TextField{Width: 100, Height: 30}
+		root := gamewidget.NewRoot(&gamewidget.VBox{Children: []gamewidget.Widget{vp, field}})
+		root.SubViewport3DOverlay = gamewidget.NewSubViewport3DOverlay(nil)
+		root.SubViewport3DOverlay.BelowCanvas = true
+		bounds := core.Bounds{Size: core.Size{Width: 320, Height: 240}}
+		root.Layout(bounds)
+
+		root.OpenOnScreenKeyboard(field)
+		if n := len(root.SubViewport3DRegions()); n != 1 {
+			t.Fatalf("regions with on-screen keyboard over a below-canvas overlay = %d, want 1", n)
+		}
+		root.Draw(core.NewDrawing(nil), bounds)
+		if n := len(root.SubViewport3DOverlay.Regions()); n != 1 {
+			t.Fatalf("synced regions with on-screen keyboard over a below-canvas overlay = %d, want 1", n)
+		}
+		if gpuStub.callCount() != 0 {
+			t.Fatalf("Auto viewport under a below-canvas overlay rendered in software: %d", gpuStub.callCount())
+		}
+	})
+
+	t.Run("overlay below canvas keeps layer surfaces", func(t *testing.T) {
+		vp := gamewidget.NewSubViewport3D(&stubGPUViewport3DRenderer{})
+		vp.Width = 100
+		vp.Height = 60
+		layers := gamewidget.NewLayers(gamewidget.NewRoot(vp))
+		overlay := gamewidget.NewSubViewport3DOverlay(nil)
+		overlay.BelowCanvas = true
+		layers.SubViewport3DOverlay = overlay
+		bounds := core.Bounds{Size: core.Size{Width: 320, Height: 240}}
+		layers.Layout(bounds)
+
+		layers.Push(gamewidget.NewRoot(&gamewidget.Label{Text: "Paused", Width: 60, Height: 20}), gamewidget.LayerOptions{Modal: true, Dim: core.RGBA(0x000000, 0.5)})
+		if n := len(layers.SubViewport3DRegions()); n != 1 {
+			t.Fatalf("regions under a modal layer with a below-canvas overlay = %d, want 1", n)
+		}
+		overlay.SyncLayers(layers)
+		if n := len(overlay.Regions()); n != 1 {
+			t.Fatalf("SyncLayers regions under a modal layer with a below-canvas overlay = %d, want 1", n)
+		}
+		overlay.BelowCanvas = false
+		overlay.SyncLayers(layers)
+		if n := len(overlay.Regions()); n != 0 {
+			t.Fatalf("SyncLayers regions under a modal layer with an above-canvas overlay = %d, want 0", n)
+		}
+	})
 }
