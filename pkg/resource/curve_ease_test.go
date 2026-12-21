@@ -33,9 +33,21 @@ func TestInterpNamedEasesReferenceValues(t *testing.T) {
 		{resource.InterpCubicOut, 0, 0.875, 1},
 		{resource.InterpCubicInOut, 0, 0.5, 1},
 
+		{resource.InterpQuartIn, 0, 1.0 / 16.0, 1},
+		{resource.InterpQuartOut, 0, 15.0 / 16.0, 1},
+		{resource.InterpQuartInOut, 0, 0.5, 1},
+
+		{resource.InterpQuintIn, 0, 1.0 / 32.0, 1},
+		{resource.InterpQuintOut, 0, 31.0 / 32.0, 1},
+		{resource.InterpQuintInOut, 0, 0.5, 1},
+
 		{resource.InterpExpoIn, 0, 1.0 / 32.0, 1},
 		{resource.InterpExpoOut, 0, 31.0 / 32.0, 1},
 		{resource.InterpExpoInOut, 0, 0.5, 1},
+
+		{resource.InterpCircIn, 0, 1 - math.Sqrt(0.75), 1},
+		{resource.InterpCircOut, 0, math.Sqrt(0.75), 1},
+		{resource.InterpCircInOut, 0, 0.5, 1},
 
 		{resource.InterpBackIn, 0, -0.0876975, 1},
 		{resource.InterpBackOut, 0, 1.0876975, 1},

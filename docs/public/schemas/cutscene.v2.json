@@ -93,7 +93,7 @@
           "type": "string"
         },
         "easing": {
-          "description": "Easing is the interpolation curve for motion, camera pans and blend ramps: \"linear\" (default), \"easeIn\", \"easeOut\", \"easeInOut\", \"hold\", or a named resource interp that needs no key handles (\"smooth\", \"step\", and \"sine\", \"quad\", \"cubic\", \"expo\", \"back\", \"bounce\" or \"elastic\" with \"_in\", \"_out\" or \"_in_out\"). \"bezier\" is refused because a clip has no key handles.",
+          "description": "Easing is the interpolation curve for motion, camera pans and blend ramps: \"linear\" (default), \"easeIn\", \"easeOut\", \"easeInOut\", \"hold\", or a named resource interp that needs no key handles (\"smooth\", \"step\", and \"sine\", \"quad\", \"cubic\", \"quart\", \"quint\", \"expo\", \"circ\", \"back\", \"bounce\" or \"elastic\" with \"_in\", \"_out\" or \"_in_out\"). \"bezier\" is refused because a clip has no key handles.",
           "type": "string",
           "enum": [
             "linear",
@@ -112,9 +112,18 @@
             "cubic_in",
             "cubic_out",
             "cubic_in_out",
+            "quart_in",
+            "quart_out",
+            "quart_in_out",
+            "quint_in",
+            "quint_out",
+            "quint_in_out",
             "expo_in",
             "expo_out",
             "expo_in_out",
+            "circ_in",
+            "circ_out",
+            "circ_in_out",
             "back_in",
             "back_out",
             "back_in_out",

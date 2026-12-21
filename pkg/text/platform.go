@@ -61,6 +61,10 @@ type PlatformStyle struct {
 	LineHeight float32
 	// LineSpacing adds extra vertical space between lines (or horizontal space between columns in WritingVerticalRL), in points.
 	LineSpacing float32
+	// LineHeightScale multiplies the line height (LineHeight, or the font's measured line height) when > 0, such as 1.5 for lines 1.5 times as far apart. With BaselineTop, half of the added height goes above each line, so a line's text stays centered in its taller line box.
+	LineHeightScale float32
+	// LetterSpacing adds this many points between adjacent grapheme clusters on a line (or down a column in WritingVerticalRL); negative values tighten. It scales with FitToBox, leaves tab stops and joined letters of cursive scripts such as Arabic alone, and draws each spaced cluster separately, so justification and bidi ordering place clusters rather than whole runs.
+	LetterSpacing float32
 }
 
 type resolvedPlatformConfig struct {
@@ -71,6 +75,10 @@ type resolvedPlatformConfig struct {
 	maxW        float32
 	maxH        float32
 	scaleFactor float32
+
+	// halfLeading is half the height LineHeightScale adds to each line, which BaselineTop puts above the text.
+	halfLeading   float32
+	letterSpacing float32
 }
 
 func resolvePlatformConfig(d *core.Drawing, text string, style PlatformStyle) resolvedPlatformConfig {
@@ -80,6 +88,14 @@ func resolvePlatformConfig(d *core.Drawing, text string, style PlatformStyle) re
 		baseSpacing = 0
 	}
 	baseLineHOverride := sanitizeNonNegFinite32(style.LineHeight)
+	lineHScale := style.LineHeightScale
+	if !finite32(lineHScale) || lineHScale <= 0 {
+		lineHScale = 1
+	}
+	baseLetterSpacing := style.LetterSpacing
+	if !finite32(baseLetterSpacing) {
+		baseLetterSpacing = 0
+	}
 	maxW := sanitizeNonNegFinite32(style.MaxWidth)
 	maxH := sanitizeNonNegFinite32(style.MaxHeight)
 	baseTC := tabConfig{tabWidth: style.TabWidth, tabStops: style.TabStops}
@@ -91,14 +107,17 @@ func resolvePlatformConfig(d *core.Drawing, text string, style PlatformStyle) re
 			f.Size = 0.5
 		}
 		lhOverride := baseLineHOverride * s
+		lineH := resolvePlatformLineHeight(d, f, lhOverride)
 		return resolvedPlatformConfig{
-			font:        f,
-			lineHeight:  resolvePlatformLineHeight(d, f, lhOverride),
-			lineSpacing: baseSpacing * s,
-			tc:          baseTC.scaled(s),
-			maxW:        maxW,
-			maxH:        maxH,
-			scaleFactor: s,
+			font:          f,
+			lineHeight:    lineH * lineHScale,
+			lineSpacing:   baseSpacing * s,
+			halfLeading:   lineH * (lineHScale - 1) / 2,
+			letterSpacing: baseLetterSpacing * s,
+			tc:            baseTC.scaled(s),
+			maxW:          maxW,
+			maxH:          maxH,
+			scaleFactor:   s,
 		}
 	}
 
@@ -130,9 +149,9 @@ func platformSpaceAdvance(d *core.Drawing, font core.Font) float32 {
 	return float32(font.Size) * 0.35
 }
 
-func measurePlatformLineTabs(d *core.Drawing, line string, font core.Font, tc tabConfig) float32 {
+func measurePlatformLineTabs(d *core.Drawing, line string, font core.Font, tc tabConfig, letterSpacing float32) float32 {
 	if !strings.ContainsRune(line, '\t') {
-		return d.MeasureText(line, font)
+		return measureSpacedRun(d, line, font, letterSpacing)
 	}
 	spaceAdv := platformSpaceAdvance(d, font)
 	var penX float32
@@ -140,12 +159,12 @@ func measurePlatformLineTabs(d *core.Drawing, line string, font core.Font, tc ta
 		idx := strings.IndexByte(line, '\t')
 		if idx < 0 {
 			if line != "" {
-				penX += d.MeasureText(line, font)
+				penX += measureSpacedRun(d, line, font, letterSpacing)
 			}
 			break
 		}
 		if idx > 0 {
-			penX += d.MeasureText(line[:idx], font)
+			penX += measureSpacedRun(d, line[:idx], font, letterSpacing)
 		}
 		penX = nextTabStop(penX, tc, spaceAdv)
 		line = line[idx+1:]
@@ -166,18 +185,24 @@ func platformVerticalClusterAdvance(d *core.Drawing, cl string, font core.Font, 
 	return colW
 }
 
-func measurePlatformVerticalColumn(d *core.Drawing, col string, font core.Font, colW float32, tc tabConfig) float32 {
+func measurePlatformVerticalColumn(d *core.Drawing, col string, font core.Font, colW float32, tc tabConfig, letterSpacing float32) float32 {
 	if col == "" {
 		return 0
 	}
 	spaceAdv := platformSpaceAdvance(d, font)
 	var penY float32
+	spaced := false
 	for _, cl := range GraphemeClusters(col) {
 		if cl == "\t" {
 			penY = nextTabStop(penY, tc, spaceAdv)
+			spaced = false
 			continue
 		}
+		if spaced {
+			penY += letterSpacing
+		}
 		penY += platformVerticalClusterAdvance(d, cl, font, colW, spaceAdv)
+		spaced = true
 	}
 	return penY
 }
@@ -199,7 +224,7 @@ func measurePlatformWithConfig(d *core.Drawing, text string, style PlatformStyle
 			lo.MaxLines = effectiveCapLines(style.MaxLines, cfg.maxW, colW, cfg.lineSpacing, style.Overrun)
 		}
 		res := LayoutLines(text, lo, func(col string) float32 {
-			return measurePlatformVerticalColumn(d, col, cfg.font, colW, cfg.tc)
+			return measurePlatformVerticalColumn(d, col, cfg.font, colW, cfg.tc, cfg.letterSpacing)
 		})
 		if len(res.Lines) == 0 {
 			return 0, 0, res.Overflow
@@ -207,7 +232,7 @@ func measurePlatformWithConfig(d *core.Drawing, text string, style PlatformStyle
 		totalW := verticalTotalWidth(len(res.Lines), colW, cfg.lineSpacing)
 		var maxColH float32
 		for i, col := range res.Lines {
-			ch := measurePlatformVerticalColumn(d, col, cfg.font, colW, cfg.tc)
+			ch := measurePlatformVerticalColumn(d, col, cfg.font, colW, cfg.tc, cfg.letterSpacing)
 			if !probeFit && style.Align == AlignJustify && cfg.maxH > 0 && res.lineCanJustify(i) && ch < cfg.maxH {
 				if plan := buildRuneJustifyPlan([]rune(col), ch, cfg.maxH); plan.active {
 					ch = cfg.maxH
@@ -228,14 +253,14 @@ func measurePlatformWithConfig(d *core.Drawing, text string, style PlatformStyle
 		lo.MaxLines = effectiveCapLines(style.MaxLines, cfg.maxH, cfg.lineHeight, cfg.lineSpacing, style.Overrun)
 	}
 	res := LayoutLines(text, lo, func(line string) float32 {
-		return measurePlatformLineTabs(d, line, cfg.font, cfg.tc)
+		return measurePlatformLineTabs(d, line, cfg.font, cfg.tc, cfg.letterSpacing)
 	})
 	if len(res.Lines) == 0 {
 		return 0, 0, res.Overflow
 	}
 	var widest float32
 	for i, line := range res.Lines {
-		w := measurePlatformLineTabs(d, line, cfg.font, cfg.tc)
+		w := measurePlatformLineTabs(d, line, cfg.font, cfg.tc, cfg.letterSpacing)
 		if !probeFit && style.Align == AlignJustify && cfg.maxW > 0 && res.lineCanJustify(i) && w < cfg.maxW {
 			if plan := buildRuneJustifyPlan([]rune(line), w, cfg.maxW); plan.active {
 				w = cfg.maxW
@@ -259,7 +284,7 @@ type platformDrawSegment struct {
 // buildPlatformJustifiedSegments splits line into left-aligned segments
 // distributed across [0, targetW] when justified. Returns nil if line cannot
 // be justified (falls back to normal drawing).
-func buildPlatformJustifiedSegments(d *core.Drawing, line string, font core.Font, baseDir l10n.Direction, tc tabConfig, lineW, targetW float32) ([]platformDrawSegment, bool) {
+func buildPlatformJustifiedSegments(d *core.Drawing, line string, font core.Font, baseDir l10n.Direction, tc tabConfig, letterSpacing, lineW, targetW float32) ([]platformDrawSegment, bool) {
 	extra := targetW - lineW
 	if !finite32(extra) || extra <= 1e-4 || line == "" {
 		return nil, false
@@ -280,9 +305,7 @@ func buildPlatformJustifiedSegments(d *core.Drawing, line string, font core.Font
 				break
 			}
 			if idx > 0 {
-				seg := rem[:idx]
-				prefixSegs = append(prefixSegs, platformDrawSegment{text: seg, x: startPenX})
-				startPenX += d.MeasureText(seg, font)
+				prefixSegs, startPenX = appendSpacedSegments(prefixSegs, d, rem[:idx], font, baseDir, letterSpacing, startPenX)
 			}
 			startPenX = nextTabStop(startPenX, tc, spaceAdv)
 			rem = rem[idx+1:]
@@ -293,7 +316,7 @@ func buildPlatformJustifiedSegments(d *core.Drawing, line string, font core.Font
 	if tailTargetW <= 0 {
 		return nil, false
 	}
-	tailW := d.MeasureText(tail, font)
+	tailW := measureSpacedRun(d, tail, font, letterSpacing)
 	if tailW >= tailTargetW-1e-4 {
 		return nil, false
 	}
@@ -414,7 +437,7 @@ func buildPlatformJustifiedSegments(d *core.Drawing, line string, font core.Font
 				if it.isSpace {
 					continue
 				}
-				widths[i] = d.MeasureText(it.text, font)
+				widths[i] = measureSpacedRun(d, it.text, font, letterSpacing)
 				sumW += widths[i]
 			}
 			if sumW < tailTargetW {
@@ -429,7 +452,15 @@ func buildPlatformJustifiedSegments(d *core.Drawing, line string, font core.Font
 						}
 						continue
 					}
-					segs = append(segs, platformDrawSegment{text: wrapDirMark(it.text, it.level), x: penX})
+					if letterSpacing != 0 {
+						wordDir := l10n.DirLTR
+						if it.level%2 == 1 {
+							wordDir = l10n.DirRTL
+						}
+						segs, _ = appendSpacedSegments(segs, d, it.text, font, wordDir, letterSpacing, penX)
+					} else {
+						segs = append(segs, platformDrawSegment{text: wrapDirMark(it.text, it.level), x: penX})
+					}
 					penX += widths[i]
 				}
 				return segs, true
@@ -469,6 +500,7 @@ func buildPlatformJustifiedSegments(d *core.Drawing, line string, font core.Font
 		widths[i] = d.MeasureText(cl.text, font)
 		sumW += widths[i]
 	}
+	sumW += letterSpacing * float32(len(visClusters)-1)
 	if sumW >= tailTargetW {
 		return nil, false
 	}
@@ -478,7 +510,7 @@ func buildPlatformJustifiedSegments(d *core.Drawing, line string, font core.Font
 	penX := startPenX
 	for i, cl := range visClusters {
 		segs = append(segs, platformDrawSegment{text: wrapDirMark(cl.text, cl.level), x: penX})
-		penX += widths[i]
+		penX += widths[i] + letterSpacing
 		if gapAfter[i] {
 			penX += perGap
 		}
@@ -486,22 +518,19 @@ func buildPlatformJustifiedSegments(d *core.Drawing, line string, font core.Font
 	return segs, true
 }
 
-func buildPlatformTabSegments(d *core.Drawing, line string, font core.Font, tc tabConfig) []platformDrawSegment {
+// buildPlatformLineSegments splits a line at its tabs into segments placed at their tab stops, with each tab-free run spaced by letterSpacing.
+func buildPlatformLineSegments(d *core.Drawing, line string, font core.Font, baseDir l10n.Direction, tc tabConfig, letterSpacing float32) []platformDrawSegment {
 	spaceAdv := platformSpaceAdvance(d, font)
 	var segs []platformDrawSegment
 	var penX float32
 	for {
 		idx := strings.IndexByte(line, '\t')
 		if idx < 0 {
-			if line != "" {
-				segs = append(segs, platformDrawSegment{text: line, x: penX})
-			}
+			segs, _ = appendSpacedSegments(segs, d, line, font, baseDir, letterSpacing, penX)
 			break
 		}
 		if idx > 0 {
-			seg := line[:idx]
-			segs = append(segs, platformDrawSegment{text: seg, x: penX})
-			penX += d.MeasureText(seg, font)
+			segs, penX = appendSpacedSegments(segs, d, line[:idx], font, baseDir, letterSpacing, penX)
 		}
 		penX = nextTabStop(penX, tc, spaceAdv)
 		line = line[idx+1:]
@@ -531,7 +560,7 @@ func DrawPlatform(d *core.Drawing, text string, x, y float32, style PlatformStyl
 	lo.MaxWidth = cfg.maxW
 	lo.MaxLines = effectiveCapLines(style.MaxLines, cfg.maxH, cfg.lineHeight, cfg.lineSpacing, style.Overrun)
 	res := LayoutLines(text, lo, func(line string) float32 {
-		return measurePlatformLineTabs(d, line, font, cfg.tc)
+		return measurePlatformLineTabs(d, line, font, cfg.tc, cfg.letterSpacing)
 	})
 	lines := res.Lines
 	if len(lines) == 0 {
@@ -587,13 +616,16 @@ func DrawPlatform(d *core.Drawing, text string, x, y float32, style PlatformStyl
 	for i, line := range lines {
 		baseDir := resolveBaseDirection(style.Direction, res.lineDir(i))
 		a := resolveAlign(style.Align, baseDir)
-		lineW := measurePlatformLineTabs(d, line, font, cfg.tc)
+		lineW := measurePlatformLineTabs(d, line, font, cfg.tc, cfg.letterSpacing)
 		lineY := y + float32(i)*lineStep
+		if style.Baseline == core.BaselineTop {
+			lineY += cfg.halfLeading
+		}
 		var segs []platformDrawSegment
 		spanW := lineW
 		if a == AlignJustify {
 			if maxW > 0 && res.lineCanJustify(i) && lineW < maxW {
-				if jsegs, ok := buildPlatformJustifiedSegments(d, line, font, baseDir, cfg.tc, lineW, maxW); ok {
+				if jsegs, ok := buildPlatformJustifiedSegments(d, line, font, baseDir, cfg.tc, cfg.letterSpacing, lineW, maxW); ok {
 					segs = jsegs
 					spanW = maxW
 					a = AlignLeft
@@ -605,8 +637,8 @@ func DrawPlatform(d *core.Drawing, text string, x, y float32, style PlatformStyl
 		}
 		ta, drawX := lineTextAlign(a)
 		lx := lineLeftFor(a, drawX, spanW)
-		if segs == nil && strings.ContainsRune(line, '\t') {
-			segs = buildPlatformTabSegments(d, line, font, cfg.tc)
+		if segs == nil && (strings.ContainsRune(line, '\t') || cfg.letterSpacing != 0) {
+			segs = buildPlatformLineSegments(d, line, font, baseDir, cfg.tc, cfg.letterSpacing)
 		}
 		if segs != nil {
 			ta = core.TextAlignLeft
@@ -790,7 +822,7 @@ func drawPlatformVertical(d *core.Drawing, text string, x, y float32, style Plat
 		Ellipsis:  "…",
 	}
 	res := LayoutLines(text, lo, func(col string) float32 {
-		return measurePlatformVerticalColumn(d, col, font, colW, cfg.tc)
+		return measurePlatformVerticalColumn(d, col, font, colW, cfg.tc, cfg.letterSpacing)
 	})
 	if len(res.Lines) == 0 {
 		return
@@ -815,7 +847,7 @@ func drawPlatformVertical(d *core.Drawing, text string, x, y float32, style Plat
 	maxX, maxY := float32(math.Inf(-1)), float32(math.Inf(-1))
 
 	for colIdx, col := range res.Lines {
-		colH := measurePlatformVerticalColumn(d, col, font, colW, cfg.tc)
+		colH := measurePlatformVerticalColumn(d, col, font, colW, cfg.tc, cfg.letterSpacing)
 		clusters := GraphemeClusters(col)
 		var plan justifyPlan
 		align := resolveAlign(style.Align, l10n.DirLTR)
@@ -840,11 +872,17 @@ func drawPlatformVertical(d *core.Drawing, text string, x, y float32, style Plat
 		}
 
 		var penY float32
+		spaced := false
 		for clIdx, cl := range clusters {
 			if cl == "\t" {
 				penY = nextTabStop(penY, cfg.tc, spaceAdv)
+				spaced = false
 				continue
 			}
+			if spaced {
+				penY += cfg.letterSpacing
+			}
+			spaced = true
 			adv := platformVerticalClusterAdvance(d, cl, font, colW, spaceAdv)
 			if cl != " " {
 				r, _ := utf8.DecodeRuneInString(cl)

@@ -17,3 +17,5 @@ Keeping whole-animation looping was insufficient because tracks with different p
 ## Consequences
 
 Authors can express repeating and unbounded numeric motion in compact YAML. Existing files keep constant endpoint behavior. The evaluator adds deterministic modulo and end-slope calculations, and invalid modes or non-numeric track usage are rejected during validation.
+
+Per-side modes, repetition limits and curve noise extend this in [per-side curve extrapolation](2026-12-21-curve-sides-noise-label-spacing-4221.md).

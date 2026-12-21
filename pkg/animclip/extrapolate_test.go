@@ -189,3 +189,37 @@ tracks:
 		t.Fatalf("x changed from %v to %v after the queue moved past the clip that animates it", x, got["/x"])
 	}
 }
+
+func TestPlayerExtrapolatesEachSideWithCycleLimit(t *testing.T) {
+	// Only the after side cycles, twice, so the track holds its first key before 1s and its last key from 3s.
+	const clip = `type: animation
+version: 1
+length: 5
+tracks:
+  - property: x
+    extrapolateAfter: cycle
+    cyclesAfter: 2
+    keys:
+      - time: 1
+        value: 0
+      - time: 2
+        value: 10
+`
+	got := map[string]float64{}
+	p, err := animclip.NewPlayer(parseClip(t, clip), bodyRegistry(t), recorder(got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		at   time.Duration
+		want float64
+	}{
+		{500 * time.Millisecond, 0}, {1500 * time.Millisecond, 5}, {2250 * time.Millisecond, 2.5}, {3500 * time.Millisecond, 5}, {4500 * time.Millisecond, 10},
+	} {
+		p.Seek(tc.at)
+		if math.Abs(got["/x"]-tc.want) > 1e-4 {
+			t.Errorf("Seek(%v) x = %v, want %v", tc.at, got["/x"], tc.want)
+		}
+		assertMatches(t, "Seek("+tc.at.String()+")", got, sampleInto(t, clip, tc.at))
+	}
+}

@@ -65,7 +65,7 @@ roughness: 0.9
 
 ### curve
 
-A value keyed over time, such as an easing or a particle's size over its life. Keys are in strictly increasing `time` order, and `interp` is how a key's value moves to the next: `linear` (the default), `step`, `smooth`, `bezier` (cubic Bezier shaped by optional `[dt, dv]` `out` and next-key `in` handles that stay monotonic in time), or a named ease (`sine`, `quad`, `cubic`, `expo`, `back`, `bounce`, `elastic`, each with `_in`, `_out`, or `_in_out`, such as `back_out` or `expo_out`). `resource.Interps()` lists every supported value, `Interp.Eval(t)` evaluates it on `[0, 1]`, and `EvalBezierSegment` evaluates Bezier handles. `resource.Interp` is an alias of `interp.Interp` from `pkg/resource/interp`, which imports only the standard library, so runtime packages such as `camera` can name an easing without linking every resource kind.
+A value keyed over time, such as an easing or a particle's size over its life. Keys are in strictly increasing `time` order, and `interp` is how a key's value moves to the next: `linear` (the default), `step`, `smooth`, `bezier` (cubic Bezier shaped by optional `[dt, dv]` `out` and next-key `in` handles that stay monotonic in time), or a named ease (`sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `bounce`, `elastic`, each with `_in`, `_out`, or `_in_out`, such as `back_out` or `expo_out`). `resource.Interps()` lists every supported value, `Interp.Eval(t)` evaluates it on `[0, 1]`, and `EvalBezierSegment` evaluates Bezier handles. `resource.Interp` is an alias of `interp.Interp` from `pkg/resource/interp`, which imports only the standard library, so runtime packages such as `camera` can name an easing without linking every resource kind.
 
 ```yaml
 type: curve
@@ -81,7 +81,7 @@ keys:
     value: 0
 ```
 
-`Curve.Eval(t)` returns the value at `t`. Set `extrapolate` to `constant` (the default), `linear`, `cycle`, `cycleOffset`, or `pingPong` to continue numeric keys outside their keyed range. `cycleOffset` adds the keyed value delta on each repetition, while `pingPong` alternates direction. The same field is available on numeric animation tracks; frame and color tracks keep their end values. Its method value fits `tween.EaseFunc`.
+`Curve.Eval(t)` returns the value at `t`. Set `extrapolate` to `constant` (the default), `linear`, `cycle`, `cycleOffset`, or `pingPong` to continue numeric keys outside their keyed range. `cycleOffset` adds the keyed value delta on each repetition, while `pingPong` alternates direction. `extrapolateBefore` and `extrapolateAfter` set one side in place of `extrapolate`, so a curve can hold before its first key and cycle after its last. `cyclesBefore` and `cyclesAfter` stop a cycling side after that many repetitions and hold the value where the last one ends (`0` repeats forever). `Curve.Extrapolation()` reports the mode in effect on each side. The same fields are available on numeric animation tracks; frame and color tracks keep their end values. A curve's `noise` block is the same as an animation track's, sampled at `t` and added to the keyed value, so a camera shake or flicker stays seeded and resolution-independent. Its method value fits `tween.EaseFunc`.
 
 ### gradient
 
@@ -213,7 +213,7 @@ A screen file names its theme in `theme` and a node's variation in `variation` (
 
 ### labelStyle
 
-A reusable text appearance shared across many labels: font family, size, weight, italic, color, and text effects (`outline`, `outlineColor`, `shadow`, `shadowColor`, `shadowBlur`, `underline`, `strike`).
+A reusable text appearance shared across many labels: font family, size, weight, italic, color, `lineHeight` (a multiple of the font's line height), `letterSpacing` (pixels between adjacent characters at `size`; negative tightens), and text effects (`outline`, `outlineColor`, `shadow`, `shadowColor`, `shadowBlur`, `underline`, `strike`).
 
 ```yaml
 type: labelStyle
@@ -222,6 +222,8 @@ name: HUD Title
 font: Inter
 size: 20
 weight: bold
+lineHeight: 1.25
+letterSpacing: 1
 color: '#ffffff'
 outline: 2
 outlineColor: '#000000'
@@ -235,7 +237,7 @@ underline: true
 
 `font` is a font family name, as a theme's is: a system family, or the family of a font file the app registers with `nsgo.Fonts` or `Scope.RegisterFont`. It is not a file path; a path names no family, so the label draws the default font, and `game check` warns when `font` looks like one (it holds a `/` or `\`, or ends in a font file extension such as `.ttf`). `game check` also reports a `*.labelstyle.yaml` file that does not load.
 
-`LabelStyle.Effects()` returns a `text.TextEffects`, `LabelStyle.ApplyLabel(label)` applies the style's set fields to a `*gameui.Label`, and `LabelStyle.PlatformStyle(base)` merges them onto a `text.PlatformStyle`. `Library.LabelStyle(path)` loads and shares one `*LabelStyle` per path so hot-reloading updates every holder in place.
+`LabelStyle.Effects()` returns a `text.TextEffects`, `LabelStyle.ApplyLabel(label)` applies the style's set fields to a `*gameui.Label` (spacing as `LineHeightScale` and `LetterSpacing`), and `LabelStyle.PlatformStyle(base)` merges them onto a `text.PlatformStyle`. `Library.LabelStyle(path)` loads and shares one `*LabelStyle` per path so hot-reloading updates every holder in place.
 
 ### busLayout
 

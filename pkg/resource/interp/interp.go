@@ -42,12 +42,33 @@ const (
 	// CubicInOut accelerates cubically for the first half and decelerates for the second.
 	CubicInOut Interp = "cubic_in_out"
 
+	// QuartIn accelerates with the fourth power from zero velocity.
+	QuartIn Interp = "quart_in"
+	// QuartOut decelerates with the fourth power to zero velocity.
+	QuartOut Interp = "quart_out"
+	// QuartInOut accelerates with the fourth power for the first half and decelerates for the second.
+	QuartInOut Interp = "quart_in_out"
+
+	// QuintIn accelerates with the fifth power from zero velocity.
+	QuintIn Interp = "quint_in"
+	// QuintOut decelerates with the fifth power to zero velocity.
+	QuintOut Interp = "quint_out"
+	// QuintInOut accelerates with the fifth power for the first half and decelerates for the second.
+	QuintInOut Interp = "quint_in_out"
+
 	// ExpoIn stays near the start and accelerates sharply near the end.
 	ExpoIn Interp = "expo_in"
 	// ExpoOut shoots out quickly and settles exponentially at the target.
 	ExpoOut Interp = "expo_out"
 	// ExpoInOut accelerates and decelerates exponentially around the midpoint.
 	ExpoInOut Interp = "expo_in_out"
+
+	// CircIn starts slowly along a quarter circle and accelerates steeply into the target.
+	CircIn Interp = "circ_in"
+	// CircOut leaves steeply along a quarter circle and flattens onto the target.
+	CircOut Interp = "circ_out"
+	// CircInOut follows a quarter circle in for the first half and out for the second.
+	CircInOut Interp = "circ_in_out"
 
 	// BackIn pulls slightly past the start before accelerating toward the target.
 	BackIn Interp = "back_in"
@@ -85,9 +106,18 @@ var allInterps = []Interp{
 	CubicIn,
 	CubicOut,
 	CubicInOut,
+	QuartIn,
+	QuartOut,
+	QuartInOut,
+	QuintIn,
+	QuintOut,
+	QuintInOut,
 	ExpoIn,
 	ExpoOut,
 	ExpoInOut,
+	CircIn,
+	CircOut,
+	CircInOut,
 	BackIn,
 	BackOut,
 	BackInOut,
@@ -111,7 +141,10 @@ func (i Interp) Valid() bool {
 		SineIn, SineOut, SineInOut,
 		QuadIn, QuadOut, QuadInOut,
 		CubicIn, CubicOut, CubicInOut,
+		QuartIn, QuartOut, QuartInOut,
+		QuintIn, QuintOut, QuintInOut,
 		ExpoIn, ExpoOut, ExpoInOut,
+		CircIn, CircOut, CircInOut,
 		BackIn, BackOut, BackInOut,
 		BounceIn, BounceOut, BounceInOut,
 		ElasticIn, ElasticOut, ElasticInOut:
@@ -162,12 +195,30 @@ func (i Interp) Eval(t float64) float64 {
 		return 1 - evalCubicIn(1-t)
 	case CubicInOut:
 		return evalInOut(t, evalCubicIn, func(u float64) float64 { return 1 - evalCubicIn(1-u) })
+	case QuartIn:
+		return evalQuartIn(t)
+	case QuartOut:
+		return 1 - evalQuartIn(1-t)
+	case QuartInOut:
+		return evalInOut(t, evalQuartIn, func(u float64) float64 { return 1 - evalQuartIn(1-u) })
+	case QuintIn:
+		return evalQuintIn(t)
+	case QuintOut:
+		return 1 - evalQuintIn(1-t)
+	case QuintInOut:
+		return evalInOut(t, evalQuintIn, func(u float64) float64 { return 1 - evalQuintIn(1-u) })
 	case ExpoIn:
 		return evalExpoIn(t)
 	case ExpoOut:
 		return evalExpoOut(t)
 	case ExpoInOut:
 		return evalInOut(t, evalExpoIn, evalExpoOut)
+	case CircIn:
+		return evalCircIn(t)
+	case CircOut:
+		return 1 - evalCircIn(1-t)
+	case CircInOut:
+		return evalInOut(t, evalCircIn, func(u float64) float64 { return 1 - evalCircIn(1-u) })
 	case BackIn:
 		return t * t * ((backS+1)*t - backS)
 	case BackOut:
@@ -208,6 +259,9 @@ func evalInOut(t float64, in, out func(float64) float64) float64 {
 func evalSineIn(t float64) float64  { return 1 - math.Cos(t*math.Pi/2) }
 func evalQuadIn(t float64) float64  { return t * t }
 func evalCubicIn(t float64) float64 { return t * t * t }
+func evalQuartIn(t float64) float64 { return t * t * t * t }
+func evalQuintIn(t float64) float64 { return t * t * t * t * t }
+func evalCircIn(t float64) float64  { return 1 - math.Sqrt(max(0, 1-t*t)) }
 func evalExpoIn(t float64) float64 {
 	if t <= 0 {
 		return 0

@@ -713,7 +713,7 @@ nodes:
 
 ## 多行标签、自动换行、省略号与真实文本测量
 
-`Label` 与 `Button` 支持 `Wrap`（`text.WrapNone`、`text.WrapWord`、`text.WrapWordSmart`、`text.WrapArbitrary`）、`Overrun`（`text.OverrunClip`、`text.OverrunEllipsis`、`text.OverrunWordEllipsis`）和 `MaxLines`（`> 0` 限制最大可见行数）。`Wrap` 保持零值（`text.WrapDefault`）时维持单行行为；启用换行模式后会调用 `pkg/text` 的 Unicode UAX #14 断行器（含中日韩禁则与东南亚音节断行），并在 `Panel` 和 `VBox` 容器中按换行后的实际行数计算控件高度。
+`Label` 与 `Button` 支持 `Wrap`（`text.WrapNone`、`text.WrapWord`、`text.WrapWordSmart`、`text.WrapArbitrary`）、`Overrun`（`text.OverrunClip`、`text.OverrunEllipsis`、`text.OverrunWordEllipsis`）和 `MaxLines`（`> 0` 限制最大可见行数）。`Wrap` 保持零值（`text.WrapDefault`）时维持单行行为；启用换行模式后会调用 `pkg/text` 的 Unicode UAX #14 断行器（含中日韩禁则与东南亚音节断行），并在 `Panel` 和 `VBox` 容器中按换行后的实际行数计算控件高度。`Label.LetterSpacing` 在相邻字符之间增加点数（随 `TextScale` 与 `FitToBox` 缩放），`Label.LineHeightScale` 按倍数放大行高；二者都通过 `TextDrawParams` 传给自定义 `TextDrawer`，并可由 [labelStyle](resources.md#labelstyle) 设置。
 
 布局不再使用固定的单字符宽度估算，而是测量真实文本：`Root.Draw` 通过 `core.Drawing.MeasureText` 与 `core.Drawing.TextMetrics` 测量平台字体；使用位图或 SDF 字体的游戏可将 `BitmapFontMeasurer`、`SDFFontMeasurer` 或 `DrawingTextMeasurer` 配入 `Theme.TextMeasurer`。测量结果按字符串、字体、宽度与换行/溢出参数缓存在 `Root` 上，跨帧复用。
 

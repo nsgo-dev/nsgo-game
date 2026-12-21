@@ -281,6 +281,10 @@ type Label struct {
 	MaxLines int
 	// MaxHeight optionally caps the text fit box height in points when > 0; when 0 and FitToBox is true, the label's inner height is used.
 	MaxHeight float32
+	// LetterSpacing adds this many points, at Font.Size, between adjacent characters; negative values tighten. It scales with the theme's TextScale and with FitToBox.
+	LetterSpacing float32
+	// LineHeightScale multiplies the font's line height when > 0, such as 1.5 for lines 1.5 times as far apart.
+	LineHeightScale float32
 	// FitToBox deterministically scales overflowing text down within [MinScale, 1] of Font.Size to fit the label's inner box, falling back to Overrun at MinScale.
 	FitToBox bool
 	// MinScale sets the lower scale factor bound for FitToBox relative to Font.Size (in (0, 1]; <= 0 defaults to 0.1).

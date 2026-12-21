@@ -328,7 +328,7 @@ func (p *Player) compileClip(clip *resource.Animation) (*compiledClip, error) {
 					cc.captures = append(cc.captures, ct)
 				}
 			}
-			if tr.Extrapolate != "" && tr.Extrapolate != resource.ExtrapolateConstant {
+			if before, after := tr.Extrapolation(); before != resource.ExtrapolateConstant || after != resource.ExtrapolateConstant {
 				track := tr
 				capTrack := ct
 				extrapolated = append(extrapolated, func(at time.Duration) {

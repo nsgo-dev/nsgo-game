@@ -83,6 +83,31 @@ func measureSingleLineDrawing(d *core.Drawing, s string, f core.Font) (float32, 
 	return d.MeasureText(s, f), measureLineHeightDrawing(d, f)
 }
 
+// textSpacing is extra space between characters in points at the measured font's size, and a multiple of the font's line height (<= 0 is 1).
+type textSpacing struct {
+	letter     float32
+	lineHeight float32
+}
+
+// lineHeightScale returns the multiple the line height is scaled by.
+func (sp textSpacing) lineHeightScale() float32 {
+	if sp.lineHeight > 0 && !math.IsInf(float64(sp.lineHeight), 0) {
+		return sp.lineHeight
+	}
+	return 1
+}
+
+// spacedLineWidth widens a single line's measured width w by letterSpacing as text.DrawPlatform lays it out: measured on d when there is one, otherwise by adding the spacing to each gap text.LetterSpacingGaps counts.
+func spacedLineWidth(d *core.Drawing, line string, f core.Font, w, letterSpacing float32) float32 {
+	if letterSpacing == 0 || math.IsNaN(float64(letterSpacing)) || math.IsInf(float64(letterSpacing), 0) {
+		return w
+	}
+	if d != nil {
+		return float32(text.MeasurePlatform(d, line, text.PlatformStyle{Font: f, LetterSpacing: letterSpacing}).Width)
+	}
+	return w + letterSpacing*float32(text.LetterSpacingGaps(line))
+}
+
 type textMeasureKey struct {
 	text      string
 	family    string
@@ -97,6 +122,8 @@ type textMeasureKey struct {
 	maxLines  int
 	fitToBox  bool
 	minScale  uint32
+	letter    uint32
+	lineScale uint32
 }
 
 type textBoxMeasurement struct {
@@ -174,10 +201,10 @@ func resolveWidgetWrap(w text.Wrap) text.Wrap {
 // laid out without a drawing. Results are cached on theme.measureCache per string,
 // font, width, and layout options.
 func measureTextBox(s string, font core.Font, maxWidth float32, wrap text.Wrap, overrun text.Overrun, maxLines int, theme *Theme) textBoxMeasurement {
-	return measureTextBoxFit(s, font, maxWidth, 0, wrap, overrun, maxLines, false, 0, theme)
+	return measureTextBoxFit(s, font, maxWidth, 0, wrap, overrun, maxLines, false, 0, textSpacing{}, theme)
 }
 
-func measureTextBoxFit(s string, font core.Font, maxWidth, maxHeight float32, wrap text.Wrap, overrun text.Overrun, maxLines int, fitToBox bool, minScale float32, theme *Theme) textBoxMeasurement {
+func measureTextBoxFit(s string, font core.Font, maxWidth, maxHeight float32, wrap text.Wrap, overrun text.Overrun, maxLines int, fitToBox bool, minScale float32, spacing textSpacing, theme *Theme) textBoxMeasurement {
 	if font.Size <= 0 {
 		font.Size = core.DefaultFontSize
 	}
@@ -205,6 +232,7 @@ func measureTextBoxFit(s string, font core.Font, maxWidth, maxHeight float32, wr
 	}
 	quantW := quantDim(maxWidth)
 	quantH := quantDim(maxHeight)
+	lineScale := spacing.lineHeightScale()
 
 	var kind measureSourceKind
 	var customPtr uintptr
@@ -242,6 +270,8 @@ func measureTextBoxFit(s string, font core.Font, maxWidth, maxHeight float32, wr
 		maxLines:  maxLines,
 		fitToBox:  fitToBox,
 		minScale:  math.Float32bits(minScale),
+		letter:    math.Float32bits(spacing.letter),
+		lineScale: math.Float32bits(lineScale),
 	}
 	if cache != nil {
 		cache.syncSource(kind, customPtr, drawingSig)
@@ -252,6 +282,12 @@ func measureTextBoxFit(s string, font core.Font, maxWidth, maxHeight float32, wr
 
 	measureAt := func(f core.Font, ov text.Overrun) textBoxMeasurement {
 		var r textBoxMeasurement
+		// Letter spacing is given at font's size, so a FitToBox trial size scales it.
+		letter := spacing.letter * float32(f.Size) / float32(font.Size)
+		var spacingDrawing *core.Drawing
+		if kind == measureSourceDrawing {
+			spacingDrawing = theme.drawing
+		}
 		if effWrap == text.WrapNone && ov == text.OverrunNone && maxLines <= 0 && !strings.ContainsAny(s, "\n\r") {
 			var w, h float32
 			switch kind {
@@ -265,6 +301,8 @@ func measureTextBoxFit(s string, font core.Font, maxWidth, maxHeight float32, wr
 			default:
 				w, h = MeasureScreenText(s, float32(f.Size))
 			}
+			w = spacedLineWidth(spacingDrawing, s, f, w, letter)
+			h *= lineScale
 			r.width = w
 			r.height = h
 			r.lineHeight = h
@@ -308,14 +346,21 @@ func measureTextBoxFit(s string, font core.Font, maxWidth, maxHeight float32, wr
 			if lineH <= 0 {
 				lineH = float32(f.Size) * 1.25
 			}
+			lineH *= lineScale
 			r.height = lineH
 			r.lineHeight = lineH
 			r.lines = 1
 			return r
 		}
+		if letter != 0 {
+			measureUnspaced := measureLine
+			measureLine = func(line string) float32 {
+				return spacedLineWidth(spacingDrawing, line, f, measureUnspaced(line), letter)
+			}
+		}
 		capLines := maxLines
 		if maxHeight > 0 && ov != text.OverrunNone && lineH > 0 {
-			hCap := max(1, int(math.Floor(float64((maxHeight+1e-4)/lineH))))
+			hCap := max(1, int(math.Floor(float64((maxHeight+1e-4)/(lineH*lineScale)))))
 			if capLines <= 0 || hCap < capLines {
 				capLines = hCap
 			}
@@ -335,6 +380,7 @@ func measureTextBoxFit(s string, font core.Font, maxWidth, maxHeight float32, wr
 				lineH = float32(f.Size) * 1.25
 			}
 		}
+		lineH *= lineScale
 		nLines := len(laid.Lines)
 		if nLines == 0 {
 			nLines = 1

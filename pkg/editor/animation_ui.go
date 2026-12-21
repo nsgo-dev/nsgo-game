@@ -1877,12 +1877,30 @@ func interpLocaleKey(interp resource.Interp) string {
 		return "anim.interpCubicOut"
 	case resource.InterpCubicInOut:
 		return "anim.interpCubicInOut"
+	case resource.InterpQuartIn:
+		return "anim.interpQuartIn"
+	case resource.InterpQuartOut:
+		return "anim.interpQuartOut"
+	case resource.InterpQuartInOut:
+		return "anim.interpQuartInOut"
+	case resource.InterpQuintIn:
+		return "anim.interpQuintIn"
+	case resource.InterpQuintOut:
+		return "anim.interpQuintOut"
+	case resource.InterpQuintInOut:
+		return "anim.interpQuintInOut"
 	case resource.InterpExpoIn:
 		return "anim.interpExpoIn"
 	case resource.InterpExpoOut:
 		return "anim.interpExpoOut"
 	case resource.InterpExpoInOut:
 		return "anim.interpExpoInOut"
+	case resource.InterpCircIn:
+		return "anim.interpCircIn"
+	case resource.InterpCircOut:
+		return "anim.interpCircOut"
+	case resource.InterpCircInOut:
+		return "anim.interpCircInOut"
 	case resource.InterpBackIn:
 		return "anim.interpBackIn"
 	case resource.InterpBackOut:

@@ -204,7 +204,7 @@ text.DrawPlatform(d, "Victory! 胜利！", 40, 24, style)
 _ = boxSize
 ```
 
-`PlatformStyle` supports `Font`, `Color` (`0` keeps the drawing's current fill color), `Alpha` (`0` means `1`), `Align`, `Baseline` (defaults to `core.BaselineAlphabetic`), `MaxWidth`, `LineHeight` (`<= 0` uses `d.TextMetrics`), and `LineSpacing`.
+`PlatformStyle` supports `Font`, `Color` (`0` keeps the drawing's current fill color), `Alpha` (`0` means `1`), `Align`, `Baseline` (defaults to `core.BaselineAlphabetic`), `MaxWidth`, `LineHeight` (`<= 0` uses `d.TextMetrics`), `LineSpacing`, `LineHeightScale` (a multiple of the line height; with `core.BaselineTop` half the added height sits above each line), and `LetterSpacing` (points between adjacent grapheme clusters, scaled by `FitToBox`, leaving tab stops and joined letters of cursive scripts such as Arabic alone; `LetterSpacingGaps(line)` counts the gaps it widens, for a custom measurer to match).
 
 ## Rich text, grapheme clusters, and RTL
 
