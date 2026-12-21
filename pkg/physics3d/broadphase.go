@@ -1319,6 +1319,47 @@ func (bp *broadphase3D) removeTriMesh(w *World, idx int) {
 	}
 }
 
+func (bp *broadphase3D) updateTriMesh(w *World, tm *TriMeshCollider) {
+	if !bp.initialized || tm == nil {
+		return
+	}
+	if len(bp.triMeshProxies) != len(w.triMeshes) {
+		bp.rebuild(w)
+		return
+	}
+	if bp.staticDirty {
+		return
+	}
+	valid := len(tm.nodes) > 0 && boxIsFinite(tm.Bounds)
+	var tight aabbBounds
+	if valid {
+		tight = aabbBoundsFromBox(tm.Bounds, 0)
+	}
+	for i, existing := range w.triMeshes {
+		if existing != tm {
+			continue
+		}
+		pid := bp.triMeshProxies[i]
+		p := &bp.proxies[pid]
+		if !valid {
+			if p.nodeID != aabbNullNode {
+				bp.staticTree.destroyProxy(p.nodeID)
+				p.nodeID = aabbNullNode
+			}
+			continue
+		}
+		if p.nodeID == aabbNullNode {
+			p.nodeID = bp.staticTree.createProxy(tight, pid)
+			bp.staticEdits++
+		} else if bp.staticTree.nodes[p.nodeID].bounds != tight {
+			bp.staticTree.removeLeaf(p.nodeID)
+			bp.staticTree.nodes[p.nodeID].bounds = tight
+			bp.staticTree.insertLeaf(p.nodeID)
+			bp.staticEdits++
+		}
+	}
+}
+
 func (bp *broadphase3D) insertHeightfieldEntry(hf *HeightfieldCollider, order int) {
 	pid := bp.allocProxy()
 	nodeID := aabbNullNode

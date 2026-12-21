@@ -88,6 +88,8 @@ type ccdHit3D struct {
 	voxel       *VoxelCollider
 	tri         Triangle
 	hasTri      bool
+	cellX       int
+	cellZ       int
 }
 
 func (h ccdHit3D) betterThan(other ccdHit3D) bool {
@@ -1281,7 +1283,7 @@ func sweepHeightfieldCCD(
 	}
 	he := bounds0.HalfExtents
 	triSeq := 0
-	hf.QueryTriangles(swept, func(tri Triangle) {
+	hf.queryCellTriangles(swept, func(cx, cz int, tri Triangle) {
 		seq := triSeq
 		triSeq++
 		tb := tri.Bounds()
@@ -1315,6 +1317,8 @@ func sweepHeightfieldCCD(
 				heightfield: hf,
 				tri:         tri,
 				hasTri:      true,
+				cellX:       cx,
+				cellZ:       cz,
 			}
 			if cand.betterThan(*best) {
 				*best = cand
@@ -1423,9 +1427,11 @@ func (w *World) resolveImpact3D(b *Body, hit *ccdHit3D, targetSep float64) {
 	case o != nil:
 		e = max(b.effectiveRestitution(), o.effectiveRestitution())
 	case hit.triMesh != nil:
-		e = max(b.effectiveRestitution(), hit.triMesh.Restitution)
+		_, r := hit.triMesh.triangleSurface(hit.subIdx)
+		e = max(b.effectiveRestitution(), r)
 	case hit.heightfield != nil:
-		e = max(b.effectiveRestitution(), hit.heightfield.Restitution)
+		_, r := hit.heightfield.cellSurface(hit.cellX, hit.cellZ)
+		e = max(b.effectiveRestitution(), r)
 	case hit.voxel != nil:
 		e = max(b.effectiveRestitution(), hit.voxel.Restitution)
 	default:

@@ -351,12 +351,13 @@ func computeDefaultInvInertia(shape Shape, mass float32) float32 {
 // OverlapHit reports a body or static collider overlapped by World.QueryOverlap
 // or World.OverlapLayer. Contact.Normal points from the collider toward the query shape.
 type OverlapHit struct {
-	Body        *Body
-	ChildIndex  int
-	TriMesh     *TriMeshCollider
-	Heightfield *HeightfieldCollider
-	Voxel       *VoxelCollider
-	Contact     Contact
+	Body          *Body
+	ChildIndex    int
+	TriMesh       *TriMeshCollider
+	Heightfield   *HeightfieldCollider
+	Voxel         *VoxelCollider
+	MaterialIndex int
+	Contact       Contact
 }
 
 type pairKey struct {
@@ -1241,7 +1242,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 					if !aabbOverlap(childBounds, tm.Bounds) {
 						continue
 					}
-					tm.QueryTriangles(childBounds, func(tri Triangle) {
+					tm.queryTrianglesIndexed(childBounds, func(triIdx int, tri Triangle) {
 						if !aabbOverlap(childBounds, tri.Bounds()) {
 							return
 						}
@@ -1251,8 +1252,9 @@ func (w *World) stepSubstep(dt time.Duration) {
 						}
 						invRotA := normalizedQuat(a.Rot).Conjugate()
 						w.manifoldBuf = buildTriangleManifold(childShape, tri, c, false, w.manifoldBuf[:0])
-						restitution := max(a.effectiveRestitution(), tm.Restitution)
-						friction := sqrt32(a.effectiveFriction() * tm.Friction)
+						triFriction, triRestitution := tm.triangleSurface(triIdx)
+						restitution := max(a.effectiveRestitution(), triRestitution)
+						friction := sqrt32(a.effectiveFriction() * triFriction)
 						for _, mp := range w.manifoldBuf {
 							rA := mp.point.Sub(comA)
 							vn := pointVel(a, rA).Dot(c.Normal)
@@ -1296,7 +1298,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 					if !aabbOverlap(childBounds, hf.Bounds) {
 						continue
 					}
-					hf.QueryTriangles(childBounds, func(tri Triangle) {
+					hf.queryCellTriangles(childBounds, func(cx, cz int, tri Triangle) {
 						if !aabbOverlap(childBounds, tri.Bounds()) {
 							return
 						}
@@ -1308,8 +1310,9 @@ func (w *World) stepSubstep(dt time.Duration) {
 						flipped := rawC.Hit && rawC.Normal.Y < 0
 						invRotA := normalizedQuat(a.Rot).Conjugate()
 						w.manifoldBuf = buildTriangleManifold(childShape, tri, c, flipped, w.manifoldBuf[:0])
-						restitution := max(a.effectiveRestitution(), hf.Restitution)
-						friction := sqrt32(a.effectiveFriction() * hf.Friction)
+						cellFriction, cellRestitution := hf.cellSurface(cx, cz)
+						restitution := max(a.effectiveRestitution(), cellRestitution)
+						friction := sqrt32(a.effectiveFriction() * cellFriction)
 						for _, mp := range w.manifoldBuf {
 							rA := mp.point.Sub(comA)
 							vn := pointVel(a, rA).Dot(c.Normal)

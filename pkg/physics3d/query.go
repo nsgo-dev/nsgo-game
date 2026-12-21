@@ -69,6 +69,10 @@ type TestMotionResult struct {
 	Heightfield *HeightfieldCollider
 	// Voxel is the blocking voxel collider when Hit is true.
 	Voxel *VoxelCollider
+	// MaterialIndex is the zero-based per-triangle or per-cell material index
+	// when Hit is true and a TriMeshCollider or HeightfieldCollider with a
+	// material table was struck, or -1 otherwise.
+	MaterialIndex int
 	// Point is the world-space contact point on the blocking collider.
 	Point Vec3
 	// Normal is the outward unit surface normal pointing from the blocking
@@ -90,7 +94,7 @@ type TestMotionResult struct {
 // Body/TriMesh/Heightfield/Voxel, Point, Normal, and Depth describe the rest
 // contact.
 func (w *World) TestMotion(shape Shape, from Vec3, rot Quat, delta Vec3, opts TestMotionOptions) TestMotionResult {
-	invalid := TestMotionResult{ChildIndex: -1}
+	invalid := TestMotionResult{ChildIndex: -1, MaterialIndex: -1}
 	if w == nil || !isFiniteVec(from) || !isFiniteQuat(rot) || !isFiniteVec(delta) || !isFinite32(delta.Len()) || !isFinite32(opts.Margin) || opts.Margin < 0 {
 		return invalid
 	}
@@ -163,6 +167,7 @@ func (w *World) TestMotion(shape Shape, from Vec3, rot Quat, delta Vec3, opts Te
 			TriMesh:        ov.TriMesh,
 			Heightfield:    ov.Heightfield,
 			Voxel:          ov.Voxel,
+			MaterialIndex:  ov.MaterialIndex,
 			Point:          ov.Contact.Point,
 			Normal:         ov.Contact.Normal,
 			Depth:          ov.Contact.Depth,
@@ -183,6 +188,7 @@ func (w *World) TestMotion(shape Shape, from Vec3, rot Quat, delta Vec3, opts Te
 			Recovery:       recovery,
 			Recovered:      recovered,
 			ChildIndex:     -1,
+			MaterialIndex:  -1,
 		}
 	}
 
@@ -197,6 +203,7 @@ func (w *World) TestMotion(shape Shape, from Vec3, rot Quat, delta Vec3, opts Te
 			Recovery:       recovery,
 			Recovered:      recovered,
 			ChildIndex:     -1,
+			MaterialIndex:  -1,
 		}
 	}
 
@@ -240,6 +247,7 @@ func (w *World) TestMotion(shape Shape, from Vec3, rot Quat, delta Vec3, opts Te
 		TriMesh:        hit.TriMesh,
 		Heightfield:    hit.Heightfield,
 		Voxel:          hit.Voxel,
+		MaterialIndex:  hit.MaterialIndex,
 		Point:          hit.Point,
 		Normal:         hit.Normal,
 		Depth:          0,
@@ -328,7 +336,7 @@ func (w *World) deepestOverlapFiltered(ws Shape, mask LayerMask, ignore *Body, i
 						continue
 					}
 					if ct := testPair(ws, cs); ct.Hit {
-						consider(OverlapHit{Body: b, ChildIndex: ci, Contact: ct})
+						consider(OverlapHit{Body: b, ChildIndex: ci, MaterialIndex: -1, Contact: ct})
 					}
 				}
 				return true
@@ -340,23 +348,23 @@ func (w *World) deepestOverlapFiltered(ws Shape, mask LayerMask, ignore *Body, i
 				return true
 			}
 			if ct := testPair(ws, p.worldShape); ct.Hit {
-				consider(OverlapHit{Body: b, ChildIndex: -1, Contact: ct})
+				consider(OverlapHit{Body: b, ChildIndex: -1, MaterialIndex: -1, Contact: ct})
 			}
 		case bpKindTriMesh:
 			tm := p.triMesh
 			if tm == nil || (effectiveLayer(tm.Layer)&mask) == 0 || !aabbOverlap(bounds, tm.Bounds) {
 				return true
 			}
-			if ct := tm.TestShape(ws); ct.Hit {
-				consider(OverlapHit{TriMesh: tm, ChildIndex: -1, Contact: ct})
+			if ct, matIdx := tm.testShapeWithMaterial(ws); ct.Hit {
+				consider(OverlapHit{TriMesh: tm, ChildIndex: -1, MaterialIndex: matIdx, Contact: ct})
 			}
 		case bpKindHeightfield:
 			hf := p.heightfield
 			if hf == nil || (effectiveLayer(hf.Layer)&mask) == 0 || !aabbOverlap(bounds, hf.Bounds) {
 				return true
 			}
-			if ct := hf.TestShape(ws); ct.Hit {
-				consider(OverlapHit{Heightfield: hf, ChildIndex: -1, Contact: ct})
+			if ct, matIdx := hf.testShapeWithMaterial(ws); ct.Hit {
+				consider(OverlapHit{Heightfield: hf, ChildIndex: -1, MaterialIndex: matIdx, Contact: ct})
 			}
 		}
 		return true
@@ -367,7 +375,7 @@ func (w *World) deepestOverlapFiltered(ws Shape, mask LayerMask, ignore *Body, i
 			continue
 		}
 		if ct := testVoxelOverlapAllChildren(vc, ws, ignoreTriggers); ct.Hit {
-			consider(OverlapHit{Voxel: vc, ChildIndex: -1, Contact: ct})
+			consider(OverlapHit{Voxel: vc, ChildIndex: -1, MaterialIndex: -1, Contact: ct})
 		}
 	}
 	return best, found
@@ -436,6 +444,10 @@ type ClosestPointHit struct {
 	// TriangleIndex is the zero-based index into TriMesh.Triangles for triangle-mesh
 	// hits, or -1 otherwise.
 	TriangleIndex int
+	// MaterialIndex is the zero-based per-triangle or per-cell material index
+	// for TriMeshCollider or HeightfieldCollider hits with material tables, or
+	// -1 otherwise.
+	MaterialIndex int
 	// BlockX, BlockY, BlockZ identify the nearest solid voxel coordinate for voxel hits.
 	BlockX, BlockY, BlockZ int
 	// Point is the closest point on the collider's surface in world space.
@@ -494,7 +506,7 @@ func compareClosestHits(a, b ClosestPointHit) int {
 // then ascending ID, ChildIndex, TriangleIndex).
 func (w *World) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit, bool) {
 	if w == nil || !isFiniteVec(p) || math.IsNaN(float64(maxDist)) || maxDist < 0 {
-		return ClosestPointHit{ChildIndex: -1, TriangleIndex: -1}, false
+		return ClosestPointHit{ChildIndex: -1, TriangleIndex: -1, MaterialIndex: -1}, false
 	}
 	return w.closestPointCore(p, maxDist, LayerAll, ClosestPointOptions{})
 }
@@ -505,7 +517,7 @@ func (w *World) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit, bool) {
 // no hit.
 func (w *World) ClosestPointWith(p Vec3, opts ClosestPointOptions) (ClosestPointHit, bool) {
 	if w == nil || !isFiniteVec(p) || math.IsNaN(float64(opts.MaxDistance)) || opts.MaxDistance < 0 {
-		return ClosestPointHit{ChildIndex: -1, TriangleIndex: -1}, false
+		return ClosestPointHit{ChildIndex: -1, TriangleIndex: -1, MaterialIndex: -1}, false
 	}
 	maxDist := opts.MaxDistance
 	if maxDist == 0 {
@@ -525,12 +537,12 @@ func distPruneLimitSq(dist float64) float64 {
 
 func (w *World) closestPointCore(p Vec3, maxDist float32, mask LayerMask, opts ClosestPointOptions) (ClosestPointHit, bool) {
 	if mask == 0 {
-		return ClosestPointHit{ChildIndex: -1, TriangleIndex: -1}, false
+		return ClosestPointHit{ChildIndex: -1, TriangleIndex: -1, MaterialIndex: -1}, false
 	}
 	w.bp.ensureInit(w)
 
 	pd := toDV(p)
-	best := ClosestPointHit{ChildIndex: -1, TriangleIndex: -1}
+	best := ClosestPointHit{ChildIndex: -1, TriangleIndex: -1, MaterialIndex: -1}
 	found := false
 	bestDist := float64(maxDist)
 	limitSq := distPruneLimitSq(bestDist)
@@ -580,6 +592,7 @@ func (w *World) closestPointCore(p Vec3, maxDist float32, mask LayerMask, opts C
 							Body:          b,
 							ChildIndex:    ci,
 							TriangleIndex: -1,
+							MaterialIndex: -1,
 							Point:         pt,
 							Normal:        n,
 							Distance:      dist,
@@ -599,6 +612,7 @@ func (w *World) closestPointCore(p Vec3, maxDist float32, mask LayerMask, opts C
 						Body:          b,
 						ChildIndex:    -1,
 						TriangleIndex: -1,
+						MaterialIndex: -1,
 						Point:         pt,
 						Normal:        n,
 						Distance:      dist,
@@ -729,7 +743,7 @@ func closestPointOnTriangle64(p, a, b, c dv) dv {
 // TriangleIndex reports the zero-based index into tm.Triangles. Ties at identical
 // distance break deterministically by lowest TriangleIndex.
 func (tm *TriMeshCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit, bool) {
-	none := ClosestPointHit{ChildIndex: -1, TriangleIndex: -1}
+	none := ClosestPointHit{ChildIndex: -1, TriangleIndex: -1, MaterialIndex: -1}
 	if tm == nil || len(tm.nodes) == 0 || !isFiniteVec(p) || math.IsNaN(float64(maxDist)) || maxDist < 0 {
 		return none, false
 	}
@@ -818,6 +832,7 @@ func (tm *TriMeshCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHi
 		TriMesh:       tm,
 		ChildIndex:    -1,
 		TriangleIndex: bestTriIdx,
+		MaterialIndex: tm.triangleMaterialIndex(bestTriIdx),
 		Point:         bestQ.vec3(),
 		Normal:        n,
 		Distance:      dist,
@@ -829,7 +844,7 @@ func (tm *TriMeshCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHi
 // maxDist using expanding cell rings around the projected grid cell. maxDist is
 // inclusive and may be +Inf; negative or NaN maxDist returns no hit.
 func (hf *HeightfieldCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit, bool) {
-	none := ClosestPointHit{ChildIndex: -1, TriangleIndex: -1}
+	none := ClosestPointHit{ChildIndex: -1, TriangleIndex: -1, MaterialIndex: -1}
 	if !hf.valid() || !isFiniteVec(p) || math.IsNaN(float64(maxDist)) || maxDist < 0 {
 		return none, false
 	}
@@ -849,6 +864,7 @@ func (hf *HeightfieldCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPoi
 	bestDistSq := math.Inf(1)
 	var bestQ dv
 	var bestTri Triangle
+	bestCX, bestCZ := -1, -1
 	found := false
 
 	testCell := func(cx, cz int) {
@@ -858,6 +874,7 @@ func (hf *HeightfieldCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPoi
 			bestDistSq = ds
 			bestQ = q0
 			bestTri = t0
+			bestCX, bestCZ = cx, cz
 			found = true
 			bestDist = math.Sqrt(ds)
 		}
@@ -866,6 +883,7 @@ func (hf *HeightfieldCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPoi
 			bestDistSq = ds
 			bestQ = q1
 			bestTri = t1
+			bestCX, bestCZ = cx, cz
 			found = true
 			bestDist = math.Sqrt(ds)
 		}
@@ -921,6 +939,7 @@ func (hf *HeightfieldCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPoi
 		Heightfield:   hf,
 		ChildIndex:    -1,
 		TriangleIndex: -1,
+		MaterialIndex: hf.cellMaterialIndex(bestCX, bestCZ),
 		Point:         bestQ.vec3(),
 		Normal:        n,
 		Distance:      dist,
@@ -936,7 +955,7 @@ func (hf *HeightfieldCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPoi
 // If vc.Grid does not implement VoxelBoundsGrid and maxDist is +Inf, only the
 // voxel containing p is inspected.
 func (vc *VoxelCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit, bool) {
-	none := ClosestPointHit{ChildIndex: -1, TriangleIndex: -1}
+	none := ClosestPointHit{ChildIndex: -1, TriangleIndex: -1, MaterialIndex: -1}
 	if !vc.valid() || !isFiniteVec(p) || math.IsNaN(float64(maxDist)) || maxDist < 0 {
 		return none, false
 	}
@@ -955,6 +974,7 @@ func (vc *VoxelCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit,
 			Voxel:         vc,
 			ChildIndex:    -1,
 			TriangleIndex: -1,
+			MaterialIndex: -1,
 			BlockX:        vx0,
 			BlockY:        vy0,
 			BlockZ:        vz0,
@@ -1122,6 +1142,7 @@ func (vc *VoxelCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit,
 		Voxel:         vc,
 		ChildIndex:    -1,
 		TriangleIndex: -1,
+		MaterialIndex: -1,
 		BlockX:        bestX,
 		BlockY:        bestY,
 		BlockZ:        bestZ,
