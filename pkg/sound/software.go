@@ -405,7 +405,7 @@ func (v *SoftwareVoice) Analyzer() *Analyzer {
 	return v.analyzer
 }
 
-// Reset clears the voice's internal filter and binaural delay memory.
+// Reset clears the voice's internal filter, binaural delay memory, and any attached analyzer tap state.
 func (v *SoftwareVoice) Reset() {
 	if v == nil {
 		return
@@ -418,6 +418,9 @@ func (v *SoftwareVoice) Reset() {
 	v.curMonoG = 0
 	if v.channels == 2 {
 		v.binaural.Reset()
+	}
+	if v.analyzer != nil {
+		v.analyzer.Reset()
 	}
 }
 

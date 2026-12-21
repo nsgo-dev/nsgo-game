@@ -293,6 +293,9 @@ func (p *Presenter) Auto() bool { return p.auto }
 func (p *Presenter) SetSkip(on bool) {
 	p.skip = on
 	p.skipWait = 0
+	if on {
+		p.updatePortraitLipSync()
+	}
 }
 
 // Skipping reports whether skip mode is on.
@@ -413,10 +416,12 @@ func (p *Presenter) apply(step dialogue.Step, err error) error {
 	case dialogue.StepChoices:
 		p.choices = step.Choices
 		p.skip = false
+		p.updatePortraitLipSync()
 	default:
 		p.choices = nil
 		p.skip = false
 		p.setSpeaking("")
+		p.resetPortraitLipSync()
 	}
 	cerr := p.cmdErr
 	p.cmdErr = nil
@@ -567,17 +572,19 @@ func (p *Presenter) updatePortraitLipSync() {
 
 	var w sound.VisemeWeights
 	active := false
-	if p.hasVisemeTrack {
-		if p.activeVisemes.Duration <= 0 || p.voiceElapsed <= p.activeVisemes.Duration {
-			w = p.activeVisemes.Sample(p.voiceElapsed)
+	if p.kind == dialogue.StepLine && !p.skip {
+		if p.hasVisemeTrack {
+			if p.activeVisemes.Duration <= 0 || p.voiceElapsed <= p.activeVisemes.Duration {
+				w = p.activeVisemes.Sample(p.voiceElapsed)
+				active = true
+			} else {
+				w = sound.SilenceVisemeWeights()
+			}
+		} else if hasLive && p.hasLine && p.line.Character != "" {
+			p.opts.VoiceAnalyzer.SnapshotInto(&p.analyzerSnap)
+			w = p.analyzerSnap.Visemes
 			active = true
-		} else {
-			w = sound.SilenceVisemeWeights()
 		}
-	} else if hasLive && p.hasLine && p.line.Character != "" {
-		p.opts.VoiceAnalyzer.SnapshotInto(&p.analyzerSnap)
-		w = p.analyzerSnap.Visemes
-		active = true
 	}
 
 	for i := range p.portraits {

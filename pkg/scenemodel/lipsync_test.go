@@ -7,10 +7,12 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo-game/pkg/sound"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 func buildLipSyncDrawable(t *testing.T, targetNames ...string) *scenemodel.Drawable {
@@ -188,6 +190,116 @@ func TestLipSyncBinderPresetsAndSmoothing(t *testing.T) {
 		w := d.MorphWeights()
 		if w[0] <= 0.4 || w[1] <= 0.4 {
 			t.Fatalf("live analyzer morph weights = %v, want viseme_aa & jawOpen > 0.4", w)
+		}
+	})
+
+	t.Run("Additive_NonCompoundingAndRecovery", func(t *testing.T) {
+		d := buildLipSyncDrawable(t, "viseme_aa", "jawOpen")
+		if err := d.SetMorphWeights([]float32{0.2, 0.6}); err != nil {
+			t.Fatal(err)
+		}
+		binder := scenemodel.NewLipSyncBinder(d, scenemodel.LipSyncOptions{
+			Preset:    scenemodel.LipSyncPresetOculus,
+			Additive:  true,
+			AttackMs:  -1,
+			ReleaseMs: -1,
+		})
+		var wAA sound.VisemeWeights
+		wAA.Weights[sound.VisemeAA] = 0.5
+		wAA.JawOpen = 0.8 // 0.6 + 0.8 = 1.4 -> clamped to 1.0
+		wAA.Dominant = sound.VisemeAA
+
+		// Repeated Apply calls must NEVER compound beyond base + current.
+		for range 20 {
+			binder.Apply(wAA, 16*time.Millisecond)
+		}
+		got := d.MorphWeights()
+		if math.Abs(float64(got[0]-0.7)) > 1e-5 || math.Abs(float64(got[1]-1.0)) > 1e-5 {
+			t.Fatalf("after 20 additive Applies weights = %v, want [0.7 1.0]", got)
+		}
+
+		// Returning to silence must recover the exact pre-additive baselines [0.2, 0.6] even after clamping.
+		binder.Apply(sound.SilenceVisemeWeights(), 16*time.Millisecond)
+		gotSil := d.MorphWeights()
+		if math.Abs(float64(gotSil[0]-0.2)) > 1e-5 || math.Abs(float64(gotSil[1]-0.6)) > 1e-5 {
+			t.Fatalf("after additive silence recovery weights = %v, want [0.2 0.6]", gotSil)
+		}
+	})
+
+	t.Run("AutoPreset_ARKitBeatsStrayVRMName", func(t *testing.T) {
+		d := buildLipSyncDrawable(t, "A", "jawOpen", "mouthFunnel", "mouthPucker", "mouthStretchLeft", "mouthStretchRight", "mouthClose")
+		binder := scenemodel.NewLipSyncBinder(d, scenemodel.LipSyncOptions{
+			Preset:   scenemodel.LipSyncPresetAuto,
+			AttackMs: -1,
+		})
+		bound := binder.BoundTargets()
+		if !slices.Contains(bound, "jawOpen") || !slices.Contains(bound, "mouthFunnel") {
+			t.Fatalf("LipSyncPresetAuto with ARKit + stray 'A' bound %v, want ARKit blendshapes", bound)
+		}
+		if slices.Contains(bound, "A") {
+			t.Fatalf("LipSyncPresetAuto incorrectly selected VRM 'A' over ARKit blendshapes: %v", bound)
+		}
+	})
+
+	t.Run("GPUMorphMesh_And_EdgeCases", func(t *testing.T) {
+		// Nil drawable and drawable with no morphs are safe no-ops.
+		nilBinder := scenemodel.NewLipSyncBinder(nil, scenemodel.LipSyncOptions{})
+		if nilBinder.HasBindings() {
+			t.Fatal("nil drawable binder should have no bindings")
+		}
+		nilBinder.Apply(sound.SilenceVisemeWeights(), -time.Millisecond)
+		nilBinder.Reset()
+
+		// NaN / +Inf LipSyncTarget.Weight and corrupt VisemeWeights must stay finite.
+		d := buildLipSyncDrawable(t, "custom_open")
+		badBinder := scenemodel.NewLipSyncBinder(d, scenemodel.LipSyncOptions{
+			Custom: map[string][]scenemodel.LipSyncTarget{
+				"aa": {{Name: "custom_open", Weight: float32(math.NaN())}},
+				"oh": {{Name: "custom_open", Weight: float32(math.Inf(1))}},
+			},
+		})
+		var corrupt sound.VisemeWeights
+		corrupt.Weights[sound.VisemeAA] = float32(math.NaN())
+		corrupt.JawOpen = float32(math.Inf(1))
+		badBinder.Apply(corrupt, 0)
+		if w := d.MorphWeights()[0]; math.IsNaN(float64(w)) || math.IsInf(float64(w), 0) {
+			t.Fatalf("binder produced non-finite weight %v", w)
+		}
+
+		// Standalone render3d.GPUMorphMesh binding via headless software renderer.
+		sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+		defer sr.Close()
+		base := render3d.Mesh{
+			Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+			Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+			UVs:       []math3d.Vec2{{}, {X: 1}, {Y: 1}},
+			Indices:   []uint32{0, 1, 2},
+		}
+		delta := []math3d.Vec3{{Y: 0.1}, {Y: 0.1}, {Y: 0.1}}
+		gm, err := render3d.UploadMorphMesh(nil, sr.Device(), render3d.MorphMesh{
+			Base: base,
+			Targets: []render3d.MorphTarget{
+				{Positions: delta},
+				{Positions: delta},
+			},
+			Weights: []float32{0.5, 0},
+		}, render3d.MeshUpload{})
+		if err != nil {
+			t.Fatalf("UploadMorphMesh: %v", err)
+		}
+		gpuBinder := scenemodel.NewLipSyncBinderMorphMesh(gm, []string{"blink", "viseme_aa"}, scenemodel.LipSyncOptions{
+			Preset:   scenemodel.LipSyncPresetOculus,
+			AttackMs: -1,
+		})
+		gpuBinder.ApplyTrack(track, 750*time.Millisecond, 0)
+		got := gm.Weights(nil)
+		if math.Abs(float64(got[0]-0.5)) > 1e-5 || got[1] < 0.45 {
+			t.Fatalf("GPUMorphMesh weights = %v, want blink=0.5 viseme_aa>=0.45", got)
+		}
+		gpuBinder.Reset()
+		got = gm.Weights(nil)
+		if math.Abs(float64(got[0]-0.5)) > 1e-5 || got[1] != 0 {
+			t.Fatalf("GPUMorphMesh after Reset = %v, want [0.5 0]", got)
 		}
 	})
 }

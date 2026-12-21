@@ -130,20 +130,38 @@ func TestAnalyzerPureSineFFTAndMeters(t *testing.T) {
 				t.Fatalf("ShortTermLUFS = %.2f, want %.2f (±0.5 dB)", snap.ShortTermLUFS, wantLUFS)
 			}
 
-			// Logarithmic band containing freq should carry most of the sine RMS energy.
+			// Non-overlapping logarithmic bands: total band power across bands must conserve
+			// signal RMS energy (no boundary-bin double counting), and the band(s) around freq
+			// must carry the sine RMS energy within ±0.5 dB.
 			bandIdx := -1
+			var totalBandPow float64
 			for bi := range snap.Bands {
+				v := float64(snap.Bands[bi])
+				totalBandPow += v * v
 				if float64(snap.BandEdgesHz[bi]) <= freq && freq <= float64(snap.BandEdgesHz[bi+1]) {
 					bandIdx = bi
-					break
 				}
 			}
 			if bandIdx < 0 {
 				t.Fatalf("no band spans %.1f Hz", freq)
 			}
 			wantBandRMS := tc.amp / math.Sqrt2
-			if math.Abs(20*math.Log10(float64(snap.Bands[bandIdx])/wantBandRMS)) > 0.5 {
-				t.Fatalf("band %d RMS = %.4f, want %.4f (±0.5 dB)", bandIdx, snap.Bands[bandIdx], wantBandRMS)
+			localPow := float64(snap.Bands[bandIdx]) * float64(snap.Bands[bandIdx])
+			if bandIdx > 0 {
+				v := float64(snap.Bands[bandIdx-1])
+				localPow += v * v
+			}
+			if bandIdx+1 < len(snap.Bands) {
+				v := float64(snap.Bands[bandIdx+1])
+				localPow += v * v
+			}
+			localRMS := math.Sqrt(localPow)
+			if math.Abs(20*math.Log10(localRMS/wantBandRMS)) > 0.5 {
+				t.Fatalf("local band RMS around band %d = %.4f, want %.4f (±0.5 dB)", bandIdx, localRMS, wantBandRMS)
+			}
+			// Parseval conservation: sum of squared band energies must not exceed signal RMS^2.
+			if totalBandPow > wantBandRMS*wantBandRMS*1.08 {
+				t.Fatalf("total band power %.5f exceeds Parseval RMS^2 %.5f (boundary bin double-counting)", totalBandPow, wantBandRMS*wantBandRMS)
 			}
 		})
 	}
@@ -422,5 +440,281 @@ func TestVisemeClassificationLiveAndOffline(t *testing.T) {
 	silLive := live.Snapshot().Visemes
 	if silLive.Dominant != sound.VisemeSil || silLive.JawOpen > 0.05 {
 		t.Fatalf("live silence = dominant %s jawOpen %.3f, want sil / ~0", silLive.Dominant, silLive.JawOpen)
+	}
+}
+
+func TestAnalyzerResetConcurrentAndAttached(t *testing.T) {
+	const sr = 48000
+	const ch = 2
+	an := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: sr, Channels: ch, FFTSize: 512, HopSize: 128})
+	loud := genSineInterleaved32(sr, ch, 1024, 1000, 0.8)
+	feedBlocks(t, an.Process, loud, 128, ch)
+	if before := an.Snapshot(); before.RMSDB < -20 || before.Sequence == 0 {
+		t.Fatalf("expected non-silent snapshot before Reset, got RMSDB=%.2f seq=%d", before.RMSDB, before.Sequence)
+	}
+
+	// Reset must immediately clear Snapshot() to silence before the next Process().
+	an.Reset()
+	var afterReset sound.AnalyzerSnapshot
+	an.SnapshotInto(&afterReset)
+	if afterReset.RMSDB != sound.MinMeterDB || afterReset.Sequence != 0 || afterReset.OnsetCount != 0 || afterReset.Visemes.Dominant != sound.VisemeSil {
+		t.Fatalf("Snapshot after Reset = RMSDB %.2f seq=%d onsets=%d vis=%s, want silent zeroed state",
+			afterReset.RMSDB, afterReset.Sequence, afterReset.OnsetCount, afterReset.Visemes.Dominant)
+	}
+
+	// Process across Reset must allocate 0 bytes/op.
+	block := loud[:256]
+	allocs := testing.AllocsPerRun(20, func() {
+		an.Reset()
+		an.Process(block)
+	})
+	if allocs != 0 {
+		t.Fatalf("Analyzer Reset+Process allocated %.1f times/op, want 0", allocs)
+	}
+
+	// Reset on an Analyzer attached to a SoftwareMixer bus clears the attached instance without disconnecting it.
+	mix := sound.NewSoftwareMixer(sound.SoftwareOptions{SampleRate: sr, Channels: ch})
+	busAn := sound.NewAnalyzer(sound.AnalyzerOptions{FFTSize: 512, HopSize: 128})
+	mix.SetBusEffects("voice", sound.EffectChain{busAn})
+	dst := make([]float32, 256)
+	for range 8 {
+		clear(dst)
+		mix.Mix(dst, block, "voice")
+	}
+	if busAn.Snapshot().RMSDB < -20 {
+		t.Fatalf("bus analyzer did not measure signal: %.2f", busAn.Snapshot().RMSDB)
+	}
+	busAn.Reset()
+	if s := busAn.Snapshot(); s.RMSDB != sound.MinMeterDB || s.Sequence != 0 {
+		t.Fatalf("bus analyzer Snapshot after Reset = RMSDB %.2f seq=%d, want silence", s.RMSDB, s.Sequence)
+	}
+	clear(dst)
+	mix.Mix(dst, block, "voice")
+	if s := busAn.Snapshot(); s.Sequence == 0 || s.RMSDB <= sound.MinMeterDB {
+		t.Fatalf("bus analyzer disconnected after Reset: seq=%d RMSDB=%.2f", s.Sequence, s.RMSDB)
+	}
+
+	// SoftwareVoice.Reset() must reset its attached Analyzer cleanly.
+	voiceAn := sound.NewAnalyzer(sound.AnalyzerOptions{FFTSize: 512, HopSize: 128})
+	voice := mix.NewVoice()
+	voice.SetAnalyzer(voiceAn)
+	vBuf := make([]float32, len(block))
+	for range 8 {
+		copy(vBuf, block)
+		voice.Process(vBuf)
+	}
+	if voiceAn.Snapshot().RMSDB < -20 {
+		t.Fatalf("voice analyzer did not measure signal: %.2f", voiceAn.Snapshot().RMSDB)
+	}
+	voice.Reset()
+	if s := voiceAn.Snapshot(); s.RMSDB != sound.MinMeterDB || s.Sequence != 0 {
+		t.Fatalf("voice analyzer not reset by SoftwareVoice.Reset: RMSDB=%.2f seq=%d", s.RMSDB, s.Sequence)
+	}
+
+	// Concurrent -race stress with Process, Reset, Snapshot, and SnapshotInto.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				an.Process(block)
+			}
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			an.Reset()
+			time.Sleep(200 * time.Microsecond)
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var local sound.AnalyzerSnapshot
+		for range 200 {
+			an.SnapshotInto(&local)
+			_ = an.Snapshot()
+		}
+	}()
+	time.Sleep(20 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+}
+
+func TestAnalyzerDefaultsSubHopClampingAndSmoothing(t *testing.T) {
+	// Zero-value AnalyzerOptions must default OnsetFloor=0.05 and OnsetCooldownMs=50.
+	an := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: 48000, Channels: 1})
+	// Tiny noise far below 0.05 flux must not trigger an onset.
+	tiny := genSineInterleaved32(48000, 1, 2048, 1000, 1e-4)
+	feedBlocks(t, an.Process, tiny, 256, 1)
+	if c := an.Snapshot().OnsetCount; c != 0 {
+		t.Fatalf("zero-value options triggered %d onsets on -80 dBFS signal (OnsetFloor default broken)", c)
+	}
+
+	// Sub-hop Process calls (64 frames with HopSize=256): Onset must persist until next FFT hop.
+	subAn := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: 48000, Channels: 1, FFTSize: 1024, HopSize: 256})
+	feedBlocks(t, subAn.Process, make([]float32, 2048), 64, 1)
+	burst := genSineInterleaved32(48000, 1, 1024, 1000, 0.8)
+	onsetAt := -1
+	for i := 0; i < len(burst); i += 64 {
+		subAn.Process(burst[i : i+64])
+		if subAn.Snapshot().Onset {
+			onsetAt = i
+			break
+		}
+	}
+	if onsetAt < 0 {
+		t.Fatal("expected onset on burst with 64-frame sub-hop blocks")
+	}
+	// Next 64-frame call does NOT cross the 256-frame hop boundary -> Onset must still be true!
+	subAn.Process(burst[onsetAt+64 : onsetAt+128])
+	if !subAn.Snapshot().Onset {
+		t.Fatal("sub-hop Process call wiped Snapshot().Onset before next FFT hop")
+	}
+
+	// FFTSize rounding/clamping and BandCount cap to FFTSize/2.
+	for _, tc := range []struct {
+		in, want int
+	}{
+		{0, 1024}, {100, 256}, {300, 256}, {700, 512}, {900, 1024}, {9999, 4096},
+	} {
+		a := sound.NewAnalyzer(sound.AnalyzerOptions{FFTSize: tc.in, BandCount: 9999})
+		s := a.Snapshot()
+		if s.FFTSize != tc.want {
+			t.Fatalf("FFTSize(%d) = %d, want %d", tc.in, s.FFTSize, tc.want)
+		}
+		if len(s.Bands) != tc.want/2 {
+			t.Fatalf("BandCount(9999) for FFTSize=%d got %d, want capped %d", tc.want, len(s.Bands), tc.want/2)
+		}
+	}
+
+	// First-frame SpectrumSmoothing symmetry: Bands must initialize directly on first FFT frame.
+	smAn := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: 48000, Channels: 1, FFTSize: 1024, HopSize: 1024, SpectrumSmoothing: 0.9})
+	rawAn := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: 48000, Channels: 1, FFTSize: 1024, HopSize: 1024, SpectrumSmoothing: 0})
+	tone := genSineInterleaved32(48000, 1, 1024, 984.375, 0.5)
+	smAn.Process(tone)
+	rawAn.Process(tone)
+	sSm, sRaw := smAn.Snapshot(), rawAn.Snapshot()
+	for i := range sRaw.Bands {
+		if math.Abs(float64(sSm.Bands[i]-sRaw.Bands[i])) > 1e-5 {
+			t.Fatalf("first-frame smoothing asymmetry at band %d: smoothed=%v raw=%v", i, sSm.Bands[i], sRaw.Bands[i])
+		}
+	}
+}
+
+func TestAnalyzerMonoAndSixChannelLUFSAndZeroAlloc(t *testing.T) {
+	const sr = 48000
+	// 5.1 (6-channel) layout: L, R, C, LFE (weight 0), Ls (+1.5 dB), Rs (+1.5 dB).
+	frames := sr // 1s (> 400ms momentary window)
+	lfeOnly := make([]float32, frames*6)
+	lsOnly := make([]float32, frames*6)
+	lOnly := make([]float32, frames*6)
+	for f := range frames {
+		s := float32(0.5 * math.Sin(2*math.Pi*1000*float64(f)/float64(sr)))
+		lOnly[f*6+0] = s
+		lfeOnly[f*6+3] = s
+		lsOnly[f*6+4] = s
+	}
+
+	anLFE := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: sr, Channels: 6, FFTSize: 512})
+	feedBlocks(t, anLFE.Process, lfeOnly, 256, 6)
+	if got := anLFE.Snapshot().MomentaryLUFS; got != sound.MinMeterDB {
+		t.Fatalf("5.1 LFE-only MomentaryLUFS = %.2f, want MinMeterDB (%.2f)", got, sound.MinMeterDB)
+	}
+
+	anL := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: sr, Channels: 6, FFTSize: 512})
+	anLs := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: sr, Channels: 6, FFTSize: 512})
+	feedBlocks(t, anL.Process, lOnly, 256, 6)
+	feedBlocks(t, anLs.Process, lsOnly, 256, 6)
+	diff := float64(anLs.Snapshot().MomentaryLUFS - anL.Snapshot().MomentaryLUFS)
+	if math.Abs(diff-1.5) > 0.15 {
+		t.Fatalf("5.1 surround Ls - L LUFS = %.2f dB, want +1.5 dB (±0.15)", diff)
+	}
+
+	// Zero-alloc check for both mono and 6-channel Process.
+	anMono := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: sr, Channels: 1, FFTSize: 512})
+	monoBlk := genSineInterleaved32(sr, 1, 256, 1000, 0.5)
+	anMono.Process(monoBlk)
+	if a := testing.AllocsPerRun(30, func() { anMono.Process(monoBlk) }); a != 0 {
+		t.Fatalf("mono Process allocated %.1f times/op, want 0", a)
+	}
+	sixBlk := lOnly[:256*6]
+	if a := testing.AllocsPerRun(30, func() { anL.Process(sixBlk) }); a != 0 {
+		t.Fatalf("6-ch Process allocated %.1f times/op, want 0", a)
+	}
+}
+
+func TestAnalyzerNaNInfAndExtremePCMRecovery(t *testing.T) {
+	const sr = 48000
+	an := sound.NewAnalyzer(sound.AnalyzerOptions{SampleRate: sr, Channels: 1, FFTSize: 512, HopSize: 128})
+	corrupt := make([]float32, 1024)
+	for i := range corrupt {
+		switch i % 4 {
+		case 0:
+			corrupt[i] = float32(math.NaN())
+		case 1:
+			corrupt[i] = float32(math.Inf(1))
+		case 2:
+			corrupt[i] = float32(math.Inf(-1))
+		case 3:
+			corrupt[i] = 1e30
+		}
+	}
+	feedBlocks(t, an.Process, corrupt, 128, 1)
+	sBad := an.Snapshot()
+	if math.IsNaN(float64(sBad.RMSDB)) || math.IsNaN(float64(sBad.MomentaryLUFS)) || math.IsNaN(float64(sBad.Visemes.JawOpen)) {
+		t.Fatalf("Analyzer produced NaN on corrupt PCM: %+v", sBad)
+	}
+	// Recover cleanly to normal vowel after corrupt block.
+	vowel64 := genVowelAA(sr, sr/2, 0.5)
+	vowel32 := make([]float32, len(vowel64))
+	for i, v := range vowel64 {
+		vowel32[i] = float32(v)
+	}
+	feedBlocks(t, an.Process, vowel32, 256, 1)
+	sRec := an.Snapshot()
+	if sRec.Visemes.Dominant != sound.VisemeAA || sRec.Visemes.JawOpen < 0.45 {
+		t.Fatalf("Analyzer failed to recover after corrupt PCM: dominant=%s jaw=%.3f", sRec.Visemes.Dominant, sRec.Visemes.JawOpen)
+	}
+
+	// AnalyzeVisemes edge cases: bad fps, extreme fps, empty PCM, extreme finite samples.
+	if tr := sound.AnalyzeVisemes(nil, sr, 1, 60); len(tr.Frames) != 0 {
+		t.Fatalf("empty PCM produced %d frames, want 0", len(tr.Frames))
+	}
+	if tr := sound.AnalyzeVisemes(vowel64, 0, 1, 60); len(tr.Frames) != 0 {
+		t.Fatalf("zero sampleRate produced %d frames, want 0", len(tr.Frames))
+	}
+	for _, badFPS := range []float64{0, -10, math.NaN(), math.Inf(1), 1e12, 1e-12} {
+		tr := sound.AnalyzeVisemes(vowel64[:sr/10], sr, 1, badFPS)
+		if len(tr.Frames) == 0 || len(tr.Frames) > 200 {
+			t.Fatalf("AnalyzeVisemes(fps=%v) produced %d frames (want bounded non-empty)", badFPS, len(tr.Frames))
+		}
+		w := tr.Sample(50 * time.Millisecond)
+		if math.IsNaN(float64(w.JawOpen)) || math.IsNaN(float64(w.Envelope)) {
+			t.Fatalf("AnalyzeVisemes(fps=%v) produced NaN weights: %+v", badFPS, w)
+		}
+	}
+	extreme := make([]float64, 2048)
+	for i := range extreme {
+		extreme[i] = 1e200
+	}
+	trExt := sound.AnalyzeVisemes(extreme, sr, 1, 60)
+	if len(trExt.Frames) == 0 || math.IsNaN(float64(trExt.Frames[0].Weights.JawOpen)) {
+		t.Fatalf("AnalyzeVisemes failed on extreme finite PCM: %+v", trExt)
+	}
+
+	// LerpVisemeWeights with NaN must return a cleanly without NaN.
+	a := sound.SilenceVisemeWeights()
+	b := sRec.Visemes
+	gotNaN := sound.LerpVisemeWeights(a, b, float32(math.NaN()))
+	if gotNaN != a {
+		t.Fatalf("LerpVisemeWeights(NaN) = %+v, want a (%+v)", gotNaN, a)
 	}
 }

@@ -367,10 +367,11 @@ func resolveLipSyncFrame(ch *Character, expr Expression, w sound.VisemeWeights) 
 		mf = ch.MouthFrames
 	}
 	if len(mf) > 0 {
-		if len(mf) == 1 || w.JawOpen <= 0.05 || w.Dominant == sound.VisemeSil {
+		if len(mf) == 1 || !(w.JawOpen > 0.05) || w.Dominant == sound.VisemeSil {
 			return mf[0]
 		}
-		idx := int(math.Round(float64(w.JawOpen) * float64(len(mf)-1)))
+		jaw := min(float64(w.JawOpen), 1.0)
+		idx := int(math.Round(jaw * float64(len(mf)-1)))
 		if idx < 1 {
 			idx = 1
 		}

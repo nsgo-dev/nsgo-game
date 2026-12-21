@@ -64,11 +64,14 @@ type lipSyncSourceMapping struct {
 }
 
 type lipSyncSlot struct {
-	targetIdx int
-	name      string
-	sources   []lipSyncSourceMapping
-	baseline  float32
-	current   float32
+	targetIdx   int
+	name        string
+	sources     []lipSyncSourceMapping
+	baseline    float32
+	current     float32
+	lastBase    float32
+	lastWritten float32
+	hasWritten  bool
 }
 
 type lipSyncMeshBinding struct {
@@ -235,6 +238,7 @@ func (b *LipSyncBinder) Reset() {
 		b.readCurrentWeights(mb)
 		for si := range mb.slots {
 			mb.slots[si].current = 0
+			mb.slots[si].hasWritten = false
 			mb.work[mb.slots[si].targetIdx] = mb.slots[si].baseline
 		}
 		b.writeCurrentWeights(mb)
@@ -244,9 +248,17 @@ func (b *LipSyncBinder) Reset() {
 func (b *LipSyncBinder) apply(weights sound.VisemeWeights, dt time.Duration, immediate bool) {
 	var srcVals [visemeSourceCount]float32
 	for i := range sound.VisemeCount {
-		srcVals[i] = weights.Weights[i]
+		v := weights.Weights[i]
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 {
+			v = 0
+		}
+		srcVals[i] = v
 	}
-	srcVals[visemeSourceJawOpen] = weights.JawOpen
+	jaw := weights.JawOpen
+	if math.IsNaN(float64(jaw)) || math.IsInf(float64(jaw), 0) || jaw < 0 {
+		jaw = 0
+	}
+	srcVals[visemeSourceJawOpen] = jaw
 
 	var atkCoef, relCoef float64
 	if !immediate {
@@ -294,12 +306,23 @@ func (b *LipSyncBinder) apply(weights sound.VisemeWeights, dt time.Duration, imm
 				sl.current = float32(next)
 			}
 			if additive {
-				v := mb.work[sl.targetIdx] + sl.current
+				base := mb.work[sl.targetIdx]
+				if sl.hasWritten && base == sl.lastWritten {
+					base = sl.lastBase
+				}
+				v := base + sl.current
 				if v > maxW {
 					v = maxW
 				}
+				if v < 0 {
+					v = 0
+				}
+				sl.lastBase = base
+				sl.lastWritten = v
+				sl.hasWritten = true
 				mb.work[sl.targetIdx] = v
 			} else {
+				sl.hasWritten = false
 				mb.work[sl.targetIdx] = sl.current
 			}
 		}
@@ -372,7 +395,7 @@ func buildLipSyncSlots(targetNames []string, baseline []float32, opts LipSyncOpt
 				continue
 			}
 			w := t.Weight
-			if w <= 0 {
+			if math.IsNaN(float64(w)) || math.IsInf(float64(w), 0) || w <= 0 {
 				w = 1
 			}
 			sl := byIndex[idx]
@@ -422,10 +445,13 @@ func resolveLipSyncRules(targetNames []string, opts LipSyncOptions) [visemeSourc
 		oculus := oculusLipSyncRules()
 		vrm := vrmLipSyncRules()
 		arkit := arkitLipSyncRules()
+		nOculus := countRuleMatches(targetNames, oculus)
+		nVRM := countRuleMatches(targetNames, vrm)
+		nARKit := countRuleMatches(targetNames, arkit)
 		switch {
-		case countRuleMatches(targetNames, oculus) > 0:
+		case nOculus > 0 && nOculus >= nVRM && nOculus >= nARKit:
 			rules = oculus
-		case countRuleMatches(targetNames, vrm) > 0:
+		case nVRM > 0 && nVRM >= nARKit:
 			rules = vrm
 		default:
 			rules = arkit
@@ -442,16 +468,15 @@ func resolveLipSyncRules(targetNames []string, opts LipSyncOptions) [visemeSourc
 }
 
 func countRuleMatches(targetNames []string, rules [visemeSourceCount][]LipSyncTarget) int {
-	n := 0
-	for src := range sound.VisemeCount {
+	matched := make(map[int]struct{})
+	for src := range visemeSourceCount {
 		for _, t := range rules[src] {
-			if resolveMorphTargetIndex(targetNames, t.Name) >= 0 {
-				n++
-				break
+			if idx := resolveMorphTargetIndex(targetNames, t.Name); idx >= 0 {
+				matched[idx] = struct{}{}
 			}
 		}
 	}
-	return n
+	return len(matched)
 }
 
 func oculusLipSyncRules() [visemeSourceCount][]LipSyncTarget {

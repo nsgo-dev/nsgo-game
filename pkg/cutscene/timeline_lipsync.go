@@ -135,19 +135,36 @@ func (p *TimelinePlayer) initLipSync() error {
 }
 
 func (p *TimelinePlayer) resetLipSync() {
+	p.finishLipSync(true)
+}
+
+// finishLipSync resets all lip-sync binders to baseline silence before invoking any OnVisemes callbacks (gated on notify).
+func (p *TimelinePlayer) finishLipSync(notify bool) {
 	if len(p.lipSyncOrder) == 0 {
 		return
 	}
 	sil := sound.SilenceVisemeWeights()
+	var changed []string
 	for _, id := range p.lipSyncOrder {
 		if b := p.lipSyncBinders[id]; b != nil {
 			b.Reset()
 		}
 		if prev, ok := p.lipSyncLast[id]; !ok || prev != sil {
 			p.lipSyncLast[id] = sil
-			if p.target.OnVisemes != nil {
-				p.target.OnVisemes(id, sil)
+			if notify && p.target.OnVisemes != nil {
+				changed = append(changed, id)
 			}
+		}
+	}
+	if len(changed) == 0 {
+		return
+	}
+	gen := p.gen
+	poseGen := p.poseGen
+	for _, id := range changed {
+		p.target.OnVisemes(id, sil)
+		if p.gen != gen || p.poseGen != poseGen {
+			return
 		}
 	}
 }

@@ -147,7 +147,7 @@
           ]
         },
         "target": {
-          "description": "Target is the scene object ID a camera clip holds on, pans to, follows, looks at, orbits or activates (\"useCamera\"), the goal object whose world position an \"ik\", \"aim\" or \"stretch\" clip uses, the source object whose world transform a \"copy\" clip copies, or an optional target object ID for a particle control clip.",
+          "description": "Target is the scene object ID a camera clip holds on, pans to, follows, looks at, orbits or activates (\"useCamera\"), the goal object whose world position an \"ik\", \"aim\" or \"stretch\" clip uses, the source object whose world transform a \"copy\" clip copies, or an optional target object ID for a particle control or \"sound\" lip-sync clip.",
           "type": "string"
         },
         "location": {
@@ -864,7 +864,7 @@
           "minLength": 1
         },
         "target": {
-          "description": "Target is the scene object ID driven by an \"actor\", \"activation\", \"animation\", \"aim\", \"ragdoll\", \"copy\", \"driver\" or \"parent\" track (required for those kinds), or an optional target object ID on a \"control\" or custom track.",
+          "description": "Target is the scene object ID driven by an \"actor\", \"activation\", \"animation\", \"aim\", \"ragdoll\", \"copy\", \"driver\" or \"parent\" track (required for those kinds), or an optional target object ID on a \"control\", \"sound\" or custom track.",
           "type": "string"
         },
         "property": {

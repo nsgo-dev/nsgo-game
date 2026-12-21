@@ -161,7 +161,7 @@ func (w VisemeWeights) WeightByName(name string) (float32, bool) {
 
 // LerpVisemeWeights linearly interpolates between a and b at t clamped to [0, 1] and recomputes Dominant.
 func LerpVisemeWeights(a, b VisemeWeights, t float32) VisemeWeights {
-	if t <= 0 {
+	if !(t > 0) {
 		return a
 	}
 	if t >= 1 {
@@ -257,11 +257,11 @@ type AnalyzerOptions struct {
 	Channels int
 	// SpectrumSmoothing is the exponential smoothing factor in [0, 1) applied to Magnitudes and Bands (0 disables smoothing for exact single-window readings).
 	SpectrumSmoothing float64
-	// OnsetThreshold is the adaptive multiplier above the running spectral-flux mean required to trigger an onset (defaults to 1.5).
+	// OnsetThreshold is the adaptive multiplier above the running spectral-flux mean required to trigger an onset (<= 0 defaults to 1.5).
 	OnsetThreshold float64
-	// OnsetFloor is the minimum spectral flux value required to trigger an onset (defaults to 0.05).
+	// OnsetFloor is the minimum spectral flux value required to trigger an onset (<= 0 defaults to 0.05).
 	OnsetFloor float64
-	// OnsetCooldownMs is the minimum refractory period in milliseconds between consecutive onsets (defaults to 50).
+	// OnsetCooldownMs is the minimum refractory period in milliseconds between consecutive onsets (<= 0 defaults to 50).
 	OnsetCooldownMs float64
 	// VisemeAttackMs is the attack smoothing time constant in milliseconds for viseme weights (defaults to 25; negative snaps immediately).
 	VisemeAttackMs float64
@@ -362,20 +362,18 @@ func (s AnalyzerSnapshot) MagnitudeDB(bin int) float32 {
 // audio samples pass through unmodified while analysis results are published lock-free into a
 // pre-allocated triple buffer for wait-free, race-free Snapshot reads on the engine goroutine.
 type Analyzer struct {
-	opts     AnalyzerOptions
-	exchange atomic.Pointer[analyzerExchange]
-	direct   *analyzerInstance
+	opts       AnalyzerOptions
+	resetEpoch atomic.Uint64
+	exchange   atomic.Pointer[analyzerExchange]
+	direct     *analyzerInstance
 }
 
 // NewAnalyzer creates a real-time audio Analyzer configured with opts.
 func NewAnalyzer(opts AnalyzerOptions) *Analyzer {
 	norm := normalizeAnalyzerOptions(opts)
-	ex := newAnalyzerExchange(norm, norm.SampleRate, norm.Channels)
-	inst := newAnalyzerInstance(norm, norm.SampleRate, norm.Channels, ex)
-	a := &Analyzer{
-		opts:   norm,
-		direct: inst,
-	}
+	a := &Analyzer{opts: norm}
+	ex := newAnalyzerExchange(norm, norm.SampleRate, norm.Channels, &a.resetEpoch, 0)
+	a.direct = newAnalyzerInstance(norm, norm.SampleRate, norm.Channels, ex, &a.resetEpoch, 0)
 	a.exchange.Store(ex)
 	return a
 }
@@ -389,8 +387,9 @@ func (a *Analyzer) Instance(sampleRate, channels int) EffectInstance {
 	if !validStreamConfig(sampleRate, channels) {
 		return noopEffectInstance{}
 	}
-	ex := newAnalyzerExchange(a.opts, sampleRate, channels)
-	inst := newAnalyzerInstance(a.opts, sampleRate, channels, ex)
+	ep := a.resetEpoch.Load()
+	ex := newAnalyzerExchange(a.opts, sampleRate, channels, &a.resetEpoch, ep)
+	inst := newAnalyzerInstance(a.opts, sampleRate, channels, ex, &a.resetEpoch, ep)
 	a.exchange.Store(ex)
 	return inst
 }
@@ -410,8 +409,9 @@ func (a *Analyzer) ProcessSamples(samples []float64, sampleRate, channels int) {
 	if a == nil || !validStreamConfig(sampleRate, channels) || len(samples) < channels {
 		return
 	}
-	ex := newAnalyzerExchange(a.opts, sampleRate, channels)
-	inst := newAnalyzerInstance(a.opts, sampleRate, channels, ex)
+	ep := a.resetEpoch.Load()
+	ex := newAnalyzerExchange(a.opts, sampleRate, channels, &a.resetEpoch, ep)
+	inst := newAnalyzerInstance(a.opts, sampleRate, channels, ex, &a.resetEpoch, ep)
 	a.exchange.Store(ex)
 	const chunkFrames = 256
 	buf := make([]float32, chunkFrames*channels)
@@ -427,14 +427,13 @@ func (a *Analyzer) ProcessSamples(samples []float64, sampleRate, channels int) {
 	}
 }
 
-// Reset clears the standalone analyzer's internal ring buffers, filter memory, and published snapshot.
+// Reset clears the analyzer's published snapshot immediately and schedules a lock-free,
+// zero-allocation in-place reset of any attached or standalone stream processor on its next Process call.
 func (a *Analyzer) Reset() {
 	if a == nil {
 		return
 	}
-	ex := newAnalyzerExchange(a.opts, a.opts.SampleRate, a.opts.Channels)
-	a.direct = newAnalyzerInstance(a.opts, a.opts.SampleRate, a.opts.Channels, ex)
-	a.exchange.Store(ex)
+	a.resetEpoch.Add(1)
 }
 
 // Snapshot returns a thread-safe, owned copy of the latest analysis snapshot.
@@ -497,6 +496,9 @@ func normalizeAnalyzerOptions(opts AnalyzerOptions) AnalyzerOptions {
 		if opts.BandCount <= 0 {
 			opts.BandCount = defAnalyzerBands
 		}
+		if maxBands := opts.FFTSize / 2; opts.BandCount > maxBands {
+			opts.BandCount = maxBands
+		}
 		if opts.BandMinHz <= 0 || !finite(opts.BandMinHz) {
 			opts.BandMinHz = defBandMinHz
 		}
@@ -512,10 +514,10 @@ func normalizeAnalyzerOptions(opts AnalyzerOptions) AnalyzerOptions {
 	if !finite(opts.OnsetThreshold) || opts.OnsetThreshold <= 0 {
 		opts.OnsetThreshold = defOnsetThreshold
 	}
-	if !finite(opts.OnsetFloor) || opts.OnsetFloor < 0 {
+	if !finite(opts.OnsetFloor) || opts.OnsetFloor <= 0 {
 		opts.OnsetFloor = defOnsetFloor
 	}
-	if !finite(opts.OnsetCooldownMs) || opts.OnsetCooldownMs < 0 {
+	if !finite(opts.OnsetCooldownMs) || opts.OnsetCooldownMs <= 0 {
 		opts.OnsetCooldownMs = defOnsetCooldownMs
 	}
 	if !finite(opts.VisemeAttackMs) || opts.VisemeAttackMs == 0 {
@@ -553,14 +555,16 @@ type analyzerExchange struct {
 	channels    int
 	fftSize     int
 	bandEdgesHz []float32
+	resetEpoch  *atomic.Uint64
 	slots       [3]AnalyzerSnapshot
+	slotEpochs  [3]uint64
 	writeIdx    int // writer-only
 	middle      atomic.Uint32
 	readMu      sync.Mutex
 	readIdx     int // protected by readMu
 }
 
-func newAnalyzerExchange(opts AnalyzerOptions, sampleRate, channels int) *analyzerExchange {
+func newAnalyzerExchange(opts AnalyzerOptions, sampleRate, channels int, resetEpoch *atomic.Uint64, initialEpoch uint64) *analyzerExchange {
 	bins := opts.FFTSize/2 + 1
 	edges := buildBandEdges(opts, sampleRate)
 	bandCount := len(edges) - 1
@@ -569,11 +573,13 @@ func newAnalyzerExchange(opts AnalyzerOptions, sampleRate, channels int) *analyz
 		channels:    channels,
 		fftSize:     opts.FFTSize,
 		bandEdgesHz: edges,
+		resetEpoch:  resetEpoch,
 		writeIdx:    0,
 		readIdx:     2,
 	}
 	ex.middle.Store(1) // clean slot 1
 	for i := range 3 {
+		ex.slotEpochs[i] = initialEpoch
 		ex.slots[i] = AnalyzerSnapshot{
 			SampleRate:    sampleRate,
 			Channels:      channels,
@@ -601,7 +607,8 @@ func (ex *analyzerExchange) acquireWriteSlot() *AnalyzerSnapshot {
 	return &ex.slots[ex.writeIdx]
 }
 
-func (ex *analyzerExchange) publishWriteSlot() {
+func (ex *analyzerExchange) publishWriteSlot(epoch uint64) {
+	ex.slotEpochs[ex.writeIdx] = epoch
 	prev := ex.middle.Swap(uint32(ex.writeIdx) | tripleDirtyBit)
 	ex.writeIdx = int(prev & tripleSlotMask)
 }
@@ -612,7 +619,57 @@ func (ex *analyzerExchange) readInto(dst *AnalyzerSnapshot) {
 		got := ex.middle.Swap(uint32(ex.readIdx))
 		ex.readIdx = int(got & tripleSlotMask)
 	}
+	wantEpoch := uint64(0)
+	if ex.resetEpoch != nil {
+		wantEpoch = ex.resetEpoch.Load()
+	}
 	src := &ex.slots[ex.readIdx]
+	if ex.slotEpochs[ex.readIdx] < wantEpoch {
+		// Reset() ran more recently than the last Process() publish; report clean silence without allocating.
+		dst.SampleRate = ex.sampleRate
+		dst.Channels = ex.channels
+		dst.FFTSize = ex.fftSize
+		dst.Sequence = 0
+		bins := ex.fftSize/2 + 1
+		if cap(dst.Magnitudes) < bins {
+			dst.Magnitudes = make([]float32, bins)
+		} else {
+			dst.Magnitudes = dst.Magnitudes[:bins]
+			clear(dst.Magnitudes)
+		}
+		bandCount := len(ex.bandEdgesHz) - 1
+		if cap(dst.Bands) < bandCount {
+			dst.Bands = make([]float32, bandCount)
+		} else {
+			dst.Bands = dst.Bands[:bandCount]
+			clear(dst.Bands)
+		}
+		dst.BandEdgesHz = append(dst.BandEdgesHz[:0], ex.bandEdgesHz...)
+		dst.OnsetFlux = 0
+		dst.Onset = false
+		dst.OnsetCount = 0
+		if cap(dst.ChannelRMSDB) < ex.channels {
+			dst.ChannelRMSDB = make([]float32, ex.channels)
+		} else {
+			dst.ChannelRMSDB = dst.ChannelRMSDB[:ex.channels]
+		}
+		if cap(dst.ChannelPeakDB) < ex.channels {
+			dst.ChannelPeakDB = make([]float32, ex.channels)
+		} else {
+			dst.ChannelPeakDB = dst.ChannelPeakDB[:ex.channels]
+		}
+		for c := range ex.channels {
+			dst.ChannelRMSDB[c] = MinMeterDB
+			dst.ChannelPeakDB[c] = MinMeterDB
+		}
+		dst.RMSDB = MinMeterDB
+		dst.TruePeakDB = MinMeterDB
+		dst.MomentaryLUFS = MinMeterDB
+		dst.ShortTermLUFS = MinMeterDB
+		dst.Visemes = SilenceVisemeWeights()
+		ex.readMu.Unlock()
+		return
+	}
 	dst.SampleRate = src.SampleRate
 	dst.Channels = src.Channels
 	dst.FFTSize = src.FFTSize
@@ -771,17 +828,22 @@ func kWeightCoeffs(sampleRate int) (shelf, highpass biquadCoeffs) {
 	}
 
 	// Stage 2: Revised Low-frequency B-weighting (RLB) high-pass filter (~38.14 Hz).
+	// Scaling by a0_48/a0 matches ITU-R BS.1770-4 Table 2 identically at 48 kHz (b0=1, b1=-2, b2=1)
+	// while preserving the exact same high-frequency passband gain across arbitrary sample rates.
 	const (
 		f0HP = 38.13547087602444
 		qHP  = 0.5003270373238773
 	)
 	if f0HP < 0.49*fs {
+		k48 := math.Tan(math.Pi * f0HP / 48000.0)
+		a0Ref := 1.0 + k48/qHP + k48*k48
 		k := math.Tan(math.Pi * f0HP / fs)
 		a0 := 1.0 + k/qHP + k*k
+		gain := a0Ref / a0
 		highpass = biquadCoeffs{
-			b0: 1.0 / a0,
-			b1: -2.0 / a0,
-			b2: 1.0 / a0,
+			b0: gain,
+			b1: -2.0 * gain,
+			b2: gain,
 			a1: 2.0 * (k*k - 1.0) / a0,
 			a2: (1.0 - k/qHP + k*k) / a0,
 		}
@@ -813,6 +875,8 @@ type analyzerInstance struct {
 	sampleRate int
 	channels   int
 	ex         *analyzerExchange
+	resetEpoch *atomic.Uint64
+	seenEpoch  uint64
 
 	// FFT and band state.
 	plan       *fftPlan
@@ -876,27 +940,35 @@ type analyzerInstance struct {
 	visemeState visemeEstimator
 }
 
-func newAnalyzerInstance(opts AnalyzerOptions, sampleRate, channels int, ex *analyzerExchange) *analyzerInstance {
+func newAnalyzerInstance(opts AnalyzerOptions, sampleRate, channels int, ex *analyzerExchange, resetEpoch *atomic.Uint64, initialEpoch uint64) *analyzerInstance {
 	ensureLanczos4Phases()
 	plan := newFFTPlan(opts.FFTSize)
 	edges := ex.bandEdgesHz
 	bandCount := len(edges) - 1
 	ranges := make([]bandRange, bandCount)
 	binHz := float64(sampleRate) / float64(opts.FFTSize)
+	// Partition non-DC FFT bins [1..plan.bins-1] into non-overlapping half-open bands
+	// [edges[i], edges[i+1]) (closed on the final band) so boundary bins are never double-counted.
 	for i := range bandCount {
-		lo := int(math.Floor(float64(edges[i]) / binHz))
-		hi := int(math.Ceil(float64(edges[i+1]) / binHz))
+		loEdge := float64(edges[i])
+		hiEdge := float64(edges[i+1])
+		lo := int(math.Ceil(loEdge / binHz))
 		if lo < 1 {
 			lo = 1
 		}
-		if hi < lo {
-			hi = lo
+		var hi int
+		if i == bandCount-1 {
+			hi = int(math.Floor(hiEdge / binHz))
+		} else {
+			// Strictly below hiEdge so bin k with k*binHz == hiEdge belongs to band i+1.
+			raw := hiEdge / binHz
+			hi = int(math.Floor(raw))
+			if float64(hi)*binHz >= hiEdge {
+				hi--
+			}
 		}
 		if hi >= plan.bins {
 			hi = plan.bins - 1
-		}
-		if lo >= plan.bins {
-			lo = plan.bins - 1
 		}
 		ranges[i] = bandRange{lo: lo, hi: hi}
 	}
@@ -915,6 +987,8 @@ func newAnalyzerInstance(opts AnalyzerOptions, sampleRate, channels int, ex *ana
 		sampleRate:     sampleRate,
 		channels:       channels,
 		ex:             ex,
+		resetEpoch:     resetEpoch,
+		seenEpoch:      initialEpoch,
 		plan:           plan,
 		monoRing:       make([]float64, opts.FFTSize),
 		fftRe:          make([]float64, opts.FFTSize),
@@ -952,16 +1026,87 @@ func newAnalyzerInstance(opts AnalyzerOptions, sampleRate, channels int, ex *ana
 	return inst
 }
 
+func sanitizePCM64(x float64) float64 {
+	if !finite(x) {
+		return 0
+	}
+	const maxPCM = 1e6
+	if x > maxPCM {
+		return maxPCM
+	}
+	if x < -maxPCM {
+		return -maxPCM
+	}
+	return x
+}
+
+func (a *analyzerInstance) clearStateInPlace() {
+	clear(a.monoRing)
+	a.ringPos = 0
+	a.hopCounter = 0
+	a.totalRead = 0
+	clear(a.fftRe)
+	clear(a.fftIm)
+	clear(a.magCur)
+	clear(a.magPrev)
+	a.hasPrevMag = false
+	clear(a.bandsCur)
+
+	clear(a.fluxHist[:])
+	a.fluxHistPos = 0
+	a.fluxHistCount = 0
+	a.cooldownRemain = 0
+	a.onsetFlux = 0
+	a.onsetHit = false
+	a.onsetCount = 0
+
+	clear(a.tpHist)
+	a.tpHistPos = 0
+
+	clear(a.kS1z1)
+	clear(a.kS1z2)
+	clear(a.kS2z1)
+	clear(a.kS2z2)
+
+	a.curSubFrames = 0
+	a.subPos = 0
+	a.subCount = 0
+	clear(a.subFrames[:])
+	clear(a.subKEnergy[:])
+	a.curKEnergy = 0
+	clear(a.subChSq)
+	clear(a.subChPeak)
+	clear(a.curChSq)
+	clear(a.curChPeak)
+	for c := range a.channels {
+		a.chRMSDB[c] = MinMeterDB
+		a.chPeakDB[c] = MinMeterDB
+	}
+	a.rmsDB = MinMeterDB
+	a.truePeakDB = MinMeterDB
+	a.momLUFS = MinMeterDB
+	a.shortLUFS = MinMeterDB
+	a.seq = 0
+	a.visemeState.reset()
+}
+
 // Process analyzes block non-destructively (zero heap allocations) and publishes a snapshot.
 func (a *analyzerInstance) Process(block []float32) {
 	ch := a.channels
 	if ch <= 0 || len(block) < ch || len(block)%ch != 0 {
 		return
 	}
+	if a.resetEpoch != nil {
+		if ep := a.resetEpoch.Load(); ep != a.seenEpoch {
+			a.clearStateInPlace()
+			a.seenEpoch = ep
+		}
+	}
 	frames := len(block) / ch
 	invCh := 1.0 / float64(ch)
 	fftN := a.plan.n
 	hop := a.opts.HopSize
+	ranFFT := false
 	hopOnset := false
 
 	for f := range frames {
@@ -970,10 +1115,7 @@ func (a *analyzerInstance) Process(block []float32) {
 		var frameKEnergy float64
 
 		for c := range ch {
-			x := float64(block[base+c])
-			if x != x || math.IsInf(x, 0) {
-				x = 0
-			}
+			x := sanitizePCM64(float64(block[base+c]))
 			mono += x
 			a.curChSq[c] += x * x
 
@@ -1024,11 +1166,14 @@ func (a *analyzerInstance) Process(block []float32) {
 		if a.ringPos >= fftN {
 			a.ringPos = 0
 		}
-		a.totalRead++
+		if a.totalRead < fftN {
+			a.totalRead++
+		}
 		a.hopCounter++
 		if a.hopCounter >= hop {
 			a.hopCounter = 0
 			if a.totalRead >= fftN {
+				ranFFT = true
 				a.runFFTFrame()
 				if a.onsetHit {
 					hopOnset = true
@@ -1038,7 +1183,9 @@ func (a *analyzerInstance) Process(block []float32) {
 	}
 
 	a.updateMeters()
-	a.onsetHit = hopOnset
+	if ranFFT {
+		a.onsetHit = hopOnset
+	}
 	a.publish()
 }
 
@@ -1160,6 +1307,7 @@ func (a *analyzerInstance) runFFTFrame() {
 	twoInvSum := 2.0 * invSum
 	smooth := a.opts.SpectrumSmoothing
 	oneMinusSmooth := 1.0 - smooth
+	firstFrame := !a.hasPrevMag
 
 	var flux float64
 	for k := range bins {
@@ -1170,13 +1318,13 @@ func (a *analyzerInstance) runFFTFrame() {
 			scale = invSum
 		}
 		mag := float32(rawMag * scale)
-		if a.hasPrevMag && k > 0 {
+		if !firstFrame && k > 0 {
 			if diff := float64(mag) - float64(a.magPrev[k]); diff > 0 {
 				flux += diff
 			}
 		}
 		a.magPrev[k] = mag
-		if smooth > 0 && a.hasPrevMag {
+		if smooth > 0 && !firstFrame {
 			a.magCur[k] = float32(float64(a.magCur[k])*smooth + float64(mag)*oneMinusSmooth)
 		} else {
 			a.magCur[k] = mag
@@ -1197,7 +1345,7 @@ func (a *analyzerInstance) runFFTFrame() {
 			powSum += p
 		}
 		bandRMS := float32(math.Sqrt(powSum * parsevalScale))
-		if smooth > 0 {
+		if smooth > 0 && !firstFrame {
 			a.bandsCur[bi] = float32(float64(a.bandsCur[bi])*smooth + float64(bandRMS)*oneMinusSmooth)
 		} else {
 			a.bandsCur[bi] = bandRMS
@@ -1250,7 +1398,7 @@ func (a *analyzerInstance) publish() {
 	slot.MomentaryLUFS = a.momLUFS
 	slot.ShortTermLUFS = a.shortLUFS
 	slot.Visemes = a.visemeState.current
-	a.ex.publishWriteSlot()
+	a.ex.publishWriteSlot(a.seenEpoch)
 }
 
 func linearToDB32(v float64) float32 {
@@ -1372,6 +1520,9 @@ func (v *visemeEstimator) updateFromFFT(fftRe, fftIm []float64, bins int, parsev
 		}
 		re, im := fftRe[k], fftIm[k]
 		p := (re*re + im*im) * parsevalScale
+		if !finite(p) || p < 0 {
+			continue
+		}
 		if k < bins-1 {
 			p *= 2.0
 		}
@@ -1426,6 +1577,9 @@ func (v *visemeEstimator) updateFromFFT(fftRe, fftIm []float64, bins int, parsev
 		}
 	}
 
+	if !finite(eSpeech) || eSpeech < 0 {
+		eSpeech = 0
+	}
 	speechRMS := math.Sqrt(eSpeech)
 	const (
 		noiseGateDB = -50.0
@@ -1434,7 +1588,7 @@ func (v *visemeEstimator) updateFromFFT(fftRe, fftIm []float64, bins int, parsev
 	var target [VisemeCount]float64
 	var targetJaw, targetEnv float64
 
-	if speechRMS <= 1e-6 {
+	if !finite(speechRMS) || speechRMS <= 1e-6 {
 		target[VisemeSil] = 1.0
 		v.prevSpeechE = 0
 	} else {
@@ -1575,32 +1729,65 @@ func (v *visemeEstimator) updateFromFFT(fftRe, fftIm []float64, bins int, parsev
 		}
 	}
 
-	// Apply per-viseme attack/release exponential smoothing.
+	// Apply per-viseme attack/release exponential smoothing, sanitizing any non-finite input or state.
 	var bestV Viseme
 	var bestW float32 = -1
 	for i := range VisemeCount {
+		tv := target[i]
+		if !finite(tv) {
+			tv = 0
+		}
+		sv := v.smoothed[i]
+		if !finite(sv) {
+			sv = 0
+		}
 		coef := v.releaseCoef
-		if target[i] > v.smoothed[i] {
+		if tv > sv {
 			coef = v.attackCoef
 		}
-		v.smoothed[i] = flushDenormal(target[i] + coef*(v.smoothed[i]-target[i]))
-		w32 := float32(clampRange(v.smoothed[i], 0, 1))
+		next := flushDenormal(tv + coef*(sv-tv))
+		if !finite(next) {
+			next = 0
+		}
+		v.smoothed[i] = next
+		w32 := float32(clampRange(next, 0, 1))
 		v.current.Weights[i] = w32
 		if w32 > bestW {
 			bestW = w32
 			bestV = i
 		}
 	}
+	if !finite(targetJaw) {
+		targetJaw = 0
+	}
+	if !finite(v.smoothJaw) {
+		v.smoothJaw = 0
+	}
 	jawCoef := v.releaseCoef
 	if targetJaw > v.smoothJaw {
 		jawCoef = v.attackCoef
 	}
 	v.smoothJaw = flushDenormal(targetJaw + jawCoef*(v.smoothJaw-targetJaw))
+	if !finite(v.smoothJaw) {
+		v.smoothJaw = 0
+	}
+	if !finite(targetEnv) {
+		targetEnv = 0
+	}
+	if !finite(v.smoothEnv) {
+		v.smoothEnv = 0
+	}
 	envCoef := v.releaseCoef
 	if targetEnv > v.smoothEnv {
 		envCoef = v.attackCoef
 	}
 	v.smoothEnv = flushDenormal(targetEnv + envCoef*(v.smoothEnv-targetEnv))
+	if !finite(v.smoothEnv) {
+		v.smoothEnv = 0
+	}
+	if !finite(v.prevSpeechE) || v.prevSpeechE < 0 {
+		v.prevSpeechE = 0
+	}
 
 	v.current.JawOpen = float32(clampRange(v.smoothJaw, 0, 1))
 	v.current.Envelope = float32(clampRange(v.smoothEnv, 0, 1))
@@ -1616,13 +1803,19 @@ func formantAffinity(f1, f2, c1, c2, sig1, sig2 float64) float64 {
 // AnalyzeVisemes deterministically precomputes a time-indexed VisemeTrack sampled at fps from
 // interleaved normalized PCM samples in [-1, 1]. The returned curve is safe for random-access
 // cutscene Seek scrubbing and visual novel portrait lip-sync.
+// Non-positive or non-finite fps defaults to 60; extreme values are clamped to [0.1, min(sampleRate, 1000)].
 func AnalyzeVisemes(pcm []float64, sampleRate, channels int, fps float64) VisemeTrack {
 	if sampleRate <= 0 || channels <= 0 || len(pcm) < channels {
 		return VisemeTrack{}
 	}
+	maxFPS := min(float64(sampleRate), 1000.0)
+	if maxFPS < 0.1 {
+		maxFPS = 0.1
+	}
 	if !finite(fps) || fps <= 0 {
 		fps = defVisemeFPS
 	}
+	fps = clampRange(fps, 0.1, maxFPS)
 	totalFrames := len(pcm) / channels
 	if totalFrames == 0 {
 		return VisemeTrack{FPS: fps}
@@ -1634,6 +1827,9 @@ func AnalyzeVisemes(pcm []float64, sampleRate, channels int, fps float64) Viseme
 		fftSize = 512
 	}
 	hopF := float64(sampleRate) / fps
+	if hopF < 1 {
+		hopF = 1
+	}
 	hopInt := max(1, int(math.Round(hopF)))
 
 	plan := newFFTPlan(fftSize)
@@ -1661,10 +1857,7 @@ func AnalyzeVisemes(pcm []float64, sampleRate, channels int, fps float64) Viseme
 			if srcFrame >= 0 && srcFrame < totalFrames {
 				base := srcFrame * channels
 				for c := range channels {
-					s := pcm[base+c]
-					if finite(s) {
-						m += s
-					}
+					m += sanitizePCM64(pcm[base+c])
 				}
 				m *= invCh
 			}
