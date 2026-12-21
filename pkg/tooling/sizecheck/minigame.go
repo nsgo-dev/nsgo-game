@@ -292,6 +292,7 @@ type MiniGameBudgetExceededError struct {
 	Report MiniGameReport
 }
 
+// Error reports how many limits were exceeded followed by every violation.
 func (e *MiniGameBudgetExceededError) Error() string {
 	return fmt.Sprintf("minigame size budget exceeded (%d violation(s)): %s",
 		len(e.Report.Violations), strings.Join(e.Report.Violations, "; "))
