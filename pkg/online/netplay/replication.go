@@ -321,10 +321,19 @@ type ReplicationStats struct {
 	SnapshotsSent      uint64
 	FullSnapshotsSent  uint64
 	DeltaSnapshotsSent uint64
-	AvgBytesPerTick    float64
-	// SnapshotsDeferred counts the times Step held a peer's snapshot back because the peer's budget (SetPeerBudget) could not cover it, and BytesDeferred their sizes. A snapshot held back on several ticks counts once per tick.
+	// PartialSnapshotsSent counts delta snapshots that packed a highest-priority
+	// subset of dirty entities to fit within SetPeerBudget while deferring lower-
+	// priority entities to later ticks.
+	PartialSnapshotsSent uint64
+	AvgBytesPerTick      float64
+	// SnapshotsDeferred counts the times Step held a peer's whole snapshot back
+	// because the peer's budget (SetPeerBudget) could not cover it, and
+	// BytesDeferred counts total deferred snapshot and partial-delta entity bytes.
 	SnapshotsDeferred uint64
 	BytesDeferred     uint64
+	// EntitiesDeferred counts individual entity updates deferred across partial
+	// delta snapshots under SetPeerBudget.
+	EntitiesDeferred uint64
 }
 
 type worldSnapshot struct {
@@ -351,6 +360,15 @@ type peerReplState struct {
 	sentTicks   map[uint32][]EntityID
 	lastSentIDs []EntityID
 	hasLastSent bool
+	// sentDeferred records per-tick baseline overrides for entities whose updates
+	// or spawns were deferred (by SetPeerBudget or UpdateFrequency) when sending
+	// tick to this peer, keeping per-peer delta baselines exact.
+	sentDeferred map[uint32]map[EntityID]peerDeferredState
+	// accum holds per-entity priority accumulators for partial delta packing.
+	accum map[EntityID]float64
+	// entityLastStep tracks the 1-based ServerWorld.stepTicks on which each entity
+	// was last sent to this peer for UpdateFrequency throttling.
+	entityLastStep map[EntityID]uint64
 }
 
 func (ps *peerReplState) recordSent(tick uint32, sortedIDs []EntityID) {
@@ -383,6 +401,23 @@ type entityReplMeta struct {
 	pendingCorrection bool
 	hasCorrection     bool
 	correctionTick    uint32
+
+	priority        float32
+	updateFrequency float32
+	dormancy        Dormancy
+
+	hasBornTick        bool
+	bornTick           uint32
+	lastChangedTick    uint32
+	dirtySinceStep     bool
+	needsDormantFlush  bool
+	hasFrozen          bool
+	frozen             EntityState
+	dormantStartTick   uint32
+	dormantFromEpoch   bool
+	dormantChangedTick uint32
+	inRecentDormant    bool
+	dormantSpans       []dormantSpan
 }
 
 // ServerWorld owns authoritative entity state and replicates compact full and bitmask-delta snapshots to connected peers over a Transport.
@@ -422,9 +457,22 @@ type ServerWorld struct {
 	stepPeerIDs   []EntityID
 	deltaDespawns []EntityID
 	deltaUpdates  []encodedDeltaUpdate
+	scoredUpdates []scoredDeltaUpdate
 	snapPool      []*serverSnapshot
 	connMark      map[PeerID]uint64
 	connGen       uint64
+
+	// Per-entity replication priority, update frequency, and dormancy tracking.
+	activeIDs       map[EntityID]struct{}
+	dormantCount    int
+	freqCount       int
+	recentDormant   []EntityID
+	despawnLog      []despawnRecord
+	pendingDespawns []pendingDespawn
+	priorityFunc    func(peer PeerID, e EntityState, basePriority float32) float32
+	tickRate        float32
+	hasTick         bool
+	lastStepTick    uint32
 
 	stats     ReplicationStats
 	stepTicks uint64
@@ -437,7 +485,7 @@ type ServerWorld struct {
 // defaultBudgetTickRate is the Step rate SetPeerBudget assumes when it is given none.
 const defaultBudgetTickRate = 60
 
-// SetPeerBudget limits the replication bytes Step sends each peer to bytesPerSecond on average, for a server that calls Step ticksPerSecond times a second (60 when ticksPerSecond is 0 or less). Each peer has a token bucket that fills by bytesPerSecond/ticksPerSecond every Step and holds at most one second's worth; a peer's snapshot is sent whole when the bucket covers it and held back otherwise, so the next Step sends a newer one. A snapshot larger than a second's worth is sent once the bucket is full and leaves it in debt, so no peer is starved however large the world grows. A new peer starts with a full bucket and gets its first snapshot at once. Held-back snapshots are counted in Stats().SnapshotsDeferred and BytesDeferred. A bytesPerSecond of 0 or less removes the limit.
+// SetPeerBudget limits the replication bytes Step sends each peer to bytesPerSecond on average, for a server that calls Step ticksPerSecond times a second (60 when ticksPerSecond is 0 or less). Each peer has a token bucket that fills by bytesPerSecond/ticksPerSecond every Step and holds at most one second's worth. Full snapshots are sent whole when the bucket covers them (or once the bucket is full for snapshots larger than one second's worth, leaving it in debt). Delta snapshots pack dirty entities in descending priority-accumulator order (see SetPriority, SetPriorityFunc, and SetUpdateFrequency) up to the available bucket bytes, deferring lower-priority entities to later ticks without starving critical nearby entities. A new peer starts with a full bucket and gets its first snapshot at once. Held-back snapshots and deferred entity bytes are reported in Stats().SnapshotsDeferred, PartialSnapshotsSent, EntitiesDeferred, and BytesDeferred. A bytesPerSecond of 0 or less removes the limit.
 func (w *ServerWorld) SetPeerBudget(bytesPerSecond, ticksPerSecond int) {
 	if bytesPerSecond <= 0 {
 		w.peerBudget, w.budgetPerTick = 0, 0
@@ -527,13 +575,62 @@ func (w *ServerWorld) SetEpoch(epoch uint32) {
 	w.historyOrder = nil
 	w.history = make(map[uint32]*serverSnapshot)
 	w.historyFiltered = nil
-	w.meta = make(map[EntityID]*entityReplMeta)
+	w.recentDormant = nil
+	w.despawnLog = nil
+	w.pendingDespawns = nil
+	w.hasTick = false
+	w.lastStepTick = 0
+
+	// Preserve per-entity scheduling configuration (Priority, UpdateFrequency,
+	// Dormancy) across epoch changes while clearing epoch-scoped owner/history state.
+	prevMeta := w.meta
+	w.meta = make(map[EntityID]*entityReplMeta, len(prevMeta))
+	w.dormantCount = 0
+	w.freqCount = 0
+	w.activeIDs = nil
+	for id, old := range prevMeta {
+		if old == nil {
+			continue
+		}
+		if _, exists := w.entities[id]; !exists {
+			continue
+		}
+		if old.priority == 0 && old.updateFrequency == 0 && old.dormancy == DormancyActive {
+			continue
+		}
+		nm := &entityReplMeta{
+			priority:        old.priority,
+			updateFrequency: old.updateFrequency,
+			dormancy:        old.dormancy,
+		}
+		if nm.updateFrequency > 0 {
+			w.freqCount++
+		}
+		if nm.dormancy == DormancyDormant {
+			if old.hasFrozen {
+				nm.frozen = old.frozen
+			} else {
+				nm.frozen = w.entities[id].Clone()
+			}
+			nm.hasFrozen = true
+			nm.dormantFromEpoch = true
+			w.dormantCount++
+		}
+		w.meta[id] = nm
+	}
+	if w.dormantCount > 0 {
+		w.ensureActiveIDs()
+	}
+
 	for _, ps := range w.peers {
 		ps.ackedTick, ps.hasAck = 0, false
 		ps.lastInputSeq, ps.hasInputSeq = 0, false
 		ps.sentTicks = nil
 		ps.lastSentIDs = nil
 		ps.hasLastSent = false
+		ps.sentDeferred = nil
+		ps.accum = nil
+		ps.entityLastStep = nil
 	}
 }
 
@@ -579,6 +676,9 @@ func (w *ServerWorld) resetFilteredPeerBaselines() {
 		ps.sentTicks = nil
 		ps.lastSentIDs = nil
 		ps.hasLastSent = false
+		ps.sentDeferred = nil
+		ps.accum = nil
+		ps.entityLastStep = nil
 	}
 }
 
@@ -657,6 +757,9 @@ func (w *ServerWorld) Spawn(state EntityState, opts ...SpawnOption) EntityID {
 		}
 	}
 	w.entities[id] = cp
+	if w.activeIDs != nil {
+		w.activeIDs[id] = struct{}{}
+	}
 	return id
 }
 
@@ -669,7 +772,14 @@ func (w *ServerWorld) SetOwner(id EntityID, owner PeerID) bool {
 	if e.Owner != owner {
 		e.Owner = owner
 		w.entities[id] = e
-		delete(w.meta, id)
+		w.resetOwnerMeta(id)
+		if m := w.meta[id]; m != nil {
+			if m.dormancy == DormancyDormant {
+				w.wakeEntity(id, DormancyFlush)
+			} else {
+				m.dirtySinceStep = true
+			}
+		}
 	}
 	return true
 }
@@ -686,6 +796,9 @@ func (w *ServerWorld) Update(id EntityID, state EntityState) bool {
 	if prev.Owner != 0 && diffEntityMask(prev, cp)&w.clientOwnedMask(prev.Kind) != 0 {
 		w.entityMeta(id).pendingCorrection = true
 	}
+	if m := w.meta[id]; m != nil && m.dormancy != DormancyDormant {
+		m.dirtySinceStep = true
+	}
 	w.entities[id] = cp
 	return true
 }
@@ -695,6 +808,7 @@ func (w *ServerWorld) Despawn(id EntityID) bool {
 	if _, ok := w.entities[id]; !ok {
 		return false
 	}
+	w.cleanupSchedulingForDespawn(id)
 	delete(w.entities, id)
 	delete(w.meta, id)
 	return true
@@ -741,7 +855,14 @@ func (w *ServerWorld) releasePeerOwnership(peer PeerID) {
 		if e.Owner == peer {
 			e.Owner = 0
 			w.entities[id] = e
-			delete(w.meta, id)
+			w.resetOwnerMeta(id)
+			if m := w.meta[id]; m != nil {
+				if m.dormancy == DormancyDormant {
+					w.wakeEntity(id, DormancyFlush)
+				} else {
+					m.dirtySinceStep = true
+				}
+			}
 		}
 	}
 }
@@ -791,25 +912,42 @@ func (w *ServerWorld) Step(tick uint32) error {
 	}
 
 	w.stampCorrections(tick)
+	if len(w.pendingDespawns) > 0 {
+		for _, pd := range w.pendingDespawns {
+			w.despawnLog = append(w.despawnLog, despawnRecord{
+				id:          pd.id,
+				despawnTick: tick,
+				hasBorn:     pd.hasBorn,
+				bornTick:    pd.bornTick,
+			})
+		}
+		w.pendingDespawns = w.pendingDespawns[:0]
+	}
+
 	filtered := w.hasInterest()
 	snap := w.recordSnapshot(tick, filtered)
+	w.hasTick = true
+	w.lastStepTick = tick
 
 	if len(connected) == 0 {
+		w.finalizeDormantFlushes(tick)
 		return nil
 	}
 
 	if w.interestProvider != nil {
-		w.interestProvider.Prepare(snap.ents)
+		w.interestProvider.Prepare(w.prepareInterestEntities(snap))
 	}
 
 	w.stepTicks++
 	var firstErr error
 	var fullParts [][]byte
 	var fullErr error
+	schedulingActive := w.hasSchedulingActive()
 
 	// For unfiltered broadcasts, peers sharing a baselineTick with no client-owned
-	// layout fields receive byte-identical delta packets. Cache per baselineTick
-	// (fast single-slot + map fallback) so N peers encode once instead of N times.
+	// layout fields receive byte-identical delta packets when no per-peer
+	// scheduling or deferred baseline applies. Cache per baselineTick (fast
+	// single-slot + map fallback) so N peers encode once instead of N times.
 	var (
 		sharedHasOne     bool
 		sharedBaseTick   uint32
@@ -817,7 +955,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 		sharedDeltas     map[uint32][]byte
 		clientOwnedPeers map[PeerID]struct{}
 	)
-	if !filtered {
+	if !filtered && !schedulingActive {
 		for _, e := range w.entities {
 			if e.Owner != 0 && clientOwnedMaskFor(w.layouts, e.Kind) != 0 {
 				if clientOwnedPeers == nil {
@@ -840,14 +978,28 @@ func (w *ServerWorld) Step(tick uint32) error {
 		var parts [][]byte
 		isDelta := false
 		var curIDs []EntityID
+		var schedRes scheduledDeltaResult
+		usedScheduled := false
 
 		if filtered {
 			curIDs = w.visibleIDsForPeer(peerID)
 			if ps.hasAck && tickAfter(tick, ps.ackedTick) {
 				if base, ok := w.history[ps.ackedTick]; ok {
 					if baseIDs, okSent := ps.sentTicks[ps.ackedTick]; okSent {
-						// A delta that outgrew the packet limit falls back to a split full snapshot.
-						if delta := w.encodeDeltaSubset(tick, ps.ackedTick, ps.lastInputSeq, base, baseIDs, curIDs, peerID); len(delta) <= w.maxSize {
+						hasDef := ps.sentDeferred != nil && len(ps.sentDeferred[ps.ackedTick]) > 0
+						if schedulingActive || hasDef {
+							schedRes = w.buildScheduledDelta(tick, ps.ackedTick, ps, base, true, baseIDs, curIDs, peerID)
+							if schedRes.deferredWhole {
+								w.stats.SnapshotsDeferred++
+								w.stats.BytesDeferred += uint64(schedRes.wholeSize)
+								continue
+							}
+							if !schedRes.overflowMaxSize {
+								parts = [][]byte{schedRes.payload}
+								isDelta = true
+								usedScheduled = true
+							}
+						} else if delta := w.encodeDeltaSubset(tick, ps.ackedTick, ps.lastInputSeq, base, baseIDs, curIDs, peerID); len(delta) <= w.maxSize {
 							parts = [][]byte{delta}
 							isDelta = true
 						}
@@ -856,7 +1008,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 			}
 			if !isDelta {
 				var err error
-				parts, err = w.encodeFullSubset(tick, ps.lastInputSeq, curIDs)
+				parts, err = w.encodeFullReplicated(tick, ps.lastInputSeq, curIDs)
 				if err != nil {
 					if firstErr == nil {
 						firstErr = err
@@ -868,40 +1020,55 @@ func (w *ServerWorld) Step(tick uint32) error {
 			if ps.hasAck && tickAfter(tick, ps.ackedTick) {
 				if base, ok := w.history[ps.ackedTick]; ok {
 					if _, wasFiltered := w.historyFiltered[ps.ackedTick]; !wasFiltered {
-						var delta []byte
-						_, peerHasOwned := clientOwnedPeers[peerID]
-						if !peerHasOwned && ps.lastInputSeq == 0 {
-							if sharedHasOne && sharedBaseTick == ps.ackedTick {
-								delta = sharedDelta
-							} else if sharedDeltas != nil {
-								if cached, ok := sharedDeltas[ps.ackedTick]; ok {
-									delta = cached
-								}
+						hasDef := ps.sentDeferred != nil && len(ps.sentDeferred[ps.ackedTick]) > 0
+						if schedulingActive || hasDef {
+							schedRes = w.buildScheduledDelta(tick, ps.ackedTick, ps, base, false, nil, nil, peerID)
+							if schedRes.deferredWhole {
+								w.stats.SnapshotsDeferred++
+								w.stats.BytesDeferred += uint64(schedRes.wholeSize)
+								continue
 							}
-							if delta == nil {
-								delta = w.encodeDeltaForPeer(tick, ps.ackedTick, 0, base, 0)
-								if !sharedHasOne {
-									sharedHasOne = true
-									sharedBaseTick = ps.ackedTick
-									sharedDelta = delta
-								} else {
-									if sharedDeltas == nil {
-										sharedDeltas = make(map[uint32][]byte, 4)
-									}
-									sharedDeltas[ps.ackedTick] = delta
-								}
+							if !schedRes.overflowMaxSize {
+								parts = [][]byte{schedRes.payload}
+								isDelta = true
+								usedScheduled = true
 							}
 						} else {
-							deltaPeer := PeerID(0)
-							if peerHasOwned {
-								deltaPeer = peerID
+							var delta []byte
+							_, peerHasOwned := clientOwnedPeers[peerID]
+							if !peerHasOwned && ps.lastInputSeq == 0 {
+								if sharedHasOne && sharedBaseTick == ps.ackedTick {
+									delta = sharedDelta
+								} else if sharedDeltas != nil {
+									if cached, ok := sharedDeltas[ps.ackedTick]; ok {
+										delta = cached
+									}
+								}
+								if delta == nil {
+									delta = w.encodeDeltaForPeer(tick, ps.ackedTick, 0, base, 0)
+									if !sharedHasOne {
+										sharedHasOne = true
+										sharedBaseTick = ps.ackedTick
+										sharedDelta = delta
+									} else {
+										if sharedDeltas == nil {
+											sharedDeltas = make(map[uint32][]byte, 4)
+										}
+										sharedDeltas[ps.ackedTick] = delta
+									}
+								}
+							} else {
+								deltaPeer := PeerID(0)
+								if peerHasOwned {
+									deltaPeer = peerID
+								}
+								delta = w.encodeDeltaForPeer(tick, ps.ackedTick, ps.lastInputSeq, base, deltaPeer)
 							}
-							delta = w.encodeDeltaForPeer(tick, ps.ackedTick, ps.lastInputSeq, base, deltaPeer)
-						}
-						// A delta that outgrew the packet limit falls back to a split full snapshot.
-						if len(delta) <= w.maxSize {
-							parts = [][]byte{delta}
-							isDelta = true
+							// A delta that outgrew the packet limit falls back to a split full snapshot.
+							if len(delta) <= w.maxSize {
+								parts = [][]byte{delta}
+								isDelta = true
+							}
 						}
 					}
 				}
@@ -909,7 +1076,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 			if !isDelta {
 				if ps.lastInputSeq == 0 {
 					if fullParts == nil && fullErr == nil {
-						fullParts, fullErr = w.encodeFull(tick, 0)
+						fullParts, fullErr = w.encodeFullReplicated(tick, 0, nil)
 					}
 					if fullErr != nil {
 						if firstErr == nil {
@@ -920,7 +1087,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 					parts = fullParts
 				} else {
 					var err error
-					parts, err = w.encodeFull(tick, ps.lastInputSeq)
+					parts, err = w.encodeFullReplicated(tick, ps.lastInputSeq, nil)
 					if err != nil {
 						if firstErr == nil {
 							firstErr = err
@@ -931,8 +1098,8 @@ func (w *ServerWorld) Step(tick uint32) error {
 			}
 		}
 
-		if w.peerBudget > 0 {
-			// The snapshot goes whole or not at all: a part of a full snapshot is useless without the rest.
+		if w.peerBudget > 0 && !usedScheduled {
+			// Full snapshots (and unscheduled packets) go whole or not at all: a part of a full snapshot is useless without the rest.
 			size := 0
 			for _, payload := range parts {
 				size += len(payload)
@@ -965,13 +1132,45 @@ func (w *ServerWorld) Step(tick uint32) error {
 		if filtered {
 			ps.recordSent(tick, curIDs)
 		}
-		w.stats.SnapshotsSent++
 		if isDelta {
+			if usedScheduled {
+				w.recordPeerDeferred(ps, tick, schedRes.deferred)
+				if schedRes.deferredCount > 0 {
+					w.stats.PartialSnapshotsSent++
+					w.stats.EntitiesDeferred += uint64(schedRes.deferredCount)
+					w.stats.BytesDeferred += uint64(schedRes.deferredBytes)
+				}
+			} else if ps.sentDeferred != nil {
+				delete(ps.sentDeferred, tick)
+			}
+			w.stats.SnapshotsSent++
 			w.stats.DeltaSnapshotsSent++
 		} else {
+			if ps.sentDeferred != nil {
+				delete(ps.sentDeferred, tick)
+			}
+			if ps.accum != nil {
+				clear(ps.accum)
+			}
+			if w.freqCount > 0 {
+				if ps.entityLastStep == nil {
+					ps.entityLastStep = make(map[EntityID]uint64, len(w.entities))
+				}
+				if filtered {
+					for _, id := range curIDs {
+						ps.entityLastStep[id] = w.stepTicks
+					}
+				} else {
+					for id := range w.entities {
+						ps.entityLastStep[id] = w.stepTicks
+					}
+				}
+			}
+			w.stats.SnapshotsSent++
 			w.stats.FullSnapshotsSent++
 		}
 	}
+	w.finalizeDormantFlushes(tick)
 	return firstErr
 }
 
@@ -993,9 +1192,17 @@ func (w *ServerWorld) visibleIDsForPeer(peerID PeerID) []EntityID {
 		}
 		ids = ids[:n]
 	} else if w.interest != nil {
-		for id, e := range w.entities {
-			if w.interest(peerID, e) {
-				ids = append(ids, id)
+		if w.dormantCount == 0 {
+			for id, e := range w.entities {
+				if w.interest(peerID, e) {
+					ids = append(ids, id)
+				}
+			}
+		} else {
+			for id := range w.entities {
+				if e, ok := w.replicatedState(id); ok && w.interest(peerID, e) {
+					ids = append(ids, id)
+				}
 			}
 		}
 		slices.Sort(ids)
@@ -1160,6 +1367,9 @@ func (w *ServerWorld) drainAcks() {
 		candidate.ID = id
 		candidate.Owner = after.Owner
 		w.entities[id] = candidate
+		if m.dormancy != DormancyDormant {
+			m.dirtySinceStep = true
+		}
 	}
 }
 
@@ -1231,7 +1441,11 @@ func (w *ServerWorld) evictOldestSnapshot() {
 		if ps.sentTicks != nil {
 			delete(ps.sentTicks, oldest)
 		}
+		if ps.sentDeferred != nil {
+			delete(ps.sentDeferred, oldest)
+		}
 	}
+	w.pruneSchedulingHistory()
 }
 
 func (w *ServerWorld) recordSnapshot(tick uint32, filtered bool) *serverSnapshot {
@@ -1241,6 +1455,11 @@ func (w *ServerWorld) recordSnapshot(tick uint32, filtered bool) *serverSnapshot
 		w.evictOldestSnapshot()
 	}
 
+	nEnts := len(w.entities)
+	if w.dormantCount > 0 && w.activeIDs != nil {
+		nEnts = len(w.activeIDs)
+	}
+
 	var snap *serverSnapshot
 	if n := len(w.snapPool); n > 0 {
 		snap = w.snapPool[n-1]
@@ -1248,23 +1467,43 @@ func (w *ServerWorld) recordSnapshot(tick uint32, filtered bool) *serverSnapshot
 		w.snapPool = w.snapPool[:n-1]
 	} else {
 		snap = &serverSnapshot{
-			ents: make([]EntityState, 0, len(w.entities)),
+			ents: make([]EntityState, 0, nEnts),
 		}
 	}
 
-	nEnts := len(w.entities)
 	if cap(snap.ents) < nEnts {
 		snap.ents = make([]EntityState, 0, nEnts)
 	}
 	denseLimit := uint32(min(max(nEnts*4, 1024), maxDenseSnapshotID))
 	var maxDense uint32
-	for id, e := range w.entities {
-		snap.ents = append(snap.ents, e.Clone())
-		if uint32(id) < denseLimit && uint32(id) > maxDense {
-			maxDense = uint32(id)
+	if w.dormantCount > 0 && w.activeIDs != nil {
+		for id := range w.activeIDs {
+			e, ok := w.replicatedState(id)
+			if !ok {
+				continue
+			}
+			snap.ents = append(snap.ents, e.Clone())
+			if uint32(id) < denseLimit && uint32(id) > maxDense {
+				maxDense = uint32(id)
+			}
+		}
+	} else if len(w.meta) > 0 {
+		for id := range w.entities {
+			e, _ := w.replicatedState(id)
+			snap.ents = append(snap.ents, e.Clone())
+			if uint32(id) < denseLimit && uint32(id) > maxDense {
+				maxDense = uint32(id)
+			}
+		}
+	} else {
+		for id, e := range w.entities {
+			snap.ents = append(snap.ents, e.Clone())
+			if uint32(id) < denseLimit && uint32(id) > maxDense {
+				maxDense = uint32(id)
+			}
 		}
 	}
-	if nEnts > 0 {
+	if len(snap.ents) > 0 {
 		needIdx := int(maxDense) + 1
 		if needIdx > len(snap.idx) {
 			if needIdx <= cap(snap.idx) {
@@ -1303,6 +1542,9 @@ func (w *ServerWorld) recordSnapshot(tick uint32, filtered bool) *serverSnapshot
 		for _, ps := range w.peers {
 			if ps.sentTicks != nil {
 				delete(ps.sentTicks, tick)
+			}
+			if ps.sentDeferred != nil {
+				delete(ps.sentDeferred, tick)
 			}
 		}
 	}

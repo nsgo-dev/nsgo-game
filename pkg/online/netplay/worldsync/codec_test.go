@@ -123,6 +123,77 @@ func TestLayoutFloatCodecsRejectNonFiniteAndOutOfRangeQuant(t *testing.T) {
 	if _, err := qScalar.Decode([]byte{0x01}); !errors.Is(err, ErrMalformedPayload) {
 		t.Fatalf("qScalar.Decode(truncated) err = %v, want ErrMalformedPayload", err)
 	}
+
+	// Bit-packed vec3 (10-bit = 30 bits = 4 bytes) rejects non-zero padding in low 2 bits.
+	qVec3, ok := layoutCodecFromField[vec3](netplay.LayoutField{
+		Name:  "pos10",
+		Type:  "vec3",
+		Quant: &netplay.LayoutQuantization{Min: &minV, Max: &maxV, Bits: 10},
+	})
+	if !ok {
+		t.Fatal("expected quantized vec3 codec")
+	}
+	encodedVec3, err := qVec3.Encode(vec3{X: 10, Y: -20, Z: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encodedVec3) != 4 {
+		t.Fatalf("bit-packed 10-bit vec3 len = %d, want 4", len(encodedVec3))
+	}
+	badPad := append([]byte(nil), encodedVec3...)
+	badPad[3] |= 0x01 // non-zero padding bit
+	if _, err := qVec3.Decode(badPad); !errors.Is(err, ErrMalformedPayload) {
+		t.Fatalf("qVec3.Decode(non-zero padding) err = %v, want ErrMalformedPayload", err)
+	}
+
+	// Smallest-three quat (default 12-bit = 38 bits = 5 bytes) rejects non-finite, wrong len, and non-zero padding.
+	type quat4 struct {
+		X, Y, Z, W float32
+	}
+	qQuat, ok := layoutCodecFromField[quat4](netplay.LayoutField{Name: "rot", Type: "quat"})
+	if !ok {
+		t.Fatal("expected smallest-three quat codec")
+	}
+	if _, err := qQuat.Encode(quat4{X: float32(math.NaN()), W: 1}); !errors.Is(err, ErrMalformedPayload) {
+		t.Fatalf("qQuat.Encode(NaN) err = %v, want ErrMalformedPayload", err)
+	}
+	encQ, err := qQuat.Encode(quat4{X: 0, Y: 0, Z: 0, W: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encQ) != 5 {
+		t.Fatalf("default 12-bit smallest-three quat len = %d, want 5", len(encQ))
+	}
+	badQPad := append([]byte(nil), encQ...)
+	badQPad[4] |= 0x01 // non-zero padding bit
+	if _, err := qQuat.Decode(badQPad); !errors.Is(err, ErrMalformedPayload) {
+		t.Fatalf("qQuat.Decode(non-zero padding) err = %v, want ErrMalformedPayload", err)
+	}
+
+	// WireFormatV2 ordinal frame rejects duplicate and out-of-range ordinals.
+	dupOrd := encodeWireFrame(wireFrame{
+		version:   WireFormatV2,
+		tableHash: 0x1122334455667788,
+		components: []wireComponent{
+			{ordinal: 0, data: []byte{1}},
+			{ordinal: 0, data: []byte{2}},
+		},
+	})
+	if _, err := decodeWireFrame(dupOrd); !errors.Is(err, ErrMalformedPayload) {
+		t.Fatalf("v2 duplicate ordinal err = %v, want ErrMalformedPayload", err)
+	}
+	var outFrame wireFrame
+	outOfRange := encodeWireFrame(wireFrame{
+		version:   WireFormatV2,
+		tableHash: 0x1122334455667788,
+		components: []wireComponent{
+			{ordinal: 3, data: []byte{1}},
+		},
+	})
+	specs := []*syncedComponent{{name: "a", ordinal: 0}}
+	if err := decodeWireFrameInto(outOfRange, &outFrame, specs, nil, nil, nil, true); !errors.Is(err, ErrMalformedPayload) {
+		t.Fatalf("v2 out-of-range ordinal err = %v, want ErrMalformedPayload", err)
+	}
 }
 
 func TestBlendFloat64AndSlerpQuatEdgeCases(t *testing.T) {

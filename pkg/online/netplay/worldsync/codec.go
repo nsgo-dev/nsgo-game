@@ -2,6 +2,7 @@ package worldsync
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -14,10 +15,22 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
 )
 
+// WireFormatVersion constants select the component framing format inside
+// worldsync EntityState.Props payloads.
+const (
+	// WireFormatV1 encodes component entries with UTF-8 component names (default).
+	WireFormatV1 uint8 = 1
+	// WireFormatV2 encodes component entries with compact uvarint component
+	// ordinals (sorted alphabetically by name), verified by a 64-bit combined
+	// prefab-and-component schema fingerprint (SchemaHash).
+	WireFormatV2 uint8 = 2
+)
+
 // Wire frame constants for worldsync payloads stored in netplay.EntityState.Props.
 const (
-	frameMagic0 byte = 'W'
-	frameMagic1 byte = 0x01
+	frameMagic0   byte = 'W'
+	frameMagic1   byte = 0x01
+	frameMagic1V2 byte = 0x02
 
 	frameHasSpawnData     byte = 1 << 0
 	frameHasComponents    byte = 1 << 1
@@ -33,11 +46,31 @@ const (
 	maxFrameComponents = 4096
 )
 
+// computeSchemaHash produces a deterministic 64-bit SHA-256 fingerprint combining
+// the prefab table hash and the sorted component ordinal table for WireFormatV2.
+func computeSchemaHash(prefabHash uint64, specs []*syncedComponent) uint64 {
+	h := sha256.New()
+	_, _ = h.Write([]byte("nsgo-worldsync-schema-v2\n"))
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], prefabHash)
+	_, _ = h.Write(buf[:])
+	for i, s := range specs {
+		binary.LittleEndian.PutUint32(buf[0:4], uint32(i))
+		binary.LittleEndian.PutUint32(buf[4:8], uint32(len(s.name)))
+		_, _ = h.Write(buf[:])
+		_, _ = h.Write([]byte(s.name))
+		_, _ = h.Write([]byte{'\n'})
+	}
+	sum := h.Sum(nil)
+	return binary.LittleEndian.Uint64(sum[:8])
+}
+
 // ErrMalformedPayload reports a corrupt or incompatible worldsync payload inside EntityState.Props.
 var ErrMalformedPayload = errors.New("worldsync: malformed replication payload")
 
 type wireComponent struct {
 	name        string
+	ordinal     int
 	spec        *syncedComponent
 	removed     bool
 	binary      bool
@@ -46,6 +79,7 @@ type wireComponent struct {
 }
 
 type wireFrame struct {
+	version          uint8
 	tableHash        uint64
 	hasSpawnData     bool
 	spawnData        []byte
@@ -71,7 +105,13 @@ func encodeWireFrameInto(buf []byte, f wireFrame) []byte {
 		flags |= frameHasCorrectionSeq
 	}
 
-	buf = append(buf, frameMagic0, frameMagic1)
+	verByte := frameMagic1
+	useOrdinals := f.version == WireFormatV2
+	if useOrdinals {
+		verByte = frameMagic1V2
+	}
+
+	buf = append(buf, frameMagic0, verByte)
 	buf = binary.LittleEndian.AppendUint64(buf, f.tableHash)
 	buf = append(buf, flags)
 
@@ -100,8 +140,12 @@ func encodeWireFrameInto(buf []byte, f wireFrame) []byte {
 				cf |= compFlagClientOwned
 			}
 			buf = append(buf, cf)
-			buf = binary.AppendUvarint(buf, uint64(len(c.name)))
-			buf = append(buf, c.name...)
+			if useOrdinals {
+				buf = binary.AppendUvarint(buf, uint64(c.ordinal))
+			} else {
+				buf = binary.AppendUvarint(buf, uint64(len(c.name)))
+				buf = append(buf, c.name...)
+			}
 			if !c.removed {
 				buf = binary.AppendUvarint(buf, uint64(len(c.data)))
 				buf = append(buf, c.data...)
@@ -116,13 +160,38 @@ func encodeWireFrame(f wireFrame) []byte {
 	return encodeWireFrameInto(buf, f)
 }
 
+// checkFrameHeaderHash validates the frame magic and compares its table/schema
+// hash against v1Hash (for WireFormatV1) or v2Hash (for WireFormatV2) before
+// decoding component entries, so schema mismatches report ErrPrefabTableMismatch
+// rather than out-of-range ordinals.
+func checkFrameHeaderHash(src []byte, v1Hash, v2Hash uint64, entityID netplay.EntityID) error {
+	if len(src) < 11 {
+		return fmt.Errorf("entity %d: %w: truncated header (%d bytes)", entityID, ErrMalformedPayload, len(src))
+	}
+	if src[0] != frameMagic0 || (src[1] != frameMagic1 && src[1] != frameMagic1V2) {
+		return fmt.Errorf("entity %d: %w: unexpected magic 0x%02x%02x", entityID, ErrMalformedPayload, src[0], src[1])
+	}
+	got := binary.LittleEndian.Uint64(src[2:10])
+	want := v1Hash
+	if src[1] == frameMagic1V2 {
+		want = v2Hash
+	}
+	if got != want {
+		return fmt.Errorf("%w: server table hash 0x%016x != client table hash 0x%016x (entity %d)", ErrPrefabTableMismatch, got, want, entityID)
+	}
+	return nil
+}
+
 // decodeWireFrameInto decodes src into dst, reusing dst.components capacity.
-// When specsByName is non-nil, known component names are resolved without string
-// allocation and duplicate detection uses the reusable seenEpoch/curEpoch table.
-// When cloneData is false, spawnData and component data slices alias src.
+// Supports both WireFormatV1 (UTF-8 component names) and WireFormatV2 (uvarint
+// component ordinals indexed into specs). When specsByName/specs are non-nil,
+// known components are resolved without string allocation and duplicate detection
+// uses the reusable seenEpoch/curEpoch table. When cloneData is false, spawnData
+// and component data slices alias src.
 func decodeWireFrameInto(
 	src []byte,
 	dst *wireFrame,
+	specs []*syncedComponent,
 	specsByName map[string]*syncedComponent,
 	seenEpoch *[]uint32,
 	curEpoch *uint32,
@@ -131,11 +200,14 @@ func decodeWireFrameInto(
 	if len(src) < 11 {
 		return fmt.Errorf("%w: truncated header (%d bytes)", ErrMalformedPayload, len(src))
 	}
-	if src[0] != frameMagic0 || src[1] != frameMagic1 {
+	if src[0] != frameMagic0 || (src[1] != frameMagic1 && src[1] != frameMagic1V2) {
 		return fmt.Errorf("%w: unexpected magic 0x%02x%02x", ErrMalformedPayload, src[0], src[1])
 	}
+	version := src[1]
+	useOrdinals := version == frameMagic1V2
 	comps := dst.components[:0]
 	*dst = wireFrame{
+		version:    version,
 		tableHash:  binary.LittleEndian.Uint64(src[2:10]),
 		components: comps,
 	}
@@ -200,6 +272,7 @@ func decodeWireFrameInto(
 		}
 		var unknownSeen []string
 		var unknownSeenMap map[string]struct{}
+		var ordSeen map[int]struct{}
 
 		for range count {
 			if len(src) < 2 {
@@ -210,51 +283,89 @@ func decodeWireFrameInto(
 				return fmt.Errorf("%w: unknown component flags 0x%02x", ErrMalformedPayload, cf)
 			}
 			src = src[1:]
-			nlen, m := binary.Uvarint(src)
-			if m <= 0 || nlen == 0 || uint64(len(src)-m) < nlen {
-				return fmt.Errorf("%w: invalid component name length", ErrMalformedPayload)
-			}
-			src = src[m:]
-			nameBytes := src[:nlen]
-			src = src[nlen:]
 
 			var name string
+			var ordinal int
 			var spec *syncedComponent
-			if specsByName != nil {
-				if s, ok := specsByName[string(nameBytes)]; ok {
-					spec = s
-					name = s.name
+			if useOrdinals {
+				ordVal, m := binary.Uvarint(src)
+				if m <= 0 || ordVal >= maxFrameComponents {
+					return fmt.Errorf("%w: invalid component ordinal", ErrMalformedPayload)
+				}
+				src = src[m:]
+				ordinal = int(ordVal)
+				if specs != nil {
+					if ordinal >= len(specs) {
+						return fmt.Errorf("%w: component ordinal %d out of range (%d registered)", ErrMalformedPayload, ordinal, len(specs))
+					}
+					spec = specs[ordinal]
+					name = spec.name
 					if seenEpoch != nil {
-						if s.ordinal >= len(*seenEpoch) {
-							grown := make([]uint32, s.ordinal+1)
+						if ordinal >= len(*seenEpoch) {
+							grown := make([]uint32, ordinal+1)
 							copy(grown, *seenEpoch)
 							*seenEpoch = grown
 						}
-						if (*seenEpoch)[s.ordinal] == epoch {
-							return fmt.Errorf("%w: duplicate component %q", ErrMalformedPayload, name)
+						if (*seenEpoch)[ordinal] == epoch {
+							return fmt.Errorf("%w: duplicate component ordinal %d (%q)", ErrMalformedPayload, ordinal, name)
 						}
-						(*seenEpoch)[s.ordinal] = epoch
+						(*seenEpoch)[ordinal] = epoch
+					}
+				} else {
+					if ordSeen == nil {
+						ordSeen = make(map[int]struct{}, count)
+					}
+					if _, dup := ordSeen[ordinal]; dup {
+						return fmt.Errorf("%w: duplicate component ordinal %d", ErrMalformedPayload, ordinal)
+					}
+					ordSeen[ordinal] = struct{}{}
+				}
+			} else {
+				nlen, m := binary.Uvarint(src)
+				if m <= 0 || nlen == 0 || uint64(len(src)-m) < nlen {
+					return fmt.Errorf("%w: invalid component name length", ErrMalformedPayload)
+				}
+				src = src[m:]
+				nameBytes := src[:nlen]
+				src = src[nlen:]
+
+				if specsByName != nil {
+					if s, ok := specsByName[string(nameBytes)]; ok {
+						spec = s
+						name = s.name
+						ordinal = s.ordinal
+						if seenEpoch != nil {
+							if s.ordinal >= len(*seenEpoch) {
+								grown := make([]uint32, s.ordinal+1)
+								copy(grown, *seenEpoch)
+								*seenEpoch = grown
+							}
+							if (*seenEpoch)[s.ordinal] == epoch {
+								return fmt.Errorf("%w: duplicate component %q", ErrMalformedPayload, name)
+							}
+							(*seenEpoch)[s.ordinal] = epoch
+						}
 					}
 				}
-			}
-			if spec == nil {
-				name = string(nameBytes)
-				if unknownSeenMap != nil {
-					if _, dup := unknownSeenMap[name]; dup {
-						return fmt.Errorf("%w: duplicate component %q", ErrMalformedPayload, name)
-					}
-					unknownSeenMap[name] = struct{}{}
-				} else {
-					for _, prev := range unknownSeen {
-						if prev == name {
+				if spec == nil {
+					name = string(nameBytes)
+					if unknownSeenMap != nil {
+						if _, dup := unknownSeenMap[name]; dup {
 							return fmt.Errorf("%w: duplicate component %q", ErrMalformedPayload, name)
 						}
-					}
-					unknownSeen = append(unknownSeen, name)
-					if len(unknownSeen) > 8 {
-						unknownSeenMap = make(map[string]struct{}, len(unknownSeen)+4)
+						unknownSeenMap[name] = struct{}{}
+					} else {
 						for _, prev := range unknownSeen {
-							unknownSeenMap[prev] = struct{}{}
+							if prev == name {
+								return fmt.Errorf("%w: duplicate component %q", ErrMalformedPayload, name)
+							}
+						}
+						unknownSeen = append(unknownSeen, name)
+						if len(unknownSeen) > 8 {
+							unknownSeenMap = make(map[string]struct{}, len(unknownSeen)+4)
+							for _, prev := range unknownSeen {
+								unknownSeenMap[prev] = struct{}{}
+							}
 						}
 					}
 				}
@@ -262,6 +373,7 @@ func decodeWireFrameInto(
 
 			wc := wireComponent{
 				name:        name,
+				ordinal:     ordinal,
 				spec:        spec,
 				removed:     cf&compFlagRemoved != 0,
 				binary:      cf&compFlagBinary != 0,
@@ -293,7 +405,7 @@ func decodeWireFrameInto(
 
 func decodeWireFrame(src []byte) (wireFrame, error) {
 	var f wireFrame
-	if err := decodeWireFrameInto(src, &f, nil, nil, nil, true); err != nil {
+	if err := decodeWireFrameInto(src, &f, nil, nil, nil, nil, true); err != nil {
 		return wireFrame{}, err
 	}
 	return f, nil
@@ -361,6 +473,13 @@ func layoutFastCodecFromField[T any](field netplay.LayoutField) (layoutFastCodec
 		}
 	case "quat":
 		if fields, ok := exportedFloatFields(t, 4); ok {
+			if field.Quant == nil {
+				// Default 12-bit smallest-three quaternion (38 bits = 5 bytes).
+				return quatLayoutFastCodec[T](fields, 12), true
+			}
+			if field.Quant.Bits >= 1 && field.Quant.Bits <= wire.MaxQuatBits {
+				return quatLayoutFastCodec[T](fields, field.Quant.Bits), true
+			}
 			return structFloatLayoutFastCodec[T](fields, field.Quant), true
 		}
 	case "u8":
@@ -496,17 +615,8 @@ func quantRange(q *netplay.LayoutQuantization) (minV, maxV float32, bits int, ok
 	return lo, hi, q.Bits, true
 }
 
-func quantByteSize(bits int) int {
-	switch {
-	case bits <= 8:
-		return 1
-	case bits <= 16:
-		return 2
-	case bits <= 24:
-		return 3
-	default:
-		return 4
-	}
+func bitPackedByteLen(totalBits int) int {
+	return (totalBits + 7) / 8
 }
 
 func isFiniteFloat32(v float32) bool {
@@ -517,24 +627,132 @@ func isFiniteFloat64(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-func scalarFloat32LayoutFastCodec[T any](q *netplay.LayoutQuantization) layoutFastCodec[T] {
-	minV, maxV, bits, useQuant := quantRange(q)
-	if useQuant {
-		step := quantByteSize(bits)
+func quatLayoutFastCodec[T any](fields []floatFieldInfo, bitsPerComp int) layoutFastCodec[T] {
+	totalBits := wire.QuatBitWidth(bitsPerComp)
+	expectedBytes := bitPackedByteLen(int(totalBits))
+	allF32 := !fields[0].float64 && !fields[1].float64 && !fields[2].float64 && !fields[3].float64
+	if allF32 {
+		o0, o1, o2, o3 := fields[0].offset, fields[1].offset, fields[2].offset, fields[3].offset
 		return layoutFastCodec[T]{
-			capHint: step,
+			capHint: expectedBytes,
 			encodeAppend: func(dst []byte, v T) ([]byte, error) {
-				f := *(*float32)(unsafe.Pointer(&v))
-				u := wire.QuantizeFloat(f, minV, maxV, bits)
-				return packQuantUint(dst, u, bits), nil
+				base := unsafe.Pointer(&v)
+				x := *(*float32)(unsafe.Add(base, o0))
+				y := *(*float32)(unsafe.Add(base, o1))
+				z := *(*float32)(unsafe.Add(base, o2))
+				w := *(*float32)(unsafe.Add(base, o3))
+				if !isFiniteFloat32(x) || !isFiniteFloat32(y) || !isFiniteFloat32(z) || !isFiniteFloat32(w) {
+					return nil, fmt.Errorf("%w: non-finite float32 in quat layout payload", ErrMalformedPayload)
+				}
+				packed := wire.QuantizeQuat(x, y, z, w, bitsPerComp)
+				bw := wire.BitWriter{Dst: dst}
+				bw.WriteBits(packed, totalBits)
+				return bw.Flush(), nil
 			},
 			decode: func(data []byte) (T, error) {
 				var out T
-				u, rest, err := unpackQuantUint(data, bits)
-				if err != nil || len(rest) != 0 {
+				if len(data) != expectedBytes {
+					return out, fmt.Errorf("%w: quat payload expects %d bytes, got %d", ErrMalformedPayload, expectedBytes, len(data))
+				}
+				br := wire.BitReader{Src: data}
+				packed, err := br.ReadBits(totalBits)
+				if err != nil {
+					return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
+				}
+				if err := br.Align(); err != nil {
+					return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
+				}
+				x, y, z, w := wire.DequantizeQuat(packed, bitsPerComp)
+				base := unsafe.Pointer(&out)
+				*(*float32)(unsafe.Add(base, o0)) = x
+				*(*float32)(unsafe.Add(base, o1)) = y
+				*(*float32)(unsafe.Add(base, o2)) = z
+				*(*float32)(unsafe.Add(base, o3)) = w
+				return out, nil
+			},
+		}
+	}
+	return layoutFastCodec[T]{
+		capHint: expectedBytes,
+		encodeAppend: func(dst []byte, v T) ([]byte, error) {
+			base := unsafe.Pointer(&v)
+			var q [4]float32
+			for i, fi := range fields {
+				if fi.float64 {
+					f := *(*float64)(unsafe.Add(base, fi.offset))
+					if !isFiniteFloat64(f) {
+						return nil, fmt.Errorf("%w: non-finite float64 in quat layout payload", ErrMalformedPayload)
+					}
+					q[i] = float32(f)
+				} else {
+					f := *(*float32)(unsafe.Add(base, fi.offset))
+					if !isFiniteFloat32(f) {
+						return nil, fmt.Errorf("%w: non-finite float32 in quat layout payload", ErrMalformedPayload)
+					}
+					q[i] = f
+				}
+			}
+			packed := wire.QuantizeQuat(q[0], q[1], q[2], q[3], bitsPerComp)
+			bw := wire.BitWriter{Dst: dst}
+			bw.WriteBits(packed, totalBits)
+			return bw.Flush(), nil
+		},
+		decode: func(data []byte) (T, error) {
+			var out T
+			if len(data) != expectedBytes {
+				return out, fmt.Errorf("%w: quat payload expects %d bytes, got %d", ErrMalformedPayload, expectedBytes, len(data))
+			}
+			br := wire.BitReader{Src: data}
+			packed, err := br.ReadBits(totalBits)
+			if err != nil {
+				return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
+			}
+			if err := br.Align(); err != nil {
+				return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
+			}
+			x, y, z, w := wire.DequantizeQuat(packed, bitsPerComp)
+			vals := [4]float32{x, y, z, w}
+			base := unsafe.Pointer(&out)
+			for i, fi := range fields {
+				if fi.float64 {
+					*(*float64)(unsafe.Add(base, fi.offset)) = float64(vals[i])
+				} else {
+					*(*float32)(unsafe.Add(base, fi.offset)) = vals[i]
+				}
+			}
+			return out, nil
+		},
+	}
+}
+
+func scalarFloat32LayoutFastCodec[T any](q *netplay.LayoutQuantization) layoutFastCodec[T] {
+	minV, maxV, bits, useQuant := quantRange(q)
+	if useQuant {
+		expectedBytes := bitPackedByteLen(bits)
+		bitWidth := uint8(bits)
+		return layoutFastCodec[T]{
+			capHint: expectedBytes,
+			encodeAppend: func(dst []byte, v T) ([]byte, error) {
+				f := *(*float32)(unsafe.Pointer(&v))
+				u := wire.QuantizeFloat(f, minV, maxV, bits)
+				bw := wire.BitWriter{Dst: dst}
+				bw.WriteBits(uint64(u), bitWidth)
+				return bw.Flush(), nil
+			},
+			decode: func(data []byte) (T, error) {
+				var out T
+				if len(data) != expectedBytes {
+					return out, fmt.Errorf("%w: invalid quantized float32 payload length %d", ErrMalformedPayload, len(data))
+				}
+				br := wire.BitReader{Src: data}
+				u, err := br.ReadBits(bitWidth)
+				if err != nil {
 					return out, fmt.Errorf("%w: invalid quantized float32 payload", ErrMalformedPayload)
 				}
-				*(*float32)(unsafe.Pointer(&out)) = wire.DequantizeFloat(u, minV, maxV, bits)
+				if err := br.Align(); err != nil {
+					return out, fmt.Errorf("%w: invalid quantized float32 payload padding", ErrMalformedPayload)
+				}
+				*(*float32)(unsafe.Pointer(&out)) = wire.DequantizeFloat(uint32(u), minV, maxV, bits)
 				return out, nil
 			},
 		}
@@ -578,36 +796,36 @@ func structFloatLayoutFastCodec[T any](fields []floatFieldInfo, q *netplay.Layou
 			offsets[i] = fi.offset
 		}
 		if useQuant {
-			step := quantByteSize(bits)
-			expectedLen := len(offsets) * step
+			expectedLen := bitPackedByteLen(len(offsets) * bits)
+			bitWidth := uint8(bits)
 			return layoutFastCodec[T]{
 				capHint: expectedLen,
 				encodeAppend: func(dst []byte, v T) ([]byte, error) {
 					base := unsafe.Pointer(&v)
+					bw := wire.BitWriter{Dst: dst}
 					for _, off := range offsets {
 						f := *(*float32)(unsafe.Add(base, off))
 						u := wire.QuantizeFloat(f, minV, maxV, bits)
-						dst = packQuantUint(dst, u, bits)
+						bw.WriteBits(uint64(u), bitWidth)
 					}
-					return dst, nil
+					return bw.Flush(), nil
 				},
 				decode: func(data []byte) (T, error) {
 					var out T
-					if len(data) < expectedLen {
-						return out, fmt.Errorf("%w: truncated quantized value", ErrMalformedPayload)
+					if len(data) != expectedLen {
+						return out, fmt.Errorf("%w: quantized float vector expects %d bytes, got %d", ErrMalformedPayload, expectedLen, len(data))
 					}
 					base := unsafe.Pointer(&out)
-					src := data
+					br := wire.BitReader{Src: data}
 					for _, off := range offsets {
-						u, rest, err := unpackQuantUint(src, bits)
+						u, err := br.ReadBits(bitWidth)
 						if err != nil {
-							return out, err
+							return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
 						}
-						src = rest
-						*(*float32)(unsafe.Add(base, off)) = wire.DequantizeFloat(u, minV, maxV, bits)
+						*(*float32)(unsafe.Add(base, off)) = wire.DequantizeFloat(uint32(u), minV, maxV, bits)
 					}
-					if len(src) != 0 {
-						return out, fmt.Errorf("%w: trailing bytes in float vector payload", ErrMalformedPayload)
+					if err := br.Align(); err != nil {
+						return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
 					}
 					return out, nil
 				},
@@ -648,12 +866,56 @@ func structFloatLayoutFastCodec[T any](fields []floatFieldInfo, q *netplay.Layou
 		}
 	}
 
-	step := 4
 	if useQuant {
-		step = quantByteSize(bits)
+		expectedLen := bitPackedByteLen(len(fields) * bits)
+		bitWidth := uint8(bits)
+		return layoutFastCodec[T]{
+			capHint: expectedLen,
+			encodeAppend: func(dst []byte, v T) ([]byte, error) {
+				base := unsafe.Pointer(&v)
+				bw := wire.BitWriter{Dst: dst}
+				for _, fi := range fields {
+					var f float32
+					if fi.float64 {
+						f = float32(*(*float64)(unsafe.Add(base, fi.offset)))
+					} else {
+						f = *(*float32)(unsafe.Add(base, fi.offset))
+					}
+					u := wire.QuantizeFloat(f, minV, maxV, bits)
+					bw.WriteBits(uint64(u), bitWidth)
+				}
+				return bw.Flush(), nil
+			},
+			decode: func(data []byte) (T, error) {
+				var out T
+				if len(data) != expectedLen {
+					return out, fmt.Errorf("%w: quantized float vector expects %d bytes, got %d", ErrMalformedPayload, expectedLen, len(data))
+				}
+				base := unsafe.Pointer(&out)
+				br := wire.BitReader{Src: data}
+				for _, fi := range fields {
+					u, err := br.ReadBits(bitWidth)
+					if err != nil {
+						return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
+					}
+					f := wire.DequantizeFloat(uint32(u), minV, maxV, bits)
+					if fi.float64 {
+						*(*float64)(unsafe.Add(base, fi.offset)) = float64(f)
+					} else {
+						*(*float32)(unsafe.Add(base, fi.offset)) = f
+					}
+				}
+				if err := br.Align(); err != nil {
+					return out, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
+				}
+				return out, nil
+			},
+		}
 	}
+
+	expectedLen := len(fields) * 4
 	return layoutFastCodec[T]{
-		capHint: len(fields) * step,
+		capHint: expectedLen,
 		encodeAppend: func(dst []byte, v T) ([]byte, error) {
 			base := unsafe.Pointer(&v)
 			for _, fi := range fields {
@@ -663,40 +925,23 @@ func structFloatLayoutFastCodec[T any](fields []floatFieldInfo, q *netplay.Layou
 				} else {
 					f = *(*float32)(unsafe.Add(base, fi.offset))
 				}
-				if useQuant {
-					u := wire.QuantizeFloat(f, minV, maxV, bits)
-					dst = packQuantUint(dst, u, bits)
-				} else {
-					if !isFiniteFloat32(f) {
-						return nil, fmt.Errorf("%w: non-finite float32 in layout payload", ErrMalformedPayload)
-					}
-					dst = binary.LittleEndian.AppendUint32(dst, math.Float32bits(f))
+				if !isFiniteFloat32(f) {
+					return nil, fmt.Errorf("%w: non-finite float32 in layout payload", ErrMalformedPayload)
 				}
+				dst = binary.LittleEndian.AppendUint32(dst, math.Float32bits(f))
 			}
 			return dst, nil
 		},
 		decode: func(data []byte) (T, error) {
 			var out T
+			if len(data) != expectedLen {
+				return out, fmt.Errorf("%w: float vector expects %d bytes, got %d", ErrMalformedPayload, expectedLen, len(data))
+			}
 			base := unsafe.Pointer(&out)
-			src := data
-			for _, fi := range fields {
-				var f float32
-				if useQuant {
-					u, rest, err := unpackQuantUint(src, bits)
-					if err != nil {
-						return out, err
-					}
-					src = rest
-					f = wire.DequantizeFloat(u, minV, maxV, bits)
-				} else {
-					if len(src) < 4 {
-						return out, fmt.Errorf("%w: truncated float vector payload", ErrMalformedPayload)
-					}
-					f = math.Float32frombits(binary.LittleEndian.Uint32(src[:4]))
-					if !isFiniteFloat32(f) {
-						return out, fmt.Errorf("%w: non-finite float32 in layout payload", ErrMalformedPayload)
-					}
-					src = src[4:]
+			for i, fi := range fields {
+				f := math.Float32frombits(binary.LittleEndian.Uint32(data[i*4 : i*4+4]))
+				if !isFiniteFloat32(f) {
+					return out, fmt.Errorf("%w: non-finite float32 in layout payload", ErrMalformedPayload)
 				}
 				if fi.float64 {
 					*(*float64)(unsafe.Add(base, fi.offset)) = float64(f)
@@ -704,56 +949,9 @@ func structFloatLayoutFastCodec[T any](fields []floatFieldInfo, q *netplay.Layou
 					*(*float32)(unsafe.Add(base, fi.offset)) = f
 				}
 			}
-			if len(src) != 0 {
-				return out, fmt.Errorf("%w: trailing bytes in float vector payload", ErrMalformedPayload)
-			}
 			return out, nil
 		},
 	}
-}
-
-func packQuantUint(dst []byte, v uint32, bits int) []byte {
-	switch {
-	case bits <= 8:
-		return append(dst, byte(v))
-	case bits <= 16:
-		return binary.LittleEndian.AppendUint16(dst, uint16(v))
-	case bits <= 24:
-		return append(dst, byte(v), byte(v>>8), byte(v>>16))
-	default:
-		return binary.LittleEndian.AppendUint32(dst, v)
-	}
-}
-
-func unpackQuantUint(src []byte, bits int) (uint32, []byte, error) {
-	var v uint32
-	var rest []byte
-	switch {
-	case bits <= 8:
-		if len(src) < 1 {
-			return 0, nil, fmt.Errorf("%w: truncated quantized value", ErrMalformedPayload)
-		}
-		v, rest = uint32(src[0]), src[1:]
-	case bits <= 16:
-		if len(src) < 2 {
-			return 0, nil, fmt.Errorf("%w: truncated quantized value", ErrMalformedPayload)
-		}
-		v, rest = uint32(binary.LittleEndian.Uint16(src[:2])), src[2:]
-	case bits <= 24:
-		if len(src) < 3 {
-			return 0, nil, fmt.Errorf("%w: truncated quantized value", ErrMalformedPayload)
-		}
-		v, rest = uint32(src[0])|uint32(src[1])<<8|uint32(src[2])<<16, src[3:]
-	default:
-		if len(src) < 4 {
-			return 0, nil, fmt.Errorf("%w: truncated quantized value", ErrMalformedPayload)
-		}
-		v, rest = binary.LittleEndian.Uint32(src[:4]), src[4:]
-	}
-	if bits < 32 && v > (uint32(1)<<bits)-1 {
-		return 0, nil, fmt.Errorf("%w: quantized value %d exceeds %d bits", ErrMalformedPayload, v, bits)
-	}
-	return v, rest, nil
 }
 
 // buildDefaultInterpolator returns a reflection-free interpolator for T based on mode.

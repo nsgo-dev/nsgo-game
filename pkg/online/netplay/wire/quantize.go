@@ -205,6 +205,143 @@ func DequantizeFixedUint(q uint64, scale int64) float64 {
 	return divUint64ToFloat64(false, q, uint64(scale))
 }
 
+const (
+	// DefaultQuatBits is the default bits per smallest-three quaternion component
+	// (2 index bits + 3*10 = 32 bits = 4 bytes, < 0.14 deg worst-case angular error).
+	DefaultQuatBits = 10
+	// MaxQuatBits is the largest bits-per-component supported by QuantizeQuat
+	// (2 index bits + 3*20 = 62 bits, fitting inside a single uint64).
+	MaxQuatBits = 20
+)
+
+// quatComponentBound is the smallest float32 strictly greater than 1/sqrt(2)
+// (0x3f3504f4 = 0.7071068286895752) so every non-largest component of a unit
+// quaternion lies strictly inside [-quatComponentBound, +quatComponentBound].
+var quatComponentBound = math.Float32frombits(0x3f3504f4)
+
+// QuatBitWidth returns the total bit width (2 + 3*bitsPerComponent) packed by
+// QuantizeQuat for bitsPerComponent clamped to [1, MaxQuatBits].
+func QuatBitWidth(bitsPerComponent int) uint8 {
+	b := clampQuatBits(bitsPerComponent)
+	return uint8(2 + 3*b)
+}
+
+func clampQuatBits(bitsPerComponent int) int {
+	if bitsPerComponent < 1 {
+		return 1
+	}
+	if bitsPerComponent > MaxQuatBits {
+		return MaxQuatBits
+	}
+	return bitsPerComponent
+}
+
+// QuantizeQuat compresses a 3D rotation quaternion (x, y, z, w) using smallest-three
+// encoding into a uint64 holding 2 + 3*bitsPerComponent bits in MSB-first layout:
+//
+//	[largestIndex: 2 bits][q0: bitsPerComponent][q1: bitsPerComponent][q2: bitsPerComponent]
+//
+// The input quaternion is normalized and canonicalized so its largest-magnitude
+// component is positive, then the three remaining components are quantized over
+// [-1/sqrt(2), +1/sqrt(2)] via QuantizeFloat. bitsPerComponent is clamped to
+// [1, MaxQuatBits] (10 bits packs into 32 bits / 4 bytes; 12 bits packs into
+// 38 bits / 5 bytes). Non-finite or zero-length inputs encode as the identity
+// quaternion (0, 0, 0, 1).
+func QuantizeQuat(x, y, z, w float32, bitsPerComponent int) uint64 {
+	b := clampQuatBits(bitsPerComponent)
+	fx, fy, fz, fw := float64(x), float64(y), float64(z), float64(w)
+	var q [4]float32
+	if math.IsNaN(fx) || math.IsInf(fx, 0) ||
+		math.IsNaN(fy) || math.IsInf(fy, 0) ||
+		math.IsNaN(fz) || math.IsInf(fz, 0) ||
+		math.IsNaN(fw) || math.IsInf(fw, 0) {
+		q = [4]float32{0, 0, 0, 1}
+	} else {
+		normSq := fx*fx + fy*fy + fz*fz + fw*fw
+		if normSq <= 0 || math.IsNaN(normSq) || math.IsInf(normSq, 0) {
+			q = [4]float32{0, 0, 0, 1}
+		} else {
+			invNorm := 1.0 / math.Sqrt(normSq)
+			q = [4]float32{
+				float32(fx * invNorm),
+				float32(fy * invNorm),
+				float32(fz * invNorm),
+				float32(fw * invNorm),
+			}
+		}
+	}
+
+	largest := 0
+	maxAbs := math.Abs(float64(q[0]))
+	for i := 1; i < 4; i++ {
+		if a := math.Abs(float64(q[i])); a > maxAbs {
+			maxAbs = a
+			largest = i
+		}
+	}
+	sign := float32(1)
+	if q[largest] < 0 {
+		sign = -1
+	}
+
+	packed := uint64(largest)
+	for i := 0; i < 4; i++ {
+		if i == largest {
+			continue
+		}
+		qi := QuantizeFloat(q[i]*sign, -quatComponentBound, quatComponentBound, b)
+		packed = (packed << b) | uint64(qi)
+	}
+	return packed
+}
+
+// DequantizeQuat reconstructs a unit quaternion (x, y, z, w) from a smallest-three
+// packed value produced by QuantizeQuat with the same bitsPerComponent.
+func DequantizeQuat(packed uint64, bitsPerComponent int) (x, y, z, w float32) {
+	b := clampQuatBits(bitsPerComponent)
+	mask := (uint64(1) << b) - 1
+	q2 := uint32(packed & mask)
+	q1 := uint32((packed >> b) & mask)
+	q0 := uint32((packed >> (2 * b)) & mask)
+	largest := int((packed >> (3 * b)) & 0x3)
+
+	vals := [3]float32{
+		DequantizeFloat(q0, -quatComponentBound, quatComponentBound, b),
+		DequantizeFloat(q1, -quatComponentBound, quatComponentBound, b),
+		DequantizeFloat(q2, -quatComponentBound, quatComponentBound, b),
+	}
+
+	sumSq := float64(vals[0])*float64(vals[0]) +
+		float64(vals[1])*float64(vals[1]) +
+		float64(vals[2])*float64(vals[2])
+	var out [4]float32
+	rem := 1.0 - sumSq
+	if rem > 0 {
+		j := 0
+		for i := 0; i < 4; i++ {
+			if i == largest {
+				out[i] = float32(math.Sqrt(rem))
+			} else {
+				out[i] = vals[j]
+				j++
+			}
+		}
+	} else {
+		// Rounding pushed the 3 smallest components slightly past unit sphere; normalize them.
+		invNorm := 1.0 / math.Sqrt(sumSq)
+		j := 0
+		for i := 0; i < 4; i++ {
+			if i == largest {
+				out[i] = 0
+			} else {
+				out[i] = float32(float64(vals[j]) * invNorm)
+				j++
+			}
+		}
+	}
+	return out[0], out[1], out[2], out[3]
+}
+
 func clampInt64(v, lo, hi int64) int64 {
 	if v < lo {
 		return lo

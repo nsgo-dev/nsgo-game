@@ -33,4 +33,4 @@ The first draft refilled by `bytesPerSecond/60`. Rejected: a server stepping at 
 
 ## Consequences
 
-Under a tight budget every entity updates less often, not distant ones first; `SetPriority` from the issue's proposal is left to the per-entity follow-up. Encoding still runs on ticks whose snapshot is then held back, so the budget saves bandwidth, not server CPU.
+Under a tight budget every entity updates less often, not distant ones first; `SetPriority` from the issue's proposal is left to the per-entity follow-up, which is now implemented in [netplay priority scheduling, entity dormancy, 3D spatial interest, and compact worldsync wire encoding](2026-12-21-netplay-priority-dormancy-wire.md). Encoding still runs on ticks whose snapshot is then held back, so the budget saves bandwidth, not server CPU.

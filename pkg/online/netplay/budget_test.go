@@ -38,8 +38,8 @@ func TestPeerBudgetBoundsBytesPerSecond(t *testing.T) {
 	if limit := uint64(budget*(seconds+1)) + largest; st.BytesSent > limit {
 		t.Fatalf("sent %d bytes in %d s, above the %d B/s budget (limit %d)", st.BytesSent, seconds, budget, limit)
 	}
-	if st.SnapshotsDeferred == 0 || st.BytesDeferred == 0 {
-		t.Fatalf("stats = %+v, want snapshots held back by the budget", st)
+	if st.BytesDeferred == 0 || (st.PartialSnapshotsSent == 0 && st.SnapshotsDeferred == 0) {
+		t.Fatalf("stats = %+v, want partial deltas or deferred snapshots under tight budget", st)
 	}
 	if st.SnapshotsSent == 0 || st.SnapshotsSent+st.SnapshotsDeferred != hz*seconds {
 		t.Fatalf("stats = %+v, want every tick either sent or deferred", st)
