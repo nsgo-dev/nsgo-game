@@ -976,6 +976,8 @@ type Tilemap struct {
 	Neighbours []LevelNeighbour
 	// ParallaxOrigin, when not nil, is the map-local point (relative to Origin) at which parallax layers sit unshifted: a layer moves by (camera center - (Origin + ParallaxOrigin)) * (1 - parallax). When nil, the displacement is measured from world (0, 0). LDtk loaders set it to the level center, LoadTiled sets it from a map's non-zero parallaxoriginx and parallaxoriginy, and EncodeTiled writes it back.
 	ParallaxOrigin *core.Point
+	// IntGrids keeps the per-cell values and value definitions of every LDtk IntGrid layer (populated by LDtk loaders, bottom layer first like Layers); the flags the loader derives from them are in FlagsAt.
+	IntGrids []IntGridLayer
 	// Stats, when not nil, counts draw submissions and batch-break reasons for Draw, DrawLayer, DrawImageLayer, and DrawObjectLayer. Draw methods only add to it; call Reset once per frame for per-frame figures. Compiled to nothing under -tags release.
 	Stats *sprite.DrawCounter
 

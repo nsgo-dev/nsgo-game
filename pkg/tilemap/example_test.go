@@ -249,3 +249,33 @@ func ExampleLoadLDtkWith() {
 	// Output:
 	// {32 0} 1 0.5 0.5 door-1
 }
+
+// LoadLDtk keeps each IntGrid layer's cell values and their definitions, so a level can paint data such as water depth that is not collision.
+func ExampleTilemap_IntGridAt() {
+	const project = `{
+		"defaultGridSize": 16,
+		"defs": {"layers": [{"uid": 1, "identifier": "Water", "type": "IntGrid", "intGridValues": [
+			{"value": 1, "identifier": "Shallow", "color": "#88CCFF"},
+			{"value": 2, "identifier": "Deep", "color": "#0044AA"}
+		]}]},
+		"levels": [{"identifier": "Lake", "pxWid": 48, "pxHei": 16, "layerInstances": [
+			{"__identifier": "Water", "__type": "IntGrid", "__cWid": 3, "__cHei": 1, "__gridSize": 16, "layerDefUid": 1, "intGridCsv": [1, 2, 0]}
+		]}]
+	}`
+	// Water is not collision, so map both values to no flags.
+	m, err := tilemap.LoadLDtkWith([]byte(project), "Lake", tilemap.LDtkOptions{IntGridFlags: map[string]tilemap.TileFlags{"shallow": 0, "deep": 0}})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	water := m.IntGrid("Water")
+	deep, _ := water.Value("Deep")
+	for col := range water.Width {
+		v := m.IntGridAt("Water", col, 0)
+		fmt.Println(col, v, water.Defs[v].Identifier, v == deep, m.FlagsAt(col, 0))
+	}
+	// Output:
+	// 0 1 Shallow false 0
+	// 1 2 Deep true 0
+	// 2 0  false 0
+}
