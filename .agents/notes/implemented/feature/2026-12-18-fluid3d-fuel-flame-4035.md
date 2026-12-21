@@ -24,5 +24,5 @@ Status: implemented
 ## Consequences
 
 - **Benefits**: a fuel source above ignition yields a thin flame sheet at the burning front and a smoke plume above it; the burn's heat lifts the plume through the existing heat buoyancy.
-- **Costs and known limits**: fuel carried into cells that cooled below ignition stays unburnt until something reheats it. The scene format's `smokeDomain` and `render3d.FogVolumeDensity` do not expose fuel or flame yet; renderers still drive emission from temperature.
+- **Costs and known limits**: fuel carried into cells that cooled below ignition stays unburnt until something reheats it. `render3d.FogVolumeDensity` does not expose the flame grid; renderers still drive emission from temperature. Scene `smokeDomain` exposes fuel and flame since #4173 ([2026-12-21-scene-smokedomain-fuel-replace-4173.md](2026-12-21-scene-smokedomain-fuel-replace-4173.md)).
 - **Verification**: `pkg/fluid3d/fire_test.go` (`TestDomainFuelBurnsIntoConfinedFlameAndSmoke`, `TestDomainFuelBelowIgnitionDoesNotBurn`, `TestDomainFireDeterministicAndRestorable`, `TestDomainFuelIgnoredWithoutFire`) and the new `TestConfigValidation` cases; `TestDomainDeterminism48Steps` keeps the pre-existing golden hash.

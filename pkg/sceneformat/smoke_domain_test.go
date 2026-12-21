@@ -247,6 +247,85 @@ func TestSmokeDomainValidationErrors(t *testing.T) {
 			wantPath: "layers.0.objects.4.smokeDomain.sources.0.velocity.1",
 		},
 		{
+			name:     "pressure_iterations_negative",
+			mutate:   func(d *sceneformat.SceneDoc) { d.Layers[0].Objects[4].SmokeDomain.PressureIterations = -1 },
+			wantPath: "layers.0.objects.4.smokeDomain.pressureIterations",
+		},
+		{
+			name:     "pressure_iterations_over_cap",
+			mutate:   func(d *sceneformat.SceneDoc) { d.Layers[0].Objects[4].SmokeDomain.PressureIterations = 129 },
+			wantPath: "layers.0.objects.4.smokeDomain.pressureIterations",
+		},
+		{
+			name:     "negative_reaction_speed",
+			mutate:   func(d *sceneformat.SceneDoc) { d.Layers[0].Objects[4].SmokeDomain.Fire.ReactionSpeed = -1 },
+			wantPath: "layers.0.objects.4.smokeDomain.fire.reactionSpeed",
+		},
+		{
+			name: "nan_flame_heat",
+			mutate: func(d *sceneformat.SceneDoc) {
+				d.Layers[0].Objects[4].SmokeDomain.Fire.ReactionSpeed = 1
+				d.Layers[0].Objects[4].SmokeDomain.Fire.FlameHeat = nan
+			},
+			wantPath: "layers.0.objects.4.smokeDomain.fire.flameHeat",
+		},
+		{
+			name:     "flame_smoke_without_reaction",
+			mutate:   func(d *sceneformat.SceneDoc) { d.Layers[0].Objects[4].SmokeDomain.Fire.FlameSmoke = 1 },
+			wantPath: "layers.0.objects.4.smokeDomain.fire.flameSmoke",
+		},
+		{
+			name:     "flame_heat_without_reaction",
+			mutate:   func(d *sceneformat.SceneDoc) { d.Layers[0].Objects[4].SmokeDomain.Fire.FlameHeat = 1 },
+			wantPath: "layers.0.objects.4.smokeDomain.fire.flameHeat",
+		},
+		{
+			name:     "unknown_source_mode",
+			mutate:   func(d *sceneformat.SceneDoc) { d.Layers[0].Objects[4].SmokeDomain.Sources[0].Mode = "set" },
+			wantPath: "layers.0.objects.4.smokeDomain.sources.0.mode",
+		},
+		{
+			name: "replace_source_with_rate",
+			mutate: func(d *sceneformat.SceneDoc) {
+				d.Layers[0].Objects[4].SmokeDomain.Sources[0].Mode = sceneformat.SmokeEmitReplace
+			},
+			wantPath: "layers.0.objects.4.smokeDomain.sources.0.rate",
+		},
+		{
+			name:     "add_source_with_density",
+			mutate:   func(d *sceneformat.SceneDoc) { d.Layers[0].Objects[4].SmokeDomain.Sources[0].Density = 1 },
+			wantPath: "layers.0.objects.4.smokeDomain.sources.0.density",
+		},
+		{
+			name: "negative_replace_density",
+			mutate: func(d *sceneformat.SceneDoc) {
+				src := &d.Layers[0].Objects[4].SmokeDomain.Sources[0]
+				src.Mode, src.Rate, src.Density = sceneformat.SmokeEmitReplace, 0, -1
+			},
+			wantPath: "layers.0.objects.4.smokeDomain.sources.0.density",
+		},
+		{
+			name: "negative_source_fuel",
+			mutate: func(d *sceneformat.SceneDoc) {
+				d.Layers[0].Objects[4].SmokeDomain.Fire.ReactionSpeed = 1
+				d.Layers[0].Objects[4].SmokeDomain.Sources[0].Fuel = -1
+			},
+			wantPath: "layers.0.objects.4.smokeDomain.sources.0.fuel",
+		},
+		{
+			name:     "fuel_without_reaction",
+			mutate:   func(d *sceneformat.SceneDoc) { d.Layers[0].Objects[4].SmokeDomain.Sources[0].Fuel = 1 },
+			wantPath: "layers.0.objects.4.smokeDomain.sources.0.fuel",
+		},
+		{
+			name: "fuel_without_fire",
+			mutate: func(d *sceneformat.SceneDoc) {
+				d.Layers[0].Objects[4].SmokeDomain.Fire = nil
+				d.Layers[0].Objects[4].SmokeDomain.Sources[0].Fuel = 1
+			},
+			wantPath: "layers.0.objects.4.smokeDomain.sources.0.fuel",
+		},
+		{
 			name: "source_end_before_start",
 			mutate: func(d *sceneformat.SceneDoc) {
 				d.Layers[0].Objects[4].SmokeDomain.Sources[0].Start = 3
@@ -272,6 +351,19 @@ func TestSmokeDomainValidationErrors(t *testing.T) {
 				t.Fatalf("Validate(%s) FieldError path = %q, want %q (err=%v)", tc.name, gotPath, tc.wantPath, err)
 			}
 		})
+	}
+
+	// An unknown source object is reported with its ID, wherever the domain sits in document order.
+	doc0 := baseDoc()
+	objs := doc0.Layers[0].Objects
+	objs[3], objs[4] = objs[4], objs[3]
+	objs[3].SmokeDomain.Sources[0].Object = "ghost-emitter"
+	if err := sceneformat.Validate(doc0); err == nil || !strings.Contains(err.Error(), `object "ghost-emitter" names no object of the scene`) {
+		t.Fatalf("Validate(unknown source object) = %v, want it to name ghost-emitter", err)
+	}
+	objs[3].SmokeDomain.Sources[0].Object = "fire-source"
+	if err := sceneformat.Validate(doc0); err != nil {
+		t.Fatalf("Validate(domain listed before its source object) = %v, want nil", err)
 	}
 
 	// Negative buoyancy makes heavy smoke sink, so it validates.
@@ -349,6 +441,116 @@ func TestSmokeDomainResolveOverridesAndMerge(t *testing.T) {
 	msd := merged.Doc.Layers[0].Objects[4].SmokeDomain
 	if msd.Vorticity != 0.6 || msd.Dissipation != 0.4 {
 		t.Fatalf("merged smokeDomain = %+v, want vorticity=0.6 dissipation=0.4", msd)
+	}
+}
+
+const fuelFireSceneYAML = `version: 4
+name: torch
+layers:
+  - name: world
+    objects:
+      - id: flame
+        y: 1
+        scaleX: 2
+        scaleY: 2
+        scaleZ: 2
+        smokeDomain:
+          resolution: 16
+          pressureIterations: 40
+          fire:
+            ignition: 0.5
+            reactionSpeed: 2
+            flameSmoke: 0.8
+            flameHeat: 1.5
+          sources:
+            - object: wick
+              mode: replace
+              density: 0.5
+              temperature: 1
+              fuel: 3
+            - object: wick
+              mode: add
+              rate: 1
+      - id: wick
+        y: 0.2
+        scaleX: 0.4
+        scaleY: 0.4
+        scaleZ: 0.4
+`
+
+func TestSmokeDomainCombustionFieldsRoundTrip(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(fuelFireSceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	sd := doc.Layers[0].Objects[0].SmokeDomain
+	if sd.PressureIterations != 40 || sd.EffectivePressureIterations() != 40 {
+		t.Fatalf("pressureIterations = %d (effective %d), want 40", sd.PressureIterations, sd.EffectivePressureIterations())
+	}
+	if f := sd.Fire; f.ReactionSpeed != 2 || f.FlameSmoke != 0.8 || f.FlameHeat != 1.5 {
+		t.Fatalf("fire = %+v, want reactionSpeed 2, flameSmoke 0.8, flameHeat 1.5", f)
+	}
+	want := []sceneformat.SmokeSourceDoc{
+		{Object: "wick", Mode: sceneformat.SmokeEmitReplace, Density: 0.5, Temperature: 1, Fuel: 3},
+		{Object: "wick", Mode: sceneformat.SmokeEmitAdd, Rate: 1},
+	}
+	if len(sd.Sources) != len(want) || sd.Sources[0] != want[0] || sd.Sources[1] != want[1] {
+		t.Fatalf("sources = %+v, want %+v", sd.Sources, want)
+	}
+	if (sceneformat.SmokeSourceDoc{}).EffectiveMode() != sceneformat.SmokeEmitAdd {
+		t.Fatal("empty mode does not default to add")
+	}
+	if (&sceneformat.SmokeDomainDoc{}).EffectivePressureIterations() != sceneformat.DefaultSmokePressureIterations {
+		t.Fatal("zero pressureIterations does not default to 24")
+	}
+
+	enc1, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode 1: %v", err)
+	}
+	for _, key := range []string{"pressureIterations: 40", "reactionSpeed: 2", "flameSmoke: 0.8", "flameHeat: 1.5", "mode: replace", "density: 0.5", "fuel: 3"} {
+		if !bytes.Contains(enc1, []byte(key)) {
+			t.Fatalf("Encode output lacks %q:\n%s", key, enc1)
+		}
+	}
+	doc2, err := sceneformat.Parse(enc1)
+	if err != nil {
+		t.Fatalf("Parse 2: %v", err)
+	}
+	enc2, err := sceneformat.Encode(doc2)
+	if err != nil {
+		t.Fatalf("Encode 2: %v", err)
+	}
+	if !bytes.Equal(enc1, enc2) {
+		t.Fatalf("round-trip encode differs:\n--- 1 ---\n%s\n--- 2 ---\n%s", enc1, enc2)
+	}
+
+	// Independent edits to the new fields merge cleanly, and conflicting edits are reported per field.
+	ours := doc.Clone()
+	theirs := doc.Clone()
+	ours.Layers[0].Objects[0].SmokeDomain.PressureIterations = 60
+	theirs.Layers[0].Objects[0].SmokeDomain.Fire.FlameHeat = 2.5
+	merged, err := sceneformat.Merge(doc, ours, theirs)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if len(merged.Conflicts) != 0 {
+		t.Fatalf("unexpected merge conflicts: %+v", merged.Conflicts)
+	}
+	msd := merged.Doc.Layers[0].Objects[0].SmokeDomain
+	if msd.PressureIterations != 60 || msd.Fire.FlameHeat != 2.5 {
+		t.Fatalf("merged smokeDomain = %+v fire %+v, want pressureIterations 60 and flameHeat 2.5", msd, msd.Fire)
+	}
+	ours = doc.Clone()
+	theirs = doc.Clone()
+	ours.Layers[0].Objects[0].SmokeDomain.Fire.ReactionSpeed = 3
+	theirs.Layers[0].Objects[0].SmokeDomain.Fire.ReactionSpeed = 4
+	merged, err = sceneformat.Merge(doc, ours, theirs)
+	if err != nil {
+		t.Fatalf("Merge conflicting: %v", err)
+	}
+	if len(merged.Conflicts) != 1 || !strings.HasSuffix(merged.Conflicts[0].Field, "fire.reactionSpeed") {
+		t.Fatalf("conflicts = %+v, want one on fire.reactionSpeed", merged.Conflicts)
 	}
 }
 

@@ -9439,6 +9439,12 @@
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
+        "pressureIterations": {
+          "description": "PressureIterations is the fixed pressure projection iteration count per sub-step; 0 defaults to 24. Must be in [1, 128].",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 128
+        },
         "density": {
           "description": "Density is the volumetric extinction coefficient per unit simulated density in inverse meters; nil defaults to 1.0. Must be finite and non-negative.",
           "type": "number",
@@ -9474,11 +9480,29 @@
       "additionalProperties": false
     },
     "SmokeFireDoc": {
-      "description": "SmokeFireDoc configures temperature-driven fire emission inside a SmokeDomainDoc. Version 4.",
+      "description": "SmokeFireDoc configures fire inside a SmokeDomainDoc: temperature-driven emission and, with ReactionSpeed above zero, fuel combustion. Version 4.",
       "type": "object",
       "properties": {
         "ignition": {
-          "description": "Ignition is the minimum simulated temperature that produces fire emission; must be finite and non-negative.",
+          "description": "Ignition is the minimum simulated temperature that produces fire emission and at or above which fuel burns; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "reactionSpeed": {
+          "description": "ReactionSpeed is the fuel burnt per second in each cell at or above Ignition; 0 disables fuel, leaving fire as temperature alone. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "flameSmoke": {
+          "description": "FlameSmoke is the smoke density produced per unit of burnt fuel; must be finite and non-negative, and needs ReactionSpeed above 0.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "flameHeat": {
+          "description": "FlameHeat is the temperature added per unit of burnt fuel, so a burning front keeps itself above Ignition; must be finite and non-negative, and needs ReactionSpeed above 0.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
@@ -9515,14 +9539,34 @@
             "box"
           ]
         },
+        "mode": {
+          "description": "Mode selects SmokeEmitAdd (\"add\") or SmokeEmitReplace (\"replace\"); empty defaults to add.",
+          "type": "string",
+          "enum": [
+            "add",
+            "replace"
+          ]
+        },
         "rate": {
-          "description": "Rate is the smoke density injected per second; must be finite and non-negative.",
+          "description": "Rate is the smoke density injected per second by an add source; must be finite and non-negative, and 0 for a replace source.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "density": {
+          "description": "Density is the smoke density a replace source holds its cells at; must be finite and non-negative, and 0 for an add source.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "temperature": {
-          "description": "Temperature is the target gas temperature injected by this source; must be finite and non-negative.",
+          "description": "Temperature is the gas temperature an add source blends its cells toward, or a replace source holds them at; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "fuel": {
+          "description": "Fuel is the fuel injected per second; must be finite and non-negative, and needs the domain's fire.reactionSpeed above 0.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38

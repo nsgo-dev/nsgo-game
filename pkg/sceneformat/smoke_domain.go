@@ -28,6 +28,16 @@ const (
 	SmokeSourceBox SmokeSourceShape = "box"
 )
 
+// SmokeEmitMode selects how a SmokeSourceDoc writes density and temperature into its cells.
+type SmokeEmitMode string
+
+const (
+	// SmokeEmitAdd adds density at Rate per second and blends temperature toward Temperature, so plume strength depends on the step size.
+	SmokeEmitAdd SmokeEmitMode = "add"
+	// SmokeEmitReplace raises the source's cells to Density and Temperature each step without lowering higher values, so the source holds a steady strength at any step size.
+	SmokeEmitReplace SmokeEmitMode = "replace"
+)
+
 // Smoke domain defaults and validation caps (matching pkg/fluid3d).
 const (
 	// MinSmokeResolution is the minimum longest-axis cell count for SmokeDomainDoc.Resolution.
@@ -46,6 +56,10 @@ const (
 	DefaultSmokeSubsteps = 1
 	// MaxSmokeSubsteps is the upper cap on SmokeDomainDoc.Substeps.
 	MaxSmokeSubsteps = 16
+	// DefaultSmokePressureIterations is the default pressure projection iteration count when PressureIterations is omitted or 0.
+	DefaultSmokePressureIterations = 24
+	// MaxSmokePressureIterations is the upper cap on SmokeDomainDoc.PressureIterations.
+	MaxSmokePressureIterations = 128
 	// DefaultSmokeDensity is the default volumetric extinction scale when Density is nil.
 	DefaultSmokeDensity float32 = 1.0
 	// DefaultSmokeColor is the default CSS smoke scattering albedo when Color is empty.
@@ -58,10 +72,16 @@ const (
 
 var defaultSmokeEmissionRamp = []string{"#000000", "#ff5a10", "#ffd27a"}
 
-// SmokeFireDoc configures temperature-driven fire emission inside a SmokeDomainDoc. Version 4.
+// SmokeFireDoc configures fire inside a SmokeDomainDoc: temperature-driven emission and, with ReactionSpeed above zero, fuel combustion. Version 4.
 type SmokeFireDoc struct {
-	// Ignition is the minimum simulated temperature that produces fire emission; must be finite and non-negative.
+	// Ignition is the minimum simulated temperature that produces fire emission and at or above which fuel burns; must be finite and non-negative.
 	Ignition float32 `yaml:"ignition,omitempty" schema:"minimum=0"`
+	// ReactionSpeed is the fuel burnt per second in each cell at or above Ignition; 0 disables fuel, leaving fire as temperature alone. Must be finite and non-negative.
+	ReactionSpeed float32 `yaml:"reactionSpeed,omitempty" schema:"minimum=0"`
+	// FlameSmoke is the smoke density produced per unit of burnt fuel; must be finite and non-negative, and needs ReactionSpeed above 0.
+	FlameSmoke float32 `yaml:"flameSmoke,omitempty" schema:"minimum=0"`
+	// FlameHeat is the temperature added per unit of burnt fuel, so a burning front keeps itself above Ignition; must be finite and non-negative, and needs ReactionSpeed above 0.
+	FlameHeat float32 `yaml:"flameHeat,omitempty" schema:"minimum=0"`
 	// Intensity scales the linear RGB emission sampled from EmissionRamp; nil defaults to 3.0. Must be finite and non-negative.
 	Intensity *float32 `yaml:"intensity,omitempty" schema:"minimum=0"`
 	// EmissionRamp holds 2 to 8 CSS colors mapping temperature above Ignition to linear fire emission; empty defaults to ["#000000", "#ff5a10", "#ffd27a"].
@@ -108,10 +128,16 @@ type SmokeSourceDoc struct {
 	Object string `yaml:"object"`
 	// Shape selects SmokeSourceSphere ("sphere") or SmokeSourceBox ("box"); empty defaults to sphere.
 	Shape SmokeSourceShape `yaml:"shape,omitempty" schema:"enum=sphere|box"`
-	// Rate is the smoke density injected per second; must be finite and non-negative.
+	// Mode selects SmokeEmitAdd ("add") or SmokeEmitReplace ("replace"); empty defaults to add.
+	Mode SmokeEmitMode `yaml:"mode,omitempty" schema:"enum=add|replace"`
+	// Rate is the smoke density injected per second by an add source; must be finite and non-negative, and 0 for a replace source.
 	Rate float32 `yaml:"rate,omitempty" schema:"minimum=0"`
-	// Temperature is the target gas temperature injected by this source; must be finite and non-negative.
+	// Density is the smoke density a replace source holds its cells at; must be finite and non-negative, and 0 for an add source.
+	Density float32 `yaml:"density,omitempty" schema:"minimum=0"`
+	// Temperature is the gas temperature an add source blends its cells toward, or a replace source holds them at; must be finite and non-negative.
 	Temperature float32 `yaml:"temperature,omitempty" schema:"minimum=0"`
+	// Fuel is the fuel injected per second; must be finite and non-negative, and needs the domain's fire.reactionSpeed above 0.
+	Fuel float32 `yaml:"fuel,omitempty" schema:"minimum=0"`
 	// Velocity is the initial flow velocity [x, y, z] in meters per second along domain axes; each component must be finite.
 	Velocity [3]float32 `yaml:"velocity,omitempty"`
 	// Start is the optional simulation time in seconds when the source begins emitting; must be finite and non-negative.
@@ -126,6 +152,14 @@ func (s SmokeSourceDoc) EffectiveShape() SmokeSourceShape {
 		return SmokeSourceSphere
 	}
 	return s.Shape
+}
+
+// EffectiveMode returns s.Mode, defaulting to SmokeEmitAdd when empty.
+func (s SmokeSourceDoc) EffectiveMode() SmokeEmitMode {
+	if s.Mode == "" {
+		return SmokeEmitAdd
+	}
+	return s.Mode
 }
 
 // SmokeDomainDoc configures a deterministic fixed-step 3D smoke and fire simulation domain attached to an object (ObjectDoc.SmokeDomain). Its world-space position, orientation and extents come from the object's 3D transform and scale. Version 4.
@@ -150,6 +184,8 @@ type SmokeDomainDoc struct {
 	Dissipation float32 `yaml:"dissipation,omitempty" schema:"minimum=0"`
 	// Cooling is the per-second temperature decay rate; must be finite and non-negative.
 	Cooling float32 `yaml:"cooling,omitempty" schema:"minimum=0"`
+	// PressureIterations is the fixed pressure projection iteration count per sub-step; 0 defaults to 24. Must be in [1, 128].
+	PressureIterations int `yaml:"pressureIterations,omitempty" schema:"minimum=0,maximum=128"`
 	// Density is the volumetric extinction coefficient per unit simulated density in inverse meters; nil defaults to 1.0. Must be finite and non-negative.
 	Density *float32 `yaml:"density,omitempty" schema:"minimum=0"`
 	// Color is the optional CSS scattering albedo color (sRGB, converted to linear light when shaded); empty defaults to "#cccccc".
@@ -184,6 +220,14 @@ func (d *SmokeDomainDoc) EffectiveSubsteps() int {
 		return DefaultSmokeSubsteps
 	}
 	return d.Substeps
+}
+
+// EffectivePressureIterations returns d.PressureIterations, defaulting to DefaultSmokePressureIterations (24) when 0.
+func (d *SmokeDomainDoc) EffectivePressureIterations() int {
+	if d == nil || d.PressureIterations == 0 {
+		return DefaultSmokePressureIterations
+	}
+	return d.PressureIterations
 }
 
 // EffectiveBoundary returns d.Boundary, defaulting to SmokeBoundaryOpen when empty.
@@ -295,6 +339,9 @@ func validateSmokeDomain(version int, p []string, where string, o *ObjectDoc, sd
 	if sd.Substeps < 0 || sd.Substeps > MaxSmokeSubsteps {
 		return fieldErr(at(sp, "substeps"), "sceneformat: %s smokeDomain substeps %d must be in [0, %d]", where, sd.Substeps, MaxSmokeSubsteps)
 	}
+	if sd.PressureIterations < 0 || sd.PressureIterations > MaxSmokePressureIterations {
+		return fieldErr(at(sp, "pressureIterations"), "sceneformat: %s smokeDomain pressureIterations %d must be in [0, %d]", where, sd.PressureIterations, MaxSmokePressureIterations)
+	}
 	switch sd.Boundary {
 	case "", SmokeBoundaryClosed, SmokeBoundaryOpen:
 	default:
@@ -339,6 +386,27 @@ func validateSmokeDomain(version int, p []string, where string, o *ObjectDoc, sd
 		if !isFinite(f.Ignition) || f.Ignition < 0 {
 			return fieldErr(at(fp, "ignition"), "sceneformat: %s smokeDomain fire ignition %v must be finite and non-negative", where, f.Ignition)
 		}
+		for _, fv := range []struct {
+			name string
+			val  float32
+		}{
+			{"reactionSpeed", f.ReactionSpeed},
+			{"flameSmoke", f.FlameSmoke},
+			{"flameHeat", f.FlameHeat},
+		} {
+			if !isFinite(fv.val) || fv.val < 0 {
+				return fieldErr(at(fp, fv.name), "sceneformat: %s smokeDomain fire %s %v must be finite and non-negative", where, fv.name, fv.val)
+			}
+		}
+		if f.ReactionSpeed == 0 {
+			// Without combustion no fuel burns, so flame smoke and heat would be silently ignored.
+			if f.FlameSmoke != 0 {
+				return fieldErr(at(fp, "flameSmoke"), "sceneformat: %s smokeDomain fire flameSmoke %v needs reactionSpeed above 0", where, f.FlameSmoke)
+			}
+			if f.FlameHeat != 0 {
+				return fieldErr(at(fp, "flameHeat"), "sceneformat: %s smokeDomain fire flameHeat %v needs reactionSpeed above 0", where, f.FlameHeat)
+			}
+		}
 		if f.Intensity != nil && (!isFinite(*f.Intensity) || *f.Intensity < 0) {
 			return fieldErr(at(fp, "intensity"), "sceneformat: %s smokeDomain fire intensity %v must be finite and non-negative", where, *f.Intensity)
 		}
@@ -367,11 +435,33 @@ func validateSmokeDomain(version int, p []string, where string, o *ObjectDoc, sd
 		default:
 			return fieldErr(at(srcPath, "shape"), "sceneformat: %s smokeDomain sources[%d] shape %q is invalid (want sphere or box)", where, i, src.Shape)
 		}
-		if !isFinite(src.Rate) || src.Rate < 0 {
-			return fieldErr(at(srcPath, "rate"), "sceneformat: %s smokeDomain sources[%d] rate %v must be finite and non-negative", where, i, src.Rate)
+		switch src.Mode {
+		case "", SmokeEmitAdd, SmokeEmitReplace:
+		default:
+			return fieldErr(at(srcPath, "mode"), "sceneformat: %s smokeDomain sources[%d] mode %q is invalid (want add or replace)", where, i, src.Mode)
 		}
-		if !isFinite(src.Temperature) || src.Temperature < 0 {
-			return fieldErr(at(srcPath, "temperature"), "sceneformat: %s smokeDomain sources[%d] temperature %v must be finite and non-negative", where, i, src.Temperature)
+		for _, fv := range []struct {
+			name string
+			val  float32
+		}{
+			{"rate", src.Rate},
+			{"density", src.Density},
+			{"temperature", src.Temperature},
+			{"fuel", src.Fuel},
+		} {
+			if !isFinite(fv.val) || fv.val < 0 {
+				return fieldErr(at(srcPath, fv.name), "sceneformat: %s smokeDomain sources[%d] %s %v must be finite and non-negative", where, i, fv.name, fv.val)
+			}
+		}
+		// Each mode reads only one of rate and density, so the other must stay 0 rather than be silently ignored.
+		if src.EffectiveMode() == SmokeEmitReplace && src.Rate != 0 {
+			return fieldErr(at(srcPath, "rate"), "sceneformat: %s smokeDomain sources[%d] rate %v applies only to mode add; a replace source holds its cells at density", where, i, src.Rate)
+		}
+		if src.EffectiveMode() == SmokeEmitAdd && src.Density != 0 {
+			return fieldErr(at(srcPath, "density"), "sceneformat: %s smokeDomain sources[%d] density %v applies only to mode replace; an add source injects rate per second", where, i, src.Density)
+		}
+		if src.Fuel > 0 && (sd.Fire == nil || sd.Fire.ReactionSpeed == 0) {
+			return fieldErr(at(srcPath, "fuel"), "sceneformat: %s smokeDomain sources[%d] fuel %v needs fire.reactionSpeed above 0, or the fuel never burns", where, i, src.Fuel)
 		}
 		for vi, vel := range src.Velocity {
 			if !isFinite(vel) {

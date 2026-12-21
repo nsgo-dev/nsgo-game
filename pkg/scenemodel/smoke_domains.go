@@ -73,19 +73,28 @@ func newSmokeDomain(o *sceneformat.ObjectDoc, n *scene3d.Node, objects map[strin
 	if doc.EffectiveBoundary() == sceneformat.SmokeBoundaryClosed {
 		boundary = fluid3d.BoundaryClosed
 	}
-	sim, err := fluid3d.NewDomain(fluid3d.Config{
-		Resolution:   doc.EffectiveResolution(),
-		Size:         [3]float32{sx, sy, sz},
-		StepRate:     doc.EffectiveStepRate(),
-		Substeps:     doc.EffectiveSubsteps(),
-		Seed:         doc.Seed,
-		Boundary:     boundary,
-		Buoyancy:     doc.Buoyancy,
-		HeatBuoyancy: doc.HeatBuoyancy,
-		Vorticity:    doc.Vorticity,
-		Dissipation:  doc.Dissipation,
-		Cooling:      doc.Cooling,
-	})
+	cfg := fluid3d.Config{
+		Resolution:         doc.EffectiveResolution(),
+		Size:               [3]float32{sx, sy, sz},
+		StepRate:           doc.EffectiveStepRate(),
+		Substeps:           doc.EffectiveSubsteps(),
+		Seed:               doc.Seed,
+		Boundary:           boundary,
+		Buoyancy:           doc.Buoyancy,
+		HeatBuoyancy:       doc.HeatBuoyancy,
+		Vorticity:          doc.Vorticity,
+		Dissipation:        doc.Dissipation,
+		Cooling:            doc.Cooling,
+		PressureIterations: doc.EffectivePressureIterations(),
+	}
+	if f := doc.Fire; f != nil {
+		// Combustion follows the fire block even when its emission intensity is 0, so an unlit fire still burns fuel into smoke and heat.
+		cfg.ReactionSpeed = f.ReactionSpeed
+		cfg.FlameSmoke = f.FlameSmoke
+		cfg.FlameHeat = f.FlameHeat
+		cfg.Ignition = f.Ignition
+	}
+	sim, err := fluid3d.NewDomain(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("smokeDomain: %w", err)
 	}
@@ -106,6 +115,7 @@ func newSmokeDomain(o *sceneformat.ObjectDoc, n *scene3d.Node, objects map[strin
 		}
 	}
 
+	// Build and BuildObject create every object's node before building any object, so objects already holds sources listed after the domain.
 	srcs := make([]*scene3d.Node, len(doc.Sources))
 	for i, s := range doc.Sources {
 		if objects != nil {
@@ -312,12 +322,19 @@ func (d *SmokeDomain) collectActiveSources(stepTime float32) []fluid3d.Source {
 		if srcDoc.EffectiveShape() == sceneformat.SmokeSourceBox {
 			shape = fluid3d.SourceBox
 		}
+		mode := fluid3d.EmitAdd
+		if srcDoc.EffectiveMode() == sceneformat.SmokeEmitReplace {
+			mode = fluid3d.EmitReplace
+		}
 		d.sourceBuf = append(d.sourceBuf, fluid3d.Source{
 			Shape:          shape,
+			Mode:           mode,
 			DomainToSource: [16]float32(domToSrc),
 			Rate:           srcDoc.Rate,
+			Density:        srcDoc.Density,
 			Temperature:    srcDoc.Temperature,
 			Velocity:       srcDoc.Velocity,
+			Fuel:           srcDoc.Fuel,
 		})
 	}
 	return d.sourceBuf
