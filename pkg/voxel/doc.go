@@ -5,7 +5,8 @@
 // skirts, cross-chunk face culling, incremental per-voxel sky, scalar, and
 // 12-bit colored RGB block light propagation, non-cube block shapes with
 // per-voxel state/orientation metadata, incremental dirty-chunk remeshing,
-// DDA voxel raycasting, and deterministic versioned YAML persistence.
+// DDA voxel raycasting, MagicaVoxel (.vox) multi-model scene/material loading,
+// and deterministic versioned YAML persistence.
 //
 // Coordinates follow [github.com/nsgo-dev/nsgo-game/pkg/math3d] and
 // [github.com/nsgo-dev/nsgo-game/pkg/render3d]: right-handed Y-up space
