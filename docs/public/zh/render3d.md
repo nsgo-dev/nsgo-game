@@ -1307,6 +1307,7 @@ img, err := lightbake.RenderCameraImage(built, cam, lightbake.CameraRenderOption
 - **输出**：`RenderCamera` 以 `CameraImage` 返回每个像素平均后的线性辐射度；`RenderCameraImage` 通过 `render3d.ApplyToneMap` 应用 `built.Environment.ToneMap`（曝光、色调映射算子和颜色调整）。
 - **确定性**：每个采样的随机数生成器由 `(Seed, x, y, sample)` 决定，图像按固定图块划分，因此任意 `Workers` 取值、同一 `Seed` 的每次运行输出的字节都相同，换一个 `Seed` 只改变噪点。
 - **不支持**：`anisotropy`、`rim`、`backlight`、透射体积内的吸收、穿过玻璃的阴影光线（光只能沿采样路径穿过玻璃到达表面，所以玻璃的阴影会被带噪点的焦散填充）、环境的 LUT 与雾、粒子发射器、烟雾域、雾体积、景深、运动模糊和降噪。
+- **独立 BVH 与批量 GPU 光线查询**：`lightbake.NewBVH(positions, indices)` 直接为纯双面三角形构建同一个分桶 SAH BVH（跳过退化三角形同时在 `Hit.TriIdx` 中保留输入三角形索引），`(*BVH).TraceBatch(hw, rays, tMin, tMax, anyHit, out)` 复用同一套线索化 GPU 遍历执行批量最近击中或任意击中查询（未击中记为 `Hit{TriIdx: -1}`，并在设备纹理与存储缓冲区上限内自动分块），`hw` 为 nil 时回退到结果一致的 CPU 遍历。
 
 ## 点光源与聚光灯阴影（`SpotShadowMap`、`SpotShadowAtlas`、`PointShadowMap`）
 
