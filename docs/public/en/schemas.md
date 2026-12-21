@@ -39,6 +39,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 | Cutscene, version 2 | `https://nsgo.games/schemas/cutscene.v2.json` | `*.cutscene.yaml` video or timeline cutscenes, read by `cutscene.Parse` |
 | Playtest configuration, version 1 | `https://nsgo.games/schemas/playtest.v1.json` | `playtest.yaml`, read by `playtest.ParseConfig`, `go tool game playtest` and `game_playtest` ([playtest](playtest.md)) |
 | Touch control layout, version 1 | `https://nsgo.games/schemas/touchlayout.v1.json` | `*.touch.yaml`, read by `input.ParseTouchLayout` and `input.TouchControls.Load` ([input](input.md#on-screen-touch-controls)) |
+| Rumble pattern, version 1 | `https://nsgo.games/schemas/rumble.v1.json` | `*.rumble.yaml`, read by `input.ParseRumblePattern` and `input.LoadRumblePatternFS` ([input](input.md#haptic-feedback)) |
 | Game UI screen, version 1 | `https://nsgo.games/schemas/screen.v1.json` | `*.screen.yaml`, read by `gameui.ParseScreen` and `gameui.LoadScreenFS` |
 | Game UI screen, version 2 | `https://nsgo.games/schemas/screen.v2.json` | `*.screen.yaml` (version 2 with reusable fragment `screen:` instances and per-use `overrides:`), read by `gameui.ParseScreen`, `gameui.LoadScreenFS`, and `gameui.ResolveScreen` |
 | Game UI credits, version 1 | `https://nsgo.games/schemas/credits.v1.json` | `credits.yaml`, read by `gameui.ParseCreditsFile` |

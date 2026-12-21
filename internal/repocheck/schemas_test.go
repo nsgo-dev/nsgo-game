@@ -41,6 +41,7 @@ var schemaDocs = map[string][]string{
 	"gameui/gamewidget":           {"https://nsgo.games/schemas/screen.v1.json"},
 	"gameui/gamewidget#credits":   {"https://nsgo.games/schemas/credits.v1.json"},
 	"input#touch":                 {"https://nsgo.games/schemas/touchlayout.v1.json"},
+	"input#rumble":                {"https://nsgo.games/schemas/rumble.v1.json"},
 	"pathfind3d/navbake3d":        {"https://nsgo.games/schemas/navmesh.v1.json"},
 	"render3d#lightprobes":        {"https://nsgo.games/schemas/lightprobes.v1.json"},
 	"render3d#lightmaps":          {"https://nsgo.games/schemas/lightmaps.v1.json"},

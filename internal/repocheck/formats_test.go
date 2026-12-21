@@ -247,6 +247,7 @@ var formatVersions = map[string]string{
 	"importsettings.CurrentVersion":                 "importsettings",
 	"importsettings.MinVersion":                     "importsettings",
 	"input.GlyphSetVersion":                         "input#glyphs",
+	"input.RumblePatternVersion":                    "input#rumble",
 	"input.TouchLayoutVersion":                      "input#touch",
 	"placeholder/internal/samplegltf.GLBVersion":    "",
 	"inventory.CurrentVersion":                      "inventory",

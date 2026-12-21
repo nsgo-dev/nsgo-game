@@ -1347,6 +1347,22 @@ devices:
       glyph: A
 ```
 
+<!-- format: input#rumble -->
+### Rumble patterns
+
+| Files | Version | Read and written by | Fields |
+| --- | --- | --- | --- |
+| `*.rumble.yaml`, a controller rumble pattern authored beside its sound | `version: 1` | `input.ParseRumblePattern`, `input.LoadRumblePatternFS`, `input.EncodeRumblePattern` | [input](input.md#haptic-feedback); Schema at `https://nsgo.games/schemas/rumble.v1.json` |
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/rumble.v1.json
+version: 1
+steps:
+  - {low: 1, high: 0.8, ms: 100}
+  - {ms: 70}
+  - {low: 0.45, high: 0.3, ms: 140}
+```
+
 <!-- format: sceneformat#conflict -->
 ### Scene merge conflict report
 

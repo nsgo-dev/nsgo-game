@@ -39,6 +39,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 | 过场动画，版本 2 | `https://nsgo.games/schemas/cutscene.v2.json` | `*.cutscene.yaml` 视频或时间轴过场动画，由 `cutscene.Parse` 读取 |
 | 试玩配置，版本 1 | `https://nsgo.games/schemas/playtest.v1.json` | `playtest.yaml`，由 `playtest.ParseConfig`、`go tool game playtest` 与 `game_playtest` 读取（见 [playtest](playtest.md)） |
 | 触屏控件布局，版本 1 | `https://nsgo.games/schemas/touchlayout.v1.json` | `*.touch.yaml`，由 `input.ParseTouchLayout` 和 `input.TouchControls.Load` 读取（见 [input](input.md#屏幕触控控件)） |
+| 震动序列，版本 1 | `https://nsgo.games/schemas/rumble.v1.json` | `*.rumble.yaml`，由 `input.ParseRumblePattern` 和 `input.LoadRumblePatternFS` 读取（见 [input](input.md#触觉反馈)） |
 | 游戏界面屏幕，版本 1 | `https://nsgo.games/schemas/screen.v1.json` | `*.screen.yaml`，由 `gameui.ParseScreen` 和 `gameui.LoadScreenFS` 读取 |
 | 游戏界面屏幕，版本 2 | `https://nsgo.games/schemas/screen.v2.json` | `*.screen.yaml`（版本 2，支持可复用片段 `screen:` 实例与按实例 `overrides:`），由 `gameui.ParseScreen`、`gameui.LoadScreenFS` 和 `gameui.ResolveScreen` 读取 |
 | 游戏制作人员名单，版本 1 | `https://nsgo.games/schemas/credits.v1.json` | `credits.yaml`，由 `gameui.ParseCreditsFile` 读取 |

@@ -1,0 +1,57 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nsgo.games/schemas/rumble.v1.json",
+  "title": "NSGo game rumble pattern (version 1)",
+  "description": "RumblePatternDoc is the root of a versioned YAML rumble pattern document, conventionally a *.rumble.yaml file next to the sound it accompanies. ParseRumblePattern reads it into the []RumbleStep Haptics.PlayPattern plays, and EncodeRumblePattern writes one from them.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "description": "Version is the schema version; it must equal RumblePatternVersion (1).",
+      "type": "integer",
+      "const": 1
+    },
+    "steps": {
+      "description": "Steps are the pattern's segments, played in order; together they last at most MaxRumblePatternDuration (one minute).",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/definitions/RumbleStepDoc"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "steps"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "RumbleStepDoc": {
+      "description": "RumbleStepDoc is one segment of a RumblePatternDoc, read into a RumbleStep. A step with low and high both left out is a pause.",
+      "type": "object",
+      "properties": {
+        "low": {
+          "description": "Low is the low-frequency (heavy) motor strength in [0, 1], RumbleStep.LowFreq; left out, it is 0.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "high": {
+          "description": "High is the high-frequency (light) motor strength in [0, 1], RumbleStep.HighFreq; left out, it is 0.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "ms": {
+          "description": "Ms is how long the step lasts, in whole milliseconds, RumbleStep.Duration.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000
+        }
+      },
+      "required": [
+        "ms"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

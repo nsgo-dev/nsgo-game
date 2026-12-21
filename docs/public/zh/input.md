@@ -197,6 +197,7 @@ haptics.Update(dt)
 
 - **手柄与按玩家路由**：独立使用 `Haptics` 时可调用 `SelectGamepad(id)` / `ClearGamepad()` 指定单个手柄；配合 `Players` 使用时可调用 `haptics.For(player)`（以及 `player.Haptics()` / `players.Haptics()` / `players.SetHaptics`）。已分配手柄的玩家只震动其自身手柄；未分配手柄（或因 `DisconnectPolicy.FallbackToKeyboardTouch` 临时回退到键鼠/触控）的玩家则改为触发手机 `PlayHaptic` 脉冲。可通过 `GamepadID()` 查询当前目标手柄。
 - **预设与自定义序列**：`PlayPreset` 提供 `PresetHit`、`PresetHeavyHit`、`PresetExplosion` 和可循环触发的短时 `PresetEngine` 片段；`RumblePreset.Steps()` 返回新的 `[]RumbleStep` 切片供检查或组合；`Rumble` 与 `PlayPattern` 运行自定义定时步骤并由 `Update(dt)` 推进。
+- **序列文件**：一个 `*.rumble.yaml` 文件保存一个序列，即 `version: 1` 与 `steps`，每步写作 `{low, high, ms}`：马达强度取 0 到 1，为 0 时省略，所以 `{ms: 70}` 是一段停顿；时长为整数毫秒，所有步骤合计不超过 `MaxRumblePatternDuration`（一分钟）。`ParseRumblePattern` 与 `LoadRumblePatternFS` 返回可直接传给 `PlayPattern(steps...)` 的 `[]RumbleStep`，遇到未知字段、未知版本或越界取值时返回标明行号与字段的 `*loaderr.Error`；`EncodeRumblePattern` 用于工具根据音效生成该文件（见[文件格式](formats.md#震动序列)）。
 - **强度、无障碍与持久化**：`SetVibrationScale`（范围 0 到 1，默认 1）会按比例缩放 `Rumble`、`PlayPattern` 和 `PlayPreset` 的马达强度，在强度降低时将 `Play` 的碰撞触觉下调档位，并在设为 0 时立即停止并静音所有输出。`SetEnabled(false)` 关闭全部反馈。`Save` 与 `Load` 会将 `Enabled` 与 `VibrationScale()` 以带版本号的 JSON 一并持久化到 `core.Storage`，同时兼容旧版 `"true"`/`"false"` 布尔值。
 - **暂停与生命周期**：将 `loop.OnPause = haptics.SetPaused`（或 `loop.OnPause = players.SetPaused`，可同时暂停运动辅助与 `Players.Haptics()`）接上后，打开暂停菜单会立即停止所有玩家正在运行的震动序列，并在 `SetPaused(false)` 前抑制新反馈。应用进入 `core.LifecycleBackground` 或作用域 `cx` 销毁时，震动也会自动停止。
 
