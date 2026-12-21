@@ -232,6 +232,16 @@ func (c *Client) Buffered() int {
 	return len(c.inbox)
 }
 
+// BufferedAmount returns how many bytes Send and SendText have queued that the browser has not yet handed to the network, read from the WebSocket's bufferedAmount, and 0 once the connection is closed. A game streaming input many times a second sends only while it is under a threshold and merges the rest into the next batch, so a slow link does not grow the queue and the latency of every message behind it.
+func (c *Client) BufferedAmount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state == Closed {
+		return 0
+	}
+	return c.ws.Get("bufferedAmount").Int()
+}
+
 // Dropped returns how many received messages were dropped because the inbox was at its Options.MaxInbox bound.
 func (c *Client) Dropped() int {
 	c.mu.Lock()
