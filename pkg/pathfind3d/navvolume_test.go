@@ -129,10 +129,10 @@ func TestNavVolumeNarrowGapAndAgentRadiusClearance(t *testing.T) {
 	// Dividing wall at X in [7, 9] with a 3x3 window opening at Y in [6, 9], Z in [6, 9].
 	bounds := math3d.AABB{Min: math3d.Vec3{X: 0, Y: 0, Z: 0}, Max: math3d.Vec3{X: 16, Y: 16, Z: 16}}
 	wall := []math3d.AABB{
-		{Min: math3d.Vec3{X: 7, Y: 0, Z: 0}, Max: math3d.Vec3{X: 9, Y: 6, Z: 16}},   // below window
-		{Min: math3d.Vec3{X: 7, Y: 9, Z: 0}, Max: math3d.Vec3{X: 9, Y: 16, Z: 16}},  // above window
-		{Min: math3d.Vec3{X: 7, Y: 6, Z: 0}, Max: math3d.Vec3{X: 9, Y: 9, Z: 6}},    // left of window
-		{Min: math3d.Vec3{X: 7, Y: 6, Z: 9}, Max: math3d.Vec3{X: 9, Y: 9, Z: 16}},   // right of window
+		{Min: math3d.Vec3{X: 7, Y: 0, Z: 0}, Max: math3d.Vec3{X: 9, Y: 6, Z: 16}},  // below window
+		{Min: math3d.Vec3{X: 7, Y: 9, Z: 0}, Max: math3d.Vec3{X: 9, Y: 16, Z: 16}}, // above window
+		{Min: math3d.Vec3{X: 7, Y: 6, Z: 0}, Max: math3d.Vec3{X: 9, Y: 9, Z: 6}},   // left of window
+		{Min: math3d.Vec3{X: 7, Y: 6, Z: 9}, Max: math3d.Vec3{X: 9, Y: 9, Z: 16}},  // right of window
 	}
 	start := math3d.Vec3{X: 2, Y: 2, Z: 2}
 	goal := math3d.Vec3{X: 14, Y: 14, Z: 14}
@@ -489,8 +489,8 @@ func TestNavVolumeValidationOOMAndEdgeCases(t *testing.T) {
 	badConfigs := []pathfind3d.NavVolumeConfig{
 		{Bounds: math3d.AABB{}}, // zero-size bounds
 		{Bounds: math3d.AABB{Min: math3d.Vec3{X: 5, Y: 0, Z: 0}, Max: math3d.Vec3{X: 2, Y: 5, Z: 5}}}, // inverted
-		{Bounds: math3d.AABB{Min: math3d.Vec3{X: nan}, Max: math3d.Vec3{X: 10, Y: 10, Z: 10}}},       // NaN
-		{Bounds: math3d.AABB{Min: math3d.Vec3{}, Max: math3d.Vec3{X: inf, Y: 10, Z: 10}}},            // Inf
+		{Bounds: math3d.AABB{Min: math3d.Vec3{X: nan}, Max: math3d.Vec3{X: 10, Y: 10, Z: 10}}},        // NaN
+		{Bounds: math3d.AABB{Min: math3d.Vec3{}, Max: math3d.Vec3{X: inf, Y: 10, Z: 10}}},             // Inf
 		{Bounds: math3d.AABB{Min: math3d.Vec3{}, Max: math3d.Vec3{X: 10, Y: 10, Z: 10}}, VoxelSize: -1},
 		{Bounds: math3d.AABB{Min: math3d.Vec3{}, Max: math3d.Vec3{X: 10, Y: 10, Z: 10}}, AgentRadius: -0.5},
 		{Bounds: math3d.AABB{Min: math3d.Vec3{}, Max: math3d.Vec3{X: 10, Y: 10, Z: 10}}, MaxDepth: pathfind3d.MaxNavVolumeDepth + 1},
@@ -565,4 +565,205 @@ func TestNavVolumeValidationOOMAndEdgeCases(t *testing.T) {
 	}); allocs != 0 {
 		t.Fatalf("NavVolume.Raycast allocated %.1f times/run, want 0", allocs)
 	}
+}
+
+func TestNavVolumeAdversarialRegressions(t *testing.T) {
+	// 1. Partial-voxel dirty UpdateRegionBoxes / UpdateRegionTriangles must NOT erase adjacent
+	// obstacles sharing the same boundary voxel outside dirty.
+	t.Run("partial_voxel_dirty_preserves_adjacent_obstacles", func(t *testing.T) {
+		bounds := math3d.AABB{Min: math3d.Vec3{X: 0, Y: 0, Z: 0}, Max: math3d.Vec3{X: 8, Y: 8, Z: 8}}
+		staticBox := math3d.AABB{Min: math3d.Vec3{X: 2.0, Y: 2.0, Z: 2.0}, Max: math3d.Vec3{X: 2.2, Y: 2.2, Z: 2.2}}
+		vol, err := pathfind3d.BuildNavVolumeFromBoxes(pathfind3d.NavVolumeConfig{
+			Bounds:    bounds,
+			VoxelSize: 1.0,
+		}, []math3d.AABB{staticBox})
+		if err != nil {
+			t.Fatalf("BuildNavVolumeFromBoxes failed: %v", err)
+		}
+		if vol.IsFree(math3d.Vec3{X: 2.5, Y: 2.5, Z: 2.5}) {
+			t.Fatalf("voxel [2,3]^3 should initially be blocked by staticBox")
+		}
+		// Dirty sub-box inside the SAME voxel [2,3]^3 but disjoint from staticBox: passing staticBox
+		// in the full obstacle list must NOT prune staticBox and turn voxel [2,3]^3 free!
+		dirtySub := math3d.AABB{Min: math3d.Vec3{X: 2.6, Y: 2.6, Z: 2.6}, Max: math3d.Vec3{X: 2.9, Y: 2.9, Z: 2.9}}
+		if err := vol.UpdateRegionBoxes(dirtySub, []math3d.AABB{staticBox}); err != nil {
+			t.Fatalf("UpdateRegionBoxes failed: %v", err)
+		}
+		if vol.IsFree(math3d.Vec3{X: 2.5, Y: 2.5, Z: 2.5}) {
+			t.Fatalf("UpdateRegionBoxes erased adjacent staticBox sharing boundary voxel [2,3]^3")
+		}
+
+		// Same regression check for UpdateRegionTriangles.
+		triVerts := []math3d.Vec3{
+			{X: 2.05, Y: 2.05, Z: 2.05},
+			{X: 2.2, Y: 2.05, Z: 2.05},
+			{X: 2.05, Y: 2.2, Z: 2.05},
+		}
+		triVol, err := pathfind3d.BuildNavVolumeFromTriangles(pathfind3d.NavVolumeConfig{
+			Bounds:    bounds,
+			VoxelSize: 1.0,
+		}, triVerts, nil)
+		if err != nil {
+			t.Fatalf("BuildNavVolumeFromTriangles failed: %v", err)
+		}
+		if err := triVol.UpdateRegionTriangles(dirtySub, triVerts, nil); err != nil {
+			t.Fatalf("UpdateRegionTriangles failed: %v", err)
+		}
+		if triVol.IsFree(math3d.Vec3{X: 2.5, Y: 2.5, Z: 2.5}) {
+			t.Fatalf("UpdateRegionTriangles erased adjacent triangle sharing boundary voxel [2,3]^3")
+		}
+	})
+
+	// 2. Long raycast with target far outside Bounds (1e8) must NOT tunnel through interior walls.
+	t.Run("long_raycast_no_wall_tunneling", func(t *testing.T) {
+		bounds := math3d.AABB{Min: math3d.Vec3{X: 0, Y: 0, Z: 0}, Max: math3d.Vec3{X: 16, Y: 16, Z: 16}}
+		vol, err := pathfind3d.BuildNavVolumeFromBoxes(pathfind3d.NavVolumeConfig{
+			Bounds:    bounds,
+			VoxelSize: 1.0,
+		}, []math3d.AABB{
+			{Min: math3d.Vec3{X: 7, Y: 0, Z: 0}, Max: math3d.Vec3{X: 8, Y: 16, Z: 16}},
+		})
+		if err != nil {
+			t.Fatalf("BuildNavVolumeFromBoxes failed: %v", err)
+		}
+		hit, blocked := vol.Raycast(math3d.Vec3{X: 2, Y: 8, Z: 8}, math3d.Vec3{X: 1e8, Y: 8, Z: 8})
+		if !blocked || !hit.ApproxEqual(math3d.Vec3{X: 7, Y: 8, Z: 8}, 1e-2) {
+			t.Fatalf("long raycast tunneled through interior wall: got hit=%v blocked=%v, want hit=(7,8,8)", hit, blocked)
+		}
+	})
+
+	// 3. NearestFreePoint at large coordinates (X >= 2048 * VoxelSize) must satisfy IsFree(pt).
+	t.Run("nearest_free_point_large_coords", func(t *testing.T) {
+		bounds := math3d.AABB{Min: math3d.Vec3{X: 2040, Y: 2040, Z: 2040}, Max: math3d.Vec3{X: 2056, Y: 2056, Z: 2056}}
+		vol, err := pathfind3d.BuildNavVolumeFromBoxes(pathfind3d.NavVolumeConfig{
+			Bounds:    bounds,
+			VoxelSize: 1.0,
+		}, []math3d.AABB{
+			{Min: math3d.Vec3{X: 2048, Y: 2040, Z: 2040}, Max: math3d.Vec3{X: 2056, Y: 2056, Z: 2056}},
+		})
+		if err != nil {
+			t.Fatalf("BuildNavVolumeFromBoxes failed: %v", err)
+		}
+		pt, ok := vol.NearestFreePoint(math3d.Vec3{X: 2049, Y: 2048, Z: 2048}, 5.0)
+		if !ok || !vol.IsFree(pt) {
+			t.Fatalf("NearestFreePoint at X>=2048 violated IsFree postcondition: pt=%v ok=%v", pt, ok)
+		}
+	})
+
+	// 4. Raycast on Bounds.Max faces of non-power-of-two padded octrees must agree with IsFree.
+	t.Run("raycast_agrees_with_is_free_on_padded_bounds_max", func(t *testing.T) {
+		bounds := math3d.AABB{Min: math3d.Vec3{X: 0, Y: 0, Z: 0}, Max: math3d.Vec3{X: 10, Y: 10, Z: 10}}
+		vol, err := pathfind3d.NewNavVolume(pathfind3d.NavVolumeConfig{
+			Bounds:    bounds,
+			VoxelSize: 1.0,
+		})
+		if err != nil {
+			t.Fatalf("NewNavVolume failed: %v", err)
+		}
+		a := math3d.Vec3{X: 10, Y: 2, Z: 2}
+		b := math3d.Vec3{X: 10, Y: 8, Z: 2}
+		if !vol.IsFree(a) || !vol.IsFree(b) {
+			t.Fatalf("expected Bounds.Max face points to be free")
+		}
+		if hit, blocked := vol.Raycast(a, b); blocked {
+			t.Fatalf("raycast along free Bounds.Max face falsely hit padding at %v", hit)
+		}
+		// Now block a voxel touching the Bounds.Max face at Y in [4, 6]: raycast must detect it!
+		if err := vol.SetBlockedBox(math3d.AABB{Min: math3d.Vec3{X: 9, Y: 4, Z: 0}, Max: math3d.Vec3{X: 10, Y: 6, Z: 10}}, true); err != nil {
+			t.Fatalf("SetBlockedBox failed: %v", err)
+		}
+		if hit, blocked := vol.Raycast(a, b); !blocked || !hit.ApproxEqual(math3d.Vec3{X: 10, Y: 4, Z: 2}, 1e-2) {
+			t.Fatalf("expected blocked raycast on Bounds.Max face at (10,4,2), got hit=%v blocked=%v", hit, blocked)
+		}
+	})
+
+	// 5. Bounds extent near 1024.0005 with VoxelSize=1.0 must reject cleanly rather than leave an unqueryable strip.
+	t.Run("bounds_tolerance_no_unqueryable_strip", func(t *testing.T) {
+		_, err := pathfind3d.NewNavVolume(pathfind3d.NavVolumeConfig{
+			Bounds:    math3d.AABB{Min: math3d.Vec3{X: 0, Y: 0, Z: 0}, Max: math3d.Vec3{X: 1024.0005, Y: 10, Z: 10}},
+			VoxelSize: 1.0,
+		})
+		if err == nil {
+			t.Fatalf("expected extent 1024.0005 with VoxelSize=1.0 to fail MaxNavVolumeDepth instead of leaving unqueryable strip")
+		}
+		// Within tight 1e-6 float rounding tolerance, Bounds.Max must remain queryable and free.
+		vol, err := pathfind3d.NewNavVolume(pathfind3d.NavVolumeConfig{
+			Bounds:    math3d.AABB{Min: math3d.Vec3{X: 0, Y: 0, Z: 0}, Max: math3d.Vec3{X: 16, Y: 16, Z: 16}},
+			VoxelSize: 1.0,
+			MaxDepth:  4,
+		})
+		if err != nil {
+			t.Fatalf("NewNavVolume failed: %v", err)
+		}
+		if !vol.IsFree(math3d.Vec3{X: 16, Y: 16, Z: 16}) {
+			t.Fatalf("Bounds.Max corner must be free in empty volume")
+		}
+	})
+
+	// 6. Degenerate triangles (p, p, p) and collinear triples must be skipped per GoDoc.
+	t.Run("degenerate_triangles_skipped", func(t *testing.T) {
+		bounds := math3d.AABB{Min: math3d.Vec3{X: 0, Y: 0, Z: 0}, Max: math3d.Vec3{X: 8, Y: 8, Z: 8}}
+		p := math3d.Vec3{X: 4, Y: 4, Z: 4}
+		vol, err := pathfind3d.BuildNavVolumeFromTriangles(pathfind3d.NavVolumeConfig{
+			Bounds:    bounds,
+			VoxelSize: 1.0,
+		}, []math3d.Vec3{
+			p, p, p,
+			{X: 1, Y: 1, Z: 1}, {X: 3, Y: 1, Z: 1}, {X: 6, Y: 1, Z: 1}, // collinear zero-area
+		}, nil)
+		if err != nil {
+			t.Fatalf("BuildNavVolumeFromTriangles failed: %v", err)
+		}
+		if vol.NodeCount() != 1 || !vol.IsFree(p) {
+			t.Fatalf("degenerate triangles should be skipped cleanly, got nodes=%d free(p)=%v", vol.NodeCount(), vol.IsFree(p))
+		}
+	})
+
+	// 7. Completed NavVolumeSearch.Result() remains safe and valid after mutating the NavVolume.
+	t.Run("search_result_safe_after_volume_mutation", func(t *testing.T) {
+		bounds := math3d.AABB{Min: math3d.Vec3{X: 0, Y: 0, Z: 0}, Max: math3d.Vec3{X: 16, Y: 16, Z: 16}}
+		vol, err := pathfind3d.BuildNavVolumeFromBoxes(pathfind3d.NavVolumeConfig{
+			Bounds:    bounds,
+			VoxelSize: 1.0,
+		}, []math3d.AABB{
+			{Min: math3d.Vec3{X: 6, Y: 0, Z: 0}, Max: math3d.Vec3{X: 8, Y: 12, Z: 14}},
+		})
+		if err != nil {
+			t.Fatalf("BuildNavVolumeFromBoxes failed: %v", err)
+		}
+		s := pathfind3d.NewNavVolumeSearch(vol, math3d.Vec3{X: 1, Y: 1, Z: 1}, math3d.Vec3{X: 15, Y: 1, Z: 1}, pathfind.PathOptions{})
+		for !s.Status().Done() {
+			s.Step(4)
+		}
+		before := s.Result()
+		// Collapse the entire volume to blocked so all previous octree node IDs are freed/gone.
+		if err := vol.SetBlockedBox(bounds, true); err != nil {
+			t.Fatalf("SetBlockedBox failed: %v", err)
+		}
+		after := s.Result()
+		if !after.Found || !slices.Equal(after.Path, before.Path) {
+			t.Fatalf("Result() after volume mutation changed or failed: before=%v after=%v", before.Path, after.Path)
+		}
+	})
+
+	// 8. Zero-overlap face-touching dirty box must NOT bump Revision().
+	t.Run("zero_volume_face_touch_does_not_bump_revision", func(t *testing.T) {
+		bounds := math3d.AABB{Min: math3d.Vec3{X: 0, Y: 0, Z: 0}, Max: math3d.Vec3{X: 8, Y: 8, Z: 8}}
+		vol, err := pathfind3d.NewNavVolume(pathfind3d.NavVolumeConfig{
+			Bounds:    bounds,
+			VoxelSize: 1.0,
+		})
+		if err != nil {
+			t.Fatalf("NewNavVolume failed: %v", err)
+		}
+		rev0 := vol.Revision()
+		touching := math3d.AABB{Min: math3d.Vec3{X: 8, Y: 0, Z: 0}, Max: math3d.Vec3{X: 10, Y: 8, Z: 8}}
+		_ = vol.SetBlockedBox(touching, true)
+		_ = vol.UpdateRegion(touching, nil)
+		_ = vol.UpdateRegionBoxes(touching, nil)
+		_ = vol.UpdateRegionTriangles(touching, nil, nil)
+		if vol.Revision() != rev0 {
+			t.Fatalf("face-touching zero-volume update bumped Revision from %d to %d", rev0, vol.Revision())
+		}
+	})
 }

@@ -34,7 +34,8 @@ type ORCAConfig struct {
 	// TimeHorizon is how far ahead (in seconds) agents anticipate collisions with other agents.
 	// Defaults to DefaultORCATimeHorizon (2.0) when <= 0 or non-finite.
 	TimeHorizon float32
-	// TimeHorizonObst is how far ahead (in seconds) agents anticipate collisions with static obstacle edges.
+	// TimeHorizonObst is how far ahead (in seconds) agents anticipate collisions with static
+	// obstacles (2D obstacle edges and 3D ORCAObstacle3DVolume primitives).
 	// Defaults to DefaultORCATimeHorizonObst (1.0) when <= 0 or non-finite.
 	TimeHorizonObst float32
 	// NeighborDist is the maximum center-to-center distance to consider neighboring agents.
@@ -88,8 +89,10 @@ type ORCAObstacle struct {
 	Layer uint32
 }
 
-// ORCAAgent3D describes a 3D agent performing ORCA local avoidance on the horizontal XZ plane
-// (matching ai.Vec3 / math3d.Vec3 with +X right, +Y up, -Z forward).
+// ORCAAgent3D describes a 3D agent participating in ORCA local avoidance, either projected onto
+// the horizontal XZ plane (SolveXZ, StepXZ, SolveAgentXZ, PrepareXZ/SolveIndexXZ) or solved
+// volumetrically across all three axes X, Y, and Z (Solve3D, Step3D, SolveAgent3D,
+// Prepare3D/SolveIndex3D), in right-handed Y-up space (+X right, +Y up, -Z forward).
 type ORCAAgent3D struct {
 	ID         uint64
 	Pos        Vec3
@@ -144,10 +147,11 @@ type orcaObstNode struct {
 	next    int32
 }
 
-// ORCASolver computes collision-free 2D (and 3D XZ-plane) velocities using Optimal Reciprocal
-// Collision Avoidance (ORCA / RVO2). It reuses internal spatial-hash and linear-programming
-// scratch buffers across calls for zero heap allocations after warm-up, and canonicalizes
-// neighbor and obstacle ordering so results are deterministic and independent of input order.
+// ORCASolver computes collision-free 2D, 3D XZ-plane, and full volumetric 3D velocities using
+// Optimal Reciprocal Collision Avoidance (ORCA / RVO2 and RVO2-3D). It reuses internal 2D/3D
+// spatial-hash and linear-programming scratch buffers across calls for zero heap allocations
+// after warm-up, and canonicalizes neighbor and obstacle ordering so results are deterministic
+// and independent of input order.
 //
 // A zero-value ORCASolver is ready to use with default settings. ORCASolver is not safe for
 // concurrent use.

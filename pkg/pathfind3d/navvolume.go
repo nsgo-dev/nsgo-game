@@ -37,8 +37,8 @@ type NavVolumeConfig struct {
 	// MaxDepth is the maximum octree subdivision depth (root level), in [0, MaxNavVolumeDepth].
 	// When <= 0, derived automatically from Bounds and VoxelSize.
 	MaxDepth int
-	// AgentRadius inflates obstacles by this clearance radius in world units during voxelization
-	// and region updates. Must be finite and >= 0.
+	// AgentRadius inflates obstacles by this clearance radius in world units using axis-aligned
+	// (L-infinity) expansion during voxelization and region updates. Must be finite and >= 0.
 	AgentRadius float32
 	// MaxNodes caps the number of active octree nodes to prevent OOM on fine grids.
 	// Zero uses DefaultNavVolumeMaxNodes.
@@ -61,6 +61,20 @@ const (
 	navVolClassifySolid
 )
 
+// NavVolumeCellState describes how an octree cell relates to obstacle geometry during custom
+// classified volume builds (BuildNavVolumeClassified).
+type NavVolumeCellState uint8
+
+const (
+	// NavVolumeCellFree indicates the cell contains no obstacle geometry.
+	NavVolumeCellFree NavVolumeCellState = iota
+	// NavVolumeCellPartial indicates the cell partially overlaps obstacle geometry and should subdivide.
+	NavVolumeCellPartial
+	// NavVolumeCellBlocked indicates the cell is completely inside solid obstacle geometry
+	// and does not need further subdivision.
+	NavVolumeCellBlocked
+)
+
 type navVolNode struct {
 	state      navVolNodeState
 	level      uint8
@@ -75,6 +89,10 @@ type navVolNode struct {
 // obstacle boundaries subdivide down to VoxelSize precision, with support for incremental
 // dirty-region updates, exact 3D octree raycasting, Lazy Theta* any-angle pathfinding with
 // collision-verified string-pulling, and pathfind.IncrementalSearch scheduling on PathQueue.
+//
+// Concurrent read-only queries (IsFree, NearestFreePoint, Raycast, FindPath, FindPathWithOptions,
+// and concurrent NavVolumeSearch instances) are safe; mutating methods (UpdateRegion,
+// UpdateRegionBoxes, UpdateRegionTriangles, SetBlockedBox) require external synchronization.
 type NavVolume struct {
 	bounds       math3d.AABB
 	originX      float64
@@ -141,16 +159,16 @@ func resolveNavVolumeConfig(cfg NavVolumeConfig) (voxelSize float64, maxDepth in
 		voxelSize = float64(cfg.VoxelSize)
 		maxDepth = cfg.MaxDepth
 		rootSize := voxelSize * float64(int32(1)<<maxDepth)
-		if rootSize*(1+1e-6) < maxExt {
+		if rootSize+voxelSize*1e-6 < maxExt {
 			return 0, 0, 0, 0, fmt.Errorf("pathfind3d: nav volume bounds extent %g exceeds VoxelSize*(1<<MaxDepth)=%g", maxExt, rootSize)
 		}
 	case cfg.VoxelSize > 0:
 		voxelSize = float64(cfg.VoxelSize)
 		d := 0
-		for d < MaxNavVolumeDepth && voxelSize*float64(int32(1)<<d)*(1+1e-6) < maxExt {
+		for d < MaxNavVolumeDepth && voxelSize*float64(int32(1)<<d)+voxelSize*1e-6 < maxExt {
 			d++
 		}
-		if voxelSize*float64(int32(1)<<d)*(1+1e-6) < maxExt {
+		if voxelSize*float64(int32(1)<<d)+voxelSize*1e-6 < maxExt {
 			return 0, 0, 0, 0, fmt.Errorf("pathfind3d: nav volume bounds extent %g with VoxelSize %g exceeds MaxNavVolumeDepth %d", maxExt, voxelSize, MaxNavVolumeDepth)
 		}
 		maxDepth = d
@@ -160,10 +178,10 @@ func resolveNavVolumeConfig(cfg NavVolumeConfig) (voxelSize float64, maxDepth in
 	default:
 		voxelSize = float64(DefaultNavVolumeVoxelSize)
 		d := 0
-		for d < DefaultNavVolumeMaxDepth && voxelSize*float64(int32(1)<<d)*(1+1e-6) < maxExt {
+		for d < DefaultNavVolumeMaxDepth && voxelSize*float64(int32(1)<<d)+voxelSize*1e-6 < maxExt {
 			d++
 		}
-		if voxelSize*float64(int32(1)<<d)*(1+1e-6) < maxExt {
+		if voxelSize*float64(int32(1)<<d)+voxelSize*1e-6 < maxExt {
 			maxDepth = DefaultNavVolumeMaxDepth
 			voxelSize = maxExt / float64(int32(1)<<maxDepth)
 		} else {
@@ -226,23 +244,43 @@ func NewNavVolume(cfg NavVolumeConfig) (*NavVolume, error) {
 // predicate. The callback occupied receives an axis-aligned box already expanded by
 // cfg.AgentRadius and returns true when that box intersects solid obstacle geometry.
 func BuildNavVolume(cfg NavVolumeConfig, occupied func(box math3d.AABB) bool) (*NavVolume, error) {
+	if occupied == nil {
+		return NewNavVolume(cfg)
+	}
+	return BuildNavVolumeClassified(cfg, func(_, expandedBox math3d.AABB) NavVolumeCellState {
+		if !occupied(expandedBox) {
+			return NavVolumeCellFree
+		}
+		return NavVolumeCellPartial
+	})
+}
+
+// BuildNavVolumeClassified constructs a Sparse Voxel Octree navigation volume from a 3-state
+// spatial classifier. The callback receives each octree cell's unexpanded box (nodeBox) and
+// its AgentRadius-expanded box (expandedBox): returning NavVolumeCellBlocked collapses large
+// solid interiors immediately without subdividing to depth 0, while NavVolumeCellFree collapses
+// open space and NavVolumeCellPartial subdivides down to VoxelSize precision.
+func BuildNavVolumeClassified(cfg NavVolumeConfig, classify func(nodeBox, expandedBox math3d.AABB) NavVolumeCellState) (*NavVolume, error) {
 	v, err := newBaseNavVolume(cfg)
 	if err != nil {
 		return nil, err
 	}
-	if occupied == nil {
+	if classify == nil {
 		return NewNavVolume(cfg)
 	}
 	r := float32(v.agentRadius)
 	if err := v.buildFromClassifier(func(box math3d.AABB, level int) navVolClassify {
-		q := expandAABB(box, r)
-		if !occupied(q) {
+		switch classify(box, expandAABB(box, r)) {
+		case NavVolumeCellFree:
 			return navVolClassifyFree
-		}
-		if level == 0 {
+		case NavVolumeCellBlocked:
 			return navVolClassifySolid
+		default:
+			if level == 0 {
+				return navVolClassifySolid
+			}
+			return navVolClassifyPartial
 		}
-		return navVolClassifyPartial
 	}); err != nil {
 		return nil, err
 	}
@@ -442,6 +480,9 @@ func (v *NavVolume) classifyBoundsRelation(idx int32) int {
 }
 
 func (v *NavVolume) allocChildren(parentIdx int32, initState navVolNodeState) (int32, error) {
+	if v.nodes[parentIdx].firstChild >= 0 {
+		v.freeSubtreeChildren(parentIdx)
+	}
 	if v.activeNodes+8 > v.maxNodes {
 		return -1, ErrNavVolumeNodeLimit
 	}
@@ -553,6 +594,7 @@ func (v *NavVolume) buildClassifierNode(idx int32, classify func(box math3d.AABB
 	}
 	for c := int32(0); c < 8; c++ {
 		if err := v.buildClassifierNode(fc+c, classify); err != nil {
+			v.tryCollapse(idx)
 			return err
 		}
 	}
@@ -588,6 +630,25 @@ func boxOverlapsBoxStrict(a, b math3d.AABB) bool {
 	return a.Min.X < b.Max.X && a.Max.X > b.Min.X &&
 		a.Min.Y < b.Max.Y && a.Max.Y > b.Min.Y &&
 		a.Min.Z < b.Max.Z && a.Max.Z > b.Min.Z
+}
+
+func hasPositiveVolume(b math3d.AABB) bool {
+	return b.Min.X < b.Max.X && b.Min.Y < b.Max.Y && b.Min.Z < b.Max.Z
+}
+
+// snapBoxToVoxelGrid expands b outward to exact voxel grid boundaries so any depth-0 voxel
+// overlapping b is completely contained inside the returned box.
+func (v *NavVolume) snapBoxToVoxelGrid(b math3d.AABB) math3d.AABB {
+	minX := v.originX + math.Floor((float64(b.Min.X)-v.originX)*v.invVoxelSize)*v.voxelSize
+	minY := v.originY + math.Floor((float64(b.Min.Y)-v.originY)*v.invVoxelSize)*v.voxelSize
+	minZ := v.originZ + math.Floor((float64(b.Min.Z)-v.originZ)*v.invVoxelSize)*v.voxelSize
+	maxX := v.originX + math.Ceil((float64(b.Max.X)-v.originX)*v.invVoxelSize)*v.voxelSize
+	maxY := v.originY + math.Ceil((float64(b.Max.Y)-v.originY)*v.invVoxelSize)*v.voxelSize
+	maxZ := v.originZ + math.Ceil((float64(b.Max.Z)-v.originZ)*v.invVoxelSize)*v.voxelSize
+	return math3d.AABB{
+		Min: math3d.Vec3{X: float32(minX), Y: float32(minY), Z: float32(minZ)},
+		Max: math3d.Vec3{X: float32(maxX), Y: float32(maxY), Z: float32(maxZ)},
+	}.Intersect(v.bounds)
 }
 
 func (v *NavVolume) buildBoxesNode(idx int32, boxes []math3d.AABB) error {
@@ -635,6 +696,7 @@ func (v *NavVolume) buildBoxesNode(idx int32, boxes []math3d.AABB) error {
 	}
 	for c := int32(0); c < 8; c++ {
 		if err := v.buildBoxesNode(fc+c, active); err != nil {
+			v.tryCollapse(idx)
 			return err
 		}
 	}
@@ -652,6 +714,14 @@ func prepareNavVolTriangles(vertices []math3d.Vec3, indices []uint32, agentRadiu
 	var tris []navVolTri
 	addTri := func(va, vb, vc math3d.Vec3) {
 		if !isFiniteVec3(va) || !isFiniteVec3(vb) || !isFiniteVec3(vc) {
+			return
+		}
+		e0x, e0y, e0z := float64(vb.X)-float64(va.X), float64(vb.Y)-float64(va.Y), float64(vb.Z)-float64(va.Z)
+		e1x, e1y, e1z := float64(vc.X)-float64(va.X), float64(vc.Y)-float64(va.Y), float64(vc.Z)-float64(va.Z)
+		nx := e0y*e1z - e0z*e1y
+		ny := e0z*e1x - e0x*e1z
+		nz := e0x*e1y - e0y*e1x
+		if nx*nx+ny*ny+nz*nz <= 1e-24 {
 			return
 		}
 		tb := math3d.AABB{
@@ -813,6 +883,7 @@ func (v *NavVolume) buildTrianglesNode(idx int32, tris []navVolTri, active []int
 	}
 	for c := int32(0); c < 8; c++ {
 		if err := v.buildTrianglesNode(fc+c, tris, hits); err != nil {
+			v.tryCollapse(idx)
 			return err
 		}
 	}
@@ -822,16 +893,16 @@ func (v *NavVolume) buildTrianglesNode(idx int32, tris []navVolTri, active []int
 
 // --- Incremental dirty-region updates ---
 
-// UpdateRegion incrementally rebuilds only the octree subtrees intersecting dirty using the
-// provided occupancy predicate (which receives boxes already expanded by AgentRadius). Nodes
-// completely outside dirty are untouched; uniform subtrees automatically collapse and Revision
-// is incremented.
+// UpdateRegion incrementally rebuilds only the octree subtrees intersecting dirty (expanded by
+// AgentRadius) using the provided occupancy predicate (which receives boxes already expanded by
+// AgentRadius). Nodes completely outside dirty are untouched; uniform subtrees automatically
+// collapse and Revision is incremented when dirty overlaps Bounds with positive volume.
 func (v *NavVolume) UpdateRegion(dirty math3d.AABB, occupied func(box math3d.AABB) bool) error {
 	if v == nil || !isFiniteAABB(dirty) || dirty.Empty() {
 		return nil
 	}
-	clipped := dirty.Intersect(v.bounds)
-	if clipped.Empty() {
+	clipped := expandAABB(dirty, float32(v.agentRadius)).Intersect(v.bounds)
+	if !hasPositiveVolume(clipped) {
 		return nil
 	}
 	r := float32(v.agentRadius)
@@ -868,6 +939,8 @@ func (v *NavVolume) updateRegionClassifierNode(idx int32, dirty math3d.AABB, cla
 	level := int(v.nodes[idx].level)
 	fullyCovered := boxContainsBox(dirty, nodeAABB)
 	if fullyCovered {
+		v.freeSubtreeChildren(idx)
+		v.nodes[idx].state = navVolFree
 		return v.buildClassifierNode(idx, classify)
 	}
 	if level == 0 {
@@ -888,6 +961,7 @@ func (v *NavVolume) updateRegionClassifierNode(idx int32, dirty math3d.AABB, cla
 	fc := v.nodes[idx].firstChild
 	for c := int32(0); c < 8; c++ {
 		if err := v.updateRegionClassifierNode(fc+c, dirty, classify); err != nil {
+			v.tryCollapse(idx)
 			return err
 		}
 	}
@@ -902,10 +976,11 @@ func (v *NavVolume) UpdateRegionBoxes(dirty math3d.AABB, obstacles []math3d.AABB
 		return nil
 	}
 	clipped := expandAABB(dirty, float32(v.agentRadius)).Intersect(v.bounds)
-	if clipped.Empty() {
+	if !hasPositiveVolume(clipped) {
 		return nil
 	}
-	inflated := prepareInflatedBoxes(obstacles, float32(v.agentRadius), clipped)
+	pruneBounds := v.snapBoxToVoxelGrid(clipped)
+	inflated := prepareInflatedBoxes(obstacles, float32(v.agentRadius), pruneBounds)
 	err := v.updateRegionBoxesNode(0, clipped, inflated)
 	v.rev++
 	return err
@@ -923,6 +998,8 @@ func (v *NavVolume) updateRegionBoxesNode(idx int32, dirty math3d.AABB, boxes []
 		return nil
 	}
 	if boxContainsBox(dirty, nodeAABB) {
+		v.freeSubtreeChildren(idx)
+		v.nodes[idx].state = navVolFree
 		return v.buildBoxesNode(idx, boxes)
 	}
 	var active []math3d.AABB
@@ -949,6 +1026,7 @@ func (v *NavVolume) updateRegionBoxesNode(idx int32, dirty math3d.AABB, boxes []
 	fc := v.nodes[idx].firstChild
 	for c := int32(0); c < 8; c++ {
 		if err := v.updateRegionBoxesNode(fc+c, dirty, active); err != nil {
+			v.tryCollapse(idx)
 			return err
 		}
 	}
@@ -963,10 +1041,11 @@ func (v *NavVolume) UpdateRegionTriangles(dirty math3d.AABB, vertices []math3d.V
 		return nil
 	}
 	clipped := expandAABB(dirty, float32(v.agentRadius)).Intersect(v.bounds)
-	if clipped.Empty() {
+	if !hasPositiveVolume(clipped) {
 		return nil
 	}
-	tris := prepareNavVolTriangles(vertices, indices, v.agentRadius, clipped)
+	pruneBounds := v.snapBoxToVoxelGrid(clipped)
+	tris := prepareNavVolTriangles(vertices, indices, v.agentRadius, pruneBounds)
 	allIdx := make([]int, len(tris))
 	for i := range tris {
 		allIdx[i] = i
@@ -988,6 +1067,8 @@ func (v *NavVolume) updateRegionTrianglesNode(idx int32, dirty math3d.AABB, tris
 		return nil
 	}
 	if boxContainsBox(dirty, nodeAABB) {
+		v.freeSubtreeChildren(idx)
+		v.nodes[idx].state = navVolFree
 		return v.buildTrianglesNode(idx, tris, active)
 	}
 	minX, minY, minZ, maxX, maxY, maxZ := v.nodeBox64(idx)
@@ -1019,6 +1100,7 @@ func (v *NavVolume) updateRegionTrianglesNode(idx int32, dirty math3d.AABB, tris
 	fc := v.nodes[idx].firstChild
 	for c := int32(0); c < 8; c++ {
 		if err := v.updateRegionTrianglesNode(fc+c, dirty, tris, hits); err != nil {
+			v.tryCollapse(idx)
 			return err
 		}
 	}
@@ -1035,7 +1117,7 @@ func (v *NavVolume) SetBlockedBox(box math3d.AABB, blocked bool) error {
 		return nil
 	}
 	clipped := box.Intersect(v.bounds)
-	if clipped.Empty() {
+	if !hasPositiveVolume(clipped) {
 		return nil
 	}
 	target := navVolFree
@@ -1085,6 +1167,7 @@ func (v *NavVolume) setBlockedBoxNode(idx int32, box math3d.AABB, target navVolN
 	fc := v.nodes[idx].firstChild
 	for c := int32(0); c < 8; c++ {
 		if err := v.setBlockedBoxNode(fc+c, box, target); err != nil {
+			v.tryCollapse(idx)
 			return err
 		}
 	}
@@ -1113,9 +1196,9 @@ func (v *NavVolume) leafAtPoint(pos math3d.Vec3) int32 {
 	if vz > 0 && v.originZ+float64(vz)*v.voxelSize >= float64(v.bounds.Max.Z)-eps {
 		vz--
 	}
-	if vx < 0 || vx >= v.gridDim || vy < 0 || vy >= v.gridDim || vz < 0 || vz >= v.gridDim {
-		return -1
-	}
+	vx = min(max(vx, 0), v.gridDim-1)
+	vy = min(max(vy, 0), v.gridDim-1)
+	vz = min(max(vz, 0), v.gridDim-1)
 	idx := int32(0)
 	for {
 		n := &v.nodes[idx]
@@ -1200,6 +1283,30 @@ func (v *NavVolume) pointDistSqToClippedNode(px, py, pz float64, idx int32) (dSq
 	return dx*dx + dy*dy + dz*dz, cx, cy, cz
 }
 
+func nudgeCoordInsideSpan(c, lo, hi float64) float32 {
+	mid := float32(0.5 * (lo + hi))
+	f := float32(min(max(c, lo), hi))
+	if float64(f) <= lo {
+		f = math.Nextafter32(float32(lo), mid)
+		if float64(f) <= lo {
+			f = math.Nextafter32(f, mid)
+		}
+		if float64(f) > hi {
+			f = mid
+		}
+	}
+	if float64(f) >= hi {
+		f = math.Nextafter32(float32(hi), mid)
+		if float64(f) >= hi {
+			f = math.Nextafter32(f, mid)
+		}
+		if float64(f) < lo {
+			f = mid
+		}
+	}
+	return f
+}
+
 func (v *NavVolume) nudgePointInsideLeaf(cx, cy, cz float64, idx int32) math3d.Vec3 {
 	minX, minY, minZ, maxX, maxY, maxZ := v.nodeBox64(idx)
 	bMaxX := float64(v.bounds.Max.X)
@@ -1214,13 +1321,15 @@ func (v *NavVolume) nudgePointInsideLeaf(cx, cy, cz float64, idx int32) math3d.V
 	if maxZ > bMaxZ {
 		maxZ = bMaxZ
 	}
-	marginX := min(v.voxelSize*1e-4, 0.25*(maxX-minX))
-	marginY := min(v.voxelSize*1e-4, 0.25*(maxY-minY))
-	marginZ := min(v.voxelSize*1e-4, 0.25*(maxZ-minZ))
-	nx := min(max(cx, minX+marginX), maxX-marginX)
-	ny := min(max(cy, minY+marginY), maxY-marginY)
-	nz := min(max(cz, minZ+marginZ), maxZ-marginZ)
-	return math3d.Vec3{X: float32(nx), Y: float32(ny), Z: float32(nz)}
+	pt := math3d.Vec3{
+		X: nudgeCoordInsideSpan(cx, minX, maxX),
+		Y: nudgeCoordInsideSpan(cy, minY, maxY),
+		Z: nudgeCoordInsideSpan(cz, minZ, maxZ),
+	}
+	if !v.IsFree(pt) {
+		return v.leafCenter(idx)
+	}
+	return pt
 }
 
 // NearestFreePoint finds the closest free point in v to pos within maxDist (when maxDist > 0;
@@ -1310,21 +1419,41 @@ func (v *NavVolume) Raycast(from, to math3d.Vec3) (hit math3d.Vec3, blocked bool
 	if !bHit || bTMin > 1e-7 {
 		return from, true
 	}
-	leavesBounds := bTMax < 1.0-1e-7
+	leavesBounds := !v.bounds.Contains(to) || bTMax < 1.0-1e-9
 	tLimit := min(bTMax, 1.0)
 
-	if hitT, hitBlocked := v.rayNode(0, fx, fy, fz, dx, dy, dz, 0, tLimit); hitBlocked {
+	// Re-parameterize onto the Bounds-clipped segment [from, from + tLimit*(to-from)] so
+	// rays targeting coordinates far outside Bounds never lose precision inside Bounds.
+	cdx := dx * tLimit
+	cdy := dy * tLimit
+	cdz := dz * tLimit
+	clippedLen := math.Sqrt(cdx*cdx + cdy*cdy + cdz*cdz)
+	if clippedLen <= 1e-12 {
+		if leavesBounds {
+			return from, true
+		}
+		if !v.IsFree(to) {
+			return to, true
+		}
+		return to, false
+	}
+	tEps := 1e-7
+	if vEps := 1e-4 * v.voxelSize / clippedLen; vEps < tEps {
+		tEps = vEps
+	}
+
+	if hitT, hitBlocked := v.rayNode(0, fx, fy, fz, cdx, cdy, cdz, 0, 1.0, tEps); hitBlocked {
 		return math3d.Vec3{
-			X: float32(fx + dx*hitT),
-			Y: float32(fy + dy*hitT),
-			Z: float32(fz + dz*hitT),
+			X: float32(fx + cdx*hitT),
+			Y: float32(fy + cdy*hitT),
+			Z: float32(fz + cdz*hitT),
 		}, true
 	}
 	if leavesBounds {
 		return math3d.Vec3{
-			X: float32(fx + dx*bTMax),
-			Y: float32(fy + dy*bTMax),
-			Z: float32(fz + dz*bTMax),
+			X: float32(fx + cdx),
+			Y: float32(fy + cdy),
+			Z: float32(fz + cdz),
 		}, true
 	}
 	if !v.IsFree(to) {
@@ -1396,14 +1525,17 @@ func raySegmentSlabClosed(fx, fy, fz, dx, dy, dz, minX, minY, minZ, maxX, maxY, 
 
 // raySegmentSlabBlocked tests a ray segment against a blocked octree node [min, max).
 // Axis-parallel rays sitting on an upper face (e.g. fx == maxX) belong to the adjacent free
-// voxel under half-open [min, max) semantics, whereas oblique rays piercing an interior edge or
-// corner (tMin == tMax with 0 < tMin < 1) are conservatively rejected to prevent diagonal pinching.
-func raySegmentSlabBlocked(fx, fy, fz, dx, dy, dz, minX, minY, minZ, maxX, maxY, maxZ, segMin, segMax float64) (tMin, tMax float64, ok bool) {
+// voxel under half-open [min, max) semantics unless maxX lies on v.bounds.Max (where leafAtPoint
+// clamps Bounds.Max into that last voxel). Oblique rays piercing an interior edge or corner
+// (tMin == tMax with 0 < tMin < 1) are conservatively rejected to prevent diagonal pinching.
+func (v *NavVolume) raySegmentSlabBlocked(fx, fy, fz, dx, dy, dz, minX, minY, minZ, maxX, maxY, maxZ, segMin, segMax float64) (tMin, tMax float64, ok bool) {
 	tMin = segMin
 	tMax = segMax
+	bEps := v.voxelSize * 1e-6
 
 	if dx == 0 {
-		if fx < minX || fx >= maxX {
+		atUpperBound := maxX >= float64(v.bounds.Max.X)-bEps && fx <= float64(v.bounds.Max.X)+bEps
+		if fx < minX || (fx >= maxX && !atUpperBound) {
 			return 0, 0, false
 		}
 	} else {
@@ -1421,7 +1553,8 @@ func raySegmentSlabBlocked(fx, fy, fz, dx, dy, dz, minX, minY, minZ, maxX, maxY,
 	}
 
 	if dy == 0 {
-		if fy < minY || fy >= maxY {
+		atUpperBound := maxY >= float64(v.bounds.Max.Y)-bEps && fy <= float64(v.bounds.Max.Y)+bEps
+		if fy < minY || (fy >= maxY && !atUpperBound) {
 			return 0, 0, false
 		}
 	} else {
@@ -1439,7 +1572,8 @@ func raySegmentSlabBlocked(fx, fy, fz, dx, dy, dz, minX, minY, minZ, maxX, maxY,
 	}
 
 	if dz == 0 {
-		if fz < minZ || fz >= maxZ {
+		atUpperBound := maxZ >= float64(v.bounds.Max.Z)-bEps && fz <= float64(v.bounds.Max.Z)+bEps
+		if fz < minZ || (fz >= maxZ && !atUpperBound) {
 			return 0, 0, false
 		}
 	} else {
@@ -1465,24 +1599,30 @@ type rayChildHit struct {
 	tMax float64
 }
 
-func (v *NavVolume) rayNode(idx int32, fx, fy, fz, dx, dy, dz, segMin, segMax float64) (float64, bool) {
+func (v *NavVolume) rayNode(idx int32, fx, fy, fz, dx, dy, dz, segMin, segMax, tEps float64) (float64, bool) {
 	n := &v.nodes[idx]
 	if n.state == navVolFree {
 		return 1.0, false
 	}
 	minX, minY, minZ, maxX, maxY, maxZ := v.nodeBox64(idx)
-	tMin, tMax, ok := raySegmentSlabBlocked(fx, fy, fz, dx, dy, dz, minX, minY, minZ, maxX, maxY, maxZ, segMin, segMax)
+	// Ignore octree padding nodes wholly outside v.bounds so rays on Bounds.Max faces match IsFree.
+	bEps := v.voxelSize * 1e-6
+	if minX >= float64(v.bounds.Max.X)-bEps ||
+		minY >= float64(v.bounds.Max.Y)-bEps ||
+		minZ >= float64(v.bounds.Max.Z)-bEps {
+		return 1.0, false
+	}
+	tMin, tMax, ok := v.raySegmentSlabBlocked(fx, fy, fz, dx, dy, dz, minX, minY, minZ, maxX, maxY, maxZ, segMin, segMax)
 	if !ok {
 		return 1.0, false
 	}
 	if n.state == navVolBlocked {
-		const eps = 1e-7
-		if tMax > tMin+eps {
+		if tMax > tMin+tEps {
 			return tMin, true
 		}
 		// Point touch (tMin ~= tMax): ignore endpoint grazing (endpoints are checked via IsFree),
 		// but reject interior edge/corner pinches between diagonally touching blocked voxels.
-		if tMin > eps && tMin < 1.0-eps {
+		if tMin > tEps && tMin < 1.0-tEps {
 			return tMin, true
 		}
 		return 1.0, false
@@ -1498,7 +1638,12 @@ func (v *NavVolume) rayNode(idx int32, fx, fy, fz, dx, dy, dz, segMin, segMax fl
 			continue
 		}
 		cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ := v.nodeBox64(ci)
-		ctMin, ctMax, cOk := raySegmentSlabBlocked(fx, fy, fz, dx, dy, dz, cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ, tMin, tMax)
+		if cMinX >= float64(v.bounds.Max.X)-bEps ||
+			cMinY >= float64(v.bounds.Max.Y)-bEps ||
+			cMinZ >= float64(v.bounds.Max.Z)-bEps {
+			continue
+		}
+		ctMin, ctMax, cOk := v.raySegmentSlabBlocked(fx, fy, fz, dx, dy, dz, cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ, tMin, tMax)
 		if !cOk {
 			continue
 		}
@@ -1516,7 +1661,7 @@ func (v *NavVolume) rayNode(idx int32, fx, fy, fz, dx, dy, dz, segMin, segMax fl
 		hits[j+1] = cur
 	}
 	for i := range nh {
-		if ht, blocked := v.rayNode(hits[i].idx, fx, fy, fz, dx, dy, dz, hits[i].tMin, hits[i].tMax); blocked {
+		if ht, blocked := v.rayNode(hits[i].idx, fx, fy, fz, dx, dy, dz, hits[i].tMin, hits[i].tMax, tEps); blocked {
 			return ht, true
 		}
 	}
@@ -1640,6 +1785,9 @@ type NavVolumeSearch struct {
 	bestState int32
 	bestH     float64
 	bestG     float64
+
+	resultReady  bool
+	cachedResult NavVolumePathResult
 }
 
 // FindPath returns a smooth, collision-free 3D path from start to goal through v, or nil when
@@ -1698,11 +1846,13 @@ func NewNavVolumeSearch(vol *NavVolume, start, goal math3d.Vec3, opts pathfind.P
 		if start.ApproxEqual(goal, 1e-5) || s.startLeaf == s.goalLeaf {
 			s.directOK = true
 			s.status = pathfind.SearchComplete
+			s.finalizeResult()
 			return s
 		}
 		if _, blocked := vol.Raycast(start, goal); !blocked {
 			s.directOK = true
 			s.status = pathfind.SearchComplete
+			s.finalizeResult()
 			return s
 		}
 	}
@@ -1841,6 +1991,7 @@ func (s *NavVolumeSearch) step(stepLimit int) (pathfind.SearchStatus, int) {
 	if s.vol.rev != s.volRev {
 		// Volume mutated mid-search; fail cleanly rather than indexing stale octree node IDs.
 		s.status = pathfind.SearchFailed
+		s.finalizeResult()
 		return s.status, 0
 	}
 
@@ -1913,6 +2064,7 @@ func (s *NavVolumeSearch) step(stepLimit int) (pathfind.SearchStatus, int) {
 		if cur.nodeID == s.goalLeaf {
 			s.goalState = curSID
 			s.status = pathfind.SearchComplete
+			s.finalizeResult()
 			return s.status, done
 		}
 
@@ -1965,6 +2117,7 @@ func (s *NavVolumeSearch) step(stepLimit int) (pathfind.SearchStatus, int) {
 		} else {
 			s.status = pathfind.SearchFailed
 		}
+		s.finalizeResult()
 	} else if s.opts.MaxExpansions > 0 && s.expansions >= s.opts.MaxExpansions {
 		s.finishExhausted()
 	}
@@ -1978,6 +2131,46 @@ func (s *NavVolumeSearch) finishExhausted() {
 	} else {
 		s.status = pathfind.SearchFailed
 	}
+	s.finalizeResult()
+}
+
+func (s *NavVolumeSearch) finalizeResult() {
+	if s.resultReady {
+		return
+	}
+	s.resultReady = true
+	res := NavVolumePathResult{
+		Exhausted:  s.exhausted,
+		Expansions: s.expansions,
+	}
+	if s.vol == nil || s.vol.rev != s.volRev {
+		s.cachedResult = res
+		return
+	}
+	switch s.status {
+	case pathfind.SearchComplete:
+		res.Found = true
+		if s.directOK {
+			if s.start.ApproxEqual(s.goal, 1e-5) {
+				res.Path = []math3d.Vec3{s.start}
+			} else {
+				res.Path = []math3d.Vec3{s.start, s.goal}
+			}
+		} else {
+			raw := s.reconstructChain(s.goalState, s.goal)
+			res.Path = s.vol.stringPull3D(raw)
+		}
+
+	case pathfind.SearchPartial:
+		res.Found = true
+		res.Partial = true
+		bestNode := s.states[s.bestState].nodeID
+		_, cx, cy, cz := s.vol.pointDistSqToClippedNode(float64(s.goal.X), float64(s.goal.Y), float64(s.goal.Z), bestNode)
+		endPt := s.vol.nudgePointInsideLeaf(cx, cy, cz, bestNode)
+		raw := s.reconstructChain(s.bestState, endPt)
+		res.Path = s.vol.stringPull3D(raw)
+	}
+	s.cachedResult = res
 }
 
 // Status returns the search's current lifecycle state.
@@ -1996,41 +2189,26 @@ func (s *NavVolumeSearch) Expansions() int {
 	return s.expansions
 }
 
-// Result returns the search outcome once finished (or a result with Found == false while still in progress).
+// Result returns the search outcome once finished (or a result with Found == false while still
+// in progress). Completed or partial paths are materialized when the search finishes, so later
+// mutations to the NavVolume never read stale octree node indices.
 func (s *NavVolumeSearch) Result() NavVolumePathResult {
 	if s == nil {
 		return NavVolumePathResult{}
 	}
-	res := NavVolumePathResult{
+	if s.resultReady {
+		res := s.cachedResult
+		if len(res.Path) > 0 {
+			cp := make([]math3d.Vec3, len(res.Path))
+			copy(cp, res.Path)
+			res.Path = cp
+		}
+		return res
+	}
+	return NavVolumePathResult{
 		Exhausted:  s.exhausted,
 		Expansions: s.expansions,
 	}
-	switch s.status {
-	case pathfind.SearchComplete:
-		res.Found = true
-		if s.directOK {
-			if s.start.ApproxEqual(s.goal, 1e-5) {
-				res.Path = []math3d.Vec3{s.start}
-			} else {
-				res.Path = []math3d.Vec3{s.start, s.goal}
-			}
-			return res
-		}
-		raw := s.reconstructChain(s.goalState, s.goal)
-		res.Path = s.vol.stringPull3D(raw)
-		return res
-
-	case pathfind.SearchPartial:
-		res.Found = true
-		res.Partial = true
-		bestNode := s.states[s.bestState].nodeID
-		_, cx, cy, cz := s.vol.pointDistSqToClippedNode(float64(s.goal.X), float64(s.goal.Y), float64(s.goal.Z), bestNode)
-		endPt := s.vol.nudgePointInsideLeaf(cx, cy, cz, bestNode)
-		raw := s.reconstructChain(s.bestState, endPt)
-		res.Path = s.vol.stringPull3D(raw)
-		return res
-	}
-	return res
 }
 
 func (s *NavVolumeSearch) reconstructChain(endSID int32, finalPt math3d.Vec3) []math3d.Vec3 {

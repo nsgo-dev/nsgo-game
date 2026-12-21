@@ -288,6 +288,6 @@ search := pathfind3d.NewNavVolumeSearch(vol, startPos, goalPos, pathfind.PathOpt
 _, _ = path, search
 ```
 
-- **构建与物理世界烘焙**：支持从 AABB（`BuildNavVolumeFromBoxes`）、索引或非索引三角形网格（`BuildNavVolumeFromTriangles`）、自定义体素占用谓词（`BuildNavVolume`）构建，也可通过 `navbake3d.BakeNavVolume` 与 `navbake3d.BakeNavVolumeFromPhysicsWorld`（见 [navbake3d](navbake3d.md)）直接从关卡几何或 `physics3d.World` 静态碰撞体烘焙。`MaxDepth`（上限 `MaxNavVolumeDepth`）与 `MaxNodes`（超限时返回 `ErrNavVolumeNodeLimit`）确定性限制内存上限。
+- **构建与物理世界烘焙**：支持从 AABB（`BuildNavVolumeFromBoxes`）、索引或非索引三角形网格（`BuildNavVolumeFromTriangles`）、自定义体素占用谓词（`BuildNavVolume`）或三态分类器（`BuildNavVolumeClassified`）构建，也可通过 `navbake3d.BakeNavVolume` 与 `navbake3d.BakeNavVolumeFromPhysicsWorld`（见 [navbake3d](navbake3d.md)）直接从关卡几何或 `physics3d.World` 静态碰撞体烘焙。`MaxDepth`（上限 `MaxNavVolumeDepth`）与 `MaxNodes`（超限时返回 `ErrNavVolumeNodeLimit`）确定性限制内存上限。
 - **查询与 Lazy Theta\* 寻路**：`IsFree`、`NearestFreePoint` 与零堆分配的自顶向下射线检测 `Raycast` 直接查询八叉树；`FindPath`、`FindPathWithOptions` 与实现 `pathfind.IncrementalSearch` 的 `NewNavVolumeSearch` 执行确定性三维 Lazy Theta\*，并对结果执行经射线校验的三维拉直（string-pulling）。
 - **增量脏区域更新**：`UpdateRegion`、`UpdateRegionBoxes`、`UpdateRegionTriangles` 与 `SetBlockedBox` 仅重建与脏包围盒相交的八叉树子树，回收释放的 8 子节点槽位，自动合并一致子树并递增 `Revision()`。
