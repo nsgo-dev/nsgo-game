@@ -1559,6 +1559,9 @@ func (e *Editor) SetTool(t Tool) {
 	e.endGridMapStrokeForChange()
 	e.gridMap.tool = GridMapToolNone
 	e.Tool = t
+	if t != ToolSelect && t != ToolMove {
+		e.selectedBezierKnot = selectedBezierKnot{}
+	}
 	switch t {
 	case ToolMove:
 		e.GizmoMode = Gizmo3DTranslate
@@ -1605,6 +1608,7 @@ func (e *Editor) SetViewMode(mode ViewMode) {
 	e.CancelSketchDrag()
 	e.overlaysPopoverOpen = false
 	e.snapSettingsPopoverOpen = false
+	e.selectedBezierKnot = selectedBezierKnot{}
 	e.ViewMode = mode
 	e.Status = "View: " + mode.String()
 	e.notify()

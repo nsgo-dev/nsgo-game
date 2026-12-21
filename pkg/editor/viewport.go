@@ -326,6 +326,9 @@ func (e *Editor) HandleCanvasPressWithModifiers(x, y float32, shift, mod, alt bo
 	}
 	switch e.Tool {
 	case ToolSelect, ToolRotate, ToolScale:
+		if !shift && !mod && e.pivotMode2D && e.PickGizmo2D(x, y) == Handle2DPivot {
+			return
+		}
 		if !shift && !mod && e.SelectionCount() <= 1 && e.handleShapePress2D(x, y, false) {
 			return
 		}
@@ -336,6 +339,7 @@ func (e *Editor) HandleCanvasPressWithModifiers(x, y float32, shift, mod, alt bo
 			case shift:
 				e.AddToSelection(hit)
 			default:
+				e.ClearBezierPointSelection2D()
 				e.SelectObject(hit)
 			}
 		} else if !shift && !mod {
@@ -349,6 +353,9 @@ func (e *Editor) HandleCanvasPressWithModifiers(x, y float32, shift, mod, alt bo
 		// Pan tool drags the camera; bare clicks do not alter selection.
 		return
 	case ToolMove:
+		if !shift && !mod && e.pivotMode2D && e.PickGizmo2D(x, y) == Handle2DPivot {
+			return
+		}
 		if !shift && !mod && e.SelectionCount() <= 1 && e.handleShapePress2D(x, y, false) {
 			return
 		}
@@ -366,6 +373,8 @@ func (e *Editor) HandleCanvasPressWithModifiers(x, y float32, shift, mod, alt bo
 				return
 			case e.SelectionCount() > 1:
 				return
+			default:
+				e.ClearBezierPointSelection2D()
 			}
 		}
 		if shift || mod || e.pivotMode2D {
@@ -1434,7 +1443,9 @@ func (g *viewportGestures) pan(ed *Editor, ev core.PanEvent, spaceHeld, shiftHel
 		} else if !g.spacePan && ed.Dragging2D() != Handle2DNone {
 			x, y := at()
 			ed.withSnapInvert(invert(), func() { ed.UpdateDrag2DWith(x, y, shiftHeld(), altHeld()) })
-			ed.EndDrag2D()
+			if ed.EndDrag2D() {
+				g.suppressPress = true
+			}
 		} else if !g.spacePan && ed.MarqueeActive() {
 			x, y := at()
 			ed.UpdateMarquee2D(x, y, marqueeMode())
@@ -1917,7 +1928,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 					selVisible := ed.ViewMode == ViewMode2D && isTileTool(ed.Tool) && ed.hasTileSel
 					navPreview := ed.Tool == ToolNavTestPath && (ed.nav2D.preview.HasStart || ed.nav2D.preview.HasEnd)
 					activeOp := ed.Dragging2D() != Handle2DNone || ed.GuideDragging2D() || ed.MarqueeActive() || ed.Marquee3DActive() || ed.VertexSnapDragging3D() || ed.AssetDragActive() || ed.DraggingGizmo3D() || ed.DraggingHandle3D() || ed.DraggingComponentGizmo3D() || ed.PluginDragging3D() || ed.DraggingShape2D() || ed.PluginDragging2D() || ed.cameraDrag.active || ed.cameraBoundsDrag.active || ed.roomDrag.active || ed.SketchDragging() || gmActive || (ed.terrain != nil && ed.terrain.stroke != nil) || strokeActive || selVisible || navPreview
-					return activeOp || ed.SketchActive() || ed.PivotEditMode2D() || ed.hasSelectedBezierPoint2D() || (!ed.Playing() && ed.SelectionCount() > 0)
+					return activeOp || ed.SketchActive() || (ed.ViewMode == ViewMode2D && (ed.PivotEditMode2D() || ed.hasSelectedBezierPoint2D())) || (!ed.Playing() && ed.SelectionCount() > 0)
 				},
 				Then: func(cx *core.Scope) core.Node {
 					cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyNotEditing}, func() {
@@ -1975,12 +1986,14 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 							ed.ClearNavPathPreview2D()
 							return
 						}
-						if ed.ClearBezierPointSelection2D() {
-							return
-						}
-						if ed.PivotEditMode2D() {
-							ed.SetPivotEditMode2D(false)
-							return
+						if ed.ViewMode == ViewMode2D {
+							if ed.ClearBezierPointSelection2D() {
+								return
+							}
+							if ed.PivotEditMode2D() {
+								ed.SetPivotEditMode2D(false)
+								return
+							}
 						}
 						if !ed.Playing() && ed.SelectionCount() > 0 {
 							ed.ClearSelection()

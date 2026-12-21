@@ -230,6 +230,9 @@ func (e *Editor) pruneSelection() {
 	}
 	e.SelectedID = primary
 	e.selectedIDs = kept
+	if len(kept) != 1 || e.selectedBezierKnot.objectID != primary {
+		e.selectedBezierKnot = selectedBezierKnot{}
+	}
 }
 
 func (e *Editor) renameSelectionID(from, to string) {
@@ -240,6 +243,9 @@ func (e *Editor) renameSelectionID(from, to string) {
 		if id == from {
 			e.selectedIDs[i] = to
 		}
+	}
+	if e.selectedBezierKnot.objectID == from {
+		e.selectedBezierKnot.objectID = to
 	}
 }
 

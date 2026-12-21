@@ -256,6 +256,8 @@ type drag2DState struct {
 	grab math2d.Vec2
 	// toStartLocal maps canvas points to the object's pre-drag local space for Handle2DPivot drags.
 	toStartLocal math2d.Affine
+	// frameFlipX / frameFlipY record whether the sprite's atlas frame mirrors its origin in frame space.
+	frameFlipX, frameFlipY bool
 	// prevAngle is the pointer's angle about the origin at the last update, and angle how far it has turned in all, unwrapped, for the rotation ring.
 	prevAngle, angle float64
 	// Multi-selection drag state (populated when dragging >1 selected objects).
@@ -312,6 +314,7 @@ func (e *Editor) SetPivotEditMode2D(on bool) {
 	e.CancelShapeDrag2D()
 	e.pivotMode2D = on
 	if on {
+		e.selectedBezierKnot = selectedBezierKnot{}
 		e.Status = "Pivot edit mode (2D)"
 	} else {
 		e.Status = "Tool: " + e.Tool.String()
@@ -736,6 +739,8 @@ func (e *Editor) BeginDrag2D(x, y float32) GizmoHandle2D {
 	var (
 		grab         math2d.Vec2
 		toStartLocal math2d.Affine
+		frameFlipX   bool
+		frameFlipY   bool
 		prevAngle    float64
 	)
 	if h == Handle2DPivot {
@@ -755,6 +760,10 @@ func (e *Editor) BeginDrag2D(x, y float32) GizmoHandle2D {
 		grab = toStartLocal.TransformPoint(math2d.Vec2{X: x, Y: y})
 		if !isFiniteVec(grab) {
 			return Handle2DNone
+		}
+		if bo.Sprite != nil {
+			frameFlipX = bo.Sprite.Frame.FlipX
+			frameFlipY = bo.Sprite.Frame.FlipY
 		}
 	} else {
 		lx, ly := e.canvasToLayerFor(space, px, py, x, y)
@@ -777,6 +786,8 @@ func (e *Editor) BeginDrag2D(x, y float32) GizmoHandle2D {
 		outline:         outline,
 		grab:            grab,
 		toStartLocal:    toStartLocal,
+		frameFlipX:      frameFlipX,
+		frameFlipY:      frameFlipY,
 		prevAngle:       prevAngle,
 		overrideInfo:    info,
 		overrideOld:     oldOv,
@@ -1252,18 +1263,27 @@ func (e *Editor) UpdateDrag2DWith(x, y float32, keepAspect, alt bool) {
 		if !isFiniteVec(curLocal) {
 			return
 		}
-		rawOX := float64(s.OriginX) + float64(curLocal.X-st.grab.X)
-		rawOY := float64(s.OriginY) + float64(curLocal.Y-st.grab.Y)
+		// Atlas frames with Frame.FlipX / Frame.FlipY mirror origin inside the frame (ox = w - OriginX),
+		// so shifting the visual pivot along +localX changes OriginX by -dox.
+		signX, signY := 1.0, 1.0
+		if st.frameFlipX {
+			signX = -1.0
+		}
+		if st.frameFlipY {
+			signY = -1.0
+		}
+		rawOX := float64(s.OriginX) + signX*float64(curLocal.X-st.grab.X)
+		rawOY := float64(s.OriginY) + signY*float64(curLocal.Y-st.grab.Y)
 		newOX := normZero(e.SnapAxis2D(rawOX, 0))
 		newOY := normZero(e.SnapAxis2D(rawOY, 1))
-		dox := newOX - float64(s.OriginX)
-		doy := newOY - float64(s.OriginY)
+		shiftX := signX * (newOX - float64(s.OriginX))
+		shiftY := signY * (newOY - float64(s.OriginY))
 		next.OriginX = float32(newOX)
 		next.OriginY = float32(newOY)
 		if !alt {
-			// Compensate local position by M * [dox, doy]^T where M = R(rot) * S(sx, sy) is the
+			// Compensate local position by M * [shiftX, shiftY]^T where M = R(rot) * S(sx, sy) is the
 			// linear part of LocalTransform, keeping every world corner of the sprite stationary
-			// across arbitrary rotation, non-uniform/negative scale, and parent transform chains.
+			// across arbitrary rotation, non-uniform/negative scale, flipped frames, and parent chains.
 			sxVal, syVal := float64(1), float64(1)
 			if s.ScaleX != nil {
 				sxVal = float64(*s.ScaleX)
@@ -1271,8 +1291,8 @@ func (e *Editor) UpdateDrag2DWith(x, y float32, keepAspect, alt bool) {
 			if s.ScaleY != nil {
 				syVal = float64(*s.ScaleY)
 			}
-			next.X = float32(normZero(float64(s.X) + (cos*sxVal*dox - sin*syVal*doy)))
-			next.Y = float32(normZero(float64(s.Y) + (sin*sxVal*dox + cos*syVal*doy)))
+			next.X = float32(normZero(float64(s.X) + (cos*sxVal*shiftX - sin*syVal*shiftY)))
+			next.Y = float32(normZero(float64(s.Y) + (sin*sxVal*shiftX + cos*syVal*shiftY)))
 		}
 	}
 	if !isFiniteFloat32(next.X) || !isFiniteFloat32(next.Y) || !isFiniteFloat32(next.Rotation) ||
@@ -1288,8 +1308,12 @@ func (e *Editor) UpdateDrag2DWith(x, y float32, keepAspect, alt bool) {
 			nextOv.X = sceneformat.Float32(next.X)
 			nextOv.Y = sceneformat.Float32(next.Y)
 		case h == Handle2DPivot:
-			nextOv.OriginX = sceneformat.Float32(next.OriginX)
-			nextOv.OriginY = sceneformat.Float32(next.OriginY)
+			if next.OriginX != st.start.OriginX {
+				nextOv.OriginX = sceneformat.Float32(next.OriginX)
+			}
+			if next.OriginY != st.start.OriginY {
+				nextOv.OriginY = sceneformat.Float32(next.OriginY)
+			}
 			if next.X != st.start.X {
 				nextOv.X = sceneformat.Float32(next.X)
 			}
