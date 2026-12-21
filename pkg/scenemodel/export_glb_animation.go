@@ -11,7 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
-// glbAnimationExtras returns the extras of animation ai, its Events sorted by time as "nsgo_events", or nil when it has no events; an event with a non-finite or negative time or an empty name is an error.
+// glbAnimationExtras returns the extras of animation ai, its Events sorted by time as "nsgo_events", or nil when it has no events; an event with a non-finite or negative time or duration or an empty name is an error.
 func glbAnimationExtras(ai int, anim *GLBAnimation) (json.RawMessage, error) {
 	if len(anim.Events) == 0 {
 		return nil, nil
@@ -23,6 +23,12 @@ func glbAnimationExtras(ai int, anim *GLBAnimation) (json.RawMessage, error) {
 		}
 		if ev.Time < 0 {
 			return nil, fmt.Errorf("scenemodel: animation %d (%q) event %d (%q) time %g must be non-negative", ai, anim.Name, i, ev.Name, ev.Time)
+		}
+		if err := encodeFiniteFloat32("event duration", ev.Duration); err != nil {
+			return nil, fmt.Errorf("scenemodel: animation %d (%q) event %d (%q): %w", ai, anim.Name, i, ev.Name, err)
+		}
+		if ev.Duration < 0 {
+			return nil, fmt.Errorf("scenemodel: animation %d (%q) event %d (%q) duration %g must be non-negative", ai, anim.Name, i, ev.Name, ev.Duration)
 		}
 		if ev.Name == "" {
 			return nil, fmt.Errorf("scenemodel: animation %d (%q) event %d has no name", ai, anim.Name, i)

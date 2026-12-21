@@ -5,7 +5,7 @@ group: 3D 与实时渲染
 order: 102
 ---
 
-`game/anim3d` 提供运行在 `gameloop.Loop` 固定步长上的 3D 骨骼动画系统：glTF 2.0 节点与蒙皮动画播放（`Player`、`ClipFromGLTF`）、带平滑交叉淡化的姿态状态机、支持脚步相位同步的 1D/2D 混合空间、骨骼遮罩分层与叠加片段、动画帧事件、双骨骼/FABRIK 反向动力学（IK），以及根骨骼运动（root motion）提取。
+`game/anim3d` 提供运行在 `gameloop.Loop` 固定步长上的 3D 骨骼动画系统：glTF 2.0 节点与蒙皮动画播放（`Player`、`ClipFromGLTF`）、带平滑交叉淡化的姿态状态机、支持脚步相位同步的 1D/2D 混合空间、骨骼遮罩分层与叠加片段、定时与区间动画事件、双骨骼/FABRIK 反向动力学（IK），以及根骨骼运动（root motion）的提取与扭曲。
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/anim3d"
@@ -113,7 +113,7 @@ _ = finalPose
 
 ## 动画帧事件
 
-通过 `clip.AddEvent` 在片段上标记定时 `ClipEvent`（`Time`、`Name`、`Payload`、`Data`），或从 glTF `extras`（`LoadEventsFromGLTFExtras`）及带版本号的 JSON 伴随文件（`LoadEventsSidecar` / `MarshalEventsSidecar`）加载：
+通过 `clip.AddEvent` 在片段上标记定时 `ClipEvent`（`Time`、`Duration`、`Name`、`Payload`、`Data`），或从 glTF `extras`（`LoadEventsFromGLTFExtras`）及带版本号的 JSON 伴随文件（`LoadEventsSidecar` / `MarshalEventsSidecar`）加载：
 
 ```go
 walkClip.AddEvent(anim3d.ClipEvent{Time: 0.25, Name: "footstep", Payload: "left"})
@@ -125,7 +125,9 @@ sm.OnEvent(func(ev anim3d.FiredEvent) {
 })
 ```
 
-`LoadEventsSidecar` 要求带版本号的 `{"version": 1, "clips": {...}}` 外层结构（`EventsSidecarVersion`），并对缺失或不支持的版本、未知或拼写错误的字段、重复键以及尾随数据返回带行号与字段路径的 `*loaderr.Error`。`LoadEventsFromGLTFExtras` 与 `ClipFromGLTF` 会忽略缺失、`null` 或非对象的 `extras` 以及其中的无关字段；当 `events` 或 `nsgo_events` 存在但格式错误时，会返回标明 `animations[i].extras...` 的 `*loaderr.Error`。
+`Duration` 为正的事件是区间通知，例如攻击判定框或运动扭曲窗口，覆盖 `Time` 到 `Time + Duration`（截断到片段末尾）。播放时它以两条边触发：进入区间时 `FiredEvent.Phase` 为 `EventBegin`，离开时为 `EventEnd`；无论跨过循环边界还是一步跨度多大，每一轮各触发一次；倒放时（包括 `LoopPingPong` 每个周期的反向半程）从区间末尾进入。瞬时事件以 `EventInstant` 触发。`CollectClipEventEdges` 返回一步跨过的所有边，`CollectClipEvents` 则只在进入时报告每个事件一次。
+
+`LoadEventsSidecar` 要求带版本号的 `{"version": 2, "clips": {...}}` 外层结构（`EventsSidecarVersion`；没有 `duration` 的版本 1 文件仍可读取），并对缺失或不支持的版本、负的 `duration`、未知或拼写错误的字段、重复键以及尾随数据返回带行号与字段路径的 `*loaderr.Error`。`LoadEventsFromGLTFExtras` 与 `ClipFromGLTF` 会忽略缺失、`null` 或非对象的 `extras` 以及其中的无关字段；当 `events` 或 `nsgo_events` 存在但格式错误时，会返回标明 `animations[i].extras...` 的 `*loaderr.Error`。
 
 交叉淡化期间，每个状态以本步落在淡化区间内那一段中点处的淡化权重触发事件，因此完成淡化的那一步仍会触发淡出状态的事件。
 
@@ -144,6 +146,14 @@ opts := anim3d.RootMotionOptions{RootJoint: 0, ExtractYawOnly: true, StripRootXZ
 rm := anim3d.ExtractRootMotion(attackClip, prevTime, currTime, opts)
 pose = anim3d.StripRootMotion(pose, opts)
 characterTransform = anim3d.ApplyRootMotion(characterTransform, rm)
+```
+
+翻越、攀上平台、攀爬和突进这类障碍各不相同的动作，可用 `WarpRootMotion` 代替 `ApplyRootMotion`：它在 `MotionWarp` 窗口内弯折根骨骼运动，让角色在窗口结束时正好到达 `Target`，与 Unreal 的 Motion Warping 和 Unity 的 `MatchTarget` 相同。`Components` 选择 `WarpHorizontal`（X 与 Z）、`WarpVertical`（Y）和 `WarpYaw`；每一步按其原始运动占窗口内剩余运动的比例承担剩余的修正量，因此片段的节奏不变；窗口外和未选中的分量完全按原始运动移动。只有正向播放经过窗口时才会扭曲，`LoopPingPong` 周期的反向半程按原始运动移动：
+
+```go
+start, end := vaultWindow.Span() // 区间 ClipEvent
+warp := anim3d.MotionWarp{Start: start, End: end, Target: ledgeTransform, Components: anim3d.WarpAll}
+characterTransform = anim3d.WarpRootMotion(vaultClip, prevTime, currTime, characterTransform, warp, opts)
 ```
 
 跨过循环片段末尾的一步，无论以回绕后的时间（`currTime < prevTime`）还是单调递增的时间传入，都会在每个循环边界处切开，各段旋转按播放顺序组合，因此一大步让角色转过的角度与边界两侧的几个小步依次应用完全一致，同时俯仰和偏航的片段也是如此。`DeltaPos` 以片段根骨骼的父空间度量，各段直接相加。

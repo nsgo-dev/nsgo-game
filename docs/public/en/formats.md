@@ -5847,13 +5847,18 @@ JSON string tables use the same template syntax as YAML string tables (plain and
 
 | Files | Version | Read and written by | Fields |
 | --- | --- | --- | --- |
-| A JSON sidecar beside a model, or the `extras` of a glTF animation | `version: 1` (`anim3d.EventsSidecarVersion`) in a sidecar; unknown fields and duplicate keys refused | `anim3d.LoadEventsSidecar`, `anim3d.MarshalEventsSidecar`, `anim3d.LoadEventsFromGLTFExtras` | [anim3d](anim3d.md), [3D Models from Blender](3d-models-blender.md) |
+| A JSON sidecar beside a model, or the `extras` of a glTF animation | `version: 2` (`anim3d.EventsSidecarVersion`; version 1, without `duration`, still loads) in a sidecar; unknown fields, duplicate keys and negative durations refused | `anim3d.LoadEventsSidecar`, `anim3d.MarshalEventsSidecar`, `anim3d.LoadEventsFromGLTFExtras` | [anim3d](anim3d.md), [3D Models from Blender](3d-models-blender.md) |
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "clips": {
     "attack": [
+      {
+        "time": 0.3,
+        "duration": 0.2,
+        "name": "hitbox"
+      },
       {
         "time": 0.4,
         "name": "hit",

@@ -8,28 +8,72 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
-// EventsSidecarVersion is the schema version of the JSON clip events sidecar
-// format written by MarshalEventsSidecar and read by LoadEventsSidecar.
-const EventsSidecarVersion = 1
+// EventsSidecarVersion is the schema version of the JSON clip events sidecar format written by MarshalEventsSidecar and read by LoadEventsSidecar. Version 2 added the optional event "duration"; LoadEventsSidecar still reads version 1 files, which have none.
+const EventsSidecarVersion = 2
 
-// ClipEvent marks a named gameplay or audio event at a specific time (in seconds)
-// within an animation Clip.
+// eventsSidecarMinVersion is the oldest sidecar version LoadEventsSidecar reads.
+const eventsSidecarMinVersion = 1
+
+// ClipEvent marks a named gameplay or audio event within an animation Clip, at Time seconds from the clip's start. A positive Duration makes it a ranged notify, such as a hitbox or motion-warping window, that covers Time to Time+Duration (clamped to the clip's end): playback fires an EventBegin edge when it enters the range and an EventEnd edge when it leaves. A zero Duration is an instant event that fires once as EventInstant.
 type ClipEvent struct {
-	Time    float32        `json:"time"`
-	Name    string         `json:"name"`
-	Payload string         `json:"payload,omitempty"`
-	Data    map[string]any `json:"data,omitempty"`
+	Time     float32        `json:"time"`
+	Duration float32        `json:"duration,omitempty"`
+	Name     string         `json:"name"`
+	Payload  string         `json:"payload,omitempty"`
+	Data     map[string]any `json:"data,omitempty"`
 }
 
-// FiredEvent records a ClipEvent emitted during animation playback along with
-// the state name, clip name, and active blend weight at the time it fired.
+// Span returns the event's range in clip time, from Time to Time+Duration; both ends are Time for an instant event. A ranged notify's Span is the window of the MotionWarp it authors.
+func (ev ClipEvent) Span() (start, end time.Duration) {
+	start = durationFromSeconds(ev.Time)
+	end = start
+	if ev.Duration > 0 {
+		end = durationFromSeconds(float32(math.Min(float64(ev.Time)+float64(ev.Duration), math.MaxFloat32)))
+	}
+	return start, end
+}
+
+// EventPhase says which edge of a ClipEvent fired.
+type EventPhase uint8
+
+const (
+	// EventInstant is the single firing of an event without a Duration.
+	EventInstant EventPhase = iota
+	// EventBegin is playback entering a ranged event: its Time in forward playback, its end in reverse playback.
+	EventBegin
+	// EventEnd is playback leaving a ranged event: its end in forward playback, its Time in reverse playback.
+	EventEnd
+)
+
+// String returns "instant", "begin" or "end".
+func (p EventPhase) String() string {
+	switch p {
+	case EventInstant:
+		return "instant"
+	case EventBegin:
+		return "begin"
+	case EventEnd:
+		return "end"
+	}
+	return "EventPhase(" + strconv.Itoa(int(p)) + ")"
+}
+
+// ClipEventEdge is one firing of a ClipEvent: an instant event, or the begin or end edge of a ranged one.
+type ClipEventEdge struct {
+	Event ClipEvent
+	Phase EventPhase
+}
+
+// FiredEvent records a ClipEvent emitted during animation playback along with the edge that fired, the state name, clip name, and active blend weight at the time it fired.
 type FiredEvent struct {
 	Event  ClipEvent
+	Phase  EventPhase
 	State  string
 	Clip   string
 	Weight float32
@@ -42,20 +86,13 @@ func SortClipEvents(events []ClipEvent) {
 	})
 }
 
-// CollectClipEvents returns all events from events that trigger while advancing
-// clip playback from prevTime to nextTime (both in seconds) for a clip of length
-// duration (in seconds).
+// CollectClipEvents returns all events from events that trigger while advancing clip playback from prevTime to nextTime (both in seconds) for a clip of length duration (in seconds). A ranged event (positive Duration) is returned once, on the step that enters it; use CollectClipEventEdges to also see the step that leaves it.
 //
-// Events fire strictly once per playback across normal steps, multi-frame skips
-// (including spans exceeding duration), and loop wrap-arounds. Both wrapped
-// playback timestamps (nextTime < prevTime when loop is true) and unwrapped
-// monotonic timestamps (nextTime >= duration) are handled cleanly.
+// Events fire strictly once per playback across normal steps, multi-frame skips (including spans exceeding duration), and loop wrap-arounds. Both wrapped playback timestamps (nextTime < prevTime when loop is true) and unwrapped monotonic timestamps (nextTime >= duration) are handled cleanly.
 //
 // Boundary semantics prevent double-firing at loop seams:
-//   - Events at Time == 0 fire on [prev, next) (i.e. at loop start when playback
-//     advances past 0 or crosses a loop boundary into the new loop).
-//   - Events at 0 < Time <= duration fire on (prev, next] (i.e. on the step
-//     that reaches or crosses Time, including Time == duration at loop end).
+//   - Events at Time == 0 fire on [prev, next) (i.e. at loop start when playback advances past 0 or crosses a loop boundary into the new loop).
+//   - Events at 0 < Time <= duration fire on (prev, next] (i.e. on the step that reaches or crosses Time, including Time == duration at loop end).
 func CollectClipEvents(events []ClipEvent, prevTime, nextTime, duration float32, loop bool) []ClipEvent {
 	mode := LoopOnce
 	if loop {
@@ -64,170 +101,162 @@ func CollectClipEvents(events []ClipEvent, prevTime, nextTime, duration float32,
 	return CollectClipEventsWithMode(events, prevTime, nextTime, duration, mode)
 }
 
-// CollectClipEventsWithMode returns all events from events that trigger while
-// advancing clip playback from prevTime to nextTime (both in seconds) for a
-// clip of length duration (in seconds) under mode (LoopOnce, LoopRepeat, or
-// LoopPingPong).
+// CollectClipEventsWithMode returns all events from events that trigger while advancing clip playback from prevTime to nextTime (both in seconds) for a clip of length duration (in seconds) under mode (LoopOnce, LoopRepeat, or LoopPingPong). A ranged event is returned once per pass, on the step that enters it.
 //
-// For LoopPingPong, prevTime and nextTime are phase timestamps over the 2*duration
-// ping-pong cycle ([0, duration] forward, [duration, 2*duration] reverse). An
-// event at Time == 0 fires once per cycle at the forward boundary on [prev, next),
-// an event at Time == duration fires once per cycle at the reversal peak on
-// (prev, next], and interior events (0 < Time < duration) fire on both the
-// forward pass (ascending order) and reverse pass (descending order).
+// For LoopPingPong, prevTime and nextTime are phase timestamps over the 2*duration ping-pong cycle ([0, duration] forward, [duration, 2*duration] reverse). An event at Time == 0 fires once per cycle at the forward boundary on [prev, next), an event at Time == duration fires once per cycle at the reversal peak on (prev, next], and interior events (0 < Time < duration) fire on both the forward pass (ascending order) and reverse pass (descending order).
 func CollectClipEventsWithMode(events []ClipEvent, prevTime, nextTime, duration float32, mode LoopMode) []ClipEvent {
-	dur := float64(duration)
-	p0 := float64(prevTime)
-	p1 := float64(nextTime)
-	if len(events) == 0 || duration <= 0 ||
-		math.IsNaN(dur) || math.IsInf(dur, 0) ||
-		math.IsNaN(p0) || math.IsInf(p0, 0) ||
-		math.IsNaN(p1) || math.IsInf(p1, 0) {
+	var fired []ClipEvent
+	for _, edge := range CollectClipEventEdges(events, prevTime, nextTime, duration, mode) {
+		if edge.Phase != EventEnd {
+			fired = append(fired, edge.Event)
+		}
+	}
+	return fired
+}
+
+// CollectClipEventEdges is CollectClipEventsWithMode reporting every edge: an instant event fires once as EventInstant, and a ranged event fires EventBegin at Time and EventEnd at Time+Duration (clamped to duration), each with the same seam rules as an instant event at that time, so each edge fires once per pass across loop wraps and steps of any size. Edges are returned in the order playback crosses them; the two edges of one event at the same time come begin first.
+//
+// Under LoopPingPong the reverse half of each cycle is a pass of its own: a ranged event begins at its end and ends at its Time, and a range that reaches duration fires EventEnd and then EventBegin at the reversal peak. An instant event at Time == 0 or Time == duration still fires once per cycle.
+func CollectClipEventEdges(events []ClipEvent, prevTime, nextTime, duration float32, mode LoopMode) []ClipEventEdge {
+	dur, p0, p1 := float64(duration), float64(prevTime), float64(nextTime)
+	if !validEventSpan(events, p0, p1, dur) {
 		return nil
 	}
+	var mirrored []edgePoint
+	if mode == LoopPingPong {
+		mirrored = eventEdgePoints(events, dur, true)
+	}
+	return edgesOf(events, collectEdgePoints(eventEdgePoints(events, dur, false), mirrored, p0, p1, dur, mode))
+}
 
-	// Build a stably sorted slice of in-range events without mutating caller input.
-	sorted := make([]ClipEvent, 0, len(events))
-	for _, ev := range events {
-		if ev.Time < 0 || float64(ev.Time) > dur {
+// validEventSpan reports whether a step from p0 to p1 over a clip of length dur can fire any of events: it has events, a positive finite duration and finite times.
+func validEventSpan(events []ClipEvent, p0, p1, dur float64) bool {
+	return len(events) > 0 && dur > 0 &&
+		!math.IsNaN(dur) && !math.IsInf(dur, 0) &&
+		!math.IsNaN(p0) && !math.IsInf(p0, 0) &&
+		!math.IsNaN(p1) && !math.IsInf(p1, 0)
+}
+
+// edgePoint is one firing time of events[event].
+type edgePoint struct {
+	t     float64
+	event int
+	phase EventPhase
+}
+
+// eventEdgePoints returns the firing points of the events within [0, duration], stably sorted by time. A ranged event ends at Time+Duration rounded to float32 like the playback times it is compared with, clamped to duration. With mirror set, times are reflected (t -> duration - t) for reverse playback, so a ranged event begins at its end and ends at its Time.
+func eventEdgePoints(events []ClipEvent, duration float64, mirror bool) []edgePoint {
+	pts := make([]edgePoint, 0, len(events))
+	for i, ev := range events {
+		et := float64(ev.Time)
+		if ev.Time < 0 || et > duration {
 			continue
 		}
-		sorted = append(sorted, ev)
+		if !(ev.Duration > 0) {
+			t := et
+			if mirror {
+				t = duration - et
+			}
+			pts = append(pts, edgePoint{t: t, event: i, phase: EventInstant})
+			continue
+		}
+		end := math.Min(float64(float32(et+float64(ev.Duration))), duration)
+		begin, finish := et, end
+		if mirror {
+			begin, finish = duration-end, duration-et
+		}
+		pts = append(pts, edgePoint{t: begin, event: i, phase: EventBegin}, edgePoint{t: finish, event: i, phase: EventEnd})
 	}
+	sort.SliceStable(pts, func(i, j int) bool { return pts[i].t < pts[j].t })
+	return pts
+}
+
+func edgesOf(events []ClipEvent, pts []edgePoint) []ClipEventEdge {
+	if len(pts) == 0 {
+		return nil
+	}
+	out := make([]ClipEventEdge, len(pts))
+	for i, p := range pts {
+		out[i] = ClipEventEdge{Event: events[p.event], Phase: p.phase}
+	}
+	return out
+}
+
+// collectEdgePoints returns the points of sorted (eventEdgePoints without mirror) that forward playback crosses from p0 to p1 under mode, in crossing order, with the boundary semantics of CollectClipEventsWithMode. LoopPingPong also needs mirrored, the mirrored points of the same events.
+func collectEdgePoints(sorted, mirrored []edgePoint, p0, p1, dur float64, mode LoopMode) []edgePoint {
 	if len(sorted) == 0 {
 		return nil
 	}
-	SortClipEvents(sorted)
 
 	switch mode {
 	case LoopOnce:
-		if p0 < 0 {
-			p0 = 0
-		} else if p0 > dur {
-			p0 = dur
-		}
-		if p1 < 0 {
-			p1 = 0
-		} else if p1 > dur {
-			p1 = dur
-		}
+		p0 = min(max(p0, 0), dur)
+		p1 = min(max(p1, 0), dur)
 		if p1 <= p0 {
 			return nil
 		}
-
-		var fired []ClipEvent
-		for _, ev := range sorted {
-			et := float64(ev.Time)
+		var fired []edgePoint
+		for _, pt := range sorted {
+			et := pt.t
 			if et == 0 {
 				if p0 == 0 && p1 > 0 {
-					fired = append(fired, ev)
+					fired = append(fired, pt)
 				}
 			} else if et > p0 && et <= p1 {
-				fired = append(fired, ev)
+				fired = append(fired, pt)
 			}
 		}
 		return fired
 
 	case LoopPingPong:
 		period := 2 * dur
-		if p1 < p0 {
-			p0 = modFloat64(p0, period)
-			p1 = modFloat64(p1, period)
-			if p1 <= p0 {
-				p1 += period
-			}
-		} else {
-			if p1 == p0 {
-				return nil
-			}
-			base := math.Floor(p0/period) * period
-			p0 -= base
-			p1 -= base
-		}
-		if p1 <= p0 {
+		p0, p1, ok := normalizeLoopSpan(p0, p1, period)
+		if !ok {
 			return nil
 		}
-
-		type pending struct {
-			occ float64
-			ev  ClipEvent
-		}
-		maxCycle := int(math.Floor(p1 / period))
-		var hits []pending
-		for k := 0; k <= maxCycle; k++ {
+		// The reverse half of cycle k crosses clip time t at phase k*period + dur + (dur - t): the mirrored points, offset by dur.
+		var fired []edgePoint
+		for k := 0; k <= int(math.Floor(p1/period)); k++ {
 			cycleStart := float64(k) * period
-			for _, ev := range sorted {
-				et := float64(ev.Time)
-				switch {
-				case et == 0:
-					occ := cycleStart
+			for _, pt := range sorted {
+				occ := cycleStart + pt.t
+				if pt.t == 0 {
 					if occ >= p0 && occ < p1 {
-						hits = append(hits, pending{occ: occ, ev: ev})
+						fired = append(fired, pt)
 					}
-				case et == dur:
-					occ := cycleStart + dur
-					if occ > p0 && occ <= p1 {
-						hits = append(hits, pending{occ: occ, ev: ev})
-					}
-				default:
-					occFwd := cycleStart + et
-					if occFwd > p0 && occFwd <= p1 {
-						hits = append(hits, pending{occ: occFwd, ev: ev})
-					}
-					occRev := cycleStart + period - et
-					if occRev > p0 && occRev <= p1 {
-						hits = append(hits, pending{occ: occRev, ev: ev})
-					}
+				} else if occ > p0 && occ <= p1 {
+					fired = append(fired, pt)
 				}
 			}
-		}
-		if len(hits) == 0 {
-			return nil
-		}
-		sort.SliceStable(hits, func(i, j int) bool {
-			return hits[i].occ < hits[j].occ
-		})
-		fired := make([]ClipEvent, len(hits))
-		for i := range hits {
-			fired[i] = hits[i].ev
+			for _, pt := range mirrored {
+				m := pt.t
+				if pt.phase == EventInstant && (m == 0 || m == dur) {
+					// The forward pass already fires instants at the peak and at the cycle start.
+					continue
+				}
+				if occ := cycleStart + dur + m; occ > p0 && occ <= p1 {
+					fired = append(fired, pt)
+				}
+			}
 		}
 		return fired
 
 	default: // LoopRepeat
-		if p1 < p0 {
-			// Caller passed wrapped timestamps across a loop boundary (e.g. 0.9 -> 0.05).
-			p0 = modFloat64(p0, dur)
-			p1 = modFloat64(p1, dur)
-			if p1 <= p0 {
-				p1 += dur
-			}
-		} else {
-			if p1 == p0 {
-				return nil
-			}
-			// Shift interval so p0 lies in [0, dur) while preserving exact span.
-			base := math.Floor(p0/dur) * dur
-			p0 -= base
-			p1 -= base
-		}
-
-		if p1 <= p0 {
+		p0, p1, ok := normalizeLoopSpan(p0, p1, dur)
+		if !ok {
 			return nil
 		}
-
-		maxLoop := int(math.Floor(p1 / dur))
-		var fired []ClipEvent
-		for k := 0; k <= maxLoop; k++ {
+		var fired []edgePoint
+		for k := 0; k <= int(math.Floor(p1/dur)); k++ {
 			loopStart := float64(k) * dur
-			for _, ev := range sorted {
-				et := float64(ev.Time)
-				occ := loopStart + et
-				if et == 0 {
+			for _, pt := range sorted {
+				occ := loopStart + pt.t
+				if pt.t == 0 {
 					if occ >= p0 && occ < p1 {
-						fired = append(fired, ev)
+						fired = append(fired, pt)
 					}
 				} else if occ > p0 && occ <= p1 {
-					fired = append(fired, ev)
+					fired = append(fired, pt)
 				}
 			}
 		}
@@ -235,47 +264,44 @@ func CollectClipEventsWithMode(events []ClipEvent, prevTime, nextTime, duration 
 	}
 }
 
-// collectDirected collects events between two unwrapped playback times in either direction. A forward step (next > prev) is CollectClipEvents; a backward step mirrors time (t -> duration - t) so reverse playback fires each event it crosses exactly once, in the order it crosses them, with the same seam rules as forward playback (#546).
-func collectDirected(events []ClipEvent, prev, next, duration float64, loop bool) []ClipEvent {
-	mode := LoopOnce
-	if loop {
-		mode = LoopRepeat
+// normalizeLoopSpan shifts a forward playback span so p0 lies in [0, period) while keeping its length. Wrapped timestamps (p1 < p0, e.g. 0.9 -> 0.05) are taken as one crossing of the loop boundary. It reports false for an empty span.
+func normalizeLoopSpan(p0, p1, period float64) (float64, float64, bool) {
+	if p1 < p0 {
+		p0 = modFloat64(p0, period)
+		p1 = modFloat64(p1, period)
+		if p1 <= p0 {
+			p1 += period
+		}
+	} else {
+		if p1 == p0 {
+			return 0, 0, false
+		}
+		base := math.Floor(p0/period) * period
+		p0 -= base
+		p1 -= base
 	}
-	return collectDirectedWithMode(events, prev, next, duration, mode)
+	return p0, p1, p1 > p0
 }
 
-func collectDirectedWithMode(events []ClipEvent, prev, next, duration float64, mode LoopMode) []ClipEvent {
-	if len(events) == 0 || duration <= 0 ||
-		math.IsNaN(duration) || math.IsInf(duration, 0) ||
-		math.IsNaN(prev) || math.IsInf(prev, 0) ||
-		math.IsNaN(next) || math.IsInf(next, 0) {
+// collectDirected collects event edges between two unwrapped playback times in either direction. A forward step (next > prev) is CollectClipEventEdges; a backward step mirrors time (t -> duration - t) so reverse playback fires each edge it crosses exactly once, in the order it crosses them, with the same seam rules as forward playback (#546). In reverse playback a ranged event begins at its end and ends at its Time.
+func collectDirected(events []ClipEvent, prev, next, duration float64, mode LoopMode) []ClipEventEdge {
+	if !validEventSpan(events, prev, next, duration) {
 		return nil
 	}
 	if next >= prev {
-		return CollectClipEventsWithMode(events, float32(prev), float32(next), float32(duration), mode)
+		return CollectClipEventEdges(events, float32(prev), float32(next), float32(duration), mode)
 	}
 	if mode == LoopPingPong {
-		// Because the ping-pong triangle wave is symmetric about 2*duration
-		// (f(2D - p) == f(p)), reversing phase from prev -> next (next < prev)
-		// visits the exact same clip times in the exact same order as advancing
-		// forward from 2D - prev -> 2D - next.
+		// The ping-pong triangle wave is symmetric about 2*duration (f(2D - p) == f(p)), so stepping phase back from prev to next visits the same clip times, in the same order and direction, as stepping forward from 2D - prev to 2D - next.
 		period := 2 * duration
-		return CollectClipEventsWithMode(events, float32(period-prev), float32(period-next), float32(duration), LoopPingPong)
+		return CollectClipEventEdges(events, float32(period-prev), float32(period-next), float32(duration), LoopPingPong)
 	}
-	mirrored := make([]ClipEvent, 0, len(events))
-	for _, ev := range events {
-		if ev.Time < 0 || float64(ev.Time) > duration {
-			continue
-		}
-		m := ev
-		m.Time = float32(duration - float64(ev.Time))
-		mirrored = append(mirrored, m)
+	pts := eventEdgePoints(events, duration, true)
+	for i := range pts {
+		// Mirrored times are compared in float32 like the mirrored step bounds.
+		pts[i].t = float64(float32(pts[i].t))
 	}
-	fired := CollectClipEventsWithMode(mirrored, float32(duration-prev), float32(duration-next), float32(duration), mode)
-	for i := range fired {
-		fired[i].Time = float32(duration - float64(fired[i].Time))
-	}
-	return fired
+	return edgesOf(events, collectEdgePoints(pts, nil, float64(float32(duration-prev)), float64(float32(duration-next)), float64(float32(duration)), mode))
 }
 
 func modFloat64(x, period float64) float64 {
@@ -327,21 +353,20 @@ func (d *EventDispatcher) Emit(ev FiredEvent) {
 	}
 }
 
-// DispatchClip collects events on clip in the interval [prevTime, nextTime]
-// (in seconds), wraps each as a FiredEvent with stateName and weight, emits
-// them through d, and returns the fired slice.
+// DispatchClip collects event edges on clip in the interval [prevTime, nextTime] (in seconds) as CollectClipEventEdges does, wraps each as a FiredEvent with its phase, stateName and weight, emits them through d, and returns the fired slice.
 func (d *EventDispatcher) DispatchClip(clip *Clip, stateName string, prevTime, nextTime, weight float32) []FiredEvent {
 	if clip == nil || clip.Duration <= 0 || len(clip.Events) == 0 {
 		return nil
 	}
-	events := CollectClipEventsWithMode(clip.Events, prevTime, nextTime, float32(clip.Duration.Seconds()), clip.EffectiveLoopMode())
-	if len(events) == 0 {
+	edges := CollectClipEventEdges(clip.Events, prevTime, nextTime, float32(clip.Duration.Seconds()), clip.EffectiveLoopMode())
+	if len(edges) == 0 {
 		return nil
 	}
-	out := make([]FiredEvent, len(events))
-	for i, ev := range events {
+	out := make([]FiredEvent, len(edges))
+	for i, edge := range edges {
 		fe := FiredEvent{
-			Event:  ev,
+			Event:  edge.Event,
+			Phase:  edge.Phase,
 			State:  stateName,
 			Clip:   clip.Name,
 			Weight: weight,
@@ -393,7 +418,7 @@ type gltfDocument struct {
 }
 
 const (
-	sidecarFix    = `write {"version": 1, "clips": {"<clip>": [{"time": <seconds>, "name": "<event>"}]}}`
+	sidecarFix    = `write {"version": 2, "clips": {"<clip>": [{"time": <seconds>, "name": "<event>"}]}}`
 	gltfEventsFix = `write "events" or "nsgo_events" as an array of {"time": <seconds>, "name": "<event>"} objects`
 )
 
@@ -482,9 +507,7 @@ type eventsSidecarFile struct {
 	Clips   map[string][]ClipEvent `json:"clips"`
 }
 
-// MarshalEventsSidecar serializes per-clip event lists into a formatted JSON
-// sidecar document ({"version": 1, "clips": {...}}) with each clip's events
-// sorted by ascending Time.
+// MarshalEventsSidecar serializes per-clip event lists into a formatted JSON sidecar document ({"version": 2, "clips": {...}}) with each clip's events sorted by ascending Time.
 func MarshalEventsSidecar(clips map[string][]ClipEvent) ([]byte, error) {
 	normalized := make(map[string][]ClipEvent, len(clips))
 	for name, events := range clips {
@@ -504,16 +527,11 @@ func MarshalEventsSidecar(clips map[string][]ClipEvent) ([]byte, error) {
 	return data, nil
 }
 
-// LoadEventsSidecar parses a versioned JSON sidecar file produced by
-// MarshalEventsSidecar ({"version": 1, "clips": {...}}) into per-clip event
-// slices sorted by ascending Time.
+// LoadEventsSidecar parses a versioned JSON sidecar file produced by MarshalEventsSidecar ({"version": 2, "clips": {...}}) into per-clip event slices sorted by ascending Time.
 //
-// It requires version == EventsSidecarVersion (1) and refuses unknown fields,
-// duplicate keys, trailing data, and the legacy unversioned flat-map shape.
+// It reads versions 1 through EventsSidecarVersion (2) and refuses other versions, a "duration" in a version 1 file, a negative duration, unknown fields, duplicate keys, trailing data, and the legacy unversioned flat-map shape.
 //
-// Its errors are *loaderr.Error values that give the line and field of the
-// problem and how to fix it; a caller that read data from a file names it with
-// loaderr.WithFile.
+// Its errors are *loaderr.Error values that give the line and field of the problem and how to fix it; a caller that read data from a file names it with loaderr.WithFile.
 func LoadEventsSidecar(data []byte) (map[string][]ClipEvent, error) {
 	// Validate JSON syntax and reject trailing bytes after the root value.
 	var syntaxCheck json.RawMessage
@@ -550,12 +568,12 @@ func LoadEventsSidecar(data []byte) (map[string][]ClipEvent, error) {
 			Fix:      fmt.Sprintf(`add "version": %d at the top level of the sidecar`, EventsSidecarVersion),
 		}, "", data, sidecarFix)
 	}
-	if *doc.Version != EventsSidecarVersion {
+	if *doc.Version < eventsSidecarMinVersion || *doc.Version > EventsSidecarVersion {
 		return nil, loaderr.LocateJSON(&loaderr.Error{
 			Field:    "version",
 			Problem:  fmt.Sprintf("unsupported sidecar version %d", *doc.Version),
-			Expected: fmt.Sprintf("%d", EventsSidecarVersion),
-			Fix:      fmt.Sprintf(`set "version": %d (the only supported version is %d)`, EventsSidecarVersion, EventsSidecarVersion),
+			Expected: fmt.Sprintf("%d to %d", eventsSidecarMinVersion, EventsSidecarVersion),
+			Fix:      fmt.Sprintf(`set "version": %d (the supported versions are %d to %d)`, EventsSidecarVersion, eventsSidecarMinVersion, EventsSidecarVersion),
 		}, "", data, sidecarFix)
 	}
 
@@ -586,6 +604,17 @@ func LoadEventsSidecar(data []byte) (map[string][]ClipEvent, error) {
 		events, err := decodeClipEventSlice(rawClips[name], loaderr.Path("clips", name), data, sidecarFix)
 		if err != nil {
 			return nil, err
+		}
+		if *doc.Version < 2 {
+			for i, ev := range events {
+				if ev.Duration != 0 {
+					return nil, loaderr.LocateJSON(&loaderr.Error{
+						Field:   loaderr.Path("clips", name, i, "duration"),
+						Problem: fmt.Sprintf("event durations need sidecar version 2, not %d", *doc.Version),
+						Fix:     `set "version": 2 at the top level of the sidecar`,
+					}, "", data, sidecarFix)
+				}
+			}
 		}
 		SortClipEvents(events)
 		result[name] = events
@@ -634,6 +663,18 @@ func decodeClipEventSlice(raw json.RawMessage, baseField string, docData []byte,
 		}
 		if err := decodeStrictJSONObject(elem, &events[i], elemField, docData, fix); err != nil {
 			return nil, err
+		}
+		if d := events[i].Duration; d < 0 {
+			e := &loaderr.Error{
+				Field:    loaderr.Join(elemField, "duration"),
+				Problem:  fmt.Sprintf("duration %g is negative", d),
+				Expected: "a non-negative number of seconds",
+				Fix:      "give the ranged event's length in seconds, or leave duration out for an instant event",
+			}
+			if docData != nil {
+				return nil, loaderr.LocateJSON(e, "", docData, fix)
+			}
+			return nil, e
 		}
 	}
 	return events, nil

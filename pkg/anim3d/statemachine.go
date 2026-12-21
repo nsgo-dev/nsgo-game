@@ -887,8 +887,8 @@ func (sm *StateMachine) advanceState(st State, curr time.Duration, dt time.Durat
 		next := advanceClipTime(st.Clip, curr, scaled)
 		if scaled != 0 && st.Clip.Duration > 0 && len(st.Clip.Events) > 0 && weightPassesThreshold(weight, sm.eventMinWeight) {
 			// Negative speeds play backward and fire the events they cross in reverse order, like forward playback does (#546).
-			for _, ev := range collectDirectedWithMode(st.Clip.Events, curr.Seconds(), (curr + scaled).Seconds(), st.Clip.Duration.Seconds(), st.Clip.EffectiveLoopMode()) {
-				sm.dispatcher.Emit(FiredEvent{Event: ev, State: st.Name, Clip: st.Clip.Name, Weight: weight})
+			for _, edge := range collectDirected(st.Clip.Events, curr.Seconds(), (curr + scaled).Seconds(), st.Clip.Duration.Seconds(), st.Clip.EffectiveLoopMode()) {
+				sm.dispatcher.Emit(FiredEvent{Event: edge.Event, Phase: edge.Phase, State: st.Name, Clip: st.Clip.Name, Weight: weight})
 			}
 		}
 		return next
