@@ -464,6 +464,10 @@ func (r *Root) handlePointerDragMove(windowPt, virtualPt core.Point, inViewport 
 		clearListPress(r.pressed)
 		r.pressed = nil
 		r.dragging = nil
+		if r.selectingRich != nil {
+			r.selectingRich.selecting = false
+			r.selectingRich = nil
+		}
 		if r.scrollDrag != nil {
 			r.scrollDrag.cancelDrag()
 			r.scrollDrag = nil

@@ -20,6 +20,10 @@ const (
 	EffectShake
 	// EffectCustom invokes GlyphEffect.Custom to compute offsets and color overrides.
 	EffectCustom
+	// EffectRainbow cycles glyph hues smoothly across glyph index and time.
+	EffectRainbow
+	// EffectPulse smoothly modulates glyph alpha or target color over time.
+	EffectPulse
 )
 
 // GlyphEffectFunc computes a deterministic per-glyph translation (dx, dy) and
@@ -33,6 +37,13 @@ type GlyphEffect struct {
 	Amplitude float32
 	Frequency float32
 	Speed     float32
+	// Color is an optional tint or target color used by EffectPulse or EffectCustom.
+	Color core.Color
+	// Saturation and Value configure HSV saturation and brightness in [0, 1] for EffectRainbow.
+	Saturation float32
+	Value      float32
+	// Params holds additional key=value attributes parsed on custom BBCode effect tags.
+	Params map[string]string
 	// Custom is invoked when Kind == EffectCustom.
 	Custom GlyphEffectFunc
 }
@@ -76,9 +87,130 @@ func EvalGlyphTransform(effect GlyphEffect, glyphIndex int, elapsed float32) (dx
 		}
 		return 0, 0, nil
 
+	case EffectRainbow:
+		freq := effect.Frequency
+		if freq == 0 {
+			freq = defaultRainbowFreq
+		}
+		speed := effect.Speed
+		if speed == 0 {
+			speed = defaultRainbowSpeed
+		}
+		sat := effect.Saturation
+		val := effect.Value
+		if sat == 0 && val == 0 {
+			sat = defaultRainbowSat
+			val = defaultRainbowVal
+		}
+		var seedPhase float64
+		if effect.Seed != 0 {
+			h := splitmix64(effect.Seed)
+			seedPhase = float64(h>>11) / float64(uint64(1)<<53)
+		}
+		t := float64(elapsed)
+		if math.IsNaN(t) || math.IsInf(t, 0) {
+			t = 0
+		}
+		hue := math.Mod(t*float64(speed)+float64(glyphIndex)*float64(freq)+seedPhase, 1.0)
+		if hue < 0 {
+			hue += 1.0
+		}
+		col := hsvToColor(hue, clamp01f64(float64(sat)), clamp01f64(float64(val)))
+		return 0, 0, &col
+
+	case EffectPulse:
+		freq := effect.Frequency
+		if freq == 0 {
+			freq = defaultPulseFreq
+		}
+		speed := effect.Speed
+		if speed == 0 {
+			speed = 1
+		}
+		amp := effect.Amplitude
+		if amp <= 0 {
+			amp = defaultPulseAmp
+		}
+		if amp > 1 {
+			amp = 1
+		}
+		var seedPhase float64
+		if effect.Seed != 0 {
+			h := splitmix64(effect.Seed)
+			seedPhase = (float64(h>>11) / float64(uint64(1)<<53)) * (2 * math.Pi)
+		}
+		t := float64(elapsed)
+		if math.IsNaN(t) || math.IsInf(t, 0) {
+			t = 0
+		}
+		phase := t*float64(freq)*float64(speed)*(2*math.Pi) + seedPhase
+		wave := 0.5 + 0.5*math.Sin(phase)
+		factor := (1.0 - float64(amp)) + float64(amp)*wave
+		if effect.Color != 0 {
+			r := uint32((effect.Color >> 24) & 0xff)
+			g := uint32((effect.Color >> 16) & 0xff)
+			b := uint32((effect.Color >> 8) & 0xff)
+			a := uint32(effect.Color & 0xff)
+			if effect.Color == core.Transparent {
+				a = 0
+			}
+			na := uint32(math.Round(float64(a) * factor))
+			if na > 255 {
+				na = 255
+			}
+			col := packColor(r, g, b, na)
+			return 0, 0, &col
+		}
+		na := uint32(math.Round(255.0 * factor))
+		if na > 255 {
+			na = 255
+		}
+		col := packColor(255, 255, 255, na)
+		return 0, 0, &col
+
 	default:
 		return 0, 0, nil
 	}
+}
+
+func clamp01f64(v float64) float64 {
+	if math.IsNaN(v) || v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func hsvToColor(h, s, v float64) core.Color {
+	h = math.Mod(h, 1.0)
+	if h < 0 {
+		h += 1.0
+	}
+	c := v * s
+	hp := h * 6.0
+	x := c * (1.0 - math.Abs(math.Mod(hp, 2.0)-1.0))
+	var r1, g1, b1 float64
+	switch int(math.Floor(hp)) % 6 {
+	case 0:
+		r1, g1, b1 = c, x, 0
+	case 1:
+		r1, g1, b1 = x, c, 0
+	case 2:
+		r1, g1, b1 = 0, c, x
+	case 3:
+		r1, g1, b1 = 0, x, c
+	case 4:
+		r1, g1, b1 = x, 0, c
+	default:
+		r1, g1, b1 = c, 0, x
+	}
+	m := v - c
+	r := uint32(math.Round(clamp01f64(r1+m) * 255.0))
+	g := uint32(math.Round(clamp01f64(g1+m) * 255.0))
+	b := uint32(math.Round(clamp01f64(b1+m) * 255.0))
+	return packColor(r, g, b, 255)
 }
 
 func splitmix64(x uint64) uint64 {
@@ -184,14 +316,14 @@ func buildTypewriterUnitsInto(dst []typewriterUnit, rt RichText) []typewriterUni
 				pendingPause += tok.PauseSeconds
 			}
 		case TokenGlyph:
-			if tok.Rune == '\r' || tok.Rune == '\n' {
+			if tok.Rune == '\r' || tok.Rune == '\n' || tok.isTableSep {
 				continue
 			}
 			// Fast path: scan contiguous non-newline glyph run; if pure ASCII,
 			// every byte is its own grapheme cluster (no Builder or UAX#29 pass).
 			j := i
 			allASCII := true
-			for j < len(rt.Tokens) && rt.Tokens[j].Kind == TokenGlyph && rt.Tokens[j].Rune != '\r' && rt.Tokens[j].Rune != '\n' {
+			for j < len(rt.Tokens) && rt.Tokens[j].Kind == TokenGlyph && rt.Tokens[j].Rune != '\r' && rt.Tokens[j].Rune != '\n' && !rt.Tokens[j].isTableSep {
 				if rt.Tokens[j].Rune >= utf8.RuneSelf {
 					allASCII = false
 				}

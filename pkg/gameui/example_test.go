@@ -216,3 +216,24 @@ func ExampleCustomContainer() {
 	// Output:
 	// East
 }
+
+// A RichLabel parses rich markup with multiple clickable links and steps focus across each link before moving to the next widget.
+func ExampleRichLabel() {
+	rl := &gameui.RichLabel{
+		Markup: "See [link=burn]Burn[/link] or [link=ice]Ice[/link]",
+		Font:   core.Font{Size: 12},
+		Width:  200,
+		OnLink: func(id string) { fmt.Println("link:", id) },
+	}
+	rl.Parse()
+	root := gameui.NewRoot(&gameui.VBox{Children: []gameui.Widget{rl}})
+	root.Layout(core.Bounds{Size: core.Size{Width: 200, Height: 60}})
+
+	root.FocusNext()
+	root.Activate()
+	root.FocusNext()
+	root.Activate()
+	// Output:
+	// link: burn
+	// link: ice
+}

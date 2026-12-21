@@ -73,3 +73,39 @@ func ExampleTypewriter() {
 	// 5 of 7
 	// true
 }
+
+// ParseRichWith registers custom BBCode effect tags alongside built-in tags such as [bgcolor], lists, and tables; unknown tags fall back safely to literal text.
+func ExampleParseRichWith() {
+	opts := text.ParseRichOptions{
+		CustomEffects: map[string]text.GlyphEffectFunc{
+			"lift": func(e text.GlyphEffect, idx int, elapsed float32) (float32, float32, *core.Color) {
+				return 0, -e.Amplitude * float32(idx+1), nil
+			},
+		},
+	}
+	rt := text.ParseRichWith("[lift amp=2]AB[/lift] [unknown]ok[/unknown]", opts)
+	fmt.Println(rt.PlainText())
+	_, dy, _ := text.EvalGlyphTransform(rt.Tokens[1].Style.Effect, 1, 0)
+	fmt.Println(dy)
+	// Output:
+	// AB [unknown]ok[/unknown]
+	// -4
+}
+
+// RichLayout.LinkBounds and LinkAt hit-test individual [link=id] spans in layout-local coordinates.
+func ExampleRichLayout_LinkAt() {
+	rt := text.ParseRich("See [link=burn]Burn[/link] or [link=ice]Ice[/link]")
+	layout := text.LayoutRichPlatform(&core.Drawing{}, rt, text.PlatformStyle{
+		Font:     core.Font{Size: 10},
+		Baseline: core.BaselineTop,
+	}, text.RichOptions{})
+	rects := layout.LinkBounds(1)
+	center := core.Point{
+		X: rects[0].Origin.X + rects[0].Size.Width/2,
+		Y: rects[0].Origin.Y + rects[0].Size.Height/2,
+	}
+	idx, ok := layout.LinkAt(center)
+	fmt.Println(ok, idx, layout.Links[idx].ID)
+	// Output:
+	// true 1 ice
+}
