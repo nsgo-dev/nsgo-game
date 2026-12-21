@@ -485,27 +485,29 @@ func (e *Editor) livePreviewWorkerLoop() {
 
 		notify := false
 		lp.mu.Lock()
-		lp.inFlight = false
 		if !lp.stop && job.gen == lp.gen && img != nil {
 			lp.renderedKey = job.key
 			lp.renderedPth = job.rel
 			lp.renderedImg = img
 			notify = true
 		}
-		if lp.pending == nil && !lp.inFlight {
-			lp.idleCond.Broadcast()
-		}
 		lp.mu.Unlock()
 
 		if notify {
+			// readyRev alone versions the finished frame: only the preview's image layer follows it, so the controls beside it stay mounted.
 			lp.readyRev.Add(1)
 			if post := e.getThumbPost(); post != nil {
-				post(func() {
-					e.assetDrawer.previewRev++
-					e.notify()
-				})
+				post(e.notify)
 			}
 		}
+
+		// The job stays in flight until its frame is reported, so WaitAssetLivePreview returns only once the frame has been posted.
+		lp.mu.Lock()
+		lp.inFlight = false
+		if lp.pending == nil {
+			lp.idleCond.Broadcast()
+		}
+		lp.mu.Unlock()
 	}
 }
 

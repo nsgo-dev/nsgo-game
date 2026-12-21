@@ -115,7 +115,7 @@ type Config struct {
 	Workers int
 	// MaxDiskBytes is the LRU byte budget for cached PNGs on disk (defaults to DefaultMaxDiskBytes).
 	MaxDiskBytes int64
-	// OnReady is called whenever a queued thumbnail finishes loading from disk cache or rendering.
+	// OnReady is called whenever a queued thumbnail finishes loading from disk cache or rendering. It runs on the worker goroutine before Wait can return, so it must not call Wait.
 	OnReady func(key string)
 }
 
@@ -348,7 +348,7 @@ func (s *Service) RetainPaths(keep map[string]bool) {
 	s.mu.Unlock()
 }
 
-// Wait blocks until all currently queued and in-flight jobs finish (or the service closes).
+// Wait blocks until all currently queued and in-flight jobs finish and their OnReady callbacks return (or the service closes).
 func (s *Service) Wait() {
 	if s == nil {
 		return
@@ -428,7 +428,6 @@ func (s *Service) workerLoop() {
 		if s.queuedGen[job.key] == job.gen {
 			delete(s.queuedGen, job.key)
 		}
-		s.inFlight--
 		if !s.closed && job.gen == s.gen {
 			prev := s.mem[job.key]
 			s.mem[job.key] = &memEntry{res: res, stale: false}
@@ -436,14 +435,19 @@ func (s *Service) workerLoop() {
 				notifyKey = job.key
 			}
 		}
-		if len(s.queue) == 0 && s.inFlight == 0 {
-			s.idleCond.Broadcast()
-		}
 		s.mu.Unlock()
 
 		if notifyKey != "" && s.onReady != nil && s.ctx.Err() == nil {
 			s.onReady(notifyKey)
 		}
+
+		// The job stays in flight until onReady has run, so Wait returns only once every finished thumbnail has been reported.
+		s.mu.Lock()
+		s.inFlight--
+		if len(s.queue) == 0 && s.inFlight == 0 {
+			s.idleCond.Broadcast()
+		}
+		s.mu.Unlock()
 	}
 }
 

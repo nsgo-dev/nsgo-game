@@ -1338,6 +1338,12 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 		_ = rev.Get()
 		return ed.assetDrawerPreviewKey()
 	})
+	// The preview's overlay and controls leave out finished live frames, which only its image layer draws: rebuilt for every frame, they would lose presses while a model, material or particle preview renders.
+	previewControlsKeyMemo := core.NewMemo(cx, func() assetDrawerPreviewKey {
+		k := previewKeyMemo.Get()
+		k.livePreviewRev = 0
+		return k
+	})
 	// The panel rebuilds when the selected asset's own thumbnail finishes, which may bring its clips and dimensions, but not for the other assets' thumbnails.
 	thumbRev := newAssetThumbRevMemo(cx, ed, rev)
 	selMemo := core.NewMemoFunc(cx, func() versionedAssetItem {
@@ -1379,11 +1385,9 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 		var lastPan core.Point
 		var panActive bool
 
-		// Keep previewBox (with TestID and OnPan) stable outside the preview-keyed Dynamic so
-		// orbit/frame redraws never destroy the active gesture target view mid-drag.
-		previewBoxBody := core.Dynamic(func(cx *core.Scope) core.Node {
+		// Keep previewBox (with TestID and OnPan) stable outside the preview-keyed Dynamics so orbit/frame redraws never destroy the active gesture target view mid-drag, and keep the overlay's play button out of the image layer that every finished live frame rebuilds.
+		previewImage := core.Dynamic(func(cx *core.Scope) core.Node {
 			cur := ed.Palette(cx)
-			bgOverlay := ui.Alpha(cur.Bg, 0.92)
 			_ = previewKeyMemo.Get()
 			clip := activePreviewClip(&sel, ed.AssetPreviewClip())
 			frameIdx := ed.AssetPreviewFrame()
@@ -1405,10 +1409,15 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 				previewItem.Rect = f.Rect
 			}
 			audioPlaying := isAudio && ed.AssetAudioPlayingPath() == sel.Path
+			return assetThumbnailCanvas(ed, func() AssetDrawerItem { return previewItem }, 348, 168, audioPlaying, cur)
+		})
+		previewOverlay := core.Dynamic(func(cx *core.Scope) core.Node {
+			cur := ed.Palette(cx)
+			bgOverlay := ui.Alpha(cur.Bg, 0.92)
+			_ = previewControlsKeyMemo.Get()
+			audioPlaying := isAudio && ed.AssetAudioPlayingPath() == sel.Path
 
-			previewChildren := []core.Node{
-				assetThumbnailCanvas(ed, func() AssetDrawerItem { return previewItem }, 348, 168, audioPlaying, cur),
-			}
+			var previewChildren []core.Node
 			if sel.Missing {
 				previewChildren = append(previewChildren, core.View{
 					PointerEvents: core.PointerEventsNone,
@@ -1503,14 +1512,25 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 				})
 			}
 			return core.View{
+				PointerEvents: core.PointerEventsBoxNone,
 				Style: core.Style{
-					Width:    core.Pct(100),
-					Height:   core.Pct(100),
-					Position: core.Relative,
+					Position: core.Absolute,
+					Left:     core.Pt(0),
+					Top:      core.Pt(0),
+					Right:    core.Pt(0),
+					Bottom:   core.Pt(0),
 				},
 				Children: previewChildren,
 			}
 		})
+		previewBoxBody := core.View{
+			Style: core.Style{
+				Width:    core.Pct(100),
+				Height:   core.Pct(100),
+				Position: core.Relative,
+			},
+			Children: []core.Node{previewImage, previewOverlay},
+		}
 
 		previewBox := core.View{
 			TestID: "asset-preview-box",
@@ -1554,7 +1574,7 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 
 		previewControls := core.Dynamic(func(cx *core.Scope) core.Node {
 			cur := ed.Palette(cx)
-			_ = previewKeyMemo.Get()
+			_ = previewControlsKeyMemo.Get()
 			clip := activePreviewClip(&sel, ed.AssetPreviewClip())
 			frameIdx := ed.AssetPreviewFrame()
 			if hasClips && len(clip.Frames) > 0 && frameIdx >= len(clip.Frames) {
