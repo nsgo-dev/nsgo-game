@@ -902,6 +902,46 @@ func TestStateTreeRestoreRejectsInvalidSnapshotsAtomically(t *testing.T) {
 			s.States[1].Tasks[0].Node.Nodes[0].State = map[string]any{"steps": 99}
 			s.States[2].Tasks[1].Node.Nodes[0].Elapsed = -time.Second
 		})},
+		{"truncated active chain at auto-selecting parent", mutate(func(s *ai.StateTreeSnapshot) {
+			s.Active = s.Active[:1]
+		})},
+		{"incomplete state with failed task", mutate(func(s *ai.StateTreeSnapshot) {
+			s.Active[1].TaskStatuses = []ai.Status{ai.StatusFailure, ai.StatusRunning}
+		})},
+		{"incomplete completeWhen=any state with succeeded task", mutate(func(s *ai.StateTreeSnapshot) {
+			s.Active[1].TaskStatuses = []ai.Status{ai.StatusSuccess, ai.StatusRunning}
+		})},
+		{"incomplete state with zero running tasks", mutate(func(s *ai.StateTreeSnapshot) {
+			s.Active[1].TaskStatuses = []ai.Status{ai.StatusSuccess, ai.StatusSuccess}
+		})},
+		{"completed success state with failed task", mutate(func(s *ai.StateTreeSnapshot) {
+			res := ai.StatusSuccess
+			s.Active[1].Completed = true
+			s.Active[1].Result = &res
+			s.Active[1].TaskStatuses = []ai.Status{ai.StatusFailure, ai.StatusSuccess}
+		})},
+		{"completed failure state with zero failed tasks", mutate(func(s *ai.StateTreeSnapshot) {
+			res := ai.StatusFailure
+			s.Active[1].Completed = true
+			s.Active[1].Result = &res
+			s.Active[1].TaskStatuses = []ai.Status{ai.StatusRunning, ai.StatusRunning}
+		})},
+		{"completed completeWhen=all state with running task", mutate(func(s *ai.StateTreeSnapshot) {
+			res := ai.StatusSuccess
+			s.Active[0].Completed = true
+			s.Active[0].Result = &res
+			s.Active[0].TaskStatuses = []ai.Status{ai.StatusRunning}
+		})},
+		{"finished state tree with queued events", mutate(func(s *ai.StateTreeSnapshot) {
+			s.Finished = true
+			s.Status = ai.StatusSuccess
+			s.Active = nil
+			s.Pending = nil
+			s.Events = []string{"late_event"}
+		})},
+		{"empty queued event", mutate(func(s *ai.StateTreeSnapshot) {
+			s.Events = []string{""}
+		})},
 	}
 
 	for _, tc := range bad {
@@ -979,7 +1019,7 @@ func TestBuildStateTreeErrorsAndFS(t *testing.T) {
 		t.Fatalf("expected unbound parameter error in task params, got %v", err)
 	}
 
-	// Nil action factory return.
+	// Nil and typed-nil action factory returns are both refused.
 	docNilAction, err := ai.ParseStateTree([]byte("version: 1\nstates:\n  - id: s\n    tasks:\n      - action: nil_act\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -990,6 +1030,16 @@ func TestBuildStateTreeErrorsAndFS(t *testing.T) {
 		},
 	}); err == nil || !strings.Contains(err.Error(), "returned nil") {
 		t.Fatalf("expected nil node error, got %v", err)
+	}
+	if _, err := ai.BuildStateTree(docNilAction, ai.BTBindings{
+		Actions: map[string]func(ai.BTNodeContext) (ai.Node, error){
+			"nil_act": func(ai.BTNodeContext) (ai.Node, error) {
+				var typedNil *stateTreeTrackNode
+				return typedNil, nil
+			},
+		},
+	}); err == nil || !strings.Contains(err.Error(), "returned nil") {
+		t.Fatalf("expected typed-nil node error, got %v", err)
 	}
 
 	// StateTree satisfies ai.Node and embeds cleanly inside a BehaviorTree Sequence.
@@ -1013,5 +1063,485 @@ func TestBuildStateTreeErrorsAndFS(t *testing.T) {
 	seq := ai.Sequence(asNode, ai.Action(func(time.Duration) ai.Status { after++; return ai.StatusSuccess }))
 	if got := seq.Tick(time.Millisecond); got != ai.StatusSuccess || pinged != 1 || after != 1 {
 		t.Fatalf("embedded Sequence = (%v, pinged=%d, after=%d)", got, pinged, after)
+	}
+}
+
+func TestStateTreeInitialRootSelectionFailure(t *testing.T) {
+	const src = `version: 1
+blackboard:
+  - key: ready
+    type: bool
+    default: false
+states:
+  - id: main
+    enter:
+      - key: ready
+        op: eq
+        value: true
+`
+	doc, err := ai.ParseStateTree([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bb := ai.NewBlackboard()
+	st, err := ai.BuildStateTree(doc, ai.BTBindings{Blackboard: bb})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st.SendEvent("queued_before_start")
+	if got := st.Tick(time.Millisecond); got != ai.StatusFailure {
+		t.Fatalf("first tick = %v, want Failure", got)
+	}
+	if st.Status() != ai.StatusFailure || len(st.ActiveStates()) != 0 {
+		t.Fatalf("after failed start: status=%v active=%v", st.Status(), st.ActiveStates())
+	}
+	snap, err := st.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap.Started || !snap.Finished || snap.Status != ai.StatusFailure || len(snap.Events) != 0 {
+		t.Fatalf("snapshot after failed start = %+v", snap)
+	}
+
+	// Even if blackboard becomes eligible, terminated tree stays failed until Reset().
+	bb.SetBool("ready", true)
+	if got := st.Tick(time.Millisecond); got != ai.StatusFailure {
+		t.Fatalf("subsequent tick = %v, want Failure", got)
+	}
+
+	st.Reset()
+	if got := st.Tick(time.Millisecond); got != ai.StatusRunning || !slices.Equal(st.ActiveStates(), []string{"main"}) {
+		t.Fatalf("after Reset + Tick: status=%v active=%v", got, st.ActiveStates())
+	}
+}
+
+func TestStateTreeTransitionCycleAndSelfRestartBoundedPerTick(t *testing.T) {
+	// Mutual cycle a <-> b executes at most one transition per Tick.
+	const cycleYAML = `version: 1
+states:
+  - id: a
+    tasks:
+      - action: instant
+    transitions:
+      - trigger: completed
+        to: b
+  - id: b
+    tasks:
+      - action: instant
+    transitions:
+      - trigger: completed
+        to: a
+`
+	docCycle, err := ai.ParseStateTree([]byte(cycleYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stCycle, err := ai.BuildStateTree(docCycle, ai.BTBindings{
+		Actions: map[string]func(ai.BTNodeContext) (ai.Node, error){
+			"instant": func(ai.BTNodeContext) (ai.Node, error) {
+				return ai.Action(func(time.Duration) ai.Status { return ai.StatusSuccess }), nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stCycle.Tick(time.Millisecond)
+	if got := stCycle.ActiveStates(); !slices.Equal(got, []string{"b"}) {
+		t.Fatalf("cycle tick 1 active = %v, want [b]", got)
+	}
+	stCycle.Tick(time.Millisecond)
+	if got := stCycle.ActiveStates(); !slices.Equal(got, []string{"a"}) {
+		t.Fatalf("cycle tick 2 active = %v, want [a]", got)
+	}
+
+	// Always-true condition self-transition with restart: true executes once per Tick and resets task cleanly.
+	const selfYAML = `version: 1
+blackboard:
+  - key: loop
+    type: bool
+    default: true
+states:
+  - id: spin
+    tasks:
+      - action: counter
+    transitions:
+      - trigger: condition
+        conditions:
+          - key: loop
+            op: eq
+            value: true
+        to: spin
+        restart: true
+`
+	docSelf, err := ai.ParseStateTree([]byte(selfYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seenSteps []int
+	stSelf, err := ai.BuildStateTree(docSelf, ai.BTBindings{
+		Actions: map[string]func(ai.BTNodeContext) (ai.Node, error){
+			"counter": func(ai.BTNodeContext) (ai.Node, error) {
+				return &stateTreeTrackNode{
+					kind: "counter",
+					onTick: func(steps int) ai.Status {
+						seenSteps = append(seenSteps, steps)
+						return ai.StatusRunning
+					},
+				}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		stSelf.Tick(time.Millisecond)
+	}
+	if !slices.Equal(seenSteps, []int{1, 1, 1}) {
+		t.Fatalf("self restart steps = %v, want [1 1 1]", seenSteps)
+	}
+}
+
+func TestStateTreePendingDelayOnRetainedAncestorSurvivesChildTransition(t *testing.T) {
+	const src = `version: 1
+states:
+  - id: phase
+    transitions:
+      - trigger: event
+        event: arm_exit
+        to: done
+        delay: 2
+    children:
+      - id: step_a
+        transitions:
+          - trigger: event
+            event: swap_child
+            to: next
+      - id: step_b
+  - id: done
+`
+	doc, err := ai.ParseStateTree([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := ai.BuildStateTree(doc, ai.BTBindings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st.Tick(time.Millisecond) // enters [phase, step_a]
+	// On tick 2: arm delay=2 on retained ancestor phase AND swap child step_a -> step_b immediately.
+	st.SendEvent("arm_exit")
+	st.SendEvent("swap_child")
+	st.Tick(time.Millisecond)
+	if got := st.ActiveStates(); !slices.Equal(got, []string{"phase", "step_b"}) {
+		t.Fatalf("tick 2 active = %v, want [phase step_b]", got)
+	}
+	// Tick 3: pending delay on phase decrements 2 -> 1.
+	st.Tick(time.Millisecond)
+	if got := st.ActiveStates(); !slices.Equal(got, []string{"phase", "step_b"}) {
+		t.Fatalf("tick 3 active = %v, want [phase step_b]", got)
+	}
+	// Tick 4: pending delay decrements 1 -> 0 -> transitions to [done].
+	st.Tick(time.Millisecond)
+	if got := st.ActiveStates(); !slices.Equal(got, []string{"done"}) {
+		t.Fatalf("tick 4 active = %v, want [done]", got)
+	}
+}
+
+func TestStateTreeCooldownSnapshotRestoreFreshTreeParity(t *testing.T) {
+	const src = `version: 1
+states:
+  - id: burst
+    tasks:
+      - action: cooled_shot
+    transitions:
+      - trigger: completed
+        to: idle
+  - id: idle
+    transitions:
+      - trigger: event
+        event: retry
+        to: burst
+`
+	doc, err := ai.ParseStateTree([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := func() (*ai.StateTree, *int) {
+		shots := 0
+		st, err := ai.BuildStateTree(doc, ai.BTBindings{
+			Actions: map[string]func(ai.BTNodeContext) (ai.Node, error){
+				"cooled_shot": func(ai.BTNodeContext) (ai.Node, error) {
+					return ai.Cooldown(time.Second, ai.Action(func(time.Duration) ai.Status {
+						shots++
+						return ai.StatusSuccess
+					})), nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st, &shots
+	}
+
+	cont, contShots := build()
+	// Tick 1: fires shot #1 (cooldown 1s starts at t=500ms -> readyAt=1500ms), exits to idle.
+	cont.Tick(500 * time.Millisecond)
+	// Tick 2: advances clock by 700ms while inactive in idle (remaining cooldown = 300ms).
+	cont.Tick(700 * time.Millisecond)
+
+	snap, err := cont.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtSnap := roundTripStateTreeYAML(t, snap)
+
+	// Restore into a brand new StateTree whose internal btClock starts at 0.
+	fresh, freshShots := build()
+	*freshShots = *contShots
+	if err := fresh.Restore(rtSnap); err != nil {
+		t.Fatalf("Restore failed: %v", err)
+	}
+
+	// Advance both by 200ms (remaining = 100ms) and retry -> shot is still blocked by cooldown (Cooldown returns Failure -> state completes -> back to idle).
+	cont.SendEvent("retry")
+	fresh.SendEvent("retry")
+	cont.Tick(200 * time.Millisecond)
+	fresh.Tick(200 * time.Millisecond)
+	cont.Tick(50 * time.Millisecond) // still 50ms left on cooldown
+	fresh.Tick(50 * time.Millisecond)
+	if *contShots != 1 || *freshShots != 1 {
+		t.Fatalf("shots before cooldown expiry: cont=%d fresh=%d, want (1, 1)", *contShots, *freshShots)
+	}
+
+	// Advance by 100ms -> cooldown expires in both; retry and tick fires shot #2 in lockstep!
+	cont.SendEvent("retry")
+	fresh.SendEvent("retry")
+	cont.Tick(100 * time.Millisecond)
+	fresh.Tick(100 * time.Millisecond)
+	cont.Tick(50 * time.Millisecond)
+	fresh.Tick(50 * time.Millisecond)
+	if *contShots != 2 || *freshShots != 2 {
+		t.Fatalf("shots after cooldown expiry: cont=%d fresh=%d, want (2, 2)", *contShots, *freshShots)
+	}
+}
+
+func TestStateTreeUnenterableHighPriorityFallsThroughWithoutConsumingStream(t *testing.T) {
+	const srcWithBlocked = `version: 1
+blackboard:
+  - key: allow_blocked
+    type: bool
+    default: false
+states:
+  - id: start
+    transitions:
+      - trigger: event
+        event: go
+        to: blocked_random
+        priority: 10
+      - trigger: event
+        event: go
+        to: fallback_random
+        priority: 0
+  - id: blocked_random
+    select: random
+    children:
+      - id: b1
+        enter:
+          - key: allow_blocked
+            op: eq
+            value: true
+      - id: b2
+        enter:
+          - key: allow_blocked
+            op: eq
+            value: true
+  - id: fallback_random
+    select: random
+    children:
+      - id: f1
+      - id: f2
+      - id: f3
+`
+	const srcFallbackOnly = `version: 1
+states:
+  - id: start
+    transitions:
+      - trigger: event
+        event: go
+        to: fallback_random
+  - id: fallback_random
+    select: random
+    children:
+      - id: f1
+      - id: f2
+      - id: f3
+`
+	doc1, err := ai.ParseStateTree([]byte(srcWithBlocked))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc2, err := ai.ParseStateTree([]byte(srcFallbackOnly))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng1 := random.New(2026)
+	rng2 := random.New(2026)
+	st1, err := ai.BuildStateTree(doc1, ai.BTBindings{Stream: rng1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2, err := ai.BuildStateTree(doc2, ai.BTBindings{Stream: rng2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st1.Tick(time.Millisecond)
+	st2.Tick(time.Millisecond)
+	st1.SendEvent("go")
+	st2.SendEvent("go")
+	st1.Tick(time.Millisecond)
+	st2.Tick(time.Millisecond)
+
+	if !slices.Equal(st1.ActiveStates(), st2.ActiveStates()) {
+		t.Fatalf("active states diverged: %v vs %v", st1.ActiveStates(), st2.ActiveStates())
+	}
+	if rng1.State() != rng2.State() {
+		t.Fatalf("rejected high-priority transition perturbed RNG stream: %+v vs %+v", rng1.State(), rng2.State())
+	}
+}
+
+func TestStateTreeSendEventInsideTaskFiresSameTick(t *testing.T) {
+	const src = `version: 1
+states:
+  - id: first
+    tasks:
+      - action: emit_boom
+    transitions:
+      - trigger: event
+        event: boom
+        to: second
+  - id: second
+`
+	doc, err := ai.ParseStateTree([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st *ai.StateTree
+	st, err = ai.BuildStateTree(doc, ai.BTBindings{
+		Actions: map[string]func(ai.BTNodeContext) (ai.Node, error){
+			"emit_boom": func(ai.BTNodeContext) (ai.Node, error) {
+				return ai.Action(func(time.Duration) ai.Status {
+					st.SendEvent("boom")
+					return ai.StatusRunning
+				}), nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Tick(time.Millisecond); got != ai.StatusRunning {
+		t.Fatalf("tick status = %v, want Running", got)
+	}
+	if got := st.ActiveStates(); !slices.Equal(got, []string{"second"}) {
+		t.Fatalf("active after same-tick SendEvent = %v, want [second]", got)
+	}
+}
+
+func TestEmbeddedStateTreeInBehaviorTreeSnapshotRestore(t *testing.T) {
+	const dt = 500 * time.Millisecond
+	buildEmbedded := func(seed uint64) (*ai.BehaviorTree, *bossRig, *int) {
+		r := newBossRig(t, seed)
+		after := 0
+		bt := ai.NewBehaviorTree(ai.Sequence(
+			r.st,
+			ai.Action(func(time.Duration) ai.Status {
+				after++
+				return ai.StatusSuccess
+			}),
+		))
+		return bt, r, &after
+	}
+
+	contBT, contRig, _ := buildEmbedded(314)
+	contRig.bb.SetBool("player_visible", true)
+	contBT.Tick(dt) // idle -> [phase_one, attack]
+	contBT.Tick(dt) // slam 1/2, wait 0.5s, taunt 1
+
+	snap, err := contBT.Snapshot()
+	if err != nil {
+		t.Fatalf("BehaviorTree.Snapshot with embedded StateTree failed: %v", err)
+	}
+	rtYAML := roundTripBTYAML(t, snap)
+	rtJSON := roundTripBTJSON(t, snap)
+
+	for _, tc := range []struct {
+		name string
+		snap ai.BehaviorTreeSnapshot
+	}{
+		{"yaml", rtYAML},
+		{"json", rtJSON},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			freshBT, freshRig, _ := buildEmbedded(99999)
+			for _, k := range contRig.bb.Keys(nil) {
+				v, _ := contRig.bb.Get(k)
+				freshRig.bb.Set(k, v)
+			}
+			freshRig.rng.SetState(contRig.rng.State())
+			freshRig.log = slices.Clone(contRig.log)
+
+			if err := freshBT.Restore(tc.snap); err != nil {
+				t.Fatalf("Restore (%s) failed: %v", tc.name, err)
+			}
+
+			// Step both identically through attack completion -> reposition -> phase_one/attack.
+			contCopyBT, contCopyRig, _ := buildEmbedded(314)
+			contCopyRig.bb.SetBool("player_visible", true)
+			contCopyBT.Tick(dt)
+			contCopyBT.Tick(dt)
+
+			for step := range 4 {
+				cSt := contCopyBT.Tick(dt)
+				fSt := freshBT.Tick(dt)
+				if cSt != fSt || !slices.Equal(contCopyRig.st.ActiveStates(), freshRig.st.ActiveStates()) || !slices.Equal(contCopyRig.log, freshRig.log) {
+					t.Fatalf("step %d diverged:\ncont=(%v, %v, %v)\nfresh=(%v, %v, %v)",
+						step, cSt, contCopyRig.st.ActiveStates(), contCopyRig.log,
+						fSt, freshRig.st.ActiveStates(), freshRig.log)
+				}
+			}
+		})
+	}
+
+	// Corrupt embedded StateTree snapshot (and missing StateTree payload) fail atomically with ErrInvalidBTSnapshot without mutating outer BT.
+	if len(snap.Nodes) < 2 || snap.Nodes[1].Kind != "state_tree" || snap.Nodes[1].StateTree == nil {
+		t.Fatalf("unexpected embedded snapshot node: %+v", snap.Nodes)
+	}
+	beforeYAML, _ := yaml.Marshal(snap)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*ai.BehaviorTreeSnapshot)
+	}{
+		{"bad embedded version", func(s *ai.BehaviorTreeSnapshot) { s.Nodes[1].StateTree.Version = 999 }},
+		{"missing embedded payload", func(s *ai.BehaviorTreeSnapshot) { s.Nodes[1].StateTree = nil }},
+	} {
+		badSnap := roundTripBTYAML(t, snap)
+		tc.mutate(&badSnap)
+		if err := contBT.Restore(badSnap); !errors.Is(err, ai.ErrInvalidBTSnapshot) {
+			t.Fatalf("%s: expected ErrInvalidBTSnapshot, got %v", tc.name, err)
+		}
+		afterSnap, err := contBT.Snapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		afterYAML, _ := yaml.Marshal(afterSnap)
+		if !bytes.Equal(beforeYAML, afterYAML) {
+			t.Fatalf("%s: failed embedded Restore mutated BehaviorTree:\n--- before ---\n%s\n--- after ---\n%s", tc.name, beforeYAML, afterYAML)
+		}
 	}
 }

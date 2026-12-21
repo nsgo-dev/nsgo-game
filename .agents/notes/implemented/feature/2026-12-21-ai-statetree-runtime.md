@@ -23,7 +23,8 @@ Status: implemented
 ### Snapshot and restore contract
 
 - `StateTree.Snapshot()` and `StateTree.Restore(StateTreeSnapshot)` mirror [Behavior tree and finite state machine snapshots](2026-11-25-ai-bt-fsm-snapshot.md) (`StateTreeSnapshotVersion = 1`, `ErrInvalidStateTreeSnapshot`), recording lifecycle flags, `Status`, active state chain (with pointer `*Status` completion results so `StatusSuccess == 0` never disappears under `omitempty`), pending delayed transitions, queued events, and per-state task `BehaviorTreeSnapshot`s in deterministic pre-order.
-- `Restore` validates lifecycle invariants, structural state/task shapes, active parent-child links, and pending delay bounds before transactionally restoring every task's `BehaviorTreeSnapshot` with rollback on failure, leaving `*StateTree` untouched on any error.
+- `Restore` validates lifecycle invariants (including no queued events on finished trees and no empty event names), structural state/task shapes, complete active parent-child chains (refusing chains truncated at an auto-selecting parent), task-status vs completion consistency, and pending delay bounds before transactionally restoring every task's `BehaviorTreeSnapshot` with rollback on failure, leaving `*StateTree` untouched on any error.
+- `pkg/ai/bt_snapshot.go` also recognizes embedded `*StateTree` nodes (`kind: "state_tree"`, `BTNodeSnapshot.StateTree *StateTreeSnapshot`) with transactional rollback during `RestoreBehaviorTree`.
 
 ## Alternatives considered
 

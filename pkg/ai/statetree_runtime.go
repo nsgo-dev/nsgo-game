@@ -350,7 +350,7 @@ func (b *stateTreeBuilder) compileState(s *StateDoc, field string) error {
 					Err:     err,
 				})
 			}
-			if node == nil {
+			if isNilNode(node) {
 				return b.locate(&loaderr.Error{
 					Field:   loaderr.Join(tf, "action"),
 					Problem: fmt.Sprintf("ai: action factory %q returned nil", td.Action),
@@ -1127,12 +1127,20 @@ func (st *StateTree) Restore(snap StateTreeSnapshot) error {
 		if len(snap.Pending) != 0 {
 			return fmt.Errorf("%w: finished state tree cannot have pending transitions", ErrInvalidStateTreeSnapshot)
 		}
+		if len(snap.Events) != 0 {
+			return fmt.Errorf("%w: finished state tree cannot have queued events", ErrInvalidStateTreeSnapshot)
+		}
 	} else {
 		if snap.Status != StatusRunning {
 			return fmt.Errorf("%w: running state tree must have status running, got %s", ErrInvalidStateTreeSnapshot, snap.Status)
 		}
 		if len(snap.Active) == 0 {
 			return fmt.Errorf("%w: running state tree must have at least one active state", ErrInvalidStateTreeSnapshot)
+		}
+	}
+	for i, ev := range snap.Events {
+		if ev == "" {
+			return fmt.Errorf("%w: queued event %d is empty", ErrInvalidStateTreeSnapshot, i)
 		}
 	}
 
@@ -1180,8 +1188,16 @@ func (st *StateTree) Restore(snap StateTreeSnapshot) error {
 			if len(a.TaskStatuses) != len(s.tasks) {
 				return fmt.Errorf("%w: active state %q taskStatuses length %d, want %d", ErrInvalidStateTreeSnapshot, a.ID, len(a.TaskStatuses), len(s.tasks))
 			}
+			runningCount, successCount, failureCount := 0, 0, 0
 			for j, ts := range a.TaskStatuses {
-				if !isValidStatus(ts) {
+				switch ts {
+				case StatusRunning:
+					runningCount++
+				case StatusSuccess:
+					successCount++
+				case StatusFailure:
+					failureCount++
+				default:
 					return fmt.Errorf("%w: active state %q task %d has invalid status %d", ErrInvalidStateTreeSnapshot, a.ID, j, ts)
 				}
 			}
@@ -1189,8 +1205,35 @@ func (st *StateTree) Restore(snap StateTreeSnapshot) error {
 				if a.Result == nil || (*a.Result != StatusSuccess && *a.Result != StatusFailure) {
 					return fmt.Errorf("%w: completed active state %q must have result success or failure", ErrInvalidStateTreeSnapshot, a.ID)
 				}
-			} else if a.Result != nil {
-				return fmt.Errorf("%w: incomplete active state %q cannot carry completion result", ErrInvalidStateTreeSnapshot, a.ID)
+				if *a.Result == StatusFailure {
+					if failureCount == 0 {
+						return fmt.Errorf("%w: failed active state %q must have at least one failed task", ErrInvalidStateTreeSnapshot, a.ID)
+					}
+				} else {
+					if failureCount > 0 {
+						return fmt.Errorf("%w: succeeded active state %q cannot have failed tasks", ErrInvalidStateTreeSnapshot, a.ID)
+					}
+					if s.completeWhen == StateCompleteAny {
+						if successCount == 0 {
+							return fmt.Errorf("%w: succeeded completeWhen=any state %q must have at least one succeeded task", ErrInvalidStateTreeSnapshot, a.ID)
+						}
+					} else if successCount != len(s.tasks) {
+						return fmt.Errorf("%w: succeeded completeWhen=all state %q must have all tasks succeeded", ErrInvalidStateTreeSnapshot, a.ID)
+					}
+				}
+			} else {
+				if a.Result != nil {
+					return fmt.Errorf("%w: incomplete active state %q cannot carry completion result", ErrInvalidStateTreeSnapshot, a.ID)
+				}
+				if runningCount == 0 {
+					return fmt.Errorf("%w: incomplete active state %q must have at least one running task", ErrInvalidStateTreeSnapshot, a.ID)
+				}
+				if failureCount > 0 {
+					return fmt.Errorf("%w: incomplete active state %q cannot have a failed task", ErrInvalidStateTreeSnapshot, a.ID)
+				}
+				if s.completeWhen == StateCompleteAny && successCount > 0 {
+					return fmt.Errorf("%w: incomplete completeWhen=any state %q cannot already have a succeeded task", ErrInvalidStateTreeSnapshot, a.ID)
+				}
 			}
 		}
 		var res Status
@@ -1204,6 +1247,12 @@ func (st *StateTree) Restore(snap StateTreeSnapshot) error {
 			taskStatuses: slices.Clone(a.TaskStatuses),
 		}
 		activeSet[idx] = true
+	}
+	if len(newActive) > 0 {
+		leaf := &st.states[newActive[len(newActive)-1].stateIdx]
+		if len(leaf.children) > 0 && leaf.selectMode != StateSelectNone {
+			return fmt.Errorf("%w: active chain ends at parent state %q with select %q and no active child", ErrInvalidStateTreeSnapshot, leaf.id, leaf.selectMode)
+		}
 	}
 
 	// Phase 1d: validate pending delayed transitions.

@@ -311,11 +311,29 @@ _ = pathBuf
 - **Live overlay & steering guides**: pass `gamedebug.BehaviorTreeSnapshot("guard", inspector)` to [`game/pkg/tooling/gamedebug`](gamedebug.md) to show the tree with its running path highlighted, and call `overlay.DrawSteering` to draw velocity, desired velocity, target, and path guides (all stripped under `-tags release`).
 ## State trees
 
-A state tree describes designer-authored states, such as a guard's patrol and combat with nested attack and reposition, in a strict version 1 `*.statetree.yaml` file over the same blackboard and actions behavior trees use (JSON Schema `https://nsgo.games/schemas/statetree.v1.json`). `ParseStateTree` / `ParseStateTreeWith`, `LoadStateTreeFS`, `ValidateStateTree`, and `EncodeStateTree` read, check, and write it:
+A state tree describes designer-authored states, such as a guard's patrol and combat with nested attack and reposition, in a strict version 1 `*.statetree.yaml` file over the same blackboard and actions behavior trees use (JSON Schema `https://nsgo.games/schemas/statetree.v1.json`). `ParseStateTree` / `ParseStateTreeWith`, `LoadStateTreeFS`, `ValidateStateTree`, and `EncodeStateTree` read, check, and write it, while `BuildStateTree` and `BuildStateTreeFS` compile it into a deterministic `*StateTree` (`ai.Node`):
 
 ```go
-doc, err := ai.LoadStateTreeFS(assetsFS, "ai/guard.statetree.yaml")
+st, err := ai.BuildStateTreeFS(assetsFS, "ai/guard.statetree.yaml", ai.BTBindings{
+	Blackboard: agentBB,
+	Stream:     rng,
+	Actions: map[string]func(ai.BTNodeContext) (ai.Node, error){
+		"attack": func(ctx ai.BTNodeContext) (ai.Node, error) {
+			dmg, _ := ctx.Params.Int("damage")
+			return ai.Action(func(dt time.Duration) ai.Status { return doAttack(dmg) }), nil
+		},
+	},
+})
 if err != nil {
+	return err
+}
+st.SendEvent("enemy_lost")
+st.Tick(dt)
+snap, err := st.Snapshot()
+if err != nil {
+	return err
+}
+if err := st.Restore(snap); err != nil {
 	return err
 }
 ```
@@ -368,7 +386,7 @@ states:
 - Unknown fields, unsupported versions, trailing YAML documents, duplicate or reserved ids, invalid operators or values, unresolved targets, negative delays, and fields that do not apply (`select` without children, `completeWhen` without tasks, `event` or `conditions` on another trigger) are refused with file, line, column, field path, and fix hints via `*loaderr.Error`.
 - `EncodeStateTree` writes canonical 2-space YAML prefixed with `StateTreeSchemaComment` in fixed key order, so load-and-save round trips change nothing.
 
-The format is the current boundary: stepping a tree with `BTBindings`, snapshots, and the AI inspector view are follow-up work on #1725.
+- `*StateTree` implements `ai.Node` (`Tick`, `Reset`) alongside `SendEvent`, `ActiveStates`, `Status`, `Blackboard`, and `ResetCooldowns`, and persists mid-run state atomically with `Snapshot` / `Restore` (`StateTreeSnapshot`, also preserved when embedded in a `BehaviorTree` snapshot). The AI inspector view for state trees remains follow-up work.
 
 ## Utility AI
 
