@@ -187,6 +187,9 @@ func TestHRTFFrontBackAndAboveBelowSpectralDistinction(t *testing.T) {
 	irBelow := captureHRTFImpulse(sr, 0, -80, 256)
 	irZenith0 := captureHRTFImpulse(sr, 0, 90, 256)
 	irZenith90 := captureHRTFImpulse(sr, 90, 90, 256)
+	irNadir0 := captureHRTFImpulse(sr, 0, -90, 256)
+	irNadir90 := captureHRTFImpulse(sr, 90, -90, 256)
+	irNadirM135 := captureHRTFImpulse(sr, -135, -90, 256)
 
 	bandAvgDB := func(ir []float32, loHz, hiHz float64) float64 {
 		const steps = 16
@@ -234,10 +237,13 @@ func TestHRTFFrontBackAndAboveBelowSpectralDistinction(t *testing.T) {
 		t.Fatalf("horizon vs below spectral RMS difference = %.2f dB, want >= 2 dB", blDiff)
 	}
 
-	// Zenith pole (+90° elevation) must be azimuth-invariant (no singularity at poles).
+	// Zenith (+90°) and nadir (-90°) poles must be azimuth-invariant (no singularity at poles).
 	for i := range irZenith0 {
 		if math.Abs(float64(irZenith0[i]-irZenith90[i])) > 1e-5 {
 			t.Fatalf("zenith pole not azimuth-invariant at sample %d: az=0 (%v) != az=90 (%v)", i, irZenith0[i], irZenith90[i])
+		}
+		if math.Abs(float64(irNadir0[i]-irNadir90[i])) > 1e-5 || math.Abs(float64(irNadir0[i]-irNadirM135[i])) > 1e-5 {
+			t.Fatalf("nadir pole not azimuth-invariant at sample %d: az=0 (%v), az=90 (%v), az=-135 (%v)", i, irNadir0[i], irNadir90[i], irNadirM135[i])
 		}
 	}
 }
@@ -404,11 +410,49 @@ func TestHRTFMonoAccessibilityBypassAcrossVoicesMixerAndSystemEnv(t *testing.T) 
 	if math.Abs(float64(mixMono[0]-0.8)) > 1e-6 || math.Abs(float64(mixMono[1]-0.8)) > 1e-6 {
 		t.Fatalf("SoftwareMixer mono MixVoice impulse[0] = (%v, %v), want (0.8, 0.8)", mixMono[0], mixMono[1])
 	}
+	// Verify binauralBus mono bypass produces exact zero-delay impulse (no ITD lag, no FIR tail) without voice.Reset().
 	busMono := make([]float32, len(impStereo))
 	sm.Mix(busMono, impStereo, "binauralBus")
-	for i := 0; i < len(busMono); i += 2 {
-		if math.Abs(float64(busMono[i]-busMono[i+1])) > 1e-6 {
-			t.Fatalf("SoftwareMixer mono binaural bus frame %d L=%v != R=%v", i/2, busMono[i], busMono[i+1])
+	if math.Abs(float64(busMono[0]-0.8)) > 1e-6 || math.Abs(float64(busMono[1]-0.8)) > 1e-6 {
+		t.Fatalf("SoftwareMixer mono binaural bus impulse[0] = (%v, %v), want (0.8, 0.8) with zero ITD delay", busMono[0], busMono[1])
+	}
+	for i := 2; i < len(busMono); i++ {
+		if math.Abs(float64(busMono[i])) > 1e-6 {
+			t.Fatalf("SoftwareMixer mono binaural bus left non-zero FIR tail at %d: %v", i, busMono[i])
+		}
+	}
+
+	// Verify repeated SoftwareMixer.MixVoice calls with m.Mono()=true and voice.Mono()=false do not flap
+	// and settle cleanly into zero-delay uncolored mono while leaving voice.Mono() false.
+	sm2 := sound.NewSoftwareMixer(sound.SoftwareOptions{SampleRate: sr, Channels: 2})
+	sm2.SetHeadphoneMode(true)
+	liveVoice := sm2.NewVoice()
+	liveVoice.SetDirection(90, 0)
+	liveVoice.Reset()
+	warmBuf := make([]float32, 64*2)
+	for i := range warmBuf {
+		warmBuf[i] = 0.25
+	}
+	sm2.MixVoice(make([]float32, len(warmBuf)), warmBuf, "sfx", liveVoice) // prime voice in HRTF
+	sm2.SetMono(true)
+	// Drain crossfade over multiple small blocks (< crossfadeSamples) without calling Reset.
+	zeroIn := make([]float32, 64*2)
+	for range 6 {
+		sm2.MixVoice(make([]float32, len(zeroIn)), zeroIn, "sfx", liveVoice)
+	}
+	if liveVoice.Mono() {
+		t.Fatal("MixVoice under SoftwareMixer.SetMono(true) should not mutate voice.Mono()")
+	}
+	// After settling in mono, a fresh impulse has zero ITD lag and zero FIR tail, and direction changes do not re-trigger fades.
+	liveVoice.SetDirection(-90, 45)
+	settledOut := make([]float32, len(impStereo))
+	sm2.MixVoice(settledOut, impStereo, "sfx", liveVoice)
+	if math.Abs(float64(settledOut[0]-0.8)) > 1e-6 || math.Abs(float64(settledOut[1]-0.8)) > 1e-6 {
+		t.Fatalf("settled MixVoice mono impulse[0] = (%v, %v), want (0.8, 0.8)", settledOut[0], settledOut[1])
+	}
+	for i := 2; i < len(settledOut); i++ {
+		if math.Abs(float64(settledOut[i])) > 1e-6 {
+			t.Fatalf("settled MixVoice mono left non-zero tail at %d: %v", i, settledOut[i])
 		}
 	}
 
@@ -718,5 +762,270 @@ func TestHRTFBusEffectCustomDatasetListenerAnglesAndEdgeCases(t *testing.T) {
 		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
 			t.Fatalf("NaN input produced non-finite output[%d] = %v", i, s)
 		}
+	}
+
+	// Regression: NaN elevation in ITDSeconds / Interpolate must return finite delays and taps.
+	ds := sound.DefaultHRTFDataset(48000)
+	nan32 := float32(math.NaN())
+	if itd := ds.ITDSeconds(90, nan32); math.IsNaN(itd) || math.IsInf(itd, 0) || itd < 0.60e-3 || itd > 0.70e-3 {
+		t.Fatalf("ITDSeconds(90, NaN) = %v, want finite ~0.656ms", itd)
+	}
+	tapsL := make([]float32, ds.Taps())
+	tapsR := make([]float32, ds.Taps())
+	dl, dr := ds.Interpolate(90, nan32, tapsL, tapsR)
+	if math.IsNaN(float64(dl)) || math.IsInf(float64(dl), 0) || math.IsNaN(float64(dr)) || math.IsInf(float64(dr), 0) {
+		t.Fatalf("Interpolate(90, NaN) returned non-finite delays (%v, %v)", dl, dr)
+	}
+	for i := range tapsL {
+		if math.IsNaN(float64(tapsL[i])) || math.IsInf(float64(tapsL[i]), 0) || math.IsNaN(float64(tapsR[i])) || math.IsInf(float64(tapsR[i]), 0) {
+			t.Fatalf("Interpolate(90, NaN) tap[%d] non-finite (%v, %v)", i, tapsL[i], tapsR[i])
+		}
+	}
+
+	// Regression: NewHRTFDataset refuses huge dimensions that would overflow int multiplication.
+	if _, err := sound.NewHRTFDataset(sound.HRTFDatasetConfig{
+		SampleRate:     48000,
+		Taps:           64,
+		ElevationCount: math.MaxInt / 2,
+		AzimuthCount:   4,
+	}); err == nil {
+		t.Fatal("NewHRTFDataset accepted overflowing ElevationCount * AzimuthCount")
+	}
+
+	// Regression: NaN / ±Inf PCM samples must never poison BinauralVoice.ring for subsequent finite samples.
+	bvPoison := sound.NewBinauralVoice(48000)
+	bvPoison.SetDirection(60, 15)
+	bvPoison.Reset()
+	dirtyStereo := []float32{
+		float32(math.NaN()), float32(math.Inf(1)),
+		float32(math.Inf(-1)), 0.5,
+		0.5, 0.5,
+		0.25, 0.25,
+	}
+	bvPoison.Process(dirtyStereo)
+	cleanBlock := make([]float32, 128*2)
+	for f := range 128 {
+		v := float32(0.5 * math.Sin(2*math.Pi*440*float64(f)/48000))
+		cleanBlock[f*2], cleanBlock[f*2+1] = v, v
+	}
+	bvPoison.Process(cleanBlock)
+	for i, s := range dirtyStereo {
+		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+			t.Fatalf("Process dirtyStereo[%d] = %v, want finite", i, s)
+		}
+	}
+	for i, s := range cleanBlock {
+		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+			t.Fatalf("Process cleanBlock[%d] = %v after dirty input (ring poisoned)", i, s)
+		}
+	}
+
+	bvPoisonMono := sound.NewBinauralVoice(48000)
+	bvPoisonMono.SetDirection(-60, -15)
+	bvPoisonMono.Reset()
+	dirtyMono := []float32{float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1)), 0.5, 0.25, 0.25}
+	dirtyOut := make([]float32, len(dirtyMono)*2)
+	bvPoisonMono.ProcessMono(dirtyOut, dirtyMono)
+	cleanMono := make([]float32, 128)
+	for f := range 128 {
+		cleanMono[f] = float32(0.5 * math.Sin(2*math.Pi*440*float64(f)/48000))
+	}
+	cleanOut := make([]float32, len(cleanMono)*2)
+	bvPoisonMono.ProcessMono(cleanOut, cleanMono)
+	for i, s := range cleanOut {
+		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+			t.Fatalf("ProcessMono cleanOut[%d] = %v after dirty input (ring poisoned)", i, s)
+		}
+	}
+}
+
+func TestHRTFRearGainConsistencyAndLiveMonoToggleClickFree(t *testing.T) {
+	const sr = 48000
+
+	// 1. Hardware playback keeps DefaultRearGain even when Listener3D.SpatialMode == SpatialModeHRTF or SetHeadphoneMode(true).
+	hm := startMixed(t)
+	hm.click.Limit = 16
+	hm.mixer.SetHeadphoneMode(true)
+	hrtfListener := sound.Listener3D{
+		Position:    sound.V3(0, 0, 0),
+		Forward:     sound.V3(0, 0, -1),
+		Up:          sound.V3(0, 1, 0),
+		SpatialMode: sound.SpatialModeHRTF,
+	}
+	hm.mixer.SetListener3D(hrtfListener)
+	behind := sound.V3(0, 0, 5)
+	if !hm.click.PlayAt3D(hrtfListener, behind, audio.Voice{Volume: 1}) {
+		t.Fatal("hardware PlayAt3D failed")
+	}
+	hwPB := hm.click.Play3D(behind, audio.Voice{Volume: 1, Loop: true}, sound.Spatial3DOptions{})
+	if !hwPB.Playing() {
+		t.Fatal("hardware Play3D failed")
+	}
+	defer hwPB.Stop()
+	plays := hm.plays()
+	if len(plays) != 2 {
+		t.Fatalf("hardware plays = %d, want 2", len(plays))
+	}
+	if !near(plays[0].Volume, sound.DefaultRearGain) || !near(plays[1].Volume, sound.DefaultRearGain) || !near(hwPB.Gain(), sound.DefaultRearGain) {
+		t.Fatalf("hardware rear gains = (PlayAt3D=%v, Play3D=%v, pb.Gain=%v), want DefaultRearGain=%v",
+			plays[0].Volume, plays[1].Volume, hwPB.Gain(), sound.DefaultRearGain)
+	}
+
+	// 2. Realtime software mixer: SetHeadphoneMode(true) with a default stereo Listener3D skips DefaultRearGain (gain == 1.0),
+	//    and toggling SetMono(true) re-applies DefaultRearGain (0.7) on live Playback3D and new PlayAt3D.
+	_, mixer, out := startRealtimeMixer(t, sound.SoftwareOutputOptions{
+		SampleRate:  sr,
+		Channels:    2,
+		BlockFrames: 256,
+	})
+	stereoListener := sound.Listener3D{
+		Position: sound.V3(0, 0, 0),
+		Forward:  sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		// SpatialMode left at default SpatialModeStereo; mixer.SetHeadphoneMode(true) activates HRTF.
+	}
+	mixer.SetListener3D(stereoListener)
+	mixer.SetHeadphoneMode(true)
+
+	// Use an exact-period sine (480 Hz at 48 kHz = 100 samples/cycle, 4800 samples = 48 exact cycles)
+	// so loop wraps introduce zero discontinuity.
+	toneFX := mixer.PCMEffect(makeSinePCM(480, 0.5, 4800, sr, 1), "sfx", 8)
+	pb := toneFX.Play3D(behind, audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+	if !pb.Playing() {
+		t.Fatal("software Play3D did not start")
+	}
+	defer pb.Stop()
+	if !near(pb.Gain(), 1.0) {
+		t.Fatalf("software Play3D under SetHeadphoneMode(true) with stereo Listener3D: Gain = %v, want 1.0 (no double rear attenuation)", pb.Gain())
+	}
+
+	// Turning SetMono(true) bypasses HRTF and restores DefaultRearGain on the live Playback3D immediately.
+	mixer.SetMono(true)
+	if !near(pb.Gain(), sound.DefaultRearGain) {
+		t.Fatalf("software Play3D after SetMono(true): Gain = %v, want DefaultRearGain=%v", pb.Gain(), sound.DefaultRearGain)
+	}
+	// Turning SetMono(false) restores HRTF and removes DefaultRearGain again.
+	mixer.SetMono(false)
+	if !near(pb.Gain(), 1.0) {
+		t.Fatalf("software Play3D after SetMono(false): Gain = %v, want 1.0", pb.Gain())
+	}
+
+	// One-shot PlayAt3D with SetHeadphoneMode(true) and stereoListener also skips DefaultRearGain,
+	// whereas SetMono(true) restores DefaultRearGain.
+	impPCM := sound.PCM{Samples: make([]float64, 512), SampleRate: sr, Channels: 1}
+	impPCM.Samples[0] = 1.0
+	impFX := mixer.PCMEffect(impPCM, "sfx", 8)
+	pb.Stop()
+	renderBlocks(out, 2, 256, 2) // drain stop
+
+	mixer.SetMono(true)
+	if !impFX.PlayAt3D(stereoListener, behind, audio.Voice{Volume: 1}) {
+		t.Fatal("mono PlayAt3D behind failed")
+	}
+	monoBehind := renderBlocks(out, 1, 256, 2)
+	if math.Abs(float64(monoBehind[0]-sound.DefaultRearGain)) > 1e-4 || math.Abs(float64(monoBehind[1]-sound.DefaultRearGain)) > 1e-4 {
+		t.Fatalf("mono PlayAt3D behind impulse[0] = (%v, %v), want DefaultRearGain=%v", monoBehind[0], monoBehind[1], sound.DefaultRearGain)
+	}
+	renderBlocks(out, 2, 256, 2)
+	mixer.SetMono(false)
+
+	// 3. Direct BinauralVoice live HRTF <-> mono toggle crossfades click-free in both directions.
+	const blockFrames = 128
+	{
+		bv := sound.NewBinauralVoice(sr)
+		bv.SetDirection(90, 0)
+		bv.Reset()
+		phase := 0.0
+		phaseInc := 2.0 * math.Pi * 480.0 / float64(sr)
+		blk := make([]float32, blockFrames*2)
+		fill := func() {
+			for f := range blockFrames {
+				v := float32(0.5 * math.Sin(phase))
+				blk[f*2], blk[f*2+1] = v, v
+				phase += phaseInc
+			}
+		}
+		for range 4 {
+			fill()
+			bv.Process(blk)
+		}
+		prevL, prevR := blk[(blockFrames-1)*2], blk[(blockFrames-1)*2+1]
+		var bvMaxJump float64
+		step := func() {
+			fill()
+			bv.Process(blk)
+			for f := range blockFrames {
+				l, r := blk[f*2], blk[f*2+1]
+				bvMaxJump = max(bvMaxJump, max(math.Abs(float64(l-prevL)), math.Abs(float64(r-prevR))))
+				prevL, prevR = l, r
+			}
+		}
+		bv.SetMono(true)
+		for range 4 {
+			step()
+		}
+		bv.SetMono(false)
+		for range 4 {
+			step()
+		}
+		if bvMaxJump > 0.10 {
+			t.Fatalf("BinauralVoice live HRTF <-> mono max sample jump = %.4f, want <= 0.10", bvMaxJump)
+		}
+	}
+
+	// 4. Live Mono toggle on a running HRTF voice in rtEngine.render keeps the ring warm and
+	//    crossfades cleanly back into HRTF on SetMono(false) without resetting or clicking.
+	pbRight := toneFX.Play3D(sound.V3(5, 0, 0), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+	if !pbRight.Playing() {
+		t.Fatal("Play3D right failed")
+	}
+	defer pbRight.Stop()
+
+	buf := make([]float32, blockFrames*2)
+	for range 4 {
+		out.render(buf)
+	}
+
+	// Toggle HRTF -> Mono live: every emitted frame enforces L == R immediately (mono contract),
+	// and transitions smoothly within the mono signal.
+	mixer.SetMono(true)
+	var monoTailJump float64
+	var prevL, prevR float32
+	for b := range 6 {
+		out.render(buf)
+		for f := range blockFrames {
+			l, r := buf[f*2], buf[f*2+1]
+			if math.IsNaN(float64(l)) || math.IsInf(float64(l), 0) || math.IsNaN(float64(r)) || math.IsInf(float64(r), 0) {
+				t.Fatalf("HRTF->mono block %d frame %d non-finite (%v, %v)", b, f, l, r)
+			}
+			if math.Abs(float64(l-r)) > 1e-5 {
+				t.Fatalf("HRTF->mono block %d frame %d L=%v != R=%v", b, f, l, r)
+			}
+			if b > 0 || f > 0 {
+				monoTailJump = max(monoTailJump, math.Abs(float64(l-prevL)))
+			}
+			prevL, prevR = l, r
+		}
+	}
+	if monoTailJump > 0.10 {
+		t.Fatalf("rtEngine HRTF->mono transition max sample jump = %.4f, want <= 0.10", monoTailJump)
+	}
+
+	// Toggle Mono -> HRTF live: every sample including frame 0 must crossfade smoothly with the warm ring buffer.
+	mixer.SetMono(false)
+	var restoreJump float64
+	for b := range 6 {
+		out.render(buf)
+		for f := range blockFrames {
+			l, r := buf[f*2], buf[f*2+1]
+			if math.IsNaN(float64(l)) || math.IsInf(float64(l), 0) || math.IsNaN(float64(r)) || math.IsInf(float64(r), 0) {
+				t.Fatalf("mono->HRTF block %d frame %d non-finite (%v, %v)", b, f, l, r)
+			}
+			restoreJump = max(restoreJump, max(math.Abs(float64(l-prevL)), math.Abs(float64(r-prevR))))
+			prevL, prevR = l, r
+		}
+	}
+	if restoreJump > 0.10 {
+		t.Fatalf("rtEngine mono->HRTF restore max sample jump = %.4f, want <= 0.10 (warm ring crossfade)", restoreJump)
 	}
 }

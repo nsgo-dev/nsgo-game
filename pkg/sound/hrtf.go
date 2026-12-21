@@ -103,7 +103,14 @@ func NewHRTFDataset(cfg HRTFDatasetConfig) (*HRTFDataset, error) {
 	if cfg.AzimuthCount < 4 {
 		return nil, errors.New("sound: HRTFDataset azimuth count must be >= 4")
 	}
-	want := cfg.ElevationCount * cfg.AzimuthCount * cfg.Taps
+	if cfg.ElevationCount > math.MaxInt/cfg.AzimuthCount {
+		return nil, errors.New("sound: HRTFDataset grid dimensions overflow")
+	}
+	points := cfg.ElevationCount * cfg.AzimuthCount
+	if points > math.MaxInt/cfg.Taps {
+		return nil, errors.New("sound: HRTFDataset grid dimensions overflow")
+	}
+	want := points * cfg.Taps
 	if len(cfg.LeftIR) != want || len(cfg.RightIR) != want {
 		return nil, errors.New("sound: HRTFDataset LeftIR and RightIR length must equal ElevationCount * AzimuthCount * Taps")
 	}
@@ -160,7 +167,7 @@ func (ds *HRTFDataset) ITDSeconds(azimuthDeg, elevationDeg float32) float64 {
 		sos = ds.speedOfSound
 	}
 	azRad := wrapAzimuthDeg(float64(azimuthDeg)) * (math.Pi / 180.0)
-	elRad := clampRange(float64(elevationDeg), -90, 90) * (math.Pi / 180.0)
+	elRad := float64(sanitizeElevationDeg(elevationDeg)) * (math.Pi / 180.0)
 	sinLat := clampRange(math.Cos(elRad)*math.Sin(azRad), -1, 1)
 	lat := math.Asin(sinLat)
 	return (headRadius / sos) * (lat + sinLat)
@@ -192,7 +199,12 @@ func (ds *HRTFDataset) earDelaysSamples(azimuthDeg, elevationDeg float32) (delay
 	// Integer base delay keeps ITD == 0 directions (front, back, poles) on exact integer samples.
 	base := math.Ceil(1.0 + 0.5*maxITD)
 	sr := float64(min(ds.sampleRate, maxEffectiveSampleRate))
-	itdSamp := clampRange(ds.ITDSeconds(azimuthDeg, elevationDeg)*sr, -maxITD, maxITD)
+	itdSamp := ds.ITDSeconds(azimuthDeg, elevationDeg) * sr
+	if math.IsNaN(itdSamp) {
+		itdSamp = 0
+	} else {
+		itdSamp = clampRange(itdSamp, -maxITD, maxITD)
+	}
 	delayL = base + 0.5*itdSamp
 	delayR = base - 0.5*itdSamp
 	return delayL, delayR
@@ -207,7 +219,7 @@ func (ds *HRTFDataset) Interpolate(azimuthDeg, elevationDeg float32, leftOut, ri
 		return 1, 1
 	}
 	az := wrapAzimuthDeg(float64(azimuthDeg))
-	el := clampRange(float64(elevationDeg), -90, 90)
+	el := float64(sanitizeElevationDeg(elevationDeg))
 
 	// Map elevation [-90, +90] -> [0, elevCount-1].
 	ePos := (el + 90.0) * float64(ds.elevCount-1) / 180.0
@@ -790,7 +802,7 @@ func (v *BinauralVoice) SetGain(gain float32) {
 	v.targetGain = g
 	sr := defaultSoftwareSampleRate
 	if v.ds != nil && v.ds.sampleRate > 0 {
-		sr = v.ds.sampleRate
+		sr = min(v.ds.sampleRate, maxEffectiveSampleRate)
 	}
 	ramp := max(int(math.Round(hrtfGainSmoothMs*0.001*float64(sr))), 16)
 	v.gainStep = (v.targetGain - v.curGain) / float32(ramp)
@@ -912,6 +924,12 @@ func (v *BinauralVoice) beginTransitionIfNeeded() {
 		v.dirty = false
 		return
 	}
+	if v.curMono && v.targetMono {
+		v.appliedAz = v.targetAz
+		v.appliedEl = v.targetEl
+		v.dirty = false
+		return
+	}
 	v.prev = v.cur
 	v.prevMono = v.curMono
 	v.curMono = v.targetMono
@@ -956,6 +974,7 @@ func (v *BinauralVoice) convolvePair(f *hrtfFilterState, writeIdx int) (outL, ou
 }
 
 func (v *BinauralVoice) stepSample(monoIn float32) (outL, outR float32) {
+	monoIn = sanitizeSample32(monoIn)
 	w := v.writePos
 	v.ring[w] = monoIn
 	v.writePos = (w + 1) & hrtfRingMask
