@@ -1029,3 +1029,451 @@ func TestHRTFRearGainConsistencyAndLiveMonoToggleClickFree(t *testing.T) {
 		t.Fatalf("rtEngine mono->HRTF restore max sample jump = %.4f, want <= 0.10 (warm ring crossfade)", restoreJump)
 	}
 }
+
+func TestPanningModelSoftwareVoiceHRTFAndDistanceLowPass(t *testing.T) {
+	const sr = 48000
+
+	// PanningModel.String() canonical names.
+	if sound.PanningEqualPower.String() != "equalpower" || sound.PanningHRTF.String() != "hrtf" || sound.PanningModel(99).String() != "equalpower" {
+		t.Fatalf("PanningModel.String() = (%q, %q, %q)", sound.PanningEqualPower.String(), sound.PanningHRTF.String(), sound.PanningModel(99).String())
+	}
+
+	// Nil safety and SpatialMode <-> PanningModel synchronization.
+	var nilSV *sound.SoftwareVoice
+	nilSV.SetPanningModel(sound.PanningHRTF)
+	if nilSV.PanningModel() != sound.PanningEqualPower {
+		t.Fatalf("nil SoftwareVoice.PanningModel() = %v, want PanningEqualPower", nilSV.PanningModel())
+	}
+
+	sv := sound.NewSoftwareVoice(sr, 2)
+	if sv.PanningModel() != sound.PanningEqualPower {
+		t.Fatalf("default PanningModel = %v, want PanningEqualPower", sv.PanningModel())
+	}
+	sv.SetPanningModel(sound.PanningHRTF)
+	if sv.PanningModel() != sound.PanningHRTF || sv.SpatialMode() != sound.SpatialModeHRTF {
+		t.Fatalf("after SetPanningModel(PanningHRTF): model=%v mode=%v", sv.PanningModel(), sv.SpatialMode())
+	}
+	sv.SetSpatialMode(sound.SpatialModeStereo)
+	if sv.PanningModel() != sound.PanningEqualPower {
+		t.Fatalf("after SetSpatialMode(SpatialModeStereo): model=%v, want PanningEqualPower", sv.PanningModel())
+	}
+	sv.SetPanningModel(sound.PanningHRTF)
+
+	// 1. Mono source panned +90° right via SoftwareVoice + PanningHRTF: ITD ~0.6-0.7 ms and HF head-shadow on left ear.
+	sv.SetDirection(90, 0)
+	sv.Reset()
+	impStereo := make([]float32, 256*2)
+	impStereo[0], impStereo[1] = 1.0, 1.0
+	sv.Process(impStereo)
+	if itd := measureImpulseITDMs(impStereo, sr); itd < 0.60 || itd > 0.70 {
+		t.Fatalf("SoftwareVoice(PanningHRTF) +90° ITD = %.4f ms, want in [0.60, 0.70] ms", itd)
+	}
+
+	measureSVSine := func(az, el float32, freqHz float64) (leftRMS, rightRMS float64) {
+		v := sound.NewSoftwareVoice(sr, 2)
+		v.SetPanningModel(sound.PanningHRTF)
+		v.SetDirection(az, el)
+		v.Reset()
+		const total = 2048
+		const skip = 512
+		blk := make([]float32, total*2)
+		for n := range total {
+			s := float32(math.Sin(2.0 * math.Pi * freqHz * float64(n) / float64(sr)))
+			blk[n*2], blk[n*2+1] = s, s
+		}
+		v.Process(blk)
+		var sumL, sumR float64
+		for n := skip; n < total; n++ {
+			l, r := float64(blk[n*2]), float64(blk[n*2+1])
+			sumL += l * l
+			sumR += r * r
+		}
+		cnt := float64(total - skip)
+		return math.Sqrt(sumL / cnt), math.Sqrt(sumR / cnt)
+	}
+	loL, loR := measureSVSine(90, 0, 250)
+	hiL, hiR := measureSVSine(90, 0, 6000)
+	ildLo := 20.0 * math.Log10(loR/loL)
+	ildHi := 20.0 * math.Log10(hiR/hiL)
+	if !(ildHi > 10.0 && ildHi-ildLo >= 8.0) {
+		t.Fatalf("SoftwareVoice(PanningHRTF) +90° head-shadow ILD too small: 250Hz=%.2f dB, 6kHz=%.2f dB", ildLo, ildHi)
+	}
+
+	// 2. Front vs back and positive vs negative elevation spectral cues on SoftwareVoice + PanningHRTF.
+	captureSVIR := func(az, el float32) []float32 {
+		v := sound.NewSoftwareVoice(sr, 2)
+		v.SetPanningModel(sound.PanningHRTF)
+		v.SetDirection(az, el)
+		v.Reset()
+		blk := make([]float32, 256*2)
+		blk[0], blk[1] = 1.0, 1.0
+		v.Process(blk)
+		return blk
+	}
+	bandAvg := func(ir []float32, loHz, hiHz float64) float64 {
+		const steps = 16
+		var sum float64
+		for i := range steps {
+			f := loHz + (hiHz-loHz)*float64(i)/float64(steps-1)
+			sum += dftMagDB(ir, 0, sr, f)
+		}
+		return sum / float64(steps)
+	}
+	frontIR := captureSVIR(0, 0)
+	backIR := captureSVIR(180, 0)
+	upIR := captureSVIR(0, 75)
+	downIR := captureSVIR(0, -75)
+	if diff := bandAvg(frontIR, 3000, 8000) - bandAvg(backIR, 3000, 8000); diff < 4.0 {
+		t.Fatalf("SoftwareVoice front vs back 3-8 kHz diff = %.2f dB, want >= 4 dB", diff)
+	}
+	if diff := bandAvg(upIR, 7000, 9500) - bandAvg(downIR, 7000, 9500); diff < 5.0 {
+		t.Fatalf("SoftwareVoice above vs below 7-9.5 kHz diff = %.2f dB, want >= 5 dB", diff)
+	}
+
+	// 3. Smooth click-free sweep + live cutoff modulation + zero heap allocations.
+	sweepVoice := sound.NewSoftwareVoice(sr, 2)
+	sweepVoice.SetPanningModel(sound.PanningHRTF)
+	sweepVoice.SetDirection(-90, -30)
+	sweepVoice.SetCutoffHz(8000)
+	sweepVoice.Reset()
+	const blockFrames = 128
+	blk := make([]float32, blockFrames*2)
+	phase := 0.0
+	phaseInc := 2.0 * math.Pi * 440.0 / float64(sr)
+	var prevL, prevR float32
+	var maxJump float64
+	for step := range 120 {
+		az := float32(-90 + step*3)
+		el := float32(-30 + step/2)
+		sweepVoice.SetDirection(az, el)
+		sweepVoice.SetCutoffHz(float32(8000 - step*50))
+		for f := range blockFrames {
+			s := float32(0.5 * math.Sin(phase))
+			blk[f*2], blk[f*2+1] = s, s
+			phase += phaseInc
+		}
+		sweepVoice.Process(blk)
+		for f := range blockFrames {
+			l, r := blk[f*2], blk[f*2+1]
+			if math.IsNaN(float64(l)) || math.IsInf(float64(l), 0) || math.IsNaN(float64(r)) || math.IsInf(float64(r), 0) {
+				t.Fatalf("sweep step %d frame %d non-finite (%v, %v)", step, f, l, r)
+			}
+			if step > 2 {
+				maxJump = max(maxJump, max(math.Abs(float64(l-prevL)), math.Abs(float64(r-prevR))))
+			}
+			prevL, prevR = l, r
+		}
+	}
+	if maxJump > 0.15 {
+		t.Fatalf("SoftwareVoice PanningHRTF + cutoff sweep max sample jump = %.4f, want <= 0.15", maxJump)
+	}
+
+	var sweepAz float32
+	var sweepCut float32 = 1200
+	if allocs := testing.AllocsPerRun(200, func() {
+		sweepAz += 4
+		sweepCut += 25
+		if sweepCut > 6000 {
+			sweepCut = 1200
+		}
+		sweepVoice.SetDirection(sweepAz, 10)
+		sweepVoice.SetCutoffHz(sweepCut)
+		sweepVoice.Process(blk)
+	}); allocs != 0 {
+		t.Fatalf("SoftwareVoice.Process(PanningHRTF + live cutoff) allocated %v times/run, want 0", allocs)
+	}
+
+	// 4. Edge cases: empty / odd-length buffers, mono channel fallback, NaN/Inf input biquad safety.
+	sweepVoice.Process(nil)
+	sweepVoice.Process([]float32{0.5}) // odd length for stereo: safe no-op
+
+	monoSV := sound.NewSoftwareVoice(sr, 1)
+	monoSV.SetPanningModel(sound.PanningHRTF)
+	monoSV.SetCutoffHz(1000)
+	monoBuf := []float32{0.5, 0.5, 0.5, 0.5}
+	monoSV.Process(monoBuf)
+	for i, s := range monoBuf {
+		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+			t.Fatalf("mono SoftwareVoice[%d] = %v, want finite", i, s)
+		}
+	}
+
+	// Non-finite input samples with active low-pass filter must not poison IIR delay state in either panning model.
+	for _, model := range []sound.PanningModel{sound.PanningEqualPower, sound.PanningHRTF} {
+		v := sound.NewSoftwareVoice(sr, 2)
+		v.SetPanningModel(model)
+		v.SetDirection(45, 10)
+		v.SetCutoffHz(1200)
+		v.Reset()
+		dirty := []float32{
+			float32(math.NaN()), float32(math.Inf(1)),
+			float32(math.Inf(-1)), 0.5,
+			0.25, 0.25,
+		}
+		v.Process(dirty)
+		clean := make([]float32, 64*2)
+		for f := range 64 {
+			s := float32(0.4 * math.Sin(2*math.Pi*300*float64(f)/float64(sr)))
+			clean[f*2], clean[f*2+1] = s, s
+		}
+		v.Process(clean)
+		for i, s := range clean {
+			if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+				t.Fatalf("model=%v clean[%d]=%v after NaN/Inf input (biquad state poisoned)", model, i, s)
+			}
+		}
+		// Zeroing gain clears filter state cleanly without NaN when gain returns.
+		v.SetGain(0)
+		v.Process(clean)
+		v.SetGain(1)
+		v.Process(clean)
+		for i, s := range clean {
+			if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+				t.Fatalf("model=%v clean[%d]=%v after SetGain(0)->SetGain(1)", model, i, s)
+			}
+		}
+	}
+}
+
+func TestPlayback3DPerSourcePanningHRTFAndLiveSetListener3DDistanceLowPass(t *testing.T) {
+	const sr = 48000
+	_, mixer, out := startRealtimeMixer(t, sound.SoftwareOutputOptions{
+		SampleRate:  sr,
+		Channels:    2,
+		BlockFrames: 256,
+	})
+
+	// Leave BOTH Mixer.SpatialMode() and Listener3D.SpatialMode at default SpatialModeStereo.
+	l := sound.Listener3D{
+		Position: sound.V3(0, 0, 0),
+		Forward:  sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Near:     2,
+		Far:      100,
+	}
+	mixer.SetListener3D(l)
+
+	// 1. Per-source PanningHRTF produces ~0.65 ms ITD on a default stereo Mixer/Listener,
+	//    while PanningEqualPower produces 0 ms ITD.
+	impPCM := sound.PCM{Samples: make([]float64, 512), SampleRate: sr, Channels: 1}
+	impPCM.Samples[0] = 0.9
+	impFX := mixer.PCMEffect(impPCM, "sfx", 8)
+
+	pbHRTF := impFX.Play3D(sound.V3(5, 0, 0), audio.Voice{Volume: 1}, sound.Spatial3DOptions{
+		PanningModel: sound.PanningHRTF,
+	})
+	if !pbHRTF.Playing() {
+		t.Fatal("per-source PanningHRTF Play3D did not start")
+	}
+	hrtfBuf := renderBlocks(out, 1, 256, 2)
+	if itd := measureImpulseITDMs(hrtfBuf, sr); itd < 0.60 || itd > 0.70 {
+		t.Fatalf("per-source PanningHRTF +90° ITD = %.4f ms, want in [0.60, 0.70] ms", itd)
+	}
+	renderBlocks(out, 2, 256, 2) // drain one-shot
+
+	pbEq := impFX.Play3D(sound.V3(5, 0, 0), audio.Voice{Volume: 1}, sound.Spatial3DOptions{
+		PanningModel: sound.PanningEqualPower,
+	})
+	if !pbEq.Playing() {
+		t.Fatal("PanningEqualPower Play3D did not start")
+	}
+	eqBuf := renderBlocks(out, 1, 256, 2)
+	if math.Abs(float64(eqBuf[0])) > 1e-5 || eqBuf[1] < 0.8 {
+		t.Fatalf("PanningEqualPower +90° sample 0 = (%v, %v), want (0, ~0.9*sqrt2)", eqBuf[0], eqBuf[1])
+	}
+	renderBlocks(out, 2, 256, 2)
+
+	// 2. Per-source PanningHRTF skips flat DefaultRearGain behind listener while PanningEqualPower keeps it;
+	//    SetMono(true) restores DefaultRearGain on the live per-source PanningHRTF playback.
+	behind := sound.V3(0, 0, 5)
+	toneFX := mixer.PCMEffect(makeSinePCM(480, 0.5, 4800, sr, 1), "sfx", 8)
+	pbRearHRTF := toneFX.Play3D(behind, audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{
+		PanningModel: sound.PanningHRTF,
+	})
+	pbRearEq := toneFX.Play3D(behind, audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{
+		PanningModel: sound.PanningEqualPower,
+	})
+	defer pbRearHRTF.Stop()
+	defer pbRearEq.Stop()
+	// At distance 5 with Near=2, Far=100 (linear rolloff): distGain = 1 - 3/98.
+	wantDistGain := float32(1.0 - 3.0/98.0)
+	if !near(pbRearHRTF.Gain(), wantDistGain) {
+		t.Fatalf("per-source PanningHRTF behind Gain = %v, want distGain=%v (no DefaultRearGain)", pbRearHRTF.Gain(), wantDistGain)
+	}
+	if !near(pbRearEq.Gain(), wantDistGain*sound.DefaultRearGain) {
+		t.Fatalf("PanningEqualPower behind Gain = %v, want %v", pbRearEq.Gain(), wantDistGain*sound.DefaultRearGain)
+	}
+	mixer.SetMono(true)
+	if !near(pbRearHRTF.Gain(), wantDistGain*sound.DefaultRearGain) {
+		t.Fatalf("per-source PanningHRTF behind Gain under SetMono(true) = %v, want %v", pbRearHRTF.Gain(), wantDistGain*sound.DefaultRearGain)
+	}
+	mixer.SetMono(false)
+	if !near(pbRearHRTF.Gain(), wantDistGain) {
+		t.Fatalf("per-source PanningHRTF behind Gain after SetMono(false) = %v, want %v", pbRearHRTF.Gain(), wantDistGain)
+	}
+	// Live SetOptions toggling PanningHRTF -> PanningEqualPower -> PanningHRTF updates rear gain immediately.
+	pbRearHRTF.SetOptions(sound.Spatial3DOptions{PanningModel: sound.PanningEqualPower})
+	if !near(pbRearHRTF.Gain(), wantDistGain*sound.DefaultRearGain) {
+		t.Fatalf("after SetOptions(PanningEqualPower): Gain = %v, want %v", pbRearHRTF.Gain(), wantDistGain*sound.DefaultRearGain)
+	}
+	pbRearHRTF.SetOptions(sound.Spatial3DOptions{PanningModel: sound.PanningHRTF})
+	if !near(pbRearHRTF.Gain(), wantDistGain) {
+		t.Fatalf("after SetOptions(PanningHRTF): Gain = %v, want %v", pbRearHRTF.Gain(), wantDistGain)
+	}
+	pbRearHRTF.Stop()
+	pbRearEq.Stop()
+	renderBlocks(out, 2, 256, 2)
+
+	// 3. Live distance low-pass filtering driven by Mixer.SetListener3D (listener moves far, then back near).
+	hiFX := mixer.PCMEffect(makeSinePCM(6000, 0.8, 4096, sr, 1), "sfx", 4)
+	loFX := mixer.PCMEffect(makeSinePCM(150, 0.8, 4096, sr, 1), "sfx", 4)
+
+	pbHi := hiFX.Play3D(sound.V3(0, 0, -2), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{
+		FarCutoffHz:  500,
+		PanningModel: sound.PanningHRTF,
+	})
+	if !pbHi.Playing() || pbHi.CutoffHz() != 0 {
+		t.Fatalf("near Play3D playing=%v cutoff=%v, want true/0", pbHi.Playing(), pbHi.CutoffHz())
+	}
+	nearBuf := renderBlocks(out, 10, 256, 2)
+	nearRMS := rmsFloat32(nearBuf[len(nearBuf)/2:])
+
+	// Move the LISTENER via Mixer.SetListener3D to (0, 0, 78) -> distance 80 -> cutoff ~760 Hz.
+	lFar := l
+	lFar.Position = sound.V3(0, 0, 78)
+	mixer.SetListener3D(lFar)
+	if !(pbHi.CutoffHz() > 500 && pbHi.CutoffHz() < 1200) {
+		t.Fatalf("after SetListener3D(far): CutoffHz = %v, want in (500, 1200)", pbHi.CutoffHz())
+	}
+	farHiBuf := renderBlocks(out, 12, 256, 2)
+	farHiRMS := rmsFloat32(farHiBuf[len(farHiBuf)/2:])
+	expectedGainOnly := nearRMS * float64(pbHi.Gain())
+	if !(farHiRMS < expectedGainOnly*0.25) {
+		t.Fatalf("SetListener3D(far) 6 kHz RMS = %v not low-pass filtered below gain-only %v (cutoff=%v Hz)", farHiRMS, expectedGainOnly, pbHi.CutoffHz())
+	}
+
+	// Move the LISTENER back to (0, 0, 0) via Mixer.SetListener3D -> cutoff returns to 0 and 6 kHz recovers!
+	mixer.SetListener3D(l)
+	if pbHi.CutoffHz() != 0 {
+		t.Fatalf("after SetListener3D(near): CutoffHz = %v, want 0", pbHi.CutoffHz())
+	}
+	recoveredBuf := renderBlocks(out, 12, 256, 2)
+	recoveredRMS := rmsFloat32(recoveredBuf[len(recoveredBuf)/2:])
+	if !(recoveredRMS > nearRMS*0.85) {
+		t.Fatalf("SetListener3D(near) 6 kHz RMS = %v did not recover toward near %v", recoveredRMS, nearRMS)
+	}
+	pbHi.Stop()
+	renderBlocks(out, 2, 256, 2)
+
+	// Verify 150 Hz low tone at distance 80 (via SetListener3D) passes low-pass cleanly relative to gain.
+	pbLo := loFX.Play3D(sound.V3(0, 0, -2), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{
+		FarCutoffHz:  500,
+		PanningModel: sound.PanningHRTF,
+	})
+	nearLoBuf := renderBlocks(out, 12, 256, 2)
+	nearLoRMS := rmsFloat32(nearLoBuf[len(nearLoBuf)/2:])
+	mixer.SetListener3D(lFar)
+	farLoBuf := renderBlocks(out, 16, 256, 2)
+	farLoRMS := rmsFloat32(farLoBuf[len(farLoBuf)/2:])
+	if !(farLoRMS > nearLoRMS*float64(pbLo.Gain())*0.75) {
+		t.Fatalf("SetListener3D(far) 150 Hz RMS = %v overly attenuated vs gain-only %v", farLoRMS, nearLoRMS*float64(pbLo.Gain()))
+	}
+	// Live SetOptions clearing FarCutoffHz bypasses distance LPF immediately.
+	pbLo.SetOptions(sound.Spatial3DOptions{FarCutoffHz: 0, PanningModel: sound.PanningHRTF})
+	if pbLo.CutoffHz() != 0 {
+		t.Fatalf("after SetOptions(FarCutoffHz: 0): CutoffHz = %v, want 0", pbLo.CutoffHz())
+	}
+	pbLo.Stop()
+	renderBlocks(out, 2, 256, 2)
+
+	// 4. Hardware Playback3D (no EnableSoftwareOutput) with PanningHRTF keeps DefaultRearGain and updates CutoffHz().
+	hm := startMixed(t)
+	hm.click.Limit = 8
+	hwListener := sound.Listener3D{
+		Position: sound.V3(0, 0, 0),
+		Forward:  sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Near:     2,
+		Far:      100,
+	}
+	hm.mixer.SetListener3D(hwListener)
+	hwPB := hm.click.Play3D(sound.V3(0, 0, 5), audio.Voice{Volume: 1, Loop: true}, sound.Spatial3DOptions{
+		PanningModel: sound.PanningHRTF,
+		FarCutoffHz:  500,
+	})
+	if !hwPB.Playing() {
+		t.Fatal("hardware Play3D did not start")
+	}
+	defer hwPB.Stop()
+	if !near(hwPB.Gain(), wantDistGain*sound.DefaultRearGain) {
+		t.Fatalf("hardware PanningHRTF behind Gain = %v, want %v (must keep DefaultRearGain)", hwPB.Gain(), wantDistGain*sound.DefaultRearGain)
+	}
+	hwListenerFar := hwListener
+	hwListenerFar.Position = sound.V3(0, 0, -75) // distance 80
+	hm.mixer.SetListener3D(hwListenerFar)
+	if !(hwPB.CutoffHz() > 500 && hwPB.CutoffHz() < 1200) {
+		t.Fatalf("hardware SetListener3D CutoffHz = %v, want in (500, 1200)", hwPB.CutoffHz())
+	}
+
+	// 5. Concurrent -race + zero-alloc verification while SetListener3D and SetOptions mutate PanningModel & FarCutoffHz.
+	mixer.SetListener3D(l)
+	pbRace := hiFX.Play3D(sound.V3(8, 2, -6), audio.Voice{Loop: true, Volume: 0.7}, sound.Spatial3DOptions{
+		FarCutoffHz:  600,
+		PanningModel: sound.PanningHRTF,
+	})
+	defer pbRace.Stop()
+
+	done := make(chan struct{})
+	renderDone := make(chan struct{})
+	var calls atomic.Int64
+	go func() {
+		defer close(renderDone)
+		buf := make([]float32, 256*2)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			out.render(buf)
+			for _, s := range buf {
+				if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+					t.Errorf("concurrent render produced non-finite sample: %v", s)
+					return
+				}
+			}
+			calls.Add(1)
+		}
+	}()
+
+	for i := range 160 {
+		ang := float64(i) * (2.0 * math.Pi / 40.0)
+		lStep := l
+		lStep.Position = sound.V3(float32(10*math.Cos(ang)), 0, float32(30+20*math.Sin(ang)))
+		lStep.Forward = sound.V3(float32(math.Sin(ang)), 0, float32(-math.Cos(ang)))
+		mixer.SetListener3D(lStep)
+		if i%20 == 0 {
+			model := sound.PanningHRTF
+			if (i/20)%2 == 1 {
+				model = sound.PanningEqualPower
+			}
+			pbRace.SetOptions(sound.Spatial3DOptions{
+				FarCutoffHz:  float32(500 + (i%40)*20),
+				PanningModel: model,
+			})
+		}
+	}
+	for calls.Load() < 4 {
+		time.Sleep(time.Millisecond)
+	}
+	close(done)
+	<-renderDone
+
+	buf := make([]float32, 256*2)
+	out.render(buf)
+	if allocs := testing.AllocsPerRun(100, func() {
+		out.render(buf)
+	}); allocs != 0 {
+		t.Fatalf("realtime render with PanningHRTF + distance LPF allocated %v times/run, want 0", allocs)
+	}
+}

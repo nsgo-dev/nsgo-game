@@ -30,6 +30,36 @@ func (m SpatialMode) String() string {
 	}
 }
 
+// PanningModel selects the 3D spatialization panning algorithm for a single 3D source
+// (Spatial3DOptions.PanningModel) or a SoftwareVoice (SoftwareVoice.SetPanningModel).
+type PanningModel uint8
+
+const (
+	// PanningEqualPower uses equal-power stereo panning with head-shadow rear attenuation (the default).
+	PanningEqualPower PanningModel = iota
+	// PanningHRTF uses pure-Go binaural HRTF spatialization with Woodworth-Schlosberg
+	// fractional-delay ITD, frequency-dependent contralateral head-shadow ILD, and
+	// elevation / front-back pinna spectral cues.
+	PanningHRTF
+)
+
+// String returns the canonical lowercase name of m ("equalpower" or "hrtf").
+func (m PanningModel) String() string {
+	switch m {
+	case PanningHRTF:
+		return "hrtf"
+	default:
+		return "equalpower"
+	}
+}
+
+func (m PanningModel) spatialMode() SpatialMode {
+	if m == PanningHRTF {
+		return SpatialModeHRTF
+	}
+	return SpatialModeStereo
+}
+
 const (
 	// DefaultHRTFHeadRadius is the standard KEMAR anthropometric head radius in meters (8.75 cm),
 	// yielding ~0.656 ms interaural time difference at ±90° azimuth.
