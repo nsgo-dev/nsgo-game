@@ -46,6 +46,8 @@ type Mixer struct {
 	zoneGains map[string]float32
 	// zoneRouter is the optional ZoneRouter installed via SetZones.
 	zoneRouter *ZoneRouter
+	// acoustics is the optional 3D acoustic propagation engine installed via SetAcoustics.
+	acoustics *AcousticEngine
 	// mono holds an explicit SetMono override when monoSet is true; otherwise systemMono applies.
 	mono           bool
 	monoSet        bool
@@ -701,7 +703,12 @@ func (s *Effect) playInternalWithOneShot3D(v audio.Voice, dist float32, spatial3
 		dist = 0
 	}
 	baseBusGain := s.m.baseGain(s.Group)
-	if !(baseBusGain*baseVol*spatialGain > 0) {
+	admitSpatialGain := spatialGain
+	if spatial3D != nil && v.Loop && s.m.acoustics != nil && !spatial3D.opts.DisableOcclusion && spatial3D.baseSpatial.Gain > admitSpatialGain {
+		// Keep looping 3D voices alive behind fully closed walls/doors so opening a portal makes them audible.
+		admitSpatialGain = spatial3D.baseSpatial.Gain
+	}
+	if !(baseBusGain*baseVol*admitSpatialGain > 0) {
 		return nil, false
 	}
 
@@ -943,6 +950,9 @@ func (s *Effect) playInternalWithOneShot3D(v audio.Voice, dist float32, spatial3
 	// Re-apply effective volume in case bus ducking snapped immediately on start.
 	if finalVol := entry.effectiveVolume(m.gain(s.Group)); finalVol != audibleVol {
 		p.SetVolume(finalVol)
+	}
+	if spatial3D != nil {
+		spatial3D.syncWetSend(m)
 	}
 	return entry, true
 }

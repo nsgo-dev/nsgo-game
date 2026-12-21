@@ -674,6 +674,8 @@ const (
 	AttachmentSoundEmitter = "sound_emitter"
 	// AttachmentSoundZone is the Node attachment key under which scene builders store a 3D sound zone.
 	AttachmentSoundZone = "sound_zone"
+	// AttachmentSoundPortal is the Node attachment key under which scene builders store a 3D acoustic portal.
+	AttachmentSoundPortal = "sound_portal"
 )
 
 // SetAttachment stores an arbitrary named attachment value (such as a mesh,

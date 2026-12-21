@@ -138,6 +138,10 @@ func (m *Mixer) EnableSoftwareOutput(opts SoftwareOutputOptions) error {
 	if len(m.zoneSends) > 0 {
 		rt.setDefaultSends(m.zoneSends)
 	}
+	if m.acoustics != nil && rt.earlyRef != nil {
+		taps, wet := m.acoustics.EarlyReflectionTaps()
+		rt.earlyRef.Configure(wet, taps)
+	}
 	rt.mono.Store(m.Mono())
 	rt.silenced.Store(m.background || m.suspends > 0)
 
@@ -494,6 +498,7 @@ type voicePlayback interface {
 	SetCutoffHz(float32)
 	SetSpatialMode(SpatialMode)
 	SetDirection(azimuthDeg, elevationDeg float32)
+	SetWetSend(busID int, gain float32)
 	Stop()
 	endedUntracked(cx *core.Scope) bool
 	audioPlayback() *audio.Playback
@@ -516,6 +521,7 @@ func (h hwPlayback) SetRate(rate float32)           { h.p.SetRate(rate) }
 func (h hwPlayback) SetCutoffHz(float32)            {}
 func (h hwPlayback) SetSpatialMode(SpatialMode)     {}
 func (h hwPlayback) SetDirection(float32, float32)  {}
+func (h hwPlayback) SetWetSend(int, float32)        {}
 func (h hwPlayback) Stop()                          { h.p.Stop() }
 func (h hwPlayback) audioPlayback() *audio.Playback { return h.p }
 func (h hwPlayback) endedUntracked(cx *core.Scope) bool {
@@ -576,6 +582,20 @@ func (r *rtPlayback) SetDirection(azimuthDeg, elevationDeg float32) {
 	}
 	r.slot.azimuthDeg.Store(math.Float32bits(sanitizeAzimuthDeg(azimuthDeg)))
 	r.slot.elevationDeg.Store(math.Float32bits(sanitizeElevationDeg(elevationDeg)))
+}
+
+func (r *rtPlayback) SetWetSend(busID int, gain float32) {
+	if !r.ownsSlot() {
+		return
+	}
+	g := sanitizeGain32(gain)
+	if busID < 0 || g <= 0 {
+		r.slot.wetSendGain.Store(0)
+		r.slot.wetSendBusID.Store(-1)
+		return
+	}
+	r.slot.wetSendBusID.Store(int32(busID))
+	r.slot.wetSendGain.Store(math.Float32bits(g))
 }
 
 func (r *rtPlayback) SetPaused(paused bool) {
@@ -904,6 +924,8 @@ type rtVoiceSlot struct {
 	spatialMode  atomic.Uint32
 	azimuthDeg   atomic.Uint32
 	elevationDeg atomic.Uint32
+	wetSendGain  atomic.Uint32
+	wetSendBusID atomic.Int32
 	paused       atomic.Bool
 	stopReq      atomic.Uint64
 	doneGen      atomic.Uint64
@@ -943,8 +965,10 @@ type rtEngine struct {
 	ring         rtCommandRing
 	slots        []rtVoiceSlot
 
-	// Audio-thread-only scratch buffers and evaluation order.
+	// Audio-thread-only scratch buffers, early-reflection bank, and evaluation order.
 	voiceScratch []float32
+	erScratch    []float32
+	earlyRef     *EarlyReflectionBank
 	order        []int
 	visited      [maxRealtimeBuses]bool
 }
@@ -961,8 +985,11 @@ func newRTEngine(sampleRate, channels, blockFrames, poolCap int, decode func(aud
 		busSendEdges: map[int][]rtBusSend{},
 		slots:        make([]rtVoiceSlot, poolCap),
 		voiceScratch: make([]float32, blockFrames*channels),
+		erScratch:    make([]float32, blockFrames*channels),
+		earlyRef:     NewEarlyReflectionBank(sampleRate, channels),
 	}
 	for i := range rt.slots {
+		rt.slots[i].wetSendBusID.Store(-1)
 		rt.slots[i].audio.sv = NewSoftwareVoice(sampleRate, channels)
 	}
 	return rt
@@ -1292,6 +1319,8 @@ func (rt *rtEngine) startVoiceSpatial(pcm *rtPCM, bus string, gain, pan, rate, c
 	slot.spatialMode.Store(uint32(mode))
 	slot.azimuthDeg.Store(math.Float32bits(sanitizeAzimuthDeg(azimuthDeg)))
 	slot.elevationDeg.Store(math.Float32bits(sanitizeElevationDeg(elevationDeg)))
+	slot.wetSendGain.Store(0)
+	slot.wetSendBusID.Store(-1)
 	slot.paused.Store(false)
 
 	if loopStartFrame < 0 || loopStartFrame >= pcm.frames {
@@ -1415,6 +1444,9 @@ func (rt *rtEngine) render(buf []float32) int {
 
 	mono := ch == 2 && rt.mono.Load()
 	defSends := rt.defaultSends.Load()
+	if rt.earlyRef != nil {
+		rt.earlyRef.SetMono(mono)
+	}
 
 	// 2. Render in fixed-size sub-blocks so every scratch buffer stays pre-allocated.
 	for off := 0; off < totalFrames; off += rt.blockFrames {
@@ -1422,6 +1454,12 @@ func (rt *rtEngine) render(buf []float32) int {
 		nSamples := nFrames * ch
 		outBlock := buf[off*ch : (off+nFrames)*ch]
 		clear(outBlock)
+		erActive := rt.earlyRef != nil && rt.earlyRef.Active()
+		var erBuf []float32
+		if erActive {
+			erBuf = rt.erScratch[:nSamples]
+			clear(erBuf)
+		}
 
 		for i := range busCount {
 			if b := rt.buses[i].Load(); b != nil {
@@ -1456,6 +1494,19 @@ func (rt *rtEngine) render(buf []float32) int {
 
 			voiceBuf := rt.voiceScratch[:nSamples]
 			finished := rt.resampleVoice(&slot.audio, voiceBuf, nFrames, rate)
+
+			// Preserve pre-occlusion wet reverb send for obstructed voices before applying direct low-pass/gain.
+			if wetGain := math.Float32frombits(slot.wetSendGain.Load()); wetGain > 0 {
+				if wetBusID := int(slot.wetSendBusID.Load()); wetBusID >= 0 && wetBusID < busCount {
+					if tb := rt.buses[wetBusID].Load(); tb != nil {
+						tAccum := tb.accum[:nSamples]
+						for k := range nSamples {
+							tAccum[k] += voiceBuf[k] * wetGain
+						}
+						tb.hasInput = true
+					}
+				}
+			}
 
 			sv := slot.audio.sv
 			sv.SetMono(mono)
@@ -1496,13 +1547,17 @@ func (rt *rtEngine) render(buf []float32) int {
 				continue
 			}
 			rt.visited[id] = true
-			rt.processBus(id, busCount, nSamples, outBlock, defSends, mono)
+			rt.processBus(id, busCount, nSamples, outBlock, erBuf, defSends, mono)
 		}
 		for id := range busCount {
 			if !rt.visited[id] {
 				rt.visited[id] = true
-				rt.processBus(id, busCount, nSamples, outBlock, defSends, mono)
+				rt.processBus(id, busCount, nSamples, outBlock, erBuf, defSends, mono)
 			}
+		}
+
+		if erActive {
+			rt.earlyRef.ProcessWetAdd(outBlock, erBuf)
 		}
 
 		if mono {
@@ -1638,7 +1693,7 @@ func (rt *rtEngine) resampleVoice(v *rtVoiceAudioState, dst []float32, nFrames i
 	return false
 }
 
-func (rt *rtEngine) processBus(id, busCount, nSamples int, outBlock []float32, defSends *rtBusSendList, mono bool) {
+func (rt *rtEngine) processBus(id, busCount, nSamples int, outBlock, erBuf []float32, defSends *rtBusSendList, mono bool) {
 	b := rt.buses[id].Load()
 	if b == nil {
 		return
@@ -1673,6 +1728,11 @@ func (rt *rtEngine) processBus(id, busCount, nSamples int, outBlock []float32, d
 
 	for i := range nSamples {
 		outBlock[i] += block[i]
+	}
+	if len(erBuf) == nSamples && !b.isSendTarget.Load() {
+		for i := range nSamples {
+			erBuf[i] += block[i]
+		}
 	}
 
 	sends := b.sends.Load()

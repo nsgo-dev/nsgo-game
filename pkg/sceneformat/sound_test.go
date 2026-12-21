@@ -8,6 +8,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -693,4 +694,236 @@ layers:
 	if !(tailRMS > 1e-3) {
 		t.Fatalf("expected audible reverb tail in cave zone via SoundScene3D, got RMS=%v", tailRMS)
 	}
+}
+
+func TestSceneAcousticsYAMLRoundTripValidationAndRuntime(t *testing.T) {
+	reg := sceneformat.SoundComponentRegistry()
+	raw := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: wall
+        x: 0
+        y: 0
+        posZ: -5
+        acousticMaterial:
+          preset: concrete
+          transmission: 0.08
+          absorption: 0.1
+          lowPassHz: 500
+      - id: roomA
+        x: 0
+        y: 0
+        posZ: 0
+        soundZone:
+          bus: roomA
+          fade: 0.2
+          reverbSend: 0.5
+          size: [20, 8, 10]
+          absorption: 0.15
+          earlyReflections: 0.4
+      - id: roomB
+        x: 0
+        y: 0
+        posZ: -10
+        soundZone:
+          bus: roomB
+          fade: 0.2
+          reverbSend: 0.6
+          size: [20, 8, 10]
+          absorption: 0.25
+          earlyReflections: 0.3
+      - id: door
+        x: 4
+        y: 0
+        posZ: -5
+        soundPortal:
+          zoneA: roomA
+          zoneB: roomB
+          size: [2, 3]
+          openness: 0
+          closedMaterial: wood
+      - id: alarm
+        x: -4
+        y: 0
+        posZ: -8
+        components:
+          sound:
+            sound: sounds/alarm.sound.yaml
+            autoplay: true
+            loop: true
+            near: 1
+            far: 60
+            sourceRadius: 0.3
+`
+	doc, err := sceneformat.ParseWith([]byte(raw), sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith acoustic scene: %v", err)
+	}
+	// Deterministic YAML round-trip (preserving explicit openness: 0).
+	enc1, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode 1: %v", err)
+	}
+	doc2, err := sceneformat.ParseWith(enc1, sceneformat.ParseOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ParseWith round-trip: %v", err)
+	}
+	enc2, err := sceneformat.Encode(doc2)
+	if err != nil {
+		t.Fatalf("Encode 2: %v", err)
+	}
+	if string(enc1) != string(enc2) {
+		t.Fatalf("acoustic scene round-trip non-deterministic:\n%s\n---\n%s", enc1, enc2)
+	}
+	if doc2.Layers[0].Objects[3].SoundPortal == nil || doc2.Layers[0].Objects[3].SoundPortal.EffectiveOpenness() != 0 {
+		t.Fatalf("explicit openness: 0 was not preserved: %+v", doc2.Layers[0].Objects[3].SoundPortal)
+	}
+
+	// Reject out-of-range acoustic YAML fields.
+	badCases := []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{
+			name:    "soundZone absorption > 1",
+			yaml:    "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: z\n        soundZone:\n          bus: hall\n          absorption: 1.2\n",
+			wantErr: "absorption",
+		},
+		{
+			name:    "soundZone earlyReflections < 0",
+			yaml:    "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: z\n        soundZone:\n          bus: hall\n          earlyReflections: -0.1\n",
+			wantErr: "earlyReflections",
+		},
+		{
+			name:    "soundPortal openness > 1",
+			yaml:    "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: p\n        soundPortal:\n          zoneA: a\n          zoneB: b\n          openness: 1.5\n",
+			wantErr: "openness",
+		},
+		{
+			name:    "soundPortal invalid closedMaterial",
+			yaml:    "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: p\n        soundPortal:\n          zoneA: a\n          zoneB: b\n          closedMaterial: lava\n",
+			wantErr: "closedMaterial",
+		},
+		{
+			name:    "acousticMaterial invalid preset",
+			yaml:    "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: w\n        acousticMaterial:\n          preset: unobtanium\n",
+			wantErr: "preset",
+		},
+		{
+			name:    "acousticMaterial transmission > 1",
+			yaml:    "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: w\n        acousticMaterial:\n          transmission: 2\n",
+			wantErr: "transmission",
+		},
+		{
+			name:    "sound sourceRadius negative",
+			yaml:    "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: e\n        sound:\n          sound: sounds/a.sound.yaml\n          sourceRadius: -1\n",
+			wantErr: "sourceRadius",
+		},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := sceneformat.Parse([]byte(tc.yaml)); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Parse err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+
+	// End-to-end runtime test: BuildSoundEmitters3D + EnablePhysicsAcoustics + SoundScene3D.Update!
+	const sr = 48000
+	var mixer *sound.Mixer
+	var pcmOut *noopScenePCMOutput
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		var err error
+		mixer, err = sound.NewRealtimeMixer(cx, "scene3d_acoustics", sound.SoftwareOutputOptions{
+			SampleRate: sr,
+			Channels:   2,
+			OpenOutput: func(_ *core.Scope, cfg audio.OutputConfig) (sound.PCMOutput, error) {
+				pcmOut = &noopScenePCMOutput{render: cfg.Render}
+				return pcmOut, nil
+			},
+		})
+		if err != nil {
+			t.Errorf("NewRealtimeMixer: %v", err)
+		}
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{Audio: true}))
+
+	toneSamples := make([]float64, 4096)
+	for i := range toneSamples {
+		toneSamples[i] = 0.7 * math.Sin(2*math.Pi*3000*float64(i)/sr)
+	}
+	alarmFX := mixer.PCMEffect(sound.PCM{Samples: toneSamples, SampleRate: sr, Channels: 1}, "sfx", 4)
+
+	sc3 := scene3d.NewScene()
+	nodes, err := sceneformat.BuildNodes3D(doc2, sc3.Root())
+	if err != nil {
+		t.Fatalf("BuildNodes3D: %v", err)
+	}
+	soundScene, err := sceneformat.BuildSoundEmitters3D(doc2, nodes, sceneformat.SoundMap{
+		"sounds/alarm.sound.yaml": {Effect: alarmFX},
+	})
+	if err != nil {
+		t.Fatalf("BuildSoundEmitters3D: %v", err)
+	}
+	if len(soundScene.Portals) != 1 || soundScene.PortalsByID["door"] == nil {
+		t.Fatalf("expected 1 SoundPortal3D named door, got %+v", soundScene.Portals)
+	}
+	if _, ok := scene3d.AttachmentAs[*sceneformat.SoundPortal3D](nodes.Objects["door"], scene3d.AttachmentSoundPortal); !ok {
+		t.Fatal("missing AttachmentSoundPortal on door node")
+	}
+	if mat, ok := soundScene.Materials["wall"]; !ok || !near32(mat.Transmission, 0.08) || !near32(mat.LowPassHz, 500) {
+		t.Fatalf("unexpected resolved wall acoustic material: %+v (ok=%v)", mat, ok)
+	}
+
+	world := physics3d.NewWorld()
+	world.AddBody(physics3d.Body{
+		Tag:    "wall",
+		Pos:    physics3d.Vec3{X: 0, Y: 0, Z: -5},
+		Static: true,
+		Shape:  physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 10, Y: 4, Z: 0.25}}),
+	})
+	soundScene.Mixer = mixer
+	soundScene.EnablePhysicsAcoustics(world, physics3d.LayerAll, sound.AcousticConfig{
+		SmoothTime: -1,
+	})
+
+	l := sound.Listener3D{
+		Position: sound.V3(0, 0, 0),
+		Forward:  sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Near:     1,
+		Far:      60,
+	}
+	soundScene.Update(l, 16*time.Millisecond)
+	em := soundScene.ByID["alarm"]
+	if !em.Playing() || em.Playback() == nil {
+		t.Fatal("alarm emitter did not start")
+	}
+	// Door closed -> wall occlusion (~500 Hz cutoff, negative pan toward emitter at x=-4).
+	if !(em.CutoffHz() > 400 && em.CutoffHz() < 650) {
+		t.Fatalf("closed door alarm CutoffHz = %v, want ~500", em.CutoffHz())
+	}
+	if !(em.Playback().Pan() < -0.3) {
+		t.Fatalf("closed door alarm Pan = %v, want < -0.3", em.Playback().Pan())
+	}
+	// Room A configured earlyReflections: 0.4 -> shoebox early reflections automatically generated!
+	erTaps, erWet := soundScene.Acoustics.EarlyReflectionTaps()
+	if len(erTaps) < 4 || !near32(erWet, 0.4) {
+		t.Fatalf("expected roomA shoebox early reflections (wet=0.4), got %d taps wet=%v", len(erTaps), erWet)
+	}
+
+	// Open doorway portal -> alarm apparent pan shifts right (+X) toward doorway and brightens!
+	if !soundScene.SetPortalOpenness("door", 1.0) {
+		t.Fatal("SetPortalOpenness failed")
+	}
+	soundScene.Update(l, 16*time.Millisecond)
+	if !(em.Playback().Pan() > 0.3) {
+		t.Fatalf("open door alarm Pan = %v, want shifted right > 0.3", em.Playback().Pan())
+	}
+	if !em.Playback().AcousticState().ViaPortal {
+		t.Fatal("expected ViaPortal=true after opening door")
+	}
+	soundScene.StopAll()
 }

@@ -1,0 +1,649 @@
+package sound_test
+
+import (
+	"math"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
+	"github.com/nsgo-dev/nsgo/audio"
+)
+
+type boxWall struct {
+	min, max sound.Vec3
+	mat      sound.AcousticMaterial
+}
+
+type boxWorldOccluder struct {
+	walls []boxWall
+}
+
+func (o *boxWorldOccluder) addBox(center, half sound.Vec3, mat sound.AcousticMaterial) {
+	o.walls = append(o.walls, boxWall{
+		min: sound.V3(center.X-half.X, center.Y-half.Y, center.Z-half.Z),
+		max: sound.V3(center.X+half.X, center.Y+half.Y, center.Z+half.Z),
+		mat: mat,
+	})
+}
+
+func intersectSegmentAABB(from, to, bMin, bMax sound.Vec3) (tEnter, tExit float64, ok bool) {
+	dx := float64(to.X - from.X)
+	dy := float64(to.Y - from.Y)
+	dz := float64(to.Z - from.Z)
+	tMin, tMax := 0.0, 1.0
+	slab := func(o, d, lo, hi float64) bool {
+		if math.Abs(d) < 1e-12 {
+			return o >= lo && o <= hi
+		}
+		t1 := (lo - o) / d
+		t2 := (hi - o) / d
+		if t1 > t2 {
+			t1, t2 = t2, t1
+		}
+		if t1 > tMin {
+			tMin = t1
+		}
+		if t2 < tMax {
+			tMax = t2
+		}
+		return tMin <= tMax
+	}
+	if !slab(float64(from.X), dx, float64(bMin.X), float64(bMax.X)) ||
+		!slab(float64(from.Y), dy, float64(bMin.Y), float64(bMax.Y)) ||
+		!slab(float64(from.Z), dz, float64(bMin.Z), float64(bMax.Z)) {
+		return 0, 0, false
+	}
+	return tMin, tMax, true
+}
+
+func (o *boxWorldOccluder) TraceOcclusion(from, to sound.Vec3) sound.OcclusionHit {
+	dx := float64(to.X - from.X)
+	dy := float64(to.Y - from.Y)
+	dz := float64(to.Z - from.Z)
+	segLen := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if math.IsNaN(segLen) || math.IsInf(segLen, 0) || segLen <= 1e-6 {
+		return sound.OcclusionHit{HitFraction: 1}
+	}
+	var (
+		hitCount       int
+		firstT         = 2.0
+		totalThickness float64
+		combinedTrans  = 1.0
+		minLP          float32
+		firstMat       sound.AcousticMaterial
+	)
+	for _, w := range o.walls {
+		t0, t1, ok := intersectSegmentAABB(from, to, w.min, w.max)
+		if !ok {
+			continue
+		}
+		hitCount++
+		totalThickness += (t1 - t0) * segLen
+		combinedTrans *= float64(w.mat.Transmission)
+		if w.mat.LowPassHz > 0 && (minLP == 0 || w.mat.LowPassHz < minLP) {
+			minLP = w.mat.LowPassHz
+		}
+		if t0 < firstT {
+			firstT = t0
+			firstMat = w.mat
+		}
+	}
+	if hitCount == 0 {
+		return sound.OcclusionHit{HitFraction: 1}
+	}
+	effMat := firstMat
+	if hitCount > 1 {
+		if combinedTrans > 0 {
+			effMat.Transmission = float32(math.Pow(combinedTrans, 1.0/float64(hitCount)))
+		} else {
+			effMat.Transmission = 0
+		}
+		effMat.LowPassHz = minLP
+	}
+	return sound.OcclusionHit{
+		Hit:         true,
+		HitFraction: float32(firstT),
+		Distance:    float32(firstT * segLen),
+		Point:       sound.V3(from.X+float32(dx*firstT), from.Y+float32(dy*firstT), from.Z+float32(dz*firstT)),
+		WallCount:   hitCount,
+		Thickness:   float32(totalThickness),
+		Material:    effMat,
+	}
+}
+
+func TestPlayback3DWallOcclusionSmoothWithoutZipperClicks(t *testing.T) {
+	const sr = 48000
+	_, mixer, out := startRealtimeMixer(t, sound.SoftwareOutputOptions{
+		SampleRate: sr,
+		Channels:   2,
+	})
+
+	occ := &boxWorldOccluder{}
+	eng := sound.NewAcousticEngine(sound.AcousticConfig{
+		Occluder:   occ,
+		SmoothTime: 60 * time.Millisecond,
+	})
+	mixer.SetAcoustics(eng)
+
+	listener := sound.Listener3D{
+		Position: sound.V3(0, 0, 0),
+		Forward:  sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Near:     1,
+		Far:      50,
+	}
+	mixer.SetListener3D(listener)
+
+	toneFX := mixer.PCMEffect(makeSinePCM(4000, 0.7, 4096, sr, 1), "sfx", 4)
+	pb := toneFX.Play3D(sound.V3(0, 0, -8), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+	if !pb.Playing() {
+		t.Fatal("Playback3D did not start")
+	}
+
+	// Phase 1: clear line of sight -> full direct gain and bypassed cutoff.
+	mixer.StepAcoustics(16 * time.Millisecond)
+	if pb.Occlusion() != 0 || pb.CutoffHz() != 0 {
+		t.Fatalf("clear path: occlusion=%v cutoff=%v, want 0 and 0", pb.Occlusion(), pb.CutoffHz())
+	}
+	openGain := pb.Gain()
+	openBuf := renderBlocks(out, 8, 256, 2)
+	openRMS := rmsFloat32(openBuf[len(openBuf)/2:])
+
+	// Phase 2: insert a solid concrete wall between listener and source -> gain & CutoffHz glide smoothly.
+	occ.addBox(sound.V3(0, 0, -4), sound.V3(5, 4, 0.25), sound.AcousticMaterialConcrete)
+
+	prevGain := pb.Gain()
+	var prevL, prevR float32
+	if len(openBuf) >= 2 {
+		prevL, prevR = openBuf[len(openBuf)-2], openBuf[len(openBuf)-1]
+	}
+	maxStepJump := float32(0)
+	blockBuf := make([]float32, 256*2)
+	for step := range 25 {
+		mixer.StepAcoustics(16 * time.Millisecond)
+		g := pb.Gain()
+		if step == 1 {
+			if !(g < openGain && g > openGain*sound.AcousticMaterialConcrete.Transmission*1.5) {
+				t.Fatalf("expected smooth intermediate gain after 1 step, got %v (open=%v)", g, openGain)
+			}
+		}
+		if g > prevGain+1e-4 {
+			t.Fatalf("gain increased unexpectedly during occlusion step %d: %v -> %v", step, prevGain, g)
+		}
+		prevGain = g
+
+		clear(blockBuf)
+		out.render(blockBuf)
+		for f := 0; f < len(blockBuf); f += 2 {
+			dL := float32(math.Abs(float64(blockBuf[f] - prevL)))
+			dR := float32(math.Abs(float64(blockBuf[f+1] - prevR)))
+			if dL > maxStepJump {
+				maxStepJump = dL
+			}
+			if dR > maxStepJump {
+				maxStepJump = dR
+			}
+			prevL, prevR = blockBuf[f], blockBuf[f+1]
+		}
+	}
+	wantGain := openGain * sound.AcousticMaterialConcrete.Transmission
+	if math.Abs(float64(pb.Gain()-wantGain)) > 0.02 {
+		t.Fatalf("occluded Gain = %v, want ~%v", pb.Gain(), wantGain)
+	}
+	if !(pb.CutoffHz() > 400 && pb.CutoffHz() < 650) {
+		t.Fatalf("occluded CutoffHz = %v, want ~500 Hz", pb.CutoffHz())
+	}
+	if maxStepJump > 0.45 {
+		t.Fatalf("detected potential zipper discontinuity during occlusion transition: max sample delta = %v", maxStepJump)
+	}
+	occludedBuf := renderBlocks(out, 8, 256, 2)
+	occludedRMS := rmsFloat32(occludedBuf[len(occludedBuf)/2:])
+	gainOnlyRMS := openRMS * float64(sound.AcousticMaterialConcrete.Transmission)
+	if !(occludedRMS < gainOnlyRMS*0.25) {
+		t.Fatalf("occluded 4 kHz RMS = %v not low-pass muffled below gain-only %v", occludedRMS, gainOnlyRMS)
+	}
+}
+
+func TestObstructionPreservesWetReverbSend(t *testing.T) {
+	const sr = 48000
+	_, mixer, out := startRealtimeMixer(t, sound.SoftwareOutputOptions{
+		SampleRate: sr,
+		Channels:   2,
+	})
+
+	hall := sound.Zone{
+		Name:       "hall",
+		Shape:      sound.BoxZone{Min: sound.V3(-20, -5, -20), Max: sound.V3(20, 5, 20)},
+		Bus:        "hall",
+		ReverbSend: 0.7,
+	}
+	mixer.SetZones("outdoor", hall)
+	mixer.SetGroupEffects("reverb", sound.Reverb(0.75, 0.25, 1.0))
+	mixer.SetBusSend("sfx", "reverb", 0.7)
+
+	occ := &boxWorldOccluder{}
+	occ.addBox(sound.V3(0, 0, -4), sound.V3(2, 3, 0.25), sound.AcousticMaterialConcrete)
+	eng := sound.NewAcousticEngine(sound.AcousticConfig{
+		Occluder:   occ,
+		SmoothTime: -1,
+	})
+	mixer.SetAcoustics(eng)
+	listener := sound.Listener3D{
+		Position: sound.V3(0, 0, 0),
+		Forward:  sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Near:     1,
+		Far:      40,
+	}
+	mixer.SetListener3D(listener)
+	mixer.StepZones3D(listener.Position, 100*time.Millisecond)
+
+	impFX := mixer.PCMEffect(makeImpulsePCM(0.9, 64, sr, 2), "sfx", 4)
+	pb := impFX.Play3D(sound.V3(0, 0, -8), audio.Voice{Volume: 1}, sound.Spatial3DOptions{})
+	if !pb.Playing() {
+		t.Fatal("obstructed Playback3D did not start")
+	}
+	mixer.StepAcoustics(16 * time.Millisecond)
+
+	if !(pb.Obstruction() > 0.8 && pb.Occlusion() == 0) {
+		t.Fatalf("same-room pillar: obstruction=%v occlusion=%v, want obstruction>0.8 occlusion=0", pb.Obstruction(), pb.Occlusion())
+	}
+	if !(pb.WetSendGain() > 0.95) {
+		t.Fatalf("obstructed WetSendGain = %v, want preserved ~1.0", pb.WetSendGain())
+	}
+	if !(pb.AcousticState().DirectGain < 0.15) {
+		t.Fatalf("obstructed DirectGain = %v, want attenuated < 0.15", pb.AcousticState().DirectGain)
+	}
+
+	renderBlocks(out, 2, 256, 2)
+	tail := renderBlocks(out, 16, 256, 2)
+	tailRMS := rmsFloat32(tail)
+	if !(tailRMS > 2e-3) {
+		t.Fatalf("obstructed same-room reverb tail RMS = %v, want preserved audible reverb > 2e-3", tailRMS)
+	}
+}
+
+func TestMultiRaySoftEdgeAndRaycastBudgetCadence(t *testing.T) {
+	occ := &boxWorldOccluder{}
+	occ.addBox(sound.V3(-5, 0, -4), sound.V3(5, 4, 0.2), sound.AcousticMaterialConcrete)
+
+	eng := sound.NewAcousticEngine(sound.AcousticConfig{
+		Occluder:     occ,
+		SampleRays:   5,
+		SourceRadius: 0.6,
+		SmoothTime:   -1,
+	})
+	listener := sound.Listener3D{Position: sound.V3(0, 0, 0), Forward: sound.V3(0, 0, -1), Up: sound.V3(0, 1, 0)}
+
+	edge := eng.Evaluate(listener, sound.V3(0, 0, -8), sound.Spatial3DOptions{})
+	deep := eng.Evaluate(listener, sound.V3(-3, 0, -8), sound.Spatial3DOptions{})
+	open := eng.Evaluate(listener, sound.V3(3, 0, -8), sound.Spatial3DOptions{})
+	if !(deep.DirectGain < edge.DirectGain && edge.DirectGain < open.DirectGain) {
+		t.Fatalf("expected soft-edge gradient deep(%v) < edge(%v) < open(%v)", deep.DirectGain, edge.DirectGain, open.DirectGain)
+	}
+	if !(edge.Obstruction > 0 && edge.WetSendGain == 1) {
+		t.Fatalf("partial multi-ray edge should classify as obstruction with WetSendGain=1, got %+v", edge)
+	}
+
+	_, mixer, _ := startRealtimeMixer(t, sound.SoftwareOutputOptions{SampleRate: 8000, Channels: 2})
+	countingOcc := &countingOccluder{inner: occ}
+	budgetEng := sound.NewAcousticEngine(sound.AcousticConfig{
+		Occluder:       countingOcc,
+		UpdateInterval: 50 * time.Millisecond,
+		RaycastBudget:  2,
+		SampleRays:     1,
+		SmoothTime:     -1,
+	})
+	mixer.SetAcoustics(budgetEng)
+	mixer.SetListener3D(listener)
+
+	fx := mixer.PCMEffect(makeSinePCM(440, 0.5, 8000, 8000, 1), "sfx", 8)
+	var pbs [4]*sound.Playback3D
+	for i := range pbs {
+		pbs[i] = fx.Play3D(sound.V3(3, 0, -8), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+	}
+	countingOcc.count = 0
+	for i := range pbs {
+		pbs[i].SetPosition(sound.V3(-3, 0, -8))
+	}
+
+	mixer.StepAcoustics(10 * time.Millisecond)
+	if budgetEng.LastRaycastCount() != 0 || countingOcc.count != 0 {
+		t.Fatalf("cadence step below UpdateInterval traced %d rays, want 0", countingOcc.count)
+	}
+
+	mixer.StepAcoustics(50 * time.Millisecond)
+	if budgetEng.LastRaycastCount() != 2 || countingOcc.count != 2 {
+		t.Fatalf("budgeted step traced %d rays (last=%d), want 2", countingOcc.count, budgetEng.LastRaycastCount())
+	}
+	occludedAfterStep1 := 0
+	for _, pb := range pbs {
+		if pb.Occlusion() > 0.5 {
+			occludedAfterStep1++
+		}
+	}
+	if occludedAfterStep1 != 2 {
+		t.Fatalf("expected 2 occluded voices after budget step 1, got %d", occludedAfterStep1)
+	}
+
+	mixer.StepAcoustics(16 * time.Millisecond)
+	if budgetEng.LastRaycastCount() != 2 || countingOcc.count != 4 {
+		t.Fatalf("second budgeted step traced total %d rays (last=%d), want 4 (last 2)", countingOcc.count, budgetEng.LastRaycastCount())
+	}
+	occludedAfterStep2 := 0
+	for _, pb := range pbs {
+		if pb.Occlusion() > 0.5 {
+			occludedAfterStep2++
+		}
+	}
+	if occludedAfterStep2 != 4 {
+		t.Fatalf("expected all 4 voices updated after round-robin step 2, got %d", occludedAfterStep2)
+	}
+}
+
+type countingOccluder struct {
+	inner sound.AcousticOccluder
+	count int
+}
+
+func (c *countingOccluder) TraceOcclusion(from, to sound.Vec3) sound.OcclusionHit {
+	c.count++
+	return c.inner.TraceOcclusion(from, to)
+}
+
+func TestAcousticPortalRoutingPanShiftOpennessAndClosing(t *testing.T) {
+	const sr = 48000
+	_, mixer, _ := startRealtimeMixer(t, sound.SoftwareOutputOptions{SampleRate: sr, Channels: 2})
+
+	occ := &boxWorldOccluder{}
+	occ.addBox(sound.V3(0, 0, -5), sound.V3(12, 4, 0.25), sound.AcousticMaterialConcrete)
+
+	roomA := sound.Zone{Name: "roomA", Shape: sound.BoxZone{Min: sound.V3(-12, -4, -5), Max: sound.V3(12, 4, 5)}, Bus: "roomA"}
+	roomB := sound.Zone{Name: "roomB", Shape: sound.BoxZone{Min: sound.V3(-12, -4, -15), Max: sound.V3(12, 4, -5)}, Bus: "roomB"}
+	mixer.SetZones("outdoor", roomA, roomB)
+
+	eng := sound.NewAcousticEngine(sound.AcousticConfig{
+		Occluder:   occ,
+		SmoothTime: 40 * time.Millisecond,
+	})
+	eng.AddPortal(sound.AcousticPortal{
+		ID:       "door_right",
+		ZoneA:    "roomA",
+		ZoneB:    "roomB",
+		Position: sound.V3(4, 0, -5),
+		Normal:   sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Width:    2,
+		Height:   3,
+		Openness: 0,
+	})
+	mixer.SetAcoustics(eng)
+
+	listener := sound.Listener3D{
+		Position: sound.V3(0, 0, 0),
+		Forward:  sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+		Near:     1,
+		Far:      60,
+	}
+	mixer.SetListener3D(listener)
+
+	fx := mixer.PCMEffect(makeSinePCM(1000, 0.7, 4096, sr, 1), "sfx", 4)
+	pb := fx.Play3D(sound.V3(-4, 0, -8), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+	if !pb.Playing() {
+		t.Fatal("behind-wall Playback3D did not start")
+	}
+
+	stepMany := func() {
+		for range 25 {
+			mixer.StepAcoustics(20 * time.Millisecond)
+		}
+	}
+
+	// 1. Door closed: full concrete occlusion, pan stays negative (left toward emitter).
+	stepMany()
+	closedGain := pb.AcousticState().DirectGain
+	closedPan := pb.Pan()
+	closedCutoff := pb.CutoffHz()
+	if pb.AcousticState().ViaPortal {
+		t.Fatal("expected ViaPortal=false when door is closed")
+	}
+	if !(closedPan < -0.3) {
+		t.Fatalf("closed door pan = %v, want < -0.3", closedPan)
+	}
+	if !(closedGain < 0.12 && closedCutoff > 400 && closedCutoff < 650) {
+		t.Fatalf("closed door occlusion unexpected: gain=%v cutoff=%v", closedGain, closedCutoff)
+	}
+
+	// 2. Half-open door: apparent pan shifts right toward doorway and transmission increases!
+	if !eng.SetPortalOpenness("door_right", 0.5) {
+		t.Fatal("SetPortalOpenness returned false")
+	}
+	stepMany()
+	halfGain := pb.AcousticState().DirectGain
+	halfPan := pb.Pan()
+	if !pb.AcousticState().ViaPortal {
+		t.Fatal("expected ViaPortal=true when door is half open")
+	}
+	if !(halfPan > 0.1) {
+		t.Fatalf("half-open doorway pan = %v, want shifted right > 0.1", halfPan)
+	}
+	if !(halfGain > closedGain*3) {
+		t.Fatalf("half-open DirectGain = %v, want >> closedGain %v", halfGain, closedGain)
+	}
+
+	// 3. Fully open door: higher transmission and stronger pull toward doorway.
+	eng.SetPortalOpenness("door_right", 1.0)
+	stepMany()
+	openGain := pb.AcousticState().DirectGain
+	openPan := pb.Pan()
+	openCutoff := pb.CutoffHz()
+	if !(openGain > halfGain*1.2) {
+		t.Fatalf("fully open DirectGain = %v, want > halfGain %v", openGain, halfGain)
+	}
+	if !(openPan > halfPan) {
+		t.Fatalf("fully open pan = %v, want > halfPan %v", openPan, halfPan)
+	}
+	if openCutoff != 0 && !(openCutoff > closedCutoff*4) {
+		t.Fatalf("fully open CutoffHz = %v, want bright compared to closed %v", openCutoff, closedCutoff)
+	}
+
+	// 4. Close door again: restores full wall occlusion and left pan!
+	eng.SetPortalOpenness("door_right", 0)
+	stepMany()
+	if pb.AcousticState().ViaPortal {
+		t.Fatal("expected ViaPortal=false after re-closing door")
+	}
+	if math.Abs(float64(pb.AcousticState().DirectGain-closedGain)) > 0.02 {
+		t.Fatalf("re-closed DirectGain = %v, want ~%v", pb.AcousticState().DirectGain, closedGain)
+	}
+	if math.Abs(float64(pb.Pan()-closedPan)) > 0.05 {
+		t.Fatalf("re-closed Pan = %v, want ~%v", pb.Pan(), closedPan)
+	}
+
+	// 5. Multi-room shortest open portal path: roomA -> roomB -> roomC.
+	roomC := sound.Zone{Name: "roomC", Shape: sound.BoxZone{Min: sound.V3(-12, -4, -25), Max: sound.V3(12, 4, -15)}, Bus: "roomC"}
+	mixer.SetZones("outdoor", roomA, roomB, roomC)
+	eng.SetPortalOpenness("door_right", 1.0)
+	eng.AddPortal(sound.AcousticPortal{
+		ID:       "door_bc",
+		ZoneA:    "roomB",
+		ZoneB:    "roomC",
+		Position: sound.V3(4, 0, -15),
+		Normal:   sound.V3(0, 0, -1),
+		Width:    2,
+		Height:   3,
+		Openness: 0.8,
+	})
+	stMulti := eng.Evaluate(listener, sound.V3(-2, 0, -20), sound.Spatial3DOptions{})
+	if !stMulti.ViaPortal || math.Abs(float64(stMulti.PortalOpenness-0.8)) > 0.02 {
+		t.Fatalf("multi-room portal path = %+v, want ViaPortal=true PortalOpenness~0.8", stMulti)
+	}
+	if !(stMulti.ApparentPosition.X > 1.0) {
+		t.Fatalf("multi-room apparent position = %+v, want pulled right toward roomA doorway", stMulti.ApparentPosition)
+	}
+}
+
+func TestEarlyReflectionsDistanceAbsorptionImpulseAndZeroAllocs(t *testing.T) {
+	const sr = 48000
+	listener := sound.Listener3D{
+		Position: sound.V3(0, 0, 0),
+		Forward:  sound.V3(0, 0, -1),
+		Up:       sound.V3(0, 1, 0),
+	}
+
+	smallRoom := sound.BoxZone{Min: sound.V3(-3.43, -2.5, -4.0), Max: sound.V3(3.43, 2.5, 4.0)}
+	largeRoom := sound.BoxZone{Min: sound.V3(-7.0, -4.0, -7.0), Max: sound.V3(7.0, 4.0, 7.0)}
+
+	tapsReflective := sound.ComputeShoeboxEarlyReflections(smallRoom, listener, listener.Position, 0.10, sound.DefaultSpeedOfSound)
+	tapsAbsorbent := sound.ComputeShoeboxEarlyReflections(smallRoom, listener, listener.Position, 0.75, sound.DefaultSpeedOfSound)
+	tapsLarge := sound.ComputeShoeboxEarlyReflections(largeRoom, listener, listener.Position, 0.10, sound.DefaultSpeedOfSound)
+
+	if len(tapsReflective) != 6 || len(tapsAbsorbent) != 6 || len(tapsLarge) != 6 {
+		t.Fatalf("shoebox tap counts = %d, %d, %d, want 6 each", len(tapsReflective), len(tapsAbsorbent), len(tapsLarge))
+	}
+	for i, tap := range tapsReflective {
+		if tap.Delay < 5*time.Millisecond || tap.Delay > 50*time.Millisecond {
+			t.Fatalf("tap %d delay = %v outside [5ms, 50ms]", i, tap.Delay)
+		}
+		if !(tap.Gain > tapsAbsorbent[i].Gain*2.5) {
+			t.Fatalf("tap %d reflective gain %v not much higher than absorbent %v", i, tap.Gain, tapsAbsorbent[i].Gain)
+		}
+		if !(tapsLarge[i].Delay > tap.Delay) {
+			t.Fatalf("tap %d large room delay %v not greater than small room %v", i, tapsLarge[i].Delay, tap.Delay)
+		}
+	}
+
+	// Ray-driven early reflections: 4 walls around listener at 3.43m -> ~20ms delay.
+	occ := &boxWorldOccluder{}
+	occ.addBox(sound.V3(-3.43-0.25, 0, 0), sound.V3(0.25, 4, 8), sound.AcousticMaterialConcrete)
+	occ.addBox(sound.V3(3.43+0.25, 0, 0), sound.V3(0.25, 4, 8), sound.AcousticMaterialConcrete)
+	occ.addBox(sound.V3(0, 0, -5.145-0.25), sound.V3(8, 4, 0.25), sound.AcousticMaterialConcrete)
+	occ.addBox(sound.V3(0, 0, 5.145+0.25), sound.V3(8, 4, 0.25), sound.AcousticMaterialConcrete)
+	rayTaps := sound.ComputeRayEarlyReflections(occ, listener, 12, 0.25, sound.DefaultSpeedOfSound, 6)
+	if len(rayTaps) < 4 || len(rayTaps) > 6 {
+		t.Fatalf("rayTaps len = %d, want in [4, 6]", len(rayTaps))
+	}
+	if math.Abs(rayTaps[0].Delay.Seconds()-0.020) > 0.002 {
+		t.Fatalf("closest ray reflection delay = %v, want ~20ms", rayTaps[0].Delay)
+	}
+
+	// EarlyReflectionBank produces measurable impulse reflections at expected 5-50 ms sample offsets.
+	bank := sound.NewEarlyReflectionBank(sr, 2)
+	testTaps := []sound.EarlyReflectionTap{
+		{Delay: 10 * time.Millisecond, Gain: 0.4, Pan: -0.8, CutoffHz: 8000},
+		{Delay: 25 * time.Millisecond, Gain: 0.3, Pan: 0.8, CutoffHz: 6000},
+		{Delay: 40 * time.Millisecond, Gain: 0.2, Pan: 0, CutoffHz: 4000},
+	}
+	bank.Configure(1.0, testTaps)
+
+	frames := int(0.050 * sr)
+	buf := make([]float32, frames*2)
+	buf[0], buf[1] = 1.0, 1.0
+	bank.Process(buf)
+
+	energyAround := func(ms float64) (lPeak, rPeak float32) {
+		center := int(math.Round(ms * 0.001 * sr))
+		for f := max(0, center-4); f <= min(frames-1, center+4); f++ {
+			lPeak = max(lPeak, float32(math.Abs(float64(buf[f*2]))))
+			rPeak = max(rPeak, float32(math.Abs(float64(buf[f*2+1]))))
+		}
+		return lPeak, rPeak
+	}
+	l10, r10 := energyAround(10)
+	if !(l10 > 0.1 && l10 > r10*2) {
+		t.Fatalf("10ms left-panned reflection: L=%v R=%v, want L>0.1 and L>2*R", l10, r10)
+	}
+	l25, r25 := energyAround(25)
+	if !(r25 > 0.05 && r25 > l25*2) {
+		t.Fatalf("25ms right-panned reflection: L=%v R=%v, want R>0.05 and R>2*L", l25, r25)
+	}
+	l40, r40 := energyAround(40)
+	if !(l40 > 0.03 && math.Abs(float64(l40-r40)) < 1e-4) {
+		t.Fatalf("40ms centered reflection: L=%v R=%v", l40, r40)
+	}
+	l5, r5 := energyAround(5)
+	if l5 > 1e-6 || r5 > 1e-6 {
+		t.Fatalf("unexpected energy at 5ms before first tap: L=%v R=%v", l5, r5)
+	}
+
+	// Zero heap allocations per block on EarlyReflectionBank.Process and ProcessWetAdd.
+	block := make([]float32, 256*2)
+	outBlock := make([]float32, 256*2)
+	for i := range block {
+		block[i] = 0.25
+	}
+	bank.Process(block)
+	if allocs := testing.AllocsPerRun(100, func() {
+		bank.Process(block)
+	}); allocs != 0 {
+		t.Fatalf("EarlyReflectionBank.Process allocated %v times/run, want 0", allocs)
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		clear(outBlock)
+		bank.ProcessWetAdd(outBlock, block)
+	}); allocs != 0 {
+		t.Fatalf("EarlyReflectionBank.ProcessWetAdd allocated %v times/run, want 0", allocs)
+	}
+
+	// Lock-free concurrent updates + audio rendering under -race.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 200 {
+			bank.Configure(float32(i%5+1)*0.2, testTaps)
+			bank.SetMono(i%2 == 0)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		tmp := make([]float32, 256*2)
+		for range 200 {
+			tmp[0], tmp[1] = 0.5, 0.5
+			bank.Process(tmp)
+			for _, s := range tmp {
+				if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+					t.Errorf("non-finite sample from EarlyReflectionBank: %v", s)
+					return
+				}
+			}
+		}
+	}()
+	wg.Wait()
+
+	// NaN / Inf sanitization on taps and wet gain.
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	bank.Configure(nan, []sound.EarlyReflectionTap{{Delay: 10 * time.Millisecond, Gain: nan, Pan: inf, CutoffHz: nan}})
+	bank.Process(block)
+	for _, s := range block {
+		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+			t.Fatalf("NaN/Inf tap polluted output: %v", s)
+		}
+	}
+
+	fxER := sound.EarlyReflections(0.5, testTaps...)
+	offline := make([]float64, frames*2)
+	offline[0], offline[1] = 1.0, 1.0
+	fxER.ProcessSamples(offline, sr, 2)
+	if math.Abs(offline[int(0.010*sr)*2]) < 0.05 {
+		t.Fatalf("offline EarlyReflections produced no 10ms reflection: %v", offline[int(0.010*sr)*2])
+	}
+	if err := sound.ValidateEffectName("earlyReflections"); err == nil {
+		t.Fatal("expected earlyReflections to be reserved as built-in effect name")
+	}
+
+	_, mixer, rtOut := startRealtimeMixer(t, sound.SoftwareOutputOptions{SampleRate: sr, Channels: 2})
+	mixer.SetEarlyReflections(0.4, testTaps...)
+	toneFX := mixer.PCMEffect(makeSinePCM(880, 0.5, 4096, sr, 2), "sfx", 4)
+	toneFX.Play3D(sound.V3(2, 0, -4), audio.Voice{Loop: true, Volume: 1}, sound.Spatial3DOptions{})
+	rtBuf := make([]float32, 256*2)
+	rtOut.render(rtBuf)
+	if allocs := testing.AllocsPerRun(50, func() {
+		rtOut.render(rtBuf)
+	}); allocs != 0 {
+		t.Fatalf("Mixer.RenderSoftware with live EarlyReflectionBank allocated %v times/run, want 0", allocs)
+	}
+}

@@ -131,6 +131,14 @@ type Spatial3DOptions struct {
 	DopplerScale float32
 	// FarCutoffHz is the distance low-pass cutoff frequency in hertz reached at Far; <= 0 disables distance filtering.
 	FarCutoffHz float32
+	// DisableOcclusion opts this source out of 3D acoustic occlusion, obstruction, and portal routing
+	// even when an AcousticEngine is installed on the Mixer.
+	DisableOcclusion bool
+	// SourceRadius overrides AcousticConfig.SourceRadius (in world units) for multi-ray soft-edge
+	// occlusion sampling when > 0 and finite.
+	SourceRadius float32
+	// SampleRays overrides AcousticConfig.SampleRays in [1, MaxAcousticSampleRays] when > 0.
+	SampleRays int
 }
 
 // Spatial3D holds the computed 3D spatialization for a source relative to a Listener3D.
@@ -592,6 +600,7 @@ func (m *Mixer) SetListener3D(l Listener3D) {
 			p.playback.SetSpatialMode(reqMode)
 			p.playback.SetDirection(p.spatial.spatial.AzimuthDeg, p.spatial.spatial.ElevationDeg)
 			p.playback.SetCutoffHz(p.spatial.cutoffHz)
+			p.spatial.syncWetSend(m)
 			if p.spatial.opts.Doppler {
 				p.playback.SetRate(p.spatial.effectiveRate())
 			}
@@ -609,6 +618,7 @@ func (m *Mixer) SetListener3D(l Listener3D) {
 		f.playback.SetSpatialMode(reqMode)
 		f.playback.SetDirection(f.spatial.spatial.AzimuthDeg, f.spatial.spatial.ElevationDeg)
 		f.playback.SetCutoffHz(f.spatial.cutoffHz)
+		f.spatial.syncWetSend(m)
 		if f.spatial.opts.Doppler {
 			f.playback.SetRate(f.spatial.effectiveRate())
 		}
@@ -637,9 +647,11 @@ type Playback3D struct {
 	pos             Vec3
 	vel             Vec3
 	opts            Spatial3DOptions
+	baseSpatial     Spatial3D
 	spatial         Spatial3D
 	cutoffHz        float32
 	lastSpatialMode SpatialMode
+	acoustic        acousticVoiceState
 }
 
 // Play3D starts a live 3D playback of s at pos using s's mixer's Listener3D and opts, returning a
@@ -668,6 +680,11 @@ func (s *Effect) Play3DWith(pos Vec3, v audio.Voice, opts Spatial3DOptions, play
 		pos:         pos,
 		vel:         opts.Velocity,
 		opts:        opts,
+	}
+	pb.acoustic.reset()
+	if s.m.acoustics != nil && !opts.DisableOcclusion {
+		st, _ := s.m.acoustics.evaluateInternal(s.m.listener3D, pos, opts, s.m.zoneRouter, 0)
+		pb.acoustic.snap(st, pos)
 	}
 	pb.recompute(s.m.effectiveListener3DFor(s.m.listener3D, s.pcm != nil))
 	_, ok := s.playInternal(v, pb.spatial.Distance, pb, nil, playOpts)
@@ -785,12 +802,64 @@ func (p *Playback3D) Pan() float32 {
 	return p.spatial.Pan
 }
 
-// CutoffHz returns the latest computed distance low-pass cutoff in hertz (0 when bypassed).
+// CutoffHz returns the latest computed low-pass cutoff in hertz (combining distance rolloff and
+// acoustic occlusion/portal filtering; 0 when bypassed).
 func (p *Playback3D) CutoffHz() float32 {
 	if p == nil {
 		return 0
 	}
 	return p.cutoffHz
+}
+
+// ApparentPosition returns the playback's current apparent 3D world position (shifted toward an
+// open AcousticPortal when routing around a wall, or equal to Position when direct).
+func (p *Playback3D) ApparentPosition() Vec3 {
+	if p == nil {
+		return Vec3{}
+	}
+	if p.acoustic.initialized {
+		return p.acoustic.cur.ApparentPosition
+	}
+	return p.pos
+}
+
+// AcousticState returns the playback's latest smoothed 3D acoustic propagation state.
+func (p *Playback3D) AcousticState() AcousticState {
+	if p == nil {
+		return AcousticState{DirectGain: 1, WetSendGain: 1}
+	}
+	if !p.acoustic.initialized {
+		return AcousticState{
+			DirectGain:       1,
+			WetSendGain:      1,
+			ApparentPosition: p.pos,
+		}
+	}
+	return p.acoustic.cur
+}
+
+// Occlusion returns the playback's current smoothed room-to-room occlusion factor in [0, 1].
+func (p *Playback3D) Occlusion() float32 {
+	if p == nil || !p.acoustic.initialized {
+		return 0
+	}
+	return p.acoustic.cur.Occlusion
+}
+
+// Obstruction returns the playback's current smoothed same-room direct-path obstruction factor in [0, 1].
+func (p *Playback3D) Obstruction() float32 {
+	if p == nil || !p.acoustic.initialized {
+		return 0
+	}
+	return p.acoustic.cur.Obstruction
+}
+
+// WetSendGain returns the playback's current smoothed auxiliary wet/reverb send multiplier in [0, 1].
+func (p *Playback3D) WetSendGain() float32 {
+	if p == nil || !p.acoustic.initialized {
+		return 1
+	}
+	return p.acoustic.cur.WetSendGain
 }
 
 // Rate returns the playback's effective playback rate including any active Doppler pitch shift.
@@ -836,19 +905,72 @@ func (p *Playback3D) Playing() bool { return !p.Ended() }
 
 func (p *Playback3D) recompute(l Listener3D) {
 	p.lastSpatialMode = l.SpatialMode
-	p.spatial = l.Spatialize(p.pos, p.opts)
-	near, far, _, _, attenOn := l.effectiveAttenuation(p.opts)
-	if attenOn {
-		p.cutoffHz = DistanceCutoffHz(p.spatial.Distance, float32(near), float32(far), p.opts.FarCutoffHz)
-	} else {
-		p.cutoffHz = 0
+	p.baseSpatial = l.Spatialize(p.pos, p.opts)
+	evalPos := p.pos
+	directGain := float32(1)
+	var acousticCutoff float32
+	if p.acoustic.initialized && !p.opts.DisableOcclusion {
+		evalPos = p.acoustic.cur.ApparentPosition
+		directGain = min(max(p.acoustic.cur.DirectGain, 0), 1)
+		acousticCutoff = p.acoustic.cur.CutoffHz
 	}
+	if evalPos != p.pos {
+		p.spatial = l.Spatialize(evalPos, p.opts)
+	} else {
+		p.spatial = p.baseSpatial
+	}
+	p.spatial.Gain = min(max(p.spatial.Gain*directGain, 0), 1)
+
+	near, far, _, _, attenOn := l.effectiveAttenuation(p.opts)
+	var distCutoff float32
+	if attenOn {
+		distCutoff = DistanceCutoffHz(p.spatial.Distance, float32(near), float32(far), p.opts.FarCutoffHz)
+	}
+	p.cutoffHz = minPositiveCutoff(distCutoff, acousticCutoff)
 	if p.opts.Doppler {
 		scale := effectiveDopplerScale(l.DopplerScale, p.opts.DopplerScale)
 		p.dopplerRate = DopplerFactor3D(l.Position, l.Velocity, p.pos, p.vel, l.SpeedOfSound, scale)
 	} else {
 		p.dopplerRate = 1
 	}
+}
+
+// syncWetSend pushes extra pre-occlusion reverb send onto a real-time software voice when
+// obstruction attenuates direct gain while preserving wet reverb send.
+func (p *Playback3D) syncWetSend(m *Mixer) {
+	if p == nil || p.playback == nil || p.effect == nil || m == nil || m.rt == nil {
+		return
+	}
+	if !p.acoustic.initialized || p.opts.DisableOcclusion {
+		p.playback.SetWetSend(-1, 0)
+		return
+	}
+	direct := min(max(p.acoustic.cur.DirectGain, 0), 1)
+	wet := min(max(p.acoustic.cur.WetSendGain, 0), 1)
+	delta := wet - direct
+	if !(delta > 1e-4) {
+		p.playback.SetWetSend(-1, 0)
+		return
+	}
+	sendBus, sendAmt := m.primaryReverbSend(p.effect.Group)
+	if sendBus == "" || !(sendAmt > 0) {
+		p.playback.SetWetSend(-1, 0)
+		return
+	}
+	g := m.gain(p.effect.Group)
+	baseVol := p.baseVolume
+	if p.fading != nil {
+		baseVol *= p.fading.duckLevel * p.fading.stealLevel
+	} else if p.entry != nil {
+		baseVol *= p.entry.duckLevel
+	}
+	extra := baseVol * p.baseSpatial.Gain * g * delta * sendAmt
+	if !(extra > 0) {
+		p.playback.SetWetSend(-1, 0)
+		return
+	}
+	busID := m.rt.ensureBus(sendBus)
+	p.playback.SetWetSend(busID, extra)
 }
 
 func (p *Playback3D) effectiveRate() float32 {
@@ -889,6 +1011,7 @@ func (p *Playback3D) refresh() {
 	p.playback.SetSpatialMode(p.effect.m.requestedSpatialMode(p.effect.m.listener3D.SpatialMode))
 	p.playback.SetDirection(p.spatial.AzimuthDeg, p.spatial.ElevationDeg)
 	p.playback.SetCutoffHz(p.cutoffHz)
+	p.syncWetSend(p.effect.m)
 	if p.opts.Doppler {
 		p.playback.SetRate(p.effectiveRate())
 	}

@@ -369,6 +369,7 @@ func cloneSound(s *Sound) *Sound {
 	if s.Spatial != nil {
 		sp := *s.Spatial
 		sp.Cone = clonePtr(s.Spatial.Cone)
+		sp.Occlusion = clonePtr(s.Spatial.Occlusion)
 		out.Spatial = &sp
 	}
 	out.Caption = clonePtr(s.Caption)
