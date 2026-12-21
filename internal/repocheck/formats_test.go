@@ -37,6 +37,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/progression"
 	"github.com/nsgo-dev/nsgo-game/pkg/quest"
 	"github.com/nsgo-dev/nsgo-game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/sessionstats"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/devstate"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
 	"github.com/nsgo-dev/nsgo-game/pkg/worldmap"
@@ -138,6 +139,7 @@ var codeFormats = map[string]codeFormat{
 	"online/leaderboard/selfhost#records": {decl: "FileStore.Load", lang: "json", read: readLeaderboardRecords},
 	"online/netplay":                      {decl: "ReadCapture", lang: "json", read: readNetplayCapture},
 	"online/audit":                        {decl: "Open", lang: "json", read: readAuditLog},
+	"sessionstats":                        {decl: "ReadEvents", lang: "json", read: readSessionEvents},
 	"l10n#catalog":                        {decl: "Catalog.LoadJSON", lang: "json", read: readStringTable},
 	"anim3d":                              {decl: "LoadEventsSidecar", lang: "json", read: readClipEvents},
 	"assets/remote":                       {decl: "ParsePackManifest", lang: "json", read: readPackManifest},
@@ -365,6 +367,7 @@ var formatVersions = map[string]string{
 	"sceneformat.SkeletalComponentVersion":          "sceneformat",
 	"sceneformat.TilingSpriteComponentVersion":      "sceneformat",
 	"sceneformat.VCamComponentVersion":              "sceneformat",
+	"sessionstats.EventLogVersion":                  "sessionstats",
 	"skeletal.FormatVersion":                        "skeletal",
 	"statedump.FormatVersion":                       "statedump",
 	"stats.CurrentVersion":                          "stats",
@@ -656,6 +659,14 @@ func readNetplayCapture(_ *testing.T, data []byte) error {
 	recs, err := netplay.ReadCapture(bytes.NewReader(data))
 	if err == nil && len(recs) == 0 {
 		err = errors.New("ReadCapture read no record")
+	}
+	return err
+}
+
+func readSessionEvents(_ *testing.T, data []byte) error {
+	events, err := sessionstats.ReadEvents(bytes.NewReader(data))
+	if err == nil && len(events) == 0 {
+		err = errors.New("ReadEvents read no event")
 	}
 	return err
 }
