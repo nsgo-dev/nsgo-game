@@ -639,6 +639,376 @@ func TestP2PWrongSessionTokenRejectedWithoutFallback(t *testing.T) {
 	}
 }
 
+// filterPacketConn wraps a net.PacketConn to drop packets matching dropSend or dropRecv for deterministic nomination, one-way-link, and early-AEAD tests.
+type filterPacketConn struct {
+	stdnet.PacketConn
+	dropSend func(b []byte) bool
+	dropRecv func(b []byte) bool
+}
+
+func (f *filterPacketConn) WriteTo(b []byte, addr stdnet.Addr) (int, error) {
+	if f.dropSend != nil && f.dropSend(b) {
+		return len(b), nil
+	}
+	return f.PacketConn.WriteTo(b, addr)
+}
+
+func (f *filterPacketConn) ReadFrom(b []byte) (int, stdnet.Addr, error) {
+	for {
+		n, addr, err := f.PacketConn.ReadFrom(b)
+		if err != nil {
+			return 0, nil, err
+		}
+		if f.dropRecv != nil && f.dropRecv(b[:n]) {
+			continue
+		}
+		return n, addr, nil
+	}
+}
+
+func TestP2PMultiCandidateNominationMatchesSamePair(t *testing.T) {
+	// Bind real loopback UDP sockets with BOTH host candidates AND a STUN reflexive candidate (>= 2 reachable addresses per peer) to prove deterministic controlling-peer nomination converges on the exact same (A, B) pair.
+	stunAddr, _ := startMockSTUNServer(t, "udp4", "127.0.0.1:0", 0, false)
+	connA, err := stdnet.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenPacket A: %v", err)
+	}
+	connB, err := stdnet.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		_ = connA.Close()
+		t.Fatalf("ListenPacket B: %v", err)
+	}
+
+	// Add a second distinct reachable UDP forwarder address for Peer B so B has >= 2 distinct reachable candidates!
+	extraB, err := stdnet.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		_ = connA.Close()
+		_ = connB.Close()
+		t.Fatalf("ListenPacket extraB: %v", err)
+	}
+	defer func() { _ = extraB.Close() }()
+	go func() {
+		buf := make([]byte, 65535)
+		for {
+			n, _, rerr := extraB.ReadFrom(buf)
+			if rerr != nil {
+				return
+			}
+			_, _ = extraB.WriteTo(buf[:n], connB.LocalAddr())
+		}
+	}()
+
+	sigA, sigB := netplay.NewMemorySignalerPair()
+	defer func() { _ = sigA.Close(); _ = sigB.Close() }()
+
+	// Inject the extra candidate for B onto sigB so A sees >= 2 distinct reachable addresses for B.
+	_ = sigB.SendSignal(context.Background(), netplay.SignalMessage{
+		Session: "multi-cand",
+		From:    20,
+		To:      10,
+		Kind:    netplay.SignalCandidate,
+		Candidate: &netplay.ICECandidate{
+			Addr: extraB.LocalAddr().String(),
+			Type: netplay.CandidateHost,
+		},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var txA, txB *netplay.P2PTransport
+	var errA, errB error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		txA, errA = netplay.DialP2P(ctx, netplay.P2PConfig{
+			LocalID:       10,
+			RemoteID:      20,
+			Session:       "multi-cand",
+			Conn:          connA,
+			STUN:          netplay.STUNConfig{Servers: []string{stunAddr}, RetransmitInterval: 15 * time.Millisecond},
+			Signaler:      sigA,
+			PunchTimeout:  2 * time.Second,
+			ProbeInterval: 15 * time.Millisecond,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		txB, errB = netplay.DialP2P(ctx, netplay.P2PConfig{
+			LocalID:       20,
+			RemoteID:      10,
+			Session:       "multi-cand",
+			Conn:          connB,
+			STUN:          netplay.STUNConfig{Servers: []string{stunAddr}, RetransmitInterval: 15 * time.Millisecond},
+			Signaler:      sigB,
+			PunchTimeout:  2 * time.Second,
+			ProbeInterval: 15 * time.Millisecond,
+		})
+	}()
+	wg.Wait()
+
+	if errA != nil || errB != nil {
+		t.Fatalf("multi-candidate DialP2P failed: A=%v B=%v", errA, errB)
+	}
+	if txA.Path() != netplay.PathDirect || txB.Path() != netplay.PathDirect {
+		t.Fatalf("paths = (%v, %v), want direct/direct", txA.Path(), txB.Path())
+	}
+	runP2PTransportConformance(t, txA, txB)
+}
+
+func TestP2POneWayLinkNoSplitBrain(t *testing.T) {
+	// Test both one-way directions: A->B only and B->A only. Neither peer may declare PathDirect; both must fall back to PathRelay.
+	for _, blockDir := range []string{"block_B_to_A", "block_A_to_B"} {
+		t.Run(blockDir, func(t *testing.T) {
+			rawA, err := stdnet.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen A: %v", err)
+			}
+			rawB, err := stdnet.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				_ = rawA.Close()
+				t.Fatalf("listen B: %v", err)
+			}
+			var connA, connB stdnet.PacketConn = rawA, rawB
+			dropAll := func([]byte) bool { return true }
+			if blockDir == "block_B_to_A" {
+				connB = &filterPacketConn{PacketConn: rawB, dropSend: dropAll}
+			} else {
+				connA = &filterPacketConn{PacketConn: rawA, dropSend: dropAll}
+			}
+
+			hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{Seed: 3})
+			fbA := hub.AddPeer(1)
+			fbB := hub.AddPeer(2)
+
+			sigA, sigB := netplay.NewMemorySignalerPair()
+			defer func() { _ = sigA.Close(); _ = sigB.Close() }()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+
+			var txA, txB *netplay.P2PTransport
+			var errA, errB error
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				txA, errA = netplay.DialP2P(ctx, netplay.P2PConfig{
+					LocalID:       1,
+					RemoteID:      2,
+					Conn:          connA,
+					Signaler:      sigA,
+					PunchTimeout:  180 * time.Millisecond,
+					ProbeInterval: 20 * time.Millisecond,
+					RelayFallback: func(context.Context) (netplay.Transport, error) { return fbA, nil },
+				})
+			}()
+			go func() {
+				defer wg.Done()
+				txB, errB = netplay.DialP2P(ctx, netplay.P2PConfig{
+					LocalID:       2,
+					RemoteID:      1,
+					Conn:          connB,
+					Signaler:      sigB,
+					PunchTimeout:  180 * time.Millisecond,
+					ProbeInterval: 20 * time.Millisecond,
+					RelayFallback: func(context.Context) (netplay.Transport, error) { return fbB, nil },
+				})
+			}()
+			wg.Wait()
+
+			if errA != nil || errB != nil {
+				t.Fatalf("DialP2P errs: A=%v B=%v", errA, errB)
+			}
+			defer func() { _ = txA.Close(); _ = txB.Close() }()
+			if txA.Path() != netplay.PathRelay || txB.Path() != netplay.PathRelay {
+				t.Fatalf("split-brain on %s: paths=(%v, %v), want (relay, relay)", blockDir, txA.Path(), txB.Path())
+			}
+		})
+	}
+}
+
+func TestP2PEarlyAEADPacketAcceptedDuringNomination(t *testing.T) {
+	// Drop all p2pProbeNominateAck (0xD3) packets from B->A so controlling peer A is still inside runUDPHolePunch when controlled peer B enters PathDirect and sends its first reliable game packet. A must authenticate that early AEAD packet, finish nomination, and deliver it without loss!
+	rawA, err := stdnet.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen A: %v", err)
+	}
+	rawB, err := stdnet.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		_ = rawA.Close()
+		t.Fatalf("listen B: %v", err)
+	}
+	connB := &filterPacketConn{
+		PacketConn: rawB,
+		dropSend: func(b []byte) bool {
+			return len(b) > 0 && b[0] == 0xD3 // drop p2pProbeNominateAck
+		},
+	}
+
+	sigA, sigB := netplay.NewMemorySignalerPair()
+	defer func() { _ = sigA.Close(); _ = sigB.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	var txA, txB *netplay.P2PTransport
+	var errA, errB error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		txA, errA = netplay.DialP2P(ctx, netplay.P2PConfig{
+			LocalID:       1,
+			RemoteID:      2,
+			Conn:          rawA,
+			Signaler:      sigA,
+			PunchTimeout:  2 * time.Second,
+			ProbeInterval: 20 * time.Millisecond,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		txB, errB = netplay.DialP2P(ctx, netplay.P2PConfig{
+			LocalID:       2,
+			RemoteID:      1,
+			Conn:          connB,
+			Signaler:      sigB,
+			PunchTimeout:  2 * time.Second,
+			ProbeInterval: 20 * time.Millisecond,
+		})
+		if errB == nil {
+			// Immediately transmit an AEAD reliable packet while A is waiting for nominateAck.
+			_ = txB.Send(1, netplay.ChannelReliableOrdered, []byte("early-aead-game-packet"))
+		}
+	}()
+	wg.Wait()
+
+	if errA != nil || errB != nil {
+		t.Fatalf("DialP2P failed: A=%v B=%v", errA, errB)
+	}
+	defer func() { _ = txA.Close(); _ = txB.Close() }()
+
+	pkt := waitRecvPacket(t, txA, 2*time.Second)
+	if pkt.From != 2 || pkt.Channel != netplay.ChannelReliableOrdered || string(pkt.Payload) != "early-aead-game-packet" {
+		t.Fatalf("early AEAD pkt = %+v, want early-aead-game-packet", pkt)
+	}
+}
+
+func TestP2PConnClosedOnValidationErrorAndIdleTimeoutAndRelayState(t *testing.T) {
+	// 1. Caller-provided Conn must be closed on config validation error.
+	c, err := stdnet.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	if _, err := netplay.DialP2P(context.Background(), netplay.P2PConfig{
+		LocalID:  1,
+		RemoteID: 1, // invalid: LocalID == RemoteID
+		Conn:     c,
+	}); err == nil {
+		t.Fatal("expected validation error for LocalID == RemoteID")
+	}
+	if _, _, rerr := c.ReadFrom(make([]byte, 16)); !errors.Is(rerr, stdnet.ErrClosed) {
+		t.Fatalf("Conn was not closed on validation error: ReadFrom err = %v", rerr)
+	}
+
+	// 2. IdleTimeout must disconnect direct P2PTransport and close its socket so readLoop exits cleanly.
+	baseG := runtime.NumGoroutine()
+	sigA, sigB := netplay.NewMemorySignalerPair()
+	defer func() { _ = sigA.Close(); _ = sigB.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var txA, txB *netplay.P2PTransport
+	var errA, errB error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		txA, errA = netplay.DialP2P(ctx, netplay.P2PConfig{
+			LocalID:           1,
+			RemoteID:          2,
+			Signaler:          sigA,
+			PunchTimeout:      2 * time.Second,
+			ProbeInterval:     15 * time.Millisecond,
+			KeepAliveInterval: 5 * time.Second,
+			IdleTimeout:       80 * time.Millisecond,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		txB, errB = netplay.DialP2P(ctx, netplay.P2PConfig{
+			LocalID:           2,
+			RemoteID:          1,
+			Signaler:          sigB,
+			PunchTimeout:      2 * time.Second,
+			ProbeInterval:     15 * time.Millisecond,
+			KeepAliveInterval: 5 * time.Second,
+			IdleTimeout:       5 * time.Second,
+		})
+	}()
+	wg.Wait()
+	if errA != nil || errB != nil {
+		t.Fatalf("DialP2P idle test: A=%v B=%v", errA, errB)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && txA.State() == netplay.ConnOpen {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if txA.State() != netplay.ConnDisconnected || !errors.Is(txA.Err(), netplay.ErrDisconnected) {
+		t.Fatalf("idle A state=%v err=%v, want disconnected/ErrDisconnected", txA.State(), txA.Err())
+	}
+	_ = txA.Close()
+	_ = txB.Close()
+	waitGoroutinesSettled(t, baseG)
+
+	// 3. State() and Err() delegate to RelayTransport when Path() == PathRelay.
+	relay, _ := netplay.NewRelay(netplay.RelayConfig{
+		Join: func(_ netplay.PeerID, _ []byte) (string, error) { return "r", nil },
+	})
+	wsSrv, err := netplay.ListenWebSocket("127.0.0.1:0", 1, relay.Auth(netplay.Auth{}))
+	if err != nil {
+		t.Fatalf("ListenWebSocket: %v", err)
+	}
+	relayURL := "ws://" + wsSrv.Addr().String()
+	ws, err := netplay.DialWebSocket(relayURL, []byte("tok"))
+	if err != nil {
+		_ = wsSrv.Close()
+		t.Fatalf("DialWebSocket: %v", err)
+	}
+	rt := netplay.NewRelayTransport(ws, netplay.RelayTransportConfig{})
+
+	badA, _ := stdnet.ListenPacket("udp4", "127.0.0.1:0")
+	s1, s2 := netplay.NewMemorySignalerPair()
+	_ = s2.Close()
+	p2pRelay, err := netplay.DialP2P(context.Background(), netplay.P2PConfig{
+		LocalID:       1,
+		RemoteID:      2,
+		Conn:          badA,
+		Signaler:      s1,
+		PunchTimeout:  40 * time.Millisecond,
+		RelayFallback: func(context.Context) (netplay.Transport, error) { return rt, nil },
+	})
+	_ = s1.Close()
+	if err != nil {
+		_ = rt.Close()
+		_ = wsSrv.Close()
+		t.Fatalf("DialP2P relay state test: %v", err)
+	}
+	defer func() { _ = p2pRelay.Close() }()
+	if p2pRelay.State() != netplay.ConnOpen {
+		t.Fatalf("initial relay State = %v, want ConnOpen", p2pRelay.State())
+	}
+	_ = wsSrv.Close()
+	dl := time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) && p2pRelay.State() == netplay.ConnOpen {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if p2pRelay.State() != netplay.ConnDisconnected || p2pRelay.Err() == nil {
+		t.Fatalf("after relay server close: State=%v Err=%v, want ConnDisconnected + non-nil error", p2pRelay.State(), p2pRelay.Err())
+	}
+}
+
 func waitGoroutinesSettled(t *testing.T, baseline int) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)

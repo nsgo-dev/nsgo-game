@@ -18,6 +18,8 @@ const (
 	maxPendingRemoteICE         = 256
 	maxWebRTCPendingFrames      = 256
 	maxWebRTCMessageSize        = 256 << 10
+	maxWebRTCReliableBuffered   = 4 << 20
+	maxWebRTCUnreliableBuffered = 256 << 10
 )
 
 // ErrWebRTCUnavailable is returned by DialWebRTC on targets or browsers that do not expose the WebRTC RTCPeerConnection API (when RelayFallback is nil).
@@ -145,12 +147,14 @@ type WebRTCTransport struct {
 	signaler       Signaler
 	connectTimeout time.Duration
 	pingInterval   time.Duration
-	relayFallback  func(ctx context.Context) (Transport, error)
-	parentCtx      context.Context
+	closeCtx       context.Context
+	closeCancel    context.CancelFunc
 
 	mu               sync.Mutex
 	backend          rtcBackend
 	relay            Transport
+	relayFallback    func(ctx context.Context) (Transport, error)
+	fallingBack      bool
 	path             P2PPath
 	state            ConnState
 	err              error
@@ -165,7 +169,7 @@ type WebRTCTransport struct {
 	inbox            packetQueue
 	metrics          *wsLinkMetrics
 	pingSeq          uint32
-	cancel           context.CancelFunc
+	sigCancel        context.CancelFunc
 	stop             chan struct{}
 	wg               sync.WaitGroup
 }
@@ -204,7 +208,8 @@ func startWebRTCTransport(ctx context.Context, cfg WebRTCConfig, makeBackend fun
 		pingInterval = defaultWebRTCPingInterval
 	}
 
-	runCtx, cancel := context.WithCancel(ctx)
+	closeCtx, closeCancel := context.WithCancel(ctx)
+	sigCtx, sigCancel := context.WithCancel(closeCtx)
 	t := &WebRTCTransport{
 		localID:        cfg.LocalID,
 		remoteID:       cfg.RemoteID,
@@ -213,20 +218,21 @@ func startWebRTCTransport(ctx context.Context, cfg WebRTCConfig, makeBackend fun
 		signaler:       cfg.Signaler,
 		connectTimeout: connectTimeout,
 		pingInterval:   pingInterval,
+		closeCtx:       closeCtx,
+		closeCancel:    closeCancel,
 		relayFallback:  cfg.RelayFallback,
-		parentCtx:      ctx,
 		path:           PathUnknown,
 		state:          ConnConnecting,
 		channels:       cfg.Channels,
 		metrics:        &wsLinkMetrics{},
-		cancel:         cancel,
+		sigCancel:      sigCancel,
 		stop:           make(chan struct{}),
 	}
 	t.inbox.setLimits(cfg.Inbox)
 
 	cb := rtcCallbacks{
 		OnLocalCandidate: func(cand *ICECandidate) {
-			t.handleLocalCandidate(runCtx, cand)
+			t.handleLocalCandidate(sigCtx, cand)
 		},
 		OnICEStateChange: func(state string) {
 			t.handleICEStateChange(state)
@@ -248,9 +254,13 @@ func startWebRTCTransport(ctx context.Context, cfg WebRTCConfig, makeBackend fun
 		},
 	}
 
+	// Hold t.mu across backend construction and assignment so any async callback spawned during setup cannot observe t.backend == nil.
+	t.mu.Lock()
 	backend, err := makeBackend(t.offerer, cb)
 	if err != nil {
-		cancel()
+		t.mu.Unlock()
+		sigCancel()
+		closeCancel()
 		if cfg.RelayFallback != nil {
 			relay, rerr := cfg.RelayFallback(ctx)
 			if rerr != nil {
@@ -263,19 +273,28 @@ func startWebRTCTransport(ctx context.Context, cfg WebRTCConfig, makeBackend fun
 		}
 		return nil, err
 	}
-
-	t.mu.Lock()
 	t.backend = backend
+	stop := t.stop
+	t.spawnTrackedLocked(func() { t.runSignaling(sigCtx) })
+	t.spawnTrackedLocked(func() { t.watchConnectTimeout(sigCtx, stop) })
 	t.mu.Unlock()
-
-	t.wg.Add(2)
-	go t.runSignaling(runCtx)
-	go t.watchConnectTimeout(runCtx, t.stop)
 	return t, nil
 }
 
+// spawnTrackedLocked launches fn tracked by t.wg if the transport has not been closed yet.
+// Caller must hold t.mu. Calling wg.Add under t.mu guarantees Close() (which sets state=ConnClosed under t.mu before wg.Wait) never races with wg.Add.
+func (t *WebRTCTransport) spawnTrackedLocked(fn func()) {
+	if t.state == ConnClosed {
+		return
+	}
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		fn()
+	}()
+}
+
 func (t *WebRTCTransport) watchConnectTimeout(ctx context.Context, stop <-chan struct{}) {
-	defer t.wg.Done()
 	timer := time.NewTimer(t.connectTimeout)
 	defer timer.Stop()
 	select {
@@ -285,7 +304,7 @@ func (t *WebRTCTransport) watchConnectTimeout(ctx context.Context, stop <-chan s
 		return
 	case <-timer.C:
 		t.mu.Lock()
-		stillConnecting := t.state == ConnConnecting
+		stillConnecting := t.state == ConnConnecting && !t.fallingBack
 		t.mu.Unlock()
 		if stillConnecting {
 			t.failOrFallback(errors.New("net: WebRTC connection timed out"))
@@ -294,8 +313,6 @@ func (t *WebRTCTransport) watchConnectTimeout(ctx context.Context, stop <-chan s
 }
 
 func (t *WebRTCTransport) runSignaling(ctx context.Context) {
-	defer t.wg.Done()
-
 	if t.offerer {
 		t.mu.Lock()
 		backend := t.backend
@@ -329,14 +346,14 @@ func (t *WebRTCTransport) runSignaling(ctx context.Context) {
 		msg, err := t.signaler.RecvSignal(ctx)
 		if err != nil {
 			t.mu.Lock()
-			stillConnecting := t.state == ConnConnecting
+			stillConnecting := t.state == ConnConnecting && !t.fallingBack
 			t.mu.Unlock()
 			if stillConnecting && !errors.Is(err, context.Canceled) {
 				t.failOrFallback(fmt.Errorf("net: receive WebRTC signal: %w", err))
 			}
 			return
 		}
-		if t.session != "" && msg.Session != "" && msg.Session != t.session {
+		if t.session != "" && msg.Session != t.session {
 			continue
 		}
 		if msg.From != 0 && msg.From != t.remoteID {
@@ -414,13 +431,27 @@ func (t *WebRTCTransport) runSignaling(ctx context.Context) {
 				_ = backend.AddICECandidate(ctx, *msg.Candidate)
 			}
 
+		case SignalCandidatesDone:
+			t.mu.Lock()
+			backend := t.backend
+			ready := t.remoteDescSet
+			if !ready && len(t.pendingRemoteICE) < maxPendingRemoteICE {
+				t.pendingRemoteICE = append(t.pendingRemoteICE, ICECandidate{})
+			}
+			t.mu.Unlock()
+			if ready && backend != nil {
+				_ = backend.AddICECandidate(ctx, ICECandidate{})
+			}
+
 		case SignalBye:
 			t.mu.Lock()
 			curState := t.state
+			fallingBack := t.fallingBack
+			path := t.path
 			t.mu.Unlock()
-			if curState == ConnConnecting {
+			if curState == ConnConnecting && !fallingBack {
 				t.failOrFallback(ErrDisconnected)
-			} else if curState == ConnOpen && t.Path() == PathDirect {
+			} else if curState == ConnOpen && path == PathDirect {
 				t.markDisconnected(ErrDisconnected)
 			}
 			return
@@ -440,12 +471,6 @@ func (t *WebRTCTransport) flushPendingRemoteICE(ctx context.Context, backend rtc
 }
 
 func (t *WebRTCTransport) handleLocalCandidate(ctx context.Context, cand *ICECandidate) {
-	t.mu.Lock()
-	active := t.state == ConnConnecting || (t.state == ConnOpen && t.path == PathDirect)
-	t.mu.Unlock()
-	if !active {
-		return
-	}
 	var msg SignalMessage
 	if cand == nil {
 		msg = SignalMessage{
@@ -466,40 +491,42 @@ func (t *WebRTCTransport) handleLocalCandidate(ctx context.Context, cand *ICECan
 			Candidate: &cp,
 		}
 	}
-	// Dispatch asynchronously so JS RTCPeerConnection onicecandidate callbacks never block the browser event loop.
-	go func() {
-		_ = t.signaler.SendSignal(ctx, msg)
-	}()
+	t.mu.Lock()
+	active := !t.fallingBack && (t.state == ConnConnecting || (t.state == ConnOpen && t.path == PathDirect))
+	if active {
+		// Dispatch asynchronously tracked by t.wg so JS onicecandidate never blocks the event loop or leaks past Close.
+		t.spawnTrackedLocked(func() {
+			_ = t.signaler.SendSignal(ctx, msg)
+		})
+	}
+	t.mu.Unlock()
 }
 
 func (t *WebRTCTransport) handleICEStateChange(iceState string) {
 	switch iceState {
-	case "failed":
-		t.mu.Lock()
-		cur := t.state
-		path := t.path
-		t.mu.Unlock()
-		if cur == ConnConnecting {
-			go t.failOrFallback(errors.New("net: WebRTC ICE connection failed"))
-		} else if cur == ConnOpen && path == PathDirect {
-			t.markDisconnected(ErrDisconnected)
+	case "failed", "closed":
+		cause := ErrDisconnected
+		if iceState == "failed" {
+			cause = errors.New("net: WebRTC ICE connection failed")
 		}
-	case "closed":
 		t.mu.Lock()
-		cur := t.state
-		path := t.path
-		t.mu.Unlock()
-		if cur == ConnConnecting {
-			go t.failOrFallback(ErrDisconnected)
-		} else if cur == ConnOpen && path == PathDirect {
-			t.markDisconnected(ErrDisconnected)
+		if t.fallingBack || t.state == ConnClosed {
+			t.mu.Unlock()
+			return
 		}
+		if t.state == ConnConnecting {
+			t.spawnTrackedLocked(func() { t.failOrFallback(cause) })
+		} else if t.state == ConnOpen && t.path == PathDirect {
+			// Dispatch asynchronously so backend.Close() never calls js.Func.Release() synchronously on a JS callback stack.
+			t.spawnTrackedLocked(func() { t.markDisconnected(cause) })
+		}
+		t.mu.Unlock()
 	}
 }
 
 func (t *WebRTCTransport) handleChannelOpen(reliable bool) {
 	t.mu.Lock()
-	if t.state != ConnConnecting {
+	if t.state != ConnConnecting || t.fallingBack || t.backend == nil {
 		t.mu.Unlock()
 		return
 	}
@@ -520,8 +547,7 @@ func (t *WebRTCTransport) handleChannelOpen(reliable bool) {
 	backend := t.backend
 	metrics := t.metrics
 	stop := t.stop
-	t.wg.Add(1)
-	go t.pingLoop(backend, metrics, stop)
+	t.spawnTrackedLocked(func() { t.pingLoop(backend, metrics, stop) })
 	t.mu.Unlock()
 
 	for _, pf := range queued {
@@ -543,14 +569,14 @@ func (t *WebRTCTransport) handleChannelMessage(reliable bool, data []byte) {
 			t.mu.Lock()
 			backend := t.backend
 			metrics := t.metrics
-			open := t.state == ConnOpen && t.path == PathDirect
+			open := !t.fallingBack && t.state == ConnOpen && t.path == PathDirect && backend != nil
 			t.mu.Unlock()
 			if !open {
 				return
 			}
 			if ch == wsAppPongChannel && metrics != nil {
 				metrics.handlePong(data[wireHeaderSize:], time.Now())
-			} else if ch == wsAppPingChannel && backend != nil {
+			} else if ch == wsAppPingChannel {
 				_ = backend.SendReliable(encodeAppPingFrame(wsAppPongChannel, seq, tok))
 			}
 			return
@@ -568,7 +594,7 @@ func (t *WebRTCTransport) handleChannelMessage(reliable bool, data []byte) {
 	}
 	cp := slices.Clone(payload)
 	t.mu.Lock()
-	accepting := (t.state == ConnOpen && t.path == PathDirect) || (t.state == ConnConnecting && t.relay == nil)
+	accepting := !t.fallingBack && ((t.state == ConnOpen && t.path == PathDirect) || (t.state == ConnConnecting && t.relay == nil && t.backend != nil))
 	if accepting && t.channels.allowsChannel(ch) {
 		if !reliable && t.metrics != nil {
 			t.metrics.recordDatagramSeq(ch, seq)
@@ -593,18 +619,20 @@ func (t *WebRTCTransport) handleChannelMessage(reliable bool, data []byte) {
 
 func (t *WebRTCTransport) handleChannelClosed(reliable bool, cause error) {
 	t.mu.Lock()
-	cur := t.state
-	path := t.path
-	t.mu.Unlock()
-	if cur == ConnConnecting {
-		go t.failOrFallback(cause)
-	} else if cur == ConnOpen && path == PathDirect {
-		t.markDisconnected(cause)
+	if t.fallingBack || t.state == ConnClosed {
+		t.mu.Unlock()
+		return
 	}
+	if t.state == ConnConnecting {
+		t.spawnTrackedLocked(func() { t.failOrFallback(cause) })
+	} else if t.state == ConnOpen && t.path == PathDirect {
+		// Dispatch asynchronously so backend.Close() never calls js.Func.Release() synchronously on a JS callback stack.
+		t.spawnTrackedLocked(func() { t.markDisconnected(cause) })
+	}
+	t.mu.Unlock()
 }
 
 func (t *WebRTCTransport) pingLoop(backend rtcBackend, metrics *wsLinkMetrics, stop <-chan struct{}) {
-	defer t.wg.Done()
 	ticker := time.NewTicker(t.pingInterval)
 	defer ticker.Stop()
 	for {
@@ -628,39 +656,39 @@ func (t *WebRTCTransport) pingLoop(backend rtcBackend, metrics *wsLinkMetrics, s
 
 func (t *WebRTCTransport) failOrFallback(cause error) {
 	t.mu.Lock()
-	if t.state != ConnConnecting {
+	if t.state != ConnConnecting || t.fallingBack {
 		t.mu.Unlock()
 		return
 	}
+	t.fallingBack = true
 	fallback := t.relayFallback
+	t.relayFallback = nil
 	backend := t.backend
 	t.backend = nil
-	cancel := t.cancel
+	sigCancel := t.sigCancel
 	if fallback == nil {
 		t.state = ConnDisconnected
 		t.err = cause
 		t.pending = nil
 		t.mu.Unlock()
-		if cancel != nil {
-			cancel()
+		if sigCancel != nil {
+			sigCancel()
 		}
 		if backend != nil {
 			_ = backend.Close()
 		}
 		return
 	}
-	// Mark relayFallback nil so concurrent failure callbacks cannot trigger a second fallback attempt.
-	t.relayFallback = nil
 	t.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
+	if sigCancel != nil {
+		sigCancel()
 	}
 	if backend != nil {
 		_ = backend.Close()
 	}
 
-	relayTx, err := fallback(t.parentCtx)
+	relayTx, err := fallback(t.closeCtx)
 	if err != nil || relayTx == nil {
 		if err == nil {
 			err = errors.New("net: relay fallback returned nil Transport")
@@ -699,7 +727,7 @@ func (t *WebRTCTransport) failOrFallback(cause error) {
 
 func (t *WebRTCTransport) markDisconnected(cause error) {
 	t.mu.Lock()
-	if t.state == ConnClosed || t.state == ConnDisconnected {
+	if t.fallingBack || t.state == ConnClosed || t.state == ConnDisconnected {
 		t.mu.Unlock()
 		return
 	}
@@ -710,13 +738,13 @@ func (t *WebRTCTransport) markDisconnected(cause error) {
 	t.err = cause
 	backend := t.backend
 	t.backend = nil
-	cancel := t.cancel
+	sigCancel := t.sigCancel
 	stop := t.stop
 	t.stop = nil
 	t.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
+	if sigCancel != nil {
+		sigCancel()
 	}
 	if stop != nil {
 		close(stop)
@@ -733,18 +761,39 @@ func (t *WebRTCTransport) Path() P2PPath {
 	return t.path
 }
 
-// State returns the transport's connection state.
+// State returns the transport's connection state (delegating to RelayFallback when Path() == PathRelay).
 func (t *WebRTCTransport) State() ConnState {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.state
+	st := t.state
+	relay := t.relay
+	t.mu.Unlock()
+	if st == ConnClosed {
+		return ConnClosed
+	}
+	if relay != nil {
+		if sr, ok := relay.(interface{ State() ConnState }); ok {
+			return sr.State()
+		}
+	}
+	return st
 }
 
-// Err returns why the transport disconnected or failed, or nil while connecting, open, or closed.
+// Err returns why the transport disconnected or failed (delegating to RelayFallback when Path() == PathRelay), or nil while connecting, open, or closed.
 func (t *WebRTCTransport) Err() error {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.err
+	st := t.state
+	err := t.err
+	relay := t.relay
+	t.mu.Unlock()
+	if st == ConnClosed {
+		return nil
+	}
+	if relay != nil {
+		if er, ok := relay.(interface{ Err() error }); ok {
+			return er.Err()
+		}
+	}
+	return err
 }
 
 // LocalID returns this peer's ID (delegated to RelayFallback when Path() == PathRelay).
@@ -782,7 +831,7 @@ func (t *WebRTCTransport) SetChannelConfig(cfg ChannelConfig) {
 	t.channels = cfg
 }
 
-// Send transmits payload to to (or PeerBroadcast) on ch. Frames sent while ConnConnecting are buffered (up to 256 frames) and flushed once the data channels open or RelayFallback connects.
+// Send transmits payload to to (or PeerBroadcast) on ch. Frames sent while ConnConnecting are buffered (up to 256 frames; reliable sends past the cap return ErrReliableBacklog) and flushed once the data channels open or RelayFallback connects.
 func (t *WebRTCTransport) Send(to PeerID, ch Channel, payload []byte) error {
 	t.mu.Lock()
 	if t.relay != nil {
@@ -814,23 +863,33 @@ func (t *WebRTCTransport) Send(to PeerID, ch Channel, payload []byte) error {
 		t.mu.Unlock()
 		return ErrUnknownPeer
 	}
+	if t.state == ConnConnecting {
+		if len(t.pending) >= maxWebRTCPendingFrames {
+			t.mu.Unlock()
+			if ch.isReliable() {
+				return ErrReliableBacklog
+			}
+			return nil
+		}
+		if t.seq == nil {
+			t.seq = make(map[Channel]uint32)
+		}
+		t.seq[ch]++
+		frame := encodeWireFrame(ch, t.seq[ch], payload)
+		t.pending = append(t.pending, rtcPendingFrame{
+			to:      to,
+			ch:      ch,
+			payload: slices.Clone(payload),
+			frame:   frame,
+		})
+		t.mu.Unlock()
+		return nil
+	}
 	if t.seq == nil {
 		t.seq = make(map[Channel]uint32)
 	}
 	t.seq[ch]++
 	frame := encodeWireFrame(ch, t.seq[ch], payload)
-	if t.state == ConnConnecting {
-		if len(t.pending) < maxWebRTCPendingFrames {
-			t.pending = append(t.pending, rtcPendingFrame{
-				to:      to,
-				ch:      ch,
-				payload: slices.Clone(payload),
-				frame:   frame,
-			})
-		}
-		t.mu.Unlock()
-		return nil
-	}
 	backend := t.backend
 	metrics := t.metrics
 	t.mu.Unlock()
@@ -912,7 +971,7 @@ func (t *WebRTCTransport) LinkStats(peer PeerID) (LinkStats, bool) {
 	return metrics.snapshot(), true
 }
 
-// Close closes the RTCPeerConnection, dual RTCDataChannels (releasing all browser js.Func callbacks on js/wasm), and any RelayFallback transport cleanly.
+// Close closes the RTCPeerConnection, dual RTCDataChannels (releasing all browser js.Func callbacks on js/wasm), cancels any in-flight RelayFallback dial, and waits for all background goroutines to exit cleanly.
 func (t *WebRTCTransport) Close() error {
 	t.mu.Lock()
 	if t.state == ConnClosed {
@@ -923,18 +982,23 @@ func (t *WebRTCTransport) Close() error {
 	t.err = nil
 	t.pending = nil
 	t.pendingRemoteICE = nil
+	t.relayFallback = nil
 	backend := t.backend
 	t.backend = nil
 	relay := t.relay
 	t.relay = nil
-	cancel := t.cancel
-	t.cancel = nil
+	sigCancel := t.sigCancel
+	t.sigCancel = nil
+	closeCancel := t.closeCancel
 	stop := t.stop
 	t.stop = nil
 	t.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
+	if sigCancel != nil {
+		sigCancel()
+	}
+	if closeCancel != nil {
+		closeCancel()
 	}
 	if stop != nil {
 		close(stop)

@@ -5,7 +5,9 @@ package netplay
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"syscall/js"
 )
 
@@ -59,7 +61,7 @@ func newJSRTCBackend(iceServers []ICEServer, offerer bool, cb rtcCallbacks) (bac
 				_ = backend.Close()
 			}
 			backend = nil
-			err = errors.New("net: failed to construct browser RTCPeerConnection")
+			err = fmt.Errorf("net: failed to construct browser RTCPeerConnection: %v", r)
 		}
 	}()
 
@@ -85,7 +87,7 @@ func newJSRTCBackend(iceServers []ICEServer, offerer bool, cb rtcCallbacks) (bac
 	}
 
 	pc := js.Global().Get("RTCPeerConnection").New(pcOpts)
-	b := &jsRTCBackend{
+	backend = &jsRTCBackend{
 		pc:      pc,
 		relDC:   js.Null(),
 		unrelDC: js.Null(),
@@ -93,23 +95,23 @@ func newJSRTCBackend(iceServers []ICEServer, offerer bool, cb rtcCallbacks) (bac
 	}
 
 	onICECandidate := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		b.mu.Lock()
-		closed := b.closed
-		b.mu.Unlock()
+		backend.mu.Lock()
+		closed := backend.closed
+		backend.mu.Unlock()
 		if closed || len(args) == 0 {
 			return nil
 		}
 		candVal := args[0].Get("candidate")
 		if candVal.IsNull() || candVal.IsUndefined() {
-			if b.cb.OnLocalCandidate != nil {
-				b.cb.OnLocalCandidate(nil)
+			if backend.cb.OnLocalCandidate != nil {
+				backend.cb.OnLocalCandidate(nil)
 			}
 			return nil
 		}
 		candStr := candVal.Get("candidate").String()
 		if candStr == "" {
-			if b.cb.OnLocalCandidate != nil {
-				b.cb.OnLocalCandidate(nil)
+			if backend.cb.OnLocalCandidate != nil {
+				backend.cb.OnLocalCandidate(nil)
 			}
 			return nil
 		}
@@ -123,55 +125,55 @@ func newJSRTCBackend(iceServers []ICEServer, offerer bool, cb rtcCallbacks) (bac
 			v := uint16(idx.Int())
 			ic.SDPMLineIndex = &v
 		}
-		if b.cb.OnLocalCandidate != nil {
-			b.cb.OnLocalCandidate(ic)
+		if backend.cb.OnLocalCandidate != nil {
+			backend.cb.OnLocalCandidate(ic)
 		}
 		return nil
 	})
 	pc.Set("onicecandidate", onICECandidate)
-	b.funcs = append(b.funcs, onICECandidate)
+	backend.funcs = append(backend.funcs, onICECandidate)
 
 	onICEState := js.FuncOf(func(_ js.Value, _ []js.Value) any {
-		b.mu.Lock()
-		closed := b.closed
-		b.mu.Unlock()
+		backend.mu.Lock()
+		closed := backend.closed
+		backend.mu.Unlock()
 		if closed {
 			return nil
 		}
-		if st := pc.Get("iceConnectionState"); st.Type() == js.TypeString && b.cb.OnICEStateChange != nil {
-			b.cb.OnICEStateChange(st.String())
+		if st := pc.Get("iceConnectionState"); st.Type() == js.TypeString && backend.cb.OnICEStateChange != nil {
+			backend.cb.OnICEStateChange(st.String())
 		}
 		return nil
 	})
 	pc.Set("oniceconnectionstatechange", onICEState)
-	b.funcs = append(b.funcs, onICEState)
+	backend.funcs = append(backend.funcs, onICEState)
 
 	onConnState := js.FuncOf(func(_ js.Value, _ []js.Value) any {
-		b.mu.Lock()
-		closed := b.closed
-		b.mu.Unlock()
+		backend.mu.Lock()
+		closed := backend.closed
+		backend.mu.Unlock()
 		if closed {
 			return nil
 		}
-		if st := pc.Get("connectionState"); st.Type() == js.TypeString && b.cb.OnICEStateChange != nil {
-			b.cb.OnICEStateChange(st.String())
+		if st := pc.Get("connectionState"); st.Type() == js.TypeString && backend.cb.OnICEStateChange != nil {
+			backend.cb.OnICEStateChange(st.String())
 		}
 		return nil
 	})
 	pc.Set("onconnectionstatechange", onConnState)
-	b.funcs = append(b.funcs, onConnState)
+	backend.funcs = append(backend.funcs, onConnState)
 
 	if offerer {
 		relOpts := js.Global().Get("Object").New()
 		relOpts.Set("ordered", true)
 		relDC := pc.Call("createDataChannel", rtcLabelReliable, relOpts)
-		b.attachChannelLocked(relDC, true)
+		backend.attachChannelLocked(relDC, true)
 
 		unrelOpts := js.Global().Get("Object").New()
 		unrelOpts.Set("ordered", false)
 		unrelOpts.Set("maxRetransmits", 0)
 		unrelDC := pc.Call("createDataChannel", rtcLabelUnreliable, unrelOpts)
-		b.attachChannelLocked(unrelDC, false)
+		backend.attachChannelLocked(unrelDC, false)
 	} else {
 		onDataChannel := js.FuncOf(func(_ js.Value, args []js.Value) any {
 			if len(args) == 0 {
@@ -182,26 +184,41 @@ func newJSRTCBackend(iceServers []ICEServer, offerer bool, cb rtcCallbacks) (bac
 				return nil
 			}
 			label := dc.Get("label").String()
-			b.mu.Lock()
-			if b.closed {
-				b.mu.Unlock()
+			backend.mu.Lock()
+			if backend.closed {
+				backend.mu.Unlock()
 				closeJSChannelSafe(dc)
 				return nil
 			}
 			switch label {
 			case rtcLabelReliable:
-				b.attachChannelLocked(dc, true)
+				// Ignore duplicate channels with the same label so Close() never leaves an orphaned channel referencing released js.Funcs.
+				if !backend.relDC.IsNull() && !backend.relDC.IsUndefined() {
+					backend.mu.Unlock()
+					closeJSChannelSafe(dc)
+					return nil
+				}
+				backend.attachChannelLocked(dc, true)
 			case rtcLabelUnreliable:
-				b.attachChannelLocked(dc, false)
+				if !backend.unrelDC.IsNull() && !backend.unrelDC.IsUndefined() {
+					backend.mu.Unlock()
+					closeJSChannelSafe(dc)
+					return nil
+				}
+				backend.attachChannelLocked(dc, false)
+			default:
+				backend.mu.Unlock()
+				closeJSChannelSafe(dc)
+				return nil
 			}
-			b.mu.Unlock()
+			backend.mu.Unlock()
 			return nil
 		})
 		pc.Set("ondatachannel", onDataChannel)
-		b.funcs = append(b.funcs, onDataChannel)
+		backend.funcs = append(backend.funcs, onDataChannel)
 	}
 
-	return b, nil
+	return backend, nil
 }
 
 func (b *jsRTCBackend) attachChannelLocked(dc js.Value, reliable bool) {
@@ -228,11 +245,10 @@ func (b *jsRTCBackend) attachChannelLocked(dc js.Value, reliable bool) {
 		if closed || len(args) == 0 {
 			return nil
 		}
-		data := args[0].Get("data")
-		if !data.Truthy() {
+		buf, ok := jsBinaryFrameBytes(args[0].Get("data"), maxWebRTCMessageSize)
+		if !ok {
 			return nil
 		}
-		buf := jsToBytes(data)
 		if b.cb.OnChannelMessage != nil {
 			b.cb.OnChannelMessage(reliable, buf)
 		}
@@ -269,6 +285,55 @@ func (b *jsRTCBackend) attachChannelLocked(dc js.Value, reliable bool) {
 	}
 }
 
+// jsBinaryFrameBytes validates that data is a binary ArrayBuffer or ArrayBufferView whose byte length does not exceed maxBytes before allocating Go memory, rejecting text/string frames that would otherwise misinterpret numeric strings as Uint8Array lengths.
+func jsBinaryFrameBytes(data js.Value, maxBytes int) ([]byte, bool) {
+	if !data.Truthy() || data.Type() != js.TypeObject {
+		return nil, false
+	}
+	abCtor := js.Global().Get("ArrayBuffer")
+	u8Ctor := js.Global().Get("Uint8Array")
+	var u8 js.Value
+	switch {
+	case data.InstanceOf(u8Ctor):
+		u8 = data
+	case data.InstanceOf(abCtor):
+		n := data.Get("byteLength").Int()
+		if n <= 0 || n > maxBytes {
+			return nil, false
+		}
+		u8 = u8Ctor.New(data)
+	case abCtor.Call("isView", data).Bool():
+		n := data.Get("byteLength").Int()
+		if n <= 0 || n > maxBytes {
+			return nil, false
+		}
+		u8 = u8Ctor.New(data.Get("buffer"), data.Get("byteOffset").Int(), n)
+	default:
+		return nil, false
+	}
+	n := u8.Get("byteLength").Int()
+	if n <= 0 || n > maxBytes {
+		return nil, false
+	}
+	buf := make([]byte, n)
+	js.CopyBytesToGo(buf, u8)
+	return buf, true
+}
+
+func callJSPromise(fn func() js.Value) (p js.Value, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			p = js.Undefined()
+			err = fmt.Errorf("net: browser WebRTC call failed: %v", r)
+		}
+	}()
+	p = fn()
+	if !p.Truthy() {
+		return js.Undefined(), errors.New("net: browser WebRTC call returned empty promise")
+	}
+	return p, nil
+}
+
 func (b *jsRTCBackend) CreateOffer(ctx context.Context) (string, error) {
 	b.mu.Lock()
 	if b.closed {
@@ -277,7 +342,11 @@ func (b *jsRTCBackend) CreateOffer(ctx context.Context) (string, error) {
 	}
 	pc := b.pc
 	b.mu.Unlock()
-	desc, err := awaitPromiseCtx(ctx, pc.Call("createOffer"))
+	p, err := callJSPromise(func() js.Value { return pc.Call("createOffer") })
+	if err != nil {
+		return "", err
+	}
+	desc, err := awaitPromiseCtx(ctx, p)
 	if err != nil {
 		return "", err
 	}
@@ -292,7 +361,11 @@ func (b *jsRTCBackend) CreateAnswer(ctx context.Context) (string, error) {
 	}
 	pc := b.pc
 	b.mu.Unlock()
-	desc, err := awaitPromiseCtx(ctx, pc.Call("createAnswer"))
+	p, err := callJSPromise(func() js.Value { return pc.Call("createAnswer") })
+	if err != nil {
+		return "", err
+	}
+	desc, err := awaitPromiseCtx(ctx, p)
 	if err != nil {
 		return "", err
 	}
@@ -310,7 +383,11 @@ func (b *jsRTCBackend) SetLocalDescription(ctx context.Context, sdpType, sdp str
 	desc := js.Global().Get("Object").New()
 	desc.Set("type", sdpType)
 	desc.Set("sdp", sdp)
-	_, err := awaitPromiseCtx(ctx, pc.Call("setLocalDescription", desc))
+	p, err := callJSPromise(func() js.Value { return pc.Call("setLocalDescription", desc) })
+	if err != nil {
+		return err
+	}
+	_, err = awaitPromiseCtx(ctx, p)
 	return err
 }
 
@@ -325,7 +402,11 @@ func (b *jsRTCBackend) SetRemoteDescription(ctx context.Context, sdpType, sdp st
 	desc := js.Global().Get("Object").New()
 	desc.Set("type", sdpType)
 	desc.Set("sdp", sdp)
-	_, err := awaitPromiseCtx(ctx, pc.Call("setRemoteDescription", desc))
+	p, err := callJSPromise(func() js.Value { return pc.Call("setRemoteDescription", desc) })
+	if err != nil {
+		return err
+	}
+	_, err = awaitPromiseCtx(ctx, p)
 	return err
 }
 
@@ -337,15 +418,26 @@ func (b *jsRTCBackend) AddICECandidate(ctx context.Context, cand ICECandidate) e
 	}
 	pc := b.pc
 	b.mu.Unlock()
-	initObj := js.Global().Get("Object").New()
-	initObj.Set("candidate", cand.Candidate)
-	if cand.SDPMid != "" {
-		initObj.Set("sdpMid", cand.SDPMid)
+	var arg any
+	if cand.Candidate == "" {
+		// End-of-candidates signal per W3C WebRTC specification.
+		arg = js.Null()
+	} else {
+		initObj := js.Global().Get("Object").New()
+		initObj.Set("candidate", cand.Candidate)
+		if cand.SDPMid != "" {
+			initObj.Set("sdpMid", cand.SDPMid)
+		}
+		if cand.SDPMLineIndex != nil {
+			initObj.Set("sdpMLineIndex", int(*cand.SDPMLineIndex))
+		}
+		arg = initObj
 	}
-	if cand.SDPMLineIndex != nil {
-		initObj.Set("sdpMLineIndex", int(*cand.SDPMLineIndex))
+	p, err := callJSPromise(func() js.Value { return pc.Call("addIceCandidate", arg) })
+	if err != nil {
+		return err
 	}
-	_, err := awaitPromiseCtx(ctx, pc.Call("addIceCandidate", initObj))
+	_, err = awaitPromiseCtx(ctx, p)
 	return err
 }
 
@@ -373,6 +465,17 @@ func (b *jsRTCBackend) sendOnChannel(reliable bool, frame []byte) (err error) {
 	}
 	if rs := dc.Get("readyState"); rs.Type() == js.TypeString && rs.String() != "open" {
 		return ErrDisconnected
+	}
+	// Bound SCTP send buffer growth so a stalled peer cannot exhaust WASM/browser memory.
+	if ba := dc.Get("bufferedAmount"); ba.Type() == js.TypeNumber {
+		buffered := ba.Int()
+		if reliable {
+			if buffered+len(frame) > maxWebRTCReliableBuffered {
+				return ErrReliableBacklog
+			}
+		} else if buffered+len(frame) > maxWebRTCUnreliableBuffered {
+			return nil
+		}
 	}
 	defer func() {
 		if r := recover(); r != nil {
@@ -442,11 +545,20 @@ func detachAndCloseJSPC(pc js.Value) {
 	pc.Call("close")
 }
 
-// awaitPromiseCtx waits for promise p to settle or ctx to cancel, releasing its js.Func callbacks cleanly in both paths without panicking if p settles after cancellation.
+// awaitPromiseCtx waits for promise p to settle or ctx to cancel, guaranteeing onFulfill and onReject are released exactly once across every settle/cancel interleaving via Dekker atomic handoff.
 func awaitPromiseCtx(ctx context.Context, p js.Value) (js.Value, error) {
 	ch := make(chan promiseResult, 1)
+	var settled atomic.Bool
+	var canceled atomic.Bool
 	var relOnce sync.Once
 	var onFulfill, onReject js.Func
+
+	releaseSync := func() {
+		relOnce.Do(func() {
+			onFulfill.Release()
+			onReject.Release()
+		})
+	}
 	releaseAsync := func() {
 		relOnce.Do(func() {
 			go func() {
@@ -455,6 +567,7 @@ func awaitPromiseCtx(ctx context.Context, p js.Value) (js.Value, error) {
 			}()
 		})
 	}
+
 	onFulfill = js.FuncOf(func(_ js.Value, args []js.Value) any {
 		var v js.Value
 		if len(args) > 0 {
@@ -464,7 +577,8 @@ func awaitPromiseCtx(ctx context.Context, p js.Value) (js.Value, error) {
 		case ch <- promiseResult{val: v}:
 		default:
 		}
-		if ctx != nil && ctx.Err() != nil {
+		settled.Store(true)
+		if canceled.Load() {
 			releaseAsync()
 		}
 		return nil
@@ -478,28 +592,32 @@ func awaitPromiseCtx(ctx context.Context, p js.Value) (js.Value, error) {
 		case ch <- promiseResult{err: errors.New(msg)}:
 		default:
 		}
-		if ctx != nil && ctx.Err() != nil {
+		settled.Store(true)
+		if canceled.Load() {
 			releaseAsync()
 		}
 		return nil
 	})
-	p.Call("then", onFulfill, onReject)
+
+	if _, err := callJSPromise(func() js.Value { return p.Call("then", onFulfill, onReject) }); err != nil {
+		releaseSync()
+		return js.Undefined(), err
+	}
+
 	if ctx == nil {
 		res := <-ch
-		relOnce.Do(func() {
-			onFulfill.Release()
-			onReject.Release()
-		})
+		releaseSync()
 		return res.val, res.err
 	}
 	select {
 	case res := <-ch:
-		relOnce.Do(func() {
-			onFulfill.Release()
-			onReject.Release()
-		})
+		releaseSync()
 		return res.val, res.err
 	case <-ctx.Done():
+		canceled.Store(true)
+		if settled.Load() {
+			releaseSync()
+		}
 		return js.Undefined(), ctx.Err()
 	}
 }

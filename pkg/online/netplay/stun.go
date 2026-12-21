@@ -6,8 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"time"
 	"unicode/utf8"
 )
+
+// STUNConfig configures RFC 5389 STUN reflexive-address discovery over a bound UDP socket.
+type STUNConfig struct {
+	// Servers lists STUN server endpoints as "host:port" or "stun:host:port" (default port 3478 when omitted).
+	Servers []string
+	// Timeout bounds the entire discovery operation across all configured servers; zero uses 3 seconds.
+	Timeout time.Duration
+	// RetransmitInterval is the initial RFC 5389 §7.2.1 retransmission timeout before exponential backoff; zero uses 250ms.
+	RetransmitInterval time.Duration
+	// MaxAttempts caps Binding Request transmissions per server; zero uses 5.
+	MaxAttempts int
+}
 
 const (
 	// STUNMagicCookie is the fixed 32-bit RFC 5389 magic cookie value placed at header bytes 4..7.
@@ -185,10 +198,7 @@ func EncodeSTUNErrorResponse(txID STUNTransactionID, code int, reason string) []
 	}
 	class := byte(code / 100)
 	number := byte(code % 100)
-	reasonBytes := []byte(reason)
-	if len(reasonBytes) > 763 {
-		reasonBytes = reasonBytes[:763]
-	}
+	reasonBytes := []byte(truncateReason(reason, 763))
 	attrLen := 4 + len(reasonBytes)
 	paddedLen := (attrLen + 3) &^ 3
 	msgLen := 4 + paddedLen

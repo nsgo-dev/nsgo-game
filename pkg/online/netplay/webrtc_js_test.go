@@ -177,6 +177,21 @@ func TestJSWebRTCDualChannelSetupAndRelease(t *testing.T) {
 		t.Fatalf("sent counts = (%d, %d), want (1, 1)", len(pc.channels[0].sent), len(pc.channels[1].sent))
 	}
 
+	// Text/string frames in onmessage must be ignored safely (preventing Uint8Array(str) OOM).
+	evText := js.Global().Get("Object").New()
+	evText.Set("data", "999999999")
+	pc.channels[0].val.Call("onmessage", evText)
+	if _, ok := tx.Recv(); ok {
+		t.Fatal("text frame should have been ignored")
+	}
+
+	// BufferedAmount backpressure on reliable channel must return ErrReliableBacklog.
+	pc.channels[0].val.Set("bufferedAmount", maxWebRTCReliableBuffered)
+	if err := tx.Send(2, ChannelReliableOrdered, []byte("backpressure")); err != ErrReliableBacklog {
+		t.Fatalf("bufferedAmount Send = %v, want ErrReliableBacklog", err)
+	}
+	pc.channels[0].val.Set("bufferedAmount", 0)
+
 	// Close must detach handlers and close both data channels + RTCPeerConnection cleanly.
 	if err := tx.Close(); err != nil {
 		t.Fatalf("Close: %v", err)

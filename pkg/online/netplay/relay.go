@@ -569,6 +569,34 @@ func (rt *RelayTransport) LinkStats(peer PeerID) (LinkStats, bool) {
 	return st, true
 }
 
+// State returns the underlying client transport's connection state (or ConnClosed after Close, and ConnOpen when the inner transport has no State method).
+func (rt *RelayTransport) State() ConnState {
+	rt.mu.Lock()
+	closed := rt.closed
+	rt.mu.Unlock()
+	if closed {
+		return ConnClosed
+	}
+	if sr, ok := rt.inner.(interface{ State() ConnState }); ok {
+		return sr.State()
+	}
+	return ConnOpen
+}
+
+// Err returns the underlying client transport's disconnect error, or nil after Close or when the inner transport has no Err method.
+func (rt *RelayTransport) Err() error {
+	rt.mu.Lock()
+	closed := rt.closed
+	rt.mu.Unlock()
+	if closed {
+		return nil
+	}
+	if er, ok := rt.inner.(interface{ Err() error }); ok {
+		return er.Err()
+	}
+	return nil
+}
+
 // Close closes the inner transport.
 func (rt *RelayTransport) Close() error {
 	rt.mu.Lock()

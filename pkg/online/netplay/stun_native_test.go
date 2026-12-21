@@ -149,3 +149,49 @@ func TestDiscoverReflexiveAddrServerFallbackTimeoutAndCancel(t *testing.T) {
 		t.Fatalf("canceled err = %v, want context.Canceled", err)
 	}
 }
+
+func TestDiscoverReflexiveAddrDefaultConfigMultiServerAndIPv6(t *testing.T) {
+	// With default STUNConfig (no custom Timeout/Retransmit/MaxAttempts), a dead first server must still leave time to succeed on server #2.
+	blackhole, err := stdnet.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("blackhole listen: %v", err)
+	}
+	defer func() { _ = blackhole.Close() }()
+
+	liveSTUN, _ := startMockSTUNServer(t, "udp4", "127.0.0.1:0", 0, false)
+	clientConn, err := stdnet.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("client listen: %v", err)
+	}
+	defer func() { _ = clientConn.Close() }()
+
+	// Include an incompatible IPv6 literal first and case-insensitive "STUN:" prefix on the live IPv4 server.
+	got, err := netplay.DiscoverReflexiveAddr(context.Background(), clientConn, netplay.STUNConfig{
+		Servers: []string{"[::1]:3478", blackhole.LocalAddr().String(), "STUN:" + liveSTUN},
+	})
+	if err != nil {
+		t.Fatalf("default-config multi-server fallback failed: %v", err)
+	}
+	want := clientConn.LocalAddr().(*stdnet.UDPAddr).AddrPort()
+	if got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+
+	// Exercise IPv6 loopback STUN when the host supports IPv6 loopback.
+	if pc6, err6 := stdnet.ListenPacket("udp6", "[::1]:0"); err6 == nil {
+		defer func() { _ = pc6.Close() }()
+		stun6, _ := startMockSTUNServer(t, "udp6", "[::1]:0", 0, false)
+		got6, err := netplay.DiscoverReflexiveAddr(context.Background(), pc6, netplay.STUNConfig{
+			Servers:            []string{"STUN:" + stun6},
+			Timeout:            time.Second,
+			RetransmitInterval: 20 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("IPv6 DiscoverReflexiveAddr: %v", err)
+		}
+		want6 := pc6.LocalAddr().(*stdnet.UDPAddr).AddrPort()
+		if got6 != want6 {
+			t.Fatalf("IPv6 reflexive = %s, want %s", got6, want6)
+		}
+	}
+}
