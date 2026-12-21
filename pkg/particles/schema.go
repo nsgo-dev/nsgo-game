@@ -121,7 +121,7 @@ type ShapeDoc struct {
 	// EmitFrom selects the emission region for a "rect" shape: "volume" (default) or "outline".
 	EmitFrom string `yaml:"emitFrom,omitempty" schema:"enum=volume|outline"`
 	// Arc limits angular emission on "circle" and "ring" shapes to a sector in (0, 2π] radians measured from local +X.
-	Arc *float32 `yaml:"arc,omitempty" schema:"exclusiveMinimum=0"`
+	Arc *float32 `yaml:"arc,omitempty" schema:"exclusiveMinimum=0,maximum=6.2831855"`
 	// Offset shifts spawn positions in emitter-local coordinates before emitter rotation and translation.
 	Offset *Vec2Doc `yaml:"offset,omitempty"`
 	// Rotation rotates spawn positions and shape outward directions in radians (clockwise on screen) before offset and the emitter's own transform.

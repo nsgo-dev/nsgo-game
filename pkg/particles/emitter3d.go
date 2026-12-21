@@ -747,6 +747,7 @@ func (s Shape3D) Thickness(fraction float32) Shape3D {
 }
 
 // Length returns a copy of s with its frustum length set along Direction (Cone).
+// Length applies to Volume() and EmitSurface() emission modes and is ignored by Base().
 func (s Shape3D) Length(length float32) Shape3D {
 	s.coneLength = length
 	return s
@@ -3177,7 +3178,50 @@ func (s Shape3D) hasTransform() bool {
 	return s.Scale != (math3d.Vec3{}) || s.Rotation != (math3d.Quat{}) || s.Offset != (math3d.Vec3{})
 }
 
-func (s Shape3D) applyTransform(offset, outDir, radialDir math3d.Vec3, hasDir, hasRadial bool) (math3d.Vec3, math3d.Vec3, math3d.Vec3, bool, bool) {
+// transformNormal3D transforms a 3D surface normal (covector) by S^{-T} while handling
+// zero scale components via cofactor limits and preserving outward sign on reflections.
+func transformNormal3D(n math3d.Vec3, sx, sy, sz float32) (math3d.Vec3, bool) {
+	if !n.IsFinite() || isBadFloat(sx) || isBadFloat(sy) || isBadFloat(sz) {
+		return math3d.Vec3{}, false
+	}
+	zx, zy, zz := sx == 0, sy == 0, sz == 0
+	zeros := 0
+	if zx {
+		zeros++
+	}
+	if zy {
+		zeros++
+	}
+	if zz {
+		zeros++
+	}
+	var nx, ny, nz float64
+	switch zeros {
+	case 0:
+		nx = float64(n.X) / float64(sx)
+		ny = float64(n.Y) / float64(sy)
+		nz = float64(n.Z) / float64(sz)
+	case 1:
+		switch {
+		case zx:
+			nx = float64(n.X)
+		case zy:
+			ny = float64(n.Y)
+		default:
+			nz = float64(n.Z)
+		}
+	default:
+		return math3d.Vec3{}, false
+	}
+	lSq := nx*nx + ny*ny + nz*nz
+	if !(lSq > 1e-24) || math.IsInf(lSq, 0) || math.IsNaN(lSq) {
+		return math3d.Vec3{}, false
+	}
+	inv := 1 / math.Sqrt(lSq)
+	return math3d.Vec3{X: float32(nx * inv), Y: float32(ny * inv), Z: float32(nz * inv)}, true
+}
+
+func (s Shape3D) applyTransform(offset, outDir, radialDir math3d.Vec3, hasDir, hasRadial, outDirIsNormal bool) (math3d.Vec3, math3d.Vec3, math3d.Vec3, bool, bool) {
 	if !s.hasTransform() {
 		return offset, outDir, radialDir, hasDir, hasRadial
 	}
@@ -3185,7 +3229,11 @@ func (s Shape3D) applyTransform(offset, outDir, radialDir math3d.Vec3, hasDir, h
 		sx, sy, sz := s.Scale.X, s.Scale.Y, s.Scale.Z
 		offset = math3d.Vec3{X: offset.X * sx, Y: offset.Y * sy, Z: offset.Z * sz}
 		if hasDir {
-			outDir, hasDir = unitVec3(math3d.Vec3{X: outDir.X * sx, Y: outDir.Y * sy, Z: outDir.Z * sz})
+			if outDirIsNormal {
+				outDir, hasDir = transformNormal3D(outDir, sx, sy, sz)
+			} else {
+				outDir, hasDir = unitVec3(math3d.Vec3{X: outDir.X * sx, Y: outDir.Y * sy, Z: outDir.Z * sz})
+			}
 		}
 		if hasRadial {
 			radialDir, hasRadial = unitVec3(math3d.Vec3{X: radialDir.X * sx, Y: radialDir.Y * sy, Z: radialDir.Z * sz})
@@ -3307,8 +3355,8 @@ func sampleUnitSphereDirection(rng *rand.Rand) math3d.Vec3 {
 func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNormal bool) (offset, outDir, radialDir math3d.Vec3, hasDir, hasRadial bool) {
 	switch s.kind {
 	case shape3DSphere:
-		if !(s.radius > 0) {
-			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false)
+		if !isPositiveFinite(s.radius) {
+			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false, false)
 		}
 		r := s.sampleSphereRadius(rng)
 		v := rng.Float64()
@@ -3325,11 +3373,11 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 			outDir = radial
 			hasDir = true
 		}
-		return s.applyTransform(pos, outDir, radial, hasDir, true)
+		return s.applyTransform(pos, outDir, radial, hasDir, true, true)
 
 	case shape3DHemisphere:
-		if !(s.radius > 0) {
-			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false)
+		if !isPositiveFinite(s.radius) {
+			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false, false)
 		}
 		r := s.sampleSphereRadius(rng)
 		v := rng.Float64()
@@ -3346,12 +3394,19 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 			outDir = radial
 			hasDir = true
 		}
-		return s.applyTransform(pos, outDir, radial, hasDir, true)
+		return s.applyTransform(pos, outDir, radial, hasDir, true, true)
 
 	case shape3DBox:
-		bw := max(float32(0), s.width)
-		bh := max(float32(0), s.height)
-		bd := max(float32(0), s.depth)
+		var bw, bh, bd float32
+		if isPositiveFinite(s.width) {
+			bw = s.width
+		}
+		if isPositiveFinite(s.height) {
+			bh = s.height
+		}
+		if isPositiveFinite(s.depth) {
+			bd = s.depth
+		}
 		hx, hy, hz := bw*0.5, bh*0.5, bd*0.5
 		switch s.EmitFrom {
 		case EmitFromSurface:
@@ -3402,7 +3457,7 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 				outDir = combineBasis(side, dir, fwd, nx, ny, nz)
 				hasDir = true
 			}
-			return s.applyTransform(pos, outDir, radial, hasDir, okR)
+			return s.applyTransform(pos, outDir, radial, hasDir, okR, true)
 
 		case EmitFromEdges:
 			total := float64(bw) + float64(bh) + float64(bd)
@@ -3453,27 +3508,29 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 			}
 			pos := combineBasis(side, dir, fwd, lx, ly, lz)
 			radial, okR := unitVec3(pos)
+			outIsNormal := false
 			if useShapeNormal {
 				if nVec, ok := unitVec3(combineBasis(side, dir, fwd, nx, ny, nz)); ok {
 					outDir = nVec
 					hasDir = true
+					outIsNormal = true
 				} else if okR {
 					outDir = radial
 					hasDir = true
 				}
 			}
-			return s.applyTransform(pos, outDir, radial, hasDir, okR)
+			return s.applyTransform(pos, outDir, radial, hasDir, okR, outIsNormal)
 
 		default:
 			var lx, ly, lz float32
-			if s.width > 0 {
-				lx = (rng.Float32() - 0.5) * s.width
+			if bw > 0 {
+				lx = (rng.Float32() - 0.5) * bw
 			}
-			if s.height > 0 {
-				ly = (rng.Float32() - 0.5) * s.height
+			if bh > 0 {
+				ly = (rng.Float32() - 0.5) * bh
 			}
-			if s.depth > 0 {
-				lz = (rng.Float32() - 0.5) * s.depth
+			if bd > 0 {
+				lz = (rng.Float32() - 0.5) * bd
 			}
 			pos := combineBasis(side, dir, fwd, lx, ly, lz)
 			radial, okR := unitVec3(pos)
@@ -3483,22 +3540,26 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 					hasDir = true
 				}
 			}
-			return s.applyTransform(pos, outDir, radial, hasDir, okR)
+			return s.applyTransform(pos, outDir, radial, hasDir, okR, true)
 		}
 
 	case shape3DCone:
-		halfAngle := float64(s.angle)
-		if !(halfAngle > 0) {
-			halfAngle = 0
-		} else if halfAngle > math.Pi*0.5 {
-			halfAngle = math.Pi * 0.5
+		halfAngle := float64(0)
+		if isPositiveFinite(s.angle) {
+			halfAngle = min(float64(s.angle), math.Pi*0.5)
+		}
+		r0 := float64(0)
+		if isPositiveFinite(s.radius) {
+			r0 = float64(s.radius)
+		}
+		L := float64(0)
+		if isPositiveFinite(s.coneLength) {
+			L = float64(s.coneLength)
 		}
 		phi := s.samplePhi(rng)
 		sinPhi, cosPhi := math.Sincos(phi)
 
 		if s.EmitFrom == EmitFromSurface {
-			r0 := max(float64(0), float64(s.radius))
-			L := max(float64(0), float64(s.coneLength))
 			var dist, h float64
 			if L > 0 {
 				tanA := math.Tan(min(halfAngle, math.Pi*0.5-1e-4))
@@ -3514,18 +3575,20 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 				dist = r0
 			}
 			pos := combineBasis(side, dir, fwd, float32(dist*cosPhi), float32(h), float32(dist*sinPhi))
-			sinT, cosT := math.Sincos(halfAngle)
-			coneDir := combineBasis(side, dir, fwd, float32(sinT*cosPhi), float32(cosT), float32(sinT*sinPhi))
+			sinA, cosA := math.Sincos(halfAngle)
+			coneDir := combineBasis(side, dir, fwd, float32(sinA*cosPhi), float32(cosA), float32(sinA*sinPhi))
 			radial, okR := unitVec3(pos)
 			if !okR {
 				radial, okR = coneDir, true
 			}
-			return s.applyTransform(pos, coneDir, radial, true, okR)
+			if useShapeNormal {
+				wallNormal := combineBasis(side, dir, fwd, float32(cosA*cosPhi), float32(-sinA), float32(cosA*sinPhi))
+				return s.applyTransform(pos, wallNormal, radial, true, okR, true)
+			}
+			return s.applyTransform(pos, coneDir, radial, true, okR, false)
 		}
 
 		if s.EmitFrom == EmitFromVolume {
-			r0 := max(float64(0), float64(s.radius))
-			L := max(float64(0), float64(s.coneLength))
 			var rAtH, h float64
 			if L > 0 {
 				tanA := math.Tan(min(halfAngle, math.Pi*0.5-1e-4))
@@ -3552,13 +3615,18 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 			if !okR {
 				radial, okR = coneDir, true
 			}
-			return s.applyTransform(pos, coneDir, radial, true, okR)
+			if useShapeNormal {
+				sinA, cosA := math.Sincos(halfAngle)
+				wallNormal := combineBasis(side, dir, fwd, float32(cosA*cosPhi), float32(-sinA), float32(cosA*sinPhi))
+				return s.applyTransform(pos, wallNormal, radial, true, okR, true)
+			}
+			return s.applyTransform(pos, coneDir, radial, true, okR, false)
 		}
 
 		var radialFrac float64
-		if s.radius > 0 {
+		if r0 > 0 {
 			radialFrac = math.Sqrt(rng.Float64())
-			dist := float64(s.radius) * radialFrac
+			dist := r0 * radialFrac
 			pos := combineBasis(side, dir, fwd, float32(dist*cosPhi), 0, float32(dist*sinPhi))
 			tilt := halfAngle * radialFrac
 			sinT, cosT := math.Sincos(tilt)
@@ -3567,20 +3635,24 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 			if !okR {
 				radial, okR = coneDir, true
 			}
-			return s.applyTransform(pos, coneDir, radial, true, okR)
+			if useShapeNormal {
+				// Outward surface normal of the cone's base disk is -dir (opposite the frustum interior).
+				return s.applyTransform(pos, dir.Scale(-1), radial, true, okR, true)
+			}
+			return s.applyTransform(pos, coneDir, radial, true, okR, false)
 		}
 		if halfAngle > 0 {
 			oneMinusCos := 1 - math.Cos(halfAngle)
 			cosT := 1 - rng.Float64()*oneMinusCos
 			sinT := math.Sqrt(max(0, 1-cosT*cosT))
 			coneDir := combineBasis(side, dir, fwd, float32(sinT*cosPhi), float32(cosT), float32(sinT*sinPhi))
-			return s.applyTransform(math3d.Vec3{}, coneDir, coneDir, true, true)
+			return s.applyTransform(math3d.Vec3{}, coneDir, coneDir, true, true, false)
 		}
-		return s.applyTransform(math3d.Vec3{}, dir, dir, true, true)
+		return s.applyTransform(math3d.Vec3{}, dir, dir, true, true, false)
 
 	case shape3DRing:
-		if !(s.radius > 0) {
-			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false)
+		if !isPositiveFinite(s.radius) {
+			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false, false)
 		}
 		phi := s.samplePhi(rng)
 		sinPhi, cosPhi := math.Sincos(phi)
@@ -3591,35 +3663,35 @@ func (s Shape3D) sample(rng *rand.Rand, side, dir, fwd math3d.Vec3, useShapeNorm
 			outDir = radial
 			hasDir = true
 		}
-		return s.applyTransform(pos, outDir, radial, hasDir, true)
+		return s.applyTransform(pos, outDir, radial, hasDir, true, false)
 
 	case shape3DPoints:
 		if s.points == nil || len(s.points.points) == 0 {
-			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false)
+			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false, false)
 		}
 		idx := rng.IntN(len(s.points.points))
 		pt := s.points.points[idx]
 		radial, okR := unitVec3(pt)
 		if idx < len(s.points.normals) {
 			if n, ok := unitVec3(s.points.normals[idx]); ok {
-				return s.applyTransform(pt, n, radial, true, okR)
+				return s.applyTransform(pt, n, radial, true, okR, true)
 			}
 		}
 		if useShapeNormal && okR {
-			return s.applyTransform(pt, radial, radial, true, true)
+			return s.applyTransform(pt, radial, radial, true, true, false)
 		}
-		return s.applyTransform(pt, math3d.Vec3{}, radial, false, okR)
+		return s.applyTransform(pt, math3d.Vec3{}, radial, false, okR, false)
 
 	case shape3DMesh:
 		if s.mesh == nil || s.mesh.surface == nil {
-			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false)
+			return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false, false)
 		}
 		pt, n, ok := s.mesh.surface.sample(rng)
 		radial, okR := unitVec3(pt)
-		return s.applyTransform(pt, n, radial, ok, okR)
+		return s.applyTransform(pt, n, radial, ok, okR, true)
 
 	default:
-		return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false)
+		return s.applyTransform(math3d.Vec3{}, math3d.Vec3{}, math3d.Vec3{}, false, false, false)
 	}
 }
 

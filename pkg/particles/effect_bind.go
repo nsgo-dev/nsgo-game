@@ -117,7 +117,7 @@ func buildConfigBindSpec() *bindSpec {
 		"directionX", "directionY", "directionality",
 	)
 	turbulence := scalarSpec(EffectParamFloat, "strength", "scale", "speed")
-	shape2D := scalarSpec(EffectParamFloat, "radius", "innerRadius", "width", "height", "length", "arc", "rotation", "alphaThreshold")
+	shape2D := scalarSpec(EffectParamFloat, "radius", "innerRadius", "width", "height", "length", "arc", "rotation")
 	vec2 := scalarSpec(EffectParamFloat, "x", "y")
 	shape2D.fields["offset"] = vec2
 	shape2D.fields["scale"] = vec2
@@ -513,8 +513,7 @@ func clampBoundFloat(field string, v float64) float64 {
 		strings.HasSuffix(field, ".directionality") ||
 		field == "spherize" || strings.HasSuffix(field, ".spherize") ||
 		field == "randomizeDirection" || strings.HasSuffix(field, ".randomizeDirection") ||
-		field == "shape.thickness" || strings.HasSuffix(field, ".shape.thickness") ||
-		field == "shape.alphaThreshold" || strings.HasSuffix(field, ".shape.alphaThreshold") {
+		field == "shape.thickness" || strings.HasSuffix(field, ".shape.thickness") {
 		if v < 0 {
 			return 0
 		}
@@ -788,15 +787,6 @@ func setShapeField(sh *Shape, name, field string, set func(reflect.Value) error)
 			return err
 		}
 		sh.Rotation = float32(v.Float())
-	case "alphaThreshold":
-		if sh.kind != shapeImage || sh.image == nil {
-			return fmt.Errorf("particles: %q does not apply to shape kind %s", field, sh.Kind())
-		}
-		v.SetFloat(float64(sh.image.alphaThreshold))
-		if err := set(v); err != nil {
-			return err
-		}
-		sh.image.alphaThreshold = float32(v.Float())
 	default:
 		return fmt.Errorf("particles: %q names no shape field %q", field, name)
 	}
@@ -842,6 +832,9 @@ func setShape3DField(sh *Shape3D, name, field string, set func(reflect.Value) er
 	case "depth":
 		sh.depth = float32(v.Float())
 	case "thickness":
+		if sh.EmitFrom == EmitFromShell {
+			return fmt.Errorf("particles: %q cannot be set when emitFrom is shell", field)
+		}
 		sh.thickness = float32(v.Float())
 		sh.hasThickness = true
 	case "arc":
@@ -861,7 +854,7 @@ func shapeAtBinding2D(cfg *Config, field string) (Shape, string, bool) {
 		return Shape{}, "", false
 	}
 	switch size.name {
-	case "radius", "innerRadius", "width", "height", "length", "arc", "alphaThreshold":
+	case "radius", "innerRadius", "width", "height", "length", "arc":
 	default:
 		return Shape{}, "", false
 	}
@@ -903,8 +896,6 @@ func shapeTakesSize2D(kind, size string) bool {
 		return kind == "circle" || kind == "ring"
 	case "length":
 		return kind == "line"
-	case "alphaThreshold":
-		return kind == "image"
 	default:
 		return kind == "rect"
 	}
@@ -941,11 +932,17 @@ func validateShapeBindings2D(at string, bindings []EffectBinding, cfg *Config) e
 func validateShapeBindings3D(at string, bindings []EffectBinding, cfg *Emitter3DConfig) error {
 	for _, b := range bindings {
 		sh, size, ok := shapeAtBinding3D(cfg, b.Field)
-		if !ok || shapeTakesSize3D(sh.String(), size) {
+		if !ok {
 			continue
 		}
-		bAt := loaderr.Join(at, bindingPathSteps(b.Field)...)
-		return loaderr.Errorf(bAt, "bind a size the emitter's shape kind takes, or change the shape kind", "particles: a %s shape takes no %s", sh.String(), size)
+		if !shapeTakesSize3D(sh.String(), size) {
+			bAt := loaderr.Join(at, bindingPathSteps(b.Field)...)
+			return loaderr.Errorf(bAt, "bind a size the emitter's shape kind takes, or change the shape kind", "particles: a %s shape takes no %s", sh.String(), size)
+		}
+		if size == "thickness" && sh.EmitFrom == EmitFromShell {
+			bAt := loaderr.Join(at, bindingPathSteps(b.Field)...)
+			return loaderr.Errorf(bAt, "omit emitFrom: shell when binding shape.thickness", "particles: shape.thickness cannot be bound when emitFrom is shell")
+		}
 	}
 	return nil
 }
@@ -1067,8 +1064,14 @@ func placeholderDocBinding3D(doc *config3DDoc, cfg *Emitter3DConfig, b EffectBin
 			switch fv.Type() {
 			case reflect.TypeOf((*quatDoc)(nil)):
 				qd := &quatDoc{}
-				if cfg != nil && cfg.Rotation == math3d.QuatIdentity() {
-					qd.W = 1
+				if cfg != nil {
+					q := cfg.Rotation
+					if parts[0].name == "shape" {
+						q = cfg.Shape.Rotation
+					}
+					if q == math3d.QuatIdentity() {
+						qd.W = 1
+					}
 				}
 				fv.Set(reflect.ValueOf(qd))
 			case reflect.TypeOf((*vec3Doc)(nil)):

@@ -73,11 +73,13 @@ func buildImageMaskShape(path string, img image.Image, alphaThreshold float32, o
 		outline:        outline,
 	}
 	if img != nil {
-		pts, w, h, subsampled := bakeImageMask(img, thresh, outline)
+		pts, outlinePts, w, h, subsampled, outlineSubsampled := bakeImageMask(img, thresh, outline)
 		data.width = w
 		data.height = h
 		data.subsampled = subsampled
+		data.outlineSubsampled = outlineSubsampled
 		data.points = pts
+		data.outlinePoints = outlinePts
 	}
 	return Shape{kind: shapeImage, image: data}
 }
@@ -129,26 +131,92 @@ func decodeImageMaskFS(fsys fs.FS, path string, alphaThreshold float32, outline 
 	if err != nil {
 		return nil, fmt.Errorf("particles: decode image mask %q: %w", path, err)
 	}
-	pts, w, h, subsampled := bakeImageMask(img, alphaThreshold, outline)
+	pts, outlinePts, w, h, subsampled, outlineSubsampled := bakeImageMask(img, alphaThreshold, outline)
 	return &shape2DImageData{
-		path:           path,
-		alphaThreshold: alphaThreshold,
-		outline:        outline,
-		width:          w,
-		height:         h,
-		subsampled:     subsampled,
-		points:         pts,
+		path:              path,
+		alphaThreshold:    alphaThreshold,
+		outline:           outline,
+		width:             w,
+		height:            h,
+		subsampled:        subsampled,
+		outlineSubsampled: outlineSubsampled,
+		points:            pts,
+		outlinePoints:     outlinePts,
 	}, nil
 }
 
-func bakeImageMask(img image.Image, alphaThreshold float32, outline bool) (pts []math2d.Vec2, width, height int, subsampled bool) {
+func computeOutlineMask(opaque []bool, w, h int) ([]bool, int) {
+	match := make([]bool, w*h)
+	matchCount := 0
+	for py := range h {
+		row := py * w
+		for px := range w {
+			if !opaque[row+px] {
+				continue
+			}
+			if px == 0 || px == w-1 || py == 0 || py == h-1 ||
+				!opaque[row+px-1] || !opaque[row+px+1] ||
+				!opaque[(py-1)*w+px] || !opaque[(py+1)*w+px] {
+				match[row+px] = true
+				matchCount++
+			}
+		}
+	}
+	return match, matchCount
+}
+
+func collectMaskPoints(match []bool, matchCount, w, h int, halfW, halfH float32) ([]math2d.Vec2, bool) {
+	if matchCount <= 0 {
+		return nil, false
+	}
+	if matchCount <= maxImageMaskPoints {
+		pts := make([]math2d.Vec2, 0, matchCount)
+		for py := range h {
+			row := py * w
+			y := float32(py) + 0.5 - halfH
+			for px := range w {
+				if match[row+px] {
+					pts = append(pts, math2d.Vec2{X: float32(px) + 0.5 - halfW, Y: y})
+				}
+			}
+		}
+		return pts, false
+	}
+
+	// Deterministic uniform stride subsampling in int64 so 32-bit/wasm builds cannot overflow.
+	pts := make([]math2d.Vec2, 0, maxImageMaskPoints)
+	nextKeep := int64(0)
+	seen := int64(0)
+	total := int64(matchCount)
+	limit := int64(maxImageMaskPoints)
+	for py := range h {
+		row := py * w
+		y := float32(py) + 0.5 - halfH
+		for px := range w {
+			if !match[row+px] {
+				continue
+			}
+			if seen == (nextKeep*total)/limit {
+				pts = append(pts, math2d.Vec2{X: float32(px) + 0.5 - halfW, Y: y})
+				nextKeep++
+				if nextKeep >= limit {
+					return pts, true
+				}
+			}
+			seen++
+		}
+	}
+	return pts, true
+}
+
+func bakeImageMask(img image.Image, alphaThreshold float32, outline bool) (pts, outlinePts []math2d.Vec2, width, height int, subsampled, outlineSubsampled bool) {
 	if img == nil {
-		return nil, 0, 0, false
+		return nil, nil, 0, 0, false, false
 	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= 0 || h <= 0 || w > maxImageMaskDimension || h > maxImageMaskDimension || int64(w)*int64(h) > maxImageMaskPixels {
-		return nil, 0, 0, false
+		return nil, nil, 0, 0, false, false
 	}
 
 	thresh := effectiveAlphaThreshold(alphaThreshold)
@@ -168,72 +236,26 @@ func bakeImageMask(img image.Image, alphaThreshold float32, outline bool) (pts [
 		}
 	}
 	if opaqueCount == 0 {
-		return nil, w, h, false
+		return nil, nil, w, h, false, false
 	}
 
 	halfW := float32(w) * 0.5
 	halfH := float32(h) * 0.5
 
-	match := opaque
-	matchCount := opaqueCount
 	if outline {
-		match = make([]bool, w*h)
-		matchCount = 0
-		for py := range h {
-			row := py * w
-			for px := range w {
-				if !opaque[row+px] {
-					continue
-				}
-				if px == 0 || px == w-1 || py == 0 || py == h-1 ||
-					!opaque[row+px-1] || !opaque[row+px+1] ||
-					!opaque[(py-1)*w+px] || !opaque[(py+1)*w+px] {
-					match[row+px] = true
-					matchCount++
-				}
-			}
-		}
-	}
-	if matchCount == 0 {
-		return nil, w, h, false
+		outlineMask, outlineCount := computeOutlineMask(opaque, w, h)
+		pts, subsampled = collectMaskPoints(outlineMask, outlineCount, w, h, halfW, halfH)
+		return pts, nil, w, h, subsampled, false
 	}
 
-	if matchCount <= maxImageMaskPoints {
-		pts = make([]math2d.Vec2, 0, matchCount)
-		for py := range h {
-			row := py * w
-			y := float32(py) + 0.5 - halfH
-			for px := range w {
-				if match[row+px] {
-					pts = append(pts, math2d.Vec2{X: float32(px) + 0.5 - halfW, Y: y})
-				}
-			}
-		}
-		return pts, w, h, false
+	pts, subsampled = collectMaskPoints(opaque, opaqueCount, w, h, halfW, halfH)
+	if subsampled {
+		// Cache genuine outline pixels while the full opaque grid is still available so
+		// Shape.Outline() never silently falls back to subsampled interior pixels.
+		outlineMask, outlineCount := computeOutlineMask(opaque, w, h)
+		outlinePts, outlineSubsampled = collectMaskPoints(outlineMask, outlineCount, w, h, halfW, halfH)
 	}
-
-	// Deterministic uniform stride subsampling when matching pixels exceed the point cap.
-	pts = make([]math2d.Vec2, 0, maxImageMaskPoints)
-	nextKeep := 0
-	seen := 0
-	for py := range h {
-		row := py * w
-		y := float32(py) + 0.5 - halfH
-		for px := range w {
-			if !match[row+px] {
-				continue
-			}
-			if seen == (nextKeep*matchCount)/maxImageMaskPoints {
-				pts = append(pts, math2d.Vec2{X: float32(px) + 0.5 - halfW, Y: y})
-				nextKeep++
-				if nextKeep >= maxImageMaskPoints {
-					return pts, w, h, true
-				}
-			}
-			seen++
-		}
-	}
-	return pts, w, h, true
+	return pts, outlinePts, w, h, subsampled, outlineSubsampled
 }
 
 func filterOutlinePoints(pts []math2d.Vec2, w, h int) []math2d.Vec2 {
@@ -281,10 +303,14 @@ func (c *Config) resolveImageMasks(fsys fs.FS, depth int, at string) error {
 	}
 	if c.Shape.kind == shapeImage {
 		pathField := loaderr.Join(at, "shape", "path")
-		if c.Shape.image == nil || !validRelativeAssetPath(c.Shape.image.path) {
+		if c.Shape.image == nil {
 			return loaderr.Errorf(pathField, "write a slash-separated relative path without . or .. elements", "particles: invalid image mask path")
 		}
-		if len(c.Shape.image.points) == 0 {
+		alreadyBakedInMemory := len(c.Shape.image.points) > 0 || (c.Shape.image.path == "" && c.Shape.image.width > 0 && c.Shape.image.height > 0)
+		if !alreadyBakedInMemory {
+			if !validRelativeAssetPath(c.Shape.image.path) {
+				return loaderr.Errorf(pathField, "write a slash-separated relative path without . or .. elements", "particles: invalid image mask path")
+			}
 			if fsys == nil {
 				return loaderr.Errorf(pathField, "pass a non-nil fs.FS to resolve image mask", "particles: nil fs.FS")
 			}

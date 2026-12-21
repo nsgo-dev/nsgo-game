@@ -161,7 +161,7 @@ type Shape3DDoc struct {
 	// Thickness sets the radial shell thickness fraction in [0, 1] for sphere and hemisphere shapes (0 is the outer surface shell, 1 is the full volume).
 	Thickness *float32 `yaml:"thickness,omitempty" schema:"minimum=0,maximum=1"`
 	// Arc limits angular emission on sphere, hemisphere, cone and ring shapes to a sector in (0, 2π] radians measured from local +X.
-	Arc *float32 `yaml:"arc,omitempty" schema:"exclusiveMinimum=0"`
+	Arc *float32 `yaml:"arc,omitempty" schema:"exclusiveMinimum=0,maximum=6.2831855"`
 	// Offset shifts spawn positions in emitter-local coordinates before emitter rotation and position.
 	Offset *Vec3Doc `yaml:"offset,omitempty"`
 	// Rotation rotates spawn positions and shape outward directions before offset and the emitter's own transform.
