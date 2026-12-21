@@ -16,7 +16,7 @@ import (
 // Version 4 added BodySnapshot.Bullet for per-body continuous collision against dynamic bodies.
 // Version 5 added WorldSnapshot.Substeps and EnablePositionCleanup for the substepped solver, and the per-substep peak impulses in JointReactionSnapshot.
 // Version 6 added GearJoint, RackAndPinionJoint, PulleyJoint, and PathJoint snapshots, SwingTwistJoint angular motors and target-orientation drives, and soft/bouncy joint limit fields.
-// Version 7 added per-triangle and per-cell material tables (MaterialIndices, TriangleMaterials, CellMaterials) on TriMeshSnapshot and HeightfieldSnapshot.
+// Version 7 added per-triangle and per-cell material tables (MaterialIndices, TriangleMaterials, CellMaterials) and indexed TriMesh topology (VertexCount, Indices) on TriMeshSnapshot and HeightfieldSnapshot.
 // Restore still reads version 1 through 6 snapshots and refuses any other version.
 const SnapshotVersion = 7
 
@@ -335,6 +335,8 @@ type TriMeshSnapshot struct {
 	Restitution       float32    `json:"restitution"`
 	MaterialIndices   []int      `json:"materialIndices,omitempty"`
 	TriangleMaterials []uint16   `json:"triangleMaterials,omitempty"`
+	VertexCount       int        `json:"vertexCount,omitempty"`
+	Indices           []uint32   `json:"indices,omitempty"`
 	Triangles         []Triangle `json:"triangles,omitempty"`
 }
 
@@ -1229,21 +1231,7 @@ func newTriMeshFromTriangles(tris []Triangle) *TriMeshCollider {
 		Friction:  0.5,
 		Triangles: copied,
 	}
-	if len(copied) == 0 {
-		return tm
-	}
-	n := len(copied)
-	triBounds := make([]Box, n)
-	triCentroids := make([]Vec3, n)
-	tm.triOrder = make([]int, n)
-	for i, tri := range copied {
-		triBounds[i] = tri.Bounds()
-		triCentroids[i] = tri.Centroid()
-		tm.triOrder[i] = i
-	}
-	tm.nodes = make([]bvhNode, 0, 2*n)
-	tm.buildBVH(0, n, triBounds, triCentroids)
-	tm.Bounds = tm.nodes[0].bounds
+	tm.rebuildBVH()
 	return tm
 }
 
@@ -1438,6 +1426,17 @@ func (w *World) Save() WorldSnapshot {
 				triMats = make([]uint16, len(tm.TriangleMaterials))
 				copy(triMats, tm.TriangleMaterials)
 			}
+			var vertexCount int
+			var flatIndices []uint32
+			if len(tm.triIndices) == len(tm.Triangles) && (tm.vertexCount > 0 || len(tm.triIndices) > 0) {
+				vertexCount = tm.vertexCount
+				if len(tm.triIndices) > 0 {
+					flatIndices = make([]uint32, 0, 3*len(tm.triIndices))
+					for _, triIdx := range tm.triIndices {
+						flatIndices = append(flatIndices, triIdx[0], triIdx[1], triIdx[2])
+					}
+				}
+			}
 			snap.TriMeshes = append(snap.TriMeshes, TriMeshSnapshot{
 				ID:                tm.ID,
 				Tag:               tm.Tag,
@@ -1447,6 +1446,8 @@ func (w *World) Save() WorldSnapshot {
 				Restitution:       tm.Restitution,
 				MaterialIndices:   matIndices,
 				TriangleMaterials: triMats,
+				VertexCount:       vertexCount,
+				Indices:           flatIndices,
 				Triangles:         tris,
 			})
 		}
@@ -1690,6 +1691,19 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		for j, idx := range tms.MaterialIndices {
 			if idx < -1 || idx >= len(snap.Materials) {
 				return fmt.Errorf("physics3d: triMeshes[%d].materialIndices[%d] has out-of-range materialIndex %d (materials len %d)", i, j, idx, len(snap.Materials))
+			}
+		}
+		if tms.VertexCount < 0 {
+			return fmt.Errorf("physics3d: triMeshes[%d] has negative vertexCount %d", i, tms.VertexCount)
+		}
+		if len(tms.Indices) > 0 {
+			if len(tms.Indices) != 3*len(tms.Triangles) {
+				return fmt.Errorf("physics3d: triMeshes[%d].indices length %d does not match 3*len(triangles) (%d)", i, len(tms.Indices), 3*len(tms.Triangles))
+			}
+			for j, vIdx := range tms.Indices {
+				if uint64(vIdx) >= uint64(tms.VertexCount) {
+					return fmt.Errorf("physics3d: triMeshes[%d].indices[%d] (%d) out of range for vertexCount %d", i, j, vIdx, tms.VertexCount)
+				}
 			}
 		}
 	}
@@ -1946,12 +1960,44 @@ func (w *World) Restore(snap WorldSnapshot) error {
 	if len(snap.TriMeshes) > 0 {
 		restoredTriMeshes = make([]*TriMeshCollider, len(snap.TriMeshes))
 		for i, tms := range snap.TriMeshes {
+			var restoredTriIndices [][3]uint32
+			if len(tms.Indices) > 0 {
+				restoredTriIndices = make([][3]uint32, len(tms.Triangles))
+				for k := range restoredTriIndices {
+					restoredTriIndices[k] = [3]uint32{tms.Indices[3*k], tms.Indices[3*k+1], tms.Indices[3*k+2]}
+				}
+			}
 			var tm *TriMeshCollider
-			if existing, ok := existingTriByID[tms.ID]; ok && slices.Equal(existing.Triangles, tms.Triangles) {
+			if existing, ok := existingTriByID[tms.ID]; ok {
+				delete(existingTriByID, tms.ID)
 				tm = existing
+				sameTris := slices.Equal(tm.Triangles, tms.Triangles)
+				if !sameTris {
+					sameCount := len(tm.Triangles) == len(tms.Triangles)
+					copied := make([]Triangle, len(tms.Triangles))
+					copy(copied, tms.Triangles)
+					tm.Triangles = copied
+					if len(copied) == 0 {
+						tm.nodes = nil
+						tm.triOrder = nil
+						tm.Bounds = Box{}
+					} else if sameCount && len(tm.nodes) > 0 && len(tm.triOrder) == len(copied) {
+						tm.refitNodes()
+					} else {
+						tm.rebuildBVH()
+					}
+				} else if len(tm.Triangles) > 0 && !tm.hasValidBVH() {
+					tm.rebuildBVH()
+				}
+				if !(snap.Version < 7 && sameTris && tms.VertexCount == 0 && len(tms.Indices) == 0) {
+					tm.vertexCount = tms.VertexCount
+					tm.triIndices = restoredTriIndices
+				}
 			} else {
 				tm = newTriMeshFromTriangles(tms.Triangles)
 				tm.ID = tms.ID
+				tm.vertexCount = tms.VertexCount
+				tm.triIndices = restoredTriIndices
 			}
 			tm.Tag = tms.Tag
 			tm.Layer = tms.Layer
@@ -1981,13 +2027,20 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		restoredHFs = make([]*HeightfieldCollider, len(snap.Heightfields))
 		for i, hfs := range snap.Heightfields {
 			var hf *HeightfieldCollider
-			if existing, ok := existingHFByID[hfs.ID]; ok &&
-				existing.Cols == hfs.Cols &&
-				existing.Rows == hfs.Rows &&
-				existing.CellSize == hfs.CellSize &&
-				existing.Origin == hfs.Origin &&
-				slices.Equal(existing.Heights, hfs.Heights) {
-				hf = existing
+			if existing, ok := existingHFByID[hfs.ID]; ok {
+				delete(existingHFByID, hfs.ID)
+				if existing.Cols == hfs.Cols &&
+					existing.Rows == hfs.Rows &&
+					existing.CellSize == hfs.CellSize &&
+					existing.Origin == hfs.Origin &&
+					slices.Equal(existing.Heights, hfs.Heights) {
+					hf = existing
+				} else {
+					rebuilt := NewHeightfieldCollider(hfs.Cols, hfs.Rows, hfs.CellSize, hfs.Origin, hfs.Heights)
+					*existing = *rebuilt
+					existing.ID = hfs.ID
+					hf = existing
+				}
 			} else {
 				hf = NewHeightfieldCollider(hfs.Cols, hfs.Rows, hfs.CellSize, hfs.Origin, hfs.Heights)
 				hf.ID = hfs.ID
@@ -2022,6 +2075,8 @@ func (w *World) Restore(snap WorldSnapshot) error {
 			vc := existingVoxelByID[vcs.ID]
 			if vc == nil {
 				vc = &VoxelCollider{}
+			} else {
+				delete(existingVoxelByID, vcs.ID)
 			}
 			vc.ID = vcs.ID
 			vc.Tag = vcs.Tag

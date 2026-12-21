@@ -552,7 +552,7 @@ func (vc *VoxelCollider) shapeCastHit(shape Shape, delta Vec3) (RaycastHit, bool
 // ShapeCast sweeps shape along displacement delta against tm using its BVH and returns
 // the earliest hit.
 func (tm *TriMeshCollider) ShapeCast(shape Shape, delta Vec3) (RaycastHit, bool) {
-	if tm == nil || len(tm.nodes) == 0 || !shapeValid(shape) || !isFiniteVec(delta) {
+	if tm == nil || len(tm.nodes) == 0 || len(tm.Triangles) == 0 || len(tm.triOrder) != len(tm.Triangles) || !shapeValid(shape) || !isFiniteVec(delta) {
 		return RaycastHit{}, false
 	}
 	if shape.Kind == ShapeCompound {

@@ -522,24 +522,52 @@ func NewTriMeshCollider(vertices []Vec3, indices []uint32) *TriMeshCollider {
 		vertexCount: len(vertices),
 		triIndices:  triIdx,
 	}
-	if len(tris) == 0 {
-		return tm
-	}
+	tm.rebuildBVH()
+	return tm
+}
 
-	n := len(tris)
+func (tm *TriMeshCollider) hasValidBVH() bool {
+	return tm != nil && len(tm.nodes) > 0 && len(tm.Triangles) > 0 && len(tm.triOrder) == len(tm.Triangles) && boxIsFinite(tm.Bounds)
+}
+
+func (tm *TriMeshCollider) rebuildBVH() {
+	n := len(tm.Triangles)
+	if n == 0 {
+		tm.nodes = nil
+		tm.triOrder = nil
+		tm.Bounds = Box{}
+		return
+	}
 	triBounds := make([]Box, n)
 	triCentroids := make([]Vec3, n)
 	tm.triOrder = make([]int, n)
-	for i, tri := range tris {
+	for i, tri := range tm.Triangles {
 		triBounds[i] = tri.Bounds()
 		triCentroids[i] = tri.Centroid()
 		tm.triOrder[i] = i
 	}
-
 	tm.nodes = make([]bvhNode, 0, 2*n)
 	tm.buildBVH(0, n, triBounds, triCentroids)
 	tm.Bounds = tm.nodes[0].bounds
-	return tm
+}
+
+func (tm *TriMeshCollider) refitNodes() {
+	// buildBVH allocates each parent before its children, so every internal
+	// node has left > i and right > i; a single reverse pass refits bottom-up
+	// in place with zero allocations.
+	for i := len(tm.nodes) - 1; i >= 0; i-- {
+		node := &tm.nodes[i]
+		if node.triCount > 0 {
+			b := tm.Triangles[tm.triOrder[node.firstTri]].Bounds()
+			for k := 1; k < node.triCount; k++ {
+				b = unionBounds(b, tm.Triangles[tm.triOrder[node.firstTri+k]].Bounds())
+			}
+			node.bounds = b
+		} else {
+			node.bounds = unionBounds(tm.nodes[node.left].bounds, tm.nodes[node.right].bounds)
+		}
+	}
+	tm.Bounds = tm.nodes[0].bounds
 }
 
 func (tm *TriMeshCollider) attachWorld(w *World) {
@@ -598,7 +626,7 @@ func (tm *TriMeshCollider) UpdateVertices(positions []Vec3) error {
 	if tm == nil {
 		return errors.New("physics3d: cannot update vertices of nil TriMeshCollider")
 	}
-	if len(tm.Triangles) > 0 && len(tm.triIndices) != len(tm.Triangles) {
+	if len(tm.triIndices) != len(tm.Triangles) {
 		return errors.New("physics3d: TriMeshCollider has no indexed vertex topology for UpdateVertices")
 	}
 	if len(positions) != tm.vertexCount {
@@ -623,7 +651,8 @@ func (tm *TriMeshCollider) UpdateVertices(positions []Vec3) error {
 // Refit recomputes tm's BVH node AABBs bottom-up in O(N) time and zero heap
 // allocations without changing tree topology, updates tm.Bounds and broadphase
 // proxy bounds on every attached World, and wakes sleeping dynamic bodies
-// overlapping the padded union of old and new bounds.
+// overlapping the padded union of old and new bounds. If Triangles was emptied
+// or resized directly by the caller, Refit clears or rebuilds the BVH safely.
 func (tm *TriMeshCollider) Refit() {
 	if tm == nil {
 		return
@@ -631,31 +660,21 @@ func (tm *TriMeshCollider) Refit() {
 	hadOld := len(tm.nodes) > 0 && boxIsFinite(tm.Bounds)
 	oldBounds := tm.Bounds
 
-	if len(tm.nodes) == 0 || len(tm.Triangles) == 0 {
+	switch {
+	case len(tm.Triangles) == 0:
+		tm.nodes = nil
+		tm.triOrder = nil
 		tm.Bounds = Box{}
-	} else {
-		// buildBVH allocates each parent before its children, so every internal
-		// node has left > i and right > i; a single reverse pass refits bottom-up
-		// in place with zero allocations.
-		for i := len(tm.nodes) - 1; i >= 0; i-- {
-			node := &tm.nodes[i]
-			if node.triCount > 0 {
-				b := tm.Triangles[tm.triOrder[node.firstTri]].Bounds()
-				for k := 1; k < node.triCount; k++ {
-					b = unionBounds(b, tm.Triangles[tm.triOrder[node.firstTri+k]].Bounds())
-				}
-				node.bounds = b
-			} else {
-				node.bounds = unionBounds(tm.nodes[node.left].bounds, tm.nodes[node.right].bounds)
-			}
-		}
-		tm.Bounds = tm.nodes[0].bounds
+	case len(tm.nodes) == 0 || len(tm.triOrder) != len(tm.Triangles):
+		tm.rebuildBVH()
+	default:
+		tm.refitNodes()
 	}
 
 	if len(tm.worlds) == 0 {
 		return
 	}
-	hasNew := len(tm.nodes) > 0 && boxIsFinite(tm.Bounds)
+	hasNew := tm.hasValidBVH()
 	var wakeBox Box
 	hasWake := false
 	if hadOld && hasNew {
@@ -773,7 +792,7 @@ func (tm *TriMeshCollider) Raycast(ray Ray) (RaycastHit, bool) {
 }
 
 func (tm *TriMeshCollider) raycastOpt(ray Ray, backfaceCulling bool) (RaycastHit, bool) {
-	if tm == nil || len(tm.nodes) == 0 || ray.MaxDist <= 0 || !isFinite32(ray.MaxDist) || !isFiniteVec(ray.Origin) || !isFiniteVec(ray.Dir) {
+	if tm == nil || len(tm.nodes) == 0 || len(tm.Triangles) == 0 || len(tm.triOrder) != len(tm.Triangles) || ray.MaxDist <= 0 || !isFinite32(ray.MaxDist) || !isFiniteVec(ray.Origin) || !isFiniteVec(ray.Dir) {
 		return RaycastHit{}, false
 	}
 	dir := ray.Dir.Norm()
@@ -842,7 +861,7 @@ func (tm *TriMeshCollider) QueryTriangles(bounds Box, visit func(tri Triangle)) 
 }
 
 func (tm *TriMeshCollider) queryTrianglesIndexed(bounds Box, visit func(triIdx int, tri Triangle)) {
-	if tm == nil || len(tm.nodes) == 0 || !aabbOverlap(bounds, tm.nodes[0].bounds) {
+	if tm == nil || len(tm.nodes) == 0 || len(tm.Triangles) == 0 || len(tm.triOrder) != len(tm.Triangles) || !aabbOverlap(bounds, tm.nodes[0].bounds) {
 		return
 	}
 	var buf [64]int

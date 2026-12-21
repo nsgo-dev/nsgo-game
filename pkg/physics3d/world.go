@@ -404,6 +404,7 @@ type solverContact struct {
 	isHeightfield  bool
 	isVoxel        bool
 	tri            Triangle
+	triIdx         int
 	voxel          *VoxelCollider
 	voxelX         int
 	voxelY         int
@@ -417,6 +418,7 @@ type contactSortKey struct {
 	bID    int
 	childA int
 	childB int
+	triIdx int
 	start  int32
 	end    int32
 }
@@ -1280,6 +1282,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 								bias:        bias,
 								isStaticTri: true,
 								tri:         tri,
+								triIdx:      triIdx,
 								staticID:    tm.ID,
 							}
 							if mp.hasPlane {
@@ -1414,12 +1417,17 @@ func (w *World) stepSubstep(dt time.Duration) {
 			if c0.b != nil {
 				bID = c0.b.ID
 			}
+			triIdx := -1
+			if c0.isStaticTri && !c0.isHeightfield {
+				triIdx = c0.triIdx
+			}
 			keys = append(keys, contactSortKey{
 				pairY:  c0.pairPoint.Y,
 				aID:    c0.a.ID,
 				bID:    bID,
 				childA: c0.childA,
 				childB: c0.childB,
+				triIdx: triIdx,
 				start:  int32(start),
 				end:    int32(end),
 			})
@@ -1439,7 +1447,10 @@ func (w *World) stepSubstep(dt time.Duration) {
 				if c := cmp.Compare(x.childA, y.childA); c != 0 {
 					return c
 				}
-				return cmp.Compare(x.childB, y.childB)
+				if c := cmp.Compare(x.childB, y.childB); c != 0 {
+					return c
+				}
+				return cmp.Compare(x.triIdx, y.triIdx)
 			})
 			scratch := w.contactsScratch[:0]
 			if cap(scratch) < len(contacts) {
@@ -2063,7 +2074,7 @@ func manifoldGroupEnd(contacts []solverContact, start int) int {
 			b.staticID != a.staticID || b.isStaticTri != a.isStaticTri || b.isVoxel != a.isVoxel {
 			break
 		}
-		if a.isStaticTri && b.tri != a.tri {
+		if a.isStaticTri && (b.tri != a.tri || b.triIdx != a.triIdx) {
 			break
 		}
 		if a.isVoxel && (b.voxelX != a.voxelX || b.voxelY != a.voxelY || b.voxelZ != a.voxelZ) {

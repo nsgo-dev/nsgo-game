@@ -143,3 +143,64 @@ func TestTriMeshRefitPreservesTopologyAndZeroAllocs(t *testing.T) {
 		t.Fatalf("tm.worlds after RemoveTriMesh = %v, want empty", tm.worlds)
 	}
 }
+
+func TestTriMeshDirectTrianglesClearAndShrinkSafe(t *testing.T) {
+	verts := []Vec3{
+		{X: 10, Y: 0, Z: 10},
+		{X: 14, Y: 0, Z: 10},
+		{X: 14, Y: 0, Z: 14},
+		{X: 10, Y: 0, Z: 14},
+	}
+	indices := []uint32{0, 2, 1, 0, 3, 2}
+	tm := NewTriMeshCollider(verts, indices)
+
+	w := NewWorld()
+	w.AddTriMesh(tm)
+
+	// Place a sleeping body at the origin (far from the mesh at [10,14]).
+	w.AddBody(NewStaticBody(BoxShape(Box{HalfExtents: Vec3{X: 2, Y: 0.5, Z: 2}}), Vec3{Y: -0.5}))
+	originSleeper := w.AddBody(NewDynamicBody(BoxShape(Box{HalfExtents: Vec3{X: 0.5, Y: 0.5, Z: 0.5}}), Vec3{Y: 0.55}, 1))
+	for range 240 {
+		w.Step(time.Second / 60)
+		if originSleeper.Sleeping {
+			break
+		}
+	}
+	if !originSleeper.Sleeping {
+		t.Fatal("origin body did not sleep")
+	}
+
+	// Shrink tm.Triangles directly and Refit: must rebuild cleanly without panicking.
+	tm.Triangles = tm.Triangles[:1]
+	tm.Refit()
+	if !tm.hasValidBVH() || len(tm.triOrder) != 1 {
+		t.Fatalf("shrunk mesh refit left invalid BVH: nodes=%d triOrder=%d", len(tm.nodes), len(tm.triOrder))
+	}
+	if err := tm.UpdateVertices(verts); err == nil {
+		t.Fatal("UpdateVertices must reject mismatched triIndices vs Triangles after direct shrink")
+	}
+
+	// Empty tm.Triangles directly and Refit: must clear nodes/triOrder, remove broadphase proxy,
+	// and NOT wake the sleeping body at the origin.
+	tm.Triangles = nil
+	tm.Refit()
+	if len(tm.nodes) != 0 || len(tm.triOrder) != 0 {
+		t.Fatalf("emptied mesh Refit left stale BVH: nodes=%d triOrder=%d", len(tm.nodes), len(tm.triOrder))
+	}
+	if !originSleeper.Sleeping {
+		t.Fatal("emptying mesh at [10,14] must not wake unrelated sleeping body at origin")
+	}
+	// Second Refit on already-empty mesh must also not wake origin sleeper or panic.
+	tm.Refit()
+	if !originSleeper.Sleeping {
+		t.Fatal("refitting already-empty mesh woke sleeping body at origin")
+	}
+	if err := tm.UpdateVertices(verts); err == nil {
+		t.Fatal("UpdateVertices must return error instead of panicking after tm.Triangles = nil")
+	}
+	// Queries and steps against emptied mesh must not panic or hit.
+	if _, ok := w.RaycastFirst(Vec3{X: 12, Y: 5, Z: 12}, Vec3{X: 12, Y: -5, Z: 12}); ok {
+		t.Fatal("raycast should miss emptied TriMesh")
+	}
+	w.Step(time.Second / 60)
+}

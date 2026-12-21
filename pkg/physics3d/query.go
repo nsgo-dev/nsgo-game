@@ -744,7 +744,7 @@ func closestPointOnTriangle64(p, a, b, c dv) dv {
 // distance break deterministically by lowest TriangleIndex.
 func (tm *TriMeshCollider) ClosestPoint(p Vec3, maxDist float32) (ClosestPointHit, bool) {
 	none := ClosestPointHit{ChildIndex: -1, TriangleIndex: -1, MaterialIndex: -1}
-	if tm == nil || len(tm.nodes) == 0 || !isFiniteVec(p) || math.IsNaN(float64(maxDist)) || maxDist < 0 {
+	if tm == nil || len(tm.nodes) == 0 || len(tm.Triangles) == 0 || len(tm.triOrder) != len(tm.Triangles) || !isFiniteVec(p) || math.IsNaN(float64(maxDist)) || maxDist < 0 {
 		return none, false
 	}
 	pd := toDV(p)

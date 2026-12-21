@@ -890,10 +890,405 @@ func TestTriMeshRefitMatchesFreshBVHAcrossQueriesAndDynamics(t *testing.T) {
 				wFresh.Step(dt)
 			}
 			for i := range bodiesR {
-				if bodiesR[i].Pos.Sub(bodiesF[i].Pos).Len() > 1e-3 {
-					t.Fatalf("body[%d] position diverged after refit vs fresh BVH: refit=%v fresh=%v", i, bodiesR[i].Pos, bodiesF[i].Pos)
+				if bodiesR[i].Pos != bodiesF[i].Pos || bodiesR[i].Vel != bodiesF[i].Vel {
+					t.Fatalf("body[%d] diverged after refit vs fresh BVH: refit=(pos=%v vel=%v) fresh=(pos=%v vel=%v)",
+						i, bodiesR[i].Pos, bodiesR[i].Vel, bodiesF[i].Pos, bodiesF[i].Vel)
+				}
+			}
+			if wRefit.Checksum() != wFresh.Checksum() {
+				t.Fatalf("bit-exact Checksum mismatch between refit and fresh BVH worlds: refit=%#016x fresh=%#016x",
+					wRefit.Checksum(), wFresh.Checksum())
+			}
+		}
+	}
+}
+
+func TestSoftWorldPerTriangleAndPerCellMaterials(t *testing.T) {
+	asphalt := &physics3d.PhysicsMaterial{Friction: 0.95, Restitution: 0.0}
+	ice := &physics3d.PhysicsMaterial{Friction: 0.01, Restitution: 0.85}
+
+	runTriMesh := func(x float32) (posZ, maxBounceY float32) {
+		w := physics3d.NewWorld()
+		tm, _, _ := buildSplitFloorTriMesh(0)
+		tm.Materials = []*physics3d.PhysicsMaterial{asphalt, ice}
+		tm.TriangleMaterials = []uint16{0, 0, 1, 1}
+		w.AddTriMesh(tm)
+
+		sw := physics3d.NewSoftWorld()
+		sw.World = w
+		sw.Damping = 0
+		slideIdx := sw.AddParticle(physics3d.Particle{
+			Pos:      physics3d.Vec3{X: x, Y: 0.25, Z: 0},
+			Vel:      physics3d.Vec3{Z: 8},
+			InvMass:  1,
+			Radius:   0.25,
+			Friction: 0.9,
+		})
+		dropIdx := sw.AddParticle(physics3d.Particle{
+			Pos:     physics3d.Vec3{X: x, Y: 4.0, Z: 5},
+			InvMass: 1,
+			Radius:  0.25,
+		})
+		const dt = time.Second / 60
+		hitFloor := false
+		for range 90 {
+			sw.Step(dt)
+			y := sw.Particles[dropIdx].Pos.Y
+			if y <= 0.35 {
+				hitFloor = true
+			}
+			if hitFloor && y > maxBounceY {
+				maxBounceY = y
+			}
+		}
+		return sw.Particles[slideIdx].Pos.Z, maxBounceY
+	}
+	asphZ, asphBounce := runTriMesh(-6)
+	iceZ, iceBounce := runTriMesh(6)
+	if iceZ <= asphZ+2.0 {
+		t.Fatalf("XPBD TriMesh ice particle should slide farther than asphalt: ice.Z=%v asph.Z=%v", iceZ, asphZ)
+	}
+	if iceBounce <= asphBounce+0.8 {
+		t.Fatalf("XPBD TriMesh high-restitution region should bounce higher: ice=%v asph=%v", iceBounce, asphBounce)
+	}
+
+	runHeightfield := func(x float32) (posZ, maxBounceY float32) {
+		const cols, rows = 17, 17
+		hf := physics3d.NewHeightfieldCollider(cols, rows, 4, physics3d.Vec3{X: -32, Y: 0, Z: -8}, make([]float32, cols*rows))
+		hf.Materials = []*physics3d.PhysicsMaterial{asphalt, ice}
+		hf.CellMaterials = make([]uint16, (cols-1)*(rows-1))
+		for cz := 0; cz < rows-1; cz++ {
+			for cx := 0; cx < cols-1; cx++ {
+				if cx >= 8 {
+					hf.CellMaterials[cz*(cols-1)+cx] = 1
 				}
 			}
 		}
+		w := physics3d.NewWorld()
+		w.AddHeightfield(hf)
+
+		sw := physics3d.NewSoftWorld()
+		sw.World = w
+		sw.Damping = 0
+		slideIdx := sw.AddParticle(physics3d.Particle{
+			Pos:      physics3d.Vec3{X: x, Y: 0.25, Z: 0},
+			Vel:      physics3d.Vec3{Z: 8},
+			InvMass:  1,
+			Radius:   0.25,
+			Friction: 0.9,
+		})
+		dropIdx := sw.AddParticle(physics3d.Particle{
+			Pos:     physics3d.Vec3{X: x, Y: 4.0, Z: 5},
+			InvMass: 1,
+			Radius:  0.25,
+		})
+		const dt = time.Second / 60
+		hitFloor := false
+		for range 90 {
+			sw.Step(dt)
+			y := sw.Particles[dropIdx].Pos.Y
+			if y <= 0.35 {
+				hitFloor = true
+			}
+			if hitFloor && y > maxBounceY {
+				maxBounceY = y
+			}
+		}
+		return sw.Particles[slideIdx].Pos.Z, maxBounceY
+	}
+	hfAsphZ, hfAsphBounce := runHeightfield(-10)
+	hfIceZ, hfIceBounce := runHeightfield(10)
+	if hfIceZ <= hfAsphZ+2.0 {
+		t.Fatalf("XPBD Heightfield ice particle should slide farther than asphalt: ice.Z=%v asph.Z=%v", hfIceZ, hfAsphZ)
+	}
+	if hfIceBounce <= hfAsphBounce+0.8 {
+		t.Fatalf("XPBD Heightfield high-restitution cell should bounce higher: ice=%v asph=%v", hfIceBounce, hfAsphBounce)
+	}
+}
+
+func TestTriMeshSnapshotRollbackTopologyNilSlotsV6AndDuplicateID(t *testing.T) {
+	asphalt := &physics3d.PhysicsMaterial{Friction: 0.9, Restitution: 0.0}
+	ice := &physics3d.PhysicsMaterial{Friction: 0.02, Restitution: 0.5}
+
+	tm, verts, _ := buildSplitFloorTriMesh(0)
+	// Include a nil slot in Materials to verify -1 MaterialIndices round-trip.
+	tm.Materials = []*physics3d.PhysicsMaterial{asphalt, nil, ice}
+	tm.TriangleMaterials = []uint16{0, 1, 2, 2}
+
+	w := physics3d.NewWorld()
+	w.AddTriMesh(tm)
+	box := w.AddBody(physics3d.NewDynamicBody(
+		physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}),
+		physics3d.Vec3{X: 6, Y: 0.55, Z: 5},
+		1.0,
+	))
+
+	const dt = time.Second / 60
+	for range 240 {
+		w.Step(dt)
+		if box.Sleeping {
+			break
+		}
+	}
+	if !box.Sleeping {
+		t.Fatal("box did not settle to sleep before snapshot")
+	}
+
+	snap := w.Save()
+	snapChecksum := w.Checksum()
+
+	// (a) Verify nil slot persisted as -1 and survives JSON round-trip.
+	if len(snap.TriMeshes) != 1 || len(snap.TriMeshes[0].MaterialIndices) != 3 || snap.TriMeshes[0].MaterialIndices[1] != -1 {
+		t.Fatalf("unexpected TriMeshSnapshot.MaterialIndices: %+v", snap.TriMeshes)
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	var decoded physics3d.WorldSnapshot
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+
+	// (b) Deform tm via UpdateVertices, then perform in-place rollback Restore:
+	// caller's tm pointer must be preserved in place, attached to w, restored to Y=0,
+	// and still accept subsequent UpdateVertices calls!
+	dropped := make([]physics3d.Vec3, len(verts))
+	for i, v := range verts {
+		dropped[i] = physics3d.Vec3{X: v.X, Y: -3, Z: v.Z}
+	}
+	if err := tm.UpdateVertices(dropped); err != nil {
+		t.Fatalf("UpdateVertices drop: %v", err)
+	}
+	for range 20 {
+		w.Step(dt)
+	}
+	if err := w.Restore(decoded); err != nil {
+		t.Fatalf("rollback Restore: %v", err)
+	}
+	if w.TriMeshes()[0] != tm {
+		t.Fatal("in-place rollback Restore replaced caller *TriMeshCollider pointer")
+	}
+	if w.Checksum() != snapChecksum {
+		t.Fatalf("rollback Checksum = %#016x, want %#016x", w.Checksum(), snapChecksum)
+	}
+	if tm.Materials[1] != nil || tm.Materials[0] == nil || tm.Materials[2] == nil {
+		t.Fatalf("nil slot in Materials not preserved on Restore: %+v", tm.Materials)
+	}
+	if err := tm.UpdateVertices(dropped); err != nil {
+		t.Fatalf("UpdateVertices after rollback Restore failed: %v", err)
+	}
+	if box.Sleeping {
+		t.Fatal("UpdateVertices after rollback Restore should still wake sleeping body on w")
+	}
+
+	// (c) & (d) Fresh-world Restore preserves indexed topology, supports UpdateVertices + Refit waking sleepers,
+	// and produces bit-exact Checksum parity with the original refitted world.
+	fresh := physics3d.NewWorld()
+	if err := fresh.Restore(decoded); err != nil {
+		t.Fatalf("fresh Restore: %v", err)
+	}
+	if fresh.Checksum() != snapChecksum {
+		t.Fatalf("fresh Restore Checksum = %#016x, want %#016x", fresh.Checksum(), snapChecksum)
+	}
+	freshTM := fresh.TriMeshes()[0]
+	if freshTM.Materials[1] != nil {
+		t.Fatal("fresh Restore lost nil slot in Materials")
+	}
+	freshBox := fresh.Bodies()[0]
+	if !freshBox.Sleeping {
+		t.Fatal("expected restored freshBox to start sleeping")
+	}
+	if err := freshTM.UpdateVertices(dropped); err != nil {
+		t.Fatalf("UpdateVertices on fresh-restored TriMesh failed: %v", err)
+	}
+	if freshBox.Sleeping {
+		t.Fatal("UpdateVertices on fresh-restored TriMesh must wake sleeping body")
+	}
+	for range 60 {
+		w.Step(dt)
+		fresh.Step(dt)
+	}
+	if w.Checksum() != fresh.Checksum() {
+		t.Fatalf("post-UpdateVertices Checksum diverged between rollback and fresh-restored worlds: w=%#016x fresh=%#016x",
+			w.Checksum(), fresh.Checksum())
+	}
+
+	// (e) Restoring a v6 snapshot into v7 works seamlessly.
+	v6 := decoded
+	v6.Version = 6
+	v6.TriMeshes = append([]physics3d.TriMeshSnapshot(nil), decoded.TriMeshes...)
+	v6.TriMeshes[0].VertexCount = 0
+	v6.TriMeshes[0].Indices = nil
+	v6.TriMeshes[0].MaterialIndices = nil
+	v6.TriMeshes[0].TriangleMaterials = nil
+	wV6 := physics3d.NewWorld()
+	if err := wV6.Restore(v6); err != nil {
+		t.Fatalf("v6 Restore failed: %v", err)
+	}
+	if len(wV6.TriMeshes()) != 1 || len(wV6.TriMeshes()[0].Triangles) != 4 {
+		t.Fatalf("v6 Restore lost triangles: %+v", wV6.TriMeshes())
+	}
+
+	// (f) Duplicate collider IDs in a snapshot must not alias the same pointer.
+	dupSnap := decoded
+	dupSnap.TriMeshes = []physics3d.TriMeshSnapshot{decoded.TriMeshes[0], decoded.TriMeshes[0]}
+	dupSnap.TriMeshes[1].Tag = "second"
+	wDup := physics3d.NewWorld()
+	wDup.AddTriMesh(physics3d.NewTriMeshCollider(verts, []uint32{0, 3, 4, 0, 4, 1, 1, 4, 5, 1, 5, 2}))
+	if err := wDup.Restore(dupSnap); err != nil {
+		t.Fatalf("dupSnap Restore: %v", err)
+	}
+	if len(wDup.TriMeshes()) != 2 || wDup.TriMeshes()[0] == wDup.TriMeshes()[1] {
+		t.Fatal("duplicate TriMesh ID in snapshot aliased the same *TriMeshCollider pointer")
+	}
+
+	// (g) Validation rejects corrupt VertexCount / Indices without mutating world.
+	badNegVC := decoded
+	badNegVC.TriMeshes = append([]physics3d.TriMeshSnapshot(nil), decoded.TriMeshes...)
+	badNegVC.TriMeshes[0].VertexCount = -1
+	if err := physics3d.NewWorld().Restore(badNegVC); err == nil {
+		t.Fatal("expected Restore to reject negative VertexCount")
+	}
+	badIdxLen := decoded
+	badIdxLen.TriMeshes = append([]physics3d.TriMeshSnapshot(nil), decoded.TriMeshes...)
+	badIdxLen.TriMeshes[0].Indices = []uint32{0, 1}
+	if err := physics3d.NewWorld().Restore(badIdxLen); err == nil {
+		t.Fatal("expected Restore to reject mismatched Indices length")
+	}
+	badIdxRange := decoded
+	badIdxRange.TriMeshes = append([]physics3d.TriMeshSnapshot(nil), decoded.TriMeshes...)
+	badIdxRange.TriMeshes[0].Indices = append([]uint32(nil), decoded.TriMeshes[0].Indices...)
+	badIdxRange.TriMeshes[0].Indices[0] = uint32(decoded.TriMeshes[0].VertexCount)
+	if err := physics3d.NewWorld().Restore(badIdxRange); err == nil {
+		t.Fatal("expected Restore to reject out-of-range vertex index")
+	}
+}
+
+func TestTriMeshRefitExpandsIntoSleeperAndDegenerateTriangleCollapse(t *testing.T) {
+	// 1. Translating/expanding a TriMesh INTO a sleeping body wakes it.
+	verts := []physics3d.Vec3{
+		{X: 20, Y: 0, Z: -2},
+		{X: 24, Y: 0, Z: -2},
+		{X: 24, Y: 0, Z: 2},
+		{X: 20, Y: 0, Z: 2},
+	}
+	indices := []uint32{0, 2, 1, 0, 3, 2}
+	tm := physics3d.NewTriMeshCollider(verts, indices)
+
+	w := physics3d.NewWorld()
+	w.AddTriMesh(tm)
+	w.AddBody(physics3d.NewStaticBody(
+		physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 5, Y: 0.5, Z: 5}}),
+		physics3d.Vec3{Y: -0.5},
+	))
+	sleeper := w.AddBody(physics3d.NewDynamicBody(
+		physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}),
+		physics3d.Vec3{X: 0, Y: 0.55, Z: 0},
+		1.0,
+	))
+
+	const dt = time.Second / 60
+	for range 240 {
+		w.Step(dt)
+		if sleeper.Sleeping {
+			break
+		}
+	}
+	if !sleeper.Sleeping {
+		t.Fatal("sleeper did not settle")
+	}
+
+	// Move mesh from X=[20,24] directly into X=[-2,2], Y=0.5 overlapping sleeper.
+	movedIn := []physics3d.Vec3{
+		{X: -2, Y: 0.5, Z: -2},
+		{X: 2, Y: 0.5, Z: -2},
+		{X: 2, Y: 0.5, Z: 2},
+		{X: -2, Y: 0.5, Z: 2},
+	}
+	if err := tm.UpdateVertices(movedIn); err != nil {
+		t.Fatalf("UpdateVertices move-in: %v", err)
+	}
+	if sleeper.Sleeping {
+		t.Fatal("TriMesh expanding/translating into sleeping body must wake it")
+	}
+
+	// 2. Collapsing triangles to zero area (degenerate normal) must not produce NaN or panic.
+	collapsed := []physics3d.Vec3{
+		{X: 0, Y: 0.5, Z: 0},
+		{X: 0, Y: 0.5, Z: 0},
+		{X: 0, Y: 0.5, Z: 0},
+		{X: 0, Y: 0.5, Z: 0},
+	}
+	if err := tm.UpdateVertices(collapsed); err != nil {
+		t.Fatalf("UpdateVertices collapse: %v", err)
+	}
+	_, _ = w.RaycastFirst(physics3d.Vec3{Y: 5}, physics3d.Vec3{Y: -5})
+	_, _ = w.ShapeCast(physics3d.SphereShape(physics3d.Sphere{Radius: 0.5}), physics3d.Vec3{Y: 5}, physics3d.QuatIdentity(), physics3d.Vec3{Y: -10})
+	_, _ = w.ClosestPoint(physics3d.Vec3{Y: 2}, 10)
+	for range 10 {
+		w.Step(dt)
+	}
+	if math.IsNaN(float64(sleeper.Pos.Y)) || math.IsInf(float64(sleeper.Pos.Y), 0) {
+		t.Fatalf("degenerate collapsed triangle produced non-finite body pose: %v", sleeper.Pos)
+	}
+}
+
+func TestPerTriangleMaterialsAcrossAdditionalShapes(t *testing.T) {
+	asphalt := &physics3d.PhysicsMaterial{Friction: 0.95, Restitution: 0.0}
+	ice := &physics3d.PhysicsMaterial{Friction: 0.02, Restitution: 0.0}
+
+	hull, err := physics3d.NewConvexHull([]physics3d.Vec3{
+		{X: -0.4, Y: -0.4, Z: -0.4}, {X: 0.4, Y: -0.4, Z: -0.4},
+		{X: 0.4, Y: -0.4, Z: 0.4}, {X: -0.4, Y: -0.4, Z: 0.4},
+		{X: -0.3, Y: 0.4, Z: -0.3}, {X: 0.3, Y: 0.4, Z: -0.3},
+		{X: 0.3, Y: 0.4, Z: 0.3}, {X: -0.3, Y: 0.4, Z: 0.3},
+	}, 0)
+	if err != nil {
+		t.Fatalf("NewConvexHull: %v", err)
+	}
+
+	shapes := []struct {
+		name  string
+		shape physics3d.Shape
+		y     float32
+	}{
+		{"capsule", physics3d.CapsuleShape(physics3d.VerticalCapsule(physics3d.Vec3{}, 0.3, 1.0)), 0.55},
+		{"cylinder", physics3d.CylinderShape(physics3d.VerticalCylinder(physics3d.Vec3{}, 0.35, 0.8)), 0.45},
+		{"convex_hull", physics3d.ConvexHullShape(hull.Recentered()), 0.45},
+		{"compound", physics3d.CompoundShape(
+			physics3d.CompoundChild{Shape: physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.4, Y: 0.25, Z: 0.4}}), Offset: physics3d.Vec3{Y: 0.25}, Mass: 1},
+			physics3d.CompoundChild{Shape: physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.25, Y: 0.25, Z: 0.25}}), Offset: physics3d.Vec3{Y: 0.75}, Mass: 0.5},
+		), 0.05},
+	}
+
+	const dt = time.Second / 60
+	for _, tc := range shapes {
+		t.Run(tc.name, func(t *testing.T) {
+			w := physics3d.NewWorld()
+			tm, _, _ := buildSplitFloorTriMesh(0)
+			tm.Materials = []*physics3d.PhysicsMaterial{asphalt, ice}
+			tm.TriangleMaterials = []uint16{0, 0, 1, 1}
+			w.AddTriMesh(tm)
+
+			spawn := func(x float32) *physics3d.Body {
+				b := physics3d.NewDynamicBody(tc.shape, physics3d.Vec3{X: x, Y: tc.y, Z: 0}, 1.0)
+				b.LockRotation = true
+				b.Friction = 0.8
+				b.LinearDamping = 0
+				b.Vel = physics3d.Vec3{Z: 10}
+				return w.AddBody(b)
+			}
+			asphBody := spawn(-6)
+			iceBody := spawn(6)
+
+			for range 90 {
+				w.Step(dt)
+			}
+			if iceBody.Pos.Z <= asphBody.Pos.Z+2.5 {
+				t.Fatalf("%s: ice body should slide significantly farther than asphalt body: ice.Z=%v asph.Z=%v",
+					tc.name, iceBody.Pos.Z, asphBody.Pos.Z)
+			}
+		})
 	}
 }
