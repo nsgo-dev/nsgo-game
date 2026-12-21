@@ -418,14 +418,14 @@ sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
 - **`BillboardFixed`**（`billboard: fixed`）：朝向配置的 `Axis` 法线（默认 `+Z`，在 `SpaceLocal` 中随 `Emitter3D.Rotation` 旋转）并支持逐粒子滚转。
 - **`BillboardVelocity`**（`billboard: velocity`）：沿速度方向对齐并面向相机，但不拉伸长度。
 - **HDR / 自发光颜色**：`Emitter3D.Intensity`（`intensity:`，默认 `1`）与按归一化年龄采样的 `IntensityCurve`（`intensityCurve:`），以及 `Trail3DConfig` 上的同名字段，在着色器中缩放 RGB 以保持打包颜色仍为 8 位；大于 `1` 的值在 HDR / `LinearOutput` 通道中不截断（可驱动场景泛光），在 LDR 目标上自动截断。
-- **混合模式、Alpha 裁剪与深度写入**：支持 `BlendAlpha`（`alpha`，默认）、`BlendAdditive`（`additive`）、`BlendPremultiplied`（`premultiplied`）、`BlendMultiply`（`multiply`，`gpu.BlendMultiply()`）与 `BlendOpaque`（`opaque`，`gpu.BlendOpaque()`）。`AlphaCutoff`（`alphaCutoff:`，范围 `(0, 1]`，`0` 表示关闭）会丢弃低于阈值的片元。`DepthWrite`（`depthWrite:`）对 `opaque` 与开启 Alpha 裁剪的发射器默认为 `true`，其余默认为 `false`；不透明与 Alpha 裁剪发射器在 `scenemodel` 的不透明阶段而非透明阶段绘制。
+- **混合模式、Alpha 裁剪与深度写入**：支持 `BlendAlpha`（`alpha`，默认）、`BlendAdditive`（`additive`）、`BlendPremultiplied`（`premultiplied`）、`BlendMultiply`（`multiply`，`gpu.BlendMultiply()`）与 `BlendOpaque`（`opaque`，`gpu.BlendOpaque()`）。各模式的 `Color`、`ColorCurve` 与 `AlphaCurve` 都是直通 alpha，`BlendPremultiplied` 由粒子、网格与拖尾着色器把 RGB 乘以 alpha。`AlphaCutoff`（`alphaCutoff:`，范围 `(0, 1]`，`0` 表示关闭）会丢弃低于阈值的片元。`DepthWrite`（`depthWrite:`）对 `opaque` 与开启 Alpha 裁剪的发射器默认为 `true`，其余默认为 `false`；不透明与 Alpha 裁剪发射器在 `scenemodel` 的不透明阶段而非透明阶段绘制。
 - **排序模式与优先级**：`Sort`（`sort: depth | oldestFirst | youngestFirst | none`，透明/预乘/正片叠底默认 `depth`，加法/不透明默认 `none`）由 `e.SortParticles(camPos, camForward)` 执行（`oldestFirst` / `youngestFirst` 在交换移除后仍稳定保持生成顺序）。`SortPriority`（`sortPriority:`）在 `scenemodel` 中优先于原点深度调整发射器绘制顺序（值越大越晚绘制、显示在上层）。
 
 ### 实例化 GPU 绘制（`GPUParticles3D`）
 
 `GPUParticles3D` 持有共享的 4 顶点单位四边形缓冲（`StepVertex`）以及可自动扩容的 40 字节逐实例缓冲（`StepInstance`：`center: vec3<f32>`、`right: vec3<f32>`、`up: vec3<f32>`、`color: unorm8x4`），只需单次 `DrawIndexedInstanced` 调用即可绘制上万个粒子。它不依赖计算着色器或存储缓冲，因此可在 WebGL 2 / OpenGL ES 3.0、Metal、Vulkan、D3D11 与 WebGPU 上一致运行。
 
-`ParticleWGSL`、`ParticleSoftCircleWGSL` 与 `ParticleTexturedWGSL` 均在 `@group(0) @binding(0)` 绑定标准 3D 相机 uniform（`view`、`proj`、`view_proj`、`eye`），与 `render3d.CameraBuffer` 逐字节兼容：
+`ParticleWGSL`、`ParticleSoftCircleWGSL` 与 `ParticleTexturedWGSL` 均在 `@group(0) @binding(0)` 绑定标准 3D 相机 uniform（`view`、`proj`、`view_proj`、`eye`），与 `render3d.CameraBuffer` 逐字节兼容。它们把实例颜色视为 sRGB、把纹理采样视为线性值（颜色纹理请用 sRGB 格式上传），在线性空间着色，并在输出时编码为 sRGB；为线性 HDR 目标设置 `ParticlePipelineOptions.LinearOutput`，或 `ColorFormat` 为 sRGB 格式时则直接写出线性值：
 
 ```go
 // 在 gpu.View 的 OnReady 中：

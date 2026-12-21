@@ -16,6 +16,7 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
+// particlePipeKey selects a particle pipeline. linear is set where the billboard pipelines set it, so particles match sprites on every target: lit shading under RendererOptions.LinearOutput, which a glow or auto-exposure scene forces, writes linear RGB, and other passes encode to sRGB unless the target format does.
 type particlePipeKey struct {
 	blend       particles.ParticleBlendMode
 	textured    bool
@@ -25,6 +26,7 @@ type particlePipeKey struct {
 	alphaCutoff float32
 	colorFormat gpu.TextureFormat
 	sampleCount int
+	linear      bool
 }
 
 type particleMeshPipeKey struct {
@@ -683,6 +685,7 @@ func (r *Renderer) ensureParticlePipeline(blend particles.ParticleBlendMode, tex
 		alphaCutoff: alphaCutoff,
 		colorFormat: colorFmt,
 		sampleCount: sampleCount,
+		linear:      r.opts.LinearOutput && r.shading == ShadingLit,
 	}
 	if p, ok := r.particlePipes[key]; ok && p != nil {
 		return p, nil
@@ -720,6 +723,7 @@ func (r *Renderer) ensureParticlePipeline(blend particles.ParticleBlendMode, tex
 		Blend:         blend,
 		AlphaCutoff:   alphaCutoff,
 		HDR:           hdr,
+		LinearOutput:  key.linear,
 		Flipbook:      flipbook,
 		SampleCount:   sampleCount,
 		Retained:      r.opts.Retained,

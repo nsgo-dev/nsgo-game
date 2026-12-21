@@ -546,7 +546,7 @@ func (t *particleTrail3D) appendTube(dst []byte, cfg Trail3DConfig, reduceFlashe
 }
 
 // ParticleTrail3DWGSL is a WGSL shader module for 3D particle ribbon and tube trails.
-// It binds the standard 3D camera uniform at @group(0) @binding(0). Entry points are "vs_main" and "fs_main".
+// It binds the standard 3D camera uniform at @group(0) @binding(0). Entry points are "vs_main", "fs_main", and "fs_main_premul", which multiplies RGB by alpha for [BlendPremultiplied].
 const ParticleTrail3DWGSL = `struct Camera {
 	view: mat4x4<f32>,
 	proj: mat4x4<f32>,
@@ -581,6 +581,11 @@ fn vs_main(in: VertexIn) -> VertexOut {
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	return in.color;
+}
+
+@fragment
+fn fs_main_premul(in: VertexOut) -> @location(0) vec4<f32> {
+	return vec4<f32>(in.color.rgb * in.color.a, in.color.a);
 }
 `
 
@@ -625,10 +630,14 @@ func NewTrail3DPipeline(cx *core.Scope, dev *gpu.Device, opts Trail3DPipelineOpt
 	if label == "" {
 		label = "particles3d.trails"
 	}
+	fragEntry := "fs_main"
+	if opts.Blend == BlendPremultiplied {
+		fragEntry = "fs_main_premul"
+	}
 	desc := gpu.PipelineDesc{
 		Label:         label,
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
-		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: fragEntry},
 		Layouts:       []*gpu.BindGroupLayout{opts.CameraLayout},
 		VertexBuffers: []gpu.VertexBufferLayout{vbLayout},
 		Primitive: gpu.PrimitiveState{

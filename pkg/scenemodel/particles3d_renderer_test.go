@@ -161,8 +161,8 @@ func TestRendererDrawsParticles3DBlendModesAndDepthSorting(t *testing.T) {
 			t.Fatalf("Build: %v", err)
 		}
 		em := built.Emitter3D("p").Emitter
-		// Near premultiplied half-red (0.5, 0, 0, 0.5) over far opaque blue (0, 0, 1, 1) -> (128, 0, 128).
-		em.Color = core.RGBA(0x800000, 0.5)
+		// Near straight half-transparent red, which the shader premultiplies, over far opaque blue (0, 0, 1, 1) -> (128, 0, 128).
+		em.Color = core.RGBA(0xff0000, 0.5)
 		em.Position = math3d.Vec3{Z: 2}
 		em.Burst(1)
 		em.Color = core.RGBA(0x0000ff, 1)
