@@ -115,7 +115,7 @@ hit.PlayWith(audio.Voice{Volume: 0.9}, sound.PlayOptions{Owner: enemyID})
 
 ## 总线效果链
 
-`mixer.SetGroupEffects(group, ...)` 为分组配置一条按顺序执行的 DSP 总线效果链，`mixer.GroupEffects(group)` 可读回该链。可用效果包括 `sound.LowPass`、`sound.HighPass`、`sound.BandPass`、`sound.Notch`、`sound.PeakingEQ`、`sound.EQ`、`sound.LowShelf`、`sound.HighShelf`、`sound.Delay`、`sound.Reverb`、`sound.Chorus`、`sound.Phaser`、`sound.Distortion`、`sound.PitchShift`、`sound.Panner`、`sound.StereoWidth`、`sound.Compressor`、`sound.Limiter`、`sound.Gain` 和 `sound.Bitcrush`。
+`mixer.SetGroupEffects(group, ...)` 为分组配置一条按顺序执行的 DSP 总线效果链，`mixer.GroupEffects(group)` 可读回该链。可用效果包括 `sound.LowPass`、`sound.HighPass`、`sound.BandPass`、`sound.Notch`、`sound.PeakingEQ`、`sound.EQ`、`sound.LowShelf`、`sound.HighShelf`、`sound.Delay`、`sound.Reverb`、`sound.Chorus`、`sound.Phaser`、`sound.Distortion`、`sound.PitchShift`、`sound.Panner`、`sound.StereoWidth`、`sound.Binaural`、`sound.Compressor`、`sound.Limiter`、`sound.Gain` 和 `sound.Bitcrush`。
 项目 `game.yaml` 中 `audio.buses` 的 `effects` 通过 [`project.File.ConfigureMixer`](project.md) 安装同样的效果链。
 
 按作用分成几类：
@@ -123,7 +123,7 @@ hit.PlayWith(audio.Voice{Volume: 0.9}, sound.PlayOptions{Owner: enemyID})
 - **滤波器**是二阶 RBJ biquad：`LowPass` 与 `HighPass` 保留一侧，`BandPass` 与 `Notch` 围绕某个频率工作，`PeakingEQ`、`LowShelf` 与 `HighShelf` 以 dB 改变一段频带，`EQ` 依次应用一组频带（`EQBandPeaking`、`EQBandLowShelf` 或 `EQBandHighShelf`），因此一个条目可以同时塑形多个频率。`Q` 不是正数时按巴特沃斯取值。
 - **动态**是 `Compressor`（阈值、比率、起音与释放）、`SidechainCompressor`（在 `SoftwareMixer` 中由另一条总线作为侧链键控）、`Limiter`（逐采样削峰）和 `LookaheadLimiter`（5ms 前瞻、真峰值安全、带指数释放 `releaseMs` 的限制器）。
 - **调制与失真**：`Chorus` 从以 `rateHz`、按 `depthMs` 围绕 20ms 摆动的延迟读取湿声副本；`Phaser` 让四级全通在 400 Hz 与 1600 Hz 之间扫频，带反馈与干湿比；`Distortion` 把采样放大指定 dB 后按 `DistortionClip`、`DistortionTanh` 或 `DistortionFold` 塑形；`PitchShift` 以重叠的 40ms Hann 颗粒按半音移调，缓冲区时长与时序保持不变。
-- **摆位**：`Panner` 按等功率律在左右声道之间移动立体声（`pan` 取 -1 到 1，单声道不变），`StereoWidth` 在 0 处把立体声收成单声道、在 2 处加宽。
+- **摆位**：`Panner` 按等功率律在左右声道之间移动立体声（`pan` 取 -1 到 1，单声道不变），`StereoWidth` 在 0 处把立体声收成单声道、在 2 处加宽，`Binaural` 使用内置纯 Go HRTF 数据集按固定方位角（`-180..180°`）与仰角（`-90..90°`）对立体声进行双耳空间化。
 
 所有内置效果都同时实现 `BusEffect`（无状态的原地 `ProcessSamples`，参数不可用如 NaN 时原样返回采样）与 `StatefulBusEffect`（供 `SoftwareMixer` 使用、每块零堆分配的有状态 `EffectInstance.Process`）。
 
@@ -194,7 +194,8 @@ engine.SetVelocity(sound.Vec3(nextShipVel))
 - **按需开启的多普勒频移**：在 `Spatial3DOptions` / `Spatial2DOptions` 中设置 `Doppler: true`（或在 `.sound.yaml` 资源中设置 `doppler: true`），并传入 `Listener3D.Velocity` / `Playback3D.SetVelocity`（或 2D 对应方法）。播放速率按 `(c + k*vL) / (c + k*vS)` 缩放，使用 `SpeedOfSound`（默认 `DefaultSpeedOfSound` 即 `343`）与 `DopplerScale`（默认 `1`），并安全钳制在 `[MinDopplerRatio, MaxDopplerRatio]`（`[0.5, 2.0]`）内，防范 `NaN`、无穷大、零距离与超音速接近速度。`Doppler` 为 `false` 时，速度变化不会改动播放速率。
 - **距离低通滤波（`farCutoffHz`）**：在 `Spatial3DOptions` / `Spatial2DOptions`（或 `.sound.yaml` 的 `spatial.farCutoffHz`）中设置 `FarCutoffHz`，即可通过 `DistanceCutoffHz` 与 `Playback3D.CutoffHz()` / `Playback2D.CutoffHz()` 在 `Near`（直通，`0`）与 `Far`（`farCutoffHz`）之间按对数插值计算低通截止频率。将单次播放 PCM 经 `SoftwareMixer.NewVoice()` / `SoftwareVoice.SetCutoffHz` 与 `SoftwareMixer.MixVoice` 混音，可实现无爆音、每块零分配的距离低通滤波。
 - **定向声源锥与单声源覆盖**：将 `Spatial3DOptions` 传入 `Listener3D.Spatialize`、`Spatialize3D`、`Listener3D.VoiceWithOptions`、`Effect.Play3D` 或 `Cue.Play3D`，可配置定向发射锥（`SourceForward`、`InnerConeAngle`、`OuterConeAngle`、`OuterGain`）或覆盖单个声源的 `Near`/`Far`/`Rolloff`/`RolloffFactor`。
-- **姿态辅助与 Cue**：`Listener3D.SetPose(pos, forward, up)` 和 `Listener3D.LookAt(target, up)` 在保留衰减参数的前提下更新姿态；`Cue.PlayAt3D` 和 `Cue.Play3D` 可在 3D 空间中播放随机化音效变体。
+- **双耳 HRTF 与耳机模式**：在 `Listener3D` 上设置 `SpatialMode: sound.SpatialModeHRTF`，或调用 `Mixer.SetHeadphoneMode(true)` / `Mixer.SetSpatialMode(sound.SpatialModeHRTF)`（以及 `SoftwareMixer`、`SoftwareVoice` 的对应方法，或独立的 `BinauralVoice` 与 `DefaultHRTFDataset` / `NewHRTFDataset`），即可为软件混音 3D 声音启用 Woodworth-Schlosberg 分数延迟 ITD、频率相关头影 ILD、前后耳廓频谱差、仰角线索与无爆音滤波器交叉淡化（`testing.AllocsPerRun == 0`）。HRTF 实际生效时会自动跳过平坦的 `DefaultRearGain` 乘子（由 HRIR 直接建模后方衰减）；硬件播放与单声道模式下仍保留 `DefaultRearGain`。
+- **姿态辅助与 Cue**：`Listener3D.SetPose(pos, forward, up)`、`Listener3D.LookAt(target, up)` 与 `Listener3D.Direction(pos)` 用于更新姿态并查询听者相对方位角/仰角（`Spatial3D.AzimuthDeg`、`Spatial3D.ElevationDeg`）；`Cue.PlayAt3D` 和 `Cue.Play3D` 可在 3D 空间中播放随机化音效变体。
 
 ## 声音区域
 
@@ -231,9 +232,9 @@ mixer.FollowSystemMono() // 恢复跟随操作系统的单声道音频开关
 mixer.SetBalance(-0.3)   // 关闭单声道时将立体声声像向左偏移 0.3（截断在 [-1, 1]）
 ```
 
-- **单声道模式**：当 `mixer.Mono()` 为 `true` 时，混音器启动（以及未来 NSGo 提供实时 `Playback.SetPan` 后更新）的每个声音都会以声像 `0` 播放，同时完整保留距离、后方头影和定向声源锥衰减，确保距离线索不丢失。`Listener2D.Pan`、`Listener3D.Pan` 与 `Playback3D.Pan()` 仍返回听者计算出的真实几何方向，因此方向性字幕（`a11y.CaptionTrack.ShowSFXAt`）仍能保留声音原本的方向。
+- **单声道模式**：当 `mixer.Mono()` 为 `true` 时，混音器启动或更新的每个声音都会以声像 `0` 播放，同时完整保留距离、后方头影和定向声源锥衰减；双耳 HRTF 处理（`BinauralVoice`、`SoftwareVoice`、`SoftwareMixer` 与 `Mixer`）会平滑交叉淡出并干净绕过，避免单声道合混引入梳状滤波染色。`Mixer` 也会将单声道切换同步到 `audio.SetMonoOutput`。`Listener2D.Pan`、`Listener3D.Pan` 与 `Playback3D.Pan()` 仍返回听者计算出的真实几何方向，因此方向性字幕（`a11y.CaptionTrack.ShowSFXAt`）仍能保留声音原本的方向。
 - **左右平衡**：`SetBalance(float32)` 设置 `[-1, 1]` 内的平衡偏移（`-1` 极左、`0` 居中、`+1` 极右；越界值会被截断，`NaN` 归 `0`）。未开启单声道时，每个声音的声像会叠加 `Balance()` 并截断到 `[-1, 1]`；开启单声道时声音始终以声像 `0` 播放，但已设置的平衡值会保留，待关闭单声道后继续生效。
-- **系统开关与玩家设置**：在显式调用 `SetMono` 之前，`NewMixer` 会跟随平台的单声道音频开关，调用 `FollowSystemMono()` 可重新恢复跟随系统。两项偏好均保存在 `save.AudioSettings`（`Mono *bool`，`nil` 表示跟随系统；`Balance float64` 范围 `[-1, 1]`）中，由 `save.Apply` 应用到 `SettingsTargets.Sound`，并在 `gameui.SettingsMenu` 的音频标签页中提供 **Mono Audio** 与 **Balance** 两行控件。
+- **系统开关与玩家设置**：在显式调用 `SetMono` 之前，`NewMixer` 会跟随平台的单声道音频开关，调用 `FollowSystemMono()` 可重新恢复跟随系统。单声道、左右平衡与耳机 HRTF 偏好均保存在 `save.AudioSettings`（`Mono *bool`，`nil` 表示跟随系统；`Balance float64` 范围 `[-1, 1]`；`HeadphoneMode bool`）中，由 `save.Apply` 应用到 `SettingsTargets.Sound`，并在 `gameui.SettingsMenu` 的音频标签页中提供 **Mono Audio** 与 **Balance** 两行控件。
 - **立体声资源与 NSGo 后续能力**：在 NSGo 支持将最终输出混音为单声道（`nsgo-dev/nsgo#2676`）之前，立体声音频文件（如立体声配乐或环境音）仍保持原有声道；跟随系统单声道开关会在 NSGo 为 `Env` 暴露 `MonoAudio`（`nsgo-dev/nsgo#2677`）后自动生效（NSGo v0.3.4 上默认为 `false`）。
 
 ## Music 与交叉淡化

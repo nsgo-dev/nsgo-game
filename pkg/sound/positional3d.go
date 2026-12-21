@@ -518,7 +518,8 @@ func (s *Effect) PlayAt3DWith(l Listener3D, pos Vec3, v audio.Voice, opts PlayOp
 	if !s.playable() {
 		return false
 	}
-	sp := l.Spatialize(pos, Spatial3DOptions{})
+	effL := s.m.effectiveListener3DFor(l, s.pcm != nil)
+	sp := effL.Spatialize(pos, Spatial3DOptions{})
 	v.Volume = voiceVolume(v.Volume) * sp.Gain
 	if !(v.Volume > 0) {
 		return false
@@ -572,22 +573,23 @@ func (m *Mixer) SetListener3D(l Listener3D) {
 		return
 	}
 	m.listener3D = l
-	effMode := m.effectiveSpatialMode(l.SpatialMode)
+	reqMode := m.requestedSpatialMode(l.SpatialMode)
 	for s := range m.sounds {
 		if s.prune() == 0 {
 			delete(m.sounds, s)
 			continue
 		}
 		g := m.gain(s.Group)
+		effL := m.effectiveListener3DFor(l, s.pcm != nil)
 		for _, p := range s.live {
 			if p.spatial == nil {
 				continue
 			}
-			p.spatial.recompute(l)
+			p.spatial.recompute(effL)
 			p.distance = p.spatial.spatial.Distance
 			p.playback.SetVolume(p.effectiveVolume(g))
 			setPlaybackPan(p.playback, m.effectivePan(p.spatial.spatial.Pan))
-			p.playback.SetSpatialMode(effMode)
+			p.playback.SetSpatialMode(reqMode)
 			p.playback.SetDirection(p.spatial.spatial.AzimuthDeg, p.spatial.spatial.ElevationDeg)
 			p.playback.SetCutoffHz(p.spatial.cutoffHz)
 			if p.spatial.opts.Doppler {
@@ -599,11 +601,12 @@ func (m *Mixer) SetListener3D(l Listener3D) {
 		if f.spatial == nil || ended(m.cx, f.playback) {
 			continue
 		}
-		f.spatial.recompute(l)
+		effL := m.effectiveListener3DFor(l, f.effect.pcm != nil)
+		f.spatial.recompute(effL)
 		g := m.gain(f.effect.Group)
 		f.playback.SetVolume(f.effectiveVolume(g))
 		setPlaybackPan(f.playback, m.effectivePan(f.spatial.spatial.Pan))
-		f.playback.SetSpatialMode(effMode)
+		f.playback.SetSpatialMode(reqMode)
 		f.playback.SetDirection(f.spatial.spatial.AzimuthDeg, f.spatial.spatial.ElevationDeg)
 		f.playback.SetCutoffHz(f.spatial.cutoffHz)
 		if f.spatial.opts.Doppler {
@@ -624,18 +627,19 @@ func (m *Mixer) Listener3D() Listener3D { return m.listener3D }
 //
 // All methods on a nil or ended Playback3D are safe no-ops.
 type Playback3D struct {
-	effect      *Effect
-	playback    voicePlayback
-	entry       *playback
-	fading      *fadingPlayback
-	baseVolume  float32
-	baseRate    float32
-	dopplerRate float32
-	pos         Vec3
-	vel         Vec3
-	opts        Spatial3DOptions
-	spatial     Spatial3D
-	cutoffHz    float32
+	effect          *Effect
+	playback        voicePlayback
+	entry           *playback
+	fading          *fadingPlayback
+	baseVolume      float32
+	baseRate        float32
+	dopplerRate     float32
+	pos             Vec3
+	vel             Vec3
+	opts            Spatial3DOptions
+	spatial         Spatial3D
+	cutoffHz        float32
+	lastSpatialMode SpatialMode
 }
 
 // Play3D starts a live 3D playback of s at pos using s's mixer's Listener3D and opts, returning a
@@ -665,7 +669,7 @@ func (s *Effect) Play3DWith(pos Vec3, v audio.Voice, opts Spatial3DOptions, play
 		vel:         opts.Velocity,
 		opts:        opts,
 	}
-	pb.recompute(s.m.listener3D)
+	pb.recompute(s.m.effectiveListener3DFor(s.m.listener3D, s.pcm != nil))
 	_, ok := s.playInternal(v, pb.spatial.Distance, pb, nil, playOpts)
 	if ok {
 		s.emitCaption(pb.spatial.Pan)
@@ -831,6 +835,7 @@ func (p *Playback3D) Ended() bool {
 func (p *Playback3D) Playing() bool { return !p.Ended() }
 
 func (p *Playback3D) recompute(l Listener3D) {
+	p.lastSpatialMode = l.SpatialMode
 	p.spatial = l.Spatialize(p.pos, p.opts)
 	near, far, _, _, attenOn := l.effectiveAttenuation(p.opts)
 	if attenOn {
@@ -861,7 +866,8 @@ func (p *Playback3D) refresh() {
 	if p == nil || p.effect == nil || p.effect.m == nil {
 		return
 	}
-	p.recompute(p.effect.m.listener3D)
+	effL := p.effect.m.effectiveListener3DFor(p.effect.m.listener3D, p.effect.pcm != nil)
+	p.recompute(effL)
 	if p.entry != nil {
 		p.entry.distance = p.spatial.Distance
 	}
@@ -880,7 +886,7 @@ func (p *Playback3D) refresh() {
 	}
 	p.playback.SetVolume(vol)
 	setPlaybackPan(p.playback, p.effect.m.effectivePan(p.spatial.Pan))
-	p.playback.SetSpatialMode(p.effect.m.effectiveSpatialMode(p.effect.m.listener3D.SpatialMode))
+	p.playback.SetSpatialMode(p.effect.m.requestedSpatialMode(p.effect.m.listener3D.SpatialMode))
 	p.playback.SetDirection(p.spatial.AzimuthDeg, p.spatial.ElevationDeg)
 	p.playback.SetCutoffHz(p.cutoffHz)
 	if p.opts.Doppler {

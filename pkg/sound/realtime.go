@@ -1459,7 +1459,7 @@ func (rt *rtEngine) render(buf []float32) int {
 
 			sv := slot.audio.sv
 			sv.SetMono(mono)
-			if !mono && mode == SpatialModeHRTF {
+			if mode == SpatialModeHRTF {
 				sv.SetSpatialMode(SpatialModeHRTF)
 				sv.SetDirection(az, el)
 			} else {

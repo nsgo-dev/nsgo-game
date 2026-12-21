@@ -1449,7 +1449,7 @@ func (s *DefaultSettingsStore) LoadAndApply(targets SettingsTargets) (Settings, 
 // SettingsTargets wires subsystems to receive loaded player settings at startup or when settings change.
 // Every field is optional; nil targets are skipped.
 type SettingsTargets struct {
-	// Sound receives master volume, group volumes, mono mode, and left/right balance from Settings.Audio.
+	// Sound receives master volume, group volumes, mono mode, left/right balance, and headphone mode from Settings.Audio.
 	// When Settings.Audio.Muted is true, the mixer's master volume is set to 0.
 	Sound *sound.Mixer
 

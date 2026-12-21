@@ -403,14 +403,10 @@ func (v *SoftwareVoice) process(block []float32, forceMono bool) {
 	}
 	frames := len(block) / v.channels
 	if v.channels == 2 && v.spatialMode == SpatialModeHRTF {
-		prevMono := v.binaural.Mono()
-		if mono != prevMono {
+		if mono != v.binaural.Mono() {
 			v.binaural.SetMono(mono)
 		}
 		v.binaural.Process(block)
-		if forceMono && !v.mono {
-			v.binaural.SetMono(prevMono)
-		}
 	} else if v.channels == 2 && mono {
 		g := 0.5 * v.gain
 		for f := range frames {

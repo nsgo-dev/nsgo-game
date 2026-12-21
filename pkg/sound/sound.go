@@ -338,6 +338,28 @@ func (m *Mixer) effectiveSpatialMode(listenerMode SpatialMode) SpatialMode {
 	return SpatialModeStereo
 }
 
+// requestedSpatialMode reports whether HRTF is requested by either the mixer or listenerMode
+// (ignoring Mono so rtEngine keeps BinauralVoice active for click-free live HRTF <-> mono crossfades).
+func (m *Mixer) requestedSpatialMode(listenerMode SpatialMode) SpatialMode {
+	if m != nil && (m.spatialMode == SpatialModeHRTF || listenerMode == SpatialModeHRTF) {
+		return SpatialModeHRTF
+	}
+	return SpatialModeStereo
+}
+
+// effectiveListener3DFor returns a copy of l whose SpatialMode is SpatialModeHRTF only when HRTF
+// will actually process the voice (software output enabled, software-backed voice, HRTF requested,
+// and mono mode off). This prevents double-attenuating rear sounds under SetHeadphoneMode(true)
+// while preserving DefaultRearGain under Mono() or hardware output.
+func (m *Mixer) effectiveListener3DFor(l Listener3D, softwareVoice bool) Listener3D {
+	if m != nil && softwareVoice && m.rt != nil && m.effectiveSpatialMode(l.SpatialMode) == SpatialModeHRTF {
+		l.SpatialMode = SpatialModeHRTF
+	} else {
+		l.SpatialMode = SpatialModeStereo
+	}
+	return l
+}
+
 func clampPan(v float32) float32 {
 	if v != v {
 		return 0
@@ -412,27 +434,35 @@ func (m *Mixer) gain(group string) float32 {
 // apply sets the effects and the music playing to the volumes and updates pan and spatial mode where supported.
 func (m *Mixer) apply() {
 	mono := m.Mono()
+	// Workaround for https://github.com/nsgo-dev/nsgo/issues/5234: nsgo/audio exposes
+	// audio.SetMonoOutput without a public getter, so Mixer tracks mono state (SetMono +
+	// core.Env.MonoAudio) and pushes transitions to audio.SetMonoOutput here.
 	if m.cx != nil && (mono || m.monoOutputSent) && mono != m.monoOutputSent {
 		audio.SetMonoOutput(m.cx, mono)
 		m.monoOutputSent = mono
 	}
-	effListenerMode := m.effectiveSpatialMode(m.listener3D.SpatialMode)
+	reqListenerMode := m.requestedSpatialMode(m.listener3D.SpatialMode)
 	for s := range m.sounds {
 		if s.prune() == 0 {
 			delete(m.sounds, s)
 			continue
 		}
 		g := m.gain(s.Group)
+		effL := m.effectiveListener3DFor(m.listener3D, s.pcm != nil)
 		for _, p := range s.live {
-			p.playback.SetVolume(p.effectiveVolume(g))
-			setPlaybackPan(p.playback, m.effectivePan(p.basePan()))
 			if p.spatial != nil {
-				p.playback.SetSpatialMode(effListenerMode)
+				if p.spatial.lastSpatialMode != effL.SpatialMode {
+					p.spatial.recompute(effL)
+					p.distance = p.spatial.spatial.Distance
+				}
+				p.playback.SetSpatialMode(reqListenerMode)
 				p.playback.SetDirection(p.spatial.spatial.AzimuthDeg, p.spatial.spatial.ElevationDeg)
 			} else if p.hasDir3D {
-				p.playback.SetSpatialMode(m.effectiveSpatialMode(p.listenerMode))
+				p.playback.SetSpatialMode(m.requestedSpatialMode(p.listenerMode))
 				p.playback.SetDirection(p.azimuthDeg, p.elevationDeg)
 			}
+			p.playback.SetVolume(p.effectiveVolume(g))
+			setPlaybackPan(p.playback, m.effectivePan(p.basePan()))
 		}
 	}
 	n := 0
@@ -442,12 +472,16 @@ func (m *Mixer) apply() {
 			continue
 		}
 		g := m.gain(f.effect.Group)
-		f.playback.SetVolume(f.effectiveVolume(g))
-		setPlaybackPan(f.playback, m.effectivePan(f.basePan()))
 		if f.spatial != nil {
-			f.playback.SetSpatialMode(effListenerMode)
+			effL := m.effectiveListener3DFor(m.listener3D, f.effect.pcm != nil)
+			if f.spatial.lastSpatialMode != effL.SpatialMode {
+				f.spatial.recompute(effL)
+			}
+			f.playback.SetSpatialMode(reqListenerMode)
 			f.playback.SetDirection(f.spatial.spatial.AzimuthDeg, f.spatial.spatial.ElevationDeg)
 		}
+		f.playback.SetVolume(f.effectiveVolume(g))
+		setPlaybackPan(f.playback, m.effectivePan(f.basePan()))
 		m.fading[n] = f
 		n++
 	}
@@ -804,11 +838,11 @@ func (s *Effect) playInternalWithOneShot3D(v audio.Voice, dist float32, spatial3
 		initMode := SpatialModeStereo
 		var initAz, initEl float32
 		if spatial3D != nil {
-			initMode = m.effectiveSpatialMode(m.listener3D.SpatialMode)
+			initMode = m.requestedSpatialMode(m.listener3D.SpatialMode)
 			initAz = spatial3D.spatial.AzimuthDeg
 			initEl = spatial3D.spatial.ElevationDeg
 		} else if oneShot3D != nil {
-			initMode = m.effectiveSpatialMode(oneShot3D.listenerMode)
+			initMode = m.requestedSpatialMode(oneShot3D.listenerMode)
 			initAz = oneShot3D.azimuthDeg
 			initEl = oneShot3D.elevationDeg
 		}
