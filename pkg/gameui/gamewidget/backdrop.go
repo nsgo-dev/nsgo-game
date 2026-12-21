@@ -176,6 +176,7 @@ type BackdropOverlay struct {
 	cx      *core.Scope
 	order   *core.Signal[[]string]
 	ids     []string
+	anon    []bool
 	entries map[string]*backdropEntry
 	last    []BackdropRegion
 	lastDis bool
@@ -226,7 +227,12 @@ func (o *BackdropOverlay) Sync(regions []BackdropRegion) {
 	sameIDs := len(regions) == len(o.ids)
 	if sameIDs {
 		for i := range regions {
-			if regions[i].ID != o.ids[i] {
+			if regions[i].ID == "" {
+				if i >= len(o.anon) || !o.anon[i] {
+					sameIDs = false
+					break
+				}
+			} else if regions[i].ID != o.ids[i] {
 				sameIDs = false
 				break
 			}
@@ -237,7 +243,10 @@ func (o *BackdropOverlay) Sync(regions []BackdropRegion) {
 		// Fast path: ID list unchanged; update only changed entries with zero slice allocations.
 		changed := 0
 		for i := range regions {
-			if entry := o.entries[regions[i].ID]; entry != nil && entry.last != regions[i] {
+			reg := regions[i]
+			id := o.ids[i]
+			reg.ID = id
+			if entry := o.entries[id]; entry != nil && entry.last != reg {
 				changed++
 			}
 		}
@@ -246,18 +255,24 @@ func (o *BackdropOverlay) Sync(regions []BackdropRegion) {
 		}
 		if changed == 1 || o.cx == nil {
 			for i := range regions {
-				if entry := o.entries[regions[i].ID]; entry != nil && entry.last != regions[i] {
-					entry.last = regions[i]
-					entry.region.Set(regions[i])
+				reg := regions[i]
+				id := o.ids[i]
+				reg.ID = id
+				if entry := o.entries[id]; entry != nil && entry.last != reg {
+					entry.last = reg
+					entry.region.Set(reg)
 				}
 			}
 			return
 		}
 		o.cx.Batch(func() {
 			for i := range regions {
-				if entry := o.entries[regions[i].ID]; entry != nil && entry.last != regions[i] {
-					entry.last = regions[i]
-					entry.region.Set(regions[i])
+				reg := regions[i]
+				id := o.ids[i]
+				reg.ID = id
+				if entry := o.entries[id]; entry != nil && entry.last != reg {
+					entry.last = reg
+					entry.region.Set(reg)
 				}
 			}
 		})
@@ -268,18 +283,22 @@ func (o *BackdropOverlay) Sync(regions []BackdropRegion) {
 		// Track which existing entries are still active.
 		keep := make(map[string]bool, len(regions))
 		o.ids = o.ids[:0]
+		o.anon = o.anon[:0]
 		for i := range regions {
 			reg := regions[i]
 			id := reg.ID
+			isAnon := false
 			if id == "" {
 				id = "backdrop-" + strconv.Itoa(i)
 				reg.ID = id
+				isAnon = true
 			}
 			if keep[id] {
 				continue
 			}
 			keep[id] = true
 			o.ids = append(o.ids, id)
+			o.anon = append(o.anon, isAnon)
 			if entry, ok := o.entries[id]; ok {
 				if entry.last != reg {
 					entry.last = reg
@@ -452,8 +471,12 @@ func backdropRegionStyle(reg BackdropRegion) core.Style {
 		st.Background = eff.Tint
 	}
 	var filters []core.Filter
-	if eff.BlurRadius > 0 {
-		filters = append(filters, core.Blur(core.Points(eff.BlurRadius)))
+	blurRadius := eff.BlurRadius
+	if blurRadius <= 0 && (eff.Material != 0 || eff.GlassEffect) {
+		blurRadius = defaultMaterialBlur
+	}
+	if blurRadius > 0 {
+		filters = append(filters, core.Blur(core.Points(blurRadius)))
 	}
 	if eff.Saturation > 0 && eff.Saturation != 1 {
 		filters = append(filters, core.Saturate(eff.Saturation))
@@ -692,7 +715,7 @@ func (r *Root) appendBackdropsForLayer(dst []BackdropRegion, layers *Layers, lay
 		clip = core.Bounds{
 			Origin: core.Point{
 				X: core.Points(ox + float64(vis.Origin.X)),
-				Y: core.Points(oy + float64(vis.Origin.Y)),
+				Y: core.Points(oy + float64(vis.Origin.Y) - shiftY),
 			},
 			Size: vis.Size,
 		}
@@ -883,73 +906,97 @@ func resolveWidgetBackdrop(w Widget, theme *Theme, state WidgetState) (BackdropE
 	}
 	switch v := w.(type) {
 	case *Panel:
+		if v.DrawBackground != nil || v.FrameDrawer != nil {
+			return BackdropEffect{}, core.Bounds{}, CornerRadii{}, false
+		}
 		if v.Backdrop.Active() {
 			return *v.Backdrop, v.bounds, UniformCorners(resolveRadius(v.CornerRadius, baseRadius)), true
 		}
-		if v.DrawBackground == nil && v.FrameDrawer == nil && v.NineSlice == nil && v.Background == 0 && v.Border == 0 && theme != nil {
+		if v.NineSlice == nil && v.Background == 0 && v.Border == 0 && theme != nil {
 			if box := theme.widgetStyle(StyleTypePanel, v.Variation, state).box; box != nil && box.Backdrop.Active() {
 				return *box.Backdrop, styleBoxBackdropRect(box, v.bounds), box.Radius, true
 			}
 		}
 	case *VBox:
+		if v.DrawBackground != nil || v.FrameDrawer != nil {
+			return BackdropEffect{}, core.Bounds{}, CornerRadii{}, false
+		}
 		if v.Backdrop.Active() {
 			return *v.Backdrop, v.bounds, UniformCorners(max(0, v.screenCornerRadius)), true
 		}
-		if v.DrawBackground == nil && v.FrameDrawer == nil && v.NineSlice == nil && v.screenBG == 0 && v.Variation != "" && theme != nil {
+		if v.NineSlice == nil && v.screenBG == 0 && v.Variation != "" && theme != nil {
 			if box := theme.widgetStyle(StyleTypePanel, v.Variation, state).box; box != nil && box.Backdrop.Active() {
 				return *box.Backdrop, styleBoxBackdropRect(box, v.bounds), box.Radius, true
 			}
 		}
 	case *HBox:
+		if v.DrawBackground != nil || v.FrameDrawer != nil {
+			return BackdropEffect{}, core.Bounds{}, CornerRadii{}, false
+		}
 		if v.Backdrop.Active() {
 			return *v.Backdrop, v.bounds, UniformCorners(max(0, v.screenCornerRadius)), true
 		}
-		if v.DrawBackground == nil && v.FrameDrawer == nil && v.NineSlice == nil && v.screenBG == 0 && v.Variation != "" && theme != nil {
+		if v.NineSlice == nil && v.screenBG == 0 && v.Variation != "" && theme != nil {
 			if box := theme.widgetStyle(StyleTypePanel, v.Variation, state).box; box != nil && box.Backdrop.Active() {
 				return *box.Backdrop, styleBoxBackdropRect(box, v.bounds), box.Radius, true
 			}
 		}
 	case *Grid:
+		if v.DrawBackground != nil || v.FrameDrawer != nil || v.NineSlice != nil {
+			return BackdropEffect{}, core.Bounds{}, CornerRadii{}, false
+		}
 		if v.Backdrop.Active() {
 			return *v.Backdrop, v.bounds, UniformCorners(resolveRadius(v.CornerRadius, baseRadius)), true
 		}
-		if v.DrawBackground == nil && v.FrameDrawer == nil && v.NineSlice == nil && v.Background == 0 && v.Border == 0 && v.Variation != "" && theme != nil {
+		if v.Background == 0 && v.Border == 0 && v.Variation != "" && theme != nil {
 			if box := theme.widgetStyle(StyleTypePanel, v.Variation, state).box; box != nil && box.Backdrop.Active() {
 				return *box.Backdrop, styleBoxBackdropRect(box, v.bounds), box.Radius, true
 			}
 		}
 	case *Flow:
+		if v.DrawBackground != nil || v.FrameDrawer != nil || v.NineSlice != nil {
+			return BackdropEffect{}, core.Bounds{}, CornerRadii{}, false
+		}
 		if v.Backdrop.Active() {
 			return *v.Backdrop, v.bounds, UniformCorners(resolveRadius(v.CornerRadius, baseRadius)), true
 		}
-		if v.DrawBackground == nil && v.FrameDrawer == nil && v.NineSlice == nil && v.Background == 0 && v.Border == 0 && v.Variation != "" && theme != nil {
+		if v.Background == 0 && v.Border == 0 && v.Variation != "" && theme != nil {
 			if box := theme.widgetStyle(StyleTypePanel, v.Variation, state).box; box != nil && box.Backdrop.Active() {
 				return *box.Backdrop, styleBoxBackdropRect(box, v.bounds), box.Radius, true
 			}
 		}
 	case *AspectBox:
+		if v.DrawBackground != nil || v.FrameDrawer != nil || v.NineSlice != nil {
+			return BackdropEffect{}, core.Bounds{}, CornerRadii{}, false
+		}
 		if v.Backdrop.Active() {
 			return *v.Backdrop, v.bounds, UniformCorners(resolveRadius(v.CornerRadius, baseRadius)), true
 		}
-		if v.DrawBackground == nil && v.FrameDrawer == nil && v.NineSlice == nil && v.Background == 0 && v.Border == 0 && v.Variation != "" && theme != nil {
+		if v.Background == 0 && v.Border == 0 && v.Variation != "" && theme != nil {
 			if box := theme.widgetStyle(StyleTypePanel, v.Variation, state).box; box != nil && box.Backdrop.Active() {
 				return *box.Backdrop, styleBoxBackdropRect(box, v.bounds), box.Radius, true
 			}
 		}
 	case *Scroll:
+		if v.DrawBackground != nil || v.FrameDrawer != nil || v.NineSlice != nil {
+			return BackdropEffect{}, core.Bounds{}, CornerRadii{}, false
+		}
 		if v.Backdrop.Active() {
 			return *v.Backdrop, v.bounds, UniformCorners(resolveRadius(v.CornerRadius, baseRadius)), true
 		}
-		if v.DrawBackground == nil && v.FrameDrawer == nil && v.NineSlice == nil && v.Background == 0 && v.Border == 0 && v.Variation != "" && theme != nil {
+		if v.Background == 0 && v.Border == 0 && v.Variation != "" && theme != nil {
 			if box := theme.widgetStyle(StyleTypePanel, v.Variation, state).box; box != nil && box.Backdrop.Active() {
 				return *box.Backdrop, styleBoxBackdropRect(box, v.bounds), box.Radius, true
 			}
 		}
 	case *Tabs:
+		if v.DrawBackground != nil || v.FrameDrawer != nil || v.NineSlice != nil {
+			return BackdropEffect{}, core.Bounds{}, CornerRadii{}, false
+		}
 		if v.Backdrop.Active() {
 			return *v.Backdrop, v.contentBounds, UniformCorners(resolveRadius(v.CornerRadius, baseRadius)), true
 		}
-		if v.DrawBackground == nil && v.FrameDrawer == nil && v.NineSlice == nil && v.Background == 0 && v.Border == 0 && theme != nil {
+		if v.Background == 0 && v.Border == 0 && theme != nil {
 			if box := theme.widgetStyle(StyleTypePanel, v.Variation, state).box; box != nil && box.Backdrop.Active() {
 				return *box.Backdrop, styleBoxBackdropRect(box, v.contentBounds), box.Radius, true
 			}

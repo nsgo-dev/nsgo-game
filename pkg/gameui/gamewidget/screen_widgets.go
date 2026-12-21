@@ -733,7 +733,7 @@ func (c *ScreenCanvas) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		d.SetFillColor(bg).FillPath(rectPath(x, y, w, h, r), core.NonZero)
 		return
 	}
-	if c.Background == 0 && c.Variation != "" && theme != nil {
+	if c.Background == 0 && !c.Backdrop.Active() && c.Variation != "" && theme != nil {
 		if box := theme.widgetStyle(StyleTypePanel, c.Variation, state).box; box != nil {
 			box.drawWithState(d, b, state, theme)
 		}

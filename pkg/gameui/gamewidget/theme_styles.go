@@ -502,6 +502,8 @@ func scopeTheme(own, parent *Theme) *Theme {
 	th.nativeBackdrop = parent.nativeBackdrop
 	th.backdropFallback = parent.backdropFallback
 	th.backdropRoot = parent.backdropRoot
+	th.backdropMat = parent.backdropMat
+	th.hasBackdropMat = parent.hasBackdropMat
 	return &th
 }
 

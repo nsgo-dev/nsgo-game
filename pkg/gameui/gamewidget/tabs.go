@@ -480,7 +480,7 @@ func (t *Tabs) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	shape := rectPath(float32(cb.Origin.X), float32(cb.Origin.Y), float32(cb.Size.Width), float32(cb.Size.Height), radius)
 
 	bg := t.Background
-	if bg == 0 && theme != nil {
+	if bg == 0 && !t.Backdrop.Active() && theme != nil {
 		bg = theme.PanelBackground
 	}
 	if bg != 0 && bg != core.Transparent {

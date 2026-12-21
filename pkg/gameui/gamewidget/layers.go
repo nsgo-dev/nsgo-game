@@ -77,6 +77,7 @@ type Layer struct {
 	tooltipOwner     *Root
 	backdropElapsed  time.Duration
 	closeStartFactor float32
+	closeStartSet    bool
 }
 
 // Root returns the gameui.Root drawn and interacted with by this layer.
@@ -165,8 +166,11 @@ func (layer *Layer) BackdropFactor() float32 {
 	}
 	if layer.closing {
 		start := layer.closeStartFactor
-		if start <= 0 {
+		if !layer.closeStartSet {
 			start = 1
+		}
+		if start <= 0 {
+			return 0
 		}
 		if layer.opts.CloseClip != nil {
 			if p, ok := clipProgress(layer.opts.CloseClip); ok {
@@ -920,6 +924,7 @@ func (l *Layers) closeLayer(target *Layer) bool {
 		return false
 	}
 	target.closeStartFactor = target.BackdropFactor()
+	target.closeStartSet = true
 	target.opening = false
 	target.backdropElapsed = 0
 	if target.root != nil {
@@ -1009,6 +1014,16 @@ func (l *Layers) finishRemove(target *Layer) {
 
 	target.restoreTarget = nil
 	target.savedFocus = nil
+	if l.backdropLayerIDs != nil {
+		delete(l.backdropLayerIDs, target)
+	}
+	if l.backdropWidgetIDs != nil {
+		for k := range l.backdropWidgetIDs {
+			if k.layer == target {
+				delete(l.backdropWidgetIDs, k)
+			}
+		}
+	}
 
 	if target.opts.OnClose != nil {
 		target.opts.OnClose()
@@ -1028,6 +1043,9 @@ func (l *Layers) Update(dt time.Duration) bool {
 			continue
 		}
 		if layer.opening {
+			if layer.opts.BackdropFade > 0 {
+				layer.backdropElapsed += dt
+			}
 			if layer.opts.OpenClip != nil {
 				layer.opts.OpenClip.Update(dt)
 				if layer.opts.OpenClip.Done() {
@@ -1037,7 +1055,6 @@ func (l *Layers) Update(dt time.Duration) bool {
 					changed = true
 				}
 			} else if layer.opts.BackdropFade > 0 {
-				layer.backdropElapsed += dt
 				changed = true
 				if layer.backdropElapsed >= layer.opts.BackdropFade {
 					layer.opening = false
@@ -1045,6 +1062,9 @@ func (l *Layers) Update(dt time.Duration) bool {
 			}
 		}
 		if layer.closing {
+			if layer.opts.BackdropFade > 0 {
+				layer.backdropElapsed += dt
+			}
 			if layer.opts.CloseClip != nil {
 				layer.opts.CloseClip.Update(dt)
 				if layer.opts.CloseClip.Done() {
@@ -1054,7 +1074,6 @@ func (l *Layers) Update(dt time.Duration) bool {
 					changed = true
 				}
 			} else if layer.opts.BackdropFade > 0 {
-				layer.backdropElapsed += dt
 				changed = true
 				if layer.backdropElapsed >= layer.opts.BackdropFade {
 					l.finishRemove(layer)
