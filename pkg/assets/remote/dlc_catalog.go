@@ -40,11 +40,11 @@ var ErrCatalogRollback = errors.New("assets: dlc catalog serial is lower than la
 // Catalog is a signed, monotonically versioned list of downloadable content packs.
 //
 // Its Ed25519 Signature covers CanonicalBytes — Version, Serial, and every
-// pack's ID, Group, URL, Version, MinBuild, MaxBuild, Size, and SHA256 — so an
-// attacker serving the catalog cannot reassign a pack archive to another ID or
-// group, alter build bounds, or roll back to an older catalog once a higher
-// Serial has been accepted. PackSpec.Signature remains supported for packs
-// distributed standalone outside a signed Catalog.
+// pack's ID, Group, URL, Version, MinBuild, MaxBuild, Size, SHA256, and
+// Deltas — so an attacker serving the catalog cannot reassign a pack archive to
+// another ID or group, alter build bounds or delta URLs, or roll back to an
+// older catalog once a higher Serial has been accepted. PackSpec.Signature
+// remains supported for packs distributed standalone outside a signed Catalog.
 type Catalog struct {
 	// Version is the catalog schema version; must equal CatalogVersion (1).
 	Version int `json:"version"`
@@ -144,7 +144,8 @@ func (c *Catalog) Lookup(id string) (PackSpec, bool) {
 
 // CanonicalBytes returns the deterministic JSON bytes covered by Catalog.Signature:
 // Version, Serial, and Packs sorted by ID with each pack's ID, Group, URL,
-// Version, MinBuild, MaxBuild, Size, and lowercase SHA256 (excluding Signature).
+// Version, MinBuild, MaxBuild, Size, lowercase SHA256, and sorted Deltas
+// (excluding Signature).
 func (c *Catalog) CanonicalBytes() ([]byte, error) {
 	if err := validateCatalog(c); err != nil {
 		return nil, err
@@ -538,7 +539,6 @@ func (d *DLCManager) FetchCatalog(ctx context.Context, catalogURL string) (*Cata
 	var (
 		body    []byte
 		lastErr error
-		httpErr bool
 	)
 	for attempt := 0; attempt <= d.retries; attempt++ {
 		if attempt > 0 {
@@ -557,7 +557,6 @@ func (d *DLCManager) FetchCatalog(ctx context.Context, catalogURL string) (*Cata
 				return nil, ctx.Err()
 			}
 			lastErr = fmt.Errorf("assets: dlc: fetch catalog: %w", err)
-			httpErr = false
 			if attempt < d.retries {
 				continue
 			}
@@ -567,7 +566,6 @@ func (d *DLCManager) FetchCatalog(ctx context.Context, catalogURL string) (*Cata
 			statusErr := newHTTPStatusError(resp)
 			_ = resp.Body.Close()
 			lastErr = fmt.Errorf("assets: dlc: fetch catalog: %w", statusErr)
-			httpErr = true
 			if statusErr.retryable() && attempt < d.retries {
 				continue
 			}
@@ -580,21 +578,12 @@ func (d *DLCManager) FetchCatalog(ctx context.Context, catalogURL string) (*Cata
 				return nil, ctx.Err()
 			}
 			lastErr = fmt.Errorf("assets: dlc: read catalog body: %w", err)
-			httpErr = false
 			if attempt < d.retries {
 				continue
 			}
 			return d.offlineCatalogFallback(lastErr)
 		}
-		lastErr = nil
-		httpErr = false
 		break
-	}
-	if lastErr != nil {
-		if httpErr {
-			return nil, lastErr
-		}
-		return d.offlineCatalogFallback(lastErr)
 	}
 	if len(body) > maxCatalogBytes {
 		return nil, fmt.Errorf("%w: catalog exceeds %d bytes", ErrPackTooLarge, maxCatalogBytes)
@@ -670,16 +659,23 @@ func (d *DLCManager) Updates(c *Catalog) []PackUpdate {
 			continue
 		}
 		var (
-			partial   int64
-			remaining int64
-			chosen    *PackDelta
+			partial       int64
+			remaining     int64
+			chosen        *PackDelta
+			hasTargetPart bool
 		)
-		if spec.Size > 0 {
-			if p, err := d.cache.PartSize(key); err == nil && p > 0 && p <= spec.Size {
+		if p, err := d.cache.PartSize(key); err == nil && p > 0 {
+			if spec.Size > 0 {
+				if p <= spec.Size {
+					partial = p
+					hasTargetPart = true
+				}
+			} else if p <= d.limits.MaxPackBytes {
 				partial = p
+				hasTargetPart = true
 			}
 		}
-		if partial == 0 && len(spec.Deltas) > 0 {
+		if !hasTargetPart && len(spec.Deltas) > 0 {
 			if delta, baseR, _, ok := d.findMatchingDelta(spec); ok {
 				closeReader(baseR)
 				dCopy := delta

@@ -223,8 +223,12 @@ func InspectPackDelta(delta io.ReaderAt, deltaSize int64, limits PackLimits) (Pa
 		case "copy":
 			stats.CopiedFiles++
 		case "put":
-			if deltaFiles[deltaEntryPrefix+op.Name] == nil {
+			df := deltaFiles[deltaEntryPrefix+op.Name]
+			if df == nil {
 				return PackDeltaStats{}, fmt.Errorf("%w: delta missing entry %q", ErrCorruptPack, op.Name)
+			}
+			if strings.HasSuffix(op.Name, "/") && (df.CompressedSize64 != 0 || df.UncompressedSize64 != 0) {
+				return PackDeltaStats{}, fmt.Errorf("%w: directory entry %q has non-zero payload", ErrCorruptPack, op.Name)
 			}
 			stats.PutFiles++
 		default:
@@ -310,15 +314,19 @@ func ApplyPackDelta(base io.ReaderAt, baseSize int64, delta io.ReaderAt, deltaSi
 				_ = zw.Close()
 				return fmt.Errorf("%w: base pack missing entry %q", ErrCorruptPack, op.Name)
 			}
+			if strings.HasSuffix(op.Name, "/") && (bf.CompressedSize64 != 0 || bf.UncompressedSize64 != 0) {
+				_ = zw.Close()
+				return fmt.Errorf("%w: directory entry %q has non-zero payload", ErrCorruptPack, op.Name)
+			}
 			if bf.UncompressedSize64 > limits.MaxFileBytes {
 				_ = zw.Close()
 				return fmt.Errorf("%w: entry %q exceeds MaxFileBytes", ErrPackTooLarge, op.Name)
 			}
-			totalUnpacked += bf.UncompressedSize64
-			if totalUnpacked > limits.MaxTotalBytes {
+			if bf.UncompressedSize64 > limits.MaxTotalBytes-totalUnpacked {
 				_ = zw.Close()
 				return fmt.Errorf("%w: reconstructed pack exceeds MaxTotalBytes", ErrPackTooLarge)
 			}
+			totalUnpacked += bf.UncompressedSize64
 			if err := zw.Copy(bf); err != nil {
 				_ = zw.Close()
 				return fmt.Errorf("assets: dlc delta: copy %q: %w", op.Name, err)
@@ -330,15 +338,19 @@ func ApplyPackDelta(base io.ReaderAt, baseSize int64, delta io.ReaderAt, deltaSi
 				_ = zw.Close()
 				return fmt.Errorf("%w: delta archive missing entry %q", ErrCorruptPack, op.Name)
 			}
+			if strings.HasSuffix(op.Name, "/") && (df.CompressedSize64 != 0 || df.UncompressedSize64 != 0) {
+				_ = zw.Close()
+				return fmt.Errorf("%w: directory entry %q has non-zero payload", ErrCorruptPack, op.Name)
+			}
 			if df.UncompressedSize64 > limits.MaxFileBytes {
 				_ = zw.Close()
 				return fmt.Errorf("%w: entry %q exceeds MaxFileBytes", ErrPackTooLarge, op.Name)
 			}
-			totalUnpacked += df.UncompressedSize64
-			if totalUnpacked > limits.MaxTotalBytes {
+			if df.UncompressedSize64 > limits.MaxTotalBytes-totalUnpacked {
 				_ = zw.Close()
 				return fmt.Errorf("%w: reconstructed pack exceeds MaxTotalBytes", ErrPackTooLarge)
 			}
+			totalUnpacked += df.UncompressedSize64
 			fh := df.FileHeader
 			fh.Name = op.Name
 			fh.Extra = slices.Clone(df.Extra)
@@ -403,6 +415,10 @@ func readDeltaManifest(deltaZR *zip.Reader, limits PackLimits) (*deltaManifest, 
 			}
 			manifestFile = f
 			continue
+		}
+		rel, ok := strings.CutPrefix(f.Name, deltaEntryPrefix)
+		if !ok || !validPackEntryName(rel) {
+			return nil, nil, fmt.Errorf("%w: unexpected entry %q in delta archive", ErrCorruptPack, f.Name)
 		}
 		if _, dup := files[f.Name]; dup {
 			return nil, nil, fmt.Errorf("%w: duplicate entry %q in delta archive", ErrCorruptPack, f.Name)

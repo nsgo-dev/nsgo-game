@@ -31,16 +31,17 @@ go tool game pack [flags]
 
 ## game dlc
 
-Build and verify signed downloadable-content packs.
+Build, diff, and verify signed downloadable-content packs.
 
 ```sh
-go tool game dlc [flags] build|verify [flags] file
+go tool game dlc [flags] build|diff|verify [flags] file
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
+| `-base-version string` |  | base pack version recorded in delta metadata (inferred from base filename when empty) |
 | `-key string` |  | Ed25519 public key for verify, as hex or base64 |
-| `-out string` | `dist/packs` | directory for the ZIP, manifest, and catalog |
+| `-out string` | `dist/packs` | directory for the ZIP, delta, manifest, and catalog |
 | `-root string` | `resources` | directory of built assets to include |
 | `-serial uint` |  | catalog serial number (auto-increments when 0) |
 | `-url string` |  | base URL written into manifest and catalog entries |

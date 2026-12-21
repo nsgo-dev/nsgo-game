@@ -891,15 +891,25 @@ func (d *DLCManager) Remove(spec PackSpec) error {
 	unlock := d.lockKey(key)
 	defer unlock()
 	errPart := d.cache.RemovePart(key)
+	var deltaErrs []error
+	for _, delta := range spec.Deltas {
+		if strings.TrimSpace(delta.SHA256) == "" {
+			continue
+		}
+		if err := d.cache.RemovePart(deltaCacheKey(key, delta)); err != nil {
+			deltaErrs = append(deltaErrs, err)
+		}
+	}
+	partErr := errors.Join(append([]error{errPart}, deltaErrs...)...)
 	d.mountsMu.Lock()
 	if m := d.mounts[key]; m != nil {
 		m.removePending = true
 		d.mountsMu.Unlock()
-		return errPart
+		return partErr
 	}
 	d.mountsMu.Unlock()
 	errPack := d.cache.Remove(key)
-	return errors.Join(errPack, errPart)
+	return errors.Join(errPack, partErr)
 }
 
 // checkSpec refuses a PackSpec that could never verify, before Fetch touches the cache, so a malformed spec cannot delete a good cached pack (#546).
