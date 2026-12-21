@@ -732,11 +732,11 @@ func (l *BuiltLayer) drawWithModulateScopeFilteredZ(d *core.Drawing, view *tilem
 				drawSkeletonWithModulate(dr.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 			case dr.poly != nil:
 				if dr.poly.Polygon != nil && dr.poly.WorldVisible && visibilityMatches(dr.poly.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.poly, lightFilter) {
-					drawMesh2DObjectWithAlpha(d, dr.poly, alpha, dr.poly.Polygon.Draw)
+					drawMesh2DObject(d, dr.poly, &dr.poly.Polygon.Tint, dr.poly.Polygon.Draw, tintRGB, alpha, tinted)
 				}
 			case dr.line != nil:
 				if dr.line.Line != nil && dr.line.WorldVisible && visibilityMatches(dr.line.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.line, lightFilter) {
-					drawMesh2DObjectWithAlpha(d, dr.line, alpha, dr.line.Line.Draw)
+					drawMesh2DObject(d, dr.line, &dr.line.Line.Tint, dr.line.Line.Draw, tintRGB, alpha, tinted)
 				}
 			case dr.tiling != nil:
 				drawTilingSpriteWithModulate(dr.tiling, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
@@ -894,11 +894,11 @@ func (l *BuiltLayer) drawInterleavedMapAndObjectsScope(d *core.Drawing, view *ti
 			drawSkeletonWithModulate(dr.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 		case dr.poly != nil:
 			if dr.poly.Polygon != nil && dr.poly.WorldVisible && visibilityMatches(dr.poly.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.poly, lightFilter) {
-				drawMesh2DObjectWithAlpha(d, dr.poly, alpha, dr.poly.Polygon.Draw)
+				drawMesh2DObject(d, dr.poly, &dr.poly.Polygon.Tint, dr.poly.Polygon.Draw, tintRGB, alpha, tinted)
 			}
 		case dr.line != nil:
 			if dr.line.Line != nil && dr.line.WorldVisible && visibilityMatches(dr.line.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.line, lightFilter) {
-				drawMesh2DObjectWithAlpha(d, dr.line, alpha, dr.line.Line.Draw)
+				drawMesh2DObject(d, dr.line, &dr.line.Line.Tint, dr.line.Line.Draw, tintRGB, alpha, tinted)
 			}
 		case dr.tiling != nil:
 			drawTilingSpriteWithModulate(dr.tiling, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
@@ -1084,12 +1084,12 @@ func (l *BuiltLayer) drawObjectsWithCullScopeFiltered(d *core.Drawing, sceneScop
 	}
 	for _, bo := range l.Polygons {
 		if bo != nil && bo.Polygon != nil && bo.WorldVisible && visibilityMatches(bo.VisibilityLayers, cullMask) && objectMatchesLightFilter(bo, lightFilter) {
-			drawMesh2DObjectWithAlpha(d, bo, alpha, bo.Polygon.Draw)
+			drawMesh2DObject(d, bo, &bo.Polygon.Tint, bo.Polygon.Draw, tintRGB, alpha, tinted)
 		}
 	}
 	for _, bo := range l.Lines {
 		if bo != nil && bo.Line != nil && bo.WorldVisible && visibilityMatches(bo.VisibilityLayers, cullMask) && objectMatchesLightFilter(bo, lightFilter) {
-			drawMesh2DObjectWithAlpha(d, bo, alpha, bo.Line.Draw)
+			drawMesh2DObject(d, bo, &bo.Line.Tint, bo.Line.Draw, tintRGB, alpha, tinted)
 		}
 	}
 	for _, bo := range l.TilingSprites {
@@ -1121,11 +1121,11 @@ func drawBuiltItems(d *core.Drawing, items []layerDrawItem, sceneScope *core.Sco
 			drawSkeletonWithModulate(item.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 		case item.poly != nil:
 			if item.poly.Polygon != nil && item.poly.WorldVisible && visibilityMatches(item.poly.VisibilityLayers, cullMask) && objectMatchesLightFilter(item.poly, lightFilter) {
-				drawMesh2DObjectWithAlpha(d, item.poly, alpha, item.poly.Polygon.Draw)
+				drawMesh2DObject(d, item.poly, &item.poly.Polygon.Tint, item.poly.Polygon.Draw, tintRGB, alpha, tinted)
 			}
 		case item.line != nil:
 			if item.line.Line != nil && item.line.WorldVisible && visibilityMatches(item.line.VisibilityLayers, cullMask) && objectMatchesLightFilter(item.line, lightFilter) {
-				drawMesh2DObjectWithAlpha(d, item.line, alpha, item.line.Line.Draw)
+				drawMesh2DObject(d, item.line, &item.line.Line.Tint, item.line.Line.Draw, tintRGB, alpha, tinted)
 			}
 		case item.tiling != nil:
 			drawTilingSpriteWithModulate(item.tiling, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)

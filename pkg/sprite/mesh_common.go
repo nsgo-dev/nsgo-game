@@ -12,15 +12,19 @@ import (
 )
 
 const (
-	// maxMeshPoints caps input vertices accepted by Line and Polygon to guard
-	// against quadratic blowups and unbounded allocations from untrusted inputs.
-	maxMeshPoints = 16384
+	// MaxMeshPoints is the most Points, VertexColors or UV entries a Line or Polygon draws; one with more draws nothing. It guards against quadratic blowups and unbounded allocations from untrusted inputs.
+	MaxMeshPoints = 16384
+	// MaxLineStops is the most WidthCurve or Gradient stops a Line draws, enough for one stop per point; a Line with more draws nothing.
+	MaxLineStops = MaxMeshPoints
+)
+
+const (
+	maxMeshPoints = MaxMeshPoints
 	// maxMeshTriangles caps emitted triangles per Line or Polygon mesh.
 	maxMeshTriangles = 65536
 	// maxMeshVertices is the vertex cap corresponding to maxMeshTriangles.
 	maxMeshVertices = maxMeshTriangles * 3
-	// maxMeshStops caps WidthCurve and Gradient stop counts on Line.
-	maxMeshStops = 1024
+	maxMeshStops    = MaxLineStops
 	// maxLineTileSplits caps tile subdivisions along a single line segment.
 	maxLineTileSplits = 4096
 )
@@ -32,8 +36,7 @@ type CurveStop struct {
 	Value float32
 }
 
-// ColorStop is one control point mapping normalized distance T in [0, 1] along a Line
-// to a core.Color.
+// ColorStop is one control point mapping normalized distance T in [0, 1] along a Line to a core.Color. A zero Color draws opaque white; use core.Transparent for transparent black.
 type ColorStop struct {
 	T     float32
 	Color core.Color
@@ -277,6 +280,23 @@ func lerpMeshColor(a, b core.Color, t float32) core.Color {
 		return core.Transparent
 	}
 	return c
+}
+
+// tintMeshVertices returns verts with every vertex color multiplied by tint, written into *scratch, or verts itself when tint is zero or opaque white. It returns nil for any other tint with alpha 0, which draws nothing.
+func tintMeshVertices(scratch *[]core.CanvasVertex, verts []core.CanvasVertex, tint core.Color) []core.CanvasVertex {
+	if tint == 0 || tint == untinted {
+		return verts
+	}
+	if tint&0xff == 0 {
+		return nil
+	}
+	out := slices.Grow((*scratch)[:0], len(verts))
+	for _, v := range verts {
+		v.Color = multiplyMeshColor(v.Color, tint)
+		out = append(out, v)
+	}
+	*scratch = out
+	return out
 }
 
 func multiplyMeshColor(a, b core.Color) core.Color {

@@ -450,7 +450,7 @@ terrain.Draw(d)
       endCap: round
 ```
 
-`sceneformat.Build` 会通过 `ImageResolver`（或回退为 URI）解析 `texture`，构建 `BuiltObject.Line` 与 `BuiltObject.Polygon`，在 `BuiltScene.Draw` 中按精确 Z 顺序并结合对象合成后的 `World` 变换与 `WorldAlpha` 绘制，同时 `sceneformat.Dependencies` 会将其纹理路径作为 `image` 依赖上报。
+`sceneformat.Build` 会通过 `ImageResolver`（或回退为 URI）解析 `texture`，构建 `BuiltObject.Line` 与 `BuiltObject.Polygon`，在 `BuiltScene.Draw` 中按精确 Z 顺序并结合对象合成后的 `World` 变换、`WorldAlpha`、`WorldModulate` 以及所在图层的不透明度与色调绘制（经由 `Line.Tint` 与 `Polygon.Tint` 着色，无需重建网格），同时 `sceneformat.Dependencies` 会将其纹理路径作为 `image` 依赖上报。显式写出的 `#00000000` 颜色或渐变色标保持透明；列表超过网格可绘制的上限（`sprite.MaxMeshPoints` 个条目、`sprite.MaxLineStops` 个色标）时，组件校验与 `Build` 会返回指明该字段的 `*ComponentError`。
 
 ## 平铺精灵与九宫格面板
 

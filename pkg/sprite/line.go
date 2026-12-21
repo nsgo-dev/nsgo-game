@@ -100,7 +100,7 @@ type Line struct {
 	Width float32
 	// WidthCurve optionally scales Width along normalized arc length [0, 1]. Empty keeps 1.
 	WidthCurve []CurveStop
-	// Color is the uniform color used when Gradient is empty. Zero draws opaque white.
+	// Color is the uniform color used when Gradient is empty. Zero draws opaque white; use core.Transparent for transparent black.
 	Color core.Color
 	// Gradient optionally interpolates vertex colors along normalized arc length [0, 1].
 	// When non-empty, Gradient overrides Color.
@@ -133,6 +133,8 @@ type Line struct {
 	Blend core.CompositeOp
 	// Mask, if set, clips or alpha-masks the line in drawing coordinates before drawing it.
 	Mask *Mask
+	// Tint multiplies each vertex color's channels, alpha included, when the line draws, without rebuilding the mesh, so it can change every frame; Vertices returns the colors untinted. The zero value, like opaque white, leaves the colors as they are, and any other tint with alpha 0 draws nothing.
+	Tint core.Color
 
 	cache lineMeshCache
 }
@@ -178,10 +180,13 @@ type lineMeshCache struct {
 	vertices  []core.CanvasVertex
 	coreVerts int
 	bounds    core.Bounds
+
+	// tinted holds vertices with Tint applied for Draw.
+	tinted []core.CanvasVertex
 }
 
 // Draw draws the polyline into d using Drawing.DrawVertices.
-// A nil receiver, nil drawing, fewer than two distinct finite points, empty mask, or non-positive width draws nothing.
+// A nil receiver, nil drawing, fewer than two distinct finite points, empty mask, non-positive width, more than MaxMeshPoints points, or more than MaxLineStops WidthCurve or Gradient stops draws nothing.
 func (l *Line) Draw(d *core.Drawing) {
 	if l == nil || d == nil {
 		return
@@ -190,13 +195,14 @@ func (l *Line) Draw(d *core.Drawing) {
 		return
 	}
 	l.ensureMesh()
-	if len(l.cache.vertices) < 3 {
+	verts := tintMeshVertices(&l.cache.tinted, l.cache.vertices, l.Tint)
+	if len(verts) < 3 {
 		return
 	}
 	masked := l.Mask != nil && l.Mask.state() == maskActive
 	blended := l.Blend != core.CompositeSourceOver
 	if !masked && !blended {
-		d.DrawVertices(l.cache.drawImg, l.cache.vertices)
+		d.DrawVertices(l.cache.drawImg, verts)
 		return
 	}
 	if masked && l.Mask.needsOffscreen() {
@@ -205,7 +211,7 @@ func (l *Line) Draw(d *core.Drawing) {
 			d.SetComposite(l.Blend)
 		}
 		l.Mask.drawOffscreen(d, func(md *core.Drawing) {
-			md.DrawVertices(l.cache.drawImg, l.cache.vertices)
+			md.DrawVertices(l.cache.drawImg, verts)
 		})
 		if blended {
 			d.Restore()
@@ -219,7 +225,7 @@ func (l *Line) Draw(d *core.Drawing) {
 	if blended {
 		d.SetComposite(l.Blend)
 	}
-	d.DrawVertices(l.cache.drawImg, l.cache.vertices)
+	d.DrawVertices(l.cache.drawImg, verts)
 	d.Restore()
 }
 
